@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-1ABC0F28894A-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The actual lazy dock declaration emits successfully with its complete public props and ref types."
+    }
+  }
+}

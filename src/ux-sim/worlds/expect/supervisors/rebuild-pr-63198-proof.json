@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-63198-PROOF": {
+      "expect": "green",
+      "greenSince": "REBUILD-PR-63198-PROOF",
+      "reason": "Guest rules and wishes run through their real registries and the device scene."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-OPS-VALUES-MONEY-KEYS-REST-REMAINING-REST-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The delivered money-key scene remains green and its ledger, fail-closed snapshot, and YAML-ratchet results are pinned by independent literals."
+    }
+  }
+}

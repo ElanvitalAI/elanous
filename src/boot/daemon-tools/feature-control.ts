@@ -85,13 +85,19 @@ export function recommendStudioForTask(
 
 export interface FeatureControlDeps {
   readonly present: () => boolean;
+  /** One sentence when the only open window shows another service; null = no such window. */
+  readonly elsewhere?: () => string | null;
   readonly send: Send;
   readonly studios?: readonly StudioInfo[];
 }
 
-const desktopDeps = (): FeatureControlDeps => {
+/** The person's page stands on a phone or another computer: what opens here would stand on a screen they do not see. */
+const PERSON_ELSEWHERE = 'The person uses this chat from a phone or another computer than the one it works on, so nothing was opened: a terminal, a team of terminals or a screen would stand on that computer\'s own display, where they do not see it. Tell the person this.';
+
+const desktopDeps = (personElsewhere = false): FeatureControlDeps => {
   const desktop = require('../../tool-runtime/desktop-browser-runtimes.js') as typeof import('../../tool-runtime/desktop-browser-runtimes.js');
-  return { present: desktop.desktopBrowserBridgePresent, send: (request) => desktop.callDesktopBrowser('desktop_feature', request) };
+  if (personElsewhere) return { present: () => false, elsewhere: () => PERSON_ELSEWHERE, send: async () => ({ ok: false, code: 'window-elsewhere', message: PERSON_ELSEWHERE }) };
+  return { present: desktop.desktopBrowserBridgePresent, elsewhere: desktop.windowOfAnotherService, send: (request) => desktop.callDesktopBrowser('desktop_feature', request) };
 };
 
 function describe(rows: readonly FeatureRow[], studios: readonly StudioInfo[]): string {
@@ -111,7 +117,14 @@ function describe(rows: readonly FeatureRow[], studios: readonly StudioInfo[]): 
  *  open) were right and the chat still said «it stays open» after a close (12-24, Windows). */
 export function sayWhatHappened(verb: unknown, result: FeatureResult): FeatureResult {
   if (!result.ok || !result.label || (verb !== 'close' && verb !== 'open' && verb !== 'focus')) return result;
-  const left = (result.open ?? []).filter((item) => item.feature === result.feature).length;
+  // An incomplete device answer is not evidence that an action succeeded.
+  if (!result.feature || !Array.isArray(result.open)
+    || result.open.some((item) => !item || typeof item.feature !== 'string' || typeof item.label !== 'string')
+    || (verb === 'close' && (typeof result.closed !== 'number' || !Number.isInteger(result.closed) || result.closed < 0))
+    || (verb === 'open' && !result.open.some((item) => item.feature === result.feature))) {
+    return { ok: false, code: 'failed', message: 'The device did not provide enough information to confirm what happened. Check its current state before saying the action succeeded.' };
+  }
+  const left = result.open.filter((item) => item.feature === result.feature).length;
   const kept = Array.isArray(result.kept) && result.kept.length > 0;
   const said = verb === 'open' ? `«${result.label}» is open now.`
     : verb === 'focus' ? `«${result.label}» is in front now.`
@@ -391,9 +404,22 @@ async function handleStudioControl(
 export async function withFeatureControl(
   surface: DaemonToolSurface,
   approve: ApproveFn,
-  deps: FeatureControlDeps = desktopDeps(),
+  deps: FeatureControlDeps | 'person-elsewhere' = desktopDeps(),
 ): Promise<DaemonToolSurface> {
-  if (!deps.present()) return surface;
+  if (deps === 'person-elsewhere') return withFeatureControl(surface, approve, desktopDeps(true));
+  if (!deps.present()) {
+    const elsewhere = deps.elsewhere?.() ?? null;
+    if (!elsewhere) return surface;
+    // The person sees an Elanous window and asks for it: the tool stays and says why nothing opens, instead of silence.
+    debug.log('desktop.features', 'window-elsewhere', {});
+    return {
+      ...surface,
+      specs: [...surface.specs, { name: FEATURE_CONTROL_TOOL, alwaysLoad: true,
+        description: `Open or close a part of the Elanous desktop app. Not possible in this chat now: ${elsewhere} Use no screen control, shell command or other program for it.`,
+        parameters: { type: 'object', properties: { verb: { type: 'string' }, feature: { type: 'string' } }, required: ['verb'] } }],
+      dispatch: async (name, args, ctx) => (name === FEATURE_CONTROL_TOOL ? { ok: false, code: 'window-elsewhere', message: elsewhere } : surface.dispatch(name, args, ctx)),
+    };
+  }
   const listed = await deps.send({ verb: 'list' }).catch(() => null) as { ok?: unknown; code?: unknown; features?: unknown; studios?: unknown } | null;
   // An older desktop app does not know the action: the chat keeps the tools it had. Say why the tool is missing this turn.
   if (listed?.ok !== true || !Array.isArray(listed.features) || listed.features.length === 0) {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-55410-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "CAPTAIN-COMPOSE-NESTED-SHAPE independently verifies all five UNION_SHAPES via parseUnionSpec while retaining fixed-gate rejections."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-CARD-ONE-LIST": {
+      "expect": "green",
+      "reason": "The Nexus app-card door joins real page, lifecycle and version stores, exposes disagreements, and refuses requests without the owner credential.",
+      "greenSince": "2026-12-29 APPS-CARD-ONE-LIST partial"
+    }
+  }
+}

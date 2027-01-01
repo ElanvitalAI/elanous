@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/ONBOARD-FAILURE-ENDS-WHEN-READY": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "A failed preparation keeps a server out until its own later check finds it ready."
+    }
+  }
+}

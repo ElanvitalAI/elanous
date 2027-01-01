@@ -55,7 +55,7 @@ describe('createMissionRouter · slash override semantics', () => {
     const router = createMissionRouter();
     const r = await router.predict({ text: '/c plan the migration' });
     expect(r.provider).toBe('claude');
-    expect(r.model).toBe('claude-opus-4-7');
+    expect(r.model).toBe('claude-opus-5-5');
     expect(r.mission).toBe('quick');
     expect(r.confidence).toBe(1.0);
   });
@@ -85,7 +85,7 @@ describe('createMissionRouter · slash override semantics', () => {
     const router = createMissionRouter();
     const r = await router.predict({ text: '/h ok' });
     expect(r.provider).toBe('claude');
-    expect(r.model).toBe('claude-haiku-4-5');
+    expect(r.model).toBe('claude-haiku-5-5');
   });
 
   test('slash override wins over user-config provider override', async () => {

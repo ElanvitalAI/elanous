@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINMAC-CARD-IN-PLAIN-WORDS": {
+      "expect": "red",
+      "reason": "The result card does not yet provide an open-result action.",
+      "redReason": "en open result button: expected 1, observed 0"
+    }
+  }
+}

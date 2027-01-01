@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-B1C9AC82A2B3EA1814BC-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "nodePlace keeps missions pending until readMission confirms running, pipeline-check counts placed missions, and conductor re-places and harvests FU-MAIN-B1C9AC82A2B3EA1814BC."
+    }
+  }
+}

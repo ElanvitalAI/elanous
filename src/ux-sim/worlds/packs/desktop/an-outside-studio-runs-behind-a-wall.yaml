@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: AN-OUTSIDE-STUDIO-RUNS-BEHIND-A-WALL
+    module: src/ux-sim/sim-world/desktop/an-outside-studio-runs-behind-a-wall.ts

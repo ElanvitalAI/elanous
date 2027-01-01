@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64266-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-64266",
+      "reason": "The real work-together path preserves each member's identity and live progress through the credit-stop wrapper."
+    }
+  }
+}

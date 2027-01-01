@@ -1,5 +1,6 @@
 // DESKTOP-AGENTS-ROUTE · the Agents screen's two calls (daemon: src/nexus/api/els-agents-route.ts).
 // ⛔ 경로는 «잎»에서 읽는다 · 확장자를 붙이지 않는다(R-PWA3).
+import { whereAsked } from '@/lib/finger-needed';
 import { ELS_AGENTS_ANSWER_PATH, ELS_AGENTS_PATH, ELS_AGENTS_STOP_PATH } from '../../../../../src/nexus/api/rest-route-paths';
 import type { DaemonClient } from '@/lib/daemon-client';
 import type { AgentsWireView } from './agents-list-view-items';
@@ -25,6 +26,6 @@ export function answerAgent(
   return client.fetchJson(ELS_AGENTS_ANSWER_PATH, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ pane: answer.pane, approvalId: answer.approvalId, decision: answer.decision }),
+    body: JSON.stringify({ pane: answer.pane, approvalId: answer.approvalId, decision: answer.decision, ...whereAsked() }),
   });
 }

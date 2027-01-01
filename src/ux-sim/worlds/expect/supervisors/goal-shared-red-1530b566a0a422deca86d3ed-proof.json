@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-1530B566A0A422DECA86D3ED-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Real agent dispatch and worker tabs: stop child two and observe both siblings complete."
+    }
+  }
+}

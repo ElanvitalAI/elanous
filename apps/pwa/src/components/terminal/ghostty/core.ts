@@ -26,6 +26,19 @@ export interface GhosttyCell {
   readonly italic: boolean;
   readonly underline: boolean;
   readonly inverse: boolean;
+  readonly faint?: boolean;
+  /** The program gave this cell a background of its own (transparency leaves it solid). */
+  readonly ownBackground?: boolean;
+}
+
+export type GhosttyCursorShape = 'block' | 'bar' | 'underline' | 'block_hollow';
+
+/** What a look sets in the core (src/ghostty-look). `palette` = the entries that differ from the standard 256. */
+export interface GhosttyCoreLook {
+  readonly palette: Readonly<Record<number, GhosttyColor>>;
+  readonly cursor: GhosttyColor | null;
+  readonly cursorShape: GhosttyCursorShape;
+  readonly bold: GhosttyColor | 'bright' | null;
 }
 
 export interface GhosttyRow {
@@ -42,6 +55,9 @@ export interface GhosttySnapshot {
   readonly cursorX: number;
   readonly cursorY: number;
   readonly cursorVisible: boolean;
+  /** Set by the program (OSC 12) or the look; null = none. */
+  readonly cursorColor?: GhosttyColor | null;
+  readonly cursorShape?: GhosttyCursorShape;
   /** true while the program is on the alternate screen (DEC 1049/47/1047). */
   readonly alternateScreen: boolean;
   readonly rowData: readonly GhosttyRow[];
@@ -210,6 +226,8 @@ export function loadGhosttyRuntime(url = '/app/libghostty/ghostty-vt.wasm'): Pro
 }
 
 const SCRATCH_BYTES = 64;
+const PALETTE_BYTES = 256 * 3;
+const CURSOR_SHAPES = { BAR: 'bar', BLOCK: 'block', UNDERLINE: 'underline', BLOCK_HOLLOW: 'block_hollow' } as const;
 const SCROLLBACK_MAX_BYTES = 10_000_000;
 
 export class GhosttyTerminalCore {
@@ -224,6 +242,8 @@ export class GhosttyTerminalCore {
   private codepoints = 0;
   private codepointCapacity = 0;
   private disposed = false;
+  private bold: GhosttyColor | 'bright' | null = null;
+  private readonly cursorShapes: ReadonlyMap<number, GhosttyCursorShape>;
 
   private readonly k: {
     readonly success: number;
@@ -235,6 +255,10 @@ export class GhosttyTerminalCore {
     readonly styleSize: number;
     readonly bold: number;
     readonly italic: number;
+    readonly faint: number;
+    readonly fgTag: number;
+    readonly fgValue: number;
+    readonly fromPalette: number;
     readonly inverse: number;
     readonly underlineLsb: number;
     readonly underlineWidth: number;
@@ -247,6 +271,7 @@ export class GhosttyTerminalCore {
   constructor(runtime: GhosttyRuntime, cols: number, rows: number) {
     this.rt = runtime;
     const rt = runtime;
+    this.cursorShapes = new Map(Object.entries(CURSOR_SHAPES).map(([name, shape]) => [rt.enumValue('GhosttyCursorStyle', name), shape]));
     this.k = {
       success: rt.enumValue('GhosttyResult', 'SUCCESS'),
       rs: (name) => rt.enumValue('GhosttyRenderStateData', name),
@@ -257,6 +282,10 @@ export class GhosttyTerminalCore {
       styleSize: rt.size('GhosttyStyle'),
       bold: rt.bits('GhosttyStyleFlags', 'bold').lsb,
       italic: rt.bits('GhosttyStyleFlags', 'italic').lsb,
+      faint: rt.bits('GhosttyStyleFlags', 'faint').lsb,
+      fgTag: rt.field('GhosttyStyle', 'fg_color').offset + rt.field('GhosttyStyleColor', 'tag').offset,
+      fgValue: rt.field('GhosttyStyle', 'fg_color').offset + rt.field('GhosttyStyleColor', 'value').offset,
+      fromPalette: rt.enumValue('GhosttyStyleColorTag', 'PALETTE'),
       inverse: rt.bits('GhosttyStyleFlags', 'inverse').lsb,
       underlineLsb: rt.bits('GhosttyStyleFlags', 'underline').lsb,
       underlineWidth: rt.bits('GhosttyStyleFlags', 'underline').width,
@@ -277,6 +306,7 @@ export class GhosttyTerminalCore {
       this.ok('ghostty_render_state_row_iterator_new', rt.call('ghostty_render_state_row_iterator_new', 0, this.rowIteratorSlot));
       this.rowCellsSlot = rt.allocOpaque();
       this.ok('ghostty_render_state_row_cells_new', rt.call('ghostty_render_state_row_cells_new', 0, this.rowCellsSlot));
+      this.countWholeLetters();
     } catch (error) {
       this.dispose();
       throw error;
@@ -297,10 +327,17 @@ export class GhosttyTerminalCore {
     }
   }
 
+  /** Mode 2027, on by default in the Ghostty app and off in the library: «🛰️» takes two columns, as els and the agents count it.
+   *  Without it a row with such a picture moved one column to the left behind it (the CEO's screen, 12-28). */
+  private countWholeLetters(): void {
+    this.write('\x1b[?2027h');
+  }
+
   /** Full reset (RIS) then replay — how a viewer applies an els `pty-snapshot` on (re)attach. */
   resetAndWrite(data: string | Uint8Array): void {
     this.ensureActive();
     this.rt.call('ghostty_terminal_reset', this.terminal);
+    this.countWholeLetters();
     this.write(data);
   }
 
@@ -387,6 +424,41 @@ export class GhosttyTerminalCore {
     }
   }
 
+  /** The colours and the cursor of a look; null = the core's own. What a program set by itself (OSC 4, OSC 12, DECSCUSR) stays. */
+  setLook(look: GhosttyCoreLook | null): void {
+    this.ensureActive();
+    const rt = this.rt;
+    const option = (name: string) => rt.enumValue('GhosttyTerminalOption', name);
+    const colors = rt.alloc(PALETTE_BYTES);
+    try {
+      rt.call('ghostty_color_palette_default', colors);
+      for (const [index, color] of Object.entries(look?.palette ?? {})) rt.bytes(colors + Number(index) * 3, 3).set([color.r, color.g, color.b]);
+      this.ok('ghostty_terminal_set(COLOR_PALETTE)', rt.call('ghostty_terminal_set', this.terminal, option('COLOR_PALETTE'), colors));
+      if (look?.cursor) rt.bytes(this.scratch, 3).set([look.cursor.r, look.cursor.g, look.cursor.b]);
+      this.ok('ghostty_terminal_set(COLOR_CURSOR)', rt.call('ghostty_terminal_set', this.terminal, option('COLOR_CURSOR'), look?.cursor ? this.scratch : 0));
+      const shape = [...this.cursorShapes].find(([, name]) => name === (look?.cursorShape ?? 'block'))![0];
+      rt.view().setUint32(this.scratch, shape, true);
+      this.ok('ghostty_terminal_set(DEFAULT_CURSOR_STYLE)', rt.call('ghostty_terminal_set', this.terminal, option('DEFAULT_CURSOR_STYLE'), this.scratch));
+    } finally { rt.free(colors, PALETTE_BYTES); }
+    this.bold = look?.bold ?? null;
+  }
+
+  /** «bold-color» as Ghostty applies it: the first eight colours become their bright ones, the plain text colour the given one. */
+  private boldColor(paletteIndex: number, foreground: GhosttyColor, plain: GhosttyColor, palette: () => Uint8Array): GhosttyColor {
+    if (!this.bold) return foreground;
+    if (paletteIndex >= 0) { if (paletteIndex > 7) return foreground; const at = (paletteIndex + 8) * 3, all = palette(); return { r: all[at]!, g: all[at + 1]!, b: all[at + 2]! }; }
+    return this.bold !== 'bright' && foreground.r === plain.r && foreground.g === plain.g && foreground.b === plain.b ? this.bold : foreground;
+  }
+
+  /** The 256 colours as they are now. */
+  private currentPalette(): Uint8Array {
+    const pointer = this.rt.alloc(PALETTE_BYTES);
+    try {
+      this.ok('ghostty_render_state_get(palette)', this.rt.call('ghostty_render_state_get', this.renderState, this.k.rs('COLOR_PALETTE'), pointer));
+      return this.rt.bytes(pointer, PALETTE_BYTES).slice();
+    } finally { this.rt.free(pointer, PALETTE_BYTES); }
+  }
+
   snapshot(): GhosttySnapshot {
     this.ensureActive();
     const rt = this.rt;
@@ -400,6 +472,12 @@ export class GhosttyTerminalCore {
     const cursorX = cursorInViewport ? this.stateU16(k.rs('CURSOR_VIEWPORT_X')) : -1;
     const cursorY = cursorInViewport ? this.stateU16(k.rs('CURSOR_VIEWPORT_Y')) : -1;
     const cursorVisible = cursorInViewport && this.stateBool(k.rs('CURSOR_VISIBLE'));
+    const cursorColor = this.stateBool(k.rs('COLOR_CURSOR_HAS_VALUE')) ? this.stateColor(k.rs('COLOR_CURSOR')) : null;
+    rt.view().setUint32(this.scratch, 0, true);
+    this.ok('ghostty_render_state_get(cursor style)', rt.call('ghostty_render_state_get', this.renderState, k.rs('CURSOR_VISUAL_STYLE'), this.scratch));
+    const cursorShape = this.cursorShapes.get(rt.view().getUint32(this.scratch, true)) ?? 'block';
+    let palette: Uint8Array | undefined;
+    const paletteNow = (): Uint8Array => (palette ??= this.currentPalette());
     rt.view().setUint32(this.scratch, 0, true);
     this.ok('ghostty_terminal_get(active screen)', rt.call('ghostty_terminal_get', this.terminal, k.term('ACTIVE_SCREEN'), this.scratch));
     const alternateScreen = rt.view().getUint32(this.scratch, true) !== 0;
@@ -408,10 +486,10 @@ export class GhosttyTerminalCore {
     const iterator = rt.view().getUint32(this.rowIteratorSlot, true);
     const rowData: GhosttyRow[] = [];
     while (rowData.length < rows && rt.call('ghostty_render_state_row_iterator_next', iterator) !== 0) {
-      rowData.push(this.readRow(iterator, cols, foreground, background));
+      rowData.push(this.readRow(iterator, cols, foreground, background, paletteNow));
     }
     while (rowData.length < rows) rowData.push(emptyRow(cols, foreground, background));
-    return { cols, rows, foreground, background, cursorX, cursorY, cursorVisible, alternateScreen, rowData };
+    return { cols, rows, foreground, background, cursorX, cursorY, cursorVisible, cursorColor, cursorShape, alternateScreen, rowData };
   }
 
   dispose(): void {
@@ -435,7 +513,7 @@ export class GhosttyTerminalCore {
     rt.free(this.scratch, SCRATCH_BYTES);
   }
 
-  private readRow(iterator: number, cols: number, defaultFg: GhosttyColor, defaultBg: GhosttyColor): GhosttyRow {
+  private readRow(iterator: number, cols: number, defaultFg: GhosttyColor, defaultBg: GhosttyColor, palette: () => Uint8Array): GhosttyRow {
     const rt = this.rt;
     const k = this.k;
     this.ok('ghostty_render_state_row_get(cells)', rt.call('ghostty_render_state_row_get', iterator, k.row('CELLS'), this.rowCellsSlot));
@@ -455,15 +533,18 @@ export class GhosttyTerminalCore {
       rt.bytes(this.scratch, k.styleSize).fill(0);
       this.ok('row_cells_get(style)', rt.call('ghostty_render_state_row_cells_get', cellsIt, k.cell('STYLE'), this.scratch));
       const flags = rt.view().getUint16(this.scratch + k.styleFlags, true);
+      const paletteIndex = rt.bytes(this.scratch + k.fgTag, 1)[0] === k.fromPalette ? rt.bytes(this.scratch + k.fgValue, 1)[0]! : -1;
       const bit = (lsb: number) => ((flags >> lsb) & 1) === 1;
       const underline = ((flags >> k.underlineLsb) & ((1 << k.underlineWidth) - 1)) !== 0;
       // Resolved colours (NO_VALUE = the default colour). The render state does not apply SGR 7, so
       // inverse swaps here and the renderer only ever draws resolved colours.
-      let background = this.cellColor(cellsIt, k.cell('BG_COLOR')) ?? defaultBg;
+      const own = this.cellColor(cellsIt, k.cell('BG_COLOR'));
+      let background = own ?? defaultBg;
       let foreground = this.cellColor(cellsIt, k.cell('FG_COLOR')) ?? defaultFg;
+      if (bit(k.bold)) foreground = this.boldColor(paletteIndex, foreground, defaultFg, palette);
       const inverse = bit(k.inverse);
       if (inverse) [foreground, background] = [background, foreground];
-      cells.push({ text, wide, foreground, background, bold: bit(k.bold), italic: bit(k.italic), underline, inverse });
+      cells.push({ text, wide, foreground, background, bold: bit(k.bold), italic: bit(k.italic), underline, inverse, faint: bit(k.faint), ownBackground: own !== null });
     }
     while (cells.length < cols) cells.push(emptyCell(defaultFg, defaultBg));
     return { cells, text: cells.map((c) => (c.wide === 2 ? '' : c.text || ' ')).join('').trimEnd() };

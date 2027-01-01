@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-RESUMED-BODY-TAKES-MAIN-IN-FIRST": {
+      "expect": "green",
+      "greenSince": "A-RESUMED-BODY-TAKES-MAIN-IN-FIRST",
+      "reason": "A body that goes on from work parked 601 commits behind main starts on that work with the main HQ sent merged in, and the checks count from that merge; where the two meet in a file nothing is left half merged and the body's goal tells it to merge first, with the commit and the file."
+    }
+  }
+}

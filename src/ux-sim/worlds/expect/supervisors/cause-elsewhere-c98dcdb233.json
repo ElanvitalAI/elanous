@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-C98DCDB233": {
+      "expect": "green",
+      "greenSince": "Existing refusal replay and uncertain retirement fence",
+      "reason": "The existing scene retains the ready-refusal retry contract, while an uncertain in-flight retirement is not duplicated."
+    }
+  }
+}

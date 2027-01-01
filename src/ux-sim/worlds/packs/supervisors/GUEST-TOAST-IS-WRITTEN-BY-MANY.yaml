@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GUEST-TOAST-IS-WRITTEN-BY-MANY
+    module: src/ux-sim/sim-world/supervisors/GUEST-TOAST-IS-WRITTEN-BY-MANY.ts

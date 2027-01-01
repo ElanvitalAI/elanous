@@ -1,0 +1,19 @@
+schema: recipe@1
+kind: test
+id: vault-save-and-fill
+title: { en: Save a sign-in and fill it again, ko: 로그인 저장 후 다시 채우기 }
+why: A fictional sign-in is saved to the system key store, reloaded, filled, and verified by the page without exposing values.
+area: browser
+machines: [mac, windows]
+inputs: { address: { default: "http://127.0.0.1/" } }
+steps:
+  - { id: open, do: app.open, expect: { visible: { mark: desktop.view.more } } }
+  - { id: browser, do: click, target: { role: button, name: Browser }, expect: { visible: { role: textbox, name: Address } }, within_s: 20 }
+  - { id: navigate, do: type, target: { role: textbox, name: Address }, text: "${address}", expect: { visible: { role: button, name: "Prepare fictional sign-in" } }, within_s: 15 }
+  - { id: prepare, do: click, target: { role: button, name: "Prepare fictional sign-in" }, expect: { visible: { role: button, name: "Sign in" } } }
+  - { id: signin, do: click, target: { role: button, name: "Sign in" }, expect: { contains: "signed in" }, within_s: 10 }
+  - { id: save, do: click, target: { role: button, name: Save }, expect: { visible: { role: button, name: Reload } }, within_s: 10 }
+  - { id: reload, do: click, target: { role: button, name: Reload }, expect: { visible: { role: button, name: Compare } }, within_s: 15 }
+  - { id: fill, do: click, target: { role: button, name: Fill }, expect: { visible: { role: button, name: Compare } }, within_s: 10 }
+  - { id: compare, do: click, target: { role: button, name: Compare }, expect: { contains: "same as before" }, within_s: 10, shot: true }
+always: [ { do: app.close } ]

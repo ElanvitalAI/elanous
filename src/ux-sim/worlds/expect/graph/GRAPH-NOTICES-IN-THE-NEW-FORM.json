@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/GRAPH-NOTICES-IN-THE-NEW-FORM": {
+      "expect": "green",
+      "greenSince": "2026-12-31 GRAPH-NOTICES-IN-THE-NEW-FORM",
+      "reason": "A customer's graph in the new form waits for a yes, and another one fails. The person gets one notice for each, and a notice that cannot go out does not stop the graph."
+    }
+  }
+}

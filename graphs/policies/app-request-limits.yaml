@@ -1,0 +1,6 @@
+version: 1
+# Default per-minute ceilings; individual applications may only lower them.
+visitorPerMinute: 60
+appPerMinute: 600
+# Bound per-app memory when visitors vary their transport addresses.
+maxVisitors: 10000

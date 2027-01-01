@@ -145,7 +145,7 @@ test('auto-follow advances with the run list; manual choice pins and can return 
   expect(root!.root.findByType('select').props.value).toBe('run-latest');
 
   await act(async () => {
-    root!.root.findByProps({ 'aria-label': '최신 런 자동 따라가기' }).props.onClick();
+    root!.root.findByProps({ 'aria-label': '최신 실행 자동 따라가기' }).props.onClick();
     root!.update(treeElement());
     await Bun.sleep(40);
   });

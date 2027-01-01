@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: WHAT-I-ALLOWED
+    module: src/ux-sim/sim-world/nexus/what-i-allowed.ts

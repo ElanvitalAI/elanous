@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/GRAPH-UNIT-SIM-DEVICE": {
+      "expect": "green",
+      "greenSince": "ELEVEN-OLD-GRAPHS-CARRIED",
+      "reason": "The graph simulation device runs a unit and observes its input."
+    },
+    "graph/GRAPH-BUILD-SIM-DEVICE": {
+      "expect": "green",
+      "reason": "The real Play runner executes the bundled DSP supply-refill graph using simulated boundaries.",
+      "greenSince": "WEAVE-PLAY-FAKE-WORLD-ONE-part"
+    },
+    "graph/GOAL-WEAVE-PLAY-LLM-CASSETTE-PROOF": {
+      "expect": "green",
+      "reason": "The real Weave Play door stubs a missing cassette and replays a recorded response.",
+      "greenSince": "WEAVE-PLAY-LLM-CASSETTE"
+    },
+    "graph/WEAVE-PLAY-LLM-CASSETTE": {
+      "expect": "green",
+      "reason": "The isolated CLI stubs missing recordings, replays recorded text and rejects invalid Plays.",
+      "greenSince": "WEAVE-PLAY-LLM-CASSETTE"
+    }
+  }
+}

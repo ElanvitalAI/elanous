@@ -31,8 +31,12 @@ export function createAppSimulationRoute(input: {
   readonly appSourceRoot?: (appSlug: string) => string;
   /** Uses the same source snapshot fingerprint as live promotion. */
   readonly fingerprintApp?: (appSlug: string) => string;
+  /** Includes built assets; changes while a simulation runs invalidate its receipt. */
+  readonly fingerprintArtifact?: (appSlug: string) => string;
+  /** Preserve the exact static build while the same source lock still protects the simulation. */
+  readonly savePreviewSnapshot?: (appSlug: string, sourceFingerprint: string) => void | Promise<void>;
   readonly withSourceLock?: <T>(appSlug: string, run: (assertHeld: () => void) => T | Promise<T>) => Promise<T>;
-  readonly runDeclaredSimulation?: (appSlug: string) => Promise<AppSimulationRun>;
+  readonly runDeclaredSimulation?: (appSlug: string, appDirectory?: string) => Promise<AppSimulationRun>;
   readonly runSimulation?: (appSlug: string) => AppSimulationResult | Promise<AppSimulationResult>;
   readonly observeError?: (error: unknown) => void;
 }): (request: Request) => Promise<Response | undefined> {
@@ -46,6 +50,7 @@ export function createAppSimulationRoute(input: {
     try {
       const run = async (assertLockHeld: () => void = () => undefined) => {
         const beforeFingerprint = input.fingerprintApp?.(appSlug);
+        const beforeArtifact = input.fingerprintArtifact?.(appSlug);
         const sourceRoot = input.appSourceRoot?.(appSlug);
         const parsedSourceManifest = sourceRoot
           ? parseAppManifest(readFileSync(join(sourceRoot, 'app.yaml'), 'utf8'))
@@ -56,22 +61,28 @@ export function createAppSimulationRoute(input: {
           ? (manifest.simulate as { scenarios?: unknown }).scenarios : undefined;
         const declaredRun = !input.runSimulation && Array.isArray(declaredScenarios) && declaredScenarios.length > 0
           ? input.runDeclaredSimulation
-            ? await input.runDeclaredSimulation(appSlug)
-            : await runDeclaredAppSimulation({ manifest: manifest! })
+            ? await input.runDeclaredSimulation(appSlug, sourceRoot)
+            : await runDeclaredAppSimulation({ manifest: manifest!, ...(sourceRoot ? { appDirectory: sourceRoot } : {}) })
           : undefined;
         const rawResult = declaredRun
           ? flattenDeclaredRun(declaredRun)
           : await (input.runSimulation ?? runRegisteredAppSimulation)(appSlug);
         const afterFingerprint = input.fingerprintApp?.(appSlug);
-        if (beforeFingerprint !== afterFingerprint) throw new Error('app source changed during simulation');
+        if (beforeFingerprint !== afterFingerprint || beforeArtifact !== input.fingerprintArtifact?.(appSlug)) throw new Error('app source or artifact changed during simulation');
         const result = {
           runId: rawResult.runId,
           events: rawResult.events.filter(event => event.appId === appSlug),
           receipts: rawResult.receipts.filter(receipt => receipt.appId === appSlug)
-            .map(receipt => beforeFingerprint === undefined ? receipt : { ...receipt, appFingerprint: beforeFingerprint }),
+            .map(receipt => ({ ...receipt, ...(beforeFingerprint === undefined ? {} : { appFingerprint: beforeFingerprint }),
+              ...(beforeArtifact === undefined ? {} : { artifactFingerprint: beforeArtifact }) })),
         };
         if (!result.events.length || !result.receipts.length) throw new Error('simulation omitted requested app evidence');
         assertLockHeld();
+        if (beforeFingerprint && input.savePreviewSnapshot && result.receipts.every(receipt => receipt.outcome === 'passed')) {
+          await input.savePreviewSnapshot(appSlug, beforeFingerprint);
+          assertLockHeld();
+          if (input.fingerprintApp?.(appSlug) !== beforeFingerprint) throw new Error('app source changed while saving preview');
+        }
         if (declaredRun && beforeFingerprint && input.appSourceRoot) {
           const proofReceiptId = result.receipts[0]!.id;
           input.store.recordWithConceptProof(result, proofReceiptId, storedReceipt => buildConceptProofReceipt({

@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: APPW-RUNS-DOCUMENT
+    module: src/ux-sim/sim-world/nexus/appw-runs-document.ts

@@ -160,6 +160,9 @@ describe('LOOP-AGENT-ADMISSION-GATE policy & 5 criteria', () => {
     // 4-index overlap: clone existing run-doctor job under a new id → rejected on four_index_overlap
     const repoIndex = collectRepoAdmissionIndex(REPO);
     const runDocYaml = readFileSync(join(REPO, 'graphs/loop-agents/run-doctor/agent.yaml'), 'utf8');
+    const original = evaluateLoopAgentAdmission('run-doctor', runDocYaml, p, repoIndex);
+    expect(original.allowed).toBe(true);
+    expect(original.overlaps).toEqual([]);
     const dup = evaluateLoopAgentAdmission('run-doctor-clone', runDocYaml, p, repoIndex);
     expect(dup.allowed).toBe(false);
     expect(dup.failedCriteria).toContain('four_index_overlap');

@@ -27,6 +27,7 @@ import {
 
 import { isOperationalConfigAndState } from '../../config.js';
 import { shareUniverse } from './test-universe-share.js';
+import { visitorDoorAnswers, visitorDoorPort } from '../api/visitor-door.js';
 
 export type ShareTailnetValue = 'ask' | 'enabled' | 'disabled';
 
@@ -127,7 +128,7 @@ export async function runPwaSharePrompt(
     built = true;
   }
 
-  out.log(`  → tailscale serve --bg --tls-terminated-tcp ${port} tcp://localhost:${port}`);
+  out.log(`  → tailscale serve --bg --tls-terminated-tcp ${port} tcp://localhost:${visitorDoorPort(port)}`);
   debug.log('nexus.pwa-share', 'port-resolved', { port, source: 'bound' });
   const serveResult = await deps.serveFn(probe.binary ?? 'tailscale', port);
   if (serveResult.exitCode !== 0) {
@@ -163,14 +164,29 @@ export async function runPwaSharePrompt(
  *  `pwa-start` / `pwa-share` and their tests do not move. */
 export type ServeMountResult = { exitCode: number; ladderExhausted?: boolean };
 
+let operationalShareCheckForTesting: (() => boolean) | undefined;
+
+/** Test seam for unit tests running under `preload-isolation` (which forces a non-prod state root). */
+export function setOperationalShareCheckForTesting(fn: (() => boolean) | undefined): void {
+  operationalShareCheckForTesting = fn;
+}
+
 async function serveViaMount(
   binary: string,
   port: number,
   useSudo: true | undefined,
 ): Promise<ServeMountResult> {
-  const universe = shareUniverse();
-  if (universe !== 'prod' || !isOperationalConfigAndState()) {
-    try { debug.log('nexus.pwa-share', 'serve-refused', { universe, reason: 'non-operational-root' }); } catch { /* keep the refusal */ }
+  const isOperational = operationalShareCheckForTesting
+    ? operationalShareCheckForTesting()
+    : shareUniverse() === 'prod' && isOperationalConfigAndState();
+  if (!isOperational) {
+    try { debug.log('nexus.pwa-share', 'serve-refused', { universe: shareUniverse(), reason: 'non-operational-root' }); } catch { /* keep the refusal */ }
+    return { exitCode: 1 };
+  }
+  // Sharing leads to the door where everybody needs the key, never to the owner's own (visitor-door.ts).
+  if (!await visitorDoorAnswers(port)) {
+    try { debug.log('nexus.pwa-share', 'serve-refused', { port, reason: 'visitor-door-shut' }); } catch { /* keep the refusal */ }
+    console.error('elanous share: the running Elanous has no door for visitors. Start it again: `elanous nexus stop && elanous nexus run`. A headquarters with its own Tailnet policy keeps its gate and is not shared this way.');
     return { exitCode: 1 };
   }
   const { mountTailscaleServe } = await import('../../cli/tailscale-serve.js');
@@ -184,7 +200,7 @@ async function serveViaMount(
   // `false` is never passed — that would drop the sudo retry.
   const res = await mountTailscaleServe({
     mode: { kind: 'tls-tcp', port },
-    upstreamPort: port,
+    upstreamPort: visitorDoorPort(port),
     ...(useSudo === undefined ? {} : { useSudo }),
     probeFn: async () => ({
       installed: true,

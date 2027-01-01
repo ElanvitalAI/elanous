@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: STUDIO-ADDS-ACTIONS
+    module: src/ux-sim/sim-world/nexus/studio-adds-actions.ts

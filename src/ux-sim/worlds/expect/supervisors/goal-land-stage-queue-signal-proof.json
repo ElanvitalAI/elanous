@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-STAGE-QUEUE-SIGNAL-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The real train service publishes queue demand to stage slots: distinct waiting PRs are counted once, a previously unnecessary remote host opens when the land cap rises, and an empty queue holds the cap."
+    }
+  }
+}

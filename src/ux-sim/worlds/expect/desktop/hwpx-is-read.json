@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/HWPX-IS-READ": {
+      "expect": "green",
+      "reason": "The chat Read path receives ordered HWPX table content and legacy HWP conversion guidance.",
+      "productFiles": ["src/boot/daemon-tools/read.ts", "src/extractors.ts", "src/extractors-hwpx.ts"],
+      "greenSince": "2026-12-29"
+    }
+  }
+}

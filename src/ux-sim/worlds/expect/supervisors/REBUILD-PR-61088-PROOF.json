@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-61088-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The W4 landing-lane repair boundary launches eligible repairs once on readable lanes and holds protected or unreadable lanes."
+    }
+  }
+}

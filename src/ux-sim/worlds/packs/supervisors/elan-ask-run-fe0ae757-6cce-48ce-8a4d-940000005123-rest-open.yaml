@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: ELAN-ASK-RUN-FE0AE757-6CCE-48CE-8A4D-940000005123-REST-OPEN
+    module: src/ux-sim/sim-world/supervisors/elan-ask-run-fe0ae757-6cce-48ce-8a4d-940000005123-rest-open.ts

@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-LIVE-LINE-COMES-BACK": {
+      "expect": "green",
+      "reason": "The shipped page code holds one line for the list of chats, the account and what the AI is doing; cut, it comes back by itself and the list and the account are asked once.",
+      "productFiles": [
+        "apps/pwa/src/lib/live-events.ts",
+        "apps/pwa/src/lib/daemon-client.ts"
+      ],
+      "greenSince": "2026-12-29"
+    }
+  }
+}

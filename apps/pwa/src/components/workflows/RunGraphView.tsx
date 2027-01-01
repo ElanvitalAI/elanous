@@ -18,6 +18,7 @@ import {
 } from './run-overlay';
 import { TIDY_EDGE_TYPES } from './TidyEdge';
 import { RunGraphShowcase } from './RunGraphShowcase';
+import { QualityBoard } from './QualityBoard';
 import {
   CORE_GRAPH_KINDS,
   addRunGraphEdge,
@@ -56,35 +57,35 @@ function RunNode({ data }: NodeProps) {
         <Handle key={id} id={id} type="target" position={Position.Left} className="!pointer-events-none !opacity-0"
           style={{ top: `${((index + 1) / (node.inputHandles.length + 1)) * 100}%` }} />
       ))}
-      <div className="flex items-center gap-1 text-[10px] text-text-tertiary">
+      <div className="flex items-center gap-1 text-[11px] text-text-tertiary">
         <span>{node.kind}</span>
         {node.entry && <span className="rounded bg-success/15 px-1 text-success">entry</span>}
         {node.terminal && <span className="rounded bg-accent/15 px-1 text-accent">terminal</span>}
       </div>
       <div className="font-mono text-xs font-semibold text-text-primary">{node.label}</div>
-      <div className="max-w-[170px] truncate text-[10px] text-text-tertiary" title={node.recipe}>
+      <div className="max-w-[170px] truncate text-[11px] text-text-tertiary" title={node.recipe}>
         {node.recipe} · max {node.maxVisits}
       </div>
       {node.outcomes.length > 0 && (
-        <div className="max-w-[170px] truncate text-[10px] text-text-tertiary" title={node.outcomes.join(' · ')}>
+        <div className="max-w-[170px] truncate text-[11px] text-text-tertiary" title={node.outcomes.join(' · ')}>
           {node.outcomes.join(' · ')}
         </div>
       )}
-      {run && <div className="max-w-[170px] whitespace-normal break-words text-[10px] font-semibold text-text-primary" data-testid={`run-badge-${node.label}`}>{nodeBadgeText(run)}</div>}
-      {run && stoppedReason(run) && <div className="max-w-[170px] break-words text-[10px] text-text-secondary" data-testid={`run-stop-reason-${node.label}`}>
+      {run && <div className="max-w-[170px] whitespace-normal break-words text-[11px] font-semibold text-text-primary" data-testid={`run-badge-${node.label}`}>{nodeBadgeText(run)}</div>}
+      {run && stoppedReason(run) && <div className="max-w-[170px] break-words text-[11px] text-text-secondary" data-testid={`run-stop-reason-${node.label}`}>
         {stoppedReason(run)}
       </div>}
-      {run?.road && <div className="max-w-[170px] break-words text-[10px] text-text-secondary" data-testid={`run-road-${node.label}`}>
+      {run?.road && <div className="max-w-[170px] break-words text-[11px] text-text-secondary" data-testid={`run-road-${node.label}`}>
         {run.road.road === 'api' ? 'API' : run.road.road === 'browser' ? 'Browser' : 'Screen'} · {run.road.reason}
       </div>}
       {appended && (
-        <div className="max-w-[170px] truncate text-[10px]" style={{ color: APPENDED_COLOR }} title={`${appended.who} · ${appended.why}`}
+        <div className="max-w-[170px] truncate text-[11px]" style={{ color: APPENDED_COLOR }} title={`${appended.who} · ${appended.why}`}
           data-testid={`run-append-${node.label}`}>
           {appended.badge} 런 중 생김 · {appended.who} · {appended.why}
         </div>
       )}
       {run?.organ && (
-        <div className="flex max-w-[170px] items-center gap-1 text-[10px] text-text-secondary" data-testid={`run-organ-${node.label}`}>
+        <div className="flex max-w-[170px] items-center gap-1 text-[11px] text-text-secondary" data-testid={`run-organ-${node.label}`}>
           <span className="truncate">{organBadgeText(run.organ)}</span>
           {node.onOpenStage && <button type="button" className="nodrag rounded border border-border px-1" onClick={(event) => { event.stopPropagation(); node.onOpenStage?.(); }}>Open Elan stage</button>}
         </div>
@@ -180,6 +181,7 @@ export function RunGraphView({ palette: sharedPalette, initialGraphId, onNewGrap
   const [runIndex, setRunIndex] = useState(0);
   const [cut, setCut] = useState<number | null>(null);
   const [stageNode, setStageNode] = useState<string | null>(null);
+  const [diagnostic, setDiagnostic] = useState<{ graph: string; run: string; node: string; seq: number } | null>(null);
   // Any change of the shown graph (list click · clone · first load) starts again at its newest run, whole ledger.
   const [runScope, setRunScope] = useState<string | null>(selected);
   if (runScope !== selected) { setRunScope(selected); setRunIndex(0); setCut(null); setStageNode(null); }
@@ -216,6 +218,9 @@ export function RunGraphView({ palette: sharedPalette, initialGraphId, onNewGrap
   const runPick = useMemo(() => displayGraph && ledger ? pickRunGraph(ledger, graphVersions ?? {}, displayGraph, currentVersion) : null,
     [displayGraph, ledger, graphVersions, currentVersion]);
   const versionMissing = runPick !== null && runPick.newerDraft && !runPick.pinned;
+  const diagnosticBadge = diagnostic && diagnostic.graph === selected && diagnostic.run === ledger?.runId && !versionMissing
+    ? overlay?.nodes[diagnostic.node] : undefined;
+  const shownDiagnostic = diagnosticBadge?.state === 'failed' && diagnosticBadge.seq === diagnostic?.seq ? diagnosticBadge : undefined;
   const runGraph = useMemo(() => {
     if (!displayGraph || !ledger || !overlay || !runPick || versionMissing) return displayGraph;
     const base = runPick.graph;
@@ -337,7 +342,7 @@ export function RunGraphView({ palette: sharedPalette, initialGraphId, onNewGrap
               aria-current={selected === graph.id ? 'true' : undefined}
               className={`w-full px-3 py-2 text-left text-xs hover:bg-surface-elevated ${selected === graph.id ? 'bg-accent/15 text-text-primary' : 'text-text-secondary'}`}>
               <span className="block font-mono">{graph.id}</span>
-              <span className="text-[10px] text-text-tertiary">
+              <span className="text-[11px] text-text-tertiary">
                 {graph.nodeCount} nodes · {graph.source === 'mine' ? '내 그래프' : 'core'} · {graph.editable ? '편집' : '읽기 전용'}
               </span>
             </button>
@@ -373,7 +378,7 @@ export function RunGraphView({ palette: sharedPalette, initialGraphId, onNewGrap
                 className="rounded border border-border px-2 py-1 text-xs">되돌리기</button>
               <button type="button" onClick={() => restore('redo')} disabled={!history.canRedo || currentYaml === null || save.isPending}
                 className="rounded border border-border px-2 py-1 text-xs">다시 실행</button>
-              <label className="text-[10px] text-text-tertiary">kind
+              <label className="text-[11px] text-text-tertiary">kind
                 <select aria-label="노드 kind" value={selectedKind} onChange={(event) => setKind(event.target.value)} className="ml-1 text-xs">
                   {palette.map((entry) => <option key={`${entry.plugin ?? 'core'}:${entry.kind}`} value={entry.kind}>{entry.kind}{entry.plugin ? ` · ${entry.plugin}` : ''}</option>)}
                 </select>
@@ -396,7 +401,7 @@ export function RunGraphView({ palette: sharedPalette, initialGraphId, onNewGrap
                 setRunGraphNodeRecipe(doc, nodeId, recipe);
                 return writeRunGraphYaml(doc);
               })}>kind/recipe</button>
-              {formNodeId && <label className="text-[10px] text-text-tertiary">실패 시 다음 노드
+              {formNodeId && <label className="text-[11px] text-text-tertiary">실패 시 다음 노드
                 <select aria-label="실패 시 다음 노드" value={failTarget} disabled={failBlocked !== null} title={failBlocked ?? undefined} onChange={(event) => edit((text) => {
                   const doc = readRunGraphYaml(text);
                   setRunGraphFailTarget(doc, formNodeId, event.target.value || null);
@@ -443,7 +448,7 @@ export function RunGraphView({ palette: sharedPalette, initialGraphId, onNewGrap
         {!editable && flat.isError && <p role="alert" className="p-4 text-xs text-error">정적 그래프를 불러오지 못했습니다.</p>}
         {runChoices && runChoices.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1 text-xs" data-testid="run-overlay-bar">
-            <label className="text-[10px] text-text-tertiary">지난 런
+            <label className="text-[11px] text-text-tertiary">지난 런
               <select aria-label="지난 런 되감기" value={runIndex} onChange={(event) => { setRunIndex(Number(event.target.value)); setCut(null); setStageNode(null); }} className="ml-1 text-xs">
                 {runChoices.map((run, index) => <option key={run.runId} value={index}>{run.runId}{run.startedAt ? ` · ${run.startedAt}` : ''}</option>)}
               </select>
@@ -454,7 +459,7 @@ export function RunGraphView({ palette: sharedPalette, initialGraphId, onNewGrap
             {feedLedger.data?.recordNotice && <span role="status" data-testid="run-record-notice" className="text-warning">{feedLedger.data.recordNotice}</span>}
             {feedLedger.isLoading && <span role="status" className="text-text-tertiary">원장 읽는 중…</span>}
             {overlay && stops.length > 1 && (
-              <label className="text-[10px] text-text-tertiary">걸음
+              <label className="text-[11px] text-text-tertiary">걸음
                 <input type="range" aria-label="걸음 되감기" min={0} max={stops.length - 1}
                   value={Math.max(0, stops.findIndex((seq) => seq >= overlay.upto))}
                   onChange={(event) => { const seq = stops[Number(event.target.value)]!; setCut(seq >= overlay.lastSeq ? null : seq); setStageNode(null); }}
@@ -465,6 +470,7 @@ export function RunGraphView({ palette: sharedPalette, initialGraphId, onNewGrap
             {overlay && overlay.appended.length > 0 && <span style={{ color: APPENDED_COLOR }}>런 중 생김 {overlay.appended.length}</span>}
           </div>
         )}
+        {feedList.data?.id === selected && <QualityBoard key={`quality-${selected}`} runs={feedList.data.runs} unreadable={feedList.data.unreadable} />}
         {ledger?.graphWarnings?.length ? (
           <div role="status" data-testid="run-graph-warnings" className="border-b border-border px-3 py-1 text-xs text-warning">
             {ledger.graphWarnings.map((warning, index) => <p key={`${warning.path}-${index}`}>{warning.path}: {warning.message}</p>)}
@@ -479,23 +485,33 @@ export function RunGraphView({ palette: sharedPalette, initialGraphId, onNewGrap
         )}
         {flow && (
           <ReactFlow key={selected ?? ''} nodes={nodes}
-            onNodeClick={editable || nodes.some((node) => node.data.onOpenStage) ? (_event, selectedNode) => {
+            onNodeClick={editable || nodes.some((node) => node.data.onOpenStage || node.data.run?.state === 'failed') ? (_event, selectedNode) => {
+              const badge = overlay?.nodes[selectedNode.id];
+              if (badge?.state === 'failed' && selected && ledger && !versionMissing) {
+                setDiagnostic({ graph: selected, run: ledger.runId, node: selectedNode.id, seq: badge.seq });
+                return;
+              }
               if (editable) setNodeId(selectedNode.id);
               (selectedNode.data as RunNodeView | undefined)?.onOpenStage?.();
             } : undefined}
             edges={edges} nodeTypes={NODE_TYPES} edgeTypes={TIDY_EDGE_TYPES} fitView
-            nodesDraggable={false} nodesConnectable={false} elementsSelectable={editable}
-            edgesReconnectable={false} deleteKeyCode={null} nodesFocusable={editable} edgesFocusable={false}
+            nodesDraggable={false} nodesConnectable={false} elementsSelectable={editable || nodes.some((node) => node.data.run?.state === 'failed')}
+            edgesReconnectable={false} deleteKeyCode={null} nodesFocusable={editable || nodes.some((node) => node.data.run?.state === 'failed')} edgesFocusable={false}
             defaultEdgeOptions={EDGE_OPTIONS}
             className="!bg-surface">
             <Background />
             <Controls showInteractive={false} />
           </ReactFlow>
         )}
+        {shownDiagnostic && <section data-testid="run-step-diagnostic" aria-label="Step diagnostic" className="border-t border-border p-3 text-xs">
+          <strong>{shownDiagnostic.node}</strong>
+          <p>{shownDiagnostic.reason?.trim() || 'No diagnostic recorded.'}</p>
+          <button type="button" onClick={() => setDiagnostic(null)}>Close</button>
+        </section>}
         {stage && stagePolicy && (
           <section aria-label="Elan stage" className="absolute inset-0 z-10 flex flex-col overflow-auto bg-surface">
             <button type="button" className="self-end px-3 py-2 text-xs" onClick={() => setStageNode(null)}>Back to canvas</button>
-            <ElanStage key={`${stage.organ}:${stage.gen}`} project={null} replay={{ state: stage, policy: stagePolicy }} />
+            <ElanStage key={`${stage.organ}:${stage.gen}`} replay={{ state: stage, policy: stagePolicy }} />
           </section>
         )}
         </>

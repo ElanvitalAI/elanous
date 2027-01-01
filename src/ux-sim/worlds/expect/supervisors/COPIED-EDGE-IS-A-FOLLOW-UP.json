@@ -4,7 +4,7 @@
     "supervisors/COPIED-EDGE-IS-A-FOLLOW-UP": {
       "expect": "green",
       "greenSince": "2026-12-28",
-      "reason": "A row that three cells share is left to a follow-up named in the signature; an unmeasured promise, an unmeasured edge of its own and a deleting promise stay unsigned."
+      "reason": "A row that three cells share is left to a follow-up named in the signature; an edge of its own that the reader does not see measured is named there too. An unmeasured promise and a deleting promise stay unsigned."
     }
   }
 }

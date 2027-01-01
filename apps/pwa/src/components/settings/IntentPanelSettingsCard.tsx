@@ -23,6 +23,8 @@ import {
   subscribeIntentPanelDisplayMode,
   type IntentPanelDisplayMode,
 } from '@/components/intent-panel/intent-panel-storage';
+import { useWords } from '@/lib/screen-words';
+import { SettingsCard } from './SettingsCard';
 
 interface ModeOption {
   value: IntentPanelDisplayMode;
@@ -33,22 +35,23 @@ interface ModeOption {
 const OPTIONS: readonly ModeOption[] = [
   {
     value: 'fixed',
-    label: '고정 (Fixed)',
-    blurb: '입력 바 위에 항상 표시. 키보드 위주 dogfood 에 좋음.',
+    label: 'Always',
+    blurb: 'Stays above the message box.',
   },
   {
     value: 'popup',
-    label: '팝업 (Popup)',
-    blurb: '턴이 끝날 때마다 잠깐 (~6초) 나타나고 자동 dismiss. 모바일 화면 절약.',
+    label: 'For a moment',
+    blurb: 'Comes up for about 6 seconds after each answer, then goes away.',
   },
   {
     value: 'off',
-    label: '끔 (Off)',
-    blurb: '완전 숨김. 입력만으로 진행하고 싶을 때.',
+    label: 'Never',
+    blurb: 'Hidden. You only type.',
   },
 ];
 
 export function IntentPanelSettingsCard() {
+  const t = useWords();
   const [mode, setMode] = useState<IntentPanelDisplayMode>('fixed');
   // Hydration safety — start with the SSR default, sync from
   // localStorage on mount + cross-tab via storage events. Same
@@ -66,24 +69,19 @@ export function IntentPanelSettingsCard() {
   };
 
   return (
-    <section
+    <SettingsCard
       data-testid="intent-panel-settings"
-      className="rounded-lg border bg-card p-4 shadow-sm"
+      title={t('Suggested next steps')}
+      lead={t('When the six suggestion buttons are shown in the showroom.')}
     >
-      <header className="space-y-1">
-        <h2 className="text-sm font-medium">Intent Panel</h2>
-        <p className="text-xs text-muted-foreground">
-          Showroom 의 intent 6-button 패널 표시 방식을 선택합니다.
-        </p>
-      </header>
-      <div role="radiogroup" aria-label="intent panel display mode" className="mt-3 space-y-2">
+      <div role="radiogroup" aria-label={t('Suggested next steps')} className="space-y-1">
         {OPTIONS.map((opt) => {
           const active = mounted && mode === opt.value;
           return (
             <label
               key={opt.value}
               data-testid={`intent-panel-mode-${opt.value}`}
-              className="flex cursor-pointer items-start gap-3 rounded-md border border-border/60 p-3 hover:border-border"
+              className="flex items-start gap-2 text-sm"
               data-active={active ? 'true' : 'false'}
             >
               <input
@@ -92,16 +90,15 @@ export function IntentPanelSettingsCard() {
                 value={opt.value}
                 checked={active}
                 onChange={() => choose(opt.value)}
-                className="mt-0.5 h-4 w-4"
               />
-              <span className="flex flex-col gap-0.5">
-                <span className="text-sm font-medium">{opt.label}</span>
-                <span className="text-xs text-muted-foreground">{opt.blurb}</span>
+              <span>
+                {t(opt.label)}
+                <span className="block text-xs text-muted-foreground">{t(opt.blurb)}</span>
               </span>
             </label>
           );
         })}
       </div>
-    </section>
+    </SettingsCard>
   );
 }

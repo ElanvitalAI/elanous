@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ASKED-LOWER-THE-PRICE": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The simulated comparison routes the fictional pricing question through the fleet entry, keeps the rubric private, and checks a reasoned chair decision and a midpoint-only answer with a simulated judge. This expectation does not certify a live subscription measurement."
+    }
+  }
+}

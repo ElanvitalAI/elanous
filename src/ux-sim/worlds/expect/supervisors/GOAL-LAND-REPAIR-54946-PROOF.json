@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-54946-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-54946",
+      "reason": "PR #54946 coordinated retention proof passes in both scopes and a land tick accepts only one green same-head receipt."
+    }
+  }
+}

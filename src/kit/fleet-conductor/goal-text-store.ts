@@ -6,9 +6,10 @@
 // A: `packGoals` writes the file first and then gives the row without the text; `openGoals` puts the two fields back as values that are read from
 //    the file the first time somebody asks. A row that nobody asks about costs nothing, and a goal that comes back has its text again.
 // 세 얼굴: 관측 = `textFile` on the row and the file it names / 판단 근거 = the goal's status / 수복 = an unreadable file is said by name, the row
-// keeps the name of its file, and the goal reads as one without a text (it is written anew, never run with an empty one).
+// keeps the name of its file, and the goal reads as one without a text (it is written anew, never run with an empty one). A file that cannot be
+// written leaves the text in the ledger.
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { GoalRow, GoalStatus } from './graph-nodes.js';
 
@@ -31,8 +32,8 @@ const same = (a: Text, b: Text): boolean => a.goal === b.goal && JSON.stringify(
 function readText(dir: string, file: string, id: string): Text | null {
   try {
     const t = JSON.parse(readFileSync(join(dir, file), 'utf8')) as (Text & { id?: string }) | null;
-    if (t?.id === id) return t;
-    throw new Error('it is not the text of this goal');
+    if (t?.id === id && FIELDS.some(f => t[f] !== undefined)) return t;
+    throw new Error(t?.id === id ? 'the file has no text' : 'it is not the text of this goal');
   } catch (e) {
     console.error(`fleet-conductor: the text of ${id} is not readable (${file}): ${String(e).slice(0, 160)}`);
     return null;
@@ -70,8 +71,12 @@ export function packGoals(dir: string, goals: Goals): Goals {
     const file = goalTextFile(g.id), had = from === file ? readText(dir, file, g.id) : null;
     if (!had || !same(had, text)) {
       const path = join(dir, file), tmp = `${path}.${process.pid}.tmp`;
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(tmp, JSON.stringify({ id: g.id, ...text })); renameSync(tmp, path);
+      try { mkdirSync(dirname(path), { recursive: true }); writeFileSync(tmp, JSON.stringify({ id: g.id, ...text })); renameSync(tmp, path); }
+      catch (e) {   // no room or no right to write: the ledger keeps this text, and its other rows are saved
+        try { rmSync(tmp, { force: true }); } catch { /* the folder itself is not one */ }
+        console.error(`fleet-conductor: the text of ${g.id} stays in the ledger, its file could not be written (${file}): ${String(e).slice(0, 160)}`);
+        return [id, from ? { ...bare(g), ...text } : g];
+      }
     }
     return [id, bare(g, file)];
   }));

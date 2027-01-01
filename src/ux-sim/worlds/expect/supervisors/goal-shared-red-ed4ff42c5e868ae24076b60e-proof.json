@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-ED4FF42C5E868AE24076B60E-PROOF": {
+      "expect": "green",
+      "reason": "Eight live tasks in one session do not block the first task in another session.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

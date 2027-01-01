@@ -1217,6 +1217,8 @@ export interface HeadlessGoalLoopPtyResult {
   ptyId: string;
   /** why the supervisor brain could not go on (exitReason `supervisor-gone`) */
   supervisorGone?: string;
+  /** Terminal declaration made by this child, not a parent proxy or screen text. */
+  childTerminal?: { name: 'complete' } | { name: 'failed'; reason: string };
 }
 
 function signalNameOf(signal: number | undefined): string | null {
@@ -2221,6 +2223,7 @@ export async function runHeadlessGoalLoopPty(opts: HeadlessGoalLoopPtyOptions): 
     // ⚠️ `markerMentionedOnly` = 마커를 **담고는 있는데 선언은 아닌** 화면 — 이 결함의 서명이다.
     //    참인 채로 `exitReason:'completion-marker'` 가 나오면 부분일치 규칙이 어딘가 되살아난 것이다.
     const screenVerdict = { exitReason: resultExitReason, timedOut, reachedCompletion };
+    let childTerminal: HeadlessGoalLoopPtyResult['childTerminal'];
     try {
       const target = resolveLifecycleReadTarget(
         lifecycleReportPath,
@@ -2239,6 +2242,15 @@ export async function runHeadlessGoalLoopPty(opts: HeadlessGoalLoopPtyOptions): 
       }
       if (records.length === 0 && !emptyReason) emptyReason = 'no-records';
       const childState = childLifecycleState(records, executionId);
+      const terminal = records.map(({ record }) => record).filter(record =>
+        record.runId === runId && record.ptyId === executionId && record.subjectPtyId === executionId
+        && record.role === 'child' && record.class === 'progress'
+        && (record.name === 'complete' || record.name === 'failed')).at(-1);
+      if (terminal?.class === 'progress' && terminal.name === 'failed') {
+        childTerminal = { name: 'failed', reason: terminal.payload.reason };
+      } else if (terminal?.class === 'progress' && terminal.name === 'complete') {
+        childTerminal = { name: 'complete' };
+      }
       // ⛔ 발행은 «막지 않는다» — publishParentTerminalLifecycle 자체가 관측을 낸다
       //   (`headless.parent-terminal-published` / `…-suppressed`)이고, 타임아웃·중단 시의
       //   parent-proxy terminal 을 버스 소비자가 기다린다. 호출을 통째로 건너뛰면 그 관측이 사라진다
@@ -2284,7 +2296,7 @@ export async function runHeadlessGoalLoopPty(opts: HeadlessGoalLoopPtyOptions): 
       markerMentionedOnly: mentionsMarkerWithoutDeclaring(transcript),
     });
     return { ok: true, reachedCompletion, transcript, toolCalls, timedOut, exitReason: resultExitReason, exitCode: h.exitCode, ptyId,
-      ...(supervisorGone === undefined ? {} : { supervisorGone }) };
+      ...(supervisorGone === undefined ? {} : { supervisorGone }), ...(childTerminal ? { childTerminal } : {}) };
   } catch (error) {
     emitDone({
       ptyId, reachedCompletion: false, timedOut: false,

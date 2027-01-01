@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CONDUCTOR-BAR-KOREAN": {
+      "expect": "green",
+      "reason": "ELAN-ASK-RUN-47D18494-970B-45D5-9D12-0C2F877891E0-3: ConductorBar labels, placeholders, cell counts, and conductor-view stateWord values render Korean in ko-KR and retain English in en-US.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

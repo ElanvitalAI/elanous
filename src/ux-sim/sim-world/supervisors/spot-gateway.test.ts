@@ -25,6 +25,7 @@ test('gateway launch uses no tailnet or worker SSH, heartbeat owns readiness and
       get-caller-identity) echo 111111111111 ;;
       describe-security-groups) cat "$HOME/group" ;;
       describe-images) echo ami-1234 ;;
+      get-managed-prefix-list-entries) echo '{"Entries":[{"Cidr":"192.0.2.0/24"},{"Cidr":"198.51.100.0/23"}]}' ;;
       run-instances) echo "$*" > "$HOME/request"; while [[ $1 != --user-data ]]; do shift; done
         cp "\${2#file://}" "$HOME/boot"; echo i-12345678 ;;
       wait|describe-instances) : ;;
@@ -50,6 +51,15 @@ test('gateway launch uses no tailnet or worker SSH, heartbeat owns readiness and
     expect(JSON.parse(read('expected')).instanceId).toBe(worker.instanceId);
     expect(read('ssh.log')).not.toContain(host);
     expect(() => read('tailnet')).toThrow();
+    // SPOT-PULL-FILES-S3: with the S3 store the group and the machine's own firewall open that store and no longer the other one.
+    const s3 = { ...prefixes, s3: 'pl-f' };
+    args.gateway = { ...(args.gateway as object), store: 's3', prefixes: s3 };
+    expect(launch([]).stderr).toContain('unsafe gateway security group');
+    group.IpPermissionsEgress[0]!.PrefixListIds = Object.entries(s3).filter(([k]) => k !== 'gcs').map(([, PrefixListId]) => ({ PrefixListId }));
+    const viaS3 = launch([]);
+    expect([viaS3.status, viaS3.stderr]).toEqual([0, '']);
+    expect(read('boot')).toContain("store='192.0.2.0/24, 198.51.100.0/23'");
+    expect(read('boot')).not.toContain('storage.googleapis.com');
     let ready = true;
     const calls: string[] = [];
     const d = { root, now, policy, facts: {}, spot(step: string, _: string, arg: any) {
@@ -62,7 +72,11 @@ test('gateway launch uses no tailnet or worker SSH, heartbeat owns readiness and
     expect((await nodeOnboard(d, host)).outcome).toBe('ok');
     expect(loadFleet(root).workers[0]).toMatchObject({ state: 'ready', tailnetIp: null });
     ready = false;
+    // The machine of a worker that fell is not waited for: its work is handed back in the round that sees it.
+    const handed: string[] = [];
+    Object.assign(d, { stateRoot: join(root, 'state'), drainJobs: async (_: string, h: string) => { handed.push(h); return true; } });
     await nodeWatch(d);
+    expect(handed).toEqual([host]);
     expect(loadFleet(root).workers[0]?.state).toBe('failed');
     expect(calls).toEqual(['join', 'heartbeat', 'list', 'notice', 'cloud']);
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -110,7 +124,7 @@ test('launch persists per-host selection across a policy change', async () => {
     const d = { root, policy, now, newHost: () => host, newWorkHold: () => null, meter: () => {}, ratesTsv: () => '',
       spot(step: string, _: string, args: any) {
         if (step === 'launch' || step === 'join') expect(args.transport).toBe('gateway');
-        return { status: 0, stdout: JSON.stringify({ usd: 0.01, score: 9, instanceId: 'i-12345678', ready: true, heartbeat: +now }), stderr: '' };
+        return { status: 0, stdout: JSON.stringify({ usd: 0.01, score: 9, pool: 'spot', available: 100, units: 8, instanceId: 'i-12345678', ready: true, heartbeat: +now }), stderr: '' };
       } } as unknown as SpotDeps;
     expect((await nodeLaunch(d, offer)).outcome).toBe('ok');
     policy.gateway!.hosts[host] = 'tailnet';

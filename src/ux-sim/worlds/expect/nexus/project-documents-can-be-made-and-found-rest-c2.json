@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/PROJECT-DOCUMENTS-CAN-BE-MADE-AND-FOUND-REST-C2": {
+      "expect": "green",
+      "reason": "C2: the shipped document screen creates, searches, edits tables, and restores the export receiver through real product paths.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

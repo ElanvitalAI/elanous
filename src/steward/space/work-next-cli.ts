@@ -12,6 +12,8 @@ import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { debug } from '../../debug/log.js';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
+import { reserveRepair } from '../../kit/work-pull/repair-reservation.js';
+import { readRepairCellClaims } from '../../worker/assign.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { readActiveIncident } from '../../ops/incident-mode.js';
 import { loadFederationLadder } from '../../msg/hand-raise-ladder.js';
@@ -30,7 +32,7 @@ import { blockWipRefusal, canonSeat, liveWriterPolicy, ownPrCells } from '../../
 import { liveSeatWip } from '../../kit/work-pull/seat-wip-live.js';
 import { liveWorkNext, liveWorkNextContext, type WorkNextContext } from '../../kit/work-pull/board-walk-live.js';
 import { workNextJsonLine, workPullPrFactsNote } from '../../kit/work-pull/pr-facts-note.js';
-import { authorOfBranch } from './model.js';
+import { authorOfBranch, type PrView } from './model.js';
 import { liveBusyOf } from '../../kit/cell-busy/live.js';
 import { claimRecheck } from '../../kit/work-pull/claim-recheck-live.js';
 import { pullLedgerPath } from './sources.js';
@@ -124,6 +126,13 @@ const refsOf = (row: BlockReplyRow): string[] => { try { const r = JSON.parse(ro
 
 /** One open block to resolve: the cell, its block row, and the holder's board coordinator. */
 export interface BlockReplyQuery { readonly cell: string; readonly block: CellBlockRow; readonly board: string }
+
+/** The open PRs with their authors. Every cell of a walk asks for the same list, so it is made once per list and set of seats. */
+let authored: { prs: readonly PrView[]; seats: ReadonlySet<string>; rows: Array<PrView & { author: string | null }> } | undefined;
+const authoredPrs = (prs: readonly PrView[], seats: ReadonlySet<string>) => {
+  if (authored?.prs !== prs || authored.seats !== seats) authored = { prs, seats, rows: prs.map((pr) => ({ ...pr, author: authorOfBranch(pr.branch, seats) })) };
+  return authored.rows;
+};
 
 /**
  * When the awaited seat answered each open block (epoch ms), or undefined: the first mail FROM `on` after the block's
@@ -402,6 +411,14 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
     policy: () => pull.policy,
     rosterRank: () => rosterRank(ctx.roster(), version),
     setWriter: (id, input) => setWriterIf(version, id, input),
+    reserveRepair: pr => {
+      const stateRoot = effectiveInstanceRoot();
+      const lock = reserveRepair(stateRoot, pr);
+      if (!lock) return null;
+      const held = readRepairCellClaims({ stateRoot, nowMs: Date.now() }).claims.get(pr);
+      if (held && held.seat !== seat) { lock[Symbol.dispose](); return null; }
+      return lock;
+    },
     noteLease: (cell, hand, opts) => noteCellWriterLease(version, cell, hand, opts?.takeOverFrom),
     leaseHeldBy: leaseHeldReader(version, now),
     leaseOf: (() => {
@@ -428,7 +445,7 @@ export function liveWorkNextDeps(seatRaw: string, opts: { version?: string; now?
         const prs = ctx.openPrs();
         if (recentDeclaredPr(cell.id, prs, now, pull.policy)) return true;
         // ASSIGN-SINGLE-WRITER-AT-DOOR — an open PR (draft too) naming the cell from ANOTHER seat holds it (door.open_pr_hold_min).
-        return openPrHolder(cell.id, seat, prs.map((pr) => ({ ...pr, author: authorOfBranch(pr.branch, ctx.knownSeats()) })), now, pull.policy) !== undefined;
+        return openPrHolder(cell.id, seat, authoredPrs(prs, ctx.knownSeats()), now, pull.policy) !== undefined;
       }
       catch { return false; } // Unreadable PRs retain the pre-existing pull policy, rather than aborting work next.
     },

@@ -1,0 +1,14 @@
+id: excel.split
+title: Split a workbook by team
+kind: change
+input:
+  type: object
+  required: [file, sheet, teamColumn, sumColumn, outputDir]
+  properties:
+    file: { type: string }
+    sheet: { type: string }
+    teamColumn: { type: string }
+    sumColumn: { type: string }
+    outputDir: { type: string }
+run:
+  ts: src/win-actions/excel-split.ts

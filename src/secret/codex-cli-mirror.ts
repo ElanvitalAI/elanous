@@ -54,7 +54,9 @@ function inspectMirror(io: typeof fs, dir: string, asked?: string, accessOnly = 
     const leaseStatus = lease === undefined ? 'none' : lease.owner && lease.issuedAt <= now ? 'ready' : 'unverified';
     return { status: 'ready', home, leaseStatus };
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'ENOENT' && !io.existsSync(dir) ? { status: 'absent' } : invalid;
+    return (error as NodeJS.ErrnoException).code === 'ENOENT'
+      && !io.existsSync(dir + '/auth.json') && !io.existsSync(dir + '/codex-default') && !io.existsSync(dir + '/codex-accounts')
+      ? { status: 'absent' } : invalid;
   }
 }
 

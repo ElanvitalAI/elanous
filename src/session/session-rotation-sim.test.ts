@@ -190,11 +190,11 @@ describe('B · rotation storm guard', () => {
   test('the archive keeps the owner and project of the live session', async () => {
     const { id } = seedThirtyThousand();
     const { updateSessionMeta } = await import('./index.js');
-    updateSessionMeta(id, (m) => { m.ownerMemberId = 'member-7'; m.projectId = 'proj-a'; });
+    updateSessionMeta(id, (m) => { m.ownerMemberId = 'member-7'; m.ownerUnknown = true; m.projectId = 'proj-a'; });
     const result = await attemptSessionRotation({ sessionId: id, turnInFlight: false, summarizeFn: hangingSummarizer({ n: 0 }), policy: FAST, bus: null });
     expect(result.rotated).toBe(true);
     const meta = loadSession(result.archiveId!)!.meta;
-    expect([meta.ownerMemberId, meta.projectId, meta.rotatedArchiveOf]).toEqual(['member-7', 'proj-a', id]);
+    expect([meta.ownerMemberId, meta.ownerUnknown, meta.projectId, meta.rotatedArchiveOf]).toEqual(['member-7', true, 'proj-a', id]);
   }, 60_000);
 
   test('below the trigger nothing rotates', async () => {

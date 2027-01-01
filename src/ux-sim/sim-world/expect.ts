@@ -77,7 +77,9 @@ export function parseSimWorldExpectTable(text: string, opts?: ParseSimWorldExpec
   const table = value as { schema?: unknown; entries?: unknown };
   if (table.schema !== 1) throw new Error('sim-world expect table must declare schema: 1');
   if (!table.entries || typeof table.entries !== 'object' || Array.isArray(table.entries)) throw new Error('sim-world expect table requires entries');
-  const allowedWorlds = opts?.knownWorlds === null ? null : new Set(opts?.knownWorlds ?? discoverSimWorldIds());
+  const allowedWorlds = opts?.knownWorlds === null ? null
+    : opts?.knownWorlds instanceof Set ? opts.knownWorlds
+    : new Set(opts?.knownWorlds ?? discoverSimWorldIds());
   const entries: Record<string, SimWorldExpectEntry> = {};
   for (const [key, raw] of Object.entries(table.entries as Record<string, unknown>)) {
     const match = KEY.exec(key);

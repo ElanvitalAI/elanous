@@ -32,7 +32,7 @@ test('six contract declarations and invalid additions', () => {
 test('selection is deterministic and explains its choice', () => {
   const facts = [{fixedOrder:true}, {independentParts:true}, {needsExpert:true}, {clearPassTest:true}, {competingExplanations:true}, {sharedBoard:true}];
   expect(facts.map(f => choosePattern(f).pattern)).toEqual(topologies.map(t => t.pattern));
-  expect(choosePattern({}).pattern).toBe('orchestrator-workers');
+  expect(choosePattern({}).pattern).toBe('alone');
   expect(facts.every(f => choosePattern(f).reason.length > 0)).toBe(true);
 });
 

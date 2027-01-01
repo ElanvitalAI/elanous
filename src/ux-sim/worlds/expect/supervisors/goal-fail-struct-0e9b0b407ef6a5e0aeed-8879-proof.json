@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-0E9B0B407EF6A5E0AEED-8879-PROOF": {
+      "expect": "green",
+      "greenSince": "FAIL-STRUCT-0E9B0B407EF6A5E0AEED-8879",
+      "reason": "Proves ROUTE_PURPOSES load-order repair is green on main (C1), smart-merge-head-move does not hit ROUTE_PURPOSES TDZ on the shipped path (U1), and removing the repair reproduces ReferenceError: Cannot access 'ROUTE_PURPOSES' before initialization (E1)."
+    }
+  }
+}

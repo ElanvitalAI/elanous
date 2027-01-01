@@ -121,7 +121,7 @@ describe('persona REST routes', () => {
     const badPatch = await dispatch(path, 'PATCH', { bot: { ...bot, callableBy: 'anyone' } });
     expect(badPatch?.status).toBe(400);
     expect((await badPatch!.json()).reason).toContain('bot.callableBy');
-    const changed = { ...bot, memory: false };
+    const changed = { ...bot, memory: false, enabled: false };
     expect((await dispatch(path, 'PATCH', { bot: changed }))?.status).toBe(200);
     expect((await (await dispatch(path))!.json()).persona.bot).toEqual(changed);
     const list = await (await dispatch('/v1/personas'))!.json();

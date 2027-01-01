@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WINGRID-LEFT-CLONES-ARE-FOUND
+    module: src/ux-sim/sim-world/desktop/WINGRID-LEFT-CLONES-ARE-FOUND.ts
+    packages: ['apps/desktop']

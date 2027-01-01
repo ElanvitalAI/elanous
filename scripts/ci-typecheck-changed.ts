@@ -1,7 +1,8 @@
 /** Changed-file tsc gate with a visible ratchet for pre-existing test-only debt. */
+import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync, execSync, spawnSync } from 'node:child_process';
-import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { hostname, tmpdir } from 'node:os';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
+import { homedir, hostname, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import ts from 'typescript';
 import {
@@ -65,6 +66,24 @@ export type TscRun = { out: string; ran: boolean; why?: string; exitCode?: numbe
 export { TSC_HEAP_MB, TSC_OOM_RETRY_HEAP_MB, tscEnv } from '../src/typecheck-ratchet.js';
 /** V8 힙 부족의 얼굴 — 「타입 에러」와 «다른 값»이다. */
 const OOM = /heap out of memory|Ineffective mark-compacts near heap limit/;
+// source: .rules/30-harness/testing-gates.md
+const COMPILER_EXCERPT_LINES = 4;
+// source: .rules/30-harness/testing-gates.md
+const COMPILER_EXCERPT_CHARS = 300;
+
+function formatCompilerOutputExcerpt(output: string): string {
+  const lines = output
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return '';
+  const joined = lines.slice(0, COMPILER_EXCERPT_LINES).join(' | ');
+  const suffix = lines.length > COMPILER_EXCERPT_LINES ? ' | ...' : '';
+  const combined = `${joined}${suffix}`;
+  return combined.length > COMPILER_EXCERPT_CHARS
+    ? `${combined.slice(0, COMPILER_EXCERPT_CHARS - 3)}...`
+    : combined;
+}
 
 /** tsc 실행 결과 — 실행 여부와 진단 출력을 분리한다. */
 export function runTsc(cmd: string, exec = execSync, headOutput?: string): TscRun {
@@ -98,10 +117,19 @@ export function runTsc(cmd: string, exec = execSync, headOutput?: string): TscRu
     }
     if (e.status !== 1 && e.status !== 2) return { out, ran: false, why: `tsc 종료코드 ${e.status}` };
     if (/error TS\d+/.test(out) && parseTypecheckErrors(out).length === 0) {
-      return { out, ran: false, why: 'tsc 가 에러를 냈으나 파서가 한 건도 읽지 못했다(형식 불일치)' };
+      const excerpt = formatCompilerOutputExcerpt(out);
+      return {
+        out,
+        ran: false,
+        why: excerpt
+          ? `tsc 가 에러를 냈으나 파서가 한 건도 읽지 못했다(형식 불일치): ${excerpt}`
+          : 'tsc 가 에러를 냈으나 파서가 한 건도 읽지 못했다(형식 불일치)',
+      };
     }
     if (!/error TS\d+/.test(out)) {
-      return { out, ran: false, why: `tsc 가 종료코드 ${e.status} 로 끝났는데 TS 진단이 한 건도 없다(래퍼 실패로 본다)` };
+      const excerpt = formatCompilerOutputExcerpt(out);
+      const baseWhy = `tsc 가 종료코드 ${e.status} 로 끝났는데 TS 진단이 한 건도 없다(래퍼 실패로 본다)`;
+      return { out, ran: false, why: excerpt ? `${baseWhy}: ${excerpt}` : baseWhy };
     }
     return { out, ran: true, exitCode: e.status };
   };
@@ -121,6 +149,340 @@ export function runTsc(cmd: string, exec = execSync, headOutput?: string): TscRu
     result: retryResult,
   });
   return retryResult;
+}
+
+export const MAIN_TYPECHECK_INTERVAL_MINUTES = 30;
+export const MAIN_TYPECHECK_CRON = '*/30 * * * *';
+export const MAIN_TYPECHECK_CONFIGS = ['tsconfig.pwa-env.json', 'apps/pwa/tsconfig.json'] as const;
+
+export type MainTypecheckStatus = 'pass' | 'fail' | 'unmeasured';
+export interface MainTypecheckIncident {
+  id: string;
+  commit: string;
+  pr: number | null;
+  diagnostics: TypecheckError[];
+  openedAt: string;
+}
+export interface MainTypecheckResult {
+  commit: string;
+  status: MainTypecheckStatus;
+  pr: number | null;
+  diagnostics: TypecheckError[];
+  incidentId: string | null;
+  reason?: string;
+  line: string;
+  checkedAt: string;
+}
+export interface MainTypecheckLedger {
+  schema: 1;
+  commits: Record<string, MainTypecheckResult>;
+  incidents: MainTypecheckIncident[];
+}
+export interface MainTypecheckCycleIo {
+  cwd?: string;
+  statePath?: string;
+  now?: () => Date;
+  host?: string;
+  isHeadquarters?: (host: string, cwd: string) => boolean;
+  head?: () => string;
+  originatingPr?: (commit: string) => number | undefined;
+  buildPwa?: () => TscRun;
+  runTscCmd?: (command: string) => TscRun;
+  log?: (line: string) => void;
+}
+
+type MainTypecheckCycleReturn = MainTypecheckResult & { reused?: boolean };
+
+function mainTypecheckStatePath(cwd: string, io: MainTypecheckCycleIo): string {
+  return io.statePath ?? process.env.ELANOUS_MAIN_TYPECHECK_STATE ?? join(homedir(), '.elanous', 'main-typecheck.json');
+}
+
+function readMainTypecheckLedger(path: string): MainTypecheckLedger {
+  let raw: string;
+  try {
+    raw = readFileSync(path, 'utf8');
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { schema: 1, commits: {}, incidents: [] };
+    throw error;
+  }
+  const value = JSON.parse(raw) as Partial<MainTypecheckLedger> | null;
+  if (value?.schema === 1 && value.commits && typeof value.commits === 'object' && !Array.isArray(value.commits) && Array.isArray(value.incidents)) return value as MainTypecheckLedger;
+  throw new Error('main typecheck ledger has an unknown schema');
+}
+
+function writeMainTypecheckLedger(path: string, ledger: MainTypecheckLedger): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const temp = `${path}.${process.pid}.tmp`;
+  writeFileSync(temp, `${JSON.stringify(ledger, null, 2)}
+`);
+  renameSync(temp, path);
+}
+
+function diagnosticKey(error: TypecheckError): string {
+  return `${error.file}:${error.line}`;
+}
+
+function uniqueTypecheckErrors(errors: readonly TypecheckError[]): TypecheckError[] {
+  const seen = new Set<string>();
+  return errors.filter((error) => {
+    const key = diagnosticKey(error);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function commitPrFromMessage(message: string): number | undefined {
+  const match = message.match(/(?:PR\s*#|#)(\d{2,})/i);
+  return match ? Number(match[1]) : undefined;
+}
+
+type MainTypecheckLockOwner = {
+  pid: number;
+  host: string;
+  token: string;
+  startedAt: string;
+};
+
+type LockAcquireResult =
+  | { ok: true; token: string }
+  | { ok: false; reason: 'cycle-in-progress' }
+  | { ok: false; reason: string; ioError: true };
+
+type LockInspectResult =
+  | { status: 'missing' }
+  | { status: 'malformed' }
+  | { status: 'owner'; owner: MainTypecheckLockOwner }
+  | { status: 'io-error'; message: string };
+
+function tryCreateOwnerLock(path: string, owner: MainTypecheckLockOwner): 'acquired' | 'exists' | { ioError: string } {
+  let fd: number;
+  try {
+    fd = openSync(path, 'wx', 0o600);
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return 'exists';
+    return { ioError: error instanceof Error ? error.message : String(error) };
+  }
+  try {
+    writeSync(fd, `${JSON.stringify(owner)}\n`);
+    return 'acquired';
+  } catch (error: unknown) {
+    try { unlinkSync(path); } catch { /* best-effort cleanup if owner write failed */ }
+    return { ioError: error instanceof Error ? error.message : String(error) };
+  } finally {
+    try { closeSync(fd); } catch { /* ignore */ }
+  }
+}
+
+function inspectLockOwner(path: string): LockInspectResult {
+  let raw: string;
+  try {
+    raw = readFileSync(path, 'utf8');
+  } catch (error: unknown) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { status: 'missing' };
+    return { status: 'io-error', message: error instanceof Error ? error.message : String(error) };
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<MainTypecheckLockOwner> | null;
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      !Array.isArray(parsed) &&
+      typeof parsed.pid === 'number' &&
+      Number.isInteger(parsed.pid) &&
+      parsed.pid > 0 &&
+      typeof parsed.host === 'string' &&
+      parsed.host.length > 0 &&
+      typeof parsed.token === 'string' &&
+      parsed.token.length > 0 &&
+      typeof parsed.startedAt === 'string' &&
+      parsed.startedAt.length > 0
+    ) {
+      return { status: 'owner', owner: parsed as MainTypecheckLockOwner };
+    }
+    return { status: 'malformed' };
+  } catch {
+    return { status: 'malformed' };
+  }
+}
+
+function pidLiveness(pid: number): 'alive' | 'dead' | 'ambiguous' {
+  if (!Number.isInteger(pid) || pid <= 0) return 'ambiguous';
+  try {
+    process.kill(pid, 0);
+    return 'alive';
+  } catch (error: unknown) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ESRCH') return 'dead';
+    if (code === 'EPERM') return 'alive';
+    return 'ambiguous';
+  }
+}
+
+function releaseOwnedLock(lockPath: string, token: string): void {
+  const current = inspectLockOwner(lockPath);
+  if (current.status === 'owner' && current.owner.token === token) {
+    try { unlinkSync(lockPath); } catch { /* another cleanup already removed the lock */ }
+  }
+}
+
+function acquireMainTypecheckLock(lockPath: string, host: string, startedAt: string): LockAcquireResult {
+  const owner: MainTypecheckLockOwner = { pid: process.pid, host, token: randomUUID(), startedAt };
+  const reclaimPath = `${lockPath}.reclaim`;
+  // Two attempts handle a transient ENOENT when the previous owner releases between openSync and readFileSync.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const created = tryCreateOwnerLock(lockPath, owner);
+    if (created === 'acquired') return { ok: true, token: owner.token };
+    if (typeof created === 'object') return { ok: false, reason: `unable-to-measure:${created.ioError}`, ioError: true };
+
+    const inspected = inspectLockOwner(lockPath);
+    if (inspected.status === 'missing') continue;
+    if (inspected.status === 'io-error') {
+      return { ok: false, reason: `unable-to-measure:${inspected.message}`, ioError: true };
+    }
+    if (inspected.status === 'malformed') return { ok: false, reason: 'cycle-in-progress' };
+    if (inspected.owner.host !== host) return { ok: false, reason: 'cycle-in-progress' };
+    if (pidLiveness(inspected.owner.pid) !== 'dead') return { ok: false, reason: 'cycle-in-progress' };
+
+    const reclaimOwner: MainTypecheckLockOwner = { pid: process.pid, host, token: randomUUID(), startedAt };
+    const reclaimCreated = tryCreateOwnerLock(reclaimPath, reclaimOwner);
+    if (reclaimCreated === 'exists') return { ok: false, reason: 'cycle-in-progress' };
+    if (typeof reclaimCreated === 'object') {
+      return { ok: false, reason: `unable-to-measure:${reclaimCreated.ioError}`, ioError: true };
+    }
+    try {
+      const current = inspectLockOwner(lockPath);
+      if (current.status === 'io-error') {
+        return { ok: false, reason: `unable-to-measure:${current.message}`, ioError: true };
+      }
+      if (current.status === 'owner') {
+        if (current.owner.token !== inspected.owner.token) {
+          return { ok: false, reason: 'cycle-in-progress' };
+        }
+        try {
+          unlinkSync(lockPath);
+        } catch (error: unknown) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            return { ok: false, reason: `unable-to-measure:${error instanceof Error ? error.message : String(error)}`, ioError: true };
+          }
+        }
+      } else if (current.status === 'malformed') {
+        return { ok: false, reason: 'cycle-in-progress' };
+      }
+      const reacquired = tryCreateOwnerLock(lockPath, owner);
+      if (reacquired === 'acquired') return { ok: true, token: owner.token };
+      if (typeof reacquired === 'object') {
+        return { ok: false, reason: `unable-to-measure:${reacquired.ioError}`, ioError: true };
+      }
+      return { ok: false, reason: 'cycle-in-progress' };
+    } finally {
+      releaseOwnedLock(reclaimPath, reclaimOwner.token);
+    }
+  }
+  return { ok: false, reason: 'cycle-in-progress' };
+}
+
+/**
+ * One non-gating main sweep. The scheduler owns the 30-minute cadence (MAIN_TYPECHECK_CRON);
+ * this door owns the once-per-commit ledger, build-generated Next declarations, and incident rule.
+ * A failed build/compiler is explicitly `unmeasured`, never a clean result and never a PR gate.
+ */
+export function runMainTypecheckCycle(io: MainTypecheckCycleIo = {}): MainTypecheckCycleReturn {
+  const cwd = io.cwd ?? process.cwd();
+  const now = (io.now ?? (() => new Date()))();
+  const at = now.toISOString();
+  const head = (io.head ?? (() => { try { return sh('git rev-parse HEAD', cwd); } catch { return ''; } }))().trim();
+  if (!head) {
+    const line = `[main-typecheck] commit=unknown status=unmeasured pr=unknown incidents=0 reason=commit-unavailable`;
+    (io.log ?? console.log)(line);
+    return { commit: 'unknown', status: 'unmeasured', pr: null, diagnostics: [], incidentId: null, reason: 'commit-unavailable', line, checkedAt: at };
+  }
+  const statePath = mainTypecheckStatePath(cwd, io);
+  const lockPath = `${statePath}.lock`;
+  const host = io.host ?? hostname();
+  let lockToken: string | undefined;
+  try {
+    mkdirSync(dirname(statePath), { recursive: true });
+    const lock = acquireMainTypecheckLock(lockPath, host, at);
+    if (!lock.ok) {
+      const line = `[main-typecheck] commit=${head} status=unmeasured pr=unknown incidents=0 reason=${lock.reason}`;
+      (io.log ?? console.log)(line);
+      return { commit: head, status: 'unmeasured', pr: null, diagnostics: [], incidentId: null, reason: lock.reason, line, checkedAt: at };
+    }
+    lockToken = lock.token;
+    const ledger = readMainTypecheckLedger(statePath);
+    const previous = ledger.commits[head];
+    if (previous) return { ...previous, reused: true };
+
+  const isHq = io.isHeadquarters ?? ((name, tree) => isHeadquartersTypecheckShell(name, tree));
+  const pr = io.originatingPr?.(head)
+    ?? (process.env.GITHUB_PR_NUMBER && /^\d+$/.test(process.env.GITHUB_PR_NUMBER) ? Number(process.env.GITHUB_PR_NUMBER) : undefined)
+    ?? (() => { try { return commitPrFromMessage(sh(`git log -1 --format=%B ${head}`, cwd)); } catch { return undefined; } })();
+  const diagnostics: TypecheckError[] = [];
+  let status: MainTypecheckStatus = 'pass';
+  let reason: string | undefined;
+  if (isHq(host, cwd)) {
+    status = 'unmeasured';
+    reason = 'headquarters-shell';
+  } else {
+    const nextEnv = join(cwd, 'apps/pwa', 'next-env.d.ts');
+    const build = (io.buildPwa ?? (() => {
+      try {
+        const out = execSync('bun run build', { cwd: join(cwd, 'apps/pwa'), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: gitEnv(), maxBuffer: 64 * 1024 * 1024 });
+        return { out: String(out ?? ''), ran: existsSync(nextEnv), exitCode: 0, ...(existsSync(nextEnv) ? {} : { why: 'next build completed without apps/pwa/next-env.d.ts' }) };
+      } catch (error: unknown) {
+        const e = error as { stdout?: string; stderr?: string; status?: number | null; signal?: string | null };
+        return { out: `${e.stdout ?? ''}${e.stderr ?? ''}`, ran: false, why: `next build unavailable (status=${String(e.status)} signal=${String(e.signal)})` };
+      }
+    }))();
+    if (!build.ran) {
+      status = 'unmeasured';
+      reason = build.why ?? 'next-build-unavailable';
+    } else if (!existsSync(nextEnv)) {
+      status = 'unmeasured';
+      reason = 'next-env.d.ts-unavailable';
+    } else {
+      const tscScript = resolveTscScript(cwd);
+      const shellArg = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
+      const defaultRun = (command: string): TscRun => {
+        if (!tscScript) return { out: '', ran: false, why: 'TypeScript execution file unavailable' };
+        return runTsc(command,
+          ((command, options) => execSync(command, { ...options, cwd, env: tscExecEnv(options?.env) })) as typeof execSync);
+      };
+      for (const config of MAIN_TYPECHECK_CONFIGS) {
+        const result = (io.runTscCmd ?? defaultRun)(`${shellArg(process.execPath)} ${tscScript ? shellArg(tscScript) : "'tsc'"} --noEmit -p ${config}`);
+        if (!result.ran) { status = 'unmeasured'; reason = result.why ?? `typecheck-unavailable:${config}`; break; }
+        diagnostics.push(...parseTypecheckErrors(result.out));
+      }
+      if (status !== 'unmeasured') {
+        const unique = uniqueTypecheckErrors(diagnostics);
+        diagnostics.splice(0, diagnostics.length, ...unique);
+        status = unique.length === 0 ? 'pass' : 'fail';
+      }
+    }
+    }
+    if (status === 'fail' && pr === undefined) {
+      status = 'unmeasured';
+      reason = 'originating-pr-unavailable';
+    }
+    const incidentId = status === 'fail' ? `main-typecheck:${head}` : null;
+    if (incidentId && !ledger.incidents.some((incident) => incident.id === incidentId)) {
+    ledger.incidents.push({ id: incidentId, commit: head, pr: pr ?? null, diagnostics: [...diagnostics], openedAt: at });
+  }
+  const line = `[main-typecheck] commit=${head} status=${status} pr=${pr ?? 'unknown'} incidents=${incidentId ? 1 : 0}${reason ? ` reason=${reason}` : ''}`;
+  const result: MainTypecheckResult = { commit: head, status, pr: pr ?? null, diagnostics, incidentId, ...(reason ? { reason } : {}), line, checkedAt: at };
+  ledger.commits[head] = result;
+    writeMainTypecheckLedger(statePath, ledger);
+    (io.log ?? console.log)(line);
+    return result;
+  } catch (error: unknown) {
+    const reason = `unable-to-measure:${error instanceof Error ? error.message : String(error)}`;
+    const line = `[main-typecheck] commit=${head} status=unmeasured pr=unknown incidents=0 reason=${reason}`;
+    (io.log ?? console.log)(line);
+    return { commit: head, status: 'unmeasured', pr: null, diagnostics: [], incidentId: null, reason, line, checkedAt: at };
+  } finally {
+    if (lockToken) releaseOwnedLock(lockPath, lockToken);
+  }
 }
 
 export type ChangedTsFiles = {
@@ -722,10 +1084,11 @@ type GitRunner = (command: string, args: string[], options: Parameters<typeof ex
 /** Git pathspec을 셸 문자열로 조립하지 않아 공백·특수문자·rename 전 경로도 안전하게 읽는다. */
 export function readGitFile(ref: string, path: string, run: GitRunner = execFileSync): ReturnType<GitFileReader> {
   try {
-    return { ok: true, out: run('git', ['show', `${ref}:${path}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) as string };
+    // Match other gate Git reads: the default 1 MiB buffer rejects large source files.
+    return { ok: true, out: run('git', ['show', `${ref}:${path}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 }) as string };
   } catch (error: unknown) {
-    const e = error as { status?: number; stderr?: string };
-    const why = (e.stderr ?? '').trim() || `git show 종료코드 ${String(e.status)}`;
+    const e = error as { status?: number | null; stderr?: string; code?: string; message?: string };
+    const why = (e.stderr ?? '').trim() || (e.code ? `git show 실행 실패 (${e.code}): ${e.message ?? ''}` : `git show 종료코드 ${String(e.status)}`);
     // git show는 객체/revision 오류와 path 부재 모두 128을 쓴다. path 부재 문면만 정상적인 새 파일로 허용한다.
     const missing = e.status === 128 && /Path ['"].+['"] does not exist in ['"]?.+['"]?|exists on disk, but not in|fatal: path .+ does not exist/i.test(why);
     return { ok: false, out: '', missing, why };
@@ -995,6 +1358,60 @@ function lookupCachedBaseline(key: string, command: string, cwd: string, cacheIo
   return { diagnostics: rebaseWorktreePaths(lookup.diagnostics, ROOT_PLACEHOLDER, cwd) };
 }
 
+const GENERATED_BASELINE_CONFIG = /^tsconfig\.(?:gate-roots|gate-desktop|gate-source|pwa-env-roots)\.[^/\\]+\.json$/;
+
+function extractProjectConfigArg(command: string): string | undefined {
+  const match = /(?:^|\s)(?:-p|--project)(?:=|\s+)(?:'([^']+)'|"([^"]+)"|(\S+))/.exec(command);
+  return match?.[1] ?? match?.[2] ?? match?.[3];
+}
+
+function readGeneratedBaselineConfig(command: string, cwd: string): { config: string; raw: string } | undefined {
+  const config = extractProjectConfigArg(command);
+  if (!config || !GENERATED_BASELINE_CONFIG.test(config)) return undefined;
+  const src = join(cwd, config);
+  if (!existsSync(src)) return undefined;
+  try {
+    return { config, raw: readFileSync(src, 'utf8') };
+  } catch {
+    return undefined;
+  }
+}
+
+function materializeBaselineConfig(
+  command: string,
+  cwd: string,
+  worktree: string,
+): { skipEmpty?: true; unavailable?: string } {
+  const config = extractProjectConfigArg(command);
+  if (!config || !GENERATED_BASELINE_CONFIG.test(config)) return {};
+  const src = join(cwd, config);
+  const dst = join(worktree, config);
+  if (existsSync(dst) || !existsSync(src)) return {};
+  let raw: string;
+  try {
+    raw = readFileSync(src, 'utf8');
+  } catch (error) {
+    return { unavailable: `Generated config could not be read (${config}): ${error instanceof Error ? error.message : String(error)}` };
+  }
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(raw) as Record<string, unknown>;
+  } catch (error) {
+    return { unavailable: `Generated config is invalid JSON (${config}): ${error instanceof Error ? error.message : String(error)}` };
+  }
+  if (Array.isArray(parsed.files)) {
+    const existingFiles = parsed.files.filter((file): file is string => typeof file === 'string' && existsSync(join(worktree, file)));
+    if (existingFiles.length === 0) return { skipEmpty: true };
+    parsed = { ...parsed, files: existingFiles };
+  }
+  try {
+    writeFileSync(dst, JSON.stringify(parsed, null, 2));
+  } catch (error) {
+    return { unavailable: `Generated config could not be written to baseline worktree (${config}): ${error instanceof Error ? error.message : String(error)}` };
+  }
+  return {};
+}
+
 export function readMergeBaseDiagnostics(base: string, command: string, cwd = process.cwd(), run = runTsc, cacheIo: BaselineCacheIo = {}, wait: 'required' | 0 = 'required'): BaselineDiagnostics {
   const pwaCheck = command.includes('apps/pwa/tsconfig.json');
   // Older PWA baselines were measured without app-local dependencies.
@@ -1002,7 +1419,15 @@ export function readMergeBaseDiagnostics(base: string, command: string, cwd = pr
   // 커맨드 전체를 원문 그대로 돌려보내므로, 워크트리 절대 경로가 키에 그대로 남아 같은 base·다른 트리에서
   // hit 가 0 이 된다(적중 0/150 · 실측 2026-12-08). 따옴표는 파서만 위한 것이고 exec 되지 않는다.
   const pwaInstalled = existsSync(join(cwd, 'apps/pwa/node_modules'));
-  const cacheCommand = `${command} '[matching PWA dependencies v2: ${pwaInstalled ? 'present' : 'absent'}]'`;
+  const requestedConfig = extractProjectConfigArg(command);
+  if (requestedConfig && GENERATED_BASELINE_CONFIG.test(requestedConfig) && !existsSync(join(cwd, requestedConfig))) {
+    return { unavailable: `Affected config unavailable: ${requestedConfig} does not exist` };
+  }
+  const generated = readGeneratedBaselineConfig(command, cwd);
+  const generatedTag = generated
+    ? ` '[generated-config:${createHash('sha256').update(generated.raw).digest('hex')}]'`
+    : '';
+  const cacheCommand = `${command} '[matching PWA dependencies v2: ${pwaInstalled ? 'present' : 'absent'}]'${generatedTag}`;
   const cacheKey = baselineCacheEnabled(cacheIo.env ?? process.env) ? computeBaselineCacheKey(base, cacheCommand, cwd, cacheIo) : undefined;
   const installKey = cacheKey ? workingTreeInstallKey(cwd, cacheIo) : undefined;
   if (cacheKey) {
@@ -1031,6 +1456,10 @@ export function readMergeBaseDiagnostics(base: string, command: string, cwd = pr
     } else if (pwaCheck) {
       return { unavailable: 'PWA dependencies are missing from the target checkout' };
     }
+    const materialized = materializeBaselineConfig(command, cwd, worktree);
+    if (materialized.unavailable) return { unavailable: materialized.unavailable };
+    if (materialized.skipEmpty) return { diagnostics: [] };
+    const baselineCommand = command;
     const baselineExec = ((cmd: string, options?: Parameters<typeof execSync>[1]) =>
       // ⛔ maxBuffer 를 명시한다 — 기본 1MB 는 이 저장소의 전체 진단(1,300건 넘음)을 못 담아
       //    ENOBUFS 로 죽고, 그러면 「기준을 못 얻었다」로 떨어져 면제가 통째로 사라진다(실측 2026-08-28).
@@ -1040,12 +1469,20 @@ export function readMergeBaseDiagnostics(base: string, command: string, cwd = pr
     const kind: SlotKind = pwaCheck || command.includes('tsconfig.pwa-env.json') ? 'pwa-env' : 'gate-full';
     const compiler: SlotCompiler = /(?:^|[/\\])bun-check\.ts(?:['"\s]|$)/.test(command) ? 'bun' : /(?:^|[/\\])tsgo(?:['"\s]|$)/.test(command) ? 'tsgo' : 'tsc';
     const measuredRun = run === runTsc
-      ? withTscSlot(kind, `pregate-base:${base.slice(0, 12)}`, () => run(command, baselineExec), cacheIo.log, compiler, wait)
-      : run(command, baselineExec);
+      ? withTscSlot(kind, `pregate-base:${base.slice(0, 12)}`, () => run(baselineCommand, baselineExec), cacheIo.log, compiler, wait)
+      : run(baselineCommand, baselineExec);
     const result: TscRun = 'refused' in measuredRun
       ? { ran: false, out: '', why: `baseline compiler slot 없음 — ${measuredRun.refused}` }
       : measuredRun;
-    if (!result.ran) return { unavailable: result.why ?? '기준 worktree tsc 실행 실패' };
+    if (!result.ran) {
+      const reason = result.why ?? '기준 worktree tsc 실행 실패';
+      const excerpt = formatCompilerOutputExcerpt(result.out);
+      // source: 내부 문서 `SIMKIT` — keep failure evidence bounded in the handoff.
+      const truncated = result.out.trim().length > COMPILER_EXCERPT_CHARS ? ' … [truncated]' : '';
+      return {
+        unavailable: excerpt && !reason.includes(excerpt) ? `${reason}: ${excerpt}${truncated}` : reason,
+      };
+    }
     const measured = parseTypecheckErrors(result.out);
     if (cacheKey && !storeBaselineCache(cacheKey, command, toPlaceholderPaths(measured, worktree), cacheIo)) {
       debug.log('typecheck.gate', 'baseline-cache', { result: 'store-failed', key: cacheKey, command });
@@ -1072,7 +1509,7 @@ export type GateIo = {
   /** Explicit base revision. Same rule as TSC_BASE_REF, without reading the process environment. */
   baseRef?: string;
   /** Source of TSC_GATE_ROOTS / ELANOUS_TSC_AFFECTED_ROOTS. Defaults to process.env. */
-  env?: NodeJS.ProcessEnv;
+  env?: Partial<NodeJS.ProcessEnv>;
   /** Refuse an unbounded root program on the MBP seat before starting tsc. */
   forbidFullLocal?: boolean;
   /** Only pr land may measure a dependency-free target with the installed compiler. */
@@ -1127,8 +1564,9 @@ function inspectTscResult(tsc: TscRun, changed: ReadonlySet<string>, baseline: R
         && (includedPrefixes.length === 0 || includedPrefixes.some((prefix) => diagnostic.file.startsWith(prefix))),
     )
     : undefined;
-  if (wholeRepository && promotionBaseline && 'unavailable' in promotionBaseline) {
-    warn(`[tsc-gate] ⚠ Baseline measurement mismatch: 기준 진단을 얻지 못했다 — ${promotionBaseline.unavailable} (관측만 · 비차단; 현재 진단은 면제하지 않는다). Diagnostics cannot be classified as new regressions.`);
+  if (promotionBaseline && 'unavailable' in promotionBaseline && diagnostics.some(diagnostic => !touched.has(normalizeTypecheckPath(diagnostic.file)))) {
+    error(`[tsc-gate] tsc-baseline-unmeasured — Baseline measurement unavailable: ${promotionBaseline.unavailable}. Diagnostics cannot be classified as new regressions.`);
+    return false;
   }
   // A baseline-cache miss still measures the merge base (readMergeBaseDiagnostics). An
   // untouched importer-neighbor test whose errors are already on that base — or a neighbor
@@ -1195,7 +1633,7 @@ export type RootPlan =
 export function planRootCheck(input: {
   wholeRepository: boolean;
   rootChanged: ReadonlySet<string>;
-  env: NodeJS.ProcessEnv;
+  env: Partial<NodeJS.ProcessEnv>;
   cwd: string;
   affectedRoots: (cwd: string, changed: ReadonlySet<string>) => AffectedRoots;
 }): RootPlan {
@@ -1627,8 +2065,11 @@ export function runGate(io: Partial<GateIo> = {}): void {
   const rootCommandForHead = rootOverlay ? inOverlay(rootOverlay) : rootsConfig ? `${tscBin} --noEmit -p ${rootsConfig}` : rootCommand;
   // The incremental config name is stable, so the merge-base command can be named before the
   // head config exists. A one-shot config name includes the clock and must wait for rootsConfig.
+  const affectedBaseCommand = cacheEnabled
+    ? `${tscBin} --noEmit -p tsconfig.gate-roots.incremental.json`
+    : rootsConfig ? `${tscBin} --noEmit -p ${rootsConfig}` : rootCommand;
   const affectedBase = !wholeRepository && rootPlan.mode === 'affected'
-    ? lazyPromotion(cacheEnabled ? `${tscBin} --noEmit -p tsconfig.gate-roots.incremental.json` : rootCommandForHead, true)
+    ? lazyPromotion(affectedBaseCommand, true)
     : undefined;
   try { rootTsc = checkedTsc(rootCommandForHead,
     rootOverlay ? 'tsconfig.overlay.json' : rootsConfig ?? TYPECHECK_GATE_CONFIG, rootScope, rootExcludedPrefixes, [], rootPromotion ?? affectedBase);
@@ -1638,13 +2079,14 @@ export function runGate(io: Partial<GateIo> = {}): void {
     if (rootOverlay) rmSync(rootOverlay.dir, { recursive: true, force: true });
   }
   let unmeasured = !rootTsc.ran;
-  let passed = inspectTscResult(rootTsc, rootScope, baseline, error, warn, wholeRepository, rootExcludedPrefixes, [], rootTsc.promotionBaseline, false, installedCompilerCanMeasure, changed);
+  const reportError = (message: string) => { if (message.includes('tsc-baseline-unmeasured')) unmeasured = true; error(message); };
+  let passed = inspectTscResult(rootTsc, rootScope, baseline, reportError, warn, wholeRepository, rootExcludedPrefixes, [], rootTsc.promotionBaseline, false, installedCompilerCanMeasure, changed);
   if (runsPwa) {
     if (hasChangedRootExports) log('[tsc-gate] Checking all PWA diagnostics against base for changed root exports.');
     log(`[tsc-gate] PWA 변경 ${pwaChanged.size}개 관측 — apps/pwa/tsconfig.json 검사.`);
     const pwaTsc = checkedTsc(pwaCommand, 'apps/pwa/tsconfig.json', pwaScope, [], ['apps/pwa/'], pwaPromotion);
     unmeasured = unmeasured || !pwaTsc.ran;
-    passed = inspectTscResult(pwaTsc, pwaScope, baseline, error, warn, fullPwaScope, [], ['apps/pwa/'], pwaTsc.promotionBaseline, false, installedCompilerCanMeasure, changed) && passed;
+    passed = inspectTscResult(pwaTsc, pwaScope, baseline, reportError, warn, fullPwaScope, [], ['apps/pwa/'], pwaTsc.promotionBaseline, false, installedCompilerCanMeasure, changed) && passed;
   }
   if (runsPwaEnv) {
     log(`[tsc-gate] PWA env 패스 — 루트 비시험 ${nonTestRootChanged.size}개 (Next ProcessEnv 선언 포함).`);
@@ -1670,7 +2112,7 @@ export function runGate(io: Partial<GateIo> = {}): void {
       if (envOverlay) rmSync(envOverlay.dir, { recursive: true, force: true });
     }
     unmeasured = unmeasured || !pwaEnvTsc.ran;
-    passed = inspectTscResult(pwaEnvTsc, pwaEnvScope, baseline, error, warn, wholeRepository, envExcludedPrefixes, [], pwaEnvTsc.promotionBaseline, true, installedCompilerCanMeasure, changed) && passed;
+    passed = inspectTscResult(pwaEnvTsc, pwaEnvScope, baseline, reportError, warn, wholeRepository, envExcludedPrefixes, [], pwaEnvTsc.promotionBaseline, true, installedCompilerCanMeasure, changed) && passed;
   }
   if (passed && installedCompilerCanMeasure && missing.includes('apps/pwa/node_modules')) {
     const quotedCwd = `'${cwd.replaceAll("'", "'\\''")}'`;
@@ -1785,7 +2227,7 @@ const firstErrorLine = (thrown: unknown): string => (thrown instanceof Error ? t
 
 export function remoteBaseEnv(
   env: NodeJS.ProcessEnv,
-  resolve: (ref: string) => string = (ref) => execFileSync('git', ['rev-parse', '--verify', '--quiet', ref], { encoding: 'utf8' }).trim(),
+  resolve: (ref: string) => string = (ref) => execFileSync('git', ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], { encoding: 'utf8' }).trim(),
   mergeBase: () => string = () => execFileSync('git', ['merge-base', 'HEAD', 'origin/main'], { encoding: 'utf8' }).trim(),
 ): RemoteBaseEnv {
   const baseRef = env.TSC_BASE_REF;
@@ -1881,13 +2323,19 @@ export function diagnoseRemoteOutcome(
 function inBodyFolder(repo: string): boolean {
   for (let at = repo; at !== dirname(at); at = dirname(at)) {
     if (!existsSync(join(at, '.git'))) continue;
-    const git = spawnSync('git', ['-C', at, 'rev-parse', '--absolute-git-dir'], { encoding: 'utf8' });
+    const git = spawnSync('git', ['-C', at, 'rev-parse', '--absolute-git-dir'], { encoding: 'utf8', env: gitEnv() });
     if (git.status === 0 && existsSync(join(git.stdout.trim(), 'capsule-hooks', 'types-elsewhere'))) return true;
   }
   return false;
 }
 
 if (import.meta.main) void (async () => {
+  if (process.env.ELANOUS_MAIN_TYPECHECK_CYCLE === '1') {
+    // Main's 30-minute trigger sets this environment marker; it is deliberately not a CLI gate flag.
+    runMainTypecheckCycle();
+    process.exitCode = 0;
+    return;
+  }
   // GATE-REMOTE (10-06): the only accepted arguments are the dispatch flags `--remote [host]` / `--local` — they choose
   //   «where» the same commit is measured, never «what» (the base stays merge-base(origin/main) on both sides).
   const { extractGateRemoteFlags, dispatchHeavyCheck } = await import('../src/self-implement/gate-remote.js');
@@ -1920,7 +2368,9 @@ if (import.meta.main) void (async () => {
   if (baseEnv.failure && dispatchFlags.remote !== undefined && !flags.local) {
     for (const line of formatRemoteDiagnosis(baseEnvDiagnosis(baseEnv, dispatchFlags.remote === true ? '기본 원격' : dispatchFlags.remote)!)) console.error(line);
     console.error('[tsc-gate]   ⇒ 원격을 띄우지 않는다. base 를 양쪽 호스트가 «같이» 푸는 ref/sha 로 고친 뒤 다시 돌려라.');
-    process.exit(2);
+    // Keep piped stderr observable to spawned callers before the async entry point returns.
+    process.exitCode = 2;
+    return;
   }
   // exitCode, not exit(): piped stdout/stderr drain before the process ends.
   process.exitCode = await dispatchHeavyCheck({

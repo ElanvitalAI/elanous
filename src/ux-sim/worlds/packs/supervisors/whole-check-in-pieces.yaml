@@ -1,0 +1,6 @@
+# 칸: SPOT-TRAIN-SHARD-WORKER · SCENE-AUTHOR-1E1F54EAB27370DE34D2A4CA
+schema: 1
+world: supervisors
+scenarios:
+  - id: WHOLE-CHECK-IN-PIECES
+    module: src/ux-sim/sim-world/supervisors/WHOLE-CHECK-IN-PIECES.ts

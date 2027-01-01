@@ -1,0 +1,4 @@
+schema: 1
+world: fleet
+scenarios:
+  - { id: A-FLEET-CARD-IS-TAKEN-BY-THE-DOOR, module: src/ux-sim/sim-world/fleet/A-FLEET-CARD-IS-TAKEN-BY-THE-DOOR.ts }

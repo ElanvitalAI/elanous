@@ -1,4 +1,5 @@
 import { runOffice, type OfficeDeps } from '../../land-graph/win-office.js';
+import fanoutPolicy from '../../../graphs/policies/office-fanout.yaml';
 import { runnerPolicy } from '../../land-graph/win-receipt-runner-policy.js';
 import { baseSnapshot, prlVmLock, type CarrierSh, type PrlTarget } from '../../land-graph/win-scenario-prlctl-transport.js';
 import { runThreeReversibly, type ReversiblePolicy, type RiskyTask } from '../reversible-computer.js';
@@ -17,7 +18,8 @@ export function renderThreeCard(rows: readonly TryRow[], notBack: readonly strin
  * The caller supplies the work and the card/transfer ports; no real input is enabled here. */
 export async function runOfficeThree(task: RiskyTask, ref: OutputRunRef, ways: readonly string[], deps: {
   carrier: string; office: OfficeDeps; sh: CarrierSh; ledgerPath?: string; stateRoot?: string; policy?: ReversiblePolicy;
-  work(target: PrlTarget, way: string): Promise<{ ok: boolean; why: string; file: string | null; facts: Record<string, number> }>;
+  signal?: AbortSignal;
+  work(target: PrlTarget, way: string, signal?: AbortSignal): Promise<{ ok: boolean; why: string; file: string | null; facts: Record<string, number> }>;
   ask(card: string, rows: readonly TryRow[]): Promise<number | null>;
   bring(target: PrlTarget, file: string): Promise<string>;
   report(card: string, result: ThreeResult): Promise<void>;
@@ -41,7 +43,22 @@ export async function runOfficeThree(task: RiskyTask, ref: OutputRunRef, ways: r
     return await runThreeReversibly(task, ref, ways, {
       ledgerPath: deps.ledgerPath, stateRoot: deps.stateRoot, policy: deps.policy,
       eligible: selected => selected.host === deps.carrier,
-      prlRun: deps.office.run, targets, work: deps.work, bring: deps.bring,
+      prlRun: deps.office.run, targets, work: deps.work, bring: deps.bring, signal: deps.signal,
+      fits: () => {
+        const free = deps.office.freeGb() * 1024;
+        const sizes = targets.map(({ vm }) => {
+          const r = deps.office.run(['list', '-i', '-j', vm], 10_000);
+          if (r.status !== 0 || r.timedOut) return NaN;
+          try {
+            const data = JSON.parse(r.stdout);
+            const size = Array.isArray(data) && data.length === 1 ? data[0]?.Hardware?.memory?.size : null;
+            const match = typeof size === 'string' ? /^(\d+)\s*mb$/i.exec(size) : null;
+            return match ? Number(match[1]) : NaN;
+          } catch { return NaN; }
+        });
+        if (!Number.isFinite(free) || free < 0 || sizes.some(size => !Number.isSafeInteger(size) || size <= 0)) return 0;
+        return Math.max(0, Math.min(fanoutPolicy.maxGuests, Math.floor((free - fanoutPolicy.keepFreeMb) / Math.max(...sizes))));
+      },
       ask: rows => deps.ask(renderThreeCard(rows), rows),
       report: result => deps.report(renderThreeCard(result.rows, result.notBack), result),
     });

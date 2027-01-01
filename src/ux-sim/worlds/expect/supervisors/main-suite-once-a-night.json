@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-SUITE-ONCE-A-NIGHT": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Every test and scene of main runs once a night in pieces. A test that fails for the first time gets one repair cell with its name, a known one none, and a night with a lost piece is said as a failure of its own."
+    }
+  }
+}

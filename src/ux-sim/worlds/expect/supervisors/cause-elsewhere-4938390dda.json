@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-4938390DDA": {
+      "expect": "green",
+      "reason": "Fake router fixture reaches the streaming entry without a real provider call",
+      "greenSince": "CAUSE-ELSEWHERE-4938390DDA"
+    }
+  }
+}

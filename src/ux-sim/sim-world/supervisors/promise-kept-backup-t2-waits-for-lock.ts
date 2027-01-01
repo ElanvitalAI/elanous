@@ -7,6 +7,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { join, resolve } from 'node:path';
 import { simWorldScenarios as baseScenarios } from './backup-t2-waits-for-lock.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
+import { waitWithScene } from '../wait-with-scene.js';
 
 const script = resolve(import.meta.dir, '../../../../scripts/hq-survival-backup.sh');
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -47,7 +48,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const rsyncShim = join(bin, 'rsync');
       writeFileSync(
         rsyncShim,
-        `#!/bin/bash\ncase "$*" in\n  *"/t1/.incoming/"*) touch '${t1Copying}'; while [ ! -f '${t1Release}' ]; do sleep .05; done ;;\n  *"/t2/.incoming/"*) touch '${t2Copying}' ;;\nesac\nexec '${realRsync}' "$@"\n`,
+        `#!/bin/bash\ncase "$*" in\n  *"/t1/.incoming/"*) touch '${t1Copying}'; ${waitWithScene(`'${t1Release}'`)} ;;\n  *"/t2/.incoming/"*) touch '${t2Copying}' ;;\nesac\nexec '${realRsync}' "$@"\n`,
       );
       chmodSync(rsyncShim, 0o755);
 

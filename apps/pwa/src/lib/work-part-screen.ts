@@ -138,9 +138,10 @@ const CSS = `
 }
 `.trim();
 
-function screenScript(parts: readonly Part[]): string {
+function screenScript(parts: readonly Part[], closed = false): string {
   return `(function(){
 var PARTS=${safeJson(parts)};
+var PAGE_CLOSED=${closed ? 'true' : 'false'};
 var WORDS={
   en:{
     service:'Service',day:'Day',time:'Time',moreDays:'More days',
@@ -154,6 +155,7 @@ var WORDS={
     later:'Could not send right now. Please try again.',
     preview:'This tab only shows the page. Try it in the app, or publish it to take what people send.',
     closed:'This time cannot be booked.',
+    pageClosed:'This page is closed right now.',
     reqFull:'This request is full or over.',
     reqDone:'Your request was sent.',
     days:['Sun','Mon','Tue','Wed','Thu','Fri','Sat']
@@ -170,6 +172,7 @@ var WORDS={
     later:'지금은 보내지 못했습니다. 다시 눌러 주세요.',
     preview:'이 창은 미리 보기입니다. 앱에서 눌러 보시거나, 공개하시면 받을 수 있습니다.',
     closed:'이 시각은 예약할 수 없습니다.',
+    pageClosed:'지금은 페이지가 닫혀 있습니다.',
     reqFull:'정원이 찼거나 접수가 마감되었습니다.',
     reqDone:'신청이 접수되었습니다.',
     days:['일','월','화','수','목','금','토']
@@ -319,6 +322,12 @@ function mountBooking(host,part){
   function draw(){
     while(root.firstChild)root.removeChild(root.firstChild);
     root.appendChild(el('h3','wps-title',part.title));
+
+    if(PAGE_CLOSED){
+      root.appendChild(el('p','wps-note',w('pageClosed')));
+      root.appendChild(live);
+      return;
+    }
 
     if(state.doneInfo){
       var box=el('div','wps-done');
@@ -495,6 +504,11 @@ function mountRequest(host,part){
   function draw(){
     while(root.firstChild)root.removeChild(root.firstChild);
     root.appendChild(el('h3','wps-title',part.title));
+    if(PAGE_CLOSED){
+      root.appendChild(el('p','wps-note',w('pageClosed')));
+      root.appendChild(live);
+      return;
+    }
     if(isOver()){
       root.appendChild(el('p','wps-note',w('reqFull')));
       root.appendChild(live);
@@ -569,8 +583,8 @@ else boot();
 }
 
 /** One `<style>` and one `<script>` that draw every part into its `section[data-part]`. */
-export function partScreen(parts: readonly Part[]): string {
-  return `<style>${CSS}</style><script>${screenScript(parts)}</script>`;
+export function partScreen(parts: readonly Part[], closed = false): string {
+  return `<style>${CSS}</style><script>${screenScript(parts, closed)}</script>`;
 }
 
 /** Stand-in `window.elanousSite` for the app's closed frame, talking to the parent via `postMessage`.
@@ -628,8 +642,8 @@ window.elanousSite={
 }
 
 /** Inserts `partScreen` (and `standInSite` when `standIn` is true) before `</body>`. */
-export function withPartScreen(html: string, parts: readonly Part[], opts: { readonly standIn?: boolean } = {}): string {
-  const inject = (opts.standIn ? standInSite() : '') + partScreen(parts);
+export function withPartScreen(html: string, parts: readonly Part[], opts: { readonly standIn?: boolean; readonly closed?: boolean } = {}): string {
+  const inject = (opts.standIn ? standInSite() : '') + partScreen(parts, Boolean(opts.closed));
   const bodyEnd = html.search(/<\/body\s*>/i);
   if (bodyEnd >= 0) return html.slice(0, bodyEnd) + inject + html.slice(bodyEnd);
   const htmlEnd = html.search(/<\/html\s*>\s*$/i);

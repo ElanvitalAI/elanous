@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MEMBER-DB-TESTS-NEED-A-DATABASE": {
+      "expect": "green",
+      "greenSince": "2026-12-29 MEMBER-DB-TESTS-NEED-A-DATABASE partial",
+      "reason": "The real company test entrance reports unavailable PostgreSQL as not measured and fails for an unreachable configured database. A real database host and landing gate are not measured by this scene."
+    }
+  }
+}

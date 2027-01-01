@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SCREEN-HAND-APPROVED-NATIVE": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "Supervisor admission allows one native hand action and refuses unsupervised delivery and replay."
+    }
+  }
+}

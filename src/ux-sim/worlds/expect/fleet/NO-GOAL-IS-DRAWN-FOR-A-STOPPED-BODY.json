@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/NO-GOAL-IS-DRAWN-FOR-A-STOPPED-BODY": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "While exploration_share is 0 every goal starts as a mission in the first round, whatever capsule_share says; above 0 the draw gives a share to capsules."
+    }
+  }
+}

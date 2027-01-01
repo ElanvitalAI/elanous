@@ -361,6 +361,7 @@ describe('SURVIVAL-PROVIDER-CIRCUIT: streamLLMWithTools initial provider wiring'
       'GEMINI_API_KEY',
       'GOOGLE_API_KEY',
       'LOCAL_LLM_URL',
+      'ELANOUS_LLM_MODE',
     ]) {
       savedEnv[key] = process.env[key];
     }
@@ -379,6 +380,12 @@ describe('SURVIVAL-PROVIDER-CIRCUIT: streamLLMWithTools initial provider wiring'
       'LOCAL_LLM_URL',
     ]) {
       delete process.env[key];
+    }
+    // Tests get one fake brain by default (#36422) and then no road between brains is taken. This block measures that road:
+    // it is switched on here, and no real brain can answer, because each one is replaced before a test scripts its own.
+    process.env.ELANOUS_LLM_MODE = 'real';
+    for (const name of Object.keys(PROVIDERS)) {
+      PROVIDERS[name as keyof typeof PROVIDERS] = { ...scriptedProvider(name, async function* () { throw new Error(`${name} is not scripted`); }), available: () => false };
     }
   });
 
@@ -400,22 +407,21 @@ describe('SURVIVAL-PROVIDER-CIRCUIT: streamLLMWithTools initial provider wiring'
     const calls: string[] = [];
     const log = spyOn(debug, 'log');
     setUserConfigOverlay((config) => ({ ...config, llm: { ...config.llm, provider: 'auto' } }));
-    const blocked = scriptedProvider('grok', async function* () {
-      calls.push('grok');
-      throw new Error('grok socket hang up');
-    });
-    const opened = scriptedProvider('anthropic', async function* () {
+    const blocked = scriptedProvider('anthropic', async function* () {
       calls.push('anthropic');
+      throw new Error('anthropic socket hang up');
+    });
+    const opened = scriptedProvider('gemini', async function* () {
+      calls.push('gemini');
       yield { type: 'tool_call', id: 'circuit-call', name: 'echo', args: { value: 'ok' } };
     });
-    PROVIDERS.grok = blocked;
-    PROVIDERS.anthropic = opened;
-    PROVIDERS.gemini = scriptedProvider('gemini', async function* () {});
+    PROVIDERS.anthropic = blocked;
+    PROVIDERS.gemini = opened;
     PROVIDERS.local = scriptedProvider('local', async function* () {});
 
-    // 1순위(grok)가 전환 사유로 연속 2회 실패 — 회로 open.
-    recordProviderFailure('grok', 'rate-limit', Date.now());
-    recordProviderFailure('grok', 'rate-limit', Date.now());
+    // 1순위(anthropic)가 전환 사유로 연속 2회 실패 — 회로 open.
+    recordProviderFailure('anthropic', 'rate-limit', Date.now());
+    recordProviderFailure('anthropic', 'rate-limit', Date.now());
 
     const dispatched: string[] = [];
     await streamLLMWithTools(
@@ -425,25 +431,24 @@ describe('SURVIVAL-PROVIDER-CIRCUIT: streamLLMWithTools initial provider wiring'
     );
 
     // 고장 난 1순위를 다시 열지 않고 체인의 다음 칸에서 턴이 열렸다.
-    expect(calls[0]).toBe('anthropic');
-    expect(calls).not.toContain('grok');
+    expect(calls[0]).toBe('gemini');
+    expect(calls).not.toContain('anthropic');
     expect(dispatched).toEqual(['echo']);
-    expect(log).toHaveBeenCalledWith('tui.survival', 'turn-opened-on-fallback', { blocked: 'grok', opened: 'anthropic' });
+    expect(log).toHaveBeenCalledWith('tui.survival', 'turn-opened-on-fallback', { blocked: 'anthropic', opened: 'gemini' });
     log.mockRestore();
   });
 
   it('opens the circuit after two real tool-stream failures across turns', async () => {
     const calls: string[] = [];
     setUserConfigOverlay((config) => ({ ...config, llm: { ...config.llm, provider: 'auto' } }));
-    PROVIDERS.grok = scriptedProvider('grok', async function* () {
-      calls.push('grok');
-      throw Object.assign(new Error('rate limit reached'), { status: 429 });
-    });
     PROVIDERS.anthropic = scriptedProvider('anthropic', async function* () {
       calls.push('anthropic');
+      throw Object.assign(new Error('rate limit reached'), { status: 429 });
+    });
+    PROVIDERS.gemini = scriptedProvider('gemini', async function* () {
+      calls.push('gemini');
       yield { type: 'text', delta: 'recovered' };
     });
-    PROVIDERS.gemini = scriptedProvider('gemini', async function* () {});
     PROVIDERS.local = scriptedProvider('local', async function* () {});
 
     for (let turn = 0; turn < 2; turn++) {
@@ -453,34 +458,54 @@ describe('SURVIVAL-PROVIDER-CIRCUIT: streamLLMWithTools initial provider wiring'
         { tools: [tool], maxTurns: 1 },
       );
     }
-    expect(circuitState('grok', Date.now())).toBe('open');
+    expect(circuitState('anthropic', Date.now())).toBe('open');
     await streamLLMWithTools(
       [{ role: 'user', content: 'hello again' }],
       { onText: () => {}, dispatchTool: async () => 'ok' },
       { tools: [tool], maxTurns: 1 },
     );
-    expect(calls).toEqual(['grok', 'anthropic', 'grok', 'anthropic', 'anthropic']);
+    expect(calls).toEqual(['anthropic', 'gemini', 'anthropic', 'gemini', 'gemini']);
   });
 
   it('honors skipped providers while choosing the initial fallback', async () => {
     const calls: string[] = [];
     setUserConfigOverlay((config) => ({ ...config, llm: { ...config.llm, provider: 'auto' } }));
-    PROVIDERS.grok = scriptedProvider('grok', async function* () { calls.push('grok'); });
     PROVIDERS.anthropic = scriptedProvider('anthropic', async function* () { calls.push('anthropic'); });
-    PROVIDERS.gemini = scriptedProvider('gemini', async function* () {
-      calls.push('gemini');
+    PROVIDERS.gemini = scriptedProvider('gemini', async function* () { calls.push('gemini'); });
+    PROVIDERS.local = scriptedProvider('local', async function* () {
+      calls.push('local');
       yield { type: 'text', delta: 'available' };
     });
-    PROVIDERS.local = scriptedProvider('local', async function* () {});
-    recordProviderFailure('grok', 'rate-limit', Date.now());
-    recordProviderFailure('grok', 'rate-limit', Date.now());
+    recordProviderFailure('anthropic', 'rate-limit', Date.now());
+    recordProviderFailure('anthropic', 'rate-limit', Date.now());
 
     await streamLLMWithTools(
       [{ role: 'user', content: 'hello' }],
       { onText: () => {}, dispatchTool: async () => 'ok' },
-      { tools: [tool], maxTurns: 1, skipProviders: ['anthropic'] },
+      { tools: [tool], maxTurns: 1, skipProviders: ['gemini'] },
     );
-    expect(calls).toEqual(['gemini']);
+    expect(calls).toEqual(['local']);
+  });
+
+  it('a subscription whose circuit is open does not open the turn on a brain that needs an API key', async () => {
+    const calls: string[] = [];
+    const log = spyOn(debug, 'log');
+    setUserConfigOverlay((config) => ({ ...config, llm: { ...config.llm, provider: 'auto' } }));
+    PROVIDERS.grok = scriptedProvider('grok', async function* () { calls.push('grok'); yield { type: 'text', delta: 'back' }; });
+    PROVIDERS.anthropic = scriptedProvider('anthropic', async function* () { calls.push('anthropic'); });
+    PROVIDERS.gemini = scriptedProvider('gemini', async function* () { calls.push('gemini'); });
+    recordProviderFailure('grok', 'rate-limit', Date.now());
+    recordProviderFailure('grok', 'rate-limit', Date.now());
+
+    // No other subscription stands by here: the turn stays with its own brain, as after a failure inside the turn.
+    await streamLLMWithTools(
+      [{ role: 'user', content: 'hello' }],
+      { onText: () => {}, dispatchTool: async () => 'ok' },
+      { tools: [tool], maxTurns: 1 },
+    );
+    expect(calls).toEqual(['grok']);
+    expect(log).toHaveBeenCalledWith('tui.survival', 'circuit-all-open', { blocked: 'grok' });
+    log.mockRestore();
   });
 
   it('respects an explicit opts.provider even while the first provider circuit is open', async () => {

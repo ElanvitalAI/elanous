@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56149-PROOF": {
+      "expect": "green",
+      "reason": "The desktop scene verifies containment and renewed consent for an expanded update.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

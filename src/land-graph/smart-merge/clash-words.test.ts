@@ -2,8 +2,13 @@ import { expect, test } from 'bun:test';
 import { patchOf } from './block-check.js';
 import { clashFaults } from './clash-faults.js';
 import { scopeCount } from './clash-words.js';
+import { simWorldScenarios } from '../../ux-sim/sim-world/supervisors/clash-both-changed-line-by-words.js';
 
 const check = (base: string, own: string, main: string, answer: string, file = 'src/plain.ts') => clashFaults(base, { text: own, patch: patchOf(file, base, own) }, { text: main, patch: patchOf(file, base, main) }, answer);
+
+test('the merged supervisor scene checks both sides', async () => {
+  expect(await simWorldScenarios[0]!.run({} as never)).toEqual({ ok: true });
+});
 
 test('both sides add fields on a line with account; missing and returned words name the side', () => {
   const base = 'type Info = { account: string; oldField: string; other: string };';
@@ -13,7 +18,19 @@ test('both sides add fields on a line with account; missing and returned words n
   expect(check(base, own, main, good)).toEqual([]);
   expect(check(base, own, main, own).join()).toContain('main added word missing or out of order: keepsWork');
   expect(check(base, own, main, good.replace('other:', 'oldField: string; other:')).join()).toContain('main took out word returned: oldField');
+  // An unchanged main line passed the old word-for-word rule.
+  expect(check(base, own, main, main)).toEqual([]);
   expect(check(base, own, main, main)).toEqual([]); // main's exact line passed the old rule
+});
+
+test('two printf additions may be interleaved but neither may be dropped', () => {
+  const base = 'printf("hello %s", name);';
+  const main = 'printf("hello %s %s", name, status);';
+  const own = 'printf("hello %s %s", name, branch);';
+  const both = 'printf("hello %s %s %s", name, status, branch);';
+  expect(check(base, own, main, both)).toEqual([]);
+  // This line is outside WORD_FOR_WORD and remains reader-judged.
+  expect(check(base, own, main, own)).toEqual([]);
 });
 
 test('two printf additions may be interleaved but neither may be dropped', () => {
@@ -43,6 +60,21 @@ test('duplicate line counts only within the same brace scope', () => {
   const main = `test('one', () => {\n${line}\n});\ntest('two', () => {\n});`;
   expect(check(base, own, main, separate)).toEqual([]);
   expect(check(base, own, main, `test('one', () => {\n${line}\n${line}\n});\ntest('two', () => {\n});`).join()).toContain('stands twice');
+});
+
+test('changed operators on guarded words keep the strict rule', () => {
+  for (const [base, own, main] of [
+    ['if (account.blocked && ready) act();', 'if (account.blocked && ready) act(branch);', 'if (!account.blocked && ready) act();'],
+    ['if (account.open && ready) act();', 'if (account.open && ready) act(branch);', 'if (account.open || ready) act();'],
+    ['if (permission.level > wanted) act();', 'if (permission.level > wanted) act(branch);', 'if (permission.level >= wanted) act();'],
+  ]) expect(check(base!, own!, main!, own!).join()).toContain('word for word');
+});
+
+test('unrelated lines remain reader-judged and absent paths are guarded', () => {
+  expect(check("pick(first, second, 'slow');", "pick(first, second, 'branch');", "pick(first, second, 'fast');", "pick(first, second, 'branch');")).toEqual([]);
+  const base = 'run(account, first, old);', own = 'run(account, first, old, branch);', main = 'run(account, first, fresh);';
+  const strip = (s: string) => s.replace(/^\+\+\+ .*$/mu, '+++');
+  expect(clashFaults(base, {text: own, patch: strip(patchOf('src/plain.ts', base, own))}, {text: main, patch: strip(patchOf('src/plain.ts', base, main))}, 'run(account, first, fresh, branch);').join()).toContain('word for word');
 });
 
 test('operators on account, permission and key lines retain the strict rule', () => {

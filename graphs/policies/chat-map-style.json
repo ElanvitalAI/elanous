@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "layers": ["ground", "water", "green", "buildings", "streets", "stations", "names"],
+  "light": {
+    "ground": "#FBFBFD",
+    "water": "#E3E6EE",
+    "green": "#F1F3F8",
+    "buildings": "#FFFFFF",
+    "streets": "#E3E6EE",
+    "stations": "#5C6585",
+    "names": "#1D2751",
+    "tileFilter": "none",
+    "tileOpacity": 0.72
+  },
+  "dark": {
+    "ground": "#1D2751",
+    "water": "#28345F",
+    "green": "#252F54",
+    "buildings": "#242E52",
+    "streets": "#5C6585",
+    "stations": "#F2F1EE",
+    "names": "#F2F1EE",
+    "tileFilter": "invert(1) hue-rotate(180deg) brightness(0.72) saturate(0.58)",
+    "tileOpacity": 0.78
+  }
+}

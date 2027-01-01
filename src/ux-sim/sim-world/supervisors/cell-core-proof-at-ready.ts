@@ -1,6 +1,6 @@
 // SIM-WORLD supervisors · CELL-CORE-PROOF-AT-READY (0.4.18 P0 · 12-17 09:5x).
-// Done-when: a PR bound to a cell with a goal contract carries that contract's CORE scenes on its head, or pregate is RED
-// «core-proof-absent: <cell>·<scene>»; a cell without a contract and a PR without a cell are untouched; one check — the same
+// Done-when: a PR bound to a cell with a goal contract carries that contract's CORE scenes on its head, or the check runs and is
+// told «core-proof-absent: <cell>·<scene>» for its receipt (a missing scene stops no check); a cell without a contract and a PR without a cell are untouched; one check — the same
 // cellProofCheck ⊕ headSceneRegistry dev-review post-impl calls — reached by the pregate launcher through `eln work cell core-proof`.
 // S: 12-17 09:2x — 449 of 648 contract cells had no runnable core proof; ready / pregate-light / land / review never asked whether the
 //    PR carried the contract's core scene, so the judge butler was the first to refuse (after landing).
@@ -9,11 +9,8 @@
 // headSceneRegistry on a real commit) against a REAL board in an isolated universe. Patched only at the launcher's external edges:
 // the host ledger / pick (no ssh probe) · the worker run (its argv is recorded · no ssh) · the customer-name gate (its own scanner ·
 // not under test) · the author-tree scan and the promise check. gh = a PATH stub · HOME = the lane root · local Git holds the synthetic PR heads.
-//   C1  contract cell whose core scene is NOT on the head → main() rc 1 · RED lane with steps [core-proof] and the
-//       «core-proof-absent: <cell>·<scene>» line ⊕ the contract hash it judged · launched again with the same contract → only the
-//       hash is compared (rc 3 · the head is not read) → the launcher's own output says PREGATE_SAME_HEAD_REFUSED with that lane's
-//       receipt (completed_head_receipt · disposition refused) · the cache key carries the policy value too ·
-//       the owner fixes the contract → launched again → the hash differs → checked in full → pass · dispatched (OP 12-17 10:4x)
+//   C1  contract cell whose core scene is NOT on the head → dispatched with that line as --core-proof · no RED lane · the owner fixes the
+//       contract → launched again → pass
 //   C2  contract cell whose core scene IS registered (edge row unregistered — core only) → dispatched with --core-proof pass
 //   E1  cell without a contract · PR without a cell → dispatched (pass · no effect) · an unreadable contract → dispatched with
 //       --core-proof unmeasured (never a pass · never a block — the worker receipt carries it)
@@ -21,7 +18,7 @@
 import { chmodSync, mkdirSync, writeFileSync, copyFileSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { coreProofContractHash, loadCellDoorPolicy } from '../../../kit/cell-door/index.js';
+import { loadCellDoorPolicy } from '../../../kit/cell-door/index.js';
 import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
 import { activeBoardVersion } from '../../../ops-dashboard/current-version.js';
 import * as store from '../../../release-loop/feature-store.js';
@@ -138,7 +135,7 @@ def pick(args, avoid=None): args.host = args.host or 'sim'
 def calls():
     p = ${JSON.stringify(join(root, 'eln-calls'))}
     rows = open(p).read().splitlines() if os.path.exists(p) else []
-    return (sum('--if-hash' not in r for r in rows), sum('--if-hash' in r for r in rows))
+    return len(rows)
 launch_no = [0]
 import io, contextlib
 def main_once(pr):
@@ -167,20 +164,10 @@ with patch.object(Path, 'home', return_value=Path(${JSON.stringify(home)})), \\
         head = json.load(open(${JSON.stringify(prs)} + '/' + pr + '.json'))['headRefOid']
         lane = pregate.customer_name_lane(int(pr), head, 'core-proof')
         after = calls()
-        # fullChecks = core-proof calls without a lane hash · hashChecks = calls carrying the lane's hash (--if-hash): rc 3 when the
-        # contracts are unchanged (no head read) · a full check in the same call when they changed
-        row = {'rc': rc, 'coreProofArg': core, 'fullChecks': after[0] - before[0], 'hashChecks': after[1] - before[1], 'redLane': lane.is_dir()}
+        row = {'rc': rc, 'coreProofArg': core if core == 'pass' or not core else core[:17] if core.startswith('core-proof-unmeasured') else core, 'checks': after - before, 'redLane': lane.is_dir()}
         if pr in ('47998', '47999'):
             row['warning'] = 'PREGATE_WARN core-proof-unmeasured:' in printed
             row['cause'] = next((s for s in ('EISDIR', 'unknown command core-proof') if s in printed), None)
-        if lane.is_dir():
-            rec = json.load(open(lane / 'receipt.json'))
-            row['steps'] = [s['name'] for s in rec['steps']]; row['failure'] = rec['failure']; row['contractHash'] = bool(rec.get('coreProofContract'))
-            # the cache the train and the desk read: the core-proof lane is a launcher refusal for this head
-            cached = pregate.completed_head_receipt(int(pr), head)
-            row['cache'] = cached and {'disposition': cached.get('disposition'), 'reason': cached.get('reason')}
-            # the launcher's own output: the second launch says it refused the same head from THIS lane's receipt
-            row['sameHeadRefused'] = ('PREGATE_SAME_HEAD_REFUSED head=%s receipt=%s' % (head, lane / 'receipt.json')) in printed
         out.setdefault(pr, []).append(row)
 print('\\n@@CORE-PROOF-SCENE ' + json.dumps(out))`;
   const env = { ...process.env, HOME: home, PREGATE_LOCAL_GIT: repo, PATH: `${bin}:${process.env.PATH ?? ''}`, GH_TOKEN: 'sim', ELANOUS_STATE_DIR: cfg, ELANOUS_STATE_DIR_SOURCE: 'explicit', PREGATE_SELF_HOST: 'sim', RES_INFLIGHT_DIR: join(root, 'inflight') };
@@ -191,7 +178,7 @@ print('\\n@@CORE-PROOF-SCENE ' + json.dumps(out))`;
     return line ? JSON.parse(line.slice('@@CORE-PROOF-SCENE '.length)) as Record<string, unknown> : { error: `no scene line: ${r.stdout.slice(-300)} | ${(r.stderr ?? '').slice(-300)}` };
   };
   writeFileSync(join(root, 'eln-calls'), '');
-  const first = launch(['47991', '47991', '47992', '47993', '47994', '47995', '47996', '47997', '47998', '47999']);
+  const first = launch(['47991', '47992', '47993', '47994', '47995', '47996', '47997', '47998', '47999']);
   // the owner fixes CCP-ABSENT's contract (its core now names a registered scene) — the same head is checked again and passes
   withUniverse(cfg, () => store.mutate(boardVersion, store.releasedVersion(), `${boardVersion}-dev.0`, (data) => {
     const cell = data.items.find((i: { id: string }) => i.id === 'CCP-ABSENT') as { contract?: unknown } | undefined;
@@ -199,46 +186,31 @@ print('\\n@@CORE-PROOF-SCENE ' + json.dumps(out))`;
     return true;
   }));
   const fixed = launch(['47991']);
-  // the cache key carries the policy value the check reads — a policy change re-checks the same head and contract
-  const cells = ['CCP-ABSENT'];
-  const policyKeyed = coreProofContractHash(cells, BOARD as never, { sceneExpectGreen: true }) !== coreProofContractHash(cells, BOARD as never, { sceneExpectGreen: false });
   const calls = readFileSync(join(root, 'eln-calls'), 'utf8').trim().split('\n').map(line => line.split(' --pr ')[0]);
 
-  return { ...first, launcher: [...new Set(calls)], '47991-after-contract-fix': (fixed['47991'] as unknown[] | undefined) ?? fixed, policyKeyed };
+  return { ...first, launcher: [...new Set(calls)], '47991-after-contract-fix': (fixed['47991'] as unknown[] | undefined) ?? fixed };
 }
 
-const ABSENT = 'core-proof-absent: CCP-ABSENT·supervisors/GOAL-CCP-ABSENT-PROOF';
-const LANE = { redLane: true, steps: ['core-proof'], failure: ABSENT, contractHash: true, cache: { disposition: 'refused', reason: ABSENT } };
-const DISPATCHED = (arg: string) => [{ rc: 'dispatched', coreProofArg: arg, fullChecks: 1, hashChecks: 0, redLane: false }];
+const DISPATCHED = (arg: string) => [{ rc: 'dispatched', coreProofArg: arg, checks: 1, redLane: false }];
 
 export const EXPECTED: CoreProofResult = {
-  '47991': [
-    // first launch: the head is read · RED lane keeps the contract hash it judged
-    { rc: 1, coreProofArg: null, fullChecks: 1, hashChecks: 0, ...LANE, sameHeadRefused: false },
-    // same head · same contract (OP 12-17 10:4x): only the hash is compared — refused from the lane, the head is not read again
-    { rc: 1, coreProofArg: null, fullChecks: 0, hashChecks: 1, ...LANE, sameHeadRefused: true },
-  ],
+  '47991': DISPATCHED('core-proof-absent: CCP-ABSENT·supervisors/GOAL-CCP-ABSENT-PROOF'),
   '47992': DISPATCHED('pass'),
   '47993': DISPATCHED('pass'),
   '47994': DISPATCHED('pass'),
   // unmeasured never passes and never blocks: the worker carries it into the receipt
-  '47995': DISPATCHED('unmeasured'),
+  '47995': DISPATCHED('core-proof-unmeas'),
   '47996': DISPATCHED('pass'),
-  '47997': [{ rc: 1, coreProofArg: null, fullChecks: 1, hashChecks: 0, ...LANE,
-    failure: 'core-proof-absent: CCP-PRESENT·supervisors/GOAL-CONTRACT-AT-REGISTRATION',
-    cache: { disposition: 'refused', reason: 'core-proof-absent: CCP-PRESENT·supervisors/GOAL-CONTRACT-AT-REGISTRATION' }, sameHeadRefused: false }],
-  '47998': [{ ...DISPATCHED('unmeasured')[0], warning: true, cause: 'EISDIR' }],
-  '47999': [{ ...DISPATCHED('unmeasured')[0], warning: true, cause: 'unknown command core-proof' }],
+  '47997': DISPATCHED('core-proof-absent: CCP-PRESENT·supervisors/GOAL-CONTRACT-AT-REGISTRATION'),
+  '47998': [{ ...DISPATCHED('core-proof-unmeas')[0], warning: true, cause: 'EISDIR' }],
+  '47999': [{ ...DISPATCHED('core-proof-unmeas')[0], warning: true, cause: 'unknown command core-proof' }],
   launcher: ['work cell core-proof'],
-  // same head · contract fixed → the one call carries the lane hash, the hash differs → checked in full → pass · the RED lane
-  // retired · dispatched
-  '47991-after-contract-fix': [{ rc: 'dispatched', coreProofArg: 'pass', fullChecks: 0, hashChecks: 1, redLane: false }],
-  policyKeyed: true,
+  '47991-after-contract-fix': DISPATCHED('pass'),
 };
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'CELL-CORE-PROOF-AT-READY',
-  title: 'A PR bound to a contract cell carries its core scenes on the head or pregate is RED core-proof-absent · no contract / no cell = no effect · one shared check',
+  title: 'A PR bound to a contract cell carries its core scenes on the head or its receipt says which is missing · no contract / no cell = no effect · one shared check',
   async run(ctx): Promise<SimWorldScenarioOutcome> {
     const got = runCoreProofScene(ctx.universeRoot);
     ctx.recorder.event('cell-core-proof-at-ready', { ...got });

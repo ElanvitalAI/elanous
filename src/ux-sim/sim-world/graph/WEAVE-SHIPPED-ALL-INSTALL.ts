@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, readdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { lowerGraphV2 } from '../../../graph-v2/lower.js';
 import { installMdOutputsTemplate } from '../../../graph-v2/author/scenarios.js';
@@ -74,6 +74,24 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     try {
       const result = await checkShippedGraphs(repository, join(ctx.universeRoot, 'state'));
       ctx.recorder.event('weave.shipped.install', result);
+
+      // A shipped graph with one unrecognised word must be rejected before installation.
+      const negativeRoot = join(ctx.universeRoot, 'unknown-word');
+      const graphLabel = join('graphs', 'unknown-word.yaml');
+      const word = 'scene_unknown_word';
+      mkdirSync(join(negativeRoot, 'plugins'), { recursive: true });
+      mkdirSync(join(negativeRoot, 'graphs'), { recursive: true });
+      const shipped = discoverWeaveGraphs(repository)[0]!;
+      writeFileSync(join(negativeRoot, graphLabel), `${readFileSync(shipped, 'utf8')}\n${word}: true\n`);
+      let observed = 'no error';
+      try {
+        await checkShippedGraphs(negativeRoot, join(ctx.universeRoot, 'unknown-word-state'));
+      } catch (error) {
+        observed = String(error);
+      }
+      if (!observed.includes(graphLabel) || !observed.includes(word)) {
+        throw new Error(`Expected unknown-word error naming ${graphLabel} and ${word}; observed: ${observed}`);
+      }
       return { ok: true };
     } catch (error) {
       const message = String(error);

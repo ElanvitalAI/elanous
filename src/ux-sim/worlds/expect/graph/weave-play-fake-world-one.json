@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/WEAVE-PLAY-FAKE-WORLD-ONE": {
+      "expect": "green",
+      "reason": "The unchanged M1 test, bundled DSP Play, and existing real CLI refusal scene run; shared fake-world unification is not measured.",
+      "greenSince": "WEAVE-PLAY-FAKE-WORLD-ONE-part"
+    }
+  }
+}

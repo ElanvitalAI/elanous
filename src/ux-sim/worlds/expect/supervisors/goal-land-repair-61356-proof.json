@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61356-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-61356",
+      "reason": "The actual quality feed selects the latest measured result without ES2023 findLast."
+    }
+  }
+}

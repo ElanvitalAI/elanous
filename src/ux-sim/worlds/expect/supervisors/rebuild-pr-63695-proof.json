@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-63695-PROOF": {
+      "expect": "green",
+      "reason": "The heard-sentence card countdown contract and LIVE-EYES-HEARD-FIRST boundaries are checked against a synthetic service.",
+      "greenSince": "REBUILD-PR-63695-PROOF"
+    }
+  }
+}

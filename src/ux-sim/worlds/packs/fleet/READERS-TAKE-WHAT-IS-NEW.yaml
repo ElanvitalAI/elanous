@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: READERS-TAKE-WHAT-IS-NEW
+    module: src/ux-sim/sim-world/green-grid/READERS-TAKE-WHAT-IS-NEW.ts

@@ -1,0 +1,3 @@
+ask:
+  approval: '{{input.question}}'
+  irreversible: false # `act` starts work whose own steps ask again; words of sending, paying or deleting in the question make it stricter

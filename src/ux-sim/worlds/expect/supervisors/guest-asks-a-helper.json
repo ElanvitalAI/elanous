@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-ASKS-A-HELPER": {
+      "expect": "green",
+      "greenSince": "GUEST-ASKS-A-HELPER",
+      "reason": "The real door connects a guest device to a deciding device, with a durable helper request."
+    }
+  }
+}

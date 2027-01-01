@@ -1,0 +1,7 @@
+{"schema":1,"entries":{
+  "supervisors/GOAL-LAND-REPAIR-50205-PROOF":{"expect":"green","greenSince":"2026-12-23","reason":"Supervised detached poll persists lastConfirmedAt under ELANOUS_DESK_PGID and preserves it across subsequent poll errors to prevent false reap."},
+  "supervisors/GOAL-DESK-RETIRED-HOST-JOB-REAP-PROOF":{"expect":"green","greenSince":"2026-12-22","reason":"Retired-host remote jobs requeue in the same pass freeing slots; unreachable registered hosts honor overrun with confirmed-poll reset."},
+  "supervisors/DESK-RETIRED-HOST-HQ-NETWORK-CUT":{"expect":"green","greenSince":"2026-12-22","reason":"HQ network cut suppresses mass remote-run requeues and raises one merged incident."},
+  "supervisors/DESK-RETIRED-HOST-UNREADABLE-REGISTRY":{"expect":"green","greenSince":"2026-12-22","reason":"Unreadable or corrupt world registry interrupts zero remote jobs."},
+  "supervisors/DESK-RETIRED-HOST-LEASE-REUSE-AND-EXHAUST":{"expect":"green","greenSince":"2026-12-22","reason":"Reused host names match by lease, late attempt-1 receipts are fenced, and max attempts end failed with reason."}
+}}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-67FC1A3DB34452B79FFC-3648-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Synthetic graph outcomes preserve failure status, reason and location in the launch record."
+    }
+  }
+}

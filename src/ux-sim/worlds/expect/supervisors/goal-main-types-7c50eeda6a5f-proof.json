@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-7C50EEDA6A5F-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29 MAIN-TYPES-7C50EEDA6A5F",
+      "reason": "The reviewer start-only path typechecks and raises the expected zero-result alert through the real review loop."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-447FF078-13146-1-PROOF": {
+      "expect": "green",
+      "reason": "Closed host reasons survive dispatch without creating capacity.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

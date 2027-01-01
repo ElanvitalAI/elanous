@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CAUSE-ELSEWHERE-ONE-GOAL": { "expect": "green", "reason": "Two repairs that name the same file outside their pull requests get one goal and wait for it; a main repair that stands already is taken instead; a landed cause sends them back with one line, and no wait lasts longer than the policy says.", "greenSince": "CAUSE-ELSEWHERE-ONE-GOAL" }
+  }
+}

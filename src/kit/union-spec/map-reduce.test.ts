@@ -94,3 +94,37 @@ test('missing map results are named alongside failed deliveries', () => {
   expect(result.failed).toEqual(['test:s2', 'test:s3']);
   expect(result.output).toEqual(['ok']);
 });
+
+test('common measure is prepared from all shares before launching the parts', async () => {
+  const spec = parse({ pattern: 'map-reduce', map: { body: 'maker', over: { groups: [['a', 'b'], ['c', 'd'], ['e', 'f']] }, measure: true }, reduce: { strategy: 'concat' } });
+  const prompts: string[] = [];
+  const port: UnionLaunchPort = { manifest: () => [], policy: loadBodyPickPolicy(), ledger: () => [], now: () => 0, picked() {}, async release() {}, async launch() { throw new Error('unexpected'); },
+    async launchPool(_pool, env) { prompts.push(env.prompt); return { ok: true, output: prompts.length === 1 ? '{"groups":[{"name":"G","severity":"high","rule":"late","example":"a"}]}' : '{"groups":[{"name":"G","count":2}],"other":[]}' }; } };
+  const result = await runUnionMap(spec, port);
+  expect(result.reduction.outcome).toBe('done');
+  expect(prompts.length).toBe(4);
+  expect(prompts[0]).toContain('[["a","b"],["c","d"],["e","f"]]');
+  for (const prompt of prompts.slice(1)) { expect(prompt).toContain('"name":"G"'); expect(prompt).toContain('original words'); }
+});
+
+test('a broken common measure never starts the parts', async () => {
+  const spec = parse({ pattern: 'map-reduce', map: { body: 'maker', over: { items: ['a', 'b'] }, measure: true }, reduce: { strategy: 'concat' } });
+  let calls = 0, releases = 0;
+  const port: UnionLaunchPort = { manifest: () => [], policy: loadBodyPickPolicy(), ledger: () => [], now: () => 0, picked() {}, async release() { releases++; }, async launch() { throw new Error('unexpected'); },
+    async launchPool() { calls++; return { ok: true, output: 'unknown' }; } };
+  await expect(runUnionMap(spec, port)).rejects.toThrow();
+  expect(calls).toBe(1); expect(releases).toBe(1);
+});
+
+test('final classification moves matched other answers into group totals once', async () => {
+  const spec = parse({ pattern: 'map-reduce', map: { body: 'maker', over: { groups: [['a', 'b']] }, measure: true }, reduce: { strategy: 'concat' } });
+  const port: UnionLaunchPort = { manifest: () => [], policy: loadBodyPickPolicy(), ledger: () => [], now: () => 0, picked() {}, async release() {}, async launch() { throw new Error('unexpected'); },
+    async launchPool(_pool, env) {
+      if (env.prompt.includes('Before the parts start')) return { ok: true, output: '{"groups":[{"name":"G","severity":"high","rule":"late","example":"a"}]}' };
+      if (env.prompt.includes('Classify each original answer')) return { ok: true, output: '{"classified":[{"text":"b","group":"G"}]}' };
+      return { ok: true, output: '{"groups":[{"name":"G","count":1}],"other":["b"]}' };
+    } };
+  const result = await runUnionMap(spec, port);
+  expect(result.reduction.outcome).toBe('done');
+  expect(result.reduction.output).toMatchObject({ groups: [{ name: 'G', count: 2 }], counted: 2, inputCount: 2, classified: [{ text: 'b', group: 'G' }] });
+});

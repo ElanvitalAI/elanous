@@ -15,6 +15,8 @@ import { simWorldFailure, type SimWorldScenario } from '../types.js';
 const PR_VIEW_RE = /['"]pr['"]\s*,\s*['"]view['"]/g;
 const NAMED_PR_VIEW_READERS: readonly (readonly [RegExp, RegExp])[] = [
   [/export function landedPrFromGh\(/g, /\n\}\n/],
+  [/function reviewGatePrFromGh\(/g, /\n\}\n/],         // the read of landedPrFromGh, taken out so that the review gate names a landed PR too (#53406)
+  [/export function readFreshLandBody\(/g, /\n\}\n/],   // one PR at its last check before the merge: the shared list can be older than its text (#53867)
   [/const readPr = deps\.readPr \?\? /g, /;\s*\n/],
   [/const viewRebuildPr = /g, /;\s*\n/],
   [/const viewStackBase = /g, /;\s*\n/],

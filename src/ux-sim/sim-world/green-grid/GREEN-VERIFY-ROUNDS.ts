@@ -7,7 +7,6 @@ import { gitAt, SMART_MERGE_IDENTITY } from '../../../git-fs/smart-run.js';
 import { contractHash, readProofRecords, type CellProof } from '../../../kit/cell-proof/index.js';
 import { recordCellProofs, type ProofIn } from '../../../kit/cell-proof/door.js';
 import { lend, readLoans } from '../../../kit/cell-proof/unmeasured.js';
-import { sceneAuthorId } from '../../../kit/elan-organ/scene-author-id.js';
 import type { GoalContract } from '../../../kit/goal-contract/index.js';
 import type { HostExecReceipt } from '../../../kit/host-exec/index.js';
 import type { BoardCell } from '../../../kit/grid/green-state-live.js';
@@ -17,10 +16,11 @@ import { readVerifyBook, runGreenVerify, type DoorSaid, type VerifyLine, type Ve
 import type { SimWorldScenario } from '../types.js';
 import { saw } from './saw.js';
 
-type Truth = 'proved' | 'dull' | 'red-main' | 'breaks' | 'no-method' | 'edge' | 'critical';
+type Truth = 'proved' | 'dull' | 'red-main' | 'breaks' | 'no-method' | 'edge' | 'edge-paid' | 'critical';
 const MIN = 60_000, REF = 'supervisors/ONE', SOURCE = 'src/ux-sim/sim-world/supervisors/one.ts', PACK = 'src/ux-sim/worlds/packs/supervisors/one.yaml', PRODUCT = 'src/kit/a.ts', PR = 1001;
 const proof = { kind: 'sim', ref: REF, status: 'exists' } as const;
-const promise = (id: string): GoalContract => ({ contract: 'goal-contract@1', sim: { device: 'supervisors', status: 'exists' }, core: [{ id: 'C1', claim: `${id} is kept`, security4: 'none', proof }],
+// `dull` and `broken` repair a red that happened, so they owe a red without their change (ONLY-A-REPAIR-OWES-A-RED). Every other cell goes to the readers.
+const promise = (id: string): GoalContract => ({ contract: 'goal-contract@1', ...(id === 'dull' || id === 'broken' ? { repairs_red: `${id} was lost on 12-24` } : {}), sim: { device: 'supervisors', status: 'exists' }, core: [{ id: 'C1', claim: `${id} is kept`, security4: 'none', proof }],
   edges: [{ id: 'E1', case: 'nothing is there', expect: 'pinned', proof }], universe: [{ id: 'U1', universe: 'test', event: `${id} arrives`, proof }] }) as unknown as GoalContract;
 
 function office(root: string, truth: Record<string, Truth>) {
@@ -38,8 +38,8 @@ function office(root: string, truth: Record<string, Truth>) {
   const own = (args: readonly string[]) => {
     const cell = args[2]!, t = truth[cell]!;
     if (args[1] === 'prove-ask') { w.askStarts++; return { why: '', line: t === 'no-method' ? { cell, cannot: 'no-method' } : { v: 1, cell, version: '9.9.9', contractHash: contractHash(promise(cell)), pr: PR, commit: landing, parent, main: w.main, scenes: [REF], reverted: [PRODUCT], kept: [] } }; }
-    w.readings.push(cell); const last = readProofRecords(stampRoot).filter((r): r is CellProof => r.kind === 'proof' && r.cell === cell).at(-1)!, rows = ['C1', 'E1', 'U1'].map(row => ({ row, seen: true, line: 'if (!kept)', hole: t === 'edge' && row === 'E1' ? 'edge' : t === 'critical' && row === 'C1' ? 'critical' : 'none', text: t === 'edge' && row === 'E1' ? 'nobody looks at the empty case' : '' }));
-    return { why: '', line: { v: 1, kind: 'reading', cell, contractHash: last.contractHash, proofCommit: last.commit, readers: [1, 2].map(n => ({ brain: 'reader', conversation: `talk-${w.readings.length}-${n}`, rows, goal: { covers: 'whole', text: '' } })) } };
+    w.readings.push(cell); const last = readProofRecords(stampRoot).filter((r): r is CellProof => r.kind === 'proof' && r.cell === cell).at(-1)!, rows = ['C1', 'E1', 'U1'].map(row => ({ row, seen: true, line: 'if (!kept)', hole: t.startsWith('edge') && row === 'E1' ? 'edge' : t === 'critical' && row === 'C1' ? 'critical' : 'none', text: t.startsWith('edge') && row === 'E1' ? (t === 'edge' ? 'nobody looks at the empty case' : 'nobody looks at a payment that is charged twice') : '' }));
+    return { why: '', line: { v: 1, kind: 'reading', cell, contractHash: last.contractHash, proofCommit: last.commit, ...(last.without.every(r => r.green) ? { asked: 'without-red' as const } : {}), readers: [1, 2].map(n => ({ brain: 'reader', conversation: `talk-${w.readings.length}-${n}`, rows, goal: { covers: 'whole', text: '' } })) } };
   };
   /** what a server does with the command it is sent: one line for each ask it reads out of it */
   const server = (r: { host: string; command: string }): HostExecReceipt => {
@@ -60,7 +60,7 @@ function office(root: string, truth: Record<string, Truth>) {
     record: lines => { const door = storedByDoor(lines); if (door) return door; if (lines.some(l => (l as { kind?: string }).kind === 'proof')) w.roundStored++; return recordCellProofs(lines, ports as never); },
   }, { doors: 1, cells: 20, readers: 8, attempts: 3, doorMs: 120 * MIN, hostRestMs: 10 * MIN, cellMs: 15 * MIN, readMs: 30 * MIN, asideMs: 24 * 60 * MIN, ...policy });
   const rounds = async (n: number, policy: Partial<VerifyPolicy> = {}): Promise<void> => { for (let i = 0; i < n; i++) { await round(policy); w.now += 5 * MIN; } };
-  const state = (): Record<string, string> => Object.fromEntries(verifyCells({ board, repo, main: w.main, stampRoot, organ: () => '', loans: [] }).map(c => [c.cell, c.state.state === 'waits' ? `waits:${c.state.next ?? '-'}` : c.state.state]));
+  const state = (): Record<string, string> => Object.fromEntries(verifyCells({ board, repo, main: w.main, stampRoot, organ: id => id.startsWith('far') ? 'src/far' : id.startsWith('testonly') ? '' : 'src/kit', loans: [] }).map(c => [c.cell, c.state.state === 'waits' ? `waits:${c.state.next ?? '-'}` : c.state.state]));
   /** The judge's own file of its last round, as HQ has it: `text` = what stands in it. */
   const judge = (text: string): void => { mkdirSync(join(home, 'loop-agents/judge-butler'), { recursive: true }); writeFileSync(join(home, 'loop-agents/judge-butler/last-tick.json'), text); };
   const tick = (cells: Record<string, string>, more: Record<string, unknown> = {}): string => JSON.stringify({ level: 'live', at: new Date(w.now).toISOString(), signed: [], signRefused: [], notSigned: Object.entries(cells).map(([cell, why]) => ({ cell, why })), ...more });
@@ -77,8 +77,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{ id: 'GREEN-VERI
     assert.ok(a.w.scripts.every(s => !/token|secret|gho_|github/iu.test(Buffer.from(/printf %s '([^']+)'/u.exec(s)![1]!, 'base64').toString() + s)), 'no login goes to a server');
     await a.rounds(8);
     assert.deepEqual(a.state(), { good: 'accepted', dull: 'waits:repair', redm: 'refused', broken: 'waits:prove', bare: 'none', gap: 'accepted', crit: 'refused' });
-    assert.deepEqual(a.w.registered, [sceneAuthorId('dull', REF), 'FU-EDGE-gap'], 'the scene that does not measure gets a goal for its scene (since #56994), and the hole has one follow-up'); assert.deepEqual([...a.w.readings].sort(), ['crit', 'gap', 'good'], 'only what is proven is read, and once');
+    assert.deepEqual(a.w.registered, [], 'no cell is made of the scene that does not measure (its state above says «repair»), and none of the hole'); assert.deepEqual([...a.w.readings].sort(), ['crit', 'gap', 'good'], 'only what is proven is read, and once');
     assert.deepEqual(a.w.proven.filter(p => p.cells.includes('broken')).map(p => p.host), ['s1', 's2'], 'a second server says the same about the code, so no third one is asked');
+    const free = make('free', { plain: 'dull' }); await free.rounds(6); assert.deepEqual([free.state(), free.w.registered, free.w.readings], [{ plain: 'accepted' }, [], ['plain']], 'a cell that repairs no red is read instead, and no new scene is ordered');
     const kept = readVerifyBook(a.home); assert.deepEqual(Object.entries(kept.aside).map(([c, x]) => [c, x.why]), [['bare', 'no-method'], ['broken', '2 tries: the build breaks without the change']], 'both wait for a person with the cause');
     assert.ok(readProofRecords(a.stampRoot).every(r => r.kind !== 'proof' || r.host !== 'somebody else'), 'HQ writes which server it was'); const settled = a.w.proven.length;
     await a.rounds(12); assert.equal(a.w.proven.length, settled, 'nothing is measured twice');
@@ -100,8 +101,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{ id: 'GREEN-VERI
     // A cell without a pull request has no change to take back: no server is asked, and the cell behind it is proven.
     const n = make('nopr', { away: 'proved', c1: 'proved' }); delete (n.board[0] as { evidence?: string }).evidence; await n.rounds(4, { cells: 1 }); assert.deepEqual([n.w.proven, n.state()], [[{ host: 's1', cells: ['c1'] }], { c1: 'accepted' }]);
 
-    // The follow-up cannot be registered: no reading is stored, and the reading is asked again until it can.
-    const d = make('noreg', { gap: 'edge' }); d.w.noRegister = true; await d.rounds(3); assert.deepEqual([d.state(), d.w.registered], [{ gap: 'waits:read' }, []]); d.w.noRegister = false; await d.rounds(2); assert.deepEqual([d.state(), d.w.registered], [{ gap: 'accepted' }, ['FU-EDGE-gap']]);
+    // A hole about money needs its card. The card cannot be registered: the reading is kept and nobody reads again, the round says why, and the cell is accepted as soon as the card is there.
+    const d = make('noreg', { gap: 'edge-paid' }); d.w.noRegister = true; await d.rounds(4); assert.deepEqual([d.state(), d.w.registered, d.w.readings], [{ gap: 'refused' }, [], ['gap']]); assert.match((await d.round()).why, /1 good readings wait for a follow-up cell: .*FU-EDGE-gap is not on the board/u);
+    d.w.noRegister = false; await d.rounds(1); assert.deepEqual([d.state(), d.w.registered, d.w.readings], [{ gap: 'accepted' }, ['FU-EDGE-gap'], ['gap']]);
 
     // The product changes after the proof: the cell is proven again on the new main.
     const e = make('moved', { c1: 'proved' }); await e.rounds(4); assert.deepEqual(e.state(), { c1: 'accepted' }); e.w.main = e.commit(PRODUCT, 'export const kept = 1 > 0;\n', 'later'); assert.deepEqual(e.state(), { c1: 'waits:prove' }); await e.rounds(4); assert.deepEqual([e.state(), e.w.proven.length], [{ c1: 'accepted' }, 2]);
@@ -109,7 +111,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{ id: 'GREEN-VERI
     {
     // The order: what was proven and moved, then a landing that changed the product, then a cell that could not be measured, then a landing of tests only.
     const o = make('order', { testonly: 'proved', broken: 'breaks', fresh: 'proved', old: 'proved' }); o.w.elsewhere = ['testonly', 'broken', 'fresh']; await o.rounds(3); o.w.main = o.commit(PRODUCT, 'export const kept = 2 > 1;\n', 'later'); o.w.elsewhere = ['testonly', 'fresh', 'old']; await o.rounds(2); o.w.elsewhere.push('broken'); await o.rounds(2);
-    const past = o.w.proven.length; o.w.elsewhere = []; o.w.hosts = ['s9']; await o.rounds(12, { cells: 1, attempts: 9 }); assert.deepEqual(o.w.proven.slice(past).map(x => x.cells[0]).filter((c, i, all) => all.indexOf(c) === i), ['fresh', 'old', 'testonly']);
+    const past = o.w.proven.length; o.w.elsewhere = []; o.w.hosts = ['s9']; await o.rounds(12, { cells: 1, attempts: 9 }); assert.deepEqual(o.w.proven.slice(past).map(x => x.cells[0]).filter((c, i, all) => all.indexOf(c) === i), ['fresh', 'old']);
     }
     {
     // The product moves under a scene that does not look at the promise: no server is asked again before the scene is repaired.
@@ -117,7 +119,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{ id: 'GREEN-VERI
 
     // The order: a landing that changed the product and was never measured, then what was proven and moved, then a cell that could not be measured, then a landing of tests only.
     const o = make('order', { testonly: 'proved', broken: 'breaks', fresh: 'proved', old: 'proved' }); o.w.elsewhere = ['testonly', 'broken', 'fresh']; await o.rounds(3); o.w.main = o.commit(PRODUCT, 'export const kept = 2 > 1;\n', 'later'); o.w.elsewhere = ['testonly', 'fresh', 'old']; await o.rounds(1); o.w.elsewhere.push('broken'); await o.rounds(2);
-    const past = o.w.proven.length; o.w.elsewhere = []; o.w.hosts = ['s9']; await o.rounds(12, { cells: 1, attempts: 9 }); assert.deepEqual(o.w.proven.slice(past).map(x => x.cells[0]).filter((c, i, all) => all.indexOf(c) === i), ['fresh', 'old', 'broken', 'testonly']);
+    const past = o.w.proven.length; o.w.elsewhere = []; o.w.hosts = ['s9']; await o.rounds(12, { cells: 1, attempts: 9 }); assert.deepEqual(o.w.proven.slice(past).map(x => x.cells[0]).filter((c, i, all) => all.indexOf(c) === i), ['fresh', 'old', 'broken']);
 
     // The judge's file as HQ really has it. A round that was cut names the cell with a hold: it counts for nothing. A file nobody can read: nothing. A finished round
     // that names the cell with a hold, and a later finished round that names it no more: the older no is gone. In all three the cell is measured at once when main moves.
@@ -146,6 +148,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{ id: 'GREEN-VERI
     {
     const k = make('held', { stuck: 'proved', stuck2: 'proved' }); await k.rounds(8); assert.deepEqual(k.state(), { stuck: 'accepted', stuck2: 'accepted' }); const before = k.w.proven.length;
     const HOLD = 'a registered HOLD names this cell — H-1'; k.judge(k.tick({ stuck: HOLD, stuck2: HOLD })); await k.rounds(1);
+    k.w.main = k.commit(PRODUCT, 'export const kept = 4 > 3;\n', 'later'); assert.deepEqual(k.state(), { stuck: 'waits:prove', stuck2: 'waits:prove' });
+    k.board.push({ id: 'newcomer', status: 'yellow', evidence: `#${PR}`, contract: promise('newcomer') });
+    let heldSeen = 0; for (let i = 0; i < 6; i++) { heldSeen = Math.max(heldSeen, (await k.round()).held ?? 0); k.w.now += 5 * MIN; }
+    assert.deepEqual([heldSeen, k.w.proven.slice(before).flatMap(x => x.cells)], [2, ['newcomer']], 'expected the two held cells to wait and only the new cell to be measured');
+    k.board[k.board.findIndex(c => c.id === 'stuck2')] = { id: 'stuck2', status: 'yellow', evidence: `#${PR} #${PR + 1}`, contract: promise('stuck2') }; await k.rounds(3);
+    assert.deepEqual(k.w.proven.slice(before).flatMap(x => x.cells), ['newcomer', 'stuck2'], 'a new landing bound to a held cell is a new question');
+    k.w.now += 120 * MIN; await k.rounds(3); assert.deepEqual(k.w.proven.slice(before).flatMap(x => x.cells), ['newcomer', 'stuck2', 'stuck'], 'after the time of a door the held cell is measured again');
+    }
+
+    // Keep the earlier two-cell checks alongside main's newer explicit-judge case.
+    {
+    const k = make('held', { stuck: 'proved', stuck2: 'proved' }); await k.rounds(8); assert.deepEqual(k.state(), { stuck: 'accepted', stuck2: 'accepted' }); const before = k.w.proven.length;
+    k.judge(k.tick({ stuck: 'a registered HOLD names this cell — H-1', stuck2: 'a registered HOLD names this cell — H-1' })); await k.rounds(1);
     k.w.main = k.commit(PRODUCT, 'export const kept = 4 > 3;\n', 'later'); assert.deepEqual(k.state(), { stuck: 'waits:prove', stuck2: 'waits:prove' });
     k.board.push({ id: 'newcomer', status: 'yellow', evidence: `#${PR}`, contract: promise('newcomer') });
     let heldSeen = 0; for (let i = 0; i < 6; i++) { heldSeen = Math.max(heldSeen, (await k.round()).held ?? 0); k.w.now += 5 * MIN; }

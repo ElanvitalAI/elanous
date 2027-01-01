@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-A620D771AAC50D821BD77D51-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real rules gate requires a current append-only work-item review without changing the shared rule or unrelated changes."
+    }
+  }
+}

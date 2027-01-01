@@ -22,7 +22,7 @@ spread_min: 6              # our machines install in the same minutes: each star
 before_switch_min: 4       # the switch waits this long at most for the compiled file, then goes on from source and the build above follows · 0 = off
 # Commands that run compiled, by their first words. Of `release`, `land`, `hold`, `seat` and `side` only the ones that read are here.
 # Everything else runs from source: services, the TUI, `graph`, what lands and publishes,
-# and a command with flags before its name.
+# and a command with flags before its name. One flag may stand there: `--config-dir <dir>`, which only chooses the state folder (COMPILED-START-WITH-CONFIG-DIR, 12-30).
 roots:
   - host
   - job
@@ -64,6 +64,9 @@ roots:
   - fed kpi
   - res patrol
   - mission __ask-doctor
+  # COMPILED-START-WITH-CONFIG-DIR (12-30): the land train's serve asks this for every round; it reads the facts of the named PRs and changes nothing.
+  #   Measured at HQ: 6.1 CPU seconds a start from source, three starts in 90 s.
+  - land train intake-facts
   - node-script            # a graph node's own script (src/version/node-script.ts); its file must stand in `entries`, or it is read from disk
 entries:                   # files whose path is built at run time, besides the light routes of cli-lazy-import.yaml
   - src/loop-agent/bodies/*.ts
@@ -71,8 +74,10 @@ entries:                   # files whose path is built at run time, besides the 
   - src/kit/host-readiness/rail-canary.ts
   - src/els/update-all-graph-node.ts
   - src/guardian/host-room.ts
+  - src/guardian/disk-grow.ts
   - src/guardian/host-sanity.ts
   - src/kit/elan-organ/organ-run-nodes.ts
+  - src/kit/failure-inbox/captain-run.ts
   - src/kit/fleet-conductor/graph-nodes.ts
   - src/kit/flow-council/node.ts
   - src/kit/grid/green-collect.ts        # the three parts of the green command: the round and the doors it starts on its own
@@ -107,6 +112,7 @@ probes:                    # read-only, run in an empty state folder
   - [seat, contract, --json]
   - [seat, pool, --json]
   - [land, train, share]
+  - [land, train, intake-facts, --help]
   - [seat, duty, ls]
   - [side, ls, --json]
   - [side, pane, list]

@@ -1,0 +1,51 @@
+name: find-the-cause
+description: |
+  Answer a question from three papers by returning one likely cause
+  supported by quoted passages from at least two papers, with evidence
+  against the cause directly beneath it, or the missing evidence when
+  the papers do not support a cause.
+
+_meta:
+  template:
+    title: Find the cause from three papers
+    description: One likely cause with quoted support from >=2 papers, counter-evidence beneath it, or missing evidence
+    tags: [papers, cause, analysis]
+
+nodes:
+  - id: input
+    manualTrigger:
+      description: Paste a question and three papers to find one likely cause.
+
+  - id: fields
+    extract:
+      input: $ARGUMENTS
+      schema:
+        question: The question to answer
+        paper1: The first paper, preserving its title, section markers, and exact wording
+        paper2: The second paper, preserving its title, section markers, and exact wording
+        paper3: The third paper, preserving its title, section markers, and exact wording
+      hint: |
+        Extract the question and all three papers verbatim.
+        Preserve section markers and exact wording; do not invent missing facts or merge papers.
+    depends_on: [input]
+
+  - id: analyze
+    prompt: |
+      Answer the question using only the three provided papers.
+      Return ONE likely cause only when supported by quoted passages from at least two of the three papers.
+      When supported, format the answer in this order:
+      1. Likely cause: <one concise cause>
+      2. Supporting quotes: cite at least two distinct papers with their location and exact quoted passage.
+      3. Against the cause: directly beneath the cause and its quotes, state what speaks against the proposed cause (or "None" if no counter-evidence appears in the papers).
+      When the papers do not support a cause (fewer than two papers support one, or key evidence is absent), do NOT name a cause.
+      Instead, state:
+      - Likely cause: none
+      - Missing evidence: <what specific evidence is missing from the papers>
+      Never invent quotes or facts not present in the papers.
+
+      Original input:
+      $ARGUMENTS
+
+      Extracted input:
+      $fields.output
+    depends_on: [fields]

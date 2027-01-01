@@ -18,15 +18,15 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { HeavyMake, loadHeavyMakePolicy } from '../../../agent/heavy-make.js';
 
-test('tool-call cap prevents the next effect and propagates cancellation', async () => {
+test('a spent token budget prevents the next effect and propagates cancellation', async () => {
   const heavy = new HeavyMake({ testFiles: ['unit.test.ts'] }, process.cwd(), new AbortController().signal,
-    { ...loadHeavyMakePolicy(), tool_calls: 1 });
+    { ...loadHeavyMakePolicy(), tokens: 1 });
   let effects = 0;
   await expect(heavy.run(async () => {
-    await heavy.tool(async () => { effects++; });
+    await heavy.tool(async () => { effects++; heavy.usage({ inputTokens: 1 }); });
     await heavy.tool(async () => { effects++; });
     return 'Done';
-  }, () => {})).rejects.toThrow('tool-call budget exhausted');
+  }, () => {})).rejects.toThrow('token budget exhausted');
   expect(effects).toBe(1);
   expect(heavy.signal.aborted).toBe(true);
 });

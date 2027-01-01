@@ -298,6 +298,23 @@ describe('release verify — 노트 페이지가 문서 사이트에 있나(🅕
     expect(releaseNotesPageUrl('0.3.0-rc.1')).toBeNull();
   });
 
+  test('explicit early verification defers the notes check without reporting a page success', async () => {
+    let pageRequests = 0;
+    const runner: Runner = (c, a) => {
+      if (c === 'curl' && a.includes('-w')) { pageRequests++; return { status: 0, stdout: '404', stderr: '' }; }
+      if (c === 'curl') return { status: 0, stdout: 'echo installer', stderr: '' };
+      return a[0] === '--version' ? { status: 0, stdout: `0.2.2 261121_0855 ${'a'.repeat(40)}\n`, stderr: '' } : stateOk(a);
+    };
+    const early = await verifyRelease({ version: '0.2.2', deferNotesCheck: true, log: () => {} }, runner);
+    expect(early.ok).toBe(true);
+    expect(early.notesPage).toBe('deferred');
+    expect(pageRequests).toBe(0);
+    const final = await verifyRelease({ version: '0.2.2', log: () => {} }, runner);
+    expect(final.ok).toBe(false);
+    expect(final.notesPage).toBe('missing');
+    expect(pageRequests).toBe(1);
+  });
+
   test('RELEASE-TAIL-VERIFY-NOTES: isolated self-update carries rail actor (no rc=2 refusal) and notes page honors docs-result.json (local & remote)', async () => {
     const saved = { a: process.env.ELANOUS_ACTOR, t: process.env.ELANOUS_TRACK, s: process.env.ELANOUS_SEAT };
     delete process.env.ELANOUS_ACTOR;

@@ -5,6 +5,7 @@ import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome
 import { spotWorld } from './guardian-spot-workers.js';
 
 const cheap = { 'aws-spot-r8g-2xl-a': 0.05, 'aws-spot-r8g-2xl-b': 0.05, 'aws-spot-r8g-2xl-c': 0.05 };
+const WANT = 7;   // servers a queue of 40 needs here
 const launchCount = (calls: string[]) => calls.filter(call => call.startsWith('launch:')).length;
 const result = (ctx: SimWorldScenarioContext, observed: unknown, expected: unknown): SimWorldScenarioOutcome => {
   ctx.recorder.event('m4-stage-supply.receipt', { observed, expected });
@@ -24,11 +25,13 @@ async function shortfall(ctx: SimWorldScenarioContext): Promise<SimWorldScenario
 async function reclaim(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const world = spotWorld(ctx.universeRoot, { prices: { ...cheap, 'aws-spot-r8g-2xl-a': 99, 'aws-spot-r8g-2xl-b': 99 }, stageSlots: () => ({ stages: { test: { cap: 7, localRoom: 0, signalAgeMin: 0, queueDepth: 40, kpi: { waitPerSlot: 40 / 7 } } } }) });
   try {
-    world.setPressure(true);
-    await world.walk('guardian-spot-workers');
-    const initial = world.events().filter(e => e.kind === 'launch').length;
-    const facts = JSON.parse(readFileSync(join(world.root, 'spot-workers', 'facts.json'), 'utf8')) as { demand?: { why?: string } };
-    const queueObserved = facts.demand?.why?.includes('queue 40') ?? false;
+    // A cloud that has not proven itself gets a few first tries in a round; the rounds after it fill the want.
+    const launched = () => launchCount(world.calls), tries = loadSpotPolicy().scaleUp.providerStop.firstTries, rounds: number[] = [];
+    const fill = async (until: number) => { for (let i = 0; i < WANT && launched() < until; i++) { const had = launched(); if (i) world.tick(1); world.setPressure(true); await world.walk('guardian-spot-workers'); rounds.push(launched() - had); } };
+    await fill(WANT);
+    const initial = launched();
+    const facts = JSON.parse(readFileSync(join(world.root, 'spot-workers', 'facts.json'), 'utf8')) as { demand?: { plan?: { stage: string; workers: number }[] } };
+    const queueObserved = facts.demand?.plan?.some(row => row.stage === 'test' && row.workers === WANT) ?? false;
     const workers = world.fleet().workers;
     const pools = new Set(workers.map(w => w.offerId)).size;
     const hosts = workers.map(w => w.host);
@@ -42,11 +45,10 @@ async function reclaim(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOu
     const duringHold = world.events().filter(e => e.kind === 'launch').length;
     const notices = world.events().filter(e => e.kind === 'going-away').length;
     world.tick(loadSpotPolicy().massPreemption.holdMin + 1);
-    world.setPressure(true); // refresh the sustained observation after the hold
-    await world.walk('guardian-spot-workers');
-    const afterHold = world.events().filter(e => e.kind === 'launch').length;
-    const receipts = world.events().filter(e => e.kind === 'launch').length;
-    return result(ctx, { queueObserved, initial, pools, notices, duringHold, afterHold, receipts }, { queueObserved: true, initial: 7, pools: 1, notices: 7, duringHold: 7, afterHold: 14, receipts: 14 });
+    await fill(2 * WANT); // each round refreshes the sustained observation after the hold
+    const afterHold = launched(), receipts = world.events().filter(e => e.kind === 'launch').length;
+    if (rounds[0] !== Math.min(tries, WANT)) return { ok: false, diff: `the first round of a new cloud tried ${rounds[0]} servers, not ${tries}: ${rounds.join(' · ')}` };
+    return result(ctx, { queueObserved, initial, pools, notices, duringHold, afterHold, receipts }, { queueObserved: true, initial: WANT, pools: 1, notices: WANT, duringHold: WANT, afterHold: 2 * WANT, receipts: 2 * WANT });
   } finally { world.restoreEnv(); }
 }
 

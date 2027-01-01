@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: OPEN-FINDINGS-CLOSED-TRIGGER-START-RATE-SATURATED
+    module: src/ux-sim/sim-world/supervisors/OPEN-FINDINGS-CLOSED-TRIGGER-START-RATE-SATURATED.ts

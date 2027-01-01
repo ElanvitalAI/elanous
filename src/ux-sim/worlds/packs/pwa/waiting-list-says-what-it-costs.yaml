@@ -1,0 +1,5 @@
+schema: 1
+world: pwa
+scenarios:
+  - id: WAITING-LIST-SAYS-WHAT-IT-COSTS
+    module: src/ux-sim/sim-world/pwa/waiting-list-says-what-it-costs.ts

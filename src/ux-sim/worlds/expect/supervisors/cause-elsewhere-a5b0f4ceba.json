@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-A5B0F4CEBA": {
+      "expect": "green",
+      "reason": "The shipped pack resolves and executes the requested scene without losing the existing scene.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

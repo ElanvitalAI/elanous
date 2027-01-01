@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CANARY-HOST-TAKES-NO-TESTS-REST-REMAINING-REST-REMAINING-REST-C1-REST-REMAINING-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "CANARY-HOST-TAKES-NO-TESTS-REST-REMAINING-REST-REMAINING-REST-C1-REST-REMAINING-REST-REMAINING",
+      "reason": "The canary hold leaves another qualified host with the same short name available."
+    }
+  }
+}

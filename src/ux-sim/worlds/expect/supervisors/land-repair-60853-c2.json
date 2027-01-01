@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-60853-C2": {
+      "expect": "green",
+      "reason": "The merge receipt scene checks both parent changes and the resulting commit parents",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

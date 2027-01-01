@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-PIECE-WRITES-THE-FIRST-TEST": {
+      "expect": "green",
+      "reason": "The launch check takes a piece whose test is still to be written, and a test that stands is still named as its proof.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

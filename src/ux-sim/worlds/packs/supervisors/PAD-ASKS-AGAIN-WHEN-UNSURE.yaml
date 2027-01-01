@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PAD-ASKS-AGAIN-WHEN-UNSURE
+    module: src/ux-sim/sim-world/supervisors/PAD-ASKS-AGAIN-WHEN-UNSURE.ts

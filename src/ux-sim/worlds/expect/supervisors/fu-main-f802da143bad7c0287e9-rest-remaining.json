@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-F802DA143BAD7C0287E9-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-F802DA143BAD7C0287E9-REST-REMAINING",
+      "reason": "The real facts pulse alarms once at the no-write boundary without a stale majority and keeps the previously delivered boundary checks."
+    },
+    "supervisors/GOAL-LAND-REPAIR-63754-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-63754-PROOF",
+      "reason": "The real facts pulse produces and deduplicates the boundary alarm."
+    }
+  }
+}

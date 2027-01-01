@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DRAW-TOGETHER-ASK": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real door of the chat's drawing sheet with a played brain: steps come back, the chosen or last drawn thing and the picture under the drawing are told, requests that are no drawing never reach the brain, and a missing answer is said plainly."
+    }
+  }
+}

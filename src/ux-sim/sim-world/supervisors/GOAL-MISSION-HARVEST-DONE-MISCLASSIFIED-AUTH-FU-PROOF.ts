@@ -30,7 +30,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         }),
         degrade: (_, provider) => { holds.push(provider); },
         relaunchMission: (_host, _checkout, _id, agent) => { relaunches.push(agent); return { ok: true, id: 'retry' }; },
-        missionBranch: () => ({ ahead: 1, head }),
+        missionPushCheck: () => ({ ok: true }), missionBranch: () => ({ ahead: 1, head }),
         missionInMain: () => { landings++; return { landed: true, via: 'ancestor', main: head, pr: 46681 }; },
         mainSubjects: () => [],
       };

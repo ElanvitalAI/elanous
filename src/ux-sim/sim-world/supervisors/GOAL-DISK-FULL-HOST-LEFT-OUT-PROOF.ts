@@ -1,12 +1,16 @@
 // DISK-FULL-HOST-LEFT-OUT — 12-22 19:22: the fleet's largest worker kept its batches on a disk of their own. That disk was full (0 of 295 GB),
 // the host fact said 70 GB free (the home disk), placement chose it, the launches died with ENOSPC and the host was held after the fact.
-// Real: the probe's shell line, probeHost, the local reading and gatePlacement. Stand-ins: `df`, ssh (the line runs here) and the two hosts.
+// Real: probeHost, gatePlacement, the room tick and the hand workspace cleaner. Stand-ins: disks, ssh and two hosts.
+// The detached host device executes the cleaner synchronously and returns its previous receipt on the next call.
 import { deepStrictEqual, equal, ok } from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { probeHost } from '../../../guardian-agent/hosts.js';
+import { loadRoomPolicy, roomTick } from '../../../guardian/host-room.js';
+import { handWorktreeAgeGc } from '../../../kit/hand-workspace/cli.js';
+import { loadHandWtAgePolicy } from '../../../kit/reap/hand-wt-age.js';
 import { gatePlacement } from '../../../kit/gate-desk/placement.js';
 import { loadReadinessContract } from '../../../kit/host-readiness/contract.js';
 import { loadReadinessPolicy } from '../../../kit/host-readiness/index.js';
@@ -28,7 +32,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 real=$(cd "$2" 2>/dev/null && pwd -P) || exit 1
 echo "Filesystem 1024-blocks Used Available Capacity Mounted on"
 case "$real" in
-  */data*) [ "$WORK_KB" != unread ] || exit 1; echo "/dev/b 1 1 $WORK_KB 1% /data";;
+  */data*) [ "$WORK_KB" != unread ] || exit 1; echo "/dev/b ${295 * 1024 * 1024} 1 $WORK_KB 1% /data";;
   *) echo "/dev/a 1 1 $HOME_KB 1% /";;
 esac
 `); chmodSync(df, 0o755);   // not-policy: file mode
@@ -41,8 +45,8 @@ esac
     symlinkSync(join(data, 'fleet-work'), work);   // from here on the work folder is a link to the other disk
     // C1 the home disk has room and the disk the link points at is full: the fact is the full one
     equal(probe(70, 0), 0);   // not-policy: the 12-22 numbers
-    // E1 the home disk is the fuller one
-    equal(probe(5, 200), 5 * GB);   // not-policy: fixture
+    // E1 the home disk is fuller: placement capacity is still the work disk; root has its own safeguard.
+    equal(probe(5, 200), 200 * GB);   // not-policy: fixture
     // E5 the work folder is there and its disk cannot be read: the answer is unknown, not the 70 GB of the home disk
     equal(probe(70, 'unread'), null);   // not-policy: fixture
     const local = (dir: string) => localDiskFreeMb(dir, p => { if (p.endsWith('/fleet-work')) throw Error('unreadable'); return 70 * GB; });   // not-policy: fixture
@@ -72,6 +76,67 @@ esac
       deepStrictEqual(place([host('worker-a', free, 1), host('worker-b', 90 * GB, 4)], 'subagent').order, ['worker-b']);   // not-policy: fixture
     // E4 the disk was emptied: the idle machine is first again
     deepStrictEqual(place([host('worker-a', 200 * GB, 1), host('worker-b', 90 * GB, 4)]).order, ['worker-a']);   // not-policy: fixture
+
+    // One continuous walk: the synthetic disk's free space changes only when the real cleaner
+    // removes its finished folder. No cleanup receipt or room row is written by the scene.
+    const diskHome = join(root, 'cleaner-home'), hands = join(diskHome, 'hands');
+    const batch = join(diskHome, 'fleet-work', 'fc-finished');
+    mkdirSync(hands, { recursive: true }); mkdirSync(batch, { recursive: true });
+    writeFileSync(join(batch, 'goals.json'), '{}'); writeFileSync(join(batch, 'batch.rc'), '0');
+    const diskFree = () => existsSync(batch) ? 0 : 55 * GB;
+    const paid = { ...host('worker-a', probe(70, 0)!, 1), state: 'active' as const };
+    const backup = host('worker-b', 90 * GB, 4);
+    deepStrictEqual(place([paid, backup], 'subagent').order, ['worker-b']);
+    const cleanRoot = join(root, 'heal');
+    const commands: string[] = [];
+    // The shipped default is off: the synthetic operator explicitly authorizes this host.
+    const policy = { ...loadRoomPolicy(), clean: 1 as const, clean_host: '', test_folders_host: '' };
+    let clock = Date.now() + 60_000;
+    const wtPolicy = loadHandWtAgePolicy();
+    const runCleaner = async (below: string) => {
+      let output = ''; const oldWrite = process.stdout.write;
+      process.stdout.write = ((chunk: string | Uint8Array) => { output += String(chunk); return true; }) as typeof process.stdout.write;
+      try {
+        await handWorktreeAgeGc({ json: true, apply: true, allowedBy: 'host-room.yaml#clean=1', hqHost: 'sim-hq', fleetBelowGb: below }, {
+          home: diskHome, root: hands, host: 'worker-a',
+          deps: { now: () => new Date(clock), freeMb: diskFree, device: () => 1, busyPaths: () => [], git: () => ({ status: 1, stdout: '' }),
+            removeDir: path => { rmSync(path, { recursive: true, force: true }); return true; } },
+          source: { openHeads: () => new Set(), cwds: () => [] }, removedCwd: { ps: () => '' },
+        });
+      } finally { process.stdout.write = oldWrite; }
+      return JSON.parse(output);
+    };
+    let last: unknown = null;
+    const tick = () => roomTick(cleanRoot, { hosts: [paid], ledger: join(root, 'ledger.jsonl'), now: () => new Date(clock), policy, hqHost: 'sim-hq',
+      ssh: async (_host, script) => {
+        commands.push(script);
+        if (!script.includes('workspace gc')) {
+          const kbFree = diskFree() * GB;
+          return { status: 0, stdout: `FREE ${kbFree}\nTOTAL ${295 * GB * GB}\nAVAIL ${100 * GB * GB}\nRAM ${128 * GB * GB}\nSWAP 0\n`, stderr: '', startMs: 0, endMs: 0 };
+        }
+        ok(script.includes('--last --detach --allowed-by host-room.yaml#clean=1'));
+        const below = /--fleet-below-gb (\d+)/u.exec(script)?.[1]; ok(below);
+        const answer = { schema: 'hand-wt-age-answer/1', last };
+        last = await runCleaner(below);
+        return { status: 0, stdout: JSON.stringify(answer), stderr: '', startMs: 0, endMs: 0 };
+      } });
+    await tick(); // first detached pass lists the folder
+    equal(existsSync(batch), true);
+    clock += (wtPolicy.listedForMin + 1) * 60_000;
+    await tick(); // next pass removes it
+    equal(existsSync(batch), false);
+    // 55 GB clears the launch floor but remains below the cleanup release line.
+    // The following detached answer therefore harvests the actual preceding receipt.
+    clock += 60_000;
+    await tick();
+    equal(commands.filter(s => s.includes('workspace gc')).length, 3);
+    equal(existsSync(batch), false);
+    const row = JSON.parse(readFileSync(join(cleanRoot, 'loop-agents/heal/room.json'), 'utf8')).hosts['worker-a'];
+    deepStrictEqual([row.reading.freeGb, row.reading.totalGb, row.pass.removed, row.pass.freedGb], [55, 295, [batch], 55]);
+    const reread = probe(70, diskFree() / GB);
+    equal(reread, 55 * GB);
+    deepStrictEqual(place([host('worker-a', reread!, 1), backup], 'subagent').order, ['worker-a']);
+    ctx.recorder.event('cleanup', { row: row.pass, freeAfterMb: reread });
     return { ok: true };
   },
 }];

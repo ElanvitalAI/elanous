@@ -3,11 +3,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { DaemonClient } from '@/lib/daemon-client';
 import {
-  listPlaybookRuns, playbookShotPath, readPlaybookRun, readPlaybooks, startPlaybook, stopPlaybookRun,
-  type MachineRow, type PlaybookRow, type PlaybooksResponse, type RunDetail, type RunRow, type StepRow,
+  listPlaybookRuns, playbookShotPath, readPlaybookRun, readPlaybooks, readNightlySummary, startPlaybook, stopPlaybookRun,
+  type NightlySummary, type MachineRow, type PlaybookRow, type PlaybooksResponse, type RunDetail, type RunRow, type StepRow,
 } from '@/lib/playbooks-api';
 import { useKorean, useWords } from '@/lib/screen-words';
 import { cn } from '@/lib/utils';
+import { PairView } from './PairView';
 
 type Props = { client: Pick<DaemonClient, 'fetchResponse'>; onAvailable: (available: boolean) => void; visible: boolean };
 
@@ -48,13 +49,13 @@ function StepCard({ client, runId, step, playbook, expanded, onToggle, t }: {
   const measured = step.state !== 'not-measured';
   return <li className={cn('rounded-lg border p-3', wrong && 'border-destructive/50', step.state === 'not-measured' && 'bg-muted/40')}>
     <button type="button" className="flex min-h-11 w-full items-start justify-between gap-3 text-left" aria-expanded={expanded} onClick={onToggle}>
-      <span className="min-w-0"><span className="font-medium">{says}</span><span className="ml-2 text-xs text-muted-foreground">{step.id} · {step.seconds.toFixed(1)}s</span></span>
+      <span className="min-w-0"><span className="font-medium">{says}</span><span className="ml-2 text-xs text-muted-foreground">{step.id}{measured ? ` · ${step.seconds.toFixed(1)}s` : ''}</span></span>
       <RunState state={step.state} t={t} />
     </button>
     {expanded && <div className="mt-3 space-y-2 text-sm">
       {wrong && <div className="grid gap-2 sm:grid-cols-3"><div><p className="text-xs font-semibold text-muted-foreground">{t('Expected')}</p><p className="break-words">{valueText(step.expected)}</p></div><div><p className="text-xs font-semibold text-muted-foreground">{t('Seen')}</p><p className="break-words">{valueText(step.seen)}</p></div><div><p className="text-xs font-semibold text-muted-foreground">{t('Picture')}</p>{step.shot ? <Shot client={client} runId={runId} name={step.shot} t={t} /> : <p className="text-sm text-muted-foreground">—</p>}</div></div>}
       {!wrong && step.shot && <Shot client={client} runId={runId} name={step.shot} t={t} />}
-      {!measured && <p className="text-muted-foreground">{t('Not measured: the required tool was not available.')}</p>}
+      {!measured && <p className="text-muted-foreground">{t('Not measured')}: {step.says || t('Reason not recorded.')}</p>}
     </div>}
   </li>;
 }
@@ -79,6 +80,14 @@ export function machinesOf(playbook: Pick<PlaybookRow, 'machines'>, machines: re
 export function PlaybooksPanel({ client, onAvailable, visible }: Props) {
   const t = useWords(), korean = useKorean();
   const [catalog, setCatalog] = useState<PlaybooksResponse | null>(null);
+  const [nightly, setNightly] = useState<NightlySummary | null>(null);
+  const [nightlyError, setNightlyError] = useState(false);
+  useEffect(() => {
+    if (!visible) return;
+    let live = true;
+    void readNightlySummary(client).then(value => { if (live) { setNightly(value); setNightlyError(false); } }).catch(() => { if (live) { setNightly(null); setNightlyError(true); } });
+    return () => { live = false; };
+  }, [client, visible]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [runs, setRuns] = useState<RunRow[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
@@ -168,6 +177,16 @@ export function PlaybooksPanel({ client, onAvailable, visible }: Props) {
   };
   const startRequest = (commit?: string) => ({ playbook: selected?.id, machine: machine || undefined, inputs, ...(commit ? { commit } : {}) });
   return <section data-playbooks-panel="" aria-label={t('Tests')} className="mt-4 border-t border-border pt-4">
+    {nightlyError && <p role="alert">Nightly results could not be read.</p>}
+    {nightly && <section aria-label="Nightly changes" className="mb-4">
+      <h2 className="text-sm font-semibold">Nightly changes · {nightly.night}</h2>
+      {nightly.state === 'not-measured' && <p>Not measured: {nightly.reason}</p>}
+      {nightly.state === 'pending' && <p>Measurement in progress.</p>}
+      {nightly.state === 'measured' && <>
+        {nightly.changes.length === 0 ? <p>No verdict changes.</p> : <ul>{nightly.changes.map(change => <li key={`${change.recipe}-${change.system}`}>{change.recipe} · {change.system === 'mac' ? 'macOS' : 'Windows'}: {change.before} → {change.after}</li>)}</ul>}
+        {nightly.notMeasured.length > 0 && <section aria-label="Not measured"><h3>Not measured</h3><ul>{nightly.notMeasured.map(item => <li key={`${item.recipe}-${item.system}`}>{item.recipe} · {item.system === 'mac' ? 'macOS' : 'Windows'}: {item.reason}</li>)}</ul></section>}
+      </>}
+    </section>}
     <div className="grid gap-4 md:grid-cols-[minmax(10rem,0.8fr)_minmax(15rem,1.2fr)_minmax(16rem,1.4fr)]">
       <aside aria-label={t('Playbook library')} className="min-w-0">
         <h2 className="mb-2 text-sm font-semibold">{t('Playbooks')}</h2>
@@ -192,5 +211,6 @@ export function PlaybooksPanel({ client, onAvailable, visible }: Props) {
         </div>}
       </div>
     </div>
+    {visible && selectedId && <PairView client={client} runs={runs} playbook={selectedId} />}
   </section>;
 }

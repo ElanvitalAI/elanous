@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINMAC-BOTH-HANDS-AT-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Two independent parts overlap on Windows and Mac, a linked part waits for its checked digest, and failure or person stop yields one row per part."
+    }
+  }
+}

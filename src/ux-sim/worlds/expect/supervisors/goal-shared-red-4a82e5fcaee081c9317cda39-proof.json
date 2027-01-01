@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-4A82E5FCAEE081C9317CDA39-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The Agent tool routes overflow to the freest host and completes one task without consuming a local slot."
+    }
+  }
+}

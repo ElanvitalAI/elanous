@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-SEES-WHAT": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Partial evidence: pause discards an in-flight picture; the rest of the cell is not yet measured."
+    }
+  }
+}

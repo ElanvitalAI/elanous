@@ -9,6 +9,8 @@
 //      «held» skip row per PR@head — not one per sweep, not one per receipt (two receipts of different heads), not again after a
 //      restart (replayed from the ledger) · the first sweep after the unhold queues it
 //   C  (#46526 r1 ①) an out-of-window (orphan) same-head GREEN of a held PR is not marked seen → the first sweep after the unhold queues it
+//   Every PR has a commit of its own and an `origin` that knows it, so only its hold can stop it, not the rule about carried commits. Both ways
+//   are walked: HELD, FREE and TC_MARK change an ordinary file (the express way) · HELD_SEC changes a sign-in file (the way with every check)
 //   D  the fleet conductor's ready door (real nodePass ⊕ the live held port fleetPrHeld): a PASS draft held by a land hold or a held
 //      label stays a draft · the free one is readied · after the unhold the next tick readies it
 import { execFileSync } from 'node:child_process';
@@ -19,7 +21,7 @@ import { writePregateReceipt } from '../../../kit/receipt/index.js';
 import { clearHold, holdVerdict, readHolds, setHold, type LandDeps, type PrInfo } from '../../../land-graph/land-graph.js';
 import { createGreenIntake } from '../../../land-graph/train/green-intake.js';
 import { fleetPrHeld, loadFleetConductorPolicy, nodePass, type ConductorDeps, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
-import { liveGreenSource, loadLandTrainPolicyFile, resolveCars, type GreenGitHub, type LivePaths } from '../../../land-graph/train/live.js';
+import { liveGreenSource, liveLane, loadLandTrainPolicyFile, resolveCars, type GreenGitHub, type LivePaths } from '../../../land-graph/train/live.js';
 import { parseLandTrainPolicy, type Car } from '../../../land-graph/train/plan.js';
 import { fileQueueStore, parseQueue, serveQueue, type QueueLine, type ServeDeps } from '../../../land-graph/train/queue.js';
 import type { TrainRunResult } from '../../../land-graph/train/body.js';
@@ -47,27 +49,44 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
     git('init', '-q');
     git('-c', 'user.name=Sim', '-c', 'user.email=sim@example.invalid', 'commit', '-qm', 'main', '--allow-empty');
-    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
-    const head = git('rev-parse', 'HEAD');
+    const main = git('rev-parse', 'HEAD');
     const now = Date.now();
     const prs = [HELD, HELD_SEC, FREE, TC_MARK, INTAKE, ORPHAN];
+    const fileOf = (n: number) => n === HELD_SEC ? `src/oauth/${n}.ts` : `src/sim/${n}.ts`;
+    const slug = 'sim/origin', origin = join(stateRoot, `${slug}.git`);   // the shared snapshot is kept under the name of its origin
+    mkdirSync(dirname(origin), { recursive: true });
+    git('init', '-q', '--bare', origin);
+    git('remote', 'add', 'origin', origin);
+    git('push', '-q', 'origin', `${main}:refs/heads/main`);
+    git('update-ref', 'refs/remotes/origin/main', main);
+    const heads = new Map(prs.map(n => {
+      git('checkout', '-q', '--detach', main);
+      mkdirSync(dirname(join(repo, fileOf(n))), { recursive: true });
+      writeFileSync(join(repo, fileOf(n)), `export const pr = ${n};\n`);
+      git('add', fileOf(n));
+      git('-c', 'user.name=Sim', '-c', 'user.email=sim@example.invalid', 'commit', '-qm', `PR ${n}`);
+      git('push', '-q', 'origin', `HEAD:refs/pull/${n}/head`);
+      return [n, git('rev-parse', 'HEAD')] as const;
+    }));
+    git('checkout', '-q', '--detach', main);
+    const headOf = (n: number) => heads.get(n) ?? main;
     const snapshot: LocalGitLatestState = {
-      v: 1, slug: null, repo, mainRef: 'refs/remotes/origin/main', mainSha: head, prRefPrefix: 'refs/remotes/origin/pr',
-      prHeads: Object.fromEntries(prs.map(pr => [pr, head])), lastOkAt: now, lastTryAt: now, lastError: null,
+      v: 1, slug, repo, mainRef: 'refs/remotes/origin/main', mainSha: main, prRefPrefix: 'refs/remotes/origin/pr',
+      prHeads: Object.fromEntries(heads), lastOkAt: now, lastTryAt: now, lastError: null,
       lastFailure: null, lastRecovery: null, refreshes: 1, failures: 0,
     };
-    const snapshotPath = localGitLatestPath(stateRoot, { slug: null, cwd: repo });
+    const snapshotPath = localGitLatestPath(stateRoot, { slug, cwd: repo });
     mkdirSync(dirname(snapshotPath), { recursive: true });
     writeFileSync(snapshotPath, JSON.stringify(snapshot));
     const paths: LivePaths = {
       seatState: stateRoot, stateRoot, repo, tools: repo, ledgerFile: join(stateRoot, 'train.jsonl'),
       landLock: join(stateRoot, 'land.lock'), predictorFile: join(stateRoot, 'predictor.json'), knowhowFile: join(stateRoot, 'knowhow.md'),
     };
-    const pr = (number: number): PrInfo => ({ number, head, base: 'main', draft: false, state: 'OPEN', title: `Sim PR ${number}`, author: 'sim', files: [`src/sim/${number}.ts`] });
+    const pr = (number: number): PrInfo => ({ number, head: headOf(number), base: 'main', draft: false, state: 'OPEN', title: `Sim PR ${number}`, author: 'sim', files: [fileOf(number)] });
     const deps: Pick<LandDeps, 'stateRoot' | 'now' | 'prNow' | 'receipt' | 'reviewHold'> = {
       stateRoot, now: () => new Date(now),
       async prNow(number) { return pr(number); },
-      receipt: () => ({ dir: join(stateRoot, 'green'), head, host: 'sim', focused: [], rawDir: stateRoot }),
+      receipt: (_pr, head) => ({ dir: join(stateRoot, 'green'), head, host: 'sim', focused: [], rawDir: stateRoot }),
       reviewHold: () => ({ admit: true, via: 'clear', why: 'Sim review cleared' }),
     };
 
@@ -83,7 +102,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     // ── A · the boarding door: p0 lines with GREEN receipts · the serve loop picks · HELD is lifted after 3 ticks
     const policy = parseLandTrainPolicy(loadLandTrainPolicyFile());
-    let lines: QueueLine[] = [HELD, HELD_SEC, FREE, TC_MARK].map(n => ({ pr: n, note: `p0 head=${head.slice(0, 12)} receipt=${n}-${head.slice(0, 12)}-sim` }));
+    let lines: QueueLine[] = [HELD, HELD_SEC, FREE, TC_MARK].map(n => ({ pr: n, note: `p0 head=${headOf(n).slice(0, 12)} receipt=${n}-${headOf(n).slice(0, 12)}-sim` }));
     let t = 0; let ticks = 0; const events: Record<string, unknown>[] = []; const landed: number[] = [];
     const boardedWhileHeld: number[] = [];
     const releasedHeads: string[] = [];
@@ -116,15 +135,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // ── B · the green intake: a GREEN receipt for the held PR · two sweeps held · unhold · one sweep
     const github: GreenGitHub = {
       listPrs: async () => prs.map(number => ({ number })),
-      prNow: async () => ({ head, state: 'OPEN', draft: false }),
-      heads: (numbers) => new Map(numbers.map(n => [n, head])),
-      head: () => head,
-      view: () => ({ ok: true, stdout: Buffer.from(JSON.stringify({ head: { sha: head }, state: 'open', draft: false, merged_at: null })) }),
+      prNow: async number => ({ head: headOf(number), state: 'OPEN', draft: false }),
+      heads: (numbers) => new Map(numbers.map(n => [n, headOf(n)])),
+      head: headOf,
+      view: number => ({ ok: true, stdout: Buffer.from(JSON.stringify({ head: { sha: headOf(number) }, state: 'open', draft: false, merged_at: null })) }),
     };
     const source = liveGreenSource(paths, github, process.env, 60_000);
     const oldHead = 'a'.repeat(40);   // a second receipt of the same PR on an older head
     writePregateReceipt(join(source.dir, `${INTAKE}-${oldHead.slice(0, 12)}-sim`), { pr: INTAKE, head: oldHead, status: 'LIGHT_PASS_NOT_FULL_GATE' });
-    writePregateReceipt(join(source.dir, `${INTAKE}-${head.slice(0, 12)}-sim`), { pr: INTAKE, head, status: 'LIGHT_PASS_NOT_FULL_GATE' });
+    writePregateReceipt(join(source.dir, `${INTAKE}-${headOf(INTAKE).slice(0, 12)}-sim`), { pr: INTAKE, head: headOf(INTAKE), status: 'LIGHT_PASS_NOT_FULL_GATE' });
     const queueFile = join(stateRoot, 'hq-lane.queue');
     writeFileSync(queueFile, '');
     const queue = fileQueueStore(queueFile);
@@ -143,8 +162,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const afterUnhold = parseQueue(queue.snapshot());
 
     // ── C · an orphan (out-of-window) GREEN of a held PR · held sweep · unhold · the first sweep queues it
-    const orphanDir = join(source.dir, `${ORPHAN}-${head.slice(0, 12)}-sim`);
-    writePregateReceipt(orphanDir, { pr: ORPHAN, head, status: 'LIGHT_PASS_NOT_FULL_GATE' });
+    const orphanDir = join(source.dir, `${ORPHAN}-${headOf(ORPHAN).slice(0, 12)}-sim`);
+    writePregateReceipt(orphanDir, { pr: ORPHAN, head: headOf(ORPHAN), status: 'LIGHT_PASS_NOT_FULL_GATE' });
     const twoHoursAgo = (Date.now() - 2 * 3_600_000) / 1000;
     utimesSync(join(orphanDir, 'receipt.json'), twoHoursAgo, twoHoursAgo);
     const orphanQueueFile = join(stateRoot, 'orphan-lane.queue');
@@ -161,12 +180,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // ── D · the fleet conductor's ready door
     const conductorDir = join(stateRoot, 'fleet-conductor');
     mkdirSync(conductorDir, { recursive: true });
-    const row = (n: number) => ({ pr: n, cell: null, world: null, version: null, state: 'pass', head, host: 'h', tried: ['h'], requeues: 0, at: '2026-12-15T00:00:00Z' });
+    const row = (n: number) => ({ pr: n, cell: null, world: null, version: null, state: 'pass', head: main, host: 'h', tried: ['h'], requeues: 0, at: '2026-12-15T00:00:00Z' });
     writeFileSync(join(conductorDir, 'ledger.json'), JSON.stringify({ goals: {}, batches: {}, pregates: { 46610: row(46610), 46611: row(46611), 46612: row(46612) } }));
     setHold(stateRoot, 46610, 'r1 코어 미닫힘 — fleet PR', 'OP');
     const readied: number[] = [];
     const conductorPorts = {
-      prView: (n: number) => ({ state: 'OPEN', isDraft: !readied.includes(n), head, title: `fleet ${n}`, labels: n === 46611 ? ['hold:review'] : [] }),
+      prView: (n: number) => ({ state: 'OPEN', isDraft: !readied.includes(n), head: main, title: `fleet ${n}`, labels: n === 46611 ? ['hold:review'] : [] }),
       prReady: (n: number) => { readied.push(n); return true; },
       held: (n: number, v: { title?: string; labels?: readonly string[] }) => fleetPrHeld(stateRoot, n, v),
     } as unknown as ConductorPorts;
@@ -178,10 +197,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     const observed = {
       // A
+      express: prs.filter(n => liveLane([fileOf(n)], stateRoot, new Date(now)) === null),
+      everyCheck: prs.filter(n => liveLane([fileOf(n)], stateRoot, new Date(now)) === 'security-4'),
       boardedWhileHeld: boardedWhileHeld.sort(),
       heldLineKept: linesWhileHeld.length === 3 && linesWhileHeld.every(l => l.includes(HELD)),
       parkedWhy: typeof parkedRow?.why === 'string' && /held: hold by OP: r1 코어/.test(parkedRow.why),
-      heldBoardedAfterUnholdSameHead: releasedHeads.length === 1 && releasedHeads[0] === head && events.some(e => e.event === 'train.unpark' && e.pr === HELD && e.head === head),
+      heldBoardedAfterUnholdSameHead: releasedHeads.length === 1 && releasedHeads[0] === headOf(HELD) && events.some(e => e.event === 'train.unpark' && e.pr === HELD && e.head === headOf(HELD)),
       securityWordHoldBoarded: landed.includes(HELD_SEC),
       opSecurityVetoBlocks: evaluateLandVetoes([{ seat: 'OP', kind: 'security-veto' }]).blocked,
       opNoGoBlocks: evaluateLandVetoes([{ seat: 'OP', kind: 'no-go' }]).blocked,
@@ -193,7 +214,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       heldSkipRows: heldRows.length,
       heldSkipNamesHold: /hold by OP: r1 코어 미닫힘\(core#4\.6\)/.test(String(heldRows[0]?.hold ?? '')),
       intakeAfterUnhold: afterUnhold.map(l => `${l.pr}|${l.note.split(' ').slice(0, 3).join(' ')}`),
-      heldRowMatches: heldRows.every(r => r.pr === 46083 && r.head === head.slice(0, 12)),
+      heldRowMatches: heldRows.every(r => r.pr === 46083 && r.head === headOf(INTAKE).slice(0, 12)),
       // C
       orphanQueuedWhileHeld, orphanAfterUnhold,
       // D
@@ -202,6 +223,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       conductorReadiedAfterUnhold: readied,
     };
     const expected = {
+      express: [HELD, FREE, TC_MARK, INTAKE, ORPHAN],
+      everyCheck: [HELD_SEC],
       boardedWhileHeld: [46493, 46494],
       heldLineKept: true,
       parkedWhy: true,
@@ -215,7 +238,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       intakeQueuedWhileHeld: [],
       heldSkipRows: 1,
       heldSkipNamesHold: true,
-      intakeAfterUnhold: [`46083|p1 green-intake head=${head.slice(0, 12)}`],
+      intakeAfterUnhold: [`46083|p1 green-intake head=${headOf(INTAKE).slice(0, 12)}`],
       heldRowMatches: true,
       orphanQueuedWhileHeld: [], orphanAfterUnhold: [ORPHAN],
       conductorReadiedWhileHeld: [46612],
@@ -224,6 +247,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     };
     ctx.recorder.event('land.train-honor-land-hold', observed);
     return JSON.stringify(observed) === JSON.stringify(expected)
-      ? { ok: true } : { ok: false, diff: `expected ${JSON.stringify(expected)}; observed ${JSON.stringify(observed)}` };
+      ? { ok: true } : { ok: false, diff: (Object.keys(expected) as (keyof typeof expected)[]).filter(k => JSON.stringify(observed[k]) !== JSON.stringify(expected[k]))
+        .map(k => `${k}: expected ${JSON.stringify(expected[k])}, observed ${JSON.stringify(observed[k])}`).join(' · ')
+        + ` · the train said: ${JSON.stringify(events.slice(0, 12)).slice(0, 1800)}` };
   },
 }];

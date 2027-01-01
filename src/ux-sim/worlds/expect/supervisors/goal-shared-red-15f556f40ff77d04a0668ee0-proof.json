@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-15F556F40FF77D04A0668EE0-PROOF": {
+      "expect": "green",
+      "reason": "Unreadable base is rejected after exactly three reads.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

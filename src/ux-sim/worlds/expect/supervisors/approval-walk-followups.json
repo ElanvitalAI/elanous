@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/APPROVAL-WALK-FOLLOWUPS": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Approval scans continue past unreadable folders, honor cancellation and index status, and retain feed input.folder."
+    }
+  }
+}

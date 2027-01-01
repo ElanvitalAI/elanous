@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: COPIED-THINGS-ON-THE-COMPUTER
+    module: src/ux-sim/sim-world/nexus/copied-things-on-the-computer.ts

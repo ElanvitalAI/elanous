@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPW-RUBRIC-HAS-A-CALLER": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The shipped build reflects on architecture quality and retries once."
+    }
+  }
+}

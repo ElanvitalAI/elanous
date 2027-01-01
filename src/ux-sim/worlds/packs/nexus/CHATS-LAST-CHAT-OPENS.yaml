@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: CHATS-LAST-CHAT-OPENS
+    module: src/ux-sim/sim-world/nexus/CHATS-LAST-CHAT-OPENS.ts

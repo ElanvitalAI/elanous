@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-ROOM-LIGHTS-A-WINDOW-FOR-EACH-SENTENCE": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Elan's room lights one deterministic city window per finished top-level wish and glances toward the glass during idle cycles, while unfinished, failed, stopped, or child items never light a window."
+    }
+  }
+}

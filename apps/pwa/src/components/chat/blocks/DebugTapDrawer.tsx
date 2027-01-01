@@ -104,7 +104,7 @@ export function DebugTapDrawer({
               Debug Tap
             </span>
             <span
-              className="text-[10px] text-muted-foreground/70"
+              className="text-[11px] text-muted-foreground/70"
               data-elanous-debug-tap-count={filtered.length}
               data-elanous-debug-tap-total={lines.length}
             >
@@ -170,8 +170,8 @@ function DebugTapRow({ line }: { line: DebugTapLine }) {
       <span className="text-foreground">{line.event}</span>
       {line.data !== undefined && (
         <details className="ml-4 text-muted-foreground">
-          <summary className="cursor-pointer select-none text-[10px]">data</summary>
-          <pre className="m-0 mt-1 whitespace-pre-wrap break-all text-[10px] text-muted-foreground/80">
+          <summary className="cursor-pointer select-none text-[11px]">data</summary>
+          <pre className="m-0 mt-1 whitespace-pre-wrap break-all text-[11px] text-muted-foreground/80">
             {safeStringify(line.data)}
           </pre>
         </details>

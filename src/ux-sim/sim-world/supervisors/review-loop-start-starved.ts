@@ -112,7 +112,7 @@ function fixture(stateRoot: string, mode: 'expired' | 'fast' | 'event', seed: nu
 
 export const simWorldScenarios: SimWorldScenario[] = [
   {
-    id: 'REVIEW-LOOP-START-STARVED',
+    id: 'REVIEW-LOOP-START-STARVED-SUPERVISORS',
     title: 'After the deadline protected starts run first, one settle spends the settle reserve and the next carries over',
     async run({ universeRoot, seed }) {
       const f = fixture(universeRoot, 'expired', seed);

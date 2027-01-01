@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: JUDGE-COUNTS-HOW-GREENS-CAME
+    module: src/ux-sim/sim-world/judge/JUDGE-COUNTS-HOW-GREENS-CAME.ts

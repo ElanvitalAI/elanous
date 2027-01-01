@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SAME-CAUSE-THREE-TIMES": {
+      "expect": "green",
+      "reason": "The same failing names on three heads in a row send the next body to the cause and the one after it to one failure only, and the goal to a person once both were really given and left the same red; older reds, a refused start, a server fault or another failure count no way.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

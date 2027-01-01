@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/REPAIR-CHECK-ASKED-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-26 REPAIR-CHECK-ASKED-ONCE",
+      "reason": "Unchanged and disjoint repair checks are kept; overlap, corruption, rewritten main and folder renames are reread."
+    }
+  }
+}

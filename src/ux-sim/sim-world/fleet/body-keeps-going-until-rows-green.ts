@@ -20,6 +20,7 @@ import { fixture } from './body-types-elsewhere.js';
 import { ownBrain } from './GOAL-ENDLESS-BODY-STOPS-PROOF.js';
 import type { SimWorldScenario } from '../types.js';
 import { askFirstLine, askRedTest } from '../../../worker/already-green.js';
+import { GREEN_EVIDENCE_PERMISSION } from '../../../kit/failure-inbox/green-permission.js';
 import { batchGoalFromRow, type GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
 
 const GOAL = `Make the part.\n\n## CONTRACT\n\`\`\`yaml\n${JSON.stringify({ contract: 'goal-contract@1', edges: [], edges_none_reason: 'sim',
@@ -86,7 +87,7 @@ async function mission(root: string, goal = GOAL) {
 }
 
 /** The same at a server without a login: HQ's session thinks, and its tool calls send both final answers from this folder. */
-async function relayed(root: string) {
+export async function relayed(root: string, answers?: readonly (readonly [part: string, said: string])[]) {
   const { repo } = checkout(root, 'scene'), store = createMissionOutStore(root), out = join(root, 'answer.md'), prompts: string[] = [];
   const { missionId } = store.create({ agent: 'acp-hq-relay', keepsWork: true, deliverable: 'code', prompt: GOAL, cwd: repo, outputPath: `${out}.tmp`, targetOutputPath: out });
   const makes = (text: string, part: string) => {
@@ -94,7 +95,8 @@ async function relayed(root: string) {
     return { type: 'tool_call', id: text, name: 'RunShell', args: { command: `echo '// ${part}' > src/part.ts && ${[eln.command, ...eln.args].map(shellQuote).join(' ')}` } };
   };
   const says = (text: string) => ({ type: 'text', delta: text });
-  const turns = [makes('answer 1', 'half'), says('answer 1'), makes('answer 2', 'finished'), says('answer 2')];
+  const turns = answers ? answers.flatMap(([part, said], i) => [{ type: 'tool_call', id: `t${i}`, name: 'RunShell', args: { command: `echo '// ${part}' > src/part.ts` } }, says(said)])
+    : [makes('answer 1', 'half'), says('answer 1'), makes('answer 2', 'finished'), says('answer 2')];
   let n = 0;
   const hq = (async (input: unknown, init?: RequestInit) => {
     if (String(input).endsWith('/close')) return Response.json({ parkedEnded: 0 });
@@ -105,6 +107,7 @@ async function relayed(root: string) {
     relayPolicy: { ...RELAY_OFF, enabled: true, order: ['sim'], backends: { sim: { id: 'sim', enabled: true, route: 'sim', payer: 'sim', maxSessions: 1 } } },
     slotsDir: join(root, 'slots'), relay: { url: () => 'http://hq.invalid', token: () => 'sim', fetch: hq } } });
   const end = store.read(missionId);
+  if (answers) return [n / 2, end?.status, end?.result?.replaceAll('\n', ' ') ?? null, end?.error?.slice(0, 160) ?? null] as const;
   return [n, prompts.filter(p => p.includes('Do these lines now')).length > 0, end?.status, end?.result, store.replies(missionId).map(e => [e.text, e.done]), end?.error?.slice(0, 300) ?? null];
 }
 
@@ -166,9 +169,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     put('apps/pwa/package.json', '{"name":"app","version":"1.0.0"}\n'); put('apps/pwa/bun.lock', '{"lockfileVersion":1,"workspaces":{"":{"name":"app"}},"packages":{}}\n');
     put(`${lib}/package.json`, '{"name":"lib","version":"1.0.0","main":"index.js"}\n'); put(`${lib}/index.js`, 'module.exports = 7;\n');
     put('apps/pwa/app.test.ts', "import { expect, test } from 'bun:test';\nimport lib from 'lib';\ntest('the app', () => { expect(lib as unknown).toBe(7); });\n");
+    // A scene that a failure names is asked like a test file: main has PART, its half-green twin is no pass, and it knows no other.
+    put('bin/elanous.mjs', "const [, , , , s] = process.argv; if (s === 'fleet/PART') console.log('GREEN fleet:PART · 1 scene × 5 seed (both) · pass 5/5 · 9ms'); else if (s === 'fleet/PART-HALF') console.log('GREEN fleet:PART-HALF · 1 scene × 5 seed (both) · pass 4/5 · 9ms'); else process.exit(1);\n");
     git(repo, ['add', '.']); git(repo, ['commit', '-qm', 'more']); git(repo, ['push', '-q', 'origin', 'HEAD:main']); git(repo, ['fetch', '-q', 'origin']);
     // The goal leaves HQ as the conductor writes it.
-    const goal = (task: string) => batchGoalFromRow({ id: 'FU-MAIN-SIM', kind: 'main-red', external: true, why: 'failure-inbox sim', done: '', goal: `Task: ${task}` } as GoalRow, `Task: ${task}\nNever skip, delete or loosen a test.\n`, null);
+    const goal = (task: string) => batchGoalFromRow({ id: 'FU-MAIN-SIM', kind: 'main-red', external: true, why: 'failure-inbox sim', done: GREEN_EVIDENCE_PERMISSION, goal: `Task: ${task}` } as GoalRow, `Task: ${task}\nNever skip, delete or loosen a test.\n`, null);
     const two = 'Resolve src/part.test.ts and other.test.ts', sent = [two, 'Resolve the failure in src/part.test.ts'].map(t => goal(t).redTest ?? null);
     const rows = async (task: string) => (await openRows({ goal: goal(task).goal, checkout: repo, reply: '', signal: new AbortController().signal })).map(r => [r.id, /deleted/.test(r.reason) ? 'deleted' : r.unmeasured ? 'unmeasured' : 'red']);
     const red = await rows(two);
@@ -177,9 +182,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     rmSync(join(repo, 'src/part.test.ts')); const gone = await rows('Resolve the failure in src/part.test.ts'), committed = (git(repo, ['commit', '-qam', 'drop it']), await rows('Resolve the failure in src/part.test.ts'));
     const allowed = await rows('Delete the obsolete test src/part.test.ts');
     const app = await askRedTest({ repo, file: 'apps/pwa/app.test.ts', goal: 'FU-MAIN-SIM', most: 120 });
-    const got = { sent, red, green, never, gone, committed, allowed, app: app.word };
+    const scenes: unknown[] = [];
+    for (const s of ['PART', 'PART-HALF', 'PART-NEW']) {
+      const a = await askRedTest({ repo, file: `scene:fleet/${s}`, goal: 'FU-MAIN-SIM', most: 120 }), end = await openRows({ goal: `Repair it.${askFirstLine('FU-MAIN-SIM', `scene:fleet/${s}`)}`, checkout: repo, reply: '', signal: new AbortController().signal });
+      scenes.push([a.word, / pr=none test-green [a-f0-9]{40} 5 pass 0 fail$/u.test(a.said), end.map(r => r.reason.split(':')[0])]);
+    }
+    const got = { sent, red, green, never, gone, committed, allowed, app: app.word, scenes };
     ctx.recorder.event('repair-all', { ...got, said: app.said });
-    const want = { sent: [null, 'src/part.test.ts'], red: [['TEST1', 'red'], ['TEST2', 'red']], green: [], never: [['TEST', 'unmeasured']], gone: [['TEST', 'deleted']], committed: [['TEST', 'deleted']], allowed: [], app: 'green' };
+    const want = { sent: [null, 'src/part.test.ts'], red: [['TEST1', 'red'], ['TEST2', 'red']], green: [], never: [['TEST', 'unmeasured']], gone: [['TEST', 'deleted']], committed: [['TEST', 'deleted']], allowed: [], app: 'green', scenes: [['green', true, []], ['not-green', false, ['red fleet/PART-HALF']], ['not-green', false, ['red fleet/PART-NEW']]] };
     return JSON.stringify(got) === JSON.stringify(want) ? { ok: true } : { ok: false, reason: 'a named test was not measured, or a removed one counted as repaired', diff: JSON.stringify({ got, want, said: app.said }) }
   },
 }];

@@ -22,6 +22,13 @@ test('regular and linked checkout markers reject rollout storage before reading 
   }
 });
 
+test('rollout edge pack registers all three missing edge scenes', () => {
+  const ids = new Set(simWorldScenarios.map(s => s.id));
+  expect(ids.has('OFFICE-ROLLOUT-EDGE-OFFLINE-MIDWAY')).toBe(true);
+  expect(ids.has('OFFICE-ROLLOUT-EDGE-HALF-INSTALL')).toBe(true);
+  expect(ids.has('OFFICE-ROLLOUT-EDGE-WRONG-CLOCK')).toBe(true);
+});
+
 test('native errors are scoped to setup failures', () => {
   const decode = (win32: number, reason = 'install-failed') =>
     decodeInstallResult(JSON.stringify({ status: 'failed', reason, win32 })).reason;
@@ -31,10 +38,29 @@ test('native errors are scoped to setup failures', () => {
   expect(decode(225, 'doctor-failed')).toBe('doctor-failed');
 });
 
+test('remote clock gate rejects skew and malformed references but admits a current reference', async () => {
+  const script = resolve(import.meta.dir, '../../../../scripts/office-rollout.ps1').replaceAll("'", "''");
+  const shell = process.platform === 'win32' ? 'powershell.exe' : 'pwsh';
+  const invoke = async (reference: string) => {
+    const command = `function Invoke-Command { param($ComputerName,[switch]$UseSSL,$Authentication,$ConfigurationName,$ArgumentList,$ScriptBlock) & $ScriptBlock $ArgumentList[0] ${reference} }; & '${script}'`;
+    return await new Promise<{ status: string; reason: string }>((resolveResult, reject) => {
+      const child = execFile(shell, ['-NoProfile', '-NonInteractive', '-Command', command], { timeout: 15000 }, (error, stdout) => {
+        if (error) reject(error);
+        else { try { resolveResult(JSON.parse(stdout)); } catch (parseError) { reject(parseError); } }
+      });
+      child.stdin?.on('error', reject);
+      child.stdin?.end(JSON.stringify({ target: { host: 'synthetic.invalid' }, configurationName: 'Fake' }));
+    });
+  };
+  expect(await invoke("([DateTime]::UtcNow.AddHours(-2).ToString('o'))")).toMatchObject({ status: 'needs-human', reason: 'clock-skew' });
+  expect(await invoke("'not-a-time'")).toMatchObject({ status: 'needs-human', reason: 'clock-skew' });
+  expect((await invoke('$ArgumentList[1]')).reason).not.toBe('clock-skew');
+}, 35000);
+
 // Keep the full SimKit kernel out of the changed-file typecheck, as in the supervisor pack.
-test('all five desktop rollout edges pass both SimKit engines', async () => {
+test('all desktop rollout edges pass both SimKit engines with two seeds', async () => {
   const ids = simWorldScenarios.map(s => s.id);
-  expect(new Set(ids).size).toBe(5);
+  expect(new Set(ids).size).toBe(8);
   const script = `
     import assert from 'node:assert/strict';
     import { mkdtempSync, rmSync } from 'node:fs';
@@ -44,10 +70,10 @@ test('all five desktop rollout edges pass both SimKit engines', async () => {
     const root = mkdtempSync(join(tmpdir(), 'rollout-edges-'));
     const packRoot = resolve('src/ux-sim/worlds');
     try {
-      for (const only of ${JSON.stringify(ids)}) {
+      for (const only of ${JSON.stringify(ids)}) for (const seed of [1, 2]) {
         const result = await runSimWorldPackInProcess({ world: 'desktop', packRoot,
-          only, seed: 1, engine: 'both', runDir: join(root, only), expectBaseFile: null,
-          expectFile: join(packRoot, 'expect/desktop/GOAL-OFFICE-ROLLOUT-SIM-EDGE-PACK-PROOF.json') });
+          only, seed, engine: 'both', runDir: join(root, only + '-' + seed), expectBaseFile: null,
+          expectFile: join(packRoot, 'expect/desktop/OFFICE-ROLLOUT-SIM-EDGE-PACK.json') });
         assert.deepEqual(result.rows.map(r => [r.engine, r.actual, r.verdict]),
           [['legacy','pass','pass'], ['graph','pass','pass']], JSON.stringify(result.rows));
       }

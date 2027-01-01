@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { ELN_LOGS_PARTIAL_READ_EXIT, EvidenceRunLeaseRefused, collectChecklistEvidenceStages, remoteEvidenceEventObserved, nexusRegisteredHost, registerChecklistReadCommands, runChecklistEvidence, runInIsolatedUniverse, type ChecklistEvidenceCommandRunner, type ChecklistEvidenceRunDeps, type EvidenceSpawn, type StaleChecklistSweep } from './release-checklist-read-cli.js';
+import { ELN_LOGS_PARTIAL_READ_EXIT, EvidenceRunLeaseRefused, collectChecklistEvidenceStages, remoteEvidenceEventObserved, nexusRegisteredHost, readTestHostHealth, registerChecklistReadCommands, runChecklistEvidence, runInIsolatedUniverse, type ChecklistEvidenceCommandRunner, type ChecklistEvidenceRunDeps, type EvidenceSpawn, type StaleChecklistSweep } from './release-checklist-read-cli.js';
 import { parseEvidenceReceipt, runEvidenceReceipt, type EvidenceDispatchOutcome, type EvidenceRunRequest, type RegistryHostEntry } from '../release-loop/checklist-evidence-run.js';
 import { collectStaleMergedChecklistProposals, findOpenChecklistPathMatches, type StaleMergedChecklistScan } from '../release-loop/merged-pr-checklist.js';
 import { CHECKLIST_EVIDENCE_RUN_EVENT, checklistEvidenceCommand, criterionEvidenceCommand, evidenceCommandCandidateOf, evidenceCommandOf, isTestRunCommand, type ChecklistItem } from '../release-loop/checklist.js';
@@ -883,4 +883,16 @@ test('evidence run: every registered test host down in the world ledger → «no
   // a registry with no test host at all stays the user error
   const empty = evidenceRunFake({ status: SUCCESS_RC, host: 'mshq', registry: [registryEntry('mshq')] });
   expect(() => runChecklistEvidence('0.3.31', runCell.id, { ...empty.deps, hostHealth: () => [] })).toThrow('등록된 시험 호스트가 없다');
+});
+
+test('failed test-host health read is a failure and cannot dispatch a passing evidence run', () => {
+  expect(() => readTestHostHealth(() => { throw new Error('synthetic ledger read failed'); })).toThrow('Failed to read the test-host health ledger');
+  const fake = evidenceRunFake({ status: SUCCESS_RC, host: 'mshq', registry: testRegistry });
+  const result = () => runChecklistEvidence('0.3.31', runCell.id, {
+    ...fake.deps,
+    hostHealth: () => readTestHostHealth(() => { throw new Error('synthetic ledger read failed'); }),
+  });
+  expect(result).toThrow('synthetic ledger read failed');
+  expect(fake.dispatched).toEqual([]);
+  expect(fake.appended).toEqual([]);
 });

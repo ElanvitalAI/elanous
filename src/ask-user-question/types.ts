@@ -27,6 +27,25 @@ export interface QuestionOption {
   preview?: string;
 }
 
+/** One line of a question that the person can tick and untick by pressing it. */
+export interface QuestionRow {
+  id: string;
+  text: string;
+  ticked: boolean;
+  /** From and to, in seconds: what this row takes away. Rows may overlap. */
+  span?: [number, number];
+}
+
+/** A table to press. A surface that draws it shows `lead`, `tally`, the items and `after` in place of `question`; one that does not
+ *  shows `question`, which holds the same table as text. */
+export interface QuestionRows {
+  lead: string;
+  /** Told anew at each press: {count} ticked rows, {length} seconds under their spans. */
+  tally: string;
+  items: QuestionRow[];
+  after?: string;
+}
+
 export interface Question {
   /** Stable snake_case id — used as the key in AskUserQuestionResult
    *  so the LLM can ask about the same topic across turns and match
@@ -41,6 +60,8 @@ export interface Question {
   impact?: ClarificationImpact;
   /** Zero-based position in options; an out-of-range value is ignored. */
   recommendedIndex?: number;
+  /** Optional display condition keyed by question id and selected option label. */
+  visibleWhen?: Record<string, string>;
   /** When true, user can pick more than one option; Space toggles,
    *  Enter submits. Default false. */
   multiSelect?: boolean;
@@ -49,17 +70,26 @@ export interface Question {
    *  modal. Default true — mirrors Codex's auto-Other so the model
    *  never boxes the user in. */
   includeOther?: boolean;
+  rows?: QuestionRows;
 }
 
 export interface AskUserQuestionRequest {
+  appInterview?: import('../graph-runner/app-build/bounded-interview.js').BoundedInterviewCard;
   questions: Question[];   // 1–3
   runId?: string;
+  /** Common-door correlation and owner routing metadata. */
+  requestId?: string;
+  agentKind?: string;
+  asksOwner?: boolean;
+  callsOwnPhones?: boolean;
   /** AXON F4 — optional routing hint. When set, callers with HITL
    *  resolvers can fan the prompt out to Telegram/Discord/etc;
    *  omitted (or `'modal'` / `'terminal'`) keeps the existing TUI
    *  behaviour. Non-modal delivery requires a resolver that reads
    *  `req.delivery` — the dispatcher will error clearly when only
    *  the TUI path is wired. */
+  /** Existing question-card deadline, carried unchanged to interactive peers. */
+  expiresAt?: string;
   delivery?: HitlDelivery;
 }
 
@@ -70,6 +100,7 @@ export type AskUserQuestionDispatchAbsenceReason =
   | 'no-tui-deps-no-resolver';
 
 export interface AskUserQuestionResult {
+  interviewReply?: import('../graph-runner/app-build/bounded-interview.js').BoundedInterviewReply;
   /** Per-question answers. For single-select, the value is the
    *  chosen option's label (or "Other"); for multi-select, an array
    *  of labels. */
@@ -77,6 +108,8 @@ export interface AskUserQuestionResult {
   /** When a question's Other option was chosen, the free-form text
    *  keyed by question id. Absent otherwise. */
   otherText?: Record<string, string>;
+  /** Ids of the ticked rows by question id, as the person left them. Only from a surface that draws rows. */
+  ticked?: Record<string, string[]>;
   /** True when the user hit Esc or closed the modal before answering
    *  all questions. Any earlier answers are still returned so the
    *  LLM can partially infer the user's direction. */
@@ -97,6 +130,23 @@ export const MAX_QUESTIONS = 3;
 export const MAX_OPTIONS_PER_QUESTION = 4;
 export const MIN_OPTIONS_PER_QUESTION = 2;
 export const MAX_HEADER_LENGTH = 12;
+
+/** Null when the rows are not whole: the question is then asked with its text alone. */
+function rowsOf(raw: unknown): QuestionRows | null {
+  const rows = raw as Partial<QuestionRows> | null | undefined;
+  if (!rows || typeof rows !== 'object' || typeof rows.lead !== 'string' || typeof rows.tally !== 'string' || !Array.isArray(rows.items)) return null;
+  const whole = rows.items.every((row) => row && typeof row.id === 'string' && typeof row.text === 'string' && typeof row.ticked === 'boolean'
+    && (row.span === undefined || (Array.isArray(row.span) && row.span.length === 2 && row.span.every(Number.isFinite))));
+  if (!whole || !rows.items.length || new Set(rows.items.map((row) => row.id)).size !== rows.items.length) return null;
+  return { lead: rows.lead, tally: rows.tally, items: rows.items.map(({ id, text, ticked, span }) => ({ id, text, ticked, ...(span ? { span } : {}) })), ...(typeof rows.after === 'string' ? { after: rows.after } : {}) };
+}
+
+/** The ticked rows in an answer that came over a wire; undefined when there are none or they are no lists of ids. */
+export function readTicked(raw: unknown): Record<string, string[]> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const lists = Object.entries(raw).filter((entry): entry is [string, string[]] => Array.isArray(entry[1]) && entry[1].every((id) => typeof id === 'string'));
+  return lists.length ? Object.fromEntries(lists) : undefined;
+}
 
 /** AXON F4 — allowed values for `AskUserQuestionRequest.delivery`.
  *  Mirrors `HitlDelivery` from `src/hitl/types.ts`; kept as an
@@ -165,16 +215,26 @@ export function parseQuestionRequest(
       options.push({ label, description, ...(preview ? { preview } : {}) });
     }
 
+    let visibleWhen: Record<string, string> | undefined;
+    if (item.visibleWhen !== undefined) {
+      if (!item.visibleWhen || typeof item.visibleWhen !== 'object' || Array.isArray(item.visibleWhen)) return { ok: false, reason: `question ${i}: invalid visibility condition` };
+      const entries = Object.entries(item.visibleWhen);
+      if (entries.length === 0 || entries.some(([key, value]) => !parsed.some(previous => previous.id === key && previous.options.some(option => option.label === value)))) return { ok: false, reason: `question ${i}: invalid visibility condition` };
+      visibleWhen = Object.fromEntries(entries) as Record<string, string>;
+    }
+    const rows = rowsOf(item.rows);
     parsed.push({
       id,
       header,
       question,
       options,
+      ...(visibleWhen ? { visibleWhen } : {}),
       ...(item.impact === 'low' || item.impact === 'medium' || item.impact === 'high' || item.impact === 'critical' ? { impact: item.impact } : {}),
       ...(typeof item.recommendedIndex === 'number' && Number.isInteger(item.recommendedIndex)
         && item.recommendedIndex >= 0 && item.recommendedIndex < options.length ? { recommendedIndex: item.recommendedIndex } : {}),
       multiSelect: item.multiSelect === true,
       includeOther: item.includeOther !== false,  // default true
+      ...(rows ? { rows } : {}),
     });
   }
 
@@ -195,5 +255,6 @@ export function parseQuestionRequest(
   const req: AskUserQuestionRequest = { questions: parsed };
   if (delivery !== undefined) req.delivery = delivery;
   if (typeof raw.runId === 'string') req.runId = raw.runId;
+  if (typeof raw.expiresAt === 'string' && Number.isFinite(Date.parse(raw.expiresAt))) req.expiresAt = raw.expiresAt;
   return { ok: true, req };
 }

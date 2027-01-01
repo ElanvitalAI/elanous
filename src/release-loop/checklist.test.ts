@@ -1494,3 +1494,31 @@ test('RELEASE-ROLLOVER-DUP-ID merges once, including separately appended evidenc
   expect(features.details(id)?.evidence.map(row => [row.version, row.ref, row.by])).toContainEqual([to, 'source ref', 'UX']);
   expect(board.history.filter(row => row.field === 'rollover.merge')).toHaveLength(1);
 });
+
+test('contract write stores the single proof-row folder on add and set', () => {
+  root();
+  const proof = { kind: 'sim' as const, ref: 'supervisors/PRINCIPLES-DOOR', status: 'exists' as const };
+  const contract: GoalContract = { contract: 'goal-contract@1', sim: { device: 'graph', status: 'exists' },
+    core: [{ id: 'C1', claim: 'the cell is checked', security4: 'none', proof }],
+    edges: [{ id: 'E1', case: 'a duplicate arrives', expect: 'fixed', proof }],
+    universe: [{ id: 'U1', universe: 'test', event: 'a cell is written', proof }] };
+  addItem('9.9.9', { id: 'ADDRESS-ONE', title: 'address', contract });
+  expect(listChecklist('9.9.9').items[0]?.contract?.sim?.device).toBe('supervisors');
+  setItem('9.9.9', 'ADDRESS-ONE', { contract }, 'test');
+  expect(listChecklist('9.9.9').items[0]?.contract?.sim?.device).toBe('supervisors');
+  const conflict = { ...contract, edges: [{ ...contract.edges[0]!, proof: { ...proof, ref: 'graph/ANOTHER' } }] };
+  expect(() => setItem('9.9.9', 'ADDRESS-ONE', { contract: conflict }, 'test')).toThrow('The proof rows name different scene folders.');
+  expect(listChecklist('9.9.9').items[0]?.contract?.sim?.device).toBe('supervisors');
+});
+
+test('conflicting proof folders are refused before scene name repair can hide them', () => {
+  root();
+  const id = 'REPAIR-48544';
+  const p = { kind: 'sim' as const, ref: `supervisors/${id}`, status: 'new' as const };
+  const contract: GoalContract = { contract: 'goal-contract@1', sim: { device: 'supervisors', status: 'exists' },
+    core: [{ id: 'C1', claim: 'folder conflict must not be hidden', security4: 'none', proof: p }],
+    edges: [{ id: 'E1', case: 'another folder names the same cell', expect: 'fixed', proof: { ...p, ref: `graph/${id}` } }],
+    universe: [{ id: 'U1', universe: 'test', event: 'write conflicting folders', proof: p }] };
+  expect(() => addItem('9.9.9', { id, title: 'Folder conflict', contract })).toThrow('The proof rows name different scene folders.');
+  expect(listChecklist('9.9.9').items).toHaveLength(0);
+});

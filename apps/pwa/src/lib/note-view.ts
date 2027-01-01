@@ -1,7 +1,7 @@
 // DESKTOP-NOTE-MARKDOWN-PREVIEW (0.4.5 P0 · 대표 12-04 17:41 «obsidian note 보기 기능은 왜 렌더링이 안 되나? 기존 PWA 는
 // 마크다운 렌더링 문제없을 텐데») — the pure rules of the rendered note view. ONE renderer: every surface that shows a note
 // (the PWA vault editor, the /note-view page the desktop's Files preview embeds, the Notes utility) renders with
-// components/vault/VaultMarkdown. This file only prepares a note for it and names the daemon reads it follows:
+// components/markdown/MarkdownView. This file only prepares a note for it and names the daemon reads it follows:
 //   /v1/desktop/notes/read     the note's text          (src/nexus/api/desktop-notes-route.ts)
 //   /v1/desktop/notes/resolve  where a [[link]] leads
 //   /v1/desktop/notes/asset    a picture the note shows

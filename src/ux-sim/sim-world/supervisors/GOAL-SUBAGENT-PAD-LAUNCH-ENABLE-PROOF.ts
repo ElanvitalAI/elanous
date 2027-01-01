@@ -31,7 +31,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = cases.map(edge => 
       const help = cli.commands.find(c => c.name() === 'mission')!.commands.find(c => c.name() === 'run')!.helpInformation();
       const hop = join(root, 'fake-hop'), helpFile = join(root, 'help.txt'), log = join(root, 'hop.log');
       writeFileSync(helpFile, edge === 'OLD-BUILD' ? '--agent codex, claude' : help);
-      writeFileSync(hop, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${shellQuote(log)}\n`
+      writeFileSync(hop, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${shellQuote(log)}\ncat >> ${shellQuote(log)}\n`   // the start script comes on stdin
         + (edge === 'LOST-PAD' ? 'exit 1\n' : 'cat ' + shellQuote(helpFile) + '\n'));
       chmodSync(hop, 0o755);
       const base = loadFleetConductorPolicy();

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { readLedgerTail } from '../../cli/land-train-cli.js';
 import { landTrainQueuePath, parseQueue, repairParkedHead } from '../../land-graph/train/queue.js';
 import { liveRepairConductorFleet } from '../elan-implement/live.js';
-import { elanGoalContract } from '../fleet-conductor/external-goal.js';
+import { elanGoalContract, NO_RED_NAMED } from '../fleet-conductor/external-goal.js';
 import type { GoalRow } from '../fleet-conductor/graph-nodes.js';
 import { readJson } from '../homeostasis/ledger.js';
 import { opsNumber } from '../ops-values/reader.js';
@@ -149,7 +149,7 @@ export function recard(board: CellBoard, v: Verdict) {
     owner: 'OP', priority: 'P0', dispatchKind: 'code', source: 'PR-LEAD',
     origin: { by: 'generator', generator: 'pr-triage', purpose: 'work' },
     doneCriterion: done, contract: elanGoalContract(id, done, {
-      edge: `The change of PR #${v.pr} is taken out of main again: ${v.reason}`, event: `The shipped path runs on current main where PR #${v.pr} was needed: ${v.reason}` }),
+      noEdge: NO_RED_NAMED, event: `The shipped path runs on current main where PR #${v.pr} was needed: ${v.reason}` }),
     doneProof: { universe: 'test', command: 'bun test src/ux-sim/sim-world/supervisors/GOAL-' + id + '-PROOF.test.ts' } });
   return id;
 }

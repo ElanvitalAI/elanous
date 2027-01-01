@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINGRID-CLONES-WORK-WITHOUT-A-WINDOW": {
+      "expect": "green",
+      "reason": "Office clones are configured and checked for isolation before their first start.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

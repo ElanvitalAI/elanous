@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WORD-LETTERS-FROM-A-LIST
+    module: src/ux-sim/sim-world/desktop/word-letters-from-a-list.ts

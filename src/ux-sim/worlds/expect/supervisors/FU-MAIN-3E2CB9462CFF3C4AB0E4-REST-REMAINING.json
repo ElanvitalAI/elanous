@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-3E2CB9462CFF3C4AB0E4-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-3E2CB9462CFF3C4AB0E4-REST-REMAINING",
+      "reason": "The preparation loop receives all hosts handed over while its last running host finishes."
+    }
+  }
+}

@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/EVERY-DUE-LOOP-GETS-A-TURN":{"expect":"green","greenSince":"2027-01-01","reason":"Fifty due loops and room for fewer: each one starts within three passes, and a long wait is told in one letter an hour."}}}

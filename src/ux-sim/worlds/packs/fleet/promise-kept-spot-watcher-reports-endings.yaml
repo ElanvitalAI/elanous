@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: PROMISE-KEPT-SPOT-WATCHER-REPORTS-ENDINGS
+    module: src/ux-sim/sim-world/fleet/PROMISE-KEPT-SPOT-WATCHER-REPORTS-ENDINGS.ts

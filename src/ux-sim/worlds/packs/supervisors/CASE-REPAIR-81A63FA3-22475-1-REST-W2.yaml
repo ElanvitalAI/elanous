@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CASE-REPAIR-81A63FA3-22475-1-REST-W2
+    module: src/ux-sim/sim-world/supervisors/CASE-REPAIR-81A63FA3-22475-1-REST-W2.ts

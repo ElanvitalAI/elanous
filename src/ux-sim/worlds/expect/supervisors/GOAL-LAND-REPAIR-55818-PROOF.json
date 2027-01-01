@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-55818-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-55818",
+      "reason": "PR #55818 proof scene passes and a land tick accepts only one green same-head receipt."
+    }
+  }
+}

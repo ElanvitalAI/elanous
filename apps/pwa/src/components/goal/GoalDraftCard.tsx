@@ -7,7 +7,7 @@
 // The words are in the language of the device (lib/screen-words.ts); the checks the conductor wrote stay as written.
 import { useEffect, useRef, useState } from 'react';
 import { useDaemon } from '@/components/providers/DaemonProvider';
-import { createProjectForLine, projectNameForLine } from '@/lib/new-project';
+import { createProjectForLine, projectNameForLine, sayNoProject } from '@/lib/new-project';
 import { useWords, type Words } from '@/lib/screen-words';
 import { ProjectPick } from './ProjectPick';
 import { acceptedChecks, checkLabel, defaultEntryProject, entryAsks, type EntryProject } from '../../../../../src/copilot/entry';
@@ -22,8 +22,10 @@ function checkWords(c: CopilotCheck, t: Words): string {
 
 export interface GoalDraftAccept { readonly projectId: string; readonly doneWhen: readonly CopilotCheck[]; readonly projectName?: string }
 
-export function GoalDraftCard({ goal, draft, deliverable, projectId, projects, desktop, busy, error, onAccept, onChat }: {
+export function GoalDraftCard({ goal, name = goal, draft, deliverable, projectId, projects, desktop, busy, error, onAccept, onChat }: {
   goal: string;
+  /** What a new folder is named after, when the goal has a name of its own. */
+  name?: string;
   draft: readonly CopilotCheck[];
   deliverable: string;
   /** The conversation's project (null = none → one pick). */
@@ -48,7 +50,7 @@ export function GoalDraftCard({ goal, draft, deliverable, projectId, projects, d
   const checks = acceptedChecks(draft, removed, added ? [added] : []);
   const target = projectId ?? picked;
   // A computer with no project yet (the first thing a person asks): starting makes the folder. It never blocks the start.
-  const newName = !target && !defaultEntryProject(projects) ? projectNameForLine(goal) : null;
+  const newName = !target && !defaultEntryProject(projects) ? projectNameForLine(name) : null;
   const [making, setMaking] = useState(false);
   const [makeError, setMakeError] = useState('');
   const waiting = busy || making;
@@ -61,9 +63,9 @@ export function GoalDraftCard({ goal, draft, deliverable, projectId, projects, d
     accepted.current = true;
     if (target) { onAccept({ projectId: target, doneWhen: checks }); return; }
     setMaking(true); setMakeError('');
-    void createProjectForLine(client, goal).then((made) => {
+    void createProjectForLine(client, name).then((made) => {
       setMaking(false);
-      if (!made.ok) { accepted.current = false; setMakeError(made.message); return; }
+      if (!made.ok) { accepted.current = false; setMakeError(sayNoProject(t, made)); return; }
       setPicked(made.project.id); // a second try after a refused start uses this folder, not another new one
       onAccept({ projectId: made.project.id, doneWhen: checks, projectName: made.project.name });
     });

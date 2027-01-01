@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/TERMINAL-NEW-SHELL-TAKES-KEYS-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "0.4.32 TERMINAL-NEW-SHELL-TAKES-KEYS-REST-REMAINING",
+      "reason": "TerminalPanel focus and input helper, picker, Ghostty keyboard input and a real local shell through ACP on a synthetic desktop; Windows simulated, not measured on Windows.",
+      "productFiles": [
+        "apps/pwa/src/components/terminal/TerminalPanel.tsx",
+        "apps/pwa/src/components/terminal/TerminalView.tsx"
+      ]
+    }
+  }
+}

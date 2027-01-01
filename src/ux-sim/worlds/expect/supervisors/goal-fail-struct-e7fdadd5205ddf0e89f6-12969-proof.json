@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-E7FDADD5205DDF0E89F6-12969-PROOF": {
+      "expect": "green",
+      "reason": "A blocked repair retains its cause and no-shipment result; shipping errors block completion.",
+      "greenSince": "0.4.31"
+    }
+  }
+}

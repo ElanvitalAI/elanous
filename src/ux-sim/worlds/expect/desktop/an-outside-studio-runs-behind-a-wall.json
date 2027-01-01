@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/AN-OUTSIDE-STUDIO-RUNS-BEHIND-A-WALL": {
+      "expect": "green",
+      "reason": "Installed studios remain discoverable while their lifecycle runs in a closed child process with host environment and outside files hidden.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

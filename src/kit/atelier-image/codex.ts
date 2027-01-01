@@ -8,7 +8,7 @@ import { createHiggsfieldImageEngine } from './higgsfield.js';
 
 const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex');
 
-export function createCodexImageEngine(run: CodexRunner = runCodexPicture): ImageEngine {
+export function createCodexImageEngine(run: CodexRunner = runCodexPicture, maxWords = textPolicy.maxDescriptionChars): ImageEngine {
   async function picture(prompt: string, signal?: AbortSignal): Promise<ImageResult> {
     const timeout = AbortSignal.timeout(textPolicy.timeoutMs);
     const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -39,7 +39,7 @@ export function createCodexImageEngine(run: CodexRunner = runCodexPicture): Imag
     async editImage(image, prompt, signal) {
       const instruction = prompt.trim();
       const extensions = imagePolicy.codex.edit_extensions;
-      if (!instruction || instruction.length > textPolicy.maxDescriptionChars || !Object.hasOwn(extensions, image.mime)
+      if (!instruction || instruction.length > maxWords || !Object.hasOwn(extensions, image.mime)
         || !image.bytes.byteLength || image.bytes.byteLength > textPolicy.maxBytes || signal?.aborted) return { status: 'failed' };
       const directory = await mkdtemp(join(tmpdir(), 'atelier-image-'));
       try {

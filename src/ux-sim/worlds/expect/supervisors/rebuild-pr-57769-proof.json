@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-57769-PROOF": {
+      "expect": "green",
+      "greenSince": "REBUILD-PR-57769-PROOF",
+      "reason": "Silent public-key requests and the existing visible passkey handoff are exercised through the desktop pane."
+    }
+  }
+}

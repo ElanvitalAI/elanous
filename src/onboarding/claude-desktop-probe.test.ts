@@ -473,7 +473,47 @@ describe('probeClaudeDesktop', () => {
 
     const emptyRow = formatClaudeDesktopDoctorRow(emptyProbe);
     expect(emptyRow.status).toBe('manual');
+    expect(emptyRow.tier).toBe('optional');
+    expect(emptyRow.guide).toBe('https://claude.ai/download');
     expect(emptyRow.evidence).toBe('not installed');
     expect(emptyRow.remedy).toContain('winget install Anthropic.Claude');
+  });
+
+  test('formatClaudeDesktopDoctorRow marks absent darwin and linux rows as optional tier with install guide, and keeps unparsable config fixable', () => {
+    for (const platform of ['darwin', 'linux'] as const) {
+      const absentProbe = probeClaudeDesktop({
+        platform,
+        home: '/Users/student',
+        env: { HOME: '/Users/student' },
+        fs: createMemoryFs({}),
+        exec: () => ({ status: 1, stdout: '' }),
+      });
+      const absentRow = formatClaudeDesktopDoctorRow(absentProbe);
+      expect(absentRow.status).toBe('manual');
+      expect(absentRow.tier).toBe('optional');
+      expect(absentRow.guide).toBe('https://claude.ai/download');
+      expect(absentRow.evidence).toBe('not installed');
+    }
+
+    const appDir = '/Applications/Claude.app';
+    const userDir = '/Users/student/Library/Application Support/Claude';
+    const cfgPath = `${userDir}/claude_desktop_config.json`;
+    const brokenProbe = probeClaudeDesktop({
+      platform: 'darwin',
+      home: '/Users/student',
+      env: { HOME: '/Users/student' },
+      fs: createMemoryFs({
+        dirs: [appDir, `${appDir}/Contents`, userDir],
+        files: {
+          [`${appDir}/Contents/Info.plist`]: '<plist><dict><key>CFBundleShortVersionString</key><string>0.9.5</string></dict></plist>',
+          [cfgPath]: '{ broken json',
+        },
+      }),
+      exec: () => ({ status: 1, stdout: '' }),
+    });
+    const brokenRow = formatClaudeDesktopDoctorRow(brokenProbe);
+    expect(brokenRow.status).toBe('fixable');
+    expect(brokenRow.tier).toBe('optional');
+    expect(brokenRow.evidence).toContain('config unparsable');
   });
 });

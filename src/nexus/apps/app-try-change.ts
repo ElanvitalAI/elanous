@@ -70,6 +70,7 @@ const DRIFT_CHOICES: readonly AppTryDriftChoice[] = [
 /** 미리보기 → 적용/폐기 + 드리프트 감지를 관리하는 결정론적 앱 변경 트라이 매니저. */
 export class AppTryChangeManager {
   readonly #sessions = new Map<string, AppTryChangeSession>();
+  readonly #applying = new Set<string>();
   readonly #now: () => Date;
 
   constructor(options: { readonly now?: () => Date } = {}) {
@@ -119,7 +120,7 @@ export class AppTryChangeManager {
   }): Promise<ApplyTryChangeOutcome> {
     const existing = this.#sessions.get(options.changeId);
     if (!existing) return { ok: false, reason: 'not-found' };
-    if (existing.status === 'applied' || existing.status === 'discarded') {
+    if (existing.status === 'applied' || existing.status === 'discarded' || this.#applying.has(existing.changeId)) {
       return { ok: false, reason: 'already-resolved', session: existing };
     }
 
@@ -153,43 +154,48 @@ export class AppTryChangeManager {
       };
     }
 
-    if (drifted && options.driftChoice === 'rebase-onto-latest') {
-      const rebased: AppTryChangeSession = {
-        ...existing,
-        baseVersionId: options.currentLive.versionId,
-        baseFingerprint: options.currentLive.fingerprint,
-        status: 'previewing',
-        driftLatestVersionId: undefined,
-        driftChoices: undefined,
-      };
-      this.#sessions.set(existing.changeId, rebased);
-      const committed = await options.commitNewVersion(rebased);
+    this.#applying.add(existing.changeId);
+    try {
+      if (drifted && options.driftChoice === 'rebase-onto-latest') {
+        const rebased: AppTryChangeSession = {
+          ...existing,
+          baseVersionId: options.currentLive.versionId,
+          baseFingerprint: options.currentLive.fingerprint,
+          status: 'previewing',
+          driftLatestVersionId: undefined,
+          driftChoices: undefined,
+        };
+        this.#sessions.set(existing.changeId, rebased);
+        const committed = await options.commitNewVersion(rebased);
+        const applied: AppTryChangeSession = {
+          ...rebased,
+          status: 'applied',
+          appliedVersionId: committed.versionId,
+          resolvedAt: this.#now().toISOString(),
+        };
+        this.#sessions.set(existing.changeId, applied);
+        return { ok: true, session: applied, appliedVersionId: committed.versionId };
+      }
+
+      const committed = await options.commitNewVersion(existing);
       const applied: AppTryChangeSession = {
-        ...rebased,
+        ...existing,
         status: 'applied',
         appliedVersionId: committed.versionId,
         resolvedAt: this.#now().toISOString(),
       };
       this.#sessions.set(existing.changeId, applied);
       return { ok: true, session: applied, appliedVersionId: committed.versionId };
+    } finally {
+      this.#applying.delete(existing.changeId);
     }
-
-    const committed = await options.commitNewVersion(existing);
-    const applied: AppTryChangeSession = {
-      ...existing,
-      status: 'applied',
-      appliedVersionId: committed.versionId,
-      resolvedAt: this.#now().toISOString(),
-    };
-    this.#sessions.set(existing.changeId, applied);
-    return { ok: true, session: applied, appliedVersionId: committed.versionId };
   }
 
   /** 미리보기 변경안을 폐기한다(라이브 버전 무변경). */
   discard(changeId: string): DiscardTryChangeOutcome {
     const existing = this.#sessions.get(changeId);
     if (!existing) return { ok: false, reason: 'not-found' };
-    if (existing.status === 'applied' || existing.status === 'discarded') {
+    if (existing.status === 'applied' || existing.status === 'discarded' || this.#applying.has(existing.changeId)) {
       return { ok: false, reason: 'already-resolved', session: existing };
     }
     const discarded: AppTryChangeSession = {

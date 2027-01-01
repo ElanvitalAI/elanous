@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINGRID-AGE-OF-THE-BASE": {
+      "expect": "green",
+      "reason": "Partial proof: office records clone snapshot identity and unknown unmeasured values.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

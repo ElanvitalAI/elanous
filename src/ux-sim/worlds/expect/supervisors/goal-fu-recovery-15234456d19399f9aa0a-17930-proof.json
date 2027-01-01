@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-15234456D19399F9AA0A-17930-PROOF": {
+      "expect": "green",
+      "reason": "Runs both existing supply KPI and capsule harvest product-path regression scenes in isolated universes.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

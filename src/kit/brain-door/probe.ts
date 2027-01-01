@@ -6,6 +6,10 @@
 //              last ok/fail fact is older than facts.stale_after_min
 //              (that is how «Claude at its limit until 12-09» is learned before an Elan spends a run on it)
 // Every result is a brain-observed fact through the door (ledger ⊕ view). Never throws: a probe that cannot run says so in its row.
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { resolvePortablePath } from '../host-paths/index.js';
 import { claudeHomes, claudeLoginId, loginBan, readClaudeHomeUsage } from './claude-logins.js';
 import { classifyBrainError } from './door.js';
 import { ALL_MODELS, LOGIN_FAULTS, UNREAD_LOGIN } from './ledger.js';
@@ -18,6 +22,8 @@ export interface ProbeRow { readonly provider: string; readonly signedIn: boolea
 const DETECT_USAGE: Readonly<Record<string, string>> = { 'openai-codex': 'codex', grok: 'grok', openrouter: 'openrouter' };
 
 export interface ProbePorts {
+  loginHash?(provider: string): string | null;
+  loginBan?(provider: string, login: string | null, nowMs: number): string | null;
   detect(): Promise<readonly { provider: string; available: boolean; agent?: { cli: 'claude' | 'agy'; loggedIn: boolean | null } }[]>;
   /** One tiny turn on an ACP brain (`claude:` / `agy:` model ref) → null = answered · text = the error. */
   ping(model: string, timeoutSec: number): Promise<string | null>;
@@ -42,7 +48,7 @@ export async function pingAndRecord(
   provider: string,
   model: string,
   ping: ProbePorts['ping'],
-  opts: { nowMs: number; doubted?: boolean; login?: string; timeoutSec?: number },
+  opts: { nowMs: number; doubted?: boolean; login?: string; loginHash?: string | null; timeoutSec?: number },
 ): Promise<{ ok: boolean; err: string | null; loginFault: boolean }> {
   const timeoutSec = opts.timeoutSec ?? policy?.pingTimeoutSec ?? 60;
   const err = await ping(model, timeoutSec).catch((e: unknown) => String(e));
@@ -52,13 +58,14 @@ export async function pingAndRecord(
     || (policy !== null && LOGIN_FAULTS.has(classifyBrainError(err, policy, new Date(opts.nowMs)).class))
   );
   if (loginFault || (opts.doubted && err === null)) {
-    door.signin(host, provider, !loginFault, 'brain-door.probe', undefined, opts.login);
+    door.signin(host, provider, !loginFault, 'brain-door.probe', undefined, opts.login, opts.loginHash);
   }
   door.report({
     host,
     candidate: { id: `probe:${provider}`, provider },
     result: err === null ? { ok: true } : { ok: false, error: err },
     consumer: 'brain-door.probe',
+    loginHash: opts.loginHash,
   });
   return { ok: err === null, err, loginFault };
 }
@@ -73,6 +80,8 @@ export async function probeHere(door: BrainDoor, policy: BrainDoorPolicy, host: 
     if (!provider || seen.has(provider)) continue;
     seen.add(provider);
     let signedIn = d.agent ? d.agent.loggedIn : d.available;
+    let loginHash: string | null | undefined;
+    try { loginHash = ports.loginHash?.(provider); } catch { loginHash = null; }
     let homes: readonly { account: string; loggedIn: boolean; login?: string | null }[] = [];
     const looks = provider === 'claude' && !!ports.claudeAccounts;
     if (looks) {
@@ -89,15 +98,19 @@ export async function probeHere(door: BrainDoor, policy: BrainDoorPolicy, host: 
     // probe). After a turn here was refused for its login, only an answered turn says it is back.
     const doubted = signedIn !== false && !!d.agent && door.status({ host }).some(x => x.provider === provider && x.factAccount === '*' && !!x.loginRefusedAt);
     if (doubted) signedIn = null;
-    if (signedIn !== null) door.signin(host, provider, signedIn, 'brain-door.probe', undefined, row);
+    if (signedIn !== null) door.signin(host, provider, signedIn, 'brain-door.probe', undefined, row, loginHash);
     // its last turn was refused and nobody can read whose login it is: «signed in» would lift that refusal, and silence would keep the old account
-    else if (doubted && row === UNREAD_LOGIN) door.signin(host, provider, false, 'brain-door.probe', undefined, row);
+    else if (doubted && row === UNREAD_LOGIN) door.signin(host, provider, false, 'brain-door.probe', undefined, row, loginHash);
     // Per-account sign-in: every codex account with a stored credential here is signed in on THIS host (the door then picks the
     // account with room · forHostRoute keeps only accounts whose own sign-in fact is on the host).
-    if (provider === 'codex' && signedIn === true && ports.codexAccounts) {
-      let names: readonly string[] = [];
-      try { names = ports.codexAccounts(); } catch { names = []; }
-      for (const account of new Set(names)) if (account) door.signin(host, provider, true, 'brain-door.probe', account);
+    if (provider === 'codex' && ports.codexAccounts) {
+      try {
+        const names = new Set(signedIn === false ? [] : ports.codexAccounts());
+        // A successful store read is a complete snapshot: revoke accounts no longer held here.
+        const previous = door.status({ host }).filter(r => r.provider === provider && r.account !== '*' && r.factAccount === r.account);
+        for (const row of previous) if (!names.has(row.account)) door.signin(host, provider, false, 'brain-door.probe', row.account);
+        for (const account of names) if (account) door.signin(host, provider, true, 'brain-door.probe', account);
+      } catch { /* an unreadable store is unknown, not an empty snapshot */ }
     }
     // REVIEW-CLAUDE-THIRD-1213: each Claude account home with its own login is signed in on THIS host (independent of the default
     // home's `claude auth status` — a named home is its own login).
@@ -107,15 +120,15 @@ export async function probeHere(door: BrainDoor, policy: BrainDoorPolicy, host: 
     }
     let ping: ProbeRow['ping'] = 'skipped'; let detail: string | null = null;
     const model = ports.pingModel(provider, policy);
-    // an UNKNOWN sign-in (agy answers loggedIn=null on aws2 · KD run7) is exactly when the one tiny turn must decide
+    // an UNKNOWN sign-in (agy answers loggedIn=null on aws2 · demo run7) is exactly when the one tiny turn must decide
     if (opts.ping && signedIn !== false && d.agent && model) {
       const book = door.status({ host }).filter(r => r.provider === provider);
       const lastMs = Math.max(-Infinity, ...book.flatMap(r => [r.lastOkAt, r.lastFail?.at].filter((x): x is string => !!x).map(x => Date.parse(x))));
       const due = doubted || opts.nowMs - lastMs > policy.staleAfterMin * 60_000;
       if (due && await ports.full?.(provider).catch(() => false)) detail = 'window full — no turn sent (it could be paid extra usage)';
-      else if (loginBan(provider, login, opts.nowMs)) detail = 'account banned — no turn sent';
+      else if ((ports.loginBan ?? loginBan)(provider, login, opts.nowMs)) detail = 'account banned — no turn sent';
       else if (due) {
-        const { err, loginFault } = await pingAndRecord(door, policy, host, provider, model, ports.ping, { nowMs: opts.nowMs, doubted, login: row });
+        const { err, loginFault } = await pingAndRecord(door, policy, host, provider, model, ports.ping, { nowMs: opts.nowMs, doubted, login: row, loginHash });
         if (loginFault || (doubted && err === null)) signedIn = !loginFault;
         ping = err === null ? 'ok' : 'fail'; detail = err ? err.slice(0, 160) : null;
       }
@@ -128,6 +141,16 @@ export async function probeHere(door: BrainDoor, policy: BrainDoorPolicy, host: 
 /** Live probe ports (provider-detect · the ACP adapter for one tiny turn). */
 export function liveProbePorts(): ProbePorts {
   return {
+    loginHash(provider) {
+      if (provider !== 'claude') return null;
+      try {
+        const home = homedir();
+        const path = resolvePortablePath('${home}/.claude.json', { home, hqRoot: home, stateRoot: home });
+        const data = JSON.parse(readFileSync(path, 'utf8'));
+        const id = data?.oauthAccount?.accountUuid;
+        return typeof id === 'string' && id.trim() ? createHash('sha256').update(`claude:${id.trim()}`).digest('hex') : null;
+      } catch { return null; }
+    },
     async detect() { return (await import('../../llm/provider-detect.js')).detectProviders(); },
     codexAccounts() {
       const { listCodexAccountsInStore } = require('../../oauth/codex-account-store.js') as typeof import('../../oauth/codex-account-store.js');

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/REVIEW-LOOP-BROKEN-STATE-KEPT": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "An unreadable review state stops the tick with its reason; a broken file is kept aside and the next tick goes on."
+    }
+  }
+}

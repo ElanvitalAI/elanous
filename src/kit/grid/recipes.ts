@@ -1,11 +1,12 @@
 // GRID-RECIPES-REST: one YAML page per work kind, opened through one door without work-type-specific code.
+import { runtimeRoot } from '../../instance/cli-bin.js';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import type { Chunk } from './captain-live.js';
 import { parseEnvelope, type WorkEnvelope } from './envelope.js';
 
-export const GRID_RECIPES_DIR = resolve(import.meta.dir, '../../../graphs/grid/recipes');
+export const GRID_RECIPES_DIR = resolve(runtimeRoot(), 'graphs/grid/recipes');
 const RECIPE_NAME = /^[a-z0-9-]+$/u;
 
 export function listGridRecipes(dir = GRID_RECIPES_DIR): string[] {

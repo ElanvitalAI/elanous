@@ -52,8 +52,30 @@ function writeWasmAssets(directory: string, wasm: Uint8Array = WASM_MAGIC_HEADER
   writeFileSync(join(directory, 'VERSION'), '1.0.0\n');
 }
 
+describe('app-only dependency installation', () => {
+  test('stages app dependencies for repository imports when no ancestor node_modules exists', async () => {
+    const { repo, appDir } = buildFixture();
+    rmSync(join(repo, 'node_modules'), { recursive: true });
+    const dependency = join(appDir, 'node_modules', 'fixture-package');
+    mkdirSync(dependency, { recursive: true });
+    writeFileSync(join(dependency, 'index.js'), 'module.exports = 42;\n');
+    let invoked = false;
+    await runStaticBuild(appDir, {
+      runBuild: (_app, stagedRepo, stagedApp) => {
+        invoked = true;
+        expect(readFileSync(join(stagedRepo, 'node_modules', 'fixture-package', 'index.js'), 'utf8')).toBe('module.exports = 42;\n');
+        expect(realpathSync(join(stagedApp, 'node_modules'))).toBe(realpathSync(join(appDir, 'node_modules')));
+        writeTestStaticExport(stagedApp, 'app-only');
+        return 0;
+      },
+    });
+    expect(invoked).toBe(true);
+    expect(readFileSync(join(appDir, 'out', 'term', 'index.html'), 'utf8')).toContain('app-only-term');
+  });
+});
+
 describe('runStaticBuild timeout recovery', () => {
-  test('ends a hung export by 120 seconds, removes its partial files, retries once, and installs the packaged commit', async () => {
+  test('ends a hung export by 300 seconds, removes its partial files, retries once, and installs the packaged commit', async () => {
     const { repo, appDir } = buildFixture();
     stageInstalledBuildCommit(repo);
     mkdirSync(join(appDir, 'out'), { recursive: true });
@@ -65,7 +87,7 @@ describe('runStaticBuild timeout recovery', () => {
     try {
       await runStaticBuild(appDir, {
         runBuild(_buildAppDir, _stagedRepo, stagedApp, timeoutMs) {
-          expect(timeoutMs).toBe(120_000);
+          expect(timeoutMs).toBe(300_000);
           attempts++;
           if (attempts === 1) {
             mkdirSync(join(stagedApp, 'out'), { recursive: true });
@@ -87,7 +109,7 @@ describe('runStaticBuild timeout recovery', () => {
     expect(attempts).toBe(2);
     expect(readFileSync(join(appDir, 'out', 'index.html'), 'utf8')).toContain('new-screens');
     expect(JSON.parse(readFileSync(join(appDir, 'out', 'elanous-pwa-build.json'), 'utf8')).commit).toBe(INSTALLED_BUILD_COMMIT);
-    expect(notices).toContain('PWA screen build attempt 1 timed out after 120000ms; retrying once');
+    expect(notices).toContain('PWA screen build attempt 1 timed out after 300000ms; retrying once');
   });
 
   test('a timeout followed by a nonzero exit does not retry again or publish partial screens', async () => {
@@ -131,7 +153,7 @@ describe('runStaticBuild timeout recovery', () => {
     try {
       await runStaticBuild(appDir, {
         runBuild(_buildAppDir, _stagedRepo, stagedApp, timeoutMs) {
-          expect(timeoutMs).toBe(120_000);
+          expect(timeoutMs).toBe(300_000);
           attempts++;
           mkdirSync(join(stagedApp, 'out'), { recursive: true });
           writeFileSync(join(stagedApp, 'out', 'index.html'), '<html>partial-hung-build</html>');
@@ -146,8 +168,8 @@ describe('runStaticBuild timeout recovery', () => {
 
     expect(attempts).toBe(2);
     expect(failure).toBeInstanceOf(Error);
-    expect((failure as Error).message).toBe('PWA screen build attempt 2 timed out after 120000ms; keeping the previously installed screens');
-    expect(notices).toContain('PWA screen build attempt 2 timed out after 120000ms; keeping the previously installed screens');
+    expect((failure as Error).message).toBe('PWA screen build attempt 2 timed out after 300000ms; keeping the previously installed screens');
+    expect(notices).toContain('PWA screen build attempt 2 timed out after 300000ms; keeping the previously installed screens');
     expect(readFileSync(join(appDir, 'out', 'index.html'), 'utf8')).toBe('<html>known-good-old-screens</html>');
   });
 });
@@ -222,7 +244,7 @@ test('only the installed build tells Next to skip type checking', async () => {
     import { mkdirSync, writeFileSync } from 'node:fs';
     mkdirSync('out/_next', { recursive: true });
     mkdirSync('out/term');
-    writeFileSync('out/_next/fixture.js', 'asset');
+    writeFileSync('out/_next/fixture.js', process.cwd());
     writeFileSync('out/term/index.html', '<html>term</html>');
     writeFileSync('out/index.html', '<html>' + (config.typescript?.ignoreBuildErrors === true) + '</html>');
   `);
@@ -241,6 +263,11 @@ test('only the installed build tells Next to skip type checking', async () => {
     process.env.ELANOUS_PWA_INSTALL_BUILD = '1';
     await runStaticBuild(appDir);
     expect(readFileSync(join(appDir, 'out/index.html'), 'utf8')).toBe('<html>true</html>');
+    // INSTALL-DOES-NOT-WAIT-FOR-THE-DELETE: an install does not wait for the delete of the staged copy, but it still goes.
+    const staged = readFileSync(join(appDir, 'out/_next/fixture.js'), 'utf8');
+    expect(staged).toContain('elanous-pwa-build-');
+    for (let i = 0; i < 200 && existsSync(staged); i++) await Bun.sleep(50); // wait-reason: the delete runs in a program of its own
+    expect(existsSync(staged)).toBe(false);
   } finally {
     delete process.env.ELANOUS_PWA_INSTALL_BUILD;
     if (previous === undefined) delete process.env[key];
@@ -288,12 +315,13 @@ describe('PWA staged repository inputs', () => {
     roots.push(root);
     const repo = join(root, 'checkout');
     const appDir = join(repo, 'apps', 'pwa');
-    const expectedLinks = ['catalog', 'docs/profiles', 'graphs/hands', 'policies', 'graphs/_schema', 'node_modules'];
+    const expectedLinks = ['catalog', 'docs/profiles', 'graphs/hands', 'policies', 'graphs/_schema'];
     const expectedCopies = ['scenarios', 'plugins', 'apps/desktop/src', 'apps/desktop/src/design', 'graphs/policies', 'graphs/loop-agents'];
     for (const path of [...expectedLinks, ...expectedCopies, 'src', 'scripts', 'skills/omni-crawl', 'catalog/models/openrouter']) {
       mkdirSync(join(repo, path), { recursive: true });
     }
     mkdirSync(appDir, { recursive: true });
+    mkdirSync(join(repo, 'node_modules', 'stage-fixture-package'), { recursive: true });
 
     const consumer = 'src/graph-runner/capability-providers/upstage-solar-decide.ts';
     mkdirSync(join(repo, 'src/graph-runner/capability-providers'), { recursive: true });
@@ -332,6 +360,8 @@ describe('PWA staged repository inputs', () => {
           { moduleResolution: ts.ModuleResolutionKind.Bundler, resolveJsonModule: true }, ts.sys).resolvedModule;
         expect(handSchema?.resolvedFileName).toBe(join(stagedRepo, 'graphs/hands/hand.schema.json'));
         expect(readFileSync(join(stagedRepo, 'src/kit/hand/../../../graphs/hands/hand.schema.json'), 'utf8')).toBe('{"type":"object"}\n');
+        expect(realpathSync(join(stagedRepo, 'node_modules', 'stage-fixture-package')))
+          .toBe(realpathSync(join(repo, 'node_modules', 'stage-fixture-package')));
         for (const path of expectedLinks) {
           const staged = join(stagedRepo, path);
           expect(lstatSync(staged).isSymbolicLink()).toBe(true);

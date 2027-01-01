@@ -1,0 +1,6 @@
+version: action@1
+id: status
+title: { ko: 상태, en: Status }
+icon: chart.bar
+kind: look
+run: { do: status }

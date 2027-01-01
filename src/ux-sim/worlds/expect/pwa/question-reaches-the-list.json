@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/QUESTION-REACHES-THE-LIST": {
+      "expect": "green",
+      "reason": "At phone width a question that arrives while the list of chats is open stands at the foot of the list with the name of its chat, its row says it waits, and yes and no given there reach the chat server.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

@@ -67,6 +67,7 @@ export interface RecentPregateReceipt {
 interface RawPregateReceipt extends RawMainReceiptFields {
   readonly delta?: unknown;
   readonly measuredMain?: unknown;
+  readonly landingMeasured?: { readonly commit?: unknown };
   pr?: unknown;
   head?: unknown;
   base?: unknown;
@@ -107,6 +108,8 @@ export function contractScenesOf(r: { readonly contractScenes?: unknown; readonl
   const recorded = r.contractScenes;
   const status = recorded && typeof recorded === 'object' && !Array.isArray(recorded)
     ? (recorded as { status?: unknown }).status : recorded;
+  // Said in the receipt for the judge of the cell (coreSceneNote): missing, red on main too, or not measured. It stops no landing.
+  if (status === 'noted') return undefined;
   if (status === 'red' || status === 'unmeasured') return 'red';
   if (typeof r.failure === 'string' && r.failure.includes('core-proof-absent:')) return 'red';
   const steps = Array.isArray(r.steps) ? r.steps as Array<{ name?: unknown; exit?: unknown }> : [];
@@ -195,7 +198,7 @@ export function readPregateReceipt(
     const r = JSON.parse(verifiedSource ?? readFileSync(file, 'utf8')) as RawPregateReceipt;
     if (typeof r.head !== 'string' || (opts.expectedPr !== undefined && r.pr !== opts.expectedPr)) return null;
     if (mainReceiptFieldsWhy(r)) return null;
-    const unmeasured = typeof r.failure === 'string' && r.failure.startsWith('FOCUSED_BASELINE_UNMEASURED_');
+    const unmeasured = typeof r.failure === 'string' && /^(?:FOCUSED_BASELINE_UNMEASURED_|HOST_LOAD_)/u.test(r.failure);
     if (!opts.red && unmeasured) return null;
     if (!opts.red && typeof r.pr === 'number' && basename(dirname(dir)) === 'PREGATE-GREEN'
       && customerNameRefusal(join(dirname(dirname(dir)), 'PREGATE-RED'), r.pr, r.head)) return null;
@@ -225,6 +228,7 @@ export function readPregateReceipt(
       ...(typeof r.measuredOn === 'string' ? { measuredOn: r.measuredOn, servers: r.servers as string[],
         tests: Array.isArray(r.tests) ? r.tests.filter((f): f is string => typeof f === 'string') : [],
         scenes: Array.isArray(r.scenes) ? r.scenes.filter((f): f is string => typeof f === 'string') : [] } : {}),
+      ...(r.landingMeasured !== undefined ? { landingCommit: String(r.landingMeasured?.commit) } : {}),
       ...(!r.host && opts.defaultHost ? { inferredHost: true } : {}),
       ...(typeof r.retryOfHost === 'string' ? { retryOfHost: r.retryOfHost } : {}),
       passedSteps: steps.flatMap(s => s?.exit === 0 && typeof s.name === 'string' ? [s.name] : []),
@@ -456,7 +460,7 @@ export function scanRecentPregateReceipts(
 }
 
 /** Scan one pregate lane directory for deduplicated SUMMARY.json rows since `sinceMs`. Returns null when unreadable. */
-export function scanPregateLaneSummaries(laneDir: string, sinceMs: number): PregateLaneSummary[] | null {
+export function scanPregateLaneSummaries(laneDir: string, sinceMs: number, opts: { strict?: boolean } = {}): PregateLaneSummary[] | null {
   let names: string[];
   try { names = readdirSync(laneDir); } catch { return null; }
   const byId = new Map<string, PregateLaneSummary>();
@@ -465,13 +469,20 @@ export function scanPregateLaneSummaries(laneDir: string, sinceMs: number): Preg
     if (!m) continue;
     const dir = join(laneDir, name);
     let at: number;
-    try { at = statSync(dir).mtimeMs; } catch { continue; }
+    try { at = statSync(dir).mtimeMs; } catch { if (opts.strict) return null; continue; }
     if (at < sinceMs) continue;
     const id = `${m[1]}-${m[2]}-${m[3]}`;
     const prev = byId.get(id);
     if (prev && prev.at >= at) continue;
     let j: Record<string, unknown> = {};
-    try { j = JSON.parse(readFileSync(join(dir, 'SUMMARY.json'), 'utf8')) as Record<string, unknown>; } catch { /* dir without SUMMARY */ }
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(join(dir, 'SUMMARY.json'), 'utf8'));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) { if (opts.strict) return null; }
+      else j = parsed as Record<string, unknown>;
+    } catch (error) {
+      // SUMMARY.json is optional in legacy receipts; a present but damaged file is not evidence.
+      if (opts.strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') return null;
+    }
     byId.set(id, {
       id,
       dir,
@@ -559,8 +570,9 @@ function appendReceiptRowInternal(ledgerPath: string, row: Record<string, unknow
   decide?: (previous: readonly Record<string, unknown>[]) => ReceiptDecision, carryAuthorized = false): { id?: string; written: boolean; dupOf?: number[] } {
   mkdirSync(dirname(ledgerPath), { recursive: true });
   // goal = the contract's goal id, or null for a PR without a contract (its rows still chain on {pr, odi}) — never absent or blank
+  const prValid = (Number.isSafeInteger(row.pr) && (row.pr as number) > 0) || (row.kind === 'proof' && row.pr === null);
   if (row.odi !== undefined && (!(row.goal === null || (typeof row.goal === 'string' && row.goal.trim())) || typeof row.odi !== 'string' || !/^[a-f0-9]{40}$/u.test(row.odi) ||
-      !Number.isSafeInteger(row.pr) || (row.pr as number) <= 0 || typeof row.kind !== 'string' || !/^[a-z][a-z0-9.-]*$/u.test(row.kind))) {
+      !prValid || typeof row.kind !== 'string' || !/^[a-z][a-z0-9.-]*$/u.test(row.kind))) {
     throw new Error('receipt life-chain row requires goal (id or null), positive pr, 40-hex odi and kind');
   }
   return withFileLockSync(`${ledgerPath}.lock`, () => {
@@ -593,7 +605,7 @@ export interface ReceiptPutOutcome { readonly id: string; readonly written: bool
 
 /** The one write door of receipts.jsonl (`eln receipt put` · pregate · review): kinds from graphs/policies/receipt-ledger.yaml,
  *  twin receipts of one PR fold into one row, another PR on the same own diff is recorded as `dupOf`. */
-export function putReceiptRow(ledgerPath: string, row: { kind: string; goal: string | null; pr: number; odi: string; head: string; status?: string; ref?: string } & Record<string, unknown>,
+export function putReceiptRow(ledgerPath: string, row: { kind: string; goal: string | null; pr: number | null; odi: string; head: string; status?: string; ref?: string } & Record<string, unknown>,
   shape: { readonly kinds: readonly string[]; readonly rowFields: readonly string[] }, carryBudget?: { limit: number; windowMs: number }): ReceiptPutOutcome {
   if (!shape.kinds.includes(row.kind)) throw new Error(`receipt kind ${row.kind} is not declared in receipt-ledger.yaml (${shape.kinds.join(', ')})`);
   if (typeof row.head !== 'string' || !/^[a-f0-9]{7,40}$/u.test(row.head)) throw new Error('receipt put requires the head it measured');

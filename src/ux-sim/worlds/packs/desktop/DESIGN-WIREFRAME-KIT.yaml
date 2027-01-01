@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESIGN-WIREFRAME-KIT
+    module: src/ux-sim/sim-world/desktop/DESIGN-WIREFRAME-KIT.ts

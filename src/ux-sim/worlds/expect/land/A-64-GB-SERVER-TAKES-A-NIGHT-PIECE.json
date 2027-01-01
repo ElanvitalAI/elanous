@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/A-64-GB-SERVER-TAKES-A-NIGHT-PIECE": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "A piece of the night's run goes to a machine that reports at least the policy's floor of memory: a server sold as 64 GB (it reports 63) takes one, a machine that reports 31 GB or nothing does not. Waiting work that is free to go and that no machine really takes for the policy's time is said once to its owner with the machines' reasons, and again only after a real run."
+    }
+  }
+}

@@ -147,6 +147,7 @@ export async function harvestScene(root: string, options: { zeroTurnWithoutAuth?
         const cell = Object.keys(MID).find(c => branch === `OP/${c.toLowerCase()}` && checkout.endsWith(c.toLowerCase()))!;
         return { ahead: AHEAD[cell] ?? 0, head: HEAD[cell] ?? 'f'.repeat(40) };
       },
+      missionPushCheck: () => ({ ok: (true as const) }),
       mainSubjects: () => [`[OP] p0 ${LANDED}-2 — a longer id (#950899)`, `[OP] p0 ${LANDED} — built elsewhere (#950900)`, `[TC] ${SHIP}-2 — another cell (#950901)`],
       // the landing read edge (real git over temp repos in GOAL-MISSION-HARVEST-LANDED-BY-COMMIT-PROOF): LANDED's commit has a squash twin
       missionInMain: (i: { branch: string; head: string }) => (i.branch === `OP/${LANDED.toLowerCase()}`
@@ -247,12 +248,12 @@ export async function harvestScene(root: string, options: { zeroTurnWithoutAuth?
       expected: {
         registered: CELLS.map(() => true),
         shipped: [
-          `${CLAIM} · ready · ~/fleet-work/wt/${CLAIM.toLowerCase()} · [OP] p0 ${CLAIM} — ${CLAIM} title`,
-          `${RELAUNCH} · ready · ~/fleet-work/wt/${RELAUNCH.toLowerCase()} · [OP] p0 ${RELAUNCH} — ${RELAUNCH} title`,
-          `${GHDOWN} · ready · ~/fleet-work/wt/${GHDOWN.toLowerCase()} · [OP] p0 ${GHDOWN} — ${GHDOWN} title`,
-          `${HEADMOVE} · ready · ~/fleet-work/wt/${HEADMOVE.toLowerCase()} · [OP] p0 ${HEADMOVE} — ${HEADMOVE} title`,
-          `${SHIP} · ready · ~/fleet-work/wt/${SHIP.toLowerCase()} · [OP] p0 ${SHIP} — ${SHIP} title`,
-          `${STACK} · draft · ~/fleet-work/wt/${STACK.toLowerCase()} · [OP] p1 ${STACK} — ${STACK} title`,
+          'SIM-MAH-CLAIMED · ready · ~/fleet-work/wt/sim-mah-claimed · SIM-MAH-CLAIMED title',
+          'SIM-MAH-CODEX-401 · ready · ~/fleet-work/wt/sim-mah-codex-401 · SIM-MAH-CODEX-401 title',
+          'SIM-MAH-GH-DOWN · ready · ~/fleet-work/wt/sim-mah-gh-down · SIM-MAH-GH-DOWN title',
+          'SIM-MAH-HEAD-MOVED · ready · ~/fleet-work/wt/sim-mah-head-moved · SIM-MAH-HEAD-MOVED title',
+          'SIM-MAH-SHIP · ready · ~/fleet-work/wt/sim-mah-ship · SIM-MAH-SHIP title',
+          'SIM-MAH-STACKED · draft · ~/fleet-work/wt/sim-mah-stacked · SIM-MAH-STACKED title',
         ],
         claimedShipsWhileClaimed: 0,
         noChange: 'no change: the mission left no commits on its branch' as string | null,

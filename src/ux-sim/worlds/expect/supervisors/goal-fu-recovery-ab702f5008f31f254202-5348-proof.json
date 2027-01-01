@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-AB702F5008F31F254202-5348-PROOF": {
+      "expect": "green",
+      "reason": "Busy spots are classified as a capacity wait.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

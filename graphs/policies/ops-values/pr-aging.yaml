@@ -1,2 +1,3 @@
 keys:
   pr-aging.yaml#triage.lead_waiting_max: { type: int, min: 0, max: 40, owner: RUN-DOCTOR, reach: headquarters }
+  pr-aging.yaml#triage.conflict_repair_waiting_max: { type: int, min: 0, max: 40, owner: RUN-DOCTOR, reach: headquarters }

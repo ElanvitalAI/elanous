@@ -40,12 +40,19 @@ esac
         });
         ctx.recorder.event('gh', { seat, args, status, out, err });
         if (status === 75) assert.match(err, /GitHub cooldown/);
+        if (args.join(' ') === 'pr view 47799' && status === 1) {
+          assert.match(err, /GraphQL: API rate limit already exceeded for user ID 19355785\./);
+        }
+        if (args.join(' ') === 'pr view 47798' && status === 1) {
+          assert.match(err, /You have exceeded a secondary rate limit\./);
+        }
         return { status, out };
       };
 
       // Main's rule: positive GraphQL quota does not prove that the REST door was refused.
       assert.equal((await call('worker', 'pr', 'view', '47799')).status, 1);
       assert.equal(readRateWindowFile(root)?.graphql?.remaining, 3824);
+      assert.notEqual(activeCooldown(governor('worker'), 'graphql'), null, '47799 refusal with 3824 GraphQL calls remaining must start a GraphQL cooldown');
       assert.equal(activeCooldown(governor('worker')), null);
       assert.equal((await call('HQ', 'pr', 'list')).status, 75);
       const restCalls: string[] = [];

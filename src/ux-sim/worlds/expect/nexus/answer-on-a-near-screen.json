@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/ANSWER-ON-A-NEAR-SCREEN": {
+      "expect": "green",
+      "reason": "A picture of the real chat stands on a joined television after the owner's yes, and is taken down from the chat.",
+      "greenSince": "2026-12-31"
+    },
+    "nexus/SPOKEN-RESULT-FORGOTTEN-BY-A-SCREEN-THAT-LEFT": {
+      "expect": "green",
+      "reason": "A disconnected screen does not resume an explicit screen request when it reconnects.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

@@ -32,6 +32,15 @@ test('pregate list routes reject low and missing disk without changing other pur
   expect(filterRoutable([good!, low!, unknown!, 'external'], 'tsc', facts, probe)).toEqual([good, low, unknown, 'external']);
 });
 
+test('maintenance reservation retains its reason without masking a down registry', () => {
+  const f = resolveFacts({ actors: [], policy: { hosts: {
+    'maint-host': { roles: ['test'], health: 'reserved', note: 'maintenance window', registryHealth: 'degraded' },
+    'down-host': { roles: ['test'], health: 'reserved', note: 'maintenance window', registryHealth: 'down' },
+  } } });
+  expect(hostAllowed('maint-host', 'test-run', f)?.why).toBe('reserved (maintenance window)');
+  expect(hostAllowed('down-host', 'test-run', f)?.why).toBe('unhealthy (registry health down · maintenance window)');
+});
+
 test('ledger and policy both missing → code defaults, a «default used» warning, never a throw', () => {
   const f = resourceFacts({ policyFile: join(dir, 'none.json'), ledgerPath: join(dir, 'none.jsonl') });
   expect(f.sources).toEqual(['default']);

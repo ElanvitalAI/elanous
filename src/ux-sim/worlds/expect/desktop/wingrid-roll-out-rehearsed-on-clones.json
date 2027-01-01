@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINGRID-ROLL-OUT-REHEARSED-ON-CLONES": {
+      "expect": "green",
+      "reason": "Three clones resume a failed rollout without repeating completed stages and preserve failure receipts.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

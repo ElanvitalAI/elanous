@@ -32,6 +32,7 @@ import { decideInterventionStep } from '../self-implement/intervention-step.js';
 import { runSimWorlds } from '../ux-sim/sim-world/kernel.js';
 import type { WorkerEvent } from '../worker/contract.js';
 import { useSignedInCodexAccount } from './codex-account.fixture.js';
+import { testMissionClaim } from './test-mission-claim.js';
 
 useSignedInCodexAccount();
 
@@ -136,7 +137,7 @@ test('mission-out process runner pipes stdout into redacted contract WorkerEvent
   }) as unknown as typeof spawn;
 
   writeSyntheticMissionLease(root, 'claude');
-  await runMissionOutWorker(root, rec.missionId, createProcessAgentRunner(root, fakeSpawn));
+  await runMissionOutWorker(root, rec.missionId, createProcessAgentRunner(root, fakeSpawn), testMissionClaim);
 
   expect(capturedStdio).toEqual(['pipe', 'pipe', 'pipe']);
   const events = readMissionWorkerEvents(root, rec.missionId).map((row) => row.event);

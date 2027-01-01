@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Command } from 'commander';
+import { writePs1File } from '../../../platform/win-ps1-write.js';
 import { liveReviewHoldFor, registerWinReceiptCommands } from '../../../cli/land-graph-cli.js';
 import { runOnce, runnerPolicy } from '../../../land-graph/win-receipt-runner.js';
 import { gitAt } from '../../../git-fs/smart-run.js';
@@ -17,7 +18,9 @@ export function mergeFixture(root: string) {
   const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid',
     '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' }).trim();
   const commit = (file: string, text: string) => {
-    writeFileSync(join(repo, file), text);
+    if (file.toLowerCase().endsWith('.ps1')) writePs1File(join(repo, file), text);
+    // ps1-encoding: not-ps1 the other fixture paths are not PowerShell scripts
+    else writeFileSync(join(repo, file), text);
     git('add', file);
     git('commit', '-qm', file);
     return git('rev-parse', 'HEAD');

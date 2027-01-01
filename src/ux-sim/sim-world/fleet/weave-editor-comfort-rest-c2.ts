@@ -99,13 +99,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         });
 
         // 2. Create 5 nodes via keyboard-accessible palette buttons (Enter/Space on <button>).
-        const addAgentBtn = byAria('agent 노드 추가');
+        const addAgentBtn = byAria('AI agent 노드 추가');
         assert.equal(addAgentBtn.type, 'button', 'palette add control must be a native button');
         assert.notEqual(addAgentBtn.props.disabled, true, 'palette add button must be enabled');
         for (let i = 0; i < 4; i++) {
           await renderer.act(async () => { addAgentBtn.props.onClick(); });
         }
-        const addGateBtn = byAria('gate 노드 추가');
+        const addGateBtn = byAria('Checkpoint 노드 추가');
         assert.equal(addGateBtn.type, 'button', 'gate palette add control must be a native button');
         await renderer.act(async () => { addGateBtn.props.onClick(); });
 

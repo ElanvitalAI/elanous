@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/A-NOTICE-SAYS-IT-ARRIVED": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Taken, refused, night-time, and never-called questions, plus two-device answering and late tracking, verified through handleNotices and the shipped notices why command."
+    }
+  }
+}

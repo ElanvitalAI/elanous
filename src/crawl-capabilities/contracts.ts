@@ -8,6 +8,7 @@ import { searchTavily, extractTavily } from '../../skills/omni-crawl/src/tavily.
 import { searchFirecrawl, scrapeFirecrawl, crawlSiteFirecrawl } from '../../skills/omni-crawl/src/firecrawl.js';
 import { searchGrok } from '../../skills/omni-crawl/src/grok-search.js';
 import { searchApifyTweets } from '../../skills/omni-crawl/src/apify.js';
+import { providerAvailable } from '../web-search/provider.js';
 import { buildExaWebSearchProvider } from '../web-search/exa.js';
 import { buildBraveWebSearchProvider } from '../web-search/brave.js';
 import { buildFirecrawlDevWebSearchProvider } from '../web-search/firecrawl.js';
@@ -112,7 +113,7 @@ export const CRAWL_PROVIDERS: readonly CrawlProvider[] = [
 const tierRank: Record<CrawlTier, number> = { free: 0, byok: 1, paid: 2 };
 export function matchingCrawlProviders(requires: CrawlContract, providers: readonly CrawlProvider[] = CRAWL_PROVIDERS, context: CrawlContext = {}): CrawlProvider[] {
   if (!(CRAWL_CONTRACTS as readonly string[]).includes(requires)) throw new Error(`unknown crawl contract: ${requires}`);
-  return providers.filter(provider => provider.provides.includes(requires) && provider.available()
+  return providers.filter(provider => provider.provides.includes(requires) && providerAvailable(provider)
     && (!provider.conditions || Object.entries(provider.conditions).every(([key, expected]) => context[key as keyof CrawlContext] === expected)))
     .sort((a, b) => tierRank[a.tier] - tierRank[b.tier] || a.latency - b.latency || a.id.localeCompare(b.id));
 }

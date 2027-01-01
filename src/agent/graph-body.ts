@@ -199,7 +199,7 @@ export async function runSubagentGraphBody(prompt: string, pick: SubagentBodyPic
     throw new SubagentGraphBodyNotStarted(`graph template missing: ${template}`);
   }
   let calls = 0;
-  let continues = 0;
+  let continues = 0, idle = 0;
   let reworks = 0;
   let lastText = '';
   let lastExit: SubagentExit = 'done';
@@ -262,7 +262,7 @@ export async function runSubagentGraphBody(prompt: string, pick: SubagentBodyPic
       if (next?.kind === 'rework') deps.pushUser(`Your answer is missing declared outputs: ${next.missing!.join(', ')}. Produce them now, then give the final answer.`);
       else if (next?.kind === 'make') deps.pushUser(delivery!.ask(gap!));
       else deps.pushUser(next?.kind === 'preface' ? deps.prefacePrompt : deps.continuePrompt);
-      if (next?.kind !== 'rework' && next?.kind !== 'make') continues++;
+      if (next?.kind !== 'rework' && next?.kind !== 'make') { continues++; idle++; }
     }
     if (!step) {
       beforeTools = deps.toolCount();
@@ -285,18 +285,20 @@ export async function runSubagentGraphBody(prompt: string, pick: SubagentBodyPic
     if (text === undefined) return { ok: true, outcome: 'tools', result: {} };
     step = undefined;
     calls++;
+    const toolsDelta = deps.toolCount() - beforeTools;
+    if (toolsDelta > 0) idle = 0; // it worked: only answers in a row without a tool call use up the cap
     const key = text.trim();
     // After an ask the delivery check judges the work, not the words: the same closing line may follow a new commit.
-    lastExit = askedToMake ? 'done' : seen.has(key) ? 'same-reply' : deps.classify(text, deps.toolCount() - beforeTools);
+    lastExit = askedToMake ? 'done' : toolsDelta === 0 && seen.has(key) ? 'same-reply' : deps.classify(text, toolsDelta);
     seen.add(key);
     lastText = text;
     next = lastExit === 'preface' ? { kind: 'preface' } : { kind: 'continue' };
     if (lastExit === 'same-reply') stopWhy = 'same reply twice — no progress';
-    else if (deps.continueCap - continues <= 0 && (lastExit === 'incomplete' || lastExit === 'preface')) {
+    else if (deps.continueCap - idle <= 0 && (lastExit === 'incomplete' || lastExit === 'preface')) {
       stopWhy = `continue cap ${deps.continueCap} spent`;
       lastExit = 'cap-spent';
     }
-    return { ok: true, outcome: 'ok', result: { exit: lastExit, continues_left: deps.continueCap - continues, steps: calls, chars: text.length } };
+    return { ok: true, outcome: 'ok', result: { exit: lastExit, continues_left: deps.continueCap - idle, steps: calls, chars: text.length } };
   };
   const verify = async (): Promise<InProcessHandlerResult> => {
     if (delivery) {

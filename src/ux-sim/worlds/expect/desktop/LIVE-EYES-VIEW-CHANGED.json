@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-VIEW-CHANGED": {
+      "expect": "green",
+      "reason": "The simulated live service receives current-view and blindness instructions without sensitive titles.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-PATROL-CELL-IS-TAKEN-BY-THE-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Both makers reach the board door, and a sensitive case goes to a person. With both repairs removed at base bd15946979, the same scene was red: autopsy registration was refused and no person received the case (receipt digest 8875a16d87a1)."
+    }
+  }
+}

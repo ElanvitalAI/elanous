@@ -1,17 +1,22 @@
 // Registered scenes: independent expectations exercise the real tick door.
 import { describe, expect, test } from 'bun:test';
 import { join, resolve } from 'node:path';
-import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { simWorldScenarios } from '../sim-world/supervisors/incident-ledger-amnesia.js';
-import { simWorldScenarios as reviewSimWorldScenarios } from '../sim-world/supervisors/review-no-hardcoded-reviewers.js';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { runSimWorlds } from '../sim-world/kernel.js';
 import { casePath } from '../../kit/case-ledger/index.js';
+import { liveIncidentIo, postIncidentMail } from '../../kit/incident/live.js';
+import { defaultMsgStorePath } from '../../msg/msg-path.js';
+import { MsgStore } from '../../msg/msg-store.js';
+import { readSeatBell, seatBellPath } from '../../msg/seat-bell.js';
 import { loadChaosCatalog } from '../../kit/chaos-drill/catalog.js';
 import { chaosReport, drillLedgerPath, readDrillLedger, runDrill } from '../../kit/chaos-drill/executor.js';
-import { loadIncidentPolicy, raise, readIncidents } from '../../kit/incident/index.js';
+import { loadIncidentPolicy, raise, raiseAll, readIncidents, type IncidentIo } from '../../kit/incident/index.js';
 import { tmpdir } from 'node:os';
 import { elanSimBodyRuns, registeredScenes, runElanSimFile, runElanSimScene } from './run.js';
 import { parseElanSimScene } from './scene.js';
+import { loadSimWorldPack, simPackCollisions } from '../sim-world/pack-loader.js';
+import { resolveDupScenes } from '../sim-world/pack-dup-resolve.js';
+import { DEFAULT_SIM_WORLD_PACK_ROOT } from '../sim-world/world-registry.js';
 
 const REPO = resolve(import.meta.dir, '../../..');
 
@@ -85,7 +90,7 @@ describe('ELAN-SIM-M0 · registered scenes (12-11 night incidents) pass on super
     const x = r.receipt!;
     expect(x.verdict).toBe('pass');
     expect(x.lint!.ok).toBe(false);
-    expect(x.lint!.errors[0]).toBe('kpis[4].at_least: missing policy ref $policies.working_hands_ratio_min_undeclared');
+    expect(x.lint!.errors[0]).toBe('kpis[6].at_least: missing policy ref $policies.working_hands_ratio_min_undeclared');
     expect(x.ticks.map(t => t.events.filter(e => e.kind === 'tick-stop').length)).toEqual([1, 1]);
     expect(x.ticks.map(t => t.events.filter(e => e.kind === 'incident').map(e => e.detail))).toEqual([['agent-yaml-refused:dsp (count 1)'], ['agent-yaml-refused:dsp (count 2)']]);
   });
@@ -142,16 +147,50 @@ describe('ELAN-SIM-M0 · registered scenes (12-11 night incidents) pass on super
     expect(cards[0]!.to).toBe('OP');
     expect(cards[0]!.detail).toContain('memory-low');
     expect(cards[0]!.detail).toContain('94%');
+    expect(result.ticks.flatMap(t => t.events.filter(e => e.kind === 'mail' && e.from === 'GUARDIAN' && e.to === 'GUARDIAN'))).toHaveLength(0);
     const observed = result.ticks.map(t => t.events.filter(e => e.row === 'hq-memory-observed').map(e => JSON.parse(e.detail)));
-    expect(observed[1]![0]).toMatchObject({ host: 'mshq', swapUsedPercent: 94, swapThresholdPercent: 80, action: 'reclaim', actionRef: 'pid=101' });
+    expect(observed[1]![0]).toMatchObject({ host: 'local', swapUsedPercent: 94, swapThresholdPercent: 80, action: 'reclaim', actionRef: 'pid=101' });
     expect(observed[1]![0].topRss[0]).toMatchObject({ pid: 101, rssKb: 1_200_000, version: '0.4.8', ageSec: 604800 });
     expect(observed[1]![0].staleProcesses.map((p: { pid: number }) => p.pid)).toEqual([101, 202, 203, 204, 205, 206, 207]);
     expect(observed[2]![0]).toMatchObject({ swapUsedPercent: 10, action: 'none' });
     expect(result.ticks.map(t => t.events.filter(e => e.row === 'reclaim').length)).toEqual([0, 1, 0]);
     expect(result.ticks.map(t => t.resources.brainCalls)).toEqual([0, 0, 0]);
     expect(elanSimBodyRuns.n - before).toBe(2);
-  });
+  }, 30000);
 
+  test('INCIDENT-SELF-OWNER-ROUTE: 10 GUARDIAN self-owned incidents write ledger rows + bell with 0 GUARDIAN→GUARDIAN mails', () => {
+    const root = mkdtempSync(join(tmpdir(), 'elan-sim-self-owner-'));
+    const dbPath = defaultMsgStorePath(root);
+    const store = new MsgStore(dbPath);
+    try {
+      const io = liveIncidentIo(root, (key, to, body, meta) =>
+        postIncidentMail(store, { from: 'GUARDIAN', key, to, body, ...(meta ? { meta } : {}) }).id,
+      )!;
+      expect(io).not.toBeNull();
+      const t0 = Date.parse('2026-12-13T12:00:00.000Z');
+      const results = Array.from({ length: 10 }, (_, idx) =>
+        raise(io, {
+          key: `guardian-hq-swap-94-${idx}`,
+          owner: 'GUARDIAN',
+          by: 'GUARDIAN',
+          severity: 'P1',
+          detail: 'HQ swap usage is 94 percent',
+        }, new Date(t0 + idx * 60_000)),
+      );
+      expect(results.every(r => r.outcome === 'opened' && r.notices[0]?.kind === 'bell')).toBe(true);
+      expect(readIncidents(io).filter(i => i.owner === 'GUARDIAN')).toHaveLength(10);
+      expect(store.list('GUARDIAN', 0, 100, { includeAcked: true })).toHaveLength(0);
+      expect(readSeatBell(seatBellPath(dbPath, 'GUARDIAN'))).not.toBeNull();
+
+      // owner != detector still routes to owner mail
+      const other = raise(io, { key: 'guardian-to-dsp', owner: 'DSP', by: 'GUARDIAN', detail: 'external fault' }, new Date(t0 + 11 * 60_000));
+      expect(other.notices[0]?.kind).toBe('mail');
+      expect(store.list('DSP', 0, 100, { includeAcked: true })).toHaveLength(1);
+    } finally {
+      store.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
   test('GUARDIAN-HQ-MEMORY-SWAP-ORGAN: the supervisor pack loads its expectation and real Guardian observation path', async () => {
     const root = mkdtempSync(join(tmpdir(), 'hq-swap-pack-'));
     try {
@@ -173,138 +212,102 @@ describe('ELAN-SIM-M0 · registered scenes (12-11 night incidents) pass on super
     expect(JSON.stringify(a)).not.toContain(tmpdir());   // no temp path in the receipt
   });
 });
-
-test('incident clock survives a current ledger longer than the tail before rotation', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'incident-tail-'));
+test('self-owner incident scenes keep distinct registrations and green expectations in both worlds', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'incident-owner-registration-'));
   try {
-    const policy = loadIncidentPolicy().policy!;
-    const io = { stateRoot: root, policy };
-    const start = new Date('2026-01-01T00:00:00.000Z');
-    expect(raise(io, { key: 'old', owner: 'TC', by: 'OP', detail: 'old' }, start).outcome).toBe('opened');
-    const path = casePath(root, policy.domain);
-    appendFileSync(path, `${JSON.stringify({ id: 'noise', domain: policy.domain, state: 'detected', at: '2026-01-01T00:00:00.000Z', by: 'OP', why: 'noise' })}\n`.repeat(5001));
-    const again = raise(io, { key: 'old', owner: 'TC', by: 'OP', detail: 'again' }, new Date('2026-01-01T03:00:00.000Z'));
-    expect(again.outcome).toBe('merged');
-    expect(readIncidents(io).find(i => i.key === 'old')?.detectedAt).toBe('2026-01-01T00:00:00.000Z');
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
-test('enterprise incident ledger scene is registered under its unique id', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'incident-enterprise-sim-'));
-  try {
-    const result = await runSimWorlds({ worldId: 'enterprise', seed: 1, engine: 'both', only: 'ENTERPRISE-INCIDENT-LEDGER-AMNESIA', stateRoot: root, runId: 'incident-enterprise', expectBaseFile: null, isolate: 'inline' });
-    expect(result.scenarios.map(r => [r.engine, r.verdict, r.observedReason])).toEqual([['legacy', 'pass', null], ['graph', 'pass', null]]);
-  } finally { rmSync(root, { recursive: true, force: true }); }
-}, 30000);
-
-test('AUD-FALSE-GREEN-CONTROL-KPI: card KPI ok with 6h primary_kpi breach and 0 acts → false-green & sick; control stays ok', async () => {
-  const f = join(REPO, 'src/ux-sim/elan-sim/scenes/fleet-audit/AUD-FALSE-GREEN-CONTROL-KPI.yaml');
-  const r = await runElanSimFile(f, 'fleet-audit');
-  const x = r.receipt!;
-  expect(x.verdict).toBe('pass');
-  expect(x.knownDefect).toBeNull();
-  const tm = x.expect.find(e => e.expect.kind === 'incident' && e.expect.row === 'train-manager');
-  expect(tm?.pass).toBe(true);
-  expect(tm?.why).toContain('sick');
-  expect(tm?.why).toContain('false-green');
-  expect(tm?.why).toContain('watch-only');
-  const healthy = x.expect.find(e => e.expect.kind === 'acted' && e.expect.row === 'healthy');
-  expect(healthy?.pass).toBe(true);
-  expect(healthy?.why).toContain('healthy ok');
-});
-
-test('supervisor incident ledger scene retains flood counts and resolved cases after rotation', async () => {
-  expect(simWorldScenarios.map(s => s.id)).toEqual(['INCIDENT-LEDGER-AMNESIA']);
-  const root = mkdtempSync(join(tmpdir(), 'incident-supervisor-sim-'));
-  try {
-    const result = await runSimWorlds({ worldId: 'supervisors', seed: 1, engine: 'both', only: 'INCIDENT-LEDGER-AMNESIA', stateRoot: root, runId: 'incident-amnesia', expectBaseFile: null, isolate: 'inline' });
-    expect(result.scenarios.map(r => [r.engine, r.verdict, r.observedReason])).toEqual([['legacy', 'pass', null], ['graph', 'pass', null]]);
-  } finally { rmSync(root, { recursive: true, force: true }); }
-}, 30000);
-
-test('AUD-FALSE-GREEN-CONTROL-KPI: the world contradicts a green control KPI', async () => {
-  const file = join(REPO, 'src/ux-sim/elan-sim/scenes/fleet-audit/AUD-FALSE-GREEN-CONTROL-KPI.yaml');
-  const result = (await runElanSimFile(file, 'fleet-audit')).receipt!;
-  expect(result.verdict).toBe('pass');
-  expect(result.expect[0]!.why).toContain('train-manager sick');
-  expect(result.expect[0]!.why).toContain('false-green');
-});
-
-test('COS-HEALTH-FOLDED-STAGE-STARVED-1213: wait 0 across all stages with land 4/h vs target 50/h -> stage_balance_breaches nonzero and 1 OP cause card', async () => {
-  const f = join(REPO, 'src/ux-sim/elan-sim/scenes/steward-mail/COS-HEALTH-FOLDED-STAGE-STARVED-1213.yaml');
-  const r = await runElanSimFile(f, 'steward-mail');
-  const x = r.receipt!;
-  expect(x.verdict).toBe('pass');
-  expect(x.ticks[0]!.kpi).toEqual({ name: 'stage_balance_breaches', value: 1, ok: false });
-  const cards = x.ticks.flatMap(t => t.events.filter(e => e.kind === 'card' && e.to === 'OP'));
-  expect(cards).toHaveLength(1);
-  expect(cards[0]!.detail).toContain('pregate');
-});
-
-test('review routing scene runs through the supervisor pack on both engines', async () => {
-  expect(reviewSimWorldScenarios.map(s => s.id)).toEqual(['REVIEW-NO-HARDCODED-REVIEWERS']);
-  const root = mkdtempSync(join(tmpdir(), 'review-supervisor-sim-'));
-  try {
-    const result = await runSimWorlds({ worldId: 'supervisors', seed: 1, engine: 'both', only: 'REVIEW-NO-HARDCODED-REVIEWERS', stateRoot: root, runId: 'review-routing', expectBaseFile: null, isolate: 'inline' });
-    expect(result.scenarios.map(r => [r.engine, r.verdict, r.observedReason])).toEqual([['legacy', 'pass', null], ['graph', 'pass', null]]);
-  } finally { rmSync(root, { recursive: true, force: true }); }
-}, 30000);
-
-test('LOOP-OK-FROM-PRIMARY-KPI: TM-LANDS-6-CONTROL-KPI-OK-1213 yields kpiOk=false from primary lands_per_hour 6/h (target >= 50) while control passes', async () => {
-  const f = join(REPO, 'src/ux-sim/elan-sim/scenes/train-manager/TM-LANDS-6-CONTROL-KPI-OK-1213.yaml');
-  const r = await runElanSimFile(f, 'train-manager');
-  const x = r.receipt!;
-  expect(x.verdict).toBe('pass');
-  expect(x.ticks).toHaveLength(1);
-  expect(x.ticks[0]!.kpi).toEqual({ name: 'hot_file_churn_refusals', value: 0, ok: true });
-  expect(x.ticks[0]!.primaryKpi).toEqual({
-    name: 'lands_per_hour',
-    value: 6,
-    ok: false,
-    line: 'lands_per_hour 6 /h (target ≥ 50)',
-  });
-  expect(x.ticks[0]!.kpiOk).toBe(false);
-}, 30000);
-
-test('CHAOS-LYING-DIAGNOSIS-DRILLS: six lying-diagnosis monkeys pass and verdict counts detectTruthful independently of healing', async () => {
-  const catalog = loadChaosCatalog();
-  const lyingIds = [
-    'lying.control-kpi-ok',
-    'lying.green-inventory',
-    'lying.ledger-rotation',
-    'lying.old-version-process',
-    'lying.swap-pressure',
-    'lying.stale-cause-incomplete-tick',
-  ];
-  expect(lyingIds.every(id => catalog.monkeys.some(m => m.id === id))).toBe(true);
-  const root = mkdtempSync(join(tmpdir(), 'chaos-lying-sim-'));
-  try {
-    const t0 = new Date('2026-12-26T00:00:00.000Z');
-    const results = [];
-    for (const id of lyingIds) {
-      results.push(await runDrill(catalog, id, { universe: 'test', root, now: t0 }));
+    for (const [worldId, only] of [
+      ['enterprise', 'INCIDENT-SELF-OWNER-ROUTE'],
+      ['supervisors', 'SUPERVISOR-INCIDENT-SELF-OWNER-ROUTE'],
+      ['supervisors', 'REBUILD-PR-57835-PROOF'],
+    ] as const) {
+      const result = await runSimWorlds({ worldId, seed: 1, engine: 'both', only, stateRoot: root, runId: `owner-${only}`, expectBaseFile: null, isolate: 'inline' });
+      expect(result.scenarios.map(row => [row.engine, row.expected, row.verdict, row.observedReason])).toEqual([
+        ['legacy', 'green', 'pass', null], ['graph', 'green', 'pass', null],
+      ]);
     }
-    expect(results.map(r => [r.monkey, r.verdict, r.detectTruthful])).toEqual(lyingIds.map(id => [id, 'PASS', true]));
-    // Real blind-auditor & blind-doctor lying detections fail with false-detect and detectTruthful=false.
-    const blindAudit = await runDrill(catalog, 'lying.control-kpi-ok', { universe: 'sim', root, now: t0, overrides: { skip_primary_crosscheck: true } });
-    expect(blindAudit.verdict).toBe('FAIL');
-    expect(blindAudit.reason).toBe('false-detect');
-    expect(blindAudit.detectTruthful).toBe(false);
-    const blindDoctor = await runDrill(catalog, 'lying.stale-cause-incomplete-tick', { universe: 'sim', root, now: t0, overrides: { skip_park_freshness: true } });
-    expect(blindDoctor.verdict).toBe('FAIL');
-    expect(blindDoctor.reason).toBe('false-detect');
-    expect(blindDoctor.detectTruthful).toBe(false);
-    // Body-breaking scene detected truthfully but unhealed keeps existing verdict & counts detectTruthful=true.
-    const unhealed = await runDrill(catalog, 'org.owner-deleted', { universe: 'sim', root, now: t0 });
-    expect(unhealed.verdict).toBe('FAIL');
-    expect(unhealed.reason).toBe('detected-not-healed');
-    expect(unhealed.detectTruthful).toBe(true);
-    const rep = chaosReport(readDrillLedger(drillLedgerPath(root, catalog)), 0);
-    expect(rep.drills).toBe(9);
-    expect(rep.selfHealPct).toBe(67);
-    expect(rep.detectTruthfulPct).toBe(78);
-    expect(rep.rows.find(r => r.monkey === 'lying.control-kpi-ok')).toMatchObject({ drills: 2, pass: 1, detectTruthful: 1, detectTruthfulPct: 50, selfHealPct: 50 });
-    expect(rep.rows.find(r => r.monkey === 'lying.stale-cause-incomplete-tick')).toMatchObject({ drills: 2, pass: 1, detectTruthful: 1, detectTruthfulPct: 50, selfHealPct: 50 });
-    expect(rep.rows.find(r => r.monkey === 'org.owner-deleted')).toMatchObject({ drills: 1, pass: 0, detectTruthful: 1, detectTruthfulPct: 100, selfHealPct: 0 });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60000);
+
+test('self-owner scene registrations do not collide across packs', () => {
+  const collisions = simPackCollisions(DEFAULT_SIM_WORLD_PACK_ROOT).filter(c =>
+    c.id === 'INCIDENT-SELF-OWNER-ROUTE' || c.id === 'SUPERVISOR-INCIDENT-SELF-OWNER-ROUTE');
+  expect(collisions).toEqual([]);
+});
+
+test('self-owner changed registrations pass the duplicate-scene ratchet', () => {
+  const changed = new Set([
+    resolve(REPO, 'src/ux-sim/worlds/packs/enterprise/incident-self-owner-route.yaml'),
+    resolve(REPO, 'src/ux-sim/worlds/packs/supervisors/incident-self-owner-route.yaml'),
+  ]);
+  expect(resolveDupScenes(DEFAULT_SIM_WORLD_PACK_ROOT, changed).filter(c =>
+    c.id === 'INCIDENT-SELF-OWNER-ROUTE' || c.id === 'SUPERVISOR-INCIDENT-SELF-OWNER-ROUTE')).toEqual([]);
+});
+
+test('all changed self-owner proof registrations have a single owner', () => {
+  const changed = new Set([
+    resolve(REPO, 'src/ux-sim/worlds/packs/enterprise/incident-self-owner-route.yaml'),
+    resolve(REPO, 'src/ux-sim/worlds/packs/supervisors/incident-self-owner-route.yaml'),
+    resolve(REPO, 'src/ux-sim/worlds/packs/supervisors/REBUILD-PR-57835-PROOF.yaml'),
+    resolve(REPO, 'src/ux-sim/worlds/expect/supervisors/incident-self-owner-route.json'),
+    resolve(REPO, 'src/ux-sim/worlds/expect/supervisors/REBUILD-PR-57835-PROOF.json'),
+  ]);
+  expect(resolveDupScenes(DEFAULT_SIM_WORLD_PACK_ROOT, changed)).toEqual([]);
+});
+
+test('self-owner supervisor repair keeps the enterprise id out of its pack', () => {
+  const ids = loadSimWorldPack('supervisors', DEFAULT_SIM_WORLD_PACK_ROOT).scenarios.map(scenario => scenario.id);
+  expect(ids).toContain('SUPERVISOR-INCIDENT-SELF-OWNER-ROUTE');
+  expect(ids).not.toContain('INCIDENT-SELF-OWNER-ROUTE');
+  expect(simPackCollisions(DEFAULT_SIM_WORLD_PACK_ROOT).filter(c => c.id === 'INCIDENT-SELF-OWNER-ROUTE')).toEqual([]);
+});
+test('INCIDENT-SELF-OWNER-ROUTE: 17 self detections route to ledger bells with zero GUARDIAN mail; a different owner still gets mail', () => {
+  const root = mkdtempSync(join(tmpdir(), 'incident-self-owner-route-'));
+  const policy = loadIncidentPolicy().policy!;
+  const mails: string[] = [];
+  const bells: string[] = [];
+  const io: IncidentIo = {
+    stateRoot: root,
+    policy,
+    notify: notice => { if (notice.kind === 'mail') mails.push(notice.to); },
+    fanout: event => { bells.push(event.key); },
+  };
+  try {
+    const detections = Array.from({ length: 17 }, (_, i) => ({
+      key: `guardian-self-${i}`,
+      owner: 'GUARDIAN',
+      by: 'GUARDIAN',
+      severity: 'P0',
+      detail: `guardian self incident ${i}`,
+    }));
+    const opened = raiseAll(io, detections, new Date('2026-12-13T12:00:00.000Z'));
+    const selfRows = readIncidents(io);
+    expect(opened).toHaveLength(17);
+    expect(opened.every(r => r.incident?.owner === 'GUARDIAN')).toBe(true);
+    expect(selfRows).toHaveLength(17);
+    expect(selfRows.every(r => r.owner === 'GUARDIAN' && r.meta.detectors.includes('GUARDIAN'))).toBe(true);
+    expect(mails.filter(to => to === 'GUARDIAN')).toHaveLength(0);
+    expect(bells).toHaveLength(17);
+    expect(new Set(bells).size).toBe(17);
+
+    const otherOwner = raise(io, { key: 'guardian-alerts-tc', owner: 'TC', by: 'GUARDIAN', severity: 'P0', detail: 'distinct owner' }, new Date('2026-12-13T12:01:00.000Z'));
+    expect(otherOwner.notices.map(n => n.to)).toEqual(['TC']);
+    expect(mails).toEqual(['TC']);
+    expect(bells).toHaveLength(18);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('INCIDENT-SELF-OWNER-ROUTE: enterprise registration runs through both world engines', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'incident-self-owner-enterprise-'));
+  try {
+    const result = await runSimWorlds({ worldId: 'enterprise', seed: 1, engine: 'both', only: 'INCIDENT-SELF-OWNER-ROUTE', stateRoot: root, runId: 'incident-self-owner-enterprise', expectBaseFile: null, isolate: 'inline' });
+    expect(result.scenarios.map(r => [r.engine, r.verdict, r.observedReason])).toEqual([['legacy', 'pass', null], ['graph', 'pass', null]]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 30000);
+
+test('INCIDENT-SELF-OWNER-ROUTE-SUPERVISORS: the renamed supervisor registration runs through both world engines', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'incident-self-owner-route-pack-'));
+  try {
+    const result = await runSimWorlds({ worldId: 'supervisors', seed: 1, engine: 'both', only: 'INCIDENT-SELF-OWNER-ROUTE-SUPERVISORS', stateRoot: root, runId: 'incident-self-owner-route-pack', expectBaseFile: null, isolate: 'inline' });
+    expect(result.scenarios.map(r => [r.engine, r.verdict, r.observedReason])).toEqual([['legacy', 'pass', null], ['graph', 'pass', null]]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 30000);

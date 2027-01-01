@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-FA9873B1D7D0604D58CE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Synthetic readiness probes exercise git identity, repaired admission and the missing-origin regression."
+    }
+  }
+}

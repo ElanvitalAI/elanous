@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-WISH-CAN-BE-TAKEN-BACK": {
+      "expect": "green",
+      "greenSince": "GUEST-WISH-CAN-BE-TAKEN-BACK",
+      "reason": "A real device, door, runner and store with a made-up model."
+    }
+  }
+}

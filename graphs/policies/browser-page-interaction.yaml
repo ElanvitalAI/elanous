@@ -4,6 +4,21 @@ same_failure_limit: 3
 notice_labels: [cookie, cookies, notice, 쿠키, 알림]
 dismiss_labels: [close, dismiss, reject all, necessary only, not now, 닫기, 모두 거부, 필수만, 나중에, 지금 안 함, ×, ✕]
 never_dismiss_labels: [accept all, agree, subscribe, continue, 모두 동의, 동의, 구독, 계속]
-screenshot_geometry_nodes: 2000
+# A choice in a form is pressed without a question, unless its words agree to something, spend or delete.
+choice_asks_words: [agree, accept, consent, terms, policy, authorize, authorise, confirm, sign up, subscribe, pay, purchase, buy, order, delete, remove, renew, 동의, 약관, 수락, 승낙, 위임, 서명, 확인합니다, 확인했, 구독, 결제, 구매, 주문, 삭제, 탈퇴, 해지, 갱신, newsletter, offers, marketing, promotion, 수신, 소식 받기, 광고, 마케팅]
+# One yes covers further choices on a site (a menu, a tab, a day in a calendar), but never a button with one of these words or the words above.
+press_asks_words: [send, submit, save, apply, share, post, publish, book, reserve, checkout, 보내기, 전송, 제출, 저장, 적용, 공유, 게시, 등록, 신청, 예약, 구매, 결제]
+# A button whose whole text is one of these (blanks left out) puts a list in another order. It counts as a choice: one yes for the site covers it.
+sort_labels: [정렬조건선택, 낮은가격순, 높은가격순, 가격낮은순, 가격높은순, 인기순, 인기상품순, 랭킹순, 최신순, 신상품순, 등록일순, 추천순, 판매순, 판매많은순, 판매량순, 누적판매순, 리뷰순, 리뷰많은순, 많은리뷰순, 상품평많은순, 후기많은순, 평점순, 평점높은순, 할인율순, 정확도순, 관련도순, 거리순, pricelowtohigh, pricehightolow, "price:lowtohigh", "price:hightolow", lowestprice, highestprice, newest, newestfirst, bestselling, mostpopular, mostreviewed, relevance]
+# A field with these words in its name or label holds a password, also while the page shows it as plain text.
+secret_field_words: 'pass(?:word|wd|code|phrase)|(?:^|[^a-z])(?:pw|pwd)(?![a-z])|비밀번호|비번|암호'
+# A page to make an account: the AI fills the form, the person types the passwords and agrees to the terms. Unsure = a sign-in page.
+sign_up:
+  words: [sign up, signup, create account, create an account, create your account, register, registration, join, 회원가입, 회원 가입, 가입하기, 계정 만들기]
+  sign_in_words: [sign in, signin, log in, login, 로그인]
+  old_password_words: [current password, old password, existing password, 현재 비밀번호, 기존 비밀번호, 이전 비밀번호]
+  repeat_words: [confirm, repeat, again, re-enter, retype, verify, 확인, 다시, 재입력, 한 번 더]
+  agree_words: [agree, accept, consent, terms, privacy, policy, 동의, 약관, 개인정보]
+screenshot_geometry_nodes: 4000
 drag_steps: 12
 failure_keys_per_page: 32

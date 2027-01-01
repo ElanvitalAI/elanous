@@ -10,6 +10,11 @@
       "expect": "green",
       "greenSince": "2026-12-22 SUBAGENT-NO-LIMITS",
       "reason": "A real 300-second command goes on in the shell the body opened, is followed with a poll, and ends with the body. A shell of a neighbour in the same process is neither listed nor ended."
+    },
+    "fleet/GOAL-SUBAGENT-TOOLS-PROOF-SHELL-WAYS": {
+      "expect": "green",
+      "greenSince": "2026-12-22 SUBAGENT-NO-LIMITS",
+      "reason": "In the closed place an open shell runs a command line through a shell, a program with its own arguments as they are, in the folder that was named, and ends on ^C."
     }
   }
 }

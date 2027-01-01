@@ -23,7 +23,7 @@ const min = (base: Date, m: number) => new Date(base.getTime() + m * 60_000);
 
 export interface AllocLedgerDevice {
   readonly path: string;
-  deps(seat: string | null, now: Date, snap: AllocUsageSnapshot | null, extraEnv?: Record<string, string>): AllocDeps;
+  deps(seat: string | null, now: Date, snap: AllocUsageSnapshot | null, extraEnv?: Record<string, string>, readReleaseUsePct?: () => number | null | undefined): AllocDeps;
   writePolicy(p: Partial<AllocBudgetPolicy>): void;
   rows(now: Date): ReturnType<typeof foldAllocations>;
   events(): { event: string }[];
@@ -36,7 +36,7 @@ export const simWorldDevices: readonly SimWorldDeviceDef<AllocLedgerDevice>[] = 
     const path = join(ctx.universeRoot, 'resource-ledger', 'events.jsonl');
     return {
       path,
-      deps: (seat, now, snap, extraEnv = {}) => ({ path, now: () => now, snapshot: () => snap, env: { ...(seat ? { ELANOUS_TRACK: seat } : {}), ...extraEnv }, cwd: '/' }),
+      deps: (seat, now, snap, extraEnv = {}, readReleaseUsePct) => ({ path, now: () => now, snapshot: () => snap, ...(readReleaseUsePct ? { readReleaseUsePct } : {}), env: { ...(seat ? { ELANOUS_TRACK: seat } : {}), ...extraEnv }, cwd: '/' }),
       writePolicy: (p) => { recordAllocEventsWith(path, () => [{ event: 'alloc-budget-policy', at: '2026-11-26T00:00:00.000Z', by: 'RES', policy: { ...DEFAULT_ALLOC_POLICY, version: 'sim', ...p } }]); },
       rows: (now) => foldAllocations(readResourceLedger(path), now),
       events: () => readResourceLedger(path),
@@ -125,25 +125,29 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'ALLOC-CUT-RESERVE',
-    title: 'cut window (KST 03:00–06:30) leaves 20 % reserve: normal work steps down / queues, the cut gets the whole cap',
+    title: 'cut reserve follows actual release subscription use (0% when idle even in 03:00–06:30, actual % while running)',
     devices: [DEVICE],
     async run(ctx) {
       const d = ctx.device<AllocLedgerDevice>(DEVICE);
-      const used = between(ctx.random, 67, 85); // ≥ work ceiling in the window (66.5) and < work ceiling by day (85.5)
-      const s = snap(used);
-      const work = grantLlm({ provider: 'codex', purpose: 'work' }, d.deps('TC', CUT, s));
-      const cut = grantLlm({ provider: 'codex', purpose: 'cut' }, d.deps('REL', CUT, s));
-      const day = grantLlm({ provider: 'codex', purpose: 'work' }, d.deps('TC', T0, s));
+      const idleUsed = between(ctx.random, 67, 84); // < 85.5 work ceiling when no release is running
+      const workIdle = grantLlm({ provider: 'codex', purpose: 'work' }, d.deps('TC', CUT, snap(idleUsed)));
+      const cutStart = between(ctx.random, 68, 72);
+      const cut = grantLlm({ provider: 'codex', purpose: 'cut' }, d.deps('REL', CUT, snap(cutStart)));
+      const cutDelta = between(ctx.random, 10, 14); // work ceiling = 95 * (90 - cutDelta)% <= 76% < cutStart + cutDelta
+      const workDuring = grantLlm({ provider: 'codex', purpose: 'work' }, d.deps('TC', CUT, snap(cutStart + cutDelta), {}, () => cutDelta));
+      release(cut.id, null, d.deps('REL', min(CUT, 5), snap(cutStart + cutDelta)));
+      const workAfter = grantLlm({ provider: 'codex', purpose: 'work' }, d.deps('TC', min(CUT, 6), snap(cutStart + cutDelta)));
       const cap = between(ctx.random, 8, 12);
       d.writePolicy({ hostSlots: { 'msb1': cap }, hostOrder: ['msb1'] });
-      const limit = Math.floor(cap * 0.7 + 1e-9);
-      grant({ consumer: 'manual', purpose: 'cut', resource: { type: 'host', host: 'msb1', cpuSlots: limit } }, d.deps('REL', CUT, s));
-      const hostWork = grant({ consumer: 'manual', purpose: 'work', resource: { type: 'host', host: 'msb1', cpuSlots: 1 } }, d.deps('TC', CUT, s));
-      const hostCut = grant({ consumer: 'manual', purpose: 'cut', resource: { type: 'host', host: 'msb1', cpuSlots: cap - limit } }, d.deps('REL', CUT, s));
-      ctx.recorder.event('alloc:cut-reserve', { used, work: work.mode, cut: cut.mode, day: day.mode, cap, limit, hostWork: hostWork.status, hostCut: hostCut.status });
-      if (work.mode !== 'stepped-down') return fail('reserve-ignored', `work in the cut window ${work.status}/${work.mode} at ${used}%`);
+      const limit = Math.floor(cap * 0.9 + 1e-9);
+      grant({ consumer: 'manual', purpose: 'cut', resource: { type: 'host', host: 'msb1', cpuSlots: limit } }, d.deps('REL', CUT, snap(10)));
+      const hostWork = grant({ consumer: 'manual', purpose: 'work', resource: { type: 'host', host: 'msb1', cpuSlots: 1 } }, d.deps('TC', CUT, snap(10)));
+      const hostCut = grant({ consumer: 'manual', purpose: 'cut', resource: { type: 'host', host: 'msb1', cpuSlots: cap - limit } }, d.deps('REL', CUT, snap(10)));
+      ctx.recorder.event('alloc:cut-reserve', { idleUsed, workIdle: workIdle.mode, cut: cut.mode, cutDelta, workDuring: workDuring.mode, workAfter: workAfter.mode, cap, limit, hostWork: hostWork.status, hostCut: hostCut.status });
+      if (workIdle.mode !== 'granted') return fail('idle-over-reserved', `work with no release at 03:30 KST ${workIdle.status}/${workIdle.mode} at ${idleUsed}%`);
       if (cut.mode !== 'granted' || llmProvider(cut) !== 'codex') return fail('cut-starved', `cut ${cut.status}/${cut.mode}`);
-      if (day.mode !== 'granted') return fail('reserve-outside-window', `work at 11:00 KST ${day.mode}`);
+      if (workDuring.mode !== 'stepped-down') return fail('active-release-not-reserved', `work during active release ${workDuring.status}/${workDuring.mode}`);
+      if (workAfter.mode !== 'granted') return fail('between-runs-not-cleared', `work after release ${workAfter.status}/${workAfter.mode}`);
       if (hostWork.status !== 'queued') return fail('host-reserve-ignored', `host work ${hostWork.status}`);
       if (hostCut.status !== 'granted' || hostCut.mode !== 'granted') return fail('host-cut-starved', `host cut ${hostCut.status}/${hostCut.mode}`);
       return { ok: true };

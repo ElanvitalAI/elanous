@@ -262,6 +262,74 @@ describe('worker-client — budget and wedge rule (a stand-in worker file)', () 
       expect(await r.stats()).toEqual({ slowBuilds: 1, restarts: 1 });
     } finally { r.close(); }
   });
+  test('queued work-next fails immediately when the running walk times out and is not executed when the walk finishes before its deadline', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hq-gate-queued-'));
+    const file = join(dir, 'slow-walk.cjs');
+    writeFileSync(file, [
+      "const { parentPort } = require('node:worker_threads');",
+      'let chain = Promise.resolve();',
+      'const cancelled = new Set();',
+      'let dropped = 0;',
+      'let ran = 0;',
+      'const seats = [];',
+      "parentPort.on('message', (m) => {",
+      "  if (m.op === 'cancel') { cancelled.add(m.id); return; }",
+      "  if (m.op === 'stats') { parentPort.postMessage({ id: m.id, ok: true, stats: { dropped, ran, queuedRan: seats.includes('QUEUED') ? 1 : 0 } }); return; }",
+      '  chain = chain.then(() => new Promise((resolve) => {',
+      '    if (cancelled.delete(m.id) || (m.deadline !== undefined && Date.now() > m.deadline)) {',
+      "      dropped++; parentPort.postMessage({ id: m.id, ok: false, error: 'dropped' }); resolve(); return;",
+      '    }',
+      '    parentPort.postMessage({ id: m.id, started: true });',
+      '    ran++;',
+      '    seats.push(m.q.seat);',
+      '    setTimeout(() => {',
+      "      parentPort.postMessage({ id: m.id, ok: true, answer: { kind: 'answered', code: 0, stdout: 'ok\\n', stderr: '', ageMs: 0, source: 'cache' } });",
+      '      resolve();',
+      "    }, m.q.seat === 'SLOW' ? 300 : 0);",
+      '  }));',
+      '});',
+    ].join('\n'));
+    const events: string[] = [];
+    const r = createWorkerRunner(() => FALLBACK_HQ_GATE_POLICY, { url: new URL(`file://${file}`), log: (e) => { events.push(e); } });
+    try {
+      await expect(r.run({ query: 'work-next', seat: 'WARM', json: false }, 1000)).resolves.toMatchObject({ stdout: 'ok\n' });
+      const t0 = Date.now();
+      const first = r.run({ query: 'work-next', seat: 'SLOW', json: false }, 120).then(() => 'answered', (e: unknown) => (e instanceof Error ? e.message : String(e)));
+      await new Promise((res) => setTimeout(res, 30));
+      // Original deadline (2000 ms) is still far in the future when SLOW finishes at ~300 ms.
+      const second = r.run({ query: 'work-next', seat: 'QUEUED', json: false }, 2000).then(() => ({ msg: 'answered', at: Date.now() - t0 }), (e: unknown) => ({ msg: e instanceof Error ? e.message : String(e), at: Date.now() - t0 }));
+      const [r1, r2] = await Promise.all([first, second]);
+      expect(r1).toContain('no answer');
+      expect(r2.msg).toContain('walk busy');
+      expect(r2.at).toBeLessThan(400);
+      expect(events).toEqual(['walk-timeout', 'walk-busy']);
+      await new Promise((res) => setTimeout(res, 250));
+      expect(await r.run({ query: 'work-next', seat: 'NORMAL', json: false }, 500)).toMatchObject({ stdout: 'ok\n' });
+      expect(await r.stats()).toMatchObject({ dropped: 1, ran: 3, queuedRan: 0 });
+    } finally { r.close(); }
+  });
+  test('worker.ts drops a cancelled request without executing it', async () => {
+    const { Worker } = await import('node:worker_threads');
+    const w = new Worker(new URL('./worker.ts', import.meta.url));
+    try {
+      const reply = (id: number) => new Promise<Record<string, unknown>>((resolve, reject) => {
+        const onMsg = (m: Record<string, unknown>) => {
+          if (m.id !== id) return;
+          if ('started' in m) { w.off('message', onMsg); reject(new Error('cancelled request started')); return; }
+          w.off('message', onMsg);
+          resolve(m);
+        };
+        w.on('message', onMsg);
+      });
+      const p1 = reply(1);
+      w.postMessage({ id: 1, op: 'cancel' });
+      w.postMessage({ id: 1, op: 'query', q: { query: 'work-next', seat: 'HAND-CANCEL', json: false }, deadline: Date.now() + 5000 });
+      expect(await p1).toMatchObject({ id: 1, ok: false, error: expect.stringContaining('dropped') });
+      const p2 = reply(2);
+      w.postMessage({ id: 2, op: 'stats' });
+      expect(await p2).toMatchObject({ id: 2, ok: true, stats: { dropped: 1 } });
+    } finally { await w.terminate(); }
+  });
 });
 
 describe('end to end over HTTP — 30 hands at once (a stand-in read model)', () => {

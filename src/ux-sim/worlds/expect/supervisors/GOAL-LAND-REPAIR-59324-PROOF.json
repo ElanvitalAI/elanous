@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-59324-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "Reviewed fallback routing and simulated landing refuse conflicts, red and stale receipts.",
+      "productFiles": [
+        ".rules/reviews/capsule%2Fkept-fdf052e8-94a.md",
+        "src/graph-runner/runner-routing.ts",
+        "src/graph-runner/runner-types.ts",
+        "src/graph-runner/runner.ts"
+      ]
+    }
+  }
+}

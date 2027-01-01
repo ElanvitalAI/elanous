@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CODEX-PIN-FOLLOWS-THE-FLEET": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Doctor aligns codex to the fleet release and rejects corrupt downloads."
+    }
+  }
+}

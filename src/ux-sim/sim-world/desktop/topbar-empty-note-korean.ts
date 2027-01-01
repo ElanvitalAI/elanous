@@ -88,7 +88,7 @@ async function renderControls(locale: Locale): Promise<RenderedControls> {
           view: 'conductor',
           context: { rows: [], more: 0 },
           emptyNote: conductorPolicy().emptyNote,
-          write: async () => undefined,
+          write: async () => ({ state: 'sent' as const }),
           onFocus: () => undefined,
           onNote: () => undefined,
         }),

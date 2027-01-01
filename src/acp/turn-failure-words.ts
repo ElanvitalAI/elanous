@@ -1,6 +1,7 @@
 // CHAT-FAILED-ANSWER-SAYS-WHY — why an answer did not come and what the person can do, for the page and for the service's own turns
 // (an Automation that failed while nobody was there). Pure: no node imports. Never an address, a number or raw error text.
-import type { TurnFailureKind } from './turn-failure.js';
+export const TURN_FAILURE_KINDS = ['not-open', 'code-not-allowed', 'code-spent', 'code-ended', 'not-allowed', 'spent', 'sign-in', 'busy', 'offline', 'too-long', 'blocked', 'unknown'] as const;
+export type TurnFailureKind = typeof TURN_FAILURE_KINDS[number];
 
 const WORDS: Readonly<Record<TurnFailureKind, readonly [en: string, ko: string]>> = {
   'not-open': ['The code you entered is not open yet. Try again when it opens.', '입력한 코드는 아직 열리지 않았습니다. 열리는 시각에 다시 해 보세요.'],

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPW-LADDER-LOWEST-STEP": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The decision entry and planning graph choose and explain the lowest local step."
+    }
+  }
+}

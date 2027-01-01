@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: ENDED-BODY-IS-READ-BEFORE-LOST
+    module: src/ux-sim/sim-world/fleet/ENDED-BODY-IS-READ-BEFORE-LOST.ts

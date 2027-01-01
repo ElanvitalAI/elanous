@@ -1,0 +1,4 @@
+schema: 1
+world: ops
+scenarios:
+  - { id: ONE-WRITER-LAYS-THE-MIRROR, module: src/ux-sim/sim-world/ops/one-writer-lays-the-mirror.ts }

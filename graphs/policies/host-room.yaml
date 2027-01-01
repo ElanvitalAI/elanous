@@ -14,19 +14,56 @@ release_ratio: 1.1          # a stage ends only this far above its line, so a ho
 swap: { act_ratio: 0.5, less_free_gb: 16 }   # swap used as a share of RAM · 12-23: a machine out of memory 0.75, a working one 0.11
 less_stops: [pregate, full-gate, tsc, test-run, ta-launch, cheap-check]
 hold_min: 60                # a hold nobody renews ends by itself
-ask_after_min: 30           # still short this long after the list: one request to delete, to the person who may say yes
+ask_after_min: 30           # still short this long: one message to tell_to, once a shortage
+clean_try_min: 150          # a server that cleans itself (clean, clean_host, test_folders_host) gets this long first: a folder is named, and removed an hour later
+tell_to: DIRECTOR           # a person who may act. Not GUARDIAN: its mail is answered by an AI turn that may not grow, buy or delete. Not OP: the mail door gives that to COS
+grow_disk_host: ''          # fixed rented servers whose disk may grow by machine-lifecycle.yaml#disk_grow_step_gb, up to disk_grow_max_gb: '' = none (src/guardian/disk-grow.ts)
+grow_gb_month_usd: 0.0912   # one GB of such a disk for a month (gp3 list price, ap-northeast-2)
+replace_overlap_h: 24       # replacing a server costs these hours of a second one; a step dearer than that is said, not taken
+grow_after_min: 90          # the clean-up has its turn first; a server that stopped taking work does not wait
 leftover_after_h: 24        # a check folder untouched this long is on the list
 probe_ms: 20000
 # HAND-DISK-SWEEP-CALLED: since #48802 nothing started the pass that removes finished fleet and hand folders (`eln hand workspace gc
-# --worktrees`), so every fixed server filled up on 12-23. 0 = HEAL only asks a short host what that pass would remove. 1 = HEAL starts it there.
+# --worktrees`), so every fixed server filled up on 12-23. 0 = HEAL only asks a short host what that pass would remove. 1 = HEAL starts it on every
+# RENTED server that is short. A headquarters with a build from before 2027-01-02 also cleans our own computers and Macs with a 1.
 clean: 0
-clean_host: ""              # while clean is 0: the one host HEAL starts it on anyway, to try it there first
+clean_host: ""              # while clean is 0: names with commas where HEAL starts it anyway. A machine of our own is cleaned when it stands here by name; HQ never.
 list_every_min: 60          # the list is a slow read (68 s on a full server): one host a pass, each host at most this often
 list_ms: 110000
 # OLD-TEST-FOLDERS-GO: tests that were cut off leave their folders in /tmp and /var/tmp (12-23: 38,000 on nine servers). What may go stands in
-# macrophage-hygiene.yaml `test_folders`. "" = nowhere · a host name = there only · "*" = every cloud server that stays.
+# macrophage-hygiene.yaml `test_folders`. "" = nowhere · names with commas = there only · "*" = every
+# rented server, spots too. A machine of our own may be somebody's: it is cleaned only when it stands here by name. HQ never.
 test_folders_host: ""
 test_folders_every_min: 120
+# OLD-SCREENS-ON-NAMED-MACS (src/kit/reap/page-builds-door.ts): machines of our own where old web builds go, by the rules of macrophage-hygiene.yaml
+# `page_builds`, as often as test_folders_every_min. "" = nowhere · names with commas, HQ too · there is no "*". Any other machine only lists:
+# `eln hand workspace gc --page-builds`.
+old_screens_host: ""
+# ENDED-RUN-STATE-IS-NO-WORK: a finished fleet folder kept for nothing but its own debug logs may go (src/worker/ended-run-state.ts).
+# "" = nowhere · names with commas · "*" = every rented server. A machine of our own never, also when it is named here.
+ended_run_state_host: ""
+# KEPT-WORK-HQ-ANSWERS (src/kit/reap/kept-at-hq.ts): a finished folder stays on a server while its commit is «not pushed», though HQ mostly has it (12-31:
+# 674 of 775 folders, 518 GB). HQ asks for the commit ids, checks and names them, and says which it holds; the server removes those folders at its next
+# sweep by its own rules. "" = nowhere · names with commas · "*" = every rented server.
+kept_work_host: ""
+kept_work_every_min: 60
+# FAILED-COPY-GOES-WHEN-HQ-HOLDS-IT (src/worker/failed-copy.ts): where the copy of a failed body goes after a day (capsule-workspace-gc.yaml#short_disk_autopsy_ms),
+# and only when HQ holds its commit, its uncommitted files and the record of its failure. Whatever HQ does not hold stays, also after three days, and is
+# named in the record of the room pass. "" = nowhere · names with commas · "*" = every rented server. kept_work_host must name the server too.
+# A server that only kept_work_host names keeps the old times (three days, one day on a short spot), and there too a copy goes only when HQ holds it.
+failed_copies_host: ""
+# AN-INNER-COPY-GOES-WITH-ITS-BODY (src/worker/leftover-copies.ts): the work copy a child harness makes for itself, and the one a merge run leaves in /tmp when it is
+# cut off (01-01: 837 and 202 on 24 servers), go like a finished folder: idle, no process, nothing unsaved, HQ holds the commit.
+# "" = nowhere · names with commas · "*" = every rented server. kept_work_host must name the server too.
+leftover_copies_host: ""
+kept_work_names: 50         # new names at HQ (refs/elanous/reaped/<commit>) in one round with one server
+# HQ-FETCHES-WHAT-IT-LACKS (src/kit/reap/bring-saved.ts): so often every rented server is asked which saved work HQ does not hold, with or without a batch
+# (12-31: three servers without one held 60 commits for up to 8 days). HQ fetches just those, so many and so many MB a round, and reads them back. It only
+# adds. 0 = off. One line of it for the hourly figures: `eln node-script src/guardian/host-room.ts --saved`.
+saved_work_every_min: 60
+saved_work_commits: 50
+saved_work_mb: 200
+saved_work_sec: 60          # one fetch · a pass of HEAL asks no further server once so long has gone by
 # fseventsd top MEM (including compressed and swapped pages): notify GUARDIAN once per excursion.
 fseventsd_memory_gb: 8
 records_max_mb: 5

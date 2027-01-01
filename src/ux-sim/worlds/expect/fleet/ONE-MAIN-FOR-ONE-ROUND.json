@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ONE-MAIN-FOR-ONE-ROUND": {
+      "expect": "green",
+      "greenSince": "ONE-MAIN-FOR-ONE-ROUND",
+      "reason": "After the places are taken no check asks for a newer main, so a reserved server does not wait for fetching; the next round starts from the newest main."
+    }
+  }
+}

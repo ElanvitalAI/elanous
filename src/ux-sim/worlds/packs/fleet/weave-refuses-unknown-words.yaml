@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: WEAVE-REFUSES-UNKNOWN-WORDS
+    module: src/ux-sim/sim-world/fleet/weave-refuses-unknown-words.ts

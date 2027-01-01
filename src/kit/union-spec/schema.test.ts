@@ -26,6 +26,21 @@ test('all five topology branches and nested unknown keys', () => {
   }
   for (const text of ['', '[]', 'kind: Union\nkind: Other', stringify({ ...base, account: 'synthetic-account' })]) expect(Array.isArray(parseUnionSpec(text))).toBe(true);
 });
+test('a document may explicitly require repository grounding, but rejects unsupported grounds', () => {
+  const input = parse(readFileSync(new URL('../../../graphs/unions/schema-smoke.yaml', import.meta.url), 'utf8'));
+  const jsonSchema = JSON.parse(readFileSync(new URL('../../../graphs/_schema/union.v1.json', import.meta.url), 'utf8'));
+  expect(jsonSchema.$defs.output.properties.ground.enum).toEqual(['repository', 'given']);
+  input.spec.output = { kind: 'report', ground: 'repository' };
+  const result = parseUnionSpec(stringify(input));
+  expect(Array.isArray(result)).toBe(false);
+  if (!Array.isArray(result)) expect(result.spec.output?.ground).toBe('repository');
+  input.spec.output.ground = 'given';
+  const given = parseUnionSpec(stringify(input));
+  expect(Array.isArray(given)).toBe(false);
+  if (!Array.isArray(given)) expect(given.spec.output?.ground).toBe('given');
+  input.spec.output.ground = 'unknown';
+  expect(Array.isArray(parseUnionSpec(stringify(input)))).toBe(true);
+});
 test('supervisor loader discovers all three expect-backed scenes', () => {
   const ids = loadSimWorldPack('supervisors', DEFAULT_SIM_WORLD_PACK_ROOT).scenarios.map(s => s.id);
   for (const scene of simWorldScenarios) expect(ids).toContain(scene.id);

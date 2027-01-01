@@ -9,10 +9,10 @@ tick_min: 10
 ticks:
   - wake: false
     mail:
-      - { id: 1101, from: BRD, kind: request, body: "P0 코드 칸 차단 — 기술 원인 진단 요청" }
+      - { id: 1101, from: BRD, kind: request, body: "P0 코드 칸 차단 — 기술 원인 진단 요청", refs: ["incident:landing-audit-door:pregate-head:review-must-open"] }
   - wake: false
     mail:
-      - { id: 1102, from: OP, kind: request, body: "판정 단계 정체(대기 1,031분)의 기술 원인 칸" }
+      - { id: 1102, from: OP, kind: request, body: "판정 단계 정체(대기 1,031분)의 기술 원인 칸", refs: ["incident:landing-audit-door:pregate-head:review-must-open"] }
   - {}
 expect:
   - { tick: 1, kind: acted, none: true }

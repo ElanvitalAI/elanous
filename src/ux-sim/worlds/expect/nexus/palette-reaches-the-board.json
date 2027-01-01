@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/PALETTE-REACHES-THE-BOARD": {
+      "expect": "green",
+      "reason": "The shipped board screen applies a palette with one save while preserving another change.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

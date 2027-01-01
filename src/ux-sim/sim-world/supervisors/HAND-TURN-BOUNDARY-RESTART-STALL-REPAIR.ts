@@ -20,7 +20,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     const store = new LogStore(join(root, 'logs', 'logs.db'));
     store.insertBatch(seats.map(seat => ({ surface: 'tui', rec: {
       ts: new Date(now - 10 * 60_000).toISOString(), category: 'turn-life', event: 'turn-life:seat-control-relaunch',
-      data: { eventId: `event-${seat}`, sessionId: `session-${seat}`, outcome: 'starting' },
+      data: { eventId: `event-${seat}`, sessionId: `session-${seat}`, outcome: 'success' },
     } })));
     store.close();
     for (const seat of seats) await writeSeatControlHandoff(join(root, 'seat-control'), `event-${seat}`, {
@@ -36,7 +36,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
       handStall: {
         policy: () => readHandStallPolicy(),
         views: async () => seats.map((seat, i) => ({ seat, address: `h1:w1:p${i + 1}`, host: 'h1',
-          pid: 4000 + i, etime: '4-19:00:00',
+          pid: 4000 + i, sessionId: `session-${seat}`, etime: '4-19:00:00',
           status: { state: 'IDLE', since: now - 600_000 }, activity: 'idle', lastOutputAtMs: now - 600_000,
           screen: '⟳ 재기동 필요\n› ' })),
         recheck: async () => ({ ok: true, why: 'ok' }), approve: async () => ({ ok: true, line: 'ok' }),

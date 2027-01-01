@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-1053E3E000604C9348E4-REST-OPEN": {
+      "expect": "green",
+      "reason": "The shipped interview retains and translates conditional crowd choices.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

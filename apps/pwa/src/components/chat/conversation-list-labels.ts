@@ -1,4 +1,5 @@
 import type { SessionSummary } from '@/lib/sessions-service';
+import { dayLabel } from '@/lib/rooms-view';
 
 export function conversationTitle(s: SessionSummary, title?: string): string {
   return plainTitle(title) || plainTitle(s.lastMsgPreview?.trim().split(/\r?\n/)[0]) || 'Chat';
@@ -26,4 +27,15 @@ export function conversationTime(iso: string, now = Date.now(), korean = false):
   const days = Math.floor(hours / 24);
   if (days < 7) return korean ? `${days}일 전` : `${days}d ago`;
   return new Date(time).toLocaleDateString();
+}
+
+/** «Today», «Yesterday», «Earlier», the newest first as the rows came; null where all rows are of one of them. */
+export function byDay<T>(rows: readonly T[], at: (row: T) => number, now: number): { label: string; rows: T[] }[] | null {
+  const days: { label: string; rows: T[] }[] = [];
+  for (const row of rows) {
+    const said = dayLabel(at(row), now), label = said === 'Today' || said === 'Yesterday' ? said : 'Earlier';
+    const day = days.find((one) => one.label === label);
+    if (day) day.rows.push(row); else days.push({ label, rows: [row] });
+  }
+  return days.length > 1 ? days : null;
 }

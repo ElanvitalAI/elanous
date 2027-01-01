@@ -10,7 +10,7 @@ ticks:
   - mail:
       - { id: 31, from: TC, kind: report, body: "[TC] 기관 틱 보고 — seat_cells_waiting 687" }
       - { id: 32, from: TC, kind: request, body: "[TC 기관 접수] #30 → 위임: fleet-goal cell TC-MAIL-30 filed" }
-      - { id: 33, from: OP, kind: request, body: "TC 영역 코드 결함: kit/elan-organ 처방 verify 가 텍스트 — 칸으로" }
+      - { id: 33, from: OP, kind: request, body: "TC 영역 코드 결함: kit/elan-organ 처방 verify 가 텍스트 — 칸으로", refs: ["incident:landing-audit-door:pregate-head:review-must-open"] }
 expect:
   - { kind: acted, row: prescribe, to: TC, none: true }
   - { kind: mail, to: TC, none: true }

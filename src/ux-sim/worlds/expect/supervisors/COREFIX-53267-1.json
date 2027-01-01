@@ -4,7 +4,7 @@
     "supervisors/COREFIX-53267-1": {
       "expect": "green",
       "greenSince": "2026-12-24",
-      "reason": "captainHere and seePiece accept complete receipts for legacy envelopes without scene/show and re-evaluate prior said receipts on restart."
+      "reason": "A condition that names neither scene nor show is not seen and goes to the reader; a restart settles a said receipt again and takes it when its test is green."
     }
   }
 }

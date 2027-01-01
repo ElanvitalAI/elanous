@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/APP-SERVICE-CANNOT-START": {
+      "expect": "green",
+      "reason": "A Windows service that ends right after each start is said within 20 s in plain words, and Start again opens the app.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

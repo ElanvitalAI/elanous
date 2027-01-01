@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-63845-PROOF": {
+      "expect": "green",
+      "greenSince": "0.4.33",
+      "reason": "Capsule Bash permits output text, preserves ordinary echo, and refuses actual GitHub writes."
+    }
+  }
+}

@@ -5,7 +5,12 @@ import { isDeepStrictEqual } from 'node:util';
 import { gt, lt, prerelease, valid } from 'semver';
 import { readWindowsFeedSecrets, validateWindowsFeed, verifyInstaller, windowsChannels, windowsPolicy, type Verifier } from './desktop-win-feed-stage.js';
 import { parse } from 'yaml';
+import { gitAt, type GitRun } from '../../src/git-fs/smart-run.js';
+import { commitMayNotLeave } from '../../src/kit/customer-name-guard/commit.js';
+import { customerNamesPath } from '../public-export.js';
+import { bucketRun } from './bucket-run.js';
 import { finishNode, runCommand, type CommandRunner } from './node-verdict.js';
+import { DEFAULT_SEAT_STATE_SEGMENTS } from '../../src/kit/resource-facts/defaults.js';
 import { userConfigPath } from '../../src/user-config/path.js';
 import { checkoutNotes, parseNotesIndex, planUserNotes, type LiveNotes } from './desktop-user-notes.js';
 
@@ -36,6 +41,9 @@ export interface FeedPolicy {
   upload_identity?: {
     service_account_config: string; account_config: string;
     service_account_env: string; account_env: string;
+    /** The operating account: the file that names it (under the seat state folder) and the two names in that file. */
+    automation?: { file: string; account_key: string; folder_key: string };
+    rights?: { api: string; needed: string[] };
   };
   cache_control: { metadata: string; artifact: string };
   keep_versions: number;
@@ -99,6 +107,20 @@ class FeedFailure extends Error {
 
 export function loadFeedPolicy(): FeedPolicy {
   return parse(readFileSync(new URL('../../graphs/policies/desktop-update-feed.yaml', import.meta.url), 'utf8')) as FeedPolicy;
+}
+
+/** Rehearsal / dry-run feed policy: writes only under `rehearsal/` prefixes so nothing is reachable from customer update addresses. */
+export function dryRunFeedPolicy(policy: FeedPolicy): FeedPolicy {
+  const origin = new URL(policy.public_feed_base).origin;
+  const dryPrefix = 'rehearsal/';
+  const feedPrefix = policy.feed_prefix.startsWith(dryPrefix) ? policy.feed_prefix : `${dryPrefix}${policy.feed_prefix}`;
+  const releasesPrefix = policy.releases_prefix.startsWith(dryPrefix) ? policy.releases_prefix : `${dryPrefix}${policy.releases_prefix}`;
+  return {
+    ...policy,
+    feed_prefix: feedPrefix,
+    releases_prefix: releasesPrefix,
+    public_feed_base: new URL(feedPrefix, origin).href,
+  };
 }
 
 function parsePointer(raw: string): Pointer {
@@ -277,7 +299,30 @@ export async function verifyLiveFeed(policy: FeedPolicy, expected: ExpectedFeed,
   }
 }
 
-export async function executeFeedPublish(plan: PublishPlan, upload: (object: Upload) => Promise<void>): Promise<void> {
+const NOT_LOOKED_THROUGH = 'An approved rollback without its commit: not looked through for customer names';
+/** Which commit an app was built from. `git` and `listPath`: this checkout and this install's list of customer names, unless a proof brings its own. */
+export interface BuiltFrom { readonly commit?: string; readonly git?: GitRun; readonly listPath?: string;
+  /** An approved plan that only takes versions back: it is needed most when something is wrong, so it goes on without a commit, and says so. */
+  readonly takenBack?: boolean }
+
+/** True when no part of the staged feed is newer than what is live, so nothing new goes out beside the version that is taken back. */
+export function onlyTakesBack(staged: Pointer, live: Pointer | undefined): boolean {
+  return Boolean(live) && Object.entries(staged.channels).every(([channel, entry]) => {
+    const now = live!.channels[channel];
+    if (!now) return false;
+    return !gt(entry.version, now.version) && (['darwin', 'linux', 'win32'] as const).every(os => {
+      const is = entry[os], was = now[os];
+      return !is || isDeepStrictEqual(is, was) || lt(is.version ?? entry.version, was?.version ?? now.version);
+    });
+  });
+}
+
+/** The one door to the public store for every desktop app. The names are looked for before the first upload, so a refusal leaves the published feed as it was. */
+export async function executeFeedPublish(plan: PublishPlan, upload: (object: Upload) => Promise<void>, from: BuiltFrom = {}): Promise<{ notLookedThrough: boolean }> {
+  const named = commitMayNotLeave(from.git ?? gitAt(resolve(import.meta.dir, '../..')), from.commit, from.listPath ?? customerNamesPath());
+  const notLookedThrough = Boolean(named && plan.rollback && from.takenBack && from.commit === undefined);
+  if (named && !notLookedThrough) throw new FeedFailure('customer-names', `Nothing goes public: ${named}${from.commit === undefined ? '. Give the commit as «commit» in the input of the graph desktop-feed-publish, beside «stagedDir» and «app»' : ''}`);
+  if (notLookedThrough) console.error(`⚠ ${NOT_LOOKED_THROUGH}`);
   let notesFailed = false;
   for (const object of plan.uploads) {
     if (notesFailed && object.notes) continue;
@@ -293,6 +338,7 @@ export async function executeFeedPublish(plan: PublishPlan, upload: (object: Upl
       throw new FeedFailure('upload-failed', `${object.object}: ${String(error)}`);
     }
   }
+  return { notLookedThrough };
 }
 
 /** UNSIGNED-WINDOWS-NEVER-OUT: the last look at a Windows installer, on the file that is about to be uploaded: its own signature, the publisher and the
@@ -315,9 +361,11 @@ export interface UploadIdentity {
   /** The service account the call impersonates (`--impersonate-service-account`). */
   serviceAccount?: string;
   /** Where each value came from, for the receipt. */
-  source: { account: 'env' | 'config' | 'none'; serviceAccount: 'env' | 'config' | 'none' };
+  source: { account: 'env' | 'automation' | 'config' | 'none'; serviceAccount: 'env' | 'config' | 'none' };
   /** Non-empty when the call falls back to the active gcloud account. */
   warnings: string[];
+  /** Environment changes for every gcloud call (the operating account has a gcloud folder of its own). */
+  env?: Record<string, string | undefined>;
 }
 
 const SERVICE_ACCOUNT = /^[a-z][a-z0-9-]{4,28}[a-z0-9]@[a-z][a-z0-9-]{4,28}[a-z0-9]\.iam\.gserviceaccount\.com$/;
@@ -338,6 +386,25 @@ export function readConfigPath(path: string, configPath: string = userConfigPath
   }
 }
 
+/** The operating account and its gcloud folder, or why they are not here. Null = this policy or this shell knows none. */
+function automationIdentity(policy: FeedPolicy, env: Record<string, string | undefined>): { account: string; folder: string } | { why: string } | null {
+  const names = policy.upload_identity?.automation, home = env.HOME;
+  if (!names || !home) return null;
+  const file = join(env.ELANOUS_SEAT_STATE ?? join(home, ...DEFAULT_SEAT_STATE_SEGMENTS), names.file);
+  let text: string;
+  try { text = readFileSync(file, 'utf8'); } catch { return { why: `${names.file} cannot be read` }; }
+  const value = (key: string) => text.split('\n').find(line => line.startsWith(`${key}=`))?.slice(key.length + 1).replace(/\s+#.*$/, '').trim();
+  const account = value(names.account_key), dir = value(names.folder_key);
+  if (!account || !SERVICE_ACCOUNT.test(account) || !dir) return { why: `${names.file} names no operating account` };
+  const folder = join(home, dir);
+  return existsSync(join(folder, 'credentials.db')) ? { account, folder } : { why: `the gcloud folder ~/${dir} is not here` };
+}
+
+/** One gcloud folder and nothing left of another identity in the shell. */
+const onlyFolder = (folder: string): Record<string, string | undefined> => ({ CLOUDSDK_CONFIG: folder, CLOUDSDK_CORE_DISABLE_PROMPTS: '1',
+  CLOUDSDK_CORE_ACCOUNT: undefined, CLOUDSDK_ACTIVE_CONFIG_NAME: undefined, CLOUDSDK_AUTH_IMPERSONATE_SERVICE_ACCOUNT: undefined,
+  CLOUDSDK_AUTH_ACCESS_TOKEN_FILE: undefined, CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE: undefined });
+
 /**
  * Resolves the upload principal. The policy names where the values live (config ledger path ⊕ env override);
  * the values themselves are operational. A missing value keeps the active gcloud account and reports a warning.
@@ -357,7 +424,9 @@ export function resolveUploadIdentity(policy: FeedPolicy, env: Record<string, st
     return { value: undefined, source: 'none' as const };
   };
   const serviceAccount = pick(names.service_account_env, names.service_account_config);
-  const account = pick(names.account_env, names.account_config);
+  const automation = env[names.account_env]?.trim() ? null : automationIdentity(policy, env);
+  const operating = automation && 'account' in automation ? automation : null;
+  const account = operating ? { value: operating.account, source: 'automation' as const } : pick(names.account_env, names.account_config);
   if (serviceAccount.value && !SERVICE_ACCOUNT.test(serviceAccount.value)) {
     throw new FeedFailure('invalid-upload-identity', `${names.service_account_config} is not a service account email`);
   }
@@ -365,6 +434,9 @@ export function resolveUploadIdentity(policy: FeedPolicy, env: Record<string, st
     throw new FeedFailure('invalid-upload-identity', `${names.account_config} is not an account email`);
   }
   const warnings: string[] = [];
+  if (automation && 'why' in automation) {
+    warnings.push(`Not the operating account: ${automation.why}. The upload goes by ${account.value ? `the account in ${names.account_config}` : 'the account gcloud has active, which may be a person'}`);
+  }
   if (!serviceAccount.value) {
     warnings.push(`No upload service account (${names.service_account_config}); gcloud uses its active account`);
   }
@@ -372,7 +444,8 @@ export function resolveUploadIdentity(policy: FeedPolicy, env: Record<string, st
     warnings.push(`No caller account (${names.account_config}); gcloud uses its active account`);
   }
   return { account: account.value, serviceAccount: serviceAccount.value,
-    source: { account: account.source, serviceAccount: serviceAccount.source }, warnings };
+    source: { account: account.source, serviceAccount: serviceAccount.source }, warnings,
+    ...(operating ? { env: onlyFolder(operating.folder) } : {}) };
 }
 
 export function gcloudIdentityArgs(identity: UploadIdentity): string[] {
@@ -380,6 +453,37 @@ export function gcloudIdentityArgs(identity: UploadIdentity): string[] {
     ...(identity.account ? [`--account=${identity.account}`] : []),
     ...(identity.serviceAccount ? [`--impersonate-service-account=${identity.serviceAccount}`] : []),
   ];
+}
+
+/**
+ * «May I write?», asked of the bucket by the very road an upload takes. Nothing is written and no token leaves this process.
+ * `missing` = rights the bucket says this identity lacks. A bucket that cannot be reached says nothing: `unsure`.
+ */
+export async function missingRights(policy: FeedPolicy, identity: UploadIdentity, run: CommandRunner = runCommand,
+  ask: FetchFeed = fetch): Promise<{ missing: string[]; unsure?: string }> {
+  const rights = policy.upload_identity?.rights;
+  if (!rights) return { missing: [], unsure: 'the feed policy names no rights to ask for' };
+  const token = run('gcloud', ['auth', 'print-access-token', ...gcloudIdentityArgs(identity)], undefined, policy.verify.timeout_ms, identity.env);
+  if (token.status !== 0 || !token.stdout.trim()) {
+    throw new FeedFailure('upload-identity-refused', token.stderr.trim().split('\n')[0]?.slice(0, 200) || `gcloud exited with status ${token.status}`);
+  }
+  try {
+    const url = `${rights.api}${policy.bucket.replace(/^gs:\/\//, '').replace(/\/$/, '')}/iam/testPermissions?${rights.needed.map(r => `permissions=${r}`).join('&')}`;
+    const response = await ask(new URL(url), { headers: { Authorization: `Bearer ${token.stdout.trim()}` }, signal: AbortSignal.timeout(policy.verify.request_timeout_ms) });
+    if (response.status !== 200) return { missing: [], unsure: `the bucket answered HTTP ${response.status}` };
+    const held = ((await response.json()) as { permissions?: string[] }).permissions ?? [];
+    return { missing: rights.needed.filter(right => !held.includes(right)) };
+  } catch (error) {
+    return { missing: [], unsure: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** Stops before long work when the bucket will refuse its result. */
+export async function requireRights(policy: FeedPolicy, identity: UploadIdentity, run?: CommandRunner, ask?: FetchFeed,
+  write: (line: string) => void = line => process.stderr.write(line)): Promise<void> {
+  const { missing, unsure } = await missingRights(policy, identity, run, ask);
+  if (missing.length) throw new FeedFailure('upload-not-allowed', `the bucket does not allow this identity ${missing.join(' and ')}`);
+  if (unsure) write(`[desktop-feed] warning: rights not known (${unsure}); going on\n`);
 }
 
 /** Writes fallback warnings where operators read them: stderr of the node run. */
@@ -394,13 +498,13 @@ export async function gcloudUpload(policy: FeedPolicy, object: Upload, run: Comm
   const principal = gcloudIdentityArgs(identity);
   const result = run('gcloud', ['storage', 'cp', ...principal, '--cache-control', object.cacheControl,
     ...(generation === undefined ? [] : [`--if-generation-match=${generation}`]),
-    object.file, destination]);
+    object.file, destination], undefined, undefined, identity.env);
   if (result.status === 0) return;
 
   // An interrupted run may already have written an immutable object. Accept a
   // retry only after checking its bytes and cache policy against the staged file.
   if (object.immutable) {
-    const existing = run('gcloud', ['storage', 'objects', 'describe', ...principal, destination, '--format=json']);
+    const existing = run('gcloud', ['storage', 'objects', 'describe', ...principal, destination, '--format=json'], undefined, undefined, identity.env);
     if (existing.status === 0) {
       const metadata = JSON.parse(existing.stdout) as { md5_hash?: string; cache_control?: string };
       const hash = createHash('md5');
@@ -470,17 +574,19 @@ function identityReceipt(identity: UploadIdentity) {
 interface Context {
   graphId: string;
   nodeId: string;
-  input: { stagedDir?: unknown; app?: unknown };
+  input: { stagedDir?: unknown; app?: unknown; commit?: unknown; dryRun?: unknown };
   outputs: Record<string, Record<string, unknown>>;
 }
 
 export async function runDesktopFeedGraphNode({
-  env = process.env, fetchFeed = fetch, run = runCommand, finish = finishNode, runSecret, feedPolicy = loadFeedPolicy, verifier,
+  env = process.env, fetchFeed = fetch, run = runCommand, finish = finishNode, runSecret, feedPolicy = loadFeedPolicy, verifier, from,
 }: { env?: NodeJS.ProcessEnv; runSecret?: Parameters<typeof readWindowsFeedSecrets>[1]; fetchFeed?: FetchFeed; run?: CommandRunner; finish?: typeof finishNode;
   /** The feed policy reader (default graphs/policies/desktop-update-feed.yaml) — scenes narrow the standing approvals. */
   feedPolicy?: () => FeedPolicy;
   /** The signature check right before an upload (default: the real tool). */
-  verifier?: Verifier } = {}): Promise<number> {
+  verifier?: Verifier;
+  /** Where the release commit and the list of customer names are read (default: this checkout, this install). */
+  from?: Omit<BuiltFrom, 'commit'> } = {}): Promise<number> {
   let node = '';
   let identity: UploadIdentity | undefined;
   try {
@@ -497,7 +603,9 @@ export async function runDesktopFeedGraphNode({
 
     const app = context.input?.app ?? 'elanous';
     if (app !== 'atelier' && app !== 'elanous') throw new FeedFailure('invalid-input', 'Unknown desktop product');
-    const policy = windowsPolicy(feedPolicy(), app);
+    const dryRun = context.input?.dryRun === true || env.ELANOUS_RELEASE_DRY_RUN === '1';
+    const basePolicy = dryRun ? dryRunFeedPolicy(feedPolicy()) : feedPolicy();
+    const policy = windowsPolicy(basePolicy, app);
     if (node === 'verify-cdn') {
       const expected = context.outputs.upload?.expected as ExpectedFeed | undefined;
       if (!expected) throw new FeedFailure('upload-receipt-missing', 'CDN verification requires an upload receipt');
@@ -550,13 +658,22 @@ export async function runDesktopFeedGraphNode({
       (plan.notesErrors ??= []).push('Notes changed since approval');
     }
     const principal = identity;
-    await executeFeedPublish(plan, async upload => {
+    const coordination = run !== runCommand ? undefined : await (async () => {
+      const { createScopeCoordination, gcsLeaseStore, retentionConfig } = await import('./release-retention.js');
+      return createScopeCoordination(gcsLeaseStore(policy.bucket, retentionConfig().receiptsPrefix,
+        bucketRun({ args: gcloudIdentityArgs(principal), env: principal.env })));
+    })();
+    const lease = coordination ? await coordination.acquire('feed', 'publish', new Date()) : undefined;
+    const { notLookedThrough } = await executeFeedPublish(plan, async upload => {
       refuseUnsignedInstaller(upload, plan, policy, verifier);
       await gcloudUpload(policy, upload, run, principal);
+    }, { ...from, ...(context.input.commit === undefined ? {} : { commit: String(context.input.commit) }),
+      takenBack: choice === 'rollback-approval' && onlyTakesBack(plan.pointer, live?.pointer) }).finally(async () => {
+      if (coordination && lease) await coordination.release('feed', lease).catch(() => {});
     });
     const expected = { pointer: plan.pointer, manifests: plan.manifests };
     return finish(node, '', { outcome: 'ok', verdict: 'pass', expected, approvalId: plan.approvalId,
-      ...(plan.notesErrors ? { notesErrors: plan.notesErrors } : {}), summary: ['Desktop feed pointer uploaded', ...(plan.notesErrors?.length ? [`Update text: ${plan.notesErrors.join('; ')}`] : [])].join(' · ') });
+      ...(plan.notesErrors ? { notesErrors: plan.notesErrors } : {}), ...(notLookedThrough ? { customerNames: 'not looked through' } : {}), summary: ['Desktop feed pointer uploaded', ...(notLookedThrough ? [NOT_LOOKED_THROUGH] : []), ...(plan.notesErrors?.length ? [`Update text: ${plan.notesErrors.join('; ')}`] : [])].join(' · ') });
   } catch (error) {
     const failureClass = error instanceof FeedFailure ? error.reason : 'feed-operation-error';
     return finish(node, '', { outcome: 'fail', verdict: 'fail', failureClass, ...(identity ? identityReceipt(identity) : {}),
@@ -564,4 +681,11 @@ export async function runDesktopFeedGraphNode({
   }
 }
 
-if (import.meta.main) process.exitCode = await runDesktopFeedGraphNode();
+if (import.meta.main) {
+  if (process.argv.includes('--may-write')) {
+    const policy = loadFeedPolicy(), identity = resolveUploadIdentity(policy);
+    const answer = await missingRights(policy, identity);
+    console.log(JSON.stringify({ bucket: policy.bucket, identity: identity.source, warnings: identity.warnings, asked: policy.upload_identity?.rights?.needed, ...answer }));
+    process.exitCode = answer.missing.length || answer.unsure ? 1 : 0;
+  } else process.exitCode = await runDesktopFeedGraphNode();
+}

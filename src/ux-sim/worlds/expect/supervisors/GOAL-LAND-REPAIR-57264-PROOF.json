@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57264-PROOF": {
+      "expect": "green",
+      "reason": "Both queue and waiting-count checks survive the merge and a repeated run.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

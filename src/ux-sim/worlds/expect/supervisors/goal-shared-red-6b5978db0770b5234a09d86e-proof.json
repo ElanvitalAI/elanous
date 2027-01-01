@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-6B5978DB0770B5234A09D86E-PROOF": {
+      "expect": "green",
+      "greenSince": "SHARED-RED-6B5978DB0770B5234A09D86E",
+      "reason": "The review relay scene typechecks with the required NODE_ENV under the Next ProcessEnv contract."
+    }
+  }
+}

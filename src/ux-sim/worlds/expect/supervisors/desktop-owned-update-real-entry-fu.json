@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DESKTOP-OWNED-UPDATE-REAL-ENTRY-FU": {
+      "expect": "green",
+      "greenSince": "DESKTOP-OWNED-UPDATE-REAL-ENTRY-FU",
+      "reason": "An installed app-owned CLI reaches app guidance against a lower release feed without changing current, install.json, or the executable."
+    }
+  }
+}

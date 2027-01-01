@@ -3,3 +3,6 @@ world: supervisors
 scenarios:
   - id: TC-MAIL-481613
     module: src/ux-sim/sim-world/supervisors/tc-mail-481613.ts
+    targetHead: 09ee9e83c5b2d1dfac168a7525026413f1a9cfe9
+    measuredRuns: 5
+    engines: [legacy, graph]

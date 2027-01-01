@@ -14,6 +14,7 @@ import { DecisionLedger, type ApprovalProofBinding, type DecisionEntry, type Hum
 import { proofWanted, signApprovalProof, type SignOutcome } from './approval-signer.js';
 import { applyCliConfirm, CLI_CONFIRM_APPLIED_PREFIX, cliConfirmAppliedLine, cliConfirmExpired, isCliConfirmCard, type CliConfirmApply } from './cli-oob-confirm.js';
 import { appendCardStatus } from './card-status.js';
+import { OWNER_QUESTION_CARD_AGENT, OWNER_QUESTION_EXPIRED } from '../browser-shared/owner-question.js';
 
 export type CardPlatform = 'telegram' | 'discord' | 'slack' | 'webpush';
 export interface CardButton { label: string; data: string }
@@ -94,7 +95,7 @@ const isPlain = (e: Pick<DecisionEntry, 'refs'>): boolean => !!e.refs?.includes(
 /** The first line is the one every transport knows the card by. */
 const renderPlainCard = (e: DecisionEntry, data: (key: string) => string): CardView => {
   const text = [`🗳 결정 요청 ${e.id}`, e.title, '', e.scqa.s, e.scqa.c].join('\n');
-  if (e.status !== 'open') return { text: `${text}\n\n${e.status === 'decided' ? `✅ ${e.options.find(o => o.key === e.choice)?.label ?? ''}` : '↩️'}`, buttons: [] };
+  if (e.status !== 'open') return { text: `${text}\n\n${e.status === 'decided' ? `✅ ${e.options.find(o => o.key === e.choice)?.label ?? ''}` : e.raisedBy.agent === OWNER_QUESTION_CARD_AGENT ? (e.withdrawReason || 'This question is closed and can no longer be answered.') : '↩️'}`, buttons: [] };
   return { text, buttons: [e.options.map(o => ({ label: o.label, data: data(o.key) }))] };
 };
 export const isCardV2 = (e: Pick<DecisionEntry, 'refs'>): boolean => !!e.refs?.includes(CARD_V2_REF);
@@ -395,7 +396,7 @@ export class DecisionCardService {
       if (entry.status !== 'open' || !(entry.resume || isPlain(entry)) || !entry.dueAt
         || !(Date.parse(entry.dueAt) <= this.now().getTime())) continue;
       try {
-        all[i] = this.ledger.withdraw(entry.id, 'Expired pending question — stale decision card withdrawn.');
+        all[i] = this.ledger.withdraw(entry.id, entry.raisedBy.agent === OWNER_QUESTION_CARD_AGENT ? OWNER_QUESTION_EXPIRED : 'Expired pending question — stale decision card withdrawn.');
         debug.log('hitl.card-bridge', 'stale-card-withdrawn', { platform, decisionId: entry.id, questionId: entry.resume?.questionId ?? null, dueAt: entry.dueAt });
       } catch (error) {
         debug.log('hitl.card-bridge', 'stale-card-sweep-failed', { platform, decisionId: entry.id,
@@ -694,7 +695,21 @@ export class DecisionCardService {
       answerDelivery = recorded.delivery;
     } catch (error) {
       debug.log('decisions.telegram', 'decide-failed', { platform, id: entry.id, reason: error instanceof Error ? error.message.slice(0, 80) : 'unknown' }, { level: 'warn' });
-      try { const now = this.ledger.show(entry.id); if (now.status !== 'open') return { kind: 'closed', view: renderCard(now), toast: '이미 정해진 결정입니다' }; } catch { /* fall through */ }
+      try {
+        let now = this.ledger.show(entry.id);
+        if (now.status === 'open' && now.raisedBy.agent === OWNER_QUESTION_CARD_AGENT && (!now.dueAt || !Number.isFinite(Date.parse(now.dueAt)) || Date.parse(now.dueAt) <= this.now().getTime())) {
+          try { now = this.ledger.withdraw(now.id, OWNER_QUESTION_EXPIRED); } catch { now = this.ledger.show(now.id); }
+        }
+        if (now.status !== 'open') {
+          const view = this.viewOf(now, card);
+          if (card) {
+            const failed: CardRef[] = [];
+            for (const r of card.closePendingRefs ?? card.refs) await this.opts.transport.edit(r, view).catch(() => { failed.push(r); });
+            card.closePendingRefs = failed; card.closed = failed.length === 0; this.save(state);
+          }
+          return { kind: 'closed', view, toast: now.withdrawReason === OWNER_QUESTION_EXPIRED ? OWNER_QUESTION_EXPIRED : '이미 정해진 결정입니다' };
+        }
+      } catch { /* fall through */ }
       return { kind: 'unknown' };
     }
     // Only a persisted, cryptographically verified exact crown draft may reach the bus.

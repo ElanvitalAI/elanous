@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-48314C70DE01-PROOF": {
+      "expect": "green",
+      "reason": "The recorded source typechecks and the real rule store preserves and validates late settings; removing the guards restores the diagnostics.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

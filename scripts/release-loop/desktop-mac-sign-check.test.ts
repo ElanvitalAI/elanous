@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkMacSigning, runMacSignCheckCli } from './desktop-mac-sign-check.js';
@@ -66,6 +66,41 @@ test('runMacSignCheckCli writes a sanitized failure receipt when signing is refu
     expect(receipt.cause).toContain('CSSMERR_TP_NOT_TRUSTED');
     expect(receipt.cause).not.toContain(secret);
     expect(errors.join('\n')).toContain('CSSMERR_TP_NOT_TRUSTED');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a malformed delegated receipt is refused without logging its contents', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mac-sign-broken-receipt-'));
+  try {
+    const receiptPath = join(dir, 'receipt.json');
+    const errors: string[] = [];
+    const code = await runMacSignCheckCli(receiptPath, {
+      runInSession: async () => { writeFileSync(receiptPath, 'broken-private-receipt'); return 0; },
+      logError: line => errors.push(line),
+    });
+    expect(code).toBe(1);
+    expect(JSON.parse(readFileSync(receiptPath, 'utf8')).outcome).toBe('fail');
+    expect(errors.join('\n')).not.toContain('broken-private-receipt');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a delegated zero exit without a successful receipt is refused', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mac-sign-empty-receipt-'));
+  try {
+    const receiptPath = join(dir, 'mac-sign-check.receipt.json');
+    const errors: string[] = [];
+    const code = await runMacSignCheckCli(receiptPath, {
+      runInSession: async () => 0,
+      log: () => {},
+      logError: line => errors.push(line),
+    });
+    expect(code).toBe(1);
+    const receipt = JSON.parse(readFileSync(receiptPath, 'utf8')) as { outcome: string; cause: string };
+    expect(receipt.outcome).toBe('fail');
+    expect(receipt.cause).toContain('without a successful receipt');
+    expect(errors.join('\\n')).toContain('without a successful receipt');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

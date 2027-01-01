@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-3F4CD76A1934B4F8FF67-25011-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-RECOVERY-3F4CD76A1934B4F8FF67-25011",
+      "reason": "A mixed pass and skipped named test remains unmeasured."
+    }
+  }
+}

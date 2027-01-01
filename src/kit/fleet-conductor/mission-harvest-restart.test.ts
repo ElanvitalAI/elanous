@@ -38,7 +38,7 @@ test('concurrent duplicate registration processes are adopted once and ship once
     expect(inbox.refused).toEqual([]);
     const ships: string[] = [];
     const ports = { readMission: () => ({ status: 'done', summary: 'done' }), missionBranch: () => ({ ahead: 1, head: 'a'.repeat(40) }),
-      missionInMain: () => ({ landed: false, missing: 1 }), mainSubjects: () => [],
+      missionPushCheck: () => ({ ok: true }), missionInMain: () => ({ landed: false, missing: 1 }), mainSubjects: () => [],
       shipToHq: ({ branch }: { branch: string }) => { ships.push(branch); return { ok: true, pr: 12345, head: 'a'.repeat(40) }; },
     } as unknown as ConductorPorts;
     const deps = { dir, now: new Date(), policy: loadFleetConductorPolicy(), missionHarvest: policy, ports, runId: 'concurrent' };
@@ -66,7 +66,7 @@ test('duplicate mission registrations survive a conductor restart and yield one 
     const shipments: string[] = [];
     const ports = { readMission: () => running ? { status: 'running' } : { status: 'done', summary: 'done' },
       missionBranch: () => ({ ahead: 1, head: 'a'.repeat(40) }),
-      missionInMain: () => ({ landed: false, missing: 1 }), mainSubjects: () => [],
+      missionPushCheck: () => ({ ok: true }), missionInMain: () => ({ landed: false, missing: 1 }), mainSubjects: () => [],
       shipToHq: ({ branch }: { branch: string }) => { shipments.push(branch); return { ok: true, pr: 12345, head: 'a'.repeat(40) }; },
     } as unknown as ConductorPorts;
     const first = { dir, now, policy, missionHarvest, ports, runId: 'before-restart' };

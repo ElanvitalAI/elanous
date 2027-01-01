@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63267-PROOF": {
+      "expect": "green",
+      "reason": "Waiting repairs resume after completion or expiry with the current head failure.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

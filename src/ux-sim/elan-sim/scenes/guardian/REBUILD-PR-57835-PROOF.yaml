@@ -1,0 +1,14 @@
+schema: elan-sim-scene@1
+id: REBUILD-PR-57835-PROOF
+title: Guardian self-owned incidents route to ledger bells rather than self-mail
+agent: guardian
+assumptions: { seed: 1, clock: "2026-12-13T12:00:00Z", llm: stub }
+ticks:
+  - wake: true
+    detections:
+      - { key: guardian-self-0, by: GUARDIAN, owner: GUARDIAN, detail: 'Synthetic Guardian self-owned incident' }
+expect:
+  - { kind: incident, from: GUARDIAN, to: GUARDIAN, count: 1 }
+  - { kind: bell, from: GUARDIAN, to: GUARDIAN, count: 1 }
+  - { kind: mail, from: GUARDIAN, to: GUARDIAN, none: true }
+  - { kind: tick-stop, none: true }

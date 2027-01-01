@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-126D4E4D-14498-1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "CASE-REPAIR-126D4E4D-14498-1: body-wrap continuation limit preserves latest actionable self-check refusal through fleet-child-harness."
+    }
+  }
+}

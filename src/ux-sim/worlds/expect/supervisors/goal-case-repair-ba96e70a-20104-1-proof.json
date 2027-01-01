@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-BA96E70A-20104-1-PROOF": {
+      "expect": "green",
+      "reason": "GOAL-CASE-REPAIR-BA96E70A-20104-1-PROOF: openRows keeps an all-skipped test open as unmeasured with its early skip reason preserved.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

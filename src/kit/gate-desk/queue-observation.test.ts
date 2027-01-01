@@ -49,3 +49,21 @@ test('the queue rate reads the end of the ledger: rows from days ago neither cos
     expect(seen.rates['land-facts']).toEqual({ samples: 12, cancelled: 3, rate: 0.25, requesters: ['TRAIN'] });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('the count of jobs takes the list the desk already holds, and a list that left a job out is unknown', () => {
+  const root = mkdtempSync(join(tmpdir(), 'queue-observe-'));
+  try {
+    const desk = join(root, 'gate-desk'), now = Date.now(), store = fileDeskStore(desk, () => now), kinds = loadJobKinds();
+    for (const pr of ['1', '2']) submit(store, kinds, { kind: 'land-facts', by: 'TRAIN', params: { pr, head: 'h', fp: 'f' } }, now);
+    const see = (listed?: () => ReturnType<typeof store.list>) => {
+      observeJobQueue(root, desk, readFileSync(jobKindsPath(), 'utf8'), now, listed);
+      const { status, distribution } = JSON.parse(readFileSync(join(desk, 'queue-observation.json'), 'utf8'));
+      return { status, distribution };
+    };
+    const read = see();
+    expect(read).toMatchObject({ status: 'measured', distribution: { by: { TRAIN: 2 } } });
+    expect(see(() => store.list())).toEqual(read);
+    writeFileSync(join(desk, 'jobs', 'torn.json'), '{torn');
+    expect([see().status, see(() => store.list()).status]).toEqual(['unknown', 'unknown']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

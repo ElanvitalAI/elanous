@@ -3,7 +3,9 @@ import { extname, isAbsolute, join, sep } from 'node:path';
 import { ExecRequestRunner } from '../../exec-requests/runner.js';
 import type { ExecAttachment } from '../../exec-requests/store.js';
 import { getElanousConfigDir } from '../../elanous-config-dir.js';
-import { defaultAttachmentBaseDir } from '../../boot/attachment-store.js';
+import { handedOn, keptShelf } from '../../boot/attachment-keep.js';
+import { attachmentDirs } from '../../boot/attachment-store.js';
+import { sessionRoot } from '../../session/index.js';
 import { jsonResponse } from './json-response.js';
 
 const mime: Record<string, string> = {
@@ -26,7 +28,7 @@ function resolveAttachment(path: string, roots: string[]): string | null {
   } catch { return null; }
 }
 
-export async function handleExecRequests(req: Request, runner: ExecRequestRunner, uploadDir = defaultAttachmentBaseDir(), fieldDir = join(getElanousConfigDir(), 'field'),
+export async function handleExecRequests(req: Request, runner: ExecRequestRunner, uploadDir?: string, fieldDir = join(getElanousConfigDir(), 'field'),
   /** Asked only when the body says «watch»: is the sender a logged-in iPhone, the one device a watch speaks through? */
   fromIphone: () => Promise<boolean> = async () => false): Promise<Response> {
   const path = new URL(req.url).pathname;
@@ -42,13 +44,18 @@ export async function handleExecRequests(req: Request, runner: ExecRequestRunner
         || typeof entry.name !== 'string' || !entry.name.trim() || typeof entry.path !== 'string'))) {
         return jsonResponse({ error: 'bad_request', reason: 'attachments must be [{name,path}]' }, 400);
       }
-      const roots = [uploadDir, fieldDir];
+      const roots = [...attachmentDirs(uploadDir), fieldDir];
       const resolved: Array<{ name: string; path: string | null }> | undefined = supplied?.map((entry: ExecAttachment) => ({
         name: entry.name, path: resolveAttachment(entry.path, roots),
       }));
       if (resolved?.some(entry => !entry.path)) return jsonResponse({ error: 'attachment-outside' }, 400);
       const attachments: ExecAttachment[] | undefined = resolved?.map(entry => ({ name: entry.name, path: entry.path! }));
       const from = (body as { from?: unknown }).from === 'watch' && await fromIphone() ? 'watch' : 'phone';
+      // The seats read these files when they come to them: a chat that is deleted meanwhile must not take them along.
+      for (const { path } of attachments ?? []) {
+        const id = /(att-[0-9a-z]+-[0-9a-z]{4})(?:[\\/]|-)[^\\/]+$/.exec(path)?.[1];
+        if (id) handedOn(keptShelf(sessionRoot()), id);
+      }
       const item = runner.submit(text.trim(), attachments, from);
       return jsonResponse({ id: item.id, status: 'planning' }, 202);
     }

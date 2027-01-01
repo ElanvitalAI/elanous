@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-50760A7A-21590-1-C2": {
+      "expect": "green",
+      "reason": "Body answers and clock markers remain distinct in incomplete summaries.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

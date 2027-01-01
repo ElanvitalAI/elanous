@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61596-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Fresh machine preparation and recovery execute the think step without creating login files, keys, or ports."
+    }
+  }
+}

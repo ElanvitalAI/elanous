@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-AB04D96BA94C965B6FBE2481-PROOF": {
+      "expect": "green",
+      "reason": "Absent explicit PR bases stay explicit and retain the existing reason=base error detail; unrelated PR changes remain intact.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

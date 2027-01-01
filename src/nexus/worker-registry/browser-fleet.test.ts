@@ -7,6 +7,8 @@ import { parseBrowserFleetPolicy, runBrowserFleet } from './browser-fleet.js';
 import { createBrowserLedger, parseBrowserWorkerPolicy } from './browser-providers.js';
 import type { AsideBrowserTaskRunner } from './browser-worker.js';
 import type { BrowserDriver } from './browser-drivers.js';
+import { readFileSync } from 'node:fs';
+import { scanTsWaitLinesWithoutReason } from '../../../scripts/ratchets/wait-lines-reason.js';
 import { WorkerRegistryStore } from './store.js';
 
 const fleetPolicy = parseBrowserFleetPolicy();
@@ -194,4 +196,104 @@ test('concurrent fleets share the budget and release it when a local visit ends'
   expect((await first).visits[0]).toMatchObject({ host: null, ok: true });
   const next = await runBrowserFleet({ ...opts, runId: 'next', drivers: localDriverForVisit() });
   expect(next.visits[0]).toMatchObject({ host: null, ok: true });
+});
+
+test('the actual remote and local timeout waits retain their reasons', () => {
+  for (const [name, reason, wait] of [
+    ['browser-fleet.ts', '// Bound a hung remote attempt so its queue slot can be released.', 'timer = setTimeout('],
+    ['browser-providers.ts', '// Bound a hung driver visit and abort it before releasing the local budget.', 'visitTimer = setTimeout('],
+  ]) {
+    const file = `src/nexus/worker-registry/${name}`;
+    const source = readFileSync(new URL(name!, import.meta.url), 'utf8');
+    const line = source.split('\n').findIndex(row => row.includes(wait!)) + 1;
+    expect(line).toBeGreaterThan(0);
+    expect(source).toContain(reason!);
+    expect(scanTsWaitLinesWithoutReason(source, file).some(row => row.line === line)).toBe(false);
+    expect(scanTsWaitLinesWithoutReason(source.replace(reason!, ''), file).some(row => row.line === line)).toBe(true);
+  }
+});
+
+test('the real wait-line gate rejects either timeout if its reason is removed', async () => {
+  const { findWaitLinesWithoutReason } = await import('../../../scripts/ratchets/wait-lines-reason.js');
+  for (const [name, reason] of [
+    ['browser-fleet.ts', '// Bound a hung remote attempt so its queue slot can be released.'],
+    ['browser-providers.ts', '// Bound a hung driver visit and abort it before releasing the local budget.'],
+  ]) {
+    const path = `src/nexus/worker-registry/${name}`;
+    const source = readFileSync(new URL(name!, import.meta.url), 'utf8');
+    const diff = (text: string) => {
+      const lines = text.split('\n');
+      return `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -0,0 +1,${lines.length} @@\n${lines.map(line => `+${line}`).join('\n')}\n`;
+    };
+    const baseline = findWaitLinesWithoutReason(diff(source));
+    const mutated = findWaitLinesWithoutReason(diff(source.replace(reason!, '')));
+    expect(mutated.length).toBe(baseline.length + 1);
+  }
+});
+
+test('the actual merge-base wait gate accepts the browser timeout reasons', async () => {
+  const { runWaitLinesReasonGate } = await import('../../../scripts/ratchets/wait-lines-reason.js');
+  const logs: string[] = [];
+  expect(runWaitLinesReasonGate({ log: message => logs.push(message) })).toBe(0);
+  expect(logs.join('\n')).toContain('no new wait line without reason');
+});
+
+test('a hung remote job terminates at actorTimeoutMs with its reason and the next queued job runs', async () => {
+  const s = scene();
+  const stopped: Array<{ id: string; reason?: string }> = [];
+  const hungRunner: AsideBrowserTaskRunner = {
+    ...s.opts.remoteRunner,
+    async collect(id) {
+      const { url } = s.started.get(id)!;
+      if (url.endsWith('/0')) return await new Promise<never>(() => {});
+      return await s.opts.remoteRunner.collect(id);
+    },
+    stop(id, reason) {
+      stopped.push({ id, reason });
+    },
+  };
+  const result = await runBrowserFleet({
+    ...s.opts,
+    hosts: ['synthetic-a'],
+    fleetPolicy: { ...fleetPolicy, actorTimeoutMs: 30, remoteSlotsPerHost: 1 },
+    remoteRunner: hungRunner,
+    visits: s.opts.visits.slice(0, 2),
+  });
+  expect(result.ok).toBe(false);
+  expect(result.visits[0]).toMatchObject({ ok: false, screenshotPath: null });
+  expect(result.visits[0]!.summary).toContain('timed out after 30 ms');
+  expect(stopped.some(entry => entry.id === result.visits[0]!.workerId)).toBe(true);
+  expect(result.visits[1]).toMatchObject({ ok: true, host: 'synthetic-a', summary: 'Read https://example.test/visit/1' });
+});
+
+test('a hung local job terminates at visitMs with its reason and releases the local budget', async () => {
+  const s = scene();
+  const local = policy.localOrder[0]!;
+  const hungLocal: BrowserDriver = {
+    provider: local,
+    isolation: 'machine',
+    async probe() { return { ok: true }; },
+    async visit({ screenshotPath, url }) {
+      if (url.endsWith('/0')) return await new Promise<never>(() => {});
+      mkdirSync(dirname(screenshotPath), { recursive: true });
+      writeFileSync(screenshotPath, png);
+      return {
+        url, title: url, text: 'Local next', screenshotPath,
+        session: { provider: local, isolation: 'machine', profile: null, ownership: null, foreignTabs: null },
+      };
+    },
+  };
+  const opts = {
+    ...s.opts,
+    hosts: [] as string[],
+    policy: { ...policy, visitMs: 30, localOrder: [local] },
+    drivers: { ...s.opts.drivers, [local]: hungLocal },
+    localMemoryMb: () => fleetPolicy.localMemoryBudgetMb - fleetPolicy.localVisitMemoryMb,
+  };
+  const first = await runBrowserFleet({ ...opts, visits: s.opts.visits.slice(0, 1) });
+  expect(first.ok).toBe(false);
+  expect(first.visits[0]!.summary).toContain('timed out after 30 ms');
+  const second = await runBrowserFleet({ ...opts, visits: s.opts.visits.slice(1, 2) });
+  expect(second.ok).toBe(true);
+  expect(second.visits[0]).toMatchObject({ ok: true, host: null, summary: 'Local next' });
 });

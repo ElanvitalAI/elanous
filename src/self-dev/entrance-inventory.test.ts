@@ -51,6 +51,7 @@ describe('collectCommandEntrances', () => {
       cwd: repositoryRoot,
       encoding: 'utf8',
       timeout: 60_000,
+      maxBuffer: 32 * 1024 * 1024,
       env: { ...process.env, NODE_ENV: 'test', ELANOUS_DEBUG_LEVEL: 'off' },
     });
     if (result.error) throw result.error;

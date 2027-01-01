@@ -1,0 +1,5 @@
+schema: 1
+world: project
+scenarios:
+  - id: SETTINGS-SURVIVE-A-POWER-CUT
+    module: src/ux-sim/sim-world/project/SETTINGS-SURVIVE-A-POWER-CUT.ts

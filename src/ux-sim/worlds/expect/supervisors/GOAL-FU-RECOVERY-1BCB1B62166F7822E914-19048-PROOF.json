@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-1BCB1B62166F7822E914-19048-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30 GOAL-FU-RECOVERY-1BCB1B62166F7822E914-19048",
+      "reason": "The real live-eyes HTTP door reserves two literal minute credits, ends before an unpaid minute, and refuses the second talk without exposing the daemon key."
+    }
+  }
+}

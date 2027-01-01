@@ -14,9 +14,21 @@ test('ops repeat failure scene and its expectation are green', async () => {
   try {
     const result = await runSimWorlds({ worldId: 'ops', only: 'IMMUNE-FAILURE-TO-STRUCT-P0',
       engine: 'legacy', seed: 1, stateRoot: root, runId: 'repeat-ops', isolate: 'inline', expectBaseFile: null });
+    if (!result.ok) console.error(JSON.stringify(result.scenarios));
     expect(result.ok).toBe(true);
     expect(result.scenarios).toHaveLength(1);
     expect(result.scenarios[0]).toMatchObject({ actual: 'pass', verdict: 'pass' });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60_000);
+
+for (const seed of [2, 3]) test(`ops repeat failure scene is green for seed ${seed}`, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'immune-ops-world-'));
+  try {
+    const result = await runSimWorlds({ worldId: 'ops', only: 'IMMUNE-FAILURE-TO-STRUCT-P0',
+      engine: 'legacy', seed, stateRoot: root, runId: `repeat-ops-${seed}`, isolate: 'inline', expectBaseFile: null });
+    expect(result.scenarios).toHaveLength(1);
+    expect(result.scenarios[0]).toMatchObject({ actual: 'pass', verdict: 'pass' });
+    expect(result.ok).toBe(true);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 60_000);
 

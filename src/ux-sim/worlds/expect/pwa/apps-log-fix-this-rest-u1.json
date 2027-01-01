@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/APPS-LOG-FIX-THIS-REST-U1": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "C1 shows the kept version-4 stack trace masked, E1 offers the repair from that log, and U1 fills an unsent draft."
+    }
+  }
+}

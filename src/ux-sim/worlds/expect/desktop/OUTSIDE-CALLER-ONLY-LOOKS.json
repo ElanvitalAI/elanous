@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/OUTSIDE-CALLER-ONLY-LOOKS": {
+      "expect": "green",
+      "greenSince": "OUTSIDE-CALLER-ONLY-LOOKS",
+      "reason": "A caller from outside is offered the written list only; every other tool, a new one included, is refused in one line; nothing outside the given folder and no key is read, by a path, a link or a command."
+    }
+  }
+}

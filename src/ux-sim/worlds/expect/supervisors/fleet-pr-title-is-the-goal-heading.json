@@ -3,8 +3,8 @@
   "entries": {
     "supervisors/FLEET-PR-TITLE-IS-THE-GOAL-HEADING": {
       "expect": "green",
-      "greenSince": "FLEET-PR-TITLE-IS-THE-GOAL-HEADING",
-      "reason": "Fleet shipment uses the goal heading and refuses a missing heading."
+      "reason": "Relay shipment uses the goal heading or the finished commit subject; conductor rejects missing headings.",
+      "greenSince": "2026-12-26"
     }
   }
 }

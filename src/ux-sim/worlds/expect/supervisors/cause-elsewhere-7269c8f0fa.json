@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-7269C8F0FA": {
+      "expect": "green",
+      "reason": "apps/pwa/src/lib/bots-home.ts duplicate model is removed and existing test and scene callers work without depending on it.",
+      "greenSince": "2026-12-31",
+      "productFiles": [
+        "apps/pwa/src/app/bots/page.tsx"
+      ]
+    }
+  }
+}

@@ -4,8 +4,7 @@ import { isAbsolute, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { HandWtAgeDeps } from './hand-wt-age.js';
 import { matchesBusyEntry } from './hygiene.js';
-import { missionIndex } from './mission-worktrees.js';
-import { originSavedAt, startsOf, type AskOrigin } from './origin-saved.js';
+import { holdsRepository, missionIndex } from './mission-worktrees.js';
 import { markFolderCommitOutcome, recordFolderCommitBeforeRemove, removedFoldersLedgerPath } from './removed-commit-ledger.js';
 import { LOGIN } from './test-folders.js';
 import { regenerableIgnored } from './worktree-reclaim.js';
@@ -17,11 +16,19 @@ const runRecord = (path: string): boolean => path.split('/').some(n =>
 const installed = (path: string): boolean => path.split('/').includes('node_modules') && !path.split('/').includes('.cache');
 const secret = (path: string): boolean => !installed(path) && path.split('/').some(n =>
   LOGIN.test(n) || /^(?:\.env(?:\..*)?|.*\.(?:p8|p12)|.*credential.*)$/iu.test(n));
+/** The built desktop app carries a copy of the repository, so every body that built one held «keys» for ever (12-31: 47 of 52 ended folders on one server, 36 GB).
+ *  A file there that is the tracked file of the same path, byte for byte, is no secret of its own. Any other name or content is. */
+const BUILT_COPY = 'apps/desktop/dist/repo/';
+const copyOfTracked = (tree: string, name: string, tracked: ReadonlySet<string>): boolean => {
+  if (!name.startsWith(BUILT_COPY) || !tracked.has(name.slice(BUILT_COPY.length))) return false;
+  const built = join(tree, name), own = join(tree, name.slice(BUILT_COPY.length)), a = lstatSync(built), b = lstatSync(own);
+  return a.isFile() && b.isFile() && a.size === b.size && readFileSync(built).equals(readFileSync(own));
+};
 const hash = (data: Buffer): string => createHash('sha256').update(data).digest('hex');
 const rows = (s: string): string[] => s.split('\0').filter(Boolean);
 
 type Snapshot = { head: string; files: Array<{ name: string; digest: string; size: number }> };
-function inspect(tree: string, deps: HandWtAgeDeps, ask: AskOrigin, maxBytes: number): Snapshot | string {
+function inspect(tree: string, deps: HandWtAgeDeps, maxBytes: number, held: (commit: string) => boolean): Snapshot | string {
   const gitDir = lstatSync(join(tree, '.git'));
   if (!gitDir.isFile()) return 'fleet-tree-unreadable';
   for (const name of ['MERGE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'REVERT_HEAD']) {
@@ -33,19 +40,22 @@ function inspect(tree: string, deps: HandWtAgeDeps, ask: AskOrigin, maxBytes: nu
   const status = deps.git(['--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=all'], tree);
   if (status.status) return 'fleet-tree-unreadable';
   if (status.stdout) return 'fleet-checkout-dirty';
+  const inner = holdsRepository(tree, deps.git);
+  if (inner !== false) return inner ? 'nested-repository' : 'fleet-tree-unreadable';
   const head = deps.git(['rev-parse', '--verify', 'HEAD'], tree);
   if (head.status || !head.stdout.trim()) return 'fleet-tree-unreadable';
+  // On most spots the source comes from a mirror folder on the same server, so no such folder ever went (01-01). Where HQ said it holds this commit,
+  // the origin proves nothing more.
   const remote = deps.git(['remote', 'get-url', 'origin'], tree);
-  if (remote.status || !/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)[^\s]+$/iu.test(remote.stdout.trim())) return 'origin-unasked';
-  // Ask now, but an unpublished commit may still be retained at HQ after all safety checks.
-  ask(tree, startsOf(tree, false, deps));
+  if (!held(head.stdout.trim()) && (remote.status || !/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)[^\s]+$/iu.test(remote.stdout.trim()))) return 'origin-unasked';
   const tracked = deps.git(['ls-files', '-z'], tree);
   const flags = deps.git(['ls-files', '-v', '-z'], tree);
   const ignored = deps.git(['ls-files', '--others', '--ignored', '--exclude-standard', '-z'], tree);
   if (tracked.status || flags.status || ignored.status) return 'fleet-tree-unreadable';
   if (rows(flags.stdout).some(row => /^[a-z] /u.test(row) || row.startsWith('S '))) return 'fleet-hidden-index';
-  if (rows(ignored.stdout).some(secret)) return 'login or key file';
-  const trackedSecrets = rows(tracked.stdout).filter(secret);
+  const trackedNames = rows(tracked.stdout), inTree = new Set(trackedNames);
+  if (rows(ignored.stdout).some(name => secret(name) && !copyOfTracked(tree, name, inTree))) return 'login or key file';
+  const trackedSecrets = trackedNames.filter(secret);
   if (trackedSecrets.length) {
     const main = deps.git(['ls-tree', '-r', '-z', '--name-only', 'refs/remotes/origin/main'], tree);
     if (main.status) return 'fleet-main-unreadable';
@@ -89,13 +99,14 @@ function archive(tree: string, path: string, snapshot: Snapshot): boolean {
 
 export function reapFleetCapsules(o: {
   fleet: string; stateRoot: string; cutoff: number; apply: boolean; cap: number; maxBytes: number;
-  busy: readonly string[]; deps: HandWtAgeDeps; ask: AskOrigin; removed: string[]; removedCommits?: { folder: string; commit: string }[];
+  busy: readonly string[]; deps: HandWtAgeDeps; removed: string[]; removedCommits?: { folder: string; commit: string }[];
   keep: (why: string) => void; onOriginUnasked?: (folder: string) => void; mayGo: (tree: string, version: string) => boolean; listPresent: boolean;
   /** a file inside changed after the cutoff · null = could not be read */ recent: (tree: string, cutoff: number) => boolean | null;
 }): void {
   let entries;
   try { entries = readdirSync(o.fleet, { withFileTypes: true }); }
   catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') o.keep('fleet-root-unreadable'); return; }
+  let silent = false; // HQ did not answer in this pass: it is asked once, not once per folder
   for (const entry of entries) {
     if (!entry.isDirectory() || !/^fc-[a-zA-Z0-9_-]+$/u.test(entry.name)) continue;
     const batch = join(o.fleet, entry.name), tree = join(batch, 'tree'), pidPath = join(batch, 'launch.pid');
@@ -122,7 +133,7 @@ export function reapFleetCapsules(o: {
       const recent = o.recent(tree, o.cutoff);
       if (recent !== false) return recent === null ? 'mtime-unreadable' : 'recent';
       if (o.deps.busyPaths().some(b => matchesBusyEntry(tree, b))) return 'busy';
-      return inspect(tree, o.deps, o.ask, o.maxBytes);
+      return inspect(tree, o.deps, o.maxBytes, id => o.deps.heldAtHq?.(o.stateRoot, id) ?? false);
     };
     try {
       if (o.removed.length >= o.cap) { o.keep('run-cap'); continue; }
@@ -140,10 +151,13 @@ export function reapFleetCapsules(o: {
       const last = judge();
       if (typeof last === 'string') { stays(last); continue; }
       if (JSON.stringify(first) !== JSON.stringify(last)) { stays('changed-during-salvage'); continue; }
-      let where = originSavedAt(o.ask, tree, last.head);
+      // HQ-HOLDS-IT-OR-IT-STAYS: a branch at the forge is no longer enough (it can be deleted there). HQ said it holds this commit when it asked the server
+      // (kept-at-hq.ts), or it is asked now. No answer keeps the folder.
+      let where = o.deps.heldAtHq?.(o.stateRoot, last.head) ? `hq:${last.head}` : null;
       if (!where) {
+        if (silent) { stays('hq-no-answer'); continue; }
         const saved = saveFleetHeadAtHq(tree, last.head, { transport: o.deps.hqBundleTransport, host: o.deps.hqHost?.() });
-        if (!saved.ok) { stays(saved.why); continue; }
+        if (!saved.ok) { silent = saved.why === 'hq-no-answer'; stays(saved.why); continue; }
         where = saved.where;
       }
       // Transfer can take time: repeat all guards after HQ answers, not just HEAD.
@@ -168,4 +182,21 @@ export function reapFleetCapsules(o: {
       o.removed.push(tree);
     } catch { o.keep('fleet-tree-unreadable'); }
   }
+}
+
+/** The commits of ended fleet checkouts, for HQ's round (kept-at-hq.ts): HQ says which it holds, and only then does a checkout go. */
+export function endedFleetHeads(fleet: string, git: (tree: string, args: string[]) => string): string[] {
+  let names: string[];
+  try { names = readdirSync(fleet).filter(n => /^fc-[a-zA-Z0-9_-]+$/u.test(n)); } catch { return []; }
+  return [...new Set(names.flatMap(name => {
+    const tree = join(fleet, name, 'tree');
+    try {
+      if (!lstatSync(join(tree, '.git')).isFile()) return [];
+      const pid = readFileSync(join(fleet, name, 'launch.pid'), 'utf8').trim();
+      if (!/^[1-9][0-9]*$/u.test(pid)) return [];
+      try { process.kill(Number(pid), 0); return []; } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ESRCH') return []; }
+      const id = git(tree, ['rev-parse', '--verify', 'HEAD^{commit}']).trim();
+      return /^[0-9a-f]{40}$/u.test(id) ? [id] : [];
+    } catch { return []; } // no checkout, or its records cannot be read: the clean-up keeps it for that reason
+  }))];
 }

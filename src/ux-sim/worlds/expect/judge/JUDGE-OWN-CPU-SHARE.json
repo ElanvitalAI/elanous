@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-OWN-CPU-SHARE": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Each of the five loops that judge, review and land starts in a launchd job of its own; a refusal, a restart, a stop by the owner and an install never leave a loop without a round or with two that work at once."
+    }
+  }
+}

@@ -641,3 +641,40 @@ test('history versions read many cells in history order through the cell index',
     expect(plan.some(row => row.detail.includes('events_feature_seq'))).toBe(true);
   } finally { db.close(); }
 });
+
+test('bulk history replays pending legacy imports privately and agrees with history', () => {
+  setup();
+  fixture('0.2.9');
+  features.list('0.2.9');
+  const file = join(dir, 'release', '0.2.9', 'checklist.json');
+  const changed = JSON.parse(readFileSync(file, 'utf8')) as Checklist;
+  changed.items[0] = { ...changed.items[0]!, status: 'green', updatedAt: '2099-01-01T00:00:00Z' };
+  changed.items.push({ id: 'NEW', title: 'new', status: 'yellow', updatedAt: '2099-01-01T00:00:00Z', updatedBy: 'legacy' });
+  writeFileSync(file, JSON.stringify(changed));
+  fixture('0.3.0');
+  const before = new Database(join(dir, 'release/features.sqlite'), { readonly: true });
+  const count = (before.query('SELECT count(*) AS n FROM events').get() as { n: number }).n;
+  before.close();
+  const ids = ['L13e', 'NEW', 'missing'];
+  expect([...features.historyVersions(ids)]).toEqual([['NEW', ['0.2.9']], ['L13e', ['0.2.9', '0.3.0']]]);
+  expect([...features.historyVersions(ids)]).toEqual([['NEW', ['0.2.9']], ['L13e', ['0.2.9', '0.3.0']]]);
+  const after = new Database(join(dir, 'release/features.sqlite'), { readonly: true });
+  expect((after.query('SELECT count(*) AS n FROM events').get() as { n: number }).n).toBe(count);
+  after.close();
+  const old = (id: string) => [...new Set(features.history(id).map(row => row.version).reverse())];
+  expect(old('L13e')).toEqual(['0.2.9', '0.3.0']);
+  expect(old('NEW')).toEqual(['0.2.9']);
+  expect(old('missing')).toEqual([]);
+});
+
+test('bulk history handles a new ledger and fails on broken legacy input without writing', () => {
+  setup();
+  expect([...features.historyVersions([])]).toEqual([]);
+  fixture('0.2.9');
+  expect([...features.historyVersions(['L13e', 'missing'])]).toEqual([['L13e', ['0.2.9']]]);
+  const file = join(dir, 'release', '0.2.9', 'checklist.json');
+  writeFileSync(file, '{broken');
+  expect(() => features.historyVersions(['L13e'])).toThrow();
+  fixture('0.2.9');
+  expect([...features.historyVersions(['L13e'])]).toEqual([['L13e', ['0.2.9']]]);
+});

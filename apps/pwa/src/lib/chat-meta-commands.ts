@@ -10,10 +10,11 @@ import { fetchDaemonModelTier, type DaemonHttpConfig } from './model-tier-sync';
 import { isLlmTierProvider, lookupLlmTierSpec } from './model-tier-spec';
 import { handleModelCommand, parseModelCommand } from './chat-model-commands';
 import { handleSessionCommand, parseSessionCommand } from './chat-session-commands';
-import { handleChatPersona } from './chat-persona';
+import { handleChatMemoryless, handleChatPersona } from './chat-persona';
 import { randomId } from './random-id';
 import { harnessAskText } from './chat-harness-ask';
 import { submitGraph } from './intake-front-door-api';
+import { samePane } from '@/lib/desktop-work-embed';
 import { runSkillExec } from './skill-exec-client';
 
 export interface MetaResult {
@@ -23,6 +24,7 @@ export interface MetaResult {
 }
 
 export interface ChatRuntimeContext {
+  personaId?: string;
   client: DaemonClient;
   sessionId: string;
   provider: string;
@@ -132,26 +134,29 @@ export function formatHistoryLines(
     .join('\n');
 }
 
-export const META_COMMANDS: readonly { name: string; description: string }[] = [
-  { name: 'help', description: '이 도움말 보기' },
-  { name: 'session', description: '현재 대화 ID 보기' },
-  { name: 'remaining', description: '계정별 남은 양과 초기화 시각 보기' },
-  { name: 'status', description: '현재 대화·모델·데몬 판·남은 양 보기' },
-  { name: 'fork', description: '현재 대화를 복사해 새 대화로 분기' },
-  { name: 'new', description: '빈 새 대화 열기 (이전 대화는 그대로)' },
-  { name: 'rewind', description: 'N개 사용자 턴 이전으로 분기 (/rewind N)' },
-  { name: 'undo', description: '마지막 사용자 턴 이전으로 분기' },
-  { name: 'budget', description: '이번 달 지출과 알림 기준 보기' },
-  { name: 'history', description: '최근 N개 로컬 대화 요약 (기본 10개, 역할: 앞 80자)' },
-  { name: 'clear', description: '로컬 대화 기록 지우기' },
-  { name: 'sessions', description: '최근 대화 목록 보기 (/sessions [N])' },
-  { name: 'resume', description: '대화 이어가기 (/resume <id 앞자리>)' },
-  { name: 'persona', description: '이 대화의 페르소나 보기·고르기·빼기 (/persona [이름|-])' },
-  { name: 'model', description: '모델 티어 보기·바꾸기 (/model <티어|별칭>)' },
-  { name: 'reasoning', description: '추론 단계 보기·설정 안내 (/reasoning <low|medium|high>)' },
-  { name: 'provider', description: '프로바이더 보기·바꾸기 (/provider next|use <이름>)' },
-  { name: 'wish', description: '소원을 카드로 남기기 (:wish <소원 한 줄> · :wish --pending · :wish --retry <작업 ID>)' },
-  { name: 'run-skill', description: '이름을 댄 스킬 하나 바로 실행 (/run-skill <이름> <할 일>)' },
+export const META_COMMANDS: readonly { name: string; description: string; descriptionKey: string }[] = [
+  { name: 'help', description: '이 도움말 보기', descriptionKey: 'Show command help' },
+  { name: 'permissions', description: '스카이다이브 권한 페이지 열기 (/permissions)', descriptionKey: 'Open the skydive permissions page' },
+  { name: 'session', description: '현재 대화 ID 보기', descriptionKey: 'Show the conversation ID' },
+  { name: 'remaining', description: '계정별 남은 양과 초기화 시각 보기', descriptionKey: 'Show remaining usage and reset times' },
+  { name: 'status', description: '현재 대화·모델·데몬 판·남은 양 보기', descriptionKey: 'Show conversation, model, daemon version and usage' },
+  { name: 'fork', description: '현재 대화를 복사해 새 대화로 분기', descriptionKey: 'Copy this conversation to a new branch' },
+  { name: 'new', description: '빈 새 대화 열기 (이전 대화는 그대로)', descriptionKey: 'Start an empty conversation and keep this one' },
+  { name: 'rewind', description: 'N개 사용자 턴 이전으로 분기 (/rewind N)', descriptionKey: 'Branch before N user turns (/rewind N)' },
+  { name: 'undo', description: '마지막 사용자 턴 이전으로 분기', descriptionKey: 'Branch before the last user turn' },
+  { name: 'budget', description: '이번 달 지출과 알림 기준 보기', descriptionKey: 'Show monthly spending and alert limits' },
+  { name: 'history', description: '최근 N개 로컬 대화 요약 (기본 10개, 역할: 앞 80자)', descriptionKey: 'Summarize recent local conversations' },
+  { name: 'clear', description: '로컬 대화 기록 지우기', descriptionKey: 'Clear local conversation history' },
+  { name: 'sessions', description: '최근 대화 목록 보기 (/sessions [N])', descriptionKey: 'Show recent conversations (/sessions [N])' },
+  { name: 'resume', description: '대화 이어가기 (/resume <id 앞자리>)', descriptionKey: 'Resume a conversation (/resume <ID prefix>)' },
+  { name: 'persona', description: '이 대화의 페르소나 보기·고르기·빼기 (/persona [이름|-])', descriptionKey: 'Show, choose or remove a persona' },
+  { name: '기억없이', description: '«기억 없이» 켜기·끄기·보기 (/기억없이 [켬|끔]) — 켜면 고른 봇의 수첩을 읽지도 쓰지도 않습니다', descriptionKey: 'Toggle memoryless mode on, off or show it' },
+  { name: 'memoryless', description: '«기억 없이» 켜기·끄기·보기 (영문 별칭 /memoryless [on|off])', descriptionKey: 'Toggle memoryless mode (English alias)' },
+  { name: 'model', description: '모델 티어 보기·바꾸기 (/model <티어|별칭>)', descriptionKey: 'Show or change the model tier' },
+  { name: 'reasoning', description: '추론 단계 보기·설정 안내 (/reasoning <low|medium|high>)', descriptionKey: 'Show reasoning level and setup' },
+  { name: 'provider', description: '프로바이더 보기·바꾸기 (/provider next|use <이름>)', descriptionKey: 'Show or switch the provider' },
+  { name: 'wish', description: '소원을 카드로 남기기 (:wish <소원 한 줄> · :wish --pending · :wish --retry <작업 ID>)', descriptionKey: 'Save a wish as a card' },
+  { name: 'run-skill', description: '이름을 댄 스킬 하나 바로 실행 (/run-skill <이름> <할 일>)', descriptionKey: 'Run one named skill with a task' },
 ];
 
 const LOCAL_META_NAMES = ['help', 'session', 'fork', 'budget', 'history', 'clear', 'wish'] as const;
@@ -243,7 +248,7 @@ export const META_HANDLERS: Record<
 > = {
   ':help': async () => ({ text: HELP_TEXT }),
   ':permissions': async () => {
-    if (typeof window !== 'undefined') window.location.assign('/app/skydive-permissions/');
+    if (typeof window !== 'undefined') window.location.assign(samePane('/app/skydive-permissions/'));
     return { text: '스카이다이브 권한 페이지를 열었습니다' };
   },
   ':session': async (_args, ctx) => ({ text: `session = ${ctx.sessionId}` }),
@@ -291,6 +296,8 @@ export const META_HANDLERS: Record<
   ':sessions': async (args, ctx) => handleSessionCommand(parseSessionCommand('sessions', args), ctx),
   ':resume': async (args, ctx) => handleSessionCommand(parseSessionCommand('resume', args), ctx),
   ':persona': async (args, ctx) => ({ text: await handleChatPersona(args, ctx.sessionId, ctx.client, localStorage) }),
+  ':기억없이': async (args, ctx) => ({ text: handleChatMemoryless(args, ctx.sessionId, localStorage) }),
+  ':memoryless': async (args, ctx) => ({ text: handleChatMemoryless(args, ctx.sessionId, localStorage) }),
   ':model': async (args, ctx) => ({ text: await handleModelCommand(parseModelCommand('model', args), ctx) }),
   ':reasoning': async (args, ctx) => ({ text: await handleModelCommand(parseModelCommand('reasoning', args), ctx) }),
   ':provider': async (args, ctx) => ({ text: await handleModelCommand(parseModelCommand('provider', args), ctx) }),

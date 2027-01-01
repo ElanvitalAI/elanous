@@ -1,7 +1,8 @@
 import { collectMachines } from './machine-bundles.js';
+import { inSimScene } from '../kit/sim-scene-mark/index.js';
 import { readBudgetStop, type BudgetStop } from './review-budget.js';
 import { winPolicy, winStore } from './win-real-machine.js';
-import { openCore, coreProofSettled, readReviewProof, reviewScenePass, type ReviewProof } from '../kit/review-loop/proof.js';
+import { openCore, coreProofSettled, readReviewProof, reviewScenePass, legacyReviewSecurityCount, type ReviewProof } from '../kit/review-loop/proof.js';
 import { isUnparsedFailPlaceholder } from '../kit/review-loop/unparsed-placeholder.js';
 import { landGateWaiverFile } from '../kit/review-loop/land-gate-waiver.js';
 import { dispositionSummary, judgeOpCoreWaiver, readOpCoreWaiver, selectOpCoreStamp, recordOpCoreWaiver, type OpCoreScopePolicy, type OpCoreWaiverRow } from './op-core-waiver.js';
@@ -22,7 +23,6 @@ import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { isNonExecutablePath, security4Hits } from '../judge-butler/done-when.js';
 import { DEFAULT_CORE_PATHS } from '../agent-mission/review-depth.js';
-import { legacyReviewSecurityCount } from './land-graph.js';
 import { liveSecurityReviewState } from './security-review-policy.js';
 import type { IdentityMatch, ReceiptKind } from '../kit/receipt-identity/index.js';
 import { createHash } from 'node:crypto';
@@ -381,7 +381,17 @@ let policyCache: {
   policy: ReviewHoldPolicy;
 } | null = null;
 /** The live policy (re-read when the file or the delegation policy it names changes). Throws when unreadable — callers fail closed. */
+/** SCENE-HAS-NO-REVIEW-WINDOW: the sim kernel marks the time a scene runs (src/ux-sim/sim-world/kernel.ts). Inside a scene the shipped
+ *  absence delegation is not read on the wall clock: a scene has no window unless it states one, so its answer never turns when the
+ *  operating window opens or ends (12-30 00:00 KST two scenes went red that way). Operating code outside a scene reads the file as before. */
+const sceneView = (policy: ReviewHoldPolicy): ReviewHoldPolicy => !inSimScene() || !policy.absenceDelegation ? policy
+  : { ...policy, absenceDelegation: { ...policy.absenceDelegation, expiresAt: policy.absenceDelegation.grantedAt } };
+
 export function loadReviewHoldPolicy(path = process.env.ELANOUS_LAND_REVIEW_HOLD_POLICY ?? LAND_REVIEW_HOLD_POLICY_FILE): ReviewHoldPolicy {
+  return sceneView(readReviewHoldPolicyFile(path));
+}
+
+function readReviewHoldPolicyFile(path: string): ReviewHoldPolicy {
   const pStat = statSync(path);
   const statKey = `${pStat.size}:${pStat.mtimeMs}`;
   if (policyCache && policyCache.path === path && policyCache.statKey === statKey) {
@@ -583,6 +593,8 @@ export interface ReviewHoldFacts {
   /** #47545: does this head carry the auto-repair push mark (policy absence_excludes_repair_push)? true · false · null = unreadable ·
    *  absent = unreadable (asked only for a PR with a FAIL on another head inside the absence window — fail closed). */
   readonly repairPush?: () => boolean | null;
+  /** GUARDED-REPAIR: does this head carry the fleet's repair of a guarded pull request (receipt-identity/guarded-mark.ts)? null = unreadable. */
+  readonly guardedRepair?: () => boolean | null;
   /** KEY-CODE-READ-BEFORE-LANDING: did DIRECTOR read exactly this head? Asked only for a file of `director_first` · absent = no. */
   readonly directorRead?: () => boolean;
 }
@@ -599,6 +611,8 @@ export type ReviewAdmission =
   | { readonly admit: false; readonly cls: 'held' | 'review-fail' | 'review-required' | 'receipt-security-repair'; readonly why: string; readonly carried?: CarriedReceipt;
       /** LAND-SINGLE-RESPECTS-HOLDS: review-required because an earlier head's FAIL left core open and this head has no verdict yet. */
       readonly openCore?: true;
+      /** FAIL-NEVER-HIDDEN-BY-RECEIPT: review-required because a FAIL of this very diff could not be counted and is read once more. */
+      readonly uncountedFail?: true;
       /** OP-WAIVER-CORE-SCOPE: why the OP stamp on this head did not cover its FAIL. */
       readonly opCoreRefused?: string;
     };
@@ -633,9 +647,18 @@ export function securityNotApplicable(files: readonly string[], policy: Pick<Rev
 }
 
 /** Does this PR need a clearing review before it lands? */
-export function reviewRequired(f: Pick<ReviewHoldFacts, 'pregateSecurity' | 'files' | 'postLand' | 'now'> & Partial<Pick<ReviewHoldFacts, 'head' | 'reviews' | 'repairPush'>>, policy: ReviewHoldPolicy): string | null {
-  return securityReviewRequired(f, policy) ?? gateCodeNeed(f.files, policy) ?? reviewFirstNeed(f.files, policy) ?? repairPushNeed(f, policy)
+export function reviewRequired(f: Pick<ReviewHoldFacts, 'pregateSecurity' | 'files' | 'postLand' | 'now'> & Partial<Pick<ReviewHoldFacts, 'head' | 'reviews' | 'repairPush' | 'guardedRepair'>>, policy: ReviewHoldPolicy): string | null {
+  return securityReviewRequired(f, policy) ?? gateCodeNeed(f.files, policy) ?? reviewFirstNeed(f.files, policy) ?? guardedRepairNeed(f, policy) ?? repairPushNeed(f, policy)
     ?? (docsOnly(f.files, policy) ? null : absenceExpiredNeed(f.now ?? Date.now(), policy));
+}
+
+/** GUARDED-REPAIR (DIRECTOR 12-31): «a head repaired that way needs a new review». Earlier clears and waivers do not reach it (receipt-identity). Only a
+ *  pull request with a guarded file is asked; a mark that cannot be read there needs the review too. */
+export function guardedRepairNeed(f: Pick<ReviewHoldFacts, 'files'> & Partial<Pick<ReviewHoldFacts, 'guardedRepair'>>, policy: Pick<ReviewHoldPolicy, 'budgetSpentExcept'>): string | null {
+  if (!f.guardedRepair || (f.files.length && !security4Hits([...f.files]).length && !f.files.some(file => policy.budgetSpentExcept?.some(x => x.test(file))))) return null;
+  let mark: boolean | null = null;
+  try { mark = f.guardedRepair(); } catch { /* unreadable */ }
+  return mark === false ? null : `review (${mark ? 'the fleet repaired this guarded pull request' : 'whether the fleet repaired this guarded pull request could not be read'})`;
 }
 
 /** #47545 — the proof scene's mutation switches only, never set live: `nullCarriesOutsideWindow` = the r1c rule (an unreadable mark
@@ -967,7 +990,7 @@ function reviewAdmissionOf(f: ReviewHoldFacts, policy: ReviewHoldPolicy): Review
       const why = reads <= reread
         ? `review ${f0.verdict} by ${f0.reviewer} on ${on(f0.head)} — finding count unknown (parse failure / truncated) — re-read this head once (no person) · unknown readings ${reads}/${reread}`
         : `review ${f0.verdict} by ${f0.reviewer} on ${on(f0.head)} — finding count still unknown after ${reads} reading(s) (re-read ${reread}) — delegation judgement list (or a CROWN/OP waiver)`;
-      return { admit: false, cls: reads <= reread ? 'review-required' : 'review-fail', ...(opCoreRefused ? { opCoreRefused } : {}), why: `${why}${need ? ` · ${need}` : ''}`.slice(0, 240), ...(c ? { carried: c } : {}) };
+      return { admit: false, cls: reads <= reread ? 'review-required' : 'review-fail', ...(reads <= reread ? { uncountedFail: true as const } : {}), ...(opCoreRefused ? { opCoreRefused } : {}), why: `${why}${need ? ` · ${need}` : ''}`.slice(0, 240), ...(c ? { carried: c } : {}) };
     }
     // REVIEW-SAME-HEAD-SCOPED-NO-OVERWRITE C2: the refusal names the open must and the review that raised it (the FAIL with an open core
     // when there is one — a later scoped FAIL beside it does not hide the r1 core).
@@ -1553,6 +1576,9 @@ export interface LiveReviewHold {
   /** `alt` = the other same-head receipt dirs (a sibling whose source verifies stands for the security block · RECEIPT-REPAIR-PARK). */
   admission(pr: { readonly number: number; readonly head: string; readonly title: string; readonly labels?: readonly string[]; readonly files: readonly string[] },
     receiptDir: string | null, landHold: string | null, alt?: readonly string[]): ReviewAdmission;
+  /** Does this head wait only for its second reading: an earlier head's FAIL left core open and this head has no verdict yet? The same
+   *  decision as `admission`, asked without its writes (no receipt, no post-check request). A held PR answers no. */
+  awaitsSecondReading(pr: Parameters<LiveReviewHold['admission']>[0], landHold: string | null): boolean;
   fp(pr: { readonly head?: string; readonly files?: readonly string[]; readonly number: number; readonly title: string; readonly labels?: readonly string[] }): string;
 }
 export function createLiveReviewHold(o: {
@@ -1565,6 +1591,8 @@ export function createLiveReviewHold(o: {
   readonly verifiedSmartMergeCarry?: (pr: number, oldHead: string, head: string) => boolean;
   /** #47545: the auto-repair push mark of a head (its commit's trailer · repairPushMarkOf) · true · false · null = unreadable. */
   readonly repairPushMark?: (head: string, policy: ReviewHoldPolicy) => boolean | null;
+  /** GUARDED-REPAIR: the same question for the fleet's repair of a guarded pull request. */
+  readonly guardedRepairMark?: (head: string) => boolean | null;
   readonly onReceiptSecurity?: (pr: number, head: string, result: ReceiptSecurityRecovered | ReceiptSecurityRepair) => void;
   /** RECEIPT-REPAIR-PARK: the park book (absent = never park) ⊕ the parked sink (called once when a head is parked). */
   readonly repairPark?: RepairParkStore;
@@ -1593,12 +1621,33 @@ export function createLiveReviewHold(o: {
     return windows;
   }
   const pol = o.policy ?? (() => loadReviewHoldPolicy());
+  const factsOf = (pr: Parameters<LiveReviewHold['admission']>[0], landHold: string | null, policy: ReviewHoldPolicy, postLand: boolean, pregateSecurity: PregateSecurity): ReviewHoldFacts => ({
+    pr: pr.number, head: pr.head, title: pr.title, labels: pr.labels ?? [], files: pr.files, landHold,
+    // No receipt named = unreadable (fail closed): the land graph waits on the receipt before it reads this anyway.
+    pregateSecurity,
+    postLand,
+    reviews: reviews(pr.number), waivers: readReviewWaivers(o.stateRoot, policy, pr.number),
+    gateWaiver: () => { const n = landGateWaiverFile(pr.number, pr.head); return existsSync(join(o.configRoot, 'review-results', n)) ? n : null; },
+    ...(o.onPostCheck ? { budgetStop: () => readBudgetStop(o.configRoot, pr.number, pr.head) } : {}),
+    opCoreWaiver: carries => selectOpCoreStamp(reviews.coreStamps(pr.number), carries),
+    carries: (kind, old) => o.carries(kind, old, pr.head, pr.number),
+    ...(o.repairPushMark ? { repairPush: () => o.repairPushMark!(pr.head, policy) } : {}),
+    ...(o.guardedRepairMark ? { guardedRepair: () => o.guardedRepairMark!(pr.head) } : {}),
+    ...(o.directorRead ? { directorRead: () => o.directorRead!(pr.number, pr.head) } : {}),
+    ...(o.nowIso ? { now: Date.parse(o.nowIso()) } : {}),
+  });
+  const postLandNow = () => (o.postLand ?? (() => liveSecurityReviewState(new Date()).advisory))();
   return {
+    awaitsSecondReading(pr, landHold) {
+      const policy = pol();
+      const a = reviewAdmission(factsOf(pr, landHold, policy, postLandNow(), 'unreadable'), policy);
+      return !a.admit && a.cls === 'review-required' && a.openCore === true;
+    },
     admission(pr, receiptDir, landHold, alt = []) {
       try { collectMachines(o.stateRoot, pr, windowsGate().applies(pr.files)); }
       catch (error) { console.error('Machine bundle intake failed', error); }
       const policy = pol();
-      const postLand = (o.postLand ?? (() => liveSecurityReviewState(new Date()).advisory))();
+      const postLand = postLandNow();
       // LESS-TESTS-MEANS-FEWER-CHECKS: a file of the product beside them let a PR drop its checks unseen (12-24: none of three such PRs was read here).
       const proofs = pr.files.filter(isProofPath);
       if (proofs.length) {
@@ -1615,6 +1664,18 @@ export function createLiveReviewHold(o: {
           if (!ruled) return { admit: false, cls: 'review-required', why: `LAND-WEAKER-TESTS-WAIT: ${reason} — awaiting named exact-head ruling` };
         }
       }
+      const asked = (pregateSecurity: PregateSecurity, more: Partial<ReviewHoldFacts> = {}): ReviewAdmission =>
+        reviewAdmission({ ...factsOf(pr, landHold, policy, postLand, pregateSecurity), ...more }, policy);
+      // FAIL-NEVER-HIDDEN-BY-RECEIPT (12-28): a receipt whose security record cannot be read answered `receipt-security-repair` before the reviews were
+      // asked, and the fast lane boards every answer but `held` and `review-fail`: a core FAIL on file rode. The FAIL is the answer; the repair
+      // of the receipt is named beside it. Without an open FAIL the answer is the repair, as before. (Whether DIRECTOR has read the code does
+      // not change what the review said, so that hold does not stand in front of the FAIL here.)
+      const repairOr = (why: string): ReviewAdmission => {
+        const f = asked('unreadable', { directorRead: () => true });
+        if (f.admit || (openReviewMust(f) === null && !f.uncountedFail)) return { admit: false, cls: 'receipt-security-repair', why };
+        if (f.carried) try { o.onCarried?.(pr.number, pr.head, f.carried); } catch (e) { console.error('Carried review observation failed', e); }
+        return { ...f, why: `${f.why} · receipt: ${why}` };
+      };
       let security: PregateSecurity = 'unreadable';
       if (receiptDir) {
         const parkAfter = policy.securityRepairParkAfter ?? 0;
@@ -1625,7 +1686,7 @@ export function createLiveReviewHold(o: {
         if (book && parked && repairParked(parked, pr.head, source) && !(postLand && parked.why === SECURITY_BLOCK_MISSING)) {
           const mark = heldMark(pr, policy);
           if (mark || landHold) return { admit: false, cls: 'held', why: `Held (${mark ?? landHold})` };
-          return { admit: false, cls: 'receipt-security-repair', why: parkedRepairWhy(parked) };
+          return repairOr(parkedRepairWhy(parked));
         }
         const verifyOne = (dir: string): ReceiptSecurityVerification => {
           const verified = verifyReceiptSecurity(dir, pr.number, o.fetchReceiptSource, { securityOptional: postLand });
@@ -1664,25 +1725,12 @@ export function createLiveReviewHold(o: {
           }
           const mark = heldMark(pr, policy);
           if (mark || landHold) return { admit: false, cls: 'held', why: `Held (${mark ?? landHold})` };
-          return { admit: false, cls: 'receipt-security-repair', why };
+          return repairOr(why);
         }
         if (book && parked) book.set(pr.number, null);
         security = verification.security;
       }
-      const a = reviewAdmission({
-        pr: pr.number, head: pr.head, title: pr.title, labels: pr.labels ?? [], files: pr.files, landHold,
-        // No receipt named = unreadable (fail closed): the land graph waits on the receipt before it reads this anyway.
-        pregateSecurity: security,
-        postLand,
-        reviews: reviews(pr.number), waivers: readReviewWaivers(o.stateRoot, policy, pr.number),
-        gateWaiver: () => { const n = landGateWaiverFile(pr.number, pr.head); return existsSync(join(o.configRoot, 'review-results', n)) ? n : null; },
-        ...(o.onPostCheck ? { budgetStop: () => readBudgetStop(o.configRoot, pr.number, pr.head) } : {}),
-        opCoreWaiver: carries => selectOpCoreStamp(reviews.coreStamps(pr.number), carries),
-        carries: (kind, old) => o.carries(kind, old, pr.head, pr.number),
-        ...(o.repairPushMark ? { repairPush: () => o.repairPushMark!(pr.head, policy) } : {}),
-        ...(o.directorRead ? { directorRead: () => o.directorRead!(pr.number, pr.head) } : {}),
-        ...(o.nowIso ? { now: Date.parse(o.nowIso()) } : {}),
-      }, policy);
+      const a = asked(security);
       if (a.carried) try { o.onCarried?.(pr.number, pr.head, a.carried); } catch { /* observation only */ }
       if (a.admit && a.via === 'post-check') {
         try { o.onPostCheck!(pr.number, pr.head); }

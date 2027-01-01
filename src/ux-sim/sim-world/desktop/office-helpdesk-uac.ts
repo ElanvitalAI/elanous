@@ -26,7 +26,7 @@ function fixture() {
     },
   });
   const step = (pc = 'fixture-elevated'): OfficeStep => ({ pc, step: 'fixture-step', ref: { run: 'fixture-run', node: 'windows', graph: 'office' } });
-  const reply = (pc = 'fixture-elevated') => ({ runId: 'fixture-run', pc, step: 'fixture-step' });
+  const reply = (pc = 'fixture-elevated') => ({ runId: 'fixture-run', pc, step: 'fixture-step', handoffId: [...cards.values()][0]?.targets.find(t => t.pc === pc)?.handoffId ?? '' });
   return { runner, cards, events, resumed, aborted, step, reply,
     setReady: (value: boolean) => { ready = value; },
     expire: () => { now = Math.max(...timers.map(t => t.ms)); for (const t of timers) if (!t.cancelled) t.callback(); },

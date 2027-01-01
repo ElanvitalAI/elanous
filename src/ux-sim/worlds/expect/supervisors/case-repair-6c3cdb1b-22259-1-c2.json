@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-6C3CDB1B-22259-1-C2": {
+      "expect": "green",
+      "reason": "Installed executable studio discovery reaches isolated activation.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: browser
+scenarios:
+  - id: BROWSER-NOTES-AND-KOREAN
+    module: src/ux-sim/sim-world/browser/BROWSER-NOTES-AND-KOREAN.ts

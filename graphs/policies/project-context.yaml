@@ -15,9 +15,16 @@ project_context:
     - CLAUDE.local.md
     - CONTEXT-INDEX.md
     - context/CONTEXT-INDEX.md
+    - STATE.md
   # The project's context folder (relative). It is registered as project knowledge automatically: its files are retrieved per turn.
   context_folder: context
+  # The folder's state note (relative) updated at the end of every work step so any new chat or AI brain can continue.
+  state_file: STATE.md
   # Characters at most from one instruction file (the rest is cut with a marker).
   max_instruction_chars: 12000
+  # Characters at most in the state note.
+  max_state_chars: 8000
+  # Recent work steps kept in the state note.
+  max_state_steps: 5
   # Evidence rows kept per project (<config>/projects/<id>/context-reads.jsonl) — the oldest are dropped past this.
   max_read_rows: 500

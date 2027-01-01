@@ -1,0 +1,124 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:net';
+import { mkdirSync, renameSync, rmdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { Command } from 'commander';
+import { registerDeviceCommands } from '../../../cli/device-cli.js';
+import { DecisionLedger } from '../../../decisions/decision-ledger.js';
+import { deviceLine, type LineNews } from '../../../device-door/device-line.js';
+import { createDeviceDoor } from '../../../device-door/door.js';
+import { createDeviceList, doorKeys, rightsFor } from '../../../device-door/device-list.js';
+import { createElanousSources } from '../../../device-door/elanous-sources.js';
+import { createHouseDevices } from '../../../device-door/house-devices.js';
+import { ExecRequestRunner } from '../../../exec-requests/runner.js';
+import { ExecRequestStore } from '../../../exec-requests/store.js';
+import { simWorldFailure, type SimWorldScenario } from '../types.js';
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [{
+  id: 'HOST-REPORTS-LOST-SCREEN-DETAILS',
+  title: 'The host sees a connected screen and its loss',
+  async run(ctx) {
+    const root = join(ctx.universeRoot, 'host-lost-screen');
+    const port = await new Promise<number>((resolve, reject) => { const s = createServer(); s.on('error', reject); s.listen(0, '127.0.0.1', () => { const n = (s.address() as { port: number }).port; s.close(() => resolve(n)); }); });
+    const runner = new ExecRequestRunner({ root, store: new ExecRequestStore(root), graphs: async () => [], plan: async () => [] });
+    // source: #62833 — distinguish the door's observed loss time from the device list's clock.
+    const newHouse = () => createHouseDevices({ dir: root, root, runner: () => runner, ledger: new DecisionLedger({ stateDir: root }), federation: () => false, platform: 'darwin', network: async () => ({ id: 'home', address: '127.0.0.1' }), faces: () => 'home', port, now: () => Date.now() - 10_000 });
+    let house = newHouse();
+    const call = async (method: string, path: string, body?: unknown) => { const r = await house.handle(new Request(`http://localhost/v1/house-devices${path}`, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })); return { status: r.status, body: await r.json() as Record<string, unknown> }; };
+    const cli = async (...words: string[]) => { const out: string[] = []; const p = new Command().exitOverride(); registerDeviceCommands(p, { call, out: (s) => out.push(s), fail: (s) => { throw new Error(s); } }); await p.parseAsync(['device', ...words], { from: 'user' }); return out.join('\n'); };
+    const wait = async <T>(f: () => T | undefined | false, what: string): Promise<T> => { for (let i = 0; i < 500; i++) { const v = f(); if (v) return v; await Bun.sleep(10); } throw new Error(`expected ${what}, observed timeout`); }; // wait-reason: local encrypted device handshake
+    let stop: (() => void) | undefined;
+    try {
+      createDeviceList(root).add('Old screen', 'appletv', rightsFor('appletv'));
+      const old = await cli('list');
+      assert.match(old, /Old screen \(appletv\).* · away since \d{4}-\d\d-\d\dT/, `expected previously unobserved Old screen away since first observation, observed ${old}`);
+      assert.doesNotMatch(old, /connection unknown/, `expected no unknown device status, observed ${old}`);
+      await cli('on');
+      const news: LineNews[] = []; const line = deviceLine({ address: `127.0.0.1:${port}`, kind: 'appletv', name: 'Bar tablet', news: (m) => news.push(m) }); stop = line.stop;
+      const digits = await wait(() => news.find((m) => m.k === 'digits'), 'joining digits');
+      await cli('accept', digits.digits);
+      await wait(() => news.find((m) => m.k === 'welcome'), 'welcome');
+      const connected = await cli('list');
+      assert.match(connected, /Bar tablet \(appletv\).* · connected/, `expected connected Bar tablet, observed ${connected}`);
+      line.stop(); stop = undefined;
+      let away = '';
+      for (let i = 0; i < 500; i++) { away = await cli('list'); if (/Bar tablet \(appletv\).* · away since /u.test(away)) break; await Bun.sleep(10); } // wait-reason: local socket close delivery
+      assert.match(away, /Bar tablet \(appletv\).* · away since \d{4}-\d\d-\d\dT/, `expected away Bar tablet and timestamp, observed ${away}`);
+      house.stop(); house = newHouse();
+      const afterRestart = await cli('list');
+      assert.equal(afterRestart, away, `expected exact away timestamp after restart, observed ${afterRestart}`);
+      const barId = createDeviceList(root).list().find((d) => d.name === 'Bar tablet')!.id, saved = join(root, 'device-connections', `${barId}.json`), moved = `${saved}.saved`;
+      renameSync(saved, moved); mkdirSync(saved);
+      try { assert.throws(() => createDeviceList(root).connections.get(barId), 'expected an unreadable connection state to fail, not appear as unknown'); }
+      finally { rmdirSync(saved); renameSync(moved, saved); }
+      await cli('on');
+      const reopened = await cli('list');
+      assert.equal(reopened, away, `expected exact away timestamp after reopening the door, observed ${reopened}`);
+      await noticeScene(join(ctx.universeRoot, 'notices'));
+      return { ok: true };
+    } catch (error) { return simWorldFailure(error instanceof Error ? error.stack ?? error.message : String(error)); }
+    finally { stop?.(); house.stop(); }
+  },
+}];
+
+async function noticeScene(root: string): Promise<void> {
+  mkdirSync(join(root, 'device-door'), { recursive: true });
+  writeFileSync(join(root, 'device-door', 'can-do.json'), JSON.stringify({ guests: true }), { mode: 0o600 });
+  let now = 1_700_000_000_000; // not-policy: a fixed synthetic clock
+  const notices: string[] = [], runner = new ExecRequestRunner({ root, store: new ExecRequestStore(root), graphs: async () => [], plan: async () => [] });
+  const sources = createElanousSources({ root, configDir: root, runner, ledger: new DecisionLedger({ stateDir: root }), sendPush: async (payload) => { notices.push(payload.body ?? ''); return { attempted: 1, delivered: 1, removed: 0, errors: [] }; } });
+  const old = createDeviceList(root, () => now).add('Old screen', 'appletv', rightsFor('appletv'))!;
+  const keys = await doorKeys(root), newDoor = () => createDeviceDoor({ keys, devices: createDeviceList(root, () => now), now: () => now, lookMs: 15, sources });
+  let door = newDoor();
+  const port = door.listen('127.0.0.1', 0), stops: (() => void)[] = [];
+  assert.deepEqual(door.connection(old.id), { connected: false, awaySince: '2023-11-14T22:13:20.000Z' }, 'expected unobserved screen away from first observation');
+  const wait = async <T>(f: () => T | undefined | false, what: string): Promise<T> => { for (let i = 0; i < 500; i++) { const v = f(); if (v) return v; await Bun.sleep(10); } throw new Error(`expected ${what}, observed timeout`); }; // wait-reason: local device handshake and polling
+  const start = async (name: string, decide = false) => {
+    const news: LineNews[] = [], line = deviceLine({ address: `127.0.0.1:${port}`, kind: 'appletv', name, news: (m) => news.push(m) }); stops.push(line.stop);
+    const digits = await wait(() => news.find((m) => m.k === 'digits'), `${name} digits`);
+    assert.equal(door.accept(digits.digits, decide ? { may: ['see', 'decide'], titles: true, answers: true } : {}).ok, true);
+    await wait(() => news.find((m) => m.k === 'welcome'), `${name} welcome`);
+    const keep = await wait(() => news.find((m) => m.k === 'keep'), `${name} key`);
+    return { line, news, kept: keep.kept };
+  };
+  try {
+    let host = await start('Host phone', true); const bar = await start('Bar tablet'); let hall = await start('Hall screen');
+    bar.line.stop(); await wait(() => door.connection(bar.kept.id).connected === false, 'bar disconnect');
+    now += 29_999; await Bun.sleep(80); assert.deepEqual(notices, [], `expected no notice before 30 seconds, observed ${JSON.stringify(notices)}`);
+    now += 1; await wait(() => notices.length > 0, 'one notice at 30 seconds');
+    assert.deepEqual(notices, ['Bar tablet has disconnected.'], `expected one named notice, observed ${JSON.stringify(notices)}`);
+    const hostWork = await wait(() => host.news.filter((m): m is Extract<LineNews, { k: 'work' }> => m.k === 'work').find((m) => m.list.some((w) => w.name === 'Bar tablet has disconnected.')), 'host device list entry');
+    assert.equal(hostWork.list.filter((w) => w.name === 'Bar tablet has disconnected.').length, 1, `expected exactly one Bar tablet host entry, observed ${JSON.stringify(hostWork.list)}`);
+    now += 10_000; await Bun.sleep(80); assert.deepEqual(notices, ['Bar tablet has disconnected.'], `expected no repeated notice, observed ${JSON.stringify(notices)}`);
+    host.line.stop(); hall.line.stop(); door.close(); door = newDoor(); door.listen('127.0.0.1', port);
+    const reconnect = async (kept: typeof bar.kept, name: string) => { const news: LineNews[] = [], line = deviceLine({ address: `127.0.0.1:${port}`, kind: 'appletv', name, kept, news: (m) => news.push(m) }); stops.push(line.stop); await wait(() => news.find((m) => m.k === 'welcome'), `${name} returns after restart`); return { line, news, kept }; };
+    host = await reconnect(host.kept, 'Host phone'); hall = await reconnect(hall.kept, 'Hall screen');
+    await wait(() => host.news.some((m) => m.k === 'work' && m.list.some((w) => w.name === 'Bar tablet has disconnected.')), 'restored host list entry');
+    await Bun.sleep(80); assert.deepEqual(notices, ['Bar tablet has disconnected.'], `expected no repeated notice after restart, observed ${JSON.stringify(notices)}`);
+    const backNews: LineNews[] = [], back = deviceLine({ address: `127.0.0.1:${port}`, kind: 'appletv', name: 'Bar tablet', kept: bar.kept, news: (m) => backNews.push(m) }); stops.push(back.stop);
+    await wait(() => backNews.find((m) => m.k === 'welcome'), 'bar reconnect');
+    await wait(() => { const last = host.news.filter((m): m is Extract<LineNews, { k: 'work' }> => m.k === 'work').at(-1); return last && !last.list.some((w) => w.name === 'Bar tablet has disconnected.'); }, 'host list entry removed');
+    assert.equal(door.end(hall.kept.id), true, 'expected host to end Hall screen');
+    now += 30_000; await Bun.sleep(80); // wait-reason: let the real door tick after the synthetic threshold
+    assert.deepEqual(notices, ['Bar tablet has disconnected.'], `expected no notice for host-ended Hall screen, observed ${JSON.stringify(notices)}`);
+    const afterEnd = host.news.filter((m): m is Extract<LineNews, { k: 'work' }> => m.k === 'work').at(-1);
+    assert.ok(afterEnd && !afterEnd.list.some((w) => w.name === 'Hall screen has disconnected.'), `expected no host entry for ended Hall screen, observed ${JSON.stringify(afterEnd)}`);
+    const extra = [];
+    for (let i = 0; i < 7; i++) extra.push(await start(`Extra screen ${i + 1}`)); // not-policy: seven extras make nine connected devices
+    const allAway = [{ line: host.line, kept: host.kept }, { line: back, kept: bar.kept }, ...extra];
+    assert.equal(allAway.length, 9, `expected nine connected devices, observed ${allAway.length}`);
+    assert.ok(allAway.every((d) => door.connection(d.kept.id).connected === true), 'expected all nine devices connected before simultaneous loss');
+    for (const device of allAway) device.line.stop();
+    await wait(() => allAway.every((d) => door.connection(d.kept.id).connected === false), 'all nine devices away');
+    now += 30_000; await wait(() => notices.length === 2, 'one aggregate notice');
+    assert.deepEqual(notices, ['Bar tablet has disconnected.', '모든 화면이 끊겼습니다'], `expected one aggregate notice and none for ended Hall screen, observed ${JSON.stringify(notices)}`);
+    now += 40_000; await Bun.sleep(80); // wait-reason: let the real door tick again during the same outage
+    assert.deepEqual(notices, ['Bar tablet has disconnected.', '모든 화면이 끊겼습니다'], `expected one Korean aggregate notice for nine devices without repeats, observed ${JSON.stringify(notices)}`);
+    const again = async (kept: typeof bar.kept, name: string) => { const news: LineNews[] = [], line = deviceLine({ address: `127.0.0.1:${port}`, kind: 'appletv', name, kept, news: (m) => news.push(m) }); stops.push(line.stop); await wait(() => news.find((m) => m.k === 'welcome'), `${name} returns`); return line; };
+    await again(host.kept, 'Host phone'); const ordinary = await again(bar.kept, 'Bar tablet');
+    writeFileSync(join(root, 'device-door', 'can-do.json'), JSON.stringify({ guests: false }));
+    ordinary.stop(); await wait(() => door.connection(bar.kept.id).connected === false, 'ordinary-day disconnect');
+    now += 30_000; await Bun.sleep(80);
+    assert.deepEqual(notices, ['Bar tablet has disconnected.', '모든 화면이 끊겼습니다'], `expected no ordinary-day notice, observed ${JSON.stringify(notices)}`);
+  } finally { for (const stop of stops.reverse()) stop(); door.close(); }
+}

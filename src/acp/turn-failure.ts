@@ -5,8 +5,9 @@ import { RequestError } from '@agentclientprotocol/sdk';
 import { redactSecretText } from '../debug/log.js';
 import { classifyError } from '../session-runtime/retry-policy.js';
 
-export const TURN_FAILURE_KINDS = ['not-open', 'code-not-allowed', 'code-spent', 'code-ended', 'not-allowed', 'spent', 'sign-in', 'busy', 'offline', 'too-long', 'blocked', 'unknown'] as const;
-export type TurnFailureKind = typeof TURN_FAILURE_KINDS[number];
+import type { TurnFailureKind } from './turn-failure-words.js';
+export { TURN_FAILURE_KINDS } from './turn-failure-words.js';
+export type { TurnFailureKind } from './turn-failure-words.js';
 
 /** The relay behind a code (a class, a shared grant) names its refusals (kit/compute-grant/llm-relay.ts). Only these speak of a code. */
 const RELAY: Readonly<Record<string, TurnFailureKind>> = {

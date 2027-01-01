@@ -59,7 +59,7 @@ export interface CopilotReceipt {
 export type CopilotEventBody =
   | { readonly type: 'goal'; readonly goal: string; readonly workdir: string; readonly git: boolean; readonly mode: string; readonly bodies?: readonly CopilotBodyId[]; readonly project?: string }
   | { readonly type: 'clarified'; readonly doneWhen: readonly CopilotCheck[]; readonly deliverable: string; readonly constraints: readonly string[] }
-  | { readonly type: 'needs-you'; readonly card: string | null; readonly questions: readonly string[]; readonly why: string }
+  | { readonly type: 'needs-you'; readonly card: string | null; readonly questions: readonly string[]; readonly choices?: readonly (readonly string[])[]; readonly why: string }
   | { readonly type: 'answered'; readonly card: string | null; readonly answers: Readonly<Record<string, string>> }
   | { readonly type: 'plan'; readonly round: number; readonly parts: readonly CopilotPart[] }
   | { readonly type: 'part-assigned'; readonly part: string; readonly body: CopilotBodyId; readonly via: CopilotVia; readonly attempt: number; readonly reason: string; readonly supplyPct: number | null }

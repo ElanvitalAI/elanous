@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-6CF0AC4566FE8B15B7648940-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Mixed capsule entries complete independently through a symlinked state directory."
+    }
+  }
+}

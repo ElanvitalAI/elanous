@@ -1,0 +1,99 @@
+/* PHONE-APP-B — the chat at phone width: a head line with the title, large letters, the person's words in a bubble and the answer on the
+   page. Everything is held by [data-phone-chat] and the width, so a wide window keeps its look.
+   Inside the phone app the page fills the whole pane, also under the clock column and the home bar; the app says how much room those take:
+   --phone-side (the column), --phone-head-room (its buttons over the head line), --phone-below (the home bar). */
+[data-elanous-phone-name] { display: none; }
+
+@media (max-width: 640px) {
+  [data-phone-chat] { padding-bottom: max(0px, calc(var(--phone-below, 0px) - 1rem)); background: var(--background); }
+
+  [data-phone-chat] [data-elanous-mobile-chat-status] {
+    min-height: 3.5rem;
+    border-bottom: 0;
+    padding-left: 1.25rem;
+    padding-right: max(0.75rem, var(--phone-side, 0px), var(--phone-head-room, 0px));
+  }
+  [data-phone-chat] [data-elanous-chat-title] { font-size: 1.125rem; line-height: 1.5rem; }
+
+  [data-phone-chat] [data-elanous-chat-history] { padding-right: max(0px, calc(var(--phone-side, 0px) - 0.25rem)); }
+  [data-phone-chat] [data-elanous-message] { padding-inline: 1.25rem 1rem; }
+  [data-phone-chat] [data-elanous-message='user'] > div {
+    max-width: 88%;
+    border-radius: 18px;
+    padding: 0.375rem 1rem;
+    background: color-mix(in srgb, var(--link) 10%, var(--background));
+  }
+  /* The time of a person's own words says nothing here; an answer keeps its model and why it stopped. */
+  [data-phone-chat] [data-elanous-message='user'] > div > div:last-child:not(:only-child) { display: none; }
+  [data-phone-chat] :is([data-elanous-message-body], [data-elanous-message='user'] > div),
+  [data-phone-chat] :is([data-elanous-message-body], [data-elanous-message='user'] > div) .prose { font-size: 1.0625rem; line-height: 1.625rem; }
+  [data-phone-chat] [data-elanous-message] :is(p, li, summary, button, table, code, .text-xs, .text-sm):not([data-elanous-html-card] *) { font-size: max(1rem, 1em); }
+  [data-phone-chat] [data-elanous-message] .prose :is(p, li) { font-size: inherit; line-height: inherit; }
+  [data-phone-chat] [data-elanous-phone-name] { display: flex; }
+  [data-phone-chat] [data-elanous-chat-empty] { padding-right: max(1.25rem, var(--phone-side, 0px)); }
+  [data-phone-chat] [data-elanous-chat-empty] :is(p, code) { font-size: 1rem; line-height: 1.5rem; }
+  [data-phone-chat] [data-elanous-chat-empty] p.text-lg { font-size: 1.375rem; line-height: 1.875rem; }
+
+  [data-phone-chat] div.border-t:has([data-elanous-composer]) { border-top-width: 0; }
+  [data-phone-chat] textarea { font-size: 1rem; }
+  /* One row: +, the words, @, the microphone, send. The rest of the tools stand behind «+» with their names. */
+  [data-phone-chat] [data-elanous-composer-row] textarea::placeholder { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  [data-phone-chat] [data-elanous-composer-row] [data-elanous-dictation] > button { width: 38px; height: 44px; margin-bottom: 0.375rem; padding: 0; color: var(--muted-foreground); }
+  [data-phone-chat] [data-elanous-composer-row] [data-elanous-dictation] > button svg { width: 24px; height: 24px; }
+  [data-phone-chat] [data-elanous-dictation-notice] { left: auto; right: -56px; }
+  [data-phone-chat] [data-elanous-composer-more] :is(button, a) { display: flex; width: 100%; height: auto; min-height: 48px; align-items: center; justify-content: flex-start; gap: 0.75rem; border-radius: 12px; padding: 0 0.75rem; font-size: 1rem; color: var(--foreground); }
+  [data-phone-chat] [data-elanous-composer-more] :is(button, a) svg { width: 22px; height: 22px; flex: none; }
+  [data-phone-chat] [data-elanous-composer-more] > button:not(:first-child)::after { content: attr(aria-label); }
+
+  /* The parts of an answer. */
+  [data-phone-chat] [data-elanous-next] { flex-flow: row wrap; gap: 0.5rem; }
+  [data-phone-chat] [data-elanous-next-line] { min-height: 44px; padding-inline: 1rem; background: var(--card); }
+  [data-phone-chat] .prose ul:has(> [data-elanous-step]) { list-style: none; margin: 0.75rem 0; padding: 0.375rem 1rem; border: 1px solid var(--border); border-radius: 12px; background: var(--card); }
+  [data-phone-chat] .prose [data-elanous-step] { display: flex; min-height: 44px; margin: 0; padding: 0; align-items: center; gap: 0.75rem; }
+  [data-phone-chat] .prose tr:has(> td:first-child > strong:only-child) > td { background: color-mix(in srgb, var(--link) 8%, transparent); }
+
+  /* Keeping an answer in Saved has its own place in the menu; under every answer of a phone it only takes a row (CEO 12-29). */
+  [data-phone-chat] [data-el='chat.keep-answer'] { display: none; }
+
+  /* A finger scrolls; the bar of a mouse only takes room. */
+  [data-phone-chat] [data-elanous-chat-history] [data-slot='scroll-area-scrollbar'] { display: none; }
+
+  /* «Edit and restart from here» stands under the last words of the person only. Never by :hover: a phone takes the first touch for the look
+     and a button inside the words needs a second one. */
+  @media (hover: none) {
+    [data-phone-chat] .group\/said [data-elanous-edit-from-here] { margin-block: -0.625rem; opacity: 0; pointer-events: none; }
+    [data-phone-chat] .group\/said:not(:has(~ .group\/said [data-elanous-edit-from-here])) [data-elanous-edit-from-here],
+    [data-phone-chat] .group\/said [data-elanous-edit-from-here]:focus-visible { margin-block: 0; opacity: 1; pointer-events: auto; }
+  }
+
+  /* The list is a page: its rows keep clear of the clock column, its first row of the app's buttons. */
+  [data-phone-chat] [data-elanous-list-page] { padding: 0 max(0px, calc(var(--phone-side, 0px) - 0.5rem)) var(--phone-below, 0px) 0.5rem; }
+  [data-phone-chat] [data-elanous-list-page] nav > div:first-child { border-bottom: 0; }
+  [data-phone-chat] [data-elanous-list-page] input { font-size: 1rem; }
+  [data-phone-chat] [data-elanous-list-door] { font-size: 1.0625rem; }
+  [data-phone-chat] [data-elanous-list-page] [data-elanous-list-head] { padding-right: max(0px, calc(var(--phone-head-room, 0px) - var(--phone-side, 0px))); }
+  [data-phone-chat] [data-elanous-list-page] [data-elanous-list-new] { min-height: 2.75rem; font-size: 1rem; }
+  [data-phone-chat] [data-elanous-list-page] [data-elanous-row-count] { display: none; }
+  /* The question of the chat, clear of the same column. */
+  [data-phone-chat] [data-el='tool-approval.card'] :is(p, button) { font-size: 1rem; line-height: 1.5rem; }
+  [data-phone-chat] [data-el='tool-approval.plain'] { font-size: 1.0625rem; }
+  [data-phone-chat] :is([data-el='tool-approval.card'], [data-el='tool-approval.interrupted']) { margin-right: max(1rem, var(--phone-side, 0px)); }
+  [data-phone-chat] [data-elanous-list-page] :is([data-el='tool-approval.card'], [data-elanous-list-question] section) { margin-inline: 0.25rem; margin-bottom: 0.5rem; }
+  #chat-conversation-drawer nav[aria-label] li > button:first-child > span:first-child { font-size: 1rem; line-height: 1.5rem; }
+  #chat-conversation-drawer nav[aria-label] li > button:first-child > span + span { font-size: 0.8125rem; }
+}
+
+/* A finger presses «…» of a row, on the list page and beside the chat. */
+[data-phone-chat] [data-elanous-conversation-menu-toggle] { top: 0.375rem; right: 0; display: inline-flex; width: 2.75rem; height: 2.75rem; align-items: center; justify-content: center; }
+[data-phone-chat] li:has(> [data-elanous-conversation-menu-toggle]) > button:first-child { padding-right: 2.75rem; }
+/* Its menu: every press as high as a finger, the words as large as the names of the chats. */
+[data-phone-chat] [data-elanous-conversation-menu] :is(button, summary, input) { min-height: 2.75rem; min-width: 2.75rem; }
+@media (max-width: 640px) { [data-phone-chat] [data-elanous-conversation-menu] { font-size: 1rem; } [data-phone-chat] [data-elanous-conversation-menu] input { font-size: 1rem; } }
+
+/* Inside the phone app: its own buttons take the place of the web ones, and a preview label says nothing to a person who was given an app. */
+[data-phone-app] :is([data-elanous-web-only], [data-el='chat.keep-answer'], [data-elanous-app-page] [data-elanous-instant-app-close]),
+[data-phone-app] [data-el='shell.maturity'].absolute,
+/* The app has its own round «new chat», on every page. */
+[data-phone-app] :is([data-elanous-list-page], [data-elanous-list-beside]) [data-elanous-list-new] { display: none; }
+/* An app that runs has the head line of the phone app; its own line comes with «⋯» and is always there while the microphone is on. */
+[data-phone-app]:not([data-app-more]) [data-elanous-app-page] [data-elanous-instant-app] > header:not([data-hearing]) { display: none; }

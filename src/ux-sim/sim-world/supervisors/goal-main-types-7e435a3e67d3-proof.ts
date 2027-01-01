@@ -20,7 +20,8 @@ const FILES = [
 
 const FORBIDDEN = /\bas\s+unknown\s+as\b|@ts-ignore|\bany\b/u;
 const PRODUCT_FILE = 'src/kit/undo-records/seal.ts';
-const PRODUCT_FILE_SHA256 = '34b9627adefc0734b5d9887f7fa0eaa7eb706b54d9de4f5c2d1ff7bb178ec39e';
+/** The bytes on disk, read here without the reader under test. No pinned digest: it went stale with the file's next change. */
+const productFileSha256 = (): string => createHash('sha256').update(readFileSync(resolve(import.meta.dir, '../../../..', PRODUCT_FILE))).digest('hex');
 
 function collectingRecorder(sink: { events: unknown[] }): SimWorldRecorder {
   return {
@@ -72,13 +73,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           );
         }
 
-        // 3. Verify productReader returns real product bytes matching the independent literal SHA-256 digest.
+        // 3. Verify productReader returns real product bytes with the SHA-256 of the file on disk.
         const seen = new Set<string>();
         const sink = { events: [] as unknown[] };
         const readProduct = productReader(REPO_ROOT, collectingRecorder(sink), seen);
         const content = readProduct(PRODUCT_FILE);
         const digest = createHash('sha256').update(content).digest('hex');
-        assert.equal(digest, PRODUCT_FILE_SHA256, `readProduct must return real product bytes, observed ${digest}`);
+        assert.equal(digest, productFileSha256(), `readProduct must return real product bytes, observed ${digest}`);
         assert.deepEqual([...seen], [PRODUCT_FILE]);
 
         // 4. Verify missing product file throws a raw error rather than returning a success-shaped value.
@@ -96,7 +97,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           diagnostics: 0,
           fixtures: FILES.length,
           product: PRODUCT_FILE,
-          productSha256: PRODUCT_FILE_SHA256,
+          productSha256: productFileSha256(),
         });
         return { ok: true as const };
       } catch (error) {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WEAVE-CANVAS-BY-KEYBOARD-FU": {
+      "expect": "green",
+      "greenSince": "WEAVE-CANVAS-BY-KEYBOARD-FU implementation",
+      "reason": "Real GraphCanvasEditor keyboard scene proves arrow navigation, Escape clearing, Enter output connection, and text-entry pass-through."
+    }
+  }
+}

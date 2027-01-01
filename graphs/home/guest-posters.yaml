@@ -1,0 +1,23 @@
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: guest-posters
+  version: 1.0.0
+  layer: flow
+  purpose: 한 요청으로 포스터 열 장을 함께 그리기
+cap: L3
+loop:
+  title: 포스터 열 장
+  description: 같은 계열의 열 가지 포스터를 동시에 그려 보여 준다
+  exec_request: true
+  shown_as_written: true
+  inputs: [ ask ]
+  trigger:
+    events: [ manual ]
+entry: draw
+terminal: [ done, failed ]
+nodes:
+  - { id: draw, type: gate, recipe: 'handler:guest-posters-write', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
+edges:
+  - { from: draw, on: outcome, map: { done: done, fail: failed, error: failed } }

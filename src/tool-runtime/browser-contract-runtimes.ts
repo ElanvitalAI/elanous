@@ -10,9 +10,12 @@ import { liveBrowserPlaybooks, playbookSite } from '../browser-world/live-playbo
 import { officeRecipeFor, officeFormEffects } from '../browser-shared/office-webapp-pack.js';
 import { liveBrowserBrains, runBrowserModelStep, type BrowserBrainPorts } from '../nexus/worker-registry/browser-router-step.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
+import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { HAND_HELD, handHold } from '../browser-shared/hand-hold.js';
 import { insideScope, scopeOf, stoppedScope } from '../rtcu/run-scope.js';
 import type { LLMToolSpec } from '../llm/tool-spec.js';
 import { BROWSER_CONTRACT_TOOL_NAMES, type BrowserContractToolName } from './browser-contract-catalog.js';
+import { runBrowserSteps, type BrowserStep } from './browser-steps.js';
 import { COMPANION_BROWSER_RUNTIMES, companionHubPresent } from './companion-browser-runtimes.js';
 import { DESKTOP_BROWSER_RUNTIMES, desktopBrowserBridgePresent } from './desktop-browser-runtimes.js';
 import { browserChatApproval } from '../browser-shared/browser-chat-approval.js';
@@ -65,6 +68,7 @@ export function liveContractPorts(): ContractPorts {
       }
     },
     present: (body) => body === 'desktop' ? desktopBrowserBridgePresent() : body === 'companion' ? companionHubPresent() : false,
+    held: () => handHold(effectiveInstanceRoot()).held ? HAND_HELD : null,
     async visitDriver(provider, box) {
       // A named browser box drives its own Aside sub-profile (ELANOUS-BROWSER-PROFILES); an unnamed call has no Aside fallback.
       const key = box ? `${box.profile}\u0000${box.account ?? ''}` : '';
@@ -107,6 +111,9 @@ const PAGE_ARGS = ['url', 'selector', 'text', 'submit', 'clear', 'path', 'recipe
 async function run(name: BrowserContractToolName, req: Record<string, unknown>): Promise<ToolRunResult> {
   const c = live();
   if (name === 'browser_bodies') return c.bodies();
+  if (name === 'browser_steps') {
+    return runBrowserSteps(c, (req.steps ?? []) as BrowserStep[]);
+  }
   if (name === 'browser_move') {
     const to = req.to;
     if (to !== 'desktop' && to !== 'companion') return { ok: false, code: 'bad-request', output: 'to must be "desktop" (Continue in Elanous) or "companion" (do this step in the person\'s browser)' };
@@ -123,7 +130,7 @@ export async function runBrowserAction(
   args: Record<string, unknown>,
   brains: BrowserBrainPorts = liveBrowserBrains,
   configDir: () => string = getElanousConfigDir,
-): Promise<ToolRunResult> {
+): Promise<Record<string, unknown>> {
   const requested = req.action;
   if (requested === 'result') {
     const ref = browserRunContext(args);
@@ -180,17 +187,30 @@ export async function runBrowserAction(
   return runBrowserModelStep({
     action: step, goal, policy: worldPolicy, brains,
     ledger: new StepLedger(configDir(), worldPolicy),
-    snapshot: () => checkedAct({
-      ...target, action: 'snapshot', args: {
-        tabId: args.tabId,
-        ...(args.runId && args.actorId ? { runId: args.runId, actorId: args.actorId } : {}),
-      },
-    }),
+    snapshot: async () => {
+      // Aside profile visits are single-use; its driver cannot snapshot a closed tab.
+      // Read and answer from one visit instead, preserving profile ownership and scope checks.
+      if (typeof req.profile === 'string' && typeof args.url === 'string') {
+        const page = await checkedAct({ ...target, action: 'visit' });
+        if (page.ok !== true) return page;
+        const signIn = page.signIn as { needed?: unknown } | undefined;
+        if (signIn?.needed !== false) return { ...page, ok: false, code: 'login-required', output: 'The selected profile is not confirmed signed in. Check the site in Aside before continuing.' };
+        if (page.body === 'aside' && (page.session as { passwordFields?: unknown } | undefined)?.passwordFields !== 0) return { ...page, ok: false, code: 'sign-in-unknown', output: 'The selected profile sign-in state could not be confirmed.' };
+        if (typeof page.text !== 'string' || !page.text.trim()) return { ...page, ok: false, code: 'snapshot-missing', output: 'The selected profile returned no readable page text.' };
+        return { ...page, snapshot: page.text };
+      }
+      return checkedAct({
+        ...target, action: 'snapshot', args: {
+          tabId: args.tabId,
+          ...(args.runId && args.actorId ? { runId: args.runId, actorId: args.actorId } : {}),
+        },
+      });
+    },
   });
 }
 
 /** One known office form, filled in from its saved recipe in the agent's own tab. The person sends it. */
-async function fillOfficeForm(contract: Parameters<typeof runBrowserAction>[0], req: Record<string, unknown>, args: Record<string, unknown>, root: string): Promise<ToolRunResult> {
+async function fillOfficeForm(contract: Parameters<typeof runBrowserAction>[0], req: Record<string, unknown>, args: Record<string, unknown>, root: string): Promise<Record<string, unknown>> {
   const url = typeof args.url === 'string' ? args.url : '';
   const recipe = contract.task ? officeRecipeFor(root, url) : null;
   if (!recipe || !contract.task) {
@@ -229,7 +249,7 @@ const SPECS: Record<BrowserContractToolName, LLMToolSpec> = {
   },
   browser_act: {
     name: 'browser_act',
-    description: `One browser action on whichever browser fits. need = ${Object.values(policy.needs).map((n) => `"${n.id}" (${n.help})`).join(' · ')}. Use snapshot with a goal to extract facts, judge-page to evaluate evidence, and draft-form to prepare field values. These steps use a model and return text. Page actions (snapshot · click · type · screenshot · handoff) stay on the browser that opened the page. The result names the browser used and why. Signed-in shared-tab operations require a fresh approval card. Use handoff for secrets.`,
+    description: `One browser action on whichever browser fits. need = ${Object.values(policy.needs).map((n) => `"${n.id}" (${n.help})`).join(' · ')}. Use snapshot with a goal to extract facts, judge-page to evaluate evidence, and draft-form to prepare field values. To answer a question from a site in a named Aside profile, use read-snapshot with url, goal, profile and owner in one call; asideProfile selects the existing Aside profile when creating the named profile. These steps use a model and return text. Page actions (snapshot · click · type · screenshot · handoff) stay on the browser that opened the page. The result names the browser used and why. Signed-in shared-tab operations require a fresh approval card. Use handoff for secrets.`,
     parameters: {
       type: 'object',
       properties: {
@@ -255,6 +275,35 @@ const SPECS: Record<BrowserContractToolName, LLMToolSpec> = {
         asideAccount: { type: 'string', description: 'When creating a profile: the Aside account id.' },
       },
       required: ['action'],
+    },
+  },
+  browser_steps: {
+    name: 'browser_steps',
+    description: 'Run the browser steps you already know in ONE call, in order, on the one browser contract (the router picks the body per step, exactly like browser_act). Use it instead of several browser_act calls for a planned sequence, e.g. open → wait → snapshot. A handoff/consent answer or any failure stops the list there; re-send the remaining steps in a new call.',
+    parameters: {
+      type: 'object',
+      properties: {
+        steps: {
+          type: 'array',
+          maxItems: policy.stepsMax,
+          description: `The steps in order (max ${policy.stepsMax}). Each: action of state/open/snapshot/screenshot/click/type/wait with its browser_act arguments (url · selector · text · submit · clear · tabId · goal).`,
+          items: {
+            type: 'object',
+            properties: {
+              action: { type: 'string', enum: ['state', 'open', 'snapshot', 'screenshot', 'click', 'type', 'wait'], description: 'open (url) · snapshot · screenshot · click (selector) · type (selector, text) · state · wait (let the page settle — machine-side, any position)' },
+              url: { type: 'string' },
+              selector: { type: 'string', description: 'CSS selector' },
+              text: { type: 'string' },
+              submit: { type: 'boolean' },
+              clear: { type: 'boolean' },
+              tabId: { type: 'number', description: 'Shared tab id (person\'s browser only)' },
+              goal: { type: 'string', description: 'What to read from the current page (snapshot)' },
+            },
+            required: ['action'],
+          },
+        },
+      },
+      required: ['steps'],
     },
   },
   browser_move: {

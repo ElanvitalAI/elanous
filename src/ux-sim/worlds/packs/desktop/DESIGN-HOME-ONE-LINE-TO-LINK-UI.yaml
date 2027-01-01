@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESIGN-HOME-ONE-LINE-TO-LINK-UI
+    module: src/ux-sim/sim-world/desktop/DESIGN-HOME-ONE-LINE-TO-LINK-UI.ts

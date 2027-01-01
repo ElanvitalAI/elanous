@@ -11,10 +11,10 @@
 //                            runtime: seen → met · unseen → incident to SILENCE-WATCH at 10 · an act with no contract is counted
 //   OUTCOME-KPI-UNACTED      ⑥ ready/idle 19 and no hand-pool act for 15 min → ONE incident to OP · a pool that acts and
 //                            recovers → none
-//   OUTCOME-MAIL-UNSEEN      ⑦ OP leaves no seen receipt for 15 min while it has unread mail → incident to OPC · OP sees again
+//   OUTCOME-MAIL-UNSEEN      ⑦ OP leaves no seen receipt for 15 min while it has unread mail → incident assigned to OP (OPC remapped) · OP sees again
 //                            and stops → the new silence is a second incident · OP reading every 10 min → none
 //   OUTCOME-WAKE-REPEAT      ⑭ three unconfirmed wakes to one seat: 1st → the waker · 2nd/3rd → its coordinator OP («2회 = 상위»)
-//                            ⊕ the wake path itself (≥ 3 failed · 30 min no wake met) → ONE incident to OPC
+//                            ⊕ the wake path itself (≥ 3 failed · 30 min no wake met) → ONE incident assigned to OP (OPC remapped)
 // Engines: legacy = the kit called directly (expectOutcome · checkDoorOutcomes · checkAgentOutcomes · evaluatePredicate on the
 // shipped predicate + the shipped node) · graph = the shipped units: the real trigger registry (edge dedupe · cooldown · goal
 // check) running the shipped outcome-incident node, the supervisor-auditor graph body tick (its report walks the door
@@ -80,10 +80,10 @@ const incidentRows = (u: U) => readIncidents(u.io).map(i => `${i.key}:${i.owner}
 function shipped(id: string) {
   const file = join('graphs', 'triggers', `${id}.yaml`);
   const decl = readTriggerDecl(file, REPO);
-  const doc = parseYaml(readFileSync(join(REPO, file), 'utf8')) as { nodes: Array<{ node_id: string; recipe?: string; input?: Record<string, unknown> }> };
+  const doc = parseYaml(readFileSync(join(REPO, file), 'utf8')) as { nodes: Array<{ id: string; recipe?: string; with?: Record<string, unknown> }> };
   const node = doc.nodes.find(n => n.recipe === 'cmd:trigger-outcome-incident');
-  if (!node?.input || !decl.condition) throw new Error(`${id}: no outcome-incident node / condition`);
-  return { decl, predicate: decl.condition.predicate as Predicate, nodeInput: node.input, cooldownMin: decl.condition.cooldownMin };
+  if (!node?.with || !decl.condition) throw new Error(`${id}: no outcome-incident node / condition`);
+  return { decl, predicate: decl.condition.predicate as Predicate, nodeInput: node.with, cooldownMin: decl.condition.cooldownMin };
 }
 
 /** Run a shipped absence trigger over [0, end] every 2 min (the registry tick). legacy = evaluatePredicate + the node
@@ -189,7 +189,12 @@ async function unmeasured(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
   if (!same(rbs, ['GHOST-SEAT:failed:1:unmeasured', 'SEEN-SEAT:met:0', 'SILENT-SEAT:failed:1'])) return fail('readbacks', rbs);
   const want = [`readback:wake:SILENT-SEAT:msg:${id0 + 1}:OP:P1`, `unmeasured:wake:GHOST-SEAT:msg:${id0 + 2}:OP:P1`].sort();
   if (!same(incidentRows(u), want)) return fail('incidents', incidentRows(u));
-  if (!same(u.sent.map(s => `${s.m}:${s.to}`), ['10:OP', '10:OP'])) return fail('incident-mail-minute', u.sent);
+  const mailed = u.sent.map(s => `${s.m}:${s.kind}:${s.to}:${s.key}`).sort();
+  const expectedMail = [
+    `10:mail:OP:readback:wake:SILENT-SEAT:msg:${id0 + 1}`,
+    `10:mail:OP:unmeasured:wake:GHOST-SEAT:msg:${id0 + 2}`,
+  ].sort();
+  if (!same(mailed, expectedMail)) return fail('incident-mail-minute', { expected: expectedMail, observed: mailed });
   const st = outcomeStats(u.stateRoot, u.contracts, u.now());
   if (st.met !== 1 || st.failed !== 1 || st.unmeasured !== 1 || st.pending !== 0) return fail('stats', st);
   return { ok: true };
@@ -233,7 +238,7 @@ async function wakeSeen(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
   ctx.recorder.event('outcome:wake-seen', { rbs, sent: u.sent });
   if (!same(rbs, ['redeliver:HAND-A:met', 'redeliver:HAND-B:failed'])) return fail('readbacks', rbs);
   if (!same(incidentRows(u), [`readback:redeliver:HAND-B:msg:${id0 + 1}:SILENCE-WATCH:P1`])) return fail('incidents', incidentRows(u));
-  if (!same(u.sent.map(s => `${s.m}:${s.to}`), ['10:SILENCE-WATCH'])) return fail('incident-mail', u.sent);
+  if (!same(u.sent.map(s => `${s.m}:${s.kind}:${s.to}`), ['10:mail:SILENCE-WATCH'])) return fail('incident-mail', u.sent);
   const st = outcomeStats(u.stateRoot, u.contracts, u.now());
   if (!same(st.uncontracted, [{ action: 'close-notice', n: 1 }])) return fail('uncontracted', st.uncontracted);
   return { ok: true };
@@ -273,8 +278,8 @@ async function mailUnseen(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
   if (!starving) return fires.length ? fail('reading-no-incident', fires) : { ok: true };
   if (!same(fires, [16, 36])) return fail('mail-fire-minutes', fires); // seen 0 → +15 → 16 · seen again 20 → +15 → 36
   const rows = readIncidents(u.io);
-  if (rows.length !== 2 || rows.some(i => i.owner !== 'OPC' || i.meta.severity !== 'P0')) return fail('mail-incidents', incidentRows(u));
-  if (!same(u.sent.filter(s => s.kind === 'mail').slice(0, 2).map(s => `${s.m}:${s.to}`), ['16:OPC', '36:OPC'])) return fail('mail-owner', u.sent);
+  if (rows.length !== 2 || rows.some(i => i.owner !== 'OP' || i.meta.severity !== 'P0')) return fail('mail-incidents', incidentRows(u));
+  if (!same(u.sent.filter(s => s.kind === 'mail').slice(0, 2).map(s => `${s.m}:${s.to}`), ['16:OP', '36:OP'])) return fail('mail-owner', u.sent);
   return { ok: true };
 }
 
@@ -307,10 +312,10 @@ async function wakeRepeat(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
   const rows = incidentRows(u);
   const absent = rows.filter(r => r.startsWith('absent:outcome-wake-unconfirmed@'));
   if (!same(rows.filter(r => !r.startsWith('absent:')), want)) return fail('repeat-owners', rows);
-  if (absent.length !== 1 || !absent[0]!.endsWith(':OPC:P0')) return fail('path-incident', rows);
+  if (absent.length !== 1 || !absent[0]!.endsWith(':OP:P0')) return fail('path-incident', rows);
   // the wake path: ≥ 3 failed (the 3rd at +30) and no wake met in 30 min (the last met was issued at 00) → +30
   if (!same(fires, [30])) return fail('path-fire-minute', fires);
-  if (!same(u.sent.filter(s => s.kind === 'mail').map(s => `${s.m}:${s.to}`).slice(0, 4), ['10:DSP', '20:OP', '30:OP', '30:OPC'])) return fail('mail-order', u.sent);
+  if (!same(u.sent.filter(s => s.kind === 'mail').map(s => `${s.m}:${s.to}`), ['10:DSP', '20:OP', '30:OP', '30:OP'])) return fail('mail-order', u.sent);
   return { ok: true };
 }
 
@@ -319,6 +324,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: 'OUTCOME-UNMEASURED', title: '④ door wakes: seen → met · unseen → incident at 10 to the sender · unreadable receipts → its own «미측정» incident, never fine', run: unmeasured },
   { id: 'OUTCOME-WAKE-SEEN', title: '⑤ the doorbell (no body readback) gets the wake-seen contract from the runtime · unseen → incident to SILENCE-WATCH at 10 · uncontracted act counted', run: wakeSeen },
   { id: 'OUTCOME-KPI-UNACTED', title: '⑥ ready/idle 19 and no hand-pool act for 15 min → one incident to OP · a pool that acts and recovers → none', run: kpiUnacted },
-  { id: 'OUTCOME-MAIL-UNSEEN', title: '⑦ OP sees nothing for 15 min while 13 mails wait → incident to OPC at 16 · seen again then silent → a 2nd at 36 · reading OP → none', run: mailUnseen },
-  { id: 'OUTCOME-WAKE-REPEAT', title: '⑭ three unconfirmed wakes to one seat: waker → coordinator OP → OP («2회 = 상위») ⊕ the wake path broken → one incident to OPC at 30', run: wakeRepeat },
+  { id: 'OUTCOME-MAIL-UNSEEN', title: '⑦ OP sees nothing for 15 min while 13 mails wait → incident assigned to OP at 16 · seen again then silent → a 2nd at 36 · reading OP → none', run: mailUnseen },
+  { id: 'OUTCOME-WAKE-REPEAT', title: '⑭ three unconfirmed wakes to one seat: waker → coordinator OP → OP («2회 = 상위») ⊕ the wake path broken → one incident assigned to OP at 30', run: wakeRepeat },
 ];

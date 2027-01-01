@@ -2,6 +2,7 @@ import { Database } from 'bun:sqlite';
 import { spawnSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { defaultHqNexusPort } from '../../../hq/standby-services.js';
 import { decideAcquire, decideRelease, serializeLease, type LeaseRecord } from '../../../hq/lease.js';
 import { checkPromotionMirror, promoteHq, type PromoteRunner } from '../../../hq/promote.js';
 import { transferHq } from '../../../hq/transfer.js';
@@ -101,8 +102,8 @@ export function runMirrorTransfer(root: string, link: 'transient' | 'forged' | '
       }
       if (script.includes('hq promote --help')) return reply(`host=${to}`);
       if (script.startsWith('HQ_PROMOTE_HOST=')) return reply(`hq.hostName=${to}`);
-      if (script.includes('nexus run')) return reply('health=200 port=31416 pid=42 listener_pid=42');
-      if (script.includes('port=31416 available')) return reply('port=31416 available');
+      if (script.includes('nexus run')) return reply(`health=200 port=${defaultHqNexusPort} pid=42 listener_pid=42`);
+      if (script.includes(`port=${defaultHqNexusPort} available`)) return reply(`port=${defaultHqNexusPort} available`);
       if (script.includes('steward mode rescue')) return reply('{"mode":"rescue"}');
       return reply('ok');
     },

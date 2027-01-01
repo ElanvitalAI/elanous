@@ -195,14 +195,15 @@ test('repair-one queues into repair-wake.json idempotently; failed acts record �
     const a1 = runAudit({ stateRoot: root, nowMs: NOW, run, branchOf: () => null });
     if ('reason' in a1) throw new Error(a1.reason);
     expect(calls.some(c => c[0] === 'land' && c[1] === 'repair')).toBe(false);
-    expect(readRepairWake(root)?.prs.map(p => p.pr)).toEqual([71]);
-    expect(a1.acts.find(a => a.act === 'repair-one')?.result).toBe('done');
+    expect(readRepairWake(root)?.prs ?? []).toEqual([]);
+    expect(a1.acts.find(a => a.act === 'ratchet-owner-request')).toMatchObject({ pr: 71, owner: 'TC', result: '처방 못 함' });
+    expect(calls.some(c => c.includes('TC') && c.some(s => s.includes('ratchet')))).toBe(true);
     expect(a1.acts.find(a => a.act === 'pregate-head')?.result).toBe('처방 못 함');
 
     const a2 = runAudit({ stateRoot: root, nowMs: NOW + 60_000, run, branchOf: () => null });
     const a3 = runAudit({ stateRoot: root, nowMs: NOW + 120_000, run, branchOf: () => null });
     if ('reason' in a2 || 'reason' in a3) throw new Error('unexpected reason');
-    expect(readRepairWake(root)?.prs.filter(p => p.pr === 71)).toHaveLength(1);
+    expect(readRepairWake(root)?.prs ?? []).toEqual([]);
     expect(consecutiveDoorFailures([a1, a2], a3.acts, 3).map(d => d.act)).toContain('pregate-head');
     expect(a3.notices?.some(n => n.why.includes('pregate-head') && n.why.includes('3번 연속'))).toBe(true);
   } finally { rmSync(root, { recursive: true, force: true }); }

@@ -3,6 +3,15 @@
 // - 켜기/끄기 = Ctrl+Shift+F (맥 ⌘+Shift+F) — BT 키보드에서 된다. Esc 는 터미널(vim·tmux)이 써서 빼앗지 않는다.
 // - 켜져 있을 때 글자 크기 = Ctrl/⌘+Shift+«=» 키우기 · Ctrl/⌘+Shift+«-» 줄이기 · 기기마다 기억.
 
+/** The header above a terminal cell asks its terminal: fill the window (or go back), or change the text size. */
+export const TERMINAL_VIEW_EVENT = 'elanous:terminal-view';
+export type TerminalViewAsk = 'big' | 'larger' | 'smaller';
+export function askTerminalView(terminalId: string, what: TerminalViewAsk): void {
+  window.dispatchEvent(new CustomEvent(TERMINAL_VIEW_EVENT, { detail: { terminalId, what } }));
+}
+/** The terminal says that it fills the window, or no longer does. */
+export const TERMINAL_BIG_EVENT = 'elanous:terminal-big';
+
 export const TERM_FOCUS_DISABLED_KEY = 'elanous.pwa.termFocusStartDisabled';
 
 export function readTermFocusStartDisabled(storage: StorageLike | null | undefined): boolean {

@@ -1,9 +1,11 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { comparePlayWeaves } from '../../../graph-v2/play/play.js';
 import type { SimWorldScenario } from '../types.js';
 
 export const runWeavePlayAb: SimWorldScenario['run'] = async (ctx) => {
+  // Keep the scene loadable when the landed A/B body is ablated: the missing export becomes a measured row failure,
+  // rather than a module-load failure that skips every assertion.
+  const { comparePlayWeaves } = await import('../../../graph-v2/play/play.js');
   const yaml = readFileSync(join(import.meta.dir, '../../../graph-v2/play/fixtures/weave-play-demo.yaml'), 'utf8')
     .replace('ok: approve-post, fail: done', 'ok: done, fail: done');
   const trigger = { url: 'https://example.test/post/1', text: 'example' };
@@ -18,6 +20,7 @@ export const runWeavePlayAb: SimWorldScenario['run'] = async (ctx) => {
   const repeat = once(() => comparePlayWeaves({ ...opts, a, b }));
   const regressed = once(() => comparePlayWeaves({ ...opts, a: b, b: a }));
   const tie = once(() => comparePlayWeaves({ ...opts, a: b, b }));
+  const sameHashDifferentSet = once(() => comparePlayWeaves({ ...opts, a: { yaml, set: good }, b: { yaml, set: bad } }));
   const slower = once(() => comparePlayWeaves({ ...opts, a: b, b: { yaml, set: slow } }));
   const improvedEdition = once(() => comparePlayWeaves({ ...opts, a, b }));
   const regressedEdition = once(() => comparePlayWeaves({ ...opts, a: b, b: a }));
@@ -26,9 +29,15 @@ export const runWeavePlayAb: SimWorldScenario['run'] = async (ctx) => {
     { part: 'C1.2 b-better', event: async () => (await better()).verdict, expect: 'b-better' },
     { part: 'C1.3 a-better', event: async () => (await slower()).verdict, expect: 'a-better' },
     { part: 'C1.4 tie', event: async () => (await tie()).verdict, expect: 'tie' },
+    { part: 'E1.1 same graph hash', event: async () => (await tie()).comparison.sameGraphHash, expect: true },
+    { part: 'E1.2 same graph hash reason', event: async () => (await tie()).comparison.why, expect: 'same graph hash and same set: the sides are identical, so the verdict must be tie' },
     { part: 'C1.5 b-regressed', event: async () => (await regressed()).verdict, expect: 'b-regressed' },
+
     { part: 'C2.1 identical receipt bytes', event: async () => JSON.stringify(await better()) === JSON.stringify(await repeat()), expect: true },
-    // E1.1: same hash with different sets actually returns b-better; do not mask the product gap.
+    { part: 'C2.2 A receipt bytes', event: async () => JSON.stringify((await better()).a.receipt) === JSON.stringify((await repeat()).a.receipt), expect: true },
+    { part: 'C2.3 B receipt bytes', event: async () => JSON.stringify((await better()).b.receipt) === JSON.stringify((await repeat()).b.receipt), expect: true },
+    { part: 'E1.3 same hash set comparison', event: async () => (await sameHashDifferentSet()).comparison.kind, expect: 'set' },
+    { part: 'E1.4 same hash set reason', event: async () => (await sameHashDifferentSet()).comparison.why, expect: 'same graph hash: only the assumption sets differ' },
     // U1.1: the two editions are test inputs; their creation here is not a product synthesis assertion.
     { part: 'U1.2 synthetic improvement', event: async () => (await improvedEdition()).verdict, expect: 'b-better' },
     { part: 'U1.3 synthetic regression', event: async () => (await regressedEdition()).verdict, expect: 'b-regressed' },
@@ -49,6 +58,7 @@ export const runWeavePlayAb: SimWorldScenario['run'] = async (ctx) => {
 };
 
 export const runWeavePlayAbHashTie: SimWorldScenario['run'] = async (ctx) => {
+  const { comparePlayWeaves } = await import('../../../graph-v2/play/play.js');
   const yaml = readFileSync(join(import.meta.dir, '../../../graph-v2/play/fixtures/weave-play-demo.yaml'), 'utf8')
     .replace('ok: approve-post, fail: done', 'ok: done, fail: done');
   const trigger = { url: 'https://example.test/post/1', text: 'example' };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PLAYBOOK-ONE-RUN-BOTH-SYSTEMS": {
+      "expect": "green",
+      "greenSince": "0.4.30",
+      "reason": "The same chat-first-answer playbook runs on Windows and Mac in one side-by-side run, emits one verdict, retains step evidence, and refuses missing resources."
+    }
+  }
+}

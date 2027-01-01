@@ -5,6 +5,11 @@
       "expect": "green",
       "greenSince": "2026-12-24 TERMINAL-WINDOWS-BIG-OUTPUT",
       "reason": "A 5 MB print ends inside 2 s three times on the shipped path, a stop in mid-print takes the prompt back, and the last line stays on the screen."
+    },
+    "desktop/PROMISE-KEPT-TERMINAL-WINDOWS-BIG-OUTPUT": {
+      "expect": "green",
+      "greenSince": "2026-12-27 PROMISE-KEPT-TERMINAL-WINDOWS-BIG-OUTPUT",
+      "reason": "The promise scene preserves the original 5 MB, Stop, last-line and exit-tail checks and records three shipped-path measurements."
     }
   }
 }

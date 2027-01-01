@@ -19,7 +19,7 @@ import { WORKER_ROLES } from '../resource-facts/route.js';
 import { reconcileHostLifecycle, reflexLeaseHold } from '../../res-graphs/host-ledger-lifecycle.js';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { appendRx, appendRxOnce, fileProbe, loadElanLedgerPolicy, rxPath, rxRow, sweepRxFile, type ElanLedgerPolicy, type RxRow } from '../elan-ledger/index.js';
 import { logDiagnostic } from '../../mss/logging/diagnostic-sink.js';
@@ -223,8 +223,39 @@ export function recovered(obs: readonly WorldHostObservationEvent[], p: HostObse
   return p.recoverRequires.every(sig => after.filter(o => o.signal === sig && o.ok).length >= p.recoverConsecutiveOk);
 }
 
+/** A census is evidence only when fresh, complete, unambiguous and measured by its provider. */
+export function cloudHostStatus(root: string, host: string, now: Date, maxAgeMin: number): 'running' | 'stopped' | 'unknown' {
+  try {
+    const report = JSON.parse(readFileSync(join(root, 'host-registry', 'reconcile', 'last.json'), 'utf8'));
+    const age = now.getTime() - Date.parse(report.at);
+    if (!Number.isFinite(age) || age < 0 || age > maxAgeMin * 60_000 || !Array.isArray(report.measured) ||
+        !Array.isArray(report.unavailable) || !Array.isArray(report.matches)) return 'unknown';
+    const hits = report.matches.filter((m: { host?: unknown }) => m && m.host === host);
+    if (hits.length !== 1) return 'unknown';
+    const hit = hits[0];
+    if (typeof hit.provider !== 'string' || !report.measured.includes(hit.provider) || report.unavailable.includes(hit.provider) ||
+        typeof hit.state !== 'string') return 'unknown';
+    const state = hit.state.toLowerCase();
+    if (state === 'running') return 'running';
+    if (['stopped', 'terminated', 'deleted'].includes(state)) return 'stopped';
+    return 'unknown';
+  } catch { return 'unknown'; }
+}
+
+/** Probe the actual target through the same gateway job door used by readiness, never the gateway alone. */
+export function gatewayHostStatus(host: string, timeoutMs: number): 'reachable' | 'absent' | 'unknown' {
+  try {
+    const { queueWork } = require('../compute-grant/spot-work.js') as typeof import('../compute-grant/spot-work.js');
+    const job = queueWork({ host, kind: 'heal-recipe', repo: process.cwd(), budget: timeoutMs, steps: [{ argv: ['node', '-e', 'process.exit(0)'] }] });
+    if (!job) return 'absent';
+    return job.waitSync().rc === 0 ? 'reachable' : 'unknown';
+  } catch { return 'unknown'; }
+}
+
+export type AlternatePaths = { cloud: 'running' | 'stopped' | 'unknown'; gateway: 'reachable' | 'absent' | 'unknown' };
+
 /** Pure: one tick's verdicts. */
-export function judgeHostHealth(rows: readonly HostHealthRow[], events: readonly { event: string }[], p: HostObservationPolicy, now: Date, fresh: readonly WorldHostObservationEvent[] = []): HostHealthJudgement {
+export function judgeHostHealth(rows: readonly HostHealthRow[], events: readonly { event: string }[], p: HostObservationPolicy, now: Date, fresh: readonly WorldHostObservationEvent[] = [], alternate?: (host: string, probeAllowed: boolean) => AlternatePaths): HostHealthJudgement {
   const byHost = observationsByHost(events, p, now);
   // Common failure: most RECENTLY ALIVE hosts (an ok transport observation inside the window) fail their newest one at once — the
   // dark side is us (HQ network), not them. A host dead for the whole window (12-09 live: 73 of 80 «active» rows were long-gone
@@ -244,8 +275,25 @@ export function judgeHostHealth(rows: readonly HostHealthRow[], events: readonly
     const streak = failStreak(obs, p);
     if (streak >= p.downAfterConsecutiveFail && p.downFrom.includes(health)) {
       const tail = obs.filter(o => isTransportFail(o, p)).slice(-p.downAfterConsecutiveFail).map(brief);
+      // A successful alternate SSH probe is positive evidence that only the tailnet path is lost.
+      // Only trust the newest self-probe: an older LAN success must not mask a later failure.
+      const latestProbe = [...obs].reverse().find(o => o.signal === 'ssh' && o.source === 'guardian:self-probe');
+      if (latestProbe && !latestProbe.ok && /(?:^|\s)alt=lan-ok\([^)]+\)(?:\s|$)/u.test(latestProbe.detail ?? '')) {
+        held.push({ host: r.host, why: 'one path lost: tailnet SSH failed, LAN SSH reachable' }); continue;
+      }
       if (r.hq) { held.push({ host: r.host, why: `HQ is never downed by observations (${streak} transport failures)` }); continue; }
       if (commonFailure) { held.push({ host: r.host, why: `common failure ${failing}/${newest.length} hosts — HQ-side outage, no host is downed` }); continue; }
+      if (alternate && fresh.some(o => o.host === r.host)) {
+        let paths: AlternatePaths;
+        try { paths = alternate(r.host, fresh.some(o => o.host === r.host)); } catch { paths = { cloud: 'unknown', gateway: 'unknown' }; }
+        if (paths.cloud === 'running' || paths.gateway === 'reachable') {
+          held.push({ host: r.host, why: `one path lost: cloud=${paths.cloud} gateway=${paths.gateway}` }); continue;
+        }
+        const lanFailedNow = fresh.some(o => o.host === r.host && o.signal === 'ssh' && !o.ok && o.source === 'guardian:self-probe' && /(?:^|\s)alt=lan-fail\([^)]+\)(?:\s|$)/u.test(o.detail ?? ''));
+        if (paths.cloud !== 'stopped' || paths.gateway !== 'absent' || !lanFailedNow) {
+          held.push({ host: r.host, why: `host down unconfirmed: cloud=${paths.cloud} gateway=${paths.gateway}` }); continue;
+        }
+      }
       transitions.push({ host: r.host, from: r.health, to: p.downHealth, evidence: tail,
         reason: `host-health: ${streak} transport failures in a row within ${p.windowMin}m (${tail.join(' · ')}) — reversible: ssh ⊕ tailnet ok ×${p.recoverConsecutiveOk} → ${p.readyHealth}` });
       continue;
@@ -529,6 +577,7 @@ export interface HostHealthTickDeps {
   rows(): HostHealthRow[];
   events(): readonly { event: string }[];
   probe(host: string): WorldHostObservationEvent[];
+  alternate?(host: string, probeAllowed: boolean): AlternatePaths;
   record(rows: readonly (WorldHostObservationEvent | WorldHostCognitionEvent)[]): void;
   /** the one write (writeHost by GUARDIAN) → the health the row reads afterwards (verify) */
   write(host: string, health: string, reason: string): string | null;
@@ -575,8 +624,21 @@ export function hostHealthTick(d: HostHealthTickDeps): HostHealthTickReport {
   const before = d.events();
   const probed = selfProbeTargets(rows, before, d.policy, d.now);
   const fresh = probed.flatMap(h => d.probe(h));
+  // A down candidate needs a current second-path probe even when outside observers kept it non-silent.
+  if (d.alternate) {
+    const observations = observationsByHost([...before, ...fresh], d.policy, d.now);
+    const lastSelfProbe = (host: string) => Math.max(0, ...(observations.get(host) ?? []).filter(o => o.source === 'guardian:self-probe').map(o => Date.parse(o.at) || 0));
+    for (const row of [...rows].sort((a, b) => lastSelfProbe(a.host) - lastSelfProbe(b.host) || a.host.localeCompare(b.host))) {
+      if (probed.length >= d.policy.selfProbeMaxPerTick) break;
+      if (!row.hq && !probed.includes(row.host) && d.policy.downFrom.includes(row.health ?? d.policy.readyHealth) &&
+          failStreak(observations.get(row.host) ?? [], d.policy) >= d.policy.downAfterConsecutiveFail) {
+        probed.push(row.host);
+        fresh.push(...d.probe(row.host));
+      }
+    }
+  }
   if (fresh.length) d.record(fresh);
-  const j = judgeHostHealth(rows, [...before, ...fresh], d.policy, d.now, fresh);
+  const j = judgeHostHealth(rows, [...before, ...fresh], d.policy, d.now, fresh, d.alternate);
   const applied: HostHealthTransition[] = []; const failed: Array<HostHealthTransition & { after: string | null }> = [];
   const rx: WorldHostCognitionEvent[] = [];
   for (const t of j.transitions) {
@@ -668,6 +730,8 @@ export function liveHostHealthTick(now = new Date(), opts: {
   recoveryPorts?: import('../host-readiness/recovery.js').RecoveryPorts;
   /** the network boundary (tailnet ⊕ ssh) — sims replace it; live = selfProbe */
   probe?: (host: string) => WorldHostObservationEvent[];
+  /** Simulated gateway transport; live uses the real gateway job door. */
+  gateway?: (host: string, timeoutMs: number) => AlternatePaths['gateway'];
 } = {}): HostHealthTickReport {
   /* eslint-disable @typescript-eslint/no-require-imports */
   const rl = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
@@ -720,6 +784,13 @@ export function liveHostHealthTick(now = new Date(), opts: {
       });
     },
     events: () => (seen = rl.readResourceLedger(path)),
+    alternate: (host, probeAllowed) => {
+      const root = opts.stateRoot ?? (require('../../instance/resolve.js') as typeof import('../../instance/resolve.js')).effectiveInstanceRoot();
+      const cloud = cloudHostStatus(root, host, now, policy.windowMin);
+      // A running instance already prevents down; avoid an unnecessary gateway job.
+      const gateway = cloud === 'running' || !probeAllowed ? 'unknown' : (opts.gateway ?? gatewayHostStatus)(host, policy.probeTimeoutSec * 1000);
+      return { cloud, gateway };
+    },
     probe: h => (opts.probe ? opts.probe(h) : selfProbe(h, policy, now, { lanIp: host => {
       try {
         const availability = require('../resource-facts/availability.js') as typeof import('../resource-facts/availability.js');
@@ -753,7 +824,21 @@ export function liveHostHealthTick(now = new Date(), opts: {
       const root = opts.stateRoot ?? (require('../../instance/resolve.js') as typeof import('../../instance/resolve.js')).effectiveInstanceRoot();
       const { recordSeen } = require('../res-organs/world-rows-live.js') as typeof import('../res-organs/world-rows-live.js');
       recordSeen(root, returned.map(host => ({ host, reachable: true })), now.toISOString());
-      report = { ...report, recoverySteps: recoverWorkers(root, returned, now, opts.ledgerPath, opts.recoveryPorts) };
+      const injectedPorts = opts.recoveryPorts;
+      const recoveryPorts = injectedPorts ? {
+        ...injectedPorts,
+        // Older probe doors called the root-disk reading `disk_free_kb`; keep the measured value when the readiness door expects
+        // the newer explicit `root_free_kb` name. Live probes already emit the latter, so this only normalizes an injected door.
+        ssh: (host: string, script: string, timeoutMs: number) => {
+          const result = injectedPorts.ssh(host, script, timeoutMs);
+          if (!/^(?:.*\n)?root_free_kb=/mu.test(result.stdout)) {
+            const match = /^(?:.*\n)?disk_free_kb=(\d+)\s*$/mu.exec(result.stdout);
+            if (match) return { ...result, stdout: `${result.stdout.trimEnd()}\nroot_free_kb=${match[1]}\n` };
+          }
+          return result;
+        },
+      } : undefined;
+      report = { ...report, recoverySteps: recoverWorkers(root, returned, now, opts.ledgerPath, recoveryPorts) };
     } catch (e) { report = { ...report, recoverySteps: [String(e)] }; }
   }
   // HQ-MOVE-GOES-ON-PAST-A-SERVER-THAT-IS-OFF: a server that missed the new HQ's host key gets it on the first tick it is live again.

@@ -49,16 +49,18 @@ function proofsOfRepair(stateRoot: string, landed: string): FindingProofRow[] {
   });
 }
 
+const checkedRepair = (row: FindingProofRow): boolean => !!(row.repairedBy && row.check?.brain && row.check.asked && row.check.answer?.answer === 'gone' && row.check.commit === row.green.commit);
+
 /** Does a recorded proof stand for this finding at this head? The file is read once per reader. */
 export function findingProven(stateRoot: string, pr: number, head: string): (finding: ReviewFinding) => boolean {
   let proven: Set<string> | undefined;
-  return (finding) => (proven ??= new Set(readFindingProofs(stateRoot, pr, head).map((row) => row.finding))).has(digest(finding.text));
+  return (finding) => (proven ??= new Set(readFindingProofs(stateRoot, pr, head).filter((row) => !row.repairedBy || checkedRepair(row)).map((row) => row.finding))).has(digest(finding.text));
 }
 
 /** Is this open core finding closed by a proven repair that landed later? Findings are compared by their words. */
 export function findingRepaired(stateRoot: string, pr: number, head: string): (text: string) => boolean {
   let repaired: Set<string> | undefined;
-  return (text) => (repaired ??= new Set(readFindingProofs(stateRoot, pr, head).filter((row) => row.repairedBy && row.check?.brain && row.check.asked && row.check.answer?.answer === 'gone' && row.check.commit === row.green.commit).map((row) => row.finding))).has(digest(findingWords(text)));
+  return (text) => (repaired ??= new Set(readFindingProofs(stateRoot, pr, head).filter(checkedRepair).map((row) => row.finding))).has(digest(findingWords(text)));
 }
 
 /** The core findings that were still open at the landed head: the listed ones and every must-fix line that the list does not name. */
@@ -180,6 +182,11 @@ export async function proveFinding(stateRoot: string, git: GitRun, input: Findin
   if ('refused' in checked) return checked;
   const place = (line: FindingProofRow['fixLines'][number]): string => `${line.file}:${line.line}${line.gone ? '-' : ''}`, taken = new Set(checked.fixLines.map(place));
   if ((repair ? others : readFindingProofs(stateRoot, pr, head).filter((row) => row.finding !== text && !row.repairedBy)).some((row) => row.fixLines.some((line) => taken.has(place(line))))) return { refused: 'These fix lines already prove another finding' };
+  // A previously checked proof for exactly this repair, main, scene and undo needs no second run.
+  if (repair) {
+    const existing = readFindingProofs(stateRoot, pr, head).find((row) => checkedRepair(row) && row.finding === text && row.repairedBy?.pr === repair.pr && row.repairedBy.landed === repair.landed && row.green.commit === input.main && row.scene === input.scene && JSON.stringify(row.fixLines) === JSON.stringify(checked.fixLines));
+    if (existing) return { row: existing };
+  }
   const undone = patchedTree(git, input.main, input.undo);
   if ('refused' in undone) return { refused: `The undo does not apply to main: ${undone.refused}` };
   const made = git(['-c', 'user.name=judge', '-c', 'user.email=judge@example.invalid', 'commit-tree', undone.tree, '-p', input.main, '-m', `Undo one fix of #${pr} for a proof run`]);

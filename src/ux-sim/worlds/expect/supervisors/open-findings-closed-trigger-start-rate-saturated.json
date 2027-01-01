@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OPEN-FINDINGS-CLOSED-TRIGGER-START-RATE-SATURATED": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The real periodic trigger proof checks owner budgets and slot-holder visibility; canary harvest and observation still deliver reports and reject unsuccessful installs."
+    }
+  }
+}

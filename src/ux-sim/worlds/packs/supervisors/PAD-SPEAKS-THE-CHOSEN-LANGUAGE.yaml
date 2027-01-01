@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: PAD-SPEAKS-THE-CHOSEN-LANGUAGE, module: src/ux-sim/sim-world/supervisors/PAD-SPEAKS-THE-CHOSEN-LANGUAGE.ts }

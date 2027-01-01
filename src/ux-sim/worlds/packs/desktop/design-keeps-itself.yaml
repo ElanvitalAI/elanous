@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESIGN-KEEPS-ITSELF
+    module: src/ux-sim/sim-world/desktop/design-keeps-itself.ts
+    packages: [apps/pwa]

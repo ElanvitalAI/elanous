@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LANDED-SISTERS": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "After a landing the real pass reads a made-up repository: which open PRs of the same cell or scene have nothing left that main lacks, and what is left of the others."
+    }
+  }
+}

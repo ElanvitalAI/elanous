@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-46915-1": {
+      "expect": "green",
+      "reason": "Relay registration works in a selected Windows config directory outside the profile.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

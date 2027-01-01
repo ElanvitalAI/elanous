@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TEST-1DCCFCD38726-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The built Atelier main loads in Node and requests the single-instance lock."
+    }
+  }
+}

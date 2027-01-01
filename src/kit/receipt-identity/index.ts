@@ -20,6 +20,7 @@ import { dirname, resolve } from 'node:path';
 import { parse } from 'yaml';
 import type { GitRun } from '../../git-fs/smart-run.js';
 import { ownChangeLines, patchIdFromOutput, SHA40 } from '../smart-merge/delta.js';
+import { guardedRepairBetween } from './guarded-mark.js';
 
 export const RECEIPT_IDENTITY_POLICY_FILE = resolve(import.meta.dir, '../../../graphs/policies/land-review-hold.yaml');
 
@@ -109,8 +110,12 @@ export type OwnIdentity =
 const EMPTY = 'empty';
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 
-function rev(git: GitRun, ref: string): string | null {
-  const r = git(['rev-parse', '--verify', `${ref}^{commit}`]);
+/** THE-REVIEWER-LOOKS-WITHOUT-A-DOWNLOAD: a question for a commit that is not here. Without this git downloaded it by itself, and that download
+ *  went on alone when the question ran out of time (12-31, a review server: 81,458 objects at a time). */
+const LOOK = { env: { GIT_NO_LAZY_FETCH: '1' } };
+
+function rev(git: GitRun, ref: string, look = false): string | null {
+  const r = git(['rev-parse', '--verify', `${ref}^{commit}`], look ? LOOK : undefined);
   const s = r.stdout.trim().toLowerCase();
   return r.status === 0 && SHA40.test(s) ? s : null;
 }
@@ -118,7 +123,7 @@ function rev(git: GitRun, ref: string): string | null {
 /** `head` resolved ⊕ its merge-base with the policy's main ref (what the identity is measured against). */
 export function ownBase(git: GitRun, head: string, policy: ReceiptIdentityPolicy): { ok: true; head: string; mergeBase: string; main: string } | { ok: false; reason: string } {
   try {
-    const h = rev(git, head);
+    const h = rev(git, head, true);
     if (!h) return { ok: false, reason: `head ${head.slice(0, 12)} unreadable` };
     const m = rev(git, policy.mainRef);
     if (!m) return { ok: false, reason: `${policy.mainRef} unreadable` };
@@ -135,12 +140,19 @@ export function ownBase(git: GitRun, head: string, policy: ReceiptIdentityPolicy
 /** ownBase for a full sha that is present: head and main (read live) in one process, then their merge-base · null = ask ownBase. */
 function quickBase(git: GitRun, head: string, mainRef: string): { ok: true; head: string; mergeBase: string; main: string } | null {
   try {
-    const r = git(['rev-parse', `${mainRef}^{commit}`, `${head}^{commit}`]);
+    const r = git(['rev-parse', `${mainRef}^{commit}`, `${head}^{commit}`], LOOK);
     const [main, h, ...rest] = r.stdout.trim().toLowerCase().split('\n');
     if (r.status !== 0 || rest.length || h !== head || !SHA40.test(main ?? '')) return null;
     const mb = git(['merge-base', main!, h]), mergeBase = mb.stdout.trim().toLowerCase();
     return mb.status === 0 && SHA40.test(mergeBase) ? { ok: true, head: h, mergeBase, main: main! } : null;
   } catch { return null; }
+}
+
+/** For a door without an `ensure`: the commit git used to download by itself is fetched by name, once. Only where git would have done it. */
+function fetchMissing(git: GitRun, head: string, mainRef: string): void {
+  const remote = mainRef.split('/')[0]!;
+  if (!SHA40.test(head) || process.env.GIT_NO_LAZY_FETCH === '1' || git(['cat-file', '-e', `${head}^{commit}`], LOOK).status === 0) return;
+  if (git(['config', '--get', `remote.${remote}.promisor`]).stdout.trim() === 'true') git(['fetch', '-q', '--no-tags', remote, head]);
 }
 
 /** The identity of `head`'s PR-own diff (diff(merge-base(main, head), head)). Never throws. */
@@ -589,7 +601,7 @@ export function createReceiptIdentity(o: {
     // LAND-DECIDE-READS-ONCE: main moved, the head did not. Two git processes answer for a head that is here (it was five, ~100 ms each
     // on the loaded HQ). Anything they do not answer takes the full path below, which names the cause.
     const measured = mainSha ? quickBase(o.git, h, policy.mainRef) : null;
-    if (!measured) try { o.ensure?.(h); } catch { /* the read below reports the missing head */ }
+    if (!measured) try { if (o.ensure) o.ensure(h); else fetchMissing(o.git, h, policy.mainRef); } catch { /* the read below reports the missing head */ }
     // The identity is cached on everything it is computed from: the head ⊕ its merge-base with main (re-read every call, one
     // git call — a moved main that moves the merge-base re-measures) ⊕ the whitespace knob.
     let b = measured ?? ownBase(o.git, h, policy);
@@ -621,7 +633,7 @@ export function createReceiptIdentity(o: {
   const contentMemo = new Map<string, OwnContentVerdict>();
   // what main changed since a review, by (head · main · the reviewed merge-base): three fixed commits, one answer. Unmeasured is not kept.
   const impactMemo = new Map<string, import('../receipt-carry/across-main.js').AcrossMain>();
-  const same = (oldHead: string, newHead: string): IdentityMatch => {
+  const ownSame = (oldHead: string, newHead: string): IdentityMatch => {
     if (oldHead.toLowerCase() === newHead.toLowerCase()) return { same: true, via: 'same-head', patchId: '' };
     let policy: ReceiptIdentityPolicy;
     try { policy = o.policy(); } catch (e) { return { same: false, unmeasured: true, reason: `policy unreadable: ${String(e).slice(0, 120)}` }; }
@@ -637,19 +649,26 @@ export function createReceiptIdentity(o: {
     // a git failure here is «don't know», not «different» — still no carry (fail closed) but flagged unmeasured.
     return eq.unmeasured ? { same: false, unmeasured: true, reason: `${m.reason} · own-content unmeasured: ${eq.reason}` } : m;
   };
-  return {
-    of, same,
-    key(head) {
-      let policy: ReceiptIdentityPolicy;
-      try { policy = o.policy(); } catch { return null; }
-      return identityKey(of(head), policy);
-    },
-    carries(kind, oldHead, newHead, recorded) {
+  // GUARDED-REPAIR: the fleet repaired a guarded pull request between two heads: they are not the same change to anybody. Fixed commits: read once.
+  const marks = new Map<string, boolean>();
+  const marked = (from: string, to: string): boolean | null => {
+    const key = `${from}\0${to}`.toLowerCase();
+    const mark = marks.get(key) ?? guardedRepairBetween(o.git, from, to);
+    if (mark !== null) marks.set(key, mark);
+    return mark;
+  };
+  const unlessRepaired = (oldHead: string, newHead: string, m: IdentityMatch): IdentityMatch => {
+    if (!m.same || oldHead.toLowerCase() === newHead.toLowerCase()) return m;
+    const mark = marked(oldHead, newHead);
+    return mark === false ? m : { same: false, unmeasured: mark === null, reason: mark ? 'guarded repair since then' : 'guarded repair mark unreadable' };
+  };
+  const same = (oldHead: string, newHead: string): IdentityMatch => unlessRepaired(oldHead, newHead, ownSame(oldHead, newHead));
+  const carries: ReceiptIdentity['carries'] = (kind, oldHead, newHead, recorded) => {
       if (oldHead.toLowerCase() === newHead.toLowerCase()) return { same: true, via: 'same-head', patchId: '' };
       let policy: ReceiptIdentityPolicy;
       try { policy = o.policy(); } catch (e) { return { same: false, unmeasured: true, reason: `policy unreadable: ${String(e).slice(0, 120)}` }; }
       if (!policy.carry[kind]) return { same: false, unmeasured: false, reason: `identity.carry.${kind} off` };
-      const m = same(oldHead, newHead);
+      const m = ownSame(oldHead, newHead);
       if (kind === 'review-clear' && m.same) {
         const { standsAcrossMain } = require('../receipt-carry/across-main.js') as typeof import('../receipt-carry/across-main.js');
         const previous = of(oldHead);
@@ -668,6 +687,19 @@ export function createReceiptIdentity(o: {
       return cur.patchId === rec
         ? { same: true, via: 'recorded-patch-id', patchId: cur.patchId }
         : { same: false, unmeasured: false, reason: 'PR-own diff changed (recorded patch-id)' };
+  };
+  return {
+    of, same,
+    key(head) {
+      let policy: ReceiptIdentityPolicy;
+      try { policy = o.policy(); } catch { return null; }
+      const id = of(head), key = identityKey(id, policy);
+      return key && id.ok && marked(id.mergeBase, id.head) !== false ? null : key;   // a ruling on such a head is filed under this one head
+    },
+    // A failed review stands until a review of the new head: the mark frees nothing.
+    carries: (kind, oldHead, newHead, recorded) => {
+      const m = carries(kind, oldHead, newHead, recorded);
+      return kind === 'review-fail' ? m : unlessRepaired(oldHead, newHead, m);
     },
   };
 }

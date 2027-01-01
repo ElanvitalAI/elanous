@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62461-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-62461-PROOF",
+      "reason": "Both canary hold roots refuse hand placement while other hosts remain available."
+    }
+  }
+}

@@ -5,10 +5,12 @@ import { expect, test } from 'bun:test';
 import { simWorldScenarios } from './CONNECT-SAYS-ADDRESS-FAILED.js';
 for (const scenario of simWorldScenarios)
     test(scenario.id, async () => {
-        const events: unknown[] = [];
-        const result = await scenario.run({ seed: 1, recorder: { event: (_kind: string, value: unknown) => events.push(value) } } as never);
-        expect(result.ok).toBe(true);
-        expect(events).toHaveLength(1);
+        for (let run = 0; run < 2; run++) {
+            const events: unknown[] = [];
+            const result = await scenario.run({ seed: 1, recorder: { event: (kind: string, value: unknown) => events.push({ kind, value }) } } as never);
+            expect(result.ok).toBe(true);
+            expect(events).toEqual([{ kind: 'connect-says-address-failed', value: { scene: scenario.id, ok: true } }]);
+        }
     });
 
 // Scene assertions alone do not prove that the production expectation registry judges them.

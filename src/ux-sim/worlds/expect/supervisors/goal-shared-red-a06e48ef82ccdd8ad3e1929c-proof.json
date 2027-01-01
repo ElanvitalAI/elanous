@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-A06E48EF82CCDD8AD3E1929C-PROOF": {
+      "expect": "green",
+      "reason": "cutoff manifest, unrelated landing, upgrade route, and named checks are verified",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

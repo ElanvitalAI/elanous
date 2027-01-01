@@ -90,7 +90,9 @@ export function shippedHostCapProblems(root = repoRoot): Record<string, unknown>
       const file = join(dir, entry.name);
       if (entry.isDirectory()) {
         const nonShipping = /^(?:\.git|node_modules|fixtures?|__tests__|test|tests|out|dist)$/i.test(entry.name)
-          || (dir === root && /^(?:docs|evidence|artifacts|graph-runs|loop-logs|\.cache)$/i.test(entry.name));
+          || (dir === root && /^(?:docs|evidence|artifacts|graph-runs|loop-logs|\.cache)$/i.test(entry.name))
+          // Run output of a checkout (`.elanous-test` holds this very run): git ignores it and nothing ships it. `.elanous-typecheck` is shipped.
+          || (dir === root && /^\.elanous(?:-(?!typecheck$).*)?$/i.test(entry.name));
         if (!nonShipping && file !== join(root, 'src/ux-sim/worlds/packs')) visitDir(file);
       } else if (entry.isFile() && !/\.(?:test|spec)\./i.test(entry.name) && (!/^\.env(?:\.|$)/i.test(entry.name) || /^\.env\.example$/i.test(entry.name)) && (/\.(?:json|ya?ml|toml|sh|ps1|bat|cmd|env|tmpl|ini|cfg|conf|properties|xml|tf|hcl|nix)$/i.test(entry.name) || /^(?:Dockerfile(?:[.-].+)?|\.env\.example)$/i.test(entry.name))) {
         const text = readFileSync(file, 'utf8');
@@ -228,6 +230,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (onboarded.outcome !== 'ok') return simWorldFailure(`onboard failed for ${s.host} expected ok; observed ${JSON.stringify(onboarded)}`);
     }
 
+    // A wider host can hold three checks under the current desk CPU and memory policy.
+    const wideSpot = { host: `spot-61g-16c-${ctx.seed}`, offerId: 'aws-apne2-r8g-2xlarge', cpus: 16, ramGiB: 61, expectCap: 3 } as const;
+    {
+      const { deps } = onboardSpot(ctx.universeRoot, ledgerPath, wideSpot.host, wideSpot.offerId, wideSpot.cpus, wideSpot.ramGiB);
+      for (const step of ['facts', 'launch', 'join', 'onboard'] as const) {
+        const result = await runSpotNode(step, deps);
+        if (result.outcome !== 'ok') return simWorldFailure(`${step} failed for ${wideSpot.host}: expected ok, observed ${JSON.stringify(result)}`);
+      }
+    }
+
     // Change the policy at the real onboarding door, not just the slot helper.
     for (const [ram, expected] of [[61, 4], [16, 2]] as const) {
       const host = `spot-alternate-policy-${ram}-${ctx.seed}`;
@@ -352,6 +364,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     });
     if ((room61?.slotCap ?? 0) !== 2) {
       problems.push({ kind: 'desk-room-61g', actual: room61?.slotCap ?? null, expect: 2 });
+    }
+
+    // Replay each recorded ready row through the desk, retaining its observed CPU,
+    // RAM and load. The desk's current memory/CPU budget can be below ledger slots.
+    for (const s of [...replay, wideSpot]) {
+      const fact = lookup(s.host);
+      const facts = fact ? [{ ...fact, ncpu: s.cpus, spotProfile: { tailnetIp: null, ramGiB: s.ramGiB }, preemptible: true, roles: ['gate'] as const, health: 'healthy' as const, loadAt: new Date(T0).toISOString(), guardian: { ...fact.guardian, capacity: { ...(fact.guardian?.capacity as Record<string, unknown> | undefined), cores: s.cpus, memGb: s.ramGiB } } }] : [];
+      const [room] = liveRoom('cheap-check', T0, ctx.universeRoot, store, {}, {
+        laneHosts: [{ host: s.host, ncpu: s.cpus, load1: 0.2, capacity: null, active: 0, ok: true, why: '' }],
+        facts,
+        settings: defaultSettings,
+      });
+      const expected = s.host === wideSpot.host ? 3 : s.ramGiB === 15 ? 0 : s.ramGiB === 30 ? 1 : 2;
+      // passRoom omits a host with no room; do not treat a missing positive-cap row as zero.
+      const observed = room?.slotCap ?? (expected === 0 ? 0 : null);
+      if (observed !== expected) problems.push({ kind: 'desk-replay-slot-cap', host: s.host, expected, observed });
     }
 
     ctx.recorder.event('spot-hostcap-proof', { problems });

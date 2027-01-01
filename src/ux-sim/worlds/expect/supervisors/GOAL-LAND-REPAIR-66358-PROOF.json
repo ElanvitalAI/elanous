@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66358-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Both Nexus build devices remain registered and run through their product paths."
+    }
+  }
+}

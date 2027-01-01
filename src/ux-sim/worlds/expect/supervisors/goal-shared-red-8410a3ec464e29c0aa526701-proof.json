@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-8410A3EC464E29C0AA526701-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The named graph checks pass against the current release graph and preserve an unrelated fixture."
+    }
+  }
+}

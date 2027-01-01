@@ -1,10 +1,8 @@
 // FLEET-LANDING-RATE-TELLS — Alert owner once when 3h fleet PR landing rate < 30% or 1h assignments < 30, and clear on recovery
-import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
+import { loadFleetConductorPolicy, nodeReport } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
-
-const SCRIPT_PATH = resolve(import.meta.dir, '../../../../scripts/ops/fleet-road.py');
 
 type FleetRoadOut = {
   at: string;
@@ -44,17 +42,19 @@ with log.open("a", encoding="utf-8") as fh:
 }
 
 function runFleetRoad(root: string, bin: string, nowIso: string): FleetRoadOut {
-  const stdout = execFileSync('python3', [SCRIPT_PATH], {
-    encoding: 'utf8',
-    env: {
-      ...process.env,
-      ELANOUS_STATE_DIR: root,
-      ELANOUS_STATE_DIR_SOURCE: 'explicit',
-      ELANOUS_BIN: bin,
-      FLEET_ROAD_NOW: nowIso,
-    },
-  });
-  return JSON.parse(stdout.trim()) as FleetRoadOut;
+  const priorBin = process.env.ELANOUS_BIN;
+  process.env.ELANOUS_BIN = bin;
+  try {
+    const report = nodeReport({
+      dir: join(root, 'loop-agents', 'fleet-conductor'),
+      now: new Date(nowIso), runId: 'sim-road',
+      policy: loadFleetConductorPolicy(undefined, root),
+    });
+    return report.fleetRoad as FleetRoadOut;
+  } finally {
+    if (priorBin === undefined) delete process.env.ELANOUS_BIN;
+    else process.env.ELANOUS_BIN = priorBin;
+  }
 }
 
 function readMails(mailLog: string): Array<{ argv: string[] }> {

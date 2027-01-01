@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COUNCIL-REPLAY": {
+      "expect": "green",
+      "greenSince": "2026-12-23 COUNCIL-REPLAY",
+      "reason": "Synthetic readings and a 12-27 stage-ledger request/result pair exercise real replay and compare repaired and do-nothing scores, including unknown evidence."
+    }
+  }
+}

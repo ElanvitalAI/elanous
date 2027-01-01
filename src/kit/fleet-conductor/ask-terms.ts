@@ -22,7 +22,7 @@ export function askTerms(o: { commitOnly?: boolean; minutes?: number; whole?: bo
   return { terms: Object.keys(terms).length ? terms : null };
 }
 
-interface AskedRow { id: string; status: string; askRunId?: string; seat?: string; correlation?: string; host?: string; batch?: string; why?: string; progressAt?: string; pr?: number | null; terms?: AskTerms; stopAsked?: AskStop; commit?: AskCommit }
+interface AskedRow { id: string; status: string; askRunId?: string; seat?: string; correlation?: string; host?: string; batch?: string; why?: string; progressAt?: string; pr?: number | null; terms?: AskTerms; stopAsked?: AskStop; commit?: AskCommit; ownLine?: number }
 export const askedRow = <T extends { askRunId?: string }>(goals: Readonly<Record<string, T>>, runId: string): T | undefined => Object.values(goals).find(g => g.askRunId === runId);
 /** One asked goal as its asker needs it. */
 export function askedState(dir: string, runId: string, work: string): Record<string, unknown> | null {
@@ -33,7 +33,7 @@ export function askedState(dir: string, runId: string, work: string): Record<str
   if (!g) return null;
   // the whole answer of the last body, as the harvest wrote it in the run ledger: a goal without a pull request hands its result back in these words
   const said = (loadRunLedger(runId, runLedgerDir(dirname(dirname(dir)))) ?? []).filter(e => e.event === 'fleet-result').at(-1)?.data.envelope as { state?: string; summary?: string; reply?: string } | undefined;
-  return { runId, goal: g.id, status: g.status, server: g.host ?? null, folder: g.batch ? `${work}/${g.batch}` : null, lastProgressAt: g.progressAt ?? null, why: g.why ?? null,
+  return { runId, goal: g.id, status: g.status, ...(g.status !== 'placed' && g.ownLine ? { line: g.ownLine } : {}), server: g.host ?? null, folder: g.batch ? `${work}/${g.batch}` : null, lastProgressAt: g.progressAt ?? null, why: g.why ?? null,
     commit: g.commit ?? null, pr: g.pr ?? null, seat: g.seat ?? null, correlation: g.correlation ?? null, terms: g.terms ?? null, stopAsked: g.stopAsked ?? null, answer: said ? { state: said.state ?? null, summary: said.summary ?? null, reply: said.reply ?? null } : null };
 }
 
@@ -49,33 +49,54 @@ export function readAskStop(goalId: string, work = workHere()): { action: string
 }
 
 const SAFE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
-export interface AskStopIo { /** the work folder of the servers, as the policy writes it (`~/…`) */ readonly work: string; /** read without the lock: is this number a goal of the fleet at all? */ knows(runId: string): boolean; /** one write under the conductor's lock */ write<T>(fn: (ledger: { goals: Record<string, AskedRow> }) => T): { ok: true; value: T } | { ok: false; busy: string }; tell(host: string, script: string, input: string): boolean; now(): Date }
-/** End one asked goal: a waiting one is taken out of the line, a running one saves its work and ends. null = no goal has this number here. */
+export interface AskStopIo { /** the work folder of the servers, as the policy writes it (`~/…`) */ readonly work: string; /** the row as it stands, read without the lock · undefined = this number is no goal of the fleet */ look(runId: string): AskedRow | undefined; /** into the conductor's line (goal-queue.ts) */ leave(w: QueuedStop): void; /** one write under the conductor's lock */ write<T>(fn: (ledger: { goals: Record<string, AskedRow> }) => T): { ok: true; value: T } | { ok: false; busy: string }; tell(host: string, script: string, input: string): boolean; now(): Date }
+/** A stop that found the ledger taken. `told` = the server already has the word. */
+export interface QueuedStop { readonly at: string; readonly id: string; readonly op: 'stop'; readonly run: string; readonly stop: AskStop; readonly told: boolean }
+const WAITS = ['routed', 'written', 'verified', 'autopsy'];
+/** Pure, on the ledger's row: who may, and what the stop does. `host` = a body runs there. */
+function stopRow(g: AskedRow, stop: AskStop): { ok: boolean; detail: string; host?: string } {
+  if (g.seat !== stop.by) return { ok: false, detail: `${g.seat ?? 'nobody by name'} asked for this goal; only that seat ends it` };
+  if (WAITS.includes(g.status)) { g.stopAsked = stop; g.status = 'failed'; g.progressAt = stop.at; g.why = stoppedWords(stop); return { ok: true, detail: `${g.id} left the line before a body started` }; }
+  if (g.status !== 'placed' || !g.host) return { ok: false, detail: `${g.id} is ${g.status}; nothing runs for it` };
+  g.stopAsked = stop;
+  return { ok: true, detail: '', host: g.host };
+}
+/** The word on the server of the body: the file it looks for (askStopFile). */
+export function tellStop(io: Pick<AskStopIo, 'work' | 'tell'>, host: string, id: string, stop: AskStop): boolean {
+  if (!SAFE.test(host) || !SAFE.test(id)) return false;
+  const dir = hostPathShell(`${io.work}/.asked-stop`), file = hostPathShell(`${io.work}/.asked-stop/${id}.json`);
+  return io.tell(host, `mkdir -p ${dir} && cat > ${file}.tmp && mv ${file}.tmp ${file}`, JSON.stringify(stop));
+}
+/** The conductor takes a stop out of its line. `host` = a body started meanwhile there and has not been told. */
+export function applyQueuedStop(goals: Readonly<Record<string, AskedRow>>, w: QueuedStop): { host: string } | null {
+  const g = goals[w.id];
+  if (!g || g.askRunId !== w.run || g.stopAsked) return null;   // gone, asked anew under another number, or stopped already
+  const did = stopRow(g, w.stop);
+  return did.host && !w.told ? { host: did.host } : null;
+}
+
+/** End one asked goal: a waiting one is taken out of the line, a running one saves its work and ends. null = no goal has this number here. A round holds the ledger
+ *  most of the time (12-30: 50 tries in half an hour found it taken), so the stop then waits in the conductor's own line, like a new goal (goal-queue.ts). */
 export function stopAsked(io: AskStopIo, runId: string, by: string | undefined, why: string | undefined): { ok: boolean; detail: string } | null {
-  if (!io.knows(runId)) return null;   // also while the conductor writes: any other run is stopped by the door it always had
-  let known = false;
-  const w = io.write(l => {
-    const g = askedRow(l.goals, runId);
-    if (!g) return null;
-    known = true;
-    if (!by || !why?.trim()) return { ok: false, detail: 'say who and why: --seat <seat> --reason <words>' };
-    if (g.seat !== by) return { ok: false, detail: `${g.seat ?? 'nobody by name'} asked for this goal; only that seat ends it` };
-    const stop: AskStop = { by, why: why.trim().slice(0, 300), at: io.now().toISOString() };
-    if (['routed', 'written', 'verified', 'autopsy'].includes(g.status)) { g.stopAsked = stop; g.status = 'failed'; g.progressAt = stop.at; g.why = stoppedWords(stop); return { ok: true, detail: `${g.id} left the line before a body started` }; }
-    if (g.status !== 'placed' || !g.host) return { ok: false, detail: `${g.id} is ${g.status}; nothing runs for it` };
-    g.stopAsked = stop;
-    return { ok: true, detail: '', host: g.host, id: g.id, stop };
-  });
-  if (!w.ok) return { ok: false, detail: `the conductor is writing (${w.busy}); nothing changed, ask again in a minute` };
-  if (!known || !w.value) return null;
+  const seen = io.look(runId);
+  if (!seen) return null;   // also while the conductor writes: any other run is stopped by the door it always had
+  if (!by || !why?.trim()) return { ok: false, detail: 'say who and why: --seat <seat> --reason <words>' };
+  const stop: AskStop = { by, why: why.trim().slice(0, 300), at: io.now().toISOString() };
+  const w = io.write(l => { const g = askedRow(l.goals, runId); return g ? { id: g.id, ...stopRow(g, stop) } : null; });
+  if (!w.ok) {
+    const g = { ...seen }, did = stopRow(g, stop);
+    if (!did.ok) return did;
+    if (seen.stopAsked) return { ok: true, detail: `${g.id} was asked to stop before` };
+    const told = !!did.host && tellStop(io, did.host, g.id, stop);
+    if (did.host && !told) return { ok: false, detail: `${did.host} did not take the word; nothing changed, ask again` };
+    io.leave({ at: stop.at, id: g.id, op: 'stop', run: runId, stop, told });
+    return { ok: true, detail: told ? `${g.id} on ${did.host} saves its work and ends; the conductor writes it down on its next pass` : `${g.id} leaves the line at the conductor's next round (${w.busy}); a body that starts before that is told to end` };
+  }
   const v = w.value;
-  if (!('host' in v) || !v.host) return v;
-  if (!SAFE.test(v.host) || !SAFE.test(v.id)) return { ok: false, detail: 'the server or goal name is not one this door sends to' };
-  const dir = hostPathShell(`${io.work}/.asked-stop`), file = hostPathShell(`${io.work}/.asked-stop/${v.id}.json`);
-  if (io.tell(v.host, `mkdir -p ${dir} && cat > ${file}.tmp && mv ${file}.tmp ${file}`, JSON.stringify(v.stop)))
-    return { ok: true, detail: `${v.id} on ${v.host} saves its work and ends; the conductor writes it down on its next pass` };
+  if (!v || !v.host) return v && { ok: v.ok, detail: v.detail };
+  if (tellStop(io, v.host, v.id, stop)) return { ok: true, detail: `${v.id} on ${v.host} saves its work and ends; the conductor writes it down on its next pass` };
   // Nobody told the body, so what ends it later is not this stop.
-  const back = io.write(l => { const g = askedRow(l.goals, runId); if (g?.stopAsked?.at === v.stop!.at && g.status === 'placed') delete g.stopAsked; });
+  const back = io.write(l => { const g = askedRow(l.goals, runId); if (g?.stopAsked?.at === stop.at && g.status === 'placed') delete g.stopAsked; });
   return { ok: false, detail: `${v.host} did not take the word; ${back.ok ? 'nothing changed' : 'the goal is still marked'}, ask again` };
 }
 export const stoppedWords = (s: AskStop): string => `stopped by ${s.by}: ${s.why}`;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/STOPPED-WATCH-STAYS-STOPPED": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "A stop that arrives while the watched page is being read is kept: the page is not read again and no card is raised."
+    }
+  }
+}

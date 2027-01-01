@@ -30,7 +30,8 @@ function fixture(dead: number, waiting: number, boundary = false) {
   const home = agentHome(root, 'review-loop'); writeReviewLoopState(home, state);
   const live = liveReviewLoopDeps({ stateRoot: root, card });
   const body = createReviewLoopBody({ stateRoot: root, card }, {
-    ...live, freeSlots: () => 0, result: () => null, authorFamilies: () => [],
+    ...live, currentHeads: () => null, freeSlots: () => 0,   // these numbers are real pull requests too: their real heads would replace the made-up ones
+    result: () => null, authorFamilies: () => [],
     decide: pr => ({ pr, primary: 'terra', reviewer: null, order: ['terra'], fallback: [], blocked: {}, claudeAccount: null, env: {}, slot: 0, total: 1, fingerprint: '', line: '' }),
     judgeRequests: () => [], trainRequests: () => [], identityKey: () => null, sameIdentity: (pr, a, b) => a === b,
   });

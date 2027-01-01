@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65499-PROOF": {
+      "expect": "green",
+      "reason": "Real interview selections reach the design card while inactive answers and unknown replies are rejected.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

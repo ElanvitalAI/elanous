@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-61097-PROOF": {
+      "expect": "green",
+      "reason": "Release branches refuse light repair with a distinct release-branch hold reason without GitHub login advice, push, or placement.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

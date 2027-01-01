@@ -2,7 +2,7 @@ import { publishMacFeed } from './desktop-mac-feed.js';
 import { checkPlatformFeed } from './release-feed-check.js';
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { desktopReleaseManifest, desktopReleasePolicy, runDesktopBuild } from './desktop-build-node.js';
+import { DesktopCommandError, desktopReleaseManifest, desktopReleasePolicy, runDesktopBuild } from './desktop-build-node.js';
 import { macSignSecretNames } from './desktop-mac-sign.js';
 import { LoginJobBusy, runInLoginSession, type LoginSessionDeps } from './login-session.js';
 import { SigningLeaseError } from './desktop-sign-lease.js';
@@ -56,7 +56,7 @@ export function sanitizeDailyError(
   nodeId?: string,
   extraSecrets: Readonly<Record<string, string>> = {},
   env: NodeJS.ProcessEnv = process.env,
-): { causeKind: string; cause: string } {
+): { causeKind: string; cause: string; maskedOutput?: string } {
   const raw = error instanceof Error ? error.message : String(error);
   const causeKind = error instanceof SigningLeaseError ? error.causeKind : classifyDailyDesktopError(nodeId, raw);
   const secrets: Record<string, string> = {};
@@ -77,15 +77,15 @@ export function sanitizeDailyError(
   }
   for (const [key, val] of Object.entries(extraSecrets)) addSecret(key, val);
 
-  let masked = maskSensitiveOutput(raw, secrets);
-  masked = masked
+  const mask = (text: string) => maskSensitiveOutput(text, secrets)
     .replace(PEM_PRIVATE_KEY_RE, '[REDACTED]')
     .replace(URL_CREDENTIALS_RE, '$1[REDACTED]@')
-    .replace(INLINE_ASSIGN_SECRET_RE, '$1[REDACTED]')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!masked) masked = `Desktop visit ${nodeId || 'unknown'} failed`;
-  return { causeKind, cause: nodeId === 'desktop-build' || nodeId === 'desktop-win-sign' ? masked.slice(-500) : masked.slice(0, 500) };
+    .replace(INLINE_ASSIGN_SECRET_RE, '$1[REDACTED]');
+  const masked = mask(raw).replace(/\s+/g, ' ').trim() || `Desktop visit ${nodeId || 'unknown'} failed`;
+  // Signing: what failed stands first, the machine's own last words stand at the end. Both are kept.
+  const signed = masked.length > 500 ? `${masked.slice(0, 180)} … ${masked.slice(-317)}` : masked;
+  return { causeKind, cause: nodeId === 'desktop-win-sign' ? signed : nodeId === 'desktop-build' ? masked.slice(-500) : masked.slice(0, 500),
+    ...(error instanceof DesktopCommandError ? { maskedOutput: mask(error.output) } : {}) };
 }
 
 // The daily executor runs separate processes. Only the public receipt goes to the ledger.
@@ -93,9 +93,10 @@ export function sanitizeDailyError(
 type CheckWindowsFeed = (version: string) => Promise<unknown>;
 
 // Private node outputs (including the publisher identity) stay in the run's logs directory.
-export async function runDailyDesktop([nodeId, version, out, cut]: string[], receipt: string | undefined,
+export async function runDailyDesktop(restOfArgs: string[], receipt: string | undefined,
   deps: { build: typeof runDesktopBuild; sign: typeof runDesktopWinSign; feed: typeof runWindowsFeedNode; checkWindowsFeed?: CheckWindowsFeed }
     = { build: runDesktopBuild, sign: runDesktopWinSign, feed: runWindowsFeedNode }, macFeed = publishMacFeed) {
+  const [nodeId, version, out, cut, ...args] = restOfArgs;
   if (!nodeId || !known(nodeId) || !version || !out || !cut || !receipt ||
       receipt !== join(dirname(receipt), nodeId + '.receipt.json')) throw new Error('Invalid desktop visit');
   const logs = dirname(receipt);
@@ -109,12 +110,18 @@ export async function runDailyDesktop([nodeId, version, out, cut]: string[], rec
   // Loaded here: the signing check uses this file too, and needs nothing of the release graph.
   const { desktopBuiltBeforePublish, desktopRequiresCliVersion } = await import('../../src/release-loop/release-graph-exec.js');
   const early = desktopBuiltBeforePublish(version);
+  const dryRun = process.env.ELANOUS_RELEASE_DRY_RUN === '1' || args.includes('--dry-run');
   // A public address is written only on the graph's recorded verdict for this version (`publish` done). Before 0.4.27: verify rc 0 is enough.
-  if (desktopRequiresCliVersion(version) && (!early || !buildsOnly(nodeId))) requireSuccess('cli-version');
-  if (!(early && buildsOnly(nodeId)) && !(desktopRequiresCliVersion(version) && !early) && !(early ? desktopVerdictRecorded : verifyPassedForDesktop)(logs, version))
-    throw new Error('Failed prerequisite: ' + (early ? 'publish' : 'verify'));
+  // In a dry-run rehearsal, `rehearsal` is the dry-run publish anchor instead of `cli-version` and `publish`.
+  if (dryRun) {
+    if (!buildsOnly(nodeId)) requireSuccess('rehearsal');
+  } else {
+    if (desktopRequiresCliVersion(version) && (!early || !buildsOnly(nodeId))) requireSuccess('cli-version');
+    if (!(early && buildsOnly(nodeId)) && !(desktopRequiresCliVersion(version) && !early) && !(early ? desktopVerdictRecorded : verifyPassedForDesktop)(logs, version))
+      throw new Error('Failed prerequisite: ' + (early ? 'publish' : 'verify'));
+  }
   const context: GraphContext = {
-    graphId: 'release-loop', nodeId, runId: commit, input: { version, previousVersion: '', app: 'elanous' },
+    graphId: 'release-loop', nodeId, runId: commit, input: { version, previousVersion: '', app: 'elanous', ...(dryRun ? { dryRun: true } : {}) },
     outputs: { prepare: { out, commit }, 'version-release': { commit }, verify: { outcome: 'ok' } },
   };
   desktopReleaseManifest(context, desktopReleasePolicy());
@@ -144,7 +151,8 @@ export async function runDailyDesktop([nodeId, version, out, cut]: string[], rec
     result = await macFeed(context, context.outputs['desktop-build']!) as Record<string, unknown>;
     Object.assign(evidence, { outcome: 'ok', macFeedVerified: result.macFeedVerified });
   } else if (nodeId === 'desktop-win-sign') {
-    const { outcome, verdict, signed, signing, verification, assetsDir, assets, warning, summary } = await deps.sign(context);
+    const signOut = await deps.sign(context);
+    const { outcome, verdict, signed, signing, verification, assetsDir, assets, warning, summary } = signOut;
     const verified = signed && verification?.signature === 'valid' && verification.timestamped && verification.publisherCn;
     const path = !signing ? 'missing' : verified && isSignedWindowsBuilder(signing) ? 'signed' : 'unsigned';
     if (!verified || warning || outcome !== 'ok') {
@@ -155,7 +163,9 @@ export async function runDailyDesktop([nodeId, version, out, cut]: string[], rec
     }
     if (!verification || !hasVerifiedWindowsSignature({ signed, signing, verification, assets })) throw new WindowsPathError('Windows signing proof does not match the installer', 'missing');
     evidence.windowsSigned = path;
-    result = { outcome, verdict, signed, signing, verification, assetsDir, assets, version, commit };
+    if (signOut.serviceStart) evidence.serviceStartOk = signOut.serviceStart.ok;
+    if (signOut.serviceStart && !signOut.serviceStart.ok) evidence.serviceNotTried = (signOut.serviceStart.detail ?? 'no reason given').slice(0, 1500);
+    result = { outcome, verdict, signed, signing, verification, assetsDir, assets, version, commit, ...(signOut.serviceStart ? { serviceStart: signOut.serviceStart } : {}) };
     const installer = assets.find(asset => asset.name.endsWith('.exe') && asset.sha256.toLowerCase() === verification.sha256.toLowerCase());
     if (!installer) throw new WindowsPathError('Signed installer missing from assets', 'missing');
     Object.assign(evidence, { signed, signing, assetsDir, installer: installer.name, signature: verification.signature, timestamped: true, sha256: verification.sha256 });
@@ -163,7 +173,11 @@ export async function runDailyDesktop([nodeId, version, out, cut]: string[], rec
     await deps.feed(context, { finish(_node, _version, value) { result = value; return 0; } });
     if (nodeId === 'desktop-feed-publish' && result.outcome === 'ok') {
       // The Mac feed is judged by the Mac step (publishMacFeed). A missing Mac row never reddens a published Windows feed.
-      await (deps.checkWindowsFeed ?? (v => checkPlatformFeed('win32', v)))(version);
+      await (deps.checkWindowsFeed ?? (async (v) => {
+        if (!dryRun) return checkPlatformFeed('win32', v);
+        const { dryRunFeedPolicy, loadFeedPolicy } = await import('./desktop-feed-publish.js');
+        return checkPlatformFeed('win32', v, dryRunFeedPolicy(loadFeedPolicy()));
+      }))(version);
     }
     if (nodeId === 'desktop-win-feed-stage') evidence.stagedDir = result.stagedDir;
     else Object.assign(evidence, { feedRunId: result.feedRunId, feedStatus: result.feedStatus });
@@ -212,7 +226,14 @@ export async function runDailyDesktopCli(
     }, deps?.macFeed);
     return 0;
   } catch (error) {
-    const { causeKind, cause } = sanitizeDailyError(error, nodeId, deps?.secrets, deps?.env);
+    const { causeKind, cause, maskedOutput } = sanitizeDailyError(error, nodeId, deps?.secrets, deps?.env);
+    if (nodeId === 'desktop-build' && maskedOutput !== undefined && receipt && receipt === join(dirname(receipt), 'desktop-build.receipt.json')) {
+      try {
+        const log = join(dirname(receipt), 'desktop-build.full.log');
+        rmSync(log, { force: true });
+        writeFileSync(log, maskedOutput, { mode: 0o600, flag: 'wx' });
+      } catch { (deps?.logError ?? console.error)('[desktop-build] could not write masked full log'); }
+    }
     const logError = deps?.logError ?? console.error;
     logError(`[${nodeId || 'desktop'}] causeKind=${causeKind} cause=${cause}`);
     logError(`${macVisits.includes(nodeId ?? '') ? 'Mac' : 'Windows'} desktop release incomplete. Check the preceding receipt and signing or feed configuration.`);

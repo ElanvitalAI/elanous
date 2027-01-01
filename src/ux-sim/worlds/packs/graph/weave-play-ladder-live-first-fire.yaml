@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: WEAVE-PLAY-LADDER-LIVE-FIRST-FIRE
+    module: src/ux-sim/sim-world/graph/weave-play-ladder-live-first-fire.ts

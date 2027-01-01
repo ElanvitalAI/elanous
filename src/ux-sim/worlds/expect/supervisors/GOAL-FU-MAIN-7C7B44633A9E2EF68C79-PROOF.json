@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-7C7B44633A9E2EF68C79-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-7C7B44633A9E2EF68C79",
+      "reason": "칸: FU-MAIN-7C7B44633A9E2EF68C79 · SCENE-AUTHOR-4F9E90818841C3B06887119C; spot-workers nodeReport excludes pending (launching/joining/onboarding) workers from planRefusalEscalation so launch reports preceding onboarding do not emit supply-failed, and disabling the pending filter restores the regression."
+    }
+  }
+}

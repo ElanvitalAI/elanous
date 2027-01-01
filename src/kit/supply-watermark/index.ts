@@ -59,6 +59,8 @@ const HUMAN_OWNER_RE = /^(?:HAND-.*|.*\/claude|CROWN)$/iu;
 const HUMAN_TEXT_RE = /\bRFC\b|설계 결정|needs design|owner decision|사람\s*필요|사람\s*판단|needs[-_\s]human/iu;
 const CELL_BODY_REF_RE = /(?:^|\n)\s*칸:\s*`?([A-Z0-9][A-Z0-9-]*)`?/gu;
 const CELL_TITLE_REF_RE = /\(([A-Z0-9][A-Z0-9-]*)\)/gu;
+const ENGLISH_CELL_LINE_RE = /^[ \t]*[Cc][Ee][Ll][Ll](?:[ \t]*:[ \t]*|[ \t]+)`?([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)`?(?=[ \t]*(?:$|[:—·(]))/gmu;
+const SEAT_CELL_TITLE_RE = /^\[[A-Z][A-Z0-9-]*\][ \t]+(?:[pP]\d+[ \t]+)?([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)(?=$|[ \t]+[—·]|:)/u;
 
 export function supplyPaths(cell: ChecklistItem): string[] {
   const pathPattern = /(?:src|graphs|test|plugins|scripts|bin)\/[A-Za-z0-9_./-]+/gu;
@@ -84,7 +86,10 @@ export function extractOpenPrCellIds(prs: readonly OpenPrRef[]): Set<string> {
   for (const pr of prs) {
     if (pr.state === 'CLOSED' || pr.state === 'MERGED') continue;
     for (const m of (pr.body ?? '').matchAll(CELL_BODY_REF_RE)) if (m[1]) ids.add(m[1]);
+    for (const m of (pr.body ?? '').matchAll(ENGLISH_CELL_LINE_RE)) if (m[1]) ids.add(m[1]);
     for (const m of (pr.title ?? '').matchAll(CELL_TITLE_REF_RE)) if (m[1]) ids.add(m[1]);
+    const titledCell = SEAT_CELL_TITLE_RE.exec(pr.title ?? '')?.[1];
+    if (titledCell) ids.add(titledCell);
     // OPEN-PR-CELL-DETECT-TITLE-PREFIX — the `[seat] CELL-ID — …` head form, every `칸:` id (src/kit/cell-busy · the fleet's reader)
     for (const id of prCellIds(pr)) ids.add(id);
   }

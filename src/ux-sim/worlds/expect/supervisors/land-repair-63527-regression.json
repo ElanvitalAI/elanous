@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-63527-REGRESSION": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-63527-1",
+      "reason": "The missing-row recovery replay exercises the product tick and preserves unrelated work after the recovery timeout boundary."
+    },
+    "supervisors/LAND-REPAIR-63527-C2": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-63527-1",
+      "reason": "The missing-row recovery replay exercises the product tick and preserves unrelated work after the recovery timeout boundary."
+    }
+  }
+}

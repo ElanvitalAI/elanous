@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-MERMAID-FILE": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The shipped page component over the real route and a real folder, drawn by mermaid itself: a sequence is a picture, one more message is one more arrow, a fault keeps the last picture and names the line of the file, the changed text is saved, and a press on a picture opens nothing outside."
+    }
+  }
+}

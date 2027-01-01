@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-50760A7A-12949-1-REST-W3": {
+      "expect": "green",
+      "greenSince": "2026-12-31 CASE-REPAIR-50760A7A-12949-1-REST-W3",
+      "reason": "shipLocal and endAfterShip retain an ordinary single-line error thrown by beforeShip in both the resulting failure and the end reason."
+    }
+  }
+}

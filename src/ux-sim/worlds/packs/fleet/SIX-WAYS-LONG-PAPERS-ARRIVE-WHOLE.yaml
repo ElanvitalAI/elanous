@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SIX-WAYS-LONG-PAPERS-ARRIVE-WHOLE
+    module: src/ux-sim/sim-world/fleet/SIX-WAYS-LONG-PAPERS-ARRIVE-WHOLE.ts

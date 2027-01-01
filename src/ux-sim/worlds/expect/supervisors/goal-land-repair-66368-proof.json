@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66368-PROOF": {
+      "expect": "green",
+      "reason": "Main and PR undo measurement shipping behavior both work",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

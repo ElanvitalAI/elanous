@@ -65,17 +65,17 @@ export function ReleaseRunsContent({ result, version, versions = [], selectedRun
   const choices = [...new Set([...versions, ...runs.map((run) => run.version).filter((v): v is string => !!v)])];
   if (version && !choices.includes(version)) choices.push(version);
   return <main className="mx-auto w-full min-w-0 max-w-4xl space-y-6 overflow-x-hidden px-4 py-6 text-foreground">
-    {runMismatch && <p role="status">노드 흐름: 런이 달라 못 잼</p>}
+    {runMismatch && <p role="status">노드 흐름: 실행이 달라 못 잼</p>}
     <header className="space-y-1"><p className="text-sm text-muted-foreground">운영 / 릴리스</p><h1 className="text-2xl font-semibold">릴리스 그래프</h1></header>
     <label className="block space-y-2 text-sm font-medium">판
       <input aria-label="판" list="ops-release-versions" className="block w-full max-w-xs rounded-md border bg-background p-2" value={version} onChange={(event) => onVersion(event.target.value)} placeholder="전체 판" />
       <datalist id="ops-release-versions">{choices.map((v) => <option key={v} value={v} />)}</datalist>
     </label>
-    {result === null ? <p role="status">런을 불러오는 중…</p> : result.kind === 'error' ? <p role="alert">런을 불러오지 못했습니다 ({result.status})</p> : null}
+    {result === null ? <p role="status">실행을 불러오는 중…</p> : result.kind === 'error' ? <p role="alert">실행을 불러오지 못했습니다 ({result.status})</p> : null}
     {result?.kind === 'ready' && <>
-      <section className="min-w-0 space-y-2" aria-label="런 목록">
-        <h2 className="font-semibold">런 목록</h2>
-        {filtered.length === 0 && <p className="text-sm text-muted-foreground">이 판의 런이 없습니다.</p>}
+      <section className="min-w-0 space-y-2" aria-label="실행 목록">
+        <h2 className="font-semibold">실행 목록</h2>
+        {filtered.length === 0 && <p className="text-sm text-muted-foreground">이 판의 실행이 없습니다.</p>}
         {filtered.map((run) => <button key={run.runId} type="button" aria-pressed={selected?.runId === run.runId} onClick={() => onRun(run.runId)}
           className="block w-full min-w-0 rounded-md border p-3 text-left hover:bg-muted aria-pressed:border-primary">
           <span className="block truncate font-medium">{run.version ?? '판 미상'} · {run.status}</span>

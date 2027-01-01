@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61501-PROOF": {
+      "expect": "green",
+      "reason": "Artifact and text reports finish without code commits; missing reports and missing code are refused.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

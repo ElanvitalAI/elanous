@@ -83,11 +83,24 @@ const RULES: Rule[] = [
   { re: /\brm\b[^|;]*\s-(?:r|R|rf|fr)\b/, severity: 'destructive', reason: 'recursive rm', scan: 'statement' },
   { re: /\brm\b\s+\/($|\s)/, severity: 'destructive', reason: 'rm /', scan: 'statement' },
   { re: /\brm\b[^|;]*\s--no-preserve-root\b/, severity: 'destructive', reason: 'rm --no-preserve-root', scan: 'statement' },
+  // PowerShell recursive deletion (including aliases) and cmd recursive deletion.
+  { re: /\b(?:remove-item|rm|del|rd|ri|rmdir)\b[^|;\n]*\s-(?:r|re|rec|recu|recur|recurs|recurse)\b/i, severity: 'destructive', reason: 'recursive Windows deletion', scan: 'statement' },
+  { re: /\b(?:del|rd|rmdir)\b[^|;\n]*\s\/s\b/i, severity: 'destructive', reason: 'recursive cmd deletion', scan: 'statement' },
   { re: /\bshred\b/, severity: 'destructive', reason: 'shred (unrecoverable)', scan: 'statement' },
   { re: /\btruncate\b[^|;]*\s-s\s*0\b/, severity: 'destructive', reason: 'truncate to zero', scan: 'statement' },
   { re: /:\(\)\s*\{[^}]*\|\s*\Z?:\s*&[^}]*}\s*;?\s*:/, severity: 'destructive', reason: 'fork bomb' },
   // 구조: 파이프로 셸에 흘려 넣는 텍스트는 실행된다 — 원문(가림 적용)에서 잡는다.
   { re: /\|\s*(?:bash|zsh|dash|ksh|ash|csh|tcsh|sh)\b/, severity: 'destructive', reason: 'piped into a shell' },
+
+  // Network content immediately passed to PowerShell's execution primitives.
+  { re: /\b(?:iex|invoke-expression)\b[^;\n]*(?:invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|downloadstring|downloadfile|https?:\/\/)|(?:invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|downloadstring|downloadfile)[^;\n]*\|\s*(?:iex|invoke-expression)\b/i, severity: 'destructive', reason: 'execution of network content' },
+
+  // Windows destructive administration.
+  { re: /\b(?:format-volume|clear-disk|initialize-disk|diskpart|stop-computer)\b/i, severity: 'destructive', reason: 'Windows destructive administration', scan: 'statement' },
+  { re: /\bformat\s+[a-z]:/i, severity: 'destructive', reason: 'volume format', scan: 'statement' },
+  { re: /\bvssadmin\s+delete\b/i, severity: 'destructive', reason: 'shadow copy deletion', scan: 'statement' },
+  { re: /\breg(?:\.exe)?\s+delete\b/i, severity: 'destructive', reason: 'registry deletion', scan: 'statement' },
+  { re: /\bset-mppreference\b[^|;\n]*\s-disable\w*/i, severity: 'destructive', reason: 'disable protection', scan: 'statement' },
 
   // Disk-level
   { re: /\bdd\b[^|;]*\bof=\/dev\/[^\s]+/, severity: 'destructive', reason: 'dd of=/dev/...', scan: 'statement' },
@@ -122,6 +135,19 @@ const RULES: Rule[] = [
   { re: /\btailscale\s+(?:[^\n;|&]*\s)?serve\b(?![^\n;|&]*\bstatus\b)/i, severity: 'escalated', reason: 'tailscale serve (host exposure)', scan: 'statement' },
   { re: /\btailscale\s+(?:[^\n;|&]*\s)?funnel\b(?![^\n;|&]*\bstatus\b)/i, severity: 'escalated', reason: 'tailscale funnel (public host exposure)', scan: 'statement' },
   { re: /\b(?:ngrok|cloudflared\s+(?:[^\n;|&]*\s)?tunnel|localtunnel)\b/i, severity: 'escalated', reason: 'public tunnel (host exposure)', scan: 'statement' },
+];
+
+// Windows rules are applied at execution positions, not to echoed text. Keeping
+// them separate also lets encoded PowerShell be inspected before flagging it.
+const WINDOWS_RULES: Rule[] = [
+  { re: /^(?:remove-item|rm|del|rd|ri|rmdir)\b.*\s-(?:r|re|rec|recu|recur|recurs|recurse)(?=\s|:|$)/i, severity: 'destructive', reason: 'recursive Remove-Item' },
+  { re: /^(?:del|erase|rd|rmdir)\b.*\s\/s(?:\s|$)/i, severity: 'destructive', reason: 'recursive cmd deletion' },
+  { re: /^(?:format-volume|clear-disk|initialize-disk|diskpart|stop-computer)(?:\.exe)?\b/i, severity: 'destructive', reason: 'Windows disk or shutdown command' },
+  { re: /^format(?:\.com|\.exe)?\s+[a-z]:/i, severity: 'destructive', reason: 'format drive' },
+  { re: /^vssadmin(?:\.exe)?\s+delete\b/i, severity: 'destructive', reason: 'delete shadow copies' },
+  { re: /^reg(?:\.exe)?\s+delete\b/i, severity: 'destructive', reason: 'registry delete' },
+  { re: /^set-mppreference\b.*\s-disable[a-z-]*/i, severity: 'destructive', reason: 'disable protection' },
+  { re: /^(?:iex|invoke-expression)\b.*(?:https?:|invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|downloadstring)/i, severity: 'destructive', reason: 'execute downloaded code' },
 ];
 
 // ── r7: 실행 위치 스캔 (OP #92652) ───────────────────────────────────
@@ -259,6 +285,60 @@ function scanStatement(tokens: readonly ScanToken[], depth: number): GuardianFin
   if (start >= tokens.length) return null;
   const program = basename(tokens[start]!.word);
   const substitution = tokens.some(token => SUBSTITUTION.test(token.word));
+  const lowerProgram = program.toLowerCase().replace(/\.exe$/, '');
+  const words = tokens.slice(start).map(token => token.word);
+  const windowsText = words.join(' ');
+  const windowsFinding = (reason: string): GuardianFinding => ({ severity: 'destructive', reason, matched: windowsText.slice(0, 80) });
+
+  if (lowerProgram === 'powershell' || lowerProgram === 'pwsh') {
+    const encoded = words.findIndex(w => /^-(?:e|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)$/i.test(w));
+    if (encoded !== -1) {
+      const value = words[encoded + 1] ?? '';
+      try {
+        if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value) || !value) throw new Error('invalid base64');
+        const bytes = Buffer.from(value, 'base64');
+        if (bytes.length % 2 !== 0) throw new Error('invalid UTF-16');
+        const decoded = bytes.toString('utf16le');
+        if (!decoded.trim() || /[\x00-\x08\x0b\x0c\x0e-\x1f\ufffd]/.test(decoded)) throw new Error('unreadable');
+        return scanCommand(decoded, depth + 1);
+      } catch { return windowsFinding('unreadable encoded PowerShell'); }
+    }
+    const flag = words.findIndex(w => /^-(?:c|command)$/i.test(w));
+    if (flag !== -1) return scanCommand(words.slice(flag + 1).join(' '), depth + 1);
+  }
+  if (lowerProgram === 'cmd') {
+    const flag = words.findIndex(w => /^\/[ck]$/i.test(w));
+    if (flag !== -1) return scanCommand(words.slice(flag + 1).join(' '), depth + 1);
+  }
+  if (lowerProgram === 'set-executionpolicy') {
+    const scope = words.findIndex(w => /^-(?:s|sc|sco|scop|scope)$/i.test(w));
+    if (scope === -1 || !/^process$/i.test(words[scope + 1] ?? '')) return windowsFinding('change execution policy');
+  }
+  for (const rule of WINDOWS_RULES) {
+    const hit = matches(rule.re, windowsText);
+    if (hit !== null) return finding(rule, hit);
+  }
+
+  // PowerShell's encoded payload is UTF-16LE base64, not shell text. Reject
+  // malformed or undecodable input rather than silently treating it as safe.
+  if (/^(?:powershell|pwsh)(?:\.exe)?$/i.test(program.split('\\').pop() ?? program)) {
+    const flagIndex = tokens.findIndex((token, index) => index > start && /^-(?:e|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)$/i.test(token.word));
+    if (flagIndex !== -1) {
+      const encoded = tokens[flagIndex + 1]?.word ?? '';
+      const invalid = (): GuardianFinding => ({ severity: 'destructive', reason: 'unreadable encoded command', matched: tokens[flagIndex]!.word });
+      if (!encoded || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) return invalid();
+      const bytes = Buffer.from(encoded, 'base64');
+      if (!bytes.length || bytes.length % 2 !== 0 || bytes.toString('base64') !== encoded) return invalid();
+      let decoded: string;
+      try { decoded = new TextDecoder('utf-16le', { fatal: true }).decode(bytes); } catch { return invalid(); }
+      if (!decoded.trim() || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffd]/.test(decoded) || depth >= 3) return invalid();
+      const nested = scanCommand(decoded, depth + 1);
+      const raw = mainRawScan(decoded);
+      return nested ?? (raw !== null ? toFinding(raw) : null);
+    }
+    const commandIndex = tokens.findIndex((token, index) => index > start && /^-(?:c|co|com|comm|comma|comman|command)$/i.test(token.word));
+    if (commandIndex !== -1) return scanCommand(tokens.slice(commandIndex + 1).map(token => token.word).join(' '), depth + 1);
+  }
 
   // 셸 -c 페이로드: 실행되는 것은 페이로드뿐이다 — 재귀(정밀 판정).
   if (SHELL_PROGRAMS.has(program)) {
@@ -363,7 +443,10 @@ const unescapeQuoteChars = (cmd: string): string => cmd.replace(/\\(['"])/g, '$1
 
 /** 명령 전체: 각 문을 순서대로 판정하고, 프로세스 치환 내부를 재판정한 뒤 구조 규칙을 가린 원문에 적용한다. */
 function scanCommand(command: string, depth = 0): GuardianFinding | null {
-  if (depth > 3) return null; // 지나치게 겹친 페이로드 — 바깥 층이 이미 판정 대상이다
+  if (depth > 3) return { severity: 'destructive', reason: 'nested command exceeds inspection limit', matched: command.slice(0, 80) };
+  if (/(?:invoke-webrequest|invoke-restmethod|\biwr\b|\birm\b|downloadstring)[^\n;]*\|\s*(?:iex|invoke-expression)\b/i.test(maskQuotedData(command))) {
+    return { severity: 'destructive', reason: 'execute downloaded code', matched: command.slice(0, 80) };
+  }
   for (const tokens of splitScanStatements(command)) {
     const found = scanStatement(tokens, depth);
     if (found !== null) return found;

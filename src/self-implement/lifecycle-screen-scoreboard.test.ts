@@ -302,6 +302,22 @@ describe('lifecycle screen scoreboard', () => {
     expect(scoreboard.signal).toMatchObject({ subjectPtyId: 'child-a', unit: 'round' });
   });
 
+  test('returns the actual child terminal failure rather than transcript or another child', async () => {
+    let executionId = '';
+    const result = await runHeadlessGoalLoopPty({
+      // source: 내부 문서 `SIMKIT` (short synthetic run; child has already exited)
+      binRoot: '/tmp/repo', cwd: '/tmp/worktree', featurePrompt: 'x', runId: 'run-a', maxWaitSec: 1, pollMs: 1,
+      ptyAvailable: () => true, readPublisherStateDir: () => process.cwd(),
+      readLifecycle: () => [entry(lifecycleRecord({ name: 'failed', ptyId: executionId, subjectPtyId: executionId, payload: { reason: 'Dependency unavailable' } }))],
+      spawn: ((options: { id: string }) => {
+        executionId = options.id;
+        return { id: options.id, write: () => {}, renderScreen: async () => '', renderScreenPng: async () => null,
+          snapshot: () => 'quoted GOAL-COMPLETE', drainDelta: () => '', isAlive: () => false, exitCode: 0, kill: () => {} };
+      }) as never,
+    });
+    expect(result.childTerminal).toEqual({ name: 'failed', reason: 'Dependency unavailable' });
+  });
+
   test('keeps PTY execution result and termination unchanged when lifecycle observation is populated', async () => {
     let kills = 0;
     const result = await runHeadlessGoalLoopPty({

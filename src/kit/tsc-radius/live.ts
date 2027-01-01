@@ -1,13 +1,13 @@
 // TSC-RADIUS live ports — the per-host ledger file (lock file linked in one step · a dead holder's lock is moved aside), /proc/meminfo
 // (os.totalmem/freemem where it does not exist), pid liveness. The policy is graphs/policies/tsc-radius.yaml.
-import { closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dlopen, FFIType } from 'bun:ffi';
-import { freemem, homedir, hostname, totalmem } from 'node:os';
+import { cpus, freemem, homedir, hostname, totalmem } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { keptBun, serverBunPolicy } from '../server-bun/index.js';
 import { lockStage } from '../../platform/windows-uv-lock.js';
-import { acquireSlot, bodyCheckGb, parseTscRadiusPolicy, pickCompiler, releaseSlot, seenSizeGb, slotGb, type Compiler, type SlotCompiler, type HostMemory, type SlotEntry, type SlotKind, type SlotPorts, type TscRadiusPolicy } from './index.js';
+import { acquireSlot, bodyCheckGb, parseTscRadiusPolicy, pickCompiler, releaseSlot, seenSizeGb, slotGb, type Compiler, type SlotCompiler, type HostMemory, type SlotEntry, type SlotKind, type SlotPorts, type TscRadiusPolicy, type HeavyWorkReceipt } from './index.js';
 
 export const TSC_RADIUS_POLICY_PATH = resolve(import.meta.dir, '../../../graphs/policies/tsc-radius.yaml');
 
@@ -151,6 +151,37 @@ export function pidIdentity(pid: number): string | undefined {
   } catch { return undefined; }
 }
 
+/** pid namespace and session id: a compiler keeps the session of the launcher that died before it. Linux only. */
+export function pidSession(pid: number): string | undefined {
+  const s = statOf(`/proc/${pid}/stat`);
+  try { return s ? `${readlinkSync('/proc/self/ns/pid')} ${s.session}` : undefined; } catch { return undefined; }
+}
+/** null = the process is gone · undefined = it is there and cannot be read. */
+function statOf(file: string): { state: string; session: string } | null | undefined {
+  try { const text = readFileSync(file, 'utf8'), f = text.slice(text.lastIndexOf(')') + 1).trim().split(/\s+/); return f[3] ? { state: f[0]!, session: f[3] } : undefined; }
+  catch (e) { return ['ENOENT', 'ESRCH'].includes((e as NodeJS.ErrnoException).code ?? '') ? null : undefined; }
+}
+/** false only when this host can read every process of that session's namespace and none is left. A zombie holds no memory.
+ *  A process can start a child and end between the list and its own turn to be read. The child is on no list then, so «none is left» needs a
+ *  second list with the same processes, each still there when read. A busy host that never shows two such lists keeps the line. */
+export function sessionSurvivors(e: Pick<SlotEntry, 'session' | 'processIdentity'>, proc = '/proc', list: (dir: string) => string[] = readdirSync): boolean | undefined {
+  const m = /^(\S+) (\d+)$/.exec(e.session ?? '');
+  if (!m) return undefined;
+  try {
+    if (readlinkSync(`${proc}/self/ns/pid`) !== m[1]) return undefined;
+    let before: string | undefined;
+    for (let round = 0; round < 4; round++) { // not-policy: three chances for two equal lists
+      const pids = list(proc).filter(p => /^\d+$/.test(p)).sort(), all = pids.map(p => statOf(`${proc}/${p}/stat`));
+      if (all.some(s => !!s && s.session === m[2] && !/^[ZX]/.test(s.state))) return true;
+      if (all.includes(undefined)) return undefined;
+      const seen = all.includes(null) ? undefined : pids.join(' ');
+      if (seen !== undefined && seen === before) return false;
+      before = seen;
+    }
+    return undefined;
+  } catch { return undefined; }
+}
+
 function sleepMs(ms: number): void { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
 
 /** When a process started, or null when that cannot be read. Elapsed time, not a clock string: `ps` and this process may differ in time zone. */
@@ -211,8 +242,11 @@ export function fileSlotPorts(policy: TscRadiusPolicy['slots'], log: (line: stri
     now: () => Date.now(),
     alive: pidAlive,
     identity: pidIdentity,
+    session: pidSession,
+    survivors: e => sessionSurvivors(e),
     retainOnOwnerDeath: true,
     memory: () => slotMemory(hostMemory()),
+    cores: () => cpus().length,
     lock() {
       // Written in full beside the lock, then linked: no reader or crash can meet a lock without its holder.
       const mine = `${lockFile}.${process.pid}`;
@@ -245,7 +279,8 @@ export function fileSlotPorts(policy: TscRadiusPolicy['slots'], log: (line: stri
         if (!Array.isArray(parsed) || !parsed.every((e): e is SlotEntry => !!e && typeof e === 'object'
           && typeof e.id === 'string' && e.id.length > 0 && typeof e.owner === 'string'
           && Number.isSafeInteger(e.pid) && e.pid > 0 && typeof e.kind === 'string' && e.kind.length > 0
-          && Number.isFinite(e.gb) && e.gb > 0 && Number.isFinite(e.startedAt) && e.startedAt >= 0)) {
+          && Number.isFinite(e.gb) && e.gb > 0 && Number.isFinite(e.startedAt) && e.startedAt >= 0
+          && (e.lane === undefined || e.lane === 'gate-desk' || e.lane === 'manual-tool' || e.lane === 'web-build'))) {
           throw new Error('invalid slot ledger');
         }
         return parsed;
@@ -261,12 +296,16 @@ export function fileSlotPorts(policy: TscRadiusPolicy['slots'], log: (line: stri
       renameSync(tmp, ledger);
     },
     sleep: sleepMs,
+    heavyReceipt(receipt: HeavyWorkReceipt) {
+      const file = join(dir, 'heavy-work-execution.jsonl');
+      appendFileSync(file, `${JSON.stringify(receipt)}\n`);
+    },
     log,
   };
 }
 
 /** Optional dependency injection seam for fake-port live-slot verification tests. */
-export interface WithTscSlotDeps { policy?: TscRadiusPolicy; ports?: SlotPorts; reservationGb?: number; largestChildGb?: () => number }
+export interface WithTscSlotDeps { policy?: TscRadiusPolicy; ports?: SlotPorts; reservationGb?: number; largestChildGb?: () => number; lane?: import('./slot-ledger.js').HeavyWorkLane; server?: string; oppositeLane?: import('./slot-ledger.js').HeavyWorkLane }
 
 /** The largest any finished child of this process grew, in GB · 0 where the system does not say. */
 function largestChildGb(): number {
@@ -297,6 +336,30 @@ function keepSize(file: string, gb: number): void {
  * or an explicit wait override in seconds). `ELANOUS_TSC_SLOTS=0` = no ledger (unit tests of callers). Policy, lock and ledger
  * errors refuse admission rather than running unaccounted.
  */
+export async function withTscSlotAsync<T>(kind: SlotKind, owner: string, body: () => Promise<T>, log: (line: string) => void = (line) => console.error(line), compiler: SlotCompiler = 'tsc', wait: 'required' | 'optional' | number = 'required', deps: WithTscSlotDeps = {}): Promise<T | { refused: string }> {
+  if (!deps.ports && process.env.ELANOUS_TSC_SLOTS === '0') return body();
+  let policy: TscRadiusPolicy;
+  let ports: SlotPorts;
+  let got: ReturnType<typeof acquireSlot>;
+  try {
+    policy = deps.policy ?? loadTscRadiusPolicy();
+    ports = deps.ports ?? fileSlotPorts(policy.slots, log, true);
+    const leastGb = slotGb(policy.slots, compiler, kind);
+    const ask = deps.reservationGb ? { gb: deps.reservationGb } : { gb: Math.max(leastGb, Math.ceil(seenSizeGb(sizesSeen(sizesFile(policy.slots.dir, kind, compiler))))), leastGb };
+    const waitSec = typeof wait === 'number' ? wait : wait === 'optional' ? policy.slots.optionalWaitSec : policy.slots.waitSec;
+    const lane = deps.lane ?? (process.env.ELANOUS_HEAVY_WORK_LANE === 'web-build' ? 'web-build' : undefined);
+    const server = deps.server ?? process.env.ELANOUS_HEAVY_WORK_SERVER ?? hostname();
+    got = acquireSlot(kind, { pid: process.pid, owner, ...ask, ...(lane ? { lane, server, oppositeLane: 'gate-desk' as const } : {}) }, ports, policy.slots, waitSec);
+  } catch (cause) {
+    const why = `ledger-error: ${String(cause).slice(0, 160)}`;
+    log(`TSC_SLOT refused kind=${kind} owner=${owner} reason=${why}`);
+    return { refused: why };
+  }
+  if (!got.ok) return { refused: got.why };
+  try { return await body(); }
+  finally { releaseSlot(got.entry, ports, policy.slots); }
+}
+
 export function withTscSlot<T>(kind: SlotKind, owner: string, body: () => T, log: (line: string) => void = (line) => console.error(line), compiler: SlotCompiler = 'tsc', wait: 'required' | 'optional' | number = 'required', deps: WithTscSlotDeps = {}): T | { refused: string } {
   if (!deps.ports && process.env.ELANOUS_TSC_SLOTS === '0') return body();
   let policy: TscRadiusPolicy;
@@ -313,7 +376,11 @@ export function withTscSlot<T>(kind: SlotKind, owner: string, body: () => T, log
     const ask = deps.reservationGb ? { gb: deps.reservationGb } : { gb: Math.max(leastGb, Math.ceil(seenSizeGb(sizesSeen(sizes)))), leastGb };
     // optional = the caller has a cheaper path when refused (.d.ts emit → in-place program) — wait only optional_wait_sec (or explicit seconds).
     const waitSec = typeof wait === 'number' ? wait : wait === 'optional' ? policy.slots.optionalWaitSec : policy.slots.waitSec;
-    got = acquireSlot(kind, { pid: process.pid, owner, ...ask }, ports, policy.slots, waitSec);
+    const envLane = process.env.ELANOUS_HEAVY_WORK_LANE;
+    const lane = deps.lane ?? (envLane === 'gate-desk' || envLane === 'manual-tool' || envLane === 'web-build' ? envLane : undefined);
+    const oppositeLane = deps.oppositeLane ?? (lane === 'gate-desk' ? 'manual-tool' : lane === 'manual-tool' ? 'gate-desk' : undefined);
+    const server = deps.server ?? process.env.ELANOUS_HEAVY_WORK_SERVER ?? hostname();
+    got = acquireSlot(kind, { pid: process.pid, owner, ...ask, ...(lane ? { lane, server, ...(oppositeLane ? { oppositeLane } : {}) } : {}) }, ports, policy.slots, waitSec);
   } catch (cause) {
     const why = `ledger-error: ${String(cause).slice(0, 160)}`;
     log(`TSC_SLOT refused kind=${kind} owner=${owner} reason=${why}`);
@@ -339,15 +406,26 @@ export function installedTsgoVersion(tree: string, pkg: string): string | null {
 
 /** Where the kept Bun versions are. A gate runs with a throwaway $HOME; a test must see only its own. */
 export const checkHome = () => process.env.NODE_ENV === 'test' ? homedir() : hostHome();
-function bunCheckVersion(home: string): string | null {
-  try { const { check } = serverBunPolicy(); return check && existsSync(keptBun(home, check)) ? check : null; } catch { return null; }
+const saidFallback = new Set<string>();
+/** The line of a machine that should have the small checker and has not. Whoever reads a check's output looks for it by its first word. */
+export const TYPE_CHECKER_FALLBACK = 'TYPE_CHECKER_FALLBACK';
+function bunCheckVersion(home: string, policy: TscRadiusPolicy): string | null {
+  try {
+    const { check } = serverBunPolicy();
+    if (!check) return null;
+    if (existsSync(keptBun(home, check))) return check;
+    // 12-29: 11 of 24 servers checked with the earlier one for days and nobody was told.
+    if (!saidFallback.has(home)) console.error(`${TYPE_CHECKER_FALLBACK} the small checker (Bun ${check}) is not at ${keptBun('', check)} in the home folder: the earlier one runs, ${policy.slots.gbTsgo['gate-full']} GB for the whole program instead of ${policy.slots.gbBun['gate-full']}`);
+    saidFallback.add(home);
+  } catch { /* no readable policy: the earlier checker */ }
+  return null;
 }
 
 /** The judge for `tree` and the script to run with this process's runtime (the .bin shims want `node` on PATH). */
 export function resolveCompiler(tree: string, policy: TscRadiusPolicy, home = checkHome()): { compiler: Compiler; script: string } {
   const compiler = pickCompiler(installedTsgoVersion(tree, policy.compiler.tsgoPackage), policy.compiler);
   // Its version names the cached base too: two checkers word the same error differently. It judges only beside an installed tsgo, never alone.
-  const bun = compiler.name === 'tsgo' ? bunCheckVersion(home) : null;
+  const bun = compiler.name === 'tsgo' ? bunCheckVersion(home, policy) : null;
   if (bun) return { compiler: { name: 'tsgo', version: `bun-${bun}` }, script: join(import.meta.dir, 'bun-check.ts') };
   return { compiler, script: compiler.name === 'tsgo' ? join(tree, 'node_modules', policy.compiler.tsgoPackage, 'bin', 'tsgo') : join(tree, 'node_modules/typescript/bin/tsc') };
 }

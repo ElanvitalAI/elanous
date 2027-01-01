@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ELAN-ASK-RUN-68212911-2480-4D6A-B615-48275D58BFD0-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Ten-PC bounded work, overlapping office runs, a stopped nonresponding target and failed restoration are exercised through the office entry."
+    }
+  }
+}

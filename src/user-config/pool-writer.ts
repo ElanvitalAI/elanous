@@ -3,6 +3,7 @@
 // restore. Whole-file replacements (including stale copies) have no matching row.
 import { closeSync, fsyncSync, openSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { syncParentDirectory } from '../platform/durable-dir.js';
 import { randomUUID } from 'node:crypto';
 
 export type OwnedCaps = Readonly<Record<string, number | null>>;
@@ -53,6 +54,5 @@ export function stagePoolWrite(path: string, tmp: string, previous: PoolSnapshot
     fsyncSync(fd);
   } finally { closeSync(fd); }
   renameSync(stage, dest);
-  const dir = openSync(dirname(path), 'r');
-  try { fsyncSync(dir); } finally { closeSync(dir); }
+  syncParentDirectory(path);
 }

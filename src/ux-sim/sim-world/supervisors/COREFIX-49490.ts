@@ -17,7 +17,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const at = (hour: number) => `2026-12-01T0${hour}:00:00.000Z`;
       const actor = (id: string) => ({ event: 'world-actor', at: at(0), by: 'test', actor: { id, kind: 'process', mode: 'owner', registered: true, heartbeatSource: 'seen' } });
       const sweep = (hour: number, appeared: string[], gone: string[], beats: Record<string, string>) => ({ event: 'world-sweep', at: at(hour), by: 'test', scope: 'host:test', ok: true, appeared, gone, beats, counts: {} });
-      const rows = [actor('A'), actor('B'), sweep(1, ['A', 'B'], [], {}), sweep(2, [], [], { B: at(2) }), sweep(3, [], ['A'], {}), sweep(4, [], [], { B: at(4) })];
+      const rows = [actor('A'), actor('B'), sweep(1, ['A', 'B'], [], {}), sweep(2, [], [], { B: at(2) }), sweep(3, [], ['A'], {}), sweep(4, [], [], { B: at(4) }), sweep(5, [], [], { B: at(5) })];
       writeFileSync(path, rows.map(row => JSON.stringify(row) + '\n').join(''));
       const now = new Date('2026-12-06T06:00:00.000Z');
       const before = foldWorld(readResourceLedger(path), now);
@@ -26,7 +26,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const remaining = readResourceLedger(path);
       const after = foldWorld(remaining, now);
       const diffs: string[] = [];
-      if (remaining.some(row => row.event === 'world-sweep' && row.at === at(2))) diffs.push('E1: expected the superseded B-only sweep to be removed, observed it retained');
+      const sweeps = remaining.flatMap(row => row.event === 'world-sweep' ? [row.at] : []);
+      // The sweep right before a departure is the last one that saw the departed actor, so it stays.
+      if (!sweeps.includes(at(2))) diffs.push('E1: expected the last sweep that saw A to stay, observed it removed');
+      if (sweeps.includes(at(4))) diffs.push('E1: expected the superseded B-only sweep to be removed, observed it retained');
       if (report.outcome !== 'compacted') diffs.push(`U1: expected real compaction, observed ${report.outcome} (${report.why ?? 'no reason'})`);
       if (JSON.stringify(before) !== JSON.stringify(after)) diffs.push(`C1: expected fold ${JSON.stringify(before)}, observed ${JSON.stringify(after)}`);
       const a = after.actors.find(item => item.id === 'A');

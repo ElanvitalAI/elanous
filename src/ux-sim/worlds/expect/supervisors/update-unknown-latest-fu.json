@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UPDATE-UNKNOWN-LATEST-FU": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Unknown releases cannot downgrade and checked releases are pinned"
+    }
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "title": "요청 뒤에 하는 일",
+  "card": "request-vs-after-01",
+  "nodes": [
+    {
+      "id": "SVC-user",
+      "name": "사용자",
+      "runs": "external"
+    },
+    {
+      "id": "SVC-order",
+      "name": "주문과 결제 확인",
+      "runs": "native"
+    },
+    {
+      "id": "SVC-event",
+      "name": "내구성 있는 이벤트",
+      "runs": "native"
+    },
+    {
+      "id": "SVC-worker",
+      "name": "알림 처리",
+      "runs": "native"
+    }
+  ],
+  "edges": [
+    {
+      "from": "SVC-user",
+      "to": "SVC-order",
+      "label": "주문 요청"
+    },
+    {
+      "from": "SVC-order",
+      "to": "SVC-user",
+      "label": "확정 결과"
+    },
+    {
+      "from": "SVC-order",
+      "to": "SVC-event",
+      "label": "후속 작업 기록"
+    },
+    {
+      "from": "SVC-event",
+      "to": "SVC-worker",
+      "label": "비동기 처리"
+    }
+  ]
+}

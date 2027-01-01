@@ -163,7 +163,7 @@ export interface MailQueueState {
   /** SEAT-ASSIGN-ALERTS-TO-ASSIGNER: `<assigner>:<hand>` → when a folded SEAT-ASSIGN «미회신» row went out (30m fold across ticks). */
   unansweredHandFoldAt?: Record<string, string>;
   /** COS-DOWNLINE-SILENCE-DEPUTY: consecutive breach + acted=0 ticks per downline owner. */
-  downlineSilence?: Record<string, { readonly count: number; readonly firstAt: string; readonly handoffAt?: string }>;
+  downlineSilence?: Record<string, { readonly count: number; readonly firstAt: string; readonly lastAt?: string; readonly handoffAt?: string }>;
 }
 const emptyState = (): MailQueueState => ({ handled: {}, held: {}, crownDrafted: {}, llmAt: [], stewardTickAt: null, lastBundleAt: {}, lastBundleDigest: {} });
 const statePath = (home: string): string => join(home, 'mail-queue-state.json');
@@ -297,7 +297,7 @@ export interface MailQueueDeps {
   wait?(ms: number): Promise<void>;
   /** COS-DOWNLINE-SILENCE-DEPUTY: read the 4 downline owners' last-tick.json (primary KPI · acted · age) and liaison deputy. */
   downlineTicks?(now: Date): ReadonlyArray<
-    | { readonly id: string; readonly address: string; readonly deputy: string | null; readonly status: 'ok'; readonly breach: boolean; readonly acted: number; readonly ageMin: number; readonly kpiSummary: string }
+    | { readonly id: string; readonly address: string; readonly deputy: string | null; readonly status: 'ok'; readonly breach: boolean; readonly acted: number; readonly ageMin: number; readonly kpiSummary: string; readonly metric?: { readonly name: string; readonly value: number | null; readonly target?: number | null } }
     | { readonly id: string; readonly address: string; readonly deputy: string | null; readonly status: 'missing' | 'unreadable'; readonly error: string }
   >;
 }
@@ -315,7 +315,7 @@ export function createMailQueueBody(env: MailQueueEnv, deps: MailQueueDeps = liv
   let work: Planned[] = [];
   let crownTodo: CrownItem[] = [];
   let unansweredTodo: Array<{ readonly id: number; readonly ids?: readonly number[]; readonly foldedHands?: readonly string[]; readonly to: string; readonly key: string; readonly refs: string[]; readonly body: string; readonly reassigned?: { readonly from: string; readonly to: string; readonly via: string; readonly path: readonly string[]; readonly why: string | null; readonly proxy?: true } }> = [];
-  let downlineDeputyTodo: Array<{ readonly id: string; readonly address: string; readonly deputy: string; readonly count: number; readonly firstAt: string; readonly ageMin: number; readonly kpiSummary: string }> = [];
+  let downlineDeputyTodo: Array<{ readonly id: string; readonly address: string; readonly deputy: string; readonly count: number; readonly firstAt: string; readonly ageMin: number; readonly kpiSummary: string; readonly metric?: { readonly name: string; readonly value: number | null; readonly target?: number | null } }> = [];
   let observedLastSentAt = new Map<string, number>();
   /** COS-LOOP-V4: the last news card (ref steward-mail:card) per recipient — the hourly news cadence reads its own kind only. */
   let observedLastFoldAt = new Map<string, number>();
@@ -518,19 +518,28 @@ export function createMailQueueBody(env: MailQueueEnv, deps: MailQueueDeps = liv
     const silenceTicks = pn('downline_silence_ticks');
     for (const row of deps.downlineTicks?.(now) ?? []) {
       if (row.status !== 'ok') {
+        if (st.downlineSilence) delete st.downlineSilence[row.id];
         facts.push(`${row.address}: could not read last-tick.json (${row.error})`);
         if (row.status === 'unreadable') unreadable ??= `${row.address}: ${row.error}`;
         continue;
       }
       if (row.breach && row.acted === 0) {
+        const at = now.toISOString();
         const prev = st.downlineSilence?.[row.id];
-        const count = (prev?.count ?? 0) + 1;
-        const firstAt = prev?.firstAt ?? now.toISOString();
-        const next = { count, firstAt, ...(prev?.handoffAt ? { handoffAt: prev.handoffAt } : {}) };
+        const prevLastMs = prev?.lastAt ? Date.parse(prev.lastAt) : NaN;
+        if (prev && Number.isFinite(prevLastMs) && now.getTime() < prevLastMs) {
+          continue;
+        }
+        const sameTick = prev?.lastAt === at || (Number.isFinite(prevLastMs) && now.getTime() === prevLastMs);
+        const count = sameTick ? prev!.count : (prev?.count ?? 0) + 1;
+        const firstAt = prev?.firstAt ?? at;
+        const lastAt = prev?.lastAt && sameTick ? prev.lastAt : at;
+        const next = { count, firstAt, lastAt, ...(prev?.handoffAt ? { handoffAt: prev.handoffAt } : {}) };
         (st.downlineSilence ??= {})[row.id] = next;
         if (count >= silenceTicks && !next.handoffAt && row.deputy) {
           downlineDeputyTodo.push({
             id: row.id, address: row.address, deputy: row.deputy, count, firstAt, ageMin: row.ageMin, kpiSummary: row.kpiSummary,
+            ...(row.metric ? { metric: row.metric } : {}),
           });
         }
       } else {
@@ -841,6 +850,31 @@ export function createMailQueueBody(env: MailQueueEnv, deps: MailQueueDeps = liv
             key: `steward-mail:downline-deputy:${r.id}:${r.firstAt}`,
           });
           if (id === null) { out.push(`${r.address} 실패`); continue; }
+          try {
+            const fh = load(['..', '..', 'kit', 'fed-health-ledger', 'index.js'].join('/')) as typeof import('../../kit/fed-health-ledger/index.js');
+            const policy = fh.readFedHealthPolicy();
+            if (policy) {
+              const rowId = `cos:downline:${r.address}:${r.firstAt}`;
+              const metric = r.metric ?? (() => {
+                const p = (load(['..', '..', 'kit', 'elan-organ', 'subcoord-watch.js'].join('/')) as typeof import('../../kit/elan-organ/subcoord-watch.js')).parseKpiLine(r.kpiSummary);
+                return p ? { name: p.name, value: p.value, target: p.target } : undefined;
+              })();
+              if (!fh.readFedHealthRows(env.stateRoot, policy).some(row => row.id === rowId)) {
+                fh.appendFedHealthRow(env.stateRoot, policy, {
+                  id: rowId,
+                  kind: 'request',
+                  from: actor(),
+                  to: r.deputy,
+                  owner: r.deputy,
+                  subject: `downline-silence:${r.address}`,
+                  severity: 'P1',
+                  ...(metric ? { metric } : {}),
+                  refs,
+                  body,
+                }, ctx.now);
+              }
+            }
+          } catch { /* health ledger write is best-effort alongside the mail handoff */ }
           const cur = st.downlineSilence?.[r.id];
           if (cur) (st.downlineSilence ??= {})[r.id] = { ...cur, handoffAt: ctx.now.toISOString() };
           out.push(`${r.address} → #${id}`);
@@ -1377,18 +1411,22 @@ export function liveMailQueueDeps(env: MailQueueEnv, o: LiveMailQueueOptions = {
     },
     downlineTicks(now) {
       const OWNERS = [
-        { id: 'review-loop', address: 'REVIEW-LOOP' },
-        { id: 'judge-butler', address: 'JUDGE-BUTLER' },
-        { id: 'gate-desk', address: 'GATE-DESK' },
-        { id: 'train-manager', address: 'TRAIN-MANAGER' },
+        { id: 'review-loop', address: 'REVIEW-LOOP', kpi: 'review_waiting' },
+        { id: 'judge-butler', address: 'JUDGE-BUTLER', kpi: 'greens_per_hour' },
+        { id: 'gate-desk', address: 'GATE-DESK', kpi: 'pregate_waiting' },
+        { id: 'train-manager', address: 'TRAIN-MANAGER', kpi: 'lands_per_hour' },
       ] as const;
       let map: { actors: Map<string, { deputy?: string }> } | null = null;
       let resolveId = (a: string) => a;
+      let parseLine: ((line: string | null | undefined) => { name: string; value: number; target: number } | null) | null = null;
       try {
         map = (load(['..', '..', 'kit', 'liaison', 'index.js'].join('/')) as { loadLiaisonMap(): { actors: Map<string, { deputy?: string }> } | null }).loadLiaisonMap();
         resolveId = (load(['..', 'organ-id.js'].join('/')) as { organId(v: string): string }).organId;
       } catch { /* fail-open */ }
-      return OWNERS.map(({ id, address }) => {
+      try {
+        parseLine = (load(['..', '..', 'kit', 'elan-organ', 'subcoord-watch.js'].join('/')) as { parseKpiLine(line: string | null | undefined): { name: string; value: number; target: number } | null }).parseKpiLine;
+      } catch { /* fail-open */ }
+      return OWNERS.map(({ id, address, kpi }) => {
         const deputy = map?.actors.get(resolveId(address))?.deputy ?? map?.actors.get(address)?.deputy ?? null;
         const file = join(env.stateRoot, 'loop-agents', id, 'last-tick.json');
         let rawText: string;
@@ -1436,7 +1474,13 @@ export function liveMailQueueDeps(env: MailQueueEnv, o: LiveMailQueueOptions = {
           : typeof raw.kpi === 'number'
             ? String(raw.kpi)
             : kpiOk ? 'ok' : 'primary KPI breach';
-        return { id, address, deputy, status: 'ok' as const, breach: !kpiOk, acted, ageMin, kpiSummary };
+        const parsedLine = parseLine?.(kpiSummary);
+        const metric = parsedLine
+          ? { name: parsedLine.name, value: parsedLine.value, target: parsedLine.target }
+          : typeof raw.kpi === 'number' && Number.isFinite(raw.kpi)
+            ? { name: kpi, value: raw.kpi }
+            : undefined;
+        return { id, address, deputy, status: 'ok' as const, breach: !kpiOk, acted, ageMin, kpiSummary, ...(metric ? { metric } : {}) };
       });
     },
   };

@@ -3,6 +3,7 @@
 // have its undo tried in the sim world, and never delete for good, spend money, send to a customer,
 // or touch a permission.
 import { join } from 'node:path';
+import { hasOperatingUndoRecord, writeOperatingUndoRecord } from '../undo-records/operating.js';
 import { runGraph } from '../../graph-runner/runner.js';
 import { createTaExecuteHandler, type OperationalExecutor } from '../../graph-runner/ta-execute-handler.js';
 import { defaultGraphsDir } from '../../self-implement/graphs-dir.js';
@@ -20,6 +21,8 @@ export interface StepExecutionResult {
   readonly evidence?: Readonly<Record<string, unknown>>;
   readonly undo?: string | Readonly<Record<string, unknown>>;
   readonly error?: string;
+  /** The effect may have happened; a human must inspect before any compensating action. */
+  readonly uncertain?: boolean;
 }
 
 export interface StepUndoResult {
@@ -31,7 +34,7 @@ export interface StepUndoResult {
 export type StepDoorExecutor = (step: GridStep, envelope: WorkEnvelope) => Promise<StepExecutionResult> | StepExecutionResult;
 export type StepUndoExecutor = (step: GridStep, envelope: WorkEnvelope, failure: StepExecutionResult) => Promise<StepUndoResult> | StepUndoResult;
 
-export function hasStepUndo(undo: unknown): boolean {
+export function hasStepUndo(undo: unknown): undo is string | Readonly<Record<string, unknown>> {
   if (typeof undo === 'string') return undo.trim().length > 0;
   if (undo && typeof undo === 'object' && !Array.isArray(undo)) {
     return Object.keys(undo as Record<string, unknown>).length > 0;
@@ -83,12 +86,23 @@ export function forbiddenStepCategory(
 export function refuseStepBeforeStart(
   envelope: WorkEnvelope,
   allowedDoors: ReadonlySet<string> = ALLOWED_STEP_DOORS,
+  stateRoot?: string,
+  requireRecord = true,
 ): string | null {
   const step = envelope.step;
   if (!step) return 'refused before it starts: operating step details are missing';
   if (!allowedDoors.has(step.door)) return `refused before it starts: door ${step.door} is not an allowed door`;
   if (!hasStepUndo(step.undo)) return 'refused before it starts: step must say before it starts how it is undone';
-  if (step.undoTried !== true) return 'refused before it starts: step undo was not tried in the sim world';
+  if (stateRoot && requireRecord) {
+    try {
+      if (!hasOperatingUndoRecord(stateRoot, { ...step, undo: step.undo! })) return 'refused before it starts: no sealed sim record proves this step and undo restored state';
+    } catch (error) {
+      return `refused before it starts: sealed sim undo record is unreadable (${error instanceof Error ? error.message : String(error)})`;
+    }
+  } else if (step.undoTried !== true) {
+    // Keep this helper useful when a custom undo port or pre-captain caller checks undoTried directly.
+    return 'refused before it starts: step undo was not tried in the sim world';
+  }
   const forbidden = forbiddenStepCategory(step, envelope);
   if (forbidden) return `refused before it starts: step ${forbidden}`;
   return null;
@@ -102,6 +116,7 @@ export function defaultStepDoorExecutor(options: {
   readonly stateRoot: string;
   readonly graphsDir?: string;
   readonly executors?: Readonly<Record<string, OperationalExecutor>>;
+  readonly dryRun?: boolean;
 }): StepDoorExecutor {
   const graphsDir = options.graphsDir ?? defaultGraphsDir();
   const handler = options.executors ? createTaExecuteHandler({ executors: options.executors }) : undefined;
@@ -118,6 +133,7 @@ export function defaultStepDoorExecutor(options: {
           action: step.action,
           params: step.params ?? {},
           undo: step.undo,
+          dryRun: options.dryRun === true,
         },
         prior: {},
       },
@@ -131,12 +147,13 @@ export function defaultStepDoorExecutor(options: {
     if (typeof execNode?.output === 'string') {
       try { parsed = JSON.parse(execNode.output) as typeof parsed; } catch { /* ignore */ }
     }
-    const ok = state.status === 'done';
+    const ok = state.status === 'done' && state.path.at(-1) === 'done';
     return {
       ok,
       result: parsed.result,
       evidence: parsed.evidence,
       undo: parsed.undo ?? step.undo,
+      ...(state.path.at(-1) === 'needs-human' ? { uncertain: true } : {}),
       ...(ok ? {} : { error: execNode?.error ?? parsed.error ?? state.reason ?? `step ${step.action} failed` }),
     };
   };
@@ -148,17 +165,114 @@ export function defaultStepPorts(options: Parameters<typeof defaultStepDoorExecu
   return { executeStep, undoStep: stepUndoExecutor(executeStep) };
 }
 
+export function resolveStepUndo(step: GridStep): { action: string; params: Readonly<Record<string, unknown>>; door: string } | undefined {
+  const plan = step.undo;
+  const spec = typeof plan === 'object' && plan !== null && !Array.isArray(plan) ? plan as Record<string, unknown> : undefined;
+  // Historical trigger plans name the inverse without repeating the target; only these
+  // exact descriptions are interpreted, and the target comes from the forward step.
+  if (typeof plan === 'string' && typeof step.params?.graphId === 'string' && Object.keys(step.params).length === 1) {
+    const text = plan.trim().toLowerCase();
+    const inverse = step.action === 'trigger.revive' && (text === 'retire trigger' || text === 'trigger.retire') ? 'trigger.retire'
+      : step.action === 'trigger.retire' && (text === 'revive trigger' || text === 'trigger.revive') ? 'trigger.revive' : undefined;
+    if (inverse) return { action: inverse, params: { graphId: step.params.graphId }, door: step.door };
+  }
+  const action = typeof spec?.action === 'string' ? spec.action : typeof plan === 'string' && /^[-\w.]+$/u.test(plan) ? plan : undefined;
+  if (!action) return undefined;
+  const params = spec?.params && typeof spec.params === 'object' && !Array.isArray(spec.params) ? spec.params as Record<string, unknown> : {};
+  return { action, params, door: typeof spec?.door === 'string' ? spec.door : step.door };
+}
+
 export function stepUndoExecutor(executeStep: StepDoorExecutor): StepUndoExecutor {
   return async (step, envelope) => {
-    const plan = step.undo;
-    const spec = typeof plan === 'object' && plan !== null && !Array.isArray(plan) ? plan : undefined;
-    const action = typeof spec?.action === 'string' ? spec.action : typeof plan === 'string' && /^[-\w.]+$/u.test(plan) ? plan : undefined;
-    if (!action) return { ok: false, error: 'undo must name an action and structured parameters' };
-    const params = spec?.params && typeof spec.params === 'object' && !Array.isArray(spec.params) ? spec.params as Record<string, unknown> : {};
+    const resolved = resolveStepUndo(step);
+    if (!resolved) return { ok: false, error: 'undo must name an action and structured parameters' };
+    const { action, params, door } = resolved;
     const undoEnvelope = { ...envelope, do: action, ask: action };
-    const undo = { door: step.door, action, params, undo: step.undo, undoTried: true };
+    const undo = { door, action, params, undo: step.undo, undoTried: true };
+    // Undo admission applies the same door/category safety rules, but its rehearsal record is for the failed step.
     const refusal = refuseStepBeforeStart({ ...undoEnvelope, step: undo });
     if (refusal) return { ok: false, error: refusal };
     return executeStep(undo, undoEnvelope);
   };
+}
+
+/**
+ * Rehearse an operating step's undo through the real undo door and seal an operating undo record
+ * only when the undo restores state (`ok: true`).
+ */
+export async function rehearseOperatingStep(
+  stateRoot: string,
+  envelope: WorkEnvelope,
+  options: {
+    readonly scene: string;
+    readonly now?: () => number;
+    readonly allowedDoors?: ReadonlySet<string>;
+    readonly executeStep?: StepDoorExecutor;
+    readonly undoStep?: StepUndoExecutor;
+  },
+): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }> {
+  const step = envelope.step;
+  if (!step) return { ok: false, reason: 'operating step details are missing' };
+  const refusal = refuseStepBeforeStart(
+    { ...envelope, step: { ...step, undoTried: true } },
+    options.allowedDoors ?? ALLOWED_STEP_DOORS,
+  );
+  if (refusal) return { ok: false, reason: refusal };
+  if (!options.undoStep && !options.executeStep) return { ok: false, reason: 'an isolated rehearsal executor is required' };
+  const undoStep = options.undoStep ?? stepUndoExecutor(options.executeStep!);
+  let undoRes: StepUndoResult;
+  try {
+    undoRes = await undoStep(step, envelope, { ok: false, error: 'rehearsal' });
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+  if (!undoRes.ok) {
+    return { ok: false, reason: undoRes.error ?? 'rehearsal undo failed' };
+  }
+  writeOperatingUndoRecord(stateRoot, {
+    kind: 'operating-step-undo',
+    door: step.door,
+    action: step.action,
+    params: step.params ?? {},
+    undo: step.undo!,
+    restored: true,
+    scene: options.scene,
+    at: new Date((options.now ?? Date.now)()).toISOString(),
+  });
+  return { ok: true };
+}
+
+/**
+ * Rehearse `ops-action` steps in a chunk that claim `undoTried: true` and lack a sealed operating undo record yet.
+ * Failures leave no sealed record so `captainHere` refuses the step with an explicit reason.
+ */
+export async function rehearseChunkOperatingSteps(
+  stateRoot: string,
+  envelopes: readonly WorkEnvelope[],
+  options: {
+    readonly scene?: string;
+    readonly now?: () => number;
+    readonly allowedDoors?: ReadonlySet<string>;
+    readonly executeStep?: StepDoorExecutor;
+    readonly undoStep?: StepUndoExecutor;
+  } = {},
+): Promise<void> {
+  for (const envelope of envelopes) {
+    if (envelope.gives !== 'ops-action' || !envelope.step || envelope.step.undoTried !== true) continue;
+    if (!hasStepUndo(envelope.step.undo)) continue;
+    let recorded = false;
+    try {
+      recorded = hasOperatingUndoRecord(stateRoot, { ...envelope.step, undo: envelope.step.undo });
+    } catch {
+      continue;
+    }
+    if (recorded) continue;
+    await rehearseOperatingStep(stateRoot, envelope, {
+      scene: options.scene ?? 'fleet-union-captain',
+      now: options.now,
+      allowedDoors: options.allowedDoors,
+      executeStep: options.executeStep,
+      undoStep: options.undoStep,
+    });
+  }
 }

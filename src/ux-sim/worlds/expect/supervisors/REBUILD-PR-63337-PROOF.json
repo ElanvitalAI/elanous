@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-63337-PROOF": {
+      "expect": "green",
+      "reason": "The Look at This card opens a live talk about the window in front of the person, and the shipped boundaries remain green.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { SimWorldScenario } from '../types.js';
 
@@ -30,7 +30,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             writeFileSync(join(dir, file), original.stdout);
           }
         }
-        for (const args of [['install', '--frozen-lockfile'], ['install', '--frozen-lockfile', '--cwd', 'apps/desktop']]) {
+        // A scene run has no internet: there the packages come from this checkout, the root's (they hold no React) and the app's own (the pack row
+        // names them). A checkout without the app's packages, as where the test beside this file runs, installs them as before.
+        const own = ['node_modules', 'apps/desktop/node_modules'];
+        if (own.every(at => existsSync(join(root, at)))) for (const at of own) symlinkSync(realpathSync(join(root, at)), join(dir, at), 'dir');
+        else for (const args of [['install', '--frozen-lockfile'], ['install', '--frozen-lockfile', '--cwd', 'apps/desktop']]) {
           const install = run(dir, 'bun', args);
           if (install.status !== 0) return { ok: false, reason: `Install failed: ${args.join(' ')}`, diff: install.stderr || String(install.error) };
         }

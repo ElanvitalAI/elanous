@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAKER-RENEWS-GROK-WHEN-AUTO-ENDS-THERE": {
+      "expect": "green",
+      "greenSince": "MAKER-RENEWS-GROK-WHEN-AUTO-ENDS-THERE",
+      "reason": "Auto Grok renews before the maker boundary and answers."
+    }
+  }
+}

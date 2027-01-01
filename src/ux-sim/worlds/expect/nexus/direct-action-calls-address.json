@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/DIRECT-ACTION-CALLS-ADDRESS": {
+      "expect": "green",
+      "reason": "Approval gates exact destination and values; private and redirect destinations are rejected without sending.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

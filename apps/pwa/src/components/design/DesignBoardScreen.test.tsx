@@ -11,6 +11,7 @@ import { handleDesignBoards } from '../../../../../src/nexus/api/design-boards';
 import { runUndoRows } from '../../../../../src/rtcu/run-undo';
 import { createDesignBoard, type DesignBoard } from '../../../../../src/design/design-model';
 import { testDesktopDeviceIds } from '../../../../../test/design-device-frames-regression';
+import { DesignCanvasEditor } from './DesignCanvasEditor';
 
 const saved = {
   window: globalThis.window, document: globalThis.document, navigator: globalThis.navigator,
@@ -365,3 +366,77 @@ test('Windows screen measurement shows pending, size, and an honest reason', asy
   expect(actions).toEqual(['design-order-list', 'measure-windows-screen', 'measure-windows-screen']);
 });
 testDesktopDeviceIds();
+
+test('a removed layer on another existing frame remains visible in the editor without saving', async () => {
+  const initial = createDesignBoard({ ...board, frames: [board.frames[0]!, { ...board.frames[0]!, id: 'other', stepId: null, layers: [] }],
+    layerNotes: [{ id: 'missing', frameId: 'other', layerId: 'gone', text: 'Other frame request', status: 'open' }] });
+  const writes: DesignBoard[] = [];
+  await act(async () => { root.render(<DesignCanvasEditor board={initial} frameId="fa" applyClient={fakeClient(new Map(), [])} onSave={next => { writes.push(next); }} />); });
+  expect(host.querySelector('[data-el="design.note.open"]')?.textContent).toContain('Other frame request');
+  expect(host.querySelector('[data-el="design.note.open"]')?.textContent).toContain('Layer was removed.');
+  expect(writes).toEqual([]);
+});
+
+test('removed notes from another frame preserve the moment note replacement control', async () => {
+  const initial = createDesignBoard({ ...board, frames: [board.frames[0]!, { ...board.frames[0]!, id: 'other', stepId: null, layers: [] }],
+    layerNotes: [{ id: 'missing', frameId: 'other', layerId: 'gone', text: 'Other frame request', status: 'open' }],
+    momentNotes: [{ id: 'moment', cutId: 'gone-cut', momentSeconds: 0, text: 'Moment request', status: 'open' }] });
+  const writes: DesignBoard[] = [];
+  await act(async () => { root.render(<DesignCanvasEditor board={initial} frameId="fa" applyClient={fakeClient(new Map(), [])} onSave={next => { writes.push(next); }} />); });
+  const notes = Array.from(host.querySelectorAll('[data-el="design.note.open"]'));
+  expect(notes).toHaveLength(2);
+  expect(notes[0]?.textContent).toContain('Other frame request');
+  expect(notes[0]?.textContent).toContain('Layer was removed.');
+  expect(notes[1]?.textContent).toContain('Moment request');
+  expect(notes[1]?.textContent).toContain('Cut was removed.');
+  expect(notes[1]?.textContent).toContain('Replace note with text above');
+  expect(notes[1]?.textContent).toContain('Do note');
+  expect(writes).toEqual([]);
+});
+
+test('removed target notes remain visible on a board without frames without writing', async () => {
+  const empty = createDesignBoard({ id: 'empty', projectId: 'p', title: 'Empty', frames: [],
+    layerNotes: [{ id: 'l', frameId: 'gone-frame', layerId: 'gone-layer', text: 'Layer request', status: 'open' }],
+    momentNotes: [{ id: 'm', cutId: 'gone-cut', momentSeconds: 0, text: 'Cut request', status: 'open' }] });
+  const stored = new Map([['empty', empty]]);
+  const calls: { method: string; path: string }[] = [];
+  await mount('empty', fakeClient(stored, calls));
+  const notice = host.querySelector('[data-el="design.note.removed"]');
+  expect(notice?.textContent).toContain('Layer request Layer was removed.');
+  expect(notice?.textContent).toContain('Cut request Cut was removed.');
+  expect(calls.filter(call => call.method === 'PUT')).toEqual([]);
+  expect(stored.get('empty')).toEqual(empty);
+});
+
+test('missing frame omits removed-target notice when all open notes still have valid targets', async () => {
+  const valid = createDesignBoard({ ...board,
+    frames: [{ ...board.frames[0]!, layers: [{ id: 'valid-layer', kind: 'text', name: 'Valid', bounds: { x: 0, y: 0, width: 100, height: 20 }, text: 'hi', tokenRefs: {} }] }],
+    layerNotes: [{ id: 'ok-layer', frameId: 'fa', layerId: 'valid-layer', text: 'Valid layer note', status: 'open' }],
+    momentNotes: [] });
+  const writes: DesignBoard[] = [];
+  await act(async () => { root.render(<DesignCanvasEditor board={valid} frameId="missing-frame" applyClient={fakeClient(new Map(), [])} onSave={next => { writes.push(next); }} />); });
+  expect(host.querySelector('[data-el="design.canvas.missing"]')?.textContent).toContain('Frame not found (missing-frame)');
+  expect(host.querySelector('[data-el="design.note.removed"]')).toBeNull();
+  expect(writes).toEqual([]);
+});
+
+test('missing frame shows removed-target notice only for open notes with missing targets without saving', async () => {
+  const mixed = createDesignBoard({ ...board,
+    frames: [{ ...board.frames[0]!, layers: [{ id: 'valid-layer', kind: 'text', name: 'Valid', bounds: { x: 0, y: 0, width: 100, height: 20 }, text: 'hi', tokenRefs: {} }] }],
+    layerNotes: [
+      { id: 'gone-open', frameId: 'fa', layerId: 'gone-layer', text: 'Open removed layer', status: 'open' },
+      { id: 'gone-done', frameId: 'fa', layerId: 'gone-layer-2', text: 'Done removed layer', status: 'done' },
+    ],
+    momentNotes: [
+      { id: 'cut-open', cutId: 'gone-cut', momentSeconds: 0, text: 'Open removed cut', status: 'open' },
+      { id: 'cut-done', cutId: 'gone-cut-2', momentSeconds: 1, text: 'Done removed cut', status: 'done' },
+    ] });
+  const writes: DesignBoard[] = [];
+  await act(async () => { root.render(<DesignCanvasEditor board={mixed} frameId="missing-frame" applyClient={fakeClient(new Map(), [])} onSave={next => { writes.push(next); }} />); });
+  const notice = host.querySelector('[data-el="design.note.removed"]')?.textContent ?? '';
+  expect(notice).toContain('Open removed layer Layer was removed.');
+  expect(notice).toContain('Open removed cut Cut was removed.');
+  expect(notice).not.toContain('Done removed layer');
+  expect(notice).not.toContain('Done removed cut');
+  expect(writes).toEqual([]);
+});

@@ -49,6 +49,8 @@ import { mayCloseNoticeFor, noticeReason, passiveStoredKinds } from '../../kit/m
 import {
   readReleasePhaseSilence,
   type MainRedSilence,
+  type UnreadProofs,
+  readUnreadProofs,
   type ReleasePhaseSilence,
 } from '../../kit/silence-sources/index.js';
 
@@ -103,6 +105,8 @@ export interface SilenceDeps {
   /** SILENCE-WATCH-SOURCES: main branch red silence observation (null = absent/unknown). */
   refreshMain?(): Promise<void>;
   mainRed?(now: Date): MainRedSilence | null;
+  /** Proven cells that nobody reads (null = unknown). */
+  unreadProofs?(now: Date): UnreadProofs | null;
 }
 
 export const bounceKey = (id: number): string => `bounce:${id}`;
@@ -193,6 +197,10 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
     mainAlert = null;
     try { mainRed = deps.mainRed ? deps.mainRed(ctx.now) : null; } catch { mainRed = null; }
     if (mainRed?.silent && mainRed.alert) mainAlert = { ...mainRed.alert, body: mainRed.summary };
+    let unread: UnreadProofs | null = null;
+    try { unread = deps.unreadProofs?.(ctx.now) ?? null; } catch { unread = null; }
+    // Its letter does not depend on the mail ledger below: a count that cannot be read hides nothing here.
+    if (unread?.silent && unread.alert) try { deps.post(unread.alert.key, unread.alert.to, unread.summary, 'request'); } catch { /* the subject below stays */ }
     if (all === null) { mails = new Map(); notices = new Map(); return { kpi: null, subjects: [], facts: ['우편 원장 읽기 실패 → 모름'], ...(warning ? { summary: warning } : {}) }; }
     let noticeRows: OpenNotice[] | null = [];
     try { noticeRows = deps.notices ? deps.notices(ctx.now, pn('sla_min')) : []; } catch { noticeRows = null; }
@@ -210,6 +218,7 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
       ...(stalled ?? []).map(s => ({ id: s.name, kind: 'stalled-supervisor', summary: `감독자 정적 ${Math.round(s.ageMin)}분 · 재기동은 watchers-check 몫`, ageMin: s.ageMin })),
       ...(releasePhase?.silent ? [{ id: `release-phase:${releasePhase.version}:${releasePhase.phase}`, kind: 'release-phase-silent', summary: releasePhase.summary, ageMin: releasePhase.ageMin }] : []),
       ...(mainRed?.silent ? [{ id: `main-red:${mainRed.head.slice(0, 12)}`, kind: mainRed.status === 'stale' ? 'main-status-stale' : 'main-red-silent', summary: mainRed.summary, ageMin: mainRed.ageMin }] : []),
+      ...(unread?.silent ? [{ id: 'unread-proofs', kind: 'proofs-not-read', summary: unread.summary, ageMin: unread.ageMin }] : []),
       // one subject per addressee — notices are not requests: never counted, rung or bounced (close-notice only)
       ...[...noticesByTo()].map(([to, ns]) => ({ id: `notice:${to}`, kind: 'mail-notice', summary: `${to} 앞 알림(회신 불필요) ${ns.length}통이 아직 요청처럼 열림 · 가장 오래된 ${Math.round(Math.max(...ns.map(n => n.ageMin)))}분`, ageMin: Math.max(...ns.map(n => n.ageMin)) })),
     ];
@@ -223,6 +232,7 @@ export function createBody(env: BodyEnv, deps: SilenceDeps = liveDeps(env.stateR
       `멈춘 감독자 ${stalled === null ? '모름' : stalled.length ? stalled.map(s => s.name).join(',') : 0}`,
       ...(releasePhase ? [releasePhase.summary] : []),
       ...(mainRed ? [mainRed.summary] : []),
+      ...(unread ? [unread.summary] : []),
       ...(readers === null ? ['수신자 생존 읽기 실패 → 되돌림 없이 재배달만'] : []),
     ];
     const patterns = [...byTo].filter(([, n]) => n >= 3).map(([to]) => ({ key: `silent:${to}`,
@@ -450,8 +460,15 @@ export function liveDeps(stateRoot: string, address: string, storePath?: string,
     truncated: () => cut,
     overdue: (now, slaMin) => withStore(store => {
       const rows = waiting(store, now, slaMin, passiveStoredKinds()).filter(r => noticeReason({ kind: r.message.kind ?? null, refs: r.message.refs ?? null }) === null);
-      const replied = store.db.query('SELECT 1 FROM msg_messages WHERE reply_to = ? AND sender = ? LIMIT 1');
-      return rows.filter(r => !replied.get(r.message.id, r.recipient)).map(r => ({ id: r.message.id, from: r.message.from, to: r.recipient,
+      const replies = store.db.query('SELECT refs_json FROM msg_messages WHERE reply_to = ? AND sender = ?');
+      const hasHumanReply = (id: number, sender: string): boolean =>
+        (replies.all(id, sender) as Array<{ refs_json: string | null }>).some(reply => {
+          try {
+            const refs: unknown = JSON.parse(reply.refs_json ?? '[]');
+            return !Array.isArray(refs) || !refs.some(ref => typeof ref === 'string' && ref.startsWith('block-answer:'));
+          } catch { return true; }
+        });
+      return rows.filter(r => !hasHumanReply(r.message.id, r.recipient)).map(r => ({ id: r.message.id, from: r.message.from, to: r.recipient,
         ageMin: (now.getTime() - Date.parse(r.message.createdAt)) / 60_000, summary: r.message.body.replace(/\s+/gu, ' ').slice(0, 120),
         originSeat: r.message.origin?.seat ?? r.message.from,
         at: r.message.createdAt, ...(r.message.kind ? { kind: r.message.kind } : {}),
@@ -509,6 +526,7 @@ export function liveDeps(stateRoot: string, address: string, storePath?: string,
       try { const m = msgMod(); return (require('../../msg/seat-bell.js') as typeof import('../../msg/seat-bell.js')).ringSeatBell(storePath ?? m.defaultMsgStorePath(), to, msgId); } catch { return false; }
     },
     releasePhase: (now) => readReleasePhaseSilence(stateRoot, now),
+    unreadProofs: (now) => readUnreadProofs(stateRoot, now),
     async refreshMain() {
       const { refreshMain } = await import('../../land-graph/train/main-refresh.js');
       const { mainVerifier } = await import('../../land-graph/train/live.js');

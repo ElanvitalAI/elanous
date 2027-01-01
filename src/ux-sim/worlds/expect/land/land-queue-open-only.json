@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LAND-QUEUE-OPEN-ONLY": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Closed and landed PRs leave the queue, wait-time ledger, and waiting counts after confirmation."
+    }
+  }
+}

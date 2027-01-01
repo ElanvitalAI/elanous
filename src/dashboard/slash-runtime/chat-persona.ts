@@ -1,5 +1,6 @@
 import { awaitGlobalPersonaLoad, getGlobalPersonaRegistry } from '../../persona/global-registry.js';
 import { resolvePersonaAddress } from '../../intake-plane/persona-answer.js';
+import { keepOldHistoryBot } from '../../boot/bot-conversation.js';
 import { loadSession, updateSessionMeta } from '../../session/index.js';
 import { assemblePersonaPrompt } from '../../persona/prompt-assembler.js';
 import type { PromptSource } from '../../persona/prompt-assembler.js';
@@ -22,6 +23,7 @@ export class TuiChatPersonaSelection {
 
   set(sessionId: string, personaId: string | undefined): void {
     const meta = updateSessionMeta(sessionId, (m) => {
+      keepOldHistoryBot(m);
       if (personaId) m.chatPersonaId = personaId;
       else delete m.chatPersonaId;
     });

@@ -3,7 +3,23 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { droppedMainLines, takeProbeSlot } from './body.js';
+import { droppedMainLines, expectMergeAccounted, takeProbeSlot } from './body.js';
+import { mergeRegistry } from '../../kit/smart-merge/registry-merge.js';
+
+test('only the exact expect registry merge accounts for a reformatted branch record', () => {
+  const path = 'src/ux-sim/worlds/expect/example.json';
+  const base = '{"schema":1,"entries":{}}';
+  const own = '{"schema":1,"entries":{"pr":{"expect":"green"}}}';
+  const main = '{"schema":1,"entries":{"main":{"expect":"green"}}}';
+  const merged = mergeRegistry(path, base, own, main);
+  if (!merged.ok) throw Error('expected structural merge');
+  expect(JSON.parse(merged.text)).toEqual({ schema: 1, entries: { main: { expect: 'green' }, pr: { expect: 'green' } } });
+  expect(expectMergeAccounted(path, base, own, main, merged.text)).toBe(true);
+  expect(expectMergeAccounted(path, base, own, main, main)).toBe(false);
+  expect(expectMergeAccounted(path, base, own, main, '')).toBe(false);
+  expect(expectMergeAccounted('elsewhere.json', base, own, main, merged.text)).toBe(false);
+  expect(expectMergeAccounted(path, 'broken', own, main, merged.text)).toBe(false);
+});
 
 const base = ['// header', 'const a = 1;', 'const need = old;', ''].join('\n');
 const ours = ['// header', 'const a = 1;', 'const need = pr;', ''].join('\n');

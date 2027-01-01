@@ -7,7 +7,7 @@ export type HostClass = 'local' | 'spot';
 
 export interface GoalOutcome {
   graphRunId?: string; stageTimings?: readonly import('../../worker/child-harness-graph.js').CapsuleStageTiming[];
-  goal: string; class: 'continue' | 'no-change' | 'environment' | 'pr' | 'handed-over' | 'closed-with-evidence' | 'verified-elsewhere' | 'lost' | 'cancelled' | FailureOutcome;
+  goal: string; class: 'continue' | 'no-change' | 'environment' | 'pr' | 'commit' | 'handed-over' | 'closed-with-evidence' | 'verified-elsewhere' | 'product-finding' | 'past-promise' | 'lost' | 'cancelled' | FailureOutcome;
   reason: string; wallMin: number | null; peakRssMb: number | null; toolCalls?: number | null; /** the same peak split: without its type checks, and those checks */ bodyPeakMb?: number | null; checkPeakMb?: number | null; body: 'child-harness' | 'subagent';
   failureClass?: string;
   /** Original failure identity supplied by the body, not the later cause classification. */
@@ -65,7 +65,6 @@ export function executionYield(batches: readonly ExecutionBatch[], since: string
         mission: { goals: 0, outputs: 0, rate: null },
       };
       const path = paths[b.executionPath];
-      if (b.executionPath === 'capsule' && b.outcomes?.some(r => r.goal === id && r.class === 'preflight')) continue;
       path.goals++;
       const evidence = metric === 'pr' ? prArtifact : produced ?? (b.outcomes?.some(r => r.goal === id && r.class === 'closed-with-evidence') ? `evidence:${id}` : undefined);
       if (evidence && !seen.has(evidence)) {
@@ -78,13 +77,22 @@ export function executionYield(batches: readonly ExecutionBatch[], since: string
   return segments;
 }
 
+/** Is either share of capsules 0? `exploration_share` is the switch, `capsule_share` the size of the draw. */
+const capsuleShareOff = (y: Pick<FleetConductorPolicy['yield'], 'explorationShare' | 'capsuleShare'>): boolean => y.explorationShare === 0 || y.capsuleShare === 0;
+/** Are capsules stopped? The one answer for the draw, the start and the deferred door. On 1 January 2027 the draw asked `capsule_share` (0.02) and the start
+ *  `exploration_share` (0): each first goal of a kind was drawn for a capsule and refused, a refused start did not count as drawn, and 27 goals ended after three refusals. */
+export const capsulesStopped = (y: Pick<FleetConductorPolicy['yield'], 'explorationShare' | 'capsuleShare' | 'forcedCapsule'>): boolean => !y.forcedCapsule && capsuleShareOff(y);
+
 export function preferredExecution(
   rates: { mission: PathTotals; capsule: PathTotals } | undefined,
   previous: ExecutionPath | undefined,
   policy: FleetConductorPolicy['yield'],
 ): { path: ExecutionPath; reason: string } {
-  if (policy.explorationShare === 0) {
-    return { path: 'mission', reason: 'capsule allocation stopped (exploration_share=0)' };
+  if (capsuleShareOff(policy)) {
+    return {
+      path: 'mission',
+      reason: policy.capsuleShare === 0 ? 'capsule allocation stopped (capsule_share=0)' : 'capsule allocation stopped (exploration_share=0)',
+    };
   }
   if (previous === 'subagent') previous = 'capsule';
   const mission = rates?.mission.rate ?? null;
@@ -100,9 +108,16 @@ export function preferredExecution(
   return { path: higher, reason: `higher measured yield (mission=${mission}, capsule=${capsule})` };
 }
 
-export function dispatchPath(preferred: ExecutionPath, ordinal: number, share: number): ExecutionPath {
-  const explore = Math.floor((ordinal + 1) * share) > Math.floor(ordinal * share);
-  return explore ? (preferred === 'mission' ? 'capsule' : 'mission') : preferred;
+/** Numeric inputs retain the legacy preference-relative exploration contract. */
+export function dispatchPath(preferred: ExecutionPath, ordinal: number, shares: number | Pick<FleetConductorPolicy['yield'], 'capsuleShare'>): ExecutionPath {
+  if (typeof shares === 'number') {
+    const explore = Math.floor((ordinal + 1) * shares) > Math.floor(ordinal * shares);
+    return explore ? (preferred === 'mission' ? 'capsule' : 'mission') : preferred;
+  }
+  const share = shares.capsuleShare;
+  if (share === 0) return preferred;
+  const explore = Math.ceil((ordinal + 1) * share) > Math.ceil(ordinal * share);
+  return explore ? 'capsule' : 'mission';
 }
 
 export const GOAL_TIMEOUT_PHASES = ['boot', 'install', 'agent', 'tests'] as const;

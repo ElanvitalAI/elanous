@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-HOURLY-TELLS-THE-SAME-HOUR": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "A short list of main runs once an hour; one that turns red is one letter to OP and an incident until it is green, and what could not be measured is not called green."
+    }
+  }
+}

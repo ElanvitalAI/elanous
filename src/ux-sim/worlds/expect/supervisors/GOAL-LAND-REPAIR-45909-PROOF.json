@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-45909-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-45909",
+      "reason": "The real sim door records the unfixed red act link, verifies the same saved scene green after the incident fix, and preserves sim-blind reporting for a tick-only world-runner owner."
+    }
+  }
+}

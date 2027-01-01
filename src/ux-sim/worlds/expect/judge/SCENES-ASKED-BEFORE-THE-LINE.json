@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/SCENES-ASKED-BEFORE-THE-LINE": {
+      "expect": "green",
+      "greenSince": "SCENES-ASKED-BEFORE-THE-LINE",
+      "reason": "Missing scene runs are asked for before the sign line, the cells over the limit first in the next round; an unchanged refusal stands behind a new cell; half an hour without a green posts one card."
+    }
+  }
+}

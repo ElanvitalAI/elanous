@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-50119-REST-REMAINING-REST-REMAINING-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The previous L2b and synthetic same-head landing proof remains intact; external GitHub pregate is not measured.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

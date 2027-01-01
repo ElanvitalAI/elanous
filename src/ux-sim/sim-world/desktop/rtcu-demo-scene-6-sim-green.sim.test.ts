@@ -16,6 +16,7 @@ for (const seed of [1, 2]) test(`scene six: real entries, seed ${seed}`, async (
   try {
     const context = { world: 'desktop', scenarioId: scenario.id, engine: 'legacy', seed, universeRoot,
       random: () => seed / 3, device: () => { throw Error('No external devices'); },
+      readProduct: () => { throw new Error('Unexpected product read'); },
       recorder: { event: (name: string) => { events.push(name); } },
     } as unknown as SimWorldScenarioContext;
     expect(await scenario.run(context)).toEqual({ ok: true });

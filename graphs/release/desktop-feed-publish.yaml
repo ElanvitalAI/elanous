@@ -1,4 +1,7 @@
 # Manual input: stagedDir is an absolute path to a staged desktop feed folder.
+# commit (40 characters) is the commit the app was built from: its files are looked through for customer names before the first upload.
+# By hand: eln graph run graphs/release/desktop-feed-publish.yaml --input '{"stagedDir":"/…","app":"elanous","commit":"…"}'
+# An approved run that only takes versions back goes on without commit and says that nothing was looked through.
 # Only verified Windows forward releases may bypass stable approval.
 # The plan receipt records channel versions and approval requirements. The autopsy
 # receipt records the failure class for operators before the graph ends.

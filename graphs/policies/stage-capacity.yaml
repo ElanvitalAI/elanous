@@ -93,7 +93,7 @@ board:
   room_load_limit: 1
   rail_installs_per_hour: 1
   rail_open_max_min: 120   # an install that began earlier and never ended is a lost row, not a queue (12-23: 71 of 73)
-  doors: { supply: brd-ready-refill, hands: dsp-reassign, impl: assigner-relaunch, review: reviewer-swap, pregate: gate-room-request, judge: yellow-green-sign, train: land-repair-lane, land: land-repair-lane, rail-install: rail-now }
+  doors: { supply: brd-ready-refill, hands: dsp-reassign, impl: assigner-relaunch, review: reviewer-swap, pregate: gate-room-request, judge: yellow-green-sign, train: land-repair-lane, land: land-repair-lane, cheap-check: gate-room-request, rail-install: rail-now }
 
 stages:
   - { id: supply,  label: 칸 공급(claimable),   unit: 칸,   domain: 공급,      queue: { min: 3, ratio: 0 }, doctor_stage: supply, action: 'claimable 칸을 일하는 손 목표 × 2 까지 채운다(분해 · 선행 풀기 · 다음 판 당겨오기) — 지시→칸 수요는 COS→BRD' }
@@ -103,6 +103,7 @@ stages:
   - { id: review,  label: 리뷰 처리/h,         unit: PR/h, domain: 리뷰,      queue: { min: 4, ratio: 0.25, age_min: 30 }, doctor_stage: review, action: '리뷰 처리/h 미달 — 0건 리뷰어 교체(reviewer-swap) · 리뷰어 용량(구독 pace)은 수호자 요청 행' }
   - { id: judge, label: Judge, unit: cells/h, domain: 판정, queue: { min: 1, ratio: 0.25 }, doctor_stage: judge, action: 'Check missing evidence and re-request eligible signatures' }
   - { id: train,   label: 열차 적재/h,         unit: PR/h, domain: 착지,      queue: { min: 3, ratio: 0.25 }, doctor_stage: land,   action: '적재/h 미달 — green intake 건너뜀 사유 상위를 읽고 막힌 차를 수리 레인으로' }
+  - { id: cheap-check, label: Cheap check, unit: checks/h, domain: pregate, queue: { min: 1, ratio: 0 }, doctor_stage: test, action: 'Check cheap-check queue and capacity' }
   - { id: land,    label: 착지/h,              unit: PR/h, domain: 착지,      queue: { min: 3, ratio: 0.25 }, doctor_stage: land,   action: '착지/h 미달 — 거절 사유 상위 1위를 그 시간 안에 수리(순서 핀 · 수리 레인)' }
 
 # 판정: 착지/h 가 목표 미달일 때만 «가장 앞 빨강 = 처리량이 목표 미달 ∧ 앞에 대기열이 쌓인 가장 앞 단계». 처리량만 미달이고 대기열이

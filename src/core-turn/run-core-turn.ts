@@ -20,6 +20,8 @@
 //     the lower layer. Core-turn is for the 80% path, not every
 //     observability hook.
 
+import { severalShortQuestion } from './short-question.js';
+import { aloneLine } from '../kit/union-spec/alone-line.js';
 import { isExplicitToolRefusal } from './tool-refusal.js';
 import { resolveToolCallRepair } from './tool-call-repair.js';
 import { buildLedgerCitationRule, RESEARCH_SYNTHESIS_EVIDENCE_BUDGET_CHARS } from '../auto-research/synthesis-evidence-budget.js';
@@ -27,7 +29,8 @@ import { isAuthRejectionError, streamLLMWithTools as defaultStream } from '../ll
 import { drainPendingInterjections } from '../session/pending-input.js';
 import { drainMidTurnEvents } from '../session/mid-turn-events.js';
 import { queueNoticeHead } from '../chat/interjection.js';
-import { coordinatorSeatSet, orchestrationSkipReason, personAskedBrowserTool } from './orchestration-route.js';
+import { coordinatorSeatSet, orchestrationSkipReason, personAskedBrowserTool, toolsHeldFor } from './orchestration-route.js';
+import { handTurn } from '../browser-shared/hand-hold.js';
 import { BROWSER_PERSON_MESSAGE_SEPARATOR, browserPersonTextRoute } from '../browser-shared/browser-chat-approval.js';
 import { emptyBrowserCompletionState, reduceBrowserCompletion, settleBrowserCompletionText, type BrowserCompletionState } from '../browser-shared/browser-completion.js';
 import { isBrowserOpenRequest, isOnSite, requestedSiteHost } from './browser-open-intent.js';
@@ -43,7 +46,7 @@ import {
 } from './research-turn-completion.js';
 import { debug, redactSecretText, withAmbientSessionScope } from '../debug/log.js';
 import { emitTurnLife } from '../debug/turn-life.js';
-import { applyDeferredTools } from '../session-runtime/tier-flip.js';
+import { applyDeferredTools, isHeldThisTurn } from '../session-runtime/tier-flip.js';
 import { isToolSearchCall } from '../skills/tools/tool-search-route.js';
 import { HYDRATED_TOOLS_KEY } from '../skills/tools/tool-search-spec.js';
 import { capsulePolicyKindForTool, capsuleRequestedBackground, createCapsulePolicy } from './capsule-policy.js';
@@ -61,9 +64,11 @@ import {
   decideResearchRoute, isUncertainRouteSkip, logResearchRoute, obviousLocalCommand, RESEARCH_ROUTE_CATEGORY, RESEARCH_ROUTE_DEFAULT_OFF_EVENT, RESEARCH_ROUTE_WEB_TOOLS, settleUnconfirmedRoute, UNCERTAIN_ROUTE_CITATION_HINT,
   type ResearchRouteDecision, type ResearchRouteFields,
 } from './research-route.js';
+import { beginEarlyAnswer, earlyAnswerOn, type EarlyAnswer } from './early-answer.js';
 import { CitationLedger, countVerifiedCitations, createCitationStreamFilter, sanitizeCitations } from './citation-guard.js';
 import { coreStopReasonFromProvider } from './provider-stop-reason.js';
 import { createToolBatchObserver } from './tool-batch-observation.js';
+import { PERSON_TURN_MAX_TOOL_ROUNDS } from '../llm/progress-note.js';
 import type { TurnNoProgressFire } from '../llm/turn-progress.js';
 import { DelegationRecoveryTracker, delegationFailedResult, delegationFailureMessage, delegationResultFailed, delegationWasStopped, isDelegationTool } from './delegation-fallback.js';
 import { TURN_STALL_DEFAULT_RECIPIENTS, createTurnStallReporter, defaultTurnStallMailer, type TurnStallMailer } from './turn-stall-report.js';
@@ -344,6 +349,8 @@ export interface RunCoreTurnOptions {
   ) => Promise<{ ok: boolean; output: string; sourceUrls?: string[]; sourceUsage?: import('./types.js').ResearchSourceUsage; sourceAttribution?: import('./types.js').ResearchSourceAttribution; redditSnippets?: ResearchSocialNote[]; error?: string; stopped?: boolean; axisCount?: number; synthesisOutput?: string; synthesisBudget?: import('../auto-research/research-turn.js').ResearchSynthesisBudgetReport; verifiedSourceCount?: number; }>;
   /** Internal: the structured route already took this turn out of research; re-run it as an ordinary turn. */
   researchRouteOverride?: ResearchRouteDecision;
+  /** CHAT-ANSWER-STARTS-EARLY: begin the ordinary answer together with the route decision (default: policy chat-early-answer). */
+  earlyAnswer?: boolean;
   /** ELN-TURN-STALL-WATCHDOG seams: the mail sender (default: msg ledger + wake) and the seat it sends from
    *  (default: `detectSeat(process.cwd())`). Tests pass a fake mailer — never the real ledger.
    *  The same seat decides ELN-RESEARCH-TURN-SEAT-REPLY: a seat's research turn keeps MsgPost/MsgAck; `null` = not a seat. */
@@ -419,6 +426,11 @@ export async function runCoreTurn(
   ctx: CoreTurnContext,
   options: RunCoreTurnOptions = {},
 ): Promise<CoreTurnResult> {
+  // Nobody said whose message this is (a room, a schedule, another door): the hands know only when the turn began.
+  return handTurn.run(handTurn.getStore() ?? { begunAt: Date.now(), said: false }, () => coreTurn(ctx, options));
+}
+
+async function coreTurn(ctx: CoreTurnContext, options: RunCoreTurnOptions): Promise<CoreTurnResult> {
   const now = options.now ?? Date.now;
   const streamLLMWithTools = options.stream ?? defaultStream;
   const turnEnteredAt = now();
@@ -490,6 +502,8 @@ export async function runCoreTurn(
     }
 
     let accumulatedText = '';
+    let aloneDisclosure: string | undefined;
+    let disclosureShown = false;
     let dispatchCount = 0;
     let browserCompletion: BrowserCompletionState = emptyBrowserCompletionState();
     const delegationRecovery = new DelegationRecoveryTracker();
@@ -654,7 +668,12 @@ export async function runCoreTurn(
           outputChars: full.length,
         });
       }
-      ctx.callbacks?.onText?.(delta, full);
+      if (aloneDisclosure && delta && !disclosureShown) {
+        disclosureShown = true;
+        ctx.callbacks?.onText?.(aloneDisclosure + '\n\n' + delta, aloneDisclosure + '\n\n' + full);
+      } else {
+        ctx.callbacks?.onText?.(delta, aloneDisclosure && disclosureShown ? aloneDisclosure + '\n\n' + full : full);
+      }
     },
     ...(ctx.callbacks?.onStatus ? { onStatus: (line: string) => ctx.callbacks?.onStatus?.(line) } : {}),
     ...(ctx.callbacks?.onFinalAnswerSupplement
@@ -663,6 +682,8 @@ export async function runCoreTurn(
     // This async boundary deliberately returns the dispatcher's fulfilled value
     // or rejection, not its Promise object identity, so completion is recorded.
     dispatchTool: async (requestedName, args, c) => {
+      // An explicitly empty pool is a capability boundary, even if a provider emits a tool call.
+      if (ctx.tools.length === 0) return { error: 'No tools are available for this turn.' };
       const knownToolNames = hydratedToolNames.size > 0
         ? [...dispatchableToolNames, ...hydratedToolNames]
         : dispatchableToolNames;
@@ -917,6 +938,13 @@ export async function runCoreTurn(
     handlers.onTurnComplete = (msgs) => {
       const lastAssistant = [...msgs].reverse().find((message) => message.role === 'assistant');
       finalPhaseAnswer = lastAssistant?.phase === 'final_answer';
+      if (aloneDisclosure) {
+        let last = msgs.length - 1;
+        while (last >= 0 && !(msgs[last]?.role === 'assistant' && typeof msgs[last]?.content === 'string' && (msgs[last]!.content as string).trim())) last--;
+        if (last >= 0) msgs = msgs.map((message, index) => index === last
+          ? { ...message, content: aloneDisclosure + '\n\n' + message.content }
+          : message);
+      }
       ctx.callbacks!.onTurnComplete!(msgs);
     };
   }
@@ -983,7 +1011,7 @@ export async function runCoreTurn(
   const seatSkip = options.researchRouteOverride === undefined
     ? seatResearchSkipReason(surfaceUserText, stallSeat)
       ?? orchestrationSkipReason(surfaceUserText, stallSeat, ctx.tools.map((tool) => tool.name), coordinatorSeatSet(declaredHqCoordinatorSeat),
-        Boolean(process.env.ELANOUS_ELS_PARENT_PANE?.trim()))
+        Boolean(process.env.ELANOUS_ELS_PARENT_PANE?.trim()), ctx.tools.some(isHeldThisTurn))
     : null;
   if (seatSkip) debug.log('research.turn', 'skipped-seat', { sessionId: ctx.sessionId, seat: stallSeat, reason: seatSkip });
   const routePrefilter = structuredRouteEligible
@@ -1017,15 +1045,17 @@ export async function runCoreTurn(
   // Catalog defers elanous_linear_issue (warmPreload: false, ops-fleet). An
   // ordered Linear step must still see that schema on the first dispatch,
   // before ToolSearch hydration or a later research graph.
-  const messages = deferredSplit.messages;
+  const messages = [...deferredSplit.messages];
   const stats = deferredSplit.stats;
   // DESKTOP-OPEN-SITE-SIDE-BROWSER — a person-asked open sees desktop_browser_open on the first call (no ToolSearch hop); «fill this form» sees the fill tool.
   // Pinned by the verdict itself, not by which skip reason won (a named pool tool or a coordinator seat may come first).
   const pinnedToolName = orderedLinearIssueStep ? 'elanous_linear_issue'
     : personAskedBrowserTool(surfaceUserText, ctx.tools.map((tool) => tool.name));
+  const heldNames = toolsHeldFor(pinnedToolName);
+  if (pinnedToolName === 'desktop_browser_fill_form' && ctx.formInFront) messages.push(...await ctx.formInFront());
   const tieredTools = pinnedToolName
     ? [
-      ...ctx.tools.filter((tool) => tool.name === pinnedToolName && !deferredSplit.tools.some((active) => active.name === tool.name)),
+      ...ctx.tools.filter((tool) => heldNames.includes(tool.name) && !deferredSplit.tools.some((active) => active.name === tool.name)),
       ...deferredSplit.tools,
     ]
     : deferredSplit.tools;
@@ -1070,7 +1100,7 @@ export async function runCoreTurn(
     reasoningEffort: ctx.reasoningEffort,
   });
   // A turn that came here to read the page the person named keeps the tool that reads it.
-  constrainDeepNonResearchTools = deepBloomDecision.apply && !researchTurn && options.researchRouteOverride?.reason !== 'named-page';
+  constrainDeepNonResearchTools = deepBloomDecision.apply && !researchTurn && !['named-page', 'given-tools-only'].includes(options.researchRouteOverride?.reason ?? '');
   // ELN-DESIGN-PROMPT-TOOLSEARCH-DROP: keep ToolSearch in the model-visible pool so deferred
   // plugin routes (e.g. gcp_architect_expand on prompts mentioning «설계»/«design») can hydrate.
   // Generic search/skill tools stay structurally excluded both here and in ToolSearch hydration/dispatch.
@@ -1126,10 +1156,26 @@ export async function runCoreTurn(
     : withRoutePin;
   const marketDataInstruction = researchTurn ? buildMarketDataInstruction(marketDataToolNames(tools)) : undefined;
   // Preserve the ordinary pool if a later filter removes the executor.
-  const firstTurnTools = routedSkillTools.length > 0 ? routedSkillTools : routePin?.mode === 'force' ? [routePin.tool] : undefined;
+  const latestUser = [...ctx.messages].reverse().find(message => message.role === 'user');
+  const shortSeveral = ctx.turnOrigin !== 'machine' && typeof latestUser?.content === 'string' && latestUser.content === surfaceUserText
+    && !researchTurn && !routePin && routedSkillTools.length === 0 ? severalShortQuestion(surfaceUserText ?? '') : undefined;
+  if (shortSeveral) {
+    aloneDisclosure = aloneLine(surfaceUserText ?? '', 'group-chat');
+  }
+  const lastThree = ctx.messages.slice(-3);
+  const [previousUser, previousAssistant, followup] = lastThree;
+  const acceptsSeveral = ctx.turnOrigin !== 'machine' && !researchTurn && !routePin && routedSkillTools.length === 0
+    && followup?.role === 'user' && typeof followup.content === 'string' && followup.content === surfaceUserText
+    && /^(?:그래도\s*(?:여럿이\s*)?해\s*줘|그래도\s*(?:여럿이\s*)?해\s*주세요|do it anyway)[.!?\s]*$/i.test(followup.content.trim())
+    && previousAssistant?.role === 'assistant' && typeof previousAssistant.content === 'string'
+    && (previousAssistant.content.startsWith('짧은 질문이라 혼자 답했습니다.') || previousAssistant.content.startsWith('I answered alone because the question is short.'))
+    && previousUser?.role === 'user' && typeof previousUser.content === 'string' && severalShortQuestion(previousUser.content);
+  const togetherTool = acceptsSeveral ? ctx.tools.find(tool => tool.name === 'work_together') : undefined;
+  if (togetherTool) messages.push({ role: 'system', content: 'The person accepted the previous offer. Start work_together for their previous question with why person-chose. Use the requested way; if none was named, use group-chat with two distinct sides.' });
+  const firstTurnTools = aloneDisclosure ? undefined : togetherTool ? [togetherTool] : routedSkillTools.length > 0 ? routedSkillTools : routePin?.mode === 'force' ? [routePin.tool] : undefined;
   // Keep the forced first-turn target in the model-visible pool too. The
   // research allowlist and toolChoice must never describe different sets.
-  const turnTools = firstTurnTools
+  const turnTools = aloneDisclosure ? [] : firstTurnTools
     ? [...firstTurnTools, ...tools.filter((tool) => !firstTurnTools.some((first) => first.name === tool.name))]
     : tools;
   dispatchableToolNames = Array.from(new Set([
@@ -1139,7 +1185,7 @@ export async function runCoreTurn(
   ]));
   const maxToolTurns = researchTurn
     ? Math.min(ctx.maxToolTurns ?? RESEARCH_TURN_MAX_TOOL_TURNS, RESEARCH_TURN_MAX_TOOL_TURNS)
-    : ctx.maxToolTurns;
+    : ctx.maxToolTurns ?? (ctx.personReads && !machineTurn ? PERSON_TURN_MAX_TOOL_ROUNDS : undefined);
   // A route-skipped turn re-enters as an ordinary turn (researchRouteOverride) — it was skipped BECAUSE the clock/session
   // context answers it, so it needs the same date+weekday anchor the research turn would have carried.
   if ((researchTurn || options.researchRouteOverride !== undefined) && !messages.some((message) =>
@@ -1201,6 +1247,7 @@ export async function runCoreTurn(
     // Glob/Grep/ListDir/Write/update_plan). A route verdict «skipped» (local-only …) ends that pass at once so the turn
     // re-enters as the ordinary turn it is — the same re-entry a grounding-first turn already had.
     let abortFirstPassForRoute: (() => void) | undefined;
+    let earlyAnswer: EarlyAnswer | undefined;
     // FIRST-ANSWER-30S: a structured verdict that the turn needs fresh facts or citations makes the synthesis — the pass
     // AFTER the first answer — deep (Bloom L4·L5). It never touches the first answer.
     let routeDeepContinuation = false as boolean;
@@ -1213,6 +1260,9 @@ export async function runCoreTurn(
         ...(hasModelReason === undefined ? {} : { hasModelReason }),
         ...(fields ? { fields } : {}),
       });
+      // An uncertain skip answers with one more instruction, so the answer that began without it is not the one to show.
+      if (route.decision === 'skipped' && !isUncertainRouteSkip(route) && !accumulatedText) earlyAnswer?.show();
+      else earlyAnswer?.putAway(route.decision === 'skipped' ? 'uncertain' : 'look outside');
       if (route.decision === 'skipped') {
         abortResearchForRoute?.();
         // Only the plan's own verdict (by: structured) ends a provisional pass; a fallback skip keeps the pass + synthesis.
@@ -1344,6 +1394,12 @@ export async function runCoreTurn(
           });
           researchController.abort(new Error('Research wall-clock budget reached'));
         }, researchWallClockBudgetMs);
+      }
+      // An automatic turn (scheduled, a notice, another AI) has nobody who waits, so there a thrown-away answer would only cost.
+      if (groundingFirst && requireConfirmedRoute && !legacyGroundingFirst && !ctx.signal.aborted && ctx.turnOrigin !== 'machine' && (options.earlyAnswer ?? earlyAnswerOn())) {
+        earlyAnswer = beginEarlyAnswer(ctx, streamLLMWithTools, (held, stream) => runCoreTurn(held, {
+          ...options, stream, researchRouteOverride: { decision: 'skipped', by: 'structured', reason: 'local-only' },
+        }), now);
       }
       researchResultPromise = (async () => {
         try {
@@ -1781,6 +1837,8 @@ export async function runCoreTurn(
         try { ctx.callbacks?.onStatus?.('최신 외부 근거를 확인한 뒤 답변하겠습니다.'); } catch { /* feedback is fail-soft */ }
         debug.log('research.turn', 'grounding-first-wait', { sessionId: ctx.sessionId });
         earlyAnswerText = await streamGroundingEarlyAnswer(researchResultPromise);
+        const begun = earlyAnswer?.shown();
+        if (begun) return await begun;
         if (structuredRoute?.decision === 'skipped' && !ctx.signal.aborted) return reenterAsOrdinaryTurn(structuredRoute);
         if (earlyAnswerText) {
           finalText = earlyAnswerText;
@@ -2225,7 +2283,7 @@ export async function runCoreTurn(
         finalText: (() => {
           const settled = settleBrowserCompletionText(browserCompletion, finalText, /[가-힣]/u.test(ctx.userText ?? '') ? 'ko' : 'en');
           if (settled !== finalText) ctx.callbacks?.onReplaceText?.(settled);
-          return settled;
+          return aloneDisclosure && settled.trim() ? aloneDisclosure + '\n\n' + settled : settled;
         })(),
         ...(providerFinishReason ? { providerFinishReason } : {}),
         ...(ctx.callbacks?.onTurnComplete ? { finalPhaseAnswer } : {}),
@@ -2246,6 +2304,7 @@ export async function runCoreTurn(
       }
       throw err;
     } finally {
+      earlyAnswer?.putAway('turn ended');
       // ELN-GLM-TOOL-EFFICIENCY — 턴 요약은 정상 마감·중단·오류 «모든» 출구에서 한 번 낸다(종전엔 정상 마감만).
       //   값은 카운트뿐이다(도구 인자·경로·본문 0). 조회: elanous logs --category core.turn --event dispatch-summary --json
       try {

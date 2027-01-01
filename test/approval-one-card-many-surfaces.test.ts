@@ -212,6 +212,27 @@ describe('the verifier — expiry · once · surface · human · id · pane', ()
     expect(answerNotice({ ok: false, code: 'already-answered', answeredOn: 'closed' }, 'approve')).toBe('This approval was closed in its terminal');
   });
 
+  test('an expired card’s phone message says so and loses its buttons — a late tap cleans it up once', async () => {
+    const w = world();
+    const tg = fakeBot();
+    const relay = createTelegramCardRelay({ bot: tg.bot, chatId: OWNER_CHAT, store: w.store, now: w.time.now });
+    const card = w.store.open({ pane: 'pa1', title: 'Run: slow', kind: 'bash', ttlMs: 60_000 });
+    await relay.cardOpened(card);
+    expect(tg.posts).toHaveLength(1);
+
+    w.time.advance(61_000);   // the waiting time is over, nobody answered
+    await tg.tap(`elanous-card:${card.approvalId}:yes`);
+    expect(tg.toasts).toEqual(['This approval has expired']);
+    expect(tg.edits).toEqual([{ messageId: 701, text: 'Expired — the waiting time is over' }]);
+    expect(tg.cleared).toEqual([701]);
+    // One card, one expiry: another tap and another rescan edit nothing further.
+    await tg.tap(`elanous-card:${card.approvalId}:yes`);
+    expect(tg.toasts).toEqual(['This approval has expired', 'This approval has expired']);
+    expect(tg.edits).toHaveLength(1);
+    expect(tg.cleared).toHaveLength(1);
+    relay.stop();
+  });
+
   test('duplicate answers on one surface: only the first is recorded', () => {
     const w = world();
     const card = w.store.open({ pane: 'pa1', title: 'Run: x', kind: 'bash', ttlMs: 60_000 });
@@ -359,4 +380,25 @@ describe('review r1 fixes — whole answer file · in-flight Telegram post · th
     expect(tg.edits).toEqual([{ messageId: 701, text: 'Rejected on the desktop' }]);
     relay.stop();
   }, 15_000);   // 출처: two 5 s FS-event waits + margin
+
+  test('the waiting time ends with no tap and no answer anywhere: the phone message says so by itself, once', async () => {
+    const w = world(), tg = fakeBot(), timers: { ms: number; run: () => void; off: boolean }[] = [];
+    const after = (ms: number, run: () => void) => { const timer = { ms, run, off: false }; timers.push(timer); return () => { timer.off = true; }; };
+    const relay = createTelegramCardRelay({ bot: tg.bot, chatId: OWNER_CHAT, store: w.store, now: w.time.now, after });
+    const card = w.store.open({ pane: 'pa1', title: 'Run: y', kind: 'bash', ttlMs: 60_000 });
+    const answered = w.store.open({ pane: 'pa2', title: 'Run: z', kind: 'bash', ttlMs: 60_000 });
+    await relay.cardOpened(card); await relay.cardOpened(answered);
+    expect(timers.map(timer => timer.ms)).toEqual([60_000, 60_000]);
+    w.store.answer({ approvalId: answered.approvalId, approved: true, surface: 'desktop', by: 'desktop:op-proxy' });
+    await relay.cardSettled(answered.approvalId);
+    expect(timers.map(timer => timer.off)).toEqual([false, true]);
+    w.time.advance(59_999); timers[0]!.run(); await tick(5);
+    expect(tg.edits).toEqual([{ messageId: 702, text: 'Approved on the desktop' }]);   // a timer that rings early waits for the rest
+    expect(timers[2]!.ms).toBe(1);
+    w.time.advance(1); timers[2]!.run(); await tick(5);
+    w.store.close(card.approvalId, 'tui:prompt-ended'); await relay.cardSettled(card.approvalId);
+    expect(tg.edits.slice(1)).toEqual([{ messageId: 701, text: 'Expired — the waiting time is over' }]);
+    expect(tg.cleared).toEqual([702, 701]);
+    relay.stop();
+  });
 });

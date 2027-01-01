@@ -1,0 +1,22 @@
+{
+  "type": "document",
+  "id": "scaling",
+  "vendor": "gcp",
+  "title": "사람이 몰릴 때 늘리기",
+  "source": "https://docs.cloud.google.com/run/docs/about-instance-autoscaling",
+  "sources": [
+    {
+      "url": "https://docs.cloud.google.com/run/docs/about-instance-autoscaling",
+      "read": "2026-12-29T19:00:45Z"
+    },
+    {
+      "url": "https://docs.cloud.google.com/run/docs/configuring/max-instances",
+      "read": "2026-12-29T18:59:38Z"
+    },
+    {
+      "url": "https://docs.cloud.google.com/run/docs/about-concurrency",
+      "read": "2026-12-29T18:59:36Z"
+    }
+  ],
+  "body": "필요: 갑자기 몰려도 멈추지 않고, 조용하면 줄인다.\n내 컴퓨터: 먼저 한 대에서 재어 본다: 몇 명까지 되는가, 무엇이 먼저 막히는가. 느린 질의와 큰 그림부터 고친다.\nGoogle Cloud: Cloud Run이 요청과 CPU를 보고 늘리고, 요청이 없으면 0까지 줄인다. 최대 수를 반드시 정한다.\n고르는 기준: 첫 요청이 느려도 되는가(최소 0) 아닌가(최소 1 이상). 한 인스턴스가 동시에 몇 요청을 받는지 재어 정한다.\n비용을 움직이는 것: 최소 인스턴스, 몰릴 때의 인스턴스 시간, 그 뒤의 데이터베이스 크기.\n자주 틀리는 것: 앱만 늘리고 데이터베이스 접속 한도를 잊는다. 최대 수를 정하지 않아 요금이 뛴다. 최대 수는 짧은 동안 조금 넘을 수 있다. 재지 않고 큰 구성부터 만든다.\n되돌아오기: 늘어난 상태를 저장하지 않으면 한 대로 바로 줄어든다.\n결정과 반증: 재어 본 최고치가 한 대의 여유 안이면 늘리지 않는다."
+}

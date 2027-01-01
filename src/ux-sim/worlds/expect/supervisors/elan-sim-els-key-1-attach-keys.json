@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-SIM-ELS-KEY-1-ATTACH-KEYS": {
+      "expect": "green",
+      "reason": "Focused attach and shortcut tests pass at their real test entry point.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

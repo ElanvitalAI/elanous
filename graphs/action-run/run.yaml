@@ -1,0 +1,19 @@
+# PHONE-ACTIONS-ONE-LIST — one press of an action that sends, pays, deletes or reads a secret: ask first, do it after the yes.
+# The question holds the action's own sentence and what was given to it, so a yes belongs to exactly this. Nothing here is read by a model.
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: action-run
+  version: 1.0.0
+  layer: flow
+  purpose: Do one risky action of the person once, after their yes
+cap: L3
+entry: ask
+terminal: [ done, failed ] # a «no» ends in `done` too: nothing went wrong and nothing was done
+nodes:
+  - { id: ask, type: hitl, recipe: 'approval:ask', max_visits: 1 }
+  - { id: act, type: agent, recipe: 'handler:action-act', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
+edges:
+  - { from: ask, on: outcome, map: { ok: act, fail: done, error: failed } }
+  - { from: act, on: outcome, map: { ok: done, fail: failed, error: failed } }

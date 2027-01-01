@@ -23,7 +23,8 @@ export const IDLE_MAIL_RETRY_MS = 1_000;
 export const MAIL_WAKE_NO_ANSWER_LIMIT = 5;
 
 export interface NextMailWakeDeps {
-  startTurnIfIdle: (text: string, opts: StartTurnIfIdleOptions) => StartTurnIfIdleResult;
+  /** An opened result normally means started; the TUI gate marks an accepted reservation as queued. */
+  startTurnIfIdle: (text: string, opts: StartTurnIfIdleOptions) => StartTurnIfIdleResult & { queued?: boolean };
   cwd?: string;
   home?: string;
   seat?: string | null;
@@ -201,6 +202,8 @@ export function createNextMailWake(deps: NextMailWakeDeps): NextMailWake {
   let budgetErrorKey = '';
   let lastOpenedId = 0;
   let pendingId = 0;
+  let pendingTurnId: string | null = null;
+  let pendingDelivered = false;
   /** Messages whose bodies the pending turn carries (agent-sourced turns only). */
   let pendingSeenIds: number[] = [];
   /** The started mail turn: which bodies to mark seen when it answers, and the open mark to restore if it does not. */
@@ -224,7 +227,7 @@ export function createNextMailWake(deps: NextMailWakeDeps): NextMailWake {
   };
   const poll = (): void => {
     // Consent is live state: deleting the file stops reads and turns; recreating it resumes polling.
-    if (stopped || !seat || !optedIn()) return;
+    if (stopped || !seat || !optedIn() || pendingId !== 0) return;
     let unread: { count: number; maxId: number | null } | null;
     try { unread = read(seat); }
     catch (error) { log('read-error', { seat, error: String(error) }); return; }
@@ -271,8 +274,9 @@ export function createNextMailWake(deps: NextMailWakeDeps): NextMailWake {
     if (result.opened) {
       pendingId = unread.maxId;
       pendingSeenIds = source ? agentMailTurnBatch(source).messages.map(message => message.id) : [];
-      // An injected unread reader (tests) never writes the real ledger.
-      (deps.recordDelivered ?? (deps.readUnread ? () => {} : ledgerRecordDelivered()))(seat, unread.maxId, result.turnId);
+      pendingTurnId = result.turnId;
+      pendingDelivered = !result.queued;
+      if (pendingDelivered) (deps.recordDelivered ?? (deps.readUnread ? () => {} : ledgerRecordDelivered()))(seat, pendingId, pendingTurnId);
       log('opened', { seat, maxId: pendingId, count: unread.count, turnId: result.turnId });
     } else if (result.reason === 'NotIdle' || result.reason === 'HumanTyping') {
       // Only a busy door or a person typing is a deferral. Disabled / Cap / Superseded stay on the watch period.
@@ -292,8 +296,13 @@ export function createNextMailWake(deps: NextMailWakeDeps): NextMailWake {
   return {
     poll,
     pendingDeliveryAllowed() { return pendingId === 0 || optedIn(); },
-    withdrawPending() { pendingId = 0; pendingSeenIds = []; },
+    withdrawPending() { pendingId = 0; pendingTurnId = null; pendingSeenIds = []; pendingDelivered = false; },
     confirmDelivery() {
+      if (!seat || !pendingId || !pendingTurnId) return;
+      // An injected unread reader (tests) never writes the real ledger.
+      if (!pendingDelivered) (deps.recordDelivered ?? (deps.readUnread ? () => {} : ledgerRecordDelivered()))(seat, pendingId, pendingTurnId);
+      pendingDelivered = false;
+      pendingTurnId = null;
       started = { seenIds: pendingSeenIds, lastOpenedBefore: lastOpenedId, maxId: pendingId };
       lastOpenedId = Math.max(lastOpenedId, pendingId);
       pendingId = 0;

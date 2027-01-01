@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-SAME-POINT-COUNTS-ONCE": {
+      "expect": "green",
+      "reason": "Partial evidence for conservative rent paraphrase recognition and distinct numbers.",
+      "greenSince": "2026-12-29T00:00:00.000Z"
+    }
+  }
+}

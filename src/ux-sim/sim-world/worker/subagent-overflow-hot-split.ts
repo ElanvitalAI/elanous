@@ -17,7 +17,6 @@ export function runOverflowHotSplit(log: HotSplitIo['log'], splitTransport = tru
     readMap: () => ({ nodes: [], edges }),
     readRows: () => rows.slice(),
     append: row => { rows.push(row); },
-    addCell: () => {},
     cellDone: cell => cell === CELL && completed,
     log,
   };

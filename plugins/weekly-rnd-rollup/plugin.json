@@ -14,10 +14,23 @@
   },
   "extensions": {
     "ai.elanous": {
-      "graphs": [],
-      "graphManifests": {},
+      "graphs": [
+        "graphs/weekly-rnd-package.yaml"
+      ],
+      "graphManifests": {
+        "weekly-rnd-package": {
+          "purpose": "Collect, render and verify the weekly R&D package",
+          "allow": {
+            "recipes": [],
+            "skills": [],
+            "domainPacks": []
+          },
+          "hitl": []
+        }
+      },
       "capabilities": [
-        "proc:elanous"
+        "proc:elanous",
+        "weekly-rnd"
       ],
       "authoredTrust": "builtin",
       "handlers": {

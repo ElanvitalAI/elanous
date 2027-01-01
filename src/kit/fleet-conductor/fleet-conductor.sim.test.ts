@@ -13,15 +13,58 @@ import { simWorldScenarios as yieldScenarios } from '../../ux-sim/sim-world/flee
 import { simWorldScenarios as poolGateRoomScenarios } from '../../ux-sim/sim-world/fleet/pool-gate-room.js';
 import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
 import { conductorTestDir } from './conductor-test-dir.js';
-import { DEAD_BATCH_OUT, loadFleetConductorPolicy, nodePlace, nodeRoute, nodeWrite, readLedger, type ConductorPorts } from './graph-nodes.js';
+import { DEAD_BATCH_OUT, isPublicationBranchCollision, loadFleetConductorPolicy, nodePlace, nodeRoute, nodeWrite, publishWithFreshBranch, readLedger, type ConductorPorts } from './graph-nodes.js';
 import { elanGoalId } from './external-goal.js';
 import { simCellContract } from '../../ux-sim/sim-world/fleet/cell-contract.js';
 import {
+  boardCellWhy,
   capacityAskOf, contractFor, featureWant, mergeCapacityAsk, mixBatch, roomWhy,
   branchOf, childResultOf, graphOpenedPrOf, classifyEnvelope, fleetCheckoutScript, evidenceDone, nextPregateHost, parseBatchOut, pickCandidates, pregateVerdict, routeCandidate, verifyGoal, writeGoal,
 } from './index.js';
 
 const policy = loadFleetConductorPolicy();
+
+test('publication collision keeps the finished head and reports non-collision push errors', () => {
+  const head = 'f'.repeat(40);
+  const desired = 'fleet/implement-case-repair-c792e6e4';
+  const occupiedHead = 'a'.repeat(40);
+  const reads: string[] = [];
+  const pushes: string[] = [];
+  const result = publishWithFreshBranch(
+    desired,
+    branch => {
+      reads.push(branch);
+      return { status: 0, stdout: branch === desired ? `${occupiedHead}\trefs/heads/${branch}\n` : '' };
+    },
+    branch => { pushes.push(`${head}:refs/heads/${branch}`); return { status: 0, stdout: '' }; },
+  );
+  expect(result).toEqual({ ok: true, branch: `${desired}-2` });
+  expect(reads).toEqual([desired, `${desired}-2`]);
+  expect(pushes).toEqual([`${head}:refs/heads/${desired}-2`]);
+
+  const racedPushes: string[] = [];
+  expect(publishWithFreshBranch(
+    'fleet/sim-scene-case-repair-c792e6e4',
+    () => ({ status: 0, stdout: '' }),
+    branch => {
+      racedPushes.push(branch);
+      return branch.endsWith('-2') ? { status: 0, stdout: '' } : { status: 1, stderr: 'rejected (non-fast-forward)' };
+    },
+  )).toEqual({ ok: true, branch: 'fleet/sim-scene-case-repair-c792e6e4-2' });
+  expect(racedPushes).toEqual(['fleet/sim-scene-case-repair-c792e6e4', 'fleet/sim-scene-case-repair-c792e6e4-2']);
+  expect(isPublicationBranchCollision({ status: 1, stderr: 'rejected (non-fast-forward)' })).toBe(true);
+
+  const authPushes: string[] = [];
+  const auth = publishWithFreshBranch(desired, () => ({ status: 0, stdout: '' }), branch => {
+    authPushes.push(branch);
+    return { status: 128, stderr: 'Permission denied (publickey)' };
+  });
+  expect(auth.ok).toBe(false);
+  if (auth.ok) throw new Error('auth failure was not reported');
+  expect(auth.step).toBe('push');
+  expect(authPushes).toEqual([desired]);
+  expect(isPublicationBranchCollision({ status: 128, stderr: 'Permission denied (publickey)' })).toBe(false);
+});
 
 test('pool gate room scene and shipped policy contracts', async () => {
   const conductor = readFileSync('graphs/policies/fleet-conductor.yaml', 'utf8');
@@ -43,11 +86,15 @@ test('pool gate room scene and shipped policy contracts', async () => {
 });
 
 describe('fleet conductor verbs', () => {
+  test('the project documents of Design and the Windows cells a scene can prove are offered, those that need a real PC are not', () => {
+    const p = loadFleetConductorPolicy(), why = (id: string) => boardCellWhy({ id, priority: 'P0', status: 'yellow', doneCriterion: '', contract: simCellContract(id) }, new Set<string>(), p, 0);
+    expect(['DOCS-SET-CHECK', 'WIN-HAND-READS-A-TABLE', 'RTCU-WIN-ARM64-HAND', 'WIN-INSTALL-STAGED-SWAP'].map(why)).toEqual([null, null, 'skip-id', 'skip-id']);
+  });
   test('candidates: wanted priority ⊕ status · completed evidence · not skipped · not taken · P0 first · land repair before a scene', () => {
     const items = [
       { id: 'X-P1', priority: 'P1', status: 'yellow', doneCriterion: '' },
       { id: 'X-P0', priority: 'P0', status: 'yellow', doneCriterion: '' },
-      { id: 'DOCS-A', priority: 'P0', status: 'yellow', doneCriterion: '' },
+      { id: 'BACKLOG-A', priority: 'P0', status: 'yellow', doneCriterion: '' },
       { id: 'X-EV', priority: 'P0', status: 'yellow', doneCriterion: 'see eln sim run ops/X-EV' },
       // 0387b651c0: a planned command remains eligible; only completed PR evidence excludes a cell.
       { id: 'X-PASSED', priority: 'P0', status: 'yellow', doneCriterion: '완료 증거 명령: eln sim run ops/X-PASSED --cell X-PASSED (sim 장면 PR #7 · 착지 뒤 유효)' },
@@ -63,7 +110,7 @@ describe('fleet conductor verbs', () => {
     const items = [
       { id: 'X-P1', priority: 'P1', status: 'yellow', doneCriterion: '' },
       { id: 'X-P0', priority: 'P0', status: 'yellow', doneCriterion: '' },
-      { id: 'DOCS-A', priority: 'P0', status: 'yellow', doneCriterion: '' },
+      { id: 'BACKLOG-A', priority: 'P0', status: 'yellow', doneCriterion: '' },
       { id: 'X-EV', priority: 'P0', status: 'yellow', doneCriterion: 'proof: eln sim run ops/X-EV (sim 장면 PR #7)' },
       { id: 'X-PLANNED', priority: 'P1', status: 'yellow', doneCriterion: 'see eln sim run ops/X-PLANNED' }, // a planned proof is no proof (#51574)
       { id: 'X-TAKEN', priority: 'P0', status: 'yellow', doneCriterion: '' },
@@ -116,7 +163,7 @@ describe('fleet conductor verbs', () => {
     const cand = { id: 'OP-Y', version: '0.4.5', priority: 'P0', title: 'small fix', done: '', kind: 'sim-scene', world: 'ops', contract: simCellContract('OP-Y') };
     const goal = writeGoal(cand, 'Make it so.', policy);
     expect(branchOf(cand)).toBe('fleet/sim-scene-op-y');
-    expect(goal).toContain('git checkout -B fleet/sim-scene-op-y origin/main');
+    expect(goal).toContain("git checkout -B fleet/sim-scene-op-y origin/main && git checkout -b fleet/sim-scene-op-y-$(bun -e 'process.stdout.write(crypto.randomUUID())')");
     expect(goal).toContain('Task: Make it so.');
     expect(verifyGoal('OP-Y', goal, policy)).toEqual([]);
     expect(verifyGoal('OP-Y', 'just do it {{brief}}', policy)).toEqual([
@@ -257,6 +304,9 @@ describe('fleet conductor verbs', () => {
     expect(pregateVerdict(1, '{"status":"RED","head":"abc","receipt":"/worker/receipt.json","receiptSha256":"deadbeef"}', policy).verdict).toBe('red');
     // PREGATE-INFRA-RED-NOT-REUSED: a RED with no receipt pointer is unmeasured (host fault) → requeue, never a sealed red.
     expect(pregateVerdict(1, '{"status":"RED","head":"abc","reason":"release-worker-failed"}', policy).verdict).toBe('requeue');
+    // The gate's own ERROR = it measured nothing (a busy server): asked elsewhere, never an end.
+    expect(pregateVerdict(1, '{"status":"ERROR","head":"abc","receipt":"/worker/receipt.json"}', policy).verdict).toBe('requeue');
+    expect(pregateVerdict(1, 'something else', policy).verdict).toBe('error');
     expect(pregateVerdict(124, 'killed', policy).verdict).toBe('timeout');
     expect(pregateVerdict(3, 'PREGATE_INFLIGHT_REFUSED', policy).verdict).toBe('requeue');
     expect(nextPregateHost(['g1', 'g2'], ['g1'], {})).toBe('g2');

@@ -66,7 +66,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = modes.map(mode => 
         decompose: async () => units, brain: () => brain,
         git: args => args[0] === 'rev-parse' ? world.base : args[0] === 'ls-remote' ? `${head}\trefs/heads/member` : args[0] === 'rev-list' ? '1' : args[0] === 'diff' ? 'src/forbidden.ts\0' : args[0] === 'merge' ? String(++merges) : '',
         start: async () => ({ elan: 'capsule', host: world.hosts[launches++ % world.hosts.length], done: Promise.resolve({ verdict: 'done', reason: '', artifacts: [], pid: 1,
-          bodyKind: world.bodies[0], selectedBrain: world.brain, gbHours: 1, code: { kind: 'CODE', branch: 'member', base: world.base, head,
+          bodyKind: world.bodies[0], selectedBrain: world.brain, gbHours: 1, report: { kind: 'REPORT', text: 'Research completed.' }, code: { kind: 'CODE', branch: 'member', base: world.base, head,
             files: ['src/forbidden.ts'], tests: { head, command: 'test', exitCode: 0, receipt: 'pass' } } }) }),
         door: { open: async (_n, _b, launch) => { const handle = await launch(); return 'refused' in handle ? handle : { body: handle.elan, handle }; }, release() {} },
         pr: async () => { throw Error('Unexpected PR'); }, accept: async () => { throw Error('Unexpected landing'); }, autopsy: async () => 'needs-human',

@@ -4,9 +4,48 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { cheapChecks, cheapResult, cheapScript, cheapUnmeasured, noteWideCheck, wideCheckDue } from './cheap-check.js';
+import { cheapChecks, cheapResult, cheapScript, cheapUnmeasured, dropWideChecks, noteWideCheck, wideCheckDue, wideCheckRecords } from './cheap-check.js';
 import { dispatchOnce, finish, isInfraOutcome, submit, type Job } from './index.js';
 import { liveDeskStore, loadJobKinds, loadPregateRatchet, parsePregateLightPolicy } from './live.js';
+import { undefinedNames } from '../../../scripts/ratchets/undefined-names.js';
+
+test('wide-check job completion has its HQ repository name in scope', () => {
+  const file = 'src/kit/gate-desk/live.ts';
+  const source = readFileSync(new URL('./live.ts', import.meta.url), 'utf8');
+  const missing = (text: string) => undefinedNames(new Map([[file, text]])).filter(n => n.name === 'HQ_REPO_DIR');
+  expect(missing(source)).toEqual([]);
+  const declaration = "      const { HQ_REPO_DIR } = require('../../release-loop/green-triage.js') as typeof import('../../release-loop/green-triage.js');\n      void Promise.resolve(consumeWideCheckJobResult({";
+  expect(source.includes(declaration)).toBe(true);
+  const withoutImport = source.replace(declaration, '      void Promise.resolve(consumeWideCheckJobResult({');
+  expect(missing(withoutImport).map(n => n.name)).toEqual(['HQ_REPO_DIR']);
+});
+
+test('nightly cleanup preserves closed wide-check history and unanswered due rows', () => {
+  const root = mkdtempSync(join(tmpdir(), 'wide-check-night-'));
+  try {
+    const path = join(root, 'gate-desk', 'wide-check-due.jsonl');
+    mkdirSync(dirname(path), { recursive: true });
+    const row = { pr: 1, head: 'a', main: 'b', tests: 1, of: 2, at: '2026-12-25T00:00:00.000Z' };
+    writeFileSync(path, [JSON.stringify({ ...row, status: 'verified' }), JSON.stringify({ ...row, pr: 2, head: 'c', omitted: ['a.test.ts'] }), JSON.stringify({ ...row, pr: 3, head: 'd', omitted: ['b.test.ts'] })].join('\n') + '\n');
+    const store = liveDeskStore(root);
+    dropWideChecks(store, root, new Set([1, 2, 3]), new Set(['b.test.ts']));
+    expect(wideCheckRecords(root)).toEqual({ ok: true, rows: [{ ...row, status: 'verified' }, { ...row, pr: 3, head: 'd', omitted: ['b.test.ts'] }] });
+    dropWideChecks(store, root, new Set([1, 2, 3]), new Set(['b.test.ts']));
+    expect(wideCheckRecords(root)).toEqual({ ok: true, rows: [{ ...row, status: 'verified' }, { ...row, pr: 3, head: 'd', omitted: ['b.test.ts'] }] });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('wide-check ledger rejects a JSON value that is not a due row', () => {
+  const root = mkdtempSync(join(tmpdir(), 'wide-check-invalid-'));
+  try {
+    const path = join(root, 'gate-desk', 'wide-check-due.jsonl');
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, '{}\n');
+    expect(wideCheckRecords(root)).toEqual({ ok: false, error: 'could not parse wide-check-due.jsonl line 1' });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 import { overMemory } from '../../land-graph/check-box.js';
 
 const BUDGET = loadPregateRatchet()!.affectedBudgetSec!;
@@ -35,7 +74,7 @@ function check(root: string, budgetSec: number | undefined, tests: { near: numbe
   git('add', '.'); git('commit', '-qm', 'head'); const head = git('rev-parse', 'HEAD');
   git('checkout', '-q', '--detach', head);
   const r = Bun.spawnSync(['bun', '-e', cheapScript({ head, main }, { tests: ['always.test.ts'], timeoutSec: 60, perTestTimeoutSec: 60, ...(budgetSec ? { affectedBudgetSec: budgetSec } : {}) })], { cwd });
-  const job = { params: { pr: '7', head, main } } as unknown as Job;
+  const job = { kind: 'cheap-check', params: { pr: '7', head, main } } as unknown as Job;
   const kinds = [...new Set(readFileSync(ran, 'utf8').trim().split('\n').map(n => n.replace(/\d+$/, '')))].sort();
   return { job, kinds, receipt: (cheapResult(job, r.exitCode, r.stdout.toString(), r.stderr.toString()) as { receipt?: Record<string, unknown> }).receipt };
 }
@@ -50,14 +89,25 @@ test('CHEAP-CHECK-NEAREST-TESTS: nearer tests run first, a farther layer runs wh
     // The first group of eight takes longer than the budget: the two nearer layers are measured, the third is written down as cut.
     const wide = check(join(root, 'wide'), 5, { near: 4, mid: 4, top: 4 }, {}, 800);
     expect(wide.kinds).toEqual(['always', 'mid', 'near']);
+    expect(wide.receipt).toMatchObject({ verdict: 'GREEN', selection: { tests: 8, of: 12, cut: true, omitted: ['top0.test.ts', 'top1.test.ts', 'top2.test.ts', 'top3.test.ts'] } });
+    expect(wide.receipt).toMatchObject({ verdict: 'GREEN', selection: { tests: 8, of: 12, cut: true } });
     expect(wide.receipt).toMatchObject({ verdict: 'GREEN', selection: { tests: 8, of: 12, cut: true, late: ['top0.test.ts', 'top1.test.ts', 'top2.test.ts', 'top3.test.ts'] } });
     // No budget in the policy = every affected test.
     expect(check(join(root, 'open'), undefined, { near: 1, mid: 1, top: 1 }).receipt).toMatchObject({ selection: { tests: 3, of: 3, cut: false } });
 
     // The wide check after landing gets the cut PR, once per head, and not the others.
-    for (const r of [small, wide, wide]) noteWideCheck(liveDeskStore(root), root, r.job, r.receipt, 0);
+    const selection = wide.receipt!.selection as Record<string, unknown>;
+    const { late, ...omittedSelection } = selection;
+    for (const r of [small, wide, wide]) noteWideCheck(liveDeskStore(root), root, r.job, r === small ? r.receipt : { ...r.receipt, selection: omittedSelection }, 0);
     expect(readFileSync(join(root, 'gate-desk', 'wide-check-due.jsonl'), 'utf8').trim().split('\n')).toHaveLength(1);
+    expect(wideCheckDue(root)).toEqual([{ pr: 7, head: wide.job.params.head!, main: wide.job.params.main!, tests: 8, of: 12, at: '1970-01-01T00:00:00.000Z', omitted: ['top0.test.ts', 'top1.test.ts', 'top2.test.ts', 'top3.test.ts'] }]);
+    const rootOuter = root;
+    {
+      const root = join(rootOuter, 'legacy-late');
+      const { omitted, ...lateSelection } = selection;
+      noteWideCheck(liveDeskStore(root), root, wide.job, { ...wide.receipt, selection: lateSelection }, 0);
     expect(wideCheckDue(root)).toEqual([{ pr: 7, head: wide.job.params.head!, main: wide.job.params.main!, tests: 8, of: 12, at: '1970-01-01T00:00:00.000Z', late: ['top0.test.ts', 'top1.test.ts', 'top2.test.ts', 'top3.test.ts'] }]);
+    }
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 60_000);
 
@@ -83,7 +133,7 @@ test('CHEAP-CHECK-NEAREST-TESTS: a check that ran out of time is not repeated fo
     const end = (job: Job, reason: string) => {
       const { rc, why } = cheapUnmeasured(reason) as { rc: null; failed?: boolean; why: string };
       const at = new Date(now).toISOString();
-      const done = { ...job, status: 'failed', host: 'h1', endedAt: at, updatedAt: at, result: { rc, why } } as Job;
+      const done = { ...job, status: 'failed', host: 'h1', endedAt: at, updatedAt: at, result: { rc, why } } as unknown as Job;
       store.write(done); return done;
     };
     const slow = end(ask('b'.repeat(40)).job, 'remote-run-timeout');
@@ -196,6 +246,31 @@ test('MEASURED-BEFORE-IT-BOARDS: a check that a PR waits for at the door goes fi
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 60_000);
 
+test('WIDE-CHECK-LEDGER: a torn second record cannot hide an earlier due record', () => {
+  const root = mkdtempSync(join(tmpdir(), 'wide-ledger-torn-'));
+  try {
+    const path = join(root, 'gate-desk', 'wide-check-due.jsonl');
+    mkdirSync(dirname(path), { recursive: true });
+    const record = '{"pr":57044,"head":"abc","main":"def","tests":1,"of":2,"at":"2026-12-25T00:00:00.000Z"}\n';
+    writeFileSync(path, record);
+    expect(wideCheckDue(root)).toEqual([{ pr: 57044, head: 'abc', main: 'def', tests: 1, of: 2, at: '2026-12-25T00:00:00.000Z' }]);
+    writeFileSync(path, record + '{"pr":');
+    expect(wideCheckRecords(root)).toEqual({ ok: false, error: 'could not parse wide-check-due.jsonl line 2' });
+    expect(() => wideCheckDue(root)).toThrow('could not parse wide-check-due.jsonl line 2');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('WIDE-CHECK-LEDGER: a broken line is an unreadable ledger, not an empty due list', () => {
+  const root = mkdtempSync(join(tmpdir(), 'wide-ledger-'));
+  try {
+    const path = join(root, 'gate-desk', 'wide-check-due.jsonl');
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, 'not-json\\n');
+    expect(wideCheckRecords(root)).toEqual({ ok: false, error: 'could not parse wide-check-due.jsonl line 1' });
+    expect(() => wideCheckDue(root)).toThrow('could not parse wide-check-due.jsonl line 1');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('LANDING-CHECK-FITS-ITS-MEMORY: memory-exceeded step is named with size and adapts on the second try', () => {
   const root = mkdtempSync(join(tmpdir(), 'cheap-mem-'));
   try {
@@ -215,3 +290,10 @@ test('LANDING-CHECK-FITS-ITS-MEMORY: memory-exceeded step is named with size and
     expect(cheapScript(j2.params, { tests: [], timeoutSec: 60, perTestTimeoutSec: 60 })).toContain('"groupSize":1');
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 60_000);
+
+test('CHECKS-SIDE-BY-SIDE: how many fixed files run at a time comes from the policy and is a whole number above 0', () => {
+  expect(loadPregateRatchet()!.atOnce).toBeGreaterThan(1);
+  const policy = (n: unknown) => parsePregateLightPolicy(`schema: 1\nratchet: { tests: [a.test.ts], timeout_sec: ${BUDGET}, at_once: ${n} }\n`);
+  expect(policy(2).ratchet!.atOnce).toBe(2);
+  for (const n of [0, 1.5, '"3"']) expect(() => policy(n)).toThrow('at_once');
+});

@@ -31,6 +31,8 @@ const gzip = { 'accept-encoding': 'gzip, deflate, br' };
 
 test('only a name with sixteen hex digits of its content is kept long', () => {
   for (const name of ['main-app-0123456789abcdef.js', '1234.0123456789abcdef.js', '0123456789abcdef.css']) expect([name, isHashedBuildFile(`/app/_next/static/chunks/${name}`)]).toEqual([name, true]);
+  expect(isHashedBuildFile('/app/_next/static/media/PretendardVariable.ff840cfe.woff2')).toBe(true);
+  for (const path of ['/app/_next/static/media/PretendardVariable.woff2', '/app/_next/static/chunks/a.ff840cfe.js', '/app/fonts/a.ff840cfe.woff2']) expect([path, isHashedBuildFile(path)]).toEqual([path, false]);
   expect(isHashedBuildFile('/app/_next/static/media/22a5144ee8d83bca-s.p.woff2')).toBe(true);
   for (const path of ['/app/_next/static/0123456789abcdef-id/_buildManifest.js', '/app/_next/static/chunks/main.js', '/app/fonts/0123456789abcdef.ttf', '/app/chat/0123456789abcdef.js'])
     expect([path, isHashedBuildFile(path)]).toEqual([path, false]);

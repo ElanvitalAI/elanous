@@ -22,7 +22,8 @@ export function drawsPageNow(line: string, hasPage = false): boolean {
 export function withPageTurn<T extends DaemonToolSurface | undefined>(surface: T, line: string, promptMeta?: Readonly<Record<string, unknown>>, hasPage = false): T | DaemonToolSurface {
   if (!surface || surface.kind === 'none' || !drawsInChat(promptMeta) || !drawsPageNow(line, hasPage)) return surface;
   const kept = (name: string): boolean => name === PART && asksToTake(line);
-  debug.log('design.page-turn', 'tools-left-out', { picked: !!pickedDraft(line), kept: surface.specs.filter((spec) => kept(spec.name)).length, of: surface.specs.length });
+  const specs = surface.specs;
+  debug.log('design.page-turn', 'tools-left-out', { picked: !!pickedDraft(line), kept: specs.filter((spec) => kept(spec.name)).length, of: specs.length });
   return {
     kind: surface.kind,
     get specs() { return surface.specs.filter((spec) => kept(spec.name)); },

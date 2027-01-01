@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/HANGUL-STAYS-IN-PLACE": {
+      "expect": "green",
+      "greenSince": "2026-12-27 HANGUL-STAYS-IN-PLACE #59458",
+      "reason": "The terminal draws composing and committed Hangul at the same position and follows a moving cursor."
+    }
+  }
+}

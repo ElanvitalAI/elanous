@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-0DED180395": {
+      "expect": "green",
+      "reason": "Discovery and package verification accept a missing valid pack while refusing malformed packs and absent declared entrypoints.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

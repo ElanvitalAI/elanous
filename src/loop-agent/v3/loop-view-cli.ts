@@ -408,6 +408,12 @@ async function runOrganView(decl: OrganViewDecl, o: { once?: boolean; json?: boo
   } catch (e) { console.error(`loop view: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; } finally { close(); }
 }
 
+/** Is somebody looking at this pane? undefined = its server does not tell, so it draws as if somebody always did. */
+export function screenVisibility(): BoardTerminalOptions['visibility'] {
+  const dir = process.env[LOOP_VIEW_VISIBILITY_DIR];
+  return dir ? loopViewVisibility(dir) : undefined;
+}
+
 function watchView(root: string, dir: string, close: () => void) {
   let attached = true;
   const unsubscribe = loopViewVisibility(dir).subscribe(visible => { attached = visible; });

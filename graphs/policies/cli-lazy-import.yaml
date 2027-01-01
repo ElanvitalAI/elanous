@@ -116,9 +116,12 @@ routes:
   - { id: tasks, argv: [tasks], special: true, module: src/cli/tasks-cli.ts, register: registerTasksCommands, mount: root }
   - { id: pr-land, argv: [pr, land], special: true }
   - { id: pty, argv: [pty], subs: [list, snapshot, text, state], module: src/cli/pty-takeover-cli.ts, register: registerPtyTakeoverCommands, mount: root }
+  - { id: side-widget-ls, argv: [side, widget, ls], module: src/cli/els-widget-ls-cli.ts, register: registerElsWidgetLsCommand, mount: side }
   - { id: side, argv: [side], subs: [serve, ls, new, read, send, where, side], module: src/cli/els-cli.ts, register: registerElsCommands, mount: root }
+  - { id: side-help, argv: [side], special: true, module: src/cli/els-cli.ts, register: registerElsCommands, mount: root }
   - { id: logs, argv: [logs], special: true, module: src/cli/logs-cli.ts, register: registerLogsCommands, mount: root }
   - { id: work, argv: [work], argv0: true, module: src/cli/work-cli.ts, register: registerWorkCommands, mount: root }
+  - { id: loop-activity, argv: [loop, activity], isolated: true, module: src/loops/activity-cli.ts, register: registerActivityCommand, mount: loop }
   - { id: loop-dump, argv: [loop], subs: [dump, probe], argv0: true, special: true }
   - { id: loop-trigger-tick, argv: [loop, trigger, tick], special: true, module: src/loops/trigger-cli.ts, register: registerTriggerCommands, mount: loop }
   # RUN-LAUNCH-LIGHT: the detached wrapper of every trigger run (12-22 HQ: ~410 an hour, 5 CPU seconds each, 2 of them the full tree)

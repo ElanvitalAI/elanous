@@ -34,12 +34,16 @@ export function registerHomeostasisCommands(loop: Command): void {
       print(rows, o.json, rows.map(r => [`${r.id}\t${!r.adopted ? 'NOT ADOPTED' : r.ok ? 'ok' : 'ERROR'}`, ...r.errors.map(e => `  ✘ ${e}`), ...r.warnings.map(w => `  ⚠ ${w}`)].join('\n')).join('\n'));
       if (id && !rows[0]!.ok) process.exitCode = 1;
     });
-  h.command('inner <id>').description('The inner watchdog sidecar of one agent (long-running · --once = one sample)').option('--once').option('--json')
-    .action(async (id: string, o: { once?: boolean; json?: boolean }) => {
-      const [{ loadAgentHomeostasis }, { innerPorts, liveStateRoot }, { innerSample, runInner, testRunOver }, { homeoRoot }] = await Promise.all([import('./spec.js'), import('./live.js'), import('./inner.js'), import('./ledger.js')]);
+  h.command('inner <id>').description('The inner watchdog sidecar of one agent (long-running · --once = one sample)').option('--once').option('--json').option('--allow-sim', 'allow starting the inner watchdog inside a simulation or test state folder')
+    .action(async (id: string, o: { once?: boolean; json?: boolean; allowSim?: boolean }) => {
+      const [{ loadAgentHomeostasis }, { innerPorts, isSimOrTestStateRoot, liveStateRoot }, { innerSample, runInner, testRunOver }, { homeoRoot }] = await Promise.all([import('./spec.js'), import('./live.js'), import('./inner.js'), import('./ledger.js')]);
       const { spec, errors } = loadAgentHomeostasis(id);
       if (!spec) throw new Error(`${id}: homeostasis spec refused — ${errors.join(' · ') || 'not adopted'}`);
       const stateRoot = liveStateRoot();
+      if (!o.once && isSimOrTestStateRoot(stateRoot) && !o.allowSim) {
+        print({ skipped: true, reason: 'sim-or-test-state-root', stateRoot }, o.json, `skipped inner watchdog in simulated/test state folder (${stateRoot})`);
+        return;
+      }
       const ports = innerPorts(spec, stateRoot);
       if (o.once) { const hb = innerSample(spec, ports); print(hb, o.json ?? true, ''); return; }
       mkdirSync(join(homeoRoot(stateRoot), 'inner'), { recursive: true });
@@ -50,8 +54,14 @@ export function registerHomeostasisCommands(loop: Command): void {
       process.once('SIGTERM', onStop);
       process.once('SIGINT', onStop);
       try {
+        const entryFile = process.argv[1];
         const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
-        await runInner(spec, ports, { stop: () => draining || testRunOver(process.env, alive), signal: ac.signal });
+        await runInner(spec, ports, {
+          stop: () => draining || testRunOver(process.env, alive),
+          signal: ac.signal,
+          entryExists: () => !entryFile || existsSync(entryFile),
+          onMissingEntry: rounds => console.log(`homeostasis inner ${id}: program file missing ${rounds} rounds in a row (${entryFile}) — exiting`),
+        });
       } finally {
         process.removeListener('SIGTERM', onStop);
         process.removeListener('SIGINT', onStop);

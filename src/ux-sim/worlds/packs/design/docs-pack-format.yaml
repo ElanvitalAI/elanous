@@ -1,0 +1,5 @@
+schema: 1
+world: design
+scenarios:
+  - id: DOCS-PACK-FORMAT
+    module: src/ux-sim/sim-world/design/DOCS-PACK-FORMAT.ts

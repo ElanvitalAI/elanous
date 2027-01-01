@@ -15,6 +15,12 @@ import { createDynamicAppPublisher, createDynamicAppPublishRoute,
 
 type RelayMessage = string | Uint8Array;
 
+// Dynamic services require the product's macOS sandbox-exec boundary. Keep the
+// encrypted relay success path intact on its supported host; Linux measures the
+// explicit refusal and unmounted encrypted relay 404 instead of faking a sandbox.
+const relayServiceTest = process.platform === 'darwin' ? test : test.skip;
+const linuxRelayTest = process.platform === 'darwin' ? test.skip : test;
+
 /** Test-only TLS ingress. The exact public URL stays intact; socket lookup is pinned to loopback. */
 async function fetchExactHttpsViaTestEdge(relayPort: number, publicHost: string): Promise<Response> {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'dynamic-test-tls-')));
@@ -176,7 +182,7 @@ async function fetchMountedAppThroughRelay(
   }
 }
 
-test('reserved source reaches real encrypted relay, local service, and exact test handle HTTPS 200', async () => {
+relayServiceTest('reserved source reaches real encrypted relay, local service, and exact test handle HTTPS 200', async () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'dynamic-relay-')));
   for (const name of ['apps', 'sources', 'seals', 'runtime']) mkdirSync(join(root, name), { mode: 0o700 });
   const { appHost } = loadNexusAppHost(join(root, 'apps'), undefined,
@@ -271,6 +277,69 @@ test('reserved source reaches real encrypted relay, local service, and exact tes
         'content-type': 'text/plain' }, body: 'bad' }));
     expect(crossOrigin?.status).toBe(403);
     expect((await call('undo', published.deploymentId)).status).toBe('undone');
+  } finally {
+    await publisher.close(); appHost.close(); rmSync(root, { recursive: true, force: true });
+  }
+});
+
+linuxRelayTest('non-Darwin encrypted relay publish refuses service activation and keeps exact test handle at 404', async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'dynamic-relay-refusal-')));
+  for (const name of ['apps', 'sources', 'seals', 'runtime']) mkdirSync(join(root, name), { mode: 0o700 });
+  const { appHost } = loadNexusAppHost(join(root, 'apps'), undefined,
+    { key: randomBytes(32).toString('hex'), dir: join(root, 'sessions') });
+  const owner = { memberId: 'member-fake', userSlug: 'fake-slot' };
+  const grants = new Map<string, DeploymentGrantBinding>();
+  const deploymentGrants: DeploymentGrantProvider = {
+    issue: async input => {
+      const grant: DeploymentGrantBinding = { ...input, grantId: 'grant-' + randomBytes(12).toString('hex'), grantVersion: 1 };
+      grants.set(grant.grantId, grant);
+      return grant;
+    },
+    introspect: async grantId => grants.get(grantId) ?? null,
+    revoke: async (grantId, current) => {
+      if (grants.get(grantId)?.ownerId !== current.memberId) throw new Error('grant revoke refused');
+      grants.delete(grantId);
+    },
+    revokeIssued: async grantId => { grants.delete(grantId); },
+  };
+  const publisher = createDynamicAppPublisher({ sourceRoot: join(root, 'sources'), sealRoot: join(root, 'seals'),
+    runtimeRoot: join(root, 'runtime'), appHost, testMemberId: owner.memberId, testHandle: owner.userSlug,
+    testApprovalExpiresAt: new Date(Date.now() + 60_000).toISOString(),
+    issuerSourceHead: 'a'.repeat(40), relayKeyId: () => 'synthetic-relay-key', deploymentGrants,
+    approveArtifact: () => true,
+    verifyPublic: async url => {
+      const response = await appHost.handle(new Request(url, { headers: { host: new URL(url).host } }));
+      return { status: response?.status ?? 404, marker: response?.headers.get('x-elanous-dynamic-route') ?? null };
+    } });
+  const route = createDynamicAppPublishRoute(publisher, async request => (
+    request.headers.get('authorization') === 'Bearer aps_fake_owner' ? owner : null), undefined, true);
+  const postAction = async (action: string) => route(new Request('http://localhost/v1/apps/demo-app/dynamic-deployment', {
+    method: 'POST', headers: { authorization: 'Bearer aps_fake_owner', 'content-type': 'application/json' },
+    body: JSON.stringify({ action, runId: 'run-relay' }),
+  }));
+  try {
+    const reserveRes = await postAction('reserve');
+    expect(reserveRes?.status).toBe(200);
+    const { sourceRoot } = await reserveRes!.json() as Record<string, string>;
+    mkdirSync(sourceRoot, { mode: 0o700 });
+    mkdirSync(join(sourceRoot, 'backend'), { mode: 0o700 });
+    mkdirSync(join(sourceRoot, 'frontend'), { mode: 0o700 });
+    const backend = 'export default { fetch() { return new Response("ok"); } };\n';
+    const frontend = '<html><body>relay front</body></html>\n';
+    writeFileSync(join(sourceRoot, 'backend/server.ts'), backend, { mode: 0o600 });
+    writeFileSync(join(sourceRoot, 'frontend/index.html'), frontend, { mode: 0o600 });
+    const sha = (value: string) => createHash('sha256').update(value).digest('hex');
+    writeFileSync(join(sourceRoot, 'source-artifact.json'), JSON.stringify({ schemaVersion: 'source-artifact@1', root: sourceRoot,
+      files: { 'backend/server.ts': sha(backend), 'frontend/index.html': sha(frontend) },
+      metadata: { runtime: { startCommand: ['bun', 'backend/server.ts'], healthPath: '/health' },
+        frontendRoot: 'frontend', apiPrefix: '/api' },
+      executed: false, published: false }), { mode: 0o600 });
+    const publishRes = await postAction('publish');
+    expect(publishRes?.status).toBe(400);
+    expect(grants.size).toBe(0);
+    expect(appHost.handle(new Request('https://demo-app--fake-slot.elanous.app/'))).toBeFalsy();
+    const relayRes = await fetchMountedAppThroughRelay('demo-app--fake-slot.elanous.app', owner.userSlug, appHost, { https: true });
+    expect(relayRes.status).toBe(404);
   } finally {
     await publisher.close(); appHost.close(); rmSync(root, { recursive: true, force: true });
   }

@@ -56,6 +56,7 @@ test('GREEN-ORPHAN-LOOKBACK r3: status counts every orphan in the lookback (not 
     const queue = fileQueueStore(join(root, 'queue'));
     const head = 'c'.repeat(40);
     const pr = { head, state: 'OPEN', draft: false, roundCap: false };
+    const draft = { head, state: 'OPEN', draft: true, roundCap: false };
     const put = (n: number, at: number) => {
       const path = join(dir, `${n}-${head.slice(0, 12)}-fixture`);
       writePregateReceipt(path, { pr: n, head, status: 'LIGHT_PASS_NOT_FULL_GATE' });
@@ -63,7 +64,8 @@ test('GREEN-ORPHAN-LOOKBACK r3: status counts every orphan in the lookback (not 
     };
     for (let n = 1; n <= 12; n++) put(n, now - windowMs - n * 60_000); // 12 orphans (> green_orphan_per_sweep 8)
     put(100, now - 10 * 60_000); // one in-window GREEN
-    const facts = async (prs: readonly number[]) => new Map(prs.map(n => [n, pr]));
+    put(101, now - 10 * 60_000); // an in-window draft is not an orphan
+    const facts = async (prs: readonly number[]) => new Map(prs.map(n => [n, n === 101 ? draft : pr]));
     expect(await greenOutsideQueue({ dir, queue, facts }, now - windowMs, now - 3 * 3_600_000)).toBe(13);
     // inverted config: lookback 5 min < window 90 min → the in-window GREEN still counts (clamped to the window)
     expect(await greenOutsideQueue({ dir, queue, facts }, now - windowMs, now - 5 * 60_000)).toBe(1);

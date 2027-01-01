@@ -34,7 +34,7 @@ type CommandResult = { status: number | null; stdout: string; stderr: string };
 export type CommandRunner = (file: string, args: string[], input?: string) => CommandResult;
 
 const runCommand: CommandRunner = (file, args, input) => {
-  const result = spawnSync(file, args, { encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], timeout: 30 * 60_000 });
+  const result = spawnSync(file, args, { maxBuffer: 16 * 1024 * 1024, encoding: 'utf8', input, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'], timeout: 30 * 60_000 });
   return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
 };
 

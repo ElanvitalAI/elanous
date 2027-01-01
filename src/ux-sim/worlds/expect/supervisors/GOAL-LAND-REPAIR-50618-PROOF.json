@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-50618-PROOF": {
+      "expect": "green",
+      "reason": "Working seat-tab/cli/shell/browser panes without periodic heartbeats are not inferred stalled by heartbeat_stale_min, while explicit stalled hand tabs still hand off.",
+      "greenSince": "2026-12-28 GOAL-LAND-REPAIR-50618"
+    }
+  }
+}

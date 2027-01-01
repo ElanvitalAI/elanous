@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-54911-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The ELS behavior tests pass and the landing graph reads the same head and distinguishes a clear review from a failed review."
+    }
+  }
+}

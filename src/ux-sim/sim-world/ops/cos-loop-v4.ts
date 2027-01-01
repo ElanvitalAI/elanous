@@ -424,6 +424,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           let ok = false;
           if (stored?.to === 'OP' && stored.body === rec.body) ok = true;
           else if (row?.cls === 'delegate' && outMsg !== null && (outMsg.refs ?? []).includes('steward-mail:delegate')) ok = true;
+          else if (row?.cls === 'forward' && outMsg !== null && (outMsg.refs ?? []).includes('steward-mail:ask')) ok = true;
           else if (row && (row.cls === 'close' || row.cls === 'answer' || row.cls === 'pass')) ok = true;
           else if (row && (row.cls === 'fold' || row.cls === 'brief') && (opCardRefIds.has(rec.id) || (row.outId !== undefined && opMailIds.has(row.outId)) || cosQueuedIds.has(rec.id))) ok = true;
           else if (stored && stored.to === rec.expectedTo && stored.to !== 'OP' && stored.to !== 'COS' && stored.body === rec.body) ok = true;

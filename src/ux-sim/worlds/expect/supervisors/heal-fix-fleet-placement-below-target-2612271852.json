@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-FLEET-PLACEMENT-BELOW-TARGET-2612271852": {
+      "expect": "green",
+      "greenSince": "2026-12-27T19:53:00.000Z",
+      "reason": "HEAL-FIX-FLEET-PLACEMENT-BELOW-TARGET-2612271852: failing PR, host, or job is held with bounded timeout while unrelated work continues."
+    }
+  }
+}

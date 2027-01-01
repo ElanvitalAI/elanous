@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-PACKED-SERVICE-STARTS-ELSEWHERE": {
+      "expect": "green",
+      "greenSince": "WIN-PACKED-SERVICE-STARTS-ELSEWHERE",
+      "reason": "The release gate starts the relocated one-file service after removing its build folder and refuses exits and timeouts with their output."
+    }
+  }
+}

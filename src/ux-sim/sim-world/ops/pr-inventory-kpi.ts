@@ -81,7 +81,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       if (JSON.stringify(inventoryMeasures(JSON.parse(readFileSync(file, 'utf8')).inventory, null, NOW)) !== JSON.stringify(NO_INVENTORY)) return simWorldFailure('an unreadable policy still measured');
 
       // U3 — the real triage run node (triageRunOnce → triageFleetStep) with the GitHub close door succeeding: PRs 16 · 17 (head 240h ·
-      // not absorbed · green cells) close as stale · 37 · 38 (head 60h) stay — the run's inventory drops the closed two (= triageKpi's minus)
+      // proven absorbed in main) close · 37 · 38 (head 60h) stay — the run's inventory drops the closed two (= triageKpi's minus)
       const runRoot = join(ctx.universeRoot, 'run'); const runHome = join(runRoot, 'land-graph');
       mkdirSync(runHome, { recursive: true });
       const queue = join(runHome, 'hq-lane.queue');
@@ -91,14 +91,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const runPrs: PrInfo[] = [16, 17, 37, 38].map(n => ({ number: n, head: sha(n, 'c'), base: 'main', state: 'OPEN', draft: n % 2 === 1, title: `Change ${n}`, body: '',
         files: [`src/run-${n}.ts`], headRef: `fleet/change-${n}`, author: agentAuthor, labels: [], createdAt: new Date(ago(n <= 17 ? 240 : 60)).toISOString() }));
       const runTimes = new Map(runPrs.map(p => [p.head, ago(p.number <= 17 ? 240 : 60)] as const));
-      const facts = fleetKit.parseFleetFacts(runPrs.map(p => ['F', p.number, p.head, sha(0, 'c'), 1, p.head, 0, 0, 0].join('\t')).join('\n'));
+      const facts = fleetKit.parseFleetFacts(runPrs.map(p => ['F', p.number, p.head, sha(0, 'c'), 1, p.head, 0, p.number <= 17 ? 1 : 0, 0].join('\t')).join('\n'));
       const closed: number[] = [];
       const ran = await triageRunOnce({ stateRoot: runRoot, listPrs: async () => runPrs, headTimes: () => runTimes }, triagePol, new Date(NOW),
         { force: true, enabled: true, started: Date.now() },
         () => ({ ready: () => ({ ok: true }), alive: () => false, incidents: rows => ({ opened: [], open: rows.length }), notifySuperseded: () => ({ ok: true }),
           close(n) { closed.push(n); return { ok: true }; } }),
         { queue, facts, board: [], decide: () => ({ choice: 'keep', rationale: 'fixture', confidence: 1 }) },
-        { seatRoot: runRoot, cellOf: p => p.number === 16 || p.number === 17 ? { id: `CELL-${p.number}`, status: 'green' } : null, reviewMust: () => null, reviewFail: () => false });
+        { seatRoot: runRoot, cellOf: () => null, reviewMust: () => null, reviewFail: () => false });
       const written = JSON.parse(readFileSync(join(runHome, 'pr-triage.json'), 'utf8')) as { phase: string; kpi: { open_prs: number }; inventory: { open_pr_inventory: number; draft_stale_24h: number } };
       ctx.recorder.event('pr-inventory:run', { closed, open: written.inventory.open_pr_inventory, kpiOpen: written.kpi.open_prs });
       if (closed.join() !== '16,17' || written.phase !== 'run') return simWorldFailure(`run closed ${closed.join()} (${written.phase})`);

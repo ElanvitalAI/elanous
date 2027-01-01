@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COREFIX-49708": {
+      "expect": "green",
+      "reason": "Driver errors retain a failed reaction and the selected layer in record and replay.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCHEDULE-SLOT-STARVATION": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Synthetic four-hour trigger events exercise the shipped urgent share and compare ordinary lateness against a baseline; removing the share must fail."
+    }
+  }
+}

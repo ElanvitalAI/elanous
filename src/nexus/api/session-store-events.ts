@@ -7,6 +7,8 @@
 
 import { onSessionCreated, onMessageAppended, type SessionMeta } from '../../session/index.js';
 import type { NexusEventBus } from './event-bus.js';
+import { onRunningTurn, turnRunsIn, turnWaitsIn } from '../../acp/running-turns.js';
+import { defaultChatEventBus, type ChatEventBus } from './chat-event-bus.js';
 
 const UPDATE_THROTTLE_MS = 2000;
 
@@ -14,6 +16,7 @@ const UPDATE_THROTTLE_MS = 2000;
 export function wireSessionStoreEvents(
   bus: Pick<NexusEventBus, 'publish'>,
   now: () => number = Date.now,
+  turns: Pick<ChatEventBus, 'onTurnChange' | 'isTurnActive'> = defaultChatEventBus(),
 ): () => void {
   const lastUpdate = new Map<string, number>();
 
@@ -33,5 +36,10 @@ export function wireSessionStoreEvents(
     bus.publish({ ts: t, kind: 'session.updated', detail: { sessionId: id } });
   });
 
-  return () => { offCreated(); offAppended(); };
+  // CHATS-RUNNING-MARK-FROM-SERVER — «working» begins and ends on every device at once: two lines a turn, never held back.
+  // An answer comes over one of two roads: the chat's own line (ACP), or one request (the first message of a new chat, a phone's widget).
+  const turned = (id: string): void => { bus.publish({ ts: now(), kind: 'session.updated', detail: { sessionId: id, turn: turnWaitsIn(id) ? 'waiting-for-you' : turnRunsIn(id) || turns.isTurnActive?.(id) ? 'running' : null } }); };
+  const offs = [onRunningTurn(turned), turns.onTurnChange?.(turned)];
+
+  return () => { offCreated(); offAppended(); for (const off of offs) off?.(); };
 }

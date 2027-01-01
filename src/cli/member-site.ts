@@ -20,6 +20,10 @@ export interface MemberSiteInput {
 /** `code` is what the server or this computer said, e.g. `too-many-pages`, `asks-password`; `file` names the file it is about. */
 export class MemberSiteError extends Error { constructor(readonly code: string, readonly file?: string, readonly waiting?: number, readonly privacy?: string) { super(code); } }
 
+export const PARTS_NEXT_VERSION = 'takes-bookings-next-version';
+/** The one line a person reads for that stop. */
+export const PARTS_NEXT_VERSION_LINE = '예약을 받는 페이지 공개는 다음 판부터 됩니다. / A page that takes bookings can be published from the next version.';
+
 export interface MemberSite { slug: string; number: number | null; shown: boolean; blockedFor: string | null; deletedAt: string | null; waiting: number; versions: number[] }
 /** One thing a visitor sent, opened on this computer. */
 export interface SiteMessage { id: string; part: string; slots: string[]; content: unknown; receivedAt: string }
@@ -92,6 +96,10 @@ export async function publishMemberSite(input: MemberSiteInput & { folder: strin
   const files = filesOf(folder), partsFile = join(folder, 'parts.json');
   let parts: unknown;
   try { parts = existsSync(partsFile) ? JSON.parse(readFileSync(partsFile, 'utf8')) : undefined; } catch { throw new MemberSiteError('bad-parts', 'parts.json'); }
+  // A-BOOKING-PAGE-IS-NOT-PUBLISHED-YET (1 January): nothing on this computer fetches what visitors send to a published page, so a
+  // booking made there never reaches the owner and is dropped by the server after its days. Until the fetching is in a version, a
+  // page that takes bookings or requests does not go out. A page without parts is published as before.
+  if (parts !== undefined) throw new MemberSiteError(PARTS_NEXT_VERSION, 'parts.json');
   const list = Buffer.from(JSON.stringify({ files: files.map(({ path, bytes }) => ({ path, size: bytes.byteLength, sha256: createHash('sha256').update(bytes).digest('hex') })),
     ...(parts === undefined ? {} : { parts, publicKey: (await keys(input)).publicKey, receiver: receiver(input, true), ...(input.takeOver ? { takeOver: true } : {}) }) }));
   const size = Buffer.alloc(4); size.writeUInt32BE(list.byteLength);

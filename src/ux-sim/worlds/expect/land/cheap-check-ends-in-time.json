@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/CHEAP-CHECK-ENDS-IN-TIME": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "When time expires, cheap-check records tests run and results, reruns only failed files on main, hands off remaining tests, and always answers."
+    }
+  }
+}

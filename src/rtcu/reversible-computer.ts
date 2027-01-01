@@ -187,7 +187,7 @@ export async function runReversibly(task: RiskyTask, ref: OutputRunRef, deps: Re
   }, deps.prlUnstick, task.fileToOpen ? () => {
     const cut = safeRun(['set', target.vm, '--device-set', 'net0', '--disable'], 30_000);
     return cut.status === 0 && !cut.timedOut && guestNetworkOff(safeRun, target.vm) === true;
-  } : undefined);
+  } : undefined, null);
   const restore = {
     ok: out.restore.ok, state: clean(out.restore.state), ms: out.restore.ms,
     withinTarget: out.restore.ok && out.restore.ms <= policy.restoreTargetMs,
@@ -233,7 +233,10 @@ type ThreeWork = { ok: boolean; why: string; file: string | null; facts: Record<
 /** The resolver must supply three owned, isolated guests made from the same clean baseline. */
 export async function runThreeReversibly(task: RiskyTask, ref: OutputRunRef, ways: readonly string[], deps: Omit<ReversibleDeps, 'vmTargetFor' | 'runInVm'> & {
   targets: readonly { vm: string; snapshot: string }[];
-  work: (target: PrlTarget, way: string) => Promise<ThreeWork>;
+  signal?: AbortSignal;
+  work: (target: PrlTarget, way: string, signal?: AbortSignal) => Promise<ThreeWork>;
+  /** Observed additional capacity on the carrier, checked before each start. */
+  fits?: () => number;
   ask: (rows: readonly TryRow[]) => Promise<number | null>;
   bring: (target: PrlTarget, file: string) => Promise<string>;
   report: (result: { rows: readonly TryRow[]; picked: number | null; brought: string | null; notBack: readonly string[] }) => Promise<void>;
@@ -242,6 +245,7 @@ export async function runThreeReversibly(task: RiskyTask, ref: OutputRunRef, way
   const running = new Map<string, { target: PrlTarget; work: () => Promise<ThreeWork>; release: () => void; done: Promise<ReversibleCard> }>();
   let index = 0;
   const result = await tryThree(ways, {
+    signal: deps.signal,
     async start(way) {
       const meta = deps.targets[index++];
       let ready!: (target: PrlTarget | null) => void;
@@ -256,7 +260,7 @@ export async function runThreeReversibly(task: RiskyTask, ref: OutputRunRef, way
         ready(target);
         await requested;
         let outcome: ThreeWork;
-        try { outcome = await deps.work(target, way); }
+        try { outcome = await deps.work(target, way, deps.signal); }
         catch { outcome = { ok: false, why: 'Work failed', file: null, facts: {} }; }
         finish(outcome);
         await wait;
@@ -273,6 +277,21 @@ export async function runThreeReversibly(task: RiskyTask, ref: OutputRunRef, way
       return { guest: meta.vm };
     },
     async work(guest) { return running.get(guest)!.work(); },
+    ...(deps.fits ? {
+      fits: deps.fits,
+      async park(guest: string) {
+        const r = deps.prlRun(['suspend', guest], 120_000);
+        if (r.status !== 0 || r.timedOut) return false;
+        const s = deps.prlRun(['status', guest], 30_000);
+        return s.status === 0 && !s.timedOut && /\b(?:suspended|stopped)\s*$/i.test(s.stdout);
+      },
+      async wake(guest: string) {
+        const r = deps.prlRun(['resume', guest], 120_000);
+        if (r.status !== 0 || r.timedOut) return false;
+        const s = deps.prlRun(['status', guest], 30_000);
+        return s.status === 0 && !s.timedOut && /\brunning\s*$/i.test(s.stdout);
+      },
+    } : {}),
     ask: deps.ask,
     async bring(guest, file) { return deps.bring(running.get(guest)!.target, file); },
     async back(guest) {

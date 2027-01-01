@@ -1,7 +1,7 @@
 import type { Metadata, Viewport } from 'next';
-import './geist.css';
 import './pretendard.css';
 import './globals.css';
+import './phone-chat.css';
 import { DaemonProvider } from '@/components/providers/DaemonProvider';
 import { OperatorRoleDefault } from '@/components/providers/OperatorRoleDefault';
 import { NexusClientProvider } from '@/components/providers/NexusClientProvider';
@@ -14,17 +14,20 @@ import { DeviceConnectGate } from '@/components/shell/DeviceConnectGate';
 import { MaturityBanner } from '@/components/shell/MaturityBanner';
 import { LimitedModeBanner, WslRequiredGate } from '@/components/shell/LimitedModeBanner';
 import { ServiceWorkerRegister } from '@/components/providers/ServiceWorkerRegister';
+import { PhoneFont } from '@/components/providers/PhoneFont';
 import { NewBuildBanner } from '@/components/providers/NewBuildBanner';
 import { BOOT_WATCH_SCRIPT } from '@/lib/boot-watch';
+import { OUTSIDE_STORAGE_SCRIPT } from '@/lib/outside-storage';
+import { PHONE_FONT_BOOT_SCRIPT } from '@/lib/phone-font';
 import { UiScaleBoot } from '@/components/providers/UiScaleBoot';
+import { FolderList } from '@/components/shell/FolderList';
 import { RelayTrafficNotice } from '@/components/shell/RelayTrafficNotice';
+import { PhoneDiaryWatch } from '@/components/diary/PhoneDiaryWatch';
 import { PublicStudioBoundary } from '@/components/shell/PublicStudioBoundary';
 
 // Paint the saved theme before React hydrates (DESKTOP-THEME-BRAND-POLISH) — unset (or the legacy daemon default) is the
 // light theme; `elanous` («Match system») follows the OS. Mirrors resolveThemeAttribute in ThemeProvider.
 const THEME_BOOT_SCRIPT = `try{var t=localStorage.getItem('elanous.pwa.theme');if(!t||(t==='catppuccin-mocha'&&localStorage.getItem('elanous.pwa.theme.explicit')!==t)){t='elanous-light'}else if(t==='selected:catppuccin-mocha'){t='catppuccin-mocha'}else if(t==='elanous'){t=matchMedia('(prefers-color-scheme: dark)').matches?'elanous-dark':'elanous-light'}document.documentElement.dataset.theme=t}catch(e){}`;
-
-const GEIST_LATIN = new URL('./fonts/geist-latin.woff2', import.meta.url).href;
 
 export const metadata: Metadata = {
   title: 'elanous',
@@ -56,16 +59,19 @@ export default function RootLayout({
   return (
     <html lang="ko" className="font-sans" suppressHydrationWarning>
       <head>
-        <link rel="preload" href={GEIST_LATIN} as="font" type="font/woff2" crossOrigin="" />
+        <script dangerouslySetInnerHTML={{ __html: OUTSIDE_STORAGE_SCRIPT }} />
         <script dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }} />
+        <script dangerouslySetInnerHTML={{ __html: PHONE_FONT_BOOT_SCRIPT }} />
         <script dangerouslySetInnerHTML={{ __html: BOOT_WATCH_SCRIPT }} />
       </head>
       <body className="min-h-dvh bg-background text-foreground antialiased">
         <ServiceWorkerRegister />
         <NewBuildBanner />
+        <PhoneFont />
         <UiScaleBoot />
         <TypedTextWatch />
         <PublicStudioBoundary app={<DaemonProvider>
+          <PhoneDiaryWatch />
           {/* WEB-FIRST-CONNECT-ONBOARDING: nothing below asks the Nexus until this device is known to be connected. */}
           <DeviceConnectGate>
             <OperatorRoleDefault />
@@ -73,7 +79,7 @@ export default function RootLayout({
               <ThemeProvider>
                 <TooltipProvider>
                   <ToastProvider>
-                    <AppShell><RelayTrafficNotice /><LimitedModeBanner /><MaturityBanner /><WslRequiredGate>{children}</WslRequiredGate></AppShell>
+                    <FolderList /><AppShell><RelayTrafficNotice /><LimitedModeBanner /><MaturityBanner /><WslRequiredGate>{children}</WslRequiredGate></AppShell>
                   </ToastProvider>
                 </TooltipProvider>
               </ThemeProvider>

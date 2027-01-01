@@ -26,12 +26,14 @@ beforeEach(() => {
   for (const k of [
     'XAI_API_KEY', 'GROK_API_KEY', 'GROK_CODE_XAI_API_KEY', 'OPENAI_API_KEY',
     'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'OPENROUTER_API_KEY',
-    'LOCAL_LLM_URL', 'ELANOUS_LLM_PROVIDER', 'ELANOUS_ESCALATE_PROVIDER',
+    'LOCAL_LLM_URL', 'ELANOUS_LLM_PROVIDER', 'ELANOUS_ESCALATE_PROVIDER', 'ELANOUS_LLM_MODE',
     'XDG_CONFIG_HOME', 'CODEX_HOME', 'HOME', 'ELANOUS_KEY_CACHE_DIR',
   ]) {
     saved[k] = process.env[k];
     delete process.env[k];
   }
+  // Exercise real provider availability, not the test universe's default fake.
+  process.env.ELANOUS_LLM_MODE = 'real';
   process.env.XDG_CONFIG_HOME = root;
   setElanousConfigDir(join(root, 'elanous'));
   process.env.CODEX_HOME = join(root, 'codex-home');
@@ -80,8 +82,13 @@ describe('anyProviderAvailable', () => {
   });
 
   test('true when env provider is set even if config says provider=auto', () => {
-    process.env.XAI_API_KEY = 'xai-env';
+    process.env.ANTHROPIC_API_KEY = 'sk-ant';
     expect(anyProviderAvailable()).toBe(true);
+  });
+
+  test('Grok API key alone does not make the subscription provider available', () => {
+    process.env.XAI_API_KEY = 'xai-env';
+    expect(anyProviderAvailable()).toBe(false);
   });
 
   test('auto prefers codex OAuth over other available providers and keeps the configured fallback order', () => {

@@ -78,7 +78,7 @@ fallback: [codex-credits, openrouter]
 # May a run that began on a subscription go on with a paid step (openrouter · an API key) by itself, once every other subscription is
 # out? true = yes, and the screen says so · false = it stops and says it waits. A paid model somebody picked is not touched by this.
 # A run that began on agy, Claude or Grok never goes on with a paid step, whatever this says (CEO 12-03): only the subscriptions in
-# uses.yaml `subscription_fallback.order` follow it. A Pod child follows its host's answer; without one it stops.
+# uses.yaml `subscription_fallback.order` follow it. `true` holds only for a use that may pay (uses.yaml `paid_road` ⊕ `pays`, 12-29). A Pod child follows its host's answer; without one it stops.
 fallback_credits: true
 # A notice (nothing is stopped) when all hosts together spent this many US dollars in one day on turns that moved from a subscription to a
 # paid brain by themselves; then one at each doubling. 0 = no notice. Ledger value: `eln ops-value set 'llm/accounts.yaml#auto_paid_alert_usd'`.

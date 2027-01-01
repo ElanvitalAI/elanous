@@ -13,7 +13,7 @@ export type KeyAction =
   | 'new-chat' | 'rename-tab' | 'close' | 'close-workspace' | 'help' | 'goto' | 'scroll-up' | 'scroll-down' | 'move-tab' | 'toggle-agents-order'
   | 'expand-all' | 'collapse-all' | 'toggle-active' | 'toggle-group' | 'list-page-up' | 'list-page-down' | 'list-home' | 'list-end' | 'tabs-left' | 'tabs-right' | 'tile'
   | 'voice' | 'sidechat' | 'obsidian' | 'cycle-focus' | 'memo' | 'files' | 'popup-term' | 'escape' | 'move-layer' | 'quit'
-  | 'right-toggle' | 'right-cycle' | 'right-shell' | 'right-files' | 'right-obsidian' | 'right-wider' | 'right-narrower' | 'right-follow'
+  | 'right-toggle' | 'right-cycle' | 'right-shell' | 'right-files' | 'right-obsidian' | 'right-sim' | 'right-wider' | 'right-narrower' | 'right-follow'
   | 'right-attach' | 'right-attach-screen' | 'right-approve' | 'right-reject'
   | 'capsule-steer' | 'capsule-promote' | 'split-right' | 'split-down';
 
@@ -109,6 +109,7 @@ export const KEY_BINDINGS: readonly KeyBinding[] = [
   row({ keys: ['T'], action: 'right-shell', label: 'Shell view', group: 'Side panel' }),
   row({ keys: ['F'], action: 'right-files', label: 'Files view', group: 'Side panel' }),
   row({ keys: ['O'], action: 'right-obsidian', label: 'Obsidian notes view', group: 'Side panel' }),
+  row({ keys: ['I'], action: 'right-sim', label: 'Simulate selected Elan', group: 'Side panel' }),
   row({ keys: ['<'], action: 'right-wider', label: 'Wider / narrower (repeat)', group: 'Side panel' }),
   row({ keys: ['>'], action: 'right-narrower', label: 'Wider / narrower (repeat)', group: 'Side panel' }),
   row({ keys: ['.'], action: 'right-follow', label: "Go to the tab's folder", group: 'Side panel' }),

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-571BC5F1A8A5CDA81BC1-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-571BC5F1A8A5CDA81BC1-REST-REMAINING",
+      "reason": "The delivered browser regression runs and single, missing and duplicate condition receipts are checked by the real harvest function."
+    }
+  }
+}

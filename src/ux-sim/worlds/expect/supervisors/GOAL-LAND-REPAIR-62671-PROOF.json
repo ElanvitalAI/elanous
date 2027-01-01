@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62671-PROOF": {
+      "expect": "green",
+      "reason": "The work-disk admission and root safety scenes run together.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

@@ -6,14 +6,14 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { branchWorkReader, changedText, headTimesReader, pushedText } from '../../../kit/fleet-conductor/idle-branch.js';
-import { nodeHarvest, runConductorNode, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { liveShipToHq, nodeHarvest, runConductorNode, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { nodeShipRound } from '../../../kit/fleet-conductor/ship-round.js';
 import { git, world } from './repair-goals-go-to-subagents.js';
 import type { SimWorldScenario } from '../types.js';
 
 type Goals = Record<string, Record<string, unknown>>;
 /** One round `hours` after the branches were last moved. The production list has no login on any server. */
-async function round(root: string, prs: Parameters<typeof world>[1], hours: number, o: { hosts?: number; change?: (goals: Goals) => void; ports?: Partial<ConductorPorts>; policy?: object } = {}) {
+async function round(root: string, prs: Parameters<typeof world>[1], hours: number, o: { hosts?: number; execution?: boolean; change?: (goals: Goals) => void; ports?: Partial<ConductorPorts>; policy?: object } = {}) {
   const w = await world(root, prs, undefined, 0), read: number[] = [], told: string[] = [], path = join(w.d().dir, 'ledger.json'), now = new Date(Date.now() + hours * 3_600_000);
   const l = JSON.parse(readFileSync(path, 'utf8')) as { goals: Goals }; o.change?.(l.goals); writeFileSync(path, JSON.stringify(l));
   const work = branchWorkReader(join(root, 'state'), join(root, 'hq'), 10_000);
@@ -22,6 +22,7 @@ async function round(root: string, prs: Parameters<typeof world>[1], hours: numb
     hosts: () => Array.from({ length: o.hosts ?? 1 }, (_, i) => `worker-${i + 1}`), githubLogin: () => false, repairFacts: t => { read.push(t.pr); return facts(t); },
     openPrs: () => Object.keys(prs).map(Number).map(n => { const v = x.ports.prView(n)!; return { number: n, state: v.state, isDraft: true, headRefOid: v.head, headRefName: v.branch, baseRefName: v.base, title: v.title, body: '',
       labels: (v.labels ?? []).map(name => ({ name })), isCrossRepository: false, files: [] }; }) as never, ...o.ports } satisfies ConductorPorts }; };
+  if (o.execution) await runConductorNode('execution', d());
   await runConductorNode('place', d());
   const log = () => readFileSync(join(d().dir, 'events.jsonl'), 'utf8');
   return { w, d, told, read, log, sent: w.launches.map(x => x.goals[0]!.id), harvest: async () => { nodeHarvest(d()); await nodeShipRound(d()); } };
@@ -59,6 +60,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.match(changedText(null, false), /could not be read/u);
     assert.match(changedText('src/a.ts\n', null), /^whether main was merged in could not be read; changed/u);
     assert.match(a.log(), /"kind":"idle-branch-repaired"/u);
+    // A later harvest must not ship the same repair or notify the owner a second time.
+    await a.harvest();
+    assert.deepEqual([a.w.tip('UX/one'), a.told.length], [after, 1], a.log().slice(-1500));
     settledInAMerge(at('settled'));
 
     // Its owner moved it an hour ago: nothing starts, nothing is read, and it does not turn into a job for a heavier body. Six hours later it starts.
@@ -165,11 +169,38 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // A server with a login takes the security one as before: with a pull request of its own, never on the seat's branch.
     const door = await round(at('door'), { 1: { ...seat, file: 'src/auth/session.py' } }, 99, { ports: { githubLogin: () => true } });
     assert.ok(Object.values(door.w.batches()).every(x => !(x as { repairTarget?: unknown }).repairTarget), door.log().slice(-1500));
+    // A logged-in server with a native mission door can take guarded work, but not target the seat branch.
+    for (const [name, file] of [['security', 'src/auth/session.py'], ['money', 'src/kit/billing/sum.py']] as const) {
+      let launched = '', answer = '', created = 0;
+      let policy!: Parameters<typeof liveShipToHq>[1];
+      const x = await round(at(`door-native-${name}`), { 1: { ...seat, file } }, 99, { execution: true, ports: {
+        githubLogin: () => true, missionAvailable: () => ({ door: 'native', why: 'sim' }),
+        launchMission: (_host, batch) => { launched = batch; return { ok: true, id: 'sim' }; },
+        shipToHq: input => liveShipToHq(input, policy, join(universeRoot, `door-native-${name}`, 'hq'), ((args: string[]) => {
+          if (args[1] === 'create') created++;
+          return { ok: true, stdout: Buffer.from(args[1] === 'create' ? 'https://github.example/o/r/pull/2\n' : '[]'), stderr: Buffer.from('') };
+        }) as never),
+        readMission: () => answer ? { status: 'done', id: 'sim', summary: 'Repaired. CHILD_RESULT LAND-REPAIR-1 pr=none', untyped: answer } : { status: 'running', id: 'sim' },
+      } });
+      policy = x.w.policy;
+      const kept = x.w.tip('UX/one');
+      assert.ok(launched, `expected a launched mission for ${name}, observed none: ${x.log().slice(-1500)}`);
+      const batch = x.w.batches().find(b => b.id === launched);
+      assert.ok(batch, `expected launched batch ${launched} for ${name}, observed none`);
+      assert.equal(batch.repairTarget, undefined, `expected no repairTarget for ${name}, observed ${JSON.stringify(batch.repairTarget)}`);
+      const host = join(universeRoot, `door-native-${name}`, 'host');
+      git(host, ['fetch', '-q', 'origin', 'UX/one']); git(host, ['checkout', '-q', '--detach', 'FETCH_HEAD']);
+      commit(host); answer = git(host, ['rev-parse', 'HEAD']).trim();
+      git(host, ['update-ref', `refs/heads/capsule-left/${answer}`, answer]);
+      await x.harvest();
+      assert.equal(created, 1, `expected one proposal PR for ${name}, observed ${created}: ${x.log().slice(-1500)}`);
+      assert.equal(x.w.tip('UX/one'), kept, `expected ${name} seat tip ${kept}, observed ${x.w.tip('UX/one')}`);
+    }
 
     // A row that an older build gave to the heavier body without saying why is asked once more; one whose reason stays is not.
     const old = (more: object) => ({ change: (g: Goals) => { Object.assign(g[ID]!, { isolationLevel: 'L3', ...more }); } });
     assert.deepEqual((await round(at('old'), { 1: { branch: 'fleet/one' } }, 7, old({}))).sent, [ID]);
-    assert.deepEqual((await round(at('stays'), { 1: { branch: 'fleet/one' } }, 7, old({ notLight: "security, money or a customer's PC: x" }))).sent, []);
+    assert.deepEqual((await round(at('stays'), { 1: { branch: 'fleet/one', file: 'src/auth/session.py' } }, 7, old({ notLight: "security, money or a customer's PC: src/auth/session.py" }))).sent, []);
 
     // One whose hold names guarded work goes to a small body once the hold ends.
     let on: string | null = 'landing hold: money, the owner reads it first';

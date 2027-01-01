@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PRODUCT-PROMISE-3D2EBEAD-19465-1-REST-W2": {
+      "expect": "green",
+      "reason": "Prompt-only generation and reference editing reach the real image client.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

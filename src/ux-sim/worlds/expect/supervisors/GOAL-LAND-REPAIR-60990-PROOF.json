@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-60990-PROOF": {
+      "expect": "green",
+      "reason": "Owner holds are informational; receipt and review failures remain actionable.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

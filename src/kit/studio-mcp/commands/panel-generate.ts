@@ -7,7 +7,7 @@ export const panelGenerate = defineAppCommand({
   input: {
     type: 'object', required: ['text'],
     properties: {
-      panel: { type: 'string', enum: appPolicy.panels },
+      panel: { type: 'string', enum: appPolicy.panels, description: appPolicy.panel_words },
       text: { type: 'string', maxLength: appPolicy.max_text_length },
       brand_kit: { type: 'string' },
       background: { type: 'string', enum: ['gradient'] },

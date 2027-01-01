@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-8BAE3767EC": {
+      "expect": "green",
+      "greenSince": "CAUSE-ELSEWHERE-8BAE3767EC",
+      "reason": "Runs the real PHONE-ACTIONS-ONE-LIST scenario (verifying next-meeting in /v1/actions) and pins sibling scenarios and listActions() output."
+    }
+  }
+}

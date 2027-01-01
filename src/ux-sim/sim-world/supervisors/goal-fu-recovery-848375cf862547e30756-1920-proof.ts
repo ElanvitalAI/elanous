@@ -77,6 +77,44 @@ export async function runRepairDiffNamingRegression(_ctx: SimWorldScenarioContex
     if (!existsSync(join(hookDir, 'feedback'))) problems.push('no feedback file written');
     else if (!readFileSync(join(hookDir, 'feedback'), 'utf8').includes('src/rogue.ts')) problems.push('feedback does not carry the outside names');
 
+    // Reproduce the recorded 7/60, outside 5/3 case independently of the naming case.
+    git('checkout', '--quiet', '-b', 'evidence-repair', main);
+    writeFileSync(join(root, 'target-one.txt'), 'target one\n');
+    writeFileSync(join(root, 'target-two.txt'), 'target two\n');
+    git('add', '-A');
+    git('commit', '--quiet', '-m', 'two target files');
+    const evidenceTarget = git('rev-parse', 'HEAD');
+    for (const path of [
+      'src/ux-sim/worlds/packs/supervisors/proof.yaml',
+      'src/ux-sim/worlds/expect/supervisors/proof.json',
+      'src/ux-sim/sim-world/supervisors/proof.ts',
+      'src/ux-sim/sim-world/supervisors/proof.sim.test.ts',
+      'extra.txt',
+    ]) {
+      mkdirSync(join(root, path, '..'), { recursive: true });
+      writeFileSync(join(root, path), 'evidence\n');
+    }
+    git('add', '-A');
+    git('commit', '--quiet', '-m', 'proof scene and extra file');
+    const evidenceHead = git('rev-parse', 'HEAD');
+    writeFileSync(join(hookDir, 'settings.json'), JSON.stringify({
+      fileCap: 60, extraFiles: 3, errors: 5, repairs: 2, ratchetGuides: {},
+      repairRemote: 'origin', repoUrl: bare, fetchTimeoutS: 10, installTimeoutS: 10,
+    }));
+    writeFileSync(join(hookDir, 'repair-head'), evidenceTarget);
+    rmSync(join(hookDir, 'diff-refused'), { force: true });
+    writeFileSync(join(hookDir, 'types-elsewhere'), '');
+    const evidenceRun = spawnSync(process.execPath, [localHook], {
+      cwd: root,
+      input: `${'0'.repeat(40)} ${evidenceHead} refs/heads/evidence-repair\n`,
+      encoding: 'utf8',
+    });
+    const evidenceRefusal = existsSync(join(hookDir, 'diff-refused'))
+      ? readFileSync(join(hookDir, 'diff-refused'), 'utf8') : '';
+    if (evidenceRun.status !== 0 || evidenceRun.error)
+      problems.push(`7/60 evidence repair: expected hook exit 0, observed ${evidenceRun.status} ${String(evidenceRun.error ?? '')}: ${evidenceRefusal || evidenceRun.stderr}`);
+    if (evidenceRefusal) problems.push(`7/60 evidence repair: expected no diff-refused, observed ${evidenceRefusal}`);
+
     if (problems.length) return { ok: false, diff: problems.join('\n'), reason: 'repair-diff-refused must name the outside files' };
     return { ok: true };
   } finally {

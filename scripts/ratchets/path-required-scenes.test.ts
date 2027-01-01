@@ -4,9 +4,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { loadRatchetPerTestTimeoutMs } from './always-ratchets.js';
 import { simWorldScenarios } from '../../src/ux-sim/sim-world/supervisors/GOAL-FLEET-E2E-PREGATE-GATE-PROOF.js';
+import { checkPolicyScenes } from '../../src/ux-sim/sim-world/land/A-CHANGED-POLICY-RUNS-ITS-SCENES.js';
 import type { SimWorldScenarioContext } from '../../src/ux-sim/sim-world/types.js';
 import {
-  PATH_REQUIRED_SCENES_POLICY_PATH, parsePathRequiredScenesPolicy, resolveRequiredScenes, runPathRequiredScenesCli,
+  PATH_REQUIRED_SCENES_POLICY_PATH, parsePathRequiredScenesPolicy, resolveRequiredScenes, runPathRequiredScenesCli, inventoryPolicyScenes,
 } from './path-required-scenes.js';
 
 const shipped = readFileSync(resolve(import.meta.dir, '../..', PATH_REQUIRED_SCENES_POLICY_PATH), 'utf8');
@@ -113,6 +114,31 @@ test('supervisors proof exercises the real resolver CLI in an isolated checkout'
     expect(events).toEqual(['missing', 'pending', 'unsafe', 'fleet', 'unrelated', 'worker', 'policy', 'unrelated', 'missing', 'delta', 'mixed', 'rename']);
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
 }, loadRatchetPerTestTimeoutMs(resolve(import.meta.dir, '../..')));
+
+test('policy inventory orders the narrowest scenes and names the overflow', () => {
+  const root = mkdtempSync(join(tmpdir(), 'policy-inventory-'));
+  const put = (path: string, text: string) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); };
+  try {
+    put('graphs/policies/a.yaml', ''); put('graphs/policies/b.yaml', '');
+    put('src/ux-sim/sim-world/land/a.ts', 'a.yaml b.yaml');
+    put('src/ux-sim/sim-world/land/b.ts', 'graphs/policies/a.yaml');
+    put('src/ux-sim/sim-world/land/c.ts', 'a.yaml');
+    put('src/ux-sim/sim-world/land/no.ts', 'not-a.yaml');
+    put('src/ux-sim/sim-world/land/a-shared.ts', 'a.yaml');   // no pack names it: no scene
+    put('src/ux-sim/worlds/packs/land/x.yaml', `world: land\nscenarios:\n${['a', 'b', 'c'].map(n => `  - id: ${n.toUpperCase()}\n    module: src/ux-sim/sim-world/land/${n}.ts\n`).join('')}`);
+    expect(inventoryPolicyScenes(root, ['graphs/policies/a.yaml'], 2)).toEqual({
+      references: { 'src/ux-sim/sim-world/land/b.ts': ['land/B'], 'src/ux-sim/sim-world/land/c.ts': ['land/C'] },
+      selected: ['src/ux-sim/sim-world/land/b.ts', 'src/ux-sim/sim-world/land/c.ts'], omitted: ['src/ux-sim/sim-world/land/a.ts'],
+    });
+    expect(inventoryPolicyScenes(root, ['docs/readme.md'], 2)).toEqual({ references: {}, selected: [], omitted: [] });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('the real desk checks policy scenes, names overflow and subtracts base red', () => {
+  const root = mkdtempSync(join(tmpdir(), 'changed-policy-scene-'));
+  try { expect(checkPolicyScenes(root)).toEqual([]); }
+  finally { rmSync(root, { recursive: true, force: true }); }
+}, 120_000);
 
 test('pending rejects an unrelated owner or scene', () => {
   const chain = 'src/ux-sim/sim-world/fleet/capsule-e2e-chain.sim.test.ts';

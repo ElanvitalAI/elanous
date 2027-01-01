@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: SAID-WORDS-IN-MY-SPELLING
+    module: src/ux-sim/sim-world/nexus/SAID-WORDS-IN-MY-SPELLING.ts

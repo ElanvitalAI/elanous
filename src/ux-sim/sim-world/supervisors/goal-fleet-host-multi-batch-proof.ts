@@ -55,7 +55,7 @@ export function world(ctx: SimWorldScenarioContext | undefined, label: string, i
 }): World {
   const dir = makeRoot(ctx, label);
   const loaded = loadFleetConductorPolicy();
-  const policy = { ...loaded, yield: { ...loaded.yield, explorationShare: 0 },
+  const policy = { ...loaded, yield: { ...loaded.yield, capsuleShare: 0 }, // 출처: 내부 문서 `SIMKIT` §4 — fixture turns the capsule share off for deterministic placement (was explorationShare)
     placement: { ...loaded.placement, ...(input.cap ? { hostBatchesMax: input.cap } : {}) } };
   const goals = Object.fromEntries(Array.from({ length: input.goals }, (_, i) => [`CELL-${i}`, goal(i)]));
   writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches: input.batches ?? {}, pregates: {}, ...(input.holds ? { hostHolds: input.holds } : {}) }));
@@ -107,12 +107,26 @@ function c1MissionPathFillsBatchRoom(ctx?: SimWorldScenarioContext): SimWorldSce
   return { ok: true };
 }
 
+type ConductorGraph = { edges: Array<{ from: string; map: Record<string, string> }> };
+/** Both answers of the harvest have a way on. Steps may stand in between; whatever a step answers, the way leads through «execution» to the placement and never back. */
+function harvestBeforePlace(graph: ConductorGraph): boolean {
+  const edge = (from: string) => graph.edges.find(e => e.from === from)?.map ?? {};
+  const ways = (from: string, seen: readonly string[] = []): string[][] => from === 'place' || seen.includes(from) ? [[...seen, from]]
+    : [...new Set(Object.values(edge(from)))].flatMap(next => ways(next, [...seen, from]));
+  const harvest = edge('harvest');
+  return edge('verify').pass === 'harvest' && !!harvest.ok && !!harvest.none && ways('harvest').every(way => way.slice(-2).join() === 'execution,place')
+    && !Object.values(edge('place')).some(n => n === 'harvest');
+}
+
 /** C2: harvest before place in the graph file · a host at its cap with one finished batch takes a new batch in the same tick. */
 function c2HarvestFreesRoomSameTick(ctx?: SimWorldScenarioContext): SimWorldScenarioOutcome {
-  const graph = readGraphFile(join(import.meta.dir, '../../../../graphs/triggers/fleet-conductor.yaml')) as { edges: Array<{ from: string; map: Record<string, string> }> };
-  const edge = (from: string) => graph.edges.find(e => e.from === from)?.map ?? {};
-  if (edge('verify').pass !== 'harvest' || edge('harvest').ok !== 'execution' || edge('harvest').none !== 'execution' || edge('execution').ok !== 'place' || Object.values(edge('place')).some(n => n === 'harvest')) {
-    return fail('C2: the conductor graph does not walk harvest before execution ⊕ place', graph.edges);
+  const graph = readGraphFile(join(import.meta.dir, '../../../../graphs/triggers/fleet-conductor.yaml')) as ConductorGraph;
+  if (!harvestBeforePlace(graph)) return fail('C2: the conductor graph does not walk harvest before execution ⊕ place', graph.edges);
+  // The reader notices a graph that lost one of the two answers of the harvest, and one that leads past «execution».
+  const changed = (map: (old: Record<string, string>) => Record<string, string>): ConductorGraph => ({ edges: graph.edges.map(e => e.from === 'harvest' ? { ...e, map: map(e.map) } : e) });
+  const without = (answer: string) => changed(old => Object.fromEntries(Object.entries(old).filter(([k]) => k !== answer)));
+  for (const [what, broken] of Object.entries({ 'no «none»': without('none'), 'no «ok»': without('ok'), 'straight to place': changed(old => ({ ...old, none: 'place' })) })) {
+    if (harvestBeforePlace(broken)) return fail(`C2: a graph with a lost way passes: ${what}`, broken.edges.find(e => e.from === 'harvest'));
   }
   const full = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`b${i}`, placedBatch(`b${i}`, { goals: [`OLD-${i}`] })]));
   const done = (id: string) => `batch summary line\n${JSON.stringify({ plan: { slots: { slots: 5 } }, envelopes: [{ id, state: 'done', summary: `CHILD_RESULT ${id} pr=${60000 + Number(id.slice(4))} head=${'a'.repeat(12)} expect=green` }] })}`;

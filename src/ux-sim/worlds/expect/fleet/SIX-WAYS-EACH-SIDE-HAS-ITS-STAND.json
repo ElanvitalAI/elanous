@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-EACH-SIDE-HAS-ITS-STAND": {
+      "expect": "green",
+      "greenSince": "2026-12-29 SIX-WAYS-EACH-SIDE-HAS-ITS-STAND",
+      "reason": "Members receive their stands and the chair weighs both sides and preserves the concession."
+    }
+  }
+}

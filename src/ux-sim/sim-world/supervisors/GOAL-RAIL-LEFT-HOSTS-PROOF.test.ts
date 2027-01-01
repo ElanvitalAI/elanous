@@ -51,7 +51,7 @@ function world(approved = true, spot = false) {
     declaredState: 'on' as const, state: 'on' as const, reason: null, meta: { tags: ['os:linux', 'role:hand'], registryHealth: 'ready', health: 'healthy', ...(spot && host === 'left-1' ? { paid: true, paidApproved: true, preemptible: true } : {}) } })) });
   const calls: string[] = [];
   const incident = { stateRoot: root, policy: loadIncidentPolicy().policy!, fanout: () => {} };
-  const run = (failing: readonly string[]) => runGraph(join(runtime, 'graphs/ops/rail.yaml'), { quiet: true, deps: { root,
+  const run = (failing: readonly string[], hosts?: string) => runGraph(join(runtime, 'graphs/ops/rail.yaml'), { quiet: true, deps: { root,
     inProcessHandlers: { ...defaultProductionInProcessHandlers(), 'rail-canary': railCanaryNode(root, { facts, incident }) },
     runBash: async (_body, opts) => {
       const env = { ...process.env, ...opts.env, ELANOUS_STATE_DIR: root, ELANOUS_SEAT_STATE: join(root, 'seat') };
@@ -69,7 +69,7 @@ function world(approved = true, spot = false) {
             if (failing.includes(call.host)) return { ok: false, installedSha: null, detail: 'self-update failed (255)', transportRc: 255 };
             if (call.host === hq) installed = call.sha;
             return { ok: true, installedSha: call.sha };
-          } }, { worldHosts: true, railDir: join(root, 'rail'), pinRepo: root });
+          } }, { worldHosts: true, railDir: join(root, 'rail'), pinRepo: root, ...(hosts ? { hosts, pin: sha } : {}) });
         return { rc, stdout: lines.join('\n'), stderr: '', timedOut: false };
       } });
       return { stdout: JSON.stringify(step), stderr: '', exitCode: 0 };
@@ -119,6 +119,7 @@ test('most of the servers are spots that cannot take the build: the rail goes on
       ...(spots.includes(host) ? { paid: true, paidApproved: true, preemptible: true } : {}) } })) });
   const real = createRailInstallDevice(s.hq, undefined, { origin: async () => 'https://example.invalid/repo.git', async run(host, argv) {
     if (spots.includes(host) && (argv.includes('checkout') || argv.includes('cat-file'))) throw new Error('git failed (128)');
+    if (argv[0] === 'cat') return JSON.stringify({ commit: s.sha });
     return argv[0] === 'eln' || argv.includes('HEAD') ? s.sha : '';
   } }, { restMs: 1 });
   const rail = (sha: string, installHost: typeof real) => railLedgerRun([], { stateRoot: s.root, host: s.hq, out: () => {}, err: l => errs.push(l), env: { OPS_GRAPH: 'rail', ELANOUS_ACTOR: 'graph:rail' },
@@ -208,7 +209,7 @@ test('a spot that misses the install does not hold it back, and gets no elanous 
     const eln = spawnSync('sh', ['-c', probe], { encoding: 'utf8', env: { ...process.env, PATH: bin + ':' + process.env.PATH } }).stdout;
     const ok = ['native', 'tailnet', 'remote_peer', 'tailnet_name', 'gate_mirror', 'pty_spawn', 'data_disk', 'brain_auth', 'relay_status', 'brain_login'];
     const r = sweepHostSync({ policy, done: null, now: () => new Date(), role }, spot, () => ({ status: 0, startMs: 1000, endMs: 1000, stderr: '',
-      stdout: eln + ok.map(k => k + '=ok\n').join('') + 'epoch=1\nnode=v26.0.0\nbun=1\ngit=git\nrepo=/r\nmodules=/r\nwork_tree=true\norigin_url=https://example.invalid/r.git\ngit_name=w\ngit_email=w@x\ngit_identity=ok\nroot_free_kb=209715200\ndisk_free_kb=209715200\nmem_total_kb=33554432\n' }));
+      stdout: eln + ok.map(k => k + '=ok\n').join('') + 'gate_mirror_main=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ngate_mirror_main_epoch=1000\ngate_mirror_now=1001\nepoch=1\nnode=v26.0.0\nbun=1\ngit=git\nrepo=/r\nmodules=/r\nwork_tree=true\norigin_url=https://example.invalid/r.git\ngit_name=w\ngit_email=w@x\ngit_identity=ok\nroot_free_kb=209715200\ndisk_free_kb=209715200\nmem_total_kb=33554432\n' }));
     if (r.outcome === 'unreachable') throw Error(r.why);
     const readiness = { verdict: r.outcome, at: new Date().toISOString(), failed: [...r.failed], passed: [...r.passed ?? []], kind: r.kind, reason: r.why };
     return (lane: string) => readinessBlocks({ ...spot, readiness }, lane, policy, null, contract);
@@ -217,7 +218,7 @@ test('a spot that misses the install does not hold it back, and gets no elanous 
   expect(refused(s.base)('test-run')).toBeNull(); // a check runs the PR's own code, not the installed build
   expect(refused(s.sha)('ta-launch')).toBeNull();
   s.calls.length = 0;
-  expect((await s.run([])).status).toBe('done');
+  expect((await s.run([], 'left-1')).status).toBe('done');
   expect(s.calls).toContain('left-1');
   expect(refused(s.base)('ta-launch')).toBeNull();
 }, 60000);

@@ -162,7 +162,9 @@ export function formatBrowserJobTable(rows: readonly JobRow[]): string {
   const cell = (job: JobId, body: JobBody) => {
     const row = rows.filter(r => r.job === job && r.body === body)
       .sort((a, b) => b.at.localeCompare(a.at) || b.runId.localeCompare(a.runId))[0];
-    return row ? `${row.status}; ${row.timeMs}ms; ${row.steps} steps; ${row.asks} asks; ${row.reason}` : 'not measured';
+    if (!row) return 'not measured';
+    if (row.status === 'not measured') return row.reason ? `not measured; ${row.reason}` : 'not measured';
+    return `${row.status}; ${row.timeMs}ms; ${row.steps} steps; ${row.asks} asks; ${row.reason}`;
   };
   return ['Job | Elanous | Aside', '--- | --- | ---', ...BROWSER_JOBS.map(j => `${j.id} | ${cell(j.id, 'elanous')} | ${cell(j.id, 'aside')}`)].join('\n');
 }

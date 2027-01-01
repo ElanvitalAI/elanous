@@ -262,7 +262,7 @@ describe('GUARDIAN-HOST-ONBOARD-DOOR · driver', () => {
       ['detect', { detect: { status: 255, stdout: '', stderr: 'ssh: connect to host newhost-b port 22: Connection refused' } }],
       ['detect', { detect: { status: 0, stdout: 'no json here\n', stderr: '' } }],
       ['sanitize', { sanitize: { status: 1, stdout: '{"diskFreePct":9,"memAvailGiB":27}\n', stderr: 'disk 9% < 15%' } }],
-      ['catchup', { catchup: { status: 1, stdout: '', stderr: 'rail-catchup: clone failed' } }],
+      ['catchup', { catchup: { status: 1, stdout: '', stderr: `first line\n${'x '.repeat(400)}\nrail-catchup: clone failed` } }],
       ['auth', { auth: { status: 1, stdout: '', stderr: 'codex mirror push failed' } }],
       ['smoke', { smoke: { status: 1, stdout: '', stderr: 'pregate --light FAILED (3 fail)' } }],
     ] as Array<[OnboardStep, Act]>) {
@@ -281,6 +281,7 @@ describe('GUARDIAN-HOST-ONBOARD-DOOR · driver', () => {
         expect(ledger).toEqual([expect.objectContaining({ host: 'newhost-b', outcome: 'incident' })]);
         const receipts = readFileSync(join(root, 'receipts.jsonl'), 'utf8').trim().split('\n');
         expect(receipts.some(l => l.includes('onboard-incident'))).toBe(true);
+        if (step === 'catchup') expect(receipts.some(l => l.includes('first line') && l.includes('rail-catchup: clone failed'))).toBe(true); // a long text keeps both ends
       } finally { rmSync(root, { recursive: true, force: true }); }
     }
     } finally {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-F61CAB1174CB-PROOF": {
+      "expect": "green",
+      "reason": "The office host typechecks and collects valid guest results while refusing invalid sessions.",
+      "greenSince": "2027-01-01 MAIN-TYPES-F61CAB1174CB"
+    }
+  }
+}

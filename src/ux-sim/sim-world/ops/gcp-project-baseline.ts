@@ -38,13 +38,13 @@ async function inspectBaseline(ctx: SimWorldScenarioContext, cwd: string): Promi
         && graph.includes("case 'guard':")
         && graph.includes('nodeGuard(d)')
         && graph.includes('const candidates = guardSpot(fleet, facts,'),
-      spotPolicyTargetsPearl: policy.includes('gcp: { project: pearlplaygroud,'),
+      spotPolicyTargetsPearl: policy.includes('gcp: { project: example-project,'),
       graphUsesActuator: graph.includes("'scripts', 'res', 'spot-actuator.sh'"),
       actuatorReadsOfferProject: spot.includes('gproj=$(j .project)') || spot.includes('gproj=.project'),
       actuatorCreatesInOfferProject: spot.includes('gcloud compute instances create "elanous-$host"') && spot.includes('--project "$gproj"'),
       ownerGuardIsNotPlacement: spot.includes('Never touches an instance without the owner=guardian-spot mark'),
       resourceMapIsCredentialScan: resourceMap.includes('credentialIdsWithEmptyFreeFallback') && resourceMap.includes("'catalog/resources.yaml'"),
-      errorReportDefaultIsPearl: cloud.includes("const DEFAULT_PROJECT_ID = 'pearlplaygroud';"),
+      errorReportDefaultIsPearl: cloud.includes("const DEFAULT_PROJECT_ID = 'example-project';"),
     };
     ctx.recorder.event('gcp.baseline.source-check', checks);
     ctx.recorder.event('gcp.baseline.live-status', {

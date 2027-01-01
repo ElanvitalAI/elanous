@@ -12,6 +12,7 @@ import { desktopReleasePolicy, runDesktopBuild } from '../../../../scripts/relea
 import { readGraphContext, type CommandRunner } from '../../../../scripts/release-loop/node-verdict.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 import { FAKE_KEYCHAIN_PASSWORD, fakeMacSigning, type FakeMacSigning } from './mac-sign-fake.js';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
@@ -28,7 +29,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       writeFileSync(join(prepared, policy.release_manifest), JSON.stringify({ version, tag: `v${version}`, sourceCommit: commit, distDir, publicRepo: 'example/elanous' }));
       const contextPath = join(ctx.universeRoot, 'release-context.json');
       // the graph and node ids come from the release graph itself (no identity literals)
-      const graph = parse(readFileSync(new URL('../../../../graphs/release/release-loop.yaml', import.meta.url), 'utf8')) as {
+      const graph = readGraphFile(new URL('../../../../graphs/release/release-loop.yaml', import.meta.url)) as {
         graph_id: string; nodes: Array<{ node_id: string; recipe?: string }>;
       };
       const buildNode = graph.nodes.find(node => node.recipe === 'cmd:desktop-build')!.node_id;

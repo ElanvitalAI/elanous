@@ -90,6 +90,20 @@ describe('dispatchGrep — safety', () => {
       .rejects.toThrow(ToolSafetyError);
   });
 
+  test('the keys of the lines to the outside are not found, from any folder', async () => {
+    for (const dir of ['.elanous-hqstate/relay', 'state/relay']) {
+      mkdirSync(joinPath(cwd, dir), { recursive: true });
+      for (const name of ['hq-outside-key', 'hq-door-key.json']) writeFileSync(joinPath(cwd, dir, name), 'needle');
+    }
+    writeFileSync(joinPath(cwd, '.elanous-hqstate/relay/ticket'), 'needle'); writeFileSync(joinPath(cwd, 'state/plan.txt'), 'needle');
+    for (const path of ['.', 'state', '.elanous-hqstate', 'state/relay']) {
+      const found = (await dispatchGrep({ pattern: 'needle', path }, ctx())).matches.map((m) => m.path);
+      expect(found.filter((one) => one.includes('relay'))).toEqual([]);
+    }
+    await expect(dispatchGrep({ pattern: 'needle', path: '.elanous-hqstate/relay' }, ctx())).rejects.toThrow(ToolSafetyError);
+    expect((await dispatchGrep({ pattern: 'needle', path: 'state' }, ctx())).matches).toHaveLength(1);
+  });
+
   test('rejects empty pattern', async () => {
     await expect(dispatchGrep({ pattern: '' }, ctx())).rejects.toThrow(ToolSafetyError);
   });

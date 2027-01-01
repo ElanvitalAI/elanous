@@ -53,10 +53,14 @@ require_review:
   #    closed · a held mark never lands · the delegation tick is untouched. It frees ONLY the wait of a PR with no review yet — a core
   #    FAIL already on file is never covered. Outside the window (before granted_at · from expires_at) = review-required as before.
   #    Revert / shorten = move expires_at earlier (OP may, after 대표 returns) · extend = a new 대표 decision.
+  # STANDING-DELEGATION-1230 (대표 12-30 17:06 KST, Telegram 1881 «2번 리뷰 없는것 무기한 연장»):
+  # S: the 12-15 row ended 12-30 00:00. By 16:40 the PRs that waited `review-required` had gone from 3 to 25 in an hour's decisions.
+  # A: the same row and the same scope with no end: the parser asks for a time, so the end is a date nobody waits for. A FAIL on file,
+  #    security-4, held marks and the review_paths below hold as before. Ending it = expires_at to the present (OP may) or a 대표 word.
   absence_delegation:
-    id: crown-1215-1150-absence
-    granted_at: '2026-12-15T11:50:00+09:00'
-    expires_at: '2026-12-30T00:00:00+09:00'
+    id: crown-1230-1706-standing
+    granted_at: '2026-12-30T17:06:00+09:00'
+    expires_at: '2099-12-31T00:00:00+09:00'
   # GATE-CODE-REVIEW-IN-ABSENCE (0.4.18 P0 · OP 12-17 · #47446): the delegation's scope «security-4 · fail-closed · held» is no path
   # scope — 48h to 12-17 09:20Z 256 of 530 landings had no review, the landing gate's own code among them. A gate defect changes
   # every other PR's landing verdict, so a PR touching one of these paths (regex · repo-relative) needs a clearing review even inside
@@ -109,7 +113,8 @@ require_review:
     - '^src/judge-butler/done-when\.ts$'
     - '^graphs/land/'
     - '^graphs/policies/(land-[^/]*|review-[^/]*|security4-paths|security-review)\.yaml$'
-  # KEY-CODE-READ-BEFORE-LANDING (DIRECTOR 12-26 · #57676): code that writes another program's settings, or hands out a value of the vault,
+  # KEY-CODE-READ-BEFORE-LANDING (DIRECTOR 12-26 · #57676): code that writes another program's settings, hands out a value of the vault,
+  # or closes in programs of other people,
   # lands only after DIRECTOR read exactly that head (his row REVIEW-<pr>-EDGE). A clear, a waiver or an older head's reading is not enough.
   # Keep it narrow: every other key or security file stays with the review after landing. Tests and scenes never count.
   director_first:
@@ -117,6 +122,8 @@ require_review:
     - '^src/kit/compute-grant/(tool-connect|codex-setup)\.ts$|^src/codex-config/'    # Codex and the class tools
     - '^src/kit/studio-mcp/(claude-desktop|connect)\.ts$'                            # Claude Desktop · Codex
     - '^src/cli/secret-cli\.ts$'                                                    # prints vault values (`secret env`)
+    # The wall around programs of other people: what an app may read, open and reach (01-01 · #64500 landed without a reading, no list named it).
+    - '^src/app-run/|^src/nexus/apps/app-service-runtime\.ts$|^src/shell-primitive/closed-place\.ts$|^src/plugins/core/isolated-studio-runtime\.ts$'
   # LAND-REVIEW-FIRST-PATHS (12-22): the product paths the hand landing line sends to review before landing, moved here so that the train
   # keeps the same gate when it lands. A PR touching one needs a clearing review even inside the absence window. `skip` = files that never
   # count: a test-only PR waits for no review. Missing = the live load fails closed.
@@ -135,6 +142,7 @@ require_review:
       - '(^|/)(cleanup|purge|delete|reaper|gc|retention|wipe)([-_./]|$)'
       - '(^|/)(acp-llm|relay|[a-z-]*mix\.yaml)([-_./]|$)|^src/llm/'
       - '(^|/)(git-config|gitconfig|git-env|git-identity)([-_./]|$)|^src/git-fs/'
+      - '^package\.json$'                          # its `files` list is what customers install (12-31: one line taken out stopped the release)
   # DOCS-ONLY-EXEMPT (대표 12-12 07:3x «문서만 바꾼 PR 은 리뷰 예외»): after the expiry above, a PR whose EVERY changed file is under one of
   # `prefixes` AND ends with one of `suffixes` still lands without a review (review not required). One file elsewhere (policy · code ·
   # graphs · scripts · src · apps) or a non-doc under docs/ — e.g. a goal contract docs/goals/*.yaml — needs the review. A security-4

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-F5BC32A613B0-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The maintenance test row retains ActorLike metadata and typechecks, while pool health absence and maintenance routing are preserved."
+    }
+  }
+}

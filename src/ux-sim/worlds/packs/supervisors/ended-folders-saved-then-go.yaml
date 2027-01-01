@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: ENDED-FOLDERS-SAVED-THEN-GO
+    module: src/ux-sim/sim-world/supervisors/ended-folders-saved-then-go.ts

@@ -122,7 +122,8 @@ describe('dispatchEnterPlanMode + plan.autoWorktree=true with a real git repo', 
     setSessionCwd(repoDir, 'tool');
     const r = await dispatchEnterPlanMode({ initialTitle: 'Refactor cache' });
     expect(r.worktreePath).toBeTruthy();
-    expect(r.worktreePath!.startsWith(join(process.env.HOME!, 'worktrees') + sep)).toBe(true);
+    // Test runs use the isolated state root, not the configured production pool (#46001).
+    expect(r.worktreePath!.startsWith(join(process.env.HOME!, 'elanous', 'worktrees') + sep)).toBe(true);
     expect(existsSync(join(r.worktreePath!, '.git'))).toBe(true);
     expect(execSync('git rev-parse --is-inside-work-tree', { cwd: r.worktreePath!, encoding: 'utf8' }).trim()).toBe('true');
     expect(r.worktreeBranch).toBeTruthy();

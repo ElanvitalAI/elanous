@@ -7,7 +7,7 @@ import { parseInstalledVersionLine } from '../../src/version/installed-version-l
 import type { Runner } from '../../src/cli/release-cli.js';
 
 const runCommand: Runner = (command, args, cwd, opts) => {
-  const result = spawnSync(command, [...args], { cwd, env: opts?.env, input: opts?.input, encoding: 'utf8', timeout: 180_000 });
+  const result = spawnSync(command, [...args], { maxBuffer: 16 * 1024 * 1024, cwd, env: opts?.env, input: opts?.input, encoding: 'utf8', timeout: 180_000 });
   return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
 };
 

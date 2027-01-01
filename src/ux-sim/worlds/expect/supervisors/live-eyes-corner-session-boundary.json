@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LIVE-EYES-CORNER-SESSION-BOUNDARY": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "LIVE-EYES-OPENING-CORNER-1: two-minute boundary, evening spending limit, and button ownership enforced for guest corner sessions."
+    },
+    "supervisors/GOAL-LAND-REPAIR-64297-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Runs the corner session boundary scene through the real live-eyes service."
+    }
+  }
+}

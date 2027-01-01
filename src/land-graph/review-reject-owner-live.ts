@@ -99,6 +99,19 @@ export function liveRepairOwnerPorts(i: LiveRepairOwnerInput): RepairOwnerPorts 
       return [...prCellIds({ number: pr.number, title: pr.title, body: pr.body ?? null, state: pr.state })];
     },
     cellStatus,
+    goalRows(cells) {
+      const { checklistHistory, listChecklist } = require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js');
+      const { readBoardPointer } = require('../ops-dashboard/current-version.js') as typeof import('../ops-dashboard/current-version.js');
+      const { completionRowsOfCell } = require('./repair-cell.js') as typeof import('./repair-cell.js');
+      for (const id of cells) {
+        if (id.startsWith('LAND-REPAIR-')) continue;
+        for (const version of new Set([...checklistHistory(id).map(h => h.version).reverse(), readBoardPointer()])) {
+          const rows = version ? completionRowsOfCell(listChecklist(version).items.find(item => item.id === id)) : [];
+          if (rows.length) return rows;
+        }
+      }
+      return [];
+    },
     liveHolder,
     repairCard(pr, head) {
       const repairs = rowsOf(pr).filter(r => r.kind === 'repair');

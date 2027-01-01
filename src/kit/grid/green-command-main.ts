@@ -3,9 +3,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { loadavg } from 'node:os';
 import { join } from 'node:path';
 import { startedHere } from '../../version/node-script.js';
-import { liveDeps, readLedger } from '../fleet-conductor/graph-nodes.js';
-import { liveRound } from './green-command-live.js';
-import { closedByConductor, liveHands } from './green-hands-live.js';
+import { liveDeps } from '../fleet-conductor/graph-nodes.js';
+import { commandHands, liveRound } from './green-command-live.js';
 import { liveTriage } from './green-triage-live.js';
 
 if (startedHere(import.meta)) void (async () => {
@@ -17,8 +16,7 @@ if (startedHere(import.meta)) void (async () => {
     console.log(JSON.stringify(await liveRound({
       root: join(d.dir, '../..'), version: boardVersion(), repo: at(d.policy.ship.cwd), stampRoot: undoStoreRoot(), now: Date.now, fresh, load: () => loadavg()[1]!,
       prepare: (dir, main) => liveTriage({ dir, main, root: join(d.dir, '../..'), repo: at(d.policy.ship.cwd), stampRoot: undoStoreRoot() }),
-      hands: o => liveHands({ root: join(d.dir, '../..'), repo: at(d.policy.ship.cwd), stampRoot: undoStoreRoot(), main: o.main, view: o.view, board: o.board, needs: o.needs, cards: o.cards, elsewhere: o.elsewhere, minutes: o.minutes, now: Date.now,
-        fleet: { dir: o.fleet.dir, goals: () => readLedger(o.fleet).goals }, landed: pr => o.view.round.lastLanded([pr]) !== undefined, closed: closedByConductor(o.fleet) }),
+      hands: o => commandHands(o, { root: join(d.dir, '../..'), repo: at(d.policy.ship.cwd), stampRoot: undoStoreRoot(), now: Date.now }),
       board: () => listChecklist(boardVersion()).items, locked: at(d.policy.grid.lend.locked), busy: at(d.policy.grid.lend.busy), mainTests: at('{seatState}/OP/plans/green-main-followups.json'),
       // A missing file is not «no server»: loadFleet would say so.
       fleet: () => { if (!existsSync(join(servers, 'spot-workers/fleet.json'))) throw new Error('nobody wrote them down'); return loadFleet(servers); }, daySpend: (fleet, now) => spotDaySpendUsd(fleet as Parameters<typeof spotDaySpendUsd>[0], now),

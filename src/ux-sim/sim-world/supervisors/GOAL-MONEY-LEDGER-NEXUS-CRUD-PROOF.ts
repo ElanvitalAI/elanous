@@ -40,6 +40,8 @@ export async function nexusMoneyScene(root: string) {
     await assert.rejects(reader.setOpsValue(write), /Owner credential/);
     assert.equal((await client.setOpsValue({ ...write, by: 'OP' })).ok, false);
     assert.equal(events.length, 0);
+    // A money value is written only while the derived copy matches the ledger (#59344): a new ledger is synced first.
+    await client.syncSnapshot();
     assert.ok((await client.setOpsValue(write)).ok);
     for (let i = 0; i < 100 && pol.budget.monthlyKrw !== write.value; i++) await Bun.sleep(10);
     assert.equal(pol.budget.stageDailyCapUsd, 2000 / 30);

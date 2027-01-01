@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-3BBD52A47275F7867F6F-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25 GOAL-FU-MAIN-3BBD52A47275F7867F6F-PROOF",
+      "reason": "A real TA landing refusal records a recover edge with the original card and no merge SHA."
+    }
+  }
+}

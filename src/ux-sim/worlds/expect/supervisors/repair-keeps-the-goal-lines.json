@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REPAIR-KEEPS-THE-GOAL-LINES": {
+      "expect": "green",
+      "reason": "The repairing body gets the completion rows of the cell word for word beside every finding, through both doors that start a repair.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-FADF8BA5AD98E4993BF3-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "gate-desk.scale budget refusal routes card through raiseCard from GUARDIAN to OP and rejects wrong from."
+    }
+  }
+}

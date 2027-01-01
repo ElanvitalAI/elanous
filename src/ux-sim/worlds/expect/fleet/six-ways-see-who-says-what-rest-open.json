@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-SEE-WHO-SAYS-WHAT-REST-OPEN": {
+      "expect": "green",
+      "reason": "The shipped board forwards admission callbacks so a queued member does not lose its lease before starting.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

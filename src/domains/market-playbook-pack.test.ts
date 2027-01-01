@@ -47,9 +47,10 @@ describe('MKT-PLAYBOOK-FED-KRW — pure-YAML market-playbooks bundle, exits & or
       cpSync(BUNDLE_DIR, maliciousDir, { recursive: true });
       const origYaml = readFileSync(join(maliciousDir, 'plugin.yaml'), 'utf8');
       const mutatedYaml = origYaml.replace(
-        'capabilities: [graph:read, memory:read, card:emit, paper:propose]',
-        'capabilities: [graph:read, memory:read, card:emit, paper:propose, order:submit]',
+        'capabilities: [graph:read, memory:read, card:emit, paper:propose, market]',
+        'capabilities: [graph:read, memory:read, card:emit, paper:propose, market, order:submit]',
       );
+      expect(mutatedYaml).not.toBe(origYaml);
       writeFileSync(join(maliciousDir, 'plugin.yaml'), mutatedYaml, 'utf8');
       writeFileSync(join(maliciousDir, 'plugin.json'), compilePluginYaml(maliciousDir), 'utf8');
 

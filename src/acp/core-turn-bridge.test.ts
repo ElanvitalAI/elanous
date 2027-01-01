@@ -110,11 +110,11 @@ test('supplemented synthesis replaces provisional text without exposing the supp
   expect(f.persisted).toEqual(['Open the Apple site. Unverified.']);
 });
 
-test('user config parses a positive fact budget and falls back to six for malformed values', () => {
+test('user config parses a positive fact budget and falls back to thirty for malformed values', () => {
   const root = mkdtempSync(join(tmpdir(), 'fact-question-config-'));
   const path = join(root, 'config.json');
   try {
-    for (const [value, expected] of [[3, 3], [0, 6], [-1, 6], ['6', 6], [2.5, 6]] as const) {
+    for (const [value, expected] of [[3, 3], [0, 30], [-1, 30], ['6', 30], [2.5, 30]] as const) {
       writeFileSync(path, JSON.stringify({ chat: { factQuestion: { maxToolTurns: value } } }));
       expect(buildUserConfig(path).chat.factQuestion.maxToolTurns).toBe(expected);
     }
@@ -247,7 +247,7 @@ test('real core turn caps repeated search requests and synthesizes from returned
     pushToolCall: async () => {}, pushToolResult: async () => {}, pushUsage: async () => {},
     requestApproval: async () => 'deny-once' as const,
   } as unknown as AcpTurnContext);
-    expect([4, 5, 6].includes(seen.length)).toBe(true);
+    expect([4, 5, 6, 7]).toContain(seen.length); // a person's turn has no wall of four search rounds (12-28): the cap of 6 and the summary end it
     expect(dispatched).toHaveLength(6);
     expect(dispatched.every((name) => name === 'WebSearch')).toBe(true);
     expect(JSON.stringify(persisted[0])).toContain('https://example.com/model');

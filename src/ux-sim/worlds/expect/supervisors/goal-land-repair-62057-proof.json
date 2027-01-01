@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62057-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The real review loop and bottleneck doctor detect the empty production window, while an isolated ablation must lose that breach."
+    }
+  }
+}

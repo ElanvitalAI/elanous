@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/WEAVE-DIRECT-LAND-GIT-TEST-READS-BOTH": {
+      "expect": "green",
+      "greenSince": "ELAN-ASK-RUN-E00D647F-5AA1-44D7-96A1-6862E90A1C22-2",
+      "reason": "The focused direct-land test runs its gate assertions against both graph representations, including in isolated checkouts."
+    }
+  }
+}

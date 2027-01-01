@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-6757F2DE515470028526-3083-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30 POLICY-CONSTANTS-RATCHET-REGRESSION",
+      "reason": "The scene drives the recorded-address readiness helpers against a fake fleet and independently verifies that the ratchet detects a policy-shaped constant while spot-workers contributes zero inventory entries.",
+      "productFiles": ["src/res-graphs/spot-workers.ts"]
+    }
+  }
+}

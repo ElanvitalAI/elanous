@@ -10,12 +10,12 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, w
 import { join } from 'node:path';
 import { liveRepairRowFor, takeRepair, type RepairWrite, type Row } from './external-goal.js';
 import { UNNAMED } from './failure-causes.js';
-import type { AskTerms } from './ask-terms.js';
+import { applyQueuedStop, type AskTerms, type QueuedStop } from './ask-terms.js';
 import { measuredElsewhere } from './measures.js';
 import { retryableRepair } from '../../land-graph/train/main-red-state.js';
 import { contractFromDocument, contractDocumentBlock } from '../goal-contract/index.js';
 
-export type GoalWrite = RepairWrite | { readonly at: string; readonly id: string } & (
+export type GoalWrite = RepairWrite | QueuedStop | { readonly at: string; readonly id: string } & (
   | { readonly op: 'launch'; readonly row: Row; readonly pr?: number; readonly head?: string; readonly retry: boolean; readonly retryMax?: number; readonly keepHosts: boolean }
   /** DSP: this goal waited longest behind a hold on the server's side, so it is placed first (seat-wait.ts) */
   | { readonly op: 'first' }
@@ -38,6 +38,7 @@ export function applyGoalWrite(goals: Record<string, Row>, w: GoalWrite, chunks?
     if (prior?.status === 'verified' && prior.why === w.why) Object.assign(prior, { status: 'done', summary: w.summary });
     return;
   }
+  if (w.op === 'stop') { applyQueuedStop(goals as unknown as Parameters<typeof applyQueuedStop>[0], w); return; }
   if (w.op === 'first') {
     if (prior?.status === 'verified' && prior.wait) prior.wait = { ...prior.wait, first: true };
     return;
@@ -67,15 +68,26 @@ export function applyGoalWrite(goals: Record<string, Row>, w: GoalWrite, chunks?
     if (!ended && prior.goal) prior.goal = `${prior.goal.split(LAST_TRY)[0]}${LAST_TRY}${w.note}`;
     if (!ended && prior.host) prior.triedHosts = [...new Set([...prior.triedHosts, prior.host])];
     Object.assign(prior, { status: ended ? 'failed' : prior.goal ? 'verified' : 'routed', progressAt: w.at, why: `${w.by}: ${w.cause} → ${w.way}`,
+      ...(w.way === 'partial' && !ended ? { goesOn: true } : {}),
       doctored: [...(prior.doctored ?? []), { at: w.at, cause: w.cause, way: w.way }] });
     return;
   }
+  // An existing goal need not be relaunched to receive this dispatch's contract.
+  const refreshContract = () => {
+    if (prior && (prior.kind !== 'main-red' || ['done', 'failed'].includes(prior.status)) && w.row.contract) {
+      prior.contract = w.row.contract;
+      if (prior.goal) prior.goal = prior.goal.replace(/^## CONTRACT\s*\n\s*```ya?ml[^\n]*\n[\s\S]*?^```[ \t]*\r?$/mu, () => contractDocumentBlock(w.row.contract!));
+    }
+  };
   if (w.pr) {
-    if (prior && w.head && prior.repairHead === w.head && !w.retry) return;
+    if (prior && w.head && prior.repairHead === w.head && !w.retry) { refreshContract(); return; }
     const live = liveRepairRowFor(goals, w.pr, w.id.slice(0, -String(w.pr).length));
-    if (live && !w.head && live.id === w.id) return;
+    if (live && !w.head && live.id === w.id) { refreshContract(); return; }
     if (live) throw Error('Active repair ' + live.id);
-  } else if (prior && !(w.retry && retryableRepair(prior.status) && !prior.pr)) return;
+  } else if (prior && !(w.retry && retryableRepair(prior.status) && !prior.pr)) {
+    refreshContract();
+    return;
+  }
   // Somebody else took the cell while this goal waited in the line: its asker reads who, under the number it was given.
   const terms = (w.row as { terms?: AskTerms }).terms, twice = prior ? null : measuredElsewhere({ goals, chunks }, terms?.measures);
   if (twice) { goals[w.id] = { ...w.row, status: 'failed', why: twice }; return; }
@@ -86,8 +98,8 @@ export function applyGoalWrite(goals: Record<string, Row>, w: GoalWrite, chunks?
   // FU-RECOVERY pinned preservation: a re-placed goal keeps its pinned target files — the DSP supply-refill
   // writes `files` on the first placement and a retry rewrite must not drop them.
   const pinned = !('files' in w.row && w.row.files) && prior && 'files' in prior && prior.files ? { files: prior.files } : {};
-  // Only a repair of main keeps its first contract; any other goal may be asked again with a corrected one.
-  const holder = prior?.kind === 'main-red' ? prior : undefined;
+  // Only an open repair of main keeps its first contract; an ended repair can start with a new one.
+  const holder = prior?.kind === 'main-red' && !['done', 'failed'].includes(prior.status) ? prior : undefined;
   const embedded = holder?.goal ? contractFromDocument(holder.goal) : null;
   const kept = holder?.contract ?? (embedded && 'value' in embedded ? embedded.value : undefined);
   const oldBlock = holder?.goal?.match(/^## CONTRACT\s*\n\s*```ya?ml[^\n]*\n[\s\S]*?^```[ \t]*\r?$/mu)?.[0];
@@ -108,7 +120,7 @@ const nameOf = (id: string): string => {
 const stampOf = (file: string): string => file.slice(file.lastIndexOf('~'));
 const read = (file: string): GoalWrite => {
   const w = JSON.parse(readFileSync(file, 'utf8')) as GoalWrite;
-  if (!w || typeof w.id !== 'string' || !Number.isFinite(Date.parse(w.at)) || !(w.op === 'launch' || w.op === 'repair' ? w.row?.id === w.id : w.op === 'retire' || w.op === 'triage' || w.op === 'first')) throw Error('not a goal write');
+  if (!w || typeof w.id !== 'string' || !Number.isFinite(Date.parse(w.at)) || !(w.op === 'launch' || w.op === 'repair' ? w.row?.id === w.id : w.op === 'retire' || w.op === 'triage' || w.op === 'first' || (w.op === 'stop' && !!w.stop?.by && !!w.run))) throw Error('not a goal write');
   return w;
 };
 const files = (dir: string): string[] => existsSync(queueDir(dir)) ? readdirSync(queueDir(dir)).filter(f => f.endsWith('.json')).map(f => join(queueDir(dir), f)) : [];
@@ -152,22 +164,25 @@ export function goalQueueState(dir: string, now: number): { waiting: number; old
 /** Under the conductor's lock: the oldest `max` goals go into `goals`, each with its newest write. The caller saves the ledger, then calls
  *  `settle`, which removes the files that were read; a run that dies in between applies the same writes again. */
 export function takeGoalQueue(dir: string, goals: Record<string, Row>, max: number, chunks?: Parameters<typeof applyGoalWrite>[2]):
-  { taken: string[]; refused: { id: string; why: string }[]; bad: string[]; settle(): void } {
+  { taken: string[]; refused: { id: string; why: string }[]; bad: string[]; /** goals whose body started while their stop waited: their servers have not been told */ tell: { host: string; w: QueuedStop }[]; settle(): void } {
   const bad: string[] = [], due = new Map<string, { at: string; w: GoalWrite; files: string[] }>();
   for (const file of files(dir).sort((a, b) => stampOf(a).localeCompare(stampOf(b)))) {
     try {
       const w = read(file), had = due.get(w.id);
       // An old batch's late answer must not replace the current batch's answer in the same drain.
       const current = goals[w.id]?.batch ?? '';
-      const chosen = had && w.op === 'triage' && had.w.op === 'triage' && w.batch !== current && had.w.batch === current ? had.w : w;
+      // A stop is not lost to a later note on the same goal; only a new launch replaces it.
+      const chosen = had?.w.op === 'stop' && w.op !== 'launch' ? had.w : had && w.op === 'triage' && had.w.op === 'triage' && w.batch !== current && had.w.batch === current ? had.w : w;
       due.set(w.id, { at: had && had.at < w.at ? had.at : w.at, w: chosen, files: [...had?.files ?? [], file] });
     } catch { try { renameSync(file, file + '.bad'); bad.push(file); } catch { /* another process took it */ } }
   }
   const batch = [...due.values()].sort((a, b) => a.at.localeCompare(b.at) || a.w.id.localeCompare(b.w.id)).slice(0, max);
   const taken: string[] = [], refused: { id: string; why: string }[] = [];
+  const tell: { host: string; w: QueuedStop }[] = [];
   for (const { w } of batch) {
+    if (w.op === 'stop') { const body = applyQueuedStop(goals as unknown as Parameters<typeof applyQueuedStop>[0], w); if (body) tell.push({ host: body.host, w }); taken.push(w.id); continue; }
     try { applyGoalWrite(goals, w, chunks); taken.push(w.id); } catch (error) { refused.push({ id: w.id, why: String(error).slice(0, 160) }); }
   }
   const settle = (): void => { for (const file of batch.flatMap(b => b.files)) rmSync(file, { force: true }); };
-  return { taken, refused, bad, settle };
+  return { taken, refused, bad, tell, settle };
 }

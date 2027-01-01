@@ -2,3 +2,5 @@
 # and every HEAL run failed from its first day (12-21 → 12-22). KPI thresholds stay in graphs/loop-agents/heal/policies.yaml.
 intake_max: 8
 kpi_window_min: 1440
+# An unsuccessful case yields its intake slot briefly, while remaining open for diagnosis.
+retry_hold_sec: 60

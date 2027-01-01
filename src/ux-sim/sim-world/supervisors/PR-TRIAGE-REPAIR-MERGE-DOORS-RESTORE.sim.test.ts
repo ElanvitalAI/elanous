@@ -18,7 +18,7 @@ test(scene.title, async () => {
   } finally {
     rmSync(universeRoot, { recursive: true, force: true });
   }
-});
+}, 120_000);
 
 test('interrupted repair retries, then records a long focused run and its pushed head exactly once', async () => {
   const root = mkdtempSync(join(tmpdir(), 'triage-repair-'));

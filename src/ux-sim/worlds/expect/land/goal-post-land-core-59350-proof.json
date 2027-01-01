@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-59350-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Existing installations preserve LAN binding while new installations default to loopback and explicit hosts remain respected."
+    },
+    "land/GOAL-POST-LAND-CORE-59350-MAIN-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "A previously installed PWA retains its LAN bind on restart."
+    }
+  }
+}

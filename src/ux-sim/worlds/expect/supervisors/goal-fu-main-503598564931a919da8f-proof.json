@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-503598564931A919DA8F-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "A failed worker transfer stays red and draft without invoking the worker or creating a green receipt."
+    }
+  }
+}

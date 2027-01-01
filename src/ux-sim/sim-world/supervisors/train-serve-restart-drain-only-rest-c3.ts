@@ -58,10 +58,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     };
     await serveQueue({ ...common, stop: () => defectRows.some(r => r.event === 'train.parked') || time > 260000 }, policy);
     const park = defectRows.find(r => r.event === 'train.parked' && r.pr === 201);
-    if (!park || park.why !== 'hold: Infrastructure retry exhausted') return simWorldFailure('real train defect did not park', JSON.stringify(defectRows));
+    if (!park || park.why !== 'hold: Infrastructure retry exhausted: train host unavailable') return simWorldFailure('real train defect did not park', JSON.stringify(defectRows));
     const parkedAt = Number(park.time); time = parkedAt + 5000; repaired = true;
     await serveQueue({ ...common, stop: () => landed.length > 0 || time > parkedAt + 130000 }, policy);
-    const restoredMetric = defectRows.find(r => r.event === 'train.park-kpi' && JSON.stringify(r.cars) === JSON.stringify([{ pr: 201, why: 'Infrastructure retry exhausted', ageSec: 5 }]));
+    const restoredMetric = defectRows.find(r => r.event === 'train.park-kpi' && JSON.stringify(r.cars) === JSON.stringify([{ pr: 201, why: 'Infrastructure retry exhausted: train host unavailable', ageSec: 5 }]));
     if (!restoredMetric) return simWorldFailure('restart lost parked age', JSON.stringify(defectRows.filter(r => r.event === 'train.park-kpi')));
     const wake = defectRows.find(r => r.event === 'train.unpark' && r.pr === 201);
     if (!wake || Number(wake.time) < parkedAt + 120000 || JSON.stringify(landed) !== '[201]' || defectQueue.read().length !== 0) return simWorldFailure('train defect did not automatically unpark and land once', JSON.stringify({ wake, landed, queue: defectQueue.read(), defectRows }));

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-SOTA-UMBRELLA-0424-MAP": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "ELANOUS-BROWSER.md §8.1 map routes/links, documentary acceptance contract, and synthetic browser benchmark (per-task completionRate/ms/tokens, no shadow mode, site skipReason, model-limit fallback) pass through the real entry point."
+    }
+  }
+}

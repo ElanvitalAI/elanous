@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CASE-REPAIR-D0C91743-19908-1-REST-OPEN
+    module: src/ux-sim/sim-world/supervisors/case-repair-d0c91743-19908-1-rest-open.ts
+  - id: GOAL-LAND-REPAIR-64990-PROOF
+    module: src/ux-sim/sim-world/supervisors/case-repair-d0c91743-19908-1-rest-open.ts

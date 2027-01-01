@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LAND-REPAIR-63527-REGRESSION
+    module: src/ux-sim/sim-world/supervisors/land-repair-63527-regression.ts
+  - id: LAND-REPAIR-63527-C2
+    module: src/ux-sim/sim-world/supervisors/land-repair-63527-regression.ts

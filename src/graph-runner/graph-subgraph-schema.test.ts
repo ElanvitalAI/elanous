@@ -218,3 +218,45 @@ edges:
       .rejects.toThrow('unit source changed since run started: invoke');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('a graph that called a verb says why the verb failed, in the words of the step that failed', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'graph-unit-reason-')), unitDir = join(root, 'units'), graph = join(root, 'graph.yaml');
+  try {
+    mkdirSync(unitDir);
+    writeFileSync(join(root, 'recipes.yaml'), '{}\n');
+    writeFileSync(join(unitDir, 'recipes.yaml'), 'produce:\n  command: "printf produced"\n');
+    writeFileSync(graph, `graph_id: parent
+version: 1
+entry_node: invoke
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: invoke, kind: subgraph, recipe: none, max_visits: 1, call: verb-make@1, budget: { inner_steps: 3 }, contract: { inputs: [request], tools: read-only, outputs: [outcome, evidence] } }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: invoke, on: outcome, map: { done: done, failed: failed } }
+`);
+    writeFileSync(join(unitDir, 'verb-make.yaml'), `graph_id: verb-make
+version: 1
+unit: { inputs: [request], outputs: [outcome, evidence], exits: [done, failed] }
+entry_node: produce
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: produce, kind: agent, recipe: 'cmd:produce', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: produce, on: outcome, map: { done: done, failed: failed } }
+`);
+    const run = await runGraph(graph, { input: { request: 'hello' }, quiet: true, deps: { root,
+      runBash: async () => ({ stdout: '{"outcome":"failed","result":"","evidence":{"reason":"maker turn failed: no space left"}}', stderr: '', exitCode: 0 }) } });
+    expect(run.status).toBe('failed');
+    expect(run.nodes[0]?.reason).toBe('maker turn failed: no space left');
+    expect(run.reason).toContain('maker turn failed: no space left');
+    // A step that died: no answer of its own, only what the verb's run kept.
+    const died = await runGraph(graph, { input: { request: 'hello' }, quiet: true, deps: { root,
+      runBash: async () => ({ stdout: '{"outcome":"failed","evidence":{}}', stderr: 'spawn eln.cmd EINVAL', exitCode: 1 }) } });
+    expect(died.status).toBe('failed');
+    expect(died.reason).toContain('spawn eln.cmd EINVAL');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

@@ -7,8 +7,8 @@ export type GraphEditorMode = GraphKindEntry['graph'];
 
 /** Node groups are palette sections, not mutually exclusive editor modes. `graph` remains the wire vocabulary. */
 export const GRAPH_EDITOR_NODE_GROUPS = [
-  { graph: 'workflow', label: '작업 노드', fallbackKinds: CORE_WORKFLOW_KINDS },
-  { graph: 'harness', label: '실행 단계 노드', fallbackKinds: CORE_GRAPH_KINDS },
+  { graph: 'workflow', label: 'Work nodes', fallbackKinds: CORE_WORKFLOW_KINDS },
+  { graph: 'harness', label: 'Run step nodes', fallbackKinds: CORE_GRAPH_KINDS },
 ] as const satisfies readonly { graph: GraphEditorMode; label: string; fallbackKinds: readonly string[] }[];
 
 export interface GraphEditorNodeGroup {

@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { HostFact } from '../../../kit/resource-facts/types.js';
+import { healMeasurements } from '../../../kit/host-readiness/capability.js';
 import { createTrainCheck } from '../../../land-graph/train/check.js';
 import type { ShardResult } from '../../../land-graph/train/body.js';
 import { loadLandChecksPolicy } from '../../../land-graph/land-checks-remote.js';
@@ -12,12 +13,14 @@ import { parseLandTrainPolicy, type ShardKind } from '../../../land-graph/train/
 const policy = parseLandTrainPolicy(loadLandTrainPolicyFile());
 const slots = loadLandChecksPolicy().slots!;
 function gate(gb: number, index: number): HostFact {
+  const readiness = { at: new Date().toISOString(), verdict: 'ready' as const, failed: [],
+    passed: ['base', 'server_bun', 'gate_mirror', 'pty_spawn', 'data_disk', 'gate_role', 'gate_runtime', 'work_tree', 'eln_version'] };
   return { host: `fixture-${index}`, roles: ['gate'], preemptible: true, paid: false, paidApproved: true,
     hq: false, health: 'healthy', priority: index, ncpu: 32, load1: index, loadAt: new Date().toISOString(), memAvailGb: 64,
-    readiness: { at: new Date().toISOString(), verdict: 'ready', failed: [] }, note: null, source: 'ledger',
+    readiness, capability: healMeasurements(readiness, null), note: null, source: 'ledger',
     guardian: { capacity: { memGb: gb } } };
 }
-const small = gate(16, 0), large = gate(32, 1);
+const small = gate(16, 0), large = gate(64, 1);
 
 function scene() {
   const root = mkdtempSync(join(tmpdir(), 'train-floor-'));
@@ -70,7 +73,7 @@ test('E2 · unreadable floor retains the existing order and leaves evidence', as
 
 test('C2 · only measured resource refusals cool down, by kind, until the policy window expires', async () => {
   using s = scene();
-  const other = gate(32, 2);
+  const other = gate(64, 2);
   await s.run('tsc', [large, other], `LAND_CHECK_TRIED ${large.host}:skipped:slots_full:0,${other.host}:skipped:probe_exit_255
 TSC_PREFLIGHT result=unmeasured host= reason=no-free-slot`);
   await s.run('tsc', [large, other]);
@@ -85,7 +88,7 @@ TSC_PREFLIGHT result=unmeasured host= reason=no-free-slot`);
 
 test('C2 · a busy ratchet gate stays out of the explicit fallback list', async () => {
   using s = scene();
-  const next = gate(32, 2);
+  const next = gate(64, 2);
   await s.run('ratchet', [large], `RATCHET_BUSY host=${large.host}
 RATCHET_PREFLIGHT result=unmeasured reason=all-gate-hosts-unmeasured`);
   await s.run('ratchet', [next, large]);
@@ -100,7 +103,7 @@ test('C1 · available-only facts and host-specific reserves follow the remote sl
   expect(s.commands).toEqual([large.host, `${small.host} ${large.host}`]);
 });
 
-const third = gate(32, 2);
+const third = gate(64, 2);
 function trainScene(...results: ShardResult[]) {
   const pool = [small, large, third].map(({ host }) => ({ host, spot: true }));
   const requests: string[] = [];

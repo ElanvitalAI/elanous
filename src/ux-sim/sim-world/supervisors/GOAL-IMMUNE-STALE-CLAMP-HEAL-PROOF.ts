@@ -1,6 +1,6 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { writeClamp, readClamps, activeClamps, stageClampPath } from '../../../kit/res-organs/index.js';
-import { loadFedHealthSweepPolicy, observeFederationHealth, recoverFederationHealth } from '../../../kit/fed-health-sweep/index.js';
+import { loadFedHealthSweepPolicy, observeFederationHealth, recoverFederationHealth, verifyFederationHealthSweep } from '../../../kit/fed-health-sweep/index.js';
 import type { SimWorldScenario } from '../types.js';
 
 export function staleClampProof(root: string, variant: 'expired' | 'renewed' | 'boundary' | 'corrupt') {
@@ -22,10 +22,11 @@ export function staleClampProof(root: string, variant: 'expired' | 'renewed' | '
   const applied = rec.actions.filter(a => a.action === 'prune-stage-clamp' && a.outcome === 'applied');
   if (variant === 'corrupt') return { ok: obs.staleClampCount === 1 && raw === expected && rec.unresolved.length === 1
     && rec.actions.some(a => a.action === 'recover-write-failed') };
+  const verified = verifyFederationHealthSweep(root);
   const next = observeFederationHealth(root, now);
   const replay = recoverFederationHealth(root, next, 'execute-recover', now);
   const ledger = readFileSync(rec.ledgerPath, 'utf8');
-  const ok = obs.staleClampCount === 1 && JSON.stringify(JSON.parse(raw)) === expected
+  const ok = verified.outcome === 'ok' && obs.staleClampCount === 1 && JSON.stringify(JSON.parse(raw)) === expected
     && Array.isArray(JSON.parse(raw)) && next.staleClampCount === 0
     && applied.length === (variant === 'renewed' ? 0 : 1)
     && replay.actions.filter(a => a.action === 'prune-stage-clamp').length === 0

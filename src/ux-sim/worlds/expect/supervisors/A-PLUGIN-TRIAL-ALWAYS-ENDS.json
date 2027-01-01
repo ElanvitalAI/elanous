@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-PLUGIN-TRIAL-ALWAYS-ENDS": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The trial start of a plugin always ends: a plugin that leaves a timer running becomes active and its trial process is gone; a start that never returns is cut at the limit, said in plain words, and exactly its child is ended."
+    }
+  }
+}

@@ -17,7 +17,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
-import { createChildHarnessFleetDriver, type ChildHarnessHost } from './fleet-child-harness.js';
+import { createChildHarnessFleetDriver, worktreeDeliveryReason, type ChildHarnessHost } from './fleet-child-harness.js';
+import { judgeGraphRunEnd, parseGraphRunEnd } from './child-harness-graph.js';
 import { createWorkerFleet, loadWorkerFleetPolicy } from './fleet.js';
 import { loadFleetBatchPolicy, runFleetBatch } from './fleet-batch.js';
 import { graphTerminalStatus, loadChildHarnessEngineSettings } from './child-harness-graph.js';
@@ -25,6 +26,7 @@ import { isOldDoorInternalCall } from '../self-dev/old-door.js';
 import { resolveLaunchStamp } from '../harness/launch-stamp.js';
 import { handTask, selectTaskComposition } from '../task-agent/task-hand.js';
 import { oldFormText } from '../graph-v2/graph-document.js';
+import { runRepair } from '../ux-sim/sim-world/supervisors/repair-no-ship-fixture.js';
 
 const TREE = resolve(import.meta.dir, '..', '..');
 const dirs: string[] = [];
@@ -280,4 +282,62 @@ test('G7 the capsule follows its run\'s LATEST walk: no printed end, a superviso
   store.close();
   expect(r.envelopes[0]!.state).toBe('done');
   expect(r.envelopes[0]!.summary).toBe('graph pr-opened · engine graph · run run-r7 · graph-run si-run-r7-2 · kinds agent 1 · gate 2 · git 2 · judge 1 · pr https://github.com/o/r/pull/42432');
+});
+
+test('fleet HQ selection carries its reason to the worktree report', async () => {
+  const repo = tmp('chg-hq-');
+  const fake = fakeHost({ 'HQ goal': { end: { stage: 'worktree-completed', ok: true, runId: 'hq-run', engine: 'graph', detail: 'worktree-only completion: PR creation skipped' } } });
+  const driver = createChildHarnessFleetDriver(fake.host, { afterDone: null, env: { ELANOUS_CAPSULE_SHIP: 'hq' }, bodyWrap: false, spotCheckpointPolicy: null });
+  const policy = loadWorkerFleetPolicy().drivers['child-harness']!;
+  const s = await driver.spawn({ goal: 'HQ goal', owner: 'sim', params: { repo } }, policy, () => {});
+  await driver.cleanup!(s.ref, policy);
+  expect(fake.starts[0]!.argv).toContain('--no-open-pr');
+  const reply = driver.end(s.ref)!.reply;
+  expect(reply).toContain('worktree-only completion: PR creation skipped');
+  expect(reply).toContain('delivery path: local handoff to HQ is next; HQ shipment and PR creation await');
+  expect(reply).not.toContain('HQ shipped');
+});
+
+test('worktree delivery selection explains the next step without claiming delivery', () => {
+  const runtimes = loadWorkerFleetPolicy().drivers['child-harness']!.runtimes;
+  const end = parseGraphRunEnd(JSON.stringify({ stage: 'worktree-completed', ok: true, runId: 'r', engine: 'graph', detail: 'worktree-only completion: PR creation skipped' }));
+  const report = (argv: readonly string[], repair: boolean, ship: boolean, selfChecked: boolean) =>
+    judgeGraphRunEnd({ ...end, worktreeDelivery: worktreeDeliveryReason(argv, { repair, ship, selfChecked }) }, 0, { 'worktree-completed': 'done' }, null).reply;
+  const repair = report(runtimes['graph-repair']!, true, false, false);
+  expect(repair).toContain('existing PR');
+  expect(repair).toContain('push');
+  const hq = report(runtimes['graph-ship']!, false, true, true);
+  expect(hq).toContain('HQ');
+  expect(hq).toContain('local handoff');
+  expect(hq).toContain('await');
+  expect(hq).not.toContain('shipped');
+  const repairHq = report(runtimes['graph-repair']!, true, true, false);
+  expect(repairHq).toContain('existing PR');
+  expect(repairHq).toContain('HQ');
+  const checked = report(runtimes.graph!.map(a => a === '--open-pr' ? '--no-open-pr' : a), false, false, true);
+  expect(checked).toContain('self-check');
+  expect(checked).toContain('outer walk');
+  expect(checked).toContain('PR creation skipped');
+  expect(report(runtimes.graph!, false, false, false)).not.toContain('delivery path:');
+});
+
+test('worktree explanation survives an empty repair shipment without inventing a cause', async () => {
+  const root = tmp('graph-explanation-');
+  const explained = await runRepair(root, 'explained');
+  expect(explained.state).toBe('blocked');
+  expect(explained.reason).toContain('nothing to ship');
+  expect(explained.reply).toContain('The violet lantern was already aligned.');
+  const explainedSummary = explained.summary;
+  expect(explainedSummary).toContain('incomplete blocked');
+  expect(explainedSummary).toContain('nothing to ship');
+  expect(explainedSummary).toContain('The violet lantern was already aligned.');
+  expect(explainedSummary).toContain('The checkout produced no new artifact.');
+  const unavailable = await runRepair(root, 'unavailable');
+  expect(unavailable.state).toBe('blocked');
+  expect(unavailable.reason).toBe('nothing to ship');
+  expect(unavailable.reply).not.toContain('implementation explanation:');
+  const unavailableSummary = unavailable.summary;
+  expect(unavailableSummary).toContain('incomplete blocked');
+  expect(unavailableSummary).toContain('nothing to ship');
+  expect(unavailableSummary).not.toContain('implementation explanation:');
 });

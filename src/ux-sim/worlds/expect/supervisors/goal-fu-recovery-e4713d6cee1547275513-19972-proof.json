@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-E4713D6CEE1547275513-19972-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-RECOVERY-E4713D6CEE1547275513-19972",
+      "reason": "nodeHarvest only records repair-diff-refused failures when the envelope is unfinished and actually ended with a repair-diff-refused refusal"
+    }
+  }
+}

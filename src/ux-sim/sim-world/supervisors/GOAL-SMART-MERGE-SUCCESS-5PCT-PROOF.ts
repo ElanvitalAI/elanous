@@ -33,7 +33,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
           const [context, file] = prompt.split('--- conflicted file ---\n');
           if (!context || !file || !['sim change', 'retain both keys', 'Conflicting hunks', 'fromMain', 'fromPr'].every(s => context.includes(s))) throw Error('incomplete intent');
           seen.add(context.split('\n')[0]!);
-          return { model: 'sim', text: mode === 'unresolved' || mode === 'security' ? file : unionResolve(file) };
+          return { model: 'sim', text: mode === 'unresolved' || mode === 'security' ? file : mode === 'known-red' ? "import { fromMain, fromPr } from './keys';\n" : unionResolve(file) };
         } }),
       });
       let checked: readonly string[] = [];

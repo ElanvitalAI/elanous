@@ -167,7 +167,7 @@ for (const locked of [true, false]) {
     try {
       const repo = join(home, 'source/elanous-ready');
       mkdirSync(repo, { recursive: true });
-      writeFileSync(join(repo, 'bun.lock'), locked ? '{\n  "packages": {\n    "node-pty": ["node-pty@1.1.0", "", {}, "sha512-x"],\n  }\n}\n' : '{}\n');
+      writeFileSync(join(repo, 'bun.lock'), locked ? '{\n  "packages": {\n    "left-out": ["left-out@1.1.0", "", {}, "sha512-x"],\n  }\n}\n' : '{}\n');
       const git = (...args: string[]) => {
         const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' });
         if (r.status !== 0) throw new Error(r.stderr);
@@ -178,15 +178,17 @@ for (const locked of [true, false]) {
       const commit = git('rev-parse', 'HEAD');
       mkdirSync(join(home, '.bun/bin'), { recursive: true });
       writeFileSync(join(home, '.bun/bin/bun'), `#!/bin/bash
-if [[ "$1" = install ]]; then mkdir -p node_modules/typescript; echo '{}' > node_modules/typescript/package.json; exit 0; fi
-if [[ "$1" = build ]]; then echo 'error: Could not resolve: "node-pty". Maybe you need to "bun install"?'; exit 1; fi
+if [[ "$1" = install ]]; then mkdir -p node_modules/typescript; echo '{}' > node_modules/typescript/package.json
+  # The script starts a terminal before the fast checks: node-pty is here, another package was left out.
+  mkdir -p node_modules/node-pty; echo 'exports.spawn = () => ({ onExit: done => done({ exitCode: 0 }) });' > node_modules/node-pty/index.js; exit 0; fi
+if [[ "$1" = build ]]; then echo 'error: Could not resolve: "left-out". Maybe you need to "bun install"?'; exit 1; fi
 exit 0
 `, { mode: 0o755 });
       const r = spawnSync('bash', [resolve('scripts/land/tsc-remote.sh'), '1', commit, commit, '-', 'fast'], {
         env: { ...process.env, HOME: home, ELN_LAND_SRC_DIRS: dirs }, encoding: 'utf8', timeout: 20000,
       });
       if (locked) {
-        expect({ status: r.status, stdout: r.stdout }).toEqual({ status: 2, stdout: expect.stringContaining('TSC_PREFLIGHT result=unmeasured reason=host-install-incomplete:node-pty') });
+        expect({ status: r.status, stdout: r.stdout }).toEqual({ status: 2, stdout: expect.stringContaining('TSC_PREFLIGHT result=unmeasured reason=host-install-incomplete:left-out') });
         expect(r.stdout).not.toContain('TSC_ERR');
       } else {
         expect({ status: r.status, stdout: r.stdout }).toEqual({ status: 1, stdout: expect.stringContaining('TSC_PREFLIGHT result=failed reason=build-smoke') });

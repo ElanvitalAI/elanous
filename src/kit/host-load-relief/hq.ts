@@ -11,11 +11,8 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { cpus, loadavg } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
-import { withOpsValues } from '../ops-values/live.js';
-import { loadKillerPolicy } from '../immune/t-killer.js';
-import { readLocalRegistry, runShell, shortHost } from '../reap/index.js';
 import { parseReliefPolicy, PROC_TABLE_CMD, runHostLoadRelief, type ReliefPolicy, type ReliefPorts, type ReliefResult, type ReliefState } from './index.js';
-import { liveReliefPorts, reliefHome, reliefPolicyPath, RELIEF_POLICY_FILE } from './live.js';
+import { reliefHome, reliefPolicyPath, RELIEF_POLICY_FILE } from './paths.js';
 
 const STEPS = ['rest', 'space'] as const;
 export type HqStep = typeof STEPS[number];
@@ -48,7 +45,10 @@ export function parseHqReliefPolicy(doc: unknown): HqReliefPolicy {
     cardAfterMin: n('card_after_min'), cardEveryMin: n('card_every_min'), steps: { rest: step('rest', n('rest_gap_min')), space: step('space', n('space_gap_min')) },
   };
 }
-export const loadHqReliefPolicy = (path = reliefPolicyPath()): HqReliefPolicy => parseHqReliefPolicy(withOpsValues(RELIEF_POLICY_FILE, parse(readFileSync(path, 'utf8'))));
+export const loadHqReliefPolicy = (path = reliefPolicyPath()): HqReliefPolicy => {
+  const { withOpsValues } = require('../ops-values/live.js') as typeof import('../ops-values/live.js');
+  return parseHqReliefPolicy(withOpsValues(RELIEF_POLICY_FILE, parse(readFileSync(path, 'utf8'))));
+};
 export const maySpace = (list: readonly string[], graph: string): boolean => list.some(g => (g.endsWith('*') ? graph.startsWith(g.slice(0, -1)) : g === graph));
 
 // ── where the load comes from ───────────────────────────────────────────────────────────────────────────────────────────
@@ -213,6 +213,7 @@ export function runHqLoadRelief(input: { readonly stateRoot: string; readonly ho
     return { ok: true, line: `HQ is under its line: ${held}, given back` };
   };
 
+  const { loadKillerPolicy } = require('../immune/t-killer.js') as typeof import('../immune/t-killer.js');
   const { killer, treg } = loadKillerPolicy();
   const res = runHostLoadRelief({ hosts: [{ host, reachable: measured, load1: load?.load5 ?? null, ncpu: load?.ncpu ?? null }], state: s.relief, policy: p, nowMs, treg,
     tolerance: [...killer.killer.tolerance_classes, ...p.neverReap], self: new Map([[host, input.self ?? new Set<number>()]]) }, { ...ports.organ, drain: relieve, release: giveBack });
@@ -235,6 +236,8 @@ export function runHqLoadRelief(input: { readonly stateRoot: string; readonly ho
 /** The guardian's live pass on HQ. `ports` and `policy` = scenes replace a boundary. */
 export function runHqLoadReliefLive(opts: { readonly stateRoot: string; readonly host: string; readonly nowMs: number;
   readonly post: (key: string, body: string) => number | string | null; readonly ports?: Partial<HqReliefPorts>; readonly policy?: HqReliefPolicy }): ReliefResult {
+  const { shortHost, runShell, readLocalRegistry } = require('../reap/index.js') as typeof import('../reap/index.js');
+  const { liveReliefPorts } = require('./live.js') as typeof import('./live.js');
   const me = shortHost(), policy = opts.policy ?? loadHqReliefPolicy();
   const organ = liveReliefPorts({ stateRoot: opts.stateRoot, resRoot: null, stages: [], localHost: me, nowMs: opts.nowMs, post: opts.post });
   const file = join(opts.stateRoot, 'graph-trigger-registry.db');

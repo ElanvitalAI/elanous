@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/FAIL-NEVER-HIDDEN-BY-RECEIPT": {
+      "expect": "green",
+      "reason": "12-28: the gate answered «repair the receipt» before it looked at the reviews, and the fast lane boarded a car with a core FAIL. The FAIL is the answer in both lanes; every other answer is the one of before.",
+      "greenSince": "2026-12-28 FAIL-NEVER-HIDDEN-BY-RECEIPT"
+    }
+  }
+}

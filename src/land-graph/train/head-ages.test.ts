@@ -18,6 +18,8 @@ test('many heads and their commit times come with one fetch and are what each PR
   const all = await livePrHeadAgesAsync(dir, [1, 2, 3, 4], 30_000);
   expect(all.size).toBe(4);
   for (const pr of [1, 2, 3, 4]) expect(all.get(pr)).toEqual((await livePrHeadAgeAsync(dir, pr, 30_000))!);
-  expect((await livePrHeadAgesAsync(dir, [1, 99], 30_000)).size).toBe(0);   // a missing one fails the fetch: the caller asks each alone
+  // one that the remote does not have is left out, as when it is asked alone, and takes no other answer with it: the caller asks only that one again
+  expect([...await livePrHeadAgesAsync(dir, [1, 99], 30_000)]).toEqual([[1, all.get(1)!]]);
+  expect(await livePrHeadAgeAsync(dir, 99, 30_000)).toBeNull();
   expect((await livePrHeadAgesAsync(dir, [], 30_000)).size).toBe(0);
 });

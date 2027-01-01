@@ -1,0 +1,24 @@
+# EVENT-RULES — one event of one rule: look at the rule, ask when the rule asks, do its one action.
+# The event's words are data. They are never read by a model and choose nothing here: the action and the question come from the rule.
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: event-rule-run
+  version: 1.0.0
+  layer: flow
+  purpose: Do the one action of a rule for one event, after a yes when the rule asks
+cap: L3
+loop:
+  trigger:
+    events: [ hook.in ]
+entry: look
+terminal: [ done, failed ] # a «no», and a rule turned off meanwhile, end in `done` too: nothing went wrong and nothing was done
+nodes:
+  - { id: look, type: agent, recipe: 'handler:event-rule-look', max_visits: 1 }
+  - { id: ask, type: hitl, recipe: 'approval:ask', max_visits: 1 }
+  - { id: act, type: agent, recipe: 'handler:event-rule-act', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
+edges:
+  - { from: look, on: outcome, map: { ask: ask, go: act, stop: done, error: failed } }
+  - { from: ask, on: outcome, map: { ok: act, fail: done, error: failed } }
+  - { from: act, on: outcome, map: { ok: done, stop: done, fail: failed, error: failed } }

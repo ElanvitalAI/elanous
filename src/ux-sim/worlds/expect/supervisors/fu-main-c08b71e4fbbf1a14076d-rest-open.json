@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-C08B71E4FBBF1A14076D-REST-OPEN": {
+      "expect": "green",
+      "reason": "The side tab PTY regression preserves shell history across repaint and toggle",
+      "greenSince": "0.4.28"
+    }
+  }
+}

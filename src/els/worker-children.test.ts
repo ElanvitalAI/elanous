@@ -69,18 +69,18 @@ test('agents column: children sit under their parent with done/total, ✓ once a
   const kids = ['news', 'sentiment', 'market'].map((title) => h.open({ ws: 'HQ', cwd: `/u/w/${title}`, command: ['eln'], title, ownerSeat: 'OP', parentPane: op }));
   h.core.setForegrounds(new Map([[op, { kind: 'eln', pid: 1, command: ['eln'] }], ...kids.map((k, i) => [k, { kind: 'eln' as const, pid: 10 + i, command: ['eln'] }] as const)]));
   const shown = () => { const json = h.core.list().message; return layoutSpaceList(withCommands(parsePaneRows(json), json), op, 30, 20).lines.join('\n'); };
-  expect(shown()).toContain('OP 0/3');
+  expect(shown()).toContain('OP ★ master 0/3');
   expect(shown()).toContain('↳ ');
   h.core.agentEvent(kids[0]!, turn(kids[0]!, 1, 'start', 'a'));
   h.core.agentEvent(kids[0]!, turn(kids[0]!, 2, 'end', 'a'));
-  expect(shown()).toContain('OP 1/3');
+  expect(shown()).toContain('OP ★ master 1/3');
   expect(shown()).toContain('news ✓');
   for (const k of kids.slice(1)) { h.core.agentEvent(k, turn(k, 1, 'start', 'b')); h.core.agentEvent(k, turn(k, 2, 'end', 'b')); }
-  expect(shown()).toContain('OP 3/3');
+  expect(shown()).toContain('OP ★ master 3/3');
   // The children follow their parent row, in the order they were opened.
   const lines = shown().split('\n');
   const at = (name: string) => lines.findIndex((line) => line.includes(name));
-  expect(at('OP 3/3')).toBeLessThan(at('news'));
+  expect(at('OP ★ master 3/3')).toBeLessThan(at('news'));
   expect(at('news')).toBeLessThan(at('sentiment'));
   expect(at('sentiment')).toBeLessThan(at('market'));
 });

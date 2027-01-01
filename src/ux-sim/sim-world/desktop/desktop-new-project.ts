@@ -25,6 +25,7 @@ import {
   openPickedFolder,
   startInProject,
 } from '../../../../apps/pwa/src/lib/new-project.js';
+import { foldersLike, readFolders } from '../../../../apps/pwa/src/lib/folder-list.js';
 import { sessionSlotKey } from '../../../../apps/pwa/src/lib/daemon-session.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -100,6 +101,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const bad = await createProjectByName(client, '../outside');
       check('cancel asks nothing · a bad name is refused before any request', { cancelled, bad: bad.ok ? 'created' : bad.error, asked: asked.length - before, projects: (await projectsNow()).length },
         { cancelled: null, bad: 'invalid_name', asked: 0, projects: 2 });
+
+      // 4b · the same from a list in the page (the page lies over the app of another computer): down, up, a word, and nothing outside the home.
+      mkdirSync(join(home, 'code', '빵집'.normalize('NFD')), { recursive: true });
+      mkdirSync(join(home, '.hidden'), { recursive: true });
+      const top = await readFolders(client), code = await readFolders(client, top?.folders.find((one) => one.name === 'code')?.path);
+      check('the list starts at the home of that computer and goes down and up', { top: top?.path, up: top?.parent, hidden: top?.folders.some((one) => one.name.startsWith('.')), code: code?.path, back: code?.parent }, { top: home, up: null, hidden: false, code: join(home, 'code'), back: home });
+      check('a word finds a folder, a Korean one too', code ? [foldersLike(code, 'BLO').map((one) => one.name), foldersLike(code, '빵').length, foldersLike(code, 'zz').length] : null, [['blog'], 1, 0]);
+      const fromList = await openPickedFolder(client, async () => code?.folders.find((one) => one.name === 'blog')?.path ?? null);
+      check('the chosen folder is the same project', fromList?.ok ? [fromList.project.id === (opened?.ok ? opened.project.id : ''), fromList.created] : fromList, [true, false]);
+      check('a folder that is gone, or outside, is no list', [await readFolders(client, join(home, 'gone')), await readFolders(client, '/')], [null, null]);
 
       // 5 · Move to project.
       const chat = createSession({ title: 'Pricing ideas', origin: 'pwa' }, sessions);

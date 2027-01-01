@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/POWERSHELL-WHY-WILL-IT-NOT-RUN": {
+      "expect": "green",
+      "reason": "The shipped action inspects signature status through the Windows action door.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

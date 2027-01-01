@@ -28,7 +28,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     await sweepFailures(root, start + 16 * minute);
     assert.equal(row(host.id).count, 2);
     assert.equal(row(host.id).escalated, start + 15 * minute);
-    await closeFailure(supply.id, 'test green synthetic-supply-receipt', root, start + 16 * minute);
+    await closeFailure(supply.id, 'PR merged #42', root, start + 16 * minute);
     await sweepFailures(root, start + 30 * minute - 1);
     assert.equal(row(host.id).escalationStep, 1);
     await sweepFailures(root, start + 30 * minute);

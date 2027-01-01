@@ -1,0 +1,6 @@
+# 칸: FU-RECOVERY-D8BF98DFF6D562AA8BE7-4825 · SCENE-AUTHOR-B33F82C5E14B5AEEAC1913DF
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-FU-RECOVERY-D8BF98DFF6D562AA8BE7-4825-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-fu-recovery-d8bf98dff6d562aa8be7-4825-proof.ts

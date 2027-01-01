@@ -175,6 +175,18 @@ describe('LLM-ROUTE-BY-GUARDIAN router', () => {
     expect(selfReviewArgsFor({ provider: 'agy', accounts: ['default'], engine: 'agy-x', model: 'claude-opus-5-5', cost: 'subscription' })).toEqual(['--acp', '--acp-backend', 'agy', '--acp-model', 'claude-opus-5-5']);
   });
 
+  test('all routed reviews without a responder model are refused without a verdict', () => {
+    const outcome = routedReviewScene('unreported-all');
+    expect(outcome.code).toBe(3);
+    expect(outcome.commands).toHaveLength(4);
+    expect(outcome.refused).toHaveLength(4);
+    expect(outcome.refused.every(line => line.includes('responded-model-unknown'))).toBe(true);
+    expect(outcome.persisted).toEqual([]);
+    expect(outcome.ok).toEqual([]);
+    expect(outcome.out).toBeNull();
+    expect(outcome.errs).toContain('[review route] 4 routes tried for #47135 — waiver path');
+  });
+
   test('land side: a review satisfies the policy by its answered model, never GLM', () => {
     const cases: [string, boolean][] = [['gpt-6.1-terra', true], ['openai-codex/gpt-6.1-terra', true], ['acp:claude', true],
       ['acp:claude/opus', true], ['claude-opus-4-6', true], ['grok-4.7', true], ['acp:grok/grok-4', true],

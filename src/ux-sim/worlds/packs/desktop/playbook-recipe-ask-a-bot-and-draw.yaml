@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PLAYBOOK-RECIPE-ASK-A-BOT-AND-DRAW
+    module: src/ux-sim/sim-world/desktop/PLAYBOOK-RECIPE-ASK-A-BOT-AND-DRAW.ts

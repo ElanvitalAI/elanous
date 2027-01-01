@@ -64,7 +64,7 @@ case $step in
   roster)
     setopt pipefail   # a failed cloud CLI must surface as #probe-failed, not as awk exit 0
     # the roster READS — its legacy (human-session) SA is the reader (guardian-sa · compute.viewer), never the actor
-    GPROJ=${ELANOUS_GCP_PROJECT:-pearlplaygroud}; GSA=${ELANOUS_GCP_SA:-guardian-sa@$GPROJ.iam.gserviceaccount.com}
+    GPROJ=${ELANOUS_GCP_PROJECT:-example-project}; GSA=${ELANOUS_GCP_SA:-guardian-sa@$GPROJ.iam.gserviceaccount.com}
     AWSR=${ELANOUS_AWS_REGION:-ap-northeast-2}; AZRG=${ELANOUS_AZ_RG:-RG-ELANOUS-PROOF}; bad=0
     # GCP-KEYLESS-AUTOMATION-AUTH: the reader SA by WIF (no human session) when configured · unmeasurable → #probe-failed (never 0 VMs)
     # fail closed: helper not run / crashed / no mode = #probe-failed (never the human session · never 0 VMs)

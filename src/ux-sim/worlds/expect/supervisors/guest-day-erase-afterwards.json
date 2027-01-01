@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-DAY-ERASE-AFTERWARDS": {
+      "expect": "green",
+      "reason": "Guest requests and their artifacts are erased while owner requests remain.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

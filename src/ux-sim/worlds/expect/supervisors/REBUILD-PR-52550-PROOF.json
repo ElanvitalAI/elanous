@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-52550-PROOF": {
+      "expect": "green",
+      "reason": "PR #52550 rebuild: SC-082 scene boundary proofs",
+      "greenSince": "REBUILD-PR-52550-PROOF"
+    }
+  }
+}

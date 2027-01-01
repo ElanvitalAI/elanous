@@ -170,7 +170,7 @@ export function scanTsWaitLinesWithoutReason(source: string, file: string): Wait
   return scanTsWaitMatches(source, file).map(({ file: f, line, text }) => ({ file: f, line, text }));
 }
 
-const SHELL_LEAD_KEYWORDS = new Set(['then', 'do', 'else', 'elif', '!', 'command', 'exec']);
+const SHELL_LEAD_KEYWORDS = new Set(['if', 'while', 'until', 'then', 'do', 'else', 'elif', '!', 'command', 'exec', 'time']);
 
 function scanShellWaitMatches(source: string, file: string): WaitScanMatch[] {
   if (!/\bsleep\b/u.test(source)) return [];
@@ -182,6 +182,8 @@ function scanShellWaitMatches(source: string, file: string): WaitScanMatch[] {
   let line = 1;
   let lineHasCode = false;
   let atCommandStart = true;
+  let afterTime = false;
+  let afterCommand = false;
   let pendingSleepLine: number | null = null;
   let i = 0;
 
@@ -191,6 +193,8 @@ function scanShellWaitMatches(source: string, file: string): WaitScanMatch[] {
       line++;
       lineHasCode = false;
       atCommandStart = true;
+      afterTime = false;
+      afterCommand = false;
       pendingSleepLine = null;
       i++;
       continue;
@@ -217,6 +221,8 @@ function scanShellWaitMatches(source: string, file: string): WaitScanMatch[] {
     if (ch === ';' || ch === '&' || ch === '|' || ch === '(' || ch === ')' || ch === '{' || ch === '}') {
       lineHasCode = true;
       pendingSleepLine = null;
+      afterTime = false;
+      afterCommand = false;
       atCommandStart = ch !== ')';
       i++;
       continue;
@@ -280,7 +286,11 @@ function scanShellWaitMatches(source: string, file: string): WaitScanMatch[] {
       pendingSleepLine = null;
       atCommandStart = false;
     } else if (atCommandStart) {
-      if (!hasQuotes && SHELL_LEAD_KEYWORDS.has(word)) {
+      const timeOption = afterTime && !hasQuotes && word === '-p';
+      const commandOption = afterCommand && !hasQuotes && word === '--';
+      afterTime = !hasQuotes && word === 'time';
+      afterCommand = !hasQuotes && word === 'command';
+      if (timeOption || commandOption || (!hasQuotes && SHELL_LEAD_KEYWORDS.has(word))) {
         atCommandStart = true;
       } else if (/^[A-Za-z_][A-Za-z0-9_]*=/u.test(word)) {
         atCommandStart = true;

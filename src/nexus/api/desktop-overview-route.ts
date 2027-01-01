@@ -47,6 +47,7 @@ export interface DesktopPaneSource {
   readonly lines: readonly string[] | undefined;
   /** A command holds the shell's terminal now (it may print nothing). Absent = not known. */
   readonly commandRunning?: boolean;
+  readonly shellPid?: number;
 }
 
 export interface DesktopOverviewElan {
@@ -68,6 +69,8 @@ export interface DesktopOverviewDeps {
   readonly listElans?: () => readonly DesktopOverviewElan[];
   readonly listPromotedOrgans?: () => readonly DesktopPromotedOrgan[];
   readonly promotePanes?: (terminalIds: readonly string[]) => DesktopPromotedOrgan;
+  /** Chat answers being written now, scheduled ones included (UPDATE-WITHOUT-ASKING). */
+  readonly answers?: () => number;
   readonly now?: () => number;
 }
 
@@ -76,6 +79,7 @@ export interface DesktopOverviewElanItem { readonly id: string; readonly title: 
 export interface DesktopOverviewBody {
   readonly panes: OverviewPane[];
   readonly handoffs?: DesktopPaneInbox;
+  readonly answers?: number;
   readonly elans: { readonly ok: boolean; readonly items: DesktopOverviewElanItem[]; readonly organs?: readonly DesktopPromotedOrgan[]; readonly error?: string };
 }
 
@@ -84,7 +88,11 @@ const json = (body: unknown, status = 200): Response => Response.json(body, { st
 /** One pane → its overview row (pure given its source and events). */
 export function overviewPane(source: DesktopPaneSource, events: { event: PaneEventFacts | null; children: OverviewChild[] }, policy: DesktopOverviewPolicy, now: number): OverviewPane {
   const lines = source.lines ?? [];
-  const read = lines.slice(-policy.panes.readLines);
+  // A program that has just started writes at the top of a tall window: counted from its last text, not from the empty rows below it.
+  // Without this the question of Codex about its update had lost its first choice (seen 01-01).
+  let end = lines.length;
+  while (end > 0 && lines[end - 1]!.trim() === '') end -= 1;
+  const read = lines.slice(Math.max(0, end - policy.panes.readLines), end);
   const screen = paneStatus({
     pane: source.terminalId, alive: source.alive, exited: !source.alive, screen: source.lines === undefined ? undefined : read.join('\n'),
     lastOutputAt: source.lastOutputAt, now,
@@ -104,6 +112,7 @@ export function overviewPane(source: DesktopPaneSource, events: { event: PaneEve
     runtime: events.event ? 'eln' : null,
     children: events.children,
     ...(source.commandRunning === undefined ? {} : { commandRunning: source.commandRunning }),
+    ...(source.shellPid ? { shellPid: source.shellPid } : {}),
   };
 }
 
@@ -133,7 +142,7 @@ export async function handleDesktopOverview(req: Request, deps: DesktopOverviewD
       elans = { ok: false, items: [], error: error instanceof Error ? error.message : String(error) };
     }
   }
-  const needs = panes.filter((p) => p.state === 'needs-approval' || p.state === 'needs-reply' || p.state === 'error-loop').length;
+  const needs = panes.filter((p) => p.state === 'needs-approval' || p.state === 'needs-reply' || p.state === 'asks-update' || p.state === 'error-loop').length;
   console.log(`[desktop] overview tiles=${panes.length} needs=${needs} events=${panes.filter((p) => p.source === 'events').length}`);
   let handoffs: DesktopPaneInbox | undefined;
   if (deps.readHandoffs) {
@@ -144,7 +153,7 @@ export async function handleDesktopOverview(req: Request, deps: DesktopOverviewD
       handoffs = { ok: false, items: [], error: 'inbox-unreadable' };
     }
   }
-  const body: DesktopOverviewBody = { panes, elans, ...(handoffs ? { handoffs } : {}) };
+  const body: DesktopOverviewBody = { panes, elans, ...(handoffs ? { handoffs } : {}), ...(deps.answers ? { answers: deps.answers() } : {}) };
   return json(body);
 }
 

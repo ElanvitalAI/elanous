@@ -25,20 +25,21 @@ export function repeatToStructureProof() {
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
-/** Edge: closed rows and a thrown board write never mark the row (so the next sweep retries). */
+/** A failed board write is recorded without marking the row, so the next sweep retries. */
 export function repeatToStructureEdges() {
   const root = mkdtempSync(join(tmpdir(), 'immune-repeat-edge-'));
   try {
     const min = opsNumber('failure-inbox.yaml#repeat_structural_min', root);
     for (let i = 0; i < min; i++) recordFailure('boom repeated', { ref: 'sim-target', kind: 'test' }, root, i);
-    let threw = false;
-    try { promoteRepeatFailures(root, 5, () => { throw new Error('board down'); }); } catch { threw = true; }
-    const unmarked = failures(root).every(r => !r.structCell);
+    const failed = promoteRepeatFailures(root, 5, () => { throw new Error('board down'); }).length;
+    const rows = failures(root);
+    const error = rows[0]?.error;
+    const unmarked = rows.length === 1 && !rows[0]?.structCell;
     const retried = promoteRepeatFailures(root, 6, () => {}).length;
     // a row already carrying a structural cell is skipped even when its count keeps climbing
     recordFailure('boom repeated', { ref: 'sim-target', kind: 'test' }, root, 7);
     const again = promoteRepeatFailures(root, 8, () => {}).length;
-    return { threw, unmarked, retried, again };
+    return { failed, error, unmarked, retried, again };
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
@@ -48,7 +49,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
   async run(ctx) {
     const a = repeatToStructureProof(), b = repeatToStructureEdges();
     ctx.recorder.event('immune.repeat-to-struct', { ...a, ...b });
-    return a.first === 1 && a.second === 0 && a.cells === 1 && a.p0 && a.linked && a.belowUntouched && b.threw && b.unmarked && b.retried === 1 && b.again === 0
+    return a.first === 1 && a.second === 0 && a.cells === 1 && a.p0 && a.linked && a.belowUntouched && b.failed === 0 && b.error === 'Error: board down' && b.unmarked && b.retried === 1 && b.again === 0
       ? { ok: true } : { ok: false, reason: 'repeat-to-struct-mismatch', diff: JSON.stringify({ a, b }) };
   },
 }];

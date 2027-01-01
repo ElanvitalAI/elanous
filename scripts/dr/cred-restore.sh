@@ -77,7 +77,7 @@ g(){ if [ -n "$GACCT" ] && gcloud auth list --format='value(account)' 2>/dev/nul
 OS=$(uname -s)
 # 1) 복호 키 → 파일(0600 · 작업 폴더 안 · 끝나면 지움)
 case "$IDN" in
-  gsm) # 프로젝트 목록을 차례로: 이 호스트 신원이 읽을 수 있는 첫 곳(클라우드 본부 = pearlplaygroud SA)
+  gsm) # 프로젝트 목록을 차례로: 이 호스트 신원이 읽을 수 있는 첫 곳(클라우드 본부 = example-project SA)
     for pb in $SOURCES; do PROJECT="${pb%%=*}"; BUCKET="${pb#*=}"
       g secrets versions access latest --secret HQ_CRED_AGE_IDENTITY --project "$PROJECT" 2>/dev/null | grep '^AGE-SECRET-KEY-' > "$W/id" && break
     done ;;

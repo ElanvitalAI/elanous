@@ -75,7 +75,7 @@ export const expectedLandingChecks = {
 };
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'TA-LAND-LAND-TSC-TIMEOUT',
+  id: 'TA-LAND-LAND-TSC-TIMEOUT-OPS',
   title: 'Landing typecheck distinguishes runner failures from capacity and retries another host',
   async run(ctx) {
     const actual = replayLandingChecks(ctx.universeRoot);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63334-PROOF": {
+      "expect": "green",
+      "reason": "The real planning path keeps the conditional question and transports human choices.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

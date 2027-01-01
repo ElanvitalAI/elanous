@@ -1,0 +1,5 @@
+schema: 1
+world: pwa
+scenarios:
+  - id: ELAN-ASK-RUN-46EBDB75-FEEA-4CE0-B649-7BCE9644B85A-REST-OPEN
+    module: src/ux-sim/sim-world/pwa/elan-ask-run-46ebdb75-feea-4ce0-b649-7bce9644b85a-rest-open.ts

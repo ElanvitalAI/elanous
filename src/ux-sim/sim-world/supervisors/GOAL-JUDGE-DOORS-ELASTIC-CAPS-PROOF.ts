@@ -91,7 +91,7 @@ export async function proveCaps() {
     await proveLateSign();
     const budget = mem.cases().find(c => c.kind === 'sign')!.extra!.signBudget;
     deepStrictEqual(budget, { id: 'judge-sign', ...guards, demand: 30, used: 0, room: 0, cap: 30 });
-    equal(judgeCap('judge-sign', guards, 0, 0, 30).cap, 0);
+    equal(judgeCap('judge-sign', guards, 0, 0, 30).cap, guards.floor);
     equal(judgeCap('judge-sign', guards, 1000, 0).cap, guards.ceiling);
     ok(guards.ceiling < 1000);
     const spike = judgeWorld({ cells: 1000 });
@@ -122,13 +122,13 @@ export async function proveCaps() {
       const log = readFileSync(selfBreachLogPath(w.root, actor), 'utf8').trim().split('\n').map(l => JSON.parse(l) as SelfRow);
       return Object.fromEntries(log.filter(r => r.at === now.toISOString() && r.budget).map(r => [r.budget!.id, r.budget!.cap]));
     }
-    deepStrictEqual(exercise(1, 3, true), Object.fromEntries(rules.map(r => [r.authority, 0])));
-    equal(calls.length, 0);
+    deepStrictEqual(exercise(1, 3, true), Object.fromEntries(rules.map(r => [r.authority, loadSelfAuthority('tc', r.authority)!.guards!.floor])));
+    equal(calls.length, 4);
     deepStrictEqual(exercise(2, 3), { 'judge-review-core-request': 8, 'judge-scene-request': 7,
-      'judge-scene-author': 7, 'judge-rerequest': 33, 'judge-defect-bundle': 3 });
-    equal(calls.length, 5);
+      'judge-rerequest': 33, 'judge-defect-bundle': 3 });
+    equal(calls.length, 8);
     const busy = exercise(3, 10);
-    for (const id of ['judge-scene-request', 'judge-scene-author']) equal(busy[id], loadSelfAuthority('tc', id)!.guards!.floor);
+    equal(busy['judge-scene-request'], loadSelfAuthority('tc', 'judge-scene-request')!.guards!.floor);
     return { signed: first.signed.length, busy };
   } finally { w.dispose(); }
 }

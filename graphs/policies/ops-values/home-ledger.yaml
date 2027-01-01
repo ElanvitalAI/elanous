@@ -1,0 +1,2 @@
+keys:
+  home-ledger.yaml#on: { type: int, min: 0, max: 1, owner: GUARDIAN, reach: headquarters }   # 1 = every HEAL pass lists the homes of our own machines and keeps the ledger of what lies outside the root

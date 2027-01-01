@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: UPDATE-FAILURE-NO-INSTALL-ETA, module: src/ux-sim/sim-world/supervisors/S58-008-SCENES.ts }
+  - { id: arm64-auto-host-ledger, module: src/ux-sim/sim-world/supervisors/S58-008-SCENES.ts }
+  - { id: prl-target-architecture, module: src/ux-sim/sim-world/supervisors/S58-008-SCENES.ts }
+  - { id: S58-008-SCENES, module: src/ux-sim/sim-world/supervisors/S58-008-SCENES.ts }

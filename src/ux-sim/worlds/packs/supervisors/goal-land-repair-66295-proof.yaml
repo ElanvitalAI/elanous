@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-LAND-REPAIR-66295-PROOF
+    module: src/ux-sim/sim-world/fleet/harvest-check-looks-at-the-copy-it-fetches.ts

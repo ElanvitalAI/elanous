@@ -1,0 +1,5 @@
+schema: 1
+world: elan
+scenarios:
+  - id: ELAN-SWEEP-MACROPHAGE-BREACH-NO-ACTION
+    module: src/ux-sim/sim-world/elan/elan-sweep-macrophage-breach-no-action.ts

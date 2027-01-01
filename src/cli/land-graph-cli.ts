@@ -1,12 +1,15 @@
 import { registerParallelsSnapshotDoor } from './parallels-snapshot-door.js';
+import { markPrListComplete, isPrListComplete } from '../land-graph/pr-list-completeness.js';
+import { saysTypesNotChecked, typesAnswered } from '../kit/receipt/types-answer.js';
 import { seatStateRoot } from '../seat/seat-identity.js';
 import { landedLastHour } from '../fed-observe/kpi-definitions.js';
 import { POST_CHECK_ACTOR } from '../land-graph/review-budget.js';
 import { liveBoard as leadBoard } from '../ux-sim/elan-sim/sweep/board.js';
+import { bring } from '../kit/git-bring/index.js';
 import { leadAssignments, parkedHeads } from '../kit/pr-aging/lead-fleet.js';
 import { coreProofSettled, openCore, readReviewProof, reviewScenePass } from '../kit/review-loop/proof.js';
 import { gitMainLandReads } from '../land-graph/post-land-main.js';
-import { remeasureLateWeakProofs } from '../land-graph/late-weak-proof.js';
+import { noteLateWeakProofs } from '../land-graph/late-weak-proof.js';
 import { failedReviews, landedReview, postLandRepairStatus, rulingReader, rulingsPath, runPostLandRepairs, type PostLandRepairPolicy, type PostLandRepairState } from '../land-graph/post-land-repair.js';
 import { createLandedReader, gitAt as landedGitAt, liveLandedReadPolicy, mainMergedIndexPath, memoMainMergedIndex, snapshotOpenNumbers } from '../land-graph/landed-local.js';
 /**
@@ -36,6 +39,7 @@ import {
   readPregateReceipt, readPregateRedReceipts,
 } from '../kit/receipt/index.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { fileRefusalWaits, waitingRefusals } from '../land-graph/repair-wait.js';
 import { resolveLandRepo, type LandRepo } from '../land-graph/land-repo.js';
 import { readConflictScanSummary } from '../land-graph/conflict-route.js';
 import { hotFileSets } from '../kit/smart-merge/registry-merge.js';
@@ -62,6 +66,7 @@ import { pregateCarryTouched } from '../land-graph/no-spin/verdict-carry.js';
 import { security4Hits as security4PathHits } from '../judge-butler/done-when.js';
 import { preexistingOnly as preexistingOnlyRule } from '../land-graph/receipt-rules.js';
 import { carriesOwnDiff, prDelta } from '../kit/smart-merge/delta.js';
+import { GUARDED_REPAIR_MARK } from '../kit/receipt-identity/guarded-mark.js';
 import { carriedOnce, createReceiptIdentity, fileIdentityStore, fileMissStore, loadReceiptIdentityPolicy, type IdentityMatch, type ReceiptCarried, type ReceiptKind, type RecordedPatchId } from '../kit/receipt-identity/index.js';
 import { winPolicy, winStore } from '../land-graph/win-real-machine.js';
 import { createLiveReviewHold, fileRepairParkStore, loadReviewHoldPolicy, markedHeld, openReviewMust, createRepairPushMark, verifyReceiptSecurity, writeReviewWaiver, type FetchReceiptSource, type LiveReviewHold } from '../land-graph/review-hold.js';
@@ -87,7 +92,8 @@ import { loadReadinessPolicy } from '../kit/host-readiness/index.js';
 import { cleanupCell, cleanupOf, type Cleanup } from '../kit/pr-aging/cleanup.js';
 import { opsNumber } from '../kit/ops-values/reader.js';
 import { runTriageShards } from '../kit/pr-aging/triage-run.js';
-import { elapsedBudget, keptReview, parseTriageAnswersPolicy, rulesVersion, TriageAnswers, TriageUnanswered } from '../kit/pr-aging/triage-answers.js';
+import { askingBudget, keptReview, parseTriageAnswersPolicy, rulesVersion, TriageAnswers } from '../kit/pr-aging/triage-answers.js';
+import { readInTurn } from '../kit/pr-aging/triage-turns.js';
 import { landGateWaiverFile } from '../kit/review-loop/land-gate-waiver.js';
 import { livePrInventoryPolicy, prInventory, type PrInventory } from '../kit/pr-aging/inventory.js';
 import { passedWaiting } from '../kit/pr-aging/passed-waiting.js';
@@ -371,8 +377,25 @@ export async function finishHeadMoveJob(d: LandDeps, job: import('../kit/gate-de
         const seat = opts.seat ?? process.env.ELANOUS_TRACK ?? landingOwner();
         if (!mayRunSmartMerge(seat)) throw Error(`seat ${seat} may not run land ops`);
         if (job.kind !== 'offload-run' || job.status !== 'done' || job.result?.rc !== 0) {
-          const said = job.result?.outTail?.trim().split('\n').at(-1)?.slice(0, 160); // not-policy: length of one log line
-          throw Error(job.result?.why ?? `remote job ${job.status}${said ? `: ${said}` : ''}`);
+          const rcText = typeof job.result?.rc === 'number' && Number.isFinite(job.result.rc) ? `rc ${job.result.rc}` : 'rc unavailable';
+          const why = job.result?.why?.trim();
+          const tailLine = (text?: string) => text?.trim().split('\n').map(s => s.trim()).filter(Boolean).at(-1)?.slice(0, 160); // not-policy: length of one log line
+          let said = tailLine(job.result?.outTail);
+          if (!said) {
+            try {
+              const { offloadOutPaths } = await import('../kit/gate-desk/live.js');
+              const paths = offloadOutPaths(d.stateRoot, job.key);
+              for (const p of [paths.stdout, paths.stderr]) {
+                try {
+                  said = tailLine(readFileSync(p, 'utf8'));
+                  if (said) break;
+                } catch { /* absent or unreadable output must not hide status and rc */ }
+              }
+            } catch { /* ignore */ }
+          }
+          const kind = job.kind !== 'offload-run' ? `kind ${job.kind}, ` : '';
+          const detail = [why, said && (!why || !why.includes(said)) ? said : undefined].filter(Boolean).join(': ');
+          throw Error(`remote job ${job.status} (${kind}${rcText})${detail ? `: ${detail}` : ''}`);
         }
         const { offloadOutPaths } = await import('../kit/gate-desk/live.js');
         const output = readFileSync(offloadOutPaths(d.stateRoot, job.key).stdout, 'utf8');
@@ -643,6 +666,7 @@ export function liveReviewHoldFor(stateRoot: string, configRoot: string, repo: s
       // #47545: the auto-repair push mark — the head commit's trailer read from the land repo (not fetched = null → fail closed)
       // the PR's own range is measured against the receipt identity's main ref (land-review-hold.yaml identity.main_ref)
       repairPushMark: (head, policy) => (policy.absenceRepairPush ? pushMark(head, policy.absenceRepairPush) : null),
+      guardedRepairMark: head => pushMark(head, GUARDED_REPAIR_MARK),
       onPostCheck: (pr, head) => {
         const { requestReview } = require('../kit/stage-ledger/review.js') as typeof import('../kit/stage-ledger/review.js');
         const io = (require('../kit/stage-ledger/review-live.js') as typeof import('../kit/stage-ledger/review-live.js')).liveReviewIo(stateRoot);
@@ -786,7 +810,7 @@ export function readTerraReview(dir: string, pr: number, head: string, postLand 
       }
     }
   }
-  return { verdict: j.verdict, securityFindings: sec, ...(sec.length === 0 && mustFix.length ? { mustFix } : {}) };
+  return { verdict: j.verdict, securityFindings: sec, ...((postLand || sec.length === 0) && mustFix.length ? { mustFix } : {}) };
 }
 
 type RebuildArgs = Parameters<typeof import('../autopilot/runner.js').queuePrRebuild>;
@@ -981,29 +1005,9 @@ export function buildIncrementalDecideDeps(opts: {
   };
 }
 
-/**
- * CUSTOMER-NAME-SCRUB read · LAND-DECIDE-HOLD-CHANGED-COST (12-09 22:1x KST 실측): the read fetched `pull/<N>/head` before every scan,
- * even when local-git-latest had already brought the head in (refs/remotes/origin/pr/*). On the HQ repo that fetch spends minutes in
- * its connectivity walk (`git fetch -q origin pull/44678/head` = 4 min 03 s for a head already present) → the 60 s timeout → the read
- * returned null → nothing was cached → every re-measure of that PR (hold-changed · receipt-changed · …) paid the 60 s again. 293 of
- * 724 open heads had no scan on disk. A head already in the object store is diffed directly (8–9 s once, then the disk cache);
- * only a missing head is fetched.
- */
-export function nameGuardAdded(run: (args: string[], timeoutMs: number, env?: NodeJS.ProcessEnv) => { status: number | null; stdout?: string | null }, car: { number: number; head: string }): { added: string[] } | null {
-  const present = run(['cat-file', '-e', `${car.head}^{commit}`], 15_000, noLazyFetchEnv()).status === 0;
-  if (!present && run(['fetch', '-q', 'origin', `pull/${car.number}/head`], 60_000).status !== 0) return null;
-  const diff = run(['diff', '--no-color', '--unified=0', `origin/main...${car.head}`], 60_000);
-  return diff.status === 0 ? { added: (diff.stdout ?? '').split('\n') } : null;
-}
+export { nameGuardAdded } from '../kit/customer-name-guard/added.js';
 
-const prListComplete = new WeakMap<readonly PrInfo[], boolean>();
-export function markPrListComplete<T extends readonly PrInfo[]>(prs: T, complete: boolean): T {
-  prListComplete.set(prs, complete);
-  return prs;
-}
-export function isPrListComplete(prs: readonly PrInfo[]): boolean {
-  return prListComplete.get(prs) ?? true;
-}
+export { markPrListComplete, isPrListComplete } from '../land-graph/pr-list-completeness.js';
 
 /** Capture the open set and the Git commit IDs used by a tick's readers. */
 export function readLandTickSnapshot(
@@ -1025,7 +1029,8 @@ export function readLandTickSnapshot(
     catch (e) { (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('land.snapshot-meta', 'preserve-failed', { error: String(e) }); }
   }
   const complete = !snapshot || (snapshot.prs.length < (policy?.snapshot.listLimit ?? 0) && snapshot.source !== 'stale' && !snapshot.skipped?.length);
-  if ((devices.caller === 'land-graph-check' || devices.caller === 'land-graph-check-current') && !complete) throw new Error('open pull request list is stale or incomplete');
+  // Before a check is asked for, an aged list is refused (its heads may be old). A partial one still answers for the PRs it holds.
+  if (devices.caller === 'land-graph-check-current' && snapshot?.source === 'stale') throw new Error('open pull request list is stale');
   const prs = (openPrs as unknown as GhPr[]).map(p => toPr(p, authors));
   if (devices.cachedOnly || snapshot?.source === 'stale') for (const pr of prs) { delete pr.headMove; delete pr.mergeableNow; }
   let gitSnapshot: LocalGitLatestState | null = snapshot?.gitSnapshot ?? null;
@@ -1307,7 +1312,19 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
           const missing = checkGoalFloorAgainstDiff(floor, { files: delta.files, addedFiles: added.stdout.split('\0').filter(Boolean), diffText: delta.diff });
           // MAIN-REPAIR-PROOF-IS-THE-RED-TEST: the test that was red on main, measured red there and green here, stands for the new scene.
           let noProof: string | null = 'not a repair of main';
-          if (missing.length && redTestOf(row)) {
+          // A main-repair proof cannot stand in for a scene explicitly requested in the goal.
+          // Only a valid, uniquely delimited generated contract can be excluded; ambiguous text stays named.
+          const { contractFromDocument } = require('../kit/goal-contract/index.js') as typeof import('../kit/goal-contract/index.js');
+          const contract = contractFromDocument(row.goal);
+          const asked = 'value' in contract
+            ? row.goal.replace(/^## CONTRACT\r?\n```ya?ml\r?\n[\s\S]*?\r?\n```[ \t]*$/mu, '')
+            : row.goal;
+          const namedMissingScene = missing.some(m => {
+            if (!m.startsWith('scene:')) return false;
+            const id = m.slice('scene:'.length).split('/').at(-1);
+            return !!id && asked.toLowerCase().includes(id.toLowerCase());
+          });
+          if (missing.length && redTestOf(row) && !namedMissingScene) {
             const { validCheapReceipt } = require('../kit/gate-desk/cheap-check.js') as typeof import('../kit/gate-desk/cheap-check.js');
             const { liveDeskStore } = require('../kit/gate-desk/live.js') as typeof import('../kit/gate-desk/live.js');
             noProof = redTestRefusal(row, missing, pr, delta.files, liveDeskStore(this.stateRoot).list('cheap-check-'), validCheapReceipt, git)?.why ?? null;
@@ -1368,8 +1385,10 @@ export function defaultLandDeps(over: Partial<LandDeps> = {}): LandDeps {
     // CUSTOMER-NAME-SCRUB: the PR title and added lines against the customer-name list kept outside git (<stateRoot>/land-graph/
     // customer-names.txt · source = the customer artifacts bucket) · main's message is train-written (mergeRaceIo.merge · the land command)
     nameGuard(pr) {
+      const { nameGuardAdded } = require('../kit/customer-name-guard/added.js') as typeof import('../kit/customer-name-guard/added.js');
+      const { debug } = require('../debug/log.js') as typeof import('../debug/log.js');
       const { cachedNameGuard } = require('../kit/customer-name-guard/index.js') as typeof import('../kit/customer-name-guard/index.js');
-      return cachedNameGuard({ listPath: join(landHome(this.stateRoot), 'customer-names.txt'), cacheDir: join(landHome(this.stateRoot), 'name-guard'),
+      return cachedNameGuard({ listPath: join(landHome(this.stateRoot), 'customer-names.txt'), cacheDir: join(landHome(this.stateRoot), 'name-guard'), note: (event, data) => debug.log('customer-name-guard', event, data),
         read: car => nameGuardAdded((args, timeoutMs, env) => git(repoCwd, args, timeoutMs, env), car) })(pr);
     },
     baselineDiff(pr, head) {
@@ -1618,7 +1637,7 @@ function mergeRaceIo(d: LandDeps, target: LandRepo, repoCwd: string, pr: PrInfo)
     },
     sleep: ms => new Promise(r => setTimeout(r, ms)),
     mainNow() {
-      if (git(repoCwd, ['fetch', '-q', 'origin', 'main']).status !== 0) return null;
+      if (!broughtMain(repoCwd)) return null;
       const r = git(repoCwd, ['rev-parse', '--verify', 'origin/main^{commit}']);
       const sha = r.status === 0 ? (r.stdout ?? '').trim() : '';
       return /^[0-9a-f]{40}$/u.test(sha) ? sha : null;
@@ -1632,9 +1651,8 @@ function mergeRaceIo(d: LandDeps, target: LandRepo, repoCwd: string, pr: PrInfo)
     merge() {
       // CUSTOMER-NAME-SCRUB: the squash message is the train's own (title · summary · cell · PR) — never the branch commit list
       const { trainSquashMessage } = require('../kit/customer-name-guard/squash-message.js') as typeof import('../kit/customer-name-guard/squash-message.js');
-      const { parseDenylist, scanForNames } = require('../kit/customer-name-guard/index.js') as typeof import('../kit/customer-name-guard/index.js');
-      let names: string[] = [];
-      try { names = parseDenylist(readFileSync(join(landHome(d.stateRoot), 'customer-names.txt'), 'utf8')); } catch { /* no list */ }
+      const { readNames, scanForNames } = require('../kit/customer-name-guard/index.js') as typeof import('../kit/customer-name-guard/index.js');
+      const names = readNames(join(landHome(d.stateRoot), 'customer-names.txt')) ?? [];
       const { withLandingTrailers } = require('../kit/land-attribution/index.js') as typeof import('../kit/land-attribution/index.js');
       const msg = trainSquashMessage(pr, names);
       const body = withLandingTrailers(msg.body, pr, 'direct', value => scanForNames({ title: value, added: [] }, names).length === 0);
@@ -1919,6 +1937,7 @@ export function repairCellDeps(): Pick<LandDeps, 'repairCell'> {
   /* eslint-disable @typescript-eslint/no-require-imports */
   const { readBoardPointer } = require('../ops-dashboard/current-version.js') as typeof import('../ops-dashboard/current-version.js');
   const { listChecklist, addItem, setItemIfSnapshot } = require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js');
+  const { workingBoardVersion } = require('../release-loop/working-version.js') as typeof import('../release-loop/working-version.js');
   const { loadRepairCellPolicy, latestMustFix } = require('../land-graph/repair-cell.js') as typeof import('../land-graph/repair-cell.js');
   /* eslint-enable @typescript-eslint/no-require-imports */
   // ELAN-REPAIR-GOAL-CONTRACT-MISSING: the review ledger read once per pass (size ⊕ mtime cache) for the review classes' must-fix lines
@@ -1926,6 +1945,7 @@ export function repairCellDeps(): Pick<LandDeps, 'repairCell'> {
   let reviewText: { key: string; text: string } | null = null;
   return {
     repairCell: {
+      wait: fileRefusalWaits(landHome(effectiveInstanceRoot())),
       policy: () => loadRepairCellPolicy(),
       mustFix: (pr, head) => {
         if (!existsSync(reviewLedger)) return null;
@@ -1935,19 +1955,25 @@ export function repairCellDeps(): Pick<LandDeps, 'repairCell'> {
       },
       redLine: (dir, step) => { const raw = redRaw(dir, step); return raw ? pickRedLine(raw) : null; },
       board() {
-        const version = readBoardPointer();
-        if (!version) return null;
+        const pointer = readBoardPointer();
+        if (!pointer) return null;
+        // Between the cut and the publication the open cells already stand on the next board while the pointer still names the old one:
+        // on 12-31 91 repair cells were made a second time there.
+        const version = workingBoardVersion(pointer);
         const items = new Map(listChecklist(version).items.map(i => [i.id, i]));
         return { version, ids: new Set(items.keys()), items };
       },
       promote(version, expected, body) {
         setItemIfSnapshot(version, expected.id, { body }, 'land-graph', expected);
       },
+      settleSecurity(version, expected, contract, reason) {
+        setItemIfSnapshot(version, expected.id, { contract, reason }, 'land-graph', expected);
+      },
       add(version, input, o) {
         const prev = process.env.ELANOUS_TRACK;
         process.env.ELANOUS_TRACK = 'land-graph';
         // CONFLICT-REWORK-SKIP-VERDICT: `reuse` = the id is on another board → re-register it here (the old board keeps its row).
-        try { addItem(version, { ...input, origin: { by: 'generator', generator: 'land-graph', purpose: 'work' } }, o?.reuse ? { allowDuplicateId: true } : {}); } finally { if (prev === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = prev; }
+        try { addItem(version, { ...input, origin: input.origin ?? { by: 'generator', generator: 'land-repair', purpose: 'work' } }, o?.reuse ? { allowDuplicateId: true } : {}); } finally { if (prev === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = prev; }
       },
     },
   };
@@ -1961,12 +1987,12 @@ export function livePostLandRepairs(stateRoot: string, repoCwd: string, now = ne
     stateRoot, policy, main: gitMainLandReads(landedGitAt(repoCwd)), cells: repairCellDeps().repairCell!,
     review: (pr, head) => landedReview(stateRoot, pr, head, (n, h) => readTerraReview(join(stateRoot, 'review-results'), n, h, true)),
     failed: prs => failedReviews(stateRoot, prs), ruled: rulingReader(rulingsFile),
-  }), now, over, policy => { remeasureLateWeakProofs({
-    stateRoot, cells: repairCellDeps().repairCell!,
+  }), now, over, policy => { noteLateWeakProofs({
+    stateRoot,
     rulings: () => { try { return readFileSync(rulingsFile ?? rulingsPath(), 'utf8'); } catch { return null; } },
     boards: () => assignedVersions().map(version => ({ version, items: listChecklist(version).items })),
     note: (version, id, line) => appendEvidenceLine(version, id, line, 'land-graph'),
-  }, now, { gapSec: policy.remeasureGapSec, perPass: policy.perPass }); });
+  }, now, { gapSec: policy.remeasureGapSec }); });
 }
 
 /** Fresh inventory and real Git/mail boundaries for the independent conflict route. */
@@ -2033,12 +2059,14 @@ export function repairReconcileDeps(target: LandRepo, repoCwd: string, deps: {
 // ── Finisher adapters (LAND-OWNS-RECEIPT) ─────────────────────────────────────────────────────────────────────
 
 const git = (cwd: string, args: string[], timeout = 120_000, env?: NodeJS.ProcessEnv) => spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout, ...(env ? { env } : {}) }); // Source: fetch/merge/push of one PR branch.
+/** origin/main is where the remote has it now, and here. */
+const broughtMain = (repo: string) => bring(repo, 'origin', ['+refs/heads/main:refs/remotes/origin/main'], 120_000)?.size === 1; // not-policy: a guard, as in `git`
 const gitWithInput = (cwd: string, args: string[], options?: { input?: string; env?: NodeJS.ProcessEnv }) => spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 120_000, ...options });
 
 /** true ⇔ merging the PR head into origin/main changes nothing (ancestor, or squash-landed content): the PR is superseded. */
 export function supersededInMain(repo: string, pr: PrInfo, o: { prefetched?: boolean } = {}): boolean {
   // prefetched = this tick already fetched origin/main and the PR heads in one call (prefetchPrHeads) — read locally.
-  if (!o.prefetched && git(repo, ['fetch', '-q', 'origin', 'main']).status !== 0) return false;
+  if (!o.prefetched && !broughtMain(repo)) return false;
   if (git(repo, ['cat-file', '-e', `${pr.head}^{commit}`], 120_000, noLazyFetchEnv()).status !== 0) git(repo, ['fetch', '-q', 'origin', `pull/${pr.number}/head`]);
   const mt = mergeTree(args => git(repo, args), 'origin/main', pr.head, [], []);
   if (mt.status !== 0) return false; // conflict or error: not provably contained
@@ -2489,7 +2517,7 @@ function liveTriageSrc(stateRoot: string, budgeted = false): { board: readonly C
   const board = triageBoard();
   const pol = parseTriageAnswersPolicy(readFileSync(prAgingPolicyPath(), 'utf8'));
   const answers = new TriageAnswers(join(landHome(stateRoot), 'pr-triage-answers.json'), { rules: rulesVersion(resolve(import.meta.dir, '..', '..'), pol.rules), now: Date.now(),
-    maxAgeHours: pol.maxAgeHours, spent: elapsedBudget(budgeted ? pol.budgetMs : pol.runBudgetMs), acts: !budgeted });
+    maxAgeHours: pol.maxAgeHours, spent: askingBudget(budgeted ? pol.budgetMs : pol.runBudgetMs), acts: !budgeted });
   return { board, seatRoot: seatState(), cellOf: triageCellsFrom(board), ...keptReview(review, answers), answers }; // a `ready` still re-reads the live gate before it acts (triageEffects)
 }
 
@@ -2578,21 +2606,11 @@ export async function triageInputs(d: Pick<LandDeps, 'listPrs' | 'headTimes' | '
       ...baseInfo,
     };
   };
-  // A finished draft waits for this run alone: drafts are asked first, then the PR whose answer is the oldest.
-  const turn = (p: PrInfo) => src.answers?.askedAt(p.number) ?? 0;
-  const read = new Map<number, TriagePr>();
   const failedReads: Array<{ pr: number; head: string; why: string }> = [];
-  let seen = 0;
-  progress?.(seen, prs.length);
-  for (const p of src.answers ? [...prs].sort((a, b) => Number(b.draft) - Number(a.draft) || turn(a) - turn(b)) : prs) {
-    try { read.set(p.number, readOne(p)); } catch (e) {
-      if (!(e instanceof TriageUnanswered)) {
-        failedReads.push({ pr: p.number, head: p.head, why: String(e).slice(0, 160) });
-        src.answers?.markUnread(p.number);
-      }
-    }
-    progress?.(++seen, prs.length);
-  }
+  const read = readInTurn<PrInfo, TriagePr>(prs, src.answers, readOne, (p, e) => {
+    failedReads.push({ pr: p.number, head: p.head, why: String(e).slice(0, 160) });
+    src.answers?.markUnread(p.number);
+  }, progress);
   const inputs = prs.flatMap(p => read.get(p.number) ?? []), unanswered = prs.length - inputs.length;
   src.answers?.save(!unanswered);
   return { prs, inputs, complete: complete && !unanswered, unanswered, failedReads };
@@ -2601,7 +2619,7 @@ export async function triageInputs(d: Pick<LandDeps, 'listPrs' | 'headTimes' | '
 /** The live effects of one triage run: gh ready / close through the governed door · pregate --light · cases in kit/incident. */
 type TriageExternal = Omit<TriageEffects, 'launchPregate'>;
 type TriageInfo = PrInfo & { authorLogin?: string };
-function triageEffects(d: LandDeps, prs: readonly TriageInfo[], now: Date): TriageExternal {
+export function triageEffects(d: LandDeps, prs: readonly TriageInfo[], now: Date): TriageExternal {
   const target = landTarget(readConfig());
   const byNo = new Map(prs.map(p => [p.number, p] as const));
   const pr = (n: number) => { const p = byNo.get(n); if (!p) throw new Error(`#${n} not in the open set`); return p; };
@@ -2625,6 +2643,7 @@ function triageEffects(d: LandDeps, prs: readonly TriageInfo[], now: Date): Tria
       if (redAt > 0 && redAt > sameHead('PREGATE-GREEN')) return { ok: false, why: 'Same-head pregate RED after its GREEN' };
       const must = (() => { try { return liveTriageReview(d.stateRoot).must(info); } catch { return 'review admission unreadable'; } })();
       if (must) return { ok: false, why: `Open review must — ${String(must).slice(0, 120)}` };
+      if (saysTypesNotChecked(current.body) && !typesAnswered(seatState(), n, info.head)) return { ok: false, why: 'Its own check has not answered the types' };
       const out = ghRun(['pr', 'ready', String(n)], target);
       if (!out.ok) return { ok: false, why: out.stderr.toString('utf8').trim().slice(0, 160) };
       invalidateOpenPrSnapshot(d.stateRoot, { slug: target.slug }, { changed: { pr: n, draft: false } });
@@ -3070,14 +3089,13 @@ function handle(fn: () => Promise<void> | void): Promise<void> {
   return Promise.resolve().then(fn).catch(e => { console.error(`land: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; });
 }
 
+const liveWinStore = (root = effectiveInstanceRoot(), repo = landTarget().root ?? process.cwd()) =>
+  winStore(root, head => landReceiptIdentity(root, repo).patchId(head), undefined, repo);
+
 export function registerWinReceiptCommands(land: Command, target?: { root: string; repo: string }, emit: (json: string) => void = console.log) {
   const win = land.command('win-receipt');
   registerParallelsSnapshotDoor(win);
-  const receipts = () => {
-    const root = target?.root ?? effectiveInstanceRoot();
-    const repo = target?.repo ?? landTarget().root ?? process.cwd();
-    return winStore(root, head => landReceiptIdentity(root, repo).patchId(head), undefined, repo);
-  };
+  const receipts = () => liveWinStore(target?.root, target?.repo);
   land.command('carrier').command('prepare <host>').requiredOption('--bundle <zip>', 'Elanous Windows app-folder ZIP: bun, runtime, node_modules')
     .requiredOption('--by <actor>', 'registry writer identity (audited)')
     .action((host, o) => handle(async () => {
@@ -3323,6 +3341,10 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
   (require('./land-writers-cli.js') as typeof import('./land-writers-cli.js')).registerLandWritersCommand(land, deps); // LAND-WRITERS-ONE
   (require('./land-train-cli.js') as typeof import('./land-train-cli.js')).registerLandTrainCommand(land); // LAND-TRAIN-BUNDLE
   (require('./land-direct-cli.js') as typeof import('./land-direct-cli.js')).registerLandDirectCommand(land); // LAND-DIRECT-FOLLOWS-LEASE
+  land.command('kpi').description('Daily landing count and measurement coverage').action(() => {
+    const { formatLandingKpi, readLandingKpi } = require('../kit/landing-kpi.js') as typeof import('../kit/landing-kpi.js');
+    console.log(formatLandingKpi(readLandingKpi(new Date(), process.env.ELANOUS_FED_GIT_DIR ?? effectiveInstanceRoot())));
+  });
   const graph = land.command('graph').description('Land graph status · plan · tick · replay · synth');
   graph.command('security-fu').description('List open post-land security follow-ups by descending score').option('--json')
     .action((o: { json?: boolean }) => handle(async () => {
@@ -3389,19 +3411,22 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
     const today = new Date().toISOString().slice(0, 10);
     // 11-29 «ready 19» read as landable — ready = landable now · gate-refused = receipt gates pass but a sticky refusal binds ·
     // incidents = INCIDENT-ONE-OWNER-CLOCK cases (open · overdue · owner action inside the clock).
-    const lt = (() => { try { return JSON.parse(readFileSync(join(landHome(d.stateRoot), 'last-tick.json'), 'utf8')) as { ready?: number; gateRefused?: number; orderBasis?: string; skipped?: string; lastSkipped?: { at?: string; why?: string }; incidents?: { open: number; overdue: number; ownerActedRatio: number | null; acted: number; expired: number } }; } catch { return {}; } })();
+    const lt = (() => { try { return JSON.parse(readFileSync(join(landHome(d.stateRoot), 'last-tick.json'), 'utf8')) as { ready?: number; gateRefused?: number; orderBasis?: string; listIncomplete?: string; skipped?: string; lastSkipped?: { at?: string; why?: string }; incidents?: { open: number; overdue: number; ownerActedRatio: number | null; acted: number; expired: number } }; } catch { return {}; } })();
     const postLandSecurity = d.postLandPolicy ? postLandSecurityStatus(d.stateRoot, d.postLandPolicy.receiptLine) : null;
     const conflictScan = readConflictScanSummary(d.stateRoot);
-    const v = { mode: d.mode, postLandSecurity, conflictScan, postLandRepair: postLandRepairStatus(d.stateRoot), slots: d.slots, holds: readHolds(d.stateRoot), landsLastHour: landedLastHour(d.now()), landedToday: rows.filter(r => r.event === 'landed' && r.at.startsWith(today)).map(r => r.pr), latest: [...latest.values()],
+    const v = { mode: d.mode, postLandSecurity, conflictScan, postLandRepair: postLandRepairStatus(d.stateRoot), waiting: waitingRefusals(fileRefusalWaits(landHome(d.stateRoot))), slots: d.slots, holds: readHolds(d.stateRoot), landsLastHour: landedLastHour(d.now()), landedToday: rows.filter(r => r.event === 'landed' && r.at.startsWith(today)).map(r => r.pr), latest: [...latest.values()],
       ready: lt.ready ?? null, gateRefused: lt.gateRefused ?? null, orderBasis: lt.orderBasis ?? null, incidents: lt.incidents ?? null,
+      listIncomplete: lt.listIncomplete ?? null,
       lastSkipped: lt.skipped && typeof lt.lastSkipped?.why === 'string' ? lt.lastSkipped : null };
     const inc = v.incidents;
     emit(v, !!o.json, () => [`land graph · mode ${v.mode} · slots ${v.slots} · lands/h ${v.landsLastHour ?? '?'} (git first-parent) · landed today ${v.landedToday.length} · ready ${v.ready ?? '?'} · gate-refused ${v.gateRefused ?? '?'}`,
       ...(v.orderBasis ? [v.orderBasis] : []),
+      ...(v.listIncomplete ? [`last tick · ${v.listIncomplete}`] : []),
       ...(v.lastSkipped ? [`last tick skipped${v.lastSkipped.at ? ` (${v.lastSkipped.at})` : ''} · ${v.lastSkipped.why}`] : []),
       ...(v.postLandSecurity ? [v.postLandSecurity] : []), v.postLandRepair,
       ...(v.conflictScan ? [`conflict scan ${v.conflictScan.at} · unmeasured ${v.conflictScan.unmeasured.length}`, ...v.conflictScan.closeCandidates.map(c => `close candidate #${c.pr} @${c.head.slice(0, 12)} · ${c.evidence}`), ...v.conflictScan.unmeasured.map(u => `unmeasured #${u.pr} since ${u.since} · ${u.why}`)] : ['conflict scan · unmeasured']),
       ...(inc ? [`incidents · open ${inc.open} · overdue ${inc.overdue} · owner action ≤ clock ${inc.ownerActedRatio === null ? '-' : `${Math.round(inc.ownerActedRatio * 100)}%`} (${inc.acted}/${inc.acted + inc.expired})`] : []),
+      ...(v.waiting.length ? [`refused for a missing or old check, no repair cell yet · ${v.waiting.length}`, ...v.waiting] : []),
       ...Object.entries(v.holds).map(([pr, h]) => `HOLD #${pr} · ${h.reason} (${h.by})`),
       ...v.latest.map(r => `#${r.pr} @${r.head.slice(0, 12)} ${r.event === 'decision' ? r.action : r.event}${r.cls ? ` ${r.cls}` : ''} · ${r.why ?? ''}`)].join('\n'));
   }));
@@ -3977,7 +4002,7 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
         .finally(async () => (await import('../llm/acp-llm/route.js')).disposeAcpBrainPools().catch(() => { /* the exit hook reaps it */ }));
       // Existing review-waiver trigger. A bounded one-shot child keeps SSH off the review clock.
       if (!o.onlyWaiver && d.mode === 'live' && !d.synthetic && process.argv[1] &&
-          ((await import('../land-graph/machine-bundles.js')).bundlesPending(d.stateRoot) ||
+          ((await import('../land-graph/machine-live.js')).bundlesCanMove({ root: d.stateRoot, store: liveWinStore(d.stateRoot) }) ||
            (await import('../land-graph/win-receipt-runner.js')).pendingWindows(d.stateRoot).size)) {
         const child = spawn(process.execPath, [process.argv[1], '--config-dir', getElanousConfigDir(), 'land', 'win-receipt', 'run', '--once'],
           { detached: true, stdio: 'ignore' });
@@ -4067,10 +4092,7 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
       goalLine(await runGoal(deps().stateRoot, process.cwd(), { ...(o.goal ? { goal: readFileSync(o.goal, 'utf8') } : {}), ...(o.pr ? { pr: Number(o.pr) } : {}), ...(o.startedBy ? { startedBy: o.startedBy } : {}) }, !!o.repair), o.json);
     }));
   land.command('unhold <pr>').action((pr: string) => handle(() => {
-    // CLAUDE-OP-PROXY-IDENTITY — ELANOUS_TRACK=CLAUDE-OP: only the verified proxy session, audited ⊕ noticed to OP, and
-    // never over a JUD hold (the judiciary's veto stays the judiciary's). Other callers keep today's behavior.
     const claimed = (process.env.ELANOUS_TRACK ?? '').trim().toUpperCase();
-    if (claimed !== 'DIRECTOR' && directorHold(readHolds(deps().stateRoot)[String(Number(pr))])) throw new Error(`land unhold: #${pr} is held by DIRECTOR — only DIRECTOR ends that hold`);
     if (claimed === 'CLAUDE-OP') {
       const { resolveProxyActor, auditProxyRefusal } = require('../proxy/proxy-identity.js') as typeof import('../proxy/proxy-identity.js');
       const hold = readHolds(deps().stateRoot)[String(Number(pr))];
@@ -4080,11 +4102,19 @@ export function registerLandCommands(program: Command, deps: () => LandDeps = ()
       }
       const r = resolveProxyActor({ claimed, op: 'land-unhold', target: `#${pr}` });
       if (r.kind === 'refused') throw new Error(r.line);
-      // Conditional clear: a JUD hold set between the check and the clear is kept.
-      console.log(clearHold(deps().stateRoot, Number(pr), (h) => !/^JUD/i.test(h.by.trim())) ? `unhold #${pr}` : `#${pr} was not held (or is now a JUD hold)`);
-      return;
     }
-    console.log(clearHold(deps().stateRoot, Number(pr)) ? `unhold #${pr}` : `#${pr} was not held`);
+    // Check the current owner under the same lock as deletion, including after a concurrent replacement.
+    const actor = claimed === 'CLAUDE-OP' ? 'OP' : (process.env.ELANOUS_TRACK === undefined ? 'JUD' : claimed);
+    const cleared = clearHold(deps().stateRoot, Number(pr), h => {
+      if (!actor || h.by.trim().toUpperCase() !== actor) throw new Error(`land unhold: #${pr} is held by ${h.by} — only ${h.by} ends that hold`);
+      return true;
+    });
+    const { inheritedHold, noteLetGo } = require('../land-graph/inherited-hold.js') as typeof import('../land-graph/inherited-hold.js');
+    const from = () => inheritedHold(deps().stateRoot, { number: Number(pr) }, readHolds(deps().stateRoot), h => !!holdVerdict(h).block);
+    const had = from();
+    if (actor && (cleared || had)) noteLetGo(deps().stateRoot, Number(pr), actor);
+    const still = from();
+    console.log(`${cleared || (had && !still) ? `unhold #${pr}` : had ? `#${pr} is not let go` : `#${pr} was not held`}${still ? ` · ${still}: only that holder ends it` : had ? ` · with it: ${had}` : ''}`);
   }));
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   (require('./land-rail-watch-cli.js') as typeof import('./land-rail-watch-cli.js')).registerRailWatch(land);

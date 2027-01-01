@@ -3,7 +3,12 @@ yellow_bytes: 21474836480
 red_bytes: 10737418240
 orphan_grace_ms: 21600000
 dead_ttl_ms: 21600000
+short_disk_autopsy_ms: 86400000   # A failed body's copy stays elan-workdir.yaml#cleanup.autopsy_max_age_h; on a spot under its disk line (host-room.yaml#classes.spot.act_gb) this long. HQ tells the spot.
 upper_quota_bytes: 3221225472
 eviction_order: [snapshot, harvested, autopsy]
 # Ignored folders a build makes again. Any other ignored path (a .env, a result) keeps a finished mission folder.
 rebuildable_folders: [node_modules, .next, __pycache__]
+# Single files a run writes beside its checkout, by their whole path. Read only where HQ says so (host-room.yaml#ended_run_state_host).
+ended_run_files: [.elanous-child-liveness.hb, apps/pwa/tsconfig.bun-check.tsbuildinfo]
+# Exact rented-server hostnames allowed to save unpublished linked-worktree HEADs at HQ. Empty disables it.
+hq_save_hosts: []

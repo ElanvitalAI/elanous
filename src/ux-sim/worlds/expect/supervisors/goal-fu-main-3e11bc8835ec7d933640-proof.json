@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-3E11BC8835EC7D933640-PROOF": {
+      "expect": "green",
+      "reason": "Stale pregate receipts and unreachable hosts remain open while fresh reachable receipts satisfy at the real self-timer-watch entry point, and disabling the 7e3113d5 repair restores the pinned WATCH-PREGATE-RECEIPT-STALE-HOST-FALSE-DONE-2 acceptance failure.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

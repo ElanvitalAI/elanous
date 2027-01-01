@@ -13,6 +13,7 @@ import { winStore } from '../../../land-graph/win-real-machine.js';
 import { matchesRunnerBaseline, runMerged, runOnce, runnerJournal, runnerPolicy } from '../../../land-graph/win-receipt-runner.js';
 import { prlVmLock, prlVmLockScript, type CarrierSh } from '../../../land-graph/win-scenario-prlctl-transport.js';
 import type { SimWorldScenario } from '../types.js';
+import { fakeCarrierWith } from '../desktop/win-scenario-prlctl-transport.js';
 
 const CARRIER = 'carrier-sim';
 const VM = 'Windows 11 sim';   // ⑤ a name with spaces reaches prlctl as one quoted argument
@@ -73,6 +74,7 @@ export async function exerciseParallels(root: string, carrierReady = false) {
     const r = spawnSync('sh', ['-c', cmd], { encoding: 'utf8', env: { NODE_ENV: 'test' as const, PATH: carrierPath, HOME: carrierHome } });
     return { status: r.status, stdout: r.stdout ?? '' };
   };
+  const adaptiveCarrier = fakeCarrierWith(() => ({ status: 0, stdout: 'System-wide memory free percentage: 85%' }));
   const lockOpts = () => ({ run: prl(CARRIER), sh: carrier, dir: p.prl.lock_dir, ttlSec: p.prl.lock_ttl_sec });
   const remote = (cmd: 'ssh' | 'scp', argv: string[]) => {
     if (cmd === 'scp') {
@@ -80,7 +82,11 @@ export async function exerciseParallels(root: string, carrierReady = false) {
       for (const f of argv.slice(2, -1)) share.set(basename(f), readFileSync(f, 'utf8'));
     } else {
       assert.equal(argv[2], CARRIER);
-      if (argv.length === 4) return carrier(argv[3]!);   // the VM lock script (one shell string)
+      if (argv.length === 4) {
+        const command = argv[3]!;
+        return command.startsWith('# ELANOUS_ADAPTIVE_') || command.includes('memory_pressure')
+          ? adaptiveCarrier(command) : carrier(command);
+      }
       sshLog.push(argv.slice(3).join(' '));
       assert(['mkdir', 'rm'].includes(argv[3]!), 'ssh to a carrier is only the share folder');
     }
@@ -89,6 +95,11 @@ export async function exerciseParallels(root: string, carrierReady = false) {
   function prl(name: string) { return (args: string[]) => {
     assert.equal(name, CARRIER);
     const verb = args[0];
+    if (verb === 'list' && args.includes('-a') && args.includes('-j'))
+      return { status: 0, stdout: JSON.stringify([{ status: state }]) };
+    if (verb === 'list' && args.includes('-i') && args.includes('-j'))
+      return { status: 0, stdout: JSON.stringify([{ Hardware: { memory: { size: '16384Mb' }, cpu: { cpus: 6 } } }]) };
+    if (verb === 'set') return { status: state === 'stopped' ? 0 : 1, stdout: '' };
     const vm = verb === 'list' ? args[2] : args[1];   // list -i <vm>
     assert(vm === VM || vm === VM_UUID);
     if (verb === 'list') return { status: 0, stdout: `ID: ${VM_UUID}\nName: ${VM}\n` };
@@ -172,7 +183,7 @@ export async function exerciseParallels(root: string, carrierReady = false) {
   // C1 · revert → resume → tests → revert → suspended · receipt carries arch arm64 · concurrent request waits.
   reset();
   const ok = await runOnce({ ...args, pr: 203 });
-  assert.equal(ok.reason, 'pass');
+  assert.equal(ok.reason, 'pass', JSON.stringify(ok));
   assert.deepEqual(ops, ['switch', 'suspend', 'resume', 'exec:probe', 'exec:copy', 'exec:test', 'switch', 'suspend']);
   assert.equal(state, 'suspended');
   assert.equal(busyDuringRun, true);
@@ -220,6 +231,7 @@ export async function exerciseParallels(root: string, carrierReady = false) {
   // r1f ① · a lock whose age cannot be read (the carrier's `find` fails) is «unreadable»: a journaled failure now, never a silent wait.
   const fakeBin = join(root, 'fake-bin');
   mkdirSync(fakeBin, { recursive: true });
+  // ps1-encoding: not-ps1 fixture POSIX find executable
   writeFileSync(join(fakeBin, 'find'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   const held = prlVmLock({ vm: VM }, lockOpts());
   assert('unlock' in held);
@@ -256,7 +268,7 @@ export async function exerciseParallels(root: string, carrierReady = false) {
   assert(existsSync(runnerJournal(root)));
   suspendBreaks = false;
   if (carrierReady) {
-    stoppedBase = true; hosts[0]!.hq = true; reset();
+    stoppedBase = true; state = 'suspended'; hosts[0]!.hq = true; reset();
     const merged = { ...pass, number: 209, state: 'MERGED' as const };
     const measured = await runMerged(args, [merged]);
     assert.equal(measured[0]!.reason, 'pass');

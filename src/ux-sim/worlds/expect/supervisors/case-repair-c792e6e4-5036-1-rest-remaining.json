@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-C792E6E4-5036-1-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The HQ shipping path, real child-harness workers, and concurrent HQ publishes preserve kept commits without overwriting divergent work.",
+      "greenSince": "2026-12-28T10:00:00.000Z"
+    }
+  }
+}

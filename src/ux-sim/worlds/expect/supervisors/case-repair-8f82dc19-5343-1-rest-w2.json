@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-8F82DC19-5343-1-REST-W2": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Saved cuts and reports retain sanitized bounded death details and recognized machine reasons."
+    }
+  }
+}

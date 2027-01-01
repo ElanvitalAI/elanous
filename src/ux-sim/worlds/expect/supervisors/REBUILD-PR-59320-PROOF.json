@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-59320-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A bounded failed spot hold expires, keeps the spot out of service and records redacted diagnostics."
+    }
+  }
+}

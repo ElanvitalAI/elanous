@@ -1,4 +1,5 @@
 // Real desktop controls, terminal views, ACP client and shells; display and daemon transport are simulated.
+import { desktopButton } from './overview-render.js';
 import { readFileSync } from 'node:fs';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createRequire } from 'node:module';
@@ -76,15 +77,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const root = createRoot(dom.window.document.getElementById('root')!);
       const tick = async (ms = 120) => React.act(async () => { await new Promise((r) => setTimeout(r, ms)); });
       const click = async (text: string) => {
-        const button = [...dom.window.document.querySelectorAll('button')].find((b) => b.textContent === text);
+        const button = desktopButton(dom.window.document as never, text);
         if (!button) throw new Error(`Missing button ${text}`);
         await React.act(() => button.click());
+      };
+      // A split makes the place first and asks there what to open (#60586): the shell is chosen in the new place.
+      const pickShell = async () => {
+        const options = dom.window.document.querySelectorAll<HTMLElement>('[data-cell-kind="terminal"] [data-terminal-launcher-option="shell"]');
+        if (options.length !== 1) throw new Error(`One place asks what to open, saw ${options.length}`);
+        await React.act(() => options[0]!.click());
       };
       try {
         for (const how of ['button', 'key'] as const) for (const direction of ['right', 'down'] as const) {
           dom.window.localStorage.clear(); inputs.length = 0; spawned.length = 0;
           await React.act(() => root.render(React.createElement(DaemonContext.Provider, { value: { client, config: { baseUrl: 'http://device', token: '', provider: '' }, setConfig() {}, sessionId: 'session', setSessionId() {} } }, React.createElement(CellShell, { key: `${how}-${direction}`, desktopSpaces: true, children: 'Conversation', navigation: () => 'Sessions', Terminal: XtermView }))));
-          await tick(); await click('Terminal'); await click('Split'); await tick();
+          await tick(); await click('Terminal'); await click('Split'); await tick(); await pickShell(); await tick();
           const original = dom.window.document.querySelector<HTMLElement>('[data-cell-kind="terminal"]')?.dataset.cellSession ?? '';
           const originalHost = dom.window.document.querySelector('[data-cell-kind="terminal"] [data-xterm-host]');
           await React.act(() => { dom.window.dispatchEvent(new dom.window.Event('resize')); });
@@ -94,7 +101,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             const keys = mac ? { key: 'd', metaKey: true, shiftKey: direction === 'down' } : { key: direction === 'right' ? '=' : '-', altKey: true, shiftKey: true };
             await React.act(() => { dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { ...keys, bubbles: true })); });
           }
-          await tick(250);
+          await tick(); await pickShell(); await tick(250);
           const cells = [...dom.window.document.querySelectorAll<HTMLElement>('[data-cell-kind="terminal"]')];
           const ids = cells.map((cell) => cell.dataset.cellSession ?? '');
           const rects = cells.map((node) => [node.style.left, node.style.top, node.style.width, node.style.height]);

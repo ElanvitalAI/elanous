@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "roomPercent": 10,
+  "routes": {
+    "/design/docs": { "measuredInitialLoadBytes": 3215690 },
+    "/design": { "measuredInitialLoadBytes": 3430274 }
+  },
+  "viewers": {
+    "mermaid": { "marker": "[design] mermaid to drawing", "measuredChunkBytes": 23334 },
+    "pdf": { "marker": "pdfjs-dist/legacy/build/pdf.mjs", "measuredChunkBytes": 505407 },
+    "excalidraw": { "marker": "PKG_NAME:\"@excalidraw/excalidraw\"", "measuredChunkBytes": 166949 }
+  }
+}

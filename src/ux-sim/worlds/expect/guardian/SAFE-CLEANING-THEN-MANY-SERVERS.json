@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/SAFE-CLEANING-THEN-MANY-SERVERS": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Short servers are cleaned while a healthy server is left alone, and unsafe worktrees are kept.",
+      "seeds": [1, 2]
+    }
+  }
+}

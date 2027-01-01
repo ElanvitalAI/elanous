@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-OUR-AGENT-WORKS": {
+      "expect": "green",
+      "reason": "Live talk delegates one masked picture and task text to the existing subscription chat; state, completion and privacy are checked by the real doors.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

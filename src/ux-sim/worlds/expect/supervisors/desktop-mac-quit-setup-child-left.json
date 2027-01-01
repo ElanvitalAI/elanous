@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DESKTOP-MAC-QUIT-SETUP-CHILD-LEFT": {
+      "expect": "green",
+      "greenSince": "2026-12-28 DESKTOP-MAC-QUIT-SETUP-CHILD-LEFT",
+      "reason": "macOS auto-update keeps autoInstallOnAppQuit=false and applyOnQuit=false while holdInstall() (setupStepRunning) is true even when setupOpen() is false, and enables quit-time install once the setup child exits."
+    }
+  }
+}

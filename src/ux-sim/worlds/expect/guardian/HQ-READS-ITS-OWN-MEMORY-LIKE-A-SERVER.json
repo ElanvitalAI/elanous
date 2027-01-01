@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/HQ-READS-ITS-OWN-MEMORY-LIKE-A-SERVER": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The computer the guardian runs on reads its free memory with the same line as every server (on a Mac free, inactive and speculative pages), and a failed reading falls back to the old number."
+    }
+  }
+}

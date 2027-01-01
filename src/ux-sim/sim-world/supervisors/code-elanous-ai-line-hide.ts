@@ -15,13 +15,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const script = await build.outputs[0]!.text();
     const expected = {
       en: {
-        complete: 'Practice in Codex✓ WorkshopYour code is set up for Codex. Do the practice in the Codex desktop app.Codex · ✓ connectedModel · ✓ example/model3D tool · ✓ readyFully quit Codex and open it again so it reads the new settings.DisconnectOpen Codex',
-        incomplete: 'Practice in Codex✓ WorkshopYour code is set up for Codex. Do the practice in the Codex desktop app.Codex · ✗ not connected3D tool · ✗ not addedFully quit Codex and open it again so it reads the new settings.DisconnectOpen Codex',
+        complete: 'Practice in Codex✓ WorkshopYour code is set up for Codex. Do the practice in the Codex desktop app.Codex · ✓ connectedModel · ✓ example/model3D tool · ✓ readyFully quit Codex and open it again so it reads the new settings.DisconnectOpen PavilionOpen Codex',
+        incomplete: 'Practice in Codex✓ WorkshopYour code is set up for Codex. Do the practice in the Codex desktop app.Codex · ✗ not connected3D tool · ✗ not addedFully quit Codex and open it again so it reads the new settings.DisconnectOpen PavilionOpen Codex',
         error: 'Could not preview the code. Try again.',
       },
       ko: {
-        complete: 'Codex 에서 실습하기✓ Workshop코드가 Codex 에 연결됐어요. 실습은 Codex 데스크톱 앱에서 하세요.Codex · ✓ 연결됨모델 · ✓ example/model3D 도구 · ✓ 준비됨Codex 를 완전히 종료한 뒤 다시 열어야 새 설정을 읽어요.연결 해제Codex 열기',
-        incomplete: 'Codex 에서 실습하기✓ Workshop코드가 Codex 에 연결됐어요. 실습은 Codex 데스크톱 앱에서 하세요.Codex · ✗ 연결 안 됨3D 도구 · ✗ 추가 안 됨Codex 를 완전히 종료한 뒤 다시 열어야 새 설정을 읽어요.연결 해제Codex 열기',
+        complete: 'Codex 에서 실습하기✓ Workshop코드가 Codex 에 연결됐어요. 실습은 Codex 데스크톱 앱에서 하세요.Codex · ✓ 연결됨모델 · ✓ example/model3D 도구 · ✓ 준비됨Codex 를 완전히 종료한 뒤 다시 열어야 새 설정을 읽어요.연결 해제파빌리온 열기Codex 열기',
+        incomplete: 'Codex 에서 실습하기✓ Workshop코드가 Codex 에 연결됐어요. 실습은 Codex 데스크톱 앱에서 하세요.Codex · ✗ 연결 안 됨3D 도구 · ✗ 추가 안 됨Codex 를 완전히 종료한 뒤 다시 열어야 새 설정을 읽어요.연결 해제파빌리온 열기Codex 열기',
         error: 'Could not preview the code. Try again.',
       },
     } as const;

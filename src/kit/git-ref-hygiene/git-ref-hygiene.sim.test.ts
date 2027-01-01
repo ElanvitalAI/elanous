@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { convergeGitHost } from './host.js';
@@ -127,6 +127,40 @@ test('Guardian converges a wide fetch while protecting open PR heads and recent 
   }
 });
 
+test('a fetch that is cut off leaves no program of its own behind, and one that ends in time says what it said before', () => {
+  const home = mkdtempSync(join(tmpdir(), 'git-hygiene-cut-')), { PATH } = process.env, child = join(home, 'child');
+  const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  let left = 0;
+  try {
+    const shipped = withoutWait(), spec = { paths: ['repo'], open_prs: false, ref_budget: 300 };
+    const policy = { ...shipped, repos: { repo_root: spec }, transport: { ...shipped.transport, command_timeout_ms: 3000 } };   // not-policy: a short limit for this scene
+    const origin = join(home, 'origin.git'), repo = join(home, 'repo'), bin = join(home, 'bin'), real = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+    mkdirSync(bin); git(home, 'init', '-q', '--bare', '--initial-branch', 'main', origin); git(home, 'init', '-q', '--initial-branch', 'main', repo);
+    git(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', 'commit', '-q', '--allow-empty', '-m', 'Base');
+    git(repo, 'remote', 'add', 'origin', origin); git(repo, 'push', '-q', 'origin', 'main');
+    // The program below the fetch goes on without its parent, as index-pack does once it has everything.
+    const fetchWaits = 'for a; do [ "$a" = fetch ] && { sleep 300 & echo $! > "' + child + '"; wait; }; done';
+    writeFileSync(join(bin, 'git'), `#!/bin/sh\n${fetchWaits}\nexec "${real}" "$@"\n`, { mode: 0o755 });
+    process.env.PATH = `${bin}:${PATH}`;
+    const [cut] = convergeGitHost(policy, Date.now(), home);
+    expect(cut).toMatchObject({ status: 'error', incident: expect.stringContaining('ETIMEDOUT') });
+    left = Number(readFileSync(child, 'utf8'));
+    expect(left).toBeGreaterThan(1);
+    for (let i = 0; i < 40 && alive(left); i++) Bun.sleepSync(50);
+    expect(alive(left)).toBe(false);
+    process.env.PATH = PATH; rmSync(child);
+    const [whole] = convergeGitHost(policy, Date.now(), home);
+    expect(whole).toMatchObject({ status: 'ok' });
+    git(repo, 'remote', 'set-url', 'origin', join(home, 'gone.git'));
+    expect(convergeGitHost(policy, Date.now(), home)[0]).toMatchObject({ status: 'error', incident: expect.stringContaining('failed (128)') });
+    expect(existsSync(child)).toBe(false);
+  } finally {
+    process.env.PATH = PATH;
+    if (left > 1 && alive(left)) process.kill(left);
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 30_000);
+
 test('the Guardian heartbeat routes every hygiene outcome into its pulse', () => {
   const path = join(import.meta.dir, '../../../graphs/triggers/guardian.yaml');
   const graph = parseGraphTemplateYaml(readFileSync(path, 'utf8'), path);
@@ -249,6 +283,9 @@ test('GIT-REF-HYGIENE-NARROW: a name goes only after five days, only when GitHub
     expect(refList(managed)).toEqual(expect.arrayContaining([...old, ...stay]));
     // looking says what would go and changes nothing
     expect(convergeGitHost(policy, now + 8 * day, home, {}, true)[0]).toMatchObject({ deleted: old.slice(0, 2), unconfirmed: 1 });
+    expect(JSON.parse(readFileSync(join(managed, '.git', 'elanous-git-hygiene-preview.json'), 'utf8'))).toEqual([
+      { name: 'refs/remotes/origin/a', oid: base }, { name: 'refs/remotes/origin/b', oid: base },
+    ]);
     expect(refList(managed)).toEqual(expect.arrayContaining([...old, ...stay]));
     expect(convergeGitHost(policy, now + 8 * day, home)[0]).toMatchObject({ status: 'ok', deleted: old.slice(0, 2), unconfirmed: 1 });
     expect(convergeGitHost(policy, now + 9 * day, home)[0]).toMatchObject({ status: 'ok', deleted: old.slice(2) }); // the limit left it for the next day

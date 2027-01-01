@@ -2,11 +2,18 @@ locales:
   en:
     edit.undo: Undo
     edit.redo: Redo
+    edit.undone: The last change was taken back.
+    edit.redone: The change was made again.
     edit.badCount: Choose between one and the allowed number of steps.
     edit.missingType: Choose an edit action.
     edit.sizeRequired: Enter the width, depth and height.
     edit.badSize: The booth size is outside the allowed range.
     edit.badLight: Choose an available lighting preset.
+    edit.badForm: 'Choose a form: row, corner, end or island.'
+    edit.badCounter: Say whether the counter stands (true) or not (false).
+    edit.badFloor: 'Choose a floor: oak, carpet or concrete.'
+    edit.badWallFinish: 'Choose a wall: matt, fabric or wood.'
+    edit.badSurroundings: 'Choose what stands around the booth: hall, studio or plain.'
     edit.badView: Choose a corner, front or top view.
     edit.badPanel: Choose an existing panel.
     edit.emptyText: Enter text for the panel.
@@ -27,11 +34,18 @@ locales:
   ko:
     edit.undo: 되돌리기
     edit.redo: 다시 하기
+    edit.undone: 방금 한 것을 되돌렸어요.
+    edit.redone: 되돌린 것을 다시 했어요.
     edit.badCount: 허용된 범위 안에서 편집 단계를 선택하세요.
     edit.missingType: 편집 동작을 선택하세요.
     edit.sizeRequired: 너비와 깊이, 높이를 입력하세요.
     edit.badSize: 부스 크기가 허용 범위를 벗어났어요.
     edit.badLight: 사용할 수 있는 조명을 선택하세요.
+    edit.badForm: 부스 형태는 일자형, 코너형, 반독립형, 독립형 가운데 하나입니다.
+    edit.badCounter: 카운터를 둘지(true) 뺄지(false) 알려 주세요.
+    edit.badFloor: 바닥은 참나무 마루, 카펫, 광택 콘크리트 가운데 하나입니다.
+    edit.badWallFinish: 벽은 무광 패널, 천, 밝은 나무 가운데 하나입니다.
+    edit.badSurroundings: 주변은 전시장, 스튜디오, 없음 가운데 하나입니다.
     edit.badView: 모서리, 정면 또는 위쪽 보기를 선택하세요.
     edit.badPanel: 기존 패널을 선택하세요.
     edit.emptyText: 패널에 넣을 글자를 입력하세요.

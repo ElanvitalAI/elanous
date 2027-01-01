@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-ED655B57A5C8B85441F045B6-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The release graph executes the checklist after cutoff and blocks the costly gate on checklist failure."
+    }
+  }
+}

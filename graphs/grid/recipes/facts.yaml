@@ -1,0 +1,25 @@
+schema: grid-envelope@1
+kind: facts
+verb: research
+gives: data
+do: |
+  Gather the requested public facts with a source and date for each value.
+  Record "not found" when a value is missing. Respect each source's per-minute limit.
+done:
+  - id: D1
+    text: Every fact value records a non-empty source and date.
+  - id: D2
+    text: Any empty or missing fact value records "not found".
+inputs: []
+write: []
+skills: []
+brain: fast
+limits:
+  minutes: 30
+  gb: 4
+  tries: 2
+result: 'JSON array of {id, value, source, date} per query'
+never:
+  - Do not omit source or date.
+  - Do not exceed the source per-minute rate limit.
+ask: captain

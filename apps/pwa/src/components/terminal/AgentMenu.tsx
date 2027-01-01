@@ -9,9 +9,9 @@ import { useEffect, useRef } from 'react';
 import { LauncherIcon } from '@/components/terminal/LauncherIcon';
 import { launcherLine, useWords } from '@/lib/screen-words';
 import { sshLauncher } from '../../../../../src/maturity/ssh-launchers';
-import { menuKeyPick, type DesktopTerminalLauncherStatus } from '@/lib/terminal-pane-tree';
+import { menuKeyPick, numberedLaunchers, type DesktopTerminalLauncherStatus } from '@/lib/terminal-pane-tree';
 
-export function AgentMenu({ launchers, defaultId, onPick, onClose, label = 'New terminal with' }: {
+export function AgentMenu({ launchers: all, defaultId, onPick, onClose, label = 'New terminal with' }: {
   launchers: readonly DesktopTerminalLauncherStatus[];
   defaultId: string | null;
   onPick: (id: string) => void;
@@ -20,6 +20,8 @@ export function AgentMenu({ launchers, defaultId, onPick, onClose, label = 'New 
 }) {
   const t = useWords();
   // The other computers are in the new pane's own list; here only the one Enter would open.
+  const local = numberedLaunchers(all.filter((launcher) => !sshLauncher(launcher.id)));
+  const launchers = [...local, ...all.filter((launcher) => sshLauncher(launcher.id)).map((launcher) => ({ ...launcher, key: '' }))];
   const shown = launchers.filter((launcher) => !sshLauncher(launcher.id) || launcher.id === defaultId);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => { ref.current?.focus?.(); }, []);
@@ -66,7 +68,7 @@ export function AgentMenu({ launchers, defaultId, onPick, onClose, label = 'New 
           <span className="font-medium">{launcher.label}</span>
           {!launcher.installed && <span className="truncate text-[11px] text-muted-foreground" title={launcher.install}>{t('Install: {line}', { line: launcher.install ?? '' })}</span>}
           {launcher.installed && launcher.signedIn === false && <span className="truncate text-[11px] text-amber-600">{launcherLine(launcher, t)}</span>}
-          <span className="ml-auto flex shrink-0 items-center gap-1 text-[10px] text-muted-foreground">
+          <span className="ml-auto flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground">
             {launcher.id === defaultId && <span>⏎</span>}
             {launcher.key && <kbd className="rounded border border-border px-1 font-mono">{launcher.key}</kbd>}
           </span>

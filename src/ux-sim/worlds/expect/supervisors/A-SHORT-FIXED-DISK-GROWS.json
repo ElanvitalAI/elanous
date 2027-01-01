@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-SHORT-FIXED-DISK-GROWS": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "A fixed rented server that stays short of disk after its clean-up gets 100 GB more, up to 300, by name only and one server a pass. Nothing is bought, restarted or deleted."
+    }
+  }
+}

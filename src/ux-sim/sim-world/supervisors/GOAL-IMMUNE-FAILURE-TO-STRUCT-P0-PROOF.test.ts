@@ -11,7 +11,7 @@ test('repeat failure raises one linked structural P0 cell, below threshold none'
 });
 
 test('failed board write leaves the row unmarked and the next sweep retries once', () => {
-  expect(repeatToStructureEdges()).toEqual({ threw: true, unmarked: true, retried: 1, again: 0 });
+  expect(repeatToStructureEdges()).toEqual({ failed: 0, error: 'Error: board down', unmarked: true, retried: 1, again: 0 });
 });
 
 test('closed rows are never promoted', () => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-UPDATE-ALL-RETIRED-OP-SEAT-BATON-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 UPDATE-ALL-RETIRED-OP-SEAT-BATON",
+      "reason": "Repeated retired OP listings produce no targets or baton calls. A live OP still reports an unhealthy acting seat."
+    }
+  }
+}

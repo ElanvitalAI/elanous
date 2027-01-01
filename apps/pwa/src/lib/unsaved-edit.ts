@@ -5,8 +5,10 @@
 // CLOSE-ASKS-WHEN-UNSURE — every page also watches the text a person types in it, so a screen whose author wrote no line still asks;
 // a frame that cannot say (another origin, a page without the watch) is not known to be safe, so it asks too.
 import { useEffect } from 'react';
+import { BEFORE_UPDATE, UNSAVED_CHECK_EVENT } from './unsaved-check';
 
-export const UNSAVED_CHECK_EVENT = 'elanous:unsaved-check';
+export { BEFORE_UPDATE, UNSAVED_CHECK_EVENT };
+const KEPT = '[data-draft-kept], .xterm';
 const WATCHED = '__elanousTypedTextWatched';
 
 export function useUnsavedEdit(unsaved: boolean): void {
@@ -38,7 +40,9 @@ export function watchTypedText(target: Window): () => void {
   const typed = new Set<Element>();
   const input = (event: Event) => { const field = event.target as Element | null; if (field?.tagName && textOf(field) !== null) typed.add(field); };
   const check = (event: Event) => {
+    const comesBack = (event as CustomEvent).detail === BEFORE_UPDATE;
     for (const field of typed) {
+      if (comesBack && field.closest(KEPT)) continue;
       if (!field.isConnected) { typed.delete(field); before.delete(field); continue; }
       if ((textOf(field) ?? '').trim() !== (before.get(field) ?? '').trim()) { event.preventDefault(); return; }
     }

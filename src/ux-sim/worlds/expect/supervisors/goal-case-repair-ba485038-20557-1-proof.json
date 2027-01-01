@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-BA485038-20557-1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 CASE-REPAIR-BA485038-20557-1",
+      "reason": "A deep mismatch in the wind-down proof reaches the kernel summary with its check and both values."
+    }
+  }
+}

@@ -2,10 +2,13 @@
 // moved verbatim out of meta-api.ts so sibling handlers import the gate without the router. meta-api.ts re-exports it.
 import type { Later } from '../../members/later.js';
 import { matchTempToken } from '../../auth/temp-tokens.js';
+import { matchPhoneKey } from '../../auth/phone-keys.js';
+import { requestDevice } from './request-device.js';
 import { matchSetupBearer } from '../../auth/setup-link-tokens.js';
 import { isSameOriginRequest, isTrustedSameOriginPeer } from '../../boot/check-same-origin.js';
 import { record as recordAuthTrace } from './auth-trace.js';
 import { jsonResponse } from './json-response.js';
+import { cameFromOutside, outsideAllowed } from '../../hq-door/outside.js';
 /** The slice of MetaApiOpts the auth gate reads. Structural, so a full MetaApiOpts (meta-api-opts.ts) passes as-is —
  *  and this leaf never imports the option bag, whose field types (session history · tool surface · intake store …)
  *  sit inside the import tangle. */
@@ -26,6 +29,8 @@ type AuthReason =
   | 'relay-host-webchat-session'
   | 'setup-bearer'
   | 'setup-scope-denied'
+  | 'hq-outside'
+  | 'hq-outside-denied'
   | 'no-bearer-configured'
   | 'missing-auth-header'
   | 'bearer-length-mismatch'
@@ -44,6 +49,7 @@ function publicAuthFailureReason(reason: AuthReason): PublicAuthFailureReason {
     case 'untrusted-same-origin-peer':
     case 'bearer-length-mismatch':
     case 'bearer-mismatch':
+    case 'hq-outside-denied':
       return 'invalid-bearer';
     default:
       throw new Error(`Cannot create an auth failure response for ${reason}`);
@@ -142,6 +148,9 @@ export function relayHostWebChatMember(req: Request, opts: MetaAuthOpts): string
 }
 
 function decideAuth(req: Request, opts: MetaAuthOpts): { ok: boolean; reason: AuthReason } {
+  // HQ-OUTSIDE — the key of the headquarters' outside door opens its written list and nothing else, whatever else the request says of itself and
+  // also where this computer asks nobody for a key.
+  if (cameFromOutside(req)) return outsideAllowed(req) ? { ok: true, reason: 'hq-outside' } : { ok: false, reason: 'hq-outside-denied' };
   if (opts.noAuth) return { ok: true, reason: 'noauth' };
   const offered = req.headers.get('authorization');
   if (offered?.startsWith('Bearer elsb_')) {
@@ -193,6 +202,8 @@ function decideBearer(req: Request, opts: MetaAuthOpts, peerRejected = false): {
   const offered = auth.slice('Bearer '.length).trim();
   // 단기 소유자 토큰(`elanous token issue` · 해시·만료 대조) — 소유자 토큰과 같은 권한 · 수명만 짧다.
   if (offered.startsWith('elt_') && matchTempToken(offered)) return { ok: true, reason: 'temp-token' };
+  // A phone of the person: its own key, good for what the person can do here, and ended alone.
+  if (matchPhoneKey(offered, { device: requestDevice(req) })) return { ok: true, reason: 'temp-token' };
   if (offered.length !== token.length) return { ok: false, reason: 'bearer-length-mismatch' };
   let diff = 0;
   for (let i = 0; i < offered.length; i += 1) {
@@ -208,6 +219,7 @@ function decideBearer(req: Request, opts: MetaAuthOpts, peerRejected = false): {
  * token is still reported as same-origin — write paths that must not trust same-origin alone
  * (graph approvals) ask this instead. Returns the credential kind, or undefined if none matched. */
 export function bearerCredential(req: Request, opts: MetaAuthOpts): 'noauth' | 'bearer-match' | 'temp-token' | undefined {
+  if (cameFromOutside(req)) return undefined;
   if (opts.noAuth) return 'noauth';
   const decision = decideBearer(req, opts);
   return decision.ok && (decision.reason === 'bearer-match' || decision.reason === 'temp-token') ? decision.reason : undefined;
@@ -252,6 +264,13 @@ export function checkAuth(req: Request, opts: MetaAuthOpts): boolean {
 export function ownerCredentialAuth(req: Request): boolean {
   const reason = authDecisions.get(req)?.reason;
   return reason === 'bearer-match' || reason === 'temp-token' || reason === 'same-origin';
+}
+
+/** Did the preceding `checkAuth` pass on a KEY of the owner (bearer · short owner token)? A page that only comes from
+ *  this origin does not count: a made app's page in the same browser comes from it too. */
+export function ownerKeyAuth(req: Request): boolean {
+  const reason = authDecisions.get(req)?.reason;
+  return reason === 'bearer-match' || reason === 'temp-token';
 }
 
 /** Return the safe public reason for a preceding failed `checkAuth` call.

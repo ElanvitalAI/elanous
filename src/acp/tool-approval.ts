@@ -7,7 +7,9 @@ import { createStudioRegistry } from '../kit/studio-mcp/registry.js';
 // S) world shows one approval journey shape in the PWA for both origins.
 import { debug } from '../debug/log.js';
 import type { AcpApprovalDecision, AcpTurnContext } from './server.js';
-import { recordAcpToolApproval } from '../nexus/api/approval-journey.js';
+import { isLookOnlyCall } from './look-only-command.js';
+import { canLose } from './ask-in-words.js';
+import { isAcpApprovalChoice, recordAcpToolApproval } from '../nexus/api/approval-journey.js';
 import { isPaidStudioTool, studioCommandPrice, studioToolCommand } from '../kit/studio-mcp/paid-policy.js';
 
 /** Visible permission-card title: never imply an unknown price is free. */
@@ -26,7 +28,7 @@ export function acpApprovalTitle(toolName: string, args?: Record<string, unknown
  * One list, here, because the daemon catalog has no read-only/mutating flag. */
 const ACP_APPROVAL_TOOLS = new Set([
   'write', 'edit', 'multiedit', 'notebookedit', 'applypatch', 'apply_patch', 'patch',
-  'bash', 'shell', 'runshell', 'exec_command',
+  'bash', 'shell', 'runshell', 'powershell', 'exec_command',
   'ptyshellstart', 'ptyshellsend', 'webterminalinput',
   'delegate_code_agent',
 ]);
@@ -72,7 +74,7 @@ export function createAcpSessionApprovalPolicy(): {
 } {
   const alwaysAllowed = new Map<string, Set<string>>();
   const sessionGenerations = new Map<string, number>();
-  const observe = (event: 'requested' | 'decided' | 'timeout' | 'remembered', sessionId: string, tool: string, outcome?: string) => {
+  const observe = (event: 'requested' | 'decided' | 'timeout' | 'remembered' | 'look-only', sessionId: string, tool: string, outcome?: string) => {
     // Tool arguments are deliberately not logged.
     debug.log('acp.approval', event, { sessionId, tool, ...(outcome !== undefined ? { outcome } : {}) });
   };
@@ -85,11 +87,17 @@ export function createAcpSessionApprovalPolicy(): {
     requestApproval: AcpTurnContext['requestApproval'],
     rejectedThisTurn?: Set<string>,
   ): Promise<AcpToolApprovalResult> => {
+      if (!request.mcpAsk && !request.plain && isLookOnlyCall(request.toolName, request.toolArgs)) {
+        observe('look-only', sessionId, request.toolName);
+        return { allowed: true };
+      }
       if (rejectedThisTurn?.has(request.toolName)) {
         debug.log('acp.approval', 'repeat-denied', { sessionId, tool: request.toolName });
         return { allowed: false, reason: 'rejected' };
       }
-      const everyTime = isPaidStudioTool(request.toolName) || request.mcpAsk?.every === true;
+      // A question in words (a key place, a change) is asked whatever was allowed «always» before, and is not remembered.
+      const everyTime = isPaidStudioTool(request.toolName) || request.mcpAsk?.every === true || !!request.plain
+        || canLose(request.toolName, request.toolArgs); // a delete is never «always»
       if (!everyTime && alwaysAllowed.get(sessionId)?.has(request.toolName)) {
         observe('remembered', sessionId, request.toolName, 'allow-always');
         return { allowed: true };
@@ -103,7 +111,11 @@ export function createAcpSessionApprovalPolicy(): {
         observe('decided', sessionId, request.toolName, 'error');
         return { allowed: false, reason: 'error' };
       }
-      recordAcpToolApproval(sessionId, request.toolName, decision);
+      try { recordAcpToolApproval(sessionId, request.toolName, decision); }
+      catch {
+        debug.log('acp.approval', 'audit-unavailable', { sessionId, tool: request.toolName }, { level: 'warn' });
+        return { allowed: false, reason: 'error' };
+      }
       observe(decision === 'timeout' ? 'timeout' : 'decided', sessionId, request.toolName, decision);
       if (generation !== (sessionGenerations.get(sessionId) ?? 0)) return { allowed: false, reason: 'cancelled' };
       if (decision === 'allow-always' && !everyTime) {
@@ -115,16 +127,16 @@ export function createAcpSessionApprovalPolicy(): {
         tools.add(request.toolName);
         request.mcpAsk?.remember();
       }
-      if (decision === 'allow-once' || decision === 'allow-always' || decision.startsWith('choice:')) return { allowed: true };
+      if (decision === 'allow-once' || decision === 'allow-always' || isAcpApprovalChoice(decision)) return { allowed: true };
       if (decision === 'deny-once' || decision === 'deny-always') rejectedThisTurn?.add(request.toolName);
       return {
         allowed: false,
-        reason: decision === 'timeout' ? 'timeout' : decision === 'cancelled' ? 'cancelled' : 'rejected',
+        reason: decision === 'timeout' ? 'timeout' : decision === 'cancelled' ? 'cancelled' : decision === 'deny-once' || decision === 'deny-always' ? 'rejected' : 'error',
       };
   };
   return {
     async resolve(sessionId, request, requestApproval, rejectedThisTurn) {
-      if (!request.mcpAsk && !requiresAcpToolApproval(request.toolName)) return { allowed: true };
+      if (!request.mcpAsk && !request.plain && !requiresAcpToolApproval(request.toolName)) return { allowed: true }; // a question in words is always put
       if (!rejectedThisTurn) return decide(sessionId, request, requestApproval);
       let inflight = turnInflight.get(rejectedThisTurn);
       if (!inflight) {

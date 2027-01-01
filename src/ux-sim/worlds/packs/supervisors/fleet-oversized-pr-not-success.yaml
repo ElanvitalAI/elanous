@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: FLEET-OVERSIZED-PR-NOT-SUCCESS, module: src/ux-sim/sim-world/supervisors/fleet-oversized-pr-not-success.ts }

@@ -31,6 +31,86 @@ export const hostSeenPath = (stateRoot: string): string => join(home(stateRoot),
 export const clampWatchPath = (stateRoot: string): string => join(home(stateRoot), 'clamp-watch.json');
 export const worldActionsPath = (stateRoot: string): string => join(home(stateRoot), 'world-actions.jsonl');
 
+/**
+ * The only cross-door input to the spot fleet.  Capacity producers append an
+ * ask here; the spot graph is the sole consumer that may turn an ask into a
+ * VM.  Keeping this as rows (rather than a last-writer-wins JSON file) matters
+ * when KPI capacity and fleet-conductor ask in the same minute.
+ */
+export interface SpotLaunchRequestRow {
+  readonly v: 1;
+  readonly id: string;
+  readonly at: string;
+  readonly source: string;
+  readonly extra: number;
+  readonly why: string;
+  readonly until: string;
+  readonly minMemGb?: number;
+}
+export const spotRequestRowsPath = (resRoot: string): string => join(resRoot, 'spot-workers', 'requests.jsonl');
+/** Short alias used by doors and tests. */
+export const spotRequestPath = spotRequestRowsPath;
+const spotAskProjectionPath = (resRoot: string): string => join(resRoot, 'kpi-capacity', 'spot-ask.json');
+
+export function appendSpotLaunchRequest(resRoot: string, row: Omit<SpotLaunchRequestRow, 'v'> & { v?: 1 }): SpotLaunchRequestRow {
+  if (!resRoot || !row.id || !row.source || !Number.isSafeInteger(row.extra) || row.extra < 1 || !Number.isFinite(Date.parse(row.at)) || !Number.isFinite(Date.parse(row.until))) {
+    throw new Error('spot launch request is invalid');
+  }
+  const out: SpotLaunchRequestRow = { v: 1, ...row };
+  const path = spotRequestRowsPath(resRoot);
+  mkdirSync(dirname(path), { recursive: true });
+  appendFileSync(path, `${JSON.stringify(out)}\\n`);
+  // Compatibility projection for the existing spot graph reader. It is a
+  // demand view only; no other door may call a spot actuator. Always project
+  // the coalesced maximum, never whichever producer happened to write last.
+  const chosen = coalesceSpotLaunchRequests(readSpotLaunchRequests(resRoot, new Date(out.at)));
+  if (chosen) writeJson(spotAskProjectionPath(resRoot), { at: chosen.at, extra: chosen.extra, why: chosen.why, until: chosen.until, source: chosen.source });
+  return out;
+}
+
+/** Read live rows, ignoring a torn/invalid line.  The graph decides the max ask, never the sum of competing doors. */
+export function readSpotLaunchRequests(resRoot: string, now = new Date()): SpotLaunchRequestRow[] {
+  const path = spotRequestRowsPath(resRoot);
+  if (!existsSync(path)) return [];
+  const out: SpotLaunchRequestRow[] = [];
+  for (const line of readFileSync(path, 'utf8').split('\\n')) {
+    try {
+      const row = JSON.parse(line) as Partial<SpotLaunchRequestRow>;
+      if (row.v !== 1 || typeof row.id !== 'string' || typeof row.at !== 'string' || typeof row.until !== 'string' || typeof row.source !== 'string' || typeof row.why !== 'string' || typeof row.extra !== 'number' || !Number.isSafeInteger(row.extra) || row.extra < 1) continue;
+      if (Date.parse(row.until) <= now.getTime() || Date.parse(row.at) > now.getTime()) continue;
+      const consumed = new Set(readJson<string[]>(`${path}.consumed`, []));
+      if (consumed.has(row.id)) continue;
+      out.push(row as SpotLaunchRequestRow);
+    } catch { /* one damaged row must not hide other doors' asks */ }
+  }
+  return out;
+}
+
+/** One spot decision for a time window: competing asks are demand evidence, not additive launches. */
+export function coalesceSpotLaunchRequests(rows: readonly SpotLaunchRequestRow[]): SpotLaunchRequestRow | null {
+  if (!rows.length) return null;
+  return [...rows].sort((a, b) => b.extra - a.extra || Date.parse(b.at) - Date.parse(a.at) || a.id.localeCompare(b.id))[0] ?? null;
+}
+
+/** Consume one decision window once; the graph calls this immediately before its launch node. */
+export function consumeSpotLaunchRequests(resRoot: string, now = new Date()): SpotLaunchRequestRow | null {
+  const rows = readSpotLaunchRequests(resRoot, now);
+  const chosen = coalesceSpotLaunchRequests(rows);
+  if (!chosen) return null;
+  const path = spotRequestRowsPath(resRoot);
+  const consumed = new Set(readJson<string[]>(`${path}.consumed`, []));
+  // One graph tick is one decision. Consume every live ask in the window, not
+  // just the winning row, otherwise the next tick would launch the loser too.
+  for (const row of rows) consumed.add(row.id);
+  writeJson(`${path}.consumed`, [...consumed]);
+  return chosen;
+}
+
+/** Stable request identity for a producer's current decision window. */
+export function spotLaunchRequestId(source: string, at: string): string {
+  return `spot:${source}:${at.slice(0, 16)}`;
+}
+
 /** Remember the newest time a probe reached each host (the pulse's own probes). */
 export function recordSeen(stateRoot: string, probes: ReadonlyArray<{ host: string; reachable: boolean }>, at: string): Record<string, string> {
   const seen = readJson<Record<string, string>>(hostSeenPath(stateRoot), {});
@@ -303,9 +383,9 @@ export function judgeActs(stateRoot: string, stillOffered: (a: string, t: string
 /** The board shares HEAL's decision; a missing policy is a preview, including on an older host. */
 export function diskReclaimDoor(root: string, door: import('./world-rows.js').DoorAction, vars: Readonly<Record<string, string>>,
   forbid: readonly string[], exec: DoorExec = liveDoorExec, room?: import('../../guardian/host-room.js').RoomPolicy | null) {
-  const { cleanDecision, loadRoomPolicy } = require('../../guardian/host-room.js') as typeof import('../../guardian/host-room.js');
+  const { cleanDecisionByName, loadRoomPolicy } = require('../../guardian/host-room.js') as typeof import('../../guardian/host-room.js');
   if (room === undefined) { try { room = loadRoomPolicy(root); } catch { room = null; } }
-  const decision = cleanDecision(room, vars.target ?? '');
+  const decision = cleanDecisionByName(room, vars.target ?? '');
   const steps = door.steps.map(step => ({ ...step, argv: step.argv.map(arg => decision.allowed && arg.includes(' hand workspace gc --worktrees')
     ? arg.replace('--worktrees', `--worktrees --last --detach --allowed-by ${decision.value}`) : arg) }));
   let answer = '';

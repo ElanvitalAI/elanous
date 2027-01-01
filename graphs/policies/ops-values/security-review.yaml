@@ -1,0 +1,2 @@
+keys:
+  security-review.yaml#post_land_review.settlement_per_tick: { type: int, min: 0, max: 200, owner: TC, reach: headquarters }

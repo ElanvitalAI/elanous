@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-51487-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27 REBUILD-PR-51487",
+      "reason": "A ledger decision plans before acquiring a held lock, rechecks a concurrent world row, and preserves complete and incomplete last-line boundaries."
+    }
+  }
+}

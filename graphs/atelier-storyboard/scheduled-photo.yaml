@@ -8,7 +8,7 @@ cap: L3
 entry: storyboard
 terminal: [ done, failed ]
 nodes:
-  - { id: storyboard, type: capability, requires: 'atelier.storyboard-scheduled-photo@1', max_visits: 1 }
+  - { id: storyboard, type: capability, requires: 'atelier.storyboard-scheduled-photo@1', with: { photo: "$input.photo", contentHash: "$input.contentHash" }, max_visits: 1 }
   - { id: done, type: gate, max_visits: 1 }
   - { id: failed, type: gate, max_visits: 1 }
 edges:

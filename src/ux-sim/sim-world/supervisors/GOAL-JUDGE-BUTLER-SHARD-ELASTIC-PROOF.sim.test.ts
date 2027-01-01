@@ -65,13 +65,13 @@ test('a revert between the first sign checkpoint and tick completion retains the
     await signing;
     const final = w.memory.readState();
     const id = first.id;
-    expect(checkpoint.signedFp?.[id]).toBeTruthy();
+    expect(checkpoint.signedFp?.[id]).toBe('#43000@000000000000 43000-000000000000-sim focused 1/0');
     expect(decision.reversed[id]).toBeTruthy();
     for (const state of [decision, final]) {
       expect(state.signed[id]).toBe(checkpoint.signed[id]);
       expect(state.signedFp?.[id]).toBe(checkpoint.signedFp?.[id]);
       expect(state.reversed[id]).toBe(decision.reversed[id]);
-      expect(state.vetoFp?.[id]).toBe(checkpoint.signedFp?.[id]);
+      expect(state.vetoFp?.[id]).toBe('undo:["#43000@000000000000 43000-000000000000-sim focused 1/0",""]');
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

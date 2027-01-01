@@ -6,7 +6,7 @@
 //   S4 back to normal: two ok ticks → ready · nothing left in the down list
 import { describe, expect, test } from 'bun:test';
 import {
-  classifyProbeFailure, failureClassOf, hostDownAging, hostHealthProbe, hostHealthTick, hostObservation, loadHostObservationPolicy, selfProbe,
+  classifyProbeFailure, failureClassOf, hostDownAging, hostHealthProbe, hostHealthTick, hostObservation, judgeHostHealth, loadHostObservationPolicy, selfProbe,
   type HostHealthRow,
 } from './observations.js';
 import { directLanIpOf, parseTailnetPeers, tailnetPeerOf } from '../resource-facts/availability.js';
@@ -52,31 +52,13 @@ describe('GUARDIAN-HOST-HEAL', () => {
     expect(tailnetPeerOf('m5', '100.64.0.9', peers)?.directLanIp).toBe(LAN);
   });
 
-  test('S1 tailnet TCP blocked · LAN open → class ⊕ alt=lan-ok on the row · 3 ticks → down ⊕ one GUARDIAN repair Rx (deduped per day)', () => {
+  test('S1 tailnet TCP blocked · LAN open → one path lost, not down', () => {
     const probe = (now: Date) => selfProbe('m5', P, now, { tailnet: () => 'online', lanIp: () => LAN, ssh: blockedTailnet(true) });
-    const first = probe(NOW);
-    const ssh = first.find(o => o.signal === 'ssh')!;
-    expect(ssh.ok).toBe(false); // the LAN path never counts as ssh ok — consumers use the alias
-    expect(failureClassOf(ssh)).toBe('tailnet-tcp-blocked');
-    expect(ssh.detail).toContain(`alt=lan-ok(${LAN})`);
-    const events: { event: string }[] = []; let health = 'ready'; let reason: string | null = null; const rx: RxRow[] = [];
-    const rxPolicy = loadElanLedgerPolicy();
-    const tick = (now: Date) => hostHealthTick({ now, policy: P, rows: () => [row('m5', health, reason)], events: () => [...events],
-      probe: () => probe(now), record: r => { events.push(...r); },
-      write: (_h, to, why) => { health = to; reason = why; return health; },
-      rx: { policy: rxPolicy, append: r => { rx.push(...r); }, appendOnce: r => { for (const x of r) if (!rx.some(y => y.id === x.id)) rx.push(x); } } });
-    // a silent ready row is probed once per silence window — feed three ticks' observations the way three observers would
-    events.push(...probe(later(-20)), ...probe(later(-10)), ...probe(later(-5)));
-    const t = tick(NOW);
-    expect(t.applied.map(a => `${a.host}→${a.to}`)).toEqual(['m5→down']);
-    expect(t.downAging).toEqual([expect.objectContaining({ host: 'm5', class: 'tailnet-tcp-blocked', alt: `lan-ok(${LAN})`, owner: 'GUARDIAN', red: false, downMin: 0 })]);
-    const repair = rx.filter(r => r.id.startsWith('host-repair:'));
-    expect(repair).toHaveLength(1);
-    // the classified down-host tick writes its repair Rx without throwing (machine probe verify · writer ≠ owner)
-    expect(repair[0]!).toMatchObject({ elan: 'HOST-LIVENESS', actor: 'GUARDIAN', door: 'world.host.health-tick', status: 'open', verify: 'probe:host-health:m5=ready' });
-    expect(repair[0]!.symptom).toContain('tailnet route');
-    tick(later(5)); tick(later(10));
-    expect(rx.filter(r => r.id.startsWith('host-repair:'))).toHaveLength(1); // the same class the same day = one Rx, not a flood
+    const events = [...probe(later(-20)), ...probe(later(-10)), ...probe(later(-5))];
+    const t = hostHealthTick({ now: NOW, policy: P, rows: () => [row('m5')], events: () => events,
+      probe: () => probe(NOW), record: () => {}, write: () => { throw new Error('must not down'); } });
+    expect(t.applied).toEqual([]);
+    expect(t.held).toEqual([{ host: 'm5', why: 'one path lost: tailnet SSH failed, LAN SSH reachable' }]);
   });
 
   test('S2 quiet down: a down row nobody can date is RED · past silent_down_red_min RED · a fresh one is not', () => {
@@ -141,4 +123,42 @@ describe('GUARDIAN-HOST-HEAL', () => {
     expect(probe({ kind: 'host-health', arg: 'nope=ready' })).toBeNull();
     expect(probe({ kind: 'door-ran', arg: 'x' })).toBeNull();
   });
+});
+
+test('cloud census requires a fresh unambiguous measured host and rejects broken or stale reports', () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = require('node:fs') as typeof import('node:fs');
+  const { tmpdir } = require('node:os') as typeof import('node:os');
+  const { join } = require('node:path') as typeof import('node:path');
+  const { cloudHostStatus } = require('./observations.js') as typeof import('./observations.js');
+  const root = mkdtempSync(join(tmpdir(), 'cloud-host-status-'));
+  try {
+    const dir = join(root, 'host-registry', 'reconcile'); mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'last.json');
+    const hit = { host: 'vm', provider: 'aws', state: 'running' };
+    const put = (report: unknown) => writeFileSync(file, JSON.stringify(report));
+    const report = { at: NOW.toISOString(), measured: ['aws'], unavailable: [], matches: [hit] };
+    put(report); expect(cloudHostStatus(root, 'vm', NOW, 30)).toBe('running');
+    expect(cloudHostStatus(root, 'other', NOW, 30)).toBe('unknown');
+    put({ ...report, matches: [{ ...hit, state: 'STOPPED' }] }); expect(cloudHostStatus(root, 'vm', NOW, 30)).toBe('stopped');
+    put({ ...report, matches: [hit, hit] }); expect(cloudHostStatus(root, 'vm', NOW, 30)).toBe('unknown');
+    put({ ...report, unavailable: ['aws'] }); expect(cloudHostStatus(root, 'vm', NOW, 30)).toBe('unknown');
+    put({ ...report, measured: [] }); expect(cloudHostStatus(root, 'vm', NOW, 30)).toBe('unknown');
+    put({ ...report, matches: [{ ...hit, state: 'unknown' }] }); expect(cloudHostStatus(root, 'vm', NOW, 30)).toBe('unknown');
+    put({ ...report, at: later(-30).toISOString() }); expect(cloudHostStatus(root, 'vm', NOW, 30)).toBe('running');
+    put({ ...report, at: later(-31).toISOString() }); expect(cloudHostStatus(root, 'vm', NOW, 30)).toBe('unknown');
+    put({ ...report, at: later(1).toISOString() }); expect(cloudHostStatus(root, 'vm', NOW, 30)).toBe('unknown');
+    writeFileSync(file, '{broken'); expect(cloudHostStatus(root, 'vm', NOW, 30)).toBe('unknown');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('alternate path evidence is not consulted without a fresh probe', () => {
+  const events = [-2, -1, 0].map(min => hostObservation({ host: 'm5', signal: 'ssh', ok: false, rc: 255,
+    source: 'simulation', at: later(min).toISOString() }));
+  let consulted = 0;
+  const result = judgeHostHealth([row('m5')], events, P, NOW, [], () => {
+    consulted += 1;
+    return { cloud: 'unknown', gateway: 'unknown' };
+  });
+  expect(result.transitions.map(t => `${t.host}→${t.to}`)).toEqual(['m5→down']);
+  expect(consulted).toBe(0);
 });

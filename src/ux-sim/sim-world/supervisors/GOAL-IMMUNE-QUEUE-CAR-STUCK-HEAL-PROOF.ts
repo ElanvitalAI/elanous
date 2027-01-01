@@ -30,7 +30,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = ['happy', 'stale-h
     const start = Date.parse('2026-12-22T00:00:00Z');
     writeFileSync(queueFile, `${other}|first\n${blocker}|second\n${line}\n`);
     writeFileSync(trainLedger, '');
-    const patrol = (at: number) => runQueueImmunePatrol({ stateRoot, queueFile, trainLedger, policyDir, now: new Date(at), by: 'fixture' });
+    // Two more cars get in line at the very moment the patrol frees the lock: the promoted car is outside the window again before anybody reads the file.
+    let late = '';
+    const queueStore = (file: string) => ({ transact: (update: (before: string) => string | undefined) => {
+      const store = fileQueueStore(file), done = store.transact(update);
+      if (late && readFileSync(file, 'utf8').startsWith(line)) store.transact(before => `${late}${before}`);
+      return done;
+    } });
+    const patrol = (at: number) => runQueueImmunePatrol({ stateRoot, queueFile, trainLedger, policyDir, now: new Date(at), by: 'fixture', queueStore });
     if (patrol(start).recovered.length) return simWorldFailure('Fresh observation was treated');
     if (patrol(start + wait - 1).recovered.length) return simWorldFailure('Wait threshold was ignored');
     let due = start + wait;
@@ -49,16 +56,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = ['happy', 'stale-h
       } finally { release(); }
       // Another writer adds a car before retry. No queue row may be lost during promotion.
       fileQueueStore(queueFile).transact(before => `${pr + 3}|concurrent\n${before}`);
+      late = `${pr + 4}|late\n${pr + 5}|late\n`;
     }
     const result = patrol(due + 1);
-    const text = readFileSync(queueFile, 'utf8');
+    const now = readFileSync(queueFile, 'utf8');
+    if (!now.startsWith(late)) return simWorldFailure('The late cars did not get in line');
+    const text = now.slice(late.length);
     const receipt = readCases(stateRoot, 'immune-queue-stuck').find(c => c.meta.promoted === true);
     if (result.recovered.length !== 1 || result.recovered[0] !== pr || !text.startsWith(`${line}\n`) ||
         parseQueue(text).length !== (edge === 'concurrent-writer' ? 4 : 3) || receipt?.state !== 'resolved') {
       return simWorldFailure(`Expected one verified promotion preserving all lines: ${JSON.stringify(result)}`);
     }
     // A train observation suppresses treatment for an unrelated queued car, even after its wait elapsed.
-    writeFileSync(trainLedger, JSON.stringify({ event: 'train.take', at: new Date(due + 1).toISOString(), cars: [blocker, other, pr + 3] }) + '\n');
+    writeFileSync(trainLedger, JSON.stringify({ event: 'train.take', at: new Date(due + 1).toISOString(), cars: [blocker, other, pr + 3, pr + 4, pr + 5] }) + '\n');
     if (patrol(due + 2).recovered.length) return simWorldFailure('Treatment repeated despite train activity');
     recorder.event('immune.queue-car-stuck', { edge, pr, treatment: receipt.meta.treatment, verified: true });
     return { ok: true };

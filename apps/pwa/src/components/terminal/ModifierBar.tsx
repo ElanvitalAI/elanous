@@ -88,7 +88,7 @@ export function ModifierBar({ terminalId, onScreenKeyboard = false }: Props) {
       setHwKeyboard((seen) => {
         if (seen) return seen;
         writeHardwareKeyboard(window.localStorage, true);
-        debugLog('webterm.modifier-bar.hw-keyboard', { key: e.key.length === 1 ? 'char' : e.key });
+        debugLog('webterm.modifier-bar.hw-keyboard', { seen: true });
         return true;
       });
     };
@@ -138,12 +138,11 @@ export function ModifierBar({ terminalId, onScreenKeyboard = false }: Props) {
 
   const sendKey = useCallback((key: ModifierKey): void => {
     if (!sessionId) {
-      debugLog('webterm.modbar.no-session', { key });
+      debugLog('webterm.modbar.no-session', {});
       return;
     }
     const mods: ModifierState = { ctrl: ctrlRef.current, alt: altRef.current };
     const data = buildKeySequence(key, mods);
-    debugLog('webterm.modbar.send', { key, ctrl: mods.ctrl, alt: mods.alt, bytes: data.length });
     try {
       sendToTerminal(terminalId, data);
     } catch (e) {
@@ -236,7 +235,7 @@ export function ModifierBar({ terminalId, onScreenKeyboard = false }: Props) {
       >
         ⇡ 기록
       </button>
-      <span className="mx-1 shrink-0 text-[10px] text-muted-foreground/60" aria-hidden>·</span>
+      <span className="mx-1 shrink-0 text-[11px] text-muted-foreground/60" aria-hidden>·</span>
       <button
         type="button"
         className={modifierButtonClass(ctrl)}

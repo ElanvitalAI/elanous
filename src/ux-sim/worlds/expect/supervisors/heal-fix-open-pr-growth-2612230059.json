@@ -6,6 +6,16 @@
       "greenSince": "2026-12-26 HEAL-FIX-OPEN-PR-GROWTH-2612230059",
       "reason": "Open PR growth remains visible at 1000 → 1033; only the failing PR is held, its timed hold expires automatically, WATCH wakes landing-repair, and unrelated PRs land without manual release."
     },
+    "supervisors/HEAL-FIX-OPEN-PR-GROWTH-2612290028": {
+      "expect": "green",
+      "greenSince": "2026-12-29 HEAL-FIX-OPEN-PR-GROWTH-2612290028",
+      "reason": "Replay the observed 1259 to 1295 readings through inventory and the existing scoped train hold scene; the train retries a single held PR while unrelated PRs progress."
+    },
+    "supervisors/GOAL-LAND-REPAIR-61846-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The real inventory, WATCH, repair wake and train intake replay growth and isolate a held pull request."
+    },
     "supervisors/GOAL-LAND-REPAIR-57423-PROOF": {
       "expect": "green",
       "reason": "PR #57423 merges origin/main, hardens readRepairWake in src/kit/smart-merge/repair-lane.ts, keeps HEAL-FIX-OPEN-PR-GROWTH-2612230059 green, clears proofOnly, and lands once on a same-head green receipt.",

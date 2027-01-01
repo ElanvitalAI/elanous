@@ -1,0 +1,101 @@
+# ONE-DOOR-FOR-NOTICES (내부 문서 `NOTIFICATIONS`) — what calls a person, how loudly, where, in which words, and when it is taken back.
+# S: finished chats, tasks, rooms, approvals and decisions each called the person by their own road.
+# C: the same person got the same thing twice, on every device, with the answer's own text on a locked phone; an approval that waited
+#    called nobody at all.
+# Q: what decides once, for all of them?
+# A: this table. The parts only say «this happened» and «this is over» (src/notices/notice-door.ts). A bot cannot raise its own level.
+# Read by src/notices/notice-policy.ts and apps/pwa/src/lib/notices.ts. A malformed file throws (no fallback numbers in code).
+version: 1
+
+# level  now = the person must decide: it rings and follows them to the phone · soon = something they waited for ended: no sound, kept for
+#        the morning in the quiet hours
+# waits  true = stays under «waiting for me» until it is answered; opening the place does not end it
+# phone  false = it never rings a phone
+# line   true = until it was opened, answered or put away, a line of it also stands in every page inside the phone's app. iOS shows a notice
+#        for a moment, and the app takes them all off the lock screen when it is opened: without the line an end that was not seen then is lost
+# ko/en  [title, line]. A phone shows exactly this and never a name: its screen may be locked. The computer and the list show the title and,
+#        in place of the line, the name of the work. {n} = how many.
+#        The app on an iPhone may show the question of an event_rule_asks in the owner's own words instead: only when it can be taken back and
+#        speaks of no money, secrets, sending or deletion, and only while iOS hides it on a locked screen (src/notices/notice-door.ts forApp).
+kinds:
+  approval:        { level: now,  waits: true,  ko: ['허락을 기다려요', '눌러서 확인하세요.'], en: ['Waiting for your approval', 'Open Elanous to answer.'] }
+  decision:        { level: now,  waits: true, urgent: true,  ko: ['정해 주세요', '기다리는 결정이 하나 있어요.'], en: ['Please decide', 'One decision is waiting for you.'] }
+  decision_later:  { level: soon, waits: true, urgent: true,  ko: ['정해 주세요', '기다리는 결정이 하나 있어요.'], en: ['Please decide', 'One decision is waiting for you.'] }
+  # At a headquarters only: a decision that is the owner's own (its card says `tier:first_class` and `to:owner`, or is of money, security, secrets, what cannot be undone or publishing). What another seat may answer stays
+  # `decision`, and that never rings a phone there (notice-push.yaml headquarters.kinds). alone = one notice per question, never two and never
+  # «n questions»; at night it waits for the morning unless its time ends before, also while somebody works at the headquarters.
+  owner_decision:  { level: now,  waits: true, alone: true, urgent: true, ko: ['정해 주세요', '기다리는 결정이 하나 있어요.'], en: ['Please decide', 'One decision is waiting for you.'] }
+  decision_soon:   { level: now,  waits: true, urgent: true,  ko: ['정해 주세요', '기한이 2시간 남았어요.'], en: ['Please decide', 'It is due in 2 hours.'] }
+  decision_over:   { level: soon, waits: false, ko: ['결정이 끝났어요', '더 할 일은 없어요.'], en: ['Decided', 'There is nothing left to do.'] }
+  task_waiting:    { level: now,  waits: true,  ko: ['허락을 기다려요', '게시해도 될지 정해 주세요.'], en: ['Waiting for your approval', 'Decide whether it may be published.'] }
+  answer_done:     { level: soon, waits: false, ko: ['답이 끝났어요', '눌러서 확인하세요.'], en: ['The answer is ready', 'Open Elanous to read it.'] }
+  answer_failed:   { level: soon, waits: false, ko: ['답을 끝내지 못했어요', '눌러서 확인하세요.'], en: ['The answer could not be finished', 'Open Elanous to see why.'] }
+  schedule_done:   { level: soon, waits: false, ko: ['자동 실행이 끝났어요', '눌러서 확인하세요.'], en: ['An automation finished', 'Open Elanous to see it.'] }
+  schedule_failed: { level: soon, waits: false, ko: ['자동 실행을 끝내지 못했어요', '눌러서 확인하세요.'], en: ['An automation could not finish', 'Open Elanous to see why.'] }
+  task_done:       { level: soon, waits: false, ko: ['맡긴 일이 끝났어요', '눌러서 확인하세요.'], en: ['Your task is done', 'Open Elanous to see it.'] }
+  task_failed:     { level: soon, waits: false, ko: ['맡긴 일을 끝내지 못했어요', '눌러서 확인하세요.'], en: ['Your task could not finish', 'Open Elanous to see why.'] }
+  # An answer asked for in the share sheet of the owner's phone: only that phone is called (src/notices/share-answer.ts).
+  share_answer_done:   { level: soon, waits: false, ko: ['답이 왔어요', '누르면 그 대화가 열려요.'], en: ['The answer is here', 'Tap to open the chat.'] }
+  share_answer_failed: { level: soon, waits: false, ko: ['답을 끝내지 못했어요', '누르면 그 대화가 열려요.'], en: ['The answer could not be finished', 'Tap to open the chat.'] }
+  # An alarm of an app the keeper watches (APPS-ALARM-PHONE): the app's name stands in the list, the two acts are the log and the take-back.
+  # It rings: an app that died at night must be found by its owner, not by a customer. At most once per app and period is the caller's word.
+  # period_ms: a second happening of the same tag inside this window counts in the list and does not ring the phone again.
+  app_stopped:     { level: now,  waits: false, period_ms: 3600000, ko: ['앱이 멈췄어요', '눌러서 로그를 보세요.'], en: ['An app was stopped', 'Open Elanous to see the log.'] }
+  app_job_failed:  { level: now,  waits: false, period_ms: 3600000, ko: ['앱의 일이 실패했어요', '눌러서 까닭을 보세요.'], en: ['A job of an app failed', 'Open Elanous to see why.'] }
+  room_called:     { level: soon, waits: false, ko: ['방에서 나를 불렀어요', '눌러서 확인하세요.'], en: ['You were called in a room', 'Open Elanous to read it.'] }
+  room_done:       { level: soon, waits: false, ko: ['방에서 답이 왔어요', '눌러서 확인하세요.'], en: ['An answer came in a room', 'Open Elanous to read it.'] }
+  # A phone may now say yes with its owner's finger. One quiet line for the other screens, no phone rings.
+  phone_finger_added: { level: soon, waits: false, phone: false, ko: ['휴대폰 지문 확인을 켰어요', '이제 이 휴대폰에서 지문으로 허락할 수 있어요.'], en: ['Finger check is on for a phone', 'This phone can now approve with a finger.'] }
+  # A terminal of this computer was opened from outside (src/outside-terminal/tell.ts). It is told also when it is over again, and in the quiet hours it waits for the morning.
+  outside_opened:  { level: now,  waits: false, line: true, ko: ['밖에서 터미널이 열렸어요', '내가 연 것이 아니면 눌러서 끝내세요.'], en: ['A terminal was opened from outside', 'If this was not you, tap to end it.'] }
+  room_message:    { level: soon, waits: false, ko: ['방에 새 글이 있어요', '눌러서 확인하세요.'], en: ['New message in a room', 'Open Elanous to read it.'] }
+  # An event of a rule (src/event-rules): the rule's name and what came stand in the app only.
+  event_rule_asks:       { level: now,  waits: true,  line: true, ko: ['엘라누스가 묻습니다', '눌러서 확인하세요.'], en: ['Elanous asks', 'Open Elanous to answer.'] }
+  event_rule_news:       { level: soon, waits: false, ko: ['새 소식이 있어요', '눌러서 확인하세요.'], en: ['Something happened', 'Open Elanous to see it.'] }
+  event_rule_told:       { level: soon, waits: false, line: true, ko: ['새 소식이 있어요', '눌러서 확인하세요.'], en: ['Something happened', 'Open Elanous to see it.'] }
+  event_rule_failed:     { level: soon, waits: false, ko: ['자동으로 할 일을 하지 못했어요', '눌러서 확인하세요.'], en: ['An automatic step could not be done', 'Open Elanous to see why.'] }
+  event_rule_result:     { level: soon, waits: false, line: true, ko: ['맡긴 일이 끝났어요', '눌러서 결과를 보세요.'], en: ['Your task is done', 'Open Elanous to see the result.'] }
+  event_rule_told_failed: { level: soon, waits: false, line: true, ko: ['맡긴 일을 끝내지 못했어요', '눌러서 까닭을 보세요.'], en: ['Your task could not finish', 'Open Elanous to see why.'] }
+  # The work of a rule where nobody pressed «tell me the result too»: it never rings a phone; the computer and the list have it.
+  event_rule_work_done:   { level: soon, waits: false, phone: false, ko: ['맡긴 일이 끝났어요', '눌러서 확인하세요.'], en: ['Your task is done', 'Open Elanous to see it.'] }
+  event_rule_work_failed: { level: soon, waits: false, phone: false, ko: ['맡긴 일을 끝내지 못했어요', '눌러서 확인하세요.'], en: ['Your task could not finish', 'Open Elanous to see why.'] }
+  test:            { level: soon, waits: false, ko: ['알림이 잘 와요', '이 기기에서 알림을 받을 수 있어요.'], en: ['Notifications work', 'This device can receive them.'] }
+  # Written by the door itself: too many at once, and what ended in the night.
+  many:            { level: soon, waits: false, ko: ['끝난 일이 여럿 있어요', '목록에서 볼 수 있어요.'], en: ['Several things ended', 'They are in the list.'] }
+  morning_waits:   { level: soon, waits: false, ko: ['물음이 기다려요', '밤사이 물음 {n}개가 기다려요.'], en: ['Questions are waiting', '{n} questions came overnight.'] }
+  morning:         { level: soon, waits: false, ko: ['좋은 아침이에요', '밤새 끝난 일이 {n}개 있어요.'], en: ['Good morning', '{n} things ended overnight.'] }
+
+# Only open owner decisions of these categories, with a future deadline in this window, may be time sensitive.
+urgent_question:
+  categories: [money, security]
+  window_ms: 7200000
+
+# Tools whose question may be answered from the list: file changes the person can take back. Anything else opens the chat: paying, sending,
+# deleting and publishing are never answered away from what is being decided.
+answer_in_list: [write, edit, multiedit, notebookedit, applypatch, apply_patch, patch]
+
+looking:
+  beat_ms: 12000          # an open page says so this often; leaving it says so at once
+  stays_ms: 30000         # without a word for longer, nobody is taken to be there; what ends in an open place waits this long for a sign that it was seen
+  hands_off_ms: 300000    # an open place nobody touched for longer is an empty chair; hands off a computer for longer = the phone
+
+road:
+  settle_ms: 2000         # one answer says several things at once (finished, and the automation finished): the last one counts
+  gone_ms: 75000          # a page that has not spoken for longer is closed (a hidden page may speak only once a minute)
+  claim_ms: 75000         # a computer that did not take its notice in this time gives it to the phone
+  follow_ms: 300000       # a «now» without an answer for this long goes to the phone once, when nobody is at the computer
+  again_ms: 30000         # what no phone took is sent again after this long
+  again_for_ms: 3600000   # and no more when it is this old; it stands in the list and in the app
+  tick_ms: 1000
+
+limits:
+  soon_per_hour: 6        # more become one «several things ended»
+  name_chars: 60
+  keep_ms: 1209600000     # what is over stays in the list for 14 days
+  list_max: 60
+
+quiet: { on: true, from: '23:00', to: '08:00' }   # in the time zone the person's phone is in; they travel
+
+page:
+  lines_max: 3            # so many lines of `line` stand in the phone's app at once, the newest
+  bar_ms: 8000            # the line inside the app when it is already in front

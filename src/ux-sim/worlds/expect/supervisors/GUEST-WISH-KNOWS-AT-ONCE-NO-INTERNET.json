@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-WISH-KNOWS-AT-ONCE-NO-INTERNET": {
+      "expect": "green",
+      "greenSince": "GUEST-WISH-KNOWS-AT-ONCE-NO-INTERNET",
+      "reason": "A real device door, runner and store with a simulated model and network."
+    }
+  }
+}

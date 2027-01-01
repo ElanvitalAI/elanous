@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-65336-PROOF": {
+      "expect": "green",
+      "reason": "The existing post-land scene succeeds in a fresh synthetic universe and checks the policies directory before copying.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-40D9655980EF8A742C84-20965-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "A repair ending with a valid cause elsewhere handoff does not file a fleet:outcome failure record."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-SPOT-STUCK-THINK-NO-ANSWER-DD0E44-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-spot-stuck-think-no-answer-dd0e44-proof.ts

@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: APPS-ROLLBACK-ANY-VERSION
+    module: src/ux-sim/sim-world/nexus/apps-rollback-any-version.ts

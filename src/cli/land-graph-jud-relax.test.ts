@@ -21,13 +21,22 @@ describe('readTerraReview (review-results/pr-<PR>-<head12>.json)', () => {
       findings: [{ category: 'auth', title: 'no check' }, { category: 'style', title: 'x' }, { category: 'secret', title: 'fixed', disposition: 'fixed-in-this-head' }] });
     expect(readTerraReview(dir, 2, H)?.securityFindings).toEqual(['class:secret-leak', 'security-only:token in log', 'auth:no check']);
   });
-  test('another answering model, a Terra request that fell back, another head, not completed, or no file → null', () => {
+  test('unapproved models, another head, incomplete reviews, or no file → null', () => {
     put(`pr-3-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: true, headCommit: H, model: 'glm-5' });
     put(`pr-4-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: true, model: 'gpt-6.1-terra', headCommit: 'd'.repeat(40) });
     put(`pr-6-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: true, headCommit: H, requestedModel: 'gpt-6.1-terra', respondedModel: 'glm-5' });
     put(`pr-7-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: false, headCommit: H, respondedModel: 'gpt-6.1-terra' });
     put(`pr-8-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: true, respondedModel: 'gpt-6.1-terra' });
     expect([3, 4, 5, 6, 7, 8].map(n => readTerraReview(dir, n, H))).toEqual([null, null, null, null, null, null]);
+  });
+  test('another answering model, a Terra request that fell back, another head, not completed, or no file → null', () => {
+    put(`pr-3-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: true, headCommit: H, model: 'glm-5' });
+    put(`pr-4-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: true, model: 'gpt-6.1-terra', headCommit: 'd'.repeat(40) });
+    put(`pr-6-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: true, headCommit: H, requestedModel: 'gpt-6.1-terra', respondedModel: 'grok-5' });
+    put(`pr-7-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: false, headCommit: H, respondedModel: 'gpt-6.1-terra' });
+    put(`pr-8-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: true, respondedModel: 'gpt-6.1-terra' });
+    expect([3, 4, 5, 7, 8].map(n => readTerraReview(dir, n, H))).toEqual([null, null, null, null, null]);
+    expect(readTerraReview(dir, 6, H)).toEqual({ verdict: 'pass', securityFindings: [] });
   });
   test('rejects disallowed models, another head, incomplete reviews and missing files; accepts a Grok fallback', () => {
     put(`pr-3-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: true, headCommit: H, model: 'glm-5' });
@@ -44,6 +53,12 @@ describe('readTerraReview (review-results/pr-<PR>-<head12>.json)', () => {
   test('permitted Grok fallback counts as a review', () => {
     put(`pr-9-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: true, headCommit: H, requestedModel: 'gpt-6.1-terra', respondedModel: 'grok-5' });
     expect(readTerraReview(dir, 9, H)).toEqual({ verdict: 'pass', securityFindings: [] });
+  });
+  test('Claude ACP alias is judged by the requested route, while GLM remains rejected', () => {
+    put(`pr-9-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: true, headCommit: H, model: 'acp:claude/opus', respondedModel: 'opus[1m]' });
+    put(`pr-10-${H.slice(0, 12)}.json`, { verdict: 'pass', reviewed: true, headCommit: H, model: 'openrouter/glm-x', respondedModel: 'glm-5' });
+    expect(readTerraReview(dir, 9, H)).toEqual({ verdict: 'pass', securityFindings: [] });
+    expect(readTerraReview(dir, 10, H)).toBeNull();
   });
 });
 
@@ -120,11 +135,13 @@ describe('defaultLandDeps.land writes the extra.json the golden path receives (l
       expect((await d.land(pr, swept, 'w', {})).rc).toBe(0);
       expect((await d.land({ ...pr, files: ['docs/a.md'] }, { ...swept, grade: 'L0', focusedExit: null }, 'w', { lane: 'L0-doc-only' })).rc).toBe(0);
       writeFileSync(join(rdir, 'focused.raw'), ' 12 pass\n 0 fail\n');
-      expect((await d.land(pr, swept, 'w', {})).rc).toBe(0);
+      expect((await d.land(pr, { ...swept, focusedSha: '993c077c2ff5e0836ecf315e7eba89ff1b6e2d8e472c6c4b40a98c12b08c3d10' }, 'w', {})).rc).toBe(0);
       const x = [0, 1, 2].map(i => JSON.parse(readFileSync(join(out, `extra-40300-${i}.json`), 'utf8')) as Record<string, unknown>);
       expect([x[0]!.headTestRun, x[1]!.headTestRun]).toEqual([undefined, undefined]);
       expect(x[2]!.headTestRun).toMatchObject({ sha: H, pass: 12, fail: 0, exit: 0 });
       expect(x[0]!.receipt).toBe(join(rdir, 'receipt.json'));
+      // Retain main's repeated swept invocation as well as the PR's explicit SHA invocation.
+      expect((await d.land(pr, swept, 'w', {})).rc).toBe(0);
     } finally {
       resetElanousConfigDir();
       if (saved === undefined) delete process.env.ELANOUS_SEAT_STATE; else process.env.ELANOUS_SEAT_STATE = saved;

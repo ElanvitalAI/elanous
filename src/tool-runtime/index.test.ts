@@ -25,7 +25,7 @@ afterEach(() => {
 });
 
 function stdioServer(id: string, tools: string[]): McpServerSpec {
-  return { id, transport: 'stdio', command: ['fake'], authorizedTools: tools };
+  return { id, transport: 'stdio', command: [process.execPath], authorizedTools: tools };
 }
 
 function fakeClient(tools: Array<{ name: string; description?: string }>, calls?: string[], start?: () => Promise<void>) {

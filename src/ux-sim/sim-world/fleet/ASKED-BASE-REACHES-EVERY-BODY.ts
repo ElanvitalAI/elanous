@@ -62,7 +62,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         prepareRelayMission: () => ({ ok: true, url: 'http://relay.invalid' }),
         launchMission: (_host, _id, _text, _launch, _pr, _guard, resume) => { assert.equal(resume, checkpoint ? 'park/G/abcdef123456' : `capsule-base/${newest}`); make(checkpoint ?? newest, true); return { ok: true, id: name }; },
         readMission: () => ({ status: 'running', id: name }),
-        launch: (_host, _batch, goals) => { assert.equal(goals[0]!.base, checkpoint ? 'park/G/abcdef123456' : newest); capsuleBase = goals[0]!.base; started = true; return { ok: true, detail: 'started' }; },
+        launch: (_host, _batch, goals) => { assert.equal(goals[0]!.base, checkpoint ?? newest); capsuleBase = goals[0]!.base; started = true; return { ok: true, detail: 'started' }; },
       };
       const r = rig(dir, 'G', () => body === 'relay', ports); r.hosts = ['server'];
       const ledgerPath = join(dir, 'ledger.json');
@@ -117,6 +117,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.equal(seenCapsule, true);
     const missing = run('missing', 'native', 'gone'); assert.equal(missing.started, false); assert.equal(missing.book.goals.G!.status, 'failed'); assert.match(missing.book.goals.G!.why, /no longer exists/);
     const blocked = run('blocked', 'native', 'feature', true); assert.equal(blocked.started, false); assert.equal(blocked.book.goals.G!.status, 'verified'); assert.match(blocked.book.goals.G!.why, /server unavailable/);
+    // A commit named by its number: HQ looks in its own store, fetches exactly that one, and only the remote's own «nobody has it» ends the goal.
+    const other = join(root, 'other'); git(root, 'clone', '-q', origin, other);
+    const elsewhere = (name: string): string => { git(other, 'checkout', '-qb', name); writeFileSync(join(other, name), name); git(other, 'add', '.'); git(other, 'commit', '-qm', name); return git(other, 'rev-parse', 'HEAD'); };
+    const has = (commit: string): boolean => spawnSync('git', ['cat-file', '-e', `${commit}^{commit}`], { cwd: hq, env: { ...env, GIT_NO_LAZY_FETCH: '1' } }).status === 0;
+    const pushed = elsewhere('pushed'); git(other, 'push', '-q', 'origin', 'pushed');
+    const later = elsewhere('later'); git(other, 'push', '-q', 'origin', 'later');
+    const kept = elsewhere('kept');
+    assert.equal(has(pushed), false);
+    assert.deepEqual(live.ports.resolveAskedBase!(pushed), { ok: true, commit: pushed }); assert.equal(has(pushed), true); assert.equal(has(later), false);
+    const nobody = run('nobody', 'native', kept); assert.equal(nobody.started, false); assert.equal(nobody.book.goals.G!.status, 'failed'); assert.match(nobody.book.goals.G!.why, /commit not found, here or on origin/);
+    renameSync(origin, hidden);
+    try { const waits = run('waits', 'native', later); assert.equal(waits.started, false); assert.equal(waits.book.goals.G!.status, 'verified'); assert.match(waits.book.goals.G!.why, /not at HQ yet and could not be fetched/); }
+    finally { renameSync(hidden, origin); }
+    assert.deepEqual(live.ports.resolveAskedBase!(later), { ok: true, commit: later });
     ctx.recorder.event('asked-base', { base: 'feature', commit: newest, server, observations });
     return { ok: true };
   },

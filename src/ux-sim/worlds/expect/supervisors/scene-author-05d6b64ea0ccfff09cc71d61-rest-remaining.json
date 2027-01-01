@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-AUTHOR-05D6B64EA0CCFFF09CC71D61-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "SCENE-AUTHOR-05D6B64EA0CCFFF09CC71D61-REST-REMAINING",
+      "reason": "A stale non-spot worker receives the installation commit and the existing canary diagnostic checks remain intact."
+    }
+  }
+}

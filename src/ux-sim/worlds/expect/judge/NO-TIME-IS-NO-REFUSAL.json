@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/NO-TIME-IS-NO-REFUSAL": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "A landed change that could not be read is counted as not judged, sends no letter and comes first in the next round when only the time was missing; a goal's missing file is still refused."
+    }
+  }
+}

@@ -15,7 +15,7 @@
 
 import { windowsPowerShellEnv } from '../platform/win-powershell-child.cjs';
 import { existsSync } from 'node:fs';
-import { requirePosixShell } from '../platform/default-shell.js';
+import { isShellLine, requirePosixShell } from '../platform/default-shell.js';
 import { randomBytes } from 'node:crypto';
 import { Terminal as XtermHeadless } from '@xterm/headless';
 import { findRow, logicalLines, markRow, type ReflowBuffer, type ReflowMark } from './scrollback-reflow.js';
@@ -39,6 +39,7 @@ import { forgetExternalWriteProvenance, noteExternalWrite, notePtyAccessMode } f
 import { resolveRunIdentity } from '../harness/harness-space.js';
 import { addSelfDevRunParticipant } from '../self-dev/run-participants.js';
 import { selfDevRunsDir } from '../self-dev/run-store-checkpoint.js';
+import { typedLineAllowed } from './typed-log.js';
 import { debug } from '../debug/log.js';
 
 /**
@@ -761,14 +762,14 @@ export function startPty(opts: StartOpts): PtyHandle {
     write(chars: string, actor: PtyWriteActor = 'human'): void {
       const decision = resolveWriteDecision(accessMode, actor);
       if (!decision.allow) {
-        debug.log('pty.arbiter', 'write-denied', { id, mode: accessMode, actor, reason: decision.reason, bytes: chars.length });
+        if (actor === 'agent' || typedLineAllowed('denied', id)) debug.log('pty.arbiter', 'write-denied', { id, mode: accessMode, actor, reason: decision.reason });
         emitPtyEvent({ type: 'write-denied', id, actor, reason: decision.reason, bytes: chars.length });
         return;
       }
       if (writeAllActive) throw new Error('PTY verified write in progress');
       adapter.write(chars);
       lastWriteActor = actor;
-      debug.log('pty.control', 'write', { ptyId: id, actor, mode: accessMode, bytes: chars.length });
+      if (actor === 'agent' || typedLineAllowed('pty', id)) debug.log('pty.control', 'write', { ptyId: id, actor, mode: accessMode, ...(actor === 'agent' ? { bytes: chars.length } : {}) });
       // ⭐⭐ 여기가 진짜 초크포인트다 — 허용 판정 뒤·바이트가 «실제로» 들어간 뒤. 모든 쓰기가
       //   이 자리로 모인다(크로스-프로세스 IPC · 같은 프로세스 감독 autoAssist · PtyShellSend).
       //   ⛔ 종전 판은 계기가 IPC 층에만 있어 ***감독의 쓰기가 계기 밖***이었다(`[S]` 리뷰가 잡았다).
@@ -1396,10 +1397,8 @@ export function resolveSpawnShape(o: StartOpts): {
   //    token path has no shell. (Pre-quoting used to be required here and is
   //    now removed from every caller — see headless-elanous-driver / spawn-
   //    coding-agent-headless.)
-  const hasArgs = (o.args?.length ?? 0) > 0;
-  const cmdHasShellSyntax = /[ \t|&;<>$`(){}[\]"'\\*?]/.test(o.cmd);
   // Webterm passes an executable even with zero arguments (e.g. a Windows cmd.exe path).
-  const direct = hasArgs || !cmdHasShellSyntax || (o.kind === 'webterm' && o.args !== undefined);
+  const direct = !isShellLine(o.cmd, o.args?.length ?? 0) || (o.kind === 'webterm' && o.args !== undefined);
   const file = direct ? o.cmd : (o.shell ?? requirePosixShell());
   // Shell path: `o.cmd` is intentionally a shell LINE (keep it raw), but any
   // extra args are literal values — quote them so their boundaries survive.

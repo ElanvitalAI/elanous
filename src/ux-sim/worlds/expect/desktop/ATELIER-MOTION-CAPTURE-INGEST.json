@@ -5,6 +5,11 @@
       "expect": "green",
       "greenSince": "2026-12-24",
       "reason": "Reader-only rejection reasons for missing timeline and altered masked frame; storyboard ingestion is not measured."
+    },
+    "desktop/PROMISE-KEPT-ATELIER-MOTION-CAPTURE-INGEST": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Synthetic runner capture enters shotlist@1 as three capture shots with callout, cursor, and zoom keyframe times and input coordinates; reader rejection checks remain pinned."
     }
   }
 }

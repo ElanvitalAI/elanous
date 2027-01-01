@@ -1,0 +1,5 @@
+schema: 1
+world: green-grid
+scenarios:
+  - id: ONE-UNREADABLE-SCENE-STOPS-ONLY-ITS-CELL
+    module: src/ux-sim/sim-world/green-grid/ONE-UNREADABLE-SCENE-STOPS-ONLY-ITS-CELL.ts

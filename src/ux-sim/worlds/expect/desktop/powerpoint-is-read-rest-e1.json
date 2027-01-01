@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/POWERPOINT-IS-READ-REST-E1": {
+      "expect": "green",
+      "reason": "PowerPoint reads bounded content and refuses overexpanded archives.",
+      "productFiles": ["src/boot/daemon-tools/read.ts", "src/skills/tools/read.ts"],
+      "greenSince": "2026-12-30"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-FLOOR-ACCEPTS-ANOTHER-REAL-SCENE": {
+      "expect": "green",
+      "reason": "Named scenes and missing options remain refused by the real admission gate.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

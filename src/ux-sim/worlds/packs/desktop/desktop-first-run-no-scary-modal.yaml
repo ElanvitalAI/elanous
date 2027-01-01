@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESKTOP-FIRST-RUN-NO-SCARY-MODAL
+    module: src/ux-sim/sim-world/desktop/desktop-first-run-no-scary-modal.ts

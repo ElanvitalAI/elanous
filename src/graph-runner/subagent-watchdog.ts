@@ -33,7 +33,8 @@ export async function superviseSubagent(dispatch: Dispatch, args: Record<string,
   const rows = join(artifacts, 'watchdog.jsonl');
   const checkpointPath = join(artifacts, 'watchdog-checkpoint.json');
   let checkpoint = 'No completed tool. Inspect the worktree before continuing.';
-  let stuck = 0, recovered = 0, attempts = 0;
+  let stuck = 0, recovered = 0, attempts = 0, fruitless = 0;
+  const seen = new Set<string>(); // every call with its answer, over all attempts: a new one is progress
   const row = (action: Action, reason: string) => {
     const data = { at: Date.now(), action, reason, attempt: attempts, checkpoint: checkpointPath };
     appendFileSync(rows, JSON.stringify(data) + '\n');
@@ -45,15 +46,17 @@ export async function superviseSubagent(dispatch: Dispatch, args: Record<string,
       writeFileSync(checkpointPath, JSON.stringify({ completed: checkpoint, workdir: opts.cwd }));
       const controller = new AbortController();
       const signal = opts.signal ? AbortSignal.any([opts.signal, controller.signal]) : controller.signal;
-      let lastKey = '', repeated = 0, level = 0, lastProgress = Date.now(), bytes = 0;
+      let lastKey = '', lastAnswer = '', repeated = 0, level = 0, moved = false, lastProgress = Date.now(), bytes = 0;
       const baseline = heap();
       let restart = false, active = 0, closed = false;
       const stopped = Promise.withResolvers<void>();
       const intervene = (reason: string) => {
         if (closed || signal.aborted) return;
         if (level === 0) stuck++;
+        const since = moved ? 0 : fruitless;
         const action: Action = level++ === 0 ? 'nudge' : level === 2 ? 'compact'
-          : attempts < policy.restarts ? 'restart' : 'escalate';
+          : since < policy.restarts ? 'restart' : 'escalate';
+        if (action === 'restart') fruitless = since + 1;
         row(action, reason);
         if (action === 'restart' || action === 'escalate') {
           restart = action === 'restart';
@@ -70,15 +73,18 @@ export async function superviseSubagent(dispatch: Dispatch, args: Record<string,
             signal.throwIfAborted();
             if (closed) throw new Error('Watchdog attempt closed');
             const key = createHash('sha256').update(JSON.stringify([name, stable(input)])).digest('hex');
-            repeated = key === lastKey ? repeated + 1 : 1;
+            if (key !== lastKey) { repeated = 0; lastAnswer = ''; }
             lastKey = key;
-            if (repeated >= policy.repeats) return intervene('repeated-tool');
             active++;
             try {
               const result = await catalog.dispatch(name, input);
               signal.throwIfAborted();
               if (closed) throw new Error('Watchdog attempt closed');
               const text = JSON.stringify(result) ?? '';
+              const answer = createHash('sha256').update(text).digest('hex');
+              repeated = answer === lastAnswer ? repeated + 1 : 1;
+              if (!seen.has(key + answer)) { seen.add(key + answer); moved = true; }
+              lastAnswer = answer;
               bytes += Buffer.byteLength(text);
               // Checkpoints describe completed boundaries, never replay shell commands.
               checkpoint = `Completed ${name}; result: ${text.slice(0, policy.checkpoint)}. Inspect files; do not blindly replay effects.`;
@@ -89,6 +95,8 @@ export async function superviseSubagent(dispatch: Dispatch, args: Record<string,
                 const notice = intervene('runaway-output');
                 return { ...notice, outputFile: join(artifacts, 'watchdog-output.txt') };
               }
+              // Reading the same thing again is waiting, not a loop, as long as the answer changes: so it is judged by the answer.
+              if (repeated >= policy.repeats) return { ...intervene('repeated-tool'), result };
               return result;
             } finally { active--; }
           } };
@@ -96,6 +104,7 @@ export async function superviseSubagent(dispatch: Dispatch, args: Record<string,
       };
       const timer = setInterval(() => {
         try {
+          if (active) lastProgress = Date.now(); // a running command has its own time limit
           if (Date.now() - lastProgress >= policy.idle) intervene('no-progress');
           else if (heap() - baseline >= policy.heap) intervene('process-heap-growth');
         } catch (error) { controller.abort(error); stopped.resolve(); }

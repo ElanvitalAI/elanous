@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-AUTHOR-8F4A2879342C59089FFB6DFD-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The real supervisor scene measures pending wait, completion, and a reported install failure from synthetic events.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

@@ -40,7 +40,7 @@ test('resident API supplies only the canvas declaration and preserves status fie
     writeFileSync(join(root, 'triggers', 'units', 'entry.yaml'), readFileSync('graphs/units/entry/entry.yaml', 'utf8'));
     writeFileSync(join(root, 'triggers', 'flow.yaml'), 'nodes: [{ node_id: start, kind: subgraph, call: entry@1 }, { node_id: done, kind: gate }]\nedges: [{ from: start, to: done }]\nsecret: private-graph-value\n');
     writeFileSync(join(agent, 'agent.yaml'), `apiVersion: elanous/loop-agent@3\nidentity: { id: sample }\nmanifest: { name: Sample }\nelan: {}\ngoal: Watch\nsupervises: [{ graph: flow, file: triggers/flow.yaml }]\nsecrets: { token: private-value }\n`);
-    const response = handleDesktopElanCards(new Request('http://device'), { agentsDir: join(root, 'agents'), stateRoot: root, authorize: () => true });
+    const response = handleDesktopElanCards(new Request('http://device'), { agentsDir: join(root, 'agents'), stateRoot: root, authorize: () => true, ownerProof: () => true, federation: true });
     const body = await response.json() as { cards: Array<{ canvas: string; canvasGraphs: Record<string, unknown>; canvasUnits: Record<string, { nodes: Array<{ node_id: string }> }>; id: string; supervises: string; lastAction: string | null; nextCheck: unknown }> };
     expect(body.cards[0]?.id).toBe('sample');
     expect(body.cards[0]?.supervises).toBe('Watch');
@@ -85,7 +85,7 @@ test('API v2 terminal and dependencies survive through rendered layout', async (
     mkdirSync(join(root, 'graphs'), { recursive: true });
     writeFileSync(join(root, 'agents', 'sample', 'agent.yaml'), 'apiVersion: elanous/loop-agent@3\nidentity: { id: sample }\nelan: {}\nsupervises: [{ graph: flow, file: graphs/flow.yaml }]\n');
     writeFileSync(join(root, 'graphs', 'flow.yaml'), 'apiVersion: elanous.dev/graph/v2\nnodes: [{ id: start, type: store }, { id: middle, type: store, depends_on: [start] }]\nedges: [{ from: middle, to: done }]\nterminal: [done]\n');
-    const response = handleDesktopElanCards(new Request('http://device'), { agentsDir: join(root, 'agents'), stateRoot: root, authorize: () => true });
+    const response = handleDesktopElanCards(new Request('http://device'), { agentsDir: join(root, 'agents'), stateRoot: root, authorize: () => true, ownerProof: () => true, federation: true });
     const { cards } = await response.json() as { cards: Array<{ canvas: string; canvasGraphs: Record<string, CanvasGraphSource>; canvasUnits: Record<string, CanvasGraphSource> }> };
     const card = cards[0]!;
     expect(card.canvasGraphs.flow.apiVersion).toBe('elanous.dev/graph/v2');
@@ -109,9 +109,11 @@ test('repository v3 agent without elan status metadata appears with its supervis
     const agent = join(root, 'loop-agents', 'bottleneck-doctor');
     mkdirSync(agent, { recursive: true });
     mkdirSync(join(root, 'triggers'), { recursive: true });
-    writeFileSync(join(agent, 'agent.yaml'), readFileSync('graphs/loop-agents/bottleneck-doctor/agent.yaml', 'utf8'));
-    writeFileSync(join(root, 'triggers', 'bottleneck-doctor.yaml'), readFileSync('graphs/triggers/bottleneck-doctor.yaml', 'utf8'));
-    const response = handleDesktopElanCards(new Request('http://device'), { agentsDir: join(root, 'loop-agents'), stateRoot: root, authorize: () => true });
+    // The repository definitions were removed in LEAD-CONSOLIDATE-9. Keep their
+    // relevant original fields as a stable regression fixture, without elan metadata.
+    writeFileSync(join(agent, 'agent.yaml'), 'apiVersion: elanous/loop-agent@3\nmode: resident\nmanifest: { name: bottleneck-doctor }\nidentity: { id: bottleneck-doctor }\nsupervises: [{ graph: bottleneck-doctor, file: triggers/bottleneck-doctor.yaml }]\n');
+    writeFileSync(join(root, 'triggers', 'bottleneck-doctor.yaml'), 'graph_id: bottleneck-doctor\nentry_node: observe\nterminal_nodes: [done, failed]\nnodes: [{ node_id: observe, kind: observe }, { node_id: rank, kind: "kit:bottleneck-doctor" }, { node_id: done, kind: gate }, { node_id: failed, kind: gate }]\nedges: [{ from: observe, map: { ok: rank, fail: failed, error: failed } }]\n');
+    const response = handleDesktopElanCards(new Request('http://device'), { agentsDir: join(root, 'loop-agents'), stateRoot: root, authorize: () => true, ownerProof: () => true, federation: true });
     const body = await response.json() as { cards: Array<{ id: string; canvas: string; canvasGraphs: Record<string, CanvasGraphSource>; canvasUnits: Record<string, CanvasGraphSource> }> };
     const card = body.cards.find(item => item.id === 'bottleneck-doctor');
     expect(card?.canvasGraphs?.['bottleneck-doctor']?.nodes.length).toBeGreaterThan(0);
@@ -136,7 +138,7 @@ test('ordinary declarations without elan metadata remain excluded', async () => 
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, 'agent.yaml'), yaml!);
     }
-    const response = handleDesktopElanCards(new Request('http://device'), { agentsDir: join(root, 'agents'), stateRoot: root, authorize: () => true });
+    const response = handleDesktopElanCards(new Request('http://device'), { agentsDir: join(root, 'agents'), stateRoot: root, authorize: () => true, ownerProof: () => true, federation: true });
     expect(await response.json()).toEqual({ cards: [] });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -162,7 +164,7 @@ test('E1 through the real Elan cards API: an Elan with no supervised graph rende
     const agent = join(root, 'agents', 'lone');
     mkdirSync(agent, { recursive: true });
     writeFileSync(join(agent, 'agent.yaml'), 'apiVersion: elanous/loop-agent@3\nidentity: { id: lone }\nmanifest: { name: Lone }\nelan: {}\ngoal: Stay idle\n');
-    const response = handleDesktopElanCards(new Request('http://device'), { agentsDir: join(root, 'agents'), stateRoot: root, authorize: () => true });
+    const response = handleDesktopElanCards(new Request('http://device'), { agentsDir: join(root, 'agents'), stateRoot: root, authorize: () => true, ownerProof: () => true, federation: true });
     const body = await response.json() as { cards: Array<{ id: string; canvas?: string; canvasGraphs?: Record<string, CanvasGraphSource>; canvasUnits?: Record<string, CanvasGraphSource> }> };
     const card = body.cards.find(item => item.id === 'lone');
     expect(card?.canvas).toBeDefined();

@@ -1,0 +1,8 @@
+id: printer.look
+title: Show printers and waiting jobs
+kind: read
+input:
+  type: object
+  additionalProperties: false
+run:
+  ps: scripts/win-actions/printer.ps1

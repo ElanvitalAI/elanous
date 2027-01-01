@@ -264,8 +264,9 @@ export function runRoutedReview(n: string, extra: readonly string[], dep: Routed
     if (end.action === 'record' && result && !placedFallback) dep.persist(d.route, d.def.engine, n, head, result, d.skipped.map(x => `${x.route}: ${x.reason}`).join(' · '), mix.fingerprint);
     if (end.action === 'record') { if (!placedFallback) dep.report(ports, d.route, { ok: true }); dep.out(r.stdout ?? ''); dep.err(`[review route] ${end.why}`); return r.status ?? 0; }
     if (end.action === 'requeue') { dep.err(`[review route] ${end.why}`); return 75; }
-    if (end.action === 'stop') { dep.out(r.stdout ?? ''); dep.err(`[review route] ${end.why}`); return r.status || 3; }
-    if (end.action === 'retry-full' && !fullTried) { fullTried = true; fullWhy = end.why; dep.err(`[review route] ${end.why}`); attempt--; continue; }
+    // The full review was refused too: that is the PR's state, not a fault of this route — no third run, no other route.
+    if (end.action === 'stop' || end.action === 'retry-full' && fullTried) { dep.out(r.stdout ?? ''); dep.err(`[review route] ${end.action === 'stop' ? end.why : `the full review was refused too: ${end.why.split(' — ')[0]}`}`); return r.status || 3; }
+    if (end.action === 'retry-full') { fullTried = true; fullWhy = end.why; dep.err(`[review route] ${end.why}`); attempt--; continue; }
     if (placedFallback) { tried.push(d.route); continue; }
     const f = dep.report(ports, d.route, { ok: false, error: text.slice(-2000), ref });
     dep.err(`[review route] ${d.route} failed (${f.class}): ${end.why}${f.repair ? ` · repair ${f.repair.steps.join('→')} = ${f.repair.result}` : ''}${f.cardSent ? ' · card sent' : ''}`);

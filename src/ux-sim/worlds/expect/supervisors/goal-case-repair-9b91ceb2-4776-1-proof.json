@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-9B91CEB2-4776-1-PROOF": {
+      "expect": "green",
+      "reason": "Both host orders have the same distinct waiting cause and retain details.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

@@ -60,22 +60,36 @@ export function world() {
 
 type World = ReturnType<typeof world>;
 const CASES: Record<string, { title: string; run(w: World): Promise<unknown>; want: unknown }> = {
-  'RESTS-SECONDS': { title: 'An account that answers «too many at once» works again seconds later, with one turn fewer at once', want: [['slow', 'slow', 'limit'], ['come back'], 3, ['slow', 'slow', 'come back'], 5],
+  'RESTS-SECONDS': { title: 'An account that answers «too many at once» works again seconds later, with one turn fewer at once', want: [['slow', 'slow', 'limit'], ['come back'], 3, true, ['slow', 'slow', 'come back'], 5],
     async run(w) {
       const first = await w.together('a', 'b', 'c'), atOnce = await w.together('c'), asked = w.vendor.asked;   // the ask right after it does not reach the vendor
-      w.later(w.policy.fullRetrySec); return [first, atOnce, asked, await w.together('a', 'b', 'c'), w.vendor.asked];
+      // Ten seconds is the upper bound for the promised short rest, not merely whatever the policy happens to say.
+      const withinSeconds = w.policy.fullRetrySec > 0 && w.policy.fullRetrySec <= 10;
+      w.later(w.policy.fullRetrySec); return [first, atOnce, asked, withinSeconds, await w.together('a', 'b', 'c'), w.vendor.asked];
     } },
-  'NEW-ONE-GOES-ELSEWHERE': { title: 'While it rests a new conversation takes another account, and the refused one goes there too and stays there', want: [['slow', 'slow', 'limit'], ['other'], ['other'], ['other', 'slow']],
+  'NEW-ONE-GOES-ELSEWHERE': { title: 'While it rests a new conversation takes another account, and the refused one goes there too and stays there', want: [['slow', 'slow', 'limit'], ['other'], ['other'], ['other', 'slow'], true, true],
     async run(w) {
       const first = await w.together('a', 'b', 'c'); w.use.other = 60; const fresh = await w.together('d'), moved = await w.together('c');
-      w.later(w.policy.cooldownSec); return [first, fresh, moved, await w.together('c', 'a')];
+      w.later(w.policy.cooldownSec); const stayed = await w.together('c', 'a');
+      // Exercise both row promises in independent worlds as part of this named scene.
+      const rests = CASES['RESTS-SECONDS']!, usedUp = CASES['USED-UP-STILL-SHUTS']!;
+      const restResult = await rests.run(world()), usedUpResult = await usedUp.run(world());
+      return [first, fresh, moved, stayed, JSON.stringify(restResult) === JSON.stringify(rests.want), JSON.stringify(usedUpResult) === JSON.stringify(usedUp.want)];
     } },
   'NUMBER-ENDS': { title: 'The lower number ends with the time an account was shut before', want: [['slow', 'slow', 'limit'], ['slow', 'slow', 'slow']],
     async run(w) { const first = await w.together('a', 'b', 'c'); w.vendor.most = 9; w.later(w.policy.cooldownSec); return [first, await w.together('a', 'b', 'c')]; } },
-  'USED-UP-STILL-SHUTS': { title: 'A used-up window still shuts its account for the whole time', want: [['slow', 'slow', 'limit'], ['come back'], ['slow']],
+  'USED-UP-STILL-SHUTS': { title: 'A used-up window still shuts its account for the whole time', want: [['slow', 'slow', 'limit'], ['come back'], true, ['come back'], ['slow'], ['slow']],
     async run(w) {
       w.vendor.words = USED_UP; const first = await w.together('a', 'b', 'c');
-      w.later(w.policy.fullRetrySec); const soon = await w.together('a'); w.later(w.policy.cooldownSec); return [first, soon, await w.together('a')];
+      w.later(w.policy.fullRetrySec); const soon = await w.together('a');
+      // Probe one millisecond before the original cooldown boundary, then at it.
+      const hasBoundary = w.policy.cooldownSec > w.policy.fullRetrySec + 0.001;
+      if (hasBoundary) w.later(w.policy.cooldownSec - w.policy.fullRetrySec - 0.001);
+      const beforeEnd = await w.together('a');
+      if (hasBoundary) w.later(0.001);
+      const atEnd = await w.together('a');
+      // Preserve the original check at retry + cooldown too.
+      w.later(w.policy.fullRetrySec); return [first, soon, hasBoundary, beforeEnd, atEnd, await w.together('a')];
     } },
   'CROWDED-AND-FULL-WAITS': { title: 'A conversation whose account is crowded and has a full window too waits on it, with room elsewhere', want: [['slow', 'slow', 'limit'], ['come back'], ['slow']],
     async run(w) {

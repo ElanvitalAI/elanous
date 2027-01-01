@@ -7,7 +7,12 @@ import { mainReceiptReadsKeepMs, type MainReceiptBudget } from './main-receipt-b
 import type { GitOut } from '../git-fs/smart-run.js';
 import type { MainReceiptProof, MainReplacement } from './receipt-rules.js';
 
-interface Store { identity: readonly [number, string, string, string]; reads: Record<string, GitOut>; proof?: MainReceiptProof; laterCommits?: string[] }
+/** One answer of git, compressed by itself: hundreds of long answers for one PR were 1.1 GB of text, unpacked at once in every pass (12-29). */
+interface Packed { gz: string }
+const PACK_FROM = 4096; // not-policy: characters · a shorter answer gains nothing
+const pack = (r: GitOut): GitOut | Packed => r.stdout.length < PACK_FROM ? r : { gz: gzipSync(JSON.stringify(r)).toString('base64') };
+const unpack = (r: GitOut | Packed | undefined): GitOut | undefined => r && 'gz' in r ? JSON.parse(gunzipSync(Buffer.from(r.gz, 'base64')).toString()) as GitOut : r;
+interface Store { identity: readonly [number, string, string, string]; reads: Record<string, GitOut | Packed>; proof?: MainReceiptProof; laterCommits?: string[] }
 
 const swept = new WeakSet<MainReceiptBudget>();
 /** Drop reads and proofs that nobody touched for the kept days, once per collect pass (a pass shares one budget). */
@@ -34,16 +39,17 @@ export function mainReceiptStore(dir: string | undefined, identity: readonly [nu
     const saved = JSON.parse(gunzipSync(Buffer.from(data, 'base64')).toString()) as Store;
     if (saved && JSON.stringify(saved.identity) === JSON.stringify(identity) && typeof saved.reads === 'object' && saved.reads &&
         (!saved.proof || (Array.isArray(saved.laterCommits) && Array.isArray(saved.proof.files) && saved.proof.pr === identity[0] && saved.proof.head === identity[1] && saved.proof.landing === identity[2] && saved.proof.measuredOn === identity[3]))) row = saved;
+    for (const key of Object.keys(row.reads)) if (key.includes('"--line-porcelain"')) delete row.reads[key]; // asked in a shorter form since 12-29: never looked up again
   } catch { /* Missing or unreadable cache is a miss. */ }
   const flush = () => { if (file) try { writeTickRecord(file, gzipSync(JSON.stringify(row)).toString('base64')); } catch { /* Cache is optional. */ } };
   return {
     get proof() { return row.proof; },
     get laterCommits() { return row.laterCommits ?? []; },
-    cachedRead(args: readonly string[]) { lastRead = JSON.stringify(args); return row.reads[lastRead]; },
+    cachedRead(args: readonly string[]) { lastRead = JSON.stringify(args); return unpack(row.reads[lastRead]); },
     saveRead(args: readonly string[], result: GitOut, timeoutAllowed: boolean) {
       const missing = args[0] === 'cat-file' && args[1] === '-e' && result.status === 128 && /fatal: path '[^\n]*' does not exist in '[^\n]*'/u.test(result.stderr);
       const ancestry = args[0] === 'merge-base' && args[1] === '--is-ancestor' && result.status === 1;
-      if (!result.timedOut && (result.status === 0 || missing || ancestry)) row.reads[JSON.stringify(args)] = result;
+      if (!result.timedOut && (result.status === 0 || missing || ancestry)) row.reads[JSON.stringify(args)] = pack(result);
       else if (result.timedOut && timeoutAllowed) row.reads[JSON.stringify(args)] = { status: null, stdout: '', stderr: '', timedOut: true };
     },
     finish(proof: MainReceiptProof | null, invalid = false, laterCommits: string[] = []) { if (proof) row = { identity, reads: {}, proof, laterCommits }; else if (invalid && lastRead) delete row.reads[lastRead]; flush(); },

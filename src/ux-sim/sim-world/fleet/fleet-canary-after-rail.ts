@@ -5,7 +5,7 @@ import { railLedgerRun } from '../../../cli/rail-ledger-cli.js';
 import { runCanaryRail } from './rail-graph-canary-nodes.js';
 import { probeAfterHQ, testMark, type CanaryHost } from '../../../worker/fleet-canary.js';
 import { openRequest, closeRequest, loadRailPolicy } from '../../../kit/stage-ledger/rail.js';
-import { bulkHeld, queueCanary, canaryLedger } from '../../../worker/fleet-canary-ledger.js';
+import { bulkHeld, queueCanary, canaryLedger, fenceRailInstall } from '../../../worker/fleet-canary-ledger.js';
 import { loadIncidentPolicy } from '../../../kit/incident/index.js';
 import { resourceFacts } from '../../../kit/resource-facts/index.js';
 import { nodePlace, readLedger } from '../../../kit/fleet-conductor/graph-nodes.js';
@@ -17,7 +17,8 @@ import { runFleetBatch, loadFleetBatchPolicy, liveBatchHost } from '../../../wor
 import { liveBatchRemote } from '../../../worker/fleet-batch-remote.js';
 
 export async function canaryScene(root: string, mode: 'spot' | 'open' | 'fault' | 'short' | 'wrong' | 'drift' | 'race' | 'foreign' | 'retry' | 'one' | 'infra' | 'fixed' | 'busy' | 'slow' | 'refusal',
-  create?: (repo: string, number: number, ...args: Parameters<NonNullable<CanaryHost['gh']>>) => string) {
+  create?: (repo: string, number: number, ...args: Parameters<NonNullable<CanaryHost['gh']>>) => string,
+  observePlacement?: { during(root: string, host: string): void; after(root: string, id: string): void }) {
   mkdirSync(root,{ recursive: true });
   const devices: CapsuleDevice[] = [];
   for (const i of [0,1,2]) {
@@ -72,7 +73,9 @@ export async function canaryScene(root: string, mode: 'spot' | 'open' | 'fault' 
   const cards: string[] = [], launched: string[] = [], closed: number[] = [];
   const postPush = mode === 'race' || mode === 'foreign';
   let interrupt = mode === 'open' || postPush;
+  let earlyProbe = false;
   const device = (host: string): CanaryHost => {
+    if (earlyProbe) observePlacement?.during(root, host);
     const d = devices.find(v => v.host === host)!;
     launched.push(host);
     if (!gate) breakGate(gate = d);
@@ -104,6 +107,14 @@ export async function canaryScene(root: string, mode: 'spot' | 'open' | 'fault' 
         return '';
       } };
   };
+  if (observePlacement) {
+    const id = 'placement-proof';
+    fenceRailInstall(root, id, sha, 0);
+    earlyProbe = true;
+    try { await probeAfterHQ(root, id, sha, { facts, device }, () => true); }
+    finally { earlyProbe = false; }
+    observePlacement.after(root, id);
+  }
   let refuse = mode === 'retry';
   const policy = loadIncidentPolicy().policy!;
   // Observe probes finish after the gating decision (FLEET-CANARY-ONE-PROBE) — the scene waits for them before reading the ledger.
@@ -228,7 +239,7 @@ export async function canaryScene(root: string, mode: 'spot' | 'open' | 'fault' 
   if (mode === 'wrong' || mode === 'drift' || mode === 'foreign') {
     const { detail, stage, reason, owner } = rows.find(r => r.goal.startsWith('implement'));
     assert.deepEqual([stage,reason,owner],mode === 'wrong' ? ['S3','launch/spot-refused','TC'] : ['S9','pr/head-mismatch','OP']);
-    assert.match(detail,mode === 'wrong' ? /launch refused: Error: head-mismatch/ : /^Error: head-mismatch$/);
+    assert.match(detail,mode === 'wrong' ? /launch refused: Error: head-mismatch/ : /^Error: head-mismatch \[/);
     assert.deepEqual(closed.sort(),[1,2,3].filter(n => devices[n - 1] !== gate));
     assert(!bulkHeld(root));
     return rows;

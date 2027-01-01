@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-13C6425482": {
+      "expect": "green",
+      "greenSince": "2026-12-31 CAUSE-ELSEWHERE-13C6425482",
+      "reason": "The publish wrapper forwards the optional requestMetrics capability and preserves readNumbers forwarding through the real wrapper."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/GATE-DESK-ROOM-PHASE-SLOW-READ-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "Fresh scale ticks reuse the room memo, account for lease tails and rebuild once after replacement or rewrite."
+    }
+  }
+}

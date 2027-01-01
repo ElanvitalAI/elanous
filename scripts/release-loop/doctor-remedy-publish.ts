@@ -8,34 +8,32 @@
 //    [--kit-out <file.elanous-kit>] [--part-file <built cache>] [--no-github] [--dry-run]`: fill the win32-x64 cache (offline-proven) → sha256 → merge into the live
 //    signed manifest (the same package's older part replaced · newest `--keep` parts kept) → sign (feed Ed25519 key from
 //    eln secret · never printed) → upload part then manifest to each mirror → read both back through the public URLs and
-//    verify. gcloud runs as the active account or CLOUDSDK_CORE_ACCOUNT; GitHub through `gh`. Prints one JSON receipt.
+//    verify. gcloud runs as the upload identity of the desktop feed (desktop-feed-publish.ts), and the bucket is asked
+//    «may I write?» before anything is built; GitHub through `gh`. Prints one JSON receipt.
+//    The release does it in two: `--build-only <folder>` makes the part and its note while the release waits for its hour (no key read, no
+//    bucket asked, nothing sent), and `--made <folder>` after `publish` signs and sends that part. A missing or changed part is built again.
 import { spawnSync } from 'node:child_process';
 import { createHash, createPrivateKey, sign } from 'node:crypto';
-import { createReadStream, createWriteStream, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { parse } from 'yaml';
 import { bundleCliDeps, CLI_TREE_NAME, DEPS_CACHE_NAME, proveOfflineCache } from '../../apps/desktop/scripts/bundle-cli-deps.js';
 import {
-  canonicalJson, kitPrefix, parseRepairPolicy, sha256File, verifyManifest, type RepairManifest, type RepairPart, type RepairPolicy,
+  canonicalJson, kitPrefix, sha256File, verifyManifest, type RepairManifest, type RepairPart, type RepairPolicy,
 } from '../../apps/desktop/src/doctor-remedy.js';
 
 import { publicHold } from '../../src/release-loop/public-hold.js';
 import { effectiveInstanceRoot } from '../../src/instance/resolve.js';
+import { notInBucket } from './bucket-run.js';
+import { changedEnv } from './node-verdict.js';
 import { installedTargets } from '../../apps/desktop/src/doctor-installed-parts.js';
 
 const ROOT = resolve(import.meta.dir, '../..');
 
-export interface PublishConfig { bucket: string; prefix: string; repo: string; tag: string; manifestCache: string; partCache: string }
-
-export function publishConfig(root = ROOT): { policy: RepairPolicy; publish: PublishConfig } {
-  const raw = parse(readFileSync(join(root, 'graphs/policies/doctor-remedy.yaml'), 'utf8'));
-  const feed = parse(readFileSync(join(root, 'graphs/policies/desktop-update-feed.yaml'), 'utf8')) as { bucket: string };
-  const p = raw.doctor_remedy.publish;
-  return { policy: parseRepairPolicy(raw), publish: { bucket: feed.bucket.replace(/\/$/, ''), prefix: p.bucket_prefix, repo: p.github_repo,
-    tag: p.github_tag, manifestCache: p.manifest_cache_control, partCache: p.part_cache_control } };
-}
+import { publishConfig, readLive, type PublishConfig } from './release-retention.js';
+export { publishConfig, readLive, type PublishConfig } from './release-retention.js';
 
 // Build only from the fixed public release files. Never publish a user's
 // installed copy. The previous release supplies the preimage for matching.
@@ -97,14 +95,27 @@ export function signManifest(unsigned: Omit<RepairManifest, 'signature'>, pem: s
   return { ...unsigned, signature: sign(null, Buffer.from(canonicalJson(unsigned)), key).toString('base64') } as RepairManifest;
 }
 
+/** Save the signed generation before publishing the mutable pointer. Never overwrite history. */
+export async function saveManifestHistory(manifest: RepairManifest, io: { read(name: string): Promise<string | null>; create(name: string, body: string): Promise<void> }): Promise<void> {
+  if (!Number.isSafeInteger(manifest.sequence) || manifest.sequence < 1) throw new Error('invalid manifest sequence');
+  const name = `history/manifest-${manifest.sequence}.json`;
+  const body = JSON.stringify(manifest);
+  const existing = await io.read(name);
+  if (existing !== null) {
+    if (existing !== body) throw new Error('conflicting manifest history');
+    return;
+  }
+  await io.create(name, body);
+}
+
 /** One repair kit file: magic + header (signed manifest + part index) + part bytes. */
 export async function writeKit(out: string, manifest: RepairManifest, parts: { part: RepairPart; path: string }[], magic: string): Promise<void> {
   writeFileSync(out, kitPrefix({ manifest, parts: parts.map(({ part }) => ({ sha256: part.sha256, size: part.size })) }, magic));
   for (const { path } of parts) await pipeline(createReadStream(path), createWriteStream(out, { flags: 'a' }));
 }
 
-function run(cmd: string, args: string[], input?: string) {
-  const r = spawnSync(cmd, args, { encoding: 'utf8', input, maxBuffer: 64 * 1024 * 1024 });
+function run(cmd: string, args: string[], input?: string, env?: Record<string, string | undefined>) {
+  const r = spawnSync(cmd, args, { encoding: 'utf8', input, ...(env ? { env: changedEnv(env) } : {}), maxBuffer: 64 * 1024 * 1024 });
   if (r.status !== 0) throw new Error(`${cmd} ${args.slice(0, 3).join(' ')} failed (exit ${r.status}): ${(r.stderr ?? '').slice(-300)}`);
   return r.stdout;
 }
@@ -125,11 +136,13 @@ export function notPublic(versions: readonly string[], roots: readonly string[] 
 }
 
 /** Part, then list: our own address first, then (unless it stays away) the prerelease in the public repository. */
-export function upload(o: { publish: PublishConfig; manifestName: string; partFile: string; cache: string; manifestFile: string; work: string; github: boolean },
-  send: typeof run = run, there = (p: PublishConfig): boolean => spawnSync('gh', ['release', 'view', p.tag, '-R', p.repo]).status === 0): string[] {
-  const { publish, partFile, cache, manifestFile } = o, gs = `${publish.bucket}/${publish.prefix}`;
-  send('gcloud', ['storage', 'cp', cache, `${gs}${partFile}`, `--cache-control=${publish.partCache}`]);
-  send('gcloud', ['storage', 'cp', manifestFile, `${gs}${o.manifestName}`, `--cache-control=${publish.manifestCache}`]);
+export function upload(o: { publish: PublishConfig; manifestName: string; partFile: string; cache: string; manifestFile: string; work: string; github: boolean;
+  /** Who writes to the bucket: gcloud's identity arguments and environment. */
+  as?: { args: string[]; env?: Record<string, string | undefined> } },
+  send: typeof run = run, there = (p: PublishConfig): boolean => spawnSync('gh', ['release', 'view', p.tag, '-R', p.repo], { maxBuffer: 16 * 1024 * 1024 }).status === 0): string[] {
+  const { publish, partFile, cache, manifestFile } = o, gs = `${publish.bucket}/${publish.prefix}`, who = o.as?.args ?? [];
+  send('gcloud', ['storage', 'cp', cache, `${gs}${partFile}`, `--cache-control=${publish.partCache}`, ...who], undefined, o.as?.env);
+  send('gcloud', ['storage', 'cp', manifestFile, `${gs}${o.manifestName}`, `--cache-control=${publish.manifestCache}`, ...who], undefined, o.as?.env);
   const sent = [`${gs}${partFile}`, `${gs}${o.manifestName}`];
   if (!o.github) return sent;
   if (!there(publish)) send('gh', ['release', 'create', publish.tag, '-R', publish.repo, '--prerelease', '--latest=false', '--title', 'Doctor remedy parts (signed mirror)',
@@ -151,25 +164,71 @@ function feedKey(): { kid: string; pem: string } {
   return { kid, pem };
 }
 
-/** The live list across every mirror — fail-closed (review r1 ③): a mirror that errors or serves an unverifiable list stops
- *  the publish (a guessed «none» would re-issue sequence 1, which devices refuse, and drop the catalog). 404 everywhere = first
- *  publish. Mirrors that disagree → the highest sequence wins (the next list must exceed it). */
-export async function readLive(policy: RepairPolicy, fetchImpl: typeof fetch = fetch, origin?: () => string | null): Promise<RepairManifest | null> {
-  let best: RepairManifest | null = null;
-  // the bucket itself first: the CDN caches the list for 60 s, so two publishes in a row would otherwise merge into a stale
-  // list and drop the first one's part (seen 12-18: bun then node within 20 s → bun fell out)
-  const originText = origin?.();
-  if (originText) best = verifyManifest(originText, policy.trustedKeys);
-  for (const m of policy.mirrors) {
-    let res: Response;
-    try { res = await fetchImpl(m.base + policy.manifestName, { signal: AbortSignal.timeout(policy.manifestTimeoutMs) }); }
-    catch (error) { throw new Error(`live manifest on ${m.id} unreachable — publish stopped (${String((error as Error)?.message ?? error).slice(0, 120)})`); }
-    if (res.status === 404) continue;
-    if (!res.ok) throw new Error(`live manifest on ${m.id} answered HTTP ${res.status} — publish stopped`);
-    const live = verifyManifest(await res.text(), policy.trustedKeys);
-    if (!best || live.sequence > best.sequence) best = live;
+/** Read back the public CDN, not the upload receipt. A cached older list is retried briefly. */
+export async function verifyPublicPart(policy: RepairPolicy, expected: RepairPart, sequence: number,
+  fetchImpl: typeof fetch = fetch, pause: () => Promise<void> = () => new Promise(r => setTimeout(r, 10_000))): Promise<void> {
+  const base = policy.mirrors[0]?.base;
+  if (!base) throw new Error('no public remedy mirror');
+  let last: unknown;
+  for (let attempt = 0; attempt < 10; attempt++) {
+    try {
+      const response = await fetchImpl(base + policy.manifestName, { signal: AbortSignal.timeout(policy.manifestTimeoutMs) });
+      if (!response.ok) throw new Error(`manifest HTTP ${response.status}`);
+      const text = await response.text();
+      if (text.length > policy.manifestMaxBytes) throw new Error('manifest too large');
+      const manifest = verifyManifest(text, policy.trustedKeys);
+      if (manifest.sequence < sequence || !manifest.parts.some(p => canonicalJson(p) === canonicalJson(expected))) throw new Error('published part absent from public manifest');
+      const name = policy.partName.replace('{sha256}', expected.sha256).replace('{name}', expected.name);
+      const part = await fetchImpl(base + name, { signal: AbortSignal.timeout(policy.partTimeoutMs) });
+      if (!part.ok || !part.body) throw new Error(`part HTTP ${part.status}`);
+      const hash = createHash('sha256'); let size = 0;
+      const reader = part.body.getReader();
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          size += value.byteLength;
+          if (size > expected.size) throw new Error('part size mismatch');
+          hash.update(value);
+        }
+      } finally { reader.releaseLock(); }
+      if (size !== expected.size || hash.digest('hex') !== expected.sha256) throw new Error('part digest mismatch');
+      return;
+    } catch (error) { last = error; if (attempt < 9) await pause(); }
   }
-  return best;
+  throw new Error(`public remedy readback failed: ${String(last)}`);
+}
+
+/** The note beside a part that was made and not yet sent. */
+export const MADE_NOTE = 'install-part.json';
+export interface MadePart { version: string; package_sha256: string; name: string; sha256: string; size: number }
+
+/** The part, then its note: a folder without a note was not finished. An older part goes first, so it can never lie beside a new note. */
+export async function keepMade(dir: string, tree: string, version: string, packageSha256: string): Promise<MadePart> {
+  rmSync(join(dir, MADE_NOTE), { force: true });
+  mkdirSync(dir, { recursive: true });
+  const to = join(dir, CLI_TREE_NAME);
+  copyFileSync(tree, to);
+  const note: MadePart = { version, package_sha256: packageSha256, name: CLI_TREE_NAME, sha256: await sha256File(to), size: statSync(to).size };
+  writeFileSync(join(dir, MADE_NOTE), JSON.stringify(note) + '\n');
+  return note;
+}
+
+/** The part made for exactly this package, read again byte for byte, or why it is not taken. */
+export async function takeMade(dir: string, version: string, packageSha256: string): Promise<{ file: string } | { why: string }> {
+  let note: MadePart;
+  try { note = JSON.parse(readFileSync(join(dir, MADE_NOTE), 'utf8')) as MadePart; } catch { return { why: 'no finished part there' }; }
+  if (note.version !== version || note.package_sha256 !== packageSha256) return { why: 'it was made for another package' };
+  const file = join(dir, CLI_TREE_NAME);
+  if (!existsSync(file) || statSync(file).size !== note.size || await sha256File(file) !== note.sha256) return { why: 'its bytes are not the ones that were made' };
+  return { file };
+}
+
+/** The ready folder of this package for a new Windows PC, built in `work`. */
+export function buildTree(pkg: string, work: string, needService: boolean, bundle: typeof bundleCliDeps = bundleCliDeps): string {
+  const treeOut = join(work, CLI_TREE_NAME);
+  if (!bundle({ os: 'win32', cpu: 'x64', root: ROOT, pkg, out: join(work, DEPS_CACHE_NAME), treeOut, needService })) throw new Error('no package');
+  return treeOut;
 }
 
 function arg(argv: string[], flag: string): string | undefined { const i = argv.indexOf(flag); return i >= 0 ? argv[i + 1] : undefined; }
@@ -189,9 +248,37 @@ if (import.meta.main) {
     throw new Error('expected a known installed symptom and --package <previous public release directory>');
   }
   if ((!pkg && !runtime) || (runtime && runtime !== 'bun' && runtime !== 'node') || !minApp || !/^\d+\.\d+\.\d+/.test(minApp)) {
-    console.error('usage: (--package <elanous.tgz> | --runtime bun|node) --min-app <x.y.z> [--kit-out f] [--keep n] [--no-github] [--dry-run]'); process.exit(2);
+    console.error('usage: (--package <elanous.tgz> | --runtime bun|node) --min-app <x.y.z> [--kit-out f] [--keep n] [--no-github] [--build-only folder | --made folder] [--dry-run]'); process.exit(2);
   }
-  const { policy, publish } = publishConfig();
+  const buildOnly = arg(argv, '--build-only'), made = arg(argv, '--made'), needService = !argv.includes('--without-service');
+  if ((argv.includes('--build-only') || argv.includes('--made')) && (!pkg || runtime || correction || argv.includes('--part-file') || Boolean(buildOnly) === Boolean(made))) {
+    throw new Error('--build-only <folder> or --made <folder>, one of them, goes with --package <elanous.tgz>');
+  }
+  if (buildOnly) {
+    if (packageVersion(resolve(pkg!)) !== minApp) throw new Error('package version does not match release version');
+    const work = mkdtempSync(join(tmpdir(), 'doctor-remedy-'));
+    try {
+      const note = await keepMade(resolve(buildOnly), buildTree(resolve(pkg!), work, needService), minApp, await sha256File(resolve(pkg!)));
+      console.log(JSON.stringify({ ok: true, sent: false, made: note }));
+    } finally { rmSync(work, { recursive: true, force: true }); }
+    process.exit(0);
+  }
+  const { policy: basePolicy, publish: basePublish } = publishConfig();
+  const rehearsalFeed = argv.includes('--rehearsal') || process.env.ELANOUS_RELEASE_DRY_RUN === '1';
+  const policy: RepairPolicy = rehearsalFeed
+    ? { ...basePolicy, mirrors: basePolicy.mirrors.map(m => ({ ...m, base: m.base.replace('/feed/', '/rehearsal/feed/') })) }
+    : basePolicy;
+  const publish: PublishConfig = rehearsalFeed
+    ? { ...basePublish, prefix: basePublish.prefix.startsWith('rehearsal/') ? basePublish.prefix : `rehearsal/${basePublish.prefix}` }
+    : basePublish;
+  const bucket = await import('./desktop-feed-publish.js');
+  const feed = bucket.loadFeedPolicy(), identity = bucket.resolveUploadIdentity(feed);
+  const as = { args: bucket.gcloudIdentityArgs(identity), env: identity.env };
+  if (!dry) {
+    // 12-30 06:41: sixteen minutes of building, then the bucket refused the account.
+    bucket.reportUploadIdentity(identity);
+    await bucket.requireRights(feed, identity);
+  }
   const work = mkdtempSync(join(tmpdir(), 'doctor-remedy-'));
   try {
     let cache: string;
@@ -214,24 +301,24 @@ if (import.meta.main) {
       part = { id: `${src.partKind}-${src.version}-x64`, kind: src.partKind, symptom: src.symptom, name: src.name, sha256: got, size: zip.length,
         match: { version: src.version, arch: 'x64' }, min_app_version: minApp };
     } else {
+    if (packageVersion(resolve(pkg!)) !== minApp) throw new Error('package version does not match release version');
     const packageSha256 = await sha256File(resolve(pkg!));
     // --part-file: a cache already built (and offline-proven) for this package — re-sign without rebuilding
     const partFile0 = arg(argv, '--part-file');
     // review r1 ⑤: a given cache is signed only after it installs this package offline, exactly as a fresh build would be
     if (partFile0) proveOfflineCache(resolve(partFile0), resolve(pkg!), { os: 'win32', cpu: 'x64' });
-    const treeFile = join(work, CLI_TREE_NAME);
-    const built = partFile0 ? resolve(partFile0) : bundleCliDeps({ os: 'win32', cpu: 'x64', root: ROOT, pkg: resolve(pkg!), out: join(work, DEPS_CACHE_NAME), treeOut: treeFile, needService: !argv.includes('--without-service') });
-    if (!built) throw new Error('no package');
-    cache = partFile0 ? built : treeFile;
+    const ready = made ? await takeMade(resolve(made), minApp, packageSha256) : undefined;
+    if (ready && 'why' in ready) console.error(`the part made before publication is not taken: ${ready.why}. Making it now.`);
+    cache = partFile0 ? resolve(partFile0) : ready && 'file' in ready ? ready.file : buildTree(resolve(pkg!), work, needService);
     const kind = partFile0 ? policy.symptoms.FIRSTRUN_DEPS_MISSING! : policy.symptoms.FIRSTRUN_DEPS_TREE!;
     part = { id: `${kind}-${packageSha256.slice(0, 12)}`, kind, symptom: 'FIRSTRUN_DEPS_MISSING',
       name: partFile0 ? DEPS_CACHE_NAME : CLI_TREE_NAME, sha256: await sha256File(cache), size: statSync(cache).size, match: { package_sha256: packageSha256 }, min_app_version: minApp };
     }
     const { kid, pem } = feedKey();
     const fromBucket = () => {
-      const r = spawnSync('gcloud', ['storage', 'cat', `${publish.bucket}/${publish.prefix}${policy.manifestName}`], { encoding: 'utf8' });
+      const r = spawnSync('gcloud', ['storage', 'cat', `${publish.bucket}/${publish.prefix}${policy.manifestName}`, ...as.args], { maxBuffer: 16 * 1024 * 1024, encoding: 'utf8', ...(as.env ? { env: changedEnv(as.env) } : {}) });
       if (r.status === 0) return r.stdout;
-      if (/not found|No URLs matched|404/i.test(r.stderr ?? '')) return null;
+      if (notInBucket(r.stderr)) return null;
       throw new Error(`bucket manifest unreadable — publish stopped: ${(r.stderr ?? '').slice(-200)}`);
     };
     const manifest = signManifest(mergeManifest(await readLive(policy, fetch, dry ? undefined : fromBucket), part, kid, new Date().toISOString(), keep), pem);
@@ -241,10 +328,40 @@ if (import.meta.main) {
     const partFile = policy.partName.replace('{sha256}', part.sha256).replace('{name}', part.name);
     const uploads: string[] = [];
     if (!dry) {
-      const versions = pkg && !correction && !runtime ? [minApp, packageVersion(resolve(pkg))] : [minApp];
-      const why = argv.includes('--no-github') ? '--no-github' : notPublic(versions);
-      if (why) console.error(`not sent to the public repository: ${why}`);
-      uploads.push(...upload({ publish, manifestName: policy.manifestName, partFile, cache, manifestFile, work, github: !why }));
+      const gcloudRun = run;
+      {
+        const run = (command: string, args: string[], input?: Parameters<typeof gcloudRun>[2]) => {
+          const env = process.env;
+          try {
+            if (as.env) process.env = changedEnv(as.env);
+            return gcloudRun(command, [...args, ...as.args], input);
+          } finally {
+            process.env = env;
+          }
+        };
+        const { createScopeCoordination, gcsLeaseStore, retentionConfig } = await import('./release-retention.js');
+        const coordination = createScopeCoordination(gcsLeaseStore(publish.bucket, retentionConfig().receiptsPrefix, (args, input) => run('gcloud', args, input)));
+        const lease = await coordination.acquire('doctor-remedy', 'publish', new Date());
+        try {
+          const gs = `${publish.bucket}/${publish.prefix}`;
+          await saveManifestHistory(manifest, {
+            read: async name => {
+              const result = spawnSync('gcloud', ['storage', 'cat', `${gs}${name}`, ...as.args], { encoding: 'utf8', ...(as.env ? { env: changedEnv(as.env) } : {}) });
+              if (result.status === 0) return result.stdout;
+              if (notInBucket(result.stderr)) return null;
+              throw new Error('manifest history unreadable');
+            },
+            create: async (name, body) => { run('gcloud', ['storage', 'cp', '-', `${gs}${name}`, '--if-generation-match=0', `--cache-control=${publish.partCache}`], body); },
+          });
+          const versions = pkg && !correction && !runtime ? [minApp, packageVersion(resolve(pkg))] : [minApp];
+          const why = rehearsalFeed ? 'rehearsal dry-run' : argv.includes('--no-github') ? '--no-github' : notPublic(versions);
+          if (why) console.error(`not sent to the public repository: ${why}`);
+          uploads.push(...upload({ publish, manifestName: policy.manifestName, partFile, cache, manifestFile, work, github: !why, as }));
+          await verifyPublicPart(policy, part, manifest.sequence);
+        } finally {
+          await coordination.release('doctor-remedy', lease).catch(() => {});
+        }
+      }
     }
     const kit = kitOut ? resolve(kitOut) : undefined;
     if (kit) await writeKit(kit, manifest, [{ part, path: cache }], policy.kit.magic);

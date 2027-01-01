@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/SIX-WAYS-A-TEMPLATE-TO-CHECK-A-PAPER": {
+      "expect": "green",
+      "greenSince": "2026-12-30 SIX-WAYS-A-TEMPLATE-TO-CHECK-A-PAPER",
+      "reason": "The catalog workflow carries a notice, plan and checklist to scripted bodies and returns their review, correction and open item."
+    }
+  }
+}

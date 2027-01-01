@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/ELAN-ASK-RUN-2E7DDA6D-CC4B-4E97-9E7F-C01C55441A85-1-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Plain .excalidraw files keep drawing tools and are not boards, boards appear in the 생각 lane before requirements, and pinned behavior stays unchanged."
+    }
+  }
+}

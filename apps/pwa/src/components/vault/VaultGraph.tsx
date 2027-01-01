@@ -6,6 +6,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useDaemon } from '@/components/providers/DaemonProvider';
+import { useWords } from '@/lib/screen-words';
 import { Button } from '@/components/ui/button';
 import { VaultApi, type GraphResult } from '@/lib/vault-api';
 import { layoutForce } from '@/lib/vault-helpers';
@@ -13,6 +14,7 @@ import { layoutForce } from '@/lib/vault-helpers';
 const W = 900, H = 640;
 
 export function VaultGraph({ onOpen }: { onOpen?: (basename: string) => void }) {
+  const t = useWords();
   const { client } = useDaemon();
   const api = useMemo(() => new VaultApi(client), [client]);
   const [graph, setGraph] = useState<GraphResult | null>(null);
@@ -40,19 +42,19 @@ export function VaultGraph({ onOpen }: { onOpen?: (basename: string) => void }) 
   return (
     <div className="flex h-full flex-col">
       <div className="flex items-center gap-2 border-b border-border px-3 py-2 text-sm">
-        <span className="font-medium">노트 그래프</span>
+        <span className="font-medium">{t('How the notes link')}</span>
         {focus ? (
           <>
-            <span className="text-xs text-muted-foreground">focus: {focus} (1-hop)</span>
-            <Button size="sm" variant="outline" className="ml-auto h-6 px-2 text-xs" onClick={() => setFocus(null)}>전체 그래프</Button>
+            <span className="text-xs text-muted-foreground">{t('Around {name}', { name: focus })}</span>
+            <Button size="sm" variant="outline" className="ml-auto" onClick={() => setFocus(null)}>{t('Show all')}</Button>
           </>
         ) : (
-          <span className="ml-auto text-xs text-muted-foreground">{graph?.nodes.length ?? 0} 노드 · {graph?.edges.length ?? 0} 링크{graph?.truncated ? ' (일부)' : ''}</span>
+          <span className="ml-auto text-xs text-muted-foreground">{t('{notes} notes, {links} links', { notes: graph?.nodes.length ?? 0, links: graph?.edges.length ?? 0 })}{graph?.truncated ? ` (${t('part of them')})` : ''}</span>
         )}
       </div>
       <div className="flex-1 overflow-auto p-2">
-        {loading ? <p className="p-4 text-sm text-muted-foreground">그래프 계산 중…</p> :
-          !graph || graph.nodes.length === 0 ? <p className="p-4 text-sm text-muted-foreground">그래프가 비어있습니다.</p> : (
+        {loading ? <p className="p-4 text-sm text-muted-foreground">{t('Drawing…')}</p> :
+          !graph || graph.nodes.length === 0 ? <p className="p-4 text-sm text-muted-foreground">{t('No linked notes yet.')}</p> : (
             <svg viewBox={`0 0 ${W} ${H}`} className="h-auto w-full" style={{ maxHeight: '78vh' }}>
               {positioned.edges.map((e, i) => {
                 const a = posOf.get(e.source), b = posOf.get(e.target);
@@ -64,14 +66,14 @@ export function VaultGraph({ onOpen }: { onOpen?: (basename: string) => void }) 
                 return (
                   <g key={n.id} className="cursor-pointer" onClick={() => onOpen?.(n.id)} onDoubleClick={() => setFocus(n.id)}>
                     <circle cx={n.x} cy={n.y} r={r} className="fill-primary/70 hover:fill-primary" />
-                    {(n.deg >= maxDeg * 0.3 || focus) && <text x={n.x + r + 2} y={n.y + 3} className="fill-foreground/70 text-[9px]">{n.id.split('/').pop()}</text>}
+                    {(n.deg >= maxDeg * 0.3 || focus) && <text x={n.x + r + 2} y={n.y + 3} className="fill-foreground/70 text-[11px]">{n.id.split('/').pop()}</text>}
                   </g>
                 );
               })}
             </svg>
           )}
       </div>
-      <p className="border-t border-border px-3 py-1 text-[11px] text-muted-foreground">클릭=노트 열기 · 더블클릭=로컬 그래프(focus)</p>
+      <p className="border-t border-border px-3 py-1 text-[11px] text-muted-foreground">{t('Click a dot to open its note. Double-click to see only what is around it.')}</p>
     </div>
   );
 }

@@ -39,6 +39,13 @@ slots:
   # Clamped on the host to MemTotal − mem_reserve_gb (at least half of it). 24 = above the measured allowance (one tsc, 21) and the
   # 20.8 GB a single tsgo reached on 12-22, below what a 63 GB host has left beside its reserve.
   box_gb: 24
+  # THIRD-CHECK-PLACE (12-29): how many checks the desk places on a server whose whole memory is known. Every check was charged mem_gb.tsc,
+  # so a 62 GB server held two while 368 waited. Measured 12-29 over 55 checks on 23 spots: outside the type part 10.1 GB at most, half of
+  # them under 7.3. The type part (1 to 15 GB for the changed files, 23 to 26 for the whole program) waits in the server's own book of type
+  # checks until that much is free. So one check counts at mem_gb.tsc and each other at beside_gb: 16 + 21 + 2 x 11 = 59 of 62.
+  # Each check needs beside_cores_each cores, so 8-core servers stay at two.
+  beside_gb: 11
+  beside_cores_each: 5
   mem_gb:
     ratchet: 9                # preserve the existing remote ratchet probe budget independently of tsc
     tsc: 21                   # structural baseline for every host: 12-22 checks 20, 19, 15 GB; single tsgo peak 20.8 GB, rounded up

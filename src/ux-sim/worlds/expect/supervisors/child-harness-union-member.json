@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CHILD-HARNESS-UNION-MEMBER-PROOF": {
+      "expect": "green",
+      "reason": "Real captain entry: member identity, ladder, transport progress and validated receipt; loss/cancellation never accepts a late patch, invalid ladder never dispatches.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-CHILD-HARNESS-UNION-MEMBER-HOST-LOSS": {
+      "expect": "green",
+      "reason": "Real captain entry: member identity, ladder, transport progress and validated receipt; loss/cancellation never accepts a late patch, invalid ladder never dispatches.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-CHILD-HARNESS-UNION-MEMBER-CANCEL-LATE-RECEIPT": {
+      "expect": "green",
+      "reason": "Real captain entry: member identity, ladder, transport progress and validated receipt; loss/cancellation never accepts a late patch, invalid ladder never dispatches.",
+      "greenSince": "2026-12-21"
+    },
+    "supervisors/GOAL-CHILD-HARNESS-UNION-MEMBER-INVALID-LADDER": {
+      "expect": "green",
+      "reason": "Real captain entry: member identity, ladder, transport progress and validated receipt; loss/cancellation never accepts a late patch, invalid ladder never dispatches.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

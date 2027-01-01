@@ -1,5 +1,0 @@
-schema: 1
-world: supervisors
-scenarios:
-  - id: AUTOPSY-LAND-ISOLATION-GATE
-    module: src/ux-sim/sim-world/land/autopsy-land-isolation-gate.ts

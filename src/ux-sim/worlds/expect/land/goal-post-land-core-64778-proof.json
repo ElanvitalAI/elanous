@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-64778-PROOF": {
+      "expect": "green",
+      "reason": "Renderer import and dependency-check errors fail while known missing dependencies skip both rendering tests.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

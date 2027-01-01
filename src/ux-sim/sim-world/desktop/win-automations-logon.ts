@@ -269,7 +269,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
             env: { PATH: '/usr/bin' },
             associatedBundleIds: [],
             writePlist: (p) => { wrotePlist = p; },
-            runCli: async (cmd) => { darwinCalls.push([...cmd]); return { exitCode: 0, stdout: '', stderr: '' }; },
+            runCli: async (cmd) => { darwinCalls.push([...cmd]); return { exitCode: 1, stdout: '', stderr: 'Service not found' }; },
           },
         });
         assert.equal(darwinInstall.backend, 'launchd');
@@ -290,8 +290,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         assert.equal(darwinStatus.backend, 'launchd');
         assert.equal(darwinStatus.result.outcome, 'running');
         assert.deepEqual(darwinCalls, [
-          ['launchctl', 'print', 'gui/501/com.elanous.nexus'],
-          ['launchctl', 'print', 'gui/501/com.elanous.nexus'],
+          ['launchctl', 'print', 'gui/501/com.elanous.nexus'], // install ownership inspection
+          ['launchctl', 'print', 'gui/501/com.elanous.nexus'], // status
         ]);
 
         // Linux seam → systemd --user path unchanged.

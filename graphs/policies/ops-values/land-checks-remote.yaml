@@ -1,0 +1,3 @@
+keys:
+  land-checks-remote.yaml#slots.beside_gb:                   { type: number,     min: 10, max: 256, owner: GUARDIAN, reach: headquarters, wider: down }   # THIRD-CHECK-PLACE · 256 = as before
+  land-checks-remote.yaml#slots.beside_cores_each:           { type: number,     min: 2, max: 64, owner: GUARDIAN, reach: headquarters, wider: down }

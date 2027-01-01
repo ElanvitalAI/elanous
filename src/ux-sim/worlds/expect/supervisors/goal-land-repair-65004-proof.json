@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65004-PROOF": {
+      "expect": "green",
+      "reason": "Ordinary scenes overlap while declared and detected type-check scenes wait for a shared slot and then run.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-7B1E4522CEECF34B91A1-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Proof-only landing evidence accepts the explicit tests-only declaration while the pinned desktop back-to-message scene remains green."
+    }
+  }
+}

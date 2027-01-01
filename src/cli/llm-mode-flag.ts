@@ -26,7 +26,7 @@ export function extractLlmModeFlag(argv: readonly string[]): LlmModeFlagResult {
  *  A named brain on `harness ask` is the exception: `--real-llm` plus
  *  `--child-llm-provider` keeps the real mode so the implementing child is
  *  given that brain. Without that pair the test folder stays on the fake brain. */
-export function applyLlmModeFlagFromArgv(forceFake = false): LlmModeOverride | undefined {
+export function applyLlmModeFlagFromArgv(forceFake = false, allowExplicitRealCli = false): LlmModeOverride | undefined {
   const result = extractLlmModeFlag(process.argv);
   if (result.mode !== undefined) process.argv = result.argv;
   const inheritedRealChild = result.mode === undefined
@@ -36,11 +36,13 @@ export function applyLlmModeFlagFromArgv(forceFake = false): LlmModeOverride | u
     && result.argv[2] === 'dev'
     && result.argv.slice(3, result.argv.indexOf('--') < 0 ? undefined : result.argv.indexOf('--')).includes('--implement');
   const namedAskBrain = result.mode === 'real' && harnessAskNamesABrain(result.argv);
+  const explicitRealCli = allowExplicitRealCli && result.mode === 'real'
+    && result.argv[2] !== 'harness' && result.argv[2] !== 'dev';
   const unnamedTestAsk = forceFake && result.argv[2] === 'harness'
     && (result.argv[3] === 'ask' || result.argv[3] === 'say') && !namedAskBrain;
   if ((result.mode === 'real' && !unnamedTestAsk) || inheritedRealChild) process.env.ELANOUS_REAL_LLM_REQUESTED = '1';
   else delete process.env.ELANOUS_REAL_LLM_REQUESTED;
-  const mode = (forceFake && !namedAskBrain && !inheritedRealChild) || process.env.ELANOUS_TEST_FAKE_LLM === '1'
+  const mode = (forceFake && !namedAskBrain && !inheritedRealChild && !explicitRealCli) || process.env.ELANOUS_TEST_FAKE_LLM === '1'
     ? 'fake' : inheritedRealChild ? 'real' : result.mode;
   if (mode !== undefined) process.env.ELANOUS_LLM_MODE = mode;
   return mode;

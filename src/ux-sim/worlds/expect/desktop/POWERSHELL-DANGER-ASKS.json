@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/POWERSHELL-DANGER-ASKS": {
+      "expect": "green",
+      "reason": "The shipped shell gate asks before dangerous Windows commands and lets reading run.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

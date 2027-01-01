@@ -7,6 +7,10 @@ export interface CalendarEvent {
   start: string;
   end: string;
   location?: string;
+  /** The address of its video meeting, when a known service has one. */
+  url?: string;
+  joinUrl?: string;
+  mapUrl?: string;
   day?: 'today' | 'tomorrow';
   wholeDay?: boolean;
 }

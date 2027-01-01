@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-CE780B55-23061-1-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "GOAL-CASE-REPAIR-CE780B55-23061-1-PROOF: carries bounded, sanitized live workerState and reason into deadline-cancellation diagnostics while retaining cause=unknown when uninformative."
+    }
+  }
+}

@@ -82,6 +82,7 @@ test('an existing goal on an older board receives the reason without another cop
   expect(result.outcomes[0]?.action).toBe('added');
   writeFileSync(join(root, 'config.json'), JSON.stringify({ release: { graph: { version: '9.9.9' } } }));
   expect(await invoke(root, ports())).toMatchObject({ outcome: 'ok' });
+  expect(readConflictScanSummary(root)?.conflicts).toEqual([{ pr: pr.number, head: pr.head, main: sha(900), evidence: `main ${sha(900)} conflicts with head ${pr.head}: src/example.ts` }]);
   const older = listChecklist('9.9.8').items.filter(i => i.source === `PR #${pr.number}`);
   expect(older).toHaveLength(1); expect(older[0]?.body).toContain('earlier reason'); expect(older[0]?.body).toContain('merge-conflict'); expect(listChecklist('9.9.9').items).toHaveLength(0);
 });
@@ -189,18 +190,25 @@ if (result.outcome !== 'ok') { console.error(JSON.stringify(result)); process.ex
   return file;
 }
 async function child(file: string, root: string, mode: string) {
-  const p = Bun.spawn([process.execPath, file, root, mode], { stdout: 'pipe', stderr: 'pipe' });
+  const p = Bun.spawn([process.execPath, file, root, mode], { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness' } });
   const [code, stderr] = await Promise.all([p.exited, new Response(p.stderr).text()]);
   return { code, stderr };
 }
 test('two processes produce one repair goal', async () => {
   const root = setup(), file = childScript(root);
   const result = await Promise.all([child(file, root, 'race'), child(file, root, 'race')]);
-  expect(result).toEqual([{ code: 0, stderr: '' }, { code: 0, stderr: '' }]); expect(listChecklist('9.9.9').items.filter(i => i.source === 'PR #211')).toHaveLength(1);
+  for (const worker of result) if (worker.code !== 0) throw new Error(`conflict worker failed: ${JSON.stringify(worker)}`);
+  expect(result.sort((a, b) => a.stderr.localeCompare(b.stderr))).toEqual([
+    { code: 0, stderr: '' },
+    { code: 0, stderr: 'LAND-REPAIR-211: no registered scene names this cell; the scene name was not changed.\n' },
+  ]);
+  expect(listChecklist('9.9.9').items.filter(i => i.source === 'PR #211')).toHaveLength(1);
 }, 60_000);
 test('a stop after a mail commit retries without posting twice', async () => {
   const root = setup(), file = childScript(root);
-  expect((await child(file, root, 'crash')).code).toBe(42);
+  const stopped = await child(file, root, 'crash');
+  if (stopped.code !== 42) throw new Error(`conflict crash worker failed: ${JSON.stringify(stopped)}`);
+  expect(stopped).toEqual({ code: 42, stderr: '' });
   const resumed = await child(file, root, 'resume');
   expect(resumed).toEqual({ code: 0, stderr: '' });
   const store = openMsgStore();

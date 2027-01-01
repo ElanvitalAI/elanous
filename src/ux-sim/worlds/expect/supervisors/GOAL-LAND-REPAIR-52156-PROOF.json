@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-52156-PROOF": {
+      "expect": "green",
+      "reason": "The streamed WSL setup and installed backup execute their real entrypoints with the policy layout; unreadable layout is rejected.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

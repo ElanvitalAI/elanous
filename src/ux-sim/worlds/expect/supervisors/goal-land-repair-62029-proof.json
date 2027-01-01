@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62029-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31 LAND-REPAIR-62029",
+      "reason": "The supervisor proof runs the repaired captain fanout and smart router through the shipped elan-organ scenario on main."
+    }
+  }
+}

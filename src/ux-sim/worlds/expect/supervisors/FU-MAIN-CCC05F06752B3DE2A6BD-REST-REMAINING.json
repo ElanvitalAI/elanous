@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-CCC05F06752B3DE2A6BD-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-CCC05F06752B3DE2A6BD-REST-REMAINING",
+      "reason": "Rail registering a contract scene re-judges that cell next tick while already-registered cells keep carry."
+    }
+  }
+}

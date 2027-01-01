@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-29EDD6C57F45F1655CE1-19837-PROOF": {
+      "expect": "green",
+      "reason": "A scene-only split piece passes launch preflight, while mixed product code still requires a test.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

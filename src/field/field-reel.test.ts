@@ -2,7 +2,7 @@ import { afterEach, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync, type spawn } from 'node:child_process';
+import { type spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { defaultFieldReelRunner, isValidFieldReelFile, readFieldReelStatus, scheduleFieldReel, type FieldReelRunner } from './field-reel.js';
 import { resetCapturedEnvForTesting, setCapturedEnvForTesting } from '../shell-env-bootstrap.js';
@@ -40,11 +40,7 @@ function mp4() {
 function output(dir: string) {
   mkdirSync(join(dir, 'reel'), { recursive: true });
   const file = join(dir, 'reel', 'reel-9x16.mp4');
-  const rendered = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=32x32:r=1',
-    '-frames:v', '1', '-c:v', 'mpeg4', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1'],
-  { maxBuffer: 1024 * 1024 });
-  if (rendered.status !== 0) throw new Error(`test video fixture failed: ${rendered.stderr.toString()}`);
-  writeFileSync(file, rendered.stdout);
+  writeFileSync(file, readFileSync(join(import.meta.dir, '../../src/ux-sim/sim-world/desktop/fixtures/higgsfield.mp4')));
   return file;
 }
 

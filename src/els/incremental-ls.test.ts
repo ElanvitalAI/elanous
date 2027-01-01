@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, test } from 'bun:test';
+import { elsSocketPathProblem } from './protocol.js';
 import { elsSocketPath, startElsServer, serveConnection } from './server.js';
 import { AUTH_PANE_TOKEN_ENV } from './server-auth.js';
 import type { ElsPty } from './core.js';
@@ -16,7 +17,17 @@ import type { ElsPty } from './core.js';
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-const state = () => { const dir = mkdtempSync(join(tmpdir(), 'els-incr-')); cleanups.push(() => rmSync(dir, { recursive: true, force: true })); return dir; };
+const state = () => {
+  const dir = mkdtempSync(join(tmpdir(), 'els-incr-'));
+  if (!elsSocketPathProblem(elsSocketPath(dir))) {
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    return dir;
+  }
+  rmSync(dir, { recursive: true, force: true });
+  const shortDir = mkdtempSync('/tmp/els-incr-');
+  cleanups.push(() => rmSync(shortDir, { recursive: true, force: true }));
+  return shortDir;
+};
 const noPty = (): ElsPty => ({ id: `pty_${Math.random().toString(16).slice(2)}`, isAlive: () => true, write: () => {}, renderScreen: async () => '', onExit: () => {}, kill: () => {} });
 const fake = (): ElsPty => ({ id: `pty_${Math.random().toString(16).slice(2)}`, isAlive: () => true, write: () => {}, renderScreen: async () => '', onExit: () => {}, kill: () => {} });
 
@@ -64,9 +75,10 @@ describe('ELS-SIDEBAR-INCREMENTAL: `ls` answers carry a rev; unchanged pollers s
     const cli = readFileSync(join(import.meta.dir, '../../src/cli/els-cli.ts'), 'utf8');
     expect(cli).toContain(".option('--local', 'ELS-SIDEBAR-INCREMENTAL");
     expect(cli).toContain("opts.local\n        ? await requestEls(elsSocketPath(), { op: 'ls' })");
-    // The two automatic callers pass the flag (loop tick · self-timer watch).
+    // The two automatic callers read the local socket only (loop tick directly via requestEls; self-timer watch via --local).
     const tick = readFileSync(join(import.meta.dir, '../loops/trigger-conditions.ts'), 'utf8');
-    expect(tick).toContain("spawnSync(installedBin('els'), ['ls', '--json', '--local']");
+    expect(tick).toContain("const result = await requestEls(socketPath ?? elsSocketPath(), { op: 'ls' }, 15_000);");
+    expect(tick).toContain('localElsPanes(deps.elsSocketPath)');
     const watch = readFileSync(join(import.meta.dir, '../msg/self-timer-watch.ts'), 'utf8');
     expect(watch).toContain("spawnJson(['els', 'ls', '--json', '--local'])");
   });

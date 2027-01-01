@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-CE81AE2CD0E8-PROOF": {
+      "expect": "green",
+      "reason": "failure-close-waits-for-conductor.ts compiles cleanly under tsgo with no TS2322 or TS2352 errors and no weakened product types or compiler settings.",
+      "greenSince": "GOAL-MAIN-TYPES-CE81AE2CD0E8-PROOF"
+    }
+  }
+}

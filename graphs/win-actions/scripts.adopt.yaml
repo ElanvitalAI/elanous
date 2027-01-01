@@ -1,0 +1,13 @@
+name: scripts.adopt
+description: Adopt a personal PowerShell script as an action
+kind: change
+input:
+  type: object
+  properties:
+    path:
+      type: string
+    readOnly:
+      type: boolean
+  required: [path]
+run:
+  ps: scripts/win-actions/scripts-inspect.ps1

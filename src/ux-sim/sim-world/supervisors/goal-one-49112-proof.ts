@@ -2,6 +2,7 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadReadinessPolicy } from '../../../kit/host-readiness/index.js';
+import { loadReadinessContract } from '../../../kit/host-readiness/contract.js';
 import { liveWriteRows, sweepReadiness, type SweepDeps } from '../../../kit/host-readiness/live.js';
 import { resourceFacts } from '../../../kit/resource-facts/facts.js';
 import { eligibility, hostsFor } from '../../../kit/resource-facts/route.js';
@@ -40,6 +41,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         process.env.ELANOUS_STATE_DIR = root;
         const ledger = (process.env.RESOURCE_FACTS_LEDGER = resourceLedgerPath(root));
         const policy = loadReadinessPolicy();
+        const contract = loadReadinessContract();
         let time = Date.parse('2026-12-23T06:00:00Z');
         const now = () => new Date(time);
 
@@ -81,7 +83,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           policy,
           done: null,
           now,
-          role: { hqVersion: '0.4.24', maxPatchLag: 0 },
+          role: { hqVersion: '0.4.24', maxPatchLag: 0, mirrorMaxMainAgeS: contract.mirrorMaxMainAgeS },
           writeRows: rows => liveWriteRows(rows, ledger, now()),
           ssh: async () => {
             time += 1000;
@@ -100,6 +102,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
               modules: repo,
               native: 'ok',
               gate_mirror: 'ok',
+              gate_mirror_main: 'a'.repeat(40),   // a mirror counts only with its main and how old that main is
+              gate_mirror_main_epoch: String(time / 1000 - 10),
+              gate_mirror_now: String(time / 1000),
               gate_runtime: 'ok',
               pty_spawn: 'ok',
               root_free_kb: '209715200',

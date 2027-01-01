@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SEARCH-REFUSAL-PLAIN-WORDS
+    module: src/ux-sim/sim-world/ops/search-refusal-plain-words.ts

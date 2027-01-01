@@ -2,6 +2,7 @@ import { readFile, rm } from 'node:fs/promises';
 import pack from '../../../graphs/policies/booth-studio-gen3d.yaml';
 import { BOOTH_STUDIO_JOB, convertPhotoTo3d, glbBytes, type ConvertOptions, type SeatRunLimits } from '../booth-studio-gpu/convert.js';
 import type { Gen3dAvailability, Gen3dEngine, Gen3dResult, Gen3dStage } from './contract.js';
+import { runTaken } from '../compute-grant/client.js';
 import { resolve } from './registry.js';
 
 export type RunPodContext = Pick<ConvertOptions, 'ownSecretRef' | 'readSecret' | 'approval' | 'seatsPath' | 'now'>;
@@ -40,7 +41,7 @@ export function runpodEngine(opts: RunPodOptions): Gen3dEngine<RunPodContext> {
   return {
     id: 'runpod',
     availability: runpodAvailability,
-    async generate(photo, { refHeightM }, { signal, onStage, onPreviewFailed }) {
+    async generate(photo, { refHeightM }, { signal, onStage, onPreviewFailed, onWait }) {
       let spent = 0;
       try {
         if (signal.aborted) return { ok: false, reason: 'cancelled' };
@@ -63,9 +64,11 @@ export function runpodEngine(opts: RunPodOptions): Gen3dEngine<RunPodContext> {
           }
           const policy = pack.gen3d[tier];
           const jobMax = jobSeconds(limits?.max_seconds) ?? jobSeconds(limits?.badge?.max_seconds) ?? pack.gen3d.job_max_seconds;
-          const deadline = (opts.timeoutSignal ?? (ms => AbortSignal.timeout(ms)))(timeoutMs(jobMax));
+          const limit = () => (opts.timeoutSignal ?? (ms => AbortSignal.timeout(ms)))(timeoutMs(jobMax));
+          const deadline = relaySeat ? undefined : limit();
           const result = await convertPhotoTo3d(photo, {
-            ...opts, outPath: opts.outPath(tier), signal: AbortSignal.any([signal, deadline]),
+            ...opts, outPath: opts.outPath(tier), signal: deadline ? AbortSignal.any([signal, deadline]) : signal,
+            seatRequestLimit: limit, onWait,
             limitMicros: relaySeat ? undefined : budget - spent,
             ownSecretRef: available.source === 'own-key' ? opts.ownSecretRef : undefined,
             approval: approval && { ...approval, maxSeconds: Math.min(approval.maxSeconds, jobMax) },
@@ -83,14 +86,15 @@ export function runpodEngine(opts: RunPodOptions): Gen3dEngine<RunPodContext> {
             badge: { holds: receipt?.badge?.holds ?? limits?.badge?.holds, leftMicros: receipt?.badge?.leftMicros },
           };
           spent += result.costMicros;
-          if (signal.aborted || deadline.aborted) return { ok: false, reason: signal.aborted ? 'cancelled' : 'provider', costMicros: spent };
+          if (signal.aborted || deadline?.aborted) return { ok: false, reason: signal.aborted ? 'cancelled' : 'provider', costMicros: spent };
           if (!result.ok || !result.path) return { ok: false, reason: result.reason ?? 'provider', costMicros: spent };
           const faces = await readFile(result.path).then(faceCount).catch(() => null);
           if (faces === null) {
             await rm(result.path, { force: true });
             return { ok: false, reason: 'provider', costMicros: spent };
           }
-          const asset = { ok: true as const, glb: result.path, faces, source: result.source, stage: tier, costMicros: spent, cold: result.cold };
+          const asset = { ok: true as const, glb: result.path, faces, source: result.source, stage: tier, costMicros: spent, cold: result.cold,
+            taken: relaySeat && result.run ? () => runTaken(relaySeat, result.run!, opts.fetch) : undefined };
           onStage?.(asset);
           return asset;
         };

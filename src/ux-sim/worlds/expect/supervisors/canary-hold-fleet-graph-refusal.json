@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CANARY-HOLD-FLEET-GRAPH-REFUSAL": {
+      "expect": "green",
+      "reason": "Fleet graph placement and shared room checks refuse an active canary hold by name, report it once, and restore eligibility after release or expiry.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

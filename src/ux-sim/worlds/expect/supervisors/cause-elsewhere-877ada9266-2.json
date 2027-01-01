@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-877ADA9266-2": {
+      "expect": "green",
+      "greenSince": "2026-12-31 CAUSE-ELSEWHERE-877ADA9266-2",
+      "reason": "An undecided debate remains incomplete while both member positions are preserved."
+    }
+  }
+}

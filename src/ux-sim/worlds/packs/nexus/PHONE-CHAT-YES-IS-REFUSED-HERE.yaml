@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: PHONE-CHAT-YES-IS-REFUSED-HERE
+    module: src/ux-sim/sim-world/nexus/PHONE-CHAT-YES-IS-REFUSED-HERE.ts

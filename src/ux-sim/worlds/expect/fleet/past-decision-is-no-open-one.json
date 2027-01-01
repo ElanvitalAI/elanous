@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PAST-DECISION-IS-NO-OPEN-ONE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Past decisions are refused and the body continues; open and ambiguous decisions remain pinned."
+    }
+  }
+}

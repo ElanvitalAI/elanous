@@ -116,6 +116,8 @@ export function migrateWorkerRegistry(db: Database): void {
       count     INTEGER NOT NULL DEFAULT 0
     );
   `);
+  // DAMAGED-WORKER-LIST-STARTS-ANEW — written when a damaged list was emptied (mend.ts): for a while «not in the list» does not mean «ended».
+  db.exec('CREATE TABLE IF NOT EXISTS worker_list_anew (at TEXT NOT NULL);');
   // STALL-DOOR-CROSS-PROCESS-2 — a remote stop is a ledger row the owning process acks.
   db.exec(`
     CREATE TABLE IF NOT EXISTS worker_stop_requests (

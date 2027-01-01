@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-293C5EDA62B182C0D5FD-PROOF": {
+      "expect": "green",
+      "greenSince": "REAL-PAD-PROBE-ACCESS-ONLY",
+      "reason": "The real padMirrorProbe entry point rejects a live OAuth lease, prints no access data, permits an unleased mirror, and fails when the access-only repair is removed."
+    }
+  }
+}

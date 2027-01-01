@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/PHONE-DIARY-LIFT": {
+      "expect": "green",
+      "greenSince": "PHONE-DIARY",
+      "reason": "The real page diary, listener, phone key, store and command; made up: the browser around the page and the network."
+    },
+    "nexus/PHONE-DIARY-CUT-WHILE-DRAWING": {
+      "expect": "green",
+      "greenSince": "PHONE-DIARY",
+      "reason": "The real page diary, orders, store and command; made up: the browser around the page, its sudden end and the reload."
+    },
+    "nexus/PHONE-DIARY-NOTICE-NEVER-SHOWED": {
+      "expect": "green",
+      "greenSince": "PHONE-DIARY",
+      "reason": "The real ledger of notices, log store and command; made up: Apple, and the row the phone app writes from build 12 on."
+    }
+  }
+}

@@ -1,5 +1,11 @@
 import { expect, test } from 'bun:test';
-import { scheduleAsk, scheduleAskInChat } from './schedule-line.js';
+import { remindsAsk, scheduleAsk, scheduleAskInChat } from './schedule-line.js';
+
+test('counting first is work, not a reminder to count', () => {
+  expect(remindsAsk('매일 9시에 재고를 세고 주문하라고 알려 줘')).toBe(false);
+  expect(remindsAsk('매일 9시에 재고를 세라고 알려 줘')).toBe(true);
+  expect(remindsAsk('매일 9시에 재고를 세고라고 알려 줘')).toBe(true);
+});
 
 test('a repeat with its day and a clock time is a schedule', () => {
   for (const line of ['매주 월요일 9시에 이 일을 해줘: 부스 준비 상황 정리', '매일 아침 9시에 할 일을 정리해 줘', '매일 09:30에 뉴스 요약해서 알려 주세요', '매주 금요일 오후 네 시에 홈페이지 방문자 수를 알려 줘',

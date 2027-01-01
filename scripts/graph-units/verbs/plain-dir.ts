@@ -13,14 +13,21 @@
 //          수복과 인계 = a refused handoff names its file and the unit exits rework (back to the maker).
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parsePlainVerdict } from '../../../src/harness/review-adapter.js';
 import { childNestEnv } from '../../../src/agent/nest-depth.js';
 import { loadHeteroBodyContract, parseHandoffReference, writeHandoffManifest, type HandoffReference, type HeteroBodyContract } from '../../../src/kit/hetero-body/contract.js';
+import { ONE_CALL_ENV } from '../../../src/session/program-chats.js';
 import { receiveHandoff } from '../../../src/worker/child-work-graph.js';
 import { parseChildHarnessTurn } from '../../../src/worker/child-harness-continue.js';
+import { NO_WALL_NOTE, makeMakerRunFolder, writeWallHere } from '../../../src/agent/write-wall.js';
+import { ACP_LLM_BACKENDS, parseAcpModelRef } from '../../../src/llm/acp-llm/backends.js';
+import { getUserConfig } from '../../../src/user-config.js';
+import { loadFreshCodexAuthState } from '../../../src/oauth/codex.js';
+import { resolveFreshGrokCredential } from '../../../src/grok/credential.js';
+import { debug } from '../../../src/debug/log.js';
 
 export { parsePlainVerdict };
 
@@ -33,7 +40,8 @@ export type PlainContext = {
 };
 
 /** The native body's one turn: prompt in, reply out (cwd = the folder it may read/write). */
-export type PlainBrain = (prompt: string, cwd: string) => Promise<{ ok: boolean; reply: string }>;
+export type PlainTurn = { ok: boolean; reply: string; /** Said with the result and the failure. */ note?: string };
+export type PlainBrain = (prompt: string, cwd: string) => Promise<PlainTurn>;
 
 /** The body name the maker hands over as (contract doors: `elanous: native`). */
 export const PLAIN_MAKER_BODY = 'elanous';
@@ -64,14 +72,12 @@ export function folderSnapshot(dir: string, exclude: readonly string[] = []): Ma
   const out = new Map<string, string>();
   const skip = exclude.map((p) => resolve(p));
   const walk = (at: string) => {
-    let names: string[];
-    try { names = readdirSync(at); } catch { return; }
+    const names = readdirSync(at);
     for (const n of names) {
       if (n.startsWith('.') || n === 'node_modules') continue;
       const p = join(at, n);
       if (skip.some((s) => p === s || p.startsWith(`${s}${sep}`))) continue;
-      let st;
-      try { st = lstatSync(p); } catch { continue; }
+      const st = lstatSync(p);
       if (st.isSymbolicLink()) continue;
       if (st.isDirectory()) walk(p);
       else if (st.isFile()) out.set(relative(dir, p), createHash('sha256').update(readFileSync(p)).digest('hex'));
@@ -248,18 +254,70 @@ function priorDrafts(ctx: Pick<PlainContext, 'outputs'>): string[] {
   return [...out];
 }
 
+// Natural-language paths are not a security boundary; this early check only rejects explicit
+// escapes. The native child still runs under an OS-enforced write boundary.
+function rejectExplicitOutsidePaths(text: string, workdir: string): void {
+  const root = realpathSync(workdir);
+  const paths = /(?:^|[\s`'"(\[=])((?:\.\.[\\/]|\/(?!\/))[^\s`'"<>|,;:!?()\[\]{}]*)/gmu;
+  for (const match of text.matchAll(paths)) {
+    const candidate = match[1]!;
+    const after = text.slice(match.index! + match[0].length);
+    const before = text.slice(0, match.index! + match[0].length - candidate.length);
+    const hasWriteTarget = /(?:\b(?:to|into|at)\s*|(?:출력|저장)\s*[:=]?\s*)[\s`'"(\[=]*$/iu.test(before);
+    if (!hasWriteTarget) {
+      if (/^\s*(?:엔드포인트|endpoints?\b)/iu.test(after)) continue;
+      // Keep the route-shaped `/api/users` exception below, but do not let a missing
+      // absolute file named by a read/inspection request pass merely because its
+      // parent does not exist. The maker has not started yet, so this is the last
+      // place where the request can fail closed.
+      if (candidate.startsWith('/') && !/\.[a-z0-9]{1,10}$/iu.test(candidate) && !existsSync(candidate) && (dirname(candidate) === '/' || !existsSync(dirname(candidate)))) {
+        if (/\b(?:read|inspect|open|load|look\s+at|cat|查看|读取|읽|열어|확인)\b/iu.test(before)) {
+          throw new Error(`requested path outside workdir: ${candidate}`);
+        }
+        continue;
+      }
+    }
+    const path = resolve(root, candidate);
+    const rel = relative(root, path);
+    if (rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+      throw new Error(`requested path outside workdir: ${candidate}`);
+    }
+  }
+}
+
 export async function plainDraft(ctx: PlainContext, feature: string, deps: { brain: PlainBrain; contract?: HeteroBodyContract; env?: NodeJS.ProcessEnv }): Promise<Record<string, unknown>> {
   const c = deps.contract ?? loadHeteroBodyContract();
   const workdir = plainWorkdir(ctx)!;
   const artifactsDir = plainArtifactsDir(c, ctx, workdir, deps.env);
+  rejectExplicitOutsidePaths(feature, workdir);
+  for (const fix of mustFixOf(ctx)) rejectExplicitOutsidePaths(fix, workdir);
+  // Reject malformed prior document paths before starting the maker, not just at publication.
+  for (const doc of priorDrafts(ctx)) {
+    if (isAbsolute(doc) || doc.split(/[\\/]/u).some((part) => !part || part === '.' || part === '..')) {
+      throw new Error(`invalid document path: ${doc}`);
+    }
+  }
   const before = folderSnapshot(workdir, [artifactsDir]);
   // DOC-BODY-REWORK-DRAFT (12-06 lecture-prep codex run: the notice Elan failed 6× «the maker wrote no document» — on a rework the
   // brain fixed the file it had handed over, which sits in the artifacts dir, and the work-folder snapshot saw nothing): the
   // artifacts dir is watched too (its handoff dir and envelopes aside); a document changed there is brought back into the work folder
   const handoffTop = join(artifactsDir, c.handoff.dir.split('/')[0]!);
-  const artBefore = folderSnapshot(artifactsDir, [handoffTop]);
+  let artifactsExisted = true;
+  try { lstatSync(artifactsDir); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    artifactsExisted = false;
+  }
+  const artBefore = artifactsExisted ? folderSnapshot(artifactsDir, [handoffTop]) : new Map<string, string>();
   const turn = await deps.brain(plainMakePrompt(feature, ctx), workdir);
-  const artAfter = folderSnapshot(artifactsDir, [handoffTop]);
+  // Absence is expected only when the maker has not created this optional folder.
+  let artifactsExistAfter = true;
+  try { lstatSync(artifactsDir); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || artifactsExisted) throw error;
+    artifactsExistAfter = false;
+  }
+  const artAfter = artifactsExistAfter ? folderSnapshot(artifactsDir, [handoffTop]) : new Map<string, string>();
   const fromArtifacts = changedDocs(artBefore, artAfter);
   for (const f of fromArtifacts) {
     const to = join(workdir, f);
@@ -269,10 +327,11 @@ export async function plainDraft(ctx: PlainContext, feature: string, deps: { bra
   const after = folderSnapshot(workdir, [artifactsDir]);
   // a rework that touches one of several documents still hands over all of them (the prior drafts that are still in the folder)
   const docs = [...new Set([...changedDocs(before, after), ...fromArtifacts.filter((f) => after.has(f)), ...priorDrafts(ctx).filter((f) => after.has(f))])].sort();
-  const base = { workdir, 'document-drafts': docs, 'terminal-status': turn.ok ? 'done' : 'failed' };
+  const base = { workdir, 'document-drafts': docs, 'terminal-status': turn.ok ? 'done' : 'failed', ...(turn.note ? { 'write-wall': turn.note } : {}) };
+  const said = turn.note ? `${turn.reply}\n\n(${turn.note})` : turn.reply;
   if (!turn.ok || docs.length === 0) {
-    const reason = turn.ok ? 'the maker wrote no document' : `maker turn failed: ${turn.reply || 'no reply'}`;
-    return { outcome: 'failed', reason, result: turn.reply, evidence: { ...base, reason, handoff: null } };
+    const reason = turn.ok ? 'the maker wrote no document' : `maker turn failed: ${said || 'no reply'}`;
+    return { outcome: 'failed', reason, result: said, evidence: { ...base, reason, handoff: null } };
   }
   const sourceDir = mkdtempSync(join(tmpdir(), 'plain-draft-'));
   try {
@@ -288,7 +347,7 @@ export async function plainDraft(ctx: PlainContext, feature: string, deps: { bra
     if (!h.ok) return { outcome: 'failed', reason: h.refusals.join('; '), result: h.refusals.join('; '), evidence: { ...base, envelopes, handoff: null } };
     writeDocEnvelopes({ ...provenance, workdir: sourceDir, artifactsDir });
     writeContractEnvelopes({ ...provenance, parts, workdir: sourceDir, artifactsDir });
-    return { outcome: 'done', result: turn.reply, evidence: { ...base, envelopes, 'contract-envelopes': contractFiles, handoff: h.manifestPath,
+    return { outcome: 'done', result: said, evidence: { ...base, envelopes, 'contract-envelopes': contractFiles, handoff: h.manifestPath,
       handoff_ref: { artifactsDir, manifestPath: h.manifestPath, manifestSha256: h.manifestSha256 } satisfies HandoffReference } };
   } finally {
     rmSync(sourceDir, { recursive: true, force: true });
@@ -379,16 +438,74 @@ export async function plainReview(ctx: Pick<PlainContext, 'input' | 'outputs'>, 
   return { outcome, verdict: v.verdict, reviewed: true, 'must-fix': v.mustFix, 'review-summary': v.summary };
 }
 
-/** The native door: `eln agent --json <prompt>` in `cwd` — `eln` on PATH is the body's contract eln, else this tree's bin. */
-export const nativeBrain: PlainBrain = (prompt, cwd) => new Promise((done) => {
-  const onPath = Bun.which('eln');
-  const argv = onPath ? [onPath, 'agent', '--json', prompt] : [process.execPath, resolve(import.meta.dir, '../../../bin/elanous.mjs'), 'agent', '--json', prompt];
-  // the nest depth rides the child env: a body inside a body stops at the nest cap (the contract boundary — no self-call loop)
-  const child = spawn(argv[0]!, argv.slice(1), { cwd, env: { ...process.env, ...childNestEnv() }, stdio: ['ignore', 'pipe', 'pipe'] });
-  let out = '';
-  let err = '';
-  child.stdout.on('data', (b: Buffer) => { out += b.toString(); });
-  child.stderr.on('data', (b: Buffer) => { err += b.toString(); });
-  child.on('error', (e) => done({ ok: false, reply: e.message }));
-  child.on('close', (code) => { const t = parseChildHarnessTurn(out, code); done({ ok: code === 0, reply: t.reply || err.trim() || `agent exited ${code}` }); });
-});
+function agentArgv(prompt: string): string[] {
+  // On Windows `eln` is a .cmd file, which cannot be started without a shell (EINVAL) — and what a person asked for never goes through a shell.
+  const onPath = process.platform === 'win32' ? null : Bun.which('eln', { PATH: process.env.PATH });
+  return onPath ? [onPath, 'agent', '--json', prompt] : [process.execPath, resolve(import.meta.dir, '../../../bin/elanous.mjs'), 'agent', '--json', prompt];
+}
+
+/** A program that ends on an error prints the code around it first; a person reads the line that says what happened. The whole print goes to the log. */
+export function spokenError(err: string): string {
+  if (!/^\s*\d+ \|/u.test(err)) return err.trim();
+  debug.log('verb.plain-turn', 'ended-on-an-error', { print: err.slice(0, 4000) }, { level: 'warn' });
+  return err.split('\n').find((line) => /^\s*(?:error|[A-Z]\w*Error|E[A-Z]{2,}): \S/u.test(line))?.trim().replace(/^error: /u, '') ?? err.trim();
+}
+
+/** One turn of `eln agent`. The nest depth rides the child env: a body inside a body stops at the nest cap (the contract boundary — no self-call loop). */
+function agentTurn(argv: readonly string[], cwd: string, env: Readonly<Record<string, string>> = {}): Promise<PlainTurn> {
+  return new Promise((done) => {
+    const child = spawn(argv[0]!, argv.slice(1), { cwd, env: { ...process.env, ...childNestEnv(), [ONE_CALL_ENV]: '1', ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = ''; let err = '';
+    child.stdout.on('data', (b: Buffer) => { out += b.toString(); });
+    child.stderr.on('data', (b: Buffer) => { err += b.toString(); });
+    child.on('error', (e) => done({ ok: false, reply: e.message }));
+    child.on('close', (code) => { const t = parseChildHarnessTurn(out, code); done({ ok: code === 0, reply: t.reply || spokenError(err) || `agent exited ${code}` }); });
+  });
+}
+
+/** The native review door, used with the verifier's disposable copy. */
+export const nativeBrain: PlainBrain = (prompt, cwd) => agentTurn(agentArgv(prompt), cwd);
+
+/** The chosen AI is a separate program (claude · agy): it renews its own sign-in in a home that also holds its settings and hooks. That home never opens. */
+export function outsideProgramChosen(): string | null {
+  const config = getUserConfig();
+  const ref = parseAcpModelRef(config.llm.model);
+  // `acp:claude` is itself the outside-program choice; its model is optional.
+  const backend = config.llm.provider === 'acp:claude' ? 'claude' : ref?.backend;
+  return backend ? `${ACP_LLM_BACKENDS[backend].product} is a separate program that keeps its own sign-in` : null;
+}
+
+/** Inside the boundary a sign-in cannot be renewed (the new one could not be saved), so the parent does it before the start. */
+async function renewSignInFirst(): Promise<void> {
+  const chosen = getUserConfig().llm.provider;
+  try {
+    if (chosen === 'openai-codex' || chosen === 'auto') await loadFreshCodexAuthState();
+  } catch (error) { debug.log('verb.maker-wall', 'renew-first-failed', { provider: 'openai-codex', error: String(error) }, { level: 'warn' }); }
+  try {
+    if (chosen === 'grok' || chosen === 'auto') resolveFreshGrokCredential();
+  } catch (error) { debug.log('verb.maker-wall', 'renew-first-failed', { provider: 'grok', error: String(error) }, { level: 'warn' }); } // the maker says it itself
+}
+
+/** The native maker: it may write the work folder and one folder of this run (its chat, its temporary files), nothing else. */
+export function makeConfinedNativeBrain(deps: { wall: typeof writeWallHere; outside: typeof outsideProgramChosen }): PlainBrain {
+ return async (prompt, cwd) => {
+  // Constrain the complete agent process tree, not only the eventual publication step.
+  const wall = deps.wall();
+  const outside = deps.outside();
+  const why = outside ?? ('missing' in wall ? wall.missing : null);
+  if (outside || ('missing' in wall && wall.missing === 'this system has none')) {
+    const note = `${NO_WALL_NOTE}: ${why}`;
+    debug.log('verb.maker-wall', 'without', { why }, { level: 'warn' });
+    return { ...await nativeBrain(prompt, cwd), note };
+  }
+  if ('missing' in wall) {
+    const note = `${NO_WALL_NOTE}: ${wall.missing}`;
+    debug.log('verb.maker-wall', 'refused', { why: wall.missing }, { level: 'warn' });
+    return { ok: false, reply: 'maker refused before start: no write wall', note };
+  }
+  await renewSignInFirst();
+  const root = realpathSync(cwd), own = makeMakerRunFolder();
+  try { return await agentTurn(wall.wrap(agentArgv(prompt), [root, own.root]), root, own.env); } finally { own.end(); }
+ };
+}
+export const confinedNativeBrain = makeConfinedNativeBrain({ wall: writeWallHere, outside: outsideProgramChosen });

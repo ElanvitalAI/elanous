@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ENDED-BODY-FROM-A-MIRROR-GOES": {
+      "expect": "green",
+      "reason": "Seven ended bodies from a mirror folder. The one whose commit headquarters holds is named and goes an hour later. Unsaved files, an ignored result, an unfinished merge, a key-named file that differs from the tracked one, a change in the last six hours, and a commit headquarters does not hold each keep their folder.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "rooms/SIX-WAYS-A-ROOM-GIVES-ONE-ANSWER-REST-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "When the last step fails or the person stops, the answers of the bots stand as before."
+    }
+  }
+}

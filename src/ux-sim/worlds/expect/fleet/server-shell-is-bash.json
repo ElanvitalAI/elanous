@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SERVER-SHELL-IS-BASH": {
+      "expect": "green",
+      "reason": "HQ reads and writes a captain's folder on a server whose login shell is zsh, and every command goes through bash.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

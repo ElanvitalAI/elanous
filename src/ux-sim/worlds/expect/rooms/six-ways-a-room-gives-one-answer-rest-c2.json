@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "rooms/SIX-WAYS-A-ROOM-GIVES-ONE-ANSWER-REST-C2": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The three bots' own answers stay folded in the card; the combined answer is the one that stands open."
+    }
+  }
+}

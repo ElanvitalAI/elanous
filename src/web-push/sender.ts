@@ -13,6 +13,7 @@
 
 import * as webpushModule from 'web-push';
 import { debug } from '../debug/log.js';
+import { iphoneMark, sendToIphone } from '../notices/iphone.js';
 import {
   listSubscriptions,
   removeSubscription,
@@ -45,6 +46,12 @@ export interface PushPayload {
   title: string;
   /** Body text under the title. */
   body?: string;
+  /** The same in English: a subscription made by an English browser gets this one. Never sent itself. */
+  en?: { title: string; body?: string };
+  /** Which row of graphs/policies/notices.yaml. Never sent itself. */
+  kind?: string;
+  /** Only the phone a headquarters knows by this device. Never sent itself. */
+  only?: string;
   /** Optional URL to open when the user taps the notification.
    *  Resolved relative to the PWA's scope (`/app/`). */
   url?: string;
@@ -60,6 +67,8 @@ export interface PushPayload {
 export interface SendPushResult {
   attempted: number;
   delivered: number;
+  /** Of `delivered`: kept from the phone by this computer's own rules. Nothing went out. */
+  quiet?: number;
   removed: number;
   errors: { id: string; reason: string }[];
 }
@@ -76,11 +85,15 @@ async function ensureVapidConfigured(): Promise<void> {
 async function sendOne(
   record: PushSubscriptionRecord,
   payload: PushPayload,
-): Promise<{ ok: boolean; remove: boolean; reason?: string }> {
+): Promise<{ ok: boolean; remove: boolean; reason?: string; quiet?: true }> {
+  const { en, kind, only, ...plain } = payload, said = en && record.lang === 'en' ? { ...plain, ...en } : plain;
+  const iphone = iphoneMark(record.subscription.endpoint);
+  if (iphone) return sendToIphone(iphone, record.subscription.keys.p256dh, said, typeof said.data?.kind === 'string' ? said.data.kind : kind, only); // «it is over» counts as what it ends
+  if (only) return { ok: true, remove: false, quiet: true };
   try {
     await webpush.sendNotification(
       record.subscription,
-      JSON.stringify(payload),
+      JSON.stringify(said),
       { TTL: 60 * 60 * 24 }, // 24h — drop unread instead of stockpiling.
     );
     return { ok: true, remove: false };
@@ -107,9 +120,11 @@ export async function sendPushToRecord(record: PushSubscriptionRecord, payload: 
 /** Send one notification to every active subscription. Returns a
  *  summary so the caller (e.g. agent-turn hook) can log + decide
  *  whether to surface a UI error when delivery is degraded. */
-export async function sendPushToAll(payload: PushPayload): Promise<SendPushResult> {
-  await ensureVapidConfigured();
-  const subs = listSubscriptions();
+export const sendPushToAll = (payload: PushPayload): Promise<SendPushResult> => sendPushTo(listSubscriptions(), payload);
+
+/** The same to the given devices only. */
+export async function sendPushTo(subs: readonly PushSubscriptionRecord[], payload: PushPayload): Promise<SendPushResult> {
+  if (subs.some(record => !iphoneMark(record.subscription.endpoint))) await ensureVapidConfigured();
   const result: SendPushResult = {
     attempted: subs.length,
     delivered: 0,
@@ -120,6 +135,7 @@ export async function sendPushToAll(payload: PushPayload): Promise<SendPushResul
     const r = await sendOne(record, payload);
     if (r.ok) {
       result.delivered += 1;
+      if (r.quiet) result.quiet = (result.quiet ?? 0) + 1;
     } else {
       result.errors.push({ id: record.id, reason: r.reason ?? 'unknown' });
       if (r.remove) {

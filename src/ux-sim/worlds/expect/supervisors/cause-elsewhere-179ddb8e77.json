@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-179DDB8E77": {
+      "expect": "green",
+      "reason": "Focused checks use the configured per-refresh limit and report omitted tests as unmeasured.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

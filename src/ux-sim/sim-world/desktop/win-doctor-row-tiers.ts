@@ -33,19 +33,24 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const metadata = join(addon, 'package.json');
       const prebuild = join(addon, 'prebuilds', 'win32-x64', 'conpty.node');
       mkdirSync(packageDir, { recursive: true });
+      // ps1-encoding: not-ps1 fixture package.json
       writeFileSync(manifest, JSON.stringify({ elanousOptionalIntegrations: { 'node-pty': '^1.1.0' } }));
       mkdirSync(addon);
+      // ps1-encoding: not-ps1 fixture broken marker
       writeFileSync(brokenMarker, 'broken');
       const restored = () => !existsSync(brokenMarker) && existsSync(metadata) && existsSync(prebuild);
       const steps: string[] = [];
       const receipts: string[][] = [];
+      // ps1-encoding: not-ps1 fixture git.exe
       writeFileSync(join(home, 'git.exe'), '', { mode: 0o755 });
       const winget = join(home, 'winget.exe');
       const links = join(home, 'Microsoft', 'WinGet', 'Links');
       const rg = join(links, 'rg.exe');
+      // ps1-encoding: not-ps1 fixture winget.exe
       writeFileSync(winget, '');
       const nodePolicy = loadWinNativeNodePolicy();
       const node = join(home, 'node.exe');
+      // ps1-encoding: not-ps1 fixture node.exe
       writeFileSync(node, '');
       let savedPath = links;
       const env: NodeJS.ProcessEnv = { NODE_ENV: 'test', ProgramFiles: 'C:\\Program Files', HOME: home, USERPROFILE: home, PATH: home, LOCALAPPDATA: home, APPDATA: home };
@@ -69,6 +74,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           if (cmd === winget) {
             receipts.push([...args]);
             mkdirSync(links, { recursive: true });
+            // ps1-encoding: not-ps1 fixture rg.exe
             writeFileSync(rg, '', { mode: 0o755 });
             ctx.recorder.seam('winget.install', { args }, { status: 0, binaryVisible: true });
             return { status: 0, stderr: '' };
@@ -78,7 +84,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           assert.ok(!existsSync(addon));
           steps.push('removed');
           mkdirSync(dirname(prebuild), { recursive: true });
+          // ps1-encoding: not-ps1 fixture package.json
           writeFileSync(metadata, JSON.stringify({ name: 'node-pty', version: '1.1.0' }));
+          // ps1-encoding: not-ps1 fixture conpty.node
           writeFileSync(prebuild, 'fixture');
           steps.push('installed');
           return { status: 0, stderr: '' };
@@ -126,8 +134,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const readinessReport = runDoctor(deps);
       assert.doesNotMatch(formatDoctorReport(readinessReport), excluded);
       assert.doesNotMatch(JSON.stringify(readinessReport.readiness), excluded);
-      assert.doesNotMatch(onboarding, excluded);
-      assert.doesNotMatch(JSON.stringify(report), excluded);
+      const rustRows = report.tools.filter(row => row.tool === 'rust');
+      assert.equal(rustRows.length, 1);
+      assert.equal(rustRows[0]!.status, 'info');
+      assert.equal(rustRows[0]!.tier, 'optional');
+      assert.equal(rustRows[0]!.optional, true);
+      assert.equal(rustRows[0]!.summary, 'Rust not measured');
+      assert.equal(rustRows[0]!.fix, undefined);
+      assert.equal(rustRows[0]!.human, undefined);
+      const rustLine = '  · Rust not measured';
+      assert.equal(onboarding.split('\n').filter(line => line === rustLine).length, 1);
+      assert.doesNotMatch(onboarding.split('\n').filter(line => line !== rustLine).join('\n'), excluded);
+      assert.doesNotMatch(JSON.stringify({ ...report, tools: report.tools.filter(row => row.tool !== 'rust') }), excluded);
       assert.doesNotMatch(fix, excluded);
       const optional = report.tools.filter(row => row.guide);
       assert.deepEqual(optional.map(row => row.tool).sort(), ['claude-desktop', 'docker', 'gh-auth']);
@@ -161,6 +179,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.ok(fallback.plan.guidance.some((r: { id: string; tier: string }) => r.id === 'rg' && r.tier === 'optional'));
       assert.match(await doctor(deps, '--onboarding'), /(?:선택 도구|Optional tools) \(4\)/);
       // A present winget that fails is not the same as an unavailable winget.
+      // ps1-encoding: not-ps1 fixture winget.exe
       writeFileSync(winget, '');
       const failureDeps: DoctorCliDeps = { ...deps, setExitCode: code => assert.equal(code, 1),
         runCommand: (cmd, args) => {
@@ -226,6 +245,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(pendingRg?.result, 'skipped');
       assert.equal(pendingRg.recheckInNewShell, true);
       mkdirSync(links, { recursive: true });
+      // ps1-encoding: not-ps1 fixture rg.exe
       writeFileSync(rg, '', { mode: 0o755 });
       const restarted = JSON.parse(await doctor({ ...deps, runCommand: () => assert.fail('unexpected reinstall') }, '--fix', '--yes', '--json'));
       assert.ok(!restarted.results.items.some((row: { id: string }) => row.id === 'rg'));

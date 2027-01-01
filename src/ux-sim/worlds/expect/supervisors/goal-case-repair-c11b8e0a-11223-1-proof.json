@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-C11B8E0A-11223-1-PROOF": {
+      "expect": "green",
+      "reason": "Relay max-turns errors stay classifiable while distinguishing bounded tool exhaustion from redacted no-work text.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

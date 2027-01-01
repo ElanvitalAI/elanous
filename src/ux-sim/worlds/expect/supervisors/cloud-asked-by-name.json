@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLOUD-ASKED-BY-NAME": {
+      "expect": "green",
+      "reason": "Named providers and cloud negations are decided by policy; outside access stays local with an offer.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

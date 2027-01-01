@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/READERS-TAKE-WHAT-IS-NEW": {
+      "expect": "green",
+      "greenSince": "READERS-TAKE-WHAT-IS-NEW",
+      "reason": "The grid lets scenes nobody has read go first, and a stored reading that leaves the same question counts as a try, so a cell is not read again and again with the same answer."
+    }
+  }
+}

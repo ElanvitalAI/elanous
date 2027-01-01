@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/SHARE-ANSWERS-FIRST-DESK-STANDS": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "the desk never comes to it: the system until the set time, then the hand line."
+    },
+    "land/SHARE-ANSWERS-FIRST-ORDERED-AFTERWARDS": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "the check is ordered once, after the answer, and says nothing to the hand line."
+    },
+    "land/SHARE-ANSWERS-FIRST-DESK-UNREADABLE": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "desk files that cannot be read: twice the set time, then the hand line."
+    },
+    "land/SHARE-ANSWERS-FIRST-MERGE-UNDER-WAY": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "a merge under way or a torn ledger gives nothing to the second line."
+    },
+    "land/SHARE-ANSWERS-FIRST-PROTECTED": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "what a person lands is told at once, as before."
+    },
+    "land/SHARE-ANSWERS-FIRST-NOTHING-TO-LAND": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "a closed one, or one that changes no file, is answered at once; a newer number or no list is asked in full."
+    }
+  }
+}

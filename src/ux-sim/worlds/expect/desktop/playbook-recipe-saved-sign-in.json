@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PLAYBOOK-RECIPE-SAVED-SIGN-IN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "vault-save-and-fill validates, saves and fills on simulated Mac and Windows apps via the real test page and BrowserPane without leaking fixture credentials into any run-folder file, and fails when save is refused, the key store is locked, or the vault forgets; real devices are not measured."
+    }
+  }
+}

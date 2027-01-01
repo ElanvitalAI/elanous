@@ -57,11 +57,59 @@ test('a placed batch run records its run id, originating host and distinct execu
   const result = await placedBatch(withRemoteBatchRunRecord(sshBoundary(), { runId, originHost: 'hq', ledgerDir, onRecord: (r) => records.push(r) }));
   expect(result.plan.placement).toMatchObject({ mode: 'placed', host: 'worker-a' });
   expect(result.envelopes.map((e) => [e.state, e.summary])).toEqual([['done', 'worker-a: Completed']]);
+  const lease = rows()[0]!.data.lease;
+  expect(lease).toMatch(/^[0-9a-f-]{36}$/);
   expect(rows()).toEqual([{
     runId: 'batch-4242-mq1z', event: 'remote-batch-run',
-    data: { runId: 'batch-4242-mq1z', originHost: 'hq', executionHost: 'worker-a', goalId: 'g1', state: 'finished', path: 'fleet-batch' },
+    data: { runId: 'batch-4242-mq1z', originHost: 'hq', executionHost: 'worker-a', goalId: 'g1', state: 'finished', lease, path: 'fleet-batch' },
   }]);
-  expect(records).toEqual([{ runId: 'batch-4242-mq1z', originHost: 'hq', executionHost: 'worker-a', goalId: 'g1', state: 'finished', path: 'fleet-batch' }]);
+  expect(records).toEqual([{ runId: 'batch-4242-mq1z', originHost: 'hq', executionHost: 'worker-a', goalId: 'g1', state: 'finished', lease, path: 'fleet-batch' }]);
+});
+
+test('the worker and HQ record the same distinct lease for each remote attempt', async () => {
+  const workerRows: string[] = [];
+  const remote: BatchRemoteDispatch = {
+    leaseMs: 1,
+    async ready() { return true; },
+    async run(host, goal, _signal, _renew, _onActivity, lease) {
+      expect(lease).toBeDefined();
+      acceptBatchDispatch({ hqIdentity: 'unknown' }, { env: {
+        [batchDispatchEnv.dispatched]: '1', [batchDispatchEnv.run]: runId, [batchDispatchEnv.lease]: lease!,
+      }, executionHost: host, goalIds: [goal.id!], ledgerDir });
+      workerRows.push(lease!);
+      return host === 'worker-a' ? { state: 'lost', detail: 'connection closed' } :
+        { state: 'finished', envelope: { id: goal.id!, goal: goal.goal, lane: '', workerId: 'w', state: 'done', summary: 'Completed', left: [] } };
+    },
+  };
+  await placedBatch(withRemoteBatchRunRecord(remote, { runId, originHost: 'hq', ledgerDir }));
+  const all = rows();
+  const workers = all.filter(row => row.event === 'dispatched-batch-run');
+  const hq = all.filter(row => row.event === 'remote-batch-run');
+  expect(workers.length).toBe(2);
+  expect(hq.length).toBe(2);
+  expect(hq.map(row => row.data.lease)).toEqual(workerRows);
+  expect(workers.map(row => row.data.lease)).toEqual(workerRows);
+  expect(workerRows[0]).not.toBe(workerRows[1]);
+});
+
+test('recording forwards activity and the same explicit lease to the remote attempt', async () => {
+  let activity = 0;
+  let seenLease: string | undefined;
+  const remote: BatchRemoteDispatch = {
+    leaseMs: 1,
+    async ready() { return true; },
+    async run(_host, _goal, _signal, _renew, onActivity, lease) {
+      seenLease = lease;
+      onActivity?.();
+      return { state: 'lost', detail: 'connection closed' };
+    },
+  };
+  const wrapped = withRemoteBatchRunRecord(remote, { runId, originHost: 'hq', ledgerDir });
+  const result = await wrapped.run('worker-a', { id: 'g1', goal: 'Build' }, undefined, undefined, () => { activity++; }, 'attempt-fixed');
+  expect(result).toEqual({ state: 'lost', detail: 'connection closed' });
+  expect(activity).toBe(1);
+  expect(seenLease).toBe('attempt-fixed');
+  expect(rows()[0]!.data.lease).toBe('attempt-fixed');
 });
 
 test('a lost attempt and its redispatch leave one row per execution host', async () => {

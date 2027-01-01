@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-8EC85858D683492660B4-4058-PROOF": {
+      "expect": "green",
+      "reason": "Checkpoint exhaustion is named and the goal returns for another body.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

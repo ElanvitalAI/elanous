@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HUE-BRIDGE-JOINS-BY-ITS-BUTTON": {
+      "expect": "green",
+      "greenSince": "HUE-BRIDGE-JOINS-BY-ITS-BUTTON",
+      "reason": "Local button pairing retains a key, lists named devices, and times out without a key."
+    }
+  }
+}

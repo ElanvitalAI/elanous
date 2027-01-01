@@ -1,0 +1,13 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REVIEW-LOOP-READS-OPEN-FIRST-SHARE
+    module: src/ux-sim/sim-world/supervisors/review-loop-reads-open-first.ts
+  - id: REVIEW-LOOP-READS-OPEN-FIRST-ONE-PLACE
+    module: src/ux-sim/sim-world/supervisors/review-loop-reads-open-first.ts
+  - id: REVIEW-LOOP-READS-OPEN-FIRST-NONE-OPEN
+    module: src/ux-sim/sim-world/supervisors/review-loop-reads-open-first.ts
+  - id: REVIEW-LOOP-READS-OPEN-FIRST-LONG-QUEUE
+    module: src/ux-sim/sim-world/supervisors/review-loop-reads-open-first.ts
+  - id: REVIEW-LOOP-READS-OPEN-FIRST-SECOND-READING
+    module: src/ux-sim/sim-world/supervisors/review-loop-reads-open-first.ts

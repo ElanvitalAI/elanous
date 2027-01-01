@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-47C12AF161BD0A9D55C5-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-47C12AF161BD0A9D55C5-REST-REMAINING",
+      "reason": "Delta review S3b prior EDGE and security-4 open handling passes with synthetic inputs at the real entry point."
+    }
+  }
+}

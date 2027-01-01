@@ -21,6 +21,8 @@ export async function runDesktopFeedRelease(context: GraphContext, {
   const manifest = desktopReleaseManifest(context, releasePolicy);
   const build = context.outputs['desktop-build'];
   const upload = context.outputs['desktop-assets-upload'];
+  if (build?.outcome === 'error' && upload?.outcome === 'ok' && upload.version === manifest.version && upload.commit === manifest.sourceCommit && upload.macSkipped === true)
+    return { outcome: 'ok' as const, verdict: 'pass' as const, version: manifest.version, summary: `Mac feed unchanged: ${String(upload.macReason)}` };
   for (const receipt of [build, upload]) {
     if (receipt?.outcome !== 'ok' || receipt.version !== manifest.version || receipt.commit !== manifest.sourceCommit)
       throw new Error('Desktop feed requires build and public asset receipts for the release cut');
@@ -54,7 +56,7 @@ export async function runDesktopFeedRelease(context: GraphContext, {
 
   const identity = resolveUploadIdentity(policy, env);
   reportUploadIdentity(identity);
-  await executeFeedPublish(plan, object => gcloudUpload(policy, object, run, identity));
+  await executeFeedPublish(plan, object => gcloudUpload(policy, object, run, identity), { commit: manifest.sourceCommit });
   await verifyUntilVisible(policy, plan, fetchFeed);
   return { outcome: 'ok' as const, verdict: 'pass' as const, channel, version: manifest.version,
     ...(plan.notesErrors ? { notesErrors: plan.notesErrors } : {}),

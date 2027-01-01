@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/NEW-HOST-IS-NOT-MISSING": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Only hosts present when the cloud census begins can be marked missing; a newly added host can be marked missing in the next census."
+    }
+  }
+}

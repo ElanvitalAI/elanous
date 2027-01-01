@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: TERMINAL-TOOL-OPENS-THE-PANES-SHELL
+    module: src/ux-sim/sim-world/desktop/TERMINAL-TOOL-OPENS-THE-PANES-SHELL.ts

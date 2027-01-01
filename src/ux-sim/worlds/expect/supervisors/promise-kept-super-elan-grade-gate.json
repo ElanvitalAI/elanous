@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-SUPER-ELAN-GRADE-GATE": {
+      "expect": "green",
+      "greenSince": "PROMISE-KEPT-SUPER-ELAN-GRADE-GATE",
+      "reason": "The shipped TC passes and malformed KPI references and missing super requirements are refused."
+    }
+  }
+}

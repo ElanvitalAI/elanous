@@ -15,7 +15,7 @@
 //          판단 근거 = the playbook inputs (its thresholds) / 수복과 인계 = the ops' own doors (hand workspace gc · world host rows ·
 //          the owner's tick) · the brief at <state>/homeostasis/briefs/<owner>.<duty>.md for the deputy's voice.
 import { actGb, cleanDecision, roomClass, roomStage, type RoomPolicy } from '../../guardian/host-room.js';
-import type { HomeDisk } from '../host-disk.js';
+import type { HomeDisk, HostDisks } from '../host-disk.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -80,7 +80,7 @@ export interface KitPorts {
   now(): Date;
   hosts(): HostView[];
   reachable(host: string): boolean;
-  diskSpace(host: string): HomeDisk | null;
+  diskSpace(host: string): HostDisks | null;
   roomPolicy(): RoomPolicy | null;
   runDoor(host: string, argv: readonly string[]): { ok: boolean; line: string };
   setHealth(host: string, health: 'unhealthy' | 'healthy', note: string, confirmedReachHold?: string | null): boolean;
@@ -199,10 +199,20 @@ function diskStage(disk: HomeDisk | null, h: HostView, policy: RoomPolicy | null
     const stop = policy.classes[roomClass(host)].stop_gb;
     if (!Number.isFinite(line) || line <= 0 || !Number.isFinite(stop) || stop <= 0 || !Number.isFinite(policy.release_ratio) || policy.release_ratio <= 0) return null;
     const stage = roomStage({ ...disk, ramGb: 0, swapGb: 0, availGb: 0, leftovers: [], biggest: [] }, host, policy).stage;
-    // On a small disk the act line lies under the stop line: the higher of the two must be passed.
-    if (held) return disk.freeGb > Math.max(line, stop) * policy.release_ratio ? 'ok' : 'act';
+    // A hold closes a server under the stop line. It ends above the line where disk work is allowed again, not above the act line, which
+    // refuses nothing (12-29: a ready server with 50 GB free waited for 66). On a small disk the act line lies under the stop line.
+    if (held) return disk.freeGb > Math.max(stop, Math.min(line, policy.classes[roomClass(host)].less_gb)) * policy.release_ratio ? 'ok' : 'act';
     return stage;
   } catch { return null; }
+}
+
+/** The disk that decides: the one shorter of room. A disk that could not be read never says «enough room», but the other one may still say «too little». */
+function decidingDisk(disks: HostDisks | null, h: HostView, policy: RoomPolicy | null, held = false): HomeDisk | null {
+  if (!disks || disks.work === undefined || !policy) return disks;
+  const rank = { ok: 0, act: 1, less: 2, stop: 3 }, host = { paid: h.paid ?? false, preemptible: h.preemptible, tags: h.tags };
+  const read = [disks, disks.work].flatMap(d => { const stage = diskStage(d, h, policy, held); return d && stage ? [{ d, rank: rank[stage], room: d.freeGb / actGb(host, d.totalGb, policy) }] : []; })
+    .sort((a, b) => b.rank - a.rank || a.room - b.room);
+  return read[0] && (read.length === 2 || read[0].rank > 0) ? read[0].d : null;
 }
 
 /** Run one playbook for a duty. Never throws on an op failure (the trail carries it). */
@@ -250,6 +260,14 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
         p.row({ at, kind: 'hold-release', duty: 'load', host, by: o.by, outcome: ok ? 'done' : 'fail', observed: ratio, hold: loadHold });
       }
     }
+    // REACH-HOLD-IS-ASKED-AGAIN (12-29: one missed ssh took a healthy server out, and every disk round after it said «held by reach»): host-facts
+    // and host-hold run on a prescription only. This round asks each server anyway, so an answer ends that hold here.
+    if (o.owner === 'guardian' && o.duty === 'disk-pressure' && reachHold && p.reachable(host)) {
+      const ok = p.setHealth(host, 'healthy', `homeostasis:reach answered again (by ${o.by})`, reachHold);
+      if (ok) { excluded.delete(host); unreachable[host] = 0; }
+      else failed.push(`${host}:reach-hold-release`);
+      p.row({ at, kind: 'hold-release', duty: 'reach', host, by: o.by, outcome: ok ? 'done' : 'fail', hold: reachHold });
+    }
     const roomPolicy = p.roomPolicy?.() ?? null;
     if (o.owner === 'guardian' && o.duty === 'disk-pressure' && view?.tags?.includes('os:macos')) {
       let reading: { gb: number; uptime: string } | null = null;
@@ -285,15 +303,15 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
           outcome = block ? 'ok' : 'missing'; detail = block ? (recipeId ?? pb.recipe ?? '') : 'no recipe'; break;
         }
         case 'disk.measure': case 'disk.after': {
-          const disk = p.diskSpace(host);
-          const stage = view ? diskStage(disk, view, roomPolicy, node.op === 'disk.measure' && !!diskHold) : null;
+          const held = node.op === 'disk.measure' && !!diskHold, disk = view ? decidingDisk(p.diskSpace(host), view, roomPolicy, held) : p.diskSpace(host);
+          const stage = view ? diskStage(disk, view, roomPolicy, held) : null;
           if (disk && !roomPolicy && node.op === 'disk.measure' && o.owner === 'guardian' && o.duty === 'disk-pressure') { used = disk.freeGb; outcome = 'pressure'; detail = 'host-room.yaml#clean=unknown'; break; }
           if (!disk || !stage) { used = null; outcome = 'unreachable'; detail = 'no reading or policy'; break; }
           used = disk.freeGb; detail = `${used.toFixed(1)} GB free (${stage})`;
           if (node.op === 'disk.after') outcome = stage === 'stop' ? 'low' : 'ok';
           else {
             const line = actGb({ paid: view!.paid ?? false, preemptible: view!.preemptible, tags: view!.tags }, disk.totalGb, roomPolicy!);
-            outcome = disk.freeGb < line ? 'pressure' : stage === 'ok' && disk.freeGb > line * roomPolicy!.release_ratio ? 'recovered' : 'ok';
+            outcome = diskHold && stage === 'ok' ? 'recovered' : disk.freeGb < line ? 'pressure' : stage === 'ok' && disk.freeGb > line * roomPolicy!.release_ratio ? 'recovered' : 'ok';
           }
           break;
         }
@@ -306,7 +324,7 @@ export function runPlaybook(path: string | null, recipeId: string | null, p: Kit
           for (const door of node.doors) {
             const isWorktreeGc = door.slice(0, 3).join(' ') === 'hand workspace gc' && door.includes('--worktrees');
             if (!roomPolicy && pb.owner === 'guardian' && pb.duty === 'disk-pressure' && !isWorktreeGc) { lines.push('skipped: host-room.yaml#clean=unknown'); continue; }
-            const decision = isWorktreeGc ? cleanDecision(roomPolicy, host) : null;
+            const decision = isWorktreeGc ? cleanDecision(roomPolicy, host, view) : null;
             const argv = decision ? [...door.filter(a => a !== '--apply' && a !== '--detach' && a !== '--last'), ...(decision.allowed ? ['--apply', '--allowed-by', decision.value] : [])] : door;
             if (decision) lines.push(decision.value);
             const bad = argv.find(a => o.forbidArgv.some(w => a.toLowerCase() === w.toLowerCase()));
@@ -563,7 +581,7 @@ function releaseRecoveredHolds(p: KitPorts, map: Readonly<Record<string, string>
       continue;
     }
     const inp = inputsOf(cls);
-    const disk = cls === 'disk' ? p.diskSpace(h.host) : null;
+    const disk = cls === 'disk' ? decidingDisk(p.diskSpace(h.host), h, p.roomPolicy?.() ?? null, true) : null;
     const reading = cls === 'load' ? p.loadRatio(h.host) : disk?.freeGb ?? null;
     const line = cls === 'load' ? (inp.include_below_ratio ?? 0.8) : null;
     if (reading === null || (cls === 'load' ? reading >= line! : diskStage(disk, h, p.roomPolicy?.() ?? null, true) !== 'ok')) continue;

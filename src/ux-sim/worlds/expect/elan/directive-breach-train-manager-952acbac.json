@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/DIRECTIVE-BREACH-TRAIN-MANAGER-952ACBAC": {
+      "expect": "green",
+      "reason": "A refusal reaches its repair door, clears within an hour, and adds no patrol breach.",
+      "greenSince": "2026-12-31 DIRECTIVE-BREACH-TRAIN-MANAGER-952ACBAC"
+    }
+  }
+}

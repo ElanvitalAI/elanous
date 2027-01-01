@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-STATE-OF-EACH-DOCUMENT-C3": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The documents route treats an unstated file as draft without rewriting it."
+    }
+  }
+}

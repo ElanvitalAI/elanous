@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-CLI-LIST-SEE-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The shipped CLI lists and reads a temporary project and refuses paths outside it."
+    }
+  }
+}

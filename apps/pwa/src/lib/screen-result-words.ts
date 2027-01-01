@@ -1,4 +1,6 @@
 // Display-only translations for the English output-card protocol. Keep names and unknown diagnostics intact.
+import { DRAW_IN_APP_KO } from './words/draw-in-app';
+
 const WORDS: Readonly<Record<string, string>> = {
   'View process': '과정 보기', 'Save as recipe': '레시피로 저장', 'Open in Weave': 'Weave에서 열기', 'Make video': '동영상 만들기',
   'Undo': '실행 취소', 'Correction': '수정', 'Correct': '수정', 'Layers: unavailable': '계층: 확인 불가',
@@ -56,12 +58,20 @@ const WORDS: Readonly<Record<string, string>> = {
   'needs-human:text-unverified': '입력 내용을 확인하지 못함',
   'The target app or task is unclear.': '대상 앱이나 작업이 불분명합니다.',
   'Say “Elanous, App: task” with the app you want to use.': '사용할 앱을 넣어 “Elanous, 앱: 작업”이라고 말해 주세요.',
+  'Stopped before the Mac hand started': 'Mac 작업이 시작되기 전에 중단되었습니다.',
+  'Mac hand stopped without reaching the Mac': 'Mac에 닿기 전에 중단되었습니다.',
+  'Mac step skipped because the Windows VM step did not finish': 'Windows 작업이 끝나지 않아 Mac 단계는 건너뛰었습니다.',
+  'Stopped before the Windows VM hand started': 'Windows 작업이 시작되기 전에 중단되었습니다.',
+  'The Windows hand did not provide a valid artifact reference': 'Windows 작업에서 결과 파일을 남기지 않았습니다.',
+  'The Mac hand did not finish': 'Mac 작업이 끝나지 않았습니다.',
+  'Stopped between Windows rollback and the Mac hand': 'Windows 정리 후 Mac 작업 전에 중단되었습니다.',
 };
 
 /** Translate protocol phrases, not arbitrary user-provided text. */
 export function screenResultWords(text: string, korean: boolean): string {
   if (!korean) return text;
   if (Object.hasOwn(WORDS, text)) return WORDS[text]!;
+  if (Object.hasOwn(DRAW_IN_APP_KO, text)) return DRAW_IN_APP_KO[text]!;
   let m: RegExpExecArray | null;
   if ((m = /^(api|dom|a11y|screen) (\d+|\?) · (api|dom|a11y|screen) (\d+|\?) · (api|dom|a11y|screen) (\d+|\?) · (api|dom|a11y|screen) (\d+|\?)$/u.exec(text))) {
     const labels: Readonly<Record<string, string>> = { api: 'API', dom: 'DOM', a11y: '접근성', screen: '화면' };
@@ -75,6 +85,7 @@ export function screenResultWords(text: string, korean: boolean): string {
   if ((m = /^Done in (.+) \((.*)\)$/u.exec(text))) return `${m[1]}에서 완료했습니다 (${m[2]!.split(' + ').map(v => ({ type: '입력', 'hotkey ctrl+s': '저장', done: '완료' } as Record<string, string>)[v] ?? v).join(' + ')}).`;
   if ((m = /^Made (.+) with (\d+) cells\. Excel was not opened$/u.exec(text))) return `${m[1]} 파일을 셀 ${m[2]}개로 만들었습니다. Excel은 열지 않았습니다.`;
   if ((m = /^(Type and save in|Type in|Save in|Make) (.+)$/u.exec(text))) return `${m[2]}${({ 'Type and save in': '에 입력하고 저장', 'Type in': '에 입력', 'Save in': '에 저장', Make: ' 만들기' } as Record<string, string>)[m[1]!]}`;
+  if ((m = /^Imported (.+)$/u.exec(text))) return `${m[1]} 파일을 가져왔습니다`;
   if ((m = /^Could not finish in (.+?)\. (.+)$/u.exec(text))) return `${m[1]}에서 작업을 마치지 못했습니다. ${screenResultWords(m[2]!, true)}`;
   if ((m = /^Could not finish in (.+?): (.+)$/u.exec(text))) return `${m[1]}에서 작업을 마치지 못했습니다: ${screenResultWords(m[2]!, true)}`;
   if ((m = /^Stopped — completed: (.*); interrupted: (.*?)(\. Check the window before asking again\.)?$/u.exec(text))) return `중단됨 — 완료: ${m[1] === 'none' ? '없음' : m[1]}; 중단: ${m[2] === 'none' ? '없음' : m[2]}${m[3] ? '. 다시 요청하기 전에 창을 확인하세요.' : ''}`;

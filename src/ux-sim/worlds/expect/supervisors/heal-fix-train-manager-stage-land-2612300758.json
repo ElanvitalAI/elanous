@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-TRAIN-MANAGER-STAGE-LAND-2612300758": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A broken train ledger is reported and three stage-land failures remain visible; isolation and expiry remain unproven."
+    }
+  }
+}

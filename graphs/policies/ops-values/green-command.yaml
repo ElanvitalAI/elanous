@@ -20,7 +20,8 @@ keys:
   green-command.yaml#prove_cell_min: { type: int, min: 1, max: 60, owner: OP, reach: headquarters }
   green-command.yaml#prove_door_min: { type: int, min: 5, max: 240, owner: OP, reach: headquarters }
   green-command.yaml#prove_host_rest_min: { type: int, min: 1, max: 60, owner: OP, reach: headquarters }
-  green-command.yaml#readers: { type: int, min: 0, max: 32, owner: OP, reach: headquarters, wider: up }   # 0 = no reading from here
+  green-command.yaml#readers: { type: int, min: 0, max: 32, owner: OP, reach: headquarters, wider: up, keep_until_answered: true, what: 'the green line: how many proofs are read at once' }   # 0 = no reading from here
+  green-command.yaml#cell_reviews: { type: int, min: 0, max: 16, owner: OP, reach: headquarters, wider: up }
   green-command.yaml#read_min: { type: int, min: 1, max: 120, owner: OP, reach: headquarters }
   green-command.yaml#verify_attempts: { type: int, min: 1, max: 10, owner: OP, reach: headquarters }
   green-command.yaml#aside_hours: { type: int, min: 1, max: 168, owner: OP, reach: headquarters }

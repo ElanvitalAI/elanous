@@ -8,6 +8,8 @@
 //         costUsd 0 · live LLM 0 · `freefall_act` 0 · ledger evidence mode dry-run.
 //   E1   no recording → pending (needs-human) · partial Play (`from`) · live target_app swap (set vars) · live universe
 //         refused · a recording with injected input is refused before replay.
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -16,6 +18,7 @@ import { parseScreenRecordings, SCREEN_ACTION_CONTRACT } from '../../../graph-v2
 import type { PlayOutput } from '../../../nexus/api/weave-play-wire.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
+const pwa = createRequire(new URL('../../../../apps/pwa/package.json', import.meta.url));
 const FIX = join(import.meta.dir, '../../../graph-v2/play/fixtures');
 const screen = (o: PlayOutput) => o.contract === SCREEN_ACTION_CONTRACT;
 const badge = (o: PlayOutput) => o.kind === 'json' ? String((JSON.parse(o.body) as { badge?: unknown }).badge) : 'plan-preview';
@@ -34,6 +37,40 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const unused = recordings.find(r => !nodes.some(n => n.with.target_app === r.targetApp))!;
     const play = (extra: Partial<Parameters<typeof playWeave>[0]> = {}): Promise<PlayWeaveOutcome> =>
       playWeave({ yaml, root, screenRecordings: recordings, by: 'sim-scene', ...extra });
+
+    // C1 — exercise the shipped palette model and editor, including the actual click handler.
+    const { screenActionCard, addScreenActionNode, screenActionBadges, liveRunGate } = pwa('./src/components/editor/weave-play-model.ts');
+    const { emptyGraph } = pwa('./src/components/editor/graph-canvas-model.ts');
+    const card = screenActionCard([{ kind: 'capability' }]);
+    assert.equal(screenActionCard([]), null, 'screen-action card absent without capability');
+    assert.deepEqual({ label: card?.label, kind: card?.kind, requires: card?.requires },
+      { label: '화면 행동', kind: 'capability', requires: SCREEN_ACTION_CONTRACT }, 'screen-action palette card');
+    const added = addScreenActionNode(emptyGraph('scene'), card);
+    assert.deepEqual(added.graph.nodes.map((n: any) => ({ kind: n.kind, extra: n.extra })),
+      [{ kind: 'capability', extra: { requires: SCREEN_ACTION_CONTRACT, input: { goal: '', target_app: '' } } }], 'screen-action insertion');
+    const { createElement } = pwa('react');
+    const { act, create } = pwa('react-test-renderer');
+    const { GraphCanvasEditor } = pwa('./src/components/editor/GraphCanvasEditor.tsx');
+    const globals = globalThis as Record<string, any>;
+    const keys = ['IS_REACT_ACT_ENVIRONMENT', 'window', 'ResizeObserver', 'requestAnimationFrame'];
+    const previous = Object.fromEntries(keys.map(key => [key, globals[key]]));
+    const noop = () => {};
+    globals.IS_REACT_ACT_ENVIRONMENT = true;
+    globals.requestAnimationFrame ??= (fn: () => void) => setTimeout(fn, 0);
+    globals.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
+    globals.window ??= { requestAnimationFrame: globals.requestAnimationFrame, cancelAnimationFrame: clearTimeout, addEventListener: noop, removeEventListener: noop, devicePixelRatio: 1, matchMedia: () => ({ matches: false, addEventListener: noop, removeEventListener: noop }) };
+    let editor: any;
+    try {
+      await act(async () => { editor = create(createElement(GraphCanvasEditor, { palette: [{ kind: 'capability' }], client: { getRunGraphs: async () => ({ graphs: [] }) }, initialGraph: emptyGraph('scene') })); });
+      const buttons = editor.root.findAllByProps({ 'data-el': 'weave.palette.screen-action' });
+      assert.equal(buttons.length, 1, 'rendered screen-action palette button');
+      assert.equal(buttons[0].props.disabled, false, 'screen-action palette button enabled');
+      await act(async () => { buttons[0].props.onClick(); });
+      assert.ok(editor.root.findAllByType('button').some((b: any) => b.children.includes('저장') && !b.props.disabled), 'screen-action click makes graph saveable');
+    } finally {
+      if (editor) await act(async () => editor.unmount());
+      for (const key of keys) { if (previous[key] === undefined) delete globals[key]; else globals[key] = previous[key]; }
+    }
 
     // U1 — the whole weave through the Play engine.
     const whole = await play();
@@ -63,6 +100,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       && widget.answers.every(a => a === 'replay') && widget.answers.length === nodes.length;
     if (!u1) return simWorldFailure(JSON.stringify(widget), 'Play outputs are not the recorded dry-run plan with 0원 and input 0');
 
+    const previewBadges = screenActionBadges(whole.play);
+    assert.deepEqual(previewBadges, Object.fromEntries(nodes.map(n => [n.id, 'plan-preview'])), 'Play node preview badges');
+    const { renderToStaticMarkup } = pwa('react-dom/server');
+    const { WeavePlayOutputs } = pwa('./src/components/editor/WeavePlayPanel.tsx');
+    const { JSDOM } = pwa('jsdom');
+    const rendered = JSDOM.fragment(renderToStaticMarkup(createElement(WeavePlayOutputs, { outputs: whole.play.outputs })));
+    const renderedBadges = [...rendered.querySelectorAll('[data-el="weave.play.output.screen-action.badge"]')] as Element[];
+    const renderedLive = [...rendered.querySelectorAll('[data-el="weave.play.output.screen-action.live"]')] as Element[];
+    assert.ok(renderedBadges.length > 0, 'rendered preview badge expected, observed none');
+    assert.ok(renderedBadges.every(e => e.getAttribute('data-badge') === 'plan-preview' && e.textContent === '계획 미리보기' && e.getAttribute('title') === '증명으로 세지 않음'), 'rendered badge must say plan preview, not evidence');
+    assert.equal(renderedLive.length, renderedBadges.length, 'one live gate per badge');
+    for (const e of renderedLive) {
+      assert.equal(e.hasAttribute('disabled'), true, `rendered live button disabled: expected true, observed ${e.hasAttribute('disabled')}`);
+      assert.equal(e.getAttribute('title'), '사람 승인 전 잠김', 'rendered live button approval reason');
+    }
+    for (const b of ['plan-preview', 'pending', 'refused']) assert.equal(liveRunGate(b).locked, true, `live gate ${b} must be locked`);
+
     // E1 — synthetic edges, each through the same Play engine.
     const pending = await play({ screenRecordings: recordings.filter(r => r.targetApp !== first.with.target_app) });
     const partial = await play({ from: second.id });
@@ -70,6 +124,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       sets: [{ name: 'swap', vars: { [first.id]: { target_app: unused.targetApp } } }] } });
     const live = await play({ universe: 'live' });
     const tampered = await play({ screenRecordings: recordings.map(r => r.targetApp === first.with.target_app ? { ...r, inputsInjected: unused.lines.length } : r) });
+    if (pending.ok) {
+      assert.equal(screenActionBadges(pending.play)[first.id], 'pending', 'missing recording node badge');
+      const pendingView = JSDOM.fragment(renderToStaticMarkup(createElement(WeavePlayOutputs, { outputs: pending.play.outputs })));
+      const pendingBadge = pendingView.querySelector('[data-el="weave.play.output.screen-action.badge"]');
+      const pendingLive = pendingView.querySelector('[data-el="weave.play.output.screen-action.live"]');
+      assert.equal(pendingBadge?.getAttribute('data-badge'), 'pending', 'rendered missing-recording badge');
+      assert.equal(pendingBadge?.textContent, '녹화 없음', 'rendered missing-recording label');
+      assert.equal(pendingLive?.hasAttribute('disabled'), true, 'rendered pending live gate locked');
+    }
     const edges = {
       pending: pending.ok ? [pending.play.status, ...pending.play.outputs.filter(screen).map(badge)] : pending.error,
       pendingNodes: pending.ok ? pending.play.outputs.filter(screen).map(o => o.node) : [],

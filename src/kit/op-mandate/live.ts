@@ -474,7 +474,7 @@ export async function runCeoTick(o: { root: string; nowMs: number; version: stri
         const id = /#(\d+)/u.exec(result.out)?.[1];
         if (id) h.msgId = Number(id);
       }
-      return [h.door === 'order' ? settle(h.owner, h.key, h.symptom, h.argv, result) : result];
+      return [h.door === 'order' ? settle(h.owner, h.key, h.search ?? h.symptom, h.argv, result) : result];
     };
     const alreadyOut = (h: NonNullable<CeoTickRow['heal']>) => !h.orders && resent.some(r => r.cause === h.key && r.owner === h.owner);
     if (row.heal && !revivalHandled) {

@@ -70,7 +70,7 @@ test('loading and failed chunks occupy the terminal pane; retry is actionable', 
   expect(loading.props.role).toBe('status');
   expect(loading.props.className).toContain('h-full');
   expect(loading.props.className).toContain('w-full');
-  expect(loading.props.className).toContain('bg-[#0d0c08]');
+  expect(loading.props.className).toContain('bg-[var(--term-bg,#0d0c08)]');
   expect(loading.props.children).toBe('터미널 연결 중…');
 
   let retries = 0;

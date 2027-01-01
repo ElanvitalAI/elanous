@@ -38,7 +38,7 @@ function ensureGitSafe(path: string): void {
     throw new Error('Could not verify Git repository.');
   }
   const root = probe.stdout.trim();
-  const tracked = spawnSync('git', ['-C', root, 'ls-files', '--error-unmatch', '--', path], { encoding: 'utf8' });
+  const tracked = spawnSync('git', ['-C', root, 'ls-files', '--error-unmatch', '--', path], { maxBuffer: 256 * 1024 * 1024, encoding: 'utf8' });
   if (tracked.error || tracked.status === null || tracked.status > 1) throw new Error('Could not verify Git index.');
   if (tracked.status === 0) throw new Error('Tracked palette destination refused.');
 }

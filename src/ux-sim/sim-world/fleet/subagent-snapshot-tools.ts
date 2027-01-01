@@ -17,14 +17,16 @@ export const snapshotCases = ['live', 'refusals', 'no-lockfile'] as const;
 type Case = typeof snapshotCases[number];
 const PREFIX = 'ELANOUS_TEST_FAKE_LLM';
 
-export async function snapshotToolsScene(root: string, name: Case, unbound = false, verify = false, write = false) {
+export async function snapshotToolsScene(root: string, name: Case, unbound = false, ordinaryVerify: boolean | 'write' = false, write = false) {
+  const verify = Boolean(ordinaryVerify);
+  const attack = write || ordinaryVerify === 'write';
   const previous = getTestStateRoot(); const state = join(root, 'state'); setTestStateRoot(state);
   const capture = join(root, 'requests.jsonl');
   const env: Record<string, string> = { ELANOUS_LLM_MODE: 'fake', [`${PREFIX}_RESPONSE`]: 'Review: src/a.ts exports needle-42.', [`${PREFIX}_CAPTURE`]: capture,
     // Keep the synthetic model occupied long enough for both real fleet jobs to overlap.
     [`${PREFIX}_DELAY_MS`]: '500', [`${PREFIX}_DELAY_WHEN`]: 'Verify the marker',
     [`${PREFIX}_TOOL_CALL`]: JSON.stringify(verify
-      ? { when: 'Review the pinned snapshot using SnapshotRead', name: 'SnapshotRead', args: { operation: write ? 'write' : 'show', path: 'src/a.ts' } }
+      ? { when: 'Review the pinned snapshot using SnapshotRead', name: ordinaryVerify === 'write' ? 'Write' : 'SnapshotRead', args: ordinaryVerify === 'write' ? { file_path: 'src/a.ts', content: 'changed' } : { operation: attack ? 'write' : 'show', path: 'src/a.ts' } }
       : { when: 'Verify the marker', name: 'Grep', args: { pattern: 'needle-[0-9]+', path: 'src' } }),
     ...(verify ? { [`${PREFIX}_RESPONSE_RULES`]: JSON.stringify([{ when: 'Review the pinned snapshot using SnapshotRead', text: '{"verdict":"pass","findings":[]}' }]) } : {}) };
   const saved = Object.fromEntries(Object.keys(env).map(k => [k, process.env[k]]));
@@ -59,9 +61,9 @@ export async function snapshotToolsScene(root: string, name: Case, unbound = fal
       : await liveSubagentCapsuleFleetDriver();
     const workdir = resolveElanWorkdirContract({ ...currentElanWorkdirFacts({ run: 'snapshot-tools', repo }),
       universe: 'sim', stateRoot: state, configDir: join(root, 'config'), prodRoot: join(root, 'prod'), stateDirSource: 'sim' }, loadElanWorkdirPolicy());
-    const result = await runFleetBatch({ goals: ['one', 'two'].map(id => ({ id, goal: 'Verify the marker in this repository and review which export is affected.', isolationTags: ['verb:verify'], ...(verify ? { verb: 'verify' } : {}) })),
-      ...(verify ? { bodyKinds: await loadBatchBodyKinds() } : {}),
+    const result = await runFleetBatch({ goals: ['one', 'two'].map(id => ({ id, goal: 'Verify the marker in this repository and review which export is affected.', ...(verify ? { verb: 'verify' } : { isolationTags: ['verb:verify'] }) })),
       kind: 'subagent', params: { repo, workdir }, owner: 'sim', fleet: createWorkerFleet({ store, drivers: [driver] }),
+      ...(ordinaryVerify ? { bodyKinds: await loadBatchBodyKinds() } : {}),
       host: { hostname: 'synthetic', totalRamMb: 16384, freeRamMb: 16384, cpus: 8 },
       policy: { ...loadFleetBatchPolicy(), refuseLocalOnHq: false }, sleep: () => Bun.sleep(1) });
     const states = result.envelopes.map(e => e.state); const rows = capsuleWorkspaceRows(state);

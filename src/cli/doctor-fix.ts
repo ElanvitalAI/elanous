@@ -4,6 +4,7 @@ import { detectLocale } from '../expression/locale.js';
 import { readPs1Profile, writePs1File } from '../platform/win-ps1-write.js';
 import { nativeBuildEnv, nativeBuildShimDir } from '../native/native-build-env.js';
 import { debug } from '../debug/log.js';
+import { refuseRealUserService } from '../instance/real-user-service.js';
 import type { GitInstallPlan } from './git-install-plan.js';
 import { createInterface } from 'node:readline/promises';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
@@ -20,6 +21,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, posix, resolve, win32 } from 'node:path';
 import { checkInstallPath, checkReadiness, compareToolVersions, ghVersionAtLeast, serviceSecretEntries, SERVICE_VERSION_FOLDER, type ReadinessDeps, type ReadinessItem } from './doctor-readiness.js';
+import { psQuote, psQuoteAscii } from '../platform/ps-quote.js';
 import { isUsableExternalWinNode, relativeWinPathEntries, verifyWinNodePaths, detectWinNativeNode, installWinNativeNode, loadWinNativeNodePolicy, winNativeNodeArch, winNativeNodeInstallDir, type WinNodeInstallDeps } from '../platform/win-node-install.js';
 
 export interface GitInstallResult {
@@ -279,10 +281,9 @@ function startupFile(fs: IO): string {
 
 function pathBlock(prefix: string, platform?: NodeJS.Platform, asciiOnly = false): string {
   if (platform === 'win32') {
-    const quoted = win32.join(prefix, 'bin').replace(/'/g, "''");
+    const bin = win32.join(prefix, 'bin');
     // ANSI and UTF-8 share ASCII. Emit UTF-16 code units for a non-ASCII path.
-    const value = asciiOnly ? quoted.replace(/[^\x00-\x7f]/g, c => `' + [char]${c.charCodeAt(0)} + '`) : quoted;
-    return `${START}\n$env:PATH = '${value}' + [IO.Path]::PathSeparator + $env:PATH\n${END}`;
+    return `${START}\n$env:PATH = ${asciiOnly ? psQuoteAscii(bin) : psQuote(bin)} + [IO.Path]::PathSeparator + $env:PATH\n${END}`;
   }
   // scripts/install.sh shell_quote uses the POSIX single-quote escape sequence.
   const quoted = `'${join(prefix, 'bin').replace(/'/g, `'"'"'`)}'`;
@@ -601,11 +602,12 @@ export function staticToolsNeeded(readiness: ReadinessDeps, setupTools = false):
   const family = readiness.distro ?? 'unknown';
   const tools: StaticToolName[] = [];
   if (readiness.rgOnPath === false && (setupTools || !toolInstallLine('rg', family))) tools.push('rg');
-  // node 를 깔 줄이 있으면 codex 는 npm 길(sudo)로 — 없을 때만 정적 바이너리(node 불필요).
-  if (readiness.codexOnPath === false && (setupTools || (readiness.nodeOnPath === false && !toolInstallLine('node', family)))) tools.push('codex');
-  // codex 바이너리는 있는데 짝이 없다 — 한 벌로 다시 깐다(elanous bin 이 PATH 앞이라 그쪽이 쓰인다).
-  else if (readiness.codexOnPath === true && readiness.codexCodeModeHost === false && readiness.codexVersion &&
-    (compareToolVersions(readiness.codexVersion, STATIC_TOOLS.codex.version) ?? 1) <= 0) tools.push('codex');
+  // Always install the policy release, including on distros with an npm route.
+  if (readiness.codexOnPath === false) tools.push('codex');
+  // Align any measured skew, or repair a missing paired host at the pinned version.
+  else if (readiness.codexOnPath === true && readiness.codexVersion &&
+    (compareToolVersions(readiness.codexVersion, STATIC_TOOLS.codex.version) !== null) &&
+    (readiness.codexVersion !== STATIC_TOOLS.codex.version || readiness.codexCodeModeHost === false)) tools.push('codex');
   // gh 가 없거나 낡았다(배포판 gh 가 GH_MIN_VERSION 미만) — 고정 판 정적 gh(elanous bin 이 PATH 앞이라 그쪽이 쓰인다).
   if (readiness.ghOnPath === false || (readiness.ghVersion && !ghVersionAtLeast(readiness.ghVersion))) tools.push('gh');
   return tools;
@@ -806,9 +808,11 @@ function buildFixPlan(deps: DoctorFixDeps, permissionsOnly: boolean): DoctorFixP
     for (const item of checkReadiness(readiness).items) {
       if (item.status !== 'manual' || (windows && item.id === 'python-env')) continue;
       const rule = windows?.rows[item.id];
-      if (rule?.tier === 'optional' || (windows && item.id === 'provider-decision' && (readiness.provider === 'auto' || readiness.provider === 'openai-codex'))) {
+      const tier = rule?.tier ?? item.tier;
+      const guide = rule?.guide ?? item.guide;
+      if (tier === 'optional' || (windows && item.id === 'provider-decision' && (readiness.provider === 'auto' || readiness.provider === 'openai-codex'))) {
         const text = windowsDoctorText();
-        guidance.push({ id: item.id, tier: rule?.tier ?? 'required', status: 'info', guide: rule?.guide,
+        guidance.push({ id: item.id, tier: tier ?? 'required', status: 'info', guide,
           evidence: item.id === 'provider-decision' ? text.provider : item.evidence });
       } else manual.push(item);
     }
@@ -834,6 +838,11 @@ export function smokeCheck(name: StaticToolName | 'git', dest: string, run?: (co
     hello.copy(frame, 4);
     const reply = spawnSync(dest, [], { input: frame, timeout: 15_000, maxBuffer: 1024 * 1024 });
     if (reply.status !== 0 || reply.stdout.length < 5) return false;
+    // Newer hosts speak HTTP/2 and initiate with a SETTINGS frame (stream zero).
+    if (reply.stdout.length >= 9 && reply.stdout[3] === 4 && reply.stdout.readUInt32BE(5) === 0) {
+      const settingsLength = reply.stdout.readUIntBE(0, 3);
+      return settingsLength % 6 === 0 && reply.stdout.length >= 9 + settingsLength;
+    }
     const length = reply.stdout.readUInt32LE(0);
     if (length !== reply.stdout.length - 4) return false;
     try {
@@ -969,9 +978,12 @@ export function applyDoctorFixes(deps: DoctorFixDeps = {}, yes = false, only?: R
         const arch = linuxArch(deps.arch)!;
         // codex 는 짝(`codex-code-mode-host`)과 «한 벌»이다 — 없으면 셸 도구가 못 뜬다(2026-09-25 L2 실측).
         const tools = staticToolsNeeded(deps.readiness ?? {}, deps.setupTools);
-        const outcomes = tools
-          .flatMap((tool): StaticToolName[] => (tool === 'codex' ? ['codex', 'codex-code-mode-host'] : [tool]))
-          .map((tool) => (deps.installStaticTool ?? ((name, to) => installStaticTool(name, arch, to)))(tool, join(item.path, tool)));
+        const outcomes: { ok: boolean; detail: string }[] = [];
+        for (const tool of tools.flatMap((tool): StaticToolName[] => (tool === 'codex' ? ['codex', 'codex-code-mode-host'] : [tool]))) {
+          const outcome = (deps.installStaticTool ?? ((name, to) => installStaticTool(name, arch, to)))(tool, join(item.path, tool));
+          outcomes.push(outcome);
+          if (!outcome.ok) break;
+        }
         const installed = outcomes.length > 0 && outcomes.every((o) => o.ok);
         const verified = installed && tools.every((tool) => (deps.smokeCheck ?? smokeCheck)(tool, join(item.path, tool)) &&
           (tool !== 'codex' || (deps.smokeCheck ?? smokeCheck)('codex-code-mode-host', join(item.path, 'codex-code-mode-host'))));
@@ -1150,6 +1162,8 @@ export async function applyServiceRestart(deps: ServiceRestartDeps): Promise<Ser
     ? { cmd: 'launchctl', args: ['kickstart', '-k', `gui/${uid}/com.elanous.nexus`] }
     : platform === 'linux' ? { cmd: 'systemctl', args: ['--user', 'restart', 'elanous-nexus'] } : undefined;
   if (!command) return { result: 'skipped', reason: `no service restart known for platform ${platform ?? 'unmeasured'}` };
+  const refused = deps.run ? null : refuseRealUserService({ command: platform === 'darwin' ? 'launchctl' : 'systemctl' });
+  if (refused) return { result: 'skipped', reason: refused };
   const run = deps.run ?? ((cmd, args) => {
     const r = spawnSync(cmd, [...args], { encoding: 'utf8', timeout: 60_000 });
     return { status: r.status, stderr: r.stderr ?? '' };
@@ -1166,13 +1180,16 @@ export async function applyServiceRestart(deps: ServiceRestartDeps): Promise<Ser
 // WIN-WSL-UPGRADE-PATH. Only the existing desktop kit can install or resume WSL.
 export async function applyWindowsMode(mode: import('../platform/win-mode-switch.js').WindowsModeAction,
   deps: import('../platform/win-mode-switch.js').WindowsModeDeps) {
-  const { windowsModeText, runWindowsMode } = await import('../platform/win-mode-switch.js');
+  const { windowsModeText, runWindowsMode, SwitchRefused } = await import('../platform/win-mode-switch.js');
+  const { switchRefusalLine } = await import('../platform/wsl-switch-refusal.js');
   const env = deps.env ?? process.env;
   const text = windowsModeText(env);
   try {
     return await runWindowsMode(mode, deps);
-  } catch {
-    const reason = mode === 'wsl-transfer' ? 'state-transfer' : mode === 'wsl-receive' ? 'state-import' : 'state-read';
+  } catch (error) {
+    // The two halves of the copy hand the reason on over stdout: names of keys, never a value.
+    if (error instanceof SwitchRefused) return { ok: false, reason: error.refusal.reason, names: error.refusal.names, step: error.refusal.step, line: switchRefusalLine(error.refusal) };
+    const reason = mode === 'wsl-transfer' ? 'state-transfer' : mode === 'wsl-receive' ? 'state-import' : mode === 'wsl-chats' ? 'chats-not-moved' : 'state-read';
     return { ok: false, reason, line: text.retry };
   }
 }

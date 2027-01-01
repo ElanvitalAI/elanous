@@ -25,7 +25,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = ids.map((id, i) =>
       }
     }
 
-    const hold = (): LiveReviewHold => ({ fp: () => 'sim', admission: q => i === 1 || i === 2 ? { admit: true, via: 'clear', why: 'sim clear' } : reviewAdmission({ pr: q.number, head: q.head, title: q.title, labels: [], files: q.files, landHold: null, pregateSecurity: { status: 'CLEAN', candidates: 0 }, postLand: true, reviews: [], waivers: [], carries: () => ({ same: false, unmeasured: true, reason: 'sim' }) }, loadReviewHoldPolicy()) });
+    const hold = (): LiveReviewHold => ({ fp: () => 'sim', awaitsSecondReading: () => false, admission: q => i === 1 || i === 2 ? { admit: true, via: 'clear', why: 'sim clear' } : reviewAdmission({ pr: q.number, head: q.head, title: q.title, labels: [], files: q.files, landHold: null, pregateSecurity: { status: 'CLEAN', candidates: 0 }, postLand: true, reviews: [], waivers: [], carries: () => ({ same: false, unmeasured: true, reason: 'sim' }) }, loadReviewHoldPolicy()) });
     const read = await readReviewGate({ stateRoot: ctx.universeRoot, landedPr: async () => i < 2 ? p : null, prNow: async () => i < 2 ? pr('OPEN') : p, receipt: () => ({ dir: ctx.universeRoot, head, host: 'sim', focused: [], rawDir: '' }) }, p.number, hold);
     const answer = read?.answer();
     const admission = read?.admission();

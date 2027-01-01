@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-D5C1C633D0427B9EF6FA-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-D5C1C633D0427B9EF6FA-REST-REMAINING",
+      "reason": "The named Windows logon install and platform dispatch test runs through SimKit and preserves its original red/green fixture proof."
+    }
+  }
+}

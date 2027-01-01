@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: LIVE-EYES-MY-LANGUAGE-REST-REMAINING
+    module: src/ux-sim/sim-world/desktop/live-eyes-my-language-rest-remaining.ts

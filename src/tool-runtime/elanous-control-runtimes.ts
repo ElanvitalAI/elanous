@@ -10,6 +10,8 @@ import { canonicalizeForBoundary, resolveHarnessBoundary } from '../harness/harn
 import { protectedZoneFor } from '../harness/protected-zones.js';
 import { getHarnessSpace } from '../harness/harness-space.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { HAND_HELD } from '../browser-shared/hand-hold.js';
+import { handFilesShut } from '../shell-primitive/hand-files.js';
 import {
   requestRemotePtyControl,
   type PtyControlAction,
@@ -130,6 +132,8 @@ export async function dispatchPtyControl(raw: Args): Promise<{ output: string; r
   const action = parseAction(raw.action);
   const actor = raw.actor === undefined ? 'human' : parseActor(raw.actor);
   const timeoutMs = raw.timeoutMs === undefined ? DEFAULT_TIMEOUT_MS : positiveInteger(raw.timeoutMs, 'timeoutMs');
+  // Typing into a terminal that is not shut in would be a way around the person's stop.
+  if (action.startsWith('input-') && handFilesShut()) return { output: HAND_HELD, result: { status: 'denied', reason: HAND_HELD } };
   const payload = payloadFor(action, raw);
   const result = await deps.requestPtyControl(ptyId, action, payload, { actor, timeoutMs });
   return { output: `PtyControl ptyId=${ptyId} action=${action} status=${result.status}${result.reason ? ` reason=${result.reason}` : ''}`, result };

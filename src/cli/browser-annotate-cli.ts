@@ -1,6 +1,7 @@
 import { registerDemoBackup } from './browser-demo-backup.js';
 import { registerBrowserSafetyKpi } from './browser-safety-kpi.js';
 import { registerDeviceLane } from './browser-device-lane.js';
+import { registerSceneA } from './browser-scene-a.js';
 import { registerDesktopVerbs, type BrowserDoorDeps } from './browser-door.js';
 /**
  * 🎨⭐⭐ **`src/browser-annotate/` 원장을 «부를 수 있는 문»** (2026-09-01 · 42차).
@@ -206,6 +207,7 @@ export function registerBrowserAnnotateCommand(program: Command, deps: BrowserAn
   registerDemoBackup(browser, out.log.bind(out), exit);
   registerBrowserSafetyKpi(browser, out.log.bind(out), exit, deps.safetyRoot);
   registerDeviceLane(browser, out.log.bind(out), exit);
+  registerSceneA(browser, out.log.bind(out), exit);
   registerDesktopVerbs(browser, out.log.bind(out), exit, deps);
 
   browser.command('annotate')

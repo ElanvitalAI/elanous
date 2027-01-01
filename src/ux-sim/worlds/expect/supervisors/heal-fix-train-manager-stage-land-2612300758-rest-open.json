@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-TRAIN-MANAGER-STAGE-LAND-2612300758-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Drives train-manager stage:land flow through tickAgent and runCoordinatorTickCli: stuck doors expire and resume, stalled serve requests restart, and stage:land lever rests after 3 failures and wakes churned PRs after rest expiry."
+    }
+  }
+}

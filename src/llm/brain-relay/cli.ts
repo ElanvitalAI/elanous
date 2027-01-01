@@ -13,6 +13,7 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import type { Command } from 'commander';
 import type { LLMMessage, LLMStreamEvent } from '../types.js';
 import type { LLMToolSpec } from '../tool-spec.js';
+import { NoProgressGuard } from '../../worker/no-progress-guard.js';
 
 const RUN_SHELL: LLMToolSpec = {
   name: 'RunShell',
@@ -80,7 +81,14 @@ export function runFileTool(name: 'WriteFile' | 'EditFile', args: Record<string,
   }
 }
 
-export interface TryResult { ok: boolean; turns: number; toolRuns: { command: string; host: string; cwd: string; exit: number | null; out: string }[]; answer: string; provider: string | null; ms: number; error?: string }
+export interface RelayTerminationDiagnostic {
+  kind: 'tool-exhaustion' | 'no-work-text' | 'no-progress';
+  turns: number;
+  toolCalls: number;
+  recentTools: { type: string; exit: number | null }[];
+}
+
+export interface TryResult { ok: boolean; turns: number; toolRuns: { command: string; host: string; cwd: string; exit: number | null; out: string }[]; answer: string; provider: string | null; ms: number; error?: string; termination?: RelayTerminationDiagnostic }
 
 /** One tool loop through a provider: every RunShell call executes here, in `cwd`. Pure over the provider and the runner. */
 export async function relayTryLoop(provider: { streamChat?: (m: LLMMessage[], o?: Record<string, unknown>) => AsyncGenerator<LLMStreamEvent> }, prompt: string, cwd: string,
@@ -96,6 +104,15 @@ export async function relayTryLoop(provider: { streamChat?: (m: LLMMessage[], o?
   const started = Date.now();
   const messages: LLMMessage[] = [{ role: 'user', content: prompt }];
   const toolRuns: TryResult['toolRuns'] = [];
+  const progress = new NoProgressGuard(sessionId);
+  const recentTools: RelayTerminationDiagnostic['recentTools'] = [];
+  let toolCalls = 0;
+  const recordTool = (name: string, exit: number | null): void => {
+    toolCalls++;
+    const type = /^[A-Za-z][A-Za-z0-9_.:-]{0,63}$/.test(name) ? name : '<redacted>';
+    recentTools.push({ type, exit });
+    if (recentTools.length > 5) recentTools.shift();
+  };
   let resolved: string | null = null;
   /** the brain of every turn — the proof needs ALL of them on the relay, not only the last */
   const brains: (string | null)[] = [];
@@ -119,31 +136,52 @@ export async function relayTryLoop(provider: { streamChat?: (m: LLMMessage[], o?
       }
       const error = off !== undefined ? `a turn's brain was ${off ?? 'unknown'} (not the HQ relay)` :
         decision?.error ?? (!decision?.blocked && toolRuns.length === 0 ? 'no tool ran on this host' : undefined);
-      return { ok: !error, turns: turn, toolRuns, answer: text.trim(), provider: resolved, ms: Date.now() - started, ...(error ? { error } : {}) };
+      const termination = error === 'max turns' ? {
+        kind: 'no-work-text' as const,
+        turns: turn,
+        toolCalls,
+        recentTools: recentTools.slice(),
+      } : undefined;
+      return { ok: !error, turns: turn, toolRuns, answer: text.trim(), provider: resolved, ms: Date.now() - started, ...(error ? { error } : {}), ...(termination ? { termination } : {}) };
     }
     messages.push({ role: 'assistant', content: [...(text ? [{ type: 'text' as const, text }] : []), ...calls.map(c => ({ type: 'tool_use' as const, id: c.id, name: c.name, input: c.args }))] });
     const results = [];
     for (const c of calls) {
       const file = mission?.fileTools ? /(WriteFile|EditFile)$/.exec(c.name)?.[1] as 'WriteFile' | 'EditFile' | undefined : undefined;
       if (file) {
-        const r = runFileTool(file, c.args, cwd);
+        const got = await progress.run(file, c.args, () => runFileTool(file, c.args, cwd)), r = typeof got === 'string' ? { exit: 1, out: got } : got;
+        recordTool(file, r.exit);
         toolRuns.push({ command: `${file} ${typeof c.args.path === 'string' ? c.args.path : ''}`, host: hostname().split('.')[0]!, cwd, exit: r.exit, out: r.out.slice(0, 400) });
         results.push({ type: 'tool_result' as const, tool_use_id: c.id, content: r.out, isError: r.exit !== 0 });
         continue;
       }
       const command = typeof c.args.command === 'string' ? c.args.command : '';
       if (!/RunShell$/.test(c.name) || !command) {
+        recordTool(c.name, 1);
         results.push({ type: 'tool_result' as const, tool_use_id: c.id, content: `unknown tool ${c.name}`, isError: true });
         continue;
       }
       const asked = c.args.timeout_sec;
-      const r = await run(command, cwd, typeof asked === 'number' && Number.isFinite(asked) && asked > 0 ? asked : undefined);
+      const got = await progress.run('RunShell', command, () => run(command, cwd, typeof asked === 'number' && Number.isFinite(asked) && asked > 0 ? asked : undefined));
+      const r = typeof got === 'string' ? { exit: 1, out: got } : got;
+      recordTool(c.name, r.exit);
       toolRuns.push({ command, host: hostname().split('.')[0]!, cwd, exit: r.exit, out: r.out.slice(0, 400) });
       results.push({ type: 'tool_result' as const, tool_use_id: c.id, content: r.out.slice(0, 8000) || `(exit ${r.exit})`, isError: r.exit !== 0 });
     }
+    if (progress.stopped) return { ok: false, turns: turn, toolRuns, answer: text.trim(), provider: resolved, ms: Date.now() - started, error: progress.stopped,
+      termination: { kind: 'no-progress', turns: turn, toolCalls, recentTools: recentTools.slice() } };
     messages.push({ role: 'user', content: results });
   }
-  return { ok: false, turns: maxTurns, toolRuns, answer: '', provider: resolved, ms: Date.now() - started, error: 'max turns' };
+  return {
+    ok: false,
+    turns: maxTurns,
+    toolRuns,
+    answer: '',
+    provider: resolved,
+    ms: Date.now() - started,
+    error: 'max turns',
+    termination: { kind: 'tool-exhaustion', turns: maxTurns, toolCalls, recentTools: recentTools.slice() },
+  };
 }
 
 export function runHere(command: string, cwd: string, deps: ShellAdapterDeps & { spawnSync?: typeof spawnSync } = {}): { exit: number | null; out: string } {

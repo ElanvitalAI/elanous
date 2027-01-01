@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64473-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-64473-PROOF",
+      "reason": "The image checklist promotes only a passing candidate and verifies worker readiness."
+    }
+  }
+}

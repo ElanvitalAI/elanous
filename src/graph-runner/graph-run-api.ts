@@ -106,7 +106,12 @@ export function runnableIssues(doc: Record<string, unknown>, allowedRecipes: Rea
     if (!node || typeof node !== 'object') continue;
     const { node_id: nodeId, recipe } = node as Record<string, unknown>;
     if (typeof recipe !== 'string' || recipe === 'none') continue;
-    if (recipe.startsWith('approval:')) { issues.push(`노드 '${String(nodeId)}' 의 승인 레시피 '${recipe}' 는 편집기 데모 실행에서 쓸 수 없다`); continue; }
+    if (recipe.startsWith('approval:')) {
+      const approvalId = recipe.slice('approval:'.length);
+      if (!allowedRecipes.has(approvalId))
+        issues.push(`노드 '${String(nodeId)}' 의 승인 레시피 '${recipe}' 는 편집기 실행 목록에 없다`);
+      continue;
+    }
     const prefixed = /^cmd:(.*)$/.exec(recipe);
     if (prefixed && !allowedRecipes.has(prefixed[1]!)) {
       issues.push(`노드 '${String(nodeId)}' 의 레시피 '${recipe}' 는 편집기 실행 목록에 없다 — 쓸 수 있는 것: ${[...allowedRecipes].map((r) => `cmd:${r}`).join(' · ')}`);

@@ -23,6 +23,7 @@ import type { BrowserDoorDeps } from '../cli/browser-door.js';
 import type { ToolRuntime, ToolSurface, ToolRunResult } from '../tool-runtime/types.js';
 import { isPaidStudioTool } from '../kit/studio-mcp/paid-policy.js';
 import { dispatchToolByName, listToolRuntimes, getToolRuntime } from '../tool-runtime/registry.js';
+import { BUILTIN_CLI_TOOLS } from '../tool-runtime/builtin-cli-tools.js';
 import { findNativeTool } from '../native-tool-catalog.js';
 import { browserGroup, browserNames, desktopBrowserNames, harnessBrowserGroup } from './browser-group.js';
 import { browserRunContext } from '../browser-world/receipts.js';
@@ -380,6 +381,8 @@ function isBrowserMember(rt: ToolRuntime): boolean {
   return browserNames.has(rt.id) && rt.spec.name === rt.id;
 }
 
+const builtinCliToolIds = new Set(BUILTIN_CLI_TOOLS.map(tool => tool.id));
+
 function logMcpToolsList(
   tools: ToolRuntime[],
   surface: ToolSurface,
@@ -390,7 +393,7 @@ function logMcpToolsList(
   try {
     let nativeToolCount = Number(grouped);
     for (const tool of tools) {
-      if (findNativeTool(tool.id)) nativeToolCount += 1;
+      if (findNativeTool(tool.id) || builtinCliToolIds.has(tool.id)) nativeToolCount += 1;
     }
     debug.log('mcp.tools-list', 'responded', {
       surface,

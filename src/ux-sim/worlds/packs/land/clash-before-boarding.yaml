@@ -3,3 +3,5 @@ world: land
 scenarios:
   - id: CLASH-BEFORE-BOARDING
     module: src/ux-sim/sim-world/land/clash-before-boarding.ts
+  - id: CLASH-BEFORE-A-NEW-CHECK
+    module: src/ux-sim/sim-world/land/clash-before-boarding.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62849-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Partial: a saved debate is listed and opened through the shipped CLI, with its question, member words, decision and open doubt; another profile is refused. Rerun and interruption remain unproved."
+    }
+  }
+}

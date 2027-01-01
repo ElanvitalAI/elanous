@@ -239,7 +239,7 @@ for (const choice of ['a', 'b', null]) test('council ' + (choice ?? 'timeout'), 
   expect(s.decisions()).toEqual([choice === 'a' ? 'council-approve' : choice ? 'reject' : 'council-timeout-default']);
 }, 60000);
 
-test('live proof records one run id and red repair stays red', async () => {
+test('simulated proof records one run id and red main check blocks installation', async () => {
   const root = mkdtempSync(join(tmpdir(), 'rail-event-driven-install-'));
   dirs.push(root);
   const proof = await runRailEventDrivenInstallProof(root);

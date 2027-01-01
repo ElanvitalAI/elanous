@@ -12,7 +12,7 @@
 // ⛔ 「유료가 더 좋다」가 아니라 ***「유료는 품질·속도를 산다」***다.
 //    📏 2026-09-22 실측: free 라인만으로 ***생성을 뺀 전 구간이 닫힌다***.
 
-import { ossEnginesFor } from './engine-policy.js';
+import { engineLicenseRefusal, ossEnginesFor } from './engine-policy.js';
 import { mediaSshHost } from '../ssh/ssh-hosts.js';
 
 /** ssh 로 MLX 미디어 모델을 부를 호스트 — `ELANOUS_MEDIA_HOST` 또는 ssh-hosts.json 의 `media` 역할.
@@ -521,6 +521,7 @@ const BASE_CAPABILITIES: readonly Capability[] = [
 
 
 /** Policy-backed OSS engines are the first free rung for their capabilities. */
+/** A row whose licence is refused in motion-oss-engines.yaml stays written above as history, and is offered to nobody. */
 export const CAPABILITIES: readonly Capability[] = BASE_CAPABILITIES.map(cap => ({
-  ...cap, impls: [...ossEnginesFor(cap.id), ...cap.impls],
+  ...cap, impls: [...ossEnginesFor(cap.id), ...cap.impls.filter(impl => !engineLicenseRefusal(impl.id))],
 }));

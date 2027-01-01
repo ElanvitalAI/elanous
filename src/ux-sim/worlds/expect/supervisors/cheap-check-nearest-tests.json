@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CHEAP-CHECK-NEAREST-TESTS": {
+      "expect": "green",
+      "reason": "Nearest tests run before the time budget and the receipt records the cut.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

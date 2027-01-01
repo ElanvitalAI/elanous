@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/THE-GRID-MEASURES-A-CHECK": {
+      "expect": "green",
+      "reason": "THE-GRID-MEASURES-A-CHECK: a generator-verifier document gets its quotes looked up by the measuring of the grid; a check nobody measures is said to be not checked.",
+      "greenSince": "2026-12-28T19:30:00.000Z"
+    }
+  }
+}

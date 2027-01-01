@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SAME-REFUSAL-NOT-ASKED-AGAIN
+    module: src/ux-sim/sim-world/supervisors/SAME-REFUSAL-NOT-ASKED-AGAIN.ts

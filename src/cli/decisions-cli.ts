@@ -30,6 +30,7 @@ import { BUS_HQ_SPACE } from '../op-context-bus/spaces.js';
 import { BUS_COORDINATOR_SEAT } from '../op-context-bus/seat-turn.js';
 import { registerCrownConflictLint } from './crown-conflict-cli.js';
 import { routeDecisionLive, routeHead } from '../kit/decision-routing/index.js';
+import { HITL_TIERS, tierRef, TO_OWNER_REF, type HitlTier } from '../work-canvas/hitl.js';
 // Preserve the formatter export for existing consumers of this CLI module.
 export { formatDecisionRow } from './decision-list-format.js';
 
@@ -142,6 +143,7 @@ export function registerDecisionsCommands(program: Command, config: DecisionLedg
     .requiredOption('--s <text>').requiredOption('--c <text>').option('--q <text>').option('--a <text>')
     .option('--pending-question <text>', '필수 판단 재료: 근거·무엇이 바뀌나·기본값 시 결과')
     .requiredOption('--option <key=label:consequence>', '선택지 (두 번 이상)', repeat, [] as string[])
+    .option('--refusal <key>', '아무것도 하지 않는 선택지(거절) — 폰에서도 확인 없이 고를 수 있다. 되돌릴 수 없는 종류의 카드에는 꼭 적는다')
     .option('--recommend <key>').option('--why <text>').option('--skip-recommend <reason>')
     .option('--xcheck <SEAT:메모>', '교차 확인 (반복)', repeat, [] as string[])
     .addOption(noXcheck)
@@ -152,15 +154,17 @@ export function registerDecisionsCommands(program: Command, config: DecisionLedg
     .option('--once-ref <ref>', '같은 원천의 결정 또는 제안을 한 번만 기록')
     .option('--due <when>', '기한 — UTC ISO(2026-10-04T09:00:00Z) 또는 +Nh(지금부터 N시간) · 기한 2시간 전 텔레그램·디스코드로 다시 알린다')
     .option('--kind <kind>', '결정 종류(graphs/policies/decision-routing.yaml kinds) — 자리 제안이 조율자 몫이면 OP 대신 그 주인에게 간다')
+    .option('--tier <tier>', '누구의 결정인가 — first_class 만 대표 폰을 울린다 (delegated · auto = 다른 자리가 답한다)')
     .option('--json').option('--hq-override')
-    .action((o: { kind?: string; due?: string; title: string; category: DecisionCategory; s: string; c: string; q?: string; a?: string; pendingQuestion?: string; option: string[]; recommend?: string; why?: string; skipRecommend?: string; xcheck: string[]; noXcheck?: string; alternative?: string; dissent?: string; track?: DecisionTrack; agent?: string; session?: string; resumeQuestion?: string; run?: string; ref: string[]; onceRef?: string; json?: boolean; hqOverride?: boolean }) => fail(() => {
+    .action((o: { kind?: string; tier?: string; due?: string; title: string; category: DecisionCategory; s: string; c: string; q?: string; a?: string; pendingQuestion?: string; option: string[]; refusal?: string; recommend?: string; why?: string; skipRecommend?: string; xcheck: string[]; noXcheck?: string; alternative?: string; dissent?: string; track?: DecisionTrack; agent?: string; session?: string; resumeQuestion?: string; run?: string; ref: string[]; onceRef?: string; json?: boolean; hqOverride?: boolean }) => fail(() => {
       if (o.run !== undefined && o.resumeQuestion === undefined) throw new Error('--run requires --resume-question');
       if (o.skipRecommend !== undefined && (o.recommend !== undefined || o.why !== undefined)) throw new Error('choose recommendation or skip, not both');
       if (o.skipRecommend === undefined && (!o.recommend || !o.why)) throw new Error('--recommend and --why required, or --skip-recommend <reason>');
       if (!o.pendingQuestion?.trim()) throw new Error('--pending-question required (근거·무엇이 바뀌나·기본값 시 결과)');
       const missingJudgment = missingJudgmentFields(o.pendingQuestion.trim());
       if (missingJudgment.length) throw new Error(`--pending-question missing: ${missingJudgment.join('·')}`);
-      const options: DecisionOption[] = o.option.map(parseOption);
+      const options: DecisionOption[] = o.option.map(parseOption).map(option => option.key === o.refusal ? { ...option, refuses: true } : option);
+      if (o.refusal !== undefined && !options.some(option => option.refuses)) throw new Error('--refusal must name one of the options');
       if (o.xcheck.length && o.noXcheck !== undefined) throw new Error('choose --xcheck or --no-xcheck, not both');
       const crossCheck = o.xcheck.map(raw => {
         const match = /^([^:\s]+):(.+)$/.exec(raw);
@@ -169,6 +173,11 @@ export function registerDecisionsCommands(program: Command, config: DecisionLedg
       });
       if (!crossCheck.length && o.noXcheck === undefined && getUserConfig().decisions?.requireCrossCheck) throw new Error('교차 확인 없음 — --xcheck SEAT:메모 또는 --no-xcheck 이유');
       const who = agent(o.agent);
+      if (o.tier !== undefined && !HITL_TIERS.includes(o.tier as HitlTier)) throw new Error(`--tier must be one of ${HITL_TIERS.join(', ')}`);
+      if (o.tier !== undefined && o.ref.some(ref => ref.startsWith('tier:'))) throw new Error('choose --tier or --ref tier:…, not both');
+      // A kind of decision that has another owner (organisation, targets, phases) stays with them, also when it is first class.
+      const other = o.kind ? routeDecisionLive({ kind: o.kind, category: o.category, fallback: 'CROWN' }).to !== 'CROWN' : false;
+      const refs = [...new Set([...o.ref, ...(o.tier ? [tierRef(o.tier as HitlTier)] : []), ...(o.tier === 'first_class' && !other ? [TO_OWNER_REF] : [])]), ...(o.onceRef ? [o.onceRef] : [])];
       if (!mayWrite('raise', o.hqOverride)) return;
       const raiseInput: RaiseInput = {
         title: o.title, category: o.category,
@@ -180,7 +189,7 @@ export function registerDecisionsCommands(program: Command, config: DecisionLedg
         ...(o.dissent !== undefined ? { dissent: o.dissent } : {}),
         recommendation: o.skipRecommend !== undefined ? { skipped: true, reason: o.skipRecommend } : { option: o.recommend!, why: o.why! },
         raisedBy: { agent: who, ...(o.track ? { track: o.track } : {}), ...(o.session ? { session: o.session } : {}) },
-        ...(o.ref.length || o.onceRef ? { refs: [...o.ref, ...(o.onceRef ? [o.onceRef] : [])] } : {}),
+        ...(refs.length ? { refs } : {}),
         ...(o.resumeQuestion !== undefined ? { resume: { questionId: o.resumeQuestion, ...(o.run !== undefined ? { runId: o.run } : {}) } } : {}),
         ...(o.due ? { dueAt: dueAt(o.due) } : {}),
       };
@@ -235,6 +244,8 @@ export function registerDecisionsCommands(program: Command, config: DecisionLedg
           return emit({ routedTo: to, messageId: message.id, body: routedBody, route }, o.json, `${to} 우편으로 제안 전달: #${message.id}${route.rerouted ? ` (${route.reason})` : ''}`);
         } finally { store.close(); }
       }
+      // A forgotten word is said here, not found out by a phone that stayed silent.
+      if (!refs.some(ref => ref.startsWith('tier:')) || (o.tier === 'first_class' && other)) console.error('대표 폰에는 울리지 않습니다 (울리려면 대표 몫의 카드에 --tier first_class)');
       const ledger = new DecisionLedger(config);
       const entry = o.onceRef ? ledger.raiseOnce(validated, o.onceRef) : ledger.raise(validated);
       recordAction({ kind: 'decision', verb: 'raise', by: seat ?? actorSeat(who), ref: entry.id, why: validated.title, source: 'decisions' });

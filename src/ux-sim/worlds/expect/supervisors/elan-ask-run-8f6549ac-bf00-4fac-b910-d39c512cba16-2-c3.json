@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-ASK-RUN-8F6549AC-BF00-4FAC-B910-D39C512CBA16-2-C3": {
+      "expect": "green",
+      "greenSince": "2027-01-01 shared budget serialization",
+      "reason": "Concurrent daemon instances sharing a universe cannot start simultaneously against the same allowance."
+    }
+  }
+}

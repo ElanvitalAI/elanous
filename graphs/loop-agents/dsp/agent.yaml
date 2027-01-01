@@ -25,7 +25,7 @@ manifest:
     facts: []
   provides:
     agent: dsp
-    kpis: [idle_hands_with_ready_cells, blocked_hands, working_hands_ratio]
+    kpis: [placement_success_per_idle, idle_hands_with_ready_cells, blocked_hands, working_hands_ratio]
     nodes: [dsp.observe, dsp.supply-watermark, dsp.supply-refill]   # hand-steward body · kit/supply-watermark · kit/supply-refill
 identity:
   id: dsp
@@ -104,6 +104,7 @@ policies:   # tier ① — the only numbers (the body reads them through pv() ·
   # DSP-CONDUCTOR-QUEUE-PIN-REFILL: kpis ready_digest_per_hour (#44652) named this ref without the policy → `loop agent lint dsp` REFUSED
   # since 12-11 13:24 KST (the v3 body · supply watermark · elan organs stopped). Same source as BRD's line.
   ready_to_claim_per_hour_min: $targets.lands_per_hour   # Source: graphs/policies/throughput-targets.yaml
+  pickable_per_idle_min: $targets.pickable_per_idle   # DSP-KPI-PICKABLE-HONEST: the result KPI target follows the phase/standing target
   blocked_hands_max: 0   # STUCK-HAND-DETECTION (대표 12-01): hands waiting on someone (✋ · work block · blocked screen) — target 0
   blocked_hands_incident_min: 30   # … a hand waiting this long → one incident per awaited owner (blocked-hands:<owner>)
   seat_and_goal_max_min: 5   # SEATS-AND-GOALS-MEET: minutes of the last hour with free fleet seats next to waiting goals
@@ -190,8 +191,10 @@ phase:   # OP 국면 원장 구독 (칸 OP-PHASE-LEDGER · 내부 문서 `OP-PHA
 kpis:
   # SEATS-AND-GOALS-MEET (CEO 12-23 19:41): the fleet does most of the work, so DSP answers for its seats first.
   - { name: seat_and_goal_min, consumer: DSP, tier: primary, at_most: $policies.seat_and_goal_max_min, unit: "분", from: { file: fleet-seats.json, path: kpi.seat_and_goal_min }, note: "한 시간 가운데 함대 빈자리와 기다리는 골이 같이 있던 분 · <dsp>/fleet-seats.json" }
+  - { name: stale_owned_cells, consumer: DSP, tier: info, at_most: 0, unit: "칸", source: director-catch }
   - { name: hand_switch_p50_min, consumer: DSP, tier: info, at_most: $policies.hand_switch_p50_max_min, unit: "분" }
-  - { name: idle_hands_with_ready_cells, consumer: DSP, definition: "화면 있음·살아 있음·배정 가능 손 × 조율자 보유가 아닌 ready 칸 (min) — 손 모자람은 GUARDIAN · 멈춘 손은 RUN-DOCTOR 몫이라 세지 않는다 (12-09 실측 225 = 준비 225 중 조율자 보유 219 · 노는 손 0 · 손 모자람 225 를 섞어 셈 — 측정원 정정 DSP-IDLE-DEFINITION)", tier: info, at_most: $policies.idle_hands_with_ready_cells_max, unit: "손" }
+  - { name: placement_success_per_idle, consumer: DSP, definition: "지휘자 read node가 인정한 집을 수 있는 골 ÷ idle hands — source unread/stale이면 UNMEASURED", tier: primary, at_least: $policies.pickable_per_idle_min, unit: "골/손", from: { file: supply-pickable.json, path: kpi.placement_success_per_idle } }
+  - { name: idle_hands_with_ready_cells, consumer: DSP, definition: "화면 있음·살아 있음·배정 가능 손 × 조율자 보유가 아닌 ready 칸 (min) — 조율자 보유가 아닌 손-칸 짝의 정보 줄", tier: info, at_most: $policies.idle_hands_with_ready_cells_max, unit: "손" }
   - { name: blocked_hands, consumer: RUN-DOCTOR, tier: info, at_most: $policies.blocked_hands_max, unit: "손", from: { file: blocked-hands.json, path: kpi.blocked_hands } }
   - { name: working_hands_ratio, consumer: DSP, tier: info, at_least: $policies.working_hands_ratio_min, unit: "비율", from: { file: working-hands.json, path: kpi.working_hands_ratio } }   # facet.causes · facet.owners = 원인 나눔(assign→DSP · stall→RUN-DOCTOR · supply→GUARDIAN)
   - { name: elan_contract_defects, consumer: FED-AUDITOR, tier: info, at_most: $policies.elan_contract_defects_max, unit: "결함", from: { file: elan-contract.json, path: kpi.defects } }   # ELAN-INTELLIGENCE-CONTRACT: silence ⊕ `?`   # 상황판 «손 전환» · liaison-map kpi_tree 배정-전환
@@ -229,6 +232,7 @@ absorbs:   # 관계 키 absorbs — 역할 보존(FEDERATION-ORG §4 «역할 �
 # supervises (KPI-OWNERS · 대표 11-29 16:2x · D18) — the 쉬는 손 detectors this supervisor owns (each names loop:dsp@1 back) —
 # one owner for «idle hands with ready cells» (지도 §8: 감지기 16 → 한 주인)
 supervises:
+  - { graph: gone-faults, kpis: [idle_hands_with_ready_cells] } # board fault-reading loop
   - { graph: board-steward, kpis: [idle_hands_with_ready_cells] }        # 보드 행정관 (steward:BOARD)
   - { graph: space-advisor-tc, kpis: [idle_hands_with_ready_cells] }     # TC 공간 조언
   - { graph: idle-with-work-wake, kpis: [idle_hands_with_ready_cells] }  # 일 있는 유휴 자리 깨움

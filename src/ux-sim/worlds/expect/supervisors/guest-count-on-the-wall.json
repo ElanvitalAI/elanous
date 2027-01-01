@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-COUNT-ON-THE-WALL": {
+      "expect": "green",
+      "reason": "The door counts deciding taps and refuses see/say devices.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

@@ -13,8 +13,8 @@
 //          frame (the client keeps its last inbox and shows the banner) · nexus down → the client's ssh door read.
 import type { SeatMailMessageRead } from '../../tui/seat-message-receipts.js';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { writeInboxBeatAtomic } from '../../loops/inbox-liveness.js';
+import { mkdir, rename, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { liveHqMailPolicy, type HqMailPolicy } from './hq-mail-policy.js';
 
 const presencePath = (root: string): string => join(root, 'hq-mail-stream-presence.json');
@@ -45,7 +45,7 @@ export interface HqMailStreamDeps {
   /** Subscribe to the context-bus items this seat reads → unsubscribe. Absent = no bus frames. */
   readonly watchBus?: (seat: string, onItems: (items: unknown[]) => void) => () => void;
   readonly policy: () => HqMailPolicy;
-  readonly presence?: { root: string; now?: () => number; authorize: (seat: string) => boolean };
+  readonly presence?: { root: string; now?: () => number; authorize: (seat: string) => boolean; write?: (path: string, text: string) => Promise<void> };
   readonly schedule?: { set: (fn: () => void, ms: number) => unknown; clear: (h: unknown) => void; every: (fn: () => void, ms: number) => unknown; cancel: (h: unknown) => void };
   readonly log?: (event: string, data: Record<string, unknown>) => void;
 }
@@ -53,6 +53,17 @@ export interface HqMailStreamDeps {
 export interface HqMailStreamServer {
   handle(req: Request): Response;
   stats(): { open: number; opened: number; frames: number; readFailures: number };
+  /** The presence written down so far is on the disk. */
+  presenceWritten(): Promise<void>;
+}
+
+/** Said in the log from here on. Source: nexus.loop names a stall from one second. */
+const SLOW_WRITE_MS = 1_000; // not-policy: only decides whether a line is written
+async function writeAside(path: string, text: string): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  const tmp = `${path}.tmp-${process.pid}`; // one writer at a time in this process
+  await writeFile(tmp, text, 'utf8');
+  await rename(tmp, path);
 }
 
 const encoder = new TextEncoder();
@@ -79,13 +90,24 @@ export function createHqMailStreamServer(deps: HqMailStreamDeps): HqMailStreamSe
   const counters = { open: 0, opened: 0, frames: 0, readFailures: 0 };
 
   const connections = new Map<string, { count: number; at: number }>();
+  // MAIL-STREAM-WRITES-ASIDE — the server never waits for the disk here (12-29 and 12-30: one rename held every phone, page and terminal for up to 3.4 s).
+  // One write at a time; whatever changed meanwhile goes into the next one, so the last state always lands last.
+  let writing: Promise<void> | null = null, changed = false;
   const publishPresence = (): void => {
-    if (!deps.presence) return;
-    try {
-      writeInboxBeatAtomic(presencePath(deps.presence.root), Object.fromEntries(
-        [...connections].map(([seat, row]) => [seat, row.at]),
-      ));
-    } catch (error) { log('presence-write-failed', { error: String(error) }); }
+    const presence = deps.presence;
+    if (!presence) return;
+    changed = true;
+    writing ??= Promise.resolve().then(async () => {
+      while (changed) {
+        changed = false;
+        const began = performance.now();
+        try { await (presence.write ?? writeAside)(presencePath(presence.root), JSON.stringify(Object.fromEntries([...connections].map(([seat, row]) => [seat, row.at]))) + '\n'); }
+        catch (error) { log('presence-write-failed', { error: String(error) }); }
+        const ms = Math.round(performance.now() - began);
+        if (ms >= SLOW_WRITE_MS) log('presence-write-slow', { ms });
+      }
+      writing = null; // in the same step as the last look at `changed`: nothing falls between
+    });
   };
 
   const handle = (req: Request): Response => {
@@ -175,7 +197,7 @@ export function createHqMailStreamServer(deps: HqMailStreamDeps): HqMailStreamSe
     return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'x-accel-buffering': 'no' } });
   };
 
-  return { handle, stats: () => ({ ...counters }) };
+  return { handle, stats: () => ({ ...counters }), presenceWritten: async () => { while (writing) await writing; } };
 }
 
 // ── live (HQ nexus) ─────────────────────────────────────────────────────────────────────────────────────────────────────

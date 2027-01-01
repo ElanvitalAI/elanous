@@ -6,10 +6,12 @@
 import { isRoutePurpose, type RoutePurpose } from '../kit/resource-facts/route.js';
 import { gatewayHost } from '../kit/compute-grant/spot-hq.js';
 import { gatePlacement } from '../kit/gate-desk/placement.js';
+import { recordHostDispatch } from '../kit/resource-facts/host-spread.js';
 import { KNOB, knobOf, liveKnobLookup } from '../kit/resource-facts/cap-knobs.js';
 import { readOpReviewOverCapAllow, readOpReviewOverCapReason, REVIEW_OVERCAP_REASONS_ENV, JUD_SIGN_OUTBOX_FILE } from './review-transfer.js';
 import { PR_VIEW_FIELDS, prViewFile } from './pr-view-rest.js';
 import { overlapToSend } from './review-context-pack.js';
+import { giveReviewHead, givenHeadFile, givenHeadNow, type GaveHead, type GivenHead } from './review-head-road.js';
 import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { parse } from 'yaml';
@@ -79,6 +81,8 @@ export interface ReviewRelayPlacement {
   readonly cap: number;
   /** reviewer → hq_relay backend · a reviewer not listed is never relayed */
   readonly backends: Readonly<Partial<Record<Reviewer, string>>>;
+  /** hq_relay backend → reviews at once from permanent hosts · a backend not listed = their own sign-in only */
+  readonly permanent: Readonly<Record<string, number>>;
 }
 
 function parseRelayPlacement(raw: unknown): ReviewRelayPlacement | undefined {
@@ -97,7 +101,15 @@ function parseRelayPlacement(raw: unknown): ReviewRelayPlacement | undefined {
     if (typeof backend !== 'string' || !/^[a-z][a-z0-9-]{0,31}$/u.test(backend)) throw new Error(`review-host-caps: placement.relay.backends.${reviewer} must be an hq_relay backend id`);
     backends[reviewer as Reviewer] = backend;
   }
-  return { routePurposes: purposes.map(p => (p as string).trim()), cap: clampOpsNumber('review-host-caps.yaml#placement.relay.cap', cap), backends };
+  const raws = r.permanent ?? {};
+  if (typeof raws !== 'object' || Array.isArray(raws)) throw new Error('review-host-caps: placement.relay.permanent must be a map backend → reviews at once');
+  const permanent: Record<string, number> = {};
+  for (const [backend, max] of Object.entries(raws)) {
+    if (!Object.values(backends).includes(backend)) throw new Error(`review-host-caps: placement.relay.permanent.${backend} is not a backend of a reviewer`);
+    if (typeof max !== 'number' || !Number.isSafeInteger(max) || max < 0) throw new Error(`review-host-caps: placement.relay.permanent.${backend} must be a nonnegative integer`);
+    permanent[backend] = clampOpsNumber('review-host-caps.yaml#placement.relay.permanent.*', max);
+  }
+  return { routePurposes: purposes.map(p => (p as string).trim()), cap: clampOpsNumber('review-host-caps.yaml#placement.relay.cap', cap), backends, permanent };
 }
 
 function parseOwnLogin(raw: unknown): { routePurposes: string[]; cap: number } {
@@ -227,10 +239,10 @@ const q = (s: string): string => `'${s.replace(/'/gu, `'\\''`)}'`;
 const rpath = (s: string): string => `"${s.replace(/["\\`]/gu, '\\$&')}"`;
 
 /** The remote command: the same `self review` argv, marked as placed (no second hop), in the policy's checkout and universe. */
-export function remoteReviewCommand(p: ReviewPlacementPolicy, reviewArgv: readonly string[], overCapAllow: readonly number[] = [], outbox?: string, brain?: PlacedReviewBrain, slotToken?: string, overCapReasons: Readonly<Record<string, string>> = {}): string {
+export function remoteReviewCommand(p: ReviewPlacementPolicy, reviewArgv: readonly string[], overCapAllow: readonly number[] = [], outbox?: string, brain?: PlacedReviewBrain, slotToken?: string, overCapReasons: Readonly<Record<string, string>> = {}, /** the host's name here, written on the result it returns */ host?: string): string {
   // REVIEW-REMOTE-HQ-VERDICTS: the HQ's own grants travel with the call (the remote never reads its seat-state for them)
   // REVIEW-REMOTE-OUTBOX: the body's ledger rows go to this call's outbox (never the review host's ledgers)
-  return `cd ${rpath(p.remoteCwd)} && ${REVIEW_PLACED_ENV}=1${brain ? ` ${REVIEW_BRAIN_ENV}=${q(JSON.stringify(brain))}` : ''}${slotToken ? ` ELANOUS_REVIEW_SLOT_TOKEN=${q(slotToken)}` : ''} ${brain?.reviewer === 'terra' && !brain.relay ? `ELANOUS_CODEX_ACCOUNT=${q(brain.account)} ` : ''}ELANOUS_REVIEW_OVERCAP_ALLOW=${q(overCapAllow.join(','))}${Object.keys(overCapReasons).length ? ` ${REVIEW_OVERCAP_REASONS_ENV}=${q(JSON.stringify(overCapReasons))}` : ''}${outbox ? ` ELANOUS_REVIEW_OUTBOX=${rpath(outbox)}` : ''} ${rpath(p.remoteEntry)} --config-dir ${rpath(p.remoteConfigDir)} self review ${reviewArgv.map(q).join(' ')}`;
+  return `cd ${rpath(p.remoteCwd)} && ${REVIEW_PLACED_ENV}=1${brain ? ` ${REVIEW_BRAIN_ENV}=${q(JSON.stringify(brain))}` : ''}${slotToken ? ` ELANOUS_REVIEW_SLOT_TOKEN=${q(slotToken)}` : ''} ${brain?.reviewer === 'terra' && !brain.relay ? `ELANOUS_CODEX_ACCOUNT=${q(brain.account)} ` : ''}ELANOUS_REVIEW_OVERCAP_ALLOW=${q(overCapAllow.join(','))}${Object.keys(overCapReasons).length ? ` ${REVIEW_OVERCAP_REASONS_ENV}=${q(JSON.stringify(overCapReasons))}` : ''}${outbox ? ` ELANOUS_REVIEW_OUTBOX=${rpath(outbox)}` : ''}${host ? ` ELANOUS_REVIEW_HOST=${q(host)}` : ''} ${rpath(p.remoteEntry)} --config-dir ${rpath(p.remoteConfigDir)} self review ${reviewArgv.map(q).join(' ')}`;
 }
 
 /** REVIEW-DELTA-FAIL-BLAMES-REVIEWER ③: a review run's failure that is a real sign-in fault on the host that ran it (the vendor CLI's
@@ -248,7 +260,12 @@ type SshResult = { rc: number | null; stdout?: Buffer; /** why there is no resul
 import { spotDrain, trackSpotBody } from '../worker/spot-park.js';
 export interface PlacementRunDeps {
   gateway?(host: string): boolean;
+  /** Persist a committed host attempt before any review work is dispatched. */
+  recordSelection?(host: string): boolean;
   trackBody?(host: string, outboxId: string, prs: readonly number[]): () => void;
+  /** One of the `cap` places of a rented server, held from the choice to the end of the body: a body is only seen in the process table once it runs.
+   *  null = every place is taken. Absent = not counted here. */
+  claimPlace?(host: string, cap: number): (() => void) | null;
   interrupted?(host: string): boolean;
   place?: ReturnType<typeof gatePlacement>;
   // An in-process transport can complete the remote command asynchronously.
@@ -278,7 +295,8 @@ export interface PlacementRunDeps {
   readonly brainChoices?: () => (host: string, reviewer: Reviewer) => BrainChoice;
   /** REVIEW-ON-SPOT-VIA-RELAY: a host with no login for the reviewer may think through the HQ relay — the backend ⊕ URL, or why not.
    *  Absent = no relay (the old behaviour: such a host is out with «no <reviewer> account»). */
-  readonly relayFor?: () => (host: string, reviewer: Reviewer) => { backend: string; url: string } | { refused: string };
+  /** `permanent` = the host has its own sign-in too: the relay goes first there (REVIEW-RELAY-ON-PERMANENT). */
+  readonly relayFor?: () => (host: string, reviewer: Reviewer) => { backend: string; url: string; permanent?: true } | { refused: string };
   readonly claimLocalAcp?: (slots: number, reviewer?: Reviewer) => (() => void) | null;
   readonly localFiles: (prs: readonly number[]) => Buffer | null;   // tar of the PR's local saved reviews (null = none)
   readonly takeFiles: (tar: Buffer) => void;                        // unpack remote saved reviews here (newer wins)
@@ -289,6 +307,10 @@ export interface PlacementRunDeps {
   readonly overCapReason?: (pr: number) => string | undefined;
   /** REVIEW-REMOTE-OUTBOX: tar of the caller's ledger rows for these PRs (what the body reads before it writes) · null = none. */
   readonly seedOutbox: (prs: readonly number[]) => Buffer | null | Promise<Buffer | null>;
+  /** REVIEW-HEAD-GOES-ALONG: put the PR's head into the repository of a host without a GitHub login, after `seedOutbox` read the PR. Absent = the body asks GitHub. */
+  readonly giveHead?: (host: string, pr: number) => Promise<GaveHead>;
+  /** Asked when the body is done: false = the branch stands at another head now. A branch that is gone or could not be read is no move. */
+  readonly headStands?: (given: GivenHead) => Promise<boolean>;
   /** Append the returned rows to the caller's ledgers (exact-row dedupe · retry-safe) and sign/save the JUD rows here. */
   readonly mergeOutbox: (tar: Buffer, run?: OutboxReviewRun) => Promise<{ appended: Record<string, number>; jud: Array<{ pr: string; ok: boolean; error?: string }> }>;
   readonly callId: () => string;
@@ -301,6 +323,8 @@ export interface PlacementRunDeps {
   readonly fail?: (why: string) => void;
 }
 export const REVIEW_PLACEMENT_FAILED = 'review placement failed';
+/** The answer for a review whose branch moved while the server read it. */
+export const staleReview = (pr: number, head: string): { rc: number; stdout: Buffer } => ({ rc: 1, stdout: Buffer.from(JSON.stringify({ pr, reviewed: false, stale: true, headCommit: head })) });
 
 /** The argv after `self review` (global options before `self` — e.g. --config-dir — stay with this caller). */
 export function selfReviewArgvOf(argv: readonly string[]): string[] {
@@ -373,7 +397,7 @@ function explicitlyNamedReviewer(argv: readonly string[], policy: ReviewMixPolic
 
 /** Run the review where the switch says. Returns null = run it here (local) · a number = the exit code of the placed run. */
 export async function placeSelfReview(i: { localHost: string; reviewArgv: readonly string[]; prArgs: readonly string[]; env: NodeJS.ProcessEnv; policy: ReviewPlacementPolicy;
-  loopBody?: (host: string, command: string, outbox: string, canRetry: boolean) => Promise<SshResult>;
+  loopBody?: (host: string, command: string, outbox: string, canRetry: boolean, stands: () => Promise<boolean>) => Promise<SshResult>;
   brain?: ReviewBrainRequest; runLocal?: (brain: PlacedReviewBrain) => Promise<number | LocalReviewOutcome>;
   takeResults?: (results: readonly Record<string, unknown>[]) => void;
   takeStdout?: (stdout: Buffer) => void;
@@ -465,7 +489,10 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     decision = { ...next, order: next.order.filter(allowed), fallback: next.fallback.filter(allowed),
       blocked: { ...next.blocked, ...upstreamBlocks } };
     if (pin) {
-      reviewer = pin.reviewer;
+      // REVIEW-BODY-TIME-LIMIT: `next` includes the sticky failure state and
+      // has already selected the replacement when the pin is out. The pin is
+      // the prior assignment, not permission to restore the old reviewer.
+      reviewer = next.reviewer ?? pin.reviewer;
       reassignmentWhy = weightOf(independencePolicy.mix, pin.reviewer) === 0 ? 'weight 0'
         : decision.blocked[pin.reviewer] ?? pin.failing[pin.reviewer];
     }
@@ -513,14 +540,21 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     }
     return true;
   };
+  let overloadExcluded: unknown = [];
+  if (loopMix && i.loopBody) {
+    try { overloadExcluded = JSON.parse(i.env.ELANOUS_REVIEW_OVERLOAD_EXCLUDED ?? '[]'); } catch { overloadExcluded = []; }
+  }
+  const overloaded = new Set(Array.isArray(overloadExcluded) ? overloadExcluded.filter((r): r is string => typeof r === 'string') : []);
   const blocked = (candidate: Reviewer) => {
+    if (overloaded.has(candidate)) return 'overloaded at this PR head';
     const family = independencePolicy?.independence?.reviewerFamily[candidate];
     if (family && decision?.authorFamilies?.includes(family)) return `independence: author ${family}`;
     if (decision?.blocked[candidate]) return decision.blocked[candidate];
     const b = d.reviewerBlocked?.(candidate);
     return typeof b === 'string' && b ? b : b ? 'recent review failures' : undefined;
   };
-  if (pin && reassignmentWhy === 'weight 0') {
+  if (pin && overloaded.has(pin.reviewer)) reassignmentWhy = 'overloaded at this PR head';
+  if (pin && (reassignmentWhy === 'weight 0' || overloaded.has(pin.reviewer))) {
     reviewer = order.find(candidate => candidate !== pin.reviewer && !blocked(candidate)) ?? pin.reviewer;
     fallback = reviewer !== pin.reviewer ? `${pin.reviewer} blocked: ${reassignmentWhy}` : undefined;
   }
@@ -604,6 +638,11 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     return code;
   };
   const lostBodies = new Set<string>();
+  /** Servers that could not take the head of this PR: not asked again in this call. */
+  const withoutHead = new Set<string>();
+  /** Permanent hosts whose relayed turn was refused in this call: they think with their own sign-in now. */
+  const relayRefused = new Set<string>();
+  let stayOn: string | undefined;
   review: for (let round = 0; ; round++) {
     const facts = d.hosts();
     const blockedWhy = reviewer && blocked(reviewer);
@@ -619,18 +658,22 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     }
     // SPOT-REVIEW-BODY-CAPS: preemptible bodies always use the relay, even with a stale local login.
     const relayAsk = reviewer && !blockedWhy ? d.relayFor?.() : undefined;
-    const relays = new Map<string, { backend: string; url: string } | { refused: string }>();
+    const relays = new Map<string, { backend: string; url: string; permanent?: true } | { refused: string }>();
     if (reviewer && relayAsk) {
       for (const { host } of facts.hosts) {
-        const v = verdicts.get(host);
-        if (host !== i.localHost && (relayRequired(host) || !(v?.ok && v.account))) relays.set(host, relayAsk(host, reviewer));
+        if (host === i.localHost || relayRefused.has(host)) continue;
+        const v = verdicts.get(host), own = !relayRequired(host) && !!(v?.ok && v.account);
+        const relay = relayAsk(host, reviewer);
+        // The share is counted from the processes of the caller, so only HQ, the one place that starts them for all, may use it.
+        if ('backend' in relay && relay.permanent && !d.isHq?.()) { if (!own) relays.set(host, { refused: `${host} is a permanent host: only HQ places relayed reviews there` }); }
+        else if (!own || ('backend' in relay && relay.permanent)) relays.set(host, relay);
       }
     }
     const relayOn = (host: string) => { const r = relays.get(host); return r && 'backend' in r ? r : undefined; };
     const accountOn = (host: string) => {
       const verdict = verdicts.get(host);
       if (relayRequired(host)) return relayOn(host) ? RELAY_REVIEW_ACCOUNT : undefined;
-      return verdict?.ok ? verdict.account ?? undefined : relayOn(host) ? RELAY_REVIEW_ACCOUNT : undefined;
+      return relayOn(host) ? RELAY_REVIEW_ACCOUNT : verdict?.ok ? verdict.account ?? undefined : undefined;
     };
     const brainOn = (host: string): PlacedReviewBrain | undefined => {
       const account = accountOn(host);
@@ -654,29 +697,40 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
       const relayWhy = relay && 'refused' in relay ? ` · no relay: ${relay.refused}` : '';
       return `no ${reviewer} account${reason ? `: ${reason}` : ''}${relayWhy}`;
     };
-    const placed = decideReviewPlacement({ localHost: i.localHost, localCap: i.loopBody ? 0 : facts.localCap,
-      hosts: facts.hosts.filter(h => !lostBodies.has(h.host)),
+    const place = (hosts: typeof facts.hosts, localCap: number | null) => decideReviewPlacement({ localHost: i.localHost, localCap,
+      hosts: hosts.filter(h => !lostBodies.has(h.host) && !withoutHead.has(h.host)),
       env: i.env, hostsTriedMax: i.policy.hostsTriedMax, ineligibleWhy: noBrainWhy }, d.place);
+    // After a refused relay turn the same host goes first, with its own sign-in; the others only when it has no room now.
+    const same = stayOn ? place(facts.hosts.filter(h => h.host === stayOn), 0) : undefined;
+    stayOn = undefined;
+    const placed = same?.kind === 'remote' ? same : place(facts.hosts, i.loopBody ? 0 : facts.localCap);
     if (round === 0 || decision || placed.kind !== 'wait') d.log('decision', { kind: placed.kind, why: placed.why, round, prs, reviewer, fallback });
     if (placed.kind === 'local') {
       if (i.loopBody) return EX_TEMPFAIL;
       if (!localBrain || !i.runLocal) return null;
+      if (i.env[REVIEW_PLACED_ENV] !== '1' && d.recordSelection?.(i.localHost) === false) return EX_TEMPFAIL;
       const code = await runLocal(localBrain);
       if (code === null) continue;
       return code;
     }
-    const refusals: string[] = [];
+    const refusals: string[] = [], taken: string[] = [];
     let preflightRefusals = 0;
     if (placed.kind === 'remote') {
       for (const host of placed.hosts) {
         const brain = brainOn(host);
         if (d.gateway?.(host)) {
           if (!brain?.relay || !i.runLocal || !i.policy.loopBodyLimitSec) continue;
+          if (d.recordSelection?.(host) === false) return EX_TEMPFAIL;
           // HQ owns the diff, sticky decision and publication. Only the rendered turn leaves HQ.
           const code = await runLocal({ ...brain, pull: { host, budget: i.policy.loopBodyLimitSec * 1000 } });
           if (code === null) continue review;
           return code;
         }
+        const cap = relayRequired(host) ? facts.hosts.find(h => h.host === host)?.cap ?? 0 : 0;
+        const leave = cap > 0 ? d.claimPlace?.(host, cap) : undefined;
+        if (leave === null) { taken.push(`${host}: cap full, a review that starts now has the last place`); continue; }
+        using _place = { [Symbol.dispose]: () => leave?.() };
+        if (d.recordSelection?.(host) === false) return EX_TEMPFAIL;
         // This separate SSH command cannot start a review. A 127 here is safe to
         // distinguish from a 127 returned by the review itself after it started.
         if (!i.loopBody && acpException && localBrain && i.runLocal) {
@@ -698,12 +752,27 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
         const allowReasons = Object.fromEntries(allow.flatMap(n => { const why = d.overCapReason?.(n); return why ? [[String(n), why]] : []; }));
         // REVIEW-REMOTE-OUTBOX: a per-call outbox seeded with the caller's rows for these PRs
         const seed = await d.seedOutbox(prs);
+        // REVIEW-HEAD-GOES-ALONG: a rented server has no GitHub login. It gets the head before the body starts, or it does not get the review.
+        const gave = relayRequired(host) && pr !== undefined ? await d.giveHead?.(host, pr) : undefined;
+        if (gave && !gave.ok) {
+          if (handoff && !handoff('refused')) return EX_TEMPFAIL;
+          if (gave.at === 'head') { d.log('head-not-given', { host, prs, why: gave.why }); d.fail?.(gave.why); return EX_TEMPFAIL; }
+          const why = `this host could not take the head: ${gave.why}`;
+          withoutHead.add(host);
+          refusals.push(`${host}: ${why}`);
+          if (pin && brain) { dispatchRefused = true; fallbackReasons.push(`${brain.reviewer} dispatch refused on ${host}: ${why}`); }
+          d.log('host-refused', { host, rc: null, reviewer, prs, why });
+          continue;
+        }
+        const given = gave?.given;
+        const giveFile = given ? ` && mkdir -p ${rpath(`${outbox}/pr-view`)} && printf '%s' ${q(JSON.stringify(given))} > ${rpath(givenHeadFile(outbox, given.pr))}` : '';
+        const stands = async () => !given || !d.headStands || await d.headStands(given);
         const stageRows = rpath(`${outbox}/${OUTBOX_LEDGERS[0]}`);
         // Capture the seed boundary before the remote body can append any result rows.
         const markSeed = handoff
           ? ` && (if test -f ${stageRows}; then wc -l < ${stageRows}; else printf '0\n'; fi) > ${rpath(`${outbox}/${OUTBOX_SEED_LINES}`)}`
           : '';
-        const seeded = await d.ssh(host, `mkdir -p ${rpath(outbox)}${seed ? ` && tar -C ${rpath(outbox)} -xf -` : ''}${markSeed}`, seed ? { input: seed } : {});
+        const seeded = await d.ssh(host, `mkdir -p ${rpath(outbox)}${seed ? ` && tar -C ${rpath(outbox)} -xf -` : ''}${giveFile}${markSeed}`, seed ? { input: seed } : {});
         if (brain) d.log('dispatch', { host, reviewer, account: brain.account, ...(brain.relay ? { relayed: true, relayBackend: brain.relay.backend } : {}), fallback, prs });
         const argv = brain && i.remoteArgv ? i.remoteArgv(brain) : i.reviewArgv;
         const structured = Boolean(i.brain?.decision && i.takeResults);
@@ -714,12 +783,12 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
         const relayJson = Boolean(brain?.relay) && !structured;
         const userJson = argv.includes('--json');
         const wantJson = structured || relayJson || userJson;
-        const command = remoteReviewCommand(i.policy, wantJson && !userJson ? [...argv, '--json'] : argv, allow, outbox, brain, i.env.ELANOUS_REVIEW_SLOT_TOKEN, allowReasons);
+        const command = remoteReviewCommand(i.policy, wantJson && !userJson ? [...argv, '--json'] : argv, allow, outbox, brain, i.env.ELANOUS_REVIEW_SLOT_TOKEN, allowReasons, host);
         const done = d.trackBody?.(host, outboxId, prs);
         const run = async () => i.loopBody
-          ? (sent && sent.rc !== 0 || seeded.rc !== 0) ? { rc: null } : await i.loopBody(host, command, outbox, !lostBodies.size && placed.hosts.length > 1)
+          ? (sent && sent.rc !== 0 || seeded.rc !== 0) ? { rc: null } : await i.loopBody(host, command, outbox, !lostBodies.size && placed.hosts.length > 1, stands)
           : await d.ssh(host, command, wantJson || i.takeStdout ? { capture: true, reviewOutput: true } : {});
-        const r = await run().finally(done);
+        let r: SshResult = await run().finally(done);
         const interrupted = d.interrupted?.(host);
         if (interrupted && r.rc !== 0) {
           lostBodies.add(host);
@@ -744,6 +813,9 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
           if (lostBodies.size >= 2) return EX_TEMPFAIL;
           continue;
         }
+        // Its rows say which head they are about and stay true; the saved review of a head that is gone does not come back.
+        const moved = !i.loopBody && given !== undefined && !await stands();
+        if (moved && given) { r = staleReview(given.pr, given.head); d.log('head-moved', { host, prs, head: given.head }); d.fail?.(`PR ${given.pr} moved while ${host} reviewed ${given.head.slice(0, 12)}`); }
         const results = wantJson && r.stdout ? reviewResultsFromStdout(r.stdout) : [];
         const relayCode = brain?.relay && r.rc ? (results[0]?.refusal === RELAY_REVIEW_REFUSAL ? String(results[0]?.relayCode ?? 'refused')
           : relayFailureCode(results[0]?.failureReason ?? results[0]?.error)) : null;
@@ -752,7 +824,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
           d.log('outbox-retained', { host, outbox, reviewer, prs, why: 'reassignment write failed' });
           return EX_TEMPFAIL;
         }
-        if (!i.loopBody && prs.length) {
+        if (!i.loopBody && prs.length && !moved) {
           const got = await d.ssh(host, back, { capture: true });
           if (got.stdout && got.stdout.length > 0) {
             try { d.takeFiles(got.stdout); } catch (e) {
@@ -772,10 +844,11 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
           }
         }
         const rc = r.rc ?? 1;
-        // An explicit brain caller owns the JSON answer through stdout (`--json` / `takeStdout`) when unstructured and has no
-        // ledger rows to merge. Legacy placement without a brain still uses the outbox contract, and structured review-loop calls
-        // retain the hard failure because their ledger publication is part of their success contract.
-        if (structured || !i.brain) {
+        // REVIEW-COMES-HOME: the rows of every finished body come back before its copy goes (1 Jan: two reviews of a rented server ended without a row at
+        // headquarters). An explicit brain caller already holds its answer through stdout (`--json` / `takeStdout`), so for it a failed fetch keeps the
+        // copy and the answer; structured and legacy calls end with a hard failure, because the ledger is part of their success.
+        let kept = false;
+        {
           try {
             const rows = await d.ssh(host, outboxBackCommand(outbox), { capture: true });
             // A failed or empty fetch is not a merged ledger. Deleting the outbox here would drop this run's rows, so keep it and refuse success.
@@ -786,16 +859,20 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
             if (m.jud.some(j => !j.ok)) throw new Error('Outbox verdict save failed');
           } catch (error) {
             d.log('outbox-retained', { host, outbox, reviewer, prs, why: String(error).slice(0, 160) });
-            return EX_TEMPFAIL;
+            if (structured || !i.brain) return EX_TEMPFAIL;
+            kept = true;
           }
         }
-        await d.ssh(host, `rm -rf ${rpath(outbox)}`, {});
+        if (!kept) await d.ssh(host, `rm -rf ${rpath(outbox)}`, {});
         d.log('done', { host, rc, ms: d.now() - t0 });
         // REVIEW-ON-SPOT-VIA-RELAY: the relay refused or dropped the turn — not this reviewer's failure (no failure row · no next
         //   reviewer): the call ends «retry wait» (EX_TEMPFAIL) and its caller places it again.
         if (brain?.relay && relayCode) {
           const why = `${RELAY_REVIEW_REFUSAL}: hq:${brain.relay.backend} ${relayCode} on ${host} — retry wait`;
           d.log('relay-retry-wait', { host, reviewer, relayBackend: brain.relay.backend, relayCode, prs });
+          // A permanent host still has its own sign-in: this call goes on with it instead of coming back later.
+          const own = verdicts.get(host);
+          if (brain.relay.permanent && own?.ok && own.account) { relayRefused.add(host); stayOn = host; continue review; }
           d.fail?.(why);
           return EX_TEMPFAIL;
         }
@@ -817,11 +894,12 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     // Prefer a registry-selected body, including credential-less relay bodies, over
     // the bounded HQ lane. If none can be reached, retain the existing HQ lane.
     // Never replay after an ambiguous body execution or an unknown probe result.
-    if (!i.loopBody && (placed.kind === 'wait' || placed.kind === 'remote' && preflightRefusals === placed.hosts.length) && acpException && localBrain && i.runLocal) {
+    if (!i.loopBody && (placed.kind === 'wait' || placed.kind === 'remote' && preflightRefusals + taken.length === placed.hosts.length) && acpException && localBrain && i.runLocal) {
       const release = d.claimLocalAcp?.(localSlots, reviewer);
       if (release) {
         d.log('decision', { kind: 'local', host: i.localHost, reviewer, account: localBrain.account, why: `local ${reviewer} slot`, prs });
         try {
+          if (d.recordSelection?.(i.localHost) === false) return EX_TEMPFAIL;
           const code = await runLocal(localBrain);
           if (code === null) continue;
           return code;
@@ -833,7 +911,8 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
       return EX_TEMPFAIL;
     }
     if (lostBodies.size) return EX_TEMPFAIL;
-    let why = placed.kind === 'remote' ? [...refusals, ...placed.excluded].join(' · ') : placed.why;
+    let why = placed.kind === 'remote' ? [...refusals, ...taken, ...placed.excluded].join(' · ') : placed.why;
+    if (blockedWhy) why = `${reviewer} blocked: ${blockedWhy} · ${why}`;
     if (acpException && localBrain) why += ` · ${i.localHost}: no local ${reviewer} slot`;
     // REVIEW-BUSY-NOT-LIMITED: this reviewer has an account on its HQ lane and every slot is held by its own other reviews — busy.
     if (acpException && localBrain && i.runLocal && reviewer) busyLane ??= reviewer;
@@ -866,7 +945,7 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
     }
     if (decision || d.now() - t0 >= i.policy.waitMaxMin * 60_000) {
       const reason = decision
-        ? [...placementFailures, ...order.filter(candidate => candidate !== reviewer && !tried.has(candidate)).flatMap(candidate => {
+        ? [...placementFailures, ...Object.entries(decision.blocked).map(([candidate, reason]) => `${candidate} blocked: ${reason}`), ...order.filter(candidate => candidate !== reviewer && !tried.has(candidate)).flatMap(candidate => {
           const reason = blocked(candidate);
           return reason ? [`${candidate} blocked: ${reason}`] : [];
         })].join(' | ')
@@ -888,6 +967,26 @@ export async function placeSelfReview(i: { localHost: string; reviewArgv: readon
  *  processes (one per placed review · gone when the review returns). Unreadable process table = none (the load order alone). */
 export function placedReviewsByHost(psText?: string): Map<string, number> {
   const out = new Map<string, number>();
+  // ssh [-T] [-o k=v]… <host> <command>: the first word after the options
+  for (const line of placedReviewLines(psText)) {
+    const words = line.split(/\s+/); let k = 1;
+    while (k < words.length && words[k]!.startsWith('-')) k += words[k] === '-o' ? 2 : 1;
+    const host = words[k]; if (host) out.set(host, (out.get(host) ?? 0) + 1);
+  }
+  return out;
+}
+
+/** The reviews of permanent hosts that think over the relay now, by relay backend. A spot has its own cap and is not counted. */
+export function permanentReviewsByRelay(psText?: string): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const line of placedReviewLines(psText)) {
+    const backend = /"relay":\{"backend":"([a-z][a-z0-9-]*)"[^{}]*"permanent":true/u.exec(line)?.[1];
+    if (backend) out.set(backend, (out.get(backend) ?? 0) + 1);
+  }
+  return out;
+}
+
+function placedReviewLines(psText?: string): string[] {
   let text = psText;
   if (text === undefined) {
     try {
@@ -896,14 +995,7 @@ export function placedReviewsByHost(psText?: string): Map<string, number> {
       text = r.status === 0 ? String(r.stdout ?? '') : '';
     } catch { text = ''; }
   }
-  for (const line of text.split('\n')) {
-    if (!line.startsWith('ssh ') || !line.includes(`${REVIEW_PLACED_ENV}=1`) || !/\bself review\b/.test(line)) continue;
-    // ssh [-T] [-o k=v]… <host> <command>: the first word after the options
-    const words = line.split(/\s+/); let k = 1;
-    while (k < words.length && words[k]!.startsWith('-')) k += words[k] === '-o' ? 2 : 1;
-    const host = words[k]; if (host) out.set(host, (out.get(host) ?? 0) + 1);
-  }
-  return out;
+  return text.split('\n').filter(line => line.startsWith('ssh ') && line.includes(`${REVIEW_PLACED_ENV}=1`) && /\bself review\b/.test(line));
 }
 
 /** REVIEW-NO-HARDCODED-REVIEWERS B4 — the account pool of a reviewer (review.yaml reviewers.<r>.account_pool) · unreadable/none = undefined. */
@@ -914,10 +1006,15 @@ function reviewerAccountPool(reviewer: Reviewer): string | undefined {
 /** Hold the first free slot for the lifetime of the existing ACP review. Kernel locks also release on process exit. */
 export function claimLocalReviewAcpSlot(stateRoot: string, slots: number, reviewer?: Reviewer): (() => void) | null {
   if (!reviewer) return null; // B4: no reviewer = no lane (the old 'claude-acp' default is gone — a lane is always named)
+  return claimLock(stateRoot, 'review-acp-slots', reviewer, slots);
+}
+
+/** The first free of `slots` places `<name>-<n>`. It is free again when the process ends, however it ends. */
+function claimLock(stateRoot: string, dir: string, name: string, slots: number): (() => void) | null {
   const { join } = require('node:path') as typeof import('node:path');
   const { tryAdvisoryFileLock } = require('../storage/advisory-file-lock.js') as typeof import('../storage/advisory-file-lock.js');
   for (let slot = 0; slot < slots; slot++) {
-    const release = tryAdvisoryFileLock(join(stateRoot, 'review-acp-slots', `${reviewer}-${slot}.lock`));
+    const release = tryAdvisoryFileLock(join(stateRoot, dir, `${name}-${slot}.lock`));
     if (release) return release;
   }
   return null;
@@ -944,7 +1041,7 @@ function liveRouteReviewHosts(own: boolean, purposes: readonly string[], caps: R
 
 /** REVIEW-ON-SPOT-VIA-RELAY live: the relay choice per (host, reviewer) — onboard-done kind ⊕ placement.relay.backends ⊕ mix.yaml
  *  hq_relay (backend enabled · bodies.review) ⊕ the advertised relay URL ⊕ the host's brain-relay lease. Never throws. */
-function liveRelayFor(policy: ReviewPlacementPolicy): (host: string, reviewer: Reviewer) => { backend: string; url: string } | { refused: string } {
+function liveRelayFor(policy: ReviewPlacementPolicy): (host: string, reviewer: Reviewer) => { backend: string; url: string; permanent?: true } | { refused: string } {
   const relay = policy.relay;
   if (!relay) return () => ({ refused: 'review-host-caps placement.relay is absent' });
   try {
@@ -956,13 +1053,15 @@ function liveRelayFor(policy: ReviewPlacementPolicy): (host: string, reviewer: R
     /* eslint-enable @typescript-eslint/no-require-imports */
     const hq = liveRelayPolicy().policy;
     const pins = new Map<string, { url: string | null; why: string }>();
+    const running = permanentReviewsByRelay();
     return (host, reviewer) => {
       try {
         const pull = gatewayHost(host);
         let pin = pins.get(host);
         if (!pin) { pin = liveRelayPinFacts({ kind: 'review', onHq: false, host, gateway: !!pull }); pins.set(host, pin); }
         return relayReviewChoice({ reviewer, host, hostKind: pull ? { kind: 'relay', why: 'Gateway' } : liveOnboardKind(host), backends: relay.backends,
-          backendEnabled: b => hq.enabled && hq.backends[b]?.enabled === true, pin });
+          backendEnabled: b => hq.enabled && hq.backends[b]?.enabled === true, pin,
+          permanent: b => ({ max: relay.permanent[b] ?? 0, running: running.get(b) ?? 0 }) });
       } catch (e) { return { refused: `relay check failed: ${String((e as Error)?.message ?? e).slice(0, 120)}` }; }
     };
   } catch (e) {
@@ -974,7 +1073,8 @@ function liveRelayFor(policy: ReviewPlacementPolicy): (host: string, reviewer: R
 /** Live ports (ssh · tar · POOL-CAPS ⊕ resource facts · this host's world name). */
 /** `o.grokQuota` — a scene replaces only the grok quota store (REVIEW-MIX-GROK-WHEN-BOTH-BLOCKED); the review cap still comes from the policy. */
 export function livePlacementDeps(stateRoot: string, o: { readonly loopRoute?: 'review'; readonly grokQuota?: GrokQuotaIo;
-  /** the review policy whose rows decide the blocks (scenes inject · absent = the shipped one) */ readonly mixPolicy?: ReviewMixPolicy } = {}): PlacementRunDeps & { localHost: string } {
+  /** the review policy whose rows decide the blocks (scenes inject · absent = the shipped one) */ readonly mixPolicy?: ReviewMixPolicy;
+  /** the store and the ssh that give the head (scenes inject) */ readonly headRoad?: { readonly cwd: string; readonly gitSsh: string } } = {}): PlacementRunDeps & { localHost: string } {
   /* eslint-disable @typescript-eslint/no-require-imports */
   const { spawnSync } = require('node:child_process') as typeof import('node:child_process');
   const { mkdirSync, readdirSync } = require('node:fs') as typeof import('node:fs');
@@ -987,8 +1087,10 @@ export function livePlacementDeps(stateRoot: string, o: { readonly loopRoute?: '
   const policy = loadReviewPlacementPolicy();
   const localDir = join(stateRoot, 'review-results');
   const localHost = thisHost();
+  let views: ReadonlyMap<number, string> = new Map();
   return {
     localHost,
+    recordSelection: host => recordHostDispatch(host, 'review', { stateRoot }),
     recordFallback: input => recordPlacementFallback(stateRoot, input),
     isHq: () => declaredHqHost() === localHost,
     brainChoices: () => {
@@ -1047,6 +1149,7 @@ export function livePlacementDeps(stateRoot: string, o: { readonly loopRoute?: '
       } catch { /* The fallback can still run if the ledger is unavailable. */ }
     },
     claimLocalAcp: (slots, reviewer) => claimLocalReviewAcpSlot(stateRoot, slots, reviewer),
+    claimPlace: (host, cap) => claimLock(stateRoot, 'review-places', host, cap),
     gateway: host => !!gatewayHost(host),
     trackBody: (host, outboxId, prs) => trackSpotBody(stateRoot, host, { kind: 'review', outboxId, prs }),
     interrupted: host => spotDrain(stateRoot, host)?.signal === 'interrupt',
@@ -1093,7 +1196,9 @@ export function livePlacementDeps(stateRoot: string, o: { readonly loopRoute?: '
     },
     overCapAllow: () => readOpReviewOverCapAllow(),
     overCapReason: pr => readOpReviewOverCapReason(pr),
-    seedOutbox: async (prs) => { const views = await readPrViews(prs); let open = null; try { open = overlapToSend(stateRoot, process.cwd(), prs); } catch { /* the review says «not measured» */ } return seedOutboxTar(stateRoot, prs, views, open); },
+    seedOutbox: async (prs) => { views = await readPrViews(prs); let open = null; try { open = overlapToSend(stateRoot, process.cwd(), prs); } catch { /* the review says «not measured» */ } return seedOutboxTar(stateRoot, prs, views, open); },
+    giveHead: (host, pr) => giveReviewHead({ host, pr, view: views.get(pr) ?? '', repo: policy.remoteCwd.replace(/^\$HOME\//u, '~/'), ...o.headRoad }, 180_000), // not-policy: git to one server; the loop has its own limit for the whole review
+    headStands: async given => await givenHeadNow(given) !== 'moved',
     mergeOutbox: async (tar, run) => {
       const { mkdtempSync, rmSync } = require('node:fs') as typeof import('node:fs');
       const dir = mkdtempSync(join(require('node:os').tmpdir(), 'review-outbox-'));

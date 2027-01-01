@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: CHAT-PLAN-SHORT-TOOL-LIST
+    module: src/ux-sim/sim-world/desktop/chat-plan-short-tool-list.ts

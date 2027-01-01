@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-491778": {
+      "expect": "red",
+      "reason": "TC must repair the train manager outcome and reply to AUD with measured evidence.",
+      "redReason": "reply lacks measured throughput"
+    }
+  }
+}

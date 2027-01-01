@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: A-LATE-ANSWER-STILL-COUNTS
+    module: src/ux-sim/sim-world/nexus/a-late-answer-still-counts.ts

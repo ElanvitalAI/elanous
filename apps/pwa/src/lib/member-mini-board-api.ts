@@ -24,7 +24,8 @@ function record(value: unknown): Record<string, unknown> | null {
 
 async function json(fetchImpl: MemberFetch, url: string): Promise<unknown> {
   const response = await fetchImpl(url, { credentials: 'include', headers: { accept: 'application/json' } });
-  if (!response.ok) throw new Error(response.status === 401 ? '회원 로그인 후 본인 보드를 확인해 주세요.' : `회원 보드 조회 실패 (HTTP ${response.status})`);
+  if (response.status === 401) throw new Error('회원 로그인 후 본인 보드를 확인해 주세요.');
+  if (!response.ok) throw new Error('보드를 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요.', { cause: `HTTP ${response.status}` });
   return response.json();
 }
 
@@ -54,7 +55,7 @@ export function createMemberMiniBoardApi(
       const response = await fetchImpl(`${base}/v1/apps/${encodeURIComponent(appSlug)}/deploy`, {
         method: 'DELETE', credentials: 'include', headers: { accept: 'application/json' },
       });
-      if (!response.ok) throw new Error(`페이지를 내리지 못했습니다 (HTTP ${response.status})`);
+      if (!response.ok) throw new Error('페이지를 내리지 못했습니다. 잠시 뒤 다시 시도해 주세요.', { cause: `HTTP ${response.status}` });
     },
     async approveCard(cardId) {
       // Source: /v1/board/:id/approve CARD_ID contract in src/nexus/api/board-api.ts.
@@ -63,7 +64,7 @@ export function createMemberMiniBoardApi(
         method: 'POST', credentials: 'include', headers: { accept: 'application/json', 'content-type': 'application/json' },
         body: JSON.stringify({ decision: 'approved' }),
       });
-      if (!response.ok) throw new Error(`제안 승인 실패 (HTTP ${response.status})`);
+      if (!response.ok) throw new Error('제안을 승인하지 못했습니다. 잠시 뒤 다시 시도해 주세요.', { cause: `HTTP ${response.status}` });
       return response.json() as Promise<{ dispatch?: { acceptanceId: string } }>;
     },
     getBriefings: (day, appSlug) => get(`/v1/briefings?day=${encodeURIComponent(day)}&appSlug=${encodeURIComponent(appSlug)}`),

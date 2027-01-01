@@ -284,10 +284,10 @@ describe('GRAPH-WIZARD chat', () => {
     const started: string[] = [];
     let root!: ReturnType<typeof create>;
     act(() => { root = create(<GraphWizardEntry onStart={(prompt) => started.push(prompt)} />); });
-    act(() => { buttons(root.root, 'PR 리뷰하고 문제 없으면 머지')[0]!.props.onClick(); });
+    act(() => { buttons(root.root, 'Review the PR and merge it when nothing is wrong')[0]!.props.onClick(); });
     act(() => { root.root.findByType('form').props.onSubmit({ preventDefault() {} }); });
-    expect(started).toEqual(['PR 리뷰하고 문제 없으면 머지']);
-    expect(text(root.root)).toContain('무엇을 만들지 한 줄로 적어 주세요');
+    expect(started).toEqual(['Review the PR and merge it when nothing is wrong']);
+    expect(text(root.root)).toContain('Write in one line what to make.');
     act(() => root.unmount());
   });
 });

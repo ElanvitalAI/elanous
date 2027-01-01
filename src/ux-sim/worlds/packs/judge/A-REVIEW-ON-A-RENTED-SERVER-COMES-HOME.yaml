@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: A-REVIEW-ON-A-RENTED-SERVER-COMES-HOME
+    module: src/ux-sim/sim-world/judge/A-REVIEW-ON-A-RENTED-SERVER-COMES-HOME.ts

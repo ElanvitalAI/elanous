@@ -9,6 +9,8 @@ export const WEAVE_PLAY_POLICY_FILE = resolve(import.meta.dir, '../../../graphs/
 const AXES: readonly EdgeAxis[] = ['node-fail', 'node-timeout', 'flaky-boundary', 'empty-trigger', 'clock-skew'];
 
 export interface WeavePlayPolicy {
+  /** Informational declaration only; this does not authorize a live firing. */
+  readonly liveFirstFiringWindow: { readonly start: string; readonly end: string } | null;
   readonly universes: readonly string[];
   readonly sim: {
     readonly defaultSet: string;
@@ -52,6 +54,21 @@ function strs(obj: Record<string, unknown>, key: string, path: string): string[]
   return v as string[];
 }
 
+function liveFirstFiringWindow(raw: Record<string, unknown>): WeavePlayPolicy['liveFirstFiringWindow'] {
+  if (raw.live === undefined) return null;
+  if (!isRecord(raw.live)) throw new Error('weave-play.yaml: live must be a map');
+  const window = raw.live.first_firing_window;
+  if (!isRecord(window)) throw new Error('weave-play.yaml: live.first_firing_window must be a map');
+  const start = str(window, 'start', 'live.first_firing_window');
+  const end = str(window, 'end', 'live.first_firing_window');
+  const iso = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+  const valid = (value: string) => iso.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+  if (!valid(start) || !valid(end) || Date.parse(start) >= Date.parse(end)) {
+    throw new Error('weave-play.yaml: live.first_firing_window requires ordered UTC ISO timestamps');
+  }
+  return { start, end };
+}
+
 export function parseWeavePlayPolicy(raw: unknown): WeavePlayPolicy {
   if (!isRecord(raw) || raw.version !== 1) throw new Error('weave-play.yaml: version 1 is required');
   if (!isRecord(raw.sim) || !isRecord(raw.edges)) throw new Error('weave-play.yaml: sim and edges are required');
@@ -66,6 +83,7 @@ export function parseWeavePlayPolicy(raw: unknown): WeavePlayPolicy {
   const maxCount = int(edges, 'max_count', 'edges', 1);
   if (defaultCount > maxCount) throw new Error('weave-play.yaml: edges.default_count must be ≤ edges.max_count');
   return {
+    liveFirstFiringWindow: liveFirstFiringWindow(raw),
     universes: strs(raw, 'universes', ''),
     sim: {
       defaultSet: str(sim, 'default_set', 'sim'),
@@ -103,10 +121,12 @@ function webSizes(sim: Record<string, unknown>): { id: string; widthPx: number; 
   });
 }
 
-let cached: WeavePlayPolicy | undefined;
+let cached: { readonly text: string; readonly policy: WeavePlayPolicy } | undefined;
 export function loadWeavePlayPolicy(path = WEAVE_PLAY_POLICY_FILE): WeavePlayPolicy {
-  if (path === WEAVE_PLAY_POLICY_FILE && cached) return cached;
-  const policy = parseWeavePlayPolicy(parseYaml(readFileSync(path, 'utf8')));
-  if (path === WEAVE_PLAY_POLICY_FILE) cached = policy;
+  // Re-read before using the cache: a live declaration may change or become unreadable.
+  const text = readFileSync(path, 'utf8');
+  if (path === WEAVE_PLAY_POLICY_FILE && cached?.text === text) return cached.policy;
+  const policy = parseWeavePlayPolicy(parseYaml(text));
+  if (path === WEAVE_PLAY_POLICY_FILE) cached = { text, policy };
   return policy;
 }

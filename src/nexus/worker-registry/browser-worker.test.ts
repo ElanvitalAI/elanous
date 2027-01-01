@@ -254,13 +254,38 @@ describe('BROWSER-WORKER-KIND: kind=browser capability + Aside task worker adapt
   });
 
   test('records existing browser coverage for Korean-document and certificate-handoff scene', async () => {
+    const policy = parseWorldPolicy();
+    let koreanDocument = false;
+    expect((koreanDocument = policy.verbs.some((verb) =>
+      verb.id === 'hwp' && verb.via === 'mcp' && verb.tool === 'skill_exec' &&
+      verb.args.skill === 'hangul-docs' && verb.args.task.includes('output={doc_path}.hwpx'),
+    ))).toBe(true);
+    {
+      const dir = mkdtempSync(join(tmpdir(), 'browser-certificate-'));
+      const unexpected = async (): Promise<never> => { throw Error('Manual handoff must not execute a tool'); };
+      try {
+        const bridge = new WorldBridge({ policy, configDir: dir, home: dir, surface: 'companion', log: () => {},
+          ports: { listTools: async () => [], callTool: unexpected, runCli: unexpected, runLocal: unexpected } });
+        const report = await bridge.run({ verb: 'kr-site-handoff', ctx: { url: 'https://site.example/application?secret=1', title: 'Application', input: 'certificate' } });
+        expect(report.status).toBe('waiting');
+        if (report.status !== 'waiting') throw Error('Certificate report did not create a card');
+        expect(report.card).toMatchObject({ status: 'pending', browserTarget: 'person-browser', manualBrowserAction: true, url: 'https://site.example/application' });
+        expect(bridge.ledger.get(report.receipt.id)).toMatchObject({ status: 'waiting', code: 'kr-site-certificate', card: report.card.id });
+        const decision = await bridge.decide(report.card.id, 'approve', 'companion');
+        expect(decision).toMatchObject({ status: 'ok', text: 'Approved. Complete this action in the browser tab.', receipt: { status: 'ok', card: report.card.id } });
+        expect(bridge.ledger.card(report.card.id)).toMatchObject({ status: 'approved', answeredVia: 'companion' });
+        if (!('receipt' in decision)) throw Error('Decision did not record a receipt');
+        expect(bridge.ledger.get(decision.receipt.id)).toMatchObject({ status: 'ok', action: 'kr-site-handoff', card: report.card.id });
+        const certificateHandoff = decision.status === 'ok' &&
+          bridge.ledger.card(report.card.id)?.status === 'approved' &&
+          bridge.ledger.get(decision.receipt.id)?.action === 'kr-site-handoff';
+        expect(koreanDocument && certificateHandoff).toBe(true);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
     const dir = mkdtempSync(join(tmpdir(), 'browser-certificate-'));
     try {
-      const policy = parseWorldPolicy();
-      expect(policy.verbs.some((verb) =>
-        verb.id === 'hwp' && verb.via === 'mcp' && verb.tool === 'skill_exec' &&
-        verb.args.skill === 'hangul-docs' && verb.args.task.includes('output={doc_path}.hwpx'),
-      )).toBe(true);
       const unexpected = async (): Promise<never> => { throw new Error('Manual handoff must not run a tool'); };
       const bridge = new WorldBridge({ policy, configDir: dir, home: dir, surface: 'companion', log: () => {},
         ports: { listTools: async () => [], callTool: unexpected, runCli: unexpected, runLocal: unexpected } });

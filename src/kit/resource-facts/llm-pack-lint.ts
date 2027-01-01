@@ -362,6 +362,12 @@ export function lintLlmPack(p: LlmPackRaw, input: LlmPackLintInput = {}): string
     else for (const r of planSubscriptionFallback(subscriptionFallbackOrderOf(p.uses), routes).rejected)
       at('uses', 'subscription_fallback.order', `step ${r.route}: ${r.reason === 'not-subscription' ? 'not a subscription route — a subscription brain never falls back to a paid API' : r.reason === 'unknown-route' ? 'does not resolve (route id of the LLM routes)' : 'provider is not claude · agy · codex · grok'}`);
   }
+  // PAID-ROAD-BY-USE: every name in paid_road leads to a use of this table (a wrong one would quietly mean «never pays»).
+  if (p.uses.paid_road !== undefined) {
+    const road = isObj(p.uses.paid_road) ? p.uses.paid_road : {};
+    for (const by of ['processes', 'roles', 'seats']) for (const [name, use] of Object.entries(isObj(road[by]) ? road[by] : {}))
+      if (!(LLM_USES as readonly unknown[]).includes(use)) at('uses', `paid_road.${by}.${name}`, `unknown use ${String(use)} (${LLM_USES.join(' · ')})`);
+  }
   // HAND-ACTIVE-POOL (대표 12-01 11:3x): the active eln hand-tab pool names tier models and its caps cover its size.
   if (p.hands.active_pool !== undefined) {
     const ap = isObj(p.hands.active_pool) ? p.hands.active_pool : {};

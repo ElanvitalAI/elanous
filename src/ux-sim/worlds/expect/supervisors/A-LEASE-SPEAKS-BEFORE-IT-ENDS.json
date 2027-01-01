@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-LEASE-SPEAKS-BEFORE-IT-ENDS": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The lease of a computer that left the list of remote tab hosts is renewed 12 hours before its end, a refused renewal and an ended lease are told to OP, and a body whose optional Grok search has an ended key keeps working. The computers, the clock, the keys and the renewal command are invented."
+    }
+  }
+}

@@ -19,7 +19,7 @@ export async function recoveryProof(root: string, prState: 'OPEN' | 'CLOSED' = '
     const before = readLedger(d).goals[id]!;
     const first = trace.filter(row => row.startsWith('sim-host:' + id + ':')).length;
     d.ports.readBatch = () => envelope;
-    const retryDeps = { ...d, policy: { ...d.policy, yield: { ...d.policy.yield, forcedCapsule: false } } };
+    const retryDeps = { ...d, policy: { ...d.policy, yield: { ...d.policy.yield, capsuleShare: 0, forcedCapsule: false } } };
     d.ports.missionAvailable = () => ({ door: 'native', why: 'fixture' });
     d.ports.launchMission = (host, batch) => { trace.push(`${host}:${id}:mission:${batch}`); return { ok: true, id: 'recovery-mission' }; };
     d.ports.readMission = () => ({ status: 'running', id: 'recovery-mission' });
@@ -58,7 +58,7 @@ export async function recoveryProof(root: string, prState: 'OPEN' | 'CLOSED' = '
         await walkConductorGraph(retryDeps);
       }
       const ended = readLedger(d).goals[id]!;
-      check('CLOSED ends with its nonempty cause and no PR', ['carded', cause, cause, true, true], [ended.status, ended.cls, ended.why, ended.pr === undefined, !!cause]);
+      check('CLOSED ends with its nonempty cause and no PR', ['carded', servers === 'two' ? 'cause-unnamed' : 'no-other-server', cause, true, true], [ended.status, ended.cls, ended.why, ended.pr === undefined, !!cause]);
       check('CLOSED writes its card', true, mail.some(m => m.id.startsWith(`fleet-card:${id}:`) && m.body.includes(cause)));
       check('CLOSED asks the doctor once', 1, mail.filter(m => m.id.startsWith(`cause-unnamed:${id}:`)).length);
     } else {
@@ -92,7 +92,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     try {
       const observed = await recoveryProof(ctx.universeRoot);
       ctx.recorder.event('recovery.retry-harvest', observed);
-      if (observed.first !== 1 || observed.second !== 2 || observed.batches[0] === observed.batches[1] || observed.paths[0].join(',') !== 'read,route,harvest,autopsy,execution,place,cards,pregate,pass,report') return simWorldFailure('Recovery unit was not placed again after its first capsule failed', JSON.stringify(observed));
+      if (observed.first !== 1 || observed.second !== 2 || observed.batches[0] === observed.batches[1] || observed.paths[0].join(',') !== 'read,route,harvest,pr-book,autopsy,execution,place,cards,pregate,pass,report') return simWorldFailure('Recovery unit was not placed again after its first capsule failed', JSON.stringify(observed));
       const closed = await recoveryProof(ctx.universeRoot, 'CLOSED');
       ctx.recorder.event('recovery.closed-pr', closed);
       if (!observed.views.includes(50101) || observed.status !== 'done' || observed.pr !== 50101 || !closed.views.includes(50101) || closed.status !== 'carded' || closed.pr !== undefined)

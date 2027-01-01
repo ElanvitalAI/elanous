@@ -13,6 +13,7 @@ import {
 } from './review-hold.js';
 import { parsePrTriagePolicy, prAgingPolicyPath, triageRows, type TriagePr } from '../kit/pr-aging/index.js';
 import * as proxy from '../proxy/proxy-identity.js';
+import { SCENE_ABSENCE_WINDOW } from '../ux-sim/sim-world/scene-absence-window.js';
 import { fixtureAdmissions, withOwnDiffFixture } from '../ux-sim/sim-world/supervisors/own-diff-carry-and-hunk-guard.js';
 
 const POLICY = parseReviewHoldPolicy(`
@@ -65,9 +66,9 @@ describe('KEY-CODE-READ-BEFORE-LANDING', () => {
   });
 
   test('narrow: tests, scenes and other key files are not asked for it', () => {
-    for (const f of ['src/onboarding/provider-tool-wiring.test.ts', 'src/ux-sim/sim-world/desktop/ai-connect-key-to-tools.ts', 'src/onboarding/key-setup.ts', 'src/nexus/api/vault-api.ts'])
+    for (const f of ['src/onboarding/provider-tool-wiring.test.ts', 'src/ux-sim/sim-world/desktop/ai-connect-key-to-tools.ts', 'src/onboarding/key-setup.ts', 'src/nexus/api/vault-api.ts', 'src/app-run/closed-linux.test.ts', 'src/nexus/apps/app-catalog.ts'])
       expect(ask([f])).toMatchObject({ admit: true });
-    for (const f of ['src/cli/ai-connect-cli.ts', 'src/cli/secret-cli.ts', 'src/codex-config/migrate.ts', 'src/kit/studio-mcp/claude-desktop.ts'])
+    for (const f of ['src/cli/ai-connect-cli.ts', 'src/cli/secret-cli.ts', 'src/codex-config/migrate.ts', 'src/kit/studio-mcp/claude-desktop.ts', 'src/app-run/closed-linux.ts', 'src/nexus/apps/app-service-runtime.ts', 'src/shell-primitive/closed-place.ts', 'src/plugins/core/isolated-studio-runtime.ts'])
       expect(ask(['docs/x.md', f])).toMatchObject({ admit: false, cls: 'held' });
   });
 
@@ -660,7 +661,7 @@ describe('REVIEW-RESULT-FIRST-AT · one review id = one review (12-13 16:10:33Z 
 
 test('REVIEW-FAIL-NEW-HEAD: an unclassified FAIL with no security finding holds the next head until its delta clears', async () => {
   const { loadReviewHoldPolicy, reviewAdmission } = await import('./review-hold.js');
-  const old = 'a'.repeat(40), head = 'b'.repeat(40), policy = loadReviewHoldPolicy();
+  const old = 'a'.repeat(40), head = 'b'.repeat(40), policy = { ...loadReviewHoldPolicy(), absenceDelegation: SCENE_ABSENCE_WINDOW };
   const fail = { head: old, verdict: 'fail', reviewer: 'terra', at: '2026-12-22T09:12:00Z', security: 0, must: 4 };
   const admit = (reviews: import('./review-hold.js').ReviewRecord[]) => reviewAdmission({ pr: 50404, head, title: 't', labels: [], files: ['src/x.ts'], landHold: null, pregateSecurity: null,
     reviews, waivers: [], now: Date.parse('2026-12-22T09:22:00Z'), postLand: true, repairPush: () => false, carries: () => ({ same: false }) as never }, policy);

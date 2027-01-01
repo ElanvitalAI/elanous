@@ -22,6 +22,28 @@ export function registerRecipeCommands(program: Command, trace?: { root: string;
         process.exitCode = 1;
       }
     });
+  recipe.command('repair-step').description('Re-infer only the failed step of a signed recipe from a page snapshot and return a signed revision')
+    .action(async () => {
+      try {
+        const { isatty } = await import('node:tty');
+        if (isatty(0)) throw new Error('terminal');
+        const { readStdin } = await import('./secret-site-cli.js');
+        const { recipeSigningKey } = await import('../graph-runner/capability-providers/computer-use-recipe.js');
+        const { repairSignedRecipeStep } = await import('../graph-runner/capability-providers/signed-recipe-repair.js');
+        const input = JSON.parse(await readStdin()) as { recipe?: unknown; failedStep?: unknown; snapshot?: unknown };
+        const repaired = await repairSignedRecipeStep(
+          input.recipe,
+          typeof input.failedStep === 'number' ? input.failedStep : -1,
+          input.snapshot,
+          await recipeSigningKey(false),
+        );
+        if (!repaired) throw new Error('repair failed');
+        console.log(JSON.stringify(repaired));
+      } catch {
+        console.error('recipe repair-step failed');
+        process.exitCode = 1;
+      }
+    });
   recipe.command('helpdesk').description('Run a signed office helpdesk recipe; JSON request on stdin')
     .action(async () => {
       const { runHelpdesk } = await import('../office-helpdesk/entry.js');

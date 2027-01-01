@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-MERGE-BEFORE-THE-START-HAS-A-LIMIT": {
+      "expect": "green",
+      "reason": "A merge before the start that does not end is ended and tried once more; after that the goal goes to another server. A conflict still goes to the body.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

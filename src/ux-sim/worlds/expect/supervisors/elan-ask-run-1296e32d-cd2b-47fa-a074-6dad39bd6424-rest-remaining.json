@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-ASK-RUN-1296E32D-CD2B-47FA-A074-6DAD39BD6424-REST-REMAINING": {
+      "expect": "green",
+      "reason": "Child harness union member slices retain their associated receipts and correspondence.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

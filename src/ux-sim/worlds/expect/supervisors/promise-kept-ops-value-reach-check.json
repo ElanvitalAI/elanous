@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-OPS-VALUE-REACH-CHECK": {
+      "expect": "green",
+      "reason": "Full real ops-values.yaml registry passes requireOpsReach and requireLaunchReach, preserves all OPS-VALUE-REACH-CHECK checks, and verifies HQ-to-empty-host launch propagation.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

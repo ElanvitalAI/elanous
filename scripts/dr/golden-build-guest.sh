@@ -4,7 +4,7 @@
 # Steps: ① fix home UID drift (image user uid ≠ guest-agent uid) ② system node (policy version · sha256 · apt deps) ③ eln install from
 #        source at rail sha ④ repo mirror from bundle ⑤ gate mirror ⑥ systemd linger · no secrets written. Prints «STEP name sec rc».
 set -u
-U=${GOLDEN_USER:-user}; H=/home/$U; SHA=${1:?rail sha}; HQD=${GOLDEN_HQ_DIR:?GOLDEN_HQ_DIR (HQ dir name under home · from resource facts)}
+U=${GOLDEN_USER:-example_user}; H=/home/$U; SHA=${1:?rail sha}; HQD=${GOLDEN_HQ_DIR:?GOLDEN_HQ_DIR (HQ dir name under home · from resource facts)}
 # A required step that fails prints «BUILD-FAIL <step>» and the script exits non-zero (the bake refuses to image it).
 FAILED=''
 st(){ echo "STEP $1 $(( $(date +%s) - $2 )) $3"; }

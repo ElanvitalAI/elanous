@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CLEAR-FU-53559-PROOF": {
+      "expect": "green",
+      "greenSince": "fd65ef2f013b84b36537bed346375de740422ea6",
+      "reason": "Cell proof: src/cli/pr-land-refusal-edge.test.ts runs green with ELANOUS_TRACK unset and set on the current checkout — the track-env matrix the clear sweep asked for (repair PR #53559 merge fd65ef2f, head 9286d329)."
+    }
+  }
+}

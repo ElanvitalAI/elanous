@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: CHATS-RUNNING-MARK-FROM-SERVER-REST-OPEN-C1-SERVER-AUTHORITY
+    module: src/ux-sim/sim-world/nexus/chats-running-mark-from-server-rest-open-c1-server-authority.ts

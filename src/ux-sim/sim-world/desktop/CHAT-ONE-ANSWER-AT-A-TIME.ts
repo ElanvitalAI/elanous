@@ -13,11 +13,15 @@ const wait = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve
 const whole = (name: string) => Array.from({ length: WORDS }, (_, i) => `${name}${i} `).join('').trim();
 
 /** `more`: another scene's own model, or a handle of the server. */
-export async function withChat<T>(use: (open: (sessionId?: string) => Promise<{ connection: ReturnType<DaemonClient['connectAcp']>; sessionId: string; disconnect: () => Promise<void> }>, ran: string[], began: Map<string, number>, messageIds: unknown[]) => Promise<T>, more: Pick<AcpServerOptions, 'runTurn' | 'onAnswerEndsHandle'> = {}): Promise<T> {
+export async function withChat<T>(use: (open: (sessionId?: string) => Promise<{ connection: ReturnType<DaemonClient['connectAcp']>; sessionId: string; disconnect: () => Promise<void> }>, ran: string[], began: Map<string, number>, messageIds: unknown[], barrier: { arrived: string[]; timedOut: boolean }) => Promise<T>, more: Pick<AcpServerOptions, 'runTurn' | 'onAnswerEndsHandle'> = {}): Promise<T> {
   const messageIds: unknown[] = [];
   const stop = new AbortController();
   const ran: string[] = [];
   const began = new Map<string, number>();
+  const barrier: { arrived: string[]; timedOut: boolean } = { arrived: [], timedOut: false };
+  let release!: () => void;
+  const allSix = new Promise<void>((resolve) => { release = resolve; });
+  let barrierTimer: ReturnType<typeof setTimeout> | undefined;
   let accept!: (handler: AcpConnectionHandler) => void;
   const accepting = new Promise<AcpConnectionHandler>((resolve) => { accept = resolve; });
   const server = runAcpServer({
@@ -28,6 +32,12 @@ export async function withChat<T>(use: (open: (sessionId?: string) => Promise<{ 
       ran.push(turn.userText);
       began.set(turn.userText, Date.now());
       if (turn.userText === 'fail') throw new Error('the model failed');
+      if (turn.userText === 'eight' || /^nine[0-4]-$/.test(turn.userText)) {
+        barrier.arrived.push(turn.userText);
+        if (barrier.arrived.length === 1) barrierTimer = setTimeout(() => { barrier.timedOut = true; release(); }, 1_000);
+        if (new Set(barrier.arrived).size === 6) { clearTimeout(barrierTimer); release(); }
+        await allSix;
+      }
       // «deaf» is a turn whose tool ignores Stop.
       for (let i = 0; i < WORDS && (turn.userText === 'deaf' || !turn.isAborted()); i++) {
         await turn.push(`${turn.userText}${i} `);
@@ -86,8 +96,10 @@ export async function withChat<T>(use: (open: (sessionId?: string) => Promise<{ 
       const id = await connection.ready;
       if (!id) throw new Error('the chat did not connect');
       return { connection, sessionId: id, disconnect: await connected };
-    }, ran, began, messageIds);
+    }, ran, began, messageIds, barrier);
   } finally {
+    clearTimeout(barrierTimer);
+    release();
     for (const connection of open) connection.close();
     await socket.stop(true);
     stop.abort();
@@ -100,7 +112,7 @@ const settle = (run: ReturnType<typeof runChatTurnAcp>): Promise<Turn> =>
   run.then((r) => ({ text: r.message.text.trim(), end: r.message.meta?.stopReason, tools: r.message.blocks?.filter((block) => block.kind === 'tool_use').length ?? 0 }), (error: Error) => ({ text: '', end: `error: ${error.message}`, tools: 0 }));
 
 async function play() {
-  return withChat(async (open, ran, began) => {
+  return withChat(async (open, ran, began, _messageIds, barrier) => {
     const a = await open();
     const b = await open(a.sessionId);
     const say = (at: typeof a, text: string, signal?: AbortSignal) =>
@@ -108,7 +120,7 @@ async function play() {
 
     // 1 — both windows send at once.
     const together = await Promise.all([say(a, 'one'), say(b, 'two')]);
-    // 2 — Stop in the first window ends its answer; the message of the second window then runs.
+    // 2 — Stop in the first window ends its answer; the message of the second window waits for the person (STOP-KEEPS-THE-WAITING-MESSAGES).
     const stopA = new AbortController();
     const stopped = say(a, 'three', stopA.signal);
     await wait(20);
@@ -116,7 +128,7 @@ async function play() {
     await wait(20);
     stopA.abort();
     const stopFirst = [await stopped, await after];
-    // 3 — Stop in the waiting window takes back its own message and leaves the answer the other window reads.
+    // 3 — Stop in the waiting window ends the running answer too, and its own message does not start.
     const stopB = new AbortController();
     const reading = say(a, 'five');
     await wait(20);
@@ -141,7 +153,7 @@ async function play() {
     const from = Date.now();
     const afterDeaf = await say(b, 'ten');
     const heldMs = began.get('ten')! - from;
-    return { together, stopFirst, stopWaiting, next, firstFree, free, afterDeaf, heldTooLong: heldMs > 6_500, ran };
+    return { together, stopFirst, stopWaiting, next, firstFree, free, afterDeaf, heldTooLong: heldMs > 6_500, ran, barrier };
   });
 }
 
@@ -237,11 +249,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const said = (turn: Turn | undefined, name: string) => turn?.text === whole(name) && turn.end === 'end_turn';
     const checks = {
       together: said(seen.together[0], 'one') && said(seen.together[1], 'two'),
-      stopFirst: seen.stopFirst[0]?.end === 'cancelled' && said(seen.stopFirst[1], 'four'),
-      stopWaiting: said(seen.stopWaiting[0], 'five') && seen.stopWaiting[1]?.end === 'cancelled' && !seen.ran.includes('six'),
+      stopFirst: seen.stopFirst[0]?.end === 'cancelled' && seen.stopFirst[1]?.end === 'cancelled' && !seen.ran.includes('four'),
+      stopWaiting: seen.stopWaiting[0]?.end === 'cancelled' && seen.stopWaiting[1]?.end === 'cancelled' && !seen.ran.includes('six'),
       afterFailure: said(seen.next, 'seven'),
       otherChat: seen.free.length === 5 && seen.free.every((turn, i) => said(turn, `nine${i}-`) && turn.ms < 2_000),
       firstOtherChat: said(seen.firstFree, 'eight') && seen.firstFree.ms < 2_000,
+      sixConcurrent: !seen.barrier.timedOut && new Set(seen.barrier.arrived).size === 6,
       deafTool: !seen.heldTooLong && said(seen.afterDeaf, 'ten') && seen.afterDeaf.tools === 0 && seen.ran.at(-1) === 'late tool ended',
       onceEach: new Set(seen.ran).size === seen.ran.length,
     };
@@ -250,6 +263,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ctx.recorder.event('chat.turn-order', { ...checks, closedOk, intentionalOk });
     const reconnectOk = reconnect.attempts === 1 && reconnect.calls === 1 && reconnect.ids.length === 2 && typeof reconnect.ids[0] === 'string' && reconnect.ids[0] === reconnect.ids[1] && said(reconnect.result, 'reconnect') && JSON.stringify(reconnect.answers) === JSON.stringify([whole('reconnect')]);
     const failures = [
+      ...(!checks.sixConcurrent ? [`six chats: expected all six turns at the barrier before timeout; observed ${JSON.stringify(seen.barrier)}`] : []),
       ...(!checks.firstOtherChat ? [`first of six chats: expected whole answer ${JSON.stringify(whole('eight'))}, end_turn and under 2000ms; observed ${JSON.stringify(seen.firstFree)}`] : []),
       ...(!reconnectOk ? [`reconnect: expected one retry with the same message ID, one call and one whole answer; observed ${JSON.stringify(reconnect)}`] : []),
       ...(!closedOk ? [`closed window: expected one model call and whole answer ${JSON.stringify(whole('closed-window'))}; observed ${JSON.stringify(closed)}`] : []),

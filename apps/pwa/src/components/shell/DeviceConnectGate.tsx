@@ -3,6 +3,7 @@
 // WEB-FIRST-CONNECT-ONBOARDING (대표 11-17 «최초 연결 새너타이징도 안 되어 있음»): the app asks «is this device connected?»
 // once, first. Until the answer the screens are not mounted, so a device without a token sends no other request; when
 // the answer is «not connected» (or a later call says the token expired) one connect screen takes their place.
+//   • a phone link opened in this browser (/phone/open → /app/#connect=…) is changed for a key of its own, once;
 //   • the one-time connect link (`eln nexus pwa connect-link` → /live-run#t=els_…) and /setup pass straight through,
 //     because they are how a token arrives, and so does /hq (the company sign-in's one-time ticket);
 //   • an unreachable Nexus (offline, down) is not an auth answer: the screens mount and keep their own retry.
@@ -10,11 +11,13 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { usePathname } from 'next/navigation';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { probeDeviceAuth, type DeviceAuth } from '@/lib/device-auth';
-import { loadDaemonConfig } from '@/lib/daemon-config';
-import { clearAuthRequired, onAuthRequiredEvent } from '@/lib/auth-required';
+import { isBareWebChatOrigin, loadDaemonConfig } from '@/lib/daemon-config';
+import { clearAuthRequired, onAuthRequiredEvent, setDeviceConnected } from '@/lib/auth-required';
 import { readSetupLinkToken } from '@/lib/setup-link';
-import { cameInByTicket } from '@/lib/hq-entry';
+import { cameInByTicket, comeBack } from '@/lib/hq-entry';
 import { markStarted } from '@/lib/boot-watch';
+import { CONNECT_WORDS, connectWithCode, connectWords, markConnected, phoneLinkCode, takePhoneLink } from '@/lib/device-connect';
+import { useWords } from '@/lib/screen-words';
 import { HqEntry } from './HqEntry';
 
 type GateState = 'checking' | DeviceAuth;
@@ -37,8 +40,17 @@ export function DeviceConnectGate({ children, probe = probeDeviceAuth, reprobeGa
   const [state, setState] = useState<GateState>('checking');
   const [bypass, setBypass] = useState(false);
   const [round, setRound] = useState(0);
-  // A pasted token that the Nexus still refuses: said on the screen instead of silently showing it again.
-  const [pasted, setPasted] = useState(false);
+  // A link that did not work is said on the screen instead of silently showing it again.
+  const [refused, setRefused] = useState<'link' | 'unlisted' | 'busy' | null>(null);
+  const pastedRef = useRef(false);
+  const linkRef = useRef<string | null>(null);
+  const join = useCallback(async (code: string) => {
+    setState('checking');
+    const got = await connectWithCode(code);
+    setRefused('why' in got ? got.why : null);
+    if ('why' in got && got.why === 'busy') linkRef.current = code; // still good: «Look again» uses it
+    if ('key' in got) setConfig({ baseUrl: window.location.origin, token: got.key }); else setState('unconnected');
+  }, [setConfig]);
 
   // «Started» = something other than the empty «checking» page is on the screen. A screen whose file was lost on the way is never
   // shown: React keeps the empty page and waits two minutes for that file, and only the page's own watch can open it again (12-25).
@@ -53,18 +65,33 @@ export function DeviceConnectGate({ children, probe = probeDeviceAuth, reprobeGa
   useEffect(() => {
     let alive = true;
     lastProbeAt.current = Date.now();
-    void probe(loadDaemonConfig()).then((answer) => {
+    // Kept until the answer: a device that is connected already keeps its key, and the code stays unused.
+    linkRef.current ??= takePhoneLink(window.location, window.history);
+    const before = loadDaemonConfig();
+    void probe(before).then(async (answer) => {
+      // One of the owner's own devices comes back in by itself; the screens that are open stay as they are.
+      if (alive && answer === 'unconnected' && !linkRef.current && cameInByTicket() && await comeBack() === 'in') {
+        setConfig(loadDaemonConfig());
+        return;
+      }
       if (!alive) return;
-      if (answer === 'connected') setPasted(false);
+      const code = linkRef.current;
+      linkRef.current = null;
+      if (answer === 'unconnected' && code) { void join(code); return; }
+      if (answer === 'connected') setRefused(null);
+      // A key it holds and that is refused now was good once; one just pasted here never was.
+      if (answer === 'connected' || (answer === 'unconnected' && before.token && !pastedRef.current)) markConnected();
       // Any answer but «refused» re-arms the one-shot 401 notice (#38209 REVIEW-1): after an «unreachable» re-check
       // the next 401 must ask again — otherwise the connect screen never comes and the debug queue stays held.
       if (answer !== 'unconnected') clearAuthRequired();
+      // The public chat address is let in without asking, so there the answer says nothing about this device.
+      if (answer !== 'unreachable') setDeviceConnected(answer === 'connected' && !isBareWebChatOrigin());
       setState(answer);
     });
     return () => { alive = false; };
   // Asked again only when the token changes (pasted, claimed, another tab) or on «다시 확인» — the provider filling
   // in the stored base URL on mount is not a new question.
-  }, [probe, config.token, round]);
+  }, [probe, config.token, round, join, setConfig]);
 
   // A call answered 401 later on: ask the device question again instead of taking the app down — only «this device's
   // token is refused» (the probe says unconnected) brings the connect screen; another API's 401 stays that screen's
@@ -87,43 +114,41 @@ export function DeviceConnectGate({ children, probe = probeDeviceAuth, reprobeGa
   if (state === 'checking') return <div data-elanous-connect-gate="checking" className="min-h-screen bg-background" aria-busy="true" />;
   // A device that came in with the company account goes back that way: it never had a link or a token to paste.
   if (cameInByTicket()) return <HqEntry ended />;
-  return <DeviceConnectScreen rejected={pasted} onToken={(token) => { setPasted(true); setConfig({ token }); retry(); }} onRetry={retry} />;
+  return <DeviceConnectScreen refused={refused} onLink={(text) => {
+    const code = phoneLinkCode(text, window.location.hostname);
+    if (code) { void join(code); return; }
+    setRefused('link');
+    pastedRef.current = true;
+    if (/^[a-z]+:/i.test(text)) return; // another computer's link, or none of ours
+    setConfig({ token: text }); retry();
+  }} onRetry={retry} />;
 }
 
-export function DeviceConnectScreen({ onToken, onRetry, rejected = false }: { onToken: (token: string) => void; onRetry: () => void; rejected?: boolean }) {
-  const [token, setToken] = useState('');
+export function DeviceConnectScreen({ onLink, onRetry, refused = null }: { onLink: (text: string) => void; onRetry: () => void; refused?: 'link' | 'unlisted' | 'busy' | null }) {
+  const t = useWords();
+  const [link, setLink] = useState('');
+  const [what, how] = refused === 'unlisted' ? CONNECT_WORDS.unlisted : connectWords();
   return (
-    <main data-elanous-connect-gate="unconnected" className="flex min-h-screen items-center justify-center bg-background p-4 text-foreground">
-      <section role="alert" className="w-full max-w-md space-y-4 rounded-lg border border-amber-500/40 bg-amber-500/10 p-5 text-sm">
-        <h1 className="text-base font-semibold">이 기기를 연결해야 합니다</h1>
-        <p className="text-muted-foreground">이 기기는 아직 엘라누스에 연결되지 않았습니다(또는 연결이 만료됐습니다). 연결하면 대화가 바로 열립니다.</p>
-        <div className="space-y-1">
-          <h2 className="font-medium">연결 링크로 (권장)</h2>
-          <ol className="list-decimal space-y-1 pl-5 text-muted-foreground">
-            <li>엘라누스가 도는 컴퓨터의 터미널에서 <code className="rounded bg-muted px-1 font-mono text-xs">eln nexus pwa connect-link</code> 를 실행합니다.</li>
-            <li>나온 링크를 이 기기에서 엽니다(휴대폰이면 링크를 메시지로 보내 누르세요). 링크는 한 번만 쓰입니다.</li>
-          </ol>
+    <main data-elanous-connect-gate="unconnected" className="flex min-h-screen items-center justify-center bg-background p-6 text-foreground">
+      <section role="alert" className="w-full max-w-md space-y-5 break-keep">
+        <div className="space-y-2">
+          <h1 className="text-xl font-semibold">{t(what)}</h1>
+          <p className="text-base text-muted-foreground">{t(how)}</p>
         </div>
-        <form
-          className="space-y-2"
-          onSubmit={(event) => { event.preventDefault(); const value = token.trim(); if (value) onToken(value); }}
-        >
-          <label className="block font-medium" htmlFor="device-connect-token">또는 연결 토큰 붙여 넣기</label>
-          <input
-            id="device-connect-token"
-            type="password"
-            autoComplete="off"
-            value={token}
-            onChange={(event) => setToken(event.target.value)}
-            placeholder="연결된 기기의 설정 › 연결 토큰 만들기"
-            className="w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-xs"
-          />
-          {rejected && <p role="status" className="text-xs text-amber-700 dark:text-amber-400">이 토큰으로는 연결되지 않았습니다 — 새 토큰이나 연결 링크를 쓰세요.</p>}
-          <div className="flex gap-2">
-            <button type="submit" disabled={!token.trim()} className="rounded-md bg-primary px-3 py-1.5 font-medium text-primary-foreground disabled:opacity-50">연결</button>
-            <button type="button" onClick={onRetry} className="rounded-md border border-border px-3 py-1.5 hover:bg-muted">다시 확인</button>
-          </div>
-        </form>
+        {refused === 'link' && <p role="status" className="text-sm text-destructive">{t('That link did not work. It is good once, for ten minutes: ask the computer for a new one.')}</p>}
+        {refused === 'busy' && <p role="status" className="text-sm">{t('The computer was busy for a moment. Press «Look again»: the same link still works.')}</p>}
+        <button type="button" onClick={onRetry} className="min-h-11 w-full rounded-lg bg-primary px-4 text-base font-medium text-primary-foreground">{t('Look again')}</button>
+        <p className="text-sm text-muted-foreground">{t('The QR is for the Elanous app. Without the app, press the link and choose «Use it in this browser».')}</p>
+        <details className="text-sm">
+          <summary className="cursor-pointer py-2 text-muted-foreground">{t('Paste a link')}</summary>
+          <form className="flex gap-2 pt-2" onSubmit={(event) => { event.preventDefault(); const value = link.trim(); if (value) onLink(value); }}>
+            <input
+              type="password" autoComplete="off" aria-label={t('Paste a link')} value={link} onChange={(event) => setLink(event.target.value)}
+              className="min-h-11 min-w-0 flex-1 rounded-lg border border-input bg-background px-3 text-base"
+            />
+            <button type="submit" disabled={!link.trim()} className="min-h-11 shrink-0 rounded-lg border border-border px-4 font-medium disabled:opacity-50">{t('Connect')}</button>
+          </form>
+        </details>
       </section>
     </main>
   );

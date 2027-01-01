@@ -359,6 +359,7 @@ test('/loops uses the dashboardLoops API contract: category is mode, not owner; 
   };
   const lines: string[] = [];
   const ctx = createContext(lines);
+  ctx.loopsLocalRows = () => [];
   ctx.error = (text) => `<red>${text}</red>`;
   ctx.sessionSlash = { remoteDaemon: () => ({ url: 'ws://127.0.0.1:3020/acp', token: 'secret' }) } as DashboardSlashContext['sessionSlash'];
   await withFakeFetchDevice([
@@ -1324,10 +1325,10 @@ test('/log twelve subcommands emit no debug lines', async () => {
   }
 });
 
-test('dashboard shell slash registration preserves its command aliases', () => {
+test('dashboard slash registration omits retired shell command aliases', () => {
   const registeredNames = buildDashboardSlashRegistry().names();
-  expect(registeredNames).toContain('shell');
-  expect(registeredNames).toContain('sh');
+  expect(registeredNames).not.toContain('shell');
+  expect(registeredNames).not.toContain('sh');
 });
 
 test('delegated dashboard slash handlers preserve aliases and render into chat output', async () => {

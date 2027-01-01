@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OLD-SCREENS-ON-NAMED-MACS": {
+      "expect": "green",
+      "greenSince": "2027-01-01 OLD-SCREENS-ON-NAMED-MACS",
+      "reason": "On a Mac nobody named, the cleaner of old web builds only lists. On a named one it removes what an earlier pass listed and nothing else: a build that began to be served in between, one in use, a young one and the newest five stay. The shipped value names no machine."
+    }
+  }
+}

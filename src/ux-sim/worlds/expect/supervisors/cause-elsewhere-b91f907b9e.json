@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-B91F907B9E": {
+      "expect": "green",
+      "reason": "The 03:23 TA landing rate window runs at 04:00.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

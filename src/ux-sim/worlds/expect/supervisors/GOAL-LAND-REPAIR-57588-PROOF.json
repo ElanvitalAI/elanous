@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57588-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Proves ops-value reach classification, named refusal on invalid/missing/unsent keys, and launchEnv propagation on the real registry."
+    }
+  }
+}

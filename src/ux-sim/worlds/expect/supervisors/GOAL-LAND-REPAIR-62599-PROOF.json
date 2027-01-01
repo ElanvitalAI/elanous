@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62599-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-62599-PROOF",
+      "reason": "The real MCP door enforces explicit grants for seatless clients and fails closed on a broken allowlist."
+    }
+  }
+}

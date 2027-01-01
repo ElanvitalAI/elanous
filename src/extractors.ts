@@ -13,9 +13,12 @@ import { readFile } from 'fs/promises';
 
 import type { Attachment, ContextRegistry } from './context';
 import { loadImageAsAttachment } from './image/utils';
+import { decodeText } from './util/text-bytes.js';
 
 /** Hard cap on extracted text size. Decision: 20KB (PLAN §7 #2). */
 export const MAX_EXTRACT_BYTES = 20 * 1024;
+
+export const LEGACY_HWP_GUIDANCE = 'This is a legacy .hwp document. Please save it as .hwpx in Hangul and attach the .hwpx file instead.';
 
 /** XLSX per-sheet row cap. Decision: 100 rows across every sheet (PLAN §7 #3). */
 export const XLSX_MAX_ROWS_PER_SHEET = 100;
@@ -60,25 +63,29 @@ function finalize(text: string, meta?: Record<string, unknown>): ExtractResult {
   };
 }
 
-/** Plain-text read (UTF-8). Used for both `text` and `md` attachment kinds. */
+/** Plain-text read. Used for both `text` and `md` attachment kinds. */
 export async function readText(path: string, transform: (text: string) => string = (text) => text): Promise<ExtractResult> {
-  const raw = await readFile(path, 'utf-8');
-  return finalize(transform(raw));
+  if (/\.ppt$/i.test(path)) return finalize('This is a legacy .ppt presentation. Please save it as .pptx in PowerPoint and attach it again.');
+  if (/\.pptx$/i.test(path)) return extractPptx(path, transform);
+  if (/\.hwp$/i.test(path)) return finalize(LEGACY_HWP_GUIDANCE);
+  if (/\.hwpx$/i.test(path)) return extractHwpx(path, transform);
+  const { text, encoding } = decodeText(await readFile(path));
+  return finalize(transform(text), encoding === 'utf-8' ? undefined : { encoding });
 }
 
-export async function extractPdf(path: string, transform: (text: string) => string = (text) => text): Promise<ExtractResult> {
+export async function extractPdf(path: string, transform: (text: string) => string = (text) => text, options?: { pageJoiner?: string }): Promise<ExtractResult> {
   const buf = await readFile(path);
-  return extractPdfBytes(buf, transform);
+  return extractPdfBytes(buf, transform, options);
 }
 
 /** Extract already-authorized PDF bytes without reopening a caller-supplied path. */
-export async function extractPdfBytes(buf: Uint8Array, transform: (text: string) => string = (text) => text): Promise<ExtractResult> {
+export async function extractPdfBytes(buf: Uint8Array, transform: (text: string) => string = (text) => text, options?: { pageJoiner?: string }): Promise<ExtractResult> {
   // pdf-parse loads pdfjs-dist and @napi-rs/canvas (system fonts) at import time.
   // A plain text/CLI help request must not pay for the PDF renderer.
   const { PDFParse } = await import('pdf-parse');
   const parser = new PDFParse({ data: new Uint8Array(buf) });
   try {
-    const result = await parser.getText();
+    const result = await parser.getText(options);
     return finalize(transform(result.text), { pages: result.total });
   } finally {
     await parser.destroy().catch(() => { /* best-effort cleanup */ });
@@ -88,7 +95,57 @@ export async function extractPdfBytes(buf: Uint8Array, transform: (text: string)
 export async function extractDocx(path: string, transform: (text: string) => string = (text) => text): Promise<ExtractResult> {
   const { default: mammoth } = await import('mammoth');
   const result = await mammoth.extractRawText({ path });
-  return finalize(transform(result.value), { mammothMessages: result.messages.length });
+  const text = transform(result.value);
+  const { extractDocxReview } = await import('./extractors-docx-review.js');
+  const review = await extractDocxReview(path);
+  return finalize(review ? `${text}\n\n${review}` : text, { mammothMessages: result.messages.length });
+}
+
+
+/** Bound the compressed read as well as the archive's expanded size. */
+export async function extractHwpx(path: string, transform: (text: string) => string = text => text): Promise<ExtractResult> {
+  const { open } = await import('node:fs/promises');
+  const handle = await open(path, 'r');
+  try {
+    const max = 10 * 1024 * 1024;
+    const bytes = Buffer.alloc(max + 1);
+    let used = 0;
+    while (used < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, used, bytes.length - used, used);
+      if (!bytesRead) break;
+      used += bytesRead;
+    }
+    if (used > max) throw new Error('HWPX file exceeds the 10 MB read limit');
+    const { extractHwpxBytes } = await import('./extractors-hwpx');
+    return finalize(transform(extractHwpxBytes(bytes.subarray(0, used))));
+  } finally { await handle.close(); }
+}
+
+/** Read a bounded compressed presentation before validating its expanded archive. */
+export async function extractPptx(path: string, transform: (text: string) => string = text => text): Promise<ExtractResult> {
+  const { open } = await import('node:fs/promises');
+  const handle = await open(path, 'r');
+  try {
+    const bytes = Buffer.alloc(10 * 1024 * 1024 + 1);
+    let used = 0;
+    while (used < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, used, bytes.length - used, used);
+      if (!bytesRead) break;
+      used += bytesRead;
+    }
+    if (used > 10 * 1024 * 1024) throw new Error('PowerPoint file exceeds the 10 MB read limit');
+    const data = bytes.subarray(0, used);
+    if (data.subarray(0, 8).equals(Buffer.from('d0cf11e0a1b11ae1', 'hex'))) {
+      const { CFB } = await import('xlsx');
+      try {
+        const doc = CFB.read(data, { type: 'buffer' });
+        if (CFB.find(doc, '/EncryptionInfo') && CFB.find(doc, '/EncryptedPackage')) throw new Error('This PowerPoint deck is password-protected, so its contents cannot be read. Please provide a valid password to the owner or attach an unlocked copy.');
+      } catch (error) { if (error instanceof Error && error.message.startsWith('This PowerPoint')) throw error; }
+      throw new Error('Invalid binary PowerPoint document');
+    }
+    const { extractPptxBytes } = await import('./extractors-pptx');
+    return finalize(transform(extractPptxBytes(data)));
+  } finally { await handle.close(); }
 }
 
 /**

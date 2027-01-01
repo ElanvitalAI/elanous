@@ -14,6 +14,7 @@ import {
   saveOfficeRolloutState,
   type OfficeRolloutStage,
   type StageOutcome,
+  type OfficeRolloutRunner,
 } from './office-rollout.js';
 
 let root: string;
@@ -315,6 +316,97 @@ describe('OFFICE-ROLLOUT-RETRY-FROM-STAGE', () => {
     const firstResult = await firstPromise;
     expect(firstResult.ok).toBe(true);
     expect(calls).toEqual(['first:pc-1:install', 'first:pc-1:doctor', 'first:pc-1:code']);
+  });
+
+  test('failed device probe does not turn a failed PC into success', async () => {
+    const runner: OfficeRolloutRunner = { runStage: () => ({ ok: false, reason: 'offline' }) };
+    await runOfficeRollout({ rolloutId: 'probe-offline', pcIds: ['pc-1'], stateRoot: root, runner });
+    const result = await retryOfficeRollout({ rolloutId: 'probe-offline', stateRoot: root,
+      runner: { probeStage: () => { throw new Error('device offline'); }, runStage: () => ({ ok: true }) } });
+    expect(result.ledger?.pcs['pc-1']?.status).not.toBe('succeeded');
+  });
+
+  test('initial probe failure records failure without executing the stage', async () => {
+    const calls: string[] = [];
+    const result = await runOfficeRollout({ rolloutId: 'initial-probe-failed', pcIds: ['pc-1'], stateRoot: root,
+      runner: { probeStage: () => { throw new Error('offline'); }, runStage: (_pc, stage) => { calls.push(stage); return { ok: true }; } } });
+    expect(calls).toEqual([]);
+    expect(result.ledger?.pcs['pc-1']?.status).toBe('failed');
+    expect(result.ledger?.pcs['pc-1']?.receipts.install).toBeUndefined();
+    expect(readOfficeRollout('initial-probe-failed', root)?.pcs['pc-1']?.lastReason).toBe('device probe failed');
+  });
+
+  test('unknown device probe does not run a fresh stage', async () => {
+    const calls: string[] = [];
+    const result = await runOfficeRollout({ rolloutId: 'unknown-probe', pcIds: ['pc-1'], stateRoot: root,
+      runner: { probeStage: () => 'unknown' as never, runStage: (_pc, stage) => { calls.push(stage); return { ok: true }; } } });
+    expect(calls).toEqual([]);
+    expect(result.ledger?.pcs['pc-1']?.status).toBe('failed');
+    expect(result.ledger?.pcs['pc-1']?.receipts.install).toBeUndefined();
+  });
+
+  test('unknown interrupted stage is not executed again', async () => {
+    const stamp = tickNow().toISOString();
+    saveOfficeRolloutState({ schemaVersion: 1, rolloutId: 'interrupted-unknown', lastRunId: 'interrupted',
+      pcs: { 'pc-1': { pcId: 'pc-1', status: 'failed', retriesUsed: 0, failedStage: null,
+        inProgressStage: 'install', lastReason: 'connection lost', receipts: {}, updatedAt: stamp } },
+      cards: {}, createdAt: stamp, updatedAt: stamp }, root);
+    const calls: string[] = [];
+    const result = await retryOfficeRollout({ rolloutId: 'interrupted-unknown', stateRoot: root,
+      runner: { probeStage: () => 'unknown' as never, runStage: (_pc, stage) => { calls.push(stage); return { ok: true }; } } });
+    expect(calls).toEqual([]);
+    expect(result.ledger?.pcs['pc-1']?.status).not.toBe('succeeded');
+    const repeated = await retryOfficeRollout({ rolloutId: 'interrupted-unknown', stateRoot: root,
+      runner: { probeStage: () => null, runStage: (_pc, stage) => { calls.push(stage); return { ok: true }; } } });
+    expect(calls).toEqual([]);
+    expect(repeated.ledger?.pcs['pc-1']?.status).not.toBe('succeeded');
+  });
+
+  test('a device that could not be asked uses up no retry and is finished when it answers again', async () => {
+    const fail: OfficeRolloutRunner = { runStage: () => ({ ok: false, reason: 'offline' }) };
+    await runOfficeRollout({ rolloutId: 'unknown-then-back', pcIds: ['pc-1'], stateRoot: root, runner: fail });
+    const calls: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const blind = await retryOfficeRollout({ rolloutId: 'unknown-then-back', stateRoot: root,
+        runner: { probeStage: () => 'unknown' as never, runStage: (_pc, stage) => { calls.push(stage); return { ok: true }; } } });
+      expect(blind.ledger?.pcs['pc-1']).toMatchObject({ status: 'failed', retriesUsed: 0 });
+      expect(blind.newlyExhaustedCards).toEqual([]);
+    }
+    expect(calls).toEqual([]);
+    const back = await retryOfficeRollout({ rolloutId: 'unknown-then-back', stateRoot: root,
+      runner: { probeStage: () => 'pending', runStage: (_pc, stage) => { calls.push(stage); return { ok: true }; } } });
+    expect(back.ledger?.pcs['pc-1']).toMatchObject({ status: 'succeeded', retriesUsed: 1 });
+    expect(calls).toEqual(['install', 'doctor', 'code']);
+  });
+
+  test('interrupted stage already completed on device is not executed twice', async () => {
+    const stamp = tickNow().toISOString();
+    saveOfficeRolloutState({
+      schemaVersion: 1, rolloutId: 'interrupted-completed', lastRunId: 'interrupted',
+      pcs: { 'pc-1': { pcId: 'pc-1', status: 'failed', retriesUsed: 0,
+        failedStage: null, inProgressStage: 'install', lastReason: 'connection lost', receipts: {}, updatedAt: stamp } },
+      cards: {}, createdAt: stamp, updatedAt: stamp,
+    }, root);
+    const calls: string[] = [];
+    const result = await retryOfficeRollout({ rolloutId: 'interrupted-completed', stateRoot: root, runId: 'recovered',
+      runner: {
+        probeStage: (_pc, stage) => stage === 'install' ? 'completed' : 'pending',
+        runStage: (_pc, stage) => { calls.push(stage); return { ok: true }; },
+      },
+    });
+    expect(calls).toEqual(['doctor', 'code']);
+    expect(result.ledger?.pcs['pc-1']?.receipts.install?.runId).toBe('recovered');
+    expect(result.ledger?.pcs['pc-1']?.status).toBe('succeeded');
+  });
+
+  test('malformed adapter success is not recorded as a completed stage', async () => {
+    const result = await runOfficeRollout({
+      rolloutId: 'malformed-response', pcIds: ['pc-1'], stateRoot: root,
+      runner: { runStage: () => ({ ok: 'yes' } as unknown as StageOutcome) },
+    });
+    expect(result.ledger?.pcs['pc-1']?.status).toBe('failed');
+    expect(result.ledger?.pcs['pc-1']?.receipts.install).toBeUndefined();
+    expect(result.stagesExecuted).toEqual([{ pcId: 'pc-1', stage: 'install', outcome: 'failed' }]);
   });
 
   test('concurrent retry in another process is refused without losing the winning record', async () => {

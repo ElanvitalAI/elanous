@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import sharp from 'sharp';
 import { createDevProxyRuntimeRef } from '../../../nexus/api/admin-dev-proxy.js';
@@ -32,7 +32,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         ctx.recorder.event('image-edit.check', { label, ok, detail });
       };
 
-      const makeServer = (fetchFn: typeof fetch) => {
+      const makeServer = (fetchFn: typeof fetch, root = ctx.universeRoot) => {
         const state = createNexusState({ nexusVersion: 'sim', phase: 'test' });
         const opts = {
           state,
@@ -40,7 +40,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           eventBus: new NexusEventBus(),
           metaApi: { bearerToken: 'sim-token', noAuth: false },
           imageGenerate: {
-            vault: { root: ctx.universeRoot, label: 'sim', isSimulated: true },
+            vault: { root, label: 'sim', isSimulated: true },
             openaiApiKey: () => 'sim-key',
             fetchFn,
           },
@@ -92,8 +92,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         ]);
 
         let calls = 0;
-        const post = makeServer((async () => {
+        let padded = false;
+        const post = makeServer((async (_url: string, init?: RequestInit) => {
           calls++;
+          const form = init?.body as FormData;
+          const image = form.get('image') as File;
+          const mask = form.get('mask') as File;
+          const imageMeta = await sharp(Buffer.from(await image.arrayBuffer())).metadata();
+          const maskMeta = await sharp(Buffer.from(await mask.arrayBuffer())).metadata();
+          padded = imageMeta.width === 1600 && imageMeta.height === 1067 &&
+            maskMeta.width === 1600 && maskMeta.height === 1067;
           return Response.json({ data: [{ b64_json: answer1536.toString('base64') }] });
         }) as unknown as typeof fetch);
 
@@ -116,7 +124,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           const outside = [...outRaw.subarray((10 * w + 10) * 4, (10 * w + 10) * 4 + 4)];
           const inside = [...outRaw.subarray((200 * w + 250) * 4, (200 * w + 250) * 4 + 4)];
           const ok =
-            calls === 1 &&
+            calls === 1 && padded &&
             meta.width === 1600 &&
             meta.height === 900 &&
             JSON.stringify(corner) === JSON.stringify([99, 88, 77, 255]) &&
@@ -125,7 +133,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           record(
             'C1 1600x900 with 1536x1024 answer',
             ok,
-            `calls=${calls} dims=${meta.width}x${meta.height} corner=${corner.join(',')} outside=${outside.join(',')} inside=${inside.join(',')}`,
+            `calls=${calls} padded=${padded} dims=${meta.width}x${meta.height} corner=${corner.join(',')} outside=${outside.join(',')} inside=${inside.join(',')}`,
           );
         }
       }
@@ -309,6 +317,25 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
             `hasProfile=${String(meta.hasProfile)} bits=${meta.bitsPerSample} first=${first.join(',')}`,
           );
         }
+      }
+
+      // C4: the folder cannot be written; the finished picture still comes back, so nobody pays for it again
+      {
+        const blocked = join(ctx.universeRoot, `no-folder-${ctx.seed}`);
+        await writeFile(blocked, 'a file stands where the folder should be');
+        const [source, mask, answer] = await Promise.all([
+          solidPng(8, 8, [1, 2, 3, 255]), solidPng(8, 8, [0, 0, 0, 0]), solidPng(1024, 1024, [200, 210, 220, 255]),
+        ]);
+        let calls = 0;
+        const post = makeServer((async () => {
+          calls++;
+          return Response.json({ data: [{ b64_json: answer.toString('base64') }] });
+        }) as unknown as typeof fetch, blocked);
+        const res = await post({ prompt: `blocked seed-${ctx.seed}`, sourceBase64: source.toString('base64'), maskBase64: mask.toString('base64') });
+        const body = (await res?.json()) as { error?: string; imageBase64?: string } | undefined;
+        const size = body?.imageBase64 ? await sharp(Buffer.from(body.imageBase64, 'base64')).metadata() : undefined;
+        record('C4 failed save brings the paid picture along', res?.status === 500 && body?.error === 'vault_write_failed' && calls === 1 && size?.width === 8 && size?.height === 8,
+          `status=${res?.status ?? 0} calls=${calls} picture=${size?.width ?? 0}x${size?.height ?? 0}`);
       }
 
       const failed = checks.filter((c) => !c.ok);

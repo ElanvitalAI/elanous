@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import type { Proc, Registration } from '../reap/index.js';
-import { censusMemoryPath, judgeCensus, planKill, runHostOrphanSweep, type KillerPolicy } from './t-killer.js';
+import { failures } from '../failure-inbox/index.js';
+import { censusMemoryPath, judgeCensus, planKill, runHostKillerPatrol, runHostOrphanSweep, type KillerPolicy } from './t-killer.js';
 
 const policies = resolve(import.meta.dir, '../../../graphs/policies');
 const killer = parse(readFileSync(join(policies, 'immune-killer.yaml'), 'utf8')) as KillerPolicy;
@@ -58,6 +59,22 @@ test('census: high count and a jump alarm · a small rise does not', () => {
   expect(judgeCensus('h', seventy, 5, killer.census)?.alarm).toBe('spike');
   expect(judgeCensus('h', many.slice(0, 15), 5, killer.census)?.alarm).toBeNull();
   expect(judgeCensus('h', seventy, null, killer.census)?.alarm).toBeNull();
+});
+
+test('unconfirmed host treatment still records the failure after a retry', () => {
+  const stateRoot = mkdtempSync(join(tmpdir(), 'orphan-unconfirmed-'));
+  try {
+    const run = () => runHostKillerPatrol({
+      stateRoot, now: new Date(now), by: 'GUARDIAN', host: 'hand-a',
+      procs: () => [p(1, 0, 100, 0, 'launchd'), p(100, 1, 6, 2, SIDECAR)],
+      registry: () => [], kill: () => ({ killed: [], skipped: [100] }),
+    });
+    expect(run().killed).toEqual([]);
+    expect(run().killed).toEqual([]);
+    const rows = failures(stateRoot).filter(row => row.line === 'Host immune treatment not confirmed');
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ kind: 'host', ref: 'hand-a', by: 'GUARDIAN' });
+  } finally { rmSync(stateRoot, { recursive: true, force: true }); }
 });
 
 test('sweep over hosts: synthetic orphans on a remote host are killed by exact pid (own cap 100 per tick) · one census alarm per window', () => {

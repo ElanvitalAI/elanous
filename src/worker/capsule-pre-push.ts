@@ -1,9 +1,10 @@
 // HAND-PR-CHANGED-TSC-RED. The same installer runs in the remote launch shell and the local fleet driver.
 // Keep state outside the checkout so add -A cannot ship it. Nested harness worktrees share the capsule's guard.
+import { capsulePushValues } from './capsule-push-values.js';
 import { opsNumber } from '../kit/ops-values/reader.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { join, resolve, sep, win32 } from 'node:path';
+import { dirname, join, resolve, sep, win32 } from 'node:path';
 import { scriptShell, type ShellAdapterDeps } from '../platform/default-shell.js';
 import { GIT_LOCATION_ENV_KEYS } from '../git-fs/location-env.js';
 import { enableWorktreeConfigShellLines } from '../git-fs/worktree-config-shell.js';
@@ -11,6 +12,7 @@ import { parse } from 'yaml';
 import { loadRepairTargetPolicy } from './capsule-repair-target.js';
 import { loadRemoteUniversePolicy } from './remote-universe.js';
 import { workerFleetPolicyPath } from './fleet-policy.js';
+import { BODY_RATCHETS_LINE, loadBodyCheckPolicy } from './body-ratchets.js';
 
 const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
 
@@ -29,12 +31,18 @@ export function capsulePushSetup(): string {
     return Math.max(1, Math.min(n, ceiling));
   };
   const { repoUrl, fetchTimeoutS, installTimeoutS, pushTypecheckTimeoutS } = loadRemoteUniversePolicy();
+  const bodyCheck = loadBodyCheckPolicy(join(dirname(path), 'capsule-rules-gate.yaml'));
+  const pushValues = capsulePushValues(undefined, key => key === 'file_cap'
+    ? opsNumber('fleet-conductor.yaml#foreign_pr.file_cap')
+    : opsNumber('fleet-conductor.yaml#foreign_pr.extra_files'));
   const settings = {
-    fileCap: opsNumber('fleet-conductor.yaml#foreign_pr.file_cap'),
-    extraFiles: opsNumber('fleet-conductor.yaml#foreign_pr.extra_files'),
+    fileCap: pushValues.file_cap,
+    extraFiles: pushValues.extra_files,
     repairRemote: loadRepairTargetPolicy(path).remote, repoUrl, fetchTimeoutS, installTimeoutS, pushTypecheckTimeoutS,
     ratchetGuides, errors: limit(policy.pre_push_tsc.errors), repairs: limit(policy.continue.max_continues),
     gitLocationEnvKeys: GIT_LOCATION_ENV_KEYS,
+    // BODY-RUNS-THE-REFUSING-RATCHETS: the same list, time and halves as the check inside the body's turn (absent = the list is not run)
+    ...(bodyCheck ? { beforePushListS: bodyCheck.timeoutSec, beforePushHalves: bodyCheck.halves } : {}),
   };
   const source = readFileSync(join(import.meta.dir, 'pre-push-hook.ts'), 'utf8');
   return [
@@ -102,6 +110,16 @@ export function typesElsewhere(dir: string): void { writeFileSync(join(dir, 'typ
 export function pushFeedback(dir?: string): { message: string; retry: boolean; checkout: string } | null {
   if (!dir || !existsSync(join(dir, 'feedback'))) return null;
   return JSON.parse(readFileSync(join(dir, 'feedback'), 'utf8'));
+}
+
+/** The push check shipped this commit with red rules checks and wrote their names beside itself: the line for the body's end. null = none for this commit. */
+export function shippedRatchetsRed(dir: string | undefined, head: string): string | null {
+  try {
+    if (!dir) return null;
+    const row = JSON.parse(readFileSync(join(dir, 'ratchets-red'), 'utf8')) as { head?: string; names?: unknown };
+    const names = Array.isArray(row.names) ? row.names.filter((n): n is string => typeof n === 'string') : [];
+    return row.head === head && names.length ? `${BODY_RATCHETS_LINE} red at the fleet's push: ${names.join(' · ').slice(0, 600)}` : null;   // not-policy: one line of an end
+  } catch { return null; }
 }
 
 /** Did the push hook let this commit through? The hook writes the line itself, so a push with the hook switched off leaves none. */

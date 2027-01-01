@@ -4,6 +4,7 @@ import * as llm from '../../../llm.js';
 import { createDaemonRunTurn, DaemonSessionHistory } from '../../../boot/daemon-runtime.js';
 import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
 import { createSession } from '../../../session/index.js';
+import { PreviewTerminal } from '../../../preview/terminal.js';
 import { registerPreviewTerminalForWebTap, unregisterPreviewTerminalForWebTap } from '../../../web-terminal/preview-tap-registry.js';
 import { simWorldScenarios as existingScenarios } from '../desktop/desktop-terminal-mode-conductor-chat.js';
 import type { SimWorldScenario } from '../types.js';
@@ -26,11 +27,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     setElanousConfigDir(ctx.universeRoot);
     process.env.ELANOUS_SESSION_ROOT = join(ctx.universeRoot, 'sessions');
     const sent: string[] = [];
-    const terminal = { isAlive: true, addRawOutputTap: () => () => {}, write: (line: string) => sent.push(line) };
+    // A real shell at its prompt: the hand looks at the program in front before it writes.
+    const terminal = new PreviewTerminal({ cwd: ctx.universeRoot, cols: 80, rows: 24, shell: '/bin/sh' });
+    terminal.start();
+    const press = terminal.write.bind(terminal);
+    terminal.write = (line: string) => { sent.push(line); return press(line); };
     const a = createSession();
     const b = createSession();
     const plain = createSession();
-    const off = registerPreviewTerminalForWebTap(terminal as never, a.id, 't-codex', { terminalOutput: async () => true });
+    const off = registerPreviewTerminalForWebTap(terminal, a.id, 't-codex', { terminalOutput: async () => true });
     const otherTerminal = { isAlive: true, addRawOutputTap: () => () => {}, write: (line: string) => sent.push(`wrong:${line}`) };
     const thirdTerminal = { isAlive: true, addRawOutputTap: () => () => {}, write: (line: string) => sent.push(`wrong:${line}`) };
     const offOther = registerPreviewTerminalForWebTap(otherTerminal as never, a.id, 't-claude', { terminalOutput: async () => true });
@@ -84,12 +89,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         && !!second && !second.messages.includes('t-codex') && !second.tools.includes('cells_send')
         && !!ordinary && ordinary.messages.includes('일반 대화') && !ordinary.messages.includes('t-codex')
         && JSON.stringify(ordinary.tools) === JSON.stringify(second.tools)
-        && JSON.stringify(sent) === JSON.stringify(['테스트 돌려줘\r']);
+        && JSON.stringify(sent) === JSON.stringify(['테스트 돌려줘', '\r']);
       ctx.recorder.event('desktop.conductor.model-tools', { ok, sent, firstTools: first?.tools, secondTools: second?.tools, result: first?.result });
-      return ok ? { ok: true } : { ok: false, reason: 'model conductor turn', diff: JSON.stringify({ observed, sent }) };
+      return ok ? { ok: true } : { ok: false, reason: 'model conductor turn', diff: JSON.stringify({ sent, result: first?.result, observed }) };
     } finally {
       model.mockRestore(); off(); offOther(); offThird();
-      unregisterPreviewTerminalForWebTap(terminal as never);
+      unregisterPreviewTerminalForWebTap(terminal); terminal.stop();
       unregisterPreviewTerminalForWebTap(otherTerminal as never);
       unregisterPreviewTerminalForWebTap(thirdTerminal as never);
       if (oldConfig) setElanousConfigDir(oldConfig, oldSource); else resetElanousConfigDir();

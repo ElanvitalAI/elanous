@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-0EC62A8456F2ADA6D902724D-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The actual page import graph stays within the ratchet and synthetic large type imports are detected."
+    }
+  }
+}

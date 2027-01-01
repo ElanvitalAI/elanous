@@ -156,6 +156,7 @@ export function backlogRows(store: MsgStore, addresses: readonly string[], nowMs
       -- past the door's window, or already answered by the agent (its body replied — a tab that answered has read it)
       AND (m.created_at < ? OR EXISTS (SELECT 1 FROM msg_messages r2 WHERE r2.reply_to = m.id AND r2.sender IN (${marks})))
       AND (m.refs_json IS NULL OR m.refs_json NOT LIKE '%"door-tier:%')
+      AND NOT EXISTS (SELECT 1 FROM msg_receipts retry WHERE retry.message_id = m.id AND retry.recipient = m.recipient AND retry.reason = 'request-cells:retry')
       AND NOT EXISTS (SELECT 1 FROM msg_message_acks k WHERE k.message_id = m.id AND k.recipient = m.recipient)
     ORDER BY m.id ASC LIMIT ?`)
     .all(...addresses, ...(page ? [JSON.stringify(page.ids)] : []), ...addresses, ...addresses, afterId, retainedKinds(addresses), new Date(nowMs - OWN_INBOX_LOOKBACK_MS).toISOString(), ...addresses, max)

@@ -23,6 +23,8 @@ test('no two tracked files have names that differ only in case', () => {
   const files = listed.stdout.split('\0').filter(Boolean);
   expect(files.some(line => line.endsWith('\tpackage.json'))).toBe(true);
   expect(caseTwins(files), 'Rename one of each pair: a Mac or Windows checkout has room for one').toEqual([]);
+  expect(files.some(line => line.endsWith('\tsrc/ux-sim/sim-world/desktop/wingrid-results-parts-table.ts'))).toBe(true);
+  expect(files.some(line => line.endsWith('\tsrc/ux-sim/sim-world/desktop/WINGRID-RESULTS-ONE-TABLE.ts'))).toBe(false);
 });
 
 test('both scenes of the 12-23 pair are in the world the kernel loads', () => {

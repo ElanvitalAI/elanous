@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62266-PROOF": {
+      "expect": "green",
+      "reason": "Main's unknown-read rejection and PR propagation run through the real reach and launch paths.",
+      "greenSince": "GOAL-LAND-REPAIR-62266-PROOF"
+    }
+  }
+}

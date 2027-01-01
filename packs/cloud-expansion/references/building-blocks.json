@@ -1,0 +1,444 @@
+{
+  "schema_version": 1,
+  "vendors": [
+    "gcp"
+  ],
+  "blocks": [
+    {
+      "id": "static-site",
+      "kind": "page",
+      "local": {
+        "native": "files served by the app",
+        "container": "web server container",
+        "joined": "the same form on a joined computer"
+      },
+      "propose_when": [
+        "person",
+        "size",
+        "always-open",
+        "credential+requirement"
+      ],
+      "cost": [
+        "storage",
+        "traffic"
+      ],
+      "leave_when": "few readers, or the app serves the pages itself",
+      "why": {
+        "ko": "보는 사람이 멀리 많을 때만 전달 지점이 돕는다.",
+        "en": "Edge delivery helps only when many readers are far away."
+      },
+      "clouds": {
+        "gcp": {
+          "service": "Firebase Hosting",
+          "card": "cloud-expansion/web-pages"
+        }
+      }
+    },
+    {
+      "id": "service",
+      "kind": "service",
+      "local": {
+        "native": "one process",
+        "container": "one container",
+        "joined": "the same form on a joined computer"
+      },
+      "propose_when": [
+        "person",
+        "size",
+        "always-open",
+        "credential+requirement"
+      ],
+      "cost": [
+        "compute-time",
+        "requests",
+        "traffic"
+      ],
+      "leave_when": "one computer holds the measured peak",
+      "why": {
+        "ko": "컨테이너로 만들면 같은 것을 어디서나 실행한다.",
+        "en": "A container runs unchanged in either place."
+      },
+      "clouds": {
+        "gcp": {
+          "service": "Cloud Run",
+          "card": "cloud-expansion/run-code"
+        }
+      }
+    },
+    {
+      "id": "worker",
+      "kind": "worker",
+      "local": {
+        "native": "one process",
+        "container": "one container",
+        "joined": "the same form on a joined computer"
+      },
+      "propose_when": [
+        "person",
+        "size",
+        "always-open",
+        "credential+requirement"
+      ],
+      "cost": [
+        "compute-time"
+      ],
+      "leave_when": "the work fits beside the app",
+      "why": {
+        "ko": "뒷일이 화면을 느리게 할 때 나눈다.",
+        "en": "Split it off when background work slows the pages."
+      },
+      "clouds": {
+        "gcp": {
+          "service": "Cloud Run worker pools",
+          "card": "cloud-expansion/background-work"
+        }
+      }
+    },
+    {
+      "id": "scheduled-job",
+      "kind": "job",
+      "local": {
+        "native": "the system scheduler",
+        "container": "a container started by the system scheduler",
+        "joined": "the same form on a joined computer"
+      },
+      "propose_when": [
+        "person",
+        "size",
+        "always-open",
+        "credential+requirement"
+      ],
+      "cost": [
+        "compute-time",
+        "requests"
+      ],
+      "leave_when": "the computer is on at that time",
+      "why": {
+        "ko": "같은 일을 두 번 해도 결과가 같아야 한다.",
+        "en": "Running twice must give the same result."
+      },
+      "clouds": {
+        "gcp": {
+          "service": "Cloud Scheduler + Cloud Run jobs",
+          "card": "cloud-expansion/background-work"
+        }
+      }
+    },
+    {
+      "id": "database-file",
+      "kind": "database",
+      "local": {
+        "native": "SQLite file",
+        "container": "SQLite file on a volume",
+        "joined": "SQLite file on that computer"
+      },
+      "propose_when": [
+        "person",
+        "size",
+        "credential+requirement"
+      ],
+      "cost": [
+        "storage",
+        "compute-time"
+      ],
+      "leave_when": "one program writes at a time",
+      "why": {
+        "ko": "여러 프로그램이 함께 쓰기 전까지 파일 하나가 가장 단순하다.",
+        "en": "One file is simplest until several programs write."
+      },
+      "clouds": {
+        "gcp": {
+          "service": "Cloud SQL for PostgreSQL",
+          "card": "cloud-expansion/database"
+        }
+      }
+    },
+    {
+      "id": "database-server",
+      "kind": "database",
+      "local": {
+        "native": "a PostgreSQL service on this computer",
+        "container": "PostgreSQL container",
+        "joined": "the same form on a joined computer"
+      },
+      "propose_when": [
+        "person",
+        "size",
+        "always-open",
+        "credential+requirement"
+      ],
+      "cost": [
+        "compute-time",
+        "storage"
+      ],
+      "leave_when": "a daily copy on one computer is enough",
+      "why": {
+        "ko": "표준 PostgreSQL이면 덤프 하나로 오간다.",
+        "en": "Standard PostgreSQL moves both ways with one dump."
+      },
+      "clouds": {
+        "gcp": {
+          "service": "Cloud SQL for PostgreSQL",
+          "card": "cloud-expansion/database"
+        }
+      }
+    },
+    {
+      "id": "files",
+      "kind": "files",
+      "local": {
+        "native": "a folder",
+        "container": "a volume",
+        "joined": "the same form on a joined computer"
+      },
+      "propose_when": [
+        "person",
+        "size",
+        "always-open",
+        "credential+requirement"
+      ],
+      "cost": [
+        "storage",
+        "traffic"
+      ],
+      "leave_when": "files and their copy fit on one disk",
+      "why": {
+        "ko": "영상은 저장보다 나가는 데이터가 더 든다.",
+        "en": "For video, traffic often costs more than storage."
+      },
+      "clouds": {
+        "gcp": {
+          "service": "Cloud Storage",
+          "card": "cloud-expansion/files"
+        }
+      }
+    },
+    {
+      "id": "queue",
+      "kind": "service",
+      "local": {
+        "native": "a table of tasks in the database",
+        "container": "a table of tasks in the database",
+        "joined": "the same form on a joined computer"
+      },
+      "propose_when": [
+        "person",
+        "size",
+        "credential+requirement"
+      ],
+      "cost": [
+        "requests",
+        "compute-time"
+      ],
+      "leave_when": "few tasks a day",
+      "why": {
+        "ko": "할 일 표 하나로 시작한다.",
+        "en": "Start with one table of tasks."
+      },
+      "clouds": {
+        "gcp": {
+          "service": "Cloud Tasks or Pub/Sub",
+          "card": "cloud-expansion/queue"
+        }
+      }
+    },
+    {
+      "id": "cache",
+      "kind": "service",
+      "local": {
+        "native": "memory of the process",
+        "container": "Redis container",
+        "joined": "the same form on a joined computer"
+      },
+      "propose_when": [
+        "person",
+        "size",
+        "credential+requirement"
+      ],
+      "cost": [
+        "compute-time"
+      ],
+      "leave_when": "the page is fast without it",
+      "why": {
+        "ko": "느린 질의를 먼저 고친다.",
+        "en": "Repair the slow query first."
+      },
+      "clouds": {
+        "gcp": {
+          "service": "Memorystore for Redis",
+          "card": "cloud-expansion/scaling"
+        }
+      }
+    },
+    {
+      "id": "sign-in",
+      "kind": "service",
+      "local": {
+        "native": "a proven sign-in library in the app",
+        "container": "a proven sign-in library in the app",
+        "joined": "the same form on a joined computer"
+      },
+      "propose_when": [
+        "person",
+        "size",
+        "credential+requirement"
+      ],
+      "cost": [
+        "requests"
+      ],
+      "leave_when": "a few known people",
+      "why": {
+        "ko": "로그인과 볼 권한은 다르다.",
+        "en": "Signing in is not the same as being allowed to see."
+      },
+      "clouds": {
+        "gcp": {
+          "service": "Identity Platform",
+          "card": "cloud-expansion/sign-in"
+        }
+      }
+    },
+    {
+      "id": "secrets",
+      "kind": "service",
+      "local": {
+        "native": "the Elanous vault",
+        "container": "the Elanous vault",
+        "joined": "the Elanous vault"
+      },
+      "propose_when": [
+        "person",
+        "credential+requirement"
+      ],
+      "cost": [
+        "requests"
+      ],
+      "leave_when": "nothing runs outside",
+      "why": {
+        "ko": "코드에는 이름만 적는다.",
+        "en": "Code holds names only."
+      },
+      "clouds": {
+        "gcp": {
+          "service": "Secret Manager",
+          "card": "cloud-expansion/secrets"
+        }
+      }
+    },
+    {
+      "id": "logs",
+      "kind": "service",
+      "local": {
+        "native": "a rotating file",
+        "container": "a rotating file on a volume",
+        "joined": "the same form on a joined computer"
+      },
+      "propose_when": [
+        "person",
+        "size",
+        "always-open",
+        "credential+requirement"
+      ],
+      "cost": [
+        "storage"
+      ],
+      "leave_when": "a file is enough to find a fault",
+      "why": {
+        "ko": "본문과 개인 정보는 남기지 않는다.",
+        "en": "Never log bodies or personal data."
+      },
+      "clouds": {
+        "gcp": {
+          "service": "Cloud Logging and Cloud Monitoring",
+          "card": "cloud-expansion/logs"
+        }
+      }
+    },
+    {
+      "id": "backup",
+      "kind": "service",
+      "local": {
+        "native": "a daily copy on another disk",
+        "container": "a daily copy of the volume",
+        "joined": "a daily copy on the other computer"
+      },
+      "propose_when": [
+        "person",
+        "size",
+        "credential+requirement"
+      ],
+      "cost": [
+        "storage",
+        "traffic"
+      ],
+      "leave_when": "a day may be lost",
+      "why": {
+        "ko": "되살려 본 적 없는 백업은 백업이 아니다.",
+        "en": "A copy that was never restored is not a backup."
+      },
+      "clouds": {
+        "gcp": {
+          "service": "Cloud SQL backups and Cloud Storage",
+          "card": "cloud-expansion/backup-region"
+        }
+      }
+    },
+    {
+      "id": "address",
+      "kind": "service",
+      "local": {
+        "native": "the Elanous link address",
+        "container": "the Elanous link address",
+        "joined": "the Elanous link address"
+      },
+      "propose_when": [
+        "person",
+        "credential+requirement"
+      ],
+      "cost": [
+        "traffic",
+        "compute-time"
+      ],
+      "leave_when": "the link address is enough",
+      "why": {
+        "ko": "공유기 문을 열지 않는다.",
+        "en": "No port is opened at home."
+      },
+      "clouds": {
+        "gcp": {
+          "service": "Cloud Run address or an external load balancer",
+          "card": "cloud-expansion/address-network"
+        }
+      }
+    },
+    {
+      "id": "realtime",
+      "kind": "service",
+      "local": {
+        "native": "connections held by the app",
+        "container": "connections held by the app",
+        "joined": "the same form on a joined computer"
+      },
+      "propose_when": [
+        "person",
+        "size",
+        "credential+requirement"
+      ],
+      "cost": [
+        "compute-time",
+        "traffic"
+      ],
+      "leave_when": "a refresh every minute is enough",
+      "why": {
+        "ko": "끊기면 다시 잇고 빠진 소식을 받아야 한다.",
+        "en": "Reconnect and fetch what was missed."
+      },
+      "clouds": {
+        "gcp": {
+          "service": "Cloud Run WebSockets with a shared message service",
+          "card": "cloud-expansion/realtime"
+        }
+      }
+    }
+  ]
+}

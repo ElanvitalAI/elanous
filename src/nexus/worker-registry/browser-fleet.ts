@@ -106,10 +106,11 @@ function hasScreenshot(path: string | null, maxBytes: number, sha256?: string): 
 
 function localResult(rec: BrowserRunRecord, maxBytes: number): VisitResult {
   const ok = rec.ok && hasScreenshot(rec.screenshotPath, maxBytes);
+  const failureDetail = rec.card?.body ?? rec.friction.filter(f => !f.recovered).at(-1)?.detail;
   return {
     ok, workerId: rec.workerId, host: null, url: rec.requestedUrl,
     screenshotPath: ok ? rec.screenshotPath : null, overflow: rec.overflow,
-    summary: ok ? rec.textHead : rec.card?.body ?? 'The worker did not return a valid PNG screenshot.',
+    summary: ok ? rec.textHead : failureDetail ?? 'The worker did not return a valid PNG screenshot.',
   };
 }
 
@@ -156,9 +157,20 @@ export async function runBrowserFleet(opts: BrowserFleetOptions) {
     const id = `${job.id}-remote-${job.tried.size + 1}`;
     job.tried.add(host);
     job.result = { ...job.result, workerId: id, host, screenshotPath: null, summary: 'The worker failed.' };
-    try {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const attempt = (async () => {
       await adapter.spawn({ ...job.visit, id, host, fanout: runId, goal: job.visit.goal?.trim() || `Read ${job.visit.url}` });
-      const collected = await adapter.collect(id);
+      return await adapter.collect(id);
+    })();
+    void attempt.catch(() => undefined);
+    try {
+      const timeout = new Promise<never>((_, reject) => {
+        // Bound a hung remote attempt so its queue slot can be released.
+        timer = setTimeout(() => {
+          reject(new Error(`Browser job timed out after ${fleet.actorTimeoutMs} ms.`));
+        }, fleet.actorTimeoutMs);
+      });
+      const collected = await Promise.race([attempt, timeout]);
       const screenshot = collected.artifacts?.find(artifact =>
         hasScreenshot(artifact.path, fleet.maxScreenshotBytes, artifact.sha256))?.path ?? null;
       job.result = {
@@ -167,8 +179,11 @@ export async function runBrowserFleet(opts: BrowserFleetOptions) {
         summary: collected.ok && !screenshot ? 'The worker did not return a valid PNG screenshot.' : collected.summary,
       };
     } catch (error) {
-      await adapter.stop(id, 'Worker attempt failed').catch(() => undefined);
-      job.result.summary = error instanceof Error ? error.message : String(error);
+      const reason = error instanceof Error ? error.message : String(error);
+      await adapter.stop(id, reason).catch(() => undefined);
+      job.result.summary = reason;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
     if (!job.result.ok && !job.result.stopped) {
       autopsies.push({ workerId: id, host, url: job.visit.url, reason: job.result.summary });

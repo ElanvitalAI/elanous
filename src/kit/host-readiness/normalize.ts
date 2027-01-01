@@ -5,14 +5,18 @@ import { CODEX_LEASE_REMOTE_DIR, nativeCopyUse } from '../../secret/codex-cli-mi
 import { findActiveLease, leaseTargetKey, readLeaseRecords, secretLeaseStorePath } from '../../secret/lease-store.js';
 import { DEFAULT_SEAT_STATE_SEGMENTS } from '../resource-facts/defaults.js';
 import { effectiveTags, loadHostTagSchema, matchesSelector } from '../resource-facts/host-tags.js';
+import { CODEX_ONLY_TAG } from '../resource-facts/codex-only-host.js';
 import { isSpotFact } from '../resource-facts/spot-fact.js';
 import type { HostFact } from '../resource-facts/types.js';
 import type { HostSweepResult, SshPort } from './live.js';
 import { checkoutScript, type ReadinessPolicy } from './index.js';
 import { refreshMainCopy } from './main-copy.js';
 import { isWindowsHost } from './windows.js';
+import { workMoveShell } from './work-move.js';
+import { hostPath, hostPathShell } from '../../worker/host-layout.js';
+import { serverBunPolicy, serverBunShell } from '../server-bun/index.js';
 
-export type Repair = 'main-copy' | 'fixed-kit' | 'spot-kit' | 'brain-auth' | 'brain-copy-cleanup';
+export type Repair = 'server-bun' | 'main-copy' | 'fixed-kit' | 'spot-kit' | 'brain-auth' | 'brain-copy-cleanup' | 'clean-codex-mirror' | 'data-disk';
 export type Apply = (action: Repair, fact: HostFact, missing: string[]) => Promise<boolean>;
 
 export const usesRelay = isSpotFact;
@@ -32,7 +36,16 @@ export function brainProbe(h: HostFact): string {
   fi`;
 }
 
-export function repairs(h: HostFact, r: HostSweepResult, pulled = false): Repair[] {
+export function isCodexMirrorTarget(h: HostFact, pulled = false): boolean {
+  if (pulled || usesRelay(h)) return false;
+  const schema = loadHostTagSchema(), selector = schema.topics['codex-mirror']?.select;
+  if (!selector) return false;
+  return matchesSelector({
+    host: h.host, state: h.state ?? 'active', registryHealth: h.registryHealth ?? 'ready', tags: effectiveTags(h.tags ?? [], h.roles, schema),
+  }, selector + ' health:ready|health:onboarding|health:degraded', schema);
+}
+
+export function repairs(h: HostFact, r: HostSweepResult, pulled = false, gapChecks: readonly string[] = []): Repair[] {
   if (h.source !== 'ledger' || h.hq || h.state !== 'active'
     || !/^[a-z0-9][a-z0-9._-]*$/i.test(h.host) || isWindowsHost(h.tags)
     || (pulled ? r.outcome === 'unreachable' : !r.passed?.includes('ssh') || !r.passed.includes('tailnet'))) return [];
@@ -44,11 +57,13 @@ export function repairs(h: HostFact, r: HostSweepResult, pulled = false): Repair
   };
   const givenLogin = (query: string) => !!selector && matchesSelector(selectable, selector + query, schema);
   // Only a worker HQ gives its login to. A person's laptop in the ledger keeps its own file, whatever is on it.
-  if (givenLogin('') && !usesRelay(h) && r.brainCopyWatch && !r.brainCopyUsed && !r.mirrorFailure && r.brainAuth === 'ok'
+  // A server that gets the Codex loan only (the standby HQ) keeps its own file too.
+  if (givenLogin('') && !h.tags?.includes(CODEX_ONLY_TAG) && !usesRelay(h) && r.brainCopyWatch && !r.brainCopyUsed && !r.mirrorFailure && r.brainAuth === 'ok'
     && r.passed?.includes('codex_mirror') && r.passed?.includes('brain_login')) {
     actions.push('brain-copy-cleanup');
   }
   if (!h.paid || !h.paidApproved || !h.tags?.some(t => ['billing:fixed', 'billing:spot', 'billing:ondemand'].includes(t))) return actions;
+  if (r.failed.includes('server_bun')) actions.push('server-bun');
   if (r.mainOld) actions.push('main-copy');
   if (usesRelay(h) && (r.checks.some(c => !c.ok && ['node_modules', 'gate_mirror'].includes(c.id))
     || ['data_disk', 'root_scratch'].every(id => r.checks.some(c => !c.ok && c.id === id)))) actions.push('spot-kit');
@@ -59,16 +74,72 @@ export function repairs(h: HostFact, r: HostSweepResult, pulled = false): Repair
   if (usesRelay(h) && missingSpotScratch && !actions.includes('spot-kit')) actions.push('spot-kit');
   const restoreModules = !usesRelay(h) && r.passed?.includes('work_tree') && r.failed.includes('node_modules');
   if (restoreModules || r.checks.some(c => !c.ok && ['work_tree', 'repo', 'git_identity', 'gate_runtime'].includes(c.id))) actions.push('fixed-kit');
+  const mirrorTarget = isCodexMirrorTarget(h, pulled);
+  if (r.mirrorFailure && !mirrorTarget) actions.push('clean-codex-mirror');
+  if ((gapChecks.includes('data_disk') && r.checks.some(c => !c.ok && c.id === 'data_disk')) || (r.workLeft && !usesRelay(h))) actions.push('data-disk');
   if (pulled) return actions; // A lease-bound brain never receives a mirrored login.
   // The same role authorization as periodic mirror push, including newly enrolled workers.
-  if (r.brainAuth === 'missing' && givenLogin(' health:ready|health:onboarding|health:degraded')) actions.push('brain-auth');
+  if (r.brainAuth === 'missing' && mirrorTarget) actions.push('brain-auth');
   return actions;
+}
+
+function dataDiskRepairScript(dataMount: string): string {
+  if (!/^\/[A-Za-z0-9._@/-]*$/u.test(dataMount) || dataMount.split('/').includes('..')) throw new Error('Invalid data_mount');
+  const mount = `'${dataMount.replaceAll("'", "'\\''")}'`;
+  return [
+    'set -e',
+    workMoveShell(),
+    `M=${mount}`,
+    'ROOT_DEV=$(dev /)',
+    'DATA_DEV=$(dev "$M")',
+    '[ -n "$DATA_DEV" ] && [ "$DATA_DEV" != "$ROOT_DEV" ] && [ -d "$M" ] && [ -w "$M" ] || exit 1',
+    'TARGET="$M/fleet-work"',
+    'mkdir -p "$TARGET"',
+    'one_at_a_time || exit 1',
+    `FW=${hostPathShell(hostPath('work', { owner: 'fleet' }))}`,
+    'if [ -L "$FW" ]; then',
+    '  [ "$(dev "$FW")" = "$DATA_DEV" ] || exit 1',
+    'elif [ -e "$FW" ]; then',
+    '  [ -d "$FW" ] || exit 1',
+    '  if [ "$(dev "$FW")" != "$DATA_DEV" ]; then',
+    // A name that is in both folders is for a person: nothing is moved.
+    '    RELS=$(cd "$FW" && find . -mindepth 1 | sed \'s|^\\./||\')',
+    '    while IFS= read -r rel; do',
+    '      [ -n "$rel" ] || continue',
+    '      src="$FW/$rel"',
+    '      dst="$TARGET/$rel"',
+    '      if [ -d "$src" ] && [ ! -L "$src" ]; then',
+    '        [ ! -e "$dst" ] && [ ! -L "$dst" ] || { [ -d "$dst" ] && [ ! -L "$dst" ]; } || exit 1',
+    '      else',
+    '        [ ! -e "$dst" ] && [ ! -L "$dst" ] || exit 1',
+    '      fi',
+    '    done <<EOF',
+    '$RELS',
+    'EOF',
+    // Work that runs in it, or no room for it: it stays where it is and works on.
+    '    if in_use "$(cd "$FW" && pwd -P)"; then keep "$FW" "a running program still uses it"; exit 1; fi',
+    '    if ! fits "$FW"; then keep "$FW" "the data disk has no room for it"; exit 1; fi',
+    '    OLD="$FW.moving-$(date +%s)"',
+    '    [ ! -e "$OLD" ] && mv "$FW" "$OLD"',
+    '    rm -f "$FW.why"',
+    '    ln -s "$TARGET" "$FW"',
+    // A program that made the folder anew between the two steps: the link then lies inside it. The next pass moves that one too.
+    '    if [ ! -L "$FW" ]; then rm -f "$FW/fleet-work"; exit 1; fi',
+    '  fi',
+    'else',
+    '  ln -s "$TARGET" "$FW"',
+    'fi',
+    'finish_all',
+  ].join('\n');
 }
 
 export function liveApply(policy: ReadinessPolicy, ssh: SshPort, toolsHome = homedir(), stateRoot?: string,
   pushMirror?: (host: string) => { rc: number }): Apply {
   return async (action, fact, missing) => {
     const host = fact.host;
+    if (action === 'data-disk') {
+      return (await ssh(host, dataDiskRepairScript(policy.dataMount ?? '/data'), policy.sweep.probeTimeoutS * 1000)).status === 0;
+    }
     if (action === 'brain-copy-cleanup') {
       if (stateRoot) {
         const ledgerPath = secretLeaseStorePath(stateRoot);
@@ -117,6 +188,10 @@ node -e '
 ' 2>/dev/null`;
       return (await ssh(host, script, policy.sweep.probeTimeoutS * 1000)).status === 0;
     }
+    if (action === 'server-bun') {
+      // Only the official file with the sum HQ holds can take the place of the live one.
+      return (await ssh(host, serverBunShell(serverBunPolicy()), policy.sweep.probeTimeoutS * 1000)).status === 0;
+    }
     if (action === 'main-copy') return refreshMainCopy(host, ssh, policy.sweep.probeTimeoutS * 1000);
     if (action === 'spot-kit') {
       const spot = await import('../../res-graphs/spot-workers.js');
@@ -131,7 +206,44 @@ node -e '
       }
       if (pushMirror) return pushMirror(host).rc === 0;
       const mirror = await import('../../../graphs/loop-agents/guardian/nodes/codex-mirror.js');
-      return mirror.liveDeps().push(host).rc === 0;
+      return mirror.liveDeps().push(host, !!fact.tags?.includes(CODEX_ONLY_TAG)).rc === 0;
+    }
+    if (action === 'clean-codex-mirror') {
+      const clean = `node -e '
+        const fs=require("node:fs"),path=require("node:path"),dir=path.join(process.env.HOME||"","${CODEX_LEASE_REMOTE_DIR}");
+        const file=path.join(dir,"auth.json");
+        const removeUnusableStore=()=>{
+          fs.rmSync(path.join(dir,"codex-default"),{recursive:true,force:true});
+          fs.rmSync(path.join(dir,"codex-accounts"),{recursive:true,force:true});
+          fs.rmSync(file,{force:true});
+        };
+        if(fs.existsSync(file)){
+          let s;
+          try{s=JSON.parse(fs.readFileSync(file,"utf8"));}catch{removeUnusableStore();process.exit(0);}
+            if(s&&typeof s==="object"&&s.providers&&typeof s.providers==="object"){
+              if(!Object.hasOwn(s.providers,"openai-codex")) fs.rmSync(path.join(dir,"codex-default"),{recursive:true,force:true});
+              for(const [k,p] of Object.entries(s.providers)){
+                if(k!=="openai-codex"&&!k.startsWith("openai-codex:"))continue;
+                const account=k==="openai-codex"?"":k.slice("openai-codex:".length);
+                if(account&&!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(account))continue;
+                const home=account?path.join(dir,"codex-accounts",account):path.join(dir,"codex-default");
+                let valid=false;
+                try{
+                  const t=p.tokens,lease=p.lease,cli=JSON.parse(fs.readFileSync(path.join(home,"auth.json"),"utf8"));
+                  valid=!!t&&Number.isFinite(t.expiresAt)&&t.expiresAt>Date.now()&&!t.refreshToken&&!t.refresh_token
+                    &&typeof t.accessToken==="string"&&!!t.accessToken&&(!p.codexHome||p.codexHome===home)
+                    &&(!lease||(lease.kind==="oauth"&&lease.provider==="codex"&&typeof lease.leaseId==="string"&&!!lease.leaseId
+                      &&typeof lease.owner==="string"&&Number.isFinite(lease.issuedAt)&&Number.isFinite(lease.expiresAt)&&lease.expiresAt>Date.now()&&lease.revokedAt===undefined))
+                    &&cli.auth_mode==="chatgpt"&&!cli.OPENAI_API_KEY&&!cli.tokens?.refresh_token&&!cli.tokens?.refreshToken&&cli.tokens?.access_token===t.accessToken;
+                }catch{}
+                if(!valid){fs.rmSync(home,{recursive:true,force:true});delete s.providers[k];}
+              }
+              if(Object.keys(s.providers).length){const t=file+"."+process.pid+".tmp";fs.writeFileSync(t,JSON.stringify(s),{mode:0o600});fs.renameSync(t,file);}
+              else fs.rmSync(file,{force:true});
+            }else removeUnusableStore();
+        }else removeUnusableStore();
+      '`;
+      return (await ssh(host, clean, policy.sweep.probeTimeoutS * 1000)).status === 0;
     }
     const spot = await import('../../res-graphs/spot-workers.js');
     const identity = spot.loadSpotPolicy().onboard.gitIdentity;
@@ -163,7 +275,7 @@ fi`);
       const target = remoteHomePath(remoteRepo);
       script.push(checkoutScript(policy.repoPaths), `if [ -z "$R" ] && [ ! -e ${target} ]; then`, `mkdir -p "$(dirname ${target})"`,
         fleetCheckoutScript({ ...fleet, placement: { ...fleet.placement, remoteRepo } }),
-        'bun install --frozen-lockfile', 'fi');
+        'bun install --frozen-lockfile', 'did_install=1', 'fi');
       if (missing.includes('work_tree')) {
         const originUrl = shellQuote(fleet.placement.repoUrl);
         script.push(checkoutScript(policy.repoPaths),
@@ -171,9 +283,10 @@ fi`);
           `  git -C "$R" remote set-url origin ${originUrl} 2>/dev/null || git -C "$R" remote add origin ${originUrl}`,
           'fi');
       }
-    } else if (!usesRelay(fact) && missing.includes('node_modules')) {
+    }
+    if (!usesRelay(fact) && missing.includes('node_modules')) {
       // Repair the same existing checkout the probe selected. Spot catchup owns relay dependencies.
-      script.push(checkoutScript(policy.repoPaths), '[ -n "$R" ]', 'cd "$R"', 'bun install --frozen-lockfile');
+      script.push('if [ "${did_install:-}" != 1 ]; then', checkoutScript(policy.repoPaths), '[ -n "$R" ]', 'cd "$R"', 'bun install --frozen-lockfile', 'fi');
     }
     return (await ssh(host, script.join('\n'), policy.sweep.probeTimeoutS * 1000)).status === 0;
   };

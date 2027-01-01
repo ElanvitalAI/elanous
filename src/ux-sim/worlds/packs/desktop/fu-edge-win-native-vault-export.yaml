@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: fu-edge-win-native-vault-export
+    module: src/ux-sim/sim-world/desktop/fu-edge-win-native-vault-export.ts

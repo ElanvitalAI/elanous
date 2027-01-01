@@ -101,6 +101,7 @@ import {
   resolve as pathResolve,
 } from 'node:path';
 import { rotatedCodexChild, rotatedCodexChildEnv } from '../oauth/codex-account-store.js';
+import { customerCliEnv } from '../kit/customer-cli-env.js';
 
 // ─── Module-scope helpers · 3.B.2c ─────────────────────────────────
 
@@ -988,13 +989,14 @@ export class CodexAppServerAgent {
       const codexBinary = this.codexBinary ?? resolvePreferredCodexBinary();
       const cwd = this.cwd ?? process.cwd();
       const rotated = rotatedCodexChild(childEnv);
-      const spawnEnv = { ...rotated.env, ...(this.env ?? {}) };
+      const spawnEnv = customerCliEnv({ ...childEnv, ...rotated.env, ...(this.env ?? {}) }, 'codex');
       // The caller's own home wins over the chosen account, so then only that home can say whose login this is.
       const home = spawnEnv.CODEX_HOME ?? childEnv.CODEX_HOME;
       this.childLogin = { account: rotated.env.CODEX_HOME && home !== rotated.env.CODEX_HOME ? null : rotated.account, home };
       const spawnOpts: SpawnCodexAppServerOpts = {
         cwd,
         env: spawnEnv,
+        inheritParentEnv: false,
         codexBinary,
         codexArgs: this.codexArgs,
         remoteSocketPath: this.remoteSocketPath,
@@ -1360,10 +1362,10 @@ export class CodexAppServerAgent {
     this.currentDaemonSessions.add(sessionId);
     if (this.remoteSocketPath && !this.remoteTuiChild) {
       const explicitEnv = this.env ?? {};
-      const tuiEnv = {
+      const tuiEnv = customerCliEnv({
         ...rotatedCodexChildEnv({ ...process.env, ...explicitEnv }),
         ...explicitEnv,
-      };
+      }, 'codex') as Record<string, string>;
       const spawnRemoteTui = this._remoteTuiSpawnForTesting ?? spawnCodexRemoteTui;
       this.remoteTuiChild = spawnRemoteTui({
         codexBinary: this.codexBinary ?? resolvePreferredCodexBinary(),

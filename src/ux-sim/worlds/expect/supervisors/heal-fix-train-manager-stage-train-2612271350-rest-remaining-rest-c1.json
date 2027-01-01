@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-TRAIN-MANAGER-STAGE-TRAIN-2612271350-REST-REMAINING-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Both the transient intake replay and the real train conflict replay check PR 201 backoff, expiry, retry, supervisor diagnostics and all 67 cars proceeding."
+    }
+  }
+}

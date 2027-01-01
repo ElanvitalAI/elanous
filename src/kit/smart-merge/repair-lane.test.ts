@@ -13,6 +13,14 @@ import { GitWorld } from './fixture.js';
 import { appendLedger, isChurnRow, type LedgerRow } from '../../land-graph/land-graph.js';
 import { repairRun } from '../../land-graph/repair-run.js';
 
+test('repair selection does not count a persisted semantic conflict as a new refusal', () => {
+  const now = Date.parse('2026-12-01T01:00:00.000Z');
+  const row = { at: '2026-12-01T00:30:00.000Z', pr: 71, head: 'h71', event: 'smart-merge', result: 'semantic-conflict' };
+  const options = { prs: [{ number: 71, head: 'h71', branch: 'b71' }], policy: P, nowMs: now, triage: [], repairRows: [], behind: () => 0 };
+  expect(selectTargets({ ...options, landRows: [row, { ...row, persist: true }] }).targets).toEqual([]);
+  expect(selectTargets({ ...options, landRows: [row, { ...row, at: '2026-12-01T00:31:00.000Z' }] }).targets[0]?.refusals).toBe(2);
+});
+
 // 출처: #41190 scene literals (independent of policy.yaml)
 const P: RepairPolicy = { refusalsMin: 2, refusalsMinByClass: {}, windowH: 2, staleBehind: 300, perTickMax: 3, maxFailures: 3, takeMain: [], mainDeletionWins: [], mainWinsKeys: {}, generators: [], fix: [], reworkOwnerFallback: 'DSP', parallel: 2, focusedRoute: 'test-run', landWaitAlarmPerCap: 3 };
 const NOW = Date.parse('2026-12-01T01:00:00.000Z');
@@ -232,12 +240,48 @@ describe('④ wake dedupe · ⑤ downstream line', () => {
   });
 });
 
+  test('decision ratchet refusals never enter merge repair even when stale', () => {
+    const prs = [1, 2, 3].map(number => ({ number, head: `h${number}`, branch: `b${number}` }));
+    const landRows = [
+      { at: at(1), pr: 1, head: 'h1', event: 'decision', action: 'refuse', cls: 'ratchet-preflight' },
+      { at: at(1), pr: 2, head: 'h2', event: 'decision', action: 'skip', cls: 'ratchet-preflight' },
+      { at: at(1), pr: 3, head: 'h3', event: 'decision', action: 'hold', cls: 'ratchet-preflight' },
+    ];
+    const out = selectTargets({ prs, policy: P, nowMs: NOW, landRows, triage: [], repairRows: [], behind: () => 400 });
+    expect(out.targets.map(t => t.pr)).toEqual([3]);
+  });
+
   test('ratchet refusal excludes exact real head even when stale or conflict triaged, not a new head or synthetic row', () => {
   const prs = [1, 2, 3, 4].map(number => ({ number, head: `h${number}`, branch: `b${number}` }));
   const row = (pr: number, head: string, synthetic = false) => ({ at: at(1), pr, head, event: 'refused', cls: 'ratchet-preflight', synthetic });
   const out = selectTargets({ prs, policy: P, nowMs: NOW, landRows: [row(1, 'h1'), row(2, 'old'), row(3, 'h3', true)],
     triage: [{ pr: 1, head: 'h1', cls: 'incident', why: 'merge-conflict' }], repairRows: [], behind: () => 400 });
   expect(out.targets.map(t => t.pr)).toEqual([2, 3, 4]);
+});
+
+test('repair orders decision refusals by their first occurrence, not by PR number', () => {
+  const policy = { ...P, refusalsMinByClass: { 'merge-conflict': 1 } };
+  const landRows = [
+    { at: at(10), pr: 1, head: 'h1', event: 'decision', action: 'refuse', cls: 'merge-conflict', why: 'conflict' },
+    { at: at(40), pr: 2, head: 'h2', event: 'decision', action: 'refuse', cls: 'merge-conflict', why: 'conflict' },
+  ];
+  const result = selectTargets({ prs: [1, 2].map(n => ({ number: n, head: `h${n}`, branch: `b${n}` })), policy, nowMs: NOW, landRows, triage: [], repairRows: [], behind: () => 0 });
+  expect(result.targets.map(t => [t.pr, t.since])).toEqual([[2, '2026-12-01T00:20:00.000Z'], [1, '2026-12-01T00:50:00.000Z']]);
+});
+
+test('repair targets count decision refusals once per head and reason', () => {
+  const row = { at: at(1), pr: 1, head: 'h1', event: 'decision', action: 'refuse', cls: 'merge-conflict', why: 'first' };
+  const out = selectTargets({ prs: [{ number: 1, head: 'h1', branch: 'b1' }], policy: P, nowMs: NOW,
+    landRows: [row, row, { ...row, action: 'skip', why: 'second' }], triage: [], repairRows: [], behind: () => 0 });
+  expect(out.targets.map(t => [t.pr, t.refusals])).toEqual([[1, 2]]);
+});
+
+test('ratchet decision excludes its exact head from the main merge repair lane', () => {
+  const prs = [{ number: 1, head: 'h1', branch: 'b1' }, { number: 2, head: 'h2', branch: 'b2' }];
+  const out = selectTargets({ prs, policy: P, nowMs: NOW,
+    landRows: [{ at: at(1), pr: 1, head: 'h1', event: 'decision', action: 'refuse', cls: 'ratchet-preflight' }],
+    triage: [{ pr: 1, head: 'h1', cls: 'incident', why: 'merge-conflict' }], repairRows: [], behind: () => 400 });
+  expect(out.targets.map(t => t.pr)).toEqual([2]);
 });
 
 describe('REPAIR-LANE-SEMANTIC-CACHE-INVALIDATE (Axis 1 registry list_keys settled + Axis 2 engineHash cache invalidation)', () => {

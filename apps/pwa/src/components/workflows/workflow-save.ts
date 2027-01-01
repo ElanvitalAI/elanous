@@ -49,7 +49,7 @@ export function workflowSaveErrorText(error: unknown): string {
     ? (body as { reason: string }).reason : '';
   const issues = body && typeof body === 'object' && 'validation' in body
     ? ((body as { validation?: { issues?: Array<{ message?: string }> } }).validation?.issues ?? []) : [];
-  if (status === 401 || status === 403) return '저장 권한이 없습니다. 설정에서 연결 토큰을 확인해 주세요.';
+  if (status === 401 || status === 403) return '이 기기에는 저장할 권한이 없어요. 컴퓨터의 엘라누스에서 설정 → 휴대폰을 열어 이 기기를 다시 연결해 주세요.';
   if (status === 409 && body && typeof body === 'object' && 'error' in body && body.error === 'readonly_workflow') {
     return '읽기 전용 워크플로는 덮어쓸 수 없습니다. 사본으로 열어 주세요.';
   }

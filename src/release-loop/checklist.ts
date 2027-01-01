@@ -1,6 +1,9 @@
+import { simWorldScenes, simWorldNames } from '../kit/requirement-judge/sim-evidence-scenes.js';
+import { contractRowDevice, contractSceneNames } from '../kit/goal-contract/door-address.js';
 import { claimsFromHistory } from '../kit/cell-busy/index.js';
 import { isDeepStrictEqual } from 'node:util';
 import { parseGoalContract, type GoalContract } from '../kit/goal-contract/index.js';
+import { contractMark, dropUnprovenRed, redBeforeNote, withoutRedBefore } from '../kit/goal-contract/red-before.js';
 import { contractRowsState, copiedRowLine, copiedRows, type CopiedRow } from '../kit/goal-contract/copied-rows.js';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -24,6 +27,7 @@ import { assertNotTestWritingOps } from '../instance/test-write-guard.js';
 import type { CellOrigin, DoneProof } from '../kit/principles-lint/index.js';
 import { normalizeCellDataPointer, validateCellDataPointer, type CellDataPointer } from '../kit/cell-data-pointer/index.js';
 import { principlesDoor } from '../kit/principles-lint/live.js';
+import { countRefusal, machineCard, noteRefusal, recordRefusal, sensitiveCell } from './machine-cells.js';
 import { checkAssignDoor, isNeverWork, isVacancy, liveAssignPolicy, liveCoordinator, recordAssign, type AssignRequest } from '../kit/stage-ledger/assign.js';
 import { fixtureMarkerMatch, type FixtureMarkers } from '../kit/work-pull/policy.js';
 export { parseTargetPathHintLine } from './checklist-target-path-hint.js';
@@ -80,6 +84,8 @@ export interface ChecklistItem {
   dataPointer?: CellDataPointer;
   /** Where the cell came from — the original request wording or the origin message id. */
   source?: string;
+  /** Who made the cell: the name of the machine, or `hand:<seat>`. Written once, when the cell is made; it goes along to every later board. */
+  maker?: string;
   disposition?: ChecklistDisposition;
   kind?: ChecklistKind;
   /** Whether the seat dispatcher should launch a coding task. Missing in old rows means code. */
@@ -242,8 +248,8 @@ export function evidenceFallbackNote(resolution: EvidenceCommandResolution): str
 
 /** A checklist item as a judge reads it — the judge butler's first read and its re-read before signing share this one shape,
  *  so the stored doneProof travels with the cell (JUDGE-EVIDENCE-ACCEPT-SIM-RUN). */
-export function judgeCellInput(i: ChecklistItem, writerSeat?: string) {
-  return { id: i.id, title: i.title, status: i.status, contract: i.contract, ...(contractRowsState(i, [i]).state === 'empty' ? { noRows: true } : {}), doneProof: i.doneProof, ...(i.owner ? { owner: i.owner } : {}), evidence: i.evidence ?? '', ...(i.doneCriterion !== undefined ? { doneCriterion: i.doneCriterion } : {}), ...(i.source !== undefined ? { source: i.source } : {}), ...(i.body !== undefined ? { body: i.body } : {}), updatedAt: i.updatedAt, updatedBy: i.updatedBy, ...(writerSeat ? { writerSeat } : {}) };
+export function judgeCellInput(i: ChecklistItem, writerSeat?: string, marks?: store.JudgeHistoryMark | 'unread') {
+  return { id: i.id, title: i.title, status: i.status, contract: i.contract, ...(contractRowsState(i, [i]).state === 'empty' ? { noRows: true } : {}), doneProof: i.doneProof, ...(i.owner ? { owner: i.owner } : {}), evidence: i.evidence ?? '', ...(i.doneCriterion !== undefined ? { doneCriterion: i.doneCriterion } : {}), ...(i.source !== undefined ? { source: i.source } : {}), ...(i.body !== undefined ? { body: i.body } : {}), updatedAt: i.updatedAt, updatedBy: i.updatedBy, ...(writerSeat ? { writerSeat } : {}), ...(marks === 'unread' ? { historyUnread: true as const } : { ...(marks?.takenBack ? { takenBack: marks.takenBack } : {}), ...(marks?.opReading ? { opReading: marks.opReading } : {}) }) };
 }
 
 /** Test runs (bun test · tsc · pregate) — the seat host refuses to execute these locally. */
@@ -303,11 +309,11 @@ function federationOwnerSeats(): ReadonlySet<string> {
     if (read.status === 'ready') for (const entry of read.registry.seats) seats.add(entry.address);
   } catch { /* an unreadable registry declares nothing */ }
   try {
-    const { effectiveInstanceRoot, prodInstanceRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
+    const { effectiveInstanceRoot, isOperatingHouse } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
     const { readWorkspaceFile, dynamicHandSeatIds } = require('../els/workspace-config.js') as typeof import('../els/workspace-config.js');
     const root = effectiveInstanceRoot();
     // The test universe never reads the operator's HOME declaration (same rule as seat-mail trust).
-    const decl = readWorkspaceFile(process.cwd(), root === prodInstanceRoot() ? homedir() : root);
+    const decl = readWorkspaceFile(process.cwd(), isOperatingHouse(root) ? homedir() : root);
     if (decl.path && decl.config) {
       for (const id of Object.keys(decl.config.seats)) seats.add(id.toUpperCase());
       for (const space of Object.values(decl.config.spaces)) for (const id of space.seats) seats.add(id.toUpperCase());
@@ -321,10 +327,10 @@ function federationOwnerSeats(): ReadonlySet<string> {
 /** A hand id matching the federation's `dynamic.hands.match` globs is a declared seat even before the next export. */
 function federationDynamicHand(seat: string): boolean {
   try {
-    const { effectiveInstanceRoot, prodInstanceRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
+    const { effectiveInstanceRoot, isOperatingHouse } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
     const { readWorkspaceFile, isDynamicHandSeat } = require('../els/workspace-config.js') as typeof import('../els/workspace-config.js');
     const root = effectiveInstanceRoot();
-    const decl = readWorkspaceFile(process.cwd(), root === prodInstanceRoot() ? homedir() : root);
+    const decl = readWorkspaceFile(process.cwd(), isOperatingHouse(root) ? homedir() : root);
     return !!(decl.path && decl.config && isDynamicHandSeat(decl.config, seat));
   } catch { return false; }
 }
@@ -513,9 +519,9 @@ function guardHandPush(
   if (item.status !== 'yellow' || isNeverWork(item)) return;
   const { loadFederationLadder } = require('../msg/hand-raise-ladder.js') as typeof import('../msg/hand-raise-ladder.js');
   const { poolHands } = require('../seat/hand-pool.js') as typeof import('../seat/hand-pool.js');
-  const { effectiveInstanceRoot, prodInstanceRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
+  const { effectiveInstanceRoot, isOperatingHouse } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
   const root = effectiveInstanceRoot();
-  const ladder = loadFederationLadder({ home: root === prodInstanceRoot() ? homedir() : root });
+  const ladder = loadFederationLadder({ home: isOperatingHouse(root) ? homedir() : root });
   const seat = owner.split('/')[0]!;
   if (!poolHands(new Set([seat]), ladder).length) return;
   const holder = findActiveWipConflict(seat, data.version, item.id, data, readVersion, {
@@ -618,6 +624,11 @@ export function renamedCell(id: string, root?: string): store.FeatureRenameRecor
 /** JUDGE-GREEN-PR-BINDING-LEGACY: evidence writes ⊕ the seats that held each cell, every release (one ledger read). */
 export function checklistTrails(ids: readonly string[], root?: string): ReturnType<typeof store.trails> {
   return store.trails(ids, root);
+}
+
+/** Batch-read across all versions: latest take-back and OP evidence reading per cell. */
+export function judgeHistoryMarks(ids: readonly string[], root?: string): ReturnType<typeof store.judgeHistoryMarks> {
+  return store.judgeHistoryMarks(ids, root);
 }
 
 /** Status events in the requested window; other ledger fields never become status changes. */
@@ -882,7 +893,7 @@ function assertNoOuterWhitespaceCellId(id: string): void {
 
 export type ChecklistAddInput = { id: string; title: string; refs?: string[]; owner?: string; kind?: ChecklistKind; dispatchKind?: ChecklistDispatchKind; nature?: Readonly<Record<string, boolean>>; priority?: ChecklistItem['priority']; predecessors?: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean; reserve?: boolean; body?: string; doneCriterion?: string; doneProof?: DoneProof; contract?: GoalContract; dataPointer?: CellDataPointer; source?: string; disposition?: ChecklistDisposition;
   /** PRINCIPLES-LINT — who writes the cell. A generator names itself and the cell's purpose (edge-fu · e4-paper are refused
-   *  at the cell door); absent = a hand at the CLI. Not stored: it is the door's input. */
+   *  at the cell door); absent = nobody said so. The cell keeps the name as `maker`. */
   origin?: CellOrigin;
   /** GOAL-CONTRACT-AT-REGISTRATION — the writer's security4 DECLARATION for a contract drafted at the door (never inferred) · not stored */
   security4?: 'none' | 'secret' | 'authz' | 'exec-approval' | 'data-loss' | 'unknown' };
@@ -899,6 +910,11 @@ export function requireChecklistContract(raw: unknown, deviceRegistered?: (devic
   const result = parseGoalContract(raw);
   if ('error' in result) throw new CliUserError(result.error, 'Supply goal-contract@1 YAML with --contract <file>');
   return settleExistingDevice(result.value, deviceRegistered);
+}
+
+/** The contract the board holds after a write: parsed, with this cell's scene under the address where it is registered now. */
+export function contractAsWritten(raw: unknown, id: string): GoalContract {
+  return requireChecklistContract(contractRowDevice(contractSceneNames(contractRowDevice(requireChecklistContract(raw)), id, simWorldScenes, simWorldNames())));
 }
 
 /** JUDGE-C0-BUILD-SIM-DEVICE-UNSETTLEABLE (대표 OP 12-12 정본): the door never writes «build sim device <d>» as unbuilt work when <d>'s
@@ -937,7 +953,7 @@ export function cellDoor(input: Pick<ChecklistAddInput, 'id' | 'owner' | 'kind' 
   const stages = op === 'set' ? ['cell-door', 'cell-set'] as const
     : input.disposition === 'block' && !input.contract && !doneProof ? ['cell-door'] as const
     : ['cell-door', 'cell-add'] as const;
-  principlesDoor(stages, { subject: 'cell', id: input.id, contract: input.contract, doneCriterion: input.doneCriterion, existingCard: input.existingCard, targetPaths: parseChecklistTargetPaths(input.title), goalText: [input.title, input.body, input.doneCriterion].filter(Boolean).join('\n'), ...(input.owner !== undefined ? { owner: input.owner } : {}), ...(input.kind !== undefined ? { kind: input.kind } : {}),
+  principlesDoor(stages, { subject: 'cell', id: input.id, contract: input.contract, doneCriterion: input.doneCriterion, existingCard: input.existingCard, targetPaths: parseChecklistTargetPaths(input.title), body: input.body, goalText: [input.title, input.body, input.doneCriterion].filter(Boolean).join('\n'), ...(input.owner !== undefined ? { owner: input.owner } : {}), ...(input.kind !== undefined ? { kind: input.kind } : {}),
     ...(input.dispatchKind !== undefined ? { dispatchKind: input.dispatchKind } : {}), ...(doneProof ? { doneProof } : {}), ...(input.origin ? { origin: input.origin } : {}) });
 }
 
@@ -991,6 +1007,9 @@ function contractCompletion(contract: GoalContract): { doneCriterion: string; do
   };
 }
 
+/** «unnamed» = a writer in the code that did not say who it is: it shows in `checklist makers` and is given a name there. */
+const makerOf = (origin: CellOrigin | undefined, by: string): string => origin?.by === 'generator' ? origin.generator : `${origin ? 'hand' : 'unnamed'}:${by}`;
+
 function buildAddedItem(input: ChecklistAddInput, refs: string[] | undefined, by: string, at: string): ChecklistItem {
   const parsed = input.contract === undefined ? undefined : parseGoalContract(input.contract);
   const complete = parsed && 'value' in parsed && !parsed.legacy && !parsed.incomplete?.length;
@@ -998,11 +1017,11 @@ function buildAddedItem(input: ChecklistAddInput, refs: string[] | undefined, by
     || (input.origin?.by === 'hand' && input.origin.via !== undefined && input.origin.via !== 'cli');
   const disposition = programmatic && !complete ? 'block' : input.disposition;
   if (input.contract) {
-    const contract = requireChecklistContract(input.contract);
+    const contract = contractAsWritten(input.contract, input.id);
     input = { ...contractCompletion(contract), ...input, contract };
   }
   const body = contentText(input.body, 'body'), doneCriterion = contentText(input.doneCriterion, 'done'), source = contentText(input.source, 'source');
-  return { id: input.id, title: input.title, status: 'yellow', ...(disposition ? { disposition } : {}), ...(input.owner !== undefined ? { owner: input.owner } : {}), ...(input.kind !== undefined ? { kind: input.kind } : {}), ...(input.dispatchKind !== undefined ? { dispatchKind: input.dispatchKind } : {}), ...(input.nature ? { nature: { ...input.nature } } : {}), ...(input.priority !== undefined ? { priority: input.priority } : {}), ...(input.predecessors !== undefined ? { predecessors: input.predecessors } : {}), ...(input.deadlineVersion !== undefined ? { deadlineVersion: input.deadlineVersion } : {}), ...(input.ceoMinutes !== undefined ? { ceoMinutes: input.ceoMinutes } : {}), ...(input.ceoDate !== undefined ? { ceoDate: input.ceoDate } : {}), ...(input.accelerator === true ? { accelerator: true as const } : {}), ...(input.reserve === true ? { reserve: true as const } : {}), ...(refs ? { refs } : {}), ...(body !== undefined ? { body } : {}), ...(doneCriterion !== undefined ? { doneCriterion } : {}), ...(input.doneProof ? { doneProof: { universe: input.doneProof.universe.trim(), command: input.doneProof.command } } : {}), ...(input.contract ? { contract: input.contract } : {}), ...(input.dataPointer ? { dataPointer: normalizeCellDataPointer(input.dataPointer) } : {}), ...(source !== undefined ? { source } : {}), updatedAt: at, updatedBy: by };
+  return { id: input.id, title: input.title, status: 'yellow', maker: makerOf(input.origin, by), ...(disposition ? { disposition } : {}), ...(input.owner !== undefined ? { owner: input.owner } : {}), ...(input.kind !== undefined ? { kind: input.kind } : {}), ...(input.dispatchKind !== undefined ? { dispatchKind: input.dispatchKind } : {}), ...(input.nature ? { nature: { ...input.nature } } : {}), ...(input.priority !== undefined ? { priority: input.priority } : {}), ...(input.predecessors !== undefined ? { predecessors: input.predecessors } : {}), ...(input.deadlineVersion !== undefined ? { deadlineVersion: input.deadlineVersion } : {}), ...(input.ceoMinutes !== undefined ? { ceoMinutes: input.ceoMinutes } : {}), ...(input.ceoDate !== undefined ? { ceoDate: input.ceoDate } : {}), ...(input.accelerator === true ? { accelerator: true as const } : {}), ...(input.reserve === true ? { reserve: true as const } : {}), ...(refs ? { refs } : {}), ...(body !== undefined ? { body } : {}), ...(doneCriterion !== undefined ? { doneCriterion } : {}), ...(input.doneProof ? { doneProof: { universe: input.doneProof.universe.trim(), command: input.doneProof.command } } : {}), ...(input.contract ? { contract: input.contract } : {}), ...(input.dataPointer ? { dataPointer: normalizeCellDataPointer(input.dataPointer) } : {}), ...(source !== undefined ? { source } : {}), updatedAt: at, updatedBy: by };
 }
 
 /** GOAL-CONTRACT-AT-REGISTRATION — a new code cell without a contract gets a goal-contract@1 drafted at the door from its own fields
@@ -1048,11 +1067,17 @@ function refuseCopiedRows(input: ChecklistAddInput, board: readonly ChecklistIte
   if (rows.length) throw new CliUserError(rows.map(r => copiedRowLine({ ...r, cells: [input.id, ...r.cells.filter(c => c !== input.id)] })).join('\n'));
 }
 
+/** Every way in which this door turns a machine's cell away is counted under its writer: many writers swallow the error or note it where nobody looks (12-31). */
 export function addItem(v: string, raw: ChecklistAddInput, options: { allowDuplicateId?: boolean } = {}): Checklist {
+  const input = machineCard(raw);
+  return countRefusal(v, input, () => addOne(v, input, options));
+}
+
+function addOne(v: string, raw: ChecklistAddInput, options: { allowDuplicateId?: boolean }): Checklist {
   const drafted = draftContractAtDoor(raw);
-  const input = drafted.input;
+  let input = drafted.input, joined: string | undefined;
   const refs = validateDrafted(drafted);
-  return mutate(v, (data, otherItems) => {
+  const board = mutate(v, (data, otherItems) => {
     if (data.items.some((item) => item.id === input.id)) throw new CliUserError(`이미 있는 칸: ${input.id}`, 'set <id> 로 고친다');
     const collisions = otherItems(input.id);
     if (collisions.length) {
@@ -1062,15 +1087,40 @@ export function addItem(v: string, raw: ChecklistAddInput, options: { allowDupli
     }
     assertPredecessorsExist(input.predecessors, data, otherItems);
     if (input.origin?.by === 'hand' && input.contract?.fault_without_edge) throw new CliUserError(`${input.id}: a new cell names its edge`, 'Only `release checklist rows` may take the edge away, for a cell made from a recorded failure');
+    if (input.contract) {
+      const { contract, cuts } = dropUnprovenRed(input.id, input.contract, data.items);
+      if (cuts.length) { console.error(`ℹ ${redBeforeNote(input.id, cuts)}`); input = { ...input, contract }; }
+    }
     if (contractRowsState(input, []).state !== 'drafted') refuseCopiedRows(input, data.items);
     const by = process.env.ELANOUS_TRACK || 'cli';
     const at = new Date().toISOString();
+    joined = input.origin?.by === 'generator' && input.contract ? firstOfCopied(data.items, input, copiedRows([...data.items, input])) : undefined;
+    if (joined) { writeSeenAgain(data, joined, input, by, at); return true; }
     const item = buildAddedItem(input, refs, by, at);
     data.items.push(item);
     change(data, item.id, 'add', null, item, by, at);
     return true;
   });
+  if (joined) throw new CliUserError(joinedLine(input.id, joined));
+  return board;
 }
+
+/** A machine's cell with the rows of another open cell is no second cell: it is one row in the history of the first, with what was seen (DIRECTOR 12-31). It is
+ *  never written into the evidence: the numbers there are read as the cell's own pull requests, and a failure often names another one. When no such cell is
+ *  open, it is the only record of its failure and stands for itself; so does every cell about money, secrets, permissions, deletion or customers. The stock
+ *  sentences of our writers (`stockEdge`) are shared by many and join nothing. */
+export const SEEN_AGAIN_FIELD = 'seen-again';
+function firstOfCopied(board: readonly Pick<ChecklistItem, 'id' | 'status'>[], input: ChecklistAddInput, copies: readonly CopiedRow[]): string | undefined {
+  if (input.origin?.by !== 'generator' || input.dispatchKind === 'decision' || !input.contract || sensitiveCell(input)) return undefined;
+  const { stockEdge } = require('./amend-rows.js') as typeof import('./amend-rows.js');
+  const shared = copies.filter(row => row.cells.includes(input.id) && !stockEdge(row.text));
+  return board.find(item => item.id !== input.id && (item.status === 'yellow' || item.status === 'red') && shared.some(row => row.cells.includes(item.id)))?.id;
+}
+function writeSeenAgain(data: Checklist, first: string, input: ChecklistAddInput, by: string, at: string): void {
+  if (!data.history.some(row => row.id === first && row.field === SEEN_AGAIN_FIELD && row.to === input.id))
+    change(data, first, SEEN_AGAIN_FIELD, null, input.id, by, at, `${input.origin?.by === 'generator' ? input.origin.generator : ''}: ${[input.title, input.body].filter(Boolean).join(' - ').replace(/\s+/gu, ' ').slice(0, 400)}`); // not-policy: length of one line
+}
+const joinedLine = (id: string, first: string): string => `${id}: the same rows stand at the open cell ${first}; it stands in its history as «seen again»`;
 
 /** Keep the next board's verdict and ownership. Only unresolved work inherits urgency. */
 export function mergeRolloverEvidence(target: ChecklistItem, source: ChecklistItem) {
@@ -1128,14 +1178,26 @@ export function rolloverYellowAtCut(from: string, to: string): string[] {
 
 /** One rejected row of a bulk add: its 1-based position in the input, its id (if any) and every reason. */
 export interface ChecklistBulkAddError { row: number; id: string | null; errors: string[] }
-export interface ChecklistBulkAddResult { version: string; dryRun: boolean; added: ChecklistItem[]; errors: ChecklistBulkAddError[]; copied: CopiedRow[]; checklist?: Checklist }
+export interface ChecklistBulkAddResult { version: string; dryRun: boolean; added: ChecklistItem[]; /** machine rows that stand in the history of an open cell instead */ joined: { id: string; into: string }[]; errors: ChecklistBulkAddError[]; copied: CopiedRow[]; checklist?: Checklist }
 
 /**
  * CHECKLIST-BULK-ADD — validate every row first (row-local checks, then ledger checks: same-version duplicate,
  * other-version collision, predecessors that exist in the ledger or earlier/later in the same batch), then add them all
  * in ONE ledger transaction. Any bad row → nothing is written and every bad row is reported. `dryRun` writes nothing.
  */
-export function addItems(v: string, inputs: readonly ChecklistAddInput[], options: { allowDuplicateId?: boolean; dryRun?: boolean } = {}): ChecklistBulkAddResult {
+export function addItems(v: string, raws: readonly ChecklistAddInput[], options: { allowDuplicateId?: boolean; dryRun?: boolean } = {}): ChecklistBulkAddResult {
+  const inputs = raws.map(machineCard);
+  if (options.dryRun) return addMany(v, inputs, options);
+  let result: ChecklistBulkAddResult;
+  try { result = addMany(v, inputs, options); }
+  catch (error) { for (const input of inputs) noteRefusal(v, input, error); throw error; }
+  // One bad row keeps the whole list off the board, so the good rows beside it are turned away as well.
+  const bad = result.errors[0];
+  if (bad) inputs.forEach((input, i) => noteRefusal(v, input, result.errors.find(e => e.row === i + 1)?.errors.join('\n') ?? `the list was refused for row ${bad.row}: ${bad.errors[0]}`));
+  return result;
+}
+
+function addMany(v: string, inputs: readonly ChecklistAddInput[], options: { allowDuplicateId?: boolean; dryRun?: boolean }): ChecklistBulkAddResult {
   if (!inputs.length) throw new CliUserError('추가할 칸이 없다');
   const errors = new Map<number, ChecklistBulkAddError>();
   const fail = (index: number, message: string) => {
@@ -1153,7 +1215,7 @@ export function addItems(v: string, inputs: readonly ChecklistAddInput[], option
   const refs = inputs.map((_input, index) => {
     const d = drafts[index];
     if (!d) return undefined;
-    try { return validateDrafted(d); } catch (error) { fail(index, error instanceof Error ? error.message : String(error)); return undefined; }
+    try { if (d.input.contract) contractRowDevice(requireChecklistContract(d.input.contract)); return validateDrafted(d); } catch (error) { fail(index, error instanceof Error ? error.message : String(error)); return undefined; }
   });
   const copied = copiedRows(inputs);
   const firstRow = new Map<string, number>();
@@ -1165,7 +1227,7 @@ export function addItems(v: string, inputs: readonly ChecklistAddInput[], option
   });
   const by = process.env.ELANOUS_TRACK || 'cli';
   const at = new Date().toISOString();
-  const added: ChecklistItem[] = [];
+  const added: ChecklistItem[] = [], joined: [ChecklistAddInput, string][] = [];
   const batchIds = new Set(inputs.map((input) => input.id));
   let invalid = false;
   const checklist = mutate(v, (data, otherItems) => {
@@ -1179,24 +1241,43 @@ export function addItems(v: string, inputs: readonly ChecklistAddInput[], option
         fail(index, `없는 선행 칸: ${predecessor}`);
       }
     });
+    // The same rule as for one cell: 12-30, six cells of one file kept «The change is taken out again» because only the single door asked for the recorded red.
+    inputs = inputs.map((input, index) => {
+      if (!input.contract || errors.has(index)) return input;
+      const { contract, cuts } = dropUnprovenRed(input.id, input.contract, [...data.items, ...inputs.slice(0, index).map(earlier => ({ id: earlier.id, status: 'yellow', contract: earlier.contract }))]);
+      if (!cuts.length) return input;
+      console.error(`ℹ ${redBeforeNote(input.id, cuts)}`);
+      return { ...input, contract };
+    });
     const copies = copiedRows([...data.items, ...inputs]);
     inputs.forEach((input, index) => {
       try { refuseCopiedRows(input, data.items, copies); } catch (error) { fail(index, (error as Error).message); }
     });
     if (errors.size) { invalid = true; return false; }
-    inputs.forEach((input, index) => {
+    const board: Pick<ChecklistItem, 'id' | 'status'>[] = [...data.items], into = new Map<string, string>();
+    for (const input of inputs) {
+      const first = firstOfCopied(board, input, copies);
+      if (!first) { board.push({ id: input.id, status: 'yellow' }); continue; }
+      into.set(input.id, first); joined.push([input, first]);
+    }
+    inputs.forEach((raw, index) => {
+      if (into.has(raw.id)) return;
+      // What waits for a joined cell waits for the one that carries it on.
+      const input = raw.predecessors?.some(id => into.has(id)) ? { ...raw, predecessors: [...new Set(raw.predecessors.map(id => into.get(id) ?? id))].filter(id => id !== raw.id) } : raw;
       const item = buildAddedItem(input, refs[index], by, at);
       added.push(item);
       if (options.dryRun) return;
       data.items.push(item);
       change(data, item.id, 'add', null, item, by, at);
     });
+    if (!options.dryRun) for (const [input, first] of joined) writeSeenAgain(data, first, input, by, at);
     return !options.dryRun;
   });
   const rows = [...errors.values()].sort((a, b) => a.row - b.row);
-  if (invalid) return { version: v, dryRun: Boolean(options.dryRun), added: [], errors: rows, copied };
+  if (invalid) return { version: v, dryRun: Boolean(options.dryRun), added: [], joined: [], errors: rows, copied };
+  for (const [input, first] of joined) { if (!options.dryRun) recordRefusal(v, input, joinedLine(input.id, first)); console.error(`ℹ ${options.dryRun ? `it would not be added: the same rows stand at the open cell ${first} · ${input.id}` : joinedLine(input.id, first)}`); }
   debug.log('release-loop.checklist', options.dryRun ? 'bulk-add-dry-run' : 'bulk-add', { version: v, count: added.length, by, copied });
-  return { version: v, dryRun: Boolean(options.dryRun), added, errors: [], copied, ...(options.dryRun ? {} : { checklist }) };
+  return { version: v, dryRun: Boolean(options.dryRun), added, joined: joined.map(([input, into]) => ({ id: input.id, into })), errors: [], copied, ...(options.dryRun ? {} : { checklist }) };
 }
 
 /** Parse a bulk-add file: JSONL (one object per line) or a Markdown table whose header names the row fields. */
@@ -1393,6 +1474,54 @@ export function appendEvidenceLine(v: string, id: string, line: string, by: stri
   try { setItemIfSnapshot(v, id, { evidence: i.evidence ? `${i.evidence}\n${line}` : line }, by, { title: i.title, status: i.status, evidence: i.evidence }); return true; } catch { return false; }
 }
 
+/** One planned change of `eln release checklist red-before`: `contract` = the mark of the contract that was read, `rows` = what the plan saw. */
+export interface RedBeforePlanRow { readonly cell: string; readonly contract: string; readonly rows: readonly { readonly row: string; readonly before: string; readonly after: string | null }[] }
+export interface RedBeforeResult { readonly changed: string[]; readonly rows: number; readonly skipped: { readonly cell: string; readonly why: string }[] }
+const RED_BEFORE = 'red-before:';
+/**
+ * RED-BEFORE-IS-NO-CONDITION: one portion of the plan in one short write. It can only take out the exact sentences that `withoutRedBefore` knows,
+ * from an open cell whose contract is still the one that was read. The old contract stays in the history; `undo` puts back exactly it.
+ */
+export function takeOutRedBefore(v: string, plan: readonly RedBeforePlanRow[], by: string, options: { reason: string; dryRun?: boolean; undo?: boolean }): RedBeforeResult {
+  const out: RedBeforeResult & { rows: number } = { changed: [], rows: 0, skipped: [] };
+  if (!options.undo && !options.dryRun && !options.reason.trim()) throw new CliUserError('red-before needs a reason', '--reason "<who decided it>"');
+  const apply = (data: Checklist): boolean => {
+    const items = new Map(data.items.map(item => [item.id, item])), last = new Map<string, ChecklistHistory>();
+    if (options.undo) for (const row of data.history) if (row.field === 'contract') last.set(row.id, row);
+    for (const want of plan) {
+      const skip = (why: string) => { out.skipped.push({ cell: want.cell, why }); };
+      const item = items.get(want.cell), from = item?.contract;
+      if (!item || !from) { skip('no such cell with a contract'); continue; }
+      if (item.status !== 'yellow') { skip(`the cell is ${item.status}`); continue; }
+      let to: GoalContract, count = 0;
+      if (options.undo) {
+        const row = last.get(item.id);
+        if (!row?.reason?.startsWith(RED_BEFORE) || !isDeepStrictEqual(row.to, from)) { skip('its last contract change was not this one'); continue; }
+        to = row.from as GoalContract;
+      } else {
+        if (contractMark(from) !== want.contract) { skip('the contract changed after it was read'); continue; }
+        const { contract, cuts } = withoutRedBefore(from);
+        if (!cuts.length || !isDeepStrictEqual(cuts, want.rows)) { skip('the plan names other rows or words than the rule takes out'); continue; }
+        try { to = requireChecklistContract(contract); } catch (error) { skip(error instanceof Error ? error.message : String(error)); continue; }
+        count = cuts.length;
+      }
+      out.changed.push(item.id); out.rows += count;
+      if (options.dryRun) continue;
+      const at = new Date().toISOString(), reason = options.undo ? `undo of ${RED_BEFORE}` : `${RED_BEFORE} ${options.reason.trim()}`;
+      // The done criterion that was made from the contract follows it; one that somebody wrote stays.
+      const was = from.core.length ? contractCompletion(from).doneCriterion : undefined, is = contractCompletion(to).doneCriterion;
+      if (item.doneCriterion && item.doneCriterion === was && is !== was) { change(data, item.id, 'doneCriterion', was, is, by, at, reason); item.doneCriterion = is; }
+      item.contract = to; item.updatedAt = at; item.updatedBy = by;
+      change(data, item.id, 'contract', from, to, by, at, reason);
+      const rev = contractRevision(data.history, item.id);
+      change(data, item.id, CONTRACT_REV_FIELD, rev - 1, rev, by, at, `계약 개정 rev ${rev} · ${contractDiffLine(from, to)} · by ${by} · 사유: ${reason}`);
+    }
+    return !options.dryRun && out.changed.length > 0;
+  };
+  if (options.dryRun) apply(listChecklist(v)); else mutate(v, apply);
+  return out;
+}
+
 /** A rule about the whole board, asked inside the write: no cell can be saved between the check and the write. It throws to refuse. */
 type BoardCheck = (items: readonly ChecklistItem[]) => void;
 function setItemGuarded(v: string, id: string, patch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof' | 'body'>>, signature = false, check?: BoardCheck): Checklist {
@@ -1443,16 +1572,60 @@ export function completeGoneFault(version: string, item: ChecklistItem, evidence
   setItemsGuarded(version, [item.id], { status: 'done', evidence, reason: 'The recorded failure is gone from main without a repair of its own' }, 'RECOVERY', item, 'fault-gone');
 }
 
-/** Only `foldMailCells` calls this: a cell made of one letter ends as done, never green, and only while the cell it goes into is still open. */
-export function completeFoldedMail(version: string, item: ChecklistItem, into: string | undefined, evidence: string, by: string): void {
-  if (!isOpFaceSeat((by ?? '').trim())) throw new CliUserError(`Only OP folds mail cells, not «${by || 'cli'}»`);
-  setItemsGuarded(version, [item.id], { status: 'done', evidence, reason: into ? `folded into ${into}` : 'a letter whose time has passed' }, by, item, 'mail-folded', items => {
-    const goal = into ? items.find(i => i.id === into) : undefined;
-    if (into && (!goal || goal.status === 'green' || goal.status === 'done')) throw new CliUserError(`${into} is ${goal?.status ?? 'not on this board'}: nothing is folded into it`);
-  });
+/** Only `closeTargetCells` calls this, after the judge's own look at the target: the cell is done, never green. */
+export function completeTargetCell(version: string, item: ChecklistItem, evidence: string): void {
+  setItemsGuarded(version, [item.id], { status: 'done', evidence, reason: 'The scene of the cell it was made for is green on main and read without a critical gap' }, 'RECOVERY', item, 'fault-gone');
 }
 
-function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof' | 'body'>>, signature: boolean | 'recovery-land' | 'fault-gone' | 'mail-folded' = false, check?: BoardCheck): Checklist {
+/** The new evidence of one cell, and the cell as it was read: a cell somebody changed meanwhile is not written. */
+export interface CellAnswer { readonly item: ChecklistItem; readonly evidence: string }
+
+/** Why an answer is not on the board. `unwritten` = nothing is wrong with the cell: the board was busy or the time was over, so the next round writes it. */
+export interface CellRefusal { readonly why: string; readonly unwritten?: true }
+
+const ONE_WRITE = 50; // not-policy: cells of one board write, so that another writer of the board gets its turn in between
+
+/** Many answers of a test desk in one write. Every write reads and stores the whole board (12-29: 3 to 32 s with 10,542 cells), so a round that wrote
+ *  cell by cell ended after 10 of them. A cell that changed takes only itself out, under the same lock, and the others are written in that same write.
+ *  A write that does not come through (busy or unreadable board) is not tried again, and no write starts when `hasTime` says no.
+ *  Returns the refusals by cell. `gone` ends the cells, without it they only get their line. */
+export function writeCellAnswers(version: string, answers: readonly CellAnswer[], by: string, gone: boolean, hasTime: () => boolean = () => true): Map<string, CellRefusal> {
+  const refused = new Map<string, CellRefusal>();
+  const patch = gone ? { status: 'done' as const, reason: 'The recorded failure is gone from main without a repair of its own' } : {};
+  let stop = '';
+  for (let i = 0; i < answers.length; i += ONE_WRITE) {
+    const rows = answers.slice(i, i + ONE_WRITE);
+    if (!stop && !hasTime()) stop = 'the time of this round is over';
+    if (!stop) try {
+      const own = new Map(rows.map(r => [r.item.id, r])), changed = new Map<string, string>();
+      setItemsGuarded(version, [...own.keys()], patch, by, undefined, gone ? 'fault-gone' : false, undefined, { answers: own, refused: changed });
+      for (const [id, why] of changed) refused.set(id, { why });
+    } catch (error) {
+      stop = `the board was not written: ${error instanceof Error ? error.message : String(error)}`;
+      debug.log('release-loop.checklist', 'answers-unwritten', { version, by, cells: answers.length - i, why: stop });
+    }
+    if (stop) for (const r of rows) refused.set(r.item.id, { why: stop, unwritten: true });
+  }
+  return refused;
+}
+
+/** Only `foldMailCells` calls this: cells made of one letter, or of a record that only says «this waits», end as done, never green, and only while the cell each goes
+ *  into is still open. Many in one write (12-31: 246 such cells were 246 writes of the whole board), as in `writeCellAnswers`. Returns why a cell did not end. */
+export function completeFoldedMails(version: string, folds: readonly (CellAnswer & { readonly into?: string; /** a later board that holds `into` */ readonly on?: string })[], by: string): Map<string, string> {
+  if (!isOpFaceSeat((by ?? '').trim())) throw new CliUserError(`Only OP folds mail cells, not «${by || 'cli'}»`);
+  const refused = new Map<string, string>();
+  for (let i = 0; i < folds.length; i += ONE_WRITE) {
+    const own = new Map(folds.slice(i, i + ONE_WRITE).map(f => [f.item.id, f]));
+    const mayWrite = (id: string, items: readonly ChecklistItem[], readVersion: (version: string) => Checklist): void => {
+      const { into, on } = own.get(id) ?? {}, goal = into ? (on && on !== version ? readVersion(on).items : items).find(item => item.id === into) : undefined;
+      if (into && (!goal || goal.status === 'green' || goal.status === 'done')) throw new CliUserError(`${into} is ${goal?.status ?? 'not on this board'}: nothing is folded into it`);
+    };
+    setItemsGuarded(version, [...own.keys()], { status: 'done', reason: 'folded: its evidence says where its work stands' }, by, undefined, 'mail-folded', undefined, { answers: own, refused, mayWrite });
+  }
+  return refused;
+}
+
+function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typeof setItem>[2], by: string, expected?: Pick<ChecklistItem, 'title' | 'status' | 'evidence'> & Partial<Pick<ChecklistItem, 'doneCriterion' | 'contract' | 'doneProof' | 'body'>>, signature: boolean | 'recovery-land' | 'fault-gone' | 'mail-folded' = false, check?: BoardCheck, own?: { readonly answers: ReadonlyMap<string, CellAnswer>; readonly refused: Map<string, string>; readonly mayWrite?: (id: string, items: readonly ChecklistItem[], readVersion: (version: string) => Checklist) => void }): Checklist {
   // CHECKLIST-PROOF-AMEND: a proof or contract amendment names who and why on its history rows.
   const amendReason = originalPatch.reason?.trim() || undefined;
   if (!ids.length || new Set(ids).size !== ids.length) throw new CliUserError('칸 id 는 하나 이상, 중복 없이 지정한다');
@@ -1476,13 +1649,16 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
   return mutate(v, (data, otherItems, readVersion) => {
     let changed = false;
     check?.(data.items);
-    for (const id of ids) {
+    for (const id of ids) try {
+      own?.mayWrite?.(id, data.items, readVersion);
       let patch = originalPatch;
+      const answer = own?.answers.get(id), wanted = answer?.item ?? expected;
+      if (answer) patch = { ...patch, evidence: answer.evidence };
       const item = data.items.find((i) => i.id === id);
       if (!item) throw new CliUserError(`없는 칸: ${id}`, 'list 로 칸 목록을 본다');
-      if (expected && ((Object.hasOwn(expected, 'body') && item.body !== expected.body) || item.title !== expected.title || item.status !== expected.status || item.evidence !== expected.evidence || (Object.hasOwn(expected, 'doneCriterion') && item.doneCriterion !== expected.doneCriterion) ||
-        (Object.hasOwn(expected, 'contract') && !isDeepStrictEqual(item.contract, expected.contract)) ||
-        (Object.hasOwn(expected, 'doneProof') && !isDeepStrictEqual(item.doneProof, expected.doneProof))))
+      if (wanted && ((Object.hasOwn(wanted, 'body') && item.body !== wanted.body) || item.title !== wanted.title || item.status !== wanted.status || item.evidence !== wanted.evidence || (Object.hasOwn(wanted, 'doneCriterion') && item.doneCriterion !== wanted.doneCriterion) ||
+        (Object.hasOwn(wanted, 'contract') && !isDeepStrictEqual(item.contract, wanted.contract)) ||
+        (Object.hasOwn(wanted, 'doneProof') && !isDeepStrictEqual(item.doneProof, wanted.doneProof))))
         throw new CliUserError(`판정 중 칸 변경: ${id}`, '현재 칸으로 다시 측정한다');
       // CHECKLIST-PROOF-AMEND: replacing the proof command of a signed cell is not a green write — the cell reopens to yellow
       // below. A contract write on a signed cell still needs the judge (a contract change can itself be a green claim).
@@ -1584,7 +1760,7 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
       validateDoneProof(patch.doneProof);
       // GOAL-CONTRACT-AT-REGISTRATION: `contract: null` = the undo of a drafted contract (contract-intake --undo) — clears it
       if (patch.contract !== undefined && patch.contract !== null) {
-        const contract = requireChecklistContract(patch.contract);
+        const contract = contractAsWritten(patch.contract, id);
         const completion = contractCompletion(contract);
         // CHECKLIST-CONTRACT-AMEND: a done-when that was only the old contract's projection follows the amended contract
         // (a hand-written criterion or proof stays as written).
@@ -1640,6 +1816,10 @@ function setItemsGuarded(v: string, ids: string[], originalPatch: Parameters<typ
         change(data, id, CONTRACT_REV_FIELD, rev - 1, rev, by, at,
           `계약 개정 rev ${rev} · ${contractDiffLine(priorContract, patch.contract)}${reopened ? ' · 서명 무효 → yellow' : ''} · by ${by} · 사유: ${amendReason ?? `amended by ${by}`}`);
       }
+    } catch (error) {
+      // Every check of a cell stands before its first change, so a refused cell is as it was. Alone or in a hand's batch it still refuses the whole write.
+      if (!own || !(error instanceof CliUserError)) throw error;
+      own.refused.set(id, error.message);
     }
     return changed;
   });

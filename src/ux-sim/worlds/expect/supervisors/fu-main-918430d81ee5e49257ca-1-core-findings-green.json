@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-918430D81EE5E49257CA-1-CORE-FINDINGS-GREEN": {
+      "expect": "green",
+      "reason": "The harvest scene uses goal headings as shipped titles.",
+      "greenSince": "2026-12-31 FU-MAIN-918430D81EE5E49257CA-1"
+    }
+  }
+}

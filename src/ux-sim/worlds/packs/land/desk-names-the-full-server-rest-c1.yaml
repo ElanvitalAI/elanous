@@ -3,3 +3,5 @@ world: land
 scenarios:
   - id: DESK-NAMES-THE-FULL-SERVER-REST-C1
     module: src/ux-sim/sim-world/land/desk-names-the-full-server-rest-c1.ts
+  - id: DESK-NAMES-THE-FULL-SERVER-REST-E1-UNREAD-COVERAGE
+    module: src/ux-sim/sim-world/land/desk-names-the-full-server-rest-c1.ts

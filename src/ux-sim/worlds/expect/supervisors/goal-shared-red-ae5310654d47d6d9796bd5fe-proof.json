@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-AE5310654D47D6D9796BD5FE-PROOF": {
+      "expect": "green",
+      "reason": "New unclassified rows are refused, classified rows pass, and unrelated changes remain intact.",
+      "greenSince": "GOAL-SHARED-RED-AE5310654D47D6D9796BD5FE-PROOF"
+    }
+  }
+}

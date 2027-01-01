@@ -198,7 +198,7 @@ describe('r2: a failed body tick is not «0 lands»', () => {
 describe('r2: KPI judged on raw values', () => {
   test('ratio 0.499 breaches 0.5 · p50 30.4 min breaches 30', async () => {
     const kpis = loadCards().compiled!.kpis;
-    const k = { landsLastHour: 10, landsToday: 10, ready: 499, judged: 1000, landableRatio: 0.499, needsFinisherWaitP50Min: 30.4, needsFinisherOpen: 2, refusalsWithoutNext: [], waitingForSlot: 0 };
+    const k = { landsLastHour: 1000000, landsToday: 1000000, ready: 499, judged: 1000, landableRatio: 0.499, needsFinisherWaitP50Min: 30.4, needsFinisherOpen: 2, refusalsWithoutNext: [], waitingForSlot: 0 };
     expect(kpiBreaches(kpis, { kpi: k }).map(b => b.key)).toEqual(['landable', 'finisher-wait']);
     expect(kpiBreaches(kpis, { kpi: k }).map(b => b.line)).toEqual(['착지 가능 50% < 50% (499/1000)', '마무리 대기 p50 30분 > 30 (2건)']);
   });

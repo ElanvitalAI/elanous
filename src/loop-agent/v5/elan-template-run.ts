@@ -120,7 +120,7 @@ type GraphPart = Pick<import('../../kit/elan-organ/live.js').LiveElanRequest, 'r
 
 export function liveGraphBody(stateRoot: string, cwd?: string, template?: string, part?: GraphPart,
   plugin?: string): import('./elan-life.js').ElanGraphBodyPort {
-  return async ({ elan, unit, ask, graph, world, workdir, attempt }) => {
+  return async ({ elan, unit, ask, graph, world, workdir, attempt, signal }) => {
     const { runHarnessBody } = await import('../../kit/elan-mission/harness-body.js');
     let handlers: import('../../graph-runner/in-process-registry.js').InProcessHandlerRegistry | undefined;
     let capabilityProviders: import('../../graph-runner/capabilities.js').GraphCapabilityRegistry | undefined;
@@ -186,7 +186,7 @@ export function liveGraphBody(stateRoot: string, cwd?: string, template?: string
     const supervisorUp = await runDoctorUp(stateRoot);
     const r = await runHarnessBody({ graph, root: join(stateRoot, 'elans', elan), runId: `${elan}-${unit.replace(/[^A-Za-z0-9-]+/gu, '-').slice(0, 40)}-a${attempt}`, ask,
       context: { unit, ...(part ? { part, projectRoot: cwd, elan, template, attempt } : {}), ...(packRoot ? { packRoot } : {}), world: { name: world.name, organs: world.organs, locations: world.locations, secrets: world.secrets }, ...(workdir ? { workdir } : {}) },
-      supervisorUp, elan, ...(handlers ? { handlers } : {}), ...(capabilityProviders ? { capabilityProviders } : {}) });
+      supervisorUp, elan, ...(signal ? { signal } : {}), ...(handlers ? { handlers } : {}), ...(capabilityProviders ? { capabilityProviders } : {}) });
     return { ok: r.ok, outcome: r.outcome, summary: r.summary, path: r.path, autopsies: r.autopsies, supervisor: r.supervisor.acting };
   };
 }

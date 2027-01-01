@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58104-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-58104",
+      "reason": "PR #58104 booth-strings shard integrity proof passes and a land tick accepts only one green same-head receipt."
+    }
+  }
+}

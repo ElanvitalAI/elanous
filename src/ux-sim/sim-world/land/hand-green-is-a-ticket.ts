@@ -5,7 +5,9 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { handEvidenceDir, noteHandCompare, noteTicketCause, saveHandGreen } from '../../../land-graph/train/hand-green.js';
+import { askHandBack } from '../../../land-graph/train/hand-back.js';
+import { deskTickets } from '../../../land-graph/train/desk-ticket.js';
+import { handEvidenceDir, handGreens, noteHandCompare, noteTicketCause, saveHandGreen } from '../../../land-graph/train/hand-green.js';
 import { liveHandGreens } from '../../../land-graph/train/live.js';
 import type { SimWorldScenario } from '../types.js';
 import { serve } from './canary-doors.js';
@@ -103,6 +105,15 @@ const CASES: Record<string, (root: string) => Promise<unknown>> = {
     for (let i = 0; i < 3; i++) c.add(60000 + i, 'red', 9 - i); c.said();
     return [early, note(60009), note(60000, 'f'.repeat(40)), note(60000, w.main(), ' '), note(60000), note(60001), c.said(), note(60002), c.said()];
   },
+  /** ONE-LOOK-ONE-LIMIT: a look reads the age limit once, however many results are kept (12-29: once for each of 2,000, and the landing worker stood). */
+  async oneLimit(root) {
+    const w = await desk(root), c = compares(w), { stateRoot, ledgerFile, repo } = w.paths, git: Parameters<typeof noteTicketCause>[1] = args => { const r = spawnSync('git', args, { cwd: repo, encoding: 'utf8' }); return { status: r.status, stdout: r.stdout }; };
+    hand(w, DOC);
+    for (let i = 0; i < 12; i++) { c.add(63000 + i, 'green', i); askHandBack(stateRoot, ledgerFile, 63000 + i, String(63000 + i).repeat(8), 60); }
+    let asked = 0; const limit = () => { asked++; return 60 * MIN; }, hands = handGreens(w.paths, git, limit).scan(0).map(r => r.pr), byHand = asked;
+    asked = 0; const desks = deskTickets(stateRoot, limit).scan(0).length;
+    return [hands, byHand, desks, asked];
+  },
   off: async root => { const w = await desk(root); await w.set('freshness.hand_green_lands_min', '0'); hand(w, DOC); return now(w); },
 };
 const WANT: Record<string, unknown> = {
@@ -112,6 +123,7 @@ const WANT: Record<string, unknown> = {
   apart: [[3, 2, 4, 4, false, true], [DOC]],
   stops: [[3, 3, 0, 0, true, false], [0, 3, 0, 0, true, false], [59, 3, 0, 0, true, false], [0, 4, 0, 0, true, false], [59, 4, 0, 0, true, false], [20, 0, 0, 0, false, true]],
   damagedStop: [[0, 0, 0, 0, true, false], '', [], [], [0, 0, 0, 0, true, false], '', [], ['train.tickets-stopped'], [20, 0, 0, 0, false, true], [DOC], ['train.tickets-stopped', 'train.tickets-on']],
+  oneLimit: [[DOC], 1, 12, 1],
   causes: ['the tickets are not stopped', '#60009 is not one of the wrong ones: #60002 #60001 #60000', 'the fix is not on main', 'no cause given', 'taken', 'taken', [0, 3, 0, 0, true, false], 'taken', [0, 0, 0, 0, false, true]], off: STAYS,
 };
 export const simWorldScenarios: readonly SimWorldScenario[] = [{ id: 'HAND-GREEN-IS-A-TICKET', title: 'The system lands on the hand line\'s own GREEN without a second check, and on nothing weaker', async run(ctx) {

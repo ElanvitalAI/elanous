@@ -15,31 +15,35 @@ export async function runDesktopAssetsUpload(context: GraphContext, run = runCom
   const plan = await resolveDesktopUploadPlan(context);
   if (!plan.signed && plan.assets.some(asset => /\.exe$/i.test(asset.name))) throw new Error('Refusing to publish an unsigned Windows installer');
   const dir = plan.assetsDir;
-  const macDir = nodeOutput(context, 'desktop-build', 'assetsDir');
+  const macFailed = context.outputs['desktop-build']?.outcome === 'error';
+  const macReason = String(context.outputs['desktop-build']?.summary ?? 'Mac build error');
+  const macDir = macFailed ? '' : nodeOutput(context, 'desktop-build', 'assetsDir');
   const mac = context.outputs['desktop-build']?.macUpdate as {
     zip: string; sha512: string; blockmapSha256: string;
   } | undefined;
-  if (!isStableVersion(manifest.version) || !mac || !/^[\w.+-]+\.zip$/.test(mac.zip))
+  if (!isStableVersion(manifest.version) || (!macFailed && (!mac || !/^[\w.+-]+\.zip$/.test(mac.zip))))
     throw new Error('Expected a stable Mac update build receipt');
   const yaml = 'latest-mac.yml';
-  const zipPath = join(macDir, mac.zip);
-  const sha512 = await desktopDigest(zipPath, 'sha512', 'base64');
-  const blockmap = mac.zip + '.blockmap';
-  const mapDigest = await desktopDigest(join(macDir, blockmap), 'sha256', 'hex');
-  const yamlPath = join(macDir, yaml);
-  const yamlDigest = await desktopDigest(yamlPath, 'sha256', 'hex');
-  const info = parse(readFileSync(yamlPath, 'utf8'));
-  if (info?.version !== manifest.version || info.path !== mac.zip || info.sha512 !== sha512 ||
-      mac.sha512 !== sha512 || !Array.isArray(info.files) || info.files.length !== 1 ||
-      info.files[0]?.url !== mac.zip || info.files[0].sha512 !== sha512 ||
-      info.files[0].size !== lstatSync(zipPath).size || mapDigest !== mac.blockmapSha256)
-    throw new Error('latest-mac.yml or Mac artifacts do not match the release build');
-  const assets = [
-    ...plan.assets.map(asset => ({ ...asset, dir })),
-    { name: mac.zip, sha256: await desktopDigest(zipPath, 'sha256', 'hex'), dir: macDir },
-    { name: blockmap, sha256: mapDigest, dir: macDir },
-    { name: yaml, sha256: yamlDigest, dir: macDir },
-  ];
+  const assets = plan.assets.map(asset => ({ ...asset, dir }));
+  if (!macFailed && mac) {
+    const zipPath = join(macDir, mac.zip);
+    const sha512 = await desktopDigest(zipPath, 'sha512', 'base64');
+    const blockmap = mac.zip + '.blockmap';
+    const mapDigest = await desktopDigest(join(macDir, blockmap), 'sha256', 'hex');
+    const yamlPath = join(macDir, yaml);
+    const yamlDigest = await desktopDigest(yamlPath, 'sha256', 'hex');
+    const info = parse(readFileSync(yamlPath, 'utf8'));
+    if (info?.version !== manifest.version || info.path !== mac.zip || info.sha512 !== sha512 ||
+        mac.sha512 !== sha512 || !Array.isArray(info.files) || info.files.length !== 1 ||
+        info.files[0]?.url !== mac.zip || info.files[0].sha512 !== sha512 ||
+        info.files[0].size !== lstatSync(zipPath).size || mapDigest !== mac.blockmapSha256)
+      throw new Error('latest-mac.yml or Mac artifacts do not match the release build');
+    assets.push(
+      { name: mac.zip, sha256: await desktopDigest(zipPath, 'sha256', 'hex'), dir: macDir },
+      { name: blockmap, sha256: mapDigest, dir: macDir },
+      { name: yaml, sha256: yamlDigest, dir: macDir },
+    );
+  }
 
   const published = () => JSON.parse(desktopCommand(run, 'gh', ['api',
     `repos/${manifest.publicRepo}/releases/tags/${manifest.tag}`], undefined, policy.command_timeout_ms)) as {
@@ -80,7 +84,9 @@ export async function runDesktopAssetsUpload(context: GraphContext, run = runCom
     signed: plan.signed,
     uploadReason: plan.reason,
     assetsDir: dir,
-    summary: plan.signed
+    macSkipped: macFailed,
+    ...(macFailed ? { macReason } : {}),
+    summary: macFailed ? `Mac skipped (${macReason}); ${plan.signed ? 'signed Windows assets verified' : `Windows skipped (${plan.reason})`}` : plan.signed
       ? 'Public desktop installer (Windows Authenticode signed) and signing notice digests verified'
       : `Mac desktop assets verified. Windows skipped (${plan.reason}); the last signed version stays live.`,
     assets: assets.map(asset => asset.name),

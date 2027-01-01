@@ -3,6 +3,7 @@ import { JSDOM } from 'jsdom';
 import { pinBrowserClick } from './browser-pending-click.js';
 import { REFERENCE_SELECTOR } from './browser-references.js';
 import { browserApprovalWords } from './browser-approval-words.js';
+import { pageDevice } from '../ux-sim/sim-world/browser/page-press-device.js';
 
 test.each([
   ['<span id="tip">Download raw file</span><button aria-labelledby="tip"><svg></svg></button>', 'Download raw file'],
@@ -34,7 +35,7 @@ test('pressing a form’s own button counts as sending it, and its mark holds no
     const dom = new JSDOM(`<form method="post" action="/save"><input name="theme" value="dark"><input type="password" name="pin" value="${password}">${button}</form>`, { url: 'https://practice.invalid/', runScripts: 'outside-only' });
     dom.window.document.querySelector('form')!.addEventListener('submit', event => event.preventDefault());
     try {
-      const pin = await pinBrowserClick(async (_method, args) => ({ result: { value: dom.window.eval(String(args!.expression)) } }), 'button', false, async () => {});
+      const pin = await pinBrowserClick(pageDevice(dom.window, 'button'), 'button', false, async () => {});
       return await pin.run() as { submitted?: boolean; formMethod?: string; formDigest?: string };
     } finally { dom.window.close(); }
   };

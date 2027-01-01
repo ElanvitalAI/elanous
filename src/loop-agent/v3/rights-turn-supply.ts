@@ -59,7 +59,7 @@ export function offered(s: Supply, c: Command): boolean {
 // Explanatory prose can change between retries. Only the executed rows and
 // their coordinates identify a prescription.
 export const prescription = (commands: Command[]) => JSON.stringify(commands.map(c =>
-  [c.cmd, c.cell ?? c.id, c.version, c.security4, c.from, c.to, c.priority, c.owner]).sort());
+  [c.cmd, c.cell ?? c.id, c.version, c.security4, c.from, c.to, c.priority, c.owner, c.body, c.done]).sort());
 
 export interface Effect { key: string; before: number; at: string; misses: number; after?: number }
 export function judgeEffect(root: string, agent: string, effect: Effect, s: Supply, now: Date): void {

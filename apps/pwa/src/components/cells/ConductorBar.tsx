@@ -7,19 +7,34 @@
 import { useState } from 'react';
 import { debugLog } from '@/lib/debug';
 import { useWords } from '@/lib/screen-words';
+import { useTeamLineShown } from '@/lib/team-line-shown';
 import {
   conductorSuggest, conductorSummary, conductorToolsOn, planCellsSend, stateWord,
-  type ChatView, type ConductorContext,
+  type ChatView, type ConductorContext, type LineAnswer,
 } from '@/lib/conductor-view';
 
 const button = 'rounded border border-border px-2 py-0.5 text-xs hover:bg-muted disabled:opacity-40';
+
+/** Why the service wrote nothing (HeldWhy in src/terminal-hand/write-line.ts). */
+const NOT_SENT: Readonly<Record<string, string>> = {
+  'typing': 'Not sent: you are typing there.',
+  'unsent-text': 'Not sent: its line may hold text that was not sent yet.',
+  'question': 'Not sent: it is asking you something. Answer in the terminal.',
+  'working': 'Not sent: it is still working.',
+  'other-program': 'Not sent: another program is open there.',
+  'closed': 'Not sent: the terminal is closed.',
+  'too-long': 'Not sent: the line is too long.',
+};
+const notSentWords = (answer: { readonly state: string; readonly why?: string }): string => answer.state === 'unsure'
+  ? 'Written, but it is not certain that it was sent. Look at the terminal.'
+  : NOT_SENT[answer.why ?? ''] ?? 'Not sent: it cannot be told what the terminal is waiting for.';
 
 export interface ConductorBarProps {
   readonly view: ChatView;
   readonly context: ConductorContext;
   readonly emptyNote: string;
-  /** Write one line into one terminal (the cells' existing input path). */
-  readonly write: (terminalId: string, data: string) => Promise<void>;
+  /** Ask the service to write one line into one terminal; it looks first and says what became of the line. */
+  readonly write: (terminalId: string, line: string, body: string) => Promise<LineAnswer>;
   readonly onFocus: (cellId: string) => void;
   readonly onNote: (text: string) => void;
 }
@@ -30,7 +45,10 @@ export function ConductorBar({ view, context, emptyNote, write, onFocus, onNote 
   const [line, setLine] = useState('');
   const [busy, setBusy] = useState(false);
   const [suggestion, setSuggestion] = useState<{ id: string; label: string } | null>(null);
+  const teamLine = useTeamLineShown();
   if (view !== 'conductor') return null;
+  // The team's own line says the same in one row. A bar that the person is using stays, and what was chosen here is kept.
+  if (teamLine && !line && unchecked.size === 0 && !busy) return null;
   const on = conductorToolsOn(view, context);
   const chosen = context.rows.filter((row) => !unchecked.has(row.id)).map((row) => row.id);
   const log = (tool: string, cells: number) => debugLog('desktop.conductor.tool', { tool, cells });
@@ -39,15 +57,21 @@ export function ConductorBar({ view, context, emptyNote, write, onFocus, onNote 
     if (plan.length === 0 || busy) return;
     setBusy(true);
     let sent = 0;
+    let failed = 0;
+    // A line that was not taken is said by the terminal's name, with the reason, never counted as sent.
+    const said: string[] = [];
     try {
       for (const step of plan) {
-        try { await write(step.terminalId, step.data); sent++; } catch (reason) { debugLog('desktop.conductor.send-error', { reason: String(reason) }); }
+        try {
+          const answer = await write(step.terminalId, step.line, step.body);
+          if (answer.state === 'sent') sent++;
+          else said.push(`${step.body}: ${t(notSentWords(answer))}`);
+        } catch (reason) { failed++; debugLog('desktop.conductor.send-error', { reason: String(reason) }); }
       }
     } finally { setBusy(false); }
     log('cells.send', sent);
-    const failed = plan.length - sent;
-    onNote(`${t(plan.length === 1 ? 'Sent «{line}» to {sent} of {all} cell.' : 'Sent «{line}» to {sent} of {all} cells.', { line: line.trim(), sent, all: plan.length })}${failed > 0 ? ` ${t('{count} could not be reached.', { count: failed })}` : ''}`);
-    setLine('');
+    onNote([`${t(plan.length === 1 ? 'Sent «{line}» to {sent} of {all} cell.' : 'Sent «{line}» to {sent} of {all} cells.', { line: line.trim(), sent, all: plan.length })}${failed > 0 ? ` ${t('{count} could not be reached.', { count: failed })}` : ''}`, ...said].join('\n'));
+    if (sent > 0) setLine('');
   };
   return (
     <div data-el="conductor-view" data-conductor-tools={on ? 'on' : 'off'} className="flex shrink-0 flex-col gap-1 border-b border-border px-2 py-1 text-xs">

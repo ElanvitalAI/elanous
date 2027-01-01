@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-8A0872F4CF52-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "The real fleet scenario runs and the repaired recorder callback has no implicit any or forbidden type escape."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WINGRID-RESULTS-ONE-TABLE
+    module: src/ux-sim/sim-world/desktop/wingrid-results-one-table.ts

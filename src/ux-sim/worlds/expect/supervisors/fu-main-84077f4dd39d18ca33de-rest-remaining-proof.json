@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-84077F4DD39D18CA33DE-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-84077F4DD39D18CA33DE-REST-REMAINING proof scene",
+      "reason": "The real DOCS-ELS verifier passes all seven pages, captures, generated shortcuts, fresh-install walkthrough, and shared deployment manifest; an injected document read failure remains FAIL and never becomes PASS."
+    }
+  }
+}

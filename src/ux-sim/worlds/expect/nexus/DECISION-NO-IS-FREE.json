@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/DECISION-NO-IS-FREE": {
+      "expect": "green",
+      "greenSince": "DECISION-NO-IS-FREE",
+      "reason": "The real ledger, decisions route and room gate with made-up callers."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/A-SUCCESSOR-KEEPS-THE-HOLD": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "What continues a held pull request waits for the same hold."
+    }
+  }
+}

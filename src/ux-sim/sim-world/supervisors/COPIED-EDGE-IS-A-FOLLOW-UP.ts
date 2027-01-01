@@ -58,7 +58,9 @@ async function scene(ctx: Parameters<SimWorldScenario['run']>[0]): ReturnType<Si
     for (const id of ['OPEN-A', 'OPEN-B', 'OPEN-C']) add(id, shared, `Only the run of ${id}`);
     add('UNPROVEN', shared, 'Only the unproven run', 'A promise the scene does not measure');
     add('DELETES', shared, 'Only the deleting run', 'Old files are deleted', 'data-loss');
+    // EDGE-NOT-SEEN-IS-A-FOLLOW-UP: the promise is measured and one edge is not. The cell is accepted and the signature names the edge.
     add('OWN-HOLE', 'An edge of its own that is not measured', 'Only the run with a hole');
+    add('DELETES-HOLE', 'An edge of the deleting cell that is not measured', 'Only the deleting run with a hole', 'Old folders are deleted', 'data-loss');
 
     let clock = T0; const asked: string[] = [];
     const ports: ButlerPorts = {
@@ -89,10 +91,11 @@ async function scene(ctx: Parameters<SimWorldScenario['run']>[0]): ReturnType<Si
       JSON.stringify(got) === JSON.stringify(want) ? null : `${what}: ${JSON.stringify(got)} instead of ${JSON.stringify(want)}`;
     const report = await tick();
     const why = (id: string): string => report.notSigned.find(x => x.cell === id)?.why ?? '';
-    const diff = is('signed', [...report.signed].sort(), ['OPEN-A', 'OPEN-B', 'OPEN-C'])
+    const diff = is('signed', [...report.signed].sort(), ['OPEN-A', 'OPEN-B', 'OPEN-C', 'OWN-HOLE'])
+      ?? is('the signature names the edge nobody saw', /follow-up: the reader did not see rows E1 measured/u.test(cells.get('OWN-HOLE')!.evidence!), true)
       ?? is('the signature names the row that was not measured', ['OPEN-A', 'OPEN-B', 'OPEN-C'].map(id => /follow-up: rows E1, U1 repeat other cells/u.test(cells.get(id)!.evidence!)), [true, true, true])
       ?? is('the copied edge is not asked for an ordinary cell', asked.filter(t => t.includes('left out and the scene is red')).length, 0)
       ?? is('a deleting promise needs an edge of its own', why('DELETES').startsWith("Contract rows are not this cell's own."), true)
-      ?? is('still yellow', ['UNPROVEN', 'OWN-HOLE'].map(id => cells.get(id)!.status), ['yellow', 'yellow']);
+      ?? is('still yellow', ['UNPROVEN', 'DELETES-HOLE'].map(id => cells.get(id)!.status), ['yellow', 'yellow']);
     return diff === null ? { ok: true } : { ok: false, diff: `${diff} · refused ${JSON.stringify([...report.signRefused, ...report.notSigned]).slice(0, 900)}` };
 }

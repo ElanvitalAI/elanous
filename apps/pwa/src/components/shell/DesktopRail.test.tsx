@@ -16,6 +16,7 @@ const originals = { window: globalThis.window, document: globalThis.document, HT
 let root: import('react-dom/client').Root;
 let host: HTMLElement;
 const pushes: string[] = [];
+const asked: string[] = []; // what the page asked its window for
 const mapStorage = () => {
   const memory = new Map<string, string>();
   return { getItem: (k: string) => memory.get(k) ?? null, setItem: (k: string, v: string) => { memory.set(k, v); }, removeItem: (k: string) => { memory.delete(k); }, clear: () => memory.clear() };
@@ -23,8 +24,9 @@ const mapStorage = () => {
 
 beforeEach(async () => {
   pushes.length = 0;
+  asked.length = 0;
   const { window } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
-  Object.assign(window, { localStorage: mapStorage(), sessionStorage: mapStorage(), innerWidth: 1440, location: { search: '', origin: 'https://app.elanous.local', protocol: 'https:', hostname: 'app.elanous.local', port: '', href: 'https://app.elanous.local/app/home/', pathname: '/app/home/' } });
+  Object.assign(window, { open: (url: string) => { asked.push(url); return null; }, localStorage: mapStorage(), sessionStorage: mapStorage(), innerWidth: 1440, location: { search: '', origin: 'https://app.elanous.local', protocol: 'https:', hostname: 'app.elanous.local', port: '', href: 'https://app.elanous.local/app/home/', pathname: '/app/home/' } });
   Object.assign(globalThis, { window, document: window.document, HTMLElement: window.HTMLElement, Node: window.Node, Event: window.Event, CustomEvent: window.CustomEvent,
     navigator: { userAgent: 'Mozilla/5.0 (Macintosh) @elanous/desktop/0.4.7 Chrome/138.0.7204.97 Electron/37.2.0', platform: 'MacIntel' } });
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -52,28 +54,27 @@ async function mount(path: string): Promise<void> {
 const rows = () => [...host.querySelectorAll('[data-rail-row]')].map((li) => li.getAttribute('data-rail-row'));
 const row = (id: string) => host.querySelector<HTMLElement>(`[data-el="desktop.rail.${id}"]`)!;
 
-test('the desktop rail is the ten emoji rows in order — Home · Chat · Terminal · Browser · Design · Rooms · Apps · Utilities · Automations · Settings', async () => {
+test('the desktop rail is the line-icon rows in order — Home · Chat · Bots · Terminal · Browser · Design · Rooms · Saved · Apps · Utilities · Automations · Settings', async () => {
   await mount('/home/');
-  expect(rows()).toEqual(['home', 'chats', 'terminal', 'browser', 'design', 'rooms', 'apps', 'utilities', 'automations', 'settings']);
-  expect(rows().map((id) => row(id!).querySelector('[data-rail-emoji]')?.textContent)).toEqual(['🏠', '💬', '🖥️', '🌐', '🎨', '🏢', '🧩', '🗂️', '⏰', '🔧']);
-  expect(rows().map((id) => row(id!).textContent?.replace(/[^A-Za-z]/g, '').replace(/B$/, ''))).toEqual(['Home', 'Chat', 'Terminal', 'Browser', 'Design', 'Rooms', 'Apps', 'Utilities', 'Automations', 'Settings']);
+  // Showing the rail only asks where the work runs; it opens no other working place.
+  expect(asked).toEqual(['elanous://working-place/status']);
+  expect(rows()).toEqual(['home', 'chats', 'bots', 'terminal', 'browser', 'design', 'rooms', 'saved', 'apps', 'utilities', 'automations', 'settings']);
+  // One line icon each, no emoji in a menu (DESIGN.md «Icons»).
+  expect(rows().map((id) => row(id!).querySelectorAll('svg[data-rail-icon]').length)).toEqual(rows().map(() => 1));
+  expect(host.querySelector('[data-rail-emoji]')).toBeNull();
+  expect(rows().map((id) => row(id!).textContent?.replace(/[^A-Za-z]/g, '').replace(/B$/, ''))).toEqual(['Home', 'Chat', 'Bots', 'Terminal', 'Browser', 'Design', 'Rooms', 'Saved', 'Apps', 'Utilities', 'Automations', 'Settings']);
+  expect(host.textContent?.toLowerCase()).not.toContain('coming soon');
   // The old Overview/Work/Copilot rows are gone from the top level (kept inside Home).
   expect(host.querySelector('[data-el="desktop.rail.overview"]')).toBeNull();
   // Keyboard: every row is a link or a button, in rail order (Tab walks them top to bottom).
-  expect(rows().map((id) => row(id!).tagName.toLowerCase())).toEqual(['a', 'a', 'a', 'button', 'a', 'button', 'a', 'a', 'a', 'a']);
+  expect(rows().map((id) => row(id!).tagName.toLowerCase())).toEqual(['a', 'a', 'a', 'a', 'button', 'a', 'a', 'a', 'a', 'a', 'a', 'a']);
   expect(row('home').getAttribute('aria-current')).toBe('page');
 });
 
-test('Rooms is inert: a click (or Enter, which a button turns into a click) does nothing and goes nowhere', async () => {
+test('Rooms opens its page from the rail', async () => {
   await mount('/home/');
-  const rooms = row('rooms');
-  expect(rooms.getAttribute('aria-disabled')).toBe('true');
-  expect(rooms.getAttribute('href')).toBeNull();
-  const click = new window.Event('click', { bubbles: true, cancelable: true });
-  await act(async () => { rooms.dispatchEvent(click); });
-  expect(click.defaultPrevented).toBe(true);
-  expect(pushes).toEqual([]);
-  expect(row('home').getAttribute('aria-current')).toBe('page');
+  expect(row('rooms').getAttribute('aria-disabled')).toBeNull();
+  expect(row('rooms').getAttribute('href')).toBe('/rooms');
 });
 
 test('older destinations open from inside their rail item (Figma E): Home → Overview · Work · Copilot, Apps → Agents, Settings → Space, Chat → Project', async () => {
@@ -118,7 +119,7 @@ test('a hidden utility is removed from its rail link and inside list', async () 
   } finally { feature.state = previous; }
 });
 
-test('a real click walk over the rendered rail: every enabled row navigates to its page, Browser asks for the browser, Rooms goes nowhere', async () => {
+test('a real click walk over the rendered rail: every enabled row navigates to its page, Browser asks for the browser, Rooms opens', async () => {
   await mount('/home/');
   const walk: string[] = [];
   for (const id of rows()) {
@@ -130,8 +131,8 @@ test('a real click walk over the rendered rail: every enabled row navigates to i
     walk.push(`${id} → ${outcome}`);
   }
   expect(walk).toEqual([
-    'home → href:/home', 'chats → href:/chat?mode=chat', 'terminal → href:/term', 'browser → push:/chat', 'design → href:/design', 'rooms → nothing',
-    'apps → href:/apps', 'utilities → href:/utility?id=absorb', 'automations → href:/automations', 'settings → href:/settings',
+    'home → href:/home', 'chats → href:/chat?mode=chat', 'bots → href:/bots', 'terminal → href:/term', 'browser → push:/chat', 'design → href:/design', 'rooms → href:/rooms',
+    'saved → href:/saved', 'apps → href:/apps', 'utilities → href:/utility?id=absorb', 'automations → href:/automations', 'settings → href:/settings',
   ]);
   // The Browser click left the one-shot request the cells page takes.
   expect(window.sessionStorage.getItem('elanous.cells.rail-browser')).toBe('open');
@@ -141,8 +142,8 @@ test('Labs and Hidden (web shell preferences) never add rows under the desktop r
   window.localStorage.setItem('elanous.nav.showLabs', '1');
   window.localStorage.setItem('elanous.nav.showHidden', '1');
   await mount('/home/');
-  expect(rows()).toEqual(['home', 'chats', 'terminal', 'browser', 'design', 'rooms', 'apps', 'utilities', 'automations', 'settings']);
-  expect([...host.querySelectorAll('nav a')].every((a) => a.closest('[data-rail-row]'))).toBe(true);
+  expect(rows()).toEqual(['home', 'chats', 'bots', 'terminal', 'browser', 'design', 'rooms', 'saved', 'apps', 'utilities', 'automations', 'settings']);
+  expect([...host.querySelectorAll('nav a')].every((a) => a.closest('[data-rail-row], [data-el="desktop.rail.page"]'))).toBe(true);
 });
 
 test('browser handoff shows My turn badge on the Browser rail item and clears when done', async () => {
@@ -159,12 +160,20 @@ test('browser handoff shows My turn badge on the Browser rail item and clears wh
   expect(row('browser').querySelector('[data-browser-turn-badge]')).toBeNull();
 });
 
-test('Bots appears under Chat with its icon, including on a bot detail page', async () => {
+test('Bots has its own row on the rail, lit also on a bot detail page', async () => {
   await mount('/bots/detail/');
-  expect(row('chats').getAttribute('aria-current')).toBe('page');
-  const bots = host.querySelector('[data-el="desktop.rail.chats.inside.bots"]');
-  expect(bots?.getAttribute('href')).toBe('/bots');
-  expect(bots?.getAttribute('aria-current')).toBe('page');
-  expect(bots?.textContent).toContain('🤖');
-  expect(bots?.textContent).toContain('Bots');
+  expect(row('bots').getAttribute('href')).toBe('/bots');
+  expect(row('bots').getAttribute('aria-current')).toBe('page');
+  expect(row('bots').querySelectorAll('svg[data-rail-icon]')).toHaveLength(1);
+});
+
+test('LEFT-MENU-CALM-SCROLL: only the names scroll; the sign-in place and Settings stay in sight, and no scroller lies around them', async () => {
+  await mount('/home/');
+  const scroll = host.querySelector('[data-el="desktop.rail.scroll"]')!;
+  const inside = [...scroll.querySelectorAll('[data-rail-row]')].map((li) => li.getAttribute('data-rail-row'));
+  expect(inside).toContain('home');
+  expect(inside).toContain('automations');
+  expect(inside).not.toContain('settings');
+  expect(scroll.querySelector('[data-el="desktop.rail.sign-in"]')).toBeNull();
+  for (let at = row('settings').parentElement; at; at = at.parentElement) expect(at.getAttribute('class') ?? '').not.toMatch(/overflow-(y-)?(auto|scroll)|calm-scroll/);
 });

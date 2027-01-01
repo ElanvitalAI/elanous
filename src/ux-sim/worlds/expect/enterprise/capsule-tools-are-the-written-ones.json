@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/CAPSULE-TOOLS-ARE-THE-WRITTEN-ONES": {
+      "expect": "green",
+      "greenSince": "CAPSULE-TOOLS-ARE-THE-WRITTEN-ONES",
+      "reason": "The real batch, driver and tool catalogue offer a helper exactly the written tools; a pull request tool, a schedule and an unknown name answer what to do instead; session_manage and autopilot_missions only read."
+    }
+  }
+}

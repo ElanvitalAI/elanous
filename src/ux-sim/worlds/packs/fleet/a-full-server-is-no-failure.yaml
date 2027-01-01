@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: A-FULL-SERVER-IS-NO-FAILURE
+    module: src/ux-sim/sim-world/fleet/A-FULL-SERVER-IS-NO-FAILURE.ts

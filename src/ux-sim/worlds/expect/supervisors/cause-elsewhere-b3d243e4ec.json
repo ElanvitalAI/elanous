@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-B3D243E4EC": {
+      "expect": "green",
+      "reason": "The actual relay-placement tests require a recorded sign-in for the selected Codex account and preserve all seven cases.",
+      "greenSince": "CAUSE-ELSEWHERE-B3D243E4EC"
+    }
+  }
+}

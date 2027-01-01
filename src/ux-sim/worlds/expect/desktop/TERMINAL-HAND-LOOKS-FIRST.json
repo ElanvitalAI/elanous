@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/TERMINAL-HAND-LOOKS-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-31 TERMINAL-HAND-LOOKS-FIRST",
+      "reason": "A line goes in only at an empty box, once; typing, half lines, questions, running turns and unknown programs get no key and are told."
+    }
+  }
+}

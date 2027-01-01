@@ -1,0 +1,6 @@
+{
+  "rule": { "graphId": "event-rule-run", "runId": "r", "nodeId": "q", "since": "s", "message": "Sort photos?", "dueAt": "2030-01-01T00:00:00Z", "cost": "$2", "irreversible": false },
+  "approval": { "graphId": "approve", "runId": "a", "nodeId": "n", "since": "s", "message": "Publish", "dueAt": "2030-01-02T00:00:00Z", "cost": "$8", "irreversible": false },
+  "ruleRun": { "graphId": "event-rule-run", "runId": "r", "status": "awaiting-approval", "path": ["ask"], "nodes": [], "pending": { "nodeId": "ask", "message": "Sort the photos?", "since": "2030-01-01T12:30:00.000Z", "irreversible": false } },
+  "approvalRun": { "graphId": "generic", "runId": "a", "status": "awaiting-approval", "path": ["ask"], "nodes": [], "pending": { "nodeId": "ask", "message": "Approve the job?", "since": "2030-01-01T12:30:00.000Z", "irreversible": false } }
+}

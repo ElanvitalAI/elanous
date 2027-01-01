@@ -1,20 +1,26 @@
+import { existsSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { parse } from 'yaml';
 import { SIM_WORLD_IDS, type SimWorldPackId } from '../../ux-sim/sim-world/types.js';
+import { DEFAULT_SIM_WORLD_PACK_ROOT } from '../../ux-sim/sim-world/world-registry.js';
 
 export interface GoalProof {
   kind: 'sim' | 'synthetic' | 'test' | 'device';
   ref: string;
   command?: string;
   status: 'exists' | 'new';
-  /** Judge-time only, never stored: the scene name the contract planned, when `ref` is read as the scene that shipped. */
+  /** The original scene name, retained when the door or judge resolves it, when `ref` is read as the scene that shipped. */
   planned?: string;
 }
 export interface GoalContract {
   contract: 'goal-contract@1';
   red_test?: string;
+  /** The recorded red that this cell ends (a failure record, a main check). Only with it may a row ask that the scene was red without the change. */
+  repairs_red?: string;
   /** Stable goal id (cell · goal doc · mission) — the goal life ledger key; core/edge ids are unique within it. */
   goal?: string;
+  /** Explicit operator reason for intentionally using a branch registered on another host. */
+  duplicateOverrideReason?: string;
   core: { id: string; claim: string; security4: 'none' | 'secret' | 'authz' | 'exec-approval' | 'data-loss' | 'unknown'; proof: GoalProof }[];
   edges: { id: string; case: string; expect: 'fixed' | 'pinned'; proof: GoalProof; from_catalogue?: string }[];
   sim?: { device: SimWorldPackId; status: GoalProof['status'] };
@@ -24,6 +30,8 @@ export interface GoalContract {
   fault_without_edge?: string;
   /** What synthetic proof cannot stand for: a real run or device. `none` = declared absent · no field = not declared (never inferred). */
   live_proof?: 'none' | { kind: string; what: string }[];
+  /** Tools beyond the usual ones that a helper needs for this goal; only those in `when_named` (capsule-isolation.yaml) are given. */
+  tools?: string[];
   proof_budget?: { scenes_max?: number; seeds?: number };
 }
 export type ContractResult = { value: GoalContract; legacy?: true; incomplete?: ContractBlock[] } | { error: string; missing?: true };
@@ -34,21 +42,27 @@ const proof = (v: unknown) => record(v) && oneOf(v.kind, ['sim', 'synthetic', 't
 
 export type ContractBlock = 'sim' | 'edges' | 'universe';
 
-export function missingContractBlocks(contract: GoalContract): ContractBlock[] {
+/** The customer package leaves the folder of the scenes out, so a goal there is proven by a test file or a command. It is asked for no device; one that
+ *  names a scene all the same is refused for the missing scene. Everywhere else (a checkout, a server of ours) the scenes are there and are asked for. */
+export const scenesInstalled = (): boolean => existsSync(DEFAULT_SIM_WORLD_PACK_ROOT);
+
+export function missingContractBlocks(contract: GoalContract, scenes: boolean = scenesInstalled()): ContractBlock[] {
   const missing: ContractBlock[] = [];
-  if (!contract.sim) missing.push('sim');
+  if (!contract.sim && scenes) missing.push('sim');
   if (!contract.fault_without_edge && (!contract.edges.length || contract.edges_none_reason)) missing.push('edges');
   if (!contract.universe?.length) missing.push('universe');
   return missing;
 }
 
-export function parseGoalContract(raw: unknown): ContractResult {
+export function parseGoalContract(raw: unknown, scenes: boolean = scenesInstalled()): ContractResult {
   if (typeof raw === 'string') {
     try { raw = parse(raw); }
     catch { return { error: 'Invalid contract YAML' }; }
   }
   if (!record(raw) || raw.contract !== 'goal-contract@1') return { error: 'Expected contract: goal-contract@1' };
   if (raw.red_test !== undefined && !text(raw.red_test)) return { error: 'red_test must be non-empty text' };
+  if (raw.repairs_red !== undefined && !text(raw.repairs_red)) return { error: 'repairs_red must name a recorded red' };
+  if (raw.tools !== undefined && !(Array.isArray(raw.tools) && raw.tools.every(text))) return { error: 'tools must be a list of tool names' };
   if (raw.goal !== undefined && !text(raw.goal)) return { error: 'goal must be a non-empty goal id' };
   if (!Array.isArray(raw.core) || raw.core.length === 0) return { error: 'Add at least one core row' };
   for (const row of raw.core) {
@@ -67,7 +81,7 @@ export function parseGoalContract(raw: unknown): ContractResult {
     }
     if (row.from_catalogue !== undefined && !text(row.from_catalogue)) return { error: 'from_catalogue must name a catalogue row' };
   }
-  if (raw.sim !== undefined && (!record(raw.sim) || !oneOf(raw.sim.device, SIM_WORLD_IDS) || !oneOf(raw.sim.status, ['exists', 'new']))) {
+  if (raw.sim !== undefined && (!record(raw.sim) || !(scenes ? oneOf(raw.sim.device, SIM_WORLD_IDS) : text(raw.sim.device)) || !oneOf(raw.sim.status, ['exists', 'new']))) {
     return { error: 'sim needs a registered device and status (exists or new)' };
   }
   const universe = raw.universe === undefined ? [] : raw.universe;
@@ -95,7 +109,7 @@ export function parseGoalContract(raw: unknown): ContractResult {
     if (existing ? !isDeepStrictEqual({ ...existing, proof: { ...existing.proof, status: 'new' } }, build) : ids.includes(build.id)) return { error: 'C0 is reserved for building the sim device' };
     if (!existing) value.core = [build, ...value.core];
   }
-  const incomplete = missingContractBlocks(value);
+  const incomplete = missingContractBlocks(value, scenes);
   return { value, ...(incomplete.length ? { incomplete } : {}) };
 }
 

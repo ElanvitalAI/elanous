@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SIX-WAYS-ASKED-GRANDMOTHER-IS-SEVENTY-C1
+    module: src/ux-sim/sim-world/fleet/six-ways-asked-grandmother-is-seventy-c1.ts

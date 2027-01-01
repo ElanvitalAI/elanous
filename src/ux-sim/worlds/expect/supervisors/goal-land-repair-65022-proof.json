@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65022-PROOF": {
+      "expect": "green",
+      "reason": "#65022's recovery placement path remains green with main's newer fleet-conductor code.",
+      "greenSince": "2026-12-31 LAND-REPAIR-65022"
+    }
+  }
+}

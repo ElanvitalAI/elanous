@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-AE1E1FE89E4DD52ADC33-20743-PROOF": {
+      "expect": "green",
+      "reason": "A relay mission runs the real gate against diverged worker history, commits its verified change and ships the exact head.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

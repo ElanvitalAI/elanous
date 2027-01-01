@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-BODY-LEFTOVERS-AT-THE-TOP-STAY-OUT": {
+      "expect": "green",
+      "greenSince": "TOP-LEFTOVERS",
+      "reason": "The commit step leaves out what is new at the top and the goal does not name, keeps it in the folder and names it; a file the goal names ships."
+    }
+  }
+}

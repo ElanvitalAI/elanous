@@ -114,32 +114,32 @@ async function bootNexus(extra: Parameters<typeof runNexus>[0] = {}): Promise<Ru
 }
 
 describe('NEXUS PWA HITL channel · runNexus integration', () => {
-  test('default boot registers pushcut + pwa (in that order)', async () => {
+  test('default boot registers phone + pushcut + pwa (in that order)', async () => {
     await bootNexus();
     const channels = getDefaultConfirmChannels();
-    expect(channels.map((c) => c.name)).toEqual(['pushcut', 'pwa']);
+    expect(channels.map((c) => c.name)).toEqual(['phone', 'pushcut', 'pwa']);
   });
 
-  test('skipPwaChannel:true keeps only pushcut', async () => {
+  test('skipPwaChannel:true keeps the phone and pushcut', async () => {
     await bootNexus({ skipPwaChannel: true });
     const channels = getDefaultConfirmChannels();
-    expect(channels.map((c) => c.name)).toEqual(['pushcut']);
+    expect(channels.map((c) => c.name)).toEqual(['phone', 'pushcut']);
   });
 
-  test('skipPushcutChannel:true keeps only pwa', async () => {
+  test('skipPushcutChannel:true keeps the phone and pwa', async () => {
     await bootNexus({ skipPushcutChannel: true });
     const channels = getDefaultConfirmChannels();
-    expect(channels.map((c) => c.name)).toEqual(['pwa']);
+    expect(channels.map((c) => c.name)).toEqual(['phone', 'pwa']);
   });
 
-  test('both skip flags → no channels registered', async () => {
+  test('both skip flags → only the phone, which is asked at each question whether it is there', async () => {
     await bootNexus({ skipPushcutChannel: true, skipPwaChannel: true });
-    expect(getDefaultConfirmChannels()).toHaveLength(0);
+    expect(getDefaultConfirmChannels().map((c) => c.name)).toEqual(['phone']);
   });
 
-  test('release() clears both default channels', async () => {
+  test('release() clears the default channels', async () => {
     const h = await bootNexus();
-    expect(getDefaultConfirmChannels()).toHaveLength(2);
+    expect(getDefaultConfirmChannels()).toHaveLength(3);
     await h.release();
     activeHandle = undefined;
     expect(getDefaultConfirmChannels()).toHaveLength(0);
@@ -152,13 +152,13 @@ describe('NEXUS PWA HITL channel · runNexus integration', () => {
 
   test('two sequential boots — no inherited channel from prior NEXUS', async () => {
     const h1 = await bootNexus();
-    expect(getDefaultConfirmChannels()).toHaveLength(2);
+    expect(getDefaultConfirmChannels()).toHaveLength(3);
     await h1.release();
     activeHandle = undefined;
     expect(getDefaultConfirmChannels()).toHaveLength(0);
 
     await bootNexus();
-    expect(getDefaultConfirmChannels()).toHaveLength(2);
+    expect(getDefaultConfirmChannels()).toHaveLength(3);
   });
 });
 
@@ -352,14 +352,15 @@ describe('PWA channel ⇄ runtimeHitlPending integration', () => {
 });
 
 describe('NEXUS PWA question channel · runNexus wiring', () => {
-  test('default boot registers a pwa question channel on the existing SSE topic', async () => {
+  test('default boot registers the phone and a pwa question channel on the existing SSE topic', async () => {
     await bootNexus();
-    expect(getDefaultQuestionChannels().map((c) => c.name)).toEqual(['pwa']);
+    expect(getDefaultQuestionChannels().map((c) => c.name)).toEqual(['phone', 'pwa']);
   });
 
-  test('skipPwaChannel:true leaves the question registry empty', async () => {
+  test('skipPwaChannel:true keeps only the phone question channel', async () => {
     await bootNexus({ skipPwaChannel: true });
-    expect(getDefaultQuestionChannels()).toHaveLength(0);
+    // Skipping the PWA channel leaves the always-registered phone channel.
+    expect(getDefaultQuestionChannels().map((c) => c.name)).toEqual(['phone']);
   });
 
   test('skipRuntimeApi:true short-circuits question channel registration', async () => {
@@ -369,7 +370,7 @@ describe('NEXUS PWA question channel · runNexus wiring', () => {
 
   test('release() clears the question channel registry', async () => {
     const h = await bootNexus();
-    expect(getDefaultQuestionChannels()).toHaveLength(1);
+    expect(getDefaultQuestionChannels()).toHaveLength(2);
     await h.release();
     activeHandle = undefined;
     expect(getDefaultQuestionChannels()).toHaveLength(0);
@@ -407,6 +408,9 @@ describe('NEXUS PWA question channel · runNexus wiring', () => {
   test('empty question registry returns structured failure immediately via requestQuestion', async () => {
     await bootNexus({ skipPwaChannel: true });
     expect(getAskUserQuestionResolver()).not.toBeNull();
+    // Remove any channels installed during boot.
+    // Exercise the resolver's empty-registry path independently of phone registration.
+    registerDefaultQuestionChannels([]);
     expect(getDefaultQuestionChannels()).toHaveLength(0);
     const started = Date.now();
     const r = await dispatchAskUserQuestion(threeOptionReq);

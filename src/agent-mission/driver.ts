@@ -171,6 +171,7 @@ export interface AgentMissionDeps extends MissionCommandDeps {
   /** Account policy and login facts for an isolated mission test or a simulated Codex PTY; live missions use the policy service. */
   codexHomePorts?: import('./codex-cli-home.js').LiveCodexHomePorts;
   observeBodyCost?: (pid: number | undefined) => void;
+  closeBodyCostMeter?: (outcome: 'completed' | 'failed', scratchPath?: string) => void;
   /** Host filesystem root for a foreign PTY workdir in a simulated universe. */
   filesystemRoot?: (workdir: string) => string;
   startPty?: (opts: StartOpts) => PtyHandle;
@@ -1060,9 +1061,19 @@ async function runMissionWithRegistry(spec: AgentMissionSpec, deps: AgentMission
   emitContext('task-claimed', 'claimed');
   const missionWorkerId = deps.workerId ?? resultRunId;
   const bodyKind = (spec.agent ?? (spec.chain?.[0] && spec.chain[0] !== 'elanous' ? resolveBackend(spec.chain[0]) : resolveDefaultBackend())).name;
-  const meter = bodyCostPolicy().fallback[bodyKind] ? bodyCostRecorder({ id: `${missionWorkerId}-${startedAt}`, kind: bodyKind,
+  const meter = !deps.observeBodyCost && bodyCostPolicy().fallback[bodyKind] ? bodyCostRecorder({ id: `${missionWorkerId}-${startedAt}`, kind: bodyKind,
     verb: 'mission', platform: process.platform, brain: bodyKind, hostClass: process.arch, coverage: 'process-tree' }) : undefined;
-  deps = { ...deps, observeBodyCost: pid => { if (pid) { const usage = treeBodyUsage(pid); if (usage) meter?.observe(usage); } } };
+  const closeBodyCostMeter = (outcome: 'completed' | 'failed', scratchPath?: string) => {
+    try { meter?.observe({ gib: null, cpuSeconds: null, scratchGib: scratchBodyGib(scratchPath) }); meter?.end(outcome); }
+    catch (error) { debug.log('body-cost', 'append-failed', { kind: bodyKind, error: String(error) }); }
+  };
+  if (meter) {
+    deps = {
+      ...deps,
+      observeBodyCost: pid => { if (pid) { const usage = treeBodyUsage(pid); if (usage) meter.observe(usage); } },
+      closeBodyCostMeter: deps.closeBodyCostMeter ?? closeBodyCostMeter,
+    };
+  }
 
   const registryBridge = contextOwner && deps.workerRegistry
     ? createMissionWorkerRegistrySink(deps.workerRegistry, {
@@ -1383,7 +1394,8 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
     // resumes the SAME session up to headless_continue_cap; only then does it end, as «incomplete · turn cap».
     const capability = loadWorkerCapabilityPolicy().mission;
     // an explicit caller maxRounds still reaches the CLI as its turn cap (the caller chose it); otherwise the policy value.
-    const headlessMaxTurns = spec.maxRounds ?? capability.headlessMaxTurns;
+    const turnLimit = spec.maxRounds ?? capability.headlessMaxTurns;
+    const headlessMaxTurns = Number.isFinite(turnLimit) ? turnLimit : undefined;
     // No model named = the CLI's own default, which may be a far dearer one (12-22): codex always gets the policy's.
     const codexModel = backend.name === 'codex' ? (deps.codexModel ?? codexMissionModel)(env.ELANOUS_CODEX_ACCOUNT) : undefined;
     const firstRun: Promise<SessionRunResult> = backend.name === 'claude'
@@ -1402,7 +1414,7 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
       result = { ...next, sessionId: next.sessionId ?? resumeId, numTurns: priorTurns + (next.numTurns ?? 0) };
     }
     if (!result.ok && result.subtype === 'error_max_turns') {
-      result = { ...result, reason: `incomplete · turn cap ${headlessMaxTurns} spent after ${headlessContinues} same-session continues` };
+      result = { ...result, reason: `incomplete · turn cap ${headlessMaxTurns ?? 'of the CLI'} spent after ${headlessContinues} same-session continues` };
     }
     const sessionId = result.sessionId;
     if (spec.followUp !== undefined) debug.log('agent-mission', 'session-turn', {
@@ -1764,7 +1776,7 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
   if (installedPlugin) missionText = `${missionText}\n\n설치된 ${installedPlugin.plugin} 플러그인에서 실제 스킬을 확인하고 ${installedPlugin.plugin}:<skill> 형식으로 해당 스킬을 사용하라.`;
   if (resourcePlan) {
     const safeName = (name: string) => sanitizeForPtyInput(name, 80)
-      .replace(/\b(?:bearer|secret|password|token|api.?key|authorization)\s*[:=]\s*\S+|(?:sk-[\w-]+|gh[pousr]_[\w-]+|github_pat_[\w-]+|AIza[\w-]+|xox[baprs]-[\w-]+)/gi, '[redacted]')
+      .replace(/\b(?:bearer|secret|password|token|api.?key|authorization)\s*[:=]\s*\S+|(?:sk-[\w-]+|gh[pousr]_[\w-]+|github_pat_[\w-]+|AIza[\w-]+|\bAQ\.[\w-]{16,}|xox[baprs]-[\w-]+)/gi, '[redacted]')
       .replace(/https?:\/\/\S+/gi, '[redacted]');
     const have = resourcePlan.have.slice(0, 5).map(safeName);
     const gaps = resourcePlan.gaps.slice(0, 5).map(gap => safeName(gap.need));
@@ -2027,7 +2039,7 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
           throw error;
         }
       },
-      }, { maxSteps: maxRounds, stuckLimit: maxRounds + 1 });
+      }, { maxSteps: maxRounds, stuckLimit: Number.isFinite(maxRounds) ? maxRounds + 1 : loadWorkerCapabilityPolicy().mission.stuckRounds });
       deps.onControlActive?.(pending);
       return pending;
     },
@@ -2057,7 +2069,9 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
     stopLive();
     try { h.kill(); } catch { /* noop */ }
     const next = pendingHandoff;
-    return runAgentMission({ ...spec, plugin: undefined, agent: resolveBackend(next.to), mission: next.mission, chain: nextChain && nextChain.length > 1 ? nextChain : undefined, enhance: false, memory: false }, { ...deps, handoffWorktree: { path: wt.path, branch: wt.branch!, base: wt.base! }, originalMission: deps.originalMission ?? spec.mission, previousSummary: next.summary, initialTsc: baselineTsc, runtimeFallback: { ...runtimeFallback, fallbackEligible: false } });
+    // This body's use ends here: its row is written now, and the next body gets a meter of its own kind.
+    deps.closeBodyCostMeter?.('completed', wt.path);
+    return runAgentMission({ ...spec, plugin: undefined, agent: resolveBackend(next.to), mission: next.mission, chain: nextChain && nextChain.length > 1 ? nextChain : undefined, enhance: false, memory: false }, { ...deps, observeBodyCost: undefined, closeBodyCostMeter: undefined, handoffWorktree: { path: wt.path, branch: wt.branch!, base: wt.base! }, originalMission: deps.originalMission ?? spec.mission, previousSummary: next.summary, initialTsc: baselineTsc, runtimeFallback: { ...runtimeFallback, fallbackEligible: false } });
   }
   // A gate/PR handoff only counts as success when the control loop itself did not end in error.
   if (gatedHandoff && control.termination.kind !== 'error') {
@@ -2101,16 +2115,45 @@ async function runAgentMissionBody(spec: AgentMissionSpec, deps: AgentMissionDep
       if (h.pid) await (deps.terminateProcessTree ?? terminateMissionProcessTree)(h.pid);
       try { h.kill(); } catch { /* noop */ }
       const nextSpec = { ...spec, agent: nextBackend, reuseOwnedWorktree: true };
-      const nextDeps = {
-        ...deps,
-        runtimeFallback: {
-          ...runtimeFallback,
-          attemptedSteps: new Set([...runtimeFallback.attemptedSteps, nextStep]),
-          descents: runtimeFallback.descents + 1,
-        },
+      const nextRuntimeFallback = {
+        ...runtimeFallback,
+        attemptedSteps: new Set([...runtimeFallback.attemptedSteps, nextStep]),
+        descents: runtimeFallback.descents + 1,
       };
-      // Keep the original signal owner and outside-write baseline across a replacement PTY.
-      return spec.signal || spec.workdir ? runAgentMissionBody(nextSpec, nextDeps, startedAt, initialFiles) : runAgentMission(nextSpec, nextDeps);
+      deps.closeBodyCostMeter?.('failed', wt.path);
+      if (spec.signal || spec.workdir) {
+        const nextKind = nextBackend.name;
+        const nextMeter = bodyCostPolicy().fallback[nextKind] ? bodyCostRecorder({
+          id: `${deps.workerId ?? startedAt}-${startedAt}-${nextRuntimeFallback.descents}-${nextKind}`,
+          kind: nextKind, verb: 'mission', platform: process.platform, brain: nextKind, hostClass: process.arch, coverage: 'process-tree',
+        }) : undefined;
+        const closeNextMeter = (outcome: 'completed' | 'failed', scratchPath?: string) => {
+          try { nextMeter?.observe({ gib: null, cpuSeconds: null, scratchGib: scratchBodyGib(scratchPath) }); nextMeter?.end(outcome); }
+          catch (error) { debug.log('body-cost', 'append-failed', { kind: nextKind, error: String(error) }); }
+        };
+        const nextDeps: AgentMissionDeps = {
+          ...deps,
+          observeBodyCost: pid => { if (pid) { const usage = treeBodyUsage(pid); if (usage) nextMeter?.observe(usage); } },
+          closeBodyCostMeter: closeNextMeter,
+          runtimeFallback: nextRuntimeFallback,
+        };
+        // Keep the original signal owner and outside-write baseline across a replacement PTY, with a fresh meter for the new backend.
+        try {
+          const nextRes = await runAgentMissionBody(nextSpec, nextDeps, startedAt, initialFiles);
+          closeNextMeter(nextRes?.ok ? 'completed' : 'failed', nextRes?.worktree ?? spec.workdir);
+          return nextRes;
+        } catch (error) {
+          closeNextMeter('failed', spec.workdir);
+          throw error;
+        }
+      }
+      const nextDeps: AgentMissionDeps = {
+        ...deps,
+        observeBodyCost: undefined,
+        closeBodyCostMeter: undefined,
+        runtimeFallback: nextRuntimeFallback,
+      };
+      return runAgentMission(nextSpec, nextDeps);
     }
   }
   debug.log('agent-mission', 'control-result', { termination: control.termination.kind, steps: control.steps });
@@ -2210,7 +2253,7 @@ export function createResearchGraphHandNodeHandler(
 ): InProcessHandler {
   if (options.agent !== 'codex' && options.agent !== 'claude') throw new Error('research hand agent must be codex or claude');
   const maxRounds = options.maxRounds ?? loadWorkerCapabilityPolicy().mission.defaultMaxRounds;
-  if (!Number.isSafeInteger(maxRounds) || maxRounds <= 0) throw new Error('research hand maxRounds must be a positive integer');
+  if (options.maxRounds !== undefined && (!Number.isSafeInteger(maxRounds) || maxRounds <= 0)) throw new Error('research hand maxRounds must be a positive integer');
   const focus = options.focus?.trim() || (options.agent === 'codex'
     ? '데이터를 수집하고 필요한 계산 코드를 작성·실행해 핵심 근거를 정리하라.'
     : '주장에 대한 반대 근거와 누락된 전제를 검토하고 검토 보고서를 작성하라.');

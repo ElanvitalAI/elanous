@@ -1,0 +1,6 @@
+schema: 1
+world: pwa
+scenarios:
+  - id: CONNECT-STUDIO-WEB-PAGES
+    module: src/ux-sim/sim-world/pwa/connect-studio-web-pages.ts
+    packages: [apps/pwa]

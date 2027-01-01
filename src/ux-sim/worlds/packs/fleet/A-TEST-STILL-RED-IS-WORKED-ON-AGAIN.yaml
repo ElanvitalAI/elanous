@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: A-TEST-STILL-RED-IS-WORKED-ON-AGAIN
+    module: src/ux-sim/sim-world/fleet/A-TEST-STILL-RED-IS-WORKED-ON-AGAIN.ts

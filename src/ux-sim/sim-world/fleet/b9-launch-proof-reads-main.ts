@@ -23,10 +23,10 @@ export function launchProofScene(root: string): SimWorldScenarioOutcome {
   git(root, 'clone', '-q', '-b', 'main', remote, writer);
   file(writer, 'src/ux-sim/worlds/packs/fleet/fixture.yaml', pack('NEW-ONLY'));
   file(writer, 'src/ux-sim/sim-world/fleet/fixture.ts', "import '../../../worker/entry.js';\n");
-  file(writer, 'src/ux-sim/worlds/packs/newworld/fixture.yaml', 'schema: 1\nworld: newworld\nscenarios:\n  - id: REGISTERED\n    module: src/ux-sim/sim-world/newworld/fixture.ts\n');
-  file(writer, 'src/ux-sim/sim-world/newworld/fixture.ts', "import '../../../worker/entry.js';\n");
-  file(writer, 'src/ux-sim/sim-world/newworld/auto.ts', "import '../../../worker/entry.js';\n");
-  file(writer, 'src/ux-sim/worlds/expect/newworld/auto.json', JSON.stringify({ schema: 1, entries: { 'newworld/AUTO': { expect: 'green', greenSince: '2026-12-23', reason: 'fixture' } } }));
+  file(writer, 'src/ux-sim/worlds/packs/graph/fixture.yaml', 'schema: 1\nworld: graph\nscenarios:\n  - id: REGISTERED\n    module: src/ux-sim/sim-world/graph/fixture.ts\n');
+  file(writer, 'src/ux-sim/sim-world/graph/fixture.ts', "import '../../../worker/entry.js';\n");
+  file(writer, 'src/ux-sim/sim-world/graph/auto.ts', "import '../../../worker/entry.js';\n");
+  file(writer, 'src/ux-sim/worlds/expect/graph/auto.json', JSON.stringify({ schema: 1, entries: { 'graph/AUTO': { expect: 'green', greenSince: '2026-12-23', reason: 'fixture' } } }));
   file(writer, 'src/worker/entry.ts', 'export {};\n');
   file(writer, 'src/new.test.ts', 'export {};\n');
   file(writer, '.gitattributes', 'src/new.test.ts export-ignore\n');
@@ -39,15 +39,15 @@ export function launchProofScene(root: string): SimWorldScenarioOutcome {
   const goal = (ref: string, kind: 'sim' | 'test') => ({ id: ref, verb: 'verify', ...(kind === 'sim' ? { files: ['src/worker/entry.ts'] } : {}), goal: contractDocumentBlock({ contract: 'goal-contract@1', goal: 'Verify proof',
     core: [{ id: 'C1', claim: 'Proof is present', security4: 'none', proof: { kind, ref, status: 'exists' } }],
     edges: [{ id: 'E1', case: 'Old checkout', expect: 'pinned', proof: { kind, ref, status: 'exists' } }],
-    sim: { device: 'fleet', status: 'exists' }, universe: [{ id: 'U1', universe: 'test', event: 'Synthetic batch', proof: { kind: 'synthetic', ref: 'eln sim run fleet/B9-LAUNCH-PROOF-READS-MAIN', status: 'exists' } }] }) });
+    sim: { device: kind === 'sim' ? ref.split('/')[0]! : 'fleet', status: 'exists' }, universe: [{ id: 'U1', universe: 'test', event: 'Synthetic batch', proof: { kind: 'synthetic', ref: 'bun test src/ux-sim/sim-world/fleet/b9-launch-proof-reads-main.test.ts', status: 'exists' } }] }) });
   const goalsFile = join(root, 'goals.json');
-  writeFileSync(goalsFile, JSON.stringify([...Array.from({ length: 20 }, (_, i) => ({ ...goal('fleet/NEW-ONLY', 'sim'), id: `new-${i}` })), goal('fleet/OLD-ONLY', 'sim'), goal('src/new.test.ts', 'test'), goal('newworld/REGISTERED', 'sim'), goal('newworld/AUTO', 'sim')]));
+  writeFileSync(goalsFile, JSON.stringify([...Array.from({ length: 20 }, (_, i) => ({ ...goal('fleet/NEW-ONLY', 'sim'), id: `new-${i}` })), goal('fleet/OLD-ONLY', 'sim'), goal('src/new.test.ts', 'test'), goal('graph/REGISTERED', 'sim'), goal('graph/AUTO', 'sim')]));
   const env = { ...process.env, HOME: join(root, 'home'), ELANOUS_STATE_DIR: join(root, 'state'), ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_CONFIG_DIR: join(root, 'config'), ELANOUS_UNIVERSE_HEAD_SHA: undefined, ELANOUS_UNIVERSE_PATCH_HASH: undefined, FLEET_BATCH_WORK: root };
   mkdirSync(env.HOME, { recursive: true });
   const bin = join(root, 'bin'), calls = join(root, 'git-calls'), childEnv = join(root, 'child-env');
   mkdirSync(bin);
   const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
-  writeFileSync(join(bin, 'git'), '#!/bin/sh\ncase " $* " in *" ls-remote "*) echo main >> "$B9_GIT_CALLS"; printf "%s\\n%s\\n" "$ELANOUS_STATE_DIR" "$ELANOUS_STATE_DIR_SOURCE" > "$B9_ENV_FILE";; *" checkout-index "*) echo snapshot >> "$B9_GIT_CALLS";; esac\nexec "$B9_REAL_GIT" "$@"\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'git'), '#!/bin/sh\ncase " $* " in *" ls-remote "*) echo main >> "$B9_GIT_CALLS"; printf "%s\\n%s\\n" "$ELANOUS_STATE_DIR" "$ELANOUS_STATE_DIR_SOURCE" > "$B9_ENV_FILE";; *" read-tree -u --reset "*) echo snapshot >> "$B9_GIT_CALLS";; esac\nexec "$B9_REAL_GIT" "$@"\n', { mode: 0o755 });
   writeFileSync(join(bin, 'gh'), '#!/bin/sh\necho gh >> "$B9_GIT_CALLS"\nexit 42\n', { mode: 0o755 });
   Object.assign(env, { PATH: `${bin}${delimiter}${process.env.PATH ?? ''}`, B9_REAL_GIT: realGit, B9_GIT_CALLS: calls, B9_ENV_FILE: childEnv });
   const runBatch = () => {
@@ -63,7 +63,7 @@ export function launchProofScene(root: string): SimWorldScenarioOutcome {
   if (!output.includes('proof unavailable: fleet/OLD-ONLY')) return fail(`old proof was not refused: ${output}`);
   const parsed = JSON.parse(run.stdout) as { envelopes?: { id: string; state: string }[] };
   if (parsed.envelopes?.filter(row => row.id.startsWith('new-') && row.state === 'planned').length !== 20
-    || !['src/new.test.ts', 'newworld/REGISTERED', 'newworld/AUTO'].every(id => parsed.envelopes?.some(row => row.id === id && row.state === 'planned'))) return fail(`new proofs did not reach the batch plan: ${output}`);
+    || !['src/new.test.ts', 'graph/REGISTERED', 'graph/AUTO'].every(id => parsed.envelopes?.some(row => row.id === id && row.state === 'planned'))) return fail(`new proofs did not reach the batch plan: ${output}`);
   const reads = readFileSync(calls, 'utf8').trim().split('\n');
   if (reads.includes('gh') || reads.filter(line => line === 'main').length !== 1 || reads.filter(line => line === 'snapshot').length !== 1) return fail(`batch used GitHub or repeated main/snapshot reads: ${reads.join(', ')}`);
   if (readFileSync(childEnv, 'utf8') !== `${join(root, 'state')}\nexplicit\n`) return fail('batch child received the wrong state root or provenance');

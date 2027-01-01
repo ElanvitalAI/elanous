@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/LEASE-MATCHES-THE-MACHINE-ITSELF": {
+      "expect": "green",
+      "reason": "A replacement machine gets and renews its lease while retired and ambiguous machines are refused.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

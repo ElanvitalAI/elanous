@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/GONE-TYPE-ERRORS-ARE-READ-FROM-THE-MAIN-CHECK": {
+      "expect": "green",
+      "greenSince": "GONE-TYPE-ERRORS-ARE-READ-FROM-THE-MAIN-CHECK",
+      "reason": "Two finished checks of main on two servers end a cell without a landing as done and say what they did not look at. A cell with a landing is signed only when the reader quotes a changed line. Every weaker check leaves the cell open."
+    }
+  }
+}

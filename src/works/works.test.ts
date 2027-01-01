@@ -228,4 +228,26 @@ describe('the door', () => {
     expect((await call(r, 'GET', `/${id}/parts/p-none/taken`)).status).toBe(404);
     expect((await call(r, 'GET', '/%2e%2e%2f%2e%2e%2fetc/page')).status).toBe(404);
   });
+  test('owner closes and reopens a page; non-owner gets no-such-work; entries stay', async () => {
+    const r = root();
+    const { id: _id, ...wanted } = BOOKING;
+    const all = Object.fromEntries(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].map((d) => [d, [['00:00', '24:00']]]));
+    const id = (await call(r, 'POST', '', { html: PAGE })).body.id as string;
+    const work = (await call(r, 'PUT', `/${id}/part`, { ...wanted, hours: all, closedDates: [] })).body;
+    const part = work.parts[0] as BookingPart;
+    const day = new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10);
+    const slots1 = slotsFor(part, 'cut', day, '10:00', 'r1')!;
+    const slots2 = slotsFor(part, 'cut', day, '11:00', 'r1')!;
+    expect((await call(r, 'POST', `/${id}/parts/${part.id}/send`, { id: 'send-open-1', content: who('cut'), slots: slots1 })).body).toEqual({ answer: 'done' });
+    expect((await call(r, 'POST', `/${id}/close`, undefined, () => false))).toEqual(expect.objectContaining({ status: 404, body: { error: 'no-such-work' } }));
+    expect((await call(r, 'POST', `/${id}/open`, undefined, () => false))).toEqual(expect.objectContaining({ status: 404, body: { error: 'no-such-work' } }));
+    expect((await call(r, 'POST', `/${id}/close`)).body.closed).toBe(true);
+    const refused = await call(r, 'POST', `/${id}/parts/${part.id}/send`, { id: 'send-closed-2', content: who('cut'), slots: slots2 });
+    expect(refused.body.answer).toBe('closed');
+    expect(typeof refused.body.message).toBe('string');
+    expect((await call(r, 'GET', `/${id}/entries`)).body.entries).toHaveLength(1);
+    expect((await call(r, 'POST', `/${id}/open`)).body.closed).toBe(false);
+    expect((await call(r, 'POST', `/${id}/parts/${part.id}/send`, { id: 'send-reopen-3', content: who('cut'), slots: slots2 })).body).toEqual({ answer: 'done' });
+    expect((await call(r, 'GET', `/${id}/entries`)).body.entries).toHaveLength(2);
+  });
 });

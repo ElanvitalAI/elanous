@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-OUR-NAMES": {
+      "expect": "red",
+      "reason": "Partial: two typed corrections are saved locally, but session vocabulary and settings are not implemented.",
+      "redReason": "session vocabulary not implemented"
+    }
+  }
+}

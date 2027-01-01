@@ -1,7 +1,7 @@
 /** Desktop member transport. Secrets stay in the main process and are never logged. */
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { chmodSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 export interface MemberSafeStorage {
@@ -28,6 +28,8 @@ export class MemberSessionStore {
     try {
       writeFileSync(temporary, encrypted, { mode: 0o600, flag: 'wx' });
       chmodSync(temporary, 0o600);
+      // On the disk before it takes the name: a hard switch-off right after signing in must not leave an empty sign-in.
+      try { const fd = openSync(temporary, 'r+'); try { fsyncSync(fd); } finally { closeSync(fd); } } catch { /* this file system cannot flush */ }
       renameSync(temporary, this.path);
     } finally { try { unlinkSync(temporary); } catch { /* already renamed */ } }
     return true;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-EXCERPT-NOT-SHOWN": {
+      "expect": "green",
+      "greenSince": "REVIEW-EXCERPT-NOT-SHOWN",
+      "reason": "When a reviewer requests missing file/line ranges under REQUIREMENTS, self-review-cli widens the excerpt and re-asks without spending a review round."
+    }
+  }
+}

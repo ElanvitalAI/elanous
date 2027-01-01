@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PHONE-IS-A-DEVICE-KIND
+    module: src/ux-sim/sim-world/supervisors/phone-is-a-device-kind.ts

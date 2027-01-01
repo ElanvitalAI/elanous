@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-E463103715E6-PROOF": {
+      "expect": "green",
+      "greenSince": "0.5.1",
+      "reason": "MAIN-TYPES-E463103715E6: MyAppChatCard.tsx typechecks cleanly against ShownInstantAiUsage without any/as unknown as/@ts-ignore/weaker types/compiler changes."
+    }
+  }
+}

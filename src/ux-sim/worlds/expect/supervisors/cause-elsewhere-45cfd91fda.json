@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-45CFD91FDA": {
+      "expect": "green",
+      "reason": "The Elan pack loads and the BRD, Guardian and existing supervisor scenes run successfully.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

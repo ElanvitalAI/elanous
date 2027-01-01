@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-5B08DDBEA23A2F83E52C-19952-PROOF": {
+      "expect": "green",
+      "reason": "The recorded refusal is classified as repair-base-moved and a diverged repair passes the real hook and fleet delivery while unsafe histories are refused.",
+      "greenSince": "FU-RECOVERY-5B08DDBEA23A2F83E52C-19952"
+    }
+  }
+}

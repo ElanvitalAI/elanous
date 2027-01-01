@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/REBUILD-PR-52134-PROOF":{"expect":"green","greenSince":"2026-12-23 SLOT-OWNER-AND-CHILD-GONE","reason":"Reclaims only after owner and compiler are gone, with conservative uncertainty boundaries."}}}

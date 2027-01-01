@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58739-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-58739",
+      "reason": "Mail opens one incident, escalates once at expiry and resolves after the cause clears."
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-BD012433A87A9EC31341-18844-PROOF": {
+      "expect": "green",
+      "reason": "The registered phone publish and undo scene runs its real app-card route checks.",
+      "greenSince": "2026-12-30",
+      "productFiles": ["src/app-card/routes.ts", "src/instant-apps/store.ts", "src/auth/finger-proof.ts"]
+    }
+  }
+}

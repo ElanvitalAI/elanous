@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-5B711C4E4D-REST-U1": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The real daemon port gate rejects a simulation assertion and preserves test and comment exclusions."
+    }
+  }
+}

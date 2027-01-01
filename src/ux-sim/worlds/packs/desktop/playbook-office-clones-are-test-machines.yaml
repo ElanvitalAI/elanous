@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PLAYBOOK-OFFICE-CLONES-ARE-TEST-MACHINES
+    module: src/ux-sim/sim-world/desktop/office-playbook-reservation-proof.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SAME-ANSWER-IS-NOT-MEASURED-AGAIN": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The same promise, scene, product files and answer are not measured again because main moved; any of them changed measures again."
+    }
+  }
+}

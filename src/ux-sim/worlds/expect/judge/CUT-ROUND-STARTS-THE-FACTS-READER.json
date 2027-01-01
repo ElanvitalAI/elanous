@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/CUT-ROUND-STARTS-THE-FACTS-READER": {
+      "expect": "green",
+      "greenSince": "CUT-ROUND-STARTS-THE-FACTS-READER",
+      "reason": "A round that is cut after collecting has written the reading list, cells with a proof first; a mere look at the view starts nothing."
+    }
+  }
+}

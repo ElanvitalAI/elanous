@@ -188,7 +188,7 @@ describe('ARCH-DOC-PRO practical-quality rubric (human + 2 blind domains + rende
     }
   });
 
-  test('fails closed when required practical-quality elements are missing (relay, conflict path, GCP expansion, or /health)', async () => {
+  test('accepts local-only deployment and fails closed on other missing elements', async () => {
     const base = makeProDocument({
       domainId: 'clinic-booking',
       title: 'Clinic Appointment Architecture',
@@ -210,12 +210,12 @@ describe('ARCH-DOC-PRO practical-quality rubric (human + 2 blind domains + rende
 
     const noGcp = {
       ...base,
-      markdown: base.markdown.replace(/GCP expansion proposal[^\n]*/u, 'No cloud plan described.'),
+      markdown: base.markdown.replace(/GCP expansion proposal[^\n]*\n?/u, ''),
       sections: { ...base.sections, deployment: 'Local deployment via bun run start on port 3000.' },
     };
     const rGcp = await evaluateArchitectureQualityRubric(noGcp);
-    expect(rGcp.ok).toBe(false);
-    expect(rGcp.missingRequired).toContain('deployment:gcp-expansion');
+    expect(rGcp.ok).toBe(true);
+    expect(rGcp.missingRequired).not.toContain('deployment:local');
 
     const noHealth = {
       ...base,

@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65576-PROOF": {
+      "expect": "green",
+      "reason": "Release fail notices and timeouts coexist with the packed service route through the graph runner.",
+      "greenSince": "2026-12-31",
+      "productFiles": [
+        "graphs/release/recipes.yaml",
+        "graphs/release/release-loop.yaml"
+      ]
+    }
+  }
+}

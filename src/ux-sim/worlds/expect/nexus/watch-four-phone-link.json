@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/WATCH-FOUR-PHONE-LINK": {
+      "expect": "green",
+      "reason": "C1/E1/U1: the phone bridge sends the four independent glance actions in order and only adds them to a successful look response.",
+      "greenSince": "2026-12-31 SCENE-WRITE-WATCH-FOUR-PHONE-LINK",
+      "productFiles": [
+        "apps/ios/ElanousiOS/WatchShared/WatchLink.swift",
+        "apps/ios/ElanousiOS/ElanousiOS/Watch/WatchBridge.swift"
+      ]
+    }
+  }
+}

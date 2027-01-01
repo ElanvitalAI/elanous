@@ -44,7 +44,7 @@ export function runLiveSweepAudit() {
       { at: future, kind: 'act' },
     ]);
     write(join(repoRoot, 'graphs/loop-agents/land-steward/RETIRED.yaml'), 'retired: true\n');
-    ledger('loop-agents/land-steward/cases.jsonl', Array.from({ length: p.live.zombie.minTicks }, () => tick));
+    ledger('loop-agents/land-steward/cases.jsonl', Array.from({ length: p.live.zombie.minTicks }, () => ({ ...tick, extra: { writer: 'LAND-STEWARD' } })));
     ledger('loop-agents/rail-canary/cases.jsonl', [{ ...tick, at: at(-24 * p.live.stalled.days) }, { ...tick, at: future }]);
 
     const bloated = join(root, 'loop-agents/guardian/world.jsonl');

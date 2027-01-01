@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-E83D35D14CF61FDC27D2-22913-PROOF": {
+      "expect": "green",
+      "reason": "win office up uses --clipboard-mode off to prepare and start 3 clones.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

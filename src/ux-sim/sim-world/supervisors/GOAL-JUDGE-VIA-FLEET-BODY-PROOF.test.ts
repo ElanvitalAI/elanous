@@ -4,6 +4,7 @@ import { resetResourceFactsCache } from '../../../kit/resource-facts/facts.js';
 import { writeHostFacts } from '../../../guardian-agent/hosts.js';
 import { expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sceneTransportPending, cancel, collect, finish, submit, type Job } from '../../../kit/gate-desk/index.js';
@@ -76,10 +77,12 @@ test('GOAL-JUDGE-VIA-FLEET-BODY-PROOF · fleet-only room, interrupted worker, fr
     expect(runJobOnce(root, job.key, () => now)?.status).toBe('done');
     expect(port(2, head, null, false)).toEqual(result);
 
+    // #58517: the desk reads the tools of a scene at the head it is asked for, so the scene runs name a commit that exists.
+    const sceneHead = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: import.meta.dir, encoding: 'utf8' }).trim();
     const queue = Array.from({ length: 300 }, (_, i) => ({ cell: 'cell-' + i, lane: 'evidence', since: new Date(now - i * 60_000).toISOString() }));
     for (const [i, { cell }] of queue.entries()) {
       if (i % 2) submit(store, kinds, { by, kind: 'e4-evidence', params: { cell, build: head, version: 'test' } }, now);
-      else submit(store, kinds, { by, kind: 'sim-scene', params: { cell, review_fleet: '1', world: 'worker', scene: 'RTU-CACHE-LRU', pr: '1', head } }, now);
+      else submit(store, kinds, { by, kind: 'sim-scene', params: { cell, review_fleet: '1', world: 'worker', scene: 'RTU-CACHE-LRU', pr: '1', head: sceneHead } }, now);
     }
     // HEAL-SANITY-ACTS (#49233): a declared tag cannot replace a fresh probe.
     expect(liveDispatch(root, now, boundary).running).toBe(0);

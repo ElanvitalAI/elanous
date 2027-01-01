@@ -36,3 +36,16 @@ test('unreachable receipt host is not mistaken for a missing raw in a walk', () 
   });
   expect(calls).toBe(1);
 });
+
+test('failed refresh cannot suppress the next retry', () => {
+  const cache = signingCache(tmpdir(), () => 1, () => {}, { inactiveRefreshTicks: 100 });
+  const head = 'a'.repeat(40);
+  const facts: PrFacts = { pr: 101, merged: true, landedHead: head, ledgerHead: head, files: ['src/a.ts'], receipt: null, securityFindings: [], binding: null };
+  const deps = { merged: new Map([[101, head]]), landedHead: () => head, prMeta: () => null, receipt: () => null, security: () => [] };
+  cache.begin(101)(facts, true);
+  expect(cache.tier(101, deps)).toBe('reuse');
+  cache.begin(101)({ ...facts, diffReadFailed: true }, false);
+  expect(cache.tier(101, deps)).toBe('active');
+  cache.begin(101)(facts, true);
+  expect(cache.tier(101, deps)).toBe('reuse');
+});

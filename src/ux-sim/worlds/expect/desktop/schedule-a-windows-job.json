@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SCHEDULE-A-WINDOWS-JOB": {
+      "expect": "green",
+      "greenSince": "SCHEDULE-A-WINDOWS-JOB",
+      "reason": "The command that Windows starts runs the approved action with the approved input; a taken name is refused and named, and a failed change leaves the old job."
+    }
+  }
+}

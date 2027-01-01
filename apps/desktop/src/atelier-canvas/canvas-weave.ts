@@ -118,7 +118,7 @@ export function canvasRunDocument(model: Canvas, { selectedOnly = false } = {}) 
 export function canvasRunWeave(model: Opened, header: Header) {
   const order = chain(model);
   if (!order || order.length < template.cards.length) return cut;
-  const id = header.id.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || weave.default_id;
+  const id = /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(header.id) ? header.id : header.id.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || weave.default_id;
   const imageCard = order[1] as WeaveCard | undefined;
   const skipImage = Boolean(model.photo?.path && imageCard?.kind === 'image' && !imageCard.external);
   const startIndex = skipImage ? 2 : 1;
@@ -128,6 +128,7 @@ export function canvasRunWeave(model: Opened, header: Header) {
     const parent = order[startIndex + idx - 1]!;
     if (!card.external) {
       const node = nodeFor(card, parent.id, Boolean(skipImage && imageCard && parent.id === imageCard.id));
+      if (card.kind === 'panel' && model.panelKind !== template.panelKind) node.with!.panel = model.panelKind;
       if (card.kind === 'panel' && model.styleKitUse) node.with!.style_kit_use = '$input.style_kit_use';
       return node;
     }
@@ -151,7 +152,7 @@ export function canvasRunWeave(model: Opened, header: Header) {
 export function canvasToWeave(model: Opened, header: Header) {
   const order = chain(model);
   if (!order || order.length < template.cards.length) return cut;
-  const id = header.id.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || weave.default_id;
+  const id = /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(header.id) ? header.id : header.id.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || weave.default_id;
   const nodes = order.slice(1).map((card: WeaveCard, i) =>
     card.external ? { id: card.id, type: weave.node_type, requires: card.external, with: model[foreignArgs]?.get(card.id) }
       : savedNode(card, order[i].id, model.panelKind));

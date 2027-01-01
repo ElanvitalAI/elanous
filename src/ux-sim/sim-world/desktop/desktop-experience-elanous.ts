@@ -18,22 +18,33 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       elan: { id: 'elan-1', template: 'site', state: 'active', goal: 'Keep the site green', lastTickAt: '2026-12-03T13:59:00.000Z', steps: 1 },
       decision: { id: 'storage', title: 'Choose storage', options: [{ id: 'sqlite', label: 'SQLite' }, { id: 'postgres', label: 'Postgres' }] },
       routine: { id: 'routine', title: 'Continue?', options: [{ id: 'yes', label: 'Approve' }, { id: 'no', label: 'Decline' }] },
-      noticed: [{ id: 'signal-1', title: 'Signal from project Alpha' }, { id: 'memory-1', title: 'Memory from project Beta' }],
+      noticed: [
+        { id: 'signal-1', title: 'Signal from project Alpha', proposal: 'Signal from project Alpha', category: 'decision', matchedTerms: ['site'], sourceProject: { name: 'Alpha' }, targetProject: { name: 'Alpha', id: 'alpha' }, evidence: { source: 'codex', excerpt: 'Site signal' } },
+        { id: 'memory-1', title: 'Memory from project Beta', proposal: 'Memory from project Beta', category: 'decision', matchedTerms: ['site'], sourceProject: { name: 'Beta' }, targetProject: { name: 'Alpha', id: 'alpha' }, evidence: { source: 'codex', excerpt: 'Site memory' } },
+      ],
     }));
     const fixture = JSON.parse(readFileSync(fixturePath, 'utf8'));
     const response = await handleDesktopHome(new Request('http://localhost/v1/desktop/home'), {
       authorize: () => true,
       listOpenDecisions: async () => [fixture.decision, fixture.routine],
       listElans: () => [fixture.elan],
+      stateRoot: ctx.universeRoot,
+      listCrossProjectProposals: () => fixture.noticed.map((item: { id: string; title: string; proposal: string; category: string; matchedTerms: string[]; sourceProject: { name: string }; evidence: { source: string; excerpt: string } }) => ({
+        ...item, score: 1, createdAt: '2026-12-03T13:59:00.000Z',
+        sourceProject: { ...item.sourceProject, key: item.sourceProject.name, path: `/projects/${item.sourceProject.name}` },
+        targetProject: { key: 'alpha', name: 'Alpha', path: '/projects/alpha' },
+        evidence: { ...item.evidence, projectName: item.sourceProject.name, sessionId: 'session', sessionFile: '/sessions/session', link: 'session' },
+      })),
+      resolveProjectId: () => 'alpha',
       now: () => new Date('2026-12-03T14:00:00.000Z'),
     });
     const body = await response.json() as { noticed: { source: string | null; items: { id: string }[] }; working: { elans: { items: { id: string }[] } }; needsYou: { items: { id: string }[] } };
     const sessionsPath = join(ctx.universeRoot, 'project-sessions.json');
-    writeFileSync(sessionsPath, JSON.stringify([{ projectId: 'alpha', updatedAt: '2026-12-03T13:00:00.000Z' }]));
-    const projectSessions = () => (JSON.parse(readFileSync(sessionsPath, 'utf8')) as { projectId: string; updatedAt: string }[]).filter(session => session.projectId === 'alpha');
-    const idle = projectStatus(projectSessions(), Date.parse('2026-12-03T14:00:00.000Z'), 600_000);
-    writeFileSync(sessionsPath, JSON.stringify([{ projectId: 'alpha', updatedAt: '2026-12-03T13:59:00.000Z' }]));
-    const active = projectStatus(projectSessions(), Date.parse('2026-12-03T14:00:00.000Z'), 600_000);
+    writeFileSync(sessionsPath, JSON.stringify([{ projectId: 'alpha', turn: null }]));
+    const projectSessions = () => (JSON.parse(readFileSync(sessionsPath, 'utf8')) as { projectId: string; turn: 'running' | 'waiting-for-you' | null }[]).filter(session => session.projectId === 'alpha');
+    const idle = projectStatus(projectSessions());
+    writeFileSync(sessionsPath, JSON.stringify([{ projectId: 'alpha', turn: 'running' }]));
+    const active = projectStatus(projectSessions());
     ctx.recorder.step('project-conversation-status');
     ctx.recorder.event('desktop-project.status', { idle, active });
     if (idle.word !== 'idle' || active.word !== 'working') return { ok: false, diff: 'Project conversation activity did not update its status from idle to working', reason: 'project activity status incorrect' };
@@ -48,7 +59,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (response.status !== 200) return { ok: false, diff: `Home returned HTTP ${response.status}, expected 200`, reason: 'home request failed' };
     if (!body.working.elans.items.some(item => item.id === 'elan-1')) return { ok: false, diff: 'Home omitted active Elan elan-1', reason: 'home omitted active work' };
     if (body.needsYou.items.length !== 1 || body.needsYou.items[0]?.id !== 'storage') return { ok: false, diff: 'Home did not show exactly the real storage choice', reason: 'home decision filtering incorrect' };
-    if (view.routes[0]?.route !== '/app/chat/' || view.routes[0]?.payload !== 'Hello there') return { ok: false, diff: 'Home did not deliver the chat input to chat', reason: 'home chat input delivery incorrect' };
+    const chatRoute = view.routes[0]?.route ? new URL(view.routes[0].route, 'http://localhost') : null;
+    if (chatRoute?.pathname !== '/app/chat/' || !chatRoute.searchParams.get('homeSend') || chatRoute.searchParams.has('project') || view.routes[0]?.payload !== 'Hello there') return { ok: false, diff: 'Home did not deliver the chat input to chat', reason: 'home chat input delivery incorrect' };
     if (!view.projectBefore?.includes('Build alpha') || !view.projectBefore.includes('pending') || !view.projectAfter?.includes('Build alpha') || !view.projectAfter.includes('complete')) return { ok: false, diff: 'Project Alpha did not display Build alpha changing from pending to complete on the same mounted page', reason: 'project space does not display live task state changes' };
     if (body.noticed.source === null) {
       return { ok: false, diff: 'Home has no source for signals and cross-project memory suggestions', reason: 'home has no signal and cross-project memory suggestion source' };

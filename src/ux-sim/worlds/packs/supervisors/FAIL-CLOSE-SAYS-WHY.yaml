@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: FAIL-CLOSE-SAYS-WHY, module: src/ux-sim/sim-world/supervisors/FAIL-CLOSE-SAYS-WHY.ts }

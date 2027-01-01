@@ -18,7 +18,7 @@ export interface SecretBackupCliDeps extends SecretBackupDeps {
   setExitCode?: (code: number) => void;
 }
 
-type CliOptions = { url?: string; sessionFile?: string; sessionStdin?: boolean; identityFile?: string; json?: boolean; recoveryKeyStdin?: boolean; overwrite?: boolean; owner?: string; org?: string };
+type CliOptions = { empty?: boolean; url?: string; sessionFile?: string; sessionStdin?: boolean; identityFile?: string; json?: boolean; recoveryKeyStdin?: boolean; overwrite?: boolean; owner?: string; org?: string };
 
 /** What the member server refused, as one word for the app. A refusal that is not named here is never called a plan. */
 const REFUSED: readonly (readonly [string, string])[] = [
@@ -150,10 +150,11 @@ export function registerSecretBackupCommands(secret: Command, deps: SecretBackup
       machineIdentity: !value.identityFile, ...(value.owner ? { claim: claimOf(value) } : {}), ...(value.recoveryKeyStdin ? { recoveryKey: input() } : {}) };
   };
   owned(options(backup.command('push').description('Encrypt local static secrets before uploading ciphertext.')))
+    .option('--empty', 'turn the vault on although nothing is saved here yet')
     .action(async (value: CliOptions) => {
       try {
         initializeBackend();
-        const result = await pushSecretBackup(context(value), deps);
+        const result = await pushSecretBackup({ ...context(value), ...(value.empty ? { empty: true } : {}) }, deps);
         if (value.json) success(result); else io.log(`backup\t${result.id}\tgeneration=${result.generation}`);
         exit(0);
       } catch (error) {

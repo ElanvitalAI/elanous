@@ -1,0 +1,4 @@
+schema: 1
+world: judge
+scenarios:
+  - { id: NO-TIME-IS-NO-REFUSAL, module: src/ux-sim/sim-world/judge/NO-TIME-IS-NO-REFUSAL.ts }

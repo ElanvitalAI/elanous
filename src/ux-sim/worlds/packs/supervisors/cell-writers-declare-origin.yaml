@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CELL-WRITERS-DECLARE-ORIGIN
+    module: src/ux-sim/sim-world/supervisors/cell-writers-declare-origin.ts

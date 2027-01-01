@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-GRANT-SEAT-LIMIT-SET": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The shipped CLI flags change admission and budget, reject zero, and undo with reciprocal ledger entries; the original scene still passes."
+    }
+  }
+}

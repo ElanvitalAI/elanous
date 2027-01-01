@@ -1,0 +1,14 @@
+keys:
+  host-room.yaml#ended_run_state_host: { type: string, owner: GUARDIAN, reach: headquarters }   # where a finished fleet folder goes with its own debug logs: names with commas, or * for every rented server
+  host-room.yaml#kept_work_host: { type: string, owner: GUARDIAN, reach: headquarters }   # where HQ answers for the commits that keep finished folders: names with commas, or * for every rented server
+  host-room.yaml#failed_copies_host: { type: string, owner: GUARDIAN, reach: headquarters }   # where the copy of a failed body goes after a day, once HQ holds all of it: names with commas, or * for every rented server
+  host-room.yaml#leftover_copies_host: { type: string, owner: GUARDIAN, reach: headquarters }   # where the inner work copy of a child harness and the folder of a cut-off merge run go, once HQ holds the commit: names with commas, or * for every rented server
+  host-room.yaml#tell_to: { type: string, owner: GUARDIAN, reach: headquarters }   # who is told, once, of a server that stays short of room
+  host-room.yaml#kept_work_every_min: { type: int, min: 60, max: 1440, owner: GUARDIAN, reach: headquarters }
+  host-room.yaml#kept_work_names: { type: int, min: 1, max: 200, owner: GUARDIAN, reach: headquarters }
+  host-room.yaml#grow_disk_host: { type: string, owner: GUARDIAN, reach: headquarters }   # fixed rented servers whose disk may grow by one step: names with commas, or * for every one
+  host-room.yaml#saved_work_every_min: { type: int, min: 0, max: 1440, owner: GUARDIAN, reach: headquarters }   # how often HQ asks each rented server for the saved work it lacks and fetches it. 0 = off
+  host-room.yaml#saved_work_commits: { type: int, min: 1, max: 200, owner: GUARDIAN, reach: headquarters }
+  host-room.yaml#saved_work_mb: { type: int, min: 1, max: 2000, owner: GUARDIAN, reach: headquarters }
+  host-room.yaml#saved_work_sec: { type: int, min: 10, max: 120, owner: GUARDIAN, reach: headquarters }
+  host-room.yaml#old_screens_host: { type: string, owner: GUARDIAN, reach: headquarters }   # our own machines where old web builds are removed: names with commas, HQ too

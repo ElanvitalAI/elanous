@@ -11,5 +11,5 @@ ticks:
   - measures: { judge_queue_median_wait: 920 }
     brain: null
 expect:
-  - { tick: 1, kind: acted, row: prescribe, to: JUDGE-BUTLER, count: 1 }
+  - { tick: 1, kind: acted, row: prescribe, to: REVIEW-LOOP, count: 1 }
   - { tick: 2, kind: acted, row: prescribe, none: true }

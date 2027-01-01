@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/OFFICE-PC-JOB-EXECUTION": {
+      "expect": "red",
+      "reason": "The Office production execution path is not connected to the required components.",
+      "redReason": "production execution path not connected"
+    }
+  }
+}

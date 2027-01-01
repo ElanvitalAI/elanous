@@ -1,0 +1,6 @@
+schema: 1
+world: nexus
+proof_seeds: [1, 2, 3]
+scenarios:
+  - id: APPS-PROJECT-UP-DOWN
+    module: src/ux-sim/sim-world/nexus/apps-project-up-down.ts

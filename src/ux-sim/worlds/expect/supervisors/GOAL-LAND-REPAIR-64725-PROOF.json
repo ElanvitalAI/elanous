@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64725-PROOF": {
+      "expect": "green",
+      "reason": "The shipped rollout transport retries doctor without repeating installation after an initial doctor failure.",
+      "greenSince": "LAND-REPAIR-64725"
+    }
+  }
+}

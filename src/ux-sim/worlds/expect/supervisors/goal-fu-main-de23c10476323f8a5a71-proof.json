@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-DE23C10476323F8A5A71-PROOF": {
+      "expect": "green",
+      "reason": "Synthetic Elan fleet, minimal world and pack rollback outcomes",
+      "greenSince": "0.4.33"
+    }
+  }
+}

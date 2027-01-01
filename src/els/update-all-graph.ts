@@ -295,7 +295,7 @@ export async function runUpdateAllStep(step: UpdateAllStep, p: UpdateAllGraphPor
     if (w.desired && w.desired.toLowerCase() !== desired.toLowerCase()) { w.waits = {}; w.remote = {}; w.rows = []; }
     w.desired = desired; w.installed = installed;
     w.startBuildCounts ??= countTabBuilds(listing.panes, desired, listing.hosts.map(h => h.name));
-    const retired = p.retiredSeats?.();
+    const retired = (p.retiredSeats ?? deps.retiredSeats)?.();
     let seats: ReturnType<UpdateAllDeps['seats']> | undefined;
     const live = listing.panes.filter(pane => {
       if (pane.state === 'exited' || NON_ELN.includes(pane.kind ?? '') || isTriggersMonitor(pane)) return false;

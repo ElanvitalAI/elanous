@@ -2,6 +2,8 @@ import { isRecord } from '../../primitives/guards.js';
 import { isMap, isScalar, parseDocument } from 'yaml';
 import { validateAppSimulation } from './app-simulate.js';
 import { isValidAppVersion, validateAppPermissions, type AppPermissionDeclaration } from './app-permission-tiers.js';
+import { nextRuns } from '../../domains/next-runs.js';
+import { DEFAULT_APP_RUN_POLICY, periodToMs } from '../../app-run/policy.js';
 
 export interface AppContractIssue {
   /** `/rpc/@entry:N` and `/actions/@entry:N` identify the Nth YAML map entry; map keys are never emitted. */
@@ -9,14 +11,41 @@ export interface AppContractIssue {
   readonly reason: string;
 }
 
+export interface AppScheduledJobDeclaration {
+  readonly schedule: string;
+  readonly title?: string;
+  readonly timezone?: string;
+  readonly rpc?: string;
+  readonly params?: Readonly<Record<string, unknown>>;
+  readonly action?: string;
+  readonly input?: Readonly<Record<string, unknown>>;
+}
+
+export interface AppJobDeclaration {
+  readonly name: string;
+  readonly every: string;
+  readonly at?: string;
+  readonly run: string;
+}
+export const APP_KINDS = ['page', 'service', 'worker', 'job'] as const;
+export type DeclaredAppKind = typeof APP_KINDS[number];
+
 export interface AppManifest {
   readonly apiVersion: 'elanous.app/v0';
   readonly slug: string;
   readonly title: string;
+  readonly kind?: DeclaredAppKind;
   readonly version?: string;
   readonly permissions?: AppPermissionDeclaration;
   readonly storage?: AppStorageDeclaration;
+  readonly jobs?: readonly AppJobDeclaration[];
+  /** Cron-map jobs are normalized separately from the period-based jobs array. */
+  readonly scheduledJobs?: Readonly<Record<string, AppScheduledJobDeclaration>>;
   readonly [key: string]: unknown;
+}
+
+export interface ParseAppManifestOptions {
+  readonly allowTestPeriods?: boolean;
 }
 
 export interface AppStorageDeclaration {
@@ -38,9 +67,9 @@ type RecordValue = Record<string, unknown>;
 type SqlToken = { readonly type: 'word' | 'param' | 'string' | 'symbol'; readonly value: string };
 
 const TOP_LEVEL_KEYS = new Set([
-  'apiVersion', 'slug', 'title', 'version', 'permissions', 'template', 'design', 'frontend', 'tables', 'roles',
-  'rpc', 'actions', 'storage', 'credentials', 'origin',
-  'simulate',
+  'apiVersion', 'slug', 'title', 'kind', 'version', 'permissions', 'template', 'design', 'frontend', 'tables', 'roles',
+  'rpc', 'actions', 'jobs', 'storage', 'credentials', 'origin',
+  'simulate', 'limits',
 ]);
 // Host-name reservation examples named by 내부 문서 `nexus-backend-in-a-box` §③b.
 const RESERVED_SLUGS = new Set(['www', 'docs', 'api', 'admin', 'relay', 'mail']);
@@ -141,6 +170,7 @@ function orderedMapKeys(root: unknown, field: string): string[] | undefined {
 function credentialLike(value: string): boolean {
   const lower = value.toLowerCase();
   return CREDENTIAL_VALUE_PREFIXES.some(prefix => lower.includes(prefix.toLowerCase()))
+    || /\bAQ\.[A-Za-z0-9_-]{16,}/.test(value) // Gemini keys since 2026-05 · never «faq.pdf»
     || (!isCredentialReference(value)
       && [...value].length >= CREDENTIAL_VALUE_MIN_LENGTH
       && shannonEntropy(value) >= CREDENTIAL_VALUE_MIN_ENTROPY);
@@ -319,15 +349,21 @@ function validateManifest(
   existingSlugs: Iterable<string>,
   rpcKeys?: readonly string[],
   actionKeys?: readonly string[],
+  jobKeys?: readonly string[],
+  options?: ParseAppManifestOptions,
 ): { errors: AppContractIssue[]; warnings: AppContractIssue[] } {
   const errors: AppContractIssue[] = [];
   const warnings: AppContractIssue[] = [];
+  if (Object.hasOwn(doc, 'scheduledJobs')) push(errors, '/scheduledJobs', 'scheduledJobs is reserved for internal use');
   let unknownTopLevelIndex = 0;
   for (const key of Object.keys(doc)) {
     if (!TOP_LEVEL_KEYS.has(key)) warnings.push({ path: `/unknownTopLevelKeys/${unknownTopLevelIndex++}`, reason: 'v0 에서 알 수 없는 최상위 키다' });
   }
 
   if (doc.apiVersion !== 'elanous.app/v0') push(errors, '/apiVersion', 'elanous.app/v0 이어야 한다');
+  if (Object.hasOwn(doc, 'kind') && !APP_KINDS.some(kind => kind === doc.kind)) {
+    push(errors, '/kind', `kind 는 다음 중 하나여야 한다: ${APP_KINDS.join(', ')}`);
+  }
   if (!nonEmptyString(doc.slug)) {
     push(errors, '/slug', 'slug 은 소문자 영숫자와 하이픈으로 된 1~63자 이름이어야 한다');
   } else {
@@ -345,6 +381,17 @@ function validateManifest(
     push(errors, '/version', 'version 은 영숫자·점·하이픈으로 된 1~64자 버전 문자열이어야 한다');
   }
   for (const issue of validateAppPermissions(doc.permissions)) push(errors, issue.path, issue.reason);
+  if (doc.limits !== undefined) {
+    if (!isRecord(doc.limits)) push(errors, '/limits', 'limits 는 맵이어야 한다');
+    else {
+      if (Object.keys(doc.limits).some(key => key !== 'visitorPerMinute' && key !== 'appPerMinute')) push(errors, '/limits', '알 수 없는 제한이다');
+      for (const key of ['visitorPerMinute', 'appPerMinute'] as const) {
+        const value = doc.limits[key];
+        if (value !== undefined && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1))
+          push(errors, `/limits/${key}`, '양의 정수여야 한다');
+      }
+    }
+  }
 
   if (!isRecord(doc.frontend)) push(errors, '/frontend', 'frontend 맵이 필요하다');
   else if (doc.frontend.kind !== 'static-export') push(errors, '/frontend/kind', 'static-export 만 지원한다');
@@ -425,17 +472,95 @@ function validateManifest(
       }
     }
   }
+  const declaredRpcs = isRecord(doc.rpc) ? new Set(Object.keys(doc.rpc)) : new Set<string>();
+  const declaredActions = isRecord(doc.actions) ? new Set(Object.keys(doc.actions)) : new Set<string>();
+  if (doc.jobs !== undefined && !isRecord(doc.jobs)) {
+    if (!Array.isArray(doc.jobs)) {
+      push(errors, '/jobs', 'jobs 는 배열이어야 한다');
+    } else {
+      const policy = DEFAULT_APP_RUN_POLICY.jobs;
+      const allowedPeriods = new Set(policy.allowedPeriods);
+      const testPeriods = new Set(policy.testPeriods);
+      const seenJobNames = new Set<string>();
+      for (const [index, rawJob] of doc.jobs.entries()) {
+        const path = `/jobs/${index}`;
+        if (!isRecord(rawJob)) {
+          push(errors, path, 'job 선언은 맵이어야 한다');
+          continue;
+        }
+        if (typeof rawJob.name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(rawJob.name)) {
+          push(errors, `${path}/name`, 'job.name 은 1~64자 영숫자·점·밑줄·하이픈이어야 한다');
+        } else if (seenJobNames.has(rawJob.name)) {
+          push(errors, `${path}/name`, '중복된 job.name 이다');
+        } else {
+          seenJobNames.add(rawJob.name);
+        }
+        const every = rawJob.every;
+        const periodMs = typeof every === 'string' ? periodToMs(every) : undefined;
+        const periodAllowed = typeof every === 'string' && (
+          (allowedPeriods.has(every) && periodMs !== undefined && periodMs >= policy.minPeriodMs)
+          || (options?.allowTestPeriods === true && testPeriods.has(every))
+        );
+        if (!periodAllowed) {
+          push(errors, `${path}/every`, 'job.every 는 정책이 허용한 주기여야 한다');
+        }
+        if (rawJob.at !== undefined && (typeof rawJob.at !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(rawJob.at))) {
+          push(errors, `${path}/at`, 'job.at 은 HH:MM 형식이어야 한다');
+        }
+        const run = rawJob.run;
+        if (typeof run !== 'string' || !run || /[\s;|&$`()<>\\/]/.test(run)) {
+          push(errors, `${path}/run`, 'job.run 은 셸 명령이 아닌 선언된 rpc 또는 action 이름이어야 한다');
+        } else if (!declaredRpcs.has(run) && !declaredActions.has(run)) {
+          push(errors, `${path}/run`, 'job.run 은 같은 앱에 선언된 rpc 또는 action 을 가리켜야 한다');
+        }
+      }
+    }
+  }
   for (const issue of validateAppSimulation(doc.simulate, {
     actions: isRecord(doc.actions) ? Object.keys(doc.actions) : [],
     rpc: isRecord(doc.rpc) ? Object.keys(doc.rpc) : [],
     roles,
     tables: declaredTables,
   })) push(errors, issue.path, issue.reason);
+
+  if (isRecord(doc.jobs)) {
+    const declaredRpc = isRecord(doc.rpc) ? new Set(Object.keys(doc.rpc)) : new Set<string>();
+    const declaredActions = isRecord(doc.actions) ? new Set(Object.keys(doc.actions)) : new Set<string>();
+    for (const [index, name] of (jobKeys ?? Object.keys(doc.jobs)).entries()) {
+      const path = mapEntryPath('/jobs', index);
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(name)) push(errors, path, '작업 이름은 영숫자·하이픈·밑줄 1~64자여야 한다');
+      const raw = doc.jobs[name];
+      if (!isRecord(raw)) { push(errors, path, '작업 선언은 맵이어야 한다'); continue; }
+      let timeZone: string | undefined;
+      if (raw.timezone !== undefined) {
+        if (!nonEmptyString(raw.timezone)) push(errors, `${path}/timezone`, 'timezone 은 비어 있지 않은 문자열이어야 한다');
+        else {
+          try { Intl.DateTimeFormat(undefined, { timeZone: raw.timezone }); timeZone = raw.timezone; }
+          catch { push(errors, `${path}/timezone`, '올바른 IANA 시간대가 아니다'); }
+        }
+      }
+      if (!nonEmptyString(raw.schedule) || nextRuns(raw.schedule, new Date(0), 1, timeZone ? { timeZone } : undefined).length !== 1) {
+        push(errors, `${path}/schedule`, 'schedule 은 5필드 cron 식이어야 한다');
+      }
+      if (raw.title !== undefined && !nonEmptyString(raw.title)) push(errors, `${path}/title`, 'title 은 비어 있지 않은 문자열이어야 한다');
+      const hasRpc = raw.rpc !== undefined;
+      const hasAction = raw.action !== undefined;
+      if (hasRpc === hasAction) push(errors, path, '작업은 rpc 또는 action 중 하나를 선언해야 한다');
+      if (hasRpc && (typeof raw.rpc !== 'string' || !declaredRpc.has(raw.rpc))) push(errors, `${path}/rpc`, '선언된 rpc 를 가리켜야 한다');
+      if (hasAction && (typeof raw.action !== 'string' || !declaredActions.has(raw.action))) push(errors, `${path}/action`, '선언된 action 을 가리켜야 한다');
+      if (raw.params !== undefined && !isRecord(raw.params)) push(errors, `${path}/params`, 'params 는 맵이어야 한다');
+      if (raw.input !== undefined && !isRecord(raw.input)) push(errors, `${path}/input`, 'input 은 맵이어야 한다');
+    }
+  }
   return { errors, warnings };
 }
 
 /** Parse and validate app.yaml v0 without filesystem, network, or state access. Diagnostics never contain source values. */
-export function parseAppManifest(source: string, existingSlugs: Iterable<string> = []): AppManifestParseResult {
+export function parseAppManifest(
+  source: string,
+  existingSlugs: Iterable<string> = [],
+  options?: ParseAppManifestOptions,
+): AppManifestParseResult {
   let document: ReturnType<typeof parseDocument>;
   let parsed: unknown;
   try {
@@ -451,7 +576,13 @@ export function parseAppManifest(source: string, existingSlugs: Iterable<string>
     existingSlugs,
     orderedMapKeys(document.contents, 'rpc'),
     orderedMapKeys(document.contents, 'actions'),
+    orderedMapKeys(document.contents, 'jobs'),
+    options,
   );
   if (errors.length > 0) return { ok: false, errors };
+  if (isRecord(parsed.jobs)) {
+    const { jobs, ...rest } = parsed;
+    return { ok: true, manifest: { ...rest, scheduledJobs: jobs } as AppManifest, warnings };
+  }
   return { ok: true, manifest: parsed as AppManifest, warnings };
 }

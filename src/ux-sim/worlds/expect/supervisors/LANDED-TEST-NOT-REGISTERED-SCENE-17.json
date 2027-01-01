@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LANDED-TEST-NOT-REGISTERED-SCENE-17": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The real contract reader checks 17 literal supervisor refs; disabling the check and removing one ref fail validation."
+    }
+  }
+}

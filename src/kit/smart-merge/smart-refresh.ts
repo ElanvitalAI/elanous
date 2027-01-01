@@ -30,6 +30,7 @@ import { conflictCard, forgetOwnResolutions, NO_RERERE_ARGS, RERERE_ARGS, runLad
 import { revertGuard } from './revert-guard.js';
 import { exportListRefusal } from './export-list-refs.js';
 import { SHA40 } from './delta.js';
+import { openMergeFolder } from './small-checkout.js';
 import { structuredPath, validStructured } from './structured-merge.js';
 import { codeParseError, codePath } from './syntax-check.js';
 import { checkConcurrentDefinitions, concurrentDefinitionCard } from './semantic-guard.js';
@@ -329,8 +330,8 @@ export interface SmartRefreshInput {
   /** REPAIR-LANE (landing-heal): policy resolutions after the structural ladder, before the LLM step (repair-lane.ts). */
   extraResolve?: (git: GitRun, worktree: string, remaining: FileConflict[]) => LadderResult;
   /** REPAIR-LANE: in the worktree at the merged head, before the revert guard and the push — regenerate · fix · receipt
-   *  check. ok → the (maybe amended) head to push · not ok → `error` with the why, nothing pushed. */
-  beforePush?: (git: GitRun, worktree: string, o: { head: string; main: string; newHead: string }) => { ok: true; newHead: string } | { ok: false; why: string };
+   *  check. The folder holds few files: `fill()` before anything that reads others. ok → the (maybe amended) head to push · not ok → `error` with the why, nothing pushed. */
+  beforePush?: (git: GitRun, worktree: string, o: { head: string; main: string; newHead: string; fill: () => boolean }) => { ok: true; newHead: string } | { ok: false; why: string };
   /** One more trailer line on the commit the smart-merge writes (REPAIR-LANE: `Repair-Lane: landing-heal`). */
   trailer?: string;
 }
@@ -353,7 +354,7 @@ export function llmCapExceeded(remaining: readonly FileConflict[], cap: LlmCap):
 /** Commit trailer key on every commit the smart-merge writes. */
 export const SMART_MERGE_TRAILER = 'Smart-Merge';
 
-type Step = { need: 'llm'; method: RefreshMethod; remaining: FileConflict[]; worktree: string; git: GitRun };
+type Step = { need: 'llm'; method: RefreshMethod; remaining: FileConflict[]; worktree: string; git: GitRun; fill: () => boolean };
 const LOCK_STALE_MS = 30 * 60_000;
 
 /** A GitRun that reads `HEAD` as `commit` and `HEAD^` as `parent` — the worktree-free check of a commit made with commit-tree. */
@@ -581,8 +582,9 @@ function* refreshSteps(o: SmartRefreshInput): Generator<Step, SmartRefreshResult
   const dir = mkdtempSync(join(tmpdir(), `git-smart-${o.pr}-`));
   const wt = join(dir, 'wt');
   try {
-    if (repo(['worktree', 'add', '-q', '--detach', wt, head]).status !== 0) return { result: 'error', why: 'worktree add failed' };
-    const w = mk(wt);
+    const folder = openMergeFolder(repo, mk, wt, head);
+    if (!folder) return { result: 'error', why: 'worktree add failed' };
+    const w = folder.git;
     const resolved: LadderResult['resolved'] = [];
     // `Smart-Merge:` trailer — the review guard and humans read which ladder steps produced this commit.
     const trailer = (how: RefreshMethod) => `${SMART_MERGE_TRAILER}: ${how}${parents.length ? ` · parents ${parentLabel}` : ''}${resolved.length ? ` · ${[...new Set(resolved.map(x => x.rule))].join('+')}` : ''}${o.trailer ? `\n${o.trailer}` : ''}`;
@@ -596,7 +598,7 @@ function* refreshSteps(o: SmartRefreshInput): Generator<Step, SmartRefreshResult
       // policy resolutions read stage 3 as main — true only for a main merge (a rebuild cherry-picks the PR onto main: stages swap)
       if (left.length && o.extraResolve && method === 'merge') { const x = o.extraResolve(w, wt, left); resolved.push(...x.resolved); left = x.remaining; }
       if (left.length) {
-        const l = yield { need: 'llm', method, remaining: left, worktree: wt, git: w };
+        const l = yield { need: 'llm', method, remaining: left, worktree: wt, git: w, fill: folder!.fill };
         resolved.push(...l.resolved); left = l.remaining;
       }
       if (left.length) return { result: 'conflict', method, card: conflictCard(what, left), remaining: left };
@@ -661,7 +663,7 @@ function* refreshSteps(o: SmartRefreshInput): Generator<Step, SmartRefreshResult
       newHead = c;
     }
     if (o.beforePush) {
-      const b = o.beforePush(w, wt, { head, main, newHead });
+      const b = o.beforePush(w, wt, { head, main, newHead, fill: folder.fill });
       if (!b.ok) return { result: 'error', why: b.why };
       newHead = b.newHead;
     }
@@ -714,6 +716,8 @@ export async function smartRefresh(o: SmartRefreshInput & { llm: LlmResolve }): 
       let res: LadderResult;
       capped = o.llmCap ? llmCapExceeded(step.remaining, o.llmCap) : null;
       if (capped || clash) res = { resolved: [], remaining: step.remaining };
+      // the model may read the files around the conflict
+      else if (!step.fill()) res = { resolved: [], remaining: step.remaining };
       else try { res = await runLadderLlm(step.git, step.worktree, step.remaining, llm); } catch { res = { resolved: [], remaining: step.remaining }; }
       s = it.next(res);
     }

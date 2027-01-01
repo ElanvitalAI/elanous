@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"desktop/PLAYBOOK-OFFICE-CLONES-ARE-TEST-MACHINES":{"expect":"green","greenSince":"2026-12-30","reason":"Synthetic office reservations protect held clones during teardown."}}}

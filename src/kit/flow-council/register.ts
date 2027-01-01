@@ -6,5 +6,5 @@ import { liveWorkingVersion } from '../../release-loop/working-version.js';
 export function register(root: string, cell: ChecklistAddInput) {
   if (root !== elanousStateRoot()) throw Error('Flow board instance mismatch');
   const version = liveWorkingVersion().version;
-  if (!listChecklist(version).items.some(i => i.id === cell.id)) addItem(version, cell);
+  if (!listChecklist(version).items.some(i => i.id === cell.id)) addItem(version, { ...cell, origin: cell.origin });
 }

@@ -16,10 +16,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const source = await png([10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255]);
     const mask = await png([0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 255]);
     const edited = await png([200, 201, 202, 255, 203, 204, 205, 255, 206, 207, 208, 255]);
+    // Masked requests are padded to a square before the provider sees them.
+    // Return a matching square, with the edited pixels in the original row;
+    // an unpadded 3×1 answer would be stretched and cropped by the real route.
+    const paddedEdited = await sharp(edited).extend({ top: 1, bottom: 1, left: 0, right: 0, background: { r: 0, g: 0, b: 0, alpha: 1 } }).png().toBuffer();
     const calls: boolean[] = [];
     const fetchFn = (async (_url: unknown, init?: RequestInit) => {
-      calls.push((init?.body as FormData).has('mask'));
-      return Response.json({ data: [{ b64_json: edited.toString('base64') }] });
+      const masked = (init?.body as FormData).has('mask');
+      calls.push(masked);
+      return Response.json({ data: [{ b64_json: (masked ? paddedEdited : edited).toString('base64') }] });
     }) as unknown as typeof fetch;
     const state = createNexusState({ nexusVersion: 'sim', phase: 'test' });
     const opts = { state, registry: new TabRegistry(state), eventBus: new NexusEventBus(), metaApi: { bearerToken: 'sim-token', noAuth: false }, imageGenerate: { vault: { root: ctx.universeRoot, label: 'sim', isSimulated: true }, openaiApiKey: () => 'sim-key', fetchFn } };

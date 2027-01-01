@@ -1,0 +1,9 @@
+# At «최대» the sign-ins made in the AI's tabs stay after a restart: in a store of the AI's own, never the person's tabs.
+partition: persist:elanous-agent-kept
+rows: 200
+# The company's own places are never kept: these hosts and everything below them. Banks and payments: session_keepalive in desktop-browser.yaml.
+never_hosts: [elanous.ai, elanvital.ai, ts.net]
+# Two-part endings under which each name is a site of its own (shop.co.kr is not news.co.kr).
+# Under these every name belongs to somebody else: each is a site of its own.
+shared: [github.io, gitlab.io, vercel.app, netlify.app, pages.dev, workers.dev, web.app, firebaseapp.com, herokuapp.com, appspot.com, run.app, onrender.com, fly.dev, azurewebsites.net, cloudfront.net, amazonaws.com, blogspot.com, notion.site, myshopify.com, wixsite.com, wordpress.com, webflow.io, replit.app, cafe24.com, tistory.com]
+second_level: [co, or, ne, go, ac, re, pe, com, net, org, gov, edu]

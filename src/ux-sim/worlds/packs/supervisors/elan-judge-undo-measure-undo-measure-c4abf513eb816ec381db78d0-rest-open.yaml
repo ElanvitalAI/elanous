@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: ELAN-JUDGE-UNDO-MEASURE-UNDO-MEASURE-C4ABF513EB816EC381DB78D0-REST-OPEN
+    module: src/ux-sim/sim-world/supervisors/elan-judge-undo-measure-undo-measure-c4abf513eb816ec381db78d0-rest-open.ts

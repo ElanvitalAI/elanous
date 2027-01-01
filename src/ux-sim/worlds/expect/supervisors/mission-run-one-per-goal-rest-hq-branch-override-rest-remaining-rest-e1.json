@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MISSION-RUN-ONE-PER-GOAL-REST-HQ-BRANCH-OVERRIDE-REST-REMAINING-REST-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "C1, E1, U1: delivered mission-run-lock unknown/liveness/single-flight behavior and REMAINING atomic HQ goal-branch claim + shipRelayMissionOnHq entry-point refusal stay intact."
+    },
+    "supervisors/GOAL-LAND-REPAIR-62026-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Changes: tests only — exercises existing mission lock and HQ claim behavior together without modifying production code."
+    }
+  }
+}

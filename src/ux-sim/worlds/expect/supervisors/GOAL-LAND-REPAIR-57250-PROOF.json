@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57250-PROOF": {
+      "expect": "green",
+      "reason": "GOAL-LAND-REPAIR-57250-PROOF: cutReservePct separates per-release usage from non-ledger account usage in grantLlm.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

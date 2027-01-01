@@ -95,8 +95,8 @@ describe('KnowledgeQuery tool', () => {
     for (const question of ['FE BE DB 시험 배포 아키텍처 설계', '동네 도서관 대출 사이트 구조와 API DB 시험 배포 절차를 설계해줘']) {
       const on = await dispatchKnowledgeQuery({ question }, { vault, resolvePack: () => ({ kind: 'none' }), bundledSystemArchitecture: true });
       const off = await dispatchKnowledgeQuery({ question }, { vault, resolvePack: () => ({ kind: 'none' }), bundledSystemArchitecture: false });
-      expect(on.selectedPack?.id).toBe('pack:system-architecture-public@0.2.0');
-      expect(on.pack_hits?.[0]?.ref).toContain('pack:system-architecture-public@0.2.0#');
+      expect(on.selectedPack?.id).toBe('pack:system-architecture-public@0.2.1');
+      expect(on.pack_hits?.[0]?.ref).toContain('pack:system-architecture-public@0.2.1#');
       expect(off.selectedPack).toBeUndefined();
       expect(off.pack_hits).toEqual([]);
       expect(off.reason).toBe('pack-disabled');
@@ -130,7 +130,7 @@ describe('KnowledgeQuery tool', () => {
       expect(bundled.pack_hits).toEqual([]);
       expect(bundled.reason).toBe('architecture-not-requested');
       const installed = await dispatchKnowledgeQuery({ question }, { vault,
-        resolvePack: () => ({ kind: 'selected', pack: { id: 'pack:system-architecture-public@0.2.0', title: 'system architecture' }, priority: 1, intentTags: [] }),
+        resolvePack: () => ({ kind: 'selected', pack: { id: 'pack:system-architecture-public@0.2.1', title: 'system architecture' }, priority: 1, intentTags: [] }),
         bundledSystemArchitecture: true,
         searchPack: () => { throw new Error('negated architecture pack must not be searched'); },
       });
@@ -148,8 +148,8 @@ describe('KnowledgeQuery tool', () => {
       const result = await dispatchKnowledgeQuery({ question }, {
         resolvePack: () => ({ kind: 'none' }), bundledSystemArchitecture: true,
       });
-      expect(result.selectedPack?.id).toBe('pack:system-architecture-public@0.2.0');
-      expect(result.pack_hits?.[0]?.ref).toContain('pack:system-architecture-public@0.2.0#');
+      expect(result.selectedPack?.id).toBe('pack:system-architecture-public@0.2.1');
+      expect(result.pack_hits?.[0]?.ref).toContain('pack:system-architecture-public@0.2.1#');
     }
   });
 
@@ -157,7 +157,7 @@ describe('KnowledgeQuery tool', () => {
     const question = '아키텍처 설계 문구 오탈자만 수정해줘.';
     for (const resolvePack of [
       () => ({ kind: 'none' as const }),
-      () => ({ kind: 'selected' as const, pack: { id: 'pack:system-architecture-public@0.2.0', title: 'system architecture' }, priority: 1, intentTags: [] }),
+      () => ({ kind: 'selected' as const, pack: { id: 'pack:system-architecture-public@0.2.1', title: 'system architecture' }, priority: 1, intentTags: [] }),
     ]) {
       const result = await dispatchKnowledgeQuery({ question }, { resolvePack,
         searchPack: () => { throw new Error('copy edit must not search architecture pack'); } });
@@ -186,8 +186,8 @@ describe('KnowledgeQuery tool', () => {
       expect(seeded.results).toEqual([]);
       expect(seeded.total).toBe(0);
       const packOnly = await dispatchKnowledgeQuery({ question: '백엔드 시스템 아키텍처 설계', fulltext: 'API' }, opts);
-      expect(packOnly.selectedPack?.id).toBe('pack:system-architecture-public@0.2.0');
-      expect(packOnly.pack_hits?.[0]?.ref).toContain('pack:system-architecture-public@0.2.0#');
+      expect(packOnly.selectedPack?.id).toBe('pack:system-architecture-public@0.2.1');
+      expect(packOnly.pack_hits?.[0]?.ref).toContain('pack:system-architecture-public@0.2.1#');
       expect(packOnly.results).toEqual([]);
       expect(existsSync(absentVault)).toBe(false);
     } finally {

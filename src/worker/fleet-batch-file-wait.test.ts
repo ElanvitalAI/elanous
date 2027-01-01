@@ -82,6 +82,7 @@ test('repair spawns when another open PR owns the file but no job holds it', asy
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+// The repair proceeds despite an unreadable list, but still waits for a running lock.
 test('repair batch waits on an unreadable PR list and a running file lock', async () => {
   const root = mkdtempSync(join(tmpdir(), 'repair-unread-'));
   const file = 'src/shared.ts';
@@ -95,10 +96,8 @@ test('repair batch waits on an unreadable PR list and a running file lock', asyn
     fleet: { spawn: async (input: { goal: string }) => { spawned.push(input.goal); throw Error('synthetic spawn'); }, collect: async () => null, stop: async () => ({ ok: true }) },
   } as unknown as RunFleetBatchInput);
   try {
-    expect((await runRepair()).envelopes[0]!.summary).toContain('synthetic read failure');
-    expect(spawned).toEqual([]);
-    readable = true;
     expect((await runRepair()).envelopes[0]!.summary).toContain('synthetic spawn');
+    expect(spawned).toEqual(['repair']);
     const lock = await batchFileDoor(root, () => []).enter([{ files: [file] }]);
     expect(typeof lock).toBe('function');
     if (typeof lock !== 'function') throw Error(lock);
@@ -107,7 +106,10 @@ test('repair batch waits on an unreadable PR list and a running file lock', asyn
       expect(held.state).toBe('refused');
       expect(held.summary).toContain('running batch');
     } finally { lock(); }
+    expect(spawned).toEqual(['repair']);
     expect((await runRepair()).envelopes[0]!.summary).toContain('synthetic spawn');
-    expect(spawned).toEqual(['repair', 'repair']);
+    readable = true;
+    expect((await runRepair()).envelopes[0]!.summary).toContain('synthetic spawn');
+    expect(spawned).toEqual(['repair', 'repair', 'repair']);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

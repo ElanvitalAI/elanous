@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-A-DECISION-NEEDS-NO-FILES": {
+      "expect": "green",
+      "greenSince": "2026-12-29 SIX-WAYS-A-DECISION-NEEDS-NO-FILES",
+      "reason": "Explicit decision facts offer a second view without starting it."
+    }
+  }
+}

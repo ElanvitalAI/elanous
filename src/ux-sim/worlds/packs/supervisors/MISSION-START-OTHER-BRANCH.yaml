@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: MISSION-START-OTHER-BRANCH, module: src/ux-sim/sim-world/supervisors/MISSION-START-SAME-BRANCH-REFUSED.ts }

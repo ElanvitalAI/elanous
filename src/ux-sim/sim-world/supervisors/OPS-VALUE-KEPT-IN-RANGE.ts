@@ -8,7 +8,7 @@ import { OpsValueStore } from '../../../kit/ops-values/store.js';
 import type { SimWorldScenario } from '../types.js';
 
 const SEATS = 'llm/mix.yaml#hq_relay.backends.codex.max_sessions', RULE = 'llm/mix.yaml#hq_relay.backends.*.max_sessions';
-const MONEY = 'burst-actuators.yaml#hand_pool.budget_usd_per_day';
+const TOO_MUCH = '10001', MONEY = 'burst-actuators.yaml#hand_pool.budget_usd_per_day';
 type Rule = { min: number; max: number };
 
 /** The registry as an older build has it. */
@@ -36,23 +36,26 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const aboveEveryBuildSet = await set(SEATS, '65');
     const aboveEveryBuild = seats({ min: 0, max: 32 });
     const moneyWithoutTheCeo = await set(MONEY, '900');
-    const moneyWithApproval = await setOpsValue({ key: MONEY, value: '10001', by: 'CROWN', why: 'synthetic CEO «approved money boundary test»' }, { stateRoot });
-    const moneyRow = OpsValueStore.open(stateRoot)!;
-    const moneyEvents = moneyRow.history(MONEY, 20);
-    moneyRow.close();
+    // Money above its limit. The CEO's words on a line of their own are an approval, so its bounds must refuse it. The same words inside a sentence are none.
+    const tooMuch = async (why: string) => {
+      const answer = await setOpsValue({ key: MONEY, value: TOO_MUCH, by: 'CROWN', why }, { stateRoot });
+      const book = OpsValueStore.open(stateRoot)!, rows = book.history(MONEY, 20).filter(row => row.type === 'rejected' && String(row.value) === TOO_MUCH).length; book.close();
+      return { ok: answer.ok, by: /requires CROWN or DIRECTOR/u.test(answer.error ?? '') ? 'no approval' : /10000/u.test(answer.error ?? '') ? 'bounds' : answer.error ?? null, rows };
+    };
+    const approvedAboveBounds = await tooMuch('synthetic money boundary test\nCEO «approved money boundary test»');
+    const wordsInsideASentence = await tooMuch('synthetic CEO «approved money boundary test»');
     const seen = {
       before, taken, oldBuild, newBuild, narrower, wrongShape, aboveEveryBuild, aboveEveryBuildSet,
       moneyWithoutTheCeo,
-      moneyWithApproval: moneyWithApproval.ok,
-      moneyApprovalError: moneyWithApproval.error,
-      moneyRejectedEvent: moneyEvents.some(event => event.type === 'rejected' && event.value === 10001),
+      approvedAboveBounds, wordsInsideASentence,
     };
     recorder.event('ops-value.kept', seen);
     const want = { before: 3, taken: true, oldBuild: 32, newBuild: 40, narrower: 48, wrongShape: 3, aboveEveryBuild: 32 };
     const coreMatches = JSON.stringify({ before: seen.before, taken: seen.taken, oldBuild: seen.oldBuild, newBuild: seen.newBuild, narrower: seen.narrower, wrongShape: seen.wrongShape, aboveEveryBuild: seen.aboveEveryBuild }) === JSON.stringify(want);
     // The current write registry allows 65 (max 160); the older read registry must still clamp it to 32.
     const writeMatches = seen.aboveEveryBuildSet === true;
-    const moneyMatches = seen.moneyWithoutTheCeo === false && seen.moneyWithApproval === false && seen.moneyRejectedEvent === true;
-    return coreMatches && writeMatches && moneyMatches ? { ok: true } : { ok: false, reason: 'A value outside the running build went to the default, or a refusal was lost', diff: JSON.stringify({ seen, want: { ...want, aboveEveryBuildSet: true, moneyWithoutTheCeo: false, moneyWithApproval: false, moneyRejectedEvent: true } }) };
+    const refused = (by: string, rows: number) => JSON.stringify({ ok: false, by, rows });   // each refusal adds its own «rejected» row
+    const moneyMatches = moneyWithoutTheCeo === false && JSON.stringify(approvedAboveBounds) === refused('bounds', 1) && JSON.stringify(wordsInsideASentence) === refused('no approval', 2);
+    return coreMatches && writeMatches && moneyMatches ? { ok: true } : { ok: false, reason: 'A value outside the running build went to the default, or a refusal was lost', diff: JSON.stringify({ seen, want: { ...want, aboveEveryBuildSet: true, moneyWithoutTheCeo: false, approvedAboveBounds: refused('bounds', 1), wordsInsideASentence: refused('no approval', 2) } }) };
   },
 }];

@@ -43,10 +43,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const tick = sanityTick({ ...opts, budgetMs, retire: async () => { started(); await gate; throw Error('interrupted'); } });
     if (!await Promise.race([began.then(() => true), tick.then(() => false)])) return simWorldFailure('No retirement began');
     if (pending().length !== 1) { finish(); await tick; return simWorldFailure('Retirement was not recorded before it began'); }
-    await new Promise(resolve => setTimeout(resolve, budgetMs * 2));
-    finish();
+    // #59534 bounds a started retirement too; its work remains fenced until it settles.
     const failed = await tick;
-    if (!failed.errors.some(x => x.includes('interrupted')) || pending().length !== 1) return simWorldFailure('Unfinished retirement was lost');
+    if (!failed.errors.some(x => x.includes('retire(over budget)'))) { finish(); return simWorldFailure('Retirement did not report its timeout'); }
+    if (pending().length !== 1) { finish(); return simWorldFailure('Unfinished retirement was lost'); }
+    finish();
+    // Allow the late rejection and its fence cleanup to settle before resuming.
+    await new Promise(resolve => setTimeout(resolve, 0));
     census(false);
     await sanityTick({ ...opts, scheduled: true, retire: async () => { calls++; } });
     if (calls !== 1 || pending().length) return simWorldFailure('Unfinished retirement was not resumed');

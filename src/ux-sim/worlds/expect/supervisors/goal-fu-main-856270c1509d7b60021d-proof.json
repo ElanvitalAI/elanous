@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-856270C1509D7B60021D-PROOF": {
+      "expect": "green",
+      "reason": "The review admission requires rereview and the isolated failed recovery is re-placed and harvested with its PR open.",
+      "greenSince": "2026-12-27 SCENE-AUTHOR-A76F7A0EBD13345469D89DAF"
+    }
+  }
+}

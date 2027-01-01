@@ -8,3 +8,12 @@ rules_gate:
   test_argv: [bun, test, test/rules-contract.test.ts]
   timeout_min: 15        # one rules test run (pregate's rules step takes 2–6 min on a gate host)
   autofix_rounds: 1      # the land autofix lane fixes in one pass; a second red is not mechanical
+# BODY-RUNS-THE-REFUSING-RATCHETS (12-31): when a body says done, the fleet runs the before_push files of always-ratchets.yaml on its
+# commit (scripts/ratchets/before-push-check.ts of the body's own checkout), and the push check in its checkout runs them once more.
+# Red on the commit and not on its base = ONE more continuation for the body, with what the checks printed as data; after it the
+# commit ships and the end names the red. Not measured (older checkout · out of time · the check broke) is said and asks nothing.
+body_check:
+  timeout_sec: 300       # both runs, the files and the base. Source: the files took 62 s on a check server at 26 % load (12-31); a busy spot is given five times that
+  halves: 2              # parts of the list side by side; never more than two on a body's server
+  said_max_chars: 600    # of what one check printed, shown to the body as data
+  rows_max: 8            # failing checks shown; the rest is counted

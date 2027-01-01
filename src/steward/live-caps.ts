@@ -1,6 +1,6 @@
 /** Strict, fresh capacity observation. Existing fail-soft pool consumers remain unchanged. */
 import { homedir } from 'node:os';
-import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
+import { effectiveInstanceRoot, isOperatingHouse } from '../instance/resolve.js';
 import { resolveSeatStateRoot } from '../loops/msg-wake.js';
 import { declaredFederationSeatsStrict } from '../msg/seat-mail-trust.js';
 import { loadFederationLadderStrict } from '../msg/hand-raise-ladder.js';
@@ -25,7 +25,7 @@ export function verifiedHandCount(seats: ReadonlySet<string> | null, ladder: Par
 export async function liveStewardCaps(panes?: () => ReturnType<typeof federationPanesForPool>): Promise<StewardCaps | null> {
   try {
     const root = effectiveInstanceRoot();
-    const home = root === prodInstanceRoot() ? homedir() : root;
+    const home = isOperatingHouse(root) ? homedir() : root;
     const cwd = process.cwd();
     const seats = declaredFederationSeatsStrict({ stateRoot: resolveSeatStateRoot(), cwd, home });
     const ladder = loadFederationLadderStrict({ cwd, home });

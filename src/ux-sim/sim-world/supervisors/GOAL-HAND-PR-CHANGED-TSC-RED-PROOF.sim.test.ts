@@ -11,7 +11,8 @@ import { createChildHarnessFleetDriver, realChildHarnessHost } from '../../../wo
 import { loadWorkerFleetPolicy } from '../../../worker/fleet.js';
 
 test('HAND-PR-CHANGED-TSC-RED: real mission launch, changed-tsc, refused push, same-session repair and restart', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'hand-tsc-'));
+  // A capsule-scoped TMPDIR inherits types-elsewhere from its parent checkout and would skip the compiler.
+  const root = mkdtempSync(join(process.platform === 'win32' ? tmpdir() : '/tmp', 'hand-tsc-'));
   const cwd = join(root, 'tree');
   const remote = join(root, 'remote.git');
   // This one-file compiler fixture needs no fleet RAM reservation. Both real gate passes still run.
@@ -30,7 +31,10 @@ test('HAND-PR-CHANGED-TSC-RED: real mission launch, changed-tsc, refused push, s
     git('init', '-q', '--bare', remote);
     git('remote', 'add', 'origin', remote);
     write('.gitignore', 'node_modules\nscripts\n');
-    for (const dir of ['scripts', 'node_modules']) symlinkSync(resolve(import.meta.dir, '../../../..', dir), join(cwd, dir));
+    // The tiny compiler fixture is not a complete checkout with the push ratchets and their policies.
+    mkdirSync(join(cwd, 'scripts'));
+    symlinkSync(resolve(import.meta.dir, '../../../../scripts/ci-typecheck-changed.ts'), join(cwd, 'scripts/ci-typecheck-changed.ts'));
+    symlinkSync(resolve(import.meta.dir, '../../../../node_modules'), join(cwd, 'node_modules'));
     for (const name of ['tsconfig', 'tsconfig.gate', 'tsconfig.pwa-env']) {
       write(name + '.json', JSON.stringify({ compilerOptions: { types: [], skipLibCheck: true }, include: ['src/**/*.ts'] }));
     }
@@ -42,7 +46,7 @@ test('HAND-PR-CHANGED-TSC-RED: real mission launch, changed-tsc, refused push, s
     const red = commit('const x: number = "broken";');
     const push = () => spawnSync('git', ['push', '-q', 'origin', 'HEAD:refs/heads/repair'], { cwd, env, encoding: 'utf8' });
     const first = push();
-    expect(first.status).not.toBe(0);
+    expect(first.status, `push stdout: ${first.stdout}\npush stderr: ${first.stderr}`).not.toBe(0);
     expect(first.stderr).toContain('TS2322');
     expect(git('--git-dir', remote, 'rev-parse', 'repair')).toBe(base);
     const dir = git('config', 'core.hooksPath');

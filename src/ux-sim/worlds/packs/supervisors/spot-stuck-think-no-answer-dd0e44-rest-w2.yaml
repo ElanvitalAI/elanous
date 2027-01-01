@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SPOT-STUCK-THINK-NO-ANSWER-DD0E44-REST-W2
+    module: src/ux-sim/sim-world/supervisors/spot-stuck-think-no-answer-dd0e44-rest-w2.ts

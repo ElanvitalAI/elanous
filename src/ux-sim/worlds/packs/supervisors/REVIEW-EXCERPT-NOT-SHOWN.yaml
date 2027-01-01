@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: REVIEW-EXCERPT-NOT-SHOWN, module: src/ux-sim/sim-world/supervisors/REVIEW-EXCERPT-NOT-SHOWN.ts }

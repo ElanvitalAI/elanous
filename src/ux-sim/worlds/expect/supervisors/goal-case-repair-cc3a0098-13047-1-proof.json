@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-CC3A0098-13047-1-PROOF": {
+      "expect": "green",
+      "reason": "Proposal harvest records the distinct failed condition and accepts a valid proposal.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

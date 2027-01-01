@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: UNCONFIRMED-HQ-LEAVES-A-LIVE-LOGIN, module: src/ux-sim/sim-world/supervisors/HQ-REFUSAL-STAYS-FREE.ts }
+  - { id: HQ-REFUSAL-NEVER-STARTS-A-PAID-BRAIN, module: src/ux-sim/sim-world/supervisors/HQ-REFUSAL-STAYS-FREE.ts }
+  - { id: HQ-REFUSAL-IS-SHOWN-AS-IT-IS, module: src/ux-sim/sim-world/supervisors/HQ-REFUSAL-STAYS-FREE.ts }

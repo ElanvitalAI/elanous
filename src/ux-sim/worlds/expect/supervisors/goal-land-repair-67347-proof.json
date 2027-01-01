@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-67347-PROOF": {
+      "expect": "green",
+      "reason": "The launch coverage scene returns a promise and passes alongside main's weekday scheduling scene.",
+      "greenSince": "LAND-REPAIR-67347"
+    }
+  }
+}

@@ -81,10 +81,11 @@ import { DRAFT_ON_STOP_MODES, parseDraftOnStopMode, type DraftOnStopMode } from 
 import { isCodexQuotaPolicy } from './oauth/codex-quota-policy.js';
 import { defaultObsidianVault } from './obsidian/default-vault.js';
 import {
-  existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, chmodSync,
+  existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, chmodSync, rmSync,
   statSync, accessSync, constants as fsConstants,
 } from 'node:fs';
 import { DEFAULT_SEAT_POD_POOL } from './kit/resource-facts/defaults.js';
+import { GLM_MODEL, GLM_OPENROUTER_MODEL } from './kit/resource-facts/glm-model.js';
 import { homedir } from 'node:os';
 import { isAbsolute, join, dirname } from 'node:path';
 import {
@@ -116,6 +117,7 @@ import { type StreamingMode, isStreamingMode } from './session/streaming/stream-
 import type { DevRequestRoutingConfig } from './skills/dev-request-router.js';
 import type { UrlRoutingConfig } from './skills/url-router.js';
 import { withFileLockSync } from './storage/file-lock.js';
+import { syncDirectory, syncFile } from './storage/sync-file.js';
 import { guardConfigWrite, type ConfigWriteIntent } from './kit/config-overwrite-guard/index.js';
 import { debug } from './debug/log.js';
 import { setConfigTimeZoneSource } from './time/time-zone.js';
@@ -150,6 +152,7 @@ export {
 import { userConfigPath } from './user-config/path.js';
 export { userConfigPath, __resetXdgDeprecationWarningForTests } from './user-config/path.js';
 import { readUserConfigObject } from './user-config/read.js';
+import { jsonObject, writeKept } from './storage/sync-file.js';
 import { serializeUserConfig } from './user-config/write.js';
 
 configureUserConfigReader({
@@ -1568,6 +1571,8 @@ function resolveRoleLlmBaseline(role: ModelRole, config: UserConfig, provider: L
   const { environment, tier: defaultTier } = ROLE_MODEL_DEFAULTS[role];
   const fromEnvironment = process.env[environment]?.trim();
   if (fromEnvironment) return { model: fromEnvironment, provider, source: 'environment' };
+  const localModel = provider === 'local' ? config.llm.model?.trim() : undefined;
+  if (localModel) return { model: /^(local:|local-llm:)/i.test(localModel) ? localModel : `local:${localModel}`, provider, source: 'config' };
   return { model: acpRoleModel(config, undefined, defaultTier) ?? lookupLlmTierSpec(provider, defaultTier).model, provider, tier: defaultTier, source: 'default' };
 }
 
@@ -2353,7 +2358,7 @@ function defaultModelForProvider(provider: LLMProviderName): string | undefined 
     case 'gemini': return GEMINI_MODEL;
     case 'kimi': return KIMI_MODEL;
     case 'qwen': return QWEN_MODEL;
-    // TUI-GLM-PROVIDER-USES-ZAI-CODING-PLAN — glm 은 Z.ai Coding Plan 직결(src/llm/zai-coding-plan.ts) · 기본 = 사다리 balanced(glm-5.3).
+    // TUI-GLM-PROVIDER-USES-ZAI-CODING-PLAN — glm 은 Z.ai Coding Plan 직결(src/llm/zai-coding-plan.ts) · 기본 = 사다리 balanced(catalog.yaml 경로 glm).
     //   종전 GLM_MODEL(BigModel glm-4.7-flash)은 코딩 엔드포인트가 모르는 id 였다. env GLM_MODEL 은 그대로 이긴다.
     case 'glm': return glmDefaultModel();
     case 'bedrock': return BEDROCK_DEFAULT_MODEL;
@@ -2715,7 +2720,7 @@ function parseOutboundConfig(raw: unknown): UserConfig['outbound'] {
 }
 
 export function buildUserConfig(path: string = defaultPath()): UserConfig {
-  const rawObj = readUserConfigObject(path);
+  const rawObj = readUserConfigObject(path, (instead) => debug.log('user-config', 'settings-unreadable', { path, instead }, { level: 'warn' }));
   if (!rawObj) return defaultConfigWithRuntimeProvider();
   observeRetiredConfigKeysOnce(rawObj);
   const harness = rawObj.harness && typeof rawObj.harness === 'object' && !Array.isArray(rawObj.harness) ? rawObj.harness as Record<string, unknown> : {};
@@ -3731,10 +3736,25 @@ export function backupUserConfig(
   path: string = defaultPath(),
   backupPath: string = backupConfigPath(path),
 ): boolean {
-  if (!existsSync(path)) return false;
-  const raw = readFileSync(path, 'utf-8');
-  writeFileSync(backupPath, raw);
-  return true;
+  return withFileLockSync(path + '.lock', () => {
+    if (!existsSync(path)) return false;
+    const raw = readFileSync(path, 'utf-8');
+    writeDurableConfigCopy(backupPath, raw);
+    return true;
+  });
+}
+
+function writeDurableConfigCopy(path: string, raw: string): void {
+  const tmp = `${path}.tmp-${process.pid}`;
+  try {
+    writeFileSync(tmp, raw, { encoding: 'utf-8', mode: 0o600 });
+    syncFile(tmp);
+    renameSync(tmp, path);
+    syncDirectory(dirname(path));
+  } catch (error) {
+    try { rmSync(tmp, { force: true }); } catch { /* Keep the original error. */ }
+    throw error;
+  }
 }
 
 /** Restore config.json from its `.bak` sibling. Returns true if the
@@ -3744,11 +3764,13 @@ export function restoreUserConfig(
   path: string = defaultPath(),
   backupPath: string = backupConfigPath(path),
 ): boolean {
-  if (!existsSync(backupPath)) return false;
-  const raw = readFileSync(backupPath, 'utf-8');
-  guardConfigWrite(path, raw, { intent: 'restore', what: 'restore config.json from .bak' });
-  writeFileSync(path, raw);
-  return true;
+  return withFileLockSync(path + '.lock', () => {
+    if (!existsSync(backupPath)) return false;
+    const raw = readFileSync(backupPath, 'utf-8');
+    guardConfigWrite(path, raw, { intent: 'restore', what: 'restore config.json from .bak' });
+    writeKept(path, raw, jsonObject, { mode: 0o600, renew: true });
+    return true;
+  });
 }
 
 // ── Rotation helpers ──
@@ -3798,7 +3820,7 @@ export const PROVIDER_DEFAULT_MODEL: Record<LLMProviderName, string> = {
   //    레거시 별칭이었다(xAI 실호출 대조). 실물 flagship 으로 고친다.
   grok: 'grok-4.7',
   // CEO 2026-09-23 — 사다리 balanced 와 같다(`llm.ts` OPENROUTER_MODEL). 자가 둘을 묶는다.
-  openrouter: 'openrouter/z-ai/glm-5.3',
+  openrouter: GLM_OPENROUTER_MODEL,
   opengateway: 'opengateway/deepseek/deepseek-v4.1-flash-ultrafast',
   timelyrouter: '', // Partner model list is supplied at setup; no unverified default.
   // ⛔ 2026-08-18: 'gemini-2.0-flash' 는 카탈로그의 «가장 낡은» 항목이었다. 같은 날 grok 을
@@ -3815,7 +3837,7 @@ export const PROVIDER_DEFAULT_MODEL: Record<LLMProviderName, string> = {
   kimi: 'kimi-k2.6',
   qwen: 'qwen3.6-flash',
   // TUI-GLM-PROVIDER-USES-ZAI-CODING-PLAN — 사다리(llm-tier-map glm balanced)와 같은 id · Coding Plan 기본 모델.
-  glm: 'glm-5.3',
+  glm: GLM_MODEL,
   // BEDROCK-PROVIDER (2026-10-10) — Bedrock 의 Claude(`anthropic.` 접두 · 공식 «Supported models» 표).
   bedrock: BEDROCK_DEFAULT_MODEL,
   // LLM-PROVIDER-ACP-CLAUDE-CONFIG — display default is the subscription brain ref (claude:sonnet).
@@ -3856,9 +3878,7 @@ export function saveUserConfig(cfg: UserConfig, path: string = defaultPath(), op
     const text = JSON.stringify(out, null, 2) + '\n';
     // OPS-CONFIG-OVERWRITE-GUARD — inside the lock so the guard compares against what is really on disk.
     guardConfigWrite(path, text, { ...opts, what: 'save the user config' });
-    const tmp = path + '.tmp';
-    writeFileSync(tmp, text, 'utf-8');
-    renameSync(tmp, path);
+    writeKept(path, text, jsonObject, { mode: 0o600 });
     // Bundle 2' (2026-04-27) · always chmod 600. Was previously gated on
     // `cfg.telegram.botToken` — but the file also contains `llm.apiKey`,
     // future Discord/MCP tokens, and other personal config (skill paths,

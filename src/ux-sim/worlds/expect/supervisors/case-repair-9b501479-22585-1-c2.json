@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-9B501479-22585-1-C2": {
+      "expect": "green",
+      "reason": "Baseline-only gate stops retain the blocked marker and redacted failed-check evidence in result.detail across all stop paths.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

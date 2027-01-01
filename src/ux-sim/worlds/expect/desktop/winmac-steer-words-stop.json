@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINMAC-STEER-WORDS-STOP": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Bounded stop recognition is exercised through the recognizer."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ASKED-HIRING-STEP-BY-STEP": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The shipped comparison entry exercises fictional sequential hiring and blind judging; unavailable live subscriptions are recorded without inventing a verdict."
+    }
+  }
+}

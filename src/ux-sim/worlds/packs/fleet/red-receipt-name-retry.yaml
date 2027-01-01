@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: RED-RECEIPT-NAME-RETRY
+    module: src/ux-sim/sim-world/fleet/red-receipt-name-retry.ts

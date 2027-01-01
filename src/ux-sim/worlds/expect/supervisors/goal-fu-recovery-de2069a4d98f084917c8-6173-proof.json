@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-DE2069A4D98F084917C8-6173-PROOF": {
+      "expect": "green",
+      "reason": "The reported synthetic dispatch wait is routed to a room request without masking unexpected errors.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

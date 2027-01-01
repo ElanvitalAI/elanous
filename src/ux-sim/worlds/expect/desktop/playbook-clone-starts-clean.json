@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PLAYBOOK-CLONE-STARTS-CLEAN": {
+      "expect": "green",
+      "greenSince": "0.4.33",
+      "reason": "Two reserved Windows clone runs restore and verify the named snapshot, record duration, and leave the clone stopped; missing snapshots fail closed."
+    }
+  }
+}

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "entries": {
-    "supervisors/ELANS-DOWN-UNOWNED": {
+    "supervisors/ELANS-DOWN-UNOWNED-SUPERVISORS": {
       "expect": "green",
       "greenSince": "2026-12-14 ELANS-DOWN-UNOWNED",
       "reason": "Owned R&R deviation, bounded doctor tick, and judge admission"

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: MAIN-RED-CHECKS-1225-4-REST-REMAINING, module: src/ux-sim/sim-world/supervisors/MAIN-RED-CHECKS-1225-4-REST-REMAINING.ts }

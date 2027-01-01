@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { desktopEmbedQuery, desktopWorkActionUrl, isDesktopEmbed, parseDesktopEmbedQuery, revealLabel, workBadgeLine } from './desktop-work-embed';
+import { desktopEmbedQuery, desktopWorkActionUrl, isDesktopEmbed, parseDesktopEmbedQuery, revealLabel, samePane, workBadgeLine } from './desktop-work-embed';
 
 describe('DESKTOP-WORK-RIGHT-TAB — the Work page inside the desktop right panel', () => {
   test('embedded only with the shipped ?embed=desktop', () => {
@@ -27,4 +27,13 @@ describe('DESKTOP-WORK-RIGHT-TAB — the Work page inside the desktop right pane
     expect(workBadgeLine(2)).toBe('elanous-work-badge 2');
     expect(workBadgeLine(0)).toBe('elanous-work-badge 0');
   });
+});
+
+test('a page loaded inside a pane stays without the menus of the web', () => {
+  const pane = { href: 'http://device:1/app/chat/?embed=desktop', search: '?embed=desktop' };
+  expect(samePane('/app/chat/?project=a', pane)).toBe('/app/chat/?project=a&embed=desktop');
+  expect(samePane(new URL('http://device:1/app/chat/#x'), pane)).toBe('/app/chat/?embed=desktop#x');
+  expect(samePane('/app/work/?embed=stage', pane)).toBe('/app/work/?embed=stage');
+  expect(samePane('https://example.com/app/chat/', pane)).toBe('https://example.com/app/chat/');
+  expect(samePane('/app/chat/', { href: 'http://device:1/app/chat/', search: '' })).toBe('/app/chat/');
 });

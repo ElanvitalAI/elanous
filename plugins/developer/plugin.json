@@ -14,6 +14,11 @@
     ],
     "elans": [],
     "weaves": ["developer/*"],
+    "samples": [
+      {"id": "project-check", "name": {"en": "Project check", "ko": "프로젝트 점검"}, "input": {"project": "hello-example", "checks": [{"name": "설치 안내", "passed": true}, {"name": "단위 검사", "passed": false}, {"name": "화면 확인", "passed": true}]}},
+      {"id": "docs-check", "name": {"en": "Docs check", "ko": "문서 점검"}, "input": {"project": "docs-example", "checks": [{"name": "문서 작성", "passed": true}, {"name": "링크 확인", "passed": true}]}},
+      {"id": "release-ready", "name": {"en": "Release readiness", "ko": "배포 준비"}, "input": {"project": "release-example", "checks": [{"name": "테스트", "passed": true}, {"name": "변경 기록", "passed": false}]}}
+    ],
     "access": { "mode": "free" },
     "web": { "pictures": ["/app/studio-art/developer.svg"], "availability": "available" }
   },

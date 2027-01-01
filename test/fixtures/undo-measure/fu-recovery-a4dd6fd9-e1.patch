@@ -1,0 +1,12 @@
+diff --git a/src/kit/fleet-conductor/graph-nodes.ts b/src/kit/fleet-conductor/graph-nodes.ts
+--- a/src/kit/fleet-conductor/graph-nodes.ts
++++ b/src/kit/fleet-conductor/graph-nodes.ts
+@@ -4724,7 +4724,7 @@
+     for (const g of goals) {   // the goal's own hold stays its reason; of the host-side ones the last met speaks, with every host
+       const had = named.get(g.id);
+       if (had && QUEUE_SIDE.includes(had.code as HoldCode)) { if (host && had.code === code && !had.hosts.includes(host)) had.hosts.push(host); continue; }
+-      named.set(g.id, { code, why: code === 'no-detail' ? (why.startsWith(NO_DETAIL) ? noDetailHoldReason([g.id]) : `${why}: ${g.id}`) : why, hosts: [...new Set([...had?.code === code ? had.hosts : [], ...(host ? [host] : [])])] });
++      named.set(g.id, { code, why: code === 'no-detail' ? `${why}: ${g.id}` : why, hosts: [...new Set([...had?.code === code ? had.hosts : [], ...(host ? [host] : [])])] });
+     }
+     if (host) {
+       emptyReasons[host] ??= why;

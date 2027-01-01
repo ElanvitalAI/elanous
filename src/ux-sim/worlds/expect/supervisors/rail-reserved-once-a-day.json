@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RAIL-RESERVED-ONCE-A-DAY": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real rail and install device check reserved installation, retry window, failure row, service preservation, and placement."
+    },
+    "supervisors/RAIL-RESERVED-ONCE-A-DAY-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The extended reserved-host rail scene is also available under the REST-OPEN cell name."
+    }
+  }
+}

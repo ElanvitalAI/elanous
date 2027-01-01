@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PORT-GATE-COUNTS-PORTS-NOT-NAMES
+    module: src/ux-sim/sim-world/supervisors/port-gate-counts-ports-not-names.ts

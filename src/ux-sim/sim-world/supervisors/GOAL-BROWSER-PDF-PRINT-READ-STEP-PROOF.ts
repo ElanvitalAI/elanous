@@ -46,6 +46,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const result = await runBrowserPdfRecipe({ pageRanges: '1' }, root);
       const ledger = new StepLedger(root, parseWorldPolicy());
       const rows = ledger.list({ run: result.run }).reverse();
+      const observedSteps = rows.map(r => `${r.action}:${r.status}`).join(',');
+      if (!result.ok || !result.text?.includes(`Receipt page ${ctx.seed}`) || observedSteps !== 'print_pdf:ok,read_pdf:ok') {
+        return { ok: false, diff: `Expected successful print and read receipts and text Receipt page ${ctx.seed}; observed ok=${result.ok}, text=${JSON.stringify(result.text)}, steps=${observedSteps}` };
+      }
       if (!result.ok || !result.path || !result.text?.includes(`Receipt page ${ctx.seed}`) || result.pages !== 1
         || !readFileSync(result.path).equals(bytes) || readdirSync(join(root, 'outputs')).length !== 1
         || rows.map(r => `${r.action}:${r.status}`).join(',') !== 'print_pdf:ok,read_pdf:ok'
@@ -53,11 +57,30 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         || JSON.stringify(calls) !== JSON.stringify([['Page.printToPDF', { printBackground: true, pageRanges: '1' }]])) {
         return { ok: false, diff: 'Saved PDF, parsed text, range, or linked receipts differ.' };
       }
+      const repeated = await runBrowserPdfRecipe({ pageRanges: '1' }, root);
+      const repeatedRows = ledger.list({ run: repeated.run }).reverse();
+      if (!repeated.ok || repeated.run === result.run || !repeated.path || repeated.path === result.path
+        || !readFileSync(repeated.path).equals(bytes) || repeated.pages !== 1
+        || repeatedRows.map(r => `${r.action}:${r.status}`).join(',') !== 'print_pdf:ok,read_pdf:ok'
+        || repeatedRows[1]?.input !== repeated.path || readdirSync(join(root, 'outputs')).length !== 2) {
+        return { ok: false, diff: 'Repeated recipe did not retain its own PDF and two linked receipts.' };
+      }
       response = Buffer.from('%PDF-1.4\nbroken');
       const broken = await runBrowserPdfRecipe({}, root);
+      const brokenRows = ledger.list({ run: broken.run });
+      const brokenSteps = brokenRows.map(r => `${r.action}:${r.status}`).join(',');
+      if (broken.ok || brokenSteps !== 'read_pdf:failed,print_pdf:ok') {
+        return { ok: false, diff: `Expected broken PDF read failure without a read success receipt; observed ok=${broken.ok}, steps=${brokenSteps}` };
+      }
       if (broken.ok || broken.step !== 'read_pdf' || !broken.path
         || ledger.list({ run: broken.run }).map(r => r.status).join(',') !== 'failed,ok') {
         return { ok: false, diff: 'Read failure lost the saved artifact or failed receipt.' };
+      }
+      response = Buffer.alloc(0);
+      const empty = await runBrowserPdfRecipe({}, root);
+      const emptySteps = ledger.list({ run: empty.run }).map(r => `${r.action}:${r.status}`).join(',');
+      if (empty.ok || emptySteps !== 'print_pdf:failed') {
+        return { ok: false, diff: `Expected empty PDF print failure without a success receipt; observed ok=${empty.ok}, steps=${emptySteps}` };
       }
       reject = true;
       const refused = await runBrowserPdfRecipe({}, root);

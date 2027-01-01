@@ -12,6 +12,7 @@
 //
 // SSE: subscribeEvents({topics, onEvent}) returns an Unsubscribe function.
 
+import { withFinger } from '../lib/phone-finger';
 import { reportAuthRequired } from '../lib/auth-required';
 import { debugLog } from '../lib/debug';
 import type { ProviderCatalogResult } from '../../../../src/acp/provider-catalog-contract';
@@ -180,6 +181,9 @@ export interface NexusClient {
   refreshPluginMarket(name: string): Promise<{ ok: boolean; plugins?: MarketPluginWire[]; reason?: string }>;
   installMarketPlugin(spec: string, acceptedCapabilities: string[], onLine: (line: string) => void): Promise<void>;
   removeMarketPlugin(name: string): Promise<{ removed: number }>;
+  /** Folders of removed studios that hold files the person made. */
+  getKeptPluginFiles(): Promise<Array<{ name: string; folder: string; files: number }>>;
+  bringBackPluginFiles(name: string): Promise<{ copied: number; left: number }>;
   getPluginCredentials(name: string): Promise<PluginCredentialsStatus>;
   putPluginCredentials(name: string, fields: Record<string, string | null>): Promise<{ set: string[] }>;
   // ---- harness execution graphs (core read-only · mine editable) ----
@@ -199,7 +203,7 @@ export interface NexusClient {
   startRunGraphRun(id: string): Promise<{ id: string; runId: string; demo?: boolean }>;
   getRunGraphRun(id: string, runId: string): Promise<unknown>;
   /** CANVAS-RUN-OVERLAY feed — this graph's newest runs (operator gate). */
-  getGraphRunFeed?(id: string): Promise<{ id: string; runs: GraphRunFeedSummaryWire[] }>;
+  getGraphRunFeed?(id: string): Promise<{ id: string; runs: GraphRunFeedSummaryWire[]; unreadable?: number }>;
   /** CANVAS-RUN-OVERLAY feed — one run's ledger projection (steps · maps · organ refs). */
   getGraphRunFeedRun?(id: string, runId: string): Promise<{ id: string; ledger: GraphRunFeedLedgerWire }>;
   /** organ-event@1 lines of an organ (no wait) — the run overlay folds them with the stage reducer. */
@@ -515,7 +519,7 @@ export interface MarketPluginWire {
 export interface MarketIndexResponse {
   markets: Array<{ name: string; signature: 'ok' | 'missing' | 'unknown-key' | 'malformed' | 'stale'; detail?: string; plugins: MarketPluginWire[] }>;
 }
-export interface InstalledPluginWire { name: string; version: string; market: string; path: string; sha256: string | null; installedAt?: string }
+export interface InstalledPluginWire { name: string; version: string; market: string; path: string; sha256: string | null; installedAt?: string; studioBoundary?: 'declaration-only' | 'unavailable' | 'unknown' }
 export interface PluginCredentialsStatus { fields: Array<{ name: string; env: string; set: boolean }> }
 
 // F-M1 — server-authoritative core graph snapshot; no mutation endpoints.
@@ -844,7 +848,7 @@ export interface ObsidianSkillsState {
 export interface BotMemoryNote { id: string; text: string; source: string; endsAt?: string; roomOk: boolean }
 
 export interface PersonaWireEntry {
-  bot?: { memory: boolean; connections: string[]; automations: string[]; callableBy: 'me' | 'room' };
+  bot?: { memory: boolean; connections: string[]; automations: string[]; callableBy: 'me' | 'room'; enabled?: boolean };
   botPreparation?: { status: 'in preparation'; fields: readonly string[] };
   personaId: string;
   displayName: string;
@@ -1048,7 +1052,7 @@ export interface DesignCheckOk {
   ok: true;
   repoRoot: string;
   /** Where the daemon found the repository: the desktop's open folder project, `harness.defaultRepo` or its own cwd. */
-  repoSource?: 'project' | 'config' | 'cwd' | null;
+  repoSource?: 'project' | 'config' | 'cwd' | 'own' | null;
   documentPath: string;
   craftDirectory: string;
   /** Every rulebook elanous ships — lets the panel show "available but not
@@ -1124,7 +1128,7 @@ export type HarnessGraphEventWire =
   | { seq: number; ts: string; type: 'unit-expanded'; node: string; unit: string; childRunId: string; resolution: number; decider: string; reason: string }
   | { seq: number; ts: string; type: 'unit-collapsed'; node: string; resolution: number; decider: string; reason: string };
 /** CANVAS-RUN-OVERLAY feed wire (src/nexus/api/graph-run-feed.ts). */
-export interface GraphRunFeedSummaryWire { runId: string; status: string; startedAt: string | null; finishedAt: string | null; graphVersion: string | null }
+export interface GraphRunFeedSummaryWire { runId: string; status: string; startedAt: string | null; finishedAt: string | null; graphVersion: string | null; quality?: { node: string; result: import('../../../../src/kit/quality/result').QualityResult | null } }
 export interface GraphRunFeedLedgerWire {
   graphWarnings?: readonly { readonly path: string; readonly message: string }[];
   runId: string; graphId: string; graphVersion: string | null; status: string; startedAt: string | null;
@@ -1135,6 +1139,7 @@ export interface GraphRunFeedLedgerWire {
   eventsUnreadable: boolean;
   eventsMissing?: boolean;
   stageLines?: Record<string, Array<Record<string, unknown>>>;
+  quality?: Array<{ node: string; result: unknown }>;
 }
 export interface HarnessRunTraversal {
   runId: string; graphId: string | null; title: string | null; status: string; stage: string | null;
@@ -1180,7 +1185,7 @@ export type SetDesignDirectionResponse = {
   documentPath: string;
   direction: string;
   repoRoot?: string;
-  repoSource?: 'project' | 'config' | 'cwd' | null;
+  repoSource?: 'project' | 'config' | 'cwd' | 'own' | null;
 };
 
 /** POST /v1/design-system. Mirrors `handleDesignSystemCreate`. */
@@ -1222,7 +1227,7 @@ export interface DesignPreviewEntry {
 }
 export interface DesignPreviewsResponse {
   repoRoot?: string | null;
-  repoSource?: 'project' | 'config' | 'cwd' | null;
+  repoSource?: 'project' | 'config' | 'cwd' | 'own' | null;
   previews: DesignPreviewEntry[];
 }
 /** GET /v1/design-previews/<system>. */
@@ -1387,7 +1392,7 @@ export function createNexusClient(opts: NexusClientOpts): NexusClient {
         }, timeoutMs)
         : null;
       try {
-        const res = await fetchImpl(url, {
+        const init: RequestInit = {
           method,
           ...(ctrl ? { signal: ctrl.signal } : {}),
           ...((body !== undefined || opts?.tokenOverride || optsToken) ? {
@@ -1397,7 +1402,8 @@ export function createNexusClient(opts: NexusClientOpts): NexusClient {
             },
           } : {}),
           ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-        });
+        };
+        const res = await withFinger(await fetchImpl(url, init), init, (signed) => fetchImpl(url, signed));
         if (res.status === 401) reportAuthRequired(path);
         let parsed: unknown = null;
         try {
@@ -1561,6 +1567,8 @@ export function createNexusClient(opts: NexusClientOpts): NexusClient {
     refreshPluginMarket: (name) => request('POST', `/v1/plugins/markets/${encodeURIComponent(name)}/refresh`, {}),
     installMarketPlugin,
     removeMarketPlugin: (name) => request('DELETE', `/v1/plugins/${encodeURIComponent(name)}`),
+    getKeptPluginFiles: () => request('GET', '/v1/plugins/kept'),
+    bringBackPluginFiles: (name) => request('POST', `/v1/plugins/${encodeURIComponent(name)}/bring-back`, {}),
     getPluginCredentials: (name) => request('GET', `/v1/plugins/${encodeURIComponent(name)}/credentials`),
     putPluginCredentials: (name, fields) => request('PUT', `/v1/plugins/${encodeURIComponent(name)}/credentials`, { fields }),
     getRunGraphs: () => request('GET', '/v1/graphs'),

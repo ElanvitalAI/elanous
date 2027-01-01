@@ -2,14 +2,17 @@
 
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { FeatureViewer } from '../../../../../src/members/feature-access-rules';
+import { readMemberFunctionAvailability } from '../../../../../src/members/closed-member-functions';
 import { FEATURE_VIEWER_FRESH_MS } from '../../../../../src/members/feature-viewer-policy';
 import {
+  isBareWebChatOrigin,
   loadDaemonConfig,
   saveDaemonConfig,
   type DaemonConfig,
 } from '@/lib/daemon-config';
 import { DaemonHealthController } from '@/lib/daemon-health';
-import { chatProjectId, ensureSessionId, rememberSessionId } from '@/lib/daemon-session';
+import { chatProjectId, ensureSessionId, generateSessionId, rememberSessionId } from '@/lib/daemon-session';
+import { chatStarted, chatStarts, lastChat, onlyStarted } from '@/lib/chat-start';
 import { DaemonClient } from '@/lib/daemon-client';
 import { debugLog } from '@/lib/debug';
 import { subscribeFeatureViewerChanges } from '@/lib/feature-viewer-events';
@@ -77,7 +80,14 @@ export function DaemonProvider({ children }: { children: React.ReactNode }) {
     const cfg = loadDaemonConfig();
     setConfigState(cfg);
     client.updateConfig(cfg);
-    setSessionIdState(ensureSessionId());
+    const opens = chatStarts() && !!cfg.baseUrl;
+    if (!opens) { chatStarted(); setSessionIdState(ensureSessionId()); }
+    else void lastChat((path) => client.fetchResponse(path)).then((last) => {
+      chatStarted();
+      if (last === undefined) { setSessionIdState((now) => now || ensureSessionId()); return; }
+      const id = last ?? generateSessionId();
+      setSessionIdState((now) => { if (now) return now; rememberSessionId(id, true); return id; }); // a chat chosen meanwhile stays
+    });
     debugLog('webterm.provider.daemon.init', { baseUrl: cfg.baseUrl, hasToken: !!cfg.token });
   }, [client]);
 
@@ -98,8 +108,16 @@ export function DaemonProvider({ children }: { children: React.ReactNode }) {
     // 겹친 탐침의 늦은 응답이 최신 결과를 덮지 않게 한다.
     setDaemonAvailable(false);
     health.probe();
-    const poll = setInterval(() => health.probe(), DAEMON_HEALTH_POLL_MS);
-    return () => clearInterval(poll);
+    if (!isBareWebChatOrigin()) {
+      const poll = setInterval(() => health.probe(), DAEMON_HEALTH_POLL_MS);
+      return () => clearInterval(poll);
+    }
+    // Each question of a member's web chat goes over the relay and counts against the month: it is asked until the computer answers, and
+    // again when the page comes back to the front or the network returns.
+    const ask = () => { if (!document.hidden) health.probe(); };
+    const poll = setInterval(() => { if (!health.available) ask(); }, DAEMON_HEALTH_POLL_MS);
+    document.addEventListener('visibilitychange', ask); window.addEventListener('online', ask);
+    return () => { clearInterval(poll); document.removeEventListener('visibilitychange', ask); window.removeEventListener('online', ask); };
   }, [client, health, config.baseUrl, config.token]);
 
   // One background refresh serves every menu. The first paint never waits for membership.
@@ -108,8 +126,10 @@ export function DaemonProvider({ children }: { children: React.ReactNode }) {
     let active = true;
     let generation = 0; // 출처: start the request generation before the first refresh.
     let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+    const sameFunctions = (left: FeatureViewer['functions'], right: FeatureViewer['functions']) =>
+      (left ?? []).map(item => `${item.id}:${item.state}`).join(',') === (right ?? []).map(item => `${item.id}:${item.state}`).join(',');
     const updateViewer = (next: FeatureViewer) => setFeatureViewer(previous =>
-      !!previous.member === !!next.member && !!previous.company === !!next.company ? previous : next);
+      !!previous.member === !!next.member && !!previous.company === !!next.company && sameFunctions(previous.functions, next.functions) ? previous : next);
     const scheduleExpiry = () => {
       if (expiryTimer) clearTimeout(expiryTimer);
       const remaining = memberUntil.current - Date.now();
@@ -132,9 +152,9 @@ export function DaemonProvider({ children }: { children: React.ReactNode }) {
         const until = (value as { memberUntil?: unknown }).memberUntil;
         memberUntil.current = typeof until === 'number' ? until : 0; // 출처: zero means no server-verified expiry.
         const member = (value as { member?: unknown }).member === true && memberUntil.current > Date.now();
-        updateViewer({ member, company: member && (value as { company?: unknown }).company === true });
+        updateViewer({ member, company: member && (value as { company?: unknown }).company === true, functions: readMemberFunctionAvailability(value) });
         scheduleExpiry();
-      } catch { if (active && ticket === generation) updateViewer({ member: memberUntil.current > Date.now(), company: false }); }
+      } catch { if (active && ticket === generation) setFeatureViewer(previous => ({ member: memberUntil.current > Date.now(), company: false, functions: readMemberFunctionAvailability(undefined) })); } // no answer closes nothing
     };
     void refresh();
     const timer = setInterval(refresh, FEATURE_VIEWER_FRESH_MS);
@@ -170,7 +190,7 @@ export function DaemonProvider({ children }: { children: React.ReactNode }) {
       }
       if (e.key !== 'elanous.daemon.sessionId') return;
       // DESKTOP-PROJECT-CHAT-BIND — a project chat keeps its own conversation; another tab's general one never moves in.
-      if (chatProjectId()) return;
+      if (chatProjectId() || onlyStarted(e.newValue)) return;
       // newValue is null on removeItem; don't clobber active state
       // when another tab clears their session.
       if (!e.newValue) return;

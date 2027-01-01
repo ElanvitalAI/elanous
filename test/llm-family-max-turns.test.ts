@@ -53,6 +53,13 @@ describe('familyMaxTurnsKey — named cell vs residual default', () => {
     expect(resolveFamilyMaxTurns('other')).toBe(20);
   });
 
+  test('acp:agy hands over one call for each round, so twenty files fit in its budget, and the override key opens it', () => {
+    expect(resolveFamilyMaxTurns('other', 'acp:agy')).toBe(200);
+    isolateBudget({ agy: 7 }, 'quality');
+    expect(resolveFamilyMaxTurns('other', 'acp:agy')).toBe(7);
+    expect(resolveFamilyMaxTurns('other')).toBe(20);
+  });
+
   test('claude · codex · gemini stay named; local / gpt / other stay residual', () => {
     expect(familyMaxTurnsKey('claude')).toBe('claude');
     expect(familyMaxTurnsKey('codex')).toBe('codex');

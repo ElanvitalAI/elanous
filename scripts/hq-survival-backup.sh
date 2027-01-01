@@ -14,7 +14,8 @@ shift || true
 EVENT=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --event) EVENT="${2:-manual}"; shift 2 ;;
+    --event) EVENT="${2-manual}"; shift 2 ;; # the lock wrapper hands an empty event on: a scheduled run stays one
+    --upload) echo "$CMD --upload is not in this script: the encrypted daily archive is made by the script of its own trigger. Nothing was copied." >&2; exit 2 ;;
     *) shift ;;
   esac
 done
@@ -26,20 +27,32 @@ fi
 GRAPH_RESOLVER="${HQ_BACKUP_GRAPH_RESOLVER:-$SCRIPT_DIR/hq-survival-backup-graph.ts}"
 GRAPH_FILE="${HQ_BACKUP_GRAPH_FILE:-}"
 
+resolve_hq_layout_rel() {
+  local id="$1" path
+  if [ -f "$SCRIPT_DIR/../src/worker/host-layout.ts" ]; then
+    path=$(cd "$SCRIPT_DIR/.." && bun -e 'import {hostPath} from "./src/worker/host-layout.ts"; console.log(hostPath("hq", {id: process.argv[1]}))' "$id") || return 1
+  else
+    path=$(eln host path hq --id "$id") || return 1
+  fi
+  case "$path" in '~/'*) printf '%s\n' "${path:2}" ;; *) echo 'HQ layout path unreadable' >&2; return 1 ;; esac
+}
+
 SRC="${HQ_BACKUP_SRC:-$HOME/.elanous}"
 HQ="${HQ_BACKUP_HQ:-$HOME/elanous-hq}"
 LOCAL_MODE="${HQ_BACKUP_LOCAL_MODE:-0}"
 # Remote commands and rsync start in the standby user's home, not HQ's home.
+STANDBY_REL="${HQ_BACKUP_STANDBY_REL:-$(resolve_hq_layout_rel standby)}" || exit 1
+MIRROR_REL="${HQ_BACKUP_MIRROR_REL:-$(resolve_hq_layout_rel mirror)}" || exit 1
+STAGE_REL="${HQ_BACKUP_STAGE_REL:-$(resolve_hq_layout_rel survival-stage)}" || exit 1
 if [ "$LOCAL_MODE" = "1" ]; then
-  RROOT="${HQ_BACKUP_STANDBY_ROOT:-$HOME/elanous-hq-standby}"
-  MIRROR="${HQ_BACKUP_MIRROR:-$HOME/.elanous-hqstate-mirror}"
+  RROOT="${HQ_BACKUP_STANDBY_ROOT:-$HOME/$STANDBY_REL}"
+  MIRROR="${HQ_BACKUP_MIRROR:-$HOME/$MIRROR_REL}"
 else
-  RROOT="${HQ_BACKUP_STANDBY_ROOT:-elanous-hq-standby}"
-  MIRROR="${HQ_BACKUP_MIRROR:-.elanous-hqstate-mirror}"
+  RROOT="${HQ_BACKUP_STANDBY_ROOT:-$STANDBY_REL}"
+  MIRROR="${HQ_BACKUP_MIRROR:-$MIRROR_REL}"
 fi
-WORK="${HQ_BACKUP_WORK:-$HOME/.elanous-hq-survival-stage}"
+WORK="${HQ_BACKUP_WORK:-$HOME/$STAGE_REL}"
 STATE="$WORK/state"
-LEDGER="${HQ_BACKUP_LEDGER:-$WORK/LEDGER.tsv}"
 TARGETS_FILE="${HQ_BACKUP_FINGERPRINT_TARGETS:-$WORK/fingerprint-targets.txt}"
 FORCE_APPLY_MIRROR="${HQ_FORCE_APPLY_MIRROR:-0}"
 
@@ -50,6 +63,9 @@ T2_SQLITE=""
 T2_PATHS=""
 GRAPH_PRUNE_SEGMENTS=""
 T2_SUCCESS_LIMIT_SEC=""
+T2_YIELDS=""
+ASSISTANT_NOTES_OF=""
+GRAPH_LEDGER=""
 
 resolve_graph_targets() {
   local graph_out gkey gval
@@ -67,6 +83,9 @@ resolve_graph_targets() {
       T2_PATHS) T2_PATHS="$gval" ;;
       PRUNE_SEGMENTS) GRAPH_PRUNE_SEGMENTS="$gval" ;;
       T2_SUCCESS_LIMIT_SEC) T2_SUCCESS_LIMIT_SEC="$gval" ;;
+      T2_YIELDS) T2_YIELDS="$gval" ;;
+      ASSISTANT_NOTES_OF) ASSISTANT_NOTES_OF="$gval" ;;
+      LEDGER) GRAPH_LEDGER="$gval" ;;
     esac
   done <<< "$graph_out"
 }
@@ -79,6 +98,11 @@ resolve_graph_targets || {
   echo "failed to resolve backup targets from guardian graph resolver: $GRAPH_RESOLVER" >&2
   exit 1
 }
+# The rows go where the readiness and the mirror watch read them. A run with a work folder of its own (a trial, a test) keeps its rows there.
+LEDGER="${HQ_BACKUP_LEDGER:-}"
+if [ -z "$LEDGER" ]; then
+  if [ -n "${HQ_BACKUP_WORK:-}" ] || [ -z "$GRAPH_LEDGER" ]; then LEDGER="$WORK/LEDGER.tsv"; else LEDGER="$HQ/$GRAPH_LEDGER"; fi
+fi
 PEER="${HQ_BACKUP_PEER:-$(cat "$STATE/mirror.peer" 2>/dev/null)}"
 PEER="${PEER:-$GRAPH_PEER}"
 
@@ -100,12 +124,14 @@ STANDBY_TOOL_EX=(
   --exclude='auth.json*' --exclude='*token*' --exclude='*secret*' --exclude='*credential*' --exclude='*password*'
   --exclude='*.key' --exclude='*.pem' --exclude='*.env' --exclude='*.log'
 )
+# The mirror and a promoted standby take only the tools of the seats; documents of the headquarters stay in the t2 snapshot.
+STANDBY_TOOL_ONLY=(--prune-empty-dirs --include='*/' --include='/*/tools/**' --include='*.py' --include='*.sh' --include='*.ts' --exclude='*')
 
 # Serialize recovery per tier. The legacy advisory lock remains held by t2/full
 # so an older t2 cannot enter concurrently. New t1 uses its own advisory inode.
 # Never unlink advisory files: flock(2) locks inodes, not pathnames.
-# Keep the lock descriptor FD_CLOEXEC in Python so children of bash (e.g. SSH ControlMaster)
-# cannot inherit it and keep the lock held after the backup exits.
+# Pass the lock into bash for directory recovery: it remains held if Python dies.
+# Bash closes its copies immediately afterward, before long-lived children such as SSH.
 if [[ "$CMD" =~ ^(t1|t2|full)$ ]] && [ "${HQ_BACKUP_KERNEL_LOCKED:-0}" != 1 ]; then
   mkdir -p "$STATE" || exit 1
   exec python3 -c '
@@ -157,7 +183,7 @@ try:
                 time.sleep(1)
     if cmd == "t2":
         clear_waiting()
-    env = dict(os.environ, HQ_BACKUP_KERNEL_LOCKED="1")
+    env = dict(os.environ, HQ_BACKUP_KERNEL_LOCKED="1", HQ_BACKUP_LOCK_FDS=" ".join(map(str, fds)))
     owed = os.path.join(state, "t1.skip")
     if cmd == "t1" and os.path.isfile(owed):
         # The next t1 after a queued t2 skips one turn. The one after runs normally.
@@ -175,13 +201,14 @@ try:
                 if e.errno not in (errno.EACCES, errno.EAGAIN):
                     raise
             else:
-                recovery_env = dict(env, HQ_BACKUP_RECOVER_ONLY="1")
-                recovery = subprocess.call(["bash", script, cmd, "--event", event], env=recovery_env)
+                recovery_fds = fds + [legacy]
+                recovery_env = dict(env, HQ_BACKUP_RECOVER_ONLY="1", HQ_BACKUP_LOCK_FDS=" ".join(map(str, recovery_fds)))
+                recovery = subprocess.call(["bash", script, cmd, "--event", event], env=recovery_env, pass_fds=tuple(recovery_fds))
                 if recovery not in (0, 75):
                     sys.exit(recovery)
         finally:
             os.close(legacy)
-    proc = subprocess.Popen(["bash", script, cmd, "--event", event], env=env)
+    proc = subprocess.Popen(["bash", script, cmd, "--event", event], env=env, pass_fds=tuple(fds))
     def forward(signum, _frame):
         try:
             proc.send_signal(signum)
@@ -291,8 +318,12 @@ acquire_copy_lock() {
           rm -f "$reap/pid" && rmdir "$reap" || { echo "copy lock recovery cleanup failed" >&2; return 1; }
           [ "$reclaimed" = 1 ] && continue
         else
-          # A dead reaper may be removed; an unsignallable or unrecorded one may not.
+          # The shared advisory lock excludes a live reaper, including one
+          # that died between mkdir and PID publication. Only remove an empty directory.
           current=$(cat "$reap/pid" 2>/dev/null)
+          if [ ! -e "$reap/pid" ] && rmdir "$reap" 2>/dev/null; then
+            continue
+          fi
           if [[ "$current" =~ ^[1-9][0-9]*$ ]]; then
             probe=$(LC_ALL=C kill -0 "$current" 2>&1) && probe=""
             if [[ "$probe" == *"No such process"* ]]; then
@@ -323,6 +354,12 @@ if [[ "$CMD" =~ ^(t1|t2|full)$ ]]; then
   fi
   if [ "$CMD" != t2 ]; then acquire_copy_lock copy.lock "$CMD" || exit $?; fi
 fi
+# The Python supervisor retains its descriptors for the backup; bash needs its
+# copies only while recovering directories, before spawning long-lived children.
+for lock_fd in ${HQ_BACKUP_LOCK_FDS:-}; do
+  [[ "$lock_fd" =~ ^[0-9]+$ ]] && eval "exec ${lock_fd}>&-"
+done
+unset HQ_BACKUP_LOCK_FDS
 read -r COPY_NICE COPY_IDLE < <(bun "$SCRIPT_DIR/hq-mirror-recovery.ts")
 rsync() {
   local priority=()
@@ -440,6 +477,62 @@ stage_standby_tools() {
   rsync -a "${STANDBY_TOOL_EX[@]}" --files-from="$out_root/.standby-tools" "$HQ/seat-state/" "$out_root/seat-state/" 2>>"$out_root/.err"
 }
 
+# What the large copy holds beside the ledgers, so that a lost headquarters can be set up again: seat documents and tools, the notes of the
+# assistant, and lists of what this machine runs. Names that sound like a secret and launch agents with inline values stay out.
+stage_house_papers() {
+  local st="$1" work slug f
+  if [ -d "$HQ/seat-state" ]; then
+    (cd "$HQ/seat-state" && {
+      find . -maxdepth 2 -type f \( -name '*.md' -o -name '*.tsv' -o -name '*.yaml' -o -name '*.yml' -o -name '*.json' -o -name '*.txt' \) -size -5M
+      find . -mindepth 3 -maxdepth 3 -type f -path './*/tools/*' \( -name '*.sh' -o -name '*.py' -o -name '*.ts' -o -name '*.tsv' -o -name '*.json' -o -name '*.md' \) -size -5M
+    } 2>/dev/null) | grep -v -i -E 'token|secret|credential|password|auth\.json' > "$st/.house-papers" || true
+    mkdir -p "$st/seat-state" || return 1
+    rsync -a --files-from="$st/.house-papers" "$HQ/seat-state/" "$st/seat-state/" 2>>"$st/.err"
+    case $? in 0|23|24) ;; *) return 1 ;; esac # a document may be renamed or removed while it is read
+  fi
+  mkdir -p "$st/claude-memory" "$st/host/LaunchAgents" || return 1
+  for work in $ASSISTANT_NOTES_OF; do
+    slug=$(printf '%s' "$HQ/$work" | tr '/.' '--')
+    if [ -d "$HOME/.claude/projects/$slug/memory" ]; then rsync -a "$HOME/.claude/projects/$slug/memory/" "$st/claude-memory/$slug/" 2>>"$st/.err" || return 1; fi
+  done
+  # Lists for a person. A tool that is missing or gives no answer in time leaves an empty one and stops nothing.
+  brief() { perl -e 'alarm 10; exec @ARGV or exit 127' "$@" </dev/null; }
+  brief crontab -l > "$st/host/crontab.txt" 2>/dev/null
+  brief launchctl list 2>/dev/null | grep elanous > "$st/host/launchctl-list.txt"
+  for f in "$HOME"/Library/LaunchAgents/*elanous*.plist; do
+    [ -f "$f" ] || continue
+    if grep -q -i -E 'token|api_key|secret|password' "$f"; then basename "$f" >> "$st/host/LaunchAgents/_skipped-has-values.txt"; else cp "$f" "$st/host/LaunchAgents/"; fi
+  done
+  brief tailscale serve status --json > "$st/host/tailscale-serve.json" 2>/dev/null
+  brief eln hq lease status > "$st/host/hq-lease.txt" 2>&1
+  brief eln --version > "$st/host/eln-version.txt" 2>&1
+  ls "$HQ/pub" > "$st/host/pub-list.txt" 2>/dev/null
+  return 0
+}
+
+# Is the machine too busy for a large copy now? Prints the reason. Only a scheduled t2 steps back, never one somebody asked for.
+t2_yields() {
+  [ -n "$T2_YIELDS" ] && [ "$CMD" = t2 ] && [ -z "$EVENT" ] || return 1
+  python3 - "$LEDGER" $T2_YIELDS "${HQ_BACKUP_LOAD_PER_CORE:-}" <<'PY'
+import os, sys, time
+from datetime import datetime
+ledger, ratio, fresh, given = sys.argv[1], float(sys.argv[2]), float(sys.argv[3]), sys.argv[4]
+load = float(given) if given else os.getloadavg()[0] / (os.cpu_count() or 1)
+last = None
+try:
+    with open(ledger, encoding='utf-8') as rows:
+        for row in rows:
+            cols = row.rstrip('\n').split('\t')
+            if len(cols) >= 4 and cols[1] in ('t2', 'full', 'daily') and cols[2] == 't2' and cols[3] == 'OK':
+                last = datetime.strptime('-'.join(cols[0].split('-')[:2]) + '+0900', '%Y%m%d-%H%M%S%z').timestamp()  # rows carry Korean time
+except (OSError, ValueError):
+    last = None  # not known when the last good copy was made: make one
+if last is None or load <= ratio or time.time() - last >= fresh:
+    raise SystemExit(1)
+print('load/ncpu=%.2f > %s, last good copy %d min old' % (load, sys.argv[2], (time.time() - last) / 60))
+PY
+}
+
 push_tier_local() {
   local tier="$1" stage="$2" prev
   local link_dest=()
@@ -448,7 +541,7 @@ push_tier_local() {
   [ -z "$prev" ] || link_dest+=("--link-dest=../$prev")
   # SQLite snapshots have a fresh mtime even when their bytes have not changed.
   # Compare bytes before linking to an immutable previous generation.
-  rsync -a --checksum --delete ${link_dest[@]+"${link_dest[@]}"} --exclude='.paths' --exclude='.err' --exclude='.standby-tools' "$stage/" "$RROOT/$tier/.incoming/" || return 1
+  rsync -a --checksum --delete ${link_dest[@]+"${link_dest[@]}"} --exclude='.paths' --exclude='.err' --exclude='.standby-tools' --exclude='.house-papers' "$stage/" "$RROOT/$tier/.incoming/" || return 1
   mv "$RROOT/$tier/.incoming" "$RROOT/$tier/$TS" || return 1
   (cd "$RROOT/$tier" && ln -sfn "$TS" latest && ln -sfn "$tier/$TS" "../latest-$tier")
 }
@@ -466,7 +559,7 @@ push_tier_remote() {
   prev=$($SSH "$PEER" "mkdir -p -- $remote_tier && (readlink $remote_tier/latest 2>/dev/null || :)") || return 1
   [ -n "$prev" ] && ld="--link-dest=../$prev"
   # Quote for the peer's shell and disable newer rsync's additional escaping.
-  RSYNC_OLD_ARGS=1 rsync -a --checksum --delete --rsync-path="nice -n $COPY_NICE sh -c 'if command -v ionice >/dev/null; then exec ionice -c 3 rsync \"\$@\"; else exec rsync \"\$@\"; fi' sh" -e "$SSH" $ld --exclude='.paths' --exclude='.err' --exclude='.standby-tools' "$stage/" "$PEER:$remote_dest" 2>>"$stage/.err" || return 1
+  RSYNC_OLD_ARGS=1 rsync -a --checksum --delete --rsync-path="nice -n $COPY_NICE sh -c 'if command -v ionice >/dev/null; then exec ionice -c 3 rsync \"\$@\"; else exec rsync \"\$@\"; fi' sh" -e "$SSH" $ld --exclude='.paths' --exclude='.err' --exclude='.standby-tools' --exclude='.house-papers' "$stage/" "$PEER:$remote_dest" 2>>"$stage/.err" || return 1
   $SSH "$PEER" "cd -- $remote_tier && mv .incoming $(remote_quote "$TS") && ln -sfn -- $(remote_quote "$TS") latest && ln -sfn -- $(remote_quote "$tier/$TS") '../latest-$tier'"
 }
 
@@ -494,10 +587,51 @@ mirror_sound_body() {
     if ! mirror_db_sound "$1" "$f"; then echo "damaged or missing database: $f" >&2; return 1; fi
   done < <(mirror_db_names "$1/.mirror-parts")
 }
+# What the standby itself says about the declaration it would be promoted with. A broken one never replaces a good mirror.
+declaration_lint() {
+  if [ ! -f "$1" ]; then echo absent; return; fi
+  if ! command -v eln >/dev/null 2>&1; then echo unmeasured; return; fi
+  { perl -e 'alarm 60; exec @ARGV or exit 127' eln federation lint --file "$1" --json 2>/dev/null </dev/null || :; } | python3 -c 'import json, sys
+try: rows = json.load(sys.stdin)
+except Exception: print("parse-fail"); sys.exit()
+errors = sum(1 for row in rows if row.get("level") == "error")
+print("declaration-fail" if any(row.get("code") == "declaration" for row in rows) else "ok(info:%d-error)" % errors)' 2>/dev/null || echo parse-fail
+}
+# WHO-LAYS-THE-MIRROR (01-01): the part that runs on the standby went on for up to an hour after its copy was cut here, and the next copy wrote
+# into the same folder beside it. It ends with the one who called it, and one run at a time lays the mirror. The place is a kernel lock on
+# descriptor 9: it goes free with the last process that holds it, so nothing stale is left to clear.
+leave_with_caller() {
+  local me=$$ line="$PPID" pid="$PPID"
+  ps -o pid= -p "$me" >/dev/null 2>&1 || return 0 # callers cannot be read here: no watch, never a wrong end
+  while pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' '); [ "${pid:-0}" -gt 1 ]; do line="$line $pid"; done
+  (
+    caller_gone() { for pid in $line; do ps -o pid= -p "$pid" >/dev/null 2>&1 || return 0; done; return 1; }
+    while sleep "${CALLER_CHECK_SEC:-5}"; do # wait-reason: the caller's end sends no signal through ssh
+      ps -o pid= -p "$me" >/dev/null 2>&1 || exit 0
+      if caller_gone && sleep 1 && caller_gone; then break; fi # wait-reason: a second look, so that one missed answer ends nothing
+    done
+    own=$(sh -c 'echo $PPID')
+    kill -TERM $(ps -axo pid=,ppid= | awk -v top="$me" -v own="$own" '{ up[$1] = $2 }
+      END { for (p in up) { q = p; for (n = 0; q > 1 && n < 99; n++) { if (q == own) break; if (q == top) { print p; break } q = up[q] } } }')
+  ) </dev/null >/dev/null 2>&1 &
+  CALLER_WATCH=$!
+  trap 'kill "$CALLER_WATCH" 2>/dev/null || :' EXIT
+}
+hold_mirror() {
+  mkdir -p "$(dirname "$1")" && { exec 9>"$1.writer"; } 2>/dev/null || { echo "mirror=REFUSED(no place for it)"; return 1; }
+  python3 -c 'import fcntl, sys, time
+for left in range(int(sys.argv[1]), -1, -1):
+    try: fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB); sys.exit(0)
+    except OSError: time.sleep(1 if left else 0) # wait-reason: another run holds the lock
+sys.exit(1)' "${MIRROR_WAIT_SEC:-30}" \
+    || { echo "mirror=REFUSED(another run is laying it)"; return 1; }
+}
 apply_mirror_body() {
   local tag="$1" base_root="$2" mirror_dir="$3" standby_seat_state="${4:-}"
   local next_dir="${mirror_dir}.incoming" t1="$2/t1/latest/elanous" t2 t2_root
-  local parts="$next_dir/.mirror-parts" base="" held="" rel real f stale ok=0 n=0
+  local parts="$next_dir/.mirror-parts" base="" held="" rel real f stale ok=0 n=0 lint
+  lint=$(declaration_lint "$t1/federation.yaml")
+  case "$lint" in *-fail) echo "mirror=REFUSED lint=$lint"; return 1 ;; esac
   mkdir -p "$parts" || return 1
   rm -rf "$next_dir/.mirror-applied" "$next_dir/seat-state-tools"
   if [ -L "$base_root/t2/latest" ]; then base=$(readlink "$base_root/t2/latest") || return 1; fi
@@ -557,13 +691,14 @@ apply_mirror_body() {
   if [ "$ok" -eq "$n" ]; then
     if [ -d "$t2_root/seat-state" ]; then
       mkdir -p "$next_dir/seat-state-tools" || return 1
-      rsync -a --no-links "${STANDBY_TOOL_EX[@]}" "$t2_root/seat-state/" "$next_dir/seat-state-tools/" || return 1
+      rsync -a --no-links "${STANDBY_TOOL_EX[@]}" "${STANDBY_TOOL_ONLY[@]}" "$t2_root/seat-state/" "$next_dir/seat-state-tools/" || return 1
       if [ -n "$standby_seat_state" ]; then
         mkdir -p "$standby_seat_state" || return 1
-        rsync -a --backup --suffix=.pre-hqmove "${STANDBY_TOOL_EX[@]}" "$t2_root/seat-state/" "$standby_seat_state/" || return 1
+        rsync -a --backup --suffix=.pre-hqmove "${STANDBY_TOOL_EX[@]}" "${STANDBY_TOOL_ONLY[@]}" "$t2_root/seat-state/" "$standby_seat_state/" || return 1
       fi
     fi
     printf '%s %s\n' "$(date +%s)" "$tag" > "$next_dir/.mirror-applied"
+    trap '' TERM # a run ended between the two moves would leave no mirror
     if [ -d "$mirror_dir" ]; then mv "$mirror_dir" "${mirror_dir}.old-${tag}" || return 1; fi
     if ! mv "$next_dir" "$mirror_dir"; then
       if [ -d "${mirror_dir}.old-${tag}" ]; then mv "${mirror_dir}.old-${tag}" "$mirror_dir"; fi
@@ -572,10 +707,11 @@ apply_mirror_body() {
     fi
     # The replaced mirror is the next working copy; interrupted copies never replace a complete one.
     if [ -d "${mirror_dir}.old-${tag}" ]; then mv "${mirror_dir}.old-${tag}" "$next_dir" || return 1; fi
-    echo "mirror=applied dbs=$ok/$n"
+    trap - TERM
+    echo "mirror=applied dbs=$ok/$n lint=$lint"
   else
     # The damaged file is gone and the base is read again in full next time; the rest of the working copy is kept.
-    echo "mirror=REFUSED dbs=$ok/$n"
+    echo "mirror=REFUSED dbs=$ok/$n lint=$lint"
     return 1
   fi
 }
@@ -583,15 +719,17 @@ apply_mirror_body() {
 apply_mirror() {
   local standby_seat_state="${HQ_BACKUP_STANDBY_SEAT_STATE:-}"
   if [ "$LOCAL_MODE" = "1" ]; then
-    apply_mirror_body "$TS" "$RROOT" "$MIRROR" "$standby_seat_state"
+    (hold_mirror "$MIRROR" && apply_mirror_body "$TS" "$RROOT" "$MIRROR" "$standby_seat_state")
   else
     [ -n "$PEER" ] || { echo "mirror=REFUSED(no-peer)"; return 1; }
     {
-      declare -f bun_sqlite sqlite_quick_check rsync mirror_db_names mirror_db_sound apply_mirror_body
-      declare -p STANDBY_TOOL_EX COPY_NICE COPY_IDLE
+      declare -f bun_sqlite sqlite_quick_check rsync mirror_db_names mirror_db_sound declaration_lint leave_with_caller hold_mirror apply_mirror_body
+      declare -p STANDBY_TOOL_EX STANDBY_TOOL_ONLY COPY_NICE COPY_IDLE
       cat <<'AM'
 set -eu
 export PATH="$PATH:$HOME/.bun/bin:$HOME/.local/share/elanous/bin"
+leave_with_caller
+hold_mirror "$3"
 apply_mirror_body "$@"
 AM
     } | $SSH "$PEER" "bash -s -- $(remote_quote "$TS") $(remote_quote "$RROOT") $(remote_quote "$MIRROR") $(remote_quote "${HQ_BACKUP_STANDBY_SEAT_STATE:-}")"
@@ -655,12 +793,14 @@ PY
 }
 
 run_t2() {
-  local st="$WORK/t2-$TS" f fail=0
+  local st="$WORK/t2-$TS" f fail=0 busy
+  if busy=$(t2_yields); then ledger t2 SKIP-LOAD "-" "$busy"; echo "t2 SKIP-LOAD · $busy"; return 0; fi
   CURRENT_WORK="$st"
   mkdir -p "$st/elanous"
   for f in $T2_SQLITE; do sqlite_snap "$f" "$st" || fail=$((fail + 1)); done
   stage_files "$T2_PATHS" "$st" || fail=$((fail + 1))
   stage_standby_tools "$st" || fail=$((fail + 1))
+  stage_house_papers "$st" || fail=$((fail + 1))
   if [ "$fail" -eq 0 ]; then
     if [ "$LOCAL_MODE" = "1" ]; then push_tier_local t2 "$st" || fail=$((fail + 1))
     else push_tier_remote t2 "$st" || fail=$((fail + 1)); fi
@@ -813,6 +953,9 @@ case "$CMD" in
     T0=$(date +%s)
     FORCE_APPLY_MIRROR=1 run_t1
     ;;
+  prune|ready|lag|drill|restore-drill|restore-stage|measure-daily)
+    echo "$CMD is not in this script: its trigger keeps the script it has. Nothing was done." >&2
+    exit 2 ;;
   *)
     echo "usage: $0 <targets|fingerprint|t1|t2|full|daily> [--event <name>]" >&2
     exit 2

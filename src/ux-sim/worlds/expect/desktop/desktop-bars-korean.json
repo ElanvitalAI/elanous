@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-BARS-KOREAN": {
+      "expect": "green",
+      "reason": "The desktop browser toolbar and right panel strip render literal Korean labels, placeholders and titles in Korean mode while retaining the existing English strings in English mode.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

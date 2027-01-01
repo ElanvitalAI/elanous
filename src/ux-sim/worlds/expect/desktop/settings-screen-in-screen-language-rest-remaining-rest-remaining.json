@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SETTINGS-SCREEN-IN-SCREEN-LANGUAGE-REST-REMAINING-REST-REMAINING": {
+      "expect": "green",
+      "reason": "Settings auth diagnostics, failures, and provider capability labels follow the selected screen language.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

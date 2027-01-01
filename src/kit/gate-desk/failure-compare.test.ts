@@ -86,6 +86,15 @@ test('a ratchet whose list cannot be read is told, not judged', () => {
   expect(differs("console.log('src/old.ts:9 bad'); expect(true).toBe(false)", "console.log('src/old.ts:4 bad'); expect(true).toBe(false)")).toEqual([[], []]);
 });
 
+test('files that ran one by one: an error outside any test is counted in its own run, not only in the last one', () => {
+  const loose = bunRun({ 'src/a.test.ts': ok + "Promise.reject(new Error('left alone'));\n" }), known = bunRun({ 'src/b.test.ts': bad('saves') });
+  const main = bunRun({ 'src/a.test.ts': ok, 'src/b.test.ts': bad('saves') });
+  const head = { log: loose.log + '\n' + known.log, junit: loose.junit + '\n' + known.junit, files: ['src/a.test.ts', 'src/b.test.ts'], parts: [loose, known] };
+  const r = compareFailures(head, main);
+  expect([r.preexisting, r.fresh.length, r.unknown]).toEqual([['src/b.test.ts > saves'], 1, []]);
+  expect(r.fresh[0]).toStartWith('src/a.test.ts > unhandled error between tests: error: left alone');
+});
+
 test('identical unhandled errors in one file remain separately attributed', () => {
   const head = bunRun({ 'src/a.test.ts': "Promise.reject(new Error('same')); Promise.reject(new Error('same'));\n" + ok });
   expect(compareFailures(head).all).toEqual([

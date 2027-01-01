@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-TAB-GROUP-AGENT-SPACE-UI-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 #49813",
+      "reason": "Real BrowserPane actions and toolbar show independent groups, isolate a closed group, and refuse agent activity during human takeover until returned."
+    }
+  }
+}

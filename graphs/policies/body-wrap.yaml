@@ -23,6 +23,8 @@ asks:
   - { name: stale, by: cut, ask: "the line that looks whose a stored value is and how old: another PR's, an earlier try's, an old format's" }
   - { name: callers, by: callers, ask: "every place that uses a function you edited: was it changed too, is it the same as before, or which test covers it" }
 callers_max: 40         # more places than this are asked per file instead of per function
+refusal_summary_max_chars: 240 # max chars of latest actionable refusal kept in limit/up reason
+history_summary_max_chars: 320 # max chars of attempt history kept in limit/up reason
 # act: body = the same session repairs the same folder · retry = ask the step once more, nothing else · seat = another host or a
 # lighter body · prepare = repair the folder or the host set-up · continue = go on in the same session · evidence = one node that
 # collects the missing facts · author = the condition is wrong, not the work: it changes once · collect = HQ fetches the branch the host kept · up = a person.

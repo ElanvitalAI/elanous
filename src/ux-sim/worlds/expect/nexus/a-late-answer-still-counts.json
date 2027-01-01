@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/A-LATE-ANSWER-STILL-COUNTS": {
+      "expect": "green",
+      "reason": "Partial: the shipped confirmation audit omits question content; late-answer behavior is not yet covered.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

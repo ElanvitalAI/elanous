@@ -34,6 +34,8 @@ export interface HandsOffEvidence {
 
 export interface HandsOffReport {
   readonly hours: number;
+  /** Hourly counts in the window beginning at the first observed bucket; null means not measured. */
+  readonly hourlyLandings: readonly { readonly at: string; readonly landed: number | null }[];
   readonly minimumLandedPerHour: number;
   readonly merged: number;
   readonly systemMerged: number;
@@ -132,6 +134,18 @@ export function verifyHandsOffNoClaudeDay(
   const ok = enoughHours && contiguousHours && shortfalls.length === 0 && claudeCommands === 0 && systemShare >= policy.minSystemShare && responseFailures.length === 0;
   const report: HandsOffReport = {
     hours: hours.length,
+    hourlyLandings: (() => {
+      const start = Date.parse(hours[0]?.at ?? '');
+      if (!Number.isFinite(start)) return landed;
+      const rows = new Map(landed.map(row => [Date.parse(row.at), row.landed]));
+      const end = Math.max(start + (policy.minHours - 1) * HOUR_MS, ...landed.map(row => Date.parse(row.at)).filter(Number.isFinite));
+      // Limit malformed or unexpectedly distant evidence from allocating an unbounded report.
+      const count = Math.min(Math.floor((end - start) / HOUR_MS) + 1, Math.max(policy.minHours, hours.length));
+      return Array.from({ length: count }, (_, i) => {
+        const at = start + i * HOUR_MS;
+        return { at: new Date(at).toISOString(), landed: rows.get(at) ?? null };
+      });
+    })(),
     minimumLandedPerHour: landed.length ? Math.min(...landed.map(row => row.landed)) : 0,
     merged,
     systemMerged,

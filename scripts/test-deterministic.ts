@@ -451,7 +451,11 @@ function bunTestScriptKind(file: string): ts.ScriptKind {
   return ts.ScriptKind.TS; // .ts, .mts, .cts
 }
 
-function sourceHasModuleMockCall(tree: ts.SourceFile): boolean {
+/** The product reads the RunShell approval key once, when its code loads (nothing later in the process may change it).
+ * A test that brings its own key must be the first to load that code, so it gets a process of its own too. */
+const RUNSHELL_KEY_MODULE = /(?:^|\/)runshell-test-issuer(?:\.[jt]s)?$/;
+
+function sourceNeedsOwnProcess(tree: ts.SourceFile): boolean {
   let found = false;
   const unwrap = (expression: ts.Expression): ts.Expression => {
     while (ts.isParenthesizedExpression(expression)) expression = expression.expression;
@@ -459,6 +463,10 @@ function sourceHasModuleMockCall(tree: ts.SourceFile): boolean {
   };
   const visit = (node: ts.Node): void => {
     if (found) return;
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && RUNSHELL_KEY_MODULE.test(node.moduleSpecifier.text)) {
+      found = true;
+      return;
+    }
     if (ts.isCallExpression(node)) {
       const callee = unwrap(node.expression);
       if (ts.isPropertyAccessExpression(callee)) {
@@ -489,7 +497,7 @@ function scanMockCallBatch(files: string[]): boolean[] {
   const program = ts.createProgram(files, MOCK_SCAN_OPTIONS, host);
   return files.map((file) => {
     const tree = program.getSourceFile(file);
-    return !tree || program.getSyntacticDiagnostics(tree).length > 0 || sourceHasModuleMockCall(tree);
+    return !tree || program.getSyntacticDiagnostics(tree).length > 0 || sourceNeedsOwnProcess(tree);
   });
 }
 
@@ -499,7 +507,7 @@ function hasModuleMockCall(source: string, file: string): boolean {
     ? ts.createSourceFile(name, source, languageVersion, true, bunTestScriptKind(file)) : undefined;
   const program = ts.createProgram([file], MOCK_SCAN_OPTIONS, host);
   const tree = program.getSourceFile(file);
-  return !tree || program.getSyntacticDiagnostics(tree).length > 0 || sourceHasModuleMockCall(tree);
+  return !tree || program.getSyntacticDiagnostics(tree).length > 0 || sourceNeedsOwnProcess(tree);
 }
 
 /** Parse every Bun-discovered test: text search misses valid calls with a

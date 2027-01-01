@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: COMPILED-START-FILE-THERE-OLD-NONE, module: src/ux-sim/sim-world/supervisors/COMPILED-START-WITH-CONFIG-DIR.ts }
+  - { id: COMPILED-START-CONFIG-DIR-BEFORE-THE-NAME, module: src/ux-sim/sim-world/supervisors/COMPILED-START-WITH-CONFIG-DIR.ts }
+  - { id: COMPILED-START-POLICY-HAS-A-PROBE, module: src/ux-sim/sim-world/supervisors/COMPILED-START-WITH-CONFIG-DIR.ts }

@@ -50,6 +50,18 @@ export function psdPrintLimits(): PsdPrintLimits {
   return { maxPixels: pc.max_pixels, maxEdgePx: pc.max_edge_px, minDpi: pc.min_dpi };
 }
 
+/** The print files of a whole booth. A large floor gets a coarser file: one face must not stop the export of all others. */
+export function exportPrintFormat(size: Size): PsdPrintFormat | undefined {
+  const { export_min_dpi: minDpi } = (boothStudioPack as { photocraft: { export_min_dpi: number } }).photocraft;
+  return psdPrintFormat(size, { ...psdPrintLimits(), minDpi });
+}
+
+/** Faces whose print file is coarser than a printer usually asks for. The person hears of it before the file goes out. */
+export function coarsePrints(panels: readonly { readonly id: string; readonly size: Size }[]): { id: string; dpi: number }[] {
+  const { minDpi } = psdPrintLimits();
+  return panels.flatMap(({ id, size }) => { const dpi = exportPrintFormat(size)?.dpi; return dpi && dpi < minDpi ? [{ id, dpi }] : []; });
+}
+
 export function psdPrintFormat(source: Size | PrintFormat, limits: PsdPrintLimits = psdPrintLimits()): PsdPrintFormat | undefined {
   if (!Number.isFinite(limits.maxPixels) || limits.maxPixels <= 0
       || !Number.isFinite(limits.maxEdgePx) || limits.maxEdgePx <= 0
@@ -141,8 +153,13 @@ export function layoutGraphic(surface: Size | PanelGeometry, kit: BrandKit, copy
   const textPolicy = panelTextPolicy();
   const roles = (Object.keys(policy.textHeightWeights) as Array<keyof PanelCopy>).filter(role => copy[role].trim());
   const totalWeight = roles.reduce((sum, role) => sum + policy.textHeightWeights[role], 0);
-  const textHeight = Math.min(safe.height, height * wordsShare(sizeM[1]) - inset) - (logo?.height ?? 0);
-  let y = safe.y + (logo?.height ?? 0);
+  // On a wall the words start below the name board, which hides the top of the back wall from the corner view.
+  const share = wordsShare(sizeM[1]);
+  const start = share < 1 ? Math.max(safe.y, height * policy.wallTopClearM / sizeM[1]) : safe.y;
+  const bottom = Math.min(safe.y + safe.height, height * share);
+  if (logo && start > safe.y) { logo.y = start; logo.height = Math.min(logo.height, (bottom - start) * 0.4); }
+  const textHeight = bottom - start - (logo?.height ?? 0);
+  let y = start + (logo?.height ?? 0);
   for (const role of roles) {
     const band = textHeight * policy.textHeightWeights[role] / totalWeight;
     const rect = { x: safe.x, y, width: safe.width, height: band };

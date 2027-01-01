@@ -1,5 +1,7 @@
 // FAIL-STRUCT-9894575C24FB63230820-799 — Informational B-SHARD bundle binding keeps one HEAL handoff without repeat escalation
 import assert from 'node:assert/strict';
+import { mkdirSync, readFileSync, renameSync, rmdirSync } from 'node:fs';
+import { hostDispatchLedgerPath } from '../../../kit/resource-facts/host-spread.js';
 import { gatePlacement } from '../../../kit/gate-desk/placement.js';
 import { capabilityView, healMeasurements } from '../../../kit/host-readiness/capability.js';
 import { judgeReadiness, loadReadinessPolicy } from '../../../kit/host-readiness/index.js';
@@ -94,6 +96,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const clean = runPlacement([repaired], now + 1000);
       assert.deepEqual(clean.order, ['aws11']);
       assert.equal(clean.alarm, undefined);
+      const dispatchBeforeRoomQuery = readFileSync(hostDispatchLedgerPath(root), 'utf8');
+      const rooms: Record<string, import('../../../kit/gate-desk/placement.js').PlacementRoom> = {};
+      gatePlacement(now + 1000, { event() {} }, root, { facts: [repaired], slots: null, evidence: [repaired] })({
+        action: 'test-shard', kind: 'test-shard', purpose: 'tsc', candidates: [{ host: repaired.host }], rooms });
+      assert.equal(readFileSync(hostDispatchLedgerPath(root), 'utf8'), dispatchBeforeRoomQuery, 'a room query is not a host selection');
+      const dispatchPath = hostDispatchLedgerPath(root);
+      renameSync(dispatchPath, dispatchPath + '.saved');
+      mkdirSync(dispatchPath);
+      try {
+        assert.deepEqual(runPlacement([repaired], now + 1000).order, [], 'an unrecordable selection is not returned');
+      } finally {
+        rmdirSync(dispatchPath);
+        renameSync(dispatchPath + '.saved', dispatchPath);
+      }
+      assert.deepEqual(runPlacement([repaired], now + 1000).order, ['aws11'], 'selection recovers when recording is restored');
       assert.equal(recordHealResult(root, bindingRows[0]!.id, now + 1000, 'B-SHARD ready on aws11', '', bindingRows[0]!.count), true);
 
       ctx.recorder.event('b-shard-canary', {

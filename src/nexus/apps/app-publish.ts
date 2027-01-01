@@ -261,12 +261,33 @@ export function createAppPublishRenderEntry(runtime: AppPublishRenderRuntime): A
   };
 }
 
+/** Optional capability added by app-host metrics; keep this wrapper compatible with older hosts. */
+type AppHostWithRequestMetrics = NexusAppHost & {
+  readonly requestMetrics?: (appSlug: string) => unknown;
+};
+
 /** Put the public share route before NexusAppHost's static file fallback without editing that hot module. */
 export function withAppPublishRenderEntry(appHost: NexusAppHost, entry: AppPublishRenderEntry): NexusAppHost {
+  const hostWithRequestMetrics = appHost as AppHostWithRequestMetrics;
   return {
     get slugs() { return appHost.slugs; },
+    guardAppRequest: request => appHost.guardAppRequest(request),
+    ...(appHost.setPublicUserSlugResolver ? { setPublicUserSlugResolver: (resolver: Parameters<NonNullable<NexusAppHost['setPublicUserSlugResolver']>>[0]) => appHost.setPublicUserSlugResolver!(resolver) } : {}),
+    ...(appHost.registerDynamicService ? { registerDynamicService: (binding: Parameters<NonNullable<NexusAppHost['registerDynamicService']>>[0]) => appHost.registerDynamicService!(binding) } : {}),
+    ...(appHost.unregisterDynamicService ? { unregisterDynamicService: (...args: Parameters<NonNullable<NexusAppHost['unregisterDynamicService']>>) => appHost.unregisterDynamicService!(...args) } : {}),
     getManifest: appSlug => appHost.getManifest(appSlug),
+    setProtection: (slug, environment, password) => appHost.setProtection(slug, environment, password),
+    clearProtection: (slug, environment) => appHost.clearProtection(slug, environment),
+    protectionStatus: (slug, environment) => appHost.protectionStatus(slug, environment),
     issueInvitation: (appSlug, invitedBy, ttlMs, role) => appHost.issueInvitation(appSlug, invitedBy, ttlMs, role),
+    createPerson: (appSlug, invitedBy, name, ttlMs) => appHost.createPerson(appSlug, invitedBy, name, ttlMs),
+    listPeople: appSlug => appHost.listPeople(appSlug),
+    removePerson: (appSlug, id) => appHost.removePerson(appSlug, id),
+    ...(appHost.limitSnapshot ? { limitSnapshot: (appSlug: string) => appHost.limitSnapshot!(appSlug) } : {}),
+    ...(appHost.blockVisitorForDay ? { blockVisitorForDay: (appSlug: string, hash: string) => appHost.blockVisitorForDay!(appSlug, hash) } : {}),
+    ...(appHost.readNumbers ? { readNumbers: (appSlug: string) => appHost.readNumbers!(appSlug) } : {}),
+    ...(hostWithRequestMetrics.requestMetrics ? { requestMetrics: (appSlug: string) => hostWithRequestMetrics.requestMetrics!(appSlug) } : {}),
+    ...(appHost.readRunLogs ? { readRunLogs: (appSlug: string, userSlug: string) => appHost.readRunLogs!(appSlug, userSlug) } : {}),
     issueOwnerSession: (appSlug, memberId) => appHost.issueOwnerSession(appSlug, memberId),
     resolveVerifiedOwner: async (appSlug, credential, members, publicUserId) => await appHost.resolveVerifiedOwner(appSlug, credential, members, publicUserId),
     resolveVerifiedMemberOwner: async (credential, members, publicUserId) => await appHost.resolveVerifiedMemberOwner(credential, members, publicUserId),
@@ -275,11 +296,24 @@ export function withAppPublishRenderEntry(appHost: NexusAppHost, entry: AppPubli
     mountDirectory: appSlug => appHost.mountDirectory(appSlug),
     unmountDirectory: appSlug => appHost.unmountDirectory(appSlug),
     setConceptProofResolver: resolver => appHost.setConceptProofResolver(resolver),
+    setArchiveResolver: resolver => appHost.setArchiveResolver(resolver),
+    isArchived: slug => appHost.isArchived(slug),
     close: () => appHost.close(),
-    async handle(request) {
-      const published = entry.handleShareRequest(request);
-      if (published) return published;
-      return appHost.handle(request);
+    async handle(request, visitorAddress) {
+      const hostname = (request.headers.get('host') ?? new URL(request.url).host).toLowerCase().replace(/:\d+$/, '');
+      if (hostname.endsWith(APP_HOST_SUFFIX)) {
+        try { if (appHost.isArchived(hostname.slice(0, -APP_HOST_SUFFIX.length))) return new Response('Not Found', { status: 404 }); }
+        catch { return new Response('App lifecycle unavailable', { status: 503 }); }
+      }
+      const isShare = new URL(request.url).pathname.startsWith('/share/');
+      if (isShare && !request.headers.has('host')) return new Response('Not Found', { status: 404 });
+      return appHost.handle(request, visitorAddress, () => {
+        const published = entry.handleShareRequest(request);
+        if (!published) return undefined;
+        const headers = new Headers(published.headers);
+        headers.set('cache-control', 'no-store');
+        return new Response(published.body, { status: published.status, statusText: published.statusText, headers });
+      });
     },
   };
 }

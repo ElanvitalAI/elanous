@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-AUDITOR-ORGAN-FED-ANALYST-INEFFECTIVE-KPI-2612292317": {
+      "expect": "green",
+      "reason": "Auditor readings replay and a synthetic hung intake is isolated until it recovers.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

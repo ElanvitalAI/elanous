@@ -30,6 +30,10 @@ import {
   type PregateReceiptEvalResult, type PregateReceiptRejectReason,
 } from '../commitment/pregate-receipt-dir.js';
 import { boardVersion } from '../release-loop/board-version.js';
+import { waitForJobs } from '../cli/job-wait.js';
+import { effectiveInstanceRoot } from '../instance/resolve.js';
+import type { Job } from '../kit/gate-desk/index.js';
+import { deskRoot } from '../kit/gate-desk/paths.js';
 
 // ── 상수(NUMGUARD — 출처 주석 필수) ─────────────────────────────────────────────────────
 
@@ -69,6 +73,7 @@ export type WaitCondition =
   | { kind: 'review'; pr: number }
   | { kind: 'mail-reply'; message: number }
   | { kind: 'file'; path: string }
+  | { kind: 'job'; key: string }
   // COND-WATCH(11-25 · MAIL-HANDLING-DESIGN-1125 ⑤) — outcomes read from the ledgers, not from a reply.
   | { kind: 'pregate-receipt'; pr: number; head?: string }
   | { kind: 'cell-status'; cell: string; status?: 'green' | 'yellow' | 'red' | 'done'; owner?: string }
@@ -116,6 +121,10 @@ export function parseWaitCondition(raw: string, cwd: string = process.cwd()): Wa
     case 'pr-merged': return { kind: 'pr-merged', pr: positiveInt(value, 'PR number') };
     case 'review': return { kind: 'review', pr: positiveInt(value, 'PR number') };
     case 'mail-reply': return { kind: 'mail-reply', message: positiveInt(value, 'message id') };
+    case 'job': {
+      if (!/^[A-Za-z0-9._-]+$/.test(value)) throw new Error('job condition needs a valid key');
+      return { kind: 'job', key: value };
+    }
     case 'file':
     case 'file-exists': {
       if (!value) throw new Error('file condition needs a path');
@@ -159,6 +168,7 @@ export function formatWaitCondition(c: WaitCondition): string {
     case 'pr-merged': return `pr-merged:${c.pr}`;
     case 'review': return `review:${c.pr}`;
     case 'mail-reply': return `mail-reply:${c.message}`;
+    case 'job': return `job:${c.key}`;
     case 'file': return `file:${c.path}`;
     case 'pregate-receipt': return `pregate-receipt:${c.pr}${c.head ? `@${c.head}` : ''}`;
     case 'cell-status': return `cell-status:${c.cell}=${c.owner ? `owner=${c.owner}` : c.status}`;
@@ -169,7 +179,7 @@ export function formatWaitCondition(c: WaitCondition): string {
 }
 
 /** Kinds a sender states as the awaited OUTCOME (a ledger watch) — the rest are timers or reply-waits. */
-export const WATCH_KINDS: ReadonlySet<WaitCondition['kind']> = new Set(['pr-merged', 'review', 'file', 'pregate-receipt', 'cell-status', 'seat-idle', 'mail-from', 'kpi']);
+export const WATCH_KINDS: ReadonlySet<WaitCondition['kind']> = new Set(['pr-merged', 'review', 'file', 'job', 'pregate-receipt', 'cell-status', 'seat-idle', 'mail-from', 'kpi']);
 
 // ── 깨우개 저장소 ────────────────────────────────────────────────────────────────────
 
@@ -204,6 +214,8 @@ export interface WakerRecord {
   autoClose?: true;
   /** COND-WATCH — the evidence line the probe returned when the condition held. */
   evidence?: string;
+  /** A terminal job failed; the notice fired but the commitment is not successful. */
+  failureReason?: string;
   /** Explicit causal ref carried from the originating request, never inferred from the observed outcome. */
   causeRef?: string;
 }
@@ -226,6 +238,8 @@ export interface KpiObservation {
 }
 
 export interface WaitProbes {
+  /** Set by the blocking event watcher; null means no terminal update yet. */
+  jobResult?(key: string): Promise<Job | null>;
   kpiValue?(metric: string): Promise<KpiObservation | null>;
   prMerged(pr: number): Promise<boolean>;
   /** sinceIso 뒤에 도착한 리뷰 결과가 있나. */
@@ -247,6 +261,8 @@ export interface WaitProbes {
 export interface SelfTimerDeps {
   /** 깨우개 디렉터리 — 기본 `<state>/commitments/wakers`. */
   root?: string;
+  /** Gate-desk root for job watches (defaults to the selected instance). */
+  jobRoot?: string;
   ledger?: CommitmentLedger;
   now?: () => Date;
   sleep?: (ms: number) => Promise<void>;
@@ -447,7 +463,7 @@ function needProbe<T>(probe: T | undefined, kind: string): T {
 }
 
 /** One measurement: met ⊕ the evidence line a watch closes its commitment with. */
-async function conditionMet(r: Resolved, waker: WakerRecord, now: Date, staleRecovery = false): Promise<{ met: boolean; evidence: string; reason?: PregateReceiptRejectReason; lateObservation?: boolean }> {
+async function conditionMet(r: Resolved, waker: WakerRecord, now: Date, staleRecovery = false): Promise<{ met: boolean; evidence: string; unsuccessful?: boolean; reason?: PregateReceiptRejectReason; lateObservation?: boolean }> {
   const c = parseWaitCondition(waker.condition);
   const yes = (met: boolean, evidence: string) => ({ met, evidence });
   switch (c.kind) {
@@ -465,6 +481,12 @@ async function conditionMet(r: Resolved, waker: WakerRecord, now: Date, staleRec
     }
     case 'review': return yes(await r.probes.reviewArrived(c.pr, waker.armedAt), `review on PR #${c.pr} after ${waker.armedAt}`);
     case 'mail-reply': return yes(await r.probes.mailReplied(c.message), `reply to mail #${c.message}`);
+    case 'job': {
+      const row = await needProbe(r.probes.jobResult, c.kind)(c.key);
+      if (!row) return yes(false, `job ${c.key} is not terminal`);
+      const unsuccessful = row.status !== 'done' || row.result?.rc !== 0;
+      return { met: true, unsuccessful, evidence: `job ${c.key}: ${row.status} (rc=${row.result?.rc ?? 'unknown'})` };
+    }
     case 'file': {
       const exists = await r.probes.fileExists(c.path);
       if (typeof exists !== 'boolean') throw new Error(`Unknown state for file ${c.path}`);
@@ -602,8 +624,9 @@ export async function evaluateWaker(seat: string, id: string, deps: SelfTimerDep
   let evidence = '';
   let reason: PregateReceiptRejectReason | undefined;
   let probeFailed: string | undefined;
+  let unsuccessful = false;
   try {
-    ({ met, evidence, reason } = await conditionMet(r, current, now));
+    ({ met, evidence, reason, unsuccessful = false } = await conditionMet(r, current, now));
   } catch (error) {
     probeFailed = String(error instanceof Error ? error.message : error).slice(0, 200);
     r.emit(SELF_TIMER_LOG_CATEGORY, SELF_TIMER_EVENTS.probeError, { seat: s, wakerId: id, condition: current.condition, error: String(error).slice(0, 200) });
@@ -618,8 +641,9 @@ export async function evaluateWaker(seat: string, id: string, deps: SelfTimerDep
   }
   // File existence does not establish when the file arrived. A first observation at or
   // after the deadline cannot retroactively satisfy this watch (time watches differ).
-  const lateFile = parseWaitCondition(current.condition).kind === 'file' && now.getTime() >= Date.parse(current.deadlineAt);
-  if (met && !lateFile && current.autoClose) {
+  const conditionKind = parseWaitCondition(current.condition).kind;
+  const lateFile = (conditionKind === 'file' || conditionKind === 'job') && now.getTime() >= Date.parse(current.deadlineAt);
+  if (met && !lateFile && current.autoClose && !unsuccessful) {
     // COND-WATCH — mark fired FIRST (a crash after this never wakes twice), then close the commitment, then wake once.
     updateWaker(r, s, id, { ...checked, status: 'fired', closedAt: now.toISOString(), evidence });
     let closed = false;
@@ -640,7 +664,7 @@ export async function evaluateWaker(seat: string, id: string, deps: SelfTimerDep
   }
   if (met && !lateFile) {
     const messageId = await r.postNotice(s, `${formatFiredNotice(current, commitment)} · ${evidence}`);
-    const waker = updateWaker(r, s, id, { ...checked, status: 'fired', closedAt: now.toISOString(), ...(messageId === null ? {} : { noticeMessageId: messageId }) });
+    const waker = updateWaker(r, s, id, { ...checked, status: 'fired', closedAt: now.toISOString(), ...(unsuccessful ? { failureReason: evidence } : {}), ...(messageId === null ? {} : { noticeMessageId: messageId }) });
     r.emit(SELF_TIMER_LOG_CATEGORY, SELF_TIMER_EVENTS.fired, { seat: s, wakerId: id, commitmentId: current.commitmentId, condition: current.condition, noticeMessageId: messageId });
     return { outcome: 'fired', waker };
   }
@@ -685,7 +709,7 @@ export async function evaluateWaker(seat: string, id: string, deps: SelfTimerDep
     if (current.autoClose) r.emit(COMMITMENT_WATCH_CATEGORY, COMMITMENT_WATCH_EVENTS.expired, { kind: parseWaitCondition(current.condition).kind, seat: s, wakerId: id, commitmentId: current.commitmentId });
     return { outcome: 'expired', waker };
   }
-  if (current.autoClose && WATCH_KINDS.has(cond.kind)) {
+  if (current.autoClose && cond.kind !== 'job' && WATCH_KINDS.has(cond.kind)) {
     const nowMs = now.getTime(), armedMs = Date.parse(current.armedAt), deadlineMs = Date.parse(current.deadlineAt);
     const spanMs = Math.max(0, deadlineMs - armedMs);
     const rearmBeforeMs = Math.min(MSG_WAIT_RETRY_GRACE_MS, Math.floor(spanMs / 2));
@@ -707,7 +731,16 @@ export async function tickWakers(seat: string | undefined, deps: SelfTimerDeps =
     : existsSync(r.root) ? readdirSync(r.root).filter(n => n.endsWith('.json')).map(n => n.slice(0, -'.json'.length)) : [];
   const out: WakerTick[] = [];
   for (const s of seats) {
-    for (const w of readWakers(r.root, s).filter(x => x.status === 'armed')) out.push(await evaluateWaker(s, w.id, { ...deps, ...r }));
+    for (const w of readWakers(r.root, s).filter(x => x.status === 'armed')) {
+      // A job wait has an owned filesystem subscription, not a periodic probe. If its owner died,
+      // expire it at the deadline without claiming to have observed a result.
+      if (parseWaitCondition(w.condition).kind === 'job') {
+        if (r.now().getTime() < Date.parse(w.deadlineAt) || (w.watcherPid !== undefined && r.isPidAlive(w.watcherPid))) continue;
+        out.push(await evaluateWaker(s, w.id, { ...deps, ...r, probes: { ...r.probes, jobResult: async () => null } }));
+        continue;
+      }
+      out.push(await evaluateWaker(s, w.id, { ...deps, ...r }));
+    }
   }
   return out;
 }
@@ -820,11 +853,37 @@ export async function watchWaker(seat: string, id: string, deps: SelfTimerDeps =
   const steady = current.autoClose === true && LOCAL_WATCH_KINDS.has(cond.kind);
   const paths = watchPathsFor(cond);
   let trigger: WatchTrigger | null = null;
-  try { trigger = paths.length === 0 ? null : (deps.trigger !== undefined ? deps.trigger : deps.probes ? null : defaultFsTrigger)?.(paths) ?? null; }
-  catch { trigger = null; }
+  let jobError: unknown;
+  let jobRow: Job | null = null;
+  if (cond.kind === 'job') {
+    const abort = new AbortController();
+    let settled = false;
+    let notify: (() => void) | undefined;
+    const remaining = Math.max(0, Date.parse(current.deadlineAt) - r.now().getTime());
+    void waitForJobs(deps.jobRoot ?? deskRoot(effectiveInstanceRoot()), [cond.key], remaining, abort.signal)
+      .then(rows => { jobRow = rows?.[0] ?? null; }, error => { jobError = error; })
+      .finally(() => { settled = true; notify?.(); });
+    shared.probes = { ...r.probes, jobResult: async () => jobRow };
+    trigger = {
+      next(ms) {
+        if (settled) return Promise.resolve();
+        return new Promise<void>(resolve => {
+          // Wake for the next deadline, preemption or parent-liveness check even without a job event.
+          const timer = setTimeout(done, ms);
+          function done() { clearTimeout(timer); notify = undefined; resolve(); }
+          notify = done;
+        });
+      },
+      close() { abort.abort(); notify?.(); },
+    };
+  } else {
+    try { trigger = paths.length === 0 ? null : (deps.trigger !== undefined ? deps.trigger : deps.probes ? null : defaultFsTrigger)?.(paths) ?? null; }
+    catch { trigger = null; }
+  }
   try {
     let interval = SELF_TIMER_POLL_MIN_MS;
     for (;;) {
+      if (jobError) throw jobError;
       const tick = await evaluateWaker(s, id, shared);
       if (tick.outcome !== 'pending') return tick;
       let line: string | null = null;

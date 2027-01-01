@@ -86,6 +86,7 @@ const PACKAGE_CHOICES: readonly PackageChoice[] = [
   { name: 'docker-ce-cli', manager: 'apt-get', purpose: 'Docker CLI paired with Docker CE', profile: 'developer', platforms: ['wsl'] },
   { name: 'containerd.io', manager: 'apt-get', purpose: 'container runtime required by Docker CE', profile: 'developer', platforms: ['wsl'] },
   { name: 'docker-buildx-plugin', manager: 'apt-get', purpose: 'Docker Buildx plugin for local image builds', profile: 'developer', platforms: ['wsl'] },
+  { name: 'docker-compose-plugin', manager: 'apt-get', purpose: 'Docker Compose plugin for local multi-service apps', profile: 'developer', platforms: ['wsl'] },
   { name: 'awscli', manager: 'brew', purpose: 'HQ cloud operations client; never copies its credentials', profile: 'headquarters' },
   { name: 'gcloud-cli', manager: 'brew', purpose: 'HQ Google Cloud operations client; never copies its credentials', profile: 'headquarters' },
   { name: 'k3d', manager: 'brew', purpose: 'local Kubernetes clusters for isolated machine exercises', profile: 'headquarters' },

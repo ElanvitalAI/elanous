@@ -3,6 +3,8 @@
 import { OfficeView } from './OfficeView';
 import type { OfficeDataSource } from '../../lib/office-data';
 import { FleetView } from './FleetView';
+import { Button } from '../ui/button';
+import { useWords, type Words } from '../../lib/screen-words';
 import { RtcuReplayView } from './RtcuReplayView';
 import type { OutputCard } from '@/lib/output-card';
 import type { DaemonClient } from '@/lib/daemon-client';
@@ -87,30 +89,32 @@ function normalizeRun(run: unknown): GraphRunViewModel | null {
   return null;
 }
 
-function tabLabelFor(open: ViewOpen): string {
-  if (open.view === 'rtcu-replay') return `View process · ${String(open.params.run)}`;
-  if (open.view === 'fleet') return chatCardLabel('view.fleet.title');
-  if (open.view === 'stock') return `Stock · ${String(open.params.tickers)}`;
+function tabLabelFor(open: ViewOpen, t: Words): string {
+  if (open.view === 'rtcu-replay') return `${t('View process')} · ${String(open.params.run)}`;
+  if (open.view === 'fleet') return t(chatCardLabel('view.fleet.title'));
+  if (open.view === 'stock') return `${t('Stock')} · ${String(open.params.tickers)}`;
   const runId = open.params.runId ?? open.params.run ?? '';
   const graph = open.params.graph ?? '';
   const suffix = [graph, runId].filter(Boolean).join(' · ');
-  return suffix ? `Graph run · ${suffix}` : 'Graph run';
+  return suffix ? `${t('Graph run')} · ${suffix}` : t('Graph run');
 }
 
 function ErrorLine({ message }: { message: string }): ReactElement {
+  const t = useWords();
   return (
     <div
       role="alert"
       data-view-tab-error=""
-      className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs font-medium text-red-700 dark:text-red-300"
+      className="text-sm text-destructive"
     >
-      {singleLine(message)}
+      {t(singleLine(message))}
     </div>
   );
 }
 
 /** view@1 `graph-run` center tab renderer — nodes, edges, state colors, current highlight, and single-line errors. */
 export function GraphRunView({ open, run, onOpenLog, onSelectNode }: GraphRunViewProps): ReactElement {
+  const t = useWords();
   const errors = viewOpenErrors(open);
   if (errors.length > 0) {
     return <ErrorLine message={formatViewOpenError(errors)} />;
@@ -133,7 +137,7 @@ export function GraphRunView({ open, run, onOpenLog, onSelectNode }: GraphRunVie
     <section
       data-view-kind="graph-run"
       data-view-tab-key={tabKey}
-      aria-label={`Graph run ${model.graph} ${model.run}`}
+      aria-label={`${t('Graph run')} ${model.graph} ${model.run}`}
       className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4 text-card-foreground"
     >
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2.5">
@@ -149,13 +153,13 @@ export function GraphRunView({ open, run, onOpenLog, onSelectNode }: GraphRunVie
         </div>
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground" data-graph-run-summary="">
           <span>
-            {model.progress.done}/{model.progress.total} done
+            {model.progress.done}/{model.progress.total} {t('done')}
           </span>
-          {runningCount > 0 && <span className="font-medium text-blue-600 dark:text-blue-400">{runningCount} running</span>}
-          {failedCount > 0 && <span className="font-medium text-red-600 dark:text-red-400">{failedCount} failed</span>}
+          {runningCount > 0 && <span className="font-medium text-blue-600 dark:text-blue-400">{runningCount} {t('running')}</span>}
+          {failedCount > 0 && <span className="font-medium text-red-600 dark:text-red-400">{failedCount} {t('failed')}</span>}
           {model.current.length > 0 && (
             <span data-graph-run-current={model.current.join(',')} className="rounded bg-blue-500/15 px-1.5 py-0.5 font-semibold text-blue-700 dark:text-blue-300">
-              Current: {model.current.join(', ')}
+              {t('Now:')} {model.current.join(', ')}
             </span>
           )}
         </div>
@@ -218,13 +222,13 @@ export function GraphRunView({ open, run, onOpenLog, onSelectNode }: GraphRunVie
                   {isCurrent && (
                     <span
                       data-node-current-badge=""
-                      className="rounded bg-blue-600 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-white"
+                      className="rounded bg-blue-600 px-1.5 py-0.5 text-[11px] font-semibold text-white"
                     >
-                      Current
+                      {t('Now')}
                     </span>
                   )}
                   <span className={`rounded border px-1.5 py-0.5 text-[11px] font-medium ${tone.badgeClass}`}>
-                    {tone.label}
+                    {t(tone.label)}
                   </span>
                 </div>
               </div>
@@ -234,9 +238,9 @@ export function GraphRunView({ open, run, onOpenLog, onSelectNode }: GraphRunVie
                   {node.lastLine && <span className="truncate">{singleLine(node.lastLine)}</span>}
                   {(node.durationMin !== undefined || node.expectMin !== undefined) && (
                     <span className="shrink-0 font-mono">
-                      {node.durationMin !== undefined ? `${node.durationMin}m` : ''}
+                      {node.durationMin !== undefined ? `${t('{count} min', { count: node.durationMin })}` : ''}
                       {node.durationMin !== undefined && node.expectMin !== undefined ? ' / ' : ''}
-                      {node.expectMin !== undefined ? `est ${node.expectMin}m` : ''}
+                      {node.expectMin !== undefined ? t('about {count} min', { count: node.expectMin }) : ''}
                     </span>
                   )}
                 </div>
@@ -250,7 +254,7 @@ export function GraphRunView({ open, run, onOpenLog, onSelectNode }: GraphRunVie
                     onClick={() => onOpenLog?.(node)}
                     className="rounded border border-red-500/40 bg-red-500/10 px-2 py-0.5 text-[11px] font-medium text-red-700 hover:bg-red-500/20 dark:text-red-300"
                   >
-                    Open log
+                    {t('Open log')}
                   </button>
                 </div>
               )}
@@ -291,6 +295,7 @@ function reduceRequests(requests: readonly unknown[]): { tabState: ViewTabState;
 
 /** Center tab host for `view@1` graph-run tabs: deduplicates by `viewTabKey` and renders the active tab. */
 export function GraphRunTabPanel({ requests, resolveRun, resolveStock, resolveFleet, resolveReplay, onCloseReplay, fleetClient, onFleetCapsuleStopped, officeSource, onOpenLog, onSelectNode }: GraphRunTabPanelProps): ReactElement {
+  const t = useWords();
   const { tabState, lastError } = reduceRequests(requests);
   const [selectedKey, setSelectedKey] = useState<string | null>(tabState.activeKey);
 
@@ -298,13 +303,13 @@ export function GraphRunTabPanel({ requests, resolveRun, resolveStock, resolveFl
     setSelectedKey(tabState.activeKey);
   }, [tabState.activeKey]);
 
-  const activeKey = tabState.tabs.some((t) => t.key === selectedKey) ? selectedKey : tabState.activeKey;
-  const activeTab = tabState.tabs.find((t) => t.key === activeKey) ?? null;
+  const activeKey = tabState.tabs.some((tab) => tab.key === selectedKey) ? selectedKey : tabState.activeKey;
+  const activeTab = tabState.tabs.find((tab) => tab.key === activeKey) ?? null;
 
   return (
     <div data-view-tab-panel="" className="flex flex-col gap-3">
       {tabState.tabs.length > 0 && (
-        <div role="tablist" aria-label="Open view tabs" data-view-tab-strip="" className="flex flex-wrap gap-1 border-b border-border pb-1.5">
+        <div role="tablist" aria-label={t('Open views')} data-view-tab-strip="" className={tabState.tabs.length > 1 ? 'flex flex-wrap gap-1 border-b border-border pb-1.5' : 'hidden'}>
           {tabState.tabs.map((tab) => {
             const selected = tab.key === activeKey;
             return (
@@ -315,13 +320,13 @@ export function GraphRunTabPanel({ requests, resolveRun, resolveStock, resolveFl
                 data-view-tab={tab.key}
                 aria-selected={selected}
                 onClick={() => setSelectedKey(tab.key)}
-                className={`rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                className={`h-8 rounded-lg px-3 text-[13px] font-medium transition-colors ${
                   selected
-                    ? 'border-blue-500/60 bg-blue-500/15 text-blue-700 dark:text-blue-300'
-                    : 'border-border bg-muted/40 text-muted-foreground hover:text-foreground'
+                    ? 'bg-muted text-foreground'
+                    : 'text-muted-foreground hover:bg-muted hover:text-foreground'
                 }`}
               >
-                {tab.open.view === 'office' ? chatCardLabel('view.office.title') : tabLabelFor(tab.open)}
+                {tab.open.view === 'office' ? t(chatCardLabel('view.office.title')) : tabLabelFor(tab.open, t)}
               </button>
             );
           })}
@@ -341,7 +346,7 @@ export function GraphRunTabPanel({ requests, resolveRun, resolveStock, resolveFl
         if (!result.ok) return <ErrorLine message={result.error} />;
         const { ma20, ma60, ma120, bb, rsi14, macd } = result.indicators;
         const values = { ma20, ma60, ma120, bbMiddle: bb.middle, bbUpper: bb.upper, bbLower: bb.lower, rsi14, macd: macd.line, macdSignal: macd.signal, macdHistogram: macd.histogram };
-        return <section data-view-kind="stock" aria-label={`Stock ${String(activeTab.open.params.tickers)}`}>
+        return <section data-view-kind="stock" aria-label={`${t('Stock')} ${String(activeTab.open.params.tickers)}`}>
           {Object.entries(values).map(([name, value]) => <div key={name} data-stock-indicator={name}>{name}: {value.value === null ? value.reason : value.value.toFixed(4)}</div>)}
         </section>;
       })() : (
@@ -358,17 +363,18 @@ export function GraphRunTabPanel({ requests, resolveRun, resolveStock, resolveFl
 
 /** Open a stock view with provider-neutral daily OHLCV supplied as a JSON file. */
 export function StockViewLauncher(): ReactElement {
+  const t = useWords();
   const [open, setOpen] = useState(false);
   const [ticker, setTicker] = useState('');
   const [bars, setBars] = useState<unknown>(null);
   const [error, setError] = useState('');
   const [loaded, setLoaded] = useState(false);
   const generation = useRef(0);
-  return <div>
-    <button type="button" onClick={() => setOpen(!open)} aria-expanded={open}>Stock indicators</button>
-    {open && <section aria-label="Stock indicators">
-      <label>Symbol <input value={ticker} onChange={e => { generation.current++; setTicker(e.target.value); setBars(null); setLoaded(false); setError(''); }} /></label>
-      <label>OHLCV JSON <input type="file" accept="application/json,.json" onChange={async e => {
+  return <div className="space-y-4">
+    <Button type="button" variant="outline" onClick={() => setOpen(!open)} aria-expanded={open}>{t('Stock indicators')}</Button>
+    {open && <section aria-label={t('Stock indicators')} className="space-y-3 rounded-lg border border-border bg-card p-4 text-sm">
+      <label className="block space-y-1">{t('Symbol')} <input className="block h-8 rounded-lg border border-input bg-card px-2.5" value={ticker} onChange={e => { generation.current++; setTicker(e.target.value); setBars(null); setLoaded(false); setError(''); }} /></label>
+      <label className="block space-y-1">{t('Daily prices (OHLCV JSON file)')} <input className="block" type="file" accept="application/json,.json" onChange={async e => {
         const file = e.target.files?.[0];
         if (!file) return;
         const current = ++generation.current;
@@ -378,7 +384,7 @@ export function StockViewLauncher(): ReactElement {
           if (current !== generation.current) return;
           setBars(Array.isArray(data) ? data : (data && typeof data === 'object' && 'bars' in data ? data.bars : data));
           setLoaded(true); setError('');
-        } catch { if (current === generation.current) { setBars(null); setLoaded(false); setError('Invalid OHLCV: expected JSON'); } }
+        } catch { if (current === generation.current) { setBars(null); setLoaded(false); setError(t('This file cannot be read. Choose a JSON file of daily prices.')); } }
       }} /></label>
       {error && <ErrorLine message={error} />}
       {loaded && ticker.trim() && <GraphRunTabPanel requests={[{ view: 'stock', params: { tickers: [ticker.trim()] } }]} resolveRun={() => null} resolveStock={() => bars} />}

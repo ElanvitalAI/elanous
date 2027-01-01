@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-60012-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Merged PWA settings cards render English and Korean copy via screen-words without remounting."
+    }
+  }
+}

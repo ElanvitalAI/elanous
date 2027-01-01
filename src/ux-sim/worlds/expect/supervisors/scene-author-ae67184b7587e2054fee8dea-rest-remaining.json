@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-AUTHOR-AE67184B7587E2054FEE8DEA-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "The real LEDGER-DECIDES-WITHOUT-A-COPY entry point preserves shared and concurrent rows, and all three ledger write doors report zero copied rows."
+    }
+  }
+}

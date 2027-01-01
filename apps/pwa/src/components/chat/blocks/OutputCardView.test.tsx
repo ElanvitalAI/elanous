@@ -11,7 +11,7 @@ const card = {
   ref: { graph: 'chat', run: 'r1', node: 'hand' }, irreversible: [],
   buttons: [{ door: 'recipe', label: 'Save as recipe', runId: 'r1', disabled: false }],
   evidence: { mode: 'dry-run', steps: 1, frameHashes: [], stopReason: 'done', startedAt: null, endedAt: null },
-  replay: { label: '과정 보기', href: '' }, focus: { before: 'a', after: 'a', changed: false },
+  replay: { label: '과정 보기', href: 'elanous://rtcu-replay?run=r1' }, focus: { before: 'a', after: 'a', changed: false }, // non-empty href (PR: /runs/r1)
 } as unknown as OutputCard;
 
 test('a failed correction keeps the typed text and shows the error; the retry clears it once kept', async () => {
@@ -50,10 +50,46 @@ test('text typed while a correction is in flight stays; a blocked card keeps its
   await act(async () => view.unmount());
 });
 
+test('cross-computer cards show observed leg statuses before closed details', async () => {
+  const multi = { ...card, result: 'E-ARTIFACT-REF', legs: [
+    { os: 'windows', app: 'Excel', status: 'done' },
+    { os: 'macos', app: 'Keynote', status: 'skipped' },
+  ] } as unknown as OutputCard;
+  let view!: ReturnType<typeof create>;
+  await act(async () => { view = create(<OutputCardView card={multi} />); });
+  expect(view.root.findByProps({ 'data-cross-os-result': true }).children.join('')).toBe('The work finished.');
+  const section = view.root.findByProps({ 'data-elanous-output-card': true });
+  expect(section.children.map(child => typeof child === 'string' ? child : child.type)).toEqual(['div', 'div', 'div', 'details']);
+  const details = view.root.findByType('details');
+  expect(details.props.open).toBeUndefined();
+  expect(JSON.stringify(section.children.slice(0, 3).map(child => typeof child === 'string' ? child : child.children))).toContain('Mac · Keynote — Not started');
+  expect(details.findByProps({ 'data-output-card-result': true }).children.join('')).toBe('E-ARTIFACT-REF');
+  await act(async () => view.unmount());
+});
+
+test('cross-computer summary and a real result link remain visible together', async () => {
+  const multi = { ...card, artifactRef: { where: '/tmp/table.csv', what: 'table.csv' }, legs: [
+    { os: 'windows', host: 'vm-1', app: 'Excel', status: 'done', step: 'win-hand', reason: 'Saved table.csv' },
+    { os: 'macos', host: 'mac-1', app: 'Pages', status: 'done', step: 'mac-hand', reason: 'Imported table.csv' },
+  ] } as unknown as OutputCard;
+  let view!: ReturnType<typeof create>;
+  await act(async () => { view = create(<OutputCardView card={multi} />); });
+  const section = view.root.findByProps({ 'data-elanous-output-card': true });
+  expect(section.findByProps({ 'data-cross-os-result': true }).children.join('')).toBe('The work finished.');
+  const link = section.findByProps({ 'data-output-card-result-link': true });
+  expect(link.props.href).toBe('file:///tmp/table.csv');
+  expect(link.children.join('')).toBe('Open result: table.csv');
+  expect(section.children).toContain(link);
+  expect(section.findByType('details').props.open).toBeUndefined();
+  await act(async () => view.unmount());
+});
+
 test('a card-shaped tool answer missing a field the card view reads is ignored, not drawn', () => {
   expect(outputCardFromToolOutput(JSON.stringify(card))).toEqual(card);
   const { replay: _replay, ...noReplay } = card as unknown as Record<string, unknown>;
   expect(outputCardFromToolOutput(JSON.stringify(noReplay))).toBeNull();
+  // «See the steps» without an address leads nowhere (#54543).
+  expect(outputCardFromToolOutput(JSON.stringify({ ...card, replay: { label: '과정 보기', href: ' ' } }))).toBeNull();
   expect(outputCardFromToolOutput({ ...card, buttons: [{ door: 'recipe' }] })).toBeNull();
   expect(outputCardFromToolOutput({ ...card, blocked: { what: 'x' } })).toBeNull();
 });
@@ -89,4 +125,51 @@ test('each live door opens its destination on success and stays closed on failur
   await act(async () => { await view.root.findByProps({ 'data-output-card-door': 'recipe' }).props.onClick(); });
   expect(view.root.findAllByProps({ 'data-output-card-destination': 'recipe' })).toHaveLength(0);
   await act(async () => view.unmount());
+});
+
+test('two-computer card renders one plain sentence and result link or no-result message in EN and KO', async () => {
+  const prevNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  const setLang = (language: string) => Object.defineProperty(globalThis, 'navigator', { configurable: true, writable: true, value: { language, platform: 'MacIntel', userAgent: 'Mozilla/5.0' } });
+  const twoComputerDone = {
+    ...card,
+    legs: [
+      { os: 'windows', host: 'vm-1', app: 'Excel', status: 'done', step: 'win-hand', reason: 'Saved table.csv' },
+      { os: 'macos', host: 'mac-1', app: 'Pages', status: 'done', step: 'mac-hand', reason: 'Imported table.csv' },
+    ],
+    artifactRef: { id: 'a1', what: 'table.csv', app: 'Excel', where: '/tmp/table.csv', os: 'macos' },
+  } as unknown as OutputCard;
+  const twoComputerStopped = {
+    ...card,
+    status: 'needs-human',
+    blocked: { what: 'Stopped', humanAction: 'Retry' },
+    legs: [
+      { os: 'windows', host: 'vm-1', app: 'Excel', status: 'stopped', step: 'stop', reason: 'Stopped before the Windows VM hand started' },
+      { os: 'macos', host: 'mac-1', app: 'Pages', status: 'skipped', step: 'artifact-ref', reason: 'Mac step skipped because the Windows VM step did not finish' },
+    ],
+  } as unknown as OutputCard;
+  try {
+    for (const [lang, linkText, noResultText, macDone] of [
+      ['en-US', 'Open result: table.csv', 'No result file was left.', 'Imported table.csv (completed)'],
+      ['ko-KR', '결과 열기: table.csv', '결과 파일이 없습니다.', 'table.csv 파일을 가져왔습니다 (완료)'],
+    ] as const) {
+      setLang(lang);
+      let view!: ReturnType<typeof create>;
+      await act(async () => { view = create(<OutputCardView card={twoComputerDone} />); });
+      expect(view.root.findByProps({ 'data-output-card-result': true }).children.join('')).toContain(macDone);
+      const links = view.root.findAllByType('a');
+      expect(links).toHaveLength(1);
+      expect(links[0]!.props.href).toBe('file:///tmp/table.csv');
+      expect(links[0]!.children.join('')).toBe(linkText);
+      expect(view.root.findAllByProps({ 'data-output-card-no-result': true })).toHaveLength(0);
+      await act(async () => view.unmount());
+
+      await act(async () => { view = create(<OutputCardView card={twoComputerStopped} />); });
+      expect(view.root.findAllByType('a')).toHaveLength(0);
+      expect(view.root.findByProps({ 'data-output-card-no-result': true }).children.join('')).toBe(noResultText);
+      await act(async () => view.unmount());
+    }
+  } finally {
+    if (prevNav) Object.defineProperty(globalThis, 'navigator', prevNav);
+    else Reflect.deleteProperty(globalThis, 'navigator');
+  }
 });

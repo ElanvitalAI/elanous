@@ -1,9 +1,14 @@
 keys:
-  llm/mix.yaml#hq_relay.backends.paid.enabled: { type: bool, owner: OP }
-  llm/mix.yaml#hq_relay.backends.paid-luna.enabled: { type: bool, owner: OP }
-  llm/mix.yaml#hq_relay.backends.paid-glm.enabled: { type: bool, owner: OP }
-  llm/mix.yaml#hq_relay.backends.paid-terra.enabled: { type: bool, owner: OP }
-  llm/mix.yaml#hq_relay.backends.paid-sonnet.enabled: { type: bool, owner: OP }
-  llm/mix.yaml#hq_relay.paid_batch_max_usd: { type: money, currency: USD, min: 0, max: 50, owner: CROWN }
+  llm/mix.yaml#hq_relay.backends.paid.enabled: { type: bool, owner: OP, reach: headquarters}
+  llm/mix.yaml#hq_relay.backends.paid-luna.enabled: { type: bool, owner: OP, reach: headquarters}
+  llm/mix.yaml#hq_relay.backends.paid-glm.enabled: { type: bool, owner: OP, reach: headquarters}
+  llm/mix.yaml#hq_relay.backends.paid-terra.enabled: { type: bool, owner: OP, reach: headquarters}
+  llm/mix.yaml#hq_relay.backends.paid-sonnet.enabled: { type: bool, owner: OP, reach: headquarters}
+  llm/mix.yaml#hq_relay.paid_batch_max_usd: { type: money, currency: USD, min: 0, max: 50, owner: CROWN, reach: headquarters}
   llm/mix.yaml#hq_relay.paid_batches_per_server: { type: int, min: 1, max: 8, owner: OP, reach: headquarters }
-  llm/mix.yaml#hq_relay.brain_start_sec: { type: int, min: 1, max: 300, owner: GUARDIAN }
+  llm/mix.yaml#hq_relay.codex_speed_window_min: { type: int, min: 0, max: 120, owner: OP, reach: headquarters }
+  llm/mix.yaml#hq_relay.brain_start_sec: { type: int, min: 1, max: 300, owner: GUARDIAN, reach: headquarters}
+  llm/mix.yaml#hq_relay.backends.*.max_sessions_by_host_group.*: { type: int, min: 0, max: 32, owner: GUARDIAN, reach: headquarters }
+  # Their own lines beside the pattern llm/mix.yaml#hq_relay.backends.*.max_sessions, so that they wait for an answer; the paid backends' seats end at their time.
+  llm/mix.yaml#hq_relay.backends.agy.max_sessions: { type: int, min: 0, max: 160, owner: GUARDIAN, reach: headquarters, wider: up, keep_until_answered: true, what: 'the relay: turns at once on the Gemini subscription' }
+  llm/mix.yaml#hq_relay.backends.codex.max_sessions: { type: int, min: 0, max: 160, owner: GUARDIAN, reach: headquarters, wider: up, keep_until_answered: true, what: 'the relay: turns at once on the codex subscription' }

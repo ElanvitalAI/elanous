@@ -1,10 +1,10 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setOpsValue } from '../kit/ops-values/door.js';
-import { loadFleet, loadSpotPolicy, failureHolds, nodeFacts, nodeLaunch, nodeWatch, spotDaySpendUsd, spotStepTimeoutMs, type SpotFleet, type SpotOffer, type SpotWorker } from './spot-workers.js';
+import { setOpsValue, syncSnapshot } from '../kit/ops-values/door.js';
+import { loadFleet, loadSpotPolicy, failureHolds, nodeFacts, nodeLaunch, nodeWatch, offerArg, pullRoadTurn, runDrill, spotDaySpendUsd, spotStepTimeoutMs, type SpotFleet, type SpotOffer, type SpotWorker } from './spot-workers.js';
 import { spotWorld } from '../ux-sim/sim-world/fleet/guardian-spot-workers.js';
 
 const H = 3_600_000;
@@ -82,10 +82,21 @@ test('an explicit supply request is refused by the daily cap, with the cap named
   expect(readFileSync(join(d.root, 'spot-workers/events.jsonl'), 'utf8')).toContain('stage daily budget cap $0.01');
 }));
 
+test('a trial goes to the next kind only when the cloud has none, and says why it failed', async () => {
+  for (const [status, words, asked] of [[4, 'no stock: made up', 2], [1, 'no answer: made up', 1]] as const) await world(async d => {
+    const kinds = d.policy.offers.filter(o => o.market === 'spot').slice(0, 2).map(o => o.id), old = d.spotAsync!;
+    let launches = 0;
+    d.spotAsync = async (step, host, offer) => step === 'launch' ? (launches++, { status, stdout: '', stderr: words }) : old.call(d, step, host, offer);
+    const out = await runDrill('drill-launch', d, kinds.join(','));
+    expect([kinds.length, launches, out.outcome === 'ok', String(out.why).includes(words)]).toEqual([2, asked, false, status === 1]);
+  });
+});
+
 test('the daily cap is its own ledger value: the month ceiling and the floor cap do not move, and only a quoted CEO decision writes it', async () => {
   const stateRoot = mkdtempSync(join(tmpdir(), 'daily-cap-'));
   try {
     const key = 'guardian-spot-workers.yaml#budget.stage_daily_cap_usd';
+    syncSnapshot({ stateRoot }); // a money value is written only over a snapshot that exists (12-28)
     const before = loadSpotPolicy(undefined, stateRoot);
     expect(before.budget.stageDailyCapUsd).toBeCloseTo(4000 / 30);
     expect((await setOpsValue({ key, value: 200, by: 'OP', why: 'CEO «synthetic»' }, { stateRoot })).ok).toBe(false);
@@ -125,6 +136,36 @@ test('the answer of a launch is written once a long lock on the ledger ends', ()
   expect((await nodeLaunch(d, spot)).outcome).toBe('ok');
   expect(loadFleet(d.root).workers.map(w => [w.state, w.instanceId === null])).toEqual([['joining', false]]);
 }), 60_000);
+
+// 12-29 live: a pull-road start lost its answer, its machine ran, and every order to end it was refused for want of the machine number.
+test('a pull-road spot whose row has no machine number is ended by its name, and its place at the relay is taken back', () => {
+  const root = mkdtempSync(join(tmpdir(), 'end-by-name-')), log = join(root, 'log'), policy = loadSpotPolicy(), offer = policy.offers.find(o => o.provider === 'aws' && o.market === 'spot')!;
+  const end = (machine: string, instanceId: string | null = null) => {
+    writeFileSync(log, '');
+    writeFileSync(join(root, 'aws'), `#!/bin/bash\necho "aws $2 $*" >> ${log}\n[[ $2 != describe-instances ]] || { [[ "$*" == *Name=tag:elanous-host,Values=spot-lost* ]] || exit 1; ${machine}; }\n`, { mode: 0o755 });
+    writeFileSync(join(root, 'ssh'), `#!/bin/bash\necho "ssh $*" >> ${log}\n`, { mode: 0o755 });
+    const r = spawnSync('bash', ['scripts/res/spot-actuator.sh', 'terminate', 'spot-lost', JSON.stringify({ ...offerArg(offer, policy), transport: 'gateway', instanceId, gateway: { admin: 'relay-admin' } })],
+      { encoding: 'utf8', env: { ...process.env, HOME: root, ELANOUS_CLOUD_CLI_DIR: root, PATH: `${root}:${process.env.PATH}` } });
+    return { rc: r.status, revoked: [...readFileSync(log, 'utf8').matchAll(/grant spot revoke (\S+)/g)].map(m => m[1]), ended: [...readFileSync(log, 'utf8').matchAll(/terminate-instances .*--instance-ids (\S+)/g)].map(m => m[1]) };
+  };
+  try {
+    const id = 'i-0123456789abcdef0';
+    expect(end(`echo ${id}`)).toEqual({ rc: 0, revoked: [id], ended: [id] });
+    expect(end(`echo ${id}`, id)).toEqual({ rc: 0, revoked: [id], ended: [id] });
+    expect(end('echo None')).toEqual({ rc: 0, revoked: [], ended: [] });
+    expect(end('exit 1')).toEqual({ rc: 1, revoked: [], ended: [] });   // not known is not «no machine»
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a machine of ours that runs without an open row is reported, and one with a row is not', () => world(async (d, add) => {
+  const raised: string[] = []; d.incident = { raise: x => { raised.push(x.key); return x.key; } };
+  const offer = d.policy.offers.find(o => o.provider === 'aws' && o.market === 'spot')!, row = { offerId: offer.id, provider: offer.provider, market: 'spot' as const, region: offer.region, instanceId: 'i-0123456789abcdef0', state: 'ready' as const };
+  add({ ...row, host: 'spot-ours' }); add({ ...row, host: 'spot-over', endedAt: d.now.toISOString(), state: 'gone' });
+  const old = d.spotAsync as (...a: unknown[]) => Promise<unknown>;
+  d.spotAsync = (async (step: string, ...rest: unknown[]) => step === 'list' ? { status: 0, stderr: '', stdout: JSON.stringify({ instances: [...['spot-ours', 'spot-over', 'spot-nobody'].map(host => ({ host, state: 'running' })), { host: 'spot-asleep', state: 'stopped' }] }) } : old.call(d, step, ...rest)) as typeof d.spotAsync;
+  await nodeWatch(d);
+  expect(raised.filter(k => k.startsWith('machine-without-row:'))).toEqual(['machine-without-row:spot-nobody', 'machine-without-row:spot-over']);
+}));
 
 test('a launch whose answer was lost anyway: a machine is a failure of ours, no machine costs nothing, no answer changes nothing', async () => {
   const after = async (stdout: string, run: (d: ReturnType<ReturnType<typeof spotWorld>['deps']>) => Promise<void> = async () => {}, late = 1) => world(async (d, add) => {
@@ -217,3 +258,24 @@ test(`${name} not keep the watch from the notice of another machine`, () => worl
   expect(performance.now() - began).toBeLessThan(doneBy);
   expect(lost(d.root)).toMatchObject({ state: answers ? 'failed' : 'launching' });
 }));
+
+test('a set share of new test and check spots takes the pull road', () => {
+  const now = new Date('2026-12-29T04:00:00Z'), base = loadSpotPolicy();
+  const spot = (more: Partial<SpotWorker> = {}) => ({ provider: 'aws', market: 'spot', stage: 'test', state: 'ready', launchedAt: now.toISOString(), stateAt: now.toISOString(), ...more }) as SpotWorker;
+  const pulled = (more: Partial<SpotWorker> = {}) => spot({ transport: 'gateway', ...more });
+  const turn = (percent: number, max_live: number, workers: SpotWorker[], next = spot(), gateway = {}) =>
+    pullRoadTurn({ workers }, { ...base, gateway: { ...base.gateway!, admin: 'relay', group: 'sg-sim', share: { percent, max_live }, ...gateway } }, next, now);
+  expect(base.gateway?.share?.percent).toBe(0);
+  // one at a time
+  expect([turn(1, 1, []), turn(1, 1, [spot(), pulled()]), turn(1, 1, [pulled({ endedAt: now.toISOString() })])]).toEqual([true, false, true]);
+  // a quarter of the living ones, the new one counted, rounded up
+  const six = Array.from({ length: 6 }, () => spot());
+  expect([turn(25, 64, [...six, pulled()]), turn(25, 64, [...six, pulled(), pulled()]), turn(100, 64, [...six, pulled(), pulled()])]).toEqual([true, true, true]);
+  expect(turn(25, 64, [...six, pulled(), pulled(), pulled()])).toBe(false);
+  // off, not set up, another kind of work, another cloud
+  expect([turn(0, 64, []), turn(100, 64, [], spot(), { admin: '' }), turn(100, 64, [], spot({ stage: 'impl' })), turn(100, 64, [], spot({ provider: 'gcp' }))]).toEqual([false, false, false, false]);
+  // a failed start there: the next ones take the other road for a while
+  const failed = (hours: number) => pulled({ state: 'failed', failureAt: new Date(+now - hours * H).toISOString() });
+  const hold = base.scaleUp.providerStop.holdH;
+  expect([turn(100, 64, [failed(hold / 2)]), turn(100, 64, [failed(hold + 1)])]).toEqual([false, true]);
+});

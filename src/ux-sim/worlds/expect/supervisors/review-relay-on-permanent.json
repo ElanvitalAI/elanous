@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-RELAY-ON-PERMANENT": {
+      "expect": "green",
+      "greenSince": "REVIEW-RELAY-ON-PERMANENT",
+      "reason": "A permanent host with a brain-relay lease sends a review over the HQ relay while fewer than its share run there, then uses its own sign-in. A host without a lease never does, and a refused relay turn goes on with the host's own sign-in in the same call."
+    }
+  }
+}

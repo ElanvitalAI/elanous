@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { createDesignBoard } from '../../../apps/desktop/src/design/design-model';
 import { createDesignStore } from '../../../apps/desktop/src/design/design-store';
-import { handleDesignBoards, listDesignBoardRows, type DesignBoardsRouteDeps } from './design-boards';
+import { handleDesignBoards, listDesignBoardRows, ownDesignFolder, type DesignBoardsRouteDeps } from './design-boards';
 import { DESIGN_BOARDS_PATH } from './rest-route-paths';
 import { undoRun } from '../../rtcu/run-undo';
 import { boardRevision } from './design-boards';
@@ -106,6 +106,28 @@ describe('/v1/design/boards', () => {
     expect((await call('PUT', path, deps, { ...changed, title: 'Person edit' })).status).toBe(200);
     expect(await undoRun(deps.undoRoot, 'run2', ports)).toEqual({ undone: [], leftAlone: [{ target: 'undo-board', why: 'Changed since the run' }] });
     expect(store.loadBoard('undo-board')?.title).toBe('Person edit');
+  });
+  test('above-limit prompt returns its estimate and asks before invoking the model', async () => {
+    const deps = projectDeps();
+    let calls = 0;
+    const response = await call('POST', DESIGN_BOARDS_PATH, {
+      ...deps,
+      ask: async () => { calls++; throw new Error('must not run'); },
+    }, {
+      action: 'from-prompt', prompt: 'Launch banner', device: 'web',
+      use: 'thumbnail', variants: 2, costLimitUsd: 0.05,
+    });
+    expect(response.status).toBe(402);
+    expect(await response.json()).toEqual({
+      ok: false,
+      reason: 'cost-approval-required',
+      approvalRequired: true,
+      estimatedCostUsd: 0.08,
+      costLabel: 'Estimated cost: $0.08',
+      limitUsd: 0.05,
+      question: 'Estimated cost ($0.08) exceeds limit ($0.05). Approve paid run to continue?',
+    });
+    expect(calls).toBe(0);
   });
   test('prompt creates linked frames; a question creates no board', async () => {
     const deps = projectDeps();
@@ -248,6 +270,44 @@ describe('/v1/design/boards', () => {
     expect(listDesignBoardRows(deps)).toMatchObject({ boards: [], reason: 'unreadable' });
   });
 
+  test('a document with a big photo still has a picture on its card', () => {
+    const deps = projectDeps(), store = createDesignStore({ projectRoot: deps.resolveRepository!().repoRoot! });
+    const photo = `data:image/png;base64,${Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(300_000, 7)]).toString('base64')}`;
+    store.saveBoard(createDesignBoard({ id: 'board-photo', projectId: 'p', title: 'Photo', frames: [{ id: 'f', title: 'F', stepId: null, device: 'web', width: 100, height: 100, layers: [
+      { id: 'i', kind: 'image', name: 'Photo', at: { x: 0, y: 0, w: 80, h: 60 }, style: {}, tokenRefs: {}, imageSrc: photo } as never] }] }));
+    const svg = listDesignBoardRows(deps).boards.find((b) => b.id === 'board-photo')!.previewSvg!;
+    expect(svg).toContain('data-photo');
+    expect(svg.length).toBeLessThan(200 * 1024);
+  });
+
+  test('the card shows the first screen that has something on it', () => {
+    const deps = projectDeps(), store = createDesignStore({ projectRoot: deps.resolveRepository!().repoRoot! });
+    const screen = (id: string, width: number, layers: unknown[]) => ({ id, title: id, stepId: null, device: 'web', width, height: 100, layers }) as never;
+    const word = { id: 'w', kind: 'text', name: 'W', text: '소금빵', at: { x: 0, y: 0, w: 80, h: 20 }, style: {}, tokenRefs: {} };
+    store.saveBoard(createDesignBoard({ id: 'board-late', projectId: 'p', title: 'Late', frames: [screen('empty', 1440, []), screen('drawn', 390, [word])] }));
+    store.saveBoard(createDesignBoard({ id: 'board-none', projectId: 'p', title: 'None', frames: [screen('empty', 1440, [])] }));
+    const face = (id: string) => listDesignBoardRows(deps).boards.find((b) => b.id === id)!.previewSvg!;
+    expect(face('board-late')).toContain('소금빵');
+    expect(face('board-none')).toStartWith('<svg');
+  });
+
+  test('a document is renamed, copied, moved, put away and taken back, its frames stay, and a broken file hides nothing', async () => {
+    const deps = projectDeps(), store = createDesignStore({ projectRoot: deps.resolveRepository!().repoRoot! });
+    store.saveBoard(createDesignBoard({ id: 'board-doc', projectId: 'p', title: 'One', frames: [{ id: 'f', title: 'F', stepId: null, device: 'web', width: 100, height: 100, layers: [] }] }));
+    const at = `${DESIGN_BOARDS_PATH}/board-doc`, act = async (body: object) => (await call('POST', at, deps, body)).status;
+    for (const body of [{ action: 'rename', name: '가게' }, { action: 'move-project', project: '빵집' }, { action: 'put-away' }]) expect(await act(body)).toBe(200);
+    let row = listDesignBoardRows(deps).boards.find((b) => b.id === 'board-doc')!;
+    expect([row.title, row.project, Boolean(row.archivedAt), row.frameCount]).toEqual(['가게', '빵집', true, 1]);
+    expect(row.previewSvg).toStartWith('<svg');
+    expect(await act({ action: 'copy-board', name: '가게 사본' })).toBe(201);
+    expect(await act({ action: 'take-back' })).toBe(200);
+    expect(await act({ action: 'rename', name: ' ' })).toBe(400);
+    writeFileSync(join(deps.resolveRepository!().repoRoot!, '.elanous', 'design', 'boards', 'board-broken.json'), '{');
+    const list = listDesignBoardRows(deps);
+    row = list.boards.find((b) => b.id === 'board-doc')!;
+    expect([row.archivedAt, list.boards.map((b) => b.title).sort(), list.reason]).toEqual([undefined, ['가게', '가게 사본'], null]);
+  });
+
   test('POST { action: export-frame } writes the saved frame as PNG·SVG·HTML under the project outputs folder', async () => {
     const deps = projectDeps();
     const root = deps.resolveRepository!().repoRoot!;
@@ -262,6 +322,10 @@ describe('/v1/design/boards', () => {
     expect(body.files).toEqual(['.elanous/outputs/exp-home.png', '.elanous/outputs/exp-home.svg', '.elanous/outputs/exp-home.html']);
     expect(readFileSync(join(root, body.files[1]!), 'utf8')).toContain('>Start</text>');
     expect((await call('POST', `${DESIGN_BOARDS_PATH}/exp`, deps, { action: 'export-frame', frameId: 'nope' })).status).toBe(404);
+    expect((await call('POST', `${DESIGN_BOARDS_PATH}/exp`, deps, { action: 'export-frame', frameId: 'home', scale: 9 })).status).toBe(400);
+    const sharp = (await call('POST', `${DESIGN_BOARDS_PATH}/exp`, deps, { action: 'export-frame', frameId: 'home', scale: 3 })), twice = await sharp.json() as { files: string[] };
+    const png = readFileSync(join(root, twice.files[0]!));
+    expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([960, 600]);
     expect((await call('POST', `${DESIGN_BOARDS_PATH}/exp`, deps, { action: 'export-frame' })).status).toBe(400);
   });
 });
@@ -283,4 +347,32 @@ describe('/v1/design/boards?project=<id> (DESIGN-ELEMENT-MENU-COMPONENT)', () =>
   });
 });
 
+describe('a person without a project folder (DESIGN-OWN-FOLDER)', () => {
+  test('looking makes no folder; the first board makes ~/Elanous/Design; a chosen folder or a broken setting is left as it is', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'design-own-'));
+    roots.push(home);
+    const deps: Partial<DesignBoardsRouteDeps> = { resolveRepository: () => ownDesignFolder({ repoRoot: null, repoSource: null }, home), components: () => [] };
+    const own = join(home, 'Elanous', 'Design');
+    expect(listDesignBoardRows(deps)).toMatchObject({ repoRoot: own, repoSource: 'own', reason: null, boards: [] });
+    expect(existsSync(own)).toBe(false);
+    const made = await handleDesignBoards(new Request(`http://x${DESIGN_BOARDS_PATH}`, { method: 'POST', body: JSON.stringify({ title: 'First' }) }), DESIGN_BOARDS_PATH, deps);
+    expect(made.status).toBeLessThan(300);
+    expect(listDesignBoardRows(deps).boards.map((b) => b.title)).toEqual(['First']);
+    expect(ownDesignFolder({ repoRoot: '/work', repoSource: 'project' }, home)).toEqual({ repoRoot: '/work', repoSource: 'project' });
+    expect(ownDesignFolder({ repoRoot: null, repoSource: 'config' }, home)).toEqual({ repoRoot: null, repoSource: 'config' });
+  });
+});
+
 testDesktopDeviceIds();
+
+test('the answer to «in the cloud too?» counts for the account the question named, and a page without a sign-in has no question', async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), 'design-cloud-')); roots.push(stateDir);
+  const deps = { ...projectDeps(), instanceRoot: () => stateDir };
+  const cloud = async () => (await (await handleDesignBoards(new Request(`http://x${DESIGN_BOARDS_PATH}?cloud=1`), DESIGN_BOARDS_PATH, deps)).json() as { cloud: { account?: { choice: string } } }).cloud.account?.choice;
+  const say = async (body: object) => (await call('POST', DESIGN_BOARDS_PATH, deps, { action: 'cloud-choice', ...body })).status;
+  expect([await cloud(), await say({ account: 'm1', on: true })]).toEqual([undefined, 409]);
+  mkdirSync(join(stateDir, 'design-sync'), { recursive: true });
+  writeFileSync(join(stateDir, 'design-sync', 'state.json'), JSON.stringify({ docs: {}, kept: [], account: { id: 'm1', company: false }, last: { at: '2026-12-30T00:00:00.000Z', state: 'ask' } }));
+  expect([await cloud(), await say({ account: 'm2', on: true }), await say({ account: 'm1', on: 'yes' }), await cloud()]).toEqual(['ask', 409, 409, 'ask']);
+  expect([await say({ account: 'm1', on: true }), await cloud(), await say({ account: 'm1', on: false }), await cloud()]).toEqual([200, 'on', 200, 'off']);
+});

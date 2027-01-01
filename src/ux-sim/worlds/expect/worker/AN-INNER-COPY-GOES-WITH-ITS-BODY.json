@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/AN-INNER-COPY-GOES-WITH-ITS-BODY": {
+      "expect": "green",
+      "reason": "The inner work copy of a child harness and the folder of a cut-off merge run go once HQ holds the commit; edits, results and running ones stay.",
+      "greenSince": "2027-01-01 AN-INNER-COPY-GOES-WITH-ITS-BODY"
+    }
+  }
+}

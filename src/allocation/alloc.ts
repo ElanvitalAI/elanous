@@ -11,9 +11,9 @@ import { debug } from '../debug/log.js';
 import type { AllocAmount, AllocConsumer, AllocGrantMode, AllocIdentity, AllocLedgerEvent, AllocPurpose, AllocPurposeKind, AllocResource, AllocUsage } from './alloc-events.js';
 import { ALLOC_PURPOSE_KINDS } from './alloc-events.js';
 import { decideAllocation } from './allocator.js';
-import { foldAllocations, type AllocRow, type AllocUsageSnapshot } from './fold.js';
+import { foldAllocations, providerUsedPct, type AllocRow, type AllocUsageSnapshot } from './fold.js';
 import { resolveCallerIdentity, resolvePurpose, type AllocEnv } from './identity.js';
-import { effectivePolicy, normalizeProvider } from './policy.js';
+import { effectivePolicy, normalizeProvider, noteCutStart } from './policy.js';
 
 export const DEFAULT_ALLOC_TTL_MS = 60 * 60_000;
 
@@ -21,6 +21,7 @@ export interface AllocDeps {
   readonly path?: string;
   readonly now?: () => Date;
   readonly snapshot?: () => AllocUsageSnapshot | null;
+  readonly readReleaseUsePct?: () => number | null | undefined;
   readonly env?: AllocEnv;
   readonly cwd?: string;
 }
@@ -101,7 +102,10 @@ function run(input: GrantInput, deps: AllocDeps, metered: boolean): AllocTicket 
       // A paid request without its own $ estimate reserves the provider's estUsdPerGrant (settled on release) — never unbounded.
       const conf = req.resource.type === 'llm' ? policy.providers[normalizeProvider(req.resource.provider)] : undefined;
       if (req.resource.type === 'llm' && req.amount.usd === undefined && conf?.paid && conf.estUsdPerGrant !== undefined) req.amount = { ...req.amount, usd: conf.estUsdPerGrant };
-      const d = decideAllocation(req, rows, policy, snap, now);
+      const d = decideAllocation(req, rows, policy, snap, now, {
+        stateKey: path,
+        ...(deps.readReleaseUsePct ? { readReleaseUsePct: deps.readReleaseUsePct } : {}),
+      });
       const at = now.toISOString();
       const reserve: AllocLedgerEvent = { event: 'alloc.reserve', at, id: req.id, who: req.who, purpose: req.purpose, resource: req.resource, amount: req.amount, ttlMs: req.ttlMs, consumer: input.consumer };
       const expiresAt = new Date(now.getTime() + req.ttlMs).toISOString();
@@ -111,6 +115,9 @@ function run(input: GrantInput, deps: AllocDeps, metered: boolean): AllocTicket 
         return [reserve, { event: 'alloc.grant', at, id: req.id, resource: req.resource, expiresAt, mode: 'granted', reason: ticket.reason.slice(0, 500), alerts: d.alerts }];
       }
       if (d.status === 'granted') {
+        if (req.purpose.kind === 'cut' && d.resource.type === 'llm') {
+          noteCutStart(path, d.resource.provider, req.id, providerUsedPct(snap, d.resource.provider));
+        }
         ticket = { id: req.id, status: 'granted', mode: d.mode, resource: d.resource, reason: d.reason, expiresAt, alerts: d.alerts, who: req.who, purpose: req.purpose };
         return [reserve, { event: 'alloc.grant', at, id: req.id, resource: d.resource, expiresAt, mode: d.mode, reason: d.reason.slice(0, 500), alerts: d.alerts }];
       }

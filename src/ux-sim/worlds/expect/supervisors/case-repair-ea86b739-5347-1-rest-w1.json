@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-EA86B739-5347-1-REST-W1": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "An unreadable HQ lane holds a light repair without push or placement."
+    }
+  }
+}

@@ -26,14 +26,57 @@ export interface HqReadinessObservation {
   readonly lagMin: number | null;
   /** The newest t1 ledger `mirror=… dbs=N/M lint=…` fragment · null = none. */
   readonly mirror: string | null;
-  /** The remote credential/tool probe line «agy✓ claude✓ codex✓|✓|promote --partial» · null = probe failed. */
+  /** The remote probe line «agy=yes claude=no codex=until:<epoch ms>|✓|promote --partial» · null = probe failed. Per brain: does it work
+   *  while HQ is gone? (The older «agy✓ claude✗» reads as yes and no.) */
   readonly remoteProbe: string | null;
   /** The last OK drill (DRILL.tsv) in epoch ms · null = none. */
   readonly lastDrillOkMs: number | null;
   readonly nowMs: number;
 }
 
+export interface HqStandbySelection {
+  readonly peer: string | null;
+  readonly mirrorAppliedSec: number | null;
+  readonly remoteProbe: string | null;
+  readonly rejected: readonly { readonly peer: string; readonly reason: string }[];
+  readonly summary: string;
+}
+
+/** Select the first usable standby; the overload retains the original remote/mirror probe seam. */
+export function selectStandby(peers: readonly string[], probeRemote: (peer: string) => string | null, probeMirrorAppliedSec: (peer: string) => number | null): HqStandbySelection;
+export function selectStandby(candidates: readonly string[], probe: (peer: string) => StandbyMirrorProbe): StandbySelection;
+export function selectStandby(
+  candidates: readonly string[],
+  probeOrRemote: ((peer: string) => StandbyMirrorProbe) | ((peer: string) => string | null),
+  probeMirrorAppliedSec?: (peer: string) => number | null,
+): HqStandbySelection | StandbySelection {
+  if (probeMirrorAppliedSec) {
+    const rejected: Array<{ peer: string; reason: string }> = [];
+    for (const peer of candidates) {
+      const remote = (probeOrRemote as (peer: string) => string | null)(peer);
+      if (remote === null) { rejected.push({ peer, reason: 'no response' }); continue; }
+      const applied = probeMirrorAppliedSec(peer);
+      if (applied === null) { rejected.push({ peer, reason: 'no applied mirror' }); continue; }
+      const parts = rejected.map(r => `${r.peer} (rejected: ${r.reason})`);
+      parts.push(`${peer} (selected: applied mirror)`);
+      return { peer, mirrorAppliedSec: applied, remoteProbe: remote, rejected, summary: parts.join('; ') };
+    }
+    const parts = rejected.map(r => `${r.peer} (rejected: ${r.reason})`);
+    return { peer: null, mirrorAppliedSec: null, remoteProbe: null, rejected, summary: parts.length ? parts.join('; ') : 'none (rejected: no standby declared)' };
+  }
+  const rejected: StandbyCandidateRejection[] = [];
+  for (const peer of candidates) {
+    const res = (probeOrRemote as (peer: string) => StandbyMirrorProbe)(peer);
+    if (res.status === 'ok' && typeof res.appliedSec === 'number' && Number.isFinite(res.appliedSec) && res.appliedSec > 0) {
+      return { selected: peer, appliedSec: res.appliedSec, rejected };
+    }
+    rejected.push({ peer, reason: res.status === 'no-answer' ? 'no-answer' : 'no-mirror' });
+  }
+  return { selected: null, appliedSec: null, rejected };
+}
+
 export interface HqReadiness {
+  readonly peer: string | null;
   readonly line: string;
   readonly red: readonly HqReadinessPart[];
   readonly verdict: 'ready' | 'not-ready';
@@ -45,10 +88,14 @@ export interface HqReadiness {
 
 const DAY_MS = 86_400_000; // not-policy: unit conversion (ms per day)
 
-/** The newest t1 row's mirror fragment (LEDGER.tsv: ts · cmd · mode · result · seconds · bytes · files · dbs_ok · detail). */
-export function lastMirrorFragment(ledgerText: string | null, peer?: string | null): string | null {
+/** The newest t1 row's mirror fragment (LEDGER.tsv: ts · cmd · mode · result · seconds · bytes · files · dbs_ok · detail).
+ *  A row that names no standby is this peer's only when the peer proves it: `mirrorStamp` (the run its applied mirror came from, read on the
+ *  peer) is a row of this ledger, or newer than all of them because that run is not finished yet. */
+export function lastMirrorFragment(ledgerText: string | null, peer?: string | null, mirrorStamp?: string | null): string | null {
   if (!ledgerText) return null;
   let last: string | null = null;
+  const t1 = ledgerText.split('\n').map(row => row.split('\t')).filter(cols => cols[1] === 't1').map(cols => cols[0] ?? '');
+  const ours = !!mirrorStamp && t1.length > 0 && (t1.includes(mirrorStamp) || t1.every(ts => ts < mirrorStamp));
   for (const row of ledgerText.split('\n')) {
     const cols = row.split('\t');
     if (cols[1] !== 't1' || !row.includes('mirror=')) continue;
@@ -56,7 +103,8 @@ export function lastMirrorFragment(ledgerText: string | null, peer?: string | nu
     const standby = words.find(word => word.startsWith('standby='));
     // The older seven-column backup ledger's peer is a transport destination,
     // not proof of the standby. Only the nine-column ledger identifies its owner.
-    if (peer !== undefined && (!peer || (standby ? standby !== `standby=${peer}` : cols.length < 9 || !cols.slice(8).join('\t').split(/\s+/u).includes(`peer=${peer}`)))) continue;
+    const unnamed = cols.length >= 9 && !standby && !words.some(word => word.startsWith('peer='));
+    if (peer !== undefined && !(peer && ours && unnamed) && (!peer || (standby ? standby !== `standby=${peer}` : cols.length < 9 || !cols.slice(8).join('\t').split(/\s+/u).includes(`peer=${peer}`)))) continue;
     const m = cols[3] === 'OK' ? /mirror=[A-Za-z]+ dbs=[0-9]+\/[0-9]+(?: lint=[^ \t]+)?/u.exec(row) : null;
     last = m ? m[0] : '';
   }
@@ -92,6 +140,19 @@ export function lastOkDrillMs(drillText: string | null, peer?: string | null): n
   return last;
 }
 
+/** «agy=yes claude=no codex=until:1798…» → which brains work without HQ now, and the words for the line. */
+export function brainsWithoutHq(cred: string, nowMs: number): { works: string[]; text: string } {
+  const works: string[] = [], words: string[] = [];
+  for (const m of cred.matchAll(/([a-z][a-z0-9-]*)(?:(✓|✗)|=(yes|no|until:(\d+)))/gu)) {
+    const until = m[4] === undefined ? null : Number(m[4]);
+    const yes = m[2] === '✓' || m[3] === 'yes' || (until !== null && until > nowMs);
+    if (yes) works.push(m[1]!);
+    const d = until === null ? null : new Date(until);
+    words.push(`${m[1]} ${!yes ? '아니오' : d ? `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}시까지` : '예'}`);
+  }
+  return { works, text: words.join(' · ') };
+}
+
 /** The six-part judgement (hq-survival-backup.sh `ready`): any red part → not ready, naming the red parts in line order. */
 export function judgeReadiness(o: HqReadinessObservation, policy: Pick<HqReadinessPolicy, 'lagWarnMin' | 'drillFreshDays'>): HqReadiness {
   const red: HqReadinessPart[] = [];
@@ -106,15 +167,17 @@ export function judgeReadiness(o: HqReadinessObservation, policy: Pick<HqReadine
   const cred = fields[0] ?? '';
   const tool = fields[1] ?? '';
   const prom = fields[2] ?? '';
-  if (!probe || cred.includes('✗')) red.push('자격');
+  // Red only when no brain is left to work with: one missing login is said in the line and is no reason to call the standby broken.
+  const brains = brainsWithoutHq(cred, o.nowMs);
+  if (!brains.works.length) red.push('자격');
   if (tool !== '✓') red.push('도구');
   const drillDays = o.lastDrillOkMs === null ? null : Math.floor((o.nowMs - o.lastDrillOkMs) / DAY_MS);
   if (drillDays === null || drillDays > policy.drillFreshDays) red.push('연습');
   const verdictText = red.length ? `안 됨(${red.join(' ')})` : '준비됨';
   const q = (s: string): string => (s ? s : '?');
   const line = `대기 본부 ${o.peer ?? '?'}: 거울 지연 ${o.lagMin === null ? '?' : o.lagMin}분 · 무결성 ${dbs ? `${dbs[1]}/${dbs[2]}` : '?'} · lint ${q(lint)}`
-    + ` · 자격 ${q(cred)} · 승격 도구 ${q(tool)}(${q(prom)}) · 마지막 연습 ${drillDays === null ? '없음' : `${drillDays}일 전`} → ${verdictText}`;
-  return { line, red, verdict: red.length ? 'not-ready' : 'ready', verdictText, lagMin: o.lagMin, drillDays };
+    + ` · 본부 없이 되는 두뇌 ${q(brains.text)} · 승격 도구 ${q(tool)}(${q(prom)}) · 마지막 연습 ${drillDays === null ? '없음' : `${drillDays}일 전`} → ${verdictText}`;
+  return { peer: o.peer, line, red, verdict: red.length ? 'not-ready' : 'ready', verdictText, lagMin: o.lagMin, drillDays };
 }
 
 /** The lag alert's dedupe state (was STATE/lag.alerted · 0 = not alerted). */
@@ -148,11 +211,16 @@ export type HqIncidentOutcome = 'opened' | 'merged' | 'flooded' | 'refused' | 'r
 
 /** The readiness tick's ports — the live io reads LEDGER.tsv / DRILL.tsv, ssh-probes the standby, mails and raises incidents. */
 export interface HqReadinessIo {
+  /** Selected standby for legacy single-peer callers. */
   readonly peer: string | null;
+  /** Ordered standby candidates; when absent, `peer` is already selected by the caller. */
+  readonly peers?: readonly string[];
   /** Remote `.mirror-applied` first field (epoch seconds) · null = unreadable. */
-  probeMirrorAppliedSec(): number | null;
+  probeMirrorAppliedSec(peer?: string): number | null;
+  /** The run (ledger stamp) the peer's applied mirror came from, as the last look at its marker read it · null = not read. */
+  mirrorStamp?(peer?: string): string | null;
   /** Remote credential/tool probe line · null = unreachable. */
-  probeRemote(): string | null;
+  probeRemote(peer?: string): string | null;
   readLedger(): string | null;
   readDrillLedger(): string | null;
   readState(): HqLagAlertState;
@@ -179,10 +247,14 @@ const ledgerRow = (ts: string, mode: string, result: string, detail: string): st
 export function runReadinessTick(io: HqReadinessIo, policy: HqReadinessPolicy, now: Date): HqReadinessTickResult {
   const nowMs = now.getTime();
   const ts = ledgerStamp(nowMs);
-  const applied = io.probeMirrorAppliedSec();
+  const peers = io.peers?.length ? io.peers : (io.peer ? [io.peer] : []);
+  const selection = io.peers?.length
+    ? selectStandby(peers, peer => io.probeRemote(peer), peer => io.probeMirrorAppliedSec(peer))
+    : { peer: io.peer, mirrorAppliedSec: io.probeMirrorAppliedSec(io.peer ?? undefined), remoteProbe: io.probeRemote(io.peer ?? undefined), rejected: [], summary: io.peer ?? 'none (rejected: no standby declared)' };
+  const applied = selection.mirrorAppliedSec;
   const lagMin = applied === null ? null : Math.max(0, Math.floor((nowMs / 1000 - applied) / 60));
   const peer = io.peer ?? '?';
-  const readiness = judgeReadiness({ peer: io.peer, lagMin, mirror: lastMirrorFragment(io.readLedger(), io.peer), remoteProbe: io.probeRemote(),
+  const readiness = judgeReadiness({ peer: io.peer, lagMin, mirror: lastMirrorFragment(io.readLedger(), io.peer, io.mirrorStamp?.(io.peer ?? undefined)), remoteProbe: io.probeRemote(),
     lastDrillOkMs: lastOkDrillMs(io.readDrillLedger(), io.peer), nowMs }, policy);
   const prior = io.readState();
   const lag = lagAlertDecision(lagMin, prior, nowMs, policy);
@@ -191,7 +263,7 @@ export function runReadinessTick(io: HqReadinessIo, policy: HqReadinessPolicy, n
   if (lag.action === 'alert') io.mail(`hq-standby:lag:${ts}`, `[hq-backup ❌] ready lag · ${peer} 거울 지연 ${lagText}분(문턱 ${policy.lagWarnMin}분) · 원인 먼저: 원장 마지막 mirror= 줄`);
   if (lag.action === 'recover') io.mail(`hq-standby:lag-recover:${ts}`, `[hq-backup ✅] ${peer} 거울 지연 회복 ${lagText}분`);
   if (lag.state !== prior) io.writeState(lag.state);
-  const record: HqReadinessRecord = { at: now.toISOString(), peer: io.peer, line: readiness.line, verdict: readiness.verdict, red: readiness.red, lagMin };
+  const record: HqReadinessRecord = { at: now.toISOString(), peer: selection.peer, line: readiness.line, verdict: readiness.verdict, red: readiness.red, lagMin };
   io.writeReady(record);
   let incident: HqIncidentOutcome;
   if (readiness.red.length) {
@@ -235,32 +307,23 @@ export interface StandbySelection {
   readonly rejected: readonly StandbyCandidateRejection[];
 }
 
-/** Pick the first candidate standby that answers and holds a valid applied mirror; record why earlier ones were passed over. */
-export function selectStandby(
-  candidates: readonly string[],
-  probe: (peer: string) => StandbyMirrorProbe,
-): StandbySelection {
-  const rejected: StandbyCandidateRejection[] = [];
-  for (const peer of candidates) {
-    const res = probe(peer);
-    if (res.status === 'ok' && typeof res.appliedSec === 'number' && Number.isFinite(res.appliedSec) && res.appliedSec > 0) {
-      return { selected: peer, appliedSec: res.appliedSec, rejected };
-    }
-    rejected.push({ peer, reason: res.status === 'no-answer' ? 'no-answer' : 'no-mirror' });
-  }
-  return { selected: null, appliedSec: null, rejected };
-}
-
 /** The drill's ports: promote = run the switch sim in a test universe on the standby (ssh) · back = the return leg. */
 export interface HqDrillIo {
+  /** Selected standby for legacy single-peer callers. */
   readonly peer: string | null;
+  /** Optional remote probes retained for legacy live-drill callers. */
+  probeMirrorAppliedSec?(peer?: string): number | null;
+  probeRemote?(peer?: string): string | null;
   /** Optional multi-standby selection (when omitted, `peer` is used directly). */
   selectStandby?(): StandbySelection;
   readonly selectionDetail?: string;
+  /** Legacy selection observations retained for the minute drill's recheck receipt. */
+  readonly selectionChecks?: readonly string[];
   /** Run the switch simulation on the standby; its stdout ⊕ stderr. Never runs in tests (seam). */
   promote(peer?: string | null): string;
-  /** The return leg: back up the universe's mail ledger, count its `[HQ-SIM]` rows here, release the lease, remove the universe. */
-  back(universe: string, peer?: string | null): number | null;
+  /** The return leg: back up the universe's mail ledger, count its `[HQ-SIM]` rows here, release the lease, remove the universe.
+   *  A text = why there is no count (the drill row carries it). */
+  back(universe: string, peer?: string | null): number | string | null;
   /** Monotonic-ish clock in ms (promote/return timing). */
   clockMs(): number;
   appendDrill(row: string): void;
@@ -278,7 +341,8 @@ export interface HqDrillParsed {
 
 /** The switch sim's output → the fields the drill verdict reads (same patterns as the shell). */
 export function parseDrillOutput(out: string, peer: string | null): HqDrillParsed {
-  const universe = /universe=(\/tmp\/hqsim-[A-Za-z0-9]*)/u.exec(out)?.[1] ?? null;
+  // One line of the sim carries several «name=value» fields («universe=/tmp/hqsim-XXXX mirror_age=8m»): a value ends at the blank.
+  const universe = /(?:^|\s)universe=(\S+)/u.exec(out)?.[1] ?? null;
   const w = /3 msg post\+readback *rc=([0-9]*) found=([0-9]*)/u.exec(out);
   const leaseLines = peer ? out.split('\n').filter(l => l.includes(`holder ${peer}`)).length : 0;
   const checklist = /4 checklist status *(.*)/u.exec(out)?.[1] ?? null;
@@ -327,19 +391,22 @@ export function runDrill(io: HqDrillIo, now: Date): HqDrillResult {
   const out = io.promote(targetPeer);
   const p1 = io.clockMs();
   const parsed = parseDrillOutput(out, targetPeer);
-  const returnRows = parsed.universe ? (io.back(parsed.universe, targetPeer) ?? 0) : 0;
+  const back = parsed.universe ? io.back(parsed.universe, targetPeer) : 'not started: the takeover named no test world';
+  const returnRows = typeof back === 'number' ? back : 0;
+  // 12-31: eight drills whose way back never started said only «return=0s».
+  const wayBack = typeof back === 'string' ? back : back === null ? 'no count came back' : back < 1 ? 'the mail written there is not in the copy' : null;
   const p2 = io.clockMs();
-  const ok = parsed.write === '0 1' && parsed.leaseLines >= 1 && returnRows >= 1 && !!parsed.checklist;
+  const ok = !!targetPeer && parsed.write === '0 1' && parsed.leaseLines >= 1 && returnRows >= 1 && !!parsed.checklist;
   const result = ok ? 'OK' : 'FAIL';
   const promoteS = Math.round((p1 - p0) / 1000); const returnS = Math.round((p2 - p1) / 1000);
-  const baseDetail = `mirror_age=${parsed.mirrorAge ?? '?'}m write=${parsed.write ?? '?'} lease=${parsed.leaseLines} return_rows=${returnRows} checklist=${parsed.checklist ?? '?'}`;
+  const baseDetail = `mirror_age=${parsed.mirrorAge ?? '?'}m write=${parsed.write ?? '?'} lease=${parsed.leaseLines} return_rows=${returnRows} checklist=${parsed.checklist ?? '?'}${wayBack ? ` way_back=«${wayBack}»` : ''}`;
   const prefix = selection
     ? [`standby=${targetPeer}`, ...(selection.rejected.length ? [`skipped=${selection.rejected.map(r => `${r.peer}:${r.reason}`).join(',')}`] : [])].join(' ') + ' '
     : '';
   const row = [ts, result, String(promoteS), String(returnS), `${prefix}${baseDetail}${io.selectionDetail ? ` candidates=${io.selectionDetail}` : ''}`].join('\t');
   io.appendDrill(row);
-  io.appendLedger([ts, 'drill', 'drill-switch', result, '0', '-', '-', '-', `promote=${promoteS}s return=${returnS}s`].join('\t'));
-  if (!ok) io.mail(`hq-standby:drill:${ts}`, `[hq-backup ❌] drill drill-switch · 계획 전환 연습 실패 · DRILL.tsv 마지막 줄`);
+  io.appendLedger([ts, 'drill', 'drill-switch', result, '0', '-', '-', '-', `promote=${promoteS}s return=${returnS}s${wayBack ? ` way_back=«${wayBack}»` : ''}`].join('\t'));
+  if (!ok) io.mail(`hq-standby:drill:${ts}`, `[hq-backup ❌] drill drill-switch · 계획 전환 연습 실패 · ${wayBack ? `복귀: ${wayBack} · ` : ''}DRILL.tsv 마지막 줄`);
   return {
     result,
     row,

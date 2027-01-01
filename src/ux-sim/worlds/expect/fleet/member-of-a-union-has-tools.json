@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/MEMBER-OF-A-UNION-HAS-TOOLS": {
+      "expect": "green",
+      "reason": "A member of a union has the tools of a turn, and a union whose members had none is never called done.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

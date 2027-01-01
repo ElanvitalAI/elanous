@@ -16,6 +16,7 @@
  * ⛔ 목록 밖은 «전부» private 에 남는다 — 이 스크립트가 무엇을 «더» 넣는 일은 없다.
  * ⛔ 원천은 `git ls-files`(추적 파일)다 — 작업 트리의 untracked·ignored 는 원리상 안 간다.
  */
+import { holdsShortForm, maskNames, maskShortForms, nameList, scanForNames } from '../src/kit/customer-name-guard/index.js';
 import { scanSecretCanaries, type SecretCanary } from '../src/ux-sim/secret-canary.js';
 import { computeSkillBoundaries, filterFilesBySkillVerdict, type SkillVerdict } from './skill-boundary.js';
 import { spawnSync } from 'node:child_process';
@@ -41,6 +42,10 @@ export interface ExportConfig {
   readonly exclude: readonly string[];
   /** A folder that stays private except the files named. A file added to it later is left out without anyone listing it. */
   readonly keepOnly?: Readonly<Record<string, readonly string[]>>;
+  /** Files that stay private by their name, in any folder, except the ones listed (or named exactly under `include`). */
+  readonly keepNamed?: { readonly names: string; readonly public: readonly string[]; readonly users: readonly string[] };
+  /** New files under `src/rtcu/` or `apps/desktop/` absent from the previous release marker that a human has reviewed for export. */
+  readonly reviewed?: readonly string[];
   readonly replace: Readonly<Record<string, string>>;
   readonly transforms?: readonly ExportTransform[];
   /** `skills/<name>/` 를 스킬 경계 판정(scripts/skill-boundary.ts)으로 거른다 — 손으로 적은 목록 대신 «파생». */
@@ -202,6 +207,55 @@ export function privateIdentifierMarkers(redactions: readonly PrivateRedaction[]
 }
 
 export const DEFAULT_EXPORT_CONFIG = 'release/public-export.yaml';
+export const PREVIOUS_RELEASE_MARKER = 'release/public-export-previous.json';
+export const REVIEW_REQUIRED_PREFIXES = ['src/rtcu/', 'apps/desktop/'] as const;
+
+export interface PreviousReleaseMarker {
+  readonly version?: string;
+  readonly files: readonly string[];
+}
+
+export interface NewPublicExportCandidate {
+  readonly path: string;
+  readonly requiresReview: boolean;
+  readonly reviewed: boolean;
+  readonly exported: boolean;
+}
+
+export function requiresHumanReview(path: string): boolean {
+  return REVIEW_REQUIRED_PREFIXES.some((prefix) => path.startsWith(prefix));
+}
+
+/** Read the previous release file list; returns null only when absent (ENOENT), throwing on any read/parse/schema error. */
+export function readPreviousReleaseMarker(root: string, markerFile = PREVIOUS_RELEASE_MARKER): PreviousReleaseMarker | null {
+  let raw: string;
+  try {
+    raw = readFileSync(join(root, markerFile), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`failed to read previous release marker ${markerFile}: ${message}`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw) as unknown;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`invalid previous release marker ${markerFile}: ${message}`);
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`invalid previous release marker: ${markerFile} must be a JSON object`);
+  }
+  const files = (parsed as { files?: unknown }).files;
+  if (!Array.isArray(files) || files.some((item) => typeof item !== 'string' || item.length === 0)) {
+    throw new Error(`invalid previous release marker: ${markerFile} must contain a string array "files"`);
+  }
+  const version = (parsed as { version?: unknown }).version;
+  if (version !== undefined && typeof version !== 'string') {
+    throw new Error(`invalid previous release marker: ${markerFile} "version" must be a string`);
+  }
+  return { ...(version !== undefined ? { version } : {}), files };
+}
 
 /** 매니페스트 하나 = 내보내기 대상 하나(공개 코어 · 앱 · …). `transformsFrom` 은 다른 매니페스트의
  *  변환 규칙을 «그대로» 쓴다 — 규칙을 두 벌 적으면 한쪽만 늙는다. */
@@ -213,6 +267,8 @@ export function loadExportConfig(root: string, file = DEFAULT_EXPORT_CONFIG): Ex
     exclude: raw?.exclude ?? [],
     replace: raw?.replace ?? {},
     ...(raw?.keepOnly ? { keepOnly: raw.keepOnly } : {}),
+    ...(raw?.keepNamed ? { keepNamed: { names: raw.keepNamed.names, public: raw.keepNamed.public ?? [], users: raw.keepNamed.users ?? [] } } : {}),
+    ...(raw?.reviewed ? { reviewed: raw.reviewed } : {}),
     transforms: [...inherited, ...(raw?.transforms ?? [])],
     ...(raw?.skills === 'core' || raw?.skills === 'addon' ? { skills: raw.skills } : {}),
   };
@@ -225,12 +281,39 @@ function glob(pattern: string): Bun.Glob {
   if (!compiled) { compiled = new Bun.Glob(pattern); GLOBS.set(pattern, compiled); }
   return compiled;
 }
+const MATCHERS = new WeakMap<readonly string[], { literals: Set<string>; globs: Bun.Glob[] }>();
+function compileMatcher(patterns: readonly string[]): { literals: Set<string>; globs: Bun.Glob[] } {
+  let m = MATCHERS.get(patterns);
+  if (!m) {
+    const literals = new Set<string>();
+    const globs: Bun.Glob[] = [];
+    for (const pattern of patterns) {
+      if (!/[!?*[\]{}\\]/.test(pattern)) literals.add(pattern);
+      else globs.push(glob(pattern));
+    }
+    m = { literals, globs };
+    MATCHERS.set(patterns, m);
+  }
+  return m;
+}
 function matches(path: string, patterns: readonly string[]): boolean {
-  return patterns.some((pattern) => glob(pattern).match(path));
+  const { literals, globs } = compileMatcher(patterns);
+  return literals.has(path) || globs.some((g) => g.match(path));
 }
 
-/** True for a file of a `keepOnly` folder that is not one of the named ones. */
+const NAMED = new WeakMap<object, { names: RegExp; listed: Set<string> }>();
+/** The `keepNamed` rule, read once for each list. */
+export function namedRule(config: ExportConfig): { names: RegExp; listed: Set<string> } | null {
+  if (!config.keepNamed) return null;
+  let rule = NAMED.get(config);
+  if (!rule) { rule = { names: new RegExp(config.keepNamed.names, 'i'), listed: new Set([...config.keepNamed.public, ...config.include]) }; NAMED.set(config, rule); }
+  return rule;
+}
+
+/** True for a file of a `keepOnly` folder that is not one of the named ones, and for a `keepNamed` file without a line. */
 export function heldBack(path: string, config: ExportConfig): boolean {
+  const named = namedRule(config);
+  if (named && named.names.test(path) && !named.listed.has(path)) return true;
   return Object.entries(config.keepOnly ?? {}).some(([folder, kept]) =>
     path.startsWith(`${folder}/`) && !kept.includes(path.slice(folder.length + 1)));
 }
@@ -255,7 +338,7 @@ function importTargets(file: string, text: string, known: (path: string) => bool
 
 /** Published code that imports a held-back file with no stand-in: the public copy would not open. */
 export function heldBackImports(contents: ReadonlyMap<string, string>, tracked: readonly string[], config: ExportConfig): string[] {
-  if (!config.keepOnly) return [];
+  if (!config.keepOnly && !config.keepNamed) return [];
   const all = new Set(tracked);
   const found: string[] = [];
   for (const [file, text] of contents) {
@@ -270,10 +353,23 @@ export function heldBackImports(contents: ReadonlyMap<string, string>, tracked: 
 /** 추적 파일 중 include 에 걸리고 exclude 에 안 걸리는 것. replace 의 «대상» 경로는 원본판을 빼고 공개판으로 바꾼다. */
 type PrivateImportExclusion = { readonly file: string; readonly imports: readonly string[] };
 
-function selectExportFilesWithReport(tracked: readonly string[], config: ExportConfig, root?: string): { files: string[]; excludedByPrivateImport: PrivateImportExclusion[] } {
+function selectExportFilesWithReport(tracked: readonly string[], config: ExportConfig, root?: string): { files: string[]; excludedByPrivateImport: PrivateImportExclusion[]; newCandidates: NewPublicExportCandidate[]; previousVersion: string | null } {
   const replaced = new Set(Object.keys(config.replace));
   const selected = new Set(tracked.filter((path) => matches(path, config.include) && !matches(path, config.exclude) && !heldBack(path, config) && !replaced.has(path)));
-  if (!root) return { files: [...selected], excludedByPrivateImport: [] };
+  if (!root) return { files: [...selected], excludedByPrivateImport: [], newCandidates: [], previousVersion: null };
+  const previous = readPreviousReleaseMarker(root);
+  const draftCandidates: Array<{ path: string; requiresReview: boolean; reviewed: boolean }> = [];
+  if (previous) {
+    const previousSet = new Set(previous.files);
+    const reviewedPatterns = config.reviewed ?? [];
+    for (const path of selected) {
+      if (previousSet.has(path)) continue;
+      const needsReview = requiresHumanReview(path);
+      const isReviewed = needsReview ? matches(path, reviewedPatterns) : true;
+      draftCandidates.push({ path, requiresReview: needsReview, reviewed: isReviewed });
+      if (needsReview && !isReviewed) selected.delete(path);
+    }
+  }
   const all = new Set(tracked);
   const explicit = new Set(config.include.filter((path) => !/[?*\[\]{}]/.test(path)));
   const checking = (path: string): boolean => /\.(?:test|spec)\.[cm]?[jt]sx?$/.test(path)
@@ -301,14 +397,26 @@ function selectExportFilesWithReport(tracked: readonly string[], config: ExportC
       excludedByPrivateImport.push({ file, imports: privateTargets });
       const scene = /\.test\.[cm]?[jt]sx?$/.test(file) ? null : /^src\/ux-sim\/sim-world\/([^/]+)\/(.+?)\.[cm]?[jt]sx?$/.exec(file);
       if (scene) {
-        for (const companion of [`src/ux-sim/worlds/packs/${scene[1]}/${scene[2]}.yaml`, `src/ux-sim/worlds/expect/${scene[1]}/${scene[2]}.json`, `src/ux-sim/sim-world/${scene[1]}/${scene[2]}.sim.test.ts`]) {
+        for (const companion of [`src/ux-sim/worlds/packs/${scene[1]}/${scene[2]}.yaml`, `src/ux-sim/worlds/expect/${scene[1]}/${scene[2]}.json`, `src/ux-sim/sim-world/${scene[1]}/${scene[2]}.test.ts`, `src/ux-sim/sim-world/${scene[1]}/${scene[2]}.sim.test.ts`]) {
           if (!explicit.has(companion) && selected.delete(companion)) excludedByPrivateImport.push({ file: companion, imports: privateTargets });
         }
       }
       changed = true;
     }
   }
-  return { files: tracked.filter((path) => selected.has(path)), excludedByPrivateImport };
+  return {
+    files: tracked.filter((path) => selected.has(path)),
+    excludedByPrivateImport,
+    newCandidates: draftCandidates.map((entry) => ({ ...entry, exported: selected.has(entry.path) })),
+    previousVersion: previous?.version ?? null,
+  };
+}
+
+export function inspectPublicExportCandidates(root: string, configFile = DEFAULT_EXPORT_CONFIG): { files: string[]; newCandidates: NewPublicExportCandidate[]; previousVersion: string | null } {
+  const config = loadExportConfig(root, configFile);
+  const tracked = trackedFiles(root);
+  const { files, newCandidates, previousVersion } = selectExportFilesWithReport(tracked, config, root);
+  return { files, newCandidates, previousVersion };
 }
 
 export function selectExportFiles(tracked: readonly string[], config: ExportConfig, root?: string): string[] {
@@ -446,6 +554,24 @@ function namesRealDoc(line: string, realDocNames: ReadonlySet<string>): boolean 
     if (realDocNames.has(token) || realDocNames.has(`${token}.md`)) return true;
   }
   return false;
+}
+
+/** The list of customer names, kept outside git: the same file the landing line reads. */
+export function customerNamesPath(): string {
+  return join(process.env.ELANOUS_STATE_DIR?.trim() || join(homedir(), '.elanous'), 'land-graph', 'customer-names.txt');
+}
+/** The files that carry a listed customer name, in their path or their text. The name itself is never repeated. A list that was here and is gone
+ *  is «not looked», so the whole copy stops (`gone`); a check of a few files goes on and says so. The short forms count for the whole copy only. */
+export function customerNameLeaks(files: readonly string[], contents: ReadonlyMap<string, string>, listPath = customerNamesPath(), whole = true): { hits: LeakHit[]; gone: boolean; hide: (text: string) => string } {
+  const list = nameList(listPath, () => {});
+  if (list.state !== 'read') return { hits: [], gone: list.state === 'lost', hide: text => text };
+  const hide = (text: string): string => maskShortForms(maskNames(text, list.names), whole ? list.short : []);
+  const short = whole ? list.short.flatMap((forms, k) => forms.map(form => ({ form, label: `customer #${k + 1} (short form)` }))) : [];
+  return { gone: false, hide, hits: files.flatMap(file => {
+    const text = { title: file, added: [`+ ${contents.get(file) ?? ''}`] }, named = scanForNames(text, list.names).map(hit => hit.label);
+    const shortly = [...new Set(short.filter(({ form }) => holdsShortForm(file, form) || holdsShortForm(contents.get(file) ?? '', form)).map(({ label }) => label))];
+    return [...named, ...shortly].map(label => ({ marker: 'customer-name', file: hide(file), line: 0, text: label }));
+  }) };
 }
 
 export function scanLeaks(root: string, files: readonly string[], markers = LEAK_MARKERS, contents?: ReadonlyMap<string, string>, realDocNames?: ReadonlySet<string>): LeakHit[] {
@@ -654,8 +780,12 @@ export function run(argv: readonly string[], root = resolve(import.meta.dir, '..
     files = filterFilesBySkillVerdict(files, boundary, config.skills);
   }
   if (argv.includes('--list')) {
-    if (json) console.log(JSON.stringify({ count: files.length, files }));
-    else { for (const f of files) console.log(f); console.error(`${files.length} files`); }
+    if (json) console.log(JSON.stringify({ count: files.length, files, ...(selection.previousVersion !== null || selection.newCandidates.length ? { newFiles: selection.newCandidates } : {}) }));
+    else {
+      for (const f of files) console.log(f);
+      for (const entry of selection.newCandidates) console.error(`new-public-file: ${entry.path} (${entry.exported ? 'exported' : 'unreviewed-excluded'})`);
+      console.error(`${files.length} files`);
+    }
     return 0;
   }
   if (out && existsSync(join(resolve(out), '.git'))) { console.error(`⛔ refusing to write into a git checkout: ${resolve(out)}`); return 2; }
@@ -688,6 +818,8 @@ export function run(argv: readonly string[], root = resolve(import.meta.dir, '..
       const left = tracked.filter((file) => file.startsWith(`${folder}/`) && heldBack(file, config)).length;
       console.error(`kept private: ${left} files of ${folder}/`);
     }
+    const named = namedRule(config);
+    if (named) console.error(`kept private by name: ${tracked.filter((file) => named.names.test(file) && matches(file, config.include) && !matches(file, config.exclude) && heldBack(file, config) && !(file in config.replace)).length} studio files`);
     const scanned = files.filter(inScope);
     const runtimeScanFiles = scopedTo ? scanned : files;
     const realDocs = privateDocNames(tracked, files);
@@ -723,11 +855,16 @@ export function run(argv: readonly string[], root = resolve(import.meta.dir, '..
     const privateRedactions = { table: privateRedactionsPath(), loaded: redactions !== null, entries: redactions?.length ?? 0, files: redacted.files, places: redacted.places };
     if (redactions) console.error(`private redactions: ${redacted.files} files · ${redacted.places} places (${redactions.length} entries · ${privateRedactionsPath()})`);
     if (!redactions) console.error(`${noPrivateList ? '⚠' : '⛔'} 개인 치환표 없음(${privateRedactionsPath()}) — 이름·IP·호스트 같은 개인 식별자를 «못 봤다»${noPrivateList ? ' (--no-private-list)' : ' · rc=1 · 넘기려면 --no-private-list'}`);
+    const customers = customerNameLeaks([...new Set([...scanned, ...Object.keys(config.replace).filter(file => transformed.contents.has(file))])], transformed.contents, customerNamesPath(), scope.mode === 'all');
+    if (customers.gone) console.error(`${scope.mode === 'all' ? '⛔ Nothing goes public' : '⚠ Not looked for customer names'}: the list of customer names was here and is gone, with its last good copy. Put it back at ${customerNamesPath()}`);
     for (const count of transformed.counts) {
       console.error(`transform ${count.id}: ${count.files} files · ${count.places} places`);
       if (count.places === 0) console.error(`⚠ transform ${count.id} changed nothing`);
     }
-    if (out) {
+    // A copy with a customer's name in it, or one that nobody looked through, is not written at all: a folder that is there gets used.
+    const held = customers.gone || customers.hits.length > 0;
+    if (out && held) console.error(`⛔ nothing written to ${resolve(out)}`);
+    if (out && !held) {
       const target = resolve(out);
       for (const file of files) {
         mkdirSync(dirname(join(target, file)), { recursive: true });
@@ -754,10 +891,12 @@ export function run(argv: readonly string[], root = resolve(import.meta.dir, '..
       ...canaryScan.matches.map((match) => ({ marker: 'secret-canary', file: redactCanariesFromDiagnostic(match.path, activeCanaries), line: 0, text: `secret canary detected (${match.encoding})` })),
       ...(redactions ? scanLeaks(root, scanned, privateIdentifierMarkers(redactions), transformed.contents, realDocs) : []),
       ...(!redactions && !noPrivateList ? [{ marker: 'private-identifiers-unchecked', file: privateRedactionsPath(), line: 0, text: 'private redaction list missing' }] : []),
+      ...customers.hits,
+      ...(customers.gone && scope.mode === 'all' ? [{ marker: 'customer-names-unchecked', file: 'customer-names.txt', line: 0, text: 'the list of customer names is gone' }] : []),
     ].map((hit) => ({
       ...hit,
-      file: redactCanariesFromDiagnostic(hit.file, activeCanaries),
-      text: redactCanariesFromDiagnostic(hit.text, activeCanaries),
+      file: customers.hide(redactCanariesFromDiagnostic(hit.file, activeCanaries)),
+      text: customers.hide(redactCanariesFromDiagnostic(hit.text, activeCanaries)),
     }));
     const { leaks: hits, codeLiterals } = splitCodeLiteralCeoMarks(scanned, transformed.contents, rawHits);
     const advisory = scanRuntimePaths(root, files, tracked, transformed.contents, runtimeScanFiles)

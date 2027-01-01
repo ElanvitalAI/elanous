@@ -1,0 +1,6 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: A-BUILT-COPY-HOLDS-NO-LOGIN
+    module: src/ux-sim/sim-world/fleet/A-BUILT-COPY-HOLDS-NO-LOGIN.ts
+    tools: [git]

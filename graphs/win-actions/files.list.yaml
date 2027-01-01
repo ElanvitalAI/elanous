@@ -1,0 +1,5 @@
+name: files.list
+description: List names, sizes and dates in one folder (input path)
+kind: read
+run:
+  ps: scripts/win-actions/files.list.ps1

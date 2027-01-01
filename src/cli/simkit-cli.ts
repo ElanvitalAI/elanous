@@ -71,7 +71,7 @@ export async function runSimKitCli(ref: string | undefined, opts: SimKitRunCliOp
   try {
     const { parseSeeds, runSimKit } = await import('../ux-sim/simkit/run.js');
     const { formatSimKitReceipt } = await import('../ux-sim/simkit/receipt.js');
-    const { onlyToolsMissing, TOOL_MISSING, TOOL_MISSING_EXIT } = await import('../ux-sim/sim-world/scene-tools.js');
+    const { NEEDS_DATABASE, NO_TYPE_ROOM, onlyToolsMissing, TOOL_MISSING, TOOL_MISSING_EXIT } = await import('../ux-sim/sim-world/scene-tools.js');
     const engine = engineOf(opts.engine);
     const pr = positiveInt(opts.pr, '--pr');
     const parallel = positiveInt(opts.parallel, '--parallel');
@@ -80,9 +80,14 @@ export async function runSimKitCli(ref: string | undefined, opts: SimKitRunCliOp
       ...(opts.json ? {} : { onRow: (row) => console.error(`${row.status.toUpperCase()} ${row.scene} seed ${row.seed} ${Object.entries(row.verdicts).map(([e, v]) => `${e}=${v}`).join(' ')} ${row.wallMs}ms${row.firstDiff ? ` · ${row.firstDiff}` : ''}`) }) });
     if (opts.json) console.log(JSON.stringify({ ...result.receipt, receiptPath: result.receiptPath }));
     else console.log(`${formatSimKitReceipt(result.receipt)}\n  receipt ${result.receiptPath ?? '(none — setup failed)'}`);
-    if (result.receipt.verdict === 'red') {
+    if (result.receipt.verdict === 'not-measured') {
+      // the exit that sends the run to another server; 2 stays «refused»
+      console.error(`UNMEASURED: ${NO_TYPE_ROOM} · ${ref}`);
+      process.exitCode = TOOL_MISSING_EXIT;
+    } else if (result.receipt.verdict === 'red') {
       const tools = onlyToolsMissing(result.receipt.runs);
-      if (tools) console.error(`UNMEASURED ${ref} · ${TOOL_MISSING}${tools}`);
+      if (tools === NEEDS_DATABASE) console.error(`UNMEASURED: ${NEEDS_DATABASE} · ${ref}`);
+      else if (tools) console.error(`UNMEASURED ${ref} · ${TOOL_MISSING}${tools}`);
       process.exitCode = tools ? TOOL_MISSING_EXIT : 1;
     }
   } catch (error) {

@@ -11,8 +11,8 @@
 // 세 얼굴: 관측 = recorder `kernel.scene-children-reaped` ⊕ ledger dir `<tmp>/elanous-sim-children/<runner pid>/<pgid>` ·
 //          판단 근거 = registered pgid (never a name match) · 수복과 인계 = SIGTERM group → 2 s → SIGKILL group;
 //          anything still missed is GUARDIAN-ORPHAN-SWEEP's (ppid 1 · sim path · age) job.
-import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -105,4 +105,30 @@ export function reapSceneChildren(): number[] {
   const reaped = reapGroups(names.map(Number).filter((n) => Number.isInteger(n) && n > 1));
   for (const n of names) rmSync(join(dir, n), { force: true });
   return reaped;
+}
+
+/** Live programs whose state folder is `folder` or lies in it, whoever started them (own programs only: others do not show their environment). */
+export function programsWithStateIn(folder: string): number[] {
+  const inside = (dir: string | undefined): boolean => dir === folder || dir?.startsWith(`${folder}/`) === true;
+  const key = 'ELANOUS_STATE_DIR=';
+  if (process.platform === 'linux') return readdirSync('/proc').filter(n => /^\d+$/u.test(n) && Number(n) !== process.pid).filter(n => {
+    try { return inside(readFileSync(`/proc/${n}/environ`, 'utf8').split('\0').find(v => v.startsWith(key))?.slice(key.length)); } catch { return false; }
+  }).map(Number);
+  const ps = spawnSync('ps', ['-axww', '-E', '-o', 'pid=,command='], { encoding: 'utf8', maxBuffer: 256 * 2 ** 20 });
+  if (ps.status !== 0) throw new Error('the running programs could not be read');
+  return ps.stdout.split('\n').filter(l => l.includes(` ${key}${folder}/`) || l.includes(` ${key}${folder} `) || l.endsWith(` ${key}${folder}`))
+    .map(l => Number(l.trim().split(/\s/u)[0])).filter(pid => pid !== process.pid);
+}
+
+/** End every program whose state folder lies in `folder`, for a scene that forgot what it started. One that brings up another is looked at again. */
+export function endProgramsWithStateIn(folder: string): number {
+  const ended = new Set<number>();
+  const signal = (pids: readonly number[], sig: NodeJS.Signals): void => { for (const pid of pids) { ended.add(pid); try { process.kill(pid, sig); } catch { /* gone */ } } };
+  let left = programsWithStateIn(folder);
+  signal(left, 'SIGTERM');
+  const end = Date.now() + 2_000; // not-policy: the grace of reapGroups above
+  while (left.length > 0 && Date.now() < end) { pause(50); left = programsWithStateIn(folder); }
+  for (let i = 0; left.length > 0 && i < 20; i++) { signal(left, 'SIGKILL'); pause(50); left = programsWithStateIn(folder); } // not-policy: one second of looking again
+  if (left.length > 0) throw new Error(`${left.length} program(s) of the scene could not be ended`);
+  return ended.size;
 }

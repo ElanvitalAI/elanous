@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-DSP-ACTS-ON-REAL-HANDS-SUPERVISORS-PROOF, module: src/ux-sim/sim-world/supervisors/dsp-acts-on-real-hands.ts }

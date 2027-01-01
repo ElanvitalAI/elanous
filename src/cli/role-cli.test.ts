@@ -80,7 +80,7 @@ test('bucket precedence and missing configuration fail closed with exit 2', asyn
     }, true);
     expect(missing.code).toBe(2);
     expect(missing.output[0]).toContain('roles.bucket');
-    expect(missing.output[0]).not.toContain('pearlplaygroud');
+    expect(missing.output[0]).not.toContain('example-project');
     const claim = await invoke('node', ['claim'], memory(), {}, true);
     expect(claim.code).toBe(2);
     expect(claim.errors[0]).toContain('roles.bucket');

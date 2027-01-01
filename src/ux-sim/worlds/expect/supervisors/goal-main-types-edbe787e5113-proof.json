@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-EDBE787E5113-PROOF": {
+      "expect": "green",
+      "reason": "The desktop scene exercises the live project turn path and typechecks the reported source file.",
+      "greenSince": "2027-01-01",
+      "productFiles": [
+        "apps/pwa/src/lib/desktop-home.ts"
+      ]
+    }
+  }
+}

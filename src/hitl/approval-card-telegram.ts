@@ -1,8 +1,9 @@
 // APPROVAL-ONE-CARD-MANY-SURFACES — the Telegram surface of an approval card. The Nexus HITL bot posts each new card of this
 // host (`<state>/hitl/cards`) to the owner chat with Approve/Reject buttons; a tap answers the card through the same single
 // answer door as the desktop and the TUI (FileApprovalCardStore.answer · surface «telegram»). The human attestation is the
-// owner chat: a tap from any other chat is refused. When the card is answered or closed anywhere, the message loses its
-// buttons and says where — one card, closed everywhere. Event driven (fs.watch on the card directory), no poller.
+// owner chat: a tap from any other chat is refused. When the card is answered or closed anywhere, or its waiting time
+// is over, the message loses its buttons and says so — one card, closed everywhere. Event driven (fs.watch on the card directory and one timer
+// for the end of each card), no poller.
 import { readdirSync } from 'node:fs';
 import { liveWatch, type LiveWatcher } from '../util/live-watch.js';
 import type { TelegramBot, TgCallbackQuery } from '../telegram.js';
@@ -16,6 +17,9 @@ export function parseCardCallback(data: string): { readonly approvalId: string; 
   if (decision !== 'yes' && decision !== 'no') return null;
   return { approvalId, approved: decision === 'yes' };
 }
+
+/** What the message of a card says when nobody answered in time. */
+export const EXPIRED_LINE = 'Expired — the waiting time is over';
 
 /** Where a settled card was answered, as one line for the message and the tap toast. */
 export function settledLine(record: CardAnswerRecord): string {
@@ -44,6 +48,8 @@ export interface TelegramCardRelayOpts {
   /** The card directory to watch; omitted = no watcher (tests call `cardOpened` / `cardSettled`). */
   readonly dir?: string;
   readonly now?: () => number;
+  /** Run once after `ms`; returns how to call it off. */
+  readonly after?: (ms: number, run: () => void) => () => void;
   readonly log?: (msg: string) => void;
 }
 
@@ -58,8 +64,10 @@ export interface TelegramCardRelay {
 export function createTelegramCardRelay(opts: TelegramCardRelayOpts): TelegramCardRelay {
   const now = opts.now ?? Date.now;
   const log = opts.log ?? (() => undefined);
+  const after = opts.after ?? ((ms: number, run: () => void) => { const timer = setTimeout(run, ms); timer.unref?.(); return () => clearTimeout(timer); });
   const posted = new Map<string, number | undefined>();
   const settled = new Set<string>();
+  const ends = new Map<string, () => void>();
 
   const cardSettled = async (approvalId: string): Promise<void> => {
     if (settled.has(approvalId) || !posted.has(approvalId)) return;
@@ -68,9 +76,24 @@ export function createTelegramCardRelay(opts: TelegramCardRelayOpts): TelegramCa
     // While the post is in flight there is no message id yet: cardOpened re-checks once the post returns.
     const messageId = posted.get(approvalId);
     if (messageId === undefined) return;
+    await finish(approvalId, messageId, settledLine(record));
+  };
+
+  const finish = async (approvalId: string, messageId: number, line: string): Promise<void> => {
     settled.add(approvalId);
-    try { await opts.bot.editMessageText(opts.chatId, messageId, settledLine(record)); } catch { /* message gone */ }
+    ends.get(approvalId)?.(); ends.delete(approvalId);
+    try { await opts.bot.editMessageText(opts.chatId, messageId, line); } catch { /* message gone */ }
     try { await opts.bot.clearMessageReplyMarkup(opts.chatId, messageId); } catch { /* message gone */ }
+  };
+
+  /** Nobody answered in time: the store refuses every later answer, so the message must not offer one. An answer that came first wins. */
+  const cardExpires = async (card: ApprovalCard): Promise<void> => {
+    ends.get(card.approvalId)?.(); ends.delete(card.approvalId);
+    await cardSettled(card.approvalId);
+    const messageId = posted.get(card.approvalId);
+    if (settled.has(card.approvalId) || messageId === undefined) return;
+    if (now() >= card.expiresAt) return finish(card.approvalId, messageId, EXPIRED_LINE);
+    ends.set(card.approvalId, after(card.expiresAt - now(), () => { void cardExpires(card); }));
   };
 
   const unsubscribe = opts.bot.onCallbackQuery(async (q) => {
@@ -79,6 +102,7 @@ export function createTelegramCardRelay(opts: TelegramCardRelayOpts): TelegramCa
     try { await opts.bot.answerCallbackQuery(q.id, { text: toast }); } catch { /* toast is best effort */ }
     const parsed = parseCardCallback(q.data);
     if (parsed && outcome && (outcome.accepted || outcome.record)) await cardSettled(parsed.approvalId);
+    else if (parsed && outcome && !outcome.accepted && outcome.reason === 'expired') { const card = opts.store.card(parsed.approvalId); if (card) await cardExpires(card); }
   });
 
   const cardOpened = async (card: ApprovalCard): Promise<void> => {
@@ -93,8 +117,8 @@ export function createTelegramCardRelay(opts: TelegramCardRelayOpts): TelegramCa
       ]]);
       posted.set(card.approvalId, sent?.messageId);
     } catch (error) { log(`card post failed ${card.approvalId}: ${error instanceof Error ? error.message : String(error)}`); }
-    // A card answered while the post was in flight closes right away.
-    await cardSettled(card.approvalId);
+    // A card answered or expired while the post was in flight closes right away.
+    await cardExpires(card);
   };
 
   let watcher: LiveWatcher | undefined;
@@ -120,6 +144,6 @@ export function createTelegramCardRelay(opts: TelegramCardRelayOpts): TelegramCa
   return {
     cardOpened,
     cardSettled,
-    stop: () => { try { watcher?.close(); } catch { /* closed */ } unsubscribe(); },
+    stop: () => { for (const off of ends.values()) off(); ends.clear(); try { watcher?.close(); } catch { /* closed */ } unsubscribe(); },
   };
 }

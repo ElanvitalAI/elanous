@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-DAY-RUNS-WITHOUT-A-PERSON": {
+      "expect": "green",
+      "greenSince": "GUEST-DAY-RUNS-WITHOUT-A-PERSON",
+      "reason": "Real door, runner and store with simulated time and devices."
+    }
+  }
+}

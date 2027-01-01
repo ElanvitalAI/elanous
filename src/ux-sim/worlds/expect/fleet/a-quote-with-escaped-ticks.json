@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-QUOTE-WITH-ESCAPED-TICKS": {
+      "expect": "green",
+      "reason": "A-QUOTE-WITH-ESCAPED-TICKS: a line quoted with its backticks escaped is the same line; other words are still refused.",
+      "greenSince": "2026-12-28T20:00:00.000Z"
+    }
+  }
+}

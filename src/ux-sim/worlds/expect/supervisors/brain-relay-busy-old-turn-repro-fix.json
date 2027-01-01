@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BRAIN-RELAY-BUSY-OLD-TURN-REPRO-FIX": {
+      "expect": "green",
+      "reason": "The busy old turn completes while the replacement serves a new turn.",
+      "greenSince": "FU-MAIN-C5D22D112D8D5E31AB10-1"
+    }
+  }
+}

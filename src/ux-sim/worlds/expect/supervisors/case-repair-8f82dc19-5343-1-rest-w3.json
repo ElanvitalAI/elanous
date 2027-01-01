@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-8F82DC19-5343-1-REST-W3": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "A missing or unreadable end leaves its cut cause unknown while observed causes remain in the repair report."
+    }
+  }
+}

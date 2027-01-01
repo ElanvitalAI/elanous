@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/RULE-WORK-KNOWS-WHAT-WAITS-FOR-ME-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Partial: after approval the empty decision data carries an explicit instruction to answer exactly 없어요; the work's output and read-only enforcement remain unproved."
+    }
+  }
+}

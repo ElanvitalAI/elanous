@@ -29,9 +29,14 @@ export interface ElanLedgerReading {
   readonly address: string;
   readonly kind: 'loop' | 'organ';
   readonly retired: boolean;
+  /** Effective operator level; null means it could not be read. Undefined is a legacy synthetic reading. */
+  readonly level?: 'live' | 'L1' | 'shadow' | 'off' | null;
   readonly lastTickAt: string | null;
   /** counts inside the window · null = not read («?») */
   readonly ticks: number | null;
+  /** For a retired home, confirmed ticks of its old address and ticks with no writer, within the window. */
+  readonly retiredOwnedTicks?: number;
+  readonly unknownWriterTicks?: number;
   readonly actions: number | null;
   readonly breachTicks: number | null;
   readonly breachZeroTicks: number | null;
@@ -64,13 +69,15 @@ export function detectLive(readings: readonly ElanLedgerReading[], ctx: LiveCont
   for (const r of readings) {
     const who = r.address;
     // 좀비 — retired beside it and still ticking
-    if (r.retired && r.ticks !== null && r.ticks >= L.zombie.minTicks) out.push(f(p, who, 'zombie', r.id, `${r.id}: RETIRED.yaml 인데 창 ${p.windowH}h 안 틱 ${r.ticks}`));
+    const retiredTicks = r.retiredOwnedTicks ?? r.ticks;
+    if (r.retired && retiredTicks !== null && retiredTicks >= L.zombie.minTicks) out.push(f(p, who, 'zombie', r.id, `${r.id}: RETIRED.yaml 인데 창 ${p.windowH}h 안 틱 ${retiredTicks}`));
     // N일 틱 없음 (retired = expected quiet)
-    if (!r.retired && r.lastTickAt) {
+    if (!r.retired && r.level !== 'off' && r.level !== null && r.lastTickAt) {
       const ageD = (nowMs - Date.parse(r.lastTickAt)) / DAY_MS;
       if (ageD >= L.stalled.days) out.push(f(p, who, 'stalled', r.id, `${r.id}: 마지막 틱 ${r.lastTickAt.slice(0, 16)}Z · ${ageD.toFixed(1)}일 ≥ ${L.stalled.days}일`));
     }
-    if (!r.retired && r.ticks !== null && r.actions !== null && r.ticks >= L.tickNoAction.minTicks && r.actions === 0) {
+    if (!r.retired && r.ticks !== null && r.actions !== null && r.ticks >= L.tickNoAction.minTicks && r.actions === 0
+      && r.breachZeroTicks !== null && r.breachZeroTicks > 0) {
       out.push(f(p, who, 'tick-no-action', r.id, `${r.id}: 창 안 틱 ${r.ticks} · 행동 행 0`));
     }
     if (!r.retired && r.breachTicks !== null && r.breachZeroTicks !== null && r.breachZeroTicks >= L.breachNoAction.minTicks
@@ -170,7 +177,7 @@ export function readLoopReading(home: string, id: string, address: string, retir
   // Appends can carry older timestamps, so a truncated tail cannot prove window coverage.
   if (!read || read.truncated) return { id, address, kind: 'loop', retired, lastTickAt: noLedger ? lastTickAt() : null, ticks: null, actions: null, breachTicks: null, breachZeroTicks: null, rxActors: {}, edges: [], files: jsonlFiles(home), noLedger };
   const act = new Set(p.live.actionKinds);
-  let ticks = 0, actions = 0, breach = 0, breachZero = 0;
+  let ticks = 0, actions = 0, breach = 0, breachZero = 0, retiredOwnedTicks = 0, unknownWriterTicks = 0;
   const from = new Map<string, number>();
   for (const r of rows(read.lines)) {
     const at = observedAt(r.at, nowMs);
@@ -179,18 +186,23 @@ export function readLoopReading(home: string, id: string, address: string, retir
     if (at < since) continue;
     if (r.kind === p.live.tickKind) {
       ticks += 1;
+      if (retired) {
+        const writer = typeof r.extra?.writer === 'string' ? r.extra.writer.trim().toUpperCase() : '';
+        if (!writer) unknownWriterTicks += 1;
+        else if (writer === address.trim().toUpperCase()) retiredOwnedTicks += 1;
+      }
       const why = String(r.why ?? '');
       if (p.live.tickBreach.test(why)) {
         breach += 1;
         const m = p.live.tickActs.exec(why);
-        if (m && Number(m[1]) === 0) breachZero += 1;
+        if (m && Number(m[1]) === 0 && !(typeof r.extra?.noActionReason === 'string' && r.extra.noActionReason.trim())) breachZero += 1;
       }
     } else if (act.has(String(r.kind))) actions += 1;
     const sender = typeof r.extra?.from === 'string' ? r.extra.from.trim().toUpperCase() : '';
     if (r.kind === 'voice' && sender) from.set(sender, (from.get(sender) ?? 0) + 1);
   }
   return {
-    id, address, kind: 'loop', retired, lastTickAt: lastTickAt(), ticks, actions, breachTicks: breach, breachZeroTicks: breachZero, rxActors: {},
+    id, address, kind: 'loop', retired, lastTickAt: lastTickAt(), ticks, ...(retired ? { retiredOwnedTicks, unknownWriterTicks } : {}), actions, breachTicks: breach, breachZeroTicks: breachZero, rxActors: {},
     edges: [...from.entries()].map(([s, k]) => ({ from: s, to: address, n: k })), files: jsonlFiles(home),
   };
 }
@@ -237,11 +249,26 @@ export function readLive(stateRoot: string, repoRoot: string, p: SweepPolicy, no
     try { if (!statSync(home).isDirectory()) continue; } catch { continue; }
     const pkg = join(repoRoot, p.live.paths.loop_packages, id);
     let address = id.toUpperCase();
+    type Level = 'live' | 'L1' | 'shadow' | 'off';
+    const validLevel = (v: unknown): v is Level => v === 'live' || v === 'L1' || v === 'shadow' || v === 'off';
+    let level: Level | null = 'live';
     try {
-      const y = parseYaml(readFileSync(join(pkg, p.live.paths.agent), 'utf8')) as { identity?: { address?: string } } | null;
-      if (typeof y?.identity?.address === 'string' && y.identity.address.trim()) address = y.identity.address.trim().toUpperCase();
-    } catch { /* no card (retired · absorbed) — the id is the address */ }
-    out.push(readLoopReading(home, id, address, existsSync(join(pkg, p.live.paths.retired)), p, now));
+      const y = parseYaml(readFileSync(join(pkg, p.live.paths.agent), 'utf8')) as { identity?: { address?: string }; levels?: { start?: unknown } } | null;
+      if (!y || typeof y !== 'object') throw new Error('invalid agent declaration');
+      if (typeof y.identity?.address === 'string' && y.identity.address.trim()) address = y.identity.address.trim().toUpperCase();
+      if (y.levels?.start !== undefined) level = validLevel(y.levels.start) ? y.levels.start : null;
+    } catch (e) {
+      // Missing legacy cards are normal; an unreadable or broken card is not proof of a level.
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') level = null;
+    }
+    try {
+      const saved = JSON.parse(readFileSync(join(home, 'level.json'), 'utf8')) as { level?: unknown; by?: unknown } | null;
+      if (!saved || !validLevel(saved.level)) level = null;
+      else if (saved.by !== 'default') level = saved.level;
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') level = null;
+    }
+    out.push({ ...readLoopReading(home, id, address, existsSync(join(pkg, p.live.paths.retired)), p, now), level });
   }
   const organs = join(stateRoot, p.live.paths.organ_homes);
   for (const organ of existsSync(organs) ? readdirSync(organs).filter(n => !n.startsWith('_')).sort() : []) {

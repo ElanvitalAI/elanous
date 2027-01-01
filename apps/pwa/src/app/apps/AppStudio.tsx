@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { AppSimLiveView, type AppSimLiveEvent, type AppSimReceipt } from '@/components/apps/AppSimLiveView';
+import { useWords } from '@/lib/screen-words';
 import { useNexusClient } from '@/nexus/hooks/use-nexus-context';
 
 type AppTile = {
@@ -12,7 +13,7 @@ type AppTile = {
   description?: string;
   simulation?: { status?: string; receipt?: string; href?: string; events?: AppSimLiveEvent[]; receipts?: AppSimReceipt[] };
   production?: { status?: string; version?: string; href?: string };
-  lifecycle?: { status?: string; latestReceiptId?: string | null } | null;
+  lifecycle?: { status?: string; currentVersion?: string | null; latestReceiptId?: string | null } | null;
 };
 
 const simulationLabel = (app: AppTile): string => {
@@ -28,6 +29,7 @@ const simulationLabel = (app: AppTile): string => {
 // (DESKTOP-APPS-FIND-RUN · advanced on the desktop).
 export function AppStudio() {
   const { client } = useDaemon();
+  const t = useWords();
   const [apps, setApps] = useState<AppTile[]>([]);
   const [selected, setSelected] = useState<AppTile | null>(null);
   const [state, setState] = useState<'loading' | 'ready' | 'offline'>('loading');
@@ -85,7 +87,9 @@ export function AppStudio() {
                 <div><dt className="font-medium">시뮬레이션</dt><dd className="text-muted-foreground">{simulationLabel(app)}</dd></div>
                 <div><dt className="font-medium">실제 운영</dt><dd className="text-muted-foreground">{app.production?.status === 'live' || app.lifecycle?.status === 'live' ? '정식 운영' : '준비 전'}</dd></div>
               </dl>
+              {app.lifecycle?.status === 'live' && app.lifecycle.currentVersion && <p className="break-all text-xs text-muted-foreground">Live version: {app.lifecycle.currentVersion}</p>}
               {receiptId && <p className="break-all text-xs text-muted-foreground">영수증 ID · {receiptId}</p>}
+              <Link href={`/apps/app?id=${encodeURIComponent(app.slug)}`} className="mr-4 text-sm font-medium text-primary underline-offset-4 hover:underline">{t('App details')}</Link>
               <button type="button" onClick={() => setSelected(app)} className="text-sm font-medium text-primary underline-offset-4 hover:underline">시뮬레이션 보기</button>
             </article>
           </li>;

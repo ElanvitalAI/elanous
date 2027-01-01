@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LIVE-EYES-MEMBER-CREDITS": {
+      "expect": "green",
+      "greenSince": "2026-12-31 CASE-REPAIR-1BCB1B62-19048-1",
+      "reason": "The real live-eyes HTTP boundary reserves each minute before it starts, ends before an unfunded minute, refunds unused seconds after a 10s talk, atomically prevents concurrent overspend, and keeps the house key off the member computer."
+    }
+  }
+}

@@ -5,14 +5,18 @@ import { join } from 'node:path';
 import { createConnection } from 'node:net';
 import { connectHolderElsPty, holderMetaPath, holderSocketPath, loadHolderMeta, spawnHolderDetached } from './holder.js';
 
+// Unix domain socket paths are capped around 103-107 bytes; fall back to /tmp when TMPDIR is long (source: src/els/holder-fail-closed.test.ts).
+const SOCKET_SAFE_TMP = tmpdir().length > 40 ? '/tmp' : tmpdir();
+
 // Real holder process + Unix socket + PTY are the contract under test: a fake socket
 // cannot detect a dropped nonce in argv -> holder-main -> startHolder -> pong.
 test('detached holder propagates nonce to pong and rejects mismatched adapter controls', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'hn-'));
+  const root = mkdtempSync(join(SOCKET_SAFE_TMP, 'hn-'));
   const pane = 'p';
   const nonce = 'generation-real-wire-126294';
+  // Opt out of login-shell env capture so headless/gate hosts without $SHELL do not fail-closed before startHolder (#39645).
   const child = spawnHolderDetached({ stateRoot: root, paneId: pane, cwd: root,
-    title: 'nonce test', command: ['/bin/cat'], generationNonce: nonce });
+    title: 'nonce test', command: ['/bin/cat'], generationNonce: nonce, env: { ELANOUS_SKIP_LOGIN_ENV: '1' } });
   let good: ReturnType<typeof connectHolderElsPty> | undefined;
   let bad: ReturnType<typeof connectHolderElsPty> | undefined;
   try {

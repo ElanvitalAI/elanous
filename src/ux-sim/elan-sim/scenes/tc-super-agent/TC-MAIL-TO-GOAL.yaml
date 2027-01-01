@@ -11,14 +11,14 @@ tick_min: 10
 ticks:
   - mail:
       - { id: 1, from: OP, kind: bulletin, body: "[연방 공보] KPI 착지 10/50h · 초록 2/10h" }
-      - { id: 2, from: BRD, kind: request, body: "ready→claim 경로의 기술적 차단 요인을 확인해 칸으로 고쳐 주세요" }
+      - { id: 2, from: BRD, kind: request, body: "ready→claim 경로의 기술적 차단 요인을 확인해 칸으로 고쳐 주세요", refs: ["incident:landing-audit-door:pregate-head:review-must-open"] }
       - { id: 3, from: TC, kind: reply, body: "[TC 기관 접수] #0 → 처방 원장 행 tc:mail#0" }
   - mail:
-      - { id: 4, from: GATE-DESK, kind: request, body: "pregate 접수에는 PR 번호와 전체 head SHA가 필요합니다." }
+      - { id: 4, from: GATE-DESK, kind: request, body: "pregate 접수에는 PR 번호와 전체 head SHA가 필요합니다.", refs: ["incident:landing-audit-door:pregate-head:review-must-open"] }
   - mail:
-      - { id: 5, from: GATE-DESK, kind: request, body: "게이트 요청 유형을 확인할 수 없습니다. PR 번호와 head SHA를 넣어 주세요." }
+      - { id: 5, from: GATE-DESK, kind: request, body: "게이트 요청 유형을 확인할 수 없습니다. PR 번호와 head SHA를 넣어 주세요.", refs: ["incident:landing-audit-door:pregate-head:review-must-open"] }
   - mail:
-      - { id: 6, from: GATE-DESK, kind: request, body: "게이트 요청 유형을 확인할 수 없습니다. PR 번호와 head SHA를 넣어 주세요." }
+      - { id: 6, from: GATE-DESK, kind: request, body: "게이트 요청 유형을 확인할 수 없습니다. PR 번호와 head SHA를 넣어 주세요.", refs: ["incident:landing-audit-door:pregate-head:review-must-open"] }
   - mail:
       - { id: 7, from: GATE-DESK, kind: reply, body: "pregate 접수에는 PR 번호와 전체 head SHA가 필요합니다." }
 expect:

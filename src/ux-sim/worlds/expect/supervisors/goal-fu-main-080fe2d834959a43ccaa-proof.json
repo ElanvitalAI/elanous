@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-080FE2D834959A43CCAA-PROOF": {
+      "expect": "green",
+      "reason": "The real Windows readiness test passes; removing the original probe and fixture fails the baseline, and removing the later Windows PTY judgment restores the pinned hazard failure.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

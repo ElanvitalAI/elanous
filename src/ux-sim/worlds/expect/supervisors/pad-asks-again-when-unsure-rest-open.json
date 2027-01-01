@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PAD-ASKS-AGAIN-WHEN-UNSURE-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "PAD-ASKS-AGAIN-WHEN-UNSURE-REST-OPEN",
+      "reason": "Pad holds uncertain speech for confirmation, discards on 다시 말하기 or 15s timeout, and treats missing system confidence as sure.",
+      "productFiles": [
+        "apps/stage-devices/apple/Pad/Ear.swift",
+        "apps/stage-devices/apple/Pad/PhoneHome.swift",
+        "apps/stage-devices/apple/Sources/StageLight/SpeechConfirmation.swift",
+        "apps/stage-devices/apple/Sources/StageLight/Tongue.swift"
+      ]
+    }
+  }
+}

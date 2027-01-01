@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-46B7AD23FD961CA4FA32F819-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real web page import ratchet passes against the current tree."
+    }
+  }
+}

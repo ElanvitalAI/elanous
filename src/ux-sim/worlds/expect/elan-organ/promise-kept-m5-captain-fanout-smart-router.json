@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/PROMISE-KEPT-M5-CAPTAIN-FANOUT-SMART-ROUTER": {
+      "expect": "green",
+      "greenSince": "2026-12-28 PROMISE-KEPT-M5-CAPTAIN-FANOUT-SMART-ROUTER",
+      "reason": "Real driveLiveOrgan + captainFleetDoor + captainChooser + memberAutopsy + organTick: 5 placement rows with smart router reasons across 2 hosts, 1 aggregate receipt, live level, and pinned host-loss/preemption/autopsy@1/2x-failure recovery checks."
+    }
+  }
+}

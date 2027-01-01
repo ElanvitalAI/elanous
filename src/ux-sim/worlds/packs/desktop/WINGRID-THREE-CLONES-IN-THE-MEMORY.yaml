@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WINGRID-THREE-CLONES-IN-THE-MEMORY
+    module: src/ux-sim/sim-world/desktop/WINGRID-THREE-CLONES-IN-THE-MEMORY.ts

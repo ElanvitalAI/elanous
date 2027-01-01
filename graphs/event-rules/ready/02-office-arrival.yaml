@@ -1,0 +1,12 @@
+id: office-arrival
+title: When I arrive at the office
+description: Choose the place your phone already knows.
+blank: place
+rule:
+  name: Office arrival
+  trigger: place
+  action: notify
+  way: arrived
+  place: ''
+  target: here
+  lang: en

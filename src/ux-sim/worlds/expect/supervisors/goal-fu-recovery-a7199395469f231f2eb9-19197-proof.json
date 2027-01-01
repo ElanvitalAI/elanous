@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-A7199395469F231F2EB9-19197-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The resident alert boundary from the named focused test runs through residentOps against a fake relay and clock. The failure record does not identify a failing assertion."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61049-PROOF": {
+      "expect": "green",
+      "reason": "Queue causes follow reservation evidence and preserve observed requeues.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-8C0B556450A55D146634-20921-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The existing pregate fixture regression runs through the worker with the required policy."
+    }
+  }
+}

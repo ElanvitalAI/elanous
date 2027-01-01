@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65889-PROOF": {
+      "expect": "green",
+      "reason": "Dynamic sleep and wake retain manifest and request metrics through the real host.",
+      "greenSince": "GOAL-LAND-REPAIR-65889-PROOF"
+    }
+  }
+}

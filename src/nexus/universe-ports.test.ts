@@ -19,6 +19,7 @@ test('the canonical policy parses and names 31415 as the production door', () =>
   const canonical = loadNexusPortPolicy();
   expect(canonical.production.nexus).toBe(31415);
   expect(canonical.production.retired).toContain(31416);
+  expect(canonical.on_mismatch).toBe('refuse');
 });
 
 test('production root on the table port is ok; on the retired port it is a mismatch', () => {

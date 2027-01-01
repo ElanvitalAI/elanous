@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-PR-INVENTORY-BELOW-TARGET-2612272233": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Both inventory WATCH replays run: the signal persists without cycling landing loops, and the observed inventory wakes PR triage while timed PR and host holds allow the rest of the line to progress and expire automatically."
+    }
+  }
+}

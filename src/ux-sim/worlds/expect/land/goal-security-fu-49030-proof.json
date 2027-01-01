@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-SECURITY-FU-49030-PROOF": {
+      "expect": "green",
+      "greenSince": "SECURITY-FU-49030",
+      "reason": "Synthetic foreign and GET forms are refused before a vault read; same-origin POST credential fill and submission still succeed through the companion fill path."
+    }
+  }
+}

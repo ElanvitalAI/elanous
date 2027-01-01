@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/MAP-AI-IS-TOLD": {
+      "expect": "green",
+      "reason": "The chat tells its brain when and how to draw a sourced map and a played answer becomes a card.",
+      "greenSince": "2026-01-06 MAP-AI-IS-TOLD"
+    }
+  }
+}

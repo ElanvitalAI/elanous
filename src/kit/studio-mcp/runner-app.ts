@@ -21,6 +21,7 @@ export function withAppGen3d(seat: Gen3dRunner, locale: StudioLocale, bridge: Ap
       if (typeof result.glb_path === 'string' && (result.engine === 'meshy' || result.engine === 'runpod') && (result.source === 'own-key' || result.source === 'seat')) {
         return { glb_path: result.glb_path, engine: result.engine, source: result.source };
       }
+      if (result.code === 'still-making') return { refused: result.code, ...(typeof result.about_minutes === 'number' ? { minutes: result.about_minutes } : {}) };
       return { refused: result.code === 'provider-credit-out' || result.code === 'no-credit' || result.code === 'seat-ended' || result.code === 'bad-image' ? result.code : 'engine-unavailable' };
     },
   };

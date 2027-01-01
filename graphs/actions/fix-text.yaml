@@ -1,0 +1,5 @@
+version: action@1
+id: fix-text
+title: { ko: 문장 고치기, en: Fix writing }
+kind: ask
+run: { transform: { ko: 'Correct spelling and grammar, preserving meaning and language. Return only the corrected text.', en: 'Correct spelling and grammar, preserving meaning and language. Return only the corrected text.' } }

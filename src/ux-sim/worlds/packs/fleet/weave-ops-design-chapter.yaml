@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: WEAVE-OPS-DESIGN-CHAPTER
+    module: src/ux-sim/sim-world/fleet/weave-ops-design-chapter.ts

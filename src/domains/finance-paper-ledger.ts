@@ -9,9 +9,8 @@ export interface PaperRuleLimits {
   lossLimit: number | null;
 }
 
-function parseLimits(limitsValue: unknown, rule: Record<string, unknown>): PaperRuleLimits {
-  const raw = limitsValue !== undefined ? limitsValue : rule.limits;
-  if (raw === undefined) return { dailyLimit: null, lossLimit: null };
+function parseLimits(raw: unknown): PaperRuleLimits {
+  if (raw === undefined) throw new Error('Paper rule limits are missing');
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid paper rule limits');
   const obj = raw as Record<string, unknown>;
   const rawDaily = obj.dailyOrderLimit ?? obj.dailyLimit ?? obj.maxDailyOrders;
@@ -69,6 +68,7 @@ function openPaperLedgerDb(root: string): Database {
   db.run('CREATE TABLE IF NOT EXISTS decisions (event_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, result TEXT NOT NULL)');
   db.run('CREATE TABLE IF NOT EXISTS rule_state (id INTEGER PRIMARY KEY CHECK (id = 1), stopped INTEGER NOT NULL DEFAULT 0, stop_reason TEXT, stopped_at TEXT, epoch INTEGER NOT NULL DEFAULT 1, reopened_at TEXT)');
   db.run('CREATE TABLE IF NOT EXISTS ledger_events (event_id TEXT PRIMARY KEY, epoch INTEGER NOT NULL, day TEXT NOT NULL, matched INTEGER NOT NULL, loss REAL NOT NULL)');
+  db.run('CREATE TABLE IF NOT EXISTS workspace_limits (id INTEGER PRIMARY KEY CHECK (id = 1), limits TEXT NOT NULL)');
   db.run('INSERT OR IGNORE INTO rule_state (id, stopped, epoch) VALUES (1, 0, 1)');
   return db;
 }
@@ -97,11 +97,18 @@ export function getPaperRuleState(root: string): { stopped: boolean; stopReason:
   } finally { db.close(); }
 }
 
+function resolvePaperRuleLimits(db: Database, limitsValue: unknown, rule: Record<string, unknown>): PaperRuleLimits {
+  if (limitsValue !== undefined) return parseLimits(limitsValue);
+  if (rule.limits !== undefined) return parseLimits(rule.limits);
+  const saved = db.query('SELECT limits FROM workspace_limits WHERE id = 1').get() as { limits: string } | null;
+  return parseLimits(saved ? JSON.parse(saved.limits) : undefined);
+}
+
 /** One durable decision per event in this workspace, enforcing daily and loss stops. No broker or external effect is involved. */
 export function recordPaperRule(root: string, ruleValue: unknown, eventValue: unknown, limitsValue?: unknown): Record<string, unknown> {
   const result = evaluatePaperRule(ruleValue, eventValue);
   const rule = ruleValue as Record<string, unknown>, event = eventValue as Record<string, unknown>;
-  const limits = parseLimits(limitsValue, rule);
+  const db = openPaperLedgerDb(root);
   const day = parseEventDay(event);
   const eventLoss = parseEventLoss(event);
   const eventId = (event.id as string).trim();
@@ -110,7 +117,6 @@ export function recordPaperRule(root: string, ruleValue: unknown, eventValue: un
     (rule.symbol as string).trim().toUpperCase(), rule.side, rule.when, rule.price, rule.quantity,
     eventId, (event.symbol as string).trim().toUpperCase(), event.price,
   ])).digest('hex');
-  const db = openPaperLedgerDb(root);
   let outcome: { kind: 'recorded'; payload: Record<string, unknown> } | { kind: 'stopped'; reason: string };
   try {
     outcome = db.transaction(() => {
@@ -120,6 +126,11 @@ export function recordPaperRule(root: string, ruleValue: unknown, eventValue: un
         const stored = JSON.parse(existing.result) as unknown;
         if (!stored || typeof stored !== 'object' || Array.isArray(stored)) throw new Error('Invalid paper decision record');
         return { kind: 'recorded' as const, payload: { ...stored, replayed: true } };
+      }
+      const limits = resolvePaperRuleLimits(db, limitsValue, rule);
+      if (limitsValue !== undefined || rule.limits !== undefined) {
+        db.query('INSERT INTO workspace_limits (id, limits) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET limits = excluded.limits')
+          .run(JSON.stringify(limitsValue !== undefined ? limitsValue : rule.limits));
       }
       const state = db.query('SELECT stopped, stop_reason, epoch FROM rule_state WHERE id = 1').get() as {
         stopped: number; stop_reason: string | null; epoch: number;

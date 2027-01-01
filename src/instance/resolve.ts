@@ -74,6 +74,11 @@ export function sameInstanceRoot(a: string, b: string): boolean {
   try { return realpathSync(a) === realpathSync(b); } catch { return false; }
 }
 
+/** Is this the operating house? `~/.elanous` is a link at the HQ and some of its units pass the real folder, so a comparison of the two names as text
+ *  took the HQ for a test house (12-29: a tick saw 31 of 195 seats). For places that READ. A place that starts, removes or spends something when the
+ *  answer turns to yes is converted on its own, after a look-only run. */
+export const isOperatingHouse = (root: string = effectiveInstanceRoot()): boolean => sameInstanceRoot(root, prodInstanceRoot());
+
 export function resolveInstance(deps: ResolveDeps = {}, env: NodeJS.ProcessEnv = process.env): InstanceResolution {
   const prodRoot = normRoot(deps.prodRoot ?? prodInstanceRoot());
   const stamp = deps.stampedStateDir ?? env.ELANOUS_STATE_DIR;

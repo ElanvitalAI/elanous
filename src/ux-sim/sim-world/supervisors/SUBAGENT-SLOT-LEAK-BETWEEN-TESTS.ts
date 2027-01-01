@@ -1,3 +1,5 @@
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import type { AgentDefinition } from '../../../agent/types.js';
 import { globalAgentRegistry } from '../../../agent/registry.js';
 import type { LLMProvider, LLMStreamEvent } from '../../../llm.js';
@@ -119,6 +121,26 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
       return fail('live-task-did-not-drain', {
         live: countLiveBackgroundFanout(globalAgentRegistry.list()),
       });
+    }
+
+    // Exercise the actual Bun file-end hook in isolated test processes. The
+    // same fixture passes with a drained task and fails only at file end with
+    // a reserved slot; do not clear the registry inside the leaking child.
+    const fixture = fileURLToPath(new URL('./fixtures/subagent-slot-file-end.test.ts', import.meta.url));
+    for (const mode of ['clean', 'leak'] as const) {
+      const child = spawnSync(process.execPath, ['test', fixture], {
+        cwd: fileURLToPath(new URL('../../../../', import.meta.url)),
+        env: { ...process.env, SIM_SLOT_FIXTURE: mode },
+        encoding: 'utf8',
+        timeout: 30000,
+      });
+      const output = `${child.stdout ?? ''}\n${child.stderr ?? ''}`;
+      if (child.error || child.signal || (mode === 'clean' ? child.status !== 0 || output.includes('SUBAGENT-SLOT-LEAK') :
+        child.status !== 1 || !output.includes('(pass) file-end slot fixture') ||
+        !output.includes('SUBAGENT-SLOT-LEAK: test file exited with remaining subagent slots') ||
+        !/slots=[1-9]\d*/.test(output) || !output.includes('(fail)'))) {
+        return fail('file-end-slot-check-failed', { mode, status: child.status, signal: child.signal, error: child.error?.message, output });
+      }
     }
 
     ctx.recorder.event('subagent-slot-leak', {

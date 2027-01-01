@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PLAYBOOK-STARTS-THE-APP-IN-A-CLONE-REST-OPEN
+    module: src/ux-sim/sim-world/desktop/playbook-starts-the-app-in-a-clone-rest-open.ts

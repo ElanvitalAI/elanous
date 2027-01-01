@@ -37,6 +37,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const key = capsule('key'), ignoredKey = capsule('ignored-key'), unknown = capsule('unknown');
       const live = capsule('live', process.pid), busy = capsule('busy'), changed = capsule('changed');
       const unanswered = capsule('unanswered'), unwritable = capsule('unwritable'), existing = capsule('existing');
+      git(unanswered, 'commit', '--allow-empty', '-qm', 'HQ was not asked');
+      const heldAtHq = git(repo, 'rev-parse', 'HEAD');
       const trackedKey = capsule('tracked-key'), indexed = capsule('indexed');
       const changedRecord = capsule('changed-record'), mended = capsule('mended');
       const missingPid = capsule('missing-pid'); rmSync(join(dirname(missingPid), 'launch.pid'));
@@ -49,6 +51,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const tar = execFileSync('which', ['tar'], { encoding: 'utf8' }).trim();
       const bin = join(base, 'bin'); mkdirSync(bin);
       writeFileSync(join(bin, 'tar'), `#!/bin/sh\ncase "$*" in *fc-corrupt/tree*) printf 'invalid archive'; exit 0;; esac\nexec '${tar}' "$@"\n`, { mode: 0o755 });
+      const hqAsked = join(base, 'hq-asked');
+      // Fake the SSH boundary: HQ is reachable by name but does not answer the hold inquiry.
+      writeFileSync(join(bin, 'ssh'), `#!/bin/sh\ncase " $* " in *' scene-hq '*) printf scene-hq > ${JSON.stringify(hqAsked)};; esac\nexit 1\n`, { mode: 0o755 });
       process.env.PATH = `${bin}:${oldPath ?? ''}`;
       put(saved, '.elanous/record.json', '{"ok":true}'); put(saved, 'log/run.log', 'run log');
       symlinkSync('run.log', join(saved, 'log', 'latest'));
@@ -79,7 +84,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       let clock = now;
       utimesSync(join(mended, 'src/kit/fix.ts'), new Date(now), new Date(now));
       const deps = { ...liveHandWtAgeDeps, now: () => new Date(clock), freeMb: () => policy.pressure.freeMbBelow + 1,
-        busyPaths: () => [busy], git: (args: readonly string[], cwd: string, timeout?: number, env?: Readonly<Record<string, string>>) => {
+        busyPaths: () => [busy], heldAtHq: (_: string, id: string) => id === heldAtHq, hqHost: () => null, git: (args: readonly string[], cwd: string, timeout?: number, env?: Readonly<Record<string, string>>) => {
           if (args[0] === 'remote') return { status: 0, stdout: cwd === unanswered ? 'https://github.com/scene/unanswered.git' : 'https://github.com/scene/saved.git' };
           if (cwd === unanswered && args[0] === 'ls-remote') return { status: 1, stdout: '' };
           if (cwd === mainUnreadable && args[0] === 'ls-tree') return { status: 1, stdout: '' };
@@ -103,6 +108,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       clock += (policy.listedForMin + 1) * 60_000;
       const second = await pass();
       chmodSync(dirname(unwritable), 0o700);
+      assert.equal(readFileSync(hqAsked, 'utf8'), 'scene-hq', 'the real HQ inquiry reached the no-answer transport');
+      assert.ok(second.kept['hq-no-answer'], 'unanswered HQ retains unpublished trees');
       assert.deepEqual(second.removed, [saved]); assert.equal(existsSync(saved), false);
       assert.ok(second.waiting?.includes(changedRecord));
       assert.equal(second.kept['archive-failed'], 2); // 출처: unwritable and corrupt archive fixtures
@@ -117,7 +124,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       for (const tree of [mended, unsaved, dirty, merge, key, ignoredKey, unknown, live, busy, changed, changedRecord, unanswered, unwritable, existing, trackedKey, indexed, missingPid, oversized, corrupt, mainUnreadable, env, envLocal, appleKey, p12, credential, secretLink, rebase, rebaseApply, cherry, revert]) assert.ok(existsSync(tree), tree);
       for (const file of ['receipt.json', 'result.md', 'prompt.txt', 'launch.log']) assert.ok(existsSync(join(dirname(saved), file)));
       assert.equal(readFileSync(join(dirname(saved), 'receipt.json'), 'utf8'), '{"status":"running"}');
-      for (const why of ['recent', 'mission-unpublished', 'fleet-checkout-dirty', 'fleet-merge-unfinished', 'login or key file', 'ignored-files', 'busy', 'fleet-pid-in-use', 'fleet-main-unreadable', 'origin-unasked', 'archive-exists', 'archive-failed', 'mission-running', 'fleet-pid-unreadable', 'salvage-too-large']) assert.ok(second.kept[why], why);
+      for (const why of ['recent', 'hq-no-answer', 'fleet-checkout-dirty', 'fleet-merge-unfinished', 'login or key file', 'ignored-files', 'busy', 'fleet-pid-in-use', 'fleet-main-unreadable', 'archive-exists', 'archive-failed', 'mission-running', 'fleet-pid-unreadable', 'salvage-too-large']) assert.ok(second.kept[why], `${why}: ${JSON.stringify(second.kept)}`);
       const third = await pass();   // the saved batch has no tree now: it is not counted as one that cannot be read
       assert.equal(third.kept['fleet-tree-unreadable'] ?? 0, 0);
       ctx.recorder.event('fleet.ended.tree', { removed: second.removed.length, kept: second.kept });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-7877143ABCE6BB62A721-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-7877143ABCE6BB62A721 (#55570)",
+      "reason": "Synthetic transport-timeout fixtures at the real host-liveness entry point and the pinned GOAL-FAIL-STRUCT-CF2FF4040D75832106C8-1341-PROOF.test.ts case pass on main with #55570 and fail when the #55570 repair is disabled."
+    }
+  }
+}

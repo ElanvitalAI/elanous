@@ -18,6 +18,7 @@
  * rename under one PR keeps the migration window short.
  */
 
+import { outsideForwards } from './hq-outside-rules';
 import { migrateBaseUrl } from './migrate-base-url';
 import { BARE_CAPABILITIES_META_NAME, BARE_WEBCHAT_FORWARDED_API_PATHS, BARE_WEBCHAT_SESSION_ITEM_CAPABILITY, parseBareCapabilities } from '../../../../src/relay/bare-surface';
 
@@ -81,6 +82,8 @@ export function surfaceForwards(
   doc: Pick<Document, 'querySelector'> | undefined =
     typeof document === 'undefined' ? undefined : document,
 ): boolean {
+  const outside = outsideForwards(path, doc);
+  if (outside !== null) return outside;
   if (!isBareWebChatOrigin(doc)) return true;
   let content: string | null | undefined;
   try {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/STUDIO-OTHERS-STAY-CONTAINED": {
+      "expect": "green",
+      "reason": "Outside studio activation is contained and expanded capabilities require renewed consent.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

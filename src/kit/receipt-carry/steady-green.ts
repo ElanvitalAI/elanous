@@ -42,7 +42,8 @@ export function gateStandsWhy(a: { git: Git; root: string; pr: number; head: str
     const rule = a.own.find(f => RULE.test(f) && show(a.base, f) !== null);
     if (rule) return `gate code: it changes a rule that measures it: ${rule}`;
     const { lostTest } = require('../fleet-conductor/light-repair.js') as typeof import('../fleet-conductor/light-repair.js');
-    const lost = lostTest(show, { from: a.base, head: a.head, main: a.main, base: a.base }, a.own);
+    const names = (rev: string, dir: string): string[] => { const x = a.git(['ls-tree', '--name-only', '-z', rev, ...(dir ? ['--', `${dir}/`] : [])]); if (x.status !== 0) throw new Error('the folder could not be listed'); return x.stdout.split('\0').filter(Boolean); };
+    const lost = lostTest(show, { from: a.base, head: a.head, main: a.main, base: a.base }, a.own, names);
     return lost ? `gate code: it takes back ${lost}` : null;
   } catch { return 'gate code: its review, ruling or tests could not be read'; }
 }

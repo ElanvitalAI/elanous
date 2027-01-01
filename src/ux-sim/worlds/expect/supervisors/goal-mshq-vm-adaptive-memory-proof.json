@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MSHQ-VM-ADAPTIVE-MEMORY-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-MSHQ-VM-ADAPTIVE-MEMORY-PROOF",
+      "reason": "The real snapshot path sizes stopped VMs, defers unsafe starts, serializes carrier use, and suspends on synthetic carrier pressure."
+    }
+  }
+}

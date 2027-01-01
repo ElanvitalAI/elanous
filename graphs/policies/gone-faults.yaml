@@ -1,0 +1,7 @@
+# Maximum distinct test files submitted per round and delay after an unsuccessful reading.
+files_per_round: 8
+retry_hours: 24
+# Test runs asked for in 24 hours, two for each file. 953 files stood on the board on 12-29.
+runs_per_day: 600
+# After so many seconds a visit starts to write no further file. The rest has its turn in the next visit, and the visit still tells what it did.
+write_seconds: 200

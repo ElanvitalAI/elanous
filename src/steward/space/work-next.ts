@@ -52,7 +52,7 @@ import { LEASE_MINUTES } from './model.js';
 import { handLeaseMinutes, type CellLanes, type CellWait } from './cell-wait.js';
 import type { AutoPark } from '../../kit/work-pull/autopark.js';
 import { isNeverWork } from '../../kit/stage-ledger/assign.js';
-import { comparePull, fixtureMarkerMatch, inCoordinatorHold, isSupervisorSeat, legacyPullPolicy, livePullPolicy, liveWriter, missingRequires, offPoolLane, priorityRankOf, pullClass, rosterClass, type PullPolicy } from '../../kit/work-pull/index.js';
+import { loadRepairYieldPolicy, repairTargetPr, comparePull, fixtureMarkerMatch, inCoordinatorHold, isSupervisorSeat, legacyPullPolicy, livePullPolicy, liveWriter, missingRequires, offPoolLane, priorityRankOf, pullClass, rosterClass, type PullPolicy } from '../../kit/work-pull/index.js';
 import { cellAreaOf, evaluateStimulus, type StimulusEvaluation } from '../../kit/work-pull/stimulus.js';
 import { predecessorsSatisfied } from '../../kit/work-pull/predecessors.js';
 import { cellMergedPrNumber, parseRepairPrNumber } from '../../../scripts/release-loop/repair-pr-landed.js';
@@ -137,6 +137,8 @@ export interface WorkNextDeps {
   readonly rosterLift?: boolean;
   /** Writer compare-and-set on a coordinator-held cell (owner stays). Absent = the claim swaps the owner (pre-writer shape). */
   readonly setWriter?: (id: string, input: { expectedOwner: string | null; expectedWriter: string | null; to: string | null; actor: string; reason: string; wipGuard?: AtomicWipGuard }) => { outcome: 'swapped' | 'lost' | 'missing'; wipConflict?: string };
+  /** Exclude repair dispatch through the checklist CAS and the nexus append. */
+  readonly reserveRepair?: (pr: number) => Disposable | null;
   /** CELL-WRITER-LEASE-LEDGER — record the claim in the nexus lease (seat · worktree · head). A `held` result from another seat loses the claim. Absent = checklist writer only. */
   readonly noteLease?: (cell: BoardCell, seat: string, opts?: { readonly takeOverFrom?: string }) => { readonly ok: true } | { readonly ok: false; readonly holder: string };
   /** WORK-NEXT-LEASE-PRECHECK — the live nexus lease of a cell (holder seat ⊕ start), read BEFORE the checklist claim so a
@@ -579,7 +581,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
   const skippedMergedRepair: string[] = [];
   // FLEET-SKIP-CLAIMED-CELLS — cells someone else is already building (a live claim · an open PR · a conductor goal).
   const skippedBusy: string[] = [];
-  const lanes = readLanes();
+  const lanes = cells.length ? readLanes() : undefined;
   const target = opts.targetCell && byId.get(opts.targetCell);
   if (target && target.status === 'yellow') {
     const handoff = makerHandoff(target);
@@ -830,6 +832,9 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
       : isCoordinator(ownerSeat(from)) ? `work next · board cell (assignedBy: ${ownerSeat(from)})` : `work next · lease expired (owner ${ownerSeat(from)})`;
     const withWriter = asWriter ? `${base} · writer (owner stays ${ownerSeat(from)}${priorWriter ? ` · writer ${priorWriter} silent` : ''})` : base;
     const reason = lent ? `${withWriter} · pool.lend ${scope}→${space} (${tier})` : withWriter;
+    const repairPr = deps.reserveRepair ? repairTargetPr(cell.id, loadRepairYieldPolicy()) : null;
+    using reservation = repairPr !== null && deps.noteLease ? deps.reserveRepair?.(repairPr) : undefined;
+    if (reservation === null) { skippedLease.push(cell.id); continue; }
     const result = asWriter
       ? deps.setWriter!(cell.id, { expectedOwner: cell.owner ?? null, expectedWriter: cell.writer?.seat ?? null, to: seat, actor: seat, reason, ...(wipGuard ? { wipGuard } : {}) })
       : deps.swap(cell.id, { expectedOwner: cell.owner ?? null, to: seat, actor: seat, reason, ...(sharedCapacity !== undefined && isCoordinator(seat) ? { selfWriter: true } : {}), ...(wipGuard ? { wipGuard } : {}) });
@@ -856,7 +861,7 @@ export function workNext(seatRaw: string, deps: WorkNextDeps, opts: WorkNextOpti
     }
     if (deps.noteLease) {
       let noted: { ok: boolean; holder?: string } = { ok: true };
-      try { noted = deps.noteLease(cell, seat, orphanLease ? { takeOverFrom: orphanLease } : undefined); } catch { noted = { ok: true }; }
+      try { noted = deps.noteLease(cell, seat, orphanLease ? { takeOverFrom: orphanLease } : undefined); } catch { noted = reservation ? { ok: false, holder: 'lease-unavailable' } : { ok: true }; }
       if (!noted.ok && noted.holder && noted.holder.toUpperCase() !== seat) {
         record({ outcome: 'lost', cell: cell.id, why: 'lease-held', holder: noted.holder });
         continue;

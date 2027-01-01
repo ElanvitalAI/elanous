@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: ELAN-ROOM-ALSO-RUNS-ON-A-MAC
+    module: src/ux-sim/sim-world/supervisors/elan-room-also-runs-on-a-mac.ts

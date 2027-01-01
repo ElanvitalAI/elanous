@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-62422-PROOF": {
+      "expect": "green",
+      "reason": "The real workspace collector retains failed copies under pressure for their ordinary or spot retention period.",
+      "greenSince": "POST-LAND-CORE-62422"
+    }
+  }
+}

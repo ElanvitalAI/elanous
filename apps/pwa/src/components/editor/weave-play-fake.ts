@@ -1,6 +1,7 @@
 // WEAVE-PLAY-CANVAS — a deterministic fake Play door for the canvas tests and the sim scene `WEAVE-PLAY-CANVAS`.
 // It answers the wire (src/nexus/api/weave-play-wire.ts) for one small weave: intake → draft → review →(pass) publish
 // / →(fail) escalate. No network, no runner — the canvas side is what is under test; the real door is the core PR's.
+import { createFakeWorld } from '../../../../../src/ux-sim/simkit/fake-world';
 import type { RunStep } from '../../../../../src/self-implement/run-step-types';
 import type { EdgeAxis, EdgeReport, EdgeRow, PlayAssumptionsDoc, PlayRequest, PlayResponse, PlayResult } from '../../../../../src/nexus/api/weave-play-wire';
 import type { CanvasGraph } from './graph-canvas-model';
@@ -36,8 +37,12 @@ export const FAKE_ASSUMPTIONS: PlayAssumptionsDoc = {
 const ORDER = ['intake', 'draft', 'review'] as const;
 const AXES: readonly EdgeAxis[] = ['node-fail', 'node-timeout', 'flaky-boundary', 'empty-trigger', 'clock-skew'];
 
+type FakePlayClient = Required<Pick<WeavePlayClient,
+  'compareWeavePlayAb' | 'playWeave' | 'getWeavePlay' | 'getWeavePlayAssumptions' | 'putWeavePlayAssumptions'
+>>;
+
 export interface FakePlayDoor {
-  readonly client: Required<WeavePlayClient>;
+  readonly client: FakePlayClient;
   /** Every PlayRequest the door saw, in order (the tests read the request shapes here). */
   readonly requests: PlayRequest[];
   readonly plays: Map<string, PlayResult>;
@@ -46,6 +51,7 @@ export interface FakePlayDoor {
 /** A fake door; `seed` moves ids, the fake clock and which edge row fails (one in every `count`). */
 export function fakePlayDoor(seed: number): FakePlayDoor {
   const requests: PlayRequest[] = [];
+  const world = createFakeWorld({ journal: () => requests });
   const plays = new Map<string, PlayResult>();
   let n = 0;
   const clock = (seq: number) => new Date(Date.UTC(2026, 11, 12, 0, 0, seed) + seq * 1000).toISOString();
@@ -69,7 +75,7 @@ export function fakePlayDoor(seed: number): FakePlayDoor {
     const setName = req.set ?? FAKE_ASSUMPTIONS.default ?? '기본';
     const set = FAKE_ASSUMPTIONS.sets.find((s) => s.name === setName);
     if (!set) return { ok: false, error: `가정 세트 '${setName}' 가 없습니다`, lines: FAKE_ASSUMPTIONS.sets.map((s) => s.name) };
-    const exit = set.stubs?.review?.outcome ?? 'pass';
+    const exit = createFakeWorld(set).stubFor('review')?.outcome ?? 'pass';
     const end = exit === 'pass' ? 'publish' : 'escalate';
     const path = [...ORDER, end];
 
@@ -121,9 +127,9 @@ export function fakePlayDoor(seed: number): FakePlayDoor {
     return { ok: true, play: result, ...(edges ? { edges } : {}) };
   };
 
-  const client: Required<WeavePlayClient> = {
+  const client: FakePlayClient = {
     compareWeavePlayAb: async () => ({ ok: false, error: 'A/B comparison is unavailable' }),
-    playWeave: async (_id, body) => { requests.push(body); return play(body); },
+    playWeave: async (_id, body) => { world.record(body); return play(body); },
     getWeavePlay: async (_id, playId) => { const p = plays.get(playId); return p ? { ok: true, play: p } : { ok: false, error: 'not-found' }; },
     getWeavePlayAssumptions: async () => FAKE_ASSUMPTIONS,
     putWeavePlayAssumptions: async () => ({ ok: true }),

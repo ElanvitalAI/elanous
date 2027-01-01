@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PHASE-BUDGET-HANDS-WIRE": {
+      "expect": "green",
+      "greenSince": "2026-12-18",
+      "reason": "The signed hand budget reaches ops-value show and the pool, expires to YAML, and survives a refused replacement."
+    }
+  }
+}

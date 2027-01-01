@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-B001A0D93902-PROOF": {
+      "expect": "green",
+      "reason": "The real supervisor has no semantic type diagnostics and retains its snapshot probe verdict.",
+      "greenSince": "MAIN-TYPES-B001A0D93902"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-A700CD11DD-REST-OPEN": {
+      "expect": "green",
+      "reason": "The parent Union import and blackboard proof runs alongside failed checks, the chat entry and six shipped weave patterns.",
+      "greenSince": "CAUSE-ELSEWHERE-A700CD11DD-REST-OPEN"
+    }
+  }
+}

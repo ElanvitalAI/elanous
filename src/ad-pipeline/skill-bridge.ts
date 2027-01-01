@@ -9,6 +9,12 @@ import {
 
 export const SKILL_SHOT_FORMAT_MISMATCH = 'Expected ### Shot N or ### 샷 N blocks';
 
+export interface SkillExcludedShot {
+  /** One-based position in the screenplay, retained for the human review card. */
+  readonly index: number;
+  readonly reason: string;
+}
+
 export interface SkillParseResult {
   readonly scene?: SceneSpec;
   readonly missing: readonly string[];
@@ -16,6 +22,10 @@ export interface SkillParseResult {
   readonly formatMismatch?: typeof SKILL_SHOT_FORMAT_MISMATCH;
   readonly genre?: string;
   readonly englishPrompt?: string;
+  /** Blocks that were deliberately not promoted to a scene beat. */
+  readonly excludedShots?: readonly SkillExcludedShot[];
+  /** True when a person must approve the screenplay before it is used. */
+  readonly humanConfirmationRequired?: boolean;
 }
 
 interface ParsedShot {
@@ -162,26 +172,40 @@ export function parseSkillOutput(markdown: string): SkillParseResult {
   if (!shotBlocks) return { missing: [], formatMismatch: SKILL_SHOT_FORMAT_MISMATCH, ...formatIndependent };
 
   const shots = shotBlocks.map(parseShot);
+  const excludedShots = shots.flatMap((shot, index) =>
+    shot.missing.length === 0 ? [] : [{ index: index + 1, reason: shot.missing.join(', ') }],
+  );
   const missing = shots.flatMap((shot, index) => shot.missing.map((name) => shots.length === 1 ? name : `Shot ${index + 1}: ${name}`));
   const prompts = shots.map((shot) => shot.prompt).filter((prompt): prompt is string => prompt !== undefined);
   const englishPrompt = prompts.length > 0 ? prompts.join('\n\n') : undefined;
-  const result = { ...(genre ? { genre } : {}), ...(englishPrompt !== undefined ? { englishPrompt } : {}) };
+  const result = {
+    ...(genre ? { genre } : {}),
+    ...(englishPrompt !== undefined ? { englishPrompt } : {}),
+    ...(excludedShots.length > 0 ? { excludedShots, humanConfirmationRequired: true } : {}),
+  };
 
-  if (missing.length > 0 || shots.length < 3 || shots.length > 6) {
+  // A malformed block is not allowed to poison otherwise usable screenplay output. Keep
+  // its one-line reason for the review UI and promote the remaining blocks when they
+  // still form a valid 3–6 beat scene. All-invalid/too-short output remains a hard fail.
+  const usable = shots.filter((shot) => shot.missing.length === 0);
+  if (missing.length > 0 && usable.length < 3) {
     return { missing: shots.length < 3 || shots.length > 6 ? [...missing, 'beats (3-6 required)'] : missing, ...result };
   }
+  if (usable.length < 3 || usable.length > 6) {
+    return { missing: [...missing, 'beats (3-6 required)'], ...result };
+  }
 
-  const first = shots[0]!;
+  const first = usable[0]!;
   if (!first.aspectRatio || !first.hook || !first.lens || !first.lighting || !first.grade || !first.texture) {
     return { missing: [...missing, 'first shot metadata'], ...result };
   }
-  if (shots.some((shot) => shot.aspectRatio !== first.aspectRatio)) return { missing: [...missing, 'consistent Aspect ratio'], ...result };
+  if (usable.some((shot) => shot.aspectRatio !== first.aspectRatio)) return { missing: [...missing, 'consistent Aspect ratio'], ...result };
 
   let startSec = 0;
-  const beats: Beat[] = shots.map((shot, index) => {
+  const beats: Beat[] = usable.map((shot, index) => {
     if (!shot.duration || !shot.emotion || !shot.camera || shot.model === undefined || shot.audio === undefined || shot.prompt === undefined) throw new Error('unreachable parsed shot');
     const beat: Beat = {
-      role: shot.role ?? (index === 0 ? 'hook' : index === shots.length - 1 ? 'climax' : 'buildup'),
+      role: shot.role ?? (index === 0 ? 'hook' : index === usable.length - 1 ? 'climax' : 'buildup'),
       startSec,
       endSec: startSec + shot.duration,
       emotion: shot.emotion,

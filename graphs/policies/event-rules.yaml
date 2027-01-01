@@ -1,0 +1,14 @@
+# EVENT-RULES — how much one address of a rule may bring, and how long things wait (src/event-rules/policy.ts). A malformed file throws.
+version: 1
+body_bytes: 16384     # one message; a larger one is refused before it is read
+per_minute: 20        # of one address; more is refused, and one line in the records says so
+same_ms: 60000        # a sender without a name for its event: the same words again within this time are the same event
+late_minutes: 60      # what waited longer than this is not done any more («늦어서 안 함»); a rule may name its own
+ask_minutes: 1440     # a question nobody answered in this time ends with nothing done
+keep_days: 30         # records
+rules_max: 50
+fields_max: 6         # named by the rule; nothing else of a message is kept
+field_chars: 200
+tell_max: 5           # names whose short values an AI may see, when the person turned that on at the rule
+tell_chars: 40        # a longer value is no short code and is left out
+look_ms: 3000         # while a question waits, how often its answer is looked for

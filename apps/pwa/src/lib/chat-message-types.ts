@@ -7,6 +7,7 @@ import type { FoundValues } from './found-values';
 import type { InlineDecision } from './rich-widgets';
 import type { terminalSnapshot } from './terminal-activity';
 import type { SourceUsage } from './source-usage';
+import type { TogetherCardData } from './together-card';
 
 export type ChatRole = 'user' | 'assistant' | 'system' | 'meta';
 
@@ -34,11 +35,20 @@ export type ChatBlock =
   | { kind: 'deploy_result'; toolId: string; result: DeployResult }
   | { kind: 'text'; text: string }
   | { kind: 'image'; src: string; mediaType: string; alt?: string; attachment?: true }
+  /** SENT-FILE-BY-ITS-NAME — a file the person sent, by its place in the computer's store of attachments. */
+  | { kind: 'file'; place: string }
   /** DESKTOP-CHAT-RICH-WIDGETS — a CSV/TSV table a tool returned (the file the turn wrote) · rendered as a sheet. */
   | { kind: 'creative_widget'; id: string }
   /** DESKTOP-APPS-FIND-RUN PR3 — an app the `app_card` tool showed: a card with Run (AppCardWidget). */
   | { kind: 'app_card'; app: AppCard }
+  | { kind: 'app_question'; askId: string; card: import('../../../../src/graph-runner/app-build/bounded-interview').BoundedInterviewCard; reply?: import('../../../../src/graph-runner/app-build/bounded-interview').BoundedInterviewReply }
+  | { kind: 'my_app'; id: string }
   | { kind: 'schedule'; proposal: ScheduleProposal }
+  | { kind: 'drawing'; toolId: string; change: import('../../../../src/design/drawing-change').DrawingChange }
+  /** DRAW-TOGETHER — the person asked for a drawing: the sheet opens while the answer is written; later it is a card. */
+  | { kind: 'sketch'; toolId: string; wish: string }
+  /** CHAT-EDITS-A-PICTURE — the new picture an account of the person made from one of this chat. */
+  | { kind: 'made_picture'; toolId: string; picture: import('../../../../src/works/made-picture').MadePicture }
   | { kind: 'feature'; toolId: string; card: import('./feature-card').FeatureCardData }
   | { kind: 'schedule_error'; reason: string }
   /** CANVAS-CHAT-TO-CANVAS — a Weave draft the chat drew (`author_weave`) · WeaveDraftCard (small canvas · five checks · open in Weave). */
@@ -48,6 +58,7 @@ export type ChatBlock =
   | { kind: 'weave_card_choice'; choice: import('../../../../src/graph-v2/author/chat-weave-types').WeaveCardChoice }
   /** COEVO-CHAT-CARD-THREE-DOORS — a computer-use result card (rtcu.output-card@1) · OutputCardView (three doors · correction). */
   | { kind: 'output_card'; card: import('./output-card').OutputCard }
+  | { kind: 'together'; card: TogetherCardData; toolCallId?: string }
   | { kind: 'sheet'; name: string; source: 'csv' | 'tsv'; text: string }
   /** DESKTOP-CHAT-RICH-WIDGETS round 2 — values a tool read off a page (its structured `values`) · crop + chips + source.
    *  The browser's own steps are left to the in-chat browser card, which uses the same pieces. */
@@ -234,9 +245,13 @@ export interface ChatMessage {
   streaming?: boolean;
   /** Partial text from a stopped or failed turn must stay folded. */
   incomplete?: boolean;
+  /** The line to the service is lost while this answer is written; the page is opening it again. */
+  lineLost?: boolean;
   halfAnswer?: { turnId: string; tools: Array<{ id: string; name: string; state: string }> };
   /** End of interim prose before the last tool call. */
   finalTextStart?: number;
+  /** What a long answer had found so far when it went on looking. Shown while it streams; the finished answer says it itself. */
+  interimText?: string;
   /** DEMO-WORKED-FOR (예행 3 D13) — when the user's turn started (the final message's `timestamp` is its END, so a 39 s
    *  turn whose one tool ran 1 s read «Worked for 1s»). «Worked for» counts from here. */
   turnStartedAt?: number;

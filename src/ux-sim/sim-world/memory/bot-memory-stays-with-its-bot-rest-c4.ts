@@ -12,6 +12,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const root = join(ctx.universeRoot, 'c4');
       mkdirSync(join(root, 'bots', 'empty'), { recursive: true });
       const empty = await recallBotNotes(root, 'empty', { kind: 'chat' });
+      // A readable empty store has no notes, omissions, or exclusions.
       if (JSON.stringify(empty) !== '{"notes":[],"omitted":{"count":0,"reasons":{"expired":0,"private":0,"unreadable":0}},"exclusions":[]}') throw new Error('readable empty store was not empty');
       // A store that has not been created yet is also empty, not a read failure.
       const missing = await recallBotNotes(root, 'missing', { kind: 'chat' });

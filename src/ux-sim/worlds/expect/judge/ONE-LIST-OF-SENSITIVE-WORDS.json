@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/ONE-LIST-OF-SENSITIVE-WORDS": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The lists of the judge knew different words, and none knew a class code."
+    }
+  }
+}

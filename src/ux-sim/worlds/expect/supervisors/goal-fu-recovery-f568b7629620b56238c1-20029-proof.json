@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-F568B7629620B56238C1-20029-PROOF": {
+      "expect": "green",
+      "reason": "The recorded refusal is classified, the real hook accepts a diverged main, and publication fails closed on unreadable remotes and preserves occupied branches.",
+      "greenSince": "FU-RECOVERY-F568B7629620B56238C1-20029"
+    }
+  }
+}

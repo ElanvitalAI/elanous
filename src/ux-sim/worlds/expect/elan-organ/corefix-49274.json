@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/COREFIX-49274": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The local batch receives the selected brain and stale repair heads wait for remeasurement."
+    }
+  }
+}

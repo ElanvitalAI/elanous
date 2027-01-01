@@ -29,10 +29,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     });
     assert.equal(probe.status, 0, `worker probe failed: ${probe.stderr}`);
     const receipt = JSON.parse(probe.stdout.trim());
-    assert.deepEqual([receipt.rc, receipt.status, receipt.failure, receipt.contractScenes, receipt.lastStep.name, receipt.lastStep.exit], [1, 'RED', 'CONTRACT_SCENES_UNMEASURED', 'unmeasured', 'contract-scenes', 2]);
+    assert.deepEqual([receipt.rc, receipt.status, receipt.failure, receipt.contractScenes, receipt.sceneStep.rawExit, receipt.note], [0, 'LIGHT_PASS_NOT_FULL_GATE', null, 'noted', 2, 'core scene not measured: CGC-ABSENT·supervisors/GOAL-CGC-NEVER-WRITTEN']);
     assert.match(receipt.raw, /contract-scene-unmeasured: CGC-ABSENT·supervisors\/GOAL-CGC-NEVER-WRITTEN setup: simkit:/);
-    assertWorkerCommand(receipt.lastStep.command);
-    assert.equal(receipt.stepNames.at(-1), 'contract-scenes');
+    assertWorkerCommand(receipt.sceneStep.command);
     const desktop = desktopScenarios[0];
     if (!desktop) return simWorldFailure('Desktop feed scenario is missing', 'publish verification unavailable');
     const result = await desktop.run(ctx);

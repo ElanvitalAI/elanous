@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65570-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-65570",
+      "reason": "Both Nexus reconnect and app rollback scenarios run through the world kernel."
+    }
+  }
+}

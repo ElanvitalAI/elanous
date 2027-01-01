@@ -11,6 +11,7 @@ import { DaemonContext } from '@/components/providers/DaemonProvider';
 import { dispatchMeta, META_COMMANDS } from '@/lib/chat-runtime';
 import { ChatInput } from './ChatInput';
 import { KoreanDictation } from './KoreanDictation';
+import { takeSpoken } from '@/voice/spoken-answers';
 import { harness } from '../../../../../src/ux-sim/sim-world/desktop/rtcu-chat-voice-screen';
 import { DaemonClient, SeatRequestError } from '@/lib/daemon-client';
 import { createScreenChatGate, type ScreenChatEvent } from '@/lib/chat-screen-gate';
@@ -217,7 +218,7 @@ describe('ChatInput · local command menu', () => {
   test('uses the runtime handler catalog instead of a separate slash list', () => {
     expect(CHAT_INPUT_SRC).not.toContain('SLASH_COMMANDS');
     expect(CHAT_INPUT_SRC).toContain('META_COMMANDS');
-    expect(CHAT_INPUT_SRC).toContain('return META_COMMANDS.filter');
+    expect(CHAT_INPUT_SRC).toContain('chatCommandSource(META_COMMANDS)');
     expect(CHAT_INPUT_SRC).toContain('setValue(`:${cmd.name} `)');
   });
 
@@ -351,13 +352,16 @@ describe('ChatInput · PCH-12 skill confirmation', () => {
 });
 
 describe('WEB-CHAT-MINIMAL-SURFACE · composer', () => {
-  test('the tools row contains attachments and Korean dictation', () => {
+  test('the tools row contains attachments, drawing (where a drawing sheet is), the call of a bot and Korean dictation', () => {
     const tools = CHAT_INPUT_SRC.slice(CHAT_INPUT_SRC.indexOf('data-elanous-composer-tools'));
     const row = tools.slice(0, tools.indexOf('</div>'));
-    expect(row.match(/<[A-Z][A-Za-z]*/g)).toEqual(['<FileAttachButton', '<KoreanDictation']);
+    expect(row.match(/<[A-Z][A-Za-z]*/g)).toEqual(['<FileAttachButton', '<Button', '<PenLine', '<Button', '<Crop', '<Button', '<AtSign', '<LookButton']); // LookButton draws nothing outside the desktop app
+    expect(row).toContain('{dictation}');
+    expect(CHAT_INPUT_SRC.match(/<KoreanDictation/g)).toHaveLength(1);
     // No route-prediction label next to the attach button either (self-review #38183).
     for (const removed of ['CameraAttachButton', 'SaveAsNoteButton', 'ShowroomVoiceIntake', 'ElanousProviderChip', 'SeatPicker', 'chat-voice-toggle-inline', 'prediction.mission', 'useMissionRouter']) {
       expect(CHAT_INPUT_SRC).not.toContain(removed);
+      expect(CHAT_INPUT_SRC).not.toContain('<ChatSnippets');
     }
   });
 });
@@ -399,6 +403,31 @@ test('RTCU voice callback sends one screen task without pressing Send', async ()
   }
 });
 
+test('ordinary words that were dictated reach the chat when Send is pressed, and are marked as spoken', async () => {
+  const universe = mkdtempSync(join(tmpdir(), 'chat-dictated-send-')), voice = harness(universe, 1), chat: string[] = [];
+  const daemon = { client: { listSeatRequests: async () => ({ items: [], seats: [] }) } as never,
+    config: { baseUrl: '', token: '', provider: '' }, sessionId: '', setSessionId: () => {}, setConfig: () => {} };
+  let tree: ReturnType<typeof create> | undefined;
+  try {
+    await act(async () => { tree = create(<DaemonContext.Provider value={daemon}><ChatInput screenGate={voice.gate} onSubmit={(text) => { chat.push(text); }} /></DaemonContext.Provider>); });
+    const send = async () => act(async () => { tree!.root.findByType('textarea').props.onKeyDown({ key: 'Enter', shiftKey: false, preventDefault() {} }); });
+    await act(async () => { await tree!.root.findByType(KoreanDictation).props.onTranscript('이 표에서 가장 큰 값이 뭐야'); });
+    expect(chat).toEqual([]);
+    await send();
+    expect(chat).toEqual(['이 표에서 가장 큰 값이 뭐야']);
+    expect(takeSpoken(chat[0]!)).toBe(true);
+    expect(tree!.root.findByType('textarea').props.value).toBe('');
+    await act(async () => { tree!.root.findByType('textarea').props.onChange({ target: { value: '글로 쓴 말' } }); });
+    await send();
+    expect(chat[1]).toBe('글로 쓴 말');
+    expect(takeSpoken(chat[1]!)).toBe(false);
+    expect(voice.runs()).toBe(0);
+  } finally {
+    if (tree) await act(async () => { tree!.unmount(); });
+    rmSync(universe, { recursive: true, force: true });
+  }
+});
+
 test('onListFiles populates @ file picker and inserts selected relPath', async () => {
   const queries: string[] = [];
   const daemon = {
@@ -420,7 +449,9 @@ test('onListFiles populates @ file picker and inserts selected relPath', async (
       tree!.root.findByType('textarea').props.onChange({ target: { value: '@read' } });
     });
     await act(async () => { await new Promise((r) => setTimeout(r, 250)); });
-    expect(queries).toEqual(['read']);
+    expect(queries).toEqual(['']);
+    await act(async () => { tree!.root.findByType('textarea').props.onChange({ target: { value: '@README' } }); });
+    expect(queries).toEqual(['']);
     const items = tree!.root.findAll((node) => node.type === 'li' && node.props?.role === 'button');
     expect(items).toHaveLength(1);
     await act(async () => {
@@ -550,7 +581,12 @@ test('desktop/VOICE-WITHOUT-A-LOCAL-ENGINE-SAYS-TYPE · chat microphone then typ
       <ChatInput screenGate={voice.gate} onSubmit={() => { throw new Error('unexpected chat'); }} />
     </DaemonContext.Provider>); });
     await act(async () => { tree!.root.findByType(KoreanDictation).findByType('button').props.onClick(); });
-    expect(tree!.root.findAllByProps({ role: 'status' }).some(n => n.children.join('') === 'Microphone access was denied.')).toBe(true);
+    expect(tree!.root.findAllByProps({ role: 'status' }).some(n => n.children.join('') === '마이크 사용이 허락되지 않았습니다.')).toBe(true); // the last language of the loop
+    // The notice can be closed, and the composer is as it was before the press.
+    const dictation = () => tree!.root.findByType(KoreanDictation);
+    await act(async () => { dictation().findAll(n => n.type === 'button' && n.props['aria-label'] === '닫기')[0]!.props.onClick(); });
+    expect(dictation().findAll(n => n.type === 'button')).toHaveLength(1);
+    expect(dictation().findAllByProps({ role: 'status' })).toHaveLength(0);
     expect(voice.events).toEqual([]);
     expect(voice.runs()).toBe(0);
     expect(fetches).toBe(0);

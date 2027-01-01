@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-877ADA9266": {
+      "expect": "green",
+      "greenSince": "2026-12-31 CAUSE-ELSEWHERE-877ADA9266",
+      "reason": "AGENT-PATTERNS-DEBATE-AND-BOARD preserves undecided debate state and both member positions."
+    }
+  }
+}

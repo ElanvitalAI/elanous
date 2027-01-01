@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-BROKEN-WEB-BUILD-F5DB222C4BB9-PROOF": {
+      "expect": "green",
+      "greenSince": "MAIN-BROKEN-WEB-BUILD-F5DB222C4BB9",
+      "reason": "The document screen typechecks, preserves the refusal, and fails typechecking without the repair."
+    }
+  }
+}

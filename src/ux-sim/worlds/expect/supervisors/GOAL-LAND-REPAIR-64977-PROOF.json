@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64977-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-64977",
+      "reason": "The undo judge scene runs alongside main's record eligibility checks."
+    }
+  }
+}

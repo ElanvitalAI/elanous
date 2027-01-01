@@ -1,0 +1,5 @@
+schema: 1
+world: browser
+scenarios:
+  - id: BROWSER-SCENE-C-REAL-1X
+    module: src/ux-sim/sim-world/browser/browser-scene-c-real-1x.ts

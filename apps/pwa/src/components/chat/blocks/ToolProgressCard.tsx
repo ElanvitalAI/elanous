@@ -65,7 +65,7 @@ export function ToolProgressCard({ block }: { block: Block }) {
         >
           {STREAM_GLYPH[block.stream]}
         </span>
-        <span className="uppercase tracking-wide text-[10px] text-muted-foreground">
+        <span className="uppercase tracking-wide text-[11px] text-muted-foreground">
           {block.stream}
         </span>
         {!open && tail && (
@@ -73,7 +73,7 @@ export function ToolProgressCard({ block }: { block: Block }) {
             {tail}
           </span>
         )}
-        <span className="ml-auto flex items-center gap-1.5 text-[10px] text-muted-foreground">
+        <span className="ml-auto flex items-center gap-1.5 text-[11px] text-muted-foreground">
           <span>
             {lineCount} line{lineCount === 1 ? '' : 's'}
           </span>

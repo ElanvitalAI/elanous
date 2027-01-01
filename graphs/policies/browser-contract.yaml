@@ -31,6 +31,7 @@ bodies:
       forward: desktop_browser_forward
       reload: desktop_browser_reload
       open: desktop_browser_open
+      wait: desktop_browser_wait
       snapshot: desktop_browser_snapshot
       screenshot: desktop_browser_screenshot
       click: desktop_browser_click
@@ -85,13 +86,17 @@ needs:
 default_need: any
 
 # Actions that read or act on «the page» stay on the body that opened it (sticky) until this much quiet.
-page_actions: [snapshot, screenshot, click, type, upload, downloads, recipe, handoff, takeover, back, forward, reload]
+page_actions: [snapshot, screenshot, click, type, wait, upload, downloads, recipe, handoff, takeover, back, forward, reload]
 sticky_idle_ms: 1800000
 
 # A body that failed this many times inside the window goes to the end of every order until the window passes.
 demote:
   failures: 2
   window_ms: 600000
+
+# CHAT-BROWSER-STEPS-IN-ONE-CALL — browser_steps: the chat sends the steps it already knows in ONE call.
+steps:
+  max_steps: 12
 
 # Moving a task between bodies («Continue in Elanous» · «Do this step in my browser»).
 move:

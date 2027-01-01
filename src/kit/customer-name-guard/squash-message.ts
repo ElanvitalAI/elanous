@@ -6,8 +6,8 @@
 //    the PR title and the added diff lines.
 // Self-contained (node only · this folder): the land command runs it from `git archive origin/main` like the stale-base guard.
 //   bun squash-message.ts --pr N --title-file f --body-file f [--names-file f] [--out-subject f --out-body f]
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { parseDenylist, scanForNames } from './index.js';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { readNames, scanForNames } from './index.js';
 
 const CELL = /^\s*(?:칸|cell)\s*[:：]\s*([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*)\b/imu;
 
@@ -37,7 +37,7 @@ if (import.meta.main) {
   const title = readFileSync(titleFile, 'utf8').trim();
   if (!title) { console.error('empty PR title'); process.exit(3); }
   const namesFile = arg('names-file');
-  const names = namesFile && existsSync(namesFile) ? parseDenylist(readFileSync(namesFile, 'utf8')) : [];
+  const names = (namesFile && readNames(namesFile)) || [];
   const msg = trainSquashMessage({ number: pr, title, body: readFileSync(bodyFile, 'utf8') }, names);
   const outS = arg('out-subject'); const outB = arg('out-body');
   if (outS && outB) { writeFileSync(outS, msg.subject); writeFileSync(outB, msg.body); }

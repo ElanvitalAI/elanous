@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-3FBE5F27-7015-1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Held checks remain visible without repair while actionable waits advance."
+    }
+  }
+}

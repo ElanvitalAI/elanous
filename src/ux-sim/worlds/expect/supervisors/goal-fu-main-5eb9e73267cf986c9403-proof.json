@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-5EB9E73267CF986C9403-PROOF": {
+      "expect": "green",
+      "greenSince": "bb409c4f6c7f50f034441423ebe406e704dd61e2",
+      "reason": "Repaired staffing regression and independently measured persisted outputs."
+    }
+  }
+}

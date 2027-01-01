@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/RULE-WORK-KNOWS-WHAT-WAITS-FOR-ME": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Partial: a failed rule action keeps private error text out of graph runs."
+    }
+  }
+}

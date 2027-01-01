@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COPILOT-JUDGE-READS-A-FOLDER": {
+      "expect": "green",
+      "reason": "A judge check that names a folder reads the text files in it and ends done in round 1.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

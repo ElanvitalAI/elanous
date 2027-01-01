@@ -1,0 +1,9 @@
+# PR steward work runs inside the land triage path, not as a separate loop agent.
+# Preserve the old loop home for historical records; its last tick is not the current triage clock.
+absorbed:
+  into: pr-lead
+  card: graphs/loop-agents/pr-lead/agent.yaml
+  why: "PR inventory is supervised by PR-LEAD; the steward tick runs after land triage."
+  moved:
+    body: "src/cli/land-graph-cli.ts land triage run invokes src/kit/pr-steward/tick.ts"
+    policy: graphs/policies/pr-steward.yaml

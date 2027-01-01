@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: RED-SCENE-WAITS-LONGER
+    module: src/ux-sim/sim-world/green-grid/RED-SCENE-WAITS-LONGER.ts

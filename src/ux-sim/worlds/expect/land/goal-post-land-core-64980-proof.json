@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-64980-PROOF": {
+      "expect": "green",
+      "reason": "File-backed assertions reject synthetic incorrect exits and output while existing cases pass.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

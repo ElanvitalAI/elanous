@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: AN-OVERLOADED-REVIEWER-IS-NOT-PUT-BACK
+    module: src/ux-sim/sim-world/supervisors/an-overloaded-reviewer-is-not-put-back.ts

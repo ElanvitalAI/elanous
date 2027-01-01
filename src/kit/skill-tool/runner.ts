@@ -74,7 +74,7 @@ export function skillToolRunner({ tools, policy, stateRoot }: Catalog, { env = p
     return row(null);
   }
 
-  async function run(id: string, input: unknown, receiptFolder: string) {
+  async function run(id: string, input: unknown, receiptFolder: string, say?: (line: string) => void) {
     const loaded: LoadedTool | undefined = tools.get(id);
     if (!loaded) throw new Error('Unknown skill tool');
     const { tool } = loaded;
@@ -83,7 +83,7 @@ export function skillToolRunner({ tools, policy, stateRoot }: Catalog, { env = p
       const { bookforgeInputFailure, runBookforgeAdapter } = await import('./bookforge-adapter.js');
       try {
         const { folder: outDir, ...values } = inputValues(loaded, input, folder);
-        return await runBookforgeAdapter(tool.adapter.aiTool, values, outDir!, stateRoot);
+        return await runBookforgeAdapter(tool.adapter.aiTool, values, outDir!, stateRoot, say);
       } catch (error) {
         const manuscript = input && typeof input === 'object' && 'manuscript' in input ? input.manuscript : undefined;
         return bookforgeInputFailure(toolFailure(error), manuscript, folder);

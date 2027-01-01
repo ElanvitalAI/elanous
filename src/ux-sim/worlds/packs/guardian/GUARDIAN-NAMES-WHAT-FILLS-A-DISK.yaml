@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: GUARDIAN-NAMES-WHAT-FILLS-A-DISK
+    module: src/ux-sim/sim-world/guardian/GUARDIAN-NAMES-WHAT-FILLS-A-DISK.ts

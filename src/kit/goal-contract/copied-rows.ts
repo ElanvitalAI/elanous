@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
-import { parseGoalContract } from './index.js';
+import { emptyPromiseWhy } from './empty-promise.js';
+import { parseGoalContract, type GoalContract } from './index.js';
+import type { ChecklistAddInput } from '../../release-loop/checklist.js';
 
 export interface CopiedRow { readonly field: 'edge' | 'event' | 'claim'; readonly text: string; readonly cells: readonly string[] }
 const COPIES = 3; // not-policy: two cells may share a case; a third copy is a template that was not filled in
@@ -74,15 +76,36 @@ const guarded = (cell: Cell): boolean => {
 
 /** JUDGE-COPIED-ROWS-NOT-SIGNED: an edge or event that three cells share says nothing about this one, so its proof is no proof here. */
 export class CopiedRowsRefused extends Error {}
-export const copiedRowsWhy = (cell: Cell | null | undefined, board: readonly Cell[], copies = copiedRows(board)): string | null => {
-  const row = cell?.contract && guarded(cell) ? contractRowsState(cell, board, copies).rows[0] : undefined;
+/** `read`: the scene proof of this cell passed both readers and DIRECTOR signed that very reading (COPIED-EDGE-AFTER-THE-READING, DIRECTOR 12-30).
+ *  Its shared edges and events are then left to a follow-up as for every other cell. A promise that other cells share still stops it. */
+export const copiedRowsWhy = (cell: Cell | null | undefined, board: readonly Cell[], copies = copiedRows(board), read = false): string | null => {
+  const empty = emptyPromiseWhy(cell);   // whoever made the cell, and also after a reading: a scene cannot show a promise that names nothing
+  if (empty) return empty;
+  if (!cell?.contract || !guarded(cell)) return null;
+  const row = read ? copies.find(r => r.field === 'claim' && r.cells.includes(cell.id)) : contractRowsState(cell, board, copies).rows[0];
   return row ? `Contract rows are not this cell's own. ${copiedRowLine(row)}` : null;
 };
-export function refuseCopiedRowsAt(id: string, board: readonly Cell[]): void {
-  const why = copiedRowsWhy(board.find(c => c.id === id), board);
+export function refuseCopiedRowsAt(id: string, board: readonly Cell[], read = false): void {
+  const why = copiedRowsWhy(board.find(c => c.id === id), board, copiedRows(board), read);
   if (why) throw new CopiedRowsRefused(why);
 }
 
 /** One request for new rows per cell and contract: a second ask for the same contract is the same work, a changed contract is new work. */
 export const rowsGoalKey = (cell: Cell): string =>
   `rows-${cell.id}-${createHash('sha256').update(JSON.stringify(cell.contract ?? null)).digest('hex').slice(0, 12)}`;
+
+const LISTED = 12; // not-policy: cell names in one sentence; the body names them all
+/** One follow-up for one shared sentence, whatever cell is signed first: it names every cell that carries the sentence. */
+export function copiedRowCell(row: CopiedRow, contract: GoalContract): ChecklistAddInput {
+  const id = `FU-COPIED-${row.field === 'event' ? 'EVENT' : 'EDGE'}-${createHash('sha256').update(`${row.field} ${row.text.toLowerCase()}`).digest('hex').slice(0, 12).toUpperCase()}`; // not-policy: length of a short mark
+  const device = contract.sim!.device, proof = { kind: 'sim' as const, ref: `${device}/${id}`, status: 'new' as const }, some = `${row.cells.slice(0, LISTED).join(', ')}${row.cells.length > LISTED ? ` and ${row.cells.length - LISTED} more` : ''}`;
+  const claim = `Each of these cells gets its own ${row.field} and a check of it, in place of the shared sentence «${row.text}»: ${some}`;
+  return { id, title: `${row.cells.length} cells share one ${row.field}: ${row.text}`.slice(0, 160), dispatchKind: 'code', priority: 'P2', doneCriterion: claim, // not-policy: length of a title
+    body: `The sentence «${row.text}» stands as the ${row.field} of ${row.cells.length} cells, so it says nothing about any one of them.\n\n${row.cells.join('\n')}`,
+    source: 'judge-butler · copied rows', origin: { by: 'generator', generator: 'judge-copied-rows', purpose: 'work' },
+    contract: { contract: 'goal-contract@1', sim: { device, status: 'exists' }, core: [{ id: 'C1', claim, security4: 'none', proof }],
+      edges: [{ id: 'E1', case: `A cell that has its own ${row.field} already is left as it is while «${row.text}» is replaced elsewhere`, expect: 'pinned', proof }],
+      universe: [{ id: 'U1', universe: 'test', event: `The cells that share «${row.text}» are read again after their ${row.field} was written`, proof }] } } as ChecklistAddInput;
+}
+/** The shared edges and events of one cell. */
+export const copiedRowsOf = (cell: Cell, copies: readonly CopiedRow[]): readonly CopiedRow[] => copies.filter(r => r.field !== 'claim' && r.cells.includes(cell.id));

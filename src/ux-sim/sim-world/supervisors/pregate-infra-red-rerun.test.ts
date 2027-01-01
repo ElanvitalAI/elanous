@@ -12,7 +12,7 @@ test('PREGATE-INFRA-RED-RERUN reruns an infra RED on another host, keeps code RE
     const out = await runSimWorldPackInProcess({
       world: 'supervisors',
       packRoot,
-      only: 'PREGATE-INFRA-RED-RERUN',
+      only: 'PREGATE-INFRA-RED-RERUN-SUPERVISORS',
       seed: 1,
       engine: 'both',
       expectFile: join(packRoot, 'expect/supervisors/pregate-infra-red-rerun.json'),

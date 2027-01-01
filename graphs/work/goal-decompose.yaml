@@ -41,8 +41,10 @@ nodes:
         - { when: 'size_class == big', choice: decompose, rationale: 'a big cell is split before launch' }
       default_choice: launch
   - { id: scout, type: agent, recipe: 'handler:fleet-decompose-scout', max_visits: 1 }
-  - { id: decompose, type: agent, recipe: 'handler:fleet-decompose-plan', max_visits: 3 }
-  - { id: verify-plan, type: gate, recipe: 'handler:fleet-decompose-verify', max_visits: 3 }
+  # The verify handler ends the round when a plan is no better than those before it (fleet-decompose.yaml max_replans), so faults only shrink
+  # and the round always ends. The engine needs a number: this one is above what a plan of eight pieces can have wrong.
+  - { id: decompose, type: agent, recipe: 'handler:fleet-decompose-plan', max_visits: 64 }
+  - { id: verify-plan, type: gate, recipe: 'handler:fleet-decompose-verify', max_visits: 64 }
   - { id: register, type: agent, recipe: 'handler:fleet-decompose-register', max_visits: 1 }
   - { id: fan-out, type: agent, recipe: 'handler:fleet-decompose-fanout', max_visits: 1 }
   - { id: final-verify, type: gate, recipe: 'handler:fleet-decompose-final-verify', max_visits: 1 }

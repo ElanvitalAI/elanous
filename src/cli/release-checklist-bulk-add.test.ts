@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test';
-import { withChecklistProof } from '../../test/helpers/checklist-proof.js';
+import { ownContract, withChecklistProof } from '../../test/helpers/checklist-proof.js';
+import { parse } from 'yaml';
 import { Command } from 'commander';
 import { Database } from 'bun:sqlite';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
@@ -55,14 +56,19 @@ function addEventCount(): number {
 /** Fixture rows carry the test doneProof (PRINCIPLES-LINT · a new cell needs one) unless a row names its own. */
 function withProofRows(name: string, text: string): string {
   if (name.endsWith('.jsonl')) return text.split('\n').map((line) => {
-    try { const row = JSON.parse(line) as Record<string, unknown>; return row && typeof row === 'object' && !('proof-universe' in row) ? JSON.stringify({ ...row, 'proof-universe': 'test', 'proof-command': 'bun test src/fixture.test.ts' }) : line; } catch { return line; }
+    try {
+      const row = JSON.parse(line) as Record<string, unknown>;
+      return row && typeof row === 'object' && !('proof-universe' in row) ? JSON.stringify({ ...row, contract: parse(readFileSync(ownContract(String(row.id)), 'utf8')), 'proof-universe': 'test', 'proof-command': 'bun test src/fixture.test.ts' }) : line;
+    } catch { return line; }
   }).join('\n');
   let header = false;
   return text.split('\n').map((line) => {
     if (!line.trim().startsWith('|') || line.includes('proof-universe')) return line;
-    if (!header) { header = true; return `${line} proof-universe | proof-command |`; }
-    if (/^\|\s*:?-+/.test(line.trim())) return `${line} --- | --- |`;
-    return `${line} test | bun test src/fixture.test.ts |`;
+    if (!header) { header = true; return `${line} proof-universe | proof-command | contract |`; }
+    if (/^\|\s*:?-+/.test(line.trim())) return `${line} --- | --- | --- |`;
+    const id = line.split('|')[1]!.trim();
+    const contract = JSON.stringify(parse(readFileSync(ownContract(id), 'utf8')));
+    return `${line} test | bun test src/fixture.test.ts | ${contract} |`;
   }).join('\n');
 }
 function file(name: string, text: string): string {

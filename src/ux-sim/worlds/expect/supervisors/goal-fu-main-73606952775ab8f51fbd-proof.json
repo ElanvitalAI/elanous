@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-73606952775AB8F51FBD-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "The landed supervisor scenes pass and the conductor harvests an open PR through its real entry point."
+    }
+  }
+}

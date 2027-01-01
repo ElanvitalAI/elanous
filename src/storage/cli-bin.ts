@@ -49,7 +49,8 @@ export function cliBinCandidates(name: CliBinName, deps: CliBinDeps = {}): reado
   const fromPath = pathEnv.split(delimiter).filter(Boolean);
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const dir of [...dirs, ...fromPath]) {
+  // Respect the caller's gh selection; keep known locations as cron fallbacks.
+  for (const dir of name === 'gh' ? [...fromPath, ...dirs] : [...dirs, ...fromPath]) {
     if (seen.has(dir)) continue;
     seen.add(dir);
     out.push(join(dir, name));

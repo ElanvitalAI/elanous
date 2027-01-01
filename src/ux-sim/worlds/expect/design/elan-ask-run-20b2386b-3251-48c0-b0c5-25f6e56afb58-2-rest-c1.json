@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/ELAN-ASK-RUN-20B2386B-3251-48C0-B0C5-25F6E56AFB58-2-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "ELAN-ASK-RUN-20B2386B-3251-48C0-B0C5-25F6E56AFB58-2-REST-C1: drawingFile() exports a PNG at 2x drawing dimensions and visibly preserves Korean labels and the embedded picture."
+    }
+  }
+}

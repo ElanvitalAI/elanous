@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-EDITOR-COMFORT-REST-U1": {
+      "expect": "green",
+      "reason": "Shipped editor path supports search, align, minimap and keyboard shortcuts on a 70-node weave.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

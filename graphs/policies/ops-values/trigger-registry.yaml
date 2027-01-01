@@ -1,0 +1,4 @@
+keys:
+  # Seconds between two starts of loops on headquarters, and how far into a pass loops are still started (it must stay under start_rate.window_sec, 60).
+  trigger-registry.yaml#run_concurrency.start_rate.spacing_sec: { type: int, min: 1, max: 10, owner: GUARDIAN, reach: headquarters }
+  trigger-registry.yaml#run_concurrency.start_rate.pace_until_sec: { type: int, min: 20, max: 59, owner: GUARDIAN, reach: headquarters }

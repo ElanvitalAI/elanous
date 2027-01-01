@@ -104,7 +104,11 @@ async function sendNotifyMessage(message: NotifyCapabilityMessage) {
 }
 
 /** Generic notify capability provider. Invalid inputs and unconfirmed delivery fail closed. */
-export function createNotifyCapabilityProvider(send: NotifyCapabilitySend = sendNotifyMessage) {
+export function createNotifyCapabilityProvider(
+  send: NotifyCapabilitySend = sendNotifyMessage,
+  /** Where an injected transport delivers: the same words for another place are another delivery, not a replay. */
+  destination?: (context: InProcessHandlerContext) => unknown,
+) {
   // Injected transports own their lifetime and do not share production delivery receipts.
   const injectedReceipts = new Map<string, Promise<InProcessHandlerResult>>();
   const provider: GraphCapabilityProvider = async (context) => {
@@ -113,6 +117,7 @@ export function createNotifyCapabilityProvider(send: NotifyCapabilitySend = send
     const idempotencyKey = actionKey('notify', {
       owner: context.verifiedOwnerId, graph: context.graphId, node: context.nodeId, message,
       ...(!message.dedupKey && !message.refId ? { runId: context.runId } : {}),
+      ...(destination ? { destination: destination(context) ?? null } : {}),
     });
     const receipt = (effectId: string): InProcessHandlerResult => ({
       ok: true, outcome: 'done', result: { delivered: true },

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COMPILED-START-FILE-THERE-OLD-NONE": {
+      "expect": "green",
+      "greenSince": "COMPILED-START-WITH-CONFIG-DIR",
+      "reason": "The land train's reading command starts compiled with a file of this Bun, and from source with an old file or none; acting and serving land commands stay in the source."
+    },
+    "supervisors/COMPILED-START-CONFIG-DIR-BEFORE-THE-NAME": {
+      "expect": "green",
+      "greenSince": "COMPILED-START-WITH-CONFIG-DIR",
+      "reason": "--config-dir before the command name no longer keeps the source, and the words reach the command unchanged for two state folders."
+    },
+    "supervisors/COMPILED-START-POLICY-HAS-A-PROBE": {
+      "expect": "green",
+      "greenSince": "COMPILED-START-WITH-CONFIG-DIR",
+      "reason": "The policy names the reading command together with its probe and no acting land command."
+    }
+  }
+}

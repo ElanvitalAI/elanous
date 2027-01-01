@@ -1,0 +1,7 @@
+version: action@1
+id: texts.add
+title: { ko: 내 글로 저장, en: Save as my text }
+kind: keep
+run: { do: texts.add }
+takes: [text]
+order: 10

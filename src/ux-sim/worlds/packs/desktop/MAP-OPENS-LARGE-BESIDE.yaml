@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: MAP-OPENS-LARGE-BESIDE
+    module: src/ux-sim/sim-world/desktop/MAP-OPENS-LARGE-BESIDE.ts

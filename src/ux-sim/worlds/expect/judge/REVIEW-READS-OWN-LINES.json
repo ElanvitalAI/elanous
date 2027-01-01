@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-READS-OWN-LINES": {
+      "expect": "green",
+      "greenSince": "REVIEW-READS-OWN-LINES",
+      "reason": "A PR with main merged in is reviewed on its own lines; minified code, fonts and lock files are named with their size."
+    }
+  }
+}

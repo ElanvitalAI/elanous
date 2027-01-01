@@ -47,11 +47,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const recorded = writeHost({ op: 'add', host: 'moon-silver', kind: 'vm', by: 'guardian', reason: 'synthetic spot identity', addTags: ['billing:spot'] }, { ledgerPath });
     if (recorded.result !== 'applied' && recorded.result !== 'noop') return simWorldFailure(`spot identity registration: ${recorded.result}: ${recorded.why}`);
     const policyFile = join(ctx.universeRoot, 'spot-config-identities', 'policy.json');
+    // ps1-encoding: not-ps1 fixture policy JSON
     writeFileSync(policyFile, '{}');
     const spotNames = resourceFacts({ ledgerPath, policyFile, fresh: true, tagSchema: null }).hosts.filter(isSpotFact).map(f => f.host);
     if (!spotNames.includes('moon-silver')) return simWorldFailure('synthetic spot identity missing from resource facts');
     const safe = 'deploy/fixed.json';
     mkdirSync(dirname(join(fixture, safe)), { recursive: true });
+    // ps1-encoding: not-ps1 fixture fixed.json
     writeFileSync(join(fixture, safe), '{"hostCaps":{"moon-silvery":6,"fixed-silver":6}}\n');
     if (offending(fixture, [safe].filter(shipped), spotNames).length !== 0) return simWorldFailure('fixed or longer unrelated host rejected');
     const samples = [
@@ -67,6 +69,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ] as const;
     for (const [path, body] of samples) {
       mkdirSync(dirname(join(fixture, path)), { recursive: true });
+      // ps1-encoding: not-ps1 fixture deployment samples contain no PowerShell paths
       writeFileSync(join(fixture, path), body);
     }
     const examples = offending(fixture, samples.map(([path]) => path).filter(shipped), spotNames);

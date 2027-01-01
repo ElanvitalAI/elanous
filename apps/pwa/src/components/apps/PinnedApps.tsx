@@ -6,11 +6,13 @@
 import { useContext, useEffect, useState } from 'react';
 import { DaemonContext } from '@/components/providers/DaemonProvider';
 import { RECENT_APPS_EVENT, openAppInCell, readRecentApps, runApp } from '@/lib/apps-client';
+import { useWords } from '@/lib/screen-words';
 import type { RecentApp } from '../../../../../src/maturity/desktop-apps';
 import { AppIcon } from './RunnableAppCard';
 
 export function PinnedApps({ onNavigate }: { onNavigate?: () => void }) {
   const daemon = useContext(DaemonContext);
+  const t = useWords();
   const [apps, setApps] = useState<RecentApp[]>([]);
   useEffect(() => {
     const read = () => setApps(readRecentApps(typeof window !== 'undefined' ? window.localStorage : null));
@@ -38,10 +40,10 @@ export function PinnedApps({ onNavigate }: { onNavigate?: () => void }) {
     });
   };
   return (
-    <ul aria-label="Recent apps" data-elanous-rail-recent-apps className="ml-6 space-y-0.5 border-l border-sidebar-border pl-2">
+    <ul aria-label={t('Recent apps')} data-elanous-rail-recent-apps className="ml-6 space-y-0.5 border-l border-sidebar-border pl-2">
       {apps.map((app) => (
         <li key={app.id}>
-          <button type="button" onClick={() => void open(app)} data-elanous-recent-app={app.id} title={`Run ${app.name}`}
+          <button type="button" onClick={() => void open(app)} data-elanous-recent-app={app.id} title={t('Run {name}', { name: app.name })}
             className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-xs text-sidebar-foreground/70 hover:bg-sidebar-accent hover:text-sidebar-foreground">
             <AppIcon icon={app.icon} name={app.name} size="h-4 w-4 text-xs" />
             <span className="truncate">{app.name}</span>

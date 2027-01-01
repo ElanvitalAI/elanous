@@ -83,7 +83,7 @@ export function registerTerminalInput(terminalId: string, sender: TerminalInput)
 export function sendToTerminal(terminalId: string, data: string): boolean {
   const sender = senders.get(terminalId);
   if (!sender) {
-    debugLog('webterm.input.no-sender', { terminalId, bytes: new TextEncoder().encode(data).length });
+    debugLog('webterm.input.no-sender', { terminalId });
     return false;
   }
   sender.sender(data);

@@ -15,6 +15,7 @@ import { routeRequest } from './http-server.js';
 import { createDevProxyRuntimeRef } from './admin-dev-proxy.js';
 import { featureTable } from '../../members/feature-access.js';
 import { createFeatureViewerSource, FEATURE_VIEWER_FRESH_MS } from '../../members/feature-viewer-server.js';
+import { createCompanyWorkspaceStore } from '../../members/company-workspace.js';
 
 const root = mkdtempSync(join(tmpdir(), 'plugins-market-api-'));
 afterEach(() => rmSync(join(root, 'markets'), { recursive: true, force: true }));
@@ -316,5 +317,49 @@ test('studio discovery reads builtin and user declarations, with user precedence
     mkdirSync(join(base, 'plugins'), { recursive: true });
     writeFileSync(join(base, 'plugins', 'installed.json'), '{broken');
     expect((await handleStudiosGet(owner('/v1/studios'), auth, base, [builtin])).status).toBe(500);
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});
+
+test('a company sign-in opens a company studio on a computer without a workspace file', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'studio-company-signed-in-'));
+  try {
+    const dir = join(base, 'builtin', 'atelier'); mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ id: 'atelier', studio: { id: 'atelier', name: { en: 'atelier' }, packs: [],
+      look: { theme: 'basic', icon: 'basic' }, home: 'chat', menu: [], elans: [], weaves: [], access: { mode: 'company' } } }));
+    const ask = async (viewer: { member: boolean; company: boolean; memberId?: string }) => (await (await handleStudiosGet(owner('/v1/studios'),
+      { ...auth, featureViewer: () => viewer }, base, [join(base, 'builtin')])).json() as { studios: Array<{ id: string; accessDecision: { allowed: boolean } }> })
+      .studios.find(row => row.id === 'atelier')?.accessDecision.allowed;
+    expect(await ask({ member: true, company: true, memberId: 'bea' })).toBe(true);
+    expect(await ask({ member: true, company: false, memberId: 'bea' })).toBe(false);
+    writeFileSync(join(base, 'company-workspace.json'), '{');
+    expect(await ask({ member: true, company: true, memberId: 'bea' })).toBe(false);
+  } finally { rmSync(base, { recursive: true, force: true }); }
+});
+
+test('studio discovery uses the verified member and rereads company roles after removal', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'studio-company-api-'));
+  try {
+    const store = createCompanyWorkspaceStore({ path: join(base, 'company-workspace.json') });
+    await store.open({ id: 'acme', name: 'Acme', ownerId: 'ada', spendingLimit: 1 });
+    await store.addMember('ada', { id: 'bea', role: 'viewer' });
+    const builtin = join(base, 'builtin');
+    for (const id of ['atelier', 'finance']) {
+      const dir = join(builtin, id); mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ id, studio: { id, name: { en: id }, packs: [],
+        look: { theme: 'basic', icon: 'basic' }, home: 'chat', menu: [], elans: [], weaves: [], access: { mode: 'company' } } }));
+    }
+    const session = () => ({ nexusUrl: 'https://members.example.test', sessionToken: 'eds_test' });
+    const source = createFeatureViewerSource({ configDir: base, session, fetch: (async () =>
+      Response.json({ memberId: 'bea', memberships: [{ companyLogin: true }] })) as unknown as typeof fetch });
+    await source.refresh();
+    const options = { ...auth, featureViewer: () => source.current() };
+    const ask = async () => (await (await handleStudiosGet(owner('/v1/studios'), options, base, [builtin])).json() as {
+      studios: Array<{ id: string; accessDecision: { allowed: boolean; sees?: string[] } }>;
+    }).studios.filter(row => row.id === 'atelier' || row.id === 'finance');
+    expect((await ask()).map(row => [row.id, row.accessDecision.allowed, row.accessDecision.sees]).sort())
+      .toEqual([['atelier', true, ['vault']], ['finance', true, ['vault']]]);
+    await store.removeMember('ada', 'bea');
+    expect((await ask()).map(row => [row.id, row.accessDecision.allowed]).sort())
+      .toEqual([['atelier', false], ['finance', false]]);
   } finally { rmSync(base, { recursive: true, force: true }); }
 });

@@ -17,6 +17,7 @@ import type {
   AskUserQuestionRequest,
   AskUserQuestionResult,
 } from '../src/ask-user-question/types.js';
+import { parseQuestionRequest } from '../src/ask-user-question/types.js';
 
 const sampleReq: AskUserQuestionRequest = {
   questions: [
@@ -69,6 +70,15 @@ function makeHandle(opts: {
   };
 }
 
+describe('AskUserQuestionRequest ACP deadline', () => {
+  test('preserves the existing expiry timestamp for the peer', () => {
+    const expiresAt = '2026-12-29T20:30:00.000Z';
+    const parsed = parseQuestionRequest({ ...sampleReq, expiresAt });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) expect(parsed.req.expiresAt).toBe(expiresAt);
+  });
+});
+
 describe('AskUserQuestionResult ACP wire provenance', () => {
   test('preserves valid optional provenance and omits invalid values', () => {
     expect(coerceAskResult({ answers: { pick: 'A' }, answeredBy: 'agent' }).answeredBy).toBe('agent');
@@ -79,6 +89,12 @@ describe('AskUserQuestionResult ACP wire provenance', () => {
 });
 
 describe('AskQuestionBridge.resolve happy path', () => {
+  test('preserves recommended answer provenance from the peer', async () => {
+    const handle = makeHandle({ response: { answers: { pick: 'B' }, answeredBy: 'agent' } });
+    const bridge = new AskQuestionBridge({ handle });
+    expect(await bridge.resolve(sampleReq, { sessionId: 'sess-1' })).toEqual({ answers: { pick: 'B' }, answeredBy: 'agent' });
+  });
+
   test('returns peer response when handle returns a result', async () => {
     const handle = makeHandle({ response: { answers: { pick: 'B' } } });
     const bridge = new AskQuestionBridge({ handle, generateId: () => 'ask-test-1' });

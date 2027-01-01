@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DISK-FULL-WHERE-DID-IT-GO
+    module: src/ux-sim/sim-world/desktop/disk-full-where-did-it-go.ts

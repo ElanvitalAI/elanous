@@ -20,8 +20,11 @@ test('Windows launches the resolved npm Codex wrapper through cmd.exe with piped
   const calls: unknown[] = [];
   try {
     const spawned = spawnCodexAppServer({
-      platform: 'win32', cwd, codexBinary: 'codex', env: { PATH: bin, SystemRoot: 'C:\\Windows' },
+      platform: 'win32', cwd, codexBinary: 'codex', env: { PATH: bin, SystemRoot: 'C:\\Windows', ELANOUS_NEW_PRIVATE: 'no', ANTHROPIC_API_KEY: 'no', GITHUB_TOKEN: 'customer' },
       spawnImpl: ((command: string, args: readonly string[], options: SpawnOptions) => {
+        expect(options.env?.ELANOUS_NEW_PRIVATE).toBeUndefined();
+        expect(options.env?.ANTHROPIC_API_KEY).toBeUndefined();
+        expect(options.env?.GITHUB_TOKEN).toBe('customer');
         calls.push({ command, args, stdio: options.stdio, verbatim: options.windowsVerbatimArguments });
         return child;
       }) as typeof spawn,

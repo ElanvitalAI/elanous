@@ -22,6 +22,22 @@ import { workCanvasPolicy } from '../../work-canvas/work-policy.js';
 import { overlayLedgerFromFeed } from '../../../apps/pwa/src/components/workflows/run-feed.js';
 import { runOverlay } from '../../../apps/pwa/src/components/workflows/run-overlay.js';
 
+test('run feed exposes the quality@1 result carried by the real unit call', () => {
+  const state = {
+    graphId: 'build', runId: 'run-1', status: 'done', nodes: [{ nodeId: 'check', ok: true, executed: true,
+      output: JSON.stringify({ outcome: 'repair', result: { verdict: 'repair', steps: {
+        findings: { status: 'bad', why: 'Two findings', n: 2 }, tested: { status: 'good', why: 'Tests passed' },
+        breaks: { status: 'unmeasured', why: 'No baseline' }, unsteady: { status: 'good', why: 'Stable' },
+      }, unmeasured: ['breaks'], why: 'Findings need repair' }, evidence: {} }) }],
+    unitCalls: [{ node: 'check', unit: 'quality', version: 1, childRunId: 'child', exit: 'repair', steps: 7 }],
+  } as unknown as GraphRunState;
+  expect((graphRunFeedLedger(state, []) as any).quality).toEqual([{ node: 'check', result: {
+    verdict: 'repair', steps: { findings: { status: 'bad', why: 'Two findings', n: 2 }, tested: { status: 'good', why: 'Tests passed' },
+      breaks: { status: 'unmeasured', why: 'No baseline' }, unsteady: { status: 'good', why: 'Stable' } },
+    unmeasured: ['breaks'], why: 'Findings need repair',
+  } }]);
+});
+
 const OWNER = 'owner-token-run-feed';
 const dirs: string[] = [];
 const startCwd = process.cwd();

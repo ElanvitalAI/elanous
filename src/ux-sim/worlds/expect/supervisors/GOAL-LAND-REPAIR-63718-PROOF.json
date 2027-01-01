@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63718-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-63718-PROOF",
+      "reason": "Guest hours open and close through the device door while in-flight requests finish."
+    }
+  }
+}

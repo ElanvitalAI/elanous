@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-STUCK-THINK-NO-ANSWER-DD0E44-REST-W3": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Required reads and unanswered thinking cannot report success."
+    }
+  }
+}

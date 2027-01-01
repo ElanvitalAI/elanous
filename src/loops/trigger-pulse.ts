@@ -130,3 +130,12 @@ export function startTriggerPulse(o: {
   if (typeof (timer as { unref?: () => void }).unref === 'function') (timer as { unref: () => void }).unref();
   return { stop: () => { clearInterval(timer); endListener(); }, beat };
 }
+
+/** The beat of the running daemon, on this instance's own schedule. The daemon calls it whether or not it has workflows. */
+export async function startDaemonBeat(judge?: Parameters<typeof startTriggerPulse>[0]['judge']): Promise<ReturnType<typeof startTriggerPulse>> {
+  const { effectiveInstanceRoot } = await import('../instance/resolve.js');
+  const { listSchedules, openSchedulesDb } = await import('../domains/schedule-registry.js');
+  const { defaultSpawnJob } = await import('../domains/schedule-runner.js');
+  const db = openSchedulesDb();
+  return startTriggerPulse({ stateRoot: effectiveInstanceRoot, schedules: () => listSchedules(db), spawn: defaultSpawnJob, log: line => console.log(line), ...(judge ? { judge } : {}) });
+}

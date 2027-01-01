@@ -46,7 +46,7 @@ test('editable graph history: an edit records the exact previous YAML and ⌘Z r
   await act(async () => { renderer = create(<WorkflowGraph yaml={yaml} editable onChangeYaml={(next) => { yaml = next; }} />); });
   const button = (label: string) => renderer.root.findAllByType('button').find((b) => b.children.includes(label))!;
   expect(button('Undo').props.disabled).toBe(true);
-  button('+ bash').props.onClick(); // outside act (see above)
+  button('+ Run a command').props.onClick(); // outside act (see above)
   const first = yaml;
   expect((parse(first) as { nodes: unknown[] }).nodes).toHaveLength(1);
   expect(key('z', { target: { tagName: 'TEXTAREA' } })).toBe(false); // typing in a field is not intercepted

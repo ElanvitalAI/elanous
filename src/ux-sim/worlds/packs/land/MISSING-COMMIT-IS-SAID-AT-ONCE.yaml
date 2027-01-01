@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: MISSING-COMMIT-IS-SAID-AT-ONCE
+    module: src/ux-sim/sim-world/land/MISSING-COMMIT-IS-SAID-AT-ONCE.ts

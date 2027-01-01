@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/STOP-ENDS-THE-WHOLE-TEAM": {
+      "expect": "green",
+      "reason": "A stop ends the three members of its own chat, names one that does not end, and leaves another chat's team alone.",
+      "greenSince": "2026-12-31"
+    },
+    "elan/STOP-ENDS-THE-ELANS-OF-AN-ORGAN": {
+      "expect": "green",
+      "reason": "A stop ends the three Elans of the organ the chat convened, names one that does not end, and frees the organ afterwards.",
+      "greenSince": "2026-12-31"
+    },
+    "elan/TEAM-HAS-ONE-LINE-IN-THE-CHAT": {
+      "expect": "green",
+      "reason": "Twenty short questions give no line; a team at work gives one line with the counts of its record, its stage opens on a press only, and Stop on the line ends all three.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

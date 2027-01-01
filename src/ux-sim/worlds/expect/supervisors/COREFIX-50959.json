@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50959": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Both harvest commits and the ready stamp survive contention."
+    }
+  }
+}

@@ -1,0 +1,48 @@
+/** The line of a terminal team over the message box (components/chat/TeamLine.tsx). */
+export const TERMINAL_TEAM_KO: Readonly<Record<string, string>> = {
+  '{count} not known': '모름 {count}',
+  'Working · waiting for the terminal team': '작업 중 · 터미널 팀을 기다리고 있어요',
+  'Gave work to the terminal team': '터미널 팀에게 맡기기',
+  'End the team': '팀 끝내기',
+  'helper without a terminal': '터미널 없는 도우미',
+  'waits for its turn': '차례를 기다려요',
+  'it gave no answer': '답이 없었어요',
+  'the member it worked for is gone': '일을 맡긴 쪽이 끝났어요',
+  'cut off when Elanous was started again': '엘라누스가 다시 켜져 끊겼어요',
+  'Elanous was started again': '엘라누스가 다시 켜졌어요',
+  'it could not be seen whether its program still runs': '프로그램이 아직 도는지 볼 수 없었어요',
+  'its program still runs without a window': '프로그램이 창 없이 아직 돌고 있어요',
+  'This terminal has ended. Its last text stands here.': '이 터미널은 끝났어요. 마지막 화면이에요.',
+  'Open again': '다시 열기',
+  '{name}: look at its terminal': '{name}: 터미널을 봐 주세요',
+  'Close its finished terminals too? {names}': '끝난 터미널도 닫을까요? {names}',
+  'Close them': '닫기',
+  'Leave them open': '그대로 두기',
+  'Open the terminal of {name}': '{name} 터미널 열기',
+  'Not every terminal of the team has ended. Look at them.': '아직 끝나지 않은 터미널이 있어요. 터미널을 봐 주세요.',
+  'its terminal is not in this window': '이 창에 그 터미널이 없어요',
+  'May read the letters of this team without asking': '이 팀 쪽지함 읽기만 허락',
+  'the person is typing there right now': '지금 거기에 쓰고 계세요',
+  'its line may hold text that is not sent yet': '아직 보내지 않은 글이 있어요',
+  'it asks the person something; only the person answers that, in the terminal': '터미널에서 직접 답해 주세요',
+  'its turn is still running; send it when the turn has ended': '하던 일이 끝나기를 기다려요',
+  'another program holds the terminal': '터미널에 다른 프로그램이 떠 있어요',
+  'it cannot be told what the terminal waits for': '터미널이 무엇을 기다리는지 알 수 없어요',
+  'it rests, but it has reported nothing; look at the terminal': '쉬고 있지만 아무것도 알려 오지 않았어요. 터미널을 봐 주세요',
+  'it has not begun; look at the terminal': '아직 시작하지 않았어요. 터미널을 봐 주세요',
+  'it cannot sign in': '로그인이 안 돼요',
+  '{name} cannot sign in. Open its terminal and sign in there, then ask again.': '{name}: 로그인이 안 돼요. 터미널을 열어 로그인한 뒤 다시 시켜 주세요.',
+  'the terminal was closed': '터미널이 닫혔어요',
+  'the program ended before it was done': '끝내기 전에 프로그램이 꺼졌어요',
+  'the program was ended before it was done': '끝내기 전에 프로그램이 꺼졌어요',
+  'the member says that it could not do it': '할 수 없었다고 해요',
+  'the program could not finish its turn (limit, login or connection)': '한도, 로그인, 연결 때문에 끝내지 못했어요',
+  'May it work in this folder?': '이 폴더를 믿고 일해도 될까요? 터미널에서 답해 주세요',
+  '(a file elsewhere)': '(다른 곳의 파일)',
+  '(a computer)': '(어느 컴퓨터)',
+};
+
+/** What a member says, in the words of the page. The service leaves a place out of a sentence and writes `(a file elsewhere)` or
+ *  `(a computer)` there (`lineText`), also in the middle of a Korean question. */
+export const teamSays = (text: string, t: (text: string) => string): string =>
+  t(text).replaceAll('(a file elsewhere)', t('(a file elsewhere)')).replaceAll('(a computer)', t('(a computer)'));

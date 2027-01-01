@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-9E156F7BC28331EE4656-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Readiness sweep with injected hosts/ssh repairs identity and access without contacting live role or address probes."
+    }
+  }
+}

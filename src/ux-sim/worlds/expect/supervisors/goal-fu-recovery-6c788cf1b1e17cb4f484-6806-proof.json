@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-6C788CF1B1E17CB4F484-6806-PROOF": {
+      "expect": "green",
+      "reason": "Recorded dispatch event is a capacity hold and the real loop tells server owners without opening repairs.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

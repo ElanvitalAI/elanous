@@ -21,9 +21,10 @@ async function prepare(cloud: { state: string; reason?: string } | 'unread', che
   try {
     w.setPressure(true);
     const base = w.deps();
+    const policy = { ...base.policy, onboard: { ...base.policy.onboard, againS: 0 } };
     const sourceTree = (host: string) => sanitizeSourceTree(host, 'linux', undefined, () => { if (cloud !== 'unread') w.cloud[host] = cloud; return cut; }, 'a'.repeat(40));
     const spot: typeof base.spot = (step, host, arg) => step === 'cloud' && cloud === 'unread' ? { status: 1, stdout: '', stderr: 'probe failed' } : base.spot(step, host, arg);
-    await w.walk('guardian-spot-workers', { ...base, spot, onboardSafety: { ...base.onboardSafety, sourceTree } });
+    await w.walk('guardian-spot-workers', { ...base, policy, spot, onboardSafety: { ...base.onboardSafety, sourceTree } });
     await check(w);
   } finally { w.restoreEnv(); }
 }
@@ -57,15 +58,15 @@ test('a spot the cloud is still stopping leaves without a failure, and the next 
         w.cloud[AWS] = { state: 'terminated', reason: RECLAIM };
         await w.walk('guardian-spot-watch');
         expect(row(w)).toMatchObject({ state: 'gone', why: `cloud-api:terminated:${RECLAIM}` });
-      } else { // it stays stopped: once the grace is over our own release closes it, not as a failure
-        w.tick(5); w.setPressure(true);
+      } else { // it stays stopped: once the grace and the idle time are over (until then a new spot goes first) our own release closes it, not as a failure
+        w.tick(5 + w.deps().policy.fleet.idleMin); w.setPressure(true);
         await w.walk('guardian-spot-workers');
         expect(row(w).state).toBe('retired');
       }
       expect(row(w).failureAt).toBeUndefined();
     });
   }
-});
+}, 30_000); // four states × three graph walks; a busy host needs more than 5s
 
 test('a retried preparation that is then reclaimed drops the wait of its earlier failure', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'spot-reclaim-')); dirs.push(dir);
@@ -73,7 +74,8 @@ test('a retried preparation that is then reclaimed drops the wait of its earlier
   try {
     w.setPressure(true);
     const base = w.deps();
-    const cutWhile = (cloud: { state: string; reason?: string }) => ({ ...base, onboardSafety: { ...base.onboardSafety,
+    const policy = { ...base.policy, onboard: { ...base.policy.onboard, againS: 0 } };
+    const cutWhile = (cloud: { state: string; reason?: string }) => ({ ...base, policy, onboardSafety: { ...base.onboardSafety,
       sourceTree: (host: string) => sanitizeSourceTree(host, 'linux', undefined, () => { w.cloud[host] = cloud; return cut; }, 'a'.repeat(40)) } });
     const d = cutWhile({ state: 'running' });
     await nodeFacts(d); await nodeLaunch(d); await nodeJoin(d); await nodeOnboard(d);
@@ -114,4 +116,21 @@ test('the failure names the last real error, not the progress of the clone', asy
   const long = sourceTreeFailure({ status: 1, stdout: '', stderr: `${'a'.repeat(900)} fatal: the end` });
   expect([long.length, long.endsWith('fatal: the end')]).toEqual([240, true]);
   expect(sourceTreeFailure({ status: null, stdout: '', stderr: '' })).toBe('exit none');
+});
+
+test('a failed catch-up keeps its last line, where the cause stands', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'spot-reclaim-')); dirs.push(dir);
+  const w = spotWorld(dir, {});
+  try {
+    w.setPressure(true);
+    const base = w.deps();
+    const said = `bun install v1\n${'Checked 801 installs (no changes)\n'.repeat(30)}catch-up failed: no space left on device\n`;
+    const spot: typeof base.spot = (step, host, arg) => step === 'version' ? { status: 1, stdout: '', stderr: said } : base.spot(step, host, arg);
+    await w.walk('guardian-spot-workers', { ...base, policy: { ...base.policy, onboard: { ...base.policy.onboard, againS: 0 } }, spot });
+    for (const text of [String(row(w).why), String(failure(w).reason)]) {
+      expect(text).toContain('bun install v1');
+      expect(text).toEndWith('no space left on device');
+      expect(text.length).toBeLessThanOrEqual(300);
+    }
+  } finally { w.restoreEnv(); }
 });

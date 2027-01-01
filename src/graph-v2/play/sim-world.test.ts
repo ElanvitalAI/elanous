@@ -1,11 +1,79 @@
 import { describe, expect, test } from 'bun:test';
 import { classifyPlayOutput, createFakeClock, createSimWorld } from './sim-world.js';
 import { loadWeavePlayPolicy } from './policy.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { playWeave } from './play.js';
+import { readWeavePack } from '../../ux-sim/simkit/weave-pack.js';
+import { createFakeWorld } from '../../ux-sim/simkit/fake-world.js';
+import { createFakeHarness } from '../../playground-scenario/fake-harness.js';
+import { runSimKit } from '../../ux-sim/simkit/run.js';
+import { executeGraphToolNode } from '../../graph-runner/tool-node.js';
+
+test('graph build scene resolves and runs through both sim engines', async () => {
+  const result = await runSimKit({ ref: 'graph/GRAPH-BUILD-SIM-DEVICE', seeds: [1], engine: 'both', isolate: 'inline' });
+  expect(result.receipt.verdict).toBe('green');
+  expect(result.receipt.totals.runs).toBe(1);
+  expect(result.receipt.totals.pass).toBe(1);
+  expect(result.receipt.runs[0].verdicts).toEqual({ legacy: 'pass', graph: 'pass' });
+}, 120_000);
 
 const policy = loadWeavePlayPolicy();
 const world = (set: Parameters<typeof createSimWorld>[0]['set']) => createSimWorld({ set, policy, clock: createFakeClock(policy.sim.defaultClock), contracts: [] });
 
+test('tool execution uses node and kind stubs in the shared fake world', async () => {
+  const w = world({ name: 'tool', stubs: { node: { result: 'node answer' }, 'tool:example': { result: 'kind answer' } } });
+  const entry = { graph: 'workflow' as const, kind: 'example', description: 'example', core: false, run: { bash: 'echo ignored' } };
+  const run = (nodeId: string) => executeGraphToolNode({ entry, nodeId, nodeInput: {}, nodeSecrets: {}, root: '', artifactsDir: '', deps: w.deps.toolNode });
+  expect(await run('node')).toMatchObject({ ok: true, result: 'node answer' });
+  expect(await run('other')).toMatchObject({ ok: true, result: 'kind answer' });
+  expect(w.calls.map(c => [c.nodeId, c.key, c.answer])).toEqual([['node', 'tool:example', 'stub'], ['other', 'tool:example', 'stub']]);
+});
+
 describe('sim world', () => {
+  test('playground fake records interactions in order and follows a replaced event log', () => {
+    const { harness, state } = createFakeHarness();
+    harness.setTheme('night');
+    harness.dismiss();
+    expect(state.events).toEqual([{ type: 'theme', name: 'night' }, { type: 'dismiss', id: null }]);
+    state.events = [];
+    harness.setTheme('day');
+    expect(state.events).toEqual([{ type: 'theme', name: 'day' }]);
+    expect(state.theme).toBe('day');
+  });
+  test('shared fake world selects node before contract and isolates failure counters', () => {
+    const set = { stubs: { node: { result: 0 }, 'cap@1': { result: 7 } }, failFirst: { node: 1, 'cap@1': 2 } };
+    const first = createFakeWorld(set);
+    const second = createFakeWorld(set);
+    expect(first.stubFor('node', 'cap@1')).toEqual({ result: 0 });
+    expect(first.stubFor('other', 'cap@1')).toEqual({ result: 7 });
+    expect(first.stubFor('missing')).toBeUndefined();
+    expect(first.failFirst('node', 'cap@1')).toBe(true);
+    expect(first.failFirst('node', 'cap@1')).toBe(false);
+    expect(first.failFirst('other', 'cap@1')).toBe(true);
+    expect(first.failFirst('other', 'cap@1')).toBe(true);
+    expect(first.failFirst('other', 'cap@1')).toBe(false);
+    expect(second.failFirst('node', 'cap@1')).toBe(true);
+    expect(createFakeWorld({ failFirst: { node: 0 } }).failFirst('node')).toBe(false);
+  });
+  test('DSP supply refill uses fake boundaries and preserves the pinned message', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsp-play-test-'));
+    try {
+      const pack = readWeavePack(join(import.meta.dir, '../../ux-sim/worlds/packs/graph/weave-play-set.yaml'));
+      const result = await playWeave({ ...pack, root, universe: 'sim' });
+      expect(result.ok).toBe(true);
+      if (!result.ok) throw new Error(result.error);
+      expect(result.play.status).toBe('done');
+      expect(result.play.steps.filter(s => s.type === 'node-enter').map(s => s.node)).toEqual(['supply-watermark', 'supply-refill', 'done']);
+      expect(result.play.outputs.map(o => [o.node, o.contract, o.kind, o.body])).toEqual([['supply-refill', 'notify.channel@1', 'message', 'READY-1']]);
+      expect(result.detail.calls.map(c => [c.nodeId, c.key, c.ok])).toEqual([['supply-watermark', 'extract.item@1', true], ['supply-refill', 'notify.channel@1', true]]);
+      expect(result.play.costUsd).toBe(0);
+      expect(result.play.llmCalls.live).toBe(0);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
   test('cmd recipes answer as the running node: stub · failFirst · fake-clock timeout · no process', async () => {
     const w = world({ name: 's', stubs: { build: { result: { artifact: 'a.txt' } }, slow: { delayMs: policy.sim.nodeTimeoutMs + 1 } }, failFirst: { flaky: 1 } });
     const run = w.deps.runBash!;

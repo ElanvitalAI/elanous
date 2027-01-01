@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-D4F29B40-19213-1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "An unaccepted access claim retains the judge's explanation after continuation."
+    }
+  }
+}

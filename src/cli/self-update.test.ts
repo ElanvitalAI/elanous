@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process';
 import { tmpdir, platform } from 'node:os';
 import { argvReferencesVersion, assessRailSafe, childPath, createInstallDirSymlink, createWindowsStopProbe, defaultInstallRoot, defaultPruneVersions, installDevBuild, loadWinUpdateFileLockPolicy, normalizeInstallLinkTarget, procStatHoldsNothing, liveRestartBlocked, planVersionPrune, relayImportClosure, relinkInstallCurrent, rollbackDevInstall, rollbackTarget, runReleaseUpdate, runSelfUpdate, runUpdateForInstallation, serviceDefinitionPresent, updateRelay, versionCommit, type SelfUpdateDeps, type ReleaseUpdateDeps } from './self-update.js';
 import { cleanupWindowsOldUpdateFiles } from '../instance/cli-bin.js';
+import { installedCommandFixture } from '../ux-sim/sim-world/supervisors/self-update-exec-fixture.js';
 import type { RestartNeededResult } from './nexus-restart-needed.js';
 
 const checkout = resolve(import.meta.dir, '../..');
@@ -64,6 +65,7 @@ describe('runReleaseUpdate — release installer', () => {
       packageRoot,
       verifyRestart: async () => ({ ok: false }),
       fetchInstaller: async (url) => { urls.push(url); return 'echo verified installer'; },
+      fetchLatestVersion: async () => '0.2.0',
       wait: async () => {},
       run: (command, args, cwd, input, env) => {
         calls.push({ command, args, cwd, input, env });
@@ -75,6 +77,38 @@ describe('runReleaseUpdate — release installer', () => {
     };
     return { prefix, packageRoot, calls, urls, lines, deps, setInstalledVersion: (value: string) => { installedVersion = value; }, cleanup: () => rmSync(prefix, { recursive: true, force: true }) };
   }
+
+  test('unknown latest refuses without running the installer, but an explicit version bypasses the probe', async () => {
+    const f = setup();
+    try {
+      let probes = 0;
+      const deps = { ...f.deps, fetchLatestVersion: async () => { probes++; throw new Error('offline'); } };
+      const unknown = await runReleaseUpdate({}, deps);
+      expect(unknown.exitCode).toBe(1);
+      expect(f.calls).toEqual([]);
+      expect(JSON.parse(readFileSync(join(f.prefix, 'install.json'), 'utf8')).version).toBe('0.1.0');
+      f.setInstalledVersion('0.0.9');
+      const explicit = await runReleaseUpdate({ version: '0.0.9' }, deps);
+      expect(explicit.exitCode).toBe(0);
+      expect(probes).toBe(1);
+      expect(f.calls[0]?.env?.ELANOUS_VERSION).toBe('0.0.9');
+      expect(f.calls[0]?.args).toContain('--allow-downgrade');
+    } finally { f.cleanup(); }
+  });
+
+  test('the checked release is passed to the installer on both operating systems', async () => {
+    for (const os of ['darwin', 'win32'] as const) {
+      const f = setup();
+      try {
+        const result = await runReleaseUpdate({}, { ...f.deps, os, fetchLatestVersion: async () => '0.4.23',
+          shell: { env: { NODE_ENV: 'test', PATH: 'C:\\Tools' }, existsSync: path => path.endsWith('pwsh.exe') },
+          windowsStop: { probeState: () => ({ kind: 'stopped' }) } });
+        expect(result.exitCode).toBe(0);
+        expect(f.calls[0]?.env?.ELANOUS_VERSION).toBe('0.4.23');
+        expect(f.calls[0]?.args).not.toContain('--allow-downgrade');
+      } finally { f.cleanup(); }
+    }
+  });
 
   test('the desktop app is told the service is down on purpose from before the stop to the end, also when the install fails', async () => {
     for (const status of [0, 1] as const) {
@@ -534,7 +568,7 @@ describe('runReleaseUpdate — release installer', () => {
       const result = await runReleaseUpdate({}, { ...f.deps, kickDocsIndex: async (prefix) => { await new Promise((r) => setTimeout(r, 20)); kicked.push(prefix); } });
       expect(kicked).toEqual([f.prefix]);
       expect(f.urls).toEqual(['https://github.com/ElanvitalAI/elanous/releases/latest/download/install.sh']);
-      expect(f.calls).toEqual([{ command: 'bash', args: ['-s', '--', '--yes', '--no-modify-path', '--prefix', f.prefix], cwd: f.prefix, input: 'echo verified installer', env: { ELANOUS_VERSION: '', ELANOUS_INSTALL_SOURCE: '', ELANOUS_RELEASE_BASE: 'https://github.com/ElanvitalAI/elanous/releases' } }]);
+      expect(f.calls).toEqual([{ command: 'bash', args: ['-s', '--', '--yes', '--no-modify-path', '--prefix', f.prefix], cwd: f.prefix, input: 'echo verified installer', env: { ELANOUS_VERSION: '0.2.0', ELANOUS_INSTALL_SOURCE: '', ELANOUS_RELEASE_BASE: 'https://github.com/ElanvitalAI/elanous/releases' } }]);
       expect(result).toMatchObject({ exitCode: 0, installedVersion: '0.2.0', restarted: false });
     } finally { f.cleanup(); }
   });
@@ -900,6 +934,7 @@ describe('self-update installation routing', () => {
         out: { log: () => {}, error: () => {} },
         alert: (text) => alerts.push(text),
         fetchInstaller: async () => 'echo installer',
+        fetchLatestVersion: async () => '0.2.0',
         run: (command) => {
           if (command === 'bash') writeFileSync(join(prefix, 'install.json'), JSON.stringify({ version: '0.2.0', versionDir: 'versions/new' }));
           return { status: command === 'bash' ? 0 : 1, stderr: 'restart failed' };
@@ -1101,6 +1136,7 @@ describe('self-update routing by install source (2026-09-25 🅣)', () => {
         packageRoot: inst.packageRoot,
         out: { log: (line) => lines.push(line), error: () => {} },
         fetchInstaller: async (url) => { urls.push(url); throw new Error('injected download stop'); },
+        fetchLatestVersion: async () => '1.0.0',
         wait: async () => {},
       };
       const installerScript = platform() === 'win32' ? 'install.ps1' : 'install.sh';
@@ -1140,6 +1176,7 @@ describe('self-update routing by install source (2026-09-25 🅣)', () => {
       await runReleaseUpdate({}, {
         packageRoot: inst.packageRoot, releaseBase: 'file:///tmp/rel/', out: { log: () => {}, error: () => {} },
         fetchInstaller: async (url) => { urls.push(url); throw new Error('stop here'); },
+        fetchLatestVersion: async () => '1.0.0',
         wait: async () => {},
       });
       const installerScript = platform() === 'win32' ? 'install.ps1' : 'install.sh';
@@ -2910,6 +2947,7 @@ describe('self-update --dev and --rollback (temp install root only)', () => {
       const result = await runReleaseUpdate({ restart: true }, {
         packageRoot,
         fetchInstaller: async () => 'echo installer',
+        fetchLatestVersion: async () => '0.2.16',
         // This fixture has no real daemon: never poll the live nexus after a mocked restart.
         verifyRestart: async () => ({ ok: false }),
         run: (command) => {
@@ -2983,4 +3021,71 @@ describe('proveDevOverRelease — SELF-UPDATE-DEV-OVER-RELEASE', () => {
     expect(proveDevOverRelease(release, '0.4.6-dev.0', () => ({ status: 1, stdout: '' })).ok).toBe(false);
     expect(proveDevOverRelease(null, '0.4.6-dev.0', always).ok).toBe(false);
   });
+});
+
+
+const APP_DOOR_EN = 'self-update: Update from the app. This CLI was installed by the Elanous desktop app, so open Elanous › Check for Updates… in the app.';
+const APP_DOOR_KO = 'self-update: 앱에서 업데이트하세요. 이 PC의 Elanous는 데스크톱 앱에서 설치되었으므로 앱의 Elanous › 업데이트 확인… 메뉴를 여세요.';
+
+describe.skipIf(platform() === 'win32')('desktop app installed executable (Unix PTY fixture)', () => {
+  for (const tty of [true, false]) {
+    test(`real command ${tty ? 'with' : 'without'} terminal prints only the app menu`, () => {
+      const root = mkdtempSync(join(tmpdir(), 'self-update-exec-'));
+      try {
+        const f = installedCommandFixture(root);
+        const result = f.run(join(root, 'resources', 'cli', 'elanous.tgz'), tty);
+        expect(result).toEqual({ rc: 2, stdout: `${APP_DOOR_EN}\n`, stderr: '', error: null });
+      } finally { rmSync(root, { recursive: true, force: true }); }
+    }, 60_000);
+  }
+  test('real command keeps release and checkout dry-run and actor behavior', () => {
+    const root = mkdtempSync(join(tmpdir(), 'self-update-exec-routes-'));
+    try {
+      const f = installedCommandFixture(root);
+      for (const source of ['https://example.invalid/releases/latest/download/elanous.tgz', f.checkout]) {
+        expect(f.run(source, false, true)).toEqual({ rc: 0, stdout: 'self-update: dry-run: 설치 파일을 변경하지 않았습니다 (현재 1.0.0)\n', stderr: '', error: null });
+        const result = f.run(source, false);
+        expect(result.rc).toBe(2);
+        expect(result.stdout).toStartWith('self-update: rail ledger refused: no actor — set one of ELANOUS_ACTOR · ELANOUS_TRACK · ELANOUS_SEAT (or run it from a terminal)');
+        expect(result.stderr).toBe('');
+        expect(result.error).toBeNull();
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }, 60_000);
+});
+
+describe('desktop app update door', () => {
+  for (const tty of [true, false]) {
+    test(`app install ${tty ? 'with' : 'without'} terminal names the app menu before rail`, async () => {
+      const prefix = mkdtempSync(join(tmpdir(), 'self-update-app-'));
+      const cliRoot = join(prefix, 'versions', 'old', 'node_modules', 'elanous');
+      mkdirSync(cliRoot, { recursive: true });
+      writeFileSync(join(prefix, 'install.json'), JSON.stringify({ source: 'C:\\Users\\test\\AppData\\Local\\Programs\\Elanous\\resources\\cli\\elanous.tgz' }));
+      const lines: string[] = [];
+      const before = process.env.ELANOUS_LANG;
+      process.env.ELANOUS_LANG = 'en';
+      try {
+        const result = await runUpdateThroughRailLedger({}, { cliRoot, checkout: { out: { log: s => lines.push(s), error: s => lines.push(s) } }, ledger: { stateRoot: prefix, env: {}, terminal: { tty, user: 'tester' }, incident: () => {} } });
+        expect(result.exitCode).toBe(2);
+        expect(lines).toEqual([APP_DOOR_EN]);
+      } finally { if (before === undefined) delete process.env.ELANOUS_LANG; else process.env.ELANOUS_LANG = before; rmSync(prefix, { recursive: true, force: true }); }
+    });
+  }
+});
+
+
+test('desktop app update door emits Korean as UTF-8 text', async () => {
+  const prefix = mkdtempSync(join(tmpdir(), 'self-update-app-ko-'));
+  const cliRoot = join(prefix, 'versions', 'old', 'node_modules', 'elanous');
+  mkdirSync(cliRoot, { recursive: true });
+  writeFileSync(join(prefix, 'install.json'), JSON.stringify({ source: join(prefix, 'resources', 'cli', 'elanous.tgz') }));
+  const lines: string[] = [];
+  const before = process.env.ELANOUS_LANG;
+  process.env.ELANOUS_LANG = 'ko';
+  try {
+    const result = await runUpdateThroughRailLedger({}, { cliRoot, checkout: { out: { log: s => lines.push(s), error: s => lines.push(s) } }, ledger: { stateRoot: prefix, env: {}, terminal: { tty: false, user: null }, incident: () => {} } });
+    expect(result.exitCode).toBe(2);
+    expect(lines).toEqual([APP_DOOR_KO]);
+    expect(Buffer.from(lines[0]!, 'utf8').toString('utf8')).toBe(APP_DOOR_KO);
+  } finally { if (before === undefined) delete process.env.ELANOUS_LANG; else process.env.ELANOUS_LANG = before; rmSync(prefix, { recursive: true, force: true }); }
 });

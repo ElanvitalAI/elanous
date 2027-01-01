@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-REVIEW-STARTS-ONLY-WHERE-A-SEAT-IS": {
+      "expect": "green",
+      "greenSince": "A-REVIEW-STARTS-ONLY-WHERE-A-SEAT-IS",
+      "reason": "The review loop starts a review on a server only while the placement has a free seat there; judge work keeps its room, a seat that opens is used, a server the placement does not list is still asked."
+    }
+  }
+}

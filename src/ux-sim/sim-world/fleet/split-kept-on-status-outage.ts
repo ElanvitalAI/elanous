@@ -25,26 +25,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       mkdirSync(dir, { recursive: true });
       const at = '2026-12-22T07:00:00.000Z', parent = 'ENT-LEDGER-UNIFY';
       writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ pregates: {}, goals: { [parent]: { id: parent, title: 'parent', version: 'sim', kind: 'implement', world: 'fleet', priority: 'P0', done: 'd', route: 'goal', why: '', status: 'placed', attempts: 1, at, triedHosts: [], goal: 'Do it.', batch: 'b', host: 'far' } }, batches: { b: { id: 'b', host: 'far', goals: [parent], at, state: 'placed', account: null, executionPath: 'capsule', hostClass: 'fixed' } } }));
-      let outage = true;
+      let outage = true; const notes = new Set<string>();
       const board = new Map<string, string>([[parent, 'open']]);
       if (mode === 'complete') { board.set('ENT-LEDGER-UNIFY-1', 'green'); board.set('ENT-LEDGER-UNIFY-2', 'done'); }
       const ports = { hosts: () => ['far'], mail: () => true, readBatch: () => outage ? worker.batch : null,
         boardPredecessors: () => true, crossStatus: () => { if (mode === 'status-throws' && outage) throw new Error('status unavailable'); return mode === 'no-status' && outage ? new Map() : board; },
-        cellAdd: (cell: { id: string }) => { if (mode === 'throws' && outage) throw new Error('ledger down'); if (board.has(cell.id)) return 'exists' as const; board.set(cell.id, 'open'); return 'added' as const; },
+        pieceNote: (_fits: unknown, line: string) => { if (outage && mode !== 'complete') { if (mode === 'throws') throw new Error('ledger down'); return null; } notes.add(line); return parent; },
       } as unknown as ConductorPorts;
       const d = { dir, now: new Date('2026-12-22T07:10:00Z'), runId: mode, policy: loadFleetConductorPolicy(), ports, deferChores: true };
       nodeHarvest(d);
-      if (mode === 'throws') assert.equal(readLedger(d).batches.b!.state, 'placed');
-      if (mode === 'no-status' || mode === 'status-throws') {
-        assert.deepEqual([...board.keys()].sort(), ['ENT-LEDGER-UNIFY', 'ENT-LEDGER-UNIFY-1', 'ENT-LEDGER-UNIFY-2']);
-        assert.deepEqual(readLedger(d).prereqs?.[parent]?.names, ['ENT-LEDGER-UNIFY-1', 'ENT-LEDGER-UNIFY-2']);
-      }
+      // No board answered, or the write broke: nothing is decided, and the split waits on its server.
+      if (mode !== 'complete') assert.deepEqual([readLedger(d).batches.b!.state, notes.size], ['placed', 0], mode);
       outage = false;
       nodeHarvest(d);
       const l = readLedger(d);
       if (mode === 'complete') assert.match(l.goals[parent]!.summary ?? '', /already complete/i);
       else {
-        assert.deepEqual([...board.keys()].sort(), ['ENT-LEDGER-UNIFY', 'ENT-LEDGER-UNIFY-1', 'ENT-LEDGER-UNIFY-2']);
+        assert.deepEqual([[...board.keys()], notes.size, l.goals[parent]!.steps?.length], [[parent], 1, 2]);
         assert.deepEqual(l.prereqs?.[parent]?.names, ['ENT-LEDGER-UNIFY-1', 'ENT-LEDGER-UNIFY-2']);
         assert.equal(l.batches.b!.state, 'harvested');
       }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-AUDITOR-ORGAN-FLEET-LEAD-INEFFECTIVE-KPI-2612292324": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Partial evidence: replay the reported KPI observations and prevent counting a verified readback as a second action; scoped hold expiry is not covered."
+    }
+  }
+}

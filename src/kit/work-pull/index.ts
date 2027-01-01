@@ -26,8 +26,10 @@ import { deadlineRule, judgePinWith } from '../pin-liveness/index.js';
 import { cellLeaseSpec, workBlockSpec, type CellLeaseFacts, type WorkBlockFacts } from '../pin-liveness/kinds.js';
 import { livePullPolicy } from './policy.js';
 import type { BlockClock, ProgressSignal, PullPolicy } from './policy.js';
+import { isRepairTargetRef, loadRepairYieldPolicy } from './repair-cells.js';
 export { fixtureMarkerMatch, legacyPullPolicy, livePullPolicy, loadPullPolicy, parsePullPolicy, pullPolicyPath, type BlockClock, type BlockResolve, type FixtureMarkers, type ProgressSignal, type PullPolicy } from './policy.js';
 export { isSupervisorSeat, missingRequires, offPoolLane, parseOwnershipPolicy, requiresOf, type OwnershipPolicy } from './ownership.js';
+export { competingWriters, handLeaseWhy, isRepairTargetRef, loadRepairYieldPolicy, parseRepairYieldPolicy, repairLeaseWhy, repairTargetPr, type RepairYieldPolicy } from './repair-cells.js';
 
 /** BLOCK-CHURN-AT-DOOR ④ — where a case owned by `owner` climbs: the first ladder rung that is not the owner itself (a block
  *  awaiting OP is owned by OP — «climb to OP» was a dead end). Undefined = no rung above the owner (no climb mail). */
@@ -194,10 +196,7 @@ export function recentDeclaredPr(cellId: string, prs: readonly { body?: string; 
   return prs.some((pr) => {
     const t = Date.parse(pr.updatedAt);
     if (!Number.isFinite(t) || t > nowMs || nowMs - t > p.writerLeaseMin * 60_000) return false;
-    return (pr.body ?? '').split(/\r?\n/).some((line) => {
-      const match = /^\s*칸\s*:\s*`?([A-Za-z0-9][A-Za-z0-9_-]*)`?\s*$/u.exec(line);
-      return match?.[1]?.toUpperCase() === cellId.toUpperCase();
-    });
+    return declaresCell(pr.body, cellId);
   });
 }
 
@@ -220,7 +219,7 @@ export interface DoorBlockRow { readonly on: string; readonly by: string; readon
 export interface DoorPr { readonly number: number; readonly title: string; readonly branch: string; readonly body?: string; readonly updatedAt: string; readonly author?: string | null }
 
 /** The PR body names `cellId` on a «칸: <ID>» line (the declared-cell rule every door reads). */
-export const declaresCell = (body: string | undefined, cellId: string): boolean => (body ?? '').split(/\r?\n/).some((line) => {
+export const declaresCell = (body: string | undefined, cellId: string): boolean => !!body?.includes('칸') && body.split(/\r?\n/).some((line) => {
   const match = /^\s*칸\s*:\s*`?([A-Za-z0-9][A-Za-z0-9_-]*)`?\s*$/u.exec(line);
   return match?.[1]?.toUpperCase() === cellId.toUpperCase();
 });
@@ -233,6 +232,8 @@ export function openPrHolder(cellId: string, seat: string, prs: readonly DoorPr[
     if (!author || author === me) continue;
     const t = Date.parse(pr.updatedAt);
     if (!Number.isFinite(t) || nowMs - t > p.doorPrHoldMin * 60_000) continue;
+    // LAND-REPAIR-HAND-POOL — the PR under repair is the repair cell's subject, never a competing writer of it.
+    if (isRepairTargetRef(cellId, pr.number, loadRepairYieldPolicy())) continue;
     if (prNamesCell(pr, cellId) || declaresCell(pr.body, cellId)) return { holder: author, signal: 'open-pr', ref: `#${pr.number}` };
   }
   return undefined;

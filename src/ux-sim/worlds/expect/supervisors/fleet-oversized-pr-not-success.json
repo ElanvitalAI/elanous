@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FLEET-OVERSIZED-PR-NOT-SUCCESS": {
+      "expect": "green",
+      "greenSince": "2026-12-29 FLEET-OVERSIZED-PR-NOT-SUCCESS",
+      "reason": "Harvest records an oversized PR as a failure without queuing it or counting success; a PR at the cap still counts."
+    }
+  }
+}

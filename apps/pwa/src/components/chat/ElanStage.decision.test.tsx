@@ -4,7 +4,9 @@ import { afterEach, expect, test } from 'bun:test';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { DaemonContext } from '@/components/providers/DaemonProvider';
 import { ElanStage } from './ElanStage';
-import { daemonOf, fakeDaemon, KD_OPEN, page, tiles } from './ElanStage.browser-test-support';
+import { daemonOf, fakeDaemon, onAVisiblePage, page, tiles } from './ElanStage.browser-test-support';
+
+onAVisiblePage();
 
 let tree: ReactTestRenderer | undefined;
 afterEach(async () => { if (tree) await act(async () => { tree!.unmount(); }); tree = undefined; });
@@ -23,11 +25,10 @@ test('the asking tile carries the one decision card when the ledger has the ask 
   });
   const daemon = daemonOf(client);
   await act(async () => {
-    tree = create(<DaemonContext.Provider value={daemon}><ElanStage project="kd-event-prep"><p data-chat>conversation</p></ElanStage></DaemonContext.Provider>);
+    tree = create(<DaemonContext.Provider value={daemon}><ElanStage organ="kd-event-prep"><p data-chat>conversation</p></ElanStage></DaemonContext.Provider>);
     await new Promise((r) => setTimeout(r, 5));
   });
   const root = tree!.root;
-  await d.release(KD_OPEN);
   await d.release(page(1, 50));
   const design = tiles(root).find((n) => n.props['data-elanous-stage-tile'] === 'elan-design')!;
   const card = design.findAll((n) => typeof n.type === 'string' && n.props['data-elanous-hitl-card'] === 'D-STAGE-1');

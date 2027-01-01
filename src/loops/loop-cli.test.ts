@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
-import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
@@ -27,7 +27,7 @@ describe('loop activity CLI', () => {
     const activity = command().commands.find(item => item.name() === 'loop')?.commands.find(item => item.name() === 'activity');
     expect(activity).toBeDefined();
     expect(command().commands.find(item => item.name() === 'loop')!.commands.map(item => item.name())).toEqual([
-      'body', 'agent', 'homeostasis', 'list', 'activity', 'status', 'start', 'stop', 'cron', 'run', 'package', 'trigger', 'index', 'owners', 'view', 'dump', 'probe',
+      'body', 'scale-pass', 'agent', 'homeostasis', 'list', 'activity', 'status', 'start', 'stop', 'cron', 'run', 'package', 'trigger', 'index', 'owners', 'view', 'dump', 'probe',
       'butler', 'demote', 'promote', 'guardian', 'templates',
     ]);
     expect(activity!.helpInformation()).toContain('--since <duration-or-date>');
@@ -38,30 +38,44 @@ describe('loop activity CLI', () => {
   test('human summary shows time window, node and edge counts and column labels, with an empty read-only root', async () => {
     const program = command();
     const root = roots.at(-1)!;
+    const install = mkdtempSync(join(tmpdir(), 'loop-cli-install-'));
+    roots.push(install);
+    mkdirSync(join(install, 'current', 'node_modules', 'elanous'), { recursive: true });
+    const previousInstall = process.env.ELANOUS_INSTALL_PREFIX;
+    process.env.ELANOUS_INSTALL_PREFIX = install;
     const printed: string[] = [];
     const log = spyOn(console, 'log').mockImplementation((...args) => { printed.push(args.join(' ')); });
     try {
       await program.parseAsync(['loop', 'activity', '--since', '1h'], { from: 'user' });
-    } finally { log.mockRestore(); }
-    expect(process.exitCode).toBe(0);
+    } finally {
+      log.mockRestore();
+      if (previousInstall === undefined) delete process.env.ELANOUS_INSTALL_PREFIX;
+      else process.env.ELANOUS_INSTALL_PREFIX = previousInstall;
+    }
+    expect(process.exitCode ?? 0).toBe(0);
     expect(printed[0]).toMatch(/^Loop activity .* → .*$/);
     expect(Date.parse(printed[0]!.split(' → ')[1]!) - Date.parse(printed[0]!.slice('Loop activity '.length).split(' → ')[0]!)).toBe(3_600_000);
-    expect(printed[1]).toMatch(/^\d+ nodes · 0 edges$/);
+    expect(printed[1]).toBe('0 nodes · 0 edges');
     expect(printed).toContain('Nodes (id · state · events · last activity)');
     expect(printed).toContain('Edges (from → to · kind · count · last activity)');
     expect(readdirSync(root)).toEqual([]);
   });
 
   test('JSON output uses the default 24h window on the actual isolated CLI', () => {
-    const run = Bun.spawnSync(['bun', 'bin/elanous.mjs', '--test', 'loop', 'activity', '--json'], {
-      cwd: process.cwd(), env: { ...process.env, ELANOUS_STATE_DIR: '', ELANOUS_CONFIG_DIR: '' }, stdout: 'pipe', stderr: 'pipe',
+    const root = mkdtempSync(join(tmpdir(), 'loop-cli-child-'));
+    roots.push(root);
+    const install = join(root, 'install');
+    mkdirSync(join(install, 'current', 'node_modules', 'elanous'), { recursive: true });
+    const run = Bun.spawnSync(['bun', 'bin/elanous.mjs', `--test=${join(root, 'state')}`, 'loop', 'activity', '--json'], {
+      cwd: process.cwd(), env: { ...process.env, HOME: root, ELANOUS_INSTALL_PREFIX: install, ELANOUS_STATE_DIR: '', ELANOUS_CONFIG_DIR: '',
+        ELANOUS_CAPSULE_PROD_DISPATCH: undefined, ELANOUS_LLM_MODEL: undefined, ELANOUS_LLM_PROVIDER: undefined }, stdout: 'pipe', stderr: 'pipe',
     });
     expect(new TextDecoder().decode(run.stderr)).not.toContain('loop:');
-    expect(run.exitCode).toBe(0);
+    expect(run.exitCode, new TextDecoder().decode(run.stderr)).toBe(0);
     const activity = JSON.parse(new TextDecoder().decode(run.stdout)) as { since: string; until: string; nodes: unknown[]; edges: unknown[] };
     expect(Date.parse(activity.until) - Date.parse(activity.since)).toBe(86_400_000);
-    expect(Array.isArray(activity.nodes)).toBe(true);
-    expect(Array.isArray(activity.edges)).toBe(true);
+    expect(activity.nodes).toEqual([]);
+    expect(activity.edges).toEqual([]);
   });
 });
 
@@ -181,10 +195,11 @@ test('status --all --json carries the prune plan computed by pruneJudgment over 
     }) as typeof process.stdout.write;
     try {
       const program = new Command();
-      registerLoopCommands(program, { registryOptions: opts, now: opts.now });
+      registerLoopCommands(program, { root, registryOptions: opts, now: opts.now });
       await program.parseAsync(['loop', 'status', '--all', '--json'], { from: 'user' });
     } finally { console.log = previous; process.stdout.write = stdout; }
-    expect(process.exitCode).toBe(0);
+    expect(process.exitCode ?? 0).toBe(0);
+    expect(existsSync(join(root, 'loop', 'checker', 'last.json'))).toBe(true);
     const report = JSON.parse(writes.join('')) as { counts: { alive: number; unregistered: number }; prune: ReturnType<typeof pruneJudgment> };
     const expected = pruneJudgment(checkLoops(entries, opts.now), { now: opts.now });
     expect(entries.length).toBeGreaterThan(0);

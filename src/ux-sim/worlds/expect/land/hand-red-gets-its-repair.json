@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/HAND-RED-GETS-ITS-REPAIR": {
+      "expect": "green",
+      "reason": "A red of the PR's own tests or types right before landing takes its head off the line and asks for one repair",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

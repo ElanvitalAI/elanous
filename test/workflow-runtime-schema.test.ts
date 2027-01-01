@@ -240,4 +240,48 @@ describe('parseWorkflowYaml', () => {
       rmSync(outDir, { recursive: true, force: true });
     }
   });
+
+  it('validates call nodes and rejects malformed or mixed variants', () => {
+    const valid = parseWorkflowYaml([
+      'name: union-call',
+      'description: valid call node',
+      'nodes:',
+      '  - id: step',
+      '    call: union:group-chat@^1',
+      '    arguments: hello',
+    ].join('\n'));
+    expect(valid.ok).toBe(true);
+
+    const emptyCall = parseWorkflowYaml([
+      'name: empty-call',
+      'description: empty call string',
+      'nodes:',
+      '  - id: step',
+      '    call: "   "',
+    ].join('\n'));
+    expect(emptyCall.ok).toBe(false);
+    expect(emptyCall.issues).toEqual([{ path: 'nodes[0].call', message: "'call' must be a non-empty string" }]);
+
+    const badArgs = parseWorkflowYaml([
+      'name: bad-args',
+      'description: non-string arguments',
+      'nodes:',
+      '  - id: step',
+      '    call: union:map-reduce@^1',
+      '    arguments: 123',
+    ].join('\n'));
+    expect(badArgs.ok).toBe(false);
+    expect(badArgs.issues).toEqual([{ path: 'nodes[0].arguments', message: "'arguments' must be a string" }]);
+
+    const mixed = parseWorkflowYaml([
+      'name: mixed-call',
+      'description: call plus core variant',
+      'nodes:',
+      '  - id: step',
+      '    call: union:map-reduce@^1',
+      '    prompt: hi',
+    ].join('\n'));
+    expect(mixed.ok).toBe(false);
+    expect(mixed.issues).toEqual([{ path: 'nodes[0]', message: "node declares 'call' and a core variant (prompt) — pick one" }]);
+  });
 });

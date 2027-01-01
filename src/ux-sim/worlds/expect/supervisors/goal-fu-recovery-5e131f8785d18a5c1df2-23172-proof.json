@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-5E131F8785D18A5C1DF2-23172-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Fleet outcome failures strip leading started-from=<sha> capsule prefix lines so failure-inbox records the actual failure line."
+    },
+    "supervisors/GOAL-LAND-REPAIR-66489-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Mixed code placement preserves named wrapping and fleet failure recording keeps the actual failure."
+    }
+  }
+}

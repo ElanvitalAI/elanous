@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-STOP-KEEPS-WHAT-WAS-SAID": {
+      "expect": "green",
+      "reason": "All six stopped runs retain completed words and the person may request a tool-free summary.",
+      "greenSince": "2026-12-30",
+      "productFiles": [
+        "apps/pwa/src/lib/feedback-block-accumulator.ts",
+        "apps/pwa/src/lib/together-card.ts",
+        "apps/pwa/src/lib/together-stop.ts",
+        "src/boot/daemon-tools/index.ts",
+        "src/kit/union-spec/run.ts",
+        "src/kit/union-spec/so-far.ts",
+        "src/llm.ts",
+        "src/skills/tools/work-together.ts"
+      ]
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WORKERS-KNOW-THE-GOAL": {
+      "expect": "green",
+      "reason": "WORKERS-KNOW-THE-GOAL: each worker of a divided job is told its own part and the goal it belongs to.",
+      "greenSince": "2026-12-28T19:50:00.000Z"
+    }
+  }
+}

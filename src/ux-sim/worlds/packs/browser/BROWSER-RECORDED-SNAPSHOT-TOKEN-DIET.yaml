@@ -1,0 +1,5 @@
+schema: 1
+world: browser
+scenarios:
+  - id: BROWSER-RECORDED-SNAPSHOT-TOKEN-DIET
+    module: src/ux-sim/sim-world/browser/BROWSER-SNAPSHOT-TOKEN-DIET.ts

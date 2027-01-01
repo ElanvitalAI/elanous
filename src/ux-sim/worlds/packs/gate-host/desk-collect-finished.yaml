@@ -17,5 +17,7 @@ scenarios:
     module: src/ux-sim/sim-world/gate-host/desk-collect-finished.ts
   - id: DESK-REFILLS-AFTER-COLLECT
     module: src/ux-sim/sim-world/gate-host/desk-collect-finished.ts
+  - id: DESK-TAKES-BACK-FROM-A-SILENT-SERVER
+    module: src/ux-sim/sim-world/gate-host/desk-collect-finished.ts
   - id: DESK-LANE-CAP-FROM-LEDGER
     module: src/ux-sim/sim-world/gate-host/desk-collect-finished.ts

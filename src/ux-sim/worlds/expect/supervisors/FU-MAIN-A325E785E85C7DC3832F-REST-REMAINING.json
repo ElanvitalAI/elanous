@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-A325E785E85C7DC3832F-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-A325E785E85C7DC3832F-REST-REMAINING",
+      "reason": "The named fallthrough case runs once and three existing Grok credential precedence cases remain green."
+    }
+  }
+}

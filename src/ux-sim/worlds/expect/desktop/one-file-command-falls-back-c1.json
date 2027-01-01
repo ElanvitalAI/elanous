@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ONE-FILE-COMMAND-FALLS-BACK-C1": {
+      "expect": "green",
+      "reason": "The shipped entry falls back after loading fails and preserves the source output for the exercised commands; started work is not retried.",
+      "greenSince": "ONE-FILE-COMMAND-FALLS-BACK-C1"
+    }
+  }
+}

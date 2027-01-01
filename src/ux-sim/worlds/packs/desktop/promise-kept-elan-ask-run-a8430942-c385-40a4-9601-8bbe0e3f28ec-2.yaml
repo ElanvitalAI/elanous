@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PROMISE-KEPT-ELAN-ASK-RUN-A8430942-C385-40A4-9601-8BBE0E3F28EC-2
+    module: src/ux-sim/sim-world/desktop/PROMISE-KEPT-ELAN-ASK-RUN-A8430942-C385-40A4-9601-8BBE0E3F28EC-2.ts

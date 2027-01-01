@@ -96,11 +96,12 @@ const abortableSleep = (ms: number, signal?: AbortSignal): Promise<void> => {
 
 /** TEST-SIDECARS-END-WITH-THEIR-TEST: a sidecar outlives whoever started it on purpose, so one started inside a test run stayed for hours after it
  *  (12-27: up to 311 on one server, 200 MB each, and the checks of landings ran out of memory). A test run names its own process
- *  (TEST_USER_HOME_PID_ENV); once that process is gone there is nothing to watch. Outside a test run this is always false. */
+ *  (TEST_USER_HOME_PID_ENV), a scene its launcher (SCENE_LAUNCHER_PID_ENV, often without NODE_ENV=test: 12-29, 1,300 left on twelve servers);
+ *  once that process is gone there is nothing to watch. Outside tests and scenes this is always false. */
+export const SCENE_LAUNCHER_PID_ENV = 'ELANOUS_SIM_WORLD_PARENT_PID';
 export function testRunOver(env: Readonly<Record<string, string | undefined>>, alive: (pid: number) => boolean): boolean {
-  if (env.NODE_ENV !== 'test') return false;
-  const pid = Number(env[TEST_USER_HOME_PID_ENV]);
-  return Number.isSafeInteger(pid) && pid > 1 && !alive(pid);
+  const gone = (value: string | undefined): boolean => { const pid = Number(value); return Number.isSafeInteger(pid) && pid > 1 && !alive(pid); };
+  return gone(env[SCENE_LAUNCHER_PID_ENV]) || (env.NODE_ENV === 'test' && gone(env[TEST_USER_HOME_PID_ENV]));
 }
 
 /** The sidecar loop: sample every sample_sec until max_runtime_h (the outer pass respawns it), `stop()`, or a pending upgrade drain.
@@ -108,14 +109,32 @@ export function testRunOver(env: Readonly<Record<string, string | undefined>>, a
 export async function runInner(
   spec: HomeostasisSpec,
   p: InnerPorts,
-  o: { sleep?: (ms: number) => Promise<void>; stop?: () => boolean; signal?: AbortSignal; maxSamples?: number } = {},
+  o: {
+    sleep?: (ms: number) => Promise<void>;
+    stop?: () => boolean;
+    signal?: AbortSignal;
+    maxSamples?: number;
+    entryExists?: () => boolean;
+    onMissingEntry?: (consecutiveRounds: number) => void;
+  } = {},
 ): Promise<number> {
   const sleep = o.sleep ?? (ms => abortableSleep(ms, o.signal));
   const end = p.now().getTime() + spec.inner.maxRuntimeH * 3_600_000;
   let n = 0;
+  let missingEntry = 0;
+  const missingLimit = spec.inner.missingEntryRounds;
   while (p.now().getTime() < end && !(o.stop?.()) && !o.signal?.aborted && !p.upgradePending?.() && (o.maxSamples === undefined || n < o.maxSamples)) {
-    try { innerSample(spec, p); } catch { /* a sample never kills the watchdog */ }
-    n++;
+    if (o.entryExists && !o.entryExists()) {
+      missingEntry++;
+      if (missingEntry >= missingLimit) {
+        o.onMissingEntry?.(missingEntry);
+        break;
+      }
+    } else {
+      missingEntry = 0;
+      try { innerSample(spec, p); } catch { /* a sample never kills the watchdog */ }
+      n++;
+    }
     if (o.maxSamples !== undefined && n >= o.maxSamples) break;
     if (o.stop?.() || o.signal?.aborted || p.upgradePending?.()) break;
     await sleep(spec.inner.sampleSec * 1000);

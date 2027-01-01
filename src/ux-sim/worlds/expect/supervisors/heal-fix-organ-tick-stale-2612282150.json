@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-ORGAN-TICK-STALE-2612282150": {
+      "expect": "green",
+      "greenSince": "2026-12-28 HEAL-FIX-ORGAN-TICK-STALE-2612282150",
+      "reason": "Replay both stale pipeline-council readings, three bounded WATCH wakeups, unrelated progress, automatic wake expiry, and persistent stale signal."
+    }
+  }
+}

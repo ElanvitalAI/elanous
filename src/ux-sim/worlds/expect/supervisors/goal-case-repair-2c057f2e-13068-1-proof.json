@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-2C057F2E-13068-1-PROOF": {
+      "expect": "green",
+      "reason": "A pinned commit reaches HQ without creating a fleet failure; terminal transfer failure remains visible.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

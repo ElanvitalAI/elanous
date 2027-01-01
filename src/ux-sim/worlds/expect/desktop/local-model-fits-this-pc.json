@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LOCAL-MODEL-FITS-THIS-PC": {
+      "expect": "green",
+      "reason": "Partial: local inventory file-size screening only, not recommendations or speed.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

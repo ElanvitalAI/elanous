@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66541-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-66541-PROOF",
+      "reason": "Both generated cut commands create their named worktrees in a disposable local repository."
+    }
+  }
+}

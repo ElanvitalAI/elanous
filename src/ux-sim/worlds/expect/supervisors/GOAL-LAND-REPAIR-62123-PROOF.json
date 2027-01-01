@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62123-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29 LAND-REPAIR-62123",
+      "reason": "runPolicyChangeGate on graphs/policies/liaison-map.yaml passes all 14 scenes, including JUDGE-BUTLER-UNOWNED-HOLD."
+    }
+  }
+}

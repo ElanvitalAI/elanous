@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: REAL-ROAD-UPDATE-ALL-RETIRED-OP-SEAT-BATON
+    module: src/ux-sim/sim-world/ops/real-road-update-all-retired-op-seat-baton.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63433-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-63433",
+      "reason": "The real app host records visits and metrics when the existing authentication clock returns milliseconds."
+    }
+  }
+}

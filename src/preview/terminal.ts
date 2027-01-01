@@ -22,7 +22,7 @@
 import * as fs from 'node:fs';
 import { StringDecoder } from 'node:string_decoder';
 import { Terminal } from '@xterm/headless';
-import type { IBufferCell } from '@xterm/headless';
+import type { IBuffer, IBufferCell } from '@xterm/headless';
 import { requirePosixShell, terminalRuntimeEnv, windowsTerminalShell, type ShellAdapterDeps } from '../platform/default-shell.js';
 import { buildPtyEnv } from '../agent/identity-env.js';
 import { getCapturedEnv } from '../shell-env-bootstrap.js';
@@ -89,6 +89,10 @@ export interface PreviewTerminalOpts {
    *  로 받아 같은 에뮬레이터/탭에 먹인다(정체성·크로스서피스 goto 획득). bun onData-死는 registry bun-native
    *  openpty 가 해결. ⚠️ 라이브 렌더(yazi DA2·마우스·커서·alt-screen) 검증은 기기 세션 필요(대표) → 기본 off. */
   useRegistry?: boolean;
+  /** The page that shows this terminal tells what is missing here, in the person's language (`gitMissing`): the shell prints nothing. */
+  quietShell?: boolean;
+  /** What the shell printed before this terminal joined it. The questions in it were answered then: nothing goes to the shell. */
+  printedBefore?: string;
   /** Shared PTY identity for registry-backed popups. Defaults to preview. */
   registryKind?: string;
   /** Human-readable purpose shown by PTY inventory. */
@@ -278,7 +282,8 @@ export class PreviewTerminal {
     if (this.alive) return;
     const lookup = this.registryDeps.shellDeps;
     const desktop = !this.opts.shell && !this.opts.isolatedEnv && !this.opts.shellArgs?.length
-      ? windowsTerminalShell(lookup) : undefined;
+      ? windowsTerminalShell({ ...lookup, ...(this.opts.quietShell ? { quiet: true } : {}) }) : undefined;
+    this.gitMissing = desktop?.gitMissing === true;
     const shell = this.opts.shell || desktop?.path || requirePosixShell('/bin/bash', lookup);
     // Inherit host's $TERM by default. claude code (and many other
     // modern TUIs) gate alt-screen / fullscreen UI on terminfo
@@ -398,7 +403,8 @@ export class PreviewTerminal {
     // expects. Without this, yazi reports
     //   `Terminal response timeout: … Yazi didn't receive a correct response`
     // because its DA2 probe times out.
-    this.term.onData((data: string) => { this.writeToChild(data); });
+    let old = this.opts.printedBefore !== undefined;
+    this.term.onData((data: string) => { if (!old) this.writeToChild(data); });
 
     // ── Mouse-reporting mode tracking (T9) ────────────────────
     // DECSET 1000/1002/1003/1006 enable different flavors of mouse
@@ -433,6 +439,7 @@ export class PreviewTerminal {
     // Registered unconditionally so runtime taps (addRawOscTap) work
     // even when no construction-time onOscNotify was supplied.
     const dispatchOsc = (ev: OscNotifyEvent): void => {
+      if (old) return;
       try { this.opts.onOscNotify?.(ev); } catch { /* ignore */ }
       for (const tap of this.rawOscTaps) {
         try { tap(ev); } catch { /* isolate per-tap */ }
@@ -483,6 +490,8 @@ export class PreviewTerminal {
         try { tap(ev); } catch { /* isolate per-tap */ }
       }
     }));
+
+    if (this.opts.printedBefore !== undefined) this.term.write(this.opts.printedBefore, () => { old = false; });
 
     // ── stdout-of-child → emulator ──
     // 리스너(onData, exit)를 마지막에 배선해 첫 바이트 전에 모두 준비되게 한다.
@@ -913,6 +922,8 @@ export class PreviewTerminal {
     this.writeToChild(seq);
   }
 
+  /** Windows: this is PowerShell, because no Git Bash is here. */
+  gitMissing = false;
   get isAlive(): boolean { return this.alive; }
   /** The folder the shell started in (DESKTOP-OVERVIEW-GRID maps a pane to its project by it). */
   get cwd(): string { return this.opts.cwd; }
@@ -939,16 +950,79 @@ export class PreviewTerminal {
     return new Promise((resolve) => { this.term.write('', () => resolve(this.render())); });
   }
 
+  /** TERMINAL-HAND — the present screen cell by cell: each row, the same row without its dim (hint) cells, and the cursor. Waits
+   *  until the emulator has read everything written before this call; a scrolled-back page changes nothing here. */
+  cellsNow(): Promise<{ rows: { text: string; firm: string }[]; cursor: { row: number; col: number } }> {
+    return new Promise((resolve) => {
+      this.term.write('', () => {
+        const { active } = this.term.buffer;
+        const rows = Array.from({ length: this.term.rows }, (_, y) => {
+          const line = active.getLine(active.baseY + y);
+          let text = '', firm = '';
+          for (let x = 0; line && x < this.term.cols; x++) {
+            const cell = line.getCell(x);
+            if (!cell || cell.getWidth() === 0) continue;
+            const chars = cell.getChars() || ' ';
+            text += chars;
+            firm += cell.isDim() ? ' ' : chars;
+          }
+          return { text, firm };
+        });
+        resolve({ rows, cursor: { row: active.cursorY, col: active.cursorX } });
+      });
+    });
+  }
+
   /** What draws the present screen on another terminal of this size: each row at its place, then the cursor. Waits until the
    *  emulator has read everything written before this call. */
   paintNow(): Promise<string> {
     return new Promise((resolve) => {
       this.term.write('', () => {
-        const rows = this.render().split('\n').map((row, y) => `\x1b[${y + 1};1H\x1b[2K${row.replace(/ +$/, '')}`);
         const { cursorX, cursorY } = this.term.buffer.active;
-        resolve(`${rows.join('')}\x1b[${cursorY + 1};${cursorX + 1}H`);
+        resolve(`${this.paintedRows()}\x1b[${cursorY + 1};${cursorX + 1}H`);
       });
     });
+  }
+
+  /** TERMINAL-KEEPS-ITS-TEXT — everything a new, empty terminal of this size needs to go on here: the text that scrolled up,
+   *  the screen, a full-screen program over it, `modes` (what programs switched on), the cursor. */
+  screenNow(modes: string): Promise<string> {
+    return new Promise((resolve) => {
+      this.term.write('', () => {
+        const { normal, active } = this.term.buffer;
+        let text = '\x1b[0m\x1b[2J\x1b[H';
+        const end = normal.baseY + this.term.rows;
+        for (let y = 0; y < end; y++) {
+          const goesOn = normal.getLine(y + 1)?.isWrapped === true && y + 1 < end;
+          text += this.rowAsWritten(normal, y, goesOn) + (goesOn || y + 1 === end ? '' : '\r\n');
+        }
+        const over = active.type === 'alternate';
+        if (over) text += `\x1b[${normal.cursorY + 1};${normal.cursorX + 1}H\x1b[?1049h${this.paintedRows()}`;
+        resolve(`${text}${modes}\x1b[${active.cursorY + 1};${active.cursorX + 1}H`);
+      });
+    });
+  }
+
+  private paintedRows(): string {
+    const { active } = this.term.buffer;
+    return Array.from({ length: this.term.rows }, (_, y) => `\x1b[${y + 1};1H\x1b[2K${this.rowAsWritten(active, active.baseY + y, false)}`).join('');
+  }
+
+  /** One row, cell for cell. `render()` gives some icons two columns for the terminal around it and drops the row's end for
+   *  that; a page counts as this emulator does. Blanks at the end go, unless the text goes on in the next row. */
+  private rowAsWritten(buffer: IBuffer, y: number, whole: boolean): string {
+    const line = buffer.getLine(y);
+    if (!line) return '';
+    let out = ''; let sgr = ''; let solid = ''; let open = false;
+    for (let x = 0; x < this.term.cols; x++) {
+      const cell = line.getCell(x);
+      if (!cell || cell.getWidth() === 0) continue;
+      const own = cellSgr(cell); const ch = cell.getChars() || ' ';
+      if (own !== sgr) { out += `${sgr ? '\x1b[0m' : ''}${own}`; sgr = own; }
+      out += ch;
+      if (whole || own || ch !== ' ') { solid = out; open = own !== ''; }
+    }
+    return open ? `${solid}\x1b[0m` : solid;
   }
 
   // ── NT-A2 — bookmark + slice (ShellRunner PTY engine support) ──

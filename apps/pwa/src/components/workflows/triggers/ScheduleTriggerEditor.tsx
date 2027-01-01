@@ -183,7 +183,7 @@ export function ScheduleTriggerEditor({ definition, nodeId, onChange, costPerRun
                   type="button"
                   onClick={() => setCron(p.expression)}
                   data-preset={p.id}
-                  className="rounded-md border border-border px-2 py-0.5 font-mono text-[10px] text-text-tertiary hover:bg-surface"
+                  className="rounded-md border border-border px-2 py-0.5 font-mono text-[11px] text-text-tertiary hover:bg-surface"
                 >
                   {p.label}
                 </button>

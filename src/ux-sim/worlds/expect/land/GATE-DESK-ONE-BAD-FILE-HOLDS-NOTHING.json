@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GATE-DESK-ONE-BAD-FILE-HOLDS-NOTHING": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "GATE-DESK-ONE-BAD-FILE-HOLDS-NOTHING: one unreadable job file, one unknown running kind, or one torn capacity.jsonl line never holds other jobs or lanes."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-B92C1EF165": {
+      "expect": "green",
+      "reason": "CAUSE-ELSEWHERE-B92C1EF165: knownTestTick admits synthetic test files in isolated roots, closes landed PRs without gh, and keeps neverOnMain when git is supplied.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

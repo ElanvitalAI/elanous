@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOALS-GO-TO-THE-CAPTAIN": {
+      "expect": "green",
+      "reason": "Ordinary goals get a captain under one lease, a worse road closes by itself, and what is not finished goes on in an ordinary body.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

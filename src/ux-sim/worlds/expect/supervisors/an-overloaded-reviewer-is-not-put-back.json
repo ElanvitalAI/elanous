@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/AN-OVERLOADED-REVIEWER-IS-NOT-PUT-BACK": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The review supervisor and body preserve same-head overload exclusions, reviewer independence, the sticky pin and the reassignment record."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-55974-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "lowerGraphV2 rejects unknown fields in strict mode and untrusted handler/cmd references, while preserving sourceNamespace unmapped fields and namespaced extensions."
+    }
+  }
+}

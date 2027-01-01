@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-ROUND-DOES-NOT-WAIT-FOR-ITS-SEAT": {
+      "expect": "green",
+      "reason": "A-ROUND-DOES-NOT-WAIT-FOR-ITS-SEAT: the round of a chunk goes on while the renewal of its seat waits for the ledger.",
+      "greenSince": "2026-12-28T20:00:00.000Z"
+    }
+  }
+}

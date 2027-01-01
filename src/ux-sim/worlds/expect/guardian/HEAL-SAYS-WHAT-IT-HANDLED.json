@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/HEAL-SAYS-WHAT-IT-HANDLED": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "HEAL's round writes, for the last hour, how many failures it repaired, how many ended because the server is gone, and how many it did not handle with the reason of each, as numbers and as one line."
+    }
+  }
+}

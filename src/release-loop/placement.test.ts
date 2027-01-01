@@ -822,6 +822,16 @@ test('CELL-DOOR-NO-KIND-MEANS-CODE: a kind-less new cell without a contract is r
   expect(checklistHistory('flex').filter((row) => row.field === 'move')).toHaveLength(0);
 }, 60_000);
 
+test('placement drafts a code contract from its own completion criterion and target before the cell door', () => {
+  setup();
+  const result = placeCellAt({ ...cell('FLOW-DRAFT'), title: 'Improve src/flow/cards.ts', doneCriterion: 'The flow keeps the completion criterion' }, deps());
+  const stored = listChecklist(result.version).items.find(item => item.id === 'FLOW-DRAFT');
+  expect(stored?.doneCriterion).toBe('The flow keeps the completion criterion');
+  expect(stored?.contract?.core[0]?.claim).toBe('The flow keeps the completion criterion');
+  expect(stored?.contract?.core[0]?.security4).toBe('unknown');
+  expect(stored?.contract?.core[0]?.proof.status).toBe('new');
+});
+
 test('PLACEHOLDER-PROOF-CELL-CREATORS — a placed cell with a contract stores the contract proof, not deps.doneProof', async () => {
   setup();
   const contract = simCellContract('PLACED-BOTH');

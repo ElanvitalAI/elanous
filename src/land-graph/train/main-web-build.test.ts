@@ -1,8 +1,9 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readJson } from '../../kit/homeostasis/ledger.js';
+import { openMsgStore } from '../../msg/msg-store.js';
 import { checkMainWebBuild, firstBadSearch, webBuildPath, type WebBuildIo, type WebBuildRow } from './main-web-build.js';
 
 const HASH_LENGTH = 40, FIRST_SEARCH = 2, BAD_PR = 57639, RED = 1; // not-policy: fixture hashes, PR and exit code
@@ -61,5 +62,29 @@ test('shared source that lets the screen reach no new file waits its turn', asyn
     expect(await checkMainWebBuild(root, sha('b'), io)).toBe('skipped');
     reaches = null; expect(await checkMainWebBuild(root, sha('b'), io)).toBe('skipped');
     reaches = true; expect(await checkMainWebBuild(root, sha('b'), io)).toBe('green');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('no server answers for desktop build: after 30 minutes with changed product files OP is told once and old row stays', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'desktop-unmeasured-'));
+  let now = Date.parse('2026-12-31T02:53:00Z');
+  const prior: WebBuildRow = { commit: sha('a'), at: '2026-12-31T02:00:00Z', ok: true };
+  const io: WebBuildIo = { clock: () => new Date(now), changed: () => ['apps/desktop/src/main.ts'], build: async () => undefined };
+  try {
+    await checkMainWebBuild(root, sha('a'), { ...io, build: async () => ({ rc: 0, out: 'DESKTOP_BUILD rc=0' }) }, 'desktop');
+    writeFileSync(webBuildPath(root, 'desktop'), JSON.stringify(prior));
+    expect(await checkMainWebBuild(root, sha('b'), io, 'desktop')).toBe('unmeasured');
+    now += 15 * 60_000;
+    expect(await checkMainWebBuild(root, sha('b'), io, 'desktop')).toBe('unmeasured');
+    now += 20 * 60_000; // 35 min total (> 30 min)
+    expect(await checkMainWebBuild(root, sha('b'), io, 'desktop')).toBe('unmeasured');
+    now += 15 * 60_000; // 50 min total: must still be said only once
+    expect(await checkMainWebBuild(root, sha('b'), io, 'desktop')).toBe('unmeasured');
+    expect(readJson<WebBuildRow>(webBuildPath(root, 'desktop'))).toEqual(prior);
+    const mail = openMsgStore(join(root, 'msg', 'messages.db'));
+    try {
+      const alerts = mail.list('OP', 0, 10).filter(m => m.body.includes('desktop build'));
+      expect(alerts).toHaveLength(1);
+    } finally { mail.close(); }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

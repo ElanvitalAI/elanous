@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: SETUP-ERRORS-KEEP-THEIR-KOREAN
+    module: src/ux-sim/sim-world/desktop/setup-errors-keep-their-korean.ts

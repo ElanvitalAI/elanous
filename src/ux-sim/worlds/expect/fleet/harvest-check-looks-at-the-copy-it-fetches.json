@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/HARVEST-CHECK-LOOKS-AT-THE-COPY-IT-FETCHES": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "HARVEST-CHECK-LOOKS-AT-THE-COPY-IT-FETCHES: readiness hq_harvest checks the policy hostPath('repo') via git-upload-pack from $HOME, matching HQ fetch, and names the path on failure."
+    }
+  }
+}

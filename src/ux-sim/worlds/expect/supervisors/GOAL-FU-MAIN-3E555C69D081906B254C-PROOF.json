@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-3E555C69D081906B254C-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31 SCENE-AUTHOR-4C54E693BF72F69A1F78EA6B",
+      "reason": "The FU-MAIN-3E555C69D081906B254C reproduction record is verified, a failed capsule is placed again, and the conductor harvests a simulated open PR."
+    }
+  }
+}

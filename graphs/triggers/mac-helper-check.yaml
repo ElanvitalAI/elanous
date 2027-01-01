@@ -1,0 +1,45 @@
+# MAC-HELPER-BUILD-CHECK — every five minutes: start or collect one compile of the native parts of the Mac app (graphs/policies/mac-helper-check.yaml).
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: mac-helper-check
+  version: 1.0.0
+  layer: flow
+  purpose: 맥 앱의 화면 조작 부품이 main 과 각 PR 에서 여전히 만들어지는지 본다
+cap: L3
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, hitl ] }
+loop:
+  title: "맥 화면 조작 부품 만들어지나 — main · 그 부품을 고친 PR"
+  root: OP
+  managed_by: trigger-registry
+  lane: reflex # deterministic · LLM 0 · the build itself runs detached on the Mac
+  description: >-
+    한 번에 하나씩 맥에서 컴파일하고, 바뀐 것이 없어도 main 은 하루 한 번 다시 한다. 빨강이면 그 PR 에만 적고 그 PR 만 세운다. 재지 못하면 아무것도 세우지 않는다. src/kit/ios-build/index.ts.
+  owner: OP
+  scope: hq
+  trigger:
+    cron: '2-59/5 * * * *'
+    time_zone: Asia/Seoul
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/loops/mac-helper-check/run.stamp'
+  failure:
+    goal_deadline_min: 10
+    max_attempts: 2
+entry: run
+terminal: [ done, failed ]
+nodes:
+  - id: run
+    type: agent
+    recipe: cmd:host-schedule-run
+    max_visits: 1
+    with:
+      command: "bun {runtimeRoot}/src/kit/ios-build/index.ts --part mac-helper --state-dir {stateRoot}/loops/mac-helper-check"
+      timeout_sec: 180
+      stamp: '{stateRoot}/loops/mac-helper-check/run.stamp'
+      log: '{stateRoot}/loops/mac-helper-check/run.log'
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
+edges:
+  - { from: run, on: outcome, map: { ok: done, fail: failed, error: failed } }

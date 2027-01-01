@@ -1,5 +1,0 @@
-schema: 1
-world: browser
-scenarios:
-  - id: BROWSER-TEN-JOBS-BESIDE-ASIDE-REST-C1
-    module: src/ux-sim/sim-world/browser/browser-ten-jobs-beside-aside-rest-c1.ts

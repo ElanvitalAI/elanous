@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-51515-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-51515",
+      "reason": "Mixed-model cumulative usage is attributed per model, repeated collection is idempotent, and unknown identities and malformed input remain visible."
+    }
+  }
+}

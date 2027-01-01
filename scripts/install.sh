@@ -85,6 +85,43 @@ case "${ELANOUS_INSTALL_LANG:-${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}}" in
 esac
 t() { if [ "$INSTALL_LANG" = ko ]; then printf '%s' "$2"; else printf '%s' "$1"; fi; }
 
+# Default installations use a prefix-private Bun cache; caller-supplied caches
+# remain shared and are never assumed to be owned by this installer.
+case "$PREFIX" in /*) ;; *) PREFIX="$PWD/$PREFIX" ;; esac
+DEFAULT_INSTALL_CACHE=0
+if [ -z "${BUN_INSTALL_CACHE_DIR:-}" ]; then
+  BUN_INSTALL_CACHE_DIR="$PREFIX/cache"
+  export BUN_INSTALL_CACHE_DIR
+  DEFAULT_INSTALL_CACHE=1
+fi
+
+# A caller may provide a shared cache that is readable but not writable (for
+# example a read-only CI mount). Bun needs to create cache entries while adding
+# the package, so use the installer's own cache instead of failing later with a
+# less actionable EROFS error.
+ensure_writable_bun_cache() {
+  local requested="${BUN_INSTALL_CACHE_DIR:-${BUN_INSTALL:-$HOME/.bun}/install/cache}"
+  local fallback="${BUN_INSTALL:-$HOME/.bun}/install/cache"
+  local probe
+  mkdir -p "$requested" 2>/dev/null || true
+  probe="$requested/.elanous-cache-probe-$$"
+  if mkdir "$probe" 2>/dev/null; then
+    rmdir "$probe" 2>/dev/null || true
+    return 0
+  fi
+  if [ "$requested" != "$fallback" ]; then
+    mkdir -p "$fallback" 2>/dev/null || true
+    probe="$fallback/.elanous-cache-probe-$$"
+    if mkdir "$probe" 2>/dev/null; then
+      rmdir "$probe" 2>/dev/null || true
+      BUN_INSTALL_CACHE_DIR="$fallback"
+      export BUN_INSTALL_CACHE_DIR
+      echo "Bun cache is not writable at $requested; using $fallback." >&2
+    fi
+  fi
+}
+ensure_writable_bun_cache
+
 # Bun's install cache may live on the home filesystem while the default /tmp is
 # a separate tmpfs (common in WSL and containers). Keep installer temp files on
 # the cache filesystem so Bun does not silently skip optional packages with EXDEV.
@@ -229,8 +266,12 @@ fi
 # person's ~/.bun or PATH. The first install, every later update and the retry at a service start all use own_bun below.
 # versions/<name>/bun names the Bun of that copy, so moving `current` (update or rollback) moves both at once.
 # A checkout install is a developer's or a fleet server's copy: its Bun is managed elsewhere.
+CHECKOUT_INSTALL=0
+if [ -z "$SOURCE" ] && [ -f "$BUN_SCRIPT_DIR/install.sh" ] && [ -f "$BUN_SCRIPT_DIR/../package.json" ]; then
+  CHECKOUT_INSTALL=1
+fi
 OWN_BUN=0
-{ [ -z "$SOURCE" ] && [ -f "$BUN_SCRIPT_DIR/install.sh" ] && [ -f "$BUN_SCRIPT_DIR/../package.json" ]; } || [ "$PWA_OPTIONAL" -eq 1 ] || OWN_BUN=1
+[ "$CHECKOUT_INSTALL" -eq 1 ] || [ "$PWA_OPTIONAL" -eq 1 ] || OWN_BUN=1
 [ "$OWN_BUN_ONLY" -eq 0 ] || OWN_BUN=1
 [ -z "${ELANOUS_DEV_STAGE:-}" ] && [ "$BUN_PIN" != latest ] || OWN_BUN=0
 OWN_BUN="${ELANOUS_OWN_BUN:-$OWN_BUN}"
@@ -330,7 +371,7 @@ fi
 BUN_NEEDS_INSTALL=0
 if ! command -v bun >/dev/null 2>&1; then
   BUN_NEEDS_INSTALL=1
-elif [ -n "$BUN_ARCHIVE_PIN" ] && [ "$(bun --version 2>/dev/null || true)" != "$BUN_PIN" ]; then
+elif [ -z "${ELANOUS_DEV_STAGE:-}" ] && [ "$CHECKOUT_INSTALL" -eq 0 ] && [ -n "$BUN_ARCHIVE_PIN" ] && [ "$(bun --version 2>/dev/null || true)" != "$BUN_PIN" ]; then
   echo "warning: PATH bun does not match archive pin $BUN_PIN" >&2
   if [ "$BOOTSTRAP_BUN" -eq 1 ]; then BUN_NEEDS_INSTALL=1; fi
 fi
@@ -507,6 +548,7 @@ PACK_RESTORE_PENDING=0
 STAGE_DIR=""
 VERSION_DIR_CREATED=0
 VERSION_ACTIVATED=0
+OWNED_CACHE_LOCK=""
 cleanup() {
   if [ "$PACK_RESTORE_PENDING" = 1 ]; then
     cp "$PACK_SAVED" "$PACK_JSON" 2>/dev/null || true
@@ -517,6 +559,7 @@ cleanup() {
   fi
   [ -z "${STAGE_DIR:-}" ] || rm -rf "$STAGE_DIR" 2>/dev/null || true
   [ -z "$TMP" ] || rm -rf "$TMP"
+  [ -z "$OWNED_CACHE_LOCK" ] || rmdir "$OWNED_CACHE_LOCK" 2>/dev/null || true
 }
 trap cleanup EXIT
 trap 'exit 143' TERM
@@ -524,7 +567,21 @@ trap 'exit 130' INT
 trap 'exit 129' HUP
 
 mkdir -p "$PREFIX"
+if [ "$DEFAULT_INSTALL_CACHE" -eq 1 ] && [ "$BUN_INSTALL_CACHE_DIR" = "$PREFIX/cache" ]; then
+  BUN_INSTALL_CACHE_DIR="$(cd "$PREFIX" && pwd -P)/cache"
+  export BUN_INSTALL_CACHE_DIR
+fi
 PREFIX="$(cd "$PREFIX" && pwd -P)"
+# Only the prefix-private cache participates. A shared Bun cache has
+# other users which cannot be coordinated by this installer and is never pruned.
+if [ "${BUN_INSTALL_CACHE_DIR:-}" = "$PREFIX/cache" ] && [ ! -L "$PREFIX/cache" ]; then
+  mkdir -p "$PREFIX/cache" || { echo 'Could not create the private installer cache.' >&2; exit 1; }
+  if ! mkdir "$PREFIX/.owned-cache-install.lock" 2>/dev/null; then
+    echo 'The private installer cache is busy or its lock needs inspection; no installation was started.' >&2
+    exit 1
+  fi
+  OWNED_CACHE_LOCK="$PREFIX/.owned-cache-install.lock"
+fi
 if [ "$MODIFY_PATH" -eq 1 ]; then
   STARTUP="${ELANOUS_SHELL_STARTUP:-}"
   if [ -z "$STARTUP" ]; then
@@ -770,6 +827,16 @@ else
   elif [ ! -f "$REPO_ROOT/apps/pwa/out/index.html" ]; then
     echo "⚠ PWA build not found (apps/pwa/out/index.html) — the installed copy will have no web UI. Build it first: bun bin/elanous.mjs nexus build" >&2
   fi
+  sha256_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d ' ' -f 1; }
+  # ONE-FINISHED-PACKAGE: another machine of ours packed this commit already, with its screen. Its checksum and its commit are looked at here, on the
+  # copy that is installed. A wrong one is refused: nothing is packed instead, and the version in use stays.
+  if [ -n "${ELANOUS_INSTALL_PACKAGE:-}" ]; then
+    TARBALL="$TMP/elanous-given.tgz"
+    cp "$ELANOUS_INSTALL_PACKAGE" "$TARBALL" || { echo "⛔ the given package cannot be read: $ELANOUS_INSTALL_PACKAGE" >&2; exit 1; }
+    [ -n "${ELANOUS_INSTALL_PACKAGE_SHA256:-}" ] && [ "$(sha256_of "$TARBALL")" = "$ELANOUS_INSTALL_PACKAGE_SHA256" ] || { echo "⛔ checksum mismatch for the given package — current was not changed" >&2; exit 1; }
+    GIVEN_COMMIT="$(tar -xzOf "$TARBALL" package/src/version/packed-revision.json 2>/dev/null | sed -n 's/.*"commit": *"\([0-9a-f]\{40\}\)".*/\1/p' || true)"
+    [ -n "$GIVEN_COMMIT" ] && [ "$GIVEN_COMMIT" = "$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || true)" ] || { echo "⛔ the given package is of commit ${GIVEN_COMMIT:-unknown}, not of this checkout — current was not changed" >&2; exit 1; }
+  else
   # prepack's relative import resolves from the caller's cwd, and `cd` does
   # not move bun's cwd. A checkout install started outside the repo rewrites
   # those two hooks to $REPO_ROOT, packs, then puts package.json back.
@@ -811,6 +878,17 @@ else
   fi
   if [ -d "$REPO_ROOT/src/ux-sim/worlds" ]; then
     (cd "$REPO_ROOT" && bun -e 'import { packWorldsOutput } from "./scripts/lib/pack-pwa-output.ts"; packWorldsOutput(process.argv[1], process.argv[2]);' "$REPO_ROOT" "$TARBALL")
+  fi
+  # ONE-FINISHED-PACKAGE: kept for the machines that take it instead of packing. The checksum is written last, so a package without one is not finished.
+  # Only one with this commit's own screen: an install may go on with an older screen, and that one stays here.
+  # The folder holds one package. Whatever goes wrong here, this install goes on.
+  if [ -n "${ELANOUS_INSTALL_KEEP_PACKAGE:-}" ] && git -C "$REPO_ROOT" diff --quiet HEAD -- 2>/dev/null \
+    && grep -q "\"$(git -C "$REPO_ROOT" rev-parse HEAD)\"" "$REPO_ROOT/apps/pwa/out/elanous-pwa-build.json" 2>/dev/null; then
+    KEEP_DIR="$(dirname "$ELANOUS_INSTALL_KEEP_PACKAGE")"
+    { mkdir -p "$KEEP_DIR" && find "$KEEP_DIR" -maxdepth 1 -type f -name '*.tgz*' -delete \
+      && cp "$TARBALL" "$ELANOUS_INSTALL_KEEP_PACKAGE" && sha256_of "$TARBALL" > "$KEEP_DIR/.sum-$$" && mv "$KEEP_DIR/.sum-$$" "$ELANOUS_INSTALL_KEEP_PACKAGE.sha256"; } \
+      || echo "⚠ the finished package was not kept for other machines" >&2
+  fi
   fi
   INSTALL_TARBALL="$TARBALL"
   METADATA_SOURCE="$REPO_ROOT"
@@ -891,11 +969,19 @@ if [ "$OWN_BUN" -eq 1 ]; then
 fi
 # 🩸 2026-09-24 빈 GCP VM 실측: `--offline` 만 쓰면 bun 캐시가 빈 새 기계에서 의존성이 «전부» failed to resolve — 어떤
 #    새 기계에서도 설치가 안 됐다(이 맥은 캐시가 차 있어 가려졌다). ⇒ 캐시로 먼저(빠르고 네트워크 없음) ⊕ 실패하면 레지스트리.
+# Record absence before Bun creates the entry; an existing entry is never adopted.
+OWNED_CACHE_DIGEST=""
+OWNED_CACHE_NEW=0
+if [ -n "$OWNED_CACHE_LOCK" ]; then
+  OWNED_CACHE_DIGEST="$(bun -e 'const h=require("node:crypto").createHash("sha512"); for await (const c of Bun.file(process.argv.at(-1)).stream()) h.update(c); process.stdout.write(h.digest("hex"));' "$INSTALL_TARBALL")" || { echo 'Could not identify private cache archive.' >&2; exit 1; }
+  OWNED_CACHE_ENTRY="$PREFIX/cache/@T@sha512-${OWNED_CACHE_DIGEST:0:32}@@@1"
+  if [ ! -e "$OWNED_CACHE_ENTRY" ] && [ ! -L "$OWNED_CACHE_ENTRY" ]; then OWNED_CACHE_NEW=1; fi
+fi
 # Bun is the only runtime prerequisite. Skip lifecycle scripts: Bun otherwise runs optional
 # utf-8-validate native builds on bare Ubuntu and fails without Python/compiler. Optional prebuilt
 # packages (for example sharp) remain in the dependency graph.
 if ! (cd "$INSTALL_DIR" && bun add --no-save --ignore-scripts --offline "$INSTALL_TARBALL" >/dev/null 2>&1); then
-  echo "dependencies not in the local bun cache — fetching them from the npm registry" >&2
+  echo "$(t 'Downloading the parts Elanous needs. This takes about a minute.' '엘라누스에 필요한 부품을 내려받는 중입니다. 1분쯤 걸립니다.')" >&2
   # bun prints «Blocked N postinstalls» and progress noise here — keep it out of the screen unless this step fails.
   ADD_LOG="$(mktemp "${TMPDIR:-/tmp}/elanous-bun-add.XXXXXX")"
   ADD_RC=0
@@ -907,7 +993,7 @@ if ! (cd "$INSTALL_DIR" && bun add --no-save --ignore-scripts --offline "$INSTAL
   fi
   rm -f "$ADD_LOG"
 fi
-echo "If an optional native feature is unavailable, run 'elanous doctor --fix --yes' for repair guidance. The Bun TUI needs no system Node.js, Python, or compiler." >&2
+echo "$(t "If something does not work later, run 'elanous doctor --fix --yes': it looks for what is missing and repairs it." "나중에 안 되는 것이 있으면 'elanous doctor --fix --yes' 를 입력하세요. 빠진 것을 찾아 고칩니다.")" >&2
 if [ -n "${STAGE_DIR:-}" ]; then
   if [ ! -f "$STAGE_DIR/node_modules/elanous/package.json" ] || [ ! -f "$STAGE_DIR/node_modules/elanous/bin/elanous.mjs" ]; then
     echo "⛔ incomplete install in $STAGE_DIR (package or bin/elanous.mjs missing) — $VERSION_DIR and current were not changed" >&2
@@ -1039,11 +1125,11 @@ bun -e '
 VERSION_ACTIVATED=1
 mv -f "$PREFIX/.install-$$.json" "$PREFIX/install.json"
 # Record the archive identity only after publication. Reinstalling the same
-# archive must not displace the last distinct one. This is provenance, not a
-# license to delete cache entries: other installs and tests may be using them.
+# archive must not displace the last distinct one. History alone does not confer
+# ownership: only separately recorded private-cache entries may be removed.
 bun -e '
   const fs = require("node:fs"), crypto = require("node:crypto"), path = require("node:path");
-  const [prefix, archive] = process.argv.slice(-2);
+  const [prefix, archive, ownedLock, isNew] = process.argv.slice(-4);
   const file = path.join(prefix, "cache-archive-history.json"), temp = file + "." + process.pid, lock = file + ".lock";
   let held = false;
   try {
@@ -1061,13 +1147,64 @@ bun -e '
     const history = { current: digest, ...(valid(previous) && previous !== digest ? { previous } : {}) };
     fs.writeFileSync(temp, JSON.stringify(history) + "\n", { mode: 0o600 });
     fs.renameSync(temp, file);
+    if (ownedLock) {
+      try {
+        const root = path.join(prefix, "cache"), manifest = path.join(prefix, "owned-cache-entries.json");
+        let entries = [];
+        try {
+          if (!fs.lstatSync(manifest).isFile()) throw new Error("manifest is not a regular file");
+          const saved = JSON.parse(fs.readFileSync(manifest, "utf8"));
+          if (saved.schema !== 1 || !Array.isArray(saved.entries)) throw new Error("invalid manifest");
+          entries = saved.entries;
+        } catch (e) { if (e.code !== "ENOENT") throw e; }
+        if (entries.some(x => !x || !valid(x.digest) || !Number.isSafeInteger(x.dev) || !Number.isSafeInteger(x.ino) || !valid(x.packageHash))) throw new Error("invalid manifest entry");
+        const entryPath = d => path.join(root, `@T@sha512-${d.slice(0, 32)}@@@1`);
+        const inspect = d => {
+          const dir = entryPath(d), st = fs.lstatSync(dir);
+          if (!st.isDirectory()) throw new Error("not a directory");
+          const packageFile = path.join(dir, "package.json");
+          if (!fs.lstatSync(packageFile).isFile()) throw new Error("package metadata is not a regular file");
+          const bytes = fs.readFileSync(packageFile), pkg = JSON.parse(bytes);
+          if (pkg.name !== "elanous" || typeof pkg.version !== "string" || !pkg.version) throw new Error("unrecognized package");
+          return { digest: d, dev: st.dev, ino: st.ino, packageHash: crypto.createHash("sha512").update(bytes).digest("hex") };
+        };
+        if (isNew === "1") {
+          const entry = inspect(digest);
+          entries = entries.filter(x => x.digest !== digest);
+          entries.push(entry);
+        }
+        const save = () => {
+          fs.writeFileSync(manifest + "." + process.pid, JSON.stringify({ schema: 1, entries }) + "\n", { mode: 0o600 });
+          fs.renameSync(manifest + "." + process.pid, manifest);
+        };
+        // Persist ownership before deleting anything, so a cut cannot invent ownership.
+        save();
+        const kept = [];
+        for (const entry of entries) {
+          // Bun truncates archive digests in directory names; never delete a
+          // directory whose key also belongs to either protected archive.
+          if (entry.digest.slice(0, 32) === history.current.slice(0, 32) || (history.previous && entry.digest.slice(0, 32) === history.previous.slice(0, 32))) { kept.push(entry); continue; }
+          try {
+            const observed = inspect(entry.digest);
+            if (observed.dev !== entry.dev || observed.ino !== entry.ino || observed.packageHash !== entry.packageHash) throw new Error("entry identity changed");
+            fs.rmSync(entryPath(entry.digest), { recursive: true });
+          } catch (e) {
+            // ENOENT can name missing metadata inside an existing entry, not just a missing entry.
+            console.error(`Could not remove owned cache entry ${entryPath(entry.digest)}: ${e.message}`);
+            kept.push(entry);
+          }
+        }
+        entries = kept;
+        save();
+      } catch (e) { console.error(`Could not clean private cache: ${e.message}`); }
+    }
   } catch (e) {
     console.error(`Could not record cache archive history: ${e.message}`);
   } finally {
     try { fs.rmSync(temp, { force: true }); } catch {}
     if (held) try { fs.rmdirSync(lock); } catch {}
   }
-' "$PREFIX" "$INSTALL_TARBALL" || echo 'Could not record cache archive history.' >&2
+' "$PREFIX" "$INSTALL_TARBALL" "$OWNED_CACHE_LOCK" "$OWNED_CACHE_NEW" || echo 'Could not record cache archive history.' >&2
 # Report tarball cache entries whose identity cannot be established. Never remove
 # them: Bun's tarball keys do not identify the package they contain.
 bun -e '
@@ -1084,7 +1221,7 @@ bun -e '
     try {
       if (!fs.lstatSync(entry).isDirectory()) throw new Error("not a directory");
       const pkg = JSON.parse(fs.readFileSync(path.join(entry, "package.json"), "utf8"));
-      if (typeof pkg.name !== "string" || !pkg.name) throw new Error("missing package name");
+      if (typeof pkg.name !== "string" || !pkg.name || typeof pkg.version !== "string" || !pkg.version) throw new Error("missing package identity");
     } catch { console.error(`Unrecognized Bun cache entry retained: ${entry}`); }
   }
 ' "${BUN_INSTALL_CACHE_DIR:-${BUN_INSTALL:-$HOME/.bun}/install/cache}" || echo 'Could not inspect Bun cache.' >&2
@@ -1189,12 +1326,15 @@ case ":$PATH:" in
   *) if [ "$MODIFY_PATH" -eq 1 ]; then echo "  $(t "open a new shell (or: source $STARTUP)" "새 셸을 여세요(또는: source $STARTUP)")"; else echo "  $(t "add $PREFIX/bin to PATH" "$PREFIX/bin 을 PATH 에 넣으세요")"; fi ;;
 esac
 if [ "$START_SETUP" -eq 0 ]; then echo "  $(t "Run in a terminal: $PREFIX/bin/elanous   # first-time setup" "터미널에서 실행: $PREFIX/bin/elanous   # 첫 설정")"; fi
-if PATH="$PREFIX/bin:$PATH" command -v gh >/dev/null 2>&1; then
+# Tools for people who write programs: not between a new person and the first setup that starts right below.
+if [ "$START_SETUP" -eq 1 ]; then :
+elif PATH="$PREFIX/bin:$PATH" command -v gh >/dev/null 2>&1; then
   if ! PATH="$PREFIX/bin:$PATH" gh auth status >/dev/null 2>&1; then echo "  gh auth login"; fi
 else
   echo "  $(t 'install gh, then: gh auth login' 'gh 를 설치한 뒤: gh auth login')"
 fi
-if [ "$ELN_AVAILABLE" -eq 1 ]; then
+if [ "$START_SETUP" -eq 1 ]; then :
+elif [ "$ELN_AVAILABLE" -eq 1 ]; then
   echo "  $(t 'eln harness say "<one line of what you want>" (or: elanous harness say)' 'eln harness say "<하고 싶은 일 한 줄>" (또는: elanous harness say)')"
 else
   echo "  $(t 'elanous harness say "<one line of what you want>"' 'elanous harness say "<하고 싶은 일 한 줄>"')"

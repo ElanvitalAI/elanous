@@ -36,7 +36,7 @@ function tempDir(prefix: string): string {
 describe('REVIEW-STAGE-ONE-LEDGER policy & lifecycle', () => {
   test('train can request one rereview of an unknown-count FAIL without duplicating its request', () => {
     const store = memoryReviewLedgerStore();
-    const io: ReviewIo = { store, policy: loadReviewStagePolicy().policy! };
+    const io: ReviewIo = { store, policy: loadReviewStagePolicy().policy!, unknownCountReread: 1 };
     const args = { pr: 709, head: H1, actor: 'TRAIN', via: 'land-train' as const };
     expect(requestReview(io, args, new Date(T0)).ok).toBe(true);
     expect(recordReviewResult(io, { ...args, reviewer: 'terra', reviewed: true, verdict: 'fail', must: ['PR 리뷰 FAIL — 재작업 필요(구체 지적 미파싱).'], securityFindings: [] }, new Date(T0 + ONE_MINUTE)).ok).toBe(true);
@@ -48,9 +48,17 @@ describe('REVIEW-STAGE-ONE-LEDGER policy & lifecycle', () => {
     const third = requestReview(io, args, new Date(T0 + 5 * ONE_MINUTE));
     expect(third.ok && third.deduped).toBe(true);
   });
+  test('shipped zero deduplicates an unknown-count FAIL', () => {
+    const io: ReviewIo = { store: memoryReviewLedgerStore(), policy: loadReviewStagePolicy().policy!, unknownCountReread: 0 };
+    const args = { pr: 711, head: H1, actor: 'TRAIN', via: 'land-train' as const };
+    requestReview(io, args, new Date(T0));
+    recordReviewResult(io, { ...args, reviewer: 'terra', reviewed: true, verdict: 'fail', must: ['PR 리뷰 FAIL — 재작업 필요(구체 지적 미파싱).'] }, new Date(T0 + ONE_MINUTE));
+    const next = requestReview(io, args, new Date(T0 + 2 * ONE_MINUTE));
+    expect(next.ok && next.deduped).toBe(true);
+  });
   test('train can request a rereview when a FAIL has no measured findings', () => {
     const store = memoryReviewLedgerStore();
-    const io: ReviewIo = { store, policy: loadReviewStagePolicy().policy! };
+    const io: ReviewIo = { store, policy: loadReviewStagePolicy().policy!, unknownCountReread: 1 };
     const args = { pr: 710, head: H1, actor: 'TRAIN', via: 'land-train' as const };
     expect(requestReview(io, args, new Date(T0)).ok).toBe(true);
     expect(recordReviewResult(io, { ...args, reviewer: 'terra', reviewed: true, verdict: 'fail' }, new Date(T0 + ONE_MINUTE)).ok).toBe(true);

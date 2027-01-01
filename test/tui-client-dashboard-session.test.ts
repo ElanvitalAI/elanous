@@ -47,6 +47,16 @@ describe('DashboardSession — send interceptor (P2-bridge-ext)', () => {
     expect(texts).toEqual(['hel', 'lo']);
   });
 
+  test('turn boundaries do not masquerade as empty text chunks', () => {
+    const texts: string[] = [];
+    const intercept = _buildSendInterceptorForTest({ userText: 'x', onText: (t) => texts.push(t) });
+    intercept(wrap({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '' }, _meta: { elanousTurn: { phase: 'begin' } } }));
+    intercept(wrap({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'answer' } }));
+    intercept(wrap({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '' }, _meta: { elanousTurn: { phase: 'end', stopReason: 'end_turn' } } }));
+    intercept(wrap({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '' } }));
+    expect(texts).toEqual(['answer', '']);
+  });
+
   test('routes tool_call to onToolCall', () => {
     const seen: DashboardSessionToolCall[] = [];
     const intercept = _buildSendInterceptorForTest({

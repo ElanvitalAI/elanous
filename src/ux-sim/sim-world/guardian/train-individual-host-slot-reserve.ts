@@ -8,24 +8,29 @@ import { parseLandTrainPolicy, type Car } from '../../../land-graph/train/plan.j
 import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
 
 // Eight cars all prefer the same eight-core spot, as at 07:50. The probe stays cached while they run.
-export async function replay(ctx: SimWorldScenarioContext, capacities: readonly number[], mirror = true, verifyRoom = false) {
+export async function replay(ctx: SimWorldScenarioContext, capacities: readonly number[], mirror = true, verifyRoom = false, markerAware = false) {
   const root = join(ctx.universeRoot, `slots-${ctx.engine}-${capacities.length}-${mirror}`);
   mkdirSync(root, { recursive: true });
   const paths = { stateRoot: root, ledgerFile: join(root, 'train.jsonl'), tools: root, repo: root } as LivePaths;
   const policy = parseLandTrainPolicy(loadLandTrainPolicyFile());
-  const slots = { memReserveGb: 16, memReserveGateSpotGb: 8, memGb: { tsc: 9, isolation: 3 }, probeCacheSec: 60 };
+  const slots = { memReserveGb: 16, memReserveGateSpotGb: 8, memGb: { tsc: 30, isolation: 3 }, probeCacheSec: 60 };
   const hosts: HostFact[] = capacities.map((cap, i) => ({
     host: `spot-${i}`, roles: ['gate'], preemptible: true, paid: false, paidApproved: true,
     hq: false, health: 'healthy', priority: i, ncpu: 8, load1: i, loadAt: new Date().toISOString(),
-    memAvailGb: 8 + cap * 9, readiness: { at: new Date().toISOString(), verdict: 'ready', failed: [], passed: mirror ? ['base', 'gate_mirror', 'pty_spawn'] : ['base', 'pty_spawn'] },
-    note: null, source: 'ledger', guardian: { capacity: { memGb: 8 + cap * 9 } },
+    memAvailGb: 8 + cap * 30, readiness: { at: new Date().toISOString(), verdict: 'ready', failed: [], passed: mirror ? ['base', 'gate_mirror', 'pty_spawn'] : ['base', 'pty_spawn'] },
+    note: null, source: 'ledger', guardian: { capacity: { memGb: 8 + cap * 30 } },
   }));
   const ranked = hosts.map(h => h.host);
   const probeCalls: Record<string, number> = {};
   const probe = cachedSlotProbe(async host => {
     probeCalls[host] = (probeCalls[host] ?? 0) + 1;
     const cap = capacities[ranked.indexOf(host)]!;
-    const kb = (8 + cap * 9) * 1048576;
+    const kb = (8 + cap * 30) * 1048576;
+    // An unrelated compiler occupies one slot; no reservation marker is counted in this cached sample.
+    if (markerAware) {
+      const total = (8 + (cap + 1) * 30) * 1048576;
+      return { status: 0, stdout: `${total}\n${kb}\n1\n0\n`, countedIds: [], markerAware: true };
+    }
     return { status: 0, stdout: `${kb}\n${kb}\n0\n0\n` };
   }, 60);
   const reserve = createTscSlotReserve({ probe, slots, hostKind: h => reserveKindOf(hosts.find(x => x.host === h)) });
@@ -48,7 +53,8 @@ export async function replay(ctx: SimWorldScenarioContext, capacities: readonly 
         checksStarted++;
         const result = await runShard(paths, policy, 'tsc', { host: '', spot: true }, commit, main, cars, undefined, undefined, {
           fast: true, timeoutMs: 600_000, signal, excluded, gates: ranked, resources: { facts: [{ ...hosts[0]!, host: 'other-spot', priority: -1 }, ...hosts], ranked, slots }, slotReserve: reserve,
-          execute: async (_cmd, args) => {
+          execute: async (_cmd, args, opts) => {
+            if (markerAware) opts.onStarted?.();
             const host = args[args.indexOf('--hosts') + 1]!;
             dispatches.push(host);
             if (checksStartedAtFirstReturn) sentAfterFirstReturn++;
@@ -93,13 +99,13 @@ export async function replay(ctx: SimWorldScenarioContext, capacities: readonly 
     for (const release of held) release();
     room.push({ host, acquired: held.length, held: count, afterRelease: reserve.inFlight(host), extraAccepted: extra.ok });
   }
-  const throws: { host: string; thrown: string; dispatched: string; acquired: number; afterRelease: number }[] = [];
+  const throws: { host: string; thrown: string; dispatched: string; acquired: number; afterRelease: number; held: number; extraAccepted: boolean; atDispatch: number }[] = [];
   if (verifyRoom) for (const [i, host] of ranked.entries()) {
-    let thrown = '', dispatched = '';
+    let thrown = '', dispatched = '', atDispatch = 0;
     try {
       await runShard(paths, policy, 'tsc', { host, spot: true }, 'throw-commit', 'main-0', [cars[0]!], undefined, undefined, {
         fast: true, timeoutMs: 1000, gates: [host], resources: { facts: [{ ...hosts[0]!, host: 'other-spot', priority: -1 }, ...hosts], ranked: [host], slots }, slotReserve: reserve,
-        execute: async (_cmd, args) => { dispatched = args[args.indexOf('--hosts') + 1]!; throw new Error('simulated check failure'); },
+        execute: async (_cmd, args, opts) => { if (markerAware) opts.onStarted?.(); dispatched = args[args.indexOf('--hosts') + 1]!; atDispatch = reserve.inFlight(dispatched); throw new Error('simulated check failure'); },
       });
     } catch (error) { thrown = error instanceof Error ? error.message : String(error); }
     const held: Array<() => void> = [];
@@ -108,8 +114,11 @@ export async function replay(ctx: SimWorldScenarioContext, capacities: readonly 
       if (!slot.ok) break;
       held.push(slot.release);
     }
+    const count = reserve.inFlight(host);
+    const extra = await reserve.acquire([host], { timeoutMs: 30 });
+    if (extra.ok) extra.release();
     for (const release of held) release();
-    throws.push({ host, thrown, dispatched, acquired: held.length, afterRelease: reserve.inFlight(host) });
+    throws.push({ host, thrown, dispatched, acquired: held.length, afterRelease: reserve.inFlight(host), held: count, extraAccepted: extra.ok, atDispatch });
   }
   return { selected: selected.length, landed: result.landed.length, dispatches, peak, active, probeCalls, checksStarted, checksStartedAtFirstReturn, sentAfterFirstReturn, reservationAtDispatch, reservationsAfter, room, throws };
 }

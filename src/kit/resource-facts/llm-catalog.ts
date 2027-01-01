@@ -51,6 +51,8 @@ export interface CatalogModel {
   readonly brainGrade: CatalogBrainGrade;
   readonly context: number | null;
   readonly price: CatalogPrice | null;
+  /** What the vendor's own plan counts per 10,000 tokens, for a plan that is measured in credits. */
+  readonly planCredits?: { readonly input: number; readonly cached: number; readonly output: number };
   readonly thinking: boolean;
   readonly routes: readonly CatalogRoute[];
   readonly notes?: string;
@@ -127,6 +129,9 @@ export function parseLlmCatalog(raw: unknown, path = 'catalog.yaml'): { catalog:
         price = { input: p.input, output: p.output, ...(isNum(p.cached_input) ? { cached_input: p.cached_input } : {}), ...(isNum(p.cache_write) ? { cache_write: p.cache_write } : {}) };
       }
     }
+    const pc = m.plan_credits;
+    const credits = isObj(pc) && isNum(pc.input) && isNum(pc.cached) && isNum(pc.output) ? { input: pc.input, cached: pc.cached, output: pc.output } : null;
+    if (pc !== undefined && !credits) bad(`${k}.plan_credits`, 'must be { input, cached, output } (credits per 10,000 tokens)');
     if (m.thinking !== undefined && typeof m.thinking !== 'boolean') bad(`${k}.thinking`, 'must be true or false');
     const routes: CatalogRoute[] = [];
     if (!Array.isArray(m.routes)) bad(`${k}.routes`, 'must be a list (empty for a retired model)');
@@ -159,7 +164,7 @@ export function parseLlmCatalog(raw: unknown, path = 'catalog.yaml'): { catalog:
     models.push({
       id, family: String(m.family ?? ''), version: String(m.version ?? ''), label: String(m.label ?? ''), aliases: strList(aliases) ? aliases : [],
       status: m.status as CatalogStatus, brainGrade: m.brain_grade as CatalogBrainGrade,
-      context: isNum(m.context) ? m.context : null, price, thinking: m.thinking === true, routes, ...(isStr(m.notes) ? { notes: m.notes } : {}),
+      context: isNum(m.context) ? m.context : null, price, ...(credits ? { planCredits: credits } : {}), thinking: m.thinking === true, routes, ...(isStr(m.notes) ? { notes: m.notes } : {}),
     });
   }
   const defaults: Record<string, string> = {};
@@ -260,7 +265,7 @@ export function catalogRoute(name: string, catalog: LlmCatalog = loadLlmCatalog(
   return r.route;
 }
 
-/** The id sent on a route (`or-glm` → `z-ai/glm-5.3` · `claude-acp` → `opus` · `terra` → the model id). */
+/** The id sent on a route (`or-glm` → `z-ai/glm-5.4` · `claude-acp` → `opus` · `terra` → the model id). */
 export function catalogRouteModelId(name: string, catalog: LlmCatalog = loadLlmCatalog()): string {
   return catalogRoute(name, catalog).modelId;
 }

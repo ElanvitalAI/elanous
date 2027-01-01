@@ -28,6 +28,7 @@ import { spawnSync } from 'node:child_process';
 
 import { getSessionCwd } from '../session/working-dir.js';
 import { debug } from '../debug/log.js';
+import { screenProofForPr, type CaptureDevice, type ScreenPicture } from '../worker/pr-screen-proof.js';
 import type { ToolRuntime, ToolRuntimeContext } from './types.js';
 
 const TITLE_MAX_CHARS = 90; // soft cap; hard refusal above 120
@@ -90,11 +91,19 @@ export function buildOpenPullRequestTool(): LLMToolSpec {
   };
 }
 
+/** Fleet-provided capture and private-image storage; never publish before the proof is accepted. */
+export interface PrScreenProofDevice extends CaptureDevice {
+  /** Capture runs against fixtures with made-up data, never a customer environment. */
+  syntheticDataOnly: true;
+  publishPrivate(picture: ScreenPicture): string | null;
+}
+
 export function dispatchOpenPullRequest(
   args: OpenPullRequestArgs,
   opts: {
     cwd?: string;
     runner?: (cmd: string, argv: string[], stdin: string, cwd: string) => { stdout: string; stderr: string; status: number };
+    screenProofDevice?: PrScreenProofDevice;
   } = {},
 ): OpenPullRequestResult {
   const cwd = opts.cwd ?? getSessionCwd();
@@ -116,7 +125,11 @@ export function dispatchOpenPullRequest(
   if (args.draft) argv.push('--draft');
   for (const label of args.labels ?? []) { const l = label.trim(); if (l) argv.push('--label', l); }
 
-  const res = runner('gh', argv, args.body, cwd);
+  const picture = opts.screenProofDevice
+    ? screenProofForOpenPullRequest(cwd, base, head, runner, opts.screenProofDevice)
+    : null;
+  const body = `${args.body}\n\n${picture ?? 'Automatic screen capture is unavailable; no automatic picture was attached.'}`;
+  const res = runner('gh', argv, body, cwd);
   if (res.status !== 0) {
     const msg = res.stderr.trim() || res.stdout.trim() || 'unknown gh failure';
     throw new Error(`OpenPullRequest: gh pr create failed — ${msg}`);
@@ -129,6 +142,41 @@ export function dispatchOpenPullRequest(
     url,
     number,
   };
+}
+
+function screenProofForOpenPullRequest(
+  cwd: string,
+  base: string,
+  head: string | undefined,
+  runner: NonNullable<Parameters<typeof dispatchOpenPullRequest>[1]>['runner'] & {},
+  device: PrScreenProofDevice,
+): string | null {
+  try {
+    if (device.syntheticDataOnly !== true) return null;
+    const git = (...args: string[]): string => {
+      // source: src/storage/s3.ts — bound local reads so PR creation can continue on failure.
+      const result = spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 30_000 });
+      if (result.status !== 0) throw new Error('git read failed');
+      return result.stdout;
+    };
+    const branch = head || git('symbolic-ref', '--quiet', '--short', 'HEAD').trim();
+    const commit = git('rev-parse', '--verify', '--end-of-options', `${branch}^{commit}`).trim();
+    const baseCommit = git('rev-parse', '--verify', '--end-of-options', `${base}^{commit}`).trim();
+    const files = git('diff', '--name-only', '-z', `${baseCommit}...${commit}`, '--').split('\0').filter(Boolean);
+    const repoResult = runner('gh', ['repo', 'view', '--json', 'nameWithOwner,isPrivate'], '', cwd);
+    if (repoResult.status !== 0) return null;
+    const repo = JSON.parse(repoResult.stdout) as { nameWithOwner?: unknown; isPrivate?: unknown };
+    if (repo.isPrivate !== true || typeof repo.nameWithOwner !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(repo.nameWithOwner)) return null;
+    const remote = runner('gh', ['api', `repos/${repo.nameWithOwner}/commits/${encodeURIComponent(branch)}`], '', cwd);
+    if (remote.status !== 0 || (JSON.parse(remote.stdout) as { sha?: unknown }).sha !== commit) return null;
+    const proof = screenProofForPr({ number: 0, head: commit, files }, device);
+    if (!proof.attached) return null;
+    const url = device.publishPrivate(proof.attached);
+    if (!url || !url.startsWith(`https://github.com/${repo.nameWithOwner}/`) || !/^https:\/\/github\.com\/[\w./%-]+$/.test(url)) return null;
+    return `![screen proof](${url}) — taken at ${commit}`;
+  } catch {
+    return null;
+  }
 }
 
 function extractUrl(stdout: string): string | null {
@@ -152,6 +200,8 @@ function defaultGhRunner(
     encoding: 'utf8',
     input: stdin,
     maxBuffer: 10 * 1024 * 1024,
+    // source: src/storage/s3.ts — bound proof reads; preserve the existing PR-creation timeout behavior.
+    timeout: argv[0] === 'pr' ? undefined : 30_000,
     env: process.env, // 최소 PATH(cron)에서도 ensure-bin-path 보강 PATH 로 gh 를 찾도록 명시 전달.
   });
   return {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-DRAFTS-EDIT-REDRAWS-CARDS-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-26 CHAT-DRAFTS-EDIT-REDRAWS-CARDS-REST-REMAINING",
+      "reason": "A scripted brain exercises the daemon redraw and preserves the picked-page path; live model output remains unmeasured."
+    }
+  }
+}

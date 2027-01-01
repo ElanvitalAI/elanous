@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-AE9596D3B3970544CB49-5984-PROOF": {
+      "expect": "green",
+      "reason": "The real trigger graph explains zero candidates instead of emitting the bare recorded KPI; the graph still fails honestly.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

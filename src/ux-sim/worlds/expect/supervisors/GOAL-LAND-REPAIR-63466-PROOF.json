@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63466-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-63466-PROOF",
+      "reason": "Protection, people, cards and versions must work together."
+    }
+  }
+}

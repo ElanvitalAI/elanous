@@ -25,7 +25,7 @@ import {
 } from './computer-use-supervisor.js';
 import { observedFrameHash } from './computer-use-host-native.js';
 import { keyboardShortcutPlan } from './computer-use-shortcuts.js';
-import { authorComputerUseScenario } from './computer-use-scenario.js';
+import { authorComputerUseScenario, authorLiveComputerUseScenario, keepLiveComputerUseScenario, liveScreenAction, type LiveScreenAction } from './computer-use-scenario.js';
 import { computerUseExecutionGate } from './computer-use-execution-gate.js';
 import { pickRoad, type RoadDecision } from './pick-road.js';
 
@@ -183,6 +183,13 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
     const request = nodeInput ?? input;
     let execution: 'drive' | 'background' | undefined;
     const lines: string[] = [];
+    const liveActions: LiveScreenAction[] = [];
+    let liveActionsComplete = true;
+    const captureLiveAction = (line: string) => {
+      const action = liveScreenAction(line);
+      if (action) liveActions.push(action);
+      else liveActionsComplete = false;
+    };
     const layerCounts = { api: 0, dom: 0, a11y: 0, screen: 0 };
     // Only expose the bounded recipe protocol, never arbitrary brain command IDs.
     const recipeIds: (string | null)[] = [];
@@ -196,9 +203,17 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
         confirmationsOverridden: record(request) && request.confirmations === false,
         lines, layerCounts: { ...layerCounts }, frameHashes, tokenUsage: usage, stopReason, startedAt, endedAt: new Date().toISOString(),
         ...(road && { road }), ...(supervision && { supervisor: supervision }) };
-      const scenario = outcome === 'done' && !execution && record(request)
-        ? authorComputerUseScenario({ graphId, runId, nodeId, targetApp: String(request.target_app).trim(), lines, frames })
+      let scenario = outcome === 'done' && record(request)
+        ? execution
+          ? liveActionsComplete && liveActions.length
+            ? authorLiveComputerUseScenario({ graphId, runId, nodeId, targetApp: String(request.target_app).trim(), actions: liveActions })
+            : undefined
+          : authorComputerUseScenario({ graphId, runId, nodeId, targetApp: String(request.target_app).trim(), lines, frames })
         : undefined;
+      if (scenario && 'mode' in scenario && scenario.mode === 'live') {
+        try { keepLiveComputerUseScenario(stateRoot ?? host?.supervisor?.stateRoot ?? effectiveInstanceRoot(), scenario); }
+        catch { scenario = undefined; }
+      }
       noteGraphScreen(stateRoot ?? host?.supervisor?.stateRoot ?? effectiveInstanceRoot(), runId, { status: outcome, part: nodeId,
         ...(road?.road && { road: road.road, roadReason: road.reason }) });
       // A handled domain outcome must reach the graph's outcome map, including rejection.
@@ -216,6 +231,10 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
       execution = request.mode;
     }
     const { goal, target_app, irreversible = [] } = request;
+    const expectedTarget = request.screen_target;
+    if (expectedTarget !== undefined && (!execution || !record(expectedTarget)
+      || !Number.isSafeInteger(expectedTarget.x) || !Number.isSafeInteger(expectedTarget.y)))
+      return finish('rejected', 'invalid recorded screen target');
     if (typeof goal !== 'string' || !goal.trim() || typeof target_app !== 'string' || !target_app.trim()
       || !Array.isArray(irreversible) || !irreversible.every(item => typeof item === 'string'))
       return finish('rejected', 'goal, target app or irreversible list invalid');
@@ -294,7 +313,17 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
           checkpoint = openTaskCheckpoint(host.supervisor?.stateRoot,
             [graphId, runId, nodeId, goal, target_app, irreversible, execution], request.resume === true);
         } catch { return decision('needs-human', 'Screen task checkpoint unavailable; inspect before resuming'); }
-        if (checkpoint.done) return decision('done', 'Screen task already completed');
+        // Checkpoints do not retain target metadata; a resumed prefix cannot be reconstructed safely.
+        if (checkpoint.count) liveActionsComplete = false;
+        if (checkpoint.done) {
+          if (expectedTarget !== undefined) {
+            const prior = liveScreenAction(checkpoint.prefix[0] ?? '');
+            if (!record(expectedTarget) || checkpoint.count !== 1 || prior?.kind !== 'click'
+              || prior.x !== expectedTarget.x || prior.y !== expectedTarget.y)
+              return decision('needs-human', 'Recorded screen target differs from the completed task');
+          }
+          return decision('done', 'Screen task already completed');
+        }
       }
       const transportBegan = clockNow();
       const binding = host.bind(create, abort, execution);
@@ -373,6 +402,13 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
           abort.throwIfAborted();
           if (cmd.mode !== undefined && cmd.mode !== 'dry-run') return decision('rejected', 'unsafe command');
           if (!cmd.line.trim() || /[\r\n]/.test(cmd.line)) return decision('failed', 'invalid command line');
+          if (expectedTarget !== undefined) {
+            const action = liveScreenAction(cmd.line);
+            if (!record(expectedTarget) || checkpoint?.completedPrefix().length || action?.kind !== 'click'
+              || action.x !== expectedTarget.x || action.y !== expectedTarget.y
+              || ('target' in cmd && cmd.target !== undefined) || ('element' in cmd && cmd.element !== undefined))
+              return decision('needs-human', 'Recorded screen target did not match the proposed action');
+          }
           // Plan → supervisor verdict → single delivery. A command the supervisor stops or cannot judge never
           // reaches the executor; the stop also sends freefall_stop while the task runs.
           const next = { ...cmd };
@@ -381,10 +417,13 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
           recipeIds.push(cmd.cmd_id.startsWith('recipe:')
             ? (/^recipe:(tail|restate):[1-9]\d{0,15}$/.test(cmd.cmd_id) ? cmd.cmd_id : 'invalid') : null);
           lines.push(execution ? '[supervised action]' : redactSecretText(cmd.line.replaceAll(key, '[redacted]')));
+          // Dry-run records the admitted line and delivers nothing, including an allowed click.
+          // Drive and background still hand the command to the executor. A missing executor is refused above.
           // The run's abort signal (caller · host deadline · supervisor deadline) cancels the execution itself.
           checkpoint?.begin();
-          inflight = bound.execute(next, abort);
-          const outcome = await wait(inflight);
+          const outcome = request.mode === 'dry-run'
+            ? { cmd_id: cmd.cmd_id, ok: true, at: 0, observed: { via: 'dry-run', planned: [cmd.line] } }
+            : await wait(inflight = bound.execute(next, abort));
           if (record(outcome) && outcome.recorded === true && outcome.reason === 'needs-human:security-module' && record(outcome.card)) {
             securityCard = outcome.card;
             return decision('needs-human', 'needs-human:security-module');
@@ -404,6 +443,10 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
             watch(() => supervisor.frame(observed && Number.isSafeInteger(observed.seq) ? observed.seq as number : undefined, nextFrame));
           }
           checkpoint?.acknowledge(cmd.line);
+          if (execution) {
+            if (('target' in cmd && cmd.target !== undefined) || ('element' in cmd && cmd.element !== undefined)) liveActionsComplete = false;
+            else captureLiveAction(cmd.line);
+          }
           if (replanned) actionsAfterReplan++;
           layerCounts.screen++;
         }
@@ -463,6 +506,8 @@ function standardProvider(host?: ComputerUseHost): GraphCapabilityProvider {
       if (bound.clocks) reported = await wait(bound.clocks(task_id)).catch(() => ({}));
       abort.throwIfAborted();
       if (!replanned && checkpoint && reviewed < checkpoint.count) return decision('needs-human', 'Screen task resume prefix incomplete');
+      if (expectedTarget !== undefined && checkpoint?.completedPrefix().length !== 1)
+        return decision('needs-human', 'Recorded screen target was not applied');
       if (replanned && actionsAfterReplan === 0) return decision('failed', 'missing fresh plan');
       if (checkpoint && (lines.length || checkpoint.count)) {
         return decision('done', 'task completed');

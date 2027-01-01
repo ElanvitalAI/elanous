@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: ONLY-THE-WORK-IS-COMMITTED, module: src/ux-sim/sim-world/supervisors/ONLY-THE-WORK-IS-COMMITTED.ts }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-F2D73AC2F05CB2EF6C7A5506-PROOF": {
+      "expect": "green",
+      "reason": "Live rehearsal appends the repair and wakes the same run.",
+      "greenSince": "2026-12-31 SHARED-RED-F2D73AC2F05CB2EF6C7A5506"
+    }
+  }
+}

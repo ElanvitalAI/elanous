@@ -145,3 +145,10 @@ test('ten minute wall clock cap aborts a stalled GET and returns failed', async 
   expect(await result).toEqual({ status: 'failed' });
   expect(pollSignal?.aborted).toBe(true);
 });
+
+test('a drawing by the person without words is no business card', () => {
+  const file = (filename: string) => ({ ...image, filename });
+  expect(isCardRequest('', [file('hand-drawing-2.png')])).toEqual({ ok: false });
+  expect(isCardRequest('', [file('hand-marks.png')])).toEqual({ ok: false });
+  expect(isCardRequest('명함', [file('hand-marks.png')])).toMatchObject({ ok: true });
+});

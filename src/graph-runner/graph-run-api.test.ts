@@ -127,5 +127,6 @@ test('refused before start: a loop node with max_visits 1, grow, and approval re
   const oneVisit = parse(DEMO().replace("recipe: 'cmd:build', max_visits: 2", "recipe: 'cmd:build', max_visits: 1")) as Record<string, unknown>;
   expect(runnableIssues(oneVisit, allowed)).toEqual(["노드 'build' 는 되돌이 위에 있는데 max_visits 가 1 이다 — 두 번째 방문에서 멈춘다 · 2 이상으로"]);
   expect(runnableIssues({ ...(parse(DEMO()) as Record<string, unknown>), grow: 'on' }, allowed)[0]).toContain('grow');
-  expect(runnableIssues(parse(DEMO('done', 'approval:review')) as Record<string, unknown>, allowed)[0]).toContain("승인 레시피 'approval:review'");
+  expect(runnableIssues(parse(DEMO('done', 'approval:needs-approval')) as Record<string, unknown>, allowed)[0]).toContain("승인 레시피 'approval:needs-approval'");
+  expect(runnableIssues(parse(DEMO('done', 'approval:review')) as Record<string, unknown>, new Set([...allowed, 'review']))).toEqual([]);
 });

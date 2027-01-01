@@ -20,7 +20,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             const now = new Date('2026-12-22T00:00:00Z'), head = 'a'.repeat(40), cell = 'LAND-REPAIR-49590';
             const initial: ElanImplementState = { leases: [{ cell, pr: 49590, kind: 'repair', body: 'subagent', door: 'subagent',
               brain: legacy ? 'agy' : 'codex', run: 'old-run', startHead: head, startedAt: new Date(now.getTime() - 600000).toISOString(),
-              n: legacy ? 2 : 1, tried: legacy ? ['main-thread', 'subagent:codex', 'subagent:agy'] : ['main-thread', 'subagent:codex'],
+              n: legacy ? 2 : 1, // Between two bodies of one tier the choice is a weighted draw since #56819, so the other body is already tried here.
+              tried: legacy ? ['main-thread', 'subagent:codex', 'subagent:agy'] : ['main-thread', 'harness-child', 'subagent:codex'],
               ...(legacy ? {} : { failedBodies: [] }), quietTicks: 0 }], closed: [] };
             writeFileSync(join(home, 'state.json'), JSON.stringify(initial));
             writeFileSync(join(home, 'ledger.jsonl'), Array.from({ length: 4 }, () => JSON.stringify({ at: now.toISOString(), do: 'harvest', body: 'subagent' })).join('\n') + '\n');

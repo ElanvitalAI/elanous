@@ -26,12 +26,12 @@ describe('VoicePrefsCard — C2 mount surface', () => {
 
   test('hint text reflects default tier (기본값)', () => {
     const html = renderToStaticMarkup(<VoicePrefsCard />);
-    expect(html).toContain('기본값');
+    expect(html).toContain('Right for most rooms.');
   });
 
   test('aria attributes on slider (accessibility)', () => {
     const html = renderToStaticMarkup(<VoicePrefsCard />);
-    expect(html).toContain('aria-label="Speaking threshold multiplier"');
+    expect(html).toContain('aria-label="Interrupting while it speaks"');
     expect(html).toContain('aria-valuemin="1"');
     expect(html).toContain('aria-valuemax="5"');
   });

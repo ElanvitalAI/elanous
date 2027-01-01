@@ -30,14 +30,14 @@ afterEach(async () => {
 const image: AttachmentMeta = { id: 'image-1', filename: 'card.jpg', mediaType: 'image/jpeg', size: 3, downloadUrl: '/card.jpg' };
 const pdf: AttachmentMeta = { ...image, id: 'att-pdf-1', filename: 'doc.pdf', mediaType: 'application/pdf', path: '/tmp/doc.pdf' };
 
-async function mount(sessionId = 'session-1') {
+async function mount(sessionId = 'session-1', history: object[] = []) {
   const calls: Array<{ path: string; init?: RequestInit }> = [];
   const streams: Array<{ userText: string; userContent?: unknown[] }> = [];
   const responses: Array<(value: Response) => void> = [];
   const client = {
     voiceWsUrl: () => '', voiceCost: async () => ({}),
     connectAcp: () => { throw new Error('no ACP'); },
-    fetchJson: async () => ({ messages: [] }),
+    fetchJson: async () => ({ messages: history }),
     subscribeChatEvents: () => () => {}, subscribeChatFeedbackEvents: () => () => {},
     fetchResponse: (path: string, init?: RequestInit) => {
       if (!path.startsWith('/v1/card-followup')) return Promise.resolve(Response.json({ items: [], decisions: [], seats: [], messages: [] }));
@@ -133,6 +133,27 @@ test('image-only card shows progress, POSTs id, and replaces progress with three
   await ui.reply({ status: 'done', replies: ['① 요약', '② 전략', '③ 팔로업 초안'] });
   expect(ui.messages().filter((m) => m.role === 'assistant').map((m) => m.text)).toEqual(['① 요약', '② 전략', '③ 팔로업 초안']);
   expect(ui.streams).toHaveLength(0);
+});
+
+test('restored together card remains beside a completed business card followup', async () => {
+  const ui = await mount('session-1', [
+    { role: 'tool', content: '', toolName: 'work_together', toolResult: JSON.stringify({ together: {
+      answer: 'Launch smaller', open: 'Confirm the date',
+      members: [{ name: 'Mina', role: 'researcher', words: 'Start small', status: 'done' }],
+    } }) },
+    { role: 'assistant', content: 'Launch smaller' },
+  ]);
+  const together = () => (ui.messages() as Array<{ blocks?: Array<{ kind: string; card?: unknown }> }>)
+    .flatMap(message => message.blocks ?? []).find(block => block.kind === 'together')?.card;
+  expect(together()).toEqual({ answer: 'Launch smaller', open: 'Confirm the date', members: [{ name: 'Mina', role: 'researcher', words: 'Start small', status: 'done' }], running: false });
+  await ui.send('', [image]);
+  expect(ui.messages().map(message => message.text)).toContain('Reading the business card…');
+  await ui.reply({ id: 'job-together' }, 202);
+  await ui.reply({ status: 'done', replies: ['summary', 'strategy', 'followup'] });
+  expect(ui.messages().filter(message => message.role === 'assistant').map(message => message.text)).toEqual(['Launch smaller', 'summary', 'strategy', 'followup']);
+  expect(together()).toEqual({ answer: 'Launch smaller', open: 'Confirm the date', members: [{ name: 'Mina', role: 'researcher', words: 'Start small', status: 'done' }], running: false });
+  expect(ui.storage.getItem(CARD_FOLLOWUP_STORAGE_KEY)).toBeNull();
+  expect(ui.streams).toEqual([]);
 });
 
 test('a new conversation adopts an id before submitting, reloads its pending job and displays three answers', async () => {

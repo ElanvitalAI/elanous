@@ -3,7 +3,7 @@
   "entries": {
     "supervisors/GOAL-LAND-VALUE-LEVERAGE-ORDER-PROOF": {
       "expect": "green",
-      "reason": "GREEN train takes the breached owner fix before MUST and docs, within P0 tiers.",
+      "reason": "Production serve departure, leverage ordering inside the freshness window, and priority and fairness boundaries hold.",
       "greenSince": "2026-12-20"
     }
   }

@@ -3,7 +3,7 @@
 # is clamped; no saved value = `default`. Below `narrow_window_px` the effective scale is capped at `narrow_max` so a small
 # window keeps its layout. Read by apps/pwa/src/lib/ui-scale.ts.
 ui_scale:
-  default: 1.125
+  default: 1
   min: 0.85
   max: 1.5
   # The slider's step; default and narrow_max sit on the min + k·step grid (the parser checks it).

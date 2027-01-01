@@ -42,12 +42,14 @@ export function repairStage(l: Ledger, policy: FleetConductorPolicy, now: number
   // Draw again after a refusal. Only successful launches spend the tick's share.
   function admit(pool: GoalRow[]) {
     const seen = new Set<string>();
+    let share = 0;
     return pool.filter(g => {
-      if (reclaimedWork(g)) return true;
       const pr = key(g);
       if (!pr) return true;
-      if (active.has(pr) || seen.has(pr) || seen.size + row.leased >= requested + (lent ? lendMax : 0)) return false;
-      seen.add(pr);
+      if (active.has(pr) || seen.has(pr)) return false;
+      if (reclaimedWork(g)) { seen.add(pr); return true; }
+      if (share + row.leased >= requested + (lent ? lendMax : 0)) return false;
+      seen.add(pr); share++;
       return true;
     });
   }
@@ -75,5 +77,6 @@ export function repairStage(l: Ledger, policy: FleetConductorPolicy, now: number
     }
     return [...out, ...later.filter(g => key(g) && !mine.has(g))];   // over the tick's share: not placed now
   }
-  return { row, admit, reserve, key, spread, lend };
+  const activeReclaimed = (g: GoalRow): boolean => reclaimedWork(g) && !!key(g) && active.has(key(g)!);
+  return { row, admit, reserve, key, spread, lend, activeReclaimed };
 }

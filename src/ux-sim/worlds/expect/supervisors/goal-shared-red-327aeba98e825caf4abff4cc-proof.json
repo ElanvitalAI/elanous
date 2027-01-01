@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-327AEBA98E825CAF4ABFF4CC-PROOF": {
+      "expect": "green",
+      "reason": "Release writers serialize before failure routing.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

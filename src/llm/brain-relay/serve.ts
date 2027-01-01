@@ -7,6 +7,7 @@
 //          수복과 인계 = a refused / failed turn goes back to the capsule as a reason, the capsule falls back to its OpenRouter brain;
 //          a capsule that vanished (spot preempted) has its parked turn ended after tool_result_wait_sec.
 import { appendFileSync, mkdirSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { draining, generationProof, isHandoverUrl, pidAlive, PROOF_PARAM, provesGeneration, readAllPeers, readCurrentGen, recordFact, relayBuild, removePeerInfo, residentPolicy, writePeerInfo } from './resident.js';
 import { dirname, join } from 'node:path';
@@ -41,6 +42,7 @@ import { hqRelayToken } from './serve-facts.js';
 import type { LLMProvider } from '../types.js';
 import { loadClosedPart } from '../../closed-folder.js';
 import { BRAIN_RELAY_PATH, makeBrainRelayHandler, tailnetAddress, type BrainRelayDeps, type RelayAuditRow } from './server.js';
+import { missionClaim } from './mission-claim.js';
 
 import { acpWorkerEnv } from '../acp-llm/pool.js';
 import { banException, claudeLoginId, exceptionRefusal, liveBans, loginBan, type BanList } from '../../kit/brain-door/claude-logins.js';
@@ -150,10 +152,22 @@ export interface ServeOptions {
   overlapMaxMs?: number;
   takeConfirmMs?: number;
   peerHeartbeatMs?: number;
+  peerAddress?: (request: Request, remoteAddress: string | null) => string | null;
   onOverlapExit?: (reason: 'idle' | 'ceiling') => void;
   provider?: (ref: string, routeProvider: string) => LLMProvider;
   endSession?: (sessionId: string, reason: string) => number;
   spotKey?: (bearer: string, peer: string) => { backends: readonly string[] } | null;
+}
+
+/** Which login a relay backend runs on: the CLI's default home. Claude logins differ in who pays, so theirs is the account's hash (the
+ *  name the bans use). codex is absent here: its provider picks an account per request and says which. */
+export function relayLogin(backend: string): string | null {
+  if (backend === 'codex') return null;
+  if (backend !== 'claude') return 'default';
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { claudeLoginId } = require('../../kit/brain-door/claude-logins.js') as typeof import('../../kit/brain-door/claude-logins.js');
+  const home = process.env.CLAUDE_CONFIG_DIR?.trim();
+  return claudeLoginId({ home: home || join(homedir(), '.claude'), isDefault: !home });
 }
 
 function bearerMatches(request: Request, token: string): boolean {
@@ -165,7 +179,7 @@ function bearerMatches(request: Request, token: string): boolean {
 
 let relayLogSinkRoot: string | null = null;
 
-export async function startBrainRelay(o: ServeOptions = {}): Promise<{ url: string; handoverUrl: string; gen: number; stop: () => void; policy: () => RelayPolicy; exited: Promise<void>; superseded?: boolean }> {
+export async function startBrainRelay(o: ServeOptions = {}): Promise<{ url: string; handoverUrl: string; gen: number; stop: () => void; policy: () => RelayPolicy; exited: Promise<void>; handle: (request: Request) => Promise<Response>; superseded?: boolean }> {
   const { effectiveInstanceRoot } = await import('../../instance/resolve.js');
   const instanceRoot = effectiveInstanceRoot();
   if (relayLogSinkRoot !== instanceRoot) {
@@ -190,16 +204,27 @@ export async function startBrainRelay(o: ServeOptions = {}): Promise<{ url: stri
     return memo.policy;
   };
   if (o.gen !== undefined && currentGen !== null && currentGen > gen) {
-    return { url: '', handoverUrl: '', gen, stop: () => {}, policy, exited: Promise.resolve(), superseded: true };
+    return { url: '', handoverUrl: '', gen, stop: () => {}, policy, exited: Promise.resolve(), handle: async () => new Response(null, { status: 503 }), superseded: true };
   }
   const startStandby = o.standby === true || (o.gen !== undefined && (currentGen ?? 0) < gen);
   const peerOccupancy = (): PeerOccupancy => {
-    const out: { backend: Record<string, number>; payer: Record<string, number>; capsule: Record<string, number> } = { backend: {}, payer: {}, capsule: {} };
+    const out: { backend: Record<string, number>; payer: Record<string, number>; capsule: Record<string, number>; groups: Record<string, Record<string, number>> } = { backend: {}, payer: {}, capsule: {}, groups: {} };
     for (const p of readAllPeers(dir)) {
       if (p.pid === process.pid || !pidAlive(p.pid)) continue;
       for (const [k, v] of Object.entries(p.occupancy?.backend ?? {})) out.backend[k] = (out.backend[k] ?? 0) + v;
       for (const [k, v] of Object.entries(p.occupancy?.payer ?? {})) out.payer[k] = (out.payer[k] ?? 0) + v;
       for (const [k, v] of Object.entries(p.occupancy?.capsule ?? {})) out.capsule[k] = (out.capsule[k] ?? 0) + v;
+      // Older relay generations do not publish group counts; treat their occupied seats conservatively.
+      if (!p.occupancy?.groups) {
+        for (const [backend, count] of Object.entries(p.occupancy?.backend ?? {})) {
+          const groups = out.groups[backend] ??= {};
+          groups.spot = (groups.spot ?? 0) + count;
+        }
+      }
+      for (const [backend, groups] of Object.entries(p.occupancy?.groups ?? {})) {
+        const totals = out.groups[backend] ??= {};
+        for (const [group, count] of Object.entries(groups)) totals[group] = (totals[group] ?? 0) + count;
+      }
     }
     return out;
   };
@@ -248,7 +273,7 @@ export async function startBrainRelay(o: ServeOptions = {}): Promise<{ url: stri
   const start = { ...relayBuild(), pid: process.pid, startedAt: new Date().toISOString() };
   const { codexAccountsNow } = await import('../../oauth/codex-account-store.js');
   const codexAccounts = new RelayCodexAccounts({ accounts: codexAccountsNow, holdPercent: () => policy().codexHoldPercent,
-    liveMs: () => (policy().turnTimeoutSec + policy().toolResultWaitSec) * 1000, keepMs: () => policy().codexPinKeepMs, file: join(dir, 'codex-accounts.json') });
+    liveMs: () => (policy().turnTimeoutSec + policy().toolResultWaitSec) * 1000, keepMs: () => policy().codexPinKeepMs, speedWindowMs: () => policy().codexSpeedWindowMs, file: join(dir, 'codex-accounts.json') });
   let pending = 0;
   let yielded = false;
   let takeConfirmed = false;
@@ -312,6 +337,7 @@ export async function startBrainRelay(o: ServeOptions = {}): Promise<{ url: stri
     policy, admission, token: () => token,
     spotKey: o.spotKey ?? ((bearer, peer) => liveSpotKey(bearer, peer, policy())),
     paid: paid.door,
+    hostGroup: liveHostGroup,
     tailnetPeer: (r) => peers.get(r) ?? null,
     refOf: (backend) => {
       const b = policy().backends[backend];
@@ -325,10 +351,13 @@ export async function startBrainRelay(o: ServeOptions = {}): Promise<{ url: stri
     accountFull: (account, until) => codexAccounts.full(account, until),
     accountTurn: (account) => codexAccounts.begin(account),
     accountCrowded: (account, restMs, keepMs) => codexAccounts.tooManyAtOnce(account, restMs, keepMs),
-    next: (tried) => nextRelayBrain(tried),
+    next: (tried, open) => nextRelayBrain(tried, undefined, undefined, undefined, open),
     endSession: (sid, reason) => endSessionFn(sid, reason),
     record: (row) => appendRelayAudit(row),
+    accountOf: relayLogin,
+    missionClaim: (peer, body) => require('../../agent-mission/hq-mission-claim.js').hqMissionClaim(join(dir, 'mission-claims.sqlite'), peer, body),
     shipMission: makeMissionShipper(),
+    workerMissionClaim: (action, goal, branch, owner) => missionClaim(join(instanceRoot, 'brain-relay', 'mission-claims.sqlite'), action, goal, branch, owner),
     askDoctor: makeDoctorDoor(),
     askMaxBytes: () => askPolicy().maxBytes,
     ...makePregatePullHandlers(),
@@ -386,6 +415,12 @@ export async function startBrainRelay(o: ServeOptions = {}): Promise<{ url: stri
   // an explicit address must be a tailnet one too (0.0.0.0 or a LAN address would widen the door) · loopback only for sims/local try
   if (!tailnetAddress(bind, o.allowLoopback === true)) throw new Error(`brain relay: ${bind} is not a tailnet address${o.allowLoopback ? ' or loopback' : ''} — refusing to listen there`);
 
+  const handle = (req: Request): Promise<Response> => {
+    const peer = tailnetAddress(o.peerAddress ? o.peerAddress(req, null) : bind, o.allowLoopback === true);
+    peers.set(req, peer);
+    pending++;
+    return handler.handle(req).finally(() => { pending--; syncPeer(); maybeOverlapExit(); });
+  };
   const serveMain = () => Bun.serve({
     port, hostname: bind, idleTimeout: 0,
     fetch(req, srv) {
@@ -562,7 +597,30 @@ export async function startBrainRelay(o: ServeOptions = {}): Promise<{ url: stri
       resolveExited();
     },
     policy,
+    handle,
   };
+}
+
+function liveHostGroup(peer: string): string | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { resourceFacts } = require('../../kit/resource-facts/index.js') as typeof import('../../kit/resource-facts/index.js');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { isSpotFact } = require('../../kit/resource-facts/spot-fact.js') as typeof import('../../kit/resource-facts/spot-fact.js');
+    const match = resourceFacts().hosts.find(h => h.spotProfile?.tailnetIp === peer);
+    if (match) return isSpotFact(match) ? 'spot' : 'fixed';
+  } catch { /* world ledger unreadable */ }
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { seatStateRoot } = require('../../seat/seat-identity.js') as typeof import('../../seat/seat-identity.js');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { resRoot } = require('../../res-graphs/burst.js') as typeof import('../../res-graphs/burst.js');
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { loadFleet } = require('../../res-graphs/spot-workers.js') as typeof import('../../res-graphs/spot-workers.js');
+    const worker = loadFleet(resRoot(process.env.ELANOUS_SEAT_STATE ?? seatStateRoot())).workers.find(w => w.tailnetIp === peer && !w.endedAt);
+    if (worker) return worker.market === 'spot' ? 'spot' : 'fixed';
+  } catch { /* fleet ledger unreadable */ }
+  return null;
 }
 
 function tailnetIp(): string | null {

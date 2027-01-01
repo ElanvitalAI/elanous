@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-441103D23A": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "corefix-48238.test.ts and prepareRemote allow build failures to retry and recover across hosts while preserving repeated pre-build stop."
+    }
+  }
+}

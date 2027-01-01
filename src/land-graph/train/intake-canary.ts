@@ -39,7 +39,7 @@ export function tickIntakeCanary(c: IntakeCanary, stateRoot: string, now: number
 
   let probe = '';
   if (sha && sha !== memory.sha) {
-    const line = existsSync(c.queue) && parseQueue(readFileSync(c.queue, 'utf8')).find(q => !isRepairParkedNote(q.note));
+    const line = existsSync(c.queue) && parseQueue(readFileSync(c.queue, 'utf8')).find(q => !isRepairParkedNote(q.note, now));
     if (line) {
       const read = readPrFromLocalLatest(target, line.pr, {
         stateRoot, policy, now: () => now, repo: s?.repo ?? target.cwd ?? '', onDemandFetch: false,

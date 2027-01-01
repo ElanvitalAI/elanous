@@ -1,0 +1,4 @@
+# Unambiguous hesitation sounds only. «그» can be a meaningful word.
+fillers:
+  ko: [어, 음]
+  en: [um, uh]

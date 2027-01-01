@@ -50,6 +50,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const doc = win.document;
     Object.defineProperty(win, 'innerWidth', { value: 390 });
     Object.defineProperty(win, 'innerHeight', { value: 844 });
+    Object.defineProperty(win, 'matchMedia', { value: (query: string) => Object.assign(new win.EventTarget(), { matches: query === '(max-width: 640px)', media: query }) });
     win.HTMLElement.prototype.scrollTo = function (options?: ScrollToOptions | number, y?: number) {
       const top = typeof options === 'number' ? y : options?.top;
       this.scrollTop = top ?? this.scrollTop;
@@ -149,7 +150,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       await act(async () => { await getSessionsService(client).forceRefresh(); });
 
       const initialChat = text('Design notes are ready.');
-      await click(doc.querySelector<HTMLButtonElement>('button[aria-controls="chat-mobile-menu"]'));
       await click(doc.querySelector<HTMLButtonElement>('button[aria-controls="chat-conversation-drawer"]'));
       const drawer = doc.querySelector('#chat-conversation-drawer');
       const conversation = [...(drawer?.querySelectorAll('button') ?? [])]
@@ -173,9 +173,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         .find(button => button.textContent?.trim() === '승인');
       await click(approvalButton);
 
+      const sentPrompt = prompts[0] as {
+        sessionId?: unknown;
+        prompt?: unknown;
+        _meta?: { elanous?: { chatWidgets?: unknown; messageId?: unknown } };
+      } | undefined;
       const receipt: MobileChatReceipt = {
         initialChat, switchedChat, image, screenshot,
-        prompt: JSON.stringify(prompts) === JSON.stringify([{ sessionId: SECOND, prompt: [{ type: 'text', text: INSTRUCTION }] }]),
+        prompt: prompts.length === 1
+          && sentPrompt?.sessionId === SECOND
+          && JSON.stringify(sentPrompt?.prompt) === JSON.stringify([{ type: 'text', text: INSTRUCTION }])
+          && sentPrompt?._meta?.elanous?.chatWidgets === true
+          && typeof sentPrompt?._meta?.elanous?.messageId === 'string'
+          && sentPrompt._meta.elanous.messageId.length > 0,
         reply: text(REPLY),
         approval: JSON.stringify(approvals) === JSON.stringify([{ path: APPROVAL_PATH, body: { decision: 'approved' } }])
           && !doc.querySelector('button[aria-controls="chat-mobile-actions"]'),

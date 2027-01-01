@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64496-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-64496",
+      "reason": "The current device door projects open drinks and excludes a host refusal through the real runner and approval path."
+    }
+  }
+}

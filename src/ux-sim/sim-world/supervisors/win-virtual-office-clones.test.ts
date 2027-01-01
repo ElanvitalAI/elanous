@@ -57,3 +57,22 @@ test('CLI protects foreign, replaced and base VMs; malformed census stays pendin
     await expect(liveOfficeDeps('sim-carrier')).rejects.toThrow('HTTPS/Kerberos');
   } finally { process.exitCode = 0; rmSync(root, { recursive: true, force: true }); }
 });
+
+test('Windows office cleanup keeps a replaced VM pending', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'win-office-replaced-')), f = officeFixture(root, 'happy');
+  const invoke = async (action: string) => {
+    const p = new Command().exitOverride(); registerWinOfficeCommands(p, async () => f.d);
+    await p.parseAsync(['win', 'office', action, '--carrier', 'sim-carrier', ...(action === 'up' ? ['--n', '3'] : [])], { from: 'user' });
+  };
+  try {
+    await invoke('up');
+    const journal = JSON.parse(readFileSync(f.journal, 'utf8')), name = journal.members[0].name;
+    f.ids.set(name, randomUUID());
+    process.exitCode = 0;
+    await invoke('down');
+    const pending = JSON.parse(readFileSync(f.journal, 'utf8')).members.find((m: { name: string }) => m.name === name);
+    expect(process.exitCode).toBe(1);
+    expect(f.vms.has(name)).toBe(true);
+    expect(pending).toMatchObject({ phase: 'prepared', error: 'Error: needs-human: clone identity changed' });
+  } finally { process.exitCode = 0; rmSync(root, { recursive: true, force: true }); }
+});

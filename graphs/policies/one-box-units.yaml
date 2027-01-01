@@ -1,0 +1,14 @@
+# Factors to SI base units. Korean customary units use metric legal equivalents.
+units:
+  m: { dimension: length, factor: 1, aliases: [m, 미터] }
+  km: { dimension: length, factor: 1000, aliases: [km, 킬로미터] }
+  cm: { dimension: length, factor: 0.01, aliases: [cm, 센티미터] }
+  mm: { dimension: length, factor: 0.001, aliases: [mm, 밀리미터] }
+  m²: { dimension: area, factor: 1, aliases: [m², m2, 제곱미터] }
+  평: { dimension: area, factor: 3.3057851239669422, aliases: [평] }
+  kg: { dimension: mass, factor: 1, aliases: [kg, 킬로그램] }
+  g: { dimension: mass, factor: 0.001, aliases: [g, 그램] }
+  근: { dimension: mass, factor: 0.6, aliases: [근] }
+  L: { dimension: volume, factor: 1, aliases: [L, l, 리터] }
+  mL: { dimension: volume, factor: 0.001, aliases: [mL, ml, 밀리리터] }
+  되: { dimension: volume, factor: 1.8039, aliases: [되] }

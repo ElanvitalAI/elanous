@@ -10,6 +10,7 @@
 import { createHash } from 'node:crypto';
 import { withOpsValues } from '../ops-values/reader.js';
 import { readJsonlTail, type JsonlTailState } from '../incremental-tail/index.js';
+import { eventsSince } from '../gate-desk/events-since.js';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -17,7 +18,7 @@ import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { withFileLockSync } from '../../storage/file-lock.js';
 import { spawnElanous } from '../../instance/spawn-elanous.js';
 import {
-  activePhase, decideSet, type SetRequest, ledgerStanding, deciderTargets, desiredWindow, isResourceKnob, capacityRowFor, recoveryHold, type RecoveryHold, divergingActors, lastCompletedCalibration, latestCapacity, latestObserved, observedRowFor, overlayPolicies, parseLedger, parsePhasePolicy, parsePhaseSubscription, pick, rowId,
+  activePhase, decideSet, type SetRequest, ledgerStanding, deciderTargets, desiredWindow, isResourceKnob, capacityRowFor, isPhaseRow, recoveryHold, type RecoveryHold, divergingActors, lastCompletedCalibration, latestCapacity, latestObserved, observedRowFor, overlayPolicies, parsePhasePolicy, parsePhaseSubscription, pick, rowId,
   unsignedResourcePlans, type ActivePhase, type CalibrationRow, type CapacityField, type DesiredRow, type JobRow, type Measured, type PhasePolicy, type PhaseRow,
   type PhaseSubscription, type PhaseTargets, type ResourcePlanRow, type SignatureRow,
 } from './index.js';
@@ -64,7 +65,8 @@ export function readRows(stateRoot = elanousStateRoot()): PhaseRow[] {
   const previous = rowTails.get(p);
   const read = readJsonlTail(p, previous, { decode: line => { try { return JSON.parse(line) as PhaseRow; } catch { return null; } } });
   if (read.state) rowTails.set(p, read.state);
-  return parseLedger(read.rows.map(row => JSON.stringify(row)).join('\n'));
+  // PHASE-ROWS-READ-ONCE: the rows are parsed already. Writing all 55,000 out and parsing them again, for every question, was 29 MB twice (12-29).
+  return read.rows.filter(isPhaseRow);
 }
 export function appendRow(stateRoot: string, row: DesiredRow, mode?: 'renew' | 'shorten'): DesiredRow;
 export function appendRow(stateRoot: string, row: PhaseRow): PhaseRow;
@@ -259,11 +261,21 @@ export function measuredOf(v: readonly VerdictRow[]): Measured {
 
 export function readCapacityFields(sub: PhaseSubscription, stateRoot: string, now = Date.now(), stale: string[] = []): Partial<Record<CapacityField, number | null>> {
   const out: Partial<Record<CapacityField, number | null>> = {};
-  for (const [f, src] of Object.entries(sub.capacity) as [CapacityField, NonNullable<PhaseSubscription['capacity'][CapacityField]>][]) {
+  const fields = Object.entries(sub.capacity) as [CapacityField, NonNullable<PhaseSubscription['capacity'][CapacityField]>][];
+  // Counts of one file share one read of its end, as far back as the widest window. Three counts of an hour each read all of the desk's
+  // event file, 1.1 GB, on every pass: 6.9 GB at the peak. `eventsSince` goes back past a row older than the window, and countRecent
+  // stops at the newest such row, so the answer is that of the whole file.
+  const ends = new Map<string, string>();
+  const endOf = (file: string, path: string): string => {
+    let text = ends.get(file);
+    if (text === undefined) ends.set(file, text = eventsSince(path, now - Math.max(...fields.map(([, s]) => s.file === file && s.count ? s.count.windowMin : 0)) * MIN));
+    return text;
+  };
+  for (const [f, src] of fields) {
     const p = src.file.replace('{stateRoot}', stateRoot);
     try {
+      if (src.count) { out[f] = countRecent(endOf(src.file, p), src.count.where, now - src.count.windowMin * MIN, now); continue; }
       const text = readFileSync(p, 'utf8');
-      if (src.count) { out[f] = countRecent(text, src.count.where, now - src.count.windowMin * MIN, now); continue; }
       const doc = src.jsonl ? (() => { const ls = text.trim().split('\n'); for (let i = ls.length - 1; i >= 0; i--) { try { const r = JSON.parse(ls[i]!) as unknown; if (pick(r, src.path, src.sum) !== null) return r; } catch { /* torn */ } } return null; })() : JSON.parse(text) as unknown;
       if (src.staleAfterMin !== undefined) {
         const at = doc && typeof doc === 'object' ? (doc as Record<string, unknown>).at : undefined;

@@ -3,8 +3,8 @@
   "entries": {
     "supervisors/GOAL-MAIN-TYPES-888F9D10E68E-PROOF": {
       "expect": "green",
-      "reason": "MAIN-TYPES-888F9D10E68E: the three affected release-loop test paths provide NODE_ENV and pass through their real focused tests.",
-      "greenSince": "2026-12-27"
+      "greenSince": "2026-12-27",
+      "reason": "All three reported release-loop test files pass TypeScript semantic checks under the Next.js ProcessEnv NODE_ENV contract with explicit NODE_ENV: 'test' in synthetic env fixtures, and pass through their real focused tests."
     }
   }
 }

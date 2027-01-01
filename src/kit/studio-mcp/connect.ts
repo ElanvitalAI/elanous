@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { elanousStudioLocation, resolveStudioMcpServer, type StudioMcpLocateInput } from './locate.js';
 import { seatsFile, type Gen3dRefusal } from '../compute-grant/client.js';
 import { withFileLockSync } from '../../storage/file-lock.js';
+import { jsonObject, keptFollows, writeKept } from '../../storage/kept-file.js';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
@@ -811,7 +812,7 @@ function writeStudioConfig(
   guardConfigWrite: GuardConfigWrite,
 ): void {
   guardConfigWrite(target.target, text, { what: 'write the NEXUS user config' });
-  writeBytesAtomic(target.target, text);
+  writeKept(target.target, text, jsonObject, { mode: 0o600, renew: true });
   try { chmodSync(target.target, 0o600); } catch { /* best-effort */ }
 }
 
@@ -960,6 +961,7 @@ export async function disconnectElanousStudio({ configDir, locale = 'en' }: Pick
             rmSync(staged, { force: true });
           }
         }
+        keptFollows(target.target); // a Studio that was taken out does not come back from the kept text
       } else {
         if (matching.length !== 1 || !owns(state, matching[0])) {
           const code = 'server-edited';

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PAD-SETUP-NEEDS-THE-HOST": {
+      "expect": "green",
+      "greenSince": "2026-12-29 PAD-SETUP-NEEDS-THE-HOST",
+      "reason": "Runs the real device door for guest setup requests, deciding-device denial and approval, 20-second timeout, one-minute rest, disconnected repair hold, and ordinary three-second hold."
+    }
+  }
+}

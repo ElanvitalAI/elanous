@@ -129,14 +129,16 @@ kpi_tree:
   stages:
     - { stage: 공급,     kpi: ready_cells,                  sign: '+', measure: readyCells,     want: { at_least: $targets.lands_per_hour } }
     - { stage: Ready to claim, owner: BRD, kpi: ready_to_claim_per_hour, sign: '+', measure: readyToClaimPerH, want: { at_least: $targets.lands_per_hour } }
+    - { stage: 공급-배치 깊이, owner: BRD, kpi: placeable_roster_depth, sign: '+', measure: placeableRosterDepth, want: null }   # 공급 풀이 바닥나지 않게 배치 가능한 roster 깊이 · graphs/policies/roster-depth.yaml
     # SUPPLY-KPI-PICKABLE-PER-IDLE (CEO 12-17): 집을 수 있는 골(함대 지휘자 판정 술어) ÷ 노는 손 — BRD 주 KPI · kit/supply-pickable · 준비 칸 수·claim 흐름은 대리 숫자
     - { stage: 공급-집을 수 있음, owner: BRD, kpi: pickable_per_idle, sign: '+', measure: pickablePerIdle, want: { at_least: $targets.pickable_per_idle } }
     - { stage: 막힘 자가 치유, kpi: block_resolve_p50_min, sign: '-', measure: blockResolveP50Min, want: { at_most: 60 } }
     - { stage: 연방 항상성 복구, kpi: prescription_consume_p50_min, sign: '-', measure: prescriptionConsumeP50Min, want: { at_most: 30 } }
-    - { stage: 자원-자리, owner: GUARDIAN, kpi: goal_room_wait_min, sign: '-', measure: null, want: { at_most: 600 } }   # 자리가 없어 골이 기다린 골·분/시간 · kit/fleet-conductor/room-limits
+    - { stage: 자원-자리, owner: GUARDIAN, kpi: goal_room_wait_min, sign: '-', measure: goalRoomWaitMin, want: { at_most: 600 } }   # 자리가 없어 골이 기다린 골·분/시간 · kit/fleet-conductor/room-limits
+    - { stage: 자원-복구, owner: HEAL, kpi: cap_gap_resolve_ratio, sign: '+', measure: capGapResolveRatio, want: { at_least: 0.8 } }   # capability gap 회복 비율 · loop-agents/heal/last-tick.json
     - { stage: 자원-서버돈, owner: GUARDIAN, kpi: vm_usd_per_land, sign: '-', measure: null, want: { at_most: 1 } }   # 착지한 PR 하나에 든 오늘 서버 돈($)
     - { stage: 배정,     kpi: idle_hands_with_ready_cells,  sign: '-', measure: idleHands,      want: { at_most: 0 } }
-    - { stage: 배정-함대, owner: DSP, kpi: seat_and_goal_min, sign: '-', measure: null, want: { at_most: 5 } }   # 함대 빈자리와 기다리는 골이 같이 있던 분/시간 · kit/fleet-conductor/seat-wait
+    - { stage: 배정-함대, owner: DSP, kpi: seat_and_goal_min, sign: '-', measure: seatAndGoalMin, want: { at_most: 5 } }   # 함대 빈자리와 기다리는 골이 같이 있던 분/시간 · kit/fleet-conductor/seat-wait
     - { stage: 배정-전환, owner: DSP, kpi: hand_switch_p50_min, sign: '-', measure: handSwitchP50, want: { at_most: 3 } }   # 손 전환 지연(PR ready+영수·block → 같은 손 다음 claim) p50 · 10분 넘는 손 = hand-switch-slow 사건 · kit/work-pull/hand-switch
     - { stage: 배정-가동, owner: DSP, kpi: working_hands_ratio, sign: '+', measure: null, want: null }   # 일하는 손 비율(대표 12-03 17:00) · 워커 센서스 하나 · 원인 나눔 C = RUN-DOCTOR(멈춤)·GUARDIAN(공급) · <agentHome>/working-hands.json · 상황판 숫자 미연결(미측정)
     - { stage: 구현-공급, owner: FLEET-LEAD, kpi: fleet_goals_done_per_hour, sign: '+', measure: fleetGoalsDonePerHour, want: { at_least: $targets.lands_per_hour } }
@@ -154,6 +156,7 @@ kpi_tree:
     - { stage: 손 정지,  kpi: stalled_hands_over_10m,        sign: '-', measure: null,           want: null }   # A = RUN-DOCTOR · 10분+ 정지 손 0 (graphs/policies/hand-stall.yaml · <agentHome>/hand-stall-kpi.json)
     # PIPELINE-RNR-ONE-STREAM: 파이프라인 단계(graphs/contracts/pipeline.yaml order)의 measure null = eln federation lint error · want = A 의 agent.yaml KPI 목표와 같은 값
     - { stage: pregate,  kpi: pregate_waiting,              sign: '-', measure: awaitingPregate, want: { at_most: 3 } }   # A = GATE-DESK(pregate_waiting_max 3)
+    - { stage: pregate-판정 지연, owner: GATE-DESK, kpi: body_end_to_verdict_min, sign: '-', measure: null, want: null }
     # PREGATE-DESK-KPI-CORE-PROOF (OP-KPI-TREE-HONEST): measurement lines only (want: null = no ceiling) · GATE-DESK's last-tick kpi, first window of the desk's pregate KPI row ·
     # null = not measured (no receipt in the window · unreadable store) → the tree's unmeasured Rx, never a made-up 0
     - { stage: pregate-core-proof-red,        owner: GATE-DESK, kpi: pregate_core_proof_red,        sign: '-', measure: pregateCoreProofRed,        want: null }
@@ -208,6 +211,35 @@ rnr:
     COORDINATORS: 전 조율자
     TRIGGER-OWNER: 트리거 주인(그 트리거의 owner · src/loops/trigger-health-owner.policy.yaml owners 가 덮어씀 · 사건 카드 role=owner)
   domains:
+    공급-배치 깊이:
+      kind: stage
+      A: BRD
+      action_rights:
+        commands: [eln release checklist list]
+        ledgers: [release-checklist, fleet-conductor-ledger]
+        policies: [graphs/policies/roster-depth.yaml]
+    자원-복구:
+      kind: stage
+      A: HEAL
+      C: [GUARDIAN]
+      action_rights:
+        commands: [eln msg post, eln world host show, eln world host ls, eln fed kpi]
+        ledgers: [resource-facts, fed-state]
+        policies: [graphs/policies/steward-hq.yaml, graphs/policies/resource-readiness.yaml, graphs/policies/warm-pool-keeper.yaml]
+    자원-서버돈:
+      kind: stage
+      A: GUARDIAN
+      action_rights:
+        commands: [eln world facts, eln fleet status]
+        ledgers: [resource-facts]
+        policies: [graphs/policies/fleet-conductor.yaml]
+    pregate-판정 지연:
+      kind: stage
+      A: GATE-DESK
+      action_rights:
+        commands: [eln job status, eln job capacity, eln job dispatch, eln msg post]
+        ledgers: [gate-desk-jobs, pregate-receipts, stage-slots]
+        policies: [graphs/policies/job-kinds.yaml, graphs/policies/stage-slots.yaml, graphs/contracts/pipeline.yaml]
     # KPI-ORPHAN-CLEANUP: 지원 KPI 단계별 책임(회고 전 제안값).
     op-대기열:
       kind: stage
@@ -609,7 +641,7 @@ rnr:
       D: { 손 교체·회수: DSP }
       C: [TC, DSP, GUARDIAN]
       I: [OP]
-      kpis: [hand_stall_p50_min, stalled_hands_over_10m, hands_stalled_min, stall_to_resolve_p50, hands_idle_with_work, harvested_commit_ratio]
+      kpis: [hand_stall_p50_min, stalled_hands_over_10m, hands_stalled_min, stall_to_resolve_p50, hands_idle_with_work, stuck_hand_reap_minutes, stuck_hands_open, harvested_commit_ratio]
       note: A = 일하다 멈춘 손 확인·해소(정지 원인 진단 · 안전 승인 · 대상 바꾸기 · 결정 주인 기한 카드) · 노는 손(일 없이 쉼) = DSP 배정 · 손 수·배치 = GUARDIAN 손 풀(RNR-REFRESH-1203)
       action_rights:
         commands: [eln work who, eln msg post, eln msg hand list]

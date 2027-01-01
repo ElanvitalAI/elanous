@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-9E25987C03780EA3E1E3-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Proves FU-MAIN-9E25987C03780EA3E1E3 (#52815) via runSingleVsOrgan() against independent literal expectations for OOM once-per-unit, organization hint exclusion, and missing-location wake signals."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DISK-FULL-WHERE-DID-IT-GO": {
+      "expect": "red",
+      "reason": "DISK-FULL-WHERE-DID-IT-GO: scaffolded by eln sim new — make the scene real, then flip to green (greenSince).",
+      "redReason": "scaffold: scene not implemented"
+    }
+  }
+}

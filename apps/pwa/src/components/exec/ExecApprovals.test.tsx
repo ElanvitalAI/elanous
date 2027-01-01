@@ -66,10 +66,24 @@ test('approval list and decision failures use the existing graph approval error 
   }) as typeof fetch;
   const root = await mount();
   expect(root.findAllByType('button')).toHaveLength(0);
-  expect(root.findByProps({ role: 'alert' }).children.join('')).toContain('목록을 보려면 이 기기를 데몬에 연결해야 합니다');
+  expect(root.findByProps({ role: 'alert' }).children.join('')).toBe('목록을 보려면 이 기기를 연결해야 해요. 컴퓨터의 엘라누스에서 설정 → 휴대폰을 열고 QR을 비추거나 링크를 눌러 주세요.');
   listFails = false;
   await act(async () => { tree!.update(<ExecApprovals client={client} approvals={[...approvals, { graphId: 'new', runId: 'new', message: '새 승인' }]} onDecided={() => {}} onPendingChange={() => {}} />); });
   await act(async () => { root.findAllByType('button')[0]!.props.onClick(); });
   expect(root.findByProps({ role: 'alert' }).children.join('')).toBe('이미 결정된 실행입니다. 목록을 다시 확인해 주세요.');
   expect(root.findAllByType('button')).toHaveLength(2);
+});
+
+test('a page on a phone allows only what can be taken back; the rest it can only put off, and says where to answer', async () => {
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'navigator')!;
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X) Mobile', language: 'ko-KR' } });
+  try {
+    for (const [irreversible, shown] of [[false, ['승인', '보류']], [true, ['보류']], [undefined, ['보류']]] as const) {
+      globalThis.fetch = (async () => json({ items: [{ graphId: 'graph/one', runId: 'run 1', irreversible }] })) as unknown as typeof fetch;
+      const root = await mount();
+      expect(root.findAllByType('button').map((button) => button.children.join(''))).toEqual([...shown]);
+      expect(root.findAllByProps({ 'data-el': 'approval.in-the-app' })).toHaveLength(irreversible === false ? 0 : 1);
+      await act(async () => { tree!.unmount(); }); tree = undefined;
+    }
+  } finally { Object.defineProperty(globalThis, 'navigator', before); }
 });

@@ -181,12 +181,20 @@ test('a sidecar started inside a test run ends with that run; one of a real comp
   expect(samples).toBe(2);
 });
 
-test('the real command ends by itself after its test process is gone', async () => {
+test('a sidecar started by a scene stays while the launcher of the scene lives and ends when it is gone', () => {
+  for (const env of [{ ELANOUS_SIM_WORLD_PARENT_PID: '4243' }, { ELANOUS_SIM_WORLD_PARENT_PID: '4243', NODE_ENV: 'test' }]) {
+    expect(testRunOver(env, pid => pid === 4243)).toBe(false);
+    expect(testRunOver(env, pid => pid !== 4243)).toBe(true);
+  }
+  for (const value of ['', '0', '1', 'x']) expect(testRunOver({ ELANOUS_SIM_WORLD_PARENT_PID: value }, () => false)).toBe(false);
+});
+
+test.each([{ NODE_ENV: 'test', name: 'ELANOUS_TEST_USER_HOME_PID' }, { NODE_ENV: '', name: 'ELANOUS_SIM_WORLD_PARENT_PID' }])('the real command ends by itself after $name is gone', async ({ NODE_ENV, name }) => {
   const root = mkdtempSync(join(tmpdir(), 'sidecar-ends-'));
   try {
     const gone = Bun.spawn([process.execPath, '-e', ''], { stdout: 'ignore', stderr: 'ignore' }); await gone.exited;
     const done = await simCli(['loop', 'homeostasis', 'inner', 'guardian'], { mode: 'spawn', stateRoot: root, allowPaths: [['loop', 'homeostasis', 'inner']],
-      timeoutMs: 40_000, env: { NODE_ENV: 'test', ELANOUS_TEST_USER_HOME_PID: String(gone.pid) } }); // 출처: 12-27 start of the command ≤ 6 s on a busy server
+      timeoutMs: 40_000, env: { NODE_ENV, [name]: String(gone.pid) } }); // 출처: 12-27 start of the command ≤ 6 s on a busy server
     expect(done.exitCode).toBe(0);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 50_000);

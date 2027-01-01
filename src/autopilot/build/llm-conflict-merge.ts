@@ -92,7 +92,7 @@ export interface IntentResolveRecord {
   prs: number[];
 }
 
-/** `src/session-runtime/retry-policy.ts` `formatProviderFallbackOutput` 의 머리 — 라우터는 공급자가 전부 막히면 이 문구를 «응답 텍스트»로 돌려준다. */
+/** `src/session-runtime/retry-policy.ts` `formatProviderFallbackOutput` 의 머리 — 라우터는 이제 오류로 던진다 · 주입된 stream 이 글로 돌려줄 때를 위한 방어. */
 export const PROVIDER_FAILURE_TEXT = /^\s*\[LLM PROVIDER (?:BLOCKED|STOPPED)\]/;
 /** 이 줄 수 미만 파일은 크기 붕괴 판정에서 뺀다(작은 파일은 정당하게 크게 줄 수 있다). */
 export const SIZE_COLLAPSE_MIN_LINES = 50;
@@ -610,7 +610,7 @@ export async function defaultLlmResolve(
     }
     const streamLLM = options.stream ?? (await import('../../llm.js')).streamLLM;
     const out = await streamLLM([{ role: 'user', content: prompt }], () => {}, { model: conflictModel, reasoningEffort: 'medium' });
-    // ⛔ 라우터는 공급자가 전부 막히면 던지지 않고 오류 문구를 돌려준다 — 그것은 파일 내용이 아니다.
+    // 공급자가 전부 막혔다는 문구는 파일 내용이 아니다(라우터는 던지고, 주입된 stream 은 글로 줄 수 있다).
     if (PROVIDER_FAILURE_TEXT.test(out)) throw new Error(`conflict resolve: LLM provider failure for ${filePath}`);
     return out;
   };

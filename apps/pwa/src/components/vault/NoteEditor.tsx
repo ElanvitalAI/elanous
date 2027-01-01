@@ -1,198 +1,124 @@
 'use client';
 
 // ── Obsidian 노트 에디터 (OP2 · 2026-07-09) ───────────────────────────────
-//
-// iPad CodeMirror 에디터를 PWA에 이식(경량 textarea + 라이브 프리뷰). 로드→편집→저장
-// (/v1/vault/file·409 mtime conflict 처리)·auto-save(debounce)·wikilink 자동완성(OP3 seam).
-
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useUnsavedEdit } from '@/lib/unsaved-edit';
-import { VaultMarkdown } from '@/components/vault/VaultMarkdown';
+// The shared Markdown editor (components/markdown) on a note of the vault: saved by itself after a moment, «changed in two places» asks
+// which one stays, [[ offers the notes, headings and the notes that link here stand at the side.
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { HeadingList } from '@/components/markdown/HeadingList';
+import type { MarkdownEditorHandle } from '@/components/markdown/MarkdownEditor';
+import type { Heading } from '@/components/markdown/markdown-rules';
+import { useMarkdownFile } from '@/components/markdown/use-markdown-file';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { Button } from '@/components/ui/button';
-import { VaultApi, splitFrontmatter, type Backlink, type VaultNote } from '@/lib/vault-api';
-import { parseOutline, activeWikilinkQuery, insertWikilink, noteBasename, type Heading } from '@/lib/vault-helpers';
+import { useAskAi } from '@/lib/use-ask-ai';
+import { useWords } from '@/lib/screen-words';
+import { useUnsavedEdit } from '@/lib/unsaved-edit';
+import { cn } from '@/lib/utils';
+import { VaultApi, type Backlink } from '@/lib/vault-api';
+import { noteBasename } from '@/lib/vault-helpers';
+import { vaultFile, vaultPorts } from '@/lib/vault-markdown';
 
-type ViewMode = 'edit' | 'split' | 'preview';
-type SaveState = 'clean' | 'dirty' | 'saving' | 'saved' | 'conflict' | 'error';
+const MarkdownEditor = lazy(() => import('@/components/markdown/MarkdownEditor'));
+const AUTOSAVE_MS = 2500;
 
-export function NoteEditor({ path, onClose }: { path: string; onClose: () => void }) {
+export function NoteEditor({ path, at, onClose, onOpen }: { path: string; at?: string; onClose: () => void; onOpen?: (path: string, ref?: string) => void }) {
+  const t = useWords();
   const { client } = useDaemon();
   const api = useMemo(() => new VaultApi(client), [client]);
-  const [text, setText] = useState('');
-  const [loaded, setLoaded] = useState(false);
-  const [view, setView] = useState<ViewMode>('split');
-  const [save, setSave] = useState<SaveState>('clean');
-  const [err, setErr] = useState<string | null>(null);
-  const mtimeRef = useRef<number | undefined>(undefined);
-  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const taRef = useRef<HTMLTextAreaElement | null>(null);
-  // 참조 사이드바 + wikilink 자동완성.
+  const port = useMemo(() => vaultFile(api, path), [api, path]);
+  const { opened, save, problem, dirty, store, settled, touched, now, takeOther } = useMarkdownFile(port, { autosave: AUTOSAVE_MS });
+  const [plain, setPlain] = useState(false);
+  const [side, setSide] = useState(false);
+  const [headings, setHeadings] = useState<readonly Heading[]>([]);
   const [refTab, setRefTab] = useState<'backlinks' | 'outline'>('outline');
   const [backlinks, setBacklinks] = useState<Backlink[]>([]);
-  const [ac, setAc] = useState<{ query: string; start: number; caret: number; items: VaultNote[] } | null>(null);
-  const outline: Heading[] = useMemo(() => parseOutline(splitFrontmatter(text).body), [text]);
-
-  useEffect(() => {
-    let alive = true;
-    void api.read(path, 8 * 1024 * 1024).then((r) => {
-      if (!alive) return;
-      setText(r.content ?? '');
-      mtimeRef.current = r.mtimeMs;
-      setLoaded(true); setSave('clean');
-    }).catch(() => { if (alive) { setErr('노트를 불러오지 못했습니다'); setLoaded(true); } });
-    return () => { alive = false; if (saveTimer.current) clearTimeout(saveTimer.current); };
-  }, [api, path]);
-
-  const doSave = useCallback(async (force = false, content = text) => {
-    setSave('saving'); setErr(null);
-    try {
-      const r = await api.writeNote({ path, content, ...(force ? {} : (mtimeRef.current != null ? { lastKnownMtime: mtimeRef.current } : {})) });
-      // 삭제된 노트는 currentMtime 없이 409 mtime_conflict 가 온다 — 코드로 가른다.
-      if (r.error === 'mtime_conflict' || (r.error && r.currentMtime != null)) { setSave('conflict'); return; }
-      if (r.error) { setSave('error'); setErr(r.error); return; }
-      if (r.mtimeMs != null) mtimeRef.current = r.mtimeMs;
-      setSave('saved');
-    } catch (e) { setSave('error'); setErr(e instanceof Error ? e.message : String(e)); }
-  }, [api, path, text]);
+  const [missing, setMissing] = useState<string | null>(null);
+  const ask = useAskAi();
+  const editor = useRef<MarkdownEditorHandle | null>(null);
+  const place = useRef(at);
 
   // 현재 노트의 backlinks 로드(basename 기준).
   useEffect(() => {
     let alive = true;
+    setMissing(null);
     void api.backlinks(noteBasename(path), 100).then((r) => { if (alive) setBacklinks(r.matches ?? []); }).catch(() => {});
     return () => { alive = false; };
   }, [api, path]);
+  useUnsavedEdit(dirty);
 
-  // wikilink 자동완성 갱신 — 커서 위치의 `[[partial` 감지 → 노트 후보.
-  const refreshAutocomplete = useCallback((v: string, caret: number) => {
-    const q = activeWikilinkQuery(v, caret);
-    if (!q) { setAc(null); return; }
-    void api.notes(q.query || undefined, 8).then((r) => {
-      setAc({ query: q.query, start: q.start, caret, items: (r.notes ?? []).slice(0, 8) });
-    }).catch(() => setAc(null));
-  }, [api]);
+  const ports = useMemo(() => vaultPorts(api, path, {
+    open: (to, ref) => {
+      setMissing(null);
+      if (to === path) { if (ref && !editor.current?.goTo(ref)) setMissing(`#${ref}`); }
+      else if (onOpen) void settled().then((kept) => { if (kept) onOpen(to, ref); }); // text that could not be kept is not left behind
+    },
+    missing: setMissing,
+  }), [api, path, onOpen, settled]);
+  const hold = useCallback((handle: MarkdownEditorHandle | null) => {
+    editor.current = handle;
+    now.current = handle ? handle.file : null;
+    if (handle && place.current) { handle.goTo(place.current); place.current = undefined; }
+  }, [now]);
 
-  useUnsavedEdit(save !== 'clean' && save !== 'saved');
-  // auto-save(2.5s debounce·dirty 일 때만) + 자동완성 갱신.
-  const onChange = useCallback((v: string, caret: number) => {
-    setText(v); setSave('dirty');
-    refreshAutocomplete(v, caret);
-    if (saveTimer.current) clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(() => { void doSave(false, v); }, 2500);
-  }, [doSave, refreshAutocomplete]);
-
-  const pickWikilink = useCallback((note: VaultNote) => {
-    if (!ac) return;
-    const r = insertWikilink(text, ac.start, ac.caret, note.name);
-    setText(r.text); setSave('dirty'); setAc(null);
-    requestAnimationFrame(() => { if (taRef.current) { taRef.current.focus(); taRef.current.setSelectionRange(r.caret, r.caret); } });
-  }, [ac, text]);
-
-  const scrollToLine = useCallback((line: number) => {
-    const ta = taRef.current; if (!ta) return;
-    const pos = text.split('\n').slice(0, line).join('\n').length;
-    ta.focus(); ta.setSelectionRange(pos, pos);
-    // 근사 스크롤(라인 높이 * line).
-    ta.scrollTop = Math.max(0, line * 20 - 100);
-  }, [text]);
-
-  const body = splitFrontmatter(text).body;
-
-  if (!loaded) return <div className="p-6 text-sm text-muted-foreground">노트 로딩…</div>;
+  if (opened.state === 'loading') return <div className="p-6 text-sm text-muted-foreground">{t('Loading…')}</div>;
+  const unread = opened.state !== 'ready';
+  const tab = (on: boolean) => ['h-8 rounded-lg px-2 text-xs max-sm:h-12', on ? 'bg-muted font-medium' : 'text-muted-foreground hover:bg-muted'].join(' ');
 
   return (
-    <div className="mx-auto flex h-[calc(100vh-3rem)] max-w-[1500px] flex-col px-3 py-3">
-      <div className="mb-2 flex items-center gap-2">
-        <Button size="sm" variant="ghost" onClick={onClose}>← 목록</Button>
-        <span className="truncate text-sm font-medium">{path}</span>
-        <span className={['ml-2 rounded px-2 py-0.5 text-xs', {
-          clean: 'text-muted-foreground', dirty: 'text-amber-400', saving: 'text-sky-400',
-          saved: 'text-emerald-400', conflict: 'text-rose-400', error: 'text-rose-400',
-        }[save]].join(' ')}>
-          {{ clean: '저장됨', dirty: '● 편집 중', saving: '저장 중…', saved: '✓ 저장됨', conflict: '⚠ 충돌', error: '✗ 오류' }[save]}
+    <div className="mx-auto flex h-[calc(100vh-3rem)] flex-col px-3 py-3" onKeyDown={(event) => { if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') { event.preventDefault(); void store(); } }}>
+      <div className="mb-2 flex flex-wrap items-center gap-2">
+        <Button size="sm" variant="ghost" onClick={() => { if (dirty && save !== 'error') void settled().then((kept) => { if (kept) onClose(); }); else onClose(); }}>{t('Back to the list')}</Button>
+        <span className="min-w-0 truncate text-sm font-medium">{path}</span>
+        <span className={cn('ml-2 text-xs', save === 'conflict' || save === 'error' ? 'text-destructive' : 'text-muted-foreground')}>
+          {{ clean: t('Saved'), dirty: t('Not saved yet'), saving: t('Saving…'), saved: t('Saved'), conflict: t('Changed in two places'), error: t('Not saved') }[save]}
         </span>
-        <div className="ml-auto flex items-center gap-1">
-          {(['edit', 'split', 'preview'] as ViewMode[]).map((m) => (
-            <button key={m} onClick={() => setView(m)} className={['rounded px-2 py-1 text-xs ring-1', view === m ? 'bg-primary/20 ring-primary/40' : 'bg-muted text-muted-foreground ring-border'].join(' ')}>
-              {{ edit: '편집', split: '분할', preview: '미리보기' }[m]}
-            </button>
-          ))}
-          <Button size="sm" variant="outline" onClick={() => void doSave(false)}>저장</Button>
-        </div>
+        {!unread && <div className="ml-auto flex items-center gap-1">
+          <button type="button" aria-pressed={!plain} onClick={() => setPlain(false)} className={tab(!plain)}>{t('Edit')}</button>
+          <button type="button" aria-pressed={plain} onClick={() => setPlain(true)} className={tab(plain)}>{t('Plain text')}</button>
+          <button type="button" onClick={() => editor.current?.find()} className={tab(false)}>{t('Find')}</button>
+          <button type="button" aria-expanded={side} onClick={() => setSide((was) => !was)} className={`${tab(side)} lg:hidden`}>{t('Headings')}</button>
+          <Button size="sm" variant="outline" onClick={() => void store()}>{t('Save')}</Button>
+        </div>}
       </div>
 
       {save === 'conflict' && (
-        <div className="mb-2 flex items-center gap-2 rounded border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
-          <span>디스크의 노트가 외부에서 변경됐습니다.</span>
-          <Button size="sm" variant="outline" onClick={() => void doSave(true)}>강제 덮어쓰기</Button>
-          <Button size="sm" variant="ghost" onClick={() => void api.read(path, 8 * 1024 * 1024).then((r) => { setText(r.content ?? ''); mtimeRef.current = r.mtimeMs; setSave('clean'); })}>디스크 버전 로드</Button>
+        <div className="mb-2 flex flex-wrap items-center gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs">
+          <span>{t('This note was changed outside this window. Keep mine replaces what was written there.')}</span>
+          <Button size="sm" variant="outline" onClick={() => void store(true)}>{t('Keep mine')}</Button>
+          <Button size="sm" variant="ghost" onClick={takeOther}>{t('Take the other one')}</Button>
         </div>
       )}
-      {err && <div className="mb-2 text-xs text-rose-400">{err}</div>}
+      {problem && <div className="mb-2 text-xs text-destructive" role="alert">{t(problem)}</div>}
+      {unread && <div className="mb-2 text-xs text-destructive" role="alert">{t('The note could not be read. Go back to the list and open it again.')}</div>}
+      {missing && <p role="status" className="mb-2 text-xs text-muted-foreground">{t('No note is named «{name}».', { name: missing })}</p>}
+      {!unread && opened.cut && <p role="status" className="mb-2 text-xs text-muted-foreground">{t('This note is too long to change here. Only its first part is shown.')}</p>}
 
-      <div className="flex min-h-0 flex-1 gap-3">
-        {view !== 'preview' && (
-          <div className="relative min-h-0 flex-1">
-            <textarea
-              ref={taRef}
-              value={text}
-              onChange={(e) => onChange(e.target.value, e.target.selectionStart)}
-              onKeyUp={(e) => refreshAutocomplete(text, (e.target as HTMLTextAreaElement).selectionStart)}
-              onClick={(e) => refreshAutocomplete(text, (e.target as HTMLTextAreaElement).selectionStart)}
-              onKeyDown={(e) => {
-                if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); void doSave(false); }
-                if (e.key === 'Escape' && ac) { e.preventDefault(); setAc(null); }
-                if (e.key === 'Enter' && ac && ac.items.length) { e.preventDefault(); pickWikilink(ac.items[0]!); }
-              }}
-              className="h-full min-h-0 w-full resize-none rounded-lg border border-border bg-background p-3 font-mono text-sm leading-relaxed focus:outline-none focus:ring-1 focus:ring-ring"
-              spellCheck={false}
-            />
-            {ac && ac.items.length > 0 && (
-              <div className="absolute left-3 top-3 z-20 max-h-56 w-72 overflow-auto rounded-md border border-border bg-popover shadow-lg">
-                <div className="border-b border-border px-2 py-1 text-[11px] text-muted-foreground">[[wikilink: {ac.query || '…'}</div>
-                {ac.items.map((n) => (
-                  <button key={n.relPath} className="block w-full truncate px-2 py-1.5 text-left text-xs hover:bg-muted" onMouseDown={(e) => { e.preventDefault(); pickWikilink(n); }}>
-                    <span className="font-medium">{n.name}</span> <span className="text-muted-foreground">{n.relPath}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-        {view !== 'edit' && (
-          <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-border bg-card/40 p-4">
-            <VaultMarkdown markdown={body} />
-          </div>
-        )}
-
+      {!unread && <div className="relative flex min-h-0 flex-1 gap-3">
+        <div className="min-h-0 min-w-0 flex-1 overflow-hidden rounded-lg border border-border bg-card">
+          <Suspense fallback={<p className="p-4 text-sm text-muted-foreground">{t('Loading…')}</p>}>
+            <MarkdownEditor key={opened.round} ref={hold} raw={opened.text} label={path} plain={plain} readOnly={opened.cut} ports={ports} ask={ask} onChange={touched} onHeadings={setHeadings} />
+          </Suspense>
+        </div>
         {/* 참조 사이드바 — Outline / Backlinks */}
-        <div className="flex w-[220px] min-w-[180px] flex-col rounded-lg border border-border bg-card/40">
+        <div className={`${side ? 'absolute inset-y-0 right-0 z-10 flex w-72 max-w-full' : 'hidden'} shrink-0 flex-col rounded-lg border border-border bg-card lg:static lg:flex lg:w-56`}>
           <div className="flex border-b border-border text-xs">
-            {(['outline', 'backlinks'] as const).map((t) => (
-              <button key={t} onClick={() => setRefTab(t)} className={['flex-1 px-2 py-1.5', refTab === t ? 'border-b-2 border-primary text-foreground' : 'text-muted-foreground'].join(' ')}>
-                {t === 'outline' ? '개요' : `역참조 ${backlinks.length ? `(${backlinks.length})` : ''}`}
+            {(['outline', 'backlinks'] as const).map((name) => (
+              <button key={name} type="button" onClick={() => setRefTab(name)} className={['h-8 flex-1 px-2 max-sm:h-12', refTab === name ? 'border-b-2 border-primary text-foreground' : 'text-muted-foreground'].join(' ')}>
+                {name === 'outline' ? t('Headings') : `${t('Linked from')} ${backlinks.length ? `(${backlinks.length})` : ''}`}
               </button>
             ))}
           </div>
           <div className="flex-1 overflow-auto p-1 text-xs">
-            {refTab === 'outline' ? (
-              outline.length === 0 ? <p className="p-2 text-muted-foreground">heading 없음</p> :
-                outline.map((h, i) => (
-                  <button key={i} onClick={() => scrollToLine(h.line)} className="block w-full truncate rounded px-2 py-1 text-left hover:bg-muted" style={{ paddingLeft: `${h.level * 8}px` }}>
-                    {h.text}
+            {refTab === 'outline' ? <HeadingList headings={headings} none={t('No headings in this note.')} onPick={(line) => { editor.current?.goToLine(line); setSide(false); }} />
+              : backlinks.length === 0 ? <p className="p-2 text-muted-foreground">{t('No other note links here.')}</p>
+                : backlinks.map((b, i) => (
+                  <button key={i} type="button" disabled={!onOpen} onClick={() => ports.onLink?.(`/${b.path.split('/').map(encodeURIComponent).join('/')}`)} className="block h-7 w-full truncate rounded-md px-2 text-left hover:bg-muted max-sm:h-12" title={b.snippet}>
+                    {b.path.split('/').pop()}{b.headingAnchor ? ` #${b.headingAnchor}` : ''}
                   </button>
-                ))
-            ) : (
-              backlinks.length === 0 ? <p className="p-2 text-muted-foreground">역참조 없음</p> :
-                backlinks.map((b, i) => (
-                  <div key={i} className="truncate rounded px-2 py-1" title={b.snippet}>
-                    📎 {b.path.split('/').pop()}{b.headingAnchor ? ` #${b.headingAnchor}` : ''}
-                  </div>
-                ))
-            )}
+                ))}
           </div>
         </div>
-      </div>
+      </div>}
     </div>
   );
 }

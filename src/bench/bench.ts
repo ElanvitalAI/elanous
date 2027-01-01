@@ -194,6 +194,25 @@ export interface ReactionReceipt extends ReactionArm {
   measurement: ReactionMeasurement | null;
 }
 
+/** Validate untrusted receipts as well as scenario runner results. */
+export function isReactionMeasurement(value: unknown): value is ReactionMeasurement {
+  if (!value || typeof value !== 'object') return false;
+  const m = value as ReactionMeasurement;
+  return Number.isSafeInteger(m.misjudgments) && m.misjudgments >= 0 && typeof m.completed === 'boolean' &&
+    Array.isArray(m.stages) && m.stages.every(s => s && typeof s.stage === 'string' && s.stage.length > 0 &&
+      typeof s.latencyMs === 'number' && Number.isFinite(s.latencyMs) && s.latencyMs >= 0);
+}
+
+export function validateReactionReceipts(value: unknown): asserts value is ReactionReceipt[] {
+  if (!Array.isArray(value)) throw new Error('expected receipt array');
+  value.forEach((row, index) => {
+    const name = `receipt ${index + 1}${typeof row?.provider === 'string' ? ` (${row.provider})` : ''}`;
+    if (!row || typeof row !== 'object' || !['provider', 'os', 'speedTier'].every(k => typeof row[k] === 'string' && row[k].length > 0) ||
+        !Number.isSafeInteger(row.round) || row.round < 1) throw new Error(`${name}: invalid identity`);
+    if (row.measurement !== null && !isReactionMeasurement(row.measurement)) throw new Error(`${name}: invalid measurement`);
+  });
+}
+
 /** Sequential trials avoid adding contention to the measured reaction time. */
 export async function runReactionBench(
   arms: readonly ReactionArm[], rounds: number,
@@ -205,12 +224,9 @@ export async function runReactionBench(
     let measurement: ReactionMeasurement | null = null;
     try {
       const value = await measure(arm, round);
-      if (!Number.isSafeInteger(value.misjudgments) || value.misjudgments < 0 || typeof value.completed !== 'boolean' ||
-          !Array.isArray(value.stages) || value.stages.some(s => !s.stage || !Number.isFinite(s.latencyMs) || s.latencyMs < 0)) {
-        throw new Error('invalid measurement');
-      }
+      if (!isReactionMeasurement(value)) throw new Error('invalid measurement');
       measurement = value;
-    } catch { /* Keep the trial in the denominator and report it as unmeasured. */ }
+    } catch { /* Keep the trial and report it as unmeasured. */ }
     receipts.push({ ...arm, round, measurement });
   }
   return receipts;
@@ -218,6 +234,7 @@ export async function runReactionBench(
 
 /** Informational only: no upper-bound gate or ranking. */
 export function renderReactionComparison(rows: readonly ReactionReceipt[]): string {
+  validateReactionReceipts(rows);
   const groups = new Map<string, ReactionReceipt[]>();
   for (const row of rows) {
     const key = JSON.stringify([row.provider, row.os, row.speedTier]);
@@ -234,7 +251,7 @@ export function renderReactionComparison(rows: readonly ReactionReceipt[]): stri
     for (const m of measured) for (const s of m.stages) stages.set(s.stage, [...(stages.get(s.stage) ?? []), s.latencyMs]);
     const latency = [...stages].map(([name, values]) => `${cell(name)}: ${values.reduce((a, b) => a + b, 0) / values.length}`).join(', ') || '측정 불가';
     const missing = group.length - measured.length;
-    lines.push(`| ${cell(first.provider)} | ${cell(first.os)} | ${cell(first.speedTier)} | ${latency} | ${measured.length ? measured.reduce((n, m) => n + m.misjudgments, 0) : '측정 불가'} | ${measured.length ? `${measured.filter(m => m.completed).length}/${group.length}` : '측정 불가'} | ${missing ? `측정 불가 (${missing})` : '0'} |`);
+    lines.push(`| ${cell(first.provider)} | ${cell(first.os)} | ${cell(first.speedTier)} | ${latency} | ${measured.length ? measured.reduce((n, m) => n + m.misjudgments, 0) : '측정 불가'} | ${measured.length ? `${measured.filter(m => m.completed).length}/${measured.length}` : '측정 불가'} | ${missing ? `측정 불가 (${missing})` : '0'} |`);
   }
   return lines.join('\n');
 }

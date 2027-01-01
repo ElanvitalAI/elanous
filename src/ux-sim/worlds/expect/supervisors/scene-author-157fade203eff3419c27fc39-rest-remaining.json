@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-AUTHOR-157FADE203EFF3419C27FC39-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The existing entry point checks waiting and both miss variants plus two consecutive seat misses in one ledger yielding to another goal."
+    }
+  }
+}

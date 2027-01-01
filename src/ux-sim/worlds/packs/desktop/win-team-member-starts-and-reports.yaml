@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-TEAM-MEMBER-STARTS-AND-REPORTS
+    module: src/ux-sim/sim-world/desktop/win-team-member-starts-and-reports.ts

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HOME-SHORTCUT-BY-ONE-SENTENCE
+    module: src/ux-sim/sim-world/supervisors/home-shortcut-by-one-sentence.ts

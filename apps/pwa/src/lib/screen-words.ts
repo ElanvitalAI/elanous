@@ -1,22 +1,115 @@
 'use client';
+import { PACK_ON_PHONE_KO } from './words/pack-on-phone';
+import { EVENT_RULE_MORE_KO } from './words/event-rule-more';
 
 // DESKTOP-CHAT-MENU-KOREAN — the words of the chat screen and the desktop rail in the language of the device.
 // The English text is the key. A text without a Korean row shows in English and never stops a build or a landing.
 import { useCallback, useSyncExternalStore } from 'react';
+// A new word file goes into ./words/all.ts, at its place in the alphabet, and not into this list. New words go into a word file.
+import * as WORD_LISTS from './words/all';
 import type { DesktopTerminalLauncherStatus } from '../../../../src/maturity/desktop-terminal-launchers';
 export { BROWSER_CHAT_APPROVAL_TIMEOUT_MS } from '../../../../src/browser-shared/browser-approval-words';
 import { BROWSER_APPROVAL_KO } from '../../../../src/browser-shared/browser-approval-words';
 import { SIGNUP_KO } from './words/signup';
+import { EVENT_RULE_STATE_KO } from './words/event-rule-state';
+import { EVENT_RULE_REPEAT_KO } from './words/event-rule-repeat';
+import { EVENT_RULE_TIME_KO } from './words/event-rule-time';
+import { EVENT_RULE_REST_KO } from './words/event-rule-rest';
+import { SHARED_PERSON_DATE_KO } from './words/shared-person-date';
+import { SHARE_KO } from './words/share';
+import { HAND_OUT_KO } from './words/hand-out';
+import { LOOK_KO } from './words/look';
+import { LINE_LOST_KO } from './words/line-lost';
+import { LIVE_TALK_KO } from './words/live-talk';
 import { SETUP_KO } from './words/setup';
 import { TERMINAL_KO } from './words/terminal';
+import { TERMINAL_LOOK_KO } from './words/terminal-look';
 import { VAULT_KO } from './words/vault';
+import { REFORM_B_KO } from './words/reform-b';
+import { REFORM_C_KO } from './words/reform-c';
+import { REFORM_D_KO } from './words/reform-d';
+import { DESIGN_SYSTEMS_KO } from './words/design-systems';
+import { DESIGN_CHECK_KO } from './words/design-check';
+import { DESIGN_EXCALIDRAW_KO } from './words/design-excalidraw';
+import { DRAW_SHEET_KO } from './words/draw-sheet';
+import { DESIGN_DRAFTS_KO } from './words/design-drafts';
+import { DESIGN_DRAWING_SAY_KO } from './words/design-drawing-say';
+import { DRAW_TOGETHER_KO } from './words/draw-together';
+import { DRAW_IN_APP_KO } from './words/draw-in-app';
+import { DESIGN_MERMAID_KO } from './words/design-mermaid';
+import { DESIGN_DRAWIO_KO } from './words/design-drawio';
+import { DESIGN_FRAMES_KO } from './words/design-frames';
+import { DESIGN_PICK_KO } from './words/design-pick';
 import { DESIGN_KO } from './words/design';
+import { DESIGN_EMBEDS_KO } from './words/design-embeds';
+import { DESIGN_DOCS_KO } from './words/design-docs';
+import { DESIGN_BROKEN_DOC_KO } from './words/design-broken-doc';
+import { DESIGN_DOCS_SEARCH_KO } from './words/design-docs-search';
+import { DOCS_DOOR_KO } from './words/docs-door';
+import { DESIGN_NEW_DOCUMENT_KO } from './words/design-new-document';
+import { DESIGN_DOC_VERSIONS_KO } from './words/design-doc-versions';
+import { DESIGN_PDF_KO } from './words/design-pdf';
+import { DESIGN_CANVAS_EDIT_KO } from './words/design-canvas-edit';
+import { DESIGN_PDF_SEARCH_KO } from './words/design-pdf-search';
+import { DESIGN_CANVAS_DOC_KO } from './words/design-canvas-doc';
+import { MARKDOWN_KO } from './words/markdown';
+import { DESIGN_UNFOLD_KO } from './words/design-unfold';
+import { DESIGN_LINK_DOCS_KO } from './words/design-link-docs';
 import { SECRETARY_KO } from './words/secretary';
 import { SETTINGS_KO } from './words/settings';
 import { BOTS_KO } from './words/bots';
+import { UPDATE_KO } from './words/update';
 import { ROOMS_KO } from './words/rooms';
+import { ROOMS_BOTS_KO } from './words/rooms-bots';
+import { SAVED_EN, SAVED_KO } from './words/saved';
+import { INSTANT_APPS_KO } from './words/instant-apps';
+import { PHONE_CHAT_KO } from './words/phone-chat';
+import { PHONE_NOW_KO } from './words/phone-now';
+import { AWAY_KO } from './words/away';
+import { REFORM_A_KO } from './words/reform-a';
+import { OTHER_COMPUTERS_KO } from './words/other-computers';
+import { DRAFT_FOLLOWS_KO } from './words/draft-follows';
+import { WORKING_PLACE_KO } from './words/working-place';
+import { OWN_TOOLS_KO } from './words/own-tools';
+import { PACK_LOOK_FIRST_KO } from './words/pack-look-first';
+import { NOTICES_KO } from './words/notices';
+import { NOTICE_LATER_KO } from './words/notice-later';
+import { CHAT_WORK_KO } from './words/chat-work';
+import { CHAT_MAP_KO } from './words/chat-map';
+import { SPOKEN_KO } from './words/spoken';
+import { EVENT_RULE_OPEN_KO } from './words/event-rule-open';
+import { EVENT_RULES_KO } from './words/event-rules';
+import { EVENT_RULE_WHEN_KO } from './words/event-rule-when';
+import { EVENT_RULES_SAY_KO } from './words/event-rules-say';
+import { MAIL_RULE_KO } from './words/mail-rule';
+import { HOUSE_DEVICES_KO } from './words/house-devices';
+import { CANVAS_KO } from './words/canvas';
+import { CRASH_NOTES_KO } from './words/crash-notes';
+import { PHONE_DIARY_KO } from './words/phone-diary';
+import { MY_APPS_PAGE_KO } from './words/my-apps-page';
+import { MY_APPS_JOBS_KO } from './words/my-apps-jobs';
+import { MY_APPS_PROTECT_KO } from './words/my-apps-protect';
+import { MY_APPS_NUMBERS_KO } from './words/my-apps-numbers';
+import { MY_APP_CHAT_CARD_KO } from './words/my-app-chat-card';
+import { APP_QUESTION_CARD_KO } from './words/app-question-card';
+import { MY_APPS_COMMENTS_KO } from './words/my-apps-comments';
+import { WAITING_KO } from './words/waiting';
+import { QUICK_KO } from './words/quick';
+import { COPIED_KO } from './words/copied';
+import { OWN_CALL_KO } from './words/own-call';
+import { NEXT_MEETING_KO } from './words/next-meeting';
 
 const KO: Readonly<Record<string, string>> = {
+  'Display': '글자와 화면 크기',
+  'Text and UI size': '크기',
+  'Reset': '되돌리기',
+  'Advanced': '고급',
+  'Show advanced and admin tools': '고급 도구와 관리 도구 보기',
+  'Terminal, graphs, runs, live sessions, camera, microphone, pending approvals and operational sessions. Some of these are still being verified on desktop.': '터미널, 그래프, 실행 기록, 실행 중인 세션, 카메라, 마이크, 승인 대기, 운영 세션. 일부는 아직 데스크톱에서 확인하는 중입니다.',
+  'Effects': '효과',
+  'Show motion between Elan tiles': '엘란 사이의 움직임 보기',
+  'Signals, handoffs, checks and the final package move across the stage as they happen. Off: tiles only change colour and one line says what happened. Your system’s «reduce motion» setting always turns motion off.': '신호, 넘겨주기, 점검, 완성된 결과가 무대 위에서 움직입니다. 끄면 색만 바뀌고 한 줄로 알려 줍니다. 컴퓨터의 «동작 줄이기» 설정이 켜져 있으면 언제나 움직이지 않습니다.',
+  'Elanous — This computer': '엘라누스 — 이 컴퓨터',
   'Browser box: {box}': '브라우저 상자: {box}',
   'Connecting': '연결 중',
   'Token missing': '토큰 없음',
@@ -27,8 +120,6 @@ const KO: Readonly<Record<string, string>> = {
   'Increase terminal text size': '터미널 글자 크게',
   'Exit focus mode': '집중 모드 끄기',
   'Focus mode': '집중 모드',
-  'The owner token is missing. Add it in settings to connect the terminal.': '소유자 토큰이 없습니다. 설정에 추가하면 터미널을 연결할 수 있습니다.',
-  'Create a connection token on a connected device, then paste it into settings on this device.': '연결된 기기에서 연결 토큰을 만들고 이 기기의 설정에 붙여 넣으세요.',
   'Open settings': '설정 열기',
   'Skydive permissions': '스카이다이브 권한',
   'See in one place which system permissions screen control needs, and start the guide.': '화면 제어에 필요한 시스템 권한을 한 곳에서 확인하고 안내를 시작합니다.',
@@ -46,6 +137,8 @@ const KO: Readonly<Record<string, string>> = {
   'The signed input broker could not be checked; normal windows remain available.': '도우미를 확인하지 못했습니다. 일반 창은 그대로 쓸 수 있습니다.',
   'Permission controls are available in the Elanous desktop app.': '권한 제어는 엘라누스 데스크톱 앱에서 사용할 수 있습니다.',
   'Skydive Permissions': '스카이다이브 권한',
+  'Guide me through permissions': '권한 안내 시작',
+  'Not allowed yet:': '아직 허락하지 않은 것:',
   'Open Skydive permissions': '스카이다이브 권한 열기',
   'Screen recording': '화면 녹화',
   'App control': '앱 제어',
@@ -92,7 +185,13 @@ const KO: Readonly<Record<string, string>> = {
   'Skydive trial needs attention.': 'Skydive 시험을 확인해야 합니다.',
   'Passed': '통과',
   'Not done': '완료하지 못함',
-  'Open that permission': '해당 권한 열기',
+  'Not started': '시작하지 않음',
+  'It stopped because the system does not allow this yet:': '시스템에서 아직 허용하지 않아 멈췄습니다.',
+  'Show me where': '어디서 켜는지 보기',
+  'Allow it there yourself, then press «Try it» again.': '그곳에서 직접 허용한 뒤 «시험해 보기»를 다시 누르세요.',
+  'Switch the trial on first, then press «Try it» again.': '먼저 시험을 켠 뒤 «시험해 보기»를 다시 누르세요.',
+  'The part of Elanous that controls the screen is missing here. Install Elanous again.': '화면을 제어하는 엘라누스 구성 요소가 없습니다. 엘라누스를 다시 설치하세요.',
+  'Your permissions could not be read. Nothing was changed. Press «Try it» again.': '권한 상태를 읽지 못했습니다. 바뀐 것은 없습니다. «시험해 보기»를 다시 누르세요.',
   'Trial step: permissions': '권한 확인',
   'Trial step: new-document': '새 문서 열기',
   'Trial step: type': '한 줄 입력',
@@ -148,7 +247,11 @@ const KO: Readonly<Record<string, string>> = {
   'You are in the headquarters.': '본부에 들어와 있어요.',
   'Leave the headquarters': '본부에서 나가기',
   'You have left the headquarters on this device.': '이 기기에서 본부를 나왔어요.',
-  'This device is not approved at the headquarters. Ask for it to be added to the device list.': '이 기기는 본부에서 아직 허락되지 않았어요. 본부의 기기 목록에 넣어 달라고 해 주세요.',
+  'The headquarters does not know this device yet.': '본부가 아직 모르는 기기예요.',
+  'Scan this with your phone. It asks for your finger once, and then this device is not asked again.': '휴대폰으로 찍어 주세요. 지문을 한 번 대면, 다음부터 이 기기에서는 묻지 않아요.',
+  'QR for your phone': '휴대폰으로 찍을 QR',
+  'Your phone must show this number:': '휴대폰에도 이 숫자가 보여야 해요:',
+  'Show a new QR': 'QR 새로 띄우기',
   'This account does not run the headquarters, or the sign-in took too long. Come in again.': '이 계정이 본부 운영자가 아니거나, 로그인한 지 시간이 지났어요. 다시 들어와 주세요.',
   'The Elanous account server does not answer. Try again in a moment.': '엘라누스 계정 서버가 대답하지 않아요. 잠시 뒤에 다시 해 주세요.',
   'Too many tries. Wait a minute, then try again.': '너무 여러 번 시도했어요. 1분 뒤에 다시 해 주세요.',
@@ -174,11 +277,6 @@ const KO: Readonly<Record<string, string>> = {
   'Publishing failed': '배포 실패',
   'Waiting for your yes before it goes public.': '공개 전 확인을 기다립니다.',
   'The public address could not be read.': '공개 주소를 확인할 수 없습니다.',
-  'This device is not connected yet': '이 기기를 연결해야 합니다',
-  'It is not connected to Elanous, so messages cannot be sent from here.': '이 기기는 아직 엘라누스에 연결되지 않아 대화를 보낼 수 없습니다.',
-  'In a terminal on the computer that runs Elanous, run this:': '엘라누스가 도는 컴퓨터의 터미널에서 실행합니다:',
-  'Open the link it prints on this device.': '나온 연결 링크를 이 기기에서 엽니다.',
-  'No link? Make a connection token on a connected device and paste it here:': '링크를 쓸 수 없으면 연결된 기기에서 연결 토큰을 만들어 여기에 붙여 넣으세요:',
   'To the end': '맨 아래로',
   'none': '없음',
   'checking': '확인 중',
@@ -281,11 +379,49 @@ const KO: Readonly<Record<string, string>> = {
   'Costs up to ${price}': '최대 ${price}',
   'Price not known before running': '실행 전 가격을 알 수 없음',
   'No new charge': '추가 비용 없음',
+  'Show command help': '이 도움말 보기',
+  'Show the conversation ID': '현재 대화 ID 보기',
+  'Show remaining usage and reset times': '계정별 남은 양과 초기화 시각 보기',
+  'Show conversation, model, daemon version and usage': '현재 대화·모델·데몬 판·남은 양 보기',
+  'Copy this conversation to a new branch': '현재 대화를 복사해 새 대화로 분기',
+  'Start an empty conversation and keep this one': '빈 새 대화 열기 (이전 대화는 그대로)',
+  'Branch before N user turns (/rewind N)': 'N개 사용자 턴 이전으로 분기 (/rewind N)',
+  'Branch before the last user turn': '마지막 사용자 턴 이전으로 분기',
+  'Show monthly spending and alert limits': '이번 달 지출과 알림 기준 보기',
+  'Summarize recent local conversations': '최근 N개 로컬 대화 요약 (기본 10개, 역할: 앞 80자)',
+  'Clear local conversation history': '로컬 대화 기록 지우기',
+  'Show recent conversations (/sessions [N])': '최근 대화 목록 보기 (/sessions [N])',
+  'Resume a conversation (/resume <ID prefix>)': '대화 이어가기 (/resume <id 앞자리>)',
+  'Show, choose or remove a persona': '이 대화의 페르소나 보기·고르기·빼기 (/persona [이름|-])',
+  'Show or change the model tier': '모델 티어 보기·바꾸기 (/model <티어|별칭>)',
+  'Show reasoning level and setup': '추론 단계 보기·설정 안내 (/reasoning <low|medium|high>)',
+  'Show or switch the provider': '프로바이더 보기·바꾸기 (/provider next|use <이름>)',
+  'Save a wish as a card': '소원을 카드로 남기기 (:wish <소원 한 줄> · :wish --pending · :wish --retry <작업 ID>)',
+  'Run one named skill with a task': '이름을 댄 스킬 하나 바로 실행 (/run-skill <이름> <할 일>)',
+  'Pages and files': '페이지와 파일',
+  'Folder': '폴더',
+  'File': '파일',
+  'No matching commands': '일치하는 명령 없음',
+  'Open tab': '열린 탭',
+  'Bookmark': '북마크',
+  'Address and title only': '주소와 제목만',
+  'Remove page': '페이지 제거',
+  'Could not share the selected pages. Your draft is kept.': '선택한 페이지를 공유할 수 없습니다. 작성한 글은 남겨 두었습니다.',
+  'Nothing was sent. Your draft is kept.': '보내지 않았습니다. 작성한 글은 남겨 두었습니다.',
+  'The page has moved on. Pick it again.': '그사이 다른 페이지로 넘어갔습니다. 다시 골라 주세요.',
+  'Its tab is closed or asleep. Open it and pick it again.': '탭이 닫혔거나 쉬고 있습니다. 탭을 열고 다시 골라 주세요.',
+  'Bank pages and pages with a saved password are never read.': '은행 페이지와 저장된 비밀번호가 채워진 페이지는 읽지 않습니다.',
+  'Nothing here is called «{name}».': '«{name}» 이름으로 찾은 것이 없어요.',
+  'Bank pages are not offered.': '은행 페이지는 목록에 나오지 않아요.',
+  'Sign-in pages are never read.': '로그인 페이지는 읽지 않습니다.',
+  'Payment pages are never read.': '결제 페이지는 읽지 않습니다.',
+  'It could not be read.': '이 페이지를 읽을 수 없습니다.',
+  'Remove a page before adding another.': '다른 페이지를 추가하려면 먼저 하나를 제거해 주세요.',
   // ChatHistory · ChatInput
   'Start again from this message? The current input will be replaced. The original conversation remains in your history.': '이 메시지부터 다시 시작할까요? 현재 입력 내용이 바뀝니다. 원래 대화는 기록에 남습니다.',
   'What should we work on?': '무엇을 해 볼까요?',
-  'Type': '',
-  'for the command list.': '를 입력하면 명령 목록이 나옵니다.',
+  'Say what you want in your own words.': '하고 싶은 일을 말하듯 써 보세요.',
+  'For a list of commands, type :help.': '명령 목록은 :help 를 입력하면 나옵니다.',
   'Message Elanous · :help for commands': '엘라누스에게 메시지 보내기 · 명령은 :help',
   'Send': '보내기',
   'What you typed while the connection was lost was not run, because a new shell started ({bytes} bytes). Type it again if you still need it.': '연결이 끊긴 동안 입력한 내용은 실행되지 않았습니다. 새 셸이 시작됐기 때문입니다({bytes}바이트). 필요하면 다시 입력하세요.',
@@ -293,27 +429,33 @@ const KO: Readonly<Record<string, string>> = {
   'A new shell started here': '여기서 새 셸이 시작됐습니다',
   'A new shell started. What the old one showed is above it.': '새 셸이 시작됐습니다. 앞 셸의 글은 그 위에 남아 있습니다.',
   'Go on': '이어서 하기',
+  'Found so far': '지금까지 확인한 것',
   'Edit and restart from here': '고쳐서 여기부터 다시 하기',
-  // ChatMessage — the folded steps of an answer · ChatQueueChips
+  // ChatMessage · ChatQueueChips (the work of an answer: words/chat-work.ts)
   'Details': '자세히',
   'Worked for {time}': '{time} 동안 했습니다',
   '{count} step': '{count}단계',
   '{count} steps': '{count}단계',
   'Thinking': '생각하는 중',
   'Working': '하는 중',
-  'Running a command': '명령을 돌리는 중',
-  'Looking things up': '찾아보는 중',
-  'Making changes': '고치는 중',
-  'Browsing': '웹을 보는 중',
-  'Handing off work': '일을 맡기는 중',
-  'Chat work': '대화에서 한 일',
-  'Writing the answer': '답을 쓰는 중',
   'Up next {count}': '다음 말 {count}',
   'What is sent next': '다음에 보낼 말',
   'What to send next': '다음에 보낼 말',
   'Remove': '지우기',
   'Remove {number}': '{number}번 지우기',
   'Remove all': '모두 지우기',
+  'Not sent {count}': '안 보낸 말 {count}',
+  'Not sent yet': '아직 안 보낸 말',
+  'Send {number}': '{number}번 보내기',
+  'Remove unsent {number}': '안 보낸 말 {number}번 지우기',
+  'The connection was lost, and it is not certain that this message was sent. It is in the list again and goes only when you press «Send».': '연결이 끊겨 이 메시지를 보냈는지 알 수 없습니다. 목록에 다시 있고, «보내기»를 눌러야만 나갑니다.',
+  'The connection was lost, and it is not certain that this message was sent. Look in the chat before you send it again.': '연결이 끊겨 이 메시지를 보냈는지 알 수 없습니다. 다시 보내기 전에 대화를 확인하세요.',
+  'This message was sent, but the connection was lost before the answer ended. Open the chat again to see it.': '메시지는 보냈지만 답변이 끝나기 전에 연결이 끊겼습니다. 대화를 다시 열면 보입니다.',
+  'Could not stop the answer. Try again.': '답을 멈추지 못했습니다. 다시 눌러 주세요.',
+  'It has stopped here, but the answer may go on at the service.': '여기서는 멈췄지만, 서비스에서는 답이 계속될 수 있습니다.',
+  'This message had already been sent. It was not sent again.': '이미 보낸 메시지입니다. 다시 보내지 않았습니다.',
+  'It was not sent. It is in the list again.': '보내지 못했습니다. 목록에 다시 있습니다.',
+  'Could not remove it. Try again.': '지우지 못했습니다. 다시 눌러 주세요.',
   // SideQuestion
   'Side question': '곁질문',
   'Ask without changing the conversation': '지금 대화를 바꾸지 않고 따로 묻기',
@@ -329,7 +471,6 @@ const KO: Readonly<Record<string, string>> = {
   'Private step': '가린 단계',
   'Capture of {title}': '{title} 화면',
   'Capture of the page': '페이지 화면',
-  'No capture yet': '아직 화면이 없습니다',
   'Open browser to continue': '브라우저를 열어 이어서 하기',
   'A new version is ready. This window still runs the old one.': '새 판이 있습니다. 이 화면은 아직 이전 판으로 돌고 있습니다.',
   'Reload': '새로고침',
@@ -348,6 +489,9 @@ const KO: Readonly<Record<string, string>> = {
   'Two bookings at the same time': '같은 시각에 예약이 둘입니다',
   'Entered in the app': '앱에서 넣어 본 것',
   'Step back': '한 단계 되돌리기',
+  'Take page down': '페이지 내리기',
+  'Open page again': '페이지 다시 열기',
+  'Page is down': '페이지가 내려졌습니다',
   'Bookings are kept.': '들어온 예약은 그대로 남습니다.',
   'Nothing to step back.': '되돌릴 이전 단계가 없습니다.',
   'Could not load this page.': '페이지를 불러오지 못했습니다.',
@@ -357,6 +501,7 @@ const KO: Readonly<Record<string, string>> = {
   'Open {page}': '{page} 열기',
   'Open a page': '페이지 열기',
   'Read the page': '페이지 읽기',
+  'Run browser steps': '브라우저에서 여러 단계 하기',
   'Capture the page': '페이지 화면 찍기',
   'Click {target}': '누르기: {target}',
   'Click on the page': '페이지에서 누르기',
@@ -405,6 +550,15 @@ const KO: Readonly<Record<string, string>> = {
   'Not allowed': '허용되지 않습니다',
   'No answer in time': '제시간에 답이 없었습니다',
   'Stop dictation': '받아쓰기 멈추기',
+  'Use cloud dictation': '클라우드 받아쓰기 쓰기',
+  'Install speech recognition': '음성 인식 설치',
+  'Sends the recording to the speech service you set up': '설정해 둔 음성 서비스로 녹음을 보냅니다',
+  'Speech recognition is ready. Start dictation again.': '음성 인식이 준비됐습니다. 받아쓰기를 다시 시작해 주세요.',
+  'Could not install on-device speech recognition.': '이 기기에 음성 인식을 설치하지 못했습니다.',
+  'No speech recognized. Try again.': '말소리를 듣지 못했습니다. 다시 해 주세요.',
+  'Microphone access was denied.': '마이크 사용이 허락되지 않았습니다.',
+  'Cloud dictation did not work. Check the speech service in Settings and try again.': '클라우드 받아쓰기가 되지 않았습니다. 설정에서 음성 서비스를 확인하고 다시 해 주세요.',
+  'Could not start the microphone.': '마이크를 시작하지 못했습니다.',
   'Dictate in Korean': '한국어로 받아쓰기',
   'On-device speech recognition is unavailable. Type the task instead.': '이 기기에서 음성 인식을 사용할 수 없습니다. 대신 작업을 입력해 주세요.',
   // ScheduleCard · Automations page
@@ -505,6 +659,7 @@ const KO: Readonly<Record<string, string>> = {
   'No matches': '맞는 대화가 없습니다',
   'Running': '진행 중',
   'Could not load chats.': '대화를 불러오지 못했습니다.',
+  'Opening Elanous again…': 'Elanous 를 다시 여는 중이에요',
   'Retry': '다시 시도',
   'No project': '프로젝트 없음',
   'Collapse {name}': '{name} 접기',
@@ -531,6 +686,8 @@ const KO: Readonly<Record<string, string>> = {
   'Pick options': '골라 주세요',
   'Chat about this': '채팅으로 답하기',
   'Submit': '보내기',
+  'Create as is': '이대로 만들기',
+  'Use recommended answers': '추천대로 답하기',
   'Choose one or more': '여러 개 고를 수 있어요',
   'Other': '직접 적기',
   'Type your own response': '답을 직접 적어 주세요',
@@ -569,7 +726,9 @@ const KO: Readonly<Record<string, string>> = {
   'It is made.': '다 만들었습니다.',
   'Look at it': '열어 보기',
   'Opening…': '여는 중…',
+  'Waking up…': '깨우는 중…',
   'The totals row does not match the rows.': '합계 줄이 위의 숫자와 맞지 않습니다.',
+  'The rows add up to {sum}': '위의 줄을 더하면 {sum}입니다',
   'The totals row has no numbers to check.': '합계 줄에 확인할 숫자가 없습니다.',
   'The totals row matches the rows.': '합계 줄이 위의 숫자와 맞습니다.',
   'Not checked: {columns}.': '확인하지 못한 칸: {columns}.',
@@ -603,6 +762,13 @@ const KO: Readonly<Record<string, string>> = {
   'Open beside': '옆에 열기',
   'See it large': '크게 보기',
   'Save as a file': '파일로 저장',
+  'What shall I do with this picture?': '이 사진으로 무엇을 할까요?',
+  'What shall I do with this?': '이것으로 무엇을 할까요?',
+  'Describe it': '설명해 줘',
+  'Copy its words': '글자 옮겨 줘',
+  'Translate it': '번역해 줘',
+  'Summarize it': '요약해 줘',
+  'Only the key points': '핵심만',
   'Open in the browser': '브라우저에서 열기',
   'It could not be opened in the browser. «Save as a file» works.': '브라우저에서 열지 못했습니다. «파일로 저장» 은 됩니다.',
   'See the code': '코드 보기',
@@ -626,6 +792,7 @@ const KO: Readonly<Record<string, string>> = {
   'Writing the top of the page.': '페이지의 윗부분을 쓰고 있습니다.',
   'Writing the next part of the page.': '페이지의 다음 부분을 쓰고 있습니다.',
   'Writing the last part of the page.': '페이지의 마지막 부분을 쓰고 있습니다.',
+  'A picture could not be put into this page. Ask for it again, or attach it.': '이 페이지에 사진을 넣지 못했습니다. 다시 부탁하거나 사진을 붙여 주세요.',
   'Stopped here. What was written stays.': '여기서 멈췄습니다. 쓰인 것은 그대로 있습니다.',
   'Reading the next words.': '다음 말을 읽고 있습니다.',
   'Still on this one.': '이것을 계속 보고 있습니다.',
@@ -710,13 +877,17 @@ const KO: Readonly<Record<string, string>> = {
   'Desktop mode': '화면 모드',
   'Chat cell options': '대화 칸 메뉴',
   'Split': '나누기',
+  'Only the terminal, large (⌘⇧F)': '터미널만 크게 (⌘⇧F)',
+  'Back to the normal size (⌘⇧F)': '원래 크기로 (⌘⇧F)',
+  'Larger text (⌘⇧+)': '글자 크게 (⌘⇧+)',
+  'Smaller text (⌘⇧−)': '글자 작게 (⌘⇧−)',
   'Split right': '오른쪽으로 나누기',
   'Split down': '아래로 나누기',
   'Split terminal': '터미널 나누기',
   'Resize terminal panes': '터미널 칸 크기 조절',
   'There is not enough room for another pane': '터미널 칸을 하나 더 만들 공간이 없습니다',
   'Back to chat': '대화로 돌아가기',
-  'Choose a session or open a terminal': '세션을 고르거나 터미널을 여세요',
+  'What would you like to open?': '무엇을 열까요?',
   'Hide the left side': '왼쪽 숨기기',
   // CellShell · CellArea · ConductorBar · LauncherPicker
   // the reasons paneStateFromEvent and paneStateFromScreen write themselves; a line read from the pane stays as it is
@@ -728,7 +899,6 @@ const KO: Readonly<Record<string, string>> = {
   'Studios': '스튜디오',
   'Usage': '사용량',
   'Account': '계정',
-  'Left rail': '왼쪽 아이콘 줄',
   'Bottom buttons': '아래 버튼',
   'Show in Simple view': '심플 보기에서 표시',
   'Simple': '심플',
@@ -804,6 +974,7 @@ const KO: Readonly<Record<string, string>> = {
   'Show {name}': '{name} 보기',
   'Needs you': '확인 필요',
   'Waiting for approval': '승인 기다림',
+  'Asks about its update': '업데이트를 물어봐요',
   'Waiting for you': '답을 기다림',
   // HQ-MENU — the «Headquarters» entry and its page
   'Headquarters': '본부',
@@ -817,6 +988,7 @@ const KO: Readonly<Record<string, string>> = {
   'The past decisions could not be read.': '지난 결정을 불러오지 못했어요.',
   'The decision was not recorded. Try again.': '결정이 기록되지 않았어요. 다시 눌러 주세요.',
   'Recommended': '추천',
+  'Recommended answers used': '추천 답변을 사용했어요',
   'Overdue': '기한 지남',
   'Due {when}': '{when}까지',
   'Approve': '승인',
@@ -825,6 +997,7 @@ const KO: Readonly<Record<string, string>> = {
   'Held': '보류됨',
   'This approval is not waiting.': '대기 중인 승인이 아닙니다.',
   'Decided by you': '직접 정함',
+  'Answered via': '답한 곳',
   'Decided automatically': '자동 결정',
   'Stuck in a loop': '같은 자리를 맴돎',
   'Idle': '쉬는 중',
@@ -840,6 +1013,7 @@ const KO: Readonly<Record<string, string>> = {
   'App': '앱',
   'Open in new pane': '새 칸에서 열기',
   'shell': '셸',
+  'Shell': '셸',
   'Another computer': '다른 컴퓨터',
   'Find a computer': '컴퓨터 찾기',
   'Find a computer ({count})': '컴퓨터 찾기 ({count}대)',
@@ -851,6 +1025,7 @@ const KO: Readonly<Record<string, string>> = {
   'a shell': '셸',
   'default': '기본',
   'Not installed': '설치 안 됨',
+  'Not installed ({count})': '설치 안 된 것 ({count})',
   'Install {name}:': '{name} 설치:',
   'Show the left side': '왼쪽 보이기',
   'Hide the right side': '오른쪽 숨기기',
@@ -859,10 +1034,15 @@ const KO: Readonly<Record<string, string>> = {
   'Screen task running… Press Esc twice or Stop to cancel.': '화면 작업을 실행 중입니다… 취소하려면 Esc를 두 번 누르거나 멈추기를 선택하세요.',
   'Run on screen: {app}': '화면에서 실행: {app}',
   'Window:': '창:',
+  'Request:': '요청:',
   'Type:': '입력:',
   '{count} rows, starting at {start} of a new file.': '새 파일의 {start}부터 {count}개 행을 채웁니다.',
   '{count} rows, starting at {start} of the open worksheet. Only empty cells are filled.': '열린 시트의 {start}부터 {count}개 행을 채웁니다. 빈 셀만 채웁니다.',
   'New file:': '새 파일:',
+  'With two computers I can make one table in Windows and then save it or open it on this Mac. Ask for exactly that. Nothing was run.': '컴퓨터 두 대로는 Windows에서 표 하나를 만들어 이 Mac에 저장하거나 여는 일만 할 수 있습니다. 그렇게 다시 요청해 주세요. 아무것도 실행하지 않았습니다.',
+  'Windows ({name}) makes the table below, then goes back to how it was.': 'Windows({name})가 아래 표를 만들고 원래 상태로 돌아갑니다.',
+  'This Mac saves it as a new file, checks that it is the same table, and opens it:': '이 Mac이 새 파일로 저장하고, 같은 표인지 확인한 뒤 엽니다:',
+  'This Mac saves it as a new file and checks that it is the same table:': '이 Mac이 새 파일로 저장하고, 같은 표인지 확인합니다:',
   'An existing file is never replaced.': '기존 파일은 덮어쓰지 않습니다.',
   'Elanous writes the cells directly, or types them if Excel does not allow it. Undo in Excel may not take them back.': 'Elanous가 셀에 직접 쓰거나 Excel이 허용하지 않으면 입력합니다. Excel에서 실행 취소가 안 될 수 있습니다.',
   'Same list as last time in this file.': '이 파일에서 지난번과 같은 목록입니다.',
@@ -881,7 +1061,7 @@ const KO: Readonly<Record<string, string>> = {
   'this computer': '이 컴퓨터',
   'on-device speech recognition': '기기 내 음성 인식',
   'Screen control is off on this computer.': '이 컴퓨터에서 화면 조작이 꺼져 있습니다.',
-  'Screen control is off on this computer. Turn on Screen commands in Settings to let Elanous control apps on your screen.': '이 컴퓨터에서 화면 조작이 꺼져 있습니다. 앱 화면을 직접 조작하게 하려면 설정에서 화면 지휘를 켜세요.',
+  'Screen control is off on this computer. Turn on Screen commands in Settings to let Elanous control apps on your screen.': '이 컴퓨터에서 화면 조작이 꺼져 있습니다. 앱 화면을 직접 조작하게 하려면 설정에서 스카이다이브로 화면 조작을 켜세요.',
   'Elanous cannot control apps on this computer yet, so it answered here in the chat.': '이 컴퓨터에서는 아직 앱 화면을 직접 조작할 수 없어, 여기 채팅에서 답했습니다.',
   'The service is not connected. Please try again when it is ready.': '서비스가 아직 연결되지 않았습니다. 연결된 뒤 다시 보내 주세요.',
   'The waiting queue is full.': '대기열이 가득 찼습니다.',
@@ -891,6 +1071,51 @@ const KO: Readonly<Record<string, string>> = {
   'Context: {used} / {size} tokens used · {remaining}': '{size} 토큰 가운데 {used} 사용 · {remaining}',
   'Remaining: {remaining} tokens': '남음: {remaining} 토큰',
   'unknown': '알 수 없음',
+  // Settings diagnostics contain protocol words and registry keys rather than
+  // sentences. They still appear on screen, so they need the same language
+  // boundary as ordinary copy instead of leaking internal identifiers.
+  'same-origin': '같은 출처',
+  'bearer-match': '인증 토큰이 일치함',
+  'temp-token': '임시 인증 토큰',
+  'bearer-mismatch': '인증 토큰이 일치하지 않음',
+  'bearer-length-mismatch': '인증 토큰 길이가 다름',
+  'missing-auth-header': '인증 헤더가 없음',
+  'no-bearer-configured': '인증 토큰이 설정되지 않음',
+  'untrusted-same-origin-peer': '신뢰할 수 없는 같은 출처 연결',
+  'setup-scope-denied': '설정 범위가 거부됨',
+  'Unknown authentication reason': '알 수 없는 인증 이유',
+  'Unknown header value': '알 수 없는 헤더 값',
+  'Unknown provider capability': '알 수 없는 제공자 기능',
+  'yes': '예',
+  'no': '아니요',
+  'The request failed with status {status}.': '요청이 상태 {status}로 실패했습니다.',
+  'The service returned an unusable response.': '서비스가 사용할 수 없는 응답을 보냈습니다.',
+  'The service could not be reached.': '서비스에 연결하지 못했습니다.',
+  'Provider added. Sign in using the provider’s CLI, then verify the connection.': '제공자를 추가했습니다. 제공자의 CLI에서 로그인한 뒤 연결을 확인하세요.',
+  'Could not contact the daemon. Try again.': '데몬에 연결하지 못했습니다. 다시 시도하세요.',
+  'Fetch site': '요청 출처',
+  'Origin': '출처',
+  'Host': '호스트',
+  'Referer': '이전 페이지',
+  'Not provided': '제공되지 않음',
+  'skills': '기능 사용',
+  'toolRestrictions': '도구 제한',
+  'structuredOutput': '구조화된 출력',
+  'thinkingControl': '생각 조절',
+  'effortControl': '작업량 조절',
+  'sessionResume': '세션 재개',
+  'mcp': 'MCP',
+  'hooks': '훅',
+  'agents': '에이전트',
+  'envInjection': '환경 주입',
+  'costControl': '비용 조절',
+  'fallbackModel': '대체 모델',
+  'sandbox': '격리 실행',
+  'multiHostFanout': '여러 호스트 분산',
+  'Can read and change things': '읽고 변경할 수 있음',
+  'Can only read': '읽기만 가능',
+  'webterm': '웹 터미널',
+  'readonly': '읽기 전용',
   'Context breakdown: {parts} tokens': '무엇이 차지하나: {parts} 토큰',
   'Context breakdown: unavailable (not reported by the model)': '무엇이 차지하나: 알 수 없음 (모델이 항목별 내역을 보내지 않았습니다)',
   'Last request (not a context breakdown): input {input}, output {output}, cache read {cacheRead}, cache write {cacheWrite} tokens': '마지막 요청 (항목별 내역 아님): 입력 {input}, 출력 {output}, 캐시 읽기 {cacheRead}, 캐시 쓰기 {cacheWrite} 토큰',
@@ -905,7 +1130,85 @@ const KO: Readonly<Record<string, string>> = {
 };
 
 /** One word file for each group of screens, so that two people can add words at the same time. */
-const ALL_KO: Readonly<Record<string, string>> = { ...SIGNUP_KO, ...SETUP_KO, ...TERMINAL_KO, ...VAULT_KO, ...DESIGN_KO, ...SECRETARY_KO, ...SETTINGS_KO, ...BOTS_KO, ...ROOMS_KO, ...KO };
+export const ALL_KO: Readonly<Record<string, string>> = {
+  ...Object.assign({}, ...Object.values(WORD_LISTS)) as Record<string, string>,
+  ...WAITING_KO,
+  ...BOTS_KO,
+  ...CANVAS_KO,
+  ...CHAT_WORK_KO,
+  ...CRASH_NOTES_KO,
+  ...PHONE_DIARY_KO,
+  ...SPOKEN_KO,
+  ...DESIGN_EXCALIDRAW_KO,
+  ...DRAW_SHEET_KO,
+  ...DESIGN_DRAFTS_KO,
+  ...DESIGN_DRAWING_SAY_KO,
+  ...DRAW_TOGETHER_KO,
+  ...DRAW_IN_APP_KO,
+  ...DESIGN_MERMAID_KO,
+  ...DESIGN_DRAWIO_KO,
+  ...EVENT_RULES_KO,
+  ...EVENT_RULE_WHEN_KO,
+  ...EVENT_RULE_OPEN_KO,
+  ...EVENT_RULES_SAY_KO,
+  ...PACK_ON_PHONE_KO,
+  ...EVENT_RULE_MORE_KO,
+  ...MAIL_RULE_KO,
+  ...HOUSE_DEVICES_KO,
+  ...DOCS_DOOR_KO,
+  ...DESIGN_CHECK_KO, ...DESIGN_PICK_KO, ...DESIGN_FRAMES_KO, ...DESIGN_KO, ...DESIGN_EMBEDS_KO, ...DESIGN_DOCS_KO, ...DESIGN_BROKEN_DOC_KO, ...DESIGN_DOCS_SEARCH_KO, ...DESIGN_NEW_DOCUMENT_KO, ...DESIGN_DOC_VERSIONS_KO, ...DESIGN_PDF_KO, ...DESIGN_PDF_SEARCH_KO, ...DESIGN_CANVAS_DOC_KO, ...DESIGN_CANVAS_EDIT_KO, ...MARKDOWN_KO, ...DESIGN_UNFOLD_KO, ...DESIGN_LINK_DOCS_KO,
+  ...INSTANT_APPS_KO,
+  ...MY_APPS_PAGE_KO,
+  ...MY_APPS_JOBS_KO,
+  ...MY_APPS_PROTECT_KO,
+  ...MY_APPS_NUMBERS_KO,
+  ...MY_APP_CHAT_CARD_KO,
+  ...APP_QUESTION_CARD_KO,
+  ...MY_APPS_COMMENTS_KO,
+  ...CHAT_MAP_KO,
+  ...QUICK_KO,
+  ...COPIED_KO,
+  ...OWN_CALL_KO,
+  ...NEXT_MEETING_KO,
+  ...NOTICES_KO,
+  ...NOTICE_LATER_KO,
+  ...PHONE_CHAT_KO,
+  ...PHONE_NOW_KO,
+  ...AWAY_KO,
+  ...ROOMS_BOTS_KO,
+  ...ROOMS_KO,
+  ...SAVED_KO,
+  ...SECRETARY_KO,
+  ...SETTINGS_KO,
+  ...SETUP_KO,
+  ...SHARE_KO,
+  ...SHARED_PERSON_DATE_KO,
+  ...HAND_OUT_KO,
+  ...LOOK_KO,
+  ...LINE_LOST_KO,
+  ...LIVE_TALK_KO,
+  ...SIGNUP_KO,
+  ...EVENT_RULE_REPEAT_KO,
+  ...EVENT_RULE_STATE_KO,
+  ...EVENT_RULE_TIME_KO,
+  ...EVENT_RULE_REST_KO,
+  ...TERMINAL_KO,
+  ...TERMINAL_LOOK_KO,
+  ...UPDATE_KO,
+  ...VAULT_KO,
+  ...OTHER_COMPUTERS_KO,
+  ...DRAFT_FOLLOWS_KO,
+  ...WORKING_PLACE_KO,
+  // These win over the names above, in this order.
+  ...REFORM_A_KO,
+  ...REFORM_B_KO,
+  ...REFORM_C_KO,
+  ...REFORM_D_KO,
+  ...DESIGN_SYSTEMS_KO,
+  ...KO,
+  ...OWN_TOOLS_KO,
+  ...PACK_LOOK_FIRST_KO,
+};
 
 export type Words = (text: string, values?: Readonly<Record<string, string | number>>) => string;
 
@@ -914,6 +1217,8 @@ export function isKorean(language: string | undefined): boolean {
 }
 
 export function screenWords(text: string, korean: boolean, values: Readonly<Record<string, string | number>> = {}): string {
+  // A missing key stays the empty line. It must not throw while a page is drawing.
+  if (typeof text !== 'string') return '';
   // Permission titles carry a command title and its charge; translate both with this same word list.
   const parts = text.split(' · ');
   if (parts.length === 2 && (/^Costs up to \$[0-9.]+$/u.test(parts[1]!) || parts[1] === 'Price not known before running' || parts[1] === 'No new charge')) {
@@ -922,11 +1227,14 @@ export function screenWords(text: string, korean: boolean, values: Readonly<Reco
       : screenWords(parts[1]!, korean);
     return `${screenWords(parts[0]!, korean)} · ${cost}`;
   }
-  const words = korean && Object.hasOwn(ALL_KO, text) ? ALL_KO[text]! : text;
+  const words = (korean ? Object.hasOwn(ALL_KO, text) && ALL_KO[text] : Object.hasOwn(SAVED_EN, text) && SAVED_EN[text]) || text;
   return words.replace(/\{(\w+)\}/gu, (whole, key: string) => (Object.hasOwn(values, key) ? String(values[key]) : whole));
 }
 
 /** launcherFixLine in the person's language: why a launcher cannot open yet, null when it opens as is. */
+/** For a helper that a page calls with its own words, and anything else without. */
+export const inEnglish: Words = (text, values) => screenWords(text, false, values);
+
 export function launcherLine(launcher: DesktopTerminalLauncherStatus, t: Words): string | null {
   if (launcher.blockedReason) return t(launcher.blockedReason);
   if (!launcher.installed) return launcher.install ? t('Not installed — {line}', { line: launcher.install }) : t('Not installed');
@@ -944,14 +1252,15 @@ export function useKorean(): boolean {
   return useSyncExternalStore(subscribe, () => typeof navigator !== 'undefined' && isKorean(navigator.language), () => false);
 }
 
-/** The same shortcut on Windows and Linux: the cells' own keys (terminal-pane-tree.ts paneKeyAction) and the desktop menu's (Ctrl for ⌘). */
-const OTHER_KEYS: Readonly<Record<string, string>> = {
-  '⌘T': 'Alt+Shift+T', '⌘W': 'Alt+Shift+W', '⌘⇧G': 'Alt+Shift+G', '⌘⇧B': 'Ctrl+Shift+B', '⌘⇧E': 'Ctrl+Shift+E', '⇧⌘O': 'Ctrl+Shift+O',
-};
+/** The cells' own keys are others on Windows and Linux (terminal-pane-tree.ts paneKeyAction). Every other shortcut is the same one with Ctrl for ⌘. */
+const OTHER_KEYS: Readonly<Record<string, string>> = { '⌘T': 'Alt+Shift+T', '⌘W': 'Alt+Shift+W', '⌘⇧G': 'Alt+Shift+G' };
+const KEY_NAMES = [[/[⌘⌃]/u, 'Ctrl'], [/⌥/u, 'Alt'], [/⇧/u, 'Shift']] as const;
 
-/** A line that names a shortcut names the keys this computer has. A shortcut not listed stays as it is. */
+/** A line that names a shortcut names the keys this computer has. */
 export function keysHere(text: string, mac: boolean): string {
-  return mac ? text : text.replace(/[⌘⇧]{1,2}[A-Z]/gu, (keys) => OTHER_KEYS[keys] ?? keys);
+  if (typeof text !== 'string') return '';
+  return mac ? text : text.replace(/([⌘⇧⌥⌃]+)(Space|[A-Z0-9+−↵\\])/gu, (keys, held: string, key: string) =>
+    OTHER_KEYS[keys] ?? [...KEY_NAMES.filter(([sign]) => sign.test(held)).map(([, name]) => name), key].join('+'));
 }
 
 const isMac = () => typeof navigator === 'undefined' || /mac|iphone|ipad/iu.test(navigator.platform || navigator.userAgent || 'mac');

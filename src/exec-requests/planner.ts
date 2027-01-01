@@ -1,3 +1,4 @@
+import { askModel } from './ask-model.js';
 import { existsSync, readFileSync, readdirSync, statSync, type Dirent } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +9,11 @@ import { getElanousConfigDir } from '../elanous-config-dir.js';
 import type { ExecAttachment } from './store.js';
 import { debug } from '../debug/log.js';
 import { peerEditRunGate } from '../nexus/api/graph-peer-edit.js';
+import { onlyKind } from '../device-door/can-do.js';
+import { GUEST_WORDS_GRAPH, guestWordsHere } from './guest-words.js';
+import { POSTERS_GRAPH } from './guest-posters.js';
+import { HOUSE_ANSWER } from './house-answer.js';
+import { plainWish, takesOwnWords, type PlainWish, type WishAt } from './plain-wishes.js';
 import { OUTPUT_KINDS, pickDefaultOutput, type OutputKind } from './default-outputs.js';
 
 /**
@@ -52,6 +58,10 @@ export interface InstalledGraph {
   path: string;
   /** 코어 loop.inputs 또는 플러그인 그래프별 계약의 입력 키. */
   inputKeys?: string[];
+  /** The graph says of itself that little thinking is enough while somebody waits at a device. */
+  brief?: boolean;
+  /** Its text comes in the order it is painted: a screen may show what is written so far, and thinking first would only make people wait. */
+  asWritten?: boolean;
 }
 export interface ExecPlanItem {
   seat: string;
@@ -61,6 +71,8 @@ export interface ExecPlanItem {
   /** Planner fills this for every returned row; older injected plan fixtures may omit it. */
   output?: OutputKind;
   reason?: string;
+  /** The answer itself, in words this house has written. Nobody has to do anything. */
+  said?: string;
   /** A5b — indexes of earlier items whose results this item needs (it starts after they finish). */
   after?: number[];
 }
@@ -140,7 +152,7 @@ async function coreAndMineGraphs(coreDir: string, mineDir: string): Promise<Inst
         try {
           const doc = readGraphFile(path) as {
             graph_id?: unknown;
-            loop?: { title?: string; description?: string; exec_request?: unknown; inputs?: unknown };
+            loop?: { title?: string; description?: string; exec_request?: unknown; brief_at_device?: unknown; shown_as_written?: unknown; inputs?: unknown };
           } | null;
           const id = doc?.graph_id;
           if (typeof id !== 'string' || !/^[a-z0-9-]+$/.test(id) || seen.has(id)) continue;
@@ -155,7 +167,7 @@ async function coreAndMineGraphs(coreDir: string, mineDir: string): Promise<Inst
             ? inputs.filter((key): key is string => typeof key === 'string')
             : core && inputs && typeof inputs === 'object' ? Object.keys(inputs) : undefined;
           graphs.push({ id, title: doc?.loop?.title ?? id, description: doc?.loop?.description ?? '', path,
-            ...(inputKeys ? { inputKeys } : {}) });
+            ...(inputKeys ? { inputKeys } : {}), ...(core && doc?.loop?.brief_at_device === true ? { brief: true } : {}), ...(core && doc?.loop?.shown_as_written === true ? { asWritten: true } : {}) });
           seen.add(id);
         } catch { /* A malformed file is not an executable graph. */ }
       }
@@ -193,16 +205,29 @@ export function latestFieldFolder(configRoot = getElanousConfigDir()): string | 
   return latest?.path ?? null;
 }
 
+const OCCASION_FILE = 'occasion.txt';
+const OCCASION_MOST = 600; // not-policy: a few lines, small enough to go with every short text
+/** What the person wrote about today («개소식 저녁, 손님이 온다»). One text file of their own; absent, a worker knows only the request. */
+export function occasionNow(configRoot = getElanousConfigDir()): string | null {
+  try { return readFileSync(join(configRoot, OCCASION_FILE), 'utf8').trim().slice(0, OCCASION_MOST) || null; } catch { return null; }
+}
+
 export function execPlanPrompt(text: string, graphs: readonly InstalledGraph[], seats: readonly string[], attachments: readonly ExecAttachment[] = [], fieldFolder: string | null = latestFieldFolder()): string {
   const supplied = attachments.map(({ name, path }) => `첨부: ${name} (${/\.(?:png|jpe?g|webp|gif|heic)$/i.test(name) ? '이미지' : '파일'}) — ${path}`).join('\n');
   return `COO 역할. 요청을 실행 가능한 자리별 그래프로 나눠 맡겨라. JSON 배열만 출력: [{"seat":"자리","title":"할 일","graphId":"설치된 그래프 ID 또는 빈 문자열","inputs":{},"after":[]}]. 각 행에는 선택 칸 "output":"report|slides|research|post|video|answer"를 쓸 수 있다: ${Object.entries(OUTPUT_KINDS).map(([kind, entry]) => `${entry.guidance} = ${kind}${entry.fileName ? ` (${entry.fileName})` : ''}`).join(', ')}; 그 외 일은 report로 둔다. 앞 항목의 결과가 있어야 할 수 있는 일(예: 점검·조사 «결과로» 쓰는 한 장 · 보고)은 after 에 그 앞 항목 번호(0부터)를 적는다 — 그 항목은 앞 항목이 끝난 뒤 그 결과를 받아 시작한다. 서로 기다릴 필요가 없으면 after 는 빈 배열. 자리 이름은 주어진 목록에서만, 그래프 ID는 설치된 목록에서만 고른다. 맞는 그래프가 없으면 graphId=""로 표시한다. 그래프에 inputKeys 가 있으면 inputs 를 그 키로만 채우되 한 줄과 아래 알려진 값에서 얻을 수 있는 값만 넣는다(모르는 값은 넣지 않는다). image/photo/file 입력에는 알맞은 첨부 경로를 쓸 수 있다. folder 입력에는 첨부가 없거나 첨부 사진이 그 현장 폴더 안에 있을 때만 오늘 현장 폴더를 쓸 수 있다. 다른 현장 사진이나 출처를 모르는 업로드 사진이 있으면 폴더를 추측하지 마라. 그 그래프가 꼭 받아야 할 값(예: 브랜드 이름 · 사진 파일)을 알 수 없으면 graphId=""로 두고 title 끝에 « — <무엇> 필요»를 적는다. 단순히 묻는 말에는 없는 그래프를 지어내지 말고 graphId=""로 표시한다. 없는 그래프나 산출을 지어내지 마라. 바깥 게시·발행·광고·결제는 승인 노드를 거치기 전 실행하면 안 된다.\n자리: ${JSON.stringify(seats)}\n실행 가능한 그래프: ${JSON.stringify(graphs.map(({ id, title, description, inputKeys }) => ({ id, title, description, ...(inputKeys ? { inputKeys } : {}) })))}\n${fieldFolder ? `알려진 값: 오늘 현장 폴더 = ${fieldFolder}\n` : ''}${supplied ? `${supplied}\n` : ''}한 줄: ${JSON.stringify(text)}`;
 }
 
-export async function judgeExecPlan(text: string, graphs: readonly InstalledGraph[], seats: readonly string[], attachments: readonly ExecAttachment[] = [], fieldFolder: string | null = latestFieldFolder()): Promise<unknown> {
+export type Thinking = 'minimal' | 'low' | undefined;
+/** Somebody stands in front of a device and waits: the plan, and every graph that says of itself that this is enough, is thought over briefly. Everything else keeps the person's own setting. */
+export function thinkingFor(from: string | undefined, graph?: Pick<InstalledGraph, 'brief' | 'asWritten'>): Thinking {
+  if (graph?.asWritten) return 'minimal';
+  return from === 'device' && (!graph || graph.brief) ? 'low' : undefined;
+}
+
+type Ask = (prompt: string, tier: 'best' | 'better', thinking?: Thinking) => Promise<string>;
+export async function judgeExecPlan(text: string, graphs: readonly InstalledGraph[], seats: readonly string[], attachments: readonly ExecAttachment[] = [], fieldFolder: string | null = latestFieldFolder(), thinking?: Thinking, ask: Ask = askModel): Promise<unknown> {
   const prompt = execPlanPrompt(text, graphs, seats, attachments, fieldFolder);
-  const { streamLLM } = await import('../llm.js');
-  const { tierModel } = await import('../llm/model-defaults.js');
-  const raw = await streamLLM([{ role: 'user', content: prompt }], () => {}, { model: tierModel('best') });
+  const raw = await ask(prompt, 'best', thinking);
   return JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, '').trim()) as unknown;
 }
 
@@ -212,12 +237,32 @@ export async function planExecRequest(text: string, deps: {
   judge?: typeof judgeExecPlan;
   attachments?: readonly ExecAttachment[];
   fieldFolder?: () => string | null;
+  occasion?: () => string | null;
+  thinking?: Thinking;
+  /** Who answers the planner's question; absent: the person's own model. */
+  ask?: Ask;
+  /** For the plain wishes (plain-wishes.ts). */
+  at?: WishAt;
+  /** Of a trial; absent: plain-wishes-list.ts. */
+  wishes?: Readonly<Record<string, PlainWish>>;
 } = {}): Promise<ExecPlanItem[]> {
-  const graphs = await (deps.graphs ?? installedGraphs)();
+  // A greeting for the room is a wish of an evening with guests; on another day the planner does not see that graph.
+  const graphs = (await (deps.graphs ?? installedGraphs)()).filter(graph => graph.id !== GUEST_WORDS_GRAPH || guestWordsHere(deps.at ?? {}));
   const seats = (deps.seats ?? seatTitles)();
   const attachments = deps.attachments ?? [];
+  // Said plainly by a guest, these need no planning: the one question to the AI is asked by the graph itself.
+  // A new plain wish is a file of its own and one line in plain-wishes-list.ts.
+  const plain = attachments.length ? null : plainWish(text, deps.at ?? {}, id => graphs.some(graph => graph.id === id), deps.wishes);
+  if (plain) {
+    const { seat: at, title } = plain.wish, seat = seats.includes(at) ? at : seats[0]!;
+    return ['said' in plain ? { seat, title, graphId: HOUSE_ANSWER, inputs: {}, output: 'answer', said: plain.said } : { seat, title, graphId: plain.wish.graphId, inputs: plain.inputs, output: 'answer' }];
+  }
+  // On a day with an occasion a bare «congratulations» or «thank you» is answered at once, not made into a text somebody has to approve. Without a graph the screens say thanks (can-do.ts).
+  const NOBODY = '';
+  if (!attachments.length && onlyKind(text) && (deps.occasion ?? occasionNow)()) return [{ seat: seats[0]!, title: '인사 받기', graphId: NOBODY, inputs: {}, output: 'answer' }];
   const fieldFolder = (deps.fieldFolder ?? latestFieldFolder)();
-  const raw = await (deps.judge ?? judgeExecPlan)(text, graphs, seats, attachments, fieldFolder);
+  // Ten posters are ten questions: only who asks for ten gets them, never by the choice of the AI.
+  const raw = await (deps.judge ?? judgeExecPlan)(text, graphs.filter(graph => graph.id !== POSTERS_GRAPH), seats, attachments, fieldFolder, deps.thinking, deps.ask);
   if (!Array.isArray(raw) || raw.length === 0) throw new Error('COO 계획이 비었거나 배열이 아닙니다');
   const known = new Map(graphs.map(graph => [graph.id, graph]));
   const plans: ExecPlanItem[] = raw.map((item: unknown, index: number) => {
@@ -237,9 +282,16 @@ export async function planExecRequest(text: string, deps: {
     const output = picked === 'video' && !graph ? 'report' : picked;
     debug.log('exec.plan', 'default-output', { kind: output, source: modelOutput === output ? 'model' : 'rule' });
     const inputs = { ...row.inputs as Record<string, unknown> };
+    if (takesOwnWords(row.graphId)) inputs.ask = text; // the guest's own words, never the planner's
     let folderReason: string | undefined;
     if (graph) {
       for (const key of graph.inputKeys ?? []) {
+        if (key === 'occasion') {
+          // Only the person's own words, never the model's guess.
+          const occasion = (deps.occasion ?? occasionNow)();
+          if (occasion) inputs.occasion = occasion; else delete inputs.occasion;
+          continue;
+        }
         if (key === 'folder') {
           // A folder input must contain every attached photo — never guess it from «the latest event» (review r1).
           const photos = attachments.filter(a => /\.(?:png|jpe?g|webp|gif|heic)$/i.test(a.name)).map(a => resolve(a.path));

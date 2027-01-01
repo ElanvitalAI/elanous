@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APP-FOLDER-IS-A-GIT-FOLDER-WITH-THE-HOOK": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Growth initializes the app repository and manual commits reach the Nexus gate; existing folders are refused."
+    }
+  }
+}

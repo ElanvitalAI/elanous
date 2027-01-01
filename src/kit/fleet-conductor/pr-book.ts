@@ -1,6 +1,7 @@
 // ONE-FLEET-PR-BOOK — pull-request bookkeeping outside the ledger turn.
 // Questions to GitHub, git and servers are asked before the turn; the turn decides and writes from those kept answers;
 // acts on GitHub/git are performed outside the turn, and a short follow-up turn records that they were done.
+import { dirname } from 'node:path';
 import { harvestFunnel } from './harvest-funnel.js';
 import {
   continuedPr, registerFleetPrs, sweepProposals, proposalComment, headMovedComment,
@@ -13,6 +14,8 @@ import {
   type ConductorDeps, type ConductorPorts,
 } from './graph-nodes.js';
 import { childResultOf, repairPrOf } from './index.js';
+import { goalSuccessors, noteContinues } from '../../land-graph/inherited-hold.js';
+import { measureRefused, reclaimRefused } from './real-size.js';
 import { withTurn } from './turn.js';
 
 type Out = Record<string, unknown> & { outcome: string };
@@ -32,6 +35,7 @@ interface PrBookCache {
   hqLaneText: string | null | undefined;
   gitReads: Map<string, GitResult>;
   mergedOnMain: Map<number, boolean>;
+  sizes: ReturnType<typeof measureRefused>;
 }
 
 interface DoneActs { ok: Map<string, boolean>; pushes: Map<string, GitResult>; }
@@ -63,7 +67,7 @@ async function askBeforeTurn(d: ConductorDeps): Promise<PrBookCache> {
     snapshot: undefined, prViews: new Map(), prViewFaults: new Map(), lastPr: null,
     prComments: new Map(), endedParents: undefined, held: new Map(),
     ownerBusy: new Map(), sealedGreen: new Map(), hqLaneText: undefined,
-    gitReads: new Map(), mergedOnMain: new Map(),
+    gitReads: new Map(), mergedOnMain: new Map(), sizes: new Map(),
   };
   const needViews = new Set<number>(), needComments = new Set<number>();
 
@@ -113,6 +117,7 @@ async function askBeforeTurn(d: ConductorDeps): Promise<PrBookCache> {
     }
   }
 
+  if (cache.snapshot) cache.sizes = measureRefused(d, l, byId);
   const rows = l.proposalSweep?.rows ?? {};
   const pending = new Set(open.keys());
   for (const [id, row] of Object.entries(rows)) {
@@ -326,6 +331,7 @@ export async function nodePrBook(d: ConductorDeps): Promise<Out> {
         }
       }
       reclaimUnreadPrs(td, l, queued);
+      reclaimRefused(td, l, cache.sizes);
       if (pass > 0 && l.proposalSweep?.rows) {
         for (const row of Object.values(l.proposalSweep.rows)) {
           if (row.why === 'pushing' && row.refusedRef && row.since) {
@@ -334,6 +340,9 @@ export async function nodePrBook(d: ConductorDeps): Promise<Out> {
           }
         }
       }
+      // A-SUCCESSOR-KEEPS-THE-HOLD: before anybody readies or lands it, the landing knows which pull request a goal's own pull request continues
+      try { noteContinues(dirname(dirname(d.dir)), goalSuccessors(l.goals, l.proposalSweep?.rows), d.now); }
+      catch (e) { logs.push({ kind: 'continues-not-written', why: String(e).slice(0, 200) }); }
       sweepProposals(td, l, () => saveLedger(d, l), row => logs.push(row));
       registerFleetPrs(td, l, () => saveLedger(d, l), row => logs.push(row));
       saveLedger(d, l);

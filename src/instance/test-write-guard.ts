@@ -163,7 +163,7 @@ export function assertNoRealSendFromTest(what: string, opts: {
 export function isTestDouble(fn: unknown, real?: unknown): boolean {
   if (!isMockFn(fn)) return false;
   const impl = fn.getMockImplementation?.();
-  return real === undefined || impl !== unwrapMock(real);
+  return real === undefined || unwrapMock(impl) !== unwrapMock(real);
 }
 
 type MockFn = { mock: object; getMockImplementation?: () => unknown };
@@ -175,9 +175,11 @@ function isMockFn(fn: unknown): fn is MockFn {
  *  Unwrapping a fake yields the fake, so a capture taken under a fake refuses rather than allows. */
 function unwrapMock(fn: unknown): unknown {
   let current = fn;
-  for (let i = 0; i < 8 && isMockFn(current); i++) {
-    const impl: unknown = current.getMockImplementation?.();
-    if (typeof impl !== 'function' || impl === (current as unknown)) break;
+  for (let i = 0; i < 8 && typeof current === 'function'; i++) {
+    const impl: unknown = isMockFn(current)
+      ? current.getMockImplementation?.()
+      : (current as unknown as Record<symbol, unknown>)[Symbol.for('elanous.test.real-child-transport')];
+    if (typeof impl !== 'function' || impl === current) break;
     current = impl;
   }
   return current;

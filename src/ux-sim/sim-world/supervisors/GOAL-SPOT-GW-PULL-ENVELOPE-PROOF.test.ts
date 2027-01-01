@@ -208,6 +208,29 @@ test('worker parks its active lease through checkpoint on interruption and never
   loop.close();
 });
 
+test('a broken line ends no work: the job goes on and its answer arrives once the relay is back', async () => {
+  let broken = false, given = false, wasBroken = false, askedAgain = false;
+  const answers: unknown[] = [], ticket = { id: 'batch', lease: 'attempt' };
+  const loop = pullLoop('https://relay.invalid', 'seat', async (url, init) => {
+    const action = new URL(url).pathname.split('/').pop()!;
+    if (broken) { wasBroken = true; throw Error('Connection reset'); }
+    askedAgain ||= wasBroken && action === 'events';
+    if (action === 'lease') { if (given) return Response.json(null); given = true; return Response.json({ ...ticket, kind: 'test-shard', head: 'candidate', deadline: Date.now() + 60000 }); }
+    if (action === 'events') { await Bun.sleep(20); return Response.json(null); }  // wait-reason: the relay holds an empty question
+    answers.push(JSON.parse(String(init.body)).receipt);
+    return Response.json({ ok: true });
+  }, async (_, signal, post) => {
+    await Bun.sleep(100); broken = true;  // wait-reason: the job is running when the line breaks
+    await Bun.sleep(300); setTimeout(() => { broken = false; }, 500);  // wait-reason: the line stays broken past the job's end
+    expect(signal.aborted).toBe(false);
+    await post({ receipt: 'whole' });
+  });
+  await loop.tick(null);
+  while (loop.busy()) await Bun.sleep(20);  // wait-reason: the job of this test ends by itself
+  expect([answers, askedAgain]).toEqual([['whole'], true]);
+  loop.close();
+}, 10_000);
+
 import { runSpotHeartbeat } from '../../../kit/compute-grant/spot-cell.js';
 import { createSpotHeal } from '../../../kit/compute-grant/spot-heal.js';
 
@@ -228,6 +251,19 @@ test('authenticated cell begins pulling after its first heartbeat', async () => 
       expires: path.endsWith('/heartbeat') ? 0 : Date.now() + 60000 });
   }, { heal: healthyHeal() });
   expect(paths).toEqual(['/v1/spot/nonce', '/v1/spot/hello', '/v1/spot/heartbeat', '/v1/spot/lease']);
+});
+
+test('a beat that did not arrive is sent again before the next one is due', async () => {
+  const base = 'https://relay.invalid', waits: number[] = [];
+  let beats = 0;
+  await runSpotHeartbeat(base, base + '/v1/spot/nonce', async url => {
+    const path = new URL(url).pathname;
+    if (path.startsWith('/latest/')) return Response.json({ instanceId: 'sim' });
+    if (path.endsWith('/heartbeat') && ++beats === 1) throw Error('Connection reset');
+    return Response.json(path.endsWith('/lease') ? null : { token: 'seat', heartbeatMs: 30_000,
+      expires: path.endsWith('/heartbeat') ? 0 : Date.now() + 60_000 });
+  }, { heal: healthyHeal(), sleep: async ms => { waits.push(ms); } });
+  expect(waits.map(ms => ms === 30_000)).toEqual([false, true]);
 });
 
 import { runAssignment, type Assignment } from '../../../kit/compute-grant/spot-run.js';

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: BRAIN-RELAY-BUSY-OLD-TURN-REPRO-FIX
+    module: src/ux-sim/sim-world/supervisors/brain-relay-busy-old-turn-repro-fix.ts

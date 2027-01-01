@@ -50,6 +50,15 @@ test('designOrganExit never reports done without a usable board or frame referen
   expect(designOrganExit(noPkg)).toBe('failed');
 });
 
+test('designOrganLink opens a frame whose name is Korean, holds a space or an emoji', () => {
+  for (const frameId of ['보고서', '봄 세일', '🎉', 'CON']) {
+    const link = `/design/canvas?board=board-1&frame=${encodeURIComponent(frameId)}`;
+    expect(designOrganLink(makeOutput('done', { boardId: 'board-1', frameId }))).toBe(link);
+    expect(designOrganLink(makeOutput('done', { designLink: link }))).toBe(link);
+  }
+  for (const frameId of ['../x', 'a\\b', 'a\nb', '\ud800', '가'.repeat(129)]) expect(designOrganLink(makeOutput('done', { boardId: 'board-1', frameId }))).toBeNull();
+});
+
 test('designOrganLink rejects unsafe or malformed board/frame/project references', () => {
   expect(designOrganLink(makeOutput('done', { boardId: '../secret', frameId: 'f1' }))).toBeNull();
   expect(designOrganLink(makeOutput('done', { boardId: 'board-1', frameId: 'a/b' }))).toBeNull();

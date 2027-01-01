@@ -54,7 +54,7 @@ export interface HomeostasisSpec {
   readonly duties: readonly DutySpec[];
   readonly vitals: Readonly<Record<string, BandSpec>>;
   readonly selfHeal: readonly HealStep[];
-  readonly inner: { readonly sampleSec: number; readonly staleAfterSec: number; readonly history: number; readonly maxRuntimeH: number };
+  readonly inner: { readonly sampleSec: number; readonly staleAfterSec: number; readonly history: number; readonly maxRuntimeH: number; readonly missingEntryRounds: number };
   /** summaryChars · digestLines: the digest mail the fold delivers to the agent itself (one line per folded mail up to digestLines,
    *  each its first summaryChars characters · every folded id in the digest row and the full list file). */
   readonly fold: { readonly cap: number; readonly keepNewest: number; readonly maxPerRun: number; readonly summaryChars: number; readonly digestLines: number };
@@ -201,7 +201,7 @@ export function parseHomeostasis(agent: string, address: string, block: unknown,
   else if (trigger && opts.repo && !existsSync(join(opts.repo, 'graphs', 'triggers', `${trigger}.yaml`))) errors.push(`wake.registered_as ${trigger}: no graphs/triggers/${trigger}.yaml — the registry cannot register it`);
   const spec: HomeostasisSpec = {
     agent, address, trigger, duties, vitals, selfHeal,
-    inner: { sampleSec: posNum(inner.sample_sec, 'inner.sample_sec', errors), staleAfterSec: posNum(inner.stale_after_sec, 'inner.stale_after_sec', errors), history: posNum(inner.history, 'inner.history', errors), maxRuntimeH: posNum(inner.max_runtime_h, 'inner.max_runtime_h', errors) },
+    inner: { sampleSec: posNum(inner.sample_sec, 'inner.sample_sec', errors), staleAfterSec: posNum(inner.stale_after_sec, 'inner.stale_after_sec', errors), history: posNum(inner.history, 'inner.history', errors), maxRuntimeH: posNum(inner.max_runtime_h, 'inner.max_runtime_h', errors), missingEntryRounds: posNum(inner.missing_entry_rounds, 'inner.missing_entry_rounds', errors) },
     fold: { cap: posNum(fold.cap, 'fold.cap', errors), keepNewest: posNum(fold.keep_newest, 'fold.keep_newest', errors, true), maxPerRun: posNum(fold.max_per_run, 'fold.max_per_run', errors), summaryChars: posNum(fold.summary_chars, 'fold.summary_chars', errors), digestLines: posNum(fold.digest_lines, 'fold.digest_lines', errors) },
     doors: { tick: strList(doors.tick, 'doors.tick', errors), restart: strList(doors.restart, 'doors.restart', errors) },
     tick: parseObserve(m('tick'), 'tick', errors), actions: parseObserve(m('actions'), 'actions', errors),

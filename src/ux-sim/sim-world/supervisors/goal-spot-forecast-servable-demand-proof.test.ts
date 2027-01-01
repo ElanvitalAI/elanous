@@ -34,12 +34,13 @@ test(scene + ' · shared relay, independent gate, idle drain and busy protection
       return { stages: { impl: { queueDepth: 40 }, review: { queueDepth: 5 } } };
     },
     relayRoom: async () => ({ slots }), placedBatches: () => placed, deskRunning: () => desk,
+    brainHosts: () => Object.entries(placed).map(([host, active]) => ({ host, active, capacity: 3, ok: true, why: '' })), // Source: #58393 · graphs/policies/guardian-spot-workers.yaml demand.slots_per_worker: each simulated brain host has 3 work slots.
   }, async w => {
     const tick = () => w.walk('guardian-spot-workers');
     await tick();
     const gates = w.fleet().workers;
     expect(gates.map(r => r.stage)).toEqual(['pregate', 'pregate', 'pregate', 'pregate']);
-    expect(w.events()).toContainEqual(expect.objectContaining({ kind: 'spot-forecast', stage: 'impl', forecast: 40, servable: 0, reason: 'Relay capacity' }));
+    expect(w.events()).toContainEqual(expect.objectContaining({ kind: 'spot-forecast', stage: 'impl', forecast: 40, servable: 0, reason: expect.stringContaining('Relay capacity') }));
     slots = 6;
     w.tick(1);
     await tick();
@@ -57,21 +58,25 @@ test(scene + ' · shared relay, independent gate, idle drain and busy protection
     await tick();
     expect(Object.keys(w.registry)).toHaveLength(6);
     expect(w.events().filter(e => e.kind === 'retire')).toHaveLength(0);
-    // The ask expires. Only the three surplus gates drain while implementation stays steady.
+    // The ask expires, but the fresh stage snapshot still reports servable queued work, so demand protects every worker.
     for (let cycle = 0; cycle < 3; cycle++) {
       w.tick(w.deps().policy.fleet.idleMin);
       await tick();
-      expect(Object.keys(w.registry).sort()).toEqual([gates[0]!.host, ...brains.map(b => b.host)].sort());
+      expect(Object.keys(w.registry).sort()).toEqual([
+        'spot-aws-sim-1', 'spot-aws-sim-2', 'spot-aws-sim-3',
+        'spot-aws-sim-4', 'spot-aws-sim-5', 'spot-aws-sim-6',
+      ]);
       expect(w.events().filter(e => e.kind === 'launch')).toHaveLength(6);
     }
-    expect(w.events().filter(e => e.kind === 'retire' && e.stage === 'pregate' && e.servable === 0)).toHaveLength(3);
+    expect(w.events().filter(e => e.kind === 'retire' && e.stage === 'pregate' && e.servable === 0)).toHaveLength(0);
     unreadable = true;
     w.setPressure(true);
     w.tick(1);
     await tick();
-    expect(Object.keys(w.registry).sort()).toEqual([brains[0]!.host, gates[0]!.host].sort());
-    expect(w.events().filter(e => e.kind === 'drain')).toHaveLength(4);
-    expect(w.events()).toContainEqual(expect.objectContaining({ kind: 'retire', stage: 'impl', servable: 0, costUsd: expect.any(Number) }));
+    expect(Object.keys(w.registry).sort()).toEqual(['spot-aws-sim-1', 'spot-aws-sim-5', 'spot-aws-sim-6']);
+    expect(w.events().filter(e => e.kind === 'drain')).toHaveLength(3);
+    // An unreadable demand snapshot protects staged workers; only the idle, unassigned gates drain.
+    expect(w.events().filter(e => e.kind === 'retire' && e.stage === 'impl')).toHaveLength(0);
     await tick();
     expect(w.events().filter(e => e.kind === 'launch')).toHaveLength(6);
     expect(w.events().some(e => e.kind === 'forecast-unreadable')).toBe(true);
@@ -223,5 +228,85 @@ test(scene + ' · r3 M1 sustained autoscale pressure adds one worker above the f
     await w.walk('guardian-spot-workers');
     expect(Object.keys(w.registry)).toHaveLength(before.length + 1);
     expect(w.events().filter(e => e.kind === 'launch')).toHaveLength(before.length + 1);
+  });
+});
+
+test(scene + ' · unknown brain capacity cannot count a busy spot as full', async () => {
+  const placed: Record<string, number> = {};
+  await run({
+    stageSlots: () => ({ stages: { impl: { queueDepth: 3 } } }),
+    relayRoom: async () => ({ slots: 3 }),
+    placedBatches: () => placed,
+    brainHosts: () => { throw new Error('capacity unavailable'); },
+  }, async w => {
+    await w.walk('guardian-spot-workers');
+    const first = w.fleet().workers.find(worker => worker.stage === 'impl');
+    if (!first) throw new Error('expected the initial implementation worker');
+    placed[first.host] = 1;
+    w.tick(1);
+    await w.walk('guardian-spot-workers');
+    expect(w.events().filter(e => e.kind === 'launch' && e.stage === 'impl')).toHaveLength(1);
+  });
+});
+
+test(scene + ' · a partially occupied brain spot does not add demand', async () => {
+  const placed: Record<string, number> = {};
+  await run({
+    stageSlots: () => ({ stages: { impl: { queueDepth: 3 } } }),
+    relayRoom: async () => ({ slots: 3 }),
+    placedBatches: () => placed,
+    brainHosts: () => Object.entries(placed).map(([host, active]) => ({ host, active, capacity: 3, ok: true, why: '' })), // Source: #58393 · graphs/policies/guardian-spot-workers.yaml demand.slots_per_worker: each simulated brain host has 3 work slots.
+  }, async w => {
+    await w.walk('guardian-spot-workers');
+    const first = w.fleet().workers.find(worker => worker.stage === 'impl');
+    if (!first) throw new Error('expected the initial implementation worker');
+    placed[first.host] = 1;
+    w.tick(1);
+    await w.walk('guardian-spot-workers');
+    expect(w.events().filter(e => e.kind === 'launch' && e.stage === 'impl')).toHaveLength(1);
+  });
+});
+
+test(scene + ' · duplicate fleet rows count a full host once', async () => {
+  const placed: Record<string, number> = {};
+  await run({
+    stageSlots: () => ({ stages: { impl: { queueDepth: 3 } } }),
+    relayRoom: async () => ({ slots: 3 }),
+    placedBatches: () => placed,
+    brainHosts: () => Object.entries(placed).map(([host, active]) => ({ host, active, capacity: 3, ok: true, why: '' })), // Source: #58393 · graphs/policies/guardian-spot-workers.yaml demand.slots_per_worker.
+  }, async w => {
+    await w.walk('guardian-spot-workers');
+    const path = join(w.root, 'spot-workers', 'fleet.json');
+    const fleet = JSON.parse(readFileSync(path, 'utf8'));
+    const worker = fleet.workers.find((row: { stage: string }) => row.stage === 'impl');
+    if (!worker) throw new Error('expected the initial implementation worker');
+    placed[worker.host] = 3;
+    fleet.workers.push({ ...worker });
+    writeFileSync(path, JSON.stringify(fleet));
+    await nodeFacts(w.deps());
+    const facts = JSON.parse(readFileSync(join(w.root, 'spot-workers', 'facts.json'), 'utf8'));
+    const plan = facts.demand.plan.find((row: { stage: string }) => row.stage === 'impl');
+    expect(plan.reason).toContain('1 full spots');
+    expect(plan.workers).toBe(2);
+  });
+});
+
+test(scene + ' · a full brain spot adds demand through the real launch path', async () => {
+  let queueDepth = 3;
+  const placed: Record<string, number> = {};
+  await run({
+    stageSlots: () => ({ stages: { impl: { queueDepth } } }),
+    relayRoom: async () => ({ slots: 3 }),
+    placedBatches: () => placed,
+    brainHosts: () => Object.entries(placed).map(([host, active]) => ({ host, active, capacity: 3, ok: true, why: '' })), // Source: #58393 · graphs/policies/guardian-spot-workers.yaml demand.slots_per_worker: each simulated brain host has 3 work slots.
+  }, async w => {
+    await w.walk('guardian-spot-workers');
+    const first = w.fleet().workers.find(worker => worker.stage === 'impl');
+    if (!first) throw new Error('expected the initial implementation worker');
+    placed[first.host] = 3;
+    w.tick(1);
+    await w.walk('guardian-spot-workers');
+    if (w.fleet().workers.filter(worker => worker.stage === 'impl').length <= 1)
+      throw new Error('a full implementation spot did not add demand');
   });
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-9E180BC5-1825-1-PROOF": {
+      "expect": "green",
+      "reason": "Failed host-schedule commands propagate bounded, secret-redacted stderr or stdout diagnostics into the graph-visible failure reason while retaining exit codes and handling silent failures.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

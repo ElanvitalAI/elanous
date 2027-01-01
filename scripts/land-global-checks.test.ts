@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { LAND_GLOBAL_CHECKS, landGlobalChecks, landNextMdGate, runLandGlobalChecksGate, type LandGlobalChecksRun } from './land-global-checks.js';
+import { LAND_GLOBAL_CHECKS, NIGHTLY_RELEASE_TESTS, landGlobalChecks, landNextMdGate, runLandGlobalChecksGate, type LandGlobalChecksRun } from './land-global-checks.js';
 import { TUI_ENTRY_PATH } from '../test/helpers/dashboard-source.js';
 
 const ROOT = join(import.meta.dir, '..');
@@ -51,8 +51,20 @@ test('그래프·플러그인·키트 YAML 은 내장 그림자 단계 래칫을
   expect(landGlobalChecks(['docs/ops/other.yaml', 'src/kit/mail-route/index.ts'])).toEqual([]);
 });
 
+test('a change to what the nightly release reads brings the six tests of the release, here and in the landing train', () => {
+  for (const file of ['scripts/announce-loop/check-node.ts', 'src/release-loop/cut-commit.ts', 'graphs/release-rocket/release-rocket.yaml', 'graphs/policies/release-cadence.yaml', 'src/cli/release-graph-cli.ts']) {
+    const brought = landGlobalChecks([file]);
+    expect(NIGHTLY_RELEASE_TESTS.filter(t => !brought.includes(t))).toEqual([]);
+  }
+  expect(landGlobalChecks(['graphs/release/release-loop.ts', 'src/release-notes.ts', 'scripts/release-loop/docs-node.ts'])).toEqual([]);
+  const suites = Bun.YAML.parse(readFileSync(join(ROOT, 'graphs/policies/land-train-suites.yaml'), 'utf8')) as Array<{ inputs: string[]; tests: string[] }>;
+  const release = suites.filter(s => s.inputs.includes('src/release-loop/**'));
+  expect(release.map(s => s.tests)).toEqual([[...NIGHTLY_RELEASE_TESTS]]);
+  expect(release[0]!.inputs).toEqual(expect.arrayContaining(['scripts/announce-loop/**', 'graphs/release-rocket/**', 'graphs/policies/release-*.yaml']));
+});
+
 test('여러 꼴이 겹치면 표 순서로 한 번씩만 끌어온다', () => {
-  expect(landGlobalChecks(['src/cli/a-cli.ts', 'apps/pwa/a.tsx', 'apps/pwa/b.tsx', 'release/next.md', 'docs/ops/machines.yaml', 'graphs/triggers/a.yaml']))
+  expect(landGlobalChecks(['src/cli/a-cli.ts', 'apps/pwa/a.tsx', 'apps/pwa/b.tsx', 'release/next.md', 'docs/ops/machines.yaml', 'graphs/triggers/a.yaml', 'src/release-loop/a.ts']))
     .toEqual([...new Set(LAND_GLOBAL_CHECKS.map(({ test: file }) => file))]);
 });
 

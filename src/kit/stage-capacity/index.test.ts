@@ -198,8 +198,23 @@ describe('front red', () => {
   test('a stage before the would-be front unmeasured → held (never a guess)', () => {
     const t = foldStageTable(base({ landsPerHour: 7, claimable: null, submitsPerHour: 0 }), 30, policy, NOW);
     expect(t.verdict).toMatchObject({ state: 'held', front: null });
-    expect(t.verdict.unmeasured).toEqual(['supply', 'judge', 'rail-install']);
+    expect(t.verdict.unmeasured).toEqual(['supply', 'judge', 'cheap-check', 'rail-install']);
   });
+});
+
+test('cheap-check oldest wait ignores invalid samples and stays unknown without a valid age', () => {
+  const mixed = foldStageTable(base({ flow: { 'cheap-check': { queue: 3, waits: [-5, NaN, 12, 315] } } }), 30, policy, NOW);
+  expect(mixed.stages.find(s => s.id === 'cheap-check')?.queueAgeMin).toBe(315);
+  const invalid = foldStageTable(base({ flow: { 'cheap-check': { queue: 2, waits: [-1, NaN] } } }), 30, policy, NOW);
+  expect(invalid.stages.find(s => s.id === 'cheap-check')?.queueAgeMin).toBeNull();
+});
+
+test('cheap-check queue distinguishes zero from an unmeasured reading', () => {
+  const empty = foldStageTable(base({ flow: { 'cheap-check': { queue: 0, waits: [] } } }), 30, policy, NOW);
+  const unknown = foldStageTable(base({ flow: {} }), 30, policy, NOW);
+  expect(empty.stages.find(s => s.id === 'cheap-check')).toMatchObject({ queue: 0, queueAgeMin: null, value: null, target: null, red: null });
+  expect(unknown.stages.find(s => s.id === 'cheap-check')).toMatchObject({ queue: null, queueAgeMin: null, value: null, target: null, red: null });
+  expect(unknown.verdict.unmeasured).toContain('cheap-check');
 });
 
 describe('organ KPIs · requests · minutes', () => {

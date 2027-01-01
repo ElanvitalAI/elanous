@@ -30,24 +30,24 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     try {
       const base = join(ctx.universeRoot, 'left'), tmp = join(base, 'tmp'), outside = join(base, 'person'); mkdirSync(tmp, { recursive: true });
-      const policy = { ...loadTestFolderPolicy(), roots: [tmp] };
+      const policy = { ...loadTestFolderPolicy(), roots: [tmp], work_roots: [], sim_roots: [] };
       const deps = (used = '') => ({ now: () => NOW, uid: process.getuid!(), inUse: () => used, freeBytes: () => 0 });
       lay(base, { person: { hours: 90, files: { 'thesis.md': 'mine' } } });
       lay(tmp, {
-        'elanous-test-old': { hours: 5, files: { 'state/a.json': '{}', 'node_modules/p/index.js': '1' } },
-        'elanous-test-local-repo': { hours: 5, files: { '.git/HEAD': 'ref', '.git/config': '[core]' } },
-        'elanous-test-now': { hours: 5, files: { 'a.txt': 'a' } },
-        'elanous-test-held': { hours: 5, files: { 'a.txt': 'a' } },
-        'elanous-test-login': { hours: 5, files: { 'home/.codex/auth.json': '{"t":1}' } },
-        'elanous-test-clone': { hours: 5, files: { 'repo/.git/HEAD': 'ref', 'repo/.git/config': '[remote "origin"]\nurl = https://github.com/x/y' } },
-        'elanous-test-tree': { hours: 5, files: { '.git': `gitdir: ${join(outside, '.git/worktrees/t')}` } },
+        'elanous-test-old': { hours: 7, files: { 'state/a.json': '{}', 'node_modules/p/index.js': '1' } },
+        'elanous-test-local-repo': { hours: 7, files: { '.git/HEAD': 'ref', '.git/config': '[core]' } },
+        'elanous-test-now': { hours: 7, files: { 'a.txt': 'a' } },
+        'elanous-test-held': { hours: 7, files: { 'a.txt': 'a' } },
+        'elanous-test-login': { hours: 7, files: { 'home/.codex/auth.json': '{"t":1}' } },
+        'elanous-test-clone': { hours: 7, files: { 'repo/.git/HEAD': 'ref', 'repo/.git/config': '[remote "origin"]\nurl = https://github.com/x/y' } },
+        'elanous-test-tree': { hours: 7, files: { '.git': `gitdir: ${join(outside, '.git/worktrees/t')}` } },
         'cand-rtw-cand-1': { hours: 300, files: { 'a.txt': 'work with another name' } },
-        'simkit/simkit-20261223010203-77': { hours: 5, files: { 'simkit-receipt.json': '{}', 'universe/big.db': 'x' } },
+        'simkit/simkit-20261223010203-77': { hours: 7, files: { 'simkit-receipt.json': '{}', 'universe/big.db': 'x' } },
       });
       // one file written an hour ago, deep inside; a folder nobody may write to; a link to a person's folder
       utimesSync(join(tmp, 'elanous-test-now/a.txt'), new Date(NOW - HOUR), new Date(NOW - HOUR));
-      symlinkSync(outside, join(tmp, 'elanous-test-old/link')); lutimesSync(join(tmp, 'elanous-test-old/link'), new Date(NOW - 5 * HOUR), new Date(NOW - 5 * HOUR));
-      const old = new Date(NOW - 5 * HOUR); utimesSync(join(tmp, 'elanous-test-old'), old, old);
+      symlinkSync(outside, join(tmp, 'elanous-test-old/link')); lutimesSync(join(tmp, 'elanous-test-old/link'), new Date(NOW - 7 * HOUR), new Date(NOW - 7 * HOUR));
+      const old = new Date(NOW - 7 * HOUR); utimesSync(join(tmp, 'elanous-test-old'), old, old);
       chmodSync(join(tmp, 'elanous-test-old/node_modules/p'), 0o555);
 
       // C1 the list deletes nothing, and says the same as the pass that does
@@ -69,7 +69,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
       // E3 root's processes show their files to root only. Asked as root, one of them works in the folder: it stays. Root not allowed, or a
       // process that does not answer even then: nothing goes, not even a folder no process we can read names.
-      lay(tmp, { 'elanous-test-free': { hours: 5, files: { 'a.txt': 'a' } } });
+      lay(tmp, { 'elanous-test-free': { hours: 7, files: { 'a.txt': 'a' } } });
       const secret = 'sim-value-nobody-may-see', env = `/home/u\nbun\0SIM_API_TOKEN=${secret}\0`; // an environment is read to compare names, never to keep
       const ours = { status: 0, stdout: `${env}\nUNREAD /proc/1\n` };
       const pass = (root: ReturnType<ReadProcesses>) => runTestFolders({ apply: true, policy, stateRoot: join(base, 'isolated') }, { ...deps(), inUse: () => processText(asRoot => asRoot ? root : ours) });
@@ -114,7 +114,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       for (const path of [join(ended, 'tmp/elanous-test-github'), join(ended, 'tmp/other-name/data'), join(ended, 'artifacts/result'), join(live, 'tmp/elanous-test-live/data')]) assert.ok(existsSync(path));
       ctx.recorder.event('tests.body-tmp', { removed: cleaned.removed, kept: cleaned.kept, refused: !!noRead.refused });
 
-      // C3 the tick: shipped off · one named server only · every two hours · then every local or fixed host, never a spot or HQ
+      // C3 the tick: shipped off · one named server only · every two hours · then every rented server, spots too, never a machine of our own or HQ
       const ledger = join(base, 'events.jsonl');
       const meta: Record<string, Record<string, unknown>> = { 'sim-a': { paid: true, paidApproved: true, tags: ['role:gate', 'cloud:aws'] }, 'sim-b': { paid: true, paidApproved: true, tags: ['role:gate', 'cloud:aws'] },
         'sim-local': { tags: ['role:gate'] }, 'sim-spot': { paid: true, paidApproved: true, preemptible: true, tags: ['role:gate', 'cloud:aws', 'market:spot'] } };
@@ -122,19 +122,26 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         actor: { id: `host:${host}`, kind: 'host' as const, mode: 'owner' as const, host, meta: { health: 'healthy', ncpu: 16, ...m } } })));
       const hosts = resolveFacts({ actors: foldWorld(readResourceLedger(ledger), new Date(NOW)).actors, now: new Date(NOW), ledger: null, policy: null }).hosts;
       const root = join(base, 'heal'), file = join(root, 'loop-agents/heal/room.json');
-      const tick = async (test_folders_host: string | null, minutes: number, answer = JSON.stringify({ schema: 'test-folders-answer/1', running: false, started: true, last: { removed: 5794 } })) => {
+      const tick = async (test_folders_host: string | null, minutes: number, answer = JSON.stringify({ schema: 'test-folders-answer/1', running: false, started: true, last: { removed: 5794 } }), standing = hosts) => {
         const asked: string[] = [], shipped = loadRoomPolicy();
-        await roomTick(root, { hosts, ledger, now: () => new Date(NOW + minutes * HOUR / 60), policy: test_folders_host === null ? shipped : { ...shipped, test_folders_host }, hqHost: 'sim-hq', ssh: async (host, script) => {
+        await roomTick(root, { hosts: standing, ledger, now: () => new Date(NOW + minutes * HOUR / 60), policy: test_folders_host === null ? shipped : { ...shipped, test_folders_host }, hqHost: 'sim-hq', ssh: async (host, script) => {
           if (script.includes('--test-folders')) { asked.push(host); return { status: answer ? 0 : 1, stdout: answer, stderr: '', startMs: NOW, endMs: NOW }; }
           return { status: 0, stdout: `FREE ${900 * GB}\nAVAIL ${40 * GB}\nTOTAL ${990 * GB}\nRAM ${64 * GB}\nSWAP 0\n`, stderr: '', startMs: NOW, endMs: NOW }; } });
         return asked.sort();
       };
-      const asked = [await tick(null, 0), await tick('sim-a', 5), await tick('sim-a', 65), await tick('sim-a', 125), await tick('*', 130), await tick('*', 250, '')];
+      const asked = [await tick(null, 0), await tick('sim-a', 5), await tick('sim-a', 65), await tick('sim-a', 125), await tick('*', 130), await tick('*', 250, ''), await tick(' sim-local, sim-spot ', 380)];
       const tests = JSON.parse(readFileSync(file, 'utf8')).tests;
       ctx.recorder.event('tests.tick', { asked, tests });
-      assert.deepEqual(asked, [[], ['sim-a'], [], ['sim-a'], ['sim-b', 'sim-local'], ['sim-a', 'sim-b', 'sim-local']]);
+      assert.deepEqual(asked, [[], ['sim-a'], [], ['sim-a'], ['sim-b', 'sim-spot'], ['sim-a', 'sim-b', 'sim-spot'], ['sim-local', 'sim-spot']]);
       // a server whose install does not know the word yet says so in the record, and the tick goes on
       assert.match(tests['sim-b'].error, /exit 1/u);
+      // a server that ended leaves the record with the next pass, and the lines of the others stand
+      const had = JSON.parse(readFileSync(file, 'utf8')) as { kept?: Record<string, unknown> };
+      writeFileSync(file, JSON.stringify({ ...had, kept: { 'sim-a': { at: new Date(NOW).toISOString() }, 'sim-spot': { at: new Date(NOW).toISOString() } } }));
+      await tick('', 385, undefined, hosts.filter(h => h.host !== 'sim-spot'));
+      const stands = JSON.parse(readFileSync(file, 'utf8')) as { tests: Record<string, unknown>; kept: Record<string, unknown> };
+      assert.deepEqual([Object.keys(stands.tests).sort(), Object.keys(stands.kept)], [['sim-a', 'sim-b', 'sim-local'], ['sim-a']]);
+      assert.deepEqual(stands.tests['sim-b'], tests['sim-b']);
       return { ok: true };
     } catch (error) { return simWorldFailure(error instanceof Error ? error.stack ?? error.message : String(error)); }
   },

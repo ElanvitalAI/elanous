@@ -10,9 +10,10 @@ import { diagnoseBottleneck } from '../../cli/op-elan-bottleneck-doctor.js';
 import { evalSignal, foldTable, frontRed, minutesLine } from '../pipeline-council/index.js';
 import { loadCouncil } from '../pipeline-council/node.js';
 import { MINUTE, type Facts } from './index.js';
-import { brain, loadDoctor, observe, reviewHealth } from './live.js';
+import { ADDRESS, brain, livePorts, liveReceiver, loadDoctor, observe, reviewHealth, writeTcLeverRow } from './live.js';
 import { brain as routeBrain } from './live-brain.js';
 import { loadDoctor as loadPolicy } from './live-policy.js';
+import { ADDRESS as portsAddress, livePorts as portsLivePorts, liveReceiver as portsLiveReceiver, writeTcLeverRow as portsWriteTcLeverRow } from './live-ports.js';
 
 const config = loadDoctor();
 // The production budgets live in cos-capacity.yaml. A pending fixture only needs one timer turn.
@@ -380,4 +381,13 @@ test('stale land refusal episodes follow their own counts, including missing evi
     await measure(1);
     expect(events).toEqual([cause_key]);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('HOT-FILE-SPLIT-LIVE-176200: live-ports.ts is split from live.ts with re-exports and no back-edge', () => {
+  expect(ADDRESS).toBe(portsAddress);
+  expect(livePorts).toBe(portsLivePorts);
+  expect(liveReceiver).toBe(portsLiveReceiver);
+  expect(writeTcLeverRow).toBe(portsWriteTcLeverRow);
+  const portsSource = readFileSync(join(import.meta.dir, 'live-ports.ts'), 'utf8');
+  expect(portsSource).not.toMatch(/from\s+['"]\.\/live\.(?:js|ts)['"]/);
 });

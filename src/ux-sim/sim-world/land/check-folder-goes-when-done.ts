@@ -132,7 +132,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       );
 
       // C2: checks that were cut off left their folder. The regular cleaner reads the commits that were written beside the checkout.
-      const NOW = Date.parse("2026-12-25T12:00:00Z"), policy = { ...loadTestFolderPolicy(), roots: [scratchRoot] };
+      const NOW = Date.parse("2026-12-25T12:00:00Z"), policy = { ...loadTestFolderPolicy(), roots: [scratchRoot], work_roots: [], sim_roots: [] };
       const quiet = new Date(NOW - (policy.idle_hours + 1) * 3_600_000); // not-policy: an hour in ms
       const id = ["-c", "user.name=SimKit", "-c", "user.email=simkit@example.invalid"];
       writeFileSync(join(mirror, "public.pem"), "a file of the commit");

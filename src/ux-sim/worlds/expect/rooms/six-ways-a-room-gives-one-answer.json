@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"rooms/SIX-WAYS-A-ROOM-GIVES-ONE-ANSWER":{"expect":"green","reason":"A room synthesis preserves the three bot answers and falls back on failure or stop.","greenSince":"2026-12-30"}}}

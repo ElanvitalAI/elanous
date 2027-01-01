@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { exerciseParallels } from '../ux-sim/sim-world/land/win-test-host-parallels-register.js';
 import { pickTarget, runnerPolicy, x64Sensitive } from './win-receipt-runner.js';
-import { baseSnapshot, prlVmLock, prlVmLockScript, type CarrierSh } from './win-scenario-prlctl-transport.js';
+import { baseSnapshot, prlVmLock, prlVmLockScript, releasePrlVmLock, type CarrierSh } from './win-scenario-prlctl-transport.js';
 
 const host = (name: string, tags: string[]) => ({ host: name, tags, roles: [], hq: false, paid: false, paidApproved: false, health: 'healthy' as const });
 
@@ -81,6 +81,7 @@ carrierTest('prlVmLock: carrier-side atomic lock keyed by VM UUID · owner token
     // release only with our token: a foreign owner file survives a stale unlock
     const dir = join(home, '.eln-prl-locks', uuid);
     writeFileSync(join(dir, 'owner'), 'someone-else');
+    expect(releasePrlVmLock(sh, { id: uuid, token: '11111111-1111-4111-8111-111111111111', dir: '.eln-prl-locks' })).toBe(false);
     if ('unlock' in a) a.unlock();
     expect(existsSync(dir)).toBe(true);
     // fail-closed: a stale lock (older than ttl) is reported, never moved or deleted

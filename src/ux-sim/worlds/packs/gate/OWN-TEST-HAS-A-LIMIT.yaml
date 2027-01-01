@@ -1,0 +1,5 @@
+schema: 1
+world: gate
+scenarios:
+  - id: OWN-TEST-HAS-A-LIMIT
+    module: src/ux-sim/sim-world/gate/OWN-TEST-HAS-A-LIMIT.ts

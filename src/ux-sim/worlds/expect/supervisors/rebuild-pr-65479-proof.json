@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-65479-PROOF": {
+      "expect": "green",
+      "greenSince": "REBUILD-PR-65479-PROOF",
+      "reason": "Exercises the landed phone watch and stop scene; it does not establish coverage of the unavailable source PR's remaining boundaries."
+    }
+  }
+}

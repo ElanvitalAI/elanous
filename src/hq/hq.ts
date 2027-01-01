@@ -11,6 +11,8 @@ import { debug } from '../debug/log.js';
 import { DEFAULT_NEXUS_HTTP_PORT } from '../nexus/default-port.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
+import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { partialPromotionStatePath, fullPromotionApprovalPath, writePartialPromotionScope } from '../federation/up-partial-scope.js';
 import { arbiterTransferEvents } from './transfer-events.js';
 import type { HqTransferEvents } from './transfer-events.contract.js';
 import { hqWriteFrozen } from './write-freeze.js';
@@ -29,7 +31,7 @@ import type { HqServiceController, HqServiceReconcileResult } from './transfer.j
 const transfer = () => require('./transfer.js') as typeof import('./transfer.js');
 import {
   DEFAULT_TTL_SECONDS, LOCAL_LEASE_CACHE_SECONDS, decideAcquire, decideArbiterCheck, decideFence, decideRelease, decideRenew, defaultSshRunner,
-  fileLeaseStore, leaseExpired, parseLease, probeReachable, recordView, serializeLease, serializeLocalLeaseCache, sshLeaseStore, sshReachable, localShellRunner,
+  fileLeaseStore, leaseExpired, leaseReadScript, parseLease, parseLeaseSnapshot, probeReachable, recordView, serializeLease, serializeLocalLeaseCache, sshLeaseStore, sshReachable, localShellRunner,
   type HostProbe, type LeaseRecord, type LeaseStore, type LocalHqState, type SshRunner,
 } from './lease.js';
 
@@ -128,6 +130,34 @@ export function registerHqMovePlanCommand(hqCmd: Command): void {
         if (!result.ok) process.exitCode = 1;
       } catch (error) { console.error(`hq move: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; }
     });
+  hqCmd.command('move-handback').description('본부 복귀 그래프(graphs/hq/move-handback.yaml) — 노드별 영수 · 실패마다 부검·결정 간선 · 기본 --dry-run')
+    .requiredOption('--input <file>', '실행 입력 JSON(input · commands · 운영 값은 seat-state 에)')
+    .option('--dry-run', '읽기만 · 바꾸는 노드는 «할 일» 영수 (기본)')
+    .option('--apply', '실제 복귀(👑 카드 노드가 서명을 기다린다)')
+    .option('--resume <runId>', '중단된 실행 재개')
+    .option('--from-node <nodeId>', '--resume 과 함께: 이 노드부터 다시')
+    .option('--runs-root <dir>', '영수·런 상태 폴더 (기본 <instance>/hq-move-runs/handback)')
+    .option('--json', 'JSON 출력')
+    .action(async (opts: { input: string; dryRun?: boolean; apply?: boolean; resume?: string; fromNode?: string; runsRoot?: string; json?: boolean }) => {
+      try {
+        if (opts.dryRun && opts.apply) throw new Error('--dry-run cannot be combined with --apply');
+        const { runHqHandbackGraph, formatHandbackResult } = await import('./move-handback.js');
+        const { loadHandbackRunFile, liveHandbackPorts } = await import('./move-handback-live.js');
+        const { effectiveInstanceRoot } = await import('../instance/resolve.js');
+        const file = loadHandbackRunFile(opts.input);
+        const result = await runHqHandbackGraph({
+          input: file.input,
+          ports: liveHandbackPorts(file),
+          runsRoot: opts.runsRoot ?? join(effectiveInstanceRoot(), 'hq-move-runs', 'handback'),
+          dryRun: !opts.apply,
+          ...(opts.resume ? { resumeRunId: opts.resume } : {}),
+          ...(opts.fromNode ? { fromNodeId: opts.fromNode } : {}),
+        });
+        if (opts.json) await writeStdoutJson(`${JSON.stringify(result)}\n`);
+        else console.log(formatHandbackResult(result));
+        if (!result.ok && result.terminal !== 'stayed') process.exitCode = 1;
+      } catch (error) { console.error(`hq move-handback: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1; }
+    });
   hqCmd.command('maint-event').description('hq.unhealthy 이벤트 기반 HQ 이사→정비→복귀 그래프 실행 (기본 --dry-run · 사람 명령 0 · 점검표 영수)')
     .option('--from-trigger', 'trigger-events.jsonl 의 최신 hq.unhealthy 이벤트를 읽어 실행')
     .option('--state-root <dir>', '상태 루트 경로 (기본 ELANOUS_GRAPH_CONTEXT 또는 인스턴스 루트)')
@@ -197,6 +227,8 @@ export interface HqDeps {
   promote?: (host: string, apply: boolean) => PromoteResult;
   /** Host-local «partial promotion attempted for generation N» markers (default ~/.elanous-hq). */
   promotionMarkerDir?: string;
+  /** Federation state universe (the same root used by federation up). */
+  stateRoot?: string;
   /** Inject dated host observations for a deterministic arbiter drill. Production probes each host. */
   priorityObservations?: (now: number) => Partial<Record<HqPriorityHost, HqHostObservation>>;
   /** HQ-LEASE-DRIVES-SERVICES: optional launchd service controller driven by lease acquire/release/heartbeat. */
@@ -518,8 +550,18 @@ export function hqHeartbeat(deps: HqDeps = {}) {
       writeLocal(r.localPath, { holder: r.me, generation: renewed.record.generation, confirmedAt: r.now(), ttlSeconds: renewed.record.ttlSeconds });
       if (record.renewedAt !== 0 && !leaseExpired(renewed.record, r.now())) writeHeartbeatCache(r, renewed.record);
       observe(r, 'hq.lease', 'renewed', { generation: renewed.record.generation });
+      const stateRoot = deps.stateRoot ?? effectiveInstanceRoot();
+      // A handback to the former holder supersedes only the identified older switch.
+      if (!renewed.record.promotedFrom) {
+        try {
+          const path = partialPromotionStatePath(stateRoot);
+          const scope = JSON.parse(readFileSync(path, 'utf8'));
+          if (scope.active === true && scope.formerPrimaryHost === r.me && Number.isSafeInteger(scope.generation) && scope.generation < renewed.record.generation) rmSync(path);
+        } catch { /* missing or damaged scope remains fail-closed */ }
+      }
       const partial = renewed.record.promotedFrom ? emergencyPartialPromotion(r, deps, renewed.record.promotedFrom, renewed.record.generation) : undefined;
-      const services = reconcileServices(renewed.record, read.now);
+      // Never start lease services when the partial runbook could not establish its safety scope.
+      const services = partial && !partial.ok ? undefined : reconcileServices(renewed.record, read.now);
       return { outcome: 'renewed' as const, generation: renewed.record.generation, ...(partial ? { partialPromotion: partial } : {}), ...(services ? { services } : {}) };
     }
     const services = reconcileServices(null, read.now);
@@ -628,6 +670,15 @@ function emergencyPartialPromotion(r: Resolved, deps: HqDeps, from: string, gene
   catch (error) { return { ok: false, skipped: `marker unavailable: ${String(error).slice(0, 120)}` }; }
   let failed: string | undefined;
   try {
+    const stateRoot = deps.stateRoot ?? effectiveInstanceRoot();
+    // An approval for an older switch must not authorize this one, including legacy approvals without a generation.
+    rmSync(fullPromotionApprovalPath(stateRoot), { force: true });
+    writePartialPromotionScope(stateRoot, { formerPrimaryHost: from, generation });
+  } catch (error) {
+    failed = `partial promotion scope unavailable: ${String(error)}`;
+  }
+  try {
+    if (failed !== undefined) throw new Error(failed);
     const result = (deps.promote ?? ((host: string, apply: boolean) => promote().promoteHq(host, apply, promote().localPromoteRunner(), { maxMirrorAgeSeconds: promote().mirrorAgeLimits((deps.config ?? getUserConfig().hq ?? {}).mirrorMaxAgeSeconds).emergency })))(r.me, true);
     if (!result.ok) failed = result.lines.filter((line) => line.status === 'failed').map((line) => `${line.step}: ${line.measurement}`).join(' · ') || 'runbook returned ok=false';
     else try { writeFileSync(marker, `${r.now()} promoted from=${from} ${result.lines.find((line) => line.step.startsWith('②'))?.measurement ?? ''}\n`, { mode: 0o600 }); } catch { /* the attempt marker already blocks a retry */ }
@@ -645,36 +696,90 @@ function emergencyPartialPromotion(r: Resolved, deps: HqDeps, from: string, gene
 
 /** Standby's own generation, asked over ssh (rule ③ when the arbiter is down). */
 function standbyGeneration(r: Resolved): number | undefined {
-  const res = r.ssh(r.standby, 'cat "$HOME/.elanous/hq/local.json" 2>/dev/null || true');
-  try { const g = (JSON.parse(res.stdout || '{}') as LocalHqState).generation; return typeof g === 'number' ? g : undefined; } catch { return undefined; }
+  return standbyGenerationOf(r.ssh(r.standby, STANDBY_STATE_SCRIPT).stdout);
+}
+const STANDBY_STATE_SCRIPT = 'cat "$HOME/.elanous/hq/local.json" 2>/dev/null || true';
+function standbyGenerationOf(stdout: string): number | undefined {
+  try { const g = (JSON.parse(stdout || '{}') as LocalHqState).generation; return typeof g === 'number' ? g : undefined; } catch { return undefined; }
 }
 
-export function hqFenceDecision(role: HqFenceRole, deps: HqDeps = {}): ReturnType<typeof decideFence> {
-  const r = resolve(deps);
-  const stateRoot = deps.localPath ? dirname(dirname(deps.localPath)) : elanousStateRoot();
-  if (hqWriteFrozen(stateRoot) || hqWriteFrozen(dirname(dirname(r.localPath)))) {
+export type FenceDecision = ReturnType<typeof decideFence>;
+/** What was read, once: the arbiter's record and, when that could not be read, the standby. `askedAt` = this host's clock before the question. */
+export interface FenceReading { readonly askedAt: number; readonly record: LeaseRecord | null | 'unreachable'; readonly standby?: { readonly up: boolean; readonly generation?: number } }
+
+/** HQ-QUESTION-DOES-NOT-HOLD: in the server synchronous callers read the answer the server keeps (fence-answer.ts) and never start ssh. */
+let fenceMemory: ((role: HqFenceRole) => FenceDecision) | null = null;
+export function useFenceMemory(answer: (role: HqFenceRole) => FenceDecision): () => void {
+  fenceMemory = answer;
+  return () => { if (fenceMemory === answer) fenceMemory = null; };
+}
+
+const frozen = (r: Resolved, deps: HqDeps): boolean => hqWriteFrozen(deps.localPath ? dirname(dirname(deps.localPath)) : elanousStateRoot()) || hqWriteFrozen(dirname(dirname(r.localPath)));
+
+/** The rule applied to a reading, with this moment's clock, local state and write freeze. `null` = there is no answer that may still be used. */
+export const judgeFence = (role: HqFenceRole, reading: FenceReading | null, deps: HqDeps = {}, seen?: { waitedMs: number }): FenceDecision => judge(resolve(deps), role, reading, deps, seen);
+function judge(r: Resolved, role: HqFenceRole, reading: FenceReading | null, deps: HqDeps, seen?: { waitedMs: number }): FenceDecision {
+  const asked = seen ? { ...seen, ...(reading ? { answerAgeSec: r.now() - reading.askedAt } : {}) } : {};
+  if (frozen(r, deps)) {
     dropHeartbeatCache(r);
     const reason = 'write-freeze' as const;
-    observe(r, 'hq.fence', 'skipped', { role, reason });
+    observe(r, 'hq.fence', 'skipped', { role, reason, ...asked });
     return { run: false, reason };
   }
-  const local = readLocal(r.localPath);
-  let record: LeaseRecord | null | 'unreachable';
-  try { record = parseLease(r.store.read().raw); } catch { record = 'unreachable'; }
-  if (record !== 'unreachable') noteSeen(r, record);
-  const seenGeneration = readSeenGeneration(r.seenPath);
-  const standbyUp = record === 'unreachable' && local.holder === r.me && r.standby !== '' ? sshReachable(r.standby, r.ssh) : undefined;
+  if (!reading) {
+    observe(r, 'hq.fence', 'skipped', { role, reason: 'no-answer', ...asked });
+    return { run: false, reason: 'no-answer' };
+  }
+  const { record, standby } = reading, seenGeneration = readSeenGeneration(r.seenPath);
   const decided = decideFence({
-    me: r.me, now: r.now(), local, record,
-    ...(standbyUp !== undefined ? { standbyReachable: standbyUp } : {}),
-    ...(standbyUp ? { standbyGeneration: standbyGeneration(r) } : {}),
+    me: r.me, now: r.now(), local: readLocal(r.localPath), record,
+    ...(standby ? { standbyReachable: standby.up, ...(standby.up ? { standbyGeneration: standby.generation } : {}) } : {}),
     failOpen: role !== 'ledger-cli' && r.failOpen.has(role),
     ...(seenGeneration !== null ? { seenGeneration } : {}),
   });
   // FENCE-LIGHT: any CLI «do not run» on this host retires a lingering fast-path hint at once.
   if (!decided.run) dropHeartbeatCache(r);
-  if (decided.run && record !== 'unreachable' && record) writeLocal(r.localPath, { holder: r.me, generation: record.generation, confirmedAt: r.now(), ttlSeconds: record.ttlSeconds });
-  observe(r, 'hq.fence', decided.run ? 'allowed' : 'skipped', { role, reason: decided.reason, holder: decided.holder, generation: decided.generation });
+  observe(r, 'hq.fence', decided.run ? 'allowed' : 'skipped', { role, reason: decided.reason, holder: decided.holder, generation: decided.generation, ...asked });
+  return decided;
+}
+
+/** What a reading leaves on this host, once: the highest generation seen, and the holder's own confirmation from the time given. */
+function noteReading(r: Resolved, record: FenceReading['record'], run: boolean, confirmedAt: number): void {
+  if (record !== 'unreachable') noteSeen(r, record);
+  if (run && record !== 'unreachable' && record) writeLocal(r.localPath, { holder: r.me, generation: record.generation, confirmedAt, ttlSeconds: record.ttlSeconds });
+}
+
+/** The question itself, for a reader that does not hold the process (fence-answer.ts). */
+export function fenceQuestion(deps: HqDeps = {}) {
+  const r = resolve(deps);
+  return {
+    now: r.now, arbiter: r.arbiter, arbiterScript: leaseReadScript(),
+    parse: (a: { status: number | null; stdout: string }): FenceReading['record'] => { if (a.status !== 0) return 'unreachable'; try { return parseLease(parseLeaseSnapshot(r.arbiter, a.stdout).raw); } catch { return 'unreachable'; } },
+    /** A «this host holds it» ends with the lease it was read from, and when this host has written down another holder since. */
+    stillStands: (record: FenceReading['record']): boolean => { if (record === 'unreachable' || record?.holder !== r.me) return true;
+      const local = readLocal(r.localPath); return r.now() < record.renewedAt + record.ttlSeconds && (local.holder === undefined || local.holder === r.me); },
+    /** Only the holder asks the standby, as before. */
+    standby: readLocal(r.localPath).holder === r.me && r.standby !== '' ? r.standby : null, standbyScript: STANDBY_STATE_SCRIPT, generation: standbyGenerationOf,
+    arrived(reading: FenceReading, ms: number): void {
+      const { record } = reading, local = readLocal(r.localPath), decided = record === 'unreachable' ? null : decideFence({ me: r.me, now: r.now(), local, record });
+      // The local file may be newer than this answer (a heartbeat meanwhile): never set its confirmation back.
+      if (!frozen(r, deps)) noteReading(r, record, !!decided?.run && !(local.holder === r.me && (local.confirmedAt ?? 0) > reading.askedAt), reading.askedAt);
+      observe(r, 'hq.fence', 'asked', { ms, arbiter: record === 'unreachable' ? 'unreachable' : 'read', ...(reading.standby ? { standbyUp: reading.standby.up } : {}) });
+    },
+  };
+}
+
+export function hqFenceDecision(role: HqFenceRole, deps: HqDeps = {}): FenceDecision {
+  if (fenceMemory && !Object.keys(deps).length) return fenceMemory(role);
+  const r = resolve(deps);
+  if (frozen(r, deps)) return judge(r, role, null, deps);
+  const local = readLocal(r.localPath), askedAt = r.now();
+  let record: FenceReading['record'];
+  try { record = parseLease(r.store.read().raw); } catch { record = 'unreachable'; }
+  if (record !== 'unreachable') noteSeen(r, record);
+  const up = record === 'unreachable' && local.holder === r.me && r.standby !== '' ? sshReachable(r.standby, r.ssh) : undefined;
+  const decided = judge(r, role, { askedAt, record, ...(up !== undefined ? { standby: { up, ...(up ? { generation: standbyGeneration(r) } : {}) } } : {}) }, deps);
+  noteReading(r, record, decided.run, r.now());
   return decided;
 }
 

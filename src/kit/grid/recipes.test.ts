@@ -1,10 +1,10 @@
 import { expect, test } from 'bun:test';
 import { envelopeFromRecipe, listGridRecipes, makeRecipeChunk, readGridRecipe } from './recipes.js';
 
-const EXPECTED_RECIPES = ['authoring', 'green', 'implementation', 'research', 'review', 'triage'];
+const EXPECTED_RECIPES = ['authoring', 'facts', 'green', 'implementation', 'research', 'review', 'triage'];
 const TRIAGE_ORDER = ['leave out', 'measure', 'land', 'close', 'repair', 'left'] as const;
 
-test('all six grid recipes exist, validate, and define pass criteria', () => {
+test('all grid recipes exist, validate, and define pass criteria', () => {
   expect(listGridRecipes()).toEqual(EXPECTED_RECIPES);
   for (const name of EXPECTED_RECIPES) {
     const recipe = readGridRecipe(name);

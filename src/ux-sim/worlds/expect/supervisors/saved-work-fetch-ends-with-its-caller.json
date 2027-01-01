@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SAVED-WORK-FETCH-ENDS-WITH-ITS-CALLER": {
+      "expect": "green",
+      "greenSince": "SAVED-WORK-FETCH-ENDS-WITH-ITS-CALLER",
+      "reason": "A slow git daemon transfers a partial object pack; caller death stops the observed git process tree including detached descendants, preserves both prior saves, and retry restores the complete new work."
+    }
+  }
+}

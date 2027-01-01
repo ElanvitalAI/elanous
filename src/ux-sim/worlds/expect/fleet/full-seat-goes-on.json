@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FULL-SEAT-GOES-ON": {
+      "expect": "green",
+      "reason": "FULL-SEAT-GOES-ON: a spot's turn on a full brain is answered by the next open subscription of its key; brains outside the key do not count as tried.",
+      "greenSince": "2026-12-28T11:40:00.000Z"
+    }
+  }
+}

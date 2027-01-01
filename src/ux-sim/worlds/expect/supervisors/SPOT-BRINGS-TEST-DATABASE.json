@@ -1,0 +1,1 @@
+{"schema": 1, "entries": {"supervisors/SPOT-BRINGS-TEST-DATABASE": {"expect": "green", "greenSince": "2026-12-30", "reason": "A new rented server takes the PostgreSQL image for database tests from the private bucket; a missing, cut, changed or refused one is written down and the server starts all the same"}}}

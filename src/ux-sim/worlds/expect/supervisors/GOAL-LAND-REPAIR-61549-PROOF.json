@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61549-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Harvest preserves sanitized death details and bounded cut reasons together."
+    }
+  }
+}

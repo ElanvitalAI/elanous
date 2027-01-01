@@ -55,7 +55,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     let pageClosed = false;
     try {
-      const steps = page.doc.querySelector<HTMLDetailsElement>('[data-elanous-steps-capsule]');
+      const steps = page.doc.querySelector<HTMLDetailsElement>('[data-elanous-turn-work]');
       const diff = page.doc.querySelector('[data-elanous-block-kind="tool_diff"]');
       const summary = diff?.querySelector('button');
       const image = page.doc.querySelector<HTMLImageElement>('[data-elanous-image-gallery] img');

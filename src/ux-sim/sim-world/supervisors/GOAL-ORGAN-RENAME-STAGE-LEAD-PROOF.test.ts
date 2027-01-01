@@ -66,7 +66,7 @@ for (const address of [legacy, lead]) {
       const now = new Date('2026-12-17T05:00:00Z');
       const home = agentHome(root, 'judge-butler');
       mkdirSync(home, { recursive: true });
-      writeFileSync(join(home, 'last-tick.json'), JSON.stringify({ queue: [{ cell: 'EV-1', lane: 'evidence', reason: 'missing' }] }));
+      writeFileSync(join(home, 'last-tick.json'), JSON.stringify({ at: now.toISOString(), queue: [{ cell: 'EV-1', lane: 'evidence', reason: 'missing' }] }));
       const file = prescriptionsPath(root, 'tc');
       const id = 'tc:stage-jam:judge:judge-queue-jam@2026-12-17T04:10:00.000Z';
       appendRx(file, [rxRow({ id, actor: address, elan: 'TC', kpi: 'judge_queue_median_wait', symptom: 'jam', door: 'judge',

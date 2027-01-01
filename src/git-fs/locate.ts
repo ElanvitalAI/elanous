@@ -9,7 +9,7 @@
 // elsewhere.
 
 import { existsSync, statSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, join, resolve, isAbsolute } from 'node:path';
+import { delimiter, dirname, join, resolve, isAbsolute } from 'node:path';
 
 export interface LocatedGit {
   /** The directory the caller started from (abs). */
@@ -35,6 +35,11 @@ export interface LocatedGit {
  *  expected to cache — this does not memoize. */
 export function findGitDir(start: string): LocatedGit | null {
   let cur = resolve(start);
+  const ceilings = new Set<string>();
+  for (const entry of (process.env.GIT_CEILING_DIRECTORIES ?? '').split(delimiter)) {
+    if (!isAbsolute(entry)) continue;
+    try { ceilings.add(realpathSync(entry)); } catch { /* Git ignores invalid ceiling paths. */ }
+  }
   // Cap the walk at 40 levels so a pathological symlink loop / very
   // long path doesn't hang. 40 > any realistic project depth.
   for (let i = 0; i < 40; i++) {
@@ -77,6 +82,8 @@ export function findGitDir(start: string): LocatedGit | null {
     }
     const parent = dirname(cur);
     if (parent === cur) return null;
+    // Git checks the starting directory but never ascends into a ceiling.
+    try { if (ceilings.has(realpathSync(parent))) return null; } catch { /* Keep walking on inaccessible paths. */ }
     cur = parent;
   }
   return null;

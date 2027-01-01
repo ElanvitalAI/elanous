@@ -128,6 +128,13 @@ run_concurrency:
   # an older cap-deferred window coalesces); within a pass the reserve's graphs go first, then the oldest last launch.
   start_rate:
     window_sec: 60
+    # LAUNCH-BURST-SPACED: 22 boots in 13 s on 12-22. Share the gap across all lanes and --only.
+    # Leave the tail of a minute for bookkeeping. Excess starts stay due for the next pass.
+    # 2 s since 01-01: at 3 s a pass had 18 starts, and 32 to 82 loops a pass were put off for that reason alone. Any 13 s now hold 7 starts.
+    spacing_sec: 2
+    pace_until_sec: 54
+    # Recover a spawn whose owner died while holding the shared start clock.
+    start_lease_sec: 30
     # SUPERVISOR-RESERVE-RESHAPE (OP 12-11): 14 = reserve 8 ⊕ ordinary 6. The replay at 12 (ordinary 4) deferred fleet-conductor 4–8
     # ticks; at 14 it is never pushed. +2 bun boots a minute ≈ +0.05 core (≈1.5 CPU-s a boot) — the load shed (load1/core > 3 → 6)
     # stays the brake. Was 12 (TRIGGER-LAUNCH-CAP 12-11 08:59 · 30 starts/60 s at load1 52).
@@ -196,9 +203,9 @@ run_concurrency:
       subgroups:
         GUARDIAN:
           market: [cron-backtest-*, cron-buzz-*, cron-collect-market-*, cron-dart-*, cron-market-*, cron-oos-*, cron-price-guard-*, cron-regime-*, cron-weekly-alpha-*, cron-x-breaking-*]
-          backup: [cron-hq-survival-*, hq-backup-*, hq-standby*, hq-golden-*, cron-elanous-backup-*, cron-verify-restore-*, cron-cloud-golden-*, cron-image-bake-*, cron-hq-retire-*]
+          backup: [cron-hq-survival-*, hq-backup-*, hq-standby*, hq-restore-*, hq-golden-*, cron-elanous-backup-*, cron-verify-restore-*, cron-cloud-golden-*, cron-image-bake-*, cron-hq-retire-*]
           capacity: [guardian-*, kpi-capacity-*, spot-*, stage-slots, vm-roster, hand-*, res-patrol, res-planner, brain-supply, codex-mirror, auth-*]
-          repo: [cron-contract-*, cron-doc-map-*, cron-nightly-docops-*, cron-red-sweep-*, cron-repo-audit-*, cron-self-repair-*, cron-harness-queue-*, cron-publish-*, plugin-scout, browser-*, pregate-*]
+          repo: [cron-contract-*, cron-doc-map-*, cron-nightly-docops-*, cron-red-sweep-*, cron-repo-audit-*, cron-self-repair-*, cron-harness-queue-*, cron-publish-*, plugin-scout, browser-*, pregate-*, ios-build-check, mac-helper-check]
           hygiene: [cron-tmp-gc-*, cron-wt-*, repo-pack-*, cron-mirror-*, cron-elanous-*-mirror-*, gh-mirror, latest-refresh, cron-feed-sync-*, cron-memory-*, resource-ledger-*, receipt-ledger-*, ops-script-*]
   # TWO-TIER-CLOCK-REFLEX-THINK (대표 12-09 19:2x «전달과 반응을 다르게 · 클록을 2단계로» · seat-state/OP/TWO-TIER-CLOCK-1209.md):
   # every loop had ONE heavy tick competing for hq_max, so cheap deterministic sensors (the stage-slot allocator · the org-change
@@ -254,10 +261,9 @@ run_timeout:
     # LATEST-REFRESH-STARVED-WAIVER-HELD: the generic 65 min cron deadline excluded this member as a batch.
     # Allow the Git governor’s 180 s fetch + 200 s retry and overhead within the train’s 600 s resolve bound.
     latest-refresh: 600
-    # AUDIT-OWN-SLOT: these four take turns in one slot (tick-spawn.yaml stage_shares.meter). A run that holds it past 5 min is stopped and its next
-    # window measures again, so one slow reading never keeps the others old. Slowest of the last 40 runs on 12-23: 167, 248, 106 and 304 s.
+    # AUDIT-OWN-SLOT: these three take turns in one slot (tick-spawn.yaml stage_shares.meter). A run that holds it past 5 min is stopped and its next
+    # window measures again, so one slow reading never keeps the others old. Slowest of the last 40 runs on 12-23: 167, 106 and 304 s.
     stage-meter: 300
-    four-hour-clear-sweep: 300
     flow-council: 300
     fed-observe: 330   # it ends itself at about 300 s and then writes what it has
   # A first-attempt launch later than this after its window is shown «late» in the watchers roll-up (tick beat 60 s + one miss).
@@ -299,6 +305,14 @@ row_isolate:
   release_after: 3
   # An own-process pass still alive past this is stopped (exact pid ⊕ start · process group); the next full pass starts a new one.
   child_timeout_sec: 300
+  # A set-apart row that could not start its process for this long says so once, with the reason (01-01: 15 minutes, and nobody was told).
+  no_turn_min: 5
+  # Every other due row that was put off says so after this many of its own periods, and not before no_turn_min. One letter an hour names them all
+  # (01-01 11:11: 23 fast-lane rows had no start for an hour, and the letter about late loops was open since days and said nothing new).
+  no_turn_periods: 3
+  # Every refused row goes first in the next pass. Rows these agents answer for (they land and install) may then also run beside full
+  # ordinary seats, one row at a time.
+  extra_seat_for: [train-manager, release-rocket]
 # Post-install verification on macOS. Inspect jobs configured for the installing user and system-wide jobs.
 install_verification:
   launchd_home_directories: [Library/LaunchAgents]
@@ -317,11 +331,11 @@ memo:
   ignore_fields: [at, runId, window, durationMs, ageMs, startedAt, endedAt, pid]
   # guardian-spot-watch and spot-checkpoint look at machines a cloud can take back: ten calm rounds say nothing about the next minute. On 12-23
   # the 15:34 and 15:36 KST windows of the watch were left out because two rounds in a row had read the same.
-  # The other watches of what happens outside a loop, for the same reason. Left out on 12-23 from 10:00 to 15:51 KST (left out / run): state of main
-  # 22/24 · mirror age 6/5 · machine list against the cloud 5/64 · health of operations 2/5 · standby HQ 1/34. The backup-ready check (33/34) is not
+  # The other watches of what happens outside a loop, for the same reason. Left out on 12-23 from 10:00 to 15:51 KST (left out / run):
+  # mirror age 6/5 · machine list against the cloud 5/64 · health of operations 2/5 · standby HQ 1/34. The backup-ready check (33/34) is not
   # here: it shares the one urgent slot with the spot watch, and ten minutes more lose nothing.
   # Bypasses include event predicates, manual fires, retries, explicit wake signals, and graph mtime or pinned path changes.
-  exempt: ['director-catch-watch', 'guardian-spot-watch', 'spot-checkpoint', 'four-hour-clear-sweep', 'host-registry-reconcile', 'hq-standby', 'cron-mirror-freshness-watch-*', 'cron-ops-health-check-*', 'cron-loop-guardian-deadman*', 'hq-unhealthy*', 'rail', 'rail-on-condition', 'rail-watch', 'rail-canary-agent', '*release*cut*', 'cut-*', 'outcome-cut-*', 'silence-watch-agent', 'watchers-check-agent']
+  exempt: ['director-catch-watch', 'guardian-spot-watch', 'spot-checkpoint', 'host-registry-reconcile', 'hq-standby', 'cron-mirror-freshness-watch-*', 'cron-ops-health-check-*', 'cron-loop-guardian-deadman*', 'hq-unhealthy*', 'rail', 'rail-on-condition', 'rail-watch', 'rail-canary-agent', '*release*cut*', 'cut-*', 'outcome-cut-*', 'silence-watch-agent', 'watchers-check-agent']
 # LAND-TICK-FAIL-REASON-VISIBLE: a failed tick says why in ONE line — exit code ⊕ the child's last stderr line, secrets masked.
 # The cap holds for the recipe result line (scripts/graph-cmd-outcome.ts → graph run reason → launch error) and for the
 # `· why:` of the repeated-failure alarm card (memoAlarm). Readers: src/graph-runner/failure-reason.ts parseFailureWhyMax.

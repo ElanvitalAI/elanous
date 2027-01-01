@@ -10,7 +10,8 @@ test('a question too long to ask leaves its reason in the captain book', async (
   try {
     const c = await chunkOf(root, 'long-question', {
       pieces: 1, hosts: 1, want: 0, keepMost: 20 * 1024 * 1024,
-      work: () => plainWork({ do: `Make piece 0. ${'x'.repeat(41000)}`, write: ['src/p0.ts'] }),
+      // source: #61692
+      work: () => plainWork({ do: `Make piece 0. ${'x'.repeat(101000)}`, write: ['src/p0.ts'] }),
       see: async (_, e) => new Map(e.done.map(d => [d.id, { state: 'said' as const, by: 'not visible' }])),
     });
     const end = await c.run();
@@ -30,7 +31,7 @@ test('the next captain consumes an answer to its current kept head', async () =>
     const ask = join(c.w.dir, 'ask'), file = readdirSync(ask).find(n => n.endsWith('.json'))!;
     const q = JSON.parse(readFileSync(join(ask, file), 'utf8')) as { envelope: string; head: string; open: { id: string }[] };
     writeFileSync(join(ask, file.replace(/\.json$/u, '.answer.json')), JSON.stringify({ envelope: q.envelope, head: q.head, end: {
-      state: 'done', summary: '', reply: [`GRID_READ ${q.envelope}`, ...q.open.map(l => `${l.id} yes shown`), 'GRID_END'].join('\n'), answeredBy: [{ provider: 'claude', model: 'test-model' }],
+      state: 'done', summary: '', sessionId: 'reader-session-1', reply: [`GRID_READ ${q.envelope}`, ...q.open.map(l => `${l.id} yes shown`), 'GRID_END'].join('\n'), answeredBy: [{ provider: 'claude', model: 'test-model' }],
     } }));
     const n = c.w.here.length, end = await c.run();
     expect(end.agreed).toBe(1);

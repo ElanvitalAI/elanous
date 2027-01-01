@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-54B2AE2F-23039-1-C3": {
+      "expect": "green",
+      "reason": "After proposal verification failure, full child body is retained via body-end and bounded ledger summary preserves both verification failure and trailing push-refusal reason.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

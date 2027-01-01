@@ -1,4 +1,4 @@
-import { selectNextEdge, withGrowth, type GraphEdgeChoice } from '../graph-runner/runner.js';
+import { selectNextEdge, withGrowth, type CapabilityAvailability, type GraphEdgeChoice } from '../graph-runner/runner.js';
 import type { GraphGrowth } from '../graph-runner/graph-grow.js';
 import type { GraphEdgeSpec, GraphTemplateSpec } from '../self-implement/graph-yaml.js';
 
@@ -29,11 +29,12 @@ export function simGraphEngineSelection(input: {
   growth?: GraphGrowth;
   /** Condition state the selector reads for `when` edges (graph input keys ⊕ declared outputs). */
   state?: Readonly<Record<string, unknown>>;
+  availableCapabilities?: CapabilityAvailability;
 }): GraphEngineSimObservation {
   const sourceEdges = input.graph.edges;
   const graph = input.growth ? withGrowth(input.graph, [input.growth]) : input.graph;
   const isSuccess = input.exit.outcome === 'success';
-  const choice = selectNextEdge(graph.edges, input.exit.nodeId, isSuccess ? 'ok' : 'fail', input.exit.outcome, input.state);
+  const choice = selectNextEdge(graph.edges, input.exit.nodeId, isSuccess ? 'ok' : 'fail', input.exit.outcome, input.state, input.availableCapabilities);
   const to = choice.to;
   return {
     from: input.exit.nodeId,

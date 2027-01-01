@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-WSL-CHATS-STAY-READABLE": {
+      "expect": "green",
+      "greenSince": "WIN-WSL-CHATS-STAY-READABLE",
+      "reason": "A person with chats is told before the switch what happens to them, can stop there, can finish the switch, and reads every chat again after the way back. The originals on Windows do not change."
+    }
+  }
+}

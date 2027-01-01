@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CAUSE-ELSEWHERE-042C222C22-REST-OPEN
+    module: src/ux-sim/sim-world/supervisors/cause-elsewhere-042c222c22-rest-open.ts

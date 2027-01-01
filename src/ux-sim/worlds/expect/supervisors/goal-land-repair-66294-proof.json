@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66294-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Saved graph warnings coexist with strict unknown-word validation and untrusted reference refusal."
+    }
+  }
+}

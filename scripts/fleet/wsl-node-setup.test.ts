@@ -2,8 +2,11 @@
 // The real wsl-node-setup.sh runs under bash; no real host is touched (fake ssh records argv and fails).
 // What this proves: the default mode is an offline plan (no ssh), the plan is deterministic across reruns,
 // and every --apply refusal fires before the first ssh. What it does not prove: a real WSL host install.
-import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
+
+setDefaultTimeout(60_000);
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { hostPath } from '../../src/worker/host-layout.js';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -37,6 +40,37 @@ function setup(overrides: Record<string, FakeBinSpec> = {}): { fake: FakeBins; r
   };
 }
 const sshCalls = (fake: FakeBins) => fake.calls().filter((c) => c.name === 'ssh');
+
+test('b2 apply executes the streamed remote script with the locally resolved layout', () => {
+  const root = mkdtempSync(join(tmpdir(), 'wsl-b2-'));
+  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+  const bin = join(root, 'bin');
+  const home = join(root, 'remote');
+  mkdirSync(bin); mkdirSync(join(home, '.bun/bin'), { recursive: true });
+  const put = (name: string, body: string, dir = bin) => writeFileSync(join(dir, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+  put('eln', 'if [[ $1 == config ]]; then echo 0123456789abcdef; fi');
+  put('codex', 'echo codex-cli 0.50.0');
+  put('codex', 'echo codex-cli 0.50.0', join(home, '.bun/bin'));
+  put('bun', `echo ${Bun.version}`, join(home, '.bun/bin'));
+  put('sudo', 'exit 0');
+  put('docker', 'exit 0');
+  put('k3d', 'echo elanous-pool');
+  put('kubectl', 'if [[ $* == *get-contexts* ]]; then echo pool-testhost; fi; exit 0');
+  put('ssh', `cmd="\${!#}"
+case "$cmd" in
+  true) exit 0;;
+  -un) echo tester;;
+  *"'b2' 'check'"*) if [[ -f "$HOME/checked" ]]; then exit 0; else touch "$HOME/checked"; exit 10; fi;;
+  *"'b2' 'apply'"*) exec bash -c "$cmd";;
+  *) exit 0;;
+esac`);
+  const env = { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH}`, ELANOUS_DOCKER_FLEET_PATH: '' };
+  const r = spawnSync('bash', [SCRIPT, 'b2', '--host', 'testhost', '--distro', 'Ubuntu', '--win-user', 'tester', '--apply'], { cwd: root, env, encoding: 'utf8', timeout: 60_000 });
+  expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
+  const rel = hostPath('cache', { id: 'docker-fleet' }).slice(2);
+  expect(JSON.parse(readFileSync(join(home, rel, 'config.json'), 'utf8'))).toEqual({ currentContext: '' });
+  expect(r.stdout).toContain('✓ b2 ready');
+});
 
 describe('wsl-node-setup.sh dry-run (default mode)', () => {
   test('every stage plans offline: rc 0 · DRY-RUN header · no ssh · identical on rerun', () => {

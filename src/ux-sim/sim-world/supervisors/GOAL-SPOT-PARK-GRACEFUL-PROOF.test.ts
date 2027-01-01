@@ -49,7 +49,7 @@ test('GOAL-SPOT-PARK-GRACEFUL-PROOF · warning, interruption, durable handoff an
     expect(git(io.storeAbs, ['show', row.head + ':dirty'])).toBe('in flight');
     nodeCheckpoint(c.d(end)); nodeCheckpoint(c.d(end));
     expect(c.launches.map(x => x.host)).toEqual([source, next]);
-    expect(c.launches[1]!.goals[0]!.base).toBe(row.branch);
+    expect(c.launches[1]!.goals[0]!.base).toBe(row.head); // the saved commit: another server does not have this one's branch
     for (const repo of [w.spot, w.next]) expect(git(repo, ['rev-parse', row.branch!]).trim()).toBe(row.head);
     expect(readCheckpointState(c.d(end)).safety).toMatchObject({
       spot_safe_share: 1, lost_work: 0, park_p50_ms: 1000, resume_p50_ms: 119000 });

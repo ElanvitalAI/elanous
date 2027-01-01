@@ -8,6 +8,7 @@ import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import type { LiveCodexHomePorts } from '../../../agent-mission/codex-cli-home.js';
 import { createMissionOutStore, createProcessAgentRunner, runMissionOutWorker, type MissionAgent } from '../../../agent-mission/mission-out.js';
+import { testMissionClaim } from '../../../agent-mission/test-mission-claim.js';
 import { loadFleetConductorPolicy } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { classifyEnvelope } from '../../../kit/fleet-conductor/index.js';
 import { runMission } from '../fleet/fleet-relay-mission-yield.js';
@@ -37,7 +38,7 @@ async function mission(root: string, agent: MissionAgent, body: (turn: Turn, n: 
     return child;
   }) as unknown as typeof spawn;
   const run = agent === 'codex' ? createProcessAgentRunner(root, fake, { PATH: '/bin', HOME: host }, ports) : async (_r: unknown, prompt: string) => { turn([], prompt); return { code: 0 }; };
-  await runMissionOutWorker(root, record.missionId, run, { progress: () => null });
+  await runMissionOutWorker(root, record.missionId, run, { ...testMissionClaim, progress: () => null });
   return { ...store.read(record.missionId)!, turns };
 }
 const folderIn = (prompt: string): string => dirname(/the file is (\S+)\)/.exec(prompt)![1]!);

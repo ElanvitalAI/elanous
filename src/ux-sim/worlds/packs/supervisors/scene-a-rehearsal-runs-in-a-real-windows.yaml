@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SCENE-A-REHEARSAL-RUNS-IN-A-REAL-WINDOWS
+    module: src/ux-sim/sim-world/supervisors/SCENE-A-REHEARSAL-RUNS-IN-A-REAL-WINDOWS.ts
+    packages: [apps/desktop]

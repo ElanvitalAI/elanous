@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "rooms/SIX-WAYS-A-ROOM-GIVES-ONE-ANSWER-REST-U1": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "One rent-contract line reaches three bots, the last consolidates their contributions, and a single-bot mention still works."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-D8D27166A2": {
+      "expect": "green",
+      "greenSince": "2026-12-31 CAUSE-ELSEWHERE-D8D27166A2",
+      "reason": "Oversized input does not select an unweighted larger reviewer, and fitting input still uses the selected reviewer."
+    }
+  }
+}

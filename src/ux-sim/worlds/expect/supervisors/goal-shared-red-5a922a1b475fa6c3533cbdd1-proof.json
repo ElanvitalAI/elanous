@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-5A922A1B475FA6C3533CBDD1-PROOF": {
+      "expect": "green",
+      "greenSince": "SHARED-RED-5A922A1B475FA6C3533CBDD1",
+      "reason": "Seed 5 exercises the existing recovery path and missing organ case while preserving an unrelated change."
+    }
+  }
+}

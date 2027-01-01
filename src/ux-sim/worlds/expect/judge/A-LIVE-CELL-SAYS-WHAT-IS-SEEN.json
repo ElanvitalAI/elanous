@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/A-LIVE-CELL-SAYS-WHAT-IS-SEEN": {
+      "expect": "green",
+      "greenSince": "A-LIVE-CELL-SAYS-WHAT-IS-SEEN",
+      "reason": "The rows door writes the real run a cell asks for when two conversations agree; the cell then waits for that run, and undo puts the old contract back."
+    }
+  }
+}

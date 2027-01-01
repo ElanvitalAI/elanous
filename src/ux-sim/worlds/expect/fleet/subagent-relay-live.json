@@ -20,6 +20,21 @@
       "expect": "green",
       "greenSince": "2026-12-22",
       "reason": "With the switch off one subagent goes on compacting in place."
+    },
+    "fleet/SUBAGENT-RELAY-LIVE-ESCALATES": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Reaching max_legs escalates to a heavier child-harness body in the same workspace without overlapping writers."
+    },
+    "fleet/SUBAGENT-RELAY-LIVE-UNSAFE-PARK": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "An unsafe park at max_legs refuses to launch the heavier successor and keeps the durable checkpoint."
+    },
+    "fleet/SUBAGENT-RELAY-LIVE-UNSAFE-RESTORE": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "An unsafe restore at max_legs refuses to launch the heavier successor and keeps the durable checkpoint."
     }
   }
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63724-PROOF": {
+      "expect": "green",
+      "reason": "Main and PR forge cleanup scenarios retain unproven work and restore proven branches from a complete pack.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

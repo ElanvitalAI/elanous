@@ -12,6 +12,11 @@
     "menu": [{ "id": "finance", "label": { "en": "Screen and gather" }, "open": "finance" }],
     "elans": [],
     "weaves": [],
+    "samples": [
+      {"id": "fictional-company", "name": {"en": "Fictional companies", "ko": "가상 기업"}, "input": {"minimumScore": 70, "items": [{"name": "가상 기업 A", "score": 85}, {"name": "가상 기업 B", "score": 60}, {"name": "가상 기업 C", "score": 72}]}},
+      {"id": "fictional-industry", "name": {"en": "Fictional industries", "ko": "가상 산업"}, "input": {"minimumScore": 50, "items": [{"name": "가상 산업 A", "score": 65}, {"name": "가상 산업 B", "score": 40}]}},
+      {"id": "practice-portfolio", "name": {"en": "Practice portfolio", "ko": "연습 포트폴리오"}, "input": {"minimumScore": 80, "items": [{"name": "가상 자산 X", "score": 81}, {"name": "가상 자산 Y", "score": 79}]}}
+    ],
     "access": { "mode": "hidden" }
   },
   "extensions": {

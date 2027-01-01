@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-OPS-DESIGN-CHAPTER": {
+      "expect": "green",
+      "reason": "The real WEAVE-OPERATIONS design table is checked against independent runner-concept literals, including explicit omission reasons and a failing missing-concept mutation.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

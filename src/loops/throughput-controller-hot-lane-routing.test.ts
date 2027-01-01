@@ -40,6 +40,17 @@ describe('hot lane request through the shipped throughput entry point', () => {
     expect(sent).not.toContain('unregistered-login');
   });
 
+  test('nothing here is asked of the CEO: what waits for him goes to OP once', async () => {
+    const waiting = Array.from({ length: 24 }, (_, i) => ({ seat: `HAND-${i + 1}`, to: 'CEO', ageMin: 90, msgId: i + 1 }));
+    const verdict = decideThroughput({ ...world, churn: [], openPrs: [], frozen: waiting });
+    const cards = verdict.lever.actions.filter(a => a.do === 'stuck-decision-card');
+    expect(cards.map(a => a.to)).toEqual([['CEO']]);
+    const sent: string[] = [];
+    await executeThroughput({ ...verdict, safety: [], lever: { ...verdict.lever, actions: [...cards, { ...cards[0]!, key: 'both', to: ['crown', 'OP'] }] } },
+      { card: to => { sent.push(to); return String(sent.length); }, sentKeys: () => new Set(), record: () => {} }, 'live');
+    expect(sent).toEqual(['OP', 'OP']);
+  });
+
   test('OP fallback persists a card in an isolated OP inbox, never a GitHub-login inbox', async () => {
     const root = mkdtempSync(join(tmpdir(), 'hot-lane-mail-'));
     const previous = process.env.ELANOUS_STATE_DIR;

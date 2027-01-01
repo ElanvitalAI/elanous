@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-READS-THE-PAGE": {
+      "expect": "green",
+      "reason": "Partial: an unsolicited service signal cannot cancel a displayed voice job; page reading is not yet implemented.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

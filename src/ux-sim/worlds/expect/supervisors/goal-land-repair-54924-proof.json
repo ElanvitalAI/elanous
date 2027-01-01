@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-54924-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-54924",
+      "reason": "The Higgsfield atelier engine merge preserves both sides, has no conflicts with origin/main, and passes a same-head land tick."
+    }
+  }
+}

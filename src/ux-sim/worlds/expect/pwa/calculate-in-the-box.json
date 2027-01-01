@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/CALCULATE-IN-THE-BOX": {
+      "expect": "green",
+      "reason": "The shipped palette answers and copies local calculations while rejecting lookalikes.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

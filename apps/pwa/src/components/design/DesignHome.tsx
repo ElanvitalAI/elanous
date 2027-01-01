@@ -12,24 +12,40 @@
 
 import { randomId } from '@/lib/random-id';
 import Link from 'next/link';
+import { ProjectDocsCards, ProjectDocsLink, useProjectDocs } from './docs/DocsDoor';
+import type { ProjectDocsRow } from '@/lib/design/project-docs';
+import { withProject } from '@/lib/design/design-project';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useOptionalDaemon } from '@/components/providers/DaemonProvider';
 import { useIsDesktopApp } from '@/components/chat/use-stage-link';
 import { pickFolderFromShell } from '@/lib/desktop-utilities';
 import { DESIGN_PROJECT_FOLDER_KEY, openDesignProjectFolder } from '@/lib/design/open-design-folder';
 import {
+  applyDesignSystem,
   createDesignBoard,
   copyDesignProject,
   createDesignBoardFromPrompt,
+  type DesignExamples,
   designBoardHref,
+  designStudioHref,
+  changeDesignDocument,
   listDesignBoards,
+  type DesignDocumentAction,
   getDesignAsset,
   type DesignBoard,
-  type DesignBoardRow,
+  chooseDesignCloud, type DesignBoardRow, type DesignCloudState,
   type DesignBoardsListReason,
   type DesignComponentRow,
 } from '@/lib/design/design-boards-client';
-import { canvasHref } from '@/lib/design/board-flow-view';
+import { startDrawing } from '@/lib/design/first-wish';
+import { CloudQuestion } from './CloudChoice';
+import { CloudLines } from './CloudLines';
+import { DocumentCards } from './DocumentCards';
+import { useKorean, useWords } from '@/lib/screen-words';
+import { isPicture, startFromPicture } from '@/lib/design/capture-start';
+import { DESIGN_SYSTEM_NAMES_KO } from '@/lib/words/design-system-names';
+import type { DesignDirectionView } from '@/nexus/client';
+import { startInTheme } from '../../../../../src/design/theme-start';
 import { DesignThemeStart } from './DesignThemeStart';
 import { StyleGuideReview, type StyleGuideRef } from './StyleGuideReview';
 import { ComparisonGrid } from './DesignComparison';
@@ -37,6 +53,10 @@ import { nextState, type OneLineState } from '@/lib/design/one-line-flow';
 import { runOneLine, type OneLineClient } from '@/lib/design/one-line-client';
 import { designRunCall, designRunEvent } from '@/lib/design/design-run-client';
 import { STYLE_KIT_USES, type StyleKitUse } from '../../../../../src/design/style-kit-by-use';
+import { openAppPage } from '@/lib/app-page';
+import { usePackOpen } from './docs/PackDrop';
+import { PackLook } from './docs/PackLook';
+import type { OpenPack } from '../../../../../src/design/docs/pack/pack-open';
 
 export type DesignHomeLang = 'ko' | 'en';
 
@@ -44,20 +64,18 @@ export type DesignHomeLang = 'ko' | 'en';
 export const DESIGN_HOME_WORDS = {
   ko: {
     title: '무엇을 만들까요?',
+    use: '쓰임',
     placeholder: '예: «예약 앱 가입→결제 흐름이랑 화면 만들어줘»',
     send: '시작',
-    recent: '최근 프로젝트',
-    themes: 'Design system',
+    recent: '문서',
+    themes: '디자인 시스템',
     soon: '곧',
-    importGuide: 'WebClone에서 내보낸 JSON 두 개를 선택하세요. 측정한 대표 요소와 토큰을 분석 및 리디자인에 활용할 수 있습니다.',
-    importAction: '캔버스로 가져오기',
-    badJson: '선택한 파일을 JSON으로 읽을 수 없어요.',
-    cancel: '취소',
     open: '열기',
-    empty: '아직 디자인 프로젝트가 없어요 — 위에 한 줄로 시작하거나 «새 보드»를 누르세요.',
+    empty: '아직 디자인 프로젝트가 없어요 — 위에 한 줄로 시작하거나 «새 캔버스»를 누르세요.',
     loading: '불러오는 중…',
     created: '보드를 만들었어요',
-    startsEmpty: 'AI 가 그리지 못해 빈 보드로 시작합니다. 설정에서 AI 연결을 확인한 뒤 다시 해 보세요.',
+    startsEmpty: 'AI 가 그리지 못해 빈 보드로 시작합니다. AI 를 연결한 뒤 위에서 «시작»을 다시 눌러 주세요.',
+    connectAi: 'AI 연결하기',
     createFailed: '보드를 만들지 못했어요',
     frames: '화면',
     steps: '단계',
@@ -76,21 +94,19 @@ export const DESIGN_HOME_WORDS = {
     },
   },
   en: {
+    use: 'Use',
     title: 'What shall we make?',
     placeholder: 'e.g. «Make the sign-up → payment flow and screens for a booking app»',
     send: 'Start',
-    recent: 'Recent projects',
+    recent: 'Documents',
     themes: 'Design system',
     soon: 'Soon',
-    importGuide: 'Choose the two JSON files exported by WebClone. Use the measured elements and tokens for analysis and redesign.',
-    importAction: 'Import to canvas',
-    badJson: 'Could not read the selected files as JSON.',
-    cancel: 'Cancel',
     open: 'Open',
-    empty: 'No design projects yet — start with one line above or press «New board».',
+    empty: 'No design projects yet — start with one line above or press «New canvas».',
     loading: 'Loading…',
     created: 'Board created',
-    startsEmpty: 'The AI could not draw it, so this board starts empty. Check the AI connection in Settings, then try again.',
+    startsEmpty: 'The AI could not draw it, so this board starts empty. Connect an AI, then press «Start» above again.',
+    connectAi: 'Connect an AI',
     createFailed: 'Could not create the board',
     frames: 'screens',
     steps: 'steps',
@@ -110,13 +126,12 @@ export const DESIGN_HOME_WORDS = {
   },
 } as const;
 
-export type DesignStartCardId = 'canvas' | 'board' | 'clone' | 'copy' | 'figma';
+export type DesignStartCardId = 'canvas' | 'clone' | 'copy' | 'figma';
 
-/** The five start cards in Figma order. `ready: false` = drawn with «곧», inert. */
+/** The start cards in Figma order. `ready: false` = drawn with «곧», inert. */
 export const DESIGN_START_CARDS: readonly { readonly id: DesignStartCardId; readonly emoji: string; readonly ko: string; readonly en: string; readonly ready: boolean }[] = [
   { id: 'canvas', emoji: '🎨', ko: '새 캔버스', en: 'New canvas', ready: true },
-  { id: 'board', emoji: '🗺️', ko: '새 보드 (플로우)', en: 'New board (flow)', ready: true },
-  { id: 'clone', emoji: '🌐', ko: '사이트 분석 가져오기', en: 'Import site analysis', ready: true },
+  { id: 'clone', emoji: '🌐', ko: '화면 캡처로 시작', en: 'Start from a screen capture', ready: true },
   { id: 'copy', emoji: '📋', ko: '기존 프로젝트 복사', en: 'Copy an existing project', ready: true },
   { id: 'figma', emoji: '🔄', ko: 'Figma 파일 열기', en: 'Open a Figma file', ready: false },
 ];
@@ -148,12 +163,14 @@ export type DesignHomeCreate =
   | { readonly state: 'idle' }
   | { readonly state: 'busy' }
   | { readonly state: 'question'; readonly message: string }
-  | { readonly state: 'done'; readonly id: string; readonly title: string; readonly href: string; /** the AI could not draw it */ readonly empty?: true }
+  | { readonly state: 'done'; readonly id: string; readonly title: string; readonly href: string; /** the AI could not draw it */ readonly empty?: true; readonly examples?: DesignExamples }
   | { readonly state: 'error'; readonly message: string };
 
 export interface DesignHomeViewProps {
   readonly lang?: DesignHomeLang;
   readonly boards: readonly DesignBoardRow[];
+  /** The projects that have documents, the last changed first. */
+  readonly projects?: readonly ProjectDocsRow[];
   /** The project's saved components (browser element menu «Save Component» · `.elanous/design/components`). */
   readonly components?: readonly DesignComponentRow[];
   readonly assets?: readonly string[];
@@ -162,6 +179,8 @@ export interface DesignHomeViewProps {
   readonly loading?: boolean;
   readonly defaultSystemId?: string | null;
   readonly accessError?: string;
+  readonly cloud?: DesignCloudState;
+  readonly onCloud?: (account: string, on: boolean) => void;
   /** No daemon on this page: the prompt and the start cards are disabled (the reason line says why). */
   readonly offline?: boolean;
   readonly create?: DesignHomeCreate;
@@ -173,9 +192,13 @@ export interface DesignHomeViewProps {
   /** A ready start card. */
   readonly onCard?: (id: DesignStartCardId) => void;
   readonly onCopy?: (boardId: string) => void;
+  readonly onDocument?: (boardId: string, action: DesignDocumentAction) => void;
   /** «Start from a theme» block (the themes come from the daemon's 52 systems · see DesignThemeStart). */
   readonly themes?: ReactNode;
   readonly siteImport?: ReactNode;
+  /** «Open a project file», beside the ways to start, and why one did not open. */
+  readonly packOpen?: ReactNode;
+  readonly packError?: ReactNode;
   /** «폴더 열기» on the no-project line · absent = the line says where a folder can be opened (not the desktop app). */
   readonly onOpenFolder?: () => void;
   readonly openingFolder?: boolean;
@@ -189,8 +212,9 @@ export function needsProjectFolder(reason: DesignBoardsListReason): boolean {
 }
 
 /** Pure view — tests and the sim scene render it with real rows. */
-export function DesignHomeView({ lang = 'ko', boards, components = [], assets = [], onAsset, reason, defaultSystemId, accessError, loading = false, offline = false, create = { state: 'idle' }, onStart, oneLine = { at: 'idle' }, onMakeTwoVersions, onChooseVersion, onCard, onCopy, themes, siteImport, onOpenFolder, openingFolder = false, openFolderError = null }: DesignHomeViewProps) {
+export function DesignHomeView({ lang = 'ko', boards, projects = [], components = [], assets = [], onAsset, reason, defaultSystemId, accessError, cloud, onCloud, loading = false, offline = false, create = { state: 'idle' }, onStart, oneLine = { at: 'idle' }, onMakeTwoVersions, onChooseVersion, onCard, onCopy, onDocument, themes, siteImport, packOpen, packError, onOpenFolder, openingFolder = false, openFolderError = null }: DesignHomeViewProps) {
   const w = DESIGN_HOME_WORDS[lang];
+  const t = useWords();
   const [prompt, setPrompt] = useState('');
   const [use, setUse] = useState<StyleKitUse | ''>('');
   const [askFolder, setAskFolder] = useState(false);
@@ -204,14 +228,17 @@ export function DesignHomeView({ lang = 'ko', boards, components = [], assets = 
     start(() => onStart?.(prompt, use || undefined));
   };
   return (
-    <div data-el="design.home" className="mx-auto max-w-5xl space-y-8 px-6 py-8">
+    <div data-el="design.home" className="mx-auto max-w-5xl space-y-6 px-6 py-6">
       <section className="space-y-4">
-        <h1 data-el="design.home.title" className="text-2xl font-semibold tracking-tight">{w.title}</h1>
-        {defaultSystemId && <p data-el="design.home.space-default">Space default design system: {defaultSystemId}</p>}
+        <div className="flex items-center justify-between gap-4">
+          <h1 data-el="design.home.title" className="text-xl font-semibold">{w.title}</h1>
+          <ProjectDocsLink rows={projects} />
+        </div>
+        {defaultSystemId && <p data-el="design.home.space-default">{t('Style this space uses:')} {defaultSystemId}</p>}
         {accessError && <p role="alert" data-el="design.home.space-error">{accessError}</p>}
         <form
           data-el="design.home.prompt"
-          className="flex items-center gap-2 rounded-xl border border-border bg-card px-4 py-2"
+          className="flex items-center gap-2 rounded-lg border border-input bg-card py-1.5 pl-3 pr-1.5"
           onSubmit={(event) => { event.preventDefault(); submit(); }}
         >
           <input
@@ -221,42 +248,42 @@ export function DesignHomeView({ lang = 'ko', boards, components = [], assets = 
             disabled={offline}
             onChange={(event) => setPrompt(event.target.value)}
             placeholder={w.placeholder}
-            className="min-w-0 flex-1 bg-transparent py-2 text-sm outline-none placeholder:text-muted-foreground"
+            className="min-w-0 flex-1 bg-transparent py-1 text-sm outline-none placeholder:text-muted-foreground"
           />
-          <select aria-label="Use" value={use} disabled={offline} onChange={(event) => setUse(event.target.value as StyleKitUse | '')}>
-            <option value="">Choose a use</option>
-            {STYLE_KIT_USES.map((item) => <option key={item} value={item}>{item}</option>)}
+          <select aria-label={t('Use')} value={use} disabled={offline} onChange={(event) => setUse(event.target.value as StyleKitUse | '')}>
+            <option value="">{w.use}</option>
+            {STYLE_KIT_USES.map((item) => <option key={item} value={item}>{t(item)}</option>)}
           </select>
           <button
             type="submit"
             data-el="design.home.prompt.send"
             disabled={busy || !prompt.trim()}
-            className="rounded-full bg-foreground px-4 py-2 text-sm font-medium text-background disabled:opacity-40"
+            className="h-8 rounded-lg bg-foreground px-3 text-[13px] font-medium text-background disabled:opacity-40"
           >
             {w.send}
           </button>
         </form>
         {create.state === 'question' && (
-          <p data-el="design.home.question" role="status" className="rounded-xl border border-border bg-card p-4 text-sm">{create.message}</p>
+          <p data-el="design.home.question" role="status" className="rounded-lg border border-border bg-card p-4 text-sm">{create.message}</p>
         )}
-        {onMakeTwoVersions && <button type="button" data-el="design.home.make-two" className="rounded border px-4 py-2 text-sm disabled:opacity-50"
+        {onMakeTwoVersions && <button type="button" data-el="design.home.make-two" className="h-8 rounded-lg border border-input bg-card px-3 text-[13px] font-medium disabled:opacity-50"
           disabled={busy || loading || reason !== null || !prompt.trim() || oneLine.at === 'working' || oneLine.at === 'compare'}
-          onClick={() => onMakeTwoVersions(prompt.trim())}>Make two versions</button>}
-        {!onMakeTwoVersions ? null : (offline || reason === 'offline') ? <p>Connect to the app to make two versions.</p>
-          : needsProjectFolder(reason) ? <p>Open a project folder to make two versions.</p>
-          : reason === 'unreadable' ? <p>The project could not be read. Open it again.</p> : null}
+          onClick={() => onMakeTwoVersions(prompt.trim())}>{t('Make two versions')}</button>}
+        {!onMakeTwoVersions ? null : (offline || reason === 'offline') ? <p className="text-sm text-muted-foreground">{t('Connect to the app to make two versions.')}</p>
+          : needsProjectFolder(reason) ? <p className="text-sm text-muted-foreground">{t('Open a project folder to make two versions.')}</p>
+          : reason === 'unreadable' ? <p className="text-sm text-muted-foreground">{t('The project could not be read. Open it again.')}</p> : null}
         {oneLine.at === 'working' && <p data-el="design.home.one-line.progress" role="status">{oneLine.step}</p>}
         {oneLine.at === 'needs-human' && <div data-el="design.home.one-line.needs-human" role="alert"><p>{oneLine.what}</p><p>{oneLine.next}</p></div>}
         {oneLine.at === 'compare' && <ComparisonGrid dataEl="design.home.one-line.compare">
           {oneLine.options.map(option => <article key={option.id} className="rounded border p-3"><h3>{option.title}</h3><p>{option.preview}</p>
-            <button type="button" disabled={!onChooseVersion} onClick={() => onChooseVersion?.(option.id)}>Choose</button></article>)}
+            <button type="button" disabled={!onChooseVersion} onClick={() => onChooseVersion?.(option.id)}>{t('Choose')}</button></article>)}
         </ComparisonGrid>}
         {oneLine.at === 'link' && <div data-el="design.home.one-line.link" className="rounded border p-3">
           {/^(https?:\/\/|\/(?!\/))/i.test(oneLine.url) ? <a href={oneLine.url}>{oneLine.url}</a> : <span>{oneLine.url}</span>}
-          <p>Ends: {oneLine.endsAt}</p>
+          <p>{t('Ends:')} {oneLine.endsAt}</p>
         </div>}
-        <ul data-el="design.home.start" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-          {DESIGN_START_CARDS.map((card) => (
+        <ul data-el="design.home.start" className="flex flex-wrap gap-2">
+          {DESIGN_START_CARDS.filter((card) => card.ready).map((card) => (
             <li key={card.id}>
               <button
                 type="button"
@@ -265,21 +292,18 @@ export function DesignHomeView({ lang = 'ko', boards, components = [], assets = 
                 aria-disabled={card.ready ? undefined : 'true'}
                 disabled={!card.ready || busy}
                 onClick={() => { if (card.ready) start(() => onCard?.(card.id)); }}
-                className="flex h-20 w-full items-start justify-between gap-2 rounded-xl border border-border bg-muted/40 p-3 text-left text-sm font-medium hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-input bg-card px-3 text-[13px] font-medium hover:bg-muted disabled:cursor-not-allowed disabled:opacity-60"
               >
-                <span>{card.emoji} {card[lang]}</span>
-                {!card.ready && (
-                  <span data-el={`design.home.start.${card.id}.soon`} className="shrink-0 rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
-                    {w.soon}
-                  </span>
-                )}
+                {card[lang]}
               </button>
             </li>
           ))}
+          {packOpen && <li>{packOpen}</li>}
         </ul>
+        {packError}
         {askFolder && needsProjectFolder(reason) && (
-          <div data-el="design.home.folder-question" role="status" className="space-y-2 rounded-xl border border-border bg-card p-4 text-sm">
-            <p>Choose or create a project folder to start.</p>
+          <div data-el="design.home.folder-question" role="status" className="space-y-2 rounded-lg border border-border bg-card p-4 text-sm">
+            <p>{t('Choose or create a project folder to start.')}</p>
             {onOpenFolder ? <button type="button" disabled={openingFolder} onClick={onOpenFolder} className="rounded-full bg-foreground px-4 py-2 text-background disabled:opacity-40">{openingFolder ? w.openingFolder : w.openFolder}</button> : <p>{w.openFolderInApp}</p>}
             {openFolderError && <p role="alert">{w.openFolderFailed}: {openFolderError}</p>}
           </div>
@@ -288,7 +312,9 @@ export function DesignHomeView({ lang = 'ko', boards, components = [], assets = 
         {create.state === 'done' && (
           <p data-el="design.home.created" className="text-sm">
             {w.created}: <Link href={create.href as never} className="font-medium underline underline-offset-4">{create.title} — {w.open}</Link>
-            {create.empty && <span data-el="design.home.created-empty" role="status" className="mt-1 block">{w.startsEmpty}</span>}
+            {create.examples && create.examples.titles.length > 0 && <span data-el="design.home.created-examples" className="mt-1 block text-muted-foreground">{t('Examples it followed: {names}', { names: create.examples.titles.join(' · ') })}</span>}
+            {create.examples && create.examples.gone > 0 && <span data-el="design.home.created-examples-gone" role="status" className="mt-1 block text-muted-foreground">{t('Left out, because no longer there: {n} of the examples', { n: create.examples.gone })}</span>}
+            {create.empty && <span data-el="design.home.created-empty" role="status" className="mt-1 block">{w.startsEmpty} <Link href="/setup" data-el="design.home.connect-ai" className="font-medium underline underline-offset-4">{w.connectAi}</Link></span>}
           </p>
         )}
         {create.state === 'error' && (
@@ -298,9 +324,12 @@ export function DesignHomeView({ lang = 'ko', boards, components = [], assets = 
 
       <section data-el="design.home.recent" className="space-y-3">
         <h2 className="text-sm font-semibold">{w.recent}</h2>
+        {cloud?.account?.choice === 'ask' && onCloud && <CloudQuestion account={cloud.account} onChoose={(on) => onCloud(cloud.account!.id, on)} />}
+        {cloud && <CloudLines cloud={cloud} />}
+        <ProjectDocsCards rows={projects} day={localDay} />
         {loading ? (
           <p className="text-sm text-muted-foreground">{w.loading}</p>
-        ) : boards.length === 0 ? (
+        ) : boards.length === 0 && projects.length > 0 && !reason ? null : boards.length === 0 ? (
           <div className="space-y-3">
             <p data-el="design.home.recent.empty" data-reason={reason ?? 'none'} className="text-sm text-muted-foreground">
               {reason ? w.reason[reason] : w.empty}
@@ -311,7 +340,7 @@ export function DesignHomeView({ lang = 'ko', boards, components = [], assets = 
                 data-el="design.home.open-folder"
                 disabled={openingFolder || offline}
                 onClick={() => onOpenFolder()}
-                className="rounded-full bg-foreground px-4 py-2 text-sm font-medium text-background disabled:opacity-40"
+                className="h-8 rounded-lg bg-foreground px-3 text-[13px] font-medium text-background disabled:opacity-40"
               >
                 {openingFolder ? w.openingFolder : w.openFolder}
               </button>
@@ -323,25 +352,7 @@ export function DesignHomeView({ lang = 'ko', boards, components = [], assets = 
             )}
           </div>
         ) : (
-          <ul className="grid grid-cols-2 gap-4 lg:grid-cols-4">
-            {boards.map((board) => (
-              <li key={board.id}>
-                <Link
-                  href={designBoardHref(board.id) as never}
-                  data-el={`design.home.recent.${board.id}`}
-                  className="block space-y-2 rounded-xl border border-border p-2 hover:bg-muted/50"
-                >
-                  <span className="block h-28 rounded-lg bg-muted" aria-hidden />
-                  <span className="block truncate text-sm font-medium">{board.title}</span>
-                  <span className="block text-xs text-muted-foreground">
-                    {board.device} · {board.frameCount} {w.frames} · {board.stepCount} {w.steps} · {localDay(board.updatedAt)}
-                  </span>
-                </Link>
-                <Link href={`${designBoardHref(board.id)}#palette` as never} data-el={`design.home.palette.${board.id}`} className="text-sm underline">Theme and palette</Link>
-                <button type="button" data-el={`design.home.copy.${board.id}`} disabled={busy || !onCopy} onClick={() => onCopy?.(board.id)} className="mt-2 rounded-md border border-border px-3 py-1 text-sm">Copy project</button>
-              </li>
-            ))}
-          </ul>
+          <DocumentCards boards={boards} day={localDay} busy={busy} onCopyProject={onCopy} onDocument={onDocument} />
         )}
       </section>
 
@@ -380,10 +391,10 @@ export function DesignHomeView({ lang = 'ko', boards, components = [], assets = 
 }
 
 /** The home's list state from the daemon — the one read the live container and the sim scene both use. */
-export async function loadDesignHomeState(client: Parameters<typeof listDesignBoards>[0] | null, homeOperationId?: string): Promise<{ boards: readonly DesignBoardRow[]; components: readonly DesignComponentRow[]; assets?: readonly string[]; reason: DesignBoardsListReason; defaultSystemId?: string | null; accessError?: string }> {
+export async function loadDesignHomeState(client: Parameters<typeof listDesignBoards>[0] | null, homeOperationId?: string): Promise<{ boards: readonly DesignBoardRow[]; components: readonly DesignComponentRow[]; assets?: readonly string[]; reason: DesignBoardsListReason; defaultSystemId?: string | null; accessError?: string; cloud?: DesignCloudState }> {
   if (!client) return { boards: [], components: [], reason: 'offline' };
   const got = await listDesignBoards(client, undefined, homeOperationId);
-  return { boards: got.boards, components: got.components, assets: got.assets, reason: got.reason, ...(got.defaultSystemId ? { defaultSystemId: got.defaultSystemId } : {}), ...(got.accessError ? { accessError: got.accessError } : {}) };
+  return { boards: got.boards, components: got.components, assets: got.assets, reason: got.reason, ...(got.defaultSystemId ? { defaultSystemId: got.defaultSystemId } : {}), ...(got.accessError ? { accessError: got.accessError } : {}), ...(got.cloud ? { cloud: got.cloud } : {}) };
 }
 
 /** «Make two versions» shows only when the product can finish it: nothing in the product provides `design.compare-cards@1` and
@@ -391,16 +402,22 @@ export async function loadDesignHomeState(client: Parameters<typeof listDesignBo
 const TWO_VERSIONS_READY = false;
 
 /** Live container: lists the project's boards and creates new ones through the daemon. */
-export function DesignHome({ lang = 'ko', twoVersions = TWO_VERSIONS_READY }: { readonly lang?: DesignHomeLang; readonly twoVersions?: boolean }) {
+const LOOK_AGAIN_MS = 10_000; // not-policy: soon enough for a person who switches between two windows
+
+export function DesignHome({ lang: chosen, twoVersions = TWO_VERSIONS_READY, onOpen }: { readonly lang?: DesignHomeLang; readonly twoVersions?: boolean; /** Goes to a page of the app: a new canvas opens at once. */ readonly onOpen?: (href: string) => void }) {
+  // The person's own language, as on every other screen.
+  const korean = useKorean();
+  const lang: DesignHomeLang = chosen ?? (korean ? 'ko' : 'en');
   const daemon = useOptionalDaemon();
   const client = daemon?.client ?? null;
+  const projects = useProjectDocs(client);
   const desktop = useIsDesktopApp();
   const [openingFolder, setOpeningFolder] = useState(false);
   const [assetPreview, setAssetPreview] = useState<{ name: string; url: string } | null>(null);
   const [assetError, setAssetError] = useState('');
   useEffect(() => () => { if (assetPreview) URL.revokeObjectURL(assetPreview.url); }, [assetPreview]);
   const [openFolderError, setOpenFolderError] = useState<string | null>(null);
-  const [list, setList] = useState<{ boards: readonly DesignBoardRow[]; components: readonly DesignComponentRow[]; assets?: readonly string[]; reason: DesignBoardsListReason; loading: boolean; defaultSystemId?: string | null; accessError?: string }>(
+  const [list, setList] = useState<{ boards: readonly DesignBoardRow[]; components: readonly DesignComponentRow[]; assets?: readonly string[]; reason: DesignBoardsListReason; loading: boolean; defaultSystemId?: string | null; accessError?: string; cloud?: DesignCloudState }>(
     { boards: [], components: [], reason: client ? null : 'offline', loading: !!client },
   );
   const [create, setCreate] = useState<DesignHomeCreate>({ state: 'idle' });
@@ -416,10 +433,19 @@ export function DesignHome({ lang = 'ko', twoVersions = TWO_VERSIONS_READY }: { 
     const ticket = ++asked.current;
     homeOperationId.current ??= randomId();
     void loadDesignHomeState(client, homeOperationId.current).then((got) => {
-      if (ticket === asked.current) setList({ ...got, loading: false });
+      if (ticket === asked.current) setList((was) => { const now = { ...got, loading: false }; return JSON.stringify(was) === JSON.stringify(now) ? was : now; });
     });
   }, [client]);
   useEffect(reload, [reload]);
+  // The desktop app says when documents came from, or went to, the cloud.
+  useEffect(() => { window.addEventListener('elanous:design-synced', reload); return () => window.removeEventListener('elanous:design-synced', reload); }, [reload]);
+  // A document can be made or changed from somewhere else: a terminal, the assistant, another window. The page that is looked at finds it.
+  useEffect(() => {
+    const look = (): void => { if (document.visibilityState !== 'hidden') reload(); };
+    const again = setInterval(look, LOOK_AGAIN_MS); // wait-reason: nobody tells the page about a document made elsewhere on this computer
+    document.addEventListener('visibilitychange', look); window.addEventListener('focus', look);
+    return () => { clearInterval(again); document.removeEventListener('visibilitychange', look); window.removeEventListener('focus', look); };
+  }, [reload]);
 
   const runDesign = useCallback(async (say: string, resume?: string, choice?: string) => {
     if (!client || oneLineBusy.current) return;
@@ -469,8 +495,10 @@ export function DesignHome({ lang = 'ko', twoVersions = TWO_VERSIONS_READY }: { 
     setOneLine(nextState(oneLine, { kind: 'choose', id }));
     void runDesign('', oneLine.runId, id);
   };
-  const [showSiteImport, setShowSiteImport] = useState(false);
+  const t = useWords(), captureFile = useRef<HTMLInputElement>(null);
   const [styleGuide, setStyleGuide] = useState<StyleGuideRef | null>(null);
+  const [lookedPack, setLookedPack] = useState<OpenPack | null>(null);
+  const packFile = usePackOpen(setLookedPack);
   const w = DESIGN_HOME_WORDS[lang];
 
   const copy = async (boardId: string) => {
@@ -478,7 +506,7 @@ export function DesignHome({ lang = 'ko', twoVersions = TWO_VERSIONS_READY }: { 
     setCreate({ state: 'busy' });
     const result = await copyDesignProject(client, boardId);
     if (!result.ok) { setCreate({ state: 'error', message: result.reason }); return; }
-    window.location.assign(`/design?project=${encodeURIComponent(result.projectId)}`);
+    openAppPage(`/design?project=${encodeURIComponent(result.projectId)}`);
   };
 
   const make = async (title: string, canvas = false, empty = false) => {
@@ -486,8 +514,8 @@ export function DesignHome({ lang = 'ko', twoVersions = TWO_VERSIONS_READY }: { 
     setCreate({ state: 'busy' });
     const made = await createDesignBoard(client, canvas ? newCanvasInput(title) : { title });
     if (made.ok) {
-      // The canvas editor (ED2) opens on the new board's one frame; until its screen ships the line is a plain link.
-      const href = canvas ? canvasHref(made.board.id, made.board.frames[0]?.id ?? 'frame-1') : designBoardHref(made.board.id);
+      const href = canvas ? designStudioHref(made.board.id) : designBoardHref(made.board.id);
+      if (canvas) onOpen?.(href);
       setCreate({ state: 'done', id: made.board.id, title: made.board.title, href, ...(empty ? { empty: true as const } : {}) });
       reload();
     } else {
@@ -496,9 +524,30 @@ export function DesignHome({ lang = 'ko', twoVersions = TWO_VERSIONS_READY }: { 
     }
   };
 
+  /** A document of two screens that already wear the theme, with its colours kept as the colours of the document. */
+  const startLook = async (theme: DesignDirectionView) => {
+    if (!client || create.state === 'busy') return;
+    setCreate({ state: 'busy' });
+    const named = theme.label ?? theme.id, title = (lang === 'ko' ? DESIGN_SYSTEM_NAMES_KO[named] : undefined) ?? named;
+    const { bg, fg, accent, text } = theme.swatch, start = startInTheme(title, { bg: bg ?? '#ffffff', fg: fg ?? text, accent }, lang, new Date().toISOString());
+    const made = await createDesignBoard(client, start ?? newCanvasInput(title));
+    if (!made.ok) { setCreate({ state: 'error', message: w.reason[made.reason as keyof typeof w.reason] ?? made.errors?.join('; ') ?? made.reason }); return; }
+    const kept = await applyDesignSystem(client, made.board.id, theme.id), href = designStudioHref(made.board.id);
+    if (!kept.ok) setCreate({ state: 'error', message: kept.reason });
+    else { onOpen?.(href); setCreate({ state: 'done', id: made.board.id, title, href }); }
+    reload();
+  };
+
   const startPrompt = async (prompt: string, selectedUse?: StyleKitUse) => {
     if (!client) return;
     setCreate({ state: 'busy' });
+    if (!selectedUse) { // the drawing board draws it, the same way as every later wish
+      const made = await startDrawing(client, boardTitleFromPrompt(prompt), prompt);
+      if (!made.ok) { setCreate({ state: 'error', message: w.reason[made.reason as keyof typeof w.reason] ?? made.errors?.join('; ') ?? made.reason }); return; }
+      setCreate({ state: 'done', id: made.id, title: made.title, href: made.href });
+      onOpen?.(made.href);
+      return;
+    }
     const result = await createDesignBoardFromPrompt(client, prompt, 'web', selectedUse, styleGuide);
     if (!result.ok && result.reason === 'no-llm') {
       await make(boardTitleFromPrompt(prompt), false, true);
@@ -509,35 +558,32 @@ export function DesignHome({ lang = 'ko', twoVersions = TWO_VERSIONS_READY }: { 
     } else if ('question' in result) {
       setCreate({ state: 'question', message: result.question });
     } else {
-      setCreate({ state: 'done', id: result.board.id, title: result.board.title, href: designBoardHref(result.board.id) });
+      setCreate({ state: 'done', id: result.board.id, title: result.board.title, href: designBoardHref(result.board.id), ...(result.examples ? { examples: result.examples } : {}) });
       reload();
     }
   };
 
-  const importSite = async (spec: File, tokens: File) => {
-    if (!client) return;
+  /** A window or a web page the person photographed: it is the first screen of a new document. */
+  const fromCapture = async (file: File | undefined) => {
+    if (!client || !file || create.state === 'busy') return;
     setCreate({ state: 'busy' });
-    let pack: { spec: unknown; tokens: unknown };
     try {
-      pack = { spec: JSON.parse(await spec.text()), tokens: JSON.parse(await tokens.text()) };
-    } catch {
-      setCreate({ state: 'error', message: w.badJson });
-      return;
-    }
-    const request = { action: 'import-webclone', title: w.importAction, pack };
-    const result = await createDesignBoard(client, request);
-    if (!result.ok) {
-      setCreate({ state: 'error', message: result.errors?.join('; ') ?? result.reason });
-      return;
-    }
-    const { board } = result;
-    setShowSiteImport(false);
-    setCreate({
-      state: 'done', id: board.id, title: board.title,
-      href: board.frames[0] ? canvasHref(board.id, board.frames[0].id) : designBoardHref(board.id),
-    });
-    reload();
+      const made = await startFromPicture(client, file, file.name.replace(/\.\w+$/u, '').replace(/^image$/iu, '') || t('Screen capture')), href = designStudioHref(made.id);
+      onOpen?.(href);
+      setCreate({ state: 'done', id: made.id, title: made.title, href });
+      reload();
+    } catch (error) { setCreate({ state: 'error', message: t(error instanceof Error ? error.message : String(error)) }); }
   };
+
+  const pasted = useRef(fromCapture); pasted.current = fromCapture;
+  useEffect(() => {
+    const paste = (event: ClipboardEvent): void => {
+      const file = [...(event.clipboardData?.files ?? [])].find(isPicture);
+      if (file) { event.preventDefault(); void pasted.current(file); }
+    };
+    window.addEventListener('paste', paste);
+    return () => window.removeEventListener('paste', paste);
+  }, []);
 
   const openFolder = async () => {
     if (!client || openingFolder) return;
@@ -545,7 +591,7 @@ export function DesignHome({ lang = 'ko', twoVersions = TWO_VERSIONS_READY }: { 
     setOpenFolderError(null);
     try {
       const opened = await openDesignProjectFolder(client, () => pickFolderFromShell(DESIGN_PROJECT_FOLDER_KEY));
-      if (opened && !opened.ok) setOpenFolderError(opened.message);
+      if (opened && !opened.ok) setOpenFolderError(t(opened.message));
       if (opened?.ok) reload();
     } finally {
       setOpeningFolder(false);
@@ -553,12 +599,18 @@ export function DesignHome({ lang = 'ko', twoVersions = TWO_VERSIONS_READY }: { 
   };
 
   return (
-    <>
+    <div {...packFile.drop} className="min-h-[calc(100dvh-5rem)]">
+    {lookedPack && <PackLook pack={lookedPack} onClose={() => setLookedPack(null)} />}
+    {/* The home stays as it was behind a looked-at file: what was typed there is not lost. */}
+    <div hidden={lookedPack !== null}>
     {assetError && <p role="alert">{assetError}</p>}
     {assetPreview && <figure><img src={assetPreview.url} alt={assetPreview.name} /><figcaption>{assetPreview.name}</figcaption></figure>}
     <DesignHomeView
+      projects={projects}
       defaultSystemId={list.defaultSystemId}
       accessError={list.accessError}
+      cloud={list.cloud}
+      {...(client ? { onCloud: (account: string, on: boolean) => void chooseDesignCloud(client, account, on).then(reload) } : {})}
       lang={lang}
       boards={list.boards}
       components={list.components}
@@ -576,45 +628,27 @@ export function DesignHome({ lang = 'ko', twoVersions = TWO_VERSIONS_READY }: { 
       onMakeTwoVersions={client && twoVersions ? (prompt) => void runDesign(prompt) : undefined}
       onChooseVersion={chooseVersion}
       onCard={(id) => {
-        if (id === 'clone') setShowSiteImport(true);
+        if (id === 'clone') captureFile.current?.click();
         // The copy is of the open project: all its boards and its design system.
         if (id === 'copy') {
           const board = list.boards[0];
           if (board) void copy(board.id);
           else setCreate({ state: 'error', message: lang === 'ko' ? '복사할 보드가 없습니다. 보드를 먼저 만드세요.' : 'There is no board to copy yet. Make a board first.' });
         }
-        if (id === 'board') void make(lang === 'ko' ? '새 보드' : 'New board');
         if (id === 'canvas') void make(lang === 'ko' ? '새 캔버스' : 'New canvas', true);
       }}
-      siteImport={<>{client && <StyleGuideReview client={client} onSelect={setStyleGuide} />}{showSiteImport && (
-        <form
-          data-el="design.home.site-import"
-          className="space-y-3 rounded-xl border border-border p-4 text-sm"
-          onSubmit={(event) => {
-            event.preventDefault();
-            const files = new FormData(event.currentTarget);
-            const spec = files.get('spec');
-            const tokens = files.get('tokens');
-            if (spec instanceof File && tokens instanceof File) void importSite(spec, tokens);
-          }}
-        >
-          <p>{w.importGuide}</p>
-          <fieldset disabled={!client || create.state === 'busy'} className="space-y-3">
-            <label className="block">spec.json <input name="spec" type="file" accept=".json" required /></label>
-            <label className="block">tokens.json <input name="tokens" type="file" accept=".json" required /></label>
-            <div className="flex gap-2">
-              <button type="submit" className="rounded-md bg-foreground px-4 py-2 text-background">{w.importAction}</button>
-              <button type="button" className="rounded-md border border-border px-4 py-2" onClick={() => setShowSiteImport(false)}>{w.cancel}</button>
-            </div>
-          </fieldset>
-        </form>
-      )}</>}
+      siteImport={<input ref={captureFile} type="file" accept="image/png,image/jpeg,image/webp,image/gif" className="hidden" data-el="design.home.capture-file"
+        onChange={(event) => { void fromCapture(event.currentTarget.files?.[0]); event.currentTarget.value = ''; }} />}
+      packOpen={packFile.button}
+      packError={packFile.error}
       onCopy={(id) => void copy(id)}
-      themes={<DesignThemeStart />}
+      onDocument={(id, action) => { if (client) void changeDesignDocument(client, id, action).then((got) => { if (!got.ok) setCreate({ state: 'error', message: got.reason }); reload(); }); }}
+      themes={<><DesignThemeStart boards={client} onStart={(theme) => void startLook(theme)} />{client && <StyleGuideReview client={client} onSelect={setStyleGuide} />}</>}
       {...(desktop && client ? { onOpenFolder: () => void openFolder() } : {})}
       openingFolder={openingFolder}
       openFolderError={openFolderError}
     />
-    </>
+    </div>
+    </div>
   );
 }

@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"browser/BROWSER-RECORDED-SNAPSHOT-TOKEN-DIET":{"expect":"green","reason":"Recorded public accessibility trees through the shipped desktop snapshot and click actions preserve the task while reducing estimated tokens.","greenSince":"2026-12-27"}}}

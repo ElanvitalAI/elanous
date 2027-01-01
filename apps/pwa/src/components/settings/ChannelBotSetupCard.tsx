@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useWords } from '@/lib/screen-words';
 import { Button } from '@/components/ui/button';
+import { SettingsCard } from './SettingsCard';
 import { Input } from '@/components/ui/input';
 import { useOptionalNexusClient } from '@/nexus/hooks/use-nexus-context';
 import type { ChannelBotPlatform, ChannelBotState, ChannelBotsResponse, ChannelBotSetBody, ChannelBotSetResponse } from '@/nexus/client';
@@ -86,33 +87,34 @@ export function ChannelBotSetupCard({ client: suppliedClient }: { client?: Chann
 
   if (!client) return null;
   return (
-    <section className="space-y-4 rounded border border-border bg-card p-4" data-testid="channel-bot-setup-card">
-      <h2 className="text-sm font-semibold">{t('Connect bots')}</h2>
+    <SettingsCard title={t('Connect bots')} data-testid="channel-bot-setup-card">
+      <div className="grid gap-4 md:grid-cols-2">
       {platforms.map(platform => {
         const state = states.find(entry => entry.platform === platform);
         return (
-          <div key={platform} className="space-y-2 border-t border-border pt-3">
-            <h3 className="text-sm font-medium capitalize">{platform}</h3>
-            <p className="text-xs">1. <a className="underline" href={platform === 'telegram' ? 'https://t.me/BotFather' : 'https://discord.com/developers/applications'} target="_blank" rel="noopener noreferrer">{t('Create bot')}</a> · {t('2. Enter token and recipient ID · 3. Save and test')}</p>
+          <div key={platform} className="min-w-0 space-y-2">
+            <h4 className="text-sm font-medium capitalize">{platform}</h4>
+            <p className="text-xs">1. <a className="text-link underline underline-offset-4" href={platform === 'telegram' ? 'https://t.me/BotFather' : 'https://discord.com/developers/applications'} target="_blank" rel="noopener noreferrer">{t('Create bot')}</a> · {t('2. Enter token and recipient ID · 3. Save and test')}</p>
             <p className="text-xs text-muted-foreground">{state?.configured ? t('Token configured ({source})', { source: state.source ?? '' }) : state ? t('Token not set') : t('Checking status')}</p>
             <p className="text-xs text-muted-foreground" data-testid={`channel-publish-stages-help-${platform}`}>{t('Publication queue stages (not the current status): {stages}', { stages: channelPublishStages })}</p>
             {names[platform] && <p className="text-xs">{t('Bot name: {name}', { name: names[platform] })}</p>}
-            <label htmlFor={`${platform}-bot-token`} className="block text-xs">{t('Bot token')}</label>
+            <label htmlFor={`${platform}-bot-token`} className="block text-xs font-medium">{t('Bot token')}</label>
             <Input id={`${platform}-bot-token`} type="password" autoComplete="off" value={tokens[platform] ?? ''}
               onChange={event => setTokens(current => ({ ...current, [platform]: event.target.value }))} />
-            <label htmlFor={`${platform}-allowed-users`} className="block text-xs">{t('Allowed user IDs (comma-separated)')}</label>
+            <label htmlFor={`${platform}-allowed-users`} className="block text-xs font-medium">{t('Allowed user IDs (comma-separated)')}</label>
             <Input id={`${platform}-allowed-users`} value={users[platform] ?? ''}
               onChange={event => setUsers(current => ({ ...current, [platform]: event.target.value }))} />
-            <label htmlFor={`${platform}-test-destination`} className="block text-xs">{platform === 'telegram' ? t('Test chat ID (send /start to the bot first)') : t('Test channel ID (invite the bot to the server)')}</label>
+            <label htmlFor={`${platform}-test-destination`} className="block text-xs font-medium">{platform === 'telegram' ? t('Test chat ID (send /start to the bot first)') : t('Test channel ID (invite the bot to the server)')}</label>
             <Input id={`${platform}-test-destination`} value={destinations[platform] ?? ''}
               onChange={event => setDestinations(current => ({ ...current, [platform]: event.target.value }))} />
-            <Button type="button" size="sm" disabled={busy !== null} onClick={() => void save(platform)}>{t('Check and save')}</Button>
+            <Button type="button" variant="outline" disabled={busy !== null} onClick={() => void save(platform)}>{t('Check and save')}</Button>
             {delivered[platform] !== undefined && <p role="status" className="text-xs">{delivered[platform] ? t('Test message sent') : t('Saved, but test delivery failed. Check the chat/channel ID and bot permissions.')}</p>}
             {restart[platform] && <p role="status" className="text-xs">{t('Restart the bot for changes to take effect')}</p>}
           </div>
         );
       })}
+      </div>
       {error && <p role="alert" className="text-xs text-destructive">{t(error)}</p>}
-    </section>
+    </SettingsCard>
   );
 }

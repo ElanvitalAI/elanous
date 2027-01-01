@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HAND-SEAT-ONE-LIVE-TAB": {
+      "expect": "green",
+      "reason": "Live hand tabs reconcile with the address book and only the older non-turn-taking duplicate is closed through the official command.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

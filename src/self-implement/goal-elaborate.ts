@@ -548,7 +548,7 @@ export async function runArrivalElaboration(input: {
 }): Promise<{ prompt: string; parked: boolean; detail?: string }> {
   const cwd = input.cwd ?? process.cwd();
   const gitProbe = input.gitProbe ?? ((args: string[], dir: string) =>
-    spawnSync('git', args, { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
+    spawnSync('git', args, { maxBuffer: 16 * 1024 * 1024, cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
   const gitOk = (args: string[]) => gitProbe(args, cwd).status === 0;
   let commit: string | undefined;
   const branchMatch = input.goal.match(/\b(?:PR\s*#\d+\s*\(\s*`([^`\r\n]+)`\s*\)|(?:repair|PR)\s+branch\s*[:=]?\s*`([^`\r\n]+)`)/i);

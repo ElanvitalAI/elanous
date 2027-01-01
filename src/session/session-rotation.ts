@@ -526,6 +526,7 @@ export async function attemptSessionRotation(input: RotationAttemptOpts): Promis
         updateSessionMeta(archive.id, (m) => {
           m.rotatedArchiveOf = id;
           if (loaded.meta.ownerMemberId) m.ownerMemberId = loaded.meta.ownerMemberId;
+          if (loaded.meta.ownerUnknown) m.ownerUnknown = true;
           if (loaded.meta.projectId !== undefined) m.projectId = loaded.meta.projectId;
           if (loaded.meta.origin) m.origin = loaded.meta.origin;
         }, effectiveRoot);

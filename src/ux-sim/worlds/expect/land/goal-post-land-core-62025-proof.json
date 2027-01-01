@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-62025-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Google reply search reaches selection execution and writes remain held."
+    }
+  }
+}

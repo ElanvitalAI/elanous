@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { readGraphFile } from '../../../src/graph-v2/graph-document.js';
+import { graphDocument, oldFormText, readGraphFile } from '../../../src/graph-v2/graph-document.js';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -48,14 +48,25 @@ test('the implementation entry request carries prepare prior and the recipe chil
 
 test('make-doc and verify rework use the configured-default recipe with its timeout', () => {
   const recipes = parseYaml(readFileSync(resolve(repositoryRoot, 'graphs/units/verbs/recipes.yaml'), 'utf8')) as Record<string, { command?: string; timeout_ms?: number }>;
-  const makeDoc = readGraphFile(resolve(repositoryRoot, 'graphs/units/verbs/make-doc.yaml')) as { nodes: Array<{ node_id: string; recipe: string }> };
-  const verify = readGraphFile(resolve(repositoryRoot, 'graphs/units/verbs/verify.yaml')) as { nodes: Array<{ node_id: string; recipe: string }> };
-  const draftRecipe = makeDoc.nodes.find((node) => node.node_id === 'document-draft')?.recipe;
-  const reworkRecipe = verify.nodes.find((node) => node.node_id === 'rework-loop')?.recipe;
-  const configured = recipes['headless-goal-loop'];
+  const makeDocPath = resolve(repositoryRoot, 'graphs/units/verbs/make-doc.yaml');
+  const verifyPath = resolve(repositoryRoot, 'graphs/units/verbs/verify.yaml');
+  const makeDocOld = oldFormText(readFileSync(makeDocPath, 'utf8'), makeDocPath);
+  const verifyOld = oldFormText(readFileSync(verifyPath, 'utf8'), verifyPath);
+  const forms = [
+    [readGraphFile(makeDocPath), readGraphFile(verifyPath)],
+    [graphDocument(makeDocOld, makeDocPath), graphDocument(verifyOld, verifyPath)],
+  ] as Array<[{ nodes: Array<{ node_id: string; recipe: string }> }, { nodes: Array<{ node_id: string; recipe: string }> }]>;
+
+  for (const [makeDoc, verify] of forms) {
+    const draftRecipe = makeDoc.nodes.find((node) => node.node_id === 'document-draft')?.recipe;
+    const reworkRecipe = verify.nodes.find((node) => node.node_id === 'rework-loop')?.recipe;
 
   expect(draftRecipe).toBe('cmd:headless-goal-loop');
+    expect(draftRecipe).toBe('cmd:headless-goal-loop');
   expect(reworkRecipe).toBe(draftRecipe);
+    expect(reworkRecipe).toBe(draftRecipe);
+  }
+  const configured = recipes['headless-goal-loop'];
   expect(configured.timeout_ms).toBe(300000);
   expect(configured.command).toBe('bun "$ELANOUS_GRAPH_DIR/../../../scripts/graph-units/verbs/headless-goal-loop.ts"');
   expect(configured.command).not.toMatch(/ELANOUS_GRAPH_CHILD_LLM_(?:PROVIDER|MODEL)=/);

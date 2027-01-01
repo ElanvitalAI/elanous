@@ -104,17 +104,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         totalRamMb: 65536, freeRamMb: 49152 });
     `);
     // RAIL-CANARY-SHORT: one probe goal has a seat on a busy host. Two goals are ordinary work and wait.
-    for (const [load, cpu, sent, seat] of [[16, 0, [goal], false], [11, 3, [goal], true], [16, 0, [{ ...goal, probe: true }], true],
-      [16, 0, [{ ...goal, probe: true }, { ...goal, goal: 'A second goal', files: ['src/worker/fleet-batch-slot-wait.test.ts'], probe: true }], false]] as const) {
+    const words = { ...goal, goal: 'Say what the file holds', files: [], verb: 'research', deliverable: 'data' };
+    for (const [load, cpu, sent, seat, kind] of [[16, 0, [goal], false], [11, 3, [goal], true], [16, 0, [{ ...goal, probe: true }], true],
+      [16, 0, [{ ...goal, probe: true }, { ...goal, goal: 'A second goal', files: ['src/worker/fleet-batch-slot-wait.test.ts'], probe: true }], false],
+      // WORDS-DO-NOT-WAIT-FOR-A-CORE: a body that reads and answers has a seat on a busy host, of either kind; one goal of code beside it makes the batch wait.
+      [16, 0, [words], true], [16, 0, [words], true, 'subagent'], [16, 0, [words, { ...goal, goal: 'A second goal', files: ['src/worker/fleet-batch-slot-wait.test.ts'] }], false]] as const) {
       writeFileSync(goals, JSON.stringify(sent));
-      const cli = await simCli(['fleet', 'batch', '--goals-file', goals, '--dry-run', '--json'], {
+      const cli = await simCli(['fleet', 'batch', '--goals-file', goals, '--dry-run', '--json', ...(kind ? ['--kind', kind] : [])], {
         mode: 'spawn', allowPaths: [['fleet', 'batch']], stateRoot: root, configRoot: join(root, 'config'),
         env: { BUN_OPTIONS: `--preload ${preload}`, SIM_LOAD: String(load) },
       });
       if (cli.exitCode !== 0) return { ok: false, reason: 'tree CLI dry run failed', diff: cli.stderr + cli.stdout };
       const snapshot = JSON.parse(cli.stdout);
       ctx.recorder.event('fleet.batch.dry-run', { load, cpu: snapshot.plan.slots.cpuSlots, envelopes: snapshot.envelopes });
-      if (snapshot.plan.slots.cpuSlots !== cpu || (snapshot.plan.slots.slots > 0) !== seat || snapshot.envelopes.length !== sent.length || snapshot.envelopes[0].state !== 'planned')
+      if ((!kind && snapshot.plan.slots.cpuSlots !== cpu) || (snapshot.plan.slots.slots > 0) !== seat || snapshot.envelopes.length !== sent.length || snapshot.envelopes[0].state !== 'planned')
         return { ok: false, reason: 'dry run must plan one goal without refusal', diff: cli.stdout };
     }
     return { ok: true };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINGRID-ROLL-OUT-REHEARSED-ON-CLONES-REST-OPEN": {
+      "expect": "green",
+      "reason": "Installer loss and administrator approval outcomes are recorded while preserving the completed rollout behavior.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

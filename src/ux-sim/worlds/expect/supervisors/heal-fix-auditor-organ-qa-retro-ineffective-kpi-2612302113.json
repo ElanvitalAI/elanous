@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-AUDITOR-ORGAN-QA-RETRO-INEFFECTIVE-KPI-2612302113": {
+      "expect": "green",
+      "reason": "The auditor preserves the supplied observations; a separate explicitly scoped recovery demonstrates dispatch and expiry. The readings alone identify no affected PR.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

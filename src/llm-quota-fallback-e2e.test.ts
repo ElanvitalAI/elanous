@@ -2,7 +2,7 @@
 // (session-runtime/llm-quota-fallback.test.ts)이 «판정기 decideProviderFallback» 만 묻는다면,
 // 이 파일은 «실제 라우터»를 돌려 429 소진 오류가
 //   ① 체인의 다음 공급자로 실제 전환되고(src/llm.ts L5069 streamLLM 폴백 루프 → L5290 continue)
-//   ② 전부 소진하면 종단되며(텍스트 경로: [LLM PROVIDER BLOCKED] 화면 텍스트 반환 L5320 /
+//   ② 전부 소진하면 종단되며(텍스트 경로: 사람이 읽는 턴만 [LLM PROVIDER BLOCKED] 화면 텍스트 · 나머지는 throw /
 //      도구 경로: ProviderFallbackError throw L9905)
 //   ③ 구성 llm.fallbackChain 순서를 그대로 따르는지(configuredFallbackChainSteps →
 //      explainFallbackCandidates L4420 — 구성 체인 먼저, 자동 후보는 그 뒤)
@@ -144,7 +144,7 @@ describe('LLM-AUTO-FALLBACK-ON-QUOTA 실제 종단 — streamLLM/streamLLMWithTo
     }
   });
 
-  test('실제 streamLLM — 체인 전부 429 소진이면 [LLM PROVIDER BLOCKED] 종단 텍스트를 반환한다(영문)', async () => {
+  test('실제 streamLLM — 체인 전부 429 소진이면 [LLM PROVIDER BLOCKED] 종단 텍스트를 사람이 읽는 턴에 반환한다(영문)', async () => {
     withAutoChain(['codex-rotate', 'grok']);
     const availability = pinAvailability(['openai-codex', 'grok']);
     const streams = replaceProviderStreams({
@@ -155,7 +155,7 @@ describe('LLM-AUTO-FALLBACK-ON-QUOTA 실제 종단 — streamLLM/streamLLMWithTo
       const answer = await streamLLM(
         [{ role: 'user', content: 'question' }],
         () => {},
-        { initialProvider: PROVIDERS['openai-codex'] },
+        { initialProvider: PROVIDERS['openai-codex'], personReads: true },
       );
       expect(answer).toContain(FALLBACK_EXHAUST_TITLE);
       expect(answer).toContain('fallback candidates exhausted');
@@ -165,6 +165,23 @@ describe('LLM-AUTO-FALLBACK-ON-QUOTA 실제 종단 — streamLLM/streamLLMWithTo
       // ⛔ 영어 오류 —(/[가-힣]/ 없음). 사람이 다른 자리(런·PR)에서 이 종단을 읽을 때
       //   공급자 폴백 소진임을 영문 그대로 알 수 있어야 한다(OP #135034 «전부 소진 = 영어 오류»).
       expect(answer).not.toMatch(/[가-힣]/);
+      expect(streams.calls).toEqual(['openai-codex', 'grok']);
+    } finally {
+      streams.restore(); availability(); setUserConfigOverlay(null);
+    }
+  });
+
+  test('실제 streamLLM — 프로그램이 읽는 호출은 같은 소진을 글이 아니라 오류로 받는다', async () => {
+    withAutoChain(['codex-rotate', 'grok']);
+    const availability = pinAvailability(['openai-codex', 'grok']);
+    const streams = replaceProviderStreams({ 'openai-codex': { fail429: true }, grok: { fail429: true } });
+    const written: string[] = [];
+    try {
+      const refused = await streamLLM([{ role: 'user', content: 'question' }], (delta) => { written.push(delta); },
+        { initialProvider: PROVIDERS['openai-codex'] }).catch((error: unknown) => error);
+      expect(refused).toBeInstanceOf(ProviderFallbackError);
+      expect((refused as Error).message).toContain(FALLBACK_EXHAUST_TITLE);
+      expect(written).toEqual([]);
       expect(streams.calls).toEqual(['openai-codex', 'grok']);
     } finally {
       streams.restore(); availability(); setUserConfigOverlay(null);

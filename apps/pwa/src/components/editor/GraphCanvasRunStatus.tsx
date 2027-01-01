@@ -33,12 +33,12 @@ function RunStatusNode({ data }: NodeProps) {
     <button type="button" data-testid={`release-graph-node-${node.nodeId}`} data-run-status={node.state}
       onClick={() => node.onSelect?.(node.nodeId)} disabled={!node.onSelect}
       className={`w-full rounded-lg border p-2.5 text-left shadow-sm disabled:cursor-default ${state.classes}`}>
-      <span className="flex items-center gap-1 text-[10px] text-muted-foreground">
+      <span className="flex items-center gap-1 text-[11px] text-muted-foreground">
         <span>{node.kind}</span><span className="ml-auto font-semibold">{state.mark} {state.label}</span>
       </span>
       <span className="mt-1 block truncate font-mono text-xs font-semibold text-foreground" title={node.nodeId}>{node.nodeId}</span>
-      <span className="mt-1 block text-[10px] text-muted-foreground">{node.time}</span>
-      {node.summary && <span className="mt-1 block truncate text-[10px] text-muted-foreground" title={node.summary}>{node.summary}</span>}
+      <span className="mt-1 block text-[11px] text-muted-foreground">{node.time}</span>
+      {node.summary && <span className="mt-1 block truncate text-[11px] text-muted-foreground" title={node.summary}>{node.summary}</span>}
     </button>
     <Handle type="source" position={Position.Right} isConnectable={false} aria-hidden className="!h-2 !w-2 !border-border !bg-muted-foreground" />
   </div>;

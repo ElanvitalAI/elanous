@@ -252,6 +252,14 @@ features:
   - {"id":"demo-plugin-wizard","name":{"ko":"플러그인 마법사 데모","en":"Plugin wizard demo"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
   - {"id":"elanous-app-build","name":{"ko":"앱 제작 계획","en":"App build planning"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
   - {"id":"gcp-architect-expand","name":{"ko":"클라우드 설계 확장","en":"Cloud architecture expansion"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"cloud-expansion","name":{"ko":"클라우드로 넓히기: Google Cloud","en":"Cloud expansion: Google Cloud"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"cloud-expansion-aws","name":{"ko":"클라우드로 넓히기: AWS","en":"Cloud expansion: AWS"},"tier":"paid","state":"hidden","reason":"아직 제공하지 않음 / Not offered yet"}
+  - {"id":"cloud-expansion-azure","name":{"ko":"클라우드로 넓히기: Azure","en":"Cloud expansion: Azure"},"tier":"paid","state":"hidden","reason":"아직 제공하지 않음 / Not offered yet"}
+  - {"id":"cloud-expansion-federation","name":{"ko":"클라우드로 넓히기: 여러 클라우드 함께","en":"Cloud expansion: Several clouds together"},"tier":"paid","state":"hidden","reason":"아직 제공하지 않음 / Not offered yet"}
+  - {"id":"cloud-expansion-certified","name":{"ko":"클라우드로 넓히기: 인증 보안 설계","en":"Cloud expansion: Certified security design"},"tier":"paid","state":"hidden","reason":"아직 제공하지 않음 / Not offered yet"}
+  - {"id":"cloud-expansion-oracle","name":{"ko":"클라우드로 넓히기: Oracle Cloud","en":"Cloud expansion: Oracle Cloud"},"tier":"paid","state":"hidden","reason":"아직 제공하지 않음 / Not offered yet"}
+  - {"id":"cloud-expansion-alibaba","name":{"ko":"클라우드로 넓히기: Alibaba Cloud","en":"Cloud expansion: Alibaba Cloud"},"tier":"paid","state":"hidden","reason":"아직 제공하지 않음 / Not offered yet"}
+  - {"id":"cloud-expansion-naver","name":{"ko":"클라우드로 넓히기: 네이버 클라우드","en":"Cloud expansion: Naver Cloud"},"tier":"paid","state":"hidden","reason":"아직 제공하지 않음 / Not offered yet"}
   - {"id":"mss-instrument-agent","name":{"ko":"측정 도구","en":"Instrumentation assistant"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
   - {"id":"marketplace-market-data","name":{"ko":"마켓 데이터","en":"Marketplace data"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
   - {"id":"lecture-prep","name":{"ko":"강의 준비","en":"Lecture preparation"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
@@ -319,3 +327,11 @@ features:
   - {"id":"provider:restore","name":{"ko":"모델 제공자 복원","en":"Restore model provider"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
   - {"id":"provider:rotate","name":{"ko":"모델 제공자 전환","en":"Rotate model provider"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
   - {"id":"provider:use","name":{"ko":"모델 제공자 사용","en":"Use model provider"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"chat-copy","name":{"ko":"채팅 잠근 사본","en":"Locked chat copy"},"tier":"everyone","state":"open","reason":"아직 열지 않음 · 서버 쪽이 닫혀 있음 / Not opened yet · the server side is closed","audience":"hq"}
+  - {"id":"device","name":{"ko":"집 안의 작은 기기","en":"Small devices at home"},"tier":"everyone","state":"open","reason":"본부에서 시험 중 / Being tried at headquarters","audience":"hq"}
+  - {"id":"guests","name":{"ko":"손님 맞이","en":"Evening with guests"},"tier":"everyone","state":"open","reason":"본부에서 시험 중 / Being tried at headquarters","audience":"hq"}
+  - {"id":"playbook","name":{"ko":"시험 플레이북","en":"Test playbooks"},"tier":"everyone","state":"open","reason":"본부 개발용 / Headquarters development","audience":"hq"}
+  - {"id":"goal","name":{"ko":"목표 계약 검증","en":"Goal contract checks"},"tier":"everyone","state":"open","reason":"본부 운영용 / Headquarters operations","audience":"hq"}
+  - {"id":"notices","name":{"ko":"알림 기록","en":"Notification history"},"tier":"everyone","state":"open","reason":"본부 운영용 / Headquarters operations","audience":"hq"}
+  - {"id":"saved","name":{"ko":"갈무리","en":"Saved things"},"tier":"everyone","state":"open","reason":"현재 공개 / Currently available"}
+  - {"id":"bots","name":{"ko":"봇","en":"Bots"},"tier":"everyone","state":"open","reason":"현재 공개 · 1월 1일 최소판 / Currently available · minimal version for January 1"}

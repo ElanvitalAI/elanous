@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/UNION-MEMBERS-ON-THE-GRID": {
+      "expect": "green",
+      "reason": "The members of the six patterns work with captains on servers and with several kinds of body; without a place they work on this computer with the reason, and no member works twice.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

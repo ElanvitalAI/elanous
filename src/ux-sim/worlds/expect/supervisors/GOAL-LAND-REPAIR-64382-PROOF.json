@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64382-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-64382",
+      "reason": "Both reminder journeys, expiry and request caps run through the notices API."
+    }
+  }
+}

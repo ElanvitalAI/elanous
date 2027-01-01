@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65547-PROOF": {
+      "expect": "green",
+      "reason": "The receipt-source regate and the review hold run through the existing real-function scene.",
+      "greenSince": "2026-12-31"
+    },
+    "supervisors/CAUSE-ELSEWHERE-71DEEE2EA8": {
+      "expect": "green",
+      "reason": "Clean main runs receipt-source-regate through the real gate-desk and receipt verifier: one security-repair row, one bounded re-gate, then local verification with no timeout.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

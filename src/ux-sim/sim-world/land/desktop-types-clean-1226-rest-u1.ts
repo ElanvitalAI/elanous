@@ -1,15 +1,68 @@
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
-const paths = ['apps/desktop/src/member-preload.ts', 'apps/desktop/src/credit-redeem/preload.ts'] as const;
+const files = ['apps/desktop/src/member-preload.ts', 'apps/desktop/src/credit-redeem/preload.ts'] as const;
+const paths = files;
+function globalNames(source: string, path: string): string[] {
+  const tree = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+  const names: string[] = [];
+  for (const stmt of tree.statements) {
+    if (ts.isVariableStatement(stmt)) {
+      const addBinding = (name: ts.BindingName): void => {
+        if (ts.isIdentifier(name)) names.push(name.text);
+        else for (const element of name.elements) if (ts.isBindingElement(element)) addBinding(element.name);
+      };
+      for (const decl of stmt.declarationList.declarations) addBinding(decl.name);
+    } else if ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt) || ts.isInterfaceDeclaration(stmt) || ts.isTypeAliasDeclaration(stmt) || ts.isEnumDeclaration(stmt)) && stmt.name) {
+      names.push(stmt.name.text);
+    }
+  }
+  return names.sort();
+}
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'DESKTOP-TYPES-CLEAN-1226-REST-U1',
-  title: 'Desktop preload global declarations agree',
+  title: 'Desktop preload module bindings and isolation agree',
+  engines: ['legacy'],
   async run(ctx) {
+    const sources = files.map(path => ctx.readProduct(path));
+    const observed = files.map((path, index) => globalNames(sources[index]!, path));
+    for (let i = 0; i < files.length; i++) {
+      if (JSON.stringify(observed[i]) !== JSON.stringify(['contextBridge', 'ipcRenderer']))
+        return simWorldFailure(`${files[i]} global names: ${JSON.stringify(observed[i])}; expected ["contextBridge","ipcRenderer"]`);
+    }
+    const productRoot = join(ctx.universeRoot, 'product');
+    for (const [index, path] of files.entries()) {
+      const productPath = join(productRoot, path);
+      mkdirSync(dirname(productPath), { recursive: true });
+      writeFileSync(productPath, sources[index]!);
+      let built: Awaited<ReturnType<typeof Bun.build>>;
+      try {
+        built = await Bun.build({ entrypoints: [productPath], target: 'node', format: 'cjs', external: ['electron'], outdir: join(ctx.universeRoot, `build-${index}`) });
+      } catch {
+        return simWorldFailure(`preload build failed: ${path}`);
+      }
+      if (!built.success || built.outputs.length !== 1) return simWorldFailure(`preload build failed: ${path}`);
+      const exposed: Record<string, unknown> = {};
+      const calls: string[] = [];
+      const electron = { contextBridge: { exposeInMainWorld: (name: string, api: unknown) => { exposed[name] = api; } }, ipcRenderer: { invoke: (channel: string) => { calls.push(channel); return Promise.resolve('fake-result'); }, on: () => {} } };
+      const run = new Function('require', 'module', 'exports', await built.outputs[0]!.text());
+      const module = { exports: {} };
+      run((name: string) => { if (name !== 'electron') throw new Error(`unexpected require: ${name}`); return electron; }, module, module.exports);
+      if (index === 0) {
+        if (JSON.stringify(Object.keys(exposed)) !== '["elanousMember"]') return simWorldFailure('member bridge exposure changed');
+        const bridge = exposed.elanousMember as { action(value: unknown): Promise<unknown> };
+        if (await bridge.action({ action: 'test' }) !== 'fake-result' || JSON.stringify(calls) !== '["elanous:member:action"]') return simWorldFailure('member action no longer reaches its IPC channel');
+      } else {
+        if (JSON.stringify(Object.keys(exposed)) !== '["elanousGrant"]') return simWorldFailure('grant bridge exposure changed');
+        const bridge = exposed.elanousGrant as { preview(input: string, relay: string | null): Promise<unknown> };
+        if (await bridge.preview('synthetic', null) !== 'fake-result' || JSON.stringify(calls) !== '["elanous:grant:preview"]') return simWorldFailure('grant preview no longer reaches its IPC channel');
+      }
+    }
+    ctx.recorder.event('preload.globals', { names: ['contextBridge', 'ipcRenderer'], entries: 2 });
     const root = join(ctx.universeRoot, 'preload-check');
     mkdirSync(root, { recursive: true });
     const globals: string[][] = [];
@@ -19,7 +72,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const exposures: Array<Record<string, any>> = [];
     const calls: unknown[][] = [];
     for (const [index, path] of paths.entries()) {
-      const source = readFileSync(join(process.cwd(), path), 'utf8');
+      const source = sources[index]!;
       const copy = join(root, `${index}.ts`);
       writeFileSync(copy, source);
       copies.push(copy);

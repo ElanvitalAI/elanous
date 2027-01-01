@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CRED-SNAPSHOT-STALE-LOCK": {
+      "expect": "green",
+      "greenSince": "2027-01-01 CRED-SNAPSHOT-STALE-LOCK",
+      "reason": "The shipped credential snapshot path reclaims a dead same-host owner once, refuses a live owner with snapshot-busy rc 10, and serializes simultaneous starts to one writer.",
+      "productFiles": [
+        "scripts/dr/cred-snapshot.sh"
+      ]
+    }
+  }
+}

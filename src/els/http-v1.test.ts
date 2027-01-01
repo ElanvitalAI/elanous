@@ -233,8 +233,12 @@ test('#38453 must ①: the real server boot opens the v1 API wired to the core (
     expect(await lie.json()).toMatchObject({ exitCode: 2 });
     expect(writes.join('')).not.toContain('echo lie');
 
-    // #38608 REVIEW must ② — /send is machine text through clean(): the \r cannot press Enter for the caller.
-    const sent = await fetch(`http://127.0.0.1:${port}/els/v1/send`, { method: 'POST', headers: { authorization: auth(token), 'content-type': 'application/json' }, body: JSON.stringify({ workspace: 'w1', pane, text: 'echo via-send\r' }) });
+    // #38608 REVIEW must ② + #39485 — /send rejects control bytes (\r cannot press Enter) and delivers plain text.
+    const refusedSend = await fetch(`http://127.0.0.1:${port}/els/v1/send`, { method: 'POST', headers: { authorization: auth(token), 'content-type': 'application/json' }, body: JSON.stringify({ workspace: 'w1', pane, text: 'echo via-send\r' }) });
+    expect(refusedSend.status).toBe(400);
+    expect(await refusedSend.json()).toMatchObject({ exitCode: 2 });
+    expect(writes.join('')).not.toContain('echo via-send');
+    const sent = await fetch(`http://127.0.0.1:${port}/els/v1/send`, { method: 'POST', headers: { authorization: auth(token), 'content-type': 'application/json' }, body: JSON.stringify({ workspace: 'w1', pane, text: 'echo via-send' }) });
     expect(sent.status).toBe(200);
     expect(writes.join('')).toContain('echo via-send');
     expect(writes.join('')).not.toContain('echo via-send\r');

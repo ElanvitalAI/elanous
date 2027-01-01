@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-PAGE-SENT-ONCE": {
+      "expect": "green",
+      "reason": "A page the AI reads goes to it once, whole and marked as data.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

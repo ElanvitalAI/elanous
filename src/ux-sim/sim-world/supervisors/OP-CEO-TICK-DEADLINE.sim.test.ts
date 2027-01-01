@@ -21,7 +21,7 @@ test('supervisors/OP-CEO-TICK-DEADLINE sim scenario passes on both engines and m
       expect(result, JSON.stringify(events)).toEqual({ ok: true });
       // Pin every real-entrypoint branch: a premature successful return must not hide a skipped edge.
       expect(events.filter((e) => e.kind === 'op-ceo-tick').map((e) => e.data)).toMatchObject([
-        { mode: 'hang', rows: 1, status: 'done' },
+        { mode: 'hang', rows: 1, status: 'failed' },
         { mode: 'spent', elapsed: 148_001, rows: 1, status: 'failed', calls: [] },
         { mode: 'remove', elapsed: 130_000 },
         { mode: 'defer', elapsed: 130_001 },

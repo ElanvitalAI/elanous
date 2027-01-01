@@ -18,6 +18,7 @@ const nowDeps: ContextNowDeps = {
     category: 'scope', scqa: { s: 'SECRET CONVERSATION', c: 'x' }, options: [], recommendation: { skipped: true, reason: 'x' }, history: [] }],
   seatEntries: () => [{ entry: { seat: 'TC', at, status: 'shadow', item: { source: 'checklist', id: 'K6', title: 'Context door', text: 'SECRET CONVERSATION' } }, source: 'elanous://seat-loop/TC/1#1' }],
   events: () => [{ id: 'a', at, kind: '보고', summary: 'K6 ready', text: 'SECRET CONVERSATION', refs: { seat: 'TC', recipients: [], all: false, kind: '보고', slot: null, deadline: null, url: 'https://example.org/context' } }],
+  runningRuns: () => [], releaseRun: () => null, lateSchedules: () => null,
 };
 const config = { llm: { provider: 'test' } } as unknown as UserConfig;
 const noModelTurn = (async () => { throw new Error('now must not start an LLM turn'); }) as typeof runTurn;
@@ -61,7 +62,12 @@ test('Discord native /now interaction acknowledges and posts the shared ledger v
 test('Discord /now reads the same sourced public facts as Telegram without invoking the LLM', async () => {
   const expected = renderTelegramNow(contextNow({}, nowDeps));
   for (const text of ['/now', '!now', synthesizeCommandText('now', new Map())]) {
-    expect(await handler(incoming(text))).toBe(expected);
+    const reply = await handler(incoming(text));
+    expect(reply).toBe(expected);
+    expect(reply).toContain('K6 Context door (red) — elanous://release/0.2.0/checklist#K6');
+    expect(reply).toContain('D1 Release review (open) — elanous://decisions/D1');
+    expect(reply).toContain('K6 ready — https://example.org/context');
+    expect(reply).not.toContain('SECRET CONVERSATION');
   }
   expect(expected).toContain('K6 Context door');
   expect(expected).toContain('D1 Release review');

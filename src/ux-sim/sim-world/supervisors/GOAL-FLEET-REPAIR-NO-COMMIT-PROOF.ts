@@ -1,6 +1,8 @@
 import { spawnElanousSync } from '../../../instance/spawn-elanous.js';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { catalogRouteModelId } from '../../../kit/resource-facts/llm-catalog.js';
 import { ACP_LLM_BACKENDS } from '../../../llm/acp-llm/backends.js';
 import { runSelfImplement } from '../../../self-implement/orchestrator.js';
@@ -123,6 +125,82 @@ export async function capsulePtyEnvProof(home: string) {
   }
 }
 
+function copyProductFileWithOneChange(copyRoot: string, file: string, text: string): string {
+  const shipped = resolve(import.meta.dir, '../../../..');
+  mkdirSync(copyRoot, { recursive: true });
+  for (const name of readdirSync(shipped)) if (name !== 'src') symlinkSync(join(shipped, name), join(copyRoot, name));
+  let from = shipped;
+  let to = copyRoot;
+  const parts = file.split('/');
+  for (const [index, part] of parts.entries()) {
+    from = join(from, part);
+    to = join(to, part);
+    if (index < parts.length - 1) {
+      mkdirSync(to, { recursive: true });
+      for (const name of readdirSync(from)) if (name !== parts[index + 1]) symlinkSync(join(from, name), join(to, name));
+    }
+  }
+  writeFileSync(to, text, { flag: 'wx' });
+  return to;
+}
+
+// Counterfactual proof: run the shipped PTY entry from a one-file product copy
+// with the brain handoff removed. The checkout itself is never mutated.
+export async function capsulePtyCounterfactualProof(home: string) {
+  const productFile = 'src/self-implement/seams.ts';
+  const productPath = join(resolve(import.meta.dir, '../../../..'), productFile);
+  const productSource = readFileSync(productPath, 'utf8');
+  const anchor = "Object.assign(ptyChildEnv, brainEnv, { ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness' });";
+  const mutated = "Object.assign(ptyChildEnv, { ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness', ELANOUS_LLM_MODEL: 'test-fake-llm', ELANOUS_LLM_PROVIDER: 'test-fake-llm' });";
+  if (productSource.split(anchor).length !== 2)
+    throw new Error(`counterfactual anchor expected once, observed ${productSource.split(anchor).length - 1}`);
+  const copyRoot = join(home, 'product-copy');
+  const copied = copyProductFileWithOneChange(copyRoot, productFile, productSource.replace(anchor, mutated));
+  const state = join(home, '.elanous-test');
+  mkdirSync(state, { recursive: true });
+  const seamUrl = pathToFileURL(copied).href;
+  const childScript = `
+    const { onPtyEvent, getPty } = await import(${JSON.stringify(pathToFileURL(join(copyRoot, 'src/pty-shell/registry.ts')).href)});
+    const { setCapturedEnvForTesting } = await import(${JSON.stringify(pathToFileURL(join(copyRoot, 'src/shell-env-bootstrap.ts')).href)});
+    const { defaultSeams } = await import(${JSON.stringify(seamUrl)});
+    setCapturedEnvForTesting({ HOME: ${JSON.stringify(home)}, PATH: ${JSON.stringify(process.env.PATH ?? '')}, NODE_ENV: 'production' });
+    let observed;
+    const keys = ['ELANOUS_HARNESS_ENTRANCE', 'ELANOUS_STATE_DIR', 'ELANOUS_STATE_DIR_SOURCE',
+      'ELANOUS_LLM_MODEL', 'ELANOUS_LLM_PROVIDER', 'ELANOUS_BRAIN_RELAY_URL', 'ELANOUS_BRAIN_RELAY_FALLBACK_MODEL'];
+    const unsubscribe = onPtyEvent(event => {
+      if (event.type !== 'spawned') return;
+      const child = getPty(event.id);
+      if (!child || child.kind !== 'self') return;
+      observed = Object.fromEntries(require('node:fs').readFileSync('/proc/' + child.pid + '/environ', 'utf8').split('\\0').filter(Boolean)
+        .map(entry => { const at = entry.indexOf('='); return [entry.slice(0, at), entry.slice(at + 1)]; })
+        .filter(([key]) => keys.includes(key)));
+      child.kill();
+    });
+    try { await defaultSeams({ configDir: ${JSON.stringify(state)}, stateDir: ${JSON.stringify(state)}, implementMaxWaitSec: 10 })
+      .implement({ cwd: ${JSON.stringify(home)}, feature: 'Fixture implement goal', runId: 'capsule-pty-counterfactual' }); }
+    finally { unsubscribe(); }
+    console.log(JSON.stringify(observed ?? null));
+  `;
+  const child = spawnSync(process.execPath, ['-e', childScript], {
+    cwd: copyRoot, encoding: 'utf8', timeout: 60_000,
+    env: { ...process.env, HOME: home, PATH: process.env.PATH ?? '', NODE_ENV: 'production',
+      ELANOUS_CONFIG_DIR: state, ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness', ELANOUS_STATE_DIR: state,
+      ELANOUS_STATE_DIR_SOURCE: 'derived', ELANOUS_LLM_MODEL: 'hq:agy', ELANOUS_LLM_PROVIDER: 'auto',
+      ELANOUS_BRAIN_RELAY_URL: 'http://127.0.0.1:1', ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: 'fixture:fallback' },
+  });
+  const output = `${child.stdout ?? ''}`.trim().split('\\n').at(-1) ?? '';
+  let observed: Record<string, string> | null;
+  try { observed = JSON.parse(output) as Record<string, string> | null; }
+  catch { throw new Error(`counterfactual child returned invalid JSON: ${output}; stderr=${child.stderr ?? ''}`); }
+  const expected = { ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness', ELANOUS_STATE_DIR: state,
+    ELANOUS_STATE_DIR_SOURCE: 'derived', ELANOUS_LLM_MODEL: 'hq:agy', ELANOUS_LLM_PROVIDER: 'auto',
+    ELANOUS_BRAIN_RELAY_URL: 'http://127.0.0.1:1', ELANOUS_BRAIN_RELAY_FALLBACK_MODEL: 'fixture:fallback' };
+  const mutationDetected = !observed || Object.entries(expected).some(([key, value]) => observed?.[key] !== value);
+  if (!mutationDetected) throw new Error(`counterfactual did not turn red: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}`);
+  if (readFileSync(productPath, 'utf8') !== productSource) throw new Error('counterfactual changed the checkout product file');
+  return { expected, observed, mutationDetected };
+}
+
 export async function commitProof(root: string, fail: boolean) {
   const world = repairWorld(root, [1]);
   let status: unknown;
@@ -209,6 +287,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         throw new Error(JSON.stringify({ boot }));
       const capsulePty = await capsulePtyEnvProof(join(dir, 'capsule'));
       ctx.recorder.event('fleet.capsule-pty-env', capsulePty);
+      const capsuleCounterfactual = await capsulePtyCounterfactualProof(join(dir, 'counterfactual'));
+      ctx.recorder.event('fleet.capsule-pty-env-counterfactual', capsuleCounterfactual);
       const noop = await commitProof(join(dir, 'noop'), false);
       ctx.recorder.event('fleet.unchanged', noop);
       if (noop.stage !== 'worktree-completed' || noop.status !== 'unchanged' || !noop.unchanged || noop.state !== 'done' || !noop.reported || !noop.delivered)

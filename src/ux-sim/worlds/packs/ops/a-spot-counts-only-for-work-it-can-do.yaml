@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: A-SPOT-COUNTS-ONLY-FOR-WORK-IT-CAN-DO
+    module: src/ux-sim/sim-world/ops/a-spot-counts-only-for-work-it-can-do.ts

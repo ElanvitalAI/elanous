@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: OPS-VALUE-REACH-CHECK-REST-REMAINING-REST-C1
+    module: src/ux-sim/sim-world/supervisors/ops-value-reach-check-rest-remaining-rest-c1.ts

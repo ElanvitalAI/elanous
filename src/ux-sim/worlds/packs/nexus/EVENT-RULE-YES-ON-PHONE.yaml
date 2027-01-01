@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: EVENT-RULE-YES-ON-PHONE
+    module: src/ux-sim/sim-world/nexus/EVENT-RULE-YES-ON-PHONE.ts

@@ -15,6 +15,11 @@
       "expect": "green",
       "reason": "a finished draft among many PRs nobody has read yet is readied by the first run that has time for only a few",
       "greenSince": "2026-12-23 PR-TRIAGE-COUNT-FINISHES"
+    },
+    "ops/READY-PRS-GET-THEIR-TURN": {
+      "expect": "green",
+      "reason": "with time for 40 answers a run and an install before every run, 300 ready PRs with moved heads are all answered within eight runs, and drafts whose facts did not change are not asked again before them",
+      "greenSince": "2026-12-28 READY-PRS-GET-THEIR-TURN"
     }
   }
 }

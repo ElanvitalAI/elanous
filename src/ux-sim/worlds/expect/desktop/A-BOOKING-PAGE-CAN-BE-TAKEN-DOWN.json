@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/A-BOOKING-PAGE-CAN-BE-TAKEN-DOWN": {
+      "expect": "green",
+      "reason": "Owner takes a published booking page down, guests see a plain sentence and leave no row, owner keeps all bookings and can open it again.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

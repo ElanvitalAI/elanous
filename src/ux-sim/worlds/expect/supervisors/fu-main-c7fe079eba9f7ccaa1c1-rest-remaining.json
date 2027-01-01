@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-C7FE079EBA9F7CCAA1C1-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The real release tick stops after a failed publish and does not query Git for a missing repository.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

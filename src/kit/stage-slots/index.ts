@@ -78,6 +78,8 @@ export interface StageSignal<S extends string = Stage> {
   readonly sensed?: string;
   /** Queue ages sampled by the consumer, in minutes. Omitted on legacy rows. */
   readonly waitMinutes?: readonly number[];
+  /** Oldest continuously observed train-queue wait, in minutes; null when empty. */
+  readonly oldestWaitMinutes?: number | null;
 }
 
 /** An in-progress consumer tick (e.g. land tick holding tick.lock): its start time lets the allocator judge signal age
@@ -111,7 +113,8 @@ export function stageSignals<S extends string>(rows: readonly unknown[], stage: 
       ? o.waitMinutes.filter((n): n is number => typeof n === 'number' && Number.isFinite(n) && n >= 0)
       : stage === 'land' && typeof o.readyAgeP50Min === 'number' && Number.isFinite(o.readyAgeP50Min) && o.readyAgeP50Min >= 0 ? [o.readyAgeP50Min] : [];
     const running = typeof o.running === 'number' && Number.isFinite(o.running) && o.running >= 0 ? Math.floor(o.running) : undefined;
-    out.push({ at, stage, ...(typeof o.source === 'string' ? { source: o.source } : {}), ...(waitMinutes.length ? { waitMinutes } : {}), waiting: o.waiting, ...(running !== undefined ? { running } : {}), cap: o.cap, done: typeof o.done === 'number' ? o.done : 0, refused, ...(carried ? { carried } : {}), ...(sensed ? { sensed } : {}) });
+    const oldestWaitMinutes = o.oldestWaitMinutes === null ? null : typeof o.oldestWaitMinutes === 'number' && Number.isFinite(o.oldestWaitMinutes) && o.oldestWaitMinutes >= 0 ? o.oldestWaitMinutes : undefined;
+    out.push({ at, stage, ...(typeof o.source === 'string' ? { source: o.source } : {}), ...(oldestWaitMinutes !== undefined ? { oldestWaitMinutes } : {}), ...(waitMinutes.length ? { waitMinutes } : {}), waiting: o.waiting, ...(running !== undefined ? { running } : {}), cap: o.cap, done: typeof o.done === 'number' ? o.done : 0, refused, ...(carried ? { carried } : {}), ...(sensed ? { sensed } : {}) });
   }
   return out.sort((a, b) => a.at - b.at);
 }
@@ -395,15 +398,19 @@ export function planStageCap(input: {
     const hold = Math.max(input.lastGood ?? prev, p.start);
     return bound(hold, `${head} — 신호 없음(${latest ? `${Math.round((now - latest.at) / MIN)}분 전` : '없음'} > ${p.signalMaxAgeMin}분) · ${hold === prev ? '그대로' : `마지막 정상값/시작값 ${hold}`}`, 'no-signal');
   }
+  const cooling = inCooldown(p, now, input.lastChangeAt);
   if (p.demand) {
     const running = typeof fresh.running === 'number' && Number.isFinite(fresh.running) && fresh.running > 0 ? Math.floor(fresh.running) : 0;
     const want = running + Math.ceil(fresh.waiting / p.waitPerSlotUp);
     // CHECK-PLACES-FOLLOW-THE-WINDOW (12-25 01:06): this tick comes every 4 to 6 minutes and the checks of the desk come in bursts. A quiet look set
     // 28 places to 5, and the next burst of 17 checks waited with 8 running. Places of a desk lane shrink only to the most its window needed; unused ones cost nothing.
     const most = p.demand.queue === 'desk' ? Math.max(want, ...win.map(s => (s.running ?? 0) + Math.ceil(s.waiting / p.waitPerSlotUp))) : want;
+    // A named cooldown holds a later change for every demand lane. The first reading (no last change) still sets the cap at once.
+    if (cooling && clamp(most) !== prev) {
+      return bound(prev, `${p.demand.scalerOwner} · ${p.demand.jobKind} · ${fresh.waiting} waiting${running ? ` · ${running} running` : ''} — 직전 변경 ${Math.round((now - input.lastChangeAt!) / MIN)}분 전(${p.cooldownMin}분에 한 걸음)`, 'cooldown');
+    }
     return bound(clamp(most), `${p.demand.scalerOwner} · ${p.demand.jobKind} · ${fresh.waiting} waiting${running ? ` · ${running} running` : ''} · target ${p.waitPerSlotUp} per slot${most > want ? ` · kept for the ${most} of the last ${p.conflictWindowMin} min` : ''}`);
   }
-  const cooling = inCooldown(p, now, input.lastChangeAt);
   const fast = input.fast ?? null;
   const fastTxt = fast ? ` · FAST ~${new Date(fast.until).toISOString().slice(11, 16)}Z(${fast.by})` : '';
   // Down first: conflicts mean too many lands at once on the same files.
@@ -644,7 +651,8 @@ export function stageSlotsTick(input: {
     const silence = silenceOf(signals, input.now, p, input.landActiveTick);
     stages.land = { ...(plan.queueDepth !== undefined ? { queueDepth: plan.queueDepth, signalAgeMin: plan.signalAgeMin } : {}), ...(typeof plan.doneInWindow === 'number' ? { doneInWindow: plan.doneInWindow } : {}), ...(plan.requestedCap !== undefined ? { requestedCap: plan.requestedCap } : {}), waitP50Min: waitP50Min(signals, input.now, input.policy.kpiWindowMin), cap: plan.cap, prev: plan.prev, delta: plan.delta, blocked: plan.blocked ?? null, why: plan.why, changedAt, lastGoodCap: plan.blocked === 'no-signal' ? prev.lastGood : plan.cap, silence, kpi,
       lane: { open: lane.open, room: lane.room, roomAll: lane.roomAll, closed: lane.closed, dropped: lane.dropped }, ratchetHosts: ratchetOrder(lane.open, plan.cap) };
-    lines.push(`착지 슬롯 ${plan.prev}→${plan.cap}${plan.blocked ? ` [${plan.blocked}]` : ''} · 대기 p50 ${kpi.waitP50 ?? '?'} · 원격 레인 ${lane.open.map((o) => `${o.host}:${o.room}`).join(',') || '없음'}${lane.dropped.length ? ` · 닫힘 ${lane.dropped.map((d) => d.host).join(',')}` : ''}${silence.incident ? ` · 신호 끊김 ${silence.min ?? '∞'}분` : ''}`);
+    const oldest = train && input.now >= train.at && input.now - train.at <= p.signalMaxAgeMin * MIN ? train.oldestWaitMinutes : undefined;
+    lines.push(`착지 슬롯 ${plan.prev}→${plan.cap}${plan.blocked ? ` [${plan.blocked}]` : ''} · 대기 p50 ${kpi.waitP50 ?? '?'}${typeof oldest === 'number' ? ` · 열차 최장 대기 ${Math.round(oldest * 10) / 10}분` : ''} · 원격 레인 ${lane.open.map((o) => `${o.host}:${o.room}`).join(',') || '없음'}${lane.dropped.length ? ` · 닫힘 ${lane.dropped.map((d) => d.host).join(',')}` : ''}${silence.incident ? ` · 신호 끊김 ${silence.min ?? '∞'}분` : ''}`);
   } else lines.push('착지 슬롯 미배선');
   // Pregate demand replaces only the fixed desk ceiling; legacy policies retain their knob.
   const tp0 = input.policy.stages.test;
@@ -660,7 +668,9 @@ export function stageSlotsTick(input: {
     const demand = input.demand?.test;
     const needed = demand && demand.ageMin <= tp.signalMaxAgeMin && demand.ceilingSlots !== undefined
       ? demand.ceilingSlots : room;
-    if (tp.demandCeiling) tp = { ...tp, ceiling: Math.min(room, Math.max(tp.floor, needed)) };
+    // Keep the demand ceiling distinct from the physical host bound, including when they tie.
+    // Otherwise a full lane is labelled «ceiling» and the guardian cannot ask for hosts.
+    if (tp.demandCeiling) tp = { ...tp, ceiling: Math.max(tp.floor, needed >= room ? Math.max(needed, room + 1) : needed) };
     testPlan = planStageCap({ now: input.now, stage: 'test', policy: tp, signals, current, lastChangeAt: prev.changedAt, lastGood: prev.lastGood, laneRoom: room,
       ghShareLeft: input.ghShareLeft, throughput: input.throughput?.[tp.behind.target] ?? null , demand: input.demand?.test ?? null });
     if (tp.demandCeiling) testPlan = { ...testPlan, why: `${testPlan.why} · demand ceiling ${tp.ceiling} (host room ${room}, required ${needed})` };
@@ -778,8 +788,8 @@ export function stageSlotsTick(input: {
 }
 
 /** Test stage (pregate) signal row. */
-export function testSignalOf(m: { waiting: number; cap: number; done: number; waitMinutes?: readonly number[]; refused?: Readonly<Record<string, number>> }, at: Date): Record<string, unknown> {
-  return { at: at.toISOString(), stage: 'test', waiting: m.waiting, cap: m.cap, done: m.done, refused: m.refused ?? {}, waitMinutes: m.waitMinutes };
+export function testSignalOf(m: { waiting: number; cap: number; done: number; waitMinutes?: readonly number[]; refused?: Readonly<Record<string, number>>; hostLoss?: Readonly<Record<string, number>> }, at: Date): Record<string, unknown> {
+  return { at: at.toISOString(), stage: 'test', waiting: m.waiting, cap: m.cap, done: m.done, refused: m.refused ?? {}, waitMinutes: m.waitMinutes, ...(m.hostLoss && Object.keys(m.hostLoss).length ? { hostLoss: m.hostLoss } : {}) };
 }
 
 /** Impl stage (hand pool) signal row. */

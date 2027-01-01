@@ -9,7 +9,7 @@ import { useRouter } from 'next/navigation';
 import { useWords } from '@/lib/screen-words';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
-import { ChildLlmPreferenceCard } from '@/components/settings/ChildLlmPreferenceCard';
+import { PlainError } from '@/components/shell/PlainError';
 import { PwaRolePicker } from '@/components/shell/PwaRolePicker';
 import { AnswerDepthCard } from '@/components/settings/AnswerDepthCard';
 import { ApiKeyField, validateApiKey } from '@/components/ui/api-key-field';
@@ -36,9 +36,9 @@ type SubmitState =
   | { status: 'mutating' }
   | { status: 'error'; message: string };
 
-const KEY_PREFIX_BY_PROVIDER: Record<string, string | undefined> = {
+const KEY_PREFIX_BY_PROVIDER: Record<string, string | readonly string[] | undefined> = {
   anthropic: 'sk-ant-',
-  gemini: 'AIza',
+  gemini: ['AQ.', 'AIza'], // new keys since 2026-05 · older ones
   openai: 'sk-',
   // grok / openai-codex / kimi / qwen / glm 은 prefix 강제 없음 (사용자 키
   // 형식이 provider 측 변경에 자주 노출 — minLength 만 검증).
@@ -102,7 +102,6 @@ export default function SetupPage() {
         const next = await loginClient.getCodexLogin();
         if (!active) return;
         setCodex(next);
-        if (next.state !== 'idle') setSelected((current) => current ?? 'openai-codex');
         if (next.state === 'ok') router.push('/setup/done');
         if (next.state === 'error') setCodexError(next.error);
         else setCodexError('');
@@ -181,8 +180,10 @@ export default function SetupPage() {
     return () => window.clearInterval(timer);
   }, [load.status, loadingSince]);
 
-  const providers = load.status === 'ok' ? load.snapshot.providers : [];
-  const subscriptionProvider = providers.find((provider) => provider.flow === 'codex');
+  const everyProvider = load.status === 'ok' ? load.snapshot.providers : [];
+  const subscriptionProvider = everyProvider.find((provider) => provider.flow === 'codex');
+  // ChatGPT has its own card with the sign-in button; the list below is for people who hold a key.
+  const providers = everyProvider.filter((provider) => provider.flow !== 'codex');
   const selectedOption: LlmProviderEntry | null = useMemo(
     () => providers.find((p) => p.provider === selected) ?? null,
     [providers, selected],
@@ -214,14 +215,13 @@ export default function SetupPage() {
   }, [client, selectedOption, apiKey, router]);
 
   // SSG safety: browser-only provider data is not rendered before mount.
-  if (!mounted || !client) return <PwaRolePicker />;
+  if (!mounted || !client) return null;
 
   if (load.status === 'loading' || load.status === 'idle') {
     return (
       <div className="flex flex-col gap-6">
-        <PwaRolePicker />
         <section role="status" aria-live="polite" className="flex flex-col gap-4">
-          <p className="text-sm text-muted-foreground">{t('Checking providers · {seconds}s', { seconds: loadingSeconds })}</p>
+          <p className="text-sm text-muted-foreground">{t('Finding the AIs you can use · {seconds}s', { seconds: loadingSeconds })}</p>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2" aria-hidden="true">
             {[0, 1, 2].map((index) => (
               <div key={index} className="h-24 animate-pulse rounded border border-border bg-card p-3">
@@ -238,11 +238,8 @@ export default function SetupPage() {
   if (load.status === 'error') {
     return (
       <div className="flex flex-col gap-6">
-        <PwaRolePicker />
         <div className="flex flex-col gap-3 rounded border border-destructive/40 bg-destructive/5 p-4">
-          <p className="text-sm text-destructive">
-            {t('Could not load provider catalog: {message}', { message: load.message })}
-          </p>
+          <PlainError raw={load.message}>{t('Could not load the list of AIs. Try again in a moment.')}</PlainError>
           <Button variant="outline" size="sm" onClick={refresh}>
             {t('Try again')}
           </Button>
@@ -253,79 +250,67 @@ export default function SetupPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <PwaRolePicker />
       {subscriptionProvider ? (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded border border-primary/30 bg-primary/5 p-4">
-          <p className="text-sm font-medium">{t('Use your subscription without extra cost')}</p>
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => {
-              setSelected(subscriptionProvider.provider);
-              setApiKey('');
-              setSubmit({ status: 'idle' });
-              window.requestAnimationFrame(() => {
-                document.getElementById('selected-provider')?.scrollIntoView({ behavior: 'smooth' });
-              });
-            }}
-          >
-            {t('See {provider} subscription sign-in', { provider: subscriptionProvider.label })}
-          </Button>
-        </div>
+        <section data-testid="setup-chatgpt" className="flex flex-col gap-4 rounded-lg border border-border bg-card p-4">
+          <div className="flex flex-col gap-1">
+            <h2 className="text-base font-semibold">ChatGPT</h2>
+            <p className="text-sm text-muted-foreground">{t('If you pay for ChatGPT, use that account. There is no extra charge.')}</p>
+          </div>
+          {codex.state === 'ok' ? <p role="status">{t('Connected')}</p> : null}
+          {codex.state === 'pending' ? (
+            codex.mode !== 'device' ? (
+              <div role="status" className="flex flex-col gap-2">
+                {codex.mode === 'browser' && <p>{t('This screen will advance when sign-in is complete.')}</p>}
+                {codex.authorizeUrl ? (
+                  <a href={codex.authorizeUrl} target="_blank" rel="noopener noreferrer" className="underline">{t('Open ChatGPT sign-in link')}</a>
+                ) : null}
+                {codex.mode === 'paste' && loginClient ? (
+                  <OAuthPasteBack submit={callbackUrl => loginClient.completeCodexLogin(callbackUrl)} />
+                ) : <p className="text-sm text-muted-foreground">{t('If the new tab did not open, open the link above.')}</p>}
+                <Button type="button" variant="outline" disabled={startingCodex} onClick={() => { void startCodex('device'); }}>{t('Switch to device code')}</Button>
+              </div>
+            ) : (
+              <div role="status" className="flex flex-col gap-3">
+                <p>{t('Enter the code below to sign in to ChatGPT.')}</p>
+                <strong className="text-3xl tracking-widest" data-testid="codex-user-code">{codex.userCode ?? t('Preparing code…')}</strong>
+                {!codexLocal && <Button type="button" variant="outline" disabled={startingCodex} onClick={() => { void startCodex('paste'); }}>{t('Paste address after browser sign-in')}</Button>}
+                {codex.userCode ? <Button type="button" variant="outline" onClick={() => { void copyCode(codex.userCode!); }}>{t('Copy')}</Button> : null}
+                {copyHint ? <p role="status" aria-live="polite">{t(copyHint)}</p> : null}
+                {codex.verificationUrl ? <a href={codex.verificationUrl} target="_blank" rel="noopener noreferrer" className="underline">{codex.verificationUrl}</a> : null}
+              </div>
+            )
+          ) : null}
+          {codexError ? <p role="alert" className="text-sm text-destructive">{t(CODEX_ERROR_TEXT[codexError] ?? codexError)}</p> : null}
+          {codex.state !== 'pending' && codex.state !== 'ok' ? (
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" disabled={startingCodex} onClick={() => { void startCodex(); }}>
+                {codex.state === 'error' ? t('Try again') : t('Sign in with ChatGPT')}
+              </Button>
+              {!codexLocal && <Button type="button" variant="outline" disabled={startingCodex} onClick={() => { void startCodex(codexMode === 'paste' ? 'device' : 'paste'); }}>
+                {codexMode === 'paste' ? t('Sign in with device code') : t('Paste address after browser sign-in')}
+              </Button>}
+              {codexLocal && (codex.state === 'error' || codexError) ? (
+                <Button type="button" variant="outline" onClick={() => { setCodexMode(codexMode === 'browser' ? 'device' : 'browser'); setCodexError(''); }}>
+                  {t('Another way') } ({codexMode === 'browser' ? t('Device code') : t('Browser')})
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+          <p className="text-xs text-muted-foreground">{t('A Claude, Gemini or Grok subscription: in the Elanous app choose File › Connect AI Subscription…, or type eln ai in a terminal.')}</p>
+        </section>
       ) : null}
       <ProviderGrid
         providers={providers}
         selected={selected}
-        onSelect={(id) => { setSelected(id); setApiKey(''); setSubmit({ status: 'idle' }); }}
+        onSelect={(id) => {
+          setSelected(id); setApiKey(''); setSubmit({ status: 'idle' });
+          window.requestAnimationFrame(() => { document.getElementById('selected-provider')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); });
+        }}
         activeProvider={load.snapshot.activeProvider}
       />
 
       {selectedOption ? (
-        selectedOption.flow === 'codex' ? (
-          <section id="selected-provider" className="flex flex-col gap-4 rounded border border-border bg-card p-4">
-            <h3 className="text-base font-semibold">{selectedOption.label}</h3>
-            {codex.state === 'ok' ? <p role="status">{t('Connected')}</p> : null}
-            {codex.state === 'pending' ? (
-              codex.mode !== 'device' ? (
-                <div role="status" className="flex flex-col gap-2">
-                  {codex.mode === 'browser' && <p>{t('This screen will advance when sign-in is complete.')}</p>}
-                  {codex.authorizeUrl ? (
-                    <a href={codex.authorizeUrl} target="_blank" rel="noopener noreferrer" className="underline">{t('Open ChatGPT sign-in link')}</a>
-                  ) : null}
-                  {codex.mode === 'paste' && loginClient ? (
-                    <OAuthPasteBack submit={callbackUrl => loginClient.completeCodexLogin(callbackUrl)} />
-                  ) : <p className="text-sm text-muted-foreground">{t('If the new tab did not open, open the link above.')}</p>}
-                  <Button type="button" variant="outline" disabled={startingCodex} onClick={() => { void startCodex('device'); }}>{t('Switch to device code')}</Button>
-                </div>
-              ) : (
-                <div role="status" className="flex flex-col gap-3">
-                  <p>{t('Enter the code below to sign in to ChatGPT.')}</p>
-                  <strong className="text-3xl tracking-widest" data-testid="codex-user-code">{codex.userCode ?? t('Preparing code…')}</strong>
-                  {!codexLocal && <Button type="button" variant="outline" disabled={startingCodex} onClick={() => { void startCodex('paste'); }}>{t('Paste address after browser sign-in')}</Button>}
-                  {codex.userCode ? <Button type="button" variant="outline" onClick={() => { void copyCode(codex.userCode!); }}>{t('Copy')}</Button> : null}
-                  {copyHint ? <p role="status" aria-live="polite">{t(copyHint)}</p> : null}
-                  {codex.verificationUrl ? <a href={codex.verificationUrl} target="_blank" rel="noopener noreferrer" className="underline">{codex.verificationUrl}</a> : null}
-                </div>
-              )
-            ) : null}
-            {codexError ? <p role="alert" className="text-sm text-destructive">{t(CODEX_ERROR_TEXT[codexError] ?? codexError)}</p> : null}
-            {codex.state !== 'pending' && codex.state !== 'ok' ? (
-              <div className="flex flex-wrap gap-2">
-                <Button type="button" disabled={startingCodex} onClick={() => { void startCodex(); }}>
-                  {codex.state === 'error' ? t('Try again') : t('Sign in with ChatGPT')}
-                </Button>
-                {!codexLocal && <Button type="button" variant="outline" disabled={startingCodex} onClick={() => { void startCodex(codexMode === 'paste' ? 'device' : 'paste'); }}>
-                  {codexMode === 'paste' ? t('Sign in with device code') : t('Paste address after browser sign-in')}
-                </Button>}
-                {codexLocal && (codex.state === 'error' || codexError) ? (
-                  <Button type="button" variant="outline" onClick={() => { setCodexMode(codexMode === 'browser' ? 'device' : 'browser'); setCodexError(''); }}>
-                    {t('Another way') } ({codexMode === 'browser' ? t('Device code') : t('Browser')})
-                  </Button>
-                ) : null}
-              </div>
-            ) : null}
-          </section>
-        ) : <SelectedProviderPanel
+        <SelectedProviderPanel
           provider={selectedOption}
           apiKey={apiKey}
           onApiKeyChange={setApiKey}
@@ -333,16 +318,11 @@ export default function SetupPage() {
           canSubmit={canSubmit}
           onSubmit={handleSubmit}
         />
-      ) : (
-        <p className="text-sm text-muted-foreground">
-          {t('Select a provider above.')}
-        </p>
-      )}
-      <details className="rounded border border-border bg-card">
-        <summary className="cursor-pointer p-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t('Advanced · child LLM preferences')}</summary>
-        <div className="p-4 pt-0"><ChildLlmPreferenceCard /></div>
+      ) : null}
+      <details className="rounded-lg border border-border bg-card">
+        <summary className="cursor-pointer p-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">{t('More choices (you can skip these)')}</summary>
+        <div className="flex flex-col gap-4 p-4 pt-0"><AnswerDepthCard namesOnly /><PwaRolePicker /></div>
       </details>
-      <AnswerDepthCard />
     </div>
   );
 }
@@ -362,9 +342,10 @@ function ProviderGrid({ providers, selected, onSelect, activeProvider }: Provide
   return (
     <div className="flex flex-col gap-4">
       <section className="flex flex-col gap-2">
-        <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-          {t('Main providers')}
+        <h2 className="text-base font-semibold">
+          {t('Connect with an API key')}
         </h2>
+        <p className="text-sm text-muted-foreground">{t('For people who have a key from the AI company. You pay that company for what you use.')}</p>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           {recommended.map((p) => (
             <ProviderCard
@@ -381,7 +362,7 @@ function ProviderGrid({ providers, selected, onSelect, activeProvider }: Provide
       {others.length > 0 ? (
         <details className="rounded border border-border bg-card">
           <summary className="cursor-pointer px-3 py-2 text-xs font-medium uppercase tracking-wider text-muted-foreground">
-            {t('Other providers ({count})', { count: others.length })}
+            {t('Other AIs ({count})', { count: others.length })}
           </summary>
           <div className="grid grid-cols-1 gap-2 border-t border-border p-2 sm:grid-cols-2">
             {others.map((p) => (
@@ -399,6 +380,20 @@ function ProviderGrid({ providers, selected, onSelect, activeProvider }: Provide
     </div>
   );
 }
+
+/** What a person needs for this AI, in plain words. The server's own line names environment variables and model sizes. */
+function providerLine(provider: LlmProviderEntry): string {
+  if (provider.flow === 'local') return 'An AI that runs on this computer.';
+  if (provider.flow === 'auto') return 'Elanous picks one that is already connected.';
+  return KEY_LINES[provider.provider] ?? 'Needs a key from this company.';
+}
+
+const KEY_LINES: Readonly<Record<string, string>> = {
+  anthropic: 'Claude · needs an Anthropic key.',
+  gemini: 'Needs a Google AI key.',
+  grok: 'Needs an xAI key.',
+  openai: 'GPT · needs an OpenAI key.',
+};
 
 interface ProviderCardProps {
   provider: LlmProviderEntry;
@@ -422,21 +417,21 @@ function ProviderCard({ provider, selected, active, onSelect }: ProviderCardProp
       )}
     >
       <div className="flex w-full items-center justify-between gap-2">
-        <span className="text-sm font-medium">{provider.label}</span>
+        <span className="text-sm font-medium">{t(provider.label)}</span>
         <div className="flex gap-1">
           {active ? (
-            <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+            <span className="rounded bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium text-primary">
               {t('Current')}
             </span>
           ) : null}
           {provider.hasSavedKey ? (
-            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+            <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground">
               {t('Key saved')}
             </span>
           ) : null}
         </div>
       </div>
-      <p className="text-xs text-muted-foreground">{provider.description}</p>
+      <p className="text-xs text-muted-foreground">{t(providerLine(provider))}</p>
     </button>
   );
 }
@@ -466,13 +461,13 @@ function SelectedProviderPanel({
   return (
     <section id="selected-provider" className="flex flex-col gap-4 rounded border border-border bg-card p-4">
       <header className="flex flex-col gap-1">
-        <h3 className="text-base font-semibold">{provider.label}</h3>
-        <p className="text-xs text-muted-foreground">{provider.description}</p>
+        <h3 className="text-base font-semibold">{t(provider.label)}</h3>
+        <p className="text-xs text-muted-foreground">{t(providerLine(provider))}</p>
       </header>
 
       {isApiKeyFlow ? (
         <ApiKeyField
-          label={provider.apiKeyLabel}
+          label={t('{name} key', { name: provider.label })}
           value={apiKey}
           onChange={onApiKeyChange}
           validation={buildValidation(provider.provider)}
@@ -482,13 +477,13 @@ function SelectedProviderPanel({
 
       {isAutoFlow ? (
         <p className="rounded bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
-          {t('Auto mode selects the first available provider from your environment for each call. If it fails, select a provider explicitly.')}
+          {t('Elanous looks for an AI that is already connected each time you ask. If none answers, choose one yourself.')}
         </p>
       ) : null}
 
       {isInteractiveFlow ? (
         <p className="rounded bg-yellow-500/10 px-3 py-2 text-xs text-yellow-700 dark:text-yellow-400">
-          {t('Local runtime probing is not available in the PWA. Run elanous setup llm in a terminal.')}
+          {t('This one is set up in a terminal: type elanous setup llm.')}
         </p>
       ) : null}
 
@@ -505,7 +500,7 @@ function SelectedProviderPanel({
           disabled={!canSubmit}
           data-testid="setup-submit"
         >
-          {submitState.status === 'mutating' ? t('Saving…') : t('Save & go to chat')}
+          {submitState.status === 'mutating' ? t('Saving…') : t('Save and start chatting')}
         </Button>
       </div>
     </section>

@@ -138,8 +138,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const policyText = ctx.readProduct('graphs/policies/fleet-conductor.yaml');
       const templateHasDraftReason = policyText.includes('Draft reason: awaiting parent pregate');
       const templateAllowsReadyOnGreen =
-        policyText.includes('gh pr create --base main --head {{branch}} --label elanous:fleet') &&
-        !policyText.includes('gh pr create --draft --base main --head {{branch}} --label elanous:fleet');
+        policyText.includes('gh pr create --base main --head $(git branch --show-current) --label elanous:fleet') &&
+        !policyText.includes('gh pr create --draft --base main --head $(git branch --show-current) --label elanous:fleet');
 
       const readyOpened = opened[0];
       const readyOpened2 = opened[1];

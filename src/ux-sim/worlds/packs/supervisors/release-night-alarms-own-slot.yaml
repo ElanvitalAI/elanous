@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RELEASE-NIGHT-ALARMS-OWN-SLOT
+    module: src/ux-sim/sim-world/supervisors/RELEASE-NIGHT-ALARMS-OWN-SLOT.ts

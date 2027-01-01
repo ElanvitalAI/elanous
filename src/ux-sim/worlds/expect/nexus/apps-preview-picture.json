@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-PREVIEW-PICTURE": {
+      "expect": "green",
+      "reason": "Version preview requests capture and return distinct wide and phone pictures; slow pages are marked.",
+      "greenSince": "2026-12-31 APPS-PREVIEW-PICTURE"
+    }
+  }
+}

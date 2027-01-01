@@ -1,6 +1,6 @@
 'use client';
 
-// T4.D — {t('Generate connect token')} card.
+// T4.D — the connect-token card.
 //
 // 사용자가 다른 기기 (laptop · phone · desktop) 에서 `elanous nexus connect`
 // 시 paste 할 token 을 mint + clipboard 로 복사. NEXUS 가 single-host
@@ -10,7 +10,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useOptionalNexusClient } from '@/nexus/hooks/use-nexus-context';
 import { Button } from '@/components/ui/button';
+import { PlainError } from '@/components/shell/PlainError';
 import { useWords } from '@/lib/screen-words';
+import { SettingsCard } from './SettingsCard';
 
 type CardState =
   | { status: 'idle' }
@@ -55,20 +57,18 @@ export function ConnectTokenCard() {
   if (!mounted || !client) return null;
 
   return (
-    <section
+    <SettingsCard
       data-testid="connect-token-card"
-      className="space-y-2"
-    >
-      <h2 className="text-sm font-medium">{t('Create a connect token for another device')}</h2>
-      <div className="rounded-md border border-border bg-card p-3 text-xs space-y-2">
-        <p className="text-muted-foreground">
+      title={t('Create a connect token for another device')}
+      lead={<>
           {t('Generate a bearer token to paste when connecting from another machine with')}{' '}
           <code className="rounded bg-muted px-1">elanous nexus connect &lt;host&gt;</code>.{' '}
           {t('It is saved in that machine’s bookmarks, so you do not need to generate it again.')}
-        </p>
+        </>}
+    >
         {state.status === 'idle' && (
           <Button
-            size="sm"
+            variant="outline"
             onClick={() => void mint()}
             data-testid="connect-token-generate"
           >
@@ -76,7 +76,7 @@ export function ConnectTokenCard() {
           </Button>
         )}
         {state.status === 'minting' && (
-          <p className="text-muted-foreground">{t('Minting…')}</p>
+          <p className="text-sm text-muted-foreground">{t('Minting…')}</p>
         )}
         {state.status === 'shown' && (
           <div className="space-y-2">
@@ -88,33 +88,31 @@ export function ConnectTokenCard() {
             </code>
             <div className="flex items-center gap-2">
               <Button
-                size="sm"
+                variant="outline"
                 onClick={() => void copy()}
                 data-testid="connect-token-copy"
               >
                 {copied ? t('✓ Copied') : t('Copy to clipboard')}
               </Button>
               <Button
-                size="sm"
-                variant="outline"
+                variant="ghost"
                 onClick={() => setState({ status: 'idle' })}
                 data-testid="connect-token-hide"
               >
                 {t('Hide')}
               </Button>
             </div>
-            <p className="text-[10px] text-muted-foreground">{state.hint}</p>
+            <p className="text-xs text-muted-foreground">{state.hint}</p>
           </div>
         )}
         {state.status === 'error' && (
           <div className="space-y-2">
-            <p className="text-rose-500">{t('Token generation failed')}: {state.error}</p>
-            <Button size="sm" variant="outline" onClick={() => setState({ status: 'idle' })}>
-              {t('Reset')}
+            <PlainError raw={state.error}>{t('Token generation failed')}</PlainError>
+            <Button variant="outline" onClick={() => setState({ status: 'idle' })}>
+              {t('Try again')}
             </Button>
           </div>
         )}
-      </div>
-    </section>
+    </SettingsCard>
   );
 }

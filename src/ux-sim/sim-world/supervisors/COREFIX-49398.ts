@@ -11,7 +11,7 @@ function exercise(root: string, mode: string) {
   writeFileSync(disk, 'original'); writeFileSync(machine, 'old-type');
   const fake = FAKE_GCLOUD.replace('if [ -n "$FAKE_WARM" ]; then', `case "$args" in
     *" instances describe hq-cloud "*status*)
-      if [ "$CASE" = absent ] && ! [ -f "$FAKE_WARM.created" ]; then echo "ERROR: The resource 'projects/pearlplaygroud/zones/asia-northeast3-a/instances/hq-cloud' was not found" >&2; exit 1; fi
+      if [ "$CASE" = absent ] && ! [ -f "$FAKE_WARM.created" ]; then echo "ERROR: The resource 'projects/example-project/zones/asia-northeast3-a/instances/hq-cloud' was not found" >&2; exit 1; fi
       if [ "$CASE" = error ]; then echo "ERROR: permission denied" >&2; exit 1; fi
       echo TERMINATED; exit 0 ;;
     *" instances describe hq-cloud "*machineType*) cat "$FAKE_MACHINE"; exit 0 ;;

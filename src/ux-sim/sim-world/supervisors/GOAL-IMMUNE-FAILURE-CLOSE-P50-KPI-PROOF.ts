@@ -12,8 +12,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const minute = 60_000; // Unit conversion, not policy.
     const start = Date.parse('2026-12-21T00:00:00Z');
     const target = opsNumber('failure-inbox.yaml#failure_close_p50_min', root);
-    // FAIL-CLOSE-EVIDENCE-KINDS: «host ready» must be ledger-verified. This scene measures closure time, so the operator receipt is test green.
-    const receipt = 'test green synthetic receipt';
+    // FAIL-CLOSE-EVIDENCE-KINDS: «host ready» must be ledger-verified. This scene measures closure time, so the receipt is a merged pull request.
+    const receipt = 'PR merged #42';
     const read = (now: number) => closeAgenda(root, 'TC', new Date(now).toISOString(), null, []).failures;
     const check = (now: number, value: number | null, state: string) => {
       const result = read(now);
@@ -35,7 +35,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     check(start + target * 3 * minute, target, 'met');
     // Repeated closure receipts do not add samples or move the original closure time.
     await closeFailure(open.id, receipt, root, start + target * 4 * minute);
-    await closeFailure(open.id, 'test green repeated receipt', root, start + target * 5 * minute);
+    await closeFailure(open.id, 'PR merged #42', root, start + target * 5 * minute);
     check(start + target * 5 * minute, target, 'met'); // Existing nearest-rank p50 for even samples.
     const slow = await submitFailure('Slow synthetic incident', { kind: 'host' }, root, start);
     await closeFailure(slow.id, receipt, root, start + target * 6 * minute);

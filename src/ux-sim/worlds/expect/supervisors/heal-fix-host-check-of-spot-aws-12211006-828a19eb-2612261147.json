@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-HOST-CHECK-OF-SPOT-AWS-12211006-828A19EB-2612261147": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The recorded git failure is retained while unrelated host checks continue and a hung check reaches its deadline."
+    }
+  }
+}

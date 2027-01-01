@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/OVERWRITING-NEEDS-THE-FINGER": {
+      "expect": "green",
+      "greenSince": "OVERWRITING-NEEDS-THE-FINGER",
+      "reason": "Replacing, moving over and emptying a file with something in it needs the finger on a phone, also when the target cannot be read from the command; appending, an empty file and an edit do not."
+    }
+  }
+}

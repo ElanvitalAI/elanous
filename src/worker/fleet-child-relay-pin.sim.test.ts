@@ -50,7 +50,7 @@ async function childEnvFor(brainEnv: Record<string, string>): Promise<Record<str
   const seen: Record<string, string>[] = [];
   try {
     const driver = createChildHarnessFleetDriver({
-      git: (_cwd, args) => args[0] === 'rev-parse' ? 'base0\n' : '',
+      git: (_cwd, args) => args[0] === 'rev-parse' ? '0123456789abcdef0123456789abcdef01234567\n' : '',
       start: (_argv, _cwd, env) => {
         seen.push({ ...env });
         const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: () => boolean };
@@ -132,8 +132,10 @@ describe('FLEET-CHILD-RELAY-PIN-LOST — spot batch with an inherited HQ relay p
     } as LLMProvider;
     const logs: Array<{ event: string; data: Record<string, unknown> }> = [];
     let up = true;
+    let mayPay = false;
     const relay = makeHqRelayProvider(backend, {
       url: () => env.ELANOUS_BRAIN_RELAY_URL, token: () => 'tok-test', capsuleBase: () => 'cap-test', turnTimeoutMs: () => 5_000, restartWaitMs: 0,
+      mayPay: () => mayPay,
       fallback: async () => env.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL ? { provider: fallbackProvider, model: env.ELANOUS_BRAIN_RELAY_FALLBACK_MODEL } : null,
       log: (event, data) => logs.push({ event, data }),
       fetch: (async () => {
@@ -146,6 +148,11 @@ describe('FLEET-CHILD-RELAY-PIN-LOST — spot batch with an inherited HQ relay p
     expect(await text()).toBe('from hq');
     expect(logs.at(-1)).toMatchObject({ event: 'turn', data: { outcome: 'ok' } });
     up = false;
+    await expect(text()).rejects.toMatchObject({ code: 'unreachable' });
+    expect(fallbackCalls).toEqual([]);
+    expect(logs.at(-1)).toMatchObject({ event: 'fallback', data: { code: 'unreachable', to: null } });
+    _resetRelayClientForTest();
+    mayPay = true;
     expect(await text()).toBe('from fallback');
     expect(fallbackCalls).toEqual([FALLBACK]);
     expect(logs.at(-1)).toMatchObject({ event: 'fallback', data: { code: 'unreachable' } });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-40038E28FDD5D2579862-REST-OPEN": {
+      "expect": "green",
+      "reason": "A request arms one thirty-minute reply watcher, re-arming merges it, and expiry wakes the sender; a distinct request remains distinct.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

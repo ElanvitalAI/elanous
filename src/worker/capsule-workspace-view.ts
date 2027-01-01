@@ -1,3 +1,4 @@
+import { selectCommitFiles, selectCommitPaths } from './commit-file-selector.js';
 // Observation: durable view.json + refusal/promotion diagnostics. Recovery: reopen the same upper and commit it.
 import { policiesDir } from '../kit/ops-values/reader.js';
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -11,7 +12,7 @@ export interface WorkspaceView { lower: string; upper: string; whiteouts: Set<st
 export interface WorkspaceAdapter {
   materialize(view: CapsuleView, target: string, recordMount: (path: string, active?: boolean) => void): void;
 }
-const command = (name: string, args: string[], env = process.env) => execFileSync(name, args, { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+const command = (name: string, args: string[], env = process.env) => execFileSync(name, args, { env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] });
 const policy = parse(readFileSync(join(policiesDir(), 'capsule-overlay.yaml'), 'utf8')) as Record<string, string[]>;
 export class CapsuleView implements WorkspaceView {
   readonly lower: string; readonly upper: string; readonly root: string; readonly allowedPaths?: readonly string[];
@@ -122,12 +123,13 @@ export class CapsuleView implements WorkspaceView {
     debug.log('capsule-view', 'promoted', { upper: this.upper, target }); return target;
   }
   /** Temporary index lives outside the checkout; objects go into the repository's existing object store. */
-  commitWithPatch(repo: string, base: string, message: string, committerName?: string, includeIgnored = false): { commit: string | null; patch: string } {
+  commitWithPatch(repo: string, base: string, message: string, committerName?: string, includeIgnored = false, wantPatch = true): { commit: string | null; patch: string; excluded: string[] } {
     if (includeIgnored && this.promoted && lstatSync(join(this.promoted, 'node_modules'), { throwIfNoEntry: false }) && !lstatSync(join(this.promoted, 'node_modules'))?.isSymbolicLink())
       throw Error('Workspace dependencies may contain work; retained');
     mkdirSync(this.root, { recursive: true }); const index = join(this.root, `index-${randomUUID()}`);
     const env = { ...process.env, ...(committerName ? { GIT_COMMITTER_NAME: committerName } : {}), GIT_INDEX_FILE: index };
     const git = (args: string[]) => command('git', ['-C', repo, ...args], env).trim();
+    const excluded: string[] = [];
     try {
       git(['read-tree', base]);
       // Promotion omits dependencies from the upper; inspect it too before GC can remove it.
@@ -136,24 +138,35 @@ export class CapsuleView implements WorkspaceView {
         // Shell output lives in the whole tree. git add skips ignored files and keeps modes, links and deletions.
         this.files(this.promoted, '', includeIgnored); // refuses a link the body pointed outside
         const dir = git(['rev-parse', '--absolute-git-dir']);
-        command('git', ['-C', this.promoted, 'add', ...(includeIgnored ? ['-f'] : []), '-A', '--', '.', ':(exclude,glob)**/node_modules'], { ...env, GIT_DIR: dir, GIT_WORK_TREE: this.promoted });
+        const workEnv = { ...env, GIT_DIR: dir, GIT_WORK_TREE: this.promoted };
+        const workGit = (args: readonly string[]) => command('git', ['-C', this.promoted!, ...args], workEnv);
+        const selected = selectCommitPaths([
+          ...selectCommitFiles(workGit).paths,
+          ...this.files(this.promoted, '', includeIgnored),
+        ]);
+        excluded.push(...selected.excluded);
+        command('git', ['-C', this.promoted, 'add', ...(includeIgnored ? ['-f'] : []), '-A', '--', '.', ':(exclude,glob)**/node_modules', ...selected.pathspecs], workEnv);
       } else {
         // Only the deleted paths are listed: the whole tree of a large repository does not fit the output buffer.
-        for (const key of this.whiteouts) git(['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', `:(literal)${key}`]);
+        const changes = selectCommitPaths([...this.whiteouts, ...this.files(this.upper, '', includeIgnored)]);
+        excluded.push(...changes.excluded);
+        const refused = new Set(changes.paths);
+        for (const key of this.whiteouts) if (!refused.has(key)) git(['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', `:(literal)${key}`]);
         for (const key of this.files(this.upper, '', includeIgnored)) {
+          if (refused.has(key)) continue;
           const path = this.safe(this.upper, key); const sha = git(['hash-object', '-w', '--no-filters', '--', path]);
           git(['update-index', '--add', '--cacheinfo', lstatSync(path).mode & 0o111 ? '100755' : '100644', sha, key]);
         }
       }
       const tree = git(['write-tree']);
-      if (tree === git(['rev-parse', `${base}^{tree}`])) return { commit: null, patch: '' };
+      if (tree === git(['rev-parse', `${base}^{tree}`])) return { commit: null, patch: '', excluded };
       const commit = git(['-c', 'user.name=elanous-capsule', '-c', 'user.email=capsule@elanous.invalid', 'commit-tree', tree, '-p', base, '-m', message]);
-      const patch = command('git', ['-C', repo, 'diff-tree', '-p', '--binary', base, commit], env);
-      return { commit, patch };
+      const patch = wantPatch ? command('git', ['-C', repo, 'diff-tree', '-p', '--binary', base, commit], env) : '';
+      return { commit, patch, excluded };
     } finally { rmSync(index, { force: true }); }
   }
   commit(repo: string, base: string, message: string): string {
-    const { commit } = this.commitWithPatch(repo, base, message);
+    const { commit } = this.commitWithPatch(repo, base, message, undefined, false, false);
     if (!commit) throw Error('The capsule changed no files');
     return commit;
   }

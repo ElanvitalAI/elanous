@@ -1,0 +1,6 @@
+schema: 1
+world: pwa
+scenarios:
+  - id: WHILE-I-WAS-AWAY-REST-REMAINING-REST-REMAINING
+    module: src/ux-sim/sim-world/pwa/WHILE-I-WAS-AWAY-REST-REMAINING-REST-REMAINING.ts
+    packages: [apps/pwa] # The scene renders the shipped mobile card.

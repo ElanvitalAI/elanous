@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-WATCH-ELANOUS-VOICE-COMMAND": {
+      "expect": "red",
+      "reason": "PRODUCT: the executable watch handoff is measured, but the shipped watch target has no KPI complication implementation.",
+      "redReason": "PRODUCT: watchOS complication KPI is absent"
+    }
+  }
+}

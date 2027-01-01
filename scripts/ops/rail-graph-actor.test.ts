@@ -24,3 +24,13 @@ test('graphs/ops/rail.yaml install run exports RAIL_ACTOR alongside ELANOUS_ACTO
   expect(run).toContain('RAIL_ACTOR="${OPS_IN_ACTOR:-graph:rail}"');
   expect(run).toContain('ELANOUS_ACTOR="${OPS_IN_ACTOR:-graph:rail}"');
 });
+
+test('graphs/ops/rail.yaml install run is preserved when lowered to Weave', () => {
+  const oldGraph = readGraphFile(RAIL_GRAPH) as RailGraphDoc;
+  const oldRun = oldGraph.nodes.find(n => n.node_id === 'install')?.input?.run ?? '';
+  const { text: weaveText, notCarried } = weaveFromOldForm(readFileSync(RAIL_GRAPH, 'utf8'));
+  expect(notCarried).toEqual([]);
+  const weaveGraph = graphDocument(weaveText, RAIL_GRAPH, { justToShow: true }) as RailGraphDoc;
+  const weaveRun = weaveGraph.nodes.find(n => n.node_id === 'install')?.input?.run ?? '';
+  expect(weaveRun).toBe(oldRun);
+});

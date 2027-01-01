@@ -64,3 +64,35 @@ test('a start beside a service that runs already does not count against the file
     }
   } finally { delete own.__elnService; delete own.__elnServiceTry; }
 });
+
+test('a command loading failure requests source fallback, but a started command is never retried', async () => {
+  const own = globalThis as { __elnService?: string; __elnServiceStarted?: boolean };
+  const broken = pack('throw new Error("load failed")');
+  const started = pack('globalThis.__elnServiceStarted = true; throw new Error("work failed")');
+  try {
+    expect(await runServiceFile(broken.bin, join(broken.root, SERVICE_FILE), argv('doctor', '--json'))).toBe(false);
+    delete own.__elnService;
+    await expect(runServiceFile(started.bin, join(started.root, SERVICE_FILE), argv('doctor', '--json'))).rejects.toThrow('work failed');
+  } finally { delete own.__elnService; delete own.__elnServiceStarted; }
+});
+
+test('three failed imports fall back once, retaining only a safe error category', async () => {
+  const { bin, root } = pack('throw Object.assign(new Error("Alice C:\\\\Users\\\\Alice\\\\secret token=abcdefghijk"), { code: "EACCES" })');
+  const own = globalThis as { __elnService?: string; __elnServiceTry?: () => void; __elnServiceFallback?: boolean };
+  try {
+    for (let i = 0; i < 3; i++) {
+      delete own.__elnService;
+      const file = serviceFile(bin, argv('nexus', 'run'), {});
+      expect(file).not.toBeNull();
+      // A distinct URL forces each simulated start to evaluate the module again.
+      await expect(runServiceFile(bin, `${file}?start=${i}`, argv('nexus', 'run'))).rejects.toThrow();
+    }
+    delete own.__elnService;
+    expect(serviceFile(bin, argv('nexus', 'run'), {})).toBeNull();
+    expect(own.__elnServiceFallback).toBe(true);
+    const record = readFileSync(join(root, 'service/failure.json'), 'utf8');
+    expect(JSON.parse(record).message).toBe('Service file failed: permission denied.');
+    expect(record).not.toContain('Alice');
+    expect(record).not.toContain('abcdefghijk');
+  } finally { delete own.__elnService; delete own.__elnServiceTry; delete own.__elnServiceFallback; }
+});

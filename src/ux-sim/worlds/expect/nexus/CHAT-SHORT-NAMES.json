@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/CHAT-SHORT-NAMES": {
+      "expect": "green",
+      "greenSince": "CHAT-SHORT-NAMES",
+      "reason": "The real store, service listener and list door; made up: the words and the AI that answers one name."
+    }
+  }
+}

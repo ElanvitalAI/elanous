@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SCHEDULE-SLOT-STARVATION
+    module: src/ux-sim/sim-world/supervisors/schedule-slot-starvation.ts

@@ -3,7 +3,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { failingFile } from '../failure-inbox/close-evidence.js';
-import { readLedger } from '../fleet-conductor/graph-nodes.js';
+import { plainTest } from '../failure-inbox/test-name.js';
+import { readLedger, type GoalRow } from '../fleet-conductor/graph-nodes.js';
 import { redTestProof } from './cheap-check.js';
 import type { Job } from './index.js';
 import { contractFromDocument } from '../goal-contract/index.js';
@@ -12,17 +13,25 @@ import { openCore, readReviewProof } from '../review-loop/proof.js';
 import type { ReviewRecord } from '../../land-graph/review-hold.js';
 
 export interface PrGoal { id: string; kind?: string; goal: string }
-const kept = new Map<string, { at: number; goals: Map<number, PrGoal> }>();
+/** A row of the ledger as it stands there: it may have no text. */
+type LedgerGoal = Pick<GoalRow, 'id' | 'kind' | 'goal'>;
+const kept = new Map<string, { at: number; goals: Map<number, LedgerGoal[]> }>();
 const KEEP_MS = 60_000; // not-policy: the goal text of a PR does not change; the ledger is 100 MB and one look reads it once, not once for every PR
+/** A goal that mends an open PR on its own branch is not what that PR was made for: its proof is the green check of the new head, which every
+ *  landing asks for anyway. 12-28: a dozen mended PRs were refused for a scene `GOAL-LAND-REPAIR-<pr>-PROOF` that nobody owed. */
+const repairsThatPr = (g: { id: string; kind?: unknown; pr?: unknown }): boolean => g.kind === 'land-repair' && new RegExp(`^LAND-REPAIR-${g.pr}(?:-|$)`, 'u').test(g.id);
+/** The goal a PR was made for. */
 export function goalOfPr(stateRoot: string, pr: number, now = Date.now()): PrGoal | undefined {
   const dir = join(stateRoot, 'loop-agents', 'fleet-conductor');
   let row = kept.get(dir);
   if (!row || now - row.at > KEEP_MS || now < row.at) {
-    const goals = new Map<number, PrGoal>();
-    for (const g of Object.values(readLedger({ dir }).goals)) if (g.pr && g.goal && !goals.has(g.pr)) goals.set(g.pr, { id: g.id, kind: g.kind, goal: g.goal });
+    // The text of an ended goal is a file of its own that opens when it is read: only the goals of the PR that is asked about are read (12-28: 7,463 files for one PR).
+    const goals = new Map<number, LedgerGoal[]>();
+    for (const g of Object.values(readLedger({ dir }).goals)) if (g.pr && !repairsThatPr(g)) goals.set(g.pr, [...goals.get(g.pr) ?? [], g]);
     kept.set(dir, row = { at: now, goals });
   }
-  return row.goals.get(pr);
+  for (const { id, kind, goal } of row.goals.get(pr) ?? []) if (goal) return { id, kind, goal };
+  return undefined;
 }
 
 /** `file > suite > case` of the failure this goal repairs · null = the goal is no repair of main or names no test. */
@@ -31,7 +40,7 @@ export function redTestOf(goal: PrGoal | undefined): string | null {
   const contract = contractFromDocument(goal.goal);
   if ('value' in contract && contract.value.red_test) return contract.value.red_test;
   const raw = /"ref":("(?:[^"\\]|\\.)*")/u.exec(goal.goal)?.[1];
-  try { const ref: unknown = raw && JSON.parse(raw); return typeof ref === 'string' && failingFile({ kind: 'main-red', ref }) ? ref : null; } catch { return null; }
+  try { const ref: unknown = raw && JSON.parse(raw); return typeof ref === 'string' && failingFile({ kind: 'main-red', ref }) ? plainTest(ref) : null; } catch { return null; }
 }
 
 /** null = the red test is proven · otherwise the typed refusal explains why. */

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/READY-RULES-TO-START": {
+      "expect": "green",
+      "greenSince": "READY-RULES-TO-START",
+      "reason": "The shipped event-rules API reads the six YAML examples, hides the unavailable mail trigger, and persists five rules through add, try and on."
+    }
+  }
+}

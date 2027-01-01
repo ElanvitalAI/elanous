@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CANARY-HOST-TAKES-NO-TESTS-REST-REMAINING-REST-REMAINING-REST-C1
+    module: src/ux-sim/sim-world/supervisors/canary-hold-gate-desk-refusal.ts

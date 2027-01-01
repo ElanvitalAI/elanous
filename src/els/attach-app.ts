@@ -3,6 +3,7 @@
 // as `deps`, so the same logic runs under a real terminal and under tests. The app is a client: closing it (ctrl+b q)
 // leaves the server and every pane as they were.
 
+export { runUiLint } from './ui-lint.js';
 import { buildAttachLayoutReport } from './attach-layout-report.js';
 import type { ClientLayout, LayoutWatch } from './client-layout.js';
 import { createSizeReassert } from './local-viewer-size.js';
@@ -209,6 +210,10 @@ export interface AttachApp {
   /** Decoded key text from the terminal. */
   readonly key: (text: string) => void;
   readonly resized: () => void;
+  /** TERMINAL-PICTURE-ROAD: the pane a paste goes to now; undefined = none takes one (a question is open, a pane that only shows). */
+  readonly pasteTarget: () => string | undefined;
+  /** Paste a file's path there, as the person's own paste. `moved` = another pane is in front; `wait` = keys are half typed. */
+  readonly pastePath: (target: string, path: string) => 'pasted' | 'moved' | 'wait';
 }
 
 type Confirm = { readonly what: 'close' | 'close-workspace' | 'quit'; readonly target: string; readonly prompt: string };
@@ -2141,7 +2146,8 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     everListed = true;
     // The list answers again: the spell ends here — unless a re-attach is still owed (a list that answers while every attach
     // keeps failing must not reset the give-up window); then only the first frame ends it.
-    if (!awaitingServer) reconnectGate.back();
+    // An idle pane sends no frame that could end the note: with its attach still open, the list's answer ends it.
+    if (!awaitingServer) { reconnectGate.back(); if (attached) note = noteAfterFrame(note); }
     if (selectedEmpty && selectedEmpty === emptyFocusPending) flushEmptyFocus();
     const before = rows;
     rows = withDisplay(parsePaneRows(answer.message));
@@ -2470,6 +2476,22 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
       case 'right-shell': showRight('shell'); return true;
       case 'right-files': showRight('files'); return true;
       case 'right-obsidian': showRight('obsidian'); return true;
+      case 'right-sim': {
+        const row = current();
+        const target = row?.seat || row?.title.replace(/\s+\[build [^\]]+\]$/, '');
+        const previous = rightViews.currentId();
+        const found = !!target && rightViews.pick('sim') && !!rightViews.current()?.target?.(target);
+        if (found) {
+          if (previous && previous !== 'sim') rightViews.peek(previous)?.park?.();
+          showRight('sim');
+        }
+        else {
+          if (previous) rightViews.pick(previous);
+          note = 'No simulation scenes for this tab';
+          render();
+        }
+        return true;
+      }
       case 'right-wider': resizeRight(rightPolicy?.resizeStepCols ?? 0); return true;
       case 'right-narrower': resizeRight(-(rightPolicy?.resizeStepCols ?? 0)); return true;
       case 'right-attach': attachSideShell('last'); return true;
@@ -2766,8 +2788,25 @@ export function createAttachApp(deps: AttachAppDeps): AttachApp {
     }
   };
 
+  const pasteTarget = (): string | undefined => {
+    if (finished || tileMode || movePicker || voice.isOpen() || newTab.isOpen() || confirm || dropdown || paneMenu || layerMoving || awaitingServer) return undefined;
+    if (overlayFocused()) { const top = focusTop(overlay, overlayWs()); return termFocused() && top.kind === 'layer' ? `popup:${top.layer.id}` : undefined; }
+    if (rightFocus && rightVisible()) return rightViews.currentId() === 'shell' ? `right:${sideShellKey()}` : undefined;
+    if (splitFocus) return `split:${splitFocus}`;
+    const row = current();
+    return row && !row.remote && !row.capsuleWorkerId && attached ? `pane:${row.pane}` : undefined;
+  };
+
   return {
     done,
+    pasteTarget,
+    pastePath(target, path) {
+      if (pasteTarget() !== target) { if (!finished) { note = `Picture not pasted, kept at ${path}`; render(); } return 'moved'; }
+      if (router.hasPendingInput() || escapePending) return 'wait';
+      lastInputAt = (deps.now ?? Date.now)();
+      routeInput(`\u001b[200~${path}\u001b[201~`);
+      return 'pasted';
+    },
     async start(pane) {
       try {
         const myWorkspaces = (): string[] => [...new Set(rows.flatMap((row) => [row.workspace, row.wsId]))];

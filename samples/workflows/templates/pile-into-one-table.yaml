@@ -1,0 +1,33 @@
+name: pile-into-one-table
+description: |
+  Turn a folder or pile of papers into one table: extract requested columns
+  with source locations for every value, mark missing values as "적혀 있지 않음",
+  keep unreadable papers as explicit rows, and sort urgent rows on top.
+
+_meta:
+  template:
+    title: 서류 더미를 한 표로
+    description: Turn a folder or pile of papers into one table with requested columns, source locations, and urgent rows on top
+    tags: [papers, table, extract]
+
+nodes:
+  - id: input
+    manualTrigger:
+      description: Provide files or a folder, the columns to extract, and what makes a row urgent.
+      fields:
+        papers: { label: Files or folder · 서류 파일 또는 폴더, required: true }
+        columns: { label: Requested columns · 뽑을 열, required: true }
+        urgent: { label: Urgency criteria · 맨 위에 올릴 기준, required: false }
+
+  - id: tabulate
+    call: union:map-reduce@^1
+    arguments: |
+      제공된 서류 더미를 한 표로 정리해 주세요. 외부로 전송하지 말고 제공된 서류만 사용하세요.
+      서류마다 행 하나씩 만들고, 요청된 각 열의 값과 그 값이 적힌 위치(서류명 및 쪽·행·절)를 함께 적으세요.
+      서류에 해당 정보가 없으면 "적혀 있지 않음"으로 적으세요.
+      비어 있거나 읽을 수 없는 서류도 행을 지우지 말고 읽을 수 없음(cannot be read)을 분명히 적으세요.
+      긴급 기준에 맞는 행은 표의 맨 위에 먼저 배치하세요.
+
+      입력(서류·열·긴급 기준):
+      $ARGUMENTS
+    depends_on: [input]

@@ -23,7 +23,7 @@ export const simWorldDevices: readonly SimWorldDeviceDef<Database>[] = [{
   dispose: db => db.close(),
 }];
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [{
+const ledgerScene: SimWorldScenario = {
   id: 'ELAN-ORGAN-RELEASE-LEDGER-DEVICE',
   title: 'Construct the isolated release ledger consumed by the UX organ',
   devices: ['elan-organ'],
@@ -33,7 +33,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       [['assignments'], ['features'], ['release_schedules']]);
     return { ok: true };
   },
-}, {
+};
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [ledgerScene, {
   id: 'ELAN-ORGAN-BUILD-SIM-DEVICE',
   title: 'Build the isolated release ledger device for organ ticks',
   devices: ['elan-organ'],

@@ -58,6 +58,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         codexHome,
         tokens: { accessToken: access, refreshToken: refresh, expiresAt },
       });
+      const expiredPadOut = runProbe(padMirrorProbe, {
+        source: 'mirror',
+        codexHome,
+        tokens: { accessToken: access, expiresAt: now - 3_600_000 },
+      });
       const leasedLoginOut = runProbe(brainLoginProbe, {
         source: 'mirror',
         codexHome,
@@ -66,6 +71,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       });
 
       const allOutputs = [accessOnlyOut, leasedPadOut, nonMirrorPadOut, refreshPadOut, leasedLoginOut];
+      allOutputs.push(expiredPadOut);
+      const expiredVerdict = (expiredPadOut.split('\n').find(line => line.startsWith('brain_mirror=')) ?? '(missing brain_mirror verdict)')
+        .replaceAll(access, '[redacted]').replaceAll(refresh, '[redacted]');
+      const expiredLogin = expiredPadOut.includes('brain_login=ok\n') ? 'brain_login=ok' : 'no brain_login=ok';
       const checks: Array<[string, boolean]> = [
         ['access-only mirror accepted by padMirrorProbe',
           accessOnlyOut.includes('brain_mirror=ready\n') && accessOnlyOut.includes('brain_lease=none\n') && accessOnlyOut.includes('brain_login=ok\n')],
@@ -75,6 +84,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           nonMirrorPadOut.includes('brain_mirror=invalid\n') && !nonMirrorPadOut.includes('brain_login=ok\n')],
         ['refresh token rejected by padMirrorProbe',
           refreshPadOut.includes('brain_mirror=invalid\n') && !refreshPadOut.includes('brain_login=ok\n')],
+        [`expired access-only mirror: expected brain_mirror=expired and no brain_login=ok; observed ${expiredVerdict}, ${expiredLogin}`,
+          expiredPadOut.includes('brain_mirror=expired\n') && !expiredPadOut.includes('brain_login=ok\n')],
         ['brainLoginProbe keeps leased mirror behavior',
           leasedLoginOut.includes('brain_mirror=ready\n') && leasedLoginOut.includes('brain_lease=ready\n') && leasedLoginOut.includes('brain_login=ok\n')],
         ['no synthetic credential in output',

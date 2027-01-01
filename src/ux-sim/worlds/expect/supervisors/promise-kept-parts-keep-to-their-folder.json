@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-PARTS-KEEP-TO-THEIR-FOLDER": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The shipped graph entry rejects an explicit outside read before the maker and completes copies of research-report, run-research, and watch-brief.",
+      "productFiles": ["scripts/graph-units/verbs/plain-dir.ts"]
+    }
+  }
+}

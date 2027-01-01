@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-50756-REST-REMAINING-REST-REMAINING": {
+      "expect": "green",
+      "reason": "Synthetic landing receipts and host repair selection pass; live PR and pregate remain unmeasured.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

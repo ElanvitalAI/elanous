@@ -26,7 +26,24 @@ import { snapshot as authTraceSnapshot } from './auth-trace.js';
 // CHAIN-CUT-META-API — auth gate · option type · tool-result projection live in leaves so the ~36 sibling
 // handlers and acp/server.ts stop importing this router (and its fanOut into the tangle).
 import type { MetaApiOpts } from './meta-api-opts.js';
-import { authFailureResponse, checkAuth, promptVerifiedOwner, relayHostChannelRequest, relayHostWebChatMember } from './meta-auth.js';
+import { requestDevice } from './request-device.js';
+import { answerForPhone } from '../../notices/share-answer.js';
+import { phoneWorkOf } from './phone-work.js';
+import { isShared, nobodyToAskOf } from '../../acp/nobody-to-ask.js';
+import { authFailureResponse, checkAuth, ownerKeyAuth, promptVerifiedOwner, relayHostChannelRequest, relayHostWebChatMember } from './meta-auth.js';
+import type { Done } from '../../actions/run.js';
+
+type SaidActionRunner = (text: string) => Promise<Done | null>;
+/** A shared page, relay, attachment, or machine-origin turn is never a person's direct press. */
+function mayRunSaid(req: Request, body: DaemonPromptBody): boolean {
+  const kind = body.source?.kind;
+  return ownerKeyAuth(req) && !relayHostChannelRequest(req) && !isShared(req)
+    && !body.ephemeral && !body.userContent?.length && typeof body.userText === 'string'
+    && (kind === undefined || kind === 'keyboard' || kind === 'voice' || kind === 'pwa' || kind === 'native');
+}
+function saidText(done: Done): string {
+  return done.body.said || done.body.text || (done.body.error ? `Action: ${done.body.error}` : 'Done');
+}
 import { projectDashboardToolResult, projectPwaToolResult, type ToolResultMeta } from './tool-result-projection.js';
 export type { MetaApiOpts } from './meta-api-opts.js';
 export {
@@ -99,9 +116,12 @@ import { createPwaConfirmChannel, createPwaQuestionChannel } from './hitl-pwa-ch
 import { jsonResponse } from './json-response.js';
 import { claimSessionForMember, findSessionMeta, isMemberSessionId, sessionOwnedByMember } from './webchat-session-owner.js';
 import { defaultChatEventBus } from './chat-event-bus.js';
+import { takeMessage, takenMessage, type TakenMessage } from '../../acp/taken-messages.js';
+import { keepWhileWriting } from '../../acp/half-answer.js';
 import { registerActiveChatTurn } from './chat-turn-lifecycle.js';
 import { turnFailureKind } from '../../acp/turn-failure.js';
-import { bindSessionProject, promptResearchEntry, requestedProjectId, resolveSessionProjectContext, resolveSessionProjectKnowledge, sessionProjectId } from '../../project/session-context.js';
+import { CoreTurnAuthRejectedError } from '../../core-turn/auth-rejected-notice.js';
+import { bindSessionProject, promptResearchEntry, recordSessionStepState, requestedProjectId, resolveSessionProjectContext, resolveSessionProjectKnowledge, sessionProjectId } from '../../project/session-context.js';
 
 const MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
@@ -145,6 +165,12 @@ export async function handleVapidPublicKey(): Promise<Response> {
 const VALID_SESSION_STATUSES: ReadonlySet<string> = new Set<SessionStatus>([
   'idle', 'working', 'awaiting', 'done', 'err',
 ]);
+
+/** What each agent does now, for a page that was away and missed the news of it (/v1/events does not send again). */
+export function handleAgentStatusGet(req: Request, opts: MetaApiOpts): Response {
+  if (!checkAuth(req, opts)) return authFailureResponse(req, opts);
+  return jsonResponse({ agents: (opts.agentStatusStore?.entries() ?? []).map(([agentId, record]) => ({ agentId, ...record })) });
+}
 
 export async function handleAgentStatusPost(req: Request, opts: MetaApiOpts): Promise<Response> {
   if (!checkAuth(req, opts)) return authFailureResponse(req, opts);
@@ -237,9 +263,9 @@ export async function handleHudSegmentPost(req: Request, opts: MetaApiOpts): Pro
 
 export async function handleSubscribePush(req: Request, opts: MetaApiOpts): Promise<Response> {
   if (!checkAuth(req, opts)) return authFailureResponse(req, opts);
-  let body: { subscription?: unknown; label?: unknown };
+  let body: { subscription?: unknown; label?: unknown; lang?: unknown; kind?: unknown; zone?: unknown };
   try {
-    body = (await req.json()) as { subscription?: unknown; label?: unknown };
+    body = (await req.json()) as typeof body;
   } catch {
     return jsonResponse({ error: 'invalid-json' }, 400);
   }
@@ -250,17 +276,36 @@ export async function handleSubscribePush(req: Request, opts: MetaApiOpts): Prom
       || !sub.keys || typeof sub.keys.p256dh !== 'string' || typeof sub.keys.auth !== 'string') {
     return jsonResponse({ error: 'invalid-subscription' }, 400);
   }
-  const { addSubscription } = await import('../../web-push/subscriptions.js');
+  const { addSubscription, listSubscriptions, noticeLang, removeSubscription } = await import('../../web-push/subscriptions.js');
+  const { iphoneMark, keepIphone } = await import('../../notices/iphone.js');
+  const asked = { endpoint: sub.endpoint, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth } }, iphone = await keepIphone(asked, requestDevice(req)).catch(() => undefined);
+  if (iphone === undefined) return jsonResponse({ error: 'phone-not-served-here' }, 403);
+  // The same phone with a new number: the old one is dead already.
+  if (iphone) for (const old of listSubscriptions()) if (iphoneMark(old.subscription.endpoint) && old.subscription.keys.p256dh === iphone.keys.p256dh && old.subscription.endpoint !== iphone.endpoint) removeSubscription(old.id);
   const record = addSubscription({
-    subscription: { endpoint: sub.endpoint, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth } },
+    subscription: iphone ?? asked,
     ...(typeof body.label === 'string' ? { label: body.label } : {}),
+    lang: noticeLang(body.lang),
+    ...(body.kind === 'computer' || body.kind === 'phone' ? { kind: body.kind } : {}),
   });
+  if (body.zone !== undefined && (iphone || body.kind === 'phone')) await (await import('../../notices/whose-zone.js')).heardZone(req, body.zone).catch(() => undefined);
   return jsonResponse({ id: record.id, createdAt: record.createdAt }, 201);
+}
+
+/** Does this computer send to the phone that asks itself? Then the phone needs no member account for its notices. */
+export async function handleIphoneDoor(req: Request, opts: MetaApiOpts): Promise<Response> {
+  if (!checkAuth(req, opts)) return authFailureResponse(req, opts);
+  // An Android phone asks with `?for=android`: another sender stands behind it. The answer names it, so an answer about iPhones is not taken for one.
+  if (new URL(req.url).searchParams.get('for') === 'android') return jsonResponse({ here: (await import('../../notices/google-here.js')).googleHere(requestDevice(req)), for: 'android' }, 200);
+  return jsonResponse({ here: await (await import('../../notices/apple-here.js')).sendsHere(requestDevice(req)) }, 200);
 }
 
 export async function handleUnsubscribePush(req: Request, id: string, opts: MetaApiOpts): Promise<Response> {
   if (!checkAuth(req, opts)) return authFailureResponse(req, opts);
-  const { removeSubscription } = await import('../../web-push/subscriptions.js');
+  const { listSubscriptions, removeSubscription } = await import('../../web-push/subscriptions.js');
+  const { forgetIphone, iphoneMark } = await import('../../notices/iphone.js');
+  const mark = iphoneMark(listSubscriptions().find((record) => record.id === id)?.subscription.endpoint ?? '');
+  if (mark) await forgetIphone(mark);
   const removed = removeSubscription(id);
   return jsonResponse({ deleted: removed, id }, removed ? 200 : 404);
 }
@@ -268,11 +313,8 @@ export async function handleUnsubscribePush(req: Request, id: string, opts: Meta
 export async function handleTestPush(req: Request, opts: MetaApiOpts): Promise<Response> {
   if (!checkAuth(req, opts)) return authFailureResponse(req, opts);
   const { sendPushToAll } = await import('../../web-push/sender.js');
-  const result = await sendPushToAll({
-    title: 'elanous — test notification',
-    body: 'Web Push delivery is working.',
-    tag: 'elanous-test',
-  });
+  const { noticePush } = await import('../../notices/notice-policy.js');
+  const result = await sendPushToAll(noticePush('test', { tag: 'elanous-test' }));
   return jsonResponse(result, 200);
 }
 
@@ -317,6 +359,16 @@ export function handleVoiceCost(req: Request, opts: MetaApiOpts): Response | Pro
   return opts.voiceRest.handleCost();
 }
 
+/** Uploads of 30 days ago that this service took in and nobody uses go; `took` is the one that just came. */
+export async function sweepOldUploads(took?: string): Promise<void> {
+  try {
+    const [{ keptShelf, noteTaken, sweepAttachments }, { sessionRoot }] = await Promise.all([import('../../boot/attachment-keep.js'), import('../../session/index.js')]);
+    const shelf = keptShelf(sessionRoot());
+    if (took) noteTaken(shelf, took);
+    sweepAttachments(shelf);
+  } catch (error) { debug.log('attachments.sweep', 'failed', { error: String(error) }); }
+}
+
 export async function handleAttachmentUpload(req: Request, opts: MetaApiOpts): Promise<Response> {
   if (!checkAuth(req, opts)) return authFailureResponse(req, opts);
   const ct = req.headers.get('content-type') ?? '';
@@ -341,13 +393,14 @@ export async function handleAttachmentUpload(req: Request, opts: MetaApiOpts): P
     ? filenameField
     : (file instanceof File ? file.name : 'upload.bin');
   const { saveAttachmentBlob } = await import('../../boot/attachment-store.js');
-  const result = await saveAttachmentBlob({ blob: file, filename });
+  const result = await saveAttachmentBlob({ blob: file, filename, ...(form.get('from') === 'terminal' ? { from: 'terminal' as const } : {}) });
   if (!result.ok) {
     return jsonResponse(
       { error: result.reason, detail: result.detail },
       result.reason === 'too-large' ? 413 : 400,
     );
   }
+  if (form.get('from') !== 'terminal') await sweepOldUploads(result.entry.id); // what is pasted into a terminal has its own week
   return jsonResponse({
     id: result.entry.id,
     filename: result.entry.filename,
@@ -450,7 +503,10 @@ export async function handleAttachmentGet(req: Request, id: string, opts: MetaAp
     return jsonResponse({ error: 'invalid_attachment_id' }, 400);
   }
   const { resolveAttachmentPath } = await import('../../boot/attachment-store.js');
-  const filePath = resolveAttachmentPath(id);
+  const { keptShelf } = await import('../../boot/attachment-keep.js');
+  const { sessionRoot } = await import('../../session/index.js');
+  // The first shelf is emptied by a restart of the computer; what a chat or a room refers to stands on the second.
+  const filePath = resolveAttachmentPath(id) ?? resolveAttachmentPath(id, keptShelf(sessionRoot()));
   if (!filePath || !existsSync(filePath) || !statSync(filePath).isFile()) {
     return jsonResponse({ error: 'not_found' }, 404);
   }
@@ -546,10 +602,12 @@ function resolvePromptHitlChannels(sessionId: string, opts: MetaApiOpts): {
     surfaceHitlChannels: [createPwaConfirmChannel({
       bus: opts.eventBus,
       awaitCallback: (requestId) => opts.hitlPending!.awaitCallback(requestId),
+      forget: (requestId) => opts.hitlPending!.forget(requestId),
     })],
     surfaceQuestionChannels: [createPwaQuestionChannel({
       bus: opts.eventBus,
       awaitCallback: (requestId) => opts.hitlPending!.awaitQuestionCallback(requestId),
+      forget: (requestId) => opts.hitlPending!.forget(requestId),
     })],
   };
 }
@@ -593,9 +651,25 @@ export async function promptVerifiedAppDeploymentOwner(req: Request, opts: MetaA
   return owner as VerifiedAppOwner & { appSlug: string };
 }
 
+// Resolve precedence before consulting the member store. A deployment target is not the member's app slot.
+async function promptOwnerContext(
+  req: Request, opts: MetaApiOpts, promptOwner: { id: string } | undefined,
+  deployment: Awaited<ReturnType<typeof promptVerifiedAppDeploymentOwner>>,
+  dynamic: { memberId: string } | null,
+) {
+  const member = dynamic ?? deployment;
+  const verifiedOwner = await ownerWithAppSlot(member ? { id: member.memberId } : promptOwner, opts);
+  return {
+    ...(verifiedOwner ? { verifiedOwner } : {}),
+    ...(deployment ? { appDeploymentSession: 'nexus-owner' as const, appDeploymentOwner: deployment } : {}),
+    ...(dynamic ? { dynamicAppDeployHook: opts.dynamicAppDeployHook?.(req) } : {}),
+  };
+}
+
 export async function handlePromptPost(
   req: Request,
   opts: MetaApiOpts,
+  runSaid?: SaidActionRunner,
 ): Promise<Response> {
   if (!checkAuth(req, opts)) return authFailureResponse(req, opts);
   // CONTEXT-OWNER-ISOLATION-AUDIT #9 · ②″(UX) — 회원(웹채팅) 턴은 이 라우트에서
@@ -629,6 +703,20 @@ export async function handlePromptPost(
     route: 'daemon-prompt',
   });
   try {
+    if (runSaid && mayRunSaid(req, body)) {
+      const sessionId = parsed.value.sessionId;
+      const key = `nexus:daemon-prompt#${randomUUID()}`;
+      const acquired = acquireTurn(sessionId, key);
+      if (!acquired.granted) return jsonResponse({ error: 'turn_busy' }, 409);
+      try {
+        const direct = await runSaid(body.userText!);
+        if (direct) {
+          const text = saidText(direct);
+          opts.history.append(sessionId, [{ role: 'user', content: parsed.value.userText }, { role: 'assistant', content: text }]);
+          return jsonResponse({ sessionId, text, stopReason: 'end_turn', ...(direct.body.open ? { open: direct.body.open } : {}), ...(direct.body.ask ? { ask: direct.body.ask } : {}) });
+        }
+      } finally { releaseTurn(sessionId, key); }
+    }
     const result = await runDaemonPromptSubmit({
       submit,
       beforeExecute: (next) => {
@@ -648,19 +736,18 @@ export async function handlePromptPost(
         const surfaceResolution = resolveSurfaceKindFromInputSource(parsed.value.source);
         return conveneTurn.run({ project: requestedProject, member: !!relayHostChannelRequest(req) }, async () => runDaemonPromptTurn({
           history: opts.history!,
+          nobodyToAsk: nobodyToAskOf(req, !!relayHostChannelRequest(req)),
+          sharedThing: isShared(req),
           request: parsed.value,
         surface: surfaceResolution.surface,
         surfaceResolutionReason: surfaceResolution.reason,
         ...(parsed.value.userContent ? { promptBlocks: parsed.value.userContent } : {}),
-        ...((owner) => owner ? { verifiedOwner: owner } : {})(await ownerWithAppSlot(await promptVerifiedOwner(req, opts), opts)),
-        ...(await (async (owner) => owner ? { verifiedOwner: (await ownerWithAppSlot({ id: owner.memberId }, opts))!, appDeploymentSession: 'nexus-owner' as const, appDeploymentOwner: owner } : {})(await promptVerifiedAppDeploymentOwner(req, opts))),
-        ...(opts.resolveDynamicAppOwner
-          ? await (async (owner) => owner ? { verifiedOwner: (await ownerWithAppSlot({ id: owner.memberId }, opts))!, dynamicAppDeployHook: opts.dynamicAppDeployHook?.(req) } : {})(await opts.resolveDynamicAppOwner(req))
-          : {}),
+        ...await promptOwnerContext(req, opts, await promptVerifiedOwner(req, opts), await promptVerifiedAppDeploymentOwner(req, opts),
+          opts.resolveDynamicAppOwner ? await opts.resolveDynamicAppOwner(req) : null),
         ...(opts.appDeployPublishHook ? { appDeployPublishHook: opts.appDeployPublishHook } : {}),
         ...(resolvePromptHitlChannels(typeof body.sessionId === 'string' ? body.sessionId : '', opts) ?? {}),
         ...(effectiveSurface ? { toolSurface: effectiveSurface } : {}),
-        ...(projectContext?.cwd || opts.toolCwd ? { toolCwd: projectContext?.cwd ?? opts.toolCwd } : {}),
+        ...(projectContext?.cwd || opts.toolCwd ? { toolCwd: projectContext?.cwd ?? opts.toolCwd } : {}), ...(projectContext ? { projectFolder: projectContext.cwd } : {}),
         ...(projectContext?.instructions ? { projectInstructions: projectContext.instructions } : {}),
         ...((entry) => entry ? { researchEntry: entry } : {})(promptResearchEntry({ webChatMember: false, projectBound: !!projectContext })),
         dispatchToolErrorMessage: 'NEXUS prompt runtime has no tool surface (start nexus with `--tools readonly|webterm`)',
@@ -685,6 +772,19 @@ export async function handlePromptPost(
       provider = active.provider;
       model = active.model;
     } catch { /* fail-soft — 태깅 없으면 표시 생략 */ }
+    if (!relayHostChannelRequest(req)) {
+      const status = result.stopReason === 'aborted' || result.stopReason === 'cancelled'
+        ? 'aborted'
+        : !result.text.trim() ? 'empty' : 'done';
+      recordSessionStepState({
+        sessionId: result.sessionId,
+        ...(requestedProject ? { projectId: requestedProject } : {}),
+        ...(provider ? { brain: model ? `${provider}/${model}` : provider } : {}),
+        status,
+        goal: parsed.value.userText,
+        summary: result.text || `stopReason: ${result.stopReason}`,
+      });
+    }
     return jsonResponse({
       sessionId: result.sessionId,
       text: result.text,
@@ -708,6 +808,23 @@ export async function handlePromptPost(
       failure: turnFailureKind(err),
     }, 500);
   }
+}
+
+/** A page asks again for a message that is already taken (its connection was lost before the answer). The turn is not run once more: the
+ *  page gets the same end, also when that is still to come. `already` without an answer: it is in the conversation. */
+function takenMessageStream(sessionId: string, prior: TakenMessage): Response {
+  const enc = new TextEncoder();
+  return new Response(new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const write = (event: string, data: unknown): void => { controller.enqueue(enc.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)); };
+      try {
+        write('turn-begin', { sessionId });
+        const end = await prior.end; // wait-reason: the first try of this message is still being answered
+        write(end?.event ?? 'turn-end', end?.data ?? { sessionId, text: '', stopReason: 'cancelled', already: true });
+        controller.close();
+      } catch { /* this page has gone too */ }
+    },
+  }), { status: 200, headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache, no-transform' } });
 }
 
 // ── /v1/prompt/stream — Phase B-1 (PWA chat streaming · 2026-05-06) ──
@@ -746,9 +863,13 @@ export async function handlePromptPost(
 // status 200 by the time `runDaemonPromptTurn` throws. Auth + body
 // parse failures still return JSON 401/400/503 before any event flushes.
 
+// A stop waits for this exact turn to release its session before acknowledging it.
+const stoppablePromptTurns = new Map<string, { controller: AbortController; done: Promise<void>; stopToken?: string }>();
+
 export async function handlePromptStreamPost(
   req: Request,
   opts: MetaApiOpts,
+  runSaid?: SaidActionRunner,
 ): Promise<Response> {
   if (!checkAuth(req, opts)) return authFailureResponse(req, opts);
   if (!opts.history) return jsonResponse({ error: RUNTIME_NOT_WIRED }, 503);
@@ -766,6 +887,21 @@ export async function handlePromptStreamPost(
   const webChatMember = relayHostWebChatMember(req, opts);
   if (webChatMember !== undefined && body.sessionId !== undefined && !isMemberSessionId(body.sessionId)) {
     return jsonResponse({ ok: false, error: 'invalid_session_id' }, 400);
+  }
+  if ((rawBody as Record<string, unknown>).stop === true) {
+    const id = body.sessionId;
+    if (typeof id !== 'string' || !id.trim()) return badRequest('sessionId required');
+    if (webChatMember !== undefined && !sessionOwnedByMember(findSessionMeta(id), webChatMember)) {
+      return jsonResponse({ ok: false, error: 'session-not-owned' }, 403);
+    }
+    const turn = stoppablePromptTurns.get(id);
+    const token = (rawBody as Record<string, unknown>).stopToken;
+    if (!turn || (token !== undefined && (typeof token !== 'string' || token !== turn.stopToken))) {
+      return jsonResponse({ ok: false, error: 'no-active-prompt' }, 409);
+    }
+    turn.controller.abort();
+    await turn.done;
+    return jsonResponse({ ok: true });
   }
   // DESKTOP-PROJECT-CHAT-BIND — owner desktop chat only: a member web-chat turn never names a project.
   const requestedProject = webChatMember === undefined ? requestedProjectId(body.projectId) : undefined;
@@ -786,6 +922,11 @@ export async function handlePromptStreamPost(
       return jsonResponse({ ok: false, error: 'session-not-owned' }, 403);
     }
   }
+  // A message that the page may have to send again carries an id (src/acp/taken-messages.ts).
+  const messageId = typeof body.messageId === 'string' && body.messageId.length > 0 && body.messageId.length <= 128 ? body.messageId : undefined;
+  const prior = messageId ? takenMessage(parsed.value.sessionId, messageId) : undefined;
+  if (prior) return takenMessageStream(parsed.value.sessionId, prior);
+  let taken: TakenMessage | undefined;
   // M6 PR 1 (PLAN-rich-dev-feedback-multi-surface · 2026-05-13) — opt-in
   // debug-tap. PWA `/chat?debug-tap=on` propagates the query down to
   // `/v1/prompt/stream`; the debug-bridge created below activates only
@@ -823,7 +964,8 @@ export async function handlePromptStreamPost(
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       const write = (event: string, data: unknown): void => {
-        if (turnAbortController.signal.aborted) return;
+        if (turnAbortController.signal.aborted) return; // ended by Stop: it went out, and is settled below
+        if (event === 'turn-end' || event === 'error') taken?.settle({ event, data: data as Record<string, unknown> }, event === 'error');
         if (!streamDetached) {
           try {
             controller.enqueue(
@@ -856,9 +998,25 @@ export async function handlePromptStreamPost(
         try { controller.close(); } catch { /* already closed */ }
         return;
       }
+      if (messageId) taken = takeMessage(sessionId, messageId, 'stream');
       const unregisterActiveTurn = registerActiveChatTurn(sessionId, turnAbortController);
+      let finished!: () => void;
+      const stopToken = (rawBody as Record<string, unknown>).stopToken;
+      const active = { controller: turnAbortController, done: new Promise<void>((resolve) => { finished = resolve; }), ...(typeof stopToken === 'string' ? { stopToken } : {}) };
+      stoppablePromptTurns.set(sessionId, active);
+      const half = keepWhileWriting(sessionId);
+      const told = answerForPhone(req, sessionId);
+      const phoneWorkEnds = phoneWorkOf(req, sessionId, () => turnAbortController.abort());
       try {
-        write('turn-begin', { sessionId });
+        write('turn-begin', { sessionId, ...(messageId ? { messageId } : {}) }); // the page that sent it knows its own answer by this on its second line
+        const direct = runSaid && mayRunSaid(req, body) ? await runSaid(body.userText!) : null;
+        if (direct) {
+          const text = saidText(direct);
+          opts.history!.append(sessionId, [{ role: 'user', content: parsed.value.userText }, { role: 'assistant', content: text }]);
+          write('text-delta', { delta: text, full: text });
+          write('turn-end', { sessionId, text, stopReason: 'end_turn', ...(direct.body.open ? { open: direct.body.open } : {}), ...(direct.body.ask ? { ask: direct.body.ask } : {}) });
+          return;
+        }
         const result = await runDaemonPromptSubmit({
           submit,
           beforeExecute: (next) => {
@@ -963,6 +1121,7 @@ export async function handlePromptStreamPost(
             perfTicker.begin();
             const dualEmitTextDelta = (delta: string, full: string): void => {
               write('text-delta', { delta, full });
+              half.wrote(delta);
               thinkingBridge.observeTextDelta(delta);
               perfTicker.observeTextDelta(delta);
               if (acpBroadcast && turnSessionId) {
@@ -1068,15 +1227,14 @@ export async function handlePromptStreamPost(
                 : opts.history!;
               return await conveneTurn.run({ project: requestedProject, member: !!relay }, async () => runDaemonPromptTurn({
                 history: turnHistory,
+                nobodyToAsk: nobodyToAskOf(req, !!relay),
+                sharedThing: isShared(req),
                 request: parsed.value,
                 surface: surfaceResolution.surface,
                 surfaceResolutionReason: surfaceResolution.reason,
                 ...(parsed.value.userContent ? { promptBlocks: parsed.value.userContent } : {}),
-                ...((owner) => owner ? { verifiedOwner: owner } : {})(await ownerWithAppSlot(await promptVerifiedOwner(req, opts), opts)),
-                ...(await (async (owner) => owner ? { verifiedOwner: (await ownerWithAppSlot({ id: owner.memberId }, opts))!, appDeploymentSession: 'nexus-owner' as const, appDeploymentOwner: owner } : {})(await promptVerifiedAppDeploymentOwner(req, opts))),
-                ...(opts.resolveDynamicAppOwner
-                  ? await (async (owner) => owner ? { verifiedOwner: (await ownerWithAppSlot({ id: owner.memberId }, opts))!, dynamicAppDeployHook: opts.dynamicAppDeployHook?.(req) } : {})(await opts.resolveDynamicAppOwner(req))
-                  : {}),
+                ...await promptOwnerContext(req, opts, await promptVerifiedOwner(req, opts), await promptVerifiedAppDeploymentOwner(req, opts),
+                  opts.resolveDynamicAppOwner ? await opts.resolveDynamicAppOwner(req) : null),
                 ...(opts.appDeployPublishHook ? { appDeployPublishHook: opts.appDeployPublishHook } : {}),
                 ...(resolvePromptHitlChannels(typeof body.sessionId === 'string' ? body.sessionId : '', opts) ?? {}),
                 ...(effectiveSurface ? { toolSurface: effectiveSurface } : {}),
@@ -1085,7 +1243,7 @@ export async function handlePromptStreamPost(
                 // not enter research by default — ordinary lines answer at once, sourced facts keep the fact path + tools.
                 // CUSTOMER-A-REHEARSAL-1208: a project-bound turn answers from its project first — research on request too.
                 ...((entry) => entry ? { researchEntry: entry } : {})(promptResearchEntry({ webChatMember: webChatMember !== undefined, projectBound: !!projectContext })),
-                ...(projectContext?.cwd || opts.toolCwd ? { toolCwd: projectContext?.cwd ?? opts.toolCwd } : {}),
+                ...(projectContext?.cwd || opts.toolCwd ? { toolCwd: projectContext?.cwd ?? opts.toolCwd } : {}), ...(projectContext ? { projectFolder: projectContext.cwd } : {}),
                 ...(projectContext?.instructions ? { projectInstructions: projectContext.instructions } : {}),
                 signal: turnAbortController.signal,
                 onTextDelta: dualEmitTextDelta,
@@ -1119,6 +1277,7 @@ export async function handlePromptStreamPost(
             }
           },
         });
+        told?.end(result.stopReason === 'aborted' || result.stopReason === 'cancelled' ? 'stopped' : result.text.trim() ? 'done' : 'failed');
         // P-1 — same origin tagging as /v1/prompt. Done before
         // turn-end so the picker UI's `GET /v1/sessions` reflects the
         // tag immediately if a refresh races the close.
@@ -1136,10 +1295,27 @@ export async function handlePromptStreamPost(
           provider = active.provider;
           model = active.model;
         } catch { /* fail-soft — 태깅 없으면 표시 생략 */ }
+        if (webChatMember === undefined) {
+          const status = result.stopReason === 'aborted' || result.stopReason === 'cancelled'
+            ? 'aborted'
+            : !result.text.trim() ? 'empty' : 'done';
+          recordSessionStepState({
+            sessionId: result.sessionId,
+            ...(requestedProject ? { projectId: requestedProject } : {}),
+            ...(provider ? { brain: model ? `${provider}/${model}` : provider } : {}),
+            status,
+            goal: parsed.value.userText,
+            summary: result.text || `stopReason: ${result.stopReason}`,
+          });
+        }
         // CLASS-RELAY-REVOKE-FEEDBACK — a turn that ended on a switched-off class key answers in one plain sentence (the seat that
         // ended is cleared from this device) instead of the provider's raw refusal
         const classNotice = result.stopReason !== 'end_turn' && result.stopReason !== 'cancelled' && result.stopReason !== 'aborted'
           ? await classCreditTurnNotice(`${result.stopReason} ${result.text ?? ''}`, req.headers.get('accept-language')) : null;
+        // NO-ANSWER-SAYS-WHY — a refused sign-in is returned, not thrown. Told as an ended turn, the conversation kept only the question:
+        // it is a failed one, as over the app's own line (acp/core-turn-bridge.ts). The words of the provider stay in the logs.
+        if (!classNotice && result.stopReason === 'auth_rejected') throw new CoreTurnAuthRejectedError(undefined);
+        if (!classNotice && result.stopReason === 'error' && !result.text.trim()) throw new Error('The turn ended without an answer');
         write('turn-end', {
           sessionId: result.sessionId,
           text: classNotice ?? result.text,
@@ -1187,6 +1363,8 @@ export async function handlePromptStreamPost(
           const failure = (err as Error).message ?? String(err);
           // CLASS-RELAY-REVOKE-FEEDBACK — a provider refusal of a class key that ended → the plain notice as the answer
           const classNotice = await classCreditTurnNotice(`${failure} ${String((err as { status?: unknown }).status ?? '')}`, req.headers.get('accept-language'));
+          // Kept before it is told: a page that hears it and reads the conversation finds it there.
+          if (!classNotice && !turnAbortController.signal.aborted) half.failed(turnFailureKind(err));
           if (classNotice) write('turn-end', { sessionId, text: classNotice, stopReason: 'end_turn' });
           else write('error', {
             error: 'turn_failed',
@@ -1195,8 +1373,14 @@ export async function handlePromptStreamPost(
           });
         }
       } finally {
+        told?.end(turnAbortController.signal.aborted ? 'stopped' : 'failed');
+        taken?.settle(null);
+        half.end();
         unregisterActiveTurn();
         releaseTurn(sessionId, key);
+        phoneWorkEnds?.();
+        if (stoppablePromptTurns.get(sessionId) === active) stoppablePromptTurns.delete(sessionId);
+        finished();
         if (!streamDetached) {
           try { controller.close(); } catch { /* already closed */ }
         }
@@ -1909,7 +2093,10 @@ export async function handleHitlCallback(
     return badRequest('answer must be boolean or a structured AskUserQuestion result');
   }
   const fired = opts.hitlPending.resolveAnswer(requestId, answer);
-  if (!fired) return jsonResponse({ error: 'no_pending_request', requestId }, 404);
+  if (!fired) return jsonResponse({
+    error: 'no_pending_request', requestId,
+    message: 'No matching request is waiting for this answer. No work was started; please ask again.',
+  }, 404);
   return jsonResponse({ ok: true, requestId, answer }, 200);
 }
 
@@ -2002,7 +2189,7 @@ export async function handleRuntimeToolCall(
     return jsonResponse({ ok: false, error: `unknown tool: ${toolId}` }, 404);
   }
   try {
-    const out = await rt.run(args as never, { surface: 'mcp' });
+    const out = await rt.run(args as never, { surface: 'mcp', signal: req.signal });
     emitProxyCallIntent(toolId, 'rest', true);
     return jsonResponse({ ok: true, result: out }, 200);
   } catch (err) {

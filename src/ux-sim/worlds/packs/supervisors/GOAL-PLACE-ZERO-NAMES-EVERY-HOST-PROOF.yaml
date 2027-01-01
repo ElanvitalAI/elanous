@@ -1,5 +1,4 @@
 schema: 1
 world: supervisors
 scenarios:
-  - id: GOAL-PLACE-ZERO-NAMES-EVERY-HOST-PROOF
-    module: src/ux-sim/sim-world/supervisors/GOAL-PLACE-ZERO-NAMES-EVERY-HOST-PROOF.ts
+  - { id: GOAL-PLACE-ZERO-NAMES-EVERY-HOST-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-PLACE-ZERO-NAMES-EVERY-HOST-PROOF.ts }

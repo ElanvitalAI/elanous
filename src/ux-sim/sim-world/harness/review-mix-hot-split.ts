@@ -11,14 +11,12 @@ export function runReviewMixHotSplit(recorder: Pick<SimWorldRecorder, 'event'>):
   const policy = loadOverlapPolicy().hotFileSplit;
   const ledger: HotSplitRow[] = [];
   let edges: OverlapEdge[] = [];
-  let registered: string | undefined;
   let done = false;
   const io: HotSplitIo = {
     readMap: () => ({ nodes: [], edges }),
     readRows: () => ledger.slice(),
     append: row => { ledger.push(row); },
-    addCell: candidate => { registered = candidate.id; },
-    cellDone: id => done && id === registered,
+    cellDone: id => done && id === cell,
     log: (event, data) => recorder.event(`${HOT_SPLIT_LOG}.${event}`, data),
   };
 

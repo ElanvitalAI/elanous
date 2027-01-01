@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-C3C5A367-13010-1-PROOF": {
+      "expect": "green",
+      "reason": "Harvest reports the specific proposal verification failure and preserves owner protection.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

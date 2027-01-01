@@ -2,9 +2,9 @@ import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 
 // Windows PowerShell 5.1 falls back to the ANSI code page without a BOM.
 // Leave line endings alone, including CRLF and downloaded installer content.
-export function writePs1File(path: string, text: string, flag: 'w' | 'wx' = 'w'): void {
+export function writePs1File(path: string, text: string, flag: 'w' | 'wx' = 'w', mode?: number): void {
   // ps1-encoding: not-ps1 common script writer enforces UTF-8 BOM
-  writeFileSync(path, text.startsWith('\uFEFF') ? text : '\uFEFF' + text, { flag });
+  writeFileSync(path, text.startsWith('\uFEFF') ? text : '\uFEFF' + text, { flag, mode });
 }
 
 // Keep the original bytes for backup. A BOM-less profile can be either ANSI or

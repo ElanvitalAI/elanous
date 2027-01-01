@@ -177,6 +177,10 @@ const EXT_TO_KIND: Record<string, AttachmentKind> = {
   pdf:  'pdf',
   docx: 'docx',
   xlsx: 'xlsx',
+  pptx: 'text',
+  ppt: 'text',
+  hwpx: 'text',
+  hwp:  'text',
 };
 
 const EXT_ALT = Object.keys(EXT_TO_KIND).join('|');

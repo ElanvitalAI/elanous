@@ -42,6 +42,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   },
 }];
 
+type Priced = { model: string | null; tokens: number | null; costOf: string | null };
+
 /** One body: the real runner over the real provider. `says` = the model each request is answered by, null = the wire breaks after that name. */
 async function body(says: readonly (string | undefined)[], broken: number) {
   const wire = (n: number): string => {
@@ -52,10 +54,10 @@ async function body(says: readonly (string | undefined)[], broken: number) {
   };
   const task = new AgentRegistry().register({ name: 'member', systemPrompt: 'Answer the fixture.' }, 'Answer.');
   let asked = 0;
-  const priced: { model: string; tokens: number | null }[] = [], log = debug.log;   // the usage rows of this body, as the product writes them
+  const priced: Priced[] = [], log = debug.log;   // the usage rows of this body, as the product writes them
   debug.log = (...row: Parameters<typeof log>) => {
-    const data = row[2] as { model?: string; outputTokens?: number } | undefined;
-    if (row[0] === 'llm.usage' && row[1] === 'llm-usage') priced.push({ model: String(data?.model), tokens: data?.outputTokens ?? null });
+    const data = row[2] as { model?: string | null; outputTokens?: number; costModel?: string } | undefined;
+    if (row[0] === 'llm.usage' && row[1] === 'llm-usage') priced.push({ model: data?.model ?? null, tokens: data?.outputTokens ?? null, costOf: data?.costModel ?? null });
     return log.apply(debug, row);
   };
   try { await withRealProviderFakeFetchDevice([{ url, method: 'POST', response: () => new Response(wire(asked++), { status: 200, headers: { 'content-type': 'text/event-stream' } }) }], async () => {
@@ -75,8 +77,9 @@ const scene = async (ctx: Parameters<SimWorldScenario['run']>[0]): ReturnType<Si
       const { task, asked, priced } = await body(says, broken);
       ctx.recorder.event('union.body-answered', { says, asked, answeredBy: task.answeredBy ?? null, state: task.state });
       check(`E1 U1 answeredBy model of a member whose answers named ${says.map(m => m ?? 'no model').join(' then ')}`, [broken + 1, last], [asked, task.answeredBy?.at(-1)?.model ?? null]);
-      // The usage rows name the same models: a broken answer too, its tokens unknown. An answer without a name counts on the model that was asked.
-      check(`E1 U1 llm-usage rows of a member whose answers named ${says.map(m => m ?? 'no model').join(' then ')}`, says.map((m, i) => ({ model: m ?? model, tokens: i < broken ? null : 7 })), priced);
+      // The usage rows name the same models: a broken answer too, its tokens unknown. An answer without a name stays without one, and the row says its cost is
+      // counted on the model that was asked.
+      check(`E1 U1 llm-usage rows of a member whose answers named ${says.map(m => m ?? 'no model').join(' then ')}`, says.map((m, i): Priced => ({ model: m ?? null, tokens: i < broken ? null : 7, costOf: m ? null : 'requested' })), priced);
     }
     for (const mode of ['matching', 'dated', 'mismatch', 'smaller', 'missing', 'other-then-right', 'right-then-other'] as const) {
       let head = base, serial = 0, prs = 0, clock = 0;
@@ -99,10 +102,13 @@ const scene = async (ctx: Parameters<SimWorldScenario['run']>[0]): ReturnType<Si
             research && mode.includes('-then-') ? 1 : 0);
           const sha = (++serial).toString(16).padStart(40, '0');
           deliveries.set(`refs/heads/${unit.branch}`, sha);
+          // Who makes no code hands in a report, as the union asks since #61501.
+          const reports = /: (research|verify|review)\./u.exec(unit.goal)?.[1];
           const provider = unit.goal.includes(': review.') ? 'fixture-reviewer' : 'fixture-maker';
           return { state: 'finished', envelope: { id: String(serial), goal: unit.goal, lane: '', workerId: String(serial), left: [], state: 'done', summary: 'done', pid: serial,
             measurement: { driver: 'child-harness', rss_mb: 1024, minutes: 60, source: 'synthetic' },
             answeredBy: (task.answeredBy ?? []).map(b => ({ ...b, provider })), selectedBrain: { name: model, model, provider, billing: 'subscription' },
+            ...(reports ? { artifacts: [{ apiVersion: 'elanous/elan-artifact@1' as const, id: `report.${serial}`, kind: 'doc' as const, title: `${reports} report`, path: `reports/${serial}.json`, producedBy: { elan: 'member', template: 'union-report', role: reports }, version: 1, facts: { result: 'done' } }] } : {}),
             code: { kind: 'CODE', branch: unit.branch!, base: unit.base!, head: sha, files: ['change.ts'], tests: { head: sha, command: 'bun test change.test.ts', exitCode: 0, receipt: 'PASS' } } } };
         } },
       });
@@ -113,7 +119,7 @@ const scene = async (ctx: Parameters<SimWorldScenario['run']>[0]): ReturnType<Si
         brain: () => ({ family: 'fixture', model, route: 'fixture-route' } as ElanBrain),
         door: { async open(_need, _brain, launch) { const handle = await launch(); return 'refused' in handle ? handle : { body: handle.elan, host: handle.host, handle }; }, release() {} },
         pr: async () => { prs++; return 42; }, autopsy: async () => 'retry',
-        accept: async (pr, pin) => ({ pr, head: pin, url: 'https://example.invalid/pull/42', checks: 'green', landed: false }),
+        accept: async (pr, pin) => ({ pr, head: pin, url: 'https://example.invalid/pull/42', checks: 'green', landed: true, mergeSha: 'f'.repeat(40) }),
       }, `answered-${mode}`);
       // A dated name is the same model; a smaller one or another one is not.
       const passes = mode === 'matching' || mode === 'dated' || mode === 'other-then-right', named = mode === 'dated' ? `${model}-20261201` : model;

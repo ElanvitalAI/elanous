@@ -4,7 +4,7 @@ import { processTreeRssBytes } from '../platform/process-tree-probe.js';
 // `rev-list HEAD --not --remotes` patched 6~7 default-branch commits as the capsule's). Real git in a temp repo.
 import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
 import { createWorkerFleet, loadWorkerFleetPolicy, workerFleetPolicyPath, type FleetDriverPolicy } from './fleet.js';
@@ -14,7 +14,31 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createChildHarnessFleetDriver, realChildHarnessHost } from './fleet-child-harness.js';
 import { loadSalvagePushPolicy } from './capsule-salvage-push.js';
+import { sceneModule } from '../kit/requirement-judge/sim-evidence-scenes.js';
+import { simWorldScenarios as receiptScenarios } from '../ux-sim/sim-world/supervisors/CHILD-HARNESS-UNION-MEMBER-RECEIPTS.js';
 
+test('both union member receipt scenes retain distinct registrations', () => {
+  expect(sceneModule('supervisors', 'ELAN-ASK-RUN-1296E32D-CD2B-47FA-A074-6DAD39BD6424-REST-REMAINING')).toBe('src/ux-sim/sim-world/supervisors/elan-ask-run-1296e32d-cd2b-47fa-a074-6dad39bd6424-rest-remaining.ts');
+  expect(sceneModule('supervisors', 'CHILD-HARNESS-UNION-MEMBER-RECEIPTS')).toBe('src/ux-sim/sim-world/supervisors/CHILD-HARNESS-UNION-MEMBER-RECEIPTS.ts');
+});
+
+
+test('both receipt scenes have exactly one pack registration each', () => {
+  const packs = join(import.meta.dir, '../ux-sim/worlds/packs/supervisors');
+  const ids = ['ELAN-ASK-RUN-1296E32D-CD2B-47FA-A074-6DAD39BD6424-REST-REMAINING', 'CHILD-HARNESS-UNION-MEMBER-RECEIPTS'];
+  const files = readdirSync(packs).filter(file => file.endsWith('.yaml'));
+  for (const id of ids) {
+    const owners = files.filter(file => readFileSync(join(packs, file), 'utf8').includes(`id: ${id}`));
+    expect(owners).toHaveLength(1);
+  }
+});
+
+test('receipt scene stays distinct from the main scene and exports its registered id', () => {
+  const main = sceneModule('supervisors', 'ELAN-ASK-RUN-1296E32D-CD2B-47FA-A074-6DAD39BD6424-REST-REMAINING');
+  const receipt = sceneModule('supervisors', 'CHILD-HARNESS-UNION-MEMBER-RECEIPTS');
+  expect(main).not.toBe(receipt);
+  expect(receiptScenarios.map(scene => scene.id)).toEqual(['CHILD-HARNESS-UNION-MEMBER-RECEIPTS']);
+});
 
 test('process tree RSS includes descendants, excludes siblings and preserves missing root', () => {
   const snapshot = '  30 20 300\n 10 1 100\n 20 10 200\n 40 1 400\n';
@@ -333,6 +357,29 @@ test('capsule child rides the brain receipt env (model ⊕ provider), not the pa
   }
 });
 
+test('child harness passes the batch ending id and its state root to the real child environment', async () => {
+  const repo = mkdtempSync(join(tmpdir(), 'child-ending-env-'));
+  let seen: Readonly<Record<string, string>> | undefined;
+  const base = loadWorkerFleetPolicy();
+  try {
+    const driver = createChildHarnessFleetDriver({
+      git: (_cwd, args) => args[0] === 'rev-parse' ? 'base0\n' : '',
+      start: (_argv, _cwd, env) => {
+        seen = env;
+        const child = new EventEmitter() as EventEmitter & { stdout: EventEmitter; stderr: EventEmitter; kill: () => boolean };
+        child.stdout = new EventEmitter(); child.stderr = new EventEmitter(); child.kill = () => true;
+        setTimeout(() => child.emit('close', 1), 1);
+        return child as unknown as ChildProcess;
+      },
+      rssBytes: () => null,
+    }, { salvagePushPolicy: null, afterDone: null });
+    await driver.spawn({ goal: 'one', owner: 'test', params: { repo, endingReportId: 'batch-1/goal-1#1' } }, base.drivers['child-harness']!, () => {}, base);
+    expect(seen?.ELANOUS_ENDING_REPORT_ID).toBe('batch-1/goal-1#1');
+    expect(typeof seen?.ELANOUS_ENDING_REPORT_ROOT).toBe('string');
+    expect(seen?.ELANOUS_ENDING_REPORT_ROOT).not.toBe('');
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
 test('CORE-FINDINGS-WORKER-4: salvagePush receives pre-PR pregate result and fails closed on throw or post-pregate mutation', async () => {
   const root = mkdtempSync(join(tmpdir(), 'capsule-salvage-pregate-'));
   const policyPath = join(root, 'worker-fleet.yaml');
@@ -396,6 +443,207 @@ test('CORE-FINDINGS-WORKER-4: salvagePush receives pre-PR pregate result and fai
     expect(openedDirty).toHaveLength(1);
     expect(openedDirty[0]!.draft).toBe(true);
     expect(openedDirty[0]!.body).toContain('Draft reason: capsule pregate invalidated: worktree changed after pregate');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('carries CHILD-HARNESS-UNION-MEMBER slices and preserves receipt association across collect and batch', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'capsule-union-member-receipt-'));
+  const repo = join(root, 'repo');
+  mkdirSync(repo, { recursive: true });
+  try {
+    git(repo, 'init', '-q', '-b', 'main');
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'base');
+    const policy: FleetDriverPolicy = {
+      id: 'child-harness', label: 'child harness', contractKind: 'cli', receives: [], operations: ['spawn', 'collect', 'stop'],
+      collectTailLines: 5, defaultRuntime: 'graph',
+      runtimes: {
+        graph: ['sh', '-c', 'if grep -q "slice-alpha" "$2"; then echo \'{"stage":"pr-opened","ok":true,"prNumber":42,"prUrl":"https://github.com/o/r/pull/42"}\'; else echo "broken-line"; exit 1; fi', '_', '{goal_file}', '{goal_file}'],
+      },
+      cost: { rssMb: null, minutes: null, source: 'test' }, workspaceDir: '.worktrees/capsule', salvageDir: '.worktrees/capsule-salvage',
+    };
+    const driver = createChildHarnessFleetDriver({ ...realChildHarnessHost, prExists: (ref) => ref === '42' }, {
+      engineSettings: { engines: { graph: 'graph' }, graph: 'test.yaml', entrance: 'self-implement', goalFile: 'goal.md', doneArtifact: { graph: { 'pr-opened': 'pr' }, agent: null, runtime: {} }, deliverableRuntime: {} },
+      graphTerminals: { 'pr-opened': 'done' }, graphNodeKinds: {}, salvagePushPolicy: null, afterDone: null,
+    });
+    const alpha = { captain: 'captain', lease: 'lease-alpha', unit: 'slice-alpha', verb: 'make', ladderLevel: 3 };
+    const gamma = { captain: 'captain', lease: 'lease-gamma', unit: 'slice-gamma', verb: 'make', ladderLevel: 3 };
+    const s1 = await driver.spawn({ goal: 'implement slice-alpha', owner: 'test', params: { repo, unionMember: alpha } }, policy, () => {});
+    const s2 = await driver.spawn({ goal: 'implement slice-gamma', owner: 'test', params: { repo, unionMember: gamma } }, policy, () => {});
+    await driver.cleanup!(s1.ref, policy);
+    await driver.cleanup!(s2.ref, policy);
+    const c1 = await driver.collect(s1.ref, policy, 'done');
+    const c2 = await driver.collect(s2.ref, policy, 'failed');
+    expect(c1.result?.member).toEqual(alpha);
+    expect(c1.result?.memberReceipt).toEqual({ member: alpha, receipt: `${repo}#42`, kind: 'code', status: 'done' });
+    expect(c2.result?.member).toEqual(gamma);
+    expect(c2.result?.memberReceipt).toEqual({ member: gamma, receipt: null, kind: 'none', status: 'blocked' });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('CAPSULE-PUSH-CHECK-ALL-BODIES: child-harness rechecks inner-worktree commits pushed without the gate and blocks refused ones', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'capsule-push-check-all-bodies-'));
+  const repo = join(root, 'repo');
+  const remote = join(root, 'remote.git');
+  mkdirSync(repo, { recursive: true });
+  try {
+    git(repo, 'init', '-q', '-b', 'main');
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'base');
+    git(repo, 'init', '-q', '--bare', remote);
+    git(repo, 'remote', 'add', 'origin', remote);
+    git(repo, '--git-dir=' + remote, 'fetch', '-q', repo, 'refs/heads/main:refs/heads/main');
+    git(repo, 'fetch', '-q', 'origin', 'main:refs/remotes/origin/main');
+    const hook = join(repo, '.git', 'hooks', 'pre-push');
+    writeFileSync(hook, '#!/bin/sh\necho refused >&2\nexit 1\n');
+    chmodSync(hook, 0o755);
+    const script = [
+      'set -eu',
+      'git worktree add -q -b own inner HEAD',
+      'git -C inner -c user.name=Test -c user.email=test@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m bypass',
+      `git --git-dir=${JSON.stringify(remote)} fetch -q "$PWD/inner" HEAD:refs/heads/own`,
+      `echo '{"stage":"pr-opened","ok":true,"prNumber":42,"prUrl":"https://github.com/o/r/pull/42"}'`,
+    ].join('\n');
+    const policy: FleetDriverPolicy = {
+      id: 'child-harness', label: 'child harness', contractKind: 'cli', receives: [], operations: ['spawn', 'collect', 'stop'],
+      collectTailLines: 20, defaultRuntime: 'graph', runtimes: { graph: ['sh', '-c', script, '{goal_file}'] },
+      cost: { rssMb: null, minutes: null, source: 'test' }, workspaceDir: '.worktrees/capsule', salvageDir: '.worktrees/capsule-salvage',
+    };
+    const driver = createChildHarnessFleetDriver({ ...realChildHarnessHost, prExists: (ref) => ref === '42' }, {
+      engineSettings: { engines: { graph: 'graph' }, graph: 'test.yaml', entrance: 'self-implement', goalFile: 'goal.md', doneArtifact: { graph: { 'pr-opened': 'pr' }, agent: null, runtime: {} }, deliverableRuntime: {} },
+      graphTerminals: { 'pr-opened': 'done' }, graphNodeKinds: {}, salvagePushPolicy: null, rulesGatePolicy: null, afterDone: null, shipToHqPolicy: null,
+      env: { ...process.env, ELANOUS_UNIVERSE_HEAD_SHA: undefined, ELANOUS_UNIVERSE_PATCH_HASH: 'sim' },
+    });
+    const started = await driver.spawn({ goal: 'change', owner: 'test', params: { repo } }, policy, () => {});
+    await driver.cleanup!(started.ref, policy);
+    const collected = await driver.collect(started.ref, policy, 'done');
+    expect(collected.result?.ok).toBe(false);
+    expect(collected.result?.summary).toContain('push check skipped by the body on own');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('CASE-REPAIR-5EBA6202-18699-1: repair merge spawn refusal preserves stdout/stderr diagnostics, fallback, and original error on cleanup failure', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'capsule-repair-merge-diag-'));
+  const cleanEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([k]) => k !== 'ELANOUS_UNIVERSE_HEAD_SHA' && k !== 'ELANOUS_UNIVERSE_PATCH_HASH' && k !== 'ELANOUS_CAPSULE_SHIP'),
+  );
+  const baseFleetPolicy = loadWorkerFleetPolicy();
+  const baseDriverPolicy = baseFleetPolicy.drivers['child-harness']!;
+  const policy: FleetDriverPolicy = {
+    ...baseDriverPolicy,
+    runtimes: { ...baseDriverPolicy.runtimes, 'graph-repair': ['sh', '-c', 'true', '{goal_file}'], sh: ['sh', '-c', 'true', '{goal_file}'] },
+    workspaceDir: '.worktrees/capsule',
+    salvageDir: '.worktrees/capsule-salvage',
+  };
+  const setupConflictRepo = (name: string) => {
+    const dir = join(root, name);
+    mkdirSync(dir, { recursive: true });
+    git(dir, 'init', '-q', '-b', 'main');
+    writeFileSync(join(dir, 'tracked.txt'), 'base\n');
+    git(dir, 'add', 'tracked.txt');
+    git(dir, 'commit', '-q', '-m', 'base');
+    git(dir, 'checkout', '-q', '-b', 'pr-branch');
+    writeFileSync(join(dir, 'tracked.txt'), 'pr change\n');
+    git(dir, 'commit', '-q', '-am', 'pr change');
+    const prSha = git(dir, 'rev-parse', 'HEAD').trim();
+    git(dir, 'checkout', '-q', 'main');
+    writeFileSync(join(dir, 'tracked.txt'), 'main change\n');
+    git(dir, 'commit', '-q', '-am', 'main change');
+    const mainSha = git(dir, 'rev-parse', 'HEAD').trim();
+    return { repo: dir, mainSha, prSha };
+  };
+  const makeFleet = (host: typeof realChildHarnessHost, dbName: string) => {
+    const store = new WorkerRegistryStore(join(root, dbName));
+    const driver = createChildHarnessFleetDriver(host, {
+      salvagePushPolicy: null,
+      shipToHqPolicy: null,
+      rulesGatePolicy: null,
+      afterDone: null,
+      env: cleanEnv,
+    });
+    const fleet = createWorkerFleet({
+      store,
+      drivers: [driver],
+      policy: { ...baseFleetPolicy, drivers: { ...baseFleetPolicy.drivers, 'child-harness': policy } },
+    });
+    return { fleet, store };
+  };
+  try {
+    // 1. Failing repair merge whose conflict diagnostic is on stdout
+    const c1 = setupConflictRepo('stdout');
+    const f1 = makeFleet({
+      ...realChildHarnessHost,
+      repairPrHead: () => ({ view: { base: c1.mainSha, branch: 'pr-branch', head: c1.prSha, state: 'OPEN', crossRepository: false } }),
+    }, 'stdout.db');
+    const r1 = await f1.fleet.spawn({ target: 'child-harness', goal: 'repair stdout', owner: 'test', params: { repo: c1.repo, repairPr: 101 } });
+    f1.store.close();
+    expect(r1.ok).toBe(false);
+    if (r1.ok) throw new Error('repair stdout unexpectedly spawned');
+    expect(r1.refused).toContain('CONFLICT (content): Merge conflict in tracked.txt');
+    expect(readdirSync(join(c1.repo, '.worktrees/capsule')).filter(n => !n.startsWith('snapshot-'))).toEqual([]);
+
+    // 2. Failing repair merge whose diagnostic is on stderr
+    const c2 = setupConflictRepo('stderr');
+    expect(() => realChildHarnessHost.git(c2.repo, ['merge', '-q', '--no-edit', 'deadbeef'])).toThrow(/not something we can merge/);
+    const f2 = makeFleet({
+      ...realChildHarnessHost,
+      repairPrHead: () => ({ view: { base: c2.mainSha, branch: 'pr-branch', head: c2.prSha, state: 'OPEN', crossRepository: false } }),
+      git(cwd, args, timeoutMs, env) {
+        if (args.includes('merge')) {
+          throw Object.assign(new Error('Command failed: git merge'), {
+            stdout: '',
+            stderr: 'fatal: simulated merge stderr diagnostic\n',
+            status: 1,
+          });
+        }
+        return realChildHarnessHost.git(cwd, args, timeoutMs, env);
+      },
+    }, 'stderr.db');
+    const r2 = await f2.fleet.spawn({ target: 'child-harness', goal: 'repair stderr', owner: 'test', params: { repo: c2.repo, repairPr: 102 } });
+    f2.store.close();
+    expect(r2.ok).toBe(false);
+    if (r2.ok) throw new Error('repair stderr unexpectedly spawned');
+    expect(r2.refused).toContain('fatal: simulated merge stderr diagnostic');
+
+    // 3. Cleanup failure does not replace the original merge failure
+    const c3 = setupConflictRepo('cleanup-fail');
+    let mergeAttempted = false;
+    const f3 = makeFleet({
+      ...realChildHarnessHost,
+      repairPrHead: () => ({ view: { base: c3.mainSha, branch: 'pr-branch', head: c3.prSha, state: 'OPEN', crossRepository: false } }),
+      git(cwd, args, timeoutMs, env) {
+        if (args.includes('merge')) mergeAttempted = true;
+        if (mergeAttempted && args[0] === 'worktree' && args[1] === 'remove') throw new Error('cleanup worktree remove failed');
+        return realChildHarnessHost.git(cwd, args, timeoutMs, env);
+      },
+    }, 'cleanup.db');
+    const r3 = await f3.fleet.spawn({ target: 'child-harness', goal: 'repair cleanup fail', owner: 'test', params: { repo: c3.repo, repairPr: 103 } });
+    f3.store.close();
+    expect(r3.ok).toBe(false);
+    if (r3.ok) throw new Error('repair cleanup unexpectedly spawned');
+    expect(r3.refused).toContain('CONFLICT (content): Merge conflict in tracked.txt');
+    expect(r3.refused).not.toContain('cleanup worktree remove failed');
+
+    // 4. Meaningful fallback when both stdout and stderr are empty
+    const c4 = setupConflictRepo('empty-streams');
+    const f4 = makeFleet({
+      ...realChildHarnessHost,
+      repairPrHead: () => ({ view: { base: c4.mainSha, branch: 'pr-branch', head: c4.prSha, state: 'OPEN', crossRepository: false } }),
+      git(cwd, args, timeoutMs, env) {
+        if (args.includes('merge')) throw Object.assign(new Error(''), { stdout: '', stderr: '', status: 1 });
+        return realChildHarnessHost.git(cwd, args, timeoutMs, env);
+      },
+    }, 'empty.db');
+    const r4 = await f4.fleet.spawn({ target: 'child-harness', goal: 'repair empty streams', owner: 'test', params: { repo: c4.repo, repairPr: 104 } });
+    f4.store.close();
+    expect(r4.ok).toBe(false);
+    if (r4.ok) throw new Error('repair empty streams unexpectedly spawned');
+    expect(r4.refused).toContain('git merge');
+    expect(r4.refused).toContain('failed');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

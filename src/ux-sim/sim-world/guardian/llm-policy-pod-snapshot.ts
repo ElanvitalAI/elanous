@@ -201,6 +201,13 @@ function makeFakePodLauncherDeps(universeRoot: string, opts: { failSecretWrite?:
 }
 
 export async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
+  // A simulated run never rotates accounts. This scene is about the rotation itself, on made-up logins in its own folder,
+  // so only the environment it hands to the choice is without the marks of a simulation; the process keeps them.
+  const rotatingEnv = (): NodeJS.ProcessEnv => {
+    const env = { ...process.env };
+    for (const mark of ['ELANOUS_SIM_UNIVERSE', 'ELANOUS_UX_SIM_RUN_ID', 'ELANOUS_LLM_MODE', 'ELANOUS_TEST_FAKE_LLM_AS_PROVIDER']) delete env[mark];
+    return env;
+  };
   const savedEnv = new Map<string, string | undefined>();
   for (const key of ENV_KEYS) savedEnv.set(key, process.env[key]);
   const savedDir = getElanousConfigDirOverride(), savedDirSource = getElanousConfigDirOverrideSource();
@@ -367,7 +374,7 @@ export async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
     // 1a: default high, alpha=35%, beta=25% -> Pod picks 'beta' (demoted alpha comes second)
     process.env.CODEX_HOME = seedCodexStoreWithUsage(podRoot, podAuthStorePath, { default: defaultUsedHigh, alpha: 35, beta: 25 });
     const podRotA = resolveCodexAccountForRun(
-      { ...process.env, ELANOUS_RUN_ID: `pod-rot-a-${ctx.seed}` },
+      { ...rotatingEnv(), ELANOUS_RUN_ID: `pod-rot-a-${ctx.seed}` },
       { storePath: podAuthStorePath, counterPath: join(podRoot, 'counter-a.json') },
     );
     assertEqualJson(podRotA.name, 'beta', 'podRotA.name (demote alpha honored)');
@@ -377,7 +384,7 @@ export async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
     process.env.CODEX_HOME = seedCodexStoreWithUsage(podRoot, podAuthStorePath, { default: 5, alpha: 35, beta: 25 });
     _resetCodexRotationPinForTesting();
     const podRotSkip = resolveCodexAccountForRun(
-      { ...process.env, ELANOUS_RUN_ID: `pod-rot-skip-${ctx.seed}` },
+      { ...rotatingEnv(), ELANOUS_RUN_ID: `pod-rot-skip-${ctx.seed}` },
       { storePath: podAuthStorePath, counterPath: join(podRoot, 'counter-skip.json') },
     );
     assertEqualJson(podRotSkip.name, 'beta', 'podRotSkip.name (skip forces rotateAtPercent=0)');
@@ -388,13 +395,13 @@ export async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
     _setCodexAccountOutboundSenderForTesting(() => true);
     process.env.CODEX_HOME = seedCodexStoreWithUsage(hostRoot, hostAuthStorePath, { default: 70, alpha: 35, beta: 85 });
     const hostRotC = resolveCodexAccountForRun(
-      { ...process.env, ELANOUS_RUN_ID: `host-rot-c-${ctx.seed}` },
+      { ...rotatingEnv(), ELANOUS_RUN_ID: `host-rot-c-${ctx.seed}` },
       { storePath: hostAuthStorePath, counterPath: join(hostRoot, 'counter-c.json') },
     );
     enterPodEnv(join(podHomeDir, 'config.json'), podStateDir, podLoadedConfig);
     process.env.CODEX_HOME = seedCodexStoreWithUsage(podRoot, podAuthStorePath, { default: 70, alpha: 35, beta: 85 });
     const podRotC = resolveCodexAccountForRun(
-      { ...process.env, ELANOUS_RUN_ID: `pod-rot-c-${ctx.seed}` },
+      { ...rotatingEnv(), ELANOUS_RUN_ID: `pod-rot-c-${ctx.seed}` },
       { storePath: podAuthStorePath, counterPath: join(podRoot, 'counter-c.json') },
     );
     assertEqualJson(hostRotC.name, 'alpha', 'hostRotC.name');
@@ -435,7 +442,7 @@ export async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
     enterPodEnv(join(podRestartHome, 'config.json'), podRestartState, restartedConfig);
     process.env.CODEX_HOME = seedCodexStoreWithUsage(podRestartRoot, podRestartAuthPath, { default: 75, alpha: 35, beta: 25 });
     const restartRot = resolveCodexAccountForRun(
-      { ...process.env, ELANOUS_RUN_ID: `pod-restart-${ctx.seed}` },
+      { ...rotatingEnv(), ELANOUS_RUN_ID: `pod-restart-${ctx.seed}` },
       { storePath: podRestartAuthPath, counterPath: join(podRestartRoot, 'counter-restart.json') },
     );
     assertEqualJson(restartRot.name, 'beta', 'restarted pod rotation honors R1 demote/skip');
@@ -475,14 +482,17 @@ export async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
     _setCodexAccountOutboundSenderForTesting(() => true);
     process.env.CODEX_HOME = seedCodexStoreWithUsage(hostRoot, hostAuthStorePath, { default: 70, alpha: 20, beta: 20 });
     // Every account is banned here: the host refuses to run any of them (CODEX-PAID-REFUSE-UNREAD), so no child starts from this decision.
-    let refusal = '';
-    try {
-      refusal = `ran on ${resolveCodexAccountForRun(
-        { ...process.env, ELANOUS_RUN_ID: `host-empty-${ctx.seed}` },
-        { storePath: hostAuthStorePath, counterPath: join(hostRoot, 'counter-empty.json') },
-      ).name}`;
-    } catch (error) { refusal = String(error); }
-    assert(refusal.includes('Codex account refused') && refusal.includes('sim empty order skip'), `host with every account banned: ${refusal}`);
+    // With no account named, a host of a fleet now says that none can run; asked for by name, each account says its own ban.
+    for (const [named, why] of [['', 'Codex account refused'], ['default', 'sim empty order skip default'], ['alpha', 'sim empty order skip alpha'], ['beta', 'sim empty order skip beta']] as const) {
+      const env: NodeJS.ProcessEnv = { ...rotatingEnv(), ELANOUS_RUN_ID: `host-empty-${ctx.seed}` };
+      delete env.ELANOUS_CODEX_ACCOUNT;
+      if (named) env.ELANOUS_CODEX_ACCOUNT = named;
+      let refusal = '';
+      try {
+        refusal = `ran on ${resolveCodexAccountForRun(env, { storePath: hostAuthStorePath, counterPath: join(hostRoot, `counter-empty-${named}.json`) }).name}`;
+      } catch (error) { refusal = String(error); }
+      assert(refusal.includes('Codex account refused') && refusal.includes(why), `host with every account banned, ${named || 'none'} named: ${refusal}`);
+    }
 
     // --- 4. Snapshot read failure injection (observable) ---
     const corruptRead = verifyPodConfigSnapshotEnvelope('{not-json', configJson);

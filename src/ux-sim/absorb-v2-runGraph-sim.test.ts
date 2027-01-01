@@ -221,7 +221,7 @@ test('MK 7963792 ingestion excludes page menus and comments from card and real b
     '전체메뉴 닫기', '# 기사 상세', '## 나훈아 콘서트 예매 오늘(5일) 시작, YES24 접속 장애',
     '글자 크기 변경하기', '스크랩 하기', '[매일경제 스타투데이 권성미 인턴기자]',
     '티켓 예매의 동시 접속 폭주, 같은 좌석 중복 예매, 공정 대기열이 쟁점이다.',
-    'YES24 접속 장애가 발생했다가 복구됐다.', 'smk92419@mk.co.kr',
+    'YES24 접속 장애가 발생했다가 복구됐다.', 'reporter@news.example',
     '[ⓒ 매일경제 & mk.co.kr, 무단전재 및 재배포 금지]',
     '댓글 _0_ 댓글 새로고침', '나의 댓글', '댓글정책', '공감순 최신순 오래된순',
     '## 연예 많이 본 기사',
@@ -260,7 +260,7 @@ test('H12 S1 HTTP source scrap feeds S2 briefing in the same isolated root', asy
   const options = { ...createNexusScrapsRouteOptions(root, async () => ({ title: '나훈아 예매', content: [
     '# 기사 상세', '[매일경제 스타투데이 권성미 인턴기자]',
     '티켓 예매의 동시 접속 폭주, 같은 좌석 중복 예매, 공정 대기열이 쟁점이다.',
-    'smk92419@mk.co.kr', '댓글정책',
+    'reporter@news.example', '댓글정책',
   ].join('\n\n') })), resolveOwner: async () => ({ memberId }) };
   try {
     const post = await handleScraps(new Request('https://nexus.test/v1/scraps', { method: 'POST',
@@ -333,7 +333,7 @@ for (const [surface, wire] of [['pwa', 'pwa'], ['iphone', 'android-share']] as c
     const options = { ...createNexusScrapsRouteOptions(root, async () => ({ title: '나훈아 예매', content: [
       '# 기사 상세', '[매일경제 스타투데이 권성미 인턴기자]',
       '티켓 예매의 동시 접속 폭주, 같은 좌석 중복 예매, 공정 대기열이 쟁점이다.',
-      'smk92419@mk.co.kr', '댓글정책',
+      'reporter@news.example', '댓글정책',
     ].join('\n\n') })), resolveOwner: async () => ({ memberId }) };
     try {
       const post = await handleScraps(new Request('https://nexus.test/v1/scraps', { method: 'POST',

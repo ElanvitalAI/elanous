@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "entries": {
-    "supervisors/WORKTREE-REF-DELETE-GUARD": {
+    "supervisors/WORKTREE-REF-DELETE-GUARD-SUPERVISORS": {
       "expect": "green",
       "greenSince": "WORKTREE-REF-DELETE-GUARD",
       "reason": "Git hygiene, pin liveness, and Guardian protect the folded ref of a checked-out branch. Git hygiene and Guardian remove ordinary merged branches, and the linked worktree HEAD still resolves."

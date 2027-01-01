@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-ROOM-HANGS-THE-NEWEST-DRAWING-REST-C1": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Four finished drawings leave the three newest in the frames, newest first."
+    }
+  }
+}

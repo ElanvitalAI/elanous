@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-98F7731B-22561-1-PROOF": {
+      "expect": "green",
+      "greenSince": "CASE-REPAIR-98F7731B-22561-1",
+      "reason": "liveFleetRoom review capacity follows review placement rules (CPU-busy host admitted by review_cap when memory, disk, eligibility, seats, and stage cap permit; judge capacity unchanged)."
+    },
+    "supervisors/GOAL-LAND-REPAIR-66450-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-66450",
+      "reason": "The existing review and judge capacity behaviour remains intact. Type checking is verified separately."
+    }
+  }
+}

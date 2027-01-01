@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TV-BACK-KEY-STAYS-IN-THE-PAGE": {
+      "expect": "green",
+      "greenSince": "TV-BACK-KEY-STAYS-IN-THE-PAGE",
+      "reason": "real door welcome plus real TV page: LG and Samsung Back, initial and navigated views, four-second warning, three presses, ordinary-day pass-through"
+    }
+  }
+}

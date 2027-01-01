@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63679-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The office entry registers one reservable clone and refuses to retire it while held."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-PROTECT-ONLY-THESE": {
+      "expect": "green",
+      "reason": "Named people join once and removal denies the next request.",
+      "greenSince": "2026-12-30 APPS-PROTECT-ONLY-THESE"
+    }
+  }
+}

@@ -45,6 +45,39 @@ describe('machine recovery never cleans up a host in service', () => {
     await recoverMachines(root, d, hosts, [], true, again, failed);
     expect(again).toEqual([]);
   });
+  test('unmatched new hosts and their originals remain pending and notify OP across ticks', async () => {
+    for (const workers of [[], [{ host: H, state: 'failed', launchedAt: '2026-12-21T02:00:00Z' }]]) {
+      const { root, d, hosts } = world({ registryHealth: 'onboarding' });
+      writeFileSync(join(root, 'spot-workers', 'fleet.json'), JSON.stringify({ workers, preemptions: [], lastLaunchAt: null }));
+      const notices: string[] = [];
+      d.askOp = (key: string, message: string) => { notices.push(key + ' ' + message); };
+      for (let tick = 0; tick < 2; tick++) {
+        const plan: { host: string; reason: string; failures: number; action: string }[] = [];
+        const pending = await recoverMachines(root, d, hosts, [], false, plan, []);
+        expect([...pending].sort()).toEqual(['aws4', 'spot-aws-live-1']);
+        expect(plan).toEqual([]);
+      }
+      expect(notices.length).toBe(2);
+      expect(notices[0]).toContain('spot-aws-live-1');
+    }
+  });
+  test.each([['after', '2026-12-21T05:00:00Z'], ['before', '2026-12-21T01:09:00Z']])('a machine that ended %s its failure was written closes its open row once and asks nobody', async (_, endedAt) => {
+    const { root, d, hosts } = world({ registryHealth: 'onboarding' });
+    const fleetPath = join(root, 'spot-workers', 'fleet.json'), fleet = JSON.parse(readFileSync(fleetPath, 'utf8')), asked: string[] = [];
+    d.askOp = key => { asked.push(key); };
+    const tick = async (over: object) => {
+      Object.assign(fleet.workers[0], { state: 'failed', endedAt }, over);
+      writeFileSync(fleetPath, JSON.stringify(fleet));
+      return [...await recoverMachines(root, d, hosts, [], false, [], [])];
+    };
+    const ledger = () => readFileSync(join(root, 'machine-lifecycle', 'ledger.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(await tick({ tailnetDeletePending: true })).toEqual([H, 'aws4']);
+    expect(ledger()).toHaveLength(1);
+    for (let i = 0; i < 2; i++) expect(await tick({ tailnetDeletePending: false })).toEqual([]);
+    expect(ledger()).toHaveLength(2);
+    expect(ledger()[1]).toMatchObject({ old: 'aws4', fresh: H, step: 'cleanup', outcome: 'ok' });
+    expect(asked).toEqual([]);
+  });
   test('a host still onboarding keeps its failed-enrollment cleanup plan', async () => {
     const { root, d, hosts } = world({ registryHealth: 'onboarding' });
     const plan: { host: string; reason: string; failures: number; action: string }[] = [];

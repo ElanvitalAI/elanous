@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-F2B4AE3A-4165-1-REST-W2": {
+      "expect": "green",
+      "greenSince": "2026-12-28 CASE-REPAIR-F2B4AE3A-4165-1-REST-W2",
+      "reason": "Real seat-wait and failure recording retain observed no-detail hold facts without inventing an error, while the earlier scene remains green."
+    }
+  }
+}

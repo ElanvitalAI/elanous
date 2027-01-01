@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: CHILD-HARNESS-UNION-MEMBER-RECEIPTS, module: src/ux-sim/sim-world/supervisors/CHILD-HARNESS-UNION-MEMBER-RECEIPTS.ts }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-54B2AE2F-23039-1-PROOF": {
+      "expect": "green",
+      "reason": "Proposal verification failure retains full body via body-end and preserves both verification reason and trailing refusal reason in bounded summary.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

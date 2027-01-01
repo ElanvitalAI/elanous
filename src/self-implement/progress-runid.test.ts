@@ -152,7 +152,7 @@ describe('self-implement progress runId', () => {
         await runChatTurnCli({
           cfg, userText: 'child instruction', explicitSessionId: undefined, reuseActive: false,
           forceNew: true, json: true, enableTools: true,
-          runTurn: async (input) => { request = input; return { provider: 'test', model: 'test' }; },
+          runTurn: async (input) => { request = input; return { text: 'ok', provider: 'test', model: 'test', text: 'Done.' }; },
         });
         const systemPrompt = request?.systemPrompt;
         console.log(JSON.stringify({
@@ -160,7 +160,7 @@ describe('self-implement progress runId', () => {
           lengths: events.map((event) => event.length),
         }));
       `,
-    ], { encoding: 'utf8', env: { ...process.env, ELANOUS_HARNESS_POLICY: policy, ELANOUS_STATE_DIR: mkdtempSync(join(tmpdir(), 'policy-child-state-')) } });
+    ], { encoding: 'utf8', env: { ...process.env, ELANOUS_CAPSULE_PROD_DISPATCH: undefined, ELANOUS_HARNESS_POLICY: policy, ELANOUS_STATE_DIR: mkdtempSync(join(tmpdir(), 'policy-child-state-')) } });
     expect(child.status).toBe(0);
     expect(child.stderr).not.toContain(policy);
     const report = JSON.parse(child.stdout.trim().split('\n').at(-1)!);
@@ -180,7 +180,7 @@ describe('self-implement progress runId', () => {
         cfg.chat.toolDeny = [];
         delete process.env.ELANOUS_HARNESS_SPACE;
         const requests = [];
-        const runTurn = async (input) => { requests.push(input); return { provider: 'test', model: 'test' }; };
+        const runTurn = async (input) => { requests.push(input); return { text: 'ok', provider: 'test', model: 'test', text: 'Done.' }; };
         await runChatTurnCli({
           cfg, userText: 'ordinary', explicitSessionId: undefined, reuseActive: false,
           forceNew: true, json: true, enableTools: true, runTurn,
@@ -206,7 +206,7 @@ describe('self-implement progress runId', () => {
               captured = '';
               markStepDone = await input.dispatchTool('MarkStepDone', { stepIndex: 0 });
               markStepDoneOutput = captured;
-              return { provider: 'test', model: 'test' };
+              return { text: 'ok', provider: 'test', model: 'test', text: 'Done.' };
             } finally {
               process.stdout.write = write;
             }
@@ -218,7 +218,7 @@ describe('self-implement progress runId', () => {
       `,
     ], {
       encoding: 'utf8',
-      env: { ...process.env, ELANOUS_STATE_DIR: mkdtempSync(join(tmpdir(), 'plan-child-state-')) },
+      env: { ...process.env, ELANOUS_CAPSULE_PROD_DISPATCH: undefined, ELANOUS_STATE_DIR: mkdtempSync(join(tmpdir(), 'plan-child-state-')) },
     });
     expect(child.status).toBe(0);
     const report = JSON.parse(child.stdout.trim().split('\n').at(-1)!);

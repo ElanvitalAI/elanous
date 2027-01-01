@@ -406,7 +406,7 @@ export function ShowroomInput({
     <div className="border-t border-zinc-200/50 bg-zinc-50 px-3 py-2 dark:border-zinc-700/50 dark:bg-zinc-900/40">
       {hasUrlContexts && (
         <div
-          className="mb-2 flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500"
+          className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500"
           data-testid="showroom-url-context-list"
         >
           <span>url:</span>
@@ -436,7 +436,7 @@ export function ShowroomInput({
       )}
       {hasVideoContexts && (
         <div
-          className="mb-2 flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500"
+          className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500"
           data-testid="showroom-video-context-list"
         >
           <span>video:</span>
@@ -467,7 +467,7 @@ export function ShowroomInput({
       )}
       {hasAudioContexts && (
         <div
-          className="mb-2 flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500"
+          className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500"
           data-testid="showroom-audio-context-list"
         >
           <span>audio:</span>
@@ -523,7 +523,7 @@ export function ShowroomInput({
       )}
       {hasClipboardContexts && (
         <div
-          className="mb-2 flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500"
+          className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500"
           data-testid="showroom-clipboard-context-list"
         >
           <span>clip:</span>
@@ -586,20 +586,20 @@ export function ShowroomInput({
             </button>
           </div>
           {urlError && (
-            <p className="mt-1 text-[10px] text-rose-600" data-testid="showroom-url-error">
+            <p className="mt-1 text-[11px] text-rose-600" data-testid="showroom-url-error">
               {urlError}
             </p>
           )}
         </div>
       )}
       {clipError && (
-        <p className="mb-2 text-[10px] text-rose-600" data-testid="showroom-clipboard-error">
+        <p className="mb-2 text-[11px] text-rose-600" data-testid="showroom-clipboard-error">
           clipboard: {clipError}
         </p>
       )}
       {hasPriorAnswers && (
         <div
-          className="mb-2 flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500"
+          className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500"
           data-testid="showroom-prior-answer-list"
         >
           <Forward className="size-3" aria-hidden />
@@ -656,7 +656,7 @@ export function ShowroomInput({
       )}
       {hasTerminalContexts && (
         <div
-          className="mb-2 flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500"
+          className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500"
           data-testid="showroom-terminal-context-list"
         >
           <TerminalSquare className="size-3" aria-hidden />
@@ -690,7 +690,7 @@ export function ShowroomInput({
           className="mb-2 rounded-md border border-violet-300 bg-violet-50/40 p-2 dark:border-violet-700 dark:bg-violet-900/20"
           data-testid="showroom-terminal-pin-draft"
         >
-          <div className="mb-1 flex items-center justify-between text-[10px] text-violet-700 dark:text-violet-300">
+          <div className="mb-1 flex items-center justify-between text-[11px] text-violet-700 dark:text-violet-300">
             <span>
               {supportsTerminalsPicker
                 ? 'active terminal 선택 또는 paste · Pin 으로 broadcast prefix 추가'
@@ -713,7 +713,7 @@ export function ShowroomInput({
               className="mb-2 rounded border border-violet-200 bg-white/80 p-1.5 dark:border-violet-700 dark:bg-zinc-900/60"
               data-testid="showroom-terminal-picker"
             >
-              <div className="mb-1 flex items-center justify-between text-[10px] text-violet-600 dark:text-violet-300">
+              <div className="mb-1 flex items-center justify-between text-[11px] text-violet-600 dark:text-violet-300">
                 <span>
                   active terminals
                   {terminalsListLoading && ' · loading…'}
@@ -731,7 +731,7 @@ export function ShowroomInput({
                 </button>
               </div>
               {terminalsListError && (
-                <div className="mb-1 text-[10px] text-rose-600 dark:text-rose-300">
+                <div className="mb-1 text-[11px] text-rose-600 dark:text-rose-300">
                   {terminalsListError}
                 </div>
               )}
@@ -743,7 +743,7 @@ export function ShowroomInput({
                       type="button"
                       onClick={() => void fetchAndFillScrollback(t.id)}
                       disabled={scrollbackFetching === t.id}
-                      className="inline-flex max-w-[220px] items-center gap-1 truncate rounded-full border border-violet-300 bg-white px-2 py-0.5 text-[10px] text-violet-700 hover:bg-violet-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-violet-700 dark:bg-zinc-800 dark:text-violet-300 dark:hover:bg-violet-900/40"
+                      className="inline-flex max-w-[220px] items-center gap-1 truncate rounded-full border border-violet-300 bg-white px-2 py-0.5 text-[11px] text-violet-700 hover:bg-violet-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-violet-700 dark:bg-zinc-800 dark:text-violet-300 dark:hover:bg-violet-900/40"
                       title={`${t.name || t.id}${t.status ? ` · ${t.status}` : ''}`}
                       data-testid={`showroom-terminal-picker-${t.id}`}
                     >
@@ -782,7 +782,7 @@ export function ShowroomInput({
       )}
       {hasAttachments && (
         <div
-          className="mb-2 flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500"
+          className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500"
           data-testid="showroom-attachment-list"
         >
           <Paperclip className="size-3" aria-hidden />
@@ -812,7 +812,7 @@ export function ShowroomInput({
       )}
       {panels.length > 0 && (
         <div
-          className="mb-2 flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500"
+          className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-500"
           data-testid="showroom-mention-picker"
         >
           <AtSign className="size-3" aria-hidden />
@@ -854,7 +854,7 @@ export function ShowroomInput({
         || detectedMentions.broadcastAll
         || detectedMentions.unknown.length > 0) && (
         <div
-          className="mb-1 flex flex-wrap items-center gap-1 text-[10px]"
+          className="mb-1 flex flex-wrap items-center gap-1 text-[11px]"
           data-testid="showroom-mention-detected-strip"
           aria-label="Detected mentions in input"
         >
@@ -919,7 +919,7 @@ export function ShowroomInput({
               data-testid="showroom-mention-typeahead-all"
             >
               <span className="font-medium">@all</span>
-              <span className="ml-2 text-[10px] text-zinc-500">explicit broadcast</span>
+              <span className="ml-2 text-[11px] text-zinc-500">explicit broadcast</span>
             </button>
           )}
           {typeahead.matches.map((p, idx) => {
@@ -937,7 +937,7 @@ export function ShowroomInput({
                 data-testid={`showroom-mention-typeahead-${dn}`}
               >
                 @{dn}
-                <span className="ml-2 text-[10px] text-zinc-500">{p.state}</span>
+                <span className="ml-2 text-[11px] text-zinc-500">{p.state}</span>
               </button>
             );
           })}

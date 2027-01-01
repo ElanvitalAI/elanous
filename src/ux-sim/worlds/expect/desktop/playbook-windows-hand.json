@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PLAYBOOK-WINDOWS-HAND": {
+      "expect": "green",
+      "greenSince": "0.4.33",
+      "reason": "The runner rejects missing handlers and retains explicit shot evidence; the Windows hand remains unfinished."
+    }
+  }
+}

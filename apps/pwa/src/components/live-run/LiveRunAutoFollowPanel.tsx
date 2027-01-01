@@ -17,8 +17,8 @@ export function LiveRunAutoFollowPanel() {
   if (!client) {
     return (
       <div className="mx-auto max-w-2xl space-y-2 p-6">
-        <h1 className="text-xl font-semibold tracking-tight">런 장면</h1>
-        <p className="text-sm text-text-secondary">데몬에 연결되면 최근 하니스 런을 자동으로 따라갑니다.</p>
+        <h1 className="text-xl font-semibold tracking-tight">실행 장면</h1>
+        <p className="text-sm text-text-secondary">데몬에 연결되면 최근 실행을 자동으로 따라갑니다.</p>
       </div>
     );
   }
@@ -42,27 +42,27 @@ function LiveRunAutoFollowPanelInner() {
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
       <header className="flex flex-wrap items-center gap-2">
-        <h1 className="text-base font-semibold text-text-primary">런 장면</h1>
-        <span className="text-xs text-text-tertiary">최신 세션 런을 자동으로 따라갑니다 (라이브 · 리플레이)</span>
+        <h1 className="text-base font-semibold text-text-primary">실행 장면</h1>
+        <span className="text-xs text-text-tertiary">최신 세션 실행을 자동으로 따라갑니다 (라이브 · 리플레이)</span>
         <label className="flex w-full min-w-0 items-center gap-1 text-xs text-text-secondary sm:ml-auto sm:w-auto sm:min-w-[320px]">
-          <span className="shrink-0">런</span>
-          <select aria-label="런 고르기" value={AUTO_FOLLOW_VALUE}
+          <span className="shrink-0">실행</span>
+          <select aria-label="실행 고르기" value={AUTO_FOLLOW_VALUE}
             onChange={(event) => { if (event.target.value && event.target.value !== AUTO_FOLLOW_VALUE) pick(event.target.value); }}
-            className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1 text-xs text-text-primary">
-            <option value={AUTO_FOLLOW_VALUE}>{runs.isLoading ? '불러오는 중…' : '최신 런 자동 따라가기'}</option>
+            className="h-8 min-w-0 flex-1 rounded-lg border border-input bg-card px-2 text-xs text-text-primary">
+            <option value={AUTO_FOLLOW_VALUE}>{runs.isLoading ? '불러오는 중…' : '최신 실행 자동 따라가기'}</option>
             {picks.some((item) => item.live) && <optgroup label="도는 중">
               {picks.filter((item) => item.live).map((item) => <option key={item.runId} value={item.runId}>● {item.label}</option>)}
             </optgroup>}
-            {picks.some((item) => !item.live) && <optgroup label="끝난 런 (최근 24시간)">
+            {picks.some((item) => !item.live) && <optgroup label="끝난 실행 (최근 24시간)">
               {picks.filter((item) => !item.live).map((item) => <option key={item.runId} value={item.runId}>{item.at ? `${kstClock(item.at).slice(0, 5)} · ` : ''}{item.label}</option>)}
             </optgroup>}
           </select>
         </label>
       </header>
-      {runs.isError && <p role="status" className="text-xs text-warning">런 목록을 읽지 못했습니다.</p>}
+      {runs.isError && <p role="status" className="text-xs text-warning">실행 목록을 읽지 못했습니다.</p>}
       {runId ? <LiveRunGraph key={runId} runId={runId} initialFolded={params.get('units') === 'folded'} /> : (
         <p role="status" className="rounded-lg border border-border bg-surface p-4 text-sm text-text-secondary">
-          {runs.isLoading ? '최근 런 목록을 불러오는 중입니다.' : '최근 24시간 런이 없습니다.'}
+          {runs.isLoading ? '최근 실행 목록을 불러오는 중입니다.' : '최근 24시간 실행이 없습니다.'}
         </p>
       )}
     </div>

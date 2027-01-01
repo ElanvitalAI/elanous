@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-0FB92B72AEAEC66BDC96-PROOF": {
+      "expect": "green",
+      "greenSince": "0.4.31",
+      "reason": "Both real CLI help screens and the complete-screen regression test pass."
+    }
+  }
+}

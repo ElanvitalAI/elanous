@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GUESTS-CHECK-ASKS-THE-RUNNING-DOOR
+    module: src/ux-sim/sim-world/supervisors/GUESTS-CHECK-ASKS-THE-RUNNING-DOOR.ts

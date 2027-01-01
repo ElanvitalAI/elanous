@@ -1,0 +1,11 @@
+id: service.look
+title: Inspect a Windows service
+kind: read
+input:
+  type: object
+  required: [name]
+  properties:
+    name:
+      type: string
+run:
+  ps: scripts/win-actions/service.look.ps1

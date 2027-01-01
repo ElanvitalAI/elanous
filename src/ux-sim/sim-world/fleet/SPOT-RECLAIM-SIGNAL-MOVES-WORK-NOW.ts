@@ -242,7 +242,7 @@ async function runCase(root: string, c: Case) {
   const mine = r.launches.filter(x => x.goals.some(g => g.id === CELL)), last = mine.at(-1), base = last?.goals.find(g => g.id === CELL)?.base ?? '';
   const events = readFileSync(join(r.dir, 'events.jsonl'), 'utf8').trim().split('\n').map(x => JSON.parse(x) as { kind: string; step?: string; sec?: number; reason?: string });
   const steps = events.flatMap(e => e.kind === 'spot-move' && e.step !== 'done' ? [e.step!] : e.kind === 'checkpoint-notice' && e.reason?.startsWith(STOPPED) ? ['stopped'] : e.kind === 'reclaimed-goes-on' ? ['started'] : []);
-  return { to: mine.map(x => x.host), files: base.startsWith('park/') ? git(servers[last!.host]!.repo, ['ls-tree', '--name-only', base]).split('\n').filter(f => f.startsWith('minute')) : [],
+  return { to: mine.map(x => x.host), files: /^[0-9a-f]{40}$/u.test(base) ? git(servers[last!.host]!.repo, ['ls-tree', '--name-only', base]).split('\n').filter(f => f.startsWith('minute')) : [],
     doubles, stopped, steps: [...new Set(steps)], ...(parked ? { parked: { outcome: parked.outcome, ...(parked.why ? { why: parked.why } : {}), placed: parked.placed, waiting: parked.waiting, stay: parked.stay }, attempts: readLedger(deps()).goals[CELL]!.attempts } : {}), moved: (({ step, moves }) => ({ step, of: moves.length }))(c.parks ? { step: 0, moves: [] } : JSON.parse(readFileSync(join(r.dir, MOVE_FILE), 'utf8')) as { step: number; moves: unknown[] }), quick: events.filter(e => e.kind === 'reclaimed-goes-on').every(e => (e.sec ?? 999) <= 120), saveSec: shipped.saveSec };
 }
 
@@ -303,7 +303,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     }
     const last = await lastCopy(join(ctx.universeRoot, 'last-copy')).catch(e => String(e));
     if (JSON.stringify(last) !== '[[true,true],[true,true],true]') wrong.push({ name: 'a copy begun before the stop ends after it', got: last });
-    const p = { loopSec: 1, handoverSec: 1, saveSec: 1, retrySec: 1, afterSec: 1, turnSec: 1, lineSec: 1, silentSec: 120, restart: 0, perHour: [1, 3, 0], goodToWiden: 1 }, now = Date.now(), moved = (k: number) => Array.from({ length: k }, () => ({ at: new Date(now).toISOString(), host: A, goals: 1, sec: 1 }));
+    const p = { loopSec: 1, handoverSec: 1, saveSec: 1, retrySec: 1, afterSec: 1, turnSec: 1, lineSec: 1, silentSec: 120, relaySec: 3, restart: 0, perHour: [1, 3, 0], goodToWiden: 1 }, now = Date.now(), moved = (k: number) => Array.from({ length: k }, () => ({ at: new Date(now).toISOString(), host: A, goals: 1, sec: 1 }));
     const may = [[0, 0], [0, 1], [1, 2], [1, 3], [2, 50]].map(([step, k]) => mayMove({ restart: 0, step: step!, moves: moved(k!) }, p, now));
     if (JSON.stringify([...may, mayMove({ restart: 0, step: 0, moves: moved(1).map(m => ({ ...m, failed: 'x' })) }, p, now)]) !== '[true,false,true,false,true,true]') wrong.push({ name: 'one server first, then three, then all', got: may });
     return wrong.length ? { ok: false as const, reason: 'the work of a leaving server', diff: JSON.stringify(wrong) } : { ok: true as const };

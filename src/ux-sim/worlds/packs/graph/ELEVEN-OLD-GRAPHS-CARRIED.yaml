@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: ELEVEN-OLD-GRAPHS-CARRIED
+    module: src/ux-sim/sim-world/graph/ELEVEN-OLD-GRAPHS-CARRIED.ts

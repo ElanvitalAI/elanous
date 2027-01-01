@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ONLY-THE-WORK-IS-COMMITTED": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "A light body commits its work only. Its logs, files the repository ignores and the key file of a played desktop app stay out, hold up no repair and do not land. The folders, the files and the pull request numbers are invented."
+    }
+  }
+}

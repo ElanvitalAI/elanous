@@ -74,6 +74,8 @@ export interface StageSlotsPolicy {
   readonly snapshotMaxAgeMin: number;
   readonly kpiWindowMin: number;
   readonly signalsKeepRows: number;
+  readonly signalsMaxBytes: number;
+  readonly signalsMaxRowBytes: number;
   readonly ceilingAuto?: CeilingAutoPolicy;
 }
 
@@ -174,6 +176,8 @@ export function parseStageSlotsPolicy(doc: unknown): StageSlotsPolicy {
     outsideFailureClasses: Array.isArray(v.outside_failure_classes) ? v.outside_failure_classes.filter((c): c is string => typeof c === 'string' && !!c) : [],
     kpiWindowMin: num(v, 'kpi_window_min', 'kpi_window_min', 1),
     signalsKeepRows: num(v, 'signals_keep_rows', 'signals_keep_rows', 1),
+    signalsMaxBytes: num(v, 'signals_max_bytes', 'signals_max_bytes', 1),
+    signalsMaxRowBytes: num(v, 'signals_max_row_bytes', 'signals_max_row_bytes', 1),
     ...(v.ceiling_auto === undefined ? {} : {
       ceilingAuto: (() => {
         const ca = v.ceiling_auto as Record<string, unknown>;

@@ -5,7 +5,8 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { beginSceneChildren, reapSceneChildren, SCENE_CHILD_ROOT_ENV, spawnSceneChild } from './scene-children.js';
+import { runSimWorldPackInProcess } from './kernel.js';
+import { beginSceneChildren, programsWithStateIn, reapSceneChildren, SCENE_CHILD_ROOT_ENV, spawnSceneChild } from './scene-children.js';
 
 const MODULE = resolve(import.meta.dir, 'scene-children.ts');
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -85,3 +86,33 @@ test('a later runner reaps groups a dead runner left registered (leash lost too)
     try { process.kill(-keep.pid!, 'SIGKILL'); } catch { /* gone */ }
   }
 }, 15_000);
+
+test('SCENE-END-ENDS-ITS-PROGRAMS: what a scene started and forgot is ended with it, also when it fails or ignores TERM · a neighbour stays', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'scene-forgets-')), run = join(dir, 'run');
+  const neighbour = spawn('/bin/sleep', ['60'], { detached: true, stdio: 'ignore', env: { ...process.env, ELANOUS_STATE_DIR: join(run, '.universe', 'FORGETS-2') } });
+  try {
+    mkdirSync(join(dir, 'packs', 'supervisors'), { recursive: true });
+    writeFileSync(join(dir, 'packs', 'supervisors', 'forgets.yaml'), 'schema: 1\nworld: supervisors\nscenarios:\n  - id: FORGETS\n    module: src/ux-sim/sim-world/forgets.ts\n');
+    mkdirSync(join(dir, 'src', 'ux-sim', 'sim-world'), { recursive: true });
+    writeFileSync(join(dir, 'src', 'ux-sim', 'sim-world', 'forgets.ts'), `
+import { spawn } from 'node:child_process';
+import { existsSync, writeFileSync } from 'node:fs';
+export const simWorldScenarios = [{ id: 'FORGETS', title: 'forgets', async run(ctx) {
+  const state = ctx.universeRoot + '/deep/state', ready = ctx.universeRoot + '/ready';
+  spawn('/bin/sh', ['-c', 'trap "" TERM; echo > "$1"; while :; do sleep 1; done', 'sh', ready], { detached: true, stdio: 'ignore', env: { ...process.env, ELANOUS_STATE_DIR: state } }).unref();
+  while (!existsSync(ready)) await Bun.sleep(20);
+  return { ok: false, diff: 'red on purpose' };
+} }];`);
+    writeFileSync(join(dir, 'expect.json'), '{"schema":1,"entries":{}}');
+    const { rows } = await runSimWorldPackInProcess({ world: 'supervisors', seed: 1, engine: 'graph', only: 'FORGETS', runDir: run,
+      packRoot: dir, sourceRoot: dir, expectFile: join(dir, 'expect.json'), expectBaseFile: null });
+    expect(rows.map(r => r.diffFirstLine)).toEqual(['red on purpose']);
+    expect(existsSync(join(run, '.universe', 'FORGETS', 'ready'))).toBe(true);
+    expect(programsWithStateIn(join(run, '.universe', 'FORGETS'))).toEqual([]);
+    expect(readFileSync(join(rows[0]!.dir, 'events.jsonl'), 'utf8')).toContain('kernel.scene-programs-ended');
+    expect(alive(neighbour.pid!)).toBe(true);
+  } finally {
+    for (const pid of programsWithStateIn(run)) try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ }
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 20_000);

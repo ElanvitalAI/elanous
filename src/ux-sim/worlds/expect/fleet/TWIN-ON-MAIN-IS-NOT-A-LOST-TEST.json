@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/TWIN-ON-MAIN-IS-NOT-A-LOST-TEST": {
+      "expect": "green",
+      "greenSince": "TWIN-ON-MAIN-IS-NOT-A-LOST-TEST",
+      "reason": "A test that a repair took out is not lost when main holds the same path in another case (a folder too) and asks at least the same, statement by statement; a twin that asks less, or a statement that cannot be read surely, is lost and named."
+    },
+    "fleet/TWIN-REPAIR-IS-PUSHED-BY-HQ": {
+      "expect": "green",
+      "greenSince": "TWIN-ON-MAIN-IS-NOT-A-LOST-TEST",
+      "reason": "Through HQ's own road for a repair: a repair that takes out the pull request's copy of a test is pushed when main's twin asks the same, and is not pushed when main's twin asks less."
+    }
+  }
+}

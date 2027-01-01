@@ -22,6 +22,7 @@ import type {
   AgentDefinition, AgentEvent,
 } from '../src/agent/types';
 import type { LLMProvider, LLMStreamEvent } from '../src/llm';
+import { withTestFixtureProvider } from '../src/ux-sim/fake-llm.js';
 
 // ── Env isolation ──
 // Every spawn here injects its own fixture provider. A global ELANOUS_TEST_FAKE_LLM=1 (gate pods set it for the whole
@@ -159,13 +160,10 @@ describe('runAgent — success path', () => {
       [{ type: 'text', delta: 'Hel' }, { type: 'text', delta: 'lo' }],
     ]);
 
-    const { task, events } = registry.spawn({
-      definition: simpleDefinition(),
-      prompt: 'greet',
-      provider,
+    const { task, collected } = await withTestFixtureProvider(provider, async () => {
+      const { task, events } = registry.spawn({ definition: simpleDefinition(), prompt: 'greet', provider });
+      return { task, collected: await collectEvents(events) };
     });
-
-    const collected = await collectEvents(events);
 
     // Event shape (in order)
     expect(collected[0]).toEqual({ type: 'status', stage: 'thinking' });

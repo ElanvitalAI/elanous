@@ -2,9 +2,17 @@
 $ErrorActionPreference = 'Stop'
 $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
 try {
-    $result = Invoke-Command -ComputerName $request.target.host -UseSSL -Authentication Kerberos -ConfigurationName $request.configurationName -ArgumentList $request -ScriptBlock {
-        param($r)
+    # Compare the target clock to the controller before using its certificate validation.
+    $referenceUtc = [DateTime]::UtcNow.ToString('o')
+    $result = Invoke-Command -ComputerName $request.target.host -UseSSL -Authentication Kerberos -ConfigurationName $request.configurationName -ArgumentList $request, $referenceUtc -ScriptBlock {
+        param($r, $referenceUtc)
         $ErrorActionPreference = 'Stop'
+        try {
+            $reference = [DateTimeOffset]::ParseExact($referenceUtc, 'o', [Globalization.CultureInfo]::InvariantCulture)
+            if ([Math]::Abs(([DateTimeOffset]::UtcNow - $reference).TotalSeconds) -gt 300) {
+                return @{ status = 'needs-human'; reason = 'clock-skew' }
+            }
+        } catch { return @{ status = 'needs-human'; reason = 'clock-skew' } }
         $status = 'failed'; $reason = 'install-failed'; $scratch = $null
         try {
             $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
@@ -12,6 +20,7 @@ try {
             if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
                 return @{ status = 'needs-human'; reason = 'uac-required' }
             }
+            if ($r.stage -eq 'install') {
             $scratch = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
             New-Item -ItemType Directory -Path $scratch | Out-Null
             $setup = Join-Path $scratch 'setup.exe'
@@ -29,6 +38,7 @@ try {
             $reason = 'install-failed'
             $process = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
             if ($process.ExitCode -ne 0) { return @{ status = 'failed'; reason = $reason } }
+            } elseif ($r.stage -ne 'doctor') { return @{ status = 'needs-human'; reason = 'remote-outcome-unknown' } }
             $reason = 'doctor-unavailable'
             $doctor = Get-Command eln -ErrorAction SilentlyContinue
             if (-not $doctor) { return @{ status = 'needs-human'; reason = $reason } }

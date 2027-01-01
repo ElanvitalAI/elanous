@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/STRIP-PUSH-PRIVACY": {
+      "expect": "green",
+      "reason": "The sender emits a privacy-limited update and end with exactly one APNs Live Activity topic suffix and reports a dead token; real lifecycle wiring and restart recovery remain unproved.",
+      "greenSince": "2026-12-30 STRIP-PUSH-PRIVACY"
+    }
+  }
+}

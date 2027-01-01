@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SPOT-STUCK-THINK-NO-ANSWER-DD0E44-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29 SPOT-STUCK-THINK-NO-ANSWER-DD0E44",
+      "reason": "The preparation writes the relay URL atomically without the stale image CLI, then the real think step passes; the scene replays both reported image failures and checks no login, key, port, or skipped think."
+    }
+  }
+}

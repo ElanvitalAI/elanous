@@ -68,6 +68,7 @@ import type { ChildLlmSelection } from '../agent/run-context.js';
 import type { SurfaceUx } from '../agent/surface-ux/types.js';
 import { beginResourceLease, endResourceLease, heartbeatResourceLease } from '../resource-ledger/resource-ledger.js';
 import { startLeaseHeartbeat } from '../resource-ledger/lease-automation.js';
+import { glmOpenRouterId } from '../kit/resource-facts/glm-model.js';
 
 /** parallel dispatch 실행 시 orchestrateSelfDev 에 넘길 런타임 서플라이(goals/concurrency 제외 — 그건 spec.parallel).
  *  spawn·checkpoint·onSnapshot·onEvent·resumeFrom·teardown 등 감독/영속 콜백. CLI seam 이 구성해 주입. */
@@ -1161,18 +1162,15 @@ export async function buildDefaultSelfImplementSeams(
   const reviewAttemptForModel = (model: string, label: string, configuredProvider?: string) => {
     // GLM's historical alias and both OpenRouter spellings identify the same model even when
     // a Pod/default role carries no provider source. Resolve the provider from the canonical ID.
-    const normalizedInput = model.trim().toLowerCase();
-    const isGlm53 = normalizedInput === 'glm-5.3'
-      || normalizedInput === 'z-ai/glm-5.3'
-      || normalizedInput === 'openrouter/z-ai/glm-5.3';
-    const normalizedModel = isGlm53
-      ? 'openrouter/z-ai/glm-5.3'
+    const glm = glmOpenRouterId(model);
+    const normalizedModel = glm
+      ? glm
       : configuredProvider === 'openrouter' && !model.startsWith('openrouter/') && !onSubscriptionRef(model) ? `openrouter/${model}` : model;
     const inferredProvider = inferProviderFromModel(normalizedModel);
     // Pod review is Codex-only. Model-only `getProvider('gpt-6…')` preserves the
     // historical OpenAI Chat Completions route, so pin this model family to the
     // Codex subscription provider when constructing the Pod attempt.
-    const routeProvider = normalizedModel === 'openrouter/z-ai/glm-5.3'
+    const routeProvider = glm
       ? 'openrouter'
       : configuredProvider ?? (process.env.ELANOUS_SUBSTRATE === 'pod' && inferredProvider === 'openai-codex'
         ? 'openai-codex' : undefined);

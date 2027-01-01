@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PROJECT-SAYS-WORKING-ONLY-WHILE-IT-WORKS": {
+      "expect": "green",
+      "greenSince": "2026-12-30 PROJECT-SAYS-WORKING-ONLY-WHILE-IT-WORKS partial",
+      "reason": "The rendered project row follows phone and scheduled turns over SSE, including waiting, failure, overlapping chats, and a fresh process after termination."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/RULE-SAME-ORDER-NEW-STATE": {
+      "expect": "green",
+      "greenSince": "RULE-SAME-ORDER-NEW-STATE",
+      "reason": "The event-rules route distinguishes explicitly named states and counts repeats."
+    }
+  }
+}

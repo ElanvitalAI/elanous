@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-80688E25DB-2": {
+      "expect": "green",
+      "reason": "The lane value is registered and other main red registrations remain.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

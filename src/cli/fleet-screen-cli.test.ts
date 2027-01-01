@@ -55,7 +55,7 @@ describe('fleet screen CLI', () => {
       // The only child keeps the original real bin/elanous.mjs entrypoint and options.
       const defaultArgs = ['bin/elanous.mjs', 'fleet', 'screen', '--all', '--json'];
       const defaultRun = spawnSync(process.execPath, defaultArgs, {
-        cwd: process.cwd(), env: { ...process.env, HOME: home, ELANOUS_STATE_DIR: '', ELANOUS_CONFIG_DIR: '' }, encoding: 'utf8',
+        cwd: process.cwd(), env: { ...process.env, HOME: home, ELANOUS_STATE_DIR: testState, ELANOUS_CONFIG_DIR: '' }, encoding: 'utf8',
       });
       const childMs = performance.now() - startedAt;
       console.error(`fleet screen child: exit=${defaultRun.status}; ms=${childMs.toFixed(1)}`);

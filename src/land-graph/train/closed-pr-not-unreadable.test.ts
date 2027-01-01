@@ -24,7 +24,7 @@ test('a PR absent from the open list: MERGED / CLOSED = definitive skip · OPEN 
   try {
     const asked: number[] = [];
     const states: Record<number, string | null> = { 1: 'MERGED', 2: 'CLOSED', 3: 'OPEN', 4: null };
-    const d = { stateRoot: root, prNow: async () => null, listPrs: async () => [{ number: 5 }] } as unknown as LandDeps;
+    const d = { stateRoot: root, now: () => new Date(), prNow: async () => null, listPrs: async () => [{ number: 5 }] } as unknown as LandDeps;
     const r = await resolveCars([1, 2, 3, 4, 5], paths, d, () => {}, (pr) => { asked.push(pr); return states[pr] ?? null; });
     expect(r.cars).toEqual([]);
     expect(r.skipped).toEqual([
@@ -41,7 +41,7 @@ test('a PR absent from the open list: MERGED / CLOSED = definitive skip · OPEN 
 test('the open list unreadable → every unresolved PR gets its direct read (never a guess from a missing list)', async () => {
   const { root, paths } = world();
   try {
-    const d = { stateRoot: root, prNow: async () => null, listPrs: async () => { throw new Error('cooldown'); } } as unknown as LandDeps;
+    const d = { stateRoot: root, now: () => new Date(), prNow: async () => null, listPrs: async () => { throw new Error('cooldown'); } } as unknown as LandDeps;
     const r = await resolveCars([7], paths, d, () => {}, () => 'MERGED');
     expect(r.skipped).toEqual([{ pr: 7, why: 'state MERGED' }]);
   } finally { rmSync(root, { recursive: true, force: true }); }

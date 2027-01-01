@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: ROOM-THINGS-ONE-LIST-REST-C1
+    module: src/ux-sim/sim-world/nexus/room-things-one-list-rest-c1.ts

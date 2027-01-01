@@ -150,6 +150,33 @@ interface RuntimeEdgeCall { readonly kind: RuntimeEdgeKind; readonly literals: r
  *  객체 이름으로만 허용한다(`declaredRuntimeEdgeKind`). */
 const RUNTIME_EDGE_MODULES: ReadonlySet<string> = new Set(['child_process', 'fs', 'fs/promises', 'bun']);
 
+function literalResourceReads(testPath: string, text: string, resources: ReadonlySet<string>): string[] {
+  const sourceFile = tsApi.createSourceFile(testPath, text, tsApi.ScriptTarget.Latest, true, tsApi.ScriptKind.TS);
+  const readers = new Set<string>();
+  for (const statement of sourceFile.statements) {
+    if (!tsApi.isImportDeclaration(statement) || !tsApi.isStringLiteral(statement.moduleSpecifier)) continue;
+    if (!['fs', 'node:fs', 'fs/promises', 'node:fs/promises'].includes(statement.moduleSpecifier.text)) continue;
+    const bindings = statement.importClause?.namedBindings;
+    if (!bindings || !tsApi.isNamedImports(bindings)) continue;
+    for (const element of bindings.elements) {
+      if (!element.isTypeOnly && ['readFile', 'readFileSync'].includes(element.propertyName?.text ?? element.name.text)) readers.add(element.name.text);
+    }
+  }
+  const found = new Set<string>();
+  function visit(node: TS.Node): void {
+    if (tsApi.isCallExpression(node) && tsApi.isIdentifier(node.expression) && readers.has(node.expression.text)) {
+      const first = node.arguments[0];
+      if (first && tsApi.isStringLiteral(first)) {
+        const path = first.text.replace(/\\/g, '/');
+        if (resources.has(path)) found.add(path);
+      }
+    }
+    tsApi.forEachChild(node, visit);
+  }
+  visit(sourceFile);
+  return [...found].sort();
+}
+
 function isRuntimeEdgeModule(specifier: string): boolean {
   return RUNTIME_EDGE_MODULES.has(specifier.startsWith('node:') ? specifier.slice('node:'.length) : specifier);
 }
@@ -257,6 +284,11 @@ export function buildImporterTestIndex(cwd: string, testPaths: readonly string[]
       text = readFileSync(resolve(cwd, testPath), 'utf8');
     } catch {
       return null;
+    }
+    for (const resource of literalResourceReads(testPath, text, sources)) {
+      const importers = testsBySource.get(resource) ?? [];
+      if (!importers.includes(testPath)) importers.push(testPath);
+      testsBySource.set(resource, importers);
     }
     for (const specifier of importedSpecifiers(text, testPath)) {
       if (!specifier.startsWith('.')) continue;

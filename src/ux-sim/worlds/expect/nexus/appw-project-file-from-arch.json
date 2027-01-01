@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"nexus/APPW-PROJECT-FILE-FROM-ARCH":{"expect":"green","greenSince":"2026-12-30","reason":"Project file validation rejects invalid dependencies, missing apps and undefined values."}}}

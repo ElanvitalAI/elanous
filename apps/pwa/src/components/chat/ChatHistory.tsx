@@ -1,29 +1,38 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Pencil } from 'lucide-react';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { ChatMessageView } from './ChatMessage';
+import { SharedAsks } from '@/components/share/SharedAsks';
+import { WorkingLine } from './TurnWork';
+import { quietTurns, workingNow } from '@/lib/chat-quiet-steps';
 import { DeviceConnectCard, useAuthRequired } from './DeviceConnectCard';
 import type { ChatMessage } from '@/lib/chat-runtime';
+import { hqOutsideNow } from '@/lib/hq-outside-rules';
 import { useWords } from '@/lib/screen-words';
 import {
   createStickState, findScrollViewport, followBehavior, isScrollIntentKey, onUserScroll,
   shouldFollowOnGrowth, shouldShowJumpToBottom, USER_SCROLL_INTENT_EVENTS, type StickState,
 } from '@/lib/chat-autoscroll';
-import {
-  loadSnapshot,
-  saveSnapshot,
-  snapshotKey,
-} from '@/lib/snapshot';
+import { saidOf, useReadPlace, type Reading } from '@/lib/use-read-place';
 
 interface Props {
   messages: ChatMessage[];
   pending: boolean;
+  /** A question or a permission waits for the person: the working line says so. */
+  waitingForPerson?: boolean;
+  /** The bot an empty conversation was begun for: it says whose it is before the first word. */
+  bot?: { name: string; about: string } | null;
   mobileSimple?: boolean;
   onWeaveDraft?: (messageId: string, choice: import('../../../../../src/graph-v2/author/chat-weave-types').WeaveCardChoice, draft: import('../../../../../src/graph-v2/author/chat-weave-types').WeaveDraftCard) => void;
   onContinue?: (message: ChatMessage) => void;
+  /** Asks the question of a failed answer once more. */
+  onAskAgain?: (question: string) => void;
   onBackToMessage?: (index: number) => void;
   onNextStep?: (text: string) => void;
+  /** Where the person stopped in this chat. Without it a chat opens at its end and keeps no place. */
+  reading?: Reading;
 }
 
 /** Only a final, explicitly labelled list is offered as actions; leave the answer itself untouched. */
@@ -32,50 +41,24 @@ function nextSteps(text: string): string[] {
   return match ? match[1]!.trim().split('\n').map((line) => line.replace(/^\s*[-*]\s+/, '').trim()).filter(Boolean) : [];
 }
 
-const SCROLL_PERSIST_DEBOUNCE_MS = 250;
-
 /** Space between the last line and the message box (the box is below this list, it never lies over it).
  *  CHAT-INPUT-ALWAYS-IN-VIEW: with 96 px the last answer was out of view beside a terminal, where the list is about 110 px high. */
 const COMPOSER_CLEARANCE = 'pb-6';
 
-export function ChatHistory({ messages, pending, mobileSimple = false, onWeaveDraft, onContinue, onBackToMessage, onNextStep }: Props) {
+/** The question whose answer, the last thing in the talk, failed. One with a picture is not sent again without it. */
+function questionToAskAgain(messages: readonly ChatMessage[]): string | null {
+  const said = messages.filter((m) => m.role !== 'meta');
+  const last = said.at(-1);
+  if (last?.role !== 'assistant' || !last.incomplete || last.streaming || last.halfAnswer || last.meta?.stopReason === 'aborted' || last.meta?.stopReason === 'cancelled') return null;
+  const question = said.filter((m) => m.role === 'user').pop();
+  return question && !question.blocks?.length && question.text.trim() && !/^\[\+\d+ image/.test(question.text) ? question.text : null;
+}
+
+export function ChatHistory({ messages, pending, waitingForPerson = false, bot, mobileSimple = false, onWeaveDraft, onContinue, onAskAgain, onBackToMessage, onNextStep, reading }: Props) {
   const t = useWords();
   const endRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<HTMLDivElement | null>(null);
-  const persistKey = snapshotKey('chatScroll');
   const authRequired = useAuthRequired();
-
-  // BACKLOG #3 — restore the persisted scrollTop on first mount so an
-  // LRU-frozen tab returns to the same vertical position the user left
-  // it at. We *don't* override the auto-scroll-to-bottom on subsequent
-  // message updates — that's still endRef.scrollIntoView below.
-  useEffect(() => {
-    const root = findScrollViewport(viewportRef.current);
-    if (!root) return;
-    const stored = loadSnapshot<number>(persistKey);
-    if (typeof stored === 'number' && stored > 0) {
-      root.scrollTop = stored;
-    }
-  }, [persistKey]);
-
-  // Persist scrollTop whenever the user scrolls — debounced so a fast
-  // wheel doesn't write 60 entries/sec.
-  useEffect(() => {
-    const root = findScrollViewport(viewportRef.current);
-    if (!root) return;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const onScroll = (): void => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        saveSnapshot(persistKey, root.scrollTop);
-      }, SCROLL_PERSIST_DEBOUNCE_MS);
-    };
-    root.addEventListener('scroll', onScroll, { passive: true });
-    return () => {
-      root.removeEventListener('scroll', onScroll);
-      if (timer) clearTimeout(timer);
-    };
-  }, [persistKey]);
 
   // ⛔⭐⭐ **「자라는 것」을 따라간다 — 「늘어나는 것」만이 아니라.**
   //
@@ -88,10 +71,13 @@ export function ChatHistory({ messages, pending, mobileSimple = false, onWeaveDr
   const stickRef = useRef<StickState>(createStickState());
   const userJustSentRef = useRef(false);
   const lastCountRef = useRef(messages.length);
+  const firstNew = useReadPlace({ reading, messages, pending, frame: viewportRef, stick: stickRef, moved: () => { lastCountRef.current = messages.length; } });
+  const saidNumber = new Map(saidOf(messages).map((m, n) => [m.id, n]));
   useEffect(() => {
-    const last = messages[messages.length - 1];
-    if (messages.length > lastCountRef.current && last?.role === 'user') {
+    // The place for the answer often comes in the same step as the person's words. Who sends goes to the end and stays with the answer.
+    if (messages.slice(lastCountRef.current).some((m) => m.role === 'user')) {
       userJustSentRef.current = true;
+      stickRef.current = { stuck: true };
     }
     lastCountRef.current = messages.length;
   }, [messages]);
@@ -227,6 +213,7 @@ export function ChatHistory({ messages, pending, mobileSimple = false, onWeaveDr
     if (typeof ResizeObserver === 'undefined') return detach;
     const ro = new ResizeObserver(() => { follow(true); });
     ro.observe(content);
+    ro.observe(root); // a question card takes its room from here: the last lines must stay above it
     return () => { ro.disconnect(); detach(); };
   }, [messages.length, pending]);
 
@@ -248,11 +235,11 @@ export function ChatHistory({ messages, pending, mobileSimple = false, onWeaveDr
     }
     return (
       // In a low window this gives way to the goal card below it (it scrolls) instead of lying under the card's words.
-      <div className="flex min-h-0 flex-1 flex-col items-center gap-2 overflow-y-auto p-8 text-center text-sm text-muted-foreground [justify-content:safe_center]">
+      <div data-elanous-chat-empty className="flex min-h-0 flex-1 flex-col items-center gap-2 overflow-y-auto p-8 text-center text-sm text-muted-foreground [justify-content:safe_center]">
         {/* The Elanous app icon — the same artwork the mobile app ships (DESKTOP-THEME-BRAND-POLISH). */}
         <img src="/app/icons/elanous-192.png" alt="" width={48} height={48} className="mb-2 h-12 w-12 rounded-xl" />
-        <p className="text-lg font-semibold tracking-tight text-foreground">{t('What should we work on?')}</p>
-        <p className="text-xs">{t('Type')} <code className="rounded bg-muted px-1.5 py-0.5 font-mono">:help</code> {t('for the command list.')}</p>
+        <p className="text-lg font-semibold tracking-tight text-foreground">{t(bot ? 'Tell {name} what you need' : 'What should we work on?', { name: bot?.name ?? '' })}</p>
+        {bot ? <p data-elanous-chat-bot className="text-xs">{bot.about}</p> : <p className="text-xs">{t('Say what you want in your own words.')}{!hqOutsideNow() && <span data-elanous-web-only> {t('For a list of commands, type :help.')}</span>}</p>}
       </div>
     );
   }
@@ -260,21 +247,32 @@ export function ChatHistory({ messages, pending, mobileSimple = false, onWeaveDr
   // «Go on» belongs to the answer the chat stopped at: once anything was said after it, pressing again would ask the same twice.
   const lastSaid = messages.filter((m) => m.role !== 'meta').at(-1)?.id;
 
+  const failedQuestion = questionToAskAgain(messages);
+
+  const working = workingNow(messages, pending, waitingForPerson);
+
   return (
-    <div ref={viewportRef} className="relative flex-1 min-h-0">
+    <div ref={viewportRef} data-elanous-chat-history className="relative flex-1 min-h-0">
       {/* Pinned over the history (not inside the scroll): seen wherever the reader is scrolled. */}
       {authRequired && <div className="absolute inset-x-0 top-0 z-10 px-4 py-2"><DeviceConnectCard /></div>}
       <ScrollArea className="h-full">
         <div className={`flex flex-col gap-1 pt-2 ${COMPOSER_CLEARANCE}`}>
-          {messages.map((m, index) => (
-            <div key={m.id}>
-              <ChatMessageView message={m} mobileSimple={mobileSimple} minimal onWeaveDraft={onWeaveDraft ? (choice, draft) => onWeaveDraft(m.id, choice, draft) : undefined} onContinue={onContinue && !pending && m.id === lastSaid ? () => onContinue(m) : undefined} />
+          {quietTurns(messages).map(({ message: m, turn }, index) => (
+            // A step that says nothing takes no height, not even the gap.
+            <div key={m.id} data-elanous-said={saidNumber.get(m.id)} className="group/said empty:hidden">
+              {firstNew !== null && saidNumber.get(m.id) === firstNew && <p data-elanous-new-from-here className="flex h-6 items-center gap-3 px-4 text-xs text-muted-foreground before:h-px before:flex-1 before:bg-border after:h-px after:flex-1 after:bg-border">{t('New from here')}</p>}
+              <ChatMessageView message={m} turn={turn} mobileSimple={mobileSimple} minimal onWeaveDraft={onWeaveDraft ? (choice, draft) => onWeaveDraft(m.id, choice, draft) : undefined} onContinue={onContinue && !pending && m.id === lastSaid ? () => onContinue(m) : undefined}
+                onAskAgain={onAskAgain && !pending && m.id === lastSaid && failedQuestion ? () => onAskAgain(failedQuestion) : undefined} onStopSummary={onNextStep && !pending && m.id === lastSaid ? onNextStep : undefined}
+                /* Beside the bubble, in the room that is empty anyway: a row of its own under it left a gap above every answer. */
+                beside={m.role === 'user' && onBackToMessage ? <button type="button" disabled={pending} onClick={() => onBackToMessage(index)} title={t('Edit and restart from here')} aria-label={t('Edit and restart from here')} data-elanous-edit-from-here
+                className="flex h-6 w-6 shrink-0 self-end items-center justify-center rounded text-muted-foreground opacity-0 hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover/said:opacity-100 disabled:invisible [@media(hover:none)]:opacity-70"><Pencil className="h-3.5 w-3.5" aria-hidden="true" /></button> : undefined} />
+              {m.role === 'user' && m.id === lastSaid && !pending && onNextStep && <SharedAsks text={m.text} onSay={onNextStep} />}
               {m.role === 'assistant' && m.id === lastSaid && !pending && !m.streaming && onNextStep && <div className="flex flex-wrap gap-2 px-4" data-elanous-next-steps>
                 {nextSteps(m.text).map((step, i) => <button key={i} type="button" className="rounded border px-3 py-1 text-sm" onClick={() => onNextStep(step)}>{step}</button>)}
               </div>}
-              {m.role === 'user' && onBackToMessage && <button type="button" disabled={pending} onClick={() => onBackToMessage(index)} className="ml-auto mr-4 block text-xs text-muted-foreground hover:underline">{t('Edit and restart from here')}</button>}
             </div>
           ))}
+          {working && <WorkingLine now={working} />}
           <div ref={endRef} />
         </div>
       </ScrollArea>

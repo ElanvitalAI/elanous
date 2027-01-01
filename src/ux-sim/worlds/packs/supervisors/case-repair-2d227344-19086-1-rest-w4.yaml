@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CASE-REPAIR-2D227344-19086-1-REST-W4
+    module: src/ux-sim/sim-world/supervisors/case-repair-2d227344-19086-1-rest-w4.ts

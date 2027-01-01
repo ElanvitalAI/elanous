@@ -3,7 +3,10 @@
 // installer a person downloads (no administrator approval), and it opens Elanous when it is done.
 import { execFile, spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
+import { existsSync } from 'node:fs';
+import { probeDesktopSnapshot } from '../../apps/desktop/src/daemon-probe.js';
+import { recordDesktopProbeLogs } from './desktop-probe-logs.js';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { Command } from 'commander';
@@ -27,11 +30,13 @@ export interface DesktopUpdateDeps {
   write?: (line: string) => void;
   probeBundle?: (capabilityFile: string) => Promise<unknown>;
   defaultCapabilityFile?: string;
+  /** The running app on this computer (desktop-update-door.ts). */
+  door?: import('./desktop-update-door.js').UpdateDoorClient;
+  remote?: import('./desktop-update-door.js').RemoteUpdate;
 }
 
 const WORDS = {
   en: {
-    mac: 'On a Mac, open Elanous and choose Elanous › Check for Updates… in the menu bar.',
     other: 'This command updates the Windows desktop app. In WSL, run it from a Windows terminal instead.',
     missing: 'The Elanous desktop app is not installed for this Windows user.',
     unreadable: 'The version of the installed Elanous could not be read, so nothing was installed. Close Elanous, open it again and retry.',
@@ -46,7 +51,6 @@ const WORDS = {
     started: (v: string) => `Installing Elanous ${v}. The app closes and opens again by itself. Your settings and data stay.`,
   },
   ko: {
-    mac: 'Mac 에서는 Elanous 를 열고 메뉴 막대의 Elanous › 업데이트 확인… 을 누르세요.',
     other: 'Windows 데스크톱 앱을 업데이트하는 명령입니다. WSL 이라면 Windows 터미널에서 실행하세요.',
     missing: '이 Windows 사용자에게 Elanous 데스크톱 앱이 설치되어 있지 않습니다.',
     unreadable: '설치된 Elanous 의 버전을 읽지 못해 아무것도 설치하지 않았습니다. Elanous 를 닫았다가 다시 열고 다시 시도하세요.',
@@ -90,12 +94,17 @@ function launchInstaller(installer: string): Promise<void> {
 }
 
 /** 0 = up to date, a version was shown (--check) or the verified installer is running · 1 = nothing was changed. */
-export async function runDesktopUpdate(options: { check?: boolean }, deps: DesktopUpdateDeps = {}): Promise<number> {
+export async function runDesktopUpdate(options: { check?: boolean; on?: string; now?: boolean; json?: boolean }, deps: DesktopUpdateDeps = {}): Promise<number> {
   const platform = deps.platform ?? process.platform;
+  // UPDATE-WITHOUT-ASKING — what the running app knows, here or over ssh. Plain `eln desktop update` on Windows stays the signed installer.
+  if (options.on !== undefined || options.now || options.json || platform === 'darwin') {
+    const { runUpdateRoad } = await import('./desktop-update-door.js');
+    return runUpdateRoad(options, { platform, locale: deps.locale, door: deps.door, remote: deps.remote, write: deps.write });
+  }
   const t = WORDS[(deps.locale ?? Intl.DateTimeFormat().resolvedOptions().locale).toLowerCase().startsWith('ko') ? 'ko' : 'en'];
   const write = deps.write ?? ((line: string) => { process.stdout.write(`${line}\n`); });
   const stop = (line: string) => { write(line); return 1; };
-  if (platform !== 'win32') return stop(platform === 'darwin' ? t.mac : t.other);
+  if (platform !== 'win32') return stop(t.other);
 
   // Without the installed version nobody can say that the new one is newer: stop, never downgrade.
   let current: string | null;
@@ -153,15 +162,49 @@ export async function runDesktopProbe(capabilityFile: string | undefined, deps: 
   }
 }
 
+function localDesktopSnapshotCapability(home = homedir(), platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string {
+  if (env.ELANOUS_DESKTOP_SNAPSHOT_FILE) return env.ELANOUS_DESKTOP_SNAPSHOT_FILE;
+  const config = platform === 'darwin' ? join(home, 'Library', 'Application Support') :
+    platform === 'win32' ? (env.APPDATA || join(home, 'AppData', 'Roaming')) : (env.XDG_CONFIG_HOME || join(home, '.config'));
+  return join(config, '@elanous', 'desktop', 'desktop-snapshot.json');
+}
+
 export function registerDesktopCommand(program: Command, deps: DesktopUpdateDeps = {}): void {
   const desktop = program.command('desktop').description('The Elanous desktop app on this computer');
   desktop
     .command('update')
-    .description('Download the newest signed desktop app, check its signature and install it (Windows · no administrator approval)')
+    .description('Windows: download the newest signed desktop app, check its signature and install it. Mac, or with an option below: what the running app waits for')
     .option('--check', 'only say whether a new version exists')
-    .action(async (options: { check?: boolean }) => { process.exitCode = await runDesktopUpdate(options, deps); });
+    .option('--on <computer>', 'another computer of yours (a name of ~/.ssh/config)')
+    .option('--now', 'finish an update that is already there, without a question')
+    .option('--json', 'the answer as one JSON line')
+    .action(async (options: { check?: boolean; on?: string; now?: boolean; json?: boolean }) => { process.exitCode = await runDesktopUpdate(options, deps); });
   desktop
-    .command('probe [capabilityFile]')
-    .description('Collect the five-artifact diagnostic bundle from the running development desktop shell')
-    .action(async (capabilityFile?: string) => { process.exitCode = await runDesktopProbe(capabilityFile, deps); });
+    .command('shot')
+    .description('Save a picture of the Elanous window, here or on another computer (--on), and print where it is')
+    .option('--on <computer>', 'the computer whose window it is (a name of ~/.ssh/config)')
+    .option('--out <file>', 'where to save it (default: the desktop/shots folder of Elanous)')
+    .action(async (options: { on?: string; out?: string }) => { process.exitCode = await (await import('./desktop-shot.js')).runDesktopShot(options); });
+  desktop
+    .command('probe [target]')
+    .description('Collect the five-artifact diagnostic bundle or local snapshot from the running development desktop shell')
+    .action(async (target?: string) => {
+      if (target === 'localhost') {
+        const file = localDesktopSnapshotCapability();
+        if (!existsSync(file)) { console.error('Development desktop snapshot is unavailable.'); process.exitCode = 1; return; }
+        try {
+          const result = await probeDesktopSnapshot(file);
+          recordDesktopProbeLogs(result);
+          console.log(JSON.stringify(result));
+        }
+        catch (error) { console.error(`Desktop probe failed: ${reason(error)}`); process.exitCode = 1; }
+        return;
+      }
+      if (target && !target.includes('/') && !target.includes('\\') && !target.endsWith('.json') && !existsSync(target)) {
+        console.error('Only localhost is supported by the development desktop probe.');
+        process.exitCode = 1;
+        return;
+      }
+      process.exitCode = await runDesktopProbe(target, deps);
+    });
 }

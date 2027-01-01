@@ -33,6 +33,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const fleetDir = join(seatState, 'RES', 'graph-state', 'spot-workers');
       mkdirSync(home, { recursive: true });
       mkdirSync(bin, { recursive: true });
+      writeFileSync(join(bin, 'package.json'), JSON.stringify({ type: 'commonjs' }));
       mkdirSync(fleetDir, { recursive: true });
       writeFileSync(join(fleetDir, 'fleet.json'), JSON.stringify({
         workers: [
@@ -153,6 +154,22 @@ console.log('OK');
       );
       if (parseProbe(measured).brain_login !== 'grok-auth-key-mismatch') {
         return simWorldFailure('legacy key did not report grok-auth-key-mismatch', measured);
+      }
+
+      // A blank canonical key is not a credential, even if the CLI would accept it.
+      writeFileSync(authPath, JSON.stringify({ [CANONICAL_KEY]: { key: '   ' } }), { mode: 0o600 });
+      sweepHostSync(
+        { policy: { ...policy, sweep: { ...policy.sweep, pathPrefix: bin } }, done: null, now: () => new Date() },
+        fact,
+        (host, script, timeout) => {
+          const r = shell(host, script, timeout);
+          measured = r.stdout;
+          return { ...r, startMs: 0, endMs: 1 };
+        },
+      );
+      const blankLogin = parseProbe(measured).brain_login;
+      if (blankLogin !== 'grok-not-signed-in') {
+        return simWorldFailure('blank canonical key: expected brain_login=grok-not-signed-in', `observed brain_login=${blankLogin}`);
       }
 
       ctx.recorder.event('security-fu-49536.verified', {

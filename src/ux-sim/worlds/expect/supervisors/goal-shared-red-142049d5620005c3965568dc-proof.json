@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-142049D5620005C3965568DC-PROOF": {
+      "expect": "green",
+      "cell": "SHARED-RED-142049D5620005C3965568DC",
+      "reason": "Heavy remote remeasures on moved main after the first premerge stability check, keeps pinned PR changes intact, and fails closed if the remeasure fails.",
+      "greenSince": "2026-12-31 SHARED-RED-142049D5620005C3965568DC"
+    }
+  }
+}

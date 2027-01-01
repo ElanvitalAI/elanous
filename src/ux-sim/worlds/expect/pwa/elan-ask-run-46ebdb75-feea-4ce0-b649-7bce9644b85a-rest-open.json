@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/ELAN-ASK-RUN-46EBDB75-FEEA-4CE0-B649-7BCE9644B85A-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Shipped mobile ChatLayout renders one While I Was Away card with completed, failed, and waiting items once, excludes desktop-acknowledged items, and refreshes after a computer view to show only subsequent updates."
+    }
+  }
+}

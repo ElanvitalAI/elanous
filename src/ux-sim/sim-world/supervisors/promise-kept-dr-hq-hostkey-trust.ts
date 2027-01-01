@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { generateHostKeySigner, installSignedStandbyHostKeyToKnownHosts, signStandbyHostKey } from '../../../hq/hostkey-trust.js';
+import { generateHostKeySigner, installSignedStandbyHostKeyToKnownHosts, signStandbyHostKey, verifySignedStandbyHostKey } from '../../../hq/hostkey-trust.js';
 import { hqFenceRun, hqLease } from '../../../hq/hq.js';
 import { decideAcquire, defaultSshRunner, fileLeaseStore, parseLease, serializeLease, type SshRunner } from '../../../hq/lease.js';
 import { TIER1_PATHS, transferHq, type TransferDeps } from '../../../hq/transfer.js';
@@ -81,12 +81,19 @@ process.exit(trusted ? 0 : 255);
 
     const signer = generateHostKeySigner();
     const installations: { host: string; script: string; input: string }[] = [];
+    let forgedOnTheWayTo = '';
+    const releaseSnapshots: { host: string; contents: string; signed: boolean }[][] = [];
     const run: SshRunner = (host, script, input) => {
       if (script.includes('known_hosts') && input) installations.push({ host, script, input });
       const hostHome = join(hostsDir, host);
       if (script.includes('ssh_host_ed25519_key.pub') || script.includes('known_hosts')) {
+        let sent = input ?? '';
+        if (script.includes('known_hosts') && host === forgedOnTheWayTo) {
+          const read = JSON.parse(sent);
+          sent = JSON.stringify({ ...read, bundle: signStandbyHostKey(read.bundle.payload, generateHostKeySigner()) });
+        }
         const res = spawnSync('bash', ['-c', script], {
-          input: input ?? '',
+          input: sent,
           encoding: 'utf8',
           env: { ...process.env, HOME: hostHome },
         });
@@ -109,6 +116,12 @@ process.exit(trusted ? 0 : 255);
         return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
       }
       if (script.includes('lease release')) {
+        releaseSnapshots.push(servers.map((server) => {
+          const call = installations.find((entry) => entry.host === server);
+          const sent = call ? JSON.parse(call.input) : null;
+          const path = join(hostsDir, server, '.ssh', 'known_hosts');
+          return { host: server, contents: existsSync(path) ? readFileSync(path, 'utf8') : '', signed: sent !== null && verifySignedStandbyHostKey(sent.bundle, [signer.publicKeyPem]).ok };
+        }));
         const match = script.match(/--expected-holder '([^']+)' --expected-generation (\d+)/);
         if (!match) return { status: 2, stdout: '', stderr: 'missing release expectation' };
         const released = hqLease('release', {
@@ -150,11 +163,26 @@ process.exit(trusted ? 0 : 255);
       }),
     };
 
+    // A server that refuses the signature stops the move before the old headquarters lets go, and the answer names that server.
+    forgedOnTheWayTo = 'server-2';
+    const refused = transferHq('promote', true, deps);
+    const refusedStep = refused.steps.find((s) => s.step === '⑤a distribute standby host key');
+    const holder = parseLease(store.read().raw)?.holder;
+    if (refused.ok || refusedStep?.status !== 'failed' || !refusedStep.measurement.includes('signature refused by server-2') || holder !== 'primary-hq') {
+      return { ok: false, reason: 'a refused signature must stop the switch', diff: `expected a stop that names server-2 and primary-hq still in charge, observed ${JSON.stringify({ ok: refused.ok, step: refusedStep, holder })}` };
+    }
+    forgedOnTheWayTo = '';
+    installations.length = 0;
+
     const transfer = transferHq('promote', true, deps);
     if (!transfer.ok) {
       return { ok: false, reason: 'standby HQ switch failed', diff: JSON.stringify(transfer.steps) };
     }
 
+    const expectedSnapshot = servers.map((host) => ({ host, contents: `standby-hq ${STANDBY_HOST_KEY}\n`, signed: true }));
+    if (JSON.stringify(releaseSnapshots) !== JSON.stringify([expectedSnapshot])) {
+      return { ok: false, reason: 'signed installation must precede release on every server', diff: `expected ${JSON.stringify([expectedSnapshot])}, observed ${JSON.stringify(releaseSnapshots)}` };
+    }
     if (installations.length !== 3) return { ok: false, reason: 'remote distribution calls', diff: `expected 3 server scripts, observed ${installations.length}` };
     for (const call of installations) {
       const home = join(hostsDir, call.host);

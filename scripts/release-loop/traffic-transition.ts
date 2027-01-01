@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writ
 import { resolve } from 'node:path';
 import { debug } from '../../src/debug/log.js';
 import type { GraphContext } from './node-verdict.js';
-import type { ReleaseLoopConfig } from './unattended-release.js';
+import type { ReleaseLoopConfig } from '../../src/release-loop/release-settings.js';
 import { resolvePortablePathLive } from '../../src/kit/host-paths/live.js';
 import { defaultWorldPhasePolicyPath, loadWorldPhasePolicy, readWorldPhaseRows, recordWorldPhaseFact, releaseEventWorldPhase, releasePhaseRank,
   type WorldPhasePolicy } from '../../src/world-phase/index.js';

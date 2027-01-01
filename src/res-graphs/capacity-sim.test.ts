@@ -206,6 +206,10 @@ describe('RES-CATALOG-REGISTRY-FRESH — LAN rows follow the world registry', ()
     const d = planCapacity(root, req(32), now, [busy], policy);
     expect(d.outcome === 'refused' && d.rejected[0]!.why).toContain('busy (load/cpu 0.94');
   });
+  test('free memory counts, not the size: a fresh reading, never more than running work leaves, an old reading is no reading', () => {
+    const at = '2026-12-14T05:18:00Z', free = (f: object) => withRegistryFacts(lan('lan-live'), { state: 'active', health: 'healthy', ...f }, NOW, 15)!.freeGiB;
+    expect([free({ memAvailGb: 24, factsAt: at }), free({ memAvailGb: 100, factsAt: at, heldGiB: 80 }), free({ memAvailGb: 24, factsAt: OLD }), free({ memAvailGb: 24 })]).toEqual([24, 48, undefined, undefined]);
+  });
   test('a host the registry does not know keeps its row unchanged (even a stale cache load) · cloud untouched · an earlier not-leasable reason stays', () => {
     const unknown = lan('lan-new');
     expect(withRegistryFacts(unknown, undefined, NOW, 15)).toBe(unknown);

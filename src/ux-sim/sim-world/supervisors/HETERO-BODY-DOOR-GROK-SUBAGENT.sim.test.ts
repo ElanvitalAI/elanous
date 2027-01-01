@@ -24,6 +24,14 @@ test('only supervisors owns the Grok and subagent scene and a capped Grok dispat
       grok: 'mission', subagent: 'subagent', cappedNext: 'codex',
       dispatched: ['mission:grok', 'subagent:subagent'], fallback: ['mission:codex'],
     }]);
+    const broken = { ...ctx, seed: 1, recorder: { event() { throw new Error('C1 live-run check threw'); } } } as unknown as SimWorldScenarioContext;
+    await expect(scenario.run(broken)).rejects.toThrow('C1 live-run check threw');
+    events.length = 0;
+    expect(await scenario.run({ ...ctx, seed: 1 })).toEqual({ ok: true });
+    expect(events).toEqual([{
+      grok: 'mission', subagent: 'subagent', cappedNext: 'codex',
+      dispatched: ['mission:grok', 'subagent:subagent'], fallback: ['mission:codex'],
+    }]);
   } finally {
     rmSync(universeRoot, { recursive: true, force: true });
   }

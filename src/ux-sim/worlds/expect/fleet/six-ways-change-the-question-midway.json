@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-CHANGE-THE-QUESTION-MIDWAY": {
+      "expect": "green",
+      "reason": "Partial: debate and board port notes reach later launches; the chat submission event is not wired.",
+      "greenSince": "2026-12-29T00:00:00.000Z"
+    }
+  }
+}

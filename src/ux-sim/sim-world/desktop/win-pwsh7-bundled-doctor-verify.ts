@@ -21,7 +21,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const built = installPwshRuntime(desktop.deps('x64'));
       assert.equal(built.status, 'ok');
       const { lock } = desktop;
-      const dir = join(home, 'resources', lock.version);
+      // The leading double slash is absolute for both win32.isAbsolute and the host filesystem.
+      const dir = `/${join(home, 'resources', lock.version)}`;
       const root = join(home, 'user');
       const user = universe(root, ctx.seed);
       const env = { NODE_ENV: 'test' as const, LOCALAPPDATA: home, [policy.bundled_env]: dir,
@@ -37,7 +38,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           if (script === pwshSignatureScript(lock.coreFiles.map(name => join(dir, name)))) {
             checks++;
             return { status: 0, stdout: JSON.stringify(lock.coreFiles.map(name => ({
-              status: invalid && name === lock.coreFiles.at(-1) ? 'Invalid' : 'Valid', subject: lock.signer,
+              status: invalid && name === lock.coreFiles.at(-1) ? 'Invalid' : 'Valid', subject: 'CN=Microsoft Corporation, O=Microsoft Corporation',
             }))) };
           }
           return { status: 0, stdout: `${lock.baseline.powershell}|${lock.baseline.dotnetRelease}` };
@@ -51,7 +52,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert.equal(checks, 1);
         assert.equal(existsSync(flag), false);
       }
-      if (fault === 'tampered') writeFileSync(join(dir, lock.coreFiles.at(-1)!), 'modified');
+      if (fault === 'tampered') {
+        const file = join(dir, lock.coreFiles.at(-1)!);
+        const bytes = readFileSync(file);
+        bytes[0] ^= 1;
+        writeFileSync(file, bytes);
+      }
       invalid = fault === 'signature-invalid';
       const before = report();
       const runtime = before.env.find(r => r.id === 'pwsh-runtime')!;
@@ -59,6 +65,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         return simWorldFailure(`expected ${fault}, got ${runtime?.pwshRuntime?.status ?? 'no runtime row'}`);
       }
       assert.equal(runtime.status, 'fixable');
+      assert.match(runtime.value, /bundled skipped/);
+      assert.equal(runtime.fix, 'eln doctor --onboarding --fix --yes');
       assert.ok(existsSync(flag));
       const fix = liveOnboardingFixRunner('win32', env, () => { throw Error('unexpected shell'); }, () => user.deps(arch));
       const result = applyOnboardingFixes({ ...before, env: [runtime], tools: [] }, fix);

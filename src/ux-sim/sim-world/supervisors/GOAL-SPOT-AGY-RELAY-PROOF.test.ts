@@ -37,7 +37,7 @@ const on = (enabled = true, backends?: string[]) => { const doc = parse(readFile
 function world() {
   const notices: string[] = [];
   const configDir = temp(), sent: { op: string; value?: string }[] = [], ran: string[] = [], codes: (string | undefined)[] = [], rows: RelayAuditRow[] = [];
-  let policy = on(), clock = Date.now(), hold: Promise<void> | null = null, moved = 0, next = 'codex', told: string[] = [];
+  let policy = on(), clock = Date.now(), hold: Promise<void> | null = null, moved = 0, next = 'codex', told: string[] = [], opened: readonly string[] | undefined;
   const row = { host: 'rented', market: 'spot', state: 'ready', tailnetIp: IP } as SpotWorker;
   const fleet = { workers: [row] } as unknown as SpotFleet;
   const deps: StaticLeaseDeps = { configDir: () => configDir, policy: () => ({ allowedHosts: [] }), log() {}, now: () => clock, readSourceValue: async () => 'the-shared-hq-key',
@@ -53,7 +53,7 @@ function world() {
   const admission = new RelayAdmission(policy);
   const handler = makeBrainRelayHandler({ now: () => clock, policy: () => policy, admission, token: () => 'the-shared-hq-key',
     spotKey: (bearer, from) => spotKeyOf(bearer, from, policy, readStaticLeaseRecords(configDir), fleet, clock),
-    tailnetPeer: () => peer, refOf: id => ({ ref: id, provider: id }), provider: () => provider, next: tried => { moved++; told = tried.map(t => t.id); return { id: next, why: 'free' }; }, endSession: () => 0,
+    tailnetPeer: () => peer, refOf: id => ({ ref: id, provider: id }), provider: () => provider, next: (tried, open) => { moved++; told = tried.map(t => t.id); opened = open; return { id: next, why: 'free' }; }, endSession: () => 0,
     record: r => { codes.push(r.code); rows.push(r); }, shipMission: async () => ({ ok: true, head: 'x', url: 'x' }), spotNotice: door.spotNotice,
     pullPregateEnvelope: async () => ({ ok: true, envelope: null }), uploadPregateReceipt: async () => ({ ok: true, already: false, collected: true }) });
   const call = async (key: string, path = '', body: Record<string, unknown> | null = {}) => {
@@ -61,9 +61,11 @@ function world() {
       ...(body ? { body: JSON.stringify({ capsule: 'c', backend: 'agy', messages: [{ role: 'user', content: 'x' }], ...body }) } : {}) }));
     return { status: r.status, text: await r.text() };
   };
-  return { handler, notices, noTailnet: () => { tailnet = false; }, now: () => clock, deps, sent, ran, codes, rows, row, fleet, configDir, call, admission, moved: () => moved, told: () => told, name: (id: string) => { next = id; }, key: () => sent.filter(s => s.op === 'install').at(-1)!.value!,
+  return { handler, notices, noTailnet: () => { tailnet = false; }, now: () => clock, deps, sent, ran, codes, rows, row, fleet, configDir, call, admission, moved: () => moved, told: () => told, opened: () => opened, name: (id: string) => { next = id; }, key: () => sent.filter(s => s.op === 'install').at(-1)!.value!,
     set: (p: typeof policy) => { policy = p; }, from: (p: string) => { peer = p; }, later: (ms: number) => { clock += ms; }, block: (p: Promise<void> | null) => { hold = p; } };
 }
+/** The agy turns that rented servers may run at once: their own share of its seats (SPOT host group, 12-28). */
+const spotSeats = () => { const agy = on().backends.agy!; return agy.maxSessionsByHostGroup?.spot ?? agy.maxSessions; };
 const issue = async (w: ReturnType<typeof world>) => { expect(await issueStaticLease({ id: 'brain-relay', to: 'rented' }, w.deps)).toMatchObject({ ok: true }); return w.key(); };
 
 test('it ships off: no key is issued and a key from before opens nothing', async () => {
@@ -186,7 +188,7 @@ test('SPOT-KEY-CARRIES-NOTICE · HQ asks the cloud about a spot that said so, al
 
 test('a full agy makes the next spot turn wait; it never moves to another brain', async () => {
   const w = world(); const key = await issue(w);
-  const max = on().backends.agy!.maxSessions;
+  const max = spotSeats();
   let open!: () => void; w.block(new Promise<void>(r => { open = r; }));
   const turns = Array.from({ length: max + 1 }, (_, i) => w.call(key, '', { capsule: `c${i}` }));
   while (!w.admission.snapshot().find(s => s.backend === 'agy')!.queued) await Bun.sleep(1);
@@ -264,6 +266,7 @@ test('SPOT-KEY-BACKENDS: the doors that pick — the capsule and the pin of a sp
   try {
     writeRelayUrl('http://100.64.0.9:7777');
     const door = liveBrainDoor(); for (const b of liveRelayBackends(door)) door.signin(thisHost(), b.provider, true, 'scene');
+    for (const account of ['team', 'third']) door.signin(thisHost(), 'codex', true, 'scene', account); // a codex account counts only where its own sign-in was read
     await value('enabled', 'true'); await value('backends', 'agy,codex'); w.set(on(true, ['agy', 'codex']));
     expect([pin(), capsule(), capsule(['agy'])]).toEqual(['agy', 'hq:agy', null]);           // codex is listed, the key is the one of before
     expect(await renewStaticLease({ id: 'brain-relay', to: 'rented' }, w.deps)).toMatchObject({ action: 'renewed' });
@@ -304,12 +307,12 @@ test('SPOT-KEY-BACKENDS: a full brain hands the turn to another one of the key; 
   for (const [next, movedTo] of [['codex', 'codex'], ['openrouter', null], ['claude', null]] as const) {
     const w = world(); w.set(on(true, ['agy', 'codex'])); const key = await issue(w); w.name(next);
     let open!: () => void; w.block(new Promise<void>(r => { open = r; }));
-    const max = on().backends.agy!.maxSessions, slot = (id: string) => w.admission.snapshot().find(s => s.backend === id)!;
+    const max = spotSeats(), slot = (id: string) => w.admission.snapshot().find(s => s.backend === id)!;
     const turns = Array.from({ length: max + 1 }, (_, i) => w.call(key, '', { capsule: `c${i}` }));
     while (movedTo ? !slot(movedTo).running : !slot('agy').queued) await Bun.sleep(1);
     expect(w.moved()).toBe(1);
-    // the brain door is told that every brain outside the key is shut
-    expect(w.told()).toEqual(['agy', ...Object.keys(on().backends).filter(id => !['agy', 'codex'].includes(id))]);
+    // the brain door is told what was tried and that only the brains of the key are open (12-28: naming the others as tried used up its limit)
+    expect([w.told(), w.opened()]).toEqual([['agy'], ['agy', 'codex']]);
     expect(Object.keys(on().backends).filter(id => slot(id).running)).toEqual(movedTo ? ['agy', movedTo].sort((a, b) => Object.keys(on().backends).indexOf(a) - Object.keys(on().backends).indexOf(b)) : ['agy']);
     open();
     const done = await Promise.all(turns);
@@ -333,7 +336,7 @@ test('a notice, a return, a revocation, the end of the lease or another machine 
 test('a turn that waited for its slot is refused when the notice came meanwhile', async () => {
   const w = world(); const key = await issue(w);
   let open!: () => void; w.block(new Promise<void>(r => { open = r; }));
-  const max = on().backends.agy!.maxSessions;
+  const max = spotSeats();
   const turns = Array.from({ length: max + 1 }, (_, i) => w.call(key, '', { capsule: `c${i}` }));
   while (!w.admission.snapshot().find(s => s.backend === 'agy')!.queued) await Bun.sleep(1);
   w.row.notice = {} as never; open();

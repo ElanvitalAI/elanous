@@ -9,10 +9,9 @@ import { join } from 'node:path';
 import { loadRepairCellPolicy, repairCellContract } from '../../land-graph/repair-cell.js';
 import { listPregateReceiptDirs, readPregateRedReceipts } from '../receipt/index.js';
 import { liveRepairRowFor, retireContractlessRepairRows } from './external-goal.js';
-import { conductorLockHolder, dropGoalText, event, ledgerReadState, readLedger, releaseLock, saveLedger, takeLock, type ConductorDeps } from './graph-nodes.js';
+import { dropGoalText, event, ledgerReadState, readLedger, saveLedger, writeInTurn, type ConductorDeps } from './graph-nodes.js';
 import { kindOf, worldOf } from './index.js';
-import { testNames, typeErrors } from './pregate-red.js';
-import { withTurn } from './turn.js';
+import { changedFiles, testNames, typeErrors } from './pregate-red.js';
 
 /** What fails on this head and not on main, from the newest red receipt of the head. Empty = no receipt here names it. */
 export function newFailureNames(pr: number, head: string, seatState: string): string[] {
@@ -20,9 +19,9 @@ export function newFailureNames(pr: number, head: string, seatState: string): st
   if (!receipt) return [];
   const raw = (name: string): string => { const p = join(receipt.dir, name); return existsSync(p) ? readFileSync(p, 'utf8') : ''; };
   const onMain = new Set(testNames(raw('baseline-focused.raw')));
-  const steps = (JSON.parse(raw('receipt.json')) as { steps?: { name: string; exit?: number; missing?: string[] }[] }).steps ?? [];
+  const row = JSON.parse(raw('receipt.json')) as { steps?: { name: string; exit?: number; missing?: string[] }[]; gradeDetail?: { files?: { path?: string }[] } }, steps = row.steps ?? [];
   const missing = steps.flatMap(s => (s.exit && s.missing ? s.missing.map(f => `${s.name}: missing ${f}`) : []));
-  return [...new Set([...testNames(raw('focused.raw')).filter(n => !onMain.has(n)), ...typeErrors(raw('changed-tsc.raw')), ...missing])];
+  return [...new Set([...testNames(raw('focused.raw')).filter(n => !onMain.has(n)), ...typeErrors(raw('changed-tsc.raw'), changedFiles(row)), ...missing])];
 }
 
 export interface RepairAsk { readonly pr: number; readonly head: string; readonly by: string; readonly why: string; readonly failures: readonly string[] }
@@ -51,6 +50,7 @@ function planRepair(d: ConductorDeps, l: Ledger, r: RepairAsk): { result: Repair
     why: `${mark} · asked by ${r.by}${before}`, status: 'routed', attempts: 0, at, progressAt: at, triedHosts: [],
     repairHead: r.head, redHeads: [...tried, r.head], contract: repairCellContract(id, r.pr, 'pregate-red', done),
     ...(prior?.retakenHistory ? { retakenHistory: prior.retakenHistory } : {}), ...(prior?.reauthors ? { reauthors: prior.reauthors } : {}),
+    ...(prior?.conflictCases ? { conflictCases: prior.conflictCases } : {}),
   };
   return { result: { outcome: 'routed', goal: id, why: `${r.failures.length} failure name(s)` },
     ev: { kind: 'repair-again', cell: id, by: r.by, pr: r.pr, head: r.head, failures: r.failures.length,
@@ -75,23 +75,15 @@ export function startRepairs(d: ConductorDeps, rs: readonly RepairAsk[]): Repair
 
 /** The ledger is free, or its holder gives turns between two of its nodes (turn.ts). A holder that gives none is not waited for. */
 export async function repairAgain(d: ConductorDeps, r: RepairAsk, waitMs: number): Promise<RepairAgain> {
-  if (!conductorLockHolder(d) && takeLock(d).ok) { try { return startRepair(d, r); } finally { releaseLock(d); } }
-  const got = await withTurn(d, waitMs, (): RepairAgain => {
-    const holder = conductorLockHolder(d);
-    return holder && !holder.turns ? refused(`conductor ledger is busy (${holder.run})`) : startRepair(d, r);
-  });
-  return got.ok ? got.value : refused(`conductor ledger is busy (${got.late})`);
+  const got = await writeInTurn(d, waitMs, () => startRepair(d, r));
+  return got.ok ? got.value : refused(`conductor ledger is busy (${got.holder})`);
 }
 
 /** The same, for many asks in one turn of the ledger. */
 export async function repairAgainMany(d: ConductorDeps, rs: readonly RepairAsk[], waitMs: number): Promise<RepairAgain[]> {
   if (!rs.length) return [];
-  if (!conductorLockHolder(d) && takeLock(d).ok) { try { return startRepairs(d, rs); } finally { releaseLock(d); } }
-  const got = await withTurn(d, waitMs, (): RepairAgain[] => {
-    const holder = conductorLockHolder(d);
-    return holder && !holder.turns ? rs.map(() => refused(`conductor ledger is busy (${holder.run})`)) : startRepairs(d, rs);
-  });
-  return got.ok ? got.value : rs.map(() => refused(`conductor ledger is busy (${got.late})`));
+  const got = await writeInTurn(d, waitMs, () => startRepairs(d, rs));
+  return got.ok ? got.value : rs.map(() => refused(`conductor ledger is busy (${got.holder})`));
 }
 
 /** `eln autopilot goal repair-many`: every PR is read first (open · still at its red head); the ones that pass share one ledger turn. */

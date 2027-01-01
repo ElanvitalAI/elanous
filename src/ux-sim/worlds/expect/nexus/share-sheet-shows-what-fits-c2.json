@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/SHARE-SHEET-SHOWS-WHAT-FITS-C2": {
+      "expect": "red",
+      "reason": "SHARE-SHEET-SHOWS-WHAT-FITS-1: scaffolded by eln sim new — make the scene real, then flip to green (greenSince).",
+      "redReason": "scaffold: scene not implemented"
+    }
+  }
+}

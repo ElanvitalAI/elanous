@@ -1,5 +1,6 @@
 // ZAI-CODING-PLAN-PROVIDER — 키 있음/없음 · 한도 코드 판별·정책·폴백 · 동시 상한 · 창 적산 · usage 표면 · 키 값 0회.
 // ⛔ 실 네트워크 0 — 호환 공급자·OpenRouter·공식 조회는 전부 seam 으로 주입한다.
+import { GLM_MODEL, GLM_OPENROUTER_MODEL, glmPlanCredits } from '../kit/resource-facts/glm-model.js';
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -20,6 +21,11 @@ const SECRET = 'zai-test-SECRET-0123456789abcdef';
 const dirs: string[] = [];
 function tmp(prefix: string): string { const d = mkdtempSync(join(tmpdir(), prefix)); dirs.push(d); return d; }
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+// A run of this file inside a repair body would ask for that body's effort (brain-door.yaml model_effort): these tests are nobody's body.
+const BODY_ENV = ['ELANOUS_RUN_CONTEXT', 'ELANOUS_PARENT_WORKER_ID', 'ELANOUS_LOOP_NAME'] as const;
+const bodyEnv = Object.fromEntries(BODY_ENV.map((k) => [k, process.env[k]] as const));
+beforeEach(() => { for (const k of BODY_ENV) delete process.env[k]; });
+afterEach(() => { for (const k of BODY_ENV) if (bodyEnv[k] !== undefined) process.env[k] = bodyEnv[k]; });
 
 // 2026-10-12(월) 03:00 UTC = 11:00 SGT → 비첨두 · 2026-10-12 07:00 UTC = 15:00 SGT → 첨두
 const OFF_PEAK = Date.parse('2026-10-12T03:00:00Z');
@@ -80,24 +86,24 @@ describe('키 있음/없음 — glm 은 키가 있을 때만 직결이다', () =
     expect(r.ok).toBe(false);
     if (!r.ok) {
       expect(r.message).toContain('glm 직결 provider 는 아직 배선되지 않았다');
-      expect(r.message).toContain('openrouter/z-ai/glm-5.3');
+      expect(r.message).toContain(GLM_OPENROUTER_MODEL);
     }
   });
 
-  test('키 있음 → glm 공급자 · 기본 glm-5.3 · 키 값은 공급자 표면에 없다', async () => {
+  test('키 있음 → glm 공급자 · 기본 default GLM · 키 값은 공급자 표면에 없다', async () => {
     process.env.ELANOUS_KEY_CACHE_DIR = tmp('zai-key-');
     process.env.ZAI_API_KEY = SECRET;
     const r = await construct();
     expect(r.ok).toBe(true);
     if (r.ok) {
       expect(r.p.name).toBe('glm');
-      expect(r.p.defaultModel).toBe('glm-5.3');
+      expect(r.p.defaultModel).toBe(GLM_MODEL);
       expect(r.p.available()).toBe(true);
       expect(JSON.stringify(r.p)).not.toContain(SECRET);
     }
   });
 
-  // 🩸 ZAI-POD-CHILD 실측(10-11 · si-task-aaf5d691e4ed): Pod 의 gate 진단·리뷰가 `getProvider('glm-5.3')` 로 provider 를
+  // 🩸 ZAI-POD-CHILD 실측(10-11 · si-task-aaf5d691e4ed): Pod 의 gate 진단·리뷰가 `getProvider('the default GLM')` 로 provider 를
   //   골랐고, 레지스트리 `glm-` 접두가 local 이라 «Local LLM unavailable: set LOCAL_LLM_URL» 로 죽었다.
   async function byModel(model: string): Promise<{ ok: true; name: string } | { ok: false; message: string }> {
     const llm = await import('../llm.js');
@@ -105,12 +111,12 @@ describe('키 있음/없음 — glm 은 키가 있을 때만 직결이다', () =
     catch (e) { return { ok: false, message: e instanceof Error ? e.message : String(e) }; }
   }
 
-  test('ELANOUS_LLM_PROVIDER=glm ⊕ 키 있음 → getProvider(glm-5.3·glm-5.3-flash) 도 glm 공급자(local 로 안 떨어진다)', async () => {
+  test('ELANOUS_LLM_PROVIDER=glm ⊕ 키 있음 → getProvider(default GLM·glm-5.3-flash) 도 glm 공급자(local 로 안 떨어진다)', async () => {
     process.env.ELANOUS_KEY_CACHE_DIR = tmp('zai-bymodel-key-');
     process.env.ZAI_API_KEY = SECRET;
     process.env.ELANOUS_LLM_PROVIDER = 'glm';
     delete process.env.LOCAL_LLM_URL;
-    expect(await byModel('glm-5.3')).toEqual({ ok: true, name: 'glm' });
+    expect(await byModel(GLM_MODEL)).toEqual({ ok: true, name: 'glm' });
     expect(await byModel('glm-5.3-flash')).toEqual({ ok: true, name: 'glm' });
   });
 
@@ -119,16 +125,16 @@ describe('키 있음/없음 — glm 은 키가 있을 때만 직결이다', () =
     delete process.env.ZAI_API_KEY;
     process.env.ELANOUS_LLM_PROVIDER = 'glm';
     delete process.env.LOCAL_LLM_URL;
-    const r = await byModel('glm-5.3');
+    const r = await byModel(GLM_MODEL);
     expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.message).toContain('openrouter/z-ai/glm-5.3');
+    if (!r.ok) expect(r.message).toContain(GLM_OPENROUTER_MODEL);
   });
 
-  test('활성 provider 가 glm 이 아니면 종전 그대로 — glm-5.3 은 local 계열', async () => {
+  test('활성 provider 가 glm 이 아니면 종전 그대로 — default GLM 은 local 계열', async () => {
     process.env.ELANOUS_KEY_CACHE_DIR = tmp('zai-bymodel-other-');
     process.env.ZAI_API_KEY = SECRET;
     process.env.ELANOUS_LLM_PROVIDER = 'openrouter';
-    expect(await byModel('glm-5.3')).toEqual({ ok: true, name: 'local' });
+    expect(await byModel(GLM_MODEL)).toEqual({ ok: true, name: 'local' });
   });
 });
 
@@ -245,13 +251,13 @@ describe('공급자 흐름 — 적산·폴백·멈춤', () => {
     });
     const evs = await drain(provider.streamChat!([{ role: 'user', content: 'hi' }], {}));
     expect(evs.map((e) => e.type)).toEqual(['text', 'usage']);
-    expect(compatCalls[0]).toMatchObject({ name: 'glm', model: 'glm-5.3', url: ZAI_CODING_PLAN_URL });
+    expect(compatCalls[0]).toMatchObject({ name: 'glm', model: GLM_MODEL, url: ZAI_CODING_PLAN_URL });
     expect(compatCalls[0]!.wire).toMatchObject({ omitMaxTokens: true });
     expect(compatCalls[0]!.wire.extraBody).toBeUndefined();   // 설정이 없으면 reasoning_effort 를 안 싣는다(서버 기본)
     const rec = readZaiLedger({ ledgerPath, now: () => OFF_PEAK });
-    // (1000×6.9 + 2000×1.7 + 500×24)/10000 = 2.23 → 비첨두 0.5× = 1.115
-    expect(rec).toEqual([expect.objectContaining({ kind: 'call', model: 'glm-5.3', peak: false, bucket: 'plan' })]);
-    expect((rec[0] as { credits: number }).credits).toBeCloseTo(1.115, 10);
+    const rate = glmPlanCredits(GLM_MODEL);   // 카탈로그의 크레딧 단가 · 비첨두 0.5×
+    expect(rec).toEqual([expect.objectContaining({ kind: 'call', model: GLM_MODEL, peak: false, bucket: 'plan' })]);
+    expect((rec[0] as { credits: number }).credits).toBeCloseTo((1000 * rate.input + 2000 * rate.cached + 500 * rate.output) / 10_000 * 0.5, 10);
   });
 
   test('reasoningEffort → reasoning_effort(low·high·max 만)', async () => {
@@ -263,11 +269,11 @@ describe('공급자 흐름 — 적산·폴백·멈춤', () => {
   });
 
   for (const code of [1113, 1316, 1317, 1318]) {
-    test(`${code} · balance 정책 → OpenRouter(openrouter/z-ai/glm-5.3) · 한도 기록`, async () => {
+    test(`${code} · balance 정책 → OpenRouter(default GLM) · 한도 기록`, async () => {
       const { provider, orCalls, ledgerPath } = setup('balance', async function* () { throw apiError(429, code, 'Insufficient balance. Resets at 2026-10-11 09:12:33'); });
       const evs = await drain(provider.streamChat!([{ role: 'user', content: 'hi' }], {}));
       expect(evs).toEqual([{ type: 'text', delta: 'from-or' }]);
-      expect(orCalls).toEqual(['openrouter/z-ai/glm-5.3']);
+      expect(orCalls).toEqual([GLM_OPENROUTER_MODEL]);
       expect(readZaiLedger({ ledgerPath, now: () => OFF_PEAK })).toEqual([expect.objectContaining({ kind: 'limit', code, limitKind: 'balance-limit' })]);
     });
     test(`${code} · stop 정책 → 멈춤(ZaiCodingPlanLimitError) · OpenRouter 0회`, async () => {
@@ -302,10 +308,10 @@ describe('공급자 흐름 — 적산·폴백·멈춤', () => {
     });
   });
 
-  test('flash 모델도 사양의 폴백 대상(openrouter/z-ai/glm-5.3)으로 간다', async () => {
+  test('flash 모델도 사양의 폴백 대상(default GLM)으로 간다', async () => {
     const { provider, orCalls } = setup('openrouter', async function* () { throw apiError(429, 1308, 'Usage limit reached for 5 hours'); });
     await drain(provider.streamChat!([{ role: 'user', content: 'hi' }], { model: 'glm-5.3-flash' }));
-    expect(orCalls).toEqual(['openrouter/z-ai/glm-5.3']);
+    expect(orCalls).toEqual([GLM_OPENROUTER_MODEL]);
   });
 
   test('OpenRouter 키가 없으면 폴백 대신 한도 오류', async () => {
@@ -326,7 +332,7 @@ describe('공급자 흐름 — 적산·폴백·멈춤', () => {
   });
 
   test('pre — 살아 있는 플랜 한도: stop 은 호출 0 · balance 는 호출하고 잔액 칸에 적는다', async () => {
-    const limit: ZaiLedgerRecord = { ts: OFF_PEAK - 60_000, kind: 'limit', code: 1310, limitKind: 'plan-limit', window: 'weekly', resetAt: OFF_PEAK + 3_600_000, model: 'glm-5.3' };
+    const limit: ZaiLedgerRecord = { ts: OFF_PEAK - 60_000, kind: 'limit', code: 1310, limitKind: 'plan-limit', window: 'weekly', resetAt: OFF_PEAK + 3_600_000, model: GLM_MODEL };
     const stop = setup('stop', async function* () { yield { type: 'text', delta: 'never' }; }, { ledger: [limit] });
     await expect(drain(stop.provider.streamChat!([{ role: 'user', content: 'hi' }], {}))).rejects.toBeInstanceOf(ZaiCodingPlanLimitError);
     expect(stop.compatCalls).toEqual([]);
@@ -337,7 +343,7 @@ describe('공급자 흐름 — 적산·폴백·멈춤', () => {
     const or = setup('openrouter', async function* () { yield { type: 'text', delta: 'never' }; }, { ledger: [limit] });
     await drain(or.provider.streamChat!([{ role: 'user', content: 'hi' }], {}));
     expect(or.compatCalls).toEqual([]);
-    expect(or.orCalls).toEqual(['openrouter/z-ai/glm-5.3']);
+    expect(or.orCalls).toEqual([GLM_OPENROUTER_MODEL]);
   });
 
   test('pre — 10분 안 공식 조회가 «남은 양 0» 이면 stop 은 호출하지 않는다(서버의 조용한 잔액 결제 전에 막는다)', async () => {
@@ -374,14 +380,14 @@ describe('공급자 흐름 — 적산·폴백·멈춤', () => {
   });
 
   test('리셋 시각이 지난 한도는 살아 있지 않다', () => {
-    const r: ZaiLedgerRecord = { ts: OFF_PEAK - 7_200_000, kind: 'limit', code: 1316, limitKind: 'balance-limit', window: '5h', resetAt: OFF_PEAK - 1, model: 'glm-5.3' };
+    const r: ZaiLedgerRecord = { ts: OFF_PEAK - 7_200_000, kind: 'limit', code: 1316, limitKind: 'balance-limit', window: '5h', resetAt: OFF_PEAK - 1, model: GLM_MODEL };
     expect(activeZaiLimit([r], OFF_PEAK)).toBeNull();
     expect(activeZaiLimit([{ ...r, resetAt: OFF_PEAK + 1 }], OFF_PEAK)).not.toBeNull();
   });
 });
 
 describe('wire 본문 — 실제 호환 공급자로 보낸 HTTP 요청', () => {
-  test('코딩 엔드포인트 · Bearer 키 · glm-5.3 · reasoning_effort · max_tokens 없음 · 위장 헤더 없음', async () => {
+  test('코딩 엔드포인트 · Bearer 키 · default GLM · reasoning_effort · max_tokens 없음 · 위장 헤더 없음', async () => {
     const seen: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
     await withFakeFetchDevice([{
       url: ZAI_CODING_PLAN_URL, method: 'POST',
@@ -402,7 +408,7 @@ describe('wire 본문 — 실제 호환 공급자로 보낸 HTTP 요청', () => 
     expect(seen[0]!.url).toBe(ZAI_CODING_PLAN_URL);
     expect(seen[0]!.headers.authorization).toBe(`Bearer ${SECRET}`);
     expect(seen[0]!.headers).toEqual({ authorization: `Bearer ${SECRET}`, 'content-type': 'application/json' });
-    expect(seen[0]!.body).toMatchObject({ model: 'glm-5.3', reasoning_effort: 'high', stream: true });
+    expect(seen[0]!.body).toMatchObject({ model: GLM_MODEL, reasoning_effort: 'high', stream: true });
     expect('max_tokens' in seen[0]!.body).toBe(false);
     expect('temperature' in seen[0]!.body).toBe(false);
   });
@@ -437,7 +443,7 @@ describe('1121 RESEARCH-OBSERVATION · PLAN-LATENCY — 실제 호환 공급자 
       stopReason: 'stop',
     }) }]);
     expect(readZaiLedger({ ledgerPath, now: () => OFF_PEAK })).toEqual([expect.objectContaining({
-      kind: 'call', model: 'glm-5.3',
+      kind: 'call', model: GLM_MODEL,
       input: usageChunk.prompt_tokens - usageChunk.prompt_tokens_details.cached_tokens,
       cached: usageChunk.prompt_tokens_details.cached_tokens,
       output: usageChunk.completion_tokens,
@@ -565,11 +571,14 @@ describe('동시 상한', () => {
 });
 
 describe('크레딧·창 적산', () => {
-  test('계수 — glm-5.3 6.9/1.7/24 · flash 2.3/0.56/8 · 첨두 1× · 비첨두 0.5×', () => {
+  test('계수 — 5.4 4.6/1.1/16 · 5.3 6.9/1.7/24 · flash 2.3/0.56/8 · 첨두 1× · 비첨두 0.5×', () => {
     expect(isZaiPeak(PEAK)).toBe(true);
     expect(isZaiPeak(OFF_PEAK)).toBe(false);
     expect(isZaiPeak(Date.parse('2026-10-11T07:00:00Z'))).toBe(false); // 일요일
     expect(zaiCredits('glm-5.3', { input: 10_000, cached: 10_000, output: 10_000 }, PEAK)).toBeCloseTo(32.6, 10);
+    expect(zaiCredits('glm-5.4', { input: 10_000, cached: 10_000, output: 10_000 }, PEAK)).toBeCloseTo(21.7, 10);
+    // a model without a written rate counts as the dearest one, never as free
+    expect(zaiCredits('glm-unknown', { input: 10_000, cached: 10_000, output: 10_000 }, PEAK)).toBeCloseTo(32.6, 10);
     expect(zaiCredits('glm-5.3-flash', { input: 10_000, cached: 10_000, output: 10_000 }, PEAK)).toBeCloseTo(10.86, 10);
     expect(zaiCredits('glm-5.3', { input: 10_000, cached: 0, output: 0 }, OFF_PEAK)).toBeCloseTo(3.45, 10);
     // 작은 호출을 반올림해 0 으로 접지 않는다 — 1000번 쌓이면 그대로 보인다.
@@ -579,7 +588,7 @@ describe('크레딧·창 적산', () => {
   });
 
   test('5h 롤링 · 주 창 · 잔액 칸이 따로 쌓인다', () => {
-    const call = (ago: number, credits: number, bucket: 'plan' | 'balance' = 'plan'): ZaiLedgerRecord => ({ ts: OFF_PEAK - ago, kind: 'call', model: 'glm-5.3', input: 0, cached: 0, output: 0, credits, peak: false, bucket });
+    const call = (ago: number, credits: number, bucket: 'plan' | 'balance' = 'plan'): ZaiLedgerRecord => ({ ts: OFF_PEAK - ago, kind: 'call', model: GLM_MODEL, input: 0, cached: 0, output: 0, credits, peak: false, bucket });
     const h = 3_600_000;
     const w = sumZaiLocalWindows([call(1 * h, 10), call(4 * h, 20), call(6 * h, 40), call(8 * 24 * h, 999), call(2 * h, 5, 'balance')], OFF_PEAK);
     expect(w.fiveHour.used).toBe(30);
@@ -600,8 +609,8 @@ describe('크레딧·창 적산', () => {
       { window: 'weekly', used: 300, limit: 140000, resetAt: OFF_PEAK + 2000, source: 'official' },
     ]);
     const ledger: ZaiLedgerRecord[] = [
-      { ts: OFF_PEAK - 60_000, kind: 'call', model: 'glm-5.3', input: 0, cached: 0, output: 0, credits: 12, peak: false, bucket: 'plan' },
-      { ts: OFF_PEAK - 30_000, kind: 'limit', code: 1310, limitKind: 'plan-limit', window: 'weekly', resetAt: OFF_PEAK + 99_000, model: 'glm-5.3' },
+      { ts: OFF_PEAK - 60_000, kind: 'call', model: GLM_MODEL, input: 0, cached: 0, output: 0, credits: 12, peak: false, bucket: 'plan' },
+      { ts: OFF_PEAK - 30_000, kind: 'limit', code: 1310, limitKind: 'plan-limit', window: 'weekly', resetAt: OFF_PEAK + 99_000, model: GLM_MODEL },
     ];
     const v2 = buildZaiUsageView({ status: 'error', detail: 'http-500' }, ledger, OFF_PEAK);
     expect(v2.windows[0]).toMatchObject({ window: '5h', used: 12, limit: 28000, source: 'estimated', resetAt: OFF_PEAK - 60_000 + 5 * 3_600_000 });
@@ -623,7 +632,7 @@ describe('크레딧·창 적산', () => {
 
   test('원장 — 오래된 줄이 많으면 남길 줄만으로 다시 쓴다', () => {
     const ledgerPath = join(tmp('zai-compact-'), 'l.jsonl');
-    const old: ZaiLedgerRecord = { ts: OFF_PEAK - 30 * 86_400_000, kind: 'call', model: 'glm-5.3', input: 0, cached: 0, output: 0, credits: 1, peak: false, bucket: 'plan' };
+    const old: ZaiLedgerRecord = { ts: OFF_PEAK - 30 * 86_400_000, kind: 'call', model: GLM_MODEL, input: 0, cached: 0, output: 0, credits: 1, peak: false, bucket: 'plan' };
     for (let i = 0; i < 1_000; i++) appendZaiLedger(old, { ledgerPath });
     appendZaiLedger({ ...old, ts: OFF_PEAK - 1000 }, { ledgerPath });
     expect(readZaiLedger({ ledgerPath, now: () => OFF_PEAK }).length).toBe(1);
@@ -631,11 +640,12 @@ describe('크레딧·창 적산', () => {
     expect(readFileSync(ledgerPath, 'utf8').trim().split('\n').length).toBe(1);
   });
 
-  test('model id — 아는 둘만 통과', () => {
+  test('model id — 아는 것만 통과 · 5.3 을 고른 사람은 5.3', () => {
     expect(zaiWireModel('glm-5.3-flash')).toBe('glm-5.3-flash');
-    expect(zaiWireModel('openrouter/z-ai/glm-5.3')).toBe('glm-5.3');
-    expect(zaiWireModel('glm-5.1')).toBe('glm-5.3');
-    expect(zaiWireModel(undefined)).toBe('glm-5.3');
+    expect(zaiWireModel(GLM_OPENROUTER_MODEL)).toBe(GLM_MODEL);
+    expect(zaiWireModel('glm-5.3')).toBe('glm-5.3');
+    expect(zaiWireModel('glm-5.1')).toBe(GLM_MODEL);
+    expect(zaiWireModel(undefined)).toBe(GLM_MODEL);
   });
 });
 

@@ -3,8 +3,8 @@ import { applyDoctorFixes, applySetupBrewTools, staticToolsNeeded, type DoctorFi
 
 const readiness = { platform: 'linux' as const, distro: 'debian' as const, rgOnPath: false, codexOnPath: false, ghOnPath: false, nodeOnPath: true };
 
-test('installer setup installs and verifies all missing Linux tools, without changing normal doctor selection', () => {
-  expect(staticToolsNeeded(readiness)).toEqual(['gh']);
+test('installer setup installs and verifies all missing Linux tools', () => {
+  expect(staticToolsNeeded(readiness)).toEqual(['codex', 'gh']);
   expect(staticToolsNeeded(readiness, true)).toEqual(['rg', 'codex', 'gh']);
   const calls: string[] = [];
   const deps: DoctorFixDeps = {

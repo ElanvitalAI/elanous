@@ -19,6 +19,7 @@ import {
   inspectPushCommand,
   PUSH_HUMAN_BYPASS_ENV,
   seatLabelOf,
+  seatOfRefName,
 } from './push-ownership.js';
 import { runGitWithRetry, type GitRunner } from './retry.js';
 
@@ -519,14 +520,24 @@ function pushPositionals(args: string[]): string[] {
 
 type ResolvedPushTarget = { remoteUrl: string; source: string; branch: string };
 type ResolvedPush = { targets: ResolvedPushTarget[] };
+/** A tag, or a branch that the push takes away: judged by its owner too, only never by a prefix that no seat has. */
+type OtherRef = { what: 'deletion' | 'tag'; branch: string };
+/** What Git says before the push. `others`: tags and deletions. `why`: no answer. */
+type AskedPush = ResolvedPush & { others: OtherRef[]; why?: string };
 
 function resolvePushTargets(args: string[], remote: string, refspecs: readonly string[] = [], pushOptions: readonly string[] = []): ResolvedPush | undefined {
+  const { targets } = askPushTargets(args, remote, refspecs, pushOptions);
+  return targets.length > 0 ? { targets } : undefined;
+}
+
+function askPushTargets(args: string[], remote: string, refspecs: readonly string[], pushOptions: readonly string[]): AskedPush {
   const prefix = globalOptionPrefix(args);
   const dryRun = spawnSync('git', [...prefix, 'push', ...pushOptions, '--dry-run', '--porcelain', '--no-verify', remote, ...refspecs], {
     // Keep cwd at the caller's original directory so every relative -C is applied exactly once by Git.
     cwd: process.cwd(), encoding: 'utf8', timeout: 15_000, maxBuffer: 8 * 1024 * 1024,
   });
-  if (dryRun.error) return undefined;
+  const unknown = (why: string): AskedPush => ({ targets: [], others: [], why });
+  if (dryRun.error) return unknown((dryRun.error as NodeJS.ErrnoException).code === 'ETIMEDOUT' ? 'Git gave no answer in time' : `Git could not be asked: ${dryRun.error.message}`);
 
   const targets: ResolvedPushTarget[] = [];
   const lines = [...dryRun.stdout.split(/\r?\n/), ...dryRun.stderr.split(/\r?\n/)];
@@ -534,16 +545,53 @@ function resolvePushTargets(args: string[], remote: string, refspecs: readonly s
     const header = /^To\s+(.+)$/.exec(line);
     return header ? [header[1]!.trim()] : [];
   }))];
-  if (reportedUrls.length !== 1) return undefined;
+  // Git's own last line says why, without a login that may stand in an address.
+  if (reportedUrls.length > 1) return unknown('Git named more than one address');
+  if (reportedUrls.length === 0) return unknown(dryRun.stderr.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).at(-1)?.replace(/\/\/[^/@\s]+@/gu, '//') ?? 'Git named none');
   const remoteUrl = reportedUrls[0]!;
+  const others: OtherRef[] = [];
+  let otherRefs = false;
   for (const line of lines) {
     const match = /^[ *+=!\-]\s+(\S+):(\S+)(?:\s|$)/.exec(line);
     const source = match?.[1];
     const destination = match?.[2];
     if (remoteUrl && source && destination?.startsWith('refs/heads/')) targets.push({ remoteUrl, source, branch: destination.slice('refs/heads/'.length) });
+    else {
+      const gone = /^[-!]\s+:(refs\/\S+)/.exec(line)?.[1], ref = gone ?? (source ? destination : undefined);
+      if (!ref?.startsWith('refs/')) continue;
+      otherRefs = true;
+      const other = otherRef(ref, gone !== undefined);
+      if (other) others.push(other);
+    }
   }
   const unique = [...new Map(targets.map((target) => [`${target.remoteUrl}\0${target.source}\0${target.branch}`, target])).values()];
-  return unique.length > 0 ? { targets: unique } : undefined;
+  return { targets: unique, others, ...(unique.length || otherRefs ? {} : { why: 'Git named none' }) };
+}
+
+function otherRef(ref: string, gone: boolean): OtherRef | undefined {
+  if (ref.startsWith('refs/tags/')) return { what: 'tag', branch: ref.slice('refs/tags/'.length) };
+  return gone ? { what: 'deletion', branch: ref.replace(/^refs\/heads\//u, '') } : undefined;
+}
+
+/** The branches the caller named in the command itself: they count when Git gives no answer. undefined = one of them is not certain. */
+function namedPushTargets(args: string[], refspecs: readonly string[], options: readonly string[], at: { remoteUrl: string; currentBranch: string; mapped: boolean }): AskedPush | undefined {
+  if (!refspecs.length || options.some((option) => ['--mirror', '--all', '--prune'].includes(option))) return undefined;
+  const deletes = options.some((option) => option === '--delete' || option === '-d');
+  const targets: ResolvedPushTarget[] = [], others: OtherRef[] = [];
+  for (const spec of refspecs.map((value) => value.replace(/^\+/u, ''))) {
+    const cut = spec.indexOf(':'), source = cut < 0 ? spec : spec.slice(0, cut);
+    let to = cut < 0 ? spec : spec.slice(cut + 1);
+    if (!to || /[*^\s]/u.test(spec)) return undefined;
+    if (deletes || !source) { const other = otherRef(to, true); if (other) others.push(other); continue; }
+    if (cut < 0) {
+      if (at.mapped) return undefined; // remote.<name>.push may send it elsewhere
+      if (to === 'HEAD' || to === '@') { if (!at.currentBranch) return undefined; to = `refs/heads/${at.currentBranch}`; }
+      else if (!to.startsWith('refs/') && !runGitQuery(args, ['rev-parse', '--verify', '--quiet', `refs/heads/${to}`], process.env)?.trim()) return undefined;
+    } else if (to === 'HEAD') return undefined;
+    if (to.startsWith('refs/') && !to.startsWith('refs/heads/')) { const other = otherRef(to, false); if (other) others.push(other); continue; }
+    targets.push({ remoteUrl: at.remoteUrl, source, branch: to.replace(/^refs\/heads\//u, '') });
+  }
+  return { targets, others };
 }
 
 function githubRepository(remoteUrl: string): string | undefined {
@@ -670,7 +718,8 @@ function guardPushOwnership(args: string[]): PushOwnershipDecision {
     pendingUncertain: { seat, reason, forceOwner },
   });
   const supplied = pushPositionals(gitArgs);
-  const explicitRemote = supplied.length > 0 && !supplied[0]!.includes(':') ? supplied[0] : undefined;
+  const isAddress = (value: string) => value.includes('://') || /^[^/:]+@[^:]+:/u.test(value) || githubRepository(value) !== undefined;
+  const explicitRemote = supplied.length > 0 && (!supplied[0]!.includes(':') || isAddress(supplied[0]!)) ? supplied[0] : undefined;
   const hasRemote = explicitRemote !== undefined;
   const refspecs = hasRemote ? supplied.slice(1) : supplied;
   if (parsedArgs.guardOptions.includes('--repo') || parsedArgs.guardOptions.includes('--exec')) return passUncertain('push option changes repository or receive-pack executable');
@@ -678,40 +727,94 @@ function guardPushOwnership(args: string[]): PushOwnershipDecision {
 
   const prefix = globalOptionPrefix(args);
   const branchResult = spawnSync('git', [...prefix, 'symbolic-ref', '--quiet', '--short', 'HEAD'], { cwd: process.cwd(), encoding: 'utf8', timeout: 10_000 });
-  if (branchResult.status !== 0 || branchResult.error) return passUncertain('current branch is not available');
-  const currentBranch = branchResult.stdout.trim();
+  // No current branch (a detached checkout) says nothing about where the push goes: Git and the command still do.
+  const currentBranch = branchResult.status === 0 && !branchResult.error ? branchResult.stdout.trim() : '';
   const config = (key: string) => spawnSync('git', [...prefix, 'config', '--get', key], { cwd: process.cwd(), encoding: 'utf8', timeout: 10_000 });
   const defaultRemote = [
-    `branch.${currentBranch}.pushRemote`, 'remote.pushDefault', `branch.${currentBranch}.remote`,
+    ...(currentBranch ? [`branch.${currentBranch}.pushRemote`] : []), 'remote.pushDefault', ...(currentBranch ? [`branch.${currentBranch}.remote`] : []),
   ].map(config).find((result) => result.status === 0 && result.stdout.trim())?.stdout.trim() ?? 'origin';
-  if (hasRemote && explicitRemote !== defaultRemote) return passUncertain(`remote ${explicitRemote} is not the configured default remote ${defaultRemote}`);
-  const urls = spawnSync('git', [...prefix, 'remote', 'get-url', '--push', '--all', defaultRemote], { cwd: process.cwd(), encoding: 'utf8', timeout: 10_000 });
-  if (urls.status !== 0 || urls.error) return passUncertain(`default remote ${defaultRemote} could not be resolved`);
-  const pushUrls = urls.stdout.split(/\r?\n/).map((url) => url.trim()).filter(Boolean);
-  if (pushUrls.length !== 1) return passUncertain(`default remote ${defaultRemote} has ${pushUrls.length} push destinations`);
-  if (!githubRepository(pushUrls[0]!)) return passUncertain('default remote is not a GitHub repository');
-  const resolved = resolvePushTargets(args, defaultRemote, refspecs, parsedArgs.guardOptions);
-  if (!resolved || resolved.targets.length === 0) return passUncertain('Git did not report any push destination');
+  const remote = explicitRemote ?? defaultRemote;
+  const urls = spawnSync('git', [...prefix, 'remote', 'get-url', '--push', '--all', remote], { cwd: process.cwd(), encoding: 'utf8', timeout: 10_000 });
+  const resolvedUrls = urls.status === 0 && !urls.error;
+  const called = remote === defaultRemote ? `default remote ${remote}` : 'the named remote'; // an address may hold a login
+  if (!resolvedUrls && !isAddress(remote)) return passUncertain(`${called} could not be resolved`);
+  const pushUrls = resolvedUrls ? urls.stdout.split(/\r?\n/).map((url) => url.trim()).filter(Boolean) : [remote];
+  if (pushUrls.length !== 1) return passUncertain(`${called} has ${pushUrls.length} push destinations`);
+  if (!githubRepository(pushUrls[0]!)) return passUncertain(`${remote === defaultRemote ? 'default remote' : called} is not a GitHub repository`);
+  const asked = askPushTargets(args, remote, refspecs, parsedArgs.guardOptions);
+  const resolved = asked.why === undefined ? asked : namedPushTargets(args, refspecs, parsedArgs.guardOptions,
+    { remoteUrl: pushUrls[0]!, currentBranch, mapped: config(`remote.${remote}.push`).stdout.trim() !== '' });
+  if (!resolved) {
+    if (parsedArgs.dryRun) return passUncertain('Git did not report any push destination');
+    // Nobody can say whose branch this is: it was let through once onto another seat's branch (12-28). --force-owner needs a named branch too.
+    const auditFailure = appendPushOwnerLedger({ seat: seat ?? null, verdict: 'unknown-destination-refused', reason: asked.why, ...(forceOwner ? { forceOwnerRequested: true } : {}) });
+    return { args: gitArgs, blocked: true, notice: `push refused: it is not known which branch this push goes to (${asked.why}). Name the branch and push again: eln git push ${isAddress(remote) ? '<remote>' : remote} HEAD:refs/heads/<branch>${auditFailure ? ` · audit write failed: ${auditFailure}` : ''}` };
+  }
+  if (resolved.targets.length + resolved.others.length === 0) return passUncertain('the push names no branch or tag to update');
   const repository = githubRepository(pushUrls[0]!);
   if (!repository || resolved.targets.some((target) => githubRepository(target.remoteUrl)?.toLowerCase() !== repository.toLowerCase())) {
     return passUncertain('push destinations do not match the configured GitHub remote');
   }
 
   const found: OwnedPushPr[] = [];
+  const judge = (noAnswer?: string): PushOwnershipDecision => {
+    const uniquePrs = [...new Map(found.map((row) => [`${row.repository}#${row.pr.number}`, row])).values()];
+    // SEAT-FOREIGN-PR-PUSH-GUARD (OP #134088): 가지 접두어·PR 작성 자리 ↔ 호출 자리 대조 —
+    // 남의 PR 가지/가지 접두어는 경고가 아니라 **거부**다. 주인 위임(delegates:<호출자리>)
+    // 라벨과 `--force-owner` 만 명시적 우회다(감사 행과 함께).
+    const refusals: { branch: string; ownerSeat: string | undefined; reason: string; what?: OtherRef['what'] }[] = [];
+    for (const target of [...resolved.targets, ...resolved.others]) {
+      const what = 'what' in target ? target.what : undefined;
+      const onBranch = what === 'tag' ? [] : uniquePrs.filter(({ pr }) => pr.headRefName === target.branch);
+      const ownerSeats = [...new Set(onBranch.map(({ pr }) => prSeat(pr)).filter((value): value is string => value !== undefined))];
+      const delegatedTo = onBranch.flatMap(({ pr }) => delegatedSeatsOf(pr.labels));
+      const labelled = ownerSeats.length === 1 ? ownerSeats[0] : undefined, ownerSeat = labelled ?? seatOfRefName(target.branch);
+      const decision = decidePushSeatOwnership({ callingSeat: seat, branch: target.branch, ownerSeat: labelled, delegatedTo });
+      // A prefix that no seat has (`fix/…`) refuses only where it always did: a branch update to the usual remote, judged with GitHub's answer.
+      const usual = !what && !noAnswer && currentBranch !== '' && remote === defaultRemote;
+      if (decision.kind === 'refuse' && (usual || ownerSeat)) refusals.push({ branch: target.branch, ownerSeat, reason: decision.reason, ...(what ? { what } : {}) });
+    }
+    if (refusals.length > 0) {
+      const primary = refusals[0]!;
+      const row = { seat: seat ?? null, verdict: forceOwner ? 'foreign-owner-forced' : 'foreign-owner-refused',
+        PR: uniquePrs.map(({ repository: prRepository, pr }) => ({ repository: prRepository, number: pr.number, branch: pr.headRefName ?? null, seat: prSeat(pr) ?? null })),
+        targets: [...resolved.targets, ...resolved.others].map(({ branch }) => ({ repository, branch })),
+        reason: refusals.map((refusal) => refusal.reason).join('; '),
+        ...(parsedArgs.unsupportedOption ? { unsupportedOption: parsedArgs.unsupportedOption } : {}),
+        ...(forceOwner ? { forceOwnerRequested: true } : {}) };
+      const auditFailure = appendPushOwnerLedger(row);
+      if (forceOwner) {
+        if (auditFailure) return { args: gitArgs, blocked: true, notice: auditFailure };
+        return { args: gitArgs, notice: `push owner guard: --force-owner override recorded (${refusals.map((refusal) => refusal.reason).join('; ')})` };
+      }
+      return { args: gitArgs, blocked: true, notice: `${foreignPushRefusal({ callingSeat: seat, branch: primary.branch, ownerSeat: primary.ownerSeat, what: primary.what })} · ${refusals.map((refusal) => refusal.reason).join('; ')}${auditFailure ? ` · audit write failed: ${auditFailure}` : ''}` };
+    }
+    if (noAnswer) return passUncertain(noAnswer);
+    if (forceOwner) {
+      const auditFailure = appendPushOwnerLedger({
+        seat: seat ?? null, verdict: 'force-owner', PR: uniquePrs.map(({ repository: prRepository, pr }) => ({ repository: prRepository, number: pr.number })),
+        targets: resolved.targets.map(({ branch }) => ({ repository, branch })), reason: '--force-owner',
+      });
+      return auditFailure ? { args: gitArgs, blocked: true, notice: auditFailure } : { args: gitArgs };
+    }
+    if (uniquePrs.some(({ pr }) => !seat || !prSeat(pr))) return passUncertain('open PR or caller seat ownership is unknown');
+    return { args: gitArgs };
+  };
+  // Without GitHub the names still speak: our own branch goes, a branch named after another seat does not.
   const repositoryResult = spawnSync('gh', ['api', `repos/${repository}`], { cwd, encoding: 'utf8', timeout: 10_000, maxBuffer: 8 * 1024 * 1024 });
-  if (repositoryResult.status !== 0 || repositoryResult.error) return passUncertain(`GitHub repository metadata unavailable for ${repository}`);
+  if (repositoryResult.status !== 0 || repositoryResult.error) return judge(`GitHub repository metadata unavailable for ${repository}`);
   let parentRepository: string | undefined;
   try {
     const metadata = JSON.parse(repositoryResult.stdout) as { parent?: { full_name?: unknown } };
     const parent = metadata.parent?.full_name;
     if (typeof parent === 'string' && parent && parent !== repository) parentRepository = parent;
-  } catch { return passUncertain(`GitHub repository metadata unreadable for ${repository}`); }
+  } catch { return judge(`GitHub repository metadata unreadable for ${repository}`); }
   const headOwner = repository.split('/')[0]!;
-  for (const target of resolved.targets) for (const baseRepository of [...new Set([...(parentRepository ? [parentRepository] : []), repository])]) {
+  for (const target of [...resolved.targets, ...resolved.others.filter((other) => other.what === 'deletion')]) for (const baseRepository of [...new Set([...(parentRepository ? [parentRepository] : []), repository])]) {
     const response = spawnSync('gh', ['api', '--method', 'GET', `repos/${baseRepository}/pulls`, '-f', 'state=open', '-f', `head=${headOwner}:${target.branch}`, '-f', 'per_page=100'], {
       cwd, encoding: 'utf8', timeout: 10_000, maxBuffer: 8 * 1024 * 1024,
     });
-    if (response.status !== 0 || response.error) return passUncertain(`open PR lookup failed for ${baseRepository} ${target.branch}`);
+    if (response.status !== 0 || response.error) return judge(`open PR lookup failed for ${baseRepository} ${target.branch}`);
     try {
       const parsed: unknown = JSON.parse(response.stdout);
       if (!Array.isArray(parsed)) throw new Error('expected PR list');
@@ -724,7 +827,7 @@ function guardPushOwnership(args: string[]): PushOwnershipDecision {
         const labels = Array.isArray(row.labels) ? row.labels.filter((label): label is { name?: string } => label !== null && typeof label === 'object') : [];
         if (typeof row.number !== 'number' || head?.ref !== target.branch
           || typeof owner?.login !== 'string' || owner.login.toLowerCase() !== headOwner.toLowerCase()) continue;
-        if (typeof headRepo?.full_name !== 'string' || !headRepo.full_name) return passUncertain(`open PR head repository unavailable for ${baseRepository} ${target.branch}`);
+        if (typeof headRepo?.full_name !== 'string' || !headRepo.full_name) return judge(`open PR head repository unavailable for ${baseRepository} ${target.branch}`);
         if (headRepo.full_name.toLowerCase() !== repository.toLowerCase()) continue;
         found.push({ repository: baseRepository, pr: {
           number: row.number, headRefName: target.branch, headRepositoryOwner: { login: headOwner },
@@ -732,45 +835,9 @@ function guardPushOwnership(args: string[]): PushOwnershipDecision {
           body: typeof row.body === 'string' ? row.body : '', labels,
         } });
       }
-    } catch { return passUncertain(`open PR lookup unreadable for ${baseRepository} ${target.branch}`); }
+    } catch { return judge(`open PR lookup unreadable for ${baseRepository} ${target.branch}`); }
   }
-  const uniquePrs = [...new Map(found.map((row) => [`${row.repository}#${row.pr.number}`, row])).values()];
-  // SEAT-FOREIGN-PR-PUSH-GUARD (OP #134088): 가지 접두어·PR 작성 자리 ↔ 호출 자리 대조 —
-  // 남의 PR 가지/가지 접두어는 경고가 아니라 **거부**다. 주인 위임(delegates:<호출자리>)
-  // 라벨과 `--force-owner` 만 명시적 우회다(감사 행과 함께).
-  const refusals: { branch: string; ownerSeat: string | undefined; reason: string }[] = [];
-  for (const target of resolved.targets) {
-    const onBranch = uniquePrs.filter(({ pr }) => pr.headRefName === target.branch);
-    const ownerSeats = [...new Set(onBranch.map(({ pr }) => prSeat(pr)).filter((value): value is string => value !== undefined))];
-    const delegatedTo = onBranch.flatMap(({ pr }) => delegatedSeatsOf(pr.labels));
-    const decision = decidePushSeatOwnership({ callingSeat: seat, branch: target.branch,
-      ownerSeat: ownerSeats.length === 1 ? ownerSeats[0] : undefined, delegatedTo });
-    if (decision.kind === 'refuse') refusals.push({ branch: target.branch, ownerSeat: ownerSeats.length === 1 ? ownerSeats[0] : undefined, reason: decision.reason });
-  }
-  if (refusals.length > 0) {
-    const primary = refusals[0]!;
-    const row = { seat: seat ?? null, verdict: forceOwner ? 'foreign-owner-forced' : 'foreign-owner-refused',
-      PR: uniquePrs.map(({ repository: prRepository, pr }) => ({ repository: prRepository, number: pr.number, branch: pr.headRefName ?? null, seat: prSeat(pr) ?? null })),
-      targets: resolved.targets.map(({ branch }) => ({ repository, branch })),
-      reason: refusals.map((refusal) => refusal.reason).join('; '),
-      ...(parsedArgs.unsupportedOption ? { unsupportedOption: parsedArgs.unsupportedOption } : {}),
-      ...(forceOwner ? { forceOwnerRequested: true } : {}) };
-    const auditFailure = appendPushOwnerLedger(row);
-    if (forceOwner) {
-      if (auditFailure) return { args: gitArgs, blocked: true, notice: auditFailure };
-      return { args: gitArgs, notice: `push owner guard: --force-owner override recorded (${refusals.map((refusal) => refusal.reason).join('; ')})` };
-    }
-    return { args: gitArgs, blocked: true, notice: `${foreignPushRefusal({ callingSeat: seat, branch: primary.branch, ownerSeat: primary.ownerSeat })} · ${refusals.map((refusal) => refusal.reason).join('; ')}${auditFailure ? ` · audit write failed: ${auditFailure}` : ''}` };
-  }
-  if (forceOwner) {
-    const auditFailure = appendPushOwnerLedger({
-      seat: seat ?? null, verdict: 'force-owner', PR: uniquePrs.map(({ repository: prRepository, pr }) => ({ repository: prRepository, number: pr.number })),
-      targets: resolved.targets.map(({ branch }) => ({ repository, branch })), reason: '--force-owner',
-    });
-    return auditFailure ? { args: gitArgs, blocked: true, notice: auditFailure } : { args: gitArgs };
-  }
-  if (uniquePrs.some(({ pr }) => !seat || !prSeat(pr))) return passUncertain('open PR or caller seat ownership is unknown');
-  return { args: gitArgs };
+  return judge();
 }
 
 /** Execute git through the git-fs retry gateway and append a pipe-visible outcome.

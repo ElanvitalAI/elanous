@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/FLEET-GRAPH-EVENTS": {
+      "expect": "green",
+      "greenSince": "FLEET-GRAPH-EVENTS",
+      "reason": "Spot reclaim, quota limit, install, host disconnect, and human stop enter the goal graph and wake their designated nodes."
+    },
+    "land/FLEET-GRAPH-EVENTS-OLD-BODY": {
+      "expect": "green",
+      "greenSince": "FLEET-GRAPH-EVENTS",
+      "reason": "A goal is not given to another body before the old body is confirmed stopped."
+    },
+    "land/FLEET-GRAPH-EVENTS-HUMAN-STOP": {
+      "expect": "green",
+      "greenSince": "FLEET-GRAPH-EVENTS",
+      "reason": "A goal stopped by a human is harvested, cleaned up, and never launched again."
+    },
+    "land/FLEET-GRAPH-EVENTS-TWICE": {
+      "expect": "green",
+      "greenSince": "FLEET-GRAPH-EVENTS",
+      "reason": "The same fleet event arriving twice acts only once."
+    }
+  }
+}

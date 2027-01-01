@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62442-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Both preflight and full hostname metric compatibility contracts execute."
+    }
+  }
+}

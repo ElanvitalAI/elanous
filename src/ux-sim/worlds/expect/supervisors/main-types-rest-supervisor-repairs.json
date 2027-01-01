@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-TYPES-REST-SUPERVISOR-REPAIRS": {
+      "expect": "green",
+      "reason": "The four tracked supervisor scene files compile with zero diagnostics and no suppressions, and prior proof behavior remains green.",
+      "greenSince": "2026-12-30",
+      "productFiles": [
+        "apps/pwa/src/components/terminal/TerminalPanel.tsx",
+        "apps/pwa/src/components/terminal/TerminalView.tsx"
+      ]
+    }
+  }
+}

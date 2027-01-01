@@ -45,6 +45,11 @@
       "expect": "green",
       "greenSince": "2026-12-23",
       "reason": "With hosts on three versions, a goal that names the oldest version it needs runs on that one and on later ones, and waits on an older one and on a host whose version cannot be read. The host answers are synthetic."
+    },
+    "supervisors/GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-REVIVED-GOAL": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "A revived goal waits on a server whose build is older than the fix it was revived for, and the goal behind it is placed. Without a named fix only the build HQ installed last will do. A fix that no installed build holds is refused. The host answers are synthetic."
     }
   }
 }

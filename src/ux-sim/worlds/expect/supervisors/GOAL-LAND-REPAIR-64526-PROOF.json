@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64526-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-64526",
+      "reason": "PR #64526 physical line retention runs alongside main's NodeJS.ProcessEnv spawn assertion."
+    }
+  }
+}

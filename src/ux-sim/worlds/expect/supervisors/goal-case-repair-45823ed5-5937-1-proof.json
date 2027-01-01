@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-45823ED5-5937-1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "GOAL-CASE-REPAIR-45823ED5-5937-1-PROOF: failed remote head-move reports exit code or unavailable rc with reason and output tail."
+    }
+  }
+}

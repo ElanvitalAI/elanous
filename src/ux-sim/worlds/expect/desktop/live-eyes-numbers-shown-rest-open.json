@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-NUMBERS-SHOWN-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "LIVE-EYES-NUMBERS-SHOWN-REST-OPEN: normalizes numbers to digits before job start, replaces corrected numbers everywhere in the job, and keeps phone numbers and codes silent."
+    }
+  }
+}

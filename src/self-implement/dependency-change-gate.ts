@@ -31,9 +31,15 @@ type CommandResult = {
 type Run = (command: string, args: readonly string[], options: { cwd: string; timeout: number }) => CommandResult;
 
 const TIMEOUT_MS = 300_000;
-const defaultRun: Run = (command, args, options) => spawnSync(command, [...args], {
-  ...options, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024,
-});
+const defaultRun: Run = (command, args, options) => {
+  const env = { ...process.env };
+  if (command === 'bun' && args[0] === 'bin/elanous.mjs' && args[1] === '--test' && args[2] === 'nexus' && args[3] === 'build') {
+    delete env.ELANOUS_CAPSULE_PROD_DISPATCH;
+  }
+  return spawnSync(command, [...args], {
+    ...options, env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024,
+  });
+};
 
 /** A file of the PWA app itself (its manifest is a dependency trigger of its own). */
 export function isPwaAppSource(file: string): boolean {

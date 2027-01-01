@@ -7,7 +7,7 @@ import type { DoorFactory } from './doors.js';
 // Only transport is synthetic: every observation walks the shipped Guardian graph from its entry.
 // Observations and the single treatment are retained in the chaos ledger; failed convergence remains a Guardian gap.
 export const spotOscillationDoor: DoorFactory = async (root, inject, t0) => {
-  const mode = String(inject.case ?? 'scheduled');
+  const mode = inject.history !== undefined ? 'history' : String(inject.case ?? 'scheduled');
   if (!['scheduled', 'duplicate', 'stale', 'history'].includes(mode)) throw Error('Unknown spot oscillation case');
   const history = Array.isArray(inject.history) && inject.history.every((value): value is number => value === 0 || value === 1) ? inject.history : null;
   const oscillating = mode === 'history' && history !== null && history.length >= 5 && history.every((value, index) => index === 0 || value !== history[index - 1]);

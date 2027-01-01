@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-60379-C2": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Git preserves both sets of ignore decisions and the PWA source retains its tests and has a matching work-item review."
+    }
+  }
+}

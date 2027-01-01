@@ -108,7 +108,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const reverted = stalled.memory.readState();
     ctx.recorder.event('judge.revert', { signed: final.signed[id], fp: final.signedFp?.[id], veto: reverted.vetoFp?.[id], writes: stalled.writes.length });
     if (!fp || takeover.signed[id] !== completedAt || final.signed[id] !== completedAt || final.signedFp?.[id] !== fp ||
-        !reverted.reversed[id] || reverted.vetoFp?.[id] !== fp || stalled.writes.length !== 1 ||
+        !reverted.reversed[id] || reverted.vetoFp?.[id] !== 'undo:["#43000@000000000000 43000-000000000000-sim focused 1/0",""]' || stalled.writes.length !== 1 ||
         !stalled.memory.lessons().some(l => l.cell === id))
       return simWorldFailure('Late tick lost the replacement signature or missed its revert. ' + JSON.stringify({ signed: final.signed, reversed: reverted.reversed, writes: stalled.writes }));
     return { ok: true };

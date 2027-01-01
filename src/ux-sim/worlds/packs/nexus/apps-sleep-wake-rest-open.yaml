@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: APPS-SLEEP-WAKE-REST-OPEN
+    module: src/ux-sim/sim-world/nexus/apps-sleep-wake-rest-open.ts

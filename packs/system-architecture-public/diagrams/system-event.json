@@ -1,0 +1,43 @@
+{
+  "title": "전체 시스템: 주문과 이벤트",
+  "card": "system-design-failure-rollout-01",
+  "nodes": [
+    {
+      "id": "SVC-order",
+      "name": "주문 서비스",
+      "runs": "native"
+    },
+    {
+      "id": "SVC-db",
+      "name": "주문과 이벤트 기록",
+      "runs": "native"
+    },
+    {
+      "id": "SVC-relay",
+      "name": "이벤트 전달",
+      "runs": "native"
+    },
+    {
+      "id": "SVC-worker",
+      "name": "후속 작업",
+      "runs": "native"
+    }
+  ],
+  "edges": [
+    {
+      "from": "SVC-order",
+      "to": "SVC-db",
+      "label": "함께 기록"
+    },
+    {
+      "from": "SVC-db",
+      "to": "SVC-relay",
+      "label": "전달할 이벤트"
+    },
+    {
+      "from": "SVC-relay",
+      "to": "SVC-worker",
+      "label": "재시도 가능 전달"
+    }
+  ]
+}

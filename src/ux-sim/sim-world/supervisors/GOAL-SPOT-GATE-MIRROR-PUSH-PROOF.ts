@@ -19,7 +19,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const [none, empty, seeded] = r.hosts;
       const gateMirrorLine = readFileSync(readinessContractPath(), 'utf8').split('\n').find(line => line.trimStart().startsWith('gate_mirror:')) ?? '';
       const want: [string, boolean][] = [
-        [`gate_mirror exposes the seeding remedy: ${gateMirrorLine}`, gateMirrorLine.includes('Seed the mirror') && gateMirrorLine.includes('rc=128')],
+        [`gate_mirror exposes the seeding remedy: ${gateMirrorLine}`, gateMirrorLine.includes('Send HQ main and restore receive permissions') && gateMirrorLine.includes('owner: HEAL')],
         [`B-SHARD requires gate_mirror: ${r.bundleShard.join(',')}`, r.bundleShard.includes('gate_mirror')],
         [`B-PREGATE requires gate_mirror: ${r.bundleGate.join(',')}`, r.bundleGate.includes('gate_mirror')],
         [`no mirror: probe fails and every gate lane is held: ${none!.probe}`, none!.probe === false && GATE_LANES.every(l => !!none!.lanes[l]?.includes('gate_mirror'))],

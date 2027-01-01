@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SILENT-TURN-CLOCKS
+    module: src/ux-sim/sim-world/supervisors/SILENT-TURN-CLOCKS.ts

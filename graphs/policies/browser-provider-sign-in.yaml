@@ -1,0 +1,45 @@
+# «Google로 계속» and its like, pressed by the app when the person chose «최대» in Settings › Browser › «자동화».
+# The order the person can change there; «mail» is the sign-up with a mail address and a new password.
+order: [google, naver, kakao, mail]
+# One provider gets this long, then the next one is tried.
+run_ms: 45000
+look_ms: 400
+# Looks at the site after the provider sent the tab back, before it counts as not taken.
+back_looks: 12
+providers:
+  google:
+    name: { en: Google, ko: Google }
+    words: [google, 구글]
+    hosts: [accounts.google.com]
+    # A page below this is Google's own small sign-in: it only ever gives name, mail address and picture.
+    basic_paths: [/gsi/]
+    button_frame: https://accounts.google.com/gsi/button
+    # What a site may ask for in the address. Anything else, or nothing readable: the person decides.
+    scopes: [openid, email, profile, 'https://www.googleapis.com/auth/userinfo.email', 'https://www.googleapis.com/auth/userinfo.profile']
+    needs_scope: true
+  naver:
+    name: { en: Naver, ko: 네이버 }
+    words: [naver, 네이버]
+    hosts: [nid.naver.com]
+    basic_paths: []
+    scopes: []
+    needs_scope: false
+  kakao:
+    name: { en: Kakao, ko: 카카오 }
+    words: [kakao, 카카오]
+    hosts: [kauth.kakao.com, accounts.kakao.com]
+    basic_paths: []
+    scopes: [openid, account_email, profile_nickname, profile_image]
+    needs_scope: false
+# A button counts only with one of these beside the provider's name, and only when it is this short.
+start_words: [계속, 로그인, 시작, 가입, continue, sign in, sign up, log in, login, signin, signup]
+start_chars: 40
+approve_buttons: [계속, 동의하고 계속하기, 동의하기, 동의, 허용, Continue, Agree and continue, Agree, Allow]
+# Where one of these stands on the provider's page, more than name, mail address and picture is asked for.
+more_words: [전화번호, 휴대전화, 휴대폰, 연락처, 생일, 생년월일, 출생, 성별, 연령, 나이, 배송지, 친구, 메시지, 채널 추가, 캘린더, 드라이브, 메일 읽기, 메일을 읽, 이메일을 읽, 이메일 읽기, phone number, birthday, date of birth, gender, age range, contacts, calendar, drive files, read your email, send email, view your email messages, friends]
+# A button of exactly this name on the site: the person is not signed in there.
+signed_out_buttons: [로그인, 로그인하기, sign in, log in, login]
+# The provider does not let a browser like this one in. Nothing is disguised: the next way is tried.
+refused_words: [안전하지 않을 수 있습니다, 로그인할 수 없음, may not be secure, "couldn't sign you in", disallowed_useragent, access blocked, 액세스 차단]
+# A second step, a robot check, a new device: the person's own.
+check_words: [2단계 인증, 2차 인증, 본인 확인, 본인인지 확인, 본인 인증, 새로운 기기, 새로운 환경, 자동입력 방지, 로봇이 아닙니다, 2-step verification, two-factor, "verify it's you", new device, not a robot]

@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-STUCK-FRESH-PREPARATION": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Partial evidence: existing fresh-host preparation and relay diagnostic scenes pass; real relay and lease side effects remain unmeasured.",
+      "productFiles": [
+        "src/res-graphs/spot-workers.ts"
+      ]
+    }
+  }
+}

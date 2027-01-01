@@ -114,7 +114,8 @@ wake:
   registered_as: release-rocket-agent
   trigger:
     condition:
-      predicate: {"kind":"state-changed","parts":[{"file":"{stateRoot}/release-graph/last-tick.json"}]}
+      # RELEASE-AGENT-WOKEN-BY-CHANGE: runs-changed.json is written by the executor tick only when its runs differ (last-tick.json moves at every tick).
+      predicate: {"kind":"state-changed","parts":[{"file":"{stateRoot}/release-graph/runs-changed.json"}]}
       cooldown_min: 2
       max_wait_min: 10   # RELEASE-ROCKET-TICK-WATCHDOG: a stalled tick never changes last-tick.json — wake on the clock to notice (was 30)
       on_max_wait: fire

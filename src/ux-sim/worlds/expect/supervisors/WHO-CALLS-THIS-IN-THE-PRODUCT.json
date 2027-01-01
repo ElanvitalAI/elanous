@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WHO-CALLS-THIS-IN-THE-PRODUCT": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "A cell is not signed while a product file of its own landing is reached by tests and scenes only; a missing or old list changes nothing."
+    }
+  }
+}

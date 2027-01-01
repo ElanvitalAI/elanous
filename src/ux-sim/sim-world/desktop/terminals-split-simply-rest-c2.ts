@@ -1,5 +1,5 @@
 // The desktop host measures a fake device; its real controls, resize listener and layout place the cells.
-import { renderPwa } from './overview-render.js';
+import { renderPwa, desktopButton } from './overview-render.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -15,11 +15,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         if (!button) throw new Error(`Missing control: ${selector}`);
         await page.act(() => button.click());
       };
-      const terminal = [...page.doc.querySelectorAll('button')].find((b) => b.textContent === 'Terminal');
+      const terminal = desktopButton(page.doc as never, 'Terminal');
       if (!terminal) throw new Error('Missing Terminal button');
       await page.act(() => terminal.click());
       for (let i = 0; i < 4; i++) {
-        const split = [...page.doc.querySelectorAll('button')].find((b) => b.textContent === 'Split');
+        const split = desktopButton(page.doc as never, 'Split');
         if (!split) throw new Error('Missing Split button');
         await page.act(() => split.click());
       }

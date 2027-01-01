@@ -51,21 +51,67 @@ export interface RecordedAppApiCall {
   readonly role: string;
   readonly status: number;
   readonly response: unknown;
+  readonly kind?: 'injection';
 }
 
 export interface AppApiCallMismatch {
   /** Ordinal locators deliberately exclude caller-controlled route names and response values. */
   readonly path: string;
-  readonly reason: 'route' | 'method' | 'status' | 'response-type' | 'missing-field';
+  readonly reason: 'route' | 'method' | 'status' | 'response-type' | 'missing-field' | 'route-removed' | 'field-removed' | 'field-type-changed' | 'field-optional' | 'execution-mode-changed';
+}
+
+export interface AppApiBreakingChange {
+  readonly path: string;
+  readonly reason: 'route-removed' | 'field-removed' | 'field-type-changed' | 'field-optional' | 'execution-mode-changed';
+}
+
+/** Compare declared action output fields; diagnostics do not expose manifest values. */
+export function compareAppApiVersions(previous: AppManifest, current: AppManifest): AppApiBreakingChange[] {
+  const oldActions = record(previous.actions ?? {});
+  const newActions = record(current.actions ?? {});
+  const changes: AppApiBreakingChange[] = [];
+  const oldRpc = record(previous.rpc ?? {});
+  const newRpc = record(current.rpc ?? {});
+  Object.keys(oldRpc).sort().forEach((name, index) => {
+    if (!Object.hasOwn(newRpc, name)) changes.push({ path: `/rpc/@entry:${index}`, reason: 'route-removed' });
+  });
+  Object.keys(oldActions).sort().forEach((name, actionIndex) => {
+    if (!Object.hasOwn(newActions, name)) {
+      changes.push({ path: `/actions/@entry:${actionIndex}`, reason: 'route-removed' });
+      return;
+    }
+    const oldAction = record(oldActions[name]);
+    const newAction = record(newActions[name]);
+    if ((oldAction.async === true) !== (newAction.async === true)) {
+      changes.push({ path: `/actions/@entry:${actionIndex}/async`, reason: 'execution-mode-changed' });
+    }
+    const oldOutput = record(oldAction.output ?? {});
+    const newOutput = record(newAction.output ?? {});
+    Object.keys(oldOutput).sort().forEach((field, fieldIndex) => {
+      const path = `/actions/@entry:${actionIndex}/output/@field:${fieldIndex}`;
+      if (!Object.hasOwn(newOutput, field)) changes.push({ path, reason: 'field-removed' });
+      else {
+        const type = (definition: unknown) => typeof definition === 'string' ? definition : record(definition).type;
+        if (type(oldOutput[field]) !== type(newOutput[field])) changes.push({ path, reason: 'field-type-changed' });
+        if (!isOptionalOutput(oldOutput[field]) && isOptionalOutput(newOutput[field])) changes.push({ path, reason: 'field-optional' });
+      }
+    });
+  });
+  return changes;
 }
 
 export interface AppApiCheckReceipt {
   readonly world: 'simulation';
   readonly ok: boolean;
   readonly checkedCalls: number;
-  readonly mismatches: readonly AppApiCallMismatch[];
+  /** Receipt consumers must tolerate future mismatch reasons; producers remain strictly typed. */
+  readonly mismatches: readonly { readonly path: string; readonly reason: string }[];
   /** Stable call ordinals to replay against the fake host; never includes bodies or credentials. */
   readonly rerun: { readonly callIndexes: readonly number[] };
+}
+
+function isOptionalOutput(definition: unknown): boolean {
+  return typeof definition === 'object' && definition !== null && Object.hasOwn(definition, 'default');
 }
 
 function matchesField(value: unknown, definition: unknown): boolean {
@@ -86,9 +132,10 @@ function matchesField(value: unknown, definition: unknown): boolean {
 export function checkRecordedAppApiCalls(
   manifest: AppManifest,
   calls: readonly RecordedAppApiCall[],
+  previous?: AppManifest,
 ): AppApiCheckReceipt {
   const matrix = planAppApiRoleChecks(manifest);
-  const mismatches: AppApiCallMismatch[] = [];
+  const mismatches: AppApiCallMismatch[] = previous ? compareAppApiVersions(previous, manifest) : [];
   const rerun = new Set<number>();
   calls.forEach((call, index) => {
     const at = `/calls/${index}`;
@@ -99,11 +146,15 @@ export function checkRecordedAppApiCalls(
     const routes = matrix.filter(item => item.path === call.path);
     if (routes.length === 0) { issue(`${at}/path`, 'route'); return; }
     if (call.method !== 'POST') { issue(`${at}/method`, 'method'); return; }
+    if (call.kind === 'injection') {
+      if (![400, 401, 403, 422].includes(call.status)) issue(`${at}/status`, 'status');
+      return;
+    }
     const allowed = routes.some(item => item.role === call.role && item.expected === 'allow');
     const actionName = call.path.startsWith('/actions/') ? decodeURIComponent(call.path.slice('/actions/'.length)) : undefined;
     const declaration = actionName === undefined ? undefined : record(record(manifest.actions)[actionName]);
     const expectedStatus = allowed ? declaration?.async === true ? 202 : 200 : 403;
-    if (call.status !== expectedStatus) { issue(`${at}/status`, 'status'); return; }
+    if (call.status !== expectedStatus && !(!allowed && call.status === 401)) { issue(`${at}/status`, 'status'); return; }
     if (!allowed) return;
     if (!call.response || typeof call.response !== 'object' || Array.isArray(call.response)) {
       issue(`${at}/response`, 'response-type'); return;
@@ -122,14 +173,32 @@ export function checkRecordedAppApiCalls(
     Object.entries(record(declaration.output)).forEach(([name, definition], fieldIndex) => {
       const location = `${at}/response/@field:${fieldIndex}`;
       if (!Object.hasOwn(body, name)) {
-        const optional = typeof definition === 'object' && definition !== null && Object.hasOwn(definition, 'default');
-        if (!optional) issue(location, 'missing-field');
+        if (!isOptionalOutput(definition)) issue(location, 'missing-field');
       } else if (!matchesField(body[name], definition)) issue(location, 'response-type');
     });
   });
   if (calls.length === 0) mismatches.push({ path: '/calls', reason: 'missing-field' });
   return { world: 'simulation', ok: mismatches.length === 0, checkedCalls: calls.length,
     mismatches, rerun: { callIndexes: [...rerun] } };
+}
+
+export interface AppApiMatrixCheck {
+  readonly ok: boolean;
+  readonly missing: readonly AppApiRoleCheck[];
+  readonly receipt: AppApiCheckReceipt;
+}
+
+/** Require an observed exchange for every declared endpoint and role, not merely a nonempty capture. */
+export function checkCompleteAppApiMatrix(
+  manifest: AppManifest,
+  calls: readonly RecordedAppApiCall[],
+  previous?: AppManifest,
+): AppApiMatrixCheck {
+  const expected = planAppApiRoleChecks(manifest);
+  const missing = expected.filter(item => !calls.some(call =>
+    call.kind !== 'injection' && call.method === item.method && call.path === item.path && call.role === item.role));
+  const receipt = checkRecordedAppApiCalls(manifest, calls, previous);
+  return { ok: expected.length > 0 && missing.length === 0 && receipt.ok, missing, receipt };
 }
 
 export interface AppApiCallRecorder {
@@ -142,16 +211,20 @@ export interface AppApiCallRecorder {
   capture<TResponse extends Response | undefined>(
     handler: (req: Request) => TResponse | Promise<TResponse>,
     role: string,
+    kind?: 'injection',
   ): (req: Request) => Promise<TResponse>;
-  /** Return an immutable snapshot of all captured calls in execution order. */
-  calls(): readonly RecordedAppApiCall[];
+  /** Return an independent snapshot of all captured calls in execution order. */
+  calls(): RecordedAppApiCall[];
   /** Evaluate all captured calls against the given implementation manifest. */
   check(manifest: AppManifest): AppApiCheckReceipt;
 }
 
-function extractContractPath(url: string): string | null {
+function extractContractPath(url: string, appSlug?: string): string | null {
   try {
     const pathname = new URL(url, 'http://app-sim.local').pathname;
+    const action = /^\/v1\/apps\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\/actions\/([A-Za-z][A-Za-z0-9_-]{0,63})$/.exec(pathname);
+    if (action) return appSlug !== undefined && action[1] === appSlug ? `/actions/${action[2]}` : null;
+    if (pathname.startsWith('/__rpc/')) return `/rpc/${pathname.slice('/__rpc/'.length)}`;
     if (pathname.startsWith('/rpc/') || pathname.startsWith('/actions/')) return pathname;
     return null;
   } catch {
@@ -163,7 +236,7 @@ function extractContractPath(url: string): string | null {
  * Producer seam for APP-API-CONTRACT-CHECK-WIRE: captures simulated `/rpc/*` and `/actions/*`
  * exchanges from a request handler and feeds them directly into `checkRecordedAppApiCalls`.
  */
-export function createAppApiCallRecorder(): AppApiCallRecorder {
+export function createAppApiCallRecorder(appSlug?: string): AppApiCallRecorder {
   const captured: RecordedAppApiCall[] = [];
   return {
     record(call: RecordedAppApiCall) {
@@ -172,16 +245,18 @@ export function createAppApiCallRecorder(): AppApiCallRecorder {
         path: call.path,
         role: call.role,
         status: call.status,
-        response: call.response,
+        response: structuredClone(call.response),
+        ...(call.kind ? { kind: call.kind } : {}),
       });
     },
     capture<TResponse extends Response | undefined>(
       handler: (req: Request) => TResponse | Promise<TResponse>,
       role: string,
+      kind?: 'injection',
     ): (req: Request) => Promise<TResponse> {
       return async (req: Request): Promise<TResponse> => {
         const res = await handler(req);
-        const contractPath = extractContractPath(req.url);
+        const contractPath = extractContractPath(req.url, appSlug);
         if (res && contractPath) {
           let body: unknown = undefined;
           try {
@@ -195,13 +270,14 @@ export function createAppApiCallRecorder(): AppApiCallRecorder {
             role,
             status: res.status,
             response: body,
+            ...(kind ? { kind } : {}),
           });
         }
         return res;
       };
     },
-    calls(): readonly RecordedAppApiCall[] {
-      return [...captured];
+    calls(): RecordedAppApiCall[] {
+      return structuredClone(captured);
     },
     check(manifest: AppManifest): AppApiCheckReceipt {
       return checkRecordedAppApiCalls(manifest, captured);

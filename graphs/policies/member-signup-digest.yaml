@@ -24,7 +24,7 @@ privacy:
 source:
   mode: iap                # iap = HQ → gcloud IAP ssh → 회원 호스트 · local = --db 로 준 파일(시험·시뮬)
   instance: elanous-members
-  project: pearlplaygroud
+  project: example-project
   zone: asia-northeast3-a
   db_path: ~/.elanous/nexus/members/members.sqlite   # home-relative on the member host (IAP login = the HQ account) · the collector resolves ~/
   # Asked first when it is there: the member database's own command. It says 3 while the members are still in the file above;

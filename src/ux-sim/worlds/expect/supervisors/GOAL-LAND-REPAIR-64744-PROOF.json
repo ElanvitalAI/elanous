@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64744-PROOF": {
+      "expect": "green",
+      "reason": "Separate processes preserve the pending password change and saved sign-in.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

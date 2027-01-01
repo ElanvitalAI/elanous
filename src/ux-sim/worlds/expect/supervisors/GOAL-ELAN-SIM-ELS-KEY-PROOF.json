@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-SIM-ELS-KEY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real attach app targets the selected Elan and runs a scene; remote title fallback and missing scenes send no pane input."
+    }
+  }
+}

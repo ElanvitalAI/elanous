@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-9A1A38A335": {
+      "expect": "green",
+      "greenSince": "CAUSE-ELSEWHERE-9A1A38A335",
+      "reason": "The real spawn and stream operations typecheck with Next environment types and the existing refusal cases pass."
+    }
+  }
+}

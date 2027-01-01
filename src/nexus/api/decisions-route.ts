@@ -1,9 +1,15 @@
+import { fingerGap, gapAnswer } from './finger-of-request.js';
+import { answeringDevice } from './request-device.js';
+import { decisionKey } from '../../notices/decision-notices.js';
+import { noticeDoor, noticeOver } from '../../notices/notice-door.js';
+import { requestDevice } from './request-device.js';
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { debug } from '../../debug/log.js';
 import { DecisionLedger, type ApprovalProofBinding, type DecisionEntry, type HumanProof } from '../../decisions/decision-ledger.js';
+import { choiceNeedsFinger, choiceWords } from '../../decisions/choice-needs-finger.js';
 import { isIrreversible } from '../../decisions/decision-cards.js';
 import { inFederation, ORGAN_BLOCKED_KIND } from '../../kit/elan-organ/blocked-route.js';
 import { orgFilePath } from '../../org/org-map.js';
@@ -11,7 +17,9 @@ import { proofWanted, signApprovalProof, type SignOutcome } from '../../decision
 import { RELAY_DRIVE_CARD_AGENT } from '../../browser-companion/relay-drive.js';
 import { OWNER_QUESTION_CARD_AGENT } from '../../browser-shared/owner-question.js';
 import { jsonResponse } from './json-response.js';
-import { decisionSurfaces, decisionTier } from '../../work-canvas/hitl.js';
+import { askOf, decisionSurfaces, decisionTier } from '../../work-canvas/hitl.js';
+import { effectiveInstanceRoot } from '../../instance/resolve.js';
+import { acpOwnerAnswers, graphOwnerAnswers, type OwnerAnswer } from './owner-answer-history.js';
 
 export const DECISIONS_PATH = '/v1/decisions';
 /** Cards that give the browser leave to do something: only the owner sees them and only the owner answers. */
@@ -39,6 +47,10 @@ function loadConfirmPolicy(): { ttlMs: number; maxPending: number } {
 }
 
 export interface DecisionsRouteDeps {
+  /** The graph state universe; default is this instance. */
+  historyRoot?: string;
+  /** Supplied by the authenticated device door, never from the request body. */
+  authenticatedDeviceId?: string;
   authorize?: (request: Request) => boolean;
   ledger?: Pick<DecisionLedger, 'list' | 'decide'>;
   /** RELEASE-HUMAN-PROOF-TRUST-ROOT — true only for the owner credential (bearer · short owner token · same-origin PWA). */
@@ -73,13 +85,6 @@ function defaultSigner(ledger: DecisionsRouteDeps['ledger']): DecisionsRouteDeps
   if (!(ledger instanceof DecisionLedger)) return null;
   const stateDir = dirname(dirname(ledger.path));
   return (binding) => signApprovalProof(binding, { stateDir });
-}
-
-/** The organ unit an Elan ask waits on (refs `organ:<id>` · `node:<id>` — src/work-canvas/hitl.ts), when there is one. */
-function askOf(refs: readonly string[] | undefined): { ask?: { organ: string; node: string } } {
-  const organ = refs?.find(r => r.startsWith('organ:'))?.slice('organ:'.length);
-  const node = refs?.find(r => r.startsWith('node:'))?.slice('node:'.length);
-  return organ && node ? { ask: { organ, node } } : {};
 }
 
 /** A card an organ wrote about its own trouble. New ones are not written on a customer's PC (CUSTOMER-NO-INTERNAL-DECISION-CARD), but
@@ -123,9 +128,27 @@ export async function handleDecisions(req: Request, deps: DecisionsRouteDeps = {
           choice: entry.options.find(option => option.key === entry.choice)?.label ?? entry.choice ?? '',
           ...(entry.decidedAt ? { decidedAt: entry.decidedAt } : {}),
           ...(entry.decidedBy ? { decidedBy: entry.decidedBy.kind } : {}),
+          ...(entry.decidedBy?.kind === 'human' && entry.decidedBy.via ? { via: entry.decidedBy.via } : {}),
         }));
+      const decisions: OwnerAnswer[] = decided.filter(entry => decisionTier(entry) !== 'delegated')
+        .map(entry => ({ id: `decision:${entry.id}`, kind: 'decision', title: entry.title,
+          outcome: entry.options.find(option => option.key === entry.choice)?.label ?? entry.choice ?? '', at: entry.decidedAt ?? null,
+          device: entry.decidedBy?.kind === 'human' ? entry.decidedBy.deviceId ?? null : null, // never infer identity from owner-provided notes
+          ...(entry.decidedBy ? { decidedBy: entry.decidedBy.kind } : {}),
+          ...(entry.decidedBy?.kind === 'human' && entry.decidedBy.via ? { via: entry.decidedBy.via } : {}) }));
+      let graph: OwnerAnswer[];
+      let acp: OwnerAnswer[];
+      try {
+        const root = deps.historyRoot ?? effectiveInstanceRoot();
+        [graph, acp] = await Promise.all([graphOwnerAnswers(root), acpOwnerAnswers(root)]);
+      }
+      catch (error) {
+        debug.log('decisions.api', 'answer-history-unreadable', { error: error instanceof Error ? error.message : String(error) }, { level: 'warn' });
+        return jsonResponse({ error: 'answer-history-unreadable' }, 503);
+      }
+      const answers = [...decisions, ...graph, ...acp].sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''));
       debug.log('decisions.api', 'listed-decided', { count: past.length });
-      return jsonResponse({ decisions: past, headquarters });
+      return jsonResponse({ decisions: past, answers, headquarters });
     }
     const decisions = ledger.list({ status: 'open' }).filter(visible).map(entry => {
       const precedent = decided
@@ -135,7 +158,7 @@ export async function handleDecisions(req: Request, deps: DecisionsRouteDeps = {
         id: entry.id,
         title: entry.title,
         situation: entry.scqa.s.slice(0, 200),
-        options: entry.options.map(option => ({ id: option.key, label: option.label, consequence: option.consequence })),
+        options: entry.options.map(option => ({ id: option.key, label: option.label, consequence: option.consequence, ...(option.refuses ? { refuses: true } : {}) })),
         recommendation: entry.recommendation,
         raisedAt: entry.raisedAt,
         dueAt: entry.dueAt,
@@ -194,8 +217,17 @@ export async function handleDecisions(req: Request, deps: DecisionsRouteDeps = {
   if (open && OWNER_ONLY_AGENTS.has(open.raisedBy.agent) && !deps.ownerProof?.(req)) {
     return jsonResponse({ error: 'forbidden' }, 403);
   }
-  let confirmed = false;
-  if (open && isIrreversible(open) && open.options.some(option => option.key === choice)) {
+  const chosen = open?.options.find(option => option.key === choice);
+  const finger = open && chosen ? choiceNeedsFinger(open, choice) : false;
+  const given = finger && open ? fingerGap(req, body, { kind: 'decision', id, answer: choice, text: choiceWords(open, choice) }) : null;
+  if (given?.gap) {
+    debug.log('decisions.api', 'rejected', { id, reason: 'finger-needed', finger });
+    return gapAnswer(req, given.gap, finger === 'every-choice');
+  }
+  // A signature under these very words is the second yes.
+  let confirmed = given?.gap === null && given.signed;
+  // The refusal the card names does nothing that would have to be asked twice.
+  if (!confirmed && open && isIrreversible(open) && chosen && !chosen.refuses) {
     if (!confirmToken) {
       const issued = issueConfirm(id, choice, now);
       debug.log('decisions.api', 'confirm-asked', { id, choice });
@@ -221,7 +253,17 @@ export async function handleDecisions(req: Request, deps: DecisionsRouteDeps = {
     }
   }
   try {
-    const entry: DecisionEntry = ledger.decide(id, choice, { kind: 'human', via: 'pwa', platformUserId: PWA_OWNER_USER_ID }, note, undefined, proof);
+    const deviceId = deps.authenticatedDeviceId ?? requestDevice(req);
+    const entry: DecisionEntry = ledger.decide(id, choice, { kind: 'human', via: 'pwa', platformUserId: PWA_OWNER_USER_ID, ...(deviceId ? { deviceId } : {}) }, note, undefined, proof);
+    if (deps.ownerProof?.(req)) {
+      try {
+        noticeDoor().ledger.keepDecisionAnswer(decisionKey(id), now, entry.title, choice, requestDevice(req) ?? null,
+          given && !given.gap ? given.signed : null);
+      } catch {
+        debug.log('notices', 'answer-history-failed', { kind: 'decision', id }, { level: 'error' });
+      }
+    }
+    noticeOver(decisionKey(id), 'answered', answeringDevice(req));
     debug.log('decisions.api', 'decided', { id, proof: proof ? proof.keyId : null });
     return jsonResponse(entry);
   } catch (error) {
@@ -231,6 +273,10 @@ export async function handleDecisions(req: Request, deps: DecisionsRouteDeps = {
       : message.startsWith('option not found:') || message.startsWith('note ') ? 400 : 0;
     if (!status) throw error;
     const reason = status === 404 ? 'not-found' : status === 409 ? 'already-decided' : 'bad_request';
+    if (reason === 'already-decided') {
+      const device = answeringDevice(req);
+      if (device) noticeOver(decisionKey(id), 'answered', device);
+    }
     debug.log('decisions.api', 'rejected', { id, reason });
     return jsonResponse({ error: reason }, status);
   }

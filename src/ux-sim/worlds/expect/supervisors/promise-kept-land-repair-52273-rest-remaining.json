@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-LAND-REPAIR-52273-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-RECOVERY-1814839C39827EA94146-21908",
+      "reason": "Existing retirement and synthetic concurrency scenes; real-server timing remains unmeasured."
+    }
+  }
+}

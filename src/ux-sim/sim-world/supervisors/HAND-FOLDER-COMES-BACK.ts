@@ -72,7 +72,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const objects = () => git(repo, 'count-objects'), stored = objects(), r = pass();
       ctx.recorder.event('comes-back.pass', { removed: r.removed.length, kept: r.kept });
       assert.deepEqual([r.removed, r.salvaged], [[installed, theirs, work], [work]]);
-      assert.deepEqual(r.kept, { 'salvage-too-large': 1, 'salvage-repository-inside': 1, 'salvage-differs': 3, 'salvage-failed': 1, 'ignored-files': 2, 'salvage-unfinished-merge': 1, 'commits-only-here': 1, 'mission-running': 1, busy: 1, 'salvage-exists': 1 });
+      assert.deepEqual(r.kept, { 'salvage-too-large': 1, 'salvage-nested-repository': 1, 'salvage-differs': 2, 'salvage-patch-unproven': 1, 'salvage-failed': 1, 'ignored-files': 2, 'salvage-unfinished-merge': 1, 'commits-only-here': 1, 'mission-running': 1, busy: 1, 'salvage-exists': 1 });
       for (const [name, dir] of Object.entries(stay)) assert.deepEqual(filesOf(dir), before[name], `${name} changed`);
       assert.deepEqual(readdirSync(saved).sort(), ['again.patch', 'blocked.status', 'work.head', 'work.patch', 'work.staged.patch', 'work.status'].map(n => `HAND-1__worktrees__${n}`));
       assert.equal(readFileSync(join(saved, 'HAND-1__worktrees__again.patch'), 'utf8'), 'an earlier save');
@@ -105,7 +105,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         writeFileSync(join(capsule, 'launch.pid'), '999999\n'); writeFileSync(join(batch, 'goals.json'), '[]'); writeFileSync(join(batch, 'batch.rc'), '0\n');
         writeFileSync(join(missions, `${kind}.json`), JSON.stringify({ cwd: mission, status: 'completed', updatedAt: now.toISOString() }));
       }
-      const done = runHandWtAge({ root, apply: true, policy, homeDir: home, stateRoot: state }, { ...liveHandWtAgeDeps, now: () => now, freeMb: () => 1, busyPaths: () => [] });
+      const done = runHandWtAge({ root, apply: true, policy, homeDir: home, stateRoot: state }, { ...liveHandWtAgeDeps, now: () => now, freeMb: () => 1, busyPaths: () => [], heldAtHq: () => true });
       assert.deepEqual(done.removed.filter(d => d.startsWith(fleet)).sort(), Object.keys(checkouts).filter(d => d.endsWith('installed')).sort());
       assert.equal(done.kept['ignored-files'], 3);
       for (const [dir, tree] of Object.entries(checkouts)) assert.equal(existsSync(join(tree, '.env')), dir.endsWith('login'), dir);

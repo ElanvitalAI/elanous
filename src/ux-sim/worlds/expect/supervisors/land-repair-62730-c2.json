@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-62730-C2": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Runs the carried-split step scene alignment proof through the LAND-REPAIR-62730-C2 contract entry."
+    }
+  }
+}

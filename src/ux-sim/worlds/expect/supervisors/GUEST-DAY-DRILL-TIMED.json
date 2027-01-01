@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-DAY-DRILL-TIMED": {
+      "expect": "green",
+      "greenSince": "GUEST-DAY-DRILL-TIMED",
+      "reason": "A persisted drill and real door and store, with synthetic time and observations."
+    }
+  }
+}

@@ -76,7 +76,7 @@ export async function organCaptainVoice(profileOpt: string | undefined, organ: s
   const { catalogCandidate, liveBrainDoor } = await import('../../kit/brain-door/index.js');
   const { captainBrainTurn } = await import('../../kit/elan-organ/captain-brain.js');
   const door = liveBrainDoor();
-  return { policy, profile, members: p.members, async complete(system: string, user: string) {
+  return { policy, profile, members: p.members, async complete(system: string, user: string, signal?: AbortSignal) {
     const doorPolicy = door.policy();
     if (!doorPolicy.policy) throw new Error(`captain brain policy invalid: ${doorPolicy.errors.join(' · ')}`);
     const candidates = p.captain.map(step => {
@@ -84,12 +84,16 @@ export async function organCaptainVoice(profileOpt: string | undefined, organ: s
       if (!candidate) throw new Error(`unknown captain route: ${step.route}`);
       return candidate;
     });
-    return captainBrainTurn(door, candidates, `elan-captain:${organ}`, async choice => {
+    // A turn that the person stopped is no failure of a brain, and no other brain is tried.
+    const asked: Pick<typeof door, 'ask' | 'report'> = signal ? {
+      ask: (request) => { signal.throwIfAborted(); return door.ask(request); },
+      report: (...said) => signal.aborted ? { class: 'ok', resetAt: null } : door.report(...said) } : door;
+    return captainBrainTurn(asked, candidates, `elan-captain:${organ}`, async choice => {
       const route = catalogRoute(choice.id);
       const provider = deps.provider(route.provider, route.modelId);
       if (!provider) throw new Error(`${choice.id}: provider unavailable`);
       const text = await deps.stream([{ role: 'system', content: system }, { role: 'user', content: user }],
-        { provider, model: route.modelId, maxTokens: policy.maxTokens, timeoutMs: policy.timeoutMs, signal: AbortSignal.timeout(policy.timeoutMs), usageRole: 'coordinator', usageSite: `elan-captain:${organ}` });
+        { provider, model: route.modelId, maxTokens: policy.maxTokens, timeoutMs: policy.timeoutMs, signal: AbortSignal.any([AbortSignal.timeout(policy.timeoutMs), ...(signal ? [signal] : [])]), usageRole: 'coordinator', usageSite: `elan-captain:${organ}` });
       return { text, model: `${choice.id} (${route.provider}/${route.modelId})` };
     });
   } };
@@ -124,6 +128,8 @@ export interface LiveOrganMission {
   resume?: boolean;
   stageRef?: string;
   supersedeStaleOnly?: boolean;
+  /** The run as the chat that started it knows it. Its stop ends the captain's turn and every Elan (src/kit/team-run/run.ts). */
+  team?: import('../../kit/team-run/run.js').TeamRun;
   onReport?: (report: Record<string, unknown>) => void;
 }
 
@@ -184,7 +190,8 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
   if (previous?.phase === 'active' && previous.liveUnits?.length) {
     units = [...previous.liveUnits];
   } else if (mission.line) {
-    const d = await (ports.decompose ?? captainDecompose)(stateRoot, organ.spec, mission.line, mission.context ?? null, mission.profile ?? 'auto', json, ports.captainVoice);
+    const d = await (ports.decompose ?? captainDecompose)(stateRoot, organ.spec, mission.line, mission.context ?? null, mission.profile ?? 'auto', json, ports.captainVoice, mission.team);
+    if (mission.team?.signal.aborted) return fail(1, (await import('../../kit/elan-organ/events.js')).STOPPED_BY_CHAT);
     if ('error' in d) return fail(2, d.error);
     units = d.units as typeof units; spec = d.spec; decomposed = d.record;
     const error = stagedUnitError(units);
@@ -275,6 +282,7 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
       if (tick.status === 'failed' || (tick.status === 'unmeasured' && f.form)) return fail(1, tick.lines.join(' · '));
       // A board repair belongs to the shared DSP lease graph, including retries after a refused door.
       remaining = remaining.filter(u => !leases.some(l => l.pr === Number(u.id)) && !f.adopted.some(a => a.pr === Number(u.id)));
+      if (f.form && remaining.length) return fail(1, `Waiting to remeasure unleased repair units: ${remaining.map(u => u.id).join(', ')}`);
       if (f.form && !remaining.length) {
         out({ outcome: 'ok', formed: true, ...formed, units: f.units.map(u => u.id) });
         return 0;
@@ -342,6 +350,7 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
     ...(mission.supersedeStaleOnly ? { startDormant: true } : {}),
     ...(mission.folder ? { missionFolder: resolve(mission.folder) } : {}),
     ...(packFolder ? { packFolder } : {}),
+    ...(mission.team ? { team: mission.team } : {}),
   }, tracked);
   const settled = await mf.settle();
   const aggregate = r.aggregates.at(-1);
@@ -357,7 +366,7 @@ export async function runLiveOrganCli(id: string, unitsFile: string | undefined,
  *  mission line ⊕ the organ's task members ⊕ the project folder's facts → checked units ⊕ cites. The record is written to
  *  <organ>/decompositions/<stamp>.json and rides the organ line `captain.decomposed`. Under codex-only the members' brains are
  *  mapped to codex routes too (the person's only subscription). */
-async function captainDecompose(stateRoot: string, spec0: import('../../kit/elan-organ/spec.js').OrganSpec, line: string, contextDir: string | null, profileOpt: string, json: boolean, voiceOf: typeof organCaptainVoice = organCaptainVoice):
+async function captainDecompose(stateRoot: string, spec0: import('../../kit/elan-organ/spec.js').OrganSpec, line: string, contextDir: string | null, profileOpt: string, json: boolean, voiceOf: typeof organCaptainVoice = organCaptainVoice, team?: LiveOrganMission['team']):
   Promise<{ error: string } | { units: import('../../kit/elan-organ/captain-decompose.js').DecomposedUnit[]; spec: import('../../kit/elan-organ/spec.js').OrganSpec; record: Record<string, unknown> }> {
   const cd = await import('../../kit/elan-organ/captain-decompose.js');
   const { parseCheck } = await import('../../copilot/goal.js');
@@ -372,7 +381,10 @@ async function captainDecompose(stateRoot: string, spec0: import('../../kit/elan
   const context = contextDir ? cd.projectContext(resolve(contextDir), policy, line) : [];
   const prompt = cd.decomposePrompt(line, spec, context, policy);
   let turn: Awaited<ReturnType<typeof voice.complete>>;
-  try { turn = await voice.complete(prompt.system, prompt.user); } catch (e) { return { error: (e as Error).message }; }
+  let thinking = true;
+  team?.add({ id: `captain:${spec0.id}`, name: 'Captain', running: () => thinking, stop() { /* its turn hears the run's own signal */ } });
+  try { turn = await voice.complete(prompt.system, prompt.user, team?.signal); } catch (e) { return { error: (e as Error).message }; }
+  finally { thinking = false; }
   const { text, model, tried } = turn;
   const deliverableOf = (role: string): string => {
     const t = spec.members.find(m => m.role === role)?.template;
@@ -430,7 +442,7 @@ async function missionWiring(id: string, units: readonly { id: string }[], missi
   const { readOrganState } = await import('../../kit/elan-organ/store.js');
   const { liveStateRoot } = await import('../live.js');
   const resumed = readOrganState(liveStateRoot(), id)?.phase === 'active';
-  const feed = base || post ? stageFeed(mission.stageRef ?? id, { ...(project ? { project } : {}), ...(folder ? { root: folder } : {}) }, {
+  const feed = base || post ? stageFeed(mission.stageRef ?? id, { ...(project ? { project } : {}), ...(folder ? { root: folder } : {}), ...(mission.team?.chat ? { chat: mission.team.chat } : {}) }, {
     log,
     post: post ?? (async (organ, body) => {
       const res = await fetch(`${base}/v1/organs/${encodeURIComponent(organ)}/events`, { method: 'POST',

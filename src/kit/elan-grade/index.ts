@@ -9,6 +9,31 @@
 // 세 얼굴: 관측 = lint errors «grade super refused: G… missing» ⊕ gradeOf for the audit table / 판단 근거 = this G1–G7 list (ELAN-V2
 //   V1·V5·V7·V8 subset — the full kernel is ELAN-V2-LINT-KERNEL) / 수복과 인계 = the file's owner adds the missing block · the
 //   refusal names each gap.
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parse } from 'yaml';
+import { parseCouncilPolicy } from '../pipeline-council/index.js';
+import { foldBoard, type KpiNode } from '../../coordination/board.js';
+import { computePressure } from '../../coordination/pressure.js';
+import { factsFromDoctor, REPO } from '../../coordination/terrain-live.js';
+
+/** Resolve the same declared stages and node IDs used by the live board, without requiring live measurements.
+ * An unreadable or invalid policy is unknown, never evidence that a reference exists. */
+export function kpiTreeNodeIds(policyPath = join(REPO, 'graphs/policies/pipeline-council.yaml')): Set<string> | null {
+  try {
+    const { policy } = parseCouncilPolicy(parse(readFileSync(policyPath, 'utf8')));
+    if (!policy) return null;
+    const pressure = computePressure({ target: { landsPerHour: 1, source: 'standing' }, order: policy.stages.map(s => s.id),
+      facts: factsFromDoctor({}), owners: {}, dueMin: policy.meeting.due_min, now: new Date(0), supplier: 'GUARDIAN' });
+    const board = foldBoard({ at: new Date(0).toISOString(), windowMin: 1, supplier: 'GUARDIAN', sources: [], terrain: null, pressure,
+      stageSlots: null, desk: null, leases: null, spot: null, laneRooms: null, hostLedger: null, registry: null, rx: null, bodies: null, kpi: null });
+    const ids = new Set<string>();
+    const visit = (node: KpiNode) => { ids.add(node.id); node.children.forEach(visit); };
+    visit(board.kpi);
+    return ids;
+  } catch { return null; }
+}
+
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const nonEmpty = (v: unknown): boolean => typeof v === 'string' && v.trim().length > 0;
 /** r1b m2: a number passing `pos`, or a `$policies.<name>` reference that resolves to one in this file's `policies:` — null · an
@@ -31,7 +56,8 @@ export function superGradeGaps(j: Readonly<Record<string, unknown>>): string[] {
   const target = resolvedIn(j.policies, n => typeof n === 'number' && Number.isFinite(n));
   const v2 = j.v2;
   if (!isObj(v2)) return ['G1 v2: block'];
-  if (!isObj(v2.kpi) || !nonEmpty(v2.kpi.target_ref)) gaps.push('G2 v2.kpi.target_ref');
+  const ref = isObj(v2.kpi) && typeof v2.kpi.target_ref === 'string' ? /^kpi-tree:(\S+)$/u.exec(v2.kpi.target_ref) : null;
+  if (!ref || !kpiTreeNodeIds()?.has(ref[1]!)) gaps.push('G2 v2.kpi.target_ref');
   const doors = isObj(v2.actors) && Array.isArray(v2.actors.doors) ? v2.actors.doors.filter(d => isObj(d) && nonEmpty(d.id)) : [];
   if (!doors.length) gaps.push('G3 v2.actors.doors ≥ 1');
   if (!Array.isArray(v2.succession) || !v2.succession.some(nonEmpty)) gaps.push('G4 v2.succession ≥ 1');

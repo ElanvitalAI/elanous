@@ -1,7 +1,7 @@
 // Done-when (two scenes on the real child-harness driver, GitHub down in both):
 // · ELAN-DOCUMENT-BODY-GITHUB-DOWN — an Elan that declares a document deliverable (task.organs.deliverable: document) grows a
 //   document body through the generic body selector: no `self implement --open-pr`, its «done» is judged by the envelope, and no
-//   PR, PR lookup or salvage push is ever asked (12-04 KD run7 aws2: the PR guard «inventory-unknown» swallowed four deliveries).
+//   PR, PR lookup or salvage push is ever asked (12-04 demo run7 aws2: the PR guard «inventory-unknown» swallowed four deliveries).
 // · ELAN-BODY-CRASH — the body's process is killed mid-work after a half-written file: the end is not «done», the half file is not a
 //   delivery, and the next body for the same department delivers (the organ-level re-split is LIVE-DIES in elan-organ-live).
 // Faked boundaries only: the brain's reply (a stand-in `eln graph run` process (HETERO-M1-WORKGRAPH-RUNTIME)) and GitHub (every PR call throws). The driver, the body

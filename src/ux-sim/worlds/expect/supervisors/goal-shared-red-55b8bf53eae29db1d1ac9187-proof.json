@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-55B8BF53EAE29DB1D1AC9187-PROOF": {
+      "expect": "green",
+      "cell": "SHARED-RED-55B8BF53EAE29DB1D1AC9187",
+      "reason": "The office membership check drives add, remove and replacement against fake carrier devices.",
+      "greenSince": "SHARED-RED-55B8BF53EAE29DB1D1AC9187"
+    }
+  }
+}

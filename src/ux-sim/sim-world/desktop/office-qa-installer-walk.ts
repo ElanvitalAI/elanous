@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRecipeStore } from '../../../graph-runner/capability-providers/computer-use-recipe.js';
 import { feedPolicy, runOfficeQaFarm, type OfficeClone, type OfficeRecipe, type WalkRow } from '../../../office-qa/installer-walk.js';
+import { wholeThenBrokenOffThenWhole } from '../clean-second-run.js';
 import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
 
 type Edge = 'happy' | 'changed-ui' | 'slow-feed' | 'secure-desktop' | 'stop';
@@ -10,6 +11,7 @@ export async function proveOfficeWalk(ctx: SimWorldScenarioContext, edge: Edge, 
   const rows: WalkRow[] = [];
   const calls: string[] = [];
   let arrived = 0;
+  let performed = 0;
   let release!: () => void;
   const barrier = new Promise<void>(resolve => { release = resolve; });
   let changed = false;
@@ -43,20 +45,31 @@ export async function proveOfficeWalk(ctx: SimWorldScenarioContext, edge: Edge, 
             driver: {
               mode: 'dry-run',
               async observe() {
-                if (!entered) { entered = true; if (++arrived === 3) release(); await barrier; }
+                if (!entered) {
+                  entered = true;
+                  if (++arrived === 3) release();
+                  // wait-reason: clones that do not walk side by side never meet here; the scene then ends red instead of hanging
+                  let late: ReturnType<typeof setTimeout> | undefined;
+                  await Promise.race([barrier, new Promise<never>((_, reject) => { late = setTimeout(() => reject(new Error('the three clones did not walk side by side')), 20_000); })]);
+                  clearTimeout(late);
+                }
                 const name = `${recipe}-${position}${changed && recipe === 'installer' ? '-changed' : ''}`;
                 return { app: 'Fixture', title: position === 2 ? 'Complete' : 'Setup',
                   elements: position === 2 ? [] : (['pixel', 'api'] as const).map(layer =>
                     ({ layer, role: 'button', name, box: { x: 0, y: 0, w: 10, h: 10 } })) };
               },
-              async perform() { position++; },
+              async perform() { position++; performed++; },
             },
           };
         },
       };
     });
     const first = await run(clones);
+    const walked = [...rows];
     assert.equal(arrived, 3);
+    // No shadow run: every captured step was really done on its clone, and every walk ends with its own result row.
+    assert.equal(performed, walked.filter(r => r.event === 'capture').length);
+    assert.equal(walked.filter(r => r.event === 'result').length, first.flat().length);
     assert.equal(rows.filter(r => r.event === 'capture').length, edge === 'slow-feed' ? 12 : 18);
     assert.equal(new Set(rows.filter(r => r.captureHandle).map(r => r.captureHandle)).size, edge === 'slow-feed' ? 12 : 18);
     assert.ok(first.every(receipts => receipts.length === 3));
@@ -68,6 +81,11 @@ export async function proveOfficeWalk(ctx: SimWorldScenarioContext, edge: Edge, 
       assert.ok(first.every(receipts => receipts.at(-1)?.reason === 'update-feed-timeout'));
       assert.equal(polls, 30 * clones.length);
       assert.equal(rows.filter(r => r.event === 'wait' && r.reason === 'update-feed-pending').length, polls);
+      // The wait has ended for good: nothing asks the feed again and nothing more is written.
+      const [asked, written] = [polls, rows.length];
+      await Bun.sleep(20);
+      assert.equal(polls, asked, 'the feed was asked again after the time-out');
+      assert.equal(rows.length, written, 'a row was written after the time-out');
     } else {
       assert.ok(first.flat().every(r => r.reason === 'done'));
       rows.length = 0;
@@ -88,7 +106,8 @@ export async function proveOfficeWalk(ctx: SimWorldScenarioContext, edge: Edge, 
         }
       }
     }
-    ctx.recorder.event('office-qa.walk', { edge, rows, calls, polls });
+    ctx.recorder.event('office-qa.walk', { edge, walked, rows, calls, polls });
+    assert.ok(walked.some(r => r.event === 'capture' && r.captureHandle) && walked.some(r => r.event === 'result'), 'the walk recorded no step or no result');
     return { ok: true } as const;
   } finally {
     rmSync(workDir, { recursive: true, force: true });
@@ -108,7 +127,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'OFFICE-QA-INSTALLER-WALK',
     title: 'Office QA installer, onboarding, and auto-update recipe walk across N parallel clones',
-    run: ctx => runOfficeQaInstallerWalkScene(ctx),
+    run: context => wholeThenBrokenOffThenWhole(context, 'office-qa.walk', ctx => runOfficeQaInstallerWalkScene(ctx), true),
   },
   ...([
     ['GOAL-OFFICE-QA-INSTALLER-WALK-PROOF', 'happy'],

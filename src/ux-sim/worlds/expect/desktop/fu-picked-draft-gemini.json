@@ -4,7 +4,7 @@
     "desktop/FU-PICKED-DRAFT-GEMINI": {
       "expect": "green",
       "greenSince": "FU-PICKED-DRAFT-GEMINI",
-      "reason": "The Gemini provider omits empty tools, returns the scripted response, and retains only PagePart for bookings."
+      "reason": "The real chat and Gemini adapter omit empty tools, return a drawn page, preserve PagePart, and surface refusal without starting an app against a scripted endpoint."
     }
   }
 }

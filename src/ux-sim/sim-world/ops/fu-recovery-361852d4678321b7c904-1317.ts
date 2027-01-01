@@ -38,7 +38,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       prView: pr => pr === 731 ? { state: 'OPEN', head, isDraft: true } : null,
     };
     const p = loadFleetConductorPolicy();
-    const d = { dir, now, runId: 'sim', ports, policy: { ...p, yield: { ...p.yield, explorationShare: 0, subagentShare: 0 } } };
+    const d = { dir, now, runId: 'sim', ports, policy: { ...p, yield: { ...p.yield, capsuleShare: 0, subagentShare: 0 } } };
     nodeHarvest(d);
     assert.equal(readLedger(d).batches.first?.state, 'refused');
     assert.equal(readLedger(d).goals[id]?.status, 'verified');

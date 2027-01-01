@@ -42,13 +42,15 @@ test('non-boundary rc 2, invalid JSON and missing script remain unmeasured', () 
     expect(exportLeakCheck(['scripts/a.sh'], root)).toMatchObject({ measured: false, hits: [], detail: 'JSON 을 못 읽었다' });
     writeFileSync(join(root, 'scripts/public-export.ts'), `console.log('{}');\n`);
     expect(exportLeakCheck(['scripts/a.sh'], root)).toMatchObject({ measured: false, hits: [], detail: 'JSON 을 못 읽었다' });
-    const timedOut = exportLeakCheck(['scripts/a.sh'], root, ((command, args, options) => {
+    const signalled = exportLeakCheck(['scripts/a.sh'], root, ((command, args, options) => {
       expect(command).toBe('bun');
       expect(args).toContain('--files');
       expect(options?.timeout).toBe(180_000);
       return { status: null, signal: 'SIGTERM', stderr: '', stdout: '' };
     }) as typeof spawnSync);
-    expect(timedOut).toEqual({ measured: false, hits: [], detail: 'rc=SIGTERM' });
+    expect(signalled).toEqual({ measured: false, hits: [], detail: 'rc=SIGTERM' });
+    const timedOut = exportLeakCheck(['scripts/a.sh'], root, (() => ({ status: null, signal: 'SIGTERM', stderr: '', stdout: '', error: Object.assign(new Error('spawn ETIMEDOUT'), { code: 'ETIMEDOUT' }) })) as unknown as typeof spawnSync);
+    expect(timedOut).toEqual({ measured: false, hits: [], detail: 'rc=SIGTERM; error=spawn ETIMEDOUT (code=ETIMEDOUT)' });
     rmSync(join(root, 'scripts/public-export.ts'));
     expect(exportLeakCheck(['scripts/a.sh'], root)).toEqual({ measured: false, hits: [], detail: 'scripts/public-export.ts 없음' });
   } finally { rmSync(root, { recursive: true, force: true }); }

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: A-SCENE-ORDER-ENDS-WITH-ITS-SCENE, module: src/ux-sim/sim-world/supervisors/A-SCENE-ORDER-ENDS-WITH-ITS-SCENE.ts }

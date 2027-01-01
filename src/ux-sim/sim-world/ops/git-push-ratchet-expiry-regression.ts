@@ -15,7 +15,8 @@ const EXPIRY_ROW = "  expires_at: '" + "2026-12-12T06:20:00+09:00'\n";
 async function preflightWithOlderBundledRules(executionRoot: string, rules: string): Promise<typeof runPushRatchetPreflight> {
   const sourceRoot = fileURLToPath(new URL('../../../../', import.meta.url));
   const entry = 'src/git-fs/ratchet-preflight.ts';
-  for (const relativePath of [entry, 'scripts/ratchets/host-literals-new.ts', 'scripts/ratchets/llm-catalog-literals.ts']) {
+  // The preflight also imports the always-ratchets list (ALWAYS_RATCHETS_POLICY_PATH): it is copied beside the older rules.
+  for (const relativePath of [entry, 'scripts/ratchets/host-literals-new.ts', 'scripts/ratchets/llm-catalog-literals.ts', 'scripts/ratchets/always-ratchets.ts']) {
     const destination = join(executionRoot, relativePath);
     mkdirSync(dirname(destination), { recursive: true });
     copyFileSync(join(sourceRoot, relativePath), destination);
@@ -97,6 +98,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           '-c', 'user.name=SimKit', '-c', 'user.email=simkit@example.invalid', ...args,
         ], { cwd: repo, stdio: ['ignore', 'pipe', 'pipe'] });
         git('init', '-q', '-b', 'main');
+        // The preflight measures against the merge base with origin/main and refuses without one («a missing diff is not an empty
+        // diff»). The fixture's base is an empty commit, so every file of the fixture is the branch's own change, as before.
+        git('commit', '-q', '--allow-empty', '-m', 'Empty base');
+        git('update-ref', 'refs/remotes/origin/main', 'HEAD');
         git('add', '-A');
         git('commit', '-qm', 'Commit target rules, baseline, and delegation policies');
 

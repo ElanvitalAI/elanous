@@ -115,6 +115,18 @@ auto_resolve:
     - id: pr-merge-conflict-closed
       fact: pr-closed
       match: '^pr-(\d+)-merge-conflict'
+    # A verified closed PR no longer has an actionable review blocker. An open or unmeasured PR stays open.
+    - id: pr-review-must-fix-closed
+      fact: pr-closed
+      match: '^pr-(\d+)-review-must-fix$'
+    # A closed PR no longer has an actionable pregate refusal; an open or unreadable PR stays open.
+    - id: pr-pregate-red-closed
+      fact: 'pr-closed'
+      match: '^pr-(\d+)-pregate-red$'
+    # A closed PR no longer has an actionable baseline-failing-focused refusal; an open or unreadable PR stays open.
+    - id: pr-baseline-failing-focused-closed
+      fact: 'pr-closed'
+      match: '^pr-(\d+)-baseline-failing-focused$'
     - id: loop-ticks-again
       fact: loop-ticked
       match: '^loop-stalled:([a-z][a-z0-9-]*)$'
@@ -143,3 +155,15 @@ mail:
 
 # Ordered newest to oldest; fold older rows before the current ledger.
 ledger_backup_suffixes: [".1", ".2", ".3"]
+
+# OPEN-PR-WITH-A-FAILING-BASELINE-GETS-A-NEXT-STEP:
+# When an open PR's baseline-failing-focused incident reaches its deadline, it either enters a running next step
+# (with who does it and a new deadline) or notifies the seat that can do it (AUTHOR in graphs/contracts/pipeline.yaml).
+# Never given the same step twice on the same head; when that step's deadline passes without a new head, it climbs to the next seat.
+open_pr_next_step:
+  - id: baseline-failing-focused
+    match: '^pr-(\d+)-baseline-failing-focused$'
+    step: repair
+    step_owner: RUN-DOCTOR
+    step_clock_min: 60
+    capable_role: AUTHOR

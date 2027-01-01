@@ -1,43 +1,67 @@
 import { spawnSync } from 'node:child_process';
 import { injectedResultHits, injectedResultWhy, loadInjectedResultPolicy, type InjectedResultPolicy } from './injected-result.js';
 import { loadSimWorldPack } from '../../ux-sim/sim-world/pack-loader.js';
-import { DEFAULT_SIM_WORLD_PACK_ROOT } from '../../ux-sim/sim-world/world-registry.js';
+import { DEFAULT_SIM_WORLD_PACK_ROOT, type PackFiles } from '../../ux-sim/sim-world/world-registry.js';
 import { SIM_WORLD_IDS } from '../../ux-sim/sim-world/types.js';
 import type { SimEvidencePolicy } from './sim-evidence-policy.js';
+import { elanousStateRoot } from '../../autopilot/state-paths.js';
+import { sceneListStore, type SceneRows, type SceneStore } from './scene-index-file.js';
 
-let sceneIndexMemo: {
+interface SceneIndex {
   byId: ReadonlyMap<string, string>;
   byWorld: ReadonlyMap<string, ReadonlySet<string>>;
   /** «world/scene» → the pack row's repo-relative `module` (JUDGE-RULE-NO-INJECTED-RESULT reads the scene source). */
   moduleOf: ReadonlyMap<string, string>;
   /** «world/scene» → the pack row's executables, sorted (SCENE-TOOL-ROUTED-BEFORE-RUN: the desk routes on these before the run). */
   toolsOf: ReadonlyMap<string, readonly string[]>;
+  /** Worlds that could not be read at all. */
   failures: ReadonlyMap<string, unknown>;
-} | undefined;
-
-function registeredScenes() {
-  if (sceneIndexMemo) return sceneIndexMemo;
-  const byId = new Map<string, string>();
-  const byWorld = new Map<string, ReadonlySet<string>>();
-  const moduleOf = new Map<string, string>();
-  const toolsOf = new Map<string, readonly string[]>();
-  const failures = new Map<string, unknown>();
-  for (const world of SIM_WORLD_IDS) {
-    try {
-      const rows = loadSimWorldPack(world, DEFAULT_SIM_WORLD_PACK_ROOT).scenarios;
-      for (const row of rows) {
-        if (typeof row.module === 'string') moduleOf.set(`${world}/${row.id}`, row.module);
-        if (row.tools?.length) toolsOf.set(`${world}/${row.id}`, [...row.tools].sort());
-      }
-      byWorld.set(world, new Set(rows.map(row => row.id)));
-      for (const row of rows) byId.set(row.id, world);
-    } catch (error) { failures.set(world, error); }
-  }
-  const index = { byId, byWorld, moduleOf, toolsOf, failures };
-  // A transient read failure must not poison later attempts for the lifetime of the process.
-  if (!failures.size) sceneIndexMemo = index;
-  return index;
 }
+
+/** The worlds behind a flat index that was read from packs. An index that a caller made himself has none. */
+const worldsOf = new WeakMap<ReadonlyMap<string, string>, SceneIndex['byWorld']>();
+const RETRY_AFTER_MS = 10 * 60_000; // not-policy: a list with something left out is read again after this
+
+/** ONE-BAD-ROW-KEEPS-ITS-WORLD: the registered scenes, read once and kept.
+ *  S: 12-29 — a landed pull request named one scene in two files. The judge lost all 5,591 scenes of that world, and because a list with a failure was
+ *     never kept, it read 8,362 files again at every question: 10–23 s each, 605 s in one step, the round was killed and judged nothing.
+ *  A: a bad row leaves out only its own scene (it is not registered, so nothing is proven by it). A list with something left out is kept too, for ten
+ *     minutes: a read that failed only for a moment does not last for the life of the process. */
+export function createSceneIndex(root: string, worlds: () => readonly string[], files?: PackFiles, now: () => number = Date.now, store?: SceneStore): () => SceneIndex {
+  let kept: { readonly index: SceneIndex; readonly until: number } | undefined;
+  return () => {
+    if (kept && now() < kept.until) return kept.index;
+    const names = worlds(), mark = store?.mark(names) ?? null;
+    const failures = new Map<string, unknown>();
+    let leftOut = 0;
+    const read = (): SceneRows => names.flatMap(world => {
+      try {
+        const rows = loadSimWorldPack(world, root, undefined, files, () => { leftOut++; }).scenarios;
+        return [[world, rows.map(({ id, module, tools }) => ({ id, ...(typeof module === 'string' ? { module } : {}), ...(tools?.length ? { tools: [...tools].sort() } : {}) }))] as const];
+      } catch (error) { failures.set(world, error); return []; }
+    });
+    const saved = mark ? store!.read(mark) : null, list = saved ?? read();
+    if (mark && !saved && !failures.size && !leftOut && store!.mark(names) === mark) store!.write(mark, list);
+    const byId = new Map<string, string>();
+    const byWorld = new Map<string, ReadonlySet<string>>();
+    const moduleOf = new Map<string, string>();
+    const toolsOf = new Map<string, readonly string[]>();
+    for (const [world, rows] of list) {
+      byWorld.set(world, new Set(rows.map(row => row.id)));
+      for (const row of rows) {
+        byId.set(row.id, world);
+        if (row.module !== undefined) moduleOf.set(`${world}/${row.id}`, row.module);
+        if (row.tools) toolsOf.set(`${world}/${row.id}`, row.tools);
+      }
+    }
+    const index = { byId, byWorld, moduleOf, toolsOf, failures };
+    worldsOf.set(byId, byWorld);
+    kept = { index, until: failures.size || leftOut ? now() + RETRY_AFTER_MS : Infinity };
+    return index;
+  };
+}
+
+const registeredScenes = createSceneIndex(DEFAULT_SIM_WORLD_PACK_ROOT, () => SIM_WORLD_IDS, undefined, undefined, sceneListStore(DEFAULT_SIM_WORLD_PACK_ROOT, elanousStateRoot));
 
 /** JUDGE-RULE-NO-INJECTED-RESULT r1: repo-relative `path` as committed at `head` (the PR head a receipt is bound to) · null =
  *  unreadable. Live: gitSceneSourceAt(<repo>). */
@@ -136,6 +160,11 @@ export function simWorldScenes(world: string): ReadonlySet<string> | undefined {
   return index.byWorld.get(world);
 }
 
+/** The worlds whose packs could not be read: their scenes are unknown, not gone. */
+export function unreadSceneWorlds(): ReadonlySet<string> {
+  return new Set(registeredScenes().failures.keys());
+}
+
 /** Every world with a loadable pack. */
 export function simWorldNames(): readonly string[] {
   return [...registeredScenes().byWorld.keys()];
@@ -202,8 +231,9 @@ export function scenesInOwnDiff(ownChange: string, index: ReadonlyMap<string, st
   }
   // JUDGE-C0-BUILD-SIM-DEVICE-UNSETTLEABLE: the flat index keeps ONE world per scene id — on the live registry a world file sees every
   // scene registered in it (the pair index), so BUILD-SIM-DEVICE edited under ops/ binds even when the flat index says supervisors
-  if (sceneIndexMemo && index === sceneIndexMemo.byId) {
-    for (const [world, ids] of sceneIndexMemo.byWorld) {
+  const every = worldsOf.get(index);
+  if (every) {
+    for (const [world, ids] of every) {
       worlds.add(world);
       const sub = byWorld.get(world) ?? new Map<string, string>();
       for (const id of ids) sub.set(id, world);

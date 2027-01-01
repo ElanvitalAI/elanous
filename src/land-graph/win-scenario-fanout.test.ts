@@ -118,6 +118,35 @@ test('card: failed target shows its receipt row and each step line · every targ
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('fanout applies the office policy limit to a larger batch', async () => {
+  let active = 0;
+  let maximum = 0;
+  let release!: () => void;
+  const twoStarted = new Promise<void>(resolve => { release = resolve; });
+  const targets = ['one', 'two', 'three', 'four'].map(target => ({
+    target, kind: 'ledger' as const,
+    run: async () => {
+      active += 1;
+      maximum = Math.max(maximum, active);
+      if (active === 2) release();
+      await twoStarted;
+      await new Promise<void>(resolve => setTimeout(resolve, 1));
+      active -= 1;
+      return { result: 'pass' };
+    },
+  }));
+  const out = await fanout(targets);
+  expect(maximum).toBe(2);
+  expect(out.result).toBe('pass');
+  expect(out.rows.map(row => [row.target, row.result])).toEqual([['one', 'pass'], ['two', 'pass'], ['three', 'pass'], ['four', 'pass']]);
+});
+
+test('fanout keeps a returned target error on the row', async () => {
+  const out = await fanout([{ target: 'w1', kind: 'ledger', run: async () => ({ result: 'fail', error: 'already held' }) }]);
+  expect(out.result).toBe('fail');
+  expect(out.rows[0]).toMatchObject({ result: 'fail', error: 'already held' });
+});
+
 // r1 should ② — the fan-out dry-run refuses the inputs a real run would refuse (no ledger read · no receipt written).
 test('fanout --dry-run validates PR · head · scene before planning', async () => {
   const bad = [['0', 'a'.repeat(40), 'first-run-no-wsl'], ['5', 'abc', 'first-run-no-wsl'], ['5', 'a'.repeat(40), 'no-such-scene']];

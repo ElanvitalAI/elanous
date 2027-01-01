@@ -19,7 +19,8 @@ export function seedMeshLedger(dir: string) {
     event: 'world-actor', at, by: 'sim',
     actor: { id: 'host:' + host, kind: 'host', mode: 'owner', registered: true, host, owner: 'RES', meta },
   })), ledgerPath);
-  writeFileSync(policyFile, JSON.stringify({ hosts: { fallback: { roles: ['gate'], health: 'healthy' } } }));
+  // Policy host roles are migrated into the ledger (#61604); keep this two-host scene isolated.
+  writeFileSync(policyFile, JSON.stringify({ hosts: {} }));
   return { ledgerPath, policyFile, now: new Date(at) };
 }
 

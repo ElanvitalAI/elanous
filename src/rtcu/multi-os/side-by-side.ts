@@ -14,6 +14,7 @@ export async function runSideBySide(jobs: readonly GuestJob[], ports: {
   const results: GuestResult[] = jobs.map(job => ({ ...job, status: 'stopped', why: 'Stopped before starting', file: null, woke: false, slept: false }));
   let next = 0, active = 0, peak = 0;
   const locks = new Map<string, Promise<void>>();
+  const unsafe = new Set<string>();
   async function run(index: number) {
     const row = results[index];
     const previous = locks.get(row.guest) ?? Promise.resolve();
@@ -23,6 +24,7 @@ export async function runSideBySide(jobs: readonly GuestJob[], ports: {
     await previous;
     try {
       if (ports.stopped()) return;
+      if (unsafe.has(row.guest)) { row.status = 'needs-human'; row.why = 'Previous guest could not be suspended'; return; }
       let attempted = false;
       try {
         attempted = true;
@@ -47,13 +49,15 @@ export async function runSideBySide(jobs: readonly GuestJob[], ports: {
         if (attempted) {
           // Not a wait: this puts the virtual PC back to sleep.
           try { row.slept = await ports.sleep(row.guest) === true; } catch { row.slept = false; }
-          if (!row.slept) { row.status = 'needs-human'; row.why += '; Could not suspend guest'; }
+          if (!row.slept) { unsafe.add(row.guest); row.status = 'needs-human'; row.why += '; Could not suspend guest'; }
         }
       }
     } finally { if (locks.get(row.guest) === held) locks.delete(row.guest); release(); }
   }
   async function worker() {
-    while (next < jobs.length) { const index = next++; await run(index); }
+    // An unsuspended guest still occupies capacity. Do not admit more work
+    // after losing track of that capacity; retain rows for the remaining jobs.
+    while (next < jobs.length && unsafe.size === 0) { const index = next++; await run(index); }
   }
   if (!limit) for (const row of results) { row.status = 'needs-human'; row.why = 'No guest capacity available'; }
   else await Promise.all(Array.from({ length: limit }, worker));

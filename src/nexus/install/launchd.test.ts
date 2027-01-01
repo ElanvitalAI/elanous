@@ -39,15 +39,15 @@ describe('nexusRunCommand — stable installed path', () => {
   const cur = '/home/u/.local/share/elanous/current/node_modules/elanous/bin/elanous.mjs';
   test('a version-dir script maps to current when current exists', () => {
     expect(stableInstalledScriptPath(ver, (p) => p === cur)).toBe(cur);
-    expect(nexusRunCommand('/b/bun', ver, (p) => p === cur)).toEqual(['/b/bun', cur, 'nexus', 'run']);
+    expect(nexusRunCommand('/b/bun', ver, (p) => p === cur)).toEqual(['/b/bun', cur, 'nexus', 'run', '--port', '31415']);
   });
   test('stays on the version path when current is absent; checkout paths unchanged', () => {
     expect(stableInstalledScriptPath(ver, () => false)).toBe(ver);
     expect(stableInstalledScriptPath('/src/pilot/bin/elanous.mjs', () => true)).toBe('/src/pilot/bin/elanous.mjs');
   });
   test('falls back to bare elanous only without an interpreter or script', () => {
-    expect(nexusRunCommand('', ver)).toEqual(['elanous', 'nexus', 'run']);
-    expect(nexusRunCommand('/b/bun', '')).toEqual(['elanous', 'nexus', 'run']);
+    expect(nexusRunCommand('', ver)).toEqual(['elanous', 'nexus', 'run', '--port', '31415']);
+    expect(nexusRunCommand('/b/bun', '')).toEqual(['elanous', 'nexus', 'run', '--port', '31415']);
   });
 });
 

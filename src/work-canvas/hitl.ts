@@ -106,6 +106,8 @@ export function hitlPolicy(): HitlPolicy {
 
 /** The ledger ref that marks a decision's tier (`tier:delegated`). */
 export const tierRef = (tier: HitlTier): string => `tier:${tier}`;
+/** The ledger ref that marks a decision raised to the owner themself. The tier alone does not say so: first class is also OP's own. */
+export const TO_OWNER_REF = 'to:owner';
 
 /** A decision's tier: a crown category is always first class · else its `tier:<name>` ref · else the untagged tier. */
 export function decisionTier(entry: Pick<DecisionEntry, 'category' | 'refs'>, policy: HitlPolicy = hitlPolicy()): HitlTier {
@@ -144,6 +146,13 @@ export interface StampDeps {
   readonly ledger: Pick<DecisionLedger, 'raiseOnce'> & Partial<Pick<DecisionLedger, 'list'>>;
   readonly policy?: HitlPolicy;
   readonly now?: () => Date;
+}
+
+/** The organ unit an Elan ask waits on (refs `organ:<id>` · `node:<id>`, written below), when there is one. */
+export function askOf(refs: readonly string[] | undefined): { ask?: { organ: string; node: string } } {
+  const organ = refs?.find(r => r.startsWith('organ:'))?.slice('organ:'.length);
+  const node = refs?.find(r => r.startsWith('node:'))?.slice('node:'.length);
+  return organ && node ? { ask: { organ, node } } : {};
 }
 
 /** The store's `stampAsk`: raise the ask's decision once and return the fields to write on the line. Auto-tier asks are

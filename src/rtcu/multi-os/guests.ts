@@ -14,7 +14,7 @@ export function readGuests(ports: Ports): GuestReport {
   let list: unknown;
   try {
     const result = ports.run(['list', '-a', '-j'], 10000);
-    if (result.timedOut || result.status !== 0) return failed(!result.timedOut && /ENOENT|not found/i.test(result.stderr ?? '') ? 'Parallels is not available.' : 'Could not look at virtual PCs.');
+    if (result.timedOut || result.status !== 0) return failed(!result.timedOut && /ENOENT|not found/i.test(result.stderr ?? '') ? 'Parallels is not installed or its command is unavailable. Install Parallels Desktop and enable its command-line tools, then try again.' : 'Could not look at virtual PCs.');
     list = JSON.parse(result.stdout);
     if (!Array.isArray(list)) return failed('Could not look at virtual PCs.', true);
   } catch { return failed('Could not look at virtual PCs.'); }
@@ -45,7 +45,19 @@ export function readGuests(ports: Ports): GuestReport {
   const largest = owned.length && owned.every(g => g.memoryMb !== null && g.memoryMb > 0) ? Math.max(...owned.map(g => g.memoryMb!)) : 0;
   const fits = largest && free !== null && Number.isFinite(free) ? Math.max(0, Math.min(policy.maxGuests, Math.floor((free - policy.keepFreeMb) / largest))) : 0;
   for (const g of guests) {
-    g.why = !g.ours ? 'This virtual PC belongs to you.' : !infoEdition(edition, active) ? (edition && !['pro', 'business'].includes(edition) ? 'This Parallels edition cannot be driven by commands.' : 'Cannot tell whether Parallels commands are available.') : !g.windows ? 'Cannot confirm this is Windows.' : g.state === 'unknown' ? 'Cannot tell its state.' : g.memoryMb === null || g.memoryMb <= 0 ? 'Cannot tell its memory.' : g.signedIn === false ? 'No one is signed in.' : !fits ? 'There is not enough free memory.' : g.signedIn === null ? (g.state === 'running' ? 'Cannot confirm sign-in.' : SIGN_IN_LATER) : 'Ready for work.';
+    g.why = !g.ours ? 'This virtual PC is not assigned to this work. Choose an assigned work virtual PC instead.'
+      : !infoEdition(edition, active) ? (edition && !['pro', 'business'].includes(edition)
+        ? 'This Parallels edition cannot be driven by commands. Use a Pro or Business edition.'
+        : 'Cannot tell whether Parallels commands are available. Check the license and command-line tools, then try again.')
+      : !g.windows ? 'Cannot confirm this is Windows. Check the virtual PC settings and try again.'
+      : g.state === 'unknown' ? 'Cannot tell its state. Check the virtual PC in Parallels and try again.'
+      : g.memoryMb === null || g.memoryMb <= 0 ? 'Cannot tell its memory. Check the virtual PC memory settings and try again.'
+      : g.signedIn === false ? 'No one is signed in. Sign in to Windows on this virtual PC.'
+      : !fits ? (free === null || !Number.isFinite(free)
+        ? 'Cannot tell how much memory is free. Check memory on the Mac and try again.'
+        : 'There is not enough free memory. Free memory on the Mac and try again.')
+      : g.signedIn === null ? (g.state === 'running' ? 'Cannot confirm sign-in. Check the Windows session and try again.' : SIGN_IN_LATER)
+      : 'Ready for work.';
     g.can = g.why === 'Ready for work.' || g.why === SIGN_IN_LATER ? 'ready' : 'not-yet';
   }
   const say = edition && !['pro', 'business'].includes(edition) ? 'This Parallels edition cannot be driven by commands.' : !active || !edition ? 'Cannot tell whether Parallels commands are available.' : !guests.length ? 'No virtual PCs were found.' : !fits ? (free === null ? 'Cannot tell how much memory is free.' : 'There is not enough free memory.') : guests.some(g => g.can === 'ready') ? 'A virtual PC is ready for work.' : 'No virtual PC is ready yet.';

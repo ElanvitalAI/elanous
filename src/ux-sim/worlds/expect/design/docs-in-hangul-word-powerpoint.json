@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-IN-HANGUL-WORD-POWERPOINT": {
+      "expect": "green",
+      "reason": "The real tab reads two tables and creates a separate Markdown file.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

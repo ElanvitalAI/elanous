@@ -3,7 +3,7 @@
   "entries": {
     "land/LATE-WEAK-PROOF-REMEASURES-CELL": {
       "expect": "green",
-      "reason": "A cell signed before a review doubted its proof keeps its green, says so once, and gets one ownerless goal. A sound, ruled, reread or unsigned cell gets none.",
+      "reason": "A cell signed before a review doubted its proof keeps its green, says so once, and is counted by name with the words of the review. No cell is made of it. A sound, ruled, reread or unsigned cell is not marked.",
       "greenSince": "2026-12-23"
     }
   }

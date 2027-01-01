@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-042C222C22-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "CAUSE-ELSEWHERE-042C222C22-REST-OPEN: RELEASE-CUT-USE-DEVBUMP-HEALER spawnSync calls include NODE_ENV and pass ProcessEnv check."
+    }
+  }
+}

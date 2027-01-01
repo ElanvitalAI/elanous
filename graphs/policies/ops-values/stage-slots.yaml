@@ -1,0 +1,3 @@
+keys:
+  # The three old keys of this lane left the policy file with #61454; a ledger row of theirs is skipped with a note.
+  stage-slots.yaml#stages.test.remote_lane.unmeasured_slots_per_host: { type: int, min: 1, max: 32, owner: GUARDIAN, reach: headquarters }

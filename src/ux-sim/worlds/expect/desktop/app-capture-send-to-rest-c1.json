@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/APP-CAPTURE-SEND-TO-REST-C1": {
+      "expect": "green",
+      "reason": "Partial: real capture enters the real chat composer unsent while its existing draft is preserved; other destinations are not covered.",
+      "greenSince": "2026-12-28",
+      "productFiles": [
+        "apps/desktop/src/features/capture/index.ts",
+        "apps/pwa/src/components/chat/ChatLayout.tsx"
+      ]
+    }
+  }
+}

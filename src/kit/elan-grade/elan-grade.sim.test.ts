@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse, stringify } from 'yaml';
 import { lintAgentDir } from '../../loop-agent/v3/agent-yaml.js';
-import { gradeOf, superGradeGaps, superPowersUsed } from './index.js';
+import { gradeOf, kpiTreeNodeIds, superGradeGaps, superPowersUsed } from './index.js';
 import { elanSimBodyRuns, runElanSimFile } from '../../ux-sim/elan-sim/run.js';
 
 const CARDS = join(import.meta.dir, '../../../graphs/loop-agents');
@@ -23,6 +23,47 @@ describe('SUPER-ELAN-GRADE-GATE', () => {
     const r = lintAgentDir(join(CARDS, 'tc-super-agent'), { triggersDir: TRIG });
     expect([r.errors, r.compiled?.grade]).toEqual([[], 'super']);
     expect(lintAgentDir(join(CARDS, 'judge-butler'), { triggersDir: TRIG }).compiled?.grade).toBe('observer');
+  });
+  test('G2: a malformed KPI-tree reference is refused by lint', () => {
+    const dir = join(mkdtempSync(join(tmpdir(), 'grade-g2-')), 'tc-super-agent'); roots.push(join(dir, '..'));
+    cpSync(join(CARDS, 'tc-super-agent'), dir, { recursive: true });
+    const j = tcRaw();
+    (j.v2 as { kpi: { target_ref: string } }).kpi.target_ref = 'not-a-kpi-tree-ref';
+    writeFileSync(join(dir, 'agent.yaml'), stringify(j));
+    const r = lintAgentDir(dir, { triggersDir: TRIG });
+    expect(r.errors).toContain('grade super refused: G2 v2.kpi.target_ref missing (kit/elan-grade · B1)');
+    expect(r.compiled).toBeNull();
+  });
+  test('G2: nonexistent KPI-tree nodes are refused and existing dynamic nodes pass', () => {
+    const dir = join(mkdtempSync(join(tmpdir(), 'grade-node-')), 'tc-super-agent'); roots.push(join(dir, '..'));
+    cpSync(join(CARDS, 'tc-super-agent'), dir, { recursive: true });
+    const j = tcRaw();
+    const kpi = (j.v2 as { kpi: { target_ref: string } }).kpi;
+    for (const ref of ['kpi-tree:landing.no_such_node', 'kpi-tree:stage.no_such_stage']) {
+      kpi.target_ref = ref;
+      writeFileSync(join(dir, 'agent.yaml'), stringify(j));
+      const result = lintAgentDir(dir, { triggersDir: TRIG });
+      expect(result.errors).toContain('grade super refused: G2 v2.kpi.target_ref missing (kit/elan-grade · B1)');
+      expect(result.compiled).toBeNull();
+      expect(gradeOf(j)).toBe('observer');
+    }
+    kpi.target_ref = 'kpi-tree:stage.pregate';
+    writeFileSync(join(dir, 'agent.yaml'), stringify(j));
+    const valid = lintAgentDir(dir, { triggersDir: TRIG });
+    expect(valid.errors).toEqual([]);
+    expect(valid.compiled?.grade).toBe('super');
+    expect(gradeOf(j)).toBe('super');
+  });
+  test('G2: an unreadable or malformed tree policy is unknown, never a list of valid nodes', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'grade-policy-')); roots.push(dir);
+    expect(kpiTreeNodeIds(join(dir, 'missing.yaml'))).toBeNull();
+    const path = join(dir, 'broken.yaml');
+    writeFileSync(path, 'stages: [broken');
+    expect(kpiTreeNodeIds(path)).toBeNull();
+    writeFileSync(path, 'schema: pipeline-council@1\nstages: []\n');
+    expect(kpiTreeNodeIds(path)).toBeNull();
+    expect(kpiTreeNodeIds()?.has('stage.pregate')).toBe(true);
+    expect(kpiTreeNodeIds()?.has('stage.no_such_stage')).toBe(false);
   });
   test('REMOVED: v2: deleted → the lint refuses the file', () => {
     const dir = join(mkdtempSync(join(tmpdir(), 'grade-')), 'tc-super-agent'); roots.push(join(dir, '..'));

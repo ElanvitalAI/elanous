@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-FC912EF97DD4891AAA85-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27 SCENE-AUTHOR-F7296A3039900DB670245E3D",
+      "reason": "J7 synthetic overload events retry distinct routes, fall back to Grok, and wait with one waiver when Grok is hot."
+    }
+  }
+}

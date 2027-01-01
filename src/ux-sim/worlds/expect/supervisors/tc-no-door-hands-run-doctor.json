@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-NO-DOOR-HANDS-RUN-DOCTOR": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "TC orders RUN-DOCTOR on stage hands via its guarded run-doctor-hands-supply door, RUN-DOCTOR pulls it through the real sub-rx hook (claim-for idle hands and capacity-request entry in guardian ledger), failures never read as success, and TC verifies stage_throughput:hands improves."
+    }
+  }
+}

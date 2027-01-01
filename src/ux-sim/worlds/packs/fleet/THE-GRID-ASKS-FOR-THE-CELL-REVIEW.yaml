@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: THE-GRID-ASKS-FOR-THE-CELL-REVIEW
+    module: src/ux-sim/sim-world/green-grid/THE-GRID-ASKS-FOR-THE-CELL-REVIEW.ts

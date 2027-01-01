@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SERVER-GIT-TIDY-AT-NOON
+    module: src/ux-sim/sim-world/supervisors/server-git-tidy-at-noon.ts

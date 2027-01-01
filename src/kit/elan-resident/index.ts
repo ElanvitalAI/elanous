@@ -30,8 +30,8 @@ import { kpiOk } from '../kpi/index.js';
 import type { AgentBody, BodyCtx, Observation, PlannedAction, VoiceLlm } from '../../loop-agent/runtime.js';
 import {
   activationVerdict, BODYLESS_LINT, bodylessOrgans, ELAN_RX_LADDER_ORGAN, evaluateContract, excludedPicks, kpiBreached, outcomesPromptLines, pickOutcomes,
-  readingLine, routeBodyless, unobservable, valueReading,
-  type BuildFacts, type ContractKpi, type ElanContractFile, type LastPicks, type MissingOrganRow, type PickOutcome,
+  readingLine, routeBodyless, unobservable, valueReading, versionDriftMetric,
+  type BuildFacts, type ContractKpi, type ElanContractFile, type LastPicks, type MissingOrganRow, type PickOutcome, type VersionDriftMetric,
 } from './contract.js';
 import type { ElanResidentSpec } from './spec.js';
 import { blindKpiStep, type LadderPort } from './ladder.js';
@@ -72,7 +72,11 @@ export interface ElanFacet {
   readonly kpi?: { readonly name: string; readonly value: number | null; readonly target: number; readonly dir: 'at_most' | 'at_least' };
 }
 /** `unobservable` = why the card KPI is null this tick (typed · absent with kpi null = the `?` defect). */
-export type ElanObservation = Observation & { readonly elan?: ElanFacet; readonly unobservable?: string };
+export type ElanObservation = Observation & {
+  readonly elan?: ElanFacet;
+  readonly unobservable?: string;
+  readonly versionDrift?: VersionDriftMetric;
+};
 
 /** Ports of the organs (live: ./live.ts · sims: fakes). */
 export interface ElanOrganDeps {
@@ -107,6 +111,10 @@ export interface ElanOrganDeps {
   };
   /** the running build vs the deployed one (null = unknown). */
   build?(): BuildFacts | null;
+  /** Aggregate startup facts for the resident components in this state root. */
+  versionDrift?(component: string, build: BuildFacts | null): VersionDriftMetric;
+  /** Component name used in the aggregate; absent keeps the agent id. */
+  readonly versionDriftComponent?: string;
   /** PRESCRIPTION-TO-OWNER-KPI ①: the stage lines this Elan owns in graphs/policies/pipeline-check.yaml, read against the check's last
    *  reading (kit/pipeline-check/owner-contract) — null / absent = it owns no stage. Breached lines are the brain's causes. */
   stageContract?(now: Date): StageContractPort | null;
@@ -468,7 +476,11 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
         const turnCauses = breachOpen ? causes : [`periodic: ${brainSpec.periodicEveryMin}분 주기 점검 — 위반 없이 추세를 본다 (수요 ${f.demand} · ${f.demandLine})`];
         const declared = Object.values(spec.contract?.organs ?? {}).flat();
         const idleOrgans = [...new Set(declared)].filter(o => !hidden.has(o) && !choices.some(c => c.action === o));
-        if (!choices.length && !idleOrgans.length) brainLine = '두뇌 — 고를 것 없음(표 비어 있음)';
+        // A breach still needs a supervised decision when the executable table is empty.  Do not
+        // short-circuit the turn here: an ownerless `missing` (or a non-JSON answer) must reach
+        // the decision handoff, where the supervisor card and receipt make the gap visible.
+        // Only a periodic, non-breach check may be skipped when there is nothing to ask about.
+        if (!choices.length && !idleOrgans.length && !breachOpen) brainLine = '두뇌 — 고를 것 없음(표 비어 있음)';
         else {
           const used = Number(marks[brainMark(ctx.now)] ?? 0);
           let brain: ReturnType<ElanOrganDeps['brain']> = null;
@@ -601,8 +613,14 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
 
       // ── ⑤ the contract: every declared KPI → action · missing-organ · unobservable (silence / `?` = defect) ──
       const c = spec.contract;
+      let aggregateDrift: VersionDriftMetric | undefined;
       if (c) {
         let build: BuildFacts | null = null; try { build = deps.build?.() ?? null; } catch { build = null; }
+        const componentDrift = versionDriftMetric(build ? [{ component: deps.versionDriftComponent ?? deps.agentId, ...build }] : [{ component: deps.versionDriftComponent ?? deps.agentId, runningSha: null, startedAtMs: null, deployedSha: null, deployedAtMs: null }]);
+        aggregateDrift = deps.versionDrift?.(deps.versionDriftComponent ?? deps.agentId, build) ?? componentDrift;
+        facts.push(componentDrift.line, ...componentDrift.startupLines);
+        if (aggregateDrift.line !== componentDrift.line) facts.push(aggregateDrift.line);
+        if (aggregateDrift.startupLines.length !== componentDrift.startupLines.length) facts.push(...aggregateDrift.startupLines);
         const act = activationVerdict(build, nowMs, c.activationGraceMin);
         facts.push(act.line);
         const repairActs: Array<{ action: string; target: string; via: 'acted' }> = [];
@@ -679,7 +697,9 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
         for (const r of v.records) if (r.kind === 'missing-organ' && !missingRows.some(m => m.organ === r.organ && m.kpi === r.kpi)) missingRows.push({ at, agent: deps.agentId, kpi: r.kpi, organ: r.organ, why: r.why, source: r.source });
         try {
           deps.contract?.write?.({ at, agent: deps.agentId, build: build?.runningSha ?? 'unknown', records: v.records,
-            kpi: { defects: v.defects, silence: v.counts.silence, blind: v.counts.blind, missing_organs: v.counts.missingOrgan, actions: v.counts.action, unobservable: v.counts.unobservable, observation_defects: v.observationDefects.length } });
+            kpi: { defects: v.defects, silence: v.counts.silence, blind: v.counts.blind, missing_organs: v.counts.missingOrgan, actions: v.counts.action, unobservable: v.counts.unobservable, observation_defects: v.observationDefects.length },
+            versionDrift: aggregateDrift,
+            versionDriftComponent: versionDriftMetric(build ? [{ component: deps.versionDriftComponent ?? deps.agentId, ...build }] : [{ component: deps.versionDriftComponent ?? deps.agentId, runningSha: null, startedAtMs: null, deployedSha: null, deployedAtMs: null }]) });
         } catch { /* the file is a reading */ }
         if (v.defects > 0) {
           const lastBus = Date.parse(marks[MARK_SILENCE_BUS] ?? '');
@@ -700,7 +720,7 @@ export function withElanOrgans(inner: AgentBody, spec: ElanResidentSpec, deps: E
         marks[mk] = at.slice(0, 13);
         try { deps.contract?.missing?.(m); } catch { /* the list is observation */ }
       }
-      return { ...obs, kpi, facts, ...(incidents.length ? { incidents } : {}) };
+      return { ...obs, kpi, facts, ...(aggregateDrift ? { versionDrift: aggregateDrift } : {}), ...(incidents.length ? { incidents } : {}) };
     },
     plan(obs, ctx): readonly PlannedAction[] {
       const rules = inner.plan(obs, ctx);

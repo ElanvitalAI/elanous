@@ -77,7 +77,7 @@ function sshForHomes(homes: ReadonlyMap<string, string>, binDir: string): SshPor
           'echo "native=ok"',
           'echo "pty_spawn=ok"',
           'echo "disk_percent=10"',
-          'echo "disk_free_kb=104857600"',
+          'echo "disk_free_kb=104857600"', 'echo "root_free_kb=314572800"',
           'echo "mem_total_kb=16777216"',
           `echo "epoch=${Math.floor(startMs / 1000)}"`,
           brainLoginProbe,

@@ -7,16 +7,12 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import type { ObjectStore } from '../../storage/object-store.js';
 import { acquireLockAsync } from '../../storage/file-lock.js';
+import { refuseIfSecret } from '../../app-run/redact.js';
+export { containsSecret } from '../../app-run/redact.js';
 
 const MAX_FILES = 10_000;
 const MAX_TOTAL_BYTES = 50 * 1024 * 1024;
-const EXCLUDED_DIRS = new Set(['.git', 'node_modules', '.next', 'out', 'dist', '.app-source-revisions']);
-const SECRET_PATTERNS = [
-  /-----BEGIN (?:[A-Z0-9_-]+ )?PRIVATE KEY(?: BLOCK)?-----/i,
-  /\bBearer\s+[A-Za-z0-9._~+/-]{12,}={0,2}/i,
-  /\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|xai-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9_]{12,}|github_pat_[A-Za-z0-9_]{12,}|xox[baprs]-[A-Za-z0-9-]{12,}|(?:AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16}|AIza[A-Za-z0-9_-]{35})\b/,
-  /\b(?:api[_-]?key|secret[_-]?key|access[_-]?key|token)\s*[=:]\s*["']?[A-Za-z0-9_./+~-]{20,}={0,2}/i,
-];
+const EXCLUDED_DIRS = new Set(['.git', 'node_modules', '.next', 'out', 'dist', '.app-source-revisions', '.numbers']);
 
 export type AppSourceLedgerRecord =
   | { kind: 'source-snapshot-created'; appSlug: string; deploymentId: string; fingerprint: string; files: number; bytes: number }
@@ -28,6 +24,8 @@ export interface AppSourceSnapshotOptions {
   readonly deploymentId: string;
   /** The source directory only; generated build output is stored separately. */
   readonly sourceRoot: string;
+  /** Also retain static export output for an isolated preview; other generated and private directories remain excluded. */
+  readonly includeStaticExport?: boolean;
   readonly objectStore: Pick<ObjectStore, 'put' | 'get' | 'head' | 'list'>;
   /** Appends one durable lifecycle record. The caller owns ledger persistence. */
   readonly record: (entry: AppSourceLedgerRecord) => void;
@@ -81,7 +79,7 @@ function validDeploymentId(value: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(value) && value !== '.' && value !== '..';
 }
 
-function objectKey(appSlug: string, deploymentId: string, fingerprint: string): string {
+export function appSourceSnapshotObjectKey(appSlug: string, deploymentId: string, fingerprint: string): string {
   return `apps/${appSlug}/source/${deploymentId}--${fingerprint}`;
 }
 
@@ -109,38 +107,17 @@ function isEnvSecretFile(path: string): boolean {
   return /^\.env(?:\.|$)/.test(name) && !/^\.env\.(?:example|sample|template)$/.test(name);
 }
 
-/** Shared source-content guard for snapshots and outbound Git history scans. */
-export function containsSecret(text: string): boolean {
-  const candidates = [text, text.replace(/(?:%[0-9a-f]{2})+/gi, (value) => {
-    try { return decodeURIComponent(value); } catch { return value; }
-  })];
-  if (candidates.some((candidate) => SECRET_PATTERNS.some((pattern) => pattern.test(candidate)))) return true;
-  for (const encoded of text.match(/[A-Za-z0-9+/]{24,}={0,2}/g) ?? []) {
-    const stride = 16_384;
-    const overlap = 512;
-    for (let start = 0; start < encoded.length; start += stride - overlap) {
-      const alignedStart = start - (start % 4);
-      let end = Math.min(encoded.length, start + stride);
-      end -= (end - alignedStart) % 4;
-      const decoded = Buffer.from(encoded.slice(alignedStart, Math.max(alignedStart + 4, end)), 'base64').toString('latin1');
-      if (SECRET_PATTERNS.some((pattern) => pattern.test(decoded))) return true;
-      if (end >= encoded.length) break;
-    }
-  }
-  return false;
-}
 
 function assertNoSecrets(files: readonly { path: string; data: Uint8Array }[]): void {
   for (const file of files) {
     if (isEnvSecretFile(file.path)) throw new AppSourceSnapshotError('secret-found', `source contains an environment secret file: ${file.path}`);
     const text = Buffer.from(file.data).toString('latin1').replaceAll('\0', '');
-    if (containsSecret(text)) {
-      throw new AppSourceSnapshotError('secret-found', `source contains a secret-shaped value: ${file.path}`);
-    }
+    try { refuseIfSecret(file.path, text); }
+    catch { throw new AppSourceSnapshotError('secret-found', `source contains a secret-shaped value: ${file.path}`); }
   }
 }
 
-function collectFiles(rootPath: string, includeGeneratedFiles = false): Array<{ path: string; data: Uint8Array; mode: number }> {
+function collectFiles(rootPath: string, includeGeneratedFiles = false, includeStaticExport = false): Array<{ path: string; data: Uint8Array; mode: number }> {
   let root: string;
   try { root = realpathSync(rootPath); }
   catch { throw new AppSourceSnapshotError('invalid-input', 'source root is unavailable'); }
@@ -153,7 +130,7 @@ function collectFiles(rootPath: string, includeGeneratedFiles = false): Array<{ 
   const visit = (dir: string): void => {
     const names = readdirSync(dir).sort((a, b) => a.localeCompare(b));
     for (const name of names) {
-      if (!includeGeneratedFiles && EXCLUDED_DIRS.has(name)) continue;
+      if (name === '.numbers' || (!includeGeneratedFiles && EXCLUDED_DIRS.has(name) && !(includeStaticExport && name === 'out'))) continue;
       const absolute = join(dir, name);
       const stat = lstatSync(absolute);
       if (stat.isSymbolicLink()) throw new AppSourceSnapshotError('invalid-input', 'source contains a symbolic link');
@@ -161,6 +138,10 @@ function collectFiles(rootPath: string, includeGeneratedFiles = false): Array<{ 
       if (!stat.isFile()) throw new AppSourceSnapshotError('invalid-input', 'source contains a non-regular file');
       const path = relative(root, absolute).split(sep).join('/');
       if (!safeRelativePath(path)) throw new AppSourceSnapshotError('invalid-input', 'source contains an invalid path');
+      // Snapshots leave the machine: never serialize databases or logs as app source.
+      if (/\.(?:sqlite(?:3)?|db|log)(?:[-.].*)?$/i.test(name)) {
+        throw new AppSourceSnapshotError('secret-found', `source contains a private file: ${path}`);
+      }
       const data = readFileSync(absolute);
       total += data.byteLength;
       if (files.length >= MAX_FILES || total > MAX_TOTAL_BYTES) throw new AppSourceSnapshotError('limit-exceeded', 'source snapshot exceeds the MVP size limit');
@@ -242,10 +223,10 @@ function assertIdentity(input: Pick<AppSourceSnapshotOptions, 'appSlug' | 'deplo
 /** Store one immutable, private object per deployment revision. Repeated identical calls are idempotent. */
 export function createAppSourceSnapshot(input: AppSourceSnapshotOptions): AppSourceSnapshotResult {
   assertIdentity(input);
-  const files = collectFiles(input.sourceRoot);
+  const files = collectFiles(input.sourceRoot, false, input.includeStaticExport === true);
   const metadata = files.map(({ path, data, mode }) => ({ path, sha256: sha256(data), size: data.byteLength, mode }));
   const fingerprint = fingerprintOf(metadata);
-  const key = objectKey(input.appSlug, input.deploymentId, fingerprint);
+  const key = appSourceSnapshotObjectKey(input.appSlug, input.deploymentId, fingerprint);
   if (input.objectStore.head(key).exists) {
     const existing = readSnapshot(input.objectStore, key, input.appSlug, input.deploymentId);
     if (existing.fingerprint !== fingerprint) throw new AppSourceSnapshotError('corrupt-snapshot', 'immutable source snapshot key contains different source');
@@ -268,7 +249,7 @@ export function createAppSourceSnapshot(input: AppSourceSnapshotOptions): AppSou
 export function restoreAppSourceSnapshot(input: AppSourceSnapshotOptions & { readonly expectedFingerprint: string }): AppSourceRestoreResult {
   assertIdentity(input);
   if (!/^[a-f0-9]{64}$/.test(input.expectedFingerprint)) throw new AppSourceSnapshotError('invalid-input', 'expected source fingerprint is invalid');
-  const key = objectKey(input.appSlug, input.deploymentId, input.expectedFingerprint);
+  const key = appSourceSnapshotObjectKey(input.appSlug, input.deploymentId, input.expectedFingerprint);
   let manifest: SnapshotManifest;
   try { manifest = readSnapshot(input.objectStore, key, input.appSlug, input.deploymentId); }
   catch (error) {
@@ -363,7 +344,7 @@ export function restoreAppSourceSnapshot(input: AppSourceSnapshotOptions & { rea
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== 'EEXIST' && code !== 'ENOTEMPTY') throw error;
       // Another identical restore won the immutable revision path. Verify it before reusing it.
-      const existing = collectFiles(target).map(file => ({ path: file.path, size: file.data.byteLength, sha256: sha256(file.data), mode: file.mode }))
+      const existing = collectFiles(target, false, input.includeStaticExport === true).map(file => ({ path: file.path, size: file.data.byteLength, sha256: sha256(file.data), mode: file.mode }))
         .sort((a, b) => a.path.localeCompare(b.path));
       const expected = manifest.files.map(({ path, size, sha256: digest, mode }) => ({ path, size, sha256: digest, mode }))
         .sort((a, b) => a.path.localeCompare(b.path));
@@ -382,4 +363,18 @@ export function restoreAppSourceSnapshot(input: AppSourceSnapshotOptions & { rea
   }
   return { appSlug: input.appSlug, deploymentId: input.deploymentId, fingerprint: manifest.fingerprint,
     nextBuildInput: { sourceRevisionId: input.deploymentId, sourcePath: target } };
+}
+
+/** Read only verified file digests for a saved snapshot; file contents never leave this function. */
+export function appSourceSnapshotFileDigests(input: {
+  readonly appSlug: string;
+  readonly deploymentId: string;
+  readonly fingerprint: string;
+  readonly objectStore: Pick<ObjectStore, 'get'>;
+}): Readonly<Record<string, string>> {
+  assertIdentity(input);
+  if (!/^[a-f0-9]{64}$/.test(input.fingerprint)) throw new AppSourceSnapshotError('invalid-input', 'invalid source fingerprint');
+  const manifest = readSnapshot(input.objectStore, appSourceSnapshotObjectKey(input.appSlug, input.deploymentId, input.fingerprint), input.appSlug, input.deploymentId);
+  if (manifest.fingerprint !== input.fingerprint) throw new AppSourceSnapshotError('source-mismatch', 'source fingerprint does not match');
+  return Object.fromEntries(manifest.files.map(file => [file.path, file.sha256]));
 }

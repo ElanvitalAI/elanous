@@ -1125,6 +1125,8 @@ describe('buildReviewPrompt / renderReview', () => {
       expect(rule).toContain('[B] The code shown has a path that will really happen to a leaked secret, a bypassed permission, an irreversible deletion');
       expect(rule).toContain('[C] A false green: the change loosens what an existing test expects, or deletes or skips an existing test');
       expect(rule).toContain('"새 기능 미완:" at the start of the text = on the usual path, every time, the code shown does not do the one main thing the title promises');
+      expect(rule).toContain('is called only by tests or scenes, or by nothing.');
+      expect(rule).toContain('It is called, and gets no mark, when product code that already runs reaches it');
       expect(rule).toContain('No mark when the main thing works on the usual path');
       expect(rule).toContain('"증명 부족:" at the start of the text = the scene or test offered as proof of that main thing proves nothing');
       expect(rule).toContain('Everything else is SHOULD-FIX and never makes the verdict FAIL');

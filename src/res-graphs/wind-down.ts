@@ -103,10 +103,12 @@ export async function windDown(root: string, d: SpotDeps, hosts: readonly HostFa
     if (wait) { save(); return active.host; }
     const files = await doors.onlyHere(active.host, active.since);
     if (files === null) { log('files', active.host, 'the search is not finished'); save(); return active.host; }
-    if (files.length && knobOf(fact(active.host), 'wind_down_files_read') !== 1) {
+    // Acknowledging a list does not make an ordinary file durable off-host.
+    // Until an encrypted backup has been verified, never allow that override for files.
+    if (files.some(f => f.startsWith('FILE ') || f.startsWith('UNREADABLE ')) || (files.length && knobOf(fact(active.host), 'wind_down_files_read') !== 1)) {
       if (!active.asked) {
         d.askOp?.('wind-down:' + active.host, `${active.host} is ready to be powered off, but ${files.length} folder(s) hold work that is not on GitHub: ${files.slice(0, 8).join(', ')}. `
-          + `The disk is kept, but a start empties /tmp. Move them, or set wind_down_files_read=1 on the host after reading the list.`);
+          + `The disk is kept, but a start empties /tmp. Ordinary files require a verified off-host backup; acknowledgement alone cannot clear them.`);
         log('files', active.host, files.slice(0, 50).join(', ')); active.asked = at;
       }
       save();
@@ -139,7 +141,8 @@ export const ONLY_HERE = String.raw`export GIT_OPTIONAL_LOCKS=0 GIT_NO_LAZY_FETC
 walk() { local d; for d in "$1"/*/; do d=${'$'}{d%/}; [ -L "$d" ] && continue; [ $SECONDS -lt $T ] || return 4
 case ${'$'}{d##*/} in node_modules|.git) continue;; esac
 if [ -e "$d/.git" ] || [ -f "$d/HEAD" -a -d "$d/objects" -a -d "$d/refs" ]; then printf '%s\n' "$d" >>"$L"; elif [ $2 -gt 1 ]; then walk "$d" $(($2-1)) || return 4; fi; done; }
-for p in "$HOME" /tmp /var/tmp /mnt /data /srv; do [ -d "$p" ] || continue; walk "$p" 7 || { rm -f "$L"; exit 4; }; done
+roots=("$HOME" /tmp /var/tmp /mnt /data /srv)
+for p in "${'$'}{roots[@]}"; do [ -d "$p" ] || continue; walk "$p" 7 || { rm -f "$L"; exit 4; }; done
 while IFS= read -r w; do git -C "$w" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p'; printf '%s\n' "$w"; done <"$L" | sort -u >"$L.all"
 one() { local w=$1 why= bare s c; [ -d "$w" ] || return 0
 case $w in /tmp/*|/var/tmp/*) s=$w/.git/config; [ -e "$w/.git" ] || s=$w/config; [ ! -f "$s" ] || grep -q '^\[remote' "$s" || return 0;; esac
@@ -150,12 +153,28 @@ if [ "$bare" = true ] || [ -d "$w/.git" ]; then git -C "$w" rev-parse -q --verif
 [ "$bare" = true ] || set -- HEAD "$@"
 c=$(timeout 60 git -C "$w" log --format=%h -1 "$@" --not --remotes 2>/dev/null) || why=unreadable
 [ -n "$c" ] && why=commits; [ -z "$why" ] || printf 'ONLY\t%s\t%s\n' "$why" "$w"; }
-export -f one; tr '\n' '\0' <"$L.all" | xargs -0 -r -n1 -P8 bash -c 'one "$1"' _ || exit 5; rm -f "$L" "$L.all"; echo SEARCHED`;
+export -f one; tr '\n' '\0' <"$L.all" | xargs -0 -r -n1 -P8 bash -c 'one "$1"' _ || exit 5
+# Repository contents are handled by the repository check above, including its worktrees.
+mapfile -t repos <"$L.all"
+for p in "${'$'}{roots[@]}"; do
+  [ -d "$p" ] || continue
+  : >"$L.errors"
+  find "$p" \( -name .git -o -name node_modules -o -path "$HOME/.elanous/wind-down" -o -path "$L" -o -path "$L.all" -o -path "$L.files" -o -path "$L.errors" \) -prune -o ! -readable -fprintf "$L.errors" 'ERROR\tunreadable\t%p\n' -prune -o -type f -print0 >"$L.files" || printf 'ERROR\tunreadable\t%s\n' "$p" >>"$L.errors"
+  cat "$L.errors" || exit 6
+  while IFS= read -r -d '' f; do
+    in_repo=; for repo in "${'$'}{repos[@]}"; do case "$f" in "$repo"/*) in_repo=1; break;; esac; done
+    [ -z "$in_repo" ] || continue
+    case "$f" in *$'\n'*|*$'\t'*) echo 'FAILED: unsupported filename' >&2; exit 7;; esac
+    size=$(stat -c %s -- "$f") || { echo "FAILED stat: $f" >&2; exit 8; }
+    printf 'FILE\t%s\t%s\n' "$size" "$f"
+  done <"$L.files"
+done
+rm -f "$L" "$L.all" "$L.files" "$L.errors"; echo SEARCHED`;
 /** The search outlives one pass: a cold disk needs an hour for a few hundred checkouts (12-23: 3,000 reads a second). The first call for a
  *  closing time starts it on the server by itself; a later one brings its answer. A run that died without an answer is started again. */
-export const askOnlyHere = (since: string): string => `K=$HOME/.elanous/wind-down/${since.replace(/[^0-9]/gu, '')}; mkdir -p "$K"
-[ -f "$K/done" ] && { cat "$K/out"; exit 0; }
+export const askOnlyHere = (since: string): string => `K=$HOME/.elanous/wind-down/files-v1-${since.replace(/[^0-9]/gu, '')}; mkdir -p "$K"
 exec 9>"$K/lock"; flock -n 9 || exit 4
+[ -f "$K/done" ] && { cat "$K/out" || exit 5; rm -f "$K/done" "$K/out"; exit 0; }
 cat >"$K/search.sh" <<'SEARCH'
 ${ONLY_HERE}
 SEARCH
@@ -163,7 +182,26 @@ nohup nice bash -c 'bash "$1/search.sh" >"$1/out" 2>"$1/err" && touch "$1/done"'
 export function readOnlyHere(r: { status: number | null; stdout: string }): string[] | null {
   const lines = r.stdout.trim().split('\n');
   if (r.status !== 0 || lines.at(-1) !== 'SEARCHED') return null;
-  return lines.flatMap(l => { const [tag, why, path] = l.split('\t'); return tag === 'ONLY' ? [`${path} (${why})`] : []; });
+  const validateOnly = (line: string): string[] | null => {
+    const files: string[] = [];
+    const [tag, why, path, ...extra] = line.split('\t');
+    if (tag !== 'ONLY' || !why || !path || extra.length || !['changes', 'commits', 'stash', 'unreadable'].includes(why)) return null;
+    files.push(`${path} (${why})`);
+    return files;
+  };
+  const found: string[] = [];
+  for (const line of lines.slice(0, -1)) {
+    const fields = line.split('\t');
+    if (fields.length !== 3) return null;
+    const [tag, why, path] = fields;
+    if (!path || !path.startsWith('/')) return null;
+    if (tag === 'ONLY' && !validateOnly(line)) return null;
+    if (tag === 'ONLY' && ['changes', 'commits', 'stash', 'unreadable'].includes(why!)) found.push(`${path} (${why})`);
+    else if (tag === 'FILE' && /^(0|[1-9][0-9]*)$/u.test(why!)) found.push(`FILE ${path} (${why} bytes)`);
+    else if (tag === 'ERROR' && why === 'unreadable') found.push(`UNREADABLE ${path}`);
+    else return null;
+  }
+  return found;
 }
 
 /** Power off one verified on-demand server. Its disks stay. A spot, a machine with a temporary local disk or another server's id is refused. */

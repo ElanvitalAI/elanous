@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61640-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "File digest and contract identity both prevent duplicate live missions."
+    }
+  }
+}

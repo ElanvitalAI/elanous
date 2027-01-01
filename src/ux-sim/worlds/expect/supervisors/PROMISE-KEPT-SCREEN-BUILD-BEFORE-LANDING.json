@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-SCREEN-BUILD-BEFORE-LANDING": {
+      "expect": "green",
+      "reason": "Screen build failures block landing, timeouts retry, and unrelated changes skip the build.",
+      "greenSince": "PROMISE-KEPT-SCREEN-BUILD-BEFORE-LANDING"
+    }
+  }
+}

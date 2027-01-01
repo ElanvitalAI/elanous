@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GRAPH-RUN-FOUND-BY-NAME-BROKEN
+    module: src/ux-sim/sim-world/supervisors/graph-run-found-by-name.ts

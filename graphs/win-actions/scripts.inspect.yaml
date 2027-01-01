@@ -1,0 +1,11 @@
+name: scripts.inspect
+description: Inspect a PowerShell script's parameters without running it
+kind: read
+input:
+  type: object
+  properties:
+    path:
+      type: string
+  required: [path]
+run:
+  ps: scripts/win-actions/scripts-inspect.ps1

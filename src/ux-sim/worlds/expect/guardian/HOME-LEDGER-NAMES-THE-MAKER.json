@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/HOME-LEDGER-NAMES-THE-MAKER": {
+      "expect": "green",
+      "greenSince": "HOME-LEDGER",
+      "reason": "A new entry outside the root is counted, its maker is named from the running process or said to be unknown, and each is told once."
+    }
+  }
+}

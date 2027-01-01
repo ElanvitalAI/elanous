@@ -1,7 +1,8 @@
 // The service, its web terminal, and the CLI are separate real processes. Only
 // provider executables and the home/config/state roots are synthetic.
+// Exercise the actual vault boot, PTY and CLI in a separate service process with an isolated home.
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { simCli } from '../../in-process-cli.js';
 import type { SimWorldScenario } from '../types.js';
@@ -98,5 +99,83 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.ok(stdout.includes('SCENE_SERVICE_OK'), 'service did not finish terminal checks');
     ctx.recorder.event('vault-terminal.real-service', { service: true, inherited: 'not-signed-in', terminalExport: 'signed-in', shellFile: 'signed-in' });
     return { ok: true };
+  },
+}, {
+  id: 'VAULT-KEY-IN-OUR-TERMINAL-PTY',
+  title: 'Vault keys in opened terminals are not personal sign-ins (ELS PTY)',
+  async run(ctx) {
+    const root = join(ctx.universeRoot, 'vault-terminal');
+    const home = join(root, 'home');
+    mkdirSync(home, { recursive: true });
+    const repo = resolve('.');
+    const service = join(root, 'service.ts');
+    const cli = join(repo, 'bin/elanous.mjs');
+    // This is the service process: a real vault read at boot followed by real Elanous PTYs.
+    writeFileSync(service, `
+import { setSecretAsync } from ${JSON.stringify(join(repo, 'src/nexus/config/secrets/index.ts'))};
+import { hydrateEnvFromVault, liveVaultKeyDeps } from ${JSON.stringify(join(repo, 'src/nexus/boot-vault-keys.ts'))};
+import { startPty } from ${JSON.stringify(join(repo, 'src/pty-shell/registry.ts'))};
+import { startElsServer } from ${JSON.stringify(join(repo, 'src/els/server.ts'))};
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+const root = ${JSON.stringify(root)};
+const socketRoot = ${JSON.stringify(join('/tmp', `vk-${process.pid}-${ctx.seed}-${ctx.engine === 'legacy' ? 'l' : 'g'}`))};
+mkdirSync(socketRoot, { recursive: true });
+process.env.ELANOUS_STATE_DIR = socketRoot;
+await setSecretAsync('ANTHROPIC_API_KEY', 'synthetic-vault-value');
+await hydrateEnvFromVault(await liveVaultKeyDeps());
+if (!process.env.ANTHROPIC_API_KEY) throw new Error('vault did not load');
+const command = ${JSON.stringify(`${process.execPath} ${cli} ai --json`)};
+const server = await startElsServer({ stateRoot: socketRoot, stall: false, mailWake: false,
+  spawn: (args, cwd, title, env) => {
+    const h = startPty({ cmd: args[0], args: args.slice(1), workdir: cwd, kind: 'shell', nickname: title, env: { ...env }, cols: 120, rows: 30 });
+    return { id: h.id, isAlive: () => h.isAlive(), write: (s) => h.write(s), renderScreen: (o) => h.renderScreen(o), onExit: (cb) => { h.onExit(cb); }, kill: () => h.kill() };
+  } });
+if ('exitCode' in server) throw new Error(server.message);
+try {
+  async function terminal(prefix, output) {
+    const result = server.core.newPane({ ws: 'test', cwd: root, command: ['/bin/zsh', '-f'] });
+    if (result.exitCode !== 0) throw new Error(result.message);
+    const pane = JSON.parse(result.message).pane;
+    const sent = server.core.personInput(pane, 'test -n "$ANTHROPIC_API_KEY" || exit 93; ' + prefix + command + ' > ' + root + '/' + output + '; echo $? > ' + root + '/' + output + '.status; exit\\n');
+    if (sent.exitCode !== 0) throw new Error('terminal input failed: ' + sent.message);
+    const deadline = Date.now() + 45000;
+    while (Date.now() < deadline) {
+      const status = root + '/' + output + '.status';
+      if (existsSync(status)) { if (readFileSync(status, 'utf8').trim() !== '0') throw new Error('CLI failed'); return; }
+      await Bun.sleep(100);
+    }
+    throw new Error('terminal timed out');
+  }
+  await terminal('', 'inherited.json');
+  await terminal('export ANTHROPIC_API_KEY=synthetic-personal-value; ', 'personal.json');
+  writeFileSync(${JSON.stringify(join(home, '.zshrc'))}, 'export ANTHROPIC_API_KEY=synthetic-profile-value\\n');
+  await terminal('', 'profile.json');
+} finally { await server.close(); rmSync(socketRoot, { recursive: true, force: true }); }
+`);
+    const env: Record<string, string> = {
+      HOME: home, USER: 'sim', LOGNAME: 'sim', PATH: '/usr/bin:/bin', SHELL: '/usr/bin/zsh',
+      ELANOUS_STATE_DIR: join(root, 'state'), ELANOUS_STATE_DIR_SOURCE: 'explicit',
+      ELANOUS_KEY_CACHE_DIR: join(root, 'cache'), ELANOUS_SKIP_LOGIN_ENV: '1', TMPDIR: root, NODE_ENV: 'test',
+    };
+    const child = Bun.spawn([process.execPath, service], { cwd: repo, env, stdout: 'pipe', stderr: 'pipe' });
+    const timeout = setTimeout(() => child.kill(), 150_000);
+    const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    clearTimeout(timeout);
+    if (code !== 0) return { ok: false, reason: 'service or terminal failed', diff: `exit ${code}: ${stderr.slice(-2000)} ${stdout.slice(-1000)}` };
+    const row = (name: string) => {
+      const report = JSON.parse(readFileSync(join(root, name), 'utf8')) as { providers: Array<{ id: string; toolKey?: string; sources: Array<{ where: string }> }> };
+      return report.providers.find((p) => p.id === 'claude');
+    };
+    const inherited = row('inherited.json');
+    const personal = row('personal.json');
+    const profile = row('profile.json');
+    const checks = [
+      { name: 'C1 inherited vault is not personal sign-in', ok: inherited?.toolKey === 'off' && inherited.sources.some((s) => s.where === 'ANTHROPIC_API_KEY (vault)') },
+      { name: 'E1 personal terminal export is signed-in', ok: personal?.toolKey === 'signed-in' && personal.sources.some((s) => s.where === 'ANTHROPIC_API_KEY (environment)') },
+      { name: 'E1 shell profile is signed-in', ok: profile?.toolKey === 'signed-in' },
+    ];
+    ctx.recorder.event('vault-terminal.checks', { checks, inherited, personal, profile });
+    const failed = checks.find((check) => !check.ok);
+    return failed ? { ok: false, reason: failed.name, diff: JSON.stringify({ inherited, personal, profile }) } : { ok: true };
   },
 }];

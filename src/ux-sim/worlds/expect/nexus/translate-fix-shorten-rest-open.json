@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/TRANSLATE-FIX-SHORTEN-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The phone runs each text transformation once, shows its answer with copy and send, leaves no chat, and preserves input after an empty answer; a tool-free core turn refuses unsolicited calls."
+    }
+  }
+}

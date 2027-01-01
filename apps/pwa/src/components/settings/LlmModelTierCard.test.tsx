@@ -28,11 +28,11 @@ describe('M2-1 · LlmModelTierCard · mount surface', () => {
     expect(html).toContain('llm-model-tier-reset');
   });
 
-  test('default rendering = Balanced + Smart default badge', () => {
+  test('default rendering = Balanced + Chosen for you badge', () => {
     const html = render();
     expect(html).toContain('Balanced');
     expect(html).toContain('llm-model-tier-default-badge');
-    expect(html).toContain('Smart default');
+    expect(html).toContain('Chosen for you');
   });
 
   test('default slider position is rank 1 (balanced)', () => {
@@ -62,7 +62,7 @@ describe('M2-1 · LlmModelTierCard · mount surface', () => {
 
   test('slider a11y attributes', () => {
     const html = render();
-    expect(html).toContain('aria-label="AI assistant tier"');
+    expect(html).toContain('aria-label="AI assistant quality"');
     expect(html).toContain('aria-valuemin="0"');
     expect(html).toContain('aria-valuemax="4"');
     expect(html).toContain('aria-valuetext="Balanced"');
@@ -70,6 +70,6 @@ describe('M2-1 · LlmModelTierCard · mount surface', () => {
 
   test('reset button shows default tier label', () => {
     const html = render();
-    expect(html).toContain('Reset to default (Balanced)');
+    expect(html).toContain('Back to Balanced');
   });
 });

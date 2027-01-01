@@ -1,0 +1,11 @@
+schema: 1
+world: land
+scenarios:
+  - id: FLEET-GRAPH-EVENTS
+    module: src/ux-sim/sim-world/land/FLEET-GRAPH-EVENTS.ts
+  - id: FLEET-GRAPH-EVENTS-OLD-BODY
+    module: src/ux-sim/sim-world/land/FLEET-GRAPH-EVENTS.ts
+  - id: FLEET-GRAPH-EVENTS-HUMAN-STOP
+    module: src/ux-sim/sim-world/land/FLEET-GRAPH-EVENTS.ts
+  - id: FLEET-GRAPH-EVENTS-TWICE
+    module: src/ux-sim/sim-world/land/FLEET-GRAPH-EVENTS.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-C8B3D6D8AD6DB3804385-4515-PROOF": {
+      "expect": "green",
+      "reason": "A relay mission continues in the same checkout and commits one useful piece.",
+      "greenSince": "FAIL-STRUCT-C8B3D6D8AD6DB3804385-4515"
+    }
+  }
+}

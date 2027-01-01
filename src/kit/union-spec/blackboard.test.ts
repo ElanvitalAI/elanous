@@ -7,10 +7,10 @@ import { scanTsWaitLinesWithoutReason } from '../../../scripts/ratchets/wait-lin
 test('the lease deadline wait carries a reason recognized by the real ratchet', () => {
   const source = readFileSync(new URL('./blackboard.ts', import.meta.url), 'utf8');
   expect(scanTsWaitLinesWithoutReason(source, 'src/kit/union-spec/blackboard.ts')).toEqual([]);
-  const withoutReason = source.replace('            // Expire this lease at its deadline so another worker can reclaim a stalled task.\n', '');
+  const withoutReason = source.replace('              // Expire the active deadline so a silent member cannot hold the task forever.\n', '');
   expect(withoutReason).not.toBe(source);
   expect(scanTsWaitLinesWithoutReason(withoutReason, 'src/kit/union-spec/blackboard.ts').map(row => row.text)).toEqual([
-    'timer = setTimeout(() => { expired = true; controller.abort(); resolve(null); }, Math.max(0, until - ports.now()));',
+    'timer = setTimeout(expireNow, Math.max(0, until - ports.now()));',
   ]);
 });
 
@@ -34,7 +34,58 @@ test('lost lease is reclaimed by another worker and late answer cannot overwrite
     return { ok: true, output: '{"answer":"accepted","shared":[]}' };
   } });
   expect(seen).toEqual(['make', 'verify']);
-  expect(result.board).toEqual({ reason: 'done', results: { a: 'accepted' }, shared: [] });
+  expect(result.board).toEqual({ reason: 'done', results: { a: 'accepted' }, shared: [], timings: { a: { waitedSeconds: null, workedSeconds: null } } });
+});
+test('wall deadline is reported instead of a longer worker lease', async () => {
+  const spec = board(['a'], '4s', 0);
+  const result = await runPattern({ ...spec, spec: { ...spec.spec, budgets: { ...spec.spec.budgets, wall: '50ms' } } }, {
+    now: Date.now, record() {}, async launch(_request, signal) {
+      return await new Promise(resolve => signal?.addEventListener('abort', () => resolve({ ok: false, output: '' }), { once: true }));
+    },
+  });
+  expect(result.board?.reason).toBe('failed');
+  expect(result.board?.stuck).toEqual({ a: 'wall-time budget exhausted' });
+});
+test('waiting is separate from the lease and repeated notifications do not extend it', async () => {
+  const attempts: string[] = [];
+  const result = await runPattern(board(['a'], '120ms', 0), { now: Date.now, record() {}, async launch(_request, signal, lifecycle) {
+    attempts.push('called'); lifecycle?.waiting(); lifecycle?.waiting();
+    await Bun.sleep(160);
+    lifecycle?.started(); lifecycle?.started();
+    await Bun.sleep(20);
+    return { ok: !signal?.aborted, output: '{"answer":"accepted"}' };
+  } });
+  expect(attempts).toEqual(['called']);
+  expect(result.board?.results).toEqual({ a: 'accepted' });
+  expect(result.board?.reason).toBe('done');
+});
+test('timings sum observed waiting and work across retries', async () => {
+  let now = 1000;
+  const result = await runPattern(board(['a'], '1s', 1), { now: () => now, record() {}, async launch(_request, _signal, lifecycle) {
+    lifecycle?.waiting(); now += 120; lifecycle?.started(); now += 80;
+    return now === 1200 ? { ok: false, output: '' } : { ok: true, output: '{"answer":"done"}' };
+  } });
+  expect(result.board?.reason).toBe('done');
+  expect(result.board?.timings).toEqual({ a: { waitedSeconds: 0.24, workedSeconds: 0.16 } });
+});
+test('unreported start times are unknown and a wait without start has no work', async () => {
+  let now = 1000;
+  const noStart = await runPattern(board(['a'], '1s', 0), { now: () => now, record() {}, async launch(_request, _signal, lifecycle) {
+    lifecycle?.waiting(); now += 300; return { ok: false, output: '' };
+  } });
+  expect(noStart.board?.timings).toEqual({ a: { waitedSeconds: 0.3, workedSeconds: 0 } });
+  const legacy = await runPattern(board(['a'], '1s', 0), { now: () => now, record() {}, async launch() {
+    now += 300; return { ok: true, output: '{"answer":"done"}' };
+  } });
+  expect(legacy.board?.timings).toEqual({ a: { waitedSeconds: null, workedSeconds: null } });
+});
+test('a started member cannot extend its lease by notifying start again', async () => {
+  const result = await runPattern(board(['a'], '100ms', 0), { now: Date.now, record() {}, async launch(_request, signal, lifecycle) {
+    lifecycle?.waiting(); lifecycle?.started();
+    await Bun.sleep(65); lifecycle?.started();
+    return await new Promise(resolve => signal?.addEventListener('abort', () => resolve({ ok: false, output: '' }), { once: true }));
+  } });
+  expect(result.board?.stuck).toEqual({ a: 'lease expired before the body answered' });
 });
 test('dependencies and shared findings reach later worker after acceptance', async () => {
   const prompts: string[] = [];
@@ -56,6 +107,22 @@ test('a stuck task keeps independent results and blocks only its dependents', as
     },
   });
   release!({ ok: true, output: '{"answer":"late"}' });
-  expect(result.board).toEqual({ reason: 'failed', results: { independent: 'kept' }, shared: [], stuck: { stuck: 'lease expired before the body answered' }, blocked: { waiter: "blocked by 'stuck': lease expired before the body answered" } });
+  expect(result.board).toEqual({ reason: 'failed', results: { independent: 'kept' }, shared: [], timings: { stuck: { waitedSeconds: null, workedSeconds: null }, independent: { waitedSeconds: null, workedSeconds: null }, waiter: { waitedSeconds: 0, workedSeconds: 0 } }, stuck: { stuck: 'lease expired before the body answered' }, blocked: { waiter: "blocked by 'stuck': lease expired before the body answered" } });
   expect(stopped).toBe(true);
+});
+
+test('run.ts has no static import of blackboard.js', () => {
+  const source = readFileSync(new URL('./run.ts', import.meta.url), 'utf8');
+  const staticImports = new Bun.Transpiler({ loader: 'ts' })
+    .scanImports(source)
+    .filter(item => item.kind === 'import-statement')
+    .map(item => item.path);
+  expect(staticImports).not.toContain('./blackboard.js');
+});
+test('an admission failure without a start is reported as no place', async () => {
+  const result = await runPattern(board(['a'], '1s', 0), { now: Date.now, record() {}, async launch(_request, _signal, lifecycle) {
+    lifecycle?.waiting();
+    return { ok: false, output: '' };
+  } });
+  expect(result.board?.stuck?.a).toContain('no place');
 });

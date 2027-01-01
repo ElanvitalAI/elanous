@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-688B673467D2ED2688EB-5241-PROOF": {
+      "expect": "green",
+      "reason": "Busy two-slot spots take capacity steps and produce a server wait notice.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57356-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "cell": "LAND-REPAIR-57356",
+      "reason": "The startup-diagnostics public export import check passes, and the landing tick refuses missing, stale-head, conflict, and pregate-red receipts before admitting a synthetic same-head green once.",
+      "productFiles": [
+        "apps/desktop/src/first-run-setup.ts",
+        "apps/desktop/src/first-run-win.ts",
+        "apps/desktop/src/startup-diagnostics.ts",
+        "release/public-export.yaml"
+      ]
+    }
+  }
+}

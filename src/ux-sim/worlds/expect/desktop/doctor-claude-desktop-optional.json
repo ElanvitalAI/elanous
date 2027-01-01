@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DOCTOR-CLAUDE-DESKTOP-OPTIONAL": {
+      "expect": "green",
+      "greenSince": "2026-12-23 DOCTOR-CLAUDE-DESKTOP-OPTIONAL",
+      "reason": "Claude Desktop doctor row has optional tier on darwin/linux, is excluded from To-do and folded into optional tools when absent, and remains a visible fixable row when config is unparsable."
+    }
+  }
+}

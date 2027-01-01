@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-45D829F90ED83EF5ED13-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The production default research turn regression reaches the native bridge and all three fanout calls",
+      "greenSince": "0.4.28"
+    }
+  }
+}

@@ -1,3 +1,5 @@
+import { commandNeedsFinger } from '../../graph-runner/needs-finger.js';
+import { fingerGap, gapWords } from './finger-of-request.js';
 import { basename, join } from 'node:path';
 import { lstat } from 'node:fs/promises';
 import { requestEls } from '../../els/client.js';
@@ -51,7 +53,11 @@ export async function handleMissionWorkbench(req: Request, stateRoot: string, wo
     if (!mission?.approvals.some(card => card.id === input.approvalId)) {
       return Response.json({ error: 'This mission approval is no longer waiting.' }, { status: 409 });
     }
-    const result = new FileApprovalCardStore(approvalCardDir(stateRoot)).answer({
+    const cards = new FileApprovalCardStore(approvalCardDir(stateRoot));
+    const command = cards.card(input.approvalId)?.title ?? '';
+    const { gap } = input.approved && commandNeedsFinger(command) ? fingerGap(req, input, { kind: 'mission', id: input.approvalId, answer: 'approve', text: command }) : { gap: null };
+    if (gap) { const words = gapWords(gap); return Response.json({ ...words, error: words.message }, { status: 403 }); }
+    const result = cards.answer({
       approvalId: input.approvalId, approved: input.approved, surface: 'desktop', by: 'desktop:bearer-match',
     });
     return result.accepted ? Response.json({ ok: true })

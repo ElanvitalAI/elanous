@@ -1,6 +1,6 @@
 // SUBAGENT-SCALE-OUT — the Agent tool's production path with an overflow port bound: past the local ceiling a launch runs on a
-// worker host, the parent gets ONE completed registry task per child (addressed by its task id), an offline host re-dispatches,
-// and an unbound port keeps the old queue. Expectations are independent literals (규칙 11).
+// worker host, the parent gets ONE completed registry task per child (addressed by its task id), and an offline host re-dispatches.
+// Expectations are independent literals (규칙 11).
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { AGENT_TOOL_BACKGROUND_FANOUT_CEILING, countSessionBackgroundFanout, dispatchAgent } from './agent.js';
 import { globalAgentRegistry } from '../../agent/registry.js';
@@ -50,13 +50,13 @@ let sub: { dispose(): void } | null = null;
 beforeEach(() => {
   globalAgentRegistry.clear();
   done.length = 0;
-  sub = globalAgentRegistry.onTaskDone((t) => { if (t.background) done.push(`${t.id}:${t.state}:${t.result}`); });
+  sub = globalAgentRegistry.onTaskDone((t) => { done.push(`${t.id}:${t.state}:${t.result}`); });
 });
 afterEach(() => { sub?.dispose(); bindSubagentOverflow(null); globalAgentRegistry.clear(); });
 
 async function fillLocal(sessionCache: SessionCache, releases: Array<() => void>, calls: { count: number }): Promise<void> {
   for (let i = 0; i < AGENT_TOOL_BACKGROUND_FANOUT_CEILING; i++)
-    await dispatchAgent({ description: `local ${i}`, prompt: `local ${i}` }, { provider: parkedProvider(releases, calls), sessionCache, resolveAgentDef: () => stubDef });
+    await dispatchAgent({ description: `local ${i}`, prompt: `local ${i}`, run_in_background: true }, { provider: parkedProvider(releases, calls), sessionCache, resolveAgentDef: () => stubDef });
   await waitFor(() => calls.count === AGENT_TOOL_BACKGROUND_FANOUT_CEILING, 'local slots full');
 }
 
@@ -69,7 +69,7 @@ describe('Agent tool overflow — past the local ceiling', () => {
     bindSubagentOverflow(f.port);
     try {
       await fillLocal(sessionCache, releases, calls);
-      const r = await dispatchAgent({ description: 'overflow one', prompt: 'find the 2026 numbers' }, { provider: parkedProvider(releases, calls), sessionCache, resolveAgentDef: () => stubDef });
+      const r = await dispatchAgent({ run_in_background: true, description: 'overflow one', prompt: 'find the 2026 numbers' }, { provider: parkedProvider(releases, calls), sessionCache, resolveAgentDef: () => stubDef });
       expect(r.background).toBe(true);
       expect(r.output).toBe(`(running on worker host worker-b — taskId=${r.taskId})`);
       await waitFor(() => f.pending.length === 1, 'remote run started');
@@ -93,7 +93,7 @@ describe('Agent tool overflow — past the local ceiling', () => {
     bindSubagentOverflow(f.port);
     try {
       await fillLocal(sessionCache, releases, calls);
-      const r = await dispatchAgent({ description: 'overflow two', prompt: 'p2' }, { provider: parkedProvider(releases, calls), sessionCache, resolveAgentDef: () => stubDef });
+      const r = await dispatchAgent({ run_in_background: true, description: 'overflow two', prompt: 'p2' }, { provider: parkedProvider(releases, calls), sessionCache, resolveAgentDef: () => stubDef });
       await waitFor(() => f.pending.length === 1, 're-dispatched run started');
       expect(f.runs).toEqual(['worker-b:p2', 'worker-a:p2']);
       f.pending[0]!.resolve('from worker-a');
@@ -113,12 +113,29 @@ describe('Agent tool overflow — past the local ceiling', () => {
     bindSubagentOverflow(f.port);
     try {
       await fillLocal(sessionCache, releases, calls);
-      const r = await dispatchAgent({ description: 'overflow three', prompt: 'p3' }, { provider: parkedProvider(releases, calls), sessionCache, resolveAgentDef: () => stubDef });
+      const r = await dispatchAgent({ run_in_background: true, description: 'overflow three', prompt: 'p3' }, { provider: parkedProvider(releases, calls), sessionCache, resolveAgentDef: () => stubDef });
       await waitFor(() => f.pending.length === 1, 'remote run started');
       f.pending[0]!.reject(new Error('exit 1 · out of memory'));
       await waitFor(() => done.length === 1, 'failed');
       expect(done).toEqual([`${r.taskId}:error:child crashed on worker-b: exit 1 · out of memory`]);
     } finally {
+      for (const rel of releases) rel();
+      await waitFor(() => countSessionBackgroundFanout(sessionCache) === 0, 'drained');
+    }
+  });
+
+  test('no port bound and no available host → the local queue drains', async () => {
+    const releases: Array<() => void> = [];
+    const calls = { count: 0 };
+    const sessionCache = new SessionCache();
+    try {
+      await fillLocal(sessionCache, releases, calls);
+      const r = await dispatchAgent({ description: 'queued no hosts', prompt: 'p4', run_in_background: true }, { provider: parkedProvider(releases, calls), sessionCache, resolveAgentDef: () => stubDef, overflowLiveOptions: { timeoutMs: 1000, hostNames: async () => [] } });
+      expect(r.output).toBe(`(queued for background — taskId=${r.taskId})`);
+      expect(globalAgentRegistry.get(r.taskId)?.state).toBe('pending');
+    } finally {
+      for (const rel of releases) rel();
+      await waitFor(() => calls.count === AGENT_TOOL_BACKGROUND_FANOUT_CEILING + 1, 'queued launch ran');
       for (const rel of releases) rel();
       await waitFor(() => countSessionBackgroundFanout(sessionCache) === 0, 'drained');
     }
@@ -130,7 +147,7 @@ describe('Agent tool overflow — past the local ceiling', () => {
     const sessionCache = new SessionCache();
     try {
       await fillLocal(sessionCache, releases, calls);
-      const r = await dispatchAgent({ description: 'queued', prompt: 'p4' }, { provider: parkedProvider(releases, calls), sessionCache, resolveAgentDef: () => stubDef });
+      const r = await dispatchAgent({ description: 'queued', prompt: 'p4', run_in_background: true }, { provider: parkedProvider(releases, calls), sessionCache, resolveAgentDef: () => stubDef, overflowLiveOptions: { timeoutMs: 1000, hostNames: async () => [] } });
       expect(r.output).toBe(`(queued for background — taskId=${r.taskId})`);
       expect(globalAgentRegistry.get(r.taskId)?.state).toBe('pending');
     } finally {
@@ -140,6 +157,32 @@ describe('Agent tool overflow — past the local ceiling', () => {
       await waitFor(() => countSessionBackgroundFanout(sessionCache) === 0, 'drained');
     }
   });
+});
+
+test('slow host discovery returns a queue ticket and never launches a late remote child', async () => {
+  const releases: Array<() => void> = [];
+  const calls = { count: 0 };
+  const sessionCache = new SessionCache();
+  let finishDiscovery!: (hosts: OverflowHost[]) => void;
+  let remoteRuns = 0;
+  bindSubagentOverflow({
+    hosts: () => new Promise(resolve => { finishDiscovery = resolve; }),
+    async runRemote() { remoteRuns++; return { ok: true, output: 'unexpected' }; },
+  });
+  try {
+    await fillLocal(sessionCache, releases, calls);
+    const result = await dispatchAgent({ description: 'slow discovery', prompt: 'slow discovery', run_in_background: true },
+      { provider: parkedProvider(releases, calls), sessionCache, resolveAgentDef: () => stubDef });
+    expect(result.output).toBe(`(queued for background — taskId=${result.taskId})`);
+    finishDiscovery([{ name: 'worker-a', target: 'child-harness', online: true, freeSlots: 4 }]);
+    releases[0]!();
+    await waitFor(() => calls.count === AGENT_TOOL_BACKGROUND_FANOUT_CEILING + 1, 'queued work started');
+    expect(remoteRuns).toBe(0);
+    expect(globalAgentRegistry.get(result.taskId)?.state).toBe('running');
+  } finally {
+    for (const release of releases) release();
+    await waitFor(() => countSessionBackgroundFanout(sessionCache) === 0, 'slow discovery drained');
+  }
 });
 
 describe('nesting across hosts', () => {

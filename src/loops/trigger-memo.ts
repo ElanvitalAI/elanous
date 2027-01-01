@@ -3,7 +3,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { getElanousConfigDirOverride } from '../elanous-config-dir.js';
 import { parse } from 'yaml';
-import { readGraphFile } from '../graph-v2/graph-document.js';
 import { debug } from '../debug/log.js';
 import type { GraphRunState } from '../graph-runner/runner-types.js';
 import { DEAD_AFTER_CADENCES } from '../kit/heartbeat/index.js';
@@ -41,7 +40,8 @@ export function parseMemoPolicy(raw: unknown, root: string): MemoPolicy | null {
 function memoFreshnessMin(root: string): number {
   // graphs/policies/silence-watch-sources.yaml and graphs/triggers/watchers-check-agent.yaml own these thresholds.
   const silence = parse(readFileSync(resolve(root, 'graphs/policies/silence-watch-sources.yaml'), 'utf8')).sources;
-  const watchers = readGraphFile(resolve(root, 'graphs/triggers/watchers-check-agent.yaml')).body;
+  const rawWatchers = parse(readFileSync(resolve(root, 'graphs/triggers/watchers-check-agent.yaml'), 'utf8')) as { body?: Record<string, unknown> } | null;
+  const watchers = rawWatchers?.body ?? {};
   const heartbeatMin: unknown = watchers.heartbeat_every_min;
   const silenceThresholds: unknown[] = [silence.mail.sla_min, silence.mail.sla_min_op, silence.seats.stalled_supervisor_sla_min,
     silence.release_phase.silence_min, silence.main_red.silence_min];

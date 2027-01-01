@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-48964-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Both room scenes run and landing decisions require a green same-head receipt."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-205471B387CCEB4158F1-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-MAIN-205471B387CCEB4158F1-REST-OPEN",
+      "reason": "The shipped pulse runner records a green heartbeat without a turn and still produces a turn for gaps."
+    }
+  }
+}

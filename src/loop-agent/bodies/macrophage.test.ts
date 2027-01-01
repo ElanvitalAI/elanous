@@ -11,6 +11,8 @@ import type { Proc, ReapCandidate } from '../../guardian-agent/reaper.js';
 import { createBody, type MacrophageDeps } from './macrophage.js';
 import { scrapFacts, type ScrapDeps, type WorktreeInfo } from './macrophage-scrap.js';
 import { readGraphBody } from '../v3/graph-body.js';
+import { readLoopReading } from '../../ux-sim/elan-sim/sweep/live.js';
+import { loadSweepPolicy } from '../../ux-sim/elan-sim/sweep/policy.js';
 const graphCard = (graphId: string) => readGraphBody(graphId).card; // LOOP-AGENT-DEMOTE: demoted bodies run under their graph body card
 /** scrapFacts reads the macrophage policies (stale_* · oneshot_grace_h) — run it under the card's own values. */
 const scrapUnder = (deps: ScrapDeps, nowMs: number): Promise<string[]> => withPolicies(graphCard('macrophage-agent').policies, async () => scrapFacts(deps, nowMs));
@@ -127,5 +129,51 @@ describe('macrophage card', () => {
     expect(c).toMatchObject({ id: 'macrophage', address: 'MACROPHAGE', supervisor: 'OP', kpi: { name: 'orphans_over_2h', target: 0, dir: 'at_most' } });
     expect(c.rights.actions).toEqual(['reap']);
     expect(c.soulText).toBe('');
+  });
+});
+
+describe('macrophage breach no-action explanations', () => {
+  test('unchanged-parked, fail-parked, and held breach ticks all record noActionReason and yield 0 breachZeroTicks', async () => {
+    const persistentProc = [proc(4101, 3 * HOUR, 'bun test --test-state-dir /tmp/u1/a.test.ts')];
+    const w = world();
+    w.deps.procs = () => persistentProc;
+    w.deps.recentReaps = () => new Set();
+    const h = harness(w);
+    const t0 = Date.parse('2026-12-31T00:00:00.000Z');
+    // Unchanged target after 3 reaps across 30m+ cooldowns parks it for 24h.
+    for (let i = 0; i < 4; i++) {
+      await tickAgent(h.card, h.body, h.ports, new Date(t0 + i * 31 * 60_000));
+    }
+    const ticks = readFileSync(join(h.memory.root, 'cases.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(r => r.kind === 'tick');
+    const parkedTick = ticks.at(-1);
+    expect(parkedTick.extra?.noActionReason).toContain('unchanged after 3 successes');
+    expect(parkedTick.why).toContain('대기 1');
+
+    // Fail-parked target after 3 kill mismatches parks it for 24h and records noActionReason.
+    const wFail = world({ killMismatch: true });
+    wFail.deps.procs = () => persistentProc;
+    wFail.deps.recentReaps = () => new Set();
+    const hFail = harness(wFail);
+    for (let i = 0; i < 4; i++) {
+      await tickAgent(hFail.card, hFail.body, hFail.ports, new Date(t0 + i * 31 * 60_000));
+    }
+    const failTicks = readFileSync(join(hFail.memory.root, 'cases.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(r => r.kind === 'tick');
+    expect(failTicks.at(-1).extra?.noActionReason).toContain('3번 연속 실패로 멈춤');
+    expect(failTicks.at(-1).why).toContain('대기 1');
+
+    // Held target (r.plan.length > 0, all deferred by HOLD) must still record noActionReason.
+    const wHeld = world();
+    const hHeld = harness(wHeld);
+    const heldCard = { ...hHeld.card, authority: { respectHold: true, executes: ['reap'], undo: {}, limits: [] } };
+    const heldPorts: AgentPorts = { ...hHeld.ports, holdOn: () => 'operator hold' };
+    await tickAgent(heldCard, hHeld.body, heldPorts, new Date(t0));
+    const heldTicks = readFileSync(join(hHeld.memory.root, 'cases.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(r => r.kind === 'tick');
+    expect(heldTicks[0].extra?.noActionReason).toContain('All planned actions deferred');
+    expect(heldTicks[0].extra?.noActionReason).toContain('HOLD operator hold');
+
+    const policy = loadSweepPolicy();
+    const reading = readLoopReading(hHeld.memory.root, 'macrophage', 'MACROPHAGE', false, policy, new Date(t0 + 60_000));
+    expect(reading.breachTicks).toBe(1);
+    expect(reading.breachZeroTicks).toBe(0);
   });
 });

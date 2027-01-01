@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OPS-ONE-PAGE-RESULT-WITHOUT-GOAL-CARD": {
+      "expect": "green",
+      "reason": "One-page results bypass the goal card while multi-step work retains it.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

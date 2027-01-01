@@ -5,6 +5,8 @@ import { closeSync, mkdtempSync, openSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { format } from 'node:util';
+import { withCapturedSyncOutput } from '../cli/stdout-flush.js';
+import type { PreviewTerminal } from '../preview/terminal.js';
 import { spawnElanous, spawnElanousBun } from '../instance/spawn-elanous.js';
 import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { getTestStateRoot, setTestStateRoot } from '../nexus/paths.js';
@@ -57,6 +59,8 @@ export interface InProcessCliOptions {
   /** Spawn mode only: let a process-boundary E2E observe and stop a long-running CLI. */
   readonly signal?: AbortSignal;
   readonly onStdout?: (chunk: string) => void;
+  /** Spawn mode only: observe the isolated CLI process for OS-level measurements. */
+  readonly onSpawn?: (pid: number) => void;
   /** Spawn mode only: direct stdout to a file for an independent byte baseline. */
   readonly stdoutFile?: string;
   /** Test seam run inside the isolated turn before CLI parsing, for observing environment boundaries. */
@@ -127,7 +131,7 @@ export async function simCli(args: readonly string[], options: InProcessCliOptio
     throw new Error(`CLI command not allowed: ${args.join(' ') || '(empty)'}`);
   }
   if (options.mode !== 'spawn') {
-    if (options.measurePeakRss || options.timeoutMs !== undefined || options.signal !== undefined || options.killSignal !== undefined || options.detached !== undefined || options.onStdout !== undefined || options.stdoutFile !== undefined || options.entrypoint !== undefined || options.injectTestFlag !== undefined || options.stdinText !== undefined || options.stdinFile !== undefined) {
+    if (options.measurePeakRss || options.timeoutMs !== undefined || options.signal !== undefined || options.killSignal !== undefined || options.detached !== undefined || options.onStdout !== undefined || options.onSpawn !== undefined || options.stdoutFile !== undefined || options.entrypoint !== undefined || options.injectTestFlag !== undefined || options.stdinText !== undefined || options.stdinFile !== undefined) {
       throw new Error('resource measurement and process options require mode: spawn');
     }
     return runInProcessCli(args, options);
@@ -148,7 +152,7 @@ export async function simCli(args: readonly string[], options: InProcessCliOptio
   const cliArgs = needsConfigFlag ? ['--config-dir', configRoot, ...normalizedArgs] : normalizedArgs;
     if (options.measurePeakRss) {
       if (options.stdinText !== undefined || options.stdinFile !== undefined || options.stdoutFile !== undefined
-          || options.onStdout !== undefined || options.signal !== undefined || options.detached !== undefined) {
+          || options.onStdout !== undefined || options.onSpawn !== undefined || options.signal !== undefined || options.detached !== undefined) {
         throw new Error('peak RSS measurement requires closed stdin, buffered output and default process settings');
       }
       const detached = process.platform !== 'win32';
@@ -182,6 +186,7 @@ export async function simCli(args: readonly string[], options: InProcessCliOptio
         detached: options.detached ?? process.platform !== 'win32',
       });
       if (inputFd !== undefined) closeSync(inputFd);
+      if (child.pid !== undefined) options.onSpawn?.(child.pid);
       if (options.stdinText !== undefined) { child.stdin?.on('error', () => {}); child.stdin?.end(options.stdinText); }
       recordCliChildEvent('child-started', child.pid);
       const stdout: Buffer[] = [];
@@ -241,6 +246,26 @@ export async function simCli(args: readonly string[], options: InProcessCliOptio
   } finally {
     if (ownsStateRoot) rmSync(stateRoot, { recursive: true, force: true });
   }
+}
+
+/** simCli for a command that needs a terminal: a plain shell in a real one, with simCli's isolated environment. `run` types the CLI's
+ *  command into that shell, so a test also sees what the shell gets after the command ended. The caller stops `terminal`. */
+export async function simCliTerminal(options: { readonly stateRoot: string; readonly cols: number; readonly rows: number; readonly env?: InProcessCliOptions['env'] }): Promise<{
+  readonly terminal: PreviewTerminal;
+  readonly run: (args: readonly string[], env?: Readonly<Record<string, string>>) => void;
+}> {
+  const { PreviewTerminal: Terminal } = await import('../preview/terminal.js');
+  const env = Object.fromEntries(Object.entries(isolatedEnvironment(options.stateRoot, options.env)).filter((entry): entry is [string, string] => entry[1] !== undefined));
+  const terminal = new Terminal({ cols: options.cols, rows: options.rows, cwd: options.stateRoot, useRegistry: true, shell: '/bin/sh', env, unsetEnv: Object.keys(process.env).filter((key) => !(key in env)) });
+  const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+  terminal.start();
+  return {
+    terminal,
+    run(args, extra = {}) {
+      const words = [process.execPath, join(REPO_ROOT, 'bin/elanous.mjs'), `--test=${options.stateRoot}`, ...args].map(quoted);
+      terminal.write(`${['env', ...Object.entries(extra).map(([name, value]) => quoted(`${name}=${value}`)), ...words].join(' ')}\r`);
+    },
+  };
 }
 
 function normalizeTestArgs(args: readonly string[]): string[] {
@@ -438,7 +463,8 @@ async function runInProcessCli(args: readonly string[], options: InProcessCliOpt
       console.error = (...items: unknown[]) => { stderr.push(format(...items) + '\n'); };
       process.exit = Object.assign((code?: number) => { throw new SimulatedExit(code ?? 0); }, { borrowed: true }) as typeof process.exit;
       try {
-        await program.parseAsync(['bun', 'elanous', ...commandArgs]);
+        await withCapturedSyncOutput((fd, text) => { (fd === 1 ? stdout : stderr).push(text); },
+          () => program.parseAsync(['bun', 'elanous', ...commandArgs]));
         options.afterDispatch?.();
         exitCode = typeof process.exitCode === 'number' ? process.exitCode : 0;
       } catch (error) {

@@ -17,7 +17,7 @@ const REPO = fileURLToPath(new URL('../../../../', import.meta.url));
 const UNIT = join(REPO, 'graphs/units/verbs/research.yaml');
 const DEAD_OWNER = (): number | null => null;
 
-const groundedSearch = async (topic: string) => ({
+export const groundedSearch = async (topic: string) => ({
   topic, skill: 'omni-crawl', startedAt: '2026-12-21T00:00:00.000Z', finishedAt: '2026-12-21T00:00:01.000Z', durationMs: 1000, ok: true,
   output: 'Verified at https://bun.sh/blog/bun-v1.4.3 and https://github.com/oven-sh/bun/releases.',
 });
@@ -26,7 +26,7 @@ const groundedBash = async (command: string, options: { env?: NodeJS.ProcessEnv 
   const ctx = JSON.parse(readFileSync(options.env!.ELANOUS_GRAPH_CONTEXT!, 'utf8')) as { input: { ask?: string } };
   return { stdout: `${JSON.stringify(await researchUnitOutput(ctx.input.ask ?? '', groundedSearch))}\n`, stderr: '', exitCode: 0 };
 };
-const resumeGrounded = (run: GraphRunState, root: string) => resumeStoppedRun(run, root, { runBash: groundedBash });
+export const resumeGrounded = (run: GraphRunState, root: string) => resumeStoppedRun(run, root, { runBash: groundedBash });
 
 const ledgerPath = (root: string, runId: string): string => join(root, 'graph-runs', 'verb-research', `${runId}.json`);
 const ledger = (root: string, runId: string): Record<string, unknown> => JSON.parse(readFileSync(ledgerPath(root, runId), 'utf8')) as Record<string, unknown>;
@@ -36,7 +36,7 @@ const records = (root: string): Record<string, unknown>[] => {
 };
 
 /** A real runner process killed inside the research node: the ledger stays `running` with a dead owner. */
-function seedStuckRun(base: string, root: string, runId: string): string | null {
+export function seedStuckRun(base: string, root: string, runId: string): string | null {
   mkdirSync(base, { recursive: true });
   const helper = join(base, `seed-${runId}.ts`);
   writeFileSync(helper, [

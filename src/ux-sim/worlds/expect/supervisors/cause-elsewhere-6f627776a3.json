@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-6F627776A3": {
+      "expect": "green",
+      "reason": "The promise-kept scene accepts the shipped info-tier KPI and retains its checks.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

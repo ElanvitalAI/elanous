@@ -58,7 +58,7 @@ for (const scenario of scenarios) test(scenario.name, async () => {
     const loaded = loadFleetConductorPolicy();
     // forcedCapsule true = the capsule fallback these door scenes pin (FLEET-ROUTE-MISSION-FIRST turns it off in policy — the held
     // goal is that cell's scene: src/ux-sim/sim-world/fleet/fleet-route-mission-first.ts)
-    const policy = { ...loaded, yield: { ...loaded.yield, explorationShare: 0, relayMissionsMax: 1, forcedCapsule: true, missionRelay: !('relayOff' in scenario) } };
+    const policy = { ...loaded, yield: { ...loaded.yield, capsuleShare: 0, relayMissionsMax: 1, forcedCapsule: true, missionRelay: !('relayOff' in scenario) } }; // 출처: 내부 문서 `SIMKIT` §4 — fixture turns the capsule share off for deterministic placement (was explorationShare)
     const repair = 'repair' in scenario;
     const goal: GoalRow = {
       ...('missionAgent' in scenario ? { missionAgent: scenario.missionAgent } : {}),

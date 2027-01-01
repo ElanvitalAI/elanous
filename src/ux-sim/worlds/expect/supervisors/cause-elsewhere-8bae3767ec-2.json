@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-8BAE3767EC-2": {
+      "expect": "green",
+      "greenSince": "CAUSE-ELSEWHERE-8BAE3767EC-2",
+      "reason": "Runs the reported real-gate phone scene, independently checks the current action list and pins the sibling scene IDs."
+    }
+  }
+}

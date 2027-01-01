@@ -423,7 +423,7 @@ export function assertUntrustedUnitReferences(template: GraphTemplateSpec, file:
   const visit = (graph: GraphTemplateSpec, path: string): void => {
     for (const node of graph.nodes) {
       if (node.kind !== 'subgraph' || !node.call) continue;
-      if (node.call.startsWith('organ:') || node.call.startsWith('elan:')) continue;
+      if (node.call.startsWith('organ:') || node.call.startsWith('elan:') || node.call.startsWith('union:')) continue;
       const unit = resolveUnit(node.call, path);
       if ('organ' in unit || 'elan' in unit) continue;
       const identity = `${unit.path}\0${unit.hash}`;

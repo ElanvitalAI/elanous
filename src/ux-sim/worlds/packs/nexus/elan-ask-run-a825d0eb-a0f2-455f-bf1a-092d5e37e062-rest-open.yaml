@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: ELAN-ASK-RUN-A825D0EB-A0F2-455F-BF1A-092D5E37E062-REST-OPEN
+    module: src/ux-sim/sim-world/nexus/elan-ask-run-a825d0eb-a0f2-455f-bf1a-092d5e37e062-rest-open.ts

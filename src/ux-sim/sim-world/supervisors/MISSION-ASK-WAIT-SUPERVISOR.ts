@@ -53,7 +53,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (!registration.ok) throw new Error('registration failed');
       let body = '';
       const head = 'abcdef1234567890abcdef1234567890abcdef12';
-      const ports = { hosts: () => ['worker-a'], readMission: () => ({ status: 'done', summary: completed.result }), missionBranch: () => ({ ahead: 1, head }), mainSubjects: () => [], missionInMain: () => ({ landed: false, missing: 1 }), shipToHq: (input: { body: string }) => { body = input.body; return { ok: true, pr: 46915, head, created: true }; } } as unknown as ConductorPorts;
+      const ports = { hosts: () => ['worker-a'], readMission: () => ({ status: 'done', summary: completed.result }), missionPushCheck: () => ({ ok: true }), missionBranch: () => ({ ahead: 1, head }), mainSubjects: () => [], missionInMain: () => ({ landed: false, missing: 1 }), shipToHq: (input: { body: string }) => { body = input.body; return { ok: true, pr: 46915, head, created: true }; } } as unknown as ConductorPorts;
       nodeHarvest({ dir: root, ports, missionHarvest: policy, policy: loadFleetConductorPolicy(), now: new Date('2026-12-16T01:00:00Z'), runId: 'ask-wait' }); await nodeShipRound({ dir: root, ports, missionHarvest: policy, policy: loadFleetConductorPolicy(), now: new Date('2026-12-16T01:00:00Z'), runId: 'ask-wait' });
       if (!body.startsWith(`${notice}\n`) || !body.includes('final evidence')) throw new Error('harvest PR lost report');
       ctx.recorder.event('mission.ask-wait', { waited: true, answer: answer.answer, timeout: fallback.answer, firstLine: (completed.result ?? '').split('\n')[0], harvested: true });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-MY-LANGUAGE-REST-REMAINING": {
+      "expect": "green",
+      "reason": "Partial: an unanswered new question does not reuse the previous answer; generation and rendered cards are not measured.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

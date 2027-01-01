@@ -18,7 +18,7 @@ function slots(root: string, cores: number): string {
   mkdirSync(join(home, file, '..'), { recursive: true }); mkdirSync(bin);
   writeFileSync(join(home, file), '2');   // HQ's number, as the setup copies it first
   writeFileSync(join(bin, 'getconf'), `#!/bin/sh\necho ${cores}\n`, { mode: 0o755 });
-  const r = spawnSync('bash', ['-ec', reviewSlotSetup()], { env: { HOME: home, PATH: `${bin}:/usr/bin:/bin` }, encoding: 'utf8' });
+  const r = spawnSync('bash', ['-ec', reviewSlotSetup()], { env: { NODE_ENV: 'test', HOME: home, PATH: `${bin}:/usr/bin:/bin` }, encoding: 'utf8' });
   return r.status === 0 ? readFileSync(join(home, file), 'utf8') : `exit ${r.status} ${r.stderr}`;
 }
 

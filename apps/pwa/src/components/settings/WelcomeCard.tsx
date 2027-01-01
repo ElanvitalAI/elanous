@@ -22,6 +22,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useOptionalNexusClient } from '@/nexus/hooks/use-nexus-context';
 import { Button } from '@/components/ui/button';
+import { useWords } from '@/lib/screen-words';
+import { SettingsCard } from './SettingsCard';
 
 const SWITCH_ID = 'global.nexus.firstBootGuideShown';
 
@@ -33,6 +35,7 @@ type CardState =
   | { status: 'error'; error: string };
 
 export function WelcomeCard() {
+  const t = useWords();
   const client = useOptionalNexusClient();
   const [state, setState] = useState<CardState>({ status: 'idle' });
   const [dismissing, setDismissing] = useState(false);
@@ -83,44 +86,25 @@ export function WelcomeCard() {
   if (state.status !== 'shown') return null;
 
   return (
-    <section
+    <SettingsCard
       data-testid="welcome-card"
-      className="rounded border border-primary/30 bg-primary/5 p-4 shadow-sm"
-    >
-      <header className="mb-2 flex items-start justify-between gap-2">
-        <h3 className="text-sm font-semibold">✦ Welcome to elanous NEXUS</h3>
+      title={t('Welcome to Elanous')}
+      lead={t('Choose one AI under «Chat AI» and you can start. Everything else can wait.')}
+      actions={(
         <Button
           data-testid="welcome-card-dismiss"
-          variant="ghost"
-          size="sm"
+          variant="outline"
           disabled={dismissing}
           onClick={() => void dismiss()}
-          aria-label="환영 카드 닫기"
+          aria-label={t('Close the welcome card')}
         >
-          {dismissing ? '…' : 'Got it'}
+          {dismissing ? '…' : t('Got it')}
         </Button>
-      </header>
-      <div className="space-y-2 text-xs text-muted-foreground">
-        <p>
-          모바일 / iOS / 원격에서도 같은 NEXUS 에 접속 — 데스크탑 TUI 와
-          이 PWA 는 같은 daemon 의 두 surface (UserConfig SSoT 공유).
-        </p>
-        <p>
-          Chat 백엔드를 셋업하지 않았다면 위의 <strong>Quick Setup</strong>{' '}
-          카드에서 1개만 선택하면 됩니다.
-        </p>
-        <p>
-          Telegram · Discord allowlist · 자동 부팅 (launchd / systemd) 등{' '}
-          <em>advanced 셋업</em>은 데스크탑에서{' '}
-          <span className="font-mono">elanous legacy</span> →{' '}
-          <span className="font-mono">/setup</span> wizard 에서 셋업
-          (NEXUS 미mirror 영역).
-        </p>
-        <p>
-          <span className="font-mono">[Got it]</span>{' '}
-          한 번 누르면 다음부터 안 보입니다 (TUI 와 동기화).
-        </p>
-      </div>
-    </section>
+      )}
+    >
+      <p className="text-xs text-muted-foreground">
+        {t('Your phone, the terminal and this window use the same settings. What is still set up in the terminal is listed under Advanced.')}
+      </p>
+    </SettingsCard>
   );
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ONE-FILE-COMMAND-FALLS-BACK": {
+      "expect": "green",
+      "reason": "Partial loader evidence: pre-start import failures fall back, and started work is not retried.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

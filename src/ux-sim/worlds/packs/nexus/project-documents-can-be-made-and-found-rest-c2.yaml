@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: PROJECT-DOCUMENTS-CAN-BE-MADE-AND-FOUND-REST-C2
+    module: src/ux-sim/sim-world/nexus/project-documents-can-be-made-and-found-rest-c2.ts

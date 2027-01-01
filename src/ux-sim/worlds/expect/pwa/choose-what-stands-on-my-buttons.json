@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/CHOOSE-WHAT-STANDS-ON-MY-BUTTONS": {
+      "expect": "green",
+      "reason": "The phone chooses and orders actions through the quick page; glance prunes a removed action and never chooses a new one on its own.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

@@ -1,0 +1,152 @@
+{
+  "source": "origin/main 14f29a85197f28e9f5cdb3d4ef9abfaea59b9cd7",
+  "cases": [
+    {
+      "sentence": "저장 버튼을 파란색으로 바꿔 줘",
+      "code": 409,
+      "status": "needs-grow-confirmation",
+      "need": "stored-data",
+      "error": null
+    },
+    {
+      "sentence": "이제 예약을 저장해 줘",
+      "code": 409,
+      "status": "needs-grow-confirmation",
+      "need": "stored-data",
+      "error": null
+    },
+    {
+      "sentence": "Store bookings in the app",
+      "code": 409,
+      "status": "needs-grow-confirmation",
+      "need": "stored-data",
+      "error": null
+    },
+    {
+      "sentence": "Save notes",
+      "code": 409,
+      "status": "needs-grow-confirmation",
+      "need": "stored-data",
+      "error": null
+    },
+    {
+      "sentence": "persist records",
+      "code": 409,
+      "status": "needs-grow-confirmation",
+      "need": "stored-data",
+      "error": null
+    },
+    {
+      "sentence": "database",
+      "code": 409,
+      "status": "needs-grow-confirmation",
+      "need": "stored-data",
+      "error": null
+    },
+    {
+      "sentence": "예약을 보관해 줘",
+      "code": 409,
+      "status": "needs-grow-confirmation",
+      "need": "stored-data",
+      "error": null
+    },
+    {
+      "sentence": "기록을 남기자",
+      "code": 409,
+      "status": "needs-grow-confirmation",
+      "need": "stored-data",
+      "error": null
+    },
+    {
+      "sentence": "Run a background job every night",
+      "code": 409,
+      "status": "needs-grow-confirmation",
+      "need": "background-job",
+      "error": null
+    },
+    {
+      "sentence": "정기 작업을 추가해 줘",
+      "code": 409,
+      "status": "needs-grow-confirmation",
+      "need": "background-job",
+      "error": null
+    },
+    {
+      "sentence": "예약 저장과 정기 작업을 추가해 줘",
+      "code": 409,
+      "status": "needs-grow-confirmation",
+      "need": "background-job",
+      "error": null
+    },
+    {
+      "sentence": "Change Booking to use a blue header",
+      "code": 201,
+      "status": "preview-created",
+      "need": null,
+      "error": null
+    },
+    {
+      "sentence": "Change the booking schedule",
+      "code": 201,
+      "status": "preview-created",
+      "need": null,
+      "error": null
+    },
+    {
+      "sentence": "배경을 파란색으로 바꿔 줘",
+      "code": 201,
+      "status": "preview-created",
+      "need": null,
+      "error": null
+    },
+    {
+      "sentence": "",
+      "code": 400,
+      "status": null,
+      "need": null,
+      "error": "sentence-required"
+    },
+    {
+      "sentence": "   ",
+      "code": 400,
+      "status": null,
+      "need": null,
+      "error": "sentence-required"
+    },
+    {
+      "sentence": "색상을 변경해 줘",
+      "code": 201,
+      "status": "preview-created",
+      "need": null,
+      "error": null
+    },
+    {
+      "sentence": "sqlite",
+      "code": 409,
+      "status": "needs-grow-confirmation",
+      "need": "stored-data",
+      "error": null
+    },
+    {
+      "sentence": "save the button",
+      "code": 201,
+      "status": "preview-created",
+      "need": null,
+      "error": null
+    },
+    {
+      "sentence": "예약을 저장해 줘",
+      "code": 409,
+      "status": "needs-grow-confirmation",
+      "need": "stored-data",
+      "error": null
+    },
+    {
+      "sentence": "주기적 실행",
+      "code": 409,
+      "status": "needs-grow-confirmation",
+      "need": "background-job",
+      "error": null
+    }
+  ]
+}

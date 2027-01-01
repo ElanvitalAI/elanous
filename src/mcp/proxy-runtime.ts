@@ -149,6 +149,8 @@ export type McpProxyResult = Record<string, unknown> & {
 export interface McpProxyRuntimeOpts {
   /** Stable server id — becomes the `<server-id>.` prefix on tool ids. */
   serverId: string;
+  /** What the person calls the server: shown when a call asks. */
+  serverName?: string;
   /** Remote tool spec from the server's `tools/list` response. */
   mcpTool: McpTool;
   /** Commands enabled by the person pressing Connect, still requiring one approval per call. */
@@ -285,7 +287,7 @@ export function createMcpProxyRuntime(
       if (opts.serverId === atelierServerId) return undefined; // our own commands: paid-policy.ts says which ask
       const every = mcpToolAsksEveryTime(opts.mcpTool);
       if (!every && opts.authorizer.isGranted(opts.serverId, opts.mcpTool.name)) return undefined;
-      return { every, remember: () => opts.remember?.(opts.mcpTool.name) };
+      return { every, ...(opts.serverName ? { serverName: opts.serverName } : {}), remember: () => opts.remember?.(opts.mcpTool.name) };
     },
     async run(
       req: Record<string, unknown>,

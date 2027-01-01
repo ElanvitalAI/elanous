@@ -7,7 +7,7 @@ import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { spawnElanous } from '../../instance/spawn-elanous.js';
 import { validateAppSimulationResult, type AppSimulationResult } from './app-simulation.js';
 import {
-  checkRecordedAppApiCalls,
+  checkCompleteAppApiMatrix,
   type AppApiCheckReceipt,
   type RecordedAppApiCall,
 } from './app-api-contract-check.js';
@@ -136,9 +136,12 @@ export async function runAppSimulation(input: {
   readonly appSlug: string;
   readonly scenarios: readonly AppSimulationScenarioDeclaration[];
   readonly scenarioName?: string;
-  /** Optional implementation manifest; when provided with recorded API calls (or explicitly required), validates them via `checkRecordedAppApiCalls`. */
+  /** Require and compare the complete endpoint-by-role matrix against this manifest. */
   readonly contractManifest?: AppManifest;
+  /** Previous manifest, when version compatibility is part of the simulation. */
+  readonly previousContractManifest?: AppManifest;
 }, execute: AppSimulationScenarioExecutor): Promise<AppSimulationRun> {
+  if (input.previousContractManifest && !input.contractManifest) throw new Error('current app contract is required for version comparison');
   if (!input.scenarios.length) throw new Error('app simulation requires at least one declared scenario');
   const names = input.scenarios.map((scenario) => scenario.name);
   if (new Set(names).size !== names.length || names.some((name) => !name.trim())) throw new Error('app simulation scenario names must be unique and non-empty');
@@ -170,11 +173,14 @@ export async function runAppSimulation(input: {
     if (execution.runtimePassed === false) failedExpectations.unshift('simulation runtime reported failure');
     if (result.receipts.some((receipt) => receipt.outcome === 'failed')) failedExpectations.unshift('executor returned a failed receipt');
     let apiContractCheck: AppApiCheckReceipt | undefined;
-    if (input.contractManifest && execution.evidence.apiCalls !== undefined) {
-      apiContractCheck = checkRecordedAppApiCalls(input.contractManifest, execution.evidence.apiCalls);
+    if (input.contractManifest) {
+      const matrix = checkCompleteAppApiMatrix(input.contractManifest, execution.evidence.apiCalls ?? [], input.previousContractManifest);
+      apiContractCheck = { ...matrix.receipt, ok: matrix.ok };
       if (!apiContractCheck.ok) {
         const detail = apiContractCheck.mismatches.map((m) => `${m.reason}@${m.path}`).join(',');
-        failedExpectations.push(`api-contract-mismatch:${detail}`);
+        if (detail) failedExpectations.push(`api-contract-mismatch:${detail}`);
+        if (!matrix.ok && !detail) failedExpectations.push('api-contract-incomplete-role-matrix');
+        else if (matrix.missing.length) failedExpectations.push('api-contract-incomplete-role-matrix');
       }
     }
     const passed = !failedExpectations.length;
@@ -364,14 +370,10 @@ export async function runDeclaredAppSimulation(input: {
   const simulate = input.manifest.simulate as { scenarios?: AppSimulationScenarioDeclaration[] } | undefined;
   const scenarios = simulate?.scenarios;
   if (!Array.isArray(scenarios)) throw new Error('app simulation manifest requires declared scenarios');
-  const contractManifest = (input.manifest.rpc || input.manifest.actions)
-    ? input.manifest as unknown as AppManifest
-    : undefined;
   return runAppSimulation({
     appSlug: input.manifest.slug,
     scenarios,
     ...(input.scenarioName ? { scenarioName: input.scenarioName } : {}),
-    ...(contractManifest ? { contractManifest } : {}),
   }, async (scenario) => {
     const scratch = mkdtempSync(join(tmpdir(), 'declared-app-simulation-'));
     const worldId = `app-sim-${randomUUID()}`;

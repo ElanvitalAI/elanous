@@ -13,7 +13,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'Security review follows landing in two daily windows for qualifying scores',
   async run({ universeRoot, recorder, random }) {
     const policy = loadSecurityReviewPolicy();
-    const hold = loadReviewHoldPolicy();
+    // The scene's day lies inside an absence delegation, and it states that window itself (a scene reads no wall-clock window).
+    const hold = { ...loadReviewHoldPolicy(), absenceDelegation: { id: 'scene-window', grantedAt: '2026-12-15T00:00:00Z', expiresAt: '2026-12-31T00:00:00Z' } }; // not-policy: the scene's own window
     const score = loadSecurityFuPolicy();
     const day = Date.parse('2026-12-17T00:00:00+09:00');
     let minute = Math.floor(random() * 110);

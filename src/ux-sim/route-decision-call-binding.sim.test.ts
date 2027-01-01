@@ -4,7 +4,7 @@
 // 외부 LLM 경계(PROVIDERS fake)만 모킹한다. r1 의 스텁 client.advise 는 logAgentTurnUsage 를 직접 불러
 // 운영 호출 경로의 ID 전파가 끊겨도 통과했다. ⑤ 창 상태 2장면으로 창→결정→호출 결속을 관찰한다.
 // 시계·네트워크·실LLM 0 — PROVIDERS fake 가 외부 경계 전부. 숫자 단언 출처는 각 주석(NUMGUARD).
-import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { PROVIDERS, type LLMProvider } from '../llm.js';
 import { debug } from '../debug/log.js';
 import { coreAdvisorForGoalLoop, streamLlmAdvisorClient } from '../core-turn/core-advisor-wiring.js';
@@ -24,7 +24,35 @@ const FAKE_LADDER: Readonly<Record<ModelTier, { readonly model: string }>> = {
 const RISKY_WORK: WorkSignals = { level: 'L5', bloom: 'create', riskCategories: ['persistence'], reasons: [] };
 const READ_AT = 1_000_000; // 임의 고정 — 시계 없음(스냅숏 나이만 계산).
 
-afterEach(() => setUserConfigOverlay(null));
+const AMBIENT_FAKE_SWITCHES = [
+  'ELANOUS_LLM_MODE',
+  'ELANOUS_TEST_FAKE_LLM_AS_PROVIDER',
+  'ELANOUS_UX_SIM_RUN_ID',
+  'ELANOUS_SIM_UNIVERSE',
+  'ELANOUS_TEST_FAKE_LLM_FAIL_WHEN',
+  'ELANOUS_TEST_FAKE_LLM_SCRIPT',
+  'ELANOUS_RUN_ID',
+] as const;
+const savedAmbientEnv = new Map<string, string | undefined>();
+let windowRunSeq = 0;
+
+beforeEach(() => {
+  setUserConfigOverlay(null);
+  savedAmbientEnv.clear();
+  for (const key of AMBIENT_FAKE_SWITCHES) {
+    savedAmbientEnv.set(key, process.env[key]);
+    delete process.env[key];
+  }
+});
+
+afterEach(() => {
+  setUserConfigOverlay(null);
+  for (const key of AMBIENT_FAKE_SWITCHES) {
+    const prior = savedAmbientEnv.get(key);
+    if (prior === undefined) delete process.env[key];
+    else process.env[key] = prior;
+  }
+});
 
 function fakeLlmProvider(name: string, called: string[]): LLMProvider {
   return {
@@ -117,12 +145,13 @@ describe('route-decision-call-binding — 실제 호출 경로에서 decisionId 
     try {
       const consult = async (runId: string, state: AccountState) => {
         const advisor = coreAdvisorForGoalLoop({ userText: '대상 경로: src/security/access.ts\n위험 등급: L5',
-          env: { ELANOUS_RUN_ID: runId }, readAccounts: () => state });
+          env: { ELANOUS_RUN_ID: runId }, readAccounts: () => state, onceRegistry: new Set() });
         expect(advisor).toBeTruthy();
         await advisor!.plan('goal');
       };
-      await consult('mixcp-window-a', scene(0.8)); // 장면 A: codex 구독 창 남음 → 구독 경유 결정
-      await consult('mixcp-window-b', scene(0));   // 장면 B: 창 소진(remaining 0) → 창 셀렉터 거부
+      const seq = ++windowRunSeq;
+      await consult(`mixcp-window-a-${seq}`, scene(0.8)); // 장면 A: codex 구독 창 남음 → 구독 경유 결정
+      await consult(`mixcp-window-b-${seq}`, scene(0));   // 장면 B: 창 소진(remaining 0) → 창 셀렉터 거부
 
       // ① 창→결정: 두 장면의 코어 결정 provider 가 다르다(창 상태가 라우팅 결정에 영향을 준다).
       const decisions = log.mock.calls

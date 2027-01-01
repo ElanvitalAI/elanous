@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/COREFIX-50007": {
+      "expect": "green",
+      "reason": "Stale handoffs, duplicate runs and transition failures retain their actual outcomes.",
+      "greenSince": "COREFIX-50007"
+    }
+  }
+}

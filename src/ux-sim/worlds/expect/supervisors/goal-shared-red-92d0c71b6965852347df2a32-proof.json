@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-92D0C71B6965852347DF2A32-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The named release graph wiring checks pass."
+    }
+  }
+}

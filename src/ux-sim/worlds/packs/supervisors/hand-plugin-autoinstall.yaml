@@ -1,4 +1,4 @@
 schema: 1
 world: supervisors
 scenarios:
-  - { id: HAND-PLUGIN-AUTOINSTALL, module: src/ux-sim/sim-world/supervisors/hand-plugin-autoinstall.ts }
+  - { id: HAND-PLUGIN-AUTOINSTALL-SUPERVISORS, module: src/ux-sim/sim-world/supervisors/hand-plugin-autoinstall.ts }

@@ -52,7 +52,7 @@ function recentFrom(history: readonly LLMMessage[], room: number): number {
 }
 
 /** One capsule owns its checkpoint and archive namespace. No summary-model call or second transcript in memory. */
-const SHELL_TOOLS: ReadonlySet<string> = new Set(['Bash', 'RunShell']);
+const SHELL_TOOLS: ReadonlySet<string> = new Set(['Bash', 'RunShell', 'PowerShell']);
 
 export function createSubagentContext(sessionId: string, messages: LLMMessage[]) {
   const p = policy();

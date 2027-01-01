@@ -41,7 +41,7 @@ mock.module('electron', () => ({
     whenReady: () => Promise.resolve(), requestSingleInstanceLock: () => true,
     on: noop, once: noop, quit: noop, exit: noop, isPackaged: false, getVersion: () => '0.4.19',
     dock: { setIcon: noop }, setName: noop, setAsDefaultProtocolClient: noop, setLoginItemSettings: noop,
-    commandLine: { appendSwitch: noop },
+    commandLine: { appendSwitch: noop, getSwitchValue: () => '', hasSwitch: () => false },
   },
   BrowserWindow: Object.assign(FakeWindow, { getAllWindows: () => [], getFocusedWindow: () => null }),
   WebContentsView: function WebContentsView() { return { webContents: webContents(2), setBounds: noop }; },

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-LITERAL-COUNT-METRIC-REST-C1-REST-REMAINING-REST-REMAINING-REST-E1": {
+      "expect": "green",
+      "greenSince": "HOST-LITERAL-COUNT-METRIC-REST-C1-REST-REMAINING-REST-REMAINING-REST-E1",
+      "reason": "The existing metric and path gate remain compatible with independently checked counts and validation."
+    }
+  }
+}

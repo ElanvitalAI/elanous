@@ -16,6 +16,26 @@
       "reason": "Real union member entry: L3 handoff, L1 result check, queue without L2 fallback and bounded repair.",
       "greenSince": "2026-12-22 SUBAGENT-VERB-EXECUTE-L3-HANDOFF"
     },
+    "elan-organ/SUBAGENT-VERB-EXECUTE-L3-HANDOFF-REPAIR": {
+      "expect": "green",
+      "reason": "The real union path handles admitted and unavailable bodies and checks receipts before repair.",
+      "greenSince": "SC-691"
+    },
+    "elan-organ/SUBAGENT-EXECUTE-ADMISSION-REPAIR": {
+      "expect": "green",
+      "reason": "Only admitted execute bodies may open.",
+      "greenSince": "SC-691"
+    },
+    "elan-organ/SUBAGENT-EXECUTE-MISSING-RECEIPT-REPAIR": {
+      "expect": "green",
+      "reason": "A missing receipt must not reopen L3.",
+      "greenSince": "SC-691"
+    },
+    "elan-organ/SUBAGENT-EXECUTE-CORRUPT-RECEIPT-REPAIR": {
+      "expect": "green",
+      "reason": "A corrupt receipt must not reopen L3.",
+      "greenSince": "SC-691"
+    },
     "elan-organ/SUBAGENT-EXECUTE-REPAIR-EXHAUSTED": {
       "expect": "green",
       "reason": "Real union member entry: L3 handoff, L1 result check, queue without L2 fallback and bounded repair.",

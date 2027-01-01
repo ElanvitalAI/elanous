@@ -265,14 +265,15 @@ describe('ELANOUS-ENV-ROOTS E4 — state preservation, failure paths, daemon res
         err.code = 'EACCES';
         throw err;
       },
-      runCli: async (argv) => { launchdCalls.push(argv); return { exitCode: 0, stdout: '', stderr: '' }; },
+      // No service is loaded: the one question is asked, and nothing is started or stopped after it.
+      runCli: async (argv) => { launchdCalls.push(argv); return { exitCode: argv[1] === 'print' ? 1 : 0, stdout: '', stderr: '' }; },
     });
     expect(launchdFail.outcome).toBe('error');
     if (launchdFail.outcome === 'error') {
       expect(launchdFail.reason).toContain('failed to write plist');
       expect(launchdFail.reason).toContain('EACCES');
     }
-    expect(launchdCalls).toEqual([]);
+    expect(launchdCalls.filter(argv => argv[1] !== 'print')).toEqual([]);
 
     // (c) Systemd unit write failure -> outcome error + 0 systemctl calls
     const systemdCalls: string[][] = [];
@@ -325,7 +326,8 @@ describe('ELANOUS-ENV-ROOTS E4 — state preservation, failure paths, daemon res
         stdoutPath: join(root, 'logs', 'out.log'),
         stderrPath: join(root, 'logs', 'err.log'),
         env: svcEnv,
-        runCli: async (argv) => { launchdOps.push(argv); return { exitCode: 0, stdout: '', stderr: '' }; },
+        // A first install: no service is loaded yet.
+        runCli: async (argv) => { launchdOps.push(argv); return { exitCode: argv[1] === 'print' ? 1 : 0, stdout: '', stderr: '' }; },
       });
       expect(firstInstall.outcome).toBe('installed');
       if (firstInstall.outcome !== 'installed') return;

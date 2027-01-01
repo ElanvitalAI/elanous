@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-PROMISE-KEPT-RTCU-SCENARIO-AUTHOR-FROM-RUN": {
+      "expect": "green",
+      "greenSince": "2026-12-25 PROMISE-KEPT-PROMISE-KEPT-RTCU-SCENARIO-AUTHOR-FROM-RUN",
+      "reason": "An unmodified authored YAML accepts a synthetic unexpected-screen event, records a dry-run plan row, and keeps native input at zero. No shadow mode. Existing dedupe and event-not-declared guards still hold."
+    }
+  }
+}

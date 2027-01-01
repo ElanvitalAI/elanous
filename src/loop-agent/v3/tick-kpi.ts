@@ -97,8 +97,8 @@ export function coordinatorKpi(id: string, address: string, stateRoot: string, n
     if (!primary && !measure) return undefined;
   }
   const evaluated = primaries.map(k => evalCoordinatorKpi(id, address, owner, k, compiled?.policies ?? {}, map, stateRoot, now));
-  const breached = evaluated.find(e => e.ok === false);
-  return breached ?? evaluated[0];
+  // A miss is decisive; otherwise every primary must be measured before reporting success.
+  return evaluated.find(e => e.ok === false) ?? evaluated.find(e => e.ok === null) ?? evaluated[0];
 }
 
 /** The tick record the coordinator writes (cli.ts → runLockedTick → last-tick.json): the printed flow line and kpiOk tell the same
@@ -109,8 +109,8 @@ export function coordinatorKpi(id: string, address: string, stateRoot: string, n
 export function withFlowVerdict<T extends { readonly kpiLine?: string | null; readonly kpiOk?: boolean | null }>(r: T, flow: { line: string; ok: boolean | null } | undefined): T {
   if (!flow) return r;
   return { ...r, kpiLine: flow.ok === null ? `${flow.line} · flow unmeasured` : flow.line, controlKpiLine: r.kpiLine, controlKpiOk: r.kpiOk, flowKpiOk: flow.ok,
-    // Primary KPI governs kpiOk; a passing control KPI is informational only and never turns an unmeasured primary KPI into true.
-    kpiOk: flow.ok !== null ? flow.ok : r.kpiOk === false ? false : null };
+    // Control is informational: neither a pass nor a failure measures the primary.
+    kpiOk: flow.ok };
 }
 
 /** Sample on first judgement so the breach ladder and last-tick.json use the same phase and
@@ -119,10 +119,11 @@ export function withFlowVerdict<T extends { readonly kpiLine?: string | null; re
 export async function coordinatorTickRecord<T extends { readonly kpiLine?: string | null; readonly kpiOk?: boolean | null }>(
   id: string, address: string, stateRoot: string, now: Date,
   body: (flowKpi: () => ReturnType<typeof coordinatorKpi>) => Promise<T>,
+  root = cardsRoot(),
 ): Promise<T> {
   let sample: ReturnType<typeof coordinatorKpi> | null = null;
   const flowKpi = () => {
-    if (sample === null) sample = coordinatorKpi(id, address, stateRoot, now);
+    if (sample === null) sample = coordinatorKpi(id, address, stateRoot, now, root);
     return sample;
   };
   const report = await body(flowKpi);

@@ -16,6 +16,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const src = join(repo, 'graphs/loop-agents/tc-super-agent');
     const trig = join(repo, 'graphs/triggers');
     const shipped = lintAgentDir(src, { triggersDir: trig });
+    const observer = lintAgentDir(join(repo, 'graphs/loop-agents/judge-butler'), { triggersDir: trig });
+    if (observer.compiled?.grade !== 'observer') return { ok: false, diff: `undeclared grade: expected observer, got ${observer.compiled?.grade ?? 'uncompiled'}` };
     const dir = join(ctx.universeRoot, 'tc-super-agent');
     cpSync(src, dir, { recursive: true });
     const j = parse(readFileSync(join(dir, 'agent.yaml'), 'utf8')) as Record<string, unknown>; delete j.v2;
@@ -27,6 +29,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     // Each invalid value is isolated so a different gap cannot mask the one under test.
     const cases: [string, (j: Record<string, unknown>) => void, string][] = [
+      ['nonexistent KPI node', j => { (j.v2 as any).kpi.target_ref = 'kpi-tree:landing.no_such_node'; }, 'G2'],
+      ['nonexistent stage node', j => { (j.v2 as any).kpi.target_ref = 'kpi-tree:stage.no_such_stage'; }, 'G2'],
+      ['malformed KPI ref', j => { (j.v2 as any).kpi.target_ref = 'not-a-kpi-tree-ref'; }, 'G2'],
+      ['no doors', j => { (j.v2 as any).actors.doors = []; }, 'G3'],
+      ['no succession', j => { (j.v2 as any).succession = []; }, 'G4'],
+      ['no brain tier', j => { delete (j.v2 as any).brain.tier; }, 'G5'],
       ['age null', j => { ((j.v2 as any).perception.required_inputs[0]).max_age_min = null; }, 'G6'],
       ['age negative', j => { ((j.v2 as any).perception.required_inputs[0]).max_age_min = -1; }, 'G6'],
       ['age unresolved', j => { ((j.v2 as any).perception.required_inputs[0]).max_age_min = '$policies.no_such_policy'; }, 'G6'],
@@ -41,6 +49,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (gradeOf(input) !== 'observer' || lint.compiled !== null || !lint.errors.some(e => e.startsWith(`grade super refused: ${gap}`)))
         return { ok: false, diff: `${name}: expected observer and ${gap} lint refusal; got ${gradeOf(input)}, ${JSON.stringify(lint.errors)}` };
     }
+
+    const stageInput = parse(readFileSync(join(src, 'agent.yaml'), 'utf8')) as Record<string, unknown>;
+    (stageInput.v2 as any).kpi.target_ref = 'kpi-tree:stage.pregate';
+    writeFileSync(join(dir, 'agent.yaml'), stringify(stageInput));
+    const stageLint = lintAgentDir(dir, { triggersDir: trig });
+    if (stageLint.compiled?.grade !== 'super' || stageLint.errors.length || gradeOf(stageInput) !== 'super')
+      return { ok: false, diff: `existing stage.pregate: expected super, got ${JSON.stringify(stageLint.errors)}` };
 
     const scene = join(ctx.universeRoot, 'grade-shell.yaml');
     writeFileSync(scene, stringify({ schema: 'elan-sim-scene@1', id: 'GRADE-SHELL', title: 'Refuse a shell without v2', agent: 'dsp',

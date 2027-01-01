@@ -17,6 +17,15 @@ import type { InProcessHandlerRegistry, InProcessHandlerResult } from '../../gra
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { implementAbortClass } from '../implement-budget.js';
 import type { SelfImplementResult } from '../orchestrator.js';
+import { debug } from '../../debug/log.js';
+import { RUN_REPORT_ID_ENV, RUN_REPORT_ROOT_ENV, writeRunReport, type RunReportPhase } from '../../worker/run-report-outbox.js';
+
+function reportRun(phase: RunReportPhase, status?: 'done' | 'failed'): void {
+  const endingId = process.env[RUN_REPORT_ID_ENV]?.trim(), root = process.env[RUN_REPORT_ROOT_ENV]?.trim();
+  if (!endingId || !root) return;
+  try { writeRunReport(root, { endingId, source: 'run', phase, ...(status ? { status } : {}) }); }
+  catch (error) { debug.log('self-implement', 'ending-report-write-failed', { phase, error: String(error) }); }
+}
 
 /** One engine left. `'legacy'` is still READ (older hosts pin it into Pod children · old configs) and means the graph. */
 export type SelfImplementEngine = 'graph';
@@ -127,8 +136,10 @@ async function runGraphDriver(input: SiPipelineDriverInput): Promise<Omit<SelfIm
   const guardStep = async (fn: () => Promise<InProcessHandlerResult>, implementing = false): Promise<InProcessHandlerResult> => {
     try {
       const r = await fn();
+      reportRun('progress');
       return r.ok || r.error || r.outcome.startsWith('__') ? r : { ...r, error: diagnostic(r.outcome) };
     } catch (error) {
+      reportRun('progress');
       hasCaughtError = true;
       caughtError = error;
       const message = error instanceof Error ? error.message : String(error);
@@ -272,6 +283,7 @@ async function runGraphDriver(input: SiPipelineDriverInput): Promise<Omit<SelfIm
     deps: {
       root: stateRoot,
       inProcessHandlers,
+      edgeCapabilities: new Set(input.hasMainSync() ? ['mergeMain', 'commitWork'] : []),
     },
   });
 
@@ -293,5 +305,13 @@ async function runGraphDriver(input: SiPipelineDriverInput): Promise<Omit<SelfIm
 
 /** Drive the self-implement pipeline through `runGraph(si-pipeline)` (the only engine since 2c). */
 export async function driveSiPipeline(input: SiPipelineDriverInput): Promise<Omit<SelfImplementResult, 'runId'>> {
-  return runGraphDriver(input);
+  reportRun('start');
+  try {
+    const result = await runGraphDriver(input);
+    reportRun('end', result.ok ? 'done' : 'failed');
+    return result;
+  } catch (error) {
+    reportRun('end', 'failed');
+    throw error;
+  }
 }

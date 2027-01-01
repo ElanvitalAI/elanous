@@ -3,8 +3,8 @@
   "entries": {
     "desktop/TERMINALS-SPLIT-SIMPLY-REST-U1-REST-C1-REST-REMAINING": {
       "expect": "green",
-      "greenSince": "2026-12-27 real server split shell I/O",
-      "reason": "Both button and keyboard split right and down fill the area exactly and every resulting pane runs a working shell on a real ACP/PTY server with verified input and output across two seeds."
+      "greenSince": "2026-12-27 real-server split I/O verification",
+      "reason": "Real CellShell + XtermView + DaemonClient + createWsBridge + runAcpServer + PreviewTerminal shells across two seeds verify both button and keyboard split right and down fill the area exactly, preserve the original pane, and run working shells with verified isolated I/O in every pane."
     }
   }
 }

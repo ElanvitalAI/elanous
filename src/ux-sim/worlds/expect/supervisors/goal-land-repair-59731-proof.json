@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-59731-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Both brush contracts keep and use an unjoined paid picture without a second request."
+    }
+  }
+}

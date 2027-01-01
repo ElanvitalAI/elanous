@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WORD-CHANGES-AND-COMMENTS-READ": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The shipped extractDocx path preserves Mammoth text and appends tracked review details only when Word review markup is present."
+    }
+  }
+}

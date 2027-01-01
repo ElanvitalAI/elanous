@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-AUTHOR-43A0EE12950752F2D99B9C0D-REST-OPEN": {
+      "expect": "green",
+      "reason": "The existing recovery scene and its real proof entry agree with the recorded failure and fleet outcome.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

@@ -105,7 +105,8 @@ const organMailScenario: SimWorldScenario = {
     const parsed = parseElanSimScene(readFileSync(join(REPO_ROOT, 'src/ux-sim/elan-sim/scenes/tc-super-agent', name), 'utf8'), name);
     if (!parsed.scene) return simWorldFailure(parsed.errors.join('; '), 'Organ scene must parse');
     const device = ctx.device<ElanSimDevice>('elan');
-    const unknown = await device.run(parsed.scene);
+    const unreferenced = { ...parsed.scene, ticks: parsed.scene.ticks.map(t => ({ ...t, mail: t.mail?.map(({ refs: _refs, ...m }) => m) })) };
+    const unknown = await device.run(unreferenced);
     if (unknown.verdict !== 'fail' || unknown.ticks.some(t => t.events.some(e => e.row === 'fleet-goal'))) {
       return simWorldFailure(JSON.stringify(unknown), 'Unreferenced requests must not invent a fleet goal');
     }

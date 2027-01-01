@@ -23,8 +23,8 @@ export interface CopilotPolicy {
     readonly workWords?: readonly string[]; readonly drawnNouns?: readonly string[]; readonly drawnWorkNouns?: readonly string[]; readonly toldVerbs?: readonly string[]; readonly toldWorkWords?: readonly string[];
     readonly openEndings?: readonly string[]; readonly openStarts?: readonly string[];
     readonly webWords?: readonly string[]; readonly webWorkWords?: readonly string[]; readonly webMadeNouns?: readonly string[];
-    readonly boothWords?: readonly string[]; readonly boothWorkWords?: readonly string[];
-    readonly oneReply?: OneReplyWords; readonly oneThing?: OneThingWords };
+    readonly drawingWords?: readonly string[]; readonly boothWords?: readonly string[]; readonly boothWorkWords?: readonly string[];
+    readonly oneReply?: OneReplyWords; readonly oneThing?: OneThingWords; readonly newDrawing?: NewDrawingWords };
   readonly plan: { readonly maxParts: number; readonly maxReplans: number; readonly kinds: readonly string[] };
   readonly bodies: Readonly<Record<CopilotBodyId, CopilotBodyPolicy>>;
   readonly modes: Readonly<Record<string, readonly CopilotBodyId[]>>;
@@ -63,6 +63,8 @@ export const DEFAULT_LOOKUP_WORK_VERBS: readonly string[] = ['만들', '만든',
 export const DEFAULT_LOOKUP_TIME_NOUNS: readonly string[] = ['후', '후에', '뒤', '뒤에', '다음', '다음에', '이후', '이후에', '직후', '뒤로'];
 
 /** FIRST-LINE-ONE-REPLY-NO-CARD — the words by which a line shows that one chat answer is all it asks for (entry-draft.ts isOneReplyLine). */
+/** A line that asks for a new drawing (a screen, an app's first page) is drawn in Design, not made into a goal. */
+export interface NewDrawingWords { readonly kinds: readonly string[]; readonly verbs: readonly string[]; readonly work: readonly string[] }
 export interface OneThingWords { readonly nouns: readonly string[]; readonly verbs: readonly string[]; readonly blockers: readonly string[]; readonly quantities: readonly string[] }
 
 export interface OneReplyWords { readonly greetings: readonly string[]; readonly lengths: readonly string[]; readonly say: readonly string[]; readonly translate: readonly string[]; readonly work: readonly string[]; readonly maxChars: number }
@@ -102,10 +104,12 @@ export function parseCopilotPolicy(text: string): CopilotPolicy {
       openEndings: c.open_endings === undefined ? [] : strs(c.open_endings, 'clarify.open_endings').filter(Boolean),
       openStarts: c.open_starts === undefined ? [] : strs(c.open_starts, 'clarify.open_starts').filter(Boolean),
       webWords: c.web_words === undefined ? [] : strs(c.web_words, 'clarify.web_words').filter(Boolean),
+      drawingWords: c.drawing_words === undefined ? [] : strs(c.drawing_words, 'clarify.drawing_words').filter(Boolean),
       boothWords: c.booth_words === undefined ? [] : strs(c.booth_words, 'clarify.booth_words').filter(Boolean),
       boothWorkWords: c.booth_work_words === undefined ? [] : strs(c.booth_work_words, 'clarify.booth_work_words').filter(Boolean),
       webWorkWords: c.web_work_words === undefined ? [] : strs(c.web_work_words, 'clarify.web_work_words').filter(Boolean),
       webMadeNouns: c.web_made_nouns === undefined ? [] : strs(c.web_made_nouns, 'clarify.web_made_nouns').filter(Boolean),
+      ...(isObj(c.new_drawing) ? { newDrawing: { kinds: strs(c.new_drawing.kinds, 'clarify.new_drawing.kinds'), verbs: strs(c.new_drawing.verbs, 'clarify.new_drawing.verbs'), work: strs(c.new_drawing.work, 'clarify.new_drawing.work') } } : {}),
       ...(isObj(c.one_thing) ? { oneThing: { nouns: strs(c.one_thing.nouns, 'clarify.one_thing.nouns'), verbs: strs(c.one_thing.verbs, 'clarify.one_thing.verbs'), blockers: strs(c.one_thing.blockers, 'clarify.one_thing.blockers'), quantities: strs(c.one_thing.quantities, 'clarify.one_thing.quantities') } } : {}),
       ...(isObj(c.one_reply) ? { oneReply: { greetings: strs(c.one_reply.greetings, 'clarify.one_reply.greetings'), lengths: strs(c.one_reply.lengths, 'clarify.one_reply.lengths'), say: strs(c.one_reply.say, 'clarify.one_reply.say'),
         translate: strs(c.one_reply.translate, 'clarify.one_reply.translate'), work: strs(c.one_reply.work, 'clarify.one_reply.work'), maxChars: num(c.one_reply, 'max_chars', 'clarify.one_reply') } } : {}) },
@@ -146,6 +150,7 @@ export interface Clarified {
   readonly deliverable: string;
   readonly constraints: readonly string[];
   readonly questions: readonly string[];
+  readonly choices?: readonly (readonly string[])[];
 }
 
 const JSON_BLOCK = /\{[\s\S]*\}/;
@@ -164,6 +169,8 @@ export function clarifyPrompt(goal: string, world: WorldFacts, policy: CopilotPo
     '{"id":"c2","kind":"command","argv":["<program>","<arg>"],"expectExit":0} · {"id":"c3","kind":"judge","question":"<yes/no about the artifact>","paths":["<relative path>"]}.',
     'Paths are relative to the folder. Read the folder facts first: anything the folder already answers is NOT a question.',
     `Ask a question only when the goal cannot be done without the person (at most ${policy.clarify.maxQuestions}, all at once). No question = [].`,
+    'For each question, include a matching array in "choices": [["first option", "second option"], ...]. Offer concrete plausible alternatives when known; use [] for an open question. Never invent facts as choices.',
+    'If an answer is "Use your best judgment", the person delegates a discretionary decision, not an unknown fact. Never invent facts; if you cannot proceed without one, return the unresolved question in questions.',
   ].join('\n');
   const files = world.files.slice(0, policy.clarify.worldMaxFiles).map((f) => `${f.path} (${f.bytes} B)`).join('\n') || '(empty folder)';
   const heads = Object.entries(world.heads).map(([p, h]) => `--- ${p}\n${h}`).join('\n');
@@ -215,6 +222,10 @@ export function parseClarified(text: string, policy: CopilotPolicy, here: (progr
     deliverable: typeof j.deliverable === 'string' ? j.deliverable : '',
     constraints: (Array.isArray(j.constraints) ? j.constraints : []).filter((c): c is string => typeof c === 'string'),
     questions,
+    ...(Array.isArray(j.choices) && questions.length === (Array.isArray(j.questions) ? j.questions.length : 0) ? { choices: questions.map((_, i) => {
+      const row = (j.choices as unknown[])[i];
+      return Array.isArray(row) && row.length >= 2 && row.length <= 8 && row.every((x) => typeof x === 'string' && x.trim() && !/[\r\n]/.test(x)) ? [...new Set(row.map((x: string) => x.trim()))] : [];
+    }) } : {}),
   };
 }
 
@@ -223,7 +234,7 @@ export { unsafePath };
 
 // ---------- plan ----------
 
-export function planPrompt(goal: string, c: Clarified, world: WorldFacts, policy: CopilotPolicy, rejected: readonly string[]): { system: string; user: string } {
+export function planPrompt(goal: string, c: Clarified, world: WorldFacts, policy: CopilotPolicy, rejected: readonly string[], answers: Readonly<Record<string, string>> = {}): { system: string; user: string } {
   const system = [
     `Split the goal into 1–${policy.plan.maxParts} parts. Each part is done by one worker in the same folder. Answer with ONE JSON object only:`,
     '{"parts":[{"id":"p1","title":"...","kind":"<one of ' + policy.plan.kinds.join('|') + '>","brief":"<what to make, where, how it is checked>","dependsOn":[],"checks":["c1"]}]}',
@@ -231,6 +242,7 @@ export function planPrompt(goal: string, c: Clarified, world: WorldFacts, policy
     'Every done-when check id belongs to exactly one part. A part that needs another part\'s output names it in dependsOn. Prefer few parts.',
   ].join('\n');
   const user = [`Goal: ${goal}`, `Deliverable: ${c.deliverable}`, `Constraints: ${c.constraints.join(' · ') || '(none)'}`,
+    Object.keys(answers).length ? `Person's exact answers (JSON): ${JSON.stringify(answers)}` : '',
     `Done-when checks:\n${c.doneWhen.map((x) => `${x.id}: ${JSON.stringify(x)}`).join('\n')}`,
     `Folder: ${world.git ? 'git repo' : 'plain folder'} · ${world.files.length} files`,
     rejected.length ? `Your last plan was rejected: ${rejected.join(' · ')}` : ''].filter(Boolean).join('\n\n');

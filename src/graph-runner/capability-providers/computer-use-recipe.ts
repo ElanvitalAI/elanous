@@ -132,6 +132,7 @@ export interface ReactionRow {
   readonly wrongTargets?: number;
   readonly screenFallback?: string;
   readonly runId?: string;
+  readonly mode?: string;
   /** The recipe this run replayed or stored; its id changes with its steps. */
   readonly recipeId?: string;
   /** Set only when the run went to an API instead of the screen steps, on Windows and on macOS. */
@@ -165,6 +166,7 @@ export interface RecipeRunResult {
   readonly repair?: ReplayRepair;
   readonly promotion?: RecipeApiCard;
   readonly outcome: 'done' | 'failed' | 'rejected' | 'needs-human';
+  readonly mode?: string;
   readonly path?: RecipePath;
   readonly reason: string;
   readonly lines: readonly string[];
@@ -577,6 +579,8 @@ async function replayApi(card: RecipeApiCard, recipe: Recipe, win: WindowsReplay
 export interface RecipeRunDeps {
   readonly windows?: WindowsReplay;
   readonly mac?: MacReplay;
+  /** Host-supervised screen replay metadata; permits drive mode without an API promotion. */
+  readonly supervised?: { readonly runId: string };
   readonly store: RecipeStore;
   readonly driver: RecipeDriver;
   readonly planner: RecipePlanner;
@@ -626,8 +630,9 @@ export async function runWithRecipe(request: { goal: string; target_app: string;
     return { card: deps.windows ? proposeRecipeApi(recipe, deps.windows.runId) : undefined };
   };
   const drive = deps.driver.mode === 'drive' && api;
+  const supervisedScreen = deps.driver.mode === 'drive' && !!deps.supervised && !api;
   const shoot = deps.driver.mode === 'shoot' && (await import('../../rtcu/recipe-shoot.js')).isShootDriver(deps.driver);
-  if (!drive && !shoot && deps.driver.mode !== 'dry-run') return { ...base, outcome: 'rejected', reason: 'execution modes open after RTCU-NATIVE-SCREEN-LEDGER' };
+  if (!drive && !supervisedScreen && !shoot && deps.driver.mode !== 'dry-run') return { ...base, outcome: 'rejected', reason: 'execution modes open after RTCU-NATIVE-SCREEN-LEDGER' };
   const { goal, target_app } = request;
   if (!text(goal) || !text(target_app)) return { ...base, outcome: 'rejected', reason: 'goal or target app invalid' };
   const started = deps.now();
@@ -690,10 +695,11 @@ export async function runWithRecipe(request: { goal: string; target_app: string;
     const count = screenStepsOf(performed);
     const screenWarning = r.outcome === 'done' && deps.store.readScreenCount && deps.store.keepScreenCount
       ? compareScreenSteps(deps.store.readScreenCount(key), count).line : null;
-    const result = { ...r, ...(screenWarning && { screenWarning }), layerDecisions, ...(apiReceipt && { apiReceipt }), ...(promotion && { promotion }), ...(repair && { repair }), lines, modelCalls, ...(mismatch ? { mismatch } : {}) };
+    const runId = api?.runId ?? deps.supervised?.runId;
+    const result = { ...r, mode: deps.driver.mode, ...(screenWarning && { screenWarning }), layerDecisions, ...(apiReceipt && { apiReceipt }), ...(promotion && { promotion }), ...(repair && { repair }), lines, modelCalls, ...(mismatch ? { mismatch } : {}) };
     const comparisonWarning = deps.store.appendReaction({ layerDecisions, ...(usedRenames.length && { renames: usedRenames }), ...(screenWarning && { screenWarning }), scenario: deps.scenario, key, attempt, ...(apiReceipt && { apiReceipt }), ...(repair && { repair }),
       // The attempted API call is recorded on every drive run that selected a card — refused, ambiguous and cancelled too.
-      ...(api && { runId: api.runId }), ...(drive && card && { method: card.method }),
+      mode: deps.driver.mode, ...(runId && { runId }), ...(drive && card && { method: card.method }),
       ...((r.recipe?.id ?? (drive ? saved?.id : undefined)) && { recipeId: r.recipe?.id ?? saved?.id }),
       ...(!drive && { stages, mismatches: mismatch ? 1 : 0, wrongTargets }),
       ...(r.reason === readFailure && { reason: readFailure }),
@@ -727,7 +733,9 @@ export async function runWithRecipe(request: { goal: string; target_app: string;
     let renames: Rename[] = [];
     try { if (deps.project) renames = readRenames(deps.project); }
     catch { return finish({ outcome: 'needs-human', path: 'recipe', reason: 'Cannot read design rename map', recipe: saved, recipeSaved: false }); }
-    const run = await replay(saved, driver, lines, seen, gate, ledger, renames, usedRenames);
+    let run: Replay;
+    try { run = await replay(saved, driver, lines, seen, gate, ledger, renames, usedRenames); }
+    catch { return finish({ outcome: 'failed', path: 'recipe', reason: 'Screen driver failed', recipeSaved: false }); }
     if (run.ok) return finish({ outcome: 'done', path: 'recipe', reason: 'recipe replayed', recipe: saved, recipeSaved: false });
     if (run.why === IRREVERSIBLE || run.why.startsWith('rename ')) return finish({ outcome: 'needs-human', path: 'recipe', reason: run.why, recipe: saved, recipeSaved: false });
     mismatch = { at: run.at, why: run.why };
@@ -756,7 +764,9 @@ export async function runWithRecipe(request: { goal: string; target_app: string;
       && old.target.role === step.target.role && old.target.name === step.target.name);
     return !matches.length || matches.some(step => asks(step));
   })());
-  const walk = await record(trimmed.tail, driver, target_app, lines, gateBy(markReplanned), ledger, markReplanned);
+  let walk: Walk;
+  try { walk = await record(trimmed.tail, driver, target_app, lines, gateBy(markReplanned), ledger, markReplanned); }
+  catch { return finish({ outcome: 'failed', path, reason: 'Screen driver failed', recipeSaved: false }); }
   if (!walk.ok) return finish({ outcome: walk.human ? 'needs-human' : 'failed', path, reason: walk.reason, recipeSaved: false });
   if (!walk.storable) return finish({ outcome: 'done', path, reason: 'a typed value looks like a secret; recipes never store one', recipeSaved: false });
   const body = { key, goal, target_app, revision: (saved?.revision ?? 0) + 1, steps: [...kept, ...walk.steps], done: walk.done };

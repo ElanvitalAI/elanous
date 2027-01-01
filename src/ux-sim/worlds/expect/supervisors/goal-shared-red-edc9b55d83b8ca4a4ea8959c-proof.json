@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-EDC9B55D83B8CA4A4EA8959C-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "runPrLand omits inferred base when reusing an existing PR without --base, passes explicit --base, and refuses non-main base before upsert."
+    }
+  }
+}

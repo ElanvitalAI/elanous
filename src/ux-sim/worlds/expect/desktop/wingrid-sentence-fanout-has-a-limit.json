@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINGRID-SENTENCE-FANOUT-HAS-A-LIMIT": {
+      "expect": "green",
+      "reason": "One sentence fans out across Windows targets within global and per-carrier limits, preserves ordered receipts on stop, and pins timeout and restore failures.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

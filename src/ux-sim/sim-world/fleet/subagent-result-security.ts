@@ -10,7 +10,7 @@ import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
 import { getTestStateRoot, setTestStateRoot } from '../../../nexus/paths.js';
 import { createWorkerFleet } from '../../../worker/fleet.js';
 import { loadFleetBatchPolicy, runFleetBatch } from '../../../worker/fleet-batch.js';
-import { createSubagentCapsuleFleetDriver } from '../../../worker/fleet-subagent-capsule.js';
+import { createSubagentCapsuleFleetDriver, lastToolLine } from '../../../worker/fleet-subagent-capsule.js';
 import { realChildHarnessHost, type ChildHarnessHost } from '../../../worker/fleet-child-harness.js';
 import { loadSpotCheckpointPolicy, spotCheckpointPolicyPath } from '../../../worker/spot-checkpoint.js';
 import { currentElanWorkdirFacts, loadElanWorkdirPolicy, resolveElanWorkdirContract } from '../../../worker/workdir-contract.js';
@@ -111,6 +111,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const r = await subagentResultScene(join(ctx.universeRoot, kind), kind); ctx.recorder.event('subagent-result', { kind, ...r });
       if (!r.ok) return { ok: false as const, reason: `${kind} mismatch`, diff: JSON.stringify(r) };
     }
+    // The last tool of a body stands in its end, good or bad. A token that it typed or printed does not, also where the line is cut in the middle of it.
+    const token = ['ghp', 'MadeUpForThisScene0123456789abcdef'].join('_'), rest = token.slice(4, 12);
+    const lines = [lastToolLine('run_shell', { command: `${'x'.repeat(64)} --as ${token}` }, { output: `done\n${'y'.repeat(108)} ${token}` }),
+      lastToolLine('run_shell', { command: `push https://me:${token}@example.invalid/r` }, { error: `refused: password=${rest}` }), lastToolLine('run_shell', { command: 'bun test a' }, { output: 'one\n 6 pass\n' })];
+    ctx.recorder.event('last-tool', { lines });
+    if (lines.join().includes(rest) || lines[2] !== 'run_shell bun test a → 6 pass') return { ok: false as const, reason: 'a token stands in the last tool line', diff: JSON.stringify(lines) };
     return { ok: true as const };
   },
 }];

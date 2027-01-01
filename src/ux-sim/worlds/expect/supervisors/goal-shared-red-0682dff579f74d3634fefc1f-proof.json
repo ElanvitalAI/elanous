@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-0682DFF579F74D3634FEFC1F-PROOF": {
+      "expect": "green",
+      "reason": "The real release graph yields exactly one successful publish notification and leaves unrelated data intact.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

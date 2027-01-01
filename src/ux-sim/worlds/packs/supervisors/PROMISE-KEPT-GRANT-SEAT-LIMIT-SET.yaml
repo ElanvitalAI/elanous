@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PROMISE-KEPT-GRANT-SEAT-LIMIT-SET
+    module: src/ux-sim/sim-world/supervisors/PROMISE-KEPT-GRANT-SEAT-LIMIT-SET.ts

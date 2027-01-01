@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPW-DOCS-WRITE-SET": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Planning writes documents and preserves a person's edits as proposals."
+    }
+  }
+}

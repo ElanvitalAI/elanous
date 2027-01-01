@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/ELAN-ASK-RUN-3ACC56E2-E75B-4FDB-88EF-D7286A8176EC-3-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Both verb graph forms pass focused tests; the runner executes both Weave and old-form make-doc graphs preserving the envelope, plus direct Weave and old classify graphs."
+    }
+  }
+}

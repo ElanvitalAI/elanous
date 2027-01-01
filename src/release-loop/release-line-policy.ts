@@ -63,3 +63,18 @@ export function policyNextReleaseVersion(
   const hit = releaseLineTransitions(policyPath).find((item) => item.published === published);
   return hit ? hit.next : null;
 }
+
+/** How many releases `have` is behind `want`; 0 or less = not behind; null = the two are on lines that no declared transition joins.
+ *  A transition is one step. What was worked on after its published version and never released (0.4.34-dev before 0.5.1) counts as its next one. */
+export function releasesBehind(have: readonly [number, number, number], want: readonly [number, number, number],
+  transitions: () => readonly ReleaseLineTransition[] = releaseLineTransitions): number | null {
+  const sameLine = (a: readonly number[], b: readonly number[]) => a[0] === b[0] && a[1] === b[1];
+  if (sameLine(have, want)) return want[2] - have[2];
+  for (const { published, next } of transitions()) {
+    const last = published.split('.').map(Number), first = next.split('.').map(Number);
+    const over = (old: readonly number[], now: readonly number[]) => now[2]! - first[2]! + last[2]! + 1 - old[2]!;
+    if (sameLine(have, last) && sameLine(want, first)) return over(have, want);
+    if (sameLine(want, last) && sameLine(have, first)) return -over(want, have);
+  }
+  return null;
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-64C2E7BBCF784F86BA3C-PROOF": {
+      "expect": "green",
+      "reason": "Harvest and placement preserve the dead PID cooldown and the repaired pinned regression passes.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

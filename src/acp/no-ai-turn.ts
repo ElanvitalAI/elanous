@@ -8,9 +8,10 @@ import { resolveUsableLlm } from '../llm/usable-llm.js';
 
 interface TurnLike { sessionId: string; userText: string; isAborted(): boolean; push(chunk: string): Promise<void> }
 
+// A browser has no File menu, so the sentence itself is the way there: a link to the page that connects an AI.
 const TEXT = {
-  en: 'No AI is connected yet. In the Elanous app, choose File › Connect AI Subscription… (in a terminal: `eln ai`), then send your message again.',
-  ko: '연결된 AI 가 없습니다. Elanous 앱의 메뉴 파일 › AI 구독 연결… (File › Connect AI Subscription…) 에서 AI 를 연결한 뒤 다시 보내 주세요. (터미널에서는 `eln ai`)',
+  en: 'No AI is connected yet. Open [Connect an AI](/app/setup/), choose one, then send your message again. (In the Elanous app: File › Connect AI Subscription… · in a terminal: `eln ai`)',
+  ko: '아직 연결된 AI 가 없습니다. [AI 연결하기](/app/setup/)를 눌러 하나를 고른 뒤 다시 보내 주세요. (엘라누스 앱에서는 메뉴 파일 › AI 구독 연결…, 영어 메뉴면 File › Connect AI Subscription… · 터미널에서는 `eln ai`)',
 } as const;
 
 const PROVIDER_NAMES: Readonly<Record<string, string>> = {
@@ -18,7 +19,7 @@ const PROVIDER_NAMES: Readonly<Record<string, string>> = {
   openai: 'OpenAI', anthropic: 'Anthropic', grok: 'Grok', gemini: 'Gemini', openrouter: 'OpenRouter', local: 'local AI',
 };
 
-export function withNoAiNotice<T extends TurnLike>(run: (turn: T) => Promise<void>, opts: { usable?: () => boolean; route?: typeof resolveUsableLlm; machineLocale?: () => string | undefined } = {}): (turn: T) => Promise<void> {
+export function withNoAiNotice<T extends TurnLike>(run: (turn: T) => Promise<void>, opts: { usable?: () => boolean; route?: typeof resolveUsableLlm; machineLocale?: () => string | undefined; keep?: (sessionId: string, text: string) => void } = {}): (turn: T) => Promise<void> {
   const route = opts.route ?? resolveUsableLlm;
   const machineLocale = opts.machineLocale ?? (() => Intl.DateTimeFormat().resolvedOptions().locale);
   return async (turn: T): Promise<void> => {
@@ -35,7 +36,9 @@ export function withNoAiNotice<T extends TurnLike>(run: (turn: T) => Promise<voi
       const locale = classNoticeLocale(turn.userText, process.env, machineLocale())?.toLowerCase().startsWith('ko') ? 'ko' : 'en';
       const name = provider && PROVIDER_NAMES[provider];
       const prefix = name ? (locale === 'ko' ? `${name} 연결 또는 로그인이 필요합니다. ` : `${name} needs to be connected or signed in. `) : '';
-      await turn.push(prefix + TEXT[locale]);
+      const text = prefix + TEXT[locale];
+      opts.keep?.(turn.sessionId, text);
+      await turn.push(text);
     }
   };
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UNION-NOTES-ARE-NOT-CODE": {
+      "expect": "green",
+      "reason": "UNION-NOTES-ARE-NOT-CODE: report receipts complete non-making members, missing reports fail, and make still requires CODE.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

@@ -65,7 +65,7 @@ console.log(['--- PR-FACTS BEGIN ---', JSON.stringify({ inputFp: ${JSON.stringif
   });
   const job = { kind: 'pr-facts', params, host: 'sim-body', key: 'sim-facts', attempt: 1 } as Job;
   const run = (upstream: string, kind = 'pr-facts') => runPrFactsJob(job, (commit, argv) => runOnRemote({
-    repo: '/submit', host: job.host!, mirror: '/mirror.git', commit, requireRepositoryIdentity: true,
+    repo: '/submit', host: job.host!, mirror: '/mirror.git', commit, requireRepositoryIdentity: true, box: null, // the ssh stand-in runs the job line alone
     argv: kind === 'land-facts' ? ['bun', 'src/land-graph/decide-facts-worker.ts', '{}'] : argv,
   }, runner(upstream)));
   return { dir, run, calls };

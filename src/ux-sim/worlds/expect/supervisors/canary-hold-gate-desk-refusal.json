@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CANARY-HOLD-GATE-DESK-REFUSAL": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "CANARY-HOST-TAKES-NO-TESTS-1: active, released and expired canary holds through gate placement."
+    }
+  }
+}

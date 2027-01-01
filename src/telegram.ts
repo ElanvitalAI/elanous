@@ -325,6 +325,16 @@ export function classifyTelegramText(
   return { kind: 'command', command: m[1]!, body: m[2] ?? '' };
 }
 
+function telegramKeyboard(buttons: Array<Array<{ text: string; data: string }>>) {
+  return buttons.map(row => row.map(button => {
+    // Telegram Bot API limits callback_data to 1–64 bytes; never change an action token in transit.
+    if (Buffer.byteLength(button.data, 'utf8') < 1 || Buffer.byteLength(button.data, 'utf8') > 64) {
+      throw new Error('Telegram callback data must be between 1 and 64 bytes');
+    }
+    return { text: button.text, callback_data: button.data };
+  }));
+}
+
 function isValidTelegramMessageId(messageId: number | undefined): messageId is number {
   return typeof messageId === 'number' && Number.isSafeInteger(messageId) && messageId > 0;
 }
@@ -1040,18 +1050,7 @@ export class TelegramBot {
     buttons: Array<Array<{ text: string; data: string }>>,
     opts: { replyTo?: number; threadId?: number } = {},
   ): Promise<{ messageId: number } | undefined> {
-    const inline_keyboard = buttons.map(row => row.map(b => {
-      // Telegram caps callback_data at 64 BYTES. Silently truncating here
-      // once dropped a HITL decision token (`:yes`) past byte 64 and made
-      // approval taps un-matchable — invisibly. Warn loudly so an
-      // over-long id surfaces in logs instead of failing dead. (Byte
-      // length, not char length — non-ASCII data can overrun earlier.)
-      const bytes = Buffer.byteLength(b.data, 'utf8');
-      if (bytes > 64) {
-        this.log(`sendInlineKeyboard: callback_data ${bytes}B > 64B, TRUNCATED (button "${b.text}"): ${b.data.slice(0, 48)}…`);
-      }
-      return { text: b.text, callback_data: b.data.slice(0, 64) };
-    }));
+    const inline_keyboard = telegramKeyboard(buttons);
     const body: Record<string, unknown> = {
       chat_id: chatId,
       text,
@@ -1077,7 +1076,7 @@ export class TelegramBot {
       chat_id: chatId,
       message_id: messageId,
       text: text.length > this.maxChars ? `${text.slice(0, this.maxChars - 2)} …` : text,
-      reply_markup: { inline_keyboard: buttons.map((row) => row.map((b) => ({ text: b.text, callback_data: b.data.slice(0, 64) }))) },
+      reply_markup: { inline_keyboard: telegramKeyboard(buttons) },
     });
   }
 
@@ -2777,7 +2776,7 @@ import { getUserConfig } from './user-config/reader.js';
 import { runTurn } from './session/chat.js';
 import type { UserConfig } from './user-config/types.js';
 import type { ContentBlock } from './llm/types.js';
-import { extractPdf, extractDocx, extractXlsx, readText } from './extractors.js';
+import { extractPdf, extractDocx, extractXlsx, extractPptx, readText } from './extractors.js';
 import { loadImageAsAttachment } from './image/utils.js';
 
 /** Per-attachment processing result. Either a textual summary
@@ -2841,6 +2840,10 @@ async function processTelegramAttachment(
       extracted = await extractDocx(localPath);
     } else if (ext === 'xlsx' || mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') {
       extracted = await extractXlsx(localPath);
+    } else if (ext === 'pptx' || mime === 'application/vnd.openxmlformats-officedocument.presentationml.presentation') {
+      extracted = await extractPptx(localPath);
+    } else if (ext === 'ppt' || mime === 'application/vnd.ms-powerpoint') {
+      extracted = { text: 'This is a legacy .ppt presentation. Please save it as .pptx in PowerPoint and attach it again.', truncated: false };
     } else if (ext === 'txt' || ext === 'md' || mime.startsWith('text/')) {
       extracted = await readText(localPath);
     }

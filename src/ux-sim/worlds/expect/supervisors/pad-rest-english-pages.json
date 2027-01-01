@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PAD-REST-ENGLISH-PAGES": {
+      "expect": "green",
+      "greenSince": "PAD-SPEAKS-THE-CHOSEN-LANGUAGE-REST-OPEN-1",
+      "reason": "English tablet-owned text on all three pages (say, done, ask) contains no Korean sentences while preserving main behavior.",
+      "productFiles": [
+        "apps/stage-devices/apple/Pad/Ear.swift",
+        "apps/stage-devices/apple/Pad/HandLine.swift",
+        "apps/stage-devices/apple/Pad/PadTongue.swift",
+        "apps/stage-devices/apple/Pad/StagePadApp.swift",
+        "apps/stage-devices/apple/Sources/StageLight/Home.swift",
+        "apps/stage-devices/apple/Sources/StageLight/Tongue.swift"
+      ]
+    }
+  }
+}

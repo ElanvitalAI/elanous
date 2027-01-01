@@ -53,6 +53,8 @@ export interface ReviewerContextItem {
   optionalContextPack?: boolean;
   intentExcerpt?: boolean;
   intentTargetOnly?: string;
+  /** Head-bound widened excerpt requested via REQUIREMENTS; protected from 12k context-budget truncation/omission. */
+  widenedExcerpt?: boolean;
   label: string;
   body: string;
   /**
@@ -474,12 +476,17 @@ export function contextMatchesDiffPath(label: string, paths: ReadonlySet<string>
     || (isAbsolute(label) && [...paths].some(path => resolve(path) === resolve(label)));
 }
 
-export function budgetContextWithDiffFiles(items: readonly ReviewerContextItem[], paths: ReadonlySet<string>, maxOtherChars = REVIEWER_CONTEXT_MAX_CHARS) {
-  const protectedIndices = items.flatMap((item, index) => !item.image && (item.intentExcerpt || contextMatchesDiffPath(item.label, paths)) ? [index] : []);
-  if (!protectedIndices.length) return budgetReviewerContextWithParts(items, maxOtherChars);
+export function budgetContextWithDiffFiles(
+  items: readonly ReviewerContextItem[],
+  paths: ReadonlySet<string>,
+  maxOtherChars = REVIEWER_CONTEXT_MAX_CHARS,
+  prDiff?: string,
+) {
+  const protectedIndices = items.flatMap((item, index) => !item.image && (item.intentExcerpt || item.widenedExcerpt || contextMatchesDiffPath(item.label, paths)) ? [index] : []);
+  if (!protectedIndices.length) return budgetReviewerContextWithParts(items, maxOtherChars, prDiff);
   const protectedSet = new Set(protectedIndices);
   const otherIndices = items.flatMap((_, index) => protectedSet.has(index) ? [] : [index]);
-  const other = budgetReviewerContextWithParts(otherIndices.map(index => items[index]!), maxOtherChars);
+  const other = budgetReviewerContextWithParts(otherIndices.map(index => items[index]!), maxOtherChars, prDiff);
   const partsByItem: (string | undefined)[] = items.map((item, index) => protectedSet.has(index) ? `### ${item.label}\n${item.body}` : undefined);
   otherIndices.forEach((index, position) => { partsByItem[index] = other.partsByItem[position]; });
   const parts = partsByItem.filter((part): part is string => part !== undefined);
@@ -494,7 +501,7 @@ export function budgetReviewerContext(
   items: readonly ReviewerContextItem[] = [],
   maxChars = REVIEWER_CONTEXT_MAX_CHARS,
 ): ReviewerContextBudget {
-  return budgetReviewerContextWithParts(items, maxChars).budget;
+  return budgetContextWithDiffFiles(items, new Set(), maxChars).budget;
 }
 
 function reviewerContextSection(
@@ -514,6 +521,14 @@ function reviewerContextSection(
 const REFERENCED_CONTEXT_MAX_FILES = promptLimit('referenced_context_max_files');
 const REFERENCED_CONTEXT_MAX_CHARS_PER_FILE = promptLimit('referenced_context_max_chars_per_file');
 const REFERENCED_CONTEXT_MAX_CHARS = promptLimit('referenced_context_max_chars');
+
+export function excerptExpandPolicy(): { maxRetries: number; contextLines: number; maxRanges: number } {
+  return {
+    maxRetries: promptLimit('excerpt_expand_max_retries'),
+    contextLines: promptLimit('excerpt_expand_context_lines'),
+    maxRanges: promptLimit('excerpt_expand_max_ranges'),
+  };
+}
 
 /** Read only a bounded, deterministic supplement when diff budgeting omitted context. */
 export function readTruncatedDiffContext(input: ReviewInput, budget: DiffBudgetResult): { text: string; count: number; paths: string[] } {
@@ -571,7 +586,7 @@ export function buildReviewPrompt(
   budget: DiffBudgetResult = budgetedDiff(input.prDiff),
   referencedContext = '',
   reviewerContextBudget = input.reviewerContext?.length
-    ? budgetReviewerContextWithParts(input.reviewerContext, REVIEWER_CONTEXT_MAX_CHARS, input.prDiff).budget : undefined,
+    ? budgetContextWithDiffFiles(input.reviewerContext, new Set(), REVIEWER_CONTEXT_MAX_CHARS, input.prDiff).budget : undefined,
 ): string {
   const securityOnly = isSecurityOnlyReview(input);
   const phaseIntent = capIntent(input.phaseIntent);
@@ -643,6 +658,11 @@ export function buildReviewPrompt(
     '  not wired yet or does not work yet while what works today stays as it is. When unsure whether a case is ordinary, it is SHOULD-FIX.',
     'TWO MARKS. A SHOULD-FIX lands. Only these two also keep its cell from being signed. About one review in ten earns one; at most one finding carries it.',
     `  "${UNFINISHED_MARK}" at the start of the text = on the usual path, every time, the code shown does not do the one main thing the title promises (it is not wired, or it does something else). Quote the promise, and name the line.`,
+    // The DIRECTOR, 12-31: 91 product files that landed since 12-20 were called by no product code, and 16 reviews said so and the part still landed.
+    '    Write this mark also, every time, when a new part of the product that this change adds (a function, a file, a page, a command) is called only by tests or scenes, or by nothing.',
+    '    Name the part and its line. Code outside the diff cannot call a name that did not exist before, so a diff that shows no product call of it is enough. Follow the call to the end:',
+    '    a caller that is itself new and uncalled does not count. It is called, and gets no mark, when product code that already runs reaches it: by a call or an import, as a page, route or',
+    '    file that a framework or a loader finds by its path, as an entry in a list, a table or a yaml, or as a script or command that a person runs. A type, a constant, an alias, or a helper of a test is not such a part.',
     `  "${WEAK_PROOF_MARK}" at the start of the text = the scene or test offered as proof of that main thing proves nothing: it stands in for the product code that was changed, or writes the value it then checks, or never looks at that main thing, so it stays green with the change taken out. Name the line. Do not use it when another scene or test shown does reach that main thing.`,
     '  No mark when the main thing works on the usual path but some input, order, timing, expiry or old state may go wrong; when you write «may», «could» or «cannot confirm»;',
     '  for one more scene or measurement; for proof outside this excerpt; for a missing goal text, an old base, a paper or wording. Write those plainly.',

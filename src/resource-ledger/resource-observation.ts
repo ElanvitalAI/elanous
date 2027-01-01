@@ -51,7 +51,7 @@ export interface ImagePinObservation extends ObservationBase { event: 'image-pin
  *  that failed (classified). `provider` = the usage-snapshot provider (codex · claude · agy · grok · zai · openrouter). */
 export interface BrainObservation extends ObservationBase {
   event: 'brain-observed'; host: string; provider: string; fact: 'signin' | 'ok' | 'fail' | 'work';
-  account?: string; route?: string; signedIn?: boolean; class?: string; error?: string; resetAt?: string | null; consumer?: string;
+  loginHash?: string | null; account?: string; route?: string; signedIn?: boolean; class?: string; error?: string; resetAt?: string | null; consumer?: string;
   /** fact `fail` of a body's report without a call answer: the fault its words alone would suggest. It holds nothing. */ looksLike?: string;
   /** a one-way short name of the vendor account behind the login (never the mail or the id) */ login?: string;
   /** fact `work`: a finished piece of work of this kind (implement · write · judge) and whether it succeeded — it holds and clears nothing */ work?: string; done?: boolean; /** the brain itself gave no answer, and not the goal or the server failed */ fault?: boolean;
@@ -111,6 +111,7 @@ export function validResourceObservationEvent(row: Record<string, unknown>): boo
     case 'brain-observed':
       return host(row.host) && text(row.provider) && (row.fact === 'signin' || row.fact === 'ok' || row.fact === 'fail' || (row.fact === 'work' && text(row.work) && typeof row.done === 'boolean'))
         && (row.fact !== 'signin' || typeof row.signedIn === 'boolean') && (row.fact !== 'fail' || text(row.class))
+        && (row.loginHash === undefined || row.loginHash === null || (typeof row.loginHash === 'string' && /^[0-9a-f]{64}$/u.test(row.loginHash)))
         && (['account', 'route', 'consumer', 'work'] as const).every(k => row[k] === undefined || text(row[k]))
         && (row.login === undefined || (typeof row.login === 'string' && /^[0-9a-f]{8}$/u.test(row.login)))
         && (row.error === undefined || (typeof row.error === 'string' && row.error.length <= 500))

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RELEASE-LOOP-GOES-ON-WITHOUT-ONE-DESKTOP": {
+      "expect": "green",
+      "greenSince": "RELEASE-LOOP-GOES-ON-WITHOUT-ONE-DESKTOP",
+      "reason": "The release continues after an evidenced desktop skip while retaining public artifact verification."
+    }
+  }
+}

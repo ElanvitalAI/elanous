@@ -38,6 +38,11 @@ import { ToolSafetyError, type DaemonToolDispatchCtx } from './types.js';
 import { debug } from '../../debug/log.js';
 import { resolveReadPathArg, READ_PATH_SCHEMA_PROPS } from '../../agent/read-args.js';
 import { extractExcel } from './read-excel.js';
+import { readPowerPoint } from '../../extractors-pptx.js';
+import { renderEml } from '../../extractors-mail.js';
+import { renderMsg } from '../../extractors-msg.js';
+import { extractDocx, extractPdf, extractHwpx, extractPptx, LEGACY_HWP_GUIDANCE } from '../../extractors.js';
+import { decodeText, hasUtf16Bom, type TextEncoding } from '../../util/text-bytes.js';
 
 export const READ_MAX_BYTES = 10 * 1024 * 1024; // 10 MB
 
@@ -66,17 +71,18 @@ export interface ReadResult {
   content: string;
   size: number;
   truncated: boolean;
+  encoding?: Exclude<TextEncoding, 'utf-8'>;
 }
 
 export function buildReadTool(): LLMToolSpec {
   return {
     name: 'Read',
     description:
-      'Read a single file from the daemon machine, returning its UTF-8 contents. ' +
+      'Read a single text file from the daemon machine, reporting non-UTF-8 encoding. ' +
       'Path is resolved relative to the daemon\'s tool-cwd. A file the person attached in ' +
       'this conversation (the path in an «[attached]» line) is readable too. Other paths escaping that ' +
       'cwd, paths matching credential / key deny-list patterns (.ssh/, .env, *.pem, ' +
-      'id_rsa, etc.), and binary files other than XLSX are refused. XLSX sheets are returned as cell text; ' +
+      'id_rsa, etc.), and binary files other than XLSX (and an attached PDF or Word file) are refused. XLSX sheets are returned as cell text; ' +
       'formula values are cached and may be stale. XLSX files over 10 MB are refused. Other files larger than ' +
       '10 MB return the first 10 MB with `truncated: true`.',
     parameters: {
@@ -118,8 +124,50 @@ export async function dispatchRead(
       ...(ctx.sessionId ? { session: ctx.sessionId } : {}),
     });
   } catch { /* fail-open */ }
+  if (/\.pptx$/i.test(safe)) {
+    return { path: safe, content: readPowerPoint(safe), size: stat.size, truncated: false };
+  }
+  if (/\.hwp$/i.test(safe)) {
+    return { path: safe, content: LEGACY_HWP_GUIDANCE, size: stat.size, truncated: false };
+  }
+  if (/\.hwpx$/i.test(safe)) {
+    const found = await extractHwpx(safe);
+    return { path: safe, content: found.text, size: stat.size, truncated: found.truncated };
+  }
+  // Modern password-encrypted Office files are compound documents containing
+  // EncryptionInfo and EncryptedPackage streams, not ZIP-format presentations.
+  if (/\.pptx$/i.test(safe) && stat.size <= READ_MAX_BYTES) {
+    const fd = openSync(safe, 'r');
+    const buffer = Buffer.alloc(READ_MAX_BYTES + 1);
+    let used = 0;
+    try {
+      while (used < buffer.length) {
+        const n = readSync(fd, buffer, used, buffer.length - used, used);
+        if (!n) break;
+        used += n;
+      }
+    } finally { closeSync(fd); }
+    const bytes = buffer.subarray(0, used);
+    if (used <= READ_MAX_BYTES && bytes.subarray(0, 8).equals(Buffer.from('d0cf11e0a1b11ae1', 'hex'))) {
+      try {
+        const { CFB } = await import('xlsx');
+        const document = CFB.read(bytes, { type: 'buffer' });
+        if (CFB.find(document, '/EncryptionInfo') && CFB.find(document, '/EncryptedPackage')) {
+          throw new ToolSafetyError('binary', 'This PowerPoint deck is password-protected, so its contents cannot be read. Please provide a valid password to the owner or attach an unlocked copy.');
+        }
+      } catch (error) {
+        if (error instanceof ToolSafetyError) throw error;
+        // Damaged or unrelated compound files still follow the ordinary binary refusal.
+      }
+    }
+  }
   // Do not truncate an archive. Bound the actual read as well as the stat,
   // since another process could grow the file between those operations.
+  if (/\.ppt$/i.test(safe)) return { path: safe, content: 'This is a legacy .ppt presentation. Please save it as .pptx in PowerPoint and attach it again.', size: stat.size, truncated: false };
+  if (/\.pptx$/i.test(safe)) {
+    const found = await extractPptx(safe);
+    return { path: safe, content: found.text, size: stat.size, truncated: found.truncated };
+  }
   if (/\.xlsx$/i.test(safe)) {
     if (stat.size > READ_MAX_BYTES) throw new ToolSafetyError('binary', `${inputPath} is an Excel file larger than the 10 MB read limit`);
     const fd = openSync(safe, 'r');
@@ -133,6 +181,28 @@ export async function dispatchRead(
       }
       if (used > READ_MAX_BYTES) throw new ToolSafetyError('binary', `${inputPath} is an Excel file larger than the 10 MB read limit`);
       return { path: safe, content: extractExcel(bytes.subarray(0, used)), size: used, truncated: false };
+    } finally { closeSync(fd); }
+  }
+  // SHARED-PICTURE-IS-SEEN — a document the person handed over is read here, not by a command that has to be asked about.
+  if (attached && /\.(pdf|docx)$/i.test(safe)) {
+    if (stat.size > READ_MAX_BYTES) throw new ToolSafetyError('binary', `${inputPath} is larger than the 10 MB read limit`);
+    const found = await (/\.pdf$/i.test(safe) ? extractPdf(safe) : extractDocx(safe));
+    return { path: safe, content: found.text, size: stat.size, truncated: found.truncated };
+  }
+  if (/\.(?:eml|msg)$/i.test(safe)) {
+    if (stat.size > READ_MAX_BYTES) throw new ToolSafetyError('binary', `${inputPath} is an email larger than the 10 MB read limit`);
+    const fd = openSync(safe, 'r');
+    try {
+      const buffer = Buffer.alloc(READ_MAX_BYTES + 1);
+      let used = 0;
+      while (used < buffer.length) {
+        const n = readSync(fd, buffer, used, buffer.length - used, used);
+        if (!n) break;
+        used += n;
+      }
+      if (used > READ_MAX_BYTES) throw new ToolSafetyError('binary', `${inputPath} is an email larger than the 10 MB read limit`);
+      const bytes = buffer.subarray(0, used);
+      return { path: safe, content: await (/\.msg$/i.test(safe) ? renderMsg(bytes) : renderEml(bytes)), size: used, truncated: false };
     } finally { closeSync(fd); }
   }
   const emitEnabled =
@@ -149,13 +219,19 @@ function dispatchReadSync(safe: string, size: number, origPath: string): ReadRes
     const fd = openSync(safe, 'r');
     try {
       const buf = Buffer.alloc(READ_MAX_BYTES);
-      readSync(fd, buf, 0, READ_MAX_BYTES, 0);
-      if (isBinary(buf)) {
+      let used = 0;
+      while (used < buf.length) {
+        const got = readSync(fd, buf, used, buf.length - used, used);
+        if (got === 0) break;
+        used += got;
+      }
+      const bytes = buf.subarray(0, used);
+      if (!hasUtf16Bom(bytes) && isBinary(bytes)) {
         throw new ToolSafetyError('binary', `${origPath} appears to be a binary file`);
       }
       return {
         path: safe,
-        content: buf.toString('utf8'),
+        ...decodedContent(bytes, used === READ_MAX_BYTES),
         size,
         truncated: true,
       };
@@ -164,12 +240,12 @@ function dispatchReadSync(safe: string, size: number, origPath: string): ReadRes
     }
   }
   const buf = readFileSync(safe);
-  if (isBinary(buf)) {
+  if (!hasUtf16Bom(buf) && isBinary(buf)) {
     throw new ToolSafetyError('binary', `${origPath} appears to be a binary file`);
   }
   return {
     path: safe,
-    content: buf.toString('utf8'),
+    ...decodedContent(buf, false),
     size,
     truncated: false,
   };
@@ -243,7 +319,7 @@ async function dispatchReadProgressive(
       // multi-MB binary blobs just to refuse them at the end.
       if (!binaryChecked && offset >= Math.min(8192, targetBytes)) {
         binaryChecked = true;
-        if (isBinary(buf.subarray(0, offset))) {
+        if (!hasUtf16Bom(buf) && isBinary(buf.subarray(0, offset))) {
           emitPhase('end', offset, [`✗ binary file refused`], 1);
           throw new ToolSafetyError('binary', `${origPath} appears to be a binary file`);
         }
@@ -267,13 +343,18 @@ async function dispatchReadProgressive(
     );
     return {
       path: safe,
-      content: buf.subarray(0, offset).toString('utf8'),
+      ...decodedContent(buf.subarray(0, offset), truncated),
       size: totalSize,
       truncated,
     };
   } finally {
     closeSync(fd);
   }
+}
+
+function decodedContent(bytes: Uint8Array, truncated: boolean): Pick<ReadResult, 'content' | 'encoding'> {
+  const { text, encoding } = decodeText(bytes, truncated);
+  return { content: text, ...(encoding === 'utf-8' ? {} : { encoding }) };
 }
 
 function formatBytes(n: number): string {

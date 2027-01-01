@@ -28,7 +28,7 @@ export async function renderPwa(
     readonly localStorage?: Readonly<Record<string, string>>;
     /** What the page sends over the chat connection (absent = the page has no connectAcp). */
     readonly acpSend?: (method: string, params: unknown) => unknown;
-    readonly terminalClient?: { connectAcp: (...args: never[]) => unknown }; readonly terminalBaseUrl?: string } = {},
+    readonly titleBarBridge?: unknown; readonly wrapTitleBar?: boolean; readonly terminalClient?: { connectAcp: (...args: never[]) => unknown }; readonly terminalBaseUrl?: string } = {},
 ): Promise<RenderedPage> {
   const component = (await import(modulePath))[exportName];
   const providerModule = '../../../../apps/pwa/src/components/providers/DaemonProvider.tsx';
@@ -40,6 +40,7 @@ export async function renderPwa(
       if (top !== undefined) this.scrollTop = top;
     };
   }
+  if (opts.titleBarBridge) Object.defineProperty(dom.window, 'elanousTitleBar', { value: opts.titleBarBridge, configurable: true });
   if (opts.userAgent) Object.defineProperty(dom.window.navigator, 'userAgent', { value: opts.userAgent, configurable: true });
   dom.window.localStorage.setItem('elanous.pwa.debug.forward', 'off');
   for (const [key, value] of Object.entries(opts.localStorage ?? {})) dom.window.localStorage.setItem(key, value);
@@ -58,6 +59,9 @@ export async function renderPwa(
   // the page reads `navigator` (desktop window or browser tab): the runtime's own navigator must not answer for the page
   const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   Object.defineProperty(globalThis, 'navigator', { value: dom.window.navigator, configurable: true, writable: true });
+  // the shared Button asks whether its element is an HTMLElement
+  const oldHtmlElement = Object.getOwnPropertyDescriptor(globalThis, 'HTMLElement');
+  Object.defineProperty(globalThis, 'HTMLElement', { value: dom.window.HTMLElement, configurable: true, writable: true });
   // react-dom decides at load whether the page has DOM events (onChange rides `input` only then): load it after the window exists.
   const { createElement, act } = requirePwa('react') as ReactLike;
   const { createRoot } = requirePwa('react-dom/client') as ReactDomClientLike;
@@ -78,10 +82,12 @@ export async function renderPwa(
   const root = createRoot(dom.window.document.getElementById('root')!);
   const wrappedAct = async (fn: () => Promise<void> | void) => { await act(async () => { await fn(); }); };
   const settle = async () => { for (let i = 0; i < 3; i++) await wrappedAct(() => new Promise((r) => setTimeout(r, 0))); };
+  const titleModule = '../../../../apps/pwa/src/components/shell/WindowTitleLine.tsx';
+  const TitleProvider = opts.wrapTitleBar ? (await import(titleModule)).WindowTitleLineProvider : null;
   const update = async (next: Record<string, unknown>) => {
     await wrappedAct(() => root.render(createElement(DaemonContext.Provider, {
       value: { client, config: { baseUrl: opts.terminalBaseUrl ?? '', token: '', provider: '' }, setConfig: () => {}, sessionId: opts.sessionId ?? '', setSessionId: () => {} } as never,
-    }, createElement(component, next))));
+    }, TitleProvider ? createElement(TitleProvider, null, createElement(component, next)) : createElement(component, next))));
     await settle();
   };
   await update(props);
@@ -91,6 +97,7 @@ export async function renderPwa(
       await wrappedAct(() => root.unmount());
       Object.assign(globalThis, { window: oldWindow, document: oldDocument, IS_REACT_ACT_ENVIRONMENT: false });
       if (oldNavigator) Object.defineProperty(globalThis, 'navigator', oldNavigator); else delete (globalThis as { navigator?: unknown }).navigator;
+      if (oldHtmlElement) Object.defineProperty(globalThis, 'HTMLElement', oldHtmlElement); else Reflect.deleteProperty(globalThis, 'HTMLElement');
       if (opts.terminalClient) {
         if (oldRaf) Object.defineProperty(globalThis, 'requestAnimationFrame', oldRaf); else Reflect.deleteProperty(globalThis, 'requestAnimationFrame');
         if (oldCancelRaf) Object.defineProperty(globalThis, 'cancelAnimationFrame', oldCancelRaf); else Reflect.deleteProperty(globalThis, 'cancelAnimationFrame');
@@ -102,3 +109,14 @@ export async function renderPwa(
 }
 
 export const textOf = (doc: Document, selector: string): string => doc.querySelector(selector)?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+
+/** The control a person presses for `text` in Simple view: the mode is chosen in the left rail, a terminal is split from its own header, and with no terminal yet «+» opens the first one. */
+export function desktopButton(doc: Document, text: string): { click(): void } | undefined {
+  const win = doc.defaultView as unknown as { CustomEvent: typeof CustomEvent; dispatchEvent(event: Event): boolean };
+  const named = [...doc.querySelectorAll('button')].find((b) => b.textContent === text);
+  if (named) return named;
+  if (text === 'Terminal' || text === 'Chat') return { click: () => { win.dispatchEvent(new win.CustomEvent('elanous:select-desktop-mode', { detail: text.toLowerCase() })); } };
+  const label = text === 'Split' ? 'Split right' : text;
+  return doc.querySelector<HTMLButtonElement>(`[data-cell-focused] button[aria-label="${label}"]`) ?? doc.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)
+    ?? (label.startsWith('Split ') ? doc.querySelector<HTMLButtonElement>('[data-el="desktop.view.new"]') : null) ?? undefined;
+}

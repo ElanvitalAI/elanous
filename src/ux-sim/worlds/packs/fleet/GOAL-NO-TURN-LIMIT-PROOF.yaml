@@ -1,0 +1,13 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-NO-TURN-LIMIT-PROOF
+    module: src/ux-sim/sim-world/fleet/GOAL-NO-TURN-LIMIT-PROOF.ts
+  - id: GOAL-NO-TURN-LIMIT-PROOF-LOOP
+    module: src/ux-sim/sim-world/fleet/GOAL-NO-TURN-LIMIT-PROOF.ts
+  - id: GOAL-NO-TURN-LIMIT-PROOF-WAITING
+    module: src/ux-sim/sim-world/fleet/GOAL-NO-TURN-LIMIT-PROOF.ts
+  - id: GOAL-NO-TURN-LIMIT-PROOF-CHANGED-LATE
+    module: src/ux-sim/sim-world/fleet/GOAL-NO-TURN-LIMIT-PROOF.ts
+  - id: GOAL-NO-TURN-LIMIT-PROOF-WAIT-IS-OVER
+    module: src/ux-sim/sim-world/fleet/GOAL-NO-TURN-LIMIT-PROOF.ts

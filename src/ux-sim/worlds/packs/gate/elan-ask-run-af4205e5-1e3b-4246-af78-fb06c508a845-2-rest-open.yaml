@@ -1,0 +1,5 @@
+schema: 1
+world: gate
+scenarios:
+  - id: ELAN-ASK-RUN-AF4205E5-1E3B-4246-AF78-FB06C508A845-2-REST-OPEN
+    module: src/ux-sim/sim-world/gate/elan-ask-run-af4205e5-1e3b-4246-af78-fb06c508a845-2-rest-open.ts

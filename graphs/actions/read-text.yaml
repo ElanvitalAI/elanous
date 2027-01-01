@@ -1,0 +1,8 @@
+version: action@1
+id: read-text
+title: { ko: 글자 읽어 줘, en: Read the text }
+kind: ask
+run: { do: ask }
+takes: [picture]
+order: 20
+sentence: { ko: 글자 읽어 줘, en: Read the text in this picture. }

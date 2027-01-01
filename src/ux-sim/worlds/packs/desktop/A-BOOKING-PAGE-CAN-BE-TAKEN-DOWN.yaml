@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: A-BOOKING-PAGE-CAN-BE-TAKEN-DOWN
+    module: src/ux-sim/sim-world/desktop/A-BOOKING-PAGE-CAN-BE-TAKEN-DOWN.ts

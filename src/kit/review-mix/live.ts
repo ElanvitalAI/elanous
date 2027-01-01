@@ -56,8 +56,9 @@ function recordSupplySplit(stateRoot: string, supply: AdaptiveMix, now: number):
 
 /** The live usage pace rows (the same rows `eln usage` paces) · unreadable = null. */
 export function livePaceFacts(now = Date.now(), quota = liveGrokQuotaIo()): readonly PaceFact[] | null {
+  const mix = require('../resource-facts/llm-mix.js') as typeof import('../resource-facts/llm-mix.js');
   try {
-    const rows = (require('../resource-facts/llm-mix.js') as typeof import('../resource-facts/llm-mix.js')).livePacing(now)?.rows;
+    const rows = mix.livePacing(now)?.rows;
     // Pace omits the reset marker. Apply the same temporary 0% only to the matching account and window.
     return rows?.map(row => {
       if (row.usedPercent !== null || !row.id.startsWith('grok:')) return row;
@@ -66,7 +67,7 @@ export function livePaceFacts(now = Date.now(), quota = liveGrokQuotaIo()): read
       const fact = facts?.find(r => r.provider === 'grok' && row.id === `grok:${r.account}` && r.resetsAt === row.endMs);
       return fact?.usedPercent === null && grokUsableFromFacts([fact], row.capPercent, now) ? { ...row, usedPercent: 0 } : row;
     }) ?? null;
-  } catch { return null; }
+  } catch (e) { if (e instanceof mix.MixLoadError) throw e; return null; }
 }
 
 /** The lowest level across codex accounts (= is there any codex account with room); null = no decision available. */

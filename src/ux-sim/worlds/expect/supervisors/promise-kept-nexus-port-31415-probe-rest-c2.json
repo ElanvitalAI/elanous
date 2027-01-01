@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-NEXUS-PORT-31415-PROBE-REST-C2": {
+      "expect": "green",
+      "greenSince": "0.4.28",
+      "reason": "The wrapper counts read and write SSH fallbacks, and the pulse evaluates reported counts against zero."
+    },
+    "supervisors/GOAL-LAND-REPAIR-64277-PROOF": {
+      "expect": "green",
+      "greenSince": "0.4.28",
+      "reason": "A real remote hand reports zero and a write fallback, and the pulse reads the resulting KPI."
+    }
+  }
+}

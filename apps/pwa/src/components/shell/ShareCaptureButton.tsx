@@ -6,9 +6,11 @@ import { Camera } from 'lucide-react';
 import { toast } from 'sonner';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { debugLog } from '@/lib/debug';
+import { useWords } from '@/lib/screen-words';
 import { captureScreenToPng, shareLiterals } from '@/lib/share-capture';
 
 export function ShareCaptureButton() {
+  const t = useWords();
   const { config } = useDaemon();
   const [busy, setBusy] = useState(false);
 
@@ -26,11 +28,11 @@ export function ShareCaptureButton() {
       if (!res.ok) throw new Error(res.status === 401 ? 'auth' : `http-${res.status}`);
       const body = (await res.json()) as { id: string };
       debugLog('pwa.share-capture.uploaded', { hits: shot.hits, width: shot.width, height: shot.height });
-      toast.success(`공유용 캡처를 저장했습니다 — 가린 항목 ${shot.hits}개`, { description: `데몬 captures/${body.id}.png · 올리기 전에 한 번 더 확인해 주세요` });
+      toast.success(t('Picture of this screen saved. Hidden in it: {count}', { count: shot.hits }), { description: t('It is captures/{name} on the computer that runs Elanous. Look at it once more before you share it.', { name: `${body.id}.png` }) });
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'unknown';
       debugLog('pwa.share-capture.failed', { reason });
-      toast.error(reason === 'auth' ? '저장하지 못했습니다 — 연결 토큰이 필요합니다(설정 › 데몬 연결)' : '이 화면은 아직 캡처하지 못했습니다(beta) — 다른 브라우저에서 다시 시도해 주세요');
+      toast.error(t(reason === 'auth' ? 'The picture was not saved. Connect this device under Settings first.' : 'This screen could not be pictured yet. Try another browser.'));
     } finally {
       setBusy(false);
     }
@@ -42,8 +44,8 @@ export function ShareCaptureButton() {
       data-share-capture-ui
       onClick={() => { void capture(); }}
       disabled={busy}
-      aria-label="Share capture"
-      title="공유용 캡처 (beta) — 주소·토큰을 가린 사진을 데몬에 저장"
+      aria-label={t('Picture of this screen')}
+      title={t('Picture of this screen, with addresses and keys hidden')}
       className="rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
     >
       <Camera className="h-4 w-4" />

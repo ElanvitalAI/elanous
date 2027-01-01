@@ -9,7 +9,7 @@
 //   preload 가 그대로 두고, ***시험 파일 스스로의 격리***만 이 보초를 지킨다.
 
 import { expect, test } from 'bun:test';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -35,7 +35,10 @@ function listFiles(root: string): string[] {
 
 test('시험 셋은 내보낸 명시 상태 뿌리(자리 패널 꼴)에 파일을 하나도 남기지 않는다', () => {
   const sentinel = mkdtempSync(join(tmpdir(), 'seat-pane-sentinel-'));
+  // Every process gives a folder without a machine identity one (src/mss/identity-store.ts), and a real state root has one: the tests may read it, never change it.
+  const identity = join(sentinel, 'identity.json'), own = JSON.stringify({ elanous_id: '01MB5Z56FZTQAE20RDYKJ0AS6W', created_at: '2026-12-31T00:00:00.000Z', schema_version: 1 });
   try {
+    writeFileSync(identity, own);
     const env: NodeJS.ProcessEnv = { ...process.env, ELANOUS_STATE_DIR: sentinel, ELANOUS_STATE_DIR_SOURCE: 'explicit' };
     delete env.ELANOUS_RUN_ID;
     delete env.XDG_CONFIG_HOME;
@@ -44,8 +47,8 @@ test('시험 셋은 내보낸 명시 상태 뿌리(자리 패널 꼴)에 파일�
     });
     const counts = `${result.stdout ?? ''}${result.stderr ?? ''}`.split('\n').filter((line) => /^ *\d+ (pass|fail)$/.test(line));
     // 보초에 남은 파일과 종료 코드를 한 번에 본다 — 어느 쪽이 깨졌는지 diff 가 바로 말한다.
-    expect({ leftInSentinel: listFiles(sentinel), status: result.status, counts })
-      .toMatchObject({ leftInSentinel: [], status: 0 });
+    expect({ leftInSentinel: listFiles(sentinel), identity: readFileSync(identity, 'utf8'), status: result.status, counts })
+      .toMatchObject({ leftInSentinel: ['identity.json'], identity: own, status: 0 });
   } finally {
     rmSync(sentinel, { recursive: true, force: true });
   }

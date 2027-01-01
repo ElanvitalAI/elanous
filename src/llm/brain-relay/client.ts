@@ -15,6 +15,7 @@ import { readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import type { LLMMessage, LLMOpts, LLMProvider, LLMStreamEvent } from '../types.js';
 import { debug } from '../../debug/log.js';
+import { refusedByHeadquarters } from '../../oauth/headquarters-refusal.js';
 import { BRAIN_RELAY_PATH } from './server.js';
 import { relayUrlHere } from './serve-facts.js';
 import { parseHqRelayRef, REVIEW_RELAY_CAPSULE_PREFIX } from './policy.js';
@@ -32,7 +33,7 @@ export interface RelayClientDeps {
   fetch?: typeof fetch;
   /** the brain a refused / failed turn goes to (default: the provider of ELANOUS_BRAIN_RELAY_FALLBACK_MODEL) */
   fallback?: () => Promise<{ provider: LLMProvider; model: string } | null>;
-  /** may a turn move to a brain that is paid per use? (default: the one switch, llm/accounts.yaml `fallback_credits`) */
+  /** may a turn move to a brain that is paid per use? (default: its use, llm/uses.yaml, under llm/accounts.yaml `fallback_credits`) */
   mayPay?: () => boolean;
   /** A paid batch has one named brain and may neither retry a turn nor fall back. */
   paidOnly?: boolean;
@@ -224,8 +225,8 @@ export function makeHqRelayProvider(backend: string, deps: RelayClientDeps = {})
     const getFallback = async () => {
       if (fallbackResult) return fallbackResult;
       const named = await fallback().catch((e: unknown) => { spare = ` · the fallback brain cannot start: ${String((e as Error)?.message ?? e).slice(0, 200)}`; return null; });
-      const { paidFallbackAllowed, paysCredits } = await import('../../kit/resource-facts/paid-provider.js');
-      const paid = !!named && paysCredits(named.provider.name), fb = paid && !(deps.mayPay ?? paidFallbackAllowed)() ? null : named;
+      const { paysCredits } = await import('../../kit/resource-facts/paid-provider.js'), { mayStartPaying } = await import('../paid-use.js');
+      const paid = !!named && paysCredits(named.provider.name), fb = paid && !(deps.mayPay ?? (() => mayStartPaying(opts).allowed))() ? null : named;
       return fallbackResult = { named, fb, paid };
     };
     let failure: RelayFailure | null = null;
@@ -298,7 +299,8 @@ export function makeHqRelayProvider(backend: string, deps: RelayClientDeps = {})
       log('retry-wait', { backend, capsule, code: failure.code, retried, ms: now() - started }, 'warn');
       throw failure;
     }
-    const { named, fb, paid } = await getFallback();
+    const spareBrain = await getFallback(), { named, paid } = spareBrain;
+    const hqSaidNo = refusedByHeadquarters(failure), fb = hqSaidNo && paid ? null : spareBrain.fb;
     const cut = !fb && ['session-lost', 'stream-broken'].includes(failure?.code ?? '');
     let maxCuts = 3;
     try { maxCuts = (require('./policy.js') as typeof import('./policy.js')).liveRelayPolicy().policy.bodyCutRetries; } catch { /* RELAY_OFF */ }
@@ -318,15 +320,25 @@ export function makeHqRelayProvider(backend: string, deps: RelayClientDeps = {})
       if (waitKey) rememberWait(waitKey, u, now());
     }
     if (u && !fb) relayDownUntil.delete(u);   // it has nowhere else to go: its next turn asks the relay again
-    log('fallback', { backend, capsule, code: failure?.code ?? 'unknown', paid, ...(named && !fb ? { refused: `${named.provider.name} costs credits and fallback_credits is off` } : {}), detail: failure?.message.slice(0, 200), retried, to: fb ? `${fb.provider.name} ${fb.model}` : null, ms: now() - started }, 'warn');
+    log('fallback', { backend, capsule, code: failure?.code ?? 'unknown', paid, ...(named && !fb ? { refused: `${named.provider.name} costs credits and ${hqSaidNo ? 'headquarters only could not confirm itself' : 'this use may not start to pay'}` } : {}), detail: failure?.message.slice(0, 200), retried, to: fb ? `${fb.provider.name} ${fb.model}` : null, ms: now() - started }, 'warn');
     if (!fb && failure?.code === 'quota') throw new RelayFailure('quota', false, 429, 'brain-call-failed (quota) · no fallback brain');
     // Said only after the wait above: on 12-23 a body whose spare key had ended died in a six-second relay swap.
     if (!fb && spare && failure) throw new RelayFailure(failure.code, failure.retryable, failure.status, `${failure.message}${spare}`);
     if (!fb) throw failure ?? new RelayFailure('unknown', false, 0);
     opts.onResolvedProvider?.(fb.provider.name, fb.model);
-    if (!fb.provider.streamChat) { for await (const delta of fb.provider.chat(messages, { ...opts, model: fb.model })) yield { type: 'text', delta }; return; }
+    const road = paid ? await import('../paid-use.js') : null;
+    road?.sayPaidSwitch(opts, `⚠ ${HQ_RELAY_PROVIDER_NAME} 실패(${failure?.code ?? 'unknown'}) → 유료 ${fb.provider.name}(${fb.model}) 로 이어감 — 사용한 만큼 돈이 듭니다`);
+    const note = (usd: number | null): void => road?.notePaidTurn({ from: HQ_RELAY_PROVIDER_NAME, provider: fb.provider.name, model: fb.model, usd, run: opts.sessionId ?? capsule });
+    if (!fb.provider.streamChat) { for await (const delta of fb.provider.chat(messages, { ...opts, model: fb.model })) yield { type: 'text', delta }; note(null); return; }
     const { watchedStream } = await import('../../llm.js');
-    yield* watchedStream(fb.provider, messages, { ...opts, model: fb.model });
+    let told = false;
+    try {
+      for await (const e of watchedStream(fb.provider, messages, { ...opts, model: fb.model })) {
+        if (e.type === 'usage') { told = true; note(e.usage.reportedCostUsd ?? null); }
+        yield e;
+      }
+    } catch (e) { throw hqSaidNo && !opts.signal?.aborted ? failure : e; }   // that spare's own quota must not start a paid brain in its place
+    if (!told) note(null);
     return;
     }
   }

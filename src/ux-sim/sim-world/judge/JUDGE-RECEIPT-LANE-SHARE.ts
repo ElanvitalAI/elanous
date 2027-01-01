@@ -79,7 +79,41 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     submit(s5, two, { kind: 'pr-repair', by: 'STEWARD', params: { pr: '9', head: headOf(9) } }, T0 + 1000);
     const minTwo = dispatchOnce(s5, two, { nowMs: clock, runnerHost: hosts[1]!, alive: () => true, kill: () => {}, launch: () => 1, room: () => [{ host: hosts[0]!, free: 2 * 3 }], registryHosts: () => new Set(hosts) }).launched
       .map(l => l.kind !== 'pregate-light' ? 'repair' : s5.read(l.key)?.params.merged === 'true' ? 'landed' : 'open');
-    const seen = { share, first, held, refilled, alone, one: small(1), two: small(2), noStart: small(1, [0, 3]), stuck, repair, minTwo };
+    // REGATE-BEFORE-DRAFTS and FIRST-CHECKS-GET-HALF (12-29): what the train waits for is asked last and still gets half of the open places, the first checks
+    // the other half, and the requester's limit does not hold it. Eight places. The landed ones keep their share.
+    const line = (regates: number) => {
+      const s6 = fileDeskStore(join(root, `regates-${regates}`));
+      const put = (by: string, from: number, n: number, at: number, extra: Record<string, string> = {}) => { for (let pr = from; pr < from + n; pr++) submit(s6, kinds, { kind: 'pregate-light', by, params: { pr: String(pr), head: headOf(pr), ...extra } }, at); };
+      put('JUDGE-BUTLER', 100, 9, T0, { merged: 'true' }); put('pr-triage', 200, 9, T0 + 1000); put('land-graph-rehome', 300, 9, T0 + 1000);
+      put('land-graph-rehome', 400, regates, T0 + 2000, { regate: 'no-job', train: 'regate' });
+      const got = { landed: 0, train: 0, triage: 0, supply: 0 };
+      for (let i = 0; i < 8; i++) {
+        clock += 10_000;
+        for (const l of dispatchOnce(s6, kinds, { nowMs: clock, runnerHost: hosts[1]!, alive: () => true, kill: () => {}, launch: () => 1, room: () => [{ host: hosts[0]!, free: 8 }], registryHosts: () => new Set(hosts) }).launched) {
+          const j = s6.read(l.key)!;
+          got[j.params.merged === 'true' ? 'landed' : j.params.train === 'regate' ? 'train' : j.by === 'pr-triage' ? 'triage' : 'supply']++;
+        }
+      }
+      return got;
+    };
+    const many = line(9), few = line(2);
+    // One place at a time: the two classes take turns.
+    const s7 = fileDeskStore(join(root, 'one-place')); let turns = '';
+    for (let i = 0; i < 9; i++) for (const extra of [{ train: 'regate', regate: 'no-job' }, {}] as Array<Record<string, string>>) submit(s7, kinds, { kind: 'pregate-light', by: 'STEWARD', params: { pr: String(next), head: headOf(next++), ...extra } }, T0 + i);
+    for (let i = 0; i < 8; i++) {
+      clock += 10_000;
+      for (const l of dispatchOnce(s7, kinds, { nowMs: clock, runnerHost: hosts[1]!, alive: () => true, kill: () => {}, launch: () => 1, room: () => [{ host: hosts[0]!, free: 1 }], registryHosts: () => new Set(hosts) }).launched) turns += s7.read(l.key)?.params.train ? 'T' : 'f';
+      for (const j of s7.list()) if (j.status === 'running') s7.remove(j.key);
+    }
+    // A first check that waited past the limit without a start is not dropped: it goes before a younger one of the release tier. A second try is dropped.
+    const s8 = fileDeskStore(join(root, 'old')), wait = kinds.kinds.get('pregate-light')!.queuedMaxMin! * 60_000, old: string[] = [];
+    submit(s8, kinds, { kind: 'pregate-light', by: 'STEWARD', params: { pr: '1', head: headOf(1) } }, clock);
+    const again = submit(s8, kinds, { kind: 'pregate-light', by: 'STEWARD', params: { pr: '2', head: headOf(2) } }, clock).job;
+    s8.write({ ...again, attempt: 2 }); const late = clock + wait + 60_000;
+    submit(s8, kinds, { kind: 'pregate-light', by: 'STEWARD', params: { pr: '3', head: headOf(3), p0: '1' } }, late);
+    for (const l of dispatchOnce(s8, kinds, { nowMs: late, runnerHost: hosts[1]!, alive: () => true, kill: () => {}, launch: () => 1, room: () => [{ host: hosts[0]!, free: 1 }], registryHosts: () => new Set(hosts) }).launched) old.push(s8.read(l.key)!.params.pr!);
+    old.push(s8.read(again.key)!.status);
+    const seen = { old, many, few, turns, share, first, held, refilled, alone, one: small(1), two: small(2), noStart: small(1, [0, 3]), stuck, repair, minTwo };
     ctx.recorder.event('judge.receipt-lane-share', seen);
     const bad = share < 1 ? 'the policy gives landed PRs no slot'
       : first.landed !== share || first.open !== ROOM - share ? 'landed PRs did not get exactly their share of the lane'
@@ -90,7 +124,11 @@ export const simWorldScenarios: SimWorldScenario[] = [{
                 : !seen.noStart.startsWith('oooLL') ? 'a run that never started counted as a turn'
                 : !stuck.includes('2') ? 'a landed PR that fits no host kept the place of the next one'
                   : !repair.slice(0, 2).includes('pr-repair') ? "the share went before a repair's own slot"
-                    : minTwo.slice(0, 2).join() !== 'landed,open' ? 'a landed PR took the whole min_share of its kind' : null;
+                    : minTwo.slice(0, 2).join() !== 'landed,open' ? 'a landed PR took the whole min_share of its kind'
+                      : many.landed !== 2 || many.train !== 3 || many.triage + many.supply !== 3 ? 'the train and the first checks did not get half each, or the landed ones lost their share'
+                        : !/^(TfTfTfTf|fTfTfTfT)$/.test(turns) ? 'with one place the two did not take turns'
+                        : old.join() !== '1,cancelled' ? 'an old first check was dropped or kept behind, or a second try stayed'
+                        : few.landed !== 2 || few.train !== 2 || few.triage + few.supply !== 4 || few.triage < 2 ? 'with few re-gates the others did not get the rest' : null;
     return bad ? { ok: false, diff: `${bad}: ${JSON.stringify(seen)}` } : { ok: true };
   },
 }];

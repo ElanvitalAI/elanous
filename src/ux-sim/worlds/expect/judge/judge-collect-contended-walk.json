@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-COLLECT-CONTENDED-WALK": {
+      "expect": "green",
+      "greenSince": "JUDGE-COLLECT-KEEPS-WHAT-CANNOT-CHANGE",
+      "reason": "The judge saves without pausing the walk, reuses immutable history and keeps unreachable receipts unreadable."
+    }
+  }
+}

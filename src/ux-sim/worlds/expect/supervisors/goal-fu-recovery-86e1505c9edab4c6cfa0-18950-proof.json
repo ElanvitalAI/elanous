@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-86E1505C9EDAB4C6CFA0-18950-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Interview selections reach both architecture and file planning; chat delivery remains a separate unproven piece."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64640-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The real OCR paths preserve the original aggregate and report the busy fallback in the scene."
+    }
+  }
+}

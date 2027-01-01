@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINMAC-DESIGN-FILLED-FROM-WINDOWS-REST-E2": {
+      "expect": "green",
+      "reason": "The in-place editor retains a long figure inside a bounded scrollable area",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

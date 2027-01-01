@@ -20,6 +20,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse } from 'yaml';
+import { security4Hits } from '../judge-butler/done-when.js';
 
 export const REVIEW_TRIAGE_POLICY_FILE = resolve(import.meta.dir, '../../graphs/policies/review-finding-triage.yaml');
 /** The rationale author of a triage verdict (never a person · never counted by pickRationale). */
@@ -47,7 +48,10 @@ export interface ReviewTriagePolicy {
   /** A must carried from an earlier FAIL head → `cls` unless its claim falls to a `keep` class. */
   readonly carryOver: { readonly cls: string; readonly markers: readonly RegExp[]; readonly keep: readonly string[];
     /** A PR with an r1 evaluation: the class of a carried must that is no r1 core and whose r1 class blocks. */
-    readonly r1NonCoreClass: string };
+    readonly r1NonCoreClass: string;
+    /** REVIEW-TRIAGE-MONEY-FAMILY: a carried claim these words find (money · secrets · permissions · deletion · customers) is never
+     *  passed by an r1 edge decision; the engine reads it as it would without the carry. */
+    readonly r1EdgeGuard: readonly RegExp[] };
   readonly blocking: readonly string[];
   /** The blocking classes a seat's rationale comment may still answer (the rest goes to repair whatever the comments say). */
   readonly personMayAnswer: readonly string[];
@@ -96,7 +100,7 @@ export function parseReviewTriagePolicy(text: string): ReviewTriagePolicy {
   const co = isObj(p.carry_over) ? p.carry_over : fail('carry_over section missing');
   const carryOver = { cls: cls(co.class, 'carry_over.class'), markers: res(co.markers ?? [], 'carry_over.markers'),
     keep: Array.isArray(co.keep) ? (co.keep as unknown[]).map((k, i) => cls(k, `carry_over.keep[${i}]`)) : fail('carry_over.keep must be a list'),
-    r1NonCoreClass: cls(co.r1_non_core_class, 'carry_over.r1_non_core_class') };
+    r1NonCoreClass: cls(co.r1_non_core_class, 'carry_over.r1_non_core_class'), r1EdgeGuard: res(co.r1_edge_guard ?? [], 'carry_over.r1_edge_guard') };
   if (blocking.includes(carryOver.r1NonCoreClass)) fail('carry_over.r1_non_core_class must be a non-blocking class (a rejected r1 edge never blocks again)');
   if (!blocking.includes(carryOver.cls)) fail('carry_over.class must be a blocking class');
   if (carryOver.keep.some(k => blocking.includes(k))) fail('carry_over.keep must hold only non-blocking classes');
@@ -273,6 +277,12 @@ export function parseShortstat(s: string | null | undefined): { files: number; l
   return { files: Number(files[1]), lines: Number(ins?.[1] ?? 0) + Number(del?.[1] ?? 0) };
 }
 
+/** A finding that names a file the security-4 table matches (secret · authz · exec-approval · data-loss paths). */
+function namesSecurity4File(text: string): boolean {
+  const paths = text.match(/[A-Za-z0-9_.@-]+(?:\/[A-Za-z0-9_.@-]+)+\.[A-Za-z0-9]{1,6}/g) ?? [];
+  return paths.length > 0 && security4Hits(paths).length > 0;
+}
+
 export function triageFindings(i: TriageInput, policy: ReviewTriagePolicy): Triage {
   const prior = i.prior;
   // The reviewer row is bound first. A line with a reason is the class; the engine label is read only for a finding the row
@@ -285,11 +295,23 @@ export function triageFindings(i: TriageInput, policy: ReviewTriagePolicy): Tria
     const carriedFrom = prior ? prior.must.filter(p => prior.same(p, finding)) : [];
     // a carried claim inherits the core-ness of the earlier head's must it repeats (labelled there · OP 12-17 #47468 r1).
     const engine = classifyFinding(finding, policy, i.contract, carriedFrom.length > 0, i.r1, carriedFrom.some(p => coreLabelled(p, policy)));
-    // A saved r1 edge decision for this repeated claim outranks a later [core] label in the real triage tick.
+    // A saved r1 edge decision for this repeated claim outranks a later [core] label in the real triage tick
+    // (대표 12-14 19:0x «r1 에서 리젝한 엣지는 다시 막지 않음» · review-finding-triage.yaml).
     const r1Edge = i.r1 && carriedFrom.length > 0 ? i.r1.edgeCls(finding) : null;
-    const classified = r1Edge && !policy.blocking.includes(r1Edge)
-      ? { text: finding, cls: r1Edge, rule: 'carry-r1-edge' }
-      : engine;
+    // R1-EDGE-KEEPS-SECURITY-AND-CORE-FAMILIES (DIRECTOR 12-30): the rule passes the rejected claim itself, never its class. What the
+    // engine reads in the claim without any carry decides first: a security class keeps its post-landing path (never becomes an edge),
+    // a core family (beats_contract) stays core, and a claim that names a security-4 file is not passed by the r1 edge.
+    const base = classifyFinding(finding, policy, i.contract);
+    const at = /#(\d+)\.\d+$/.exec(base.rule);
+    const family = at ? policy.rules[Number(at[1])]?.beatsContract === true : false;
+    // REVIEW-TRIAGE-MONEY-FAMILY (DIRECTOR 12-30): a claim about money · secrets · permissions · deletion · customers is not passed
+    // either (carry_over.r1_edge_guard in review-finding-triage.yaml).
+    const guarded = base.cls.startsWith('security') || family || namesSecurity4File(finding) || policy.carryOver.r1EdgeGuard.some(r => r.test(finding));
+    const classified = guarded
+      ? (base.cls.startsWith('security') || family || engine.rule === 'carry-r1-edge' ? base : engine)
+      : r1Edge && !policy.blocking.includes(r1Edge)
+        ? { text: finding, cls: r1Edge, rule: 'carry-r1-edge' }
+        : engine;
     // Reviewer line first, then the engine label. A reason lowers an engine core only. A security class stays on its own path.
     if (honored && line && reason && (REVIEWER_DELEGABLE as readonly string[]).includes(lowered)
       && classified.rule !== 'unparsed' && policy.blocking.includes(classified.cls) && !classified.cls.startsWith('security')) {

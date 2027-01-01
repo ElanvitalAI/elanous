@@ -14,6 +14,8 @@ const TIMEOUT_MS = 5 * 60 * 1000;
 export interface CodexBrowserLoginOpts {
   fetchImpl?: typeof fetch;
   openBrowser?: (url: string) => boolean | Promise<boolean>;
+  /** The browser took the page (its launcher did not fail) and the wait for the person begins. */
+  onPageOpened?: (url: string) => void;
   timeoutMs?: number;
   preferredPort?: number;
   mirrorCodex?: boolean;
@@ -181,6 +183,7 @@ export async function loginWithCodexBrowser(opts: CodexBrowserLoginOpts = {}): P
     if (!await Promise.race([Promise.resolve(launch(authorize.toString())), callback.then(() => true)])) {
       throw new Error('browser-unavailable');
     }
+    opts.onPageOpened?.(authorize.toString());
     return await callback;
   } catch (err) {
     const reason = err instanceof Error && ['timeout', 'cancelled', 'browser-unavailable', 'authorization-denied', 'token-exchange'].includes(err.message)

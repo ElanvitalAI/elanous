@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-63063-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The APPW question card scene is registered and exercises the chat, while event rule extra settings retain their API boundaries."
+    }
+  }
+}

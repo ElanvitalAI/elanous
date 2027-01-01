@@ -1,12 +1,25 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, existsSync, realpathSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
 import { runOfficeRollout, rolloutPolicy, type RolloutPorts } from '../../../platform/office-rollout.js';
 import type { SimWorldScenario } from '../types.js';
 
+/** Scene storage must sit outside any checkout (the rollout refuses a `.git` above it), so skip a temp base that has one. */
+function outsideGitTmp(): string {
+  for (const base of [tmpdir(), '/var/tmp', homedir()]) {
+    let inGit = false;
+    for (let d = realpathSync(base); ; d = dirname(d)) {
+      if (existsSync(join(d, '.git'))) { inGit = true; break; }
+      if (dirname(d) === d) break;
+    }
+    if (!inGit) return base;
+  }
+  return tmpdir();
+}
+
 export function rolloutFixture(count: number) {
-  const root = mkdtempSync(join(tmpdir(), 'office-rollout-scene-'));
+  const root = mkdtempSync(join(outsideGitTmp(), 'office-rollout-scene-'));
   const dir = join(root, 'office-rollout');
   mkdirSync(dir);
   const targets = Array.from({ length: count }, (_, i) => ({ id: `synthetic-${i}`, host: `synthetic-${i}.invalid` }));

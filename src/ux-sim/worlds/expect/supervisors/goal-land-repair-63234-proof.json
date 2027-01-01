@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63234-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Interview planning feeds the real app generator, which validates JSON and rejects known values on fresh output and checkpoints while masking architecture documents."
+    }
+  }
+}

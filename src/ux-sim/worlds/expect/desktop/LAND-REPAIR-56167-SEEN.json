@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LAND-REPAIR-56167-SEEN": {
+      "expect": "green",
+      "reason": "Background removal clears enclosed handle holes while preserving white labels inside the object.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

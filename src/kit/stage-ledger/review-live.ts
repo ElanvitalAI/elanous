@@ -59,10 +59,10 @@ export function readLandReviewLive(
   const proj = landProjectionLive(stateRoot);
   if (!proj) return null;
   const review = readLandReview(proj, pr, head);
-  // Admission may waive an ordinary legacy FAIL. Readback still owes its open functional findings.
+  // Admission may waive an ordinary legacy FAIL or omit functional findings beside security findings. Readback still owes its open functional findings.
   const entry = proj.entries.get(reviewSubject(pr, head));
-  if (postLand && review && entry && !entry.findings && !entry.securityFindings.length && entry.must.length) {
-    return { ...review, mustFix: entry.must };
+  if (postLand && review && entry && !entry.findings && entry.must.length) {
+    return { ...review, mustFix: [...entry.must] };
   }
   return review;
 }

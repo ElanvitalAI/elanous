@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/STUDIO-FILES-COME-BACK": {
+      "expect": "green",
+      "reason": "After a studio is removed the person reads where their files are, and brings them back after taking it again.",
+      "greenSince": "2026-12-29 STUDIO-FILES-COME-BACK"
+    }
+  }
+}

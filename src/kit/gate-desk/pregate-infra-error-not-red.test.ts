@@ -46,6 +46,30 @@ test('an explicit retry gets a fresh two-host timeout budget', () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('a pass reads what an owner collected only for a job that no brain could be reached for (COLLECTED-IS-ASKED-LAST)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'collected-asked-last-'));
+  try {
+    const now = 1_700_000_000_000, kinds = parseJobKinds(readFileSync(join(import.meta.dir, '../../../graphs/policies/job-kinds.yaml'), 'utf8'));
+    const store = fileDeskStore(dir, () => now), asked: string[] = [];
+    const counted = { ...store, collected: (by: string) => { asked.push(by); return store.collected(by); } };
+    const pass = (at: number) => dispatchOnce(counted, kinds, { nowMs: at, runnerHost: 'ctrl', alive: () => true, kill: () => {}, launch: () => process.pid, room: () => [] });
+    const ended = (by: string, why: string, solverOutcome?: 'no-brain-road') => {
+      const { job } = submit(store, kinds, { kind: 'pregate-light', by, params: { pr: '53992', head: HEAD, for: by } }, now);
+      store.write({ ...store.read(job.key)!, status: 'failed', host: 'one', result: { rc: null, why, ...(solverOutcome ? { solverOutcome } : {}) }, endedAt: new Date(now).toISOString() });
+      return job;
+    };
+    ended('measured', 'focused: 1 fail');
+    const none = ended('no-brain', 'infra no-brain-road', 'no-brain-road');
+    store.setCollected('no-brain', { [none.key]: none.attempt });
+    pass(now + 1000);
+    expect(new Set(asked)).toEqual(new Set(['no-brain']));
+    expect(store.read(none.key)?.status).toBe('failed'); // its owner has the answer: not started again
+    store.setCollected('no-brain', {});
+    pass(now + 2000);
+    expect(store.read(none.key)?.status).toBe('queued'); // nobody took it yet: it goes back
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('explicit retry after two-host timeout exhaustion reruns the same head once', () => {
   const dir = mkdtempSync(join(tmpdir(), 'pregate-exhaust-retry-'));
   try {
@@ -330,7 +354,7 @@ test('finding 2: liveRoom / roomWithFacts keeps stale or future memAvailGb unkno
       facts: [
         mkFact('stale-host', new Date(nowMs - 60 * 60_000).toISOString(), 64),
         mkFact('future-host', new Date(nowMs + 5 * 60_000).toISOString(), 64),
-        mkFact('fresh-host', new Date(nowMs - 5_000).toISOString(), 64),
+        { ...mkFact('fresh-host', new Date(nowMs - 5_000).toISOString(), 64), guardian: { capacity: { memTotalGb: 128 } } },
       ],
       settings,
     });
@@ -338,6 +362,8 @@ test('finding 2: liveRoom / roomWithFacts keeps stale or future memAvailGb unkno
     expect(byHost.get('stale-host')?.memAvailGb).toBeUndefined();
     expect(byHost.get('future-host')?.memAvailGb).toBeUndefined();
     expect(byHost.get('fresh-host')?.memAvailGb).toBe(64);
+    expect(byHost.get('fresh-host')?.memTotalGb).toBe(128);
+    expect(byHost.get('stale-host')?.memTotalGb).toBeUndefined();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

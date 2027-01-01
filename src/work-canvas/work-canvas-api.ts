@@ -21,6 +21,8 @@ import type { OrganEvent } from './organ-event.js';
 import type { OrganEventStore } from './organ-event-store.js';
 import { workBoard } from './work-board.js';
 import type { WorkCanvasPolicy } from './work-policy.js';
+import { teamRunPolicy } from '../kit/team-run/policy.js';
+import { teamRunAt } from '../kit/team-run/run.js';
 import type { GraphRunView } from '../graph-runner/graph-run-api.js';
 import { graphRunView } from '../graph-runner/graph-run-api.js';
 import type { GraphRunState } from '../graph-runner/runner.js';
@@ -43,6 +45,7 @@ const json = (body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
 
 const ORGAN_EVENTS = /^\/v1\/organs\/([^/]+)\/events$/;
+const ORGAN_STOP = /^\/v1\/organs\/([^/]+)\/stop$/;
 const ORGAN_BOARD = /^\/v1\/organs\/([^/]+)\/board$/;
 const GRAPH_BOARD = /^\/v1\/work\/graph-runs\/([a-z0-9-]+)\/([A-Za-z0-9._-]+)\/board$/;
 const ARTIFACT = /^\/v1\/artifacts\/([a-f0-9]{16})$/;
@@ -111,6 +114,13 @@ export async function handleWorkCanvas(req: Request, deps: WorkCanvasApiDeps): P
     const version = waitMs > 0 && url.searchParams.has('after') && store.waitList
       ? await store.waitList(intParam(url, 'after', 0), waitMs, req.signal)
       : store.version?.() ?? 0;
+    // The one line of a chat asks for what this chat started: `open` = the runs that still go on in this service.
+    const chat = url.searchParams.get('chat');
+    if (chat) {
+      const organs = store.list({ chat });
+      const { line, stop } = teamRunPolicy();
+      return json({ organs, version, open: organs.flatMap((row) => teamRunAt(row.organ) ? [row.organ] : []), line, stopSentences: [...stop.sentences] });
+    }
     return json({ organs: store.list(), version });
   }
 
@@ -133,7 +143,7 @@ export async function handleWorkCanvas(req: Request, deps: WorkCanvasApiDeps): P
     if (method === 'POST') {
       const read = await readBody(req, policy.store.requestMaxBytes);
       if ('error' in read) return read.error;
-      const b = read.body as { events?: unknown; root?: unknown; project?: unknown; reset?: unknown } | unknown[];
+      const b = read.body as { events?: unknown; root?: unknown; project?: unknown; chat?: unknown; reset?: unknown } | unknown[];
       const list = Array.isArray(b) ? b : Array.isArray(b?.events) ? (b.events as unknown[]) : null;
       if (!list) return json({ error: 'events must be a list' }, 400);
       const o = Array.isArray(b) ? {} : b;
@@ -141,11 +151,22 @@ export async function handleWorkCanvas(req: Request, deps: WorkCanvasApiDeps): P
       const r = store.append(organ, list, {
         ...(o.root !== undefined ? { root: (o.root as string | null) } : {}),
         ...(typeof o.project === 'string' ? { project: o.project } : {}),
+        ...(typeof o.chat === 'string' ? { chat: o.chat } : {}),
         reset: o.reset === true,
       });
       return 'error' in r ? json({ error: r.error }, 400) : json({ ok: true, ...r });
     }
     return json({ error: 'method-not-allowed' }, 405);
+  }
+
+  // «Stop» on the line: the members of this one run end, and whoever did not is named. The chat itself goes on.
+  const stopping = ORGAN_STOP.exec(pathname);
+  if (stopping) {
+    if (method !== 'POST') return json({ error: 'method-not-allowed' }, 405);
+    const run = teamRunAt(decode(stopping[1]!) ?? '');
+    if (!run) return json({ error: 'not-running' }, 404);
+    const { ended, left } = await run.stop('The person stopped the team.');
+    return json({ ended, left });
   }
 
   const board = ORGAN_BOARD.exec(pathname);

@@ -1,0 +1,15 @@
+# The files door of a member (GET, PUT /v1/members/files/...). Amounts of a plan are in member-file-quota.yaml.
+version: 1
+# Files on the server's own disk: below `stop` no new file is taken, below `warn` headquarters is told.
+disk_warn_free_bytes: 12884901888 # 12 GiB
+disk_stop_free_bytes: 8589934592 # 8 GiB
+# Every hour the bytes of replaced, deleted and never finished files are removed for everybody, at most this many; the next hour goes on.
+sweep_per_hour: 500
+sweep_failures_stop: 20 # the bucket refused this many: it is asked again in the next hour
+# Under project/<id>/ : any name a Mac, a Windows PC and Linux can all write, except these. A name is compared in lower case.
+name_max_bytes: 255
+path_max_chars: 1000
+depth_max: 16
+never_names: [.env, .netrc, .npmrc, .pypirc, .git-credentials, .htpasswd, acp-token, auth.json, credentials, credentials.json, id_rsa, id_dsa, id_ecdsa, id_ed25519, secrets.json, secrets.yaml, secrets.yml, service-account.json, .ssh, .aws, .gnupg, .kube, .git, node_modules]
+never_starts: [.env., service-account-, client_secret]
+never_ends: [.pem, .key, .p12, .pfx, .ppk, .p8, .jks, .keystore, .kdbx]

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-50119-REST-REMAINING-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The prior repair scene exercises L2b and same-head landing admission with synthetic receipts; external GitHub pregate is not measured.",
+      "greenSince": "2026-12-26 LAND-REPAIR-50119-REST-REMAINING-REST-REMAINING"
+    }
+  }
+}

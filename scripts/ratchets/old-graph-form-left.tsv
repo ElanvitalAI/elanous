@@ -23,7 +23,6 @@ graphs/loop-agents/guardian/homeostasis/ledger-git.yaml	not-a-graph	guardian dut
 graphs/loop-agents/guardian/homeostasis/load-shed.yaml	not-a-graph	guardian duty playbook (playbook_id, steps with `op:`), no graph_id: the graph parser refuses it; the homeostasis walker reads it
 graphs/loop-agents/guardian/homeostasis/pulse.yaml	not-a-graph	guardian duty playbook (playbook_id, steps with `op:`), no graph_id: the graph parser refuses it; the homeostasis walker reads it
 graphs/loop-agents/guardian/homeostasis/service-restart.yaml	not-a-graph	guardian duty playbook (playbook_id, steps with `op:`), no graph_id: the graph parser refuses it; the homeostasis walker reads it
-graphs/loop-agents/run-doctor/hand-reap.yaml	graph	node 3 passes `context: $input` to its handler as plain text; Weave makes a binding of it ({value: $input})
 graphs/policies/atelier-canvas.yaml	not-a-graph	policy values; `nodes`/`edges` are words of its data, no graph_id
 graphs/policies/homeostasis-default-playbook.yaml	not-a-graph	guardian duty playbook (playbook_id, steps with `op:`), no graph_id: the graph parser refuses it; the homeostasis walker reads it
 graphs/policies/weave-play.yaml	not-a-graph	policy values; `nodes`/`edges` are words of its data, no graph_id
@@ -35,22 +34,14 @@ graphs/release/desktop-feed-publish.yaml	release	release graph, same engine inpu
 graphs/release/macrophage-subscriber.yaml	release	release graph, same engine input as a Weave: moves after the 06:00 KST publish of 12-26 and before the next cut, after one rehearsal as a Weave
 graphs/release/release-edge-vocabulary.yaml	not-a-graph	edge vocabulary of the release graphs (apiVersion elanous.dev/release-graph-edges/v1); `edges` is its data
 graphs/release/release-loop-fanout.yaml	release	release graph, same engine input as a Weave: moves after the 06:00 KST publish of 12-26 and before the next cut, after one rehearsal as a Weave
-graphs/release/release-loop.yaml	release	release graph, same engine input as a Weave: moves after the 06:00 KST publish of 12-26 and before the next cut, after one rehearsal as a Weave
 graphs/release/rla/supervisor.yaml	release	release graph, same engine input as a Weave: moves after the 06:00 KST publish of 12-26 and before the next cut, after one rehearsal as a Weave
 graphs/steward/release-day.yaml	release	release graph, same engine input as a Weave: moves after the 06:00 KST publish of 12-26 and before the next cut, after one rehearsal as a Weave
 graphs/templates/release/release.yaml	release	release graph, same engine input as a Weave: moves after the 06:00 KST publish of 12-26 and before the next cut, after one rehearsal as a Weave
 graphs/templates/sched-graph-skeleton.yaml	not-a-graph	skeleton for a new scheduled graph: no version, no terminal; the runner refuses it in both forms until it is filled
-graphs/triggers/op-pulse.yaml	graph	node 1 has `input: {}`; Weave lowers an empty `with` to no input at all
 graphs/triggers/release-rocket-agent.yaml	release	release graph, same engine input as a Weave: moves after the 06:00 KST publish of 12-26 and before the next cut, after one rehearsal as a Weave
 graphs/triggers/release-traffic.yaml	release	release graph, same engine input as a Weave: moves after the 06:00 KST publish of 12-26 and before the next cut, after one rehearsal as a Weave
 graphs/units/release-gate-recheck.yaml	release	release graph, same engine input as a Weave: moves after the 06:00 KST publish of 12-26 and before the next cut, after one rehearsal as a Weave
-graphs/units/verbs/remember.yaml	graph	a handler node gets a value that begins with $ unbound in the old form; the runner binds it in Weave only
 graphs/video/evas-shorts-pipeline.declaration.yaml	not-a-graph	declaration whose nodes have no node_id; the runner refuses it in both forms
-graphs/video/explainer-line.yaml	graph	top word `target_seconds` has no place in Weave (not carried; it would ride in every node as unmapped data)
-graphs/wizard/wizard-loop.yaml	graph	top words `metadata` and `limits` have no place in Weave (not carried; they would ride in every node as unmapped data)
-graphs/work/body-parity.yaml	graph	a handler node gets a value that begins with $ unbound in the old form; the runner binds it in Weave only
-graphs/work/hetero-union.yaml	graph	handler nodes get values that begin with $ unbound in the old form; the runner binds them in Weave only
-graphs/work/make-review-verify/graph.yaml	graph	handler nodes get values that begin with $ unbound in the old form; the runner binds them in Weave only
 plugins/card-followup/graphs/card-followup.yaml	plugin	plugin graph with handler, command or approval recipes: Weave allows these in shipped graphs only; plan WEAVE-PLUGINS-21
 plugins/demo-brief-to-requirements/graphs/brief-to-requirements.yaml	plugin	plugin graph with handler, command or approval recipes: Weave allows these in shipped graphs only; plan WEAVE-PLUGINS-21
 plugins/doc-draft/graphs/doc-draft.yaml	plugin	plugin graph with handler, command or approval recipes: Weave allows these in shipped graphs only; plan WEAVE-PLUGINS-21

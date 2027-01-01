@@ -46,15 +46,15 @@ function HitRow({ hit }: { hit: Hit }) {
           )}
         </div>
         {(hit.contextBefore?.length ?? 0) > 0 && (
-          <pre className="m-0 mt-0.5 whitespace-pre-wrap break-words text-[10px] text-muted-foreground/70">
+          <pre className="m-0 mt-0.5 whitespace-pre-wrap break-words text-[11px] text-muted-foreground/70">
             {hit.contextBefore!.join('\n')}
           </pre>
         )}
-        <pre className="m-0 whitespace-pre-wrap break-words text-[10px] text-foreground">
+        <pre className="m-0 whitespace-pre-wrap break-words text-[11px] text-foreground">
           {hit.snippet}
         </pre>
         {(hit.contextAfter?.length ?? 0) > 0 && (
-          <pre className="m-0 whitespace-pre-wrap break-words text-[10px] text-muted-foreground/70">
+          <pre className="m-0 whitespace-pre-wrap break-words text-[11px] text-muted-foreground/70">
             {hit.contextAfter!.join('\n')}
           </pre>
         )}
@@ -81,15 +81,15 @@ export function SearchHitList({ block }: { block: Block }) {
       <div className="flex items-baseline gap-2 mb-1">
         <span aria-hidden="true">🔎</span>
         <span className="font-semibold">{block.query}</span>
-        <span className="text-[10px] text-muted-foreground">
+        <span className="text-[11px] text-muted-foreground">
           {block.accumCount} hit{block.accumCount === 1 ? '' : 's'}
         </span>
         {block.truncated && (
-          <span className="text-[10px] text-amber-300">truncated</span>
+          <span className="text-[11px] text-amber-300">truncated</span>
         )}
       </div>
       {hitsCount === 0 ? (
-        <div className="text-[10px] text-muted-foreground italic">
+        <div className="text-[11px] text-muted-foreground italic">
           (no hits yet)
         </div>
       ) : (
@@ -103,7 +103,7 @@ export function SearchHitList({ block }: { block: Block }) {
         <button
           type="button"
           onClick={() => setShowAll(true)}
-          className="mt-1 w-full rounded bg-muted/40 px-2 py-0.5 text-[10px] text-muted-foreground hover:bg-muted/60"
+          className="mt-1 w-full rounded bg-muted/40 px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-muted/60"
         >
           + {moreCount} more
         </button>
@@ -112,7 +112,7 @@ export function SearchHitList({ block }: { block: Block }) {
         <button
           type="button"
           onClick={() => setShowAll(false)}
-          className="mt-1 w-full rounded bg-muted/40 px-2 py-0.5 text-[10px] text-muted-foreground hover:bg-muted/60"
+          className="mt-1 w-full rounded bg-muted/40 px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-muted/60"
         >
           collapse
         </button>

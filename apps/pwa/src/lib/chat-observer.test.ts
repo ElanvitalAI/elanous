@@ -382,6 +382,26 @@ describe('runChatTurnObserver — placeholder lifecycle', () => {
     expect(finals[0]!.meta?.stopReason).toBe('end_turn');
   });
 
+  it('an answer that is over before this line tells of it stands once: known by the id of the message, not by the moment', async () => {
+    const turn = (id: string, text: string): string[] => [
+      `event: turn-begin\ndata: {"sessionId":"sess-once","messageId":"${id}"}\n\n`,
+      `event: turn-end\ndata: {"sessionId":"sess-once","text":"${text}","stopReason":"end_turn"}\n\n`,
+    ];
+    globalThis.fetch = mockObserverResponse([`event: subscribed\ndata: {"sessionId":"sess-once"}\n\n`, ...turn('mine', 'of this page'), ...turn('line-broke', 'asked here, never heard'), ...turn('theirs', 'of another device')]);
+    const finals: string[] = [];
+    const ended = new Promise<void>((done) => {
+      runChatTurnObserver(makeClient(), 'sess-once', {
+        isLocalTurnInFlight: () => false, // the line that asked is closed already
+        isAnsweredHere: (id) => id === 'mine',
+        onPlaceholder: () => `p-${finals.length}`,
+        onPartialBlocks: () => {},
+        onFinalize: (_pid, msg) => { finals.push(msg.text); if (msg.text === 'of another device') done(); },
+      });
+    });
+    await ended;
+    expect(finals).toEqual(['asked here, never heard', 'of another device']);
+  });
+
   it('drops events while isLocalTurnInFlight returns true (own-POST dedupe)', async () => {
     globalThis.fetch = mockObserverResponse([
       `event: subscribed\ndata: {"sessionId":"sess-dedupe"}\n\n`,

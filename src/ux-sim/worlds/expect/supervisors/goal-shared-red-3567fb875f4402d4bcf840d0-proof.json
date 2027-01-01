@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-3567FB875F4402D4BCF840D0-PROOF": {
+      "expect": "green",
+      "reason": "Production dispatch admits a named subagent before earlier general waits, then general waiters in FIFO order.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

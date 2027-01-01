@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/FEED-ROLLBACK-WITHOUT-COMMIT": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "FEED-ROLLBACK-WITHOUT-COMMIT: an approved run that only takes a version back goes on without its commit and says that nothing was looked through; a new version without its commit stays refused."
+    }
+  }
+}

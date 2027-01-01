@@ -23,7 +23,7 @@ import type { AddBriefItem } from '../briefing/brief-items.js';
 import { LOG_RETENTION_DEFAULTS, registerLogStoreSink, setLogInstanceName } from '../mss/logging/log-store.js';
 import type { LogSink } from '../mss/logging/sink.js';
 import { resolveDaemonEndpoint } from '../nexus/daemon-endpoint.js';
-import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
+import { effectiveInstanceRoot, prodInstanceRoot, sameInstanceRoot } from '../instance/resolve.js';
 // ★ origin 되돌림(대표 2026-07-12) — 미션 알림을 발신 채널(메인 Q&A 봇)로 되돌린다. type-only
 //   import 라 런타임 순환 없음(발송 로직은 이 파일에 self-contained). origin 없으면 report 폴백.
 import type { MissionOrigin } from '../autopilot/mission-origin.js';
@@ -706,7 +706,7 @@ function reportUndeliverable(kind: string, daemonPath: DaemonPathClass | 'not-fo
   let universe: 'prod' | 'test' | '?' = '?';
   try {
     root = effectiveInstanceRoot();
-    universe = root === prodInstanceRoot() ? 'prod' : 'test';
+    universe = sameInstanceRoot(root, prodInstanceRoot()) ? 'prod' : 'test';
   } catch { /* the report still goes out */ }
   // Which routing rule closed the direct path — «토큰 없음 또는 전송 실패» hid a missing role for four days (BRIEF-DELIVERY-1007).
   let route: ReturnType<typeof explainReportRoute> | null = null;

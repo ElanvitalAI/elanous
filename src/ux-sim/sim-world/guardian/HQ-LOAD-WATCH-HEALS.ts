@@ -11,7 +11,7 @@ import type { SimWorldScenario } from '../types.js';
 
 const CORES = 18; // reason: the incident's machine
 const MIN = 60_000; // reason: unit conversion
-const LATE = 'els-update-all', HEAVY = 'repo-pack-maint', REPORT = 'vm-roster', LANDING = 'land-graph', SUPERVISOR = 'cos-capacity';
+const LATE = 'els-update-all', HEAVY = 'repo-pack-maint', REPORT = 'op-bulletin', LANDING = 'land-graph', SUPERVISOR = 'cos-capacity';
 
 export function hqWorld(root: string, load5: (heavyStarts: number, min: number) => number, policy: HqReliefPolicy = loadHqReliefPolicy()) {
   const T0 = Date.parse('2026-12-27T01:00:00Z'); let now = T0; // reason: a fixed scene clock

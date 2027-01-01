@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-076FAC57226597A2FE66-7485-PROOF": {
+      "expect": "green",
+      "reason": "Recorded busy hosts reach dispatch and the live desk tick without opening a failure.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

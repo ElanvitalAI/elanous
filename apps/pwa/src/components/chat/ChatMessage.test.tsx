@@ -25,6 +25,25 @@ function makeMessage(overrides: Partial<ChatMessage> = {}): ChatMessage {
   };
 }
 
+describe('ChatMessageView — map answer', () => {
+  it('draws a place of a restored answer on the one map of the chat', () => {
+    const text = '```map\n{"name":"Seoul City Hall","source":"https://example.test/hall","lat":37.5665,"lon":126.978}\n```';
+    const html = renderToStaticMarkup(<ChatMessageView message={makeMessage({ text })} />);
+    expect(html).toContain('data-elanous-chat-map="card"');
+    expect(html).toContain('https://tile.openstreetmap.org/16/55883/25378.png');
+    expect(html).toContain('data-elanous-map-pin="1"');
+    expect(html).toContain('Seoul City Hall');
+  });
+
+  it('keeps a map block that cannot be read, and a user-written one, as source', () => {
+    for (const [role, value] of [['assistant', '{broken'], ['assistant', '{"locations":[]}'], ['user', '{"name":"Home","source":"me","lat":0,"lon":0}']] as const) {
+      const html = renderToStaticMarkup(<ChatMessageView message={makeMessage({ role, text: `\`\`\`map\n${value}\n\`\`\`` })} />);
+      expect(html).not.toContain('data-elanous-chat-map');
+      expect(html).toContain('language-map');
+    }
+  });
+});
+
 describe('ChatMessageView — blocks renderer (Phase B-2)', () => {
   it('shows source counts after the normal answer and before message metadata', () => {
     const html = renderToStaticMarkup(<ChatMessageView message={makeMessage({
@@ -80,6 +99,16 @@ describe('ChatMessageView — blocks renderer (Phase B-2)', () => {
     expect(html).toMatch(/data-elanous-block-kind="image"/);
     expect(html).toMatch(/data-elanous-media-type="image\/png"/);
     expect(html).toMatch(/alt="screenshot"/);
+  });
+
+  it('marks only an image in a user message, not an assistant image or a file', () => {
+    const image = { kind: 'image' as const, src: 'data:image/png;base64,iVBORw0KGgo=', mediaType: 'image/png' };
+    const user = renderToStaticMarkup(<ChatMessageView message={makeMessage({ role: 'user', blocks: [image] })} />);
+    const assistant = renderToStaticMarkup(<ChatMessageView message={makeMessage({ role: 'assistant', blocks: [image] })} />);
+    const text = renderToStaticMarkup(<ChatMessageView message={makeMessage({ role: 'user', text: 'no picture' })} />);
+    expect(user).toContain('data-el="chat.sent.image"');
+    expect(assistant).not.toContain('data-el="chat.sent.image"');
+    expect(text).not.toContain('data-el="chat.sent.image"');
   });
 
   it('falls back to text path when `blocks` is an empty array', () => {
@@ -744,5 +773,49 @@ describe('ChatMessageView — blocks renderer (Phase B-2)', () => {
       />,
     );
     expect(html).toMatch(/0 lines/);
+  });
+
+  it('renders a fenced map block in an assistant answer as one card with numbered pins and rows, and keeps user map blocks as plain code', () => {
+    const mapFence = [
+      '```map',
+      'title: Three tea houses',
+      'kind: places',
+      'places:',
+      '  - name: Dawon',
+      '    address: 14 Samcheong-ro',
+      '    source: OpenStreetMap',
+      '    note: Quiet courtyard',
+      '    lat: 37.5812',
+      '    lng: 126.9815',
+      '  - name: Cha-teul',
+      '    address: 26 Bukchon-ro',
+      '    source: OpenStreetMap',
+      '    note: Hanok view',
+      '    lat: 37.5829',
+      '    lng: 126.9838',
+      '  - name: Osulloc',
+      '    address: 45 Insadong-gil',
+      '    source: OpenStreetMap',
+      '    note: Tea desserts',
+      '    lat: 37.5744',
+      '    lng: 126.9849',
+      '```',
+    ].join('\n');
+
+    const assistantHtml = renderToStaticMarkup(
+      <ChatMessageView message={makeMessage({ role: 'assistant', text: `Here are three places.\n\n${mapFence}` })} />,
+    );
+    expect(assistantHtml).toContain('data-elanous-chat-map="card"');
+    expect(assistantHtml).toContain('data-elanous-map-pin="1"');
+    expect(assistantHtml).toContain('data-elanous-map-pin="2"');
+    expect(assistantHtml).toContain('data-elanous-map-pin="3"');
+    expect(assistantHtml).toContain('data-elanous-map-row-pin="1"');
+    expect(assistantHtml).toContain('data-elanous-map-row-pin="2"');
+    expect(assistantHtml).toContain('data-elanous-map-row-pin="3"');
+
+    const userHtml = renderToStaticMarkup(
+      <ChatMessageView message={makeMessage({ role: 'user', text: mapFence })} />,
+    );
+    expect(userHtml).not.toContain('data-elanous-chat-map="card"');
   });
 });

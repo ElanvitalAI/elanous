@@ -94,12 +94,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       }
       const r3 = runCatch(t3);
       ctx.recorder.event('overdue-t3', { active: r3.result.active, submits });
-      if (!r3.result.active.includes('Main status stale:main') || JSON.stringify(wakes) !== JSON.stringify(['four-hour-clear-sweep']) || submits.length !== 0) {
-        return simWorldFailure(JSON.stringify({ active: r3.result.active, submits, wakes }), 'Overdue main status failed to wake the clear sweep');
+      if (!r3.result.active.includes('Main status stale:main') || JSON.stringify(wakes) !== JSON.stringify(['silence-watch-agent']) || submits.length !== 0) {
+        return simWorldFailure(JSON.stringify({ active: r3.result.active, submits, wakes }), 'Overdue main status failed to wake the watch that checks main again');
       }
 
       const repeated = runCatch(t3);
-      if (!repeated.result.active.includes('Main status stale:main') || JSON.stringify(wakes) !== JSON.stringify(['four-hour-clear-sweep']) || submits.length !== 0) {
+      if (!repeated.result.active.includes('Main status stale:main') || JSON.stringify(wakes) !== JSON.stringify(['silence-watch-agent']) || submits.length !== 0) {
         return simWorldFailure(JSON.stringify({ active: repeated.result.active, submits, wakes }), 'Repeated overdue observation dispatched another wake');
       }
 
@@ -137,8 +137,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const t6 = Date.parse('2026-12-22T03:01:00.000Z');
       const r6 = runCatch(t6);
       ctx.recorder.event('same-head-stale-t6', { active: r6.result.active, submitCount: submits.length, wakes });
-      if (!r6.result.active.includes('Main status stale:main') || JSON.stringify(wakes) !== JSON.stringify(['four-hour-clear-sweep', 'four-hour-clear-sweep']) || submits.length !== 0) {
-        return simWorldFailure(JSON.stringify({ active: r6.result.active, submits, wakes }), 'Expected same-head stale > status_max_age_min to wake the clear sweep');
+      if (!r6.result.active.includes('Main status stale:main') || JSON.stringify(wakes) !== JSON.stringify(['silence-watch-agent', 'silence-watch-agent']) || submits.length !== 0) {
+        return simWorldFailure(JSON.stringify({ active: r6.result.active, submits, wakes }), 'Expected same-head stale > status_max_age_min to wake the watch that checks main again');
       }
 
       ctx.recorder.event('simkit.metric', { tasks: 6, completed: 6, hints: 0, calls: 6, costUsd: 0, timeMs: 1 });

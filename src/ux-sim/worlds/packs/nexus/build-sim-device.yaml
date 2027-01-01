@@ -1,0 +1,17 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: NEXUS-BOARD-BUILD-SIM-DEVICE
+    module: src/ux-sim/sim-world/nexus/build-sim-device.ts
+  - id: GOAL-STOP-ENDS-THE-ANSWER-AT-THE-SERVICE-PROOF
+    module: src/ux-sim/sim-world/nexus/build-sim-device.ts
+  - id: NEXUS-APP-BUILD-SIM-DEVICE
+    module: src/ux-sim/sim-world/nexus/build-sim-device.ts
+  - id: NEXUS-BUILD-SIM-DEVICE
+    module: src/ux-sim/sim-world/nexus/nexus-page-store-device.ts
+  - id: NEXUS-GROW-PRESERVES-EXISTING-FOLDERS
+    module: src/ux-sim/sim-world/nexus/build-sim-device.ts
+  - id: APP-FOLDER-IS-A-GIT-FOLDER-WITH-THE-HOOK
+    module: src/ux-sim/sim-world/nexus/APP-FOLDER-IS-A-GIT-FOLDER-WITH-THE-HOOK.ts
+  - id: GOAL-APP-PAGE-GOES-BACK-AND-SAYS-WHAT-RUNS-PROOF
+    module: src/ux-sim/sim-world/nexus/build-sim-device.ts

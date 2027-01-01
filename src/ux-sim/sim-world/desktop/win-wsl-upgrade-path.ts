@@ -149,7 +149,18 @@ export async function runUpgrade(ctx: SimWorldScenarioContext, menu?: MenuDriver
             return { code: decline ? 1 : 0, declined: decline };
           } });
         return createWindowsFallbackHost({ native, now: () => clock, sleep: async ms => { clock += ms; }, wsl: { ...wsl,
-          runCli: async args => {
+          runCli: async (args, opts) => {
+            if (args[1] === 'wsl-chats') {
+              assert.ok(!windows && !linux, 'the chats go while Elanous is stopped on both sides');
+              events.push('wsl.chats');
+              select(target);
+              try {
+                const input = opts?.input;
+                assert.ok(input);
+                const told = await applyWindowsMode('wsl-chats', { platform: 'linux', env, stdinText: async () => input, drivePath: path => path });
+                return { code: told.ok ? 0 : 1, stdout: `a login shell says hello\n${told.line}\n` };
+              } finally { select(home); }
+            }
             if (args[1] === 'wsl-state') {
               select(target);
               try {
@@ -167,6 +178,7 @@ export async function runUpgrade(ctx: SimWorldScenarioContext, menu?: MenuDriver
               events.push('wsl.' + stopState);
               return { code: stopState === 'active' ? 0 : 3, stdout: stopState === 'empty' ? '' : stopState + '\n' };
             }
+            if (check && args.includes('restart')) { linux = true; events.push('wsl.restart'); return { code: 0, stdout: '' }; }
             assert.deepEqual([command, ...args], ['systemctl', '--user', 'stop', 'elanous-nexus.service']);
             events.push('wsl.stop');
             linux = stopState === 'active' || stopState === 'empty';
@@ -178,11 +190,15 @@ export async function runUpgrade(ctx: SimWorldScenarioContext, menu?: MenuDriver
           deletes++;
           scheduled = false;
           return { code: 0, stdout: '' };
-        }, readCheck: () => null, locale: 'en',
+        }, readCheck: () => null, locale: 'en', ...(check ? { windowsState: home } : {}),
           transferCli: async (args, options) => {
-            assert.deepEqual(args.slice(0, 2), ['doctor', 'wsl-transfer']);
+            assert.deepEqual(args.filter(arg => arg !== '--yes'), ['doctor', 'wsl-transfer']);
             assert.equal(options.onLine, undefined);
-            const result = await applyWindowsMode('wsl-transfer', { yes: args.includes('--yes'), platform: 'win32', home: profile, env, wslProcess: {
+            const said: string[] = [];
+            let code = 0;
+            // Through the command itself: an option in a place it does not know ends here, not on a person's PC (12-30).
+            const line = new Command().enablePositionalOptions().exitOverride();
+            registerDoctorCommand(line, { platform: 'win32', home: profile, env, out: { log: (text: string) => { said.push(text); } }, setExitCode: n => { code = n; }, wslProcess: {
               runCli: async (argv, opts) => {
                 assert.deepEqual(argv, ['doctor', 'wsl-receive']);
                 const input = opts.input;
@@ -203,8 +219,10 @@ export async function runUpgrade(ctx: SimWorldScenarioContext, menu?: MenuDriver
                 return { code: 0, stdout: '' };
               },
             } });
-            lines.push(result.line);
-            return { code: result.ok ? 0 : 1, stdout: result.line };
+            for (const command of line.commands) command.exitOverride().configureOutput({ writeErr: () => {} });
+            await line.parseAsync([...args], { from: 'user' });
+            lines.push(said.join('\n'));
+            return { code, stdout: said.join('\n') };
           },
         });
       }
@@ -256,7 +274,7 @@ export async function runUpgrade(ctx: SimWorldScenarioContext, menu?: MenuDriver
         assert.deepEqual(approvals, [true]);
         if (fail) {
           assert.equal(exit, 1);
-          assert.match(lines.at(-1)!, /retry/);
+          assert.match(lines.at(-1)!, /not-returned|return to Windows did not finish/);
           assert.deepEqual(events, ['wsl.stop', 'wsl.active', 'native.start']);
           assert.equal(readFileSync(native.markerPath, 'utf8'), pending);
           assert.equal(launch().upgradePending(), true);
@@ -332,7 +350,7 @@ export async function runUpgrade(ctx: SimWorldScenarioContext, menu?: MenuDriver
         legacy = true;
         const beforeUnknown = lines.length;
         assert.equal(await execute('--wsl'), 1);
-        assert.equal(lines.slice(beforeUnknown).filter(line => /retry/.test(line)).length, 1);
+        assert.equal(lines.slice(beforeUnknown).filter(line => /settings could not be copied/.test(line)).length, 1);
         assert.equal(launch().mode(), 'native');
         legacy = false;
         approvals.length = 0;

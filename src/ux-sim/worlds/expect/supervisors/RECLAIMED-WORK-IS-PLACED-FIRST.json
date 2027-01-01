@@ -6,6 +6,11 @@
       "greenSince": "2026-12-26",
       "reason": "Reclaimed work leads a pressured placement; the handover retries and never treats silence as termination."
     },
+    "supervisors/RECLAIMED-WORK-FIRST-FU": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The mover waits for the body or machine to stop; active PR repairs wait and main repair goes first."
+    },
     "supervisors/GOAL-LAND-REPAIR-58272-PROOF": {
       "expect": "green",
       "greenSince": "2026-12-26",

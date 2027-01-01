@@ -23,6 +23,7 @@ import { formatAuthoringPayDay, readAuthoringPayDay, type AuthoringPayDay } from
 import { codexCreditPlanFromDisk } from './codex-credit-plan-view.js';
 import { getUserConfig } from '../user-config/reader.js';
 import { formatCacheUsageReport, summarizeCacheUsage, type CacheUsageGroup, type CacheUsageReport, type CacheUsageRow } from '../budget/cache-usage-report.js';
+import { collectCodexCliSessionUsage, readCodexCliUsageLedger } from '../budget/codex-cli-session-usage.js';
 import { formatTierShareReport, summarizeTierShares, type TierShareInput } from '../model-tier/work-tier-policy.js';
 import { defaultSshRunner, type SshRunner } from '../task-agent/parent-host.js';
 import { shellQuote } from '../task-agent/shell-quote.js';
@@ -866,6 +867,32 @@ export function registerUsageCommand(program: Command, deps: UsageCliDeps = {}):
       const after = await list({ env, authFilePath });
       if (after.ok) out.log(`📊 남은 리셋권 ${after.value.availableCount}개 (쓰기 전 ${before.value.availableCount}개)`);
       else out.log(`⚠️ 쓴 «뒤» 조회에 실패했다(${after.kind}) — 소비 자체는 위 줄이 증거다.`);
+    });
+
+  usage
+    .command('codex-cli')
+    .description('Codex CLI 미션·자동리뷰(codex-auto-review) 사용량과 크레딧 차감 경보 원장을 조회한다')
+    .option('--collect', '조회 전에 로컬 Codex CLI 세션을 먼저 수집한다')
+    .option('--json', 'JSON 출력')
+    .action((opts: { collect?: boolean; json?: boolean }, command: Command) => {
+      const json = opts.json || command.optsWithGlobals<{ json?: boolean }>().json;
+      const collect = opts.collect ? collectCodexCliSessionUsage() : undefined;
+      const ledger = readCodexCliUsageLedger();
+      if (json) {
+        out.log(JSON.stringify(collect ? { ...ledger, collect } : ledger, null, 2));
+        return;
+      }
+      if (ledger.rows.length === 0 && ledger.alerts.length === 0) {
+        out.log('(Codex CLI 사용량 원장 없음)');
+        return;
+      }
+      out.log(`codex-cli 원장: rows=${ledger.rows.length} · codex-auto-review=${ledger.codexAutoReviewRows} · alerts=${ledger.alerts.length}`);
+      for (const row of ledger.rows) {
+        out.log(`${row.ts}  ${row.accountAlias}  ${row.sessionKind}  ${row.model}  in=${row.inputTokens}  out=${row.outputTokens}  total=${row.totalTokens}  creditDelta=${row.creditDelta}`);
+      }
+      for (const alert of ledger.alerts) {
+        out.log(`⚠️ credit-drop ${alert.ts}  ${alert.accountAlias}  ${alert.previousBalance} -> ${alert.currentBalance} (-${alert.creditDrop})`);
+      }
     });
 
 }

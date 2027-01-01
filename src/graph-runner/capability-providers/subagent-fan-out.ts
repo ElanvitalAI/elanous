@@ -5,6 +5,7 @@ import { registerSubagentCellFanout } from './subagent-cell-fanout.js';
 // child answered — one row per item, addressed by task id — and the next node fans in over `result.items` (aggregate@1 when it
 // lands · any node that reads `$<node>.result.items`).
 // outcome: done = every child ok · partial = some failed (their rows say why) · failed = none ok or bad input.
+import { rightsOf, type MemberRights } from '../../worker/local-member.js';
 import type { OrganPart } from '../../kit/elan-organ/aggregate.js';
 import {
   emptyGraphCapabilityRegistry, registerGraphCapabilityContract, registerGraphCapabilityProviderDeclaration,
@@ -111,7 +112,7 @@ export function fanOutRowsAsOrganParts(rows: readonly { readonly taskId: string;
   return rows.map((r) => ({ part: r.taskId, units: [itemText(r.item)], outcome: r.ok ? 'done' : 'failed', files: [], base: null, evidence: [r.output] }));
 }
 
-export function createSubagentFanOutProvider(ports: () => SubagentFanOutPorts | Promise<SubagentFanOutPorts>): GraphCapabilityProvider {
+export function createSubagentFanOutProvider(ports: (rights: MemberRights) => SubagentFanOutPorts | Promise<SubagentFanOutPorts>): GraphCapabilityProvider {
   return async (context) => {
     const raw = (context.nodeInput ?? context.input ?? {}) as Record<string, unknown>;
     const items = Array.isArray(raw.items) ? raw.items : null;
@@ -122,29 +123,28 @@ export function createSubagentFanOutProvider(ports: () => SubagentFanOutPorts | 
       ...(typeof raw.description === 'string' ? { description: raw.description } : {}),
       ...(typeof raw.subagentType === 'string' ? { subagentType: raw.subagentType } : {}),
       ...(typeof raw.budgetMinutes === 'number' ? { budgetMinutes: raw.budgetMinutes } : {}),
-    }, await ports());
+    }, await ports(rightsOf(context.ourRun)));
     const outcome = result.failed === 0 ? 'done' : result.delivered > 0 ? 'partial' : 'failed';
     return { ok: outcome !== 'failed', outcome, result, evidence: { delivered: result.delivered, failed: result.failed, byHost: result.byHost } };
   };
 }
 
 /** The live ports: an in-process awaited subagent locally (the Agent tool's own path) · the bound overflow port remotely. */
-export async function liveSubagentFanOutPorts(): Promise<SubagentFanOutPorts> {
-  const { dispatchAgent } = await import('../../skills/tools/agent.js');
+export async function liveSubagentFanOutPorts(rights: MemberRights = 'look'): Promise<SubagentFanOutPorts> {
+  const { runLocalMember } = await import('../../worker/local-member.js');
   const { activeSubagentOverflow } = await import('../../worker/subagent-overflow.js');
-  const port = activeSubagentOverflow();
+  const port = rights === 'ours' ? activeSubagentOverflow() : null;   // the work of a graph that is not ours stays here
   return {
     localCeiling: liveSubagentCeiling().ceiling,
     runLocal: async (env) => {
-      const r = await dispatchAgent({ description: env.description, prompt: env.prompt, subagent_type: env.subagentType, run_in_background: false }, { awaitResult: true });
-      return { ok: true, output: r.output };
+      return runLocalMember(env, rights);
     },
     runRemote: (env, host, target) => (port ? port.runRemote(env, host, target) : Promise.reject(new Error('no overflow port bound'))),
     hosts: () => (port ? port.hosts() : []),
   };
 }
 
-export function createSubagentFanOutRegistry(ports: () => SubagentFanOutPorts | Promise<SubagentFanOutPorts> = liveSubagentFanOutPorts): GraphCapabilityRegistry {
+export function createSubagentFanOutRegistry(ports: (rights: MemberRights) => SubagentFanOutPorts | Promise<SubagentFanOutPorts> = liveSubagentFanOutPorts): GraphCapabilityRegistry {
   let registry = registerSubagentCellFanout(emptyGraphCapabilityRegistry());
   registry = registerGraphCapabilityContract(registry, SUBAGENT_FAN_OUT_CONTRACT);
   return registerGraphCapabilityProviderDeclaration(registry, {

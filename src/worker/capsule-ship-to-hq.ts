@@ -15,11 +15,23 @@
 //          on the end and the worktree stays for autopsy.
 import { existsSync, readFileSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
+import { TYPES_NOT_CHECKED_LINE } from '../kit/receipt/types-answer.js';
 import { ownCommits } from './capsule-salvage-push.js';
+import { keyFilesCommitted, refuseKeyFiles, stageWork } from './commit-file-selector.js';
 import type { ChildHarnessContinueResult } from './child-harness-continue.js';
 
 /** What a shipment says when the branch holds nothing that main lacks. Callers match it: no later try ships such a branch. */
 export const NOTHING_TO_SHIP = 'nothing to ship';
+
+/** GitHub refuses the title of a pull request over this many characters. */
+const TITLE_MAX = 256; // not-policy: a limit of GitHub
+/** A longer title ends at a word with «…»: the whole goal stands in the body (2027-01-01: a finished goal was refused for its title). */
+export function titleThatFits(title: string): string {
+  const letters = Array.from(title);
+  if (letters.length <= TITLE_MAX) return title;
+  const head = letters.slice(0, TITLE_MAX - 1).join(''), at = head.search(/\s\S*$/u), cut = at > 0 ? head.slice(0, at) : head;
+  return `${cut.trimEnd()}…`;
+}
 
 export interface ShipToHqPolicy {
   /** the env name ⊕ value the conductor launches a preemptible capsule with */
@@ -67,6 +79,21 @@ export interface ShipLocalResult {
   readonly line: string;
 }
 
+/** SHIPPED-REPAIR-KEEPS-MAIN (12-30, 18:00 to 24:00: 21 of 21 refused). The commits of main that the work took in and its start did not have: the main its
+ *  folder was started on, and a newer one the body merged itself. One commit on the start alone would drop them and keep their files as the repair's own:
+ *  #58991 changed 5 files and was handed over as 6,971. */
+function mainsTaken(git: (args: readonly string[]) => string, start: string, pinned?: string): string[] {
+  const inside = (a: string, b: string): boolean => {
+    try { git(['merge-base', '--is-ancestor', a, b]); return true; } catch { return false; }
+  };
+  const found = new Set<string>();
+  if (pinned && /^[a-f0-9]{40}$/u.test(pinned) && inside(pinned, 'HEAD')) found.add(pinned);
+  const met = git(['merge-base', 'HEAD', 'refs/remotes/origin/main']).trim();
+  if (/^[a-f0-9]{40}$/u.test(met)) found.add(met);
+  const fresh = [...found].filter(m => !inside(m, start));
+  return fresh.filter(m => !fresh.some(other => other !== m && inside(m, other)));
+}
+
 /** Commit what is left (in the checkout that holds the work) and point the local branch `<prefix><id>` at it — never a push. */
 export function shipLocal(input: {
   readonly id: string;
@@ -76,7 +103,7 @@ export function shipLocal(input: {
   readonly end: ChildHarnessContinueResult;
   readonly policy: ShipToHqPolicy;
   /** `red`: the repair ended at a stage the repair policy still pushes (push_on_terminal) — it is shipped, and its commit says so. */
-  readonly repair?: { pr: number; mark: { trailer: string; value: string }; red?: boolean; notFinished?: boolean };
+  readonly repair?: { pr: number; /** the main its folder was started on */ main?: string; mark: { trailer: string; value: string }; red?: boolean; notFinished?: boolean };
   readonly beforeShip?: (head: string) => void;
   /** Overlay handoff: an already-written commit in the shared object store. */
   readonly commit?: string;
@@ -87,21 +114,30 @@ export function shipLocal(input: {
   const firstLine = input.goal.trim().split('\n')[0]!.slice(0, 80);
   try {
     if (!input.commit && git(['status', '--porcelain']).trim()) {
-      git(['add', '-A']);
-      git(['-c', 'user.name=elanous-capsule', '-c', 'user.email=capsule@elanous.invalid', 'commit', '-q', '--no-verify',
+      const { leftOut, staged } = stageWork(git, input.goal), shown = 12; // not-policy: lines of one commit message
+      if (staged) git(['-c', 'user.name=elanous-capsule', '-c', 'user.email=capsule@elanous.invalid', 'commit', '-q', '--no-verify',
         '-m', `capsule ${input.id}: ${firstLine}`, '-m', `The capsule ended ${input.end.state} on a preemptible host; the parent committed its work for HQ to ship (SPOT-SHIP-VIA-HQ).`,
+        ...(leftOut.length ? ['-m', `Left out of this commit, ${leftOut.length} in all:\n${leftOut.slice(0, shown).join('\n')}`] : []),
         '-m', 'Co-authored-by: fleet-batch <fleet-batch@elanous.local>']);
     }
     const ahead = ownCommits(git, input.baseSha, input.commit);
     if (ahead === '0') return { branch: null, head: null, line: NOTHING_TO_SHIP, noChange: { goal: input.goalId, base: input.baseSha } };
     if (!/^[1-9]\d*$/.test(ahead)) throw new Error('Invalid commit count from git');
+    refuseKeyFiles(keyFilesCommitted(git, input.baseSha, input.commit ?? 'HEAD', 'refs/remotes/origin/main'));
     if (input.commit) git(['merge-base', '--is-ancestor', input.baseSha, input.commit]);
     if (input.commit && input.repair) throw Error('Overlay repair requires the repair adapter');
     if (input.repair && ready) {
       const { pr, mark, red } = input.repair;
       git(['merge-base', '--is-ancestor', input.baseSha, 'HEAD']);
-      git(['-c', 'user.name=elanous-capsule', '-c', 'user.email=capsule@elanous.invalid', 'commit', '-q', '--allow-empty',
-        '-m', `repair #${pr}: auto-repair push mark${red ? ' (tests red)' : ''}\n\n${mark.trailer}: ${mark.value}\nRepair-Of: ${input.baseSha}`]);
+      // A conflict-seeded merge must remain immediately behind the repair mark; ordinary repairs retain the worker's commits.
+      const ancestry = git(['rev-list', '--parents', '-n', '1', input.baseSha]).trim();
+      if (!/^[a-f0-9]{40}(?: [a-f0-9]{40})*$/u.test(ancestry) || !ancestry.startsWith(`${input.baseSha} `) && ancestry !== input.baseSha) throw new Error('Invalid repair base ancestry from git');
+      const who = ['-c', 'user.name=elanous-capsule', '-c', 'user.email=capsule@elanous.invalid'];
+      const says = `repair #${pr}: auto-repair push mark${red ? ' (tests red)' : ''}\n\n${mark.trailer}: ${mark.value}\nRepair-Of: ${input.baseSha}`;
+      const mains = ancestry.split(' ').length > 2 ? mainsTaken(git, input.baseSha, input.repair.main) : [];
+      if (ancestry.split(' ').length > 2) git(['reset', '--soft', input.baseSha]);
+      if (!mains.length) git([...who, 'commit', '-q', '--allow-empty', '-m', says]);
+      else git(['reset', '--soft', git([...who, 'commit-tree', git(['write-tree']).trim(), '-p', input.baseSha, ...mains.flatMap(m => ['-p', m]), '-m', says]).trim()]);
     }
     const branch = `${input.policy.branchPrefix}${input.id}`;
     const head = input.commit ?? git(['rev-parse', 'HEAD']).trim();
@@ -110,7 +146,14 @@ export function shipLocal(input: {
     return { branch, head, ...(input.repair?.red ? { red: true } : {}),
       line: `${ready ? 'CAPSULE_SHIP' : 'CAPSULE_KEPT'} ${input.goalId} branch=${branch} head=${input.repair ? `${head} original=${input.baseSha}${input.repair.red ? ' tests=red' : input.repair.notFinished ? ' tests=not-finished' : ''}` : head}` };
   } catch (error) {
-    return { branch: null, head: null, line: `ship-to-hq failed: ${(error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 200)}` };
+    const message = error instanceof Error ? error.message : String(error);
+    const lines = message.split('\n');
+    // A command wrapper can precede the repair refusal; keep the test detail rather than the wrapper within the existing cap.
+    const repairDetail = message.includes('repair-test-lost — push refused.')
+      ? lines.find(line => line.trim().startsWith('The repair took what a test asks: '))?.trim()
+        ?? message.match(/repair-test-lost — push refused\. (The repair took what a test asks: [^\r\n]*)/)?.[1]
+      : undefined;
+    return { branch: null, head: null, line: `ship-to-hq failed: ${(repairDetail ?? lines[0]!).slice(0, 200)}` };
   }
 }
 
@@ -120,7 +163,7 @@ export function endAfterShip(end: ChildHarnessContinueResult, s: ShipLocalResult
   if (s.noChange) return { ...end, reply: `${end.reply}\nCAPSULE_NO_CHANGE ${s.noChange.goal} base=${s.noChange.base}` };
   if (s.line === NOTHING_TO_SHIP) return end;
   if (!s.branch) return { ...end, reason: `${end.reason} · ${s.line}` };
-  if (end.state === 'done') return { ...end, reply: `${end.reply}\n${s.line}` };
+  if (end.state === 'done') return { ...end, reply: `${end.reply}${end.typesNotChecked ? `\n${TYPES_NOT_CHECKED_LINE}` : ''}\n${s.line}` };
   if (s.red) return { ...end, state: 'done', reason: `red repair kept for HQ (run: ${end.reason})`, reply: `${end.reply}\n${s.line}` };
   return { ...end, reason: `${end.reason} · ${s.line}` };
 }

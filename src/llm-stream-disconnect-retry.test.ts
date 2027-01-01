@@ -13,6 +13,7 @@ import { setUserConfigOverlay } from './user-config.js';
 import { testFakeLlmProvider } from './ux-sim/fake-llm.js';
 import { withRealProviderFakeFetchDevice } from './ux-sim/fake-fetch.js';
 import { OverloadFailoverError } from './session-runtime/retry-api.js';
+import { ProviderFallbackError } from './session-runtime/retry-policy.js';
 import { resetProviderCircuitForTest } from './session-runtime/provider-circuit.js';
 import { _explainAndLogFallbackCandidatesForTest, PROVIDERS, streamLLM, streamLLMWithTools, type LLMMessage, type LLMProvider, type LLMStreamEvent } from './llm.js';
 
@@ -242,13 +243,15 @@ describe('retry budget is per provider', () => {
   let tmpHome: string | null = null;
 
   beforeEach(() => {
-    for (const key of ['HOME', 'XDG_CONFIG_HOME', 'CODEX_HOME', 'ELANOUS_SUBSTRATE', 'XAI_API_KEY', 'GROK_API_KEY', 'GROK_CODE_XAI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'LOCAL_LLM_URL']) {
+    for (const key of ['HOME', 'XDG_CONFIG_HOME', 'CODEX_HOME', 'ELANOUS_SUBSTRATE', 'XAI_API_KEY', 'GROK_API_KEY', 'GROK_CODE_XAI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'LOCAL_LLM_URL', 'ELANOUS_PAID_FALLBACK']) {
       savedEnv[key] = process.env[key];
     }
     tmpHome = mkdtempSync(join(tmpdir(), 'llm-stream-retry-'));
     process.env.HOME = tmpHome;
     process.env.XDG_CONFIG_HOME = tmpHome;
     process.env.CODEX_HOME = join(tmpHome, 'codex-home');
+    // These turns end on a GLM without its coding plan, which is paid per use: the starter of a test process says so, and the turn names its use.
+    process.env.ELANOUS_PAID_FALLBACK = '1';
     for (const key of ['XAI_API_KEY', 'GROK_API_KEY', 'GROK_CODE_XAI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'LOCAL_LLM_URL']) {
       delete process.env[key];
     }
@@ -283,7 +286,7 @@ describe('retry budget is per provider', () => {
     const answer = await streamLLM(
       [{ role: 'user', content: 'go' }],
       () => {},
-      { initialProvider: PROVIDERS['openai-codex'] },
+      { initialProvider: PROVIDERS['openai-codex'], use: 'implement' },
     );
     expect(answer).toBe('[test-fake-llm] OK');
     expect(codexCalls).toBe(1);
@@ -305,7 +308,7 @@ describe('retry budget is per provider', () => {
           streak: 3, cause: new Error('server_is_overloaded') });
       },
     };
-    const answer = await streamLLM([{ role: 'user', content: 'go' }], () => {}, { initialProvider: codex });
+    const answer = await streamLLM([{ role: 'user', content: 'go' }], () => {}, { initialProvider: codex, use: 'implement' });
     expect(answer).toBe('[test-fake-llm] OK');
     expect(grokChecks).toBeGreaterThanOrEqual(3);
     expect(logs).toContainEqual(expect.objectContaining({ category: 'llm.router', event: 'overload-failover',
@@ -334,7 +337,7 @@ describe('retry budget is per provider', () => {
       },
     };
 
-    const answer = await streamLLM([{ role: 'user', content: 'go' }], () => {}, { initialProvider: codex });
+    const answer = await streamLLM([{ role: 'user', content: 'go' }], () => {}, { initialProvider: codex, use: 'implement' });
 
     expect(answer).toBe('[test-fake-llm] OK');
     expect(grokCalls).toBe(0);
@@ -364,12 +367,18 @@ describe('retry budget is per provider', () => {
       },
     };
 
-    const answer = await streamLLM([{ role: 'user', content: 'go' }], () => {}, { initialProvider: codex });
+    let failure: unknown;
+    try {
+      await streamLLM([{ role: 'user', content: 'go' }], () => {}, { initialProvider: codex });
+    } catch (error) {
+      failure = error;
+    }
 
+    expect(failure).toBeInstanceOf(ProviderFallbackError);
     expect(grokCalls).toBe(0);
-    expect(answer).toContain('no-usable-provider:');
-    expect(answer).toContain('grok(grok)=not-available');
-    expect(answer).toContain('zai(glm)=not-available');
+    expect((failure as Error).message).toContain('no-usable-provider:');
+    expect((failure as Error).message).toContain('grok(grok)=not-available');
+    expect((failure as Error).message).toContain('zai(glm)=not-available');
     expect(logs).toContainEqual(expect.objectContaining({ category: 'llm.router', event: 'provider-fallback-exhausted',
       data: expect.objectContaining({ reason: expect.stringContaining('no-usable-provider:') }) }));
   });
@@ -406,7 +415,7 @@ describe('retry budget is per provider', () => {
     }], async (device) => {
       const answer = await streamLLMWithTools([{ role: 'user', content: 'go' }],
         { onText: () => {}, dispatchTool: async () => ({ ok: true }) },
-        { tools: [{ name: 'probe', description: 'probe', parameters: {} }], maxTurns: 1 });
+        { tools: [{ name: 'probe', description: 'probe', parameters: {} }], maxTurns: 1, use: 'implement' });
       expect(answer).toBe('[test-fake-llm] OK');
       expect(codexFetches).toBeGreaterThanOrEqual(2);
       expect(logs.filter((l) => l.category === 'llm.retry' && l.data.status === 503).length).toBeGreaterThanOrEqual(2);

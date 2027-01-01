@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/NEXUS-BOARD-BUILD-SIM-DEVICE": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The isolated Nexus board service drives the real adapter and rejects anonymous requests."
+    },
+    "nexus/GOAL-STOP-ENDS-THE-ANSWER-AT-THE-SERVICE-PROOF": {
+      "expect": "green",
+      "greenSince": "STOP-ENDS-THE-ANSWER-AT-THE-SERVICE",
+      "reason": "The Nexus device runs the real prompt stream reconnect regression in an isolated universe. Stop is not yet covered."
+    },
+    "nexus/NEXUS-APP-BUILD-SIM-DEVICE": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The Nexus build host verifies and materializes an app while refusing an existing folder."
+    },
+    "nexus/NEXUS-BUILD-SIM-DEVICE": {
+      "expect": "green",
+      "reason": "An isolated Nexus page store accepts and returns a page through the shipped route.",
+      "greenSince": "2026-12-31"
+    },
+    "nexus/NEXUS-GROW-PRESERVES-EXISTING-FOLDERS": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Existing folders are refused without modification; the rest of the cell remains to be implemented."
+    },
+    "nexus/GOAL-APP-PAGE-GOES-BACK-AND-SAYS-WHAT-RUNS-PROOF": {
+      "expect": "green",
+      "reason": "The shipped one-page version route refuses boolean versions and switches through the rollback action; other app-page capabilities remain open.",
+      "greenSince": "2026-12-31 APP-PAGE-GOES-BACK-AND-SAYS-WHAT-RUNS"
+    }
+  }
+}

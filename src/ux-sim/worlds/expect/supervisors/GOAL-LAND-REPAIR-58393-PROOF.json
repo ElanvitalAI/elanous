@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58393-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The spot catch-up path runs through the real pack, boot, version, and refusal functions on newer main code."
+    }
+  }
+}

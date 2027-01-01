@@ -96,7 +96,7 @@ export function WeaveFreezeStrip({ graphId, runId, client, viewer = { kind: 'per
       {proposal && (
         <div aria-label="굳히기 제안" className="mt-1">
           {/* The exact text [적용] confirms — what the person reads is what the daemon must have folded. */}
-          <pre aria-label="제안 본문" className="max-h-48 overflow-auto rounded bg-surface-elevated p-2 text-[10px]">{proposal.nextYaml}</pre>
+          <pre aria-label="제안 본문" className="max-h-48 overflow-auto rounded bg-surface-elevated p-2 text-[11px]">{proposal.nextYaml}</pre>
           {proposal.issues.length > 0 && <ul role="alert">{proposal.issues.map((issue, index) => <li key={index}>{`${issue.check} · ${issue.path}: ${issue.message}`}</li>)}</ul>}
           {apply?.visible && (
             <button type="button" disabled={busy || !apply.enabled} title={apply.reason} onClick={() => void choose('apply')}

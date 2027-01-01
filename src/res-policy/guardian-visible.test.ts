@@ -12,7 +12,9 @@ import { shadowAcceptance, shadowReport, shadowRows, type ShadowRow } from './sh
 import { EMPTY_PATROL_STATE, type PatrolFinding } from './patrol.js';
 import { parseResourceLedgerEvents, readResourceLedger, recordResDecision } from '../resource-ledger/resource-ledger.js';
 
-const policy = resolveResPolicy(undefined);
+// This simulated world is independent of the live, dynamically routed host registry (#40429).
+const fixturePolicy = { preApprovedTestHosts: ['minim5', 'msb1', 'minih'], forbiddenTestHosts: ['mshq'], cloudHosts: ['aws1', 'aws2', 'aws3', 'gcp1', 'gcp2'] };
+const policy = resolveResPolicy({ policy: fixturePolicy });
 // 2026-11-25 19:00 KST — outside the 04:00–06:30 KST release window.
 const T0 = new Date('2026-11-25T10:00:00.000Z');
 const plus = (minutes: number) => new Date(T0.getTime() + minutes * 60_000);
@@ -203,7 +205,7 @@ describe('② patrol run --shadow-cards (fake world: unknown VM gcp3 · no signa
       for (const [name, host] of [['a1', 'minim5'], ['a2', 'minim5'], ['b1', 'msb1'], ['b2', 'msb1'], ['c1', 'minih'], ['c2', 'minih']] as const)
         writeFileSync(join(root, 'inflight', `${name}-full.lock`), `7${name.charCodeAt(0)}${name.at(1)} ${host} tok\n`);
       const w = world(root, { now: () => new Date('2026-11-25T20:00:00.000Z'), // 05:00 KST
-        config: () => ({ mode: 'live', vmStartCommand: 'echo start {host}' }), inflightDir: () => join(root, 'inflight'),
+        config: () => ({ mode: 'live', vmStartCommand: 'echo start {host}', policy: fixturePolicy }), inflightDir: () => join(root, 'inflight'),
         cloud: async () => [{ id: 'i-05e66cd52ebd3a2c6', name: 'elanous-aws1', state: 'stopped', protected: null }] });
       const result = await runResPatrol(w.deps);
       expect(result.forcedShadow).toBe('release-window 04:00–06:30 KST');

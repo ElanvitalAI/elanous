@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-STATE-OF-EACH-DOCUMENT": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The documents route lists and stores states, leaves unstated files unchanged, and moves edited approved documents to review."
+    }
+  }
+}

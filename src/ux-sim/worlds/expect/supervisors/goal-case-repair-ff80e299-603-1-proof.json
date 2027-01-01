@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-FF80E299-603-1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "Actual canary failures and install identity reach director-catch without changing measured ratios or decided-open alarms."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DEVICE-SHORTAGE-IS-TOLD-REST-U1": {
+      "expect": "green",
+      "greenSince": "2026-12-31 DEVICE-SHORTAGE-IS-TOLD-REST-U1",
+      "reason": "Two feature waits exceed 24 hours for a Windows computer while no Windows computer is registered; the real wait view emits one shortage notification."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-620F44D904": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Existing deployment tests pass and invalid real-host contracts are refused"
+    }
+  }
+}

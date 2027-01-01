@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/APPS-CARD-DETAIL": {
+      "expect": "green",
+      "reason": "An app card opens its detail with eight tabs and five ordered versions, and a missing id cannot show another app.",
+      "greenSince": "2026-12-29",
+      "productFiles": ["apps/pwa/src/app/apps/AppStudio.tsx", "apps/pwa/src/components/my-apps/AppPage.tsx"]
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: IMMUNE-WIN-REAL-HOST-DOWN-ANTIGEN
+    module: src/ux-sim/sim-world/supervisors/immune-win-real-host-down-antigen.ts

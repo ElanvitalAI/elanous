@@ -19,6 +19,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   const goalWithFloor = [
     '# WIN-ONBOARD-DOCTOR-NATIVE-WSL',
     '신설: src/cli/doctor-onboarding.ts',
+    '하한 파일: src/cli/doctor-cli.ts',
     '필수 옵션: --onboarding',
     '필수 장면: supervisors/FLEET-PR-GOAL-FLOOR',
   ].join('\n');
@@ -43,6 +44,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     missAll.sign ||
     missAll.refusalCode !== 'goal-floor-miss' ||
     !missAll.why.includes('src/cli/doctor-onboarding.ts') ||
+    !missAll.why.includes('file:src/cli/doctor-cli.ts') ||
     !missAll.why.includes('--onboarding') ||
     !missAll.why.includes('supervisors/FLEET-PR-GOAL-FLOOR')
   ) {
@@ -57,7 +59,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
       evidence: [{ id: 'PR-44986', text: JSON.stringify({ pr: 44986 }) }],
       goalFloor: floor,
       prDiff: {
-        files: ['src/cli/doctor-onboarding.ts', 'src/ux-sim/sim-world/supervisors/FLEET-PR-GOAL-FLOOR.ts'],
+        files: ['src/cli/doctor-onboarding.ts', 'src/cli/doctor-cli.ts', 'src/ux-sim/sim-world/supervisors/FLEET-PR-GOAL-FLOOR.ts'],
         addedFiles: ['src/cli/doctor-onboarding.ts', 'src/ux-sim/sim-world/supervisors/FLEET-PR-GOAL-FLOOR.ts'],
         diffText: 'diff --git a/src/cli/doctor-onboarding.ts b/src/cli/doctor-onboarding.ts\n+export function runOnboarding() {}\n',
       },
@@ -66,6 +68,25 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   );
   if (missOption.sign || missOption.refusalCode !== 'goal-floor-miss' || !missOption.why.includes('--onboarding')) {
     return fail('e2-expected-option-miss', missOption);
+  }
+
+  // The ordinary required file is independent of newFiles, option, and scene.
+  const missFile = await assessCriterionForSign(
+    {
+      cellId: 'FLEET-PR-GOAL-FLOOR',
+      criterion: 'doctor --onboarding works',
+      evidence: [{ id: 'PR-44986', text: '{}' }],
+      goalFloor: floor,
+      prDiff: {
+        files: ['src/cli/doctor-onboarding.ts', 'src/ux-sim/sim-world/supervisors/FLEET-PR-GOAL-FLOOR.ts'],
+        addedFiles: ['src/cli/doctor-onboarding.ts'],
+        diffText: 'diff --git a/src/cli/doctor-onboarding.ts b/src/cli/doctor-onboarding.ts\n+program.option("--onboarding");\n',
+      },
+    },
+    { decompose, judge },
+  );
+  if (missFile.sign || missFile.refusalCode !== 'goal-floor-miss' || !missFile.why.includes('file:src/cli/doctor-cli.ts')) {
+    return fail('expected-required-file-miss', missFile);
   }
 
   // U1: comment or string mentioning --onboarding without registering it -> still goal-floor-miss
@@ -81,7 +102,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
         evidence: [{ id: 'PR-44986', text: JSON.stringify({ pr: 44986 }) }],
         goalFloor: floor,
         prDiff: {
-          files: ['src/cli/doctor-onboarding.ts', 'src/ux-sim/sim-world/supervisors/FLEET-PR-GOAL-FLOOR.ts'],
+          files: ['src/cli/doctor-onboarding.ts', 'src/cli/doctor-cli.ts', 'src/ux-sim/sim-world/supervisors/FLEET-PR-GOAL-FLOOR.ts'],
           addedFiles: ['src/cli/doctor-onboarding.ts', 'src/ux-sim/sim-world/supervisors/FLEET-PR-GOAL-FLOOR.ts'],
           diffText: `diff --git a/src/cli/doctor-onboarding.ts b/src/cli/doctor-onboarding.ts\n${snippet}`,
         },
@@ -115,7 +136,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
       evidence: [{ id: 'PR-44986', text: '{}' }],
       goalFloor: floor,
       prDiff: {
-        files: ['src/cli/doctor-onboarding.ts', 'src/ux-sim/sim-world/supervisors/FLEET-PR-GOAL-FLOOR.ts'],
+        files: ['src/cli/doctor-onboarding.ts', 'src/cli/doctor-cli.ts', 'src/ux-sim/sim-world/supervisors/FLEET-PR-GOAL-FLOOR.ts'],
         addedFiles: ['src/cli/doctor-onboarding.ts', 'src/ux-sim/sim-world/supervisors/FLEET-PR-GOAL-FLOOR.ts'],
         diffText: 'diff --git a/src/cli/doctor-onboarding.ts b/src/cli/doctor-onboarding.ts\n+program.option("--onboarding", "onboarding");\n',
       },

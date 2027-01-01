@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-WATCHES-THE-HAND": {
+      "expect": "green",
+      "reason": "The live talk consumes recorded hand facts, answers the latest step, gives one human instruction, and stays non-acting.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63197-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-63197",
+      "reason": "The app planning scenario runs through the graph and the plugin-only ratchet rejects the reverted hardcoded entry."
+    }
+  }
+}

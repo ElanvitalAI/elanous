@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-CARRIES-ITS-DECISIONS-PROOF": {
+      "expect": "green",
+      "greenSince": "0.4.31 GOAL-CARRIES-ITS-DECISIONS decision slice",
+      "reason": "The write node includes the release goal, bounded related decisions, overlapping PRs and the last attempt."
+    }
+  }
+}

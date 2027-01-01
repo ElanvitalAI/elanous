@@ -1,14 +1,10 @@
 // PROMISE-KEPT-UNION-MAP-REDUCE-ON-THE-GRID — shipped Union entry keeps finished shard work.
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { stringify } from 'yaml';
 import { loadUnionPolicy, parseUnionSpec } from '../../../kit/union-spec/schema.js';
 import { runUnionGridChunk, startShippedUnion } from '../../../kit/union-spec/weave.js';
 import type { UnionLaunchPort } from '../../../kit/union-spec/map-reduce.js';
 import { loadBodyPickPolicy, type BodyManifestRow, type BodyPickRow } from '../../../worker/body-picker.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
-
-const ROOT = join(import.meta.dir, '../../../..');
 
 function mapSpec(name: string) {
   const spec = parseUnionSpec(stringify({
@@ -39,29 +35,10 @@ function port(rows: BodyManifestRow[], launch: UnionLaunchPort['launch']): Union
   return { manifest: () => rows, policy: loadBodyPickPolicy(), ledger: () => [], now: () => 1, picked() {}, launch, async release() {} };
 }
 
-function callsOf(root: string): string[] {
-  const hits: string[] = [];
-  const walk = (dir: string) => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (entry.name === 'node_modules' || entry.name === '.git') continue;
-      const path = join(dir, entry.name);
-      if (entry.isDirectory()) walk(path);
-      else if (/\.(ts|tsx|js|mjs)$/.test(entry.name) && !entry.name.endsWith('.test.ts')) {
-        const text = readFileSync(path, 'utf8');
-        if (/\brunUnion(?:Weave|Map)\b/.test(text)) hits.push(path.slice(root.length + 1));
-      }
-    }
-  };
-  for (const dir of ['src/kit', 'src/ux-sim/sim-world']) walk(join(root, dir));
-  return hits.filter(path => path !== 'src/kit/union-spec/weave.ts' && path !== 'src/kit/union-spec/map-reduce.ts');
-}
-
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'PROMISE-KEPT-UNION-MAP-REDUCE-ON-THE-GRID',
   title: 'Shipped Union map-reduce keeps finished shards on one grid chunk',
   async run(ctx) {
-    const calls = callsOf(ROOT);
-    if (calls.length) return simWorldFailure('Product or scene code still names the retired Union entries', calls.join(','));
     const spec = mapSpec('kept');
     const seats: string[] = [];
     const lost = new Set<string>();

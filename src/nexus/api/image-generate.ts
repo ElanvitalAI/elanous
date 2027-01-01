@@ -58,7 +58,8 @@ import { join, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
 import { crc32 } from '../../llm/bedrock-eventstream.js';
-import sharp from 'sharp';
+import type { Metadata } from 'sharp';
+import { loadSharp } from '../../image/load-sharp.js';
 import type { ObsidianVault } from '../../auto-research/obsidian-bridge.js';
 import { debug } from '../../debug/log.js';
 
@@ -381,27 +382,64 @@ export async function handleImageEdit(
     }
   }
 
-  let sourceMetadata: sharp.Metadata | undefined;
+  let sharp: typeof import('sharp');
+  try { sharp = await loadSharp(); }
+  catch (err) { return jsonResponse({ ok: false, error: 'image_library_unavailable', reason: (err as Error).message }, 503); }
+
+  // Refuse a malformed or mismatched mask before sending the source to the provider.
+  let sourceMetadata: Metadata | undefined;
+  let requestSource = sourceBytes;
+  let requestMask = maskBytes;
+  let padding: { left: number; top: number; width: number; height: number } | undefined;
+  try {
+    await sharp(sourceBytes).raw().toBuffer();
+  } catch (err) {
+    return jsonResponse({ ok: false, error: 'image_source_unreadable', reason: (err as Error).message }, 400);
+  }
   if (maskBytes) {
-    let maskMetadata: sharp.Metadata;
+    let source: Metadata;
+    let maskMetadata: Metadata;
     try {
-      [sourceMetadata, maskMetadata] = await Promise.all([
+      [source, maskMetadata] = await Promise.all([
         sharp(sourceBytes).metadata(),
         sharp(maskBytes).metadata(),
       ]);
+      sourceMetadata = source;
     } catch (err) {
       return jsonResponse({ ok: false, error: 'image_mask_composite_failed', reason: (err as Error).message }, 400);
     }
-    if (!sourceMetadata.width || !sourceMetadata.height ||
+    if (maskMetadata.format !== 'png' || !maskMetadata.hasAlpha ||
+        !source.width || !source.height ||
         !maskMetadata.width || !maskMetadata.height ||
-        maskMetadata.width !== sourceMetadata.width ||
-        maskMetadata.height !== sourceMetadata.height) {
+        maskMetadata.width !== source.width ||
+        maskMetadata.height !== source.height) {
       return jsonResponse({
         ok: false,
         error: 'image_mask_composite_failed',
-        reason: 'source and mask image dimensions must match',
+        reason: 'mask must be a PNG with alpha matching the source dimensions',
       }, 400);
     }
+    if (source.width && source.height) {
+      const [requestedWidth, requestedHeight] = size.split('x').map(Number);
+      const width = source.width;
+      const height = source.height;
+      const paddedWidth = Math.max(width, Math.round(height * requestedWidth / requestedHeight));
+      const paddedHeight = Math.max(height, Math.round(width * requestedHeight / requestedWidth));
+      const left = Math.floor((paddedWidth - width) / 2);
+      const top = Math.floor((paddedHeight - height) / 2);
+      padding = { left, top, width: paddedWidth, height: paddedHeight };
+      if (paddedWidth !== width || paddedHeight !== height) {
+        try {
+          const extend = { left, top, right: paddedWidth - width - left, bottom: paddedHeight - height - top };
+          [requestSource, requestMask] = await Promise.all([
+            sharp(sourceBytes).extend({ ...extend, background: { r: 0, g: 0, b: 0, alpha: 1 } }).png().toBuffer(),
+            sharp(maskBytes).extend({ ...extend, background: { r: 0, g: 0, b: 0, alpha: 1 } }).png().toBuffer(),
+          ]);
+        } catch (err) {
+          return jsonResponse({ ok: false, error: 'image_mask_composite_failed', reason: (err as Error).message }, 400);
+        }
+      }
+  }
   }
 
   const now = opts.now ?? Date.now;
@@ -415,9 +453,9 @@ export async function handleImageEdit(
   form.append('size', size);
   form.append('quality', quality);
   form.append('n', '1');
-  form.append('image', new Blob([new Uint8Array(sourceBytes)], { type: 'image/png' }), 'source.png');
+  form.append('image', new Blob([new Uint8Array(requestSource)], { type: 'image/png' }), 'source.png');
   if (maskBytes) {
-    form.append('mask', new Blob([new Uint8Array(maskBytes)], { type: 'image/png' }), 'mask.png');
+    form.append('mask', new Blob([new Uint8Array(requestMask!)], { type: 'image/png' }), 'mask.png');
   }
 
   const fetchFn = opts.fetchFn ?? globalThis.fetch;
@@ -474,7 +512,7 @@ export async function handleImageEdit(
   let composited = true;
   let compositeError: string | undefined;
   if (maskBytes) {
-    let editedMeta: sharp.Metadata;
+    let editedMeta: Metadata;
     try {
       editedMeta = await sharp(outputBytes).metadata();
       if (!editedMeta.width || !editedMeta.height) {
@@ -484,7 +522,7 @@ export async function handleImageEdit(
       return jsonResponse({
         ok: false,
         error: 'image_mask_composite_failed',
-        reason: `paid answer is damaged: ${(err as Error).message}`,
+        reason: `paid answer is damaged; the original remains unchanged: ${(err as Error).message}`,
       }, 400);
     }
 
@@ -497,8 +535,10 @@ export async function handleImageEdit(
 
     try {
       let editedPipeline = sharp(outputBytes);
-      if (editedMeta.width !== targetWidth || editedMeta.height !== targetHeight) {
-        editedPipeline = editedPipeline.resize(targetWidth, targetHeight, { fit: 'fill' });
+      if (padding && (editedMeta.width !== targetWidth || editedMeta.height !== targetHeight)) {
+        // A source-sized answer is already aligned; otherwise restore the padded canvas.
+        editedPipeline = editedPipeline.resize(padding.width, padding.height, { fit: 'fill' })
+          .extract({ left: padding.left, top: padding.top, width: targetWidth, height: targetHeight });
       }
       const editedPromise = editedPipeline
         .toColourspace(colourspace)
@@ -553,11 +593,11 @@ export async function handleImageEdit(
         return jsonResponse({
           ok: false,
           error: 'image_mask_composite_failed',
-          reason: `paid answer is damaged: ${(err as Error).message}`,
+          reason: `paid answer is damaged; the original remains unchanged: ${(err as Error).message}`,
         }, 400);
       }
       composited = false;
-      compositeError = (err as Error).message;
+      compositeError = `Joining failed; the paid answer was saved without joining: ${(err as Error).message}`;
     }
   }
 
@@ -588,13 +628,16 @@ export async function handleImageEdit(
       sizeBytes: bytes.length,
       mimeType: 'image/png',
       ...(maskBytes && composited ? { imageBase64: outputBytes.toString('base64') } : {}),
-      ...(maskBytes && !composited ? { composited: false, compositeError } : {}),
+      ...(maskBytes && !composited ? { composited: false, compositeError, imageBase64: outputBytes.toString('base64') } : {}),
     }, 201);
   } catch (err) {
     return jsonResponse({
       ok: false,
       error: 'vault_write_failed',
       reason: (err as Error).message ?? String(err),
+      // The answer is paid for: a full or closed folder must not lose it.
+      imageBase64: outputBytes.toString('base64'),
+      ...(maskBytes && !composited ? { composited: false } : {}),
     }, 500);
   }
 }

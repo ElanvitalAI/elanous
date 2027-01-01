@@ -1,5 +1,5 @@
-// C1: the real CellShell controls and layout run against a fake daemon and a fake shell view.
-// Partial evidence: ELS keyboard splits against a fake server and PWA button geometry in a fake browser.
+// Preserve the earlier ELS and PWA geometry checks, then require the real-server CellShell scene.
+// The latter drives real terminal views and PTY shells, rather than treating a fake view as shell evidence.
 import { mkdir } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -7,7 +7,8 @@ import { createAttachApp } from '../../../els/attach-app.js';
 import type { ElsResult } from '../../../els/core.js';
 import type { ElsRequest } from '../../../els/server.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
-import { renderPwa } from './overview-render.js';
+import { renderPwa, desktopButton } from './overview-render.js';
+import { simWorldScenarios as realServerScenarios } from './terminals-split-simply-rest-u1-rest-c1-rest-remaining.js';
 
 const requirePwa = createRequire(new URL('../../../../apps/pwa/package.json', import.meta.url));
 const { createElement } = requirePwa('react') as { createElement: (type: string, props: Record<string, unknown>, ...children: unknown[]) => unknown };
@@ -90,7 +91,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     };
     ctx.recorder.event('desktop.terminals.els-keyboard-partial', { checks, sizes, typed, right, down });
     const failed = Object.entries(checks).filter(([, ok]) => !ok).map(([name]) => name);
-    return failed.length ? simWorldFailure(`terminal split failed: ${failed.join(', ')} ${JSON.stringify({ right, down })}`) : { ok: true };
+    if (failed.length) return simWorldFailure(`terminal split failed: ${failed.join(', ')} ${JSON.stringify({ right, down })}`);
+    return await realServerScenarios[0]!.run(ctx);
   },
 }, {
   id: 'TERMINALS-SPLIT-SIMPLY-REST-U1-REST-C1',
@@ -103,7 +105,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       }, { url: 'http://device/app/chat/', sessionId: `split-c1-${ctx.seed}-${how}-${direction}`, acpSend: () => ({}) });
       try {
         const click = async (text: string) => {
-          const button = [...page.doc.querySelectorAll('button')].find((b) => b.textContent === text);
+          const button = desktopButton(page.doc as never, text);
           if (!button) throw new Error(`Missing button ${text}`);
           await page.act(() => button.click());
         };

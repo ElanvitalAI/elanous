@@ -3,6 +3,7 @@ import { dirname } from 'node:path';
 import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
 import { grokUsageToCreditAxis, grokUsageToSubscriptionAxis, parseGrokBilling } from '../../../grok/usage.js';
 import { phaseStatePath, resetPhaseMemo } from '../../../kit/resource-facts/llm-roles.js';
+import { loadReviewMixPolicy } from '../../../kit/review-mix/index.js';
 import { liveGrokQuotaIo, liveReviewDecision } from '../../../kit/review-mix/live.js';
 import { LLM_USAGE_REFRESH_MS, llmUsageCachePath, llmUsageSnapshotFromReport, writeLlmUsageSnapshot } from '../../../statusline/sources/llm-usage.js';
 import type { SimWorldScenario } from '../types.js';
@@ -38,7 +39,10 @@ export const grokReset: SimWorldScenario = {
       }, now);
       writeLlmUsageSnapshot(llmUsageCachePath(stateRoot), snapshot);
 
+      // Grok is no reviewer of the shipped policy since 12-18; the reading of its unknown usage is proved with a policy that names it.
+      const policy = { ...loadReviewMixPolicy(), whenBlocked: ['grok'] as const };
       const decide = (at: number) => liveReviewDecision(ctx.seed, {
+        policy,
         stateRoot, now: at, codexLevel: () => 'L3', geminiBlocked: () => 'synthetic Gemini quota limit',
         loggedIn: () => false, probe: () => null,
         grokQuota: { ...liveGrokQuotaIo(stateRoot), cached: () => 'unknown' },

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SAVED-WORK-FETCH-ENDS-WITH-ITS-CALLER
+    module: src/ux-sim/sim-world/supervisors/saved-work-fetch-ends-with-its-caller.ts

@@ -14,5 +14,6 @@ function placementFacts() {
 test('HQ is ineligible for hand placement and TA launch even when it has the hand role', () => {
   const facts = placementFacts();
   expect(hostsFor('hand-placement', { facts })).toEqual(['synthetic-hand']);
-  expect(hostsFor('ta-launch', { facts })).toEqual(['synthetic-hand']);
+  // A launch goes to a server of headquarters' own install only; what this test asks about is the role.
+  expect(hostsFor('ta-launch', { facts, hqSeen: () => 1, hqOwn: () => 1 })).toEqual(['synthetic-hand']);
 });

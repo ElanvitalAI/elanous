@@ -21,14 +21,26 @@ version: 1
 alarm_file: ops-values/alarms.jsonl
 
 # Who may write (the world ledger's desired writers ⊕ the flow owners that own a registered key below).
-writers: [GUARDIAN, OP, DIRECTOR, KING, TC, COS, DSP]   # DIRECTOR = the OP seat (SEAT-RENAME-DIRECTOR CEO 12-19)
+writers: [GUARDIAN, OP, DIRECTOR, KING, TC, COS, DSP, FLEET-LEAD]   # FLEET-LEAD owns the capsule_share ramp; DSP owns the main fleet values. DIRECTOR = OP seat.
 
 # A value whose expiry would NARROW capacity (`wider: up|down` on its key names the direction) or switch something off is asked about, to its
 # owner, this long before.
 expiry_notice_hours: 24
 # The owner may be a part of the system that reads no mail, and a key without `wider` has no question above. 12-25 03:54 the check places (owner
 # GATE-DESK, written by OP) went from 28 back to 8 and 78 checks stood in line for 14 hours. Whoever wrote the value is asked this long before its end.
-expiry_last_call_hours: 6
+# The second letter goes out at the last hourly look that is still two hours before the end.
+expiry_last_call_hours: 3
+# VALUE-END-IS-ASKED (12-30: two values of the relay road ended unanswered and placements fell from 182 an hour to 1). One letter for each seat names
+# every value of it that ends and what comes after; what ends within so many more hours goes along, so that it stays one letter.
+expiry_gather_hours: 12
+# A key with `keep_until_answered: true` keeps the value of one of these seats past its end, and the letter comes again, until a seat says keep (set
+# with a new --until) or let go (unset, or --ends when it is set). Loops write temporary values and answer no letter: theirs end at their time. Money,
+# paid counts, the CEO's values, secrets and permissions cannot be marked; paid members of a list are named in `ends_anyway` and end at their time.
+# Never mark a key that can raise spending (rented servers too) or loosen a check: those are asked about twice, end at their time and say so. `what` = who reads it, in words, for the letter.
+answering_seats: [OP, DIRECTOR, TC]
+# When refusals of one code rise in the relay (this many in the window, and so many times the window before) within these minutes of a value's end, the
+# failure names that value. Measured on 12-30: spot-scope 6 to 91, unauthorized 3 to 516 in ten minutes.
+ended_refusals: { window_min: 10, at_least: 20, times: 3, ended_within_min: 30 }
 
 # Registered keys: `<file under graphs/policies>#<dotted path>` · `*` matches one path segment. A set must name a path that already
 # exists in the YAML (the overlay never adds structure). type: int · paid-int · number · money · bool · string · map-int · map-number.
@@ -36,14 +48,14 @@ expiry_last_call_hours: 6
 # Money uses a separate writer check for set and unset. Only CROWN or DIRECTOR with --why 'CEO «quote»'. Another key with owner CROWN
 # has the same check for set.
 keys:
-  grid-green-measure.yaml#piece_cells: { type: int, min: 1, max: 100, owner: OP }
-  grid-green-measure.yaml#piece_promises: { type: int, min: 1, max: 500, owner: OP }
-  grid-green-measure.yaml#sample_cells: { type: int, min: 1, max: 100, owner: OP }
-  grid-green-measure.yaml#check_bytes: { type: int, min: 1024, max: 33554432, owner: OP }
-  grid-green-measure.yaml#check_timeout_min: { type: int, min: 121, max: 1440, owner: OP }
-  grid-green-measure.yaml#check_tries: { type: int, min: 1, max: 10, owner: OP }
-  grid-evidence.yaml#min_line_chars: { type: int, min: 1, max: 100, owner: OP }
-  grid-evidence.yaml#max_answer_chars: { type: int, min: 1, max: 10000, owner: OP }
+  grid-green-measure.yaml#piece_cells: { type: int, min: 1, max: 100, owner: OP, reach: headquarters}
+  grid-green-measure.yaml#piece_promises: { type: int, min: 1, max: 500, owner: OP, reach: headquarters}
+  grid-green-measure.yaml#sample_cells: { type: int, min: 1, max: 100, owner: OP, reach: headquarters}
+  grid-green-measure.yaml#check_bytes: { type: int, min: 1024, max: 33554432, owner: OP, reach: headquarters}
+  grid-green-measure.yaml#check_timeout_min: { type: int, min: 121, max: 1440, owner: OP, reach: headquarters}
+  grid-green-measure.yaml#check_tries: { type: int, min: 1, max: 10, owner: OP, reach: headquarters}
+  grid-evidence.yaml#min_line_chars: { type: int, min: 1, max: 100, owner: OP, reach: headquarters}
+  grid-evidence.yaml#max_answer_chars: { type: int, min: 1, max: 10000, owner: OP, reach: headquarters}
   # WORK-LIMITS: time floors shared by every body. No money or account limit is read from here.
   work-limits.yaml#body_wall_min: { type: int, min: 30, max: 480, owner: OP, reach: launch }
   work-limits.yaml#command_default_sec: { type: int, min: 60, max: 7200, owner: OP, reach: launch }
@@ -51,129 +63,122 @@ keys:
   work-limits.yaml#command_silent_sec: { type: int, min: 60, max: 7200, owner: OP, reach: launch }
   work-limits.yaml#batch_long_percent: { type: int, min: 0, max: 100, owner: OP, reach: launch }
   work-limits.yaml#batch_memory_floor_mb: { type: int, min: 256, max: 32768, owner: OP, reach: launch }
-  worker-fleet.yaml#batch.body_server_room_mb: { type: int, min: 1, max: 1048576, owner: OP }
-  worker-fleet.yaml#batch.body_server_tasks_max: { type: int, min: 1, max: 1048576, owner: OP }
-  worker-fleet.yaml#residence.seats: { type: int, min: 0, max: 32, owner: OP }
-  worker-fleet.yaml#residence.max_rss_mb: { type: int, min: 512, max: 32768, owner: OP }
-  worker-fleet.yaml#residence.max_goals: { type: int, min: 1, max: 10000, owner: OP }
-  worker-fleet.yaml#residence.hands: { type: int, min: 1, max: 16, owner: OP }
-  capsule-isolation.yaml#scheduler.heavy_share: { type: number, min: 0, max: 1, owner: OP }
-  capsule-isolation.yaml#scheduler.min_samples: { type: int, min: 1, max: 10000, owner: OP }
-  capsule-isolation.yaml#scheduler.raise_rate: { type: number, min: 0, max: 1, owner: OP }
-  capsule-isolation.yaml#scheduler.lower_rate: { type: number, min: 0, max: 1, owner: OP }
-  guardian-idle-capacity.yaml#queued_while_room_min: { type: number, min: 0, max: 1440, owner: GUARDIAN }
-  guardian-idle-capacity.yaml#local_load_spread: { type: number, min: 0, max: 100, owner: GUARDIAN }
-  guardian-idle-capacity.yaml#max_age_min: { type: number, min: 1, max: 60, owner: GUARDIAN }
-  guardian-idle-capacity.yaml#body_room_max_age_min: { type: number, min: 5, max: 60, owner: GUARDIAN }
-  guardian-idle-capacity.yaml#retry_min: { type: number, min: 1, max: 60, owner: GUARDIAN }
-  guardian-idle-capacity.yaml#repeat_max: { type: number, min: 2, max: 2, owner: GUARDIAN }
-  guardian-idle-capacity.yaml#idle_ratio: { type: number, min: 0, max: 1, owner: GUARDIAN }
-  guardian-idle-capacity.yaml#overloaded_ratio: { type: number, min: 1, max: 10, owner: GUARDIAN }
-  guardian-idle-capacity.yaml#placement_penalty: { type: number, min: 0, max: 100, owner: GUARDIAN }
-  release-win-sign-lease.yaml#setup_timeout_ms: { type: int, min: 60000, max: 5400000, owner: GUARDIAN }   # max = the lease ttl (90m)
-  subagent-timeout.yaml#profiles.*.*.idle_ms: { type: int, min: 1000, max: 86400000, owner: OP }
-  subagent-timeout.yaml#profiles.*.*.wall_ms: { type: int, min: 1000, max: 86400000, owner: OP }
-  capsule-snapshot-pool.yaml#warm_count: { type: int, min: 0, max: 100, owner: OP }
-  capsule-snapshot-pool.yaml#disk_budget_bytes: { type: int, min: 0, max: 1099511627776, owner: OP }
-  capsule-snapshot-pool.yaml#build_reserve_bytes: { type: int, min: 0, max: 1099511627776, owner: OP }
-  capsule-snapshot-pool.yaml#ttl_ms: { type: int, min: 1, max: 2592000000, owner: OP }
-  capsule-snapshot-pool.yaml#lock_wait_ms: { type: int, min: 1, max: 900000, owner: OP }
-  capsule-snapshot-pool.yaml#lock_poll_ms: { type: int, min: 1, max: 1000, owner: OP }
-  capsule-isolation.yaml#capsule.isolation.max_subagent_level: { type: int, min: 0, max: 3, owner: OP }
-  capsule-isolation.yaml#capsule.isolation.long_minutes: { type: int, min: 1, max: 30, owner: OP }
-  capsule-isolation.yaml#capsule.isolation.floor.verb.watch: { type: int, min: 0, max: 4, owner: OP }
-  capsule-isolation.yaml#capsule.isolation.floor.verb.decide: { type: int, min: 0, max: 4, owner: OP }
-  capsule-isolation.yaml#capsule.isolation.floor.verb.remember: { type: int, min: 0, max: 4, owner: OP }
-  capsule-isolation.yaml#capsule.isolation.floor.verb.research: { type: int, min: 0, max: 4, owner: OP }
-  capsule-isolation.yaml#capsule.isolation.floor.verb.verify: { type: int, min: 1, max: 4, owner: OP }
-  capsule-isolation.yaml#capsule.isolation.floor.verb.make: { type: int, min: 2, max: 4, owner: OP }
-  capsule-isolation.yaml#capsule.isolation.floor.verb.execute: { type: int, min: 4, max: 4, owner: OP }
-  capsule-isolation.yaml#capsule.isolation.floor.path.repo: { type: int, min: 1, max: 4, owner: OP }
-  capsule-isolation.yaml#capsule.isolation.floor.path.src: { type: int, min: 3, max: 4, owner: OP }
-  capsule-isolation.yaml#capsule.isolation.floor.path.host: { type: int, min: 4, max: 4, owner: OP }
-  capsule-isolation.yaml#capsule.isolation.floor.path.env: { type: int, min: 4, max: 4, owner: OP }
-  capsule-isolation.yaml#capsule.isolation.floor.risk.security4: { type: int, min: 4, max: 4, owner: OP }
-  capsule-isolation.yaml#capsule.isolation.floor.risk.host-env: { type: int, min: 4, max: 4, owner: OP }
-  capsule-isolation.yaml#capsule.isolation.floor.risk.long: { type: int, min: 4, max: 4, owner: OP }
-  capsule-isolation.yaml#capsule.isolation.floor.risk.none: { type: int, min: 0, max: 4, owner: OP }
-  capsule-isolation.yaml#capsule.isolation.floor.kind.doc: { type: int, min: 0, max: 4, owner: OP }
-  capsule-isolation.yaml#capsule.isolation.floor.kind.code: { type: int, min: 3, max: 4, owner: OP }
-  capsule-isolation.yaml#capsule.isolation.floor.size.small: { type: int, min: 0, max: 4, owner: OP }
-  capsule-isolation.yaml#capsule.isolation.floor.size.large: { type: int, min: 4, max: 4, owner: OP }
-  subagent-relay.yaml#context_pct: { type: number, min: 1, max: 100, owner: OP }
-  subagent-relay.yaml#compactions: { type: int, min: 1, max: 100, owner: OP }
-  subagent-relay.yaml#tool_errors: { type: int, min: 1, max: 100, owner: OP }
-  subagent-relay.yaml#quality_drift: { type: int, min: 1, max: 100, owner: OP }
-  subagent-relay.yaml#quota_used_pct: { type: number, min: 1, max: 100, owner: OP }
-  subagent-relay.yaml#memory_growth_mb: { type: number, min: 1, max: 65536, owner: OP }
-  subagent-relay.yaml#wall_budget_pct: { type: number, min: 1, max: 100, owner: OP }
-  subagent-relay.yaml#host_load: { type: number, min: 0.1, max: 100, owner: OP }
-  subagent-relay.yaml#max_legs: { type: int, min: 1, max: 20, owner: OP }
-  subagent-relay.yaml#live: { type: int, min: 0, max: 1, owner: OP }
-  subagent-relay.yaml#stop_wait_sec: { type: int, min: 5, max: 600, owner: OP }
-  body-wrap.yaml#live: { type: int, min: 0, max: 1, owner: OP }
-  body-wrap.yaml#only_goal: { type: string, owner: OP }
-  body-wrap.yaml#next_at_once: { type: int, min: 1, max: 40, owner: OP }
-  goal-to-main.yaml#runs_at_once: { type: int, min: 0, max: 50, owner: OP }
-  multimodal-perception.yaml#monthly_cap_usd: { type: money, currency: USD, min: 0, max: 500, owner: GUARDIAN }
-  judging.yaml#pr_facts_cache.inactive_refresh_ticks: { type: int, min: 1, max: 1000, owner: REVIEW-LOOP }
-  judging.yaml#pr_facts_cache.local_batch_sec: { type: int, min: 1, max: 300, owner: REVIEW-LOOP }
-  judging.yaml#pr_facts_cache.local_rest_max: { type: int, min: 1, max: 200, owner: REVIEW-LOOP }
-  judging.yaml#pr_facts_cache.local_total_sec: { type: int, min: 1, max: 3600, owner: REVIEW-LOOP }
-  judging.yaml#postland_review.open_max: { type: int, min: 1, max: 200, owner: REVIEW-LOOP }
-  judging.yaml#postland_review.per_tick: { type: int, min: 1, max: 50, owner: REVIEW-LOOP }
-  loop-tick-budget.yaml#agents.review-loop.start_min_per_tick: { type: int, min: 1, max: 16, owner: REVIEW-LOOP }   # 16 = review_tick_actions.max
-  loop-tick-budget.yaml#agents.review-loop.budget_sec: { type: int, min: 60, max: 600, owner: REVIEW-LOOP }
-  pregate-light.yaml#landed_batch.trips_at_once: { type: int, min: 0, max: 16, owner: REVIEW }
-  land-gh-reads.yaml#judge_batch_size: { type: int, min: 1, max: 100, owner: REVIEW }
-  actor-contract.yaml#guardian_daily_bytes: { type: int, min: 1, max: 5000000, owner: GUARDIAN }
+  worker-fleet.yaml#batch.body_server_room_mb: { type: int, min: 1, max: 1048576, owner: OP, reach: headquarters}
+  worker-fleet.yaml#batch.body_server_tasks_max: { type: int, min: 1, max: 1048576, owner: OP, reach: headquarters}
+  worker-fleet.yaml#residence.seats: { type: int, min: 0, max: 32, owner: OP, reach: headquarters}
+  worker-fleet.yaml#residence.max_rss_mb: { type: int, min: 512, max: 32768, owner: OP, reach: headquarters}
+  worker-fleet.yaml#residence.max_goals: { type: int, min: 1, max: 10000, owner: OP, reach: headquarters}
+  worker-fleet.yaml#residence.hands: { type: int, min: 1, max: 16, owner: OP, reach: headquarters}
+  capsule-isolation.yaml#scheduler.heavy_share: { type: number, min: 0, max: 1, owner: OP, reach: headquarters}
+  capsule-isolation.yaml#scheduler.min_samples: { type: int, min: 1, max: 10000, owner: OP, reach: headquarters}
+  capsule-isolation.yaml#scheduler.raise_rate: { type: number, min: 0, max: 1, owner: OP, reach: headquarters}
+  capsule-isolation.yaml#scheduler.lower_rate: { type: number, min: 0, max: 1, owner: OP, reach: headquarters}
+  guardian-idle-capacity.yaml#queued_while_room_min: { type: number, min: 0, max: 1440, owner: GUARDIAN, reach: headquarters}
+  guardian-idle-capacity.yaml#local_load_spread: { type: number, min: 0, max: 100, owner: GUARDIAN, reach: headquarters}
+  guardian-idle-capacity.yaml#max_age_min: { type: number, min: 1, max: 60, owner: GUARDIAN, reach: headquarters}
+  guardian-idle-capacity.yaml#body_room_max_age_min: { type: number, min: 5, max: 60, owner: GUARDIAN, reach: headquarters}
+  guardian-idle-capacity.yaml#retry_min: { type: number, min: 1, max: 60, owner: GUARDIAN, reach: headquarters}
+  guardian-idle-capacity.yaml#repeat_max: { type: number, min: 2, max: 2, owner: GUARDIAN, reach: headquarters}
+  guardian-idle-capacity.yaml#idle_ratio: { type: number, min: 0, max: 1, owner: GUARDIAN, reach: headquarters}
+  guardian-idle-capacity.yaml#overloaded_ratio: { type: number, min: 1, max: 10, owner: GUARDIAN, reach: headquarters}
+  guardian-idle-capacity.yaml#placement_penalty: { type: number, min: 0, max: 100, owner: GUARDIAN, reach: headquarters}
+  release-win-sign-lease.yaml#setup_timeout_ms: { type: int, min: 60000, max: 5400000, owner: GUARDIAN, reach: headquarters}   # max = the lease ttl (90m)
+  subagent-timeout.yaml#profiles.*.*.idle_ms: { type: int, min: 1000, max: 86400000, owner: OP, reach: headquarters}
+  subagent-timeout.yaml#profiles.*.*.wall_ms: { type: int, min: 1000, max: 86400000, owner: OP, reach: headquarters}
+  capsule-snapshot-pool.yaml#disk_budget_bytes: { type: int, min: 0, max: 1099511627776, owner: OP, reach: body}
+  capsule-snapshot-pool.yaml#build_reserve_bytes: { type: int, min: 0, max: 1099511627776, owner: OP, reach: body}
+  capsule-snapshot-pool.yaml#ttl_ms: { type: int, min: 1, max: 2592000000, owner: OP, reach: body}
+  capsule-snapshot-pool.yaml#lock_wait_ms: { type: int, min: 1, max: 900000, owner: OP, reach: body}
+  capsule-snapshot-pool.yaml#lock_poll_ms: { type: int, min: 1, max: 1000, owner: OP, reach: body}
+  capsule-isolation.yaml#capsule.isolation.max_subagent_level: { type: int, min: 0, max: 3, owner: OP, reach: headquarters}
+  capsule-isolation.yaml#capsule.isolation.long_minutes: { type: int, min: 1, max: 30, owner: OP, reach: headquarters}
+  capsule-isolation.yaml#capsule.isolation.floor.verb.watch: { type: int, min: 0, max: 4, owner: OP, reach: headquarters}
+  capsule-isolation.yaml#capsule.isolation.floor.verb.decide: { type: int, min: 0, max: 4, owner: OP, reach: headquarters}
+  capsule-isolation.yaml#capsule.isolation.floor.verb.remember: { type: int, min: 0, max: 4, owner: OP, reach: headquarters}
+  capsule-isolation.yaml#capsule.isolation.floor.verb.research: { type: int, min: 0, max: 4, owner: OP, reach: headquarters}
+  capsule-isolation.yaml#capsule.isolation.floor.verb.verify: { type: int, min: 1, max: 4, owner: OP, reach: headquarters}
+  capsule-isolation.yaml#capsule.isolation.floor.verb.make: { type: int, min: 2, max: 4, owner: OP, reach: headquarters}
+  capsule-isolation.yaml#capsule.isolation.floor.verb.execute: { type: int, min: 4, max: 4, owner: OP, reach: headquarters}
+  capsule-isolation.yaml#capsule.isolation.floor.path.repo: { type: int, min: 1, max: 4, owner: OP, reach: headquarters}
+  capsule-isolation.yaml#capsule.isolation.floor.path.src: { type: int, min: 3, max: 4, owner: OP, reach: headquarters}
+  capsule-isolation.yaml#capsule.isolation.floor.path.host: { type: int, min: 4, max: 4, owner: OP, reach: headquarters}
+  capsule-isolation.yaml#capsule.isolation.floor.path.env: { type: int, min: 4, max: 4, owner: OP, reach: headquarters}
+  capsule-isolation.yaml#capsule.isolation.floor.risk.security4: { type: int, min: 4, max: 4, owner: OP, reach: headquarters}
+  capsule-isolation.yaml#capsule.isolation.floor.risk.host-env: { type: int, min: 4, max: 4, owner: OP, reach: headquarters}
+  capsule-isolation.yaml#capsule.isolation.floor.risk.long: { type: int, min: 4, max: 4, owner: OP, reach: headquarters}
+  capsule-isolation.yaml#capsule.isolation.floor.risk.none: { type: int, min: 0, max: 4, owner: OP, reach: headquarters}
+  capsule-isolation.yaml#capsule.isolation.floor.kind.doc: { type: int, min: 0, max: 4, owner: OP, reach: headquarters}
+  capsule-isolation.yaml#capsule.isolation.floor.kind.code: { type: int, min: 3, max: 4, owner: OP, reach: headquarters}
+  capsule-isolation.yaml#capsule.isolation.floor.size.small: { type: int, min: 0, max: 4, owner: OP, reach: headquarters}
+  capsule-isolation.yaml#capsule.isolation.floor.size.large: { type: int, min: 4, max: 4, owner: OP, reach: headquarters}
+  subagent-relay.yaml#context_pct: { type: number, min: 1, max: 100, owner: OP, reach: body}
+  subagent-relay.yaml#compactions: { type: int, min: 1, max: 100, owner: OP, reach: body}
+  subagent-relay.yaml#tool_errors: { type: int, min: 1, max: 100, owner: OP, reach: body}
+  subagent-relay.yaml#quality_drift: { type: int, min: 1, max: 100, owner: OP, reach: body}
+  subagent-relay.yaml#quota_used_pct: { type: number, min: 1, max: 100, owner: OP, reach: body}
+  subagent-relay.yaml#memory_growth_mb: { type: number, min: 1, max: 65536, owner: OP, reach: body}
+  subagent-relay.yaml#wall_budget_pct: { type: number, min: 1, max: 100, owner: OP, reach: body}
+  subagent-relay.yaml#host_load: { type: number, min: 0.1, max: 100, owner: OP, reach: body}
+  subagent-relay.yaml#max_legs: { type: int, min: 1, max: 20, owner: OP, reach: body}
+  subagent-relay.yaml#live: { type: int, min: 0, max: 1, owner: OP, reach: body}
+  subagent-relay.yaml#stop_wait_sec: { type: int, min: 5, max: 600, owner: OP, reach: body}
+  body-wrap.yaml#live: { type: int, min: 0, max: 1, owner: OP, reach: headquarters}
+  body-wrap.yaml#only_goal: { type: string, owner: OP, reach: headquarters}
+  body-wrap.yaml#next_at_once: { type: int, min: 1, max: 40, owner: OP, reach: headquarters}
+  goal-to-main.yaml#runs_at_once: { type: int, min: 0, max: 50, owner: OP, reach: headquarters}
+  multimodal-perception.yaml#monthly_cap_usd: { type: money, currency: USD, min: 0, max: 500, owner: GUARDIAN, reach: headquarters}
+  judging.yaml#pr_facts_cache.inactive_refresh_ticks: { type: int, min: 1, max: 1000, owner: REVIEW-LOOP, reach: headquarters}
+  judging.yaml#pr_facts_cache.local_batch_sec: { type: int, min: 1, max: 300, owner: REVIEW-LOOP, reach: headquarters}
+  judging.yaml#pr_facts_cache.local_rest_max: { type: int, min: 1, max: 200, owner: REVIEW-LOOP, reach: headquarters}
+  judging.yaml#pr_facts_cache.local_total_sec: { type: int, min: 1, max: 3600, owner: REVIEW-LOOP, reach: headquarters}
+  judging.yaml#postland_review.open_max: { type: int, min: 1, max: 200, owner: REVIEW-LOOP, reach: headquarters}
+  judging.yaml#postland_review.per_tick: { type: int, min: 1, max: 50, owner: REVIEW-LOOP, reach: headquarters}
+  loop-tick-budget.yaml#agents.review-loop.start_min_per_tick: { type: int, min: 1, max: 16, owner: REVIEW-LOOP, reach: headquarters}   # 16 = review_tick_actions.max
+  loop-tick-budget.yaml#agents.review-loop.budget_sec: { type: int, min: 60, max: 600, owner: REVIEW-LOOP, reach: headquarters}
+  pregate-light.yaml#landed_batch.trips_at_once: { type: int, min: 0, max: 16, owner: REVIEW, reach: headquarters}
+  land-gh-reads.yaml#judge_batch_size: { type: int, min: 1, max: 100, owner: REVIEW, reach: headquarters}
+  actor-contract.yaml#guardian_daily_bytes: { type: int, min: 1, max: 5000000, owner: GUARDIAN, reach: headquarters}
   release-cadence.yaml#primary.land_by_before_cut_minutes: { type: int, min: 1, max: 1440, owner: OP, reach: headquarters }
   release-cadence.yaml#primary.cut_commit_max_age_minutes: { type: int, min: 30, max: 1440, owner: OP, reach: headquarters }
   release-cadence.yaml#primary.cut_look_ahead_minutes: { type: int, min: 1, max: 1440, owner: OP, reach: headquarters }
   release-cadence.yaml#primary.missing_schedule_p0_before_cut_minutes: { type: int, min: 1, max: 1440, owner: OP, reach: headquarters }
   release-cadence.yaml#primary.no_run_grace_minutes: { type: int, min: 0, max: 60, owner: OP, reach: headquarters }
   land-train.yaml#intake.release_must_land: { type: string, owner: OP, reach: headquarters }
-  security-review.yaml#post_land_review.max_per_window: { type: int, min: 0, max: 200, owner: TC }
-  run-doctor-observe.yaml#ledger_tail_bytes: { type: int, min: 1024, max: 8388608, owner: RUN-DOCTOR }
-  flow-council.yaml#lever_check_min: { type: int, min: 1, max: 1440, owner: TC }
-  council-acts.yaml#execute: { type: bool, owner: OP, on_needs_ceo: true }
-  flow-council.yaml#idle_paid_min: { type: int, min: 1, max: 1440, owner: TC }
-  heal-gap-loop.yaml#recipes.*.eta_min: { type: int, min: 1, max: 240, owner: HEAL }
-  fixed-judge.yaml#idle_min: { type: int, min: 1, max: 240, owner: GUARDIAN }
-  warm-pool-keeper.yaml#interval_min: { type: int, min: 1, max: 5, owner: GUARDIAN }
-  warm-pool-keeper.yaml#enabled: { type: bool, owner: GUARDIAN }
-  warm-pool-keeper.yaml#lend.warm: { type: int, min: 0, max: 2, owner: GUARDIAN }
-  warm-pool-keeper.yaml#lend.stale_hours: { type: number, min: 0, max: 72, owner: GUARDIAN }
-  warm-pool-keeper.yaml#lend.idle_min: { type: int, min: 1, max: 60, owner: GUARDIAN }
-  warm-pool-keeper.yaml#lend.start_min: { type: int, min: 5, max: 60, owner: GUARDIAN }
-  warm-pool-keeper.yaml#lend.alert_min: { type: int, min: 10, max: 720, owner: GUARDIAN }
-  warm-pool-keeper.yaml#lend.step_timeout_s: { type: int, min: 30, max: 600, owner: GUARDIAN }
-  compiled-cli.yaml#enabled: { type: bool, owner: OP }
+  security-review.yaml#post_land_review.max_per_window: { type: int, min: 0, max: 200, owner: TC, reach: headquarters}
+  run-doctor-observe.yaml#ledger_tail_bytes: { type: int, min: 1024, max: 8388608, owner: RUN-DOCTOR, reach: headquarters}
+  flow-council.yaml#lever_check_min: { type: int, min: 1, max: 1440, owner: TC, reach: headquarters}
+  council-acts.yaml#execute: { type: bool, owner: OP, on_needs_ceo: true, reach: headquarters}
+  flow-council.yaml#idle_paid_min: { type: int, min: 1, max: 1440, owner: TC, reach: headquarters}
+  heal-gap-loop.yaml#recipes.*.eta_min: { type: int, min: 1, max: 240, owner: HEAL, reach: headquarters}
+  fixed-judge.yaml#idle_min: { type: int, min: 1, max: 240, owner: GUARDIAN, reach: headquarters}
+  warm-pool-keeper.yaml#interval_min: { type: int, min: 1, max: 5, owner: GUARDIAN, reach: headquarters}
+  warm-pool-keeper.yaml#enabled: { type: bool, owner: GUARDIAN, reach: headquarters}
+  compiled-cli.yaml#enabled: { type: bool, owner: OP, reach: headquarters}
   mission-push-scope.yaml#enabled: { type: bool, owner: OP, reach: launch }   # owner-approved wording, 12-22 14:15
-  warm-pool-keeper.yaml#bundles.*.normal: { type: int, min: 0, max: 8, owner: GUARDIAN }
-  warm-pool-keeper.yaml#bundles.*.peak: { type: int, min: 0, max: 8, owner: GUARDIAN }
-  warm-pool-keeper.yaml#bundles.*.max: { type: int, min: 0, max: 8, owner: GUARDIAN }
-  warm-pool-keeper.yaml#bundles.*.lead_min: { type: int, min: 0, max: 240, owner: GUARDIAN }
-  warm-pool-keeper.yaml#bundles.*.tail_min: { type: int, min: 0, max: 240, owner: GUARDIAN }
-  warm-pool-keeper.yaml#bundles.*.idle_min: { type: int, min: 0, max: 240, owner: GUARDIAN }
-  warm-pool-keeper.yaml#bundles.*.wait_min: { type: int, min: 0, max: 240, owner: GUARDIAN }
-  warm-pool-keeper.yaml#idle_share: { type: number, min: 0, max: 0.20, owner: GUARDIAN }
-  spot-checkpoint.yaml#hq.mission_copy.every_min: { type: int, min: 0, max: 60, owner: GUARDIAN }
-  spot-checkpoint.yaml#hq.mission_copy.restart: { type: int, min: 0, max: 1000, owner: GUARDIAN }
-  spot-checkpoint.yaml#capsule.interruption.poll_s: { type: int, min: 1, max: 2, owner: GUARDIAN }
-  roster-depth.yaml#placeable_roster_depth: { type: int, min: 1, max: 1000, owner: TC }
-  roster-depth.yaml#roster_total: { type: int, min: 1, max: 5000, owner: TC }
-  roster-depth.yaml#main: { type: int, min: 1, max: 5000, owner: TC }
-  roster-depth.yaml#reserve: { type: int, min: 0, max: 5000, owner: TC }
-  roster-depth.yaml#must: { type: int, min: 0, max: 5000, owner: TC }
-  roster-depth.yaml#basics_per_feature: { type: int, min: 0, max: 100, owner: TC }
-  roster-depth.yaml#time_below_floor_min: { type: int, min: 0, max: 1440, owner: TC }
-  roster-depth.yaml#watch_low_min: { type: int, min: 1, max: 1440, owner: TC }
-  roster-depth.yaml#watch_idle_min: { type: int, min: 1, max: 1440, owner: TC }
-  roster-depth.yaml#author_max: { type: int, min: 1, max: 40, owner: TC }
-  roster-depth.yaml#plan_docs: { type: string, owner: TC }
-  throughput-targets.yaml#targets.lands_per_hour: { type: int, min: 1, max: 1000, owner: OP }
-  review-reject-repair-owner.yaml#per_tick_max: { type: int, min: 1, max: 4, owner: OP }   # 4: about 12 repairs at once, more cores than the three servers have
+  warm-pool-keeper.yaml#bundles.*.normal: { type: int, min: 0, max: 8, owner: GUARDIAN, reach: headquarters}
+  warm-pool-keeper.yaml#bundles.*.peak: { type: int, min: 0, max: 8, owner: GUARDIAN, reach: headquarters}
+  warm-pool-keeper.yaml#bundles.*.max: { type: int, min: 0, max: 8, owner: GUARDIAN, reach: headquarters}
+  warm-pool-keeper.yaml#bundles.*.lead_min: { type: int, min: 0, max: 240, owner: GUARDIAN, reach: headquarters}
+  warm-pool-keeper.yaml#bundles.*.tail_min: { type: int, min: 0, max: 240, owner: GUARDIAN, reach: headquarters}
+  warm-pool-keeper.yaml#bundles.*.idle_min: { type: int, min: 0, max: 240, owner: GUARDIAN, reach: headquarters}
+  warm-pool-keeper.yaml#bundles.*.wait_min: { type: int, min: 0, max: 240, owner: GUARDIAN, reach: headquarters}
+  warm-pool-keeper.yaml#idle_share: { type: number, min: 0, max: 0.20, owner: GUARDIAN, reach: headquarters}
+  spot-checkpoint.yaml#hq.mission_copy.every_min: { type: int, min: 0, max: 60, owner: GUARDIAN, reach: headquarters}
+  spot-checkpoint.yaml#hq.mission_copy.restart: { type: int, min: 0, max: 1000, owner: GUARDIAN, reach: headquarters}
+  spot-checkpoint.yaml#capsule.interruption.poll_s: { type: int, min: 1, max: 2, owner: GUARDIAN, reach: headquarters}
+  roster-depth.yaml#placeable_roster_depth: { type: int, min: 1, max: 1000, owner: TC, reach: headquarters}
+  roster-depth.yaml#roster_total: { type: int, min: 1, max: 5000, owner: TC, reach: headquarters}
+  roster-depth.yaml#main: { type: int, min: 1, max: 5000, owner: TC, reach: headquarters}
+  roster-depth.yaml#reserve: { type: int, min: 0, max: 5000, owner: TC, reach: headquarters}
+  roster-depth.yaml#must: { type: int, min: 0, max: 5000, owner: TC, reach: headquarters}
+  roster-depth.yaml#basics_per_feature: { type: int, min: 0, max: 100, owner: TC, reach: headquarters}
+  roster-depth.yaml#time_below_floor_min: { type: int, min: 0, max: 1440, owner: TC, reach: headquarters}
+  roster-depth.yaml#watch_low_min: { type: int, min: 1, max: 1440, owner: TC, reach: headquarters}
+  roster-depth.yaml#watch_idle_min: { type: int, min: 1, max: 1440, owner: TC, reach: headquarters}
+  roster-depth.yaml#author_max: { type: int, min: 1, max: 40, owner: TC, reach: headquarters}
+  roster-depth.yaml#plan_docs: { type: string, owner: TC, reach: headquarters}
+  throughput-targets.yaml#targets.lands_per_hour: { type: int, min: 1, max: 1000, owner: OP, reach: headquarters}
+  review-reject-repair-owner.yaml#per_tick_max: { type: int, min: 1, max: 4, owner: OP, reach: headquarters}   # 4: about 12 repairs at once, more cores than the three servers have
   director-catch.yaml#train_wake_min: { type: int, min: 5, max: 1440, owner: FED-AUDITOR, reach: headquarters }
   director-catch.yaml#open_prs_decrease_per_h: { type: int, min: 0, max: 10000, owner: RECOVERY, reach: headquarters }
   director-catch.yaml#idle_2h_prs: { type: int, min: 0, max: 10000, owner: RECOVERY, reach: headquarters }
@@ -203,24 +208,24 @@ keys:
   director-catch.yaml#tail_bytes: { type: int, min: 1, max: 33554432, owner: FED-AUDITOR, reach: headquarters }
   director-catch.yaml#mute_min: { type: int, min: 3, max: 240, owner: FED-AUDITOR, reach: headquarters }
   director-catch.yaml#door_ms: { type: int, min: 1, max: 30000, owner: FED-AUDITOR, reach: headquarters }
-  land-overlap.yaml#type_roots_min: { type: int, min: 1, max: 100, owner: TRAIN-MANAGER }
-  host-room.yaml#classes.*.act_gb: { type: number, min: 5, max: 2000, owner: GUARDIAN }
-  host-room.yaml#classes.*.less_gb: { type: number, min: 5, max: 2000, owner: GUARDIAN }
-  host-room.yaml#classes.*.stop_gb: { type: number, min: 5, max: 2000, owner: GUARDIAN }
-  host-room.yaml#clean: { type: int, min: 0, max: 1, owner: GUARDIAN }   # 1 = finished folders are removed on short hosts
-  host-room.yaml#clean_host: { type: string, owner: GUARDIAN }   # the one short host whose finished folders are removed while clean is 0
-  host-room.yaml#test_folders_host: { type: string, owner: GUARDIAN }   # where folders left by finished tests are removed: one host, or * for every cloud server that stays
-  host-room.yaml#test_folders_every_min: { type: int, min: 30, max: 1440, owner: GUARDIAN }
-  host-room.yaml#swap.act_ratio: { type: number, min: 0.05, max: 4, owner: GUARDIAN }
-  host-room.yaml#swap.less_free_gb: { type: number, min: 1, max: 256, owner: GUARDIAN }
-  guardian-host-sanity.yaml#mirror_seed_timeout_ms: { type: int, min: 1000, max: 900000, owner: HEAL }
-  guardian-host-sanity.yaml#budget_ms: { type: int, min: 1000, max: 400000, owner: HEAL }
-  guardian-host-sanity.yaml#interval_min: { type: int, min: 1, max: 1440, owner: GUARDIAN }
-  guardian-host-sanity.yaml#idle_min: { type: int, min: 1, max: 1440, owner: HEAL }
-  guardian-host-sanity.yaml#watch_min: { type: int, min: 1, max: 1440, owner: HEAL }
-  guardian-host-sanity.yaml#pinned_hours: { type: int, min: 1, max: 168, owner: HEAL }
-  guardian-host-sanity.yaml#pinned_cpu: { type: int, min: 90, max: 100, owner: HEAL }
-  host-availability.yaml#availability.facts_no_write_min: { type: int, min: 1, max: 1440, owner: GUARDIAN }
+  land-overlap.yaml#type_roots_min: { type: int, min: 1, max: 100, owner: TRAIN-MANAGER, reach: headquarters}
+  host-room.yaml#classes.*.act_gb: { type: number, min: 5, max: 2000, owner: GUARDIAN, reach: headquarters}
+  host-room.yaml#classes.*.less_gb: { type: number, min: 5, max: 2000, owner: GUARDIAN, reach: headquarters}
+  host-room.yaml#classes.*.stop_gb: { type: number, min: 5, max: 2000, owner: GUARDIAN, reach: headquarters}
+  host-room.yaml#clean: { type: int, min: 0, max: 1, owner: GUARDIAN, reach: headquarters}   # 1 = finished folders are removed on short hosts
+  host-room.yaml#clean_host: { type: string, owner: GUARDIAN, reach: headquarters}   # the one short host whose finished folders are removed while clean is 0
+  host-room.yaml#test_folders_host: { type: string, owner: GUARDIAN, reach: headquarters}   # where folders left by finished tests are removed: names with commas, or * for every rented server (never a machine of our own)
+  host-room.yaml#test_folders_every_min: { type: int, min: 30, max: 1440, owner: GUARDIAN, reach: headquarters}
+  host-room.yaml#swap.act_ratio: { type: number, min: 0.05, max: 4, owner: GUARDIAN, reach: headquarters}
+  host-room.yaml#swap.less_free_gb: { type: number, min: 1, max: 256, owner: GUARDIAN, reach: headquarters}
+  guardian-host-sanity.yaml#mirror_seed_timeout_ms: { type: int, min: 1000, max: 900000, owner: HEAL, reach: headquarters}
+  guardian-host-sanity.yaml#budget_ms: { type: int, min: 1000, max: 400000, owner: HEAL, reach: headquarters}
+  guardian-host-sanity.yaml#interval_min: { type: int, min: 1, max: 1440, owner: GUARDIAN, reach: headquarters}
+  guardian-host-sanity.yaml#idle_min: { type: int, min: 1, max: 1440, owner: HEAL, reach: headquarters}
+  guardian-host-sanity.yaml#watch_min: { type: int, min: 1, max: 1440, owner: HEAL, reach: headquarters}
+  guardian-host-sanity.yaml#pinned_hours: { type: int, min: 1, max: 168, owner: HEAL, reach: headquarters}
+  guardian-host-sanity.yaml#pinned_cpu: { type: int, min: 90, max: 100, owner: HEAL, reach: headquarters}
+  host-availability.yaml#availability.facts_no_write_min: { type: int, min: 1, max: 1440, owner: GUARDIAN, reach: headquarters}
   pr-aging.yaml#triage.check_ceiling: { type: int, min: 0, max: 1000, owner: RUN-DOCTOR, reach: headquarters }
   pr-aging.yaml#triage.repair_per_run: { type: int, min: 0, max: 1000, owner: RUN-DOCTOR, reach: headquarters }
   pr-aging.yaml#triage.same_failure_max: { type: int, min: 1, max: 1000, owner: RUN-DOCTOR, reach: headquarters }
@@ -229,104 +234,95 @@ keys:
   pr-aging.yaml#triage.on_main_closes_max: { type: int, min: 0, max: 100000, owner: RECOVERY, reach: headquarters }
   pr-aging.yaml#triage.cleanup_stale_hours: { type: int, min: 1, max: 720, owner: RECOVERY, reach: headquarters }
   pr-aging.yaml#triage.room_max_age_min: { type: int, min: 1, max: 120, owner: RUN-DOCTOR, reach: headquarters }
-  serve-upgrade-watch.yaml#receipt_rows: { type: int, min: 100, max: 100000, owner: TRAIN-MANAGER }
-  serve-upgrade-watch.yaml#drain_warn_sec: { type: int, min: 1, max: 1500, owner: TRAIN-MANAGER }
-  rail-watch.yaml#rollback.timeout_backoff_min: { type: int, min: 1, max: 1440, owner: RELEASE-ROCKET }
-  rail-watch.yaml#rollback.smoke_timeout_ms: { type: int, min: 1000, max: 300000, owner: RELEASE-ROCKET }
-  rail-watch.yaml#rollback.open_max_min: { type: int, min: 60, max: 1440, owner: RELEASE-ROCKET }
-  rail-watch.yaml#rollback.auto: { type: int, min: 0, max: 1, owner: RELEASE-ROCKET }
-  rail-watch.yaml#scheduled_runs_on_previous: { type: int, min: 0, max: 1, owner: RELEASE-ROCKET }
-  rail-watch.yaml#rollback.scheduled_tools: { type: int, min: 0, max: 1, owner: RELEASE-ROCKET }
-  rail-install.yaml#leave_out: { type: string, owner: RELEASE-ROCKET }
-  rail-install.yaml#held_disk_free_gb: { type: int, min: 5, max: 500, owner: RELEASE-ROCKET }
-  server-bun.yaml#version: { type: string, owner: RELEASE-ROCKET }
-  server-bun.yaml#check: { type: string, owner: RELEASE-ROCKET }
-  rail-install.yaml#source_wait_seconds: { type: int, min: 0, max: 600, owner: RELEASE-ROCKET }
-  rail-install.yaml#short_disk_min_free_gb: { type: number, min: 2, max: 100, owner: RELEASE-ROCKET }
-  rail-install.yaml#box.max_processes: { type: int, min: 32, max: 1024, owner: RELEASE-ROCKET }
-  rail-install.yaml#box.memory_percent: { type: int, min: 10, max: 90, owner: RELEASE-ROCKET }
-  rail-install.yaml#old_versions.keep_hours: { type: int, min: 1, max: 720, owner: RELEASE-ROCKET }
-  rail-install.yaml#old_versions.per_install: { type: int, min: 0, max: 50, owner: RELEASE-ROCKET }
-  rail-on-landing.yaml#spacing_min: { type: int, min: 1, max: 1440, owner: RELEASE-ROCKET }
-  rail-on-landing.yaml#load5_max: { type: number, min: 0, max: 10000, owner: RELEASE-ROCKET }
-  rail-on-landing.yaml#load_wait_max_min: { type: int, min: 0, max: 40, owner: RELEASE-ROCKET }
-  rail-on-landing.yaml#council.release_after_min: { type: int, min: 1, max: 1440, owner: RELEASE-ROCKET }
-  failure-inbox.yaml#intake_window_ms: { type: int, min: 1000, max: 3600000, owner: RUN-DOCTOR }
-  failure-inbox.yaml#fold_window_ms: { type: int, min: 1000, max: 86400000, owner: RUN-DOCTOR }
-  failure-inbox.yaml#submitter_cap: { type: int, min: 1, max: 100, owner: RUN-DOCTOR }
-  failure-inbox.yaml#kind_cap: { type: int, min: 1, max: 100, owner: RUN-DOCTOR }
-  failure-inbox.yaml#batch_cap: { type: int, min: 1, max: 25, owner: RUN-DOCTOR }
-  heal-loop.yaml#intake_max: { type: int, min: 1, max: 64, owner: GUARDIAN }
-  failure-inbox.yaml#escalation_after_min: { type: int, min: 1, max: 60, owner: RUN-DOCTOR }
-  failure-inbox.yaml#helpers: { type: int, min: 1, max: 16, owner: RUN-DOCTOR }
-  failure-inbox.yaml#repeat_structural_min: { type: int, min: 2, max: 20, owner: RUN-DOCTOR }
-  failure-inbox.yaml#sweep_budget_sec: { type: int, min: 1, max: 60, owner: TRAIN-MANAGER }
-  failure-inbox.yaml#sweep_max_rows: { type: int, min: 1, max: 100, owner: TRAIN-MANAGER }
-  failure-inbox.yaml#sweep_goals_max: { type: int, min: 0, max: 100, owner: RUN-DOCTOR }
-  failure-inbox.yaml#sweep_goals_per_hour: { type: int, min: 0, max: 1000, owner: RUN-DOCTOR }
-  failure-inbox.yaml#goal_queue_max: { type: int, min: 1, max: 500, owner: RUN-DOCTOR }
-  failure-inbox.yaml#failure_quick_min: { type: int, min: 1, max: 15, owner: RUN-DOCTOR }
-  failure-inbox.yaml#failure_structural_min: { type: int, min: 1, max: 30, owner: RUN-DOCTOR }
-  failure-inbox.yaml#failure_route_p50_min: { type: int, min: 1, max: 5, owner: RUN-DOCTOR }
-  failure-inbox.yaml#failure_close_p50_min: { type: int, min: 1, max: 60, owner: RUN-DOCTOR }
-  failure-inbox.yaml#failure_open_over_4h: { type: int, min: 0, max: 0, owner: RUN-DOCTOR }
-  failure-inbox.yaml#failure_duplicate_merge_rate: { type: number, min: 0, max: 1, owner: RUN-DOCTOR }
-  main-red.yaml#main_red_detect_to_repair_pr_min: { type: int, min: 1, max: 1440, owner: TRAIN-MANAGER }
-  main-red.yaml#known_failing_tests_on_main: { type: int, min: 0, max: 0, owner: TRAIN-MANAGER }
-  main-red.yaml#main_red_to_green_min: { type: int, min: 1, max: 1440, owner: TRAIN-MANAGER }
-  main-red.yaml#main_red_minutes_per_day: { type: int, min: 1, max: 1440, owner: TRAIN-MANAGER }
-  main-red.yaml#main_red_auto_repair_ratio: { type: int, min: 1, max: 1, owner: TRAIN-MANAGER }
-  main-red.yaml#train_slowdown_during_main_red: { type: int, min: 0, max: 0, owner: TRAIN-MANAGER }
-  clear-sweep.yaml#period_hours: { type: int, min: 1, max: 4, owner: TRAIN-MANAGER }
-  clear-sweep.yaml#check_minutes: { type: int, min: 1, max: 60, owner: TRAIN-MANAGER }
-  clear-sweep.yaml#late_grace_minutes: { type: int, min: 1, max: 60, owner: TRAIN-MANAGER }
-  clear-sweep.yaml#suite_pieces: { type: int, min: 1, max: 200, owner: TRAIN-MANAGER }
-  clear-sweep.yaml#worlds_pieces: { type: int, min: 1, max: 100, owner: TRAIN-MANAGER }
-  clear-sweep.yaml#parallel: { type: int, min: 1, max: 64, owner: TRAIN-MANAGER }
-  clear-sweep.yaml#per_host: { type: int, min: 1, max: 16, owner: TRAIN-MANAGER }
-  clear-sweep.yaml#piece_tries: { type: int, min: 1, max: 10, owner: TRAIN-MANAGER }
-  clear-sweep.yaml#keep_days: { type: int, min: 1, max: 30, owner: TRAIN-MANAGER }
-  main-red.yaml#open_repair_cap: { type: int, min: 1, max: 100, owner: TRAIN-MANAGER, wider: up }
-  main-red.yaml#open_repairs_keep_min: { type: int, min: 10, max: 1440, owner: TRAIN-MANAGER }
-  main-red.yaml#known_goals_per_tick: { type: int, min: 1, max: 200, owner: TRAIN-MANAGER, wider: up }
-  main-red.yaml#running_max: { type: int, min: 1, max: 40, owner: TRAIN-MANAGER, wider: up }
-  train-manager-act.yaml#ledger_tail_bytes: { type: int, min: 1024, max: 8388608, owner: TRAIN-MANAGER }
-  train-manager-act.yaml#period_min: { type: int, min: 1, max: 60, owner: TRAIN-MANAGER }
-  train-manager-act.yaml#top_n: { type: int, min: 1, max: 5, owner: TRAIN-MANAGER }
-  train-manager-act.yaml#door_timeout_sec: { type: int, min: 1, max: 300, owner: TRAIN-MANAGER }
-  train-manager-act.yaml#per_tick: { type: int, min: 1, max: 5, owner: TRAIN-MANAGER }
-  train-manager-act.yaml#spike_ratio: { type: number, min: 1, max: 10, owner: TRAIN-MANAGER }
-  train-manager-act.yaml#spike_min: { type: int, min: 1, max: 1000, owner: TRAIN-MANAGER }
-  main-red.yaml#period_min: { type: int, min: 2, max: 10, owner: TRAIN-MANAGER }
-  main-red.yaml#check_limit_min: { type: int, min: 1, max: 60, owner: TRAIN-MANAGER }
-  main-red.yaml#web_build_min: { type: int, min: 10, max: 720, owner: TRAIN-MANAGER }
-  main-red.yaml#types_min: { type: int, min: 5, max: 720, owner: TRAIN-MANAGER }
-  main-red.yaml#types_free_gb: { type: int, min: 8, max: 128, owner: TRAIN-MANAGER }
-  main-red.yaml#types_bundle_files: { type: int, min: 1, max: 100, owner: TRAIN-MANAGER }
-  main-red.yaml#types_bundles_max: { type: int, min: 1, max: 50, owner: TRAIN-MANAGER }
-  main-red.yaml#poll_sec: { type: int, min: 1, max: 60, owner: TRAIN-MANAGER }
-  main-red.yaml#reserved_gates: { type: int, min: 1, max: 16, owner: TRAIN-MANAGER }
-  main-red.yaml#status_max_age_min: { type: int, min: 1, max: 60, owner: TRAIN-MANAGER }
-  main-red.yaml#result_overdue_min: { type: int, min: 5, max: 120, owner: TRAIN-MANAGER }
-  hand-triage.yaml#heal_success_ratio_min: { type: number, min: 0, max: 1, owner: RUN-DOCTOR }
-  hand-triage.yaml#stuck_hand_reap_minutes: { type: int, min: 1, max: 1440, owner: RUN-DOCTOR }
-  hand-triage.yaml#stuck_hands_open_max: { type: int, min: 0, max: 1440, owner: RUN-DOCTOR }
-  hand-triage.yaml#backoff_min: { type: int, min: 1, max: 1440, owner: RUN-DOCTOR }
-  hand-triage.yaml#peer_min: { type: int, min: 1, max: 1440, owner: RUN-DOCTOR }
-  hand-triage.yaml#period_min: { type: int, min: 1, max: 1440, owner: RUN-DOCTOR }
-  stage-capacity.yaml#board.room_load_limit: { type: number, min: 0.1, max: 1, owner: TC }
-  stage-capacity.yaml#board.rail_installs_per_hour: { type: int, min: 1, max: 60, owner: RELEASE-ROCKET }
+  serve-upgrade-watch.yaml#receipt_rows: { type: int, min: 100, max: 100000, owner: TRAIN-MANAGER, reach: headquarters}
+  serve-upgrade-watch.yaml#drain_warn_sec: { type: int, min: 1, max: 1500, owner: TRAIN-MANAGER, reach: headquarters}
+  rail-watch.yaml#rollback.timeout_backoff_min: { type: int, min: 1, max: 1440, owner: RELEASE-ROCKET, reach: headquarters}
+  rail-watch.yaml#rollback.smoke_timeout_ms: { type: int, min: 1000, max: 300000, owner: RELEASE-ROCKET, reach: headquarters}
+  rail-watch.yaml#rollback.open_max_min: { type: int, min: 60, max: 1440, owner: RELEASE-ROCKET, reach: headquarters}
+  rail-watch.yaml#rollback.auto: { type: int, min: 0, max: 1, owner: RELEASE-ROCKET, reach: headquarters}
+  rail-watch.yaml#scheduled_runs_on_previous: { type: int, min: 0, max: 1, owner: RELEASE-ROCKET, reach: headquarters}
+  rail-watch.yaml#rollback.scheduled_tools: { type: int, min: 0, max: 1, owner: RELEASE-ROCKET, reach: headquarters}
+  rail-install.yaml#leave_out: { type: string, owner: RELEASE-ROCKET, reach: headquarters}
+  rail-install.yaml#held_disk_free_gb: { type: int, min: 5, max: 500, owner: RELEASE-ROCKET, reach: headquarters}
+  server-bun.yaml#version: { type: string, owner: RELEASE-ROCKET, reach: headquarters}
+  server-bun.yaml#check: { type: string, owner: RELEASE-ROCKET, reach: headquarters}
+  rail-install.yaml#source_wait_seconds: { type: int, min: 0, max: 600, owner: RELEASE-ROCKET, reach: headquarters}
+  rail-install.yaml#short_disk_min_free_gb: { type: number, min: 2, max: 100, owner: RELEASE-ROCKET, reach: headquarters}
+  rail-install.yaml#box.max_processes: { type: int, min: 32, max: 1024, owner: RELEASE-ROCKET, reach: headquarters}
+  rail-install.yaml#box.memory_percent: { type: int, min: 10, max: 90, owner: RELEASE-ROCKET, reach: headquarters}
+  rail-install.yaml#old_versions.keep_hours: { type: int, min: 1, max: 720, owner: RELEASE-ROCKET, reach: headquarters}
+  rail-install.yaml#old_versions.per_install: { type: int, min: 0, max: 50, owner: RELEASE-ROCKET, reach: headquarters}
+  rail-on-landing.yaml#spacing_min: { type: int, min: 1, max: 1440, owner: RELEASE-ROCKET, reach: headquarters}
+  rail-on-landing.yaml#load5_max: { type: number, min: 0, max: 10000, owner: RELEASE-ROCKET, reach: headquarters}
+  rail-on-landing.yaml#load_wait_max_min: { type: int, min: 0, max: 40, owner: RELEASE-ROCKET, reach: headquarters}
+  rail-on-landing.yaml#council.release_after_min: { type: int, min: 1, max: 1440, owner: RELEASE-ROCKET, reach: headquarters}
+  failure-inbox.yaml#intake_window_ms: { type: int, min: 1000, max: 3600000, owner: RUN-DOCTOR, reach: headquarters}
+  failure-inbox.yaml#fold_window_ms: { type: int, min: 1000, max: 86400000, owner: RUN-DOCTOR, reach: headquarters}
+  failure-inbox.yaml#submitter_cap: { type: int, min: 1, max: 100, owner: RUN-DOCTOR, reach: headquarters}
+  failure-inbox.yaml#kind_cap: { type: int, min: 1, max: 100, owner: RUN-DOCTOR, reach: headquarters}
+  failure-inbox.yaml#batch_cap: { type: int, min: 1, max: 25, owner: RUN-DOCTOR, reach: headquarters}
+  heal-loop.yaml#intake_max: { type: int, min: 1, max: 64, owner: GUARDIAN, reach: headquarters}
+  failure-inbox.yaml#escalation_after_min: { type: int, min: 1, max: 60, owner: RUN-DOCTOR, reach: headquarters}
+  failure-inbox.yaml#helpers: { type: int, min: 1, max: 16, owner: RUN-DOCTOR, reach: headquarters}
+  failure-inbox.yaml#repeat_structural_min: { type: int, min: 2, max: 20, owner: RUN-DOCTOR, reach: headquarters}
+  failure-inbox.yaml#sweep_budget_sec: { type: int, min: 1, max: 60, owner: TRAIN-MANAGER, reach: headquarters}
+  failure-inbox.yaml#sweep_max_rows: { type: int, min: 1, max: 100, owner: TRAIN-MANAGER, reach: headquarters}
+  failure-inbox.yaml#sweep_goals_max: { type: int, min: 0, max: 100, owner: RUN-DOCTOR, reach: headquarters}
+  failure-inbox.yaml#sweep_goals_per_hour: { type: int, min: 0, max: 1000, owner: RUN-DOCTOR, reach: headquarters}
+  failure-inbox.yaml#goal_queue_max: { type: int, min: 1, max: 500, owner: RUN-DOCTOR, reach: headquarters}
+  failure-inbox.yaml#failure_quick_min: { type: int, min: 1, max: 15, owner: RUN-DOCTOR, reach: headquarters}
+  failure-inbox.yaml#failure_structural_min: { type: int, min: 1, max: 30, owner: RUN-DOCTOR, reach: headquarters}
+  failure-inbox.yaml#failure_route_p50_min: { type: int, min: 1, max: 5, owner: RUN-DOCTOR, reach: headquarters}
+  failure-inbox.yaml#failure_close_p50_min: { type: int, min: 1, max: 60, owner: RUN-DOCTOR, reach: headquarters}
+  failure-inbox.yaml#failure_open_over_4h: { type: int, min: 0, max: 0, owner: RUN-DOCTOR, reach: headquarters}
+  failure-inbox.yaml#failure_duplicate_merge_rate: { type: number, min: 0, max: 1, owner: RUN-DOCTOR, reach: headquarters}
+  main-red.yaml#main_red_detect_to_repair_pr_min: { type: int, min: 1, max: 1440, owner: TRAIN-MANAGER, reach: headquarters}
+  main-red.yaml#known_failing_tests_on_main: { type: int, min: 0, max: 0, owner: TRAIN-MANAGER, reach: headquarters}
+  main-red.yaml#main_red_to_green_min: { type: int, min: 1, max: 1440, owner: TRAIN-MANAGER, reach: headquarters}
+  main-red.yaml#main_red_minutes_per_day: { type: int, min: 1, max: 1440, owner: TRAIN-MANAGER, reach: headquarters}
+  main-red.yaml#main_red_auto_repair_ratio: { type: int, min: 1, max: 1, owner: TRAIN-MANAGER, reach: headquarters}
+  main-red.yaml#train_slowdown_during_main_red: { type: int, min: 0, max: 0, owner: TRAIN-MANAGER, reach: headquarters}
+  main-red.yaml#open_repair_cap: { type: int, min: 1, max: 100, owner: TRAIN-MANAGER, wider: up, reach: headquarters}
+  main-red.yaml#open_repairs_keep_min: { type: int, min: 10, max: 1440, owner: TRAIN-MANAGER, reach: headquarters}
+  main-red.yaml#known_goals_per_tick: { type: int, min: 1, max: 200, owner: TRAIN-MANAGER, wider: up, reach: headquarters}
+  main-red.yaml#running_max: { type: int, min: 1, max: 40, owner: TRAIN-MANAGER, wider: up, reach: headquarters}
+  train-manager-act.yaml#ledger_tail_bytes: { type: int, min: 1024, max: 8388608, owner: TRAIN-MANAGER, reach: headquarters}
+  train-manager-act.yaml#period_min: { type: int, min: 1, max: 60, owner: TRAIN-MANAGER, reach: headquarters}
+  train-manager-act.yaml#top_n: { type: int, min: 1, max: 5, owner: TRAIN-MANAGER, reach: headquarters}
+  train-manager-act.yaml#door_timeout_sec: { type: int, min: 1, max: 300, owner: TRAIN-MANAGER, reach: headquarters}
+  train-manager-act.yaml#per_tick: { type: int, min: 1, max: 5, owner: TRAIN-MANAGER, reach: headquarters}
+  train-manager-act.yaml#spike_ratio: { type: number, min: 1, max: 10, owner: TRAIN-MANAGER, reach: headquarters}
+  train-manager-act.yaml#spike_min: { type: int, min: 1, max: 1000, owner: TRAIN-MANAGER, reach: headquarters}
+  main-red.yaml#period_min: { type: int, min: 2, max: 10, owner: TRAIN-MANAGER, reach: headquarters}
+  main-red.yaml#check_limit_min: { type: int, min: 1, max: 60, owner: TRAIN-MANAGER, reach: headquarters}
+  main-red.yaml#web_build_min: { type: int, min: 10, max: 720, owner: TRAIN-MANAGER, reach: headquarters}
+  main-red.yaml#types_min: { type: int, min: 5, max: 720, owner: TRAIN-MANAGER, reach: headquarters}
+  main-red.yaml#types_free_gb: { type: int, min: 8, max: 128, owner: TRAIN-MANAGER, reach: headquarters}
+  main-red.yaml#types_bundle_files: { type: int, min: 1, max: 100, owner: TRAIN-MANAGER, reach: headquarters}
+  main-red.yaml#types_bundles_max: { type: int, min: 1, max: 50, owner: TRAIN-MANAGER, reach: headquarters}
+  main-red.yaml#poll_sec: { type: int, min: 1, max: 60, owner: TRAIN-MANAGER, reach: headquarters}
+  main-red.yaml#reserved_gates: { type: int, min: 1, max: 16, owner: TRAIN-MANAGER, reach: headquarters}
+  main-red.yaml#status_max_age_min: { type: int, min: 1, max: 60, owner: TRAIN-MANAGER, reach: headquarters}
+  main-red.yaml#result_overdue_min: { type: int, min: 5, max: 120, owner: TRAIN-MANAGER, reach: headquarters}
+  hand-triage.yaml#heal_success_ratio_min: { type: number, min: 0, max: 1, owner: RUN-DOCTOR, reach: headquarters}
+  hand-triage.yaml#stuck_hand_reap_minutes: { type: int, min: 1, max: 1440, owner: RUN-DOCTOR, reach: headquarters}
+  hand-triage.yaml#stuck_hands_open_max: { type: int, min: 0, max: 1440, owner: RUN-DOCTOR, reach: headquarters}
+  hand-triage.yaml#backoff_min: { type: int, min: 1, max: 1440, owner: RUN-DOCTOR, reach: headquarters}
+  hand-triage.yaml#peer_min: { type: int, min: 1, max: 1440, owner: RUN-DOCTOR, reach: headquarters}
+  hand-triage.yaml#period_min: { type: int, min: 1, max: 1440, owner: RUN-DOCTOR, reach: headquarters}
+  stage-capacity.yaml#board.room_load_limit: { type: number, min: 0.1, max: 1, owner: TC, reach: headquarters}
+  stage-capacity.yaml#board.rail_installs_per_hour: { type: int, min: 1, max: 60, owner: RELEASE-ROCKET, reach: headquarters}
   # 160: at 47 turns at once (codex 30, agy 17) the relay used 1.2 GB, a fifth of a core and 94 connections (12-23 23:56). At 64 the codex seats
   # were full with 90 bodies (12-26 13:45), and a week that ends early needs about 140. A backend that runs its
   # own processes (agy, claude) is still cut to what memory holds (seats.ts).
-  llm/mix.yaml#hq_relay.backends.*.max_sessions: { type: int, min: 0, max: 160, owner: GUARDIAN, wider: up }
+  llm/mix.yaml#hq_relay.backends.*.max_sessions: { type: int, min: 0, max: 160, owner: GUARDIAN, wider: up, reach: headquarters}
   ask-doctor.yaml#spot: { type: string, owner: OP, reach: headquarters }
-  llm/mix.yaml#hq_relay.spot_key.enabled: { type: bool, owner: OP }
-  llm/mix.yaml#hq_relay.spot_key.backends: { type: string, min: 1, max: 7, allowed: [agy, codex, paid, paid-luna, paid-glm, paid-terra, paid-sonnet], owner: OP }
-  llm/mix.yaml#hq_relay.body_cut_retries: { type: int, min: 0, max: 20, owner: GUARDIAN }
-  llm/mix.yaml#hq_relay.queue_wait_sec: { type: int, min: 0, max: 300, owner: GUARDIAN }
-  llm/mix.yaml#hq_relay.tool_seat_keep_sec: { type: int, min: 1, max: 300, owner: GUARDIAN }
-  llm/mix.yaml#hq_relay.tool_seat_lent_max: { type: int, min: 0, max: 64, owner: GUARDIAN }
+  llm/mix.yaml#hq_relay.spot_key.enabled: { type: bool, owner: OP, keep_until_answered: true, what: 'the relay: whether a rented server may ask it at all', reach: headquarters}
+  llm/mix.yaml#hq_relay.spot_key.backends: { type: string, min: 1, max: 7, allowed: [agy, codex, paid, paid-luna, paid-glm, paid-terra, paid-sonnet], owner: OP, keep_until_answered: true, ends_anyway: [paid, paid-luna, paid-glm, paid-terra, paid-sonnet], what: 'the relay: which brains a rented server may use', reach: headquarters}
+  llm/mix.yaml#hq_relay.body_cut_retries: { type: int, min: 0, max: 20, owner: GUARDIAN, reach: headquarters}
+  llm/mix.yaml#hq_relay.queue_wait_sec: { type: int, min: 0, max: 300, owner: GUARDIAN, reach: headquarters}
+  llm/mix.yaml#hq_relay.tool_seat_keep_sec: { type: int, min: 1, max: 300, owner: GUARDIAN, reach: headquarters}
+  llm/mix.yaml#hq_relay.tool_seat_lent_max: { type: int, min: 0, max: 64, owner: GUARDIAN, reach: headquarters}
   land-train.yaml#pre_rebase.per_tick_max: { type: int, min: 1, max: 12, owner: RECOVERY, reach: headquarters }
   land-train.yaml#freshness.max_green_age_min: { type: int, min: 30, max: 1440, owner: LAND, reach: headquarters }
   land-train.yaml#freshness.new_ratchet_green_min: { type: int, min: 0, max: 60, owner: LAND, reach: headquarters }
@@ -355,321 +351,318 @@ keys:
   land-train.yaml#train.fresh_first:     { type: int, min: 0, max: 100, owner: LAND, reach: headquarters }
   land-train.yaml#train.max_cars:        { type: int, min: 1, max: 16, owner: GUARDIAN, reach: headquarters }
   land-train.yaml#train.min_cars:        { type: int, min: 1, max: 16, owner: GUARDIAN, reach: headquarters }
-  land-train-check.yaml#check.types_apart: { type: bool, owner: OP }
-  land-train-check.yaml#check.unmeasured_lands: { type: bool, owner: OP }
-  land-train-check.yaml#check.host_unmeasured_bench.after: { type: int, min: 2, max: 32, owner: GUARDIAN }
-  land-train-check.yaml#check.host_unmeasured_bench.window_min: { type: int, min: 1, max: 1440, owner: GUARDIAN }
-  land-train-check.yaml#check.host_unmeasured_bench.slot_full_min: { type: int, min: 1, max: 45, owner: GUARDIAN }
-  llm/accounts.yaml#auto_paid_alert_usd: { type: number, min: 0, max: 10000, owner: OP }   # PAID-USE-ALERT — a notice line, no spending right
-  llm/accounts.yaml#overrides.reach_valid_min: { type: int, min: 10, max: 1440, owner: OP }   # HQ-POLICY-REACH
-  llm/accounts.yaml#overrides.reach_alert_min: { type: int, min: 1, max: 60, owner: OP }
-  llm/accounts.yaml#providers.grok.weekly_cap_percent: { type: int, min: 1, max: 100, owner: GUARDIAN }
-  llm/accounts.yaml#providers.openai-codex.reset_ticket.use_at_percent: { type: int, min: 50, max: 100, owner: GUARDIAN }
-  llm/accounts.yaml#providers.openai-codex.reset_ticket.use_before_expiry_hours: { type: int, min: 0, max: 48, owner: GUARDIAN }
-  llm/accounts.yaml#providers.openai-codex.reset_ticket.check_every_min: { type: int, min: 10, max: 1440, owner: GUARDIAN }
+  land-train-check.yaml#check.types_apart: { type: bool, owner: OP, reach: headquarters}
+  land-train-check.yaml#check.unmeasured_lands: { type: bool, owner: OP, reach: headquarters}
+  land-train-check.yaml#check.host_unmeasured_bench.after: { type: int, min: 2, max: 32, owner: GUARDIAN, reach: headquarters}
+  land-train-check.yaml#check.host_unmeasured_bench.window_min: { type: int, min: 1, max: 1440, owner: GUARDIAN, reach: headquarters}
+  land-train-check.yaml#check.host_unmeasured_bench.slot_full_min: { type: int, min: 1, max: 45, owner: GUARDIAN, reach: headquarters}
+  llm/accounts.yaml#auto_paid_alert_usd: { type: number, min: 0, max: 10000, owner: OP, reach: headquarters}   # PAID-USE-ALERT — a notice line, no spending right
+  llm/accounts.yaml#overrides.reach_valid_min: { type: int, min: 10, max: 1440, owner: OP, reach: headquarters}   # HQ-POLICY-REACH
+  llm/accounts.yaml#overrides.reach_alert_min: { type: int, min: 1, max: 60, owner: OP, reach: headquarters}
+  llm/accounts.yaml#providers.grok.weekly_cap_percent: { type: int, min: 1, max: 100, owner: GUARDIAN, reach: headquarters}
+  llm/accounts.yaml#providers.openai-codex.reset_ticket.use_at_percent: { type: int, min: 50, max: 100, owner: GUARDIAN, reach: headquarters}
+  llm/accounts.yaml#providers.openai-codex.reset_ticket.use_before_expiry_hours: { type: int, min: 0, max: 48, owner: GUARDIAN, reach: headquarters}
+  llm/accounts.yaml#providers.openai-codex.reset_ticket.check_every_min: { type: int, min: 10, max: 1440, owner: GUARDIAN, reach: headquarters}
   # SPOT-FIXED-READINESS-DIFF (resource-readiness.yaml kinds.<kind>.lifecycle · reader src/kit/host-readiness/contract.ts) — how long a
   # ready verdict is trusted per resource kind (spot short · fixed long)
-  resource-readiness.yaml#canary.min_hosts: { type: int, min: 1, max: 100, owner: GUARDIAN }
-  resource-readiness.yaml#canary.max_drop_percent: { type: int, min: 0, max: 50, owner: GUARDIAN }
-  resource-readiness.yaml#kinds.*.lifecycle.verdict_max_age_s: { type: int, min: 300, max: 86400, owner: GUARDIAN }
-  resource-readiness.yaml#bundles.*.max_repo_lag_h: { type: int, min: 1, max: 72, owner: HEAL }
-  resource-readiness.yaml#bodies.login_grace_h: { type: int, min: 0, max: 720, owner: HEAL }
-  resource-readiness.yaml#bodies.missed_sweep_min: { type: int, min: 0, max: 120, owner: HEAL }
-  resource-readiness.yaml#bodies.missed_brain_check_min: { type: int, min: 0, max: 360, owner: HEAL }
-  resource-readiness.yaml#bodies.grace_notice_h: { type: int, min: 1, max: 168, owner: HEAL }
-  resource-readiness.yaml#capability_age_s.*: { type: int, min: 300, max: 86400, owner: HEAL }
-  resource-readiness.yaml#kinds.*.lifecycle.replace_after_min: { type: int, min: 1, max: 1440, owner: GUARDIAN }
+  resource-readiness.yaml#canary.min_hosts: { type: int, min: 1, max: 100, owner: GUARDIAN, reach: headquarters}
+  resource-readiness.yaml#canary.max_drop_percent: { type: int, min: 0, max: 50, owner: GUARDIAN, reach: headquarters}
+  resource-readiness.yaml#kinds.*.lifecycle.verdict_max_age_s: { type: int, min: 300, max: 86400, owner: GUARDIAN, reach: headquarters}
+  resource-readiness.yaml#bundles.*.max_repo_lag_h: { type: int, min: 1, max: 72, owner: HEAL, reach: headquarters}
+  resource-readiness.yaml#bodies.login_grace_h: { type: int, min: 0, max: 720, owner: HEAL, reach: headquarters}
+  resource-readiness.yaml#bodies.missed_sweep_min: { type: int, min: 0, max: 120, owner: HEAL, reach: headquarters}
+  resource-readiness.yaml#bodies.missed_brain_check_min: { type: int, min: 0, max: 360, owner: HEAL, reach: headquarters}
+  resource-readiness.yaml#bodies.grace_notice_h: { type: int, min: 1, max: 168, owner: HEAL, reach: headquarters}
+  resource-readiness.yaml#capability_age_s.*: { type: int, min: 300, max: 86400, owner: HEAL, reach: headquarters}
+  resource-readiness.yaml#kinds.*.lifecycle.replace_after_min: { type: int, min: 1, max: 1440, owner: GUARDIAN, reach: headquarters}
   # HOST-READINESS-DISK-FLOOR-OPS-KEY (host-readiness.yaml checks.disk · reader src/kit/host-readiness/index.ts loadReadinessPolicy) —
   # the free-disk floor every lane reads; key registration only (the YAML default stays 20)
-  capsule-workspace-gc.yaml#yellow_bytes: { type: int, min: 1073741824, max: 1099511627776, owner: GUARDIAN }
-  capsule-workspace-gc.yaml#red_bytes: { type: int, min: 1073741824, max: 1099511627776, owner: GUARDIAN }
-  capsule-workspace-gc.yaml#orphan_grace_ms: { type: int, min: 60000, max: 604800000, owner: GUARDIAN }
-  capsule-workspace-gc.yaml#dead_ttl_ms: { type: int, min: 60000, max: 604800000, owner: GUARDIAN }
-  capsule-workspace-gc.yaml#upper_quota_bytes: { type: int, min: 1048576, max: 1099511627776, owner: GUARDIAN }
-  host-readiness.yaml#checks.disk.mission_scratch_stale_hours: { type: int, min: 1, max: 168, owner: GUARDIAN }
-  host-readiness.yaml#checks.disk.mission_scratch_max_mib: { type: int, min: 1, max: 1048576, owner: GUARDIAN }
+  capsule-workspace-gc.yaml#yellow_bytes: { type: int, min: 1073741824, max: 1099511627776, owner: GUARDIAN, reach: body}
+  capsule-workspace-gc.yaml#red_bytes: { type: int, min: 1073741824, max: 1099511627776, owner: GUARDIAN, reach: body}
+  capsule-workspace-gc.yaml#orphan_grace_ms: { type: int, min: 60000, max: 604800000, owner: GUARDIAN, reach: body}
+  capsule-workspace-gc.yaml#dead_ttl_ms: { type: int, min: 60000, max: 604800000, owner: GUARDIAN, reach: body}
+  capsule-workspace-gc.yaml#upper_quota_bytes: { type: int, min: 1048576, max: 1099511627776, owner: GUARDIAN, reach: body}
+  host-readiness.yaml#checks.disk.mission_scratch_stale_hours: { type: int, min: 1, max: 168, owner: GUARDIAN, reach: headquarters}
+  host-readiness.yaml#checks.disk.mission_scratch_max_mib: { type: int, min: 1, max: 1048576, owner: GUARDIAN, reach: headquarters}
   # HAND-POOL-LEDGER-SCALE (burst-actuators.yaml hand_pool · reader src/kit/hand-pool-scale)
-  burst-actuators.yaml#hand_pool.max_hands:                  { type: int,        min: 1, max: 200, owner: GUARDIAN }
-  burst-actuators.yaml#hand_pool.min_hands:                  { type: int,        min: 0, max: 50,  owner: GUARDIAN }
-  burst-actuators.yaml#hand_pool.step:                       { type: int,        min: 1, max: 20,  owner: GUARDIAN }
+  burst-actuators.yaml#hand_pool.max_hands:                  { type: int,        min: 1, max: 200, owner: GUARDIAN, reach: headquarters}
+  burst-actuators.yaml#hand_pool.min_hands:                  { type: int,        min: 0, max: 50,  owner: GUARDIAN, reach: headquarters}
+  burst-actuators.yaml#hand_pool.step:                       { type: int,        min: 1, max: 20,  owner: GUARDIAN, reach: headquarters}
   # HANDS-ACTIVE-POOL (llm/hands.yaml · reader src/kit/resource-facts/llm-pack.ts activePoolOf)
-  llm/hands.yaml#active_pool.size:                           { type: int,        min: 0, max: 200, owner: GUARDIAN }
-  llm/hands.yaml#active_pool.models:                         { type: map-int,    min: 0, max: 200, owner: GUARDIAN }
+  llm/hands.yaml#active_pool.size:                           { type: int,        min: 0, max: 200, owner: GUARDIAN, reach: headquarters}
+  llm/hands.yaml#active_pool.models:                         { type: map-int,    min: 0, max: 200, owner: GUARDIAN, reach: headquarters}
   # LLM-SUBSCRIPTION-PACING base shares (llm/mix.yaml mix.<use>.<column> · reader src/kit/resource-facts/llm-mix.ts) · each row sums to 100
-  llm/mix.yaml#usage_curve.enabled:                          { type: bool, owner: GUARDIAN }
-  llm/mix.yaml#usage_curve.*:                                { type: map-number, min: 0, max: 1, owner: GUARDIAN }
-  llm/mix.yaml#mix.*.*:                                      { type: map-number, min: 0, max: 100, sum: 100, owner: GUARDIAN }
+  llm/mix.yaml#usage_curve.enabled:                          { type: bool, owner: GUARDIAN, reach: headquarters}
+  llm/mix.yaml#usage_curve.*:                                { type: map-number, min: 0, max: 1, owner: GUARDIAN, reach: headquarters}
+  llm/mix.yaml#mix.*.*:                                      { type: map-number, min: 0, max: 100, sum: 100, owner: GUARDIAN, reach: headquarters}
   # ORPHAN-FAIL-PR-ADOPTION (0.4.20 · reader src/kit/orphan-pr) — when a review-FAILed PR whose author body ended is adopted into supply
-  orphan-fail-pr.yaml#answer_grace_min:                     { type: int,        min: 0, max: 1440, owner: TC }
-  orphan-fail-pr.yaml#close_after_days:                     { type: int,        min: 1, max: 60,   owner: TC }
-  orphan-fail-pr.yaml#per_tick_max:                         { type: int,        min: 0, max: 50,   owner: TC }
-  orphan-fail-pr.yaml#max_adoptions:                        { type: int,        min: 0, max: 10,   owner: TC }
+  orphan-fail-pr.yaml#answer_grace_min:                     { type: int,        min: 0, max: 1440, owner: TC, reach: headquarters}
+  orphan-fail-pr.yaml#close_after_days:                     { type: int,        min: 1, max: 60,   owner: TC, reach: headquarters}
+  orphan-fail-pr.yaml#per_tick_max:                         { type: int,        min: 0, max: 50,   owner: TC, reach: headquarters}
+  orphan-fail-pr.yaml#max_adoptions:                        { type: int,        min: 0, max: 10,   owner: TC, reach: headquarters}
   # SEAT-QUIET (seat-quiet.yaml · reader src/seat/seat-quiet-policy.ts) — per-seat self-continue and mail-wake switches
-  seat-quiet.yaml#goal_continue.default:                     { type: bool,                       owner: OP }
-  seat-quiet.yaml#goal_continue.seats.*:                     { type: bool,                       owner: OP }
-  seat-quiet.yaml#mail_wake.default:                         { type: string,                     owner: OP }
-  seat-quiet.yaml#mail_wake.seats.*:                         { type: string,                     owner: OP }
-  seat-quiet.yaml#mail_wake.cos_urgent_min_priority:         { type: int,        min: 0, max: 2,   owner: OP }
-  seat-quiet.yaml#mail_wake.knock_seats_max:                 { type: int,        min: 0, max: 50,  owner: OP }
-  seat-quiet.yaml#mail_wake.person_idle_min:                 { type: int,        min: 1, max: 240, owner: OP }
+  seat-quiet.yaml#goal_continue.default:                     { type: bool,                       owner: OP, reach: headquarters}
+  seat-quiet.yaml#goal_continue.seats.*:                     { type: bool,                       owner: OP, reach: headquarters}
+  seat-quiet.yaml#mail_wake.default:                         { type: string,                     owner: OP, reach: headquarters}
+  seat-quiet.yaml#mail_wake.seats.*:                         { type: string,                     owner: OP, reach: headquarters}
+  seat-quiet.yaml#mail_wake.cos_urgent_min_priority:         { type: int,        min: 0, max: 2,   owner: OP, reach: headquarters}
+  seat-quiet.yaml#mail_wake.knock_seats_max:                 { type: int,        min: 0, max: 50,  owner: OP, reach: headquarters}
+  seat-quiet.yaml#mail_wake.person_idle_min:                 { type: int,        min: 1, max: 240, owner: OP, reach: headquarters}
   # GUARDIAN-PAID-VM-CARD-GATE (guardian-paid-vm-card.yaml · reader src/kit/paid-vm-card-gate/index.ts) — when a paid-VM card may reach OP
-  guardian-paid-vm-card.yaml#paid_vm_card.idle_hands_max:          { type: int, min: 0, max: 50,   owner: OP }
-  guardian-paid-vm-card.yaml#paid_vm_card.ready_min:               { type: int, min: 0, max: 5000, owner: OP }
-  guardian-paid-vm-card.yaml#paid_vm_card.sustain_min:             { type: int, min: 0, max: 1440, owner: OP }
-  guardian-paid-vm-card.yaml#paid_vm_card.per_day_max:             { type: int, min: 0, max: 24,   owner: OP }
-  guardian-paid-vm-card.yaml#paid_vm_card.assign_signal_every_min: { type: int, min: 5, max: 1440, owner: OP }
+  guardian-paid-vm-card.yaml#paid_vm_card.idle_hands_max:          { type: int, min: 0, max: 50,   owner: OP, reach: headquarters}
+  guardian-paid-vm-card.yaml#paid_vm_card.ready_min:               { type: int, min: 0, max: 5000, owner: OP, reach: headquarters}
+  guardian-paid-vm-card.yaml#paid_vm_card.sustain_min:             { type: int, min: 0, max: 1440, owner: OP, reach: headquarters}
+  guardian-paid-vm-card.yaml#paid_vm_card.per_day_max:             { type: int, min: 0, max: 24,   owner: OP, reach: headquarters}
+  guardian-paid-vm-card.yaml#paid_vm_card.assign_signal_every_min: { type: int, min: 5, max: 1440, owner: OP, reach: headquarters}
   # GUARDIAN-LOAD-ACT-BODY (host-load-relief.yaml · reader src/kit/host-load-relief/live.ts loadReliefPolicy) — the act line, its
   # sustain window, its hysteresis, the reap cap and the repair switch move by one GUARDIAN/OP row, not a PR · ranges = the parser's
   # bounds (recover < over is re-checked)
-  hand-idle.yaml#idle_minutes: { type: int, min: 5, max: 1440, owner: HEAL }
-  hand-idle.yaml#cpu_percent: { type: number, min: 0.1, max: 100, owner: HEAL }
-  host-load-relief.yaml#enabled:                             { type: bool,                       owner: GUARDIAN }
-  host-load-relief.yaml#over_load_per_cpu:                   { type: number,     min: 1, max: 20,  owner: GUARDIAN }
-  host-load-relief.yaml#recover_load_per_cpu:                { type: number,     min: 0.1, max: 10, owner: GUARDIAN }
-  host-load-relief.yaml#sustain_min:                         { type: int,        min: 1, max: 240, owner: GUARDIAN }
-  host-load-relief.yaml#reap_per_tick_max:                   { type: int,        min: 1, max: 50,  owner: GUARDIAN }
+  hand-idle.yaml#idle_minutes: { type: int, min: 5, max: 1440, owner: HEAL, reach: headquarters}
+  hand-idle.yaml#cpu_percent: { type: number, min: 0.1, max: 100, owner: HEAL, reach: headquarters}
+  host-load-relief.yaml#enabled:                             { type: bool,                       owner: GUARDIAN, reach: headquarters}
+  host-load-relief.yaml#over_load_per_cpu:                   { type: number,     min: 1, max: 20,  owner: GUARDIAN, reach: headquarters}
+  host-load-relief.yaml#recover_load_per_cpu:                { type: number,     min: 0.1, max: 10, owner: GUARDIAN, reach: headquarters}
+  host-load-relief.yaml#sustain_min:                         { type: int,        min: 1, max: 240, owner: GUARDIAN, reach: headquarters}
+  host-load-relief.yaml#reap_per_tick_max:                   { type: int,        min: 1, max: 50,  owner: GUARDIAN, reach: headquarters}
   # OP-SEAT-BRAIN-CHAIN (대표 12-19 06:5x «eln OP 두뇌 = claude opus 주축 → agy neon → codex sol» · reader src/kit/resource-facts/llm-pack-reader.ts
   # readLlmPackRaw → llm-pack-lint opSeatBrainPick): the eln OP seat's brain order and the used share at which a step counts out.
   # allowed = the roles.yaml aliases that name a catalog SUBSCRIPTION route (lint: llm-roles roles (op-seat).subscription).
   # value = comma-separated subscription aliases (the door splits and checks them · the reader expands them back to the YAML list)
-  llm/roles.yaml#tiers.top.subscription.order:               { type: string,     min: 1, max: 6, allowed: [claude-acp, agy-neon, agy-claude, sol, terra, gemini-acp], owner: OP }
+  llm/roles.yaml#tiers.top.subscription.order:               { type: string,     min: 1, max: 6, allowed: [claude-acp, agy-neon, agy-claude, sol, terra, gemini-acp], owner: OP, reach: headquarters}
   # FLEET-MISSION-BRAIN-BY-PACE: the implementation brain order (reader src/kit/brain-door/policy.ts) — subscription routes only · terra-default is relay_only there
-  brain-door.yaml#roles.implement.order: { type: string, min: 1, max: 8, allowed: [gemini-acp-medium, gemini-acp, claude-acp, glm, terra-default, terra-team, terra-third, terra-fourth, luna-team, luna-third, luna-fourth, grok], owner: OP }
+  brain-door.yaml#roles.implement.order: { type: string, min: 1, max: 8, allowed: [gemini-acp-medium, gemini-acp, claude-acp, glm, terra-default, terra-team, terra-third, terra-fourth, luna-team, luna-third, luna-fourth, grok], owner: OP, reach: headquarters}
   # CODEX-NEAR-FULL-GETS-SHORT-WORK: from this used share on, an account gets a new long job only when no other subscription can take it
-  brain-door.yaml#near_full.percent: { type: int, min: 50, max: 100, owner: OP }
+  brain-door.yaml#near_full.percent: { type: int, min: 50, max: 100, owner: OP, reach: headquarters}
   # BRAKE-NEEDS-ANOTHER-BRAIN: runs without a result before a brain gets one goal at a time (0 = never) · how many at once when it is the only one
-  brain-door.yaml#fit.success.one_at_a_time_after: { type: int, min: 0, max: 100, owner: OP }
-  brain-door.yaml#fit.success.alone_max: { type: int, min: 1, max: 64, owner: OP }
-  llm/roles.yaml#tiers.top.pace_out_at:                      { type: number,     min: 0.5, max: 1, owner: OP }
+  brain-door.yaml#fit.success.one_at_a_time_after: { type: int, min: 0, max: 100, owner: OP, reach: headquarters}
+  brain-door.yaml#fit.success.alone_max: { type: int, min: 1, max: 64, owner: OP, reach: headquarters}
+  llm/roles.yaml#tiers.top.pace_out_at:                      { type: number,     min: 0.5, max: 1, owner: OP, reach: headquarters}
   # FLEET-CANARY-ONE-PROBE (fleet-canary.yaml bulk_open · reader src/kit/pr-steward/fleet-canary.ts canaryPolicy) — how many and which
   # canary probes open bulk placement after a rail · OP moves them by one row, not a PR (대표 12-21 01:4x)
-  fleet-canary.yaml#bulk_open.hold_min: { type: int, min: 1, max: 120, owner: OP }
-  fleet-canary.yaml#bulk_open.alone_min: { type: int, min: 1, max: 30, owner: OP }
-  fleet-canary.yaml#bulk_open.host_fence_sec: { type: int, min: 1, max: 10, owner: OP }
-  fleet-canary.yaml#bulk_open.fence_min: { type: int, min: 1, max: 120, owner: OP }
-  fleet-canary.yaml#bulk_open.idle_min: { type: int, min: 1, max: 120, owner: OP }
-  fleet-canary.yaml#bulk_open.required:                      { type: int,        min: 0, max: 3,   owner: OP }
-  fleet-canary.yaml#observe_min: { type: int, min: 5, max: 90, owner: OP }
-  fleet-canary.yaml#pr_wait_min: { type: int, min: 0, max: 60, owner: OP }
-  fleet-canary.yaml#trial.wait_min: { type: int, min: 5, max: 240, owner: OP }
-  fleet-canary.yaml#bulk_open.gates.*:                       { type: bool,                       owner: OP }
+  fleet-canary.yaml#bulk_open.hold_min: { type: int, min: 1, max: 120, owner: OP, reach: headquarters}
+  fleet-canary.yaml#bulk_open.alone_min: { type: int, min: 1, max: 30, owner: OP, reach: headquarters}
+  fleet-canary.yaml#bulk_open.host_fence_sec: { type: int, min: 1, max: 10, owner: OP, reach: headquarters}
+  fleet-canary.yaml#bulk_open.fence_min: { type: int, min: 1, max: 120, owner: OP, reach: headquarters}
+  fleet-canary.yaml#bulk_open.idle_min: { type: int, min: 1, max: 120, owner: OP, reach: headquarters}
+  fleet-canary.yaml#bulk_open.required:                      { type: int,        min: 0, max: 3,   owner: OP, reach: headquarters}
+  fleet-canary.yaml#observe_min: { type: int, min: 5, max: 90, owner: OP, reach: headquarters}
+  fleet-canary.yaml#pr_wait_min: { type: int, min: 0, max: 60, owner: OP, reach: headquarters}
+  fleet-canary.yaml#trial.wait_min: { type: int, min: 5, max: 240, owner: OP, reach: headquarters}
+  fleet-canary.yaml#bulk_open.gates.*:                       { type: bool,                       owner: OP, reach: headquarters}
 
   # CAPACITY-OPS-VALUES (대표 12-21 01:5x «열차 동시성이 코드/YAML 숫자라 운영 값으로 못 바꾼 상황을 제일 싫어한다 · 용량 관련해서 수호자가
   # DB 값만 바꿔서 해결 안 되는 것이 있는지 전수 · PR 조정이 아니라 DB 로 관리») — the capacity numbers that bound tonight's landing
   # throughput, found by the 12-21 census (seat-state/OP/evidence/20261221/CAPACITY-LITERALS.md · P0 rows). The land-train four
   # (intake.workers · repair_workers · max_cars · min_cars) ride their own cell. Ranges = each reader's own parse bound ⊕ a sane cap.
   # tick-spawn.yaml (reader src/loops/tick-load.ts tickLoadPolicy) — ordinary think children per tick and each stage share
-  tick-spawn.yaml#saturation_window_min:                     { type: int,        min: 1, max: 1440, owner: GUARDIAN }
-  tick-spawn.yaml#resident_runs: { type: int, min: 1, max: 256, owner: GUARDIAN }
-  tick-spawn.yaml#resident_idle_sec: { type: int, min: 1, max: 3600, owner: GUARDIAN }
-  tick-spawn.yaml#resident_poll_ms: { type: int, min: 100, max: 5000, owner: GUARDIAN }
-  tick-spawn.yaml#max_children:                              { type: int,        min: 1, max: 64,  owner: GUARDIAN, wider: up }
-  tick-spawn.yaml#max_children_ceiling:                      { type: int,        min: 1, max: 64,  owner: GUARDIAN, wider: up }
-  tick-spawn.yaml#short_runs.max_children:                   { type: int,        min: 0, max: 64,  owner: GUARDIAN }   # 0 = short runs wait in the ordinary queue
-  tick-spawn.yaml#stage_shares.*.max_children:               { type: int,        min: 0, max: 64,  owner: GUARDIAN, wider: up }   # 0 = the share admits no child (lane paused)
+  tick-spawn.yaml#saturation_window_min:                     { type: int,        min: 1, max: 1440, owner: GUARDIAN, reach: headquarters}
+  tick-spawn.yaml#resident_runs: { type: int, min: 1, max: 256, owner: GUARDIAN, reach: headquarters}
+  tick-spawn.yaml#resident_idle_sec: { type: int, min: 1, max: 3600, owner: GUARDIAN, reach: headquarters}
+  tick-spawn.yaml#resident_poll_ms: { type: int, min: 100, max: 5000, owner: GUARDIAN, reach: headquarters}
+  tick-spawn.yaml#max_children:                              { type: int,        min: 1, max: 64,  owner: GUARDIAN, wider: up, reach: headquarters}
+  tick-spawn.yaml#max_children_ceiling:                      { type: int,        min: 1, max: 64,  owner: GUARDIAN, wider: up, reach: headquarters}
+  tick-spawn.yaml#short_runs.max_children:                   { type: int,        min: 0, max: 64,  owner: GUARDIAN, reach: headquarters}   # 0 = short runs wait in the ordinary queue
+  tick-spawn.yaml#stage_shares.*.max_children:               { type: int,        min: 0, max: 64,  owner: GUARDIAN, wider: up, reach: headquarters}   # 0 = the share admits no child (lane paused)
   # hand-spawn.yaml host_cap (reader src/kit/hand-spawn/policy.ts loadHandSpawnPolicy · converge-tick) — hands one host takes
-  hand-spawn.yaml#host_cap.per_core:                         { type: number,     min: 0.1, max: 8, owner: GUARDIAN }
-  hand-spawn.yaml#host_cap.memory_share:                     { type: number,     min: 0.05, max: 0.95, owner: GUARDIAN }
-  hand-spawn.yaml#host_cap.max:                              { type: int,        min: 0, max: 128, owner: GUARDIAN }
-  judge-butler-shards.yaml#work_per_body: { type: int, min: 1, max: 500, owner: REVIEW-LOOP }
-  judge-butler-shards.yaml#body_max: { type: int, min: 1, max: 128, owner: REVIEW-LOOP }
-  judge-butler-shards.yaml#fixed_conversion_max: { type: int, min: 0, max: 64, owner: REVIEW-LOOP }
-  judge-butler-shards.yaml#stage_max_age_min: { type: int, min: 1, max: 1440, owner: REVIEW-LOOP }
+  hand-spawn.yaml#host_cap.per_core:                         { type: number,     min: 0.1, max: 8, owner: GUARDIAN, reach: headquarters}
+  hand-spawn.yaml#host_cap.memory_share:                     { type: number,     min: 0.05, max: 0.95, owner: GUARDIAN, reach: headquarters}
+  hand-spawn.yaml#host_cap.max:                              { type: int,        min: 0, max: 128, owner: GUARDIAN, reach: headquarters}
+  judge-butler-shards.yaml#work_per_body: { type: int, min: 1, max: 500, owner: REVIEW-LOOP, reach: headquarters}
+  judge-butler-shards.yaml#body_max: { type: int, min: 1, max: 128, owner: REVIEW-LOOP, reach: headquarters}
+  judge-butler-shards.yaml#fixed_conversion_max: { type: int, min: 0, max: 64, owner: REVIEW-LOOP, reach: headquarters}
+  judge-butler-shards.yaml#stage_max_age_min: { type: int, min: 1, max: 1440, owner: REVIEW-LOOP, reach: headquarters}
   # judge-butler-shards.yaml (reader src/kit/judge-queue/shards.ts shardPolicy) — decision workers per tick
-  judge-butler-shards.yaml#review_wait_target_min:           { type: int, min: 1, max: 1440, owner: REVIEW-LOOP }
-  judge-butler-shards.yaml#judge_wait_target_min:            { type: int, min: 1, max: 1440, owner: REVIEW-LOOP }
-  judge-butler-shards.yaml#event_watch_ms:                  { type: int, min: 100, max: 60000, owner: REVIEW-LOOP }
-  judge-butler-shards.yaml#k_max:                            { type: int,        min: 1, max: 64,  owner: REVIEW-LOOP }
-  judge-butler-shards.yaml#cells_per_shard:                  { type: int,        min: 1, max: 500, owner: REVIEW-LOOP }
+  judge-butler-shards.yaml#review_wait_target_min:           { type: int, min: 1, max: 1440, owner: REVIEW-LOOP, reach: headquarters}
+  judge-butler-shards.yaml#judge_wait_target_min:            { type: int, min: 1, max: 1440, owner: REVIEW-LOOP, reach: headquarters}
+  judge-butler-shards.yaml#event_watch_ms:                  { type: int, min: 100, max: 60000, owner: REVIEW-LOOP, reach: headquarters}
+  judge-butler-shards.yaml#k_max:                            { type: int,        min: 1, max: 64,  owner: REVIEW-LOOP, reach: headquarters}
+  judge-butler-shards.yaml#cells_per_shard:                  { type: int,        min: 1, max: 500, owner: REVIEW-LOOP, reach: headquarters}
   # land-checks-remote.yaml (readers src/kit/resource-facts/capacity.ts loadCapacityPolicy · src/land-graph/land-checks-remote.ts
   # loadLandChecksPolicy) — when a remote check host counts as busy · the RAM a host keeps back from land checks
-  land-checks-remote.yaml#placement.load:                   { type: number, min: 0, max: 1, owner: GUARDIAN }
-  land-checks-remote.yaml#placement.memory:                 { type: number, min: 0, max: 1, owner: GUARDIAN }
-  land-checks-remote.yaml#placement.slots:                  { type: number, min: 0, max: 1, owner: GUARDIAN }
-  land-checks-remote.yaml#capacity.min_free_cores:           { type: number,     min: 0, max: 64,  owner: GUARDIAN, wider: down }
-  land-checks-remote.yaml#capacity.max_load_per_cpu:         { type: number,     min: 0.1, max: 4, owner: GUARDIAN, wider: up }
-  land-checks-remote.yaml#capacity.min_mem_avail_gb:         { type: number,     min: 0, max: 256, owner: GUARDIAN }
-  land-checks-remote.yaml#capacity.remeasure_after_min:      { type: number,     min: 0, max: 60,  owner: GUARDIAN }
-  land-checks-remote.yaml#capacity.local_bonus_cores:        { type: number,     min: 0, max: 64,  owner: GUARDIAN }   # LOCAL-FIRST-PLACEMENT pregate route bonus
-  land-checks-remote.yaml#slots.mem_gb.tsc:                  { type: number,     min: 21, max: 256, owner: GUARDIAN } # 12-22 measured peak 20.8 GB, rounded up
-  land-checks-remote.yaml#slots.mem_reserve_gb:              { type: number,     min: 0, max: 256, owner: GUARDIAN }
-  land-checks-remote.yaml#slots.box_gb:                      { type: int,        min: 9, max: 256, owner: GUARDIAN }   # CHECK-MEMORY-BOX
-  land-checks-remote.yaml#slots.mem_reserve_gate_spot_gb:    { type: number,     min: 0, max: 256, owner: GUARDIAN }
+  land-checks-remote.yaml#placement.load:                   { type: number, min: 0, max: 1, owner: GUARDIAN, reach: headquarters}
+  land-checks-remote.yaml#placement.memory:                 { type: number, min: 0, max: 1, owner: GUARDIAN, reach: headquarters}
+  land-checks-remote.yaml#placement.slots:                  { type: number, min: 0, max: 1, owner: GUARDIAN, reach: headquarters}
+  land-checks-remote.yaml#capacity.min_free_cores:           { type: number,     min: 0, max: 64,  owner: GUARDIAN, wider: down, reach: headquarters}
+  land-checks-remote.yaml#capacity.max_load_per_cpu:         { type: number,     min: 0.1, max: 4, owner: GUARDIAN, wider: up, reach: headquarters}
+  land-checks-remote.yaml#capacity.min_mem_avail_gb:         { type: number,     min: 0, max: 256, owner: GUARDIAN, reach: headquarters}
+  land-checks-remote.yaml#capacity.remeasure_after_min:      { type: number,     min: 0, max: 60,  owner: GUARDIAN, reach: headquarters}
+  land-checks-remote.yaml#capacity.local_bonus_cores:        { type: number,     min: 0, max: 64,  owner: GUARDIAN, reach: headquarters}   # LOCAL-FIRST-PLACEMENT pregate route bonus
+  land-checks-remote.yaml#slots.mem_gb.tsc:                  { type: number,     min: 14, max: 256, owner: GUARDIAN, reach: headquarters} # 12-22 peak 20.8 GB with the earlier type checker · 12-29 with the small one: 266 checks, 99th percentile 11.9 GB, highest 17.8, three at their peaks 33
+  land-checks-remote.yaml#slots.mem_reserve_gb:              { type: number,     min: 0, max: 256, owner: GUARDIAN, reach: headquarters}
+  land-checks-remote.yaml#slots.box_gb:                      { type: int,        min: 9, max: 256, owner: GUARDIAN, reach: headquarters}   # CHECK-MEMORY-BOX
+  land-checks-remote.yaml#slots.mem_reserve_gate_spot_gb:    { type: number,     min: 0, max: 256, owner: GUARDIAN, reach: headquarters}
   # job-kinds.yaml (reader src/kit/gate-desk/live.ts loadJobKinds) — how many checks of one lane run at once. 12-23 17:24: 139 pregates waited
   # on the cap of 32 while the servers had 33 free seats. max = the reader's own bound is 256; 128 is twice the seats measured then.
-  job-kinds.yaml#desk.admission.lane_cap:                    { type: int, min: 1, max: 128, owner: GUARDIAN }
+  job-kinds.yaml#desk.admission.lane_cap:                    { type: int, min: 1, max: 128, owner: GUARDIAN, reach: headquarters}
   # stage-slots.yaml (readers src/kit/stage-slots/live.ts liveStageSlotsPolicy · review-host-caps gate range) — how fast a queue
   # buys land/test slots · the unmeasured-host share · the pregate per-host slots · per-reviewer slots (floor · step_down · gh share already move by the stage-slots override ledger)
-  stage-slots.yaml#test_run.reserved_share: { type: number, min: 0, max: 0.5, owner: GUARDIAN }
-  stage-slots.yaml#judge_evidence.start: { type: int, min: 1, max: 200, owner: GUARDIAN }
-  stage-slots.yaml#judge_evidence.per_host: { type: int, min: 1, max: 32, owner: GUARDIAN }
-  stage-slots.yaml#judge_evidence.max_bodies: { type: int, min: 1, max: 200, owner: GUARDIAN }
-  stage-slots.yaml#judge_evidence.cells_per_body: { type: int, min: 1, max: 50, owner: GUARDIAN }
-  stage-slots.yaml#judge_evidence.wait_target_min: { type: number, min: 1, max: 60, owner: GUARDIAN }
-  stage-slots.yaml#judge_evidence.signal_max_age_min: { type: number, min: 1, max: 60, owner: GUARDIAN }
-  stage-slots.yaml#stages.land.wait_per_slot_up:             { type: number,     min: 0.5, max: 50, owner: GUARDIAN }
-  stage-slots.yaml#stages.land.behind_target.wait_per_slot_up: { type: number,   min: 0.5, max: 50, owner: GUARDIAN }
-  stage-slots.yaml#stages.land.remote_lane.unmeasured_cpu_share: { type: number, min: 0.05, max: 1, owner: GUARDIAN }
-  stage-slots.yaml#stages.test.remote_lane.slots_per_host:   { type: int,        min: 1, max: 32,  owner: GUARDIAN }
-  stage-slots.yaml#stages.test.remote_lane.ram_gb_per_slot: { type: number, min: 1, max: 256, owner: GUARDIAN }
-  stage-slots.yaml#stages.test.remote_lane.cores_per_slot: { type: number, min: 1, max: 128, owner: GUARDIAN }
-  stage-slots.yaml#stages.review.fleet.reviews_per_body:     { type: int,        min: 1, max: 500, owner: REVIEW-LOOP }
-  stage-slots.yaml#stages.review.fleet.k_max:                { type: int,        min: 1, max: 64,  owner: REVIEW-LOOP }
-  stage-slots.yaml#stages.review.per_reviewer_slots:         { type: int,        min: 1, max: 16,  owner: GUARDIAN }
+  stage-slots.yaml#test_run.reserved_share: { type: number, min: 0, max: 0.5, owner: GUARDIAN, reach: headquarters}
+  stage-slots.yaml#judge_evidence.start: { type: int, min: 1, max: 200, owner: GUARDIAN, reach: headquarters}
+  stage-slots.yaml#judge_evidence.per_host: { type: int, min: 1, max: 32, owner: GUARDIAN, reach: headquarters}
+  stage-slots.yaml#judge_evidence.max_bodies: { type: int, min: 1, max: 200, owner: GUARDIAN, reach: headquarters}
+  stage-slots.yaml#judge_evidence.cells_per_body: { type: int, min: 1, max: 50, owner: GUARDIAN, reach: headquarters}
+  stage-slots.yaml#judge_evidence.wait_target_min: { type: number, min: 1, max: 60, owner: GUARDIAN, reach: headquarters}
+  stage-slots.yaml#judge_evidence.signal_max_age_min: { type: number, min: 1, max: 60, owner: GUARDIAN, reach: headquarters}
+  stage-slots.yaml#stages.land.wait_per_slot_up:             { type: number,     min: 0.5, max: 50, owner: GUARDIAN, reach: headquarters}
+  stage-slots.yaml#stages.land.behind_target.wait_per_slot_up: { type: number,   min: 0.5, max: 50, owner: GUARDIAN, reach: headquarters}
+  stage-slots.yaml#stages.land.remote_lane.unmeasured_cpu_share: { type: number, min: 0.05, max: 1, owner: GUARDIAN, reach: headquarters}
+  stage-slots.yaml#stages.review.fleet.reviews_per_body:     { type: int,        min: 1, max: 500, owner: REVIEW-LOOP, reach: headquarters}
+  stage-slots.yaml#stages.review.fleet.k_max:                { type: int,        min: 1, max: 64,  owner: REVIEW-LOOP, reach: headquarters}
+  stage-slots.yaml#stages.review.per_reviewer_slots:         { type: int,        min: 1, max: 16,  owner: GUARDIAN, reach: headquarters}
   # guardian-spot-workers/fleet.yaml (module of guardian-spot-workers.yaml · reader src/res-graphs/spot-workers.ts parseSpotPolicy) —
   # the spot fleet ceiling and one tick's launch step (budget pace · quota · idle retire still bound both)
   # fleet.max_workers and scale_up.scale_slots_max go together: the second = the first × demand.slots_per_worker (20 spots = 60, 26 = 78).
   # The smaller one decides when the desk asks (12-23: max_workers 12 changed nothing, because the other still said 9 spots).
-  guardian-spot-workers/fleet.yaml#fleet.max_workers:        { type: int,        min: 0, max: 60,  owner: GUARDIAN, wider: up }
-  guardian-spot-workers/fleet.yaml#scale_up.step_max:        { type: int,        min: 1, max: 30,  owner: GUARDIAN, wider: up }
-  guardian-spot-workers/fleet.yaml#scale_up.scale_slots_max: { type: int,        min: 0, max: 180, owner: GUARDIAN, wider: up }
-  guardian-spot-workers/fleet.yaml#scale_up.provider_stop.hold_h: { type: number, min: 0.25, max: 72,  owner: GUARDIAN }
-  guardian-spot-workers/fleet.yaml#fleet.idle.join_grace_min: { type: int,      min: 0, max: 240, owner: GUARDIAN }
-  guardian-spot-workers/fleet.yaml#fleet.idle.idle_min: { type: int, min: 10, max: 120, owner: GUARDIAN }
-  guardian-spot-workers/fleet.yaml#fleet.first_work.warn_min: { type: int, min: 5, max: 120, owner: GUARDIAN }
-  guardian-spot-workers/fleet.yaml#fleet.first_work.ttl_min: { type: int, min: 10, max: 240, owner: GUARDIAN }
+  guardian-spot-workers/fleet.yaml#fleet.max_workers:        { type: int,        min: 0, max: 60,  owner: GUARDIAN, wider: up, what: 'the spot desk: how many rented servers at most', reach: headquarters}
+  guardian-spot-workers/fleet.yaml#scale_up.step_max:        { type: int,        min: 1, max: 30,  owner: GUARDIAN, wider: up, reach: headquarters}
+  guardian-spot-workers/fleet.yaml#scale_up.scale_slots_max: { type: int,        min: 0, max: 180, owner: GUARDIAN, wider: up, what: 'the spot desk: up to how many places it buys', reach: headquarters}
+  guardian-spot-workers/fleet.yaml#scale_up.provider_stop.hold_h: { type: number, min: 0.25, max: 72,  owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers/fleet.yaml#fleet.idle.join_grace_min: { type: int,      min: 0, max: 240, owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers/fleet.yaml#fleet.idle.idle_min: { type: int, min: 10, max: 120, owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers/fleet.yaml#fleet.first_work.warn_min: { type: int, min: 5, max: 120, owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers/fleet.yaml#fleet.first_work.ttl_min: { type: int, min: 10, max: 240, owner: GUARDIAN, reach: headquarters}
 
   # CAPACITY-OPS-VALUES PR 2 (P1 · review · gate · fleet · spot · burst · ready pool · stage capacity) — same rule: ranges = the reader's
   # parse bound ⊕ a sane cap · the census rows in seat-state/OP/evidence/20261221/CAPACITY-LITERALS.md §2.
   # stage-slots.yaml — the other stages' queue bars and steps (land's exact keys above win over these wildcards)
-  stage-slots.yaml#stages.*.wait_per_slot_up:                { type: number,     min: 0.5, max: 50, owner: GUARDIAN }
-  stage-slots.yaml#stages.*.behind_target.wait_per_slot_up:  { type: number,     min: 0.5, max: 50, owner: GUARDIAN }
-  stage-slots.yaml#stages.*.step_up:                         { type: int,        min: 1, max: 20,  owner: GUARDIAN }
-  stage-slots.yaml#queue_defaults.start: { type: int, min: 1, max: 4, owner: GUARDIAN }
-  stage-slots.yaml#queue_defaults.wait_per_slot_up: { type: number, min: 0.5, max: 50, owner: GUARDIAN }
-  stage-slots.yaml#stages.fleet-impl.ceiling: { type: int, min: 1, max: 200, owner: GUARDIAN, wider: up }
-  stage-slots.yaml#stages.judge.ceiling: { type: int, min: 1, max: 32, owner: REVIEW-LOOP, wider: up }
-  stage-slots.yaml#stages.repair.ceiling: { type: int, min: 1, max: 32, owner: RUN-DOCTOR, wider: up }
-  stage-slots.yaml#stages.cheap-check.ceiling: { type: int, min: 1, max: 32, owner: GATE-DESK, wider: up }
-  stage-slots.yaml#stages.cleanup.ceiling: { type: int, min: 1, max: 32, owner: RUN-DOCTOR, wider: up }
-  stage-slots.yaml#stages.gate.ceiling: { type: int, min: 1, max: 32, owner: GATE-DESK, wider: up }
-  stage-slots.yaml#stages.rail.ceiling: { type: int, min: 1, max: 32, owner: RELEASE-ROCKET, wider: up }
-  stage-slots.yaml#stages.impl.ceiling:                      { type: int,        min: 1, max: 200, owner: GUARDIAN, wider: up }
-  stage-slots.yaml#stages.release.ceiling:                   { type: int,        min: 1, max: 32,  owner: GUARDIAN, wider: up }
-  stage-slots.yaml#stages.author.ceiling:                    { type: int,        min: 1, max: 64,  owner: GUARDIAN, wider: up }
-  stage-slots.yaml#stages.impl.remote_lane.unmeasured_slots_per_host: { type: int, min: 1, max: 32, owner: GUARDIAN }
+  stage-slots.yaml#stages.*.wait_per_slot_up:                { type: number,     min: 0.5, max: 50, owner: GUARDIAN, reach: headquarters}
+  stage-slots.yaml#stages.*.behind_target.wait_per_slot_up:  { type: number,     min: 0.5, max: 50, owner: GUARDIAN, reach: headquarters}
+  stage-slots.yaml#stages.*.step_up:                         { type: int,        min: 1, max: 20,  owner: GUARDIAN, reach: headquarters}
+  stage-slots.yaml#queue_defaults.start: { type: int, min: 1, max: 4, owner: GUARDIAN, reach: headquarters}
+  stage-slots.yaml#queue_defaults.wait_per_slot_up: { type: number, min: 0.5, max: 50, owner: GUARDIAN, reach: headquarters}
+  stage-slots.yaml#stages.fleet-impl.ceiling: { type: int, min: 1, max: 200, owner: GUARDIAN, wider: up, keep_until_answered: true, what: 'the fleet: how many goals are worked on at once', reach: headquarters}
+  stage-slots.yaml#stages.judge.ceiling: { type: int, min: 1, max: 32, owner: REVIEW-LOOP, wider: up, reach: headquarters}
+  stage-slots.yaml#stages.repair.ceiling: { type: int, min: 1, max: 32, owner: RUN-DOCTOR, wider: up, reach: headquarters}
+  stage-slots.yaml#stages.cheap-check.ceiling: { type: int, min: 1, max: 32, owner: GATE-DESK, wider: up, reach: headquarters}
+  stage-slots.yaml#stages.cleanup.ceiling: { type: int, min: 1, max: 32, owner: RUN-DOCTOR, wider: up, reach: headquarters}
+  stage-slots.yaml#stages.gate.ceiling: { type: int, min: 1, max: 32, owner: GATE-DESK, wider: up, reach: headquarters}
+  stage-slots.yaml#stages.rail.ceiling: { type: int, min: 1, max: 32, owner: RELEASE-ROCKET, wider: up, reach: headquarters}
+  stage-slots.yaml#stages.impl.ceiling:                      { type: int,        min: 1, max: 200, owner: GUARDIAN, wider: up, reach: headquarters}
+  stage-slots.yaml#stages.release.ceiling:                   { type: int,        min: 1, max: 32,  owner: GUARDIAN, wider: up, reach: headquarters}
+  stage-slots.yaml#stages.author.ceiling:                    { type: int,        min: 1, max: 64,  owner: GUARDIAN, wider: up, reach: headquarters}
+  stage-slots.yaml#stages.impl.remote_lane.unmeasured_slots_per_host: { type: int, min: 1, max: 32, owner: GUARDIAN, reach: headquarters}
   # review-host-caps.yaml (readers src/kit/review-host-caps loadReviewHostCapsPolicy · src/agent-substrate/review-placement.ts) —
   # max_cap stays clamped by stage-slots review ceiling (pregate.py 1–8)
-  review-host-caps.yaml#placement.relay.cap:                { type: int,        min: 0, max: 8,   owner: GUARDIAN }
-  review-host-caps.yaml#placement.own_login.cap:            { type: int,        min: 0, max: 8,   owner: GUARDIAN }
-  review-host-caps.yaml#bounds.max_cap:                      { type: int,        min: 1, max: 8,   owner: GUARDIAN }
-  review-host-caps.yaml#bounds.cores_per_slot:               { type: number,     min: 1, max: 32,  owner: GUARDIAN }
-  review-host-caps.yaml#bounds.ram_gib_per_slot:             { type: number,     min: 1, max: 128, owner: GUARDIAN }
-  review-host-caps.yaml#hosts_per_tick_max:                  { type: int,        min: 1, max: 32,  owner: GUARDIAN }
-  review-host-caps.yaml#placement.acp_local_slots.*:         { type: int,        min: 0, max: 32,  owner: GUARDIAN }
-  host-readiness.yaml#checks.disk.pregate_work_root: { type: string, owner: GUARDIAN }
-  host-readiness.yaml#checks.disk.pregate_stale_hours: { type: int, min: 1, max: 168, owner: GUARDIAN }
+  review-host-caps.yaml#placement.relay.cap:                { type: int,        min: 0, max: 8,   owner: GUARDIAN, reach: headquarters}
+  review-host-caps.yaml#placement.own_login.cap:            { type: int,        min: 0, max: 8,   owner: GUARDIAN, reach: headquarters}
+  review-host-caps.yaml#bounds.max_cap:                      { type: int,        min: 1, max: 8,   owner: GUARDIAN, reach: headquarters}
+  review-host-caps.yaml#bounds.cores_per_slot:               { type: number,     min: 1, max: 32,  owner: GUARDIAN, reach: headquarters}
+  review-host-caps.yaml#bounds.ram_gib_per_slot:             { type: number,     min: 1, max: 128, owner: GUARDIAN, reach: headquarters}
+  review-host-caps.yaml#hosts_per_tick_max:                  { type: int,        min: 1, max: 32,  owner: GUARDIAN, reach: headquarters}
+  review-host-caps.yaml#placement.acp_local_slots.*:         { type: int,        min: 0, max: 32,  owner: GUARDIAN, reach: headquarters}
+  host-readiness.yaml#checks.disk.pregate_work_root: { type: string, owner: GUARDIAN, reach: headquarters}
+  host-readiness.yaml#checks.disk.pregate_stale_hours: { type: int, min: 1, max: 168, owner: GUARDIAN, reach: headquarters}
   # pregate-host-spread.yaml (reader src/kit/resource-facts/host-spread.ts liveHostSpreadPolicy · memo keyed by the ledger rev)
-  pregate-host-spread.yaml#spread.cores_per_slot:            { type: number,     min: 1, max: 32,  owner: GUARDIAN }
-  pregate-host-spread.yaml#spread.local_headroom_max:        { type: number,     min: 0.1, max: 2, owner: GUARDIAN }
-  pregate-host-spread.yaml#spread.hard_load_max:             { type: number,     min: 0.1, max: 4, owner: GUARDIAN }
+  pregate-host-spread.yaml#spread.cores_per_slot:            { type: number,     min: 1, max: 32,  owner: GUARDIAN, reach: headquarters}
+  pregate-host-spread.yaml#spread.local_headroom_max:        { type: number,     min: 0.1, max: 2, owner: GUARDIAN, reach: headquarters}
+  pregate-host-spread.yaml#spread.hard_load_max:             { type: number,     min: 0.1, max: 4, owner: GUARDIAN, reach: headquarters}
   # gate-pool-elastic.yaml (reader src/res-graphs/gate-pool-elastic.ts) — a tier host's busy line
-  gate-pool-elastic.yaml#tiers.*.max_load_per_cpu:           { type: number,     min: 0.1, max: 4, owner: GUARDIAN }
-  repair-stage.yaml#batch_floor: { type: int, min: 1, max: 32, owner: TC }
-  repair-stage.yaml#prs_per_slot: { type: int, min: 1, max: 32, owner: TC }
-  repair-stage.yaml#age_step_min: { type: int, min: 1, max: 1440, owner: TC }
-  repair-stage.yaml#k_max: { type: int, min: 0, max: 64, owner: TC }
-  repair-stage.yaml#lend_max: { type: int, min: 0, max: 64, owner: TC }
-  resource-readiness.yaml#placement.actions.fleet-goal.body_disk_gib.*: { type: number, min: 3, max: 64, owner: GUARDIAN, wider: down }
-  resource-readiness.yaml#placement.actions.fleet-goal.body_cores: { type: number, min: 0.5, max: 16, owner: GUARDIAN, wider: down }
-  resource-readiness.yaml#placement.actions.fleet-goal.body_gib.*: { type: number, min: 1, max: 256, owner: GUARDIAN, wider: down }
-  resource-readiness.yaml#placement.actions.fleet-goal.check_gib: { type: number, min: 1, max: 64, owner: GUARDIAN, wider: down }
-  resource-readiness.yaml#placement.actions.fleet-goal.batches_max: { type: int, min: 1, max: 64, owner: GUARDIAN, wider: up }
-  resource-readiness.yaml#placement.actions.fleet-goal.cores_per_batch: { type: int, min: 1, max: 256, owner: GUARDIAN, wider: down }
-  resource-readiness.yaml#placement.fixed_pads_max: { type: int, min: 1, max: 16, owner: GUARDIAN, wider: up }   # FLEET-CANDIDATES-TRUTH: idle fixed pads refused «outside fixed fallback»
-  resource-readiness.yaml#placement.fixed_gates_max: { type: int, min: 1, max: 16, owner: GUARDIAN, wider: up }   # the same for checks and landing receipts
-  resource-readiness.yaml#placement.max_lead: { type: int, min: 1, max: 64, owner: GUARDIAN }
-  resource-readiness.yaml#placement.actions.fleet-goal.spot_gib_per_batch: { type: int, min: 1, max: 256, owner: GUARDIAN, wider: down }   # SPOT-HAND-FLEET-BODY (#48929) spot RAM room
-  resource-readiness.yaml#placement.actions.fleet-goal.gate_reserve_cores: { type: int, min: 0, max: 64, owner: GUARDIAN, wider: down }   # LOCAL-FIRST-PLACEMENT gate cores kept free
+  gate-pool-elastic.yaml#tiers.*.max_load_per_cpu:           { type: number,     min: 0.1, max: 4, owner: GUARDIAN, reach: headquarters}
+  repair-stage.yaml#batch_floor: { type: int, min: 1, max: 32, owner: TC, reach: headquarters}
+  repair-stage.yaml#prs_per_slot: { type: int, min: 1, max: 32, owner: TC, reach: headquarters}
+  repair-stage.yaml#age_step_min: { type: int, min: 1, max: 1440, owner: TC, reach: headquarters}
+  repair-stage.yaml#k_max: { type: int, min: 0, max: 64, owner: TC, reach: headquarters}
+  repair-stage.yaml#lend_max: { type: int, min: 0, max: 64, owner: TC, reach: headquarters}
+  resource-readiness.yaml#placement.actions.fleet-goal.body_disk_gib.*: { type: number, min: 3, max: 64, owner: GUARDIAN, wider: down, reach: headquarters}
+  resource-readiness.yaml#placement.actions.fleet-goal.body_cores: { type: number, min: 0.5, max: 16, owner: GUARDIAN, wider: down, reach: headquarters}
+  resource-readiness.yaml#placement.actions.fleet-goal.body_gib.*: { type: number, min: 1, max: 256, owner: GUARDIAN, wider: down, reach: headquarters}
+  resource-readiness.yaml#placement.actions.fleet-goal.check_gib: { type: number, min: 1, max: 64, owner: GUARDIAN, wider: down, reach: headquarters}
+  resource-readiness.yaml#placement.actions.fleet-goal.batches_max: { type: int, min: 1, max: 64, owner: GUARDIAN, wider: up, reach: headquarters}
+  resource-readiness.yaml#placement.actions.fleet-goal.cores_per_batch: { type: int, min: 1, max: 256, owner: GUARDIAN, wider: down, reach: headquarters}
+  resource-readiness.yaml#placement.fixed_pads_max: { type: int, min: 1, max: 16, owner: GUARDIAN, wider: up, reach: headquarters}   # FLEET-CANDIDATES-TRUTH: idle fixed pads refused «outside fixed fallback»
+  resource-readiness.yaml#placement.fixed_gates_max: { type: int, min: 1, max: 16, owner: GUARDIAN, wider: up, reach: headquarters}   # the same for checks and landing receipts
+  resource-readiness.yaml#placement.max_lead: { type: int, min: 1, max: 64, owner: GUARDIAN, reach: headquarters}
+  resource-readiness.yaml#placement.actions.fleet-goal.spot_gib_per_batch: { type: int, min: 1, max: 256, owner: GUARDIAN, wider: down, reach: headquarters}   # SPOT-HAND-FLEET-BODY (#48929) spot RAM room
+  resource-readiness.yaml#placement.actions.fleet-goal.gate_reserve_cores: { type: int, min: 0, max: 64, owner: GUARDIAN, wider: down, reach: headquarters}   # LOCAL-FIRST-PLACEMENT gate cores kept free
   # burst-actuators.yaml (reader src/loops/op-pulse-burst-actuate.ts liveBurstActuatorPolicy · memo keyed by the ledger rev)
-  burst-actuators.yaml#max_units_per_pulse:                  { type: int,        min: 1, max: 32,  owner: GUARDIAN }
-  burst-actuators.yaml#lanes.hands.remote_max:               { type: int,        min: 0, max: 128, owner: GUARDIAN }
-  compute-grant.yaml#office_door.enabled: { type: bool, owner: GUARDIAN }
-  compute-grant.yaml#office_door.pcs: { type: string, owner: GUARDIAN }
-  guardian-spot-workers/gateway.yaml#gateway.admin: { type: string, owner: GUARDIAN }
-  guardian-spot-workers/gateway.yaml#gateway.group: { type: string, owner: GUARDIAN }
-  guardian-spot-workers/gateway.yaml#gateway.isolated_group: { type: string, owner: GUARDIAN }
-  guardian-spot-workers/gateway.yaml#gateway.max_cells: { type: int, min: 0, max: 2, owner: GUARDIAN }
-  guardian-spot-workers/gateway.yaml#gateway.class_max_cells: { type: int, min: 0, max: 2, owner: GUARDIAN }
-  guardian-spot-workers/gateway.yaml#gateway.family: { type: string, owner: GUARDIAN }
-  guardian-spot-workers/gateway.yaml#gateway.prefixes.*: { type: string, owner: GUARDIAN }
-  guardian-spot-workers/gateway.yaml#gateway.egress.hq_direct: { type: bool, owner: OP }
-  guardian-spot-workers/gateway.yaml#gateway.egress.hq_direct_spots: { type: string, owner: OP }
-  guardian-spot-workers/gateway.yaml#gateway.transport:      { type: string, allowed: [tailnet, gateway], owner: GUARDIAN }
+  burst-actuators.yaml#max_units_per_pulse:                  { type: int,        min: 1, max: 32,  owner: GUARDIAN, reach: headquarters}
+  burst-actuators.yaml#lanes.hands.remote_max:               { type: int,        min: 0, max: 128, owner: GUARDIAN, reach: headquarters}
+  compute-grant.yaml#office_door.enabled: { type: bool, owner: GUARDIAN, reach: headquarters}
+  compute-grant.yaml#office_door.pcs: { type: string, owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers/gateway.yaml#gateway.admin: { type: string, owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers/gateway.yaml#gateway.group: { type: string, owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers/gateway.yaml#gateway.isolated_group: { type: string, owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers/gateway.yaml#gateway.max_cells: { type: int, min: 0, max: 2, owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers/gateway.yaml#gateway.class_max_cells: { type: int, min: 0, max: 2, owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers/gateway.yaml#gateway.family: { type: string, owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers/gateway.yaml#gateway.prefixes.*: { type: string, owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers/gateway.yaml#gateway.egress.hq_direct: { type: bool, owner: OP, reach: headquarters}
+  guardian-spot-workers/gateway.yaml#gateway.egress.hq_direct_spots: { type: string, owner: OP, reach: headquarters}
+  guardian-spot-workers/gateway.yaml#gateway.transport:      { type: string, allowed: [tailnet, gateway], owner: GUARDIAN, reach: headquarters}
   # guardian-spot-workers.yaml root (reader src/res-graphs/spot-workers.ts parseSpotPolicy)
-  machine-lifecycle.yaml#max_fixed: { type: int, min: 0, max: 100, owner: GUARDIAN }
-  machine-lifecycle.yaml#max_fixed_gate: { type: int, min: 0, max: 100, owner: GUARDIAN }
-  machine-lifecycle.yaml#max_fixed_test_shard: { type: int, min: 0, max: 100, owner: GUARDIAN }
-  machine-lifecycle.yaml#cooldown_min: { type: int, min: 1, max: 1440, owner: GUARDIAN }
-  machine-lifecycle.yaml#demand_threshold: { type: int, min: 1, max: 1000, owner: GUARDIAN }
-  machine-lifecycle.yaml#recovery_min: { type: int, min: 1, max: 1440, owner: GUARDIAN }
-  machine-lifecycle.yaml#recovery_wait_max_min: { type: int, min: 1, max: 1440, owner: GUARDIAN }
-  machine-lifecycle.yaml#recovery_ask_after: { type: int, min: 1, max: 100, owner: GUARDIAN }
-  machine-lifecycle.yaml#wind_down_to: { type: int, min: 0, max: 100, owner: GUARDIAN }
-  machine-lifecycle.yaml#wind_down_queue_max: { type: int, min: 0, max: 1000, owner: GUARDIAN }
-  machine-lifecycle.yaml#wind_down_quiet_min: { type: int, min: 15, max: 1440, owner: GUARDIAN }
-  machine-lifecycle.yaml#readiness_failures: { type: int, min: 1, max: 100, owner: GUARDIAN }
-  machine-lifecycle.yaml#buy_fixed: { type: int, min: 0, max: 1, owner: GUARDIAN }
-  machine-lifecycle.yaml#replace_deletes: { type: int, min: 0, max: 1, owner: CROWN }   # deletes a fixed machine and its disk for good
-  machine-lifecycle.yaml#disk_clean: { type: int, min: 0, max: 1, owner: GUARDIAN }
-  machine-lifecycle.yaml#disk_grow_step_gb: { type: int, min: 10, max: 1000, owner: GUARDIAN }
-  machine-lifecycle.yaml#disk_grow_max_gb: { type: int, min: 50, max: 4000, owner: GUARDIAN }
-  machine-lifecycle.yaml#disk_replace_from_gb: { type: int, min: 50, max: 4000, owner: GUARDIAN }
-  machine-lifecycle.yaml#period_min:                         { type: int,        min: 1, max: 59,  owner: GUARDIAN }
-  res-vm-providers.yaml#caps.budget_usd_per_lease: { type: money, currency: USD, min: 0.01, max: 50, owner: GUARDIAN }
-  res-vm-providers.yaml#providers.azure.sizes.*.*.*: { type: money, currency: USD, min: 0.001, max: 50, owner: GUARDIAN }
-  guardian-spot-workers.yaml#budget.stage_daily_cap_usd: { type: money, currency: USD, min: 0, max: 1000, owner: CROWN }
-  guardian-spot-workers.yaml#onboard.concurrency: { type: int, min: 1, max: 64, owner: GUARDIAN, wider: up }
-  guardian-spot-workers.yaml#onboard.event_rows: { type: int, min: 100, max: 100000, owner: GUARDIAN }
-  guardian-spot-workers.yaml#onboard.step_timeout_s.*: { type: int, min: 1, max: 1800, owner: GUARDIAN }
-  guardian-spot-workers.yaml#spot.max_price:                 { type: string, owner: GUARDIAN }
-  guardian-spot-workers.yaml#spot.paused_providers:          { type: string, min: 1, max: 3, allowed: [none, aws, gcp, azure], owner: GUARDIAN }
-  guardian-spot-workers.yaml#spot.first.provider:            { type: string, allowed: [aws, gcp, azure], owner: GUARDIAN }
-  guardian-spot-workers.yaml#spot.first.only_above:          { type: int,        min: 0, max: 60,  owner: GUARDIAN }
-  guardian-spot-workers.yaml#retire_check.max_checkpoint_mb: { type: int,        min: 1, max: 256, owner: GUARDIAN }
-  guardian-spot-workers.yaml#retire_check.timeout_s:         { type: int,        min: 30, max: 1800, owner: GUARDIAN }
-  guardian-spot-workers.yaml#retire_check.again_min:         { type: int,        min: 10, max: 1440, owner: GUARDIAN }
-  guardian-spot-workers.yaml#retire_check.unread_tries:       { type: int,        min: 2, max: 20, owner: GUARDIAN }
-  guardian-spot-workers.yaml#retire_check.overload_notice_min: { type: int,      min: 10, max: 1440, owner: GUARDIAN }
-  guardian-spot-workers.yaml#launch_when.place_count_max_age_min: { type: int,   min: 25, max: 180, owner: GUARDIAN }
-  guardian-spot-workers.yaml#retire_check.unread_notice_min: { type: int,        min: 10, max: 1440, owner: GUARDIAN }
-  guardian-spot-workers.yaml#mass_preemption.count:          { type: int,        min: 2, max: 12,  owner: GUARDIAN }   # REGION-HOLD-NARROW
-  guardian-spot-workers.yaml#mass_preemption.host_count:     { type: int,        min: 2, max: 60,  owner: GUARDIAN }
-  guardian-spot-workers.yaml#mass_preemption.window_min:     { type: int,        min: 5, max: 120, owner: GUARDIAN }
-  guardian-spot-workers.yaml#mass_preemption.hold_min:       { type: int,        min: 5, max: 240, owner: GUARDIAN }
-  guardian-spot-workers.yaml#price.pool_cooloff_h:           { type: number,     min: 1, max: 24,  owner: GUARDIAN }
-  guardian-spot-workers.yaml#price.pool_shut.count:          { type: int,        min: 1, max: 20,  owner: GUARDIAN }
-  guardian-spot-workers.yaml#price.pool_shut.window_h:       { type: number,     min: 0.5, max: 24, owner: GUARDIAN }
-  guardian-spot-workers.yaml#watch.reclaim_failures:         { type: int,        min: 2, max: 30,  owner: GUARDIAN }
-  guardian-spot-workers.yaml#watch.concurrency:              { type: int,        min: 1, max: 64,  owner: GUARDIAN }
-  guardian-spot-workers.yaml#demand.slots_per_worker:        { type: int,        min: 1, max: 32,  owner: GUARDIAN }
-  guardian-spot-workers.yaml#demand.relay_hq_load_per_cpu_max: { type: number,  min: 1, max: 20,  owner: GUARDIAN }
-  guardian-spot-workers.yaml#demand.wait_per_slot_target:    { type: number,     min: 0.5, max: 50, owner: GUARDIAN }
+  machine-lifecycle.yaml#max_fixed: { type: int, min: 0, max: 100, owner: GUARDIAN, reach: headquarters}
+  machine-lifecycle.yaml#max_fixed_gate: { type: int, min: 0, max: 100, owner: GUARDIAN, reach: headquarters}
+  machine-lifecycle.yaml#max_fixed_test_shard: { type: int, min: 0, max: 100, owner: GUARDIAN, reach: headquarters}
+  machine-lifecycle.yaml#cooldown_min: { type: int, min: 1, max: 1440, owner: GUARDIAN, reach: headquarters}
+  machine-lifecycle.yaml#demand_threshold: { type: int, min: 1, max: 1000, owner: GUARDIAN, reach: headquarters}
+  machine-lifecycle.yaml#recovery_min: { type: int, min: 1, max: 1440, owner: GUARDIAN, reach: headquarters}
+  machine-lifecycle.yaml#recovery_wait_max_min: { type: int, min: 1, max: 1440, owner: GUARDIAN, reach: headquarters}
+  machine-lifecycle.yaml#recovery_ask_after: { type: int, min: 1, max: 100, owner: GUARDIAN, reach: headquarters}
+  machine-lifecycle.yaml#wind_down_to: { type: int, min: 0, max: 100, owner: GUARDIAN, reach: headquarters}
+  machine-lifecycle.yaml#wind_down_queue_max: { type: int, min: 0, max: 1000, owner: GUARDIAN, reach: headquarters}
+  machine-lifecycle.yaml#wind_down_quiet_min: { type: int, min: 15, max: 1440, owner: GUARDIAN, reach: headquarters}
+  machine-lifecycle.yaml#readiness_failures: { type: int, min: 1, max: 100, owner: GUARDIAN, reach: headquarters}
+  machine-lifecycle.yaml#buy_fixed: { type: int, min: 0, max: 1, owner: GUARDIAN, reach: headquarters}
+  machine-lifecycle.yaml#replace_deletes: { type: int, min: 0, max: 1, owner: CROWN, reach: headquarters}   # deletes a fixed machine and its disk for good
+  machine-lifecycle.yaml#disk_clean: { type: int, min: 0, max: 1, owner: GUARDIAN, reach: headquarters}
+  machine-lifecycle.yaml#disk_grow_step_gb: { type: int, min: 10, max: 1000, owner: GUARDIAN, reach: headquarters}
+  machine-lifecycle.yaml#disk_grow_max_gb: { type: int, min: 50, max: 4000, owner: GUARDIAN, reach: headquarters}
+  machine-lifecycle.yaml#disk_replace_from_gb: { type: int, min: 50, max: 4000, owner: GUARDIAN, reach: headquarters}
+  machine-lifecycle.yaml#period_min:                         { type: int,        min: 1, max: 59,  owner: GUARDIAN, reach: headquarters}
+  res-vm-providers.yaml#caps.budget_usd_per_lease: { type: money, currency: USD, min: 0.01, max: 50, owner: GUARDIAN, reach: headquarters}
+  res-vm-providers.yaml#providers.azure.sizes.*.*.*: { type: money, currency: USD, min: 0.001, max: 50, owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers.yaml#budget.stage_daily_cap_usd: { type: money, currency: USD, min: 0, max: 1000, owner: CROWN, reach: headquarters}
+  guardian-spot-workers.yaml#onboard.concurrency: { type: int, min: 1, max: 64, owner: GUARDIAN, wider: up, reach: headquarters}
+  guardian-spot-workers.yaml#onboard.event_rows: { type: int, min: 100, max: 100000, owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers.yaml#onboard.step_timeout_s.*: { type: int, min: 1, max: 1800, owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers.yaml#spot.max_price:                 { type: string, owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers.yaml#spot.paused_providers:          { type: string, min: 1, max: 3, allowed: [none, aws, gcp, azure], owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers.yaml#spot.first.provider:            { type: string, allowed: [aws, gcp, azure], owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers.yaml#spot.first.only_above:          { type: int,        min: 0, max: 60,  owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers.yaml#retire_check.max_checkpoint_mb: { type: int,        min: 1, max: 256, owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers.yaml#retire_check.timeout_s:         { type: int,        min: 30, max: 1800, owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers.yaml#retire_check.again_min:         { type: int,        min: 10, max: 1440, owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers.yaml#retire_check.unread_tries:       { type: int,        min: 2, max: 20, owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers.yaml#retire_check.overload_notice_min: { type: int,      min: 10, max: 1440, owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers.yaml#launch_when.place_count_max_age_min: { type: int,   min: 25, max: 180, owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers.yaml#retire_check.unread_notice_min: { type: int,        min: 10, max: 1440, owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers.yaml#mass_preemption.count:          { type: int,        min: 2, max: 12,  owner: GUARDIAN, reach: headquarters}   # REGION-HOLD-NARROW
+  guardian-spot-workers.yaml#mass_preemption.host_count:     { type: int,        min: 2, max: 60,  owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers.yaml#mass_preemption.window_min:     { type: int,        min: 5, max: 120, owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers.yaml#mass_preemption.hold_min:       { type: int,        min: 5, max: 240, owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers.yaml#price.pool_cooloff_h:           { type: number,     min: 1, max: 24,  owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers.yaml#price.pool_shut.count:          { type: int,        min: 1, max: 20,  owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers.yaml#price.pool_shut.window_h:       { type: number,     min: 0.5, max: 24, owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers.yaml#watch.reclaim_failures:         { type: int,        min: 2, max: 30,  owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers.yaml#watch.concurrency:              { type: int,        min: 1, max: 64,  owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers.yaml#demand.slots_per_worker:        { type: int,        min: 1, max: 32,  owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers.yaml#demand.relay_hq_load_per_cpu_max: { type: number,  min: 1, max: 20,  owner: GUARDIAN, reach: headquarters}
+  guardian-spot-workers.yaml#demand.wait_per_slot_target:    { type: number,     min: 0.5, max: 50, owner: GUARDIAN, reach: headquarters}
   # ready-pool.yaml (reader src/res-graphs/ready-pool.ts loadReadyPoolPolicy) — the cost cap stays YAML (money)
-  ready-pool.yaml#pool.max_ready:                            { type: int,        min: 1, max: 64,  owner: GUARDIAN }
-  ready-pool.yaml#pool.target_burst_ready:                   { type: int,        min: 1, max: 64,  owner: GUARDIAN }
+  ready-pool.yaml#pool.max_ready:                            { type: int,        min: 1, max: 64,  owner: GUARDIAN, reach: headquarters}
+  ready-pool.yaml#pool.target_burst_ready:                   { type: int,        min: 1, max: 64,  owner: GUARDIAN, reach: headquarters}
   # stage-capacity.yaml (readers src/kit/stage-capacity/live.ts loadStageCapacity · loadStageCapacityLevers)
-  stage-capacity.yaml#rates.claimable_cap_per_live_hand:     { type: number,     min: 0.5, max: 20, owner: TC }
-  stage-capacity.yaml#levers.idle_claim_max_per_pull:        { type: int,        min: 1, max: 50,  owner: TC }
-  stage-capacity.yaml#levers.review_refire_max_per_pull:     { type: int,        min: 1, max: 50,  owner: TC }
+  stage-capacity.yaml#rates.claimable_cap_per_live_hand:     { type: number,     min: 0.5, max: 20, owner: TC, reach: headquarters}
+  stage-capacity.yaml#levers.idle_claim_max_per_pull:        { type: int,        min: 1, max: 50,  owner: TC, reach: headquarters}
+  stage-capacity.yaml#levers.review_refire_max_per_pull:     { type: int,        min: 1, max: 50,  owner: TC, reach: headquarters}
   # office-rollout.yaml (reader src/ops/office-rollout.ts loadOfficeRolloutPolicy)
-  office-rollout.yaml#retry_budget_per_pc:                   { type: int,        min: 1, max: 10,  owner: OP }
+  office-rollout.yaml#retry_budget_per_pc:                   { type: int,        min: 1, max: 10,  owner: OP, reach: headquarters}
 
   # HAND-TURN-EXTENDS-WHILE-ACTIVE: when one hand turn is cut (a body may work on one turn for hours).
-  hand-mission-control.yaml#turn_limit.max_total_ms:         { type: int,        min: 1800000, max: 43200000, owner: OP }
-  hand-mission-control.yaml#turn_limit.no_signal_ms:         { type: int,        min: 60000,   max: 3600000,  owner: OP }
-  hand-mission-control.yaml#turn_limit.no_progress_ms:       { type: int,        min: 300000,  max: 14400000, owner: OP }
+  hand-mission-control.yaml#turn_limit.max_total_ms:         { type: int,        min: 1800000, max: 43200000, owner: OP, reach: headquarters}
+  hand-mission-control.yaml#turn_limit.no_signal_ms:         { type: int,        min: 60000,   max: 3600000,  owner: OP, reach: headquarters}
+  hand-mission-control.yaml#turn_limit.no_progress_ms:       { type: int,        min: 300000,  max: 14400000, owner: OP, reach: headquarters}
 
   # CEO-only budgets. Whole KRW, USD may be fractional. Writes outside bounds are rejected.
-  vm-budget.yaml#monthly_cap_krw: { type: money, currency: KRW, min: 1, max: 100000000, owner: CROWN }
-  burst-actuators.yaml#hand_pool.budget_usd_per_day: { type: money, currency: USD, min: 0, max: 10000, owner: CROWN }
-  llm/accounts.yaml#providers.openrouter.accounts.default.daily_credit_budget: { type: money, currency: USD, min: 0, max: 10000, owner: CROWN }
+  vm-budget.yaml#monthly_cap_krw: { type: money, currency: KRW, min: 1, max: 100000000, owner: CROWN, reach: headquarters}
+  burst-actuators.yaml#hand_pool.budget_usd_per_day: { type: money, currency: USD, min: 0, max: 10000, owner: CROWN, reach: headquarters}
+  llm/accounts.yaml#providers.openrouter.accounts.default.daily_credit_budget: { type: money, currency: USD, min: 0, max: 10000, owner: CROWN, reach: headquarters}
 
   # Paid hands require the money approval. Keep the off default and bound by the pre-shutdown ceiling (#45970).
-  llm/hands.yaml#claude_code.scale.max: { type: paid-int, min: 0, max: 4, owner: CROWN }
+  llm/hands.yaml#claude_code.scale.max: { type: paid-int, min: 0, max: 4, owner: CROWN, reach: headquarters}
 
   # WORKER-WATCH-RETENTION (els-worker-ledger.yaml watch_keep_hours · reader src/nexus/worker-registry/store.ts pruneWatch)
-  els-worker-ledger.yaml#watch_keep_hours: { type: int, min: 1, max: 720, owner: OP }
+  els-worker-ledger.yaml#watch_keep_hours: { type: int, min: 1, max: 720, owner: OP, reach: headquarters}
 
 # Rate maps remain separate from budget limits.
 deferred:

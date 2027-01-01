@@ -32,7 +32,7 @@ describe('PWA /run-skill', () => {
         expect(await dispatchMeta(line, ctx)).toEqual({ text: '쓰는 법: /run-skill <이름> <할 일>' });
       }
       expect(device.calls()).toEqual([]);
-      expect(META_COMMANDS).toContainEqual({ name: 'run-skill', description: '이름을 댄 스킬 하나 바로 실행 (/run-skill <이름> <할 일>)' });
+      expect(META_COMMANDS).toContainEqual({ name: 'run-skill', description: '이름을 댄 스킬 하나 바로 실행 (/run-skill <이름> <할 일>)', descriptionKey: 'Run one named skill with a task' });
     });
   });
 

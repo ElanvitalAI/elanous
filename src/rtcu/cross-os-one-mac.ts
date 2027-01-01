@@ -35,8 +35,10 @@ import type {
 import { desktopOnly } from '../platform/desktop-only.js';
 import { cardMap, stopAll, type PlaceRow } from './multi-os/card-map.js';
 import type { GuestRow } from './multi-os/guests.js';
+import { PaceMonitor, type PaceAction, type PaceCard, type PaceProbes } from './multi-os/pace.js';
+import officeFanoutPolicy from '../../graphs/policies/office-fanout.yaml';
 
-export type CrossOsLegStatus = OutputCardStatus | 'skipped';
+export type CrossOsLegStatus = OutputCardStatus | 'skipped' | 'stopped' | 'unsure';
 
 export interface CrossOsLegResult {
   readonly os: 'windows' | 'macos';
@@ -53,6 +55,7 @@ export interface CrossOsOutputCard extends OutputCard {
   readonly guests?: readonly GuestRow[];
   readonly legs: readonly [CrossOsLegResult, CrossOsLegResult];
   readonly artifactRef?: ScreenArtifactRef;
+  readonly pace?: PaceCard;
 }
 
 export interface SelectedVmHost {
@@ -68,6 +71,9 @@ export interface CrossOsInstruction {
     readonly app: string;
     readonly task: string;
     readonly artifactWhat: string;
+    /** Resolved virtual PC and file labels used by the single cross-OS result card. */
+    readonly guestName?: string;
+    readonly artifactName?: string;
     /** File and cell of the value when known by the caller. */
     readonly source?: string;
     readonly frame: () => ScreenFrame | Promise<ScreenFrame>;
@@ -133,10 +139,19 @@ export interface CrossOsDeps {
     readonly label: string;
     readonly did: string;
     readonly source?: string;
-    readonly read: (signal: AbortSignal) => Promise<'done' | 'failed' | 'needs-human'>;
+    readonly stepKind?: string;
+    readonly needs?: string;
+    readonly read: (signal: AbortSignal, pace?: { picture(hash: string): void; response(): void }) => Promise<'done' | 'failed' | 'needs-human'>;
     /** Resolves only after this guest has acknowledged the stop. */
     readonly stop: () => Promise<void>;
   }[];
+  readonly pace?: {
+    readonly historyPath?: string;
+    readonly probes?: PaceProbes;
+    readonly silentAfterMs?: number;
+    readonly pollMs?: number;
+    readonly onPaceCard?: (card: PaceCard) => PaceAction | { readonly sideId?: string; readonly action: PaceAction } | Promise<PaceAction | { readonly sideId?: string; readonly action: PaceAction } | void> | void;
+  };
   readonly onProgress?: (line: string) => void;
   readonly replayLink?: (ref: OutputRunRef, frames: readonly string[]) => string;
   readonly now?: () => Date;
@@ -203,11 +218,13 @@ function buildCard(input: {
 }): CrossOsOutputCard {
   const actionRows = input.ledger.rows().filter(r => r.kind === 'action');
   const frameHashes = actionRows.map(r => r.frameSha256).filter((h): h is string => typeof h === 'string');
-  const title = clean(input.instruction.say) || '(empty request)';
+  const guest = clean(input.instruction.windows.guestName ?? 'Windows guest');
+  const artifact = clean(input.instruction.windows.artifactName ?? input.instruction.windows.artifactWhat);
+  const title = `On ${guest}, ${clean(input.instruction.say) || 'complete the request'}; bring ${artifact} back to this Mac`;
   const app = `${clean(input.instruction.windows.app)} → ${clean(input.instruction.mac.app)}`;
   const [winLeg, macLeg] = input.legs;
   const result = input.status === 'done'
-    ? `Transferred the ${winLeg.app} artifact to ${macLeg.app} via E-ARTIFACT-REF`
+    ? `Transferred ${artifact} from ${guest} to this Mac in ${macLeg.app} via E-ARTIFACT-REF`
     : `${input.status === 'needs-human' ? 'Needs a person' : 'Failed'} — ${input.blocked?.what ?? clean(input.stopReason)}`;
   return {
     kind: OUTPUT_CARD_KIND,
@@ -220,9 +237,9 @@ function buildCard(input: {
     result,
     placeLines: cardMap(input.ref.run, input.legs.map(leg => ({
       place: leg.os === 'macos' ? 'mac' : 'guest',
-      name: 'Windows guest',
+      name: leg.os === 'macos' ? 'This Mac' : guest,
       did: `${clean(leg.app)}: ${clean(leg.status === 'done' ? leg.reason : leg.step)}`,
-      status: leg.status === 'skipped' ? 'needs-human' : leg.status,
+      status: leg.status === 'skipped' || leg.status === 'stopped' || leg.status === 'unsure' ? 'needs-human' : leg.status,
       ...(leg.os === 'windows' && input.instruction.windows.source ? { source: clean(input.instruction.windows.source) } : {}),
     }))).lines,
     evidence: {
@@ -295,6 +312,27 @@ async function runCrossOsPair(
   }
 
   const target: PrlTarget = { host: selected.host, vm: vmMeta.vm, snapshot: vmMeta.snapshot };
+  const initiallyStopped = deps.ledger.stopped;
+  const stopRequested = () => initiallyStopped || deps.ledger.rows().some(row =>
+    row.kind === 'stop' && (row.reason === 'person' || row.reason === 'tray'));
+
+  // A stop is a barrier, not a best-effort hint: do not even enter the VM after it.
+  if (stopRequested()) {
+    const afterFocus = await deps.focus.current();
+    return buildCard({
+      status: 'needs-human',
+      instruction,
+      ref,
+      legs: [
+        { os: 'windows', host: target.host, app: winApp, status: 'stopped', step: 'stop', reason: 'Stopped before the Windows hand started' },
+        { os: 'macos', host: macHost, app: macApp, status: 'stopped', step: 'stop', reason: 'Stopped before the Mac hand started' },
+      ],
+      stopReason: 'Stopped before either computer hand started',
+      focus: { before: beforeFocus, after: afterFocus, changed: beforeFocus !== afterFocus },
+      ledger: deps.ledger,
+      replayLink: deps.replayLink,
+    });
+  }
 
   // 2. Run Windows Parallels VM hand strictly inside `withSnapshot`.
   type WinInner = {
@@ -313,6 +351,10 @@ async function runCrossOsPair(
       deps.ledger,
       { frame, line: instruction.windows.task, reason: `${winApp}: ${instruction.windows.task}` },
       async (redacted, signal): Promise<LedgeredActResult> => {
+        if (stopRequested() || signal.aborted) {
+          stepOutcome = { ok: false, step: 'stop', reason: 'Stopped before the Windows hand reached the PC' };
+          return 'failed';
+        }
         if (redacted.blocked) {
           stepOutcome = { ok: false, step: 'windows-hand', reason: redacted.blockedReason ?? 'A blocked app is in the foreground' };
           return 'failed';
@@ -375,7 +417,7 @@ async function runCrossOsPair(
       ...(ledgered.acted && ledgered.row ? { winRowSeq: ledgered.row.seq, winRunId: ledgered.row.runId } : {}),
       ...(ledgerReason ? { ledgerReason } : {}),
     };
-  }, deps.prlUnstick);
+  }, deps.prlUnstick, undefined, null);
 
   const restore = {
     ok: snapOut.restore.ok,
@@ -391,8 +433,23 @@ async function runCrossOsPair(
       ? 'Snapshot switching failed; the guest was not started'
       : snapOut.error === 'resume'
         ? 'VM resume failed; the Windows hand was not reached'
-        : clean(snapOut.error ?? 'Windows hand failed');
+        // An inner code («snapshot-state») says nothing to a person.
+        : /^[a-z]+(?:-[a-z]+)+$/u.test(snapOut.error ?? '') ? 'The virtual PC could not be made ready' : clean(snapOut.error ?? 'Windows hand failed');
     winLeg = { os: 'windows', host: target.host, app: winApp, status: 'failed', step, reason, restore };
+  } else if (stopRequested()) {
+    // A person stop is a barrier. A confirmed rollback is stopped; an unconfirmed
+    // rollback is deliberately unsure, never a success or a guessed failure.
+    winLeg = {
+      os: 'windows',
+      host: target.host,
+      app: winApp,
+      status: restore.ok ? 'stopped' : 'unsure',
+      step: restore.ok ? 'stop' : 'snapshot-restore',
+      reason: restore.ok
+        ? 'Stopped after the Windows hand rolled back'
+        : `Windows rollback could not be confirmed (${restore.state})`,
+      restore,
+    };
   } else if (!restore.ok) {
     // Stop rule: a failed snapshot restore invalidates the run even if the guest work succeeded.
     winLeg = {
@@ -473,15 +530,16 @@ async function runCrossOsPair(
   // If Windows leg did not succeed, skip Mac leg and return one card preserving Windows failure & restore state.
   if (winLeg.status !== 'done' || !winLeg.artifactRef) {
     const afterFocus = await deps.focus.current();
+    const stoppedMac = stopRequested();
     const macLeg: CrossOsLegResult = {
       os: 'macos',
       host: macHost,
       app: macApp,
-      status: 'skipped',
-      step: 'artifact-ref',
-      reason: 'Mac step skipped because the Windows VM step did not finish',
+      status: stoppedMac ? 'stopped' : 'skipped',
+      step: stoppedMac ? 'stop' : 'artifact-ref',
+      reason: stoppedMac ? 'Mac hand stopped without reaching the Mac' : 'Mac step skipped because the Windows VM step did not finish',
     };
-    const status: OutputCardStatus = winLeg.status === 'needs-human' ? 'needs-human' : 'failed';
+    const status: OutputCardStatus = winLeg.status === 'needs-human' || winLeg.status === 'unsure' ? 'needs-human' : 'failed';
     return buildCard({
       status,
       instruction,
@@ -501,6 +559,26 @@ async function runCrossOsPair(
   }
 
   // 3. Run Mac hand using the E-ARTIFACT-REF resolved from the screen ledger.
+  // The stop can arrive in the hand-off gap. The Windows rollback has already completed,
+  // but the Mac hand must not be admitted after the barrier.
+  if (stopRequested()) {
+    const afterFocus = await deps.focus.current();
+    return buildCard({
+      status: 'needs-human',
+      instruction,
+      ref,
+      legs: [
+        winLeg,
+        { os: 'macos', host: macHost, app: macApp, status: 'stopped', step: 'stop', reason: 'Stopped before the Mac hand started' },
+      ],
+      artifactRef: winLeg.artifactRef,
+      stopReason: 'Stopped between Windows rollback and the Mac hand',
+      blocked: { what: 'Stopped between computer hands', humanAction: 'Review the Windows result before retrying the Mac hand' },
+      focus: { before: beforeFocus, after: afterFocus, changed: beforeFocus !== afterFocus },
+      ledger: deps.ledger,
+      replayLink: deps.replayLink,
+    });
+  }
   const artifact = winLeg.artifactRef;
   let macOutcome: CrossOsHandStepOutcome = { ok: false, step: 'mac-hand', reason: 'The Mac hand did not finish' };
   let macLedgeredOk = false;
@@ -511,6 +589,10 @@ async function runCrossOsPair(
       deps.ledger,
       { frame: macFrame, line: instruction.mac.task, reason: `${macApp}: ${instruction.mac.task} (from ${artifact.id})` },
       async (redacted, signal): Promise<LedgeredActResult> => {
+        if (stopRequested() || signal.aborted) {
+          macOutcome = { ok: false, step: 'stop', reason: 'Stopped before the Mac hand reached the PC' };
+          return 'failed';
+        }
         if (redacted.blocked) {
           macOutcome = { ok: false, step: 'mac-hand', reason: redacted.blockedReason ?? 'A blocked app is in the foreground' };
           return 'failed';
@@ -580,7 +662,7 @@ async function runCrossOsPair(
 
   const cardStatus: OutputCardStatus = macLeg.status === 'done'
     ? 'done'
-    : macLeg.status === 'needs-human'
+    : macLeg.status === 'needs-human' || macLeg.status === 'stopped' || macLeg.status === 'unsure'
       ? 'needs-human'
       : 'failed';
 
@@ -607,11 +689,84 @@ async function runCrossOsPair(
   });
 }
 
+function paceHistoryPath(deps: CrossOsDeps): string | undefined {
+  return deps.pace?.historyPath ?? (deps.stateRoot ? join(deps.stateRoot, 'computer-use', 'pace-history.json') : undefined);
+}
+
 /** One run and one card. The existing ledger stop is also the fan-out stop. */
 export async function runCrossOsOneMac(instruction: CrossOsInstruction, ref: OutputRunRef, deps: CrossOsDeps): Promise<CrossOsOutputCard> {
   const guests = deps.additionalGuests ?? [];
-  if (!guests.length) return runCrossOsPair(instruction, ref, deps);
+  if (!guests.length) {
+    const historyPath = paceHistoryPath(deps);
+    if (!deps.pace && !historyPath) return runCrossOsPair(instruction, ref, deps);
+    const monitor = new PaceMonitor({
+      historyPath,
+      silentAfterMs: deps.pace?.silentAfterMs ?? deps.guestAnswerMs ?? officeFanoutPolicy.perPcTimeoutMs,
+      now: deps.now ? () => deps.now!().getTime() : undefined,
+      probes: deps.pace?.probes,
+    });
+    const startedAt = deps.now ? deps.now().getTime() : Date.now();
+    monitor.addSide({ id: 'windows', label: 'Windows', stepKind: `windows:${clean(instruction.windows.app)}`, startedAt });
+    monitor.addSide({ id: 'mac', label: 'This Mac', stepKind: `mac:${clean(instruction.mac.app)}`, needs: 'windows', startedAt });
+    let pairDone = false;
+    let pollTimer: ReturnType<typeof setTimeout> | undefined;
+    const pollMs = deps.pace?.pollMs ?? officeFanoutPolicy.stopPollMs;
+    const schedulePairPoll = () => {
+      if (pairDone || !deps.pace?.onPaceCard) return;
+      pollTimer = setTimeout(async () => {
+        if (pairDone) return;
+        const paceCard = monitor.evaluate();
+        if (paceCard.needsAsk) {
+          const choice = await deps.pace!.onPaceCard!(paceCard);
+          if (!pairDone && choice) {
+            const action = typeof choice === 'string' ? choice : choice.action;
+            const sideId = typeof choice === 'string' ? paceCard.slowOrSilentIds[0] : (choice.sideId ?? paceCard.slowOrSilentIds[0]);
+            if (sideId) {
+              const res = monitor.chooseAction(sideId, action);
+              if (res.stoppedIds.includes('windows') || res.stoppedIds.includes('mac')) deps.ledger.stop(action);
+            }
+          }
+        }
+        schedulePairPoll();
+      }, pollMs);
+    };
+    if (deps.pace?.onPaceCard) schedulePairPoll();
+    try {
+      const card = await runCrossOsPair(instruction, ref, deps);
+      if (card.legs[0].status === 'done') monitor.finishSide('windows', 'done');
+      else if (!monitor.isStoppedOrLeftOut('windows')) monitor.finishSide('windows', 'failed', false);
+      if (card.legs[1].status === 'done') monitor.finishSide('mac', 'done');
+      else if (!monitor.isStoppedOrLeftOut('mac')) monitor.finishSide('mac', 'failed', false);
+      const pace = deps.pace ? monitor.evaluate() : undefined;
+      return pace ? { ...card, pace } : card;
+    } finally {
+      pairDone = true;
+      if (pollTimer) clearTimeout(pollTimer);
+    }
+  }
   const rows: PlaceRow[] = guests.map(g => ({ place: 'guest', name: clean(g.label), did: clean(g.did), status: 'running', ...(g.source ? { source: clean(g.source) } : {}) }));
+  const monitor = (deps.pace || deps.stateRoot) ? new PaceMonitor({
+    historyPath: paceHistoryPath(deps),
+    silentAfterMs: deps.pace?.silentAfterMs ?? deps.guestAnswerMs ?? officeFanoutPolicy.perPcTimeoutMs,
+    now: deps.now ? () => deps.now!().getTime() : undefined,
+    probes: deps.pace?.probes,
+  }) : undefined;
+  const guestIds = guests.map((_, i) => `guest-${i}`);
+  if (monitor) {
+    guests.forEach((g, i) => {
+      const needsIdx = g.needs ? guests.findIndex((other, j) => guestIds[j] === g.needs || clean(other.label) === clean(g.needs!)) : -1;
+      monitor.addSide({
+        id: guestIds[i]!,
+        label: clean(g.label),
+        stepKind: g.stepKind ?? `guest:${clean(g.did)}`,
+        ...(needsIdx >= 0 ? { needs: guestIds[needsIdx] } : {}),
+      });
+    });
+  }
+  const guestControllers = guests.map(() => new AbortController());
+  const onLedgerAbort = () => { for (const c of guestControllers) c.abort(); };
+  deps.ledger.signal.addEventListener('abort', onLedgerAbort, { once: true });
+  if (deps.ledger.signal.aborted) onLedgerAbort();
   let sealed = false;
   let stopping: Promise<{ stopped: number; unsure: number }> | undefined;
   const stop = () => {
@@ -622,13 +777,70 @@ export async function runCrossOsOneMac(instruction: CrossOsInstruction, ref: Out
   };
   const unsubscribe = deps.ledger.onStop(stop);
   if (deps.ledger.stopped) stop();
+  let paceTimer: ReturnType<typeof setTimeout> | undefined;
+  const pacePollMs = deps.pace?.pollMs ?? officeFanoutPolicy.stopPollMs;
+  const schedulePacePoll = () => {
+    if (sealed || !monitor || !deps.pace?.onPaceCard) return;
+    paceTimer = setTimeout(async () => {
+      if (sealed) return;
+      const paceCard = monitor.evaluate();
+      if (paceCard.needsAsk) {
+        const choice = await deps.pace!.onPaceCard!(paceCard);
+        if (!sealed && choice) {
+          const action = typeof choice === 'string' ? choice : choice.action;
+          const sideId = typeof choice === 'string' ? paceCard.slowOrSilentIds[0] : (choice.sideId ?? paceCard.slowOrSilentIds[0]);
+          if (sideId) {
+            const { stoppedIds, leftOutIds } = monitor.chooseAction(sideId, action);
+            const targetIdx = guestIds.indexOf(sideId);
+            const targetLabel = targetIdx >= 0 ? clean(guests[targetIdx]!.label) : sideId;
+            for (const id of stoppedIds) {
+              const idx = guestIds.indexOf(id);
+              if (idx >= 0 && rows[idx]!.status === 'running') {
+                guestControllers[idx]!.abort();
+                void guests[idx]!.stop().catch(() => {});
+                rows[idx]!.status = 'stopped';
+                rows[idx]!.detail = action === 'go-on-without-it' ? 'skipped without waiting' : 'stopped by person';
+              }
+            }
+            for (const id of leftOutIds) {
+              const idx = guestIds.indexOf(id);
+              if (idx >= 0 && rows[idx]!.status === 'running') {
+                guestControllers[idx]!.abort();
+                rows[idx]!.status = 'left-out';
+                rows[idx]!.detail = `needs ${targetLabel}`;
+              }
+            }
+          }
+        }
+      }
+      schedulePacePoll();
+    }, pacePollMs);
+  };
+  if (monitor && deps.pace?.onPaceCard) schedulePacePoll();
   const reads = guests.map((g, i) => {
     if (deps.ledger.stopped) return Promise.resolve();
-    return Promise.resolve().then(() => g.read(deps.ledger.signal)).then(status => {
+    const id = guestIds[i]!;
+    return Promise.resolve().then(() => g.read(guestControllers[i]!.signal, monitor ? {
+      picture: (hash: string) => monitor.recordPicture(id, hash),
+      response: () => monitor.recordResponse(id),
+    } : undefined)).then(status => {
       if (!sealed && !deps.ledger.stopped && rows[i]!.status === 'running') {
-        rows[i]!.status = ['done', 'failed', 'needs-human'].includes(status) ? status : 'no-answer';
+        if (['done', 'failed', 'needs-human'].includes(status)) {
+          rows[i]!.status = status;
+          monitor?.finishSide(id, status === 'done' ? 'done' : 'failed', status === 'done');
+        } else {
+          rows[i]!.status = 'failed';
+          rows[i]!.detail = 'response was not understood';
+          monitor?.finishSide(id, 'failed', false);
+        }
       }
-    }, () => { if (!sealed && !deps.ledger.stopped) rows[i]!.status = 'no-answer'; });
+    }, () => {
+      if (!sealed && !deps.ledger.stopped && rows[i]!.status === 'running') {
+        rows[i]!.status = 'failed';
+        rows[i]!.detail = 'could not read response';
+        monitor?.finishSide(id, 'failed', false);
+      }
+    });
   });
   try {
     const card = await runCrossOsPair(instruction, ref, deps);
@@ -646,9 +858,15 @@ export async function runCrossOsOneMac(instruction: CrossOsInstruction, ref: Out
       : card.status !== 'done' || mapped.status !== 'done' || deps.ledger.stopped ? 'needs-human' : 'done';
     const placeLines = [...(card.placeLines ?? []), ...mapped.lines];
     if (stopped) placeLines.push(`Stop: ${stopped.stopped} acknowledged, ${stopped.unsure} unsure`);
-    return { ...card, status, ...(card.status === 'done' && status !== 'done' ? { result: `${card.result} Another computer did not finish.` } : {}), buttons: outputCardButtons(ref.run, status), placeLines,
+    const pace = monitor && deps.pace ? monitor.evaluate() : undefined;
+    return { ...card, status, ...(card.status === 'done' && status !== 'done' ? { result: `${card.result} Another computer did not finish.` } : {}), buttons: outputCardButtons(ref.run, status), placeLines, ...(pace ? { pace } : {}),
       ...(status !== 'done' && !card.blocked ? { blocked: { what: 'A computer did not finish', humanAction: 'Review the computer lines before retrying' } } : {}) };
-  } finally { sealed = true; unsubscribe(); }
+  } finally {
+    sealed = true;
+    if (paceTimer) clearTimeout(paceTimer);
+    deps.ledger.signal.removeEventListener('abort', onLedgerAbort);
+    unsubscribe();
+  }
 }
 
 /** Render one cross-OS card for chat: preserves both OS leg results, artifact ref, and blocked step/reason. */

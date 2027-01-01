@@ -31,6 +31,8 @@ test('proof-only brief reads the cell named by the refusal and the changed files
   expect(brief).toContain('The product works.');
   expect(brief).toContain('test/scene.test.ts');
   expect(brief).toContain('PROOF_ONLY_ANSWER: tests only');
+  expect(brief).toContain('1. Make the product change the cell asks for');
+  expect(brief).toMatch(/Write no scene about this refusal, about this pull request .*GOAL-LAND-REPAIR-<number>-PROOF: that one is not owed/);
 });
 
 test('an unread cell is explicitly unknown, never treated as scenes only', () => {

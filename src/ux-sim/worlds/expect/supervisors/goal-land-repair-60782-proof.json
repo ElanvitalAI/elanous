@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-60782-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28 GOAL-LAND-REPAIR-60782-PROOF",
+      "reason": "PR #60782 merged cleanly with origin/main; BROWSER-LOGIN-SESSION-KEEPALIVE and always-ratchets pass on the merged head."
+    }
+  }
+}

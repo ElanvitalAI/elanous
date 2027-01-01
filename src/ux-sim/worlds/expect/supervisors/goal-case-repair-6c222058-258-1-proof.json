@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-6C222058-258-1-PROOF": {
+      "expect": "green",
+      "reason": "Recorded ancestry failures must not claim a moved base without evidence.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

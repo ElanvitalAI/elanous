@@ -44,7 +44,7 @@ const makeFake = (kind: WorkerSourceKind, suffix = ''): {
   return { worker, stops, complete: (outcome, reason = null) => emit?.(outcome, reason) };
 };
 
-function makeTestPty(id: string) {
+function makeTestPty(id: string, exitInfo?: { code: number | null; reason: string }) {
   let alive = true;
   const exits: Array<() => void> = [];
   const pty: ElsPty = {
@@ -55,6 +55,7 @@ function makeTestPty(id: string) {
     bracketedPasteEnabled: () => true,
     renderScreen: async () => `${id} ready\n`,
     onExit: (cb) => { exits.push(cb); },
+    ...(exitInfo ? { exitInfo: () => exitInfo } : {}),
     kill: () => { alive = false; },
   };
   return {
@@ -133,6 +134,19 @@ describe('WORKER-UNIFY 0.3.35 — 한 레지스트리 (eln·shell·pod·mission)
     expect(events).toHaveLength(4);
   });
 
+  test('shared row without a local stop handle is not reported stopped', () => {
+    const store = new WorkerRegistryStore(':memory:');
+    const reg = createUnifiedWorkerRegistry({ store });
+    try {
+      store.registerWorker({ id: 'remote-child', kind: 'pane-agent', desiredState: 'working' });
+      expect(reg.stop('remote-child')).toBe(false);
+      expect(store.getWorker('remote-child')?.actualState).toBe('working');
+    } finally {
+      reg.dispose();
+      store.close();
+    }
+  });
+
   test('dispose: 정리 뒤 목록 비움 · stop 거짓', () => {
     const reg = createUnifiedWorkerRegistry();
     const fake = makeFake('mission');
@@ -155,7 +169,7 @@ describe('WORKER-UNIFY-E2E-ONE-REGISTRY — Nexus 단일 원장 결선 · els-re
         load: () => journal,
         save: (next) => { journal = next; },
         spawn: () => {
-          const p = makeTestPty(`pty-${spawnedPtys.length + 1}`);
+          const p = makeTestPty(`pty-${spawnedPtys.length + 1}`, { code: 0, reason: 'exit code 0' });
           spawnedPtys.push(p);
           return p.pty;
         },

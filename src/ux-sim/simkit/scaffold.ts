@@ -2,8 +2,8 @@
 // (SIM-WORLD-REGISTRY-NO-SHARED-EDIT): packs/<world>/<slug>.yaml · expect/<world>/<slug>.json (red until the author makes the
 // scene real and flips it green) · src/ux-sim/sim-world/<world>/<slug>.ts (a scene that fails with the declared red reason).
 // So a fresh scaffold runs as xfail (the kit stays green) and can never pass by accident.
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { SIM_WORLD_PACK_ROOT } from '../sim-world/kernel.js';
 import { isValidSimWorldId } from '../sim-world/world-registry.js';
 import { loadSimKitPolicy } from './policy.js';
@@ -58,11 +58,24 @@ export function planSimKitScene(target: string, options: { readonly title?: stri
   return { world, scene, files };
 }
 
+/** The file that already stands at `file`, in whatever spelling of upper and lower case, or null.
+ *  A Linux server tells `MY-SCENE.ts` from `my-scene.ts`; a Mac or Windows checkout has room for one.
+ *  Asking only for the exact spelling let a body on a spot write the twin of a scene main already had
+ *  (30 of 36 «gone» files of refused repairs in 48 hours were such twins). */
+export function sceneFileInAnySpelling(file: string): string | null {
+  let names: string[];
+  try { names = readdirSync(dirname(file)); } catch { return null; }
+  const wanted = basename(file).toLowerCase();
+  const found = names.find((name) => name.toLowerCase() === wanted);
+  return found === undefined ? null : join(dirname(file), found);
+}
+
 /** Write the three files. Refuses to overwrite any existing file (no partial write: checks all first). */
 export function writeSimKitScene(target: string, options: Parameters<typeof planSimKitScene>[1] = {}): SimKitScaffold {
   const plan = planSimKitScene(target, options);
-  const taken = Object.keys(plan.files).filter((file) => existsSync(file));
-  if (taken.length > 0) throw new Error(`sim new: refusing to overwrite ${taken.map((file) => relative(options.repoRoot ?? REPO_ROOT, file)).join(', ')}`);
+  const taken = Object.keys(plan.files).map(sceneFileInAnySpelling).filter((file): file is string => file !== null);
+  if (taken.length > 0) throw new Error(`sim new: refusing to overwrite ${taken.map((file) => relative(options.repoRoot ?? REPO_ROOT, file)).join(', ')}: the scene ${plan.world}/${plan.scene} is already here. `
+    + 'Edit these files. Do not make a second file for it, also not one whose name differs only in upper and lower case.');
   for (const [file, text] of Object.entries(plan.files)) { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); }
   return { world: plan.world, scene: plan.scene, files: Object.keys(plan.files) };
 }

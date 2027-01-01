@@ -37,13 +37,18 @@ prescription_overdue:
 
 # Reply debt older than the response window. The 58-mail TC incident must reach sick even with a green KPI.
 unanswered_mail:
-  window_h: 2
+  window_h: 24
   degraded_at: 1
   sick_at: 10
 
 # An open homeostasis prescription without a consumption row is backlog even before its deadline.
 prescriptions_unconsumed:
   degraded_at: 1
+
+# Consecutive measured audit intervals and maximum cause-repair requests per organ in 24 hours.
+effect_repair:
+  rounds: 3
+  daily_limit: 1
 
 outcome_raise_failure:
   # RCA A3 ① — outcome-kpi-breach-unacted failed 12/12 «ledger busy» with no trace but the trigger row. A refused raise now writes

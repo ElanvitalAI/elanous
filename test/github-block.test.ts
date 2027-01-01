@@ -70,6 +70,6 @@ const callers = (mark: string): string[] => {
   return found.stdout.split('\n').filter(Boolean);
 };
 test('the files that still call GitHub are named here, and the list only gets shorter', () => {
-  expect(callers('^knownGithubCaller();$').length).toBeLessThanOrEqual(26);
+  expect(callers('^knownGithubCaller();$').length).toBeLessThanOrEqual(20);
   expect(callers('^knownGithubCaller(); and no file has this$')).toEqual([]);   // the day the list is empty
 });

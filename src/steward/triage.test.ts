@@ -1,5 +1,5 @@
 import { setDefaultTimeout, expect, test } from 'bun:test';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { buildUserConfig } from '../user-config.js';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,6 +25,13 @@ const issues: TriageIssue[] = [
   { identifier: 'ELA-1', ref: 'one', title: '기반 구축', body: '' },
   { identifier: 'ELA-2', ref: 'two', title: '유료 판매 시점', body: '' },
 ];
+
+async function waitForFile(path: string, child: { exitCode: number | null }): Promise<void> {
+  while (!existsSync(path)) {
+    if (child.exitCode !== null) throw new Error(`child exited before writing ${path}`);
+    await Bun.sleep(5);
+  }
+}
 
 test('steward config parses alert threshold and ignores invalid thresholds', () => {
   const root = mkdtempSync(join(tmpdir(), 'steward-alert-config-'));
@@ -558,6 +565,44 @@ test('overlapping commands for the same root do not mistake a live stage for a t
   } finally { releaseFirst(); rmSync(root, { recursive: true, force: true }); }
 });
 
+test('command runners work without loading the optional liaison module', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'steward-lazy-liaison-'));
+  const script = join(root, 'probe.ts');
+  const source = new URL('../', import.meta.url).pathname;
+  const isolated = join(root, 'src');
+  mkdirSync(join(isolated, 'steward'), { recursive: true });
+  mkdirSync(join(isolated, 'kit', 'liaison'), { recursive: true });
+  for (const name of readdirSync(source)) {
+    if (name !== 'steward' && name !== 'kit') symlinkSync(join(source, name), join(isolated, name));
+  }
+  for (const name of readdirSync(join(source, 'steward'))) {
+    if (name !== 'triage.ts') symlinkSync(join(source, 'steward', name), join(isolated, 'steward', name));
+  }
+  for (const name of readdirSync(join(source, 'kit'))) {
+    if (name !== 'liaison') symlinkSync(join(source, 'kit', name), join(isolated, 'kit', name));
+  }
+  cpSync(join(source, 'steward', 'triage.ts'), join(isolated, 'steward', 'triage.ts'));
+  writeFileSync(join(isolated, 'kit', 'liaison', 'index.ts'), "throw new Error('liaison must stay unloaded');\nexport const loadLiaisonMap = () => null;\n");
+  const triageUrl = new URL(`file://${join(isolated, 'steward', 'triage.ts')}`).href;
+  writeFileSync(script, `import { writeFileSync } from 'node:fs';
+const { runStewardStageCommand } = await import(${JSON.stringify(triageUrl)});
+const root = process.argv[2];
+for (let i = 0; i < 2; i++) {
+  const code = await runStewardStageCommand('sync', { root, runStage: async () => {
+    writeFileSync(root + '/ran-' + i, 'yes');
+  } });
+  if (code !== 0) throw new Error('command failed: ' + code);
+}
+`);
+  const child = Bun.spawn(['bun', script, root], { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, ELANOUS_LLM_MODEL: 'openrouter/test' } });
+  try {
+    const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+    expect({ code, stderr }).toEqual({ code: 0, stderr: '' });
+    expect(readFileSync(join(root, 'ran-0'), 'utf8')).toBe('yes');
+    expect(readFileSync(join(root, 'ran-1'), 'utf8')).toBe('yes');
+  } finally { child.kill(); await child.exited; rmSync(root, { recursive: true, force: true }); }
+});
+
 test('two processes racing into sync acquire one atomic owner; loser cannot overwrite snapshot', async () => {
   const root = mkdtempSync(join(tmpdir(), 'steward-sync-race-'));
   const script = join(root, 'race.ts');
@@ -565,11 +610,11 @@ test('two processes racing into sync acquire one atomic owner; loser cannot over
   const dir = join(root, 'steward');
   mkdirSync(dir);
   writeFileSync(join(dir, 'issues.json'), 'original');
-  writeFileSync(script, `import { runStewardStageCommand } from ${JSON.stringify(url)};
-import { existsSync, writeFileSync } from 'node:fs';
+  writeFileSync(script, `import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 const root = process.argv[2]!;
 writeFileSync(join(root, 'ready-' + process.pid), 'yes');
+const { runStewardStageCommand } = await import(${JSON.stringify(url)});
 while (!existsSync(join(root, 'go'))) await Bun.sleep(5);
 const code = await runStewardStageCommand('sync', { root, runStage: async () => {
   writeFileSync(join(root, 'entered-' + process.pid), 'yes');
@@ -578,10 +623,9 @@ const code = await runStewardStageCommand('sync', { root, runStage: async () => 
 } });
 process.exit(code);
 `);
-  const children = Array.from({ length: 2 }, () => Bun.spawn(['bun', script, root], { stdout: 'pipe', stderr: 'pipe' }));
+  const children = Array.from({ length: 2 }, () => Bun.spawn(['bun', script, root], { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, ELANOUS_LLM_MODEL: 'openrouter/test' } }));
   try {
-    for (let n = 0; n < 200 && children.some(child => !existsSync(join(root, `ready-${child.pid}`))); n++) await Bun.sleep(5);
-    expect(children.every(child => existsSync(join(root, `ready-${child.pid}`)))).toBe(true);
+    await Promise.all(children.map(child => waitForFile(join(root, `ready-${child.pid}`), child)));
     writeFileSync(join(root, 'go'), 'start');
     const results = await Promise.all(children.map(async child => ({ code: await child.exited, stderr: await new Response(child.stderr).text() })));
     expect(results).toEqual([{ code: 0, stderr: '' }, { code: 0, stderr: '' }]);
@@ -602,12 +646,12 @@ test('two processes starting together after a stale lock serialize without count
   try {
     mkdirSync(join(root, 'steward', 'stage.lock'), { recursive: true });
     writeFileSync(join(root, 'steward', 'stage.lock', 'pid'), '99999999');
-    writeFileSync(script, `import { runStewardStageCommand } from ${JSON.stringify(triageUrl)};
-import { readFailureStreak } from ${JSON.stringify(streakUrl)};
+    writeFileSync(script, `import { readFailureStreak } from ${JSON.stringify(streakUrl)};
 import { existsSync, mkdirSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 const root = process.argv[2]!;
 writeFileSync(join(root, 'ready-' + process.pid), 'yes');
+const { runStewardStageCommand } = await import(${JSON.stringify(triageUrl)});
 while (!existsSync(join(root, 'go'))) await Bun.sleep(5);
 const code = await runStewardStageCommand('triage', { root, runStage: async () => {
   const running = join(root, 'running');
@@ -619,9 +663,8 @@ const code = await runStewardStageCommand('triage', { root, runStage: async () =
 }, deliverAlert: () => { throw new Error('unexpected alert'); } });
 process.exit(code);
 `);
-    const children = Array.from({ length: 2 }, () => Bun.spawn(['bun', script, root], { stdout: 'pipe', stderr: 'pipe' }));
-    for (let n = 0; n < 200 && children.some(child => !existsSync(join(root, `ready-${child.pid}`))); n++) await Bun.sleep(5);
-    expect(children.every(child => existsSync(join(root, `ready-${child.pid}`)))).toBe(true);
+    const children = Array.from({ length: 2 }, () => Bun.spawn(['bun', script, root], { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, ELANOUS_LLM_MODEL: 'openrouter/test' } }));
+    await Promise.all(children.map(child => waitForFile(join(root, `ready-${child.pid}`), child)));
     writeFileSync(join(root, 'go'), 'start');
     const results = await Promise.all(children.map(async child => ({ code: await child.exited, stderr: await new Response(child.stderr).text() })));
     expect(results).toEqual([{ code: 0, stderr: '' }, { code: 0, stderr: '' }]);
@@ -634,22 +677,20 @@ test('a killed command releases the OS lock and leaves its open stage to count o
   const root = mkdtempSync(join(tmpdir(), 'steward-kill-lock-'));
   const script = join(root, 'hold.ts');
   const triageUrl = new URL('./triage.ts', import.meta.url).href;
-  writeFileSync(script, `import { runStewardStageCommand } from ${JSON.stringify(triageUrl)};
-import { writeFileSync } from 'node:fs';
+  writeFileSync(script, `import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-await runStewardStageCommand('triage', { root: process.argv[2], runStage: async () => {
+const root = process.argv[2]!;
+writeFileSync(join(root, 'ready-' + process.pid), 'yes');
+const { runStewardStageCommand } = await import(${JSON.stringify(triageUrl)});
+await runStewardStageCommand('triage', { root, runStage: async () => {
   writeFileSync(join(process.argv[2], 'entered'), 'yes');
   await new Promise(() => {});
 } });
 `);
-  const child = Bun.spawn(['bun', script, root], { stdout: 'pipe', stderr: 'pipe' });
+  const child = Bun.spawn(['bun', script, root], { stdout: 'pipe', stderr: 'pipe', env: { ...process.env, ELANOUS_LLM_MODEL: 'openrouter/test' } });
   try {
-    let entered = false;
-    for (let n = 0; n < 100; n++) {
-      if (existsSync(join(root, 'entered'))) { entered = true; break; }
-      await Bun.sleep(10);
-    }
-    expect(entered).toBe(true);
+    await waitForFile(join(root, `ready-${child.pid}`), child);
+    await waitForFile(join(root, 'entered'), child);
     child.kill();
     await child.exited;
     const result = await Promise.race([
@@ -1612,7 +1653,7 @@ test('triage stage supplies liaison owners to judgment', async () => {
     });
     expect(table?.UX).toStartWith('표면 계약');
     expect(table?.COS).toStartWith('OP 비서실장');
-    expect(table?.['JUDGE-BUTLER']).toStartWith('판정 집사');
+    expect(table?.['REVIEW-LOOP']).toStartWith('Security review and reviewer assignment');
     expect(JSON.parse(readFileSync(join(root, 'steward', 'triage.json'), 'utf8'))[0].owner).toBe('UX');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

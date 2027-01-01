@@ -1,5 +1,7 @@
+import type { ChildProcess } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { spawnElanous } from '../../instance/spawn-elanous.js';
 import { acquireLockAsync } from '../../storage/file-lock.js';
 import { opsNumber } from '../../kit/ops-values/reader.js';
 import { readJson, writeJsonAtomic } from '../../kit/homeostasis/ledger.js';
@@ -53,6 +55,29 @@ async function report(root: string, now: Date, head: string, reason: unknown, mo
     evidence: JSON.stringify({ head, reason: String(reason), ...more }) }, root, +now);
 }
 
+type AfterworkSlot = { running: Promise<void>; pending?: () => Promise<void> };
+const afterworkByRoot = new Map<string, AfterworkSlot>();
+
+function scheduleAfterMainChecked(root: string, fn: () => Promise<void>): void {
+  const slot = afterworkByRoot.get(root);
+  if (slot) {
+    slot.pending = fn;
+    return;
+  }
+  const entry: AfterworkSlot = { running: Promise.resolve() };
+  const runNext = (task: () => Promise<void>): Promise<void> =>
+    Promise.resolve().then(task).catch(error => console.error('Main afterwork failed', error)).then(() => {
+      const next = entry.pending;
+      if (next) {
+        entry.pending = undefined;
+        return runNext(next);
+      }
+      afterworkByRoot.delete(root);
+    });
+  entry.running = runNext(fn);
+  afterworkByRoot.set(root, entry);
+}
+
 // Serve, manager and the independent breach action contend for the same measurement.
 export async function refreshMain(root: string, verifier: MainVerifier, stop?: AbortSignal, movedRed?: () => void) {
   const dir = join(root, 'land-rail');
@@ -65,8 +90,16 @@ export async function refreshMain(root: string, verifier: MainVerifier, stop?: A
   }
   const controller = new AbortController();
   const signal = stop ? AbortSignal.any([stop, controller.signal]) : controller.signal;
-  let monitor;
-  let head = '', again = false;
+  let monitor: ReturnType<typeof setInterval> | undefined;
+  let lockReleased = false;
+  const releaseLock = () => {
+    if (lockReleased) return;
+    lockReleased = true;
+    clearInterval(monitor);
+    lock.release();
+  };
+  let head = '', again = false, measured = false;
+  let afterwork: (() => Promise<void>) | undefined;
   try {
     const { gate, clock } = verifier;
     const now = clock();
@@ -116,13 +149,33 @@ export async function refreshMain(root: string, verifier: MainVerifier, stop?: A
     }
     // At a landing every 20 s the tip always moves. A dropped RED left an old GREEN on file for 32 min (12-22 02:28Z).
     else { await gate.measured(head, run, true); again = true; }
-    const { failures, closeFailure } = await import('../../kit/failure-inbox/index.js');
-    const prior = failures(root).find(r => !r.closed && r.line === unavailable && r.ref === 'fleet-capacity');
-    if (prior) await closeFailure(prior.id, 'host ready ' + head, root, +clock());
+    measured = true;
+    afterwork = verifier.onMainChecked ? () => verifier.onMainChecked!(head, run, stop) : undefined;
   } catch (error) {
     if (!signal.aborted) await report(root, verifier.clock(), head, error);
-  } finally { clearInterval(monitor); lock.release(); }
+  } finally { releaseLock(); }
+  if (afterwork) {
+    const work = afterwork;
+    scheduleAfterMainChecked(root, async () => {
+      // Keep separate processes from consuming the same after-work concurrently.
+      let held;
+      try { held = await acquireLockAsync(join(dir, 'main-afterwork.lock'), { maxTries: 1, breakDeadHolder: true }); }
+      catch (error) {
+        if (!String(error).includes('acquireLockAsync: timed out')) console.error('Main after-work lock failed', error);
+        return;
+      }
+      try { await work(); }
+      finally { held.release(); }
+    });
+  }
   if (again) movedRed?.(); // the lock is free: measure the new tip now
+  if (measured) void (async () => {
+    try {
+      const { failures, closeFailure } = await import('../../kit/failure-inbox/index.js');
+      const prior = failures(root).find(r => !r.closed && r.line === unavailable && r.ref === 'fleet-capacity');
+      if (prior) await closeFailure(prior.id, 'host ready ' + head, root, +verifier.clock());
+    } catch (error) { console.error('Main capacity failure cleanup will retry', error); }
+  })();
 }
 
 // Sample before refresh, including time spent waiting for a gate. Keep the last hour of polls.
@@ -194,5 +247,41 @@ export function serveMainStatus(root: string, verifier: MainVerifier) {
     stop.abort(); // Stop admission. The check keeps its own timeout and lock monitor.
     await polling;
     await active?.done;
+  };
+}
+
+/**
+ * MAIN-CHECK-OUTLIVES-TRAIN-BLOCK: the check of main in its own process (`eln land train main-status`). Inside the serve it stood still
+ * whenever the intake did synchronous work: on 12-23 for 473 s, and an install waited for a newer green main. The child ends with the
+ * serve (its channel closes). If it dies on its own, the serve starts it again after retryMs.
+ */
+export function childMainStatus(o: { retryMs: number; ledger: (e: Record<string, unknown>) => void; bin?: string }) {
+  let child: ChildProcess | undefined, retry: ReturnType<typeof setTimeout> | undefined, stopping = false;
+  let ended = Promise.resolve();
+  const start = () => {
+    const env = { ...process.env };
+    delete env.ELANOUS_LAND_TRAIN_WORKER; // this child is not a train worker
+    const c = child = spawnElanous(['land', 'train', 'main-status'], { bin: o.bin, stdio: ['ignore', 'inherit', 'inherit', 'ipc'], env });
+    ended = new Promise(done => {
+      const end = (why: string) => {
+        if (child !== c) return;
+        child = undefined;
+        if (!stopping) {
+          o.ledger({ event: 'train.main-status-child-ended', why, next: { action: `starts again in ${Math.round(o.retryMs / 1000)} s` } });
+          // the child main check ended: start it again after retryMs, unless the serve is stopping
+          retry = setTimeout(start, o.retryMs);
+        }
+        done();
+      };
+      c.once('error', error => end(error.message));
+      c.once('close', (code, signal) => end(`code ${code ?? signal}`));
+    });
+  };
+  start();
+  return async () => {
+    stopping = true;
+    clearTimeout(retry);
+    child?.kill('SIGTERM');
+    await ended;
   };
 }

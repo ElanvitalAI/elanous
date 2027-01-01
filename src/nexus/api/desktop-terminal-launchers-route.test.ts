@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { handleDesktopTerminalLaunchers, loadDesktopTerminalLaunchers } from './desktop-terminal-launchers-route';
+import { handleDesktopTerminalLaunchers, ownElanous, loadDesktopTerminalLaunchers } from './desktop-terminal-launchers-route';
 import { terminalLaunchers } from '../../../apps/pwa/src/lib/terminal-pane-tree';
 
 const missingAgy = { env: { PATH: '' }, checkExecutable: () => 'missing' as const };
@@ -38,6 +38,17 @@ test('answers each launcher of the repo policy with installed = found on the pan
   expect(body.launchers.map((l) => [l.id, l.installed])).toEqual([['claude', false], ['codex', true], ['agy', false], ['eln', true], ['shell', true]]);
   expect(body.launchers.find((l) => l.id === 'agy')!.install).toBe('curl -fsSL https://antigravity.google/cli/install.sh | bash');
   expect(asked).toEqual(['claude', 'codex', 'eln']);
+});
+
+test('the elanous beside the service is given by its full path, and only from an installation', async () => {
+  const root = '/home/me/.local/share/elanous/versions/9/node_modules/elanous';
+  expect(ownElanous(root, 'darwin', (path) => path === '/home/me/.local/share/elanous/bin/elanous')).toBe('/home/me/.local/share/elanous/bin/elanous');
+  expect(ownElanous(root, 'darwin', () => false)).toBeNull();
+  expect(ownElanous(root, 'win32', () => true)).toBeNull();
+  expect(ownElanous('/work/elanous-checkout', 'linux', () => true)).toBeNull();
+  const res = await handleDesktopTerminalLaunchers(req(), { authorize: () => true, policy: () => loadDesktopTerminalLaunchers(), agyOptions: missingAgy, which: () => null, elanous: () => '/x/bin/elanous' });
+  const { launchers } = await res.json() as { launchers: Array<{ id: string; installed: boolean; resolvedPath?: string | null }> };
+  expect(launchers.find((one) => one.id === 'eln')).toMatchObject({ installed: false, resolvedPath: '/x/bin/elanous' });
 });
 
 test('refuses an unauthorized caller and anything but GET; a broken policy says so', async () => {

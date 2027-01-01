@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-STEPS-ONE-CALL": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "One browser_steps call runs the chat's known steps in order on the one contract (open → wait → snapshot), a refusal stops the list at that step and echoes verbatim, wait is last-only, and handoff never sits in a list."
+    }
+  }
+}

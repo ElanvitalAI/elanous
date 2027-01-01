@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61753-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-61753",
+      "reason": "The live finding judge reads maker missions and refuses unknown or reused conversations while retaining the eligibility checks."
+    }
+  }
+}

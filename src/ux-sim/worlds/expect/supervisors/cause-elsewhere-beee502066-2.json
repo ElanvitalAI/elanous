@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-BEEE502066-2": {
+      "expect": "green",
+      "reason": "The shipped cadence completes without a scheduler pacing wait and admission remains capped.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

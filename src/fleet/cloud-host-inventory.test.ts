@@ -60,7 +60,7 @@ test('GUARDIAN-GCP-SA: the GCP door reads every project as the guardian SA, fall
 
 test('GUARDIAN-GCP-SA: the shipped policy names the guardian census door', () => {
   const door = loadHostTagSchema().reconcile.gcpCensus!;
-  expect(door.projects).toEqual(['pearlplaygroud', 'elanous-ops', 'elanous-user-ops']);
+  expect(door.projects).toEqual(['example-project', 'elanous-ops', 'elanous-user-ops']);
   expect(door.impersonate).toBe('guardian-sa@{project}.iam.gserviceaccount.com');
   expect(door.callers.length).toBeGreaterThan(0);
 });
@@ -98,7 +98,7 @@ test('GUARDIAN-GCP-SA: an unreadable or unparsable census policy reports GCP una
     expect(badYaml).toMatchObject({ unreadable: expect.any(String) });
     expect(await census(badYaml)).toEqual({ gcp: 'unavailable', gcloud: [], hosts: 0 });
     const noProject = join(root, 'no-project.yaml');
-    writeFileSync(noProject, shipped.replace(/projects: \[pearlplaygroud, elanous-ops, elanous-user-ops\]/, 'projects: []'));
+    writeFileSync(noProject, shipped.replace(/projects: \[example-project, elanous-ops, elanous-user-ops\]/, 'projects: []'));
     const invalid = policyGcpDoor(() => loadHostTagSchema(noProject));
     expect(invalid).toMatchObject({ unreadable: expect.stringContaining('gcp_census.projects') });
     expect(await census(invalid)).toEqual({ gcp: 'unavailable', gcloud: [], hosts: 0 });
@@ -113,6 +113,6 @@ test('GUARDIAN-GCP-SA: an unreadable or unparsable census policy reports GCP una
     expect(compat.gcloud).toEqual([['compute', 'instances', 'list', '--format=json']]);
 
     // the shipped policy still names the door
-    expect(policyGcpDoor()).toMatchObject({ projects: ['pearlplaygroud', 'elanous-ops', 'elanous-user-ops'] });
+    expect(policyGcpDoor()).toMatchObject({ projects: ['example-project', 'elanous-ops', 'elanous-user-ops'] });
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

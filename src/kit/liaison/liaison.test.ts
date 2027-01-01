@@ -60,3 +60,16 @@ test('review backlog is considered alongside satisfied stages', () => {
   expect(gapLine(map, s)).toBe('가장 모자란 단계 = 리뷰 → 리뷰 루프 · 대기 5');
   expect(situationLine(s)).toContain('리뷰 대기 5 · 리뷰 슬롯 2');
 });
+
+test('fleet child liaison loading preserves HQ-only KPI references instead of reading them', () => {
+  const before = process.env.ELANOUS_HARNESS_ENTRANCE;
+  process.env.ELANOUS_HARNESS_ENTRANCE = 'fleet-child-harness';
+  try {
+    const parsed = parseLiaisonMap(readFileSync(LIAISON_MAP_PATH, 'utf8'));
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.map?.kpiTree.stages.find(stage => stage.stage === 'open_prs_decrease_per_h')?.want).toEqual({ at_least: 'director-catch.yaml#open_prs_decrease_per_h' });
+  } finally {
+    if (before === undefined) delete process.env.ELANOUS_HARNESS_ENTRANCE;
+    else process.env.ELANOUS_HARNESS_ENTRANCE = before;
+  }
+});

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62239-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29 LAND-REPAIR-62239",
+      "reason": "The operating value declares headquarters reach and both retired-host measurements run through the KPI."
+    }
+  }
+}

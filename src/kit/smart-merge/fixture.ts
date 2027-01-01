@@ -33,6 +33,7 @@ export class GitWorld {
     this.a(['push', '-q', 'origin', 'main']);
     this.must(gitAt(this.root), [...ID, 'clone', '-q', this.origin, this.land]);
     this.landGit = gitAt(this.land);
+    this.must(this.landGit, ['config', 'extensions.worktreeConfig', 'true']);   // as on HQ: a merge opens a folder with few files (small-checkout.ts)
     // hosts without a global identity (pregate hosts): every clone carries its own
     for (const g of [this.authorGit, this.landGit]) { this.must(g, ['config', 'user.name', 't']); this.must(g, ['config', 'user.email', 't@t']); this.must(g, ['config', 'commit.gpgsign', 'false']); }
   }

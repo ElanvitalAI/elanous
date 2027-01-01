@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-46591-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-46591",
+      "reason": "The graph entrypoints pass, a synthetic Git merge preserves both parents, and a land tick blocks stale, red and conflicting states before a synthetic same-head green lands once."
+    }
+  }
+}

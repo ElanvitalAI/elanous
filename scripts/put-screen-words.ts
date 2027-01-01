@@ -4,7 +4,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import ts from 'typescript';
-import { picksLanguage } from './fixed-korean.js';
+import { picksLanguage, wordFiles } from './fixed-korean.js';
 
 const quoted = (text: string): string => `'${text.replace(/\\/gu, '\\\\').replace(/'/gu, "\\'").replace(/\n/gu, '\\n')}'`;
 const insideFunction = (node: ts.Node): boolean => {
@@ -45,7 +45,7 @@ if (import.meta.main) {
   const done = putWords(page, readFileSync(join(pwa, page), 'utf8'), table);
   writeFileSync(join(pwa, page), done.source);
   let words = readFileSync(wordFile, 'utf8');
-  const known = readFileSync(join(pwa, 'lib/screen-words.ts'), 'utf8');
+  const known = wordFiles(join(pwa, 'lib')).map((one) => one.source).join('\n'); // a line another group already has is not written again
   for (const [english, korean] of done.used) {
     const key = `\n  ${quoted(english)}: `;
     if (!known.includes(key) && !words.includes(key)) words = words.replace(/\n\};\n$/u, `${key}${quoted(korean)},\n};\n`);

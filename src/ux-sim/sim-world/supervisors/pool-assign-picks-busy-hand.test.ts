@@ -18,6 +18,16 @@ test('POOL-ASSIGN-PICKS-BUSY-HAND retries only before committing assignment', as
   }
 });
 
+test('POOL-ASSIGN-PICKS-BUSY-HAND seed 3', async () => {
+  const universeRoot = mkdtempSync(join(tmpdir(), 'pool-assign-sim-s3-'));
+  try {
+    const ctx = { seed: 3, universeRoot, recorder: { event() {} } } as unknown as SimWorldScenarioContext;
+    expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
+  } finally {
+    rmSync(universeRoot, { recursive: true, force: true });
+  }
+});
+
 test('POOL-ASSIGN-PICKS-BUSY-HAND restores state when C1 live check throws and passes on rerun', async () => {
   const scenario = simWorldScenarios[0]!;
   const universeRoot = mkdtempSync(join(tmpdir(), 'pool-assign-sim-e1-'));

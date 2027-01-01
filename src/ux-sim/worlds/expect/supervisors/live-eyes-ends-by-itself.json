@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LIVE-EYES-ENDS-BY-ITSELF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The live-eyes API scene checks quiet and page-gone expiry, graceful shutdown and a new in-memory instance; card rendering and job delivery require separate evidence."
+    }
+  }
+}

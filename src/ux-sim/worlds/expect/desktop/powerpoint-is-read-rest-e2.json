@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/POWERPOINT-IS-READ-REST-E2": {
+      "expect": "green",
+      "reason": "The attachment Read path reports password protection and asks for a password or unlocked copy.",
+      "productFiles": ["src/boot/daemon-tools/read.ts"],
+      "greenSince": "2026-12-30"
+    }
+  }
+}

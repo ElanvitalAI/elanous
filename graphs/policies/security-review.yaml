@@ -55,6 +55,8 @@ post_land_review:
   scene_paths: ["src/ux-sim/"]
   # The most reviews (and follow-ups) one window may open · the rest wait for the next window. Moved by `eln ops-value set`.
   max_per_window: 8
+  # Maximum contract settlements in one land tick (including catch-up).
+  settlement_per_tick: 5
   fu_owner: TC
   # POST-LAND-SECURITY-SCORE-BY-CHANGE: order reviews within the same class score by what changed, not path class alone.
   # change_kind_rank: product code first, then policy, then test, and rename-only last.
@@ -73,5 +75,5 @@ post_land_repair:
   lookback_h: 24
   per_pass: 5
   min_gap_sec: 60
-  # LATE-WEAK-PROOF-REMEASURES-CELL: a signed cell whose review came later and doubts its proof is measured again. This reads every board.
+  # LATE-WEAK-PROOF-REMEASURES-CELL: a signed cell whose review came later and doubts its proof says so in its own line. This reads every board.
   remeasure_gap_sec: 600

@@ -16,7 +16,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { failedLaunch } from './repair-launch-verification.js';
 
-export type RepairAttemptKind = 'running' | 'refused' | 'stranded' | 'done' | 'failed' | 'timeout' | 'stopped' | 'lease-lost';
+export type RepairAttemptKind = 'running' | 'dead-launch' | 'refused' | 'stranded' | 'done' | 'failed' | 'timeout' | 'stopped' | 'lease-lost';
 
 export interface StrandedRepair { readonly host: string | null; readonly branch: string; readonly commit: string; readonly gate: string }
 

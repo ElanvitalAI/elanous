@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-58350-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Whole-promise rewrite and ended-work boundaries are exercised through the green hands scene."
+    }
+  }
+}

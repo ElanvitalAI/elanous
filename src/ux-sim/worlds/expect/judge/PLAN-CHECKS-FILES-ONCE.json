@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/PLAN-CHECKS-FILES-ONCE": {
+      "expect": "green",
+      "greenSince": "PLAN-CHECKS-FILES-ONCE",
+      "reason": "One round checks the scene files of an installed version once; the files of a checkout are checked every time."
+    }
+  }
+}

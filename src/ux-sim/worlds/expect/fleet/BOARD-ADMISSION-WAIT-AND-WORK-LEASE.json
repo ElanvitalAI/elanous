@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BOARD-ADMISSION-WAIT-AND-WORK-LEASE": {
+      "expect": "green",
+      "greenSince": "2026-12-29 BOARD-ADMISSION-WAIT-AND-WORK-LEASE",
+      "reason": "The task lease begins on admission while the whole run remains bounded."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINGRID-RUN-DOOR": {
+      "expect": "green",
+      "greenSince": "WINGRID-RUN-DOOR",
+      "reason": "One command gives a job to every Windows PC of the office: journal-owned members only, one receipt with one row per PC, clones asleep again, a member that does not wake keeps its failure row, and no office up ends with one clear error."
+    }
+  }
+}

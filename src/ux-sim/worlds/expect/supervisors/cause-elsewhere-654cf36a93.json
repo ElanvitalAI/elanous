@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-654CF36A93": {
+      "expect": "green",
+      "greenSince": "2027-01-01 CAUSE-ELSEWHERE-654CF36A93",
+      "reason": "win-caps-unlock allows limited ledger rows (script-shell, automations) without conflicting with win-native-caps or /v1/health."
+    }
+  }
+}

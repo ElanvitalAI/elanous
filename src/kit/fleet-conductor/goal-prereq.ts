@@ -21,8 +21,12 @@ export interface GoalPrereq {
   readonly unregistered?: readonly string[];
   /** named, but they wait for this goal themselves: marked, never gated */
   readonly cyclic?: readonly string[];
+  /** a repair waits for the goal that mends a file outside its pull request (cause-elsewhere.ts): only the ledger holds it */
+  readonly elsewhere?: true;
+  /** the letter about a card for a hand, until it is out */
+  readonly letter?: string;
 }
-export interface PrereqPolicy { readonly patterns: readonly RegExp[]; readonly newIdSegmentsMin: number; readonly to: string }
+export interface PrereqPolicy { readonly patterns: readonly RegExp[]; readonly newIdSegmentsMin: number; readonly to: string; /** absent = a repair waits for no cause */ readonly causeWaitHours?: number }
 export interface PrereqCell { readonly id: string; readonly predecessors?: readonly string[] | null }
 
 /** The cell ids named in the sentences of `answer` that speak of a missing prerequisite. `known` = the cell is on some board; an id

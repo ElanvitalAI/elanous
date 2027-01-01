@@ -29,6 +29,19 @@ describe('antibody design', () => {
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual(goals);
     expect(command).toBe(`eln fleet batch --goals-file '${path.replace(/'/g, "'\\''")}'`);
   });
+  test('repeated antigen detections register one unowned GUARDIAN repair cell', () => {
+    const result = designAntibody(input);
+    const cells = new Map<string, Record<string, unknown>>();
+    const board = { has: (id: string) => cells.has(id), add: (cell: Record<string, unknown>) => cells.set(String(cell.id), cell) };
+    const path = join(mkdtempSync(join(tmpdir(), 'antibody-cell-')), 'goals.json');
+    writeAntibodyGoals(result.goals, path, () => undefined, result.repairCell, board);
+    writeAntibodyGoals(result.goals, path, () => undefined, result.repairCell, board);
+    expect(cells.size).toBe(1);
+    const cell = [...cells.values()][0]!;
+    expect(cell.title).toBe('항체 = 구조 수리 칸 자동');
+    expect(cell.body).toContain('liaison-map organ: GUARDIAN');
+    expect('owner' in cell).toBe(false);
+  });
   test('uses the configured treatment threshold', () => {
     expect(designAntibody({ ...input, policy: { ...policy, antibody: { ...policy.antibody, treatments_min: 4 } } }).goals).toHaveLength(0);
   });

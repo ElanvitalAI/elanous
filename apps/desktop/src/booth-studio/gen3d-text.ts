@@ -1,4 +1,4 @@
-import { mkdtemp, open, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, open, readdir, rm, stat } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pack from '../../../../graphs/policies/booth-studio-gen3d.yaml';
@@ -126,8 +126,11 @@ export const runCodexPicture: CodexRunner = async (prompt, signal) => {
     const directory = join(imageRoot, thread);
     const candidates = (await readdir(directory, { withFileTypes: true }))
       .filter(entry => entry.isFile() && entry.name.toLowerCase().endsWith('.png'));
-    if (candidates.length !== 1) return { status: 'failed' };
-    const file = await open(join(directory, candidates[0]!.name), 'r');
+    // Drawn twice, the last one is the answer.
+    const drawn = await Promise.all(candidates.map(async ({ name }) => ({ name, at: (await stat(join(directory, name))).mtimeMs })));
+    const last = drawn.sort((left, right) => right.at - left.at)[0];
+    if (!last) return { status: 'failed' };
+    const file = await open(join(directory, last.name), 'r');
     try {
       if ((await file.stat()).size > textPolicy.maxBytes) return { status: 'oversize' };
       const buffer = Buffer.alloc(textPolicy.maxBytes + 1);

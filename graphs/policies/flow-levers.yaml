@@ -16,7 +16,7 @@ stages:
     - { key: fleet-conductor.yaml#mix.feature_share, step: -0.17, floor: 0.33, ceiling: 1, cost: ledger, guard: supply }
     - { key: guardian-spot-workers/fleet.yaml#scale_up.step_max, step: 3, floor: 1, ceiling: 10, cost: money, guard: land }
   pregate:
-    - { key: stage-slots.yaml#stages.test.remote_lane.slots_per_host, step: 1, floor: 1, ceiling: 8, cost: ledger, guard: land }
+    - { key: stage-slots.yaml#stages.test.remote_lane.unmeasured_slots_per_host, step: 1, floor: 1, ceiling: 8, cost: ledger, guard: land }
     - { key: pregate-host-spread.yaml#spread.local_headroom_max, step: 0.05, floor: 0.1, ceiling: 1, cost: ledger, guard: land }
   review:
     - { key: stage-slots.yaml#stages.review.per_reviewer_slots, step: 1, floor: 1, ceiling: 8, cost: ledger, guard: judge }

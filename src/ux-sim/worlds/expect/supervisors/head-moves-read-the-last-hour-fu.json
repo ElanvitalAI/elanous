@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAD-MOVES-READ-THE-LAST-HOUR-FU": {
+      "expect": "green",
+      "greenSince": "2026-12-31 HEAD-MOVES-READ-THE-LAST-HOUR-FU",
+      "reason": "The fleet's placement scene and its real 10 MB clash reader complete within the requested limit."
+    }
+  }
+}

@@ -1,0 +1,9 @@
+schema: 1
+world: graph
+fixture:
+  graph: person-debate
+  directGraph: outside-direct
+  debate: debate
+scenarios:
+  - id: SIX-WAYS-A-WEAVE-CAN-CALL-THEM
+    module: src/ux-sim/sim-world/graph/SIX-WAYS-A-WEAVE-CAN-CALL-THEM.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DESKTOP-TWO-CHATS-NO-CONNECTION-LEFT": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Two synthetic chat-page requests receive independent literal answers through the real desktop main entry point; disabling the landed connection-limit switch fails the same proof."
+    }
+  }
+}

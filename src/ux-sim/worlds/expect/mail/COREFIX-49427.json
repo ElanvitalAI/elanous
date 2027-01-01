@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "mail/COREFIX-49427": {
+      "expect": "green",
+      "greenSince": "2026-12-24 COREFIX-49427",
+      "reason": "Judge-sign retry and automatic refusal paths respect evidence, sender, policy and dedupe choice."
+    }
+  }
+}

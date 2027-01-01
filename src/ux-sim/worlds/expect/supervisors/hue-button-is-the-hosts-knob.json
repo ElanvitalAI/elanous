@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HUE-BUTTON-IS-THE-HOSTS-KNOB": {
+      "expect": "green",
+      "greenSince": "HUE-BUTTON-IS-THE-HOSTS-KNOB",
+      "reason": "The real door receives Hue presses, starts the named drink, coalesces presses, pauses screens and reports unknown buttons."
+    }
+  }
+}

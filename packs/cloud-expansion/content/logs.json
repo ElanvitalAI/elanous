@@ -1,0 +1,18 @@
+{
+  "type": "document",
+  "id": "logs",
+  "vendor": "gcp",
+  "title": "기록과 알림",
+  "source": "https://docs.cloud.google.com/logging/docs/store-log-entries",
+  "sources": [
+    {
+      "url": "https://docs.cloud.google.com/logging/docs/store-log-entries",
+      "read": "2026-12-29T19:00:54Z"
+    },
+    {
+      "url": "https://docs.cloud.google.com/monitoring/uptime-checks",
+      "read": "2026-12-29T19:03:10Z"
+    }
+  ],
+  "body": "필요: 무엇이 잘못됐는지 나중에 찾고, 멈추면 바로 안다.\n내 컴퓨터: 파일 하나에 남기고 크기에 따라 넘긴다. 점검 주소 하나를 정해진 간격으로 부른다.\nGoogle Cloud: Cloud Logging이 기본으로 모은다. 알림은 Cloud Monitoring.\n고르는 기준: 얼마 동안 보관해야 하는가. 법이나 계약이 요구하는 기록은 따로 나눠 오래 둔다. 기본 보관함은 보관 기간을 바꿀 수 있고, 관리 활동 기록 보관함은 400일로 정해져 있다.\n비용을 움직이는 것: 모은 양과 오래 보관한 양.\n자주 틀리는 것: 모든 요청의 본문을 남긴다(값도 들고 개인 정보도 샌다). 기록만 있고 알림이 없다. 알림이 너무 많아 아무도 보지 않는다.\n되돌아오기: 필요한 기간만 파일로 내보낸다.\n결정과 반증: 쓰는 사람이 몇 명이고 멈춰도 괜찮으면 파일 기록으로 충분하다."
+}

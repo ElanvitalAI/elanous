@@ -6,6 +6,7 @@ import { resolveSimKitPackRef } from '../../simkit/pack-ref.js';
 import { runSimWorlds } from '../kernel.js';
 import type { SimWorldScenarioContext } from '../types.js';
 import {
+  checkPackContract,
   childHarnessEnvironment,
   runChildHarnessPregateScene,
   hostFacts,
@@ -162,6 +163,10 @@ describe('CHILD-HARNESS-PREGATE-FROM-HOST-3 land registration', () => {
       scenario: scene, engine, expected: 'green', actual: 'pass', verdict: 'pass',
     })));
     expect(summary.ok).toBe(true);
+  });
+
+  test('CLI sim run honors registered, unregistered, and renamed scene refs', async () => {
+    expect(await checkPackContract()).toEqual([]);
   });
 
   test('renaming the registration leaves the old name unresolved', () => {

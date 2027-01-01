@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-E75E1A9520": {
+      "expect": "green",
+      "reason": "The existing host scene proves idle and busy greetings reach the real TV page without changing its work view.",
+      "greenSince": "2026-12-30",
+      "productFiles": [
+        "apps/stage-devices/tv/home/near.js",
+        "apps/stage-devices/tv/home/home.js",
+        "apps/stage-devices/tv/home/gallery.js"
+      ]
+    }
+  }
+}

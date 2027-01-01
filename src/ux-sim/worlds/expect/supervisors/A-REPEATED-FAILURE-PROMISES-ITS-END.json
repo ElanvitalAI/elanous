@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-REPEATED-FAILURE-PROMISES-ITS-END": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The real failure inbox entry promotes repeated tests, command answers, and below-target measurements with measurable promises; waits and state-only observations retain their reason and count, and one test cause has one cell."
+    }
+  }
+}

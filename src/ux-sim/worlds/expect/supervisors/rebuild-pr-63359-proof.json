@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-63359-PROOF": {
+      "expect": "green",
+      "reason": "A long talk retains an agreed fact after memory reset and existing fact boundaries remain intact.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

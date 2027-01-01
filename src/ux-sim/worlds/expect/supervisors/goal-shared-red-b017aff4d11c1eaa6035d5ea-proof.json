@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-B017AFF4D11C1EAA6035D5EA-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Explicit Pod PR bases use origin/bench/x for git comparisons and bench/x for gh without a failure incident."
+    }
+  }
+}

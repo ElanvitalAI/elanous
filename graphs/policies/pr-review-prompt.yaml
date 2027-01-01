@@ -19,3 +19,7 @@ referenced_context_max_chars_per_file: 4000
 referenced_context_max_chars: 12000
 # REVIEW-SHOWS-NEIGHBOR-FILES (#50750): minimum files opened outside the changed-file set before a passing review is not marked shallow.
 min_neighbor_files: 6
+# Expand missing line-range excerpts requested under REQUIREMENTS without spending a review round.
+excerpt_expand_max_retries: 2
+excerpt_expand_context_lines: 15
+excerpt_expand_max_ranges: 4

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PARTIAL-STUDIO-ENTRY-BOUNDARY": {
+      "expect": "green",
+      "reason": "Partial proof: reject entries resolving outside the studio directory.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

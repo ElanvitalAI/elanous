@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-99B66D04-22191-1-PROOF": {
+      "expect": "green",
+      "greenSince": "CASE-REPAIR-99B66D04-22191-1",
+      "reason": "Historical sudo evidence with a benign check passes; actual privileged and deleting checks remain refused with appropriate guidance."
+    }
+  }
+}

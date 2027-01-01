@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/TERMINAL-FRAME-LOG-OFF": {
+      "expect": "green",
+      "reason": "Terminal streams are silent while non-stream frames remain logged.",
+      "greenSince": "2026-12-24 TERMINAL-FRAME-LOG-OFF"
+    }
+  }
+}

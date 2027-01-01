@@ -5,7 +5,9 @@
 import { useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { chartFromBlock, chartView, cutLabel, keyNumber, labelPx, labelStep, type ChartKeyTexts, type ChartView } from '@/lib/chat-chart';
 import { useWords } from '@/lib/screen-words';
+import { usePhoneLook } from '@/lib/phone-look';
 import { AnswerArriving } from './ChatDiagram';
+import { drawnLook, PHONE_ZOOM, PhoneChartFrame, PhoneColumns } from './PhoneChart';
 
 // The default categorical slots 1-4 (validated in the dataviz palette); one series is SheetChart's blue.
 const FILL = ['fill-[#257de0] dark:fill-[#338ced]', 'fill-[#f47230] dark:fill-[#e76624]', 'fill-[#00b894] dark:fill-[#00a888]', 'fill-[#f2a600] dark:fill-[#d28e05]'];
@@ -27,6 +29,7 @@ export function ChatChart({ text, code }: { text: string; code: ReactNode }) {
 
 function Drawn({ view }: { view: ChartView }) {
   const t = useWords();
+  const phone = usePhoneLook();
   const [box, setBox] = useState<HTMLElement | null>(null);
   // Drawn at the width it has, so the text keeps its size on a phone and the labels are thinned instead.
   const [width, setWidth] = useState(560);
@@ -57,9 +60,17 @@ function Drawn({ view }: { view: ChartView }) {
     const v = s.values[i] ?? null;
     return [many ? s.name : '', v === null ? t('no data') : `${keyNumber(v)}${view.unit ? ` ${view.unit}` : ''}`].filter(Boolean).join(' ');
   }).join(' · ');
+  if (phone && !view.empty) {
+    const drawn = drawnLook(view, width);
+    const zoomed = { ...marks, width: Math.round(width / PHONE_ZOOM) };
+    return <PhoneChartFrame view={view} plain={!drawn && many ? <p className="mt-1 flex flex-wrap gap-x-4 text-base text-muted-foreground">{view.keys.map((k) => <span key={k.series} className="flex items-center gap-1.5"><span aria-hidden className={`size-2.5 rounded-[3px] ${SWATCH[k.series]}`} />{k.name}</span>)}</p> : undefined}>
+      <div ref={setBox} className="w-full min-w-0 overflow-hidden pt-1">{drawn ? <PhoneColumns {...marks} /> : view.form === 'bars' ? <Bars {...zoomed} /> : <Plot {...zoomed} />}</div>
+      <p data-elanous-chart-readout="" aria-live="polite" className="m-0 break-words text-base tabular-nums text-muted-foreground empty:hidden">{at !== null && <><strong className="text-foreground">{view.labels[at]}</strong>{` · ${reading(at)}`}</>}</p>
+    </PhoneChartFrame>;
+  }
   return (
     <figure data-elanous-chat-chart="drawn" data-form={view.form} className="not-prose my-2 w-full min-w-0 rounded-lg border border-border bg-card px-2 py-1.5 text-xs">
-      {view.head && <figcaption className="break-words text-[12px] font-semibold text-foreground">{view.head}</figcaption>}
+      {view.head && <figcaption className="break-words text-xs font-semibold text-foreground">{view.head}</figcaption>}
       {view.keys.map((k) => (
         <p key={k.series} data-elanous-chart-keys="" className="m-0 flex flex-wrap items-center gap-x-3 text-[11px] tabular-nums text-muted-foreground">
           {many && <span className="flex items-center gap-1 text-foreground"><span aria-hidden className={`inline-block h-2 w-2 rounded-sm ${SWATCH[k.series]}`} />{k.name}</span>}

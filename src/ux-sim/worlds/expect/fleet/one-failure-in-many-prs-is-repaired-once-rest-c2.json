@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ONE-FAILURE-IN-MANY-PRS-IS-REPAIRED-ONCE-REST-C2": {
+      "expect": "green",
+      "reason": "Waiting repairs resume with their present head's failure after completion or expiry.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

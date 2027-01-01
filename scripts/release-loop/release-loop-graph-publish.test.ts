@@ -24,11 +24,11 @@ import {
 
 test('partial public publish waits for human approval and continues after publish without repeating it', () => {
   const graph = yaml(readFileSync(join(import.meta.dir, '../../graphs/release/release-loop.yaml'), 'utf8')) as {
-    nodes: Array<{ node_id: string; kind: string; recipe?: string }>;
+    nodes: Array<{ id: string; type: string; recipe?: string }>;
     edges: Array<{ from: string; map?: Record<string, string> }>;
   };
   const recipes = yaml(readFileSync(join(import.meta.dir, '../../graphs/release/recipes.yaml'), 'utf8')) as Record<string, { approval?: string; timeout_ms?: number }>;
-  expect(graph.nodes.find((node) => node.node_id === 'approve-continue')).toMatchObject({ kind: 'hitl', recipe: 'approval:continue-publish' });
+  expect(graph.nodes.find((node) => node.id === 'approve-continue')).toMatchObject({ type: 'hitl', recipe: 'approval:continue-publish' });
   expect(graph.edges.find((edge) => edge.from === 'publish')?.map).toEqual({ ok: 'npm-publish', partial: 'approve-continue', unknown: 'approve-continue', fail: 'approve-continue', error: 'approve-continue' });
   expect(graph.edges.find((edge) => edge.from === 'approve-continue')?.map).toEqual({ ok: 'npm-publish', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
   expect(recipes['continue-publish']?.approval).toContain('npm-publish');
@@ -93,8 +93,13 @@ test('unknown publish status waits for human approval before npm-publish', async
 
 test('npm publish failure is fail-closed; only a successful publish continues to docs land', async () => {
   const graphPath = join(import.meta.dir, '../../graphs/release/release-loop.yaml');
-  const graph = yaml(readFileSync(graphPath, 'utf8')) as { nodes: Array<{ node_id: string; kind: string; recipe?: string; max_visits: number }>; edges: Array<{ from: string; map: Record<string, string> }> };
+  const raw = yaml(readFileSync(graphPath, 'utf8')) as { nodes: Array<{ id: string; type: string; recipe?: string; max_visits: number }>; edges: Array<{ from: string; map: Record<string, string> }> };
+  // Preserve the legacy assertion vocabulary while reading the graph's id/type schema.
+  const graph = { ...raw, nodes: raw.nodes.map((node) => ({ ...node, node_id: node.id, kind: node.type })) };
   const recipes = yaml(readFileSync(join(import.meta.dir, '../../graphs/release/recipes.yaml'), 'utf8')) as Record<string, { command?: string; timeout_ms?: number }>;
+  // source: 내부 문서 `RFC-graph-workflow-unification-2026-10-08`
+  expect(graph.nodes.find((node) => node.id === 'npm-publish')).toMatchObject({ type: 'git', recipe: 'cmd:npm-publish', max_visits: 1 });
+  // source: 내부 문서 `RFC-graph-workflow-unification-2026-10-08`
   expect(graph.nodes.find((node) => node.node_id === 'npm-publish')).toMatchObject({ kind: 'git', recipe: 'cmd:npm-publish', max_visits: 1 });
   expect(graph.edges.find((edge) => edge.from === 'publish')?.map).toEqual({ ok: 'npm-publish', partial: 'approve-continue', unknown: 'approve-continue', fail: 'approve-continue', error: 'approve-continue' });
   expect(graph.edges.find((edge) => edge.from === 'npm-publish')?.map).toEqual({ ok: 'release-published-event', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
@@ -126,9 +131,9 @@ test('published graph vault-note recipe renders the cutoff manifest and keeps th
   const version = '0.2.14';
   const cut = 'a'.repeat(40);
   try {
-    const graph = yaml(readFileSync(join(import.meta.dir, '../../graphs/release/release-loop.yaml'), 'utf8')) as { nodes: Array<{ node_id: string; recipe?: string }>; edges: Array<{ from: string; map: Record<string, string> }> };
+    const graph = yaml(readFileSync(join(import.meta.dir, '../../graphs/release/release-loop.yaml'), 'utf8')) as { nodes: Array<{ id: string; recipe?: string }>; edges: Array<{ from: string; map: Record<string, string> }> };
     const recipes = yaml(readFileSync(join(import.meta.dir, '../../graphs/release/recipes.yaml'), 'utf8')) as Record<string, { command?: string }>;
-    expect(graph.nodes.find((node) => node.node_id === 'vault-note')?.recipe).toBe('cmd:vault-note');
+    expect(graph.nodes.find((node) => node.id === 'vault-note')?.recipe).toBe('cmd:vault-note');
     expect(recipes['vault-note']?.command).toBe('bun scripts/release-loop/vault-note-node.ts');
     // The vault note always continues to the release story, which then always continues to ops-upgrade (#24052).
     expect(graph.edges.find((edge) => edge.from === 'vault-note')?.map).toEqual({ ok: 'release-story', fail: 'release-story', error: 'release-story' });
@@ -152,12 +157,12 @@ test('published graph vault-note recipe renders the cutoff manifest and keeps th
 
 test('ops-upgrade runs after verify and a failed host does not undo publication or dev bump', async () => {
   const graphPath = join(import.meta.dir, '../../graphs/release/release-loop.yaml');
-  const graph = yaml(readFileSync(graphPath, 'utf8')) as { nodes: Array<{ node_id: string; kind: string; recipe?: string; max_visits: number }>; edges: Array<{ from: string; map: Record<string, string> }> };
+  const graph = yaml(readFileSync(graphPath, 'utf8')) as { nodes: Array<{ id: string; type: string; recipe?: string; max_visits: number }>; edges: Array<{ from: string; map: Record<string, string> }> };
   const recipes = yaml(readFileSync(join(import.meta.dir, '../../graphs/release/recipes.yaml'), 'utf8')) as Record<string, { command?: string; timeout_ms?: number }>;
-  expect(graph.nodes.find((node) => node.node_id === 'ops-upgrade')).toMatchObject({ kind: 'agent', recipe: 'cmd:ops-upgrade', max_visits: 1 });
+  expect(graph.nodes.find((node) => node.id === 'ops-upgrade')).toMatchObject({ type: 'agent', recipe: 'cmd:ops-upgrade', max_visits: 1 });
   expect(graph.edges.find((edge) => edge.from === 'verify')?.map).toEqual({ ok: 'desktop-build', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
   expect(graph.edges.find((edge) => edge.from === 'traffic-verify-complete')?.map).toEqual({ ok: 'pwa-formal-update', fail: 'pwa-formal-update', error: 'pwa-formal-update' });
-  expect(graph.nodes.find((node) => node.node_id === 'pwa-formal-update')).toMatchObject({ kind: 'gate', recipe: 'cmd:pwa-formal-update' });
+  expect(graph.nodes.find((node) => node.id === 'pwa-formal-update')).toMatchObject({ type: 'gate', recipe: 'cmd:pwa-formal-update' });
   expect(graph.edges.find((edge) => edge.from === 'pwa-formal-update')?.map).toEqual({ ok: 'vault-note', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
   expect(graph.edges.find((edge) => edge.from === 'ops-upgrade')?.map).toEqual({ ok: 'release-showcase', fail: 'release-showcase', error: 'release-showcase' });
   expect(graph.edges.find((edge) => edge.from === 'release-showcase')?.map).toEqual({ ok: 'desktop-win-verdict', fail: 'desktop-win-verdict', error: 'desktop-win-verdict' });
@@ -171,7 +176,7 @@ test('ops-upgrade runs after verify and a failed host does not undo publication 
         : { outcome: 'ok', verdict: 'pass', summary: 'fake' }) + '\n', stderr: '',
     }) } });
     expect(state.status).toBe('done');
-    expect(state.path.slice(-18)).toEqual(['publish', 'npm-publish', 'release-published-event', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'release-showcase', 'desktop-win-verdict', 'done']);
+    expect(state.path.slice(-19)).toEqual(['publish', 'npm-publish', 'release-published-event', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-assets-upload', 'desktop-feed-release', 'release-outside-update-check', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'release-showcase', 'desktop-win-verdict', 'done']);
     expect(state.fanOuts?.['traffic-npm-published:ok']?.branches['version-dev-bump']).toMatchObject({ status: 'done' });
     expect(JSON.parse(String(state.nodes.find((node) => node.nodeId === 'ops-upgrade')?.output))).toMatchObject({ outcome: 'fail', hosts: [{ host: 'msb1', ok: false }] });
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -180,11 +185,11 @@ test('ops-upgrade runs after verify and a failed host does not undo publication 
 test('release story follows vault note and every outcome continues to ops upgrade', async () => {
   const graphPath = join(import.meta.dir, '../../graphs/release/release-loop.yaml');
   const graph = yaml(readFileSync(graphPath, 'utf8')) as {
-    nodes: Array<{ node_id: string; kind: string; recipe?: string; max_visits: number }>;
+    nodes: Array<{ id: string; type: string; recipe?: string; max_visits: number }>;
     edges: Array<{ from: string; map: Record<string, string> }>;
   };
   const recipes = yaml(readFileSync(join(import.meta.dir, '../../graphs/release/recipes.yaml'), 'utf8')) as Record<string, { command?: string; timeout_ms?: number }>;
-  expect(graph.nodes.find((node) => node.node_id === 'release-story')).toMatchObject({ kind: 'gate', recipe: 'cmd:release-story', max_visits: 1 });
+  expect(graph.nodes.find((node) => node.id === 'release-story')).toMatchObject({ type: 'gate', recipe: 'cmd:release-story', max_visits: 1 });
   expect(recipes['release-story']).toEqual({ command: 'bun scripts/release-story/draft.ts --graph', timeout_ms: 600000 });
   expect(graph.edges.find((edge) => edge.from === 'vault-note')?.map).toEqual({ ok: 'release-story', fail: 'release-story', error: 'release-story' });
   expect(graph.edges.find((edge) => edge.from === 'release-story')?.map).toEqual({ ok: 'ops-upgrade', fail: 'ops-upgrade', error: 'ops-upgrade' });
@@ -436,14 +441,16 @@ test('actual docs output reaches the real notes checker and B11 blocks approval'
 describe('RELEASE-GRAPH-SELFHEAL: TDD 무대: 같은 production graph runner를 통과하는 mock', () => {
   const graphPath = join(import.meta.dir, '../../graphs/release/release-loop.yaml');
   const fullPassPath = ['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown', 'traffic-cut-start', 'cutoff', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate', 'cloud-leave-ok', 'gate-cutover-switch', 'receipt-audit', 'traffic-gate-passed',
-    'pre-prepare-join', 'prepare', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish',
-    'npm-publish', 'release-published-event', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'release-showcase', 'desktop-win-verdict', 'done'];
+    'pre-prepare-join', 'prepare', 'packed-service', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish',
+    'npm-publish', 'release-published-event', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-assets-upload', 'desktop-feed-release', 'release-outside-update-check', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'release-showcase', 'desktop-win-verdict', 'done'];
 
   function loadGraph() {
-    return yaml(readFileSync(graphPath, 'utf8')) as {
-      nodes: Array<{ node_id: string; kind: string; recipe?: string; max_visits: number }>;
+    const raw = yaml(readFileSync(graphPath, 'utf8')) as {
+      nodes: Array<{ id: string; type: string; recipe?: string; max_visits: number }>;
       edges: Array<{ from: string; map: Record<string, string> }>;
     };
+    // The assertions use the previous names; the values still come from the actual graph.
+    return { ...raw, nodes: raw.nodes.map((node) => ({ ...node, node_id: node.id, kind: node.type })) };
   }
 
   // Mock fixture on the production graph runner: check-node outcomes in call order (notes-check, then notes-recheck),
@@ -473,8 +480,8 @@ describe('RELEASE-GRAPH-SELFHEAL: TDD 무대: 같은 production graph runner를 
     expect(recheckMap).toEqual({ ok: 'auto-approve', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
     expect(Object.values(repairMap ?? {})).not.toContain('publish');
     expect(Object.values(recheckMap ?? {})).not.toContain('publish');
-    expect(graph.nodes.find((node) => node.node_id === 'notes-repair')).toMatchObject({ kind: 'agent', recipe: 'cmd:docs', max_visits: 1 });
-    expect(graph.nodes.find((node) => node.node_id === 'notes-recheck')).toMatchObject({ kind: 'gate', recipe: 'cmd:notes-check', max_visits: 1 });
+    expect(graph.nodes.find((node) => node.id === 'notes-repair')).toMatchObject({ type: 'agent', recipe: 'cmd:docs', max_visits: 1 });
+    expect(graph.nodes.find((node) => node.id === 'notes-recheck')).toMatchObject({ type: 'gate', recipe: 'cmd:notes-check', max_visits: 1 });
   });
 
   test('notes-check fail fixture는 repair 노드 뒤 notes-check로 재진입한다', async () => {
@@ -564,13 +571,14 @@ test('approval resumes through publish, docs land, verify and dev bump with fake
     const first = await runGraph(graph, { input: { version: '9.9.9', previousVersion: '0.2.3' }, deps: { root, runBash: fake } });
     expect(first.status).toBe('awaiting-approval');
     // Source: the regression suite adds one command to the existing preapproval release path; traffic-prep is the entry command.
-    expect(commands).toHaveLength(25);
+    // Source: the release-loop graph includes the serial release-outside-update-check before traffic verification.
+    expect(commands).toHaveLength(26);
     decideGraphApproval(first.graphId, first.runId, 'approved', 'fake-approver', root);
     const resumed = await runGraph(graph, { resumeRunId: first.runId, deps: { root, runBash: fake } });
     expect(resumed.status).toBe('done');
-    expect(resumed.path.slice(-19)).toEqual(['approve-publish', 'publish', 'npm-publish', 'release-published-event', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'release-showcase', 'desktop-win-verdict', 'done']);
-    // Source: the release-loop route adds the Showcase and Windows verdict commands after the existing 40 commands.
-    expect(commands).toHaveLength(42);
+    expect(resumed.path.slice(-19)).toEqual(['publish', 'npm-publish', 'release-published-event', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-assets-upload', 'desktop-feed-release', 'release-outside-update-check', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'release-showcase', 'desktop-win-verdict', 'done']);
+    // Source: the release-loop route adds the outside update check and Showcase/Windows verdict commands after the existing path.
+    expect(commands).toHaveLength(44);
     expect(commands.at(-2)).toContain("release-showcase.ts");
     expect(commands.some((command) => command.includes('publish-node.ts'))).toBe(true);
     expect(commands.some((command) => command.includes('npm-publish-node.ts'))).toBe(true);

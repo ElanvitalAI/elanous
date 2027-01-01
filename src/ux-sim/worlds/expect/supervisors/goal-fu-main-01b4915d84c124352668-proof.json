@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-01B4915D84C124352668-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Runs the recorded desktop daily signing failure scenario through its real release functions."
+    }
+  }
+}

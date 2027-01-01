@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-E1F29CAA0AE56105FF8BC3DB-PROOF": {
+      "expect": "green",
+      "reason": "The document action creates, lists, and opens a document in the current project while preserving an unrelated document.",
+      "greenSince": "GOAL-SHARED-RED-E1F29CAA0AE56105FF8BC3DB-PROOF"
+    }
+  }
+}

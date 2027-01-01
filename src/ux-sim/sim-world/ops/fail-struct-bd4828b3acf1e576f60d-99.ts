@@ -63,7 +63,7 @@ function seedUniverse(root: string, now: Date, freeHosts: string[]) {
     readBatch: () => null,
     mail: () => true,
   } as unknown as ConductorPorts;
-  return { dir, ports, basePolicy: { ...template.d(now).policy, yield: { ...template.d(now).policy.yield, explorationShare: 0, subagentShare: 0 } }, launched };
+  return { dir, ports, basePolicy: { ...template.d(now).policy, yield: { ...template.d(now).policy.yield, capsuleShare: 0, subagentShare: 0 } }, launched }; // 출처: 내부 문서 `SIMKIT` §4 — fixture turns the capsule share off for deterministic placement (was explorationShare)
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
@@ -82,7 +82,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const strippedSignals = rawSignals.map(s => s.stage === 'fleet-impl' ? { ...s, running: undefined } : s);
       const brokenTick = stageSlotsTick({ now: +now, policy: slotPolicy, signalRows: strippedSignals, prev: null, hosts: [], ghShareLeft: null, fleetRoom: 20 });
       const brokenCap = (brokenTick.snapshot.stages['fleet-impl'] as { cap: number }).cap;
-      assert.equal(brokenCap, 3);
+      assert.equal(brokenCap, 3, 'GOAL-FAIL-STRUCT-BD4828B3ACF1E576F60D-99-PROOF still checks the broken cap of 3');
       nodeExecution({ dir: broken.dir, now, policy: broken.basePolicy, runId: 'broken', ports: broken.ports });
       const brokenPlace = nodePlace({ dir: broken.dir, now, policy: broken.basePolicy, runId: 'broken', ports: { ...broken.ports, implementationCap: () => brokenCap } });
       assert.equal(brokenPlace.outcome, 'none');
@@ -113,7 +113,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
 
       const tick = stageSlotsTick({ now: +now, policy: slotPolicy, signalRows: signals, prev: null, hosts: [], ghShareLeft: null, fleetRoom: 20 });
       const stageCap = (tick.snapshot.stages['fleet-impl'] as { cap: number }).cap;
-      assert.equal(stageCap, 8);
+      assert.equal(stageCap, 8, 'GOAL-FAIL-STRUCT-BD4828B3ACF1E576F60D-99-PROOF still checks the fixed cap of 8');
       assert.ok(writeStageSlotsSnapshot(tick.snapshot, stageSlotsSnapshotPath(fixedRoot)));
 
       const measured = fleetSlotsFrom(JSON.parse(readFileSync(stageSlotsSnapshotPath(fixedRoot), 'utf8')), +now, slotPolicy.snapshotMaxAgeMin);
@@ -134,7 +134,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assert.equal(caps[0]?.limit, 'host-room');
       assert.ok(caps[0]!.cap >= 8, JSON.stringify(caps[0]));
       assert.equal(placed.outcome, 'placed');
-      assert.equal(fixed.launched.length, 3);
+      assert.equal(fixed.launched.length, 3, 'GOAL-FAIL-STRUCT-BD4828B3ACF1E576F60D-99-PROOF still places the three waiting goals and no more');
 
       const fixedCalls: string[][] = [];
       const fixedCatch = catchTick(fixedRoot, +now + 60_000, {
@@ -169,12 +169,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const adoptedCap = liveFleetSlots({ now: +now, stateRoot: adoptedRoot, inflight: fleetInflight(adoptedLedger), facts });
       assert.ok(adoptedCap.cap >= 8, `adopted-in-flight goals must count in liveFleetSlots room: ${JSON.stringify(adoptedCap)}`);
 
-      // Finding 3 check: real fleet-impl policy inherits queue_defaults.cooldown_min (10) and p.demand resizes on consecutive ticks.
-      assert.equal(slotPolicy.stages['fleet-impl']!.cooldownMin, 10);
-      const nextNow = +now + 5 * 60_000;
-      const nextSignals = adoptedSignals.map(s => s.stage === 'fleet-impl' ? { ...s, at: new Date(nextNow).toISOString(), waiting: 4 } : s);
-      const nextTick = stageSlotsTick({ now: nextNow, policy: slotPolicy, signalRows: nextSignals, prev: adoptedTick.snapshot, hosts: [], ghShareLeft: null, fleetRoom: 20 });
-      assert.equal((nextTick.snapshot.stages['fleet-impl'] as { cap: number }).cap, 9, 'demand stage resizes on consecutive ticks inside cooldown_min');
+      // fleet-impl names cooldown_min 20. Inside that window the cap holds; after it, demand resizes.
+      assert.equal(slotPolicy.stages['fleet-impl']!.cooldownMin, 20, 'GOAL-FAIL-STRUCT-BD4828B3ACF1E576F60D-99-PROOF checks fleet-impl cooldown_min 20');
+      const soon = +now + 5 * 60_000;
+      const soonSignals = adoptedSignals.map(s => s.stage === 'fleet-impl' ? { ...s, at: new Date(soon).toISOString(), waiting: 4 } : s);
+      const heldTick = stageSlotsTick({ now: soon, policy: slotPolicy, signalRows: soonSignals, prev: adoptedTick.snapshot, hosts: [], ghShareLeft: null, fleetRoom: 20 });
+      assert.equal((heldTick.snapshot.stages['fleet-impl'] as { cap: number }).cap, 8, 'fleet-impl holds the cap inside cooldown_min 20');
+      const later = +now + 20 * 60_000;
+      const laterSignals = adoptedSignals.map(s => s.stage === 'fleet-impl' ? { ...s, at: new Date(later).toISOString(), waiting: 4 } : s);
+      const nextTick = stageSlotsTick({ now: later, policy: slotPolicy, signalRows: laterSignals, prev: adoptedTick.snapshot, hosts: [], ghShareLeft: null, fleetRoom: 20 });
+      assert.equal((nextTick.snapshot.stages['fleet-impl'] as { cap: number }).cap, 9, 'demand resizes once cooldown_min 20 has passed');
 
       return { ok: true };
     },

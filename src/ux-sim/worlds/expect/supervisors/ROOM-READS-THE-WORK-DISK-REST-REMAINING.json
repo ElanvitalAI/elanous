@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ROOM-READS-THE-WORK-DISK-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The work-pull disk and configured per-disk cleanup are exercised in the existing split-disk world.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

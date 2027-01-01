@@ -27,28 +27,39 @@ import { runEndWord } from '@/lib/work-canvas-board';
 import { MadeFileFrame, MadeFileView } from '@/components/goal/MadeFileView';
 import type { DaemonClient } from '@/lib/daemon-client';
 import { useWords } from '@/lib/screen-words';
+import { PageFrame } from '@/components/shell/PageFrame';
+import { PlainError } from '@/components/shell/PlainError';
+import { Button, buttonVariants } from '@/components/ui/button';
+import { Box, File, FileText, Globe, Image as ImageIcon, Music, Package, Table2, Video, X, type LucideIcon } from 'lucide-react';
 
 type View = 'board' | 'canvas';
-const ICON: Record<string, string> = { doc: '📄', page: '🌐', sheet: '📊', image: '🖼', video: '🎬', audio: '🎵', cube: '🧊', package: '📦', pdf: '📕', file: '📎' };
+const ICON: Record<string, LucideIcon> = { doc: FileText, page: Globe, sheet: Table2, image: ImageIcon, video: Video, audio: Music, cube: Box, package: Package, pdf: FileText, file: File };
+function MadeIcon({ kind, className = 'h-4 w-4' }: { kind: string; className?: string }) {
+  const Icon = ICON[kind] ?? File;
+  return <Icon aria-hidden className={`inline-block shrink-0 ${className}`} />;
+}
 
 function KindBadge({ card }: { card: BoardCard }) {
+  const t = useWords();
   return (
-    <span title={card.kindDerived ? 'Kind derived from the unit\'s tool' : 'Kind reported by the runner'} className={`rounded border border-border px-1 text-[10.5px] font-medium uppercase tracking-wide ${card.kindDerived ? 'text-muted-foreground' : 'text-foreground'}`}>
-      {KIND_LABEL[card.kind]}{card.kindDerived ? '*' : ''}
+    <span title={card.kindDerived ? t('Kind derived from the unit\'s tool') : t('Kind reported by the runner')} className={`rounded border border-border px-1 text-[11px] font-medium uppercase tracking-wide ${card.kindDerived ? 'text-muted-foreground' : 'text-foreground'}`}>
+      {t(KIND_LABEL[card.kind])}{card.kindDerived ? '*' : ''}
     </span>
   );
 }
 
 function OwnerChip({ card }: { card: BoardCard }) {
+  const t = useWords();
   return (
     <span className="inline-flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
       <span aria-hidden className="h-2 w-2 shrink-0 rounded-sm" style={{ background: card.owner.color }} />
-      <span className="truncate">{card.owner.kind === 'human' ? `You · ${card.owner.name}` : card.owner.name}</span>
+      <span className="truncate">{card.owner.kind === 'human' ? `${t('You')} · ${card.owner.name}` : card.owner.name}</span>
     </span>
   );
 }
 
 function Card({ card, focused, linked, onOpen }: { card: BoardCard; focused: boolean; linked: boolean; onOpen: () => void }) {
+  const t = useWords();
   const ref = useRef<HTMLButtonElement>(null);
   useEffect(() => { if (focused) ref.current?.focus({ preventScroll: false }); }, [focused]);
   // The stage pointed at this card's Elan: bring it into view (the ring says which).
@@ -65,7 +76,7 @@ function Card({ card, focused, linked, onOpen }: { card: BoardCard; focused: boo
       style={{ borderLeft: `3px solid ${card.owner.color}` }}
     >
       <div className="flex items-start gap-2">
-        <span className="mt-1"><StatusDot status={statusWord(card.status)} label={card.status} /></span>
+        <span className="mt-1"><StatusDot status={statusWord(card.status)} label={t(card.status)} /></span>
         <span className="min-w-0 flex-1 text-[13px] font-medium leading-snug">{card.label}</span>
         <KindBadge card={card} />
       </div>
@@ -74,7 +85,7 @@ function Card({ card, focused, linked, onOpen }: { card: BoardCard; focused: boo
       <div className="mt-1.5 flex items-center gap-2">
         <OwnerChip card={card} />
         <span className="flex-1" />
-        {card.artifacts.length > 0 && <span className="text-[11px] text-muted-foreground">{card.artifacts.length} out</span>}
+        {card.artifacts.length > 0 && <span className="text-[11px] text-muted-foreground">{t('{count} made', { count: card.artifacts.length })}</span>}
         {card.elapsedMs !== null && <span className="tabular-nums text-[11px] text-muted-foreground">{elapsedLabel(card.elapsedMs)}</span>}
       </div>
     </button>
@@ -82,48 +93,49 @@ function Card({ card, focused, linked, onOpen }: { card: BoardCard; focused: boo
 }
 
 function CardDetail({ card, board, artifacts, onClose, onArtifact }: { card: BoardCard; board: WorkBoard; artifacts: ArtifactView[]; onClose: () => void; onArtifact: (a: ArtifactView) => void }) {
+  const t = useWords();
   return (
-    <aside aria-label="Card detail" data-elanous-work-detail className="flex w-[340px] shrink-0 flex-col overflow-hidden border-l border-border bg-card">
+    <aside aria-label={t('Card detail')} data-elanous-work-detail className="flex w-80 shrink-0 flex-col overflow-hidden border-l border-border bg-card">
       <div className="flex items-center gap-2 border-b border-border px-3 py-2">
         <StatusDot status={statusWord(card.status)} />
         <h3 className="min-w-0 flex-1 truncate text-sm font-semibold">{card.label}</h3>
-        <button type="button" onClick={onClose} className="rounded px-1.5 text-muted-foreground hover:bg-muted" title="Close (Esc)">✕</button>
+        <button type="button" onClick={onClose} className="rounded px-1.5 text-muted-foreground hover:bg-muted" title={t('Close (Esc)')} aria-label={t('Close')}><X className="h-4 w-4" aria-hidden /></button>
       </div>
       <div className="flex-1 space-y-3 overflow-y-auto px-3 py-2 text-[13px]">
-        <dl className="grid grid-cols-[84px_1fr] gap-x-2 gap-y-1 text-xs">
-          <dt className="text-muted-foreground">Owner</dt><dd><OwnerChip card={card} /></dd>
-          <dt className="text-muted-foreground">Kind</dt><dd><KindBadge card={card} /></dd>
-          <dt className="text-muted-foreground">Status</dt><dd>{card.status}</dd>
-          <dt className="text-muted-foreground">Elapsed</dt><dd className="tabular-nums">{elapsedLabel(card.elapsedMs) || '—'}</dd>
-          {card.dept && <><dt className="text-muted-foreground">Team</dt><dd>{board.depts[card.dept]?.label ?? card.dept}</dd></>}
+        <dl className="grid grid-cols-[max-content_1fr] gap-x-2 gap-y-1 text-xs">
+          <dt className="text-muted-foreground">{t('Owner')}</dt><dd><OwnerChip card={card} /></dd>
+          <dt className="text-muted-foreground">{t('Kind')}</dt><dd><KindBadge card={card} /></dd>
+          <dt className="text-muted-foreground">{t('Status')}</dt><dd>{t(card.status)}</dd>
+          <dt className="text-muted-foreground">{t('Elapsed')}</dt><dd className="tabular-nums">{elapsedLabel(card.elapsedMs) || '—'}</dd>
+          {card.dept && <><dt className="text-muted-foreground">{t('Team')}</dt><dd>{board.depts[card.dept]?.label ?? card.dept}</dd></>}
         </dl>
-        {card.ask && <p className="rounded-md border border-[var(--status-need,var(--destructive))] px-2 py-1.5 text-xs">{card.ask}</p>}
+        {card.ask && <p className="rounded-lg border border-[var(--status-need,var(--destructive))] px-2 py-1.5 text-xs">{card.ask}</p>}
         <section>
-          <h4 className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Inputs</h4>
-          {card.deps.length === 0 && card.inputs.length === 0 ? <p className="text-xs text-muted-foreground">None</p> : (
+          <h4 className="mb-1 text-xs font-semibold">{t('Inputs')}</h4>
+          {card.deps.length === 0 && card.inputs.length === 0 ? <p className="text-xs text-muted-foreground">{t('None')}</p> : (
             <ul className="space-y-1 text-xs">
-              {card.deps.map((d) => <li key={`dep:${d}`}>after <span className="font-medium">{d}</span></li>)}
+              {card.deps.map((d) => <li key={`dep:${d}`}>{t('after')} <span className="font-medium">{d}</span></li>)}
               {card.inputs.map((input, i) => <li key={`in:${i}`}>{input.from && <span className="text-muted-foreground">{input.from}: </span>}{input.text}{input.artifact && <span className="text-muted-foreground"> · {input.artifact}</span>}</li>)}
             </ul>
           )}
         </section>
         <section>
-          <h4 className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Outputs</h4>
-          {card.artifacts.length === 0 ? <p className="text-xs text-muted-foreground">None yet</p> : (
+          <h4 className="mb-1 text-xs font-semibold">{t('Outputs')}</h4>
+          {card.artifacts.length === 0 ? <p className="text-xs text-muted-foreground">{t('None yet')}</p> : (
             <ul className="space-y-1 text-xs">
               {card.artifacts.map((ref) => {
                 const a = artifactForRef(artifacts, board.organ, ref) ?? artifacts.find((x) => x.organ === board.organ && x.chain.some((c) => c.ref === ref)) ?? null;
-                return <li key={ref}>{a ? <button type="button" className="text-left underline-offset-2 hover:underline" onClick={() => onArtifact(a)}>{ICON[a.icon] ?? ICON.file} {a.title}{a.version > 1 ? ` · v${a.version}` : ''}</button> : ref}</li>;
+                return <li key={ref}>{a ? <button type="button" className="text-left underline-offset-2 hover:underline" onClick={() => onArtifact(a)}><MadeIcon kind={a.icon} /> {a.title}{a.version > 1 ? ` · v${a.version}` : ''}</button> : ref}</li>;
               })}
             </ul>
           )}
         </section>
         <section>
-          <h4 className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Log</h4>
+          <h4 className="mb-1 text-xs font-semibold">{t('Log')}</h4>
           <ol className="space-y-0.5 font-mono text-[11px] leading-relaxed">
             {card.log.map((l) => <li key={l.seq}><span className="text-muted-foreground">{l.at.slice(11, 19)} {l.type}</span> {l.text}</li>)}
           </ol>
-          <a className="mt-1 inline-block text-xs text-muted-foreground underline-offset-2 hover:underline" href={`/v1/organs/${encodeURIComponent(board.organ)}/events?after=0`} target="_blank" rel="noreferrer">All events (JSON)</a>
+          <a className="mt-1 inline-block text-xs text-muted-foreground underline-offset-2 hover:underline" href={`/v1/organs/${encodeURIComponent(board.organ)}/events?after=0`} target="_blank" rel="noreferrer">{t('All events (JSON)')}</a>
         </section>
       </div>
     </aside>
@@ -131,6 +143,7 @@ function CardDetail({ card, board, artifacts, onClose, onArtifact }: { card: Boa
 }
 
 function Preview({ client, a, list, onClose, onPick }: { client: Pick<DaemonClient, 'fetchResponse'>; a: ArtifactView; list: ArtifactView[]; onClose: () => void; onPick: (a: ArtifactView) => void }) {
+  const t = useWords();
   const target = previewTarget(a, list);
   const [attached, setAttached] = useState(false);
   const [full, setFull] = useState(false);
@@ -165,21 +178,21 @@ function Preview({ client, a, list, onClose, onPick }: { client: Pick<DaemonClie
     window.location.assign('/app/chat/');
   };
   return (
-    <aside aria-label="Artifact preview" data-elanous-work-preview={a.id} className="flex w-[min(46%,640px)] shrink-0 flex-col overflow-hidden border-l border-border bg-card">
+    <aside aria-label={t('Artifact preview')} data-elanous-work-preview={a.id} className="flex w-5/12 max-w-2xl shrink-0 flex-col overflow-hidden border-l border-border bg-card">
       <div className="flex items-center gap-2 border-b border-border px-3 py-2">
-        <span aria-hidden>{ICON[a.icon] ?? ICON.file}</span>
+        <MadeIcon kind={a.icon} />
         <div className="min-w-0 flex-1">
-          <h3 className="truncate text-sm font-semibold">{a.title}{a.version > 1 && <span className="ml-1.5 rounded bg-muted px-1 text-[11px] font-medium">v{a.version} · Revised</span>}</h3>
+          <h3 className="truncate text-sm font-semibold">{a.title}{a.version > 1 && <span className="ml-1.5 rounded bg-muted px-1 text-[11px] font-medium">v{a.version} · {t('Revised')}</span>}</h3>
           <p className="truncate text-xs text-muted-foreground">{a.owner ?? '—'} · {a.kind} · {new Date(a.at).toLocaleString()}</p>
         </div>
-        <button type="button" onClick={onClose} className="rounded px-1.5 text-muted-foreground hover:bg-muted" title="Close (Esc)">✕</button>
+        <button type="button" onClick={onClose} className="rounded px-1.5 text-muted-foreground hover:bg-muted" title={t('Close (Esc)')} aria-label={t('Close')}><X className="h-4 w-4" aria-hidden /></button>
       </div>
       <div className="flex items-center gap-1.5 border-b border-border px-3 py-1.5 text-xs">
-        {a.hasFile && own && target!.kind !== 'video' && target!.kind !== 'audio' ? <button type="button" onClick={() => setFull(true)} data-elanous-work-open-file className="rounded-md border border-border px-2 py-0.5 hover:bg-muted">Open</button>
-          : a.url && /^https?:/i.test(a.url) && <a className="rounded-md border border-border px-2 py-0.5 hover:bg-muted" href={a.url} target="_blank" rel="noreferrer">Open</a>}
-        {a.hasFile && <button type="button" onClick={() => void save()} className="rounded-md border border-border px-2 py-0.5 hover:bg-muted">Download</button>}
-        {failed && <span role="alert">Could not read the file.</span>}
-        <button type="button" onClick={attach} className="rounded-md border border-border px-2 py-0.5 hover:bg-muted" title="Attach to chat (A)">{attached ? 'Attached' : 'Attach to chat'}</button>
+        {a.hasFile && own && target!.kind !== 'video' && target!.kind !== 'audio' ? <Button type="button" variant="outline" size="sm" onClick={() => setFull(true)} data-elanous-work-open-file>{t('Open')}</Button>
+          : a.url && /^https?:/i.test(a.url) && <a className={buttonVariants({ variant: 'outline', size: 'sm' })} href={a.url} target="_blank" rel="noreferrer">{t('Open')}</a>}
+        {a.hasFile && <Button type="button" variant="outline" size="sm" onClick={() => void save()}>{t('Download')}</Button>}
+        {failed && <span role="alert">{t('Could not read the file.')}</span>}
+        <Button type="button" variant="outline" size="sm" onClick={attach}>{attached ? t('Attached') : t('Attach to chat')}</Button>
         <DesktopArtifactActions path={a.path} />
         <span className="flex-1" />
         {a.chain.length > 0 && (
@@ -196,7 +209,7 @@ function Preview({ client, a, list, onClose, onPick }: { client: Pick<DaemonClie
       </div>
       {a.sub && <p className="border-b border-border px-3 py-1.5 text-xs text-muted-foreground">{a.sub}</p>}
       <div className="min-h-0 flex-1 overflow-auto bg-muted/40">
-        {!target ? <p className="p-4 text-sm text-muted-foreground">No preview for this kind. Use Open or Download.</p>
+        {!target ? <p className="p-4 text-sm text-muted-foreground">{t('No preview for this kind. Use Open or Download.')}</p>
           : own && target.kind !== 'video' && target.kind !== 'audio' ? <MadeFileFrame key={a.id} name={shownAs} load={loadTarget} own={siblings} />
           : target.kind === 'image' ? <img src={target.url} alt={a.title} className="mx-auto max-h-full max-w-full object-contain" />
           : target.kind === 'video' ? <video src={target.url} controls className="h-full w-full bg-black" />
@@ -342,13 +355,13 @@ export default function WorkPage() {
     return () => window.removeEventListener('keydown', onKey);
   }, [view, columns, focus, preview, shown]);
 
-  if (organs === null) return <main className="p-6 text-sm text-muted-foreground">Loading…</main>;
+  if (organs === null) return <main className="p-6 text-sm text-muted-foreground">{words('Loading…')}</main>;
   if (!organ) {
     return (
-      <main className="mx-auto max-w-xl p-8 text-sm">
-        <h1 className="mb-2 text-lg font-semibold">Work</h1>
-        <p className="text-muted-foreground">No Elan team has worked here yet. When an organ runs, its board and everything it makes show up here.</p>
-        {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
+      <main>
+        <PageFrame title={words('Work')} lead={error ? undefined : words('No Elan team has worked here yet. When an organ runs, its board and everything it makes show up here.')}>
+          {error && <PlainError raw={error}>{words('Could not read the work. Check that Elanous is running, then open this page again.')}</PlainError>}
+        </PageFrame>
       </main>
     );
   }
@@ -357,26 +370,26 @@ export default function WorkPage() {
   return (
     <main data-elanous-work className="flex h-full min-h-0 flex-col bg-background">
       <header className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border px-4 py-2">
-        <select aria-label="Organ" value={organ} onChange={(e) => { setOrgan(e.target.value); setOpenCard(null); setPreview(null); }} className="max-w-[220px] truncate rounded-md border border-border bg-card px-2 py-1 text-xs">
+        <select aria-label={words('Team')} value={organ} onChange={(e) => { setOrgan(e.target.value); setOpenCard(null); setPreview(null); }} className="h-8 max-w-56 truncate rounded-lg border border-input bg-card px-2 text-[13px]">
           {(organs.length ? organs : [{ organ, title: organ } as OrganSummary]).map((o) => <option key={o.organ} value={o.organ}>{o.title ?? o.organ}</option>)}
         </select>
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-sm font-semibold">{board?.title ?? organ}</h1>
           {board?.goal && <p className="truncate text-xs text-muted-foreground">{board.goal}</p>}
         </div>
-        {board?.captain && <span className="hidden text-xs text-muted-foreground md:inline">Captain · {board.captain}</span>}
-        <span className="flex items-center gap-2 text-xs text-muted-foreground" title={`${board?.progress.done ?? 0} of ${board?.progress.total ?? 0} units done`}>
+        {board?.captain && <span className="hidden text-xs text-muted-foreground md:inline">{words('Captain')} · {board.captain}</span>}
+        <span className="flex items-center gap-2 text-xs text-muted-foreground" title={words('{done} of {total} done', { done: board?.progress.done ?? 0, total: board?.progress.total ?? 0 })}>
           <span className="h-1.5 w-24 overflow-hidden rounded-full bg-muted"><span className="block h-full bg-primary" style={{ width: `${pct}%` }} /></span>
           <span className="tabular-nums">{board?.progress.done ?? 0}/{board?.progress.total ?? 0}</span>
         </span>
         <span className="flex items-center gap-1 text-xs text-muted-foreground"><StatusDot status={runEndWord(live, board).dot} />{words(runEndWord(live, board).word)}</span>
-        <div role="tablist" aria-label="View" className="flex rounded-md bg-muted p-0.5 text-xs">
+        <div role="tablist" aria-label={words('View')} className="flex rounded-md bg-muted p-0.5 text-xs">
           {(['board', 'canvas'] as const).map((v) => (
-            <button key={v} role="tab" aria-selected={view === v} type="button" onClick={() => setView(v)} title={`${v === 'board' ? 'Board' : 'Canvas'} (${v[0]})`} className={`rounded px-2.5 py-0.5 ${view === v ? 'bg-card font-medium shadow-sm' : 'text-muted-foreground'}`}>{v === 'board' ? 'Board' : 'Canvas'}</button>
+            <button key={v} role="tab" aria-selected={view === v} type="button" onClick={() => setView(v)} title={`${v === 'board' ? words('Board') : words('Canvas')} (${v[0]})`} className={`rounded px-2.5 py-0.5 ${view === v ? 'bg-card font-medium shadow-sm' : 'text-muted-foreground'}`}>{v === 'board' ? words('Board') : words('Canvas')}</button>
           ))}
         </div>
       </header>
-      {error && <p role="alert" className="border-b border-border px-4 py-1 text-xs text-destructive">{error}</p>}
+      {error && <PlainError raw={error} className="border-b border-border px-4 py-1 text-xs">{words('Could not read the work. Check that Elanous is running, then open this page again.')}</PlainError>}
       {board && board.columns.some((col) => col.cards.length > 0) && <JobStageBar job={jobFromWorkBoard(board)} compact />}
 
       <div className="flex min-h-0 flex-1">
@@ -388,9 +401,9 @@ export default function WorkPage() {
             <div className="@container h-full min-h-0">
             <div className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-3 @min-[1080px]:grid @min-[1080px]:grid-cols-5 @min-[1080px]:grid-rows-[minmax(0,1fr)] @min-[1080px]:overflow-y-hidden" data-elanous-work-board>
               {columns.map((col, ci) => (
-                <section key={col.id} aria-label={col.label} data-elanous-work-column={col.id} className={`flex min-w-0 shrink-0 flex-col rounded-lg bg-muted/50 @min-[1080px]:order-none @min-[1080px]:min-h-0 @min-[1080px]:shrink ${col.id === 'needs' && col.total > 0 ? 'order-first' : ''}`}>
-                  <h2 className={`flex items-center gap-2 px-2.5 py-2 text-[11px] font-semibold uppercase tracking-wide ${col.id === 'needs' && col.total > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'}`}>
-                    {col.label}<span className={`rounded px-1.5 tabular-nums ${col.id === 'needs' && col.total > 0 ? 'bg-amber-500 text-black' : 'bg-card'}`}>{col.total}</span>
+                <section key={col.id} aria-label={words(col.label)} data-elanous-work-column={col.id} className={`flex min-w-0 shrink-0 flex-col rounded-lg bg-muted/50 @min-[1080px]:order-none @min-[1080px]:min-h-0 @min-[1080px]:shrink ${col.id === 'needs' && col.total > 0 ? 'order-first' : ''}`}>
+                  <h2 className={`flex items-center gap-2 px-2.5 py-2 text-xs font-semibold ${col.id === 'needs' && col.total > 0 ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'}`}>
+                    {words(col.label)}<span className={`rounded px-1.5 tabular-nums ${col.id === 'needs' && col.total > 0 ? 'bg-amber-500 text-black' : 'bg-card'}`}>{col.total}</span>
                   </h2>
                   <div className="space-y-2 px-2 pb-2 @min-[1080px]:min-h-0 @min-[1080px]:flex-1 @min-[1080px]:overflow-y-auto">
                     {/* COPILOT-ABSORB ③ — the Review column leads with the organ's checks (the shared CheckList · same items as the stage). */}
@@ -405,7 +418,7 @@ export default function WorkPage() {
                         )}
                       </div>
                     ))}
-                    {col.cards.length === 0 && !(col.id === 'review' && board?.checks.length) && <p className="px-1 py-2 text-xs text-muted-foreground/70">Nothing here</p>}
+                    {col.cards.length === 0 && !(col.id === 'review' && board?.checks.length) && <p className="px-1 py-2 text-xs text-muted-foreground/70">{words('Nothing here')}</p>}
                   </div>
                 </section>
               ))}
@@ -413,8 +426,8 @@ export default function WorkPage() {
             </div>
           ) : (
             <div className="relative h-full">
-              <iframe ref={frame} title="Organ canvas" src="/app/organ-view/index.html?embed=1&clean=1" onLoad={() => void feedCanvas(false)} className="h-full w-full border-0" data-elanous-work-canvas />
-              <button type="button" onClick={() => void feedCanvas(true)} className="absolute bottom-3 right-3 rounded-md border border-border bg-card px-2.5 py-1 text-xs shadow-sm hover:bg-muted">Replay</button>
+              <iframe ref={frame} title={words('Canvas')} src="/app/organ-view/index.html?embed=1&clean=1" onLoad={() => void feedCanvas(false)} className="h-full w-full border-0" data-elanous-work-canvas />
+              <button type="button" onClick={() => void feedCanvas(true)} className="absolute bottom-3 right-3 rounded-md border border-border bg-card px-2.5 py-1 text-xs shadow-sm hover:bg-muted">{words('Replay')}</button>
             </div>
           )}
         </div>
@@ -422,25 +435,25 @@ export default function WorkPage() {
           : card && board ? <CardDetail card={card} board={board} artifacts={artifacts} onClose={() => setOpenCard(null)} onArtifact={setPreview} /> : null}
       </div>
 
-      <footer aria-label="Artifacts" data-elanous-work-shelf data-linked={shelfLit ? '' : undefined} className={`border-t border-border bg-card ${shelfLit ? 'ring-2 ring-inset ring-primary' : ''}`}>
+      <footer aria-label={words('What was made')} data-elanous-work-shelf data-linked={shelfLit ? '' : undefined} className={`border-t border-border bg-card ${shelfLit ? 'ring-2 ring-inset ring-primary' : ''}`}>
         <div className="flex items-center gap-2 px-4 pt-2 text-xs">
-          <h2 className="font-semibold">Artifacts</h2>
+          <h2 className="font-semibold">{words('What was made')}</h2>
           <span className="tabular-nums text-muted-foreground">{artifacts.length}</span>
           <span className="flex-1" />
           {['all', ...shelfKinds(artifacts)].map((k) => (
-            <button key={k} type="button" onClick={() => setKind(k)} className={`rounded-full border px-2 py-0.5 ${kind === k ? 'border-foreground/40 bg-muted font-medium' : 'border-border text-muted-foreground'}`}>{k === 'all' ? 'All' : k}</button>
+            <button key={k} type="button" onClick={() => setKind(k)} className={`rounded-full border px-2 py-0.5 ${kind === k ? 'border-foreground/40 bg-muted font-medium' : 'border-border text-muted-foreground'}`}>{k === 'all' ? words('All') : words(k)}</button>
           ))}
         </div>
         <ul className="flex gap-2 overflow-x-auto px-4 py-2">
-          {shown.length === 0 && <li className="py-3 text-xs text-muted-foreground">Nothing produced yet.</li>}
+          {shown.length === 0 && <li className="py-3 text-xs text-muted-foreground">{words('Nothing made yet.')}</li>}
           {shown.map((a) => {
             const thumb = thumbUrl(a, artifacts);
             return (
               <li key={a.id}>
-                <button type="button" onClick={() => { setPreview(a); setOpenCard(null); }} data-elanous-work-artifact={a.id} data-linked={litShelf === a.id ? '' : undefined} ref={litShelf === a.id ? (el) => el?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }) : undefined} className={`flex w-[168px] flex-col overflow-hidden rounded-lg border bg-background text-left hover:border-foreground/30 ${litShelf === a.id ? 'ring-2 ring-primary' : ''} ${preview?.id === a.id ? 'border-primary' : 'border-border'}`}>
-                  <span className="relative flex h-[84px] items-center justify-center overflow-hidden bg-muted">
-                    {thumb ? <img src={thumb} alt="" className="h-full w-full object-cover" loading="lazy" /> : <span aria-hidden className="text-2xl">{ICON[a.icon] ?? ICON.file}</span>}
-                    {a.version > 1 && <span className="absolute right-1 top-1 rounded bg-card/90 px-1 text-[10px] font-medium">v{a.version}</span>}
+                <button type="button" onClick={() => { setPreview(a); setOpenCard(null); }} data-elanous-work-artifact={a.id} data-linked={litShelf === a.id ? '' : undefined} ref={litShelf === a.id ? (el) => el?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }) : undefined} className={`flex w-40 flex-col overflow-hidden rounded-lg border bg-background text-left hover:border-foreground/30 ${litShelf === a.id ? 'ring-2 ring-primary' : ''} ${preview?.id === a.id ? 'border-primary' : 'border-border'}`}>
+                  <span className="relative flex h-20 items-center justify-center overflow-hidden bg-muted">
+                    {thumb ? <img src={thumb} alt="" className="h-full w-full object-cover" loading="lazy" /> : <MadeIcon kind={a.icon} className="h-6 w-6 text-muted-foreground" />}
+                    {a.version > 1 && <span className="absolute right-1 top-1 rounded bg-card/90 px-1 text-[11px] font-medium">v{a.version}</span>}
                     {a.color && <span aria-hidden className="absolute bottom-0 left-0 h-0.5 w-full" style={{ background: a.color }} />}
                   </span>
                   <span className="truncate px-2 pt-1 text-xs font-medium">{a.title}</span>

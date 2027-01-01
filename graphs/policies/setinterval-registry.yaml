@@ -3,18 +3,50 @@
 # New resident setInterval timers without a registry row fail pregate RED. Burn down via `bun run scripts/ratchets/setinterval-hidden-sched.ts --update`.
 version: 1
 entries:
+  - file: src/agent-mission/claim-renewal.ts
+    count: 1
+    status: registered
+    reason: MISSION-CLAIM-LIVES — one unref timer per claim of a running mission worker tells HQ every mission-hq-relay.yaml claim_renew_sec that this worker lives; only that process can say so, and its silence is what frees the goal. Cleared when the mission ends or another worker has the claim.
+  - file: src/agent-mission/codex-line-stop.ts
+    count: 1
+    status: registered
+    reason: CODEX-RUN-USE-READ-DURING-A-STEP-REST-OPEN — one unref timer per active codex run polls the session file while a step runs so rate_limits updates at or above the account's line stop the run before item.completed; cleared on hit or close().
+  - file: src/device-door/door.ts
+    count: 1
+    status: registered
+    reason: DEVICE-CLIENT — one unref look every 1.5 s while the person keeps the door for home devices open; it ends silent and expired lines and reads the work only when a joined device is on the line. The lines are known to this process only. Cleared when the door closes; a door that is off has none.
+  - file: src/device-door/house-devices.ts
+    count: 1
+    status: registered
+    reason: DEVICE-CLIENT — one unref look every 5 s at this computer's own addresses, only while the person's yes for home devices stands; a change (or a minute) asks for the router and closes the door on another network. Cleared when it is switched off or the server stops.
+  - file: src/device-door/device-line.ts
+    count: 1
+    status: registered
+    reason: DEVICE-CLIENT — the device's own end of one line, in the page of a TV; a ping every 20 s while that line is open; cleared when it ends.
   - file: src/nexus/members/member-leaving-clock.ts
     count: 1
     status: registered
     reason: MEMBER-DB-LEAVING — one unref timer per member server process, only when members live in the database, deletes what has come due of people who left at member-leaving.yaml erase_every_minutes.
+  - file: src/boot/ws-bridge.ts
+    count: 1
+    status: registered
+    reason: PHONE-SLEEPS — one unref timer per server, only while a websocket is open, looks every quarter of terminal-output.yaml silent_s who said nothing for too long; the sockets are known to this process only, and Bun has one limit for all of them. Cleared when the last one closes.
   - file: src/acp/server.ts
     count: 1
     status: registered
     reason: CHAT-KEEPS-HALF-ANSWER — one unref timer per active ACP turn checkpoints the partial answer at chat-half-answer.yaml interval_ms; cleared in finally when the turn ends or fails.
+  - file: src/acp/answer-sums.ts
+    count: 1
+    status: registered
+    reason: WIDGET-SUMS — only while the one question about an unclear block runs (25 s at most), looks every 250 ms whether the person stopped the answer; cleared in finally.
   - file: src/ux-sim/sim-world/supervisors/COREFIX-48468.ts
     count: 1
     status: registered
     reason: COREFIX-48468 — sample the concurrent queue environment every 1 ms while the simulation scene runs; cleared in the scene's finally.
+  - file: src/auth/phone-keys.ts
+    count: 1
+    status: registered
+    reason: PHONE-KEY-THAT-STAYS — only while a phone holds an open line or event stream, one unref timer looks at phone-keys.yaml look_ms whether its key was ended by another program and closes the line; cleared when the last one closes.
   - file: src/kit/grid/green-chunk.ts
     count: 1
     status: registered
@@ -366,6 +398,10 @@ entries:
     status: frozen-legacy
     reason: existing resident setInterval inventory (lines 266) — migrate to trigger
       registry or register
+  - file: src/live-eyes/session.ts
+    count: 1
+    status: registered
+    reason: LIVE-EYES-TALK — one unref look a second, only while a live talk is open; it ends the talk at the limit of the day, in silence, when its page is gone or when nobody counts its cost. The talk is known to this process only. Cleared when it ends; no talk, no timer.
   - file: src/live-supply/collector.ts
     count: 1
     status: frozen-legacy
@@ -811,3 +847,31 @@ entries:
     count: 1
     status: registered
     reason: WATCH-COMES-BACK — on macOS one unref beat per program that watches a folder, every live-watch.yaml beat_ms; it asks for the watches again when the system stopped telling. Cleared with the last watch. It tests the program's own watch, so no trigger outside it can.
+  - file: src/acp/half-answer.ts
+    count: 1
+    status: registered
+    reason: UPDATE-WITHOUT-ASKING — while one answer is being written, one unref beat writes what is there (half-answer policy interval_ms), so that a service that ends in the middle leaves the words. Cleared when the turn ends; an idle service has none.
+  - file: src/notices/notice-door.ts
+    count: 1
+    status: registered
+    reason: ONE-DOOR-FOR-NOTICES — one unref round per daemon, every notices.yaml road.tick_ms; it gives a notice to the device in use, passes it on to the phone and keeps it in the quiet hours. The devices it asks about are known to this process only, so no trigger outside it can. Stopped when the daemon stops.
+  - file: src/nexus/apps/app-scheduled-jobs.ts
+    count: 1
+    status: registered
+    reason: APPS-JOB-SCHEDULED-REST-REMAINING — one unref timer per Nexus daemon evaluating app-declared cron jobs against mounted appHost manifests and app-isolated SQLite databases; cleared on stop() during Nexus release.
+  - file: src/app-run/schedule.ts
+    count: 1
+    status: registered
+    reason: APPS-JOB-SCHEDULED — one timer per nexus daemon at app-run.yaml jobs.tickIntervalMs; polls due scheduled jobs for mounted apps and clears on stop/close.
+  - file: src/cli/chat-copy-run.ts
+    count: 1
+    status: registered
+    reason: CHAT-LOCKED-COPY — one unref timer per service, every chat-copy.yaml wake_every_ms, looks at one small local file; only when the person switched the copy off and the server had not answered does it try to take the copies away again. No model, no process and no request otherwise; cleared when the service ends.
+  - file: src/hq-door/forward.ts
+    count: 1
+    status: registered
+    reason: HQ-OUTSIDE — one timer for each answer of the headquarters that is running to a browser outside, only as long as it runs; every hq-door.yaml look_ms it asks the door's own list whether that session still stands and cuts the answer if not. No model, no process and no request; cleared when the answer ends.
+  - file: src/hq-door/live.ts
+    count: 1
+    status: registered
+    reason: HQ-DOOR — one timer of the program `eln hq-door run`, every hq-door.yaml look_ms, looks at one small local file so that «off» cuts the outside line within seconds, and dials the relay again after a cut. No model and no other process; stopped when the program ends.

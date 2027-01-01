@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BROWSER-PHONE-QUESTION-EXPIRED-CARD-CLOSES-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "The real store, relay and clock: the waiting time ends with no answer and the phone message alone says the one expired line and loses its buttons; a late tap is refused as expired."
+    }
+  }
+}

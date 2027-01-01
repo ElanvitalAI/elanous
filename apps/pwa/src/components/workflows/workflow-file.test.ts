@@ -60,9 +60,9 @@ test('editor wires the gallery and offers export of the draft next to Save', () 
   expect(source).toMatch(/link\.click\(\)/);
   expect(source).toMatch(/link\.remove\(\)/);
   expect(source).toMatch(/URL\.revokeObjectURL\(url\)/);
-  expect(source.indexOf('내보내기')).toBeLessThan(source.indexOf('Save\n'));
+  expect(source.indexOf("t('Save as a file')")).toBeLessThan(source.indexOf("{t('Save')}\n"));
   expect(source).toMatch(/onClick=\{handleReadonlyExport\}\s+disabled=\{!draftYaml\.trim\(\)\}/);
-  expect(source).toContain('읽기 전용 사본 내보내기');
+  expect(source).toContain('Save a read-only copy as a file');
   expect(source).toMatch(/const yaml = readonlyExportYaml\(draftYaml\)/);
   expect(source).toMatch(/new Blob\(\[yaml\], \{ type: 'application\/x-yaml' \}\)/);
   expect(source).toMatch(/link\.download = readonlyExportFileName\(creatingNew \? newName : selectedName \?\? ''\)/);

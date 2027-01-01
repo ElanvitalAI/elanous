@@ -10,7 +10,7 @@ import { liveDeskStore, liveDispatch, liveRoom, loadJobKinds } from '../../../ki
 import { resetOpsValuesMemo, setOpsValue, showRows } from '../../../kit/ops-values/live.js';
 import { resetResourceFactsCache, resourceFacts } from '../../../kit/resource-facts/facts.js';
 import { hostAllowed, hostsFor, pickHost } from '../../../kit/resource-facts/route.js';
-import { stageSlotsSnapshotPath } from '../../../kit/stage-slots/live.js';
+import { measureStageSlots, stageSlotsSnapshotPath } from '../../../kit/stage-slots/live.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 const MAIN = 'a'.repeat(40);
@@ -266,6 +266,28 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     const lent = liveDispatch(root, now, { launch }), took = store.read(waits.key);
     if (took?.status !== 'running' || !took.host || !gateHosts.includes(took.host)) return fail('idle-moved-servers-left-the-other-checks-waiting', { took, waiting: lent.waiting });
     if (!hostsFor('cheap-check', { facts: facts(), probe, nowMs: now }).includes(took.host)) return fail('a-lent-server-left-the-pool', { host: took.host });
+
+    // FREE-CHECK-PLACES-ARE-LENT: 8 landing checks wait, 4 may run at once, every server has 2 free places. Three servers were kept, 6 places for 4 checks.
+    const places = (limit: number, busy: Record<string, 'landing' | 'light'> = {}) => {
+      const hosts = (who: 'landing' | 'light') => Object.fromEntries(gateHosts.map(h => [h, busy[h] === who ? { running: 1, free: 1 } : { running: 0, free: 2 }]));
+      const running = Object.values(busy).filter(b => b === 'landing').length;
+      writeFileSync(join(root, 'gate-desk', 'last-scale.json'), JSON.stringify({ at: new Date(now).toISOString(), lanes: [
+        { lane: 'cheap-check', queued: 8, running, capRoom: limit - running, hosts: hosts('landing') }, { lane: 'pregate', queued: 50, running: 0, hosts: hosts('light') }] }));
+      return hostsFor('pregate', { facts: facts(), probe, nowMs: now }).filter(h => gateHosts.includes(h));
+    };
+    if (places(4).length !== gateHosts.length - 2) return fail('free-places-beyond-the-landing-limit-are-not-lent', { open: places(4) });
+    // The landing checks can use all six: nothing is lent, and a server that runs one is never lent.
+    if (places(6).length !== gateHosts.length - 3) return fail('a-place-the-landing-checks-can-use-was-lent', { open: places(6) });
+    const landingOn = gateHosts.slice(0, 2), open2 = places(4, { [landingOn[0]!]: 'landing', [landingOn[1]!]: 'landing' });
+    if (open2.some(h => landingOn.includes(h)) || open2.length !== gateHosts.length - 2) return fail('a-server-with-a-landing-check-was-lent', { open2, landingOn });
+    // Where light checks run no landing check starts: five such servers cover nothing, so none beyond the two is lent.
+    const allLight = places(4, Object.fromEntries(gateHosts.map(h => [h, 'light' as const])));
+    if (allLight.length !== gateHosts.length - 3) return fail('servers-with-light-checks-counted-for-landing', { allLight });
+    // LIGHT-LIMIT-SEES-KEPT-SERVERS: the light checks' limit counts the servers kept at this minute too.
+    places(6);
+    const light = measureStageSlots({ now, stateRoot: root }).snapshot.stages.test as { lane?: { closed: ReadonlyArray<{ host: string; why: string }> } } | undefined;
+    const seenBy = light?.lane?.closed.filter(c => c.why === 'moved to cheap-check pool') ?? null;
+    if (!seenBy || seenBy.length) return fail('the-light-limit-left-out-kept-servers', { seenBy });
 
     // 4. Drop share back to 0%: gate servers return to pregate and leave cheap-check.
     now += 10_000;

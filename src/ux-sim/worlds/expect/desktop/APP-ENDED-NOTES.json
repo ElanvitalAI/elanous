@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/APP-ENDED-NOTES": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "A sudden end of the app leaves its last steps on this computer only, without an address, a name or a title; Settings opens and deletes them."
+    }
+  }
+}

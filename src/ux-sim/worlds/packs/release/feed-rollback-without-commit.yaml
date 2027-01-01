@@ -1,0 +1,5 @@
+schema: 1
+world: release
+scenarios:
+  - id: FEED-ROLLBACK-WITHOUT-COMMIT
+    module: src/ux-sim/sim-world/release/feed-rollback-without-commit.ts

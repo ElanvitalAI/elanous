@@ -1,5 +1,6 @@
-import { mkdirSync, renameSync, utimesSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { join, resolve } from 'node:path';
 import { loadCard } from '../../../loop-agent/card.js';
 import { fileAgentMemory } from '../../../loop-agent/memory.js';
 import { tickAgent } from '../../../loop-agent/runtime.js';
@@ -9,6 +10,30 @@ import { loadDoctor, observe } from '../../../kit/bottleneck-doctor/live.js';
 import { decide, draft } from '../../../kit/bottleneck-doctor/index.js';
 import { cycle } from '../../../kit/bottleneck-doctor/cycle.js';
 import type { SimWorldScenario } from '../types.js';
+
+export function isAblationRed(output: string, exit: number | null): boolean {
+  if (exit !== 0) return false;
+  try {
+    const result: unknown = JSON.parse(output);
+    return typeof result === 'object' && result !== null && 'ok' in result && result.ok === false;
+  } catch {
+    return false;
+  }
+}
+
+// A red child is proof only when it lost the specific production-zero breach,
+// not when an unrelated part of the scene happened to fail.
+export function isProductionAblationRed(output: string, exit: number | null): boolean {
+  if (!isAblationRed(output, exit)) return false;
+  try {
+    const result = JSON.parse(output);
+    const evidence = JSON.parse(result.diff);
+    return evidence.healthy === true && evidence.waiting === 0 && evidence.ok === true
+      && evidence.breach === null && evidence.alertsAtOnset === 0;
+  } catch {
+    return false;
+  }
+}
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-REVIEW-PRODUCTION-ZERO-UNDETECTED-PROOF',
@@ -96,12 +121,47 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const evidence = { authorLookups, healthy: healthy.kpiOk, prior: prior.breach, priorWaiting: prior.kpi, alertsAtOnset, waiting: empty.kpi, ok: empty.kpiOk, breach: empty.breach,
       repeated: again.breach, lines, rows, owner: candidate?.owner, stale: stale.metrics.review_production_zero,
       unknown: unknown.kpiOk, greenOnly: greenOnly.breach, resultOnly: resultOnly.kpiOk, restored: restored.kpiOk, after: after.metrics.review_production_zero };
-    ctx.recorder.event('review-production', evidence);
-    if (healthy.kpi === 0 && healthy.kpiOk && empty.kpi === 0 && empty.kpiOk === false && again.breach === 'ongoing'
+    const productChecks = healthy.kpi === 0 && healthy.kpiOk && empty.kpi === 0 && empty.kpiOk === false && again.breach === 'ongoing'
       && (withWait ? prior.kpi === 1 && prior.breach === 'new' && empty.breach === 'ongoing' : prior.kpiOk && empty.breach === 'new')
       && alertsAtOnset === 1 && droughtAlerts() === 1
       && rows.join() === 'pregate-supply-depleted' && candidate?.owner === 'GATE-DESK' && evidence.stale === null
-      && unknown.kpiOk === null && greenOnly.breach === 'recovered' && resultOnly.kpiOk && restored.kpi === 0 && restored.kpiOk && evidence.after === 0) return { ok: true };
-    return { ok: false, reason: 'Production breach or pregate prescription mismatch', diff: JSON.stringify(evidence) };
+      && unknown.kpiOk === null && greenOnly.breach === 'recovered' && resultOnly.kpiOk && restored.kpi === 0 && restored.kpiOk && evidence.after === 0;
+    let ablation: unknown = 'skipped in ablation child';
+    if (!process.env.REVIEW_PROOF_ABLATION_CHILD && productChecks && ctx.seed === 1) {
+      const repo = resolve(import.meta.dir, '../../../..');
+      const productPath = join(repo, 'src/loop-agent/v3/review-loop-kind.ts');
+      const source = readFileSync(productPath, 'utf8');
+      const keptPromise = "const breach = production?.review_production_zero\n      ? `Review production zero · pregate supply depleted · 0 results/h and 0 GREEN receipts/h over ${minutes} min` : undefined;";
+      const ablated = source.replace(keptPromise, 'const breach = undefined;');
+      if (ablated === source) {
+        ablation = { expected: 'the shipped production-zero breach line', observed: 'ablation anchor was not found' };
+      } else {
+        const runner = join(ctx.universeRoot, 'review-production-ablation-runner.ts');
+        writeFileSync(runner, `import { mkdtempSync, rmSync } from 'node:fs';
+import { plugin } from 'bun';
+plugin({ name: 'isolated-review-ablation', setup(build) {
+  build.onLoad({ filter: /review-loop-kind\\.ts$/ }, () => ({ contents: ${JSON.stringify(ablated)}, loader: 'ts' }));
+} });
+const { simWorldScenarios } = await import(${JSON.stringify(resolve(import.meta.dir, 'GOAL-REVIEW-PRODUCTION-ZERO-UNDETECTED-PROOF.ts'))});
+const universeRoot = mkdtempSync(${JSON.stringify(join(ctx.universeRoot, 'review-production-ablation-child-'))});
+try {
+  const result = await simWorldScenarios[0].run({ seed: 1, universeRoot, recorder: { event() {}, step() {}, seam() {} } });
+  console.log(JSON.stringify(result));
+  process.exitCode = result.ok ? 1 : 0;
+} finally { rmSync(universeRoot, { recursive: true, force: true }); }
+`);
+        const child = spawnSync(process.execPath, ['run', runner], {
+          cwd: repo, env: { ...process.env, REVIEW_PROOF_ABLATION_CHILD: '1' }, encoding: 'utf8', timeout: 120_000 });
+        ablation = { expected: 'ablated product is red', observed: child.stdout.trim(), stderr: child.stderr.trim(), exit: child.status,
+          expectedLine: 'Review production zero breach', observedLine: 'no breach / healthy empty queue' };
+      }
+    }
+    const fullEvidence = { ...evidence, productChecks, ablation };
+    ctx.recorder.event('review-production', fullEvidence);
+    const ablatedRed = typeof ablation === 'object' && ablation !== null && 'observed' in ablation && 'exit' in ablation
+      && (typeof ablation.exit === 'number' || ablation.exit === null) && typeof ablation.observed === 'string'
+      && isProductionAblationRed(ablation.observed, ablation.exit);
+    if (productChecks && (ctx.seed !== 1 || ablatedRed)) return { ok: true };
+    return { ok: false, reason: 'expected production breach and ablated-product red; observed mismatch', diff: JSON.stringify(fullEvidence) };
   },
 }];

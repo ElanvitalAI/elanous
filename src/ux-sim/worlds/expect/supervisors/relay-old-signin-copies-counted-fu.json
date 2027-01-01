@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELAY-OLD-SIGNIN-COPIES-COUNTED-FU": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Partial evidence: relay readiness ignores an unused invalid mirror; copy inventory remains unimplemented."
+    }
+  }
+}

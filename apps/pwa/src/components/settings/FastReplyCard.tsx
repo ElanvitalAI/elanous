@@ -2,8 +2,12 @@
 
 import { useContext, useEffect, useState } from 'react';
 import { DaemonContext } from '@/components/providers/DaemonProvider';
+import { PlainError } from '@/components/shell/PlainError';
+import { useWords } from '@/lib/screen-words';
+import { SettingsCard } from './SettingsCard';
 
 export function FastReplyCard({ connection }: { connection?: { baseUrl: string; token?: string } } = {}) {
+  const t = useWords();
   const daemon = useContext(DaemonContext);
   const baseUrl = connection?.baseUrl ?? daemon?.config.baseUrl ?? '';
   const token = connection?.token ?? daemon?.config.token ?? '';
@@ -54,15 +58,18 @@ export function FastReplyCard({ connection }: { connection?: { baseUrl: string; 
   };
 
   return (
-    <section className="space-y-3 rounded-lg border border-border bg-card p-4" data-testid="fast-reply-card">
-      <h2 className="text-sm font-medium">짧은 물음은 빠르게</h2>
-      <p className="text-xs text-muted-foreground">인사·짧은 물음은 도구 없이 먼저 답합니다 — 확인이 필요하면 &quot;확인해 볼까요?&quot;</p>
-      <label className="flex items-center gap-2 text-sm">
+    <SettingsCard data-testid="fast-reply-card" title={t('Quick answers to short questions')}>
+      <label className="flex items-start gap-2 text-sm">
         <input type="checkbox" checked={enabled ?? false} disabled={enabled === null || saving}
-          onChange={(event) => { void toggle(event.target.checked); }} aria-label="빠른 답변 켜기/끄기" />
-        {enabled === null ? '불러오는 중' : enabled ? '켜짐' : '꺼짐'}
+          onChange={(event) => { void toggle(event.target.checked); }} aria-label={t('Quick answers on or off')} />
+        <span>
+          {enabled === null ? (error ? t('Not known') : t('Loading…')) : enabled ? t('On') : t('Off')}
+          <span className="mt-0.5 block text-xs text-muted-foreground">
+            {t('Greetings and short questions are answered first without tools. When it has to look something up, it asks «Shall I check?»')}
+          </span>
+        </span>
       </label>
-      {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
-    </section>
+      {error && <PlainError raw={error}>{t('Could not reach this setting. Try again in a moment.')}</PlainError>}
+    </SettingsCard>
   );
 }

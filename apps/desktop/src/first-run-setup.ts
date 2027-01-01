@@ -12,6 +12,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { recoveryReceiver } from '../../../src/cli/backup-handoff.js';
 import { createHash, randomInt } from 'node:crypto';
 import wslPrompts from '../../../graphs/policies/desktop-win-add-wsl.yaml';
+import type { SwitchRefusal } from '../../../src/platform/wsl-switch-refusal.js';
 import windowsPolicy from '../../../graphs/policies/desktop-win-native-fallback.yaml';
 import type { NativeHost, WindowsFallbackHost } from './first-run-win-native.js';
 import { limitedModeLocale, windowsSetupText, offerWslAddition, type WindowsSetupDialog } from '../../../src/ui/windows-limited-mode.js';
@@ -21,6 +22,19 @@ import { sanitizeLine } from '../../../src/onboarding/sign-in-sanitize.js';
 import { doctorContractRev, loadDoctorContract } from '../../../src/cli/doctor-contract.js';
 import { cliReleasePolicy, latestInstalledLine, needsCliUpgrade, pickCliSource, type CliReleaseDeps, type CliSource } from './first-run-cli-release.js';
 import type { CompanyJoin, CompanyRefusal, DesktopMemberFlow, MemberApiPaths, MemberFlowAction, MemberFlowView } from './member-api.js';
+import type { OnboardingDoctorTable } from './startup-diagnostics.js';
+
+/** What a restore brought. The command on the computer may be older than this app (0.4.24 and before told only the count):
+ * what it does not tell is none, and a restore that worked is never shown as a fault for it. The count itself must be there. */
+export function readRestoreSummary(result: { [key: string]: unknown }): { count: number; same: number; kept: string[] } {
+  const number = (value: unknown): number => {
+    if (!Number.isSafeInteger(value) || (value as number) < 0) throw new Error('Invalid vault restore result');
+    return value as number;
+  };
+  const kept = result.kept ?? [];
+  if (!Array.isArray(kept) || !kept.every((name: unknown) => typeof name === 'string')) throw new Error('Invalid vault restore result');
+  return { count: number(result.count), same: number(result.same ?? 0), kept: kept as string[] };
+}
 
 // ── policy ─────────────────────────────────────────────────────────────────────────
 
@@ -40,7 +54,7 @@ export interface FirstRunPolicy {
   readonly restart: { readonly darwin: readonly string[]; readonly linux: readonly string[]; readonly win32: readonly string[]; readonly timeoutMs: number };
   readonly health: { readonly waitMs: number; readonly pollMs: number };
   readonly shellKeys: { readonly listArgs: readonly string[]; readonly importArgs: readonly string[]; readonly timeoutMs: number; readonly consentFile: string };
-  readonly signIn: { readonly args: readonly string[]; readonly againArgs: readonly string[]; readonly timeoutMs: number };
+  readonly signIn: { readonly args: readonly string[]; readonly againArgs: readonly string[]; readonly timeoutMs: number; readonly pageWaitMs: number; readonly waitEndMs: number };
   /** Member sign-in, including system browser for Google, and restore / backup. */
   readonly member: {
     readonly signInUrl: string; readonly sessionCookieUrl: string; readonly sessionCookie: string;
@@ -62,13 +76,14 @@ export interface FirstRunPolicy {
   readonly vault?: { readonly statusArgs: readonly string[]; readonly timeoutMs: number };
   /** Typical seconds per step (the «about N min left» line); measured values in the YAML. */
   readonly etaSec: Readonly<Partial<Record<StepId, number>>>;
-  readonly retries: { readonly automatic: number };
+  /** `offlineProbeMs`: how often a step that failed without internet looks whether it is back. Absent = the person presses. */
+  readonly retries: { readonly automatic: number; readonly offlineProbeMs?: number };
   readonly log: { readonly maxLines: number };
   readonly fallbackCommands: { readonly darwin: readonly string[]; readonly linux: readonly string[]; readonly win32: readonly string[] };
   /** Windows: the WSL setup kit (scripts/windows-setup.ps1), which also resumes itself after the WSL restart. */
   readonly windowsKit: {
-    readonly logFile: string; readonly resumeTask: string; readonly pollMs: number; readonly timeoutMs: number;
-    readonly progress: ReadonlyArray<{ readonly match: RegExp; readonly percent: number; readonly label?: string }>;
+    readonly logFile: string; readonly resumeTask: string; readonly resumeStartMs: number; readonly pollMs: number; readonly timeoutMs: number;
+    readonly progress: ReadonlyArray<{ readonly match: RegExp; readonly percent: number; readonly label?: string; readonly labelKo?: string }>;
     readonly restartMatch: RegExp; readonly failMatch: RegExp; readonly doneMatch: RegExp; readonly resumedCheckMatch?: RegExp;
     /** Invoke-Check's first log line: a whole check.json (complete: true) follows — after it the app waits for that file or the run's end. */
     readonly checkBeginsMatch?: RegExp;
@@ -157,7 +172,10 @@ export function parseFirstRunPolicy(raw: unknown): FirstRunPolicy {
       timeoutMs: num(keys.timeout_ms, 'shell_keys.timeout_ms'),
       consentFile: str(keys.consent_file, 'shell_keys.consent_file'),
     },
-    signIn: { args: list(sign.args, 'sign_in.args'), againArgs: list(sign.again_args, 'sign_in.again_args'), timeoutMs: num(sign.timeout_ms, 'sign_in.timeout_ms') },
+    signIn: { args: list(sign.args, 'sign_in.args'), againArgs: list(sign.again_args, 'sign_in.again_args'), timeoutMs: num(sign.timeout_ms, 'sign_in.timeout_ms'),
+      // A file without these two (an older one) keeps the old behaviour: the wait lasts as long as the sign-in itself, no page is offered.
+      pageWaitMs: sign.page_wait_ms === undefined ? num(sign.timeout_ms, 'sign_in.timeout_ms') : num(sign.page_wait_ms, 'sign_in.page_wait_ms'),
+      waitEndMs: sign.wait_end_ms === undefined ? num(sign.timeout_ms, 'sign_in.timeout_ms') : num(sign.wait_end_ms, 'sign_in.wait_end_ms') },
     member: {
       signInUrl, sessionCookieUrl: memberUrl('session_cookie_url'),
       sessionCookie: str(member.session_cookie, 'member.session_cookie'),
@@ -199,12 +217,14 @@ export function parseFirstRunPolicy(raw: unknown): FirstRunPolicy {
     },
     ...(vault ? { vault: { statusArgs: list(vault.status_args, 'vault.status_args'), timeoutMs: num(vault.timeout_ms, 'vault.timeout_ms') } } : {}),
     etaSec: Object.fromEntries(Object.entries(obj(root.eta_sec, 'eta_sec')).map(([k, v]) => [k, num(v, `eta_sec.${k}`)])),
-    retries: { automatic: num(obj(root.retries, 'retries').automatic, 'retries.automatic') },
+    retries: { automatic: num(obj(root.retries, 'retries').automatic, 'retries.automatic'),
+      ...(obj(root.retries, 'retries').offline_probe_ms === undefined ? {} : { offlineProbeMs: num(obj(root.retries, 'retries').offline_probe_ms, 'retries.offline_probe_ms') }) },
     log: { maxLines: num(obj(root.log, 'log').max_lines, 'log.max_lines') },
     fallbackCommands: { darwin: list(fb.darwin, 'fallback_commands.darwin'), linux: list(fb.linux, 'fallback_commands.linux'), win32: list(fb.win32, 'fallback_commands.win32') },
     windowsKit: {
       logFile: str(kit.log_file, 'windows_kit.log_file'),
       resumeTask: str(kit.resume_task, 'windows_kit.resume_task'),
+      resumeStartMs: kit.resume_start_ms === undefined ? 0 : num(kit.resume_start_ms, 'windows_kit.resume_start_ms'),
       pollMs: num(kit.poll_ms, 'windows_kit.poll_ms'),
       timeoutMs: num(kit.timeout_ms, 'windows_kit.timeout_ms'),
       progress: (Array.isArray(kit.progress) ? kit.progress : []).map((p, i) => {
@@ -213,6 +233,7 @@ export function parseFirstRunPolicy(raw: unknown): FirstRunPolicy {
           match: new RegExp(str(o.match, `windows_kit.progress[${i}].match`), 'i'),
           percent: num(o.percent, `windows_kit.progress[${i}].percent`),
           ...(typeof o.label === 'string' && o.label.trim() ? { label: o.label } : {}),
+          ...(typeof o.label_ko === 'string' && o.label_ko.trim() ? { labelKo: o.label_ko } : {}),
         };
       }),
       restartMatch: new RegExp(str(kit.restart_match, 'windows_kit.restart_match'), 'i'),
@@ -278,7 +299,9 @@ export interface DetectDeps {
   health: () => Promise<HealthAnswer>;
 }
 
-export type HealthAnswer = { up: true; baseUrl: string; setupMode: boolean; version?: string } | { up: false; reason: string };
+export type HealthAnswer = { up: true; baseUrl: string; setupMode: boolean; version?: string } | { up: false; reason: string;
+  /** Starts in a row that ended by themselves, with no other service there. A slow start is none of them. */
+  ended?: number };
 
 /** Which of the four states the machine is in (a healthy daemon still in setup mode has no brain yet). */
 export async function detectSetupState(deps: DetectDeps): Promise<Detected> {
@@ -422,6 +445,8 @@ export type SignInEventIn =
   | { t: 'line'; text: string }
   | SignInQuestion
   | { t: 'open-url'; url: string }
+  | { t: 'page-opened'; url: string }
+  | { t: 'page-by-program' }
   | { t: 'done'; ok: boolean; vendor?: string; model?: string; reason?: string };
 
 /** One stdout line of the sign-in → an event. Anything that is not our JSON is a plain progress line. */
@@ -431,7 +456,7 @@ export function parseSignInLine(line: string): SignInEventIn | null {
   if (text.startsWith('{')) {
     try {
       const e = JSON.parse(text) as { t?: unknown };
-      if (typeof e.t === 'string' && ['brain', 'line', 'confirm', 'choose', 'ask', 'secret', 'open-url', 'done'].includes(e.t)) return e as SignInEventIn;
+      if (typeof e.t === 'string' && ['brain', 'line', 'confirm', 'choose', 'ask', 'secret', 'open-url', 'page-opened', 'page-by-program', 'done'].includes(e.t)) return e as SignInEventIn;
     } catch { /* not ours */ }
   }
   return { t: 'line', text };
@@ -446,11 +471,15 @@ export interface SignInProcess {
 
 // ── the runner ─────────────────────────────────────────────────────────────────────
 
-export interface StepView { id: StepId; mode?: 'native'; label: string; status: StepStatus; detail?: string; resumeWarning?: string; progress?: number; etaSec?: number }
+export interface StepView { id: StepId; mode?: 'native'; label: string; status: StepStatus; detail?: string; resumeWarning?: string; progress?: number; etaSec?: number;
+  /** The service starts and ends again: said in words, with «Start again» instead of the step's error. */
+  cannotStart?: boolean }
 
 /** The person asked for a backup and the server said no. */
-export type BackupRefusal = 'plan' | 'update' | 'too-large' | 'full' | 'newer' | 'nothing';
-export type MemberIssueReason = 'offline' | 'slow' | 'expired' | 'server' | 'local' | 'other-account' | 'company-account' | 'company-vault' | BackupRefusal;
+export type BackupRefusal = 'plan' | 'update' | 'too-large' | 'full' | 'newer' | 'nothing' | 'company-unknown';
+/** The company's vault opens only on computers somebody of the company said yes to. */
+export type DeviceRefusal = 'device-waiting' | 'device-lost' | 'device-refused' | 'device-limit' | 'device-clock';
+export type MemberIssueReason = 'offline' | 'slow' | 'expired' | 'server' | 'local' | 'other-account' | 'company-account' | 'company-vault' | BackupRefusal | DeviceRefusal;
 /** Nothing for the person to do but wait: asked again by itself. */
 const AUTO_RETRY_REASONS: readonly MemberIssueReason[] = ['offline', 'slow', 'server'];
 const COMPANY_REASONS: readonly MemberIssueReason[] = ['company-account', 'company-vault'];
@@ -463,6 +492,8 @@ export interface SetupView {
   nativeStopWarning?: string;
   /** WIN-POLICY-PATH-BAKED: the first check failed — one failed row («Fix» = check again) instead of the steps. */
   checkFailed?: boolean;
+  /** Set by the host when there is an address to write to: the line under «Send the problem». */
+  problemSent?: string;
   state: SetupState | 'detecting';
   steps: StepView[];
   /** Where AI sign-in opens the browser (same win32 split as main.ts openInPane) — set before sign-in starts too. */
@@ -482,7 +513,8 @@ export interface SetupView {
   fromMenu?: true;
   /** Settings › Environment › WSL (Figma 78-2 R4/R5): the checklist · Add WSL when every precondition holds · the Windows Update
    *  guide when the build is too old. */
-  wsl?: { canReturnNative?: boolean; precheck: WslPrecheckView; assets?: string; busy?: boolean };
+  /** `comesAlong` = what comes along to Ubuntu, said beside the button that starts it. */
+  wsl?: { canReturnNative?: boolean; comesAlong?: string; precheck: WslPrecheckView; assets?: string; busy?: boolean };
   /** «Sign in to Elanous to restore your keys and settings?» (asked once) · then waiting for the sign-in in the browser. */
   /** `signup-soon` (DESKTOP-SIGNUP-SOON-IN-APP): the person pressed a sign-up link while sign-up is not open — the app says so
    *  and offers «Continue without an account» (codes · keys work now) or «Back to sign in». */
@@ -497,11 +529,13 @@ export interface SetupView {
   vaultWait?: { what: 'vault' | 'account'; seconds: number };
   /** The last four are about whose vault this is (src/cli/vault-owner.ts): «Try again» becomes «Sign in with another account». */
   /** `again`: asked again by itself every that many seconds. */
-  memberIssue?: { reason: MemberIssueReason; again?: number };
+  memberIssue?: { reason: MemberIssueReason; again?: number; /** What the computer that says yes shows too. */ check?: string };
+  /** Joined under an earlier privacy policy: asked once, when the first backup is turned on. `again` = the answer could not be saved. */
+  policyConsent?: { again?: true; busy?: true };
   /** This computer had keys of its own when it joined the account's backup: how many came in, and the names left as they are here. */
   joined?: { count: number; kept: string[] };
   /** «Whose keys are on this computer?» — asked once, before a key leaves or enters. `companies` = where this account belongs. */
-  vaultOwner?: { companies: string[]; /** Asked in one card with the backup offer: naming the owner is also «back up». */ backup?: true; keyNames?: string[]; keyCount?: number; afterUpdate?: true;
+  vaultOwner?: { companies: string[]; /** What people call a company, by its short name. */ names?: Record<string, string>; /** Asked in one card with the backup offer: naming the owner is also «back up». */ backup?: true; /** Nothing is saved here yet: it is about an empty vault. */ empty?: true; keyNames?: string[]; keyCount?: number; /** Website sign-ins and other entries that travel key by key. */ signIns?: number; afterUpdate?: true;
     /** This computer holds headquarters keys: they are never «mine». */ companyKeys?: true;
     /** Backing up, signed in with the Google account of the only company: its button comes first and is the big one. The person still chooses. */ companyFirst?: true };
   /** The recovery-key card (a member backup exists for this account). `error` = why the last key did not open it. */
@@ -509,17 +543,22 @@ export interface SetupView {
   /** No account (or «Later»): one line about the vault this computer keeps, then [Continue]. */
   vault?: { phase: 'create' };
   /** «Back up these keys to your Elanous account?» · then the recovery key, shown once. */
-  backup?: { phase: 'offer' | 'working' } | { phase: 'saved-key'; recoveryKey: string; error?: boolean; note?: 'copied' | 'not-saved' } | { phase: 'check-key'; questions: Array<{ part: 'start' | 'end'; choices: string[] }> };
+  backup?: { phase: 'offer' | 'working'; /** Only sign-ins are here, no key: how many. */ signIns?: number; /** Nothing is saved here yet: an empty vault is made. */ empty?: true } | { phase: 'saved-key'; recoveryKey: string; error?: boolean; note?: 'copied' | 'not-saved' } | { phase: 'check-key'; questions: Array<{ part: 'start' | 'end'; choices: string[] }> };
   /** Shown only when a step failed after its automatic retry. */
   fallback?: string[];
   /** True when an in-place update failed health check and rolled back to the earlier daemon version. */
   rolledBack?: boolean;
   canContinueNative?: boolean;
+  /** The failed step could not reach the internet. It runs again by itself when the internet is back. */
+  offline?: true;
   /** Paused for Windows to restart (the setup kit resumes after sign-in). */
   waiting?: string;
   /** Windows: the kit's final check (DESKTOP-WIN-ENV-AUTOSETUP) — the table and, for each `blocked` code, what · where · how. */
   envCheck?: KitEnvCheck;
   checkIssue?: KitResult['checkIssue'];
+  /** Windows: onboarding doctor progress table (native + WSL rows; only ✗ rows expand). */
+  onboardingDoctor?: OnboardingDoctorTable;
+  onboardingDoctorBusy?: boolean;
   finished: boolean;
   logLines: number;
 }
@@ -531,7 +570,8 @@ export function nativeRecoveryDialog(t: typeof windowsPolicy.windows.upgrade.en,
   };
 }
 
-export interface RunResult { code: number | null; stdout: string }
+/** `quiet`: it was ended because it neither printed nor worked any more (CliOpts.quietMs). */
+export interface RunResult { code: number | null; stdout: string; quiet?: boolean }
 
 export interface KitRun {
   returnNative?: boolean;
@@ -556,6 +596,12 @@ export interface KitResult {
   native?: boolean;
   nativeChoice?: 'unknown' | 'port-busy';
   manualRetry?: boolean;
+  /** Why Elanous stayed on Windows although WSL is ready. With `native`, Windows answers again and the setup goes on there. */
+  refusal?: SwitchRefusal;
+  /** The app opens by itself after the restart. */
+  reopens?: boolean;
+  /** The disk is full: said in the person's language, tried again when the person asks. */
+  diskFull?: boolean;
   /** Only the kit's completed check can supply rows on success or failure. */
   envCheck?: KitEnvCheck;
   checkIssue?: 'missing' | 'incomplete' | 'timeout';
@@ -619,7 +665,7 @@ export function signupNotReadyMatch(pages: readonly string[]): (url: string) => 
   };
 }
 
-export type CliOpts = { timeoutMs: number; onLine?: (line: string) => void; input?: string; env?: Partial<NodeJS.ProcessEnv> };
+export type CliOpts = { timeoutMs: number; quietMs?: number; onLine?: (line: string) => void; input?: string; env?: Partial<NodeJS.ProcessEnv> };
 
 export interface SetupDeps {
   policy?: FirstRunPolicy;
@@ -639,6 +685,10 @@ export interface SetupDeps {
   detect?: () => Promise<Detected>;
   /** Windows: run (or follow) the WSL setup kit. */
   runKit?: (run: KitRun) => Promise<KitResult>;
+  /** Windows: run `doctor --onboarding --json` on native + WSL and return the progress table. */
+  onboardingDoctor?: () => Promise<OnboardingDoctorTable>;
+  /** Windows: fix failing onboarding doctor checks on the requested side and return the updated table. */
+  fixOnboardingDoctor?: (side: 'native' | 'wsl', rowId: string) => Promise<OnboardingDoctorTable>;
   /** The elanous CLI (Windows: inside WSL); default = `run(resolveBin(), args)`. */
   runCli?: (args: readonly string[], opts: CliOpts) => Promise<RunResult>;
   /** Sign-in arguments instead of policy sign_in.args (the «Connect AI Subscription…» menu asks even when a brain is set). */
@@ -649,6 +699,8 @@ export interface SetupDeps {
   resolveBin: () => string | null;
   isRegistered: () => boolean;
   health: () => Promise<HealthAnswer>;
+  /** Windows itself: start the service again and wait for it. */
+  wake?: () => Promise<HealthAnswer>;
   httpGet: HttpGet;
   /** Write the verified installer somewhere private; returns its path. */
   saveInstaller: (script: Uint8Array) => string;
@@ -684,10 +736,12 @@ export interface SetupDeps {
   /** DESKTOP-AI-CONNECT-HUB: the «Connect your AI» step is ONE provider list read from `eln ai --json` (sign in · enter a key · a
    *  special code · Continue with any number). A CLI without `eln ai` falls back to the single subscription sign-in. */
   aiList?: boolean;
+  /** Does any server the installation needs answer? Asked only after a step that downloads has failed. */
+  internet?: () => Promise<boolean>;
 }
 
 /** One row of the provider list (`eln ai --json` · src/onboarding/ai-connect.ts) — where it was found, never a value. */
-export interface AiListRow { id: string; label: string; connected: boolean; where: string; actions: string[]; installUrl?: string; toolKey?: string; vaultKey?: boolean; vaultKeyNames?: string[]; legacyTool?: boolean }
+export interface AiListRow { id: string; label: string; connected: boolean; where: string; actions: string[]; installUrl?: string; /** the maker's own page for its program (ai-connect.yaml) */ installPage?: string; /** where its key is made */ keyUrl?: string; toolKey?: string; vaultKey?: boolean; vaultKeyNames?: string[]; legacyTool?: boolean }
 export interface AiListView {
   rows: AiListRow[];
   /** The last row: a special code (class · company · event). */
@@ -705,8 +759,16 @@ export interface AiListView {
   /** What the busy row is waiting for, in plain words · whether [Cancel] stops waiting (a key check). */
   busyNote?: string;
   busyCancel?: boolean;
+  /** The busy row waits for a sign-in: `starting` = nothing handed to the browser yet · `browser` = a page was handed over ·
+   *  `no-page` = none came in time. Such a wait never locks the list: [Cancel], [Continue] and the other rows stay usable. */
+  busySignIn?: 'starting' | 'browser' | 'no-page';
+  /** A sign-in page was handed over and can be opened once more: the row offers «로그인 페이지 열기». Never the address itself. */
+  signInPage?: true;
   /** Why the last key or code did not connect (plain words, never the key). */
-  error?: { id: string; message: string };
+  /** `install` = the program of this row is not on the PC: its name and, where our list has one, the maker's page. `unsupported` = no sign-in for it on this PC, and the page its key is made on. `unknown` = a row this app has no sign-in for. */
+  error?: { id: string; message: string; install?: { name: string; page?: string }; unsupported?: { name: string; keyPage?: string }; unknown?: { name: string; key: boolean } };
+  /** The Codex program's own sign-in was asked for and ChatGPT is connected, but that program is not signed in (often: it is not on this computer). */
+  codexLater?: true;
   /** A second key was kept beside the first: the two vault names (never the key). */
   beside?: { id: string; saved: string; stays?: string };
   /** `codexOld` = Codex CLI is still signed in with the key that was replaced. */
@@ -742,12 +804,12 @@ export function aiListFromJson(stdout: string): AiListView | null {
   const lines = stdout.split(/\r?\n/);
   const start = lines.findIndex((l) => l.trim().startsWith('{'));
   if (start < 0) return null;
-  let doc: { providers?: Array<{ id: string; label: string; connected: boolean; sources?: Array<{ where: string }>; notes?: string[]; actions?: string[]; installUrl?: string; toolKey?: string; vaultKey?: boolean; vaultKeyNames?: string[]; legacyTool?: boolean }>;
+  let doc: { providers?: Array<{ id: string; label: string; connected: boolean; sources?: Array<{ where: string }>; notes?: string[]; actions?: string[]; installUrl?: string; installPage?: string; keyUrl?: string; toolKey?: string; vaultKey?: boolean; vaultKeyNames?: string[]; legacyTool?: boolean }>;
     code?: { connected?: boolean; sources?: Array<{ where: string }> }; device?: string; plan?: { found?: number; continueTo?: string; options?: AiListView['options'] } };
   try { doc = JSON.parse(lines.slice(start).join('\n')) as typeof doc; } catch { return null; }
   if (!Array.isArray(doc.providers) || !doc.plan) return null;
   return {
-    rows: doc.providers.map((p) => ({ id: p.id, label: p.label, connected: !!p.connected, where: (p.sources ?? []).map((x) => x.where).join(' · ') || (p.actions?.length ? '' : (p.notes ?? []).join(' · ')), actions: p.actions ?? [], vaultKey: !!p.vaultKey, vaultKeyNames: Array.isArray(p.vaultKeyNames) ? p.vaultKeyNames.filter((name): name is string => typeof name === 'string') : [], legacyTool: !!p.legacyTool, ...(p.toolKey ? { toolKey: p.toolKey } : {}), ...(p.installUrl ? { installUrl: p.installUrl } : {}) })),
+    rows: doc.providers.map((p) => ({ id: p.id, label: p.label, connected: !!p.connected, where: (p.sources ?? []).map((x) => x.where).join(' · ') || (p.actions?.length ? '' : (p.notes ?? []).join(' · ')), actions: p.actions ?? [], vaultKey: !!p.vaultKey, vaultKeyNames: Array.isArray(p.vaultKeyNames) ? p.vaultKeyNames.filter((name): name is string => typeof name === 'string') : [], legacyTool: !!p.legacyTool, ...(typeof p.installPage === 'string' && /^https:\/\//.test(p.installPage) ? { installPage: p.installPage } : {}), ...(typeof p.keyUrl === 'string' && /^https:\/\//.test(p.keyUrl) ? { keyUrl: p.keyUrl } : {}), ...(p.toolKey ? { toolKey: p.toolKey } : {}), ...(p.installUrl ? { installUrl: p.installUrl } : {}) })),
     code: { connected: !!doc.code?.connected, where: (doc.code?.sources ?? []).map((x) => x.where).join(' · ') },
     found: doc.plan.found ?? 0,
     ...(doc.device === 'Mac' || doc.device === 'PC' ? { device: doc.device } : {}),
@@ -769,7 +831,7 @@ export function desktopHow(how: string): { how: string; cli?: string } {
 
 /** Plain words while a row waits. NUMGUARD 출처: «usually under a minute» = the key check measured ~50 s on the Windows
  *  zero-base run (seat-state/OP/evidence/20261211/win-zero-onboarding/RUN-LOG.md 22:45 · DESKTOP-ONBOARDING-POLISH-1211). */
-export const AI_BUSY_NOTE = { key: 'Checking the key · usually under a minute', 'sign-in': 'Finish signing in in the browser', code: 'Checking the code…', apply: 'Applying the code…' } as const;
+export const AI_BUSY_NOTE = { key: 'Checking the key · usually under a minute', 'sign-in': 'Finish signing in in the browser', 'sign-in-start': 'Starting sign-in…', 'sign-in-no-page': 'The sign-in page did not open.', 'sign-in-look': 'Finish on the sign-in page in your browser', 'sign-in-question': 'Answer the question below', code: 'Checking the code…', apply: 'Applying the code…' } as const;
 
 /** Which provider words a line names (the «None of these» question must not borrow another provider's words — #12). */
 const PROVIDER_WORDS: ReadonlyArray<readonly [string, RegExp]> = [
@@ -788,7 +850,7 @@ export function confirmContext(question: string, lines: readonly string[]): stri
 }
 
 /** The vendor's own sign-in for a row (the existing `onboarding sign-in --events <service>`). */
-const ROW_SIGN_IN: Readonly<Record<string, string>> = { 'chatgpt-elanous': 'chatgpt', codex: 'chatgpt', claude: 'claude', agy: 'google', grok: 'grok' };
+const ROW_SIGN_IN: Readonly<Record<string, string>> = { 'chatgpt-elanous': 'chatgpt', 'codex-cli': 'chatgpt', codex: 'chatgpt', claude: 'claude', agy: 'google', grok: 'grok' };
 
 /** The WSL preconditions as the screen draws them (src/cli/onboarding-wsl.ts WslPrecheck). */
 export interface WslPrecheckView {
@@ -834,6 +896,7 @@ export class FirstRunSetup {
   private vaultUnowned: boolean = false;
   private companyKeys: boolean = false;
   private companyAccount: boolean = false;
+  private companyNames: Record<string, string> = {};
   /** How many keys the backup brought in: more than that here = some of them are this computer's own. */
   private broughtKeys: number = 0;
   private autoRetries: number = 0;
@@ -841,6 +904,8 @@ export class FirstRunSetup {
   /** The company entered in this run, for the words beside the next question. */
   private enteredCompany: { name: string; login: boolean } | null = null;
   private memberIssueAnswer: ((retry: boolean) => void) | null = null;
+  private consentCleared = false;
+  private consentAnswer: ((agreed: boolean) => void) | null = null;
   private recoveryCheckAnswer: ((answer: [number, number] | null) => void) | null = null;
   private displayedRecoveryKey: string | null = null;
   private ownerAnswer: ((answer: string | null) => void) | null = null;
@@ -1011,6 +1076,7 @@ export class FirstRunSetup {
         if (warning) this.step('kit').resumeWarning = warning;
       }
       this.changed();
+      if (win && this.deps.onboardingDoctor) void this.refreshOnboardingDoctor();
       await this.runFrom(0);
     } finally {
       this.running = false;
@@ -1148,7 +1214,7 @@ export class FirstRunSetup {
     const again = this.detectRetry;
     if (again && !this.running) { this.detectRetry = null; await again(); return; }
     const list = this.view.aiList;
-    if (id === 'brain' && list && !list.busy && list.rows.some((row) => row.installUrl)) {
+    if (id === 'brain' && list && !list.busy && (list.rows.some((row) => row.installUrl) || list.error?.install)) {
       const ticket = this.aiKeyTicket;
       await this.refreshAiList({}, () => this.view.aiList === list && !list.busy && this.aiKeyTicket === ticket);
       return;
@@ -1157,6 +1223,7 @@ export class FirstRunSetup {
     const index = this.view.steps.findIndex((s) => s.id === id);
     if (index < 0 || this.view.steps[index]!.status !== 'failed') return;
     this.running = true;
+    delete this.view.offline;
     delete this.view.fallback;
     delete this.view.canContinueNative;
     delete this.view.approval;
@@ -1213,12 +1280,14 @@ export class FirstRunSetup {
 
   /** What the CLI says about this computer's vault and the account's companies. */
   private readVault(status: { [key: string]: unknown }): string | undefined {
-    const vault = status.vault as { owner?: unknown; companyKeys?: unknown; account?: { companies?: unknown; companyLogins?: unknown } | null } | undefined;
+    const vault = status.vault as { owner?: unknown; companyKeys?: unknown; account?: { companies?: unknown; companyLogins?: unknown; names?: unknown } | null } | undefined;
     this.vaultUnowned = vault?.owner === 'none';
     this.companyKeys = vault?.companyKeys === true;
     this.companyLogins = Array.isArray(vault?.account?.companyLogins) ? vault.account.companyLogins : [];
     this.companyAccount = this.companyLogins.length > 0;
     this.companies = Array.isArray(vault?.account?.companies) ? vault.account.companies.filter((slug): slug is string => typeof slug === 'string') : [];
+    const names = vault?.account?.names;
+    this.companyNames = names && typeof names === 'object' ? Object.fromEntries(Object.entries(names).filter((entry): entry is [string, string] => typeof entry[1] === 'string' && !!entry[1])) : {};
     return typeof vault?.owner === 'string' ? vault.owner : undefined;
   }
 
@@ -1309,6 +1378,12 @@ export class FirstRunSetup {
     resolve?.(retry);
   }
 
+  answerPolicyConsent(agreed: boolean): void {
+    const resolve = this.consentAnswer;
+    this.consentAnswer = null;
+    resolve?.(agreed);
+  }
+
   answerRecoveryCheck(answer: [number, number] | null): void {
     const resolve: ((answer: [number, number] | null) => void) | null = this.recoveryCheckAnswer;
     this.recoveryCheckAnswer = null;
@@ -1353,9 +1428,58 @@ export class FirstRunSetup {
         this.step('brain').status = 'running';
       }
       delete view.question;
+      const row = this.view.aiList;
+      if (row?.busySignIn === 'starting' && row.busyNote === AI_BUSY_NOTE['sign-in-question']) row.busyNote = AI_BUSY_NOTE['sign-in-start'];
     }
     this.signIn?.answer(id, answer);
     this.changed();
+  }
+
+  private onboardingDoctorInFlight: Promise<void> | null = null;
+
+  /** Refresh the onboarding doctor progress table (coalesced so concurrent calls do not duplicate). */
+  async refreshOnboardingDoctor(): Promise<void> {
+    if (!this.deps.onboardingDoctor || this.disposed) return;
+    if (this.onboardingDoctorInFlight) return this.onboardingDoctorInFlight;
+    this.onboardingDoctorInFlight = (async () => {
+      this.view.onboardingDoctorBusy = true;
+      this.changed();
+      try {
+        const table = await this.deps.onboardingDoctor!();
+        if (!this.disposed) this.view.onboardingDoctor = table;
+      } catch (error) {
+        this.addLog(`[setup] onboarding doctor failed: ${error instanceof Error ? error.message : String(error)}`);
+      } finally {
+        if (!this.disposed) {
+          this.view.onboardingDoctorBusy = false;
+          this.changed();
+        }
+        this.onboardingDoctorInFlight = null;
+      }
+    })();
+    return this.onboardingDoctorInFlight;
+  }
+
+  /** Fix a failing onboarding doctor row on the given side and refresh the table. */
+  async fixOnboardingRow(side: 'native' | 'wsl', rowId: string): Promise<void> {
+    if (!this.deps.fixOnboardingDoctor || this.disposed || this.onboardingDoctorInFlight) return;
+    this.onboardingDoctorInFlight = (async () => {
+      this.view.onboardingDoctorBusy = true;
+      this.changed();
+      try {
+        const table = await this.deps.fixOnboardingDoctor!(side, rowId);
+        if (!this.disposed) this.view.onboardingDoctor = table;
+      } catch (error) {
+        this.addLog(`[setup] onboarding doctor fix failed (${side}:${rowId}): ${error instanceof Error ? error.message : String(error)}`);
+      } finally {
+        if (!this.disposed) {
+          this.view.onboardingDoctorBusy = false;
+          this.changed();
+        }
+        this.onboardingDoctorInFlight = null;
+      }
+    })();
+    return this.onboardingDoctorInFlight;
   }
 
   /** Runs once when this setup is over or another one takes its place. */
@@ -1395,7 +1519,7 @@ export class FirstRunSetup {
       let ok = false;
       for (let attempt = 0; attempt <= this.policy.retries.automatic && !ok && !this.disposed; attempt += 1) {
         const choosingAgain = step.id === 'brain' && this.signInRun && step.status === 'pending';
-        this.set(step.id, { status: choosingAgain ? 'pending' : 'running', detail: attempt > 0 ? 'Trying again…' : step.id === 'brain' && this.signInRun ? this.step('brain').detail : undefined });
+        this.set(step.id, { cannotStart: undefined, status: choosingAgain ? 'pending' : 'running', detail: attempt > 0 ? 'Trying again…' : step.id === 'brain' && this.signInRun ? this.step('brain').detail : undefined });
         try {
           const outcome = await this.runStep(step.id);
           this.set(step.id, { status: outcome.skipped ? 'skipped' : 'done', detail: outcome.detail, progress: undefined });
@@ -1403,6 +1527,7 @@ export class FirstRunSetup {
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error);
           this.addLog(`[setup] ${step.id} failed: ${reason}`);
+          if (!(error instanceof StoppedByPerson || error instanceof BlockedOutside || error instanceof RestartPending) && await this.withoutInternet(step.id)) this.view.offline = true;
           if (step.id === 'kit' && !this.nativeInstall && this.deps.windowsHost && !(error instanceof RestartPending)) {
             this.view.canContinueNative = true;
           }
@@ -1411,6 +1536,7 @@ export class FirstRunSetup {
           // Windows build, company policy…): running it again by itself would only ask Windows again; «Check again» is the person's.
           if (error instanceof StoppedByPerson || error instanceof BlockedOutside) break;
           if (error instanceof ModeSwitchRetry) break;
+          if (error instanceof ServiceEnded) { this.set(step.id, { cannotStart: true }); break; }
           if (error instanceof RestartPending) {
             this.set(step.id, { status: 'waiting', detail: error.message, progress: undefined });
             this.view.waiting = error.message;
@@ -1419,6 +1545,7 @@ export class FirstRunSetup {
           }
           // A failed elevation must wait for an explicit retry before asking Windows again.
           if (step.id === 'kit' && this.kitMode === 'elevate' && this.deps.windowsHost) break;
+          if (this.view.offline) break;
         }
       }
       if (!ok) {
@@ -1436,11 +1563,32 @@ export class FirstRunSetup {
         const blocked = step.id === 'kit' && !!this.view.envCheck?.blocked.length;
         if (!blocked && (step.id === 'install' || step.id === 'kit' || step.id === 'register' || step.id === 'health')) this.view.fallback = [...this.policy.fallbackCommands[this.deps.platform]];
         this.changed();
+        if (this.view.offline) void this.goOnWithInternet(step.id);
         return;
       }
     }
     this.view.finished = true;
     this.changed();
+  }
+
+  private async withoutInternet(id: StepId): Promise<boolean> {
+    if ((id !== 'install' && id !== 'kit') || !this.deps.internet || !this.policy.retries.offlineProbeMs) return false;
+    return !(await this.deps.internet().catch(() => true));
+  }
+
+  private internetWait = 0;
+
+  /** The internet is back → the failed step runs again without a press. Ends with this setup, or when the person pressed first. */
+  private async goOnWithInternet(id: StepId): Promise<void> {
+    const turn = this.internetWait += 1;
+    const waits = () => !this.disposed && !!this.view.offline && turn === this.internetWait;
+    while (waits()) {
+      await this.deps.sleep(this.policy.retries.offlineProbeMs!); // wait-reason: no event says that the servers can be reached again
+      if (!waits() || await this.withoutInternet(id) || !waits()) continue;
+      this.addLog('[setup] the internet is back: going on');
+      await this.retry(id);
+      return;
+    }
   }
 
   private async runStep(id: StepId): Promise<{ detail?: string; skipped?: boolean }> {
@@ -1511,7 +1659,7 @@ export class FirstRunSetup {
     for (;;) {
       if (this.view.wsl) this.view.wsl.busy = true; this.changed();
       const precheck = await this.deps.wslPrecheck();
-      this.view.wsl = { precheck, canReturnNative: this.canReturnNative, ...(this.deps.approvalAssets ? { assets: this.deps.approvalAssets } : {}) };
+      this.view.wsl = { precheck, comesAlong: this.upgradeText.comes_along, canReturnNative: this.canReturnNative, ...(this.deps.approvalAssets ? { assets: this.deps.approvalAssets } : {}) };
       this.addLog(`[setup] wsl preconditions: ${precheck.items.map((i) => `${i.id}=${i.ok === null ? '?' : i.ok ? 'ok' : 'no'}`).join(' ')}`);
       this.changed();
       const op = await new Promise<'recheck' | 'native' | 'add' | 'close'>((resolve) => { this.wslAnswer = resolve; });
@@ -1687,7 +1835,8 @@ export class FirstRunSetup {
       }
     }
     this.set('kit', { detail: ready.detail, progress: undefined });
-    const offer = partial ? { ...this.additionText, detail: `${partial} ${this.additionText.partial_offer}` } : this.additionText;
+    // Like the question of the menu: what comes along is said before anything starts.
+    const offer = { ...this.additionText, detail: `${partial ? `${partial} ${this.additionText.partial_offer}` : this.additionText.detail}\n\n${this.upgradeText.comes_along}` };
     try {
       if (ask && !await offerWslAddition(offer, ask)) return ready;
       if (this.disposed) return ready;
@@ -1723,7 +1872,7 @@ export class FirstRunSetup {
     const runKit = native ? (run: KitRun) => native.install(run, []) : this.deps.runKit;
     if (!runKit) throw new Error('The Windows setup kit is not available in this build.');
     const first = native || this.step('kit').mode === 'native' ? this.windowsText.install : this.kitMode === 'elevate' ? 'Windows asks once for permission to install WSL…'
-      : this.kitMode === 'attach' ? 'Continuing after the restart…' : 'Setting up Ubuntu and Elanous…';
+      : this.kitMode === 'attach' ? this.upgradeText.continuing : 'Setting up Ubuntu and Elanous…';
     const cliPackage = await this.kitCliPackage();
     // Raising an installed CLI: only to the app's own release — never a whole kit run for «latest».
     if (this.cliUpgradeFrom && !cliPackage) return { skipped: true, detail: `Elanous ${this.cliUpgradeFrom} kept — the ${this.deps.cliRelease?.appVersion ?? 'app\'s'} package was not found` };
@@ -1769,10 +1918,20 @@ export class FirstRunSetup {
     if (r.declined) this.view.approval = { phase: 'declined', ...(this.deps.approvalAssets ? { assets: this.deps.approvalAssets } : {}) };
     else approved();
     if (r.nativeChoice) r = await this.resolveNativeChoice(r);
+    if (r.refusal && r.native) {
+      // Nothing is broken: Elanous answers on Windows again. It opens there and says why (main.ts, the note of the switch).
+      this.addWsl = undefined;
+      this.nativeInstall = undefined;
+      this.kitMode = 'user';
+      this.bin = this.deps.resolveBin();
+      this.baseUrl = null;
+      return { detail: r.detail };
+    }
     if (r.checkIssue) {
       const reason = r.checkIssue === 'incomplete' ? 'Check incomplete. No result is available.' : 'No check result.';
       throw new ModeSwitchRetry([reason, r.detail].filter(Boolean).join(' '));
     }
+    if (r.diskFull) throw new ModeSwitchRetry(this.windowsText.diskFull);
     if (r.manualRetry) {
       // An embedded Add has its own retry / continue buttons. Keep them available
       // after a failed elevation when the original Windows daemon is back.
@@ -1830,7 +1989,7 @@ export class FirstRunSetup {
       return { detail: `Elanous ${rel?.installedVersion()} is in place` };
     }
     if (rel) {
-      this.set('install', { detail: `Looking for Elanous ${rel.appVersion} (this app's release)…`, progress: 2 });
+      this.set('install', { detail: `Looking for Elanous ${rel.appVersion} (this app's release)…`, progress: Math.max(2, this.installReached) });
       const source = await pickCliSource(rel.policy ?? cliReleasePolicy(), rel, this.deps.httpGet);
       if (source.kind !== 'latest') return this.installSameRelease(source, rel);
       this.addLog(`[setup] Elanous ${rel.appVersion} package not found: ${source.why}`);
@@ -1838,11 +1997,11 @@ export class FirstRunSetup {
       if (this.deps.flow === 'update') throw new Error(`The Elanous ${rel.appVersion} package was not found: ${source.why}.`);
       if (this.cliUpgradeFrom) return { skipped: true, detail: `Elanous ${this.cliUpgradeFrom} kept — the ${rel.appVersion} package was not found` };
     }
-    this.set('install', { detail: 'Downloading the official installer…', progress: 3 });
+    this.set('install', { detail: 'Downloading the official installer…', progress: Math.max(3, this.installReached) });
     const { script, releaseDir } = await fetchVerifiedInstaller(this.policy, this.deps.httpGet);
     const tag = /\/download\/([^/]+)\/$/.exec(releaseDir)?.[1] ?? 'latest';
     this.addLog(`[setup] installer ${tag} verified (sha256)`);
-    this.set('install', { detail: `Installing Elanous ${tag}…`, progress: 8 });
+    this.set('install', { detail: `Installing Elanous ${tag}…`, progress: Math.max(8, this.installReached) });
     const path = this.deps.saveInstaller(script);
     await this.runInstaller(path, [], 8);
     return { detail: latestInstalledLine(tag, rel?.appVersion ?? null) };
@@ -1853,7 +2012,7 @@ export class FirstRunSetup {
     if (this.deps.flow === 'update') rel.snapshot?.();
     const from = source.kind === 'bundled' ? 'the package inside the app' : `the update feed (${source.channel})`;
     this.addLog(`[setup] Elanous ${source.version} from ${from}`);
-    this.set('install', { detail: `Installing Elanous ${source.version} from ${from}…`, progress: 8 });
+    this.set('install', { detail: `Installing Elanous ${source.version} from ${from}…`, progress: Math.max(8, this.installReached) });
     const installer = source.kind === 'bundled' ? source.installer : this.deps.saveInstaller(source.installer);
     const tarball = source.kind === 'bundled' ? source.tarball : rel.savePackage(source.tarball);
     await this.runInstaller(installer, ['--source', tarball], 8);
@@ -1871,25 +2030,35 @@ export class FirstRunSetup {
     this.baseUrl = null;
   }
 
+  private installReached: number = 0;
+  private installLanded: boolean = false;
+
   private async runInstaller(path: string, extra: readonly string[], start: number): Promise<void> {
-    let progress = start;
+    // MAC-INSTALL-NEVER-GOES-BACK — a second try goes on from what the first one reached: the bar never goes back, and an Elanous that
+    // was already put in place is not put there again (what is left after it are repairs the doctor makes too).
+    let progress = Math.max(start, this.installReached);
+    if (progress !== start) this.set('install', { progress });
+    if (this.installLanded && (this.bin = this.deps.resolveBin())) return;
     const stallMs = installerStallTimeout(this.policy);
-    // Release/update installs retain their existing longer runner bound; this 110 s first-launch boundary
-    // is deliberately about the dedicated onboarding path. run() owns child cleanup before returning timeout.
-    const timeoutMs = this.deps.flow === 'update' ? this.policy.installer.runTimeoutMs : Math.min(this.policy.installer.runTimeoutMs, stallMs);
+    // A first install may take as long as the runner allows; it is ended early only when it stands still for `stallMs`: no line and no
+    // work. (It was ended after 110 s of any install, 12-27 to 12-29.) Windows and updates are as they were.
+    const first = this.deps.flow !== 'update' && this.deps.platform !== 'win32';
+    const timeoutMs = first || this.deps.flow === 'update' ? this.policy.installer.runTimeoutMs : Math.min(this.policy.installer.runTimeoutMs, stallMs);
     const r = await this.deps.run('bash', [path, ...extra, ...this.policy.installer.args], {
-      timeoutMs,
+      timeoutMs, ...(first ? { quietMs: stallMs } : {}),
       env: { ELANOUS_INSTALL_OWNER: 'desktop-app' },
       onLine: (line) => {
         this.addLog(line);
+        if (first && /^Installed elanous \d/.test(line)) this.installLanded = true;
         const next = installerProgress(this.policy, progress, line);
         if (next !== progress) {
           progress = next;
+          if (first) this.installReached = next;
           this.set('install', { progress, detail: `Installing Elanous… ${progress}%` });
         }
       },
     });
-    if (r.code === null && this.deps.flow !== 'update') throw new Error(installerStallMessage(stallMs));
+    if (r.quiet || (r.code === null && this.deps.flow !== 'update')) throw new Error(installerStallMessage(r.quiet || !first ? stallMs : timeoutMs));
     if (r.code !== 0) throw new Error(`The installer stopped (exit ${r.code ?? 'timeout'}). See the log for its last lines.`);
     this.bin = this.deps.resolveBin();
     if (!this.bin) throw new Error('The installer finished, but the elanous program was not found.');
@@ -1971,12 +2140,18 @@ export class FirstRunSetup {
   private async waitHealthy(): Promise<{ detail?: string }> {
     const deadline = this.policy.health.waitMs;
     // an update whose service did not change: the next try (its own, then Fix) asks for the restart again
-    if (this.deps.flow === 'update' && this.healthTried) await this.restartService();
+    const pressed = this.healthTried;
+    if (this.deps.flow === 'update' && pressed) await this.restartService();
     this.healthTried = true;
     let waited = 0;
     let last = 'no answer yet';
     for (;;) {
-      const h = await this.deps.health();
+      let h = await this.deps.health();
+      // It ended by itself: waiting brings nothing. Start it again, or say so when that was done already.
+      if (!h.up && h.ended) {
+        if (this.deps.wake && (pressed || h.ended < 2)) h = await this.deps.wake();
+        if (!h.up && h.ended) throw new ServiceEnded('Elanous could not start: it ended right after each start.');
+      }
       const app = this.deps.flow === 'update' ? this.deps.cliRelease?.appVersion : undefined;
       const old = h.up && app && needsCliUpgrade(h.version ?? null, app);
       if (h.up && !old) {
@@ -2141,7 +2316,7 @@ export class FirstRunSetup {
     try {
       const value = line ? JSON.parse(line) as { ok?: unknown; code?: unknown } : null;
       if (value && typeof value.ok === 'boolean') {
-        return { ...value, ok: value.ok, ...(typeof value.code === 'string' && /^BACKUP_[A-Z_]+$/.test(value.code) ? { code: value.code } : { code: undefined }) };
+        return { ...value, ok: value.ok, ...(typeof value.code === 'string' && /^(?:BACKUP|POLICY|DEVICE)_[A-Z_]+$/.test(value.code) ? { code: value.code } : { code: undefined }) };
       }
     } catch { /* not ours */ }
     return { ok: false, code: r.code === null ? 'BACKUP_NO_ANSWER' : 'BACKUP_FAILED' };
@@ -2175,6 +2350,7 @@ export class FirstRunSetup {
       case 'BACKUP_OFFLINE': return `You're offline — ${later}`;
       case 'BACKUP_NO_ANSWER': return `The vault did not answer in time — ${later}`;
       case 'BACKUP_SESSION_EXPIRED': case 'BACKUP_SESSION_MISSING': case 'BACKUP_SESSION_INVALID': return `Your sign-in expired — sign in again and ${later}`;
+      case 'POLICY_CONSENT_REQUIRED': return 'Not turned on. Everything else keeps working.';
       case 'BACKUP_PLAN_REQUIRED': return 'Key backup is not included in your plan yet';
       case 'BACKUP_APP_UPDATE_REQUIRED': return 'Update Elanous to back up your keys';
       case 'BACKUP_TOO_LARGE': return 'This vault is larger than one backup can hold — nothing was sent';
@@ -2185,6 +2361,9 @@ export class FirstRunSetup {
       case 'BACKUP_OWNER_MISMATCH': return 'This vault belongs to another account — nothing was mixed';
       case 'BACKUP_COMPANY_VAULT': case 'BACKUP_COMPANY_ACCOUNT_REQUIRED': return 'Company keys stay here until you sign in with the company account using Google';
       case 'BACKUP_COMPANY_UNKNOWN': return 'We can’t tell whether this backup is yours or your company’s, so it stays closed. It is kept. Back up once more from the computer that made it. If you no longer have it, contact us';
+      case 'DEVICE_WAITING': return 'Company vault: waiting for a yes to this computer';
+      case 'DEVICE_REFUSED': return 'Company vault: the company said no to this computer';
+      case 'DEVICE_LIMIT': return 'Company vault: your account has too many computers';
       default: return `Not available right now — ${later}`;
     }
   }
@@ -2196,10 +2375,9 @@ export class FirstRunSetup {
 
   /** What the backup brought. Told on a card when this computer already had some of the keys; a new computer just goes on. */
   private async joined(r: { [key: string]: unknown }, tell: boolean): Promise<string> {
-    const count = Number(r.count) || 0;
+    const { count, same, kept } = readRestoreSummary(r);
     this.broughtKeys = count;
-    const kept = Array.isArray(r.kept) ? r.kept.filter((name): name is string => typeof name === 'string') : [];
-    if (!kept.length && !Number(r.same)) return `${count} keys restored`;
+    if (!kept.length && same === 0) return `${count} keys restored`;
     if (tell && !this.disposed) {
       this.view.joined = { count, kept };
       this.changed();
@@ -2210,10 +2388,48 @@ export class FirstRunSetup {
     return kept.length ? `Connected to your account — new keys: ${count}, kept as they are here: ${kept.length}` : `Connected to your account — new keys: ${count}`;
   }
 
+  /** What this computer shows while the company has not said yes to it: the six characters, and whether no approved computer is left. */
+  private async waitingDevice(): Promise<{ check?: string; lost: boolean }> {
+    const status: { [key: string]: unknown } = await this.backupCli(['status']).catch(() => ({ ok: false }));
+    const device = status.device as { check?: unknown; needs?: unknown } | undefined;
+    return { ...(typeof device?.check === 'string' && /^[A-Za-z0-9]{4,12}$/.test(device.check) ? { check: device.check } : {}), lost: Array.isArray(device?.needs) && device.needs.length > 0 };
+  }
+
+  /** The question the member server left to this window. true = the person agreed and the server wrote it down: ask it again. */
+  private async policyConsent(): Promise<boolean> {
+    const consent = async (args: string[]): Promise<{ ok: boolean; code?: unknown; privacy?: unknown }> => {
+      const session = this.memberSession ?? (this.deps.member ? await this.readMemberSession(this.deps.member) : null);
+      if (!session) return { ok: false, code: 'NO_SESSION' };
+      const r = await this.cli(this.requireBin(), ['member', 'consent', ...args, '--json', '--session-stdin'], { timeoutMs: this.policy.member.cliTimeoutMs, input: session });
+      const line = r.stdout.trim().split('\n').reverse().find((l) => l.startsWith('{'));
+      try { return line ? JSON.parse(line) as { ok: boolean } : { ok: false }; } catch { return { ok: false }; }
+    };
+    for (let again = false; !this.disposed; again = true) {
+      const asked = await consent(['status']);
+      // Answered on another computer a moment ago: go on, once.
+      if (asked.ok && asked.privacy === null && !this.consentCleared) { this.consentCleared = true; return true; }
+      // The date is the server's: the person agrees to the policy that is up now, never to one this app remembers.
+      if (!asked.ok || typeof asked.privacy !== 'string') { delete this.view.policyConsent; return this.memberProblem(asked.code === 'NO_SESSION' ? 'BACKUP_SESSION_EXPIRED' : 'BACKUP_FAILED'); }
+      this.view.policyConsent = again ? { again: true } : {};
+      this.changed();
+      const agreed = await new Promise<boolean>((resolve) => { this.consentAnswer = resolve; });
+      if (!agreed || this.disposed) { delete this.view.policyConsent; this.addLog('[setup] privacy policy: not now'); this.changed(); return false; }
+      this.view.policyConsent = { busy: true };
+      this.changed();
+      const saved = await consent(['accept', '--privacy', asked.privacy]);
+      this.addLog(`[setup] privacy policy: ${saved.ok ? `agreed to ${asked.privacy}` : 'the answer could not be saved'}`);
+      if (saved.ok) { delete this.view.policyConsent; this.changed(); return true; }
+    }
+    return false;
+  }
+
   private async memberProblem(code: string | undefined): Promise<boolean> {
-    const reason = memberIssueReason(code);
+    if (code === 'POLICY_CONSENT_REQUIRED') return this.policyConsent();
+    const asked = memberIssueReason(code);
+    const device = asked === 'device-waiting' ? await this.waitingDevice() : undefined;
+    const reason: MemberIssueReason = device?.lost ? 'device-lost' : asked;
     const again: boolean = AUTO_RETRY_REASONS.includes(reason) && this.autoRetries < this.policy.member.autoRetryLimit;
-    this.view.memberIssue = { reason, ...(again ? { again: Math.round(this.policy.member.autoRetryMs / 1000) } : {}) };
+    this.view.memberIssue = { reason, ...(again ? { again: Math.round(this.policy.member.autoRetryMs / 1000) } : {}), ...(device?.check ? { check: device.check } : {}) };
     this.joinedCompany = false;
     if (this.deps.member?.joinCompany && COMPANY_REASONS.includes(reason)) this.view.companyCode = {};
     this.addLog(`[setup] account: ${code ?? 'no code'}${again ? ' — asked again by itself' : ''}`);
@@ -2253,12 +2469,12 @@ export class FirstRunSetup {
   }
 
   /** «Whose keys are on this computer?» false = not now. */
-  private async askVaultOwner(backup: boolean = false): Promise<boolean> {
+  private async askVaultOwner(backup: boolean = false, own?: { keys: number; signIns?: number }): Promise<boolean> {
     const kept = { restore: this.view.restore, backup: this.view.backup };
     delete this.view.restore;
     delete this.view.backup;
-    const keys = backup ? await this.localKeys() : null;
-    this.view.vaultOwner = { ...(backup && this.cliUpgradeFrom ? { afterUpdate: true as const } : {}), ...(keys ? { keyNames: keys.keyNames.slice(0, vaultPolicy.backup_question_max_names), keyCount: keys.keys } : {}), ...this.ownerCompanies(backup), ...(backup ? { backup: true as const } : {}), ...(this.companyKeys ? { companyKeys: true as const } : {}) };
+    const keys = backup && own?.keys !== 0 ? await this.localKeys() : null;
+    this.view.vaultOwner = { ...(backup && this.cliUpgradeFrom ? { afterUpdate: true as const } : {}), ...(keys ? { keyNames: keys.keyNames.slice(0, vaultPolicy.backup_question_max_names), keyCount: keys.keys } : {}), ...(backup && own && !own.keys && !own.signIns ? { empty: true as const } : {}), ...(own?.signIns ? { signIns: own.signIns } : {}), ...this.ownerCompanies(backup), ...(Object.keys(this.companyNames).length ? { names: this.companyNames } : {}), ...(backup ? { backup: true as const } : {}), ...(this.companyKeys ? { companyKeys: true as const } : {}) };
     if (this.enteredCompany) this.view.companyCode = { joined: this.enteredCompany };
     else if (this.deps.member?.joinCompany && !this.companies.length) this.view.companyCode = {};
     this.changed();
@@ -2344,7 +2560,16 @@ export class FirstRunSetup {
       if (key === null || this.disposed) { delete this.view.restore; this.addLog('[setup] restore: skipped'); return { skipped: true, detail: 'Skipped — restore later from File › Sign in to Elanous' }; }
       this.view.restore = { busy: true };
       this.changed();
-      const r: { ok: boolean; code?: string; [key: string]: unknown } = await this.vaultCli(['restore', '--recovery-key-stdin'], key);
+      let r: { ok: boolean; code?: string; [key: string]: unknown } = await this.vaultCli(['restore', '--recovery-key-stdin'], key);
+      // The key was right and the company has not said yes yet: «Check again» asks with the same key, nobody types it twice.
+      while (!r.ok && r.code === 'DEVICE_WAITING') {
+        const card: SetupView['restore'] = this.view.restore;
+        delete this.view.restore;
+        if (!await this.memberProblem(r.code)) return { skipped: true, detail: FirstRunSetup.unavailable(r.code, 'restore') };
+        this.view.restore = card;
+        this.changed();
+        r = await this.vaultCli(['restore', '--recovery-key-stdin'], key);
+      }
       this.addLog(`[setup] restore: ${r.ok ? 'restored' : r.code ?? 'failed'}`);
       if (r.ok) { delete this.view.restore; this.remoteBackup = 'restored'; return { detail: await this.joined(r, true) }; }
       // No lockout: a wrong key is checked locally (checksum · backup id), so the person simply tries again.
@@ -2392,7 +2617,7 @@ export class FirstRunSetup {
   }
 
   /** Names in this computer's vault, and how many of them are keys the person has. Null = the vault could not be read. */
-  private async localKeys(backup = false): Promise<{ names: number; keys: number; keyNames: string[] } | null> {
+  private async localKeys(backup = false): Promise<{ names: number; keys: number; keyNames: string[]; signIns?: number } | null> {
     const vault = this.policy.vault;
     const listed = vault && await this.cli(this.requireBin(), vault.statusArgs, { timeoutMs: vault.timeoutMs }).catch(() => null);
     if (!listed || listed.code !== 0) {
@@ -2406,9 +2631,9 @@ export class FirstRunSetup {
     if (!backup) return { names: names.length, keys: keyNames.length, keyNames };
     // No answer (offline, an older CLI) is not «no keys»: the caller neither offers a backup nor says that one is there.
     const status = await this.backupCli(['status']).catch(() => null);
-    const info = status?.backupKeys as { count?: unknown } | undefined;
-    const count = info?.count;
-    return typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? { names: names.length, keys: count, keyNames } : null;
+    const info = status?.backupKeys as { count?: unknown; signIns?: unknown } | undefined;
+    const count = info?.count, signIns = typeof info?.signIns === 'number' && Number.isSafeInteger(info.signIns) && info.signIns > 0 ? info.signIns : 0;
+    return typeof count === 'number' && Number.isSafeInteger(count) && count >= 0 ? { names: names.length, keys: count, keyNames, signIns } : null;
   }
 
   private async backup(): Promise<{ detail?: string; skipped?: boolean }> {
@@ -2424,13 +2649,14 @@ export class FirstRunSetup {
     if (this.accountDeclined) return { skipped: true, detail: 'Not signed in' };
     // This machine holds the backup identity (it made the backup): the menu flow shows the recovery key again.
     if (this.remoteBackup === 'present' && this.deps.flow === 'account') {
-      // «Your keys are backed up» must also hold for the keys added after the first backup.
-      let pushed = await this.vaultCli(['push']);
+      // «Your keys are backed up» must also hold for the keys added after the first backup. A vault made empty stays one until something is saved.
+      const here = await this.localKeys(true), push = here && !here.keys && !here.signIns ? ['push', '--empty'] : ['push'];
+      let pushed = await this.vaultCli(push);
       // Another computer went ahead: take its keys in first (nothing here is replaced), then add this computer's.
-      if (pushed.code === 'BACKUP_NEWER_REMOTE' && (await this.vaultCli(['restore'])).ok) pushed = await this.vaultCli(['push']);
+      if (pushed.code === 'BACKUP_NEWER_REMOTE' && (await this.vaultCli(['restore'])).ok) pushed = await this.vaultCli(push);
       while (!pushed.ok && pushed.code !== 'BACKUP_EMPTY' && !OWNER_LATER.includes(pushed.code ?? '')) {
         if (!await this.memberProblem(pushed.code)) return { skipped: true, detail: FirstRunSetup.unavailable(pushed.code, 'backup') };
-        pushed = await this.vaultCli(['push']);
+        pushed = await this.vaultCli(push);
       }
       if (!pushed.ok) return { skipped: true, detail: FirstRunSetup.unavailable(pushed.code, 'backup') };
       const key = await this.recoveryKey();
@@ -2455,10 +2681,16 @@ export class FirstRunSetup {
     // A new computer without a single key: nothing to ask. Keys entered in the AI step are already in the vault here.
     const local = await this.localKeys(true);
     if (!local) return { skipped: true, detail: 'Could not read the vault — try again later in Settings, Vault' };
-    if (local.keys === 0) return { skipped: true, detail: FirstRunSetup.unavailable('BACKUP_EMPTY', 'backup') };
+    const signInsOnly = local.keys === 0 && !!local.signIns;
+    // Opened from the menu, the person asked for a vault: it may be made while nothing is in it. The first setup never asks about an empty one.
+    const empty = local.keys === 0 && !signInsOnly;
+    if (empty && this.deps.flow !== 'account') return { skipped: true, detail: FirstRunSetup.unavailable('BACKUP_EMPTY', 'backup') };
+    const push = empty ? ['push', '--empty'] : ['push'];
     const hashes = local.keyNames.map((name) => createHash('sha256').update(name).digest('hex'));
     const deferred = this.deps.readConsent()?.backupDeferred;
     if (this.deps.flow !== 'account' && deferred && (Date.now() - deferred.at < vaultPolicy.backup_reminder_interval_ms || !hashes.some((hash) => !deferred.keyHashes.includes(hash)))) return { skipped: true, detail: 'You can back up later in Settings, Vault' };
+    // Sign-ins alone are asked about once: «not now» stays the answer until a key is added, or the person opens it from the menu.
+    if (this.deps.flow !== 'account' && deferred && signInsOnly && !hashes.some((hash) => !deferred.keyHashes.includes(hash))) return { skipped: true, detail: 'You can back up later in Settings, Vault' };
     // Headquarters keys and an account that is not the company's: say so instead of an offer that would be refused.
     while (this.companyKeys && !this.companyAccount) {
       if (await this.memberProblem('BACKUP_COMPANY_ACCOUNT_REQUIRED')) continue; // a company code made it the company's
@@ -2466,25 +2698,25 @@ export class FirstRunSetup {
     }
     this.rememberConsent({ backupOffered: true });
     let yes: boolean;
-    if (this.vaultUnowned && !this.ownerArgs.length) yes = await this.askVaultOwner(true);
+    if (this.vaultUnowned && !this.ownerArgs.length) yes = await this.askVaultOwner(true, local);
     else {
-      this.view.backup = { phase: 'offer' };
+      this.view.backup = { phase: 'offer', ...(signInsOnly ? { signIns: local.signIns } : {}), ...(empty ? { empty: true as const } : {}) };
       this.changed();
       yes = await new Promise<string>((resolve) => { this.backupAnswer = resolve; }) === 'yes';
     }
-    if (!yes && !this.disposed && this.vaultUnowned) this.rememberConsent({ backupDeferred: { at: Date.now(), keyHashes: hashes } });
+    if (!yes && !this.disposed && (this.vaultUnowned || signInsOnly)) this.rememberConsent({ backupDeferred: { at: Date.now(), keyHashes: hashes } });
     if (!yes || this.disposed) { delete this.view.backup; this.addLog('[setup] backup: not now'); return { skipped: true, detail: 'Not backed up — you can do it later from File › Sign in to Elanous' }; }
-    this.view.backup = { phase: 'working' };
+    this.view.backup = { phase: 'working', ...(empty ? { empty: true as const } : {}) };
     this.changed();
-    let pushed: { ok: boolean; code?: string; [key: string]: unknown } = await this.vaultCli(['push']);
+    let pushed: { ok: boolean; code?: string; [key: string]: unknown } = await this.vaultCli(push);
     // The person said yes, so «no key here can be backed up» is said too: the window never just closes.
     while (!pushed.ok && !OWNER_LATER.includes(pushed.code ?? '')) {
       delete this.view.backup;
       if (pushed.code === 'BACKUP_EMPTY') { await this.memberProblem(pushed.code); return { skipped: true, detail: FirstRunSetup.unavailable(pushed.code, 'backup') }; }
       if (!await this.memberProblem(pushed.code)) return { skipped: true, detail: FirstRunSetup.unavailable(pushed.code, 'backup') };
-      this.view.backup = { phase: 'working' };
+      this.view.backup = { phase: 'working', ...(empty ? { empty: true as const } : {}) };
       this.changed();
-      pushed = await this.vaultCli(['push']);
+      pushed = await this.vaultCli(push);
     }
     this.addLog(`[setup] backup: ${pushed.ok ? 'pushed' : pushed.code ?? 'failed'}`);
     if (!pushed.ok) { delete this.view.backup; return { skipped: true, detail: FirstRunSetup.unavailable(pushed.code, 'backup') }; }
@@ -2637,7 +2869,7 @@ export class FirstRunSetup {
     if (gen !== this.aiListGen || !stillCurrent()) return;
     const additions = typeof extra === 'function' ? extra() : extra;
     if (list && this.view.aiList) this.view.aiList = { ...list, ...additions };
-    else if (this.view.aiList) { delete this.view.aiList.busy; delete this.view.aiList.busyNote; delete this.view.aiList.busyCancel; Object.assign(this.view.aiList, additions); }
+    else if (this.view.aiList) { delete this.view.aiList.busy; delete this.view.aiList.busyNote; delete this.view.aiList.busyCancel; delete this.view.aiList.busySignIn; delete this.view.aiList.signInPage; Object.assign(this.view.aiList, additions); }
     if (this.view.aiList && this.codeApplied) withCodeApplied(this.view.aiList, this.codeApplied);
     this.changed();
   }
@@ -2676,26 +2908,131 @@ export class FirstRunSetup {
     return { detail: connected };
   }
 
-  /** A row's [Sign in]: the vendor's own sign-in in the built-in browser, then the list is read again (that row turns ✓). */
+  /** A row's [Sign in]: the vendor's own sign-in, then the list is read again (that row turns ✓).
+   *  The wait never locks the list: [Cancel] on the row, [Continue], or a press on another row ends it; a page that did not
+   *  open is said after `page_wait_ms`; and it ends by itself after `wait_end_ms` (desktop-first-run.yaml sign_in). */
   async answerAiSignIn(id: string): Promise<void> {
-    const list = this.view.aiList;
     const service = ROW_SIGN_IN[id];
-    if (!list || list.busy || this.signIn || !service || list.rows.some((row) => row.id === id && row.installUrl)) return;
+    const offers = (list: AiListView | undefined) => !!list && list.rows.some((row) => row.id === id && (row.actions.includes('sign-in') || (id === 'codex' && !!row.installUrl && !list.rows.some((other) => other.id === 'chatgpt-elanous')))); // ChatGPT signs in without the Codex program, also on a row of an older elanous
+    const list = this.view.aiList;
+    if (!list || !offers(list)) return;
+    if (!service) {
+      // A row of the list that this app has no sign-in for: said on the screen. Before, the press ended here without a word (codex-cli, 0.4.29 – 0.5.1).
+      if (list.busy) return;
+      const row = list.rows.find((item) => item.id === id);
+      const name = row?.label ?? id;
+      list.error = { id, message: `Elanous cannot open the sign-in of ${name} yet.`, unknown: { name, key: !!row?.actions.includes('key') } };
+      this.addLog(`[setup] connect your AI: no sign-in known for ${id}`);
+      this.changed();
+      return;
+    }
+    if (list.busy && !list.busySignIn) return;
+    if (list.busySignIn && list.busy === id) return;
+    if (list.busySignIn) this.answerAiCancel();
+    if (this.signIn && !this.aiSignInProc) return;
+    await this.runAiSignIn(list, id, service);
+  }
+
+  private aiSignInProc?: Promise<void>;
+  private aiSignInTicket = 0;
+  /** The sign-in address that was handed to the browser · kept here, never in the view or the log. */
+  private aiSignInPage?: string;
+  /** A maker's program opens its page itself and may not say so: «it did not open» would be a guess. */
+  private aiPageByProgram = false;
+
+  /** Another row, a key, a code or [Continue] was pressed while a row waits for its sign-in: that wait ends first. */
+  private async endSignInWait(): Promise<void> {
+    if (this.view.aiList?.busySignIn) this.answerAiCancel();
+    await this.aiSignInProc?.catch(() => undefined);
+  }
+
+  private async runAiSignIn(list: AiListView, id: string, service: string): Promise<void> {
     this.aiKeyTicket += 1; // invalidate any cancelled-key refresh started before this operation
-    this.aiListGen += 1; // a read still in flight (an applied code's background read) is older than this sign-in
-    list.busy = id; list.busyNote = AI_BUSY_NOTE['sign-in']; delete list.error;
+    this.aiListGen += 1; // a read still in flight (an applied code's or cancelled sign-in's background read) is older than this sign-in
+    const ticket = ++this.aiSignInTicket;
+    const waitForPrev = this.aiSignInProc;
+    let resolveProc!: () => void;
+    const myProc = new Promise<void>((r) => { resolveProc = r; });
+    this.aiSignInProc = myProc;
+    list.busy = id; list.busyNote = AI_BUSY_NOTE['sign-in-start']; list.busyCancel = true; list.busySignIn = 'starting'; delete list.error; delete list.codexLater; delete list.signInPage;
+    this.aiSignInPage = undefined; this.aiPageByProgram = false;
     this.changed();
     this.addLog(`[setup] connect your AI: sign in · ${id}`);
-    // a connected row is asked again only from the menu: another subscription, or the same one signed in again
-    const connected = list.rows.some((row) => row.id === id && row.connected);
-    await this.signInOnce([...(connected && this.deps.signInArgs || this.policy.signIn.args), service]).catch(() => null);
-    await this.refreshAiList();
+    let started = false;
+    let endedByItself = false;
+    let outcome: SignInOutcome = null;
+    try {
+      if (waitForPrev) await waitForPrev.catch(() => undefined);
+      if (ticket !== this.aiSignInTicket || this.disposed || this.view.aiList !== list || this.signIn) return;
+      started = true;
+      const waiting = () => { const now = this.view.aiList; return now?.busy === id && now.busySignIn ? now : undefined; };
+      // wait-reason: a maker's program that never hands a page to the browser must not leave «finish in the browser» standing
+      let noPage: ReturnType<typeof setTimeout>;
+      const lookForPage = () => {
+        const now = waiting();
+        if (!now || now.busySignIn === 'browser') return;
+        noPage = setTimeout(lookForPage, this.policy.signIn.pageWaitMs); // wait-reason: a question may still come, and its answer starts the wait again
+        if (now.busySignIn !== 'starting' || this.view.signIn?.question) return;
+        if (this.aiPageByProgram) {
+          now.busySignIn = 'browser'; now.busyNote = AI_BUSY_NOTE['sign-in-look'];
+          this.addLog('[setup] connect your AI: the maker\'s program did not say whether its page opened');
+          this.changed();
+          return;
+        }
+        now.busySignIn = 'no-page'; now.busyNote = AI_BUSY_NOTE['sign-in-no-page'];
+        this.addLog('[setup] connect your AI: no sign-in page was opened');
+        this.changed();
+      };
+      noPage = setTimeout(lookForPage, this.policy.signIn.pageWaitMs);
+      // wait-reason: nobody should find a row still waiting after a quarter of an hour; the sign-in can be tried again
+      const end = setTimeout(() => { if (waiting()) { endedByItself = true; this.addLog('[setup] connect your AI: sign-in wait ended by itself'); this.cancelSignIn?.(); } }, this.policy.signIn.waitEndMs);
+      // a connected row is asked again only from the menu: another subscription, or the same one signed in again
+      const connected = list.rows.some((row) => row.id === id && row.connected);
+      try { outcome = await this.signInOnce([...(connected && this.deps.signInArgs || this.policy.signIn.args), service]).catch(() => null); }
+      finally { clearTimeout(noPage); clearTimeout(end); this.aiSignInPage = undefined; }
+    } finally {
+      resolveProc();
+      if (this.aiSignInProc === myProc) this.aiSignInProc = undefined;
+    }
+    if (!started) return;
+    // Never silence: a program that is not on this PC, a sign-in this PC cannot do, or a wait that ended by itself is said.
+    const row = list.rows.find((item) => item.id === id);
+    const name = row?.label ?? id;
+    await this.refreshAiList(
+      outcome && !outcome.ok && outcome.reason === 'needs-program'
+        ? { error: { id, message: `Install ${name} first.`, install: { name, ...(row?.installPage ? { page: row.installPage } : {}) } } }
+        : outcome && !outcome.ok && outcome.reason === 'unsupported' ? { error: { id, message: `${name} sign-in is not available on this computer.`, unsupported: { name, ...(row?.keyUrl && row.actions.includes('key') ? { keyPage: row.keyUrl } : {}) } } }
+          : endedByItself || (outcome && !outcome.ok && this.aiSignInTicket === ticket) ? { error: { id, message: 'Sign-in did not finish. Try again.' } }
+            : id === 'codex-cli' && outcome?.ok ? { codexLater: true } : {},
+      () => this.view.aiList === list && (this.aiSignInTicket === ticket || !list.busy),
+    );
+  }
+
+  /** A page was really handed to the browser: only now the row says «finish signing in in the browser». */
+  private signInPageHandedOver(url?: string): void {
+    const list = this.view.aiList;
+    if (!list?.busySignIn) return;
+    list.busySignIn = 'browser'; list.busyNote = AI_BUSY_NOTE['sign-in'];
+    // The same address can be opened once more by the person (a browser's own welcome swallowed it, a window was closed).
+    if (url?.startsWith('https://')) { this.aiSignInPage = url; list.signInPage = true; }
+  }
+
+  /** «로그인 페이지 열기» on a row whose page did not open by itself. */
+  answerAiOpenPage(): void {
+    const list = this.view.aiList;
+    if (!list?.busySignIn || !this.aiSignInPage) return;
+    this.addLog('[setup] connect your AI: sign-in page opened by the person');
+    this.deps.openInPane(this.aiSignInPage);
+    this.signInPageHandedOver(this.aiSignInPage);
+    this.changed();
   }
 
   /** A row's [Enter key]: one field → `eln ai key --provider <id>` (key on stdin, checked with one tiny call, saved to the vault). */
   async answerAiKey(id: string, key: string, second?: string): Promise<void> {
+    if (!key.trim()) return;
+    if (this.view.aiList?.busySignIn || this.aiSignInProc) await this.endSignInWait(); // nothing waits: no extra turn before the row shows its own wait
     const list = this.view.aiList;
-    if (!list || list.busy || !key.trim()) return;
+    if (!list || list.busy) return;
     list.busy = id; list.busyNote = AI_BUSY_NOTE.key; list.busyCancel = true; delete list.error;
     const ticket = ++this.aiKeyTicket;
     this.changed();
@@ -2740,6 +3077,15 @@ export class FirstRunSetup {
   answerAiCancel(): void {
     const list = this.view.aiList;
     if (!list?.busy || !list.busyCancel) return;
+    if (list.busySignIn) {
+      // The row is free at once; the sign-in program is ended and the list read again behind it.
+      this.aiSignInTicket += 1;
+      delete list.busy; delete list.busyNote; delete list.busyCancel; delete list.busySignIn; delete list.signInPage;
+      this.addLog('[setup] connect your AI: sign-in wait cancelled');
+      this.changed();
+      this.cancelSignIn?.();
+      return;
+    }
     this.aiKeyTicket += 1;
     delete list.busy; delete list.busyNote; delete list.busyCancel;
     this.addLog('[setup] connect your AI: key check cancelled');
@@ -2748,8 +3094,10 @@ export class FirstRunSetup {
 
   /** The last row: a special code → `eln ai code <code> --json` (the rows the code gives turn ✓ «via code»). */
   async answerAiCode(code: string): Promise<void> {
+    if (!code.trim()) return;
+    if (this.view.aiList?.busySignIn || this.aiSignInProc) await this.endSignInWait(); // nothing waits: no extra turn before the row shows its own wait
     const list = this.view.aiList;
-    if (!list || list.busy || !code.trim()) return;
+    if (!list || list.busy) return;
     this.aiKeyTicket += 1; // a later code operation also supersedes cancelled-key refreshes
     list.busy = 'code'; list.busyNote = AI_BUSY_NOTE.code; delete list.error;
     this.changed();
@@ -2859,7 +3207,12 @@ export class FirstRunSetup {
 
   /** [Continue] — with any number found. */
   answerAiContinue(): void {
-    if (this.view.aiList?.busy) return;
+    const list = this.view.aiList;
+    if (list?.busy) {
+      // A sign-in that waits is left behind; a key or code check still has to answer first.
+      if (!list.busySignIn) return;
+      this.answerAiCancel();
+    }
     this.aiContinue?.();
   }
 
@@ -2891,6 +3244,7 @@ export class FirstRunSetup {
                   view.deviceUrl = 'https://auth.openai.com/codex/device';
                   view.openedExternally = true;
                   this.deps.openInPane(view.deviceUrl);
+                  this.signInPageHandedOver(view.deviceUrl);
                 }
               } catch { /* malformed output is not a link */ }
               break;
@@ -2913,7 +3267,19 @@ export class FirstRunSetup {
           if (this.deps.platform === 'win32') view.openedExternally = true;
           else view.openedInPane = true;
           this.deps.openInPane(e.url);
+          this.signInPageHandedOver(e.url);
           break;
+        case 'page-opened':
+          this.addLog('[setup] sign-in page opened in the browser');
+          view.openedExternally = true;
+          this.signInPageHandedOver(e.url);
+          break;
+        case 'page-by-program': {
+          this.aiPageByProgram = true;
+          const row = this.view.aiList;
+          if (row?.busySignIn === 'no-page') { row.busySignIn = 'browser'; row.busyNote = AI_BUSY_NOTE['sign-in-look']; }
+          break;
+        }
         case 'done':
           delete view.canCancel;
           result = { ok: e.ok, ...(e.vendor ? { vendor: e.vendor } : {}), ...(e.model ? { model: e.model } : {}), ...(e.reason ? { reason: e.reason } : {}), already: e.reason === 'already-set' };
@@ -2921,6 +3287,8 @@ export class FirstRunSetup {
           break;
         default:
           view.question = e;
+          // No page can come before this question is answered, so that is what the row says.
+          if (this.view.aiList?.busySignIn && this.view.aiList.busySignIn !== 'browser') { this.view.aiList.busySignIn = 'starting'; this.view.aiList.busyNote = AI_BUSY_NOTE['sign-in-question']; }
           if (e.t === 'confirm') view.context = confirmContext(e.question, view.lines);
           else delete view.context;
           if (e.t === 'choose') this.addLog(`[setup] sign-in options: ${e.options.map((o) => o.vendor).join(', ')}`);
@@ -2930,8 +3298,9 @@ export class FirstRunSetup {
     });
     this.signIn = proc;
     // Keep the same brain step (including an early run) waiting for the next CLI choice.
-    if (this.deps.platform === 'win32') {
+    if (this.deps.platform === 'win32' || argsOverride) {
       // Provider rows start directly. Their caller refreshes the list after the process stops.
+      // A row's wait can be ended on every system (its [Cancel], [Continue], another row); the sign-in card's own [Cancel] stays Windows only.
       this.cancelSignIn = () => {
         cancelled = true;
         this.cancelSignIn = undefined;
@@ -2942,7 +3311,7 @@ export class FirstRunSetup {
         if (argsOverride) this.changed();
         else this.set('brain', { status: 'pending', detail: undefined });
       };
-      if (argsOverride) {
+      if (argsOverride && this.deps.platform === 'win32') {
         this.view.signIn.canCancel = true;
         this.changed();
       }
@@ -2972,10 +3341,12 @@ export class RestartPending extends Error {}
 /** The kit stopped on something only the person (or their IT team) can change — its check names it (`blocked`). Not retried by
  *  itself; the screen shows what · where · how and «Check again» (the kit step's retry). */
 export class BlockedOutside extends Error {}
+/** The service starts and ends again; it was started several times already. */
+class ServiceEnded extends Error {}
 /** The person signed in with another account in the middle of a step: the step starts over with it. */
 class AccountSwitched extends Error {}
 const OWNER_LATER: readonly string[] = ['BACKUP_OWNER_UNKNOWN', 'BACKUP_COMPANY_CHOICE_REQUIRED'];
-const PERSON_ANSWERS: readonly string[] = [...OWNER_LATER, 'BACKUP_RECOVERY_KEY_INVALID', 'BACKUP_RECOVERY_KEY_MISMATCH', 'BACKUP_NOT_FOUND', 'BACKUP_IMPORT_CONFLICT'];
+const PERSON_ANSWERS: readonly string[] = [...OWNER_LATER, 'POLICY_CONSENT_REQUIRED', 'DEVICE_WAITING', 'DEVICE_REFUSED', 'DEVICE_LIMIT', 'BACKUP_RECOVERY_KEY_INVALID', 'BACKUP_RECOVERY_KEY_MISMATCH', 'BACKUP_NOT_FOUND', 'BACKUP_IMPORT_CONFLICT'];
 
 /** Which recovery key this is, without the key: the same after every backup (the number of the backup and the checksum
  *  at the end change, the keys do not). null = a shape this app does not know, so the person is asked. */
@@ -3003,9 +3374,14 @@ function memberIssueReason(code: string | undefined): MemberIssueReason {
     case 'BACKUP_PLAN_REQUIRED': return 'plan';
     case 'BACKUP_APP_UPDATE_REQUIRED': return 'update';
     case 'BACKUP_TOO_LARGE': return 'too-large';
+    case 'BACKUP_COMPANY_UNKNOWN': return 'company-unknown';
     case 'BACKUP_FULL': return 'full';
     case 'BACKUP_NEWER_REMOTE': return 'newer';
     case 'BACKUP_EMPTY': return 'nothing';
+    case 'DEVICE_WAITING': return 'device-waiting';
+    case 'DEVICE_REFUSED': return 'device-refused';
+    case 'DEVICE_LIMIT': return 'device-limit';
+    case 'DEVICE_CLOCK': return 'device-clock';
     // This computer's own files, not the server.
     case 'BACKUP_OWNER_UNREADABLE': case 'BACKUP_PRIVATE_FILE_REQUIRED': case 'BACKUP_IDENTITY_INVALID': case 'BACKUP_DPAPI_DECRYPT_FAILED': case 'BACKUP_SESSION_NOT_SAVED': return 'local';
     default: return 'server';
@@ -3029,7 +3405,7 @@ function shownEnvCheck(check: KitEnvCheck): KitEnvCheck {
 export function setupStepRunning(v: SetupView): boolean {
   const asking: Partial<Record<StepId, boolean>> = {
     account: !!v.account, keys: !!v.keysDialog, restore: !!v.memberIssue || !!v.joined || !!v.vaultOwner || (!!v.restore && !v.restore.busy), vault: !!v.memberIssue || !!v.joined || !!v.vaultOwner || (!!v.restore && !v.restore.busy) || !!v.vault,
-    backup: !!v.memberIssue || !!v.vaultOwner || !!v.account || (!!v.backup && v.backup.phase !== 'working'), wsl: !!v.wsl && !v.wsl.busy,
+    backup: (!!v.policyConsent && !v.policyConsent.busy) || !!v.memberIssue || !!v.vaultOwner || !!v.account || (!!v.backup && v.backup.phase !== 'working'), wsl: !!v.wsl && !v.wsl.busy,
     // the list or a sign-in question is up; reading `eln ai`, a sign-in check or the restart after Continue is work
     brain: !!v.aiList || !!v.signIn?.question,
   };
@@ -3040,6 +3416,7 @@ export function setupStepRunning(v: SetupView): boolean {
 
 export type SetupAction =
   | { action: 'ready' }
+  | { action: 'service-problem' }
   | { action: 'update-install' }
   | { action: 'account-back' }
   | { action: 'continue-native' }
@@ -3053,6 +3430,7 @@ export type SetupAction =
   | { action: 'recovery-key'; key: string | null }
   | { action: 'backup'; answer: 'yes' | 'no' | 'saved' }
   | { action: 'member-issue'; retry: boolean }
+  | { action: 'policy-consent'; answer: 'agree' | 'later' | 'read' }
   | { action: 'recovery-check'; choices: [number, number] | null }
   | { action: 'recovery-copy' | 'recovery-save' }
   | { action: 'vault-owner'; answer: string | null }
@@ -3060,7 +3438,9 @@ export type SetupAction =
   | { action: 'code'; code: string }
   | { action: 'ai'; op: 'signin' | 'key' | 'code' | 'continue' | 'tool'; id?: string; value?: string; second?: string }
   | { action: 'wsl'; op: 'recheck' | 'native' | 'add' | 'update' | 'close' }
-  | { action: 'ai'; op: 'cancel' | 'code-confirm' | 'code-cancel' };
+  | { action: 'ai'; op: 'cancel' | 'code-confirm' | 'code-cancel' | 'open-page' }
+  | { action: 'onboarding-fix'; side: 'native' | 'wsl'; id: string }
+  | { action: 'onboarding-recheck' };
 
 const STEP_IDS: readonly StepId[] = ['account', 'wsl', 'install', 'kit', 'keys', 'restore', 'vault', 'register', 'health', 'brain', 'backup', 'open'];
 
@@ -3072,7 +3452,7 @@ export function parseSetupAction(target: string): SetupAction | null {
   const action = url.hostname || url.pathname.replace(/^\/+/, '');
   const q = url.searchParams;
   switch (action) {
-    case 'ready': case 'update-install': case 'continue-native': case 'log': case 'restart': case 'recovery-copy': case 'recovery-save': return { action };
+    case 'ready': case 'update-install': case 'continue-native': case 'log': case 'service-problem': case 'restart': case 'recovery-copy': case 'recovery-save': return { action };
     case 'vault': return q.get('answer') === 'continue' ? { action } : null;
     case 'repair-kit': {
       // DOCTOR-REMEDY-CATALOG: pick a repair kit file (.elanous-kit), verify it, then run the failed step again
@@ -3087,6 +3467,10 @@ export function parseSetupAction(target: string): SetupAction | null {
     case 'member-issue': {
       const answer: string | null = q.get('answer');
       return answer === 'retry' || answer === 'open' ? { action, retry: answer === 'retry' } : null;
+    }
+    case 'policy-consent': {
+      const answer = q.get('answer');
+      return answer === 'agree' || answer === 'later' || answer === 'read' ? { action, answer } : null;
     }
     case 'vault-owner': {
       const a = q.get('answer');
@@ -3124,7 +3508,7 @@ export function parseSetupAction(target: string): SetupAction | null {
       const second = q.get('second');
       if (second !== null && second !== 'replace' && second !== 'beside' && !/^[A-Z][A-Z0-9_]{0,127}$/.test(second)) return null;
       if (op === 'continue') return { action, op };
-      if (op === 'cancel' || op === 'code-confirm' || op === 'code-cancel') return { action, op };
+      if (op === 'cancel' || op === 'code-confirm' || op === 'code-cancel' || op === 'open-page') return { action, op };
       if ((op === 'signin' || op === 'key') && (!id || !/^[a-z0-9-]{1,32}$/.test(id))) return null;
       if (op === 'tool' && (value === 'on' || value === 'off' || value === 'no') && (!id || ['claude', 'codex', 'agy', 'grok'].includes(id))) return { action, op, value, ...(id ? { id } : {}) };
       if (op === 'signin') return { action, op, id: id! };
@@ -3135,6 +3519,12 @@ export function parseSetupAction(target: string): SetupAction | null {
       const op = q.get('op');
       return op === 'native' || op === 'recheck' || op === 'add' || op === 'update' || op === 'close' ? { action, op } : null;
     }
+    case 'onboarding-fix': {
+      const side = q.get('side');
+      const id = q.get('id');
+      return (side === 'native' || side === 'wsl') && id && /^[\w.:-]{1,80}$/.test(id) ? { action, side, id } : null;
+    }
+    case 'onboarding-recheck': return { action };
     case 'answer': {
       const id = q.get('id');
       const raw = q.get('answer');

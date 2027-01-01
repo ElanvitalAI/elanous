@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-58457FA76DA42333BA09-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "At the real nodePlace entry point, a missing cell body is refused while the two complete goals launch on both doors; the pinned failure is recorded as one repeated incident."
+    }
+  }
+}

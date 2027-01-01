@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINGRID-OFFICE-SEES-FREE-MEMORY": {
+      "expect": "green",
+      "reason": "The office and cross-system memory readers agree on reclaimable Mac memory, reserve the Mac policy, and explain refusal capacity.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

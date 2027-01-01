@@ -24,10 +24,13 @@ import type {
   AskUserQuestionRequest,
   AskUserQuestionResult,
 } from '../ask-user-question/types.js';
+import { randomUUID } from 'node:crypto';
 import type { HitlChannelName } from './confirm.js';
 
 export interface QuestionChannel {
   readonly name: HitlChannelName;
+  /** As in confirm.ts: a question that reaches a person here waits at least so long. */
+  waitsMs?(req: AskUserQuestionRequest): number | undefined;
   /** Render the question on the channel's surface and resolve with the
    *  user's answer. Return `null` to indicate the channel isn't
    *  configured (caller drops it from the race). Throwing has the same
@@ -36,7 +39,7 @@ export interface QuestionChannel {
   /** Cancel the pending prompt on this channel. Called when another
    *  channel won the race so the user doesn't see a stale ask on
    *  multiple devices. No-op when nothing was pending. */
-  cancel(): Promise<void> | void;
+  cancel(requestId?: string): Promise<void> | void;
 }
 
 export interface RequestQuestionOpts {
@@ -55,6 +58,8 @@ export interface RequestQuestionOpts {
    *  joins. Channel impls may stash it in their wire id (Discord
    *  customId, Telegram callback_query data, etc.). */
   requestId?: string;
+  /** Who asked is gone: the question leaves every channel at once and is cancelled. */
+  signal?: AbortSignal;
 }
 
 export interface RequestQuestionResult {
@@ -81,9 +86,17 @@ export function getDefaultQuestionChannels(): QuestionChannel[] {
  *  responds within `timeoutMs`. */
 export async function requestQuestion(opts: RequestQuestionOpts): Promise<RequestQuestionResult> {
   const channels = opts.channels ?? defaultChannels;
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_QUESTION_TIMEOUT_MS;
+  const request: AskUserQuestionRequest = {
+    ...opts.request,
+    // Always a name of its own: without one a phone could not be told that the question is over, and two questions of one run would end each other.
+    requestId: opts.requestId ?? opts.request.requestId ?? `question-${opts.request.runId ? `${opts.request.runId}-` : ''}${randomUUID()}`,
+  };
+  const timeoutMs = opts.timeoutMs ?? Math.max(DEFAULT_QUESTION_TIMEOUT_MS, ...channels.map((one) => one.waitsMs?.(request) ?? 0));
   const onTimeout = opts.onTimeout ?? defaultOnTimeout;
   const started = Date.now();
+
+  const left: RequestQuestionResult = { result: { answers: {}, cancelled: true }, channel: 'timeout', elapsedMs: 0 };
+  if (opts.signal?.aborted) return left; // nobody is asked for a caller that is gone
 
   if (channels.length === 0) {
     return {
@@ -98,7 +111,7 @@ export async function requestQuestion(opts: RequestQuestionOpts): Promise<Reques
       channels
         .filter((c) => c !== winner)
         .map(async (c) => {
-          try { await c.cancel(); } catch { /* swallow */ }
+          try { await c.cancel(request.requestId); } catch { /* swallow */ }
         }),
     );
   };
@@ -109,9 +122,13 @@ export async function requestQuestion(opts: RequestQuestionOpts): Promise<Reques
     (timer as unknown as { unref?: () => void }).unref?.();
   });
 
+  let gone = (): void => {};
+  const gonePromise = new Promise<'gone'>((resolve) => { gone = () => resolve('gone'); });
+  opts.signal?.addEventListener('abort', gone, { once: true });
+
   const channelTasks: Array<Promise<{ channel: QuestionChannel; result: AskUserQuestionResult }>> =
     channels.map(async (channel) => {
-      const result = await channel.ask(opts.request);
+      const result = await channel.ask(request);
       if (result === null) {
         // Channel not configured — never settles this race; let
         // Promise.race wait on the others. We do this by returning a
@@ -123,9 +140,9 @@ export async function requestQuestion(opts: RequestQuestionOpts): Promise<Reques
       return { channel, result };
     });
 
-  let winnerEntry: { channel: QuestionChannel; result: AskUserQuestionResult } | 'timeout';
+  let winnerEntry: { channel: QuestionChannel; result: AskUserQuestionResult } | 'timeout' | 'gone';
   try {
-    winnerEntry = await Promise.race([Promise.race(channelTasks), timeoutPromise]);
+    winnerEntry = await Promise.race([Promise.race(channelTasks), timeoutPromise, gonePromise]);
   } catch (err) {
     if (timer) clearTimeout(timer);
     await cancelOthers(null);
@@ -139,6 +156,12 @@ export async function requestQuestion(opts: RequestQuestionOpts): Promise<Reques
     };
   } finally {
     if (timer) clearTimeout(timer);
+    opts.signal?.removeEventListener('abort', gone);
+  }
+
+  if (winnerEntry === 'gone') {
+    await cancelOthers(null);
+    return { ...left, elapsedMs: Date.now() - started };
   }
 
   if (winnerEntry === 'timeout') {

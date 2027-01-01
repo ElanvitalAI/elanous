@@ -14,7 +14,6 @@
   "scripts/mission-request-judge-observation.test.ts": 1,
   "scripts/observability/pty-ledger-scope.test.ts": 1,
   "scripts/release-loop/checklist-gate-node.test.ts": 4,
-  "scripts/release-loop/freeze-off-parity.test.ts": 1,
   "scripts/release-loop/gate-partial.test.ts": 9,
   "scripts/release-loop/release-sim-chain-remaining-cli.test.ts": 1,
   "scripts/release-loop/version-node.test.ts": 87,

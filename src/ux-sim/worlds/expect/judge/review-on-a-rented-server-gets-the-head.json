@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-ON-A-RENTED-SERVER-GETS-THE-HEAD": {
+      "expect": "green",
+      "greenSince": "REVIEW-HEAD-GOES-ALONG",
+      "reason": "A server without a GitHub login gets the head from headquarters and gives a review result; one that cannot take it is passed over."
+    }
+  }
+}

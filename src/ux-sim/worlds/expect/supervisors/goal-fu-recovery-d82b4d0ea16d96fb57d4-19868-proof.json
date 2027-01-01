@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-D82B4D0EA16D96FB57D4-19868-PROOF": {
+      "expect": "green",
+      "reason": "The recorded refusal is classified and a diverged repair passes the real hook and fleet delivery while unsafe histories are refused.",
+      "greenSince": "FU-RECOVERY-D82B4D0EA16D96FB57D4-19868"
+    }
+  }
+}

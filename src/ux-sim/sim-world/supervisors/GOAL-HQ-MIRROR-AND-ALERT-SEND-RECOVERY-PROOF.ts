@@ -94,11 +94,12 @@ exec '${realRsync}' "$@"
     const events = readFileSync(join(root, 'recovery/events.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
     const state = JSON.parse(readFileSync(join(root, 'recovery/incident.json'), 'utf8'));
     const target = kind === 'overload' ? 'standby-b' : 'standby-a';
+    // The first row that copied: a run also writes a row about old work folders, and every copy row ends with the time of its steps.
+    const copyRow = (readFileSync(ledger, 'utf8').split('\n').find(l => l.split('\t')[2] === 't1') ?? '').replace(/ timings=\S*$/u, '');
     // the event, the ledger and the mail all say the same first failure
-    const said = (first: RegExp, never: RegExp) => copies.length === 2 && [events.find(e => e.event === 'copy').data.reason, readFileSync(ledger, 'utf8').split('\n')[1]!, calls[0]!.join(' ')]
+    const said = (first: RegExp, never: RegExp) => copies.length === 2 && [events.find(e => e.event === 'copy').data.reason, copyRow, calls[0]!.join(' ')]
       .every((text, i) => first.test(text) && (i === 0 || !never.test(text)));
-    const ledgerRow = readFileSync(ledger, 'utf8').split('\n')[1] ?? '';
-    const fullStep = ledgerRow.includes('step=') ? ledgerRow.slice(ledgerRow.indexOf('step=')) : '';
+    const fullStep = copyRow.includes('step=') ? copyRow.slice(copyRow.indexOf('step=')) : '';
     const checks = {
       recovered: state.closed === true && age !== null && age <= raw.rpo.mirror_min,
       complete: readFileSync(join(mirror(target), 'payload/b'), 'utf8') === 'new-b',

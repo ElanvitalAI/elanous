@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-RED-WAVE-662": {
+      "expect": "green",
+      "reason": "Catch-up reports a failed native install and reuses the managed checkout on restart with fixture-local Bun.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

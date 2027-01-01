@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DOOR-SAYS-WHY-IT-IS-CLOSED": {
+      "expect": "green",
+      "greenSince": "DOOR-SAYS-WHY-IT-IS-CLOSED",
+      "reason": "Real HouseDevices door transitions notify one fake owner phone and require the notice action token before opening."
+    }
+  }
+}

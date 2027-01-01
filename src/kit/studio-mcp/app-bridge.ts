@@ -26,6 +26,7 @@ export const appPolicy = policy.app_bridge as {
   files: Record<'prop' | 'picture' | 'brand', { extensions: string[]; max_bytes: number }>;
   walls: string[];
   panels: string[];
+  panel_words: string;
   psd: { command: string; extension: string; max_name_length: number; max_collision_attempts: number };
   edit_max_steps: number;
   titles: Record<'open' | 'place' | 'edit' | 'state' | 'panel' | 'render' | 'psd', StudioText>;
@@ -158,7 +159,7 @@ export async function callStudioApp(request: AppRequest, signal?: AbortSignal, o
 
 export type AppSchema = { description?: string } & (
   | { type: 'string'; maxLength?: number; enum?: readonly string[] }
-  | { type: 'number' }
+  | { type: 'number' | 'boolean' }
   | { type: 'array'; items: AppSchema; minItems?: number; maxItems?: number }
   | { type: 'object'; properties: Record<string, AppSchema>; required?: readonly string[]; additionalProperties?: boolean });
 
@@ -170,6 +171,8 @@ function matches(value: unknown, schema: AppSchema): boolean {
         && (schema.enum === undefined || schema.enum.includes(value));
     case 'number':
       return typeof value === 'number' && Number.isFinite(value);
+    case 'boolean':
+      return typeof value === 'boolean';
     case 'array':
       return Array.isArray(value) && (schema.minItems === undefined || value.length >= schema.minItems)
         && (schema.maxItems === undefined || value.length <= schema.maxItems)

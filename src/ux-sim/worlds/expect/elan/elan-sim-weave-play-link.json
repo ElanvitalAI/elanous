@@ -5,6 +5,11 @@
       "expect": "green",
       "reason": "Elan sim resolves shared assumption references and retains scene defaults; Weave node integration is not covered.",
       "greenSince": "2026-12-24"
+    },
+    "elan/PROMISE-KEPT-ELAN-SIM-WEAVE-PLAY-LINK": {
+      "expect": "green",
+      "reason": "The shipped Weave Play entry invokes one Elan handler in sim, uses the shared default assumption set, and emits one receipt.",
+      "greenSince": "2026-12-27"
     }
   }
 }

@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'bun:test';
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { bundledPwaSrcImports, pwaValueSpecifiers } from '../src/self-implement/pwa-import-graph.js';
+
+import { simWorldScenarios } from '../src/ux-sim/sim-world/land/GOAL-POST-LAND-CORE-45219-PROOF.js';
+import type { SimWorldScenarioContext } from '../src/ux-sim/sim-world/types.js';
 
 // Keep direct imports into repo src extensionless per R-PWA3. The webpack
 // callback also supports .js specifiers in transitive TypeScript dependencies.
@@ -28,7 +32,8 @@ function sourceFiles(dir: string, out: string[] = []): string[] {
  *  ⇒ 큰따옴표·`export … from`·동적 `import()` 로 `.js` 가 다시 들어오면 ***통과하면서 빌드는 깨진다.***
  *  ⭐ 그래서 「어떤 구문인가」로 좁히지 않고 ***「저장소 src 를 가리키는 «따옴표 안» 문자열」***을 센다 —
  *    이 경계를 지나는 지정자는 어떤 구문에서든 그 모양이기 때문이다. */
-const CROSS_BOUNDARY_SPECIFIER = /['"`]((?:\.\.\/)+src\/[^'"`]+)['"`]/g;
+// Hex spelling preserves backtick matching without confusing the landing import scanner's template state.
+const CROSS_BOUNDARY_SPECIFIER = /['"\x60]((?:\.\.\/)+src\/[^'"\x60]+)['"\x60]/g;
 
 /** 저장소 `src/` 를 가리키는 상대 import 중 ***번들러가 닿는*** 것.
  *
@@ -87,10 +92,58 @@ describe('PWA → repo src imports must be resolvable by the bundler, not only b
       `import { X } from "../../src/a.js";`,
       `export { X } from '../../src/a.js';`,
       `const m = await import('../../src/a.js');`,
+      "const m = await import(`../../src/a.js`);",
     ];
     for (const line of carriers) {
       const hits = [...line.matchAll(new RegExp(CROSS_BOUNDARY_SPECIFIER.source, 'g'))].map((m) => m[1]);
       expect(hits).toEqual(['../../src/a.js']);
     }
   });
+});
+
+it('reports side-effect .js crossings from PWA entries and reachable test devices', async () => {
+  const universeRoot = mkdtempSync(join(tmpdir(), 'pwa-boundary-test-'));
+  try {
+    const result = await simWorldScenarios[0]!.run({
+      universeRoot,
+      recorder: { event() {} },
+    } as unknown as SimWorldScenarioContext);
+    expect(result).toEqual({ ok: true });
+  } finally {
+    rmSync(universeRoot, { recursive: true, force: true });
+  }
+});
+
+it('prefers an explicitly imported reached.js over its reached.ts sibling when reporting PWA side-effect crossings', () => {
+  const root = mkdtempSync(join(tmpdir(), 'pwa-js-over-ts-'));
+  try {
+    mkdirSync(join(root, 'apps/pwa/src/test-devices'), { recursive: true });
+    mkdirSync(join(root, 'src'), { recursive: true });
+    writeFileSync(join(root, 'apps/pwa/src/entry.ts'), `import './test-devices/reached.js';\n`);
+    writeFileSync(join(root, 'apps/pwa/src/test-devices/reached.js'), `import '../../../../src/from-js.js';\n`);
+    writeFileSync(join(root, 'apps/pwa/src/test-devices/reached.ts'), `import '../../../../src/from-ts.js';\n`);
+    writeFileSync(join(root, 'src/from-js.ts'), `export const jsSideEffect = 1;\n`);
+    writeFileSync(join(root, 'src/from-ts.ts'), `export const tsSideEffect = 1;\n`);
+
+    const edges = bundledPwaSrcImports(root).map((entry) => `${entry.file} → ${entry.specifier}`);
+    expect(edges).toContain('apps/pwa/src/test-devices/reached.js → ../../../../src/from-js.js');
+    expect(edges).not.toContain('apps/pwa/src/test-devices/reached.ts → ../../../../src/from-ts.js');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+it('reports a direct side-effect crossing consistently and leaves an empty graph empty', () => {
+  const root = mkdtempSync(join(tmpdir(), 'pwa-direct-crossing-'));
+  try {
+    mkdirSync(join(root, 'apps/pwa/src'), { recursive: true });
+    mkdirSync(join(root, 'src'), { recursive: true });
+    expect(bundledPwaSrcImports(root)).toEqual([]);
+    writeFileSync(join(root, 'apps/pwa/src/entry.ts'), "import '../../../src/effect.js';\n");
+    writeFileSync(join(root, 'src/effect.ts'), 'export {};\n');
+    const expected = [{ file: 'apps/pwa/src/entry.ts', specifier: '../../../src/effect.js' }];
+    expect(bundledPwaSrcImports(root)).toEqual(expected);
+    expect(bundledPwaSrcImports(root)).toEqual(expected);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

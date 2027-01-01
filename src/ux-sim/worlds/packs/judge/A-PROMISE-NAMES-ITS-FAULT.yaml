@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: A-PROMISE-NAMES-ITS-FAULT
+    module: src/ux-sim/sim-world/judge/A-PROMISE-NAMES-ITS-FAULT.ts

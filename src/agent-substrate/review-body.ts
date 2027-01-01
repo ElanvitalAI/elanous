@@ -3,6 +3,7 @@
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { redactSecretText } from '../debug/secret-redaction.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { spawnElanous } from '../instance/spawn-elanous.js';
 import { shellQuote as q } from '../kit/fleet-conductor/index.js';
@@ -11,7 +12,7 @@ import { liveAdaptivePolicy } from '../kit/review-mix/live.js';
 import { remoteSupervisorScript } from '../self-implement/gate-remote.js';
 import { REVIEW_BRAIN_ENV, placedReviewArgv, reviewBrainRequest, type PlacedReviewBrain } from './review-brain-placement.js';
 import { EX_TEMPFAIL, REVIEW_PLACED_ENV, livePlacementDeps, loadReviewPlacementPolicy, placementUnavailableResult,
-  placeSelfReview, reviewResultsFromStdout, selfReviewOptionsOf, type PlacementRunDeps, type ReviewPlacementPolicy } from './review-placement.js';
+  placeSelfReview, reviewResultsFromStdout, staleReview, selfReviewOptionsOf, type PlacementRunDeps, type ReviewPlacementPolicy } from './review-placement.js';
 
 export type ReviewPorts = PlacementRunDeps & { localHost: string; unavailable?: (reason: string) => void };
 type Timing = Parameters<typeof remoteSupervisorScript>[1];
@@ -88,7 +89,7 @@ export async function dispatchReview(argv: string[], env: NodeJS.ProcessEnv, roo
     try { return await ports.ssh(host, cmd, { ...opts, timeoutMs }); }
     catch { return { rc: null }; }
   };
-  const loopBody = async (host: string, command: string, outbox: string, canRetry: boolean) => {
+  const loopBody = async (host: string, command: string, outbox: string, canRetry: boolean, stands: () => Promise<boolean>) => {
     // Keep time for the SSH waiter to observe the remote watchdog's final reap.
     const available = remaining() - transferMs;
     const seconds = Math.floor(available / (canRetry ? 2 : 1) / 1000);
@@ -113,6 +114,11 @@ export async function dispatchReview(argv: string[], env: NodeJS.ProcessEnv, roo
       const expected = env.ELANOUS_REVIEW_LOOP_HEAD;
       if (expected && typeof row.headCommit === 'string' && !row.headCommit.startsWith(expected)) {
         return { rc: 1, stdout: Buffer.from(JSON.stringify({ pr, reviewed: false, stale: true, headCommit: row.headCommit })) };
+      }
+      if (!await stands()) {
+        ports.log('head-moved', { host, prs: [pr], head: row.headCommit });
+        await ssh(host, `rm -rf "${job}"`, {});
+        return staleReview(pr, String(row.headCommit));
       }
       const got = await ssh(host, `cat "${job}/publication.json"`, { capture: true });
       if (got.rc !== 0 || !got.stdout) return { rc: null };
@@ -159,9 +165,10 @@ export async function dispatchReview(argv: string[], env: NodeJS.ProcessEnv, roo
       return left > 0 && await ports.sleep(Math.min(ms, left)) !== false && remaining() > 0;
     } }) ?? EX_TEMPFAIL;
   if (code === EX_TEMPFAIL) {
-    const reason = [fleetHost, roomReason, failure].filter(Boolean).join(' · ');
-    // The inbox gets placement stages only. Detailed provider diagnostics stay in the run log.
-    ports.unavailable?.([fleetHost, roomReason, ...attempts].filter(Boolean).join(' · '));
+    const safeFailure = failure ? redactSecretText(failure) : undefined;
+    const reason = [fleetHost, roomReason, safeFailure].filter(Boolean).join(' · ');
+    // Preserve actionable placement refusal reasons for the inbox while redacting sensitive provider diagnostics.
+    ports.unavailable?.([fleetHost, roomReason, ...attempts, safeFailure].filter(Boolean).join(' · '));
     ports.out?.(Buffer.from(JSON.stringify(placementUnavailableResult(pr, reason)) + '\n'));
   }
   return code;

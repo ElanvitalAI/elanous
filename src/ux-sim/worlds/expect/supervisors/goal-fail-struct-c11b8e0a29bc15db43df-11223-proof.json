@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-C11B8E0A29BC15DB43DF-11223-PROOF": {
+      "expect": "green",
+      "reason": "Relay max-turn failures remain bounded, redacted, and classifiable at the real relayTryLoop entry point.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

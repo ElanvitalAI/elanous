@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: DIRECT-ACTION-CALLS-ADDRESS
+    module: src/ux-sim/sim-world/nexus/direct-action-calls-address.ts

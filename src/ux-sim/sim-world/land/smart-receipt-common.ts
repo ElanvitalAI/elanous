@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Command } from 'commander';
+import { writePs1File } from '../../../platform/win-ps1-write.js';
 import { registerWinReceiptCommands } from '../../../cli/land-graph-cli.js';
 import { runOnce, runnerPolicy } from '../../../land-graph/win-receipt-runner.js';
 import { gitAt } from '../../../git-fs/smart-run.js';
@@ -11,7 +12,11 @@ import { readReceiptRows } from '../../../kit/receipt/index.js';
 import { receiptLedgerPath } from '../../../kit/receipt/ledger-policy.js';
 import { loadReceiptIdentityPolicy, ownIdentity } from '../../../kit/receipt-identity/index.js';
 import { appendLedger, readLedger } from '../../../land-graph/land-graph.js';
-import { createLiveReviewHold } from '../../../land-graph/review-hold.js';
+import { createLiveReviewHold, loadReviewHoldPolicy } from '../../../land-graph/review-hold.js';
+import { SCENE_ABSENCE_WINDOW } from '../scene-absence-window.js';
+
+// The scene's clock lies inside an absence delegation; it states that window itself (scenes read no wall-clock window).
+const sceneWindowPolicy = () => ({ ...loadReviewHoldPolicy(), absenceDelegation: SCENE_ABSENCE_WINDOW });
 import { winStore } from '../../../land-graph/win-real-machine.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -21,7 +26,9 @@ export function mergeFixture(root: string) {
   const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid',
     '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' }).trim();
   const commit = (file: string, text: string) => {
-    writeFileSync(join(repo, file), text);
+    if (file.toLowerCase().endsWith('.ps1')) writePs1File(join(repo, file), text);
+    // ps1-encoding: not-ps1 the other fixture paths are not PowerShell scripts
+    else writeFileSync(join(repo, file), text);
     git('add', file);
     git('commit', '-qm', file);
     return git('rev-parse', 'HEAD');
@@ -108,7 +115,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ]);
     assert.ok(String(rows[1]?.why).includes(reason));
     assert.equal(readLedger(root).filter(r => r.event === 'receipt.carried').length, 2);
-    const gate = createLiveReviewHold({ stateRoot: root, configRoot: root, winRepo: repo, winPatchId: patch,
+    const gate = createLiveReviewHold({ policy: sceneWindowPolicy, stateRoot: root, configRoot: root, winRepo: repo, winPatchId: patch,
       accept: () => true, postLand: () => true, nowIso: () => '2026-12-15T13:25:00Z',
       carries: () => ({ same: false, unmeasured: false, reason: 'fixture' }) });
     const holds = [1, 2].filter(n => !gate.admission(candidate(n), null, null).admit);

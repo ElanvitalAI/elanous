@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-72E1BF7A71A75FD3BFBE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24 FU-MAIN-72E1BF7A71A75FD3BFBE",
+      "reason": "The worker probe, mission process, and fleet body require the same current access-only mirror regardless of host seat state or substrate, and sweepReadiness records distinct brain-copy-watch and mirror-expired signatures (#51380)."
+    }
+  }
+}

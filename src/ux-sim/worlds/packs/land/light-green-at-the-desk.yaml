@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: LIGHT-GREEN-AT-THE-DESK
+    module: src/ux-sim/sim-world/land/light-green-at-the-desk.ts

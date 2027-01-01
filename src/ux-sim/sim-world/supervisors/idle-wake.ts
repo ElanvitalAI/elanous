@@ -23,7 +23,7 @@
 // Literal expectations (OPS-RULES 11) · placeholder seats only · LLM 0 · no ssh · no mail outside the universe.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { opSeatWake, type OpWakeIo } from '../../../loops/op-next-action-live.js';
 import type { ConditionProbes } from '../../../loops/trigger-conditions.js';
 import { idleWake } from '../../../loops/trigger-nodes.js';
@@ -47,7 +47,7 @@ interface Posted { from: string; to: string; kind: string; body: string; refs: s
 /** The shipped YAML: its registry declaration, the wake node's input, and the seats it never targets. */
 function shippedGraph() {
   const decl = readTriggerDecl(shipped, repo);
-  const doc = parseYaml(readFileSync(join(repo, shipped), 'utf8')) as { entry_node: string; nodes: Array<{ node_id: string; input?: Record<string, unknown> }> };
+  const doc = readGraphFile(join(repo, shipped)) as { entry_node: string; nodes: Array<{ node_id: string; input?: Record<string, unknown> }> };
   const nodeInput = doc.nodes.find(n => n.node_id === doc.entry_node)!.input!; // the YAML's entry node is the wake node
   const exclude = (decl.condition!.predicate as { exclude?: string[] }).exclude ?? [];
   return { decl, nodeInput, exclude };

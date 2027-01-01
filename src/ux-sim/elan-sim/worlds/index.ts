@@ -41,6 +41,7 @@ const LOADERS: Readonly<Record<string, () => Promise<WorldRunner>>> = {
   'cos-revert': async () => (await import('./cos-revert.js')).runCosRevertWorld,
   'pipeline-council': async () => (await import('./pipeline-council.js')).runPipelineCouncilWorld,
   'steward-mail': async () => (await import('./steward-mail.js')).runStewardMailWorld,
+  'live-patrol': async () => (await import('./live-patrol.js')).runLivePatrolWorld,
 };
 
 /** The world runner for a scene directory id (= the scene's `agent:`) · null = not a world (a loop agent or the federation id). */

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63125-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-63125",
+      "reason": "The real CLI exposes both guest counting and timed announcements."
+    }
+  }
+}

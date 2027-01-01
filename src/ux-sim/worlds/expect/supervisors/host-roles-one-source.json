@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-ROLES-ONE-SOURCE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The real world-host-tag write door migrates legacy roles, gives the ledger precedence, reports disagreements, and exposes fresh role removals."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62458-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-62458-PROOF",
+      "reason": "The real canary probe holds its host across placement doors until verdict or expiry while a peer remains eligible."
+    }
+  }
+}

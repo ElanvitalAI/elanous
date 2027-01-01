@@ -1,6 +1,6 @@
 // One observation per Guardian pulse. The health response identifies the listener, not a configured port.
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { readNexusRuntimeAt } from '../../nexus/runtime.js';
 
@@ -25,5 +25,19 @@ export function probeNexusPulse(root: string, now = new Date()): void {
   }
   const dir = join(root, 'loop-agents', 'guardian');
   mkdirSync(dir, { recursive: true });
-  appendFileSync(join(dir, 'nexus-probes.jsonl'), JSON.stringify({ at: now.toISOString(), port: actualPort, status }) + '\n');
+  // Only reported hands can be measured; missing or malformed reports are unknown, not zero.
+  let sshFallbacks: number | null = null;
+  try {
+    const reports = join(root, 'hq-binding', 'hand-reads');
+    const files = readdirSync(reports).filter(name => name.endsWith('.json'));
+    if (files.length) {
+      const counts = files.map(name => JSON.parse(readFileSync(join(reports, name), 'utf8')).sshFallbacks);
+      if (counts.every(n => Number.isSafeInteger(n) && n >= 0)) {
+        const total = counts.reduce((a, b) => a + b, 0);
+        if (Number.isSafeInteger(total)) sshFallbacks = total;
+      }
+    }
+  } catch { /* No complete observation. */ }
+  const sshFallbackKpi = sshFallbacks === null ? 'unknown' : sshFallbacks === 0 ? 'met' : 'missed';
+  appendFileSync(join(dir, 'nexus-probes.jsonl'), JSON.stringify({ at: now.toISOString(), port: actualPort, status, sshFallbacks, sshFallbackKpi }) + '\n');
 }

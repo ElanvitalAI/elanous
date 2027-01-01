@@ -10,6 +10,9 @@ param(
   [string[]] $RemainingArgs
 )
 
+# The desktop reads redirected installer output as UTF-8, including account paths on Windows PowerShell 5.1.
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+
 # Windows counterpart of scripts/install.sh - same layout:
 # ASCII only: Windows PowerShell 5.1 reads a BOM-less script in the system ANSI code page, so a UTF-8 'no-entry sign' (E2 9B 94)
 # becomes a cp1252 closing quote (0x94) on an English Windows and the parser fails (bare Server 2025, 2026-09-25).
@@ -60,6 +63,8 @@ $script:prefixInstallJsonExistedBefore = $false
 $script:prefixInstallJsonContentBefore = $null
 $script:prefixInstallJsonModified = $false
 $script:lastWords = $null
+$script:callerCacheDir = $env:BUN_INSTALL_CACHE_DIR
+$script:ownedCacheLock = $null
 
 function Write-LockStep([string] $Step, [string] $Status, [string] $Target) {
   [Console]::Out.WriteLine("WIN-LOCK-STEP: $Step $Status $Target")
@@ -256,7 +261,7 @@ function Open-InstallerProfile([string] $Path) {
     Read-Text $Path | Out-Null
     return $Path
   } catch {
-    [Console]::Out.WriteLine("WARN: PowerShell profile skipped, folder not reachable: $Path")
+    [Console]::Out.WriteLine("WARN: PowerShell profile skipped, folder not reachable: $Path ($($_.Exception.Message))")
     return $null
   }
 }
@@ -711,6 +716,21 @@ $markerStart = '# >>> elanous installer PATH >>>'
 $markerEnd = '# <<< elanous installer PATH <<<'
 New-Item -ItemType Directory -Force -Path $Prefix | Out-Null
 $Prefix = (Resolve-Path -LiteralPath $Prefix).Path
+$privateCacheDir = Join-Path $Prefix 'cache'
+if ([string]::IsNullOrWhiteSpace($script:callerCacheDir)) {
+  $env:BUN_INSTALL_CACHE_DIR = $privateCacheDir
+}
+$privateCacheIsLink = (Test-Path -LiteralPath $privateCacheDir) -and (((Get-Item -LiteralPath $privateCacheDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)
+if ($env:BUN_INSTALL_CACHE_DIR -eq $privateCacheDir -and -not $privateCacheIsLink) {
+  New-Item -ItemType Directory -Force -Path $privateCacheDir | Out-Null
+  $ownedCacheLockPath = Join-Path $Prefix '.owned-cache-install.lock'
+  try {
+    New-Item -Path $ownedCacheLockPath -ItemType Directory -ErrorAction Stop | Out-Null
+    $script:ownedCacheLock = $ownedCacheLockPath
+  } catch {
+    Fail 'The private installer cache is busy or its lock needs inspection; no installation was started.' 1
+  }
+}
 $script:prefixInstallJsonPath = Join-Path -Path $Prefix -ChildPath 'install.json'
 if (Test-Path -LiteralPath $script:prefixInstallJsonPath -PathType Leaf) {
   $script:prefixInstallJsonExistedBefore = $true
@@ -719,13 +739,13 @@ if (Test-Path -LiteralPath $script:prefixInstallJsonPath -PathType Leaf) {
   $script:prefixInstallJsonExistedBefore = $false
   $script:prefixInstallJsonContentBefore = $null
 }
-$pathLiteral = (Join-Path $Prefix 'bin').Replace("'", "''")
+$pathLiteral = (Join-Path $Prefix 'bin') -replace "['\u2018-\u201b]", '$0$0'
 $pathLine = '$env:PATH = ''' + $pathLiteral + ''' + [IO.Path]::PathSeparator + $env:PATH'
 # WIN-KOREAN-USER-FIRST-SETUP: Windows PowerShell 5.1 writes and reads a profile in the ANSI code page, so a Korean account folder
 # is named through $env:USERPROFILE. A block an earlier installer wrote (whole or garbled) is ours when the rest of it matches.
 $pathOwn = $pathLine
 if ($pathLiteral -match '[^\x20-\x7e]' -and $env:USERPROFILE) {
-  $homeLiteral = $env:USERPROFILE.Replace("'", "''")
+  $homeLiteral = $env:USERPROFILE -replace "['\u2018-\u201b]", '$0$0'
   if ($pathLiteral.StartsWith($homeLiteral + '\', [StringComparison]::OrdinalIgnoreCase)) {
     $pathTail = $pathLiteral.Substring($homeLiteral.Length)
     if ($pathTail -notmatch '[^\x20-\x7e]') {
@@ -935,6 +955,23 @@ $versionSuffix = ''
       Write-Output "Bundled files not used: $treeReason. Installing the dependencies one by one"
     }
   }
+  $ownedCacheNew = '0'
+  if (-not $treeInstalled -and $script:ownedCacheLock) {
+    try {
+      $sha512 = [Security.Cryptography.SHA512]::Create()
+      try {
+        $stream = [IO.File]::OpenRead($installTarball)
+        try {
+          $hashBytes = $sha512.ComputeHash($stream)
+        } finally { $stream.Dispose() }
+      } finally { $sha512.Dispose() }
+      $ownedCacheDigest = ([BitConverter]::ToString($hashBytes) -replace '-', '').ToLowerInvariant()
+      $ownedCacheEntry = Join-Path $privateCacheDir ("@T@sha512-" + $ownedCacheDigest.Substring(0, 32) + "@@@1")
+      if (-not (Test-Path -LiteralPath $ownedCacheEntry)) { $ownedCacheNew = '1' }
+    } catch {
+      Fail 'Could not identify private cache archive.' 1
+    }
+  }
   if (-not $treeInstalled) {
   New-Item -ItemType Directory -Force -Path $versionDirectory | Out-Null
   $packagePath = Join-Path $versionDirectory 'package.json'
@@ -1085,6 +1122,9 @@ $versionSuffix = ''
   if (-not $metadataCommit -and $packedBuild -and $packedBuild.commit -cmatch '^[0-9a-f]{40}$') { $metadataCommit = $packedBuild.commit }
   if ($metadataCommit) { $metadata.commit = $metadataCommit }
   if (-not $NoModifyPath -and $profilePath) {
+    # The block in the profile is a convenience, like the profile itself (Open-InstallerProfile): a profile that cannot be written - read-only, open
+    # elsewhere, held by a policy - is said with its reason. The user PATH below is what a new shell reads, and that one still stops the install.
+    $profileBefore = $null
     try {
       $profileBefore = Read-Text $profilePath
       if (-not $profileBefore.Contains($markerStart)) {
@@ -1094,7 +1134,10 @@ $versionSuffix = ''
         $script:profileContentBefore = $profileBefore
       }
     } catch {
-      Fail "failed to update PowerShell profile PATH ($($_.Exception.Message))" 1
+      $profileReason = $_.Exception.Message
+      # Half a block would break the person's next shell.
+      try { if ($null -ne $profileBefore -and (Read-Text $profilePath) -cne $profileBefore) { [IO.File]::WriteAllText($profilePath, $profileBefore) } } catch { $profileReason += "; could not be put back: $($_.Exception.Message)" }
+      [Console]::Out.WriteLine("WARN: PowerShell profile left as it was: $profilePath ($profileReason)")
     }
   }
   # The default execution policy (Restricted) skips $PROFILE in a new window - the user PATH is what a fresh shell sees.
@@ -1133,6 +1176,102 @@ $versionSuffix = ''
     Fail "failed to write aside cleanup manifest ($($_.Exception.Message))" 1
   }
   $script:installTxCommitted = $true
+  if (-not $treeInstalled) {
+    $cacheCleanupScript = @'
+const fs = require("node:fs"), crypto = require("node:crypto"), path = require("node:path");
+const [prefix, archive, ownedLock, isNew] = process.argv.slice(-4);
+const file = path.join(prefix, "cache-archive-history.json"), temp = file + "." + process.pid, lock = file + ".lock";
+let held = false;
+try {
+  const valid = v => typeof v === "string" && /^[0-9a-f]{128}$/.test(v);
+  const digest = crypto.createHash("sha512").update(fs.readFileSync(archive)).digest("hex");
+  fs.mkdirSync(lock);
+  held = true;
+  let existing = {};
+  try {
+    if (!fs.lstatSync(file).isFile()) throw new Error("history is not a regular file");
+    existing = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch (e) { if (e.code !== "ENOENT") throw e; }
+  const previous = valid(existing.current) && existing.current !== digest ? existing.current : existing.previous;
+  const history = { current: digest, ...(valid(previous) && previous !== digest ? { previous } : {}) };
+  fs.writeFileSync(temp, JSON.stringify(history) + "\n", { mode: 0o600 });
+  fs.renameSync(temp, file);
+  if (ownedLock) {
+    try {
+      const root = path.join(prefix, "cache"), manifest = path.join(prefix, "owned-cache-entries.json");
+      let entries = [];
+      try {
+        if (!fs.lstatSync(manifest).isFile()) throw new Error("manifest is not a regular file");
+        const saved = JSON.parse(fs.readFileSync(manifest, "utf8"));
+        if (saved.schema !== 1 || !Array.isArray(saved.entries)) throw new Error("invalid manifest");
+        entries = saved.entries;
+      } catch (e) { if (e.code !== "ENOENT") throw e; }
+      if (entries.some(x => !x || !valid(x.digest) || !Number.isSafeInteger(x.dev) || !Number.isSafeInteger(x.ino) || !valid(x.packageHash))) throw new Error("invalid manifest entry");
+      const entryPath = d => path.join(root, `@T@sha512-${d.slice(0, 32)}@@@1`);
+      const inspect = d => {
+        const dir = entryPath(d), st = fs.lstatSync(dir);
+        if (!st.isDirectory()) throw new Error("not a directory");
+        const packageFile = path.join(dir, "package.json");
+        if (!fs.lstatSync(packageFile).isFile()) throw new Error("package metadata is not a regular file");
+        const bytes = fs.readFileSync(packageFile), pkg = JSON.parse(bytes);
+        if (pkg.name !== "elanous" || typeof pkg.version !== "string" || !pkg.version) throw new Error("unrecognized package");
+        return { digest: d, dev: st.dev, ino: st.ino, packageHash: crypto.createHash("sha512").update(bytes).digest("hex") };
+      };
+      if (isNew === "1") {
+        const entry = inspect(digest);
+        entries = entries.filter(x => x.digest !== digest);
+        entries.push(entry);
+      }
+      const save = () => {
+        fs.writeFileSync(manifest + "." + process.pid, JSON.stringify({ schema: 1, entries }) + "\n", { mode: 0o600 });
+        fs.renameSync(manifest + "." + process.pid, manifest);
+      };
+      save();
+      const kept = [];
+      for (const entry of entries) {
+        if (entry.digest.slice(0, 32) === history.current.slice(0, 32) || (history.previous && entry.digest.slice(0, 32) === history.previous.slice(0, 32))) { kept.push(entry); continue; }
+        try {
+          const observed = inspect(entry.digest);
+          if (observed.dev !== entry.dev || observed.ino !== entry.ino || observed.packageHash !== entry.packageHash) throw new Error("entry identity changed");
+          fs.rmSync(entryPath(entry.digest), { recursive: true });
+        } catch (e) {
+          console.error(`Could not remove owned cache entry ${entryPath(entry.digest)}: ${e.message}`);
+          kept.push(entry);
+        }
+      }
+      entries = kept;
+      save();
+    } catch (e) { console.error(`Could not clean private cache: ${e.message}`); }
+  }
+} catch (e) {
+  console.error(`Could not record cache archive history: ${e.message}`);
+} finally {
+  try { fs.rmSync(temp, { force: true }); } catch {}
+  if (held) try { fs.rmdirSync(lock); } catch {}
+}
+'@
+    $cacheInspectScript = @'
+const fs = require("node:fs"), path = require("node:path");
+const root = process.argv.at(-1);
+let names;
+try { names = fs.readdirSync(root); } catch (e) {
+  if (e.code !== "ENOENT") console.error(`Could not inspect Bun cache ${root}: ${e.message}`);
+  process.exit(0);
+}
+for (const name of names) {
+  if (!name.startsWith("@T@")) continue;
+  const entry = path.join(root, name);
+  try {
+    if (!fs.lstatSync(entry).isDirectory()) throw new Error("not a directory");
+    const pkg = JSON.parse(fs.readFileSync(path.join(entry, "package.json"), "utf8"));
+    if (typeof pkg.name !== "string" || !pkg.name || typeof pkg.version !== "string" || !pkg.version) throw new Error("missing package identity");
+  } catch { console.error(`Unrecognized Bun cache entry retained: ${entry}`); }
+}
+'@
+    $activeCacheDir = if ($env:BUN_INSTALL_CACHE_DIR) { $env:BUN_INSTALL_CACHE_DIR } else { Join-Path (Join-Path (Resolve-InstallerUserHome) '.bun') 'install\cache' }
+    try { & $bunPath -e $cacheCleanupScript $Prefix $installTarball ([string]$script:ownedCacheLock) $ownedCacheNew } catch { [Console]::Error.WriteLine('Could not record cache archive history.') }
+    try { & $bunPath -e $cacheInspectScript $activeCacheDir } catch { [Console]::Error.WriteLine('Could not inspect Bun cache.') }
+  }
   # What an interrupted install left behind goes last: removing it first held a second try up for two minutes.
   Get-ChildItem -LiteralPath $versionsDirectory -Directory -Force -ErrorAction SilentlyContinue | Where-Object {
     $_.Name -cmatch '^p-[0-9a-f]{8}$' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $_.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddMinutes(-30)
@@ -1162,6 +1301,8 @@ $versionSuffix = ''
     if ([Console]::IsErrorRedirected) { [Console]::Error.Flush(); $err = [Console]::OpenStandardError(); $err.Write($bytes, 0, $bytes.Length); $err.Flush() }
   }
   if ($tempDirectory) { Remove-Item -LiteralPath $tempDirectory -Recurse -Force -ErrorAction SilentlyContinue }
+  if ($script:ownedCacheLock) { Remove-Item -LiteralPath $script:ownedCacheLock -Force -ErrorAction SilentlyContinue }
+  $env:BUN_INSTALL_CACHE_DIR = $script:callerCacheDir
 }
 } finally {
   if ($PSVersionTable.PSEdition -eq 'Desktop') { $env:PSModulePath = $installerModulePath }

@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { runOnSeat, type SeatEntry } from '../compute-grant/client.js';
+import { runInLine, seatFetch, type LineOptions, type SeatEntry } from '../compute-grant/client.js';
 import { holdMicros, parseGrantPolicy, usd } from '../compute-grant/policy.js';
 import grantPack from '../../../graphs/policies/compute-grant.yaml';
 import { runImageTo3d, type WorkerInput } from '../runpod-gpu/run.js';
@@ -39,6 +39,10 @@ export interface ConvertOptions {
   readonly fetch?: typeof globalThis.fetch;
   readonly now?: () => Date;
   readonly signal?: AbortSignal;
+  /** One request to the seat's relay may take this long · the time in its line is not counted. */
+  readonly seatRequestLimit?: () => AbortSignal;
+  readonly onWait?: LineOptions['onPlace'];
+  readonly sleep?: LineOptions['sleep'];
   /** Records GpuEvent rows for the own-key route (same shape as the CLI ledger). */
   readonly record?: (event: unknown) => void;
   /** How source/fallback decisions are reported (English, one line each). */
@@ -55,6 +59,8 @@ export interface ConvertResult {
   /** Each paid attempt and what it spent, in order. */
   readonly attempts: readonly Attempt[];
   readonly cold?: boolean;
+  /** the relay's number of the seat run that made it */
+  readonly run?: string;
   readonly seatLimits?: SeatRunLimits;
   /** One-line English reason when !ok. */
   readonly reason?: Gen3dFailure;
@@ -101,15 +107,16 @@ export interface SeatRunLimits {
   max_seconds?: unknown;
 }
 
-async function viaSeat(photo: Buffer, seat: SeatEntry, stage: Gen3dStage | undefined, fetchImpl: typeof globalThis.fetch): Promise<
-  ({ ok: true; modelUrl: string; costMicros: number } & SeatRunLimits) | { ok: false; code: string }
+async function viaSeat(photo: Buffer, seat: SeatEntry, stage: Gen3dStage | undefined, fetchImpl: typeof globalThis.fetch, line: LineOptions): Promise<
+  ({ ok: true; modelUrl: string; costMicros: number; run?: string } & SeatRunLimits) | { ok: false; code: string }
 > {
-  const r = await runOnSeat(seat, BOOTH_STUDIO_JOB, { image_b64: photoInput(photo), ...(stage ? { model: stage } : {}) }, fetchImpl);
+  const r = await runInLine(seat, BOOTH_STUDIO_JOB, { image_b64: photoInput(photo), ...(stage ? { model: stage } : {}) }, fetchImpl, line);
+  if (!r) return { ok: false, code: 'run-failed' };
   if (!r.ok) return { ok: false, code: r.code };
   const receipt = r as SeatRunLimits & { output?: Record<string, unknown>; cost?: string };
   const modelUrl = String(receipt.output?.modelUrl ?? '');
   const n = Number(String(receipt.cost ?? '').replace(/^\$/, ''));
-  return { ok: true, modelUrl, costMicros: Number.isFinite(n) && n >= 0 ? Math.round(n * 1e6) : 0,
+  return { ok: true, modelUrl, run: r.run, costMicros: Number.isFinite(n) && n >= 0 ? Math.round(n * 1e6) : 0,
     badge: receipt.badge, max_seconds: receipt.max_seconds };
 }
 
@@ -160,9 +167,9 @@ export async function convertPhotoTo3d(photo: Buffer, opts: ConvertOptions): Pro
       emit({ kind: 'fallback', from: 'seat', reason: 'budget', detail: `seat hold ${usd(budgetMicros)} exceeds the ${usd(left())} left (${usd(spent())} already spent)` });
     } else {
       emit({ kind: 'source', source: 'seat' });
-      const run = await viaSeat(photo, seat, opts.seatStage, ((url, init) => fetchImpl(url, {
-        ...init, redirect: 'error', signal: opts.signal,
-      })) as typeof fetch);
+      const run = await viaSeat(photo, seat, opts.seatStage, ((url, init) => (opts.fetch ?? seatFetch)(String(url), {
+        ...init, redirect: 'error', signal: AbortSignal.any([opts.signal, opts.seatRequestLimit?.()].filter((s) => s !== undefined)),
+      })) as typeof fetch, { signal: opts.signal, onPlace: opts.onWait, sleep: opts.sleep });
       const refused = !run.ok && (run.code === 'budget-exhausted' || run.code === 'seat-cap-reached');
       if (run.ok) seatLimits = { badge: run.badge, max_seconds: run.max_seconds };
       attempts.push({ source: 'seat', ok: run.ok,
@@ -170,7 +177,7 @@ export async function convertPhotoTo3d(photo: Buffer, opts: ConvertOptions): Pro
       const withinBudget = opts.relaySeat || spent() <= budgetMicros;
       if (run.ok && withinBudget && run.modelUrl) {
         const glb = await fetchRelayGlb(run.modelUrl, seat, fetchImpl, opts.signal);
-        if (glb && !opts.signal?.aborted) return { ...done(glb, 'seat'), seatLimits };
+        if (glb && !opts.signal?.aborted) return { ...done(glb, 'seat'), seatLimits, run: run.run };
         reason = 'provider';
         emit({ kind: 'fallback', from: 'seat', reason: 'run-failed', detail: 'the model URL could not be fetched' });
       } else {

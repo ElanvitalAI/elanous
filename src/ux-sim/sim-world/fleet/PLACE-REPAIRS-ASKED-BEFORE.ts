@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runConductorNode, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { repairFactsAhead } from '../../../kit/fleet-conductor/light-repair.js';
 import { turnHolder } from '../../../kit/fleet-conductor/turn.js';
 import { world } from './repair-goals-go-to-subagents.js';
 import type { SimWorldScenario } from '../types.js';
@@ -34,6 +35,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const unread = said.trim().split('\n').map(x => JSON.parse(x) as { kind: string; pr?: number }).filter(e => e.kind === 'repair-unread').map(e => e.pr);
     assert.deepEqual(unread, [12]);
     assert.ok(w.launches.some(x => x.kind === 'subagent' && x.goals.some(g => /LAND-REPAIR-1[13]/.test(g.id))), JSON.stringify(w.launches.map(x => [x.kind, x.goals.map(g => g.id)])));
+    // C2: one that the last turn had to ask about itself is read before the next turn. A head that has moved meanwhile is not.
+    const asked: number[] = [], none = { goals: {}, batches: {}, pregates: {} } as unknown as Parameters<typeof repairFactsAhead>[1];
+    const ahead = { ...d, dir: join(d.dir, 'c2'), ports: { ...d.ports, repairFacts: (t: { pr: number }) => { asked.push(t.pr); return { files: ['src/a.ts'], conflict: false }; } } } as typeof d;
+    const heads: Record<number, string> = { 14: '4'.repeat(40), 15: '5'.repeat(40) }, target = (pr: number) => ({ pr, branch: `fleet/${pr}`, head: heads[pr]! });
+    const listed = ((pr: number) => ({ state: 'OPEN', branch: `fleet/${pr}`, head: heads[pr]! })) as unknown as Parameters<typeof repairFactsAhead>[2];
+    const first = repairFactsAhead(ahead, none, listed)!;
+    assert.deepEqual(asked, []);
+    first(target(14)); first(target(14)); first(target(15));
+    assert.deepEqual(asked, [14, 15], 'once each in the turn');
+    heads[15] = '6'.repeat(40);
+    const second = repairFactsAhead(ahead, none, listed)!;
+    assert.deepEqual(asked, [14, 15, 14], 'before the turn');
+    second(target(14));
+    assert.deepEqual(asked, [14, 15, 14]);
     return { ok: true };
   },
 }];

@@ -27,7 +27,7 @@ describe('LlmCatalogCard · render contract', () => {
       </DaemonContext.Provider>,
     );
     expect(html).toContain('data-testid="llm-catalog-card"');
-    expect(html).toContain('LLM Catalog');
+    expect(html).toContain('Every AI model Elanous knows');
   });
 
   test('shows refresh button + summary slot', () => {
@@ -51,6 +51,6 @@ describe('LlmCatalogCard · render contract', () => {
     expect(html).toContain('data-testid="llm-catalog-view-toggle"');
     // Default view = list · toggle button shows what the click would
     // switch to ('matrix') so the label hint matches the action.
-    expect(html).toMatch(/llm-catalog-view-toggle"[^>]*>matrix</);
+    expect(html).toMatch(/llm-catalog-view-toggle"[^>]*>Table</);
   });
 });

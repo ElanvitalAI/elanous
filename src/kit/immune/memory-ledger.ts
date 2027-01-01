@@ -8,6 +8,7 @@
 // - kit/homeostasis/playbook.ts supplies treatment recipes.
 
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { isDeepStrictEqual } from 'node:util';
@@ -16,6 +17,42 @@ import { readCases } from '../case-ledger/index.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { agentHome } from '../../loop-agent/memory.js';
 import { signatureKey, type AntigenSignature, type MemoryRow, type Treatment, type TreatmentGrade } from './types.js';
+import type { ChecklistAddInput } from '../../release-loop/checklist.js';
+
+export interface AntibodyRepairCellPolicy {
+  title: string;
+  liaison_map_organ: string;
+  owner?: string | null;
+}
+
+export interface AntibodyRepairCellBoard {
+  has(id: string): boolean;
+  add(cell: ChecklistAddInput): void;
+}
+
+export function antibodyRepairCell(signature: AntigenSignature, policy: AntibodyRepairCellPolicy): ChecklistAddInput {
+  const key = signatureKey(signature);
+  const id = `immune-antibody-repair-${createHash('sha256').update(key).digest('hex').slice(0, 20)}`;
+  const cell: ChecklistAddInput = {
+    id,
+    title: policy.title,
+    body: `liaison-map organ: ${policy.liaison_map_organ}\nantigen: ${key}`,
+    doneCriterion: 'Repeated antigen detections create exactly one structural-repair cell',
+  };
+  if (policy.owner) cell.owner = policy.owner;
+  return cell;
+}
+
+export function ensureAntibodyRepairCell(cell: ChecklistAddInput, board: AntibodyRepairCellBoard): boolean {
+  if (board.has(cell.id)) return false;
+  try {
+    board.add(cell);
+    return true;
+  } catch (error) {
+    if (board.has(cell.id)) return false;
+    throw error;
+  }
+}
 
 export interface MemoryPolicy {
   auto_min_success: number;
@@ -68,30 +105,45 @@ function readLedger(stateRoot: string): MemoryRow[] {
     .map(line => JSON.parse(line) as MemoryRow);
 }
 
-/** Active rows only; a lesson is invalid if any of its supporting keys is withdrawn. */
-export function readMemory(stateRoot = effectiveInstanceRoot()): MemoryRow[] {
-  const rows = readLedger(stateRoot);
+function invalidationCutoffs(rows: readonly MemoryRow[]): Map<string, number> {
   // An invalidation withdraws the evidence that preceded it. A later receipt is
   // independent evidence and must be available for the next guardian recall.
-  const invalidatedAt = new Map<string, number>();
-  for (const [index, row] of rows.entries()) {
-    if (row.kind === 'invalidation') invalidatedAt.set(row.key, index);
+  const maxInvalidAt = new Map<string, number>();
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    if (row.kind === 'invalidation') maxInvalidAt.set(row.key, i);
   }
-  const withdrawn = new Set(invalidatedAt.keys());
-  const invalidLessons = new Set<string>();
   let changed: boolean;
   do {
     changed = false;
-    for (const row of rows) {
-      if (!invalidLessons.has(row.key) && row.body.type === 'subagent-lesson' && Array.isArray(row.body.evidence) &&
-          row.body.evidence.some((key: unknown) => typeof key === 'string' && (withdrawn.has(key) || invalidLessons.has(key)))) {
-        invalidLessons.add(row.key);
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]!;
+      if (row.kind === 'invalidation' || row.body.type !== 'subagent-lesson' || !Array.isArray(row.body.evidence)) continue;
+      let evInvalidAt = -1;
+      for (const key of row.body.evidence) {
+        if (typeof key === 'string') evInvalidAt = Math.max(evInvalidAt, maxInvalidAt.get(key) ?? -1);
+      }
+      if (evInvalidAt > i && (maxInvalidAt.get(row.key) ?? -1) < evInvalidAt) {
+        maxInvalidAt.set(row.key, evInvalidAt);
         changed = true;
       }
     }
   } while (changed);
-  return rows.filter((row, index) => row.kind !== 'invalidation' && !invalidLessons.has(row.key) &&
-    (!invalidatedAt.has(row.key) || index > invalidatedAt.get(row.key)!));
+  return maxInvalidAt;
+}
+
+/** Active rows only; invalidations exclude earlier rows for a key and dependent lessons. */
+export function readMemory(stateRoot = effectiveInstanceRoot()): MemoryRow[] {
+  const rows = readLedger(stateRoot);
+  const maxInvalidAt = invalidationCutoffs(rows);
+  return rows.filter((row, i) => row.kind !== 'invalidation' && i > (maxInvalidAt.get(row.key) ?? -1));
+}
+
+/** Withdrawn treatment rows kept as dedup history so retained receipts are not re-collected. */
+export function readWithdrawnMemory(stateRoot = effectiveInstanceRoot()): MemoryRow[] {
+  const rows = readLedger(stateRoot);
+  const maxInvalidAt = invalidationCutoffs(rows);
+  return rows.filter((row, i) => row.kind === 't-memory' && i <= (maxInvalidAt.get(row.key) ?? -1));
 }
 
 /** Withdraw a key without rewriting the ledger. Repeating the request is idempotent. */
@@ -101,8 +153,16 @@ export function withdrawMemory(key: string, reason: string, stateRoot = effectiv
   mkdirSync(dirname(path), { recursive: true });
   withFileLockSync(`${path}.withdraw.lock`, () => {
     const rows = readLedger(stateRoot);
-    if (!rows.some(row => row.kind !== 'invalidation' && row.key === key)) throw new Error(`Unknown immune memory key: ${key}`);
-    if (rows.some(row => row.kind === 'invalidation' && row.key === key)) return;
+    let lastRowIndex = -1;
+    let lastInvalidIndex = -1;
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]!;
+      if (row.key !== key) continue;
+      if (row.kind === 'invalidation') lastInvalidIndex = i;
+      else lastRowIndex = i;
+    }
+    if (lastRowIndex === -1) throw new Error(`Unknown immune memory key: ${key}`);
+    if (lastRowIndex < lastInvalidIndex) return;
     recordMemory({ kind: 'invalidation', key, at: new Date().toISOString(), body: { reason } }, stateRoot);
   }, { breakDeadHolder: true });
 }
@@ -256,9 +316,17 @@ function occurrenceId(row: MemoryRow): unknown {
 
 /** Return only the rows the guardian must append. Retried batches can include
  *  events that were committed before an interrupted pulse. */
-export function convergeEvents(events: readonly CaseTreatmentEvent[], existing: readonly MemoryRow[]): MemoryRow[] {
+export function convergeEvents(
+  events: readonly CaseTreatmentEvent[],
+  existing: readonly MemoryRow[],
+  withdrawn: readonly MemoryRow[] = [],
+): MemoryRow[] {
   const identity = (key: string, id: unknown) => JSON.stringify([key, id]);
-  const seen = new Set(existing.filter(row => row.kind === 't-memory').map(row => identity(row.key, occurrenceId(row))));
+  const seen = new Set(
+    [...existing, ...withdrawn]
+      .filter(row => row.kind === 't-memory')
+      .map(row => identity(row.key, occurrenceId(row))),
+  );
   const pending: MemoryRow[] = [];
   for (const event of events) {
     const { signature, treatment, outcome, at, reason = '', simReplaySha } = event;

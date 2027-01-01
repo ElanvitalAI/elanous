@@ -2,7 +2,8 @@
 // path is hit — non-critical refusals are warnings, parallel branches, mark/skip with a reason, a normal run blocked by a
 // non-critical refusal switches itself at T−60m. Six scenarios × 3 seeds + edges e1…e7. Commands are fake (timed rc files);
 // the seed varies step durations, tick grain and which host is slow. Expectations are independent literals.
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import * as gitRunner from '../git-fs/runner.js';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,7 +17,7 @@ import { hostsFor } from '../kit/resource-facts/route.js';
 const V = '0.3.36';
 const CLOCK = { rehearsalAt: '2026-11-25T13:00:00.000Z', cutAt: '2026-11-25T19:00:00.000Z', publishAt: '2026-11-25T21:00:00.000Z' };
 const SHA = 'c0ffee00c0ffee00c0ffee00c0ffee00c0ffee00';
-const OPTS = { seatState: '/hq/seat-state', uid: 501, cli: 'elanous', repo: '/r', instanceRoot: '/i', pregateHosts: hostsFor('pregate') };
+const OPTS = { railHqHost: null, seatState: '/hq/seat-state', uid: 501, cli: 'elanous', instanceRoot: '/i', pregateHosts: hostsFor('pregate') };
 const SEEDS = [1, 7, 42];
 
 let root: string;
@@ -63,7 +64,7 @@ function deps(): ExecDeps {
     },
     alive: (p) => { const pr = procs.get(p); return !!pr && !pr.dead && now.getTime() < pr.end; },
     post: (to, _kind, body) => { mail.push({ to, body }); return `msg#${mail.length}`; },
-    planOptions: OPTS,
+    planOptions: { ...OPTS, repo: join(root, 'missing-repo') },
     readNextNotes: () => '## What you get\nA release benefit\n',
     ...(preAuthGo ? { preAuthGo } : {}),
   };
@@ -206,11 +207,20 @@ describe('edges', () => {
 
   test('e2 surgery mark on prepare, then publish itself fails → must stop, never published', async () => {
     fresh(42); exits.prepare = [1]; exits.publish = [1];
-    await tickFor(8 * 60);
-    markDone(root, V, 'prepare', 'REL', 'surgery', now);
-    await tickFor(4 * 60);
-    const s = loadRun(root, V)!;
-    expect(s.hardStop!.step).toBe('publish'); expect(started).not.toContain('npm'); expect(started).toContain('traffic-restore');
+    const git = spyOn(gitRunner, 'runGitCommand');
+    try {
+      await tickFor(8 * 60);
+      expect(loadRun(root, V)!.hardStop!.step).toBe('prepare'); expect(published()).toBe(0);
+      markDone(root, V, 'prepare', 'REL', 'surgery', now);
+      await tickFor(4 * 60);
+      const s = loadRun(root, V)!;
+      expect(s.hardStop!.step).toBe('publish'); expect(s.steps.publish!.status).toBe('failed');
+      expect(kinds()).not.toContain('step-done:publish'); expect(published()).toBe(1);
+      expect(started).not.toContain('npm'); expect(started).toContain('traffic-restore');
+      expect(git.mock.calls.filter(([repo]) => repo === join(root, 'missing-repo'))).toHaveLength(0);
+      const metric = JSON.parse(readFileSync(join(root, 'release-graph', V, 'landing-window', 'metric.json'), 'utf8'));
+      expect(metric).toMatchObject({ published: false, landings: null, perHour: null, landedPrs: null });
+    } finally { git.mockRestore(); }
   });
 
   test('e3 clocks: T−60m exactly switches · T−61m does not · past publish runs at once', async () => {

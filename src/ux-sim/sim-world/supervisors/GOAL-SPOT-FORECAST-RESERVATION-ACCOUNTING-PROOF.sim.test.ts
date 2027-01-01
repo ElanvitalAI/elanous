@@ -99,10 +99,15 @@ test(scene + ' · one repair proof worker leaves the rest of the relay for revie
   expect(launches).toHaveLength(1);
 });
 
-test(scene + ' · idle surplus needs both the registered role and its image proof', async () => {
-  for (const role of [false, true]) for (const proof of [false, true]) {
-    const { stage, launches } = await replay(0, role, proof);
-    expect(stage).toBe(role && proof ? 'impl' : 'pregate');
-    expect(launches).toHaveLength(role && proof ? 0 : 1);
-  }
-});
+for (const { suffix, role, proof, stage, launches } of [
+  { suffix: '', role: false, proof: false, stage: 'pregate', launches: 1 },
+  { suffix: ' · proof only', role: false, proof: true, stage: 'pregate', launches: 1 },
+  { suffix: ' · role only', role: true, proof: false, stage: 'pregate', launches: 1 },
+  { suffix: ' · role and proof', role: true, proof: true, stage: 'impl', launches: 0 },
+]) {
+  test(scene + ' · idle surplus needs both the registered role and its image proof' + suffix, async () => {
+    const result = await replay(0, role, proof);
+    expect(result.stage).toBe(stage);
+    expect(result.launches).toHaveLength(launches);
+  });
+}

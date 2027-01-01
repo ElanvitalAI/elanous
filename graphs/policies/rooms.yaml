@@ -43,9 +43,18 @@ pinsMax: 50
 router:
   # Messages of the thread handed to an agent as context.
   contextMessages: 20
-  # One agent turn's deadline; past it the room gets one «did not answer» line.
+  # One agent turn's deadline; past it the room gets one «did not answer» line. While words keep coming it starts again.
   replyTimeoutMs: 180000
-  replyMaxChars: 8000
+  # An answer may hold a whole page or a small app (the same blocks the chat draws).
+  replyMaxChars: 60000
+  # A bot reads at most this much of one earlier line.
+  contextLineMaxChars: 6000
+  # A growing answer is shown again at most this often, and grows at most this long.
+  liveEveryMs: 700
+  growingMaxMs: 900000
+  # ROOMS-BOT-TOOLS: a bot's question before it does something waits this long for the owner; then it is not done. One turn asks at most this often.
+  questionMaxMs: 600000
+  questionsMax: 8
 
 # Who can be invited and how a mention reaches them.
 #   runtime cli  = one subprocess per turn, the prompt on stdin, the reply = stdout (subscription CLIs on this host).

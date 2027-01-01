@@ -181,6 +181,33 @@ describe('SUPPLY-AUTO-PULL-NEXT-VERSIONS', () => {
     expect(fired).toEqual([['NEXT-P0']]);
   });
 
+  test('extractOpenPrCellIds handles priority-prefixed seat titles and refill skips those cells', () => {
+    const openPrs = extractOpenPrCellIds([
+      { number: 45770, title: '[OP] p1 LAND-LED-FP-PER-PR — fingerprint', state: 'OPEN' },
+      { number: 45771, title: '[OP] P0 NEXT-CELL: fix', state: 'OPEN' },
+    ]);
+    expect(openPrs.has('LAND-LED-FP-PER-PR')).toBe(true);
+    expect(openPrs.has('NEXT-CELL')).toBe(true);
+
+    const fired: string[][] = [];
+    const res = supplyTick(
+      { queue: 10, batches: 0, pregate: 0, hands: 0 },
+      policy,
+      {
+        goals: () => selectGoalsAcrossBoards(
+          [{ version: '0.4.13', items: [cell('LAND-LED-FP-PER-PR', 'P1', 'src/a.ts'), cell('ELIGIBLE-CELL', 'P1', 'src/b.ts')] }],
+          [],
+          id => openPrs.has(id),
+          policy.batch_cells,
+        ),
+        place: (goals) => { fired.push(goals.map(g => g.cell)); return { host: 'idle-host', detail: 'ok' }; },
+        exhaust: () => {},
+      },
+    );
+    expect(res.status).toBe('fired');
+    expect(fired).toEqual([['ELIGIBLE-CELL']]);
+  });
+
   for (const seed of [1, 2, 3, 4, 5]) { // 출처: SimWorld 5-seed both-engine conformance
     test(`sim scene supply/auto-pull-next-versions seed ${seed} passes on both engines`, async () => {
       const runDir = mkdtempSync(join(tmpdir(), `sim-supply-auto-pull-s${seed}-`));

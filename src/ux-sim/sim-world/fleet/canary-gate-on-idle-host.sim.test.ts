@@ -9,6 +9,7 @@ import { parse, stringify } from 'yaml';
 import { loadIncidentPolicy } from '../../../kit/incident/index.js';
 import { resourceFacts } from '../../../kit/resource-facts/index.js';
 import { closeRequest, loadRailPolicy, openRequest } from '../../../kit/stage-ledger/rail.js';
+import { hostSeat } from '../../../kit/resource-facts/host-seat.js';
 import { setOpsValue } from '../../../kit/ops-values/live.js';
 import { aloneMs, harvestCanary, probeAfterHQ, type Ports } from '../../../worker/fleet-canary.js';
 import { canaryLedger, canaryReason, installedCanary } from '../../../worker/fleet-canary-ledger.js';
@@ -71,6 +72,16 @@ test('CANARY-ON-THE-NEW-BUILD: after the install a canary runs only on a server 
   }, ['new', 'new-too']);
   // A row that does not say which servers got it (written before this change) still gets its canary.
   await scene(hosts, async (root, id, ports, gating) => { await harvestCanary(root, id, ports); expect(gating[0]).toBe('old-idle'); });
+});
+
+test('MAIN-CHECK-SEAT: the server of the gating canary takes no new work while it runs, on the second try too, and opens afterwards', async () => {
+  await scene([host('busy', 15, 0), host('some', 10, 1), host('idle', 1, 2)], async (root, id, ports) => {
+    const seats: (string | null)[][] = [], all = () => ['busy', 'some', 'idle'].map(h => hostSeat(root, h));
+    const fail = ports.device!;
+    await harvestCanary(root, id, { ...ports, device: name => { seats.push(all()); return fail(name); } });
+    expect(seats).toEqual([[null, null, 'canary'], [null, 'canary', null]]);
+    expect(all()).toEqual([null, null, null]);
+  });
 });
 
 test('a spot still gets one of the canaries, but not the gating one while a fixed server has more room', async () => {

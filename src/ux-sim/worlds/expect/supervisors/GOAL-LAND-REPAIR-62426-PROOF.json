@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62426-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-62426-PROOF",
+      "reason": "A real canary probe exercises pool, hand, remote and gate placement together, including all gate routes and expiry."
+    }
+  }
+}

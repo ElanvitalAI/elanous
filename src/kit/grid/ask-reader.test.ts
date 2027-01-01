@@ -51,7 +51,8 @@ test('a bounded, redacted question is named by its piece and commit and is not o
   const secret = 'sk-proj-' + 'a'.repeat(32), next = { ...q, head: 'd'.repeat(40), text: secret, open: [{ id: 'D1', by: secret }] };
   expect(writeReaderQuestion(dir, next)).toBeNull();
   expect(readFileSync(join(dir, 'ask', `${next.envelope}-${next.head}.json`), 'utf8')).not.toContain(secret);
-  expect(writeReaderQuestion(dir, { ...q, head: 'c'.repeat(40), text: 'x'.repeat(40001) })).toContain('longer');
+  // source: #61692
+  expect(writeReaderQuestion(dir, { ...q, head: 'c'.repeat(40), text: 'x'.repeat(100001) })).toContain('longer');
   expect(writeReaderQuestion(dir, { ...q, envelope: '../escape' })).toContain('not valid');
 });
 

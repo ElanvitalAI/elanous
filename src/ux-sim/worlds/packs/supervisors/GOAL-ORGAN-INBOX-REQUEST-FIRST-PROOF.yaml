@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-ORGAN-INBOX-REQUEST-FIRST-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-ORGAN-INBOX-REQUEST-FIRST-PROOF.ts

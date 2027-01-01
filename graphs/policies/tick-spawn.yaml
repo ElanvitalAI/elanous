@@ -70,15 +70,14 @@ stage_shares:
   # retry waited again; the newest whole copy was 5.8 hours old (limit 5). It copies files for about 11 min every 4 hours and thinks nothing.
   backup: { graphs: [hq-backup-chain-incr, hq-backup-chain-full], max_children: 1, dedicated: true }
   # Keep the council measurement running when ordinary HQ launch slots are full.
-  # CLEAR-SWEEP-PIECES-STARVED: the slot was in use about 40 s of every 5 min. Two more short ticks that waited an hour behind
-  # «tick_spawn 4/4» on 12-22 fill it to about half: the whole check of main, which hands out its 47 pieces only when its tick runs (4–54 s per
-  # 5 min) · the numbers every organ judges by (28–82 s per 30 min, 54 min old).
+  # The slot was in use about 40 s of every 5 min. One more short tick that waited an hour behind «tick_spawn 4/4» on 12-22 shares it: the numbers
+  # every organ judges by (28–82 s per 30 min, 54 min old).
   # LANDING-AUDIT-KEEPS-ITS-HOUR (its own slot below): the hourly audit of refused landings (2 min a run then) waited 1 to 61 min for an ordinary slot on 12-22, and
   # 3 of 14 windows were folded away. An hour of refusals nobody read is an hour of landings held for a cause that repeats.
   # FLOW-COUNCIL-KEEPS-ITS-HALF-HOUR: this council reads after 20 minutes whether a value it moved helped, and sets it back when it did not.
   # From 02:10 to 07:56 on 12-23 it finished no run: all its windows were folded behind «tick_spawn 4/4», and a value that made the check
   # line worse at 07:05 stayed until its lease ended.
-  meter: { graphs: [stage-meter, four-hour-clear-sweep, fed-observe, flow-council], max_children: 1, dedicated: true, own_cpu_group: true }
+  meter: { graphs: [stage-meter, fed-observe, flow-council], max_children: 1, dedicated: true, own_cpu_group: true }
   # AUDIT-OWN-SLOT: the audit's 2 min became 10 to 13 (some 20 acts, one command each). On 12-23 it held the meter slot from 14:28 on, and the
   # stage table, the federation snapshot and the flow council waited behind it: everyone chose the next step from numbers a quarter of an hour old.
   landing_audit: { graphs: [op-landing-auditor], max_children: 1, dedicated: true }
@@ -99,12 +98,14 @@ stage_shares:
   # «tick_spawn 4/4», so a spot would stay billed and never be lent twice. It mostly waits on the spots.
   spot_pool: { graphs: [warm-pool-keeper], max_children: 1, dedicated: true }
   council: { graphs: [capacity-council, pipeline-council], max_children: 1, missed_windows: 2, card_to: OP }
-  judge: { graphs: [judge-butler], max_children: 1 }
-  review: { graphs: [review-loop-agent], max_children: 1 }
+  # JUDGE-OWN-CPU-SHARE: own_cpu_group as for `urgent` above, here and for review, lead, land and dsp. On 12-29 the hundred processes of the scheduler's
+  # job wanted 7 to 10 cores and got 2. The judge's reader of pull requests, started by its round, read 34 a minute there and 212 in another job.
+  judge: { graphs: [judge-butler], max_children: 1, own_cpu_group: true }
+  review: { graphs: [review-loop-agent], max_children: 1, own_cpu_group: true }
   # LAND-TICK-COMPLETES: on 12-22 both waited behind ordinary ticks at 6/6 (lead since 10:14 KST, land-graph since 10:50).
-  lead: { graphs: [train-manager-agent], max_children: 1 }
-  land: { graphs: [land-graph], max_children: 1 }
-  dsp: { graphs: [dsp-agent], max_children: 1 }
+  lead: { graphs: [train-manager-agent], max_children: 1, own_cpu_group: true }
+  land: { graphs: [land-graph], max_children: 1, own_cpu_group: true }
+  dsp: { graphs: [dsp-agent], max_children: 1, own_cpu_group: true }
   fleet: { graphs: [fleet-conductor], max_children: 1, own_cpu_group: true }   # 12-21 함대 지휘자가 retry-wait 로 굶음(트리거 82 대기) — 함대 웨이브 생명선
   # FLEET-PLACE-IN-TWO-MINUTES: one long, mostly idle look at the hosts. Behind the ordinary queue a freed seat would wait for a slot first.
   refill: { graphs: [fleet-refill], max_children: 1, dedicated: true, own_cpu_group: true }

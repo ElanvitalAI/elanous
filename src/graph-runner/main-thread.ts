@@ -23,6 +23,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdir
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { debug } from '../debug/log.js';
+import { redactSecretText } from '../debug/secret-redaction.js';
 
 export interface MainThreadSpec {
   readonly budgetMs: number; readonly subTimeoutMs: number;
@@ -95,6 +96,14 @@ function consume(dir: string, nextRoot?: string): BashResult {
   rmSync(dir, { recursive: true, force: true });
   if (nextRoot) { try { rmdirSync(nextRoot); } catch { /* non-empty or gone */ } }
   return result;
+}
+
+/** LATE-FAILURE-KEEPS-ITS-WORDS (12-29): a judge round ended with «outcome fail», exit 0, and what it had said on stderr was thrown away with its
+ *  folder. The verdict row keeps the last words of a command that failed. */
+function lastWords(r: { stdout: string; stderr: string; exitCode?: number }): { words?: string } {
+  if (r.exitCode === 0 && !/"outcome"\s*:\s*"fail"/u.test(r.stdout)) return {};
+  const words = redactSecretText(r.stderr).trim().slice(-600); // not-policy: one ledger row stays small
+  return words ? { words } : {};
 }
 
 function offloadedResult(verdict: 'offloaded' | 'still-running', meta: SubThreadMeta, ageMs: number, spec: MainThreadSpec): BashResult {
@@ -186,7 +195,7 @@ export function mainThreadRunBash(o: {
         const stderr = readText(join(slot, 'err'));
         rmSync(slot, { recursive: true, force: true });
         if (slot !== dir) cleanupNextRoot();
-        row('sub-timeout', { mainMs: deps.now() - t0, pid: meta?.pid ?? null, ageMs, sinceRunId: meta?.runId ?? null });
+        row('sub-timeout', { mainMs: deps.now() - t0, pid: meta?.pid ?? null, ageMs, sinceRunId: meta?.runId ?? null, ...lastWords({ stdout: '', stderr }) });
         return Object.assign(new Error(`Command failed: sub-thread timed out after ${meta?.subTimeoutMs ?? spec.subTimeoutMs} ms`),
           { killed: true, signal: 'SIGKILL', code: null, stdout: '', stderr });
       };
@@ -194,7 +203,7 @@ export function mainThreadRunBash(o: {
       if (existsSync(join(slot, 'exit.timeout'))) { overrun = timedOut(); break; }
       if (existsSync(join(slot, 'exit'))) {
         const r = consume(slot, slot !== dir ? nextRoot : undefined);
-        row('consumed-late', { mainMs: deps.now() - t0, exitCode: r.exitCode, sinceRunId: meta?.runId ?? null, ageMs });
+        row('consumed-late', { mainMs: deps.now() - t0, exitCode: r.exitCode, sinceRunId: meta?.runId ?? null, ageMs, ...lastWords(r) });
         late = { ...r, stderr: `${r.stderr}${r.stderr && !r.stderr.endsWith('\n') ? '\n' : ''}[main-thread] consumed the sub-thread result of run ${meta?.runId ?? '?'}\n` };
         if (!spec.startNext) return late;
         break;
@@ -275,7 +284,7 @@ export function mainThreadRunBash(o: {
       }
       if (existsSync(join(targetDir, 'exit'))) {
         const r = consume(targetDir, targetDir !== dir ? nextRoot : undefined);
-        row('inline-done', { mainMs: deps.now() - t0, exitCode: r.exitCode });
+        row('inline-done', { mainMs: deps.now() - t0, exitCode: r.exitCode, ...lastWords(r) });
         return r;
       }
       rmSync(targetDir, { recursive: true, force: true });

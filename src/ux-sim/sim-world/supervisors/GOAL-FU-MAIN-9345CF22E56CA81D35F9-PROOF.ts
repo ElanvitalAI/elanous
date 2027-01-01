@@ -27,7 +27,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const old = spawnSync('git', ['show', `${beforeSha}:${scenarioFile}`], { cwd: root, encoding: 'utf8', timeout: 30_000 });
       if (old.status !== 0 || !old.stdout) return { ok: false, reason: 'Cannot read the recorded main fixture', diff: old.stderr || String(old.error) };
       writeFileSync(join(scratch, scenarioFile), old.stdout);
-      const run = (cwd: string) => spawnSync(process.execPath, ['test', testFile], { cwd, encoding: 'utf8', timeout: 120_000 });
+      const env = { ...process.env };
+      delete env.CLAUDECODE;
+      delete env.AGENT;
+      delete env.CI;
+      const run = (cwd: string) => spawnSync(process.execPath, ['test', testFile], { cwd, encoding: 'utf8', timeout: 120_000, env });
       const before = run(scratch);
       const red = `${before.stdout ?? ''}\n${before.stderr ?? ''}`;
       if (before.error || before.status !== 1 || !red.includes(`(fail) ${name}`) || !red.includes('Member model mismatch: selected synthetic, answered fixture')) {

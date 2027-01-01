@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-A83CB2CAC6": {
+      "expect": "green",
+      "greenSince": "CAUSE-ELSEWHERE-A83CB2CAC6",
+      "reason": "AgentRegistry.clear() preserves taskDoneListeners and taskResumeListeners so module-load task-completion notification wiring survives across test clears."
+    }
+  }
+}

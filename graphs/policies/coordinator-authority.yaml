@@ -10,7 +10,7 @@
 organs:
   run-doctor:
     decisions:
-      measured-cpu-space: { mode: act, owner: RUN-DOCTOR, door: 'OP-ordered green-command spacing', per_hour_floor: 1, per_hour_ceiling: 40, undo: 'hold expires', verify: 'next trigger tick defers green-command' }
+      measured-cpu-space: { mode: act, owner: RUN-DOCTOR, door: 'OP-ordered green-command spacing', per_hour_floor: 1, per_hour_ceiling: 40, undo: 'hold expires', verify: 'probe:measured-cpu-hold:<order>=verified' }
       stuck-hand-reap: { mode: act, owner: RUN-DOCTOR, door: hand-reap, per_hour_floor: 1, per_hour_ceiling: 40, undo: restore from verified harvest, verify: stuck_hands_open == 0 }
       run-retry-other-host: { mode: act, owner: RUN-DOCTOR, door: 'gate desk submit', per_hour_floor: 1, per_hour_ceiling: 40, undo: 'cancel queued attempt', verify: 'stalled_items_over_10m <= 0' }
       run-relaunch: { mode: act, owner: RUN-DOCTOR, door: 'trigger registry retry or conductor goal queue', per_hour_floor: 1, per_hour_ceiling: 40, undo: 'cancel trigger fire or stop the goal', verify: 'stalled_items_over_10m <= 0' }
@@ -51,7 +51,6 @@ organs:
       judge-sign: { mode: act, owner: JUDGE-BUTLER, door: 'judge-butler runTick → trySign → checklist setItemIfSnapshot', per_hour_floor: 6, per_hour_ceiling: 500, undo: 'restore yellow through checklist set with veto evidence', verify: 'greens_per_hour >= target after green readback or coded rejection' }
       judge-review-core-request: { mode: act, owner: JUDGE-BUTLER, door: 'review ledger requestReview via judge scope core (REVIEW-LOOP serves it · self-breach landed-review-core-request)', per_hour_floor: 4, per_hour_ceiling: 60, undo: 'a review request — nothing to undo (the undo file lists the heads asked)', verify: 'greens_per_hour >= the target in force (self-breach settle_min)' }
       judge-scene-request: { mode: act, owner: JUDGE-BUTLER, door: 'gate desk sim-scene job on the PR head (by JUDGE-BUTLER · self-breach judge-scene-request)', per_hour_floor: 4, per_hour_ceiling: 60, undo: 'eln job cancel <key> (the self-breach row lists the jobs)', verify: 'greens_per_hour >= the target in force (self-breach settle_min)' }
-      judge-scene-author: { mode: act, owner: JUDGE-BUTLER, door: 'Register one scene implementation on the current board', per_hour_floor: 4, per_hour_ceiling: 60, undo: 'Block the recorded follow-up ID on its board', verify: 'greens_per_hour >= target after contract scene registration' }
       judge-defect-bundle: { mode: act, owner: JUDGE-BUTLER, door: 'one Rx row to TC for one shared block cause (tc organ ledger · self-breach judge-defect-bundle)', per_hour_floor: 2, per_hour_ceiling: 6, undo: 'close the tc:judge-defect row (failed · reason)', verify: 'greens_per_hour >= the target in force (self-breach settle_min)' }
       # ORG-SUPPLY-UNDER-TC (지시 12-18 13:2x): the supply organs' levers on a TC row (rx-levers.yaml BRD · DSP)
       # brd-ready-refill: predecessors that LANDED are cleared (rx-levers brd-ready-refill) · the old list = elan/rx-levers/undo/brd-ready-refill-*.json
@@ -63,6 +62,7 @@ organs:
       closed-hosts-recheck: { mode: prescribe, owner: GATE-DESK, door: 'trigger registry re-fire of host-readiness (rx-levers closed-hosts-recheck)', per_hour_max: 2, undo: 'a re-fire request: nothing to undo', verify: 'pregate_waiting <= 3' }
       dsp-reassign: { mode: prescribe, owner: DSP, door: 'trigger registry re-fire of the fleet conductor (rx-levers dsp-reassign)', per_hour_max: 4, undo: 'a re-fire request — nothing to undo (the conductor run is its own ledger)', verify: 'idle_with_work <= 0' }
       guardian-hands-supply: { mode: prescribe, owner: GUARDIAN, door: 'claim-for idle hands and request hand capacity in guardian ledger (rx-levers guardian-hands-supply)', per_hour_max: 4, undo: 'unclaim claimed-for cells; guardian capacity request expires at due', verify: 'stage_throughput:hands > 0' }
+      run-doctor-hands-supply: { mode: prescribe, owner: RUN-DOCTOR, door: 'claim-for idle hands and request hand capacity in guardian ledger (rx-levers run-doctor-hands-supply)', per_hour_max: 4, undo: 'unclaim claimed-for cells; guardian capacity request expires at due', verify: 'stage_throughput:hands > 0' }
       fleet-impl-reassign: { mode: prescribe, owner: FLEET-LEAD, door: 'trigger registry re-fire of fleet-conductor (rx-levers fleet-impl-reassign)', per_hour_max: 4, undo: 'a re-fire request — the conductor run is its own ledger', verify: 'stage_throughput:impl > 0' }
       land-repair:   { mode: prescribe, owner: TRAIN-MANAGER, door: 'land repair lane · repair-wake.json re-wake (rx-levers land-repair-lane)', per_hour_max: 10, undo: 'revert the repair commit', verify: 'same-head receipt ⊕ ready' }
       # TRAIN-MANAGER-STACK-REBIND-LEVER — a child waiting on a merged-not-retargeted · closed · stalled (stack_stall_h) base PR: dry

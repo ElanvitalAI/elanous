@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-8284842BC92D9FF2A93E-PROOF": {
+      "expect": "green",
+      "reason": "Synthetic SSH channels pass through the real broker and the real integration test has its extended timeout.",
+      "greenSince": "0.4.31"
+    }
+  }
+}

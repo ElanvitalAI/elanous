@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: HOT-FILE-MAKES-NO-CELL, module: src/ux-sim/sim-world/supervisors/HOT-FILE-MAKES-NO-CELL.ts }

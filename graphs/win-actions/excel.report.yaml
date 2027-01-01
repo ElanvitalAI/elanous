@@ -1,0 +1,5 @@
+name: excel.report
+description: Read a named Excel table and save one cell, keeping a sibling backup
+kind: change
+run:
+  ts: src/win-actions/excel-report.ts

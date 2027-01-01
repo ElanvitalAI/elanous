@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-AE9596D3-5984-1-PROOF": {
+      "expect": "green",
+      "reason": "Zero-progress failures retain actionable reasons and KPI context.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

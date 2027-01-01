@@ -9,9 +9,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
     const events: string[] = [];
     const select = { tagName: 'SELECT', disabled: false, value: 'a', options: [{ value: 'a', disabled: false }, { value: 'b', disabled: false }], dispatchEvent(e: Event) { events.push(e.type); } };
-    const target = { tagName: 'BUTTON', scrollIntoView() {}, getBoundingClientRect() { return { left: 10, top: 20, width: 20, height: 10 }; }, ownerDocument: { defaultView: null }, getAttribute() { return null; }, closest() { return null; }, innerText: 'Ready' };
+    const target = { tagName: 'BUTTON', scrollIntoView() {}, getBoundingClientRect() { return { left: 10, top: 20, width: 20, height: 10 }; }, ownerDocument: { defaultView: null }, getAttribute() { return null; }, hasAttribute() { return false; }, closest() { return null; }, innerText: 'Ready' };
     const document = { querySelector(s: string) { return s === '#select' ? select : s === '#target' ? target : null; }, querySelectorAll() { return []; }, body: { innerText: 'Ready' } };
-    const window = { innerWidth: 800, innerHeight: 600, location: { href: 'https://example.test/' } };
+    const window = { innerWidth: 800, innerHeight: 600, location: { href: 'https://example.test/' }, HTMLFormElement: class HTMLFormElement {} };
     target.ownerDocument.defaultView = window as never;
     const cdp: Cdp = async (method, params) => {
       calls.push({ method, params });

@@ -52,7 +52,7 @@ test('council prescriptions name the responsible leads', () => {
   expect(policy.signals.filter(s => guardianSignals.includes(s.id)).map(s => s.id).sort()).toEqual(['memory_floor', 'served_nexus']);
   for (const s of policy.signals) {
     if (guardianSignals.includes(s.id)) expect(owners[s.domain]).toBe('GUARDIAN');
-    else expect(titles).toContain(elsLoopTabTitle(owners[s.domain]!));
+    else expect(councilTitles).toContain(elsLoopTabTitle(owners[s.domain]!));
   }
   expect(owners).toMatchObject({ 'PR 재고': 'TC', '손 정지': 'RUN-DOCTOR', '판정': 'REVIEW-LOOP',
     '리뷰': 'REVIEW-LOOP', 'rail-install': 'RELEASE-ROCKET', '병목 진단': 'TC' });

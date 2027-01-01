@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-2B88A6F3FDC3B44768B58EE4-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The spot catchup scene typechecks under the Next environment and drives the real pack behavior against fake servers."
+    }
+  }
+}

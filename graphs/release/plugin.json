@@ -53,6 +53,7 @@
               "export-check",
               "pwa",
               "prepare",
+              "packed-service",
               "upgrade",
               "tui",
               "docs",

@@ -1,4 +1,5 @@
-import { isolationLedgerReader, isolationTags, maxIsolationLevel, resolveCapsuleIsolation } from './capsule-isolation.js';
+import { basename } from 'node:path';
+import { contractIsGuarded, isolationLedgerReader, isolationTags, maxIsolationLevel, resolveCapsuleIsolation } from './capsule-isolation.js';
 import { judgeLaunch, launchElsewhere } from './launch-door.js';
 import { subagentBatchPolicy } from './fleet-batch-capacity.js';
 import { loadFleetPoolPolicy } from './fleet-pool.js';
@@ -43,12 +44,16 @@ import { BatchRoom, memoryStopOf } from './batch-room.js';
 import { waitForSeat, type BodySeats, type HeldSeat } from './body-seat.js';
 import { batchSlots, type BatchHost, type BatchSlots, type FleetBatchPolicy } from './fleet-batch-capacity.js';
 import { debug } from '../debug/log.js';
+import { elanousStateRoot } from '../autopilot/state-paths.js';
+import { batchDispatchEnv } from './fleet-batch-run-record.js';
+import { publishPendingRunReports, writeRunReport, type RunReportPhase } from './run-report-outbox.js';
 import { NOT_STARTED, serverLeaves } from './spot-checkpoint.js';
 import { measureGoalTimeout } from '../kit/fleet-conductor/execution-yield.js';
 import { GOAL_TIMEOUT_STOP } from './capsule-salvage-push.js';
 import { liveSpotHost, spotNoHarvestLine } from '../kit/resource-facts/spot-host.js';
 import { workerFleetPolicyPath, type FleetGraphCollect, type WorkerFleet } from './fleet.js';
 import { elanWorkdirRefusalLine, validateElanWorkdirContract, type ElanWorkdirContract, type ElanWorkdirPolicy } from './workdir-contract.js';
+import { buildPrPassport, type PrPassport } from './pr-passport.js';
 
 export { batchSlots, loadFleetBatchPolicy, parseFleetBatchPolicy, type BatchHost, type BatchSlots, type FleetBatchPolicy, type SlotLimit } from './fleet-batch-capacity.js';
 
@@ -99,6 +104,7 @@ export function batchBrainEvidence(goal?: BatchGoal): BatchBrainEvidence {
 }
 
 export interface BatchGoal extends BatchBrainEvidence {
+  readonly member?: import('./union-member.js').UnionMember;
   readonly isolationLevel?: import('./capsule-isolation.js').IsolationLevel;
   readonly isolationTags?: readonly string[];
   /** Expected RAM in MiB for memory-heavy body gating (e.g. ta Pod). */
@@ -119,6 +125,8 @@ export interface BatchGoal extends BatchBrainEvidence {
   readonly body?: string;
   /** Captain CODE unit branch, created in its own capsule worktree from base. */
   readonly branch?: string;
+  /** Reason for intentionally using a branch already registered on another host. */
+  readonly duplicateOverrideReason?: string;
   readonly seat?: string;
   readonly correlation?: string;
   readonly askRunId?: string;
@@ -129,9 +137,14 @@ export interface BatchGoal extends BatchBrainEvidence {
   readonly cellId?: string;
   /** FLEET-GOAL-AUTO-DECOMPOSE: the parent cell of a sub-cell goal — a sub-cell is launched as is, never split again. */
   readonly parent?: string;
+  /** The goal is a step of its parent (STEPS-IN-THE-FIRST-CELL): the conductor wrote it, no splitter listed its files. It starts like any goal
+   *  with a contract and writes its own scene. */
+  readonly step?: boolean;
   /** CHILD-HARNESS-REPAIR-ON-PR-BRANCH: the open PR this goal repairs — its capsule starts on that PR's head (not the default
    *  branch) and its commits go back to that PR's branch (src/worker/fleet-child-harness.ts repair target). */
   readonly pr?: number;
+  /** PR-PASSPORT: handoff and overlap context delivered to the worker at startup. */
+  readonly prPassport?: PrPassport;
   /** REPAIR-PLACEMENT-NEEDS-PR-READ C2: the host this goal should run on (a stranded repair's retry — that host's checkout holds the
    *  fix commit) · the batch waits for that host's room rather than run elsewhere (fleet-batch-remote.ts batchRemoteRoom `prefer`). */
   readonly preferHost?: string;
@@ -373,7 +386,10 @@ export function placeRemoteBatch(here: string, excluded: string, byHost: NonNull
 export type EnvelopeState = 'done' | 'continue' | 'failed' | 'refused' | 'stopped' | 'timeout' | 'placed' | 'planned';
 
 export interface BatchEnvelope extends BatchBrainEvidence, Partial<CapsuleCode> {
+  readonly member?: import('./union-member.js').UnionMember;
+  readonly memberReceipt?: import('./child-harness-graph.js').UnionMemberReceipt;
   readonly code?: import('./code-deliverable.js').CodeDeliverable;
+  readonly artifacts?: readonly import('./code-deliverable.js').ReportReceipt[];
   readonly pid?: number;
   /** Actual repair worker after preflight skips or redispatch. The plan names the initial choice. */
   readonly repairHost?: string;
@@ -413,6 +429,9 @@ export interface BatchEnvelope extends BatchBrainEvidence, Partial<CapsuleCode> 
   /** FLEET-BATCH-SLOT-WAIT-REMEASURE: why a slot refusal happened — `no-slot` (no wait policy · one measure) or `slot-timeout`
    *  (waited the policy's max with nothing running and the room never came) · the other answers of the launch door (launch-door.ts). */
   readonly refusal?: import('./launch-door.js').LaunchRefusalCode;
+  readonly promotion?: import('./fleet.js').PromotionOutcome;
+  readonly promotedFrom?: import('./capsule-isolation.js').IsolationLevel;
+  readonly attemptBurned?: boolean;
   readonly measurement?: { readonly driver: string; readonly rss_mb: number | null; readonly minutes: number; readonly source: string;
     /** peak without the type checks inside it, and the peak of those checks */ readonly body_mb?: number; readonly check_mb?: number };
   /** Where the body lived (worker/residence.ts) · absent = no body ran. */
@@ -437,7 +456,7 @@ export interface BatchResult {
   readonly summary: string;
 }
 
-export type BatchFleet = Pick<WorkerFleet, 'spawn' | 'collect' | 'stop'> & Partial<Pick<WorkerFleet, 'kpi' | 'policy' | 'bodyMb' | 'bodyGroup'>>;
+export type BatchFleet = Pick<WorkerFleet, 'spawn' | 'collect' | 'stop'> & Partial<Pick<WorkerFleet, 'kpi' | 'policy' | 'bodyMb' | 'bodyGroup' | 'bodyFolder'>>;
 
 export interface RunFleetBatchInput {
   /** This host's memory seats, when HQ turned them on for it · null or absent = each batch reads the free memory alone. */
@@ -514,7 +533,7 @@ export interface BatchRemoteDispatch {
   readonly leaseMs: number;
   notReadyReason?(host: string): string | undefined;
   ready(host: string, signal?: AbortSignal): Promise<boolean>;
-  run(host: string, goal: BatchGoal, signal?: AbortSignal, renewClaim?: () => boolean): Promise<
+  run(host: string, goal: BatchGoal, signal?: AbortSignal, renewClaim?: () => boolean, onActivity?: () => void, attemptLease?: string): Promise<
     { readonly state: 'lost'; readonly detail: string } | { readonly state: 'finished'; readonly envelope: BatchEnvelope }
   >;
 }
@@ -572,7 +591,7 @@ function subagentIsolationConstraints(g: BatchGoal, shared: Readonly<Record<stri
     isolationTags: [
       ...(Array.isArray(shared.isolationTags) ? shared.isolationTags : []),
       ...(g.isolationTags ?? []),
-      ...(g.contract?.core.some(c => c.security4 !== 'none') ? ['risk:security4'] : []),
+      ...(contractIsGuarded(g.contract) ? ['risk:security4'] : []),
       ...(shared.security4 !== undefined && shared.security4 !== 'none' ? ['risk:security4'] : []),
     ],
     files: Array.isArray(shared.files) ? [...shared.files, ...(g.files ?? [])] : g.files,
@@ -625,6 +644,22 @@ export async function runFleetBatch(input: RunFleetBatchInput): Promise<BatchRes
 async function executeBatch(input: RunFleetBatchInput): Promise<BatchResult> {
   const plan = planFleetBatch(input);
   const ids = goalIds(input.goals);
+  const batchId = process.env[batchDispatchEnv.run]?.trim() || input.workdir?.contract.run || crypto.randomUUID();
+  const inheritedId = typeof input.params?.endingReportId === 'string' ? input.params.endingReportId.trim() : '';
+  // The watcher must be able to reconstruct the id after the batch process is gone.  The batch id is
+  // already a fresh attempt id; adding the lease UUID made a silent ending unknowable to the watcher.
+  const endingId = (id: string) => inheritedId && ids.length === 1 ? inheritedId : `${batchId}/${id}`;
+  const suppliedWorkdir = input.params?.workdir as { stateRoot?: unknown } | undefined;
+  const reportRoot = input.workdir?.contract.stateRoot ?? (typeof suppliedWorkdir?.stateRoot === 'string' ? suppliedWorkdir.stateRoot : elanousStateRoot());
+  const batchReport = (id: string, phase: RunReportPhase, status?: 'done' | 'failed', folder?: string | null) => {
+    if (input.kind !== 'child-harness') return;
+    try {
+      writeRunReport(reportRoot, { endingId: endingId(id), source: 'batch', phase, ...(status ? { status } : {}), ...(folder ? { folder: basename(folder) } : {}) });
+      const repo = input.workdir?.contract.repo;
+      if (repo && !process.env.ELANOUS_ENDING_REPORT_REPO) publishPendingRunReports(reportRoot, repo);
+    }
+    catch (error) { debug.log('fleet-batch', 'ending-report-write-failed', { goalId: id, phase, error: String(error) }); }
+  };
   const laneOf = new Map(plan.lanes.flatMap((l) => l.goals.map((g) => [g, l.lane] as const)));
   const byId = new Map(ids.map((id, i) => [id, input.goals[i]!] as const));
   const envelopes = new Map<string, BatchEnvelope>();
@@ -823,7 +858,12 @@ async function executeBatch(input: RunFleetBatchInput): Promise<BatchResult> {
     return supplyContracts;
   };
 
-  const runCapsule = async (id: string, cellReq: BatchCellRequest | null): Promise<BatchEnvelope> => {
+  const runCapsule = async (
+    id: string,
+    cellReq: BatchCellRequest | null,
+    targetOverride?: string,
+    promoted?: { readonly outcome: import('./fleet.js').PromotionOutcome; readonly prevWorkerId: string; readonly prevLeft: readonly string[] },
+  ): Promise<BatchEnvelope> => {
     const g = byId.get(id)!;
     const body = resolveBatchGoalBody(g, input.bodyKinds); // runOne refused a bad one before the claim
     let requisitionId = typeof input.params?.requisitionId === 'string' ? input.params.requisitionId : undefined;
@@ -835,6 +875,9 @@ async function executeBatch(input: RunFleetBatchInput): Promise<BatchResult> {
         const autoReq = requisitionFromGoalContract({ goalId: id, cellId: g.cellId, requester: input.owner ?? 'fleet-batch', contract: g.contract, requisitionId }, contracts);
         const decision = issueSupplyReceipt(autoReq, contracts);
         if (decision.status === 'issued') {
+          if (typeof input.params?.supplyReceiptId === 'string' && input.params.supplyReceiptId !== decision.receipt.receiptId) {
+            return { ...base(id), state: 'refused', summary: `refused [fleet-batch]: supplied receipt ${input.params.supplyReceiptId} does not match issued receipt ${decision.receipt.receiptId}` };
+          }
           supplyReceipt = decision.receipt;
           requisitionId = decision.receipt.requisitionId;
           supplyReceiptId = decision.receipt.receiptId;
@@ -845,6 +888,7 @@ async function executeBatch(input: RunFleetBatchInput): Promise<BatchResult> {
       const launchCheck = guardSupplyLaunch({ door: 'fleet-batch', requisitionId, receipt: supplyReceipt });
       if (!launchCheck.ok) return { ...base(id), state: 'refused', summary: launchCheck.refused };
     }
+    const prPassport = g.prPassport ?? buildPrPassport(g, [...byId.values()], input.params ?? {});
     if (leaving()) return notStarted(id); // it may have come while this goal was prepared
     // Batch constraints, goal metadata and the normalized body verb are cumulative.
     const shared = input.params ?? {};
@@ -853,20 +897,34 @@ async function executeBatch(input: RunFleetBatchInput): Promise<BatchResult> {
       files: g.files, expectedMinutes: g.expectedMinutes, security4: g.security4,
     };
     const isolationLevel = maxIsolationLevel(shared.isolationLevel, g.isolationLevel);
+    const target = targetOverride ?? input.kind;
+    const effectiveTags = promoted ? [...(Array.isArray(isolation.isolationTags) ? isolation.isolationTags : []), 'risk:host-env'] : isolation.isolationTags;
+    const baseWorkdir = input.workdir?.contract ?? (input.params?.workdir as ElanWorkdirContract | undefined);
+    const effectiveWorkdir = baseWorkdir ? (promoted ? { ...baseWorkdir, workspace: { level: promoted.outcome.to, tag: 'risk:host-env' } } : baseWorkdir) : undefined;
     let spawned;
     try {
-      spawned = await fleet.spawn({ target: input.kind, goal: g.contract && 'error' in contractFromDocument(g.goal) ? g.goal.trimEnd() + '\n\n' + contractDocumentBlock(g.contract) : g.goal, owner: input.owner ?? 'fleet-batch',
-        params: { ...shared, ...isolation, ...(isolationLevel !== undefined ? { isolationLevel } : {}), ...(g.expectedRamMb !== undefined ? { expectedRamMb: g.expectedRamMb } : {}), ...(requisitionId ? { requisitionId } : {}), ...(supplyReceiptId ? { supplyReceiptId } : {}), ...(g.base !== undefined ? { base: g.base } : {}), ...(g.start !== undefined ? { start: g.start } : {}), ...(g.branch !== undefined ? { branch: g.branch } : {}), ...(g.seat !== undefined ? { seat: g.seat } : {}), ...(g.correlation !== undefined ? { correlation: g.correlation } : {}), ...(g.askRunId !== undefined ? { askRunId: g.askRunId } : {}), ...(input.workdir ? { workdir: input.workdir.contract } : {}), ...(g.pr ? { repairPr: g.pr, goalId: id, ...(g.recovery ? { recovery: g.recovery } : {}) } : input.params?.goalId === undefined ? { goalId: id } : {}),   // SPOT-WORK-CHECKPOINT-TO-HQ: every capsule knows its goal (the checkpoint ref name)
-          ...(g.parent && g.contract ? { splitChild: { contract: g.contract, files: g.files ?? [] } } : {}),
-          ...(body.ok ? body.params : {}), phaseCutAfterMs: measurePhases ? input.policy.dominantPhaseCutMin! * 60_000 / 2 : null,
+      spawned = await fleet.spawn({ target, goal: g.contract && 'error' in contractFromDocument(g.goal) ? g.goal.trimEnd() + '\n\n' + contractDocumentBlock(g.contract) : g.goal, owner: input.owner ?? 'fleet-batch',
+        params: { ...shared, ...(prPassport ? { prPassport } : {}), ...isolation, isolationTags: effectiveTags, ...(target === 'child-harness' ? { endingReportId: endingId(id) } : {}), ...(promoted ? { promotedFrom: promoted.outcome.from, promotionReason: promoted.outcome.reason, attemptBurned: false } : {}), ...(isolationLevel !== undefined ? { isolationLevel } : {}), ...(g.expectedRamMb !== undefined ? { expectedRamMb: g.expectedRamMb } : {}), ...(requisitionId ? { requisitionId } : {}), ...(supplyReceiptId ? { supplyReceiptId } : {}), ...(g.base !== undefined ? { base: g.base } : {}), ...(g.start !== undefined ? { start: g.start } : {}), ...(g.branch !== undefined ? { branch: g.branch } : {}), ...(g.seat !== undefined ? { seat: g.seat } : {}), ...(g.correlation !== undefined ? { correlation: g.correlation } : {}), ...(g.askRunId !== undefined ? { askRunId: g.askRunId } : {}), ...(effectiveWorkdir ? { workdir: effectiveWorkdir } : {}), ...(g.pr ? { repairPr: g.pr, goalId: id, ...(g.recovery ? { recovery: g.recovery } : {}) } : input.params?.goalId === undefined ? { goalId: id } : {}),   // SPOT-WORK-CHECKPOINT-TO-HQ: every capsule knows its goal (the checkpoint ref name)
+          ...(g.parent && !g.step && g.contract ? { splitChild: { contract: g.contract, files: g.files ?? [] } } : {}),
+          ...(body.ok ? body.params : {}), ...(g.member ? { unionMember: g.member } : {}), phaseCutAfterMs: measurePhases ? input.policy.dominantPhaseCutMin! * 60_000 / 2 : null,
           ...(g.brainEnv ? { brainEnv: g.brainEnv, ...(g.brainReceipt ? { brainReceipt: g.brainReceipt } : {}) } : {}),
           // FLEET-BATCH-VERSION-PIN-1: the version root captured at batch entry rides to the execution boundary
           ...(input.startVersionRoot ? { startVersionRoot: input.startVersionRoot } : {}) } });
     } catch (error) {
       spawned = { ok: false as const, refused: `spawn threw: ${errText(error)}` };
     }
-    if (!spawned.ok) return { ...base(id), state: 'refused', summary: spawned.refused, ...(spawned.refused.includes('subagent-main-unavailable: ') ? { refusal: 'main-unavailable' as const } : {}) };
+    if (!spawned.ok) {
+      if (promoted && targetOverride === 'child-harness' && spawned.refused.includes('no driver child-harness')) {
+        return {
+          ...base(id), workerId: promoted.prevWorkerId, state: 'failed', left: [...promoted.prevLeft],
+          promotion: promoted.outcome, attemptBurned: false,
+          summary: `promotion-needed ${promoted.outcome.from}->${promoted.outcome.to} (${promoted.outcome.reason}; attempt not burned)`,
+        };
+      }
+      return { ...base(id), state: 'refused', summary: spawned.refused, ...(spawned.refused.includes('subagent-main-unavailable: ') ? { refusal: 'main-unavailable' as const } : {}) };
+    }
     const workerId = spawned.workerId;
+    batchReport(id, 'start', undefined, fleet.bodyFolder?.(workerId));
     unended.add(id);
     input.onProgress?.(`[started] ${id} ${workerId}`);
     if (cellReq) { try { input.cellDoor?.bind(cellReq, workerId, receiptModel(g)); } catch { /* the pending row still names the seat */ } }
@@ -874,17 +932,25 @@ async function executeBatch(input: RunFleetBatchInput): Promise<BatchResult> {
     const started = now();
     room?.enter(workerId);
     let stopReason: { state: EnvelopeState; why: string } | null = null;
+    let nextPromotion: { readonly outcome: import('./fleet.js').PromotionOutcome; readonly prevWorkerId: string; readonly prevLeft: readonly string[] } | null = null;
+    let progressReported = false;
     try {
       for (;;) {
         seatOf.get(id)?.body(fleet.bodyGroup?.(workerId) ?? null);
         let c;
         try { c = await fleet.collect(workerId); } catch (error) { c = { refused: `collect threw: ${errText(error)}` }; }
-        if ('refused' in c) { input.onProgress?.(`[failed] ${id} ${workerId} · ${c.refused}`); return { ...base(id), workerId, state: 'failed', summary: c.refused, elapsedMs: Math.max(0, now() - started) }; }
+        if ('refused' in c) { input.onProgress?.(`[failed] ${id} ${workerId} · ${c.refused}`); return { ...base(id), workerId, state: 'failed', left: promoted ? [...promoted.prevLeft] : [], summary: c.refused, elapsedMs: Math.max(0, now() - started) }; }
         if (c.final) {
+          batchReport(id, 'end', !stopReason && c.result?.ok === true ? 'done' : 'failed');
           unended.delete(id);
           input.onProgress?.(`[${stopReason?.state ?? (c.result?.ok ? 'done' : 'failed')}] ${id} ${workerId} · ${c.result?.summary ?? c.state}`);
-          const left = c.cleanup?.left.map((l) => `${l.path} (${l.reason})`) ?? [];
+          const currentLeft = c.cleanup?.left.map((l) => `${l.path} (${l.reason})`) ?? [];
+          const left = promoted ? [...promoted.prevLeft, ...currentLeft] : currentLeft;
           const kept = c.cleanup?.kept?.map((k) => `${k.path} (${k.reason}${k.expiresAt ? ` · expires ${k.expiresAt}` : ''})`) ?? [];
+          if (!stopReason && !promoted && target === 'subagent' && c.result?.promotion && c.result.promotion.to === 'L3') {
+            nextPromotion = { outcome: c.result.promotion, prevWorkerId: workerId, prevLeft: currentLeft };
+            break;
+          }
           const local = /CHILD_CLOCK_LOCAL goal=([A-Za-z0-9._-]+) head=([a-f0-9]{40}) branch=([A-Za-z0-9._/-]+)/i.exec(c.result?.summary ?? '');
           if (input.kind === 'child-harness' && local && local[1] === id && (!stopReason || stopReason.state === 'timeout')) {
             return { ...base(id), workerId, state: 'continue', left, elapsedMs: Math.max(0, now() - started), ...(kept.length ? { kept } : {}), ...(c.residence ? { residence: c.residence } : {}),
@@ -903,8 +969,9 @@ async function executeBatch(input: RunFleetBatchInput): Promise<BatchResult> {
           const reply = c.result?.reply?.trim();
           // A subagent has no process of its own: it ran in this one, and a captain counts members by host and process.
           const ownPid = input.kind === 'subagent' ? process.pid : undefined;
-          return { ...base(id), workerId, state, summary, elapsedMs: Math.max(0, now() - started), ...(reply && !summary.includes(reply) ? { reply } : {}), ...(c.result?.brains ? { answeredBy: c.result.brains } : {}), ...(c.result?.sessionId ? { sessionId: c.result.sessionId } : {}), left, ...(kept.length ? { kept } : {}), ...(c.residence ? { residence: c.residence } : {}), ...(c.result?.code ? { code: c.result.code, pid: c.result.pid ?? ownPid } : {}), ...(c.graph ? { graph: c.graph } : {}), ...(c.result?.outputPr ? { outputPr: c.result.outputPr } : {}), ...(c.result?.graphRunId ? { graphRunId: c.result.graphRunId } : {}), ...(c.result?.stageTimings ? { stageTimings: c.result.stageTimings } : {}), ...(c.measurement ? { measurement: c.measurement } : {}) };
+          return { ...base(id), workerId, state, summary, elapsedMs: Math.max(0, now() - started), ...(reply && (!summary.includes(reply) || (c.result?.member && byId.get(id)?.deliverable === 'document')) ? { reply } : {}), ...(c.result?.brains ? { answeredBy: c.result.brains } : {}), ...(c.result?.sessionId ? { sessionId: c.result.sessionId } : {}), left, ...(kept.length ? { kept } : {}), ...(c.residence ? { residence: c.residence } : {}), ...(c.result?.code ? { code: c.result.code } : {}), ...(c.result?.code || c.result?.member ? { pid: c.result?.pid ?? ownPid } : {}), ...(c.graph ? { graph: c.graph } : {}), ...(c.result?.outputPr ? { outputPr: c.result.outputPr } : {}), ...(c.result?.graphRunId ? { graphRunId: c.result.graphRunId } : {}), ...(c.result?.stageTimings ? { stageTimings: c.result.stageTimings } : {}), ...(c.result?.member ? { member: c.result.member } : {}), ...(c.result?.memberReceipt ? { memberReceipt: c.result.memberReceipt } : {}), ...(c.measurement ? { measurement: c.measurement } : {}), ...(c.result?.promotion ? { promotion: c.result.promotion, attemptBurned: c.result.promotion.attemptBurned } : {}), ...(promoted ? { promotedFrom: promoted.outcome.from, promotion: promoted.outcome, attemptBurned: false } : {}) };
         }
+        if (!progressReported) { batchReport(id, 'progress'); progressReported = true; }
         const timings = measurePhases ? c.phaseTimings : undefined;
         const measured = !stopReason && timings ? measureGoalTimeout(timings.phases, input.policy.dominantPhaseCutMin) : null;
         const phaseCut = timings && measured && !('error' in measured) && measured.cut
@@ -936,6 +1003,8 @@ async function executeBatch(input: RunFleetBatchInput): Promise<BatchResult> {
         }
       }
     } finally { running -= 1; room?.leave(workerId); }
+    if (nextPromotion) return runCapsule(id, cellReq, 'child-harness', nextPromotion);
+    throw new Error('Unreachable capsule loop exit');
   };
 
   // FLEET-BATCH-SLOT-WAIT-REMEASURE (12-11 07:59 minim5 · 09:23 msb1: 12 goals each refused at once — one measure, taken while the

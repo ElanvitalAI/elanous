@@ -18,6 +18,7 @@ export interface PeerOccupancy {
   backend: Record<string, number>;
   payer: Record<string, number>;
   capsule?: Record<string, number>;
+  groups?: Record<string, Record<string, number>>;
 }
 
 export interface AdmissionDeps {
@@ -39,10 +40,11 @@ export interface AdmissionDeps {
 
 /** A body that is told «full» asks again after `full_retry_sec`, and more slowly the longer it waits: up to this many times that (client.ts). */
 const RETRY_SPREAD = 6;
-interface Waiter { capsule: string; behindOwn?: boolean; deferStart?: boolean; resolve: (r: AdmitResult) => void; at: number; returning?: boolean; timer: ReturnType<typeof setTimeout>; onAbort?: () => void; signal?: AbortSignal }
+interface Waiter { capsule: string; hostGroup?: string | null; behindOwn?: boolean; deferStart?: boolean; resolve: (r: AdmitResult) => void; at: number; returning?: boolean; timer: ReturnType<typeof setTimeout>; onAbort?: () => void; signal?: AbortSignal }
 
 export class RelayAdmission {
   private readonly running = new Map<string, number>();
+  private readonly runningByGroup = new Map<string, Map<string, number>>();
   private readonly perCapsule = new Map<string, number>();
   private readonly queues = new Map<string, Waiter[]>();
   private readonly coolUntil = new Map<string, number>();
@@ -87,7 +89,7 @@ export class RelayAdmission {
     return (this.perCapsule.get(capsule) ?? 0) + this.peerCapsule(capsule);
   }
 
-  occupancy(): { backend: Record<string, number>; payer: Record<string, number>; capsule: Record<string, number> } {
+  occupancy(): { backend: Record<string, number>; payer: Record<string, number>; capsule: Record<string, number>; groups: Record<string, Record<string, number>> } {
     const backend: Record<string, number> = {};
     const payer: Record<string, number> = {};
     const capsule: Record<string, number> = {};
@@ -100,7 +102,9 @@ export class RelayAdmission {
     for (const [c, n] of this.perCapsule) {
       if (n > 0) capsule[c] = n;
     }
-    return { backend, payer, capsule };
+    const groups: Record<string, Record<string, number>> = {};
+    for (const [id, counts] of this.runningByGroup) groups[id] = Object.fromEntries(counts);
+    return { backend, payer, capsule, groups };
   }
 
   /** This process has a turn or a body that waits for one (`snapshot` also counts the other generations). */
@@ -194,9 +198,20 @@ export class RelayAdmission {
     return [...this.turnedAway.get(backend) ?? []].some(([c, at]) => c !== capsule && at >= since);
   }
 
+  private effectiveGroup(b: RelayBackend, hostGroup?: string | null): string | null {
+    if (hostGroup === undefined || !b.maxSessionsByHostGroup || !Object.keys(b.maxSessionsByHostGroup).length) return null;
+    if (hostGroup && b.maxSessionsByHostGroup[hostGroup] !== undefined) return hostGroup;
+    if (hostGroup === 'fixed') return null;
+    return b.maxSessionsByHostGroup.spot !== undefined ? 'spot' : Object.keys(b.maxSessionsByHostGroup).reduce((a, c) => b.maxSessionsByHostGroup![a]! <= b.maxSessionsByHostGroup![c]! ? a : c);
+  }
+  private hasGroupRoom(b: RelayBackend, hostGroup?: string | null): boolean {
+    const group = this.effectiveGroup(b, hostGroup);
+    return !group || ((this.runningByGroup.get(b.id)?.get(group) ?? 0) + (this.deps.peerOccupancy?.().groups?.[b.id]?.[group] ?? 0)) < b.maxSessionsByHostGroup![group]!;
+  }
+
   /** Ask for one slot. Resolves when granted or refused (never rejects). `behindOwn` = waits for its own capsule's seat, not for a full backend. `returning` = a conversation that lent its seat: ahead of every new one, in the
    *  order they came back. */
-  admit(backend: string, capsule: string, signal?: AbortSignal, o: { queue?: boolean; returning?: boolean; behindOwn?: boolean; deferStart?: boolean } = {}): Promise<AdmitResult> {
+  admit(backend: string, capsule: string, signal?: AbortSignal, o: { queue?: boolean; returning?: boolean; behindOwn?: boolean; deferStart?: boolean; hostGroup?: string | null } = {}): Promise<AdmitResult> {
     const b = this.policy.backends[backend];
     if (!b) return Promise.resolve({ ok: false, refusal: 'unknown-backend', detail: `«${backend}» is not an hq_relay backend` });
     if (signal?.aborted) return Promise.resolve({ ok: false, refusal: 'aborted', detail: 'the capsule went away before admission' });
@@ -207,13 +222,13 @@ export class RelayAdmission {
     if (this.atShare(capsule) && !behindOwn) return Promise.resolve(own());
     const q = this.queues.get(backend) ?? [];
     // one that waits behind its own capsule holds no one else back from a free seat
-    if (!behindOwn && q.every(w => this.atShare(w.capsule)) && this.totalRunning(backend) < b.maxSessions) return Promise.resolve(this.grant(backend, capsule, null, o.deferStart));
+    if (!behindOwn && q.every(w => this.atShare(w.capsule) || !this.hasGroupRoom(b, w.hostGroup)) && this.totalRunning(backend) < b.maxSessions && this.hasGroupRoom(b, o.hostGroup)) return Promise.resolve(this.grant(backend, capsule, null, o.deferStart, this.effectiveGroup(b, o.hostGroup)));
     // One that comes back to its own turn waits as long as that turn is kept for it: asking again would let a new one in between.
     const waitSec = o.returning ? this.policy.toolResultWaitSec : this.policy.queueWaitSec;
     if (waitSec <= 0 || o.queue === false && !behindOwn) return Promise.resolve(behindOwn ? own() : this.saturated(backend, `${backend} ${b.maxSessions}/${b.maxSessions} busy · no queue`, capsule));
     return new Promise<AdmitResult>((resolve) => {
       const at = this.now();
-      const w: Waiter = { capsule, behindOwn, deferStart: o.deferStart, resolve, at, returning: o.returning, timer: setTimeout(() => {   // why: a full backend is told to the body after its wait, not left hanging
+      const w: Waiter = { capsule, hostGroup: o.hostGroup, behindOwn, deferStart: o.deferStart, resolve, at, returning: o.returning, timer: setTimeout(() => {   // why: a full backend is told to the body after its wait, not left hanging
         this.drop(backend, w);
         this.settle(w, this.atShare(capsule) ? own() : this.saturated(backend, `${backend} stayed full for ${waitSec} s (queue)`, capsule));
       }, waitSec * 1000) };
@@ -271,12 +286,17 @@ export class RelayAdmission {
     }
   }
 
-  private grant(backend: string, capsule: string, queuedAt: number | null, deferStart = false): AdmitResult {
+  private grant(backend: string, capsule: string, queuedAt: number | null, deferStart = false, hostGroup: string | null = null): AdmitResult {
     this.active.add(backend);
     if (!deferStart) this.confirmStarted(backend, capsule);
     this.turnedAway.get(backend)?.delete(capsule);
     this.running.set(backend, (this.running.get(backend) ?? 0) + 1);
     this.perCapsule.set(capsule, (this.perCapsule.get(capsule) ?? 0) + 1);
+    if (hostGroup) {
+      let byGroup = this.runningByGroup.get(backend);
+      if (!byGroup) { byGroup = new Map(); this.runningByGroup.set(backend, byGroup); }
+      byGroup.set(hostGroup, (byGroup.get(hostGroup) ?? 0) + 1);
+    }
     let released = false;
     return {
       ok: true, queuedAt, waitedMs: queuedAt === null ? 0 : this.now() - queuedAt,
@@ -287,6 +307,11 @@ export class RelayAdmission {
         this.running.set(backend, Math.max(0, (this.running.get(backend) ?? 1) - 1));
         const left = Math.max(0, (this.perCapsule.get(capsule) ?? 1) - 1);
         if (left) this.perCapsule.set(capsule, left); else this.perCapsule.delete(capsule);
+        if (hostGroup) {
+          const groups = this.runningByGroup.get(backend);
+          const left = (groups?.get(hostGroup) ?? 1) - 1;
+          if (left > 0) groups!.set(hostGroup, left); else groups?.delete(hostGroup);
+        }
         const q = this.queues.get(backend) ?? [], next = o?.toOwn ? q.findIndex(w => w.capsule === capsule) : -1;
         if (next < 0) this.afterOwnTurn(backend, capsule, wasFull);
         else q.unshift(...q.splice(next, 1));
@@ -321,12 +346,12 @@ export class RelayAdmission {
     }
     while (b && q.length && this.totalRunning(backend) < b.maxSessions) {
       // FIFO, skipping a waiter whose capsule already holds its share (it keeps its place)
-      const i = q.findIndex(w => !this.atShare(w.capsule));
+      const i = q.findIndex(w => !this.atShare(w.capsule) && this.hasGroupRoom(b, w.hostGroup));
       if (i < 0) break;
       const [w] = q.splice(i, 1);
       const waitingGate = this.gate(backend, w!.capsule, w!.returning);
       if (waitingGate) { this.settle(w!, waitingGate); continue; }
-      this.settle(w!, this.grant(backend, w!.capsule, w!.at, w!.deferStart));
+      this.settle(w!, this.grant(backend, w!.capsule, w!.at, w!.deferStart, this.effectiveGroup(b, w!.hostGroup)));
     }
   }
 

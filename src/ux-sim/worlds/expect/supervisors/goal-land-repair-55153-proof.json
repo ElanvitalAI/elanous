@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-55153-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The registered supervisors scene loads fleet-subagent and runs the COREFIX-49909 L1 review regression through its real fleet entrypoint."
+    }
+  }
+}

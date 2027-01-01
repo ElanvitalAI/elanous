@@ -23,6 +23,7 @@ import type { ResourceFacts } from '../../src/kit/resource-facts/types.js';
 import { desktopDigest, desktopReleaseManifest, desktopReleasePolicy } from './desktop-build-node.js';
 import { installerNameRefusal } from '../../src/kit/win-ps/installer-name.js';
 import { withMacHelperNoticeLine, withMacNoticeLine } from './desktop-mac-sign.js';
+import { psQuote } from '../../src/platform/ps-quote.js';
 import { errorResult, finishNode, nodeOutput, readGraphContext, type CommandResult, type GraphContext, type NodeOutcome, type NodeVerdict } from './node-verdict.js';
 
 export interface WindowsSignPolicy {
@@ -125,6 +126,7 @@ export interface DesktopWinSignResult {
   readonly warning?: boolean;
   readonly cleanup?: LogonChildCleanupReport;
   readonly orphanSweep?: LogonChildOrphanSweepReport;
+  readonly serviceStart?: { readonly ok: boolean; readonly detail?: string };
   readonly warnings?: readonly string[];
   readonly remoteCleaned: boolean;
   readonly summary: string;
@@ -137,6 +139,8 @@ export interface DesktopWinSignDeps {
   readonly repoRoot?: string;
   readonly elnBin?: string;
   readonly leaseWait?: LeaseWait;
+  /** Start the lease reconciler; injectable so simulations can hold startup pending. */
+  readonly startLeaseTick?: () => Promise<void>;
   /** Wait between two questions to the host after a lost connection. */
   readonly resumeSleep?: (ms: number) => Promise<void>;
 }
@@ -195,7 +199,7 @@ export const runWinSignCommand: WinSignCommandRunner = (command, args, cwd, time
     timeout: timeoutMs,
     input,
     encoding: 'utf8',
-    ...(capBytes ? { maxBuffer: capBytes } : {}),
+    maxBuffer: capBytes ?? 16 * 1024 * 1024,
   });
   const errCode = (res.error as NodeJS.ErrnoException | undefined)?.code;
   const timedOut = errCode === 'ETIMEDOUT';
@@ -436,10 +440,6 @@ export function validateReleaseGraphAgainstSchema(
   return { ok: errors.length === 0, errors };
 }
 
-function psSingleQuote(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
-}
-
 export function encodePowerShellCommand(script: string): string {
   return Buffer.from(script, 'utf16le').toString('base64');
 }
@@ -452,7 +452,7 @@ export function buildRemotePrepCommand(remoteWorkDir: string): string {
   return [
     '# ELANOUS_WIN_SIGN_PHASE=prep',
     '$ErrorActionPreference = "Stop"',
-    `$work = ${psSingleQuote(remoteWorkDir)}`,
+    `$work = ${psQuote(remoteWorkDir)}`,
     'New-Item -ItemType Directory -Force -Path $work | Out-Null',
     'New-Item -ItemType Directory -Force -Path (Join-Path $work "src") | Out-Null',
   ].join('\n');
@@ -466,12 +466,12 @@ export function buildRemoteExtractCommand(
   return [
     '# ELANOUS_WIN_SIGN_PHASE=extract',
     '$ErrorActionPreference = "Stop"',
-    `$work = ${psSingleQuote(remoteWorkDir)}`,
-    `$archive = Join-Path $work ${psSingleQuote(archiveName)}`,
+    `$work = ${psQuote(remoteWorkDir)}`,
+    `$archive = Join-Path $work ${psQuote(archiveName)}`,
     '$src = Join-Path $work "src"',
     '$srcDist = Join-Path $src "dist"',
-    `$cliPkg = Join-Path $work ${psSingleQuote(cliPackage)}`,
-    `$destCliPkg = Join-Path $srcDist ${psSingleQuote(cliPackage)}`,
+    `$cliPkg = Join-Path $work ${psQuote(cliPackage)}`,
+    `$destCliPkg = Join-Path $srcDist ${psQuote(cliPackage)}`,
     'tar -xzf $archive -C $src',
     'New-Item -ItemType Directory -Force -Path $srcDist | Out-Null',
     'if (Test-Path -LiteralPath $cliPkg) {',
@@ -481,8 +481,8 @@ export function buildRemoteExtractCommand(
 }
 
 export function buildRemotePreflightCommand(remoteWorkDir: string, preflightRelPath: string): string {
-  const work = psSingleQuote(remoteWorkDir);
-  const rel = psSingleQuote(preflightRelPath);
+  const work = psQuote(remoteWorkDir);
+  const rel = psQuote(preflightRelPath);
   return [
     '# ELANOUS_WIN_SIGN_PHASE=preflight',
     '$ErrorActionPreference = "Stop"',
@@ -525,7 +525,7 @@ const printBuild = (maxBytes: number): string[] => [
 export function buildRemoteResumeCommand(remoteWorkDir: string, maxOutputBytes: number): string {
   return [
     '# ELANOUS_WIN_SIGN_PHASE=resume',
-    `$work = ${psSingleQuote(remoteWorkDir)}`,
+    `$work = ${psQuote(remoteWorkDir)}`,
     '$out = Join-Path $work "build.out"; $err = Join-Path $work "build.err"; $exit = Join-Path $work "build.exit"',
     '$id = Get-Content -LiteralPath (Join-Path $work "build.pid") -ErrorAction SilentlyContinue',
     // The process first: a build that ends between the two questions has written its exit code by then.
@@ -576,9 +576,9 @@ export function buildRemoteSignCommand(opts: {
   pipeDrainTimeoutMs: number;
   disposableHost: boolean;
 }): string {
-  const work = psSingleQuote(opts.remoteWorkDir);
-  const ver = psSingleQuote(opts.version);
-  const logonChild = psSingleQuote(opts.logonChildRelPath);
+  const work = psQuote(opts.remoteWorkDir);
+  const ver = psQuote(opts.version);
+  const logonChild = psQuote(opts.logonChildRelPath);
   // Enrich the event outside the logon child (which redacts the configured
   // publisher). Bind the observed certificate to the hook's verified digest.
   const withSigner = (command: string) => [
@@ -591,7 +591,7 @@ export function buildRemoteSignCommand(opts: {
     '        $proof.PSObject.Properties.Remove("publisherCn")',
     '        $line = $proof | ConvertTo-Json -Compress',
     // The Electron hook reports a basename. SSH and the logon child have different working directories.
-    `        $proof.installer = Join-Path (Join-Path $app ${psSingleQuote(desktopReleasePolicy().builder_output)}) ([IO.Path]::GetFileName($proof.installer))`,
+    `        $proof.installer = Join-Path (Join-Path $app ${psQuote(desktopReleasePolicy().builder_output)}) ([IO.Path]::GetFileName($proof.installer))`,
     '        $sig = Get-AuthenticodeSignature -LiteralPath $proof.installer',
     '        if ($sig.Status -eq "Valid" -and $sig.TimeStamperCertificate -and (Get-FileHash -LiteralPath $proof.installer -Algorithm SHA256).Hash -eq $proof.sha256) {',
     '          $cn = $sig.SignerCertificate.GetNameInfo([System.Security.Cryptography.X509Certificates.X509NameType]::SimpleName, $false)',
@@ -633,7 +633,7 @@ export function buildRemoteSignCommand(opts: {
       '$app = Join-Path (Join-Path $work "src") (Join-Path "apps" "desktop")',
       `$childRel = (${logonChild} -replace '[/\\\\]', [System.IO.Path]::DirectorySeparatorChar)`,
       '$childScript = Join-Path (Join-Path $work "src") $childRel',
-      `$innerCmd = ${psSingleQuote(innerBuild)}`,
+      `$innerCmd = ${psQuote(innerBuild)}`,
       ...keepResult(`& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $childScript -WorkDir $app -Command $innerCmd -TempPasswordLength ${opts.tempPasswordLength} -TimeoutMs ${opts.buildTimeoutMs} -MaxOutputBytes ${opts.maxOutputBytes} -PipeDrainTimeoutMs ${opts.pipeDrainTimeoutMs}${disposableFlag}`),
     ].join('\n');
   }
@@ -659,8 +659,32 @@ export function buildRemoteSignCommand(opts: {
   ].join('\n');
 }
 
+/** Starts the package's service on the signing machine (win-service-trial.ts says how); its last line is the answer. */
+export function buildRemoteServiceStartCommand(remoteWorkDir: string, cliPackage: string): string {
+  return [
+    '# ELANOUS_WIN_SIGN_PHASE=service-start',
+    '$ErrorActionPreference = "Stop"',
+    `$src = Join-Path ${psQuote(remoteWorkDir)} "src"`,
+    'Set-Location -LiteralPath $src',
+    `bun (Join-Path $src "scripts/release-loop/win-service-trial.ts") (Join-Path (Join-Path $src "dist") ${psQuote(cliPackage)})`,
+    'exit $LASTEXITCODE',
+  ].join('\n');
+}
+
+/** What the signing machine said about the service. No readable answer = the trial could not be prepared, and that never holds the signed app. */
+export function readServiceTrial(result: { status: number | null; stdout: string; stderr: string }): { prepared: boolean; ok: boolean; reason: string } {
+  for (const line of result.stdout.trim().split(/\r?\n/).reverse()) {
+    try {
+      const row = JSON.parse(line) as { event?: unknown; prepared?: unknown; ok?: unknown; reason?: unknown };
+      if (row?.event === 'windows.service.trial') return { prepared: row.prepared === true, ok: row.prepared === true && row.ok === true, reason: typeof row.reason === 'string' ? row.reason : '' };
+    } catch { /* not the answer */ }
+  }
+  // stderr last: the packages that were installed (stdout) pushed the error out of the kept end on 1 January.
+  return { prepared: false, ok: false, reason: `no answer (exit ${result.status}): ${buildFailureDetail(`${result.stdout.trim()}\n${result.stderr.trim()}`)}` };
+}
+
 export function buildRemoteCleanupCommand(remoteWorkDir: string): string {
-  const work = psSingleQuote(remoteWorkDir);
+  const work = psQuote(remoteWorkDir);
   return [
     '# ELANOUS_WIN_SIGN_PHASE=cleanup',
     '$ErrorActionPreference = "SilentlyContinue"',
@@ -828,6 +852,27 @@ function signingInput(context: GraphContext, deps: DesktopWinSignDeps) {
   return { context, deps, releasePolicy, wsPolicy, manifest, build, unsignedAssets, exeAsset, dmgAsset, buildAssetsDir };
 }
 
+function packageSource(input: ReturnType<typeof signingInput>, run: WinSignCommandRunner, archivePath: string): string | undefined {
+  const { deps, wsPolicy, manifest } = input;
+  const archiveTimeoutMs = 300_000;
+  const durations: number[] = [];
+  const archive = () => {
+    const started = performance.now();
+    const result = run('git', ['archive', '--format=tar.gz', '-o', archivePath, manifest.sourceCommit], deps.repoRoot, archiveTimeoutMs, undefined, wsPolicy.child_max_output_bytes);
+    durations.push(Math.round(performance.now() - started));
+    return result;
+  };
+  let result = archive();
+  if (result.status !== 0 && isTimeoutCommandResult(result)) {
+    rmSync(archivePath, { force: true });
+    result = archive();
+    if (result.status !== 0 && isTimeoutCommandResult(result)) {
+      return `git archive timed out twice; durations ${durations.join('ms, ')}ms; machine load average ${loadavg().join(', ')}`;
+    }
+  }
+  if (result.status !== 0 || !existsSync(archivePath)) return `git archive exited ${result.status}`;
+}
+
 export async function runDesktopWinSign(context: GraphContext, deps: DesktopWinSignDeps = {}): Promise<DesktopWinSignResult> {
   const input = signingInput(context, deps);
   const run = deps.run ?? runWinSignCommand;
@@ -835,8 +880,22 @@ export async function runDesktopWinSign(context: GraphContext, deps: DesktopWinS
   if (selected) return signOnHost(input, run, selected, false);
   const scratch = mkdtempSync(join(dirname(input.buildAssetsDir), leasePolicy.work_prefix));
   try {
-    return await withSigningLease(run, deps.elnBin ?? 'eln', scratch,
-      (host, transport) => signOnHost(input, transport, host, true), deps.leaseWait);
+    const archivePath = join(scratch, input.wsPolicy.archive_name);
+    return await withSigningLease<DesktopWinSignResult>(run, deps.elnBin ?? 'eln', scratch,
+      (host, transport) => signOnHost(input, transport, host, true, archivePath), deps.leaseWait,
+      () => {
+        const detail = packageSource(input, run, archivePath);
+        if (!detail) return undefined;
+        return {
+          outcome: 'partial', verdict: 'flaky', version: input.manifest.version, commit: input.manifest.sourceCommit,
+          signed: false, signing: 'mac-ad-hoc/windows-unsigned', hostRole: input.wsPolicy.host_role, host: null,
+          assetsDir: input.buildAssetsDir, unsignedAssetsDir: input.buildAssetsDir,
+          assets: input.unsignedAssets, unsignedAssets: input.unsignedAssets,
+          fallback: input.wsPolicy.on_failure, fallbackReason: 'source-archive-failed', warning: true,
+          warnings: ['Windows signing lease cleanup pending; verify guardian TTL'], remoteCleaned: false,
+          summary: `Windows signing failed (source-archive-failed): ${detail}`,
+        } satisfies DesktopWinSignResult;
+      }, deps.startLeaseTick);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -851,7 +910,7 @@ export function buildFailureDetail(output: string): string {
 }
 
 async function signOnHost(input: ReturnType<typeof signingInput>, run: WinSignCommandRunner,
-  host: string, leased: boolean): Promise<DesktopWinSignResult> {
+  host: string, leased: boolean, preparedArchive?: string): Promise<DesktopWinSignResult> {
   const { context, deps, releasePolicy, wsPolicy, manifest, build, unsignedAssets, exeAsset, dmgAsset, buildAssetsDir } = input;
   const elnBin = deps.elnBin ?? 'eln';
   let secrets: Record<string, string> = {};
@@ -955,26 +1014,9 @@ async function signOnHost(input: ReturnType<typeof signingInput>, run: WinSignCo
 
   try {
     // (b) Archive pinned tag/commit source & transfer to isolated remote folder
-    const archivePath = join(localScratch, wsPolicy.archive_name);
-    const archiveTimeoutMs = 300_000;
-    const durations: number[] = [];
-    const archive = () => {
-      const started = performance.now();
-      const result = run('git', ['archive', '--format=tar.gz', '-o', archivePath, manifest.sourceCommit], deps.repoRoot, archiveTimeoutMs, undefined, wsPolicy.child_max_output_bytes);
-      durations.push(Math.round(performance.now() - started));
-      return result;
-    };
-    let archRes = archive();
-    if (archRes.status !== 0 && isTimeoutCommandResult(archRes)) {
-      rmSync(archivePath, { force: true });
-      archRes = archive();
-      if (archRes.status !== 0 && isTimeoutCommandResult(archRes)) {
-        return fallback(host, 'source-archive-failed', `git archive timed out twice; durations ${durations.join('ms, ')}ms; machine load average ${loadavg().join(', ')}`);
-      }
-    }
-    if (archRes.status !== 0 || !existsSync(archivePath)) {
-      return fallback(host, 'source-archive-failed', `git archive exited ${archRes.status}`);
-    }
+    const archivePath = preparedArchive ?? join(localScratch, wsPolicy.archive_name);
+    const archiveFailure = preparedArchive ? undefined : packageSource(input, run, archivePath);
+    if (archiveFailure) return fallback(host, 'source-archive-failed', archiveFailure);
 
     const prepCmd = buildRemotePrepCommand(remoteWorkDir);
     const prepRes = run('ssh', sshArgs(host, wsPolicy.ssh_connect_timeout_sec, prepCmd), undefined, wsPolicy.command_timeout_ms, undefined, wsPolicy.child_max_output_bytes);
@@ -1105,6 +1147,16 @@ async function signOnHost(input: ReturnType<typeof signingInput>, run: WinSignCo
       return fallback(host, 'sha256-mismatch', 'downloaded installer SHA-256 differs from verified signing receipt', dpapiMode, preflightReport);
     }
 
+    // Start the packed service on the rented Windows machine right after signing. Only a service that was started and did not answer holds the Windows feed.
+    const serviceCmd = buildRemoteServiceStartCommand(remoteWorkDir, releasePolicy.cli_package);
+    const serviceRes = run('ssh', sshArgs(host, wsPolicy.ssh_connect_timeout_sec, serviceCmd, alive), undefined, wsPolicy.build_timeout_ms, undefined, wsPolicy.child_max_output_bytes);
+    const trial = readServiceTrial(serviceRes), trialReason = maskSensitiveOutput(trial.reason, secrets);
+    if (trial.prepared && !trial.ok) {
+      rmSync(downloadedExe, { force: true });
+      return fallback(host, 'service-start-failed', `the packed service was started on ${host} and did not answer: ${trialReason}`, dpapiMode, preflightReport);
+    }
+    if (!trial.ok) console.error(`[desktop-win-sign] the service was NOT tried on Windows, the signed app goes on without it: ${trialReason}`);
+
     rmSync(stagedSignedDir, { recursive: true, force: true });
     mkdirSync(stagedSignedDir, { recursive: true });
     if (dmgAsset) copyFileSync(join(buildAssetsDir, dmgAsset.name), join(stagedSignedDir, dmgAsset.name));
@@ -1112,6 +1164,7 @@ async function signOnHost(input: ReturnType<typeof signingInput>, run: WinSignCo
     // MAC-SIGN-NOTARIZE-DESKTOP — desktop-build only succeeds Developer ID notarized: the signed notice carries that macOS line.
     // RTCU-NATIVE-MAC-HELPER-SIGN — the app/helper DR re-approval line from desktop-build survives the signed notice rewrite.
     const helperLine = (build?.macHelper as { noticeLine?: string | null } | undefined)?.noticeLine ?? null;
+    // ps1-encoding: not-ps1 signed release notice text
     if (dmgAsset) writeFileSync(join(stagedSignedDir, releasePolicy.notice_file),
       withMacHelperNoticeLine(withMacNoticeLine(wsPolicy.notice_signed, releasePolicy.mac_sign.notice_line), helperLine));
 
@@ -1144,6 +1197,7 @@ async function signOnHost(input: ReturnType<typeof signingInput>, run: WinSignCo
       assets: signedAssets,
       unsignedAssets,
       verification: verified.evidence,
+      serviceStart: trial.ok ? { ok: true } : { ok: false, detail: trialReason },
       ...(hasCleanupFailure ? { warning: true } : {}),
       ...(meta.cleanup ? { cleanup: meta.cleanup } : {}),
       ...(logonChildOrphanSweep ? { orphanSweep: logonChildOrphanSweep } : {}),
@@ -1171,17 +1225,19 @@ export async function resolveDesktopUploadPlan(context: GraphContext): Promise<D
   const releasePolicy = desktopReleasePolicy();
   const manifest = desktopReleaseManifest(context, releasePolicy);
   const build = context.outputs['desktop-build'];
-  if (build?.outcome !== 'ok' || build.version !== manifest.version || build.commit !== manifest.sourceCommit) {
+  const macFailed = build?.outcome === 'error';
+  if (macFailed && (typeof build?.summary !== 'string' || !build.summary.trim())) throw new Error('Mac build error record has no reason');
+  if (!macFailed && (build?.outcome !== 'ok' || build.version !== manifest.version || build.commit !== manifest.sourceCommit)) {
     throw new Error('Desktop build receipt is missing or belongs to another cut');
   }
-  const buildDir = nodeOutput(context, 'desktop-build', 'assetsDir');
-  if (!isAbsolute(buildDir) || !Array.isArray(build.assets)) {
+  const buildDir = macFailed ? '' : nodeOutput(context, 'desktop-build', 'assetsDir');
+  if (!macFailed && (!isAbsolute(buildDir) || !Array.isArray(build?.assets))) {
     throw new Error('Invalid desktop-build receipt');
   }
-  const buildAssets = build.assets as DesktopAssetDigest[];
+  const buildAssets = (build?.assets ?? []) as DesktopAssetDigest[];
 
-  const verifyDir = async (dir: string, assets: readonly DesktopAssetDigest[]): Promise<boolean> => {
-    if (!isAbsolute(dir) || assets.length !== 3) return false;
+  const verifyDir = async (dir: string, assets: readonly DesktopAssetDigest[], count = 3): Promise<boolean> => {
+    if (!isAbsolute(dir) || assets.length !== count) return false;
     for (const { name, sha256 } of assets) {
       if (!SAFE_ASSET_RE.test(name)) return false;
       const full = join(dir, name);
@@ -1193,6 +1249,8 @@ export async function resolveDesktopUploadPlan(context: GraphContext): Promise<D
 
   const signOut = context.outputs['desktop-win-sign'];
   const approval = context.outputs['approve-win-signed-upload'];
+  if (!signOut || typeof signOut.outcome !== 'string') throw new Error('Missing or unreadable desktop-win-sign record');
+  if (signOut.outcome === 'ok' && (!approval || typeof approval.outcome !== 'string')) throw new Error('Missing or unreadable approve-win-signed-upload record');
   const approved = approval?.outcome === 'approved' || approval?.outcome === 'ok';
   const hasRequiredDesktopFiles = (assets: readonly DesktopAssetDigest[], exe = /\.exe$/): boolean =>
     assets.length === 3
@@ -1209,7 +1267,7 @@ export async function resolveDesktopUploadPlan(context: GraphContext): Promise<D
     && Array.isArray(signOut.assets)
   ) {
     const signedAssets = signOut.assets as DesktopAssetDigest[];
-    if (hasRequiredDesktopFiles(signedAssets) && await verifyDir(signOut.assetsDir, signedAssets)) {
+    if ((macFailed ? signedAssets.length === 1 && signedAssets[0]?.name.endsWith('.exe') : hasRequiredDesktopFiles(signedAssets)) && await verifyDir(signOut.assetsDir, signedAssets, macFailed ? 1 : 3)) {
       return {
         signed: true,
         assetsDir: signOut.assetsDir,
@@ -1219,6 +1277,8 @@ export async function resolveDesktopUploadPlan(context: GraphContext): Promise<D
     }
   }
 
+  if (signOut.outcome === 'ok' && approved) throw new Error('Signed Windows receipt or staged assets are invalid');
+  if (macFailed) return { signed: false, assetsDir: '', assets: [], reason: String(signOut?.fallbackReason ?? signOut?.summary ?? 'Windows signing unavailable') };
   if (!hasRequiredDesktopFiles(buildAssets, UNSIGNED_EXE)) {
     throw new Error('Desktop build must contain both installers and the signing notice');
   }
@@ -1253,8 +1313,9 @@ export function runDesktopWinVerdict(context: GraphContext) {
   if (upload?.signed === true || causeKind === 'crown-approval-rejected') {
     rmSync(pending, { force: true });
     return { outcome: 'ok' as const, verdict: 'pass' as const, signed: upload?.signed === true,
-      summary: upload?.signed === true ? 'Signed Windows installer published' : 'Windows installer upload was rejected; Windows skipped' };
+      summary: upload?.signed === true ? 'Signed Windows installer published' : `Windows skipped (${causeKind})` };
   }
+  // ps1-encoding: not-ps1 pending release JSON record
   writeFileSync(pending, JSON.stringify({ runId: context.runId, causeKind }));
   return { outcome: 'fail' as const, verdict: 'fail' as const, signed: false, causeKind,
     summary: `Windows held (${causeKind}). The rest of the release finished and the last signed Windows version stays live. Resume Windows only: eln release resume --run ${context.runId} --from desktop-win-sign` };

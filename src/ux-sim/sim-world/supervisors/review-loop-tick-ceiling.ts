@@ -5,6 +5,7 @@ import { appendKnob, knobPath, loadElanLedgerPolicy } from '../../../kit/elan-le
 import { emptyReviewLoopState, runKey, writeReviewLoopState } from '../../../kit/review-loop/index.js';
 import { withElanOrgans } from '../../../kit/elan-resident/index.js';
 import { loadTickBudgetPolicy } from '../../../kit/loop-tick-budget/index.js';
+import { resetOpsValuesMemo, setOpsValue } from '../../../kit/ops-values/live.js';
 import { phaseLedgerPath } from '../../../kit/op-phase/live.js';
 import { stageSlotsSnapshotPath } from '../../../kit/stage-slots/live.js';
 import { cardsRoot, loadCard } from '../../../loop-agent/card.js';
@@ -194,11 +195,20 @@ export const simWorldScenarios: SimWorldScenario[] = [
   },
   {
     id: 'REVIEW-LOOP-TICK-CEILING-PHASE',
-    title: 'The phase ledger sets how many reviews one supervisor tick starts: 12 in ACCEL, 4 in MAINT',
+    title: 'The phase ledger sets how many reviews one supervisor tick starts: 12 in ACCEL, 4 in MAINT; an owner may set 16 for a while',
     async run({ universeRoot }) {
       for (const [phase, started] of [['ACCEL', 12], ['MAINT', 4]] as const) {
         const tick = await runReviewCeilingTick(join(universeRoot, phase), { slots: 20, waits: 20, phase });
         deepStrictEqual([tick.started, tick.waiting], [started, 20 - started], phase);
+      }
+      // The owner's number for a while: it raises ACCEL, and a phase that brakes keeps its own.
+      for (const [phase, value, started] of [['ACCEL', 16, 16], ['ACCEL', 0, 12], ['MAINT', 16, 4]] as const) {
+        const root = join(universeRoot, `${phase}-set-${value}`);
+        const said = await setOpsValue({ key: 'review-starts.yaml#per_round', value, by: 'OP', why: 'scene' }, { stateRoot: root });
+        deepStrictEqual(said.ok, true, JSON.stringify(said));
+        resetOpsValuesMemo();
+        const tick = await runReviewCeilingTick(root, { slots: 20, waits: 20, phase }).finally(resetOpsValuesMemo);
+        deepStrictEqual(tick.started, started, `${phase} with ${value} set`);
       }
       return { ok: true };
     },

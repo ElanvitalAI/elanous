@@ -30,6 +30,16 @@
       "expect": "green",
       "greenSince": "2026-12-25",
       "reason": "A repair that dropped a test line goes on once from its commit with the line named; the second time it takes the heavier body."
+    },
+    "fleet/REPAIR-COUNTS-ITS-OWN-FILES-SCENES-ONLY": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Scenes alone under a protected path: repaired by a light body and pushed; a product file on such a path: refused and handed back."
+    },
+    "fleet/REPAIR-COUNTS-ITS-OWN-FILES-EVERY-ROAD": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A guarded, changed or unread repair starts in no light body, by any road; a plain one says its head and why in the placed event."
     }
   }
 }

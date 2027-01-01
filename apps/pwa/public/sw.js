@@ -201,13 +201,8 @@ async function handleSharePost(request) {
       }),
     );
 
-    // The existing chat attachment path handles PDF, which has no
-    // absorb/v0 scrap kind. Preserve that handoff for PDF shares.
-    if (files.some((file) => file.type === 'application/pdf' || /\.pdf$/i.test(file.name))) {
-      return Response.redirect(`/app/chat?shared=${encodeURIComponent(id)}`, 303);
-    }
-    // A static exported screen reads the cache and saves through the
-    // member-scoped scraps API. Failed items remain cached for retry.
+    // SHARE-INTO-CHAT-AND-ROOM: the page asks where it goes (a chat, a room, or a
+    // scrap). It stays in this cache until the person has sent or kept it.
     return Response.redirect(`/app/share/received/?shared=${encodeURIComponent(id)}`, 303);
   } catch (e) {
     // If anything blows up, surface a minimal HTML page so the user
@@ -249,16 +244,19 @@ self.addEventListener('push', (event) => {
   try {
     payload = event.data.json();
   } catch {
-    payload = { title: 'elanous', body: event.data.text() };
+    payload = { title: 'Elanous', body: '' };
   }
-  const title = payload.title || 'elanous';
+  const title = payload.title || 'Elanous';
   const options = {
     body: payload.body || '',
     tag: payload.tag || 'elanous-default',
     data: payload.data || {},
     // iOS Safari ignores most of these; they're for Android/desktop.
-    badge: '/app/icon-badge.png',
-    icon: '/app/icon-192.png',
+    badge: '/app/icons/elanous-192.png',
+    icon: '/app/icons/elanous-192.png',
+    actions: Array.isArray(payload.actions) ? payload.actions : [],
+    // «It is over» takes the place of the question without a sound.
+    silent: payload.data?.silent === true,
   };
   if (payload.url) {
     options.data = { ...options.data, url: payload.url };
@@ -306,6 +304,21 @@ self.addEventListener('notificationclick', (event) => {
   const actionId = typeof event.action === 'string' && event.action.length > 0
     ? event.action
     : null;
+  const doorToken = typeof data.doorNoticeToken === 'string' ? data.doorNoticeToken : null;
+
+  // The network-door action uses the same owner-only approval route as Settings.
+  if (actionId === 'open-on-this-network' && doorToken !== null) {
+    event.waitUntil((async () => {
+      try {
+        const scope = self.registration.scope || '/app/';
+        await fetch(new URL('../v1/house-devices/notice-action', scope).toString(), {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: doorToken }), credentials: 'include',
+        });
+      } catch { /* the door remains closed when approval cannot be delivered */ }
+    })());
+    return;
+  }
 
   // Action button click — fire-and-forget POST, no navigate.
   if (actionId !== null) {

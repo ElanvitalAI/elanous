@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-770FD6D8BBA8BA00A0F39C24-PROOF": {
+      "expect": "green",
+      "reason": "Foreground dispatch forwards text even when its observer throws.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

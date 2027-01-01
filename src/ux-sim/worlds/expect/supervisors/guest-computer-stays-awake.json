@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-COMPUTER-STAYS-AWAKE": {
+      "expect": "green",
+      "greenSince": "GUEST-COMPUTER-STAYS-AWAKE",
+      "reason": "Guest day holds one native system-sleep inhibitor on macOS and Windows, drops it on off or crash, and re-acquires on restart."
+    },
+    "supervisors/GOAL-LAND-REPAIR-63698-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-63698-PROOF",
+      "reason": "The real guest-day scene records valid walk rounds through the recorder contract."
+    }
+  }
+}

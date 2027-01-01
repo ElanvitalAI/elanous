@@ -29,7 +29,19 @@ export interface ForgePorts {
   save: (name: string, main: string, oids: string[]) => Promise<string>;
   now: () => number;
 }
-export interface ForgeRow { event: string; repo: string; branches: number; states: Record<State, number>; refused: number; incident?: string; no_pull?: { judged: number; proven: number; deleted: number; sensitive: number; missing: number }; /** of the day: `first_run` until a day was right, then `max_per_run` */ limit?: number; /** deleted last time, and wrong: nothing is deleted in this pass */ wrong?: string[] }
+export interface ForgeRow {
+  event: string;
+  repo: string;
+  branches: number;
+  states: Record<State, number>;
+  refused: number;
+  incident?: string;
+  no_pull?: { judged: number; proven: number; deleted: number; sensitive: number; missing: number };
+  /** of the day: `first_run` until a day was right, then `max_per_run` */
+  limit?: number;
+  /** deleted last time, and wrong: nothing is deleted in this pass */
+  wrong?: string[];
+}
 
 const DAY = 86_400_000, ZERO = '0'.repeat(40);
 

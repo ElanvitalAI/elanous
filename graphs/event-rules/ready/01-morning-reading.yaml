@@ -1,0 +1,12 @@
+id: morning-reading
+title: Read my board every morning
+description: Start with the sentence you want Elanous to use.
+blank: name
+rule:
+  name: ''
+  trigger: phone
+  action: work
+  sentence: Read my board and give me the short version
+  fields: []
+  target: here
+  lang: en

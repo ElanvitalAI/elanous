@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-AUTHOR-9DBDA122A2B03F991C21BF3D-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real proof exercises refusal retries and injected listed clock boundaries."
+    }
+  }
+}

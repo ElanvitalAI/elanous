@@ -3,7 +3,10 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
-import { checkArchitectureDocument } from '../app-build/architecture-check.js';
+import { evaluateArchitectureBuildRubric } from '../app-build/architecture-rubric.js';
+import { decideApp } from '../../app-rules/decide.js';
+import { loadAppRules } from '../../app-rules/load.js';
+import { ruleAnswers } from '../../app-questions/questions.js';
 import { registerAppBuildCatalogNodeWrappers } from '../app-build/catalog-node-wrappers.js';
 import { APP_BUILD_MAX_REPAIRS } from '../app-build/contracts.js';
 import { runFirecrawl } from '../../agent/firecrawl-plugin.js';
@@ -161,6 +164,8 @@ export function registerAppBuildRichTraversal(registry: GraphCapabilityRegistry,
     id, input: { type: 'object' }, output: { type: 'object' },
   });
   const research = deps.research ?? defaultResearch;
+  // Keep only the last completed review in this registry, and never across graph runs.
+  let lastReview: { runId: string; input: string; reasons: string[] } | undefined;
   const provider = (id: GraphContractId, invoke: (context: InProcessHandlerContext) => Promise<InProcessHandlerResult> | InProcessHandlerResult) => {
     next = registerGraphCapabilityProviderDeclaration(next, { id: id.replace(/[.@]/gu, '-'), provides: [id],
       tier: 'free', invoke });
@@ -189,18 +194,45 @@ export function registerAppBuildRichTraversal(registry: GraphCapabilityRegistry,
       return done(evidence);
     } catch { return done({ kind: source.kind, status: 'unavailable', reason: 'source-collector-failed' }); }
   });
-  provider(CONTRACTS.reflection, context => {
+  provider(CONTRACTS.reflection, async context => {
     if (!context.verifiedOwnerId) return fail('VERIFIED_OWNER_REQUIRED');
-    const architecture = row(result(context, 'architecture').architecture);
+    const architectureResult = result(context, 'architecture');
+    const architecture = row(architectureResult.architecture);
     if (typeof architecture.markdown !== 'string') return fail('APP_BUILD_ARCHITECTURE_MISSING');
-    const check = checkArchitectureDocument({ markdown: architecture.markdown,
-      sections: row(architecture.sections) as Record<string, string> });
+    const sections = row(architecture.sections) as Record<string, string>;
+    const reviewInput = JSON.stringify({ markdown: architecture.markdown, sections });
+    let reasons: string[];
+    if (!context.signal?.aborted && lastReview?.runId === context.runId && lastReview.input === reviewInput) {
+      reasons = [...lastReview.reasons];
+    } else {
+      lastReview = undefined;
+      reasons = await evaluateArchitectureBuildRubric({ markdown: architecture.markdown, sections, signal: context.signal });
+      if (!context.signal?.aborted && !reasons.includes('diagrams: expected Mermaid parsing, observed parser failure'))
+        lastReview = { runId: context.runId, input: reviewInput, reasons: [...reasons] };
+    }
+    const assumptions = result(context, 'assumptions');
+    const decision = decideApp(ruleAnswers(row(assumptions.interviewSelections) as Record<string, string>), loadAppRules());
+    if (!decision.notice) {
+      // Detect deployed queue components, not discussion of an alternative or explicit negation.
+      const lines = architecture.markdown.split(/\n/u).filter(line => /\bqueue\b|큐/iu.test(line));
+      const deployed = lines.some(line => !/\b(?:no|not|without|avoid|alternative|instead|omit|exclude|unused)\b|없|사용하지|대안|제외/iu.test(line));
+      if (!decision.queue && deployed) reasons.push(`decided-form: expected ${decision.form} without queue, observed queue in architecture`);
+      const declarations = architecture.markdown.split(/\n/u).filter(line => /\b(?:form|architecture)\s*[:=]\s*(?:one-page|service-file|service-worker)\b/iu.test(line));
+      for (const line of declarations) {
+        const observed = /\b(?:form|architecture)\s*[:=]\s*(one-page|service-file|service-worker)\b/iu.exec(line)?.[1]?.toLowerCase();
+        if (observed && observed !== decision.form) reasons.push(`decided-form: expected ${decision.form}, observed ${observed}`);
+      }
+      for (const card of new Set([...decision.rules.map(rule => rule.card), ...(Array.isArray(architectureResult.architectureCardIds) ? architectureResult.architectureCardIds.filter((id): id is string => typeof id === 'string') : [])])) {
+        if (!architecture.markdown.includes(card)) reasons.push(`card:${card}: expected citation, observed missing`);
+      }
+    }
     const strategy = Array.isArray(architecture.testStrategy) ? architecture.testStrategy.map(row) : [];
-    const seedRequired = row(context.graphInput).seedRequested === true;
-    const reasons = [...new Set(check.issues.map(issue => issue.code))];
-    if (seedRequired && !strategy.some(item => item.kind === 'seed')) reasons.push('seed-test-missing');
+    if (row(context.graphInput).seedRequested === true && !strategy.some(item => item.kind === 'seed')) reasons.push('seed-test-missing');
     if (!reasons.length) return done({ status: 'accepted', checked: true });
-    return { ok: true, outcome: 'rework', result: { status: 'rework', reasons: reasons.slice(0, 12) } };
+    // A prior reflection output is runner-owned evidence of the one allowed retry.
+    if (result(context, 'architecture-reflection').status === 'rework')
+      return done({ status: 'review-needed', checked: true, reasons });
+    return { ok: true, outcome: 'rework', result: { status: 'rework', reasons } };
   });
   provider(CONTRACTS.failureCause, context => {
     const phase = row(context.input).phase;
@@ -271,6 +303,15 @@ export function bindRichPlanningContext(registry: GraphCapabilityRegistry): Grap
       const input = row(context.graphInput);
       const ask = input.ask;
       if (typeof ask !== 'string' || row(context.input).stage === 'assumptions') return provider.invoke(context);
+      const review = result(context, 'architecture-reflection');
+      if (row(context.input).stage === 'file-plan' && review.status === 'review-needed') {
+        const previous = row(context.outputs.architecture);
+        const previousResult = row(previous.result);
+        const doc = row(previousResult.architecture);
+        const note = `\n\n## 검토 필요\n${(Array.isArray(review.reasons) ? review.reasons : []).map(reason => '- ' + String(reason)).join('\n')}\n`;
+        context = { ...context, outputs: { ...context.outputs, architecture: { ...previous,
+          result: { ...previousResult, architecture: { ...doc, markdown: String(doc.markdown ?? '') + note } } } } };
+      }
       const references = sourceEvidence(context).map(source => ({ kind: source.kind, url: source.url ?? null,
         excerpt: source.excerpt ?? '', sha256: source.sha256 }));
       const reflection = result(context, 'architecture-reflection');

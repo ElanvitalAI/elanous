@@ -137,7 +137,7 @@ function boundaryReject(absPath: string): string | null {
       try { debug.log('code-edit.boundary', 'reject', { path: absPath, canon, boundary: canonB }); } catch { /* fail-soft */ }
       return `쓰기 경계 밖 절대경로 거부(walker 격리·경계=${canonB}): ${absPath}. worktree 상대경로 또는 경계 내부 경로로 쓰세요.`;
     }
-    return null; // 경계 안 — 허용
+    return harnessMainTreeReject(canon); // 경계 안 — 허용 (no harness here: only the person's stop is refused)
   }
   // ② 방어심화(#4·2026-07-25) — boundary 가 (미활성/해제)여도 하니스 공간이면 격리 경계 밖 write 거부.
   //   boundary 를 지우는 setSessionCwd 회귀(EnterWorktree 등)에도 격리 불변을 보장(harness-write-boundary §c).

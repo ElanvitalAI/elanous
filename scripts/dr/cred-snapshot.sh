@@ -24,12 +24,45 @@ while [ $# -gt 0 ]; do case "$1" in
   --class) CLASS="$2"; shift;; --force) FORCE=1;; --no-upload) UPLOAD=0;; --out) OUT="$2"; shift;; --dry-run) DRY=1;;
   *) echo "unknown arg $1" >&2; exit 2;; esac; shift; done
 mkdir -p "$STATE"; chmod 700 "$STATE"
-# Both writers must compare and publish under the same lock; stale locks fail closed.
-if ! mkdir "$STATE/snapshot.lock" 2>/dev/null; then
-  echo '{"ok":false,"error":"snapshot-busy","rc":10}'
-  exit 10
+# Both writers must compare and publish under the same lock. The owner record lets a later
+# process reclaim only a lock from this host whose process is definitely gone. mkdir is the
+# atomic creator; an owner-less directory remains busy rather than being guessed stale.
+LOCK="$STATE/snapshot.lock"
+LOCK_OWNED=0
+if mkdir "$LOCK" 2>/dev/null; then
+  LOCK_OWNED=1
+  printf '%s\n' "$$" > "$LOCK/pid"
+  printf '%s\n' "$(hostname -s)" > "$LOCK/host"
+else
+  owner_pid=$(cat "$LOCK/pid" 2>/dev/null || true)
+  owner_host=$(cat "$LOCK/host" 2>/dev/null || true)
+  case "$owner_pid" in
+    ''|*[!0-9]*) owner_pid=0;;
+  esac
+  if [ "$owner_pid" -gt 0 ] && [ "$owner_host" = "$(hostname -s)" ] && ! kill -0 "$owner_pid" 2>/dev/null; then
+    # rename(2) is the one-winner handoff: concurrent reclaimers cannot both take this lock.
+    stale="$LOCK.stale-dead-owner.$$"
+    if mv "$LOCK" "$stale" 2>/dev/null && mkdir "$LOCK" 2>/dev/null; then
+      LOCK_OWNED=1
+      printf '%s\n' "$$" > "$LOCK/pid"
+      printf '%s\n' "$(hostname -s)" > "$LOCK/host"
+      rm -rf "$stale"
+    else
+      rm -rf "$stale"
+      echo '{"ok":false,"error":"snapshot-busy","rc":10}'
+      exit 10
+    fi
+  else
+    echo '{"ok":false,"error":"snapshot-busy","rc":10}'
+    exit 10
+  fi
 fi
-trap 'rmdir "$STATE/snapshot.lock" 2>/dev/null || true' EXIT
+cleanup_lock() {
+  if [ "$LOCK_OWNED" = 1 ] && [ -f "$LOCK/pid" ] && [ "$(cat "$LOCK/pid" 2>/dev/null || true)" = "$$" ]; then
+    rm -rf "$LOCK"
+  fi
+}
+trap cleanup_lock EXIT
 [ -f "$LEDGER" ] || printf 'ts_kst\tclass\tid\tfiles\tbytes\tsec\trc\tdigest8\tgcs\tmirror\tnote\n' > "$LEDGER"
 command -v age >/dev/null && command -v zstd >/dev/null || { echo '{"ok":false,"error":"age/zstd missing"}'; exit 3; }
 R_HQ="$D/cred-recipient-hq.txt"; R_CROWN="$D/cred-recipient-crown.txt"

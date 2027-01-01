@@ -11,7 +11,7 @@ export function landingPolicy(stateRoot?: string) {
     step_tail: number; spacing_min: number; leverage_spacing_min: number; release_step_wait_min: number; ask_now: { actors: string[]; valid_min: number }; install_slo_min: number; handoff: string;
     leverage_threshold: number; leverage_paths: Record<string, string[]>;
     risky: { security4: string; security4_extra?: string[]; irreversible: string[]; 'data-migration': string[] };
-    council: { members: string[]; deadline_min: number; default: 'install' | 'reject'; release_after_min: number; release_seat: string };
+    council: { members: string[]; security_unanswered_notify: string[]; deadline_min: number; default: 'install' | 'reject'; release_after_min: number; release_seat: string };
   };
   const minutes = (v: number, fallback: number, min = 1, max = 1440) =>
     Number.isFinite(v) ? Math.max(min, Math.min(max, Math.round(v))) : fallback;

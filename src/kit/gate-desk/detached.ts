@@ -18,15 +18,15 @@ function directory(id: string): string {
   return `"${'${ELANOUS_GATE_RUNS_DIR:-$HOME/.elanous/gate-runs}'}/${id}"`;
 }
 
-type LaunchPolicy = { keepDays: number; deadlineMs: number; /** absent = the policy's memory box */ box?: CheckBox | null };
+type LaunchPolicy = { keepDays: number; deadlineMs: number; /** absent = the policy's memory box */ box?: CheckBox | null; /** its size for this run */ boxGb?: number };
 
-export function launchScript(id: string, script: string, { keepDays, deadlineMs, box = checkBox(loadLandChecksPolicy().slots) }: LaunchPolicy): string {
+export function launchScript(id: string, script: string, { keepDays, deadlineMs, boxGb, box = checkBox({ ...loadLandChecksPolicy().slots!, ...(boxGb ? { boxGb } : {}) }) }: LaunchPolicy): string {
   if (!Number.isSafeInteger(deadlineMs)) throw new Error('Invalid launch deadline');
   const delimiter = `END_${id}`;
   return `{
 umask 077
 d=${directory(id)}
-mkdir -p "${'${ELANOUS_GATE_RUNS_DIR:-$HOME/.elanous/gate-runs}'}" || exit 1
+{ mkdir -p "${'${ELANOUS_GATE_RUNS_DIR:-$HOME/.elanous/gate-runs}'}" || exit 1; } &&
 # An already-expired arrival leaves a tombstone, without touching an existing run.
 # A timely arrival must still pass the atomic deadline check immediately before mkdir.
 command perl -MTime::HiRes=time -e 'exit(time * 1000 >= $ARGV[0] ? 2 : 0)' '${deadlineMs}'
@@ -76,11 +76,12 @@ ${box ? `cat > box <<'${delimiter}' || exit 1\n${box.program}\n${delimiter}\n` :
 `;
 }
 
-export type Pending = { kind: 'pending'; why: string; confirmed?: boolean; stepCheckpoints?: readonly PregateStepCheckpoint[] };
+/** `silent` = the server itself gave no answer (no connection, or none in time). */
+export type Pending = { kind: 'pending'; why: string; confirmed?: boolean; silent?: boolean; stepCheckpoints?: readonly PregateStepCheckpoint[] };
 export function launchRemote(h: RemoteHandle, script: string, policy: LaunchPolicy): Pending | Extract<RemoteRunOutcome, {kind: 'infra'}> {
   const r = h.ssh(h.host, launchScript(h.id, script, policy), h.timeoutMs);
   // A dropped acknowledgement is ambiguous. The desk saved the id before sending the script.
-  if (r.error || r.rc === null || r.rc === 255) return { kind: 'pending', why: 'infra launch acknowledgement lost' };
+  if (r.error || r.rc === null || r.rc === 255) return { kind: 'pending', why: 'infra launch acknowledgement lost', silent: true };
   if (r.rc !== 0 || String(r.stdout).trim() !== h.id) return { kind: 'infra', reason: 'remote launch failed' };
   return { kind: 'pending', why: 'launched', confirmed: true };
 }
@@ -155,7 +156,8 @@ perl -MFcntl=:flock -e '
   const bytes = Buffer.from(r.stdout);
   const header = bytes.subarray(0, 100).toString();
   const retry = { kind: 'pending' as const, why: `infra poll: ${r.error ?? r.rc}` };
-  if (r.rc !== 0 || r.error) return retry;
+  if (r.error || r.rc === null || r.rc === 255) return { ...retry, silent: true };
+  if (r.rc !== 0) return retry;
   if (header === 'running\n' || header.startsWith(`running\n${STEP_CHECKPOINT_PREFIX}`)) {
     const stepCheckpoints = parseStepCheckpointsFromStdout(bytes.subarray('running\n'.length).toString('utf8'));
     return { kind: 'pending', why: 'running', confirmed: true, ...(stepCheckpoints.length ? { stepCheckpoints } : {}) };

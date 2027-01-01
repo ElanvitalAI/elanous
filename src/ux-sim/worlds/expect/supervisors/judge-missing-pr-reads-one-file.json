@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-MISSING-PR-READS-ONE-FILE": {
+      "expect": "green",
+      "reason": "Judge reads missing PR metadata without scanning other PR files and refuses non-PR evidence.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

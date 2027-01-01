@@ -15,6 +15,7 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse, stringify } from 'yaml';
+import { readTriggerHeaderYaml } from '../../loops/trigger-declaration.js';
 
 export interface ManifestLoopAgent { readonly id: string; readonly agent: string; readonly trigger: string; readonly kpis: readonly string[] }
 
@@ -85,12 +86,13 @@ export function registerPluginLoopAgents(stateRoot: string, pkg: string, now = n
   const db = reg.openTriggerRegistry(stateRoot);
   try {
     return agents.map(a => {
-      const decl = reg.readTriggerDecl(bundledShim(pkg, a), pkg);
+      const shim = bundledShim(pkg, a);
+      const decl = { ...reg.readTriggerDecl(shim, pkg, readTriggerHeaderYaml(shim)), file: resolve(shim) };
       // the same trigger shipped with the elanous package (graphs/triggers/) owns its row: never repoint it at the plugin copy
       // (a rail `trigger register` would then refuse the shipped declaration) — the plugin is how OTHER installs get the agent
       const existing = reg.listTriggers(db).find(r => r.graphId === decl.graphId) ?? null;
       if (existing && !resolve(existing.file).startsWith(`${resolve(pkg)}/`)) return { id: a.id, graphId: decl.graphId, stage: existing.stage, created: false, revived: false, shipped: true };
-      const r = reg.registerTrigger(db, decl, { now, update: true });
+      const r = reg.registerTrigger(db, decl, { now, update: true, packageRoot: stateRoot });
       const revived = r.row.stage === 'retired' && reg.setTriggerStage(db, decl.graphId, 'live', now);
       return { id: a.id, graphId: decl.graphId, stage: revived ? 'live' : r.row.stage, created: r.created, revived, shipped: false };
     });
@@ -107,7 +109,8 @@ export function retirePluginLoopAgents(stateRoot: string, pkg: string, now = new
   try {
     return agents.flatMap(a => {
       try {
-        const id = reg.readTriggerDecl(bundledShim(pkg, a), pkg).graphId;
+        const shim = bundledShim(pkg, a);
+        const id = reg.readTriggerDecl(shim, pkg, readTriggerHeaderYaml(shim)).graphId;
         const row = reg.listTriggers(db).find(r => r.graphId === id);
         // only the row this plugin registered (its file under the package) — a shipped trigger of the same id stays live
         return row && resolve(row.file).startsWith(`${resolve(installedAt)}/`) && reg.setTriggerStage(db, id, 'retired', now) ? [id] : [];

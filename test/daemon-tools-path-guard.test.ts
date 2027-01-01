@@ -112,6 +112,17 @@ describe('resolveSafe — sensitive deny-list', () => {
     expect(() => resolveSafe('id_rsa', cwd)).toThrow(ToolSafetyError);
   });
 
+  test('rejects the keys of the lines to the outside under relay/, and no source file there', () => {
+    for (const dir of ['.elanous-hqstate/relay', 'state/relay', 'src/relay']) mkdirSync(joinPath(cwd, dir), { recursive: true });
+    for (const no of ['.elanous-hqstate/relay/hq-outside-key', '.elanous-hqstate/relay/ticket', '.elanous-hqstate/relay/hq-door-key.json', '.elanous-hqstate/relay/host-key.json.12.tmp',
+      'state/relay/hq-outside-key', 'state/relay/host-key.json', 'state/relay/host-identity.json']) {
+      writeFileSync(joinPath(cwd, no), 'shh'); expect(() => resolveSafe(no, cwd)).toThrow(ToolSafetyError);
+    }
+    for (const yes of ['src/relay/spot-key.ts', 'src/relay/Makefile', '.elanous-hqstate/relay/resident.jsonl']) {
+      writeFileSync(joinPath(cwd, yes), 'hi'); expect(resolveSafe(yes, cwd)).toBe(realpathSync(joinPath(cwd, yes)));
+    }
+  });
+
   test('SENSITIVE_PATTERNS list is non-empty', () => {
     expect(SENSITIVE_PATTERNS.length).toBeGreaterThan(5);
   });

@@ -15,7 +15,7 @@ export interface SealedAppSource {
   readonly ownerId: string;
   readonly runId: string;
   readonly files: number;
-  readonly runtime: { readonly startCommand: readonly string[]; readonly port?: number; readonly healthPath: string };
+  readonly runtime: { readonly kind?: 'service' | 'worker'; readonly startCommand: readonly string[]; readonly port?: number; readonly healthPath?: string };
   readonly frontendRoot?: string;
   /** Immutable bytes captured from the verified source during sealing, keyed below frontendRoot. */
   readonly frontendAssets?: ReadonlyMap<string, Buffer>;
@@ -94,6 +94,18 @@ function sourceNames(root: string, ignorePrivateReceipt = false): string[] {
       const relativePath = relative(root, path).split(sep).join('/');
       if (!ignorePrivateReceipt && relativePath === 'source-artifact.json') continue;
       if (ignorePrivateReceipt && relativePath === '.elanous') continue;
+      // Design cards are local project metadata, never part of the executable
+      // source or its digest. Permit only the writer's exact private layout.
+      if (!ignorePrivateReceipt && (relativePath === '.elanous' || relativePath === '.elanous/design')) {
+        if (!stat.isDirectory() || (stat.mode & 0o077) !== 0 || process.getuid && stat.uid !== process.getuid()) refuse();
+        visit(path, depth + 1);
+        continue;
+      }
+      if (!ignorePrivateReceipt && (relativePath === '.elanous/design/cards.json'
+        || /^\.elanous\/design\/\.cards-[0-9a-f-]{36}\.tmp$/u.test(relativePath))) {
+        if (!stat.isFile() || stat.nlink !== 1 || (stat.mode & 0o077) !== 0 || process.getuid && stat.uid !== process.getuid()) refuse();
+        continue;
+      }
       if (!safePath(relativePath)) refuse();
       if (stat.isDirectory()) {
         if (ignorePrivateReceipt && ((stat.mode & 0o077) !== 0
@@ -132,11 +144,15 @@ export async function sealAppSource(input: SealAppSourceInput): Promise<SealedAp
   if (actualNames.join('\0') !== names.join('\0')) refuse();
   const metadata = record(artifact.metadata);
   const runtime = record(metadata.runtime);
-  if (Object.keys(runtime).some(key => !['startCommand', 'port', 'healthPath'].includes(key))) refuse();
+  if (Object.keys(runtime).some(key => !['kind', 'startCommand', 'port', 'healthPath'].includes(key))) refuse();
+  const runtimeKind = runtime.kind === undefined ? 'service' : runtime.kind;
+  if (runtimeKind !== 'service' && runtimeKind !== 'worker') refuse();
   if (!Array.isArray(runtime.startCommand) || !runtime.startCommand.length || runtime.startCommand.length > 16
     || runtime.startCommand.some(arg => typeof arg !== 'string' || !arg || arg.length > 256 || /[\x00-\x1f]/u.test(arg))
+    || (runtimeKind === 'worker' && runtime.port !== undefined)
     || (runtime.port !== undefined && (!Number.isInteger(runtime.port) || Number(runtime.port) < 31500 || Number(runtime.port) > 31599))
-    || typeof runtime.healthPath !== 'string' || !/^\/[A-Za-z0-9/_-]*$/.test(runtime.healthPath)) refuse();
+    || (runtimeKind === 'service' && (typeof runtime.healthPath !== 'string' || !/^\/[A-Za-z0-9/_-]*$/.test(runtime.healthPath)))
+    || (runtimeKind === 'worker' && runtime.healthPath !== undefined)) refuse();
   const frontendRoot = metadata.frontendRoot;
   if (frontendRoot !== undefined && (typeof frontendRoot !== 'string' || !safePath(frontendRoot))) refuse();
   if (typeof frontendRoot === 'string' && !names.includes(frontendRoot + '/index.html')) refuse();
@@ -242,11 +258,15 @@ export function reopenSealedAppSource(input: ReopenSealedAppSourceInput): Sealed
     || names.some(name => !safePath(name) || !DIGEST.test(String(files[name])))) refuse();
   const metadata = record(manifest.metadata);
   const runtime = record(metadata.runtime);
-  if (Object.keys(runtime).some(key => !['startCommand', 'port', 'healthPath'].includes(key))
-    || !Array.isArray(runtime.startCommand) || !runtime.startCommand.length || runtime.startCommand.length > 16
+  if (Object.keys(runtime).some(key => !['kind', 'startCommand', 'port', 'healthPath'].includes(key))) refuse();
+  const runtimeKind = runtime.kind === undefined ? 'service' : runtime.kind;
+  if (runtimeKind !== 'service' && runtimeKind !== 'worker') refuse();
+  if (!Array.isArray(runtime.startCommand) || !runtime.startCommand.length || runtime.startCommand.length > 16
     || runtime.startCommand.some(arg => typeof arg !== 'string' || !arg || arg.length > 256 || /[\x00-\x1f]/u.test(arg))
-    || runtime.port !== undefined && (!Number.isInteger(runtime.port) || Number(runtime.port) < 31500 || Number(runtime.port) > 31599)
-    || typeof runtime.healthPath !== 'string' || !/^\/[A-Za-z0-9/_-]*$/.test(runtime.healthPath)) refuse();
+    || (runtimeKind === 'worker' && runtime.port !== undefined)
+    || (runtime.port !== undefined && (!Number.isInteger(runtime.port) || Number(runtime.port) < 31500 || Number(runtime.port) > 31599))
+    || (runtimeKind === 'service' && (typeof runtime.healthPath !== 'string' || !/^\/[A-Za-z0-9/_-]*$/.test(runtime.healthPath)))
+    || (runtimeKind === 'worker' && runtime.healthPath !== undefined)) refuse();
   const frontendRoot = metadata.frontendRoot;
   if (frontendRoot !== undefined && (typeof frontendRoot !== 'string' || !safePath(frontendRoot))) refuse();
   if (typeof frontendRoot === 'string' && !names.includes(frontendRoot + '/index.html')) refuse();

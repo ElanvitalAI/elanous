@@ -4,6 +4,7 @@ import { parse } from 'yaml';
 import { runPublish } from '../../../../scripts/release-loop/publish-node.js';
 import type { CommandRunner, GraphContext } from '../../../../scripts/release-loop/node-verdict.js';
 import type { SimWorldScenario } from '../types.js';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 
 interface PublicationEvent {
   name: string;
@@ -22,7 +23,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const branch = `release/${version}`;
     const cut = 'a'.repeat(40);
     const advanced = 'b'.repeat(40);
-    const graph = parse(readFileSync(new URL('../../../../graphs/release/release-loop.yaml', import.meta.url), 'utf8')) as {
+    const graph = readGraphFile(new URL('../../../../graphs/release/release-loop.yaml', import.meta.url)) as {
       graph_id: string;
       nodes: { node_id: string; recipe: string }[];
     };

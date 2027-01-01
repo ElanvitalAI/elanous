@@ -16,3 +16,18 @@ limits:
   maxRounds: { default: 3, cap: 16 }
   maxTurns: { default: 9, cap: 48 }
   claimForMs: { default: 60000, cap: 3600000 }
+# CAPTAIN-SPREADS-GRIDS (src/kit/grid/job.ts): captains of one job at the same time. The next width opens when this share of the pieces of the last job of the width before ended with a result.
+grids: { widths: [1, 3, 8], share: 0.9 }
+# CAPTAIN-MIXES-BODIES (src/kit/grid/captain-live.ts): the kinds of bodies of a captain, the lightest first. A piece moves to the next kind when one ended without a result.
+bodies: [subagent, child-harness]
+# UNION-MEMBERS-ON-THE-GRID (src/kit/grid/member.ts): a member of a union works with a captain on a server. No place for so long = it works on this computer.
+member: { place_min: 3, minutes: 30, round_sec: 20, here: 2, captains: 4, places: 2, secret_names: ['\.env', '\.pem', '\.key', secret, vault, credential, password, passwd, '\btokens?\b', 'api-?key', 'private-?key', 'auth(?!or)', encrypt, 'log-?in\b'] }   # here = members of one pattern on this computer at the same time, when no server takes them
+# secret_names = a member that only reads stays here for these names of files; any other file name says nothing about what the work does (12-29).
+# captains, places = members that start together are one job: at most so many captains, each with so many places on its server. A captain gives the next part to the place that is free (12-29: four places on one server were seldom free, two are; one seat for each of 16 parts, 30 minutes).
+# ALONE-WHEN-ONE-CAN-READ-IT (src/kit/union-spec/choose.ts): minutes measured on 12-29 with seven short questions, each once. One model alone took 0.8 to 2.1 minutes and was right more often.
+# files = from so many files on, the work is too much for one reading. Measured on 12-29 with the same model alone, whole request at once: 47 files, all lines in 3 of 3 runs, in 2.5 to 3.7 minutes
+# (the pattern: the same lines in 15 and 27 minutes); 80 files, all lines in 1 of 2 runs; 160 and 320 files, never (2 to 20 files read, and it said so).
+# piece = files for one body when it is taken in pieces: 16 pieces of 20, one after the other, 13 minutes, 320 of 320 lines, 304 right (95%). The same pieces at once on servers: about 34 minutes, 310 right (97%); each body worked
+# about one minute, the rest was waiting for seats. room = bodies that must be able to start now before all pieces go at once. Not measured: with fewer, the saved minutes are about what starting them costs.
+# Unmeasured exception: a zero-file costly decision with two viable named sides, hard to undo and costly to get wrong, may be offered a debate or checker; the person decides whether to start.
+alone: { files: 50, piece: 20, room: 3, minutes: 1, pattern_minutes: { sequential: 8, orchestrator-workers: 17, generator-verifier: 31, handoff: 16, group-chat: 19, blackboard: 7 } }

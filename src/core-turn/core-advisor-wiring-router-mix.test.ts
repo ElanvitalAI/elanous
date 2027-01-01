@@ -59,6 +59,8 @@ test('goal-loop advisor rereads mixed subscription state at each consultation', 
     { active: { provider: 'openrouter', account: null }, candidates: [], selection: 'on', routerMix: { codex: codex(now) } },
   ];
   let reads = 0;
+  const previousTier = process.env.ELANOUS_ROUTER_TIER;
+  process.env.ELANOUS_ROUTER_TIER = 'pro';
   const log = spyOn(debug, 'log').mockImplementation(() => {});
   try {
     const advisor = coreAdvisorForGoalLoop({ userText: '대상 경로: src/security/access.ts\n위험 등급: L5',
@@ -76,6 +78,8 @@ test('goal-loop advisor rereads mixed subscription state at each consultation', 
     expect(decisions[1]!.reason).toContain('account:router-or-codex-mix:router:stale-snapshot');
     expect(called).toEqual(['openrouter', 'openrouter', 'openai-codex']);
   } finally {
+    if (previousTier === undefined) delete process.env.ELANOUS_ROUTER_TIER;
+    else process.env.ELANOUS_ROUTER_TIER = previousTier;
     log.mockRestore();
     if (oldRouter) PROVIDERS.openrouter = oldRouter;
     if (oldCodex) PROVIDERS['openai-codex'] = oldCodex;

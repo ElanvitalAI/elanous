@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELAY-FULL-BY-THE-RELAY": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Two relay refusals block placement until a refusal-free sample arrives."
+    }
+  }
+}

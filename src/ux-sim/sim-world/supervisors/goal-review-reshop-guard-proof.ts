@@ -128,7 +128,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       let allowance = false;
       const placement: PlacementRunDeps = {
         ssh: async (_host, command) => {
-          if (!command.includes(' self review ')) return { rc: 0 };
+          // A placed review counts only when its ledger rows came back (REVIEW-PLACEMENT-OUTBOX-RC-FU): the server hands them over.
+          if (!command.includes(' self review ')) return command.includes('tar -cf -') ? { rc: 0, stdout: Buffer.from('rows') } : { rc: 0 };
           const forwarded = /ELANOUS_REVIEW_OVERCAP_ALLOW='([^']*)'/.exec(command)?.[1];
           if (forwarded === undefined || !command.includes("'--full'")) throw new Error('missing remote review arguments');
           process.env.ELANOUS_REVIEW_PLACED = '1'; process.env.ELANOUS_REVIEW_OVERCAP_ALLOW = forwarded;

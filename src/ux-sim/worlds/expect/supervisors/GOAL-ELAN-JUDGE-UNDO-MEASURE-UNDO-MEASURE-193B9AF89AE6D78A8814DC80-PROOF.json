@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-JUDGE-UNDO-MEASURE-UNDO-MEASURE-193B9AF89AE6D78A8814DC80-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-ELAN-JUDGE-UNDO-MEASURE-UNDO-MEASURE-193B9AF89AE6D78A8814DC80-PROOF",
+      "reason": "The shipped C1 undo-measure path seals every missing-row record and verifies that the judge can answer from those records."
+    }
+  }
+}

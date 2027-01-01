@@ -1674,7 +1674,7 @@ export function gateReceiptChangedFileImpact(repo: string, from: string, to: str
   const changedTests = changed.filter((file) => testPath.test(file));
   const source = changed.filter((file) => !testPath.test(file) && file.endsWith('.ts'));
   const nonTs = changed.filter((file) => !file.endsWith('.ts'));
-  // Non-runtime assets are dependencies only when tracked TypeScript names their exact path.
+  // Exact references and opaque runtime file readers can both depend on non-TypeScript assets.
   let snapshot;
   try { snapshot = createCutSnapshot(repo, to); }
   catch (error) { return { files: [...tests], fullRerun: `changed-non-ts-reference-search-failed:${String(error).slice(0, 120)}` }; }
@@ -1684,7 +1684,7 @@ export function gateReceiptChangedFileImpact(repo: string, from: string, to: str
   // Scripts can be consumed as runtime inputs assembled outside imports; rerun every shard until proven.
   if (source.some((file) => file.startsWith('scripts/'))) return { files: [...tests], fullRerun: 'changed-script-input' };
   const impacted = new Set(changedTests);
-  if (source.length) {
+  if (source.length || nonTs.length) {
     try {
       const tree = gitClosureTree(repo, to);
       if (source.some((file) => !tree.files.includes(file))) return { files: [...tests], fullRerun: 'changed-source-missing-at-current-head' };
@@ -2103,7 +2103,7 @@ export function createGateRunner(repo: string, remote?: string, commandOverride?
     ? { graphEntry: pod.shardsFile.graphPins.graphEntry, recipeCommand: pod.shardsFile.graphPins.recipeCommand, recipeTimeoutMs: pod.shardsFile.graphPins.recipeTimeoutMs }
     : injectedGraphRecipePins ?? gateShardRecipeIdentityAtCommit(repo, commit);
   const currentGraphPins = sourceGraphPins && shardRecipeIdentity ? { ...sourceGraphPins, ...shardRecipeIdentity } : null;
-  const currentExecutionIdentity = pod.shardsFile?.executionIdentity ?? preflightGateExecutionIdentity(pod.pool, process.env, commit);
+  const currentExecutionIdentity = pod.shardsFile?.executionIdentity ?? preflightGateExecutionIdentity(pod.pool, process.env, commit, undefined, remoteRun);
   pod = { ...pod, executionIdentity: currentExecutionIdentity };
   const currentRuntimeSourceFingerprint = currentExecutionIdentity
     ? gateRuntimeSourceFingerprint(repo, commit, currentExecutionIdentity) : null;
@@ -2251,7 +2251,10 @@ export function createGateRunner(repo: string, remote?: string, commandOverride?
       sameHeadPreexistingFailureIds: pod.shardsFile?.sameHeadPreexistingFailureIds,
       radiusUnchangedShardIds, invalidatedShardIds: radiusInvalidatedShardIds,
       macPassShardIds,
-      ...(pod.rerouteShard ? { rerouteShard: pod.rerouteShard } : {}), ...(pod.shardHost ? { shardHost: pod.shardHost } : {}) });
+      ...(pod.rerouteShard ? { rerouteShard: pod.rerouteShard } : {}), ...(pod.shardHost ? { shardHost: pod.shardHost } : {}) })
+      .map((action, index) => action.kind === 'run' && action.reason === 'receipt-missing'
+        && receiptChecks[index]?.priorHead && radiusInvalidatedShardIds.includes(action.shardId)
+        ? { ...action, reason: 'radius-invalidated' } : action);
     const receiptDisposition = {
       reused: hostPlan.filter((action) => action.kind === 'reuse').length,
       rerun: hostPlan.filter((action) => action.kind === 'run').length,

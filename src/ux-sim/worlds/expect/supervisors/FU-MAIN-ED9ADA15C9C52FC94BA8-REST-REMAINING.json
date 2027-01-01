@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-ED9ADA15C9C52FC94BA8-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The existing no-rows scene refuses missing completion rows and signs after rows appear, in repeated isolated runs.",
+      "greenSince": "FU-MAIN-ED9ADA15C9C52FC94BA8-REST-REMAINING"
+    }
+  }
+}

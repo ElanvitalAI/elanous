@@ -11,8 +11,8 @@ const NO_DEADLINE = { timeoutMs: Number.MAX_SAFE_INTEGER };
 
 test('an unreadable merge-tree is neither clean nor conflicting', () => {
   const head = 'a'.repeat(40);
-  const git = (_repo: string, args: readonly string[]) => args[0] === 'for-each-ref'
-    ? { status: 0, stdout: `${head} refs/pr/1`, stderr: '' }
+  const git = (_repo: string, args: readonly string[]) => args[0] === 'rev-parse'   // one PR: its ref is read by name
+    ? { status: 0, stdout: `${head}\n`, stderr: '' }
     : { status: 1, stdout: '', stderr: 'fatal: cannot read tree' };
   const { hints, unread } = localMarks({ repo: 'unused', git }, [{ number: 1, headRefOid: head }], 'origin/main', 'refs/pr', NO_DEADLINE);
   expect([hints.size, unread]).toEqual([0, [1]]);

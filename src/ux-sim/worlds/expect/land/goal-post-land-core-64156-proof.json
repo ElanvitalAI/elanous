@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-64156-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 POST-LAND-CORE-64156",
+      "reason": "Chromium opens a synthetic ordinary event by click and keyboard and measures its uncut wrapped title using app CSS; the next meeting link remains intact."
+    }
+  }
+}

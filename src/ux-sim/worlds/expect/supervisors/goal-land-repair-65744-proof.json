@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65744-PROOF": {
+      "expect": "green",
+      "greenSince": "PR #65744 repair",
+      "reason": "The real conductor reading and DSP tick retain both dispatch demand and a separately judged placement result, including unread input."
+    }
+  }
+}

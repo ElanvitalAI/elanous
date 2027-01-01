@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-919208DF6E08814B06F9-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The source-delta and self-review tests pass without web packages, while restoring the former screen import reproduces the missing JSX runtime error.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

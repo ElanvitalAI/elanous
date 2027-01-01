@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-50760A7A-12949-2-PROOF": {
+      "expect": "green",
+      "reason": "Wrapped lost-test refusals retain actionable detail without publishing a branch.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

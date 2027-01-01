@@ -1,0 +1,24 @@
+# Union — the weave unit frame (sibling of elan-unit-frame.yaml).
+# A weave node `kind: subgraph · call: union:<way>@^1` resolves to this one-node component unit
+# (src/graph-runner/runner/union-unit.ts resolveUnionUnit).
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: union-unit-frame
+  version: 1.0.0
+  layer: unit
+  purpose: Run one Union way as a component unit
+cap: L3
+entry: union
+terminal: [done, open, failed]
+unit:
+  inputs: [ask, context, prior]
+  outputs: [result, evidence]
+  exits: [done, open, failed]
+nodes:
+  - { id: union, type: agent, recipe: 'handler:union-unit', max_visits: 1, contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] } }
+  - { id: done, type: gate, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { id: open, type: gate, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+  - { id: failed, type: gate, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+edges:
+  - { from: union, on: outcome, map: { done: done, open: open, failed: failed }, reason: 'The Union must finish before its outcome selects an exit.' }

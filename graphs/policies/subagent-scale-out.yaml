@@ -2,13 +2,9 @@
 # Read by src/worker/subagent-scale-out.ts. An eln session's background subagents (the Agent tool · src/skills/tools/agent.ts)
 # run in-process; this file says how many fit on THIS host and where the rest go.
 #
-# local ceiling — UNIFIED-FLEET-POOL (대표 12-04 05:44 «서브에이전트의 10여 개 제약은 왜 있나요?»): no count. The in-process body of
-# graphs/policies/fleet-pool.yaml (rss_mb 160 · cpu 0.25 · host.os_reserve_mb 4096) against this host's RAM and CPU:
-#   RAM slots = min(total − os_reserve_mb, available) ÷ rss_mb · CPU slots = (cores − 1-min load) ÷ cpu · ceiling = min(RAM · CPU)
-# The old floor 11 (8 short lane + 3 long lane, #40054) and cap 24 are gone. One liveness rule: never below 1 (a loaded host
-# still runs one at a time instead of deadlocking its queue).
-# 16 GiB · 4 cores · load 0 → RAM 12288÷160 = 76 · CPU 4÷0.25 = 16 → 16 · 4 cores · load 3 → CPU 4 → 4.
+# Agent-tool session fan-out: excess work is queued, overflowed, or explicitly refused.
 version: 1
+session_fanout_ceiling: 8
 
 # overflow — a launch past the local ceiling (or a heavy one) goes, with the SAME envelope, to a child harness on a worker host
 # or a Pod. The parent still receives exactly one task-notification per child — addressed by task id, never by body.

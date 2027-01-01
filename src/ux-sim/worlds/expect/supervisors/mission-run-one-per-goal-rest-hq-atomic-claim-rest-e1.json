@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MISSION-RUN-ONE-PER-GOAL-REST-HQ-ATOMIC-CLAIM-REST-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The HQ-relay mission entry door atomically refuses duplicate active claims, survives concurrent processes and interruption, and preserves reopen-after-completion behavior."
+    }
+  }
+}

@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { nodeHarvest, nodePlace, ledgerPath, readLedger, loadFleetConductorPolicy, type GoalRow, type Ledger, type ConductorDeps, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { GREEN_EVIDENCE_PERMISSION } from '../../../kit/failure-inbox/green-permission.js';
 import { executionYield } from '../../../kit/fleet-conductor/execution-yield.js';
 import { contractDocumentBlock } from '../../../kit/goal-contract/index.js';
 import type { SimWorldScenario } from '../types.js';
@@ -21,7 +22,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const dir = join(ctx.universeRoot, name, 'loop-agents', 'fleet-conductor'); mkdirSync(dir, { recursive: true });
       return { dir, now: new Date('2026-12-21T10:12:00.000Z'), ports, policy: loadFleetConductorPolicy(), runId: ctx.scenarioId };
     };
-    const harvestLedger = (ids: string[]): Ledger => ({ goals: Object.fromEntries(ids.map(id => [id, { id, version: '0.4.24', priority: 'P0', title: id, kind: 'implement', world: 'fleet', done: 'close with evidence without a PR', route: 'goal', why: 'fixture', at, status: 'placed', batch: 'batch', attempts: 0, triedHosts: [] } satisfies GoalRow])), pregates: {}, batches: { batch: { id: 'batch', host: 'worker', goals: ids, at, state: 'placed', account: null, executionPath: 'capsule', hostClass: 'local', goalKinds: Object.fromEntries(ids.map(id => [id, 'implement'])) } } });
+    const harvestLedger = (ids: string[]): Ledger => ({ goals: Object.fromEntries(ids.map(id => [id, { id, version: '0.4.24', priority: 'P0', title: id, kind: 'implement', world: 'fleet', done: GREEN_EVIDENCE_PERMISSION, route: 'goal', why: 'fixture', at, status: 'placed', batch: 'batch', attempts: 0, triedHosts: [] } satisfies GoalRow])), pregates: {}, batches: { batch: { id: 'batch', host: 'worker', goals: ids, at, state: 'placed', account: null, executionPath: 'capsule', hostClass: 'local', goalKinds: Object.fromEntries(ids.map(id => [id, 'implement'])) } } });
     const common = { hosts: () => ['worker'], prView: () => null, crossStatus: () => new Map(), mainSubjectsRead: () => [], boardList: () => [] };
     runPart(['lost-host'], () => {
       const d = deps('lost', { ...common, readBatch: () => ({ unreachable: 'synthetic host preempted before collect' }), goingAway: () => true } as unknown as ConductorPorts);

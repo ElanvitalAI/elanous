@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56215-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "PR #56215 merges origin/main without conflict markers, passes the test-interference ratchet, pins conflicts or red focused tests, and lands on a green same-head receipt."
+    }
+  }
+}

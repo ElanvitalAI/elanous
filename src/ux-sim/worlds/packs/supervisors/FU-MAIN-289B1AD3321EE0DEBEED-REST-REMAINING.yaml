@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: FU-MAIN-289B1AD3321EE0DEBEED-REST-REMAINING
+    module: src/ux-sim/sim-world/supervisors/FU-MAIN-289B1AD3321EE0DEBEED-REST-REMAINING.ts

@@ -340,7 +340,7 @@ describe('JUDGE-DOOR-BEFORE-FRESH-1: door pre-check & non-target behavior parity
     const failed = await runTick(failView, failingPorts);
     const failedCases = failMemory.cases().filter(c => c.kind === 'verify-failed');
     expect(calls).toEqual(['READY-CELL-1']);
-    expect(failedCases.map(c => [c.kind, c.subject, c.why])).toEqual([['verify-failed', 'sign', 'injected freshFacts failure']]);
+    expect(failedCases.map(c => [c.kind, c.subject, c.why])).toEqual([['verify-failed', 'READY-CELL-1', 'injected freshFacts failure']]);
     // Phase timings were added after the pre-door baseline (#46312). Verify their
     // contract independently; wall-clock durations, like usedSec, are nondeterministic.
     const { usedSec: _elapsed, phases, ...budget } = failed.budget!;
@@ -349,15 +349,17 @@ describe('JUDGE-DOOR-BEFORE-FRESH-1: door pre-check & non-target behavior parity
       expect(Number.isFinite(seconds)).toBe(true);
       expect(seconds).toBeGreaterThanOrEqual(0);
     }
-    // All non-timing fields remain compared against the pre-door baseline.
+    // All non-timing fields remain compared. Since #58659 a failed fact read stands at its cell, is tried again next tick, and the queue says it.
     expect({ ...failed, budget }).toEqual({
+  "bookkeeping": [],
+  "partial": true,
   "shards": { demand: 1, k: 1, perShard: expect.any(Number), kMax: expect.any(Number),
     workers: [{ index: 0, claimed: 1, busy: 0, lost: 0, signed: 0 }] },
   "level": "live",
   "at": "2026-12-09T01:00:00.000Z",
   "signed": [],
   "signRefused": [],
-  "notSigned": [],
+  "notSigned": [{ "cell": "READY-CELL-1", "why": "injected freshFacts failure" }],
   "expired": [],
   "proposed": [],
   "escalated": [],
@@ -383,7 +385,7 @@ describe('JUDGE-DOOR-BEFORE-FRESH-1: door pre-check & non-target behavior parity
       "cell": "READY-CELL-1",
       "lane": "butler",
       "reason": "signable",
-      "why": "#45003@030303030303 45003-030303030303-sim focused 2/0 · E4 없음 → E4 대기",
+      "why": "injected freshFacts failure",
       "since": "2026-12-09T01:00:00.000Z"
     }
   ],
@@ -392,7 +394,7 @@ describe('JUDGE-DOOR-BEFORE-FRESH-1: door pre-check & non-target behavior parity
       "cell": "READY-CELL-1",
       "lane": "butler",
       "reason": "signable",
-      "why": "#45003@030303030303 45003-030303030303-sim focused 2/0 · E4 없음 → E4 대기",
+      "why": "injected freshFacts failure",
       "since": "2026-12-09T01:00:00.000Z",
       "pr": 45003,
       "head": "0303030303030303030303030303030303030303"
@@ -443,7 +445,7 @@ describe('JUDGE-DOOR-BEFORE-FRESH-1: door pre-check & non-target behavior parity
   "budget": {
     "limitSec": 240,
     "deferredRuns": 0,
-    "deferredSigns": 0
+    "deferredSigns": 1
   }
 });
 

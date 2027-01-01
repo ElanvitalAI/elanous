@@ -1,6 +1,7 @@
 // GREEN-COMMAND-LIVE: one round of the green command at HQ. S: green-command.ts does a round with the ports it is given, and the lending loop of the fleet
 // conductor starts chunks from the plan a round writes. C: nobody gave it the real facts, so there was never a plan. A: here are the facts, each from the
 // place that already has it. A fact that cannot be read is named, and nothing new starts; what ended is still collected.
+import { askedAgain, reviewWaits } from './cell-reviews.js';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
@@ -11,7 +12,7 @@ import { bookPath, carrierLock } from '../fleet-conductor/lend-chunk.js';
 import { chunkRows, type ChunkRow } from '../fleet-conductor/lend-policy.js';
 import { ledgerReadState, readLedger, type ConductorDeps } from '../fleet-conductor/graph-nodes.js';
 import { lendSeats, renewSeats, residenceOf, returnSeats, seatHost, lentRows } from '../fleet-conductor/seat-lease.js';
-import { readLoans, type Loan } from '../cell-proof/unmeasured.js';
+import { readLoans, type Behind, type Loan } from '../cell-proof/unmeasured.js';
 import { rowLive } from '../ops-values/index.js';
 import { policiesDir, resolveOpsValues, withOpsValues } from '../ops-values/reader.js';
 import type { CarryBook } from './carry.js';
@@ -21,15 +22,15 @@ import type { Branch, ChunkOutcome, Step } from './green-command-types.js';
 import { runGreenCommand } from './green-command.js';
 import { proofView, readNeeds, type MainTests, type ProofView } from './green-needs.js';
 import { handsOn, readHandsBook, runGreenHands, type HandCard, type HandsPorts } from './green-hands.js';
-import { handCards } from './green-hands-live.js';
-import { readPrepareBook, runGreenPrepare, sharePlaces, type Need, type PrepareCell, type PrepareLine, type PreparePorts } from './green-prepare.js';
+import { closedByConductor, handCards, liveHands, type LiveHands } from './green-hands-live.js';
+import { preparedOutcome, readPrepareBook, runGreenPrepare, sharePlaces, type Need, type PrepareCell, type PrepareLine, type PreparePorts } from './green-prepare.js';
 import { selectLocked, type LockedCell } from './green-measure.js';
 import { contractRows } from './green-rows.js';
 import { readCards } from './green-triage.js';
 import { readGreenState, type BoardCell } from './green-state-live.js';
 import { greenDoorsDir } from './green-status.js';
 import { mayStart, widthStep, type StartFacts, type StepHistory } from './green-steps.js';
-import { readVerifyBook, runGreenVerify, type VerifyLine, type VerifyPorts } from './green-verify.js';
+import { readVerifyBook, redRests, runGreenVerify, type VerifyLine, type VerifyPorts } from './green-verify.js';
 import { judgeWords, liveVerifyDoors, verifyCells } from './green-verify-live.js';
 
 const MIN = 60_000, DOOR = 'green-door', PROVE = 'green-prove', LOST_WINDOW = 5 * MIN, TRIES = 2;   // not-policy: servers that go away within five minutes went at once; a cell two chunks could not finish waits for a person
@@ -41,7 +42,13 @@ export interface HqFacts {
   /** the bodies behind the cards */ readonly hands?: (o: { readonly main: string; readonly view: ProofView; readonly board: readonly BoardCell[]; readonly needs: readonly PrepareCell[]; readonly cards: readonly HandCard[]; readonly elsewhere: () => readonly string[]; readonly minutes: number; readonly fleet: ConductorDeps }) => HandsPorts;
   /** the doors; a scene gives its own servers */ readonly doors?: (hosts: () => readonly string[]) => CollectPorts;
 }
-interface Policy { readonly width: number; readonly steps: Readonly<Record<string, { readonly chunks: number; readonly cells: number; readonly sample: number }>>; readonly share: number; readonly hq_load: number; readonly hour_usd: number; readonly day_usd: number; readonly door_concurrency: number; readonly door_attempts: number; readonly door_min: number; readonly door_cells: number; readonly prs_min: number; readonly captains: readonly Branch[]; readonly prove_cells: number; readonly prove_hq_load: number; readonly prove_cell_min: number; readonly prove_door_min: number; readonly prove_host_rest_min: number; readonly readers: number; readonly read_min: number; readonly verify_attempts: number; readonly aside_hours: number; readonly stock_low: number; readonly stock_high: number; readonly prepare_places: number; readonly prepare_cells: number; readonly prepare_turns: number; readonly prepare_min: number; readonly prepare_result_min: number; readonly prepare_others: readonly Need[]; readonly hands_goals: number; readonly hands_round: number; readonly hands_cells: number; readonly hands_shared: number; readonly hands_goal_min: number; readonly hands_door_min: number; readonly hands_land_hours: number; readonly hands_read_first: number; readonly hands_read: number; readonly prepare_live: readonly string[]; readonly holds_measure: readonly string[] }
+/** The hands used by the command: PR state is read by the same port as the conductor. */
+export function commandHands(o: Parameters<NonNullable<HqFacts['hands']>>[0], env: { readonly root: string; readonly repo: string; readonly stampRoot: string; readonly now: () => number; readonly spawn?: LiveHands['spawn'] }): HandsPorts {
+  return liveHands({ ...env, main: o.main, view: o.view, board: o.board, needs: o.needs, cards: o.cards, elsewhere: o.elsewhere, minutes: o.minutes,
+    fleet: { dir: o.fleet.dir, goals: () => readLedger(o.fleet).goals }, landed: pr => o.view.round.lastLanded([pr]) !== undefined,
+    closed: closedByConductor(o.fleet) });
+}
+interface Policy { readonly width: number; readonly steps: Readonly<Record<string, { readonly chunks: number; readonly cells: number; readonly sample: number }>>; readonly share: number; readonly hq_load: number; readonly hour_usd: number; readonly day_usd: number; readonly door_concurrency: number; readonly door_attempts: number; readonly door_min: number; readonly door_cells: number; readonly prs_min: number; readonly captains: readonly Branch[]; readonly prove_cells: number; readonly prove_hq_load: number; readonly prove_cell_min: number; readonly prove_door_min: number; readonly prove_host_rest_min: number; readonly readers: number; readonly cell_reviews?: number; readonly read_min: number; readonly verify_attempts: number; readonly aside_hours: number; readonly stock_low: number; readonly stock_high: number; readonly prepare_places: number; readonly prepare_cells: number; readonly prepare_turns: number; readonly prepare_min: number; readonly prepare_result_min: number; readonly prepare_others: readonly Need[]; readonly hands_goals: number; readonly hands_round: number; readonly hands_cells: number; readonly hands_shared: number; readonly hands_goal_min: number; readonly hands_door_min: number; readonly hands_land_hours: number; readonly hands_read_first: number; readonly hands_read: number; readonly prepare_live: readonly string[]; readonly holds_measure: readonly string[] }
 const FILE = 'green-command.yaml', KEY = `${FILE}#width`;
 const lines = (path: string): string[] => readFileSync(path, 'utf8').split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#'));
 const said = (e: unknown): string => String(e instanceof Error ? e.message : e).slice(0, 160);
@@ -112,6 +119,7 @@ export async function liveRound(p: HqFacts): Promise<Record<string, unknown> & {
       startFacts,
     });
     // The way by the scene needs the board and main, not the stamps: it starts on an empty store. Without the board nothing can be told from nothing, so its doors wait.
+    let outcome = 'ok' as ReturnType<typeof preparedOutcome>;   // a round that prepared nothing while cells wait is never «ok»
     const verifyRound = async (step: number): Promise<(VerifyLine | { why: string }) & { prepared?: PrepareLine | { why: string } }> => {
       if (!main || missing.length) return { why: `cannot read: ${missing.join(', ') || 'the commit of main'}` };
       const chosen = widthStep(steps, policy.width, step), no = mayStart({ ...startFacts('stale-stamp'), maxLoad: policy.prove_hq_load }), most = no ? 0 : chosen?.chunks ?? 0, organs = new Map(got.organs), size = Math.min(policy.prove_cells, chosen?.cells ?? 0);
@@ -119,7 +127,7 @@ export async function liveRound(p: HqFacts): Promise<Record<string, unknown> & {
       let doorsNow = most, view: ProofView | undefined, ready: ReadonlySet<string> | undefined, prepared: PrepareLine | { why: string };
       const tests = (): MainTests | null => { try { return p.mainTests ? JSON.parse(readFileSync(p.mainTests, 'utf8')) as MainTests : null; } catch { return null; } };   // without it no such cell is closed
       try {
-        const looked = tests(), seen = view = proofView({ board, repo: p.repo, main, stampRoot: p.stampRoot }), prepareBook = readPrepareBook(p.root), needs = readNeeds({ board, view: seen, repo: p.repo, main, organ: cell => organs.get(cell) ?? '', aside: { ...readVerifyBook(p.root).aside, ...Object.fromEntries(Object.entries(prepareBook.people).map(([cell, x]) => [cell, { why: x.why, mark: x.mark }])) }, live: policy.prepare_live, now, tests: looked });
+        const looked = tests(), seen = view = proofView({ board, repo: p.repo, main, stampRoot: p.stampRoot }), prepareBook = readPrepareBook(p.root), verifyBook = readVerifyBook(p.root), needs = readNeeds({ board, view: seen, repo: p.repo, main, organ: cell => organs.get(cell) ?? '', aside: { ...verifyBook.aside, ...Object.fromEntries(Object.entries(prepareBook.people).map(([cell, x]) => [cell, { why: x.why, mark: x.mark }])) }, live: policy.prepare_live, now, tests: looked, redRests: (cell, state) => redRests(verifyBook, cell, state, now, { doorMs: policy.prove_door_min * MIN, asideMs: policy.aside_hours * 60 * MIN }) });
         const bodies = p.prepare?.(join(grid, 'green-prepare'), main) ?? { does: [] as readonly Need[], start: () => { throw new Error('no body'); }, said: () => ({ answers: [] }) }, closed = mayStart({ ...startFacts('new-scene'), maxLoad: policy.prove_hq_load }), shut = !chosen ? 'width stops new chunks' : closed ?? ('shut' in bodies ? bodies.shut : undefined);
         ready = new Set(needs.filter(c => c.need === 'measure').map(c => c.cell));
         const work = needs.filter(c => bodies.does.includes(c.need) && !(c.need === 'measure' && c.product)).length, places = sharePlaces(ready.size, { low: policy.stock_low, high: policy.stock_high }, { measure: most, prepare: shut ? 0 : Math.min(policy.prepare_places, Math.ceil(work / policy.prepare_cells)) }); doorsNow = places.measure;
@@ -134,14 +142,16 @@ export async function liveRound(p: HqFacts): Promise<Record<string, unknown> & {
         closeEndedNeeds(needs, hands);
         const handled = [...hands.goals.flatMap(g => g.cells), ...hands.waiting.map(t => t.cell)];
         prepared = await runGreenPrepare(p.root, { ...bodies, tests: looked?.at ?? 0, hands: cell => handsOn(hands, cell), now: p.now, cells: () => needs, elsewhere: () => [...busy ?? [], ...handled], others: policy.prepare_others }, { places: places.prepare, ...(shut ? { shut } : {}), cells: policy.prepare_cells, turns: policy.prepare_turns, bundleMs: policy.prepare_min * MIN, resultMs: policy.prepare_result_min * MIN }); if (handsWhy) prepared = { ...prepared, hands: handsWhy };
-      } catch (e) { prepared = { why: said(e) }; }
+        outcome = preparedOutcome(prepared, !places.prepare);
+      } catch (e) { prepared = { why: said(e) }; outcome = preparedOutcome(prepared, false); }
       const dir = join(grid, 'green-verify'), rounds = p.verify?.(dir) ?? liveVerifyDoors({ dir, version: p.version, repo: p.repo, stampRoot: p.stampRoot, board: p.board });
-      let held: readonly { seat: string; epoch: number; residence: string }[] = [], loans: readonly Loan[] = [], unread = '';
-      try { loans = readLoans(p.stampRoot).open.filter(l => l.version === p.version); } catch (e) { unread = `the signatures without a new run cannot be read (${said(e)})`; }   // the yellow cells go on
+      let held: readonly { seat: string; epoch: number; residence: string }[] = [], loans: readonly (Loan | Behind)[] = [], unread = '';
+      try { const all = readLoans(p.stampRoot); loans = [...all.open, ...all.behind].filter(l => l.version === p.version); } catch (e) { unread = `the signatures without a new run cannot be read (${said(e)})`; }   // the yellow cells go on
       const judged = judgeWords(p.root);
       // The holds that stand now, by cell. Unreadable = the same word for every cell: nothing looks new, and nothing is lost.
       const holdsNow = new Map<string, string[]>(); try { for (const h of activeHolds(readHolds(p.root, new Date(now)), new Date(now))) for (const cell of h.cells) holdsNow.set(cell, [...holdsNow.get(cell) ?? [], h.id]); } catch { holdsNow.clear(); }
-      const line = await runGreenVerify(p.root, { ...rounds, now: p.now, elsewhere: () => busy ?? [], cells: () => verifyCells({ board, repo: p.repo, main, stampRoot: p.stampRoot, organ: cell => organs.get(cell) ?? '', proposals: readPrepareBook(p.root).proposals, loans, judge: judged, holds: cell => [...holdsNow.get(cell) ?? [], ...holdsNow.get('*') ?? []].sort().join(','), ...(view ? { view } : {}), ...(ready ? { ready } : {}) }),
+      const isHeld = (cell: string): boolean => holdsNow.has(cell) || holdsNow.has('*'), review = 'review' in rounds ? (rounds as ReturnType<typeof liveVerifyDoors>).review : undefined;
+      const line = await runGreenVerify(p.root, { ...rounds, ...(review ? { reviews: { waits: () => reviewWaits({ root: p.root, board, held: isHeld }), again: askedAgain(p.root), open: review } } : {}), now: p.now, elsewhere: () => busy ?? [], cells: () => verifyCells({ board, repo: p.repo, main, stampRoot: p.stampRoot, organ: cell => organs.get(cell) ?? '', proposals: readPrepareBook(p.root).proposals, loans, judge: judged, holds: cell => [...holdsNow.get(cell) ?? [], ...holdsNow.get('*') ?? []].sort().join(','), ...(view ? { view } : {}), ...(ready ? { ready } : {}) }),
         hosts: async rest => {
           held = await renewSeats(p.fresh(), PROVE, PROVE);
           // A server that lost a whole door for a reason of its own gives its seat back, and the next seat is asked for elsewhere.
@@ -149,13 +159,13 @@ export async function liveRound(p: HqFacts): Promise<Record<string, unknown> & {
           if (back.length) { await returnSeats(p.fresh(), PROVE, back); held = held.filter(s => !back.includes(s)); }
           if (held.length < doorsNow) held = [...held, ...(await lendSeats(p.fresh(), PROVE, { batch: PROVE, want: doorsNow - held.length, until: now + policy.prove_door_min * MIN, without: tired })).seats];
           return held.flatMap(s => seatHost(p.fresh(), s.seat, s.epoch) ?? []);
-        } }, { doors: doorsNow, ...(no ? { shut: no } : {}), cells: size, readers: mayStart(startFacts('new-scene')) ? 0 : policy.readers, attempts: policy.verify_attempts, doorMs: policy.prove_door_min * MIN, hostRestMs: policy.prove_host_rest_min * MIN, cellMs: policy.prove_cell_min * MIN, readMs: policy.read_min * MIN, asideMs: policy.aside_hours * 60 * MIN });
+        } }, { doors: doorsNow, ...(no ? { shut: no } : {}), cells: size, readers: mayStart(startFacts('new-scene')) ? 0 : policy.readers, reviews: mayStart(startFacts('new-scene')) ? 0 : policy.cell_reviews ?? 0, attempts: policy.verify_attempts, doorMs: policy.prove_door_min * MIN, hostRestMs: policy.prove_host_rest_min * MIN, cellMs: policy.prove_cell_min * MIN, readMs: policy.read_min * MIN, asideMs: policy.aside_hours * 60 * MIN });
       // Seats stay while a door stands on them.
       if (!line.proving) await returnSeats(p.fresh(), PROVE, lentRows(readLedger(p.fresh())).filter(s => s.captain === PROVE)); else if (!held.length) await renewSeats(p.fresh(), PROVE, PROVE);
       return { ...line, why: [unread, line.why].filter(Boolean).join(' · '), prepared };
     };
     const scenes = await verifyRound(got.step.step);
     if (asking && !got.pending.length) await returnSeats(p.fresh(), DOOR, lentRows(readLedger(d)).filter(s => s.captain === DOOR));
-    return { outcome: 'ok', step: got.step.step, move: got.step.move, chunks: got.plan.chunks.map(c => ({ branch: c.branch, organ: c.organ, cells: c.cells.length })), judging: got.pending, why: got.plan.why, held: got.plan.held, scenes };
+    return { outcome, ...(outcome === 'error' ? { error: `no cell is prepared: ${scenes.prepared?.why ?? ''}` } : {}), step: got.step.step, move: got.step.move, chunks: got.plan.chunks.map(c => ({ branch: c.branch, organ: c.organ, cells: c.cells.length })), judging: got.pending, why: got.plan.why, held: got.plan.held, scenes };
   } finally { free(); }
 }

@@ -51,6 +51,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     put(root, 'stage-ledger/review.jsonl', [{ at: at(12), stage: 'review', subject: `1100@${sha(1100)}`, meta: { state: 'requested' } }]);
     seen.shortLedger = w.read(w.table()).review;                                       // the request ledger is a part, the open list is the whole
     recorder.event('stage.numbers', seen);
+    // C1/E1: distinguish a partial desk ledger from a measured throughput, even when main is available.
+    const partialExpected = [null, true];
+    if (JSON.stringify(seen.partDesk) !== JSON.stringify(partialExpected)) return { ok: false, diff: `partial desk: expected ${JSON.stringify(partialExpected)}, observed ${JSON.stringify(seen.partDesk)}` };
     const want = { all: { review: 340, judge: 57, pregate: 80, rail: 1 }, noList: null, noMain: { review: null, judge: 57, pregate: null, rail: 1 }, fewLandings: 80, quietDesk: null, lateJudge: null, partDesk: [null, true], shortLedger: 340 };
     return JSON.stringify(seen) === JSON.stringify(want) ? { ok: true } : { ok: false, diff: JSON.stringify({ seen, want }) };
   },

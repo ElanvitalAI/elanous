@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "rooms/ROOMS-DESIGN-BESIDE": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "On the real page and program a design shared into a room opens beside the talk on the drawing board of Design, the talk goes on, a change is kept in the document, and one press goes back."
+    }
+  }
+}

@@ -62,13 +62,15 @@ export function loadStallDoorPolicy(path = workerProfilePolicyPath()): StallDoor
 const TERMINAL = new Set(['done', 'failed']);
 
 /** The `worker:` door of this process — the holder of the live handle stops it; a row no holder owns is not-owner. */
-export function workerStopDoor(holders: readonly StallHolder[], store: Pick<WorkerRegistryStore, 'getWorker'>, opts: { readonly sweep?: boolean } = {}): StopDoor {
+export function workerStopDoor(holders: readonly StallHolder[], store: Pick<WorkerRegistryStore, 'getWorker'> & Partial<Pick<WorkerRegistryStore, 'settling'>>, opts: { readonly sweep?: boolean } = {}): StopDoor {
   return (id, req) => {
     const row = store.getWorker(id);
     // An owned row is compared with the requester (judgeStop · fail-closed: no requester → requester-unknown). Only the
     // automatic sweep (opts.sweep · its own process's holders, after a conditional stall claim) skips the owner comparison.
     const owned = !opts.sweep && row?.owner ? { owner: row.owner, ...(req.requester !== undefined ? { requester: req.requester } : {}) } : {};
     const verdict = judgeStop({ kind: 'worker', id, exists: Boolean(row), ended: row ? TERMINAL.has(row.actualState) : false, reason: req.reason, ...owned });
+    // Not in a list that was begun anew a short while ago: it may run, so this is no «there is none».
+    if (verdict.refused === 'not-found' && store.settling?.()) return { ...verdict, refused: 'cannot-tell' };
     if (!verdict.stopped) return verdict;
     const holder = holders.find((h) => h.owns(id));
     if (!holder) return { ...verdict, stopped: false, refused: 'not-owner' };

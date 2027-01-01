@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58720-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28 LAND-REPAIR-58720",
+      "reason": "PR #58720 merges origin/main cleanly, passes python3 sqlite3 handback install and corrupt-DB fail-closed checks, refuses conflict/rules-and-ratchets-red/stale-head, and lands on a same-head green receipt."
+    }
+  }
+}

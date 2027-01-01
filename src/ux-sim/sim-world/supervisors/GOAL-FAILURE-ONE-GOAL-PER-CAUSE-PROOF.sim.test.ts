@@ -102,7 +102,7 @@ test('E3 · the failure coming back counts on the open repair, and opens a new i
   expect(row(b).proof).toBe(`merged-into ${kept}`);
   expect(fail('Tab output stalled', 'pane-b')).toBe(kept);
   expect(row(kept).count).toBe(2);
-  setGoal(goalOf(kept), { greenReceipt: 'test green sim receipt' });
+  setGoal(goalOf(kept), { greenReceipt: 'test green sim receipt', greenAt: '2026-12-22T05:00:01.000Z' });
   await sweep(now + 1000);
   expect(row(kept).status).toBe('closed');
   expect([kept, b]).not.toContain(fail('Tab output stalled', 'pane-b'));
@@ -182,7 +182,9 @@ test('E8 · a ledger that cannot be read is a failed pass with its reason, never
 
 /** sweeps whose board writes are kept: which cells were made */
 const cells: string[] = [];
-const sweepCells = (at = now) => sweepFailures(root, at, { clock: () => at, brain: async () => 'P0 long STRUCTURAL', register: (_v, cell) => { cells.push(cell.id); } });
+// The fixture files do not exist on main; this scene does not test Git's removal evidence.
+const unavailableGit = () => ({ status: 1, stdout: '', stderr: 'not available in this simulation' });
+const sweepCells = (at = now) => sweepFailures(root, at, { clock: () => at, mainGit: unavailableGit, brain: async () => 'P0 long STRUCTURAL', register: (_v, cell) => { cells.push(cell.id); } });
 const testFail = (n: number, file = 'src/a.test.ts') => recordFailure('expect(received).toBe(expected)', { kind: 'test', ref: `${file} > suite > case ${n}`, evidence: `case ${n}` }, root, now);
 
 test('C4 · many failing cases of one test file make one cell, and its launch names every case', async () => {
@@ -294,6 +296,7 @@ test('E14 · joinRepair merges under the lock so newer count and evidence from a
   const kept = recordFailure(line, { kind: 'test', ref: 'src/a.test.ts > suite > case 1', evidence: 'case 1' }, root, now);
   await sweepFailures(root, now, {
     clock: () => now,
+    mainGit: unavailableGit,
     register: (_v, cell) => { cells.push(cell.id); },
     brain: async () => 'P0 medium BOTH',
     act: async () => 'ran-remedy',
@@ -301,6 +304,7 @@ test('E14 · joinRepair merges under the lock so newer count and evidence from a
   const second = recordFailure(line, { kind: 'test', ref: 'src/a.test.ts > suite > case 2', evidence: 'case 2' }, root, now);
   await sweepFailures(root, now + 1000, {
     clock: () => now + 1000,
+    mainGit: unavailableGit,
     register: (_v, cell) => { cells.push(cell.id); },
     brain: async () => 'P0 medium BOTH',
     act: async (r) => {

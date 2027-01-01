@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-0EBF1DAD671B06AAB8CB-PROOF": {
+      "expect": "green",
+      "greenSince": "0.4.33",
+      "reason": "Fresh and cached review refusals wait for the judge while missing scenes remain evidence work."
+    }
+  }
+}

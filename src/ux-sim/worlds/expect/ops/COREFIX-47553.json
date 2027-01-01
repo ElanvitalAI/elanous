@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/COREFIX-47553": {
+      "expect": "green",
+      "reason": "Sustained supply breaches observe cadence and judge actual prescriptions.",
+      "greenSince": "2026-12-17"
+    }
+  }
+}

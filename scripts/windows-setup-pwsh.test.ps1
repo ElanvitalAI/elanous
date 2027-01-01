@@ -70,6 +70,7 @@ function New-ItemProperty($Path, $Name, $Value, $PropertyType, [switch] $Force, 
 function Get-ItemProperty($Path, $Name, $ErrorAction) {
   if ($Name -eq 'UbuntuInsightsConsent') { return @{ UbuntuInsightsConsent = 0 } }
 }
+function Get-ChildItem($LiteralPath, $ErrorAction) { } # no distribution in this account
 function Start-Process {
   param($FilePath, $ArgumentList, [switch] $NoNewWindow, [switch] $PassThru,
         $RedirectStandardInput, $RedirectStandardOutput, $RedirectStandardError)
@@ -85,6 +86,10 @@ function Start-Process {
   elseif ($line -eq 'wsl.exe -l -v') { $text = "  NAME      STATE           VERSION`r`n" }
   else { $script:unexpected += $line; $code = 1 }
   if ($RedirectStandardOutput) { Microsoft.PowerShell.Management\Set-Content -LiteralPath $RedirectStandardOutput -Value $text -NoNewline }
+  if ($RedirectStandardError -and $line -like 'winget.exe install --id Microsoft.PowerShell -e *' -and $code -ne 0) {
+    # CP949 "preparation complete", followed by UTF-8 "installation failed"; independent literal bytes.
+    [IO.File]::WriteAllBytes($RedirectStandardError, [byte[]](0xc1,0xd8,0xba,0xf1,0x20,0xbf,0xcf,0xb7,0xe1,0x0a,0xec,0x84,0xa4,0xec,0xb9,0x98,0x20,0xec,0x8b,0xa4,0xed,0x8c,0xa8,0x0a))
+  }
   $process = [pscustomobject]@{ ExitCode = $code; Handle = 1 }
   $process | Add-Member -MemberType ScriptMethod -Name WaitForExit -Value { if ($args.Count) { return $true } }
   return $process
@@ -112,6 +117,8 @@ $scenarios = @(
   @{ name = 'path-alias-0-runtime-7'; installed = $false; works = $false; path = 'pwsh7.ps1'; file = '0.0.0.0'; installs = 0; row = 'OK'; blocked = @('disk') }
 )
 $failures = @()
+$originalCulture = [Threading.Thread]::CurrentThread.CurrentCulture
+[Threading.Thread]::CurrentThread.CurrentCulture = [cultureinfo]::GetCultureInfo('ko-KR')
 try {
   foreach ($s in $scenarios) {
     $env:LOCALAPPDATA = Join-Path $root $s.name
@@ -137,10 +144,19 @@ try {
     # The run went on past PowerShell 7 and stopped on the outside cause (the desktop's fail line).
     if ($log -notmatch 'Not enough free disk space for Ubuntu \(\d+ GB free, 100000 GB needed\) - stopping here\.') { $why += 'no disk stop line' }
     if ($s.row -eq 'FAIL' -and $log -notmatch 'PowerShell 7 could not be installed \(winget exit 1\) - setup goes on without it\.') { $why += 'no PowerShell 7 guidance line' }
+    if ($s.name -eq 'winget-fails-twice') {
+      if ($env:ELANOUS_SIM_SETUP_LOG) { Copy-Item -LiteralPath (Join-Path $state 'setup.log') -Destination $env:ELANOUS_SIM_SETUP_LOG -Force }
+      $messages = @($log -split "`r?`n" | ForEach-Object { $_ -replace '^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d ', '' })
+      $oldExpected = -join ([char[]](0xc900,0xbe44,0x20,0xc644,0xb8cc))
+      $utfExpected = -join ([char[]](0xc124,0xce58,0x20,0xc2e4,0xd328))
+      if (@($messages | Where-Object { $_ -ceq $oldExpected }).Count -ne 2) { $why += 'CP949 error line did not match twice' }
+      if (@($messages | Where-Object { $_ -ceq $utfExpected }).Count -ne 2) { $why += 'UTF-8 error line did not match twice' }
+    }
     if ($script:unexpected.Count) { $why += "unexpected native commands: $($script:unexpected -join ' | ')" }
     if ($why.Count) { $failures += "$($s.name): $($why -join '; ')" } else { Write-Output "ok $($s.name)" }
   }
 } finally {
+  [Threading.Thread]::CurrentThread.CurrentCulture = $originalCulture
   Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
 }
 if ($failures.Count) { throw ($failures -join [Environment]::NewLine) }

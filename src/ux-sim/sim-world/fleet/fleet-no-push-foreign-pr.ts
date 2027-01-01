@@ -123,7 +123,7 @@ function conductorWorld(root: string, name: string, opts: { lane: string; branch
     launch: () => ({ ok: false, detail: 'a repair takes the mission door in this scene' }),
     launchMission: (_h, _b, goalText, _l, _pr, guard) => { launched.push({ goalText, guard }); return { ok: true, id: 'sim-mission' }; },
   };
-  const d = { now, dir, policy: { ...policy, yield: { ...policy.yield, explorationShare: 0 } }, ports, runId: 'sim-run' };
+  const d = { now, dir, policy: { ...policy, yield: { ...policy.yield, capsuleShare: 0 } }, ports, runId: 'sim-run' }; // 출처: 내부 문서 `SIMKIT` §4 — fixture turns the capsule share off for deterministic placement (was explorationShare)
   return { d, heads, launched, comments };
 }
 

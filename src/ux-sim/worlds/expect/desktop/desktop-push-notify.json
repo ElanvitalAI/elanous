@@ -4,7 +4,7 @@
     "desktop/DESKTOP-PUSH-NOTIFY": {
       "expect": "green",
       "greenSince": "0.4.7 DESKTOP-PUSH-NOTIFY",
-      "reason": "A synthetic first-class approval reaches the background OS notification plan and the opted-in web-push install using one decision ID. Answering closes the OS plan and emits a same-tag push update."
+      "reason": "A first-class approval is shown once on the computer in use and, when the person has left, once on the subscribed phone, under one decision ID. Answering takes it back on both."
     }
   }
 }

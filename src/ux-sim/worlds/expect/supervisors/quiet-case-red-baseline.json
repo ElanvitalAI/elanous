@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/QUIET-CASE-RED-BASELINE": {
+      "expect": "green",
+      "reason": "A fresh report received while closure is queued remains open after the sweep.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

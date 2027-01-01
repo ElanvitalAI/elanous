@@ -1,7 +1,7 @@
 import { stateDirSourceForChild } from '../../agent/identity-env.js';
 import { recordFileWatcherMemory } from './file-watcher-alert.js';
 import { parseFileWatcherMemory } from './file-watcher-memory.js';
-import { HOME_DISK_DF, homeDisk } from '../host-disk.js';
+import { HOST_DISKS_DF, hostDisks } from '../host-disk.js';
 import { loadRoomPolicy } from '../../guardian/host-room.js';
 import { ceoNotifyFloor, classifyCeoNotice, reconcileNotifyLiveness } from '../../domains/ceo-notify-floor.js';
 // kit/homeostasis/live — the live ports of the homeostasis kit (inner sidecar · outer pass · playbooks · off-HQ probe). Every door
@@ -42,14 +42,23 @@ export function currentElnBin(packageRoot: string = REPO): string {
 export const elnArgv = (argv: readonly string[]): string[] => [process.execPath, currentElnBin(REPO), ...argv];
 const fill = (s: string, id: string) => s.replaceAll('{id}', id);
 
+/** Whether `stateRoot` belongs to a simulation world (`/.universe/`, `sim-world/`) or a test folder (`.elanous-test/`). */
+export function isSimOrTestStateRoot(stateRoot: string): boolean {
+  const norm = resolve(stateRoot).replaceAll('\\', '/');
+  return /(?:^|\/)(?:\.universe|sim-world|\.elanous-test)(?:\/|$)/u.test(norm);
+}
+
 const PULSE_OWN_END_SEC = 10; // not-policy: TERM, the grace and one ledger line
 /** Spawn a product door detached (the watchdog never waits on a tick). */
 /** `capSec` (HOMEOSTASIS-RETICK-CAP · OP 12-09 20:2x KST): a run cap for a door that is one bounded run (a tick) — the same cap the
  *  trigger registry gives that agent's run. Past it the run gets SIGTERM (the CLI watchdog then stops its whole group). The inner
  *  re-tick had none: 12-09 a train-manager tick spawned here ran 89 min holding the tick lock. Omit for a long-lived door (the
  *  inner sidecar itself). */
-export function spawnDoor(argv: readonly string[], stateRoot: string, tag: string, capSec?: number, command: typeof elnArgv = elnArgv): { ok: boolean; line: string } {
+export function spawnDoor(argv: readonly string[], stateRoot: string, tag: string, capSec?: number, command: typeof elnArgv = elnArgv, opts?: { allowSim?: boolean }): { ok: boolean; line: string } {
   try {
+    if (argv[0] === 'loop' && argv[1] === 'homeostasis' && argv[2] === 'inner' && isSimOrTestStateRoot(stateRoot) && !opts?.allowSim && !argv.includes('--allow-sim')) {
+      return { ok: true, line: `skipped inner watchdog in simulated/test state folder (${stateRoot})` };
+    }
     const guardianPulse = argv[0] === 'loop' && argv[1] === 'guardian' && argv[2] === 'pulse';
     if (guardianPulse) {
       const { pulseHome, pulseRunMaxSec } = require('../guardian-pulse/pulse-turn.js') as typeof import('../guardian-pulse/pulse-turn.js');
@@ -281,7 +290,7 @@ export function kitPorts(stateRoot = liveStateRoot(), digestTo = 'COS', cardRepe
       });
     },
     reachable: host => sh(host, 'true').ok,
-    diskSpace(host) { const r = sh(host, HOME_DISK_DF); return r.ok ? homeDisk(r.out) : null; },
+    diskSpace(host) { const r = sh(host, HOST_DISKS_DF); return r.ok ? hostDisks(r.out) : null; },
     roomPolicy() { try { return loadRoomPolicy(stateRoot); } catch { return null; } },
     runDoor(host, argv) { const r = sh(host, isLocal(host) ? elnArgv(argv).map(a => `'${a.replace(/'/gu, `'\\''`)}'`).join(' ') : `elanous ${argv.map(a => `'${a.replace(/'/gu, `'\\''`)}'`).join(' ')}`); return { ok: r.ok, line: r.out.trim().split('\n').slice(-1)[0]?.slice(0, 200) ?? '' }; },
     setHealth(host, health, note, confirmedReachHold) {
@@ -462,7 +471,7 @@ export function runDutyPlaybook(agent: string, dutyId: string, by: string, degra
 }
 
 // ── outer ports ───────────────────────────────────────────────────────────────────────────────────────────────────────────
-export function outerPorts(stateRoot = liveStateRoot(), policy: KitPolicy, doorSpawn: typeof spawnDoor = spawnDoor): OuterPorts {
+export function outerPorts(stateRoot = liveStateRoot(), policy: KitPolicy, doorSpawn: typeof spawnDoor = spawnDoor, opts?: { allowSimInner?: boolean }): OuterPorts {
   const ladderPath = join(homeoRoot(stateRoot), 'ladder.json');
   const dutyStatePath = join(homeoRoot(stateRoot), 'outer-duties.json');
   const specs = new Map<string, HomeostasisSpec | null>();
@@ -491,7 +500,14 @@ export function outerPorts(stateRoot = liveStateRoot(), policy: KitPolicy, doorS
     isInner: isInnerPid,
     drainInner: drainPid,
     kill: pid => { try { process.kill(pid, 'SIGKILL'); return true; } catch { return false; } },
-    spawnInner: id => spawnDoor(['loop', 'homeostasis', 'inner', id], stateRoot, `${id}-inner-spawn`),
+    spawnInner: id => doorSpawn(
+      opts?.allowSimInner ? ['loop', 'homeostasis', 'inner', id, '--allow-sim'] : ['loop', 'homeostasis', 'inner', id],
+      stateRoot,
+      `${id}-inner-spawn`,
+      undefined,
+      elnArgv,
+      opts?.allowSimInner ? { allowSim: true } : undefined,
+    ),
     reportIncident(row) {
       try {
         const inc = require('../incident/index.js') as typeof import('../incident/index.js');

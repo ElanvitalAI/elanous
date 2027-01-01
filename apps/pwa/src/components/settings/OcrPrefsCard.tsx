@@ -14,6 +14,8 @@
 import { useEffect, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
+import { useWords } from '@/lib/screen-words';
+import { SettingsCard } from './SettingsCard';
 import {
   loadOcrPrefs,
   saveOcrPrefs,
@@ -23,6 +25,7 @@ import {
 import { debugLog } from '@/lib/debug';
 
 export function OcrPrefsCard(): React.ReactNode {
+  const t = useWords();
   // SSR-safe initial — loadOcrPrefs returns defaults outside browser.
   // Mount effect re-syncs from localStorage so the rendered toggles
   // reflect the persisted values (the SSR pass + first-CSR mount
@@ -45,62 +48,40 @@ export function OcrPrefsCard(): React.ReactNode {
   };
 
   return (
-    <section
+    <SettingsCard
       data-testid="ocr-prefs-card"
-      className="rounded border border-border/60 bg-card/40 p-4 shadow-sm"
-    >
-      <header className="mb-2">
-        <h3 className="text-sm font-semibold">📷 OCR 기본 설정</h3>
-        <p className="text-xs text-muted-foreground">
-          사진 → 노트 모달의 초기 토글 상태. 매번 같은 옵션을 켜고 있다면 default 로 저장.
-        </p>
-      </header>
-
-      <div className="space-y-2">
-        <label className="flex items-center justify-between gap-3 rounded-md border border-input bg-background px-3 py-2 text-xs">
-          <span className="flex items-center gap-2">
-            <span>LLM 비전 default</span>
-            <span className="text-muted-foreground">
-              · 더 정확하지만 느림 + 비쌈
-            </span>
-          </span>
-          <input
-            type="checkbox"
-            data-testid="ocr-prefs-llm-vision"
-            checked={prefs.defaultUseLlmVision}
-            onChange={(e) => update({ defaultUseLlmVision: e.target.checked })}
-            aria-label="LLM 비전 default"
-          />
-        </label>
-        <label className="flex items-center justify-between gap-3 rounded-md border border-input bg-background px-3 py-2 text-xs">
-          <span className="flex items-center gap-2">
-            <span>손글씨 default</span>
-            <span className="text-muted-foreground">
-              · handwriting strength 자동 추가
-            </span>
-          </span>
-          <input
-            type="checkbox"
-            data-testid="ocr-prefs-handwriting"
-            checked={prefs.defaultPreferHandwriting}
-            onChange={(e) => update({ defaultPreferHandwriting: e.target.checked })}
-            aria-label="손글씨 default"
-          />
-        </label>
-      </div>
-
-      <div className="mt-3">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={onReset}
-          className="text-xs text-muted-foreground"
-          data-testid="ocr-prefs-reset"
-        >
-          기본값으로 리셋
+      title={t('Notes from a photo')}
+      lead={t('What is already switched on when you turn a photo into a note.')}
+      actions={(
+        <Button type="button" variant="ghost" onClick={onReset} data-testid="ocr-prefs-reset">
+          {t('Reset')}
         </Button>
-      </div>
-    </section>
+      )}
+    >
+      <label className="flex items-start gap-2 text-sm">
+        <input
+          type="checkbox"
+          data-testid="ocr-prefs-llm-vision"
+          checked={prefs.defaultUseLlmVision}
+          onChange={(e) => update({ defaultUseLlmVision: e.target.checked })}
+        />
+        <span>
+          {t('Let the AI read the picture')}
+          <span className="block text-xs text-muted-foreground">{t('More exact, but slower and more expensive.')}</span>
+        </span>
+      </label>
+      <label className="flex items-start gap-2 text-sm">
+        <input
+          type="checkbox"
+          data-testid="ocr-prefs-handwriting"
+          checked={prefs.defaultPreferHandwriting}
+          onChange={(e) => update({ defaultPreferHandwriting: e.target.checked })}
+        />
+        <span>
+          {t('My photos are mostly handwriting')}
+          <span className="block text-xs text-muted-foreground">{t('Prefers the reader that is best at handwriting.')}</span>
+        </span>
+      </label>
+    </SettingsCard>
   );
 }

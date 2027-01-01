@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process';
+import { registerMemberAppCommands } from './app-commands/index.js';
+import { registerWhy } from './app-commands/why.js';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Command } from 'commander';
@@ -97,6 +99,8 @@ export function renderAppRoleChecks(slug: string, appsRoot: string, readFile: ty
 
 export function registerAppCommands(program: Command, deps: AppCliDeps = {}): void {
   const app = program.command('app').description('Validate, build and share local apps');
+  registerMemberAppCommands(app);
+  registerWhy(app, deps.appsRoot);
   // DESKTOP-APPS-FIND-RUN PR2 — share an app person to person through the compute-grant code door (code · link · QR).
   app.command('publish <folder>')
     .description('Share the app in <folder> (its elanous-app.json) — prints a code, a link and a QR; people add it in Apps')
@@ -129,6 +133,35 @@ export function registerAppCommands(program: Command, deps: AppCliDeps = {}): vo
       if (o.qrPng) { const p = resolve(o.qrPng); writeFileSync(p, qrPng(r.link)); out(`qr    ${p}`); }
       out(qrText(r.link));
       out('People add it in Apps › «Paste a code or link». Keep `eln grant serve` running so they can reach this machine.');
+    });
+  // INSTANT-APP-LINK — the key is only in this output; the list keeps its hash.
+  app.command('link <app>')
+    .description('A web link that opens one app made in the chat on a phone of the same private network')
+    .option('--days <n>', 'how long it lives', '7')
+    .action(async (slug: string, o: { days: string }) => {
+      const { effectiveInstanceRoot } = await import('../instance/resolve.js');
+      const { createInstantAppStore } = await import('../instant-apps/store.js');
+      const { instantAppsPolicy } = await import('../instant-apps/abilities.js');
+      const { makeDesignLink } = await import('../nexus/api/design-link.js');
+      const { APP_LINK_PATH } = await import('../nexus/api/app-link.js');
+      const { tailnetBase } = await import('./design-cli.js');
+      const kept = createInstantAppStore(join(effectiveInstanceRoot(), 'instant-apps'), instantAppsPolicy()).read(slug);
+      const base = kept && await tailnetBase();
+      if (!base) {
+        process.stderr.write(kept ? 'This computer has no address on the private network\n' : 'There is no app with that name\n');
+        process.exitCode = 1;
+        return;
+      }
+      const made = makeDesignLink({ folder: '', app: slug, days: Number(o.days) });
+      process.stdout.write(`${base}${APP_LINK_PATH}${made.key}\nuntil ${made.expiresAt.slice(0, 10)} · end it: eln app unlink ${made.id}\n`);
+    });
+  app.command('unlink <id>')
+    .description('End a web link of an app at once')
+    .action(async (id: string) => {
+      const { endDesignLink } = await import('../nexus/api/design-link.js');
+      const done = endDesignLink(id);
+      process.stdout.write(done ? 'ended\n' : 'There is no open link with that name\n');
+      if (!done) process.exitCode = 1;
     });
   app.command('unshare <code>')
     .description('Withdraw a shared app code (devices that already added it keep it; new adds are refused)')

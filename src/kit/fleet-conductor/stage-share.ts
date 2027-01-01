@@ -117,6 +117,24 @@ export function firstInLine<T>(line: readonly T[], share: number, running: { rea
   });
 }
 
+/** THE-OLDEST-REPAIR-HAS-A-TURN: of the repairs (at work and ahead in the line) this share goes to the one that waited longest, the rest keep their order.
+ *  Clear reviews and small changes come first by rule, so a large or unclear one stood behind every new red: 12-30, 167 of 230 repairs that got a body
+ *  were written the same day, and 27 open ones waited from before 12-29. `may` = it can start; `turns` = who stands there for its age. */
+export function oldestInTurn<T>(line: readonly T[], share: number, running: { readonly old: number; readonly all: number }, may: (x: T) => boolean, since: (x: T) => string): { line: T[]; turns: ReadonlySet<T> } {
+  const turns = new Set<T>(), taken = new Set<T>(), age = line.filter(may).sort((a, b) => since(a).localeCompare(since(b)));
+  if (!(share > 0)) return { line: [...line], turns };
+  let old = running.old, all = running.all, next = 0;
+  const out = line.map(() => {
+    while (age.length && taken.has(age[0]!)) age.shift();
+    while (next < line.length && taken.has(line[next]!)) next++;
+    const turn = age.length > 0 && old + 1 <= share * (all + 1), x = turn ? age.shift()! : line[next]!;
+    // Only one that can start counts: a place given to one that starts nowhere is no turn.
+    if (may(x)) { all++; if (turn) { old++; turns.add(x); } }
+    taken.add(x); return x;
+  });
+  return { line: out, turns };
+}
+
 // Smooth weighted round robin within priority bands. Redistribute absent
 // lanes immediately, then drain zero-weight work in original order.
 export function stageOrder<T>(items: T[], share: StageShare | undefined,

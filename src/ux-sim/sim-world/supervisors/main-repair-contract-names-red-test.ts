@@ -73,7 +73,7 @@ async function green(ctx: SimWorldScenarioContext) {
   assert.equal(testPathIn(root, 'src/missing.test.ts'), null); assert.equal(await run('green.test.ts'), 1);
   const dir = join(ctx.universeRoot, 'state', 'loop-agents', 'fleet-conductor'); mkdirSync(dir, { recursive: true });
   const at = '2026-12-25T00:00:00.000Z';
-  const goal = { id: ID, version: 'sim', kind: 'main-red', external: true, world: 'ops', priority: 'P0', title: 'repair', done: 'close without opening a PR', why: 'failure-inbox sim', route: 'goal', at, status: 'placed', batch: 'b', attempts: 0, triedHosts: [], goal: `Task: {"ref":"${TEST}"}` };
+  const goal = { id: ID, version: 'sim', kind: 'main-red', external: true, world: 'ops', priority: 'P0', title: 'repair', done: 'If already green, close without opening a PR', why: 'failure-inbox sim', route: 'goal', at, status: 'placed', batch: 'b', attempts: 0, triedHosts: [], goal: `Task: {"ref":"${TEST}"}` };
   const batch = { id: 'b', host: 'synthetic', goals: [ID], at, state: 'placed', account: null, executionPath: 'capsule', hostClass: 'local', goalKinds: {} };
   writeFileSync(ledgerPath({ dir }), JSON.stringify({ goals: { [ID]: goal }, batches: { b: batch }, pregates: {} }));
   const env = { id: ID, state: 'done', testedGreen: true, summary: `CHILD_RESULT ${ID} pr=none test-green ${SHA} 1 pass 0 fail` };

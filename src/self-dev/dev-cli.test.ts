@@ -4018,9 +4018,10 @@ describe('parsePositiveInt / evidence 검증(오타·비정상값 거부·must-f
 });
 
 describe('elanous dev --file 수동 골 진입점', () => {
+  const contract = `\n\n## CONTRACT\n\`\`\`yaml\ncontract: goal-contract@1\ncore:\n  - id: C1\n    claim: The child receives the requested goal\n    security4: none\n    proof: {kind: synthetic, ref: "bun test src/self-dev/dev-cli.test.ts", status: exists}\nsim: {device: supervisors, status: exists}\nedges:\n  - id: E1\n    case: An explicit base is preserved\n    expect: pinned\n    proof: {kind: synthetic, ref: "bun test src/self-dev/dev-cli.test.ts", status: exists}\nuniverse:\n  - id: U1\n    universe: test\n    event: The child dispatch receives the goal\n    proof: {kind: synthetic, ref: "bun test src/self-dev/dev-cli.test.ts", status: exists}\n\`\`\``;
   it('수동 파일을 shared 증거 위치 계약으로 보강한 self-child payload까지 전달한다', async () => {
     const file = '/tmp/hand-authored-goal.txt';
-    const manualGoal = `## PROBLEM\n사람이 손으로 작성한 골\n\n## WHAT TO BUILD\n자식 발사 확인\n\n## ACCEPTANCE CRITERIA\n발사한다\n\n## REQUIRED EVIDENCE\n- [launch] 자식 발사 확인\n\n## TRACED PATHS\n- src/self-dev/dev-cli.ts\n\n## SCOPE BOUNDARY\n- 발사 경계만\n\n## 답하지 못하는 것\n- 없다\n\n## 불변식\n- 기존 발사 유지\n\n## 판정 신호\n- 발사됨`;
+    const manualGoal = `## PROBLEM\n사람이 손으로 작성한 골\n\n## WHAT TO BUILD\n자식 발사 확인\n\n## ACCEPTANCE CRITERIA\n발사한다\n\n## REQUIRED EVIDENCE\n- [launch] 자식 발사 확인\n\n## TRACED PATHS\n- src/self-dev/dev-cli.ts\n\n## SCOPE BOUNDARY\n- 발사 경계만\n\n## 답하지 못하는 것\n- 없다\n\n## 불변식\n- 기존 발사 유지\n\n## 판정 신호\n- 발사됨${contract}`;
     let payload: SelfImplementOptions | undefined;
 
     await runDevPipeline({ input: buildDevCommandInput({ kind: 'file', value: file }) }, {
@@ -4040,7 +4041,7 @@ describe('elanous dev --file 수동 골 진입점', () => {
 
   it('GoalId PR head를 self dispatch base로 전달하고 legacy base-only spec도 보존한다', async () => {
     const file = '/tmp/rework-goal.txt';
-    const goal = `Rework child\n- GoalId: 02622d5108f2aaba\n\n## PROBLEM\nP\n\n## WHAT TO BUILD\nW\n\n## ACCEPTANCE CRITERIA\nA\n\n## REQUIRED EVIDENCE\n- [requested] E\n\n## TRACED PATHS\n- src/self-dev/dev-cli.ts\n\n## SCOPE BOUNDARY\n- B\n\n## 답하지 못하는 것\n- 없다\n\n## 불변식\n- I\n\n## 판정 신호\n- S`;
+    const goal = `Rework child\n- GoalId: 02622d5108f2aaba\n\n## PROBLEM\nP\n\n## WHAT TO BUILD\nW\n\n## ACCEPTANCE CRITERIA\nA\n\n## REQUIRED EVIDENCE\n- [requested] E\n\n## TRACED PATHS\n- src/self-dev/dev-cli.ts\n\n## SCOPE BOUNDARY\n- B\n\n## 답하지 못하는 것\n- 없다\n\n## 불변식\n- I\n\n## 판정 신호\n- S${contract}`;
     const bases: string[] = [];
     const run = async (spec: Parameters<typeof runDevPipeline>[0], runGh: (args: string[]) => string) => {
       await runDevPipeline(spec, {

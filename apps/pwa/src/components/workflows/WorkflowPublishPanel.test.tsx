@@ -59,6 +59,7 @@ test('selected workflow bottom 게시 opens publish exclusive with history, from
   expect(publishView?.[0]).not.toContain('draftYaml');
   expect(publishView?.[0]).toMatch(/onClose=\{\(\) => setShowPublish\(false\)\}/);
   expect(bottomActions?.[0]).toMatch(/onClick=\{\(\) => \{ setShowPublish\(false\); setShowHistory\(true\); \}\}/);
-  expect(bottomActions?.[0]).toMatch(/\{selectedName && !creatingNew && \([\s\S]*?onClick=\{\(\) => \{ setShowHistory\(false\); setShowPublish\(true\); \}\}[\s\S]*?게시/);
-  expect(bottomActions?.[0].indexOf('게시')).toBeGreaterThan(bottomActions?.[0].indexOf('이전 판') ?? 0);
+  expect(bottomActions?.[0]).toMatch(/\{selectedName && !creatingNew && \([\s\S]*?onClick=\{\(\) => \{ setShowHistory\(false\); setShowPublish\(true\); \}\}[\s\S]*?Publish this/);
+  // 출처: #23589 · the order of the two buttons, not an amount
+  expect(bottomActions?.[0].indexOf('Publish this')).toBeGreaterThan(bottomActions?.[0].indexOf('Earlier versions') ?? 0);
 });

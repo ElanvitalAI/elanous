@@ -9,6 +9,7 @@ import { loadSelfBreachPolicy, selfBreachTick } from '../../../kit/elan-organ/se
 import { metMap, organFlow } from '../../../kit/stage-capacity/index.js';
 import { loadStageCapacity, readLatestTable, stageCapacityTick, stageFlowRead } from '../../../kit/stage-capacity/live.js';
 import type { OutputIo } from '../../../kit/stage-capacity/output.js';
+import { wholeThenBrokenOffThenWhole } from '../clean-second-run.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 const ID = 'GOAL-STAGE-FRONT-RED-REACHABLE-TARGET-PROOF';
@@ -129,7 +130,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: ID,
     title: 'Stage front red reachable target proof (12-18 09:26Z replay)',
-    async run(ctx) {
+    run: context => wholeThenBrokenOffThenWhole(context, 'stage-front-red.replay', async ctx => {
       const root = join(ctx.universeRoot, `run-s${ctx.seed}`);
       const fails: string[] = [];
       try {
@@ -202,6 +203,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           fails.push(`stageFlowRead(TRAIN-MANAGER) expected value=10 target=50 without held, got ${JSON.stringify(tmFlow)}`);
         }
 
+        // #48249: a review that sends work back asks for one more check, not for one more new PR. Rates of the replay: 43 taken and 38 landed,
+        // 74 of 125 reviews passed, 15 of 50 closed PRs landed; the goal is 50 landings an hour.
+        const target = (id: string) => table.stages.find(s => s.id === id)?.target ?? null;
+        const near = (value: number | null, expected: number) => value !== null && Math.abs(value - expected) < 0.2;
+        const passed = 74 / 125;
+        if (!near(target('impl'), 50 / 0.3)) fails.push(`impl target=${target('impl')} expected ${50 / 0.3}: a review that sends work back asks for no new PR`);
+        if (!near(target('pregate'), 50 + 50 / passed * (1 - passed))) fails.push(`pregate target=${target('pregate')} expected ${50 + 50 / passed * (1 - passed)}: every repair is checked again`);
+        const noReviewRoot = join(root, 'no-review');
+        const noReviewOutput = seed1218Fixture(noReviewRoot, { handsWorking: 22 });
+        rmSync(join(noReviewRoot, 'stage-ledger', 'review.jsonl'));
+        const noReview = stageCapacityTick(noReviewRoot, NOW, 50, { output: noReviewOutput, idleWithWork: 0, pregateWaiting: 2, pregateRoom: 13, landsPerHour: 10, trainQueue: 25 }, policy);
+        for (const id of ['review', 'pregate', 'hands']) {
+          const unread = noReview.stages.find(s => s.id === id);
+          if (unread?.target !== null) fails.push(`${id} target=${unread?.target} expected none while the share of passed reviews is not known`);
+        }
+
         // C1: suppressed/unjudged organ writes held row (0 actions) and dedups at 15 min
         const heldRoot = join(root, 'held');
         const starvedOutput = seed1218Fixture(heldRoot, { handsWorking: 22 });
@@ -214,9 +231,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           trainQueue: 0,
         }, policy);
         const starvedTmFlow = organFlow(starvedTable, 'TRAIN-MANAGER', 'train_throughput');
+        const heldPulls: string[] = [];
+        const heldLevers = Object.fromEntries(selfPolicy.actors['TRAIN-MANAGER']!.levers.map(({ lever }) => [lever, { pull: () => { heldPulls.push(lever); return { ok: true, why: 'synthetic' }; } }]));
         for (const min of [0, 5, 16]) {
-          selfBreachTick({ stateRoot: heldRoot, actor: 'TRAIN-MANAGER', now: new Date(NOW + min * MIN), flow: starvedTmFlow, levers: {}, policy: selfPolicy });
+          selfBreachTick({ stateRoot: heldRoot, actor: 'TRAIN-MANAGER', now: new Date(NOW + min * MIN), flow: starvedTmFlow, levers: heldLevers, policy: selfPolicy });
         }
+        if (heldPulls.length !== 0) fails.push(`a held organ must not act, pulled ${heldPulls.join()}`);
+        // The same levers do act once the organ is judged: the train of the replay is under its goal.
+        const judgedRoot = join(root, 'judged');
+        selfBreachTick({ stateRoot: judgedRoot, actor: 'TRAIN-MANAGER', now: new Date(NOW), flow: tmFlow, levers: heldLevers, policy: selfPolicy });
+        if (heldPulls.length === 0) fails.push('the judged organ under its goal pulled no lever, so «no action» of the held one proves nothing');
         const heldRows = readFileSync(selfBreachLogPath(heldRoot, 'TRAIN-MANAGER'), 'utf8')
           .split('\n').filter(Boolean).map(l => JSON.parse(l) as { result: string; at: string; why: string });
         ctx.recorder.event('stage-front-red.held', { starvedTmFlow, heldRows });
@@ -243,6 +267,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         }
         if (metMap(fullTable).stage_hands !== 0) {
           fails.push(`FULL met.stage_hands=${metMap(fullTable).stage_hands} expected 0`);
+        }
+
+        if (!fullTable.requests.some(q => q.stage === 'hands' && q.kind === 'resource' && q.to === 'GUARDIAN')) {
+          fails.push(`FULL the request for more hands must still go to GUARDIAN: ${JSON.stringify(fullTable.requests)}`);
         }
 
         // E1: failed fixture read cannot count as successful replay
@@ -282,6 +310,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       } finally {
         rmSync(root, { recursive: true, force: true });
       }
-    },
+    }, true),
   },
 ];

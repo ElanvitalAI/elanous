@@ -2,7 +2,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import * as config from '../../../elanous-config-dir.js';
-import { prodInstanceRoot } from '../../../instance/resolve.js';
+import { homeTestInstanceRoot } from '../../../instance/resolve.js';
 import { spawnElanousSync } from '../../../instance/spawn-elanous.js';
 import { liveHqGatePolicy } from '../../../kit/hq-query-gate/index.js';
 import { createViews } from '../../../kit/hq-query-gate/views.js';
@@ -13,7 +13,7 @@ import { simWorldFailure, type SimWorldScenario, type SimWorldScenarioContext } 
 
 async function runHqStateHubV1(ctx: SimWorldScenarioContext) {
   const home = mkdtempSync(join(tmpdir().length > 60 ? '/tmp' : tmpdir(), `hub-s${ctx.seed}-`));
-  const root = prodInstanceRoot(home);
+  const root = homeTestInstanceRoot(home);
   mkdirSync(join(root, 'els'), { recursive: true });
   mkdirSync(join(root, 'cos'));
   for (const a of readAgents(process.cwd())) {
@@ -28,6 +28,8 @@ async function runHqStateHubV1(ctx: SimWorldScenarioContext) {
   const host = Bun.spawn([process.execPath, '-e', `
     import { handleHqQuery } from './src/kit/hq-query-gate/serve.ts';
     import { elsSocketPath } from './src/els/protocol.ts';
+    import { setElanousConfigDir } from './src/elanous-config-dir.ts';
+    setElanousConfigDir(process.env.ELANOUS_STATE_DIR, 'flag');
     Bun.listen({unix:elsSocketPath(), socket:{data(s) {
       s.end(JSON.stringify({exitCode:0,message:JSON.stringify({workspaces:[],tabs:[],panes:[]})})+'\\n');
     }}});
@@ -53,7 +55,7 @@ async function runHqStateHubV1(ctx: SimWorldScenarioContext) {
       for (const arg of args) url.searchParams.append('a', arg);
       return fetch(url);
     };
-    const run = (args: string[], off = '') => spawnElanousSync(args, {
+    const run = (args: string[], off = '') => spawnElanousSync(['--config-dir', root, ...args], {
       stateDir: root, encoding: 'utf8', env: { ...env, ELANOUS_HQ_GATE_OFF: off },
     });
 
@@ -115,8 +117,9 @@ async function runHqStateHubV1(ctx: SimWorldScenarioContext) {
     appendFileSync(feed, delta);
     await Bun.sleep(liveHqGatePolicy().tickMs);
     const afterAppendBytes = await bytesRead();
-    if (afterAppendBytes !== initial + Buffer.byteLength(delta)) {
-      return simWorldFailure(`U1: tail bytesRead=${afterAppendBytes}, expected ${initial + Buffer.byteLength(delta)}`);
+    const appendExpected = initial + Buffer.byteLength('{"at":1}\n') + Buffer.byteLength(delta);
+    if (afterAppendBytes !== appendExpected) {
+      return simWorldFailure(`U1: tail bytesRead=${afterAppendBytes}, expected ${appendExpected}`);
     }
     const after = run(side);
     const aliveAfter = JSON.parse(String(after.stdout)).organs[0].members.alive;
@@ -136,8 +139,9 @@ async function runHqStateHubV1(ctx: SimWorldScenarioContext) {
       return simWorldFailure(`U1: expected fresh side ls to equal CLI, observed different output.\nhub=${JSON.stringify(rewrittenText)}\nCLI=${JSON.stringify(String(cliAfterRewrite.stdout))}`);
     }
     const afterRewriteBytes = await bytesRead();
-    if (afterRewriteBytes !== initial + Buffer.byteLength(delta + replacement)) {
-      return simWorldFailure(`U1: rewrite bytesRead=${afterRewriteBytes}, expected ${initial + Buffer.byteLength(delta + replacement)}`);
+    const rewriteExpected = appendExpected + Buffer.byteLength('{"at":1}\n' + delta) + Buffer.byteLength(replacement);
+    if (afterRewriteBytes !== rewriteExpected) {
+      return simWorldFailure(`U1: rewrite bytesRead=${afterRewriteBytes}, expected ${rewriteExpected}`);
     }
     ctx.recorder.event('hq-state-hub.u1-side-tail', { initial, afterAppendBytes, afterRewriteBytes, before, aliveAfter });
 

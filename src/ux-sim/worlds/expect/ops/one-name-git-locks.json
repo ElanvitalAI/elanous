@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ONE-NAME-GIT-LOCKS": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "An old lock nobody uses in our own repository goes with a copy kept; a young one, one of a living process and one in a customer's folder stay."
+    }
+  }
+}

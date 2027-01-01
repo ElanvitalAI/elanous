@@ -65,7 +65,29 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const observed = { checks, global: !global.ok && global.code, picked: picked.ok && picked.seat, empty: !empty.ok && empty.code,
         deadOnly: !deadOnly.ok && deadOnly.code, refused: !refused.ok && refused.code, forbiddenAttempted, effects: [...effects] };
       ctx.recorder.event('pool-assign', observed);
-      const unitOk = observed.global === 'crown-directive' && checks.join(',') === 'RACE'
+      // C3: independently observe distinct writer/owner exclusion and fail-closed dependencies.
+      const c3Effects: string[] = [];
+      const c3Deps: SeatAssignDeps = {
+        ...deps,
+        federationSeats: () => new Set(['WRITER', 'OWNER', 'NEXT-HAND']),
+        handPool: () => [idle('OWNER', 0), idle('WRITER', 1), idle('NEXT-HAND', 2)],
+        heldCells: () => [{ ...item, id: 'OTHER', owner: 'OWNER/sub', writer: { seat: 'WRITER', at: new Date(now).toISOString(), by: 'HQ' } }],
+        assign: (_v, _id, seat) => { c3Effects.push(seat); return { from: null, outcome: 'assigned' }; },
+        post: mail => { c3Effects.push('mail ' + mail.to); return { id: 1 }; },
+        wake: async seat => { c3Effects.push('wake ' + seat); return { result: 'injected' }; },
+      };
+      const c3Pick = await seatAssign(input, c3Deps);
+      const pickEffects = c3Effects.join(',');
+      c3Effects.length = 0;
+      const noHeld = await seatAssign(input, { ...c3Deps, heldCells: undefined });
+      const failedHeld = await seatAssign(input, { ...c3Deps, heldCells: () => { throw new Error('board unavailable'); } });
+      const noPolicy = await seatAssign(input, { ...c3Deps, wip1Policy: undefined });
+      const failedPolicy = await seatAssign(input, { ...c3Deps, wip1Policy: () => { throw new Error('policy unavailable'); } });
+      const c3Ok = c3Pick.ok && c3Pick.seat === 'NEXT-HAND'
+        && pickEffects === 'NEXT-HAND,mail NEXT-HAND,wake NEXT-HAND'
+        && !noHeld.ok && !failedHeld.ok && !noPolicy.ok && !failedPolicy.ok && c3Effects.length === 0;
+      ctx.recorder.event('pool-assign-c3', { c3Pick, pickEffects, noHeld, failedHeld, noPolicy, failedPolicy, c3Effects });
+      const unitOk = c3Ok && observed.global === 'crown-directive' && checks.join(',') === 'RACE'
         && observed.picked === 'FREE' && observed.empty === 'pool-empty' && observed.deadOnly === 'pool-empty'
         && observed.refused === 'wip-1' && forbiddenAttempted.length === 0
         && effects.join(',') === 'try RACE,try FREE,mail FREE,wake FREE,try RACE';

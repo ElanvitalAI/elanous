@@ -151,7 +151,7 @@ fcntl.flock = observed_flock
     const nameGuard = cachedNameGuard({ listPath, cacheDir: join(home, 'cache'), read: () => ({ added: [] }) });
     const held = vetoFor({ judHold: () => null, nameGuard } as never, {}, pr)?.startsWith('customer-name: title customer #1');
     unlinkSync(listPath);
-    const listMissing = launch('Fix title');
+    const listMissing = launch(pr.title); // the last good copy answers
     const withoutList = await observe();
     writeFileSync(listPath, 'FictionalZorpli\n');
     const corrected = launch('Fix title');
@@ -193,7 +193,7 @@ fcntl.flock = observed_flock
       intake: { skips: ['customer-name'], queue: '' },
       after: ['customer-name', false, 'red', null, ['customer-name'], false],
       held: true,
-      listMissing: [1, 'RED', 'customer-name: list-missing'],
+      listMissing: [1, 'RED', 'customer-name: title customer #1'],
       withoutList: ['customer-name', false, 'red', null, ['customer-name'], false],
       corrected: [0, 'GATES_PASS_REVIEW_REQUIRED', null],
       restored: ['pass', true, 'green', 'GATES_PASS_REVIEW_REQUIRED', [], true],

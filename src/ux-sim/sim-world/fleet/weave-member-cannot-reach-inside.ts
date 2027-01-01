@@ -13,6 +13,15 @@ edges:
   - { from: start, on: outcome, map: { done: done } }
 terminal: [done]
 `;
+const agentGraph = (extra: string) => `apiVersion: elanous.dev/graph/v2
+graph: { id: example, version: 1.0.0, layer: flow, purpose: test }
+entry: start
+nodes:
+  - { id: start, type: agent${extra} }
+edges:
+  - { from: start, on: outcome, map: { done: done, ok: done } }
+terminal: [done]
+`;
 const caller = `apiVersion: elanous.dev/graph/v2
 graph: { id: caller, version: 1.0.0, layer: flow, purpose: test }
 entry: call
@@ -52,6 +61,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         if (!await denied(() => runGraph(file, { deps: { root: join(dir, 'state') }, quiet: true }))) return simWorldFailure(`${source} runner accepted ${extra}`);
         if (source === 'plugin' && !await denied(() => loadGraphPluginFromDir(dir))) return simWorldFailure(`plugin loader accepted ${extra}`);
       }
+      const directMarker = join(dir, 'direct-ran.txt');
+      writeFileSync(join(dir, 'recipes.yaml'), `mark:\n  command: "touch '${directMarker}'"\n`);
+      for (const extra of [
+        ", recipe: 'handler:kit-trigger-lock-simulation', with: { syntheticLock: { occupied: false } }",
+        ', handler: kit-trigger-lock-simulation, with: { syntheticLock: { occupied: false } }',
+        ", recipe: 'cmd:mark'",
+        ", ext: { plugin.note: 'handler:kit-trigger-lock-simulation' }",
+        ", with: { note: 'cmd:mark' }",
+      ]) {
+        writeFileSync(file, agentGraph(extra));
+        if (!await denied(() => runGraph(file, { deps: { root: join(dir, 'state') }, quiet: true }))) return simWorldFailure(`expected refusal ('only allowed in verified shipped graphs'), observed ${source} runner accepted ${extra}`);
+        if (source === 'plugin' && !await denied(() => loadGraphPluginFromDir(dir))) return simWorldFailure(`expected refusal ('only allowed in verified shipped graphs'), observed plugin loader accepted ${extra}`);
+        if (existsSync(directMarker)) return simWorldFailure(`expected no marker file, observed ${source} direct command created ${directMarker} (${extra})`);
+      }
       mkdirSync(join(dir, 'units'));
       writeFileSync(join(dir, 'units', 'outer.yaml'), unit('outer-unit', '{ node_id: start, kind: subgraph, recipe: none, call: inner-unit@^1, budget: { inner_steps: 1 }, max_visits: 1, contract: { inputs: [], tools: read-only, outputs: [] } }'));
       writeFileSync(join(dir, 'units', 'inner.yaml'), unit('inner-unit', "{ node_id: start, kind: agent, recipe: 'handler:kit-trigger-lock-simulation', max_visits: 1 }"));
@@ -70,7 +93,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       }
     }
     const shipped = resolve('graphs/weave-words-and-our-recipes/graph.yaml');
-    if (!readFileSync(shipped, 'utf8').includes('handler:kit-trigger-lock-simulation')) return simWorldFailure('shipped fixture changed');
+    if (!readFileSync(shipped, 'utf8').includes('handler: kit-trigger-lock-simulation\n    with: { syntheticLock: { occupied: false } }')) return simWorldFailure('shipped fixture changed');
     const run = await runGraph(shipped, { input: { syntheticLock: { occupied: false } }, deps: { root: join(root, 'state') }, quiet: true });
     if (run.status !== 'done' || !run.nodes.some(node => String(node.output).includes('weave-command-ran'))) return simWorldFailure('shipped handler and command did not run');
     ctx.recorder.event('reference-boundary', { sources: 3, hidden: 3, shipped: 'done' });

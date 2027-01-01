@@ -45,7 +45,7 @@ function safeCommand(value: unknown): string | undefined {
 }
 
 // Key-shaped values (sk-…, ghp_…, AKIA…) pass the character check, so shape alone cannot prove a value is not a secret (10-05 post-review).
-const SECRET_PREFIX = /^(?:sk-|sk_|pk_|rk_|xai-|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|AKIA|ASIA|AIza|ya29\.|xox[abprs]-|eyJ)/;
+const SECRET_PREFIX = /^(?:sk-|sk_|pk_|rk_|xai-|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|AKIA|ASIA|AIza|AQ\.|ya29\.|xox[abprs]-|eyJ)/;
 
 export function safeIdentifier(value: unknown): string | null {
   if (typeof value !== 'string') return null;

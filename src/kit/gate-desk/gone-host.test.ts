@@ -51,3 +51,9 @@ test('an unreadable ledger does not interrupt', () => {
   const r = root(); mkdirSync(resourceLedgerPath(r), { recursive: true });
   expect(signal(r)).toBeUndefined();
 });
+test('the rows of another server answer nothing, and a new row is seen by the next question', () => {
+  const r = root(); hostRow(r, { tags: ['billing:spot'], registryState: 'removed' });
+  expect([spotSignalOf(r, 'worker'), spotSignalOf(r, 'other')]).toEqual(['interrupt', undefined]);
+  hostRow(r, { tags: ['billing:spot'], registryState: 'active', note: 'back again' });
+  expect(spotSignalOf(r, 'worker')).toBeUndefined();
+});

@@ -184,4 +184,18 @@ describe('member mini board surface', () => {
     expect(rendered).not.toContain('에이전트 초안 생성');
     await act(async () => tree.unmount());
   });
+
+  test('a board that cannot be read says so in one sentence, keeps the code folded and offers another try', async () => {
+    let calls = 0;
+    const api = createMemberMiniBoardApi('https://nexus.example.test/', (async () => { calls += 1; return new Response(null, { status: 503 }); }) as unknown as typeof fetch,
+      () => ({ addEventListener() {}, close() {} }) as unknown as EventSource);
+    let tree!: ReactTestRenderer;
+    await act(async () => { tree = create(<MemberMiniBoardScreen api={api} />); await flushEffects(); });
+    const alert = tree.root.findByProps({ role: 'alert' });
+    expect(alert.findAllByType('p')[0]!.children.join('')).toBe('보드를 불러오지 못했습니다. 잠시 뒤 다시 시도해 주세요.');
+    expect(alert.findByType('details').findByType('code').children.join('')).toBe('HTTP 503');
+    await act(async () => { tree.root.findAllByType('button').find((button) => button.children.includes('다시 시도'))!.props.onClick(); await flushEffects(); });
+    expect(calls).toBe(2);
+    await act(async () => tree.unmount());
+  });
 });

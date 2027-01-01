@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-2D227344-19086-1-REST-W3": {
+      "expect": "green",
+      "reason": "A killed ledger lock holder is recovered before the next type-check.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

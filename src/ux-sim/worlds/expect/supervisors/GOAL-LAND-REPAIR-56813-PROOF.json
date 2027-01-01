@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56813-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-56813",
+      "reason": "PR #56813 proof scene passes on main preserving sign-up/setup screen language and a land tick accepts only one green same-head receipt.",
+      "productFiles": [
+        "apps/pwa/src/app/setup/page.tsx",
+        "apps/pwa/src/app/signup/page.tsx",
+        "apps/pwa/src/lib/screen-words.ts",
+        "apps/pwa/src/lib/words/setup.ts",
+        "apps/pwa/src/lib/words/signup.ts",
+        "scripts/put-screen-words.ts"
+      ]
+    }
+  }
+}

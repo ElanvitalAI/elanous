@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: ELAN-SIM-ELS-KEY-4-SIDE-UI-LINT
+    module: src/ux-sim/sim-world/supervisors/elan-sim-els-key-4-side-ui-lint.ts

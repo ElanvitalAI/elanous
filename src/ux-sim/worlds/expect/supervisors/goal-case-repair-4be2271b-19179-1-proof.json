@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-4BE2271B-19179-1-PROOF": {
+      "expect": "green",
+      "reason": "Split credentials and attachment data do not leave the computer.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

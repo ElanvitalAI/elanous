@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/REPAIR-STARTS-THOUGH-ITS-LOG-NAMES-A-COMMAND": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A repair carries its red receipt through the launch door without exempting commands outside the data."
+    }
+  }
+}

@@ -190,6 +190,24 @@ test('move tab picker sends the selected tab to the chosen space and reports coo
   expect(h.requests.filter(r => r.op === 'move-tab')).toHaveLength(2);
 });
 
+test('a picture for this view: its path is pasted into the pane in front, once, and never past a question or into another tab', async () => {
+  const h = harness(listOf({ ...row('w1', 'p1', 'shell', 'working'), tab: 't1' }, { ...row('w2', 'p2', 'other', 'idle'), tab: 't2' }));
+  await h.app.start('p1');
+  const target = h.app.pasteTarget();
+  expect(target).toBe('pane:p1');
+  h.app.key('\u0002');                                              // the person is in the middle of a shortcut
+  expect(h.app.pastePath(target!, '/tmp/a.png')).toBe('wait');
+  h.app.key('m');                                                  // the question «which space?» is open
+  expect(h.app.pasteTarget()).toBeUndefined();
+  h.app.key('\u001b'); await Bun.sleep(60);
+  expect(h.attachments[0]!.typed).toEqual([]);
+  expect(h.app.pastePath(target!, '/tmp/a.png')).toBe('pasted');
+  expect(h.attachments[0]!.typed.join('')).toBe('\u001b[200~/tmp/a.png\u001b[201~');
+  expect(h.app.pastePath('pane:p2', '/tmp/b.png')).toBe('moved');
+  expect(h.attachments.flatMap((one) => one.typed).join('')).not.toContain('b.png');
+  expect(h.lastScreen()).toContain('/tmp/b.png');
+});
+
 test('automatic creation: a definitely unsent request recovers on the next poll', async () => {
   for (const initial of [listOf(), listOf(row('w1', 'p1', 'old', 'exited'))]) {
     const h = harness(initial);
@@ -1158,6 +1176,20 @@ test('D1a: the server going away mid-session keeps the view and the screen; the 
   // and the wait-out never swallows a real end: the pane exiting as the last one still closes the view with 0
   h.attachments[1]!.handlers.onEnd(0, 'pane exited');
   expect(await h.app.done).toEqual({ code: 0, message: '' });
+});
+
+test('a list that answered late once leaves no «reconnecting» on an idle pane whose attach never closed', async () => {
+  const h = harness(listOf(row('w1', 'p1', 'one', 'idle')));
+  await h.app.start();
+  h.attachments[0]!.handlers.onFrame({ pane: 'p1', seq: 1, cols: 51, rows: 22, back: 0, screen: 'IDLE PROMPT' });
+  h.setLsAway('els: the els server did not answer within 10000 ms');
+  h.tick(); await Bun.sleep(10);
+  expect(h.lastScreen()).toContain(RECONNECT_NOTE);
+  h.setLsAway(undefined);
+  await Bun.sleep(300); h.tick(); await Bun.sleep(10);                  // after the first backoff step; no frame comes from an idle pane
+  expect(h.lastScreen()).not.toContain(RECONNECT_NOTE);
+  expect(h.lastScreen()).toContain('IDLE PROMPT');
+  expect(h.attachments).toHaveLength(1);
 });
 
 test('D1a: a graceful server stop ends the attach as «the server is stopping» — the same wait-out, then the poll re-attaches', async () => {

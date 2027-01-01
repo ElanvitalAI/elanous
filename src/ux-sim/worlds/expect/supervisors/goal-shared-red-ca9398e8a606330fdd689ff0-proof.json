@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-CA9398E8A606330FDD689FF0-PROOF": {
+      "expect": "green",
+      "reason": "The director scenario has its required title and the repository compiler reports no diagnostics in its definition.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

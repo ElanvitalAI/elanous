@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-D28037FBE6EF2C7A564C-22560-PROOF": {
+      "expect": "green",
+      "reason": "The real conductor ships a retained spot mission with its valid goal title and reports a failed branch read.",
+      "greenSince": "FU-RECOVERY-D28037FBE6EF2C7A564C-22560"
+    }
+  }
+}

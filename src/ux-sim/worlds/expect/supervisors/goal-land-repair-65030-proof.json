@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65030-PROOF": {
+      "expect": "green",
+      "reason": "A refused slot stays unmeasured while a missing baseline configuration fails closed.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

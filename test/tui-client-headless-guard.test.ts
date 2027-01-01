@@ -24,10 +24,18 @@ function readModule(relPath: string): string {
   return readFileSync(joinPath(REPO_ROOT, relPath), 'utf-8');
 }
 
+/** Modules that lie in a forbidden folder and draw nothing: plain functions over text, without a screen, a key or a process. Each one is named; a new one is read before it is added. */
+const PLAIN_TEXT = {
+  server: ['../pty-shell/typed-log.js'],        // #61463: how much of a typed line may be logged
+  daemon: ['../chat/draft-edit-note.js'],       // #57651: a line for the model about page drafts nobody picked yet
+  coreTurn: ['../plugins/core/turn-route-pin.js', '../chat/interjection.js'],   // #38006 · #40009: the head of a queue notice
+} as const;
+const drawing = (source: string, plain: readonly string[]): string[] => findForbiddenImports(source).filter(hit => !plain.includes(hit));
+
 describe('headless-core guard — ACP server side stays TUI-free', () => {
   test('src/acp/server.ts has no forbidden imports', () => {
     const source = readModule('src/acp/server.ts');
-    const hits = findForbiddenImports(source);
+    const hits = drawing(source, PLAIN_TEXT.server);
     expect(hits).toEqual([]);
   });
 
@@ -89,11 +97,8 @@ describe('headless-core guard — ACP server side stays TUI-free', () => {
       'src/core-turn/run-core-turn.ts',
       'src/core-turn/index.ts',
     ];
-    // 2026-11-18 TURN-ROUTE-PIN #38006 — 코어 턴은 core 단위테스트 소유의 순수 핀 모듈만 참조한다
-    // (플러그인 의존성 주입 지점 · TUI/dashboard 렌더러 아님 · findForbiddenImports 화이트리스트 밖 신규 계층).
-    const allowed = new Set(['../plugins/core/turn-route-pin.js']);
     for (const rel of modules) {
-      const hits = findForbiddenImports(readModule(rel)).filter((hit) => !allowed.has(hit));
+      const hits = drawing(readModule(rel), PLAIN_TEXT.coreTurn);
       expect([rel, hits]).toEqual([rel, []]);
     }
   });
@@ -132,7 +137,7 @@ describe('headless-core guard — ACP server side stays TUI-free', () => {
     // is genuinely headless. (M1.5 follow-up will swap the in-memory
     // store for a disk-backed one.)
     const source = readModule('src/boot/daemon-runtime.ts');
-    const hits = findForbiddenImports(source);
+    const hits = drawing(source, PLAIN_TEXT.daemon);
     expect(hits).toEqual([]);
   });
 

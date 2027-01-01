@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { parseWorldPolicy } from '../../../browser-world/policy.js';
-import { StepLedger } from '../../../browser-world/receipts.js';
+import { WorldBridge } from '../../../browser-world/bridge.js';
 import { readContextBus } from '../../../context-bus/stream.js';
 import { DesktopPaneEventStore } from '../../../desktop-overview/pane-events-host.js';
 import { canReadWorkerRegistry, canWriteWorkerResource } from '../../../nexus/worker-registry/api.js';
@@ -20,7 +20,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     id: 'ACTOR-EVENT-LOG-ONE',
     title: 'Canonical worker_watch actor event log with replay, world-ledger fold, pane-event and browser adapters, and context-bus isolation',
     async run(ctx) {
-      const stateRoot = join(ctx.universeRoot, 'state');
+      const stateRoot = ctx.universeRoot;
       const dbPath = join(stateRoot, 'nexus', 'worker-registry.sqlite');
       const ledgerPath = resourceLedgerPath(stateRoot);
       let nowMs = Date.parse('2026-12-25T01:00:00.000Z');
@@ -32,7 +32,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const store = new WorkerRegistryStore(dbPath, clock, { worldLedgerPath: ledgerPath });
       const emptyStore = new WorkerRegistryStore(':memory:', clock);
       const paneStore = new DesktopPaneEventStore(4, join(stateRoot, 'msg', 'messages.db'), store);
-      const stepLedger = new StepLedger(join(ctx.universeRoot, 'config'), parseWorldPolicy(), clock, store);
+      const bridge = new WorldBridge({
+        configDir: join(ctx.universeRoot, 'config'), home: ctx.universeRoot, policy: parseWorldPolicy(),
+        surface: 'desktop', now: clock, log: () => {},
+        ports: { callTool: async () => ({ ok: false, text: 'unused' }), listTools: async () => null,
+          runCli: async () => ({ ok: false, text: 'unused' }), runLocal: async () => ({ ok: false, text: 'unused' }) },
+      });
 
       try {
         // E1: empty ledger edge checks (0 state change)
@@ -67,18 +72,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           return simWorldFailure('one valid pane-event frame must produce exactly one log event', 'pane-event adapter count mismatch');
         }
 
-        stepLedger.record({
-          surface: 'desktop',
-          kind: 'act',
-          action: 'click',
-          url: 'https://example.invalid',
-          title: 'Sim',
-          input: 'button',
-          status: 'ok',
-          result: 'clicked',
-          ms: 12,
-          actorId: 'actor-sim-1',
+        const receipt = bridge.recordAction({
+          action: 'click', url: 'https://example.invalid', title: 'Sim', input: 'button',
+          ok: true, result: 'clicked', ms: 12, actorId: 'actor-sim-1', run: 'sim-run',
         });
+        const browserEvents = store.eventsSince(seqAfterPane);
+        if (browserEvents.length !== 1 || browserEvents[0]?.eventId !== receipt.id || browserEvents[0]?.type !== 'tool') {
+          return simWorldFailure('browser receipt must become one canonical tool event', 'browser receipt missing from worker_watch');
+        }
         store.setActualState('actor-sim-1', 'done');
 
         const allSeqs = store.eventsSince(0).map((e) => e.seq);

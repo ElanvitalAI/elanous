@@ -486,7 +486,7 @@ export async function observeCoordinatorOrgan(o: { stateRoot: string; agentId: s
           try { mkdirSync(dirname(cursorFile), { recursive: true }); writeFileSync(cursorFile, String(off)); } catch { /* next tick starts over */ }
           // r1b m3: items carry their own (id, version) — no id→version map (one id on two boards stays two items)
           const port = o.actPort ?? ad.liveCellActPort({ seat: spec.id.toUpperCase(), timeoutSec: pol.route.goalCell.timeoutSec });
-          const r: ReturnType<typeof ad.runActDoor> = items.length ? ad.runActDoor({ stateRoot: o.stateRoot, organ: spec.id, door, items, port, now }) : { acted: [], capped: 0, undoFile: null };
+          const r = ad.runActDoor({ stateRoot: o.stateRoot, organ: spec.id, door, items, port, now });
           const cells = { length: seenCells };
           // REFUSAL-MEMORY: remembered = items refused this hour (not retried) · breaker = the door refused its hourly cap (stopped)
           obs = { ...obs, acts: { door: door.id, acted: r.acted.filter(x => x.ok).length, failed: r.acted.filter(x => !x.ok).length, capped: r.capped, yellowSeen: cells.length, undoFile: r.undoFile,

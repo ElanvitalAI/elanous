@@ -4,7 +4,8 @@
     "desktop/PROMISE-KEPT-VOICE-ADDRESSEE-GATE": {
       "expect": "green",
       "greenSince": "2026-12-26",
-      "reason": "10 addressed instructions execute, 20 ambient utterances remain context-only, and 5 unknown utterances each receive one clarification through the real voice mode path."
+      "reason": "Both shipped voice handlers route addressed instructions, ambient utterances and unknowns, including quiet PCM and possessive expressions."
+
     }
   }
 }

@@ -30,15 +30,15 @@ async function replayMacScreen(recipe: Recipe, deps: RecipeRunDeps, signal: Abor
   const supervisor = attachComputerUseSupervisor({ runId: mac.runId, graphId, nodeId: recipe.id,
     targetApp: recipe.target_app, goal: recipe.goal, irreversible: [] }, mac.host.supervisor);
   const run = AbortSignal.any([signal, mac.signal, supervisor.deadline]);
-  let pending: { line: string; step: Recipe['steps'][number] } | undefined;
+  let pending: { cmdId: string; line: string; step: Recipe['steps'][number] } | undefined;
   const native = createNativeComputerUseHost({ ...mac.host, backend: {
     platform: 'darwin', async apply(command, inputSignal) {
-      if (!pending || command.targetApp !== recipe.target_app || inputSignal.aborted || command.line !== pending.line)
+      if (!pending || command.cmdId !== pending.cmdId || command.targetApp !== recipe.target_app || inputSignal.aborted)
         return { applied: false, started: false };
       const before = await deps.driver.observe();
       if (inputSignal.aborted || before.app !== recipe.target_app || before.title !== pending.step.expect.title)
         return { applied: false, started: false };
-      await deps.driver.perform(pending.line, pending.step);
+      await deps.driver.perform(command.line, pending.step);
       return { applied: true, started: true };
     },
   } });
@@ -48,11 +48,11 @@ async function replayMacScreen(recipe: Recipe, deps: RecipeRunDeps, signal: Abor
     if (supervisor.preflight() || run.aborted) throw new Error('Screen supervisor refused');
     session = await native.bind({ goal: recipe.goal, target_app: recipe.target_app, data: { mode: 'drive' } }, run, 'drive');
     let number = 0;
-    const result = await runWithRecipe(recipe, { ...deps, mac: undefined,
-      driver: { mode: 'dry-run', observe: () => deps.driver.observe(), async perform(line, step) {
+    const result = await runWithRecipe(recipe, { ...deps, mac: undefined, supervised: { runId: mac.runId },
+      driver: { mode: deps.driver.mode, observe: () => deps.driver.observe(), async perform(line, step) {
         const command = { cmd_id: `${mac.runId}-screen-${++number}`, line };
         if (supervisor.command(command, { mode: 'drive', signal: run }) || run.aborted) throw new Error('Screen supervisor refused');
-        pending = { line, step };
+        pending = { cmdId: command.cmd_id, line, step };
         try {
           const reply = await session!.execute(command, run) as { status?: string };
           if (reply.status !== 'applied') throw new Error('Screen input was not confirmed');
@@ -71,10 +71,11 @@ export function createUnifiedRecipeProvider(host: UnifiedRecipeHost): GraphCapab
   return async context => {
     const completed: string[] = [];
     let road: RoadDecision | undefined;
+    let mode: string | undefined;
     const decisions: NonNullable<import('./computer-use-recipe.js').RecipeRunResult['layerDecisions']>[number][] = [];
     const warnings: string[] = [];
     const finish = (outcome: 'done' | 'failed' | 'rejected' | 'needs-human', reason: string) => {
-      const evidence = { runId: context.runId, lines: [...completed], completed, stopAt: completed.length, reason, ...(road && { road }), recipeResult: { layerDecisions: decisions, screenWarning: warnings.join(' ') || undefined } };
+      const evidence = { runId: context.runId, lines: [...completed], completed, stopAt: completed.length, reason, ...(road && { road }), recipeResult: { ...(mode && { mode }), layerDecisions: decisions, screenWarning: warnings.join(' ') || undefined } };
       return { ok: true, outcome, result: { outcome, ...evidence }, evidence };
     };
     if (busy) return finish('rejected', 'Recipe controller busy');
@@ -145,6 +146,7 @@ export function createUnifiedRecipeProvider(host: UnifiedRecipeHost): GraphCapab
           const result = road?.road === 'screen'
             ? await replayMacScreen(recipe, deps, context.signal ?? deps.mac!.signal, context.graphId)
             : await runWithRecipe(recipe, deps);
+          mode = result.mode ?? deps.driver.mode;
           // Carry display decisions only, not the signed recipe or captured surface.
           decisions.push(...(result.layerDecisions ?? []).map(({ step, phase, selected, reason }) => ({ step, phase, selected, reason, candidates: [] })));
           if (result.screenWarning) warnings.push(result.screenWarning);

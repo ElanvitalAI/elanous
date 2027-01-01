@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: CLOUD-CARDS-SAY-THEIR-AGE
+    module: src/ux-sim/sim-world/desktop/cloud-cards-say-their-age.ts

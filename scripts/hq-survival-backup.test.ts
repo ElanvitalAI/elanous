@@ -22,11 +22,50 @@ function scratch(prefix: string): string {
   return dir;
 }
 
+// Host diagnostics are outside these backup fixtures; never contact the host's eln.
+function withoutHostEln(root: string): string {
+  const bin = join(root, 'fixture-bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'eln'), '#!/bin/sh\nexit 127\n', { mode: 0o755 });
+  return `${bin}:${process.env.PATH}`;
+}
+
 afterEach(() => {
   while (cleanupDirs.length > 0) {
     const dir = cleanupDirs.pop();
     if (dir) rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('direct t2 execution has no merge markers and completes the backup copy', () => {
+  const scriptCode = readFileSync(SCRIPT, 'utf8');
+  expect(scriptCode).not.toMatch(/^<<<<<<<|^=======|^>>>>>>>/mu);
+
+  const root = scratch('backup-direct-t2-');
+  const work = join(root, 'work');
+  const src = join(root, 'source');
+  const graph = join(root, 'graph.json');
+  mkdirSync(src, { recursive: true });
+  writeFileSync(join(src, 'data'), 'fixture data\n');
+  writeFileSync(graph, JSON.stringify([{ host: 'fixture', path: 'data', tags: ['backup', 't2', 'path'] }]));
+
+  const result = spawnSync(SCRIPT, ['t2'], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PATH: withoutHostEln(root),
+      HOME: root,
+      HQ_BACKUP_SRC: src,
+      HQ_BACKUP_HQ: join(root, 'hq'),
+      HQ_BACKUP_GRAPH_FILE: graph,
+      HQ_BACKUP_LOCAL_MODE: '1',
+      HQ_BACKUP_WORK: work,
+      HQ_BACKUP_STANDBY_ROOT: join(root, 'standby'),
+    },
+  });
+  expect(result.status, result.stderr).toBe(0);
+  expect(readFileSync(join(root, 'standby', 't2', 'latest', 'elanous', 'data'), 'utf8')).toBe('fixture data\n');
+  expect(readFileSync(join(work, 'LEDGER.tsv'), 'utf8')).toContain('\tt2\tOK\t');
 });
 
 test('t2 removes only stale work copies after locking', () => {
@@ -44,7 +83,7 @@ test('t2 removes only stale work copies after locking', () => {
   writeFileSync(graph, JSON.stringify([{ host: 'fixture', path: 'data', tags: ['backup', 't2', 'path'] }]));
   writeFileSync(join(src, 'data'), 'fixture');
   // 출처: #51573 fixture uses 60 seconds for seven real backups; this single-run test uses a 30-second timeout budget.
-  const result = spawnSync('bash', [SCRIPT, 't2'], { encoding: 'utf8', timeout: 30000, env: { ...process.env, HOME: root, HQ_BACKUP_SRC: src, HQ_BACKUP_HQ: join(root, 'hq'), HQ_BACKUP_GRAPH_FILE: graph, HQ_BACKUP_LOCAL_MODE: '1', HQ_BACKUP_WORK: work, HQ_BACKUP_STANDBY_ROOT: join(root, 'standby') } });
+  const result = spawnSync('bash', [SCRIPT, 't2'], { encoding: 'utf8', timeout: 30000, env: { ...process.env, PATH: withoutHostEln(root), HOME: root, HQ_BACKUP_SRC: src, HQ_BACKUP_HQ: join(root, 'hq'), HQ_BACKUP_GRAPH_FILE: graph, HQ_BACKUP_LOCAL_MODE: '1', HQ_BACKUP_WORK: work, HQ_BACKUP_STANDBY_ROOT: join(root, 'standby') } });
   expect(existsSync(join(work, 't1-old')), result.stderr).toBe(false);
   expect(result.status, result.stderr).toBe(0);
   expect(readFileSync(join(work, 'LEDGER.tsv'), 'utf8')).toContain('removed=1');
@@ -131,8 +170,10 @@ test.skipIf(Boolean(missingVaultTools))('t1 mirrors sanitized config and keeps T
     password: fixtureSecret,
   }));
 
+  const fixturePath = withoutHostEln(root);
   const backup = () => vault.backup({
     ...process.env,
+    PATH: fixturePath,
     HOME: root,
     HQ_BACKUP_SRC: src,
     HQ_BACKUP_GRAPH_FILE: graph,
@@ -194,8 +235,9 @@ test('t1 generations link unchanged databases but preserve WAL-only updates', ()
     { host: 'fixture', path: 'state.db', tags: ['backup', 't1', 'sqlite'] },
     { host: 'fixture', path: 'changed.txt', tags: ['backup', 't1', 'path'] },
   ]));
+  const fixturePath = withoutHostEln(root);
   const run = (force = false) => {
-    const r = spawnSync('bash', [SCRIPT, 't1'], { encoding: 'utf8', env: { ...process.env, HOME: root,
+    const r = spawnSync('bash', [SCRIPT, 't1'], { encoding: 'utf8', env: { ...process.env, PATH: fixturePath, HOME: root,
       HQ_BACKUP_SRC: src, HQ_BACKUP_HQ: join(root, 'hq'), HQ_BACKUP_GRAPH_FILE: graph,
       HQ_BACKUP_LOCAL_MODE: '1', HQ_BACKUP_WORK: join(root, 'work'), HQ_BACKUP_STANDBY_ROOT: standby,
       HQ_FORCE_APPLY_MIRROR: force ? '1' : '0', HQ_BACKUP_MIRROR: join(root, 'mirror') } });

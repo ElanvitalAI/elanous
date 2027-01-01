@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: ENDED-BODY-FROM-A-MIRROR-GOES
+    module: src/ux-sim/sim-world/fleet/ENDED-BODY-FROM-A-MIRROR-GOES.ts

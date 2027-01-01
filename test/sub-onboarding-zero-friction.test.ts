@@ -2,6 +2,7 @@
 // from `elanous onboarding sign-in`, with no API key. Three personas run against fake vendor CLIs (shell scripts on a private PATH that
 // keep their «login» in a state file, the way the real CLIs keep theirs); the official installer is a fake script too.
 // Expectations are literals, not product constants.
+import { GLM_MODEL } from '../src/kit/resource-facts/glm-model.js';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -465,8 +466,8 @@ describe('six ways in: grok · glm · openrouter personas and «nothing found»'
   });
 
   test('answers file fields and the live list parser', async () => {
-    expect(signInAnswers({ subscription: 'openrouter', openrouter: { model: 'qwen/qwen3.8-flash' }, glm: { model: 'glm-5.3' } }))
-      .toEqual({ subscription: 'openrouter', openrouterModel: 'qwen/qwen3.8-flash', glmModel: 'glm-5.3' });
+    expect(signInAnswers({ subscription: 'openrouter', openrouter: { model: 'qwen/qwen3.8-flash' }, glm: { model: GLM_MODEL } }))
+      .toEqual({ subscription: 'openrouter', openrouterModel: 'qwen/qwen3.8-flash', glmModel: GLM_MODEL });
     expect(liveModelsFromWire({ data: [{ id: 'a/b', name: 'A B', context_length: 8192, pricing: { prompt: '0.000001', completion: '0.000002' } }, { name: 'no id' }] }))
       .toEqual([{ id: 'a/b', name: 'A B', inPerM: 1, outPerM: 2, context: 8192 }]);
     expect(searchModels(MODELS, 'claude sonnet').map((m) => m.id)).toEqual(['anthropic/claude-sonnet-5.5']);

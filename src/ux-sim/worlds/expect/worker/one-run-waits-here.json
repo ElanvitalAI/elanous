@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/ONE-RUN-WAITS-HERE": {
+      "expect": "green",
+      "reason": "an implementing body that declares waiting stays in its run: the result (or the failure) of its helper opens the next round, a run that waits for nobody is told so, a blocked run names what blocked it in its answer, and a seat with a next turn still closes on waiting",
+      "greenSince": "2026-12-30 ONE-RUN-WAITS-HERE"
+    }
+  }
+}

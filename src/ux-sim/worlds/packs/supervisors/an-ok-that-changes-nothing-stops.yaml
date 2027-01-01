@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: AN-OK-THAT-CHANGES-NOTHING-STOPS
+    module: src/ux-sim/sim-world/supervisors/an-ok-that-changes-nothing-stops.ts

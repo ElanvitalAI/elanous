@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63855-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-63855-PROOF",
+      "reason": "Repeated owner lookups must reuse the unchanged liaison map."
+    }
+  }
+}

@@ -9,6 +9,7 @@
  *   UNMEASURED(조용한 CLEAN 금지). default 형태는 unmeasured 에 기록만 한다(경고도 status 변경도 없음).
  */
 import { spawnSync } from 'node:child_process';
+import { counts, isAskedWhoCalls, isTestTool } from '../src/kit/gate-desk/product-reach.js';
 
 export interface DeadExportWarning {
   file: string;
@@ -88,11 +89,10 @@ export function exportNamesInLine(line: string): ExportNamesInLine {
   if (decl) return { measurable: [decl[1]!], recognizedUnmeasurable: false };
   return { measurable: [], recognizedUnmeasurable: false };
 }
-const SOURCE_RE = /^(?:src|scripts|apps|plugins|skills)\/.*\.(?:ts|tsx|js|mjs|cjs)$/;
-
-export function isTestPath(path: string): boolean {
-  return /(?:^|\/)(?:test|tests|__tests__)\/|\.test\.|\.spec\./.test(path);
-}
+/** Tests, scenes and their tools call nothing in the product: the rule of the nightly list of files that nothing reaches. */
+export const isTestPath = isTestTool;
+/** Skills call the product too, and the nightly list does not read them. */
+const mayCall = (path: string): boolean => (counts(path) || /^skills\/.*\.(?:ts|tsx|js|mjs|cjs)$/.test(path)) && !isTestPath(path);
 
 const EXPORT_CLAUSE_START_RE = /^export\s*\{/;
 
@@ -199,7 +199,7 @@ export function hasOperationalUse(
 ): boolean {
   const token = new RegExp(`\\b${name.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\$&')}\\b`);
   for (const [path, text] of files) {
-    if (isTestPath(path)) continue;
+    if (!mayCall(path)) continue;
     const lines = text.split('\n');
     for (let i = 0; i < lines.length; i += 1) {
       if (path === declFile && i + 1 >= declLine && i + 1 <= declEndLine) continue;
@@ -215,7 +215,7 @@ export function deadExportsInDiff(
 ): DeadExportWarning[] {
   const warnings: DeadExportWarning[] = [];
   for (const [file, diffText] of diffByFile) {
-    if (!SOURCE_RE.test(file) || isTestPath(file)) continue;
+    if (!isAskedWhoCalls(file)) continue;
     const headText = headFiles.get(file);
     for (const item of addedExportNames(diffText, file)) {
       const endLine = headText ? exportClauseEndLine(headText.split('\n'), item.line) : item.line;
@@ -232,7 +232,7 @@ export function deadExportsInDiff(
 export function unmeasuredExportsInDiff(diffByFile: ReadonlyMap<string, string>): DeadExportUnmeasured[] {
   const found: DeadExportUnmeasured[] = [];
   for (const [file, diffText] of diffByFile) {
-    if (!SOURCE_RE.test(file) || isTestPath(file)) continue;
+    if (!isAskedWhoCalls(file)) continue;
     for (const item of scanAddedExports(diffText, file).unmeasured) {
       found.push({ file, line: item.line, name: item.name, reason: item.reason });
     }
@@ -241,34 +241,36 @@ export function unmeasuredExportsInDiff(diffByFile: ReadonlyMap<string, string>)
   return found;
 }
 
-function git(args: string[], cwd: string): { ok: boolean; stdout: string } {
-  const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
-  return { ok: result.status === 0, stdout: result.stdout ?? '' };
+/** The answers of git about this repository are larger than the 1 MB that spawnSync keeps by itself: the names of its files alone are 4 MB. */
+const GIT_MAX_BYTES = 256 * 1024 * 1024;
+/** A review waits for this: a busy computer gives «not measured», never a review that hangs. */
+const GIT_MAX_MS = 60_000;
+function git(args: string[], cwd: string): { ok: boolean; status: number | null; stdout: string; why: string } {
+  const result = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: GIT_MAX_BYTES, timeout: GIT_MAX_MS, env: { ...process.env, GIT_NO_LAZY_FETCH: '1' } });
+  const why = result.error?.message ?? (result.stderr ?? '').trim().split('\n')[0]!;
+  return { ok: result.status === 0, status: result.status, stdout: result.stdout ?? '', why: `git ${args[0]}: ${why || `exit ${result.status}`}`.slice(0, 300) };
 }
 
 /**
- * HEAD 커밋의 «전체» 비시험 소스 파일을 읽는다. 호출처는 변경 파일에만 있는 게 아니므로
- * 탐색 대상은 diff 파일이 아니라 HEAD 트리 전체여야 한다(오탐 방지).
- * `git ls-tree` 로 경로를 얻고 내용은 `git cat-file --batch` 1회 spawn 으로 받는다.
- * 실패하면 undefined → 상위는 UNMEASURED.
+ * HEAD 에서 «그 이름이 나오는» 파일만 읽는다(전 트리에서 git grep 한 번 · 약 2초). 호출처는 변경 파일에만 있지 않으므로
+ * 탐색 대상은 diff 파일이 아니라 HEAD 트리 전체다. 실패하면 이유(문자열)를 돌려준다 → 상위는 UNMEASURED.
  */
-function readHeadSourceFiles(head: string, cwd: string): Map<string, string> | undefined {
-  // -z(널 구분자)로 경로를 받는다. 기본 출력은 core.quotePath 가 비ASCII 경로를
-  // "/src/\355\230\234…" 처럼 C 인용으로 감싸는데, 그대로면 SOURCE_RE 가 실패해
-  // 호출처 파일이 통째로 누락된다. -z 출력은 인용 없이 원래 경로가 온다.
-  const tree = git(['ls-tree', '-r', '-z', '--name-only', head], cwd);
-  if (!tree.ok) return undefined;
-  const paths = tree.stdout
-    .split('\0')
-    .filter(Boolean)
-    .filter((path) => SOURCE_RE.test(path) && !isTestPath(path));
+function readHeadFilesNaming(names: readonly string[], head: string, cwd: string): Map<string, string> | string {
+  if (names.length === 0) return new Map();
+  // -z: 비ASCII 경로가 인용 없이 온다. 답은 `<head>:<path>\0`. 끝 코드 1 = 없음.
+  const found = git(['grep', '-lzwF', ...names.flatMap((name) => ['-e', name]), head], cwd);
+  // A blob that this copy does not hold is told on stderr only, with the code of a full answer.
+  if (![0, 1].some((code) => found.status === code && found.why.endsWith(`: exit ${code}`))) return found.why;
+  const paths = found.stdout.split('\0').filter(Boolean).map((row) => row.slice(head.length + 1)).filter(mayCall);
   if (paths.length === 0) return new Map();
   const batch = spawnSync('git', ['cat-file', '--batch'], {
     cwd,
     input: `${paths.map((path) => `${head}:${path}`).join('\n')}\n`,
-    maxBuffer: 256 * 1024 * 1024,
+    maxBuffer: GIT_MAX_BYTES, timeout: GIT_MAX_MS,
+    env: { ...process.env, GIT_NO_LAZY_FETCH: '1' },
   });
-  if (batch.status !== 0 || !batch.stdout) return undefined;
+  const unread = `git cat-file: ${batch.error?.message ?? 'the answer cannot be read'}`;
+  if (batch.status !== 0 || !batch.stdout) return unread;
   // cat-file --batch 프로토콜: 각 객체마다 "<oid> blob <size>\n<내용>\n". size 는 바이트 단위라
   // Buffer 위에 바이트 오프셋으로 파싱한다(문자열 인덱스는 멀티바이트 내용에서 어긋난다).
   const out = Buffer.from(batch.stdout);
@@ -276,14 +278,14 @@ function readHeadSourceFiles(head: string, cwd: string): Map<string, string> | u
   let offset = 0;
   for (const path of paths) {
     const headerEnd = out.indexOf(10, offset);
-    if (headerEnd < 0) return undefined;
+    if (headerEnd < 0) return unread;
     const header = out.subarray(offset, headerEnd).toString('utf8');
     // OID 길이는 객체 형식에 따라 다르다: sha1 40자리, sha256 64자리. 둘 다 받는다.
     const blob = /^([0-9a-f]{40,64}) blob (\d+)$/.exec(header);
-    if (!blob) return undefined;
+    if (!blob) return unread;
     const size = Number(blob[2]);
     const start = headerEnd + 1;
-    if (start + size > out.length) return undefined;
+    if (start + size > out.length) return unread;
     files.set(path, out.subarray(start, start + size).toString('utf8'));
     offset = start + size + 1;
   }
@@ -293,18 +295,20 @@ function readHeadSourceFiles(head: string, cwd: string): Map<string, string> | u
 export function reportForRange(base: string, head: string, cwd = process.cwd()): DeadExportReport {
   // ⭐ 출처 키(#38412 r5): 모든 반환 경로에 base·head 를 심는다 — 읽는 쪽의 낡은 리포트 대조 키.
   const keyed = (report: DeadExportReport): DeadExportReport => ({ ...report, base, head });
-  // -z 로 받는다(ls-tree 와 같은 이유: core.quotePath 가 비ASCII 경로를 인용해 SOURCE_RE 를 깨뜨린다).
-  const names = git(['diff', '--name-only', '-z', '--diff-filter=AM', base, head], cwd);
-  if (!names.ok) return keyed({ status: 'UNMEASURED', warnings: [], unmeasured: [], reason: 'git diff --name-only failed' });
+  // `...` = what the pull request itself changed: the review names the tip of main as its base.
+  // -z 로 받는다(core.quotePath 가 비ASCII 경로를 인용해 규칙이 못 알아본다).
+  const names = git(['diff', '--name-only', '-z', '--diff-filter=AM', `${base}...${head}`], cwd);
+  if (!names.ok) return keyed({ status: 'UNMEASURED', warnings: [], unmeasured: [], reason: names.why });
   const diffByFile = new Map<string, string>();
   for (const file of names.stdout.split('\0').filter(Boolean)) {
-    if (!SOURCE_RE.test(file) || isTestPath(file)) continue;
-    const diff = git(['diff', '--unified=0', base, head, '--', file], cwd);
-    if (!diff.ok) return keyed({ status: 'UNMEASURED', warnings: [], unmeasured: [], reason: `git failed for ${file}` });
+    if (!isAskedWhoCalls(file)) continue;
+    const diff = git(['diff', '--unified=0', `${base}...${head}`, '--', file], cwd);
+    if (!diff.ok) return keyed({ status: 'UNMEASURED', warnings: [], unmeasured: [], reason: `${file}: ${diff.why}` });
     diffByFile.set(file, diff.stdout);
   }
-  const headFiles = readHeadSourceFiles(head, cwd);
-  if (!headFiles) return keyed({ status: 'UNMEASURED', warnings: [], unmeasured: [], reason: 'git failed for HEAD source tree' });
+  const added = [...new Set([...diffByFile].flatMap(([file, diff]) => addedExportNames(diff, file).map((item) => item.name)))];
+  const headFiles = readHeadFilesNaming(added, head, cwd);
+  if (typeof headFiles === 'string') return keyed({ status: 'UNMEASURED', warnings: [], unmeasured: [], reason: headFiles });
   const warnings = deadExportsInDiff(diffByFile, headFiles);
   const unmeasured = unmeasuredExportsInDiff(diffByFile);
   // 무명 star 재수출(`export * from '…'`)은 측정 불가 — 경고는 없어도 조용한 CLEAN 을 막는다.
@@ -331,6 +335,7 @@ if (import.meta.main) {
   }
   const report = reportForRange(base, head);
   if (pr) report.pr = pr;
+  if (report.reason) process.stderr.write(`DEAD_EXPORT_WARN NOT MEASURED: ${report.reason}\n`);
   process.stdout.write(`${JSON.stringify(report)}\n`);
   process.exit(0);
 }

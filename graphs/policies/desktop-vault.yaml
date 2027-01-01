@@ -22,7 +22,7 @@ sync_watch_event_ms: 250
 sync_argument_pattern: '^[A-Za-z0-9_][A-Za-z0-9_.:/@+-]*$'
 sync_time_pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$'
 metadata_commands: [list, sync, choose, history, restore]
-vault_operations: [list, test, remove, save, export, preview, import, backup, keepBackup, clearPending, sync, choose, history, restore]
+vault_operations: [list, test, remove, save, export, preview, import, backup, keepBackup, clearPending, sync, choose, history, restore, checkSitePasswords]
 sync_states: [synced, closed, off, signed-out, offline, server-behind, paused, blocked, update]
 sync_whys: [both-changed, deleted-there, deleted-here, gone-here, not-on-server]
 sync_hows: [sent, received, removed, returned]
@@ -31,6 +31,7 @@ sync_fields:
   optional: [reason]
   ask: [name, why, choices]
   choice: [id, here, deleted, computer, at, last4]
+  choice_optional: [account]   # the account name of a website sign-in on that side; shown in the question, never written to a log
   computer: [id, name]
   changed: [name, how]
   refused: [name, reason]

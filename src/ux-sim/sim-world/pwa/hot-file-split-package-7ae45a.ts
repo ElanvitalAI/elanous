@@ -25,9 +25,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       renderToStaticMarkup(element: unknown): string;
     };
     // Keep the PWA's JSX and React types in its own TypeScript project.
-    const vaultMarkdownModule = '../../../../apps/pwa/src/components/vault/VaultMarkdown.tsx';
-    const { VaultMarkdown } = await import(vaultMarkdownModule) as { VaultMarkdown: unknown };
-    const render = (markdown: string) => renderToStaticMarkup(createElement(VaultMarkdown, { markdown }));
+    const markdownModule = '../../../../apps/pwa/src/components/markdown/MarkdownView.tsx';
+    const { MarkdownView } = await import(markdownModule) as { MarkdownView: unknown };
+    const render = (markdown: string) => renderToStaticMarkup(createElement(MarkdownView, { markdown }));
 
     const html = render('> [!note] Plan\n> Review the draft.\n\nSee [[Other note]].');
     if (!html.includes('callout-title note') || !html.includes('Review the draft.') ||

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-VERSIONS-KEPT": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real route retains and restores earlier saves, keeps the newest version of each day when thinning, and stores repeated embedded pictures by content."
+    }
+  }
+}

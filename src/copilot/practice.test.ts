@@ -1,4 +1,4 @@
-// KD-PRACTICE-SIMPLE-TRACKS — the Practice policy loads, uses only shell-free checks (Windows), and seeding never overwrites.
+// demo-PRACTICE-SIMPLE-TRACKS — the Practice policy loads, uses only shell-free checks (Windows), and seeding never overwrites.
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

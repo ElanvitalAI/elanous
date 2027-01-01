@@ -71,7 +71,7 @@ export function TailscaleSecurityBanner({ statusOverride }: Props = {}): React.R
       aria-live="polite"
       data-testid="webterm-voice-banner"
       data-reason={status.reason}
-      className="flex items-start gap-2 border-b border-amber-300 bg-amber-50 px-3 py-2 text-[12px] text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100"
+      className="flex items-start gap-2 border-b border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100"
     >
       <AlertTriangle className="mt-[1px] h-3.5 w-3.5 shrink-0" aria-hidden="true" />
       <div className="flex-1">

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-05042DC714286947B6AE-21290-PROOF": {
+      "expect": "green",
+      "greenSince": "0.4.34",
+      "reason": "Box finds programs and files by name, refuses hidden/key paths, opens locally or offers on phone, and keeps other rows on search timeout."
+    }
+  }
+}

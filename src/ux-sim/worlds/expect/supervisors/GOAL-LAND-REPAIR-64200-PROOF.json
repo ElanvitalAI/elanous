@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64200-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-64200-PROOF",
+      "reason": "Open case checkpoints and missing-proof checkpoints survive until their independent holds are released."
+    }
+  }
+}

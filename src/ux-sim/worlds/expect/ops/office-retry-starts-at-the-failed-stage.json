@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OFFICE-RETRY-STARTS-AT-THE-FAILED-STAGE": {
+      "expect": "green",
+      "reason": "The shipped entry resumes a later failure, probes an unknown outcome, and preserves a finished receipt.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

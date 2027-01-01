@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: CAPSULE-TOOLS-ARE-THE-WRITTEN-ONES
+    module: src/ux-sim/sim-world/enterprise/CAPSULE-TOOLS-ARE-THE-WRITTEN-ONES.ts

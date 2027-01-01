@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PLAYBOOK-RECIPE-ASK-A-BOT-AND-DRAW-REST-C2": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Opening a style shows its name, colours (swatch + board palette) and visual sample frames, and the back action returns to the originating context (project-scoped Design home, active space, room callback, missing-board fallback, and default /design), while keeping PLAYBOOK-RECIPE-ASK-A-BOT-AND-DRAW pinned."
+    }
+  }
+}

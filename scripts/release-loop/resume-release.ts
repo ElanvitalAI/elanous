@@ -31,7 +31,7 @@ import { publicWaiverReason } from './known-issues-node.js';
 import { reserveReleaseResumeAttempt } from './resume-cap.js';
 import { cutReleaseBranch } from './cut-branch.js';
 import { runCutGateImagePrebuild, prebuildFailureLine } from './gate-image-pin.js';
-import { releaseLoopConfig } from './unattended-release.js';
+import { releaseLoopConfig } from '../../src/release-loop/release-settings.js';
 import { trafficOptionsFromConfig } from './traffic-transition.js';
 import { createMacrophageRuntime } from '../../src/release-loop/macrophage-heal-node.js';
 import { createMacrophageSafeCleanup } from '../../src/release-loop/macrophage-safe-cleanup.js';

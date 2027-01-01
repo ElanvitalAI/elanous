@@ -212,12 +212,12 @@ describe('CANVAS-WF-TO-V2 · E1 — a v1 graph opens read-only with a «convert�
   test('the editor draws the hint and no editing palette for v1; v2 shows the entry rail and no trigger card', () => {
     const v1Markup = renderToStaticMarkup(createElement(WorkflowGraph, { yaml: v1, editable: true, onChangeYaml: () => { throw new Error('v1 must not be rewritten'); } }));
     expect(v1Markup).toContain(V1_CONVERT_HINT);
-    expect(v1Markup).not.toContain('+ bash');
+    expect(v1Markup).not.toContain('+ Run a command');
     const v2Markup = renderToStaticMarkup(createElement(WorkflowGraph, { yaml: synthetic(0), editable: true, onChangeLayout: () => {} }));
     expect(v2Markup).toContain('Entry triggers');
     expect(v2Markup).toContain('*/15 * * * *');
     expect(v2Markup).not.toContain(V1_CONVERT_HINT);
-    expect(v2Markup).not.toContain('+ bash'); // structure edits stay in YAML; the canvas moves nodes only
+    expect(v2Markup).not.toContain('+ Run a command'); // structure edits stay in YAML; the canvas moves nodes only
   });
 });
 

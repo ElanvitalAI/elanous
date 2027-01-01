@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/APPS-LOG-FIX-THIS-REST-C2": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The repair that follows ends as a new version in preview and the live version stays"
+    }
+  }
+}

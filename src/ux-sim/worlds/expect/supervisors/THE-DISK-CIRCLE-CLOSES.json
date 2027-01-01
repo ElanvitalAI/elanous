@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/THE-DISK-CIRCLE-CLOSES": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "A server under its disk line cleans itself and is above it again, and nobody is told. One that cannot be cleaned is asked about once, an acknowledgement ends nothing, and one person hears of it once."
+    }
+  }
+}

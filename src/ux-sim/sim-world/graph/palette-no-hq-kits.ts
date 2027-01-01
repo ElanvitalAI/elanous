@@ -54,7 +54,7 @@ export async function runPaletteNoHqKitsScene(
   const kindsOf = async (graph: 'harness' | 'workflow') =>
     ((await handleGraphKindsGet(authed(`/v1/graph/kinds?graph=${graph}`), opts, root).json()) as { kinds: KindRow[] }).kinds;
   const kinds = [...await kindsOf('workflow'), ...await kindsOf('harness')];
-  const cardsRes = handleDesktopElanCards(authed('/v1/desktop/elan-cards'), { authorize: () => true, stateRoot: root, agentsDir: AGENTS_DIR });
+  const cardsRes = handleDesktopElanCards(authed('/v1/desktop/elan-cards?view=catalog'), { authorize: () => true, ownerProof: () => false, federation: false, stateRoot: root, agentsDir: AGENTS_DIR });
   const cards = ((await cardsRes.json()) as { cards: CardRow[] }).cards.filter((card) => typeof card.canvas === 'string');
 
   const normal = { advanced: false };

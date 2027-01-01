@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-D1C61677E3F58E97B4DA-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-D1C61677E3F58E97B4DA-REST-REMAINING",
+      "reason": "The real webhook entry rejects retired plugin graph requests and legacy declarations while retaining authenticated direct routes."
+    }
+  }
+}

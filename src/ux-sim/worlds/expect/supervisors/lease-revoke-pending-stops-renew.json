@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LEASE-REVOKE-PENDING-STOPS-RENEW": {
+      "expect": "green",
+      "reason": "Pending revocation blocks renewal and guardian records the overdue host",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

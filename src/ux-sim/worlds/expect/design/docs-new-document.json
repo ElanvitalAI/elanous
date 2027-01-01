@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-NEW-DOCUMENT": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The route creates documents in a new project without overwriting existing files."
+    }
+  }
+}

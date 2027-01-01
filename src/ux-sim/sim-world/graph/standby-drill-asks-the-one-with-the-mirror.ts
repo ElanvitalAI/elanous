@@ -1,5 +1,7 @@
 // STANDBY-DRILL-ASKS-THE-ONE-WITH-THE-MIRROR — The standby drill and the readiness check ask the standby that really holds the mirror
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadHqReadinessPolicy } from '../../../hq/standby-policy.js';
 import { liveDrillIo, liveReadinessIo, readHqReady } from '../../../hq/standby-readiness-live.js';
@@ -18,7 +20,7 @@ const FED_TWO_STANDBYS = [
 const REMOTE_GREEN = 'agy✓ claude✓ codex✓|✓|promote --partial';
 
 const makeSimOut = (peer: string): string => [
-  'universe=/tmp/hqsim-Ab12',
+  `universe=${join(tmpdir(), 'hqsim-Ab12')}`,
   `lease holder ${peer}`,
   '3 msg post+readback rc=0 found=1',
   '4 checklist status 0.4.30 items=2 green=2',
@@ -166,8 +168,12 @@ const secondScenarios: readonly SimWorldScenario[] = [{
     const now = new Date('2026-12-26T12:00:00Z');
     let mode: 'unreachable' | 'missing' | 'none' | 'first-online' = 'unreachable';
     const remote = (host: string, script: string, _options: { input?: string; timeoutMs: number }) => {
-      if (host === 'first' && mode !== 'first-online') return mode === 'missing' ? { status: 1, stdout: '' } : { status: 255, stdout: '' };
-      if (mode === 'none') return { status: 1, stdout: '' };
+      if (host === 'first' && mode !== 'first-online') return mode === 'missing' ? { status: 0, stdout: '__NO_MIRROR__' } : { status: 255, stdout: '' };
+      if (mode === 'none') return { status: 0, stdout: '__NO_MIRROR__' };
+      if (script.includes('KEEP=1 bash -s') || script.includes('.backup') || script.includes('hq lease release')) {
+        const result = spawnSync('ssh', [host, script], { input: _options.input, encoding: 'utf8', timeout: _options.timeoutMs });
+        return { status: result.status, stdout: result.stdout ?? '' };
+      }
       return { status: 0, stdout: script.includes('.mirror-applied') ? '1798286400 applied\n' : 'agy✓ claude✓ codex✓|✓|promote --partial\n' };
     };
     const paths = { stateRoot: root, ledgerDir: root, simScript: join(root, 'sim.sh') };
@@ -226,52 +232,52 @@ const secondScenarios: readonly SimWorldScenario[] = [{
     };
     const afterTimeout = liveDrillIo({ ...paths, stateRoot: join(root, 'timeout') }, policy, { peerSources, ssh: throwingRemote, now });
     if (afterTimeout.peer !== 'second' || afterTimeout.selectionDetail !== 'first=unreachable,second=mirror-applied') return simWorldFailure('C1-timeout', String(afterTimeout.selectionDetail));
-    // Two real processes observe different usable candidates concurrently in a fresh universe.
-    const raceRoot = join(root, 'race');
-    mkdirSync(raceRoot, { recursive: true });
-    const liveUrl = pathToFileURL(join(import.meta.dir, '../../../hq/standby-readiness-live.ts')).href;
-    const coreUrl = pathToFileURL(join(import.meta.dir, '../../../hq/standby-readiness.ts')).href;
-    const policyUrl = pathToFileURL(join(import.meta.dir, '../../../hq/standby-policy.ts')).href;
-    const worker = `
-      import { existsSync, writeFileSync } from 'node:fs';
-      import { join } from 'node:path';
-            import { liveDrillIo, liveReadinessIo } from ${JSON.stringify(liveUrl)};
-      import { runDrill, runReadinessTick } from ${JSON.stringify(coreUrl)};
-      import { loadHqReadinessPolicy } from ${JSON.stringify(policyUrl)};
-      const [root, peer] = process.argv.slice(1);
-      const now = new Date('2026-12-26T12:00:00Z');
-      const paths = { stateRoot: root, ledgerDir: root, simScript: join(root, 'no-script') };
-      const remote = () => {
-        writeFileSync(join(root, peer), 'ready');
-        const end = Date.now() + 5000;
-        while (!existsSync(join(root, peer === 'first' ? 'second' : 'first-done'))) {
-          if (Date.now() > end) throw Error('barrier timeout');
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
-        }
-        return { status: 0, stdout: '1798286400 applied' };
-      };
-      const policy = loadHqReadinessPolicy();
-      if (peer === 'first') {
-        const io = liveReadinessIo(paths, policy, now, { peer, ssh: remote });
-        const safe = { ...io, mail: () => {}, raiseIncident: () => 'none', resolveIncident: () => 'none' };
-        console.log(JSON.stringify({peer: io.peer, line: runReadinessTick(safe, policy, now).readiness.line}));
-        writeFileSync(join(root, 'first-done'), 'done');
-      } else {
-        const io = liveDrillIo(paths, policy, { peer, ssh: remote, now });
-        console.log(JSON.stringify({peer: io.peer, line: runDrill({ ...io, mail: () => {} }, now).row}));
-      }`;
-    const children = ['first', 'second'].map(peer => Bun.spawn([process.execPath, '-e', worker, raceRoot, peer], { stdout: 'pipe', stderr: 'pipe' }));
-    const results = await Promise.all(children.map(async child => ({ code: await child.exited, out: await new Response(child.stdout).text(), err: await new Response(child.stderr).text() })));
-    if (results.some(r => r.code !== 0)) return simWorldFailure('C3-race-process', JSON.stringify(results));
-    const racingReady = JSON.parse(results[0]!.out) as { peer: string; line: string };
-    const racingDrill = JSON.parse(results[1]!.out) as { peer: string; line: string };
-    if (!['first', 'second'].includes(racingReady.peer) || racingReady.peer !== racingDrill.peer ||
-        !racingReady.line.includes(`대기 본부 ${racingReady.peer}:`) || !racingDrill.line.includes(`standby=${racingReady.peer}`)) {
-      return simWorldFailure('C3-race', JSON.stringify(results));
-    }
-    ctx.recorder.event('standby-mirror', { seed: ctx.seed, selected: io.peer, failed: failed.row });
-    return { ok: true };
-  },
+      // Two real processes observe different usable candidates concurrently in a fresh universe.
+      const raceRoot = join(root, 'race');
+      mkdirSync(raceRoot, { recursive: true });
+      const liveUrl = pathToFileURL(join(import.meta.dir, '../../../hq/standby-readiness-live.ts')).href;
+      const coreUrl = pathToFileURL(join(import.meta.dir, '../../../hq/standby-readiness.ts')).href;
+      const policyUrl = pathToFileURL(join(import.meta.dir, '../../../hq/standby-policy.ts')).href;
+      const worker = `
+        import { existsSync, writeFileSync } from 'node:fs';
+        import { join } from 'node:path';
+        import { liveDrillIo, liveReadinessIo } from ${JSON.stringify(liveUrl)};
+        import { runDrill, runReadinessTick } from ${JSON.stringify(coreUrl)};
+        import { loadHqReadinessPolicy } from ${JSON.stringify(policyUrl)};
+        const [root, peer] = process.argv.slice(1);
+        const now = new Date('2026-12-26T12:00:00Z');
+        const paths = { stateRoot: root, ledgerDir: root, simScript: join(root, 'no-script') };
+        const remote = () => {
+          writeFileSync(join(root, peer), 'ready');
+          const end = Date.now() + 5000;
+          while (!existsSync(join(root, peer === 'first' ? 'second' : 'first-done'))) {
+            if (Date.now() > end) throw Error('barrier timeout');
+            Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+          }
+          return { status: 0, stdout: '1798286400 applied' };
+        };
+        const policy = loadHqReadinessPolicy();
+        if (peer === 'first') {
+          const io = liveReadinessIo(paths, policy, now, { peer, ssh: remote });
+          const safe = { ...io, mail: () => {}, raiseIncident: () => 'none', resolveIncident: () => 'none' };
+          console.log(JSON.stringify({peer: io.peer, line: runReadinessTick(safe, policy, now).readiness.line}));
+          writeFileSync(join(root, 'first-done'), 'done');
+        } else {
+          const io = liveDrillIo(paths, policy, { peer, ssh: remote, now });
+          console.log(JSON.stringify({peer: io.peer, line: runDrill({ ...io, mail: () => {} }, now).row}));
+        }`;
+      const children = ['first', 'second'].map(peer => Bun.spawn([process.execPath, '-e', worker, raceRoot, peer], { stdout: 'pipe', stderr: 'pipe' }));
+      const results = await Promise.all(children.map(async child => ({ code: await child.exited, out: await new Response(child.stdout).text(), err: await new Response(child.stderr).text() })));
+      if (results.some(r => r.code !== 0)) return simWorldFailure('C3-race-process', JSON.stringify(results));
+      const racingReady = JSON.parse(results[0]!.out) as { peer: string; line: string };
+      const racingDrill = JSON.parse(results[1]!.out) as { peer: string; line: string };
+      if (!['first', 'second'].includes(racingReady.peer) || racingReady.peer !== racingDrill.peer ||
+          !racingReady.line.includes(`대기 본부 ${racingReady.peer}:`) || !racingDrill.line.includes(`standby=${racingReady.peer}`)) {
+        return simWorldFailure('C3-race', JSON.stringify(results));
+      }
+      ctx.recorder.event('standby-mirror', { seed: ctx.seed, selected: io.peer, failed: failed.row });
+      return { ok: true };
+    },
 }];
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{

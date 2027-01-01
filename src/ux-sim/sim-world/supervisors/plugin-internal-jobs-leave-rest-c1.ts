@@ -5,6 +5,7 @@ import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { parseHTML } from 'linkedom';
+import { spawnElanousSync } from '../../../instance/spawn-elanous.js';
 import { generateIndexKeyPair, signIndex } from '../../../market/signed-index.js';
 import { handlePluginsGet, handlePluginsIndexGet } from '../../../nexus/api/plugins-market.js';
 import { listInstalledPlugins } from '../../../plugins/install/plugin-install.js';
@@ -21,6 +22,29 @@ const { createNexusClient } = requirePwa(pwaFile('nexus/client.ts'));
 const { StudioMarketView } = requirePwa(pwaFile('app/space/market/studio-market-view.tsx'));
 const { MarketBrowseView } = requirePwa(pwaFile('app/space/market/MarketBrowseView.tsx'));
 const { DaemonContext } = requirePwa(pwaFile('components/providers/DaemonProvider.tsx'));
+
+const INTERNAL_JOBS = ['plugin-gap', 'market-chain-steward', 'weekly-rnd-rollup'] as const;
+
+function productPluginList(root: string): { status: number | null; error?: string; names?: string[]; stderr?: string } {
+  const result = spawnElanousSync(['plugin', 'list', '--json'], {
+    cwd: repo,
+    stateDir: root,
+    encoding: 'utf8',
+    timeout: 60_000,
+    env: { ...process.env, ELANOUS_CONFIG_DIR: root },
+  });
+  if (result.error || result.status !== 0 || String(result.stderr ?? '').trim()) {
+    return { status: result.status, error: result.error?.message ?? 'non-zero exit', stderr: String(result.stderr ?? '') };
+  }
+  try {
+    const rows = JSON.parse(String(result.stdout)) as Array<{ name?: unknown }>;
+    if (!Array.isArray(rows) || rows.some(row => !row || typeof row.name !== 'string')) return { status: result.status, error: 'invalid plugin list JSON' };
+    return { status: result.status, names: rows.map(row => row.name as string), stderr: String(result.stderr ?? '') };
+  } catch {
+    return { status: result.status, error: 'invalid plugin list JSON', stderr: String(result.stderr ?? '') };
+  }
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'PLUGIN-INTERNAL-JOBS-LEAVE-REST-C1',
   title: 'Previously identified internal job behavior remains available',
@@ -33,6 +57,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ id: name, name, version: '1.0.0', main: './plugin.ts', capabilities: [], contributes: {} }));
     }
+    // The old installation includes the product's registration ledger as well as package folders.
+    writeFileSync(join(legacyRoot, 'plugins', 'installed.json'), JSON.stringify(names.map(name => ({ market: 'legacy-market', name, version: '1.0.0' }))));
     const marketDir = join(legacyRoot, 'markets', 'legacy-market');
     mkdirSync(marketDir, { recursive: true });
     writeFileSync(join(marketDir, 'marketplace.json'), JSON.stringify({ name: 'legacy-market', interface: { displayName: 'Legacy' }, sequence: 1, plugins: names.map(name => ({ name, version: '1.0.0', source: { source: 'local' }, artifact: { key: 'fixture.tgz', bytes: 1, sha256: 'a'.repeat(64) }, 'ai.elanous': { capabilities: [], connectors: [], pricing: { model: 'free' } } })) }));
@@ -44,6 +70,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const auth = { bearerToken: 'fixture-token', noAuth: false };
     const inventory = listInstalledPlugins(legacyRoot);
     if (inventory.length !== names.length) return simWorldFailure('legacy inventory missing', JSON.stringify(inventory));
+    // The product's own CLI entry is the job-list door. It must hide only the three internal jobs,
+    // while leaving the old installation and its ordinary plugin intact.
+    const productList = productPluginList(legacyRoot);
+    if (productList.status !== 0 || JSON.stringify(productList.names) !== JSON.stringify(['ordinary-plugin']))
+      return simWorldFailure('product plugin list incorrect', JSON.stringify(productList));
     const response = handlePluginsGet(request('/v1/plugins'), auth, legacyRoot);
     const visible = await response.json() as Array<{ name: string }>;
     const index = handlePluginsIndexGet(request('/v1/plugins/index'), auth, legacyRoot, configPath);
@@ -129,7 +160,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (listInstalledPlugins(cleanRoot).some(item => names.slice(0, -1).includes(item.name)) ||
       listInstalledPlugins(join(ctx.universeRoot, 'weekly-rnd')).some(item => names.slice(0, -1).includes(item.name)))
       return simWorldFailure('old job installed during run', 'The bundled jobs must run without an old installation');
-    ctx.recorder.event('internal-jobs', { pluginGap: result.terminal, proposals: steward.proposals.length, freezes: steward.freezes.length });
+    if (listInstalledPlugins(legacyRoot).map(item => item.name).sort().join(',') !== [...INTERNAL_JOBS, 'ordinary-plugin'].sort().join(','))
+      return simWorldFailure('product job run changed legacy inventory', 'Internal jobs must remain installed after the product entry and all three job paths run');
+    ctx.recorder.event('internal-jobs', { productEntry: 'plugin list', productList: productList.names, pluginGap: result.terminal, proposals: steward.proposals.length, freezes: steward.freezes.length });
     return { ok: true };
   },
 }];

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-REFUSED-LIGHT-BODY-GETS-THE-HEAVY-ONE": {
+      "expect": "green",
+      "reason": "A-REFUSED-LIGHT-BODY-GETS-THE-HEAVY-ONE: the captain answers «workspace-requires-child-harness» with a child harness on the same piece, from its start and with the reason; refused twice, the piece rests.",
+      "greenSince": "2026-12-31T09:20:00.000Z"
+    }
+  }
+}

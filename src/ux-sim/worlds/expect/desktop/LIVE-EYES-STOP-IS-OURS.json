@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-STOP-IS-OURS": {
+      "expect": "green",
+      "reason": "The page cuts its own voice and drops waiting work while asking the hand to stop.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

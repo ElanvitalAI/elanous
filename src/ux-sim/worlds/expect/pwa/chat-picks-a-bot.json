@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/CHAT-PICKS-A-BOT": {
+      "expect": "green",
+      "greenSince": "CHAT-PICKS-A-BOT",
+      "reason": "The picked bot answers as itself, a bot change loads only the new notes from the next turn, «기억 없이» touches no note, and an uncalled bot shows the reason and «엘라누스에게 묻기»."
+    }
+  }
+}

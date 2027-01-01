@@ -47,21 +47,29 @@ describe('leader-independent universe selection', () => {
   });
 
   test('actual tree CLI uses operating house by default and isolates only with --test', () => {
-    const temp = realpathSync(mkdtempSync(join(tmpdir(), 'elanous-where-')));
+    // The preload's TMPDIR can be inside the tree's own scratch exception; use an
+    // independent system temp directory to exercise the installed-house guard.
+    const temp = realpathSync(mkdtempSync(join(process.platform === 'win32' ? tmpdir() : '/tmp', 'elanous-where-')));
     try {
       mkdirSync(join(temp, '.git'));
       const home = join(temp, 'home');
       mkdirSync(join(home, '.elanous'), { recursive: true });
       const sentinel = join(home, '.elanous', 'sentinel');
       writeFileSync(sentinel, 'operating-house-unchanged');
+      // Reuse the existing CLI passage and its 90-second subprocess budget for both cases.
+      const runWhere = (testFlag: boolean, env: NodeJS.ProcessEnv) => spawnSync('bun', [join(process.cwd(), 'bin/elanous.mjs'), ...(testFlag ? ['--test'] : []), 'where', '--json'], {
+        cwd: temp, encoding: 'utf8', timeout: 90_000, // 출처: #26785 existing CLI subprocess budget, reused.
+        env,
+      });
+      // A marked test process must never boot against its default operating house.
+      const refused = runWhere(false, { ...process.env, HOME: home, NODE_ENV: 'test', ELANOUS_TEST_RUNNER: '1', ELANOUS_TEST_HOME: '', ELANOUS_STATE_DIR: '', ELANOUS_CONFIG_DIR: '', ELANOUS_TEST_STATE_DIR: '' });
+      expect(refused.status).not.toBe(0);
+      expect(refused.stderr).toContain('[test-guard] refused: a separate test settings folder is required');
       for (const leader of [true, false]) {
         if (leader) writeFileSync(join(home, '.elanous', 'leader.json'), JSON.stringify({ tree: temp }));
         else rmSync(join(home, '.elanous', 'leader.json'), { force: true });
         for (const testFlag of [false, true]) {
-          const run = spawnSync('bun', [join(process.cwd(), 'bin/elanous.mjs'), ...(testFlag ? ['--test'] : []), 'where', '--json'], {
-            cwd: temp, encoding: 'utf8', timeout: 90_000,
-            env: { ...process.env, HOME: home, BUN_INSTALL_CACHE_DIR: join(homedir(), '.bun', 'install', 'cache'), ELANOUS_STATE_DIR: '', ELANOUS_CONFIG_DIR: '', ELANOUS_TEST_STATE_DIR: '' },
-          });
+          const run = runWhere(testFlag, { ...process.env, HOME: home, NODE_ENV: '', ELANOUS_TEST_HOME: '', BUN_INSTALL_CACHE_DIR: join(homedir(), '.bun', 'install', 'cache'), ELANOUS_STATE_DIR: '', ELANOUS_CONFIG_DIR: '', ELANOUS_TEST_STATE_DIR: '' });
           expect(run.status, run.stderr).toBe(0);
           const output = JSON.parse(run.stdout.slice(run.stdout.indexOf('{'))) as Record<string, unknown>;
           expect(output.kind).toBe(testFlag ? 'test' : 'prod');

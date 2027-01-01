@@ -1,8 +1,9 @@
 import { codexMissionModel } from './mission-model.js';
 import { contractDocumentBlock } from '../kit/goal-contract/index.js';
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { writeSyntheticMissionLease } from '../ux-sim/sim-world/worker/mission-env-lease.js';
 import { createFakeFetchDevice } from '../ux-sim/fake-fetch.js';
+import { simCli } from '../ux-sim/in-process-cli.js';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -23,6 +24,23 @@ const missionContract = contractDocumentBlock({
   universe: [{ id: 'U1', universe: 'test', event: 'Launch a test mission', proof: { kind: 'sim', ref: 'supervisors/GOAL-CONTRACT-DOOR', status: 'exists' } }],
 });
 
+// The worker now asks HQ before starting any body. Fake that external service for these worker tests,
+// including the CLI subprocess, while keeping the worker and its REST client real.
+let fakeClaimServer: ReturnType<typeof Bun.serve>;
+const previousClaimUrl = process.env.ELANOUS_BRAIN_RELAY_URL;
+const previousClaimToken = process.env.ELANOUS_BRAIN_RELAY_TOKEN;
+beforeAll(() => {
+  fakeClaimServer = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => Response.json({ ok: true }) });
+  process.env.ELANOUS_BRAIN_RELAY_URL = `http://127.0.0.1:${fakeClaimServer.port}`;
+  process.env.ELANOUS_BRAIN_RELAY_TOKEN = 'synthetic-mission-claim-token';
+});
+afterAll(() => {
+  fakeClaimServer?.stop(true);
+  if (previousClaimUrl === undefined) delete process.env.ELANOUS_BRAIN_RELAY_URL; else process.env.ELANOUS_BRAIN_RELAY_URL = previousClaimUrl;
+  if (previousClaimToken === undefined) delete process.env.ELANOUS_BRAIN_RELAY_TOKEN; else process.env.ELANOUS_BRAIN_RELAY_TOKEN = previousClaimToken;
+});
+
+const spawnMissionProcess = (script: string, options: { cwd: string; env: NodeJS.ProcessEnv; stdio: ['ignore', 'pipe', 'pipe'] }) => spawn(process.execPath, ['-e', script], options);
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 const makeRoot = (): string => {
@@ -30,6 +48,73 @@ const makeRoot = (): string => {
   roots.push(root);
   return root;
 };
+
+test('ordinary local worker completes without an HQ URL or token', async () => {
+  const root = makeRoot(), store = createMissionOutStore(root);
+  const record = store.create({ agent: 'claude', prompt: 'Answer the question', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md'), deliverable: 'document' });
+  let starts = 0;
+  await runMissionOutWorker(root, record.missionId, async mission => {
+    starts++;
+    writeFileSync(mission.outputPath, 'local answer');
+    return { code: 0 };
+  }, { relay: { relay: { url: () => undefined, token: () => undefined } } });
+  expect(starts).toBe(1);
+  expect(store.read(record.missionId)).toMatchObject({ status: 'completed', result: 'local answer' });
+  expect(store.replies(record.missionId).filter(event => event.done)).toHaveLength(1);
+});
+
+test('local worker completes in an isolated process with no relay settings', async () => {
+  const root = makeRoot(), store = createMissionOutStore(root);
+  const record = store.create({ agent: 'claude', prompt: 'Answer the question', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md'), deliverable: 'document' });
+  const script = `
+    import { runMissionOutWorker } from ${JSON.stringify(join(import.meta.dir, 'mission-out.ts'))};
+    import { writeFileSync } from 'node:fs';
+    await runMissionOutWorker(${JSON.stringify(root)}, ${JSON.stringify(record.missionId)}, async mission => {
+      writeFileSync(mission.outputPath, 'isolated answer');
+      return { code: 0 };
+    });
+  `;
+  const child = spawnMissionProcess(script, {
+    cwd: root, env: { HOME: root, PATH: process.env.PATH ?? '', ELANOUS_STATE_DIR: join(root, 'state') },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  child.stdout.resume();
+  child.stderr.resume();
+  const exitCode = await new Promise<number | null>((resolveClose, reject) => {
+    child.once('error', reject);
+    child.once('close', resolveClose);
+  });
+  expect(exitCode).toBe(0);
+  expect(store.read(record.missionId)).toMatchObject({ status: 'completed', result: 'isolated answer' });
+  expect(store.replies(record.missionId).filter(event => event.done)).toHaveLength(1);
+});
+
+test('only an HQ that names another living worker stops a mission; one that cannot answer does not', async () => {
+  const taken = () => Response.json({ error: { code: 'mission-claim-conflict', status: 409 } }, { status: 409 });
+  const cases: [name: string, url: string | undefined, token: string | undefined, answer: () => Response, starts: boolean][] = [
+    ['another worker has it', 'http://hq.invalid', 'synthetic', taken, false],
+    ['another 409', 'http://hq.invalid', 'synthetic', () => new Response('', { status: 409 }), true],
+    ...[400, 401, 404, 503].map(status => [`HTTP ${status}`, 'http://hq.invalid', 'synthetic', () => new Response('{}', { status }), true] as [string, string, string, () => Response, boolean]),
+    ['an answer without a word', 'http://hq.invalid', 'synthetic', () => new Response('', { status: 200 }), true],
+    ['no network', 'http://hq.invalid', 'synthetic', () => { throw new Error('network down'); }, true],
+    ['no lease', 'http://hq.invalid', undefined, taken, true],
+    ['no address', undefined, 'synthetic', taken, true],
+  ];
+  for (const [name, url, token, answer, starts] of cases) {
+    const place = makeRoot(), store = createMissionOutStore(place);
+    // An empty repository on a branch: the smallest thing that git reads as one.
+    for (const dir of ['objects', 'refs']) mkdirSync(join(place, '.git', dir), { recursive: true });
+    writeFileSync(join(place, '.git', 'HEAD'), 'ref: refs/heads/fleet/one\n');
+    const record = store.create({ agent: 'claude', prompt: `Do the work\n\n${missionContract.replace('"core"', '"goal": "GOAL-ONE", "core"')}`, cwd: place, outputPath: join(place, 'out.tmp'), targetOutputPath: join(place, 'out.md'), deliverable: 'document' });
+    let started = false;
+    await runMissionOutWorker(place, record.missionId, async mission => { started = true; writeFileSync(mission.outputPath, 'done'); return { code: 0 }; }, {
+      relay: { relay: { url: () => url, token: () => token, fetch: (async () => answer()) as unknown as typeof fetch } },
+    });
+    // How a started mission ends is for its contract to judge, not for the claim.
+    const refused = store.read(record.missionId)?.error?.includes('Another worker is running') ?? false;
+    expect([name, started, refused]).toEqual([name, starts, !starts]);
+  }
+});
 
 test('agy worker starts with one output directive and omits the post-submission status check', async () => {
   const root = makeRoot();
@@ -112,10 +197,10 @@ test('mission worker inherits only policy-approved environment names', () => {
   const env = missionChildEnv(makeRoot(), '12345678-1234-4234-8234-123456789abc', {
     PATH: '/bin', OPENAI_API_KEY: 'synthetic', ANTHROPIC_API_KEY: 'synthetic',
     CLAUDE_CODE_OAUTH_TOKEN: 'synthetic', CODEX_HOME: '/ambient/codex',
-    CLAUDE_CONFIG_DIR: '/ambient/claude', UNKNOWN_PARENT_VALUE: 'synthetic',
+    CLAUDE_CONFIG_DIR: '/ambient/claude', UNKNOWN_PARENT_VALUE: 'synthetic', ELANOUS_BRAIN_RELAY_TOKEN: 'synthetic',
   });
   expect(env.PATH).toBe('/bin');
-  for (const key of ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'UNKNOWN_PARENT_VALUE']) {
+  for (const key of ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'UNKNOWN_PARENT_VALUE', 'ELANOUS_BRAIN_RELAY_TOKEN']) {
     expect(env).not.toHaveProperty(key);
   }
   // MISSION-LEASE-NATIVE: the CLI homes select the host's native subscription login (codex account rotation).
@@ -292,7 +377,7 @@ test('separate completion and cancel processes publish exactly one terminal outc
   ].join('\n');
   const startChild = (action: 'complete' | 'cancel') => {
     const ready = join(root, `${action}.ready`);
-    const child = spawn(process.execPath, ['-e', childScript], {
+    const child = spawnMissionProcess(childScript, {
       cwd: projectRoot,
       env: { HOME: root, PATH: process.env.PATH ?? '', MISSION_RACE_ACTION: action, MISSION_RACE_ROOT: root, MISSION_RACE_ID: id, MISSION_RACE_BARRIER: barrier, MISSION_RACE_READY: ready },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -627,6 +712,13 @@ test('real run CLI exposes progress/final and fails closed when the agent omits 
     throw new Error('미션 진행 답변이 관측되지 않았습니다');
   };
   const target = join(root, 'result.md');
+  // PR #53251: the worker measures the contract's core proof before completing.
+  // open-rows.ts only measures `bun test <path>` refs containing a slash, so the proof
+  // must name a file under a subdirectory of the mission's temporary checkout.
+  mkdirSync(join(root, 'fixtures'), { recursive: true });
+  writeFileSync(join(root, 'mission-proof-input.txt'), 'fixture ready');
+  writeFileSync(join(root, 'fixtures', 'mission-proof.test.ts'), `import { test, expect } from 'bun:test';\nimport { readFileSync } from 'node:fs';\ntest('fixture is ready', () => expect(readFileSync('mission-proof-input.txt', 'utf8')).toBe('fixture ready'));\n`);
+  const normalContract = missionContract.replace('bun test src/agent-mission/mission-out.test.ts', 'bun test fixtures/mission-proof.test.ts');
   const fakeCodexScript = [
     '#!/bin/sh',
     'output=""',
@@ -638,7 +730,7 @@ test('real run CLI exposes progress/final and fails closed when the agent omits 
     'mission_id=$(printf "%s\\n" "$prompt" | sed -n \'s/.*mission reply --mission \\([0-9a-f-][0-9a-f-]*\\).*/\\1/p\' | head -1)',
     'store_root=$(printf "%s\\n" "$prompt" | sed -n "s/.*eln --config-dir \'\\(.*\\)\' mission reply --mission.*/\\1/p" | head -1)',
     'env -u ELANOUS_STATE_DIR -u ELANOUS_MISSION_CONTEXT -u ELANOUS_STATE_DIR_SOURCE eln --config-dir "$store_root" mission reply --mission "$mission_id" "working"',
-    'sleep 3',
+    'while [ ! -f "$store_root/release-$mission_id" ] && [ -d "$store_root" ]; do sleep 0.05; done',
     'case "$prompt" in *missing-output*) env -u ELANOUS_STATE_DIR -u ELANOUS_MISSION_CONTEXT -u ELANOUS_STATE_DIR_SOURCE eln --config-dir "$store_root" mission reply --mission "$mission_id" --done "hidden final"; exit 0;; esac',
     'env -u ELANOUS_STATE_DIR -u ELANOUS_MISSION_CONTEXT -u ELANOUS_STATE_DIR_SOURCE eln --config-dir "$store_root" mission reply --mission "$mission_id" --done "final answer"',
     'printf %s "validated output" > "$output"',
@@ -664,13 +756,14 @@ test('real run CLI exposes progress/final and fails closed when the agent omits 
   // Pin the fixture to a non-HTTP URL: no host-wide NEXUS discovery and the
   // local-ledger fallback is deterministic in parallel HQ sessions.
 
-  const launched = await runProcess(['mission', 'run', '--agent', 'codex', '--prompt', 'normal\n' + missionContract, '--out', target, '--json'], env);
+  const launched = await runProcess(['mission', 'run', '--agent', 'codex', '--prompt', 'normal\n' + normalContract, '--out', target, '--json'], env);
   expect(launched.code, launched.stderr + launched.stdout).toBe(0);
   const missionId = (JSON.parse(launched.stdout) as { missionId: string }).missionId;
   const running = await readStatus(missionId);
   expect(running.status).toBe('running');
   const withProgress = await waitForProgress(missionId);
   expect(withProgress.status).toBe('running');
+  writeFileSync(join(root, `release-${missionId}`), 'continue');
   const completed = await waitForStatus(missionId, env, 'done');
   expect(completed).toMatchObject({ id: missionId, missionId, status: 'done', body: 'final answer', artifacts: [target], result: 'final answer' });
   expect(store.read(missionId)?.codexAccount).toEqual({ requested: 'team', used: 'team' });
@@ -683,12 +776,14 @@ test('real run CLI exposes progress/final and fails closed when the agent omits 
     expect(finalRows).toContainEqual(expect.objectContaining({ missionId, done: true, text: 'final answer' }));
   } finally { logs.close(); }
 
-  const missing = await runProcess(['mission', 'run', '--agent', 'codex', '--prompt', 'missing-output\n' + missionContract, '--out', join(root, 'missing.md'), '--json'], env);
+  const missing = await runProcess(['mission', 'run', '--agent', 'codex', '--prompt', 'missing-output\n' + normalContract, '--out', join(root, 'missing.md'), '--json'], env);
   expect(missing.code).toBe(0);
   const missingId = (JSON.parse(missing.stdout) as { missionId: string }).missionId;
   const missingRunning = await readStatus(missingId);
   expect(missingRunning.status).toBe('running');
   expect((missingRunning.replies as Array<{ done: boolean }>).some((event) => event.done)).toBe(false);
+  await waitForProgress(missingId);
+  writeFileSync(join(root, `release-${missingId}`), 'continue');
   const failed = await waitForStatus(missingId, env, 'failed');
   expect(failed).not.toHaveProperty('result');
   expect((failed.replies as Array<{ done: boolean }>).some((event) => event.done)).toBe(false);
@@ -884,7 +979,8 @@ for (const [initial, winner] of [['agy', 'codex'], ['codex', 'claude']] as const
     process.env.ELANOUS_NEXUS_URL = 'http://nexus.test';
     const attempts: Array<{ agent: string; token?: string; attemptId?: string }> = [];
     const sent: Array<{ agent: string; attemptId: string; lineId: string }> = [];
-    const device = createFakeFetchDevice([{ url: `http://nexus.test/v1/missions/${record.missionId}/line`, method: 'POST', response: async request => {
+    const device = createFakeFetchDevice([{ url: `http://127.0.0.1:${fakeClaimServer.port}/v1/brain/relay/mission-claim`, method: 'POST', response: () => Response.json({ ok: true }) },
+      { url: `http://nexus.test/v1/missions/${record.missionId}/line`, method: 'POST', response: async request => {
       const input = JSON.parse(request.body!) as import('./mission-line.js').MissionLineInput;
       const token = request.headers.authorization?.replace(/^Bearer /, '') ?? '';
       createMissionLineStore(root).authorize(input, token);
@@ -926,7 +1022,8 @@ for (const winnerWrites of [false, true]) {
     process.env.ELANOUS_NEXUS_URL = 'http://nexus.test';
     const sent: string[] = [];
     const calls: string[] = [];
-    const device = createFakeFetchDevice([{ url: `http://nexus.test/v1/missions/${record.missionId}/line`, method: 'POST', response: async request => {
+    const device = createFakeFetchDevice([{ url: `http://127.0.0.1:${fakeClaimServer.port}/v1/brain/relay/mission-claim`, method: 'POST', response: () => Response.json({ ok: true }) },
+      { url: `http://nexus.test/v1/missions/${record.missionId}/line`, method: 'POST', response: async request => {
       const input = JSON.parse(request.body!) as import('./mission-line.js').MissionLineInput;
       createMissionLineStore(root).authorize(input, request.headers.authorization?.replace(/^Bearer /, '') ?? '');
       sent.push(input.text);
@@ -1085,7 +1182,11 @@ describe('mission launch working directory', () => {
   });
 
   test('only a seat-state directory enables HQ lint in the same temporary cwd', async () => {
-    process.chdir(makeRoot());
+    // preload-isolation.ts places tmpdir() under <repo>/.elanous-test when the runner's TMPDIR is inside ~/.elanous;
+    // use /tmp so findElanousRepoRoot(cwd) does not walk up into the checkout.
+    const outside = mkdtempSync(join(process.platform === 'win32' ? tmpdir() : '/tmp', 'mission-out-outside-'));
+    roots.push(outside);
+    process.chdir(outside);
     const marker = join(process.env.ELANOUS_HQ_ROOT!, 'seat-state');
     async function launch() {
       const cli = new Command();
@@ -1219,4 +1320,69 @@ test('a mission asked for one model stops when another answers, and records the 
   await expect(createProcessAgentRunner(root, fakeSpawn)(record, 'prompt')).rejects.toThrow('mission-model-mismatch: claude-opus-5-5 was asked for and claude-sonnet-5 answered');
   expect(args.slice(0, 2)).toEqual(['--model', 'claude-opus-5-5']); expect(killed).toBe(1);
   expect(store.read(record.missionId)?.answeredModel).toBe('claude-sonnet-5');
+});
+
+test('mission run refuses identical unnamed goals until completion', async () => {
+  const root = makeRoot();
+  const store = createMissionOutStore(root);
+  let starts = 0;
+  const launch = async (prompt: string) => {
+    let output = '';
+    const cli = new Command();
+    const exit = process.exitCode;
+    registerMissionOutCommand(cli, { stateRoot: () => root, startWorker: () => { starts++; return process.pid; }, write: text => { output += text; }, error: () => {} });
+    try {
+      await cli.parseAsync(['node', 'eln', 'mission', 'run', '--agent', 'agy', '--prompt', prompt, '--workdir', root, '--out', join(root, 'result'), '--json']);
+      return JSON.parse(output);
+    } finally { process.exitCode = exit ?? 0; }
+  };
+  const first = await launch(`First goal\n${missionContract}`);
+  expect(first.status).toBe('running');
+  const duplicate = await launch(`First goal\n${missionContract}`);
+  expect(duplicate).toMatchObject({ refused: true, missionId: first.missionId });
+  expect(starts).toBe(1);
+  const other = await launch(`Different goal\n${missionContract}`);
+  expect(other.status).toBe('running');
+  const record = store.read(first.missionId)!;
+  writeFileSync(record.outputPath, 'finished');
+  await store.complete(first.missionId);
+  expect((await launch(`First goal\n${missionContract}`)).status).toBe('running');
+  expect(starts).toBe(3);
+});
+
+test('mission run keeps identical file prompts independent across real server workdirs', async () => {
+  const root = makeRoot();
+  const projectRoot = resolve(import.meta.dir, '../..');
+  const promptFile = join(root, 'summarize.prompt');
+  const repoA = join(root, 'repository-a');
+  const repoB = join(root, 'repository-b');
+  mkdirSync(repoA, { recursive: true });
+  mkdirSync(repoB, { recursive: true });
+  writeFileSync(promptFile, 'Summarize this repository.');
+  const wrapper = join(root, 'mission-entry.mjs');
+  writeFileSync(wrapper, [
+    `const { Command } = await import(${JSON.stringify(import.meta.resolve('commander'))});`,
+    `const { registerMissionOutCommand } = await import(${JSON.stringify(new URL('./mission-out.ts', import.meta.url).href)});`,
+    'const cli = new Command();',
+    "registerMissionOutCommand(cli, { stateRoot: () => process.env.MISSION_REAL_STATE, startWorker: () => process.pid, write: text => process.stdout.write(text), error: text => process.stderr.write(text) });",
+    'await cli.parseAsync(process.argv);',
+  ].join('\n'));
+  const launch = async (workdir: string, out: string) => {
+    const startedAt = Date.now();
+    const child = await simCli(['mission', 'run', '--agent', 'agy', '--prompt-file', promptFile, '--workdir', workdir, '--out', out, '--json'], {
+      mode: 'spawn', entrypoint: wrapper, injectTestFlag: false, stateRoot: root, cwd: projectRoot,
+      allowPaths: [['mission', 'run']], env: { HOME: root, MISSION_REAL_STATE: root },
+    });
+    return { result: JSON.parse(child.stdout), elapsedMs: Date.now() - startedAt, stderr: child.stderr, exitCode: child.exitCode };
+  };
+  const independent = await Promise.all([
+    launch(repoA, join(repoA, 'result.md')),
+    launch(repoB, join(repoB, 'result.md')),
+  ]);
+  expect(independent.map(run => run.result.status).sort()).toEqual(['running', 'running']);
+  expect(independent.every(run => Number.isFinite(run.elapsedMs))).toBe(true);
+  const duplicate = await launch(repoA, join(repoA, 'duplicate.md'));
+  expect(duplicate.exitCode).toBe(1);
+  expect(duplicate.result).toMatchObject({ refused: true, reason: 'A mission with this goal is already running' });
+  expect(duplicate.result.missionId).toBe(independent[0]!.result.missionId);
 });

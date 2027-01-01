@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUPERVISOR-INCIDENT-SELF-OWNER-ROUTE": {
+      "expect": "green",
+      "reason": "17 GUARDIAN self-detections create ledger rows and bells with 0 GUARDIAN mail per hour; distinct-owner mail remains routed, and the existing Guardian HQ swap scene passes.",
+      "greenSince": "2026-12-26"
+    },
+    "supervisors/INCIDENT-SELF-OWNER-ROUTE-SUPERVISORS": {
+      "expect": "green",
+      "reason": "17 GUARDIAN self-detections create ledger rows and bells with 0 GUARDIAN mail per hour; distinct-owner mail remains routed, and the existing Guardian HQ swap scene passes.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

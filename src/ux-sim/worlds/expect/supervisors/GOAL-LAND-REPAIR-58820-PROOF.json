@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58820-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "An empty desk receives the current ready head from a partial inventory, while strict inventory callers refuse it."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/NOTE-ON-WORK-IS-DONE-BY-AI-REST-E1": {
+      "expect": "green",
+      "reason": "Removed layer and cut notes display informational notices without saving; the earlier note execution scene remains green.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

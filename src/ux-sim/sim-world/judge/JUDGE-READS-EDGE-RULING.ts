@@ -1,6 +1,7 @@
 // JUDGE-READS-EDGE-RULING — 12-23: DIRECTOR ruled what the reviews of 205 landed PRs left open an edge case, and not one of their cells got
 // free: the judge reads the review and never the ruling. Real: the review ledger and the saved review files, the reader of the decision
 // rows, the judge's review reading, its tick and the line it signs with. Seeded: the rows, the cells, their receipts and scene runs.
+import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { runTick, type ButlerPorts, type ButlerView } from '../../../judge-butler/body.js';
@@ -18,17 +19,28 @@ import { recordReviewResult } from '../../../kit/stage-ledger/review.js';
 import { liveReviewIo } from '../../../kit/stage-ledger/review-live.js';
 import { lintAgentDir } from '../../../loop-agent/v3/agent-yaml.js';
 import { withPolicies } from '../../../loop-agent/policy-context.js';
+import { createChecklistSimForwardPort, ensureLiveDebt } from '../../../release-loop/sim-forward-hole.js';
 import type { SimWorldScenario } from '../types.js';
 
 const REPO = resolve(import.meta.dir, '../../../..');
-const SCENE = 'JUDGE-READS-EDGE-RULING';
+const SCENE = 'JUDGE-READS-EDGE-RULING', VERSION = '9.9.32';
 const T0 = Date.parse('2026-12-23T06:00:00.000Z'), RULED = '2026-12-23T05:20:26Z', LATER = '2026-12-23T05:56:53Z', REVIEWED = '2026-12-23T04:00:00.000Z';
 const OPEN = 'The cache reads an entry that has no office.', PROOF = 'The scene writes the value it expects by itself.';
 const proof = { kind: 'sim', ref: `judge/${SCENE}`, status: 'exists' } as const;
 
 type Measured = 'green' | 'red-on-main' | 'green-without-the-change' | 'before-the-landing' | 'not-sealed' | 'not-measured';
-interface Case {
+export interface Case {
   readonly cell: string; readonly signs: boolean; readonly findings?: readonly Record<string, unknown>[]; readonly security?: readonly string[]; readonly at?: string; readonly ledger?: true;
+  /** More fields of the saved review (the first round and its gate). */
+  readonly saved?: Readonly<Record<string, unknown>>;
+  /** What the cell promises, when that matters. */
+  readonly promise?: string;
+  /** The security word of its core row (default: none). */
+  readonly word?: 'secret' | 'authz' | 'data-loss' | 'unknown';
+  /** What its refusal says, when that matters. */
+  readonly refusal?: string;
+  /** The findings that the signature leaves to follow-up cells of the board. */
+  readonly left?: readonly string[];
   /** What the signature says (default: one edge case). */
   readonly says?: readonly string[];
   /** Scenes that every PROOF-OK row of the case names, each with what the store of scene proofs holds about it, oldest first. */
@@ -94,13 +106,22 @@ const CASES: readonly Case[] = [
   { cell: 'WEAK-LONGER-NAME', signs: false, findings: [weak], rows: [sorted], named: [['green']], written: '.old' },
   { cell: 'WEAK-BESIDE-OPEN', signs: false, findings: [weak, { text: OPEN, class: 'core' }], rows: [sorted], named: [['green']] },
   { cell: 'UNFINISHED-SCENE', signs: false, findings: [{ text: '새 기능 미완: the new reader is called by nothing.', class: 'core' }], rows: [ruled, sorted], named: [['green']] },
-  { cell: 'WEAK-BESIDE-UNFINISHED', signs: false, findings: [weak, { text: '새 기능 미완: the new reader is called by nothing.', class: 'edge' }], rows: [ruled, sorted], named: [['green']] },
+  { cell: 'WEAK-BESIDE-UNFINISHED', signs: false, findings: [weak, { text: '새 기능 미완: the new reader is called by nothing.', class: 'edge' }], rows: [sorted], named: [['green']] },
   { cell: 'FIXED-REVIEWED-LATER', signs: false, at: '2026-12-23T05:40:00.000Z', findings: [fixed], rows: [sorted] },
 ];
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: SCENE, title: "A landed head that DIRECTOR ruled an edge case frees its cell, unless it touches security or the cell's own proof",
+/** The judge's round over these cells: which ones it signs, and what its line and the board say. */
+export const judgeSigns = (id: string, title: string, CASES: readonly Case[]): SimWorldScenario => ({
+  id, title,
   async run(ctx) {
+    // The follow-up cells of a signed cell are registered on the board of this run, never on the one of the machine: that one refuses a run with its own state folder.
+    const before = getElanousConfigDirOverride(), source = getElanousConfigDirOverrideSource();
+    setElanousConfigDir(ctx.universeRoot);
+    try { return await play(ctx, CASES); } finally { if (before) setElanousConfigDir(before, source); else resetElanousConfigDir(); }
+  },
+});
+
+async function play(ctx: Parameters<SimWorldScenario['run']>[0], CASES: readonly Case[]): Promise<Awaited<ReturnType<SimWorldScenario['run']>>> {
     const root = join(ctx.universeRoot, 'judge'), results = join(root, 'review-results'), decisions = join(root, 'decisions.tsv');
     mkdirSync(results, { recursive: true });
     const io = liveReviewIo(root);
@@ -130,12 +151,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         if (!io) throw new Error('review stage policy unavailable; cannot record the review');
         const said = recordReviewResult(io, { pr, head, actor: 'REVIEW-LOOP', via: 'review-loop', reviewed: true, reviewer: 'reviewer-a', model: resourceFacts().review.primary, verdict, findings, must, securityFindings: security } as unknown as Parameters<typeof recordReviewResult>[1], new Date(at));
         if (!said.ok) throw new Error(`the review was not recorded: ${JSON.stringify(said)}`);
-      } else writeFileSync(join(results, `pr-${pr}-${head.slice(0, 12)}.json`), `${JSON.stringify({ pr, reviewed: true, headCommit: head, at, verdict, mustFix: must, securityFindings: security, findings })}\n`);
+      } else writeFileSync(join(results, `pr-${pr}-${head.slice(0, 12)}.json`), `${JSON.stringify({ pr, reviewed: true, headCommit: head, at, verdict, mustFix: must, securityFindings: security, findings, ...c.saved })}\n`);
       for (const [kind, of, by = 'DIRECTOR', written = RULED] of c.rows) {
         const named = of === 'this' ? head : 'e'.repeat(40);
         rows.push([written, `REVIEW-${pr}-${kind}`, `@${named.slice(0, 12)} the review left only this${kind === 'PROOF-OK' ? names.map(name => `; scene: ${name}${c.written ?? ''}`).join('') : ''}`, by, by].join('\t'));
       }
-      const parsed = parseGoalContract({ contract: 'goal-contract@1', sim: { device: 'judge', status: 'exists' }, core: [{ id: 'C1', claim: `${c.cell} works`, security4: 'none', proof }],
+      const parsed = parseGoalContract({ contract: 'goal-contract@1', sim: { device: 'judge', status: 'exists' }, core: [{ id: 'C1', claim: c.promise ?? `${c.cell} works`, security4: c.word ?? 'none', proof }],
         edges: [{ id: 'E1', case: `Input number ${n} is refused`, expect: 'pinned', proof }], universe: [{ id: 'U1', universe: 'test', event: `Run number ${n} ends`, proof }] });
       if ('error' in parsed) throw new Error(parsed.error);
       cells.set(c.cell, { id: c.cell, title: c.cell, status: 'yellow', owner: 'SIM-H-01', evidence: `#${pr} merged`, doneCriterion: 'the scene passes on the landed head', contract: parsed.value, updatedAt: new Date(T0).toISOString(), updatedBy: 'SIM-H-01' });
@@ -152,6 +173,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     const ports: ButlerPorts = {
       memory: fileMemory(root), merged: new Set(facts.keys()), clockMs: () => T0,
+      ensureFollowUp: input => { ensureLiveDebt(VERSION, input); },
       sign(id, evidence, _expected, by) { cells.set(id, { ...cells.get(id)!, status: 'green', evidence, updatedBy: by.decidedBy }); },
       readCell: id => cells.get(id) ?? null, runEvidence: () => ({ rc: 0, out: '' }),
       freshFacts: cell => { const pr = Number(/#(\d+)/u.exec(cell.evidence!)![1]); return new Map([[pr, facts.get(pr)!]]); },
@@ -165,12 +187,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null,
     };
     const policies = lintAgentDir(join(REPO, 'graphs', 'loop-agents', 'judge-butler'), { triggersDir: join(REPO, 'graphs', 'triggers') }).compiled?.policies ?? {};
-    const view: ButlerView = { now: new Date(T0), version: '9.9.32', cells: [...cells.values()], factsWaiting: [], prFacts: facts, holds: [], blocks: [], hands: [] };
+    const view: ButlerView = { now: new Date(T0), version: VERSION, cells: [...cells.values()], factsWaiting: [], prFacts: facts, holds: [], blocks: [], hands: [] };
     const report = await withPolicies(policies, () => runTick(view, ports));
     const want = CASES.filter(c => c.signs).map(c => c.cell).sort(), signed = [...report.signed].sort();
     const told = CASES.filter(c => c.signs).map(c => (c.says ?? [EDGE]).every(line => (cells.get(c.cell)!.evidence ?? '').includes(line)));
-    ctx.recorder.event('judge.edge-ruling', { signed, told, notSigned: report.notSigned });
-    return JSON.stringify(signed) === JSON.stringify(want) && told.every(Boolean) ? { ok: true }
-      : { ok: false, reason: 'the judge read a ruling wrongly', diff: JSON.stringify({ signed, want, told, notSigned: report.notSigned, refused: report.signRefused, evidence: want.map(id => cells.get(id)!.evidence) }).slice(0, 3000) };
-  },
-}];
+    // Each finding that a signature leaves open is a cell of the board now, and the signature names it. No other cell was added.
+    const board = CASES.some(c => c.left) ? createChecklistSimForwardPort().list(VERSION).items : [];
+    const carried = CASES.flatMap((c, n) => (c.left ?? []).map(finding => {
+      const own = board.filter(item => item.doneCriterion === finding && item.source?.startsWith(`review of #${9_100_001 + n}@`));
+      return own.length === 1 && own[0]!.status !== 'green' && (cells.get(c.cell)!.evidence ?? '').includes(` leaves an edge finding to ${own[0]!.id} `);
+    }));
+    if (CASES.some(c => c.left)) carried.push(board.length === carried.length);
+    const refusals = CASES.filter(c => c.refusal).map(c => report.signRefused.some(row => row.cell === c.cell && row.why.includes(c.refusal!)));
+    ctx.recorder.event('judge.edge-ruling', { signed, told, carried, notSigned: report.notSigned });
+    return JSON.stringify(signed) === JSON.stringify(want) && told.every(Boolean) && carried.every(Boolean) && refusals.every(Boolean) ? { ok: true }
+      : { ok: false, reason: 'the judge read a ruling wrongly', diff: JSON.stringify({ signed, want, told, carried, notSigned: report.notSigned, refused: report.signRefused, evidence: want.map(id => cells.get(id)!.evidence) }).slice(0, 3000) };
+}
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [judgeSigns(SCENE, "A landed head that DIRECTOR ruled an edge case frees its cell, unless it touches security or the cell's own proof", CASES)];

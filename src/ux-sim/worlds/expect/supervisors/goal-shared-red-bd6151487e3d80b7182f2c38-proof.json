@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-BD6151487E3D80B7182F2C38-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real landing path refuses the bench-labelled reused PR before mutation or merge."
+    }
+  }
+}

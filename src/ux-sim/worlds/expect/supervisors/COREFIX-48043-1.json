@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48043-1": {
+      "expect": "green",
+      "reason": "When a running work-next walk times out, an already-queued work-next fails immediately instead of waiting for its own timeout.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

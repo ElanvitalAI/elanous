@@ -1,0 +1,13 @@
+# TERMINAL-TEAM — several terminals that work together, steered from the desktop chat. Reader: src/terminal-team/policy.ts.
+offered: true            # the chat has the terminal_team tool; false takes it away everywhere
+terminals_on: [darwin]   # computers where a team opens terminals. Elsewhere its helpers without a terminal work, and the chat says in one sentence that terminals come next
+max_opened: 3            # so many terminals a team opens by itself; more only when the person says so (the person's own terminals do not count)
+min_free_memory_gb: 2    # a team does not start below this much memory that programs could still get; the chat says so
+max_helpers: 12          # helpers without a terminal in one team; how many of them work at the same time is decided by the room of the computer
+max_handoffs: 6          # a piece of work goes over at most so often (three rounds between two); then the person decides
+member_minutes: 30       # one order; after this the attempt ends as «not known», the terminal stays as it is
+look_every_ms: 500       # how often the reports of the programs are read
+person_used_s: 60        # a stop leaves a terminal alone that the person used within this time, or in which text is not sent yet
+retry_line_ms: 2000      # a line that had to wait (question, half line, running turn) is tried again after this
+max_order_chars: 200000  # longest order or letter, written to a file
+keep_screen_days: 30     # the last text of a team's terminal is kept so long at most; it goes earlier when the terminal is closed

@@ -4,10 +4,9 @@ import { failureHead } from '../../worker/last-answer.js';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { parse } from 'yaml';
-import { isolationLedgerReader, isolationTags, resolveCapsuleIsolation, subagentCeilingAllows, type IsolationLevel } from '../../worker/capsule-isolation.js';
+import { contractIsGuarded, isolationLedgerReader, isolationTags, resolveCapsuleIsolation, subagentCeilingAllows, type IsolationLevel } from '../../worker/capsule-isolation.js';
 import { batchSlots, loadFleetBatchPolicy, subagentBatchPolicy } from '../../worker/fleet-batch-capacity.js';
 import { loadFleetPoolPolicy } from '../../worker/fleet-pool.js';
-import { isNonExecutablePath, security4Hits } from '../../judge-butler/done-when.js';
 import { brainKey } from './account-pin.js';
 import { opsNumber } from '../ops-values/reader.js';
 import type { ConductorDeps, GoalRow, Ledger } from './graph-nodes.js';
@@ -44,16 +43,6 @@ export const vagueBrief = (g: GoalRow): boolean => { const has = named(g);
   return ((structure.brief?.[g.kind] ?? []) as ('file' | 'test')[]).some(need => !has[need]); };
 /** The contract names a class that needs care (money · secret · delete · permission · customer); `unknown` names none. */
 export const guardedGoal = (g: Pick<GoalRow, 'contract'>): boolean => (g.contract?.core ?? []).some(c => c.security4 !== 'none' && c.security4 !== 'unknown');
-/** A named security class keeps the goal on a child harness. `unknown` may start in a subagent: the files it really changed are judged
- *  before anything leaves the capsule (SUBAGENT-RESULT-SECURITY). A goal that already names a security path would only be refused there. */
-function securityRisk(g: GoalRow): string | undefined {
-  const classes = (g.contract?.core ?? []).map(c => c.security4).filter(c => c !== 'none');
-  if (!classes.length) return undefined;
-  if (guardedGoal(g)) return 'declared';
-  const brief = `${(g.goal ?? '').split('\n1. ')[0]} ${JSON.stringify(g.contract)}`;
-  const files = [...(g.files ?? []), ...(brief.match(/\b(?:src|scripts|graphs|apps|bin)\/[\w./-]+/g) ?? [])].filter(p => !isNonExecutablePath(p));
-  return security4Hits(files).length ? 'unknown' : undefined;
-}
 /** SUBAGENT-CODE-COUNT-CAP · SUBAGENT-SPREAD: the code subagents that are out now, per host and per subscription. */
 export function codeSubagentLoad(l: Ledger): { total: number; hosts: Map<string, number>; brains: Map<string, number> } {
   const hosts = new Map<string, number>(), brains = new Map<string, number>(); let total = 0;
@@ -67,6 +56,9 @@ export function codeSubagentLoad(l: Ledger): { total: number; hosts: Map<string,
   return { total, hosts, brains };
 }
 export const codeSubagentsOut = (l: Ledger): number => codeSubagentLoad(l).total;
+/** Repairs of a pull request that run in a child harness now (yield.heavy_repair_max bounds them on servers without a login). */
+export const heavyRepairsOut = (l: Ledger, isRepair: (id: string) => boolean): number =>
+  Object.values(l.batches).reduce((n, b) => b.executionPath === 'capsule' && b.state === 'placed' && !b.finishedAt ? n + b.goals.filter(isRepair).length : n, 0);
 /** HARD-GOAL-SHARE: whether the next code subagent should take a hard cell, and which one. Easy cells alone would only show that easy cells
  *  work. The count is read from the batches themselves, so it survives a restart: `every - 1` ordinary code subagents since the last hard one. */
 export function hardTurn(l: Ledger, every: number, max: number, queue: readonly GoalRow[]): { due: boolean; goal?: GoalRow; why?: string } {
@@ -89,7 +81,7 @@ export function scheduled(d: ConductorDeps, g: GoalRow): PlacementReceipt {
   const stale = !g.verb && !!g.isolationLevel && byKind.includes('kind:code') && g.isolationTags?.includes('verb:verify');
   const kept = stale ? [...byKind, ...g.isolationTags!.filter(t => t !== 'verb:verify')] : g.isolationTags;
   const tags = isolationTags({ isolationTags: kept ?? (g.verb ? [`verb:${g.verb}`] : byKind), files: g.files,
-    expectedMinutes: g.expectedMinutes, security4: securityRisk(g) }, read);
+    expectedMinutes: g.expectedMinutes, security4: contractIsGuarded(g.contract) ? 'guarded' : undefined }, read);
   // A person who names a goal for a subagent has judged its size; what guards it (security, paths, host needs) still counts.
   const asked = d.subagentAsked?.(g.id) === true;
   let level = resolveCapsuleIsolation(asked ? tags.filter(t => t !== 'size:large') : tags, read).level;
@@ -163,6 +155,13 @@ export function schedulerKpi(d: ConductorDeps, l: Ledger) {
     const hours = receipt.hours ?? Math.max(0, Date.parse(b.finishedAt) - Date.parse(b.at)) / 3_600_000;
     history.samples[`${b.id}/${id}`] = { ...receipt, body: b.executionPath ?? 'capsule', brain: JSON.stringify(b.brain ?? 'unknown'),
       hours, usable, pr: pr?.[0] ?? null, nothingToDo: nothingToDo(b.outcomes?.find(o => o.goal === id)), diskGbHours: usage ? usage.diskGb * hours : null, usedL3: usage?.usedL3 ?? null };
+  }
+  // A pull request may land after its batch left the ledger (ended-batches.ts): the sample itself names it.
+  for (const [key, s] of Object.entries(history.samples)) {
+    const [batch, id] = [key.slice(0, key.indexOf('/')), key.slice(key.indexOf('/') + 1)], g = l.goals[id];
+    if (s.usable || Object.hasOwn(l.batches, batch)) continue;
+    if (s.pr && d.ports.mergedOnMain?.(Number(s.pr.slice('pr:'.length)))) s.usable = s.pr;
+    else if (g?.batch === batch && g.greenReceipt) s.usable = `green:${g.greenReceipt}`;
   }
   const rows: Record<string, { items: number; success: number; /** opened a pull request · it is on main · ended with nothing to do */ toPr: number; landed: number; nothingToDo: number; escalations: number; over: number; measuredL3: number; hours: number; memory: number; disk: number; missingDisk: number; missingMemory: number; lostMinutes: number }> = {};
   const brains: Record<string, { success: number; lostMinutes: number }> = {};

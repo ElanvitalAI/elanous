@@ -1,0 +1,4 @@
+keys:
+  # How long a landing refusal for a missing or old check waits before it makes a repair cell. 6 hours: 216 of 238 had landed by then (12-31).
+  repair-cell-wait.yaml#hours: { type: int, min: 0, max: 24, owner: TRAIN-MANAGER, reach: headquarters }
+  repair-cell-wait.yaml#hours_from_first: { type: int, min: 0, max: 72, owner: TRAIN-MANAGER, reach: headquarters }

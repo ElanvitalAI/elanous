@@ -4,9 +4,11 @@
     "fleet/CORE-FINDINGS-WORKER-4-REST-E1": {
       "expect": "green",
       "greenSince": "0.4.30",
-      "reason": "Existing fleet PR ready gate remains enforced without widening permissions.",
+      "reason": "The existing fleet PR admission and worker pregate scenes both remain enforced.",
       "productFiles": [
-        "src/worker/capsule-salvage-push.ts"
+        "src/worker/capsule-salvage-push.ts",
+        "src/worker/fleet-child-harness.ts",
+        "graphs/policies/fleet-conductor.yaml"
       ]
     }
   }

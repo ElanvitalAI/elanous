@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-89ABB1747CFFA0B00C173A67-PROOF": {
+      "expect": "green",
+      "reason": "The repository ratchet records time and count, detects a new violation, preserves unrelated files, and fails on unreadable inputs.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

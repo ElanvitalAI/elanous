@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "cli/APPW-WHY-CLI": {
+      "expect": "green",
+      "reason": "Saved decisions and old-app fallback are readable through the CLI.",
+      "greenSince": "APPW-WHY-CLI"
+    }
+  }
+}

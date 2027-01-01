@@ -1,0 +1,10 @@
+id: script.why
+title: Inspect a script's signature
+kind: read
+input:
+  type: object
+  required: [path]
+  properties:
+    path: { type: string }
+run:
+  ps: scripts/win-actions/script-why.ps1

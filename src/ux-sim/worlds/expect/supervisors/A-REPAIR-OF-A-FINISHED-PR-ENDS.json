@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-REPAIR-OF-A-FINISHED-PR-ENDS": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "A repair of the head of a pull request ends as done, never green, once GitHub says that it landed or was closed; an open one, a review finding of a landed one and a remaining piece stay open."
+    }
+  }
+}

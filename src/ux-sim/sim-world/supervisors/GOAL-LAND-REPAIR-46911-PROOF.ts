@@ -34,6 +34,7 @@ import { appendRow, liveCaps, livePhasePolicy, standingTargets } from '../../../
 import { readLedger, tickLand, type PrInfo, type Receipt } from '../../../land-graph/land-graph.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 import { simWorldScenarios as tcJudgeButler } from './TC-SUBTARGET-PHASE-JUDGE-BUTLER.js';
+import { simWorldScenarios as organTarget } from './ORGAN-TARGET-FROM-PHASE-LEDGER-2.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-LAND-REPAIR-46911-PROOF',
@@ -41,6 +42,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const ladderResult = await runLadderAdmission(ctx);
     if (!ladderResult.ok) return ladderResult;
+    // E1/U1 refer to the organ-target promises, not the independent land admission cases below.
+    const organRoot = join(ctx.universeRoot, 'organ-target');
+    mkdirSync(organRoot, { recursive: true });
+    const organ = await organTarget[0]!.run({ ...ctx, universeRoot: organRoot });
+    if (!organ.ok) return simWorldFailure(JSON.stringify(organ), 'E1/U1: organ target and prescription handoff must hold');
     // C1: Happy path of the repaired TC-SUBTARGET-PHASE-JUDGE-BUTLER scene is green.
     const happyRoot = join(ctx.universeRoot, 'c1-happy');
     mkdirSync(happyRoot, { recursive: true });

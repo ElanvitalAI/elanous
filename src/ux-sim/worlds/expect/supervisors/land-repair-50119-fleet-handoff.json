@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-50119-FLEET-HANDOFF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Fleet promotion preserves the handoff and cleanup evidence from both capsules."
+    }
+  }
+}

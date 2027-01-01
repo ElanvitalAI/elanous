@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SCREEN-ASKS-BEFORE-A-KOREAN-DELETE": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "A screen task that cannot be taken back is asked about first, in Korean as people say it."
+    }
+  }
+}

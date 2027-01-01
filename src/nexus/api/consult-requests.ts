@@ -1,6 +1,7 @@
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
+import { openForFlush } from '../../platform/durable-dir.js';
 import { debug } from '../../debug/log.js';
 import { getUserConfig } from '../../user-config/reader.js';
 import type { UserConfig } from '../../user-config/types.js';
@@ -43,7 +44,7 @@ function append(path: string, entry: ConsultRequest): void {
   const temp = `${path}.${randomUUID()}.tmp`;
   try {
     writeFileSync(temp, `${previous}${JSON.stringify(entry)}\n`, { mode: 0o600 });
-    const fd = openSync(temp, 'r');
+    const fd = openForFlush(temp);
     try { fsyncSync(fd); } finally { closeSync(fd); }
     renameSync(temp, path);
   } catch (error) {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CAPTAIN-COMBINES-FOUR-BODIES": {
+      "expect": "green",
+      "reason": "Four body invocations produce one checked job across two servers, with shared writers settled in sequence on one captain.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

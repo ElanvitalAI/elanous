@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-TYPES-OPEN-ROW-LIST-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "ELAN-JUDGE-UNDO-MEASURE-UNDO-MEASURE-4BC00A11C90E13352D9B00D9-REST-OPEN-1: proves completed main rows with scene evidence are excluded from the open list while unmeasured and unproved rows remain unknown."
+    },
+    "supervisors/GOAL-LAND-REPAIR-65212-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The original open-row proof runs with the current trusted judgment contract."
+    }
+  }
+}

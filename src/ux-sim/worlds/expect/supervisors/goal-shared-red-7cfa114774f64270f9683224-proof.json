@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-7CFA114774F64270F9683224-PROOF": {
+      "expect": "green",
+      "reason": "The desktop import boundary check passes and unrelated pull requests remain intact.",
+      "greenSince": "2026-12-30 SHARED-RED-7CFA114774F64270F9683224"
+    }
+  }
+}

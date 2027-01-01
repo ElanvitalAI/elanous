@@ -6,7 +6,7 @@ import { errText, goalOf, planOf, resultOf, sizeOf, type FleetDecomposePorts } f
 
 export function createDecomposePlanningHandlers(ports: FleetDecomposePorts) {
   const policy = ports.policy;
-  let replans = 0;
+  let replans = 0, fewest = Infinity;
 
   const size: InProcessHandler = (ctx) => {
     try {
@@ -60,7 +60,10 @@ export function createDecomposePlanningHandlers(ports: FleetDecomposePorts) {
       : [];
     const reasons = [...(typeof parseError === 'string' ? [parseError] : []), ...v.reasons, ...legacy];
     if (reasons.length === 0) return { ok: true, outcome: 'ok', result: { ok: true, reasons: [], order: v.order, replans }, evidence: { handler: 'fleet-decompose-verify' } };
-    if (replans >= policy.plan.maxReplans) return { ok: true, outcome: 'exhausted', result: { ok: false, reasons, order: [], replans }, evidence: { handler: 'fleet-decompose-verify', reasons } };
+    const better = reasons.length < fewest;
+    fewest = Math.min(fewest, reasons.length);
+    // a policy of zero forbids re-planning; above zero the number only counts tries that did not get better
+    if (policy.plan.maxReplans === 0 || (replans >= policy.plan.maxReplans && !better)) return { ok: true, outcome: 'exhausted', result: { ok: false, reasons, order: [], replans }, evidence: { handler: 'fleet-decompose-verify', reasons } };
     replans += 1;
     return { ok: true, outcome: 'replan', result: { ok: false, reasons, order: [], replans }, evidence: { handler: 'fleet-decompose-verify', reasons } };
   };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/REPAIR-START-POLICY-VALUES": {
+      "expect": "green",
+      "reason": "The conductor defaults and registered placement-time range are validated through the policy and ops-value readers.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

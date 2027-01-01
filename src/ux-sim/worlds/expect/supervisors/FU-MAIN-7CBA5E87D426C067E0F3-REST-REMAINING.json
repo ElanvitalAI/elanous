@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-7CBA5E87D426C067E0F3-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-7CBA5E87D426C067E0F3-REST-REMAINING",
+      "reason": "Real graph wizard requests retain composed and fallback events; duplicate condition answers remain unmeasured."
+    }
+  }
+}

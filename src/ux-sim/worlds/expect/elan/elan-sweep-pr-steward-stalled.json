@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SWEEP-PR-STEWARD-STALLED": {
+      "expect": "green",
+      "reason": "The absorbed steward home does not generate stalled patrol rows.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

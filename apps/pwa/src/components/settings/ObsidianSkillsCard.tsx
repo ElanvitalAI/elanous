@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useWords } from '@/lib/screen-words';
 import { Button } from '@/components/ui/button';
+import { PlainError } from '@/components/shell/PlainError';
+import { SELECT_CLASS, SettingsCard } from './SettingsCard';
 import { Input } from '@/components/ui/input';
 import { useOptionalNexusClient } from '@/nexus/hooks/use-nexus-context';
 import { NexusApiError, type ObsidianSkillsState } from '@/nexus/client';
@@ -86,42 +88,40 @@ export function ObsidianSkillsCard() {
 
   if (!mounted || !client) return null;
   return (
-    <section className="space-y-4 rounded border border-border bg-card p-4" data-testid="obsidian-skills-card">
-      <header className="flex items-center justify-between gap-2">
-        <div>
-          <h2 className="text-sm font-semibold">{t('Obsidian & Skills')}</h2>
-          <p className="text-xs text-muted-foreground">{t('Choose directories on the machine running NEXUS.')}</p>
-        </div>
-        <Button size="sm" variant="outline" onClick={() => void refresh('all')} disabled={loading || saving}>{t('Refresh')}</Button>
-      </header>
+    <SettingsCard
+      data-testid="obsidian-skills-card"
+      title={t('Obsidian & Skills')}
+      lead={t('Choose directories on the machine running NEXUS.')}
+      actions={<Button variant="outline" onClick={() => void refresh('all')} disabled={loading || saving}>{t('Refresh')}</Button>}
+    >
       {loading && <p className="text-xs text-muted-foreground">{t('Loading paths…')}</p>}
-      {loadError && <p role="alert" className="text-xs text-destructive">{loadError}</p>}
+      {loadError && <PlainError raw={loadError}>{t('Could not read the folders. Press Refresh to try again.')}</PlainError>}
       {state && <>
         <div className="space-y-2">
-          <label htmlFor="obsidian-vault" className="text-sm font-medium">{t('Obsidian vault path')}</label>
+          <label htmlFor="obsidian-vault" className="text-xs font-medium">{t('Obsidian vault path')}</label>
           <Input id="obsidian-vault" value={vault} onChange={(event) => { setDraft((current) => ({ ...current, vault: event.target.value })); setVaultMessage(''); }} placeholder="/absolute/path/to/vault" />
           <p className="text-xs text-muted-foreground" data-testid="vault-validation">
             {vault === state.obsidian.vault
               ? state.obsidian.looksLikeVault ? t('Vault found (.obsidian detected)') : state.obsidian.exists ? t('Directory found; .obsidian not detected') : t('Directory not found')
               : t('Save to validate this path on the NEXUS host.')}
           </p>
-          <Button size="sm" onClick={() => void saveVault()} disabled={saving || !vault.trim()}>{t('Save vault')}</Button>
+          <Button variant="outline" onClick={() => void saveVault()} disabled={saving || !vault.trim()}>{t('Save vault')}</Button>
           {vaultMessage && <p role="status" className="text-xs" data-testid="vault-feedback">{t(vaultMessage)}</p>}
         </div>
         <div className="space-y-2 border-t border-border pt-3">
-          <label htmlFor="skills-preset" className="text-sm font-medium">{t('Skills source')}</label>
-          <select id="skills-preset" value={selection} onChange={(event) => { setDraft((current) => ({ ...current, selection: event.target.value })); setSkillsMessage(''); }} className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm">
+          <label htmlFor="skills-preset" className="text-xs font-medium">{t('Skills source')}</label>
+          <select id="skills-preset" value={selection} onChange={(event) => { setDraft((current) => ({ ...current, selection: event.target.value })); setSkillsMessage(''); }} className={SELECT_CLASS}>
             {state.skills.presets.map((preset) => <option key={preset.key} value={preset.key}>{preset.label} — {preset.dir ?? t('(no path)')} {preset.exists ? '✓' : t('(missing)')}</option>)}
             <option value="custom">{t('Custom directories')}</option>
           </select>
           {selection === 'custom' && <>
             <label htmlFor="skills-dirs" className="block text-xs text-muted-foreground">{t('One absolute directory per line')}</label>
-            <textarea id="skills-dirs" value={dirs} onChange={(event) => { setDraft((current) => ({ ...current, dirs: event.target.value })); setSkillsMessage(''); }} rows={3} className="w-full rounded-md border border-input bg-background px-3 py-2 font-mono text-xs" placeholder="/absolute/path/to/skills" />
+            <textarea id="skills-dirs" value={dirs} onChange={(event) => { setDraft((current) => ({ ...current, dirs: event.target.value })); setSkillsMessage(''); }} rows={3} className="w-full rounded-lg border border-input bg-card px-2.5 py-1.5 font-mono text-xs" placeholder="/absolute/path/to/skills" />
           </>}
-          <Button size="sm" onClick={() => void saveSkills()} disabled={saving}>{t('Save skills')}</Button>
+          <Button variant="outline" onClick={() => void saveSkills()} disabled={saving}>{t('Save skills')}</Button>
           {skillsMessage && <p role="status" className="text-xs" data-testid="skills-feedback">{t(skillsMessage)}</p>}
         </div>
       </>}
-    </section>
+    </SettingsCard>
   );
 }

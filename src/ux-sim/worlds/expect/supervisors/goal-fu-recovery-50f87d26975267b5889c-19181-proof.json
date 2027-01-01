@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-50F87D26975267B5889C-19181-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30 FU-RECOVERY-50F87D26975267B5889C-19181",
+      "reason": "A transient failed handover probe is retried, and a real two-generation handover preserves the old and replacement streamed answers"
+    },
+    "supervisors/GOAL-LAND-REPAIR-64733-PROOF": {
+      "expect": "green",
+      "greenSince": "PR #64733",
+      "reason": "A transient identity probe is retried before the old relay yields and the new relay takes over"
+    }
+  }
+}

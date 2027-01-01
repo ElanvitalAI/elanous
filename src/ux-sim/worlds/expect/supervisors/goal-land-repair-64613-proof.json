@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64613-PROOF": {
+      "expect": "green",
+      "reason": "The existing recording path emits one GIF, three pinned mask rows, and zero canary OCR exposures.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

@@ -1,0 +1,11 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: APPS-SYNC-SOURCES
+    module: src/ux-sim/sim-world/nexus/apps-sync-sources.ts
+  - id: APPS-SYNC-SOURCES-C1
+    module: src/ux-sim/sim-world/nexus/apps-sync-sources.ts
+  - id: APPS-SYNC-SOURCES-C2
+    module: src/ux-sim/sim-world/nexus/apps-sync-sources.ts
+  - id: APPS-SYNC-SOURCES-C3
+    module: src/ux-sim/sim-world/nexus/apps-sync-sources.ts

@@ -42,7 +42,7 @@ function writeFiles(dir: string, files: Record<string, string>): void {
 
 function commitAll(dir: string, message: string): string {
   gitRun(dir, 'add', '-A');
-  gitRun(dir, 'commit', '-m', message);
+  gitRun(dir, 'commit', '-q', '-m', message);
   return gitRun(dir, 'rev-parse', 'HEAD');
 }
 
@@ -380,6 +380,49 @@ test('reportForRange 는 모든 경로에 base·head 출처 키를 심는다', (
     expect(unmeasured.status).toBe('CLEAN');
     expect(unmeasured.base).toBe(base);
     expect(unmeasured.head).toBe(base);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// THE-REVIEWER-GETS-THE-LIST-OF-CALLERS: #65472 landed `runRemoteHelpFromDesktop` in the entry file, and nothing in the product called it.
+// The list could not say so: the names of the files of this repository are 4 MB, and spawnSync keeps 1 MB by itself.
+test('an export of the entry file that only scenes and tests call is named, a called one is not, and an answer of git over 1 MB is read', () => {
+  const dir = makeGitRepo();
+  try {
+    const long = 'a-long-name-of-a-scene-'.repeat(9);
+    writeFiles(dir, {
+      'apps/desktop/src/main.ts': 'export const old = 1;\n',
+      'apps/desktop/src/window.ts': "import { openWindow } from './main.js';\nopenWindow();\n",
+      'apps/desktop/src/main.test.ts': "import { runRemoteHelp } from './main.js';\nrunRemoteHelp();\n",
+      ...Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`src/ux-sim/sim-world/${long}${i}.ts`, 'runRemoteHelp();\n'])),
+    });
+    const base = commitAll(dir, 'base');
+    writeFiles(dir, { 'apps/desktop/src/main.ts': 'export const old = 1;\nexport function runRemoteHelp() { return 2; }\nexport function openWindow() { return 3; }\n' });
+    const head = commitAll(dir, 'head');
+    expect(execFileSync('git', ['grep', '-lzwF', '-e', 'runRemoteHelp', head], { cwd: dir, maxBuffer: 64 * 1024 * 1024 }).length).toBeGreaterThan(1024 * 1024);
+    const report = reportForRange(base, head, dir);
+    expect(report.reason).toBeUndefined();
+    expect(report.warnings).toEqual([{ file: 'apps/desktop/src/main.ts', line: 2, name: 'runRemoteHelp' }]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test('what main took away since the pull request began is not its new export, a page opened by its place is not asked, and a failure names its reason', () => {
+  const dir = makeGitRepo();
+  try {
+    writeFiles(dir, { 'src/a.ts': 'export function takenAway() {}\n' });
+    const start = commitAll(dir, 'start');
+    writeFiles(dir, { 'apps/pwa/src/app/new/page.tsx': 'export function generateMetadata() {}\n' });
+    const head = commitAll(dir, 'head');
+    gitRun(dir, 'checkout', '-q', start);
+    writeFiles(dir, { 'src/a.ts': 'export {};\n' });
+    const main = commitAll(dir, 'main went on');
+    expect(reportForRange(main, head, dir)).toMatchObject({ status: 'CLEAN', warnings: [] });
+    const lost = reportForRange('f'.repeat(40), head, dir);
+    expect(lost.status).toBe('UNMEASURED');
+    expect(lost.reason).toContain('git diff');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RAIL-CONNECTION-LOST-WHILE-SAVING
+    module: src/ux-sim/sim-world/supervisors/rail-connection-lost-while-saving.ts

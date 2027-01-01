@@ -130,8 +130,14 @@ export function checkCell(checks: readonly Check[]): { ok: true } | { ok: false;
   return failures.length ? { ok: false, diff: failures.join('\u2028') } : { ok: true };
 }
 
-function crossHostRun(expiry: boolean): SimWorldScenario['run'] {
+function crossHostRun(expiry: boolean, hostChecks: false | 'host' | 'spot' = false): SimWorldScenario['run'] {
   return async ctx => {
+    if (expiry) {
+      const hostResult = await crossHostRun(false, 'host')(ctx);
+      if (!hostResult.ok) return hostResult;
+      const spotResult = await crossHostRun(false, 'spot')(ctx);
+      if (!spotResult.ok) return spotResult;
+    }
     const world = parse(readFileSync(new URL('./elan-organ-cross-host.facts.yaml', import.meta.url), 'utf8')) as CrossHostWorldFacts;
     const [failedHost, healthyHost] = world.hosts;
     const declaration = new URL('../../../../graphs/loop-agents/_organs/land-repair/organ.yaml', import.meta.url);
@@ -140,7 +146,7 @@ function crossHostRun(expiry: boolean): SimWorldScenario['run'] {
     const spec = withVerbCalls(parsed.spec, shippedVerbCatalog().catalog);
     const policy = loadAssignPolicy();
     if (!policy) return { ok: false, diff: 'Worker assignment policy is unavailable' };
-    const leases = fileLeaseStore(join(ctx.universeRoot, 'writer-leases.jsonl'));
+    const leases = fileLeaseStore(join(ctx.universeRoot, hostChecks ? `writer-leases-${hostChecks}-check.jsonl` : 'writer-leases.jsonl'));
     const silenceMin = writerLeaseSilenceMin();
     let now = Date.parse(world.startedAt);
     let hosts: NonNullable<OrganFacts['hosts']> = { [failedHost]: 'up', [healthyHost]: 'up' };
@@ -152,11 +158,12 @@ function crossHostRun(expiry: boolean): SimWorldScenario['run'] {
       ['convener', failedHost], ['doctor', healthyHost], ...world.workers.map(w => [w.id, w.host] as const),
     ]);
     const pending = ['unit-one', 'unit-two', 'unit-three'].map(id => ({ id, since: world.startedAt }));
-    const facts = (): OrganFacts => ({ pending, hands: null, hosts, placement, members: { convener: 'up', doctor: 'up' } });
+    const bodies: Record<string, 'down'> = {};
+    const facts = (): OrganFacts => ({ pending, hands: null, hosts, bodies, placement, members: { convener: 'up', doctor: 'up' } });
     const releases: string[] = [];
     const wakes: string[] = [];
     const assign: NonNullable<OrganTickDeps['assign']> = async need => {
-      const profiles = workers.map(w => w.host && hosts[w.host] === 'down' ? { ...w, state: 'failed' as const } : w);
+      const profiles = workers.map(w => (w.host && hosts[w.host] === 'down') || bodies[w.id] ? { ...w, state: 'failed' as const } : w);
       const result = await assignWork({
         target: { goal: need.units?.join(', ') ?? need.lease, key: need.lease },
         owner: spec.id, door: 'door', via: 'wake',
@@ -198,8 +205,9 @@ function crossHostRun(expiry: boolean): SimWorldScenario['run'] {
     } else {
       now += policy.goneGraceMin * 60_000 + 1;
     }
-    hosts = { ...hosts, [failedHost]: 'down' };
-    ctx.recorder.event('host.down', { host: failedHost, at: new Date(now).toISOString() });
+    if (hostChecks === 'spot') bodies[lost.assignment!.worker!] = 'down';
+    else hosts = { ...hosts, [failedHost]: 'down' };
+    ctx.recorder.event(hostChecks === 'spot' ? 'body.down' : 'host.down', { host: failedHost, at: new Date(now).toISOString() });
     const recovered = await organTick(spec, first.state, facts(), first.board, new Date(now), { assign });
     const rows = leases.read();
     const after = [...foldLeases(rows).values()];
@@ -207,9 +215,40 @@ function crossHostRun(expiry: boolean): SimWorldScenario['run'] {
     const closed = rows.filter(row => row.endedAt);
     ctx.recorder.event('organ.recovered', { captain: recovered.state.captain, moves: recovered.moves, leases: after });
 
+    // Identify each expiry obligation before the legacy combined guard can hide it.
+    if (expiry) {
+      const replayForChecks = await organTick(spec, recovered.state, facts(), recovered.board, new Date(now), { assign });
+      const checks = [
+        { part: 'C1.1', event: 'synthetic lease expiry', expect: [[lost.cell, lost.seat]], observed: leases.read().filter(row => row.endedAt).map(row => [row.cell, row.seat]) },
+        { part: 'C1.2', event: 'synthetic lease expiry', expect: [['slot-1', world.workers[3]?.id, healthyHost, ['unit-one']]],
+          observed: [...recovered.moves, ...replayForChecks.moves].filter(move => move.kind === 'rebind').map(move => [move.slot, move.body, replacement?.assignment?.host, move.units]) },
+      ];
+      for (const check of checks) {
+        if (!isDeepStrictEqual(check.observed, check.expect)) {
+          return { ok: false, diff: `${check.part} ${check.event}: expected ${JSON.stringify(check.expect)}, observed ${JSON.stringify(check.observed)}` };
+        }
+      }
+    }
+
     // The existing role order prefers a running repairer. On rebind the repaired
     // slot may be elected again, now served by the reserve on the surviving host.
     const captainSlot = recovered.state.slots.find(slot => slot.id === recovered.state.captain?.key);
+    if (hostChecks === 'spot') {
+      const check = { part: 'E1.3', event: 'spot preemption re-lease', expect: [[lost.cell, lost.seat, world.workers[3]?.id, ['unit-one']]], observed: recovered.moves.filter(move => move.kind === 'rebind').map(move => [replacement?.cell, closed[0]?.seat, replacement?.assignment?.worker, move.units]) };
+      if (!isDeepStrictEqual(check.observed, check.expect)) return { ok: false, diff: `${check.part} ${check.event}: expected ${JSON.stringify(check.expect)}, observed ${JSON.stringify(check.observed)}` };
+      return { ok: true };
+    }
+    if (hostChecks === 'host') {
+      const checks = [
+        { part: 'E1.2', event: 'host loss lease reclaim', expect: [[lost.cell, lost.seat]], observed: closed.map(row => [row.cell, row.seat]) },
+        { part: 'E1.1', event: 'host loss re-election', expect: [1, healthyHost], observed: [recovered.state.stats.reelections, captainSlot?.body && placement[captainSlot.body]] },
+      ];
+      for (const check of checks) {
+        if (!isDeepStrictEqual(check.observed, check.expect)) {
+          return { ok: false, diff: `${check.part} ${check.event}: expected ${JSON.stringify(check.expect)}, observed ${JSON.stringify(check.observed)}` };
+        }
+      }
+    }
     if (recovered.state.stats.reelections !== 1 || !captainSlot?.body || placement[captainSlot.body] !== healthyHost) {
       return { ok: false, diff: 'The captain must be re-elected on the surviving host' };
     }
@@ -234,6 +273,56 @@ function crossHostRun(expiry: boolean): SimWorldScenario['run'] {
         return { ok: false, diff: 'Only the replacement may acknowledge the unit' };
       }
       ctx.recorder.event('organ.reassigned', { receipt, releases, wakes });
+      const edgeCases = [
+        { part: 'E1.4', event: 'partial fanout autopsy and member outcomes', scene: unionScaleOut[3]! },
+        { part: 'E1.5', event: 'repeated failure lesson applied', scene: unionScaleOut[4]! },
+      ];
+      for (const edge of edgeCases) {
+        try {
+          const outcome = await edge.scene.run({ ...ctx, universeRoot: join(ctx.universeRoot, edge.part) });
+          if (!outcome.ok) return { ok: false, diff: edge.part === 'E1.5'
+            ? `${edge.part} ${edge.event}: expected two subagent failures, then hand for part-c and warm lesson recall; observed ${outcome.diff}`
+            : `${edge.part} ${edge.event}: expected one failed member diagnosed and four unaffected, observed ${outcome.diff}` };
+          if (edge.part === 'E1.4') {
+            const expectedSlot = `slot-${ctx.seed % 5 + 1}`;
+            const records = Array.from({ length: 5 }, (_, i) => {
+              const slot = `slot-${i + 1}`;
+              const saved = JSON.parse(readFileSync(join(ctx.universeRoot, edge.part, 'graph-runs', 'organ-land-repair', `${slot}.json`), 'utf8')) as { unitCalls?: { node: string; unit: string; version: number; exit: string }[] };
+              return [slot, (saved.unitCalls ?? []).filter(call => call.unit === 'autopsy').map(call => [call.node, call.unit, call.version, call.exit])];
+            });
+            const expected = Array.from({ length: 5 }, (_, i) => {
+              const slot = `slot-${i + 1}`;
+              return [slot, slot === expectedSlot ? [['research-autopsy', 'autopsy', 1, 'recover']] : []];
+            });
+            if (!isDeepStrictEqual(records, expected)) return { ok: false, diff: `${edge.part} autopsy record by member: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(records)}` };
+          }
+        } catch (error) {
+          return { ok: false, diff: `${edge.part} ${edge.event}: expected success, observed ${String(error)}` };
+        }
+      }
+      const runId = `union-goal-1-${ctx.seed}`;
+      const root = join(ctx.universeRoot, 'union-goal-1');
+      let pid = 0;
+      const answer = (env: SubagentEnvelope, host: string) => ({
+        ok: true, output: [runId, env.argv!.at(-1), createHash('sha256').update(host).digest('hex'), ++pid].join('|'),
+      });
+      const union = await runUnionVerification(root, {
+        localCeiling: 5,
+        hosts: () => world.hosts.map((name, i) => ({ name, target: 'child-harness', online: true, freeSlots: 5 - i })),
+        runLocal: async env => answer(env, healthyHost),
+        runRemote: async (env, host) => answer(env, host),
+      }, runId);
+      const receipts = readReceiptRows<{ runId: string; status: string }>(join(root, 'union-receipts.jsonl'));
+      const unionChecks = [
+        { part: 'U1.1', event: 'union goal 1 members', expect: 5, observed: union.members },
+        { part: 'U1.2', event: 'union goal 1 hosts', expect: 2, observed: union.hosts },
+        { part: 'U1.3', event: 'union goal 1 receipt', expect: [[runId, 'PASS']], observed: receipts.map(row => [row.runId, row.status]) },
+      ];
+      for (const check of unionChecks) {
+        if (!isDeepStrictEqual(check.observed, check.expect)) {
+          return { ok: false, diff: `${check.part} ${check.event}: expected ${JSON.stringify(check.expect)}, observed ${JSON.stringify(check.observed)}` };
+        }
+      }
     }
     return { ok: true };
   };

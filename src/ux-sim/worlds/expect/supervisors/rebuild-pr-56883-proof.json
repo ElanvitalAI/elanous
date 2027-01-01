@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-56883-PROOF": {
+      "expect": "green",
+      "greenSince": "REBUILD-PR-56883-PROOF",
+      "reason": "Signed desktop generations and release and part retention preserve live references and refuse missing manifests."
+    }
+  }
+}

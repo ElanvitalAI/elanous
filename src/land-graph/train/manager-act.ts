@@ -79,7 +79,8 @@ export async function managerAct(root: string, acts: readonly SuperviseAct[], co
       state.checked = true;
       writeJsonAtomic(file, state);
     } catch (error) { log({ event: 'escalation-error', reason: state.leader.reason, owner: state.leader.owner, error: String(error) }); }
-    const due = !state || at >= state.at + p.period;
+    // An empty observation must not consume the next period: the first real refusal is actionable now.
+    const due = !state || (!state.leader && acts.length > 0) || at >= state.at + p.period;
     const spike = state && total >= Math.max(p.spike, state.total * p.ratio) && total > state.total;
     if ((!state || !state.pending.length) && (due || spike)) {
       const pending = acts.slice(0, p.top).map(act => ({ ...p.route(act), act, reason: act.code, count: act.count,
@@ -194,7 +195,14 @@ export function liveManagerDoors(root: string, now: Date, headFor?: (pr: number)
     for (const pr of task.act.prIds ?? []) {
       const head = await headOf(pr);
       if (!head) { unreadable.push(pr); continue; }
-      if (task.door === 're-pregate') ids.push(mail(task.id + ':' + pr, task.owner, `pregate PR #${pr} head=${head}. ${evidence}`));
+      if (task.door === 're-pregate') {
+        const { submit } = await import('../../kit/gate-desk/index.js');
+        const { liveDeskStore, loadJobKinds } = await import('../../kit/gate-desk/live.js');
+        // A refused receipt requires one fresh check per prescription, even if an older same-head job passed.
+        const result = submit(liveDeskStore(root), loadJobKinds(undefined, root), { kind: 'pregate-light', by: 'train-manager', params: { pr: String(pr), head, regate: task.id } }, +now);
+        if (result.job.status !== 'queued' && result.job.status !== 'running') throw Error('Pregate request not active: ' + result.job.status);
+        ids.push(result.job.key);
+      }
       else {
         const io = liveReviewIo(root);
         if (!io) throw Error('Review intake unavailable');

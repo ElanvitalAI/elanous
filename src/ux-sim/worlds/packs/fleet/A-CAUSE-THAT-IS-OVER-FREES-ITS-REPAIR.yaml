@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: A-CAUSE-THAT-IS-OVER-FREES-ITS-REPAIR
+    module: src/ux-sim/sim-world/fleet/A-CAUSE-THAT-IS-OVER-FREES-ITS-REPAIR.ts

@@ -8,6 +8,7 @@ import { dirname, join, posix } from 'node:path';
 import { parse } from 'yaml';
 import { runGhCliWithResult } from '../../git-fs/gh-cli.js';
 import { headRow, headVerdict, validCheapReceipt } from '../../kit/gate-desk/cheap-check.js';
+import { scheduleOverdueWideChecks } from '../../kit/gate-desk/wide-check.js';
 import { submit, TERMINAL } from '../../kit/gate-desk/index.js';
 import { liveDeskStore, loadJobKinds } from '../../kit/gate-desk/live.js';
 import { submitFailure } from '../../kit/failure-inbox/index.js';
@@ -27,10 +28,11 @@ import { readJson, writeJsonAtomic } from '../../kit/homeostasis/ledger.js';
 import { spawnElanousSync } from '../../instance/spawn-elanous.js';
 import { tryAdvisoryFileLock } from '../../storage/advisory-file-lock.js';
 import { landedRedTick, revertBranch, type CheckResult, type Landing, type LandedRedPorts } from './landed-red.js';
+import { redEvidence } from './known-test-repair.js';
 import { sharedOpenList, type LivePaths } from './live.js';
 import { SHARE_KEY } from './system-share.js';
 
-interface Known { testId: string; firstSeen: string; reporter: string; goalId: string; dispatched?: string; pr?: number; closed?: string }
+interface Known { testId: string; firstSeen: string; reporter: string; goalId: string; dispatched?: string; pr?: number; closed?: string; after?: string; seen?: { host?: string; main?: string; said?: string } }
 const LANDED = new Set(['train.landed', 'individual.landed']);
 const fileOf = (test: string) => test.split(' > ')[0]!;
 const lastPass = new Map<string, number>();
@@ -159,7 +161,7 @@ export async function landedRedPass(paths: Pick<LivePaths, 'stateRoot' | 'repo' 
       async reaches(l, test) { await letOthersWork(); return sees(test, l.files); },   // the worker that lands does its other work in between
       check: (l, tests, avoid) => ask(l, l.merged, tests, avoid),
       async repair(_l, tests) {   // known-test-repair names one goal per red test; one that still waits for its turn is opened now
-        for (const r of rowsOf(tests)) if (!r.dispatched && !r.pr) await submitFailure(r.testId, { kind: 'test', ref: r.testId, goalId: r.goalId, by: r.reporter }, root, now);
+        for (const r of rowsOf(tests)) if (!r.dispatched && !r.pr) await submitFailure(r.testId, { kind: 'test', ref: r.testId, goalId: r.goalId, by: r.reporter, evidence: redEvidence(root, r) }, root, now);
         return rowsOf(tests).map(r => r.goalId).join(' ');
       },
       repairGreen(l) {
@@ -240,13 +242,13 @@ export async function landedRedPass(paths: Pick<LivePaths, 'stateRoot' | 'repo' 
         // Do not let a slow merged-commit check hide the gained-only answer.
         const lateKey = `gained ${l.merged}`;
         if (lateFailures.length && !seen[lateKey]) {
-          reportTests(root, 'landed-check', new Date(now), lateFailures);
+          reportTests(root, 'landed-check', new Date(now), lateFailures, undefined, undefined, late?.host ?? '', late?.params.main);
           seen[lateKey] = 'red'; writeJsonAtomic(seenFile, seen);
         }
         const mergedKey = `merged ${l.merged}`;
         const mergedFailures = r.state === 'done' ? r.failures.filter(f => f.includes(' > ')) : [];
         if (mergedFailures.length && !seen[mergedKey]) {
-          reportTests(root, 'landed-check', new Date(now), mergedFailures.filter(f => !lateFailures.includes(f) || !seen[lateKey]));
+          reportTests(root, 'landed-check', new Date(now), mergedFailures.filter(f => !lateFailures.includes(f) || !seen[lateKey]), undefined, undefined, r.state === 'done' ? r.host : '', l.merged);
           seen[mergedKey] = 'red'; writeJsonAtomic(seenFile, seen);
         }
         const early = now - l.at < p.after_landing_min! * 60_000;
@@ -275,6 +277,7 @@ export async function landedRedPass(paths: Pick<LivePaths, 'stateRoot' | 'repo' 
       if (seen[told]) { await ports.tell(seen[told]!); delete seen[told]; writeJsonAtomic(seenFile, seen); } // told at the next pass when the door was shut
     } catch { /* counted again at the next pass */ }
     await landedRedTick(ports, { windowH: p.window_h!, candidatesMax: p.candidates_max!, repairWaitMin: p.repair_wait_min!, revertMax: p.revert_max!, revertOf: p.revert_of! });
+    scheduleOverdueWideChecks(root, store, kinds, now);
   } finally { release(); }
 }
 

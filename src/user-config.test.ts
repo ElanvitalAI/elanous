@@ -230,7 +230,8 @@ test('an operational state-dir override preserves its configured worktree pool',
       import { configuredWorktreeRoot } from ${JSON.stringify(module)};
       console.log(configuredWorktreeRoot());
     `],
-    env: { HOME: root, ELANOUS_STATE_DIR: root },
+    // An operational program: one started by a test counts as a test since the parents are read (test-process-signal.ts).
+    env: { HOME: root, ELANOUS_STATE_DIR: root, NODE_ENV: 'production' },
     stdout: 'pipe',
     stderr: 'pipe',
   });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-HEARD-FIRST": {
+      "expect": "green",
+      "reason": "A heard sentence stays visible before starting, corrections replace it, and risky work waits for confirmation.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

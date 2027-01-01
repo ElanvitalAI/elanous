@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/ONLY-A-REPAIR-OWES-A-RED": {
+      "expect": "green",
+      "greenSince": "ONLY-A-REPAIR-OWES-A-RED",
+      "reason": "A cell that repairs no recorded red signs by what two readers see in its scene; a cell that does, or a sensitive one, still needs the red."
+    }
+  }
+}

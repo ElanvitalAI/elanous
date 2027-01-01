@@ -1,0 +1,16 @@
+export const MY_APP_CHAT_CARD_KO: Readonly<Record<string, string>> = {
+  'Loading app card…': '앱 카드를 불러오는 중…',
+  'Could not load the app card.': '앱 카드를 불러오지 못했습니다.',
+  'App state': '앱 상태',
+  'App state: draft': '초안',
+  'App state: preview': '미리보기',
+  'App state: live': '운영 중',
+  'App state: asleep': '잠시 멈춤',
+  'App state: stopped': '중지됨',
+  'App state: put-away': '보관됨',
+  'App state: failing': '문제 있음',
+  'Preview address': '미리보기 주소',
+  'AI uses: {calls}': 'AI 사용 {calls}번',
+  'Usage ledger could not be read': 'AI 사용 횟수를 지금 읽지 못했습니다.',
+  'Open app details': '앱 상세 보기',
+};

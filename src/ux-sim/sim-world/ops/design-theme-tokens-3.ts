@@ -7,10 +7,11 @@ import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
-    id: 'DESIGN-THEME-TOKENS-3',
+    id: 'DESIGN-THEME-TOKENS-3-OPS',
     title: 'Register the theme-applied simulation scene',
     async run(ctx) {
-      const desktopScene = desktopScenarios.find((scene) => scene.id === ctx.scenarioId);
+      // The replay lives in the desktop world under its own id; this ops scene is named DESIGN-THEME-TOKENS-3-OPS.
+      const desktopScene = desktopScenarios.find((scene) => scene.id === 'DESIGN-THEME-TOKENS-3');
       if (!desktopScene) return { ok: false, diff: 'Missing desktop theme replay scene' };
 
       const result = await desktopScene.run(ctx);

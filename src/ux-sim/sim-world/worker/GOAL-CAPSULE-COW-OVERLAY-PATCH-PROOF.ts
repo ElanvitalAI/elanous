@@ -1,7 +1,7 @@
 import { openWorkspaceStore, workspaceSalvageId } from '../../../worker/capsule-workspace-store.js';
 import { execFileSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { CapsuleView, materializeWorkspace, type WorkspaceAdapter } from '../../../worker/capsule-workspace-view.js';
 import { buildCliAgentTools } from '../../../cli/agent-cli.js';
@@ -32,7 +32,8 @@ async function repositoryScene() {
     const quiet = new CapsuleView(lower, join(root, 'quiet', 'upper')); quiet.write('src/new.ts', 'new'); quiet.delete('src/worker/fleet.ts');
     const linked = await tools.dispatch('Write', { file_path: links[0], content: 'x' }); check(JSON.stringify(linked).includes('workspace-refused'), 'write replaced a link');
     await call('Bash', { command: 'cat node_modules/pkg/index.js > shell.txt && mkdir -p src/new && echo made > src/new/file.txt' });
-    const bare = join(root, 'repo'); git(root, ['init', '-q', bare]); git(bare, ['fetch', '-q', '--depth=1', source, base]);
+    const bare = join(root, 'repo'); git(root, ['init', '-q', '--bare', bare]);
+    writeFileSync(join(bare, 'objects', 'info', 'alternates'), `${resolve(source, git(source, ['rev-parse', '--git-common-dir']), 'objects')}\n`);
     const paths = (commit: string) => git(bare, ['ls-tree', '-r', '--name-only', commit]).split('\n');
     // Only part of the repository was extracted, so compare inside the extracted folders.
     const changed = git(bare, ['diff-tree', '-r', '--name-status', base, view.commit(bare, base, 'repository')]).split('\n')
@@ -55,6 +56,7 @@ export async function scene(kind: string, mutate = false) {
     git(repo, ['config', 'user.name', 'fixture']); git(repo, ['config', 'user.email', 'fixture@example.invalid']);
     for (const dir of [lower, repo]) { writeFileSync(join(dir, 'same.txt'), 'base'); writeFileSync(join(dir, 'delete.txt'), 'delete'); }
     git(repo, ['add', '.']); git(repo, ['commit', '-qm', 'base']); const base = git(repo, ['rev-parse', 'HEAD']);
+    git(repo, ['update-ref', 'refs/remotes/origin/main', base]);
     const a = new CapsuleView(lower, join(root, 'a', 'upper')), b = new CapsuleView(lower, join(root, 'b', 'upper'));
     check(!existsSync(a.upper) && !existsSync(b.upper), 'creation copied tree files');
     let promotions = 0;

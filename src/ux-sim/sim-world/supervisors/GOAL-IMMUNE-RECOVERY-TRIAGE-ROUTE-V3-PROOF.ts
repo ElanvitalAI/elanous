@@ -53,7 +53,7 @@ const timeout: SimWorldScenario = {
       const current = store.findByProvenanceKey(`failure:${row.id}:handoff:2`)!;
       assert.equal(current.to, 'COS');
       assert.ok(store.list('COS').some(m => m.id === current.id));
-      await closeFailure(row.id, 'test green synthetic-supply-repair', root, now + delay + 1);
+      await closeFailure(row.id, 'PR merged #42', root, now + delay + 1);
       await sweepFailures(root, now + delay * 2);
       assert.equal(failures(root).length, 1);
       assert.equal(failures(root)[0]!.status, 'closed');

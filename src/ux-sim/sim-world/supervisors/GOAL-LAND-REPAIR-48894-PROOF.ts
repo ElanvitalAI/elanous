@@ -46,7 +46,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     await intake.sweep();
     await intake.sweep();
     assert.deepEqual(admissions, ['48894-bbbbbbbbbbbb-new']);
-    assert.match(queue.snapshot().trim(), /^48894\|.*head=bbbbbbbbbbbb receipt=48894-bbbbbbbbbbbb-new$/);
+    assert.match(queue.snapshot().trim(), /^48894\|.*head=bbbbbbbbbbbb receipt=48894-bbbbbbbbbbbb-new(?: green=\S+)?$/);
     return { ok: true };
   },
 }];

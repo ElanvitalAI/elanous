@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CANARY-HOST-TAKES-NO-TESTS-REST-REMAINING-REST-REMAINING-REST-U1": {
+      "expect": "green",
+      "greenSince": "CANARY-HOST-TAKES-NO-TESTS-REST-REMAINING-REST-REMAINING-REST-U1",
+      "reason": "Every placement door (gatePlacement across all 9 routes and fixed fallback, hostsFor, pickHost, hostAllowed, batchRemoteRoom, fleetRoomReader, fleetResourceRoom, decideReviewPlacement) refuses a held canary host and names the hold until verdict or end time while peers stay eligible."
+    }
+  }
+}

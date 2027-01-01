@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOT-FILE-SPLIT-PLAN-AFA04E": {
+      "expect": "green",
+      "greenSince": "2026-12-18 HOT-FILE-SPLIT-PLAN-AFA04E",
+      "reason": "The extracted policy drives size, overlap and hub deferrals and preserves the empty queue result."
+    }
+  }
+}

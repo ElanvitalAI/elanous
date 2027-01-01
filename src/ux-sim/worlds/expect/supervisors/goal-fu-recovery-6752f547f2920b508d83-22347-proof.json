@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-6752F547F2920B508D83-22347-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Oversized repair PR #57628 (16400 files > cap 60) is refused before placement so it never reaches harvest as an oversized-pr fleet outcome."
+    },
+    "supervisors/GOAL-LAND-REPAIR-65911-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Placement measures an inflated file count against main, refuses a genuinely oversized repair, and waits when measurement fails."
+    }
+  }
+}

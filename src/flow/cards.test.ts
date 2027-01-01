@@ -55,6 +55,16 @@ test('same-card predecessor is translated to the preceding cell id and a later r
   expect(listChecklist('0.2.32').items[0]?.predecessors).toEqual([result.placements[0]!.id]);
 });
 
+test('flow passes each falsifier to the placement door as its completion criterion', async () => {
+  setup();
+  const card = createWishCard({ text: 'Build panel', source: 'tui', ref: 'criterion' }, store);
+  const criteria: Array<string | undefined> = [];
+  const result = await flowCard(card.cardId, { store, judge: judgeReply({ cells: [cell('a', 'Panel')], gated: [] }),
+    place: (input) => { criteria.push(input.doneCriterion); return { id: input.id, from: null, version: '0.2.31', reason: 'test placement', displaced: [] }; } });
+  expect(criteria).toEqual(['Check Panel']);
+  expect(result.placements).toHaveLength(1);
+});
+
 test('payment is a decision only; ordinary work still becomes a cell, including on fallback', async () => {
   setup();
   const wish = createWishCard({ text: 'Build checkout mock. Charge customer payment.', source: 'tui', ref: 'payment' }, store);

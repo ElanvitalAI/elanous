@@ -1,0 +1,17 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: SAFE-CLEANING-THEN-MANY-SERVERS
+    module: src/ux-sim/sim-world/guardian/SAFE-CLEANING-THEN-MANY-SERVERS.ts
+name: Safe cleaning then many servers
+claims:
+  - id: C1
+    text: A folder is removed only when every safety fact is known, and its receipt line precedes removal.
+  - id: C2
+    text: Every short server gets one cleanup in the same pass; healthy servers get none; remaining shortage asks GUARDIAN once.
+edges:
+  - id: E1
+    text: An unreadable removal ledger keeps the folder.
+universe:
+  - id: U1
+    text: Run with seeds 1 and 2 on a server.

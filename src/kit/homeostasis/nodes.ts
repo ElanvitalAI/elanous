@@ -45,7 +45,10 @@ export async function runNode(argv: readonly string[], deps: HomeostasisNodeDeps
   if (cmd === 'outer') {
     const { runOuter } = await import('./cli.js');
     const r = await runOuter(String(a ?? ''));
-    return { outcome: 'ok', rows: r.rows.length, late: r.rows.filter(x => x.state === 'late').length, deputy: r.rows.filter(x => x.rung === 'deputy').length, inner: r.inner, peers: r.peers, cards: r.cards };
+    let endedValues: readonly string[] | { error: string } = [];
+    if (r.as === 'GUARDIAN') try { endedValues = (await import('../ops-values/ended-refusals.js')).nameEndedValues(deps.stateRoot ?? (await import('./live.js')).liveStateRoot(), new Date()); }
+    catch (e) { endedValues = { error: String(e).slice(0, 200) }; } // it never costs the pass
+    return { outcome: 'ok', endedValues, rows: r.rows.length, late: r.rows.filter(x => x.state === 'late').length, deputy: r.rows.filter(x => x.rung === 'deputy').length, inner: r.inner, peers: r.peers, cards: r.cards };
   }
   if (cmd === 'kit') {
     const live = await import('./live.js');

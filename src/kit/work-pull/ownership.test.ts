@@ -12,7 +12,8 @@ describe('ownership policy reader', () => {
     const own = loadPullPolicy().ownership;
     expect(own?.split).toBe(true);
     expect(own?.supervisorSeats).toContain('OP');
-    expect(own?.offPoolLanes).toEqual(['*-MAIL-*', 'LAND-REPAIR-*']);
+    // LAND-REPAIR-HAND-POOL (12-18): repair cells left the off-pool list (repair-cells.test.ts)
+    expect(own?.offPoolLanes).toEqual(['*-MAIL-*']);
   });
   test('absent = undefined (pre-split) · bad shapes are named', () => {
     expect(parseOwnershipPolicy(undefined)).toBeUndefined();

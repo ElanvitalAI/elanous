@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { writeFileSync } from 'node:fs';
 import { sweepStep } from '../../../../graphs/loop-agents/guardian/nodes/host-readiness.js';
 import { pickHost, writeHostFacts, type ProbeDeps } from '../../../guardian-agent/hosts.js';
 import { liveWriteRows } from '../../../kit/host-readiness/live.js';
@@ -13,6 +14,7 @@ import type { SimWorldScenario } from '../types.js';
 export async function scene(root: string, seed = 1) {
   const ledgerPath = resourceLedgerPath(root);
   const policyFile = join(root, 'policy.json');
+  writeFileSync(policyFile, '{"hosts":{}}');
   const host = 'vm-' + seed;
   const now = new Date();
   const epoch = Math.floor(now.getTime() / 1000);
@@ -49,7 +51,7 @@ export async function scene(root: string, seed = 1) {
     hosts: [fact()], now: () => now, tipEpoch: epoch,
     ssh: async () => ({ status: 0, startMs: now.getTime(), endMs: now.getTime(), stderr: '', stdout: [
       'os=Linux', 'arch=aarch64', 'bun=1.3.4', 'node=v26.0.0', 'git=git version 2.43.0', 'tailnet=ok',
-      'repo=/work', 'modules=/work', 'native=' + native, 'disk_free_kb=209715200', 'mem_total_kb=33554432',
+      'repo=/work', 'modules=/work', 'native=' + native, 'pty_spawn=ok', 'pty_spawn=' + native, 'disk_free_kb=209715200', 'root_free_kb=209715200', 'mem_total_kb=33554432',
       'epoch=' + epoch, 'head_epoch=' + epoch,
     ].join('\n') }),
     writeRows: rows => liveWriteRows(rows, ledgerPath, now),

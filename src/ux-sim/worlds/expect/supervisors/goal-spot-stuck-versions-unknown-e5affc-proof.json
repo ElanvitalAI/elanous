@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SPOT-STUCK-VERSIONS-UNKNOWN-E5AFFC-PROOF": {
+      "expect": "green",
+      "reason": "Both aws/golden-aws hosts (Bun 1.4.2 behind spot-egress) pass graphs/units/spot-ready.yaml versions without customer Bun re-bootstrap or workerSetup stderr truncation; genuine catch-up failures surface untruncated and missing bun still fails closed.",
+      "greenSince": "0.4.29",
+      "productFiles": [
+        "scripts/install.sh",
+        "scripts/res/spot-actuator.sh"
+      ]
+    }
+  }
+}

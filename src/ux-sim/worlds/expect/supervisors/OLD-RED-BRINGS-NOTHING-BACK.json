@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OLD-RED-BRINGS-NOTHING-BACK": {
+      "expect": "green",
+      "greenSince": "OLD-RED-BRINGS-NOTHING-BACK",
+      "reason": "A repair that ended green comes back only for a red on a later main, seen on two servers."
+    }
+  }
+}

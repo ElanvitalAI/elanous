@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SERVER-GIT-TIDY-AT-NOON": {
+      "expect": "green",
+      "greenSince": "SERVER-GIT-TIDY-AT-NOON",
+      "reason": "The isolated server maintenance core records pack counts and preserves an unreachable commit; scheduler installation remains separate."
+    }
+  }
+}

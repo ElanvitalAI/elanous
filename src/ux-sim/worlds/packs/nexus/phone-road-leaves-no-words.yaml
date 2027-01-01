@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: PHONE-ROAD-LEAVES-NO-WORDS
+    module: src/ux-sim/sim-world/nexus/phone-road-leaves-no-words.ts

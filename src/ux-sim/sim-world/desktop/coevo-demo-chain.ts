@@ -23,7 +23,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const app = recording.targetApp;
     const say = 'Open display settings';
     const { host, seen } = recordedBrainHost(recording);
-    const card = await runOutputFirstCard({ say, app }, ref, { host, focus: { current: () => app } });
+    const card = await runOutputFirstCard({ say, app }, ref, {
+      provider: async () => ({ ok: true, outcome: 'done', result: { lines: recording.lines } }),
+      host, focus: { current: () => app },
+    });
     try {
       assert.equal(card.status, 'done');
       assert.deepEqual(card.ref, ref);

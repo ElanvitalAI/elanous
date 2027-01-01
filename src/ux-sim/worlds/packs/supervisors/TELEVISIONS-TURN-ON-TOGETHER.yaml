@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: TELEVISIONS-TURN-ON-TOGETHER
+    module: src/ux-sim/sim-world/supervisors/TELEVISIONS-TURN-ON-TOGETHER.ts

@@ -23,7 +23,7 @@ test('relaunch starts the ended mission again on the other agent — same prompt
   const work = realpathSync(mkdtempSync(join(tmpdir(), 'mission-relaunch-wt-'))); roots.push(work);
   const store = createMissionOutStore(root);
   const old = store.create({ agent: 'codex', prompt, cwd: work, outputPath: join(work, 'out.md.tmp'), targetOutputPath: join(work, 'out.md') });
-  const running = store.create({ agent: 'codex', prompt, cwd: work, outputPath: join(work, 'r.md.tmp'), targetOutputPath: join(work, 'r.md') });
+  const running = store.create({ agent: 'codex', prompt: 'a different running mission', cwd: work, outputPath: join(work, 'r.md.tmp'), targetOutputPath: join(work, 'r.md') });
   await store.finish(old.missionId, { status: 'failed', error: 'agent exited with code 1: 401 Unauthorized: Could not parse your authentication token' });
   const output: string[] = []; const errors: string[] = []; const started: string[] = [];
   const cli = new Command();
@@ -43,4 +43,5 @@ test('relaunch starts the ended mission again on the other agent — same prompt
   await cli.parseAsync(['node', 'eln', 'mission', 'relaunch', running.missionId, '--agent', 'agy', '--json']);
   expect(errors.at(-1)).toBe(`미션이 아직 실행 중입니다: ${running.missionId}\n`);
   expect(process.exitCode).toBe(1);
+  expect(started).toEqual([out.missionId]);
 });

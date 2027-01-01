@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CHAT-TITLE-WITHOUT-FILE-PATH": {
+      "expect": "green",
+      "reason": "The conversation list names a file attachment chat with the person's words.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

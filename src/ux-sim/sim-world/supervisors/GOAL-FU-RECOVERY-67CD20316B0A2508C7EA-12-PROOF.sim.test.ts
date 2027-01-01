@@ -12,7 +12,7 @@ test('replaces a recovery unit after its first capsule fails and harvests it wit
     const closed = await recoveryProof(root, 'CLOSED');
     expect(open).toMatchObject({ first: 1, second: 2, status: 'done', pr: 50101 });
     expect(open.batches[0]).not.toBe(open.batches[1]);
-    expect(open.paths[0]).toEqual(['read', 'route', 'harvest', 'autopsy', 'execution', 'place', 'cards', 'pregate', 'pass', 'report']);
+    expect(open.paths[0]).toEqual(['read', 'route', 'harvest', 'pr-book', 'autopsy', 'execution', 'place', 'cards', 'pregate', 'pass', 'report']);
     expect(open.trace.filter(row => row.startsWith('sim-host:FU-RECOVERY-67CD20316B0A2508C7EA-12:'))).toHaveLength(2);
     expect(open.views).toContain(50101);
     expect(closed.views).toContain(50101);

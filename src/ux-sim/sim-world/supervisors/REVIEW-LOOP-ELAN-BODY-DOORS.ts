@@ -37,7 +37,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const head = 'b'.repeat(40);
     const head3 = 'c'.repeat(40);
     const snapshot = (fetchedAt: number, heads: Record<number, string> = {}) => writeFileSync(path, JSON.stringify({ v: 1, slug, fetchedAt,
-      prs: [41, 42, 43, 44, 45].map(number => ({ number, headRefOid: heads[number] ?? head, files: [{ path: 'src/work.ts' }] })) }));
+      prs: [41, 42, 43, 44, 45].map((number) => ({ number, headRefOid: heads[number] ?? head, files: [{ path: 'src/work.ts' }] })) }));
     function save(pr: number, round: number, mustFix: string[] | null, opts: { headCommit?: string; r1Core?: { total: number; open: number }; findings?: Array<{ text: string; class: 'core' | 'edge'; fixed?: true }> } = {}) {
       const headCommit = opts.headCommit ?? (round === 1 ? 'a' : 'b').repeat(40);
       writeFileSync(join(dir, `pr-${pr}-${headCommit.slice(0, 12)}.json`), JSON.stringify({
@@ -92,14 +92,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.ok(mail.includes('BRD/review-split-prescribe-41-' + head3), `expected split-prescribe for #41@${head3}`);
     assert.equal(desk.list().filter(j => j.params.pr === '41' && j.params.head === head3).length, 0);
     // Demand-derived act caps bound how many acts fire in one tick/hour.
-    assert.ok(rowsAfter.filter(r => r.kind === 'review-act' && r.door === 'review-repair-request' && r.state === 'sent').length <= policy.repairsPerTick);
-    // Both sides of the merge require the same checks; keep them after the repeated tick.
-    assert.deepEqual(
-      rowsAfter.filter((r): r is Extract<RoundsLedgerRow, { kind: 'review-direction' }> => r.kind === 'review-direction' && r.pr === 41).map(r => [r.head, r.choice, r.facts?.recell]),
-      [[head, 'fleet-repair', false], [head3, 'close', true]],
-    );
-    assert.ok(mail.includes('BRD/review-split-prescribe-41-' + head3), `expected split-prescribe for #41@${head3}`);
-    assert.equal(desk.list().filter(j => j.params.pr === '41' && j.params.head === head3).length, 0);
     assert.ok(rowsAfter.filter(r => r.kind === 'review-act' && r.door === 'review-repair-request' && r.state === 'sent').length <= policy.repairsPerTick);
 
     // A readable alternate for the same head cannot replace the broken canonical review.

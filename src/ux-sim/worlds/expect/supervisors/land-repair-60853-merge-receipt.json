@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-60853-MERGE-RECEIPT": {
+      "expect": "green",
+      "reason": "The guarded receipt preserves both sides and both parents of a conflicting merge",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

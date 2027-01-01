@@ -9,6 +9,7 @@ import type { GateRunner } from '../../scripts/release-loop/gate-types.js';
 import { resolveGateImagePin } from '../../scripts/release-loop/gate-image-pin.js';
 import { gateEnvFingerprint } from '../../scripts/release-loop/gate-baseline-receipt.js';
 import { POD_RESULT_MARKER, runPodCommand, type RunPodCommandOptions } from '../../src/task-orchestrator/surfaces/pod-command-job.js';
+import { HostPoolLease } from '../pod-lease/host-lease.js';
 import { parsePodPool, PodPoolScheduler, type PodPoolMember, type PoolImageSync } from '../task-orchestrator/surfaces/pod-pool.js';
 
 export interface GateRosterScenario {
@@ -134,7 +135,7 @@ export async function simGateRosterSecondPool(scenario: GateRosterScenario, temp
     };
     return runPodCommand({ ...options, kubectl, imageCommit: CUT, env: { NODE_ENV: 'test' }, configHostMirror: () => undefined,
       ghToken: () => 'simulated-token', artifactsRoot: join(runRoot, 'pod-artifacts'), pollMs: 0,
-      sleep: async () => {}, log: () => {},
+      sleep: async () => {}, log: () => {}, shelfLookup: () => null,
       syncImages: async (syncMembers) => new Map(syncMembers.map((member) => [member.context, {
         ok: true, action: 'fresh' as const, detail: 'simulated pinned image available', ms: 0,
         imageRef: `registry.invalid/elanous-harness@${DIGEST}`,
@@ -142,10 +143,35 @@ export async function simGateRosterSecondPool(scenario: GateRosterScenario, temp
     });
   };
   const schedulerMembers: PodPoolMember[] = members.map((member) => ({ ...member, k3dCluster: 'elanous-pool' }));
-  const scheduler = new PodPoolScheduler(schedulerMembers);
+  const schedulerKubectl = (args: readonly string[]) => {
+    const context = args[0] === '--context' ? args[1]! : '';
+    if ((scenario.unreachableHosts ?? []).includes(context) && failedOnce.has(context)) {
+      return { status: 1, stdout: '', stderr: `Unable to connect to ${context}: dial tcp: i/o timeout` };
+    }
+    if (args.includes('nodes')) {
+      return { status: 0, stdout: JSON.stringify({ items: [{ metadata: { name: `${context}-node` }, status: { allocatable: { cpu: '8', memory: '128Gi' }, conditions: [{ type: 'Ready', status: 'True' }] } }] }), stderr: '' };
+    }
+    if (args.includes('top')) return { status: 1, stdout: '', stderr: 'unavailable' };
+    return { status: 0, stdout: JSON.stringify({ items: [] }), stderr: '' };
+  };
+  const scheduler = new PodPoolScheduler(schedulerMembers, {
+    kubectl: schedulerKubectl,
+    dns: (context) => ((scenario.unreachableHosts ?? []).includes(context) && failedOnce.has(context) ? 'unknown' : 'ready'),
+    hostLease: new HostPoolLease('gate-roster-second-pool', { dir: join(runRoot, 'pool-leases'), processStart: () => 'test-start' }),
+    // source: src/task-orchestrator/surfaces/pod-pool.test.ts
+    pollMs: 2,
+  });
+  const isHostDown = (host: string) => members.some((m) => (m.sshHost === host || m.context === host)
+    && (scenario.unreachableHosts ?? []).includes(m.context) && failedOnce.has(m.context));
   const productionRunner = createGateRunner(repo, undefined, command, runPod, scheduler, () => '', {
     podImageDigest: () => DIGEST,
     kubectl: (() => ({ status: 0, stdout: '', stderr: '' })) as never,
+    ssh: (host) => (isHostDown(host) ? { rc: 255, output: `ssh: connect to host ${host}: Connection timed out` } : { rc: 0, output: '' }),
+    remoteRun: (host, cmd) => (isHostDown(host)
+      ? { status: 1, stdout: '', stderr: `ssh: connect to host ${host}: Connection timed out` }
+      : cmd === 'uname -s'
+        ? { status: 0, stdout: 'Linux\n', stderr: '' }
+        : { status: 1, stdout: '', stderr: 'simulated remoteRun: command not mocked' }),
   });
   const actualSweep = productionRunner.sweep.bind(productionRunner);
   let observedSweep: Awaited<ReturnType<GateRunner['sweep']>> | undefined;
@@ -173,7 +199,8 @@ export async function simGateRosterSecondPool(scenario: GateRosterScenario, temp
       return member ? scenario.imageDigests[member.context] ?? null : null;
     }, () => null,
     async (syncMembers, _image, _localCommit) => new Map<string, PoolImageSync>(syncMembers.map((member) => [member.context,
-      { ok: true, action: 'fresh', detail: 'simulated image probe completed without digest', ms: 0 }]))); }
+      { ok: true, action: 'fresh', detail: 'simulated image probe completed without digest', ms: 0 }])),
+    () => null); }
     catch (error) {
       const gateError = String(error).replace(/^Error: /, '');
       if (!gateError.includes('HQ shard result batch is incomplete')) throw error;

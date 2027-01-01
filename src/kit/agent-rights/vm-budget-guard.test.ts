@@ -8,13 +8,14 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { appendVmSpendRow } from '../budget-meter/vm-monthly-cap.js';
 import { evaluateVmBudgetGuard, liveProfilePorts, parseVmStartBudgetCommand } from './live.js';
 import { agentRightsFor, runProfileCommand, type ProfilePorts } from './profile.js';
 import { guardianVoiceTurn } from '../../guardian-agent/voice.js';
 import { fileMemory } from '../../judge-butler/memory.js';
-import { recordWorldEvents } from '../../resource-ledger/resource-ledger.js';
+import { recordWorldEvents, resourceLedgerPath } from '../../resource-ledger/resource-ledger.js';
+import type { CommandTable } from '../elan-organ/action-commands.js';
 
 const temps: string[] = [];
 afterEach(() => {
@@ -25,6 +26,10 @@ const NOW = new Date(Date.UTC(2026, 11, 10, 12, 0, 0));
 const PAID_CATALOG_HOST = { host: 'metered-vm', kind: 'cloud', ramGiB: 64, cpu: 8, ratePerHourUsd: 1, source: 'discovered' } as const;
 const catalog = [PAID_CATALOG_HOST];
 const SYNTHETIC_VM = 'burst-vm-1';
+/** Since #46835 a command that the installed CLI does not have is refused before any guard is asked, and `eln vm` is none today. The
+ *  budget guard is what these tests look at, so the list of commands here has it. */
+const guardianRights = () => ({ ...agentRightsFor('guardian')!,
+  commands: () => ['vm', 'vm start'].map(path => ({ path: path.split(' '), aliases: [], options: [] }) as unknown as CommandTable[number]) });
 
 function makeRoot(): string {
   const dir = mkdtempSync(join(tmpdir(), 'vm-budget-guard-'));
@@ -76,7 +81,7 @@ describe('VM-BUDGET-MONTHLY-CAP · live coordinator budget-over guard', () => {
 
   test('200만 + 5만 -> allowed (exec runs, 0 cards); >80% -> allowed + OP warn card; 290만 + 20만 -> denied + OP card', async () => {
     const root = makeRoot();
-    const eff = agentRightsFor('guardian')!;
+    const eff = guardianRights();
     const ctx = { agent: 'GUARDIAN', by: 'OP', why: 'test-vm-budget' };
 
     // Prior-month spend must not count toward December cap.
@@ -148,7 +153,7 @@ describe('VM-BUDGET-MONTHLY-CAP · live coordinator budget-over guard', () => {
 
   test('catalog host rate works end-to-end and unknown VM / broken policy fail closed', async () => {
     const root = makeRoot();
-    const eff = agentRightsFor('guardian')!;
+    const eff = guardianRights();
     const ctx = { agent: 'GUARDIAN', by: 'OP', why: 'test-catalog' };
 
     appendVmSpendRow(root, {
@@ -191,7 +196,7 @@ describe('VM-BUDGET-MONTHLY-CAP · live coordinator budget-over guard', () => {
     const root = makeRoot();
     const memory = fileMemory(join(root, 'guardian-mem'), { agent: 'guardian', supervisor: 'OP', demoters: new Set(['OP']) });
     const view = { now: NOW, probes: [], procs: new Map(), registry: new Map(), ready: null, hands: null };
-    const rights = agentRightsFor('guardian')!;
+    const rights = guardianRights();
 
     const runVoice = async (argv: string[]) => {
       const cards: Array<{ to: string; kind: string; body: string }> = [];
@@ -248,5 +253,22 @@ describe('VM-BUDGET-MONTHLY-CAP · live coordinator budget-over guard', () => {
     expect(t3.cards[0]).toMatchObject({ to: 'OP', kind: 'request' });
     expect(t3.cards[0]?.body).toContain('vm-start');
     expect(t3.cards[0]?.body).toContain('CEO');
+  });
+
+  test('a rented server in the resource ledger counts to the month; a ledger that cannot be read refuses the start', () => {
+    const root = makeRoot(), path = resourceLedgerPath(root), policyPath = pinned3m(root);
+    const ask = () => evaluateVmBudgetGuard(root, `eln vm start ${SYNTHETIC_VM} --hourly-krw 100000 --hours 2`, { now: NOW, policyPath });
+    expect(ask().deny).toBe(false);
+    const at = new Date(Date.UTC(2026, 11, 5)).toISOString(), resource = { type: 'host', host: 'rented', cpuSlots: 1 };
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, [
+      { event: 'alloc.reserve', at, id: 'a1', who: 'RES', purpose: 'work', consumer: 'manual', resource, amount: {}, ttlMs: 3_600_000 },
+      { event: 'alloc.grant', at, id: 'a1', expiresAt: at, mode: 'allocated', reason: 'x', alerts: [], resource },
+      { event: 'alloc.release', at, id: 'a1', usage: { usd: 2_100 } },   // 2,100 USD at 1,400 won = 2,940,000 won
+    ].map(row => JSON.stringify(row)).join('\n') + '\n');
+    expect(ask()).toMatchObject({ deny: true, to: 'OP' });
+    rmSync(path);
+    mkdirSync(path);
+    expect(ask()).toMatchObject({ deny: true, to: 'OP' });
   });
 });

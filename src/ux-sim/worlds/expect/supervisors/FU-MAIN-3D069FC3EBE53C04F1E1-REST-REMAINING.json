@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-3D069FC3EBE53C04F1E1-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-3D069FC3EBE53C04F1E1-REST-REMAINING",
+      "reason": "The existing Windows office and current-head receipt proof remains green, and duplicate condition answers are not accepted as proof."
+    }
+  }
+}

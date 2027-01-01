@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/NEXT-MEETING-AT-ONE-PRESS": {
+      "expect": "green",
+      "greenSince": "NEXT-MEETING-AT-ONE-PRESS",
+      "reason": "The real HQ gate, phone key, /v1/actions/run door, calendar-port ICS parser, vault secrets, and the shipped page «Quick things»; made up: tailscale whois, plain HTTP client, and ICS calendar body."
+    }
+  }
+}

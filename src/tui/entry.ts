@@ -1,4 +1,12 @@
 import { recordHandActivity, recordTurnStart } from '../fed-state/turn-writer.js';
+
+/** Keep a person's different draft, but do not redraw text that the queue just submitted. */
+export function draftToRestoreAfterQueuedSubmission(draft: string, submitted: string): string | null {
+  const draftText = draft.trim();
+  if (!draftText || draftText === submitted.trim()) return null;
+  return draft;
+}
+import { detectLocale } from '../expression/locale.js';
 import { createDefunctReaper } from './defunct-reaper.js';
 import { createIdleSidetabTickGate, loadTuiIdleCpuPolicy } from '../kit/tui-idle-cpu/index.js';
 import { updateToolActivity, toolActivityLines, interleavedTurnLines, runningToolLabel, isToolRunLine, isToolActivityLine, TOOL_RUNNING_GLYPH, type ToolActivityRow } from './chat/tool-activity.js';
@@ -125,6 +133,7 @@ import { createGraphDetailController } from './graph-detail/controller.js';
 import { createRunnerProgressProjector } from '../graph-view/runner-progress.js';
 import { createNodeLivenessTui, nodeLivenessFooterLine, nodeLivenessProgressRow, withNodeLivenessToolRow } from '../graph-view/node-liveness-tui.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { createTurnHoldObserver, writeTurnHold } from '../kit/hand-stall/turn-hold.js';
 import { graphViewShowsBlock, graphViewShowsHint, graphViewSurfaceMode, graphViewTurnLines } from '../graph-view/surface.js';
 import { createShellApprovalSession, shellApprovalPromptHelp, shellApprovalPromptTitle } from './shell-approval-session.js';
 import { createPublishApprovalHost } from './publish-approval-session.js';
@@ -153,6 +162,7 @@ import { createSeatMailAdapter, createSeatMailBusBridge, type SeatMailAdapter, t
 import { createTurnEventBus } from './turn-events/bus.js';
 import { createNoticeDedupeGate, completionKey } from './turn-events/notice-dedupe.js';
 import { getAgentEventEmitter } from '../agent-events/emit.js';
+import { takeTurnReport } from './turn-report.js';
 import { liveHandTitleReporter, createModelReporter } from '../seat/hand-tab-title.js';
 import { createAgentEventBridge, createTerminalAgentStatus } from './agent-event-bridge.js';
 import { readCapsuleWakePolicy } from './orphan-completion-watch.js';
@@ -505,6 +515,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   const seatPassiveFlush = detectSeat(process.cwd()) !== null;
   const activeShellCapsules = new Set<string>();
   const agentEventSink = getAgentEventEmitter();
+  const turnReport = takeTurnReport();
   const terminalAgentStatus = createTerminalAgentStatus(process.stdout);
   const agentEvents = createAgentEventBridge(agentEventSink, undefined, terminalAgentStatus);
   // HAND-NAME-NEUTRAL-DYNAMIC ①: a hand seat's els tab title follows its cell · space · model (turn start/end · off the turn path).
@@ -596,6 +607,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     if (next) finishFirst.noteTurnStarted();
     if (next) { deadWait.turnStarted(); deadWaitShown = null; }
     agentEvents.busy(next);
+    if (next) turnReport?.began(); else turnReport?.ended(messages);
     refreshHandTitle(next ? 'turn-start' : 'turn-end');
     if (!next) handPregateAfterTurn?.();
     if (!next && wakeupBusTurn !== null) { wakeupBusConsumer?.settle(wakeupBusTurn, doorOutcomeOf(doorTurnKind)); wakeupBusTurn = null; }
@@ -1093,6 +1105,15 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   // SEAT-GRACEFUL-QUIT-CONTROL (CX-12 #89832 · TC #89800/#89986): a seat-stop request exits the loop through this key
   // after the turn ended (quit · migrate) or after an abort (force). Ctrl+Q stays as the stuck-TUI rung, unchanged.
   const seatStopKey: Key = { name: '', ctrl: false, shift: false, raw: '' };
+  // Only the resumed TUI can acknowledge a successful replacement, never the old process.
+  const resumedRequest = process.env.ELANOUS_MIGRATE_SUCCESS_REQUEST;
+  const resumedSession = process.env.ELANOUS_MIGRATE_SUCCESS_SESSION;
+  delete process.env.ELANOUS_MIGRATE_SUCCESS_REQUEST;
+  delete process.env.ELANOUS_MIGRATE_SUCCESS_SESSION;
+  if (resumedRequest && resumedSession && id === resumedSession) {
+    try { emitTurnLife('turn-life:seat-control-relaunch', { eventId: resumedRequest, sessionId: resumedSession, pid: process.pid, outcome: 'success' }); } catch { /* observation is fail-open */ }
+  }
+  let observeSeatHold = () => {};
   const offSeatStop = await (async () => {
     const [{ createSeatControl }, { writeSeatControlHandoff }, { requestTuiSelfRestart }, { join }] = await Promise.all([
       import('../seat/seat-control.js'), import('../seat/seat-control-handoff.js'),
@@ -1121,12 +1142,21 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     const driver = createSeatStopDriver({ control: seatControl, busy: () => busy,
       capsulesActive: () => activeShellCapsules.size > 0 });
     seatStopRef.current = driver;
-    return setSeatStopHandler(async (request) => {
+    const holdSeat = detectSeat(process.cwd())?.seat;
+    const observeHold = () => {
+      if (!holdSeat) return;
+      try { writeTurnHold(effectiveInstanceRoot(), holdSeat, driver.queueHold(Date.now(), queue.count)); } catch { /* observation is fail-open */ }
+    };
+    const holdObserver = createTurnHoldObserver(observeHold);
+    observeSeatHold = holdObserver.tick;
+    const unregister = setSeatStopHandler(async (request) => {
       // JUD-B #38765 ⓜ: the driver owns the live requestId (pinned per request, restored on refusal) — this handler never writes it.
       const result = await driver.request(request, id ?? undefined);
       try { emitTurnLife('turn-life:seat-stop-requested', { requestId: request.requestId, mode: request.mode, busy, result, turnId: id ?? null }); } catch { /* observability is fail-open */ }
+      holdObserver.sampleNow();
       return result;
     });
+    return () => { observeSeatHold = () => {}; if (holdSeat) { try { writeTurnHold(effectiveInstanceRoot(), holdSeat, null); } catch {} } unregister(); };
   })();
   const offSeatModel = (() => {
     const driver = createSeatModelDriver({
@@ -2937,6 +2967,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       hasNotices: notices.length > 0,
       hasDraft: input.editor.text.length > 0,
       busy,
+      locale: detectLocale() === 'ko' ? 'ko' : 'en',
       // Shown at session start only: the first key press (welcomePending) takes it away for this session.
       ...(welcomePending ? { logo: { ...logoFacts, model: nextTuiShortStatus(compactStatusInput).model, cwd: displayCwd(process.cwd()).full } } : {}),
     });
@@ -3561,9 +3592,8 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         onSuperseded: () => { heldNotices.unshift(notice); },
         onNotInjected: () => {
           const followers = bundled?.slice(1) ?? [];
-          if (followers.length === 0) return;
-          heldNotices.unshift(...followers);
-          injectKey(queueWake);
+          if (followers.length > 0) heldNotices.unshift(...followers);
+          if (followers.length > 0 || heldNotices.length > 0) injectKey(queueWake);
         },
         afterDispatch: () => { entryDoor?.releaseIfUnstarted(reservation); },
       }).finally(() => { noticesInFlight--; });
@@ -3669,6 +3699,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   // 관측 = debug.log('autopilot', on|off|pause|resume|stop|armed|release-goal-cleared|decided) · 인지 = controller.turnEnded ·
   // 수복 = arm a wake through the ScheduleWakeup scheduler (the same door as the model's own wakes) · human = pause.
   let autopilotTick: ReturnType<typeof setInterval> | null = null;
+  let handPullProbeStop: (() => Promise<void>) | null = null;
   // MAIL-ANTI-FLOOD F·G — the diverted-ledger feed (self-wakes · coach notes · folded digest · turn stamps).
   let divertedFeed: SelfWakeCoachFeed | null = null;
   let divertedFeedTick: ReturnType<typeof setInterval> | null = null;
@@ -3854,6 +3885,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     try {
       const [ap, { isCoordinatorSeat }, { join }, { homedir }, { existsSync, appendFileSync }] = await Promise.all([
         import('../session-autopilot/autopilot.js'), import('../seat/seat-role.js'), import('node:path'), import('node:os'), import('node:fs')]);
+      if (tuiClosed) return;
       const seat = detectSeat(process.cwd())?.seat ?? null;
       // HAND-PULL-FIRST (CEO 11-25 17:1x) — a hand seat whose cell closed (or that has none) pulls `eln work next` itself.
       // Guard: only when the installed `eln work next --help` succeeds (#40096) — probed at most every 10 min; cells cached 60 s.
@@ -3861,18 +3893,32 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
         // The probe runs in the background (never on the turn-end path): until it answers, no hand pull.
         let probe: { at: number; ok: boolean } | null = null;
         let probing = false;
+        let activeChild: import('node:child_process').ChildProcess | null = null;
+        handPullProbeStop = async () => {
+          const pending = activeChild;
+          if (!pending || pending.exitCode !== null || pending.signalCode !== null) return;
+          await new Promise<void>((resolve) => {
+            const done = (): void => { clearTimeout(timer); resolve(); };
+            // Bound TUI exit wait if the killed hand-pull probe child never emits exit/error.
+            const timer = setTimeout(done, 5_000);
+            pending.once('exit', done);
+            pending.once('error', done);
+            try { pending.kill('SIGKILL'); } catch { done(); }
+          });
+        };
         const refreshProbe = (now: number): void => {
-          if (probing || (probe && now - probe.at <= 10 * 60_000)) return;
+          if (tuiClosed || probing || (probe && now - probe.at <= 10 * 60_000)) return;
           probing = true;
           try {
             // The installed CLI the hand will run (spawnElanous single entry · universe stamp).
             const { spawnElanous } = require('../instance/spawn-elanous.js') as typeof import('../instance/spawn-elanous.js');
             const child = spawnElanous(['work', 'next', '--help'], { executable: 'eln', stdio: 'ignore', timeout: 15_000 });
-            const settle = (ok: boolean): void => { probe = { at: Date.now(), ok }; probing = false; };
+            activeChild = child;
+            const settle = (ok: boolean): void => { activeChild = null; probe = { at: Date.now(), ok }; probing = false; };
             child.once('exit', (code) => { settle(code === 0); });
             child.once('error', () => { settle(false); });
             child.unref();
-          } catch { probe = { at: now, ok: false }; probing = false; }
+          } catch { activeChild = null; probe = { at: now, ok: false }; probing = false; }
         };
         refreshProbe(Date.now());
         let cells: { at: number; state: import('../session-autopilot/goal-drive.js').HandCellState } | null = null;
@@ -4088,7 +4134,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
       : null;
     replacementContextFor = candidateLine ? { text: personTurnText.trim(), line: candidateLine } : null;
     turnStartLabel = { door: 'queue-user', text: personTurnText.trim(), itemId: handoff.id, eventId: handoff.msgId ?? handoff.id }; // 출처: #38804 — eventId = msgId ?? id(itemId 는 #92565 규칙 그대로 · OP msg:93180)
-    restoreDraft = input.editor.text;
+    restoreDraft = draftToRestoreAfterQueuedSubmission(input.editor.text, personTurnText);
     input.setText(personTurnText);
     focus = 'input';
     input.clearHistory();
@@ -4164,6 +4210,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
   // same urgent-steer path as Ctrl+Enter; while lines wait the frame repaints each second for the «Ns» mark.
   const humanFirstPolicy = readHumanInputFirstPolicy();
   const personYieldTimer = setInterval(() => {
+    observeSeatHold();
     if (!busy || tuiClosed) return;
     const waiting = queue.items.filter((item) => item.kind === 'user' && item.mode === 'chat');
     if (waiting.length === 0) return;
@@ -6984,6 +7031,7 @@ export async function showNextTui(options: NextTuiOptions = {}): Promise<void> {
     if (queueIdleTimer !== null) clearInterval(queueIdleTimer);
     clearInterval(personYieldTimer);
     if (autopilotTick !== null) clearInterval(autopilotTick);
+    await (handPullProbeStop as (() => Promise<void>) | null)?.();
     if (divertedFeedTick !== null) clearInterval(divertedFeedTick);
     clearInterval(handRaiseTick);
     // MF(r3): TUI 닫힘 → 자리 우편 감시 폴링도 정지(핸들 보존으로 가능). 남으면 messages.db 를 계속 열고 죽은 큐에 notice 를 넣는다.

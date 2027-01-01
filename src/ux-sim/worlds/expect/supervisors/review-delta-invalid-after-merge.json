@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "entries": {
-    "supervisors/REVIEW-DELTA-INVALID-AFTER-MERGE": {
+    "supervisors/REVIEW-DELTA-INVALID-AFTER-MERGE-SUPERVISORS": {
       "expect": "green",
       "greenSince": "2026-12-14",
       "reason": "An oversized merged PR delta can recover with one full review and pre-heal failures leave the PR budget intact."

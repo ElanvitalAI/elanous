@@ -90,6 +90,21 @@ test('a withdrawn class key: thrown refusal and error stopReason → the plain n
     expect(String(end2?.data.text)).toStartWith('강사가 이 수업 세션을 종료했습니다(Class Two).');
     expect(String(end2?.data.text)).not.toMatch(/openrouter|Key limit|https?:/);
     expect(readSeats(seatsPath).length).toBe(0);
+
+    // a refused sign-in that the turn returns: the class notice for an ended seat, the reason of the page once no seat is left
+    const third = await take('Class Three');
+    store.revokeGrant(third.id);
+    mock.restore();
+    spyOn(coreTurnModule, 'runCoreTurn').mockImplementation(async () => ({ stopReason: 'auth_rejected', finalText: '' }) as never);
+    const refused = await turn('s-refused');
+    expect(refused.some((f) => f.event === 'error')).toBe(false);
+    const end3 = refused.find((f) => f.event === 'turn-end');
+    expect(end3?.data.stopReason).toBe('end_turn');
+    expect(String(end3?.data.text)).toStartWith('강사가 이 수업 세션을 종료했습니다(Class Three).');
+    expect(readSeats(seatsPath).length).toBe(0);
+    const seatless = await turn('s-seatless');
+    expect(seatless.some((f) => f.event === 'turn-end')).toBe(false);
+    expect(seatless.find((f) => f.event === 'error')?.data.failure).toBe('sign-in');
   } finally {
     server.stop(true);
     store.close();

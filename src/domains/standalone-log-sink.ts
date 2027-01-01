@@ -16,6 +16,7 @@ export async function registerStandaloneLogSink(
   surface: string,
   opts: { wrapSink?: (sink: import('../mss/logging/sink.js').LogSink) => import('../mss/logging/sink.js').LogSink } = {},
 ): Promise<boolean> {
+  try { (await import('../llm/paid-use.js')).declareProcessKind(surface); } catch { /* unnamed = never pays */ }
   try {
     const [storeMod, dbgMod, cfgMod] = await Promise.all([
       import('../mss/logging/log-store.js'),

@@ -21,7 +21,7 @@ const FIXED_EPOCH_MS = Date.parse('2026-12-16T00:00:00Z');
 const job = videoJob;
 const spec = parseGrantPolicy(raw).jobs[job]!;
 const price = holdMicros(spec);
-const input = { image_b64: 'iVBORw0KGgo=', prompt: 'Slow pan', seconds: api.video.defaultSeconds };
+const input = { image_b64: 'iVBORw0KGgo=', prompt: 'Slow pan', seconds: api.seatVideo.defaultSeconds };
 
 // Shared with the adapter's 429 tests. No real transport, including the signed PUT.
 export function throttledVideo(mode: string, secret: string, deadline: number) {
@@ -38,7 +38,7 @@ export function throttledVideo(mode: string, secret: string, deadline: number) {
         return Response.json({ upload_url: api.apiBase + '/put', public_url: api.apiBase + '/photo' });
       }
       if (init.method === 'PUT') return new Response(null);
-      if (path === api.video.path) {
+      if (path === api.seatVideo.path) {
         calls.submits++;
         if (mode !== 'submit') return Response.json({ request_id: 'req', status_url: api.apiBase + status });
       } else if (path === status && init.method === 'GET') {

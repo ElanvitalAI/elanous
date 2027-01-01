@@ -15,6 +15,7 @@ const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const INDEX_DIR = '.approvals-index';
 /** The index `graph runs` keeps (state-store.ts): finished runs with the same three facts. A first walk starts from it. */
 const LIST_INDEX_DIR = '.list-index';
+const FINISHED = new Set(['done', 'failed', 'budget-exceeded', 'cancelled']);
 /** A folder changed this recently may change again within the same tick of its clock: it is listed again next time. */
 const SETTLED_MS = 50; // not-policy: how coarse a file system's change time can be
 /** A walk on the main thread gives way after this long, for this long. */
@@ -71,8 +72,8 @@ export function createApprovalScanner(root: string, opts: { /** keep the index o
       if (lines <= 2 * known.size + 100) return known;
     } catch {
       try {
-        const rows = (JSON.parse((JSON.parse(readFileSync(join(base, LIST_INDEX_DIR, graphId), 'utf8')) as { payload: string }).payload) as { rows: Array<{ file: string; ino: number; size: number; mtime: number }> }).rows;
-        for (const row of rows) known.set(row.file, stampOf({ ino: row.ino, size: row.size, mtimeMs: row.mtime }));
+        const rows = (JSON.parse((JSON.parse(readFileSync(join(base, LIST_INDEX_DIR, graphId), 'utf8')) as { payload: string }).payload) as { rows: Array<{ file: string; ino: number; size: number; mtime: number; row?: { status?: string } }> }).rows;
+        for (const row of rows) if (row.row?.status && FINISHED.has(row.row.status)) known.set(row.file, stampOf({ ino: row.ino, size: row.size, mtimeMs: row.mtime }));
       } catch { return known; }
     }
     try {
@@ -137,7 +138,7 @@ export function createApprovalScanner(root: string, opts: { /** keep the index o
       } catch (error) {
         if (gone(error)) folders.delete(graphId);
         else if (folder) { folder.settled = false; folder.unreadable++; }
-        else throw error;
+        else folders.set(graphId, { ino: 0, mtime: 0, settled: false, known: new Map(), waiting: new Map(), unreadable: 1 });
       }
     }
     const all = [...folders.values()];

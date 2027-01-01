@@ -1,8 +1,9 @@
 import { enrollmentPolicy } from '../relay/enrollment-policy.js';
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { withFileLockSync } from '../storage/file-lock.js';
+import { jsonObject, readKept, writeKept } from '../storage/kept-file.js';
 import { agreeToPrivacy, consentAskedBy, PolicyConsentRequiredError } from './member-consent.js';
 import { issueToPrivateFile } from './member-key-token-cli.js';
 import type { IssuedMemberKey } from '../nexus/members/member-store.js';
@@ -37,9 +38,11 @@ export function readRelaySetting(configPath: string): RelaySetting {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_CONFIG_BYTES
       || (process.getuid && stat.uid !== process.getuid())) throw new Error();
-    const parsed: unknown = JSON.parse(readFileSync(fd, 'utf8'));
-    if (!object(parsed)) throw new Error();
-    config = parsed;
+    let own: Record<string, unknown> | undefined;
+    try { own = jsonObject(readFileSync(fd, 'utf8')); } catch { /* there, but not readable: the last saved text answers */ }
+    if (!own) { const read = readKept(configPath, jsonObject); if (typeof read === 'object') own = read.value; }
+    if (!own) throw new Error();
+    config = own;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     // A dangling symlink is not an absent config.
@@ -55,11 +58,7 @@ export function readRelaySetting(configPath: string): RelaySetting {
 
 /** Swap in a new relay part atomically. The caller holds the config lock. */
 export function writeRelaySetting(configPath: string, { config, nexus }: RelaySetting, relay: Record<string, unknown>): void {
-  const temporary = configPath + '.' + randomUUID() + '.tmp';
-  try {
-    writeFileSync(temporary, JSON.stringify({ ...config, nexus: { ...nexus, relay } }, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
-    renameSync(temporary, configPath);
-  } finally { try { unlinkSync(temporary); } catch { /* already committed */ } }
+  writeKept(configPath, JSON.stringify({ ...config, nexus: { ...nexus, relay } }, null, 2) + '\n', jsonObject, { mode: 0o600 });
 }
 
 /**

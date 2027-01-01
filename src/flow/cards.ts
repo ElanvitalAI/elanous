@@ -85,12 +85,12 @@ export async function splitCard(card: TaskCard, deps: FlowDeps = {}): Promise<Fl
     ? [{ id: 'a', title: risky.length ? safeParts.join(' ').slice(0, 80) : source.title, owner: 'OP', falsifier: `카드 ${card.id} 원문의 안전한 요구를 확인한다`, predecessors: [] }]
     : [];
   const cells: FlowCell[] = rawCells.filter(c => !unsafe(c.title) && !unsafe(c.falsifier) && !risky.some(part => c.title.includes(part.text)))
-    .map(c => ({ id: `${prefix}-${c.id}`, title: c.title, owner: c.owner, falsifier: c.falsifier,
+    .map(c => ({ id: `${prefix}-${c.id}`, title: c.title, owner: c.owner, falsifier: c.falsifier, dispatchKind: 'ops' as const,
       priority: c.priority ?? source.priority, predecessors: c.predecessors.map(p => `${prefix}-${p}`),
       ...((c.deadlineVersion ?? source.deadlineVersion) ? { deadlineVersion: c.deadlineVersion ?? source.deadlineVersion } : {}) }));
   if (parsed && risky.length && risky.some(part => !parsed.gated.some(g => g.text.includes(part.text.replace(/[.!?。！？]+$/, ''))))) {
     cells.length = 0;
-    if (safeParts.length) cells.push({ id: `${prefix}-safe`, title: safeParts.join(' ').slice(0, 80), owner: 'OP', falsifier: `안전한 부분만 검증: ${safeParts.join(' ').slice(0, 100)}`, priority: source.priority, predecessors: [], ...(source.deadlineVersion ? { deadlineVersion: source.deadlineVersion } : {}) });
+    if (safeParts.length) cells.push({ id: `${prefix}-safe`, title: safeParts.join(' ').slice(0, 80), owner: 'OP', falsifier: `안전한 부분만 검증: ${safeParts.join(' ').slice(0, 100)}`, dispatchKind: 'ops', priority: source.priority, predecessors: [], ...(source.deadlineVersion ? { deadlineVersion: source.deadlineVersion } : {}) });
   }
   if (risky.length) for (let i = cells.length - 1; i >= 0; i--) if (cells[i]!.title === source.title && unsafe(source.text)) cells.splice(i, 1);
   const result = { cells, gated, fallback: !parsed };
@@ -104,7 +104,7 @@ function decisionInput(card: TaskCard, part: FlowGate): RaiseInput {
     scqa: { s: `의뢰 카드 ${card.id}에 다음 작업이 포함됨`, c: `대표 판단 전 자동 판 배치 금지: ${part.category}` },
     pendingQuestion: part.text, options: [
       { key: 'a', label: '승인 후 별도로 진행', consequence: '대표 결정 뒤 별도 집행' },
-      { key: 'b', label: '진행하지 않음', consequence: '이 부분의 집행 중지' },
+      { key: 'b', label: '진행하지 않음', consequence: '이 부분의 집행 중지', refuses: true },
     ], recommendation: { skipped: true, reason: '대표가 직접 판단해야 함' },
     crossCheckSkipped: '자동 안전 분기', raisedBy: { agent: 'flow', track: 'OP' } };
 }
@@ -151,7 +151,8 @@ export async function placeCards(card: TaskCard, split: FlowSplit, deps: FlowDep
         continue;
       }
       try {
-        const { falsifier: _falsifier, ...input } = cell;
+        const { falsifier, ...cellInput } = cell;
+        const input = { ...cellInput, doneCriterion: falsifier };
         const decision = (deps.place ?? placeCell)(input, placement);
         record = { decision };
         placements.push(decision);

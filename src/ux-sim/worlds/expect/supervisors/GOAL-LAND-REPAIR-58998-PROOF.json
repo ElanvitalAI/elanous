@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58998-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 LAND-REPAIR-58998",
+      "reason": "Placement reports closed hosts and unread receipts while retaining main's host and capacity checks."
+    }
+  }
+}

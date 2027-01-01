@@ -25,9 +25,13 @@ export interface IdleSeat { seat: string; sinceMs: number | null }
 /** Idle seats from els panes: grouped by `seat` (uppercased) · every pane IDLE · since = newest pane's min(status.since, lastEventAtMs). */
 export function idleSeatsFromPanes(panes: readonly ElsPaneLike[]): IdleSeat[] {
   const bySeat = new Map<string, { idle: boolean; sinceMs: number | null }>();
+  const seatOf = (pane: ElsPaneLike) => (pane.seat ?? '').trim().toUpperCase();
+  const exited = (pane: ElsPaneLike) => (pane.status?.state ?? pane.state ?? '').toUpperCase() === 'EXITED';
+  // The closed pane of an earlier run stands beside the seat's living one: it says nothing about the living one.
+  const living = new Set(panes.filter(p => !exited(p)).map(seatOf));
   for (const pane of panes) {
-    const seat = (pane.seat ?? '').trim().toUpperCase();
-    if (!seat) continue;
+    const seat = seatOf(pane);
+    if (!seat || (exited(pane) && living.has(seat))) continue;
     const prev = bySeat.get(seat) ?? { idle: true, sinceMs: 0 };
     const idle = (pane.status?.state ?? pane.state ?? '').toUpperCase() === 'IDLE';
     const clock = typeof pane.status?.since === 'number' ? pane.status.since : null;

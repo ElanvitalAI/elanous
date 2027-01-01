@@ -1,0 +1,125 @@
+# 본부 이사 그래프 — 복귀(handback) 길 · hq-move 의 R 단계를 실제 노드로 채운 판 (DR-MOVE-AS-GRAPH · 대표 12-13 22:4x)
+# 우산 = 내부 문서 `HQ-MOVE` §R · 짝 = graphs/hq/move.yaml(A0~A3 승격 · 그 그래프의 handback 은 «껍데기»였다).
+# S: 12-13 클라우드 DR 실전에서 복귀(R0~R5)는 손 절차였고, 18:18 손 되돌림은 hq handback ⑤b(tg-op-bot not-found)에서 멈춰
+#    수동 순서(클라우드 서비스 정지 → 임대 반납 → 본부 취득 → launchd 4 기동 · 공백 5분 25초)로 메웠다.
+# C: 같은 갭(방향 뒤집힘 · 집 항목 누락 · 가짜 LLM 우주 · 두 열차 · 갈라진 원장 · 중복 job · 진입점)이 매번 손으로 반복된다.
+# A: 각 손 단계 = 노드 하나 · 노드마다 영수(ledger 한 줄) · 실패마다 부검(autopsy) → 결정(decision) 간선. 몸(부작용)은
+#    src/hq/move-handback.ts 의 포트 하나씩이고, 실전 포트는 입력 파일(commands)의 명령을 부른다(스크립트에 판단 없음).
+# ⛔ 그림자 모드 없음 — dry-run 은 «바꾸지 않는 점검», apply 는 실제 복귀.
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: hq-move-handback
+  version: 1.0.0
+  layer: flow
+  purpose: HQ Move — Handback (cloud/standby → primary)
+cap: L3
+loop:
+  title: HQ Move — Handback (cloud/standby → primary)
+  owner: OP
+  description: >-
+    Return the HQ lease from a standby/cloud HQ to the primary HQ host as graph nodes with per-node receipts: observe → preflight (home items · trial start without lease) → crown card → final ledger sync → handback (direction pinned · ⑤b fallback) → primary services · single telegram poller → entry points → work-flow V (review · pregate · land in 15 min) → single train → cleanup → mail loss 0 → keep-or-restore standby → stop VMs. Every failure goes through autopsy and a decision edge (retry · manual handback · back to cloud · hold).
+  trigger:
+    events: [ manual ]
+entry: r0-observe
+# stayed = 아무것도 안 옮김(클라우드 본부 그대로 · 실패 아님) · held = 사람 판단 대기
+terminal: [ done, stayed, held, failed ]
+terminal_status: { done: done, stayed: done, held: failed, failed: failed }
+nodes:
+  # ── R0 사전 ──
+  - { id: r0-observe, type: observe, recipe: 'handler:hq-handback-observe', max_visits: 1 }
+  - { id: r0-preflight, type: gate, recipe: 'handler:hq-handback-preflight', max_visits: 1 }
+  - { id: r0-crown-card, type: hitl, recipe: 'handler:hq-handback-crown-card', max_visits: 1 }
+  # ── R1~R2 마지막 동기 · 임대 반납 ──
+  - { id: r1-final-sync, type: gate, recipe: 'handler:hq-handback-final-sync', max_visits: 2 }
+  - { id: r2-handback, type: gate, recipe: 'handler:hq-handback-transfer', max_visits: 2 }
+  - { id: r2-manual-handback, type: gate, recipe: 'handler:hq-handback-manual', max_visits: 1 }
+  # ── R3 본부 서비스 · 진입점 ──
+  - { id: r3-services, type: gate, recipe: 'handler:hq-handback-services', max_visits: 2 }
+  - { id: r3-entry, type: gate, recipe: 'handler:hq-handback-entry', max_visits: 2 }
+  # ── V 일의 흐름 ──
+  - { id: v-work-flow, type: gate, recipe: 'handler:hq-handback-work-flow', max_visits: 2 }
+  - { id: v-decide, type: decision, recipe: 'handler:hq-handback-v-decide', max_visits: 2 }
+  - { id: back-to-cloud, type: gate, recipe: 'handler:hq-handback-back-to-cloud', max_visits: 1 }
+  # ── R4 정리 · 대조 ──
+  - { id: r4-train, type: decision, recipe: 'handler:hq-handback-train', max_visits: 1 }
+  - { id: r4-cleanup, type: gate, recipe: 'handler:hq-handback-cleanup', max_visits: 1 }
+  - { id: r4-jobs, type: gate, recipe: 'handler:hq-handback-jobs', max_visits: 2 }
+  - { id: r4-mail-check, type: gate, recipe: 'handler:hq-handback-mail-check', max_visits: 2 }
+  - { id: r5-standby-keep, type: decision, recipe: 'handler:hq-handback-standby-keep', max_visits: 1 }
+  - { id: r5-stop-vms, type: gate, recipe: 'handler:hq-handback-stop-vms', max_visits: 1 }
+  # ── 실패 = 부검 → 결정 ──
+  - { id: autopsy, type: judge, recipe: 'handler:hq-handback-autopsy', max_visits: 8 }
+  # ── 끝 ──
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: stayed, type: gate, max_visits: 1 }
+  - { id: held, type: hitl, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
+edges:
+  - from: r0-observe
+    on: outcome
+    map: { ok: r0-preflight, fail: autopsy }
+  - from: r0-preflight
+    on: outcome
+    map: { ok: r0-crown-card, fail: autopsy }
+  - from: r0-crown-card
+    on: outcome
+    map: { yes: r1-final-sync, no: stayed, timeout: stayed, fail: autopsy }
+  - from: r1-final-sync
+    on: outcome
+    map: { ok: r2-handback, fail: autopsy }
+  - from: r2-handback
+    on: outcome
+    map: { ok: r3-services, fail: autopsy }
+  - from: r2-manual-handback
+    on: outcome
+    map: { ok: r3-services, fail: autopsy }
+  - from: r3-services
+    on: outcome
+    map: { ok: r3-entry, fail: autopsy }
+  - from: r3-entry
+    on: outcome
+    map: { ok: v-work-flow, fail: autopsy }
+  - from: v-work-flow
+    on: outcome
+    map: { ok: r4-train, fail: v-decide }
+  - from: v-decide
+    on: outcome
+    map: { retry: v-work-flow, back-to-cloud: back-to-cloud, hold: held }
+  - from: back-to-cloud
+    on: outcome
+    map: { ok: failed, fail: held }
+  - from: r4-train
+    on: outcome
+    map: { single: r4-cleanup, dual: autopsy }
+  - from: r4-cleanup
+    on: outcome
+    map: { ok: r4-jobs, fail: autopsy }
+  # 접수처 대조 — 중복 취소(두 번 돌지 않게) ⊕ 클라우드 queued 역방향 재접수(유실 0) · 종류 리터럴 없이 kind·pr·head 로 맞춤
+  - from: r4-jobs
+    on: outcome
+    map: { ok: r4-mail-check, fail: autopsy }
+  - from: r4-mail-check
+    on: outcome
+    map: { ok: r5-standby-keep, fail: autopsy }
+  - from: r5-standby-keep
+    on: outcome
+    map: { keep: r5-stop-vms, restore: r5-stop-vms }
+  - from: r5-stop-vms
+    on: outcome
+    map: { ok: done, fail: autopsy }
+  # 부검 출구 = 다음 수(정본 분류 = src/hq/move-handback.ts classifyHandbackFailure)
+  - from: autopsy
+    on: outcome
+    map:
+      stay: stayed # 아무것도 옮기지 않았다(사전·카드 단계) — 클라우드 본부 그대로
+      retry-sync: r1-final-sync # 병합 충돌 · 일시 실패 → 한 번 더
+      retry-handback: r2-handback # 임대 CAS 경합(세대 바뀜) → 다시 읽고 한 번 더
+      manual-handback: r2-manual-handback # ⑤b 서비스 조회 실패(18:18 꼴) → 증명된 수동 순서
+      retry-services: r3-services # 포트 충돌·폴러 둘 → 정리 뒤 한 번 더
+      retry-entry: r3-entry
+      retry-mail: r4-mail-check
+      retry-jobs: r4-jobs
+      back-to-cloud: back-to-cloud # 본부 쪽에서 못 일어남 → 클라우드로 되돌림
+      hold: held # 사람 판단(임대 보유자 없음 등)
+      failed: failed

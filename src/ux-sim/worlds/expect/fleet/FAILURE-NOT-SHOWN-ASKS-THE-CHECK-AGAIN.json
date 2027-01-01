@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FAILURE-NOT-SHOWN-ASKS-THE-CHECK-AGAIN": {
+      "expect": "red",
+      "reason": "The same head is not yet checked again before escalation: autopsy retries the repair instead.",
+      "redReason": "the repair waits without taking a body"
+    }
+  }
+}

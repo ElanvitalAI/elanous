@@ -1,5 +1,7 @@
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { inFederation } from '../../kit/elan-organ/blocked-route.js';
+import { orgFilePath } from '../../org/org-map.js';
 import { createGraphUnitResolver } from '../../self-implement/graph-unit-resolver.js';
 import { parse, stringify } from 'yaml';
 import { elanStatusRow, residentElanDefinitions } from '../../kit/elan-resident/status.js';
@@ -61,7 +63,10 @@ function canvasSources(doc: Record<string, unknown>, agentsDir: string) {
         try {
           const unit = resolveUnit(call, file);
           const source = unit.source && canvasSource(parse(unit.source));
-          if (source) units[call] = source;
+          if (source) units[call] = {
+            ...source,
+            nodes: source.nodes.map(node => typeof node.node_id === 'string' || typeof node.id !== 'string' ? node : { ...node, node_id: node.id }),
+          };
         } catch { /* unresolved units remain visible as missing in the adapter */ }
       }
     } catch { /* an unavailable declaration remains visible as missing in the adapter */ }
@@ -82,12 +87,22 @@ function nextCheck(wake: unknown): DesktopElanCard['nextCheck'] {
 
 export function handleDesktopElanCards(req: Request, deps: {
   readonly authorize: (req: Request) => boolean;
+  readonly ownerProof?: (req: Request) => boolean;
+  readonly federation?: boolean;
   readonly stateRoot: string;
   readonly agentsDir: string;
 }): Response {
   const headers = { 'cache-control': 'no-store' };
   if (!deps.authorize(req)) return Response.json({ error: 'unauthorized' }, { status: 401, headers });
   if (req.method !== 'GET') return Response.json({ error: 'method-not-allowed' }, { status: 405, headers });
+  let headquarters = false;
+  try {
+    const owner = deps.ownerProof?.(req) === true;
+    const federation = deps.federation ?? inFederation(orgFilePath());
+    headquarters = owner && federation;
+  } catch {
+    headquarters = false;
+  }
   try {
     if (!statSync(deps.agentsDir).isDirectory()) throw new Error('Missing Elan definitions');
     const definitions = Array.from(residentElanDefinitions(deps.agentsDir, parse));
@@ -114,7 +129,12 @@ export function handleDesktopElanCards(req: Request, deps: {
       const audience = doc.audience === 'product' ? 'product' as const : 'hq' as const;
       return { id, supervises: goal || null, lastTickAt: status.tickAt, lastAction: status.last, nextCheck: nextCheck(doc.wake), audience, ...(canvas && sources ? { canvas, canvasGraphs: sources.graphs, canvasUnits: sources.units } : {}) };
     });
-    return Response.json({ cards } satisfies DesktopElanCardsResponse, { headers });
+    // The Agents page uses the default, operator-gated view. Weave's explicitly
+    // requested catalog retains its established Advanced-mode entries on a
+    // standalone device; audience filtering for that view happens in Weave.
+    const catalog = new URL(req.url).searchParams.get('view') === 'catalog';
+    const visibleCards = headquarters || catalog ? cards : cards.filter(card => card.audience === 'product');
+    return Response.json({ cards: visibleCards } satisfies DesktopElanCardsResponse, { headers });
   } catch {
     return Response.json({ error: 'elan-source-unavailable' }, { status: 503, headers });
   }

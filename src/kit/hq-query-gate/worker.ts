@@ -11,7 +11,8 @@ import type { HqAnswer, HqQuery, HqToolQuery } from './index.js';
 
 export type WorkerRequest =
   | { readonly id: number; readonly op: 'query'; readonly q: HqQuery; readonly deadline?: number }
-  | { readonly id: number; readonly op: 'stats' };
+  | { readonly id: number; readonly op: 'stats' }
+  | { readonly id: number; readonly op: 'cancel' };
 export type WorkerReply =
   | { readonly id: number; readonly ok: true; readonly answer?: HqAnswer; readonly stats?: Record<string, number> }
   | { readonly id: number; readonly ok: false; readonly error: string }
@@ -44,6 +45,7 @@ if (!isMainThread && parentPort) {
   let model: ReturnType<typeof import('./read-model.js').liveReadModel> | undefined;
   let viewStats: Record<string, number> | undefined;
   const door: DoorStats = { door: 0, dropped: 0 };
+  const cancelled = new Set<number>();
   const modelOf = (): NonNullable<typeof model> => {
     if (!model) {
       const { liveReadModel } = require('./read-model.js') as typeof import('./read-model.js');
@@ -55,6 +57,8 @@ if (!isMainThread && parentPort) {
   const handle = async (req: WorkerRequest): Promise<WorkerReply> => {
     try {
       if (req.op === 'stats') return { id: req.id, ok: true, stats: { ...(model ? model.stats() : {}), ...door, ...viewStats } };
+      if (req.op === 'cancel') return { id: req.id, ok: false, error: 'cancelled' };
+      if (cancelled.delete(req.id)) { door.dropped++; return { id: req.id, ok: false, error: 'dropped: cancelled by caller' }; }
       if (req.deadline !== undefined && Date.now() > req.deadline) { door.dropped++; return { id: req.id, ok: false, error: 'dropped: the caller gave up before it started' }; }
       port.postMessage({ id: req.id, started: true } satisfies WorkerReply);
       if (req.q.query === 'side-ls' || req.q.query === 'checklist-status') {
@@ -71,6 +75,10 @@ if (!isMainThread && parentPort) {
   // One at a time (a door call awaits; the next waits for it) — the seat env of one call never leaks into another.
   let chain: Promise<void> = Promise.resolve();
   port.on('message', (req: WorkerRequest) => {
-    chain = chain.then(async () => { port.postMessage(await handle(req)); });
+    if (req.op === 'cancel') { cancelled.add(req.id); return; }
+    chain = chain.then(async () => {
+      await new Promise<void>((r) => setImmediate(r));
+      port.postMessage(await handle(req));
+    });
   });
 }

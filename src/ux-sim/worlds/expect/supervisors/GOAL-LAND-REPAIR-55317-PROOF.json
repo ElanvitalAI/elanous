@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-55317-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "A real resident loop raises the current reading before the same-tick incident reminder."
+    }
+  }
+}

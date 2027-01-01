@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-60397-PROOF": {
+      "expect": "green",
+      "reason": "Merged PR #60397 head passes chat-attached-picture-after-restart persistence and deletion checks against main.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

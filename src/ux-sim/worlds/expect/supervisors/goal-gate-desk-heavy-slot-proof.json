@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-GATE-DESK-HEAVY-SLOT-PROOF": {
+      "expect": "green",
+      "reason": "The real per-host ledger admits one full check on an 8-core host, blocks the opposite lane and web-build overlap, records both queued directions, and keeps another server independent.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

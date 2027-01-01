@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-50760A7A-12949-1-REST-W2": {
+      "expect": "green",
+      "reason": "A refused worker check fails the shipment without reporting or publishing a shipped branch.",
+      "greenSince": "CASE-REPAIR-50760A7A-12949-1-REST-W2"
+    }
+  }
+}

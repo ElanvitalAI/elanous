@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63492-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The office job gathers partial and complete tables through the real product path."
+    }
+  }
+}

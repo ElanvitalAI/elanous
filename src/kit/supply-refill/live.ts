@@ -113,7 +113,7 @@ function refillOnce(stateRoot: string, world: RefillWorld, policy: RefillPolicy,
   const dir = refillHome(stateRoot, policy);
   mkdirSync(dir, { recursive: true });
   const conductorDir = (pipeline.sources.paths.conductor_dir ?? '{stateRoot}/loop-agents/fleet-conductor').replace('{stateRoot}', stateRoot);
-  const ledger = readJson<{ goals?: Record<string, { status?: string; kind?: string }> } | null>(join(conductorDir, 'ledger.json'), null);
+  const ledger = readJson<{ goals?: Record<string, { status?: string; kind?: string; step?: { of: string } }> } | null>(join(conductorDir, 'ledger.json'), null);
   const goals = ledger?.goals ?? null;
   const queue = goals ? countFeatureQueue(goals, policy.goal_status_queued) : null;
   const last = readJson<{ facts?: { at?: string; idleHosts?: unknown[] } } | null>(join(stateRoot, pipeline.run.stateDir, 'last.json'), null);
@@ -185,7 +185,7 @@ function refillOnce(stateRoot: string, world: RefillWorld, policy: RefillPolicy,
     exclusions: () => ({
       mainLog: world.git(['log', 'origin/main', `--since=${new Date(now.getTime() - policy.main_window_days * 86_400_000).toISOString()}`, '--format=%s%n%b']),
       openPrCells: (() => { const prs = openPrList(); return prs === null ? null : extractOpenPrCellIds(prs); })(),
-      conductorLive: new Set(Object.entries(goals ?? {}).filter(([, g]) => policy.goal_status_live.includes(g.status ?? '')).map(([id]) => id)),
+      conductorLive: new Set(Object.entries(goals ?? {}).filter(([, g]) => policy.goal_status_live.includes(g.status ?? '')).flatMap(([id, g]) => g.step ? [id, g.step.of] : [id])),
       // a cell the authoring lint refused is not re-authored inside the same window (no grep budget spent on it every tick)
       recentlyInjected: new Set(Object.values(store).filter(p => fresh(p.injectedAt) || fresh(p.lintRefusedAt)).map(p => p.cell)),
       // the inject lock's own clash set, known at authoring (SUPPLY-CANDIDATE-TIER-WIDEN)

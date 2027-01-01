@@ -1,8 +1,8 @@
-# KD-PRACTICE-SIMPLE-TRACKS — the Copilot «Practice» preset: 10-minute goals by track (one or a few choices each), each with its own done-when, runnable
+# demo-PRACTICE-SIMPLE-TRACKS — the Copilot «Practice» preset: 10-minute goals by track (one or a few choices each), each with its own done-when, runnable
 # in any plain folder (no git) on Windows, macOS or Linux. Starting a practice goal writes its seed files into the folder the person
 # chose (a file that already exists is kept, never overwritten), then runs the conductor with these checks as done-when — the brain
 # does not rewrite them. Checks are `file` and `judge` only: no shell command, so nothing depends on python, grep or a POSIX shell.
-# Read by src/copilot/practice.ts · served by GET /v1/copilot/practice · scene KD-PRACTICE-10MIN.
+# Read by src/copilot/practice.ts · served by GET /v1/copilot/practice · scene demo-PRACTICE-10MIN.
 version: 1
 tracks:
   - id: mice-rfp

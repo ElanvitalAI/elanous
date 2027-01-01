@@ -82,7 +82,8 @@ async function trial(ctx: SimWorldScenarioContext, name: typeof TRIALS[number]):
 
   const store = new WorkerRegistryStore(':memory:');
   try {
-    const driver = createChildHarnessFleetDriver(host, { afterDone: null, rulesGatePolicy: null, salvagePushPolicy: salvagePolicy, stopGraceMs: 0 });
+    const driver = createChildHarnessFleetDriver(host, { afterDone: null, rulesGatePolicy: null, salvagePushPolicy: salvagePolicy,
+      shipToHqPolicy: null, stopGraceMs: 0, env: {} });
     const fleet = createWorkerFleet({ store, policy: fleetPolicy, drivers: [driver] });
     const { envelopes } = await runFleetBatch({
       goals: [{ id: CELL, goal: 'Preserve capsule work' }],
@@ -115,8 +116,8 @@ async function trial(ctx: SimWorldScenarioContext, name: typeof TRIALS[number]):
         parent: git(remote, ['rev-parse', `${ref}^`]).trim(),
       };
       ctx.recorder.event('salvage.published', { name, branch, published });
-      if (envelope.state === 'done' && envelope.outputPr === `${repo}#${PR}`
-        && envelope.summary.includes(`salvaged to PR ${PR}`)
+      if (envelope.state === 'continue' && envelope.outputPr === `${repo}#${PR}`
+        && envelope.summary.includes(`CHILD_CLOCK_CONTINUE pr=${PR} head=${branchTip} branch=${branch}`)
         && pushes.length === 1 && pushes[0] === `HEAD:${ref}` && drafts.length === 1 && drafts[0] === branch
         && published && published.committed === COMMITTED && published.rework === REWORK && published.parent === originalCommit) return;
     } else if (name === 'supervisor-stop') {

@@ -219,10 +219,11 @@ export interface ClaimOverlapDecision {
   readonly line: string;
 }
 
-const sharedSorted = (x: readonly string[], y: readonly string[] | undefined): string[] => {
-  if (!y?.length) return [];
-  const s = new Set(y);
-  return [...new Set(x.filter((v) => s.has(v)))].sort();
+/** What a peer names of the candidate's own set. The set is the candidate's, made once: a set per peer was a third of the time of a pull. */
+const sharedSorted = (own: ReadonlySet<string>, peer: readonly string[] | undefined): string[] => {
+  if (!own.size || !peer?.length) return [];
+  const both = peer.filter((v) => own.has(v));
+  return both.length ? [...new Set(both)].sort() : both;
 };
 
 const normSeat = (s: string | null | undefined): string | null => {
@@ -252,12 +253,13 @@ export function assessClaimOverlap(input: {
   const concepts = [...new Set(input.cell.concepts ?? cellConcepts(input.cell.id, text, input.cell.refs ?? []))].sort();
   const candStageWeight = input.policy.stageWeight.claimed;
 
+  const ownFiles = new Set(files), ownConcepts = new Set(concepts);
   const matches: ClaimOverlapMatch[] = [];
   for (const peer of input.map.nodes) {
     if (peer.ended) continue;
     if (peer.cell && peer.cell === input.cell.id) continue;
-    const peerFiles = sharedSorted(files, peer.files);
-    const peerConcepts = sharedSorted(concepts, peer.concepts);
+    const peerFiles = sharedSorted(ownFiles, peer.files);
+    const peerConcepts = sharedSorted(ownConcepts, peer.concepts);
     const kind: EdgeKind | null = peerFiles.length ? 'file' : peerConcepts.length ? 'concept' : null;
     if (!kind) continue;
     // Candidate liveness is 1.0 (just claiming now); peer uses its live liveness weight.

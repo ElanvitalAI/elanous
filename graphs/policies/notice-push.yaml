@@ -1,0 +1,47 @@
+# IPHONE-NOTICES (내부 문서 `NOTIFICATIONS` §iPhone) — the one sender of notices to Elanous on an iPhone.
+# S: Apple takes notices for an app only from whoever holds the app's key, and that key cannot lie on every member's computer.
+# C: a sender in the middle could read what waits for a person.
+# Q: what may it see and keep?
+# A: a device number and a locked block. The computer locks, the phone opens; the sender counts and forgets.
+# Closed until the member server is started with ELANOUS_MEMBER_NOTICE_PUSH=open and Apple's key file (src/nexus/members/notice-push-route.ts).
+version: 1
+
+apple:
+  topic: com.elanvitalai.elanous.ios
+  # What the phone shows when it could not open the block. Elanous on the phone holds the same sentence in the person's language.
+  locked_words: 엘라누스에서 할 일이 있어요
+  expires_s: 3600          # a phone that was off for longer does not hear old things
+  wait_ms: 10000
+
+# Android phones of a headquarters (src/notices/google-here.ts). Google sees a device name and the same locked block, no words at all.
+# Off until the gate of the headquarters names a project (`operator.google_notices`).
+google:
+  expires_s: 3600          # as for an iPhone
+  wait_ms: 10000
+  sign_in_ms: 20000        # the sign-in program answers in a second or two
+  sign_in_keeps_s: 180     # the sign-in program hands out a pass it already has, which may end in a few minutes
+
+limits:
+  phones: 5                # of one member
+  phone_per_hour: 30       # to one phone, so that one phone's number in wrong hands uses up only a part
+  per_hour: 40             # notices of one member; the door of the computer already holds «several things ended» together
+  per_day: 300
+  block_bytes: 2600        # Apple takes 4096 bytes with everything around it
+  keep_days: 40            # how long the count of a member and hour stays
+
+# A headquarters sends to its own listed phones itself (src/notices/apple-here.ts). Only what a person set up or asked for calls them there;
+# questions among the elans stay in the lists.
+headquarters:
+  # event_rule_told: what a person set to «my phone» at that very rule. event_rule_result: the end of a rule's work where they pressed
+  # «tell me the result too» (DIRECTOR 2026-12-29). A rule that tells this computer is event_rule_news and stays out.
+  # event_rule_told_failed: the same work, when it could not be done.
+  # owner_decision: a decision whose card says itself that it is the owner's (`tier:first_class` and raised to them: src/notices/decision-notices.ts asksOwner). First class of OP's own stays out. Everything else (installs, incidents,
+  # questions among the elans, a card that names no tier) is `decision` and stays out, whatever it is about.
+  # share_answer_done / _failed: the answer to what the owner asked in the share sheet of that very phone. Any other finished answer
+  # (answer_done) stays out.
+  # outside_opened: a terminal of this computer was opened from outside; its owner must hear it, also when it was not them.
+  kinds: [outside_opened, event_rule_asks, event_rule_told, event_rule_result, event_rule_told_failed, owner_decision, share_answer_done, share_answer_failed]
+
+computer:
+  pad_bytes: 512           # every block is filled up to this step, so its length says nothing
+  wait_ms: 12000

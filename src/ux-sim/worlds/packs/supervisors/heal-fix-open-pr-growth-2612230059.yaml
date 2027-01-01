@@ -3,5 +3,9 @@ world: supervisors
 scenarios:
   - id: HEAL-FIX-OPEN-PR-GROWTH-2612230059
     module: src/ux-sim/sim-world/supervisors/heal-fix-open-pr-growth-2612230059.ts
+  - id: HEAL-FIX-OPEN-PR-GROWTH-2612290028
+    module: src/ux-sim/sim-world/supervisors/heal-fix-open-pr-growth-2612230059.ts
+  - id: GOAL-LAND-REPAIR-61846-PROOF
+    module: src/ux-sim/sim-world/supervisors/heal-fix-open-pr-growth-2612230059.ts
   - id: GOAL-LAND-REPAIR-57423-PROOF
     module: src/ux-sim/sim-world/supervisors/heal-fix-open-pr-growth-2612230059.ts

@@ -166,7 +166,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         });
 
         const backButtons = tree.root.findAllByType('button').filter((button: any) =>
-          button.children.some((child: unknown) => typeof child === 'string' && /restart|재시작/i.test(child)),
+          button.props['aria-label'] === 'Edit and restart from here',
         );
         const selectedButton = backButtons[1];
 

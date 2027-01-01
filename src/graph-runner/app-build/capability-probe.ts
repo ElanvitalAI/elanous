@@ -83,11 +83,12 @@ export async function probeElnCapabilities(deps: CapabilityProbeDeps = {}): Prom
     secretNames = deps.listSecretNames ? await deps.listSecretNames()
       : await (await import('../../nexus/config/secrets/index.js')).listSecretIdsAsync();
   } catch { secretNames = []; }
+  const { GLM_MODEL } = await import('../../kit/resource-facts/glm-model.js');
   const { OPENROUTER_MODEL, OPENAI_MODEL, GEMINI_MODEL } = await import('../../config.js');
   const llmSecretTable: Array<{ name: string; baseUrl: string; model: string }> = [
     { name: 'cred:openrouter.api_key', baseUrl: endpoints.openrouter!, model: wireModel('openrouter', OPENROUTER_MODEL) },
     { name: 'OPENROUTER_API_KEY', baseUrl: endpoints.openrouter!, model: wireModel('openrouter', OPENROUTER_MODEL) },
-    { name: 'ZAI_API_KEY', baseUrl: endpoints.glm!, model: 'glm-5.3' },
+    { name: 'ZAI_API_KEY', baseUrl: endpoints.glm!, model: GLM_MODEL },
     { name: 'OPENAI_API_KEY', baseUrl: endpoints.openai!, model: OPENAI_MODEL },
     { name: 'GEMINI_API_KEY', baseUrl: endpoints.gemini!, model: GEMINI_MODEL },
   ];

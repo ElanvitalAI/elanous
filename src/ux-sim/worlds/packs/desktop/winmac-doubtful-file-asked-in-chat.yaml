@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WINMAC-DOUBTFUL-FILE-ASKED-IN-CHAT
+    module: src/ux-sim/sim-world/desktop/winmac-doubtful-file-asked-in-chat.ts

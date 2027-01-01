@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-78303040D51946FE88A0AFD8-PROOF": {
+      "expect": "green",
+      "greenSince": "SHARED-RED-78303040D51946FE88A0AFD8",
+      "reason": "Runs the named ratchet on the current index and on a synthetic collision and repair."
+    }
+  }
+}

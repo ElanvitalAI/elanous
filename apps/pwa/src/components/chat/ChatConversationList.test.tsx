@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test';
 import { useState } from 'react';
-import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { act, create, type ReactTestInstance, type ReactTestRenderer } from 'react-test-renderer';
 import { DaemonContext } from '@/components/providers/DaemonProvider';
 import { _resetSessionsServiceSingletonForTest, getSessionsService } from '@/lib/sessions-service';
 import { ChatConversationList, conversationTime, conversationTitle } from './ChatConversationList';
@@ -28,7 +28,7 @@ const cards = [
   { id: 'current', title: '', preview: '첫 줄\n둘째 줄', updatedAt: new Date(now - 60_000).toISOString(), messageCount: 3, source: 'cli', active: true, createdAt: '' },
 ];
 
-async function mount(list: typeof cards = cards, titleRequestFails = false, listRequestFails = false) {
+async function mount(list: typeof cards = cards, titleRequestFails = false, listRequestFails: boolean | 'away' = false) {
   const saved = new Map<string, string>();
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
     setItem: (key: string, value: string) => saved.set(key, value),
@@ -40,7 +40,7 @@ async function mount(list: typeof cards = cards, titleRequestFails = false, list
   const client = { fetchJson: async (path: string, init?: RequestInit) => {
     calls.push({ path, init });
     if (init?.method === 'PATCH') return { ok: true, meta: { ...list[0], title: JSON.parse(String(init.body)).title } };
-    if (listRequestFails && path.includes('/v1/sessions/store')) throw Error('list unavailable');
+    if (listRequestFails && path.includes('/v1/sessions/store')) throw listRequestFails === 'away' ? new TypeError('Failed to fetch') : Error('list unavailable');
     if (titleRequestFails && ++requests > 1) throw Error('title unavailable');
     return { sessions: list };
   }, sessionStoreEventsUrl: () => '' };
@@ -52,6 +52,7 @@ async function mount(list: typeof cards = cards, titleRequestFails = false, list
   return {
     buttons, selected, saved, requests: () => requests, calls,
     recoverList: () => { listRequestFails = false; },
+    refresh: () => getSessionsService(client as never).forceRefresh(),
   };
 }
 
@@ -101,6 +102,17 @@ test('search filters both title and preview; choosing an item switches to its id
   expect(JSON.stringify(tree!.toJSON())).not.toContain('프로젝트 이야기');
 });
 
+test('while Elanous is opened again the list says so quietly and comes back by itself', async () => {
+  Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'Electron/33.0' } });
+  const { buttons, recoverList, refresh } = await mount(cards, false, 'away');
+  expect(tree!.root.findAllByProps({ role: 'alert' })).toHaveLength(0);
+  expect(JSON.stringify(tree!.toJSON())).toContain('Opening Elanous again…');
+  expect(buttons().some((button) => button.children.join('') === 'Retry')).toBe(false);
+  recoverList();
+  await act(refresh);
+  expect(JSON.stringify(tree!.toJSON())).not.toContain('Opening Elanous again…');
+});
+
 test('desktop retry recovers a failed list read and shows the successful empty state', async () => {
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'Electron/33.0' } });
   const { buttons, calls, recoverList } = await mount([], false, true);
@@ -133,6 +145,11 @@ test('a conversation menu shows its full id with a copy button (정보)', async 
   const menu = tree!.root.findByProps({ role: 'menu' });
   expect(JSON.stringify(menu.findAllByType('span').map((span) => span.children.join('')))).toContain('current');
   expect(menu.findAllByProps({ 'aria-label': 'Copy chat ID' })).toHaveLength(1);
+  // For support only: the last thing in the menu, and folded.
+  const parts = menu.children as ReactTestInstance[];
+  expect(parts.at(-1)!.type).toBe('details');
+  expect(parts.at(-1)!.props.open).toBeUndefined();
+  expect(parts.slice(0, -1).some((part) => part.findAllByProps({ 'aria-label': 'Copy chat ID' }).length)).toBe(false);
 });
 
 test('삭제 asks first, deletes through the session store, and an open conversation continues in a new one', async () => {

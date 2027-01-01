@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-PWSH-BUNDLED-ASSERTIONS-PROOF": {
+      "expect": "green",
+      "greenSince": "ELAN-ASK-RUN-CF6CDC89-2489-4A0D-BC32-2CFFF62DEB68-1",
+      "reason": "The bundled doctor scene verifies Microsoft signing and a one-byte tamper through repair."
+    }
+  }
+}

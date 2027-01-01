@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: LAUNCH-BURST-SPACED, module: src/ux-sim/sim-world/supervisors/LAUNCH-BURST-SPACED.ts }

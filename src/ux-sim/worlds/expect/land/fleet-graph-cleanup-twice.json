@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/FLEET-GRAPH-CLEANUP-TWICE": {
+      "expect": "green",
+      "greenSince": "SCENE-AUTHOR-20353CEFD797278D70F545D1",
+      "reason": "Two cleanup runs retain the same five resources with honest receipts."
+    }
+  }
+}

@@ -4,5 +4,13 @@ poll_ms: 500
 max_polls: 64
 max_body_bytes: 8388608
 io_seconds: 120
-admin_cli: ~/.local/share/elanous/bin/elanous
+# The relay runs its program from a checkout: this is its own command there, and `admin` names the account that owns its store.
+admin_cli: ~/.bun/bin/bun /opt/elanous/bin/elanous.mjs
+# How HQ reads a result: a few lines on stdin that open the store read-only. Measured on the relay (12-29): 10 ms, against 6.3 s and as
+# much CPU for one start of admin_cli, which a machine that also answers customers cannot give for every question.
+read_cli: ~/.bun/bin/bun run -
+read_store: .elanous/compute-grant/grants.db
+# Where a spot of the pull road keeps the source it took at boot, under the worker's home. A job then brings only what is newer
+# (measured 12-29: 10 MB for a day of main, against 500 MB for the whole history).
+source_mirror: .cache/elanous/spot-source.git
 step_tail_chars: 65536

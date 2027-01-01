@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-69360B37A225B9310FB3-REST-OPEN": {
+      "expect": "green",
+      "reason": "Program starters stay outside the fleet repair allowance, and the existing protected and screen paths retain their decisions.",
+      "greenSince": "FU-MAIN-69360B37A225B9310FB3-REST-OPEN"
+    }
+  }
+}

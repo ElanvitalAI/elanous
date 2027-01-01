@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-SERVER-THAT-STAYS-COSTS-NO-ROUND": {
+      "expect": "green",
+      "greenSince": "A-SERVER-THAT-STAYS-COSTS-NO-ROUND",
+      "reason": "A server that stands ten minutes past its time starts no pass of the refill any more, and a server that headquarters itself wanted gone works again when it stayed."
+    }
+  }
+}

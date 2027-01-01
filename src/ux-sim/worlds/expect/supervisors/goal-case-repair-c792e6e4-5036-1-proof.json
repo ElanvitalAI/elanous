@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-C792E6E4-5036-1-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-CASE-REPAIR-C792E6E4-5036-1-PROOF",
+      "reason": "Occupied names select a fresh branch, concurrent claims retry only as branch collisions, the finished head is retained, and authorization failures are reported without collision retries."
+    }
+  }
+}

@@ -1,5 +1,0 @@
-schema: 1
-world: browser
-scenarios:
-  - id: BROWSER-ACCOUNT-BOXES-REST-C3
-    module: src/ux-sim/sim-world/browser/browser-account-boxes-rest-c3.ts

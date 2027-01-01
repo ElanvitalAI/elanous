@@ -1,11 +1,16 @@
 // DR-GOLDEN-IMAGE · DR-GOLDEN-DAILY-REVIVE — the fake gcloud and DR tool list shared by hq-golden-bake.test.ts and the scene
 // supervisors/GOAL-DR-GOLDEN-DAILY-REVIVE-PROOF (no cloud call · every gcloud call is logged to $FAKE_LOG).
+import { serverBunPolicy } from '../../src/kit/server-bun/index.js';
+
 export const DR_TOOLS = ['dr-promote.sh', 'dr-restore.sh', 'cred-restore.sh', 'cred-smoke.sh', 'hq-cloud-services.sh', 'edge-retarget.sh', 'roster-reconcile.sh', 'cred-enum.py'];
 
 export const WORKER_OUTPUT = `echo "epoch=$(date +%s)
 head_epoch=$(date +%s)
 tailnet=ok
-bun=1
+bun=${serverBunPolicy().version}
+server_bun=${serverBunPolicy().version}
+tool_typst=ok
+tool_pwsh=ok
 node=v26.0
 git=git
 repo=source
@@ -24,6 +29,9 @@ gh=ok
 codex=ok
 eln_version=0.4.14
 gate_mirror=ok
+gate_mirror_main=${'a'.repeat(40)}
+gate_mirror_main_epoch=$(date +%s)
+gate_mirror_now=$(date +%s)
 pty_spawn=ok
 gate_runtime=\${FAKE_GUARD:-ok}
 worker_layout=ok
@@ -65,7 +73,7 @@ case "$args" in
   *" instances set-service-account "*) [ "\${FAKE_SETSA_FAIL:-0}" = 1 ] && exit 1 ;;
   *" instances describe "*)
     [ "\${FAKE_DESCRIBE_ERR:-0}" = 1 ] && { echo "Reauthentication failed" >&2; exit 1; }
-    case "$args" in *serviceAccounts*) echo "\${FAKE_VM_SA:-hq-dr-restore@pearlplaygroud.iam.gserviceaccount.com}"; exit 0 ;; esac
+    case "$args" in *serviceAccounts*) echo "\${FAKE_VM_SA:-hq-dr-restore@example-project.iam.gserviceaccount.com}"; exit 0 ;; esac
     vm=$(echo "$args" | sed -E 's/.* instances describe ([^ ]+) .*/\\1/')
     grep -q "instances create $vm " "$FAKE_LOG" && ! grep -q "instances delete $vm " "$FAKE_LOG" && { echo "$vm"; exit 0; }
     echo "ERROR: The resource 'projects/p/zones/z/instances/$vm' was not found" >&2; exit 1 ;;

@@ -2,7 +2,7 @@
 // child harness and a subagent; here a relayed mission walks them the way a mission can: its brain (HQ, scripted) calls RunShell with
 // the shipped unit's own command, and the real CLI writes the run receipt on this host. Nothing inside the shell is faked, so a verb
 // that needs what a mission's shell never carries (a brain, a search key, a member session) ends here with its real reason.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createMissionOutStore, runMissionOutWorker } from '../../../agent-mission/mission-out.js';
 import { shellQuote } from '../../../els/runtime-adapters/common.js';
@@ -24,7 +24,7 @@ export const MISSION_VERBS: Readonly<Record<string, { exit: string; why?: string
 };
 
 export async function missionVerbs(root: string, verbs: readonly string[]) {
-  const cwd = join(root, 'work'), state = join(root, 'state'), marker = join(cwd, 'ready.txt'), trigger = 'mission-verb-fixture';
+  const cwd = join(root, 'work'), state = join(root, 'state'), marker = join(cwd, 'ready.txt'), shellEnv = join(root, 'mission-shell.env'), trigger = 'mission-verb-fixture';
   mkdirSync(cwd, { recursive: true });
   const git = (...args: string[]) => Bun.spawnSync(['git', '-c', 'user.email=t@sim.invalid', '-c', 'user.name=Sim', ...args], { cwd });
   git('init', '-q'); writeFileSync(marker, 'ready\n'); git('add', '.'); git('commit', '-qm', 'base');
@@ -48,7 +48,7 @@ export async function missionVerbs(root: string, verbs: readonly string[]) {
       context: { workdir: cwd, artifacts: join(cwd, 'artifacts'), ...extra[verb] } };
     const command = [process.execPath, join(repo, 'bin/elanous.mjs'), '--config-dir', state, 'graph', 'run', unit.path, '--json',
       '--input', JSON.stringify(Object.fromEntries(unit.inputs.map(k => [k, envelope[k]])))].map(shellQuote).join(' ');
-    return 'test -z "${XAI_API_KEY}${OPENAI_API_KEY}${TAVILY_API_KEY}${CLAUDE_CODE_OAUTH_TOKEN}${ELANOUS_BRAIN_RELAY_TOKEN}" && ' + command;
+    return `env -0 > ${shellQuote(shellEnv)} && test -z "\${XAI_API_KEY}\${OPENAI_API_KEY}\${TAVILY_API_KEY}\${CLAUDE_CODE_OAUTH_TOKEN}\${ELANOUS_BRAIN_RELAY_TOKEN}" && ${command}`;
   };
   const store = createMissionOutStore(root);
   const record = store.create({ agent: 'acp-hq-relay', cwd, deliverable: 'document', prompt: 'Walk the verb units.', outputPath: join(root, 'internal'), targetOutputPath: join(root, 'result') });
@@ -74,7 +74,9 @@ export async function missionVerbs(root: string, verbs: readonly string[]) {
     const run = file ? JSON.parse(readFileSync(join(state, file), 'utf8')) as { reason?: string; nodes: unknown[] } : null;
     return [verb, run ? { exit: missionVerbReceiptExit(run), said: `${run.reason ?? ''} ${JSON.stringify(run.nodes)}` } : { exit: 'no receipt', said: answers[verbs.indexOf(verb)] ?? '' }];
   }));
-  return { rows, status: store.read(record.missionId)?.status, answers: answers.length };
+  const shellEnvObserved = existsSync(shellEnv);
+  const shellEnvKeys = shellEnvObserved ? readFileSync(shellEnv, 'utf8').split('\0').filter(Boolean).map(entry => entry.split('=', 1)[0]!) : [];
+  return { rows, status: store.read(record.missionId)?.status, answers: answers.length, shellEnvObserved, shellEnvKeys };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{

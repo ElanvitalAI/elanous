@@ -253,12 +253,19 @@ describe('agent CLI chat-turn errors', () => {
       'XAI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY',
       'OPENROUTER_API_KEY', 'LOCAL_LLM_URL', 'CODEX_HOME', 'ELANOUS_HARNESS_SPACE',
       'ELANOUS_HARNESS_SPACE_ID', 'ELANOUS_KEY_CACHE_DIR',
+      'ELANOUS_LLM_PROVIDER', 'ELANOUS_LLM_MODEL', 'ELANOUS_BRAIN_RELAY_URL',
+      'ELANOUS_CAPSULE_RELAY', 'ELANOUS_CAPSULE_PROD_DISPATCH', 'ELANOUS_REMOTE_CODEX_ACCESS_ONLY',
+      'ELANOUS_TEST_RUNNER', 'ELANOUS_TEST_HOME', 'ELANOUS_SIMKIT_RUN_ID',
+      'ELANOUS_SIM_UNIVERSE', 'ELANOUS_REMOTE_UNIVERSE', 'ELANOUS_UX_SIM_RUN_ID',
+      'BUN_TEST',
     ]) delete withoutCredentials[key];
     // R4 (gate 0.2.30 pod-31): the gate baseline exports ELANOUS_TEST_FAKE_LLM=1 (scripts/lib/gate-test-env.ts), and the
     // fake provider is a real provider to resolveDefaultProvider — the «no provider» branch then never runs (exit 0).
     // '0' is the explicit opt-out the baseline preserves; this test is about the machine with nothing configured.
     withoutCredentials.ELANOUS_TEST_FAKE_LLM = '0';
     withoutCredentials.ELANOUS_LLM_MODE = 'real';
+    // Simulate a real user CLI launch in this isolated temp HOME so test-cli-boot and test-universe fake pinning stay off.
+    withoutCredentials.NODE_ENV = 'production';
     expect(withoutCredentials.XDG_CONFIG_HOME).toBeUndefined();
     try {
       const result = spawnSync(process.execPath, ['bin/elanous.mjs', 'chat', '--new', '--json', 'hello'], {
@@ -317,12 +324,12 @@ describe('CLI conversation-start project suggestion', () => {
       });
     `;
     try {
-      for (const json of [false, true]) {
+      for (const [json, once] of [[false, false], [true, false], [true, true]]) {
         const result = spawnSync(process.execPath, ['-e', script], {
           // Source: .rules/30-harness/testing-gates.md §R-TST36; bound both JSON-mode subprocess probes.
           cwd: folder, encoding: 'utf8', timeout: 30_000,
           env: { ...process.env, HOME: home, ELANOUS_CONFIG_DIR: configDir,
-            ELANOUS_STATE_DIR: join(home, 'state'), TEST_JSON: json ? '1' : '0' },
+            ELANOUS_STATE_DIR: join(home, 'state'), TEST_JSON: json ? '1' : '0', ...(once ? { ELANOUS_ONE_CALL: '1' } : {}) },
         });
         expect(result.status, result.stderr).toBe(0);
         if (json) {
@@ -335,8 +342,10 @@ describe('CLI conversation-start project suggestion', () => {
         }
       }
       const sessions = JSON.parse(readFileSync(join(home, 'state', 'sessions', 'index.json'), 'utf8')) as Array<Record<string, unknown>>;
-      expect(sessions).toHaveLength(2);
+      expect(sessions).toHaveLength(2); // the third call was one call: its chat is gone
       for (const session of sessions) expect(session).not.toHaveProperty('projectId');
+      // No terminal on either side: a program calls, with JSON or without. Only the call that asked for JSON may go by itself later.
+      expect(Object.fromEntries(sessions.map((session) => [String(session.keptDays), session.begunBy]))).toEqual({ undefined: 'program', 30: 'program' });
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -375,7 +384,10 @@ describe('agent CLI extraction', () => {
   });
 });
 
-test('agent --json exits after the completed turn even when a background handle remains', () => {
+test.each([
+  { finishReason: 'stop', code: 0, incomplete: false },
+  { finishReason: 'length', code: 1, incomplete: true },
+])('agent --json preserves $finishReason exit status with a background handle', ({ finishReason, code, incomplete }) => {
   const home = mkdtempSync(join(tmpdir(), 'elanous-agent-cli-exit-'));
   const stateDir = join(home, 'state');
   mkdirSync(stateDir, { recursive: true });
@@ -389,7 +401,7 @@ test('agent --json exits after the completed turn even when a background handle 
     const { registerAgentCommands, setCliRunTurnForTesting } = await import(${JSON.stringify(new URL('./agent-cli.ts', import.meta.url).href)});
     setCliRunTurnForTesting(async ({ sessionId }) => {
       setInterval(() => {}, 10_000);
-      return { text: 'completed reply', provider: 'test', model: 'test',
+      return { text: 'completed reply', provider: 'test', model: 'test', finishReason: ${JSON.stringify(finishReason)},
         meta: { id: sessionId }, usedTokens: 0, droppedMessages: 0, memoryIds: [] };
     });
     const program = new Command();
@@ -403,7 +415,8 @@ test('agent --json exits after the completed turn even when a background handle 
         ELANOUS_STATE_DIR: stateDir, NODE_ENV: 'test', TEST_STATE_DIR: stateDir },
     });
     expect(result.error).toBeUndefined();
-    expect(result.status, result.stderr).toBe(0);
+    expect(result.status, result.stderr).toBe(code);
+    expect(JSON.parse(result.stdout).incomplete).toBe(incomplete);
     expect(JSON.parse(result.stdout).reply).toBe('completed reply');
     expect(result.stdout.trim().split('\n')).toHaveLength(1);
   } finally {

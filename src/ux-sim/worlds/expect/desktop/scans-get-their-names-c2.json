@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SCANS-GET-THEIR-NAMES-C2": {
+      "expect": "green",
+      "greenSince": "SCANS-GET-THEIR-NAMES-STEP-1",
+      "reason": "The shown naming plan requires approval, does not overwrite and can be undone."
+    }
+  }
+}

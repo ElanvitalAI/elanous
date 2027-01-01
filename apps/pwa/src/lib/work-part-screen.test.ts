@@ -194,4 +194,22 @@ describe('work-part-screen', () => {
     const { section } = runInFakeDom(extractScript(partScreen([req])), { lang: 'ko', sectionId: 'p-req', now: Date.parse('2027-01-01T00:00:00Z') });
     expect(section.textContent).toContain('정원이 찼거나 접수가 마감되었습니다.');
   });
+
+  test('closed booking page renders plain sentence in guest language without form', () => {
+    const booking: BookingPart = {
+      kind: 'booking', id: 'p-book', title: '예약', timezone: 'Asia/Seoul',
+      fields: [{ id: 'name', label: '이름', type: 'text', required: true, max: 40 }], // 출처: #56621 · sample values
+      maxOpenPerVisitor: 3, slotMinutes: 30, resources: ['r1'], // 출처: #56621 · sample values
+      hours: { sun: [['10:00', '12:00']], mon: [['10:00', '12:00']], tue: [['10:00', '12:00']], wed: [['10:00', '12:00']], thu: [['10:00', '12:00']], fri: [['10:00', '12:00']], sat: [['10:00', '12:00']] },
+      closedDates: [], daysAhead: 7, minMinutesAhead: 0, maxSlots: 4, // 출처: #56621 · sample values
+      services: [{ id: 'cut', name: '커트', minutes: 30 }], // 출처: #56621 · sample values
+    };
+    const ko = runInFakeDom(extractScript(partScreen([booking], true)), { lang: 'ko', sectionId: 'p-book' });
+    expect(ko.section.textContent).toContain('지금은 페이지가 닫혀 있습니다.');
+    expect(ko.section.findAll((n) => n.tagName === 'BUTTON')).toHaveLength(0);
+
+    const en = runInFakeDom(extractScript(partScreen([booking], true)), { lang: 'en', sectionId: 'p-book' });
+    expect(en.section.textContent).toContain('This page is closed right now.');
+    expect(en.section.findAll((n) => n.tagName === 'BUTTON')).toHaveLength(0);
+  });
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/SIX-WAYS-A-CARD-IN-THE-CHAT": {
+      "expect": "green",
+      "reason": "The shipped PWA together card renders valid results, folds member words, reports progress, keeps missing members visible, and reconstructs the card from stored chat history.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

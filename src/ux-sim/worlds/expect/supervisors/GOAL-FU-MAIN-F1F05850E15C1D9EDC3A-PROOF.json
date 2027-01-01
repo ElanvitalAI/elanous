@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-F1F05850E15C1D9EDC3A-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-F1F05850E15C1D9EDC3A",
+      "reason": "The reported approval test and existing capsule pinning and timeout harvest simulations must each run and pass. These checks do not assert that this particular PR has been harvested."
+    }
+  }
+}

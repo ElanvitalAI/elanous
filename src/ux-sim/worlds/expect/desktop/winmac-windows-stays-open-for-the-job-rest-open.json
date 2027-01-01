@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINMAC-WINDOWS-STAYS-OPEN-FOR-THE-JOB-REST-OPEN": {
+      "expect": "green",
+      "reason": "Partial evidence: the three-step plan is shown and refused when no handoff exists, and foreign lock release is not reported as successful; job-scoped execution and expiry recovery remain unproved.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

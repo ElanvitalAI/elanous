@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LIVE-EYES-MONEY-LINE": {
+      "expect": "green",
+      "reason": "A simulated live talk shows and enforces the daily cost without its page.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

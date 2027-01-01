@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62956-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-62956-PROOF",
+      "reason": "Handoff work and routing both survive the conflict resolution."
+    }
+  }
+}

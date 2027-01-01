@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-D36E17DCE9186312D794-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-D36E17DCE9186312D794-REST-REMAINING",
+      "reason": "Device ledger coverage passes for src/ux-sim including launch-story-chat-handoff.ts exclusion while preserving prior FU-MAIN-D36E17DCE9186312D794 exclusions."
+    }
+  }
+}

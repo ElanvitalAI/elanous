@@ -1,3 +1,4 @@
+import { SCENE_ABSENCE_WINDOW } from '../scene-absence-window.js';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -56,7 +57,7 @@ export async function measureReviewDoors(): Promise<void> {
     const changed = git('diff', '--name-only', roundFiveHead, head).split('\n');
     assertObserved(changed.length === 1 && changed[0] === 'src/agent-mission/review-loop.test.ts',
       'U1: the post-cap head must change only the test file', changed);
-    const policy = loadReviewHoldPolicy();
+    const policy = { ...loadReviewHoldPolicy(), absenceDelegation: SCENE_ABSENCE_WINDOW };
     const now = new Date(Date.parse(policy.absenceDelegation!.grantedAt) + 3600000);
     const live = createLiveReviewHold({ stateRoot: root, configRoot: root, accept: () => true,
       carries: () => ({ same: false, unmeasured: false, reason: 'PR own diff changed' }),

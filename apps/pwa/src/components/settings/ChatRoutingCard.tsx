@@ -16,8 +16,11 @@ import {
   subscribeChatRouting,
   type ChatRoutingState,
 } from '@/lib/chat-routing-storage';
+import { useWords } from '@/lib/screen-words';
+import { SettingsCard } from './SettingsCard';
 
 export function ChatRoutingCard() {
+  const t = useWords();
   const [state, setState] = useState<ChatRoutingState>(DEFAULT_CHAT_ROUTING);
   const [mounted, setMounted] = useState(false);
   useEffect(() => {
@@ -32,36 +35,20 @@ export function ChatRoutingCard() {
   };
 
   return (
-    <section
-      data-testid="chat-routing-settings"
-      className="rounded-lg border bg-card p-4 shadow-sm"
-    >
-      <header className="space-y-1">
-        <h2 className="text-sm font-medium">Chat input classification</h2>
-        <p className="text-xs text-muted-foreground">
-          입력 중 자동 분류를 켜거나 끕니다. 전송은 기존 ACP 경로를 유지합니다.
-        </p>
-      </header>
-      <div className="mt-3 space-y-2">
-        <label
-          data-testid="chat-routing-auto"
-          className="flex cursor-pointer items-start gap-3 rounded-md border border-border/60 p-3 hover:border-border"
-          data-active={mounted && state.autoRouting ? 'true' : 'false'}
-        >
-          <input
-            type="checkbox"
-            checked={mounted ? state.autoRouting : DEFAULT_CHAT_ROUTING.autoRouting}
-            onChange={(e) => toggleAuto(e.target.checked)}
-            className="mt-0.5 h-4 w-4"
-          />
-          <span className="flex flex-col gap-0.5">
-            <span className="text-sm font-medium">Automatic routing</span>
-            <span className="text-xs text-muted-foreground">
-              입력 중 mission router 가 plan / build / review / research / quick / vision 으로 자동 분류합니다. OFF (default) 시 분류 요청을 보내지 않습니다.
-            </span>
+    <SettingsCard data-testid="chat-routing-settings" title={t('Sort messages by kind')}>
+      <label data-testid="chat-routing-auto" className="flex items-start gap-2 text-sm" data-active={mounted && state.autoRouting ? 'true' : 'false'}>
+        <input
+          type="checkbox"
+          checked={mounted ? state.autoRouting : DEFAULT_CHAT_ROUTING.autoRouting}
+          onChange={(e) => toggleAuto(e.target.checked)}
+        />
+        <span>
+          {t('Automatic routing')}
+          <span className="mt-0.5 block text-xs text-muted-foreground">
+            {t('While you type, Elanous guesses what the message is (plan, build, review, research, quick, picture). Sending stays the same. Off: nothing is sent for sorting.')}
           </span>
-        </label>
-      </div>
-    </section>
+        </span>
+      </label>
+    </SettingsCard>
   );
 }

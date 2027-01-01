@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-998AD2BB43ED20AE8A3B-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The named OTP test passes and duplicate completion answers remain not measured.",
+      "greenSince": "FU-MAIN-998AD2BB43ED20AE8A3B-REST-REMAINING"
+    }
+  }
+}

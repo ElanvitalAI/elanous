@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-FE8081351F": {
+      "expect": "green",
+      "reason": "The real CLI spawn receipt retains its literal timeout diagnostic, and the command-tree stderr filter includes timeout lines.",
+      "greenSince": "CAUSE-ELSEWHERE-FE8081351F"
+    }
+  }
+}

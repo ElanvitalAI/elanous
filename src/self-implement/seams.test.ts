@@ -4329,6 +4329,29 @@ describe('defaultSeams.implement — fallback child boundary mailbox env', () =>
 // ⚠️ **왜 순수 테스트로 부족한가**: 추출 함수만 검증하면 **PTY·spawnSync 두 경로의 배선을
 //    지워도 전부 통과한다**(리뷰 지적). 실제 seam 을 통과시켜 `summary` 머리말을 고정해야
 //    그 경로가 잠긴다. ⭐ 이 저장소에서 같은 형태를 이미 한 번 지불했다(게이트 스코프 배선).
+test('changed PTY child with a failed terminal signal is incomplete, while complete remains successful', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'seam-terminal-'));
+  try {
+    git(cwd, 'init');
+    writeFileSync(join(cwd, 'work.txt'), 'partial work\n');
+    const run = async (name: 'failed' | 'complete') => defaultSeams({
+      ptyAvailable: () => true,
+      runHeadlessGoalLoopPty: async () => ({
+        ok: true, reachedCompletion: true, transcript: 'A quoted BLOCKED is not a verdict',
+        toolCalls: 1, timedOut: false, exitReason: 'child-exit', exitCode: 0, ptyId: 'pty-test',
+        childTerminal: name === 'failed' ? { name, reason: 'Dependency unavailable' } : { name },
+      }),
+    }).implement({ cwd, feature: 'test terminal', runId: 'run-terminal' });
+    const blocked = await run('failed');
+    expect(blocked.terminalStatus?.changed).toBe(true);
+    expect(blocked.ok).toBe(false);
+    expect(blocked.summary).toContain('Dependency unavailable');
+    expect((await run('complete')).ok).toBe(true);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
 describe('defaultSeams.implement — 부팅 실패 사유 배선(두 경로 동일 규칙)', () => {
   const REFUSAL = 'error: 온보딩 마법사는 자율 컨텍스트(self-build)에서 뜰 수 없다 — config 가 비어 있다';
 

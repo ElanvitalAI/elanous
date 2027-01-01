@@ -4,13 +4,14 @@ export interface PlaceRow {
   place: 'mac' | 'guest';
   name: string;
   did: string;
-  status: 'done' | 'failed' | 'needs-human' | 'stopped' | 'no-answer' | 'running';
+  status: 'done' | 'failed' | 'needs-human' | 'stopped' | 'no-answer' | 'running' | 'left-out';
   source?: string;
+  detail?: string;
 }
 
 /** Preserve caller order so a redraw tells the same story. */
 export function cardMap(run: string, rows: readonly PlaceRow[]): { run: string; status: OutputCardStatus; result: string; lines: string[] } {
-  const lines = rows.map(row => `${row.place === 'mac' ? 'This Mac' : row.name}: ${row.did} — ${row.status.replaceAll('-', ' ')}${row.source ? ` (source: ${row.source})` : ''}`);
+  const lines = rows.map(row => `${row.place === 'mac' ? 'This Mac' : row.name}: ${row.did} — ${row.status.replaceAll('-', ' ')}${row.detail ? ` (${row.detail})` : ''}${row.source ? ` (source: ${row.source})` : ''}`);
   const status: OutputCardStatus = rows.length > 0 && rows.every(row => row.status === 'done')
     ? 'done' : rows.some(row => row.status === 'failed') ? 'failed' : 'needs-human';
   return { run, status, result: lines.join('\n'), lines };

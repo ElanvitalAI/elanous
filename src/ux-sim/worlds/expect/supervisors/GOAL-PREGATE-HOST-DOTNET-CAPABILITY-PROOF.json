@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-PREGATE-HOST-DOTNET-CAPABILITY-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20 REPAIR-48430",
+      "reason": "C# pregate waits for a tagged host while ordinary jobs proceed."
+    }
+  }
+}

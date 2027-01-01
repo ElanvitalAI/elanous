@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DOCTOR-CLAUDE-DESKTOP-OPTIONAL
+    module: src/ux-sim/sim-world/desktop/doctor-claude-desktop-optional.ts

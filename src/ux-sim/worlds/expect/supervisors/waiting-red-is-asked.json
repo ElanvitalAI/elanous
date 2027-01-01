@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WAITING-RED-IS-ASKED": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "WAITING-RED-IS-ASKED: a red test of main that one server saw is asked of a second one, after every check of a pull request; red there makes one repair, green ends it as unsteady."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ASKED-SEMINAR-FOR-SIXTY": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The simulated comparison exercises the shipped entry with four ordered stages, a blind six-point judge, metrics and a carried scheduling error. It does not establish a real subscription comparison."
+    }
+  }
+}

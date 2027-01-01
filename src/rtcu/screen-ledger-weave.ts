@@ -1,6 +1,6 @@
 // Shared, input-free ledger proposal for the desktop and result-card door.
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { appendFileSync, closeSync, constants, openSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { stringify } from 'yaml';
 import type { playLedgerEdges } from '../graph-v2/play/edges.js';
@@ -16,6 +16,25 @@ export function readLedgerWeave(dir: string, runId: string): string | undefined 
   return ledgerRunRow(runId, rows.filter(row => (row.runId ?? basename(dir)) === runId), () => {}, screenLedgerPolicy, { includeActionNodes: true }).makeWeave.click()?.yaml;
 }
 
+/** Attribute a test only while the original run and its exact proposal still exist. Never recreate a cleaned ledger. */
+export function recordLedgerWeaveResult(dir: string, runId: string, yaml: string, result: { completed: number; total: number; playIds: string[] }): void {
+  try {
+    const file = join(dir, 'ledger.jsonl');
+    const rows = readFileSync(file, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as LedgerWeaveRow);
+    const run = rows.filter(row => (row.runId ?? basename(dir)) === runId);
+    const proposal = ledgerRunRow(runId, run, () => {}, screenLedgerPolicy).makeWeave.click();
+    if (!proposal || proposal.yaml !== yaml) return;
+    const sourceSeq = run.filter(row => row.kind === 'action' && row.result === 'done').at(-1)?.seq;
+    const seq = rows.reduce((max, row) => Math.max(max, row.seq), 0) + 1;
+    // r+ refuses a deleted ledger rather than creating one during cleanup.
+    const fd = openSync(file, constants.O_WRONLY | constants.O_APPEND);
+    try {
+      appendFileSync(fd, JSON.stringify({ seq, at: Date.now(), runId, kind: 'robustness', sourceSeq,
+        badge: `Robustness ${result.completed}/${result.total}`, playIds: result.playIds }) + '\n');
+    } finally { closeSync(fd); }
+  } catch { /* A missing or unavailable ledger must not prevent simulation. */ }
+}
+
 /** Build a proposal from completed actions only. Typed values and coordinates are never instructions. */
 export function ledgerRunRow(runId: string, run: LedgerWeaveRow[], record: (row: { kind: 'robustness'; sourceSeq?: number; badge: string; playIds: string[] }) => unknown, policy: ScreenLedgerPolicy, opts?: { includeActionNodes?: boolean }) {
   const recipe = run.filter(row => row.kind === 'action' && row.result === 'done').map(row => ({
@@ -24,7 +43,7 @@ export function ledgerRunRow(runId: string, run: LedgerWeaveRow[], record: (row:
     observeApp: !row.masked?.length && row.line?.trim() === 'observe' ? row.app : undefined,
   }));
   const sourceSeq = recipe.at(-1)?.seq;
-  const badge = run.reverse().find(row => row.kind === 'robustness' && row.sourceSeq === sourceSeq)?.badge;
+  const badge = [...run].reverse().find(row => row.kind === 'robustness' && row.sourceSeq === sourceSeq)?.badge;
   const includeActionNodes = opts?.includeActionNodes ?? false;
   function click() {
     if (!recipe.length) return null;

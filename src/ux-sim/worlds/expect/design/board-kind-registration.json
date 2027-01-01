@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/BOARD-KIND-REGISTRATION": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Boards and plain drawings remain distinct, board creation works, and the 생각 map lane precedes requirements."
+    }
+  }
+}

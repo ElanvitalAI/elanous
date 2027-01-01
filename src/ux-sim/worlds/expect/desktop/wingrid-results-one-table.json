@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINGRID-RESULTS-ONE-TABLE": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Ordered result tables preserve text and name missing and mismatched parts."
+    }
+  }
+}

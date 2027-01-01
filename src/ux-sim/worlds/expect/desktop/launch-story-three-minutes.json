@@ -3,7 +3,7 @@
   "entries": {
     "desktop/LAUNCH-STORY-THREE-MINUTES": {
       "expect": "red",
-      "reason": "First-screen, draft rendering, page-to-booking, form-submit approval and publishing are exercised independently; the end-to-end story, all handoffs, payment and password approvals, retry and English screens remain unmeasured.",
+      "reason": "One work is followed from the first sentence through the chat page, a failed step and its retry, a change by talk and a booking sent twice, in English. The first screen, the drafts, the approval and the publishing still run on their own and get nothing from that work; the vault, paying and clean setup are not measured.",
       "redReason": "Full launch story is not measured"
     }
   }

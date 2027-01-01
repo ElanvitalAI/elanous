@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-HOST-CHECK-OF-SPOT-GCP-12281430-10547047-2612282206": {
+      "expect": "green",
+      "greenSince": "2026-12-28 ready fleet refusal replay",
+      "reason": "The refusal is retained for this host alone, unrelated work continues, and retry occurs after the limit."
+    }
+  }
+}

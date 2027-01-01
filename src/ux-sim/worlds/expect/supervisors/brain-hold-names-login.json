@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/BRAIN-HOLD-NAMES-LOGIN":{"expect":"green","greenSince":"2026-12-22 BRAIN-HOLD-NAMES-LOGIN","reason":"Quota follows the observed login; unknown identity is host scoped."}}}

@@ -317,7 +317,7 @@ async function runRealPwaPath(
     await act(async () => { tree.root.findAllByType('button').find((button: any) => button.props.children === 'Create')!.props.onClick(); });
     const personas = await personaApi('GET', '/v1/personas') as { personas: Array<{ personaId: string; bot?: unknown }> };
     createdBotId = personas.personas.find((persona) => persona.bot)?.personaId ?? '';
-    if (!createdBotId || !assigned.includes(`/bots/detail?id=${encodeURIComponent(createdBotId)}&secretary=1`)) throw new Error('Secretary creation did not open the first-run sheet');
+    if (!createdBotId || !assigned.includes(`/app/bots/detail/?id=${encodeURIComponent(createdBotId)}&secretary=1`)) throw new Error('Secretary creation did not open the first-run sheet');
     await act(async () => tree.unmount()); tree = null;
 
     const daemon = { client, setSessionId: () => {} };
@@ -366,4 +366,5 @@ async function runRealPwaPath(
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: 'BOTS-HOME-AND-SECRETARY-TOGETHER', title: 'Bots home makes a secretary and shows its first card', run },
+  { id: 'SECRETARY-FIRST-RUN-TWO-QUESTIONS', title: 'Secretary first run in two questions', run },
 ];

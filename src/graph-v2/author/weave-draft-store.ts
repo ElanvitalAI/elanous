@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 
 const DRAFT_ID = /^[a-f0-9]{20}$/;
-interface StoredDraft { draftId: string; request: string; draftYaml: string; applicable: boolean; at: string; screenRun?: { run: string; graph: string } }
+interface StoredDraft { draftId: string; request: string; draftYaml: string; applicable: boolean; at: string; screenRun?: { run: string; graph: string; ledgerDir?: string } }
 
 const draftsDir = (root?: string) => join(root ?? effectiveInstanceRoot(), 'graph-author', 'chat-drafts');
 
@@ -26,7 +26,7 @@ export function storeDraft(draft: StoredDraft, root?: string): void {
 }
 
 /** Keep an existing draft in the same store used by chat and the canvas. */
-export function keepWeaveDraft(request: string, draftYaml: string, root?: string, screenRun?: { run: string; graph: string }): string {
+export function keepWeaveDraft(request: string, draftYaml: string, root?: string, screenRun?: { run: string; graph: string; ledgerDir?: string }): string {
   if (!draftYaml.trim()) throw new Error('A Weave draft is required.');
   const draftId = weaveDraftId(request, draftYaml);
   storeDraft({ draftId, request, draftYaml, applicable: false, at: new Date().toISOString(), ...(screenRun ? { screenRun } : {}) }, root);
@@ -34,7 +34,7 @@ export function keepWeaveDraft(request: string, draftYaml: string, root?: string
 }
 
 /** A kept chat draft by id (null = unknown or malformed id). Read-only — opening it in the canvas applies nothing. */
-export function readWeaveDraft(draftId: string, root?: string): { draftId: string; request: string; draftYaml: string; applicable: boolean; screenRun?: { run: string; graph: string } } | null {
+export function readWeaveDraft(draftId: string, root?: string): { draftId: string; request: string; draftYaml: string; applicable: boolean; screenRun?: { run: string; graph: string; ledgerDir?: string } } | null {
   if (!DRAFT_ID.test(draftId)) return null;
   const file = join(draftsDir(root), `${draftId}.json`);
   if (!existsSync(file)) return null;

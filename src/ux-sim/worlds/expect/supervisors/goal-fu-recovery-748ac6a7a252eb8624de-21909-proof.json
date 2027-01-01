@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-748AC6A7A252EB8624DE-21909-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The repair hook reads an oversized diff without ENOBUFS and fails closed for unread or out-of-scope changes."
+    }
+  }
+}

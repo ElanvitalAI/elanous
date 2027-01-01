@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-46FD3154F5917285F9D6CAAF-PROOF": {
+      "expect": "green",
+      "reason": "The release runner routes all vault note and story outcomes through ops upgrade.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

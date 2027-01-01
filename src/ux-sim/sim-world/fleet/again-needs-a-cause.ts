@@ -31,7 +31,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const batches = Object.entries(cases).flatMap(([id, c]) => c.causes.map((cause, i) => {
       const at = new Date(t0 - ((c.hours ?? 0) + c.causes.length - i) * HOUR).toISOString();
       return { id: `${id}-${i}`, host: 'old', goals: [id], at, finishedAt: at, state: 'ended', executionPath: 'capsule', account: null,
-        outcomes: [{ goal: id, class: c.cls ?? 'agent-fail', cause, action: 'look', reason: `ended: ${cause}`, wallMin: 9, peakRssMb: 1, body: 'child-harness' }] };
+        outcomes: [{ goal: id, class: c.cls ?? 'agent-fail', cause, action: 'look', reason: `${id} ended: ${cause}`, wallMin: 9, peakRssMb: 1, body: 'child-harness' }] };
     }));
     const goals = Object.entries(cases).map(([id, c]) => ({ ...goal(id, 'verified'), batch: `${id}-${c.causes.length - 1}`, ...c.row })) as unknown as GoalRow[];
     const w = world(ctx.universeRoot, 'day', { goals, batches: batches as never, hosts: Object.keys(cases).map((_, i) => `h${i}`) });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-8907FFBACF5303362B79-PROOF": {
+      "expect": "red",
+      "reason": "SCENE-AUTHOR-C681E73FC2D1C690A77DA718: the CLI test currently waits for reviews rather than planning both candidates to land.",
+      "redReason": "The land graph CLI scratch-universe test fails"
+    }
+  }
+}

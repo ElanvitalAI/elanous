@@ -71,7 +71,7 @@ runnerFields:
 # readerFields are read from the file itself by our other tools (trigger registry, guardian, release loop). The runner never gets them.
 readerFields:
   graph: [launcher, body, runner_inputs, ops, dry_run_await_approval, triggers, heal_edges, phases, schema, recipes, stem, owner, progenitors, pool, cytokines, cron_entry, push_to_pr, roles, schedule]
-  loop: [owner, goal, failure, managed_by, from_agent, cutover_after, absorbs, inputs, exec_request, voice, effect, group, cadence_policy, lane, legacy]
+  loop: [owner, goal, failure, managed_by, from_agent, cutover_after, absorbs, inputs, exec_request, brief_at_device, shown_as_written, voice, effect, group, cadence_policy, lane, legacy]
   node: [group, role, notify, covers, orchestration_id, entrypoint]
   edge: [reason]
 loopBudgetFields:
@@ -85,6 +85,7 @@ nodeFields:
     - type
     # Shipped graphs may name handler:<registered-name>; recipes cannot share a node with a capability or memory action.
     - recipe
+    - handler  # Verified shipped graphs: registered in-process handler name; `with` supplies its node values.
     - title
     - description
     - lane

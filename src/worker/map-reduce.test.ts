@@ -80,7 +80,7 @@ describe('the unit graph and the TS door', () => {
   test('a command shard runs for real locally (live ports, no overflow inside a subagent process)', async () => {
     process.env.ELANOUS_SUBAGENT_DEPTH = '1';
     try {
-      const r = await runMapReduce({ split: { strategy: 'groups', groups: ['alpha', 'beta'] }, run: { kind: 'command', argv: ['echo', 'tsc {shard}'] }, ports: await liveMapReducePorts() });
+      const r = await runMapReduce({ split: { strategy: 'groups', groups: ['alpha', 'beta'] }, run: { kind: 'command', argv: ['echo', 'tsc {shard}'] }, ports: await liveMapReducePorts('ours') });
       expect(r.outcome).toBe('pass');
       expect(r.reduce!.output).toEqual(['tsc alpha', 'tsc beta']);
     } finally { delete process.env.ELANOUS_SUBAGENT_DEPTH; }

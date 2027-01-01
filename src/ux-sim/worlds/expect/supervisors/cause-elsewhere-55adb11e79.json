@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-55ADB11E79": {
+      "expect": "green",
+      "reason": "The shipped hsc-pool event entry produces twenty demand events, returns to the stem minimum after idle, keeps neighboring scenarios registered, and stays below the existing 120-second test limit.",
+      "greenSince": "2026-12-31"
+    },
+    "supervisors/GOAL-LAND-REPAIR-65613-PROOF": {
+      "expect": "green",
+      "reason": "The pool event proof runs alongside main's progress, lifecycle and seam recorder behavior.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

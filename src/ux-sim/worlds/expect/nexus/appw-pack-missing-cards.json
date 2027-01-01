@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPW-PACK-MISSING-CARDS": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Five registered KPACK1 cards answer the ticket-sale query with explicit only-when signals."
+    }
+  }
+}

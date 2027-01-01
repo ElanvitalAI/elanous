@@ -47,16 +47,16 @@ export async function runSnapshotScene(edge = ''): Promise<SimWorldScenarioOutco
       await ref.release();
     } else if (edge === 'STALE') {
       const refs = await Promise.all(Array.from({ length: 3 }, () => pool().acquireSnapshot(a)));
-      set(root, 'warm_count', 1);
       await pool().reconcile(b, c, [d, a]);
       check(snapshotInventory(root, b, c).snapshots.find(s => s.sha === a)?.refs === 3, 'stale head evicted with holders');
-      check([b, c, d].every(sha => snapshotInventory(root).snapshots.some(s => s.sha === sha && s.ready)), 'head/cut/top-N not warmed');
+      check([b, c].every(sha => snapshotInventory(root).snapshots.some(s => s.sha === sha && s.ready)), 'head/cut not warmed');
+      check(!snapshotInventory(root).snapshots.some(s => s.sha === d), 'queued head must not be warmed');
       check(count(root, 'installs') === 1, 'same lockfile installed more than once');
       await Promise.all(refs.map(r => r.release()));
       check(snapshotInventory(root, b, c).snapshots.find(s => s.sha === a)?.evictable, 'released stale head not eligible');
       await pool().reconcile(b, c, [d]);
       check(!snapshotInventory(root).snapshots.some(s => s.sha === a), 'zero-ref stale snapshot retained');
-      check(count(root, 'builds') === 4, 'warm snapshots rebuilt');
+      check(count(root, 'builds') === 3, 'warm snapshots rebuilt');
     } else if (edge === 'BUDGET') {
       set(root, 'disk_budget_bytes', 0);
       const rows = await pool().reconcile(a, b, [c]);

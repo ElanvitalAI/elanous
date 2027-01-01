@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PROMISE-KEPT-PUBLISH-ENDS-WITH-LINK-AND-QR
+    module: src/ux-sim/sim-world/desktop/PROMISE-KEPT-PUBLISH-ENDS-WITH-LINK-AND-QR.ts
+    packages: [apps/pwa]

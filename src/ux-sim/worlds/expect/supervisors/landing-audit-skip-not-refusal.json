@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LANDING-AUDIT-SKIP-NOT-REFUSAL-PROOF": {
+      "expect": "green", "greenSince": "2026-12-22",
+      "reason": "32 drafts plus explicit hold, claim and merge = 35 skipped; stale-receipt first with 20; one notice to the old hold setter, none on repeat; main 33 hand / 0 train; train land stage red. Process lifecycle cases are n/a: no new child lifecycle."
+    },
+    "supervisors/LANDING-AUDIT-MISSING-REF": {
+      "expect": "green", "greenSince": "2026-12-22",
+      "reason": "Missing first PR ref records unreadable, second repair executes; unavailable main history remains null."
+    }
+  }
+}

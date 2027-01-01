@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-67317-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The real repair driver keeps explanations and existing blocker and shipment failures visible."
+    }
+  }
+}

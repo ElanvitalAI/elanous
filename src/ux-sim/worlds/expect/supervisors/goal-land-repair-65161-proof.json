@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65161-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The installed push hook preserves assertion diagnostics and security refusal alongside main's harvested feedback."
+    }
+  }
+}

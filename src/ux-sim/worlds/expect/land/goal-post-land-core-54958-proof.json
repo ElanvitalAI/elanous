@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-54958-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Real prepareRemote entrance attempts both hosts after a non-A158 build failure, preserves both logs, and stays failed overall."
+    }
+  }
+}

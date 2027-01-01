@@ -84,6 +84,7 @@ describe('cardToSummary — SessionStoreCard → SessionSummary 매핑', () => {
     expect(s).toEqual({
       id: 'session-pwa-1',
       msgCount: 14,
+      title: 'session',
       lastTurnAt: '2026-05-06T12:00:00Z',
       lastMsgPreview: 'qwen 3.6 reasoning trace…',
       origin: 'pwa',
@@ -279,6 +280,21 @@ describe('SessionsService subscriptions — current store-card updates', () => {
     service.dispose();
   });
 
+  it('notifies the picker subscriber when only the name of a card changes', async () => {
+    const first = makeCard({ id: 'session-a', messageCount: 2, title: 'hello, could you' });
+    const updated = makeCard({ id: 'session-a', messageCount: 2, title: 'Weekend dinner' });
+    globalThis.fetch = mockResponse({ status: 200, body: { ok: true, sessions: [first] } });
+    const service = new SessionsService(makeClient());
+    let notifications = 0;
+    service.subscribe(() => { notifications += 1; });
+    await service.forceRefresh();
+    globalThis.fetch = mockResponse({ status: 200, body: { ok: true, sessions: [updated] } });
+    await service.forceRefresh();
+    expect(notifications).toBe(2);
+    expect(service.list()[0]!.title).toBe('Weekend dinner');
+    service.dispose();
+  });
+
   it('continues notifying a later listener when an earlier listener throws', async () => {
     globalThis.fetch = mockResponse({ status: 200, body: { ok: true, sessions: SAMPLE_CARDS } });
     const service = new SessionsService(makeClient());
@@ -308,6 +324,8 @@ describe('SessionsService polling — browser cadence', () => {
   const originalClearInterval = globalThis.clearInterval;
   const intervals = new Map<number, { tick: () => void; ms: number }>();
   let nextTimerId = 0;
+  /** Reads of the list; the live line (/v1/events) is asked for beside them and is not one. */
+  const reads = () => calls.filter(({ url }) => !String(url).includes('/v1/events'));
 
   beforeEach(() => {
     intervals.clear();
@@ -336,11 +354,11 @@ describe('SessionsService polling — browser cadence', () => {
     const service = new SessionsService(makeClient(), { activeIntervalMs: 10, idleIntervalMs: 20 });
     try {
       service.start();
-      expect(calls.length).toBe(1);
+      expect(reads().length).toBe(1);
       expect([...intervals.values()].map((timer) => timer.ms)).toEqual([20]);
       await service.forceRefresh();
       intervals.values().next().value!.tick();
-      expect(calls.length).toBe(2);
+      expect(reads().length).toBe(2);
     } finally {
       service.dispose();
     }
@@ -358,7 +376,7 @@ describe('SessionsService polling — browser cadence', () => {
       expect(intervals.has(idleId)).toBe(false);
       expect([...intervals.values()].map((timer) => timer.ms)).toEqual([10]);
       intervals.values().next().value!.tick();
-      expect(calls.length).toBe(2);
+      expect(reads().length).toBe(2);
       await service.forceRefresh();
       const activeId = nextTimerId;
       release();
@@ -366,7 +384,7 @@ describe('SessionsService polling — browser cadence', () => {
       expect(intervals.has(activeId)).toBe(false);
       expect([...intervals.values()].map((timer) => timer.ms)).toEqual([50]);
       intervals.values().next().value!.tick();
-      expect(calls.length).toBe(3);
+      expect(reads().length).toBe(3);
       await service.forceRefresh();
       const nextRelease = service.enterActive();
       expect([...intervals.values()].map((timer) => timer.ms)).toEqual([10]);

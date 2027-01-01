@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { keptBun, serverBunPolicy } from '../../../kit/server-bun/index.js';
 import { slotCompiler } from '../../../kit/tsc-radius/index.js';
-import { fileSlotPorts, loadTscRadiusPolicy, resolveCompiler, withTscSlot } from '../../../kit/tsc-radius/live.js';
+import { fileSlotPorts, loadTscRadiusPolicy, resolveCompiler, TYPE_CHECKER_FALLBACK, withTscSlot } from '../../../kit/tsc-radius/live.js';
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -21,7 +21,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const { compiler } = resolveCompiler(tree, policy, home);
       return withTscSlot('gate-full', host, () => ports.read().map(e => e.gb), () => {}, slotCompiler(compiler), 0, { policy: { ...policy, slots }, ports, largestChildGb: () => 0 });
     };
-    const got = { measured: reserves('measured', check), older: reserves('older', '1.4.2') };
+    // Only the server without the file says that it falls back, and it says it once.
+    const said: string[] = [], error = console.error;
+    console.error = (...line: unknown[]) => { said.push(line.join(' ')); };
+    let got; try { got = { measured: reserves('measured', check), older: reserves('older', '1.4.2') }; reserves('older', '1.4.2'); } finally { console.error = error; }
+    const falls = said.filter(l => l.startsWith(`${TYPE_CHECKER_FALLBACK} `));
+    if (falls.length !== 1 || !falls[0]!.includes(keptBun('', check))) return { ok: false, diff: `the fallback was said ${falls.length} times: ${falls.join(' | ')}` };
     ctx.recorder.event('reserved', got);
     const want = { measured: [policy.slots.gbBun['gate-full']], older: [policy.slots.gbTsgo['gate-full']] };
     return JSON.stringify(got) === JSON.stringify(want) && policy.slots.gbBun['gate-full'] < policy.slots.gbTsgo['gate-full'] ? { ok: true } : { ok: false, diff: JSON.stringify({ got, want }) };

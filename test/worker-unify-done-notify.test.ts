@@ -70,7 +70,15 @@ test('store transitions notify once and stop retains its outcome', () => {
     store.setActualState('failed-agent', 'failed');
     store.setActualState('failed-agent', 'failed');
     store.registerWorker({ id: 'stopped-agent', kind: 'pane-agent' });
-    registry.stop('stopped-agent', 'cancelled');
+    expect(registry.stop('stopped-agent', 'cancelled')).toBe(false);
+    expect(store.getWorker('stopped-agent')?.actualState).toBe('working');
+    expect(events).toEqual(['failed-agent:failed:null']);
+    const stops: (string | undefined)[] = [];
+    registry.attachExisting!({ id: 'stopped-agent', kind: 'eln', title: 'agent', host: null, state: 'working', stop(reason) { stops.push(reason); }, onCompletion() { return { dispose() {} }; } });
+    expect(registry.stop('stopped-agent', 'cancelled')).toBe(true);
+    expect(registry.stop('stopped-agent', 'again')).toBe(false);
+    expect(stops).toEqual(['cancelled']);
+    expect(store.getWorker('stopped-agent')?.actualState).toBe('failed');
     expect(events).toEqual(['failed-agent:failed:null', 'stopped-agent:stopped:cancelled']);
     registry.dispose();
     store.registerWorker({ id: 'after-dispose', kind: 'shell' });

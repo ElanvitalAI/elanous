@@ -109,7 +109,7 @@ const EXPECTED: ElanRepairGoalResult = {
   launched: [`${HOST}:LAND-REPAIR-45578`],
   launchedRefusals: [],
   rejectedEvents: 0,
-  claim: 'a new head of #45578 clears the blocking review: its review passes, or each out-of-scope must-fix finding has a [review-over-strict] reason posted after the review',
+  claim: 'a new head of #45578 clears the blocking review: its review passes, or each out-of-scope must-fix finding has a [review-over-strict] reason posted after the review · proved by running the repaired behaviour, never by a commit or a merge of the branch',
 };
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{

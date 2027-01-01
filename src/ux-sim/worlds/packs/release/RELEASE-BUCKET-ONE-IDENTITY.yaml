@@ -1,0 +1,5 @@
+schema: 1
+world: release
+scenarios:
+  - id: RELEASE-BUCKET-ONE-IDENTITY
+    module: src/ux-sim/sim-world/release/release-bucket-one-identity.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-CHOOSES-WHAT-A-SCREEN-SHOWS-REST-E2": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A screen without a saved place shows everything; saved places still filter."
+    }
+  }
+}

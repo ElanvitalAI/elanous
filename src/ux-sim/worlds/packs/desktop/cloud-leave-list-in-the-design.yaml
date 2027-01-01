@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: CLOUD-LEAVE-LIST-IN-THE-DESIGN
+    module: src/ux-sim/sim-world/desktop/cloud-leave-list-in-the-design.ts

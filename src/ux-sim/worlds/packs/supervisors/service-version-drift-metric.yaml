@@ -1,0 +1,8 @@
+# 칸: SERVICE-VERSION-DRIFT-METRIC · SCENE-AUTHOR-741E1182B362DB7200655962
+schema: 1
+world: supervisors
+scenarios:
+  - id: SERVICE-VERSION-DRIFT-METRIC
+    module: src/ux-sim/sim-world/supervisors/SERVICE-VERSION-DRIFT-METRIC.ts
+  - id: PROMISE-KEPT-SERVICE-VERSION-DRIFT-METRIC
+    module: src/ux-sim/sim-world/supervisors/PROMISE-KEPT-SERVICE-VERSION-DRIFT-METRIC.ts

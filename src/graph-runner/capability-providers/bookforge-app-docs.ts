@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
 import {
   emptyGraphCapabilityRegistry, registerGraphCapabilityContract, registerGraphCapabilityProviderDeclaration,
   type GraphCapabilityRegistry,
@@ -9,6 +9,9 @@ import { hashContent } from '../../hasher.js';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { actionKey, withActionReceipt } from './action-receipt.js';
 import type { InProcessHandlerContext, InProcessHandlerResult } from '../in-process-registry.js';
+import { homedir } from 'node:os';
+import { BOOK_NOT_CHECKED, BOOK_PICTURES_MISSING, bookforgeStart, type BookforgePieces } from './bookforge-pieces.js';
+import { bookforgeOnWindows, type BookforgeWindowsHost } from '../../platform/windows-bookforge.js';
 
 const CONTRACT = 'bookforge.app-docs-pdf@1' as const;
 /** Re-exec the renderer with the first Python 3.10+ found on PATH. */
@@ -52,7 +55,7 @@ type RenderRun = { status: number | null; stdout: string; stderr: string; error?
 
 /** Kill the isolated renderer process group so its Typst descendants cannot outlive graph cancellation. */
 export async function runBoundedBookforgeProcess(command: string, args: string[], signal?: AbortSignal,
-  timeoutMs = 10 * 60_000): Promise<RenderRun> {
+  timeoutMs = 10 * 60_000, env?: NodeJS.ProcessEnv): Promise<RenderRun> {
   if (signal?.aborted) return { status: null, stdout: '', stderr: '', aborted: true,
     error: new Error('Bookforge render canceled before start') };
   const deadline = AbortSignal.timeout(timeoutMs);
@@ -60,12 +63,14 @@ export async function runBoundedBookforgeProcess(command: string, args: string[]
   if (bound.aborted) return { status: null, stdout: '', stderr: '', aborted: true,
     error: new Error('Bookforge render deadline expired before start') };
   return await new Promise(resolveRun => {
-    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'],
-      detached: process.platform !== 'win32' });
+    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], ...(env ? { env } : {}),
+      detached: process.platform !== 'win32', windowsHide: true });
     let stdout = ''; let stderr = ''; let size = 0; let failure: Error | undefined;
     const killGroup = () => {
       try {
         if (child.pid && process.platform !== 'win32') process.kill(-child.pid, 'SIGKILL');
+        // Windows has no process group to signal: taskkill ends the renderer with the Typst it started.
+        else if (child.pid) spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () => child.kill('SIGKILL'));
         else child.kill('SIGKILL');
       } catch { child.kill('SIGKILL'); }
     };
@@ -88,6 +93,12 @@ export async function runBoundedBookforgeProcess(command: string, args: string[]
         aborted: bound.aborted, ...(failure ? { error: failure } : {}) });
     });
   });
+}
+
+/** The one line the person reads while the first book on a Windows PC fetches its pieces goes out as the node's progress. */
+function windowsHost(context: InProcessHandlerContext): BookforgeWindowsHost {
+  return { home: homedir(), ...(context.signal ? { signal: context.signal } : {}),
+    say: line => { try { void context.reportProgress?.({ phase: 'materialize', note: line }).catch(() => {}); } catch { /* a line must not stop the book */ } } };
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -121,8 +132,10 @@ async function runBookforgeAppDocs(pluginRoot: string, context: InProcessHandler
   const renderScript = resolve(import.meta.dir, '../../../skills/bookforge/render_app_docs.py');
   // `python3` on the gate host is 3.9 and cannot import the installed renderer
   // packages. Pick the first 3.10+ interpreter already on PATH.
-  const run = await runBoundedBookforgeProcess('python3', ['-c', PYTHON_310, renderScript,
-    '--design', designPath, '--out', outDir, '--title', title], context.signal);
+  const start = await bookforgeStart(['-c', PYTHON_310], {}, python => bookforgeOnWindows(python, windowsHost(context)));
+  if ('why' in start) return { ok: false, outcome: 'failed', error: start.why };
+  const run = await runBoundedBookforgeProcess(start.command, [...start.lead, renderScript,
+    '--design', designPath, '--out', outDir, '--title', title], context.signal, undefined, start.env);
   if (run.error || run.aborted) return { ok: false, outcome: 'failed',
     error: run.error?.message ?? 'Bookforge render canceled', evidence: { exit: run.status, aborted: run.aborted } };
   let result: Record<string, unknown>;
@@ -132,6 +145,11 @@ async function runBookforgeAppDocs(pluginRoot: string, context: InProcessHandler
     result = parsed as Record<string, unknown>;
   } catch { return { ok: false, outcome: 'failed', error: 'Bookforge renderer returned no result',
     evidence: { exit: run.status } }; }
+  // Windows: the PDF is made, the quality gate did not run there. The design PDF is delivered and says so.
+  if (result.unchecked === true && typeof result.pdfPath === 'string')
+    return { ok: true, outcome: 'done', result: { pdfPath: result.pdfPath, pageCount: result.pageCount,
+      sourceSha256: result.sourceSha256, visualReviewRequired: true, qualityChecked: false, note: BOOK_NOT_CHECKED() },
+      evidence: { projectPath: result.projectPath, sourceSha256: result.sourceSha256, exit: run.status } };
   if (run.status !== 0 || result.ok !== true || typeof result.pdfPath !== 'string')
     return { ok: false, outcome: 'failed', error: String(result.error ?? 'Bookforge render failed'),
       evidence: { ...result, exit: run.status } };
@@ -151,6 +169,12 @@ export type BookforgePdfResult = {
   gate_report: string | null;
   book_dir: string | null;
   why?: string;
+  /** made, not checked: the PDF exists and the quality gate did not run on this computer (Windows). Neither ok nor an error. */
+  unchecked?: true;
+  /** pictures the manuscript names that were not found beside it; the book is made without them */
+  missing_pictures?: string[];
+  /** the sentence about those pictures, for the person */
+  note?: string;
 };
 
 export function bookforgePdfFailure(why: string, bookDir: string | null): BookforgePdfResult {
@@ -160,22 +184,30 @@ export function bookforgePdfFailure(why: string, bookDir: string | null): Bookfo
 export function bookforgePdfResult(value: unknown): BookforgePdfResult | undefined {
   const row = record(value);
   if (!row) return;
-  const { ok, pdf, pages, qc_pass, gate_report, book_dir, why } = row;
+  const { ok, pdf, pages, qc_pass, gate_report, book_dir, why, unchecked, missing_pictures } = row;
+  const missing = Array.isArray(missing_pictures) ? missing_pictures.filter((name): name is string => typeof name === 'string' && !!name).slice(0, 50).map(name => name.slice(0, 120)) : []; // not-policy: a sentence stays readable
   const pathOrNull = (path: unknown): path is string | null => path === null || typeof path === 'string' && isAbsolute(path);
   if (typeof ok !== 'boolean' || typeof qc_pass !== 'boolean'
     || typeof pages !== 'number' || !Number.isSafeInteger(pages) || pages < 0
     || !pathOrNull(pdf) || !pathOrNull(gate_report) || !pathOrNull(book_dir)
-    || (ok ? (!pdf || pages === 0 || !qc_pass || !book_dir || !gate_report) : (pdf !== null || pages !== 0))
+    || (unchecked !== undefined && unchecked !== true)
+    || (ok ? (unchecked || !pdf || pages === 0 || !qc_pass || !book_dir || !gate_report)
+      : unchecked ? (!pdf || pages === 0 || qc_pass || gate_report !== null || !book_dir) : (pdf !== null || pages !== 0))
     || (why !== undefined && typeof why !== 'string')) return;
-  return { ok, pdf, pages, qc_pass, gate_report, book_dir, ...(why === undefined ? {} : { why }) };
+  return { ok, pdf, pages, qc_pass, gate_report, book_dir, ...(why === undefined ? {} : { why }), ...(unchecked ? { unchecked } : {}),
+    ...(missing.length ? { missing_pictures: missing, note: BOOK_PICTURES_MISSING(missing) } : {}) };
 }
 
 function rendererJson(stdout: string): unknown {
   try { return JSON.parse(stdout); } catch { return undefined; }
 }
 
-export async function probeBookforgePdf(): Promise<string | null> {
-  const run = await runBoundedBookforgeProcess('python3', ['-c', PYTHON_310, manuscriptRenderer, '--probe'], undefined, 30_000);
+export async function probeBookforgePdf(pieces?: BookforgePieces): Promise<string | null> {
+  const start = await bookforgeStart(['-c', PYTHON_310], pieces);
+  if ('why' in start) return start.why;
+  // Windows: Elanous' Python is here, and the first book brings Typst and the package; the check fetches nothing.
+  if ((pieces?.platform ?? process.platform) === 'win32') return null;
+  const run = await runBoundedBookforgeProcess(start.command, [...start.lead, manuscriptRenderer, '--probe'], undefined, 30_000);
   const result = record(rendererJson(run.stdout));
   if (!run.error && run.status === 0 && result?.ok === true) return null;
   return typeof result?.why === 'string' ? result.why
@@ -197,6 +229,27 @@ function manuscriptIdentity(path: string, root = true): unknown {
     });
 }
 
+const PICTURE_TYPES = ['.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp'];
+
+/** The pictures a manuscript names, for the receipt key: a found one by its name and content, a missing one by its name.
+ *  A person who changes only a picture, or adds the one that was missing, gets a new book, not the stored one.
+ *  The same rule as `place_pictures` in skills/bookforge/render_manuscript.py (a real file inside the manuscript's folder;
+ *  no link out of it, no absolute path, no address); it reads a little more (code blocks too), which only makes the key finer. */
+export function manuscriptPictures(manuscript: string): unknown {
+  if (!statSync(manuscript).isFile()) return [];
+  const root = realpathSync(dirname(manuscript)), text = readFileSync(manuscript, 'utf8');
+  const targets = [...text.matchAll(/!\[[^\]]*\]\(\s*(<[^>]*>|[^)\s]+)/g), ...text.matchAll(/^ {0,3}\[[^\]]+\]:\s*(<[^>]*>|\S+)/gm)]
+    .map(match => match[1]!.replace(/^<|>$/g, ''));
+  return [...new Set(targets)].sort().map(target => {
+    if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(target) || /^(\/|\\)/.test(target)) return [target, null];
+    try {
+      const real = realpathSync(resolve(root, decodeURIComponent(target)));
+      const inside = real === root || real.startsWith(root + sep);
+      return [target, inside && statSync(real).isFile() && PICTURE_TYPES.includes(extname(real).toLowerCase()) ? hashContent(readFileSync(real)) : null];
+    } catch { return [target, null]; }
+  });
+}
+
 function pdfArtifacts(result: BookforgePdfResult): string | undefined {
   try {
     if (result.pdf && result.gate_report)
@@ -205,7 +258,8 @@ function pdfArtifacts(result: BookforgePdfResult): string | undefined {
 }
 
 export function createBookforgePdfRegistry(pluginRoot: string,
-  render = runBoundedBookforgeProcess, receiptRoot?: string): GraphCapabilityRegistry {
+  render = runBoundedBookforgeProcess, receiptRoot?: string, pieces?: BookforgePieces,
+  windows: (python: string, host: BookforgeWindowsHost) => ReturnType<typeof bookforgeOnWindows> = bookforgeOnWindows): GraphCapabilityRegistry {
   if (!isAbsolute(pluginRoot)) throw new Error('bookforge plugin root must be absolute');
   const registry = registerGraphCapabilityContract(emptyGraphCapabilityRegistry(), {
     id: PDF_CONTRACT, input: { type: 'object' }, output: { type: 'object' },
@@ -222,9 +276,16 @@ export function createBookforgePdfRegistry(pluginRoot: string,
       // The dashboard graph route adds its execution context to tool arguments.
       const { context: _routeContext, ...request } = input;
       const renderPdf = async () => {
-        const run = await render('python3',
-          ['-c', PYTHON_310, manuscriptRenderer, '--input', JSON.stringify(request)], context.signal, 18 * 60_000);
+        const start = await bookforgeStart(['-c', PYTHON_310], pieces, python => windows(python, windowsHost(context)));
+        // A missing piece is a delivered answer, like a refusal of the renderer itself.
+        if ('why' in start) return { ok: true, outcome: 'failed', result: bookforgePdfFailure(start.why, bookDir), error: start.why,
+          evidence: { exit: null, aborted: false } };
+        const run = await render(start.command,
+          [...start.lead, manuscriptRenderer, '--input', JSON.stringify(request)], context.signal, 18 * 60_000, start.env);
         const parsed = bookforgePdfResult(rendererJson(run.stdout));
+        // Made, not checked: the book is delivered with its sentence; it is neither ok nor a failure of the run.
+        if (!run.error && !run.aborted && parsed?.unchecked && run.status !== 0)
+          return { ok: true, outcome: 'done', result: { ...parsed, why: BOOK_NOT_CHECKED() }, evidence: { exit: run.status, aborted: false } };
         const result = !run.error && !run.aborted && parsed && (run.status === 0) === parsed.ok
           ? parsed : bookforgePdfFailure(run.error?.message ?? 'Bookforge renderer returned no valid result', bookDir);
         // A render or QC refusal is a delivered result. Transport failure would discard the payload.
@@ -240,7 +301,7 @@ export function createBookforgePdfRegistry(pluginRoot: string,
         project = statSync(source).isDirectory() ? source : bookDir;
       } catch { return renderPdf(); }
       const idempotencyKey = actionKey('pdf', {
-        owner: context.verifiedOwnerId, request, source: manuscriptIdentity(source),
+        owner: context.verifiedOwnerId, request, source: manuscriptIdentity(source), pictures: manuscriptPictures(source),
       });
       const path = join(receiptRoot ?? join(elanousStateRoot(), 'graph-action-receipts'), `${actionKey('pdf-project', project)}.json`);
       const receipt = (result: BookforgePdfResult) => ({ ok: true, outcome: 'done', result,

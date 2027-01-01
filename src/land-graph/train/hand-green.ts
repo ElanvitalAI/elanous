@@ -42,6 +42,19 @@ export function readHandResult(text: string, pr: number, head: string): Pick<Han
   return ran && main && Number(ran[2]) > 0 ? { main: main[1]!, host: ran[1]!, seconds: Number(ran[2]), line } : 'the result does not name its server, its time and its main';
 }
 
+/** HAND-RED-GETS-ITS-REPAIR. What the same check, or the type check of the merged tree, says against this pull request itself: tests it changed that fail while
+ *  main passes them, or new type errors. Anything else (a ratchet without its merge base, a test that ran out of time) is not measured and repairs nothing. */
+export function readHandRed(text: string, pr: number, head: string): { readonly cls: 'baseline-failing-focused' | 'tsc'; readonly core: string[] } | string {
+  const lines = text.split('\n'), own = lines.filter(l => new RegExp(`^${pr} `).test(l)), line = own[0]?.trim() ?? '';
+  if (own.length !== 1) return own.length ? 'the file has more than one result' : 'the file has no result of this PR';
+  if (!line.startsWith(`${pr} ${head.slice(0, 12)} RED `)) return 'the result is not a RED of this head';
+  const type = /^\d+ [0-9a-f]{12} RED tsc-new (.*\berror TS\d+:.*)$/.exec(line);
+  if (type) return { cls: 'tsc', core: [type[1]!.split('\t')[0]!.trim()] };
+  const failed = lines.flatMap(l => /^ {2}NEW (\S.* > .*)$/.exec(l)?.[1]?.trim() ?? []).filter(l => !/against its merge base|timed out/.test(l));
+  if (!/ changed=1 newfail=[1-9]/.test(line) || !failed.length) return 'the result names no failing test of its own';
+  return { cls: 'baseline-failing-focused', core: failed.slice(0, 12) };   // not-policy: as many names as a goal is read with
+}
+
 function prune(stateRoot: string, now: number): void {
   for (const name of readdirSync(dirOf(stateRoot))) {
     const old = join(dirOf(stateRoot), name), kept = statSync(old, { throwIfNoEntry: false });
@@ -129,26 +142,29 @@ export function handGreens(paths: Paths, git: Git, maxAgeMs: () => number, /** t
     if (stopped) writeStop(paths, { at: Math.max(...red.map(x => x.at)), wrong: red.map(({ pr, head }) => ({ pr, head })) }, 'train.tickets-stopped', `${red.length} of the newest ${said.length} were wrong`);
     return { measured: said.length, wrong: shown(red), ...apart, stopped };
   };
-  const good = (row: HandGreen, main: string): boolean => {
+  const good = (row: HandGreen, main: string, max: number): boolean => {
     const age = now() - row.at;
-    if (!(age <= maxAgeMs()) || !reviewIsClear(paths.stateRoot, row.pr, row.head)) return false;
+    if (!(age <= max) || !reviewIsClear(paths.stateRoot, row.pr, row.head)) return false;
     const own = names([`${main}...${row.head}`]);
     if (!own?.length || handPath(own)) return false;
     return (row.main === main || names([row.main, main, '--', ...own.map(f => `:(literal)${f}`)])?.length === 0) && !red(row.pr, row.head);
   };
   const get = (pr: number, head: string, /** the main it is to land on */ main = 'origin/main'): HandGreen | undefined => {
-    if (!(maxAgeMs() > 0) || !/^[0-9a-f]{40}$/.test(head)) return undefined;
+    const max = maxAgeMs();
+    if (!(max > 0) || !/^[0-9a-f]{40}$/.test(head)) return undefined;
     const row = load(fileOf(paths.stateRoot, pr, head));
-    return row?.pr === pr && row.head === head && !compared().stopped && good(row, main) ? row : undefined;
+    return row?.pr === pr && row.head === head && !compared().stopped && good(row, main, max) ? row : undefined;
   };
   return {
     get, compared,
     ticket(pr: number, head: string): string | undefined { const row = get(pr, head); return row && name(row); },
     /** Results younger than `since`, or whose review ended after it. */
     scan(since: number) {
-      if (!(maxAgeMs() > 0) || !existsSync(dirOf(paths.stateRoot))) return [];
+      // ONE-LOOK-ONE-LIMIT (12-29): asked for each of 2,000 kept results, this one value (the policy file and the settings store, 7 ms) kept the landing worker standing 15 s of every look.
+      const max = maxAgeMs();
+      if (!(max > 0) || !existsSync(dirOf(paths.stateRoot))) return [];
       prune(paths.stateRoot, now());
-      const rows = all(), young = rows.filter(row => now() - row.at <= maxAgeMs());
+      const rows = all(), young = rows.filter(row => now() - row.at <= max);
       if (!young.length || compared().stopped) return [];
       // One reading of main for all of them: a PR that landed costs no reading of its files, and its result goes.
       const log = git(['log', 'origin/main', '--format=%s', `--since=${new Date(Math.min(...young.map(r => r.at)) - 3_600_000).toISOString()}`]);
@@ -157,7 +173,7 @@ export function handGreens(paths: Paths, git: Git, maxAgeMs: () => number, /** t
         if (landed.has(row.pr)) { if (!row.job) rmSync(fileOf(paths.stateRoot, row.pr, row.head), { force: true }); return []; }
         const review = statSync(join(paths.stateRoot, 'review-results', `pr-${row.pr}-${row.head.slice(0, 12)}.json`), { throwIfNoEntry: false });
         const at = Math.max(row.at, Math.round(review?.mtimeMs ?? 0));
-        return at >= since && good(row, 'origin/main') ? [{ pr: row.pr, head: row.head, at, receipt: name(row) }] : [];
+        return at >= since && good(row, 'origin/main', max) ? [{ pr: row.pr, head: row.head, at, receipt: name(row) }] : [];
       });
     },
   };

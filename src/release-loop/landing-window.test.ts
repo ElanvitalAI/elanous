@@ -21,11 +21,11 @@ test('window records a single incident for zero landings and known pending work,
     const incidents = () => readdirSync(dir).filter(x => x.startsWith('suspected-freeze-'));
     mkdirSync(join(root, 'land-graph'));
     const pending = (v: unknown, mode = 'live', at = '2026-12-24T05:59:00Z') => writeFileSync(join(root, 'land-graph', 'last-tick.json'), JSON.stringify({ at, mode, readyNotLanded: v }));
-    pending(0); recordLandingWindow(root, repo, state, now); expect(measure()).toMatchObject({ landings: 0, perHour: 0, pending: 0 }); expect(incidents()).toHaveLength(0);
+    pending(0); recordLandingWindow(root, repo, state, now); expect(measure()).toMatchObject({ landings: 0, perHour: 0, pending: 0, landedPrs: [], unattributedLandings: 0, landingDetails: [] }); expect(incidents()).toHaveLength(0);
     pending('unknown'); recordLandingWindow(root, repo, state, now); expect(measure().pending).toBeNull(); expect(incidents()).toHaveLength(0);
     pending(2, 'live', '2026-12-24T04:01:00Z'); recordLandingWindow(root, repo, state, now); expect(measure().pending).toBeNull();
     pending(2, 'shadow'); recordLandingWindow(root, repo, state, now); expect(measure().pending).toBeNull();
-    pending(2); recordLandingWindow(root, join(root, 'missing-repo'), state, now); expect(measure().landings).toBeNull(); expect(incidents()).toHaveLength(0);
+    pending(2); recordLandingWindow(root, join(root, 'missing-repo'), state, now); expect(measure()).toMatchObject({ landings: null, landedPrs: null, unattributedLandings: null, landingDetails: null }); expect(incidents()).toHaveLength(0);
     recordLandingWindow(root, repo, state, now); recordLandingWindow(root, repo, state, now); expect(incidents()).toHaveLength(1);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -242,12 +242,14 @@ const PROFILE_STATES: readonly string[] = ['idle', 'working', 'needs-approval', 
 
 export function registryProfile(row: RegistryFacts, policy: WorkerProfilePolicy | null, nowMs: number): WorkerProfile {
   const caps = capabilities(row);
+  const body = bodyOf(row, caps.driver);
   const at = Date.parse(row.updatedAt);
   const heartbeatAt = Number.isFinite(at) ? at : null;
   const staleMs = (policy?.heartbeatStaleMin ?? Number.POSITIVE_INFINITY) * 60_000;
-  const body = bodyOf(row, caps.driver);
+  // els tabs/shells do not emit periodic heartbeats; only explicit `stalled` marks them stalled.
+  const hasHeartbeat = body !== 'seat-tab' && body !== 'cli' && body !== 'shell' && body !== 'browser';
   const stalled = row.actualState === 'stalled'
-    || (body !== 'seat-tab' && row.actualState === 'working' && heartbeatAt !== null && nowMs - heartbeatAt > staleMs);
+    || (hasHeartbeat && row.actualState === 'working' && heartbeatAt !== null && nowMs - heartbeatAt > staleMs);
   const state = (stalled ? 'stalled' : PROFILE_STATES.includes(row.actualState) ? row.actualState : 'working') as WorkerProfileState;
   return {
     id: row.id, body, kind: row.kind, seat: null, brain: policy ? brainOf(caps.model, policy) : null,

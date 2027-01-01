@@ -10,7 +10,7 @@ interface GhSaid { readonly ok: boolean; readonly stdout: Buffer; readonly stder
 const BRANCH = /^[0-9a-f]{40}(?:[0-9a-f]{24})?\trefs\/heads\/\S+$/;
 
 export function openPrOfHead(head: string, refs: Said, gh: (args: string[]) => GhSaid,
-  numberOf: (ok: boolean, stdout: string, stderr: string) => number | null | { error: string }): { pr?: number; url?: string; error?: string } {
+  numberOf: (ok: boolean, stdout: string, stderr: string) => number | null | { error: string }): { pr?: number; url?: string; branch?: string; error?: string } {
   if (refs.status !== 0) return { error: `ls-remote: ${(String(refs.stderr ?? '').trim() || String(refs.error ?? 'no answer')).slice(0, 200)}` };
   const lines = String(refs.stdout ?? '').split('\n');
   if (lines.pop() !== '' || (lines.length === 0 && refs.mustHaveBranch) || lines.some(l => !BRANCH.test(l))) return { error: `ls-remote: unreadable branch list (${lines.length} lines)` };
@@ -21,7 +21,7 @@ export function openPrOfHead(head: string, refs: Said, gh: (args: string[]) => G
     const text = open.stdout.toString('utf8');
     const found = numberOf(open.ok, text, String(open.stderr ?? ''));
     if (found !== null && typeof found === 'object') return found;
-    if (found !== null) return { pr: found, url: (JSON.parse(text) as Array<{ url?: string }>)[0]?.url };
+    if (found !== null) return { pr: found, url: (JSON.parse(text) as Array<{ url?: string }>)[0]?.url, branch: ref.slice('refs/heads/'.length) };
   }
   return {};
 }

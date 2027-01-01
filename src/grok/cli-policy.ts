@@ -14,8 +14,9 @@ export function loadGrokCliPolicy() {
     probeArgs: p.probe_args as string[], timeoutMs: Math.max(p.probe_timeout_bounds_ms[0], Math.min(p.probe_timeout_bounds_ms[1], p.probe_timeout_ms)) as number };
 }
 
+/** `grok 1.0.122 (6601fc1d2a9d)` · `grok 1.0.104 (c886b8920efa) [stable]`: the build and channel behind the number are not read. */
 export function grokVersionReady(output: string, floor: string): boolean {
-  const v = output.trim().match(/^(?:grok(?: build)?\s+)?v?(\d+)\.(\d+)\.(\d+)$/i);
+  const v = output.trim().match(/^(?:grok(?: build)?\s+)?v?(\d+)\.(\d+)\.(\d+)(?:\s+\([0-9a-z]+\))?(?:\s+\[[a-z]+\])?$/i);
   if (!v) return false;
   const actual = v.slice(1).map(Number), required = floor.split('.').map(Number);
   for (let i = 0; i < required.length; i++) if (actual[i] !== required[i]) return actual[i]! > required[i]!;

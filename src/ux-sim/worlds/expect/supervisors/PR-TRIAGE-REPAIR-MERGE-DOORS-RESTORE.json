@@ -4,7 +4,7 @@
     "supervisors/PR-TRIAGE-REPAIR-MERGE-DOORS-RESTORE": {
       "expect": "green",
       "greenSince": "2026-12-20 PR-TRIAGE-REPAIR-MERGE-DOORS-RESTORE",
-      "reason": "Standing triage re-gates merged heads, repairs once and closes only with evidence and no protection."
+      "reason": "Standing triage executes merge, gate, repair and evidence-close doors; absorbed and abandoned heads close with reasons while protected and 71-hour heads stay open."
     }
   }
 }

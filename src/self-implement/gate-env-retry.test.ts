@@ -1,16 +1,41 @@
 import { describe, expect, test } from 'bun:test';
-import { classifyGateEnvDeficit } from './gate-env-retry.js';
+import { classifyGateEnvDeficit, formatUnavailableGateDiagnostic, isUnconfirmedUnavailableGateResult } from './gate-env-retry.js';
 
 describe('classifyGateEnvDeficit', () => {
   const none = { introduced: 0, preexisting: 0, unknown: 1, childResponsibility: 'none' };
-  test('retryable unknown reasons are environment deficits', () => {
-    expect(classifyGateEnvDeficit({ passed: false, reflectGateFacts: { ...none, unknownReason: 'test-result-unavailable' } })).toEqual({ envDeficit: true, kind: 'test-result-unavailable' });
+  test('infrastructure-failure is an environment deficit; test-result-unavailable alone is not', () => {
+    const unavailable = { passed: false, reflectGateFacts: { ...none, unknownReason: 'test-result-unavailable' } };
+    const verdict = classifyGateEnvDeficit(unavailable);
+    expect(verdict).toEqual({ envDeficit: false, reason: 'no-env-signal' });
+    expect(isUnconfirmedUnavailableGateResult(unavailable, verdict)).toBe(true);
     expect(classifyGateEnvDeficit({ passed: false, reflectGateFacts: { ...none, unknownReason: 'infrastructure-failure' } })).toEqual({ envDeficit: true, kind: 'infrastructure-failure' });
+    expect(classifyGateEnvDeficit({
+      passed: false,
+      log: "fatal: Unable to create '/r/.git/index.lock': File exists.",
+      reflectGateFacts: { ...none, unknownReason: 'test-result-unavailable' },
+    })).toEqual({ envDeficit: true, kind: 'git-lock' });
   });
-  test('log vocabulary: index.lock · heap OOM · could not measure · network timeout', () => {
+  test('formatUnavailableGateDiagnostic redacts secrets, bounds length, and returns undefined when empty', () => {
+    expect(formatUnavailableGateDiagnostic(undefined)).toBeUndefined();
+    expect(formatUnavailableGateDiagnostic('   \n\t  ')).toBeUndefined();
+    expect(formatUnavailableGateDiagnostic('could not measure')).toBeUndefined();
+    expect(formatUnavailableGateDiagnostic('측정 불가')).toBeUndefined();
+    const secret = 'OPENROUTER_API_KEY=sk-or-v1-abcdefghijklmnopqrstuvwxyz0123456789';
+    const formatted = formatUnavailableGateDiagnostic(`runner crashed\n${secret}`);
+    expect(formatted).toContain('runner crashed');
+    expect(formatted).not.toContain('abcdefghijklmnopqrstuvwxyz0123456789');
+  });
+  test('log vocabulary: index.lock · heap OOM · network timeout (could not measure alone is unconfirmed)', () => {
     expect(classifyGateEnvDeficit({ passed: false, log: "fatal: Unable to create '/r/.git/index.lock': File exists." })).toMatchObject({ kind: 'git-lock' });
     expect(classifyGateEnvDeficit({ passed: false, log: 'FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory' })).toMatchObject({ kind: 'out-of-memory' });
-    expect(classifyGateEnvDeficit({ passed: false, log: '[typecheck] tsc could not measure' })).toMatchObject({ kind: 'unmeasured' });
+    const unmeasured = { passed: false, log: '[typecheck] tsc could not measure' };
+    const unmeasuredVerdict = classifyGateEnvDeficit(unmeasured);
+    expect(unmeasuredVerdict).toEqual({ envDeficit: false, reason: 'no-env-signal' });
+    expect(isUnconfirmedUnavailableGateResult(unmeasured, unmeasuredVerdict)).toBe(true);
+    const koreanUnmeasured = { passed: false, log: '측정 불가' };
+    const koreanVerdict = classifyGateEnvDeficit(koreanUnmeasured);
+    expect(koreanVerdict).toEqual({ envDeficit: false, reason: 'no-env-signal' });
+    expect(isUnconfirmedUnavailableGateResult(koreanUnmeasured, koreanVerdict)).toBe(true);
     expect(classifyGateEnvDeficit({ passed: false, log: 'GET https://registry.npmjs.org/x error: ETIMEDOUT' })).toMatchObject({ kind: 'network-timeout' });
   });
   test('introduced failures and child responsibility are never environment deficits', () => {

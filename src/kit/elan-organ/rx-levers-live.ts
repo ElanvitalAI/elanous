@@ -77,7 +77,7 @@ export function liveLevers(address: string, stateRoot: string, post?: (key: stri
   address = organId(address);
   const me = idOf(address);
   if (me === 'train-manager') return { 'land-repair-lane': b.landRepairLaneLever(b.liveLandRepairPorts(stateRoot)) };
-  if (me === 'run-doctor') return { relaunch: b.relaunchLever(b.liveRelaunchPorts(stateRoot)), 'hand-tab-restart': b.handTabRestartLever({ graph: 'hand-tab-health', fire: b.liveRelaunchPorts(stateRoot).fire }) };
+  if (me === 'run-doctor') return { relaunch: b.relaunchLever(b.liveRelaunchPorts(stateRoot)), 'hand-tab-restart': b.handTabRestartLever({ graph: 'hand-tab-health', fire: b.liveRelaunchPorts(stateRoot).fire }), 'run-doctor-hands-supply': b.runDoctorHandsSupplyLever(b.liveRunDoctorHandsPorts(stateRoot)) };
   // ORG-SUPPLY-UNDER-TC (지시 12-18): the supply organs' levers
   if (me === 'brd') return { 'brd-ready-refill': b.brdReadyRefillLever(b.liveBrdRefillPorts(stateRoot)) };
   if (me === 'dsp') return { 'dsp-reassign': b.dspReassignLever(b.liveDspReassignPorts(stateRoot)) };
@@ -108,7 +108,9 @@ export function liveLevers(address: string, stateRoot: string, post?: (key: stri
 }
 
 /** The shared tick door's call (fail-open): the hook for this sub's address · null = not a governed sub or the hook failed (why). */
-export function liveSubRxTick(stateRoot: string, address: string | null | undefined, now = new Date()): { result: SubRxResult | null; why: string | null } {
+export type RepairGoalDevice = (cause: string, evidence: string, now: Date) => string;
+
+export function liveSubRxTick(stateRoot: string, address: string | null | undefined, now = new Date(), repairDevice?: RepairGoalDevice): { result: SubRxResult | null; why: string | null } {
   if (!address) return { result: null, why: null };
   try {
     const { subRxTick, loadRxLeverPolicy } = require('./rx-sub-hook.js') as typeof import('./rx-sub-hook.js');
@@ -122,7 +124,7 @@ export function liveSubRxTick(stateRoot: string, address: string | null | undefi
     address = organId(address);
     const governed = !!policy.levers[address];
     const { liveRepairGoal } = require('../director-catch/surgery-live.js') as typeof import('../director-catch/surgery-live.js');
-    const result = subRxTick({ stateRoot, actor: address, now, policy, repair: liveRepairGoal(stateRoot, address),
+    const result = subRxTick({ stateRoot, actor: address, now, policy, repair: repairDevice ?? liveRepairGoal(stateRoot, address),
       levers: governed ? liveLevers(address, stateRoot) : {},
       organIds: governed ? undefined : [policy.organ] });
     // Keep idle mail-only actors silent while still inspecting their TC prescriptions.
@@ -131,12 +133,12 @@ export function liveSubRxTick(stateRoot: string, address: string | null | undefi
 }
 
 /** The shared tick door's call by loop-agent id (the address comes from the loop-agent facts · liaison) · fail-open. */
-export function liveSubRxTickFor(stateRoot: string, agentId: string, now = new Date()): { result: SubRxResult | null; why: string | null } {
+export function liveSubRxTickFor(stateRoot: string, agentId: string, now = new Date(), repairDevice?: RepairGoalDevice): { result: SubRxResult | null; why: string | null } {
   try {
     agentId = loopDirectoryId(agentId);
     const { readLoopAgentFacts } = require('../liaison/index.js') as typeof import('../liaison/index.js');
     const address = readLoopAgentFacts().find(a => a.id === agentId)?.address ?? null;
-    return liveSubRxTick(stateRoot, address, now);
+    return liveSubRxTick(stateRoot, address, now, repairDevice);
   } catch (e) { return { result: null, why: `rx hook failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}` }; }
 }
 
@@ -144,15 +146,15 @@ export function liveSubRxTickFor(stateRoot: string, agentId: string, now = new D
  *  thrown here reaches the tick. Writes <home>/rx-levers-last.json when the sub is governed (or the hook failed) and returns the
  *  summary the door merges into its printed report (empty = nothing to say). `hook` is injectable for the edge scenes. */
 export function subRxAtDoor(stateRoot: string, agentId: string, home: string, now = new Date(),
-  hook: (stateRoot: string, agentId: string, now: Date) => { result: SubRxResult | null; why: string | null } = liveSubRxTickFor,
+  hook: (stateRoot: string, agentId: string, now: Date, repairDevice?: RepairGoalDevice) => { result: SubRxResult | null; why: string | null } = liveSubRxTickFor,
   // COORD-ACT-BODY-COMMON: after the TC rows, the coordinator's OWN flow breach → its own lever (kit/elan-organ/self-breach-act) ·
   // same fail-open contract · injectable for the scenes
   selfHook: (stateRoot: string, agentId: string, now: Date, makeLevers?: typeof import('./self-breach-act.js').liveSelfLevers) => { result: SelfBreachResult | null; why: string | null } = liveSelfBreachTickLazy,
   // SUPER-COORDINATOR-COVERS-SUBS: last, the super's cover step over its subs' «can't» (kit/elan-organ/super-cover) · same fail-open contract
   coverHook: (stateRoot: string, agentId: string, now: Date) => { results: CoverTickResult[]; why: string | null } = liveSuperCoverLazy,
-  makeLevers?: typeof import('./self-breach-act.js').liveSelfLevers): DoorSummary {
+  makeLevers?: typeof import('./self-breach-act.js').liveSelfLevers, repairDevice?: RepairGoalDevice): DoorSummary {
   let r: { result: SubRxResult | null; why: string | null };
-  try { r = hook(stateRoot, agentId, now); } catch (e) { r = { result: null, why: `rx hook failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}` }; }
+  try { r = hook(stateRoot, agentId, now, repairDevice); } catch (e) { r = { result: null, why: `rx hook failed: ${(e instanceof Error ? e.message : String(e)).slice(0, 200)}` }; }
   const said = r.result && (r.result.carded?.length || r.result.pulled.length || r.result.handedUp.length || r.result.held.length || r.result.incidents.length);
   const summary: DoorSummary = said ? { rxLevers: r.result! } : r.why ? { rxLevers: { error: r.why } } : {};
   let sb: { result: SelfBreachResult | null; why: string | null };

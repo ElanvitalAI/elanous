@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-F9D3D3E4F9DF-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "MAIN-TYPES-F9D3D3E4F9DF: all 5 desktop .sim.test.ts fixtures provide the real productReader required by SimWorldScenarioContext without type escapes or compiler/type weakening.",
+      "productFiles": [
+        "apps/desktop/src/first-run-win-native.ts"
+      ]
+    }
+  }
+}

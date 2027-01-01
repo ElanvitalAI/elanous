@@ -10,3 +10,20 @@ idle_min: 15
 watch_min: 30
 # GATE-MIRROR-SEED-DOOR: bounded bundle transfer and real receive verification.
 mirror_seed_timeout_ms: 300000
+
+# THE-LEDGER-IS-CHECKED-AGAINST-THE-MACHINES (src/guardian/ledger-check.ts): once an hour each active row is read from its machine by a
+# short line of its own, in what is left of this round's time. It only tells; it never writes a row.
+ledger_check:
+  every_min: 60          # one look an hour
+  at_once: 4             # machines read at one time; the rest of a look goes on in the next round
+  disk_pct: 10           # disk agrees within 10 % of the machine's number …
+  disk_gb: 3             # … or 3 GB, whichever is larger. source: 31 December, the hand comparison of all 42 rows (34 of 37 right by this)
+  mem_pct: 25            # memory moves with the work: 25 % …
+  mem_gb: 8              # … or 8 GB. source: the same comparison (35 of 37 right)
+  looks: 3               # a name that still differs at the third look in a row is told once
+  rise_min: 30           # after the first letter, unless a reading agreed again (the same rule as the disk room's letters)
+  young_min: 20          # a row younger than this is no difference yet
+  silent_again_days: 7   # a machine that does not answer is told again after a week
+  notice_past_sec: 3600  # a «being taken away» notice this long past its time is a leftover (gate-remote-supervise.policy.yaml uses the same hour)
+  ask_to: GUARDIAN
+  rise_to: DIRECTOR

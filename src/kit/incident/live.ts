@@ -109,9 +109,12 @@ export function deliverOpIncidentNotice(
   const health = n.to === 'OP' && n.role === 'owner' ? recordFedHealthObserve(stateRoot, n.key, n.body, n.dedupeKey, now) : null;
   // the intake still records the row, but a health incident's OP line is never rerouted away from OP (review core
   // health-intake-reroute): the joint ledger owns its owner (GUARDIAN prescribes) and the COS door passes it to the Director
+  const keepIncidentOwner = n.key.startsWith('readback:') || (!n.key.startsWith('unmapped') && !opts.intakeSender);
   const row = n.to === 'OP' && n.role === 'owner' && opts.intake !== false ? recordIntake(stateRoot, {
     id: n.dedupeKey, at: now.getTime(), source: 'incident', sender: opts.intakeSender ?? 'INCIDENT',
-    kind: n.key, incident_key: n.key, body: n.body,
+    kind: n.key, incident_key: n.key, body: n.body, actionRequired: n.actionRequired,
+    ...(keepIncidentOwner ? { incidentOwner: n.to } : {}),
+    ...(n.key.startsWith('readback:bounce:') ? { owner: 'OP' } : {}),
   }) : null;
   // An incident notice is never dropped by the intake (#43721): the ledger row only chooses the recipient. A fold
   // (same incident re-detected inside the dedupe window) still reaches the owner, citing the earlier row; an
@@ -122,11 +125,17 @@ export function deliverOpIncidentNotice(
   return { to, body, row };
 }
 
+function ringIncidentBell(stateRoot: string, seat: string): boolean {
+  const { defaultMsgStorePath } = require('../../msg/msg-path.js') as typeof import('../../msg/msg-path.js');
+  const { ringSeatBell } = require('../../msg/seat-bell.js') as typeof import('../../msg/seat-bell.js');
+  return ringSeatBell(defaultMsgStorePath(stateRoot), seat.trim().toUpperCase(), 0);
+}
+
 /** The live incident io: policy.yaml ⊕ the instance state root ⊕ mail / card ports. Null when the policy does not parse. */
 export function liveIncidentIo(
   stateRoot: string,
   mail: IncidentMail & { accept?: IncidentMail },
-  opts: { domain?: string; card?: IncidentIo['notify']; intakeSender?: string; intake?: boolean; preserveRecipient?: boolean; now?: () => Date } = {},
+  opts: { domain?: string; card?: IncidentIo['notify']; bell?: IncidentIo['notify']; intakeSender?: string; intake?: boolean; preserveRecipient?: boolean; now?: () => Date } = {},
 ): IncidentIo | null {
   const { policy } = loadIncidentPolicy();
   if (!policy) return null;
@@ -135,6 +144,9 @@ export function liveIncidentIo(
       try {
         if (n.kind === 'card') {
           const accepted = opts.card ? opts.card(n) : sendIncidentCard(n, stateRoot, policy.cardTimeoutMs ?? policy.lockWaitMs);
+          if (accepted === false) return false;
+        } else if (n.kind === 'bell') {
+          const accepted = opts.bell ? opts.bell(n) : ringIncidentBell(stateRoot, n.to);
           if (accepted === false) return false;
         } else {
           // FED-HEALTH-JOINT-LEDGER: a health incident bound for OP is one observe row of the OP⊕GUARDIAN joint ledger (GUARDIAN's
@@ -270,6 +282,18 @@ export function liveAutoResolveFacts(stateRoot: string, io: { now?: () => Date }
     },
     // explicit retirement only (world ledger registryState retired · declared off): an absent or unreadable row is not «gone»
     hostGone(host) { return retiredHosts().has(host.toLowerCase()) ? true : null; },
+    // A contract contradiction is about every owned pipeline row, not the separate primary KPI.
+    stageRowsOk(agent, seenAt): boolean | null {
+      try {
+        const { liveOwnerContract } = require('../pipeline-check/owner-contract.js') as typeof import('../pipeline-check/owner-contract.js');
+        const time = now();
+        const contract = liveOwnerContract(stateRoot, agent.toUpperCase(), new Date(time));
+        const measured = Date.parse(contract?.at ?? '');
+        if (!contract?.rows.length || !(measured > seenAt && measured <= time)) return null;
+        if (contract.rows.some(row => row.breached === null)) return null;
+        return contract.rows.every(row => row.breached === false);
+      } catch { return null; }
+    },
     // `kpiOk` keeps its last value while the KPI cannot be read, and a stopped loop keeps it forever: only a measurement made since counts.
     kpiOk(agent, seenAt) {
       try {

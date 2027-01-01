@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64727-PROOF": {
+      "expect": "green",
+      "reason": "Fleet and goal-flow launch receipts are exercised through the product doors.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

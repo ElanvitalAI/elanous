@@ -3,7 +3,7 @@ import type { ReceivedReport } from './error-report.js';
 
 const GCS_SCOPE = 'https://www.googleapis.com/auth/devstorage.read_write';
 const PUBSUB_SCOPE = 'https://www.googleapis.com/auth/pubsub';
-const DEFAULT_PROJECT_ID = 'pearlplaygroud';
+const DEFAULT_PROJECT_ID = 'example-project';
 const DEFAULT_BUCKET = 'elanous-error-reports-pearl';
 const DEFAULT_TOPIC = 'error-reports';
 

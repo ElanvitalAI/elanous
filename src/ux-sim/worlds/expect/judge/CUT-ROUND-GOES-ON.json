@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/CUT-ROUND-GOES-ON": {
+      "expect": "green",
+      "greenSince": "CUT-ROUND-GOES-ON",
+      "reason": "A round that was cut hands its collected rows and plan answers to the next one, and a slow plan stops in time for the scene runs to be asked for."
+    }
+  }
+}

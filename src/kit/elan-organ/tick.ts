@@ -61,6 +61,8 @@ export interface OrganFacts {
   /** The result of each slot's current verb stage this tick. */
   readonly stages?: Readonly<Record<string, 'done' | 'failed'>>;
   readonly failureReasons?: Readonly<Record<string, string>>;
+  /** Slots whose server turned them away before any work (worker/launch-door): their units go to another server now, or wait for a full one. */
+  readonly turnedAway?: Readonly<Record<string, 'elsewhere' | 'later'>>;
   /** Free hand ids the worker census lists (null = census not read — slots do not wait for a hand). */
   readonly hands: readonly string[] | null;
   /** Body liveness by body id (`<kind>:<id>`) — a bound body reported down is replaced through the assignment door. */
@@ -68,6 +70,8 @@ export interface OrganFacts {
   /** Explicit host observations and placements, keyed by resident role or body id. Missing hosts are unobserved, not down. */
   readonly hosts?: Readonly<Record<string, MemberStatus>>;
   readonly placement?: Readonly<Record<string, string>>;
+  /** A person ends the run: nothing more is started, the members that run are stopped, and the organ dissolves with this reason. */
+  readonly stop?: string;
 }
 
 export interface HandBoard {
@@ -96,7 +100,7 @@ export interface OrganSlot {
   /** The work graph run of this slot (graph.ts runOrganWork) — set once it ran. */
   run?: { runId: string; outcome: string; edits: number; supervisor: string } | null;
 }
-export interface OrganUnit { done: boolean; slot: string | null; files: string[]; everSplit: boolean; role?: string; retry?: { failures: number; reason: string; nextAt: string; blocked: boolean; notification?: string } }
+export interface OrganUnit { done: boolean; slot: string | null; files: string[]; everSplit: boolean; role?: string; retry?: { failures: number; reason: string; nextAt: string; blocked: boolean; notification?: string; /** the last server turned it away before any work */ turnedAway?: true } }
 export interface OrganCaptain { readonly role: string; readonly key: string }
 export interface OrganChannel { readonly name: string; readonly topics: readonly string[]; readonly subscribers: readonly string[]; signals: number }
 
@@ -299,6 +303,7 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
   const formationScope = spec.form.source.startsWith('seat-cells:') ? 'seat-cells snapshot' : `${spec.form.windowMin}m`;
   // ── formation ──
   if (st.phase === 'dormant') {
+    if (facts.stop) return finish(null, null, `dormant · ${facts.stop}`);
     if (!inWindow.length || (!facts.sourceFormation && inWindow.length < spec.form.unitsAtLeast)) return finish(null, null, `dormant · ${inWindow.length} unit(s) in ${formationScope} < ${spec.form.unitsAtLeast}`);
     const conv = facts.members.convener;
     if (conv !== 'up') {
@@ -320,6 +325,7 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
   }
 
   if (facts.liveUnits) st.liveUnits = clone(facts.liveUnits);
+  if (facts.stop) st.stoppingReason ??= facts.stop;
 
   // ── units the source no longer lists are done ──
   const open = new Set(facts.pending.map(u => u.id));
@@ -341,6 +347,12 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
       const unit = st.units[id]!; unit.slot = null;
       const previous = unit.retry;
       const policy = deps.retryPolicy ?? loadOrganRetryPolicy();
+      const away = facts.turnedAway?.[s.id];
+      if (away) { // the server said no, not the unit: no failure is counted and nobody is asked (12-26..28: 37 decision cards for servers without an account)
+        unit.retry = { failures: previous?.failures ?? 0, reason, nextAt: new Date(Math.min(8.64e15, nowMs + (away === 'later' ? policy.backoffSeconds * 1000 : 0))).toISOString(), blocked: false, turnedAway: true };
+        mv({ kind: 'unit.retry-deferred', by: who(st.captain), units: [id], slot: s.id, why: reason });
+        continue;
+      }
       if (waitsForBrain(reason)) { // no failure of the part: it is asked again later, within the runs and the time of this organ
         unit.retry = { failures: previous?.failures ?? 0, reason, nextAt: new Date(Math.min(8.64e15, nowMs + (policy.brainWaitSeconds ?? policy.backoffSeconds) * 1000)).toISOString(), blocked: false };
         mv({ kind: 'unit.retry-deferred', by: who(st.captain), units: [id], slot: s.id, why: reason });
@@ -429,7 +441,7 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
       if (r === 'failed') {
         s.status = 'failed';
         if (st.stoppingReason) { for (const id of s.units) if (!st.units[id]!.done) st.units[id]!.slot = null; }
-        else recordFailure(s, facts.failureReasons?.[s.id] ?? 'member failed');
+        else recordFailure(s, facts.failureReasons?.[s.id]?.trim() || 'member failed without a reason');
         mv({ kind: 'stage', by: s.id, slot: s.id, verb, why: `${verb} failed — units back to the board` });
         releaseHand(s, `${s.id} failed`);
         continue;
@@ -540,6 +552,9 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
   else if (left.length && !running().length && st.lastProgressAt && nowMs - Date.parse(st.lastProgressAt) >= idleMin * MIN_MS &&
       left.every(id => st.units[id]!.retry?.blocked && st.units[id]!.retry?.notification))
     reason = 'needs human — remaining units blocked; owner notified';
+  // No server takes what is left: the organ ends with the reason, and the next formation asks the servers of that time.
+  else if (left.length && st.lastProgressAt && nowMs - Date.parse(st.lastProgressAt) >= idleMin * MIN_MS && running().every(s => !s.body && !s.hand && !s.run) && left.every(id => st.units[id]!.retry?.turnedAway))
+    reason = `no server takes the remaining units — ${st.units[left[0]!]!.retry!.reason}`;
   else if (!expired && left.length && !running().length && st.runsUsed >= spec.budget.elanRunsMax && spec.dissolve.onBudgetExhausted) {
     const choices = { 'dissolve-keep-memory': 'dissolve now, keep the memory, leave the units to the next formation', 'ask-owner': 'stay formed and ask the owner', 'extend-budget': 'launch more task Elans past the budget' };
     const input: ElanDecisionInput = { site: 'elan.organ.budget-out', choices, classes: { 'extend-budget': ['paid'] }, fenceAnswer: 'ask-owner',
@@ -567,7 +582,7 @@ export async function organTick(spec: OrganSpec, prev: OrganState | null, facts:
     reason = null;
   }
   // A blocked unit must retain its durable notification outbox until the owner card is delivered.
-  if (reason && Object.values(st.units).some(u => u.retry?.blocked && !u.retry.notification)) reason = null;
+  if (reason && !facts.stop && Object.values(st.units).some(u => u.retry?.blocked && !u.retry.notification)) reason = null;
   if (!reason) {
     const line = `active g${st.generation} · captain ${who(st.captain)} · units ${Object.keys(st.units).length - left.length}/${Object.keys(st.units).length} done · task Elans ${running().length} running (${st.runsUsed}/${spec.budget.elanRunsMax} runs) · ${contract.line}`;
     return finish(contract, null, line);

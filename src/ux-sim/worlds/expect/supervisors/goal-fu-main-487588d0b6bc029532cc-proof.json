@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-487588D0B6BC029532CC-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28 local sim run (both engines, seed 1)",
+      "reason": "Proves FU-MAIN-487588D0B6BC029532CC ssh origin preflight repair in child-harness-pregate-from-host (seed 2: registration, local PR receipts, host-refused, ledger-write-failure)."
+    }
+  }
+}

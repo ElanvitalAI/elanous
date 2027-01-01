@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64478-PROOF": {
+      "expect": "green",
+      "reason": "The real notice journey and a rule combining a destination, lateness and conditions survive together.",
+      "greenSince": "GOAL-LAND-REPAIR-64478-PROOF"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-9E1E1CDEE23E14D32492-REST-OPEN": {
+      "expect": "green",
+      "reason": "A runtime input diff selects all 6608 distinct tests and invalidates all 81 recorded shards; unreadable diffs and duplicate receipts fail closed.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

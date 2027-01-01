@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-HEAD-MOVED": {
+      "expect": "green",
+      "greenSince": "2026-12-22 REVIEW-HEAD-MOVED",
+      "reason": "A replaced head and our GitHub-limited run do not count as review rounds; the real supervisor continues review on the new head in both engines."
+    }
+  }
+}

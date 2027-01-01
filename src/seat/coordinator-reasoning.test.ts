@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { coordinatorReasoningConfig } from './coordinator-reasoning.js';
+import { coordinatorReasoningConfig, seatTurnReasoningConfig } from './coordinator-reasoning.js';
 import { seatRole, seatReasoningLevel } from './seat-role.js';
 import { getProviderForConfig } from '../llm.js';
 import { withRealProviderFakeFetchDevice } from '../ux-sim/fake-fetch.js';
@@ -23,6 +23,22 @@ describe('coordinator turn reasoning default', () => {
     const registry = [{ id: 'OPS', title: 'ops', role: 'coordinator' as const }, { id: 'HAND', title: 'hand' }];
     expect((await wire(coordinatorReasoningConfig(config(), seatRole('OPS', registry) === 'coordinator'))).reasoning).toEqual({ effort: 'high' });
     expect((await wire(coordinatorReasoningConfig(config(), seatRole('HAND', registry) === 'coordinator'))).reasoning).toEqual({ effort: 'medium' });
+  });
+  test('seat-specific coordinator level beats the global reasoning default', async () => {
+    const registry = [
+      { id: 'OP', title: 'ops', role: 'coordinator' as const, reasoningLevel: 'medium' },
+      { id: 'PLAIN', title: 'plain', role: 'coordinator' as const },
+    ];
+    const global = config('high');
+    expect((await wire(seatTurnReasoningConfig(global, 'OP', registry))).reasoning).toEqual({ effort: 'medium' });
+    expect((await wire(seatTurnReasoningConfig(global, 'PLAIN', registry))).reasoning).toEqual({ effort: 'high' });
+    expect(global.llm.reasoningLevel).toBe('high');
+  });
+  test('a general level of off stays off for a seat with its own level', async () => {
+    const registry = [{ id: 'OP', title: 'ops', role: 'coordinator' as const, reasoningLevel: 'medium' }];
+    const off = config('off');
+    expect(seatTurnReasoningConfig(off, 'OP', registry)).toBe(off);
+    expect(await wire(seatTurnReasoningConfig(off, 'OP', registry))).toEqual(await wire(off));
   });
   test('explicit levels and codex override survive without mutating configuration', async () => {
     for (const level of ['off', 'low', 'medium', 'high', 'xhigh'] as const) {

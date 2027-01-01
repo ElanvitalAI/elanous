@@ -4,9 +4,9 @@
 // desktop-menu-tree.yaml · desktop-layout.yaml) and the REAL page flow (apps/pwa/src/lib/apps-client.ts — the same functions
 // the Apps screen and the pinned apps call; apps/pwa/src/lib/cell-layout.ts — the chat page's one-shot open request).
 // Done-when: the side menu shows «Apps» to a normal desktop user (no advanced switch).
-// Done-when: an app the instructor shared (Photo Booth · the Booth Studio manifest contract · via «KD class») is kept.
+// Done-when: an app the instructor shared (Photo Booth · the Booth Studio manifest contract · via «demo class») is kept.
 // Done-when: a student searches «photo» → one search answers all three rows; the card sits in «Shared with you» with its
-//            icon · «Instructor · KD class» · one line · Verified; the marketplace copy of the same id is hidden.
+//            icon · «Instructor · demo class» · one line · Verified; the marketplace copy of the same id is hidden.
 // Done-when: Run the first time asks one line («Uses: camera, files in this project») and installs nothing until accepted;
 //            an app re-published between the confirm and the click asks again (the agreement is bound to what was shown).
 // Done-when: accepted → installed · the chat page opens it in an app cell that takes the focus (camera allowed in the frame).
@@ -40,7 +40,7 @@ type ReactLike = { createElement: (type: unknown, props?: Record<string, unknown
 type ReactDomClientLike = { createRoot: (el: Element) => { render: (node: unknown) => void; unmount: () => void } };
 const OWNER = 'sim-owner';
 
-/** Booth Studio (KD 01-04 practice app) — the manifest an instructor ships; Photo Booth uses the same contract. */
+/** Booth Studio (demo 01-04 practice app) — the manifest an instructor ships; Photo Booth uses the same contract. */
 const PHOTO_BOOTH = {
   id: 'photo-booth', name: 'Photo Booth', icon: '📸', publisher: 'Instructor',
   description: 'Take a photo, pick a frame, save it to this project.',
@@ -192,7 +192,7 @@ async function renderPagesRun(client: { fetchResponse(path: string, init?: Reque
   Object.defineProperty(globalThis, 'navigator', { value: { userAgent: 'Mozilla/5.0 Elanous Electron/45.6.1' }, configurable: true, writable: true });
   const { createElement, act } = requirePwa('react') as ReactLike;
   const { createRoot } = requirePwa('react-dom/client') as ReactDomClientLike;
-  // Paths in variables: the root type-check does not compile the PWA's .tsx (bun loads them at run time · as KD-PRACTICE-10MIN).
+  // Paths in variables: the root type-check does not compile the PWA's .tsx (bun loads them at run time · as demo-PRACTICE-10MIN).
   const appsViewModule = '../../../../apps/pwa/src/components/apps/AppsView.tsx';
   const cellShellModule = '../../../../apps/pwa/src/components/cells/CellShell.tsx';
   const providerModule = '../../../../apps/pwa/src/components/providers/DaemonProvider.tsx';

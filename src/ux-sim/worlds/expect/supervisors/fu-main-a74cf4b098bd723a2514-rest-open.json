@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-A74CF4B098BD723A2514-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "atelier-panel-kinds-one-policy.sim.test.ts > panel policy scene exercises both doors across three seeds passes on main"
+    }
+  }
+}

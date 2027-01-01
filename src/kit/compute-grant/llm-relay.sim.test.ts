@@ -436,7 +436,7 @@ describe('CLASS-IMAGE-RELAY — one picture per call, the class image model, the
       const out = await w.call('/llm/openai/v1/images', a.token, { body: { ...(asked ? { model: asked } : {}), prompt: 'a booth backdrop', size: '1024x1024', n: 4, stream: true, response_format: 'url', models: ['other'], user: a.token } });
       expect(out.status).toBe(200);
       const sent = JSON.parse(w.or.inference.at(-1)!.body) as Record<string, unknown>;
-      expect(sent).toEqual({ model: IMG, n: 1, response_format: 'b64_json', prompt: 'a booth backdrop', size: '1024x1024' });
+      expect(sent).toEqual({ model: IMG, n: 1, response_format: 'b64_json', prompt: 'a booth backdrop', aspect_ratio: '1:1' });
       expect(sent.stream).toBeUndefined();
       expect(w.or.inference.at(-1)!.path).toBe('/api/v1/images');
       expect(w.or.inference.at(-1)!.auth.startsWith('Bearer sk-or-v1-SEAT')).toBe(true);

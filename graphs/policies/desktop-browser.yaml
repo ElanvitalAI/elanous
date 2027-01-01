@@ -10,6 +10,13 @@ permissions:
   card_height_px: 64
   state_directory: .elanous/desktop/browser-permissions
 
+# Peek uses the same person profile and takes this share of the page.
+peek:
+  enabled: true
+  width_ratio: 0.8
+  height_ratio: 0.8
+  controls_height_px: 40
+
 pane:
   # A separate, persistent cookie jar: the in-app browser never sees the user's everyday browser profile.
   agent_partition_prefix: persist:elanous-agent-
@@ -51,8 +58,15 @@ agent:
   navigation_origins: []
   # Uploads may only read these local locations; the project is the desktop working directory.
   upload_roots: [project, outputs, downloads]
+  # A yes for a site counts for reading and choosing there while the chat works on it. A pause this long ends it (1 hour).
+  task_yes_ms: 3600000
+  # While a chat has a tab of the AI open, these are ready from its first call (about 2,000 tokens); all the others are looked up.
+  ready_tools: [desktop_browser_steps, desktop_browser_open, desktop_browser_snapshot, desktop_browser_click, desktop_browser_type]
   # V8 throwOnSideEffect remains mandatory. Downloads and executable actions require handoff.
   allow_readonly_evaluate: true
+  # After a press the page gets this long to answer; until then the AI hears nothing. Then it hears what changed, or that nothing did.
+  press_result_ms: 2000
+  press_result_poll_ms: 300
   # The loopback bridge between the daemon's desktop_browser_* tools and this app.
   # Discovery file base; each instance adds its PID and a random suffix (0600 · removed on quit).
   bridge_file: browser-bridge.json
@@ -79,6 +93,14 @@ agent:
   evaluate_max_chars: 8000
   # Request body ceiling on the bridge (a typed text or an expression bigger than this is refused).
   max_body_bytes: 65536
+# CHAT-READS-THE-PAGE-IN-FRONT — the person's own message beside an open page with one of these words lets the assistant read the text of
+# the tab in front once (small letters, one space between words). It never clicks or types there.
+front_page:
+  # The one door of this reading. false = the chat answers as before it existed; true opens it everywhere (chat, tool list, app).
+  open: false
+  ask_words: [이 페이지, 이페이지, 이 화면, 이 글, 이 기사, 이 문서, 이 표, 이 폼, 이 양식, 이 신청서, 이 사이트, 이 상품, 여기, 지금 보는, 지금 보고, 보고 있는, 열려 있는, 옆에 있는, 요약해, 요약 해,
+    this page, this site, this article, this text, this table, this form, this screen, this tab, the page i, on the page, right here, in front of me, i am looking at, i'm looking at, summarize, summarise]
+  max_chars: 12000
 # DESKTOP-BROWSER-STEPS — one ordered chat call, using the same single-step doors.
 steps:
   max_steps: 20
@@ -116,6 +138,11 @@ design_preview:
 spaces:
   # Maximum simultaneous agent tabs. The person’s tabs have their own limit.
   max: 8
+  # When all are taken, the one unused longest gives its place (only the agent's own, only where nothing would be lost).
+  # A tab another chat used within this time counts as at work and stays.
+  other_chat_ms: 600000
+  # A page that does not answer in this time whether something is filled in stays.
+  room_look_ms: 1500
   thumbnail_height_px: 56
   thumbnail_width_px: 96
   thumbnail_refresh_ms: 1000
@@ -156,8 +183,8 @@ spaces:
     layer: 2147483647
 handoff:
   # Visible challenge prompts end the autofill ladder; text remains inside the page.
-  challenge_selectors: ['h1', 'h2', '[role="dialog"]', '[role="alert"]', '[role="status"]']
-  passkey_markers: ['use your passkey', 'sign in with a passkey', 'use a security key', '패스키로 로그인']
+  challenge_selectors: ['h1', 'h2', 'h3', 'dialog', 'button', '[role="button"]', '[role="heading"]', '[role="dialog"]', '[role="alert"]', '[role="status"]']
+  passkey_markers: ['use your passkey', 'use a passkey', 'sign in with a passkey', 'sign in with your passkey', 'verify with your passkey', 'use a security key', '패스키로 로그인', '패스키 사용', '패스키를 사용', '패스키로 인증']
   conditional_access_markers: ['conditional access', 'device is not compliant', 'access blocked by your organization', 'this browser is not supported by your organization']
   push_markers: ['approve on your device', 'approve the request', 'approve the sign-in', 'approve sign-in', 'check your device', '로그인 승인']
   captcha_markers: ['verify you are human', 'verify that you are human', 'complete the captcha']
@@ -176,7 +203,18 @@ handoff:
   payment_press_words: [결제, 구매, 주문, 송금, 이체, 충전, 후원, 구독 시작, pay, payment, buy, purchase, place order, checkout, transfer, donate, subscribe, top up]
   # A frame or page whose URL contains one of these is a CAPTCHA → the agent stops and hands the tab to the person.
   captcha_url_parts: [google.com/recaptcha, recaptcha.net, hcaptcha.com, challenges.cloudflare.com, arkoselabs.com, funcaptcha.com]
-  # A frame or page whose URL contains one of these is a sign-in provider → hand off (no password field needed to see it).
+  # A check stops the agent only where the person can see it in the way: at least this big in the window, and the page behind it is not
+  # readable (less text than this, or covered), or its picture question is open. An invisible one never does.
+  captcha_min_width_px: 120
+  captcha_min_height_px: 50
+  captcha_question_px: 300
+  captcha_readable_page_chars: 1200
+  # A page whose URL contains one of these is a sign-in provider → hand off (no password field needed to see it). A frame of theirs counts
+  # only where the person sees it (as wide as above, at least this high) and the page has little else, or is covered, or it stands in the middle.
+  sign_in_frame_min_height_px: 30
+  # An offer to sign in is no wall: it lies this near to an edge of the window, beside a page with fields or buttons, or at least this much text.
+  sign_in_offer_edge_px: 48
+  sign_in_offer_page_chars: 200
   login_url_parts: [accounts.google.com, login.microsoftonline.com, login.live.com, appleid.apple.com, github.com/login, github.com/session]
   sign_in_field_words: [username, user name, email, e-mail, email address, login, sign in, log in, 아이디, 이메일, 로그인]
   # Visible fields matching these are a one-time code (2FA) → hand off.
@@ -184,7 +222,16 @@ handoff:
   # Sign-in popups (window.open with a size, or a provider URL) open as a real child window of this size so OAuth keeps window.opener.
   popup_width_px: 520
   popup_height_px: 680
+  # A window that comes this soon after the AI's own press was opened by it (an address search): it opens, and the person chooses there.
+  page_window_ms: 1500
   auth_prompt_height_px: 330 # 출처: HTTP sign-in form with the warning and the retry line
+# Local length rule follows docs/design/craft/form-validation.md.
+password_health:
+  minimum_length: 12
+  endpoint: https://api.pwnedpasswords.com/range/
+  timeout_ms: 10000
+  spacing_ms: 1500
+
 # BROWSER-SECRET-INJECT (0.4.5) — saved site sign-ins from the `eln secret` vault, filled by the app (the agent never sees them).
 credentials:
   # Exact HTTPS grants, one per {url, operation: fill|capture, name, selector}.
@@ -205,6 +252,12 @@ credentials:
   go_ahead_file: browser-go-ahead.json
   # A manually submitted sign-in is held only briefly while its success is checked.
   save_offer_pending_ms: 60000
+  # A sign-in in two pages: after the saved name was sent, this long for the password page before the step ends with the name alone.
+  name_step_wait_ms: 10000
+  # A page with a name field and no password is a sign-in page when its address, title, heading or form says so …
+  name_first_words: [sign in, signin, sign-in, sign_in, log in, login, log-in, logon, 로그인]
+  # … and the button of that form does not say one of these.
+  name_first_other_buttons: [subscribe, sign up, signup, join, register, create, search, 구독, 가입, 만들기, 등록, 검색]
   # The consent question closes itself (= not allowed this time) after this long, inside agent.question_timeout_ms.
   # 15 s was gone before a person had read it (measured on a Windows PC, 2026-12-25).
   consent_wait_ms: 60000
@@ -368,6 +421,14 @@ popout:
   # A remembered position counts as visible when at least this much of the window (both ways) lies on one display's
   # work area; otherwise the window opens centred on the primary display (an unplugged monitor never hides it).
   visible_min_px: 80
+link_window:
+  # LINK-FROM-ANOTHER-APP-SMALL-WINDOW — compact window for http/https links handed over by the OS.
+  state_file: link-handler.json
+  width_px: 520
+  height_px: 640
+  toolbar_height_px: 40
+  pointer_offset_px: 16
+  max_windows: 3
 # ELANOUS-BROWSER-CHROME (0.4.6 · 대표 12-06 «거의 브라우저에 준하는 형태로») — tabs, find, zoom, downloads list, history.
 # Keys (⌘T/W/L/R/F/N · ⌘[ ] · ⌘+/-/0 · ⌃Tab) work only while the browser has the keys (browser-keymap.ts) — never the terminal's.
 chrome:
@@ -395,9 +456,11 @@ chrome:
   suggest_row_px: 30
   # ELANOUS-BROWSER-TABS — store the last addresses of pinned tabs.
   pinned_file: browser-pinned.json
+  # BROWSER-TABS-COME-BACK — address and name of the person's other open tabs (never a private window's, never what stands in a form).
+  tabs_file: browser-tabs.json
 # BROWSER-PAGE-CONTEXT-MENU — ordered native page actions.
 context_menu:
-  labels: [Open Link in New Tab, Copy Link Address, Copy Image, Save Image As…, Copy, Paste, Ask Elanous about This, Inspect Element]
+  labels: [Open Link in New Tab, Copy Link Address, Copy Image, Save Image As…, Copy, Paste, Ask Elanous about This, Inspect Element, Send to a Chat or Room…]
   link_schemes: [http, https]
   takeover_message: Take over this agent tab before using the page menu?
   takeover_buttons: [Cancel, Take over]

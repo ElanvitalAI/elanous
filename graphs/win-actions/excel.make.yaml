@@ -1,0 +1,13 @@
+id: excel.make
+name: excel.make
+title: Create Excel workbook (colours and charts unsupported)
+description: Create an Excel workbook without Office; colours and charts are unsupported.
+kind: change
+input:
+  type: object
+  required: [file, sheets]
+  properties:
+    file: { type: string }
+    sheets: { type: array }
+run:
+  ts: src/win-actions/excel-make.ts

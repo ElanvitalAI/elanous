@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-TICK-USES-ITS-ROOM": {
+      "expect": "green",
+      "greenSince": "2026-12-23 REVIEW-TICK-USES-ITS-ROOM",
+      "reason": "Fresh green PRs remain queued, stale lists are ignored, and the phase limit is clamped to the supported range."
+    }
+  }
+}

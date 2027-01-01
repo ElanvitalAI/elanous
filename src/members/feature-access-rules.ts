@@ -4,6 +4,7 @@ import { parse } from 'yaml';
 import tableText from '../../graphs/policies/feature-access.yaml' with { type: 'text' };
 import { mayUseStudio, type StudioAccessQuestion } from './studio-access-rules.js';
 import { paidPlansOpen } from './paid-plans.js';
+import { memberFunctionShown, type MemberFunctionAvailability } from './closed-member-functions.js';
 import type { StudioDeclaration } from '../plugins/core/studio.js';
 
 export interface FeatureRow {
@@ -29,6 +30,8 @@ export interface FeatureViewer extends StudioAccessQuestion {
   studio?: StudioDeclaration['access'];
   /** An already-loaded table, for an isolated simulation. */
   table?: readonly FeatureRow[];
+  /** The member server's answer for the four functions it may close. Absent = nothing is closed. */
+  functions?: readonly MemberFunctionAvailability[];
 }
 
 export function readFeatureTable(raw: unknown): readonly FeatureRow[] {
@@ -45,7 +48,9 @@ export const featureTable = readFeatureTable(tableText);
 export interface FeatureDecision { allowed: boolean; state: 'open' | 'preview' | 'hidden' | 'invalid'; reason: string }
 
 /** Synchronous and offline: the caller supplies already-known account facts. */
-export function mayUseFeature(id: string, who: FeatureViewer = {}): FeatureDecision {
+export function mayUseFeature(id: string, who?: FeatureViewer): FeatureDecision {
+  if (who && !memberFunctionShown(id, who.functions)) return { allowed: false, state: 'hidden', reason: 'Closed by the member server.' };
+  who ??= {};
   const row = (who.table ?? featureTable).find((item) => item.id === id);
   if (!row) return who.studio ? { ...mayUseStudio(who.studio, who), state: 'open' } : { allowed: true, state: 'open', reason: 'Open to everyone.' };
   if (!validFeatureRow(row)) {

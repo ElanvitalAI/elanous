@@ -52,7 +52,7 @@ export async function convertPhoto(mode: Conversion, maxPhoto = false, grantProv
         const { input, policy: bounds } = JSON.parse(String(init.body));
         inputMatches = input.image_b64 === encoded && input.model === (maxPhoto ? 'triposr' : 'trellis2') &&
           input.texture_size === 1024 && input.decimation === 100000 &&
-          Object.keys(input).length === 4 && bounds.ttl === 600_000 && bounds.executionTimeout === 600_000;
+          Object.keys(input).length === 4 && bounds.ttl === 1_800_000 && bounds.executionTimeout === 600_000;
         return Response.json({ id: 'fixture-job', status: 'IN_QUEUE' });
       }
       if (path === endpoints + '/cancel/fixture-job') return Response.json({ status: 'CANCELLED' });

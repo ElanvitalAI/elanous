@@ -1,6 +1,6 @@
 import { createVoiceTranscriptHandler } from '../../../voice/addressee.js';
 import { createVoiceMode } from '../../../voice/voice-mode.js';
-import type { SimWorldScenario } from '../types.js';
+import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
 
 // Contract U1. Each row has a separate oracle. Only STT and capture are synthetic.
 const commands = [
@@ -25,7 +25,7 @@ const conversations = [
 ];
 const unclear = ['새 셸 열어줘', '이거 좀', '저기 있잖아', '다음 거', 'open a tab'];
 
-const run: SimWorldScenario['run'] = async ctx => {
+export async function runVoiceAddresseeProof(ctx: Parameters<SimWorldScenario['run']>[0], promiseScene = false): Promise<SimWorldScenarioOutcome> {
   const failures: string[] = [];
   const browser: string[] = [];
   let commandsExecuted = 0;
@@ -65,11 +65,16 @@ const run: SimWorldScenario['run'] = async ctx => {
       if (!ok) failures.push(JSON.stringify({ text, expected, events }));
     } finally { mode.dispose(); }
   }
-  for (const [input, body] of commands) await check(input, 'command:' + body, input === commands[0][0]);
+  for (const [input, body] of promiseScene ? commands.slice(0, 9) : commands) await check(input, 'command:' + body, input === commands[0][0]);
+  await check('엘라누스, 불 꺼', 'command:불 꺼', true);
+  for (const input of ['오늘 날씨가 좋아', '밖에 비가 와요', '회의는 내일이야', '점심은 맛있었어']) {
+    await check(input, 'context:' + input, true);
+  }
   for (const input of conversations) await check(input, 'context:' + input, input === conversations[0]);
   for (const input of unclear) await check(input, 'ask', input === unclear[0]);
-  if (commandsExecuted !== commands.length || contextRecorded !== conversations.length || askPrompted !== unclear.length) {
-    failures.push(`No shadow mode violation: expected 10 commands, 20 context, 5 asks; got ${commandsExecuted}/${contextRecorded}/${askPrompted}`);
+  const expectedCommands = promiseScene ? 10 : 11;
+  if (commandsExecuted !== expectedCommands || contextRecorded !== 24 || askPrompted !== 5) {
+    failures.push(`No shadow mode violation: expected ${expectedCommands} commands, 24 context, 5 asks; got ${commandsExecuted}/${contextRecorded}/${askPrompted}`);
   }
   onTranscript({ kind: 'final', text: '엘라누스, 주변 대화 보여줘' });
   if (browser.length !== 1 || browser[0] !== '엘라누스, “작업 중지”라고 했어 · 안녕하세요 잘 들리시나요?') {
@@ -79,5 +84,5 @@ const run: SimWorldScenario['run'] = async ctx => {
 };
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
-  { id: 'GOAL-VOICE-ADDRESSEE-GATE-PROOF', title: 'Route addressed, ambient and unclear speech before dispatch', run },
+  { id: 'GOAL-VOICE-ADDRESSEE-GATE-PROOF', title: 'Route addressed, ambient and unclear speech before dispatch', run: ctx => runVoiceAddresseeProof(ctx) },
 ];

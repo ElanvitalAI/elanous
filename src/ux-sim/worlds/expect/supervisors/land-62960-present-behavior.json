@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-62960-PRESENT-BEHAVIOR": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-66331",
+      "reason": "The real resolver dispatches union:group-chat@^1 and refuses unknown ways and unsupported versions."
+    }
+  }
+}

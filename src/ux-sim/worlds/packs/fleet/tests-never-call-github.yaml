@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: TESTS-NEVER-CALL-GITHUB
+    module: src/ux-sim/sim-world/fleet/TESTS-NEVER-CALL-GITHUB.ts

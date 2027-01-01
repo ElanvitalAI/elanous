@@ -71,7 +71,7 @@ export async function handWorktreeAgeGc(o: { fleetBelowGb?: string; last?: boole
     o = { ...o, allowedBy };
   }
   const k = await import('../reap/hand-wt-age.js');
-  const { effectiveInstanceRoot, prodInstanceRoot } = await import('../../instance/resolve.js');
+  const { effectiveInstanceRoot, isOperatingHouse, prodInstanceRoot } = await import('../../instance/resolve.js');
   const { handRoot } = await import('./index.js');
   const policy = k.loadHandWtAgePolicy();
   const below = o.fleetBelowGb === undefined ? undefined : Number(o.fleetBelowGb);
@@ -94,28 +94,34 @@ export async function handWorktreeAgeGc(o: { fleetBelowGb?: string; last?: boole
   try {
     const { deletionListPath, openDeletionList } = await import('../reap/listed-first.js');
     const list = openDeletionList(deletionListPath(stateRoot), deps.now(), policy.listedForMin);
-    const wholeHost = stateRoot === prodInstanceRoot(at.home);
+    const wholeHost = !!at.home || isOperatingHouse(stateRoot);
     const rawRecordsAtHq = process.env.ELANOUS_RECORDS_AT_HQ;
     const recordsAtHq = rawRecordsAtHq !== undefined
       ? new Set(rawRecordsAtHq.split(',').map(s => s.trim()).filter(s => /^fc-[a-zA-Z0-9_-]+$/.test(s)))
       : undefined;
-    const r = k.runHandWtAge({ root, apply: !!o.apply, policy, list, ...(recordsAtHq ? { recordsAtHq } : {}), ...(below ? { fleetBelowMb: below * 1024 } : {}), ...(wholeHost ? { stateRoot } : {}), ...(at.home ? { homeDir: at.home } : {}) }, o.hqHost ? { ...deps, hqHost: () => o.hqHost! } : deps);
+    // HQ-HOLDS-IT-BEFORE-A-FOLDER-GOES: GitHub's copy can be deleted, HQ's cannot. No answer from HQ keeps the folder and names its commit.
+    const heldAtHq = (commit: string): boolean => deps.heldAtHq?.(stateRoot, commit) ?? false, lacks = new Set<string>();
+    const r = k.runHandWtAge({ root, apply: !!o.apply, policy, list, heldAtHq, ...(recordsAtHq ? { recordsAtHq } : {}), ...(below ? { fleetBelowMb: below * 1024 } : {}), ...(wholeHost ? { stateRoot } : {}), ...(at.home ? { homeDir: at.home } : {}) }, o.hqHost ? { ...deps, hqHost: () => o.hqHost! } : deps);
     const { declaredHqHost } = await import('../../hq/declaration.js');
     const { hqLocalHostName } = await import('../../hq/hq.js');
     const { homedir } = await import('node:os');
     const { loadSourceWorktreePolicy, runSourceWorktreePass, removedCwdProcesses } = await import('../reap/hygiene.js');
     const sourceWorktrees = wholeHost ? runSourceWorktreePass({
       home: at.home ?? homedir(), stateRoot, host: at.host ?? hqLocalHostName(), hqHost: o.hqHost ?? declaredHqHost(),
-      apply: !!o.apply, nowMs: deps.now().getTime(), policy: loadSourceWorktreePolicy(), list,
+      apply: !!o.apply, nowMs: deps.now().getTime(), policy: loadSourceWorktreePolicy(), list, heldAtHq, onLacks: commit => lacks.add(commit),
     }, at.source) : [];
     if (o.apply) list.save(); // PREVIEW-WRITES-NOTHING: a preview starts no folder's hour
+    for (const commit of r.hqLacks ?? []) lacks.add(commit);
     const seen = o.apply ? { ...r, waiting: [...list.waiting] } : r;
     const removedCwd = wholeHost ? removedCwdProcesses(at.host ?? hqLocalHostName(), at.removedCwd) : undefined;
-    const receipt = { ...seen, ...(sourceWorktrees.length ? { sourceWorktrees } : {}), ...(removedCwd ? { removedCwd } : {}) };
+    // HELD-SERVER-EMPTIES-ITS-BIN: a server closed for its disk gets no check, and only a check used to clear what checks threw away.
+    const checkBin = o.apply && wholeHost ? (await import('../reap/check-bin.js')).emptyCheckBin(at.home ?? homedir()) : undefined;
+    const receipt = { ...seen, ...(lacks.size ? { hqLacks: [...lacks] } : {}), ...(sourceWorktrees.length ? { sourceWorktrees } : {}), ...(removedCwd ? { removedCwd } : {}), ...(checkBin ? { checkBin } : {}) };
     if (o.apply) k.writeHandWtAgeReceipt(receiptFile, receipt);
     out(o.json, receipt, () => `${o.apply ? 'removed' : 'would remove'} ${r.removed.length} hand trees (salvaged ${r.salvaged.length}) of ${r.trees} · ${r.mode} mode (cutoff ${r.cutoff})`
       + ` · kept ${Object.entries(r.kept).map(([w, n]) => `${w} ${n}`).join(' · ') || '0'}${r.caches.length ? ` · caches ${r.caches.length}` : ''}${o.apply && list.waiting.length ? ` · listed now, deleted later ${list.waiting.length}` : ''}`
       + `${removedCwd ? removedCwd.processes.map(p => ` · removed cwd: ${p.host} pid ${p.pid} owner ${p.owner} age ${p.ageSeconds}s`).join('') + (removedCwd.errors.length ? ` · cwd inspection errors ${removedCwd.errors.length}` : '') : ''}`
+      + `${checkBin?.started ? ` · thrown away by checks ${checkBin.folders} (deleted behind this pass)` : checkBin?.error ? ` · check bin stays: ${checkBin.error}` : ''}`
       + ` · free ${r.freeMbBefore ?? '?'} → ${r.freeMbAfter ?? '?'}MB${r.refused ? ` · REFUSED ${r.refused}` : ''}`);
     if (r.refused) process.exitCode = 1;
   } finally { if (o.apply) k.dropHandWtAgeLock(receiptFile); }
@@ -218,11 +224,33 @@ export function registerHandCommands(program: Command): void {
       try { process.stdout.write(`${handWorktreePath(o.seat, o.id, o.hqRoot ? { hqRoot: o.hqRoot } : {})}\n`); }
       catch (e) { process.stderr.write(`${e instanceof Error ? e.message : String(e)}\n`); process.exitCode = 1; }
     });
+  ws.command('disk').description('What fills this server\'s disk, by kind. Reading only. A folder that could not be read is named, never counted as 0')
+    .option('--kind <kind...>', 'read only these kinds (macrophage-hygiene.yaml disk_kinds)').option('--json')
+    .option('--short-servers', 'ask every server under its disk line (host-room.yaml) and name the kind that grew since the reading before; the guardian starts this at each review')
+    .action(async (o: { kind?: string[]; json?: boolean; shortServers?: boolean }) => {
+      const { diskLines, loadDiskKindsPolicy, measureDiskKinds } = await import('./disk.js');
+      try {
+        if (o.shortServers) {
+          // The fleet reading takes precedence over the local --kind filter.
+          const { lookAtDisks, shortOfDisk } = await import('../../guardian/disk-look.js'), { loadRoomPolicy } = await import('../../guardian/host-room-table.js');
+          const { liveSsh } = await import('../host-readiness/live.js'), { resourceFacts } = await import('../resource-facts/facts.js');
+          const { effectiveInstanceRoot } = await import('../../instance/resolve.js');
+          const root = effectiveInstanceRoot(), now = new Date(), room = loadRoomPolicy(root), short = shortOfDisk(root, now, resourceFacts().hosts, room);
+          const looks = await lookAtDisks(root, now, short, liveSsh, loadDiskKindsPolicy().overallSeconds * 1000 + room.probe_ms);
+          out(o.json, looks, () => short.length ? short.map(host => `${host}: ${looks.hosts[host]!.said}`).join('\n') : 'No server is under its disk line.');
+          return;
+        }
+        const measured = measureDiskKinds(loadDiskKindsPolicy(), o.kind ? { only: o.kind } : {});
+        out(o.json, measured, () => diskLines(measured));
+      } catch (e) { process.stderr.write(`${e instanceof Error ? e.message : String(e)}\n`); process.exitCode = 1; }
+    });
   ws.command('gc').description('Stale tmp entries of a seat through the macrophage hygiene pass (window ⊕ emergency disk rule) · --worktrees = every hand tree '
     + 'of this host past its age (macrophage-hygiene.yaml hand_wt_age · dirty → patch under _salvage first · pressure mode prunes build caches) · dry run unless --apply')
     .option('--seat <seat>', 'the seat whose stale tmp entries go (tmp pass)')
     .option('--worktrees', 'the host pass over every hand tree under this host\'s hand root (HAND-WORKTREE-AGE-HYGIENE)')
     .option('--test-folders', 'the host pass over folders finished tests left in /tmp and /var/tmp (macrophage-hygiene.yaml test_folders)')
+    .option('--rented', 'with --test-folders, on a rented Linux server: more names and finished web builds too (macrophage-hygiene.yaml rented_name_prefixes, page_builds)')
+    .option('--page-builds', 'old web builds of the work copies on a machine of our own: the list. With --apply they go only where host-room.yaml old_screens_host names it (--allowed-by)')
     .option('--last', 'with --worktrees: print the last pass receipt and free space now (the guardian\'s harvest)')
     .option('--detach', 'with --worktrees --last: also start the next pass (--apply) detached when none runs')
     .option('--allowed-by <text>', 'the host-room policy value authorizing worktree removal')
@@ -230,8 +258,9 @@ export function registerHandCommands(program: Command): void {
     .option('--fleet-below-gb <n>', 'with --worktrees: finished fleet folders go too while less than this is free (HEAL gives the host\'s own line)')
     .option('--hq-root <dir>', 'HQ folder (default ~/elanous-hq)')
     .option('--apply').option('--json')
-    .action(async (o: { fleetBelowGb?: string; seat?: string; worktrees?: boolean; testFolders?: boolean; last?: boolean; detach?: boolean; hqRoot?: string; hqHost?: string; apply?: boolean; json?: boolean; allowedBy?: string }) => {
+    .action(async (o: { fleetBelowGb?: string; seat?: string; worktrees?: boolean; testFolders?: boolean; pageBuilds?: boolean; rented?: boolean; last?: boolean; detach?: boolean; hqRoot?: string; hqHost?: string; apply?: boolean; json?: boolean; allowedBy?: string }) => {
       if (o.testFolders) { await (await import('../reap/test-folders.js')).testFoldersCommand(o); return; }
+      if (o.pageBuilds) { await (await import('../reap/page-builds-door.js')).pageBuildsCommand(o); return; }
       if (o.worktrees) { await handWorktreeAgeGc(o); return; }
       if (!o.seat) { process.stderr.write('hand workspace gc: --seat <seat> (tmp pass) or --worktrees (hand tree age pass)\n'); process.exitCode = 1; return; }
       const seatName = o.seat;

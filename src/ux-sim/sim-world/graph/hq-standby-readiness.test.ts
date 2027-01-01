@@ -31,7 +31,7 @@ for (const engine of ['graph', 'legacy'] as const) {
         { step: 3, red: [], lag: 'recover', incident: 'resolved' },
         { step: 4, red: ['연습'], lag: 'none', incident: 'opened' },
         { step: 5, situation: 'hq_standby', verdict: 'not-ready', red: ['연습'] },
-        { step: 6, fired: ['Sun 05:30'], promotes: 1 },
+        { step: 6, fired: ['Sun 05:30'], promotes: 1, wayBack: 'way_back=«not started: the takeover named no test world»' },
         { step: 7, red: [], lag: 'none', incident: 'resolved' },
       ] } }]);
     });

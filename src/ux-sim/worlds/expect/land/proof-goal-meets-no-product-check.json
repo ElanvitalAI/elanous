@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/PROOF-GOAL-MEETS-NO-PRODUCT-CHECK": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "A cell that may bring only scenes is not asked for a product line; a product cell still is."
+    }
+  }
+}

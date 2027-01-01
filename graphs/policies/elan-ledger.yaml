@@ -31,6 +31,7 @@ rx:
     - host-health       # host-health:<host>=<health> — the world registry row reads that health
     - decision-row      # decision-row:<elan>/<knob> — the parent wrote a decision row for a frozen knob
     - pr-ready          # pr-ready:<pr> — the PR is open · not draft · head receipt green
+    - measured-cpu-hold # measured-cpu-hold:<order>=verified — a later trigger tick really deferred the graph this order spaces
     - file              # file:<path>#<json path> — the state file holds the value
 knob:
   # ELAN-V2 §2 «효과 없음 2회면 그 손잡이를 얼리고 부모에게 올린다» — reverted changes in a row that freeze the knob.

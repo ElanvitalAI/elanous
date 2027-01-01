@@ -68,7 +68,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       security: () => [],
       budget: { budgetMs: 1_000_000_000, hardBudgetMs: 1_000_000_000, carryMaxMs: 3 * 3_600_000, clock: () => clock },
     });
-    const cacheOpts = { file: cacheFile, epoch: () => 'sim-epoch', inactiveRefreshTicks: 3 }; // rows persist across the tick processes
+    const cacheOpts = { file: cacheFile, epoch: () => 'sim-epoch', inactiveRefreshTicks: 10 }; // rows persist across the tick processes
     const land = (pr: number) => ({ pr, landed: true }); // the scene's land ledger: one stable row per PR
     type PassRow = { prs: number; fresh: number; carried: number; deferred: number; cached: number };
     const passRows: PassRow[] = [];
@@ -109,6 +109,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const d3 = deps(view3, receiptThrough(idx3));
     collectPrFacts(view3, { ...d3, signingCache: sc3, budget: { ...d3.budget!, onPass } });
     const p3 = { prs: view3.length, lists: lists[2]! };
+
+    // C1 (same-process reuse): a subsequent pass over the 105 unchanged PRs with receipts in the same cache must not recheck receipts.
+    const reuseView = view3.filter(pr => pr !== REMOVED);
+    let reuseReceiptReads = 0;
+    const listsBefore3b = lists[2]!;
+    const idx3b = makeIndex(2, () => laneGen);
+    const d3b = deps(reuseView, (pr, head) => { reuseReceiptReads++; return receiptThrough(idx3b)(pr, head); });
+    collectPrFacts(reuseView, { ...d3b, signingCache: sc3, budget: { ...d3b.budget!, onPass } });
+    if (!passRows[3]) throw new Error('onPass was not called for pass 3b');
+    const p3b = { ...passRows[3], lists: lists[2]! - listsBefore3b, receiptReads: reuseReceiptReads };
 
     // E1 mutations — the same pass over stores that break the contract:
     // ① a stamp that never moves answers a REMOVED receipt from its first (stale) listing forever;
@@ -163,6 +173,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       !f2.get(REPLACED)?.receipt || f2.get(REPLACED)!.receipt!.dir.endsWith('-sim') || f2.get(REPLACED)!.carried ? `the same-size replacement of ${REPLACED} was missed or served stale` : '',
       f2.get(REMOVED)?.receipt ? `the removed receipt for ${REMOVED} is still answered` : '',
       p3.lists !== 1 ? `a pass over ${p3.prs} PRs listed the lane ${p3.lists} times (want 1 — the same as the 7-PR tick)` : '',
+      p3b.cached !== reuseView.length || p3b.fresh !== 0 || p3b.receiptReads !== 0 ? `unchanged reuse pass rechecked ${p3b.receiptReads} receipt(s) (${p3b.fresh} fresh / ${p3b.cached} cached, want 0 receipt reads / 0 fresh / ${reuseView.length} cached)` : '',
       !blindViolation ? 'the blind-stamp mutation was not detected (the frozen index never demonstrated the stale answer)' : '',
       !scaleViolation ? 'the per-lookup-lister mutation was not detected (the listing cost never scaled)' : '',
     ].filter(Boolean);

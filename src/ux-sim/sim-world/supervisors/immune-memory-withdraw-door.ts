@@ -74,10 +74,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       onlySub: 'keys', probes: () => [], fuelSnapshot: () => null, credentials: () => [], scanSecrets: () => [],
       refreshFuel: () => {}, supervisors: () => [], post: () => 1, heavy: () => { throw new Error('Unexpected heavy probe'); }, beat: () => {} });
     const grades = readFileSync(ledgerPath(root), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line) as { body: { eventId?: string; grade?: string } });
+    const recalledAfterWithdraw = recall(withdrawnSig, readMemory(root), loadMemoryPolicy(), Date.parse('2026-12-22T20:02:00Z'));
     if (gradeWithdrawal.exitCode !== 0 || grades.find(row => row.body.eventId === 'success-withdrawn-grade')?.body.grade !== 'auto' ||
-        grades.find(row => row.body.eventId === 'success-control-grade')?.body.grade !== 'owner-confirm') errors.push('guardian grading counted withdrawn negative evidence or missed control');
+        grades.find(row => row.body.eventId === 'success-control-grade')?.body.grade !== 'owner-confirm' ||
+        recalledAfterWithdraw.kind !== 'hit' || recalledAfterWithdraw.row.body.grade !== 'auto') errors.push('guardian grading counted withdrawn negative evidence or missed control');
     const revived = recall(revivalSig, readMemory(root), loadMemoryPolicy(), Date.parse('2026-12-22T20:01:00Z'));
-    if (revived.kind !== 'hit' || revived.row.body.eventId !== 'success-withdrawn-revival') {
+    if (revived.kind !== 'hit' || revived.row.body.lastSuccess !== '2026-12-22T20:00:00Z' || revived.row.body.grade !== 'auto') {
       errors.push('guardian pulse did not make the independent receipt recallable');
     }
 

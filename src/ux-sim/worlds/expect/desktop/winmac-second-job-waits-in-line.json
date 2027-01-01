@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINMAC-SECOND-JOB-WAITS-IN-LINE": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The registered scene exercises guest scheduling with fake devices."
+    }
+  }
+}

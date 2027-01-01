@@ -1,10 +1,13 @@
+import { shipmentProof } from '../../ux-sim/sim-world/supervisors/goal-case-repair-c8df8fb1-19081-1-proof.js';
+import { legacyMissionProof } from '../../ux-sim/sim-world/supervisors/goal-land-repair-64880-proof.js';
+import { shipClosedRecovery, shipCut, shipDivergent, shipOccupied, shipRace } from '../../ux-sim/sim-world/supervisors/case-repair-c792e6e4-5036-1-rest-remaining.js';
 import { closeFailure, failures, recordFailure } from '../failure-inbox/index.js';
 import { bulkCloseFailures } from '../failure-inbox/index.js';
 import { simWorldScenarios as closeWaitScene } from '../../ux-sim/sim-world/supervisors/failure-close-waits-for-conductor.js';
 import { simWorldScenarios as mainTypesScene } from '../../ux-sim/sim-world/supervisors/goal-main-types-863382599387-proof.js';
 import { closeQueueFiles } from './close-queue.js';
 import { goalQueueFiles, queueGoalWrite } from './goal-queue.js';
-import { takeQueuedGoals } from './graph-nodes.js';
+import { sharedWriterGrids, takeQueuedGoals } from './graph-nodes.js';
 import { loadPipelineCheckPolicy } from '../pipeline-check/index.js';
 import { admittedWorkers } from '../../ux-sim/sim-world/fleet/admitted-workers.js';
 import { appendHarvestRow, harvestPaths, parseHarvestRoutePolicy } from '../fleet-harvest-route/index.js';
@@ -16,15 +19,16 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { nodeShipRound } from './ship-round.js';
-import { capsuleLaunchEnv, dropGoalText, hostBatchRoom, loadFleetConductorPolicy, reviveInfraCarded, missionStartupFailure, nodeAutopsy, nodeHarvest, nodePlace, nodeRead, nodeReport, nodeRoute, nodeVerify, nodeWrite, readLedger, registerManualShipBatch, type BatchGoalRow, type ConductorDeps, type ConductorPorts, type GoalRow, type Ledger } from './graph-nodes.js';
+import { capsuleLaunchEnv, changeOperatorHostHold, dropGoalText, heldHostReason, heldHosts, hostBatchRoom, loadFleetConductorPolicy, reviveInfraCarded, missionStartupFailure, nodeAutopsy, nodeHarvest, nodePlace, nodeRead, nodeReport, nodeRoute, nodeVerify, nodeWrite, readLedger, registerManualShipBatch, type BatchGoalRow, type ConductorDeps, type ConductorPorts, type GoalRow, type Ledger } from './graph-nodes.js';
 import { ENVIRONMENT_REFUSAL } from './body-environment.js';
 import { loadFleetBatchPolicy, type BatchHost } from '../../worker/fleet-batch.js';
-import { classifyEnvelope, evidenceDone, inheritedContract, pickCandidates, salvageRepairOf, verifyGoal, writeGoal } from './index.js';
+import { branchOf, classifyEnvelope, evidenceDone, inheritedContract, pickCandidates, salvageRepairOf, verifyGoal, writeGoal } from './index.js';
 import { simWorldScenarios } from '../../ux-sim/sim-world/supervisors/goal-conductor-evidence-marker-hides-cell-door-proof.js';
 import { measureGoalTimeout } from './execution-yield.js';
 import { simWorldScenarios as reauthorScene } from '../../ux-sim/sim-world/supervisors/reauthor-inherits-goal-contract.js';
 import { simWorldScenarios as postlandScene } from '../../ux-sim/sim-world/supervisors/GOAL-MISSION-HARVEST-POSTLAND-BUNDLE-FU-PROOF.js';
 import { simWorldScenarios as closedPrRecheckScene } from '../../ux-sim/sim-world/supervisors/corefix-47158-b.js';
+import { simWorldScenarios as unfinishedCheckScene } from '../../ux-sim/sim-world/fleet/fleet-unfinished-check-asked-again.js';
 import { contractFromDocument } from '../goal-contract/index.js';
 import { simCellContract } from '../../ux-sim/sim-world/fleet/cell-contract.js';
 import { simWorldScenarios as spotGoalContract } from '../../ux-sim/sim-world/worker/fleet-conductor-spot-goal-contract.js';
@@ -33,8 +37,143 @@ import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
 import { simWorldScenarios as mergedDoneScene } from '../../ux-sim/sim-world/fleet/fleet-pregate-merged-is-done.js';
 import { runPregateRowCellFromGoal } from '../../ux-sim/sim-world/ops/pregate-row-cell-from-goal.js';
 import { conductorTestDir } from './conductor-test-dir.js';
+import { world } from '../../ux-sim/sim-world/supervisors/goal-fleet-host-multi-batch-proof.js';
 import { pregateVerdict } from './index.js';
 import type { GitRun } from '../../git-fs/smart-run.js';
+import { simWorldScenarios as allBodiesScene } from '../../ux-sim/sim-world/supervisors/capsule-push-check-all-bodies.js';
+import { simWorldScenarios as mainRepairLightScene } from '../../ux-sim/sim-world/supervisors/main-repair-light-body.js';
+
+test('main repair follows the capsule dispatch plan on a ready host', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'main-repair-light-'));
+  try {
+    const ctx = { universeRoot: root, recorder: { event: () => undefined } } as unknown as SimWorldScenarioContext;
+    expect(await mainRepairLightScene[0]!.run(ctx)).toEqual({ ok: true });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('mission harvest refuses bypassed push for direct PR and branch', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mission-push-check-'));
+  try {
+    const ctx = { universeRoot: root, recorder: { event() {} } } as unknown as SimWorldScenarioContext;
+    expect(await allBodiesScene[0]!.run(ctx)).toEqual({ ok: true });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 30000);
+
+test('graph placement refuses an operator-held canary by name, reports once, and restores after release or expiry', () => {
+  const w = world(undefined, 'canary-graph-hold', { goals: 1 });
+  const d = w.d, host = d.ports.hosts(d.policy.placement.purpose)[0]!;
+  const until = new Date(+d.now + 30 * 60_000).toISOString();
+  changeOperatorHostHold(d, host, 'OP', { until, why: 'canary build' });
+  const first = nodePlace(d), second = nodePlace({ ...d, runId: 'canary-graph-hold-second' });
+  expect(JSON.stringify(first)).toContain('canary build');
+  expect(JSON.stringify(second)).toContain('canary build');
+  expect(heldHostReason(readLedger(d), host)).toBe('canary build');
+  const events = readFileSync(join(d.dir, 'events.jsonl'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as { kind?: string; host?: string });
+  expect(events.filter(e => e.kind === 'operator-host-hold-unreleased' && e.host === host)).toHaveLength(1);
+  changeOperatorHostHold(d, host, 'OP');
+  expect(heldHosts(d, readLedger(d)).has(host)).toBe(false);
+  expect(heldHostReason(readLedger(d), host)).toBeUndefined();
+  changeOperatorHostHold(d, host, 'OP', { until, why: 'canary build' });
+  expect(heldHosts({ now: new Date(until) }, readLedger(d)).has(host)).toBe(false);
+});
+
+test('HQ publishes a divergent retained commit without overwriting the original branch', () => {
+  const root = mkdtempSync(join(tmpdir(), 'divergent-ship-'));
+  try {
+    const seen = shipDivergent(root);
+    expect(seen.result.ok).toBe(true);
+    if (!seen.result.ok) throw Error(seen.result.detail);
+    expect(seen.result.pr).toBe(42);
+    expect(seen.result.branch).toMatch(/^fleet\/cell-/);
+    expect(seen.original).toBe(seen.other);
+    expect(seen.published).toBe(seen.head);
+    expect(seen.createdHead).toBe(seen.result.branch);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('HQ concurrent same-head attempts publish one branch and one PR', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'race-same-'));
+  try {
+    const seen = await shipRace(root, true);
+    expect(seen.results.every(r => r.ok)).toBe(true);
+    expect(seen.refs.length).toBe(2);
+    expect(seen.refs).toContain(`fleet/cell ${seen.other}`);
+    expect(seen.refs).toContain(`fleet/cell-${seen.head} ${seen.head}`);
+    expect(seen.prs).toBe(1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 30_000);
+
+test('HQ concurrent different heads and an interrupted retry retain each commit', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'race-other-'));
+  try {
+    const seen = await shipRace(join(root, 'race'), false);
+    expect(seen.results.every(r => r.ok)).toBe(true);
+    expect(seen.refs.length).toBe(3);
+    expect(seen.refs).toContain(`fleet/cell ${seen.other}`);
+    expect(seen.refs).toContain(`fleet/cell-${seen.head} ${seen.head}`);
+    expect(seen.refs).toContain(`fleet/cell-${seen.second} ${seen.second}`);
+    expect(seen.prs).toBe(2);
+    const cut = await shipCut(join(root, 'cut'));
+    expect(cut.cut.ok).toBe(false);
+    expect(cut.resumed.ok).toBe(true);
+    expect(cut.refs.length).toBe(2);
+    expect(cut.refs).toContain(`fleet/cell ${cut.other}`);
+    expect(cut.refs).toContain(`fleet/cell-${cut.head} ${cut.head}`);
+    expect(cut.prs).toBe(1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 30_000);
+
+test('HQ does not overwrite an occupied recovery branch', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'occupied-ship-'));
+  try {
+    const seen = await shipOccupied(root);
+    expect(seen.result.ok).toBe(true);
+    if (!seen.result.ok) throw Error(seen.result.detail);
+    expect(seen.occupied).toBe(seen.other);
+    expect(seen.result.branch).toBe(`fleet/cell-${seen.head}-1`);
+    expect(seen.refs).toContain(`fleet/cell-${seen.head}-1 ${seen.head}`);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 30_000);
+
+test('HQ reuses a closed PR for an already published recovery branch', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'closed-ship-'));
+  try {
+    const seen = await shipClosedRecovery(root);
+    expect(seen.result.ok).toBe(true);
+    if (!seen.result.ok) throw Error(seen.result.detail);
+    expect(seen.result.pr).toBe(19);
+    expect(seen.result.branch).toBe(`fleet/cell-${seen.head}`);
+    expect(seen.prs).toBe(0);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 30_000);
+
+test('HQ reports rejection of the fresh branch rather than claiming a PR', () => {
+  const root = mkdtempSync(join(tmpdir(), 'rejected-ship-'));
+  try {
+    const seen = shipDivergent(root, true);
+    expect(seen.result.ok).toBe(false);
+    if (seen.result.ok) throw Error('rejected push reported success');
+    expect(seen.result.detail).toContain('push:');
+    expect(seen.original).toBe(seen.other);
+    expect(seen.createdHead).toBeUndefined();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('publication scene has no duplicate TypeScript bindings', () => {
+  const scene = join(import.meta.dir, '../../ux-sim/sim-world/supervisors/case-repair-c792e6e4-5036-1-rest-remaining.ts');
+  const result = Bun.spawnSync(['./node_modules/.bin/tsgo', '--ignoreConfig', '--noEmit', '--noResolve', '--skipLibCheck', '--target', 'esnext', '--module', 'esnext', scene]);
+  const diagnostics = result.stdout.toString() + result.stderr.toString();
+  // noResolve intentionally reports missing types; this proves the compiler reached the scene.
+  expect(result.exitCode).toBe(1);
+  expect(diagnostics).toContain('TS2591');
+  expect(diagnostics).not.toContain('TS2300');
+});
+
+test('fleet conductor graph nodes load through the runtime import closure', () => {
+  expect(typeof loadFleetConductorPolicy).toBe('function');
+  const source = readFileSync(join(import.meta.dir, 'graph-nodes.ts'), 'utf8');
+  expect(source.match(/^import \{ createHash \} from 'node:crypto';$/gm)).toHaveLength(1);
+});
 
 test('a conductor pin carries the brain but cannot stamp the remote capsule root', () => {
   const policy = loadFleetConductorPolicy();
@@ -72,6 +211,27 @@ test('FLEET-GOAL-TIMEOUT-90-YIELD: the dominant phase of a 90-minute capsule is 
   // 출처: #45693 — 이 PR 이 정한 값 그대로(착지 자동 수리 · NUMGUARD)
   expect(measureGoalTimeout([{ phase: 'network', minutes: 91 }])).toEqual({ error: 'unknown phase: network' });
   expect(measureGoalTimeout([{ phase: 'agent', minutes: Number.NaN }])).toEqual({ error: 'invalid duration for agent' });
+});
+
+test('legacy native mission receipt is harvested and published once', async () => {
+  const dir = conductorTestDir('legacy-ship-');
+  try {
+    expect(await legacyMissionProof(dir)).toEqual({ selected: 'capsule/legacy', queued: [123], again: [], calls: ['capsule/legacy'], status: 'done' });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('legacy mission fallback refuses failed, mismatched, unsafe and non-final receipts', async () => {
+  const dir = conductorTestDir('legacy-refuse-');
+  try {
+    for (const [name, options] of Object.entries({ failed: { status: 'failed' as const }, wrong: { summary: 'CAPSULE_SHIP OTHER branch=capsule/a' }, unsafe: { summary: 'CAPSULE_SHIP CELL branch=../../etc' }, nonfinal: { summary: 'CAPSULE_SHIP CELL branch=capsule/a\nunfinished' }, malformed: { summary: 'CAPSULE_SHIP CELL branch=capsule/a head=unknown' }, empty: { summary: '' }, relay: { native: false } })) {
+      const result = await legacyMissionProof(join(dir, name), options);
+      expect([result.selected, result.queued, result.calls]).toEqual([null, [], []]);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('harvest selects the complete receipt rather than a truncated branch', async () => {
+  expect(await shipmentProof(tmpdir())).toEqual({ selected: 'capsule/complete-branch', bounded: true, fragment: null, calls: ['capsule/complete-branch'] });
 });
 
 test('manual ship batch is registered once and harvested through the HQ ship port', async () => {
@@ -149,6 +309,21 @@ test('contract: the cell\'s goal-contract@1 rides the goal as ## CONTRACT · a c
   const repair = salvageRepairOf({ id: 'OP-Y', version: '0.4.12', priority: 'P0', title: 't', done: 'd', world: 'ops' }, 45398, 'salvaged-draft', policy)!;
   expect(repair.contract?.core[0]?.proof.ref).toBe('supervisors/GOAL-LAND-REPAIR-45398-PROOF');
   expect(verifyGoal('LAND-REPAIR-45398', writeGoal(repair, 'Fix it.', policy), policy)).toEqual([]);
+});
+
+test('worker implement and sim-scene attempts use distinct branch names and preserve HEAD in the publish instruction', () => {
+  const policy = loadFleetConductorPolicy();
+  const candidate = { id: 'CASE-REPAIR-C792E6E4-5036-1-REST-REMAINING', version: '0.4.31', priority: 'P0', title: 'publish', done: 'publish', kind: 'implement', world: 'supervisors' } as const;
+  const firstBranch = branchOf(candidate, 'attempt-0-run-a');
+  const retryBranch = branchOf(candidate, 'attempt-1-run-b');
+  expect(branchOf(candidate)).toBe('fleet/implement-case-repair-c792e6e4-5036-1-rest-remaining');
+  expect(firstBranch).toBe('fleet/implement-case-repair-c792e6e4-5036-1-rest-remaining-attempt-0-run-a');
+  expect(retryBranch).toBe('fleet/implement-case-repair-c792e6e4-5036-1-rest-remaining-attempt-1-run-b');
+  expect(firstBranch).not.toBe(retryBranch);
+  const goal = writeGoal(candidate, 'publish', policy, '', firstBranch);
+  expect(goal).toContain(`git push -u origin HEAD:refs/heads/${firstBranch}`);
+  expect(goal).toContain('keep HEAD');
+  expect(goal).toContain('fresh name');
 });
 
 test('contract: ledger goals written before the contract take it from the board — even on a full queue (no room) — and a contractless verified goal is rewritten before any launch (terra r1)', async () => {
@@ -810,7 +985,7 @@ test('conductor drains goal writes and verified close requests together, then dr
     writeFileSync(receipt, JSON.stringify({ file: 'test/example.test.ts', host: 'host-a', main: '1111111111111111111111111111111111111111', cases: { 'case one': 'pass' } }));
     const lock = join(dir, 'conductor.lock');
     writeFileSync(lock, JSON.stringify({ run: 'held', at: new Date(now).toISOString() }));
-    const git: GitRun = () => ({ status: 0, stdout: '', stderr: '' });
+    const git = (() => ({ status: 0, stdout: '', stderr: '' })) satisfies NonNullable<NonNullable<Parameters<typeof closeFailure>[4]>['git']>;
     const pending = await closeFailure(id, 'test green ' + receipt, root, now, { git });
     expect(pending.closed).toBeUndefined();
     queueGoalWrite(dir, { op: 'retire', id: 'separate-goal', at: new Date(now).toISOString(), why: 'fixture', summary: 'retired' });
@@ -840,7 +1015,7 @@ test('verified test closure waits for a busy conductor without accepting a missi
     expect(closeQueueFiles(dir)).toBe(0);
     const receipt = join(root, 'receipt.json');
     writeFileSync(receipt, JSON.stringify({ file: 'test/example.test.ts', host: 'host-a', main: '1111111111111111111111111111111111111111', cases: { 'case one': 'pass' } }));
-    const git: GitRun = () => ({ status: 0, stdout: '', stderr: '' });
+    const git = (() => ({ status: 0, stdout: '', stderr: '' })) satisfies NonNullable<NonNullable<Parameters<typeof closeFailure>[4]>['git']>;
     const pending = await closeFailure(id, 'test green ' + receipt, root, now, { git });
     expect(pending.closed).toBeUndefined();
     expect(pending.pendingProof).toBe('test green ' + receipt);
@@ -861,7 +1036,7 @@ test('bulk close reports waiting when a verified close is queued behind the cond
     const id = recordFailure('test failed', { kind: 'test', ref: 'test/example.test.ts > case one' }, root, now);
     const receipt = join(root, 'receipt.json');
     writeFileSync(receipt, JSON.stringify({ file: 'test/example.test.ts', host: 'host-a', main: '1111111111111111111111111111111111111111', cases: { 'case one': 'pass' } }));
-    const git: GitRun = () => ({ status: 0, stdout: '', stderr: '' });
+    const git = (() => ({ status: 0, stdout: '', stderr: '' })) satisfies NonNullable<NonNullable<Parameters<typeof closeFailure>[4]>['git']>;
     const lock = join(dir, 'conductor.lock');
     writeFileSync(lock, JSON.stringify({ run: 'held', at: new Date(now).toISOString() }));
     const result = await bulkCloseFailures([id], 'test green ' + receipt, false, root, now, { git });
@@ -942,4 +1117,23 @@ test('nodeHarvest records fleet outcome once across replay after a cut', () => {
     expect(rows[0]?.count).toBe(1);
     expect(rows[0]?.fleetSources).toEqual([JSON.stringify(['b1', 'G1'])]);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('FLEET-UNFINISHED-CHECK-ASKED-AGAIN: unfinished checks ask again once per head and MAIN_MERGE_CONFLICT uses clash-repair cap', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-unfinished-check-'));
+  try {
+    const ctx = { universeRoot: root, recorder: { step: () => undefined, event: () => undefined } } as unknown as SimWorldScenarioContext;
+    expect(await unfinishedCheckScene[0]!.run(ctx)).toEqual({ ok: true });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('shared writers stay in one ordered grid while independent work remains distributable', () => {
+  expect(sharedWriterGrids([
+    { id: 'WRITER-A', files: ['src/shared.ts'] },
+    { id: 'WRITER-B', files: ['src/shared.ts'] },
+    { id: 'INDEPENDENT', files: ['src/independent.ts'] },
+  ])).toEqual([
+    { grid: 'grid:WRITER-A', goals: ['WRITER-A', 'WRITER-B'], files: ['src/shared.ts'], serial: true },
+    { grid: 'grid:INDEPENDENT', goals: ['INDEPENDENT'], files: ['src/independent.ts'], serial: false },
+  ]);
 });

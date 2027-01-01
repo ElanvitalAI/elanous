@@ -13,7 +13,7 @@ import * as brainHook from '../../../kit/brain-door/llm-hook.js';
 import { resetLlmAccountPackCache } from '../../../kit/resource-facts/llm-accounts.js';
 import { paidFallbackAllowed } from '../../../kit/resource-facts/paid-provider.js';
 import { PROVIDERS, streamLLMWithTools, type LLMProvider } from '../../../llm.js';
-import { _setAcpLlmInnerProviderForTest } from '../../../llm/acp-llm/route.js';
+import { acpLlmProviderForModel, _setAcpLlmInnerProviderForTest } from '../../../llm/acp-llm/route.js';
 import { OverloadFailoverError } from '../../../session-runtime/retry-api.js';
 import { buildPodConfigSnapshot } from '../../../task-orchestrator/surfaces/pod-config-snapshot.js';
 import { podJobManifest } from '../../../task-orchestrator/surfaces/self-implement-pod.js';
@@ -25,7 +25,7 @@ const ENV = ['LLM_ACCOUNT_POLICY_PACK', 'LLM_ACCOUNT_POLICY_OVERLAY', 'ELANOUS_C
 const FROM = 'openai-codex', THEN = 'acp:agy', PAID = 'openrouter';
 type Seen = { calls: string[]; screen: string; paidEvents: unknown[]; answer: string };
 
-async function turn(refusal: () => Error): Promise<Seen> {
+async function turn(refusal: () => Error, start = FROM, agyAnswers = false): Promise<Seen> {
   const calls: string[] = [], screen: string[] = [], paidEvents: unknown[] = [];
   const undo: Array<() => void> = [];
   const hold = <T extends { mockRestore(): void }>(s: T): T => { undo.push(() => s.mockRestore()); return s; };
@@ -41,6 +41,12 @@ async function turn(refusal: () => Error): Promise<Seen> {
   _setAcpLlmInnerProviderForTest('agy', { name: 'agy', defaultModel: 'fixture', available: () => true, streamChat: speaks(THEN, true) } as unknown as LLMProvider);
   _setAcpLlmInnerProviderForTest('claude', { name: 'claude', available: () => false } as unknown as LLMProvider);
   undo.push(() => { _setAcpLlmInnerProviderForTest('agy', null); _setAcpLlmInnerProviderForTest('claude', null); });
+  if (start === 'grok') {
+    hold(spyOn(PROVIDERS.grok!, 'available')).mockReturnValue(true);
+    hold(spyOn(PROVIDERS.grok!, 'streamChat')).mockImplementation(speaks('grok', true) as never);
+  }
+  if (start === 'acp:claude') _setAcpLlmInnerProviderForTest('claude', { name: 'claude', defaultModel: 'fixture', available: () => true, streamChat: speaks('acp:claude', true) } as unknown as LLMProvider);
+  if (agyAnswers) _setAcpLlmInnerProviderForTest('agy', { name: 'agy', defaultModel: 'fixture', available: () => true, streamChat: speaks(THEN, false) } as unknown as LLMProvider);
   hold(spyOn(liveBrainDoor(), 'holdNow')).mockReturnValue(null);
   hold(spyOn(brainHook, 'reportLlmProviderFailure')).mockImplementation(() => {}); // synthetic refusals are not facts of this host
   const log = debug.log.bind(debug);
@@ -50,7 +56,7 @@ async function turn(refusal: () => Error): Promise<Seen> {
   }) as never);
   try {
     const answer = await streamLLMWithTools([{ role: 'user', content: 'hello' }], { onText: () => {}, onStatus: (s: string) => { screen.push(s); } } as never,
-      { initialProvider: PROVIDERS[FROM], tools: [] } as never).then(r => typeof r === 'string' ? r : JSON.stringify(r), e => `stopped: ${(e as Error).name} ${(e as Error).message}`);
+      { initialProvider: start.startsWith('acp:') ? acpLlmProviderForModel(`${start.slice(4)}:`)! : PROVIDERS[start], tools: [], use: 'implement' } as never).then(r => typeof r === 'string' ? r : JSON.stringify(r), e => `stopped: ${(e as Error).name} ${(e as Error).message}`);
     return { calls, screen: screen.join('\n'), paidEvents, answer };
   } finally { for (const u of undo.reverse()) u(); }
 }
@@ -75,7 +81,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       };
       const red: string[] = [];
       const host = (credits: boolean): void => {
-        for (const k of ['ELANOUS_SUBSTRATE', 'ELANOUS_POD_NAME', 'ELANOUS_PAID_FALLBACK']) delete process.env[k];
+        for (const k of ['ELANOUS_SUBSTRATE', 'ELANOUS_POD_NAME']) delete process.env[k];
+        process.env.ELANOUS_PAID_FALLBACK = '1'; // a test process pays only when its starter says so; the brains here are synthetic
         process.env.LLM_ACCOUNT_POLICY_OVERLAY = join(root, 'overlay.yaml');
         writeFileSync(join(root, 'overlay.yaml'), `fallback_credits: ${credits}\n`);
         place('host', config);
@@ -91,6 +98,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         if (answers.length !== 1) red.push(`the Job names ELANOUS_PAID_FALLBACK ${answers.length} times`);
         // `own`: the image also brings a policy file that allows credits.
         if (kind === 'own') writeFileSync(join(root, 'overlay.yaml'), 'fallback_credits: true\n'); else delete process.env.LLM_ACCOUNT_POLICY_OVERLAY;
+        delete process.env.ELANOUS_PAID_FALLBACK;
         for (const e of job.spec.template.spec.containers[0]!.env) if (e.name === 'ELANOUS_SUBSTRATE' || (e.name === 'ELANOUS_PAID_FALLBACK' && kind !== 'silent')) process.env[e.name] = e.value;
         place('pod', kind === 'own' ? { llm: { ...config.llm, fallbackCredits: true } } : { ...snapshot, llm: { ...snapshot.llm, provider: 'auto' } });
       };
@@ -110,6 +118,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         if (credits !== paidSaid) red.push(`${name}: the log ${paidSaid ? 'says' : 'does not say'} the turn started to cost money`);
         if (credits !== got.screen.includes(`유료 ${PAID}`)) red.push(`${name}: screen «${got.screen}»`);
         if (credits !== (got.answer.includes('answered'))) red.push(`${name}: ended with ${got.answer.slice(0, 80)}`);
+      }
+      for (const credits of [false, true]) for (const inPod of [false, true]) {
+        for (const start of ['acp:agy', 'acp:claude', 'grok']) {
+          host(credits);
+          if (inPod) pod('snapshot');
+          const name = `${inPod ? 'pod' : 'host'} ${credits ? 'on' : 'off'} ${start}`;
+          const got = out[name] = await turn(quota, start);
+          if (got.calls[0] !== start) red.push(`${name}: expected first call ${start}, observed ${got.calls.join(' → ') || 'none'}`);
+          if (got.calls.includes(PAID)) red.push(`${name}: expected zero ${PAID} calls, observed ${got.calls.join(' → ')}`);
+        }
+        host(credits);
+        if (inPod) pod('snapshot');
+        const name = `${inPod ? 'pod' : 'host'} ${credits ? 'on' : 'off'} partial failure`;
+        const got = out[name] = await turn(quota, FROM, true);
+        if (JSON.stringify(got.calls) !== JSON.stringify([FROM, THEN])) red.push(`${name}: expected ${FROM} → ${THEN}, observed ${got.calls.join(' → ') || 'none'}`);
+        if (!got.answer.includes('answered')) red.push(`${name}: expected subscription answer, observed ${got.answer}`);
       }
       return red.length ? simWorldFailure(`${red.join(' · ')}\n${JSON.stringify(out)}`) : { ok: true };
     } finally {

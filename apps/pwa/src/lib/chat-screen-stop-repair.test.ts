@@ -85,3 +85,28 @@ describe('desktop screen stop repair', () => {
     expect(events.filter((event) => event.type === 'card')).toHaveLength(2);
   });
 });
+
+test('two-computer card interrupted before yes never sends a run, including a late yes', async () => {
+  const approval = deferred<boolean>();
+  const actions: string[] = [];
+  const entry = createChatScreenEntry({
+    isDesktop: true, sessionId: 'test-session', providers: { screen: 'test', voice: 'test' },
+    consent: { granted: () => true, grant: () => {} },
+    acp: { send: async (_method, params) => {
+      actions.push(String(params.action));
+      return params.action === 'stop' ? { ok: true } : { ...prep, parts: [
+        { computer: 'windows', words: '윈도우에서 엑셀 정리하고', usesResultOf: null },
+        { computer: 'mac', words: '맥 키노트에 넣어줘', usesResultOf: 0 },
+      ] };
+    } },
+    askStart: () => approval.promise, confirm: async () => true, onCard: () => {}, onMessage: () => {},
+  });
+  const result = entry.submit({ text: '윈도우에서 엑셀 정리하고 맥 키노트에 넣어줘', via: 'text' });
+  await Promise.resolve(); await Promise.resolve();
+  expect(entry.escape()).toBe('armed');
+  expect(entry.escape()).toBe('stopping');
+  expect(await bounded(result)).toMatchObject({ state: 'stopped' });
+  approval.resolve(true);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(actions).toEqual(['prepare', 'stop']);
+});

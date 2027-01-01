@@ -239,8 +239,7 @@ export function listWizardTemplates(dir = defaultGraphsDir()): TemplateEntry[] {
   return collectMainWizardTemplates(dir, false);
 }
 
-// Cache only successful parsing/validation for exact file contents. Files are still read on every
-// inventory request, so edits and removals are immediately visible and read failures are not cached.
+// Cache only successful parsing/validation for exact file contents. Files are still read on every inventory request, so edits and removals are immediately visible and read failures are not cached.
 const wizardTemplateCache = new Map<string, { source: string; text: string; raw: Record<string, unknown> & { graph_id: string }; valid?: boolean }>();
 
 function collectMainWizardTemplates(dir: string, unitsOnly: boolean): TemplateEntry[] {

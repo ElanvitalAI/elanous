@@ -1,5 +1,6 @@
 import studio from '../../../../graphs/policies/studio-mcp.yaml';
 import pack from '../../../../graphs/policies/booth-studio-panel-graphic.yaml';
+import { isStyleKitUse, styleTokensForUse } from '../../../../src/design/style-kit-by-use.js';
 import { listConfirmedStyleGuides } from '../../../../src/design/style-guide-store.js';
 import type { PanelKind } from './booth-model.js';
 import { panelTextPolicy } from './panel-text.js';
@@ -15,6 +16,7 @@ interface GraphicPolicy {
   readonly print: { dpi: number; bleedMm: number; maxPixels: number; maxEdgePx: number };
   readonly previewLongPx: number;
   readonly safeRatio: number;
+  readonly wallTopClearM: number;
   readonly safeDashPx: number[];
   readonly logoHeightRatio: number;
   readonly textHeightWeights: { title: number; subtitle: number; body: number };
@@ -118,7 +120,7 @@ export interface UseKitRequest {
   /** What the graphic is for; every consumer resolving this key gets one kit. */
   use: string;
   /** Design project root holding the style-guide store. */
-  repoRoot: string;
+  repoRoot?: string;
   /** Resolve this exact confirmed version; omit for the latest confirmed one. */
   guideHash?: string;
 }
@@ -130,6 +132,8 @@ export interface UseKit {
   sizeM: readonly [number, number];
   colors: readonly [string, string, string];
   fonts: { titleFont: string; bodyFont: string };
+  /** The same resolved tokens that Design and Atelier consume at their entry points. */
+  tokens: Readonly<Record<string, string>>;
 }
 
 /** One "use" resolves to exactly one kit: the same use gives every consumer —
@@ -139,8 +143,16 @@ export interface UseKit {
 export function resolveUseKit(request: UseKitRequest): UseKit {
   if (!/^[a-z0-9][a-z0-9-]{0,63}$/u.test(request.use)) throw new Error('Invalid guide use');
   const size = graphicPolicy.bannerSizeM as unknown as readonly [number, number];
-  const kit = defaultBrandKit();
-  const guides = listConfirmedStyleGuides(request.repoRoot, request.use);
+  const tokens = isStyleKitUse(request.use) ? styleTokensForUse(request.use) : {};
+  const defaults = defaultBrandKit();
+  const kit = { ...defaults,
+    primary: tokens['--accent'] ?? defaults.primary,
+    secondary: tokens['--bg'] ?? defaults.secondary,
+    highlight: tokens['--highlight'] ?? defaults.highlight,
+    titleFont: tokens['--font-display']?.split(',')[0]?.trim() ?? defaults.titleFont,
+    bodyFont: tokens['--font-body']?.split(',')[0]?.trim() ?? defaults.bodyFont,
+  };
+  const guides = request.repoRoot ? listConfirmedStyleGuides(request.repoRoot, request.use) : [];
   const guide = request.guideHash === undefined
     ? guides[guides.length - 1] ?? null
     : guides.find(entry => entry.hash === request.guideHash) ?? null;
@@ -151,5 +163,6 @@ export function resolveUseKit(request: UseKitRequest): UseKit {
     sizeM: size,
     colors: brandColors(kit),
     fonts: { titleFont: kit.titleFont, bodyFont: kit.bodyFont },
+    tokens,
   };
 }

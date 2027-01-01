@@ -47,7 +47,7 @@ function installBookforgeRuntimeShim(root: string): string {
   writeExecutable(
     scriptPath,
     `
-import { existsSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const argv = process.argv.slice(2);
@@ -93,6 +93,11 @@ if (command === '--input' && rawInput) {
     }));
     process.exit(1);
   }
+  // The renderer it stands for writes what it reports. The provider keeps a receipt of the PDF and the gate report by
+  // their content (ACTION-NODES-IDEMPOTENT), so a result naming files that do not exist is refused as «contract-exhausted».
+  mkdirSync(join(bookDir, 'final'), { recursive: true });
+  writeFileSync(join(bookDir, 'final', 'book.pdf'), '%PDF-1.4 synthetic one page');
+  writeFileSync(join(bookDir, 'gate-report.json'), JSON.stringify({ gates: {} }));
   console.log(JSON.stringify({
     ok: true,
     pdf: join(bookDir, 'final', 'book.pdf'),

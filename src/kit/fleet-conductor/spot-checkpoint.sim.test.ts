@@ -251,8 +251,8 @@ test('CHECKPOINT-PULL-STUCK-TOLD: failures in a row are counted from the first Â
   expect(stuck(10)).toEqual([]);
   pull(20);
   expect(stuck(20)).toEqual([['spot-a', 3, at(0).toISOString(), 'fetch: timed out']]);
-  s.hosts['spot-a']!.told = true; pull(30);
-  expect([stuck(30)[0]![1], s.hosts['spot-a']!.told]).toEqual([4, true]);   // one letter for the whole row
+  pull(30);
+  expect(stuck(30)[0]![1]).toBe(4);
   up = true;
   expect(pull(40)).toEqual(['checkpoint-pull-back']);
   expect([stuck(40), s.hosts['spot-a']!.failed]).toEqual([[], undefined]);
@@ -261,12 +261,12 @@ test('CHECKPOINT-PULL-STUCK-TOLD: failures in a row are counted from the first Â
   expect(s.hosts['spot-a']).toBeUndefined();
 });
 
-test('CHECKPOINT-PULL-STUCK-TOLD: the minute pull sends GUARDIAN one letter for the whole row, a refused letter goes again, and the goal stays where it is', () => {
+test('CHECKPOINT-PULL-STUCK-TOLD: the minute pull sends GUARDIAN one letter for each state, a refused letter goes again, and the goal stays where it is', () => {
   const root = mkdtempSync(join(tmpdir(), 'spot-ckpt-stuck-')); dirs.push(root);
   const letters: string[] = []; let up = false, back = false;
   const r = rig(root, 'CELL', () => true, {
     fetchCheckpoints: () => (up ? { ok: true, refs: [] } : { ok: false, detail: 'fetch: timed out' }),
-    mail: (key: string, _from: string, to: string) => letters.push(`${to} ${key}`) > 1,   // the first letter is refused
+    mail: (_key: string, _from: string, to: string, body: string) => letters.push(`${to} ${body.includes('from ANY server') ? 'nothing' : body.includes('comes in again') ? 'well' : body.includes('spot-a (') ? 'spot-a' : body}`) > 1,   // the first letter is refused
     drain: () => (back ? { signal: 'interrupt', time: '2026-12-24T04:30:00Z' } : null),
   } as unknown as Partial<ConductorPorts>, shipped());
   const deps = (min: number) => r.d(new Date(Date.UTC(2026, 11, 24, 3, min)));
@@ -276,14 +276,13 @@ test('CHECKPOINT-PULL-STUCK-TOLD: the minute pull sends GUARDIAN one letter for 
   writeFileSync(join(r.dir, 'ledger.json'), JSON.stringify(l));
   const row = (min: number) => readCheckpointState(deps(min)).hosts['spot-a'];
   for (const min of [0, 10, 20]) nodePull(deps(min));
-  expect([row(20)!.stuck, row(20)!.told]).toEqual([true, undefined]);   // the page names it although the letter was refused
-  for (const min of [30, 40, 50]) nodePull(deps(min));
-  const key = `GUARDIAN checkpoint-pull-stuck:spot-a:${deps(0).now.toISOString()}`;
-  expect(letters).toEqual([key, key]);
-  expect(readCheckpointState(deps(50)).hosts['spot-a']).toMatchObject({ failed: 6, told: true });
+  expect(row(20)!.stuck).toBe(true);   // the page names it although the letter was refused
+  for (const min of [25, 28, 40, 50]) nodePull(deps(min));
+  expect(letters).toEqual(['GUARDIAN spot-a', 'GUARDIAN spot-a', 'GUARDIAN nothing']);
+  expect(row(50)).toMatchObject({ failed: 7 });
   expect(readLedger(deps(50)).goals.CELL).toMatchObject({ status: 'placed', host: 'spot-a' });
   back = true; nodePull(deps(53));
-  expect([row(53)!.stuck, letters.length]).toEqual([undefined, 2]);   // the cloud takes the server back: the page is quiet, its goals move
+  expect([row(53)!.stuck, letters.length]).toEqual([undefined, 3]);   // the cloud takes the server back: the page is quiet, its goals move
   back = false; up = true; nodePull(deps(56));
   expect(row(56)).toEqual({ pulledAt: deps(56).now.toISOString(), ok: true, refs: 0 });
 });

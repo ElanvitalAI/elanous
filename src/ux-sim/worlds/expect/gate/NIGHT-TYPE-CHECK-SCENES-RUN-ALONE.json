@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate/NIGHT-TYPE-CHECK-SCENES-RUN-ALONE": {
+      "expect": "green",
+      "reason": "In a piece of the night's run a pack whose scene starts a type check of the repository (its row says typeCheck: true, or its file starts the compiler) runs with no other pack beside it; ordinary packs run three at one time as before; every scene runs.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

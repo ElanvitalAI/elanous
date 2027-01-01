@@ -3,6 +3,7 @@
 // 백엔드: src/nexus/api/sessions-store.ts.
 
 import type { DaemonClient } from './daemon-client';
+import { prepareFinger, withFinger } from './hq-outside-finger';
 
 export interface SessionStoreCard {
   id: string;
@@ -16,6 +17,12 @@ export interface SessionStoreCard {
   updatedAt: string;
   messageCount: number;
   forkedFromId?: string;
+  answeredBy?: string;     // the bot of the last answer
+  shared?: { kind: string; title: string; picture?: string; size?: number; asked?: string }; // a chat that began with a shared thing and no word
+  automation?: true; // an Automation of the person began it
+  /** The computer's own work, not a chat of the person. */
+  system?: true;
+  turn?: 'running' | 'waiting-for-you' | null; // absent only from an older server
   preview: string;
   active: boolean;         // updatedAt < 10m
 }
@@ -157,9 +164,13 @@ export class SessionsStoreApi {
     return this.client.fetchJson(`/v1/sessions/store/${encodeURIComponent(id)}/place`);
   }
 
+  /** Behind the outside door a delete needs the finger: the question is fetched when the card «delete?» opens, before the press. */
+  async prepareDelete(id: string): Promise<void> { await prepareFinger('DELETE', `/v1/sessions/store/${encodeURIComponent(id)}`); }
+
   /** on-disk 세션 삭제(파괴적·복구불가·index+jsonl 제거). */
   async delete(id: string): Promise<{ ok: boolean; deleted?: boolean; error?: string }> {
-    return this.client.fetchJson(`/v1/sessions/store/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    const path = `/v1/sessions/store/${encodeURIComponent(id)}`, headers = await withFinger('DELETE', path);
+    return this.client.fetchJson(path, { method: 'DELETE', headers });
   }
 
   /** Rename one stored conversation. The server checks the verified member's ownership. */

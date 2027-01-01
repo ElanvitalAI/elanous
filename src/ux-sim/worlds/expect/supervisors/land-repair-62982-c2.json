@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-62982-C2": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-62982-1",
+      "reason": "The workflow reports the expected error for empty and whitespace-only analysis responses."
+    }
+  }
+}

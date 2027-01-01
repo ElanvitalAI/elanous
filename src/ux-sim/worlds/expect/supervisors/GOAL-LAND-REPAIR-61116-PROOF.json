@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61116-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "Placement and repair scenarios both succeed."
+    }
+  }
+}

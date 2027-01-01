@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-QUIET-WORK": {
+      "expect": "green",
+      "reason": "Twenty steps are one line while they run and one closed «What was done» afterwards, live and in an old conversation.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

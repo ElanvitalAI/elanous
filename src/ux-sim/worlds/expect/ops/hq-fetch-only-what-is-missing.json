@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HQ-FETCH-ONLY-WHAT-IS-MISSING": {
+      "expect": "green",
+      "reason": "Local review entry checks fetch counts and unreadable heads.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

@@ -131,7 +131,7 @@ export async function runFedKpiCli(opts: { window?: string; json?: boolean; adva
   const triggerHealth = readTriggerHealthKpi(effectiveInstanceRoot(), now);
   const reSuccess = (await import('../kit/immune/re-success.js')).reSuccessRatioKpi(
     effectiveInstanceRoot(),
-    process.env.ELANOUS_SEAT_STATE?.trim() || defaultSeatStateRoot(),
+    (await import('../loops/seat-state-root.js')).seatStateRoot(),
     now.getTime(),
   );
   // PR-INVENTORY-KPI: the «PR 재고» stage (A = TC) as the situation reads it (pr-triage.json inventory · wants from the KPI tree)

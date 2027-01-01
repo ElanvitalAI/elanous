@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/EVERY-LAUNCH-HAS-A-SUPPLY-RECEIPT": {
+      "expect": "green",
+      "reason": "Fleet batch and goal-flow launch records carry receipts, or an explicit ledger failure; invalid supplied receipts are refused.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

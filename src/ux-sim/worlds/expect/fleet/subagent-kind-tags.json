@@ -19,7 +19,7 @@
     "fleet/SUBAGENT-SHARE-AND-ORDER": {
       "expect": "green",
       "greenSince": "2026-12-22",
-      "reason": "Subagents take only their configured share of writing work, release-line cells go before older follow-ups, and an unknown security class is judged by the paths a goal names."
+      "reason": "Subagents take only their configured share of writing work, release-line cells go before older follow-ups, and a goal whose security class is unknown goes to a child harness at once, as the server refuses it to a subagent."
     },
     "fleet/SUBAGENT-BRIEF-NAMES-FILES": {
       "expect": "green",

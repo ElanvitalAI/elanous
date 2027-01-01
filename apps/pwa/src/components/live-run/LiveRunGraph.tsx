@@ -93,11 +93,11 @@ function LiveNode({ data }: NodeProps) {
       <div className="overflow-x-auto whitespace-nowrap font-mono text-sm font-semibold text-text-primary" title={node.label}>{isGroupNodeId(node.label) ? `▣ ${node.label.slice(GROUP_NODE_PREFIX.length)}` : node.label}</div>
       {node.stageMode && (
         <div data-testid={`live-node-resources-${node.label}`} title={node.resourceBadges?.join(' · ')} className="flex h-4 items-center gap-1 overflow-hidden whitespace-nowrap">
-          {(node.resourceBadges ?? ['호스트 기록 없음', '모델 기록 없음']).slice(0, 3).map((badge) => <span key={badge} className="shrink-0 rounded-full border border-cyan-400/40 bg-cyan-400/10 px-1 text-[8px] leading-3 text-cyan-700 dark:text-cyan-200">{badge}</span>)}
+          {(node.resourceBadges ?? ['호스트 기록 없음', '모델 기록 없음']).slice(0, 3).map((badge) => <span key={badge} className="shrink-0 rounded-full border border-cyan-400/40 bg-cyan-400/10 px-1 text-[11px] leading-3 text-cyan-700 dark:text-cyan-200">{badge}</span>)}
         </div>
       )}
       {provenance && provenance.kind !== 'unbadged' ? (
-        <div data-testid={`provenance-tag-${node.label}`} className="truncate text-[10px] text-amber-700 dark:text-amber-300">
+        <div data-testid={`provenance-tag-${node.label}`} className="truncate text-[11px] text-amber-700 dark:text-amber-300">
           <ProvenanceBadge source={node.provenance?.source} />
         </div>
       ) : !node.stageMode ? <div className="truncate text-[11px] text-text-tertiary" title={node.recipe}>{node.recipe} · 최대 {node.maxVisits}회</div> : null}
@@ -420,8 +420,8 @@ export function LiveRunGraph({ runId, initialFolded = false, clearFocusVersion =
     setMode('replay'); setPlaying(false); setCursor(index); setEntering(false);
   };
 
-  if (traversal.isLoading) return <p className="p-4 text-sm text-text-tertiary">런 원장을 읽는 중…</p>;
-  if (traversal.isError || !run) return <p role="alert" className="p-4 text-sm text-error">이 런의 원장을 읽지 못했습니다 ({runId}).</p>;
+  if (traversal.isLoading) return <p className="p-4 text-sm text-text-tertiary">실행 원장을 읽는 중…</p>;
+  if (traversal.isError || !run) return <p role="alert" className="p-4 text-sm text-error">이 실행의 원장을 읽지 못했습니다 ({runId}).</p>;
 
   const focusVisits = focus ? steps.map((step, index) => ({ step, index })).filter(({ step }) => (view?.resolve(step.node) ?? step.node) === focus) : [];
   const current = cursor >= 0 ? steps[cursor] : undefined;
@@ -449,7 +449,7 @@ export function LiveRunGraph({ runId, initialFolded = false, clearFocusVersion =
               ['실패', stageMetrics.failures], ['재배선', stageMetrics.repairs], ['MCP', stageMetrics.mcpEdges],
             ] as const).map(([label, value]) => (
               <div key={label} className="stage-counter rounded-xl border border-white/15 bg-slate-950/90 px-3 py-2 text-center shadow-lg">
-                <dt className="text-[10px] font-semibold uppercase tracking-[0.2em] text-cyan-200/75">{label}</dt>
+                <dt className="text-[11px] font-semibold uppercase tracking-[0.2em] text-cyan-200/75">{label}</dt>
                 <dd className="font-mono text-2xl font-black leading-tight text-white sm:text-4xl">{value ?? '—'}</dd>
               </div>
             ))}
@@ -503,7 +503,7 @@ export function LiveRunGraph({ runId, initialFolded = false, clearFocusVersion =
         )}
       </div>
 
-      {!stageMode && <dl data-testid="live-run-metrics" aria-label="런 지표" className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+      {!stageMode && <dl data-testid="live-run-metrics" aria-label="실행 지표" className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
         <div data-testid="metric-nodes" className="rounded border border-border bg-surface px-2 py-1">
           <dt className="text-text-tertiary">노드 수</dt>
           <dd className="font-mono font-semibold text-text-primary">{metrics.nodeCount}</dd>
@@ -561,7 +561,7 @@ export function LiveRunGraph({ runId, initialFolded = false, clearFocusVersion =
                 <span className="text-text-tertiary">방문 {focusVisits.length}회</span>
                 <button type="button" onClick={() => zoomTo(null)} className="ml-auto rounded border border-border px-1.5">닫기</button>
               </div>
-              {focusVisits.length === 0 && <p className="text-text-tertiary">{live ? '아직 이 노드에 들어가지 않았습니다.' : '기록 없음 — 이 런의 원장에 이 노드의 사건이 없습니다.'}</p>}
+              {focusVisits.length === 0 && <p className="text-text-tertiary">{live ? '아직 이 노드에 들어가지 않았습니다.' : '기록 없음 — 이 실행의 원장에 이 노드의 사건이 없습니다.'}</p>}
               <ul className="space-y-1">
                 {focusVisits.map(({ step, index }) => (
                   <li key={index}>
@@ -570,7 +570,7 @@ export function LiveRunGraph({ runId, initialFolded = false, clearFocusVersion =
                       <span className="font-semibold">×{step.visit}</span>{' '}
                       <span className={step.outcome === 'fail' ? 'text-error' : step.outcome === null ? 'text-amber-500' : 'text-success'}>{step.outcome ?? '도는 중'}</span>{' '}
                       <span className="text-text-tertiary">소요 {durationLabel(step.durationMs)}</span>
-                      {stageMode && <span className="mt-0.5 flex flex-wrap gap-x-2 text-[10px] text-cyan-700 dark:text-cyan-200" data-testid={`visit-resources-${step.node}-${step.visit}`}>
+                      {stageMode && <span className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] text-cyan-700 dark:text-cyan-200" data-testid={`visit-resources-${step.node}-${step.visit}`}>
                         <span>호스트 {recordedResource(step.resources?.host)}</span>
                         <span>Pod {recordedResource(step.resources?.pod)}</span>
                         <span>모델 {recordedResource(step.resources?.models)}</span>
@@ -602,7 +602,7 @@ export function LiveRunGraph({ runId, initialFolded = false, clearFocusVersion =
                     </span>
                     <span className="text-[11px] text-text-tertiary">{durationLabel(step.durationMs)}</span>
                     <span className="col-span-2 truncate text-[11px] text-text-secondary" title={step.detail ?? undefined}>{step.detail ?? ''}</span>
-                    {stageMode && <span data-testid={`resource-visit-${step.node}-${step.visit}`} className="col-span-3 grid grid-cols-2 gap-x-2 text-[10px] text-cyan-700 dark:text-cyan-200">
+                    {stageMode && <span data-testid={`resource-visit-${step.node}-${step.visit}`} className="col-span-3 grid grid-cols-2 gap-x-2 text-[11px] text-cyan-700 dark:text-cyan-200">
                       <span>호스트 {recordedResource(step.resources?.host)}</span>
                       <span>Pod {recordedResource(step.resources?.pod)}</span>
                       <span>모델 {recordedResource(step.resources?.models)}</span>

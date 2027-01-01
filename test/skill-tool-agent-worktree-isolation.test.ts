@@ -79,6 +79,10 @@ describe('dispatchAgent worktree isolation', () => {
   test('inherits the session cwd without reporting isolation', async () => {
     const sessionCwd = mkdtempSync(join(tmpdir(), 'agent-inherited-cwd-'));
     setSessionCwd(sessionCwd, 'tool');
+    const spawnEvents: string[] = [];
+    const unregister = debug.registerSink({ name: 'test-spawn', emit: rec => {
+      if (rec.category === 'agent.spawn') spawnEvents.push(rec.event);
+    } });
 
     try {
       // #38772: blocking, so this run does not finish in the background into the next test's debug tail.
@@ -88,8 +92,9 @@ describe('dispatchAgent worktree isolation', () => {
       expect(result.cwd).toBe(sessionCwd);
       expect(result.isolation).toBeUndefined();
       expect(task?.cwd).toBe(sessionCwd);
-      expect(debug.tail(20).join('\n')).toContain('[agent.spawn] inherited-cwd');
+      expect(spawnEvents).toContain('inherited-cwd');
     } finally {
+      unregister();
       rmSync(sessionCwd, { recursive: true, force: true });
     }
   });
@@ -97,6 +102,10 @@ describe('dispatchAgent worktree isolation', () => {
   test('falls back to the non-git session cwd and reports cwd isolation', async () => {
     const nonGitCwd = mkdtempSync(join(tmpdir(), 'agent-non-git-'));
     setSessionCwd(nonGitCwd, 'tool');
+    const spawnEvents: string[] = [];
+    const unregister = debug.registerSink({ name: 'test-spawn', emit: rec => {
+      if (rec.category === 'agent.spawn') spawnEvents.push(rec.event);
+    } });
     worktreeRun = async () => {
       throw new Error(`EnterWorktree: session cwd ${nonGitCwd} is not inside a git repo`);
     };
@@ -110,8 +119,9 @@ describe('dispatchAgent worktree isolation', () => {
       expect(result.cwd).toBe(nonGitCwd);
       expect(result.isolation).toBe('cwd');
       expect(task?.cwd).toBe(nonGitCwd);
-      expect(debug.tail(20).join('\n')).toContain('[agent.spawn] worktree-fallback-cwd');
+      expect(spawnEvents).toContain('worktree-fallback-cwd');
     } finally {
+      unregister();
       rmSync(nonGitCwd, { recursive: true, force: true });
     }
   });

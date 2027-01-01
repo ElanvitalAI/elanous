@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-BA71DBE193": {
+      "expect": "green",
+      "reason": "PlacesNear read classification and unchanged approval policy",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

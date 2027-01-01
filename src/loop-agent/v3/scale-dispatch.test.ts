@@ -300,11 +300,17 @@ test('supervisors scene preserves dispatch behavior across three seeds', async (
   }
 }, 60_000);
 
+// The door starts no generic item since #59420: it has no goal contract. A review is work the door does start; it names a PR, so each item has one.
+const RESUMED_ITEMS: string[] = [];
+const prOf = (id: string): number => { if (!RESUMED_ITEMS.includes(id)) RESUMED_ITEMS.push(id); return RESUMED_ITEMS.indexOf(id) + 1; };
+const itemOfPr = (pr: string): string => `${RESUMED_ITEMS[Number(pr) - 1]}@0.4.20`;
+
 test('scaleDispatchAndExecute resumes unexecuted saved pick after crash and reports not-run reasons when expired or failed', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'scale-dispatch-crash-'));
   const registry = new WorkerRegistryStore(join(dir, 'registry.sqlite'), () => new Date(T0));
   try {
-    const tc = agent('tc-super-agent');
+    const review = agent('review-loop');
+    const tc = { ...review, scale: { ...review.scale!, shardBy: 'cell+head' as const } };
     const executed: string[] = [];
     let doorOk = true;
     const base = (nowMs: number, pickAt: string, itemId: string, afterLeaseSave?: () => void) => ({
@@ -313,13 +319,13 @@ test('scaleDispatchAndExecute resumes unexecuted saved pick after crash and repo
         registry,
         nowMs,
         hosts: () => [{ name: 'sim-host-a', freeSlots: 2, healthy: true }],
-        incoming: () => [{ id: `${itemId}@0.4.20`, cell: itemId, kind: 'generic' as const, head: '0.4.20', enqueuedAtMs: nowMs, estDurationMs: 60_000, estCostUsd: 0 }],
+        incoming: () => [{ id: `${itemId}@0.4.20`, cell: itemId, kind: 'security-review' as const, pr: prOf(itemId), head: '0.4.20', enqueuedAtMs: nowMs, estDurationMs: 60_000, estCostUsd: 0 }],
       }),
       pickAt,
       ...(afterLeaseSave ? { afterLeaseSave } : {}),
       runner: {
         run: async ({ invocation }: { invocation: { args: readonly string[] } }) => {
-          executed.push(invocation.args[invocation.args.indexOf('--prompt') + 1]!);
+          executed.push(itemOfPr(invocation.args[invocation.args.indexOf('review') + 1]!));
           return doorOk
             ? { ok: true, exitCode: 0, summary: 'Synthetic door completed' }
             : { ok: false, exitCode: 1, summary: 'Synthetic door failed', reason: 'door-failed' };
@@ -371,7 +377,8 @@ test('scaleDispatchAndExecute resumes all saved active leases after multi-lease 
   const dir = mkdtempSync(join(tmpdir(), 'scale-dispatch-multi-crash-'));
   const registry = new WorkerRegistryStore(join(dir, 'registry.sqlite'), () => new Date(T0));
   try {
-    const tc = agent('tc-super-agent');
+    const review = agent('review-loop');
+    const tc = { ...review, scale: { ...review.scale!, shardBy: 'cell+head' as const } };
     const executed: string[] = [];
     const multiBase = (nowMs: number, pickAt: string, itemIds: readonly string[], failItem?: string, afterLeaseSave?: () => void) => ({
       ...deps({
@@ -382,13 +389,13 @@ test('scaleDispatchAndExecute resumes all saved active leases after multi-lease 
           { name: 'sim-host-a', freeSlots: 2, healthy: true },
           { name: 'sim-host-b', freeSlots: 2, healthy: true },
         ],
-        incoming: () => itemIds.map(id => ({ id: `${id}@0.4.20`, cell: id, kind: 'generic' as const, head: '0.4.20', enqueuedAtMs: nowMs - (tc.scale!.queueAgeTargetMin + 5) * 60_000, estDurationMs: 60_000, estCostUsd: 0 })),
+        incoming: () => itemIds.map(id => ({ id: `${id}@0.4.20`, cell: id, kind: 'security-review' as const, pr: prOf(id), head: '0.4.20', enqueuedAtMs: nowMs - (tc.scale!.queueAgeTargetMin + 5) * 60_000, estDurationMs: 60_000, estCostUsd: 0 })),
       }),
       pickAt,
       ...(afterLeaseSave ? { afterLeaseSave } : {}),
       runner: {
         run: async ({ invocation }: { invocation: { args: readonly string[] } }) => {
-          const shard = invocation.args[invocation.args.indexOf('--prompt') + 1]!;
+          const shard = itemOfPr(invocation.args[invocation.args.indexOf('review') + 1]!);
           executed.push(shard);
           if (failItem && shard.startsWith(`${failItem}@`)) {
             return { ok: false, exitCode: 1, summary: 'Synthetic door failed', reason: 'door-failed' };

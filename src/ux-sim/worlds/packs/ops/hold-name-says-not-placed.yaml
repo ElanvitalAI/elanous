@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HOLD-NAME-SAYS-NOT-PLACED
+    module: src/ux-sim/sim-world/ops/hold-name-says-not-placed.ts

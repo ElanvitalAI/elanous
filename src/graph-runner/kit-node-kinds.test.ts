@@ -164,6 +164,11 @@ describe('KIT-AS-NODE-KIND', () => {
     ]);
     expect(state.nodes.every((n) => n.ok)).toBe(true);
 
+    // The host choice itself is a dispatch decision, in the runner-owned state root.
+    const dispatchRows = readFileSync(join(root, 'resource-facts', 'host-pick-dispatch.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(dispatchRows).toHaveLength(1);
+    expect(dispatchRows[0]).toMatchObject({ host: 'sim-worker-a', purpose: 'pregate' });
+
     // Durable receipt recorded on disk in the isolated test universe.
     expect(existsSync(receiptLedger)).toBe(true);
     const rows = readReceiptRows<Record<string, unknown>>(receiptLedger);

@@ -3,6 +3,7 @@ import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { HiggsfieldFailure, limit, readLimited, type HiggsfieldPolicy } from './auth.js';
+import { customerCliEnv } from '../customer-cli-env.js';
 
 export interface CliPolicy {
   executable: string;
@@ -14,15 +15,26 @@ export interface CliPolicy {
   status: string[];
   login: string[];
   generate: string[];
-  wait: string[];
+  price: string[];
+  priceForm: string[];
+  createForm: string[];
+  result: string[];
+  resultForm: string[];
+  look: string[];
+  recent: string[];
+  lookForm: string[];
+  failed: string[];
   loginTimeoutMs: number;
   generationTimeoutMs: number;
   promptFlag: string;
   inputExtensions: Record<string, string>;
   defaultInputExtension: string;
   image: { model: string; resolutionFlag: string; referenceFlag: string };
-  video: { model: string; args: string[]; durationFlag: string; referenceFlag: string };
+  video: CliVideo;
+  /** The model film shots are made with; the booth's tour keeps `video`. */
+  filmVideo: CliVideo;
 }
+type CliVideo = { model: string; args: string[]; durationFlag: string; referenceFlag: string };
 
 export type SpawnCli = (request: {
   policy: CliPolicy;
@@ -30,6 +42,7 @@ export type SpawnCli = (request: {
   signal: AbortSignal;
   capture: boolean;
   maxBytes: number;
+  env?: Record<string, string>;
 }) => Promise<{ code: number | null; stdout: string } | null>;
 
 async function resolveCommand(policy: CliPolicy): Promise<string[] | undefined> {
@@ -49,7 +62,7 @@ async function resolveCommand(policy: CliPolicy): Promise<string[] | undefined> 
   }
 }
 
-const spawnCli: SpawnCli = async ({ policy, args, signal, capture, maxBytes }) => {
+const spawnCli: SpawnCli = async ({ policy, args, signal, capture, maxBytes, env }) => {
   const command = await resolveCommand(policy);
   if (!command) return null;
   const [file, ...prefix] = command;
@@ -60,7 +73,8 @@ const spawnCli: SpawnCli = async ({ policy, args, signal, capture, maxBytes }) =
   }
   return new Promise((resolveResult, reject) => {
     const child = spawn(file, [...prefix, ...args], {
-      signal, windowsHide: true, stdio: capture ? ['ignore', 'pipe', 'ignore'] : 'inherit',
+      signal, windowsHide: true, env: env as NodeJS.ProcessEnv | undefined,
+      stdio: capture ? ['ignore', 'pipe', 'ignore'] : 'inherit',
     });
     const chunks: Buffer[] = [];
     let bytes = 0;
@@ -81,22 +95,30 @@ const spawnCli: SpawnCli = async ({ policy, args, signal, capture, maxBytes }) =
   });
 };
 
+function json(stdout: string): unknown {
+  try { return JSON.parse(stdout); } catch { return undefined; } // Provider output is never included in errors.
+}
+
 function jsonRecord(stdout: string): Record<string, unknown> {
-  try {
-    const result: unknown = JSON.parse(stdout);
-    if (result && typeof result === 'object' && !Array.isArray(result)) return result as Record<string, unknown>;
-  } catch {
-    // Provider output is never included in errors.
-  }
+  const result = json(stdout);
+  if (result && typeof result === 'object' && !Array.isArray(result)) return result as Record<string, unknown>;
   throw new HiggsfieldFailure('invalid-response');
 }
+
+/** The CLI answers some questions with one job and some with a list of them. */
+const jobs = (stdout: string): unknown[] => { const said = json(stdout); return Array.isArray(said) ? said : said ? [said] : []; };
 
 export class SubscriptionCli {
   constructor(private readonly policy: HiggsfieldPolicy, private readonly spawn: SpawnCli = spawnCli) {}
 
   async #run(args: string[], signal: AbortSignal, capture = true) {
     const result = await this.spawn({
-      policy: this.policy.cli, args, signal, capture, maxBytes: limit(this.policy.maxMetadataBytes),
+      policy: this.policy.cli,
+      args,
+      signal,
+      capture,
+      maxBytes: limit(this.policy.maxMetadataBytes),
+      env: customerCliEnv(process.env, 'higgsfield'),
     });
     if (!result) throw new HiggsfieldFailure('cli-install-required');
     return result;
@@ -126,7 +148,19 @@ export class SubscriptionCli {
     if (connected !== true) throw new HiggsfieldFailure('not-connected');
   }
 
-  async generate(
+  /** Credits one clip of this length costs, as the supplier says now; null = it does not say. */
+  async credits(seconds: number): Promise<number | null> {
+    const { cli, estimatePrompt } = this.policy;
+    const args = [...cli.price, cli.video.model, cli.promptFlag, estimatePrompt, ...cli.video.args, cli.video.durationFlag, String(seconds), ...cli.priceForm];
+    try {
+      const result = await this.#run(args, AbortSignal.timeout(limit(this.policy.requestTimeoutMs)));
+      const value = result.code === 0 ? jsonRecord(result.stdout).credits : undefined;
+      return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+    } catch { return null; }
+  }
+
+  /** Orders one job and answers with its number at once; the job is not waited for here. */
+  async order(
     operation: 'image' | 'video' | 'glb',
     input: Record<string, unknown>,
     refs: (string | Blob)[],
@@ -151,16 +185,46 @@ export class SubscriptionCli {
         await writeFile(file, bytes, { flag: 'wx', mode: 0o600 });
         args.push(cli[operation].referenceFlag, file);
       }
-      const result = await this.#run([...args, ...cli.wait], AbortSignal.timeout(limit(cli.generationTimeoutMs)));
+      const result = await this.#run([...args, ...cli.createForm], AbortSignal.timeout(limit(cli.generationTimeoutMs))).catch(error => {
+        // Without the program nothing was ordered; a line that broke says nothing about the order.
+        throw error instanceof HiggsfieldFailure && error.message === 'cli-install-required' ? error : new HiggsfieldFailure('still-making');
+      });
       if (result.code !== 0) throw new HiggsfieldFailure('job-failed');
-      const { status, result_url: url } = jsonRecord(result.stdout);
-      if (status !== undefined && status !== 'completed') throw new HiggsfieldFailure('job-failed');
-      if (typeof url !== 'string') throw new HiggsfieldFailure('invalid-response');
-      return operation === 'image'
-        ? { status: 'completed', images: [{ url }] }
-        : { status: 'completed', video: { url } };
+      const said = jobs(result.stdout)[0];
+      const id = typeof said === 'string' ? said : (said as { id?: unknown } | undefined)?.id;
+      if (said && typeof said === 'object' && 'result_url' in said && said.result_url) return this.#told(operation, said);
+      // Something was ordered, but its number was not understood: it is looked for, not ordered again.
+      if (typeof id !== 'string' || !id) throw new HiggsfieldFailure('still-making');
+      return { status: 'queued', request_id: id };
     } finally {
       if (dir) await rm(dir, { recursive: true, force: true });
     }
+  }
+
+  /** Waits for one ordered job. A wait that ends early says nothing about the job, so the job itself is asked. */
+  async result(operation: 'image' | 'video' | 'glb', id: string): Promise<unknown> {
+    const { cli } = this.policy;
+    const waited = await this.#run([...cli.result, id, ...cli.resultForm], AbortSignal.timeout(limit(cli.generationTimeoutMs))).catch(() => undefined);
+    const job = waited?.code === 0 ? jobs(waited.stdout)[0] : jobs((await this.#run([...cli.look, id, ...cli.lookForm],
+      AbortSignal.timeout(limit(this.policy.requestTimeoutMs))).catch(() => undefined))?.stdout ?? '')[0];
+    return this.#told(operation, job);
+  }
+
+  /** An order whose answer never came: the newest job with the same words, made since it was asked; null = the list cannot be read. */
+  async find(prompt: string, asked: string): Promise<string | undefined | null> {
+    const { cli, orders } = this.policy;
+    const result = await this.#run([...cli.recent, ...cli.lookForm], AbortSignal.timeout(limit(this.policy.requestTimeoutMs))).catch(() => undefined);
+    if (result?.code !== 0) return null;
+    const since = Date.parse(asked) - orders.clock_slack_s * 1000;
+    const found = (jobs(result.stdout) as { id?: unknown; created_at?: unknown; params?: { prompt?: unknown } }[])
+      .find(job => job?.params?.prompt === prompt && Date.parse(String(job.created_at)) >= since);
+    return typeof found?.id === 'string' ? found.id : undefined;
+  }
+
+  #told(operation: 'image' | 'video' | 'glb', job: unknown): unknown {
+    const { status, result_url: url } = (job ?? {}) as { status?: unknown; result_url?: unknown };
+    if (this.policy.cli.failed.includes(String(status))) throw new HiggsfieldFailure('job-failed');
+    if ((status !== undefined && status !== 'completed') || typeof url !== 'string' || !url) throw new HiggsfieldFailure('still-making');
+    return operation === 'image' ? { status: 'completed', images: [{ url }] } : { status: 'completed', video: { url } };
   }
 }

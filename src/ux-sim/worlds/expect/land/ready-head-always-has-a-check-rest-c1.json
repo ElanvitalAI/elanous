@@ -4,7 +4,7 @@
     "land/READY-HEAD-ALWAYS-HAS-A-CHECK-REST-C1": {
       "expect": "green",
       "greenSince": "2026-12-26",
-      "reason": "The real land tick asks once for a moved head on the first look and keeps the existing no-receipt supply."
+      "reason": "The real land tick requests moved heads beyond the submission cap, retains capped no-receipt supply, and does not repeat a completed check."
     }
   }
 }

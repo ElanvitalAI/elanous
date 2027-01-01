@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-2DDBA4B755DBBB4396D6-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-2DDBA4B755DBBB4396D6-REST-REMAINING",
+      "reason": "Pregate main pins and condition evidence are checked through their product entry points."
+    }
+  }
+}

@@ -48,6 +48,11 @@ describe('resolveCliBin', () => {
     expect(found).toBe(fake);
   });
 
+  test('gh respects PATH before installed fallback locations', () => {
+    const deps = { pathEnv: '/custom/bin:/usr/bin', home: '/home/test', exists: (path: string) => path === '/custom/bin/gh' || path === '/usr/bin/gh' };
+    expect(resolveCliBin('gh', deps)).toBe('/custom/bin/gh');
+  });
+
   test('cron PATH에 없어도 알려진 Homebrew gh 경로를 찾는다', () => {
     expect(resolveCliBin('gh', { pathEnv: '/usr/bin:/bin', home: '/home/test', exists: path => path === '/opt/homebrew/bin/gh' })).toBe('/opt/homebrew/bin/gh');
   });

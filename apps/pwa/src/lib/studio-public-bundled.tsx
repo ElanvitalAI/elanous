@@ -1,14 +1,29 @@
 // The declaration lives in src: the command line reads it on machines that have no web packages, so nothing of React may stand beside it.
 import { parseStudio, validatePublicStudios, type StudioDeclaration } from '../../../../src/plugins/core/studio';
 import React from 'react';
-import atelier from '../../../../plugins/atelier-studio/plugin.json';
-import developer from '../../../../plugins/developer/plugin.json';
 
 export { parseStudio, validatePublicStudios, type StudioDeclaration };
 
-/** Browser-safe declarations; the catalog test checks these against every bundled manifest. */
+declare const __webpack_require__: unknown;
+declare const require: NodeRequire & { context(path: string, recursive: boolean, pattern: RegExp): { keys(): string[]; (key: string): { studio?: unknown } } };
+
+/** Webpack discovers declarations at build time; Bun reads the same manifests in direct tests. */
 export function bundledPublicStudios() {
-  return validatePublicStudios([atelier, developer].map(manifest => ({ studio: parseStudio(manifest.studio) })));
+  let manifests: Array<{ studio?: unknown }>;
+  if (typeof __webpack_require__ !== 'undefined') {
+    const context = require.context('../../../../plugins', true, /^\.\/[^/]+\/plugin\.json$/);
+    manifests = context.keys().sort().map(key => context(key));
+  } else {
+    const folder = `${import.meta.dir}/../../../../plugins`;
+    manifests = Array.from(new Bun.Glob('*/plugin.json').scanSync({ cwd: folder })).sort()
+      .map(path => import.meta.require(`${folder}/${path}`) as { studio?: unknown });
+  }
+  const studios = manifests.flatMap(manifest => {
+    if (manifest.studio === undefined) return [];
+    const studio = parseStudio(manifest.studio);
+    return studio.web ? [{ studio }] : [];
+  });
+  return validatePublicStudios(studios);
 }
 
 

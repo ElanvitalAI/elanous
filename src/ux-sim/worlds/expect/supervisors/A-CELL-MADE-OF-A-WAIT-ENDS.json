@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-CELL-MADE-OF-A-WAIT-ENDS": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "A repair cell whose failure record only says that something waits ends as done and never green, with its reason and the way back; a cell with a real failure, with work or without its record stays open."
+    }
+  }
+}

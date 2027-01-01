@@ -11,6 +11,7 @@ import { join, resolve } from 'node:path';
 import { runGraph } from '../../../graph-runner/runner.js';
 import { chairDecision, evalSignal, foldTable, type CouncilPolicy, type CouncilState, type Readings } from '../../../kit/pipeline-council/index.js';
 import { councilHome, loadCouncil, runCouncilNode, type Io } from '../../../kit/pipeline-council/node.js';
+import { resolveLiveOwnerBody } from '../../../kit/elan-ledger/owner-liveness.js';
 import { simWorldFailure, type SimWorldScenario, type SimWorldScenarioContext, type SimWorldScenarioOutcome } from '../types.js';
 
 const GRAPH = resolve(import.meta.dir, '../../../../graphs/triggers/pipeline-council.yaml');
@@ -70,6 +71,40 @@ async function meetings(root: string, policy: CouncilPolicy, owners: Record<stri
   return { rows, state, cards };
 }
 
+// Use the live-source entry path so the product invokes the owner-body resolver; only external I/O is faked.
+async function liveMeetings(root: string, policy: CouncilPolicy, owners: Record<string, string>, changedFront: boolean, noBody: boolean) {
+  const cards: string[] = [];
+  mkdirSync(root, { recursive: true });
+  for (let h = 0; h < 2; h++) {
+    const clock = T0 + h * HOUR;
+    const r = readings(clock, 4);
+    if (changedFront && h === 1) {
+      const doctor = r.doctor.value as { metrics: Record<string, number> };
+      doctor.metrics.gate_checks_front = 1;
+    }
+    const io: Io = {
+      readSources: async () => r,
+      post: (_root, key, to, body, intent) => { if (intent === 'decision') cards.push(`${to}|${key}|${body}`); },
+      capacity: () => [], now: () => clock,
+      ...(noBody ? { actingBody: (_root: string, _now: Date, seats: readonly string[]) => (owner: string) => {
+        const { resolved } = resolveLiveOwnerBody(owner, { live: () => false, deputy: () => null, up: () => null }, { exclude: seats });
+        return { body: resolved.resolved_body, proxy: resolved.proxy === true, why: resolved.why };
+      } } : {}),
+    };
+    const res = await runGraph(GRAPH, {
+      input: { vars: { stateRoot: root } },
+      deps: { root, runBash: async (_cmd, opts) => {
+        const ctxNode = JSON.parse(readFileSync(opts.env!.ELANOUS_GRAPH_CONTEXT!, 'utf8'));
+        return { exitCode: 0, stdout: JSON.stringify(await runCouncilNode(ctxNode, io, { policy, owners })), stderr: '' };
+      } }, pinChildUniverse: true, quiet: true,
+    });
+    if (res.status !== 'done') throw new Error(`graph ended with ${res.status}`);
+  }
+  const rows = readFileSync(join(councilHome(root), 'minutes.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as Minute);
+  const state = JSON.parse(readFileSync(join(councilHome(root), 'state.json'), 'utf8')) as CouncilState;
+  return { rows, state, cards };
+}
+
 function fail(reason: string, diff: unknown): SimWorldScenarioOutcome {
   return simWorldFailure(typeof diff === 'string' ? diff : JSON.stringify(diff), reason);
 }
@@ -114,6 +149,21 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
     return fail('a red with no owner is one cannot-decide line, not a fake owner', { kind: blocked.decision_kind, decision: blocked.decision, prescribed: blocked.prescribed });
   if (none.cards.length !== 1 || none.cards[0] !== `OP|council:undecided:claim:assign_starvation:2026-12-19T07|[COS pipeline council · cannot decide] ${BLOCKED_LINE}`)
     return fail('a cannot-decide line raises one OP card', none.cards);
+  const changed = await liveMeetings(join(ctx.universeRoot, 'changed-front'), policy, owners, true, false);
+  const [before, after] = changed.rows as [Minute, Minute];
+  const outstanding = changed.state.rx.find(r => r.id === before.prescribed);
+  if (before.red !== 'claim:assign_starvation' || !before.prescribed || after.red !== 'pregate:gate_checks_front' || outstanding?.status !== 'open')
+    return fail('changed front must leave the first claim Rx open', { before, after, outstanding });
+  if (after.prior !== `prior: open ${before.prescribed}` || !after.line.startsWith(`prior: open ${before.prescribed} |`))
+    return fail('changed front: previous Rx must be open on the first line', { expected: `prior: open ${before.prescribed}`, observed: after.prior, line: after.line });
+  const noBody = await liveMeetings(join(ctx.universeRoot, 'no-body'), policy, owners, false, true);
+  const bodyBlocked = noBody.rows[1]!;
+  const noBodyLine = bodyBlocked.decision;
+  if (bodyBlocked.decision_kind !== 'blocked' || !/^cannot decide: no acting body for DSP \(.+\) \(claim:assign_starvation x2\) — card OP$/.test(noBodyLine))
+    return fail('no acting body: expected blocked decision with reason for DSP', { expected: 'blocked: no acting body for DSP, with OP card', observed: { kind: bodyBlocked.decision_kind, decision: bodyBlocked.decision } });
+  const decisionCards = noBody.cards.filter(card => card.includes('|council:undecided:'));
+  if (decisionCards.length !== 1 || decisionCards[0] !== `OP|council:undecided:claim:assign_starvation:2026-12-19T07|[COS pipeline council · cannot decide] ${noBodyLine}`)
+    return fail('no acting body: expected one cannot-decide OP card', decisionCards);
   // a different red between the two is not "the same red twice" — the streak resets
   const claim = foldTable(policy, policy.signals.map(s => evalSignal(s, readings(T0, 4), T0)), owners);
   const reset = chairDecision(policy, claim, [{ red: 'claim:assign_starvation' }, { red: 'land:empty_train' }], T0 + 2 * HOUR);

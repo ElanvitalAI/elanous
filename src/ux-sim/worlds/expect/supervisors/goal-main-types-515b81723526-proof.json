@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-515B81723526-PROOF": {
+      "expect": "green",
+      "reason": "The recorded source typechecks and the real rule store preserves and validates late settings.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

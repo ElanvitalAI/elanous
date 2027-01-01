@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/REPAIR-HEARS-THE-NEWEST-RED": {
+      "expect": "green",
+      "reason": "A repair goal written for an old head is sent with the red receipt of the present head and says that the pull request moved; without a result of the present head it says so and hands over no old red; a first repair still hears its own red.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

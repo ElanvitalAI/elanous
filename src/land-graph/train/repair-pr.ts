@@ -28,9 +28,9 @@ const OPEN_REPAIRS = ['api', '--paginate', 'repos/{owner}/{repo}/pulls?base=main
   '.[] | select(.head.repo.id == .base.repo.id and (.head.ref | startswith("fleet/main-red-"))) | {number,branch:.head.ref,head:.head.sha,draft,body:(.body // "")} | @json'] as const;
 const repairRows = (raw: string): Repair[] => raw ? raw.split('\n').map(line => JSON.parse(line)) : [];
 
-export function repairIo(cwd: string, title?: string, run = gitAt(cwd)) {
+export function repairIo(cwd: string, title?: string, run = gitAt(cwd), ghRun = runGhCliWithResult) {
   const gh = (...args: string[]) => {
-    const r = runGhCliWithResult(args, { cwd });
+    const r = ghRun(args, { cwd });
     if (!r.ok) throw Error(r.stderr.toString() || 'Repair PR request failed');
     return r.stdout.toString().trim();
   };

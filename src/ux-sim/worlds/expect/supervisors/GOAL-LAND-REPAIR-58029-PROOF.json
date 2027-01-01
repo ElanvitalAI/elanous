@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58029-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "PR #58029: what a check left out waits for the nightly run of main, its pieces go out in a pull envelope, and the finished night answers the row, on both engines."
+    }
+  }
+}

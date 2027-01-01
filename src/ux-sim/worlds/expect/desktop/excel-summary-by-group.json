@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/EXCEL-SUMMARY-BY-GROUP": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Sales totals and formulas are checked through the Windows action door."
+    }
+  }
+}

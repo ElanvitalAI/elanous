@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/CHAT-ADDS-AN-MCP-SERVER": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "A tool server added on the page is called by the next message of the same daemon after the person allowed it; its key is only in the vault, and off, gone and removed are said and hold."
+    }
+  }
+}

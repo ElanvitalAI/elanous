@@ -1,0 +1,15 @@
+id: word.fill
+name: word.fill
+title: Fill a Word template
+description: Fill a Word template without Office.
+kind: change
+input:
+  type: object
+  required: [template, file, values]
+  properties:
+    template: { type: string }
+    file: { type: string }
+    values: { type: object }
+    rows: { type: array, items: { type: object } }
+run:
+  ts: src/win-actions/word-fill.ts

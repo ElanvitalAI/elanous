@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINMAC-COPY-PASTE-ACROSS-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Verifies text and picture digest preservation, Mac clipboard preservation, guest cleanup, oversized transfer, and no-selection copy through the clipboard REST path."
+    }
+  }
+}

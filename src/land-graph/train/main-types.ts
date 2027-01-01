@@ -21,7 +21,8 @@ export interface MainTypesIo {
   clock(): Date;
 }
 export interface MainTypesLand { readonly sha: string; readonly pr: number | null; readonly files: readonly string[] }
-export interface MainTypesRun { readonly errors: readonly string[]; readonly host?: string; readonly by?: string }
+export interface MainTypesRun { readonly errors: readonly string[]; readonly host?: string; readonly by?: string;
+  /** The checker's own exit, and how many files of the repository it read (absent = it printed no list). */ readonly rc?: number; readonly files?: number }
 interface Open { readonly id: string; readonly pr: number | null; readonly errors: readonly string[] }
 interface Bundle {
   readonly id: string; readonly goalId: string; readonly files: readonly string[];
@@ -273,7 +274,7 @@ export async function checkMainTypes(root: string, head: string, io: MainTypesIo
       return hit ? [hit.pr] : [];
     }))];
     writeJsonAtomic(mainTypesPath(root), { commit: head, at, errors: [...errors].sort(), open: keptOpen, bundles: nextBundles, unbundled, fileTries } satisfies Row);
-    say({ verdict: fresh.length ? 'new-errors' : 'same', errors: errors.size, fresh: fresh.length, prs: freshPrs, callers: [...callers.keys()], bundles: nextBundles.length, open: keptOpen.length + nextBundles.length, ...(run.host ? { host: run.host } : {}), ...(run.by ? { by: run.by } : {}) });
+    say({ verdict: fresh.length ? 'new-errors' : 'same', errors: errors.size, fresh: fresh.length, prs: freshPrs, callers: [...callers.keys()], bundles: nextBundles.length, open: keptOpen.length + nextBundles.length, ...(run.host ? { host: run.host } : {}), ...(run.by ? { by: run.by } : {}), ...(run.rc !== undefined ? { rc: run.rc } : {}), ...(run.files ? { files: run.files } : {}) });
     return fresh.length ? 'new-errors' : 'same';
   } finally { running.delete(root); releaseLock(); }
 }
@@ -288,7 +289,9 @@ export const MAIN_TYPES_SCRIPT = [
   // BUN_CHECK: `bun check` of the pinned Bun answers in 10 s and 3 GB. No file, another file or no verdict = the earlier checker.
   `rc=70 by=tsgo; b=${keptBunShellDir('$BUN_CHECK')}/bun; [`
     + ' -n "$BUN_CHECK" ] && [ -x "$b" ] && case " $BUN_SUMS " in *" $(sha256sum "$b" | cut -c1-64) "*) nice -n 19 timeout 300 "$b" check --all --noEmit --pretty false -p tsconfig.json >t.log 2>&1; rc=$?;; esac',
-  'if [ "$rc" = 0 ] || { [ "$rc" -le 2 ] && grep -q "error TS" t.log; }; then by=bun-$BUN_CHECK; else nice -n 19 timeout 900 ./node_modules/.bin/tsgo --noEmit -p tsconfig.json >t.log 2>&1; rc=$?; fi; echo "MAIN_TYPES_BY $by"',
+  'if [ "$rc" = 0 ] || { [ "$rc" -le 2 ] && grep -q "error TS" t.log; }; then by=bun-$BUN_CHECK; else nice -n 19 timeout 900 ./node_modules/.bin/tsgo --noEmit --listFiles -p tsconfig.json >t.log 2>&1; rc=$?; fi; echo "MAIN_TYPES_BY $by"',
+  // GONE-TYPE-ERRORS-ARE-READ-FROM-THE-MAIN-CHECK: «no error» of a checker that read nothing looks the same as a clean main, so the list is counted.
+  'echo "MAIN_TYPES_FILES $(grep -v "error TS" t.log | grep -v /node_modules/ | grep -cE "^/.*\\.tsx?$")"',
   `sed -nE '/error TS/s/\\([0-9]+,[0-9]+\\)//p' t.log | LC_ALL=C sort -u >e.log; sed 's/^/MAIN_TYPES_ERROR /' e.log; echo "MAIN_TYPES rc=$rc errors=$(wc -l <e.log | tr -d ' ')"`,
 ].join('\n');
 
@@ -300,5 +303,6 @@ export function mainTypesVerdict(out: string): MainTypesRun | 'next' | undefined
   // 0 = clean · 1 and 2 = the checker found errors. Any other exit is the checker's own end (killed, out of memory).
   if (!end || Number(end[2]) !== errors.length || Number(end[1]) > 2 || (end[1] !== '0') !== errors.length > 0) return undefined;
   const by = /^MAIN_TYPES_BY (\S+)$/mu.exec(out)?.[1];
-  return { errors, ...(by ? { by } : {}) };
+  const files = Number(/^MAIN_TYPES_FILES (\d+)$/mu.exec(out)?.[1] ?? 0);
+  return { errors, ...(by ? { by } : {}), rc: Number(end[1]), ...(files ? { files } : {}) };
 }

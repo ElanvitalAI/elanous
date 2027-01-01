@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ASKED-GRANDMOTHER-IS-SEVENTY-C1": {
+      "expect": "red",
+      "reason": "Sequential handoffs are exercised with a fake brain; actual trip quality and subscription comparison remain unmeasured.",
+      "redReason": "real itinerary and subscription comparison not measured"
+    }
+  }
+}

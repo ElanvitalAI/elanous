@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-63315-PROOF": {
+      "expect": "green",
+      "reason": "The person sees the price before pasting a checked key, and the desktop scene exercises existing price and access boundaries.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

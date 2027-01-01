@@ -1,5 +1,7 @@
 # One job's concurrency and admission bounds; clamp values on read.
 keepFreeMb: 8192
+# Select the resource-facts shared Mac location, or supply an absolute path.
+clonePlacesPath: mac-shared
 maxGuests: 4
 throttleLimit: 2
 maxTargets: 64
@@ -12,3 +14,8 @@ limits:
   maxSteps: 128
   perPcTimeoutMs: 300000
   stopPollMs: 1000
+pace:
+  macLowMemoryMb: 1024
+  pcHighCpuPct: 90
+  diskLowPct: 10
+  maxSamplesPerKind: 50

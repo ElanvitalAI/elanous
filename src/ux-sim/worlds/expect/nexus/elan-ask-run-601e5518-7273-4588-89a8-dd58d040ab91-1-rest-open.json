@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/ELAN-ASK-RUN-601E5518-7273-4588-89A8-DD58D040AB91-1-REST-OPEN": {
+      "expect": "red",
+      "reason": "Mission turn events, Live Activity topics and Apple responses are checked; lifecycle restart recovery remains unproved.",
+      "redReason": "lifecycle restart recovery is not proved"
+    }
+  }
+}

@@ -101,6 +101,7 @@ test('pr land emits the next-md warning but still merges with exit code 0', asyn
     runDaemonPortGate: () => true,
     runPublicLeakGate: () => 0,
     runExportLeakCheck: () => ({ measured: true, hits: [] }),
+    runExportImportCheck: () => ({ measured: true, hits: [], unseen: 0 }),
     runTestInterferenceGate: async () => 0,
     runLandGlobalChecks: () => true,
     runAndroidGate: () => true,

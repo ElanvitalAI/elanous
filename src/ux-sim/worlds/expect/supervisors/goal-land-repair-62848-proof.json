@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62848-PROOF": {
+      "expect": "green",
+      "reason": "The real debate path retries broken turns and does not report an undecided round as done.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

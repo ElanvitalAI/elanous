@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { vmProbe, type PrlRun } from '../../../land-graph/win-scenario-prlctl-transport.js';
-import { fakePrl } from '../desktop/win-scenario-prlctl-transport.js';
+import { fakePrl, fakeCarrier } from '../desktop/win-scenario-prlctl-transport.js';
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -20,7 +20,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (body.includes("& (Join-Path") && body.includes("'probe.ps1'")) scripts++;
       return f.run(args, ms);
     };
-    const recovered = await vmProbe(target, dir, run, 1000, { retry });
+    const recovered = await vmProbe(target, dir, run, 1000, { retry, carrier: fakeCarrier });
     assert.equal(recovered.result, 'pass'); assert.equal(readiness, 2); assert.equal(scripts, 1);
     assert.equal(recovered.restore.ok, true);
     const bad = fakePrl(); let attempts = 0;
@@ -30,7 +30,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       }
       return bad.run(args, ms);
     };
-    const failed = await vmProbe(target, dir, ambiguous, 1000, { retry });
+    const failed = await vmProbe(target, dir, ambiguous, 1000, { retry, carrier: fakeCarrier });
     assert.equal(failed.result, 'fail'); assert.equal(attempts, 1);
     assert.ok('error' in failed && failed.error?.includes('execution outcome unknown; not retried'));
     assert.equal(failed.restore.ok, true);
@@ -42,7 +42,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (body.includes("& (Join-Path") && body.includes("'probe.ps1'")) refusedScripts++;
       return exhausted.run(args, ms);
     };
-    const refused = await vmProbe(target, dir, unavailable, 1000, { retry });
+    const refused = await vmProbe(target, dir, unavailable, 1000, { retry, carrier: fakeCarrier });
     assert.equal(refused.result, 'fail'); assert.equal(refusedScripts, 0);
     assert.ok('error' in refused && refused.error?.includes('guest script readiness (prlctl transient, retries exhausted)'));
     assert.equal(refused.restore.ok, true);

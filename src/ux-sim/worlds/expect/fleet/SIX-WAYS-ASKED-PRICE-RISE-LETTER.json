@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ASKED-PRICE-RISE-LETTER": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The price-rise letter is compared with the source table, every changed claim is rejected and revised, and the measured comparison records its verdict."
+    }
+  }
+}

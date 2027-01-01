@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APP-PAGE-GOES-BACK-AND-SAYS-WHAT-RUNS": {
+      "expect": "green",
+      "reason": "A one-page Back button reports a failed version change and retries; project rollback, installation preview and the observed graph remain open.",
+      "greenSince": "2026-12-31 APP-PAGE-GOES-BACK-AND-SAYS-WHAT-RUNS"
+    }
+  }
+}

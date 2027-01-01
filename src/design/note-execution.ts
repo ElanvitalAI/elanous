@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { findDesignLayer } from './layer-style-edit';
+import { placeOf } from './drawing-notes';
 import { applyProposedEdits, proposeEdit, type ProposedEdit } from './propose-edit';
 import type { DesignBoard, DesignLayerNote, DesignMomentNote } from './design-model';
 
@@ -49,9 +49,10 @@ function failed(board: DesignBoard, noteId: string, why: string, now: string, ki
 export async function executeLayerNote(board: DesignBoard, note: DesignLayerNote, ask: (system: string, user: string) => Promise<string>, now: string): Promise<NoteExecutionResult> {
   const frame = board.frames.find(candidate => candidate.id === note.frameId);
   if (!frame) return failed(board, note.id, 'Frame not found', now, 'layer');
-  if (!findDesignLayer(frame.layers, note.layerId)) return failed(board, note.id, 'Layer not found', now, 'layer');
+  const place = placeOf(board.frames, note);
+  if (!place) return failed(board, note.id, 'Layer not found', now, 'layer');
   let proposal;
-  try { proposal = await proposeEdit({ board, frameId: note.frameId, layerId: note.layerId, say: note.text }, ask); }
+  try { proposal = await proposeEdit({ board, frameId: note.frameId, ...(place.layer ? { layerId: note.layerId } : {}), say: note.text }, ask); }
   catch { return failed(board, note.id, 'Could not get a proposal', now, 'layer'); }
   if (!proposal.ok) return failed(board, note.id, proposal.why, now, 'layer');
   const applied = applyProposedEdits(board, note.frameId, proposal.edits, now);

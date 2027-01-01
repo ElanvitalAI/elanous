@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-MAP-QUIET": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Through the map page part over the real route and real files: at rest no line has a name, a chosen card names its own links under the cards, and no name lies on a card at 36, 60 or 100 percent."
+    }
+  }
+}

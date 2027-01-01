@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-6B3D6BB97C7E596E6C50-3693-PROOF": {
+      "expect": "green",
+      "greenSince": "FAIL-STRUCT-6B3D6BB97C7E596E6C50-3693",
+      "reason": "A closed PR's pregate-red incident resolves before its deadline; open and unknown PRs remain unresolved. This is only a partial proof."
+    }
+  }
+}

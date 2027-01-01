@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/SERVICE-LISTENS-INSIDE-FIRST":{"expect":"green","greenSince":"2026-12-26","reason":"The terminal entry starts a real listener; fresh, explicit, environment and repeated explicit configurations are checked over a synthetic network."}}}

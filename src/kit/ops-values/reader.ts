@@ -8,7 +8,7 @@ import { parse, stringify } from 'yaml';
 import { runtimeRoot } from '../../instance/cli-bin.js';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { logDiagnostic } from '../../mss/logging/diagnostic-sink.js';
-import { requiresMoneyApproval, getPath, applyOverlay, cacheChecksum, rowLive, splitKey, type OpsCache, type OpsRegistry, type OpsValueRow } from './index.js';
+import { requiresMoneyApproval, getPath, applyOverlay, cacheChecksum, requireBodyReach, markKept, rowLive, splitKey, type OpsCache, type OpsRegistry, type OpsValueRow } from './index.js';
 import { opsLedgerPath, OpsValueStore } from './store.js';
 import { readOpsRegistry } from './registry.js';
 import { observeOpsValues } from './alarms.js';
@@ -124,7 +124,7 @@ export function resolveOpsValues(stateRoot = elanousStateRoot()): Resolved {
   let store: OpsValueStore | null = null;
   try {
     store = OpsValueStore.open(stateRoot, { readonly: true });
-    if (store) { const rev = store.rev(); if (rev > 0) r = { rows: store.current(), rev, source: 'ledger' }; }
+    if (store) { const rev = store.rev(); if (rev > 0) { const rows = store.current(), { reg } = loadOpsRegistry(); r = { rows: reg ? markKept(reg, rows) : rows, rev, source: 'ledger' }; } }
   } catch (e) {
     r = { ...r, unreadable: true };
     try { logDiagnostic('ops-values', 'ledger-unreadable', { stateRoot, error: String(e).slice(0, 160) }, { level: 'warn' }); } catch { /* */ }
@@ -142,7 +142,7 @@ export function opsValuesSig(stateRoot = elanousStateRoot(), now = Date.now()): 
     return `ops@${r.rev}#${r.rows.map(row => {
       let active: OpsValueRow | null | undefined = row;
       while (active && !rowLive(active, now)) active = active.previous;
-      return active ? `${row.key}:${active.rev}` : '';
+      return active ? `${row.key}:${active.rev}${active.until !== null && Date.parse(active.until) <= now ? '+' : ''}` : ''; // «+» = past its end: a list may have lost members
     }).filter(Boolean).join(',')}`;
   } catch { return 'ops@?'; }
 }
@@ -163,16 +163,27 @@ function recordReader(stateRoot: string, file: string, rev: number, applied: num
   } catch { /* observation only */ }
 }
 
+export const isServerBody = (env?: Readonly<Record<string, string | undefined>>): boolean => {
+  const e = env ?? process.env;
+  if (!env && e.NODE_ENV === 'test') return e.ELANOUS_HARNESS_ENTRANCE === 'fleet-child-harness';
+  return e.ELANOUS_HARNESS_ENTRANCE === 'fleet-child-harness'
+    || Boolean(e.FLEET_BATCH_WORK?.trim())
+    || e.ELANOUS_CAPSULE_PROD_DISPATCH === '1';
+};
+
 /**
  * THE reader hook: the parsed YAML document of `file` (path under graphs/policies, e.g. `burst-actuators.yaml` · `llm/hands.yaml`)
  * with every live ledger value on top. A missing registry or ledger uses the YAML default; an invalid registry fails loudly.
  */
-export function withOpsValues(file: string, doc: unknown, opts: { stateRoot?: string; registryPath?: string; now?: Date | number; requiredKey?: string; readonly?: boolean } = {}): unknown {
+export function withOpsValues(file: string, doc: unknown, opts: { stateRoot?: string; registryPath?: string; now?: Date | number; requiredKey?: string; readonly?: boolean; env?: Readonly<Record<string, string | undefined>>; body?: boolean } = {}): unknown {
   const { reg, error } = loadOpsRegistry(opts.registryPath);
   if (!reg && error && !error.startsWith('ENOENT:')) throw new Error(`ops-values registry: ${error}`);
   // Strict readers must distinguish a missing overlay from an explicit YAML default.
   if (opts.requiredKey && !reg?.keys.some(k => k.pattern === opts.requiredKey)) return undefined;
   if (!reg) return doc;
+  // A body is refused the one headquarters-only value it asks for by name (here, and in opsNumber). A whole file is not: allowed values stand
+  // beside others in it, and no body on a new version could start or read which AI it may use (12-30).
+  if (opts.requiredKey && (opts.body || isServerBody(opts.env))) requireBodyReach(reg, opts.requiredKey);
   const stateRoot = opts.stateRoot ?? elanousStateRoot();
   const registered = reg.keys.some(k => k.file === file);
   // Only an already-resolved ledger can justify observing a file whose last key was removed.
@@ -190,6 +201,17 @@ export function withOpsValues(file: string, doc: unknown, opts: { stateRoot?: st
   return out.doc;
 }
 
+// Private parsed defaults only: overlays are applied anew and setPath never mutates the input.
+// Key by the full contents, not mtime, so replacing a policy cannot leave an old value in use.
+const parsedPolicies = new Map<string, unknown>();
+function parsePolicy(text: string): unknown {
+  if (parsedPolicies.has(text)) return parsedPolicies.get(text);
+  const doc = parse(text);
+  if (parsedPolicies.size >= 16) parsedPolicies.delete(parsedPolicies.keys().next().value!);
+  parsedPolicies.set(text, doc);
+  return doc;
+}
+
 /**
  * CAPACITY-OPS-VALUES: the text form of withOpsValues for readers whose strict parser takes YAML text — the text unchanged when no
  * ledger value of `file` applies (same object back), else the overlaid document re-serialised. Never throws (a broken text is
@@ -197,17 +219,19 @@ export function withOpsValues(file: string, doc: unknown, opts: { stateRoot?: st
  */
 export function withOpsValuesText(file: string, text: string, opts: { stateRoot?: string } = {}): string {
   let doc: unknown;
-  try { doc = parse(text); } catch { return text; }
+  try { doc = parsePolicy(text); } catch { return text; }
   const out = withOpsValues(file, doc, opts);
   return out === doc ? text : stringify(out);
 }
 
 /** Resolve a finite numeric registry reference, including the range on shipped defaults. */
-export function opsNumber(key: string, stateRoot?: string, now?: number): number {
-  const rule = loadOpsRegistry().reg?.keys.find(r => r.pattern === key);
+export function opsNumber(key: string, stateRoot?: string, now?: number, opts?: { registryPath?: string; env?: Readonly<Record<string, string | undefined>>; body?: boolean }): number {
+  const { reg } = loadOpsRegistry(opts?.registryPath);
+  if (reg && (opts?.body || isServerBody(opts?.env))) requireBodyReach(reg, key);
+  const rule = reg?.keys.find(r => r.pattern === key);
   if (!rule || !['int', 'number', 'money'].includes(rule.type)) throw Error(`Unknown numeric ops key: ${key}`);
-  const doc = parse(readFileSync(join(policiesDir(), rule.file), 'utf8'));
-  const value = getPath(withOpsValues(rule.file, doc, { stateRoot, now }), rule.path);
+  const doc = parsePolicy(readFileSync(join(policiesDir(), rule.file), 'utf8'));
+  const value = getPath(withOpsValues(rule.file, doc, { stateRoot, now, registryPath: opts?.registryPath, env: opts?.env, body: opts?.body }), rule.path);
   if (typeof value !== 'number' || !Number.isFinite(value)) throw Error(`Invalid ops value: ${key}`);
   return clampOpsNumber(key, value);
 }

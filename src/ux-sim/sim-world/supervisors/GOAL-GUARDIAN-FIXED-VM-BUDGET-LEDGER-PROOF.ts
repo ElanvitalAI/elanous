@@ -1,7 +1,7 @@
 import { deepStrictEqual, equal } from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { emptyFleet, liveDeps, paceUsd, runSpotNode, type SpotFacts } from '../../../res-graphs/spot-workers.js';
+import { emptyFleet, liveDeps, paceUsd, runSpotNode, type SpotFacts, type SpotFleet } from '../../../res-graphs/spot-workers.js';
 import { readResourceLedger, recordWorldEvents, resourceLedgerPath } from '../../../resource-ledger/resource-ledger.js';
 import { spotWorld } from '../fleet/guardian-spot-workers.js';
 import type { SimWorldScenario } from '../types.js';
@@ -45,6 +45,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       equal(overlap.runRateUsd, 2);
       equal(overlap.monthSpendUsd, 2);
       deepStrictEqual(rows(), [['external', 'adopt', 2]]);
+      // 1 January: the fleet list held fixed server 12220634 too, and the month's pace was 414 USD too high.
+      const list = join(d.root, 'spot-workers', 'fleet.json');
+      const fleet = { ...emptyFleet(), workers: [{ host: 'external', market: 'on-demand', fixed: true, state: 'ready', stage: 'judge', provider: 'aws', type: 'synthetic.large', region: 'r', zone: 'z',
+        offerId: 'fixed', instanceId: 'i-external', publicIp: null, tailnetIp: null, hourlyUsd: 2, roles: [], launchedAt: ts, stateAt: ts }] } as unknown as SpotFleet;
+      writeFileSync(list, JSON.stringify(fleet));
+      const listed = await tick();
+      equal(listed.runRateUsd! + 2, 2);   // the list adds its own 2
+      equal(paceUsd({ ...listed, monthSpendUsd: 2, spotMonthUsd: 0 }, fleet), 2 + 2 * listed.hoursLeft!);
+      equal(listed.fixedHourlyUsd, 2);
+      writeFileSync(list, JSON.stringify(emptyFleet()));
       declare('unpriced', 'billing:ondemand', 'synthetic.new');
       const breach = await tick();
       // 12-23: this PR first answered null here, and one server without a price would have stopped all buying until the month ended.

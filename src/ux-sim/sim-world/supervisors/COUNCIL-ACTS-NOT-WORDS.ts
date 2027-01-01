@@ -11,6 +11,8 @@ import { shareKey } from '../../../kit/fleet-conductor/stage-share.js';
 import { barred, readActs, type Act } from '../../../kit/pipeline-council/acts.js';
 import { loadElanLedgerPolicy, rxPath } from '../../../kit/elan-ledger/index.js';
 import { resolveOpsValues } from '../../../kit/ops-values/reader.js';
+import { COUNCIL_ACTS_KEY, councilExecutes } from '../../../kit/council-acts/index.js';
+import { setOpsValue } from '../../../kit/ops-values/door.js';
 import type { SimWorldScenario } from '../types.js';
 
 const MIN = 60_000, HOUR = 60 * MIN;
@@ -34,22 +36,31 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'COUNCIL-ACTS-NOT-WORDS',
   title: 'A stuck stage gets the lever, then the ops value that was not set back before, then a repair cell that carries what was tried; nothing that failed is done twice, and OP hears of it at the third meeting',
   async run({ universeRoot: root, recorder }) {
-    const env = { dir: process.env.ELANOUS_STATE_DIR, source: process.env.ELANOUS_STATE_DIR_SOURCE, home: process.env.HOME };
+    const env = { dir: process.env.ELANOUS_STATE_DIR, source: process.env.ELANOUS_STATE_DIR_SOURCE, home: process.env.HOME, bun: process.env.BUN_OPTIONS };
     process.env.ELANOUS_STATE_DIR = root; process.env.ELANOUS_STATE_DIR_SOURCE = 'explicit';
-    process.env.HOME = join(root, 'home'); // the release ledger is machine-wide (~/.elanous): the runs get a machine of their own
+    process.env.HOME = join(root, 'home');
+    // The checklist is one per machine unless a run is given its own folder (--config-dir). A graph's commands take no flag, so each of them
+    // starts with this file, which chooses the same folder: the repair cells land in this world's own checklist.
+    const ownFolder = join(root, 'own-folder.ts');
+    writeFileSync(ownFolder, `import { setElanousConfigDir } from ${JSON.stringify(resolve(import.meta.dir, '../../../elanous-config-dir.ts'))};\nsetElanousConfigDir(${JSON.stringify(root)});\n`);
+    process.env.BUN_OPTIONS = `--preload=${ownFolder}`;
     const before = getElanousConfigDirOverride(), origin = getElanousConfigDirOverrideSource();
     setElanousConfigDir(root);
     try {
       const home = join(root, 'cos/council'), readings = join(root, 'readings.json');
       for (const d of ['stage-capacity', 'elan/rx-levers', 'flow-council', 'cos/council', 'home/.elanous']) mkdirSync(join(root, d), { recursive: true });
       writeFileSync(readings, '{}');
+      // At the headquarters the councils only decide until the CEO says yes (council-acts.yaml, COUNCIL-DECIDES-BUT-DOES-NOT-ACT proves that).
+      // This is what they do once they may, so the value is on in this world alone.
+      const on = await setOpsValue({ key: COUNCIL_ACTS_KEY, value: true, by: 'DIRECTOR', why: 'CEO «yes», in this simulated world' }, { stateRoot: root });
+      if (!on.ok || !councilExecutes(root)) return { ok: false, reason: 'The councils of this world may not act', diff: JSON.stringify(on) };
       const run = async (graph: string) => {
-        const r = await runGraph(resolve(import.meta.dir, `../../../../graphs/triggers/${graph}.yaml`), { input: { vars: { stateRoot: root, readingsFile: readings } }, deps: { root }, pinChildUniverse: true, quiet: true } as never) as { status: string };
-        if (r.status !== 'done') throw new Error(`${graph} ended ${r.status}: ${JSON.stringify(r).slice(0, 1500)}`);
+        const r = await runGraph(resolve(import.meta.dir, `../../../../graphs/triggers/${graph}.yaml`), { input: { vars: { stateRoot: root, readingsFile: readings } }, deps: { root }, pinChildUniverse: true, quiet: true } as never) as { status: string; nodes?: { ok?: boolean }[] };
+        if (r.status !== 'done') throw new Error(`${graph} ended ${r.status}: ${JSON.stringify((r.nodes ?? []).filter(n => !n.ok)).slice(0, 1500)}`);
       };
       const put = (reviewQueue: number) => writeFileSync(join(root, 'stage-capacity/latest.json'), JSON.stringify(stages(reviewQueue)));
       const live = () => resolveOpsValues(root).rows.filter(r => r.by === 'TC' && r.key !== shareKey).map(r => `${r.key}=${r.value}`);
-      const board = join(root, 'home/.elanous/release/features.sqlite');
+      const board = join(root, 'release/features.sqlite');
       const cells = () => { if (!existsSync(board)) return []; const db = new Database(board, { readonly: true });
         try { return db.query("SELECT feature_id AS id, body FROM assignments WHERE feature_id LIKE 'COUNCIL-UNBLOCK-%' ORDER BY feature_id").all() as { id: string; body: string }[]; } finally { db.close(); } };
       const toOp = () => { const p = join(root, 'msg/messages.db'); if (!existsSync(p)) return 0; const db = new Database(p, { readonly: true });
@@ -62,7 +73,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       undone('review', 'pregate-host-spread.yaml#spread.local_headroom_max', 0.75, 0.8);
       for (let i = 0; i < 5; i++) {
         put(32);
-        if (i === 4) undone('pregate', 'stage-slots.yaml#stages.test.remote_lane.slots_per_host', 5, 6); // tried while the second repair cell is open
+        if (i === 4) undone('pregate', 'stage-slots.yaml#stages.test.remote_lane.unmeasured_slots_per_host', 5, 6); // tried while the second repair cell is open
         const known = readActs(home).length;
         await run('pipeline-council');
         acts.push(readActs(home).slice(known).map(a => a.act)); applied.push(live().length); op.push(toOp());
@@ -88,7 +99,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         says: acts.every(m => m.find(a => a.stage === 'pregate')?.what.includes('0.75 → 0.8 (review) was set back')), late: cells().map(c => c.body.includes('5 → 6 (pregate) was set back')) };
       recorder.event('council.acts', seen);
       const cell = 'cell COUNCIL-UNBLOCK-PREGATE';
-      const want = { pregate: ['door gate-room-request', 'value stage-slots.yaml#stages.test.remote_lane.slots_per_host', cell, cell, cell],
+      const want = { pregate: ['door gate-room-request', 'value stage-slots.yaml#stages.test.remote_lane.unmeasured_slots_per_host', cell, cell, cell],
         review: Array(5).fill('door reviewer-swap'), cells: 2, onBoard: 2, op: [0, 0, 1, 1, 1], applied: [0, 1, 0, 0, 0], checks: ['revert'], left: [], says: true, late: [false, true] };
       if (JSON.stringify(seen) !== JSON.stringify(want)) return { ok: false, reason: 'The council repeated itself', diff: JSON.stringify({ seen, want }) };
 
@@ -99,7 +110,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return bars([past(3, 'no-effect'), past(1, 'better')]) && !bars([past(1, 'no-effect'), past(3, 'better')]) ? { ok: true } : { ok: false, reason: 'The bar is not read in time order', diff: 'an old success cleared a newer failure' };
     } finally {
       if (before) setElanousConfigDir(before, origin); else resetElanousConfigDir();
-      for (const [k, v] of [['ELANOUS_STATE_DIR', env.dir], ['ELANOUS_STATE_DIR_SOURCE', env.source], ['HOME', env.home]] as const) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+      for (const [k, v] of [['ELANOUS_STATE_DIR', env.dir], ['ELANOUS_STATE_DIR_SOURCE', env.source], ['HOME', env.home], ['BUN_OPTIONS', env.bun]] as const) if (v === undefined) delete process.env[k]; else process.env[k] = v;
     }
   },
 }];

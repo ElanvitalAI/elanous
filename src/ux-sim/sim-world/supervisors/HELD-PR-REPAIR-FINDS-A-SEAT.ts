@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { rmSync } from 'node:fs';
 import { fleetPrStep } from '../../../kit/fleet-conductor/foreign-pr.js';
 import { fleetPrHeld } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { getTestStateRoot, setTestStateRoot } from '../../../nexus/paths.js';
@@ -19,6 +20,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     try {
       const held = async (name: string, hold: string | null, prs: Parameters<typeof world>[1] = own) => {
         const w = await world(join(root, name), prs), file = join(w.state, 'land-graph/holds.json');
+        // Each simulated repository is a separate universe: do not let one world's open failure case hold the next world's repair.
+        const localState = join(root, name, 'test-state');
+        rmSync(localState, { recursive: true, force: true });
+        setTestStateRoot(localState);
+        rmSync(join(w.state, 'failure-inbox.jsonl'), { force: true });
         mkdirSync(join(w.state, 'land-graph'), { recursive: true });
         if (hold !== null) writeFileSync(file, hold);
         return { ...w, file };
@@ -43,13 +49,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const theirs = b.tip(branch);
       await b.harvest();
       assert.deepEqual([b.tip(branch) === theirs, b.row().status], [true, 'verified'], b.log().slice(-1500));
-      const [again] = b.placed();
+      // The first failure stays in the inbox; placement must recover without deleting it.
+      const inbox = join(b.state, 'failure-inbox.jsonl');
+      const failure = readFileSync(inbox, 'utf8');
+      assert.notEqual(failure, '');
+      let again = b.placed()[0];
+      for (let tries = 0; !again && tries < 6; tries++) { again = b.placed()[0]; }
       await b.body(again, 'echo repaired >> src/part.py'); await b.harvest();
       assert.deepEqual([again?.kind, b.show(branch, 'src/shared.py'), b.show(branch, 'src/part.py')], ['subagent', 'somebody else\n', 'change of 42\nrepaired\n'], b.log().slice(-1500));
+      assert.ok(readFileSync(inbox, 'utf8').includes(failure), 'the first failure record remains');
 
       // E2 a sign-in file, a hold that names guarded work, one whose work goes on elsewhere, and a hold file nobody can read: no light body.
       const stays: Record<string, [string, Parameters<typeof world>[1]?]> = {
         file: [read, { 42: { branch, file: 'src/auth/session.py' } }], money: [by('money: the owner reads it')], secret: [by('secret work: read before it lands')],
+        secretFile: [by('OP reads this before landing'), { 42: { branch, file: 'src/secret/config.py' } }],
         deletion: [by('deletion code: DIRECTOR reads it')], customer: [by('고객 앱 코드')], next: [by('The next round replaces it')], unread: ['{"42": '],
       };
       for (const [name, [hold, prs]] of Object.entries(stays)) {

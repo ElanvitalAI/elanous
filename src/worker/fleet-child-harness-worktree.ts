@@ -201,9 +201,15 @@ export function ensureCapsuleCommit(repo: string, sha: string, git: CapsuleGit):
 }
 /** The common object store is the host's warm mirror, including for linked fleet checkouts.
  * No remote-tracking ref or FETCH_HEAD is written. Lock covers history and worktree registration. */
+/** The longest one `git merge` of main into a body's folder may take, before the body starts. Past it the merge is taken back and
+ *  the folder stays as it was. One number for every place that merges main in before a start (the resumed body here; the repair's
+ *  start script uses the same). 12-31: a merge on a server with an incomplete store ran 57 minutes. */
+export const CAPSULE_MERGE_LIMIT_MS = 5 * 60_000; // not-policy: DIRECTOR 12-31, five minutes
+
 export function withCapsuleBase<T>(repo: string, head: string, repair: string | null, git: CapsuleGit, ready: () => T): T {
   const p = capsuleBaseSyncPolicy();
   let release: (() => void) | null = null;
+  let baseReady = false;
   try {
     const common = git(repo, ['rev-parse', '--git-common-dir'], p.timeoutMs).trim();
     if (!common) throw Error('missing common git directory');
@@ -234,8 +240,10 @@ export function withCapsuleBase<T>(repo: string, head: string, repair: string | 
       }
     }
     debug.log('fleet.worktree', 'base-ready', { head, repair });
+    baseReady = true;
     return ready();
   } catch (error) {
+    if (baseReady) throw error;
     // Do not include raw transport stderr: it can contain credentials.
     debug.log('fleet.worktree', 'base-sync-failed', { head, repair });
     const named = (error as { named?: string }).named;

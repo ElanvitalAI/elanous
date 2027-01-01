@@ -120,7 +120,7 @@ test('guardian world events drive all four live doors, queue and lease recovery'
   }
 });
 
-test.each(['M1 lane', 'M2 express', 'M3 skipped'])('dispatchOnce preserves %s', scenario => {
+test.each(['M1 lane', 'M2 express', 'M3 skipped', 'M4 refused as busy'])('dispatchOnce preserves %s', scenario => {
   const root = mkdtempSync('/tmp/desk-placement-');
   const ledger = join(root, 'world.jsonl');
   const saved = process.env.RESOURCE_FACTS_LEDGER;
@@ -141,6 +141,8 @@ test.each(['M1 lane', 'M2 express', 'M3 skipped'])('dispatchOnce preserves %s', 
     const kinds = { ...policy, kinds: new Map(policy.kinds).set(kind, scenario === 'M1 lane' ? { ...spec, lane: 'review' } : spec) };
     const { job } = submit(store, kinds, { kind, by: 'OP', params: { pr: '42', head: 'a'.repeat(40),
       changed_files: scenario === 'M2 express' ? 'docs/example.md' : '', avoid_hosts: scenario === 'M3 skipped' ? 'idle' : '' } }, now);
+    // A server that just refused this job as busy rests for it while another one of the lane, a full one too, could take it.
+    if (scenario === 'M4 refused as busy') store.write({ ...job, busyAt: { idle: at } });
     const report = dispatchOnce(store, kinds, { nowMs: now, runnerHost: 'caller', alive: () => true, kill() {},
       place: gatePlacement(now, store), launch: () => 1, hostEligible: host => host !== 'hot',
       room: () => hosts.map(host => ({ host, free: host === 'warm' ? 0 : 1 })) });
@@ -154,6 +156,10 @@ test.each(['M1 lane', 'M2 express', 'M3 skipped'])('dispatchOnce preserves %s', 
       expect(report.launched).toEqual([]);
       expect(events.find(e => e.ev === 'placement')).toMatchObject({ key: job.key, chosen: null,
         skipped: { hot: 'job ineligible', idle: 'avoided', warm: 'room-0' } });
+    }
+    if (scenario === 'M4 refused as busy') {
+      expect(report.launched).toEqual([]);
+      expect(events.find(e => e.ev === 'placement')).toMatchObject({ skipped: { idle: 'refused as busy just now', warm: 'room-0' } });
     }
   } finally {
     if (saved === undefined) delete process.env.RESOURCE_FACTS_LEDGER;

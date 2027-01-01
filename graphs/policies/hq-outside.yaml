@@ -1,0 +1,54 @@
+# HQ-OUTSIDE — what of a headquarters can be reached through its outside door besides Elanous Design. Two programs read this one list and both must say
+# yes: the door (src/hq-door) before it passes a request on, and the headquarters' service (src/nexus/api/meta-auth.ts) for the key the door carries.
+# What is not written here is a plain 404 outside. Landing a line opens nothing: a part opens only with `eln hq-door part <name> on` on the computer itself.
+#   do     method and path. `*` is exactly one piece of a path.
+#   with   the names an address may carry after «?». Any other name is refused.
+#   yes    asks the finger again, for exactly this request and once.
+#   live   an open line of news. It is no sign of a person, and it ends with the session.
+# Never here: values of keys (config/secrets · credentials · vault · tokens · setup), ways in (devices · phone · the operator session), members' data,
+# settings, permissions, plugins, logs, and running something directly (skills/exec · actions · agent-cli · terminals · harness).
+schema: 1
+# The largest body one request may bring, and a picture or file for a chat.
+body_bytes: 262144
+file_bytes: 20971520
+# Answers under way at one moment, all devices together.
+under_way_most: 64
+# A finger's yes for one request is used within this time.
+yes_ms: 60000
+parts:
+  # closed: `eln hq-door part chat on` refuses. The chat waits until a turn from outside is held to what may run
+  # without somebody at this computer (src/acp/nobody-to-ask.ts): today it would count as one given at the headquarters itself.
+  chat:
+    closed: true
+    pages: [/app/chat/, /app/rooms/]
+    requests:
+      - { do: GET /v1/health }
+      - { do: GET /v1/sessions/store, with: [limit, cursor, last, id, project, q] }
+      - { do: GET /v1/sessions/store/*, with: [ifExists] }
+      - { do: POST /v1/sessions/store/*/messages }
+      - { do: PATCH /v1/sessions/store/* }
+      - { do: DELETE /v1/sessions/store/*, yes: true }
+      - { do: GET /v1/sessions/store/*/continuity }
+      - { do: GET /v1/chat/events, with: [sessionId], live: true }
+      - { do: POST /v1/prompt/stream }
+      - { do: POST /v1/attachments, file: true }
+      - { do: GET /v1/attachments/* }
+      - { do: GET /v1/artifacts/* }
+      - { do: GET /v1/artifacts/*/snapshot }
+      - { do: GET /v1/rooms }
+      - { do: GET /v1/rooms/* }
+      - { do: GET /v1/personas }
+  projects:
+    pages: [/app/project/]
+    requests:
+      - { do: GET /v1/projects }
+      - { do: GET /v1/artifacts }
+      - { do: GET /v1/organs, with: [after, waitMs, chat] }
+  board:
+    # Not here: /v1/desktop/overview and its page. That answer carries the last lines of every terminal as they stand on the screen.
+    pages: [/app/headquarters/]
+    requests:
+      - { do: GET /v1/usage }
+      - { do: GET /v1/graph-approvals }
+      - { do: GET /v1/notices }
+      - { do: GET /v1/decisions, with: [status] }

@@ -4,7 +4,7 @@
     "fleet/FLEET-BUILD-SIM-DEVICE": {
       "expect": "green",
       "greenSince": "LENT-SPOT-GIVES-WORK-BACK-FIRST",
-      "reason": "The pool waits for its save port before cleaning and lending again; work-left answers name missing proof and partial completion."
+      "reason": "An unchanged capsule copy goes; work-left answers name missing proof and partial completion."
     }
   }
 }

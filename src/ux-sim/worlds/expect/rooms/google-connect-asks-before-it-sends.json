@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "rooms/GOOGLE-CONNECT-ASKS-BEFORE-IT-SENDS": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Partial: automatic planning does not start a Google Workspace write without a person; a read still starts."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CANARY-HOST-TAKES-NO-TESTS-REST-OPEN-REST-REMAINING": {
+      "expect": "green",
+      "reason": "Placement respects the requested time and canary hold expiry.",
+      "greenSince": "0.4.33"
+    }
+  }
+}

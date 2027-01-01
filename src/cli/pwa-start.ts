@@ -1,3 +1,7 @@
+import { existsSync, readdirSync, linkSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { getElanousConfigDirOverride } from '../elanous-config-dir.js';
 import { readShareSwitch } from './share-auto-mount.js';
 import { readLocalNexusToken } from '../nexus/local-endpoint.js';
 import { runBgLaunch, type BgLaunchResult } from './bg-launch.js';
@@ -10,10 +14,14 @@ import {
 import { defaultServe } from '../nexus/onboarding/pwa-share-prompt.js';
 import { probeTailscale, type TailscaleProbe } from '../nexus/onboarding/tailscale-probe.js';
 import {
+  patchUserConfig,
   readSwitchValue,
   readUserConfig,
+  writeSwitchValue,
 } from '../nexus/config/user-config.js';
-import { registerPwaInstance, listPwaInstances, type PwaRegistryEntry, type PwaLauncherProvenance } from './pwa-registry.js';
+import { userConfigPath } from '../nexus/config/paths.js';
+import { registerPwaInstance, listPwaInstances, pwaRegistryPath, type PwaRegistryEntry, type PwaLauncherProvenance } from './pwa-registry.js';
+import { readNexusRuntime } from '../nexus/runtime.js';
 import { debug } from '../debug/log.js';
 import { runPwaBuild, checkPwaBuildDeps, checkPrebuiltPwa, resolvePwaCwd, type PrebuiltPwaVerdict, type PwaBuildResult } from './pwa-build.js';
 import { runPwaInstall, type PwaInstallResult } from './pwa-install.js';
@@ -64,15 +72,8 @@ export interface PwaStartOpts {
   mode?: PwaStartMode;
   /** HMR mode only: Next.js dev server port. Default 3210. */
   devPort?: number;
-  /** Bind both nexus AND next-dev to `127.0.0.1` instead of the
-   *  `0.0.0.0` default. Convenience flag for the "this machine only"
-   *  posture (no LAN / no Tailscale exposure) in a single switch
-   *  instead of two (`--http-host 127.0.0.1` + `--host 127.0.0.1`).
-   *
-   *  Precedence: explicit `httpHost` wins over `loopback` (so a
-   *  caller can still pin nexus to a specific interface and let dev
-   *  follow loopback). When unset, falls back to the 0.0.0.0
-   *  default. */
+  /** Also bind next-dev to loopback. Nexus defaults to loopback;
+   *  an explicit `httpHost` takes precedence for nexus. */
   loopback?: boolean;
   force?: boolean;
   toolCwd?: string;
@@ -83,9 +84,16 @@ export interface PwaStartOpts {
   coordinatorLeasePort?: number;
   coordinatorLeaseToken?: string;
   coordinatorLeaseId?: string;
-  /** P3 (2026-05-10) — read UserConfig fallback for ports. Default
-   *  reads `global.nexus.pwa.{port,devPort}`. Test seam to inject a
-   *  fixture without touching disk. */
+  /** Resolve the fallback HTTP bind host when neither CLI flags nor
+   *  `ELANOUS_NEXUS_HTTP_HOST` are set. Default checks `UserConfig`
+   *  (`global.nexus.pwa.httpHost`), `runtime.json`, and prior
+   *  installation state, preserving `0.0.0.0` for existing
+   *  installations and defaulting new installations to `127.0.0.1`. */
+  resolveDefaultHttpHostFn?: () => string;
+  /** Persist the resolved default HTTP bind host when unset in
+   *  `UserConfig`. Test seam to keep config off disk. */
+  persistDefaultHttpHostFn?: (host: string) => void;
+  /** Read `global.nexus.pwa.{port,devPort}` or similar. Test seam. */
   readConfigPortFn?: (switchId: string) => number | undefined;
   /** P4 (2026-05-10) — replace the registry register call. Default
    *  writes to `~/.elanous/pwa-registry.json`. Test seam to keep
@@ -205,38 +213,95 @@ export interface PwaStartResult {
   exitCode: number;
 }
 
-/** Default bind interface for the PWA service path.
- *
- *  Loopback (`127.0.0.1`) is the right default for the bare
- *  `elanous nexus run` (CLI-only, no remote consumers). `pwa start`
- *  is different: PWA consumers are usually on other devices —
- *  iPad / iPhone / second laptop — reaching us over Tailscale.
- *  Tailscale Serve forwards 100.x → loopback, so the loopback
- *  default *technically* works, but it stops working the moment a
- *  user wants to skip Tailscale (LAN dogfood, hotel wifi without
- *  tailnet) or runs in a container/VM.
- *
- *  Picking 0.0.0.0 by default so `pwa start` "just works" from any
- *  reachable interface. Loopback-only callers can still pass
- *  `--http-host 127.0.0.1` to opt out. Auth posture is unchanged —
- *  bearer token / Tailscale Serve TLS are the security layer; the
- *  bind interface only decides who can attempt a connection. */
-const PWA_DEFAULT_HTTP_HOST = '0.0.0.0';
+/** New installations listen locally unless an explicit host widens them;
+ *  existing installations without a recorded host preserve legacy `0.0.0.0`. */
+const PWA_DEFAULT_HTTP_HOST = '127.0.0.1';
+const PWA_LEGACY_HTTP_HOST = '0.0.0.0';
 const LOOPBACK_HOST = '127.0.0.1';
 
-/** Resolve the bind interface for nexus. Precedence:
- *    explicit `httpHost` > `loopback` shortcut > `0.0.0.0` default. */
-function resolveHttpHost(opts: PwaStartOpts): string {
-  if (opts.httpHost) return opts.httpHost;
-  if (opts.loopback) return LOOPBACK_HOST;
-  return PWA_DEFAULT_HTTP_HOST;
+/** Persist the first decision before launching: a later registry write must not
+ * turn a fresh installation into a legacy one. Link publishes a complete file
+ * atomically and lets simultaneous launchers agree on the winning decision. */
+function installationDefaultHost(): string {
+  const configRoot = getElanousConfigDirOverride();
+  const registry = configRoot ? join(configRoot, 'pwa-registry.json') : pwaRegistryPath();
+  const marker = join(dirname(registry), 'pwa-default-host-v1');
+  let legacy = false;
+  // A registry last written before #59350 landed is positive evidence of a
+  // pre-change installation. A newer registry alone must not widen a new install.
+  try { legacy = statSync(registry).mtimeMs < Date.parse('2026-12-28T23:40:33Z'); }
+  catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; }
+  mkdirSync(dirname(marker), { recursive: true });
+  const temporary = `${marker}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, legacy ? '0.0.0.0' : PWA_DEFAULT_HTTP_HOST, { flag: 'wx', mode: 0o600 });
+    try { linkSync(temporary, marker); }
+    catch (err) { if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err; }
+  } finally {
+    try { unlinkSync(temporary); } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err; }
+  }
+  const host = readFileSync(marker, 'utf8');
+  if (host !== '0.0.0.0' && host !== PWA_DEFAULT_HTTP_HOST) throw new Error(`Invalid PWA default host marker: ${marker}`);
+  return host;
 }
 
-function collectForwardArgs(opts: PwaStartOpts, httpPort: number): string[] {
+function hasExistingNexusState(dir: string): boolean {
+  try {
+    return readdirSync(dir).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function readConfiguredHttpHost(): string | undefined {
+  try {
+    const v = readSwitchValue(readUserConfig({ strict: true }), 'global.nexus.pwa.httpHost');
+    if (typeof v === 'string' && v.trim().length > 0) return v.trim();
+  } catch { /* fall through to runtime/existing-installation detection */ }
+  return undefined;
+}
+
+function defaultResolveDefaultHttpHost(): string {
+  const markerHost = installationDefaultHost();
+  const configured = readConfiguredHttpHost();
+  if (configured) return configured;
+
+  const runtimeHost = readNexusRuntime()?.httpHost?.trim();
+  if (runtimeHost) return runtimeHost;
+
+  const isExistingInstallation =
+    existsSync(userConfigPath()) ||
+    hasExistingNexusState(nexusRootDir());
+  return isExistingInstallation ? PWA_LEGACY_HTTP_HOST : markerHost;
+}
+
+function defaultPersistDefaultHttpHost(host: string): void {
+  try {
+    patchUserConfig((cfg) => {
+      const existing = readSwitchValue(cfg, 'global.nexus.pwa.httpHost');
+      if (typeof existing === 'string' && existing.trim().length > 0) return false;
+      writeSwitchValue(cfg, 'global.nexus.pwa.httpHost', host);
+    });
+  } catch { /* best-effort — read-only config or guard must never block start */ }
+}
+
+/** Resolve the bind interface for nexus. Explicit command options take
+ *  precedence over the environment, which takes precedence over the
+ *  configured or installation-preserved default. */
+function resolveHttpHost(opts: PwaStartOpts, defaultHost?: string): string {
+  const explicit = opts.httpHost?.trim();
+  if (explicit) return explicit;
+  if (opts.loopback) return LOOPBACK_HOST;
+  const envHost = process.env.ELANOUS_NEXUS_HTTP_HOST?.trim();
+  if (envHost) return envHost;
+  return defaultHost ?? (opts.resolveDefaultHttpHostFn ?? defaultResolveDefaultHttpHost)();
+}
+
+function collectForwardArgs(opts: PwaStartOpts, httpPort: number, httpHost?: string): string[] {
   const args = ['--tools', 'webterm'];
   if (opts.toolCwd) args.push('--tool-cwd', opts.toolCwd);
   if (opts.historyDir) args.push('--history-dir', opts.historyDir);
-  args.push('--http-host', resolveHttpHost(opts));
+  args.push('--http-host', httpHost ?? resolveHttpHost(opts));
   args.push('--http-port', String(httpPort));
   // Forward `--watch` so the daemon child knows to spawn an fs.watch
   // loop after boot. We don't forward `--no-auto-build` etc. because
@@ -479,12 +544,13 @@ async function preflightCleanStaleServe(
   opts: PwaStartOpts,
   out: NonNullable<PwaStartOpts['out']>,
   httpPort: number,
+  nexusBase: string,
 ): Promise<void> {
   if (opts.preflightStaleServe !== true) return; // lib-level opt-in; CLI flips on
   const fetchFn = opts.fetchFn ?? fetch;
-  const probeFn = opts.healthProbeFn ?? (async (port: number) => {
+  const probeFn = opts.healthProbeFn ?? (async (_port: number) => {
     try {
-      const res = await fetchFn(`http://127.0.0.1:${port}/v1/health`, {
+      const res = await fetchFn(`${nexusBase}/v1/health`, {
         signal: AbortSignal.timeout(800),
       });
       return res.ok;
@@ -532,19 +598,21 @@ async function verifyNexusListening(
   opts: PwaStartOpts,
   out: NonNullable<PwaStartOpts['out']>,
   httpPort: number,
+  nexusBase: string,
 ): Promise<boolean> {
   if (opts.verifyListen !== true) return true; // lib-level opt-in; CLI flips on
   const fetchFn = opts.fetchFn ?? fetch;
   const sleepFn = opts.sleepFn ?? defaultSleep;
   const now = opts.now ?? Date.now;
-  const ok = await probeUntilReady(`http://127.0.0.1:${httpPort}/v1/health`, {
+  const healthUrl = `${nexusBase}/v1/health`;
+  const ok = await probeUntilReady(healthUrl, {
     fetchFn, sleepFn, now,
     deadlineMs: 30_000,
     pollMs: 250,
   });
   if (!ok) {
     out.error('');
-    out.error(`  ✗ nexus did not respond on http://127.0.0.1:${httpPort}/v1/health within 30s.`);
+    out.error(`  ✗ nexus did not respond on ${healthUrl} within 30s.`);
     out.error('     Likely causes:');
     out.error(`       1. stale Tailscale serve binding ${httpPort}: \`sudo tailscale serve reset\` then re-run`);
     out.error('       2. MCP-client boot deadlock past the 30s ceiling: check `~/.elanous/config.json` mcp.servers');
@@ -559,6 +627,14 @@ export async function runPwaStart(opts: PwaStartOpts = {}): Promise<PwaStartResu
   const mode: PwaStartMode = opts.mode ?? 'static';
   const bgLaunchFn = opts.bgLaunchFn ?? runBgLaunch;
   const ports = resolvePorts(opts);
+  let defaultHttpHost: string;
+  try { defaultHttpHost = (opts.resolveDefaultHttpHostFn ?? defaultResolveDefaultHttpHost)(); }
+  catch (err) {
+    out.error(`Could not determine PWA default host: ${String(err)}`);
+    return { exitCode: 1 };
+  }
+  const resolvedHttpHost = resolveHttpHost(opts, defaultHttpHost);
+  const probeHost = resolvedHttpHost === '0.0.0.0' ? '127.0.0.1' : resolvedHttpHost === '::' ? '[::1]' : resolvedHttpHost.includes(':') && !resolvedHttpHost.startsWith('[') ? `[${resolvedHttpHost}]` : resolvedHttpHost;
   let registryKind: PwaRegistryEntry['kind'] = 'production';
   try {
     if ((opts.resolveCurrentInstanceFn ?? resolveCurrentInstance)().kind === 'test') {
@@ -579,6 +655,7 @@ export async function runPwaStart(opts: PwaStartOpts = {}): Promise<PwaStartResu
     leased = true;
     out.log(`시험 대역에서 :${httpPort} 임대`);
   }
+  const nexusBase = `http://${probeHost}:${httpPort}`;
   const dropLauncherLease = () => {
     if (leased) releaseTestPort(httpPort, process.pid, opts.leaseDir);
   };
@@ -598,7 +675,7 @@ export async function runPwaStart(opts: PwaStartOpts = {}): Promise<PwaStartResu
   // Preflight — proactively unmount a stale Tailscale serve binding so
   // the bind below doesn't lose interface ownership to a zombie.
   try {
-    await preflightCleanStaleServe(opts, out, httpPort);
+    await preflightCleanStaleServe(opts, out, httpPort, nexusBase);
   } catch (err) {
     dropLauncherLease();
     throw err;
@@ -608,7 +685,7 @@ export async function runPwaStart(opts: PwaStartOpts = {}): Promise<PwaStartResu
   try {
     bg = await bgLaunchFn({
       ...(opts.force ? { force: true } : {}),
-      forwardArgs: collectForwardArgs(opts, httpPort),
+      forwardArgs: collectForwardArgs(opts, httpPort, resolvedHttpHost),
       ...(opts.coordinatorLeasePort !== undefined ? { childEnv: { ELANOUS_TEST_COORDINATOR_LEASE_PORT: String(opts.coordinatorLeasePort), ...(opts.coordinatorLeaseToken ? { ELANOUS_TEST_COORDINATOR_LEASE_TOKEN: opts.coordinatorLeaseToken } : {}), ...(opts.coordinatorLeaseId ? { ELANOUS_TEST_COORDINATOR_LEASE_ID: opts.coordinatorLeaseId } : {}) } } : {}),
       out,
     });
@@ -629,7 +706,7 @@ export async function runPwaStart(opts: PwaStartOpts = {}): Promise<PwaStartResu
       try {
         bg = await bgLaunchFn({
           ...(opts.force ? { force: true } : {}),
-          forwardArgs: collectForwardArgs(opts, httpPort),
+          forwardArgs: collectForwardArgs(opts, httpPort, resolvedHttpHost),
           ...(opts.coordinatorLeasePort !== undefined ? { childEnv: { ELANOUS_TEST_COORDINATOR_LEASE_PORT: String(opts.coordinatorLeasePort), ...(opts.coordinatorLeaseToken ? { ELANOUS_TEST_COORDINATOR_LEASE_TOKEN: opts.coordinatorLeaseToken } : {}), ...(opts.coordinatorLeaseId ? { ELANOUS_TEST_COORDINATOR_LEASE_ID: opts.coordinatorLeaseId } : {}) } } : {}),
           out,
         });
@@ -663,12 +740,17 @@ export async function runPwaStart(opts: PwaStartOpts = {}): Promise<PwaStartResu
       dropLauncherLease();
     }
   }
+  if (opts.persistDefaultHttpHostFn) {
+    opts.persistDefaultHttpHostFn(defaultHttpHost);
+  } else if (opts.resolveDefaultHttpHostFn === undefined) {
+    defaultPersistDefaultHttpHost(defaultHttpHost);
+  }
   if (mode !== 'hmr') {
     // Static mode: nexus is up, no dev BG. Verify the daemon actually
     // bound the port (catches the stale-serve / EADDRINUSE / partial
     // boot case before we mount Tailscale serve onto a dead upstream),
     // then bring share up if the user opted in.
-    const ready = await verifyNexusListening(opts, out, httpPort);
+    const ready = await verifyNexusListening(opts, out, httpPort, nexusBase);
     if (!ready) return { exitCode: 1 };
     const share = await bringShareUp(opts, httpPort);
     out.log('');
@@ -699,11 +781,7 @@ export async function runPwaStart(opts: PwaStartOpts = {}): Promise<PwaStartResu
   const fetchFn = opts.fetchFn ?? fetch;
   const sleepFn = opts.sleepFn ?? defaultSleep;
   const now = opts.now ?? Date.now;
-  // Probe loopback regardless of the bind interface. nexus listens on
-  // 0.0.0.0 (or explicit --http-host) but loopback always reaches the
-  // same socket on the same host, so this stays correct + cheap even
-  // in container environments.
-  const nexusBase = `http://127.0.0.1:${httpPort}`;
+  // Use the reachable address corresponding to the daemon's bind host.
 
   out.log('');
   out.log('elanous nexus pwa start --hmr: bringing up HMR iteration loop...');
@@ -772,7 +850,7 @@ export async function runPwaStart(opts: PwaStartOpts = {}): Promise<PwaStartResu
   }
   out.log(`  ✓ dev-proxy ON     (${nexusBase}/v1/nexus/admin/pwa-dev-proxy live)`);
   out.log('');
-  const httpHostShown = resolveHttpHost(opts);
+  const httpHostShown = resolvedHttpHost;
   out.log('HMR iteration loop ready.');
   out.log(`  loopback URL ${nexusBase}/app/   (this host · single-origin · HMR · cookies + SW)`);
   if (httpHostShown === '0.0.0.0') {

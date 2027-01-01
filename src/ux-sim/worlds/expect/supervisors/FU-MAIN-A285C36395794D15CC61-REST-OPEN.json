@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/FU-MAIN-A285C36395794D15CC61-REST-OPEN":{"expect":"green","greenSince":"2026-12-30","reason":"Three idle info mails share a turn within 60 seconds plus a stall window; explicit steward digest windows remain unchanged."}}}

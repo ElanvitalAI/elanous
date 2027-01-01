@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: RULE-SAME-ORDER-NEW-STATE
+    module: src/ux-sim/sim-world/nexus/RULE-SAME-ORDER-NEW-STATE.ts

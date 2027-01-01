@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: STOP-ENDS-THE-ANSWER-AT-THE-SERVICE
+    module: src/ux-sim/sim-world/nexus/stop-ends-the-answer-at-the-service.ts

@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-81A63FA3-22475-1-REST-C1": {
+      "expect": "green",
+      "reason": "Uncached plans share Git preparation and retries retain per-PR journal and cache behavior.",
+      "greenSince": "2026-12-31",
+      "productFiles": ["src/land-graph/win-receipt-runner.ts", "src/land-graph/win-plan-file.ts"]
+    }
+  }
+}

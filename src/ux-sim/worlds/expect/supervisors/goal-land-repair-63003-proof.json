@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63003-PROOF": {
+      "expect": "green",
+      "reason": "The interview preserves reasons and explicit answers while recording a human edit.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

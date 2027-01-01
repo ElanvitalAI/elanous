@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RELEASE-CUT-USE-DEVBUMP-HEALER
+    module: src/ux-sim/sim-world/supervisors/RELEASE-CUT-USE-DEVBUMP-HEALER.ts
+  - id: GOAL-LAND-REPAIR-45727-PROOF
+    module: src/ux-sim/sim-world/supervisors/RELEASE-CUT-USE-DEVBUMP-HEALER.ts

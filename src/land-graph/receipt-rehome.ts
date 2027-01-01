@@ -66,7 +66,7 @@ export function strandedReceipts(i: StrandedInput): Stranded {
 export interface RehomeJob { readonly key: string; readonly pr: number; readonly head: string; readonly status: string; readonly rc: number | null; readonly host?: string; readonly why?: string }
 /** The land tick's port (live: src/land-graph/land-desk.ts rehomeDesk over the GATE-DESK file ledger). */
 export interface ReceiptRehome {
-  /** train-manager agent.yaml receipt_rehome_per_tick_max — new desk jobs per tick (reuse of an open job does not count). */
+  /** New ordinary re-gate jobs per tick; moved-head supply bypasses this submission cap. The desk still limits execution. */
   readonly perTickMax: number;
   stranded(pr: number, head: string): Stranded;
   /** The desk job for (pr, head) that is not terminal · null = none. */
@@ -85,14 +85,15 @@ export interface RehomeOutcome { readonly reviewCore?: string[]; readonly pr: nu
  *  same-head receipt at all — 12-09 20:2x 173 of 381 open non-draft PRs had never been pregated (hand PRs opened ready without a
  *  pregate; the triage pregates drafts only) while the desk pregate lane ran 2 of 4 slots. The same one-job-per-head identity
  *  (spent after it) applies, so a RED or failed run is never re-submitted here. */
-export function rehomeOne(r: ReceiptRehome, pr: number, head: string, requestedThisTick: number, securityRepairWhy?: string, supplyWhy?: string, train = false, ratchet = false): RehomeOutcome {
+export function rehomeOne(r: ReceiptRehome, pr: number, head: string, requestedThisTick: number, securityRepairWhy?: string, supplyWhy?: string, train = false, ratchet = false, movedHead = false): RehomeOutcome {
   try {
     const open = r.open(pr, head);
     if (open) return { pr, head, action: 'in-flight', why: `re-gate ${open.key} ${open.status}${open.host ? ` on ${open.host}` : ''}`, key: open.key };
     const s = securityRepairWhy !== undefined ? { stranded: true, why: securityRepairWhy }
       : supplyWhy !== undefined ? { stranded: true, why: supplyWhy } : r.stranded(pr, head);
     if (!s.stranded) return { pr, head, action: 'not-stranded', why: s.why };
-    if (requestedThisTick >= r.perTickMax) return { pr, head, action: 'capped', why: `${s.why} · re-gate cap ${r.perTickMax}/tick reached · next tick` };
+    // A newly observed head must enter the desk on this look; the desk still controls execution and deduplicates by PR/head.
+    if (!movedHead && requestedThisTick >= r.perTickMax) return { pr, head, action: 'capped', why: `${s.why} · re-gate cap ${r.perTickMax}/tick reached · next tick` };
     const reason = ratchet ? { ratchet: true } : securityRepairWhy !== undefined ? { security: true } : supplyWhy !== undefined ? { supply: true } : undefined;
     const sub = r.submit(pr, head, s.why, train ? { ...reason, train } : reason);
     if (sub.skip) return { pr, head, action: 'skipped', why: sub.skip, key: sub.key };
@@ -107,12 +108,12 @@ export function rehomeOne(r: ReceiptRehome, pr: number, head: string, requestedT
 /** Compare against current PR facts before entering the synchronous desk submission. */
 export async function rehomeCurrent(
   r: ReceiptRehome, pr: number, head: string, requestedThisTick: number, currentHead: () => Promise<string | null>,
-  securityRepairWhy?: string, supplyWhy?: string, train = false, ratchet = false,
+  securityRepairWhy?: string, supplyWhy?: string, train = false, ratchet = false, movedHead = false,
 ): Promise<RehomeOutcome> {
   let current: string | null;
   try { current = await currentHead(); }
   catch (e) { return { pr, head, action: 'skipped', why: `rehome-skip: ${String(e instanceof Error ? e.message : e).slice(0, 200)}` }; }
   if (!current) return { pr, head, action: 'skipped', why: 'rehome-skip:head-unavailable' };
   if (current !== head) return { pr, head, action: 'skipped', why: 'rehome-skip:stale-head' };
-  return rehomeOne(r, pr, head, requestedThisTick, securityRepairWhy, supplyWhy, train, ratchet);
+  return rehomeOne(r, pr, head, requestedThisTick, securityRepairWhy, supplyWhy, train, ratchet, movedHead);
 }

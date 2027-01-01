@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-EACH-SIDE-HAS-ITS-STAND-REST-C1-REST-REMAINING-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-30 SIX-WAYS-EACH-SIDE-HAS-ITS-STAND-REST-C1-REST-REMAINING-REST-REMAINING partial",
+      "reason": "The predecessor scene checks synthetic arguments reach the chair before a decision, including points beyond the old limit. Independent evaluation of actual model-generated arguments remains unmeasured."
+    }
+  }
+}

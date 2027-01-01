@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CLOUD-CARDS-SAY-THEIR-AGE": {
+      "expect": "green",
+      "reason": "CLOUD-CARDS-SAY-THEIR-AGE: stale cards are listed with source age while fresh cards are excluded.",
+      "greenSince": "local implementation"
+    }
+  }
+}

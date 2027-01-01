@@ -4,7 +4,7 @@
     "supervisors/GOAL-MAIN-RED-361F95E1972A-PROOF": {
       "expect": "green",
       "greenSince": "MAIN-RED-361F95E1972A",
-      "reason": "Runs the resource-facts load-order test and removes its test repair in an isolated checkout: 6 pass / 0 fail becomes 1 pass / 5 fail."
+      "reason": "Runs the real resource-facts ratchet and independently removes the import-boundary repair (3 pass / 3 fail) and test API repair (1 pass / 5 fail) in isolated checkouts; the repaired run is 6 pass / 0 fail."
     }
   }
 }

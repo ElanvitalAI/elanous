@@ -172,22 +172,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const e1b = await readList(e1dir, basePorts({ roster: () => order, boardList: () => order.map(id => cell(id)) }));
     assert.ok(same(ids(e1b.file), ['R-C', 'R-A', 'R-B']), `E1 the list follows the changed roster: ${JSON.stringify(ids(e1b.file))}`);
 
-    // E2 — the board cannot be read (the conductor ledger behind the list is unreadable): the read fails, the last
-    // good list stays on disk and says its age (its `at`) — never an invented empty list.
+    // E2 — an unreadable ledger replaces stale supply with an explicitly unread result (#59914).
     const e2dir = seedDir(root, 'e2-board-unreadable');
     const e2ports = basePorts({ roster: () => ['R-A', 'R-B'], boardList: () => [cell('R-A'), cell('R-B')] });
     const e2good = await readList(e2dir, e2ports, NOW);
     assert.ok(ids(e2good.file).length === 2, `E2 the good list is written first: ${JSON.stringify(ids(e2good.file))}`);
-    const before = readFileSync(join(e2dir, 'candidates.json'), 'utf8');
     rmSync(join(e2dir, 'conductor.lock'), { force: true });
     writeFileSync(join(e2dir, 'ledger.json'), '{corrupt');
-    let e2threw = '';
-    try { await nodeRead({ dir: e2dir, ports: e2ports, now: new Date(+NOW + 30 * 60_000), runId: 'sim2', policy: loadFleetConductorPolicy(), cellBusy: loadCellBusyPolicy() } as ConductorDeps); }
-    catch (e) { e2threw = String(e); }
-    assert.ok(/unreadable conductor ledger/i.test(e2threw), `E2 a board that cannot be read fails the read, it is not an empty list: ${e2threw.slice(0, 120)}`);
-    const after = readFileSync(join(e2dir, 'candidates.json'), 'utf8');
-    assert.ok(before === after, 'E2 the last good list stays');
-    assert.ok(JSON.parse(after).at === NOW.toISOString(), `E2 the kept list says its age: ${JSON.parse(after).at}`);
+    const e2result = await nodeRead({ dir: e2dir, ports: e2ports, now: new Date('2026-12-27T01:30:00.000Z'), runId: 'sim2', policy: loadFleetConductorPolicy(), cellBusy: loadCellBusyPolicy() } as ConductorDeps);
+    assert.deepEqual(e2result, { outcome: 'error', why: 'ledger-unreadable' });
+    assert.equal(readFileSync(join(e2dir, 'ledger.json'), 'utf8'), '{corrupt', 'E2 the unreadable ledger is preserved');
+    const after = JSON.parse(readFileSync(join(e2dir, 'candidates.json'), 'utf8'));
+    assert.deepEqual(after, { at: '2026-12-27T01:30:00.000Z', run: 'sim2', candidates: [], supply: { at: '2026-12-27T01:30:00.000Z', read: false, unread: 'ledger-unreadable', pickable: null, boards: {}, why: {}, ids: [] } }, 'E2 stale supply is replaced with an unread result, not a successful empty list');
 
     // E3 — BRD is dead (the roster cannot be read): the fleet goes on alone, by priority.
     const e3dir = seedDir(root, 'e3-brd-dead');
@@ -208,7 +204,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ctx.recorder.event('brd-feeds-the-ready-list', {
       c1: `the list follows the roster (${c1list.join(',')})`, c2: 'landed·running·held·overlapping are not in the list',
       c3: 'too large comes back as parts', c4: 'forty unreadable rows did not stop the list',
-      e1: 'the list followed the changed roster', e2: 'the last good list stayed and said its age',
+      e1: 'the list followed the changed roster', e2: 'unread supply replaced the stale list without changing the ledger',
       e3: 'the fleet went on alone', e4: 'the wait outside the version reached BRD',
     });
     return { ok: true };

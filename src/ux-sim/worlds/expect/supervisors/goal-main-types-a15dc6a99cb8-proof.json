@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-A15DC6A99CB8-PROOF": {
+      "expect": "green",
+      "reason": "Question card typechecks and preserves selected recommendations.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

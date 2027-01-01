@@ -10,14 +10,14 @@ import { managedPythonCandidate } from '../python/resolve-python.js';
 
 // 2026-09-25 amazonlinux:2·2023 컨테이너 실측의 판정 규칙을 고정한다.
 describe('static tools — which distro gets them', () => {
-  test('AL2023 without rg gets static rg (no rg line); codex goes the npm path because a node line exists', () => {
-    expect(staticToolsNeeded({ platform: 'linux', distro: 'amzn2023', rgOnPath: false, codexOnPath: false, nodeOnPath: false })).toEqual(['rg']);
+  test('AL2023 installs missing static rg and the pinned codex', () => {
+    expect(staticToolsNeeded({ platform: 'linux', distro: 'amzn2023', rgOnPath: false, codexOnPath: false, nodeOnPath: false })).toEqual(['rg', 'codex']);
   });
   test('AL2 without rg, codex and node gets both static rg and static codex (no node line)', () => {
     expect(staticToolsNeeded({ platform: 'linux', distro: 'amzn2', rgOnPath: false, codexOnPath: false, nodeOnPath: false })).toEqual(['rg', 'codex']);
   });
-  test('debian with package lines gets none; macOS gets none', () => {
-    expect(staticToolsNeeded({ platform: 'linux', distro: 'debian', rgOnPath: false, codexOnPath: false, nodeOnPath: false })).toEqual([]);
+  test('debian installs pinned codex; macOS gets no static tools', () => {
+    expect(staticToolsNeeded({ platform: 'linux', distro: 'debian', rgOnPath: false, codexOnPath: false, nodeOnPath: false })).toEqual(['codex']);
     expect(staticToolsNeeded({ platform: 'darwin', distro: 'darwin', rgOnPath: false })).toEqual([]);
   });
   test('an unknown architecture is planned as skipped, never guessed', () => {
@@ -193,10 +193,11 @@ describe('an old gh is replaced by the pinned static gh', () => {
 });
 
 describe('Codex on PATH is not shadowed by an older repair', () => {
-  test('only a known version at or below the pinned static build can be reinstalled', () => {
+  test('any measured skew is aligned while unmeasured versions are not replaced', () => {
     const base = { platform: 'linux' as const, codexOnPath: true, codexCodeModeHost: false };
     expect(staticToolsNeeded({ ...base, codexVersion: STATIC_TOOLS.codex.version })).toContain('codex');
-    for (const version of [null, '', 'unknown', 'bad', '999.0.0']) {
+    expect(staticToolsNeeded({ ...base, codexVersion: '999.0.0' })).toContain('codex');
+    for (const version of [null, '', 'unknown', 'bad']) {
       expect(staticToolsNeeded({ ...base, codexVersion: version })).not.toContain('codex');
     }
   });

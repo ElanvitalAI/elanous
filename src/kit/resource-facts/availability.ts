@@ -38,6 +38,7 @@ export interface NetworkAvailabilityPolicy {
 }
 
 export interface AvailabilityPolicy {
+  readonly tuiCpu?: { topN: number; threshold: number; windowMs: number };
   readonly freshness?: { maxAgeMin: number; staleShare: number; noWriteMin: number; timeoutMs: number };
   /** Minutes a last-known-good world-ledger snapshot may be reused when the ledger is unreadable. */
   readonly ledgerFallbackMaxAgeMin?: number;
@@ -64,7 +65,14 @@ export function parseAvailabilityPolicy(text: string): AvailabilityPolicy {
     if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error(`Invalid availability.${key}`);
     return Math.min(max, Math.max(min, value));
   };
-  const base: AvailabilityPolicy = { unreachableAfterMin: num('unreachable_after_min'), tailnetStatusTtlSec: num('tailnet_status_ttl_sec') };
+  let tuiCpu: AvailabilityPolicy['tuiCpu'];
+  if (a?.tui_cpu_top_n !== undefined) {
+    try {
+      tuiCpu = { topN: Math.floor(clamp('tui_cpu_top_n', 1, 100)), threshold: clamp('idle_hand_cpu_percent', 1, 100),
+        windowMs: clamp('idle_hand_window_min', 1, 1440) * 60_000 };
+    } catch { /* keep network and availability policy usable */ }
+  }
+  const base: AvailabilityPolicy = { ...(tuiCpu ? { tuiCpu } : {}), unreachableAfterMin: num('unreachable_after_min'), tailnetStatusTtlSec: num('tailnet_status_ttl_sec') };
   let freshness: AvailabilityPolicy['freshness'];
   if (a?.facts_max_age_min !== undefined) {
     try {

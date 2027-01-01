@@ -38,10 +38,14 @@ linux_base() {
   if R 'docker info --format "{{.ServerVersion}}"' >/dev/null 2>&1; then ok "docker $(R 'docker info --format "{{.ServerVersion}} cpu={{.NCPU}} mem={{.MemTotal}}"')"
   elif [ $LX_DOCKER_PENDING = 0 ]; then bad "docker 엔진에 못 붙는다(설치·서비스·그룹은 됐다)"; fi
   # L4. 플릿 docker 설정 — 리눅스엔 키체인이 없어도 같은 DOCKER_CONFIG 를 쓴다(build.sh ELANOUS_BUILD_REMOTE). 빈 currentContext = 기본 소켓 · buildx 는 시스템 플러그인.
-  if R 'test -f ~/.docker-fleet/config.json && DOCKER_CONFIG=~/.docker-fleet docker info >/dev/null 2>&1 && DOCKER_CONFIG=~/.docker-fleet docker buildx version >/dev/null 2>&1'; then ok "플릿 docker 설정(~/.docker-fleet · buildx)"
-  elif [ $CHECK = 1 ]; then todo "~/.docker-fleet(빈 currentContext)"
-  else R 'mkdir -p ~/.docker-fleet && { test -f ~/.docker-fleet/config.json || printf "{\"currentContext\": \"\"}\n" > ~/.docker-fleet/config.json; }'
-    R 'DOCKER_CONFIG=~/.docker-fleet docker info >/dev/null 2>&1 && DOCKER_CONFIG=~/.docker-fleet docker buildx version >/dev/null 2>&1' && ok "플릿 docker 설정 (~/.docker-fleet 생성 · buildx)" || bad "플릿 docker 설정으로 docker 에 못 붙는다"; fi
+  DOCKER_FLEET_PATH="${ELANOUS_DOCKER_FLEET_PATH:-$(cd "$ROOT" && bun -e 'import {hostPath} from "./src/worker/host-layout.ts"; console.log(hostPath("cache", {id:"docker-fleet"}))')}"
+  case "$DOCKER_FLEET_PATH" in *[!a-zA-Z0-9_./~-]*|*..*) bad "invalid docker fleet layout path"; return 1 ;; esac
+  case "$DOCKER_FLEET_PATH" in '~/'*) ;; *) bad "invalid docker fleet layout path"; return 1 ;; esac
+  DOCKER_FLEET_REMOTE="\"\$HOME/${DOCKER_FLEET_PATH#\~/}\""
+  if R "test -f $DOCKER_FLEET_REMOTE/config.json && DOCKER_CONFIG=$DOCKER_FLEET_REMOTE docker info >/dev/null 2>&1 && DOCKER_CONFIG=$DOCKER_FLEET_REMOTE docker buildx version >/dev/null 2>&1"; then ok "플릿 docker 설정($DOCKER_FLEET_PATH · buildx)"
+  elif [ $CHECK = 1 ]; then todo "$DOCKER_FLEET_PATH(빈 currentContext)"
+  else R "mkdir -p $DOCKER_FLEET_REMOTE && { test -f $DOCKER_FLEET_REMOTE/config.json || printf '{\"currentContext\": \"\"}\n' > $DOCKER_FLEET_REMOTE/config.json; }"
+    R "DOCKER_CONFIG=$DOCKER_FLEET_REMOTE docker info >/dev/null 2>&1 && DOCKER_CONFIG=$DOCKER_FLEET_REMOTE docker buildx version >/dev/null 2>&1" && ok "플릿 docker 설정 ($DOCKER_FLEET_PATH 생성 · buildx)" || bad "플릿 docker 설정으로 docker 에 못 붙는다"; fi
 }
 
 linux_tools() {

@@ -36,6 +36,9 @@ function run(git: GitRun, args: string[]): string {
   return result.stdout;
 }
 
+/** For a command that reads a cell once and has no next tick: a call may take two minutes, whatever the reader below asks for. 12-30: on HQ under load four of six reviews ended at
+ *  ten seconds, in one `git log` or one `git blame`. */
+export const patiently = (read: GitRun): GitRun => (args, o) => read(args, { ...o, timeoutMs: 120_000 });   // not-policy: the end of a git call that hangs
 /** Build one pinned source view. Failure to read any input fails the whole measurement. */
 export function measureCellCode(repo: string, mainCommit: string, landings: readonly CellReviewLanding[], read: GitRun = gitAt(repo)): CellReviewCode {
   // Every read, including existence and ancestry probes, is bounded. A timeout is

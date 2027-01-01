@@ -96,6 +96,21 @@ function fitReviewContext(
   initial: ReturnType<typeof budgetContextWithDiffFiles>,
 ): ReturnType<typeof budgetContextWithDiffFiles> {
   const cap = input.inputCapBytes;
+  // REVIEW-READS-OWN-LINES (#62803 f1a60773): a hand-solved merge makes a review a delta one, and a delta shows its changed files whole. Its
+  // 63 KB of change came with a 940 KB source file, so the input was 1.4 MB and refused. The largest changed files give way, one by one, to
+  // the functions the diff touches; the diff itself and the smaller files stay whole. The optional pack goes first, in `preflight`.
+  if (cap !== undefined && input.deltaReview && input.requireFullDiff && !items.some(item => item.intentExcerpt || item.optionalContextPack)) {
+    const whole = new Set(wholePaths(input)), kept = new Set(input.wholeFiles ?? []);
+    const largest = items.filter(item => !item.image && contextMatchesDiffPath(item.label, whole) && !contextMatchesDiffPath(item.label, kept))
+      .sort((a, b) => Buffer.byteLength(b.body) - Buffer.byteLength(a.body));
+    let shown = initial;
+    while (Buffer.byteLength(buildReviewPrompt(input, diff, referenced, shown.budget)) > cap && largest.length) {
+      const label = largest.shift()!.label;
+      for (const path of [...whole]) if (contextMatchesDiffPath(label, new Set([path]))) whole.delete(path);
+      shown = budgetContextWithDiffFiles(items, whole, deltaContextMaxChars(items, whole, input.prDiff, cap), input.prDiff);
+    }
+    return shown;
+  }
   if (cap === undefined || input.deltaReview || items.some(item => item.intentExcerpt) || Buffer.byteLength(buildReviewPrompt(input, diff, referenced, initial.budget)) <= cap) return initial;
   const protectedPaths = new Set(input.wholeFiles ?? []);
   let low = 0, high = initial.budget.totalChars;

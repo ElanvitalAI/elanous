@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: SERVER-DISK-SAYS-WHAT-IT-COULD-NOT-READ
+    module: src/ux-sim/sim-world/guardian/SERVER-DISK-SAYS-WHAT-IT-COULD-NOT-READ.ts

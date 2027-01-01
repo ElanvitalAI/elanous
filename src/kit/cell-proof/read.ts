@@ -1,11 +1,17 @@
 // One question for both conversations. Only the scene on main can stand behind a quote, even when the same prompt shows a diff and a red run.
 import { posix } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { parse } from 'yaml';
+import { debug } from '../../debug/log.js';
+import { sameRunningCode } from './same-run.js';
 import { gitAt } from '../../git-fs/smart-run.js';
 import { bindPlannedScenes } from '../requirement-judge/contract-evidence.js';
 import { isUndoProductPath } from '../undo-records/product-path.js';
 import type { DoorCell, ReadingIn } from './door.js';
-import { contractHash, promiseRows, promiseScenes, proofHashes, proofHolds, READERS, readingVerdict, type CellProof, type OneReading, type ReadingVerdict, type RowReading } from './index.js';
+import { sensitiveContract } from './sensitive.js';
+import { drivenUnnamed, unnamedFact, unnamedOn } from './unnamed.js';
+import { contractHash, criticalPoints, promiseRows, promiseScenes, proofHashes, proofHolds, READERS, readerVerdict, readingVerdict, speakingProofs, weighed, withoutChange, type CellProof, type CellReading, type CheckedPoint, type OneReading, type ProofRecord, type ReadingVerdict, type RowReading, type SceneResult } from './index.js';
+import type { GoalContract } from '../goal-contract/index.js';
 
 // Keep the five slots and the words of verify.py. The readings already in the store were asked this very question.
 const P = `You check whether a simulation scene is enough evidence that a finished piece of software keeps its promise. You did not write any of it.
@@ -48,21 +54,51 @@ Also answer "goal": compare the promise with the GOAL. "covers" is
   These never count as missing: how the work is proved (scenes, seeds, mutations, test counts, receipts), numbers to be measured after an installation, file or function names, background, and steps that the goal gives to others. "text": the missing point, one plain English sentence ("" for whole).
 Answer with JSON only: {"goal":{"covers":"whole","text":""},"rows":[{"row":"C1","seen":true,"line":"","hole":"none","text":""}]}`;
 
+// NO-RED-BEFORE-IN-THE-JUDGE: the same question for a scene that was not red without the change. What happened is told in plain words, and the line that shows the promise has to be named.
+const MACHINE = P.split('\n').find(l => l.startsWith('What a machine already measured:'))!, RED_HEAD = 'RED TEXT WITHOUT THE CHANGE:\n%s';
+const HAPPENED = { passes: 'the scene PASSES TOO. So its being green does not show by itself that the change does anything', nothing: 'the run says NOTHING: the scene did not start or the code did not load, so no check of it spoke' };
+const plainly = (form: string, without: 'passes' | 'nothing', broken = false): string => form
+  .replace(MACHINE, () => `What a machine already measured: with the product change in place the scene is green, and on today's main it is green. Do not question that. ${broken ? 'With one line of the product broken on purpose (COUNTERFACTUAL BREAK below)' : 'With the change taken out again'} ${HAPPENED[without]}. Nobody asks for a red run here; you decide by reading whether the scene shows that the promise is kept.
+The question that decides: ${without === 'passes' ? `this scene also passes ${broken ? 'with that line broken' : 'without the change'}: ` : `no run shows what the scene does ${broken ? 'with that line broken' : 'without the change'}: `}which line then shows that the promise is kept? For every C row that must be a check that runs the real product code and compares what happened with what the row promises. A check that only looks whether something exists, that compares a value with itself or with one the scene wrote, that repeats the product logic, or that would stay green when the product did the opposite of the promise, is no such line. When you cannot name one for a C row, answer "seen": false, "line": "", "hole": "critical" for it.`)
+  .replace(RED_HEAD, () => 'WHAT THE SCENE SAID WITHOUT THE CHANGE (empty = it passed):\n%s');
+
+// A plain question about named points, with the facts and the measure of the question above. It does not say who named them or what hangs on the answer.
+const [FACTS, ASKED] = P.split('For every row answer:\n') as [string, string];
+const POINTS = `${FACTS}POINTS that a check list for this scene names. Each one belongs to a row of the promise, or to the goal:
+%s
+
+Look at each point by itself, in the scene and in the product change. For every point answer:
+- "line": the line of the scene that checks the main result of that row, copied word for word ("" if no check of the scene looks at it).
+- "hole": how much the point weighs when the scene is to stand for the promise:
+  "none" = the scene checks it already, or the promise does not ask for it; otherwise
+${ASKED.slice(ASKED.indexOf('  "critical" = one of these only:'), ASKED.indexOf('- "text": for a hole'))}  For a point of the goal: "critical" = someone who got only what the promise says would not have what the goal was written for; "edge" = a further point of the goal is missing in the promise.
+- "text": one plain English sentence that gives the reason.
+Answer with JSON only: {"points":[{"point":1,"line":"","hole":"none","text":""}]}`;
+
 const GOAL = 6000, DIFF = 30000, RED = 3500, SCENE = 90000, SHORT = 7; // not-policy: character windows and shortest discarded quote of the original question
 const cut = (s: string, n: number): string => s.length <= n ? s : Array.from(s.slice(0, n * 2)).slice(0, n).join('');
 const flat = (s: string): string => s.replace(/\s+/gu, ' ').trim();
 interface Row { readonly id: string; readonly text: string; readonly expect?: string }
-interface Context { readonly rows: readonly Row[]; readonly scene: string; readonly shipped: boolean }
-interface Question { readonly rows: readonly Row[]; readonly goal: string; readonly diff: string; readonly red: string; readonly scene: string; readonly events?: readonly string[] }
-export function readingQuestion(input: Question): string {
+interface Context { readonly rows: readonly Row[]; readonly scene: string; readonly shipped: boolean; /** the scene was not red without the change */ readonly noRed?: boolean }
+interface Question { readonly rows: readonly Row[]; readonly goal: string; readonly diff: string; readonly red: string; readonly scene: string; readonly events?: readonly string[]; /** product files the scene drives and no other product file uses */ readonly unnamed?: readonly string[]; /** what the scene did without the change, when it was not red */ readonly without?: 'passes' | 'nothing'; /** no landing was taken out: a product line was broken on purpose */ readonly broken?: boolean }
+export const readingQuestion = (input: Question): string => question(P, input);
+export const pointsQuestion = (input: Question, points: readonly { row: string; text: string }[]): string => question(POINTS, input, points.map((p, i) => `${i + 1}. [${p.row}] ${p.text.replace(/\s+/gu, ' ').trim()}`).join('\n'));
+function question(form: string, input: Question, points = ''): string {
   const rows = input.rows.map(r => `${r.id}: ${r.text}${r.expect && !r.text.includes(r.expect) ? ' -> ' + r.expect : ''}`).join('\n');
-  const parts = [rows, cut(input.goal, GOAL), cut(input.diff, DIFF), cut(input.red, RED), cut(input.scene, SCENE)];
-  const prompt = P.replace(/%s/gu, () => parts.shift()!);
+  const parts = [rows, cut(input.goal, GOAL), cut(input.diff, DIFF), cut(input.red, RED), cut(input.scene, SCENE), points];
+  const told = (input.without ? plainly(form, input.without, input.broken) : form).replace(/%s/gu, () => parts.shift()!), prompt = input.unnamed?.length ? `${told}\n${unnamedFact(input.unnamed)}` : told;
   return input.events?.length ? `${prompt}\nRECORDED EVENTS (the readers may use these as evidence, never as a missing-id refusal): ${input.events.join(', ')}` : prompt;
 }
 
 type Git = (...args: string[]) => string;
 const testFile = /(?:^|\/)(?:tests?|__tests__|fixtures?|__fixtures__|testdata)\/|\.(?:test|spec)\./iu;
+/** The scene of a proof that holds for this promise, as one reader of the whole cell sees it: what it says and what it said when it ran. */
+export function shownScene(repo: string, cell: string, contract: GoalContract, main: string, records: readonly ProofRecord[]): { readonly at: string; readonly text: string } | null {
+  const p = speakingProofs(records).get(cell); if (!p?.at || p.contractHash !== contractHash(contract) || !proofHolds(p, contract)) return null;
+  const git = gitAt(repo), g: Git = (...args) => { const r = git([...args]); if (r.status !== 0 && args[0] !== 'grep') throw new Error(r.stderr.trim()); return r.stdout; };
+  const said = (name: string, runs: readonly SceneResult[]): string => runs.map(r => `${name}: ${r.scene} ${r.green ? 'green' : `red: ${r.line}`}${r.events?.length ? ` · events ${r.events.join(', ')}` : ''}`).join('\n');
+  return { at: p.at, text: [said('With the change', p.with), said(`Without the change (${p.reverted.join(', ')})`, p.without), said('On main', p.onmain), sceneText(g, main, p.scenes)].filter(Boolean).join('\n') };
+}
 function sceneText(g: Git, main: string, refs: readonly string[]): string {
   const base = 'src/ux-sim/sim-world/', tracked = new Set(g('ls-tree', '-r', '--name-only', main, 'src/ux-sim').split('\n').filter(f => f && !testFile.test(f)));
   const files: string[] = [], source = new Map<string, string>();
@@ -128,6 +164,18 @@ function used(g: Git, main: string, files: readonly string[]): boolean {
 // not-policy: the thirty characters between a repair and its removal are part of verify.py's MACH expression
 const MACH = /(수리를|고침을) (끄|빼|되돌)|(repair|change|fix)[^.]{0,30}(taken out|removed|undone|disabled)|without the (repair|change|fix)/iu;
 type Answer = Pick<OneReading, 'rows' | 'goal'> & { verdict: ReadingVerdict | 'unquoted' | 'not-shipped' };
+/** Lines of an answer that can be a check: a comment looks at nothing. */
+const checks = (line: string): string[] => line.replaceAll('\\n', '\n').split('\n').map(flat).filter(l => Array.from(l).length > SHORT && !/^(?:\/\/|\/\*|\*)/u.test(l));
+/** Does every row that is called seen quote a line that stands in the scene? */
+function quoted(rows: readonly RowReading[], context: Context): boolean {
+  const src = flat(cut(context.scene, SCENE));
+  for (const r of rows) {
+    if (!r.seen || !context.noRed && context.rows.some(q => q.id === r.row && MACH.test(q.text))) continue;
+    const lines = r.line.replaceAll('\\n', '\n').split('\n').map(flat).filter(l => Array.from(l).length > SHORT);
+    if (!lines.length || lines.filter(l => !src.includes(l.replace(/[ ;,]+$/u, ''))).length > lines.length / 2) return false;
+  }
+  return true;
+}
 export function readAnswer(text: string, context: Context): Answer {
   const none = { verdict: 'no-answer', rows: [] } as const;
   // Some turns repeat the whole answer twice (cx.ask).
@@ -139,26 +187,38 @@ export function readAnswer(text: string, context: Context): Answer {
   const goal = { covers, text: String(answer.goal?.text ?? '') }, byId = new Map<string, RowReading>();
   for (const r of answer.rows) {
     if (!r || typeof r.row !== 'string' || typeof r.seen !== 'boolean' || !['critical', 'edge', 'none'].includes(r.hole)) return none;
-    byId.set(r.row, { row: r.row, seen: r.seen, line: typeof r.line === 'string' ? r.line : '', hole: r.hole, text: String(r.text ?? '') });
+    const line = typeof r.line === 'string' ? r.line : '';
+    // Without a red nothing but this line speaks for the row: a reader who names none has not seen it.
+    byId.set(r.row, context.noRed && r.row.startsWith('C') && r.seen && !checks(line).length ? { row: r.row, seen: false, line: '', hole: 'critical', text: String(r.text ?? '').trim() || 'no line of the scene is named that compares what happened with what this row promises' }
+      : { row: r.row, seen: r.seen, line, hole: r.hole, text: String(r.text ?? '') });
   }
   const ids = context.rows.map(r => r.id), rows = [...byId.values()];
   if (rows.some(r => !ids.includes(r.row))) return none; // the store would ignore a gap about a foreign row
   const verdict = readingVerdict(rows, ids, goal);
   if (verdict === 'no-answer' || verdict === 'critical') return { verdict, rows, goal };
-  const src = flat(cut(context.scene, SCENE));
-  for (const r of rows) {
-    if (!r.seen || context.rows.some(q => q.id === r.row && MACH.test(q.text))) continue;
-    const lines = r.line.replaceAll('\\n', '\n').split('\n').map(flat).filter(l => Array.from(l).length > SHORT);
-    if (!lines.length || lines.filter(l => !src.includes(l.replace(/[ ;,]+$/u, ''))).length > lines.length / 2) return { verdict: 'unquoted', rows, goal };
-  }
+  if (!quoted(rows, context)) return { verdict: 'unquoted', rows, goal };
   return { verdict: context.shipped ? verdict : 'not-shipped', rows, goal };
 }
 
+/** The second word on critical points. A point is only made small by a line that stands in the scene and looks at the main result of its row. */
+export function pointsAnswer(text: string, points: readonly { row: string; text: string }[], scene: string, /** the scene was not red without the change */ noRed = false): CheckedPoint[] | null {
+  const raw = text.trim(), half = raw.length / 2, once = raw.slice(0, half) === raw.slice(half) ? raw.slice(half) : raw, src = flat(cut(scene, SCENE));
+  let said: { points?: { point?: unknown; line?: unknown; hole?: unknown; text?: unknown }[] }; try { said = JSON.parse(once.match(/\{.*\}/su)?.[0] ?? ''); } catch { return null; }
+  const answers = points.map((p, i): CheckedPoint | null => {
+    const a = Array.isArray(said.points) ? said.points.find(x => Number(x?.point) === i + 1) : undefined, line = typeof a?.line === 'string' ? a.line : '';
+    if (!a || !['critical', 'edge', 'none'].includes(String(a.hole))) return null;
+    const lines = line.replaceAll('\\n', '\n').split('\n').map(flat).filter(l => Array.from(l).length > SHORT), stands = lines.length > 0 && lines.every(l => src.includes(l.replace(/[ ;,]+$/u, ''))) && (!noRed || checks(line).length > 0);
+    if (a.hole !== 'critical' && p.row !== 'goal' && !stands) return null;
+    return { row: p.row, critical: a.hole === 'critical', line, text: String(a.text ?? '') };
+  });
+  return answers.every(a => a !== null) ? answers as CheckedPoint[] : null;
+}
+
 export type Ask = (prompt: string) => Promise<{ text: string; brain: string; conversation: string }>;
-export async function verifyCell(repo: string, cell: DoorCell, proof: CellProof, ask: Ask): Promise<ReadingIn & { v: 1 }> {
+export async function verifyCell(repo: string, cell: DoorCell, proof: CellProof, ask: Ask, /** the last reading of this very proof: a critical point it leaves open is asked about, it is never read away by new readers */ before?: CellReading, /** where the list of unused product files of a main commit is kept */ keep?: string): Promise<ReadingIn & { v: 1 }> {
   if (!cell.contract) throw new Error('the cell has no promise on the board');
   const contract = bindPlannedScenes(cell.contract, cell.id), hash = contractHash(contract);
-  if (proof.v !== 1 || proof.kind !== 'proof' || proof.cell !== cell.id || proof.contractHash !== hash || !proofHolds(proof) || !proof.scenes.length || promiseScenes(contract).some(s => !proof.scenes.includes(s))) throw new Error('no matching proof of this promise');
+  if (proof.v !== 1 || proof.kind !== 'proof' || proof.cell !== cell.id || proof.contractHash !== hash || !proofHolds(proof, contract) || !proof.scenes.length || promiseScenes(contract).some(s => !proof.scenes.includes(s))) throw new Error('no matching proof of this promise');
   if (![proof.commit, proof.parent, proof.main].every(h => /^[a-f0-9]{40}$/u.test(h)) || !proof.kept.every(isUndoProductPath)) throw new Error('invalid proof landing');
   const git = gitAt(repo), g: Git = (...args) => {
     const r = git(args);
@@ -171,8 +231,8 @@ export async function verifyCell(repo: string, cell: DoorCell, proof: CellProof,
   if (!proof.sceneFiles || !Object.keys(proof.sceneFiles).length) throw new Error('the files of the scene proof cannot be compared with main: no scene hash was recorded; measure it again');
   const current = proofHashes(repo, main, proof.scenes, []).sceneFiles;
   if (Object.keys(current).some(f => !proof.sceneFiles![f])) throw new Error('a scene hash was not recorded: measure it again');
-  if (Object.keys(current).some(f => proof.sceneFiles![f] !== current[f]) ||
-      Object.keys(proof.sceneFiles).some(f => proof.sceneFiles![f] !== current[f])) throw new Error('the scene changed after the proof: measure it again');
+  const files = Object.keys(proof.sceneFiles), pairs = files.filter(f => proof.sceneFiles![f] !== current[f]).map(file => ({ file, a: { commit: proof.main, print: proof.sceneFiles![file]! }, b: { commit: main }, scene: files }));
+  if (pairs.length && !pairs.every(sameRunningCode(git, main, () => pairs))) throw new Error('the scene changed after the proof: measure it again');
   const expectations = new Map([...contract.core, ...contract.edges, ...(contract.universe ?? [])].map(r => {
     const q = r as { expect?: unknown; expected?: unknown }, value = q.expect || q.expected;
     return [r.id, typeof value === 'string' ? value : ''] as const;
@@ -180,22 +240,48 @@ export async function verifyCell(repo: string, cell: DoorCell, proof: CellProof,
   const rows = promiseRows(contract).map(r => ({ ...r, expect: expectations.get(r.id) ?? '' })), scene = sceneText(g, main, proof.scenes);
   const breakDiff = proof.breaks?.map(b => `--- ${b.file}\n+++ ${b.file}\n- ${b.from}\n+ ${b.to}`).join('\n') ?? '';
   const events = [...new Set([...proof.with, ...proof.without, ...proof.onmain].flatMap(r => r.events ?? []))];
-  const prompt = readingQuestion({ rows, scene, goal: `${cell.title ?? ''}\n${cell.doneCriterion ?? ''}`, diff: `${g('diff', proof.parent, proof.commit, '--', ...proof.reverted, ...proof.kept)}${breakDiff ? `\n\nCOUNTERFACTUAL BREAK:\n${breakDiff}` : ''}`,
-    red: proof.without.filter(r => !r.green).map(r => r.line).join('\n'), ...(events.length ? { events } : {}) });
-  const context = { rows, scene, shipped: used(g, main, [...proof.reverted, ...(proof.breaks ?? []).map(b => b.file)]) }, readers: ReadingIn['readers'][number][] = [], conversations = new Set<string>();
-  const turn = async () => {
-    const { text, brain, conversation } = await ask(prompt);
-    if (!brain.trim() || !conversation.trim() || conversations.has(conversation)) throw new Error('a named answer from a fresh conversation is required');
-    conversations.add(conversation);
-    return { brain, conversation, ...readAnswer(text, context) };
+  // A fact beside the question: when it cannot be looked up, the reading goes on without it.
+  const alone = ((): string[] => { try { return drivenUnnamed(scene, unnamedOn(g, main, keep)); }
+    catch (e) { debug.log('cell-proof', 'unnamed-files-not-looked-up', { cell: cell.id, main, error: e instanceof Error ? e.message : String(e) }); return []; } })();
+  const without = withoutChange(proof), asked = without === 'red' ? undefined : 'without-red' as const;
+  const facts: Question = { rows, scene, ...(alone.length ? { unnamed: alone } : {}), goal: `${cell.title ?? ''}\n${cell.doneCriterion ?? ''}`, diff: `${g('diff', proof.parent, proof.commit, '--', ...proof.reverted, ...proof.kept)}${breakDiff ? `\n\nCOUNTERFACTUAL BREAK:\n${breakDiff}` : ''}`,
+    red: proof.without.filter(r => !r.green).map(r => r.line).join('\n'), ...(events.length ? { events } : {}), ...(without === 'red' ? {} : { without, broken: !!proof.breaks?.length }) }, prompt = readingQuestion(facts), ordinary = !sensitiveContract(contract), ids = rows.map(r => r.id);
+  const context = { rows, scene, shipped: used(g, main, [...proof.reverted, ...(proof.breaks ?? []).map(b => b.file)]), noRed: without !== 'red' }, readers: ReadingIn['readers'][number][] = [], conversations = new Set<string>();
+  const fresh = async (words: string) => {
+    const said = await ask(words);
+    if (!said.brain.trim() || !said.conversation.trim() || conversations.has(said.conversation)) throw new Error('a named answer from a fresh conversation is required');
+    conversations.add(said.conversation);
+    return said;
   };
-  while (readers.length < READERS) {
+  const turn = async () => { const { text, brain, conversation } = await fresh(prompt); return { brain, conversation, ...readAnswer(text, context) }; };
+  /** The second word on the critical points of one reading · true = the cell is refused. */
+  const refuses = async (at: number): Promise<boolean> => {
+    const open = weighed(readers[at]!, ordinary).open;
+    // A point that refuses by itself needs no second word.
+    if (open.length && readerVerdict(readers[at]!, ids, ordinary) !== 'critical') {
+      const words = pointsQuestion(facts, open);
+      for (let n = 0; ; n++) {
+        const { text, brain, conversation } = await fresh(words), points = pointsAnswer(text, open, scene, without !== 'red');
+        if (points) { readers[at] = { ...readers[at]!, checked: { brain, conversation, points } }; break; }
+        if (n) throw new Error('the second word on a critical gap came without an answer or without a line of the scene');
+      }
+    }
+    if (readerVerdict(readers[at]!, ids, ordinary) === 'critical') return true;
+    // It counts as a reading now, so it has to be one: its lines stand in the scene, and the product uses the changed file.
+    const { brain, conversation, rows: own } = readers[at]!, small = new Set(criticalPoints(readers[at]!).map(p => p.row));
+    if (!context.shipped || !quoted(own.filter(r => !small.has(r.row)), context)) readers[at] = { brain, conversation, rows: [] };
+    return false;
+  };
+  const kept = before && before.asked === asked && before.contractHash === hash && before.proofCommit === proof.commit && isDeepStrictEqual(before.sceneFiles, proof.sceneFiles) ? before.readers.filter(r => criticalPoints(r).length && r.rows.length) : [];
+  let refused = false;
+  for (const r of kept) { if (refused || readers.length >= READERS || conversations.has(r.conversation)) continue; conversations.add(r.conversation); const { verdict: _verdict, ...own } = r; readers.push(own); refused = await refuses(readers.length - 1); }
+  while (!refused && readers.length < READERS) {
     let a = await turn();
     if (a.verdict === 'no-answer' || a.verdict === 'unquoted') a = await turn();
     // The store computes its own verdict. Leaving the rows of a refused answer here would turn it back into a vote.
-    const refused = a.verdict === 'unquoted' || a.verdict === 'not-shipped' || a.verdict === 'no-answer';
-    readers.push(refused ? { brain: a.brain, conversation: a.conversation, rows: [] } : { brain: a.brain, conversation: a.conversation, rows: a.rows, goal: a.goal });
-    if (a.verdict === 'critical') break;
+    const void_ = a.verdict === 'unquoted' || a.verdict === 'not-shipped' || a.verdict === 'no-answer';
+    readers.push(void_ ? { brain: a.brain, conversation: a.conversation, rows: [] } : { brain: a.brain, conversation: a.conversation, rows: a.rows, goal: a.goal });
+    if (a.verdict === 'critical') refused = await refuses(readers.length - 1);
   }
-  return { v: 1, kind: 'reading', cell: cell.id, contractHash: hash, proofCommit: proof.commit, readers };
+  return { v: 1, kind: 'reading', cell: cell.id, contractHash: hash, proofCommit: proof.commit, readers, ...(asked ? { asked } : {}) };
 }

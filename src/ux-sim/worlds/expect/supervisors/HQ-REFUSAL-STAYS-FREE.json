@@ -1,0 +1,4 @@
+{ "schema": 1, "entries": {
+  "supervisors/UNCONFIRMED-HQ-LEAVES-A-LIVE-LOGIN": { "expect": "green", "greenSince": "HQ-REFUSAL-STAYS-FREE", "reason": "While the arbiter is silent a login that has not ended yet is not used and no new token is asked for." },
+  "supervisors/HQ-REFUSAL-NEVER-STARTS-A-PAID-BRAIN": { "expect": "green", "greenSince": "HQ-REFUSAL-STAYS-FREE", "reason": "After the refusal another subscription may answer a relay body or a loop voice, a paid brain never." },
+  "supervisors/HQ-REFUSAL-IS-SHOWN-AS-IT-IS": { "expect": "green", "greenSince": "HQ-REFUSAL-STAYS-FREE", "reason": "The terminal shows the refusal's own sentence and tries, marks and blames no account." } } }

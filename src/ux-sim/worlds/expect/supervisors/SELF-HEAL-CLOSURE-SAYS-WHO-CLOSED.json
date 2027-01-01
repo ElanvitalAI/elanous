@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SELF-HEAL-CLOSURE-SAYS-WHO-CLOSED": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "A host pass measures recovery, attributes its closure, and leaves manual and historical closures intact."
+    }
+  }
+}

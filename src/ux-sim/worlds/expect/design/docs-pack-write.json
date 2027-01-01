@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-PACK-WRITE": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The command exports a made-up project's supported documents and excludes other files."
+    }
+  }
+}

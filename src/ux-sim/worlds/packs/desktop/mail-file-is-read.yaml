@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: MAIL-FILE-IS-READ
+    module: src/ux-sim/sim-world/desktop/mail-file-is-read.ts

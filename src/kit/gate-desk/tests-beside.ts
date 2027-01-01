@@ -11,13 +11,16 @@ import { policiesDir, withOpsValues } from '../ops-values/reader.js';
 
 const policyPath = () => resolve(policiesDir(), 'pregate-light.yaml');
 /** Seconds the tests beside the change may take in one check. The PR's own tests, the tests named like a changed file and the required scenes are never cut. */
-export function besideBudgetSec(path = policyPath()): number {
-  const n = (withOpsValues('pregate-light.yaml', parse(readFileSync(path, 'utf8'))) as { beside_budget_sec?: unknown } | null)?.beside_budget_sec;
-  if (!Number.isSafeInteger(n) || (n as number) < 1) throw new Error('pregate-light policy: positive beside_budget_sec required');
+export const besideBudgetSec = (path = policyPath()): number => seconds('beside_budget_sec', path);
+/** Seconds one file of the PR's own tests or required scenes may take. */
+export const ownTestMaxSec = (path = policyPath()): number => seconds('own_test_max_sec', path);
+function seconds(key: string, path: string): number {
+  const n = (withOpsValues('pregate-light.yaml', parse(readFileSync(path, 'utf8'))) as Record<string, unknown> | null)?.[key];
+  if (!Number.isSafeInteger(n) || (n as number) < 1) throw new Error(`pregate-light policy: positive ${key} required`);
   return n as number;
 }
 
-/** Ships in the check's script (needs run, range, testRun, existsSync, dirname, join). Both the full check and the one after a receipt use it. */
+/** Ships in the check's script (needs run, range, testRun, testRunBeside, existsSync, dirname, join). Both the full check and the one after a receipt use it. */
 export const TESTS_BESIDE_JS = String.raw`
 const isTestFile = f => /\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(f);
 /** The tests a change must run to their end: the ones it changes, and the ones named like a file it changes. */
@@ -51,9 +54,10 @@ const testsBeside = () => {
   }
   return [...found].sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : 1)).map(([file]) => file);
 };
-/** The tests that belong to the change run to their end. The ones beside it follow in small groups; none starts, and none goes on, past their time. */
-const testRunWithin = (must, beside, budgetMs) => {
-  const parts = must.length ? [testRun(['test'], must)] : [], ran = [...must], left = [], began = Date.now();
+/** The tests that belong to the change run to their end, each file in its own process and within ownMs. The ones beside it follow in small groups;
+ *  none starts, and none goes on, past their time. */
+const testRunWithin = (must, beside, budgetMs, ownMs, atOnce) => {
+  const parts = must.length ? [testRunBeside(['test'], must, { timeout: ownMs * must.length, each: ownMs }, atOnce)] : [], ran = [...must], left = [], began = Date.now();
   let cut;
   const broken = r => r.error || r.signal || !r.junit;
   for (let i = 0; i < beside.length; i += 4) {
@@ -68,14 +72,14 @@ const testRunWithin = (must, beside, budgetMs) => {
   const bad = parts.find(broken), last = bad || parts.find(r => r.status !== 0) || parts[0] || { status: 0 };
   const all = key => parts.map(r => r[key] || '').join('\n');
   return { status: last.status, signal: last.signal, error: last.error, stdout: all('stdout'), stderr: all('stderr'), log: all('log'),
-    junit: parts.every(r => r.junit) ? parts.length ? all('junit') : '<testsuites></testsuites>' : null, files: ran, beside: { of: beside.length, left } };
+    junit: parts.every(r => r.junit) ? parts.length ? all('junit') : '<testsuites></testsuites>' : null, files: ran, stood: parts[0]?.stood, parts: parts.flatMap(r => r.parts || [r]).map(r => ({ log: r.log, junit: r.junit, files: r.files })), beside: { of: beside.length, left } };
 };`;
 
 /** What the receipt says of the tests that were left out · null = all ran. */
-export function besideSelection(steps: readonly { readonly name: string; readonly beside?: unknown }[], focused: number): { tests: number; of: number; cut: true; late: string[] } | null {
+export function besideSelection(steps: readonly { readonly name: string; readonly beside?: unknown }[], focused: number): { tests: number; of: number; cut: true; late: string[]; omitted: string[] } | null {
   const b = steps.find(s => s.name === 'focused')?.beside as { left?: unknown } | undefined;
   const left = Array.isArray(b?.left) ? b.left.filter((f): f is string => typeof f === 'string') : [];
-  return left.length ? { tests: focused, of: focused + left.length, cut: true, late: left } : null;
+  return left.length ? { tests: focused, of: focused + left.length, cut: true, late: left, omitted: left } : null;
 }
 
 export const LIGHT_TIMED_OUT = 'light check ran out of time twice on this head';

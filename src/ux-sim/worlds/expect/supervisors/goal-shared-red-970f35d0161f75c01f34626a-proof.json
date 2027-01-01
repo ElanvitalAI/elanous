@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-970F35D0161F75C01F34626A-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The old graph measured waiver is refused before dispatch without changing the failed ledger."
+    }
+  }
+}

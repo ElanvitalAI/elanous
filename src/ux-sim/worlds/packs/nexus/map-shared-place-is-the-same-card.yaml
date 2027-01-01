@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: MAP-SHARED-PLACE-IS-THE-SAME-CARD
+    module: src/ux-sim/sim-world/nexus/map-shared-place-is-the-same-card.ts

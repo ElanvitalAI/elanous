@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAST-READING-WITH-ITS-AGE": {
+      "expect": "green",
+      "greenSince": "2026-12-23 #51645",
+      "reason": "OP live tick retains the last KPI for 45 minutes and reports its age; conflict checks fail closed."
+    }
+  }
+}

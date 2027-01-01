@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: PROOF-ONLY-ANSWER-END-TO-END
+    module: src/ux-sim/sim-world/land/proof-only-answer-end-to-end.ts

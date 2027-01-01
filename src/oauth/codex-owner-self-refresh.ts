@@ -8,6 +8,7 @@
 // A: (1) refresh the selected account locally (named accounts: refresh token in its home; default: re-adopt ~/.codex —
 //    the official CLI owns that refresh), (2) if that fails, mark the account unhealthy so rotation skips it and use
 //    the next usable account, (3) only then fail, naming each account and its reason code. Never a mirror request.
+import { refusedByHeadquarters } from './headquarters-refusal.js';
 import { DEFAULT_CODEX_ACCOUNT, isValidAccountName } from './codex-account.js';
 
 export type CodexOwnerRecoveryReason =
@@ -75,7 +76,7 @@ export async function recoverCodexAuthOnOwner(deps: CodexOwnerRecoveryDeps): Pro
           return { ok: true, account: selected, via: 'refreshed' };
         }
         reason = 'missing';
-      } catch (error) { reason = codexOwnerRecoveryReasonOf(error); }
+      } catch (error) { if (refusedByHeadquarters(error)) throw error; reason = codexOwnerRecoveryReasonOf(error); }
     }
     tried.push([selected, reason]);
     try { deps.markUnusable(selected); } catch { /* the fallback below still runs */ }
@@ -91,7 +92,7 @@ export async function recoverCodexAuthOnOwner(deps: CodexOwnerRecoveryDeps): Pro
         return { ok: true, account: name, via: 'fallback', ...(selected ? { from: selected } : {}) };
       }
       tried.push([name, 'missing']);
-    } catch (error) { tried.push([name, codexOwnerRecoveryReasonOf(error)]); }
+    } catch (error) { if (refusedByHeadquarters(error)) throw error; tried.push([name, codexOwnerRecoveryReasonOf(error)]); }
   }
   const detail = codexOwnerRecoveryDetail(tried);
   log('owner-recovery-failed', { detail });

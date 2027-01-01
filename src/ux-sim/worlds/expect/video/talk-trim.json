@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "video/MOTION-TRIMS-TALK-BY-WORDS": {
+      "expect": "green",
+      "greenSince": "2027-01-01 MOTION-TRIMS-TALK-BY-WORDS",
+      "reason": "A talked film is heard on this computer, its cuts are shown in a table, and only the person's yes makes one new film: whole words, silent joins, subtitles on the new time, the original untouched."
+    }
+  }
+}

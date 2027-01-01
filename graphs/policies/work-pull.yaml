@@ -29,14 +29,23 @@ coordinator_hold_min: 0
 # split            true = a hand pull takes a ready code cell whoever is accountable (the coordinator stays owner, the hand
 #                  becomes writer) · false = the pre-split rule (unhinted coordinator cells skipped) — the rollback switch.
 # supervisor_seats never take an execution lease from the pool (E3 · they hold accountability, not work).
-# off_pool_lanes   id globs of incident / mail-conversion lanes: kept off the hand pool and the board supply KPI
-#                  (ready_to_claim) — COS mail ledger / TRAIN-MANAGER repair lane own them (C3).
+# off_pool_lanes   id globs of mail-conversion lanes: kept off the hand pool and the board supply KPI
+#                  (ready_to_claim) — the COS mail ledger owns them (C3). LAND-REPAIR-* left the list 12-18 (repair_cells below).
 # requires         C2 adapter: today's marks read as capability tags. A coordinator-owned cell carrying one is taken only by a
 #                  hand whose skills include the tag (no hand has `crown` → 대표 cells stay with their accountable seat).
+# repair_cells     LAND-REPAIR-HAND-POOL (0.4.19 P0 · OP 12-18 12:5x): the land graph's repair cells (one per refused PR · id =
+#                  prefix + PR number · the prefix is graphs/loop-agents/land-steward/repair-cell.yaml cell.id_prefix — the one
+#                  literal) are ON the hand pool — 12-18 237 P0 repair cells sat off-pool and landing fell 28/h → 9/h.
+#                  fleet_seats lease holder globs that are the fleet's own repair bodies — any OTHER live lease on the repair cell
+#                              is a hand lease: the fleet proposal / repair lane / train smart-merge yield (`hand-lease <seat>`)
+#                  The PR under repair (#N of <prefix>N) is never counted as a competing writer of its own repair cell
+#                  (work next · work claim · seat assign — src/kit/work-pull/repair-cells.ts).
 ownership:
   split: true
   supervisor_seats: [OP, DIRECTOR, CLAUDE-OP]
-  off_pool_lanes: ['*-MAIL-*', 'LAND-REPAIR-*']
+  off_pool_lanes: ['*-MAIL-*']
+  repair_cells:
+    fleet_seats: ['fleet-batch@*']
   requires:
     crown: ["\U0001F451", "[crown]"]   # the crown emoji, escaped (PUBLIC-EXPORT)
     real-machine: ['실기']

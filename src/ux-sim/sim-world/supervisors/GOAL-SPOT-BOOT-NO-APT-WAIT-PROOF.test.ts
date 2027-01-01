@@ -6,7 +6,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadSpotPolicy, offerArg } from '../../../res-graphs/spot-workers.js';
+import { loadSpotPolicy, offerArg, spotAptPackages } from '../../../res-graphs/spot-workers.js';
 
 const ACTUATOR = 'scripts/res/spot-actuator.sh';
 function world(market: 'spot' | 'on-demand', upgrade: 'none' | 'polite' | 'stuck') {
@@ -31,7 +31,9 @@ function world(market: 'spot' | 'on-demand', upgrade: 'none' | 'polite' | 'stuck
     put('ssh', 'while [[ $1 == -* ]]; do shift 2; done; shift; exec bash -c "$*"');
     put('unshare'); put('sudo', '[[ $1 != -n ]] || shift; exec "$@"');
     put('systemctl', `echo "$*" >> "${at('units')}"; case "$*" in *show*upgrade.service) [[ -e ${at('lock')} ]] && echo activating || echo inactive ;; *show*) echo inactive ;; esac`);
-    put('dpkg', `grep -qxF "$2" "${at('installed')}" 2>/dev/null`);
+    // Packages are asked for as name=version (12-25): the made-up package database says which version is there, and only that one is new enough.
+    put('dpkg-query', `v=$(sed -n "s/^\${!#}=//p" "${at('installed')}" 2>/dev/null | head -1); [[ -n $v ]] && printf 'installed %s' "$v"`);
+    put('dpkg', '[[ $1 == --compare-versions && $2 == "$4" ]]');
     put('apt-get', `[[ " $* " == *' install '* ]] || exit 0
 [[ ! -e "${at('lock')}" ]] || { echo 'E: Unable to acquire the dpkg frontend lock' >&2; exit 100; }
 [[ ! -e "${at('port80-closed')}" ]] || { echo 'E: Unable to fetch some archives' >&2; exit 100; }
@@ -50,14 +52,14 @@ seen=; for a in "$@"; do [[ -z $seen || $a == -* ]] || echo "$a" >> "${at('insta
     const ports = [...script.slice(end).matchAll(/ip daddr \{ \$ips \} tcp dport (\S+) accept/g)].map(m => m[1]);
     if (market === 'spot') { expect(ports).toEqual(['443']); expect(script.slice(end)).toContain('policy drop'); writeFileSync(at('port80-closed'), ''); }
     const wanted = offerArg(offer, p).aptPackages as string[];
-    const catchup = door('version', { aptPackages: p.providers.aptPackages });
+    const catchup = door('version', { aptPackages: spotAptPackages(p.providers.aptPackages) });
     return { wanted, installed: text('installed').split('\n').filter(Boolean), units: text('units'), asked: text('asked'), alive, catchup };
   } finally { holder?.kill('SIGKILL'); rmSync(dir, { recursive: true, force: true }); }
 }
 
 test('a quiet boot installs every package before the firewall, and catch-up passes behind it', () => {
   const r = world('spot', 'none');
-  expect(r.wanted).toContain('gh'); expect(r.installed).toEqual(r.wanted);
+  expect(r.wanted.map(p => p.split('=')[0])).toContain('gh'); expect(r.installed).toEqual(r.wanted);
   expect(r.units).toStartWith('mask --now apt-daily.timer apt-daily-upgrade.timer\n');
   expect(r.catchup.stderr).toBe(''); expect(r.catchup.status).toBe(0);
 });

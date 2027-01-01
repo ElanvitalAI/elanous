@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-D2C8B5595D4B30AB5013-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Real run-doctor observes duplicate and repeated questions, safe continuations and destructive approval routing."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-50205-PROOF": {
+      "expect": "green",
+      "reason": "Synthetic proof for PR #50205 rebuild: retired host reap and lock-time re-verification of remoteRun and overdue condition.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

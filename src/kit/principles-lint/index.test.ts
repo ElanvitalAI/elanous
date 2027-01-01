@@ -61,7 +61,7 @@ test('policy: the baseline bundle parses with stage columns; an enforced-elsewhe
 test('the repo policy file loads clean and names the implemented checks', () => {
   const real = loadPrinciplesPolicy(principlesPolicyPath());
   expect(real.problems).toEqual([]);
-  expect(real.rules.filter((r) => r.check).map((r) => r.name).sort()).toEqual(['core-edge-proof', 'done-proof-required', 'live-wait-done', 'no-edge-fu', 'owner-valid']);
+  expect(real.rules.filter((r) => r.check).map((r) => r.name).sort()).toEqual(['core-edge-proof', 'done-proof-required', 'live-wait-done', 'machine-cell-says-its-fault', 'no-edge-fu', 'owner-valid']);
 });
 
 test('live-wait-done: kind/dispatchKind/universe decide the class — the criterion text is never read', () => {

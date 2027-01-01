@@ -35,7 +35,7 @@ for (const { enabled, offset } of [{ enabled: false, offset: 1 }, { enabled: fal
     const branch = target.headRef!;
     world.checkout(branch, 'main');
     world.write({
-      'src/example-48595.ts': `import { base } from './base'; export const answer = base + ${offset};\n`,
+      'src/example-48595.ts': `import { base } from './base'; export const answer = base + ${enabled ? 2 : offset};\n`,
       'src/example-48595.test.ts': "import { test, expect } from 'bun:test'; import { answer } from './example-48595'; test('uses main and PR changes', () => expect(answer).toBe(42));\n",
     });
     const original = world.commit('PR adds one');
@@ -58,8 +58,8 @@ for (const { enabled, offset } of [{ enabled: false, offset: 1 }, { enabled: fal
     expect(red).toMatchObject({ rc: 1 });
     if (!('receiptPath' in red) || !red.receiptPath) throw Error('missing RED');
     expect(red.outTail).toContain('focused=1');
-    expect(red.outTail).toContain('changed-tsc=0');
     const main = world.onMain({ 'src/base.ts': 'export const base = 41;\n' });
+    expect(red.outTail).toContain('changed-tsc=0');
     utimesSync(red.receiptPath, old, old);
     expect(findSameHeadPregateReceipt(root, target.number, original)).toBeNull();
     for (const p of prs.slice(1)) {
@@ -157,7 +157,10 @@ for (const { enabled, offset } of [{ enabled: false, offset: 1 }, { enabled: fal
         return { ok: true, detail: 'local pregate' };
       },
     };
-    const conductor = { dir, runId, now: new Date(now), policy: loadFleetConductorPolicy(), ports };
+    const loaded = loadFleetConductorPolicy();
+    // source: #66063 — fixture turns the capsule share off for deterministic mission placement
+    const policy = { ...loaded, yield: { ...loaded.yield, capsuleShare: 0 } };
+    const conductor = { dir, runId, now: new Date(now), policy, ports };
     expect(await nodeWrite(conductor)).toMatchObject({ written: [owner + ':template'] });
     expect(nodeVerify(conductor)).toMatchObject({ pass: [owner] });
     nodeExecution(conductor);

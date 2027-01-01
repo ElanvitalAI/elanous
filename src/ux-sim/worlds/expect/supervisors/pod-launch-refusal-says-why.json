@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/POD-LAUNCH-REFUSAL-SAYS-WHY": {
+      "expect": "green",
+      "reason": "No-launch stop records carry the incident reason and wait.",
+      "greenSince": "POD-LAUNCH-REFUSAL-SAYS-WHY"
+    }
+  }
+}

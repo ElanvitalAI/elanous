@@ -121,23 +121,29 @@ export function createControlledBackend(deps: ElsMcpControlDeps): ElsMcpBackend 
     const writeViolation = readOnly && (action === 'do' || action === 'input' || action === 'new')
       ? 'read-only MCP surface: write actions (do/input/new) are forbidden'
       : undefined;
-    // ASIDE-ELS-MCP-READONLY: browser MCP principals never inherit the local seatless operator relaxation
-    // in control.ts — read-only MCP stays strictly default-deny against control-allow.json.
-    const explicitAllowViolation = readOnly && !writeViolation
+    // MCP requires explicit grants even when the shared door allows seatless callers. ACP retains
+    // the shared door's seatless behavior, except on the strictly read-only surface.
+    const effectiveViolation = () => writeViolation ?? (
+      (readOnly || principal.kind === 'mcp-stdio')
       && !authorize(loadAllowList(deps.stateDir), toPrincipal(principal), target, action)
-      ? 'read-only MCP surface: principal not authorized in control-allow.json'
-      : undefined;
-    const effectiveViolation = writeViolation ?? explicitAllowViolation ?? violation;
+        ? (readOnly ? 'read-only MCP surface: principal not authorized in control-allow.json' : 'not in control-allow.json')
+        : violation
+    );
     // One door per call: its executor is exactly this call, run at most once and only after authorize (+ HITL).
     let ran: (() => Promise<ElsResult>) | undefined = call;
     const door = createControl({
       stateDir: deps.stateDir,
       ...(deps.now ? { now: deps.now } : {}),
       ...(deps.hitl && !readOnly ? { hitl: deps.hitl } : {}),
-      ...(effectiveViolation !== undefined ? { guard: () => effectiveViolation } : {}),
+      guard: effectiveViolation,
       execute: async () => { const once = ran; ran = undefined; return once ? once() : { exitCode: 2, message: 'els mcp: executor ran twice' }; },
     });
-    return outcomeToResult(await door.run({ principal: toPrincipal(principal), action, target, ...(text !== undefined ? { text } : {}) }));
+    const outcome = await door.run({ principal: toPrincipal(principal), action, target, ...(text !== undefined ? { text } : {}) });
+    if (!outcome.ok && outcome.code === 'denied' && outcome.reason === 'not in control-allow.json') {
+      const reason = writeViolation ?? (readOnly ? 'read-only MCP surface: principal not authorized in control-allow.json' : outcome.reason);
+      return outcomeToResult({ ...outcome, reason, message: `els ${action}: denied for ${principal.id} (${reason})` });
+    }
+    return outcomeToResult(outcome);
   };
   // Unknown panes and remote addresses still walk the door — the caller's right to ask is checked (and audited)
   // before any existence answer. `shell: true` keeps classification fail-closed for the not-yet-known pane.
@@ -258,6 +264,9 @@ export const elsNewViolation = (command: readonly string[], env: Record<string, 
 
 /** The inner backend: one request per call to the local els server socket. Serve it only behind createControlledBackend. */
 export function createSocketBackend(socketPath: string, env: Record<string, string | undefined> = process.env, cwd: string = process.cwd()): ElsMcpBackend {
+  // MCP is authorized by control-allow.json, not by whichever pane or owner credential the embedding process happens to carry.
+  // The els server still enforces its own peer policy; the MCP control door is the only grant for this surface.
+  const send = (request: Parameters<typeof requestEls>[1]) => requestEls(socketPath, request, 10_000, null);
   const local = (address: string): { pane: string; at?: { ws: string; tab: string } } | ElsResult => {
     const parsed = parseAddress(address);
     if (!parsed) return { pane: address };
@@ -265,26 +274,26 @@ export function createSocketBackend(socketPath: string, env: Record<string, stri
     return { pane: parsed.pane, at: { ws: parsed.ws, tab: parsed.tab } };
   };
   return {
-    ls: () => requestEls(socketPath, { op: 'ls' }),
+    ls: () => send({ op: 'ls' }),
     read: async (_principal, address) => {
       const target = local(address);
-      return 'exitCode' in target ? target : requestEls(socketPath, { op: 'read', ...target });
+      return 'exitCode' in target ? target : send({ op: 'read', ...target });
     },
     do: async (principal, address, text) => {
       const target = local(address);
-      return 'exitCode' in target ? target : requestEls(socketPath, { op: 'do', ...target, text, from: principal.id });
+      return 'exitCode' in target ? target : send({ op: 'do', ...target, text, from: principal.id });
     },
     input: async (principal, address, text) => {
       const target = local(address);
-      return 'exitCode' in target ? target : requestEls(socketPath, { op: 'input-line', ...target, text, from: principal.id });
+      return 'exitCode' in target ? target : send({ op: 'input-line', ...target, text, from: principal.id });
     },
     newPane: (_principal, input) => {
       const args = withNewDefaults({ ws: input.ws, cwd: input.cwd, title: input.title, command: input.command ?? [] }, env, cwd);
-      return requestEls(socketPath, { op: 'new', ws: args.ws, cwd: args.cwd, command: args.command, ...(args.title ? { title: args.title } : {}) });
+      return send({ op: 'new', ws: args.ws, cwd: args.cwd, command: args.command, ...(args.title ? { title: args.title } : {}) });
     },
     // The els server has no dedicated status op — status questions ride the real `ls` path and pick out the pane's row.
     status: async (_principal, address) => {
-      const listed = await requestEls(socketPath, { op: 'ls' });
+      const listed = await send({ op: 'ls' });
       if (listed.exitCode !== 0) return listed;
       if (address === undefined) return listed;
       const parsed = parseAddress(address);

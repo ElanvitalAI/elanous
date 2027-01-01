@@ -1,7 +1,7 @@
 // COPILOT-GOAL-CONDUCTOR · COPILOT-MIXED-CLI-PARITY — focused tests: pure verbs against the shipped policy (literals) ⊕ the two
 // scenes (the real graph file over the real handlers with fake bodies · src/ux-sim/sim-world/copilot/).
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { simWorldScenarios as toDone } from '../ux-sim/sim-world/copilot/copilot-goal-to-done.js';
@@ -11,7 +11,6 @@ import { CopilotEventLog, copilotEventProblems, readCopilotEvents } from './even
 import { assignParts, diffSnapshots, ignoredPath, loadCopilotPolicy, parityVerdict, parseClarified, parsePlan, planProblems, programHere } from './goal.js';
 import { asksOf, runCheck, type CopilotPorts } from './graph.js';
 import { folderReadText, folderSnapshot } from './folder.js';
-import { writeFileSync } from 'node:fs';
 
 const policy = loadCopilotPolicy();
 
@@ -25,6 +24,99 @@ test('homepage file check rejects a frame and accepts a real page', async () => 
     writeFileSync(join(root, 'index.html'), '<h1>Our bakery</h1><p>Fresh bread is baked every morning with locally grown ingredients for our neighborhood.</p><p>Visit us Monday through Saturday for bread, pastries, and coffee.</p>');
     expect((await runCheck(check, root, ports, 'Make me a homepage')).ok).toBe(true);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+describe('runCheck judge folder', () => {
+  test('reads sorted text files in a folder and skips pictures, built output and lock files', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'judge-folder-'));
+    try {
+      mkdirSync(join(root, 'src', 'dist'), { recursive: true });
+      writeFileSync(join(root, 'src', 'b.ts'), 'export const b = 2;');
+      writeFileSync(join(root, 'src', 'a.ts'), 'export const a = 1;');
+      writeFileSync(join(root, 'src', 'logo.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+      writeFileSync(join(root, 'src', 'bun.lock'), 'lock');
+      writeFileSync(join(root, 'src', '.env'), 'NOT_FOR_A_QUESTION=1');
+      for (const key of ['id_ed25519_work', 'id_rsa-prod', 'site.pem', 'own.key']) writeFileSync(join(root, 'src', key), 'NOT_FOR_A_QUESTION=1');
+      writeFileSync(join(root, 'src', 'dist', 'bundle.js'), 'built');
+      let seenUser = '';
+      const ports = {
+        policy,
+        snapshot: (dir: string) => folderSnapshot(dir, policy),
+        readText: folderReadText,
+        llm: async (_sys: string, user: string) => { seenUser = user; return JSON.stringify({ yes: true, why: 'ok' }); },
+      } as unknown as CopilotPorts;
+      const res = await runCheck({ id: 'j1', kind: 'judge', question: 'Are a and b defined?', paths: ['src'] }, root, ports);
+      expect(res.ok).toBe(true);
+      expect(seenUser).toContain('--- src/a.ts\nexport const a = 1;');
+      expect(seenUser).toContain('--- src/b.ts\nexport const b = 2;');
+      expect(seenUser.indexOf('src/a.ts')).toBeLessThan(seenUser.indexOf('src/b.ts'));
+      expect(seenUser).not.toContain('logo.png');
+      expect(seenUser).not.toContain('bun.lock');
+      expect(seenUser).not.toContain('NOT_FOR_A_QUESTION');
+      expect(seenUser).not.toContain('dist/bundle.js');
+
+      // trailing slash and '.' are accepted
+      const resSlash = await runCheck({ id: 'j2', kind: 'judge', question: 'ok?', paths: ['src/'] }, root, ports);
+      expect(resSlash.ok).toBe(true);
+      const resDot = await runCheck({ id: 'j3', kind: 'judge', question: 'ok?', paths: ['.'] }, root, ports);
+      expect(resDot.ok).toBe(true);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('shares space evenly and names cut or left-out files when a folder exceeds the limit', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'judge-limit-'));
+    try {
+      mkdirSync(join(root, 'src'), { recursive: true });
+      const big = 'x'.repeat(15000);
+      writeFileSync(join(root, 'src', 'a.ts'), big);
+      writeFileSync(join(root, 'src', 'b.ts'), big);
+      let seenUser = '';
+      const ports = {
+        policy,
+        snapshot: (dir: string) => folderSnapshot(dir, policy),
+        readText: folderReadText,
+        llm: async (_sys: string, user: string) => { seenUser = user; return JSON.stringify({ yes: true, why: 'ok' }); },
+      } as unknown as CopilotPorts;
+      const res = await runCheck({ id: 'j1', kind: 'judge', question: 'Check size?', paths: ['src'] }, root, ports);
+      expect(res.ok).toBe(true);
+      expect(seenUser).toContain('Cut files');
+      expect(seenUser).toContain('src/a.ts');
+      expect(seenUser).toContain('src/b.ts');
+      // each file gets half of judgeMaxBytes (10000 B)
+      const aPart = seenUser.split('--- src/a.ts\n')[1]!.split('\n--- src/b.ts')[0]!;
+      expect(aPart.length).toBe(10000);
+
+      // too many files: some are left out and named
+      mkdirSync(join(root, 'many'), { recursive: true });
+      for (let i = 0; i < 120; i++) writeFileSync(join(root, 'many', `f${String(i).padStart(3, '0')}.ts`), 'z'.repeat(250));
+      const resMany = await runCheck({ id: 'j2', kind: 'judge', question: 'Many?', paths: ['many'] }, root, ports);
+      expect(resMany.ok).toBe(true);
+      expect(seenUser).toContain('Left-out files');
+      expect(seenUser).toContain('many/f119.ts');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('empty folder and ../x stay missing/refused; file check on a folder stays unchanged', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'judge-edge-'));
+    try {
+      mkdirSync(join(root, 'empty'), { recursive: true });
+      const ports = {
+        policy,
+        snapshot: (dir: string) => folderSnapshot(dir, policy),
+        readText: folderReadText,
+        llm: async () => { throw new Error('llm should not be called'); },
+      } as unknown as CopilotPorts;
+      expect(await runCheck({ id: 'j1', kind: 'judge', question: 'ok?', paths: ['empty'] }, root, ports)).toEqual({
+        check: 'j1', ok: false, detail: 'missing empty',
+      });
+      expect(await runCheck({ id: 'j2', kind: 'judge', question: 'ok?', paths: ['../x'] }, root, ports)).toEqual({
+        check: 'j2', ok: false, detail: 'missing ../x',
+      });
+      expect(await runCheck({ id: 'f1', kind: 'file', path: 'empty' }, root, ports)).toEqual({
+        check: 'f1', ok: false, detail: 'empty missing',
+      });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
 });
 
 describe('copilot verbs', () => {

@@ -1,0 +1,23 @@
+id: excel.change
+name: excel.change
+title: Change cells in an Excel workbook
+kind: change
+input:
+  type: object
+  required: [file, out, changes]
+  properties:
+    file: { type: string }
+    out: { type: string }
+    overFormula: { type: boolean }
+    changes:
+      type: array
+      items:
+        type: object
+        required: [sheet, cell, value]
+        properties:
+          sheet: { type: string }
+          cell: { type: string }
+          value: { type: [string, number, boolean, 'null'] }
+          overFormula: { type: boolean }
+run:
+  ts: src/win-actions/excel-change.ts

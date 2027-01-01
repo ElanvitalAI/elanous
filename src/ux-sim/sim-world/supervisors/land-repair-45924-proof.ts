@@ -53,7 +53,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const queuedWithNewReceipt = queue.snapshot();
     if (redReview.admit || redReview.cls !== 'review-fail' || !greenReview.admit || greenReview.via !== 'clear'
       || queuedWithOldReceipt !== ''
-      || queuedWithNewReceipt !== '45924|p1 green-intake head=9f5d6c2b1234 receipt=45924-9f5d6c2b1234-fixture\n') {
+      // FRESH-GREEN-FIRST (#54565): the queue line also says when the head turned green.
+      || queuedWithNewReceipt !== '45924|p1 green-intake head=9f5d6c2b1234 receipt=45924-9f5d6c2b1234-fixture green=2026-12-13T00:00Z\n') {
       return { ok: false, reason: 'Unexpected review or train admission',
         diff: JSON.stringify({ redReview, greenReview, queuedWithOldReceipt, queuedWithNewReceipt }) };
     }

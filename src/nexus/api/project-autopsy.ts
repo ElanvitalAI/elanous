@@ -2,14 +2,16 @@ import { jsonResponse } from './json-response.js';
 import { readReleaseRuns, type ReleaseRunView } from './ops-api.js';
 import { listPendingApprovals, type PendingApprovalSummary } from './workflow-approvals.js';
 import { getProject, type Project } from '../../project/project-store.js';
-import { classifyMergeFailure, type MergeFailureKind } from '../../self-implement/regate-detail.js';
+import { classifyMergeFailure, isDuplicatePrDisposition, type MergeFailureKind } from '../../self-implement/regate-detail.js';
+
+type ProjectAutopsyFailureKind = MergeFailureKind | 'pr:duplicate';
 
 /** One failed node of a release run explicitly assigned to the project. */
 export interface ProjectAutopsyFailure {
   runId: string;
   nodeId: string;
   summary: string;
-  kind: MergeFailureKind;
+  kind: ProjectAutopsyFailureKind;
   status: string;
   startedAt?: string;
   endedAt?: string;
@@ -18,7 +20,7 @@ export interface ProjectAutopsyFailure {
 
 /** Failure-kind rollup across the project's failed rows (desc by count, kind asc). */
 export interface ProjectAutopsyCause {
-  kind: MergeFailureKind;
+  kind: ProjectAutopsyFailureKind;
   count: number;
   runs: string[];
 }
@@ -86,11 +88,12 @@ export function handleProjectAutopsy(req: Request, rawId: string, deps: ProjectA
     if (run.projectId !== project.id) continue;
     for (const node of run.nodes) {
       if (node.ok !== false) continue;
+      const mergeKind = classifyMergeFailure(node.summary);
       failures.push({
         runId: run.runId,
         nodeId: node.nodeId,
         summary: node.summary,
-        kind: classifyMergeFailure(node.summary),
+        kind: mergeKind === 'other' && isDuplicatePrDisposition(node.summary) ? 'pr:duplicate' : mergeKind,
         status: run.status,
         ...(node.startedAt !== undefined ? { startedAt: node.startedAt } : {}),
         ...(node.endedAt !== undefined ? { endedAt: node.endedAt } : {}),
@@ -102,7 +105,7 @@ export function handleProjectAutopsy(req: Request, rawId: string, deps: ProjectA
   }
   const failuresTruncated = failures.length > FAILURE_LIMIT;
   if (failuresTruncated) failures.length = FAILURE_LIMIT;
-  const counts = new Map<MergeFailureKind, { count: number; runs: Set<string> }>();
+  const counts = new Map<ProjectAutopsyFailureKind, { count: number; runs: Set<string> }>();
   for (const failure of failures) {
     const entry = counts.get(failure.kind) ?? { count: 0, runs: new Set<string>() };
     entry.count += 1;

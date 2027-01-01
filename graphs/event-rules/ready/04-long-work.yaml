@@ -1,0 +1,11 @@
+id: long-work
+title: When a long job is finished
+description: Give it a name and Elanous will keep the result here.
+blank: name
+rule:
+  name: ''
+  trigger: inside
+  inside: job_done
+  action: notify
+  target: here
+  lang: en

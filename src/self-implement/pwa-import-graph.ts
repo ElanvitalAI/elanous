@@ -115,12 +115,12 @@ export function bundledPwaSrcImports(cwd: string): { file: string; specifier: st
     if (visited.has(file)) continue;
     visited.add(file);
     for (const specifier of pwaValueSpecifiers(file, readFileSync(join(root, file), 'utf8'))) {
-      if (file.startsWith('src/')) found.push({ file, specifier });
       const target = specifier.startsWith('@/') && file.startsWith('apps/pwa/')
         ? resolve(root, 'apps/pwa/src', specifier.slice(2)) : resolve(root, dirname(file), specifier);
-      const base = relative(root, target).split(sep).join('/').replace(/\.js$/, '');
+      const base = relative(root, target).split(sep).join('/');
+      if (file.startsWith('src/') || base.startsWith('src/')) found.push({ file, specifier });
       if (!base.startsWith('src/') && !base.startsWith('apps/pwa/src/')) continue;
-      const resolved = [base, ...importCandidates(base)].find((candidate) => available.has(candidate));
+      const resolved = importCandidates(base).find((candidate) => available.has(candidate));
       if (resolved && !visited.has(resolved)) queue.push(resolved);
     }
   }

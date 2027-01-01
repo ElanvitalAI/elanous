@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62507-PROOF": {
+      "expect": "green",
+      "reason": "Failed workspace copies survive pressure until their retention expires.",
+      "greenSince": "LAND-REPAIR-62507"
+    }
+  }
+}

@@ -171,8 +171,25 @@ export async function repairSanity(s: Sources, findings: Finding[], root: string
       action = budget.left() > 0 ? await within(act(f, itemBudget), itemBudget, f.kind) : 'deferred';
       if (isMirror(f) && !['mirror-repair-held', 'deferred'].includes(action)) copied(f.host, action);
     } catch (e) { error = String(e); errors.push(f.host + ': ' + error); action = 'failed'; if (isMirror(f)) cut(f.host, e); }
-    appendFileSync(join(root, 'host-registry', 'heal.jsonl'), JSON.stringify({ at: now, by: 'HEAL', kind: f.kind, host: f.host, detail: f.detail, action, ...(error ? { error } : {}) }) + '\n');
+    // A-DIFFERENCE-IS-SAID-ONCE (12-31: 106,416 rows in ten days, 1,367 different ones; fourteen lines stood there 1,699 times each).
+    // A row is written when the answer to a difference is new or has changed; the same answer again is only counted.
+    const key = [f.kind, f.host, f.detail].join('|'), word = action + (error ? ' ' + error.slice(0, 200) : '');
+    const before = said[key];
+    if (before?.action === word) { said[key] = { ...before, again: (before.again ?? 0) + 1, last: now.toISOString() }; continue; }
+    said[key] = { action: word, at: now.toISOString(), again: 0, last: now.toISOString() };
+    appendFileSync(join(root, 'host-registry', 'heal.jsonl'), JSON.stringify({ at: now, by: 'HEAL', kind: f.kind, host: f.host, detail: f.detail, action, ...(error ? { error } : {}),
+      ...(before ? { was: before.action, sameFor: before.again } : {}) }) + '\n');
   } };
+  const saidPath = join(root, 'host-registry', 'heal-said.json');
+  let said: Record<string, { action: string; at: string; again: number; last: string }> = {};
+  try { said = JSON.parse(readFileSync(saidPath, 'utf8')) as typeof said; } catch { said = {}; }   // unread = everything is said once more
   // A copy takes minutes and needs no census, so it runs beside the rest.
-  await Promise.all([run(findings.filter(isMirror)), (async () => { inventory = await measure(); await run(findings.filter(f => !isMirror(f))); })()]);
+  try {
+    await Promise.all([run(findings.filter(isMirror)), (async () => { inventory = await measure(); await run(findings.filter(f => !isMirror(f))); })()]);
+  } finally {
+    // A difference that is gone is forgotten, so that it is said again when it comes back. One that was not reached this round stays.
+    const here = new Set(findings.map(f => [f.kind, f.host, f.detail].join('|')));
+    for (const key of Object.keys(said)) if (!here.has(key)) delete said[key];
+    try { const tmp = saidPath + '.' + process.pid; writeFileSync(tmp, JSON.stringify(said)); renameSync(tmp, saidPath); } catch { /* next round says them once more */ }
+  }
 }

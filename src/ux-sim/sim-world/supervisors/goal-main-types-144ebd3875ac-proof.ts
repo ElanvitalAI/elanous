@@ -31,7 +31,7 @@ function readText(path: string): ReadResult {
 }
 
 function tracked(root: string, path: string): GitResult {
-  const result = spawnSync('git', ['ls-files', '--', path], { cwd: root, encoding: 'utf8' });
+  const result = spawnSync('git', ['ls-files', '--', path], { maxBuffer: 256 * 1024 * 1024, cwd: root, encoding: 'utf8' });
   if (result.error || result.status !== 0) {
     const detail = result.error?.message ?? (result.stderr.trim() || 'unknown git read failure');
     return { ok: false, reason: `could not read git index for ${path}: ${detail}` };

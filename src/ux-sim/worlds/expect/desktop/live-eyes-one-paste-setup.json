@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-ONE-PASTE-SETUP": {
+      "expect": "green",
+      "reason": "The settings card checks pasted and saved keys with a fake model list, while the existing offer shows price and daily limit; spending-limit setup remains incomplete.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

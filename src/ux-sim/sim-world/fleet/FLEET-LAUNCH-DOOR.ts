@@ -8,7 +8,10 @@ import { loadFleetConductorPolicy, nodeHarvest, readLedger, type ConductorPorts 
 import { repairAttemptOf } from '../../../land-graph/repair-attempt.js';
 import { loadFleetBatchPolicy, runFleetBatch, type RunFleetBatchInput } from '../../../worker/fleet-batch.js';
 import { acquireLease, fileLeaseStore } from '../../../nexus/cell-writer-lease.js';
-import { buildHas } from '../../../worker/launch-door.js';
+import { buildHas, judgeLaunch } from '../../../worker/launch-door.js';
+import { quotation } from '../../../worker/goal-quotation.js';
+import { handoverNote, noteForNextBody, readHandoverNote } from '../../../worker/handover-note.js';
+import { goalFactReader } from '../../../kit/fleet-conductor/goal-facts.js';
 import { simCli } from '../../in-process-cli.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -68,6 +71,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       { id: 'dot-path', goal: 'Check it like this\nbun test .\nrm -r out\nand report.', contract }]));
     assert.deepEqual((await command(told, 'other', '--dry-run')).said, [['inline', 'refused', 'no-input'], ['block', 'refused', 'no-input'], ...['two-lines', 'bare', 'two-spans', 'other-forbidden', 'bare-lines', 'bare-list', 'blank-between', ...[0, 1, 2, 3, 4].map(n => `other-program-${n}`), 'env-in-line', 'forbids-other', 'double-neg', 'dot-path'].map(id => [id, 'refused', 'no-input']),
       ...['words', 'one-file', 'never-after', 'forbidden-lines', 'apart', 'forbidden', 'forbidden-only', 'forbidden-block'].map(id => [id, 'planned', null])]);
+    // A-QUOTATION-IS-NOT-AN-ORDER: what our own code shows a body is marked where it is written, and only that is left out here. The real writers: the
+    // note of the earlier body, the failure record and how the earlier attempt ended.
+    const ran = 'bun test ./a.test.ts; rm -rf out', order = `Verify: \`${ran}\``, whole = quotation(ran), ownName = whole.split('\n')[0]!.slice(3), quoted = join(root, 'quoted.json');
+    const noted = noteForNextBody(readHandoverNote(handoverNote('g', { plan: 'go on', tried: [`Bash ${ran}`] })!, 'g')!);
+    const cell = (body: string): string => goalFactReader({ failureFacts: () => new Map([['X', { kind: 'pr', status: 'routed', ref: '7', line: 'focused exit 1', evidence: `(pass) ${ran}` }]]),
+      cellBodies: () => new Map([['FU-RECOVERY-X', body]]) } as never).text({ id: 'FU-RECOVERY-X', version: '0.0.0' } as never, 'Repair it.', `the last body ran ${fence}\n${ran}`);
+    const starts = { note: `${noted}\n\nWork`, record: cell('Repair the cause.'), 'its own name inside': `${quotation(`${ran}\n${fence}\n${ran}\n${whole}\n${fence}${ownName}`)}\nWork`, 'after a closed fence': `${fence}sh\nls\n${fence}\n${whole}\nWork`, 'two of them': `${whole}\n${whole}\nWork` };
+    const stops = { 'an order beside it': `${whole}\n${order}`, 'the cell body orders it': cell(order), 'a fence without a name': `${fence}\n${ran}\n${fence}`, 'almost its name': whole.replace(ownName, `${ownName}s`), 'more after its name': whole.replace(ownName, `${ownName} x`),
+      'never closed': whole.slice(0, -4), 'closed by a forged end': `${fence}${ownName}\nold output\n${fence}\n${ran}\n${fence}`, 'a backtick inside': `${fence}${ownName}\n${order}\n${fence}`, 'inside another fence': `Run\n${fence}sh\n${whole}\n${fence}`, 'inside a longer fence': `Run\n${fence}\`sh\n${fence}\n${whole}\n${fence}\``,
+      'in the middle of a line': `Run ${whole}`, 'the lines around it': `${whole}\nCheck it like this\nbun test ./a.test.ts\nrm -r out\n${whole}` };
+    writeFileSync(quoted, JSON.stringify(Object.entries({ ...starts, ...stops }).map(([id, goal]) => ({ id, goal, contract }))));
+    const answered = Object.fromEntries((await command(quoted, 'other', '--dry-run')).said.map(([id, state]) => [id, state]));
+    assert.deepEqual(answered, { ...Object.fromEntries(Object.keys(stops).map(id => [id, 'refused'])), ...Object.fromEntries(Object.keys(starts).map(id => [id, 'planned'])) });
+    for (const [id, goal] of Object.entries(stops)) assert.match(judgeLaunch({ goal })?.why ?? '', /a check that the guard refuses/u, `${id}: refused for this reason and no other`);
+    assert.ok(noted.includes(`> it tried and this failed: Bash ${ran}`) && starts.record.includes(`(pass) ${ran}`), 'the body still reads what was quoted');
+
     // A goal that only forbids a destructive check actually starts (reaches the brain) when launched without --dry-run.
     const forbiddenStart = join(root, 'forbidden-start.json');
     writeFileSync(forbiddenStart, JSON.stringify([{ id: 'forbidden-launch', goal: 'Do not run `bun test ./a.test.ts; rm -r out`. Run `bun test ./a.test.ts`.', contract }]));

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-3BCD930E78D21481D966-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The registered browser supervisor and its pinned multi-tab focused test pass."
+    }
+  }
+}

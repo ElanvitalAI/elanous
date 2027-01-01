@@ -36,10 +36,21 @@ done
 
 DECISION=cli
 WHY=
+_fl_resolve_path() {
+  [ -x "${BUN:-}" ] && [ -f "${ENTRY:-}" ] || return 1
+  _fl_p=$("$BUN" "$ENTRY" host path hq --id "$1" 2>/dev/null) || return 1
+  case "$_fl_p" in
+    '~/'*) printf '%s\n' "$HOME/${_fl_p#\~/}" ;;
+    /*) printf '%s\n' "$_fl_p" ;;
+    *) return 1 ;;
+  esac
+}
 FL_CACHE="$CONFIG_DIR/hq/lease-cache"
-FL_HOST_FILE="$HOME/.elanous-hq/host"
+: "${FL_HOST_FILE:=${HQ_FENCE_HOST_FILE:-}}"
+if [ -z "$FL_HOST_FILE" ]; then FL_HOST_FILE=$(_fl_resolve_path host || true); fi
 FL_LOCAL="$CONFIG_DIR/hq/local.json"
-FL_SEEN="$HOME/.elanous-hq/seen-generation"
+: "${FL_SEEN:=${HQ_FENCE_SEEN_FILE:-}}"
+if [ -z "$FL_SEEN" ]; then FL_SEEN=$(_fl_resolve_path seen-generation || true); fi
 if [ -z "$LIMIT" ]; then WHY=unknown-role
 elif [ $# -eq 0 ] || [ -z "$*" ]; then WHY=no-command
 elif [ -e "$CONFIG_DIR/hq/WRITE-FREEZE" ] || [ -L "$CONFIG_DIR/hq/WRITE-FREEZE" ] ||
@@ -47,6 +58,7 @@ elif [ -e "$CONFIG_DIR/hq/WRITE-FREEZE" ] || [ -L "$CONFIG_DIR/hq/WRITE-FREEZE" 
 elif [ -z "$TIMEOUT" ]; then WHY=no-watchdog
 elif [ -L "$FL_CACHE" ] || [ ! -f "$FL_CACHE" ] || [ ! -r "$FL_CACHE" ]; then WHY=cache-unreadable
 elif [ -L "$FL_HOST_FILE" ] || [ ! -f "$FL_HOST_FILE" ] || [ ! -r "$FL_HOST_FILE" ]; then WHY=no-host-file
+elif [ -z "$FL_SEEN" ]; then WHY=no-seen-path
 elif [ ! -f "$FL_LOCAL" ] || [ ! -r "$FL_LOCAL" ]; then WHY=no-local-state
 else
   HOLDER= GENERATION= EXPIRES= CACHE_HOST= CACHE_MACHINE= CONFIRMED= EXTRA= THIS_HOST= LOCAL_LINE= SEEN=

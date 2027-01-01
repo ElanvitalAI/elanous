@@ -1,0 +1,8 @@
+# Several accounts of one site: which one is meant, and how many are remembered.
+rows: 300
+# The longest name for an account, «회사» or «개인».
+tag_chars: 20
+# «회사 계정으로», «회사 구글 계정», «work account»
+account_words: [계정, 아이디, account, login]
+# «회사로 로그인해 줘», «회사 걸로»
+short_endings: [으로, 로, 걸로, 것으로, 거로]

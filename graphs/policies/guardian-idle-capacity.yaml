@@ -25,3 +25,7 @@ hold_after_undo_min: 360
 review_events_tail_mb: 48
 # Source: one working day — an idle machine a person has not decided on is carded once a day, not every window.
 review_card_every_min: 1440
+# Source: CEO 12-28 «idle servers: look at their role first, give them implementation, use the local servers to the most». These roles are one
+# machine's own work (a real-Windows check, a release, a service people use): it does not get implementation next to them. Laptops and test
+# machines are left out by the ledger's own list (`eln world test-machine list`), not by names here.
+review_never_lent_roles: [hq, win-test, office-pc, service, release-host, release-absorb]

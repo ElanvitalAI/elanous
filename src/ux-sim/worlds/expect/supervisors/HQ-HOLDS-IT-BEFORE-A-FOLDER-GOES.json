@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HQ-HOLDS-IT-BEFORE-A-FOLDER-GOES": {
+      "expect": "green",
+      "greenSince": "2026-12-31 HQ-HOLDS-IT-BEFORE-A-FOLDER-GOES",
+      "reason": "A finished folder goes only when HQ holds its commit; unsaved edits keep it."
+    }
+  }
+}

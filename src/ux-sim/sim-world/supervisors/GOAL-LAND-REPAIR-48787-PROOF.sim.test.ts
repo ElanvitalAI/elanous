@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pullRailForLanding, railLedgerRun } from '../../../cli/rail-ledger-cli.js';
@@ -39,6 +39,10 @@ test('a confirmed urgent landing fences the shell and hands its exact pin to the
     expect(await pullRailForLanding(48787, {
       title: '[CEO-urgent] landing', baseRefName: 'main', mergedAt: '2026-12-21T00:00:00Z', mergeCommit: { oid: sha },
     }, root, { stateRoot: root, emit: args => { expect(args).toContain('urgent_sha=' + sha); return true; } })).toBe(true);
+    expect(await run()).toBe(78);
+    expect(pins).toEqual([]);
+    mkdirSync(join(root, 'land-rail'), { recursive: true });
+    writeFileSync(join(root, 'land-rail', 'installable-main.json'), JSON.stringify({ head: sha, passed: [sha] }));
     expect(await run()).toBe(0);
     expect(pins).toEqual([sha]);
     const db = canaryLedger(root);

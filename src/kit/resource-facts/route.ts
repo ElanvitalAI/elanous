@@ -4,9 +4,12 @@
 // its RES capacity row is treated as reserved. A host marked unhealthy / reserved / declared off / paid-not-approved in the
 // registry or the policy file disappears from every caller without a code change.
 import { ROUTE_PURPOSES } from './route-purposes.js';
+import { hostSeat } from './host-seat.js';
 import { registryBlock, healthBlock } from './placement-health.js';
 import { bootPushBlocks } from './boot-quarantine.js';
 import { liveReadinessGate, readinessBlocks, readinessCurrent } from '../host-readiness/index.js';
+import { readinessPending } from '../host-readiness/inflight.js';
+import { canaryProbeHeld } from '../../worker/canary-probe-hold.js';
 export {
   bootPushBlocks,
   repoMissingQuarantine,
@@ -65,13 +68,21 @@ export function newWorkHold(target: string, facts: ResourceFacts = resourceFacts
   const f = findHost(target, facts);
   if (f?.health === 'reserved') return `reserved${f.note ? ` (${f.note})` : ''}`;
   const host = target.slice(target.lastIndexOf('@') + 1).toLowerCase();
+  if (readinessPending(host)) return 'readiness measurement pending';
   const reservation = facts.activeReservations?.find(row => row.host === host);
-  return reservation ? `reserved (reservation: ${reservation.reason}${reservation.device ? ` (${reservation.device})` : ''})` : null;
+  if (reservation) return `reserved (reservation: ${reservation.reason}${reservation.device ? ` (${reservation.device})` : ''})`;
+  const seat = hostSeat(effectiveInstanceRoot(), host);
+  return seat ? `reserved (${seat} running)` : null;
 }
 
 /** Purposes gated by the spot boot repository probe. */
 const BOOT_GATED: ReadonlySet<RoutePurpose> = new Set(['pregate', 'cheap-check', 'tsc']);
 /** Hand placement purposes that must honor guardian spot-onboard failure receipts. */
+/** This server's readiness was measured after `at` and nothing of its preparation is missing. A time that cannot be read is no later one. */
+function readySince(f: HostFact, at: string): boolean {
+  const { spotOnboardBlock } = require('../onboard-done/index.js') as typeof import('../onboard-done/index.js');
+  return Date.parse(readinessCurrent(f)?.at ?? '') > Date.parse(at) && spotOnboardBlock(f) === null;
+}
 const ONBOARD_GATED_HAND: ReadonlySet<RoutePurpose> = new Set(['hand-placement', 'ta-launch']);
 
 export const onboardStateRoot = (stateRoot?: string): string => stateRoot ?? (process.env.ELANOUS_STATE_DIR?.trim() || effectiveInstanceRoot());
@@ -81,14 +92,14 @@ export function eligibility(f: HostFact, purpose: RoutePurpose, schema: HostTagS
   const role = PURPOSE_ROLE[purpose];
   const no = (why: string): Eligibility => ({ host: f.host, ok: false, why, fact: f });
   if (purpose === 'ta-launch' && f.tags?.includes('role:judge-body')) return no('Judge body has not drained');
-  // LENT-SPOT-PROVES-FIRST: a spot of the lending pool has the `hand` role alone, and cheap checks, judge bodies, hand tabs and install canaries
-  // ask for `hand` too. Work ran there from its first minute, so it was never without work and never proven clean, and the fleet never got it
-  // (12-24: two spots, one for 5.5 h; after cheap checks were kept off, judge scenes held one for another hour). Only a fleet goal goes there.
-  if (purpose !== 'ta-launch' && f.tags?.includes('pool:warm')) return no('kept for one fleet job at a time');
   // Unknown classes are worker-only until explicitly declared HQ-essential.
   if (f.hq && !liveHqLoadPolicy()?.essential.includes(purpose)) return no('HQ is reserved for essential workloads');
   const registryBlockReason = registryBlock(f, purpose);
-  if (registryBlockReason) return no(registryBlockReason);
+  if (registryBlockReason) {
+    // Preserve the actionable reservation reason while still blocking the host.
+    if (registryBlockReason === 'registry health degraded' && f.health === 'reserved' && f.note === 'maintenance window') return no('reserved (maintenance window)');
+    return no(registryBlockReason);
+  }
   // GUARDIAN-CAPACITY-KNOBS-IN-LEDGER: GUARDIAN's per-purpose knob in the host's registry row (eligible.<purpose>) decides
   // admission over the role/tag — 0 = never, 1 = admitted without the role · health · state · HQ · paid approval still apply.
   const pinned = eligibleOverride(f, purpose);
@@ -104,11 +115,15 @@ export function eligibility(f: HostFact, purpose: RoutePurpose, schema: HostTagS
   if (BOOT_GATED.has(purpose)) { const boot = bootPushBlocks(f); if (boot) return no(boot); }
   // HOST-READINESS-GATE: a host enters a placement lane only after GUARDIAN's readiness probe passed (graphs/policies/host-readiness.yaml)
   // RESOURCE-READINESS-CONTRACT: ⊕ the role checks graphs/policies/resource-readiness.yaml names for this lane (one row · one rule)
+  if (readinessPending(f.host, opts?.stateRoot)) return no('readiness measurement pending');
+  if (canaryProbeHeld(onboardStateRoot(opts?.stateRoot), f.host, nowMs)) return no('canary probe hold');
   { const why = readinessBlocks(f, purpose, gate.policy, gate.done, gate.contract, nowMs); if (why) return no(why); }
   if (ONBOARD_GATED_HAND.has(purpose)) {
     const failures = opts?.onboardFailures ?? readSpotOnboardFailures(onboardStateRoot(opts?.stateRoot));
     const fail = failures.get(f.host);
-    if (fail) return no(`spot-onboard failed (${fail.line})`);
+    // ONBOARD-FAILURE-ENDS-WHEN-READY (12-29: a server that measured ready every few minutes took no body for 19 hours, for one failed start the
+    // day before, when its registry was degraded). The server's own check, measured after the failure and passed for its lanes, ends it.
+    if (fail && !readySince(f, fail.at)) return no(`spot-onboard failed (${fail.line})`);
   }
   // A paid VM is routed only once OP/RES approved it in the registry or policy — no caller flag bypasses that.
   if (f.paid && !f.paidApproved) return no('paid VM not approved');
@@ -141,16 +156,16 @@ function routedEligibility(
 /** Routable hosts for a purpose; pregate additionally probes disk. Light purposes in priority order; heavy ones (HOST-CAPACITY-ORDER ·
  *  대표 12-04 07:13) in capacity order over the guardian's facts — room first, unmeasured in priority order, busy last (routed away,
  *  never dropped). `capacity: null` = priority order (no policy readable). Sync — for callers that only need the list. */
-export function hostsFor(purpose: RoutePurpose, opts: { exclude?: readonly string[]; facts?: Pick<ResourceFacts, 'hosts'>; onIneligible?: (row: Eligibility) => void; capacity?: CapacityPolicy | null; nowMs?: number; probe?: (host: string) => HostProbe; hqSeen?: (host: string) => number | null; hqOwn?: () => number | null } = {}): string[] {
+export function hostsFor(purpose: RoutePurpose, opts: { exclude?: readonly string[]; facts?: Pick<ResourceFacts, 'hosts'>; onIneligible?: (row: Eligibility) => void; capacity?: CapacityPolicy | null; nowMs?: number; probe?: (host: string) => HostProbe; hqSeen?: (host: string) => number | null; hqOwn?: () => number | null; stateRoot?: string } = {}): string[] {
   const facts = opts.facts ?? resourceFacts({ fresh: purpose === 'tsc' });
   const ex = new Set((opts.exclude ?? []).map(h => h.toLowerCase()));
   const probe = opts.probe ?? routingProbe(purpose);
-  const onboardFailures = ONBOARD_GATED_HAND.has(purpose) ? readSpotOnboardFailures(onboardStateRoot()) : undefined;
-  const moved = movedHostsForPurpose(purpose, facts.hosts, undefined, opts.nowMs);
+  const onboardFailures = ONBOARD_GATED_HAND.has(purpose) ? readSpotOnboardFailures(onboardStateRoot(opts.stateRoot)) : undefined;
+  const moved = movedHostsForPurpose(purpose, facts.hosts, opts.stateRoot, opts.nowMs);
   const hqRefuses = hqGenerationGate(opts);
   const ok = facts.hosts.filter(f => {
     if (ex.has(f.host.toLowerCase())) return false;
-    const row = routedEligibility(f, purpose, moved, opts.nowMs, { onboardFailures });
+    const row = routedEligibility(f, purpose, moved, opts.nowMs, { onboardFailures, ...(opts.stateRoot ? { stateRoot: opts.stateRoot } : {}) });
     if (!row.ok) opts.onIneligible?.(row);
     if (!row.ok) return false;
     const refused = purpose === 'ta-launch' ? hqRefuses(f) : null;
@@ -203,17 +218,17 @@ export function laneHosts(lane: string, hosts: readonly string[], facts: Resourc
   const gate = liveReadinessGate(); const ok: string[] = []; const refused: Record<string, string> = {};
   for (const h of hosts) {
     const f = findHost(h, facts);
-    const why = !f ? 'not in the world ledger' : readinessBlocks(f, lane, gate.policy, gate.done, gate.contract);
+    const why = !f ? 'not in the world ledger' : readinessPending(f.host) ? 'readiness measurement pending' : readinessBlocks(f, lane, gate.policy, gate.done, gate.contract);
     if (why) refused[h] = why; else ok.push(h);
   }
   return { ok, refused };
 }
 
 /** Pure: may this host be used for the purpose (e.g. a `--host` the caller was given)? */
-export function hostAllowed(host: string, purpose: RoutePurpose, facts: ResourceFacts = resourceFacts(), nowMs?: number): Eligibility | null {
+export function hostAllowed(host: string, purpose: RoutePurpose, facts: ResourceFacts = resourceFacts(), nowMs?: number, stateRoot?: string): Eligibility | null {
   const f = findHost(host, facts);
   if (!f) return null;
-  return routedEligibility(f, purpose, movedHostsForPurpose(purpose, facts.hosts, undefined, nowMs), nowMs);
+  return routedEligibility(f, purpose, movedHostsForPurpose(purpose, facts.hosts, stateRoot, nowMs), nowMs, stateRoot ? { stateRoot } : undefined);
 }
 
 /** Hosts whose active host slot leases reached their RES capacity (live read · never throws). */
@@ -344,10 +359,14 @@ export function pickHost(purpose: RoutePurpose, opts: PickOptions = {}): PickRes
   const g = pickHostWithSpread(spreadCandidates, purpose, policy);
   const shouldRecord = opts.recordDispatch ?? isLive;
   if (g.host && shouldRecord) {
-    recordHostDispatch(g.host, purpose, {
+    const recorded = recordHostDispatch(g.host, purpose, {
       ...(opts.stateRoot ? { stateRoot: opts.stateRoot } : {}),
       ...(opts.nowMs !== undefined ? { nowMs: opts.nowMs } : {}),
     });
+    if (!recorded) return {
+      purpose, host: null, why: 'host selection could not be recorded',
+      candidates: cands.map(f => f.host), skipped, ranked: g.ranked.map(x => ({ host: x.host, ratio: x.ratio })), warnings: facts.warnings,
+    };
   }
   const why = g.host
     ? (facts.fallbackAgeMin !== undefined ? `${g.why} · cached ledger ${facts.fallbackAgeMin} min ago` : g.why)

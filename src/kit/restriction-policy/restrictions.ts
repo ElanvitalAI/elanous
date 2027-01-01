@@ -1,6 +1,9 @@
 // JUD-RESTRICTION-AS-POLICY: restriction validation, matching and command-conflict lint.
-import { readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { dirname, join } from 'node:path';
+import { parseUntil } from '../op-phase/index.js';
+import { isOpFaceSeat } from '../../seat/director-seat.js';
 import { lintRestrictions, isRestrictionActive } from './restriction-policy.js';
 
 export interface RestrictionSubject { readonly cell?: string; readonly hand?: string }
@@ -15,11 +18,7 @@ export interface Restriction {
   expires: string;
 }
 
-export function parseRestrictions(yaml: string): Restriction[] {
-  const doc: unknown = Bun.YAML.parse(yaml);
-  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw new Error('policy must be a mapping');
-  const entries = (doc as Record<string, unknown>).restrictions;
-  if (!Array.isArray(entries)) throw new Error('restrictions must be an array');
+const validateEntries = (entries: unknown[]): Restriction[] => {
   const ids = new Set<string>();
   const parsed = entries.map((raw, index) => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`restriction ${index}: expected mapping`);
@@ -42,6 +41,27 @@ export function parseRestrictions(yaml: string): Restriction[] {
   const issues = lintRestrictions(parsed);
   if (issues.length) throw new Error(`invalid judging policy: ${issues.map(i => `${i.index}.${i.field}: ${i.message}`).join('; ')}`);
   return parsed;
+};
+
+export function parseRestrictions(yaml: string): Restriction[] {
+  const doc: unknown = Bun.YAML.parse(yaml);
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) throw new Error('policy must be a mapping');
+  const entries = (doc as Record<string, unknown>).restrictions;
+  if (!Array.isArray(entries)) throw new Error('restrictions must be an array');
+  return validateEntries(entries);
+}
+
+export const runtimeRestrictionsPath = (stateRoot: string): string => join(stateRoot, 'judging-restrictions.json');
+
+function readRuntimeRestrictions(stateRoot: string): { raw: string; entries: Restriction[] } {
+  const file = runtimeRestrictionsPath(stateRoot);
+  if (!existsSync(file)) return { raw: '', entries: [] };
+  const raw = readFileSync(file, 'utf8');
+  const parsed: unknown = JSON.parse(raw);
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('runtime restrictions must be an object');
+  const entries = (parsed as Record<string, unknown>).restrictions;
+  if (!Array.isArray(entries)) throw new Error('runtime restrictions must be an array');
+  return { raw, entries: validateEntries(entries) };
 }
 
 /** Immutable exact-byte policy version for binding one request to one snapshot. */
@@ -50,22 +70,33 @@ export interface RestrictionSnapshot {
   readonly restrictions: readonly Readonly<Restriction>[];
 }
 
-export function restrictionSnapshot(raw: string): RestrictionSnapshot {
-  const restrictions = parseRestrictions(raw).map((entry) => Object.freeze(entry));
+export function restrictionSnapshot(raw: string, runtimeRaw = ''): RestrictionSnapshot {
+  const baseEntries = parseRestrictions(raw);
+  let merged = baseEntries;
+  if (runtimeRaw) {
+    const parsed: unknown = JSON.parse(runtimeRaw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('runtime restrictions must be an object');
+    const rt = (parsed as Record<string, unknown>).restrictions;
+    if (!Array.isArray(rt)) throw new Error('runtime restrictions must be an array');
+    merged = validateEntries([...baseEntries, ...rt]);
+  }
+  const restrictions = merged.map((entry) => Object.freeze(entry));
   return Object.freeze({
-    version: createHash('sha256').update(raw, 'utf8').digest('hex'),
+    version: createHash('sha256').update(runtimeRaw ? `${raw}\n${runtimeRaw}` : raw, 'utf8').digest('hex'),
     restrictions: Object.freeze(restrictions),
   });
 }
 
-export function loadRestrictionSnapshot(path: string): RestrictionSnapshot {
-  return restrictionSnapshot(readFileSync(path, 'utf8'));
+export function loadRestrictionSnapshot(path: string, opts?: { readonly stateRoot?: string }): RestrictionSnapshot {
+  const raw = readFileSync(path, 'utf8');
+  const runtime = opts?.stateRoot ? readRuntimeRestrictions(opts.stateRoot) : { raw: '', entries: [] };
+  return restrictionSnapshot(raw, runtime.raw);
 }
 
 /** Bind both policy bytes and expiry evaluation time once per request. */
-export function bindRestrictionRequest(path: string, now = new Date()) {
+export function bindRestrictionRequest(path: string, now = new Date(), opts?: { readonly stateRoot?: string }) {
   if (!Number.isFinite(now.getTime())) throw new Error('invalid restriction evaluation time');
-  const snapshot = loadRestrictionSnapshot(path);
+  const snapshot = loadRestrictionSnapshot(path, opts);
   const evaluatedAt = now.getTime();
   return Object.freeze({
     version: snapshot.version,
@@ -76,8 +107,99 @@ export function bindRestrictionRequest(path: string, now = new Date()) {
   });
 }
 
-export function loadRestrictions(path: string): Restriction[] {
-  return parseRestrictions(readFileSync(path, 'utf8'));
+export function loadRestrictions(path: string, opts?: { readonly stateRoot?: string }): Restriction[] {
+  return [...loadRestrictionSnapshot(path, opts).restrictions];
+}
+
+function writeRuntimeRestrictions(stateRoot: string, entries: readonly Restriction[]): void {
+  const validated = validateEntries([...entries]);
+  const file = runtimeRestrictionsPath(stateRoot);
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  writeFileSync(tmp, `${JSON.stringify({ restrictions: validated }, null, 2)}\n`, 'utf8');
+  renameSync(tmp, file);
+}
+
+/** Two seats that write at once must not lose one of the two entries. */
+const locked = <T>(stateRoot: string, fn: () => T): T =>
+  (require('../../context-bus/stream.js') as typeof import('../../context-bus/stream.js')).withBusLock(runtimeRestrictionsPath(stateRoot), fn);
+
+const normalizeScope = (name: string): string => {
+  const trimmed = name.trim();
+  if (!trimmed) throw new Error('name is required');
+  return /^(?:cell|hand):/iu.test(trimmed) ? trimmed : `cell:${trimmed}`;
+};
+
+/** Reserve a cell or hand on the `restrictions` list without a PR. Only an OP-facing seat may reserve. The judge reads the policy file and the
+ *  reservations as one list and signs nothing at all when that list is broken, so the joined list is checked here, before anything is written. */
+export function reserveRestriction(input: {
+  /** The policy file whose list the judge joins with the reservations. */
+  readonly policyPath: string;
+  readonly stateRoot: string;
+  readonly name: string;
+  readonly by: string;
+  readonly why: string;
+  readonly until: string;
+  readonly now?: Date;
+  readonly id?: string;
+}): Restriction {
+  const seat = input.by.trim();
+  if (!isOpFaceSeat(seat)) throw new Error(`only a seat that acts as OP may reserve (got ${seat || 'empty'})`);
+  const reason = input.why.trim();
+  if (!reason) throw new Error('--why is required');
+  const now = input.now ?? new Date();
+  const untilMs = parseUntil(input.until, now);
+  if (untilMs === null || !Number.isFinite(untilMs)) throw new Error(`invalid --until: ${input.until}`);
+  if (untilMs <= now.getTime()) throw new Error('--until must be in the future');
+  const scope = normalizeScope(input.name);
+  const expires = new Date(untilMs).toISOString();
+  const issuer = seat.toUpperCase();
+  return locked(input.stateRoot, () => {
+    const current = readRuntimeRestrictions(input.stateRoot).entries;
+    const suffix = createHash('sha256').update(`${scope}\0${issuer}\0${expires}\0${current.length}`).digest('hex').slice(0, 8).toUpperCase();
+    const id = (input.id?.trim() || `RES-${scope.replace(/[^A-Za-z0-9._-]/g, '-')}-${suffix}`);
+    const entry: Restriction = { id, issuer, reason, scope, expires };
+    let policy: readonly Restriction[];
+    try { policy = parseRestrictions(readFileSync(input.policyPath, 'utf8')); } catch (e) { throw new Error(`nothing was reserved: the list in ${input.policyPath} cannot be read (${e instanceof Error ? e.message : String(e)})`); }
+    const taken = [...policy, ...current].find(r => r.id.trim().toUpperCase() === id.toUpperCase());
+    if (taken) throw new Error(`nothing was reserved: the id ${id} already stands for ${taken.scope} (by ${taken.issuer}, until ${taken.expires}) — leave --id out or give another one`);
+    try { validateEntries([...policy, ...current, entry]); } catch (e) { throw new Error(`nothing was reserved: the list would no longer be readable (${e instanceof Error ? e.message : String(e)})`); }
+    writeRuntimeRestrictions(input.stateRoot, [...current, entry]);
+    return entry;
+  });
+}
+
+/** Release a reservation from the runtime `restrictions` list. Only an OP-facing seat may release. */
+export function releaseRestriction(input: {
+  readonly stateRoot: string;
+  readonly nameOrId: string;
+  readonly by: string;
+}): Restriction[] {
+  const seat = input.by.trim();
+  if (!isOpFaceSeat(seat)) throw new Error(`only a seat that acts as OP may release (got ${seat || 'empty'})`);
+  const target = input.nameOrId.trim().toUpperCase();
+  if (!target) throw new Error('name or id is required');
+  const scopeTarget = target.includes(':') ? target : `CELL:${target}`;
+  return locked(input.stateRoot, () => {
+    const current = readRuntimeRestrictions(input.stateRoot).entries;
+    const removed: Restriction[] = [];
+    const kept: Restriction[] = [];
+    for (const r of current) {
+      if (r.id.toUpperCase() === target || r.scope.toUpperCase() === target || r.scope.toUpperCase() === scopeTarget) {
+        removed.push(r);
+      } else {
+        kept.push(r);
+      }
+    }
+    if (removed.length) writeRuntimeRestrictions(input.stateRoot, kept);
+    return removed;
+  });
+}
+
+/** List all restrictions (policy YAML + runtime) with who reserved each, why, until when, and whether active. */
+export function listRestrictions(policyPath: string, opts?: { readonly stateRoot?: string; readonly now?: Date }): Array<Restriction & { readonly active: boolean }> {
+  const nowMs = (opts?.now ?? new Date()).getTime();
+  return loadRestrictionSnapshot(policyPath, opts).restrictions.map(r => ({ ...r, active: isRestrictionActive(r, nowMs) }));
 }
 
 /** A sourced, actual required execution; a directive's `only` allow-list is not such a command. */

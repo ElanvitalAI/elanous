@@ -1,8 +1,8 @@
 {
   "scene": "supervisors/GOAL-RTCU-GUIDED-TOUR-RECIPE-PROOF",
   "recipe": "browser-basics",
-  "targets": ["addr", "world", "pick"],
-  "statuses": ["playing", "playing", "playing", "completed"],
-  "completedStep": "3",
+  "targets": ["addr", "menu", "pick"],
+  "statuses": ["preview", "preview", "preview", "completed"],
+  "completedStep": "2",
   "procLifecycle": "n/a: renderer-only playback; no child processes"
 }

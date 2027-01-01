@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-SHARE-LOOK-ONLY-LINK-C2": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The expired link door returns one sentence."
+    }
+  }
+}

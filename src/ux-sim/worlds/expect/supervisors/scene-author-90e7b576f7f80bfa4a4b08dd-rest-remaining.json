@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-AUTHOR-90E7B576F7F80BFA4A4B08DD-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The existing recovery proof records the capacity request, host recheck and repair using synthetic queued-job events.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

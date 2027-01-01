@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: ELAN-SIM-ELS-KEY-1-ATTACH-KEYS
+    module: src/ux-sim/sim-world/supervisors/elan-sim-els-key-1-attach-keys.ts

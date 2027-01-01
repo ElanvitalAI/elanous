@@ -37,6 +37,8 @@ export interface OutputCard {
   readonly app: string;
   /** One line. For a failed / needs-human card, the outcome in words. */
   readonly result: string;
+  /** What the hand drew, as a picture the person can attach to a message, and one line about where it stands. */
+  readonly picture?: { readonly src: string; readonly note: string };
   /** Per-computer results in the order supplied by the run. */
   readonly placeLines?: readonly string[];
   readonly evidence: {

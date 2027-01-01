@@ -36,6 +36,8 @@ export interface RightView {
   readonly clearSelection?: () => void;
   /** The selected tab changed (or its folder did). Absent = the view ignores the tab (a fixed vault). */
   readonly cwdChange?: (where: RightWhere) => void;
+  /** Select the Elan for views that support an explicit target. */
+  readonly target?: (seat: string) => boolean;
   /** ctrl+b . — go to the selected tab's folder now (the files view re-roots; the shell types a cd). Answers a note ('' = done). */
   readonly follow?: () => string;
   /** The pane currently displayed by a terminal-backed view. */

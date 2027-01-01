@@ -57,12 +57,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ['reflex_lane: { max: 0, run_timeout_sec: 60 }', 'reflex_lane.max must be a positive integer'],
       ['reflex_lane: { max: 1, run_timeout_sec: 0 }', 'reflex_lane.run_timeout_sec must be a positive integer'],
     ] as const;
+    const malformedErrors: string[] = [];
     for (const [block, expected] of malformed) {
       let error = '';
       try { parseRunTimeoutPolicy(LEGACY_PACK + `  ${block}\n`); }
       catch (e) { error = e instanceof Error ? e.message : String(e); }
+      malformedErrors.push(error);
       if (!error.includes(expected)) return { ok: false, diff: `malformed block ${block}: expected ${expected}, got ${error || 'accepted'}` };
     }
+    if (legacy.hqMax !== 2 || legacy.defaultSec !== 300 || legacy.reflex !== undefined || malformedErrors.length !== 3 || !malformedErrors[0]?.includes('reflex_lane must be a map') || !malformedErrors[1]?.includes('reflex_lane.max must be a positive integer') || !malformedErrors[2]?.includes('reflex_lane.run_timeout_sec must be a positive integer'))
+      return { ok: false, diff: `constructed device or malformed rejections disagree: ${JSON.stringify({ legacy, malformedErrors })}` };
     ctx.recorder.event('supervisors.build-sim-device', { legacyHqMax: 2, legacyPool: 'one', reflexMax: 1, reflexTimeoutSec: 60, malformedRejected: 3 });
     return { ok: true };
   },

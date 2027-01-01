@@ -1,0 +1,5 @@
+schema: 1
+world: mail
+scenarios:
+  - id: MAIL-BUILD-SIM-DEVICE
+    module: src/ux-sim/sim-world/mail/build-sim-device.ts

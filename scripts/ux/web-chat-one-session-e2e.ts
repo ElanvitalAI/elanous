@@ -51,7 +51,7 @@ const STATE = `(() => {
     capsule,
     session: localStorage.getItem('elanous.daemon.sessionId'),
     composer: (() => { const t = document.querySelector('textarea'); if (!t) return false; const r = t.getBoundingClientRect(); return r.height > 0 && r.bottom <= innerHeight + 1; })(),
-    connectScreen: document.body.innerText.includes('이 기기를 연결해야 합니다'),
+    connectScreen: document.body.innerText.includes('이 기기는 아직 연결되지 않았어요'),
   };
 })()`;
 type State = { users: number; assistants: number; streaming: boolean; incomplete: boolean; lastText: string; capsule: string | null; session: string | null; composer: boolean; connectScreen: boolean };

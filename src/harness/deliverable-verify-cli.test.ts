@@ -40,6 +40,27 @@ describe('verifyGoalDeliverable', () => {
     expect(renderDeliverableVerifyReport(report).join('\n')).toContain('finding: empty-body (confirmed) — body missing');
   });
 
+  test('reports parent prerequisites and renders their unchanged preservation against a baseline', async () => {
+    const baseline = {
+      deployFindings: new Map([['/goals/web.md', { target: 'http://127.0.0.1:4312' }]]),
+      unmeasured: [],
+    };
+    const report = await verifyGoalDeliverable('/goals/web.md', {
+      baseline,
+      readGoal: async () => goalWith('Port: 4312'),
+      verify: async () => verified(),
+    });
+
+    expect(report.preservation).toEqual({
+      prerequisiteDeliverables: ['/goals/web.md'],
+      unchanged: ['/goals/web.md'],
+      changed: [],
+      unmeasured: [],
+      preserved: true,
+    });
+    expect(renderDeliverableVerifyReport(report).join('\\n')).toContain('prerequisites: /goals/web.md\\npreservation: unchanged');
+  });
+
   test('reports and renders the declaration stop position while observing valid labels before prose', async () => {
     const report = await verifyGoalDeliverable('/goals/prose.md', {
       readGoal: async () => goalWith(['Port: 4312', '', 'Entrypoint: npm start', '', 'The rest describes the service.'].join('\n')),

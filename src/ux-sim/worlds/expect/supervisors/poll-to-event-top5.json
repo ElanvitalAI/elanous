@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/POLL-TO-EVENT-TOP5": {
+      "expect": "red",
+      "reason": "Partial implementation: poller migration and the HQ CPU KPI are not measured.",
+      "redReason": "poller migration and one-hour HQ CPU have not been measured"
+    }
+  }
+}

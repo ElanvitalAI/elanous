@@ -26,9 +26,9 @@ import { runDrill } from '../../../kit/chaos-drill/executor.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 const cases = [
-  { part: 'C1.1', event: [0, 1, 0, 1, 0], expect: 'oscillation detected and exactly 1 treatment' },
-  { part: 'E1.1', event: [0, 1, 0], expect: 'no oscillation detection and 0 treatments' },
-  { part: 'U1.1', event: [0, 1, 0, 1, 0], expect: 'oscillation detected and exactly 1 treatment through the shipped entry' },
+  { part: 'C1.1', event: [0, 1, 0, 1, 0], heals: true, expect: 'oscillation detected and exactly 1 treatment' },
+  { part: 'E1.1', event: [0, 1, 0], heals: false, expect: 'no oscillation detection and 0 treatments' },
+  { part: 'U1.1', event: [0, 1, 0, 1, 0], heals: true, expect: 'oscillation detected and exactly 1 treatment through the shipped entry' },
 ] as const;
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -42,12 +42,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         universe: 'test', root: join(ctx.universeRoot, row.part),
         now: new Date('2026-12-20T12:00:00Z'), overrides: { history: row.event },
       });
-      // The real door ignores `history` and substitutes scheduled reservations;
-      // the claimed history-sensitive check must not be asserted as proven.
-      gaps.push(`${row.part}: expected ${row.expect}, observed history ignored; detectedBy=${result.detectedBy}, healedBy=${result.healedBy}, ${result.lastNote}`);
+      const observed = row.heals
+        ? result.verdict === 'PASS' && result.detectedBy === 'GUARDIAN' && result.healedBy === 'GUARDIAN' && result.lastNote.includes('launches=1')
+        : result.verdict === 'FAIL' && result.reason === 'no-detect' && result.detectedBy === null && result.healedBy === null && result.lastNote.includes('launches=0');
+      if (!observed) {
+        gaps.push(`${row.part}: expected ${row.expect}, history effect not established; detectedBy=${result.detectedBy}, healedBy=${result.healedBy}, ${result.lastNote}`);
+      }
     }
-    // Equal reservation outcomes do not establish how the history was used.
-    return simWorldFailure(gaps.map(gap => gap.replace('observed history ignored', 'history effect not established')).join('\u2028'));
+    return gaps.length ? simWorldFailure(gaps.join('\u2028')) : { ok: true };
   },
 }, {
     id: 'IMMUNE-SPOT-OSCILLATION-HISTORY-PROOF',

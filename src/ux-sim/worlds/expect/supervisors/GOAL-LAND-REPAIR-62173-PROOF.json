@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62173-PROOF": {
+      "expect": "green",
+      "reason": "The real reach scenario checks the state root and explicit provenance received by both child processes.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

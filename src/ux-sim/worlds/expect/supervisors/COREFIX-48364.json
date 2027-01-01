@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-48364": { "expect": "green", "reason": "Unregistered rail requests fail both release callers.", "greenSince": "2026-12-24" }
+  }
+}

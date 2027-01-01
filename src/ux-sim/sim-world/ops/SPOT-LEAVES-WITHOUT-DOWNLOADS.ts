@@ -117,7 +117,9 @@ export const cases = {
     const r = await check(w), hq = join(w.root, 'hq.git');
     assert.equal(r.hold, null);
     assert.equal((r.row('test-made-left').commits as string[]).length, 1);
-    assert.equal(git(hq, 'show', mine + ':source'), 'only here');
+    // Without its downloads the commit has another number at HQ; the list says which.
+    const listed = readFileSync(String(r.row('downloads-listed').file), 'utf8').trim().split('\n').map(l => JSON.parse(l)).find(l => l.original === mine);
+    assert.equal(git(hq, 'show', listed.copy + ':source'), 'only here');
   }),
   "a person's commit and a person's open file on top of a test's copy are both saved": () => world(async w => {
     const by = (mail: string) => ['-c', 'user.name=N', '-c', 'user.email=' + mail];

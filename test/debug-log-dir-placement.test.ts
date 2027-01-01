@@ -118,7 +118,8 @@ describe('debug log directory placement', () => {
     mkdirSync(join(isolatedTmpdir, '.elanous'), { recursive: true });
     const project = mkdtempSync(join(isolatedTmpdir, 'project-'));
     const home = join(fixture, 'home');
-    const configDir = join(home, '.elanous');
+    // The test CLI guard refuses the installed settings path even inside a disposable HOME.
+    const configDir = join(fixture, 'config');
     const stateDir = join(home, 'state');
     const result = Bun.spawnSync({
       cmd: ['bun', BIN, '--config-dir', configDir, '--help'],

@@ -1,3 +1,5 @@
+import { rowsLeft } from './cell-review-rows.js';
+import type { EdgeHole } from '../cell-proof/index.js';
 import { cellReviewScope, cellPromiseHash, cellReviewPersonRead } from './cell-review-scope.js';
 import type { CollectorDeps } from '../../judge-butler/collector.js';
 import type { PrFacts } from '../../judge-butler/done-when.js';
@@ -5,13 +7,16 @@ import type { ChecklistItem } from '../../release-loop/checklist.js';
 import { readSimSummaries, scenesNamed, type SceneSourceAt, type SimSummaryIn } from './sim-evidence.js';
 import { findingProven, findingRepaired } from './finding-proof.js';
 import { edgeRuling, type EdgeRuling } from './edge-ruling.js';
+import type { MarkedEdges } from './marked-edge.js';
+import { firstRoundAt, type FirstRoundClosed } from './first-round.js';
 import { reviewFacts } from './review-index.js';
 import { namedSceneGreen } from '../cell-proof/named-scene.js';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { measureCellCode } from '../../agent-substrate/cell-review-code.js';
+import { measureCellCode, patiently } from '../../agent-substrate/cell-review-code.js';
 import { checkCellReview, type CellReviewRecord } from '../../agent-substrate/cell-review-record.js';
 import type { GoalContract } from '../goal-contract/index.js';
+import { sensitiveWords } from '../goal-contract/sensitive-words.js';
 import { indexLandLedger } from '../../land-graph/ledger-index.js';
 import { join } from 'node:path';
 import { gitAt, type GitRun } from '../../git-fs/smart-run.js';
@@ -29,7 +34,7 @@ import {
 
 /** Judge-only cell review. Absence leaves PR reviews authoritative; unreadable inputs defer this cell for one tick.
  * A known block survives measurement failure. The tick records the reason without caching a transient refusal. */
-export function judgeCellReview(input: { stateRoot: string; repo: string; main: string | null; cell: string; row: CellReviewRow; history: CellReviewHistory }): { clear: boolean; blocking: boolean; deferred?: boolean; reasons: string[] } | null {
+export function judgeCellReview(input: { stateRoot: string; repo: string; main: string | null; cell: string; row: CellReviewRow; history: CellReviewHistory; /** an ordinary cell with an accepted scene proof: the time of the proof */ provenAt?: string }): { clear: boolean; blocking: boolean; deferred?: boolean; reasons: string[]; /** broken edge and test-event rows that a signature leaves at the cell (cell-review-rows.ts) */ left?: readonly EdgeHole[] } | null {
   if (!/^[A-Za-z0-9_-]+$/u.test(input.cell)) return null;
   const directory = join(input.stateRoot, 'review-results');
   let files: string[];
@@ -42,7 +47,7 @@ export function judgeCellReview(input: { stateRoot: string; repo: string; main: 
   let blocking = false;
   try {
     files.sort((a, b) => statSync(join(directory, b)).mtimeMs - statSync(join(directory, a)).mtimeMs || b.localeCompare(a));
-    const record = JSON.parse(readFileSync(join(directory, files[0]!), 'utf8')) as CellReviewRecord;
+    const record = JSON.parse(readFileSync(join(directory, files[0]!), 'utf8')) as CellReviewRecord & { reviewedAt?: number };
     if (!Array.isArray(record.landings) || !Array.isArray(record.oldFindings) || !Array.isArray(record.newCoreFindings) ||
       record.oldFindings.some(f => !f || typeof f.id !== 'string' || !f.answer || typeof f.answer !== 'object') ||
       record.landings.some(l => !l || !Number.isSafeInteger(l.pr) || typeof l.landing !== 'string') ||
@@ -60,6 +65,9 @@ export function judgeCellReview(input: { stateRoot: string; repo: string; main: 
     // A cell outside the scope gains nothing from its record; the pull request reviews stay authoritative.
     if (!scope.eligible) return { clear: false, blocking, reasons: scope.reasons };
     const result = checkCellReview(record, { ...measured, oldFindingIds: measured.oldFindings.map(f => f.id) });
+    const rows = blocking && input.provenAt && input.row.contract ? rowsLeft({ record, contract: input.row.contract, rowsHash: measured.rowsHash, codeHash: measured.codeHash, provenAt: input.provenAt, reviewedAt: record.reviewedAt ?? statSync(join(directory, files[0]!)).mtimeMs }) : null;
+    if (rows?.ask) return { ...result, blocking, reasons: [rows.ask, ...result.reasons] };
+    if (rows && !rows.blocking) { const reasons = result.reasons.filter(r => !r.startsWith('broken row ')); return { clear: !reasons.length, blocking: false, reasons, left: rows.left }; }
     return { ...result, blocking };
   } catch (error) { return { clear: false, blocking, deferred: !blocking, reasons: [`cell review unmeasured: ${String(error)}`] }; }
 }
@@ -151,12 +159,23 @@ function afterNamedScene(entry: ReviewStageEntry, ruling: EdgeRuling | null, gre
 /** The core answer with DIRECTOR's rows. A finding that is still open closes by EDGE and PROOF-OK, so one that the reviewer already answered
  *  «fixed» must not need more: when only its scene name is missing, PROOF-OK closes it (12-23: 44 cells had nothing else left). Not when any
  *  finding is still open, touches security, or says the new work is unfinished or its proof weak. */
-function ruledClear(reviewed: ReviewStageEntry, ruling: EdgeRuling | null, clearOf: (entry: ReviewStageEntry) => boolean, green: (scene: string) => boolean): { clear: boolean; ruled?: ReviewRuled; open?: readonly string[] } {
-  const named = afterNamedScene(reviewed, ruling, green), said = edgesClear(named.entry, ruling, clearOf);
-  return named.weak && said.clear ? { ...said, ruled: { count: 0, at: named.weak.at, ...said.ruled, weak: named.weak } } : said;
+function ruledClear(reviewed: ReviewStageEntry, ruling: EdgeRuling | null, clearOf: (entry: ReviewStageEntry) => boolean, green: (scene: string) => boolean): { clear: boolean; ruled?: ReviewRuled; open?: readonly string[]; marked?: MarkedEdges } {
+  const named = afterNamedScene(reviewed, ruling, green), plain = edgesClear(named.entry, ruling, clearOf), marked = plain.clear ? undefined : markedByRow(named.entry, ruling);
+  const without = marked && edgesClear(marked.entry, ruling, clearOf), said = without?.clear ? { ...plain, ruled: without.ruled, marked: marked!.edges } : plain;
+  return named.weak && (said.clear || said.marked) ? { ...said, ruled: { count: 0, at: named.weak.at, ...said.ruled, weak: named.weak } } : said;
 }
 
-function edgesClear(written: ReviewStageEntry, ruling: EdgeRuling | null, clearOf: (entry: ReviewStageEntry) => boolean): { clear: boolean; ruled?: ReviewRuled; open?: readonly string[] } {
+/** EDGE-ROW-CLOSES-MARKED-EDGE: the review without its marked edge findings, when DIRECTOR's EDGE row for this head came after it. The answer stays
+ *  «not clear» for the pull request; whether it frees a cell depends on what the cell is about (marked-edge.ts reviewHolds). */
+function markedByRow(entry: ReviewStageEntry, ruling: EdgeRuling | null): { entry: ReviewStageEntry; edges: MarkedEdges } | undefined {
+  const all = entry.findings ?? [], edges = all.filter(f => f.class === 'edge' && isUnfinished(f));
+  if (!edges.length || !ruling?.at || entry.scope === 'security-4' || entry.securityFindings.length || entry.invalidFindings || all.some(securityKind)
+    || !(Date.parse(entry.finishedAt ?? '') <= Date.parse(ruling.at))) return undefined;
+  const texts = new Set(edges.map(f => f.text));
+  return { entry: { ...entry, must: entry.must.filter(text => !texts.has(text)), findings: all.filter(f => !edges.includes(f)) }, edges: { at: ruling.at, findings: [...texts] } };
+}
+
+function edgesClear(written: ReviewStageEntry, ruling: EdgeRuling | null, clearOf: (entry: ReviewStageEntry) => boolean): { clear: boolean; ruled?: ReviewRuled; open?: readonly string[]; marked?: MarkedEdges } {
   const { entry, ruled } = afterRuling(written, ruling);
   if (clearOf(entry)) return { clear: true, ...(ruled ? { ruled } : {}) };
   const all = entry.findings ?? [], fixed = all.filter(f => f.class === 'core' && f.fixed === true);
@@ -319,12 +338,12 @@ function evidenceFrom(stateRoot: string, live: ReviewLedgerProjection, pr: numbe
   const accepted = readLandReview(projection, pr, head);
   const finished = !!entry?.reviewed && !entry.failed && !entry.overload &&
     (entry.state === 'result' || entry.state === 'consumed');
-  const { clear, ruled, open } = entry && review && finished && entry.scope !== 'security-4' && accepted
+  const { clear, ruled, open, marked } = entry && review && finished && entry.scope !== 'security-4' && accepted
     ? ruledClear(entry, ruling, e => !e.must.length && !e.findings?.some(isUnfinished)
       && (review.disposition === 'clear' || generalReviewCoreClear(e, reviewScenePass(pr, head), findingPin(stateRoot, pr, head, receipt, repo), covers)), green)
-    : { clear: false, ruled: undefined, open: undefined };
+    : { clear: false, ruled: undefined, open: undefined, marked: undefined };
   return {
-    reviewCoreClear: clear, ...(open ? { reviewOpenCore: open } : {}), ...(ruled ? { reviewEdgeRuled: ruled } : {}), ...(scoped?.left.length ? { reviewLeft: scoped.left } : {}),
+    reviewCoreClear: clear, ...(marked ? { reviewMarkedEdges: marked } : {}), ...(open ? { reviewOpenCore: open } : {}), ...(ruled ? { reviewEdgeRuled: ruled } : {}), ...(scoped?.left.length ? { reviewLeft: scoped.left } : {}),
     securityClear: !!accepted && finished && entry.securityReviewed === true && !entry.securityFindings.length &&
       !!entry.verdict && loadJudgeStandards().security4.clearVerdicts.includes(entry.verdict.toLowerCase()),
   };
@@ -379,6 +398,10 @@ export interface LandedReviewEvidence {
   readonly reviewLeft?: readonly string[];
   /** Findings that DIRECTOR's rows closed (JUDGE-READS-EDGE-RULING). */
   readonly reviewEdgeRuled?: ReviewRuled;
+  /** Marked edge findings that only an ordinary cell may leave to a follow-up (EDGE-ROW-CLOSES-MARKED-EDGE). */
+  readonly reviewMarkedEdges?: MarkedEdges;
+  /** Not clear by its findings, but every core of the first round is recorded as closed at this head: an ordinary cell is free (FIRST-ROUND-CLOSED-COUNTS). */
+  readonly reviewFirstRound?: FirstRoundClosed;
   /** The landed head's review was read from its saved review file (no stage-ledger row). */
   readonly reviewFromSavedFile?: boolean;
 }
@@ -467,6 +490,12 @@ function sceneAbsent(entry: ReviewStageEntry | undefined, registered: ((scene: s
 }
 
 export function contractReviewAtLanded(stateRoot: string, pr: number, landedHead: string, deps: LandedReviewDeps = {}): LandedReviewEvidence {
+  const said = landedReview(stateRoot, pr, landedHead, deps); if (said.reviewCoreClear) return said;
+  const first = firstRoundAt(stateRoot, pr, landedHead.trim().toLowerCase(), deps.repo);
+  return first ? { ...said, reviewFirstRound: first } : said;
+}
+
+function landedReview(stateRoot: string, pr: number, landedHead: string, deps: LandedReviewDeps): LandedReviewEvidence {
   const head = landedHead.trim().toLowerCase();
   const covers = deps.supplies?.length ? coverEvidence(stateRoot, deps.supplies) : undefined;
   const read = reviewFacts(stateRoot, pr);
@@ -487,9 +516,9 @@ export function contractReviewAtLanded(stateRoot: string, pr: number, landedHead
   const saved = savedReviewAt(stateRoot, pr, head);
   if (saved) {
     const scoped = scopeReview(afterRepairs(stateRoot, pr, head, saved), pr, deps.cellScope);
-    const { clear, ruled, open } = ruledClear(scoped.entry, ruling,
+    const { clear, ruled, open, marked } = ruledClear(scoped.entry, ruling,
       e => generalReviewCoreClear(e, reviewScenePass(pr, head), findingPin(stateRoot, pr, head, deps.receipt?.(head), deps.repo), covers), green);
-    return { reviewCoreClear: clear, securityClear: direct.securityClear, reviewFromSavedFile: true, ...(scoped.left.length ? { reviewLeft: scoped.left } : {}), ...(open ? { reviewOpenCore: open } : {}), ...(ruled ? { reviewEdgeRuled: ruled } : {}), ...absent(saved, clear) };
+    return { reviewCoreClear: clear, securityClear: direct.securityClear, reviewFromSavedFile: true, ...(marked ? { reviewMarkedEdges: marked } : {}), ...(scoped.left.length ? { reviewLeft: scoped.left } : {}), ...(open ? { reviewOpenCore: open } : {}), ...(ruled ? { reviewEdgeRuled: ruled } : {}), ...absent(saved, clear) };
   }
   const older = finishedEntriesOf(stateRoot, live, pr).filter(e => e.head !== head);
   if (!older.length) return { ...direct, reviewCarryWhy: 'no finished review of this PR' };
@@ -501,9 +530,21 @@ export function contractReviewAtLanded(stateRoot: string, pr: number, landedHead
     if (!m.same) { why.push(`${e.head.slice(0, 12)}: ${m.unmeasured ? 'unmeasured — ' : ''}${m.reason}`); continue; }
     const carried = evidenceFrom(stateRoot, live, pr, e.head, deps.receipt?.(e.head), deps.repo, covers, ruling, deps.cellScope, green);
     // The review-clear door covers review_core. Security evidence stays bound to the landed head.
-    return { ...direct, reviewCoreClear: carried.reviewCoreClear, ...(carried.reviewOpenCore ? { reviewOpenCore: carried.reviewOpenCore } : {}), ...(carried.reviewLeft?.length ? { reviewLeft: carried.reviewLeft } : {}), reviewCarriedFrom: e.head, reviewCarryVia: m.via, ...(carried.reviewEdgeRuled ? { reviewEdgeRuled: carried.reviewEdgeRuled } : {}), ...absent(e, carried.reviewCoreClear) };
+    return { ...direct, reviewCoreClear: carried.reviewCoreClear, ...(carried.reviewMarkedEdges ? { reviewMarkedEdges: carried.reviewMarkedEdges } : {}), ...(carried.reviewOpenCore ? { reviewOpenCore: carried.reviewOpenCore } : {}), ...(carried.reviewLeft?.length ? { reviewLeft: carried.reviewLeft } : {}), reviewCarriedFrom: e.head, reviewCarryVia: m.via, ...(carried.reviewEdgeRuled ? { reviewEdgeRuled: carried.reviewEdgeRuled } : {}), ...absent(e, carried.reviewCoreClear) };
   }
   return { ...direct, reviewCarryWhy: `no review at the landed head · not carried: ${why.slice(0, 3).join(' · ')}` };
+}
+
+/** EDGE-FINDING-READ-BY-TWO: the findings that alone keep the review of this landed head open, with the class its reviewer gave each. A text that he
+ *  called core once, or that he put among the musts, is core. */
+export function openFindingsAt(stateRoot: string, pr: number, landedHead: string): { text: string; class?: string }[] {
+  const head = landedHead.trim().toLowerCase(), read = reviewFacts(stateRoot, pr), open = contractReviewAtLanded(stateRoot, pr, head).reviewOpenCore ?? [];
+  if (!open.length || 'error' in read) return [];
+  const ledger = projectionFor(stateRoot, read.projection, reviewSubject(pr, head)).entries.get(reviewSubject(pr, head)), entry = finishedEntry(ledger) ? ledger : savedReviewAt(stateRoot, pr, head);
+  return open.map(text => {
+    const classes = (entry?.findings ?? []).filter(f => f.text === text).map(f => f.class);
+    return { text, ...(entry?.must.includes(text) || classes.includes('core') ? { class: 'core' } : classes[0] ? { class: classes[0] } : {}) };
+  });
 }
 
 /** JUDGE-LANDED-HEAD-REVIEW-CARRY (#47453 r1 must): the judge's review carry door for a repo — ONE identity door per tick (its memo
@@ -558,12 +599,11 @@ export function cellReviewHistory(repo: string, commit: string, git: GitRun = gi
   };
 }
 
-const RESTRICTED = /security[- ]?4|\b(?:money|payments?|billing|delet(?:e|ion)|customers?)\b|보안|결제|금전|삭제|고객/iu;
 /** A security, money, deletion or customer cell. Its findings and signatures stay with a person. */
 export const restrictedCell = (item: Pick<CellReviewRow, 'title' | 'body' | 'doneCriterion' | 'contract'> & { readonly id: string }): boolean =>
-  RESTRICTED.test([item.id, item.title, item.body, item.doneCriterion].join(' ')) ||
+  sensitiveWords([item.id, item.title, item.body, item.doneCriterion].join(' ')) ||
   !!item.contract?.core.some(r => r.security4 && r.security4 !== 'none') ||
-  RESTRICTED.test([...(item.contract?.core.map(r => r.claim) ?? []), ...(item.contract?.edges.map(r => r.case) ?? []), ...(item.contract?.universe?.map(r => r.event) ?? [])].join(' '));
+  sensitiveWords([...(item.contract?.core.map(r => r.claim) ?? []), ...(item.contract?.edges.map(r => r.case) ?? []), ...(item.contract?.universe?.map(r => r.event) ?? [])].join(' '));
 
 /** CELL-REVIEW-COMMAND-TO-JUDGE: one measurement of rows, squash landings, current code and unresolved core findings.
  * Observation: hashes and ordered ids explain staleness; unavailable inputs refuse the command and defer the judge.
@@ -584,14 +624,16 @@ export function measureCellReviewInput(cell: string, commit: string | undefined,
   const rows = JSON.stringify({ core: item.contract?.core ?? [], edges: item.contract?.edges ?? [],
     universe: item.contract?.universe ?? [], doneCriterion: item.doneCriterion ?? null });
   if (!item.contract && !item.doneCriterion?.trim()) throw Error(`cell ${cell}: completion rows missing`);
-  const { mainCommit, commits } = (options.history ?? cellReviewHistory(repo, commit ?? 'origin/main'))();
+  // The judge passes its history and may not wait: it comes back next tick. The command has no next tick, and HQ under load needed more than ten seconds for one log (12-30).
+  const git: GitRun = options.history ? gitAt(repo) : patiently(gitAt(repo));
+  const { mainCommit, commits } = (options.history ?? cellReviewHistory(repo, commit ?? 'origin/main', git))();
   // The command may select an older main snapshot, but never a side branch. The judge already pins its measured main.
-  if (!options.history && gitAt(repo)(['merge-base', '--is-ancestor', mainCommit, 'origin/main'], { timeoutMs: 10_000 }).status !== 0)
+  if (!options.history && git(['merge-base', '--is-ancestor', mainCommit, 'origin/main']).status !== 0)
     throw Error('requested commit is not on main');
   const prs = evidencePrRefs([item.evidence, item.source].join(' ')).sort((a, b) => a - b);
   if (!prs.length) throw Error(`cell ${cell}: no landed pull requests`);
   const landings = prs.map(pr => { const landing = commits.get(pr); if (!landing) throw Error(`PR ${pr} has no landing on measured main`); return { pr, landing }; });
-  const code = measureCellCode(repo, mainCommit, landings);
+  const code = measureCellCode(repo, mainCommit, landings, git);
   const scopeInput = { cell, title: item.title, body: item.body, doneCriterion: item.doneCriterion, contract: item.contract, files: code.files.map(f => f.path), source: 'command' as const };
   const scope = cellReviewScope({ ...scopeInput, stage: 'prepare' });
   if (!scope.eligible) throw Error(scope.reasons.join(' / '));
@@ -599,7 +641,7 @@ export function measureCellReviewInput(cell: string, commit: string | undefined,
   const rowIds = item.contract ? [...item.contract.core, ...item.contract.edges, ...(item.contract.universe ?? [])].map(r => r.id) : ['C1'];
   if (!rowIds.length || rowIds.some(id => !id.trim() || /[\r\n]/u.test(id)) || new Set(rowIds).size !== rowIds.length) throw Error(`cell ${cell}: invalid completion row ids`);
   const rowsHash = createHash('sha256').update(rows).digest('hex');
-  return { cell, mainCommit, landings, rows, rowsHash, codeHash: code.hash, files: code.files, oldFindings, rowIds, scopeInput, needsSecurityKind: scope.needsSecurityKind, promiseHash: item.contract ? cellPromiseHash(item.contract, item.doneCriterion) : undefined };
+  return { cell, mainCommit, landings, rows, rowsHash, codeHash: code.hash, files: code.files, oldFindings, rowIds, scopeInput, contract: item.contract ?? undefined, needsSecurityKind: scope.needsSecurityKind, promiseHash: item.contract ? cellPromiseHash(item.contract, item.doneCriterion) : undefined };
 }
 
 /** Merge the judge's live/gap projection, every rotated generation, and saved results before resolving findings.

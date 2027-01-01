@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-BUILD-LOG-KEPT-REST-OPEN": {
+      "expect": "green",
+      "reason": "Partial: bound version histories show recorded graph steps and failure lines; bounded verification diagnostics retain their beginning and end.",
+      "greenSince": "APPS-BUILD-LOG-KEPT-REST-OPEN partial"
+    }
+  }
+}

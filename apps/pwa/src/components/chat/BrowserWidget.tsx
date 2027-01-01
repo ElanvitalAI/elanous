@@ -100,8 +100,8 @@ export function BrowserWidget({ data, streaming }: { data: BrowserWidgetData; st
           ? <div data-elanous-browser-private className="flex h-16 items-center justify-center bg-muted text-muted-foreground">{words('Private step')}</div>
           : data.capture
           ? <img src={data.capture} alt={data.title ? words('Capture of {title}', { title: data.title }) : words('Capture of the page')} data-elanous-browser-capture className="block max-h-56 w-full object-cover object-top" />
-          : <div data-elanous-browser-capture-empty className="flex h-16 items-center justify-center bg-muted/40 text-muted-foreground">{words(data.url ? 'No capture yet' : 'Browser')}</div>}
-        <div className="border-t border-border px-2.5 py-1.5">
+          : null /* without a picture the title says it: an empty grey box said nothing */}
+        <div className={cn('px-2.5 py-1.5', (data.handoff || data.capture) && 'border-t border-border')}>
           <div className="truncate text-[13px] font-medium text-foreground">{data.title ?? data.url ?? words('Browser')}</div>
           {data.box && <div data-elanous-browser-box className="truncate text-muted-foreground">{words('Browser box: {box}', { box: data.box })}</div>}
           {data.url && <div className="truncate text-muted-foreground">{data.url}</div>}

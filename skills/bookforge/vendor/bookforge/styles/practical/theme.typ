@@ -450,7 +450,7 @@
           toc-cols: 1, body) = {
   let t = merged(tokens)
 
-  set document(title: meta.at("title", default: "무제"), author: meta.at("author", default: "bookforge"))
+  set document(title: meta.at("title", default: "무제"), author: if "author" in meta { meta.author } else { () })
   set page(
     width: t.trim.w, height: t.trim.h,
     margin: (top: t.margin.top, bottom: t.margin.bottom, left: t.margin.left, right: t.margin.right),

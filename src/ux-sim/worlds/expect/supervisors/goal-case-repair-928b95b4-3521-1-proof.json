@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-928B95B4-3521-1-PROOF": {
+      "expect": "green",
+      "reason": "Device topics remain visible without creating a device fleet incident; independent judge capacity shortage remains reported.",
+      "greenSince": "2027-01-04T01:00:00.000Z"
+    }
+  }
+}

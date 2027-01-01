@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/WAITING-LIST-SAYS-WHAT-IT-COSTS": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Partial evidence: an older read cannot restore a decision answered elsewhere."
+    }
+  }
+}

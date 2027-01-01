@@ -1,0 +1,6 @@
+schema: 1
+world: nexus
+proof_seeds: [1, 2, 3]
+scenarios:
+  - id: APPS-VERSION-SAYS-WHAT-CHANGED
+    module: src/ux-sim/sim-world/nexus/APPS-VERSION-SAYS-WHAT-CHANGED.ts

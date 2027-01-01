@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-D1B68BE01461BEF99BD8-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-D1B68BE01461BEF99BD8-REST-OPEN",
+      "reason": "The real app-shell tests exercise cancellation during picture imports for open and panel while the existing shell tests remain green."
+    }
+  }
+}

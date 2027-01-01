@@ -33,6 +33,10 @@ export interface PushSubscriptionRecord {
   /** Optional friendly label so /settings UI can show "iPhone 15"
    *  vs raw endpoint URLs. */
   label?: string;
+  /** The language of the browser that subscribed; a record from before this says nothing and gets Korean. */
+  lang?: 'ko' | 'en';
+  /** A computer's browser is asked only when no phone subscribed (ONE-DOOR-FOR-NOTICES). */
+  kind?: 'computer' | 'phone';
   createdAt: number;
 }
 
@@ -102,9 +106,14 @@ function newSubscriptionId(now: number): string {
   return `push-${now.toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+/** What a browser calls its language, as the two languages a notice is written in. */
+export const noticeLang = (value: unknown): 'ko' | 'en' | undefined => typeof value !== 'string' || !value ? undefined : /^ko/i.test(value) ? 'ko' : 'en';
+
 export interface AddSubscriptionInput {
   subscription: PushSubscriptionRecord['subscription'];
   label?: string;
+  lang?: PushSubscriptionRecord['lang'];
+  kind?: PushSubscriptionRecord['kind'];
   /** Optional clock injection — tests pin createdAt + id derivation. */
   now?: () => number;
 }
@@ -122,6 +131,8 @@ export function addSubscription(input: AddSubscriptionInput): PushSubscriptionRe
     id: existing >= 0 ? file.subscriptions[existing]!.id : newSubscriptionId(now),
     subscription: input.subscription,
     ...(input.label ? { label: input.label } : {}),
+    ...(input.lang ? { lang: input.lang } : {}),
+    ...(input.kind ? { kind: input.kind } : {}),
     createdAt: existing >= 0 ? file.subscriptions[existing]!.createdAt : now,
   };
   if (existing >= 0) {

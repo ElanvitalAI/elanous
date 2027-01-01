@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: SCHEDULE-A-WINDOWS-JOB-C3
+    module: src/ux-sim/sim-world/desktop/schedule-a-windows-job-c3.ts

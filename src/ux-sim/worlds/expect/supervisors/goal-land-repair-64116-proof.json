@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64116-PROOF": {
+      "expect": "green",
+      "reason": "The shipped debate path preserves decisions and honest unresolved records.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

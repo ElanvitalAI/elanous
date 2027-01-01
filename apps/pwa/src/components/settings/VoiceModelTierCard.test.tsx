@@ -28,11 +28,11 @@ describe('M1-2 · VoiceModelTierCard · mount surface', () => {
     expect(html).toContain('voice-model-tier-reset');
   });
 
-  test('default rendering = Balanced + "Smart default" badge', () => {
+  test('default rendering = Balanced + "Chosen for you" badge', () => {
     const html = render();
     expect(html).toContain('Balanced');
     expect(html).toContain('voice-model-tier-default-badge');
-    expect(html).toContain('Smart default');
+    expect(html).toContain('Chosen for you');
   });
 
   test('default slider position is rank 1 (balanced)', () => {
@@ -55,7 +55,7 @@ describe('M1-2 · VoiceModelTierCard · mount surface', () => {
 
   test('slider has accessibility attributes', () => {
     const html = render();
-    expect(html).toContain('aria-label="Voice transcription tier"');
+    expect(html).toContain('aria-label="Voice transcription quality"');
     expect(html).toContain('aria-valuemin="0"');
     expect(html).toContain('aria-valuemax="4"');
     expect(html).toContain('aria-valuetext="Balanced"');
@@ -63,7 +63,7 @@ describe('M1-2 · VoiceModelTierCard · mount surface', () => {
 
   test('reset button shows default tier label', () => {
     const html = render();
-    expect(html).toContain('Reset to default (Balanced)');
+    expect(html).toContain('Back to Balanced');
   });
 
   test('default render shows per-minute price (no usage data yet)', () => {

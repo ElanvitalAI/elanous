@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { loadHqGitOffloadPolicy, memoizeGit } from '../../../kit/hq-git-offload/index.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
@@ -85,7 +85,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         }, { policy: loadHqGitOffloadPolicy(), dir: ${JSON.stringify(cacheDir)} });
         const qs = ${JSON.stringify(q100)};
         const res = qs.map((q) => memo(${JSON.stringify(repo)}, q));
-        console.log(JSON.stringify({ spawns, ok: res.every((r) => r.status === 0) }));
+        console.log(JSON.stringify({ spawns, ok: res.every((r) => r.status === 0), res }));
       `;
 
       const p1 = spawnSync(process.execPath, ['-e', childScript], { encoding: 'utf8' });
@@ -96,17 +96,30 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const fakeBin = join(root, 'fake-bin');
       mkdirSync(fakeBin, { recursive: true });
       const gitShim = join(fakeBin, 'git');
-      writeFileSync(gitShim, '#!/bin/sh\necho "UNEXPECTED_GIT_SPAWN" >&2\nexit 99\n');
+      const shimLog = join(root, 'git-shim.log');
+      writeFileSync(shimLog, '');
+      writeFileSync(gitShim, '#!/bin/sh\necho "UNEXPECTED_GIT_SPAWN" >> "$GIT_SHIM_LOG"\necho "UNEXPECTED_GIT_SPAWN" >&2\nexit 99\n');
       spawnSync('chmod', ['+x', gitShim]);
 
       const p2 = spawnSync(process.execPath, ['-e', childScript], {
         encoding: 'utf8',
-        env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH}` },
+        env: { ...process.env, PATH: `${fakeBin}:${process.env.PATH}`, GIT_SHIM_LOG: shimLog },
       });
       check('C1', 'process 2 exit 0', 0, p2.status);
       const r2 = p2.status === 0 ? JSON.parse(p2.stdout.trim()) as { spawns: number; ok: boolean } : { spawns: -1, ok: false };
       check('C1', 'process 2 ok', true, r2.ok);
       check('C1', 'process 2 git starts', 0, r2.spawns);
+      check('C1', 'process 2 stderr', '', p2.stderr);
+      check('C1', 'process 2 shim log', '', readFileSync(shimLog, 'utf8'));
+      const replies = p2.status === 0 ? (r2 as typeof r2 & { res: Array<{ status: number | null; stdout: string; stderr: string }> }).res : [];
+      check('C1', 'process 2 reply count', q100.length, replies.length);
+      for (const [i, q] of q100.entries()) {
+        const plain = g(q);
+        const got = replies[i];
+        check('C1', `question ${i} status`, plain.status, got?.status);
+        check('C1', `question ${i} stdout`, plain.stdout, got?.stdout);
+        check('C1', `question ${i} stderr`, plain.stderr, got?.stderr);
+      }
 
       // 3. E1: Removed commit (pack removed) fails exactly like plain git
       g(['checkout', '-qb', 'prune-branch', shas[0]!]);

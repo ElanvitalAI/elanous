@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MAIN-TYPES-OPEN-ROW-LIST-PROOF
+    module: src/ux-sim/sim-world/supervisors/main-types-open-row-list-proof.ts
+  - id: GOAL-LAND-REPAIR-65212-PROOF
+    module: src/ux-sim/sim-world/supervisors/main-types-open-row-list-proof.ts

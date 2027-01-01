@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: PAID-ROAD-BY-USE, module: src/ux-sim/sim-world/supervisors/PAID-ROAD-BY-USE.ts }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/IMAGE-HAS-SCENE-TOOLS": {
+      "expect": "green",
+      "reason": "A synthetic spot launched from the built worker image finds both tools.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

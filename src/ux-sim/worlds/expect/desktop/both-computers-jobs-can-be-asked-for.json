@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BOTH-COMPUTERS-JOBS-CAN-BE-ASKED-FOR": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Partial: the phone reports an unavailable Windows computer without starting a job."
+    }
+  }
+}

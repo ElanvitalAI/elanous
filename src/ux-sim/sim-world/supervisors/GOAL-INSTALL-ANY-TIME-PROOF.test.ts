@@ -32,7 +32,7 @@ function hq(remotes = 0) {
     mkdirSync(join(s.dir, 'cos/council'), { recursive: true });
     writeFileSync(join(s.dir, 'cos/council/minutes.jsonl'), JSON.stringify({ table: Object.entries(red).map(([id, r]) => ({ id, state: 'red', red: r })) }) + '\n');
   };
-  return { ...s, land: (m: number, path?: string) => s.land(T + m, path), tick: (m: number, o = {}) => s.tick(T + m, o), ask, why, canary, council };
+  return { ...s, remotes, land: (m: number, path?: string) => s.land(T + m, path), tick: (m: number, o = {}) => s.tick(T + m, o), ask, why, canary, council };
 }
 
 function endedInstall(s: ReturnType<typeof hq>, end = 0) {
@@ -189,16 +189,67 @@ test('RAIL-ASK-ONE-COMMIT · the named GREEN commit is installed, not a newer on
   expect(s.calls.map(c => c.sha)).toEqual([shas[0]!]);
 }, 60_000);
 
+// NAMED-ASK-KEEPS-ITS-START, 12-29 20:32: the canary asked without a commit 35 s after the approval of a named one. The answer was not written for ten
+// minutes, a line with the commit in both fields was seen by nobody, and the later ask then started a run that could only be refused.
+test.each(['', 'and the seat asks again with the commit in both fields'])('NAMED-ASK-KEEPS-ITS-START · an ask without a commit after the answer holds the named install back for nothing %s', async again => {
+  const s = hq(); endedInstall(s); s.land(1, secret); const named = s.main();
+  s.ask(9, 'OP', { expected_sha: named }); await s.tick(9);
+  const [card] = s.ledger.list({ status: 'open' });
+  s.ledger.decide(card!.id, 'a', { kind: 'auto', agent: 'OP', delegation: 'read' }, 'read ' + secret);
+  s.ask(10, 'OP', { why: 'canary not installed' });
+  if (again) s.ask(10.2, 'OP', { expected_sha: named, urgent_sha: named });
+  const before = s.fires().length;
+  await s.tick(10.5, { regular: true }); // the rail looks before the answer is written
+  for (const m of [11, 12, 13]) await s.tick(m, { phase: 'dev-normal' });
+  expect(s.calls.map(c => c.sha)).toEqual([named]);
+  expect(s.fires().slice(0, s.fires().length - before).map(f => f.status)).toEqual(['done']); // one run, and none that could only be refused
+  expect(readFileSync(join(s.dir, 'stage-ledger/rail.jsonl'), 'utf8')).not.toContain('canary not installed');
+  s.land(14); for (const m of [15, 16]) await s.tick(m, { phase: 'dev-normal' });
+  expect(s.calls).toHaveLength(1); // what landed later waits for the usual spacing
+}, 60_000);
+
+test('NAMED-ASK-KEEPS-ITS-START · a named ask that was refused holds back no ask without a commit', async () => {
+  const s = hq(); endedInstall(s); s.land(1, secret);
+  s.ask(20, 'OP', { expected_sha: s.main() }); await s.tick(20);
+  s.ledger.decide(s.ledger.list({ status: 'open' })[0]!.id, 'b', { kind: 'auto', agent: 'OP', delegation: 'read' }, 'no'); await s.tick(21);
+  s.land(30); s.ask(61); await s.tick(61);
+  const last = JSON.parse(readFileSync(receipts(s.dir), 'utf8').trim().split('\n').at(-1)!);
+  expect(last.pair).toEndWith('..' + s.main()); // the question is about the newest commit, not the refused one
+  expect(last.card).toBeTruthy();
+}, 60_000);
+
+/** Since #58133 an ask that names a commit starts no install by itself: the landing clock approves it and sends the request. Here the first
+ *  try of that approved request fails on HQ and waits for the next one. */
+const APPROVED = 'graph:rail-on-landing/GUARDIAN';
+async function approvedAskWaits(s: ReturnType<typeof hq>, sha: string) {
+  s.ask(4, 'OP', { expected_sha: sha });
+  await s.tick(4, { hqFail: 'no answer' });
+  const waiting = s.fires().filter(f => f.status === 'retry-wait').map(f => f.runId);
+  expect(s.fires()).toHaveLength(1);
+  expect(waiting).toHaveLength(1);
+  expect(s.calls).toEqual([]);
+  return waiting;
+}
+/** OP installs the same commit by hand while the approved request waits: a second trigger would only take the waiting one's place. */
+async function handInstalls(s: ReturnType<typeof hq>, sha: string, { partial = false } = {}) {
+  const hosts = [s.host, ...Array.from({ length: s.remotes }, (_, n) => s.host + '-' + (n + 1))];
+  const world = resolveFacts({ policy: null, actors: hosts.map(name => ({ id: 'host:' + name, kind: 'host' as const, host: name,
+    declaredState: 'on' as const, state: 'on' as const, reason: null,
+    meta: { tags: ['os:linux', 'role:hand'], registryHealth: 'ready', health: 'healthy' } })) });
+  await railLedgerRun([], { stateRoot: s.dir, host: s.host, now: () => at(5), railAllowed: () => true, readWorldFacts: () => world, installedCommit: () => s.info.commit,
+    installHost: async c => {
+      if (partial && c.host === s.host + '-1') return { ok: false, installedSha: null, detail: 'offline', transportRc: 255 };
+      s.calls.push({ sha: c.sha, actor: 'OP', why: 'by hand' });
+      return { ok: true, installedSha: c.sha };
+    }, env: { ELANOUS_ACTOR: 'OP', OPS_GRAPH: 'rail' }, out: () => {}, err: () => {} },
+  { worldHosts: true, useDesired: true, expectedSha: sha, railDir: join(s.dir, 'seat/OP/rail') });
+}
+
 // INSTALLED-ASK-ENDS, 12-24 13:16: the ask of 12:59 failed first, waited, and installed the same build once more after the approved rail.
 test('an ask whose commit was installed meanwhile ends without a second install; for a named server it still installs', async () => {
   const { s, shas } = threeLanded();
-  const pair = s.info.commit + '..' + shas[2];
-  mkdirSync(join(s.dir, 'loops'), { recursive: true });
-  writeFileSync(join(s.dir, 'loops/rail-on-landing.jsonl'), JSON.stringify({ at: at(3).toISOString(), pair, batch: pair, decision: 'auto' }) + '\n');
-  s.ask(4, 'OP', { expected_sha: shas[2]! });
-  await s.tick(4, { regular: true });
-  expect(s.fires().map(f => f.status)).toEqual(['retry-wait']);
-  await s.tick(5);
+  await approvedAskWaits(s, shas[2]!);
+  await handInstalls(s, shas[2]!);
   await s.tick(7);
   expect(s.calls.map(c => c.sha)).toEqual([shas[2]!]);
   await s.tick(20, { regular: true, rail: { installedCommit: () => shas[2]! } });  // the waiting ask tries again
@@ -212,37 +263,32 @@ test('an ask whose commit was installed meanwhile ends without a second install;
 }, 60_000);
 
 // 12-26 10:07: an ask that failed first waited through a hold, although another run had installed its commit. It then ran before the newly approved build.
-test.each([[false, 0], [true, 1]] as const)('a waiting ask for the build that is installed ends before its next try; servers left behind: %p', async (partial, waiting) => {
+test.each([false, true])('a waiting request for the build that is installed gives way to the newly approved one; servers left behind: %p', async partial => {
   const { s, shas } = threeLanded(undefined, 4);
-  const pair = s.info.commit + '..' + shas[2];
-  mkdirSync(join(s.dir, 'loops'), { recursive: true });
-  writeFileSync(join(s.dir, 'loops/rail-on-landing.jsonl'), JSON.stringify({ at: at(3).toISOString(), pair, batch: pair, decision: 'auto' }) + '\n');
-  s.ask(4, 'OP', { expected_sha: shas[2]! });
-  await s.tick(4, { regular: true });
-  const own = s.fires().filter(f => f.status === 'retry-wait').map(f => f.runId);
-  expect(own).toHaveLength(1);
-  await s.tick(5, { partial });
+  const own = await approvedAskWaits(s, shas[2]!);
+  await handInstalls(s, shas[2]!, { partial });
   const before = s.calls.length;
   s.info.commit = shas[2]!;
   s.land(8, secret);
+  const newer = s.main();
   s.ask(9, 'DIRECTOR');
   await s.tick(9);
-  expect(s.fires().filter(f => own.includes(f.runId) && f.status === 'retry-wait')).toHaveLength(waiting);
   expect(s.calls).toHaveLength(before);
+  for (const m of [70, 71]) {   // an ask without a commit keeps the spacing after the last install
+    await s.tick(m);
+    for (const card of s.ledger.list({ status: 'open' })) s.ledger.decide(card.id, 'a', { kind: 'auto', agent: 'OP', delegation: 'read' }, 'read ' + secret);
+  }
+  await s.tick(72);
+  expect(s.fires().filter(f => own.includes(f.runId) && f.status === 'retry-wait')).toEqual([]);
+  expect(s.calls.slice(before).map(c => c.sha)).toEqual(Array(5).fill(newer));
 }, 60_000);
 
 // INSTALLED-ASK-ENDS-WITHOUT-A-GONE-SPOT: a vanished spot should not restart the whole fleet.
 test.each(['disposable', 'non-disposable', 'mixed'] as const)('a waiting ask after a %s host failure', async how => {
   const { s, shas } = threeLanded(undefined, 4);
   const ledger = join(s.dir, 'stage-ledger/rail.jsonl');
-  const pair = s.info.commit + '..' + shas[2];
-  mkdirSync(join(s.dir, 'loops'), { recursive: true });
-  writeFileSync(join(s.dir, 'loops/rail-on-landing.jsonl'), JSON.stringify({ at: at(3).toISOString(), pair, batch: pair, decision: 'auto' }) + '\n');
-  s.ask(4, 'OP', { expected_sha: shas[2]! });
-  await s.tick(4, { regular: true });
-  const waiting = s.fires().filter(f => f.status === 'retry-wait').map(f => f.runId);
-  expect(waiting).toHaveLength(1);
-  await s.tick(5, { partial: true });
+  const waiting = await approvedAskWaits(s, shas[2]!);
+  await handInstalls(s, shas[2]!, { partial: true });
   const rows = readFileSync(ledger, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   const result = rows.filter(row => row.phase === 'result' && row.meta?.failedHosts?.length).at(-1);
   expect(result).toBeDefined();
@@ -262,19 +308,15 @@ test.each(['disposable', 'non-disposable', 'mixed'] as const)('a waiting ask aft
     expect(readFileSync(ledger, 'utf8')).toContain(`left out disposable hosts: ${gone}`);
     expect(s.fires().filter(f => waiting.includes(f.runId) && f.status === 'retry-wait')).toEqual([]);
   } else {
-    expect(s.calls.slice(before).map(c => c.actor)).toEqual(Array(5).fill('OP'));
+    expect(s.calls.slice(before).map(c => c.actor)).toEqual(Array(5).fill(APPROVED));
   }
 }, 60_000);
 
 test.each([false, true])('two asks remember the left-out spot; caught up between asks: %s', async catchUp => {
   const { s, shas } = threeLanded(undefined, 4), sha = shas[2]!;
   const ledger = join(s.dir, 'stage-ledger/rail.jsonl');
-  const pair = s.info.commit + '..' + sha;
-  mkdirSync(join(s.dir, 'loops'), { recursive: true });
-  writeFileSync(join(s.dir, 'loops/rail-on-landing.jsonl'), JSON.stringify({ at: at(3).toISOString(), pair, batch: pair, decision: 'auto' }) + '\n');
-  s.ask(4, 'OP', { expected_sha: sha });
-  await s.tick(4, { regular: true });
-  await s.tick(5, { partial: true });
+  await approvedAskWaits(s, sha);
+  await handInstalls(s, sha, { partial: true });
   const rows = readFileSync(ledger, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   const result = rows.filter(row => row.phase === 'result' && row.meta?.failedHosts?.length).at(-1);
   const gone = result.meta.failedHosts[0].host;
@@ -285,7 +327,7 @@ test.each([false, true])('two asks remember the left-out spot; caught up between
   const world = resolveFacts({ policy: null, actors: [host, gone].map(name => ({ id: 'host:' + name, kind: 'host' as const, host: name,
     declaredState: 'on' as const, state: 'on' as const, reason: null,
     meta: { tags: ['os:linux', 'role:hand'], registryHealth: 'ready', health: 'healthy' } })) });
-  const run = (hosts?: string) => railLedgerRun([], { stateRoot: s.dir, host, railAllowed: () => true, readWorldFacts: () => world,
+  const run = (hosts?: string) => railLedgerRun([], { stateRoot: s.dir, host, now: () => at(6), railAllowed: () => true, readWorldFacts: () => world,
     installedCommit: () => sha, installHost: async c => { installs.push(c.host); return { ok: true, installedSha: c.sha }; },
     env: { ELANOUS_ACTOR: 'OP', OPS_GRAPH: 'rail' }, out: () => {}, err: () => {} },
   { worldHosts: true, useDesired: true, expectedSha: sha, hosts, railDir: join(s.dir, 'seat/OP/rail') });
@@ -304,19 +346,26 @@ test.each([false, true])('two asks remember the left-out spot; caught up between
   expect(installs).toEqual([]);
 }, 60_000);
 
-test.each(['a server was left behind', 'the installed build is unknown', 'only named servers got it'])('a waiting ask still installs when %s', async how => {
+test.each(['a server was left behind', 'only named servers got it'])('a waiting ask still installs when %s', async how => {
   const { s, shas } = threeLanded(undefined, 4);
-  const pair = s.info.commit + '..' + shas[2], ledger = join(s.dir, 'stage-ledger/rail.jsonl');
-  mkdirSync(join(s.dir, 'loops'), { recursive: true });
-  writeFileSync(join(s.dir, 'loops/rail-on-landing.jsonl'), JSON.stringify({ at: at(3).toISOString(), pair, batch: pair, decision: 'auto' }) + '\n');
-  s.ask(4, 'OP', { expected_sha: shas[2]! });
-  await s.tick(4, { regular: true });
-  await s.tick(5, { partial: how.includes('left behind') });
+  const ledger = join(s.dir, 'stage-ledger/rail.jsonl');
+  await approvedAskWaits(s, shas[2]!);
+  await handInstalls(s, shas[2]!, { partial: how.includes('left behind') });
   if (how.includes('named')) writeFileSync(ledger, readFileSync(ledger, 'utf8').replaceAll('"installedHosts":', '"namedHosts":true,"installedHosts":'));
   const before = s.calls.length;
   expect(before).toBeGreaterThan(0);
-  await s.tick(19.5, { regular: true, rail: { installedCommit: () => how.includes('unknown') ? null : shas[2]! } });
-  expect(s.calls.slice(before).map(c => c.actor)).toEqual(Array(5).fill('OP')); // the ask itself, on HQ and on every other server
+  await s.tick(19.5, { regular: true, rail: { installedCommit: () => shas[2]! } });
+  expect(s.calls.slice(before).map(c => c.actor)).toEqual(Array(5).fill(APPROVED)); // the approved request itself, on HQ and on every other server
+}, 60_000);
+
+test('a waiting request starts nothing while the installed build is unknown, and is tried again', async () => {
+  const { s, shas } = threeLanded(undefined, 4);
+  await approvedAskWaits(s, shas[2]!);
+  await s.tick(19.5, { regular: true, unknown: true });
+  expect(s.calls).toEqual([]);
+  expect(s.results.at(-1)).toBe(2);
+  await s.tick(20, { regular: true });
+  expect(s.fires().map(f => f.status)).toEqual(['retry-wait']);
 }, 60_000);
 
 test('RAIL-ASK-ONE-COMMIT · a named commit that was not measured brings nothing, and no other commit instead', async () => {
@@ -360,7 +409,8 @@ test('an ask for an older commit does not take the place of an open ask that con
   const [card] = s.ledger.list({ status: 'open' });
   expect(card?.title).toContain(shas[2]!.slice(0, 12));
   s.ask(5, 'OP', { expected_sha: shas[0]! });
-  await s.tick(5, { regular: true });   // it runs the rail at once and waits for a retry
+  await s.tick(5, { regular: true });
+  expect(s.fires().filter(f => f.cause === 'predicate')).toEqual([]); // since #58133 it starts nothing by itself, so nothing waits for a retry either
   await s.tick(5.5);
   expect(s.ledger.list({ status: 'open' }).map(c => c.id)).toEqual([card!.id]);
   expect(askedNow(s.dir, s.info.commit, +at(5))?.sha).toBe(shas[2]!);
@@ -371,8 +421,7 @@ test('an ask for an older commit does not take the place of an open ask that con
   await s.tick(7);
   await s.tick(9);
   expect(s.calls.map(c => c.sha)).toEqual([shas[2]!]);
-  expect(s.fires().filter(f => f.status === 'stale-skipped').map(f => f.error).join('\n')).toContain(`an open ask for the newer commit ${shas[2]} contains ${shas[0]}`);
-  expect(s.fires().filter(f => String(f.error).startsWith('an open ask for the newer commit'))).toHaveLength(1); // the one for the named server is not closed
+  expect(s.fires().filter(f => String(f.error).startsWith('an open ask for the newer commit'))).toEqual([]); // the one for the named server is not closed
   s.ask(10, 'OP', { expected_sha: shas[0]!, replace: 'yes' });
   expect(askedNow(s.dir, s.info.commit, +at(10))?.sha).toBe(shas[0]!);
   s.ask(11, 'OP', { expected_sha: shas[0]! });                       // asked again: what was replaced does not come back
@@ -395,6 +444,11 @@ test('two asks while an install runs: one install at a time, then at most one mo
   expect(s.calls.map(c => c.sha)).toEqual([first]);
   Object.assign(s.info, { commit: first, installedAt: at(4).toISOString() });
   for (const m of [5, 6, 7, 8]) await s.tick(m);
+  expect(s.calls.map(c => c.sha)).toEqual([first]); // the two asks keep the spacing after the last install
+  for (const m of [62, 63, 64, 65]) {
+    await s.tick(m);
+    if (s.calls.length > 1) Object.assign(s.info, { commit: s.calls.at(-1)!.sha, installedAt: at(m).toISOString() });
+  }
   expect(s.calls.map(c => c.sha)).toEqual([first, s.main()]);
 }, 60_000);
 

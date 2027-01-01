@@ -1,110 +1,167 @@
 # Dimensions and component geometry are in metres; each component is a closed solid.
-preview: { width: 100, height: 80, camera: [3, 2.5, 4], distance_factor: 2.5, background: '#f4f5f7' }
+preview: { width: 100, height: 80, camera: [3, 2.5, 4], distance_factor: 2, background: '#f4f5f7' }
 materials:
-  main: { color: '#245CCC', roughness: 0.65, metalness: 0.05 }
-  frame: { color: '#555b62', roughness: 0.5, metalness: 0.5 }
-  light: { color: '#f3f1ec', roughness: 0.8, metalness: 0 }
-  foliage: { color: '#48774d', roughness: 0.9, metalness: 0 }
+  main: { color: '#245CCC', roughness: 0.5, metalness: 0 }
+  fabric: { color: '#245CCC', roughness: 0.95, metalness: 0 }
+  frame: { color: '#3a3d42', roughness: 0.38, metalness: 0.6 }
+  steel: { color: '#b9bdc2', roughness: 0.28, metalness: 0.8 }
+  wood: { color: '#c39a6b', roughness: 0.5, metalness: 0 }
+  light: { color: '#f3f1ec', roughness: 0.42, metalness: 0 }
+  foliage: { color: '#48774d', roughness: 0.7, metalness: 0 }
+  soil: { color: '#4b3a2c', roughness: 1, metalness: 0 }
+# These take the colour a person picks. The rest keeps its own, so a colour stays an accent.
+painted: [main, fabric]
+# radius = rounded edge · taper = width at the foot against the top · turn = degrees around x, y, z
 items:
   - id: reception-counter
     size: [1.2, 1.0, 0.5]
     parts:
-      - { shape: box, size: [1.2, 0.96, 0.5], at: [0, 0.48, 0], material: main }
-      - { shape: box, size: [1.2, 0.04, 0.5], at: [0, 0.98, 0], material: light }
+      - { shape: box, size: [1.1, 0.06, 0.42], at: [0, 0.03, 0], material: frame }
+      - { shape: box, size: [1.16, 0.91, 0.46], at: [0, 0.515, 0], material: light, radius: 0.03 }
+      - { shape: box, size: [1.168, 0.05, 0.468], at: [0, 0.86, 0], material: main, radius: 0.02 }
+      - { shape: box, size: [1.2, 0.03, 0.5], at: [0, 0.985, 0], material: wood }
   - id: display-pedestal
     size: [0.45, 1.0, 0.45]
     parts:
-      - { shape: box, size: [0.45, 0.05, 0.45], at: [0, 0.025, 0], material: frame }
-      - { shape: box, size: [0.39, 0.9, 0.39], at: [0, 0.5, 0], material: light }
-      - { shape: box, size: [0.45, 0.05, 0.45], at: [0, 0.975, 0], material: light }
+      - { shape: box, size: [0.35, 0.05, 0.35], at: [0, 0.025, 0], material: frame }
+      - { shape: box, size: [0.41, 0.925, 0.41], at: [0, 0.5125, 0], material: light, radius: 0.02 }
+      - { shape: box, size: [0.45, 0.025, 0.45], at: [0, 0.9875, 0], material: wood }
   # A pedestal with a stand-in for the product. A picture put on it takes the place of the words.
   - id: product-stand
     size: [0.5, 1.3, 0.5]
     parts:
-      - { shape: box, size: [0.5, 0.05, 0.5], at: [0, 0.025, 0], material: frame }
-      - { shape: box, size: [0.44, 0.83, 0.44], at: [0, 0.465, 0], material: light }
-      - { shape: box, size: [0.5, 0.05, 0.5], at: [0, 0.905, 0], material: light }
+      - { shape: box, size: [0.38, 0.05, 0.38], at: [0, 0.025, 0], material: frame }
+      - { shape: box, size: [0.44, 0.855, 0.44], at: [0, 0.4775, 0], material: light, radius: 0.02 }
+      - { shape: box, size: [0.5, 0.025, 0.5], at: [0, 0.9175, 0], material: wood }
       - { shape: box, size: [0.42, 0.37, 0.24], at: [0, 1.115, 0], material: main, picture: true, words: shelf.productHere }
   - id: display-pedestal-low
     size: [0.45, 0.6, 0.45]
     parts:
-      - { shape: box, size: [0.45, 0.05, 0.45], at: [0, 0.025, 0], material: frame }
-      - { shape: box, size: [0.39, 0.5, 0.39], at: [0, 0.3, 0], material: light }
-      - { shape: box, size: [0.45, 0.05, 0.45], at: [0, 0.575, 0], material: light }
+      - { shape: box, size: [0.35, 0.05, 0.35], at: [0, 0.025, 0], material: frame }
+      - { shape: box, size: [0.41, 0.525, 0.41], at: [0, 0.3125, 0], material: light, radius: 0.02 }
+      - { shape: box, size: [0.45, 0.025, 0.45], at: [0, 0.5875, 0], material: wood }
   - id: display-pedestal-high
     size: [0.45, 1.3, 0.45]
     parts:
-      - { shape: box, size: [0.45, 0.05, 0.45], at: [0, 0.025, 0], material: frame }
-      - { shape: box, size: [0.39, 1.2, 0.39], at: [0, 0.65, 0], material: light }
-      - { shape: box, size: [0.45, 0.05, 0.45], at: [0, 1.275, 0], material: light }
+      - { shape: box, size: [0.35, 0.05, 0.35], at: [0, 0.025, 0], material: frame }
+      - { shape: box, size: [0.41, 1.225, 0.41], at: [0, 0.6625, 0], material: light, radius: 0.02 }
+      - { shape: box, size: [0.45, 0.025, 0.45], at: [0, 1.2875, 0], material: wood }
   - id: brochure-stand
     size: [0.5, 1.2, 0.4]
     parts:
-      - { shape: box, size: [0.5, 0.04, 0.4], at: [0, 0.02, 0], material: frame }
-      - { shape: box, size: [0.08, 1.12, 0.08], at: [0, 0.6, 0], material: frame }
-      - { shape: box, size: [0.5, 0.04, 0.4], at: [0, 1.18, 0], material: main }
+      - { shape: box, size: [0.5, 0.02, 0.4], at: [0, 0.01, 0], material: frame }
+      - { shape: box, size: [0.035, 1.18, 0.035], at: [-0.21, 0.61, -0.08], material: wood }
+      - { shape: box, size: [0.035, 1.18, 0.035], at: [0.21, 0.61, -0.08], material: wood }
+      - { shape: box, size: [0.4, 0.02, 0.11], at: [0, 0.3, -0.01], material: wood }
+      - { shape: box, size: [0.15, 0.21, 0.014], at: [-0.1, 0.415, -0.02], material: main, radius: 0.004, turn: [-14, 0, 0] }
+      - { shape: box, size: [0.15, 0.21, 0.014], at: [0.1, 0.415, -0.02], material: light, radius: 0.004, turn: [-14, 0, 0] }
+      - { shape: box, size: [0.4, 0.02, 0.11], at: [0, 0.63, -0.01], material: wood }
+      - { shape: box, size: [0.15, 0.21, 0.014], at: [-0.1, 0.745, -0.02], material: main, radius: 0.004, turn: [-14, 0, 0] }
+      - { shape: box, size: [0.15, 0.21, 0.014], at: [0.1, 0.745, -0.02], material: light, radius: 0.004, turn: [-14, 0, 0] }
+      - { shape: box, size: [0.4, 0.02, 0.11], at: [0, 0.96, -0.01], material: wood }
+      - { shape: box, size: [0.15, 0.21, 0.014], at: [-0.1, 1.075, -0.02], material: main, radius: 0.004, turn: [-14, 0, 0] }
+      - { shape: box, size: [0.15, 0.21, 0.014], at: [0.1, 1.075, -0.02], material: light, radius: 0.004, turn: [-14, 0, 0] }
   - id: lounge-chair
     size: [0.8, 0.8, 0.8]
     parts:
-      - { shape: box, size: [0.8, 0.18, 0.8], at: [0, 0.35, 0], material: main }
-      - { shape: box, size: [0.8, 0.44, 0.15], at: [0, 0.58, -0.325], material: main }
-      - { shape: box, size: [0.7, 0.26, 0.7], at: [0, 0.13, 0], material: frame }
+      - { shape: box, size: [0.58, 0.17, 0.66], at: [0, 0.37, 0.05], material: fabric, radius: 0.06 }
+      - { shape: box, size: [0.8, 0.5, 0.16], at: [0, 0.55, -0.32], material: fabric, radius: 0.07 }
+      - { shape: box, size: [0.13, 0.32, 0.74], at: [-0.335, 0.42, 0.03], material: fabric, radius: 0.06 }
+      - { shape: box, size: [0.13, 0.32, 0.74], at: [0.335, 0.42, 0.03], material: fabric, radius: 0.06 }
+      - { shape: cylinder, size: [0.045, 0.28, 0.045], at: [-0.31, 0.14, -0.29], material: wood, taper: 0.6, turn: [5, 0, -5] }
+      - { shape: cylinder, size: [0.045, 0.28, 0.045], at: [-0.31, 0.14, 0.29], material: wood, taper: 0.6, turn: [-5, 0, -5] }
+      - { shape: cylinder, size: [0.045, 0.28, 0.045], at: [0.31, 0.14, -0.29], material: wood, taper: 0.6, turn: [5, 0, 5] }
+      - { shape: cylinder, size: [0.045, 0.28, 0.045], at: [0.31, 0.14, 0.29], material: wood, taper: 0.6, turn: [-5, 0, 5] }
   - id: meeting-table
     size: [1.8, 0.8, 1.0]
     parts:
-      - { shape: cylinder, size: [1.0, 0.05, 1.0], at: [0, 0.725, 0], material: light }
-      - { shape: cylinder, size: [0.1, 0.68, 0.1], at: [0, 0.38, 0], material: frame }
-      - { shape: cylinder, size: [0.55, 0.04, 0.55], at: [0, 0.02, 0], material: frame }
-      - { shape: box, size: [0.4, 0.08, 0.4], at: [-0.7, 0.45, 0], material: main }
-      - { shape: box, size: [0.08, 0.32, 0.4], at: [-0.86, 0.64, 0], material: main }
-      - { shape: box, size: [0.3, 0.41, 0.3], at: [-0.7, 0.205, 0], material: frame }
-      - { shape: box, size: [0.4, 0.08, 0.4], at: [0.7, 0.45, 0], material: main }
-      - { shape: box, size: [0.08, 0.32, 0.4], at: [0.86, 0.64, 0], material: main }
-      - { shape: box, size: [0.3, 0.41, 0.3], at: [0.7, 0.205, 0], material: frame }
+      - { shape: cylinder, size: [1, 0.03, 1], at: [0, 0.735, 0], material: wood, radius: 0.01 }
+      - { shape: cylinder, size: [0.07, 0.705, 0.07], at: [0, 0.3675, 0], material: frame }
+      - { shape: cylinder, size: [0.55, 0.02, 0.55], at: [0, 0.01, 0], material: frame, radius: 0.006 }
+      - { shape: box, size: [0.42, 0.06, 0.42], at: [-0.67, 0.45, 0], material: fabric, radius: 0.025 }
+      - { shape: box, size: [0.045, 0.28, 0.4], at: [-0.8775, 0.66, 0], material: fabric, radius: 0.02 }
+      - { shape: cylinder, size: [0.022, 0.42, 0.022], at: [-0.5, 0.21, -0.17], material: frame }
+      - { shape: cylinder, size: [0.022, 0.62, 0.022], at: [-0.85, 0.31, -0.17], material: frame }
+      - { shape: cylinder, size: [0.022, 0.42, 0.022], at: [-0.5, 0.21, 0.17], material: frame }
+      - { shape: cylinder, size: [0.022, 0.62, 0.022], at: [-0.85, 0.31, 0.17], material: frame }
+      - { shape: box, size: [0.42, 0.06, 0.42], at: [0.67, 0.45, 0], material: fabric, radius: 0.025 }
+      - { shape: box, size: [0.045, 0.28, 0.4], at: [0.8775, 0.66, 0], material: fabric, radius: 0.02 }
+      - { shape: cylinder, size: [0.022, 0.42, 0.022], at: [0.5, 0.21, -0.17], material: frame }
+      - { shape: cylinder, size: [0.022, 0.62, 0.022], at: [0.85, 0.31, -0.17], material: frame }
+      - { shape: cylinder, size: [0.022, 0.42, 0.022], at: [0.5, 0.21, 0.17], material: frame }
+      - { shape: cylinder, size: [0.022, 0.62, 0.022], at: [0.85, 0.31, 0.17], material: frame }
   - id: bar-stool
     size: [0.4, 0.75, 0.4]
     parts:
-      - { shape: cylinder, size: [0.4, 0.08, 0.4], at: [0, 0.71, 0], material: main }
-      - { shape: cylinder, size: [0.08, 0.67, 0.08], at: [0, 0.375, 0], material: frame }
-      - { shape: cylinder, size: [0.35, 0.04, 0.35], at: [0, 0.02, 0], material: frame }
+      - { shape: cylinder, size: [0.38, 0.07, 0.38], at: [0, 0.715, 0], material: fabric, radius: 0.03 }
+      - { shape: cylinder, size: [0.045, 0.67, 0.045], at: [0, 0.35, 0], material: frame }
+      - { shape: cylinder, size: [0.26, 0.015, 0.26], at: [0, 0.27, 0], material: frame }
+      - { shape: cylinder, size: [0.4, 0.02, 0.4], at: [0, 0.01, 0], material: frame, radius: 0.006 }
   - id: wall-shelf
     size: [1.0, 1.5, 0.3]
     parts:
-      - { shape: box, size: [1.0, 1.5, 0.04], at: [0, 0.75, -0.13], material: frame }
-      - { shape: box, size: [1.0, 0.05, 0.3], at: [0, 0.5, 0], material: light }
-      - { shape: box, size: [1.0, 0.05, 0.3], at: [0, 1.15, 0], material: light }
+      - { shape: box, size: [1, 1.5, 0.025], at: [0, 0.75, -0.1375], material: light }
+      - { shape: box, size: [1, 0.03, 0.275], at: [0, 0.35, 0.0125], material: wood }
+      - { shape: box, size: [1, 0.03, 0.275], at: [0, 0.8, 0.0125], material: wood }
+      - { shape: box, size: [1, 0.03, 0.275], at: [0, 1.25, 0.0125], material: wood }
   - id: screen-stand
     size: [0.9, 1.65, 0.45]
     parts:
-      - { shape: box, size: [0.9, 0.55, 0.06], at: [0, 1.375, 0], material: frame, picture: true }
-      - { shape: box, size: [0.1, 1.1, 0.1], at: [0, 0.55, 0], material: frame }
-      - { shape: box, size: [0.65, 0.04, 0.45], at: [0, 0.02, 0], material: frame }
+      - { shape: box, size: [0.9, 0.55, 0.04], at: [0, 1.375, 0], material: frame, picture: true }
+      - { shape: box, size: [0.06, 1.1, 0.04], at: [0, 0.56, -0.01], material: frame }
+      - { shape: box, size: [0.65, 0.02, 0.45], at: [0, 0.01, 0], material: frame }
   - id: hanging-sign
     size: [1.2, 2.5, 0.08]
     parts:
       - { shape: box, size: [1.2, 0.5, 0.08], at: [0, 2.25, 0], material: main, picture: true }
-      - { shape: box, size: [0.04, 2.0, 0.04], at: [0, 1.0, 0], material: frame }
+      - { shape: box, size: [0.04, 2, 0.04], at: [0, 1, 0], material: frame }
   - id: potted-plant
     size: [0.5, 1.2, 0.5]
     parts:
-      - { shape: cylinder, size: [0.4, 0.35, 0.4], at: [0, 0.175, 0], material: light }
-      - { shape: cylinder, size: [0.06, 0.6, 0.06], at: [0, 0.6, 0], material: frame }
-      - { shape: sphere, size: [0.5, 0.6, 0.5], at: [0, 0.9, 0], material: foliage }
+      - { shape: cylinder, size: [0.36, 0.36, 0.36], at: [0, 0.18, 0], material: light, taper: 0.75 }
+      - { shape: cylinder, size: [0.32, 0.02, 0.32], at: [0, 0.355, 0], material: soil }
+      - { shape: cylinder, size: [0.03, 0.6, 0.03], at: [0, 0.65, 0], material: wood, taper: 1.4 }
+      - { shape: leaf, size: [0.24, 0.014, 0.11], at: [0.1369, 0.648, 0], material: foliage, turn: [0, -0, 20] }
+      - { shape: leaf, size: [0.24, 0.014, 0.11], at: [0.065, 0.648, 0.1271], material: foliage, turn: [0, -60, 20] }
+      - { shape: leaf, size: [0.24, 0.014, 0.11], at: [-0.065, 0.648, 0.1271], material: foliage, turn: [0, -120, 20] }
+      - { shape: leaf, size: [0.24, 0.014, 0.11], at: [-0.1369, 0.648, 0], material: foliage, turn: [0, -180, 20] }
+      - { shape: leaf, size: [0.24, 0.014, 0.11], at: [-0.065, 0.648, -0.1271], material: foliage, turn: [0, -240, 20] }
+      - { shape: leaf, size: [0.24, 0.014, 0.11], at: [0.065, 0.648, -0.1271], material: foliage, turn: [0, -300, 20] }
+      - { shape: leaf, size: [0.23, 0.014, 0.11], at: [0.1232, 0.808, 0.0675], material: foliage, turn: [0, -30, 32] }
+      - { shape: leaf, size: [0.23, 0.014, 0.11], at: [0, 0.808, 0.1524], material: foliage, turn: [0, -90, 32] }
+      - { shape: leaf, size: [0.23, 0.014, 0.11], at: [-0.1232, 0.808, 0.0675], material: foliage, turn: [0, -150, 32] }
+      - { shape: leaf, size: [0.23, 0.014, 0.11], at: [-0.1232, 0.808, -0.0675], material: foliage, turn: [0, -210, 32] }
+      - { shape: leaf, size: [0.23, 0.014, 0.11], at: [-0, 0.808, -0.1524], material: foliage, turn: [0, -270, 32] }
+      - { shape: leaf, size: [0.23, 0.014, 0.11], at: [0.1232, 0.808, -0.0675], material: foliage, turn: [0, -330, 32] }
+      - { shape: leaf, size: [0.22, 0.014, 0.11], at: [0.1159, 0.968, 0], material: foliage, turn: [0, -0, 48] }
+      - { shape: leaf, size: [0.22, 0.014, 0.11], at: [0.055, 0.968, 0.0953], material: foliage, turn: [0, -60, 48] }
+      - { shape: leaf, size: [0.22, 0.014, 0.11], at: [-0.055, 0.968, 0.0953], material: foliage, turn: [0, -120, 48] }
+      - { shape: leaf, size: [0.22, 0.014, 0.11], at: [-0.1159, 0.968, 0], material: foliage, turn: [0, -180, 48] }
+      - { shape: leaf, size: [0.22, 0.014, 0.11], at: [-0.055, 0.968, -0.0953], material: foliage, turn: [0, -240, 48] }
+      - { shape: leaf, size: [0.22, 0.014, 0.11], at: [0.055, 0.968, -0.0953], material: foliage, turn: [0, -300, 48] }
+      - { shape: leaf, size: [0.22, 0.014, 0.11], at: [0.0354, 1.098, 0.0354], material: foliage, turn: [0, -45, 68] }
+      - { shape: leaf, size: [0.22, 0.014, 0.11], at: [-0.0354, 1.098, 0.0354], material: foliage, turn: [0, -135, 68] }
+      - { shape: leaf, size: [0.22, 0.014, 0.11], at: [-0.0354, 1.098, -0.0354], material: foliage, turn: [0, -225, 68] }
+      - { shape: leaf, size: [0.22, 0.014, 0.11], at: [0.0354, 1.098, -0.0354], material: foliage, turn: [0, -315, 68] }
   - id: banner-stand
     size: [0.85, 2.0, 0.4]
     parts:
-      - { shape: box, size: [0.85, 1.8, 0.04], at: [0, 1.1, 0], material: main, picture: true }
-      - { shape: box, size: [0.85, 0.08, 0.4], at: [0, 0.04, 0], material: frame }
-      - { shape: box, size: [0.04, 0.12, 0.04], at: [0, 0.14, 0], material: frame }
+      - { shape: box, size: [0.85, 1.92, 0.02], at: [0, 1.04, 0], material: main, picture: true }
+      - { shape: box, size: [0.85, 0.07, 0.12], at: [0, 0.045, 0], material: steel, radius: 0.02 }
+      - { shape: box, size: [0.05, 0.015, 0.4], at: [-0.25, 0.0075, 0], material: steel }
+      - { shape: box, size: [0.05, 0.015, 0.4], at: [0.25, 0.0075, 0], material: steel }
   - id: rope-barrier
     size: [1.2, 0.9, 0.3]
     parts:
-      - { shape: cylinder, size: [0.3, 0.04, 0.3], at: [-0.45, 0.02, 0], material: frame }
-      - { shape: cylinder, size: [0.3, 0.04, 0.3], at: [0.45, 0.02, 0], material: frame }
-      - { shape: cylinder, size: [0.05, 0.86, 0.05], at: [-0.45, 0.47, 0], material: frame }
-      - { shape: cylinder, size: [0.05, 0.86, 0.05], at: [0.45, 0.47, 0], material: frame }
-      - { shape: box, size: [0.9, 0.04, 0.04], at: [0, 0.75, 0], material: main }
-segments: 16
+      - { shape: cylinder, size: [0.3, 0.025, 0.3], at: [-0.45, 0.0125, 0], material: steel, radius: 0.008 }
+      - { shape: cylinder, size: [0.045, 0.84, 0.045], at: [-0.45, 0.44, 0], material: steel }
+      - { shape: sphere, size: [0.07, 0.07, 0.07], at: [-0.45, 0.865, 0], material: steel }
+      - { shape: cylinder, size: [0.3, 0.025, 0.3], at: [0.45, 0.0125, 0], material: steel, radius: 0.008 }
+      - { shape: cylinder, size: [0.045, 0.84, 0.045], at: [0.45, 0.44, 0], material: steel }
+      - { shape: sphere, size: [0.07, 0.07, 0.07], at: [0.45, 0.865, 0], material: steel }
+      - { shape: box, size: [0.9, 0.045, 0.02], at: [0, 0.77, 0], material: main }
+segments: 24
+leaf_segments: 8
 ui: { gap_px: 6, row_height_px: 110, visible_rows: 4 }
 placement: { grid_steps: 20, tolerance_m: 0.000000001, wall_items: [wall-shelf], picture_items: [product-stand, screen-stand, hanging-sign, banner-stand], max_triangles: 5000 }
 geometry: { bevel_radius: 0.012, bevel_segments: 2, picture_inset: 0.03, picture_offset: 0.001 }

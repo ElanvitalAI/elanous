@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WINMAC-PERSON-TAKES-THE-MAC
+    module: src/ux-sim/sim-world/desktop/WINMAC-PERSON-TAKES-THE-MAC.ts

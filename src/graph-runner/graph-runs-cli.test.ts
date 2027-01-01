@@ -40,6 +40,27 @@ async function cli(base: string, args: string[], processStartMs: (pid: number) =
   } finally { console.log = previousLog; console.error = previousError; process.stdout.write = previousWrite; }
 }
 
+test('scoped status lookup warns only for candidates and rejects ambiguous matches', async () => {
+  const base = root();
+  save(base, 'one', 'target-a', '2026-10-01T00:00:00.000Z');
+  save(base, 'two', 'target-b', '2026-10-02T00:00:00.000Z');
+  const corrupt = save(base, 'two', 'target-bad', '2026-10-01T00:00:00.000Z');
+  writeFileSync(corrupt, '{');
+  const unrelated = save(base, 'one', 'unrelated', '2026-10-01T00:00:00.000Z');
+  writeFileSync(unrelated, '{');
+  const ambiguous = await cli(base, ['runs', 'status', 'target']);
+  expect(ambiguous.exit).toBe(1);
+  expect(ambiguous.err.join(' ')).toContain('ambiguous run id');
+  expect(ambiguous.err.join(' ')).toContain('못 읽은 원장 1');
+  const exact = await cli(base, ['runs', 'status', 'target-a']);
+  expect(exact.exit).toBe(0);
+  expect(exact.err.join(' ')).not.toContain('못 읽은 원장');
+  save(base, 'two', 'target-a', '2026-10-02T00:00:00.000Z');
+  const duplicate = await cli(base, ['runs', 'status', 'target-a']);
+  expect(duplicate.exit).toBe(1);
+  expect(duplicate.err.join(' ')).toContain('ambiguous run id');
+});
+
 test('list orders all graphs, filters graph/state/limit, skips non-run files and warns once without writing', async () => {
   const base = root();
   const oldest = save(base, 'release-loop', 'run-a', '2026-10-01T00:00:00.000Z');

@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PHONE-KEY-IS-THE-OWNER
+    module: src/ux-sim/sim-world/desktop/PHONE-KEY-IS-THE-OWNER.ts

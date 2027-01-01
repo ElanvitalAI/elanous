@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-54575-PROOF": { "expect": "green", "greenSince": "LAND-REPAIR-54575", "reason": "The main and PR histories and existing checks survive; request recovery and simulated same-head landing review run through their real paths." }
+  }
+}

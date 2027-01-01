@@ -41,7 +41,7 @@ export interface GateShardAggregate {
   report?: GateBaselineReport;
 }
 
-interface JUnitCase { file: string; name: string; failure?: string; skipped?: true }
+export interface JUnitCase { file: string; name: string; failure?: string; skipped?: true }
 
 const decode = (text: string): string => text.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos);/gi, (entity, key: string) => {
   if (key[0] === '#') {
@@ -160,7 +160,7 @@ function junitPathNormalizer(root: string | undefined): (file: string | undefine
   };
 }
 
-function readJUnit(xml: string, files: readonly string[], treeRoot?: string): JUnitCase[] | undefined {
+export function readJUnit(xml: string, files: readonly string[], treeRoot?: string): JUnitCase[] | undefined {
   const normalize = junitPathNormalizer(treeRoot);
   const root = parseXml(xml);
   if (!root || (root.name !== 'testsuites' && root.name !== 'testsuite')) return undefined;

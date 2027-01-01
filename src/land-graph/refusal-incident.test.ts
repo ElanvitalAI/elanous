@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ratchetCause } from './land-graph.js';
 import { loadIncidentPolicy } from './lane-order.js';
-import { coordinatorOf, parseIncidentPolicy, reconcileIncidents, resolveOwner, type Refusal } from './refusal-incident.js';
+import { readCases } from '../kit/case-ledger/index.js';
+import { INCIDENT_DOMAIN, coordinatorOf, parseIncidentPolicy, reconcileIncidents, resolveOwner, type Refusal } from './refusal-incident.js';
 
 // Hand seats are assembled from parts — the resource-facts ratchet counts hand-seat literals in src/ (tests included).
 const hand = (...p: string[]) => p.join('-');
@@ -95,6 +96,25 @@ describe('reconcileIncidents', () => {
       expect(mails).toEqual(['UX']);
       expect(late.resolved).toEqual(['pr-9-tsc']);
       expect([late.acted, late.expired, late.ownerActedRatio]).toEqual([0, 1, 0]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  test('open PR baseline-failing-focused is never written as resolved while its newest head still fails', () => {
+    const root = mkdtempSync(join(tmpdir(), 'incident-baseline-'));
+    try {
+      const policy = loadIncidentPolicy()!;
+      const h1 = 'a'.repeat(40);
+      const h2 = 'b'.repeat(40);
+      const h3 = 'c'.repeat(40);
+      const base: Refusal = { pr: 59639, head: h1, cls: 'baseline-failing-focused', title: 't', fix: 'fix', owner: { seat: 'UX', basis: 'branch' }, coordinator: 'TC' };
+      const t0 = Date.parse('2026-12-31T20:00:00Z');
+      reconcileIncidents({ stateRoot: root, policy, now: new Date(t0), refusals: [base], openPrs: new Map([[59639, h1]]), stillBlocked: new Set([59639]), post: () => {} });
+      const stillFailing = reconcileIncidents({ stateRoot: root, policy, now: new Date(t0 + 10 * 60_000), refusals: [{ ...base, head: h2 }], openPrs: new Map([[59639, h2]]), stillBlocked: new Set([59639]), post: () => {} });
+      expect(stillFailing.resolved).toEqual([]);
+      const c = readCases(root, INCIDENT_DOMAIN).find(x => x.id === 'pr-59639-baseline-failing-focused')!;
+      expect(c.state).toBe('detected');
+      expect(c.history.some(h => h.state === 'resolved')).toBe(false);
+      const passed = reconcileIncidents({ stateRoot: root, policy, now: new Date(t0 + 20 * 60_000), refusals: [], openPrs: new Map([[59639, h3]]), stillBlocked: new Set(), post: () => {} });
+      expect(passed.resolved).toEqual(['pr-59639-baseline-failing-focused']);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

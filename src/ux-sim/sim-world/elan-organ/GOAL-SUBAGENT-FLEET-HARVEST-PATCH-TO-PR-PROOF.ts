@@ -9,10 +9,10 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { ledgerPath, loadFleetConductorPolicy, nodeHarvest, readLedger, type ConductorDeps, type ConductorPorts, type GoalRow, type Ledger } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { loadHeteroBodyContract } from '../../../kit/hetero-body/contract.js';
+import { receiveHandoff, writeBodyHandoff } from '../../../worker/child-work-graph.js';
 import { endAfterShip, loadShipToHqPolicy, shipLocal } from '../../../worker/capsule-ship-to-hq.js';
 import { endAfterSalvage, loadSalvagePushPolicy, salvagePush } from '../../../worker/capsule-salvage-push.js';
 import { salvageAndRemoveCapsuleWorktree } from '../../../worker/fleet-child-harness-worktree.js';
-import { receiveHandoff, writeBodyHandoff } from '../../../worker/child-work-graph.js';
 import { currentElanWorkdirFacts, loadElanWorkdirPolicy, resolveElanWorkdirContract } from '../../../worker/workdir-contract.js';
 import { childHarnessIncompleteSummary } from '../../../worker/fleet-child-harness.js';
 import { workerFleetPolicyPath } from '../../../worker/fleet.js';
@@ -93,7 +93,6 @@ const shipScenarios: readonly SimWorldScenario[] = [{
         return { ok: false as const, diff: `${body} salvage draft requests expected [true], observed ${JSON.stringify(requests)}.` };
     }
     const row = sub.rows().batches.batch!.outcomes?.[0]; const other = child.rows().batches.batch!.outcomes?.[0];
-    // The inherited handoff door keeps the same manifest contract; no subagent-specific serialization.
     const art = join(ctx.universeRoot, 'artifacts'); mkdirSync(art);
     writeFileSync(join(art, 'result.txt'), 'after\n');
     writeFileSync(join(art, 'result.artifact.json'), JSON.stringify({ apiVersion: 'elanous/elan-artifact@1', id: 'body.result', kind: 'doc',
@@ -194,9 +193,11 @@ export async function localSalvage(ctx: SimWorldScenarioContext, mode: 'commit' 
   if (mode === 'empty') {
     nodeHarvest(sub.d); nodeHarvest(child.d);
   }
+  // A failure gets the number of its own inbox case after the harvest was written down: every other field is the same.
+  const same = (o: object | undefined) => JSON.stringify({ ...o, inboxCase: undefined });
   const checks: Record<string, boolean> = {
-    parity: !!row && !!other && JSON.stringify({ ...row, body: 'child-harness' }) === JSON.stringify(other),
-    durable: JSON.stringify(sub.events().find(e => e.kind === 'batch-harvested')?.outcomes?.[0]) === JSON.stringify(row),
+    parity: !!row && !!other && !row.inboxCase === !other.inboxCase && same({ ...row, body: 'child-harness' }) === same(other),
+    durable: !!row && same(sub.events().find(e => e.kind === 'batch-harvested')?.outcomes?.[0]) === same(row),
     noHqShip: sub.drafts() === 0 && child.drafts() === 0,
   };
   if (mode === 'commit') {

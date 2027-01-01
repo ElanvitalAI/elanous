@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-AUDITOR-ORGAN-STEWARD-MAIL-INEFFECTIVE-KPI-2612292324": {
+      "expect": "red",
+      "reason": "Partial repair only: reading exceptions are isolated and zero-change KPI readings are replayed, but automatic hold expiry remains unproven.",
+      "redReason": "hold-expiry-and-kpi-replay-not-proven"
+    }
+  }
+}

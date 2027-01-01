@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-4C55897E-6576-1-REST-W4": {
+      "expect": "green",
+      "greenSince": "HEAD",
+      "reason": "Ownerless intake repair goals require a named handoff, do not promise sensor closure, and preserve the bounded repair handoff."
+    }
+  }
+}

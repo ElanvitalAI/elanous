@@ -150,7 +150,10 @@ async function runProof(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
   const root5b = join(ctx.universeRoot, 'gap-rotation');
   mkdirSync(join(root5b, 'stage-ledger'), { recursive: true });
   const big = stageLedgerPath(root5b, 'review');
-  writeFileSync(big, `${'x'.repeat(10 * 1024 * 1024 + 1024)}\n`);
+  // One real row past the size cap: the rotated file is read too (#51306), and one line it cannot read stops the whole read.
+  const before5b = { stage: 'review', id: 'review-sim-before', phase: 'request', at: new Date().toISOString(), actor: 'SIM', reason: 'x'.repeat(10 * 1024 * 1024 + 1024),
+    path: 'review-loop', subject: reviewSubject(5698, HEAD), meta: { state: 'requested', via: 'review-loop', pr: 5698, head: HEAD } };
+  writeFileSync(big, `${JSON.stringify(before5b)}\n`);
   const store5b = fileReviewLedgerStore(root5b);
   const gap5b = appendReviewGapRow({ store: store5b, policy }, { pr: 5605, head: HEAD, actor: 'SIM', reviewer: 'sim-reviewer', gap: 'busy' });
   if (!gap5b.ok) return fail('S5-gap-at-boundary-not-written', gap5b);
@@ -160,6 +163,7 @@ async function runProof(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioO
   ctx.recorder.event('S5.rotation', { rotatedOk, rotated: existsSync(`${big}.1`), rows: read5b.rows.map(r => r.id) });
   if (!rotatedOk || !existsSync(`${big}.1`)) return fail('S5-setup-no-rotation', { rotatedOk });
   if (!read5b.ok || !read5b.rows.some(r => r.id === gap5b.id)) return fail('S5-gap-row-lost-at-rotation', read5b);
+  if (!read5b.rows.some(r => r.id === before5b.id)) return fail('S5-rotated-row-lost', read5b.rows.map(r => r.id));
   const entry5b = projectReviewLedger(read5b.rows).entries.get(reviewSubject(5605, HEAD));
   if (!entry5b?.gap || entry5b.reviewed) return fail('S5-gap-not-read-after-rotation', entry5b ?? null);
 

@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/APPS-PREVIEW-COMMENTS": {
+      "expect": "green",
+      "reason": "A comment pinned on a preview is listed with its version and place, one press prepares the change request, and replaced versions stay marked as 이전 판.",
+      "greenSince": "2026-12-30",
+      "productFiles": [
+        "apps/pwa/src/components/my-apps/preview/CommentLayer.tsx",
+        "apps/pwa/src/components/apps/InstantAppView.tsx",
+        "apps/pwa/src/components/my-apps/AppPage.tsx",
+        "src/app-card/acts/comments.ts",
+        "src/nexus/api/app-link.ts",
+        "src/instant-apps/routes.ts",
+        "apps/pwa/src/lib/words/my-apps-comments.ts"
+      ]
+    }
+  }
+}

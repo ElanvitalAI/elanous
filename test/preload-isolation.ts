@@ -23,7 +23,8 @@
 import './birth-env.js';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, join, sep } from 'node:path';
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { GIT_LOCATION_ENV_KEYS } from '../scripts/lib/deterministic-env.js';
 import { watchTestMemory } from '../scripts/lib/test-memory.js';
 import { removeAtEnd } from './remove-at-end.js';
@@ -38,12 +39,15 @@ import { normRoot, prodInstanceRoot, TEST_USER_HOME_ENV, TEST_USER_HOME_PID_ENV 
 //   root is current. Logging before ELANOUS_STATE_DIR is isolated wrote into the inherited/operating root, so every
 //   preload event is queued here and flushed at the end, after isolation.
 // Mission workers can inherit a temp directory inside the operating ledger tree.
-// Keep the production write guard closed and put test fixtures in the checkout.
+// Keep fixtures outside both the operating root and the checkout when possible.
 // TESTS-TAKE-THEIR-FOLDERS-WITH-THEM: isolate every bun test process in one `elt-<pid>-<random>` folder under the
 // start temp folder (or `/tmp` when the start path is too long for Unix sockets) and remove that exact folder on exit.
 const ELT_PREFIX = 'elt-';
 const ELT_PATTERN = /^elt-(\d+)-/u;
 const ELT_STALE_MS = 3_600_000;
+const ELT_MARK_LEN = 3;   // the name is part of every socket path a test makes, so it stays short
+/** `elt-<pid>-<mark><6 random letters of mkdtemp>`; a name without a mark is only the random letters. */
+const isOwnRun = (name: string, mark: string): boolean => new RegExp(`^elt-\\d+-${mark}[A-Za-z0-9]{6}$`, 'u').test(name);
 const ELT_STARTUP_SWEEP_CAP = 20;
 const ELT_SOCKET_SAFE_MAX_DIR_LEN = 40;
 
@@ -57,7 +61,16 @@ const isProcessGone = (pid: number): boolean => {
   }
 };
 
-const sweepStaleEltFolders = (parentDir: string): void => {
+/** Which runs share a work folder and see each other's process numbers: the first letters after the process number say it. */
+const makerMark = (checkoutDir: string): string => {
+  let processes = '';
+  try { processes = readlinkSync('/proc/self/ns/pid'); } catch { /* no such view here: every program of this computer sees every other */ }
+  return createHash('sha256').update(`${checkoutDir}\0${processes}`).digest('base64').replace(/[^A-Za-z0-9]/gu, '').slice(0, ELT_MARK_LEN);
+};
+
+/** A run that was killed cannot take its folder with it. A folder of this same work folder goes with the next run, as soon as the process that made it is gone
+ *  (01-01: one body repeated the install test every 8 minutes, and each run left 4 GB until the server was nearly full). Any other goes after an hour, as before. */
+const sweepStaleEltFolders = (parentDir: string, mark: string): void => {
   let entries: string[];
   try { entries = readdirSync(parentDir); } catch { return; }
   const myUid = typeof process.getuid === 'function' ? process.getuid() : null;
@@ -74,7 +87,7 @@ const sweepStaleEltFolders = (parentDir: string): void => {
       const st = lstatSync(fullPath);
       if (!st.isDirectory()) continue;
       if (myUid !== null && st.uid !== myUid) continue;
-      if (now - st.mtimeMs <= ELT_STALE_MS) continue;
+      if (!isOwnRun(name, mark) && now - st.mtimeMs <= ELT_STALE_MS) continue;
       // If the folder itself cannot be read (e.g. chmod 000), leave it alone.
       readdirSync(fullPath);
       rmSync(fullPath, { recursive: true, force: true });
@@ -86,18 +99,34 @@ const sweepStaleEltFolders = (parentDir: string): void => {
 };
 
 const startTemp = normRoot(tmpdir());
-const insideProdRoot = startTemp === prodInstanceRoot() || startTemp.startsWith(prodInstanceRoot() + sep);
-const eltParent = insideProdRoot
+const prodRoot = prodInstanceRoot();
+let realProdRoot = prodRoot;
+try { realProdRoot = realpathSync(prodRoot); }
+catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+const isInsideProd = (path: string): boolean => path === realProdRoot || path.startsWith(realProdRoot + sep);
+const insideProdRoot = isInsideProd(realpathSync(startTemp)) || startTemp === prodRoot || startTemp.startsWith(prodRoot + sep);
+const checkout = realpathSync(join(import.meta.dir, '..'));
+// POSIX /tmp is outside the checkout, so goal fixtures cannot be mistaken for authored files.
+// Keep the checkout fallback on Windows, where /tmp is not a portable location.
+const useCheckout = insideProdRoot && process.platform === 'win32' && !isInsideProd(checkout);
+if (insideProdRoot && !useCheckout && process.platform === 'win32') {
+  throw new Error('No safe temporary directory outside the operating home');
+}
+const eltParent = useCheckout
   ? (() => {
-      const base = join(import.meta.dir, '..', '.elanous-test');
+      const base = join(checkout, '.elanous-test');
       mkdirSync(base, { recursive: true });
+      if (isInsideProd(realpathSync(base))) throw new Error('Test temporary directory resolves inside the operating home');
       return base;
     })()
-  : (process.platform !== 'win32' && startTemp.length > ELT_SOCKET_SAFE_MAX_DIR_LEN ? '/tmp' : startTemp);
+  : (insideProdRoot || (process.platform !== 'win32' && startTemp.length > ELT_SOCKET_SAFE_MAX_DIR_LEN) ? '/tmp' : startTemp);
+if (isInsideProd(realpathSync(eltParent))) throw new Error('Test temporary directory resolves inside the operating home');
 
-sweepStaleEltFolders(eltParent);
+const eltMark = makerMark(checkout);
+sweepStaleEltFolders(eltParent, eltMark);
 
-const testProcessTmp = mkdtempSync(join(eltParent, `${ELT_PREFIX}${process.pid}-`));
+const testProcessTmp = mkdtempSync(join(eltParent, // a run whose folder somebody wants to look at has no mark: it stays its hour
+  `${ELT_PREFIX}${process.pid}-${process.env.KEEP_TEST_TMP === '1' ? '' : eltMark}`));
 if (insideProdRoot) {
   // The checkout root package.json sets "type": "module"; shadow it here so extensionless
   // #!/usr/bin/env node test shims using require() behave the same as under /tmp.
@@ -125,6 +154,9 @@ if (scrubbedKeys.length > 0) pendingEvents.push(['env-scrubbed', { keys: scrubbe
 // A test runner inside a production capsule is not itself a production dispatch.
 // Tests exercising the dispatch guard must set this marker explicitly after preload.
 delete process.env.ELANOUS_CAPSULE_PROD_DISPATCH;
+// A test runner inside a subagent or remote child is not itself a nested subagent.
+// Tests exercising the depth guard set ELANOUS_SUBAGENT_DEPTH explicitly after preload.
+delete process.env.ELANOUS_SUBAGENT_DEPTH;
 
 const clearedGitKeys = GIT_LOCATION_ENV_KEYS.filter((key) => Object.hasOwn(process.env, key));
 for (const key of clearedGitKeys) delete process.env[key];

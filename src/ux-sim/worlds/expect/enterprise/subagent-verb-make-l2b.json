@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/ENTERPRISE-SUBAGENT-VERB-MAKE-L2B": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "L2b subagent make runs in a CoW tree, waits for a test slot when test peak exceeds policy, runs changed-file Bun tests and tsc before plumbing commit, and promotes service-start once to L3 without burning an attempt."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/IMPL-SCENE-PROOF-NODES": {
+      "expect": "green",
+      "greenSince": "IMPL-SCENE-PROOF-NODES",
+      "reason": "prove-impl@1 subgraph runs between implement and gate, returns red core to implement, fixes pinned edges via scene-author, reuses kind=proof receipts by ownDiffId, and refuses invalid inputs with zero state change."
+    }
+  }
+}

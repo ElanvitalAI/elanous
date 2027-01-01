@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/ONE-SLOW-ACCOUNT-HOLDS-ONLY-ITSELF": {
+      "expect": "green",
+      "greenSince": "ONE-SLOW-ACCOUNT-HOLDS-ONLY-ITSELF",
+      "reason": "A failed call names the account it was sent on. A failure without a name still holds every account."
+    }
+  }
+}

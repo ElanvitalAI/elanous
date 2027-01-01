@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: TEST-RUN-LEAVES-REAL-SERVICE-ALONE
+    module: src/ux-sim/sim-world/ops/TEST-RUN-LEAVES-REAL-SERVICE-ALONE.ts

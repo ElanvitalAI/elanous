@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-ACTIONS-MADE-OF-ACTIONS-C1": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The Windows action door chains outputs with one approval and rejects missing step references during discovery."
+    }
+  }
+}

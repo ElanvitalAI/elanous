@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66506-PROOF": {
+      "expect": "green",
+      "reason": "The witnessed repair and main-red filtering work together.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

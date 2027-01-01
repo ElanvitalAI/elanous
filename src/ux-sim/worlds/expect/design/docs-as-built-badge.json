@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"design/DOCS-AS-BUILT-BADGE":{"expect":"green","greenSince":"2026-12-29","reason":"The documents list reports builder records and omits status without a record."}}}

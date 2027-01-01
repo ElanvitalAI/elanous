@@ -1,0 +1,6 @@
+# A-PLUGIN-TRIAL-ALWAYS-ENDS (src/plugins/core/host.ts): before a plugin is made active its entry is started once in a child
+# process of its own. That start has a limit: over it exactly that child is ended and the person is told in plain words.
+schema: 1
+policy_id: plugin-activation
+owner: PLUGIN
+trial_start_limit_s: 30   # a plugin's own start (its module and initialState). source: a first value, not measured; the built-in plugins start in well under a second

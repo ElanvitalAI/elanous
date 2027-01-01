@@ -7,9 +7,8 @@
 //    Appends are the only writes (every writer appends under the lock), so the prefix cannot change underneath.
 // 세 얼굴: 관측 = {stateRoot}/resource-ledger/compact.json · 판단 근거 = the policy file · 수복과 인계 = the archive segment holds every
 //          moved row byte for byte · any failure leaves the live file as it was (the temp file is removed).
-import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync, appendFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { gzipSync } from 'node:zlib';
 import { parse } from 'yaml';
 import { randomUUID } from 'node:crypto';
 import { capacityDoorActor } from '../kit/capacity-door/live.js';
@@ -17,7 +16,7 @@ import { actorCheckpoint, emptyWorldFold, foldWorldInto, judgeActor } from './wo
 import { validWorldLedgerEvent, type WorldActorEvent, type WorldSweepEvent } from './world-ledger-events.js';
 import { validResourceObservationEvent } from './resource-observation.js';
 import { SEED_ID } from './world-seed.js';
-import { readHeldRows, writeHeldRows } from './held-overlay.js';
+import { adoptHeldRows, dropPreparedHeldRows, heldRowsWait, prepareHeldRows, readHeldRows } from './held-overlay.js';
 import { parseResourceLedgerEvents, resourceLedgerPath, withResourceLedgerLock } from './resource-ledger.js';
 
 const HOUR = 3_600_000;
@@ -238,8 +237,14 @@ function actorsNamed(tail: Buffer): Set<string> | null {
 export interface CompactReport {
   readonly at: string; readonly outcome: 'compacted' | 'skipped' | 'nothing' | 'error';
   readonly why?: string; readonly beforeBytes?: number; readonly afterBytes?: number; readonly movedRows?: number; readonly allocations?: number;
-  readonly retired?: number; /** Actors a row named meanwhile: they stay until the next run. */ readonly retireDeferred?: number; readonly checkpoints?: number; readonly tailBytes?: number; readonly segment?: string; readonly archive?: string; readonly prunedSegments?: number;
+  /** The last measurements beside the ledger. `not written` = the ledger was exchanged and they wait, still readable, for the next run. */
+  readonly heldRows?: 'written' | 'not written';
+  readonly retired?: number; /** Actors a row named meanwhile: they stay until the next run. */ readonly retireDeferred?: number; readonly checkpoints?: number; readonly tailBytes?: number; readonly segment?: string; readonly prunedSegments?: number;
 }
+
+/** A new or renamed name survives a power cut only when its folder is on disk too. */
+function syncFolder(dir: string): void { const fd = openSync(dir, 'r'); try { fsyncSync(fd); } finally { closeSync(fd); } }
+const said = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, 160);
 
 function readFrom(path: string, offset: number): Buffer {
   const fd = openSync(path, 'r');
@@ -272,10 +277,22 @@ export function rowsWithMoved(path: string, sinceMs: number, word: string): Reco
   return [...moved, ...live].sort((a, b) => time(a) - time(b));
 }
 
-/** `seam.beforeLock` = sims only: a writer (or another compactor) acting between the unlocked read and the lock. */
-export function compactResourceLedger(path: string, policy: CompactPolicy, now = new Date(), seam: { beforeLock?: () => void } = {}): CompactReport {
+/** `seam` = sims only. `beforeLock`: a writer (or another compactor) acting between the unlocked read and the lock. `exchanged`: the moment
+ *  after the ledger was exchanged and before its held rows are put in place. */
+export interface CompactSeam { readonly beforeLock?: () => void; readonly exchanged?: () => void }
+export function compactResourceLedger(path: string, policy: CompactPolicy, now = new Date(), seam: CompactSeam = {}): CompactReport {
   const at = now.toISOString();
   if (!existsSync(path)) return { at, outcome: 'skipped', why: 'no ledger' };
+  if (!heldRowsWait(path)) return compactOnce(path, policy, now, at, seam);
+  // An earlier run exchanged the ledger and could not put the held rows in place: that comes first, whatever this run finds to move.
+  let adopted = false;
+  try { withResourceLedgerLock(path, () => { adopted = adoptHeldRows(path); }); }
+  catch (e) { return { at, outcome: 'error', heldRows: 'not written', why: `held rows of an earlier run still not written: ${said(e)}` }; }
+  const report = compactOnce(path, policy, now, at, seam);
+  return adopted && !report.heldRows ? { ...report, heldRows: 'written' } : report;
+}
+
+function compactOnce(path: string, policy: CompactPolicy, now: Date, at: string, seam: CompactSeam): CompactReport {
   const st = statSync(path); const beforeBytes = st.size;
   if (beforeBytes < policy.minBytes) return { at, outcome: 'skipped', why: `${beforeBytes} B < min_bytes ${policy.minBytes}`, beforeBytes };
   const all = readFileSync(path);
@@ -304,14 +321,9 @@ export function compactResourceLedger(path: string, policy: CompactPolicy, now =
   }
   const archiveDir = join(dirname(path), 'archive'); mkdirSync(archiveDir, { recursive: true });
   const segment = join(archiveDir, `events-${at.replace(/[-:]/g, '').slice(0, 15)}-${randomUUID()}.jsonl`);
-  const archive = segment + '.gz';
-  const pending = archive + '.tmp';
   const tmp = `${path}.compact-${randomUUID()}.tmp`;
-  let tailBytes = 0, deferred = 0;
+  let tailBytes = 0, deferred = 0, exchanged = false, heldRows: CompactReport['heldRows'], why: string | undefined;
   try {
-    // Compress the original prefix outside the writer lock. The plain moved-row
-    // segment remains the compatibility surface for selective replay.
-    writeFileSync(pending, gzipSync(all.subarray(0, end)), { flag: 'wx', flush: true });
     // World rows arrive all the time. One that names an actor being retired may revive it from its old fields, so that actor stays and
     // everything else is still compacted. The second pass keeps those; a third retires nobody and cannot meet this again.
     const keep = new Set<string>();
@@ -319,14 +331,17 @@ export function compactResourceLedger(path: string, policy: CompactPolicy, now =
     for (let pass = 0, again = true; again; pass++) {
       again = false;
       // the archive first (a unique segment): the moved rows exist there before the live file stops holding them
-      writeFileSync(segment, Buffer.concat(lines.filter((_, i) => plan.moved[i])));
+      // Only the moved rows. Until 12-31 every run also stored the whole older ledger packed, though all but the moved rows were still in the
+      // live file: 254 such copies were 1.5 GB, more than half of the daily backup (COMPACTION-KEEPS-MOVED-ROWS).
+      writeFileSync(segment, Buffer.concat(lines.filter((_, i) => plan.moved[i])), { flush: true });
+      syncFolder(archiveDir); syncFolder(dirname(archiveDir));
       const kept: Buffer[] = [];
       lines.forEach((line, i) => {
         const checkpoint = plan.replacements.get(i);
         if (checkpoint) kept.push(checkpoint);
         else if (!plan.moved[i]) kept.push(line);
       });
-      writeFileSync(tmp, Buffer.concat(kept));
+      writeFileSync(tmp, Buffer.concat(kept), { flush: true });
       seam.beforeLock?.();
       withResourceLedgerLock(path, () => {
         // the file must be the one we read, only grown: another compaction (or anything that replaced it) since our read = no rename
@@ -339,30 +354,31 @@ export function compactResourceLedger(path: string, policy: CompactPolicy, now =
           const revived = named ? plan.retired.filter(id => named.has(id)) : plan.retired;
           if (revived.length) { for (const id of pass ? plan.retired : revived) keep.add(id); again = true; return; }
         }
-        if (tail.length) {
-          // Concatenated gzip members decompress to the exact prefix + locked tail.
-          appendFileSync(pending, gzipSync(tail), { flush: true });
-          appendFileSync(tmp, tail);
-        }
+        if (tail.length) appendFileSync(tmp, tail, { flush: true });
         const held = readHeldRows(path); // the last measurements belong to one ledger file: hand them to the new one
-        renameSync(pending, archive);
-        renameSync(tmp, path); done = null;
-        if (held.length) writeHeldRows(path, held);
+        if (held.length) prepareHeldRows(path, tmp, held); else dropPreparedHeldRows(path);
+        renameSync(tmp, path); done = null; exchanged = true;
+        // From here on the moved rows are only in the segment: nothing below may take it away or say that the ledger is untouched.
+        if (held.length) try { seam.exchanged?.(); adoptHeldRows(path); heldRows = 'written'; }
+        catch (e) { heldRows = 'not written'; why = `exchanged, held rows not written: ${said(e)}`; }
       });
       if (!again) break;
       deferred = keep.size;
       plan = planCompaction(lines, cutMs, policy, keep);
       movedRows = plan.moved.filter(Boolean).length;
-      if (!movedRows) { for (const f of [pending, tmp, segment]) rmSync(f, { force: true }); return { at, outcome: 'nothing', beforeBytes, movedRows: 0, allocations: 0, retireDeferred: deferred }; }
+      if (!movedRows) { for (const f of [tmp, segment]) rmSync(f, { force: true }); return { at, outcome: 'nothing', beforeBytes, movedRows: 0, allocations: 0, retireDeferred: deferred }; }
     }
     if (done) throw new Error(done);
   } catch (e) {
-    rmSync(pending, { force: true });
-    rmSync(tmp, { force: true }); rmSync(segment, { force: true });   // the live file is untouched → its rows were never moved
-    return { at, outcome: 'error', why: (e instanceof Error ? e.message : String(e)).slice(0, 200), beforeBytes };
+    if (!exchanged) {
+      for (const f of [tmp, segment]) rmSync(f, { force: true });   // the live file is untouched → its rows were never moved
+      try { dropPreparedHeldRows(path); } catch { /* rows for a file that never came: the next run removes them */ }
+      return { at, outcome: 'error', why: said(e), beforeBytes };
+    }
+    why ??= `exchanged, then: ${said(e)}`;
   }
   // Historical patches and allocation evidence have no expiry.
-  return { at, outcome: 'compacted', beforeBytes, afterBytes: statSync(path).size, movedRows, allocations: plan.ids, retired: plan.retired.length, ...(deferred ? { retireDeferred: deferred } : {}), checkpoints: plan.replacements.size, tailBytes, segment, archive, prunedSegments: 0 };
+  return { at, outcome: 'compacted', ...(why ? { why } : {}), ...(heldRows ? { heldRows } : {}), beforeBytes, afterBytes: statSync(path).size, movedRows, allocations: plan.ids, retired: plan.retired.length, ...(deferred ? { retireDeferred: deferred } : {}), checkpoints: plan.replacements.size, tailBytes, segment, prunedSegments: 0 };
 }
 
 /** The node's stdout line and report files: a run that compacted / found nothing / was skipped is `ok` and touches the goal file

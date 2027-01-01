@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-5D46DBEEC0CABB718D31-PROOF": {
+      "expect": "green",
+      "reason": "The real named S6 test passes with the repair and fails when the recorded main version of the test is restored in an isolated clone. Landing on main is not measured by this scene.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

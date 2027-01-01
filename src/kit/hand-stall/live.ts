@@ -290,6 +290,8 @@ export async function liveHandStall(input: { conflicts?: Map<string, readonly st
         local: row.reach === 'local', frozen: row.stalled === true || up(status?.state) === 'FROZEN',
         progress: zombie?.progress.get(seat), heartbeat,
         seat, address, ...(host ? { host } : {}),
+        ...(typeof row.pid === 'number' && row.pid > 0 ? { pid: row.pid } : {}),
+        ...(typeof row.sessionId === 'string' ? { sessionId: row.sessionId } : {}),
         ...(onset === undefined ? {} : { zombieSince: onset }),
         ...(zombie?.quarantined.has(seat) ? { quarantined: true } : {}),
         ...(reported !== undefined && working && !approval && !hand && !block && !claimedBySeat.has(seat)

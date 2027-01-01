@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { savedCall, SAVED_HREF, SavedProblem } from '@/lib/saved-client';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 
 type Scrap = {
@@ -41,6 +42,16 @@ export default function ScrapsPage() {
   const [refresh, setRefresh] = useState(0);
   const [selectedId, setSelectedId] = useState('');
   const reload = useCallback(() => setRefresh((value) => value + 1), []);
+
+  // SAVED-THINGS — a person's own computer keeps these in 갈무리; the old address leads there. A member of a server keeps this list for now.
+  useEffect(() => {
+    if (!config.baseUrl || !config.token) return;
+    let live = true;
+    const wanted = new URLSearchParams(window.location.search).get('selected');
+    void savedCall(config, wanted ? `/thing?id=${encodeURIComponent(wanted)}` : '?limit=1').then(() => (wanted ? `${SAVED_HREF}?id=${encodeURIComponent(wanted)}` : SAVED_HREF), (error: unknown) => (error instanceof SavedProblem ? SAVED_HREF : null))
+      .then((href) => { if (live && href) window.location.replace(`/app${href}`); });
+    return () => { live = false; };
+  }, [config]);
 
   useEffect(() => {
     if (!sessionId) {

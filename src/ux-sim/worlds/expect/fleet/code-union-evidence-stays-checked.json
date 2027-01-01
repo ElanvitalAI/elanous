@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CODE-UNION-EVIDENCE-STAYS-CHECKED": {
+      "expect": "green",
+      "reason": "The fleet union checks each repository citation, including fabricated evidence after a valid line.",
+      "greenSince": "SIX-WAYS-QUESTIONS-WITHOUT-CODE-GO-OUT-REST-OPEN-3"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62531-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-62531 proof scene",
+      "reason": "Real attachment storage places new files in state and preserves legacy files."
+    }
+  }
+}

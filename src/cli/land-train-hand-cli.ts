@@ -1,7 +1,8 @@
 // LAND-HAND-SYSTEM-COMPARE doors (src/land-graph/train/hand-compare.ts):
 //   eln land train hand-verdict <pr> --head <40hex> --verdict green|red --source <text>   one row ⊕ the system's cheap-check for that head
 //     (no RED · a GREEN only inside land-train.yaml#hand_compare_sample_pct by PR number)
-//     --evidence <result file>: a GREEN is then the system's ticket for this head (src/land-graph/train/hand-green.ts)
+//     --evidence <result file>: a GREEN is then the system's ticket for this head (src/land-graph/train/hand-green.ts); a RED of the PR's own tests or
+//     types takes this head off the line and starts its repair, also when the light check was green (HAND-RED-GETS-ITS-REPAIR)
 //   eln land train compare [--json]                                                         same-head pairs · agreement · disagreements
 // The hand line calls hand-verdict in the background right before it lands (green) and when its check ends RED (red). The command
 // never waits on the train: a desk or git failure becomes `registered: false` with the reason, and the exit code stays 0.
@@ -9,12 +10,25 @@ import type { Command } from 'commander';
 
 const HEAD = /^[0-9a-f]{40}$/;
 
+/** The light check lets through what the check before landing finds: 1 January, 9 pull requests were red there and nobody was told. A held one stays with its holder. */
+export async function repairOfRed(paths: import('../land-graph/train/live.js').LivePaths, pr: number, head: string, evidence: string): Promise<string> {
+  const { readFileSync, appendFileSync } = await import('node:fs');
+  const { readHandRed } = await import('../land-graph/train/hand-green.js'), red = readHandRed(readFileSync(evidence, 'utf8'), pr, head);
+  if (typeof red === 'string') return `none: ${red}`;
+  const { holdVerdict, holdsUnreadable, readHolds } = await import('../land-graph/land-graph.js'), holds = readHolds(paths.stateRoot);
+  if (holdsUnreadable(holds)) return 'none: the holds cannot be read';
+  if (holdVerdict(holds[String(pr)]).block) return 'none: it is held';
+  const { fileQueueStore, landTrainQueuePath } = await import('../land-graph/train/queue.js'), { regateRepairs } = await import('../land-graph/train/regate-repair.js');
+  const file = landTrainQueuePath(paths.stateRoot), note = (e: Record<string, unknown>) => { appendFileSync(paths.ledgerFile, `${JSON.stringify({ at: new Date().toISOString(), ...e })}\n`); };
+  return regateRepairs(paths.stateRoot, file, fileQueueStore(file), note, Date.now).tell({ pr, head, ...red }) ? 'asked for' : 'none: asked for before, or the line is busy';
+}
+
 export function registerLandTrainHandCommands(train: Command): void {
   train.command('hand-verdict').argument('<pr>')
     .requiredOption('--head <sha>', 'the 40-hex head the hand line judged')
     .requiredOption('--verdict <v>', 'green (about to land) | red (its check failed)')
     .option('--source <text>', 'which hand line', process.env.ELANOUS_TRACK ?? 'hand')
-    .option('--evidence <file>', 'the result file of the check program: with it a GREEN is the system\'s ticket for this head, and it lands without a second check')
+    .option('--evidence <file>', 'the result file of the check program: with it a GREEN is the system\'s ticket for this head, and it lands without a second check; a RED of its own tests or types starts its repair')
     .option('--json')
     .description('record the hand line\'s verdict for PR@head and ask the system\'s cheap-check for the same head (never waits · never lands)')
     .action(async (pr: string, o: { head: string; verdict: string; source: string; evidence?: string; json?: boolean }) => {
@@ -39,6 +53,8 @@ export function registerLandTrainHandCommands(train: Command): void {
         }
         ticket = why ? { noTicket: why } : { ticket: true };
       }
+      let repair: string | undefined;
+      if (o.evidence && o.verdict === 'red') try { repair = await repairOfRed(paths, n, o.head, o.evidence); } catch (e) { repair = `none: ${String(e).slice(0, 160)}`; }
       const row = registerHandVerdict({ pr: n, head: o.head, verdict: o.verdict, source: o.source, main: liveMain(paths.repo), now: new Date(), samplePct }, () => {
         /* eslint-disable @typescript-eslint/no-require-imports */
         const live = require('../kit/gate-desk/live.js') as typeof import('../kit/gate-desk/live.js');
@@ -46,10 +62,10 @@ export function registerLandTrainHandCommands(train: Command): void {
         return { store: live.liveDeskStore(paths.stateRoot), kinds: live.loadJobKinds(), submit: desk.submit };
       });
       if (o.evidence && row.job) { const { noteHandCompare } = await import('../land-graph/train/hand-green.js'); try { noteHandCompare(paths.stateRoot, n, o.head, row.job); } catch (e) { console.error(`land train hand-verdict: ${String(e)}`); } }
-      Object.assign(row, ticket);
+      Object.assign(row, ticket, repair && { repair });
       try { appendRow(paths.ledgerFile, row); } catch (e) { console.error(`land train hand-verdict: ledger row not written: ${String(e)}`); }
       console.log(o.json ? JSON.stringify(row)
-        : `#${n}@${o.head.slice(0, 12)} hand ${row.verdict} · ${row.registered ? `system check ${row.job}` : `not compared: ${row.why}`}${ticket ? ` · ${'ticket' in ticket ? 'a ticket for the system' : `no ticket: ${ticket.noTicket}`}` : ''}`);
+        : `#${n}@${o.head.slice(0, 12)} hand ${row.verdict} · ${row.registered ? `system check ${row.job}` : `not compared: ${row.why}`}${ticket ? ` · ${'ticket' in ticket ? 'a ticket for the system' : `no ticket: ${ticket.noTicket}`}` : ''}${repair ? ` · repair ${repair}` : ''}`);
     });
   train.command('ticket-cause').argument('<pr>').requiredOption('--why <text>', 'why the hand line\'s GREEN was wrong').requiredOption('--fix <sha>', 'the 40-hex commit on main that repairs it')
     .description('the tickets stopped because the desk found this GREEN RED: write its cause and its fix down · when every wrong one has both, the tickets go on')

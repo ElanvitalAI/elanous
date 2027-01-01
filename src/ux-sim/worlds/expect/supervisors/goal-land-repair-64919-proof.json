@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64919-PROOF": {
+      "expect": "green",
+      "greenSince": "0.4.34",
+      "reason": "Busy workers remain a capacity wait with a valid dispatch report."
+    }
+  }
+}

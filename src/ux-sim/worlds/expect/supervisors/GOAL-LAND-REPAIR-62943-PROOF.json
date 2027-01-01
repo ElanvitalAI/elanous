@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62943-PROOF": {
+      "expect": "green",
+      "reason": "Structured member prompts retain the language instruction and remain valid JSON.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

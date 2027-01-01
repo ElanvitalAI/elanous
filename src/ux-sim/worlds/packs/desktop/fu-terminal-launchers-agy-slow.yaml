@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: FU-TERMINAL-LAUNCHERS-AGY-SLOW
+    module: src/ux-sim/sim-world/desktop/fu-terminal-launchers-agy-slow.ts

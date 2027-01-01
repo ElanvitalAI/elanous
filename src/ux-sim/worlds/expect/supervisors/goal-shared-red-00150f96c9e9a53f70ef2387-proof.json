@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-00150F96C9E9A53F70EF2387-PROOF": {
+      "expect": "green",
+      "reason": "The installed checkout runs both release bundles and the port gate without changing an unrelated file.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

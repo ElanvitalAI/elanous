@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DEVICE-SHORTAGE-IS-TOLD-REST-E1": {
+      "expect": "green",
+      "reason": "The real device card distinguishes an unread list from a successfully read empty list and recovers.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

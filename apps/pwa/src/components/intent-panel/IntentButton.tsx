@@ -61,7 +61,7 @@ export function IntentButton({
       className={`flex flex-col items-center justify-center rounded-lg border px-3 py-2 text-xs font-medium shadow-sm transition disabled:cursor-not-allowed disabled:opacity-50 ${bgClass}`}
     >
       <span className="leading-tight">{label}</span>
-      <span className="mt-0.5 text-[10px] opacity-70">{conf}</span>
+      <span className="mt-0.5 text-[11px] opacity-70">{conf}</span>
     </button>
   );
 }

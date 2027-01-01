@@ -1,9 +1,10 @@
 // HOLD-RELEASED-BY-ITS-CAUSE — A server closed for its disk opens only when the disk has room
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { idlePolicy, runIdleCapacity } from '../../../kit/res-organs/idle-capacity.js';
 import type { HostFact } from '../../../kit/resource-facts/types.js';
 import { lifecycleHold, machineLifecycle, type MachineDoors } from '../../../res-graphs/machine-lifecycle.js';
+import { wholeThenBrokenOffThenWhole } from '../clean-second-run.js';
 import { idleFixture } from './guardian-idle-while-queued.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
@@ -11,7 +12,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'HOLD-RELEASED-BY-ITS-CAUSE',
     title: 'A server closed for its disk opens only when the disk has room',
-    async run(ctx) {
+    run: context => wholeThenBrokenOffThenWhole(context, 'hold-released.first-part', async ctx => {
       const failures: string[] = [];
       const check = (row: string, label: string, actual: unknown, expected: unknown) => {
         if (JSON.stringify(actual) !== JSON.stringify(expected)) {
@@ -25,7 +26,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         mkdirSync(root, { recursive: true });
         openedDirs.push(root);
         let minute = 0;
-        const s = { health: 'ready', freeGb: 34, calls: [] as string[] };
+        const s = { health: 'ready', freeGb: 34, calls: [] as string[], stopped: [] as string[] };
         const start = Date.parse('2026-12-22T18:07:00Z');
         const now = () => new Date(start + minute * 60_000);
         const host = (): HostFact =>
@@ -74,6 +75,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
             await machineLifecycle(root, host(), { measuredAt: now().toISOString(), outcome: 'ready' }, doors);
           } catch (e) {
             if (!String(e).includes('failed at provision')) throw e;
+            s.stopped.push(String(e));
           }
         };
         const idlePulses = () => {
@@ -111,7 +113,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           mkdirSync(join(root, 'machine-lifecycle'), { recursive: true });
           writeFileSync(join(root, 'machine-lifecycle/worker.json'), raw);
         };
-        return { root, s, lifecycleTick, idlePulses, writeLifecycleState };
+        /** What the lifecycle itself wrote about this server: the step and how it went. */
+        const journal = (step: string) => readFileSync(join(root, 'machine-lifecycle/ledger.jsonl'), 'utf8').trim().split('\n')
+          .map(line => JSON.parse(line) as { step: string; outcome?: string }).filter(row => row.step === step).map(row => row.outcome);
+        return { root, s, journal, lifecycleTick, idlePulses, writeLifecycleState };
       };
 
       try {
@@ -123,6 +128,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         c1.s.freeGb = 120;
         await c1.lifecycleTick();
         check('C1', 'lifecycle check opens server once disk space recovers', [c1.s.health, lifecycleHold(c1.root, 'worker'), c1.s.calls], ['ready', null, ['hold', 'alarm', 'open']]);
+        check('C1', 'the journal of the lifecycle holds one hold and one opening', [c1.journal('hold'), c1.journal('live')], [['ok'], ['recover']]);
+        check('C1', 'no step of the lifecycle failed while it held and opened the server', c1.s.stopped, []);
+        ctx.recorder.event('hold-released.first-part', { held: c1.journal('hold'), opened: c1.journal('live'), stopped: c1.s.stopped });
 
         // E1: 막은 까닭(디스크 상한, 새 서버로 넘기는 중, 상태 읽기 불가)이 전혀 없으면 유휴 자리 점검이 준비됨으로 다시 연다; 까닭이 있으면 닫힌 채로 둔다
         const e1Clear = createWorld('e1-clear');
@@ -165,6 +173,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           rmSync(dir, { recursive: true, force: true });
         }
       }
-    },
+    }, true),
   },
 ];

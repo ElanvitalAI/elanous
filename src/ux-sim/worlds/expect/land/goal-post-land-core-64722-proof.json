@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-64722-PROOF": {
+      "expect": "green",
+      "reason": "The chat shell toggles legacy desktop panels and preserves modern empty-panel behavior.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

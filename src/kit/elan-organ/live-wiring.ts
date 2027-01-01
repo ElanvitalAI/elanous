@@ -109,11 +109,11 @@ const cardLine = (text: string): string => {
   return flat.length > 240 ? `${flat.slice(0, 239).join('')}…` : flat.join(''); // not-policy: the length one line of a card holds
 };
 
-/** Raise one durable owner card per blocked unit and generation. */
+/** Raise one durable owner card for a question of the organ about its result. */
 export function raiseOrganHumanDecision(decisions: Pick<import('../../decisions/decision-ledger.js').DecisionLedger, 'raiseOnce'>,
   q: import('./live.js').OrganHumanAsk, runStamp: string) {
   const options = q.choices.map((c, i) => ({ key: String.fromCharCode(97 + i), label: c.label, consequence: c.consequence }));
-  const ref = `organ-human:${q.organ}:${q.node.startsWith('unit-blocked:') ? 'retry' : runStamp}:g${q.gen}:${q.node}:${q.round}`;
+  const ref = `organ-human:${q.organ}:${runStamp}:g${q.gen}:${q.node}:${q.round}`;
   // A long reason is cut to what a card holds: a refused card would be asked for again at every tick.
   const entry = decisions.raiseOnce({ title: q.title, category: 'scope', scqa: { s: cardLine(q.situation), c: cardLine(q.problem) }, options,
     recommendation: { skipped: true, reason: 'the owner judges the package' }, raisedBy: { agent: `organ:${q.organ}` },
@@ -218,7 +218,7 @@ export function captainFleetDoor(parts: import('../../worker/assign.js').DoorPar
 }
 
 export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { readonly cwd?: string; readonly print?: (line: string) => void; readonly unionMembers?: import('./union-members.js').UnionMemberPorts;
-  /** Does this PC belong to a federation (default: is there a federation.yaml)? */ readonly federation?: boolean } = {}): Promise<LiveOrganDeps> {
+  /** Does this PC belong to a federation (default: is there a federation.yaml)? */ readonly federation?: boolean; /** where a mail about a part goes (default: the mail store) */ readonly mail?: import('./blocked-route.js').BlockedAskPorts['mail'] } = {}): Promise<LiveOrganDeps> {
   const { liveAssignParts } = await import('../../worker/assign.js');
   const { openTemplateElan } = await import('../../loop-agent/v5/elan-template-run.js');
   const { lintAgentDir } = await import('../../loop-agent/v3/agent-yaml.js');
@@ -256,23 +256,28 @@ export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { 
   // ELAN-STAGE-LIVE-RUN: a slot's lease names this driver run — a stopped driver's leases (never released) wait out their silence on
   // their own key, and the next run's slot-1… is not refused «lease-held» by them (12-06 run 5: 7 refusals in 2 ticks)
   const key = (lease: string): string => `organ:${spec.id}:${runStamp}:${lease}`;
+  const troubleRoute = (): import('./blocked-route.js').BlockedRoute => {
+    const { ORGAN_BLOCKED_KIND } = require('./blocked-route.js') as typeof import('./blocked-route.js');
+    const r = (require('../decision-routing/index.js') as typeof import('../decision-routing/index.js')).routeDecisionLive({ kind: ORGAN_BLOCKED_KIND, from: owner, fallback: 'OP' });
+    return { to: r.to, dueMin: r.dueMin, tier: r.tier };
+  };
+  const troubleMail: import('./blocked-route.js').BlockedAskPorts['mail'] = opts.mail ?? ((to, ref, body) => {
+    try {
+      const live = require('../incident/live.js') as typeof import('../incident/live.js');
+      const m = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
+      const store = m.openMsgStore(m.defaultMsgStorePath());
+      try { return live.postIncidentMail(store, { from: owner, key: ref, to, body, meta: { actionRequired: true } }).id; }
+      finally { try { (store as { close(): void }).close(); } catch { /* closed */ } }
+    } catch (e) { log('elan.organ.blocked-mail-failed', { organ: spec.id, to, why: e instanceof Error ? e.message : String(e) }); return null; }
+  });
   const worldBlockedAsk = (q: import('./live.js').OrganHumanAsk): { readonly id: string } | { readonly delegated: string } | { readonly refused: string } => {
     const { askWorldBlocked, ORGAN_BLOCKED_KIND } = require('./blocked-route.js') as typeof import('./blocked-route.js');
-    const { routeDecisionLive } = require('../decision-routing/index.js') as typeof import('../decision-routing/index.js');
     const choices = q.choices.map((c, i) => ({ key: String.fromCharCode(97 + i), label: c.label, consequence: c.consequence }));
     return askWorldBlocked(q, {
       statePath: join(organDir(stateRoot, spec.id), 'blocked-asks.json'),
-      route: () => { const r = routeDecisionLive({ kind: ORGAN_BLOCKED_KIND, from: owner, fallback: 'OP' }); return { to: r.to, dueMin: r.dueMin, tier: r.tier }; },
+      route: troubleRoute,
       cardStatus: (id) => decisions.list({ status: 'all' }).find(x => x.id === id)?.status ?? null,
-      mail: (to, ref, body) => {
-        try {
-          const live = require('../incident/live.js') as typeof import('../incident/live.js');
-          const m = require('../../msg/msg-store.js') as typeof import('../../msg/msg-store.js');
-          const store = m.openMsgStore(m.defaultMsgStorePath());
-          try { return live.postIncidentMail(store, { from: owner, key: ref, to, body, meta: { actionRequired: true } }).id; }
-          finally { try { (store as { close(): void }).close(); } catch { /* closed */ } }
-        } catch (e) { log('elan.organ.blocked-mail-failed', { organ: spec.id, to, why: e instanceof Error ? e.message : String(e) }); return null; }
-      },
+      mail: troubleMail,
       raiseCard: (ref) => {
         try {
           const e = decisions.raiseOnce({ title: q.title, category: 'scope', scqa: { s: q.situation, c: q.problem }, options: choices,
@@ -315,6 +320,7 @@ export async function liveOrganDeps(spec: OrganSpec, stateRoot: string, opts: { 
           log('elan.organ.trouble-recorded', { organ: q.organ, gen: q.gen, node: q.node, why: q.problem.slice(0, 200) });
           return { delegated: ORGAN_RECORDED_ONLY };
         }
+        if (q.node.startsWith('unit-blocked:')) return (require('./blocked-route.js') as typeof import('./blocked-route.js')).tellUnitFailed(q, { route: troubleRoute, mail: troubleMail });
         // ORGAN-BLOCKED-ROUTE: «the world refuses a part» is an operational failure — its owner (decision-routing.yaml
         // organ-part-refused → RUN-DOCTOR) hears it once per reason across runs; a card only when the owner's deadline passes
         if (q.node === 'world-blocked') {

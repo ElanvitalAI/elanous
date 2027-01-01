@@ -6,6 +6,7 @@
 // click on Save → the daemon's v2 apply door. The daemon is the real router (routeRequest) over a test-universe root.
 // Asserted in the result: no active version before the click, one new version after it, one apply request (none before).
 import { afterAll, beforeAll, expect, test } from 'bun:test';
+import '@/lib/testing/button-library-first';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -156,15 +157,15 @@ test('a chat line → Weave card → «Open in Weave» click → canvas → Save
   const editorRoot = await mount(editorDom, createElement(SearchParamsContext.Provider, { value: params },
     createElement(NexusProvider, { client: nexus, queryClient }, createElement(GraphEditor))));
   const edoc = editorDom.window.document;
-  const draftHeader = () => edoc.querySelector('[aria-label="graph.yaml v2 초안"]');
+  const draftHeader = () => edoc.querySelector('[aria-label="Draft of graph.yaml v2"]');
   await settle(editorDom, () => !!draftHeader()?.textContent?.includes(GRAPH), 'the chat draft opened on the canvas');
   expect(edoc.querySelector('[data-weave-chat-draft]')?.textContent).toContain(REQUEST);
-  expect(draftHeader()!.textContent).toContain('아직 적용 전');
+  expect(draftHeader()!.textContent).toContain('not applied yet');
   expect(applyRequests).toBe(0);
   expect(getActiveGraphVersion(GRAPH, root)).toBeNull();
 
   // 4) A person's click on Save — the only way the draft becomes a version.
-  const save = [...edoc.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Save')!;
+  const save = [...edoc.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === 'Save' && !b.closest('.hidden'))!; // the shared canvas behind the list has one too
   expect(save.disabled).toBe(false);
   await act(async () => { save.dispatchEvent(new editorDom.window.MouseEvent('click', { bubbles: true, cancelable: true })); });
   await settle(editorDom, () => getActiveGraphVersion(GRAPH, root) !== null, 'apply after the Save click');

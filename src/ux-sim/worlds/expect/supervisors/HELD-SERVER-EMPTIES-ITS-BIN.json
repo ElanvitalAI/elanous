@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HELD-SERVER-EMPTIES-ITS-BIN": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The clean-up of a server closed for its disk deletes what finished checks threw away. A folder beside the bin stays, and a preview starts nothing."
+    }
+  }
+}

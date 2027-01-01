@@ -68,12 +68,19 @@ export function tickGuardPolicy(root?: string): TickGuardPolicy {
 export function applyRegistryPragmas(db: Database, policy: Pick<TickGuardPolicy, 'busyTimeoutMs'> = tickGuardPolicy()): string {
   db.exec(`PRAGMA busy_timeout = ${policy.busyTimeoutMs}`); // the switch below waits this long for other connections
   const read = () => (db.query('PRAGMA journal_mode').get() as { journal_mode?: string } | null)?.journal_mode ?? 'unknown';
+  let mode = 'unknown';
   try {
-    const mode = read();
-    if (mode === 'wal' || mode === 'memory') return mode;
-    db.exec('PRAGMA journal_mode = WAL');
+    mode = read();
+    if (mode !== 'wal' && mode !== 'memory') {
+      db.exec('PRAGMA journal_mode = WAL');
+      mode = read();
+    }
   } catch { /* another connection kept the file busy past the wait — reported below, the next opener switches it */ }
-  try { return read(); } catch { return 'unknown'; }
+  // In WAL mode, synchronous=NORMAL is crash-safe and avoids an fsync per autocommit transaction.
+  if (mode === 'wal') {
+    try { db.exec('PRAGMA synchronous = NORMAL'); } catch { /* best-effort */ }
+  }
+  return mode;
 }
 
 /** The journal mode a full tick ran under — `wal` is the safe one; anything else is named on the tick's loop-log line. */

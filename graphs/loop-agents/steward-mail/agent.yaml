@@ -43,6 +43,9 @@ supervisor:
 # PIPELINE-RNR-ONE-STREAM (대표 12-02 16:5x «COS 도 잘 통합»): COS = the pipeline's capacity owner (graphs/contracts/pipeline.yaml capacity_owner) —
 # the calibrate thread folds the pipeline board and moves a saturated stage's knob inside the guardian-signed cap (kit/pipeline).
 contract: { file: graphs/contracts/pipeline.yaml, stage: capacity }
+# ELAN-SIM-TRIAD-DOOR (대표 12-13 07:5x «COS·GUARDIAN·OP 3인방이 시뮬 엘란 장치를 정식으로»): sim:verify:<INC-…> 우편 ref = 같은 합성 장면
+# 재실행 → 연방 건강 원장 verify 행 · 진단은 `eln sim elan auto --from-incident <key> --post --by COS`(조율자 프로필 eln 허용).
+doors: [graphs/policies/doors/sim.yaml]
 mail_queue:
   pack: steward-mail-queue   # graphs/policies/steward-mail-queue.yaml
 # v2 card fields that live only here — graphs/loop-agents/steward-mail/goal.yaml is GENERATED from this file

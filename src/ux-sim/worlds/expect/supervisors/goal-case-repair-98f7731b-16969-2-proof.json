@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-98F7731B-16969-2-PROOF": {
+      "expect": "green",
+      "reason": "Queue shortage evidence distinguishes empty and unreadable room.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

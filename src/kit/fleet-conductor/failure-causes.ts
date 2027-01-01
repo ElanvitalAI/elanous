@@ -16,7 +16,7 @@ export interface CauseRow { readonly way?: Way; readonly cause: string; readonly
 export interface CausePolicy { readonly causes: readonly CauseRow[]; readonly unnamed: { readonly owner: string; readonly action: string }; readonly maxWords: number; readonly workspaceRefusalRetryMax: number }
 
 /** Outcomes that are not failures. `handed-over` is a finished commit HQ is still publishing. */
-export const FINE: readonly GoalOutcome['class'][] = ['cancelled', 'continue', 'pr', 'closed-with-evidence', 'verified-elsewhere', 'handed-over'];
+export const FINE: readonly GoalOutcome['class'][] = ['cancelled', 'continue', 'pr', 'commit', 'closed-with-evidence', 'verified-elsewhere', 'handed-over', 'product-finding', 'past-promise'];
 export const UNNAMED = 'unnamed';
 /** Joins what HQ said about a refused publication to the body's own answer. Only the first part names the cause. */
 export const BODY = '\nbody: ';

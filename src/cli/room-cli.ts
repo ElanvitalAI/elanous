@@ -4,6 +4,7 @@
 import type { Command } from 'commander';
 import { ensureAuthToken } from '../auth/acp-token.js';
 import { localNexusBaseUrl } from '../nexus/local-endpoint.js';
+import { buildRoomViewFromLedger, type RoomOptions, type RoomView } from '../council-room/view.js';
 
 export interface RoomCliDeps {
   readonly fetch?: typeof fetch;
@@ -43,6 +44,30 @@ export function registerRoomCommands(program: Command, deps: RoomCliDeps = {}): 
   const list = (v: string | undefined): string[] | undefined => (v ? v.split(',').map((s) => s.trim()).filter(Boolean) : undefined);
 
   const room = program.command('room').description('Rooms — chat with members of your space and invited agents (@codex · @claude · elan/seat/hand)');
+
+  room.command('council-view <ledger>')
+    .description('Project a council ledger through the shipped view@1 entry')
+    .option('--mode <mode>', 'replay or live', 'replay')
+    .option('--dimension <dimension>', '2d or 3d', '2d')
+    .option('--surface <surface>', 'desktop or pwa', 'desktop')
+    .option('--red-cells <stages>', 'comma-separated red terrain stages')
+    .option('--customers <names>', 'comma-separated customer names to mask')
+    .option('--json', 'JSON output')
+    .action((ledger: string, o: { mode: string; dimension: string; surface: string; redCells?: string; customers?: string; json?: boolean }) => {
+      const allowed = (value: string, values: readonly string[], name: string): string => {
+        if (!values.includes(value)) throw new Error(`room council-view: ${name} must be ${values.join(' or ')}`);
+        return value;
+      };
+      const options: RoomOptions = {
+        mode: allowed(o.mode, ['replay', 'live'], 'mode') as RoomOptions['mode'],
+        dimension: allowed(o.dimension, ['2d', '3d'], 'dimension') as RoomOptions['dimension'],
+        surface: allowed(o.surface, ['desktop', 'pwa'], 'surface') as RoomOptions['surface'],
+        ...(o.redCells ? { redCells: list(o.redCells) } : {}),
+        ...(o.customers ? { customers: list(o.customers) } : {}),
+      };
+      const view: RoomView = buildRoomViewFromLedger(ledger, options);
+      out(o.json ? JSON.stringify(view) : `${view.status}${view.label ? ` · ${view.label}` : ` · ${view.turns.length} turns`}`);
+    });
 
   room.command('list').description('Rooms you can see').option('--space <space>', 'org:<id> or personal:<id>').option('--json', 'JSON output')
     .action(async (o: { space?: string; json?: boolean }) => {

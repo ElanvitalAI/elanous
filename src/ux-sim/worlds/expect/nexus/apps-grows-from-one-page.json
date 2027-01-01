@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-GROWS-FROM-ONE-PAGE": {
+      "expect": "green",
+      "reason": "Growing a one-page app requires confirmation, refuses on no with the rule explanation, and on yes creates a database-backed hosted app with the same name, link, first screen, and labeled one-page versions.",
+      "greenSince": "2026-12-30 APPS-GROWS-FROM-ONE-PAGE"
+    }
+  }
+}

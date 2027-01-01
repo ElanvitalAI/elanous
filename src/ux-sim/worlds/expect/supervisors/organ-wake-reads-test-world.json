@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ORGAN-WAKE-READS-TEST-WORLD": {
+      "expect": "green",
+      "greenSince": "2026-12-29 ORGAN-WAKE-READS-TEST-WORLD",
+      "reason": "A Nexus organ wakes the registered pane, while a separate test universe cannot wake it."
+    }
+  }
+}

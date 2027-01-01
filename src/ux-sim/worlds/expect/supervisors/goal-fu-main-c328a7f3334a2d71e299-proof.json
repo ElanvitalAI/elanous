@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-C328A7F3334A2D71E299-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-C328A7F3334A2D71E299",
+      "reason": "The real failure-inbox path persists the independent fixture literal, the F070...-112 identity has no declared main-test match, and a no-op record mutation is rejected."
+    }
+  }
+}

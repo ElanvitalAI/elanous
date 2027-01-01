@@ -1,7 +1,7 @@
 // CAPTAIN-COMPOSE: a mission becomes a Union spec through the real template, parser and lint; only the captain's words are synthetic.
 import { parse, stringify } from 'yaml';
 import { composeUnion, loadUnionComposePolicy, readUnionTemplate, UNION_SHAPES, type UnionMission } from '../../../kit/union-spec/compose.js';
-import { loadUnionPolicy, type UnionSpec } from '../../../kit/union-spec/schema.js';
+import { loadUnionPolicy, parseUnionSpec, type UnionSpec } from '../../../kit/union-spec/schema.js';
 import { compileUnionPipeline } from '../../../kit/union-spec/teammates.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -52,11 +52,21 @@ const cases: Record<string, { title: string; run(): Promise<{ got: unknown; want
   'CAPTAIN-COMPOSE-NESTED-SHAPE': {
     title: 'Every shape the captain is shown parses; a shape inside another is refused and the captain words are kept',
     async run() {
+      const template = parse(readUnionTemplate(loadUnionComposePolicy().templates[mission.kind]!)) as UnionSpec & { metadata: { open?: unknown; fixed?: unknown } };
+      delete template.metadata.open;
+      delete template.metadata.fixed;
+      const parsed = UNION_SHAPES.map(shape => parseUnionSpec(stringify({
+        ...template,
+        spec: { ...template.spec, bodies: { one: template.spec.bodies.maker!, two: template.spec.bodies.checker! }, topology: parse(shape) },
+      })));
       const shaped = await Promise.all(UNION_SHAPES.map(shape => compose(edit(spec => {
         spec.bodies = { one: spec.bodies.maker!, two: spec.bodies.checker! }; spec.topology = parse(shape);
       }))));
       const nested = await compose(edit(spec => { if (spec.topology.pattern === 'pipeline') Object.assign(spec.topology.stages[0]!, { pattern: 'map-reduce' }); }));
-      return { got: [shaped.map(r => r.refused.length > 0), nested.refused.length > 0, nested.changes, nested.answer?.includes('map-reduce')], want: [UNION_SHAPES.map(() => true), true, [], true] };
+      return {
+        got: [parsed.map(r => !Array.isArray(r)), shaped.map(r => r.refused.length > 0), nested.refused.length > 0, nested.changes, nested.answer?.includes('map-reduce')],
+        want: [[true, true, true, true, true], [true, true, true, true, true], true, [], true],
+      };
     },
   },
   'CAPTAIN-COMPOSE-NAMES-A-HOST': {

@@ -3,8 +3,8 @@
   "entries": {
     "fleet/CAPTAIN-ALONE": {
       "expect": "green",
-      "reason": "The captain gathers two independently checked parts and the replacement resumes only the open part.",
-      "greenSince": "2026-12-27"
+      "greenSince": "2026-12-27",
+      "reason": "A failed member with a blank reason keeps an explicit retry reason; the captain gathers two independently checked parts and resumes only open work."
     }
   }
 }

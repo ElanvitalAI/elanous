@@ -60,8 +60,8 @@ test('a relay that never answers is given up at its own limit and the fallback b
 });
 
 test('a fallback brain that goes silent after the relay refused is caught by the short watchdog', async () => {
-  const provider = relay(async () => Response.json({ error: { code: 'disabled' } }, { status: 503 }), silent);
+  const provider = relay(async () => Response.json({ error: { code: 'invalid-request' } }, { status: 400 }), silent);
   const started = Date.now();
-  await expect(hurried(() => streamLLM(messages, () => {}, { provider, model: 'gpt-4o-mini' }))).rejects.toMatchObject({ name: 'StreamIdleTimeoutError', message: expect.stringContaining(`${STREAM_IDLE_TIMEOUT_MS}ms`) });
+  await expect(hurried(() => streamLLM(messages, () => {}, { provider, model: 'gpt-4o-mini' }))).rejects.toMatchObject({ name: 'StreamIdleTimeoutError', message: expect.stringContaining('45000ms') });
   expect(Date.now() - started).toBeLessThan(relayTurnTimeoutMs() / 1000);
 });

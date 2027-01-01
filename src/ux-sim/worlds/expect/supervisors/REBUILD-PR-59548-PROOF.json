@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-59548-PROOF": {
+      "expect": "green",
+      "reason": "The existing Antigravity scene checks the waiting and retry messages and the original launcher boundaries.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

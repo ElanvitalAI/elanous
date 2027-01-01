@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/THE-FIRST-PLACE-SAYS-SO": {
+      "expect": "green",
+      "reason": "THE-FIRST-PLACE-SAYS-SO: the first captain of a job is announced as the first, with its server, also after a start that failed.",
+      "greenSince": "2026-12-28T20:10:00.000Z"
+    }
+  }
+}

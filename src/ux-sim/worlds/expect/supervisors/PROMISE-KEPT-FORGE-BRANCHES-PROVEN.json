@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-FORGE-BRANCHES-PROVEN": {
+      "expect": "green",
+      "reason": "A no-pull-request branch is deleted only after current main contains every changed file version and a complete pack is written; a restored old version stays.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

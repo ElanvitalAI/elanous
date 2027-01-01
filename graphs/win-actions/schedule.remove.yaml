@@ -1,0 +1,14 @@
+id: schedule.remove
+name: schedule.remove
+title: Remove an Elanous scheduled job
+description: Remove an exact-named job in the Elanous jobs folder.
+kind: change
+input:
+  type: object
+  properties:
+    name:
+      type: string
+  required: [name]
+  additionalProperties: false
+run:
+  ps: scripts/win-actions/schedule.ps1

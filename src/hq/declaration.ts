@@ -37,7 +37,6 @@ export function parseHqDeclaration(federationYaml: string | null, leaseCacheJson
 /** Pure: the HQ host — the lease holder (fact) before the declaration (intent). null = nobody declared or held one. */
 export const hqHostOf = (d: HqDeclaration): string | null => d.leaseHolder ?? d.authority;
 
-/** Pure: all declared standby slots in `order` (hq-standby.yaml standby_order) that are not the HQ itself, deduplicated. */
 export function standbysOf(d: HqDeclaration, order: readonly string[]): readonly string[] {
   const hq = hqHostOf(d);
   const out: string[] = [];
@@ -47,6 +46,8 @@ export function standbysOf(d: HqDeclaration, order: readonly string[]): readonly
   }
   return out;
 }
+
+export const standbyCandidatesOf = (d: HqDeclaration, order: readonly string[]): readonly string[] => standbysOf(d, order);
 
 /** Pure: the standby — the first declared slot in `order` (hq-standby.yaml standby_order) that is not the HQ itself. */
 export const standbyOf = (d: HqDeclaration, order: readonly string[]): string | null => standbysOf(d, order)[0] ?? null;

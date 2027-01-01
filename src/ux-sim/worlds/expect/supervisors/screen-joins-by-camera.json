@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCREEN-JOINS-BY-CAMERA": {
+      "expect": "green",
+      "reason": "Partial evidence: packaged screens display decodable codes, the owner endpoint joins the selected screen, and cross-door and expired codes are rejected. Native iPhone UI remains unmeasured.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

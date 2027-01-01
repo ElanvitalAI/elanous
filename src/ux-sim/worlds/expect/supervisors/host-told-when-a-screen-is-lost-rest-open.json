@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-TOLD-WHEN-A-SCREEN-IS-LOST-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Real device transport reports connected/away status and preserves awaySince across door restart."
+    }
+  }
+}

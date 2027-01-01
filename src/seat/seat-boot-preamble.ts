@@ -20,7 +20,7 @@ import { buildSeatRoleCardBlock } from './seat-role-card.js';
 import { SEAT_FIRST_ANSWER_LINE, SEAT_NO_CAUSE_CONTINUE } from './seat-turn-prose.js';
 export { SEAT_FIRST_ANSWER_LINE, SEAT_ZERO_WORK_CONTINUE } from './seat-turn-prose.js';
 import { collectSeatBootSections, renderSeatBootCard } from './seat-boot-card.js';
-import { defaultMsgStorePath } from '../msg/msg-store.js';
+import { defaultMsgStorePath } from '../msg/msg-path.js';
 import {
   buildCommonMemoryIndexBlock, buildSeatMemoryIndexBlock, extractLinkedMemoryFiles, memoryCoherenceCardId,
   readSeatMemoryIndex, seatMemoryDir, seatMemoryIndexFiles, seatMemoryLedgerRoot, SEAT_MEMORY_INDEX_FILE,

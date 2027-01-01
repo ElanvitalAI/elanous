@@ -1,4 +1,5 @@
 import { isIPv4 } from 'node:net';
+import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
@@ -69,7 +70,8 @@ async function awaitActive(id: string, p: typeof leasePolicy, wait: LeaseWait, t
 
 // Own exactly the row returned by --no-apply. A guardian tick can also move unrelated leases.
 export async function withSigningLease<T>(run: WinSignCommandRunner, eln: string, scratch: string,
-  sign: (host: string, transport: WinSignCommandRunner) => Promise<T>, wait: LeaseWait = realWait): Promise<T> {
+  sign: (host: string, transport: WinSignCommandRunner) => Promise<T>, wait: LeaseWait = realWait,
+  prepare?: () => T | undefined, startTick?: () => Promise<void>): Promise<T> {
   const p = withOpsValues(POLICY_FILE, leasePolicy) as typeof leasePolicy;
   const command = (bin: string, args: string[]) => {
     const result = run(bin, args, undefined, p.setup_timeout_ms);
@@ -91,7 +93,29 @@ export async function withSigningLease<T>(run: WinSignCommandRunner, eln: string
   const id = request.lease.id;
   let phase = 'activation';
   let failure: SigningLeaseError | undefined;
+  let early = false;
+  let startingTick: ReturnType<typeof spawn> | undefined;
   try {
+    if (prepare) {
+      // Do not kill a tick: it owns the reconcile lock. On early failure the guardian finishes cleanup.
+      const tick = (startTick ? startTick() : new Promise<void>(resolve => {
+        startingTick = spawn(eln, ['res', 'lease', 'vm-tick', '--json'], { stdio: 'ignore' });
+        startingTick.on('error', () => resolve());
+        startingTick.on('exit', () => resolve());
+      })).catch(() => {});
+      const prepared = prepare();
+      if (prepared !== undefined) {
+        early = true;
+        startingTick?.unref();
+        return prepared;
+      }
+      // Bound the initial reconcile by the same lease setup policy; leave its lock owner running for guardian recovery.
+      await new Promise<void>(resolve => {
+        // Stop waiting for the initial tick at the lease setup policy limit.
+        const timeout = setTimeout(resolve, p.setup_timeout_ms);
+        void tick.then(() => { clearTimeout(timeout); resolve(); }, () => { clearTimeout(timeout); resolve(); });
+      });
+    }
     const row = await awaitActive(id, p, wait,
       () => { run(eln, ['res', 'lease', 'vm-tick', '--json'], undefined, p.setup_timeout_ms); },
       () => JSON.parse(lease('list', '--json')).vms as VmLease[]);
@@ -129,18 +153,25 @@ export async function withSigningLease<T>(run: WinSignCommandRunner, eln: string
       return run(bin, bin === 'ssh' || bin === 'scp' ? [...options, ...paths] : args, ...rest);
     });
   } catch (error) {
+    startingTick?.unref();
     failure = error instanceof SigningLeaseError ? error
       : new SigningLeaseError('win-sign-lease-' + phase + '-failed', 'check res lease ' + id);
     throw failure;
   } finally {
     try {
-      lease('stop', id);
-      const rows = JSON.parse(lease('list', '--all', '--json')).vms as VmLease[];
-      if (!rows.some(row => row.id === id && row.state === 'stopped')) throw new Error();
+      if (early) {
+        // A durable stop request interrupts provisioning at its next boundary; the guardian reaps the lease.
+        lease('stop', id, '--no-apply');
+      } else {
+        lease('stop', id);
+        const rows = JSON.parse(lease('list', '--all', '--json')).vms as VmLease[];
+        if (!rows.some(row => row.id === id && row.state === 'stopped')) throw new Error();
+      }
     } catch {
       const pending = 'Windows signing lease stop failed: ' + id + ' (guardian TTL cleanup pending)';
       // Keep the name of the first failure. A tick that still holds the door commonly delays the stop after a timeout.
       if (failure) failure.message += ' · ' + pending;
+      else if (early) wait.log(pending);
       else throw new Error(pending);
     }
   }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-CF30CD9F23287974EE3A-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-CF30CD9F23287974EE3A-REST-REMAINING",
+      "reason": "The named real XtermView routing regression and the existing terminal regression file both pass."
+    }
+  }
+}

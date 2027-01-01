@@ -77,6 +77,10 @@ test('the evidence parser shares the pack across cells and still refuses unknown
   } finally { reads.mockRestore(); }
 }, 60_000);
 
+test('nexus build device compatibility reference resolves the registered device scene', () => {
+  expect(resolveSimKitPackRef('nexus/BUILD-SIM-DEVICE')).toEqual({ ref: 'nexus/BUILD-SIM-DEVICE', world: 'nexus', scenes: ['NEXUS-BUILD-SIM-DEVICE'], kind: 'scene' });
+});
+
 test('qualified compatibility alias resolves the canonical scene without another owner', () => {
   const alias = 'supervisors/VM-LEASE-EXTEND-SAME-LOCK';
   const canonical = 'ops/VM-LEASE-EXTEND-SAME-LOCK';
@@ -103,4 +107,35 @@ test('aliases reject missing canonical scenes and refresh after the alias file c
     expect(resolveSimKitPackRef('beta/OWNER', { packRoot: root })).toEqual({ ref: 'beta/OWNER', world: 'alpha', scenes: ['OWNER'], kind: 'scene' });
     expect(resolveSimKitPackRef('OWNER', { packRoot: root }).world).toBe('alpha');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a scene id runs its scene or its own family shard, never a same-name shard of other scenes', () => {
+  const packRoot = fs.mkdtempSync(join(tmpdir(), 'pack-ref-bare-'));
+  const shard = (world: string, slug: string, ids: string[]) => {
+    const dir = join(packRoot, 'packs', world);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(join(dir, slug + '.yaml'), JSON.stringify({
+      schema: 1, world, scenarios: ids.map(id => ({ id, module: 'src/ux-sim/sim-world/cache-fixture.ts' })),
+    }));
+  };
+  try {
+    // main 12-29: RTCU-UNEXPECTED-SCREEN-DRYRUN-LIVE is a scene of ops; supervisors has a shard file rtcu-unexpected-screen-dryrun-live.yaml
+    shard('ops', 'rtcu-x', ['RTCU-X']);
+    shard('supervisors', 'rtcu-x', ['GOAL-RTCU-X-PROOF']);
+    // a family shard: named like its main scene, holding it and its edges
+    shard('land', 'CLASH-A', ['CLASH-A', 'CLASH-B']);
+    expect(resolveSimKitPackRef('RTCU-X', { packRoot })).toEqual({ ref: 'RTCU-X', world: 'ops', scenes: ['RTCU-X'], kind: 'scene' });
+    expect(resolveSimKitPackRef('CLASH-A', { packRoot })).toEqual({ ref: 'CLASH-A', world: 'land', scenes: ['CLASH-A', 'CLASH-B'], kind: 'shard' });
+    expect(resolveSimKitPackRef('land/CLASH-A', { packRoot }).scenes).toEqual(['CLASH-A', 'CLASH-B']);
+    // a shard of that name holding other scenes only is somebody else's: the scene runs alone
+    shard('fleet', 'other', ['LONE']); shard('fleet', 'LONE', ['NOT-LONE']);
+    expect(resolveSimKitPackRef('fleet/LONE', { packRoot })).toEqual({ ref: 'fleet/LONE', world: 'fleet', scenes: ['LONE'], kind: 'scene' });
+    expect(resolveSimKitPackRef('supervisors/rtcu-x', { packRoot }).scenes).toEqual(['GOAL-RTCU-X-PROOF']);
+    // a name that is no scene id stays a shard name; a shard file name never matches another spelling
+    expect(resolveSimKitPackRef('rtcu-x', { packRoot, world: 'supervisors' }).scenes).toEqual(['GOAL-RTCU-X-PROOF']);
+    expect(() => resolveSimKitPackRef('Rtcu-X', { packRoot })).toThrow('simkit: no world, pack shard or scene named Rtcu-X');
+    // one id registered as a scene in two worlds is still ambiguous
+    shard('mail', 'twin', ['TWIN']); shard('op', 'twin', ['TWIN']);
+    expect(() => resolveSimKitPackRef('TWIN', { packRoot })).toThrow('is ambiguous');
+  } finally { fs.rmSync(packRoot, { recursive: true, force: true }); }
 });

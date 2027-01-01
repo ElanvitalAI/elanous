@@ -416,20 +416,34 @@ async function executePcStages(opts: {
       debug.log('ops.office-rollout', 'stage-skipped-receipt', { rolloutId: ledger.rolloutId, runId, pcId: pc.pcId, stage });
       continue;
     }
+    const recoveringInterruptedStage = pc.inProgressStage === stage;
     const stamp = now().toISOString();
     pc.inProgressStage = stage;
     pc.updatedAt = stamp;
     ledger.updatedAt = stamp;
     saveOfficeRolloutState(ledger, stateRoot);
 
-    const probed = runner.probeStage ? await runner.probeStage(pc.pcId, stage) : null;
+    let probed: StageProbeResult;
+    let probeFailed = false;
+    try {
+      probed = runner.probeStage ? await runner.probeStage(pc.pcId, stage) : null;
+    } catch {
+      probed = null;
+      probeFailed = true;
+    }
     if (stage === 'code' && probed === 'already-redeemed') {
       recordStageReceipt(ledger, pc, stage, 'skipped-already-redeemed', runId, now, stateRoot, stagesExecuted, 'code already redeemed');
       continue;
     }
 
     if (isReceiptComplete(pc.receipts[stage])) countSuccessfulRerun();
-    const outcome = await runStageSafe(runner, pc.pcId, stage);
+    const unknownProbe = probed !== 'pending' && probed !== 'completed' && probed !== 'already-redeemed' && probed !== 'half-done';
+    const notAsked = probeFailed || (unknownProbe && (recoveringInterruptedStage || runner.probeStage !== undefined));
+    const outcome: StageOutcome = notAsked
+      ? { ok: false, reason: probeFailed ? 'device probe failed' : 'stage state unknown', halfDone: recoveringInterruptedStage }
+      : probed === 'completed' && recoveringInterruptedStage
+        ? { ok: true }
+        : await runStageSafe(runner, pc.pcId, stage);
     const doneAt = now().toISOString();
 
     if (stage === 'code' && ((outcome.ok && outcome.skippedReason === 'already-redeemed') || (!outcome.ok && outcome.alreadyRedeemed))) {
@@ -448,12 +462,14 @@ async function executePcStages(opts: {
     pc.lastReason = outcome.reason;
     pc.updatedAt = doneAt;
     ledger.updatedAt = doneAt;
-    stagesExecuted.push({ pcId: pc.pcId, stage, outcome: outcome.halfDone ? 'half-done' : 'failed' });
+    stagesExecuted.push({ pcId: pc.pcId, stage, outcome: outcome.halfDone && outcome.reason !== 'Invalid device stage outcome' ? 'half-done' : 'failed' });
     debug.log('ops.office-rollout', 'stage-failed', {
       rolloutId: ledger.rolloutId, runId, pcId: pc.pcId, stage, reason: outcome.reason, halfDone: Boolean(outcome.halfDone),
     });
 
-    if (isRetry && pc.retriesUsed >= policy.retryBudgetPerPc) {
+    // The device could not be asked, so nothing was tried on it: this attempt does not count, and the next one starts afresh.
+    if (isRetry && notAsked) pc.retriesUsed = Math.max(0, pc.retriesUsed - 1);
+    if (isRetry && !notAsked && pc.retriesUsed >= policy.retryBudgetPerPc) {
       pc.status = 'needs-human';
       const hadCard = Boolean(ledger.cards[pc.pcId]);
       const card = buildNeedsHumanCard(ledger.rolloutId, pc, stage, policy.retryBudgetPerPc, outcome.reason, doneAt);
@@ -665,7 +681,16 @@ export async function retryOfficeRollout(input: RetryOfficeRolloutInput): Promis
         continue;
       }
 
-      const resume = await detectResumeStage(pc, policy, runner.probeStage);
+      let resume: Awaited<ReturnType<typeof detectResumeStage>>;
+      try {
+        resume = await detectResumeStage(pc, policy, runner.probeStage);
+      } catch {
+        pc.status = 'failed';
+        pc.lastReason = 'device probe failed';
+        pc.updatedAt = now().toISOString();
+        saveOfficeRolloutState(ledger, input.stateRoot);
+        continue;
+      }
       if (!resume) {
         pc.status = 'succeeded';
         pc.failedStage = null;

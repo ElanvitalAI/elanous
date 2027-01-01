@@ -9,13 +9,26 @@ import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildCliAgentTools, program, setCliAgentDispatchForTesting } from '../index.js';
 import { setAstGrepProbeForTesting } from './search-toolkit.js';
 import { dispatchAgent } from '../skills/tools/agent.js';
 import { debug } from '../debug/log.js';
 import type { AgentDefinition } from './types.js';
 import type { LLMProvider, LLMStreamEvent } from '../llm.js';
 import { buildCodingCoreNativeSpecs } from './coding-core-tools.js';
+
+// Importing the CLI pins its universe; do not leak that process-wide choice into other tests.
+const savedMode = process.env.ELANOUS_LLM_MODE;
+const savedRealRequest = process.env.ELANOUS_REAL_LLM_REQUESTED;
+let cli: typeof import('../index.js');
+try {
+  cli = await import('../index.js');
+} finally {
+  if (savedMode === undefined) delete process.env.ELANOUS_LLM_MODE;
+  else process.env.ELANOUS_LLM_MODE = savedMode;
+  if (savedRealRequest === undefined) delete process.env.ELANOUS_REAL_LLM_REQUESTED;
+  else process.env.ELANOUS_REAL_LLM_REQUESTED = savedRealRequest;
+}
+const { buildCliAgentTools, program, setCliAgentDispatchForTesting } = cli;
 
 const agentDefinition: AgentDefinition = {
   name: 'cwd-probe',
@@ -39,6 +52,11 @@ function fakeProvider(turns: LLMStreamEvent[][]): LLMProvider {
     },
   } as LLMProvider;
 }
+
+test('importing the CLI preserves the caller LLM environment', () => {
+  expect(process.env.ELANOUS_LLM_MODE).toBe(savedMode);
+  expect(process.env.ELANOUS_REAL_LLM_REQUESTED).toBe(savedRealRequest);
+});
 
 describe('coding-core-tools — Phase 2 골든룰(native 이름배열 diff=0)', () => {
   test('buildCodingCoreNativeSpecs 이름배열 = 종전 CLI·continuation native 블록', () => {

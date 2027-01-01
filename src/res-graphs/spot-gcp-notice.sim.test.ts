@@ -27,6 +27,10 @@ test('the launch asks for 120 seconds, for a spot only', () => {
     return readFileSync(args, 'utf8').split('\n');
   };
   expect(launch('spot')).toEqual(expect.arrayContaining(['--provisioning-model=SPOT', '--preemption-notice-duration=120s', '--metadata=elanous-notice-sec=120']));
+  // SPOT-GCP-NO-ACCOUNT: a rented machine carries no account of the project, unless the operating value brings the old way back.
+  expect(launch('spot')).toEqual(expect.arrayContaining(['--no-service-account', '--no-scopes']));
+  p.providers.gcp.spotAccount = 'default';
+  expect(launch('spot')).not.toContain('--no-service-account');
 });
 
 type Server = { value: string; etag: string; left?: string; maintenance: string; how: 'waits' | 'breaks' | 'answers at once'; asked: number; waits: number; change?: () => void };

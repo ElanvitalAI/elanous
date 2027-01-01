@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-A3CE090934F0D2A8FA6A47CE-PROOF": {
+      "expect": "green",
+      "reason": "The real worktree gate rejects a host path and accepts its repair without changing unrelated work.",
+      "greenSince": "2026-12-30 GOAL-SHARED-RED-A3CE090934F0D2A8FA6A47CE-PROOF"
+    }
+  }
+}

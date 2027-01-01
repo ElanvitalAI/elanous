@@ -164,7 +164,7 @@ describe('CEO-SUBSCRIPTION-WEEKLY-PACING — Guardian fuel & pulse verification'
     );
     expect(out.accounts).toEqual([]);
     expect(out.exceptions).toEqual([
-      { kind: 'mix-invalid', target: 'llm/mix.yaml', detail: 'mix policy corrupt' },
+      { kind: 'mix-invalid', target: 'llm/mix.yaml', detail: 'AI mix llm/mix.yaml is missing or broken.' },
     ]);
   });
 });

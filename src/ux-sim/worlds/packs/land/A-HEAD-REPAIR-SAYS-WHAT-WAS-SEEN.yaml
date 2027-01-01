@@ -1,0 +1,4 @@
+schema: 1
+world: land
+scenarios:
+  - { id: A-HEAD-REPAIR-SAYS-WHAT-WAS-SEEN, module: src/ux-sim/sim-world/land/A-HEAD-REPAIR-SAYS-WHAT-WAS-SEEN.ts }

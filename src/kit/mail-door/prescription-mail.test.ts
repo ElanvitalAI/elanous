@@ -5,7 +5,7 @@ import { MsgStore } from '../../msg/msg-store.js';
 import { answerOwnInbox, pendingOwnMail } from '../../loop-agent/own-inbox.js';
 import { judgeButlerTickWith, type JudgeButlerTickIo } from '../../loop-agent/v3/kind-runners.js';
 import { fileMemory } from '../../judge-butler/memory.js';
-import { voiceOnce } from '../../judge-butler/agent.js';
+import { liveOwnInboxPass } from '../../loop-agent/own-inbox-pass.js';
 import type { ButlerPorts } from '../../judge-butler/body.js';
 import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
@@ -22,7 +22,7 @@ test('coordinator request scene executes its registered shard and records replie
   const expected = JSON.parse(readFileSync(join(worldRoot, 'expect/supervisors', `${slug}.json`), 'utf8'));
   expect(pack.scenarios[0]).toEqual({ id: slug, module: `src/ux-sim/sim-world/supervisors/${slug}.ts` });
   expect(pack.fixtures.sender).toBe('OP');
-  expect(pack.fixtures.recipients).toEqual(['GATE-DESK', 'GUARDIAN', 'JUDGE-BUTLER']);
+  expect(pack.fixtures.recipients).toEqual(['GATE-DESK', 'GUARDIAN', 'REVIEW-LOOP']);
   expect(expected.entries[`supervisors/${slug}`].expect).toBe('green');
   const root = join(process.cwd(), '.elanous-test');
   mkdirSync(root, { recursive: true });
@@ -105,23 +105,18 @@ test('judge-butler answers a deadline request before a body that exhausts the ti
     let clock = 0;
     const events: string[] = [];
     const memory = fileMemory(stateRoot);
-    const ports: ButlerPorts = { memory, merged: new Set(), clockMs: () => clock, sign: () => {}, readCell: () => null, freshFacts: () => new Map(), expireHolds: () => { events.push('body'); clock = 30_000; return []; }, post: () => null, answerHand: () => null, escalateHand: () => null };
+    const ports: ButlerPorts = { memory, merged: new Set(), clockMs: () => clock, sign: () => {}, readCell: () => null, freshFacts: () => new Map(), expireHolds: () => { expect(store.listThread(request.id).some(m => m.replyTo === request.id && m.from === 'REVIEW-LOOP')).toBe(true); events.push('body'); clock = 30_000; return []; }, post: () => null, answerHand: () => null, escalateHand: () => null };
     const io: JudgeButlerTickIo = {
       liveContext: () => ({ view: { version: '', now, cells: [], prFacts: new Map(), hands: [], holds: [], blocks: [] }, ports, store, inbox: null, stateRoot, close: () => {} }) as never,
-      smart: async () => null, voiceLlm: () => null, cards: () => undefined as never,
+      smart: async () => null, voiceLlm: () => ({ complete: async () => { events.push('voice'); return { text: JSON.stringify({ reply: '못 함: 바쁨', actions: [] }), model: 'test' }; } }), cards: () => undefined as never,
       early: () => ({ tick_wall_budget_sec: 20, tick_tail_reserve_sec: 0, tick_reply_max: 1, tick_sign_min_sec: 1, brain_timeout_sec: 5 }),
       compiled: () => null, processStartMs: () => 0, nowMs: () => clock, l0: () => 'OP',
       lock: () => ({ held: false, release: () => {} }), phaseBegin: () => null, recovery: () => null,
       beat: () => {}, liveWaitCells: async () => null, journalRollup: async () => null,
-      inboxPass: async () => {
-        events.push('inbox');
-        const llm = { complete: async () => ({ text: JSON.stringify({ reply: '못 함: 바쁨', actions: [] }), model: 'test' }) };
-        await answerOwnInbox({ address: 'REVIEW-LOOP', store, l0: 'OP', now, voice: m => voiceOnce({ view: { version: '', now, cells: [], prFacts: new Map(), hands: [], holds: [], blocks: [] }, ports, llm }, m) });
-        return null;
-      },
+      inboxPass: (id, options) => liveOwnInboxPass(id, { ...options, openStore: () => ({ store, close: () => {} }) }),
     };
     await judgeButlerTickWith(io)({ stateRoot, nowMs: now.getTime() });
-    expect(events).toEqual(['inbox', 'body']);
+    expect(events).toEqual(['voice', 'body']);
     const replies = store.listThread(request.id).filter(m => m.replyTo === request.id && m.from === 'REVIEW-LOOP' && m.to === 'OP');
     expect(replies).toHaveLength(1);
     expect(replies[0]!.body).toContain('못 함');

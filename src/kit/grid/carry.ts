@@ -5,11 +5,13 @@
 // Observe = the book and `seats-lent` rows · judge = the lent row (seat and epoch) · recover = a job that has no body any more is said to be lost.
 import { defaultGraphsDir } from '../../self-implement/graphs-dir.js';
 import { spawnSync } from 'node:child_process';
-import { goalOf, joinMain, type Chunk } from './captain-live.js';
-import { envelopeId, type WorkEnvelope } from './envelope.js';
+import { fileStands, goalOf, pinsOf, joinMain, type Chunk, type GridEnd } from './captain-live.js';
+import { envelopeId, messageHasReceipt, type WorkEnvelope } from './envelope.js';
+import { keptByGuard } from './kept-by-guard.js';
 import { lessonSafe, recallLessons, recordLessons, type LessonProposal } from './lessons.js';
 import { joinSkills, resolveSkillPins, teach } from './skills.js';
 import { opsNumber } from '../ops-values/reader.js';
+import { canaryProbeHeld } from '../../worker/canary-probe-hold.js';
 import { READER_ASKED, READER_BUSY, readersBusy, rememberReaderQuestions, type ReaderQuestion, type ReaderDaily } from './ask-reader.js';
 import type { ReaderEnd } from './reader.js';
 import { redactSecretText } from '../../debug/secret-redaction.js';
@@ -22,7 +24,8 @@ import { checkRound, type Check, type Measured } from './green-recheck.js';
 import type { MeasurementResult, Proposal } from '../undo-records/measure.js';
 
 interface Running { readonly host: string; readonly seat: string; readonly epoch: number; readonly goal: string; misses: number; /** as the captain wrote it, for the captain after it */ readonly job?: GridJob }
-export interface CarryBook { readonly batch: string; readonly captain: string; /** the captain's server and its folder there */ at: string; dir: string; /** end of the chunk, ms */ readonly until: number; readonly want: number; /** the chunk as HQ gave it */ readonly chunk: Chunk;
+export interface CarryBook { readonly batch: string; readonly captain: string; /** chunks of the same job: their captains stand on other servers than this one */ readonly apart?: readonly string[]; /** the server that was taken away on purpose (./job-live.ts) */ cut?: { readonly server: string; readonly finishedBefore: number }; /** the captain's server and its folder there */ at: string; dir: string; /** end of the chunk, ms */ readonly until: number; want: number; /** the part of `want` that stands for places the captain's own server did not have */ short?: number; /** the chunk as HQ gave it */ readonly chunk: Chunk;
+  /** The captain's final report, retained at HQ before its server is released. */ end?: GridEnd;
   checks?: Record<string, Check>; seats: Seat[]; running: Record<string, Running>; /** jobs the captain has an answer for */ done: string[]; /** tries to get a commit home */ keepMisses?: Record<string, number>; over?: string;
   /** The gathered branch and head that HQ has retained, not just the captain's receipt. */ gathered?: { branch: string; head: string }; gatherPending?: boolean;
   /** what the next captain goes on from (./next-captain.ts): the rows of the captain's own book as far as HQ read it, and the commits HQ has of each piece */ rows?: Record<string, unknown>[]; rowsRead?: number; kept?: Record<string, string[]>;
@@ -37,7 +40,7 @@ export interface CarryBook { readonly batch: string; readonly captain: string; /
   readerTries?: Record<string, number>;
   /** Captain elapsed minutes from end.json, keyed by turn so repeated reads do not add again. */ endMinutes?: Record<string, number>;
   turn?: number; /** end of the last lease that was given to the captain */ leaseUntil?: number; begunAt?: number; /** since when its server does not answer */ unheard?: number; /** captains this chunk had */ captains?: number; /** servers whose captain is gone */ past?: readonly string[]; restarted?: string; /** the seat the captain itself works on */ own?: { readonly seat: string; readonly epoch: number } }
-export interface Looked { readonly out: readonly GridJob[]; /** commits the captain wants at HQ before it calls them green */ readonly keep: readonly { readonly envelope: string; readonly head: string }[]; readonly questions?: readonly ReaderQuestion[]; readonly without: readonly string[]; readonly ended: boolean; /** Bounded, untrusted end receipt from the captain. */ readonly end?: unknown; /** it ended because its lease was over, with work left */ readonly cut?: boolean; /** ms since the captain said it lives */ readonly quiet: number; /** its process · absent = it did not say which */ readonly running?: boolean; /** lines of its book after those HQ has */ readonly rows?: readonly string[] }
+export interface Looked { readonly out: readonly GridJob[]; /** commits the captain wants at HQ before it calls them green */ readonly keep: readonly { readonly envelope: string; readonly head: string }[]; readonly questions?: readonly ReaderQuestion[]; readonly without: readonly string[]; readonly ended: boolean; readonly end?: GridEnd; /** it ended because its lease was over, with work left */ readonly cut?: boolean; /** ms since the captain said it lives */ readonly quiet: number; /** its process · absent = it did not say which */ readonly running?: boolean; /** lines of its book after those HQ has */ readonly rows?: readonly string[] }
 /** `keep` = no server can do it, so the captain does it itself */
 export interface NoStart { readonly no: string; readonly keep?: true }
 export interface CarryPorts extends Partial<Pick<NextPorts, 'place' | 'begin' | 'machineEnded'>> {
@@ -59,6 +62,7 @@ export interface CarryPorts extends Partial<Pick<NextPorts, 'place' | 'begin' | 
   readonly keepGathered?: (branch: string, head: string) => ReturnType<CarryPorts['keep']>;
   readonly hostOf: (seat: string, epoch: number) => string | null;
   /** brings the commit a job starts from to the server of the seat, and says HQ's goal for it · `no` = why not */ readonly start: (job: GridJob, from: string, to: string) => ReturnType<typeof goalOf> | NoStart;
+  /** the last commit of a body's own branch on its server, when it goes on from `base` · null = there is none · again = the server did not answer */ readonly tip?: (host: string, branch: string, base: string) => { readonly head: string; readonly message: string } | { readonly again: string } | null;
   /** the commit of a finished body, to the captain under `ref` */ readonly bring: (branch: string, head: string, from: string, to: string, ref: string) => string | null;
   readonly launch: (host: string, batchId: string, goal: ReturnType<typeof goalOf>) => { readonly ok: boolean; readonly notStarted?: boolean; readonly detail: string };
   readonly read: (host: string, batchId: string) => string | null | { readonly died: string } | { readonly unreachable: string };
@@ -92,15 +96,45 @@ for f in ask/*.json; do case "$f" in *.answer.json|*.status.json) continue;; esa
 [ -f captain.json ] && p=$(sed -n 's/.*"pid":\\([0-9][0-9]*\\).*/\\1/p' captain.json) && [ -n "$p" ] && { if kill -0 "$p" 2>/dev/null; then echo 'RUN true'; else echo 'RUN false'; fi; }
 [ -f receipts.jsonl ] && tail -n +${Math.max(0, Math.floor(rowsRead)) + 1} receipts.jsonl | head -c ${MOST.bytes / 2} | sed 's/^/ROW /'; echo
 echo "NOW $(date +%s)000"`;
+/** A truncated or malformed report is not the captain's end. */
+function isGridEnd(value: unknown): value is GridEnd {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const e = value as Record<string, unknown>;
+  const count = (x: unknown) => typeof x === 'number' && Number.isSafeInteger(x) && x >= 0;
+  const object = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
+  const strings = (x: unknown) => Array.isArray(x) && x.every(v => typeof v === 'string');
+  const fields = (x: Record<string, unknown>, keys: readonly string[]) => keys.every(k => typeof x[k] === 'string');
+  const rows = (x: unknown, check: (row: Record<string, unknown>) => boolean) => Array.isArray(x) && x.every(row => object(row) && check(row));
+  const description = (x: Record<string, unknown>) => fields(x, ['envelope', 'do', 'why']);
+  const nullableString = (x: unknown) => x === null || typeof x === 'string';
+  return typeof e.batch === 'string' && e.batch.length > 0 && ['done', 'answered', 'agreed', 'said', 'stuck'].every(k => count(e[k]))
+    && typeof e.minutes === 'number' && Number.isFinite(e.minutes) && e.minutes >= 0
+    && [null, 'lease-lost', 'refused'].includes(e.stopped as string | null)
+    && (e.branch === null && e.head === null || typeof e.branch === 'string' && typeof e.head === 'string' && SHA.test(e.head))
+    && nullableString(e.main)
+    && rows(e.already, description)
+    && rows(e.own, x => fields(x, ['envelope', 'branch', 'from', 'head']) && count(x.pr) && typeof x.seen === 'boolean')
+    && rows(e.agreedBy, x => description(x) && nullableString(x.head) && strings(x.reader) && (x.models === undefined || strings(x.models)) && (x.sameCompany === undefined || typeof x.sameCompany === 'boolean'))
+    && rows(e.read, x => description(x) && nullableString(x.head))
+    && rows(e.left, x => description(x) && (x.files === undefined || strings(x.files)))
+    && (e.elans === undefined || rows(e.elans, x => fields(x, ['role', 'name', 'batch']) && count(x.done) && count(x.agreed) && count(x.stuck) && nullableString(x.head)));
+}
 export function lookedAt(r: { readonly status: number | null; readonly stdout: string }, now?: number): Looked | null {
   const lines = r.stdout.split('\n'); if (r.status !== 0 || r.stdout.length > MOST.bytes * 2) return null;
   const of = <T>(w: string): T[] => lines.filter(l => l.startsWith(`${w} `)).flatMap(l => { try { return [JSON.parse(l.slice(w.length + 1)) as T]; } catch { return []; } });
-  const run = of<boolean>('RUN')[0];
-  let end: unknown; try { const line = lines.find(l => l.startsWith('END ')); if (line) end = JSON.parse(Buffer.from(line.slice(4), 'base64').toString('utf8')); } catch { /* an unreadable receipt is not zero */ }
-  return { end, rows: lines.filter(l => l.startsWith('ROW ')).map(l => l.slice(4)), ...(typeof run === 'boolean' ? { running: run } : {}), out: of<GridJob>('OUT').filter(j => typeof j?.name === 'string' && typeof j.goal?.id === 'string' && typeof j.goal.base === 'string' && Array.isArray(j.pieces)),
+  const run = of<boolean>('RUN')[0], endLines = lines.filter(l => l.startsWith('END '));
+  const parseEnd = (raw: string): unknown => {
+    try { return JSON.parse(raw); } catch { /* may be base64 from lookScript */ }
+    if (!/^[A-Za-z0-9+/=]+$/u.test(raw)) return undefined;
+    try { return JSON.parse(Buffer.from(raw, 'base64').toString('utf8')); } catch { return undefined; }
+  };
+  const rawEnd = endLines.length === 1 ? parseEnd(endLines[0]!.slice(4)) : undefined;
+  if ((endLines.length || lines.includes('ENDED')) && (endLines.length !== 1 || !isGridEnd(rawEnd))) return null; // A report is one valid JSON object.
+  const end = isGridEnd(rawEnd) ? rawEnd : undefined;
+  return { ...(end ? { end } : {}), rows: lines.filter(l => l.startsWith('ROW ')).map(l => l.slice(4)), ...(typeof run === 'boolean' ? { running: run } : {}), out: of<GridJob>('OUT').filter(j => typeof j?.name === 'string' && typeof j.goal?.id === 'string' && typeof j.goal.base === 'string' && Array.isArray(j.pieces)),
     keep: of<Looked['keep'][number]>('KEEP').filter(k => typeof k?.envelope === 'string' && typeof k.head === 'string' && SHA.test(k.head)),
     questions: of<ReaderQuestion>('ASK'),
-    without: of<unknown[]>('WITHOUT').flat().filter((x): x is string => typeof x === 'string' && /^r-[0-9a-f]+$/u.test(x)), ended: lines.includes('ENDED'), ...(lines.includes('CUT') ? { cut: true } : {}), quiet: (now ?? of<number>('NOW')[0] ?? 0) - (of<number>('BEAT')[0] ?? 0) };
+    without: of<unknown[]>('WITHOUT').flat().filter((x): x is string => typeof x === 'string' && /^r-[0-9a-f]+$/u.test(x)), ended: !!end, ...(end?.stopped === 'lease-lost' || lines.includes('CUT') ? { cut: true } : {}), quiet: (now ?? of<number>('NOW')[0] ?? 0) - (of<number>('BEAT')[0] ?? 0) };
 }
 const NAME = /^[\w-]{1,120}$/u;
 /** Why a job is none of this chunk · null = it is one. */
@@ -118,10 +152,10 @@ export function goalOfJob(repo: string, chunk: Chunk, job: GridJob, lessons?: Re
   const joined = from ? joinMain(repo, chunk.base, from.head) : undefined; if (joined === null) return { no: 'main cannot be merged into this pull request', keep: true };
   if (!job.why && (from ? tree(start) !== tree(joined!.start) : start !== chunk.base)) return { no: 'its start is not the start of this piece', keep: true };
   // The body on another server reads the same skills as one beside the captain.
-  const skills = resolveSkillPins(repo, chunk.base, group.flatMap(e => e.skills)); if (!skills.ok) return { no: skills.reason, keep: true };
+  const skills = resolveSkillPins(repo, chunk.base, group.flatMap(e => pinsOf(chunk, group, e))); if (!skills.ok) return { no: skills.reason, keep: true };
   const byKind = new Map<string, NonNullable<WorkEnvelope['lessons']>>();
   for (const e of group) byKind.set(e.kind, (lessons ?? []).filter(l => l.kind === e.kind).map(({ text, evidence }) => ({ text, evidence })));
-  return teach(goalOf(chunk, group, job.why ? { head: start, why: String(job.why).slice(0, 400) } : undefined, joined && { ...joined, start }, byKind), joinSkills(skills.skills));
+  return teach(goalOf(chunk, group, job.why ? { head: start, why: String(job.why).slice(0, 400) } : undefined, joined && { ...joined, start }, byKind, fileStands(repo)), joinSkills(skills.skills));
 }
 
 /** The captain's book as far as it is whole. A line that is still being written is read in the next round. */
@@ -237,6 +271,8 @@ export async function carryOnce(book: CarryBook, p: CarryPorts): Promise<Said> {
     'grid-look': step(async () => {
       seen = p.look(book.at, book.dir, book.rowsRead ?? 0); if (book.own) await p.holdOwn?.();
       const offers: { envelope: string; head: string }[] = [];
+      if (seen?.end && seen.end.batch !== book.batch) seen = null;
+      if (seen?.end && isGridEnd(seen.end)) { book.end = seen.end; p.save(book); }
       const end = seen?.end as { batch?: unknown; minutes?: unknown } | undefined;
       if (seen?.ended && end?.batch === book.batch && typeof end.minutes === 'number' && Number.isFinite(end.minutes) && end.minutes >= 0) {
         (book.endMinutes ??= {})[String(book.turn ?? 1)] = end.minutes; p.save(book);
@@ -267,7 +303,9 @@ export async function carryOnce(book: CarryBook, p: CarryPorts): Promise<Said> {
       Object.assign(handlers, handoverHandlers(captainHandover(book, leaves, { ...p, place, begin }, row => {
         if (row.exit === 'waits' && row.why.includes('no place:')) { book.placeWaiting = true; p.save(book); }
         else if (row.exit === 'moved' || row.exit === 'waits') { delete book.placeWaiting; p.save(book); }
-        said.note = `${row.exit}${row.turn ? `, turn ${row.turn}` : ''}: ${row.why}${row.exit === 'waits' ? '; next look in one minute' : ''}`;
+        // A job begins with a book that names no server, so its first captain was announced as «moved, turn 1: its server does not answer» (12-29). A start that failed takes a turn and no captain.
+        said.note = row.exit === 'moved' && book.captains === 1 ? `the first captain begins on ${book.at}, turn ${row.turn}`
+          : `${row.exit}${row.turn ? `, turn ${row.turn}` : ''}: ${row.why}${row.exit === 'waits' ? '; next look in one minute' : ''}`;
       })));
       return { outcome: 'leaves', result: handoverAsk(book, leaves, p.now()) };
     }),
@@ -321,9 +359,16 @@ async function carryJobs(book: CarryBook, p: CarryPorts, seen: Looked, said: Sai
     if (typeof got !== 'string') { if ('unreachable' in got && ++r.misses < MISSES) continue; answer(name, { name, lost: 'died' in got ? `its body died: ${got.died.slice(0, 200)}` : 'its server does not answer' }); continue; }
     const end = envelopeOf(got, r.goal); if (!end) { answer(name, { name, lost: 'its batch gave no answer for this piece' }); continue; }
     const isCode = r.job?.pieces.every(id => (book.chunk.envelopes.find(e => envelopeId(e) === id)?.gives ?? 'code') === 'code') ?? true;
-    const ship = isCode && SHIPPED.exec(`${end.reply ?? ''}\n${end.summary}`), why = ship && ship[3] ? p.bring(ship[1] ?? ship[2]!, ship[3], r.host, book.at, `${IN_REF}${name}`) : null;
+    let ship = isCode ? SHIPPED.exec(`${end.reply ?? ''}\n${end.summary}`) : null, told = end;
+    // A body that ended «blocked» names no commit, though its work may be done: its branch counts when the last commit there carries the receipt.
+    if (isCode && !ship && r.job && p.tip && !keptByGuard(end)) {
+      const tip = p.tip(r.host, r.goal, r.job.goal.base);
+      if (tip && 'again' in tip) { if (++r.misses < MISSES) continue; }
+      else if (tip && tip.head !== r.job.goal.base && messageHasReceipt(tip.message, r.job.pieces)) { told = { ...end, summary: `${end.summary}\nCODE ${r.goal} ${r.job.goal.base}..${tip.head}` }; ship = SHIPPED.exec(told.summary); }
+    }
+    const why = ship?.[3] ? p.bring(ship[1] ?? ship[2]!, ship[3], r.host, book.at, `${IN_REF}${name}`) : null;
     if (why && ++r.misses < MISSES) continue;
-    answer(name, why ? { name, lost: `its commit did not come: ${why.slice(0, 200)}` } : { name, end });
+    answer(name, why ? { name, lost: `its commit did not come: ${why.slice(0, 200)}` } : { name, end: told });
   }
   for (const job of seen.out) {
     if (seen.ended || dead || book.running[job.name] || book.done.includes(job.name)) continue;
@@ -334,7 +379,10 @@ async function carryJobs(book: CarryBook, p: CarryPorts, seen: Looked, said: Sai
     // The seat is full, or a body of this piece still runs: it waits for the next round.
     if (mine.some(r => r.goal === job.goal.id) || mine.filter(r => r.seat === job.seat).length >= book.seats.find(s => s.seat === job.seat)!.places) continue;
     const host = p.hostOf(job.seat, job.epoch); if (!host) { answer(job.name, { name: job.name, lost: 'its seat is gone' }); continue; }
+    if (canaryProbeHeld(p.root, host, p.now())) { answer(job.name, { name: job.name, lost: 'canary probe hold' }); continue; }
     const goal = p.start(job, book.at, host); if ('no' in goal) { answer(job.name, { name: job.name, lost: `not carried: ${goal.no.slice(0, 200)}`, ...(goal.keep ? { keep: true } : {}) }); continue; }
+    // Preparation may have taken long enough for a canary to claim this server.
+    if (canaryProbeHeld(p.root, host, p.now())) { answer(job.name, { name: job.name, lost: 'canary probe hold' }); continue; }
     book.running[job.name] = { host, seat: job.seat, epoch: job.epoch, goal: job.goal.id, misses: 0, job }; p.save(book);
     const go = p.launch(host, batchIdOf(job.name), goal);
     if (!go.ok && go.notStarted) answer(job.name, { name: job.name, lost: `not started: ${go.detail.slice(0, 200)}` }); else said.started++;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63231-PROOF": {
+      "expect": "green",
+      "reason": "The real Nexus app health scene awaits its list response across server restarts.",
+      "greenSince": "LAND-REPAIR-63231"
+    }
+  }
+}

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
@@ -11,6 +11,8 @@ import {
   publishGraphVersion,
   readGraphPublishLedger,
   rollbackGraphVersion,
+  rollbackOperationsGraphsFromWeave,
+  switchOperationsGraphsToWeave,
 } from './graph-publish.js';
 
 function sampleGraphYaml(id: string, version: string, purpose: string): string {
@@ -137,4 +139,32 @@ describe('GRAPH-PUBLISH-ROLLBACK (src/graph-runner/graph-publish.ts)', () => {
     expect(names).toContain('rollback');
     expect(names).toContain('active');
   });
+});
+
+test('switches the whole operations inventory and restores it from one manifest', () => {
+  const root = mkdtempSync(join(tmpdir(), 'graph-weave-switch-'));
+  try {
+    const alpha = join(root, 'alpha.yaml');
+    const bravo = join(root, 'bravo.yaml');
+    writeFileSync(alpha, sampleGraphYaml('alpha', '1.0.0', 'alpha'));
+    writeFileSync(bravo, sampleGraphYaml('bravo', '1.0.0', 'bravo'));
+    const before = [readFileSync(alpha, 'utf8'), readFileSync(bravo, 'utf8')];
+    const result = switchOperationsGraphsToWeave({
+      files: [alpha, bravo],
+      root,
+      check: files => files.map(file => ({ file, status: 'same' })),
+      convert: file => readFileSync(file, 'utf8'),
+    });
+    expect(result.ok).toBe(true);
+    expect(existsSync(alpha)).toBe(false);
+    expect(existsSync(bravo)).toBe(false);
+    expect(existsSync(join(root, 'alpha.weave.yaml'))).toBe(true);
+    expect(existsSync(join(root, 'bravo.weave.yaml'))).toBe(true);
+    expect(rollbackOperationsGraphsFromWeave({ root }).ok).toBe(true);
+    expect(readFileSync(alpha, 'utf8')).toBe(before[0]);
+    expect(readFileSync(bravo, 'utf8')).toBe(before[1]);
+    expect(existsSync(join(root, 'alpha.weave.yaml'))).toBe(false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-953A6C001ACFE27AA8F7-REST-REMAINING": {
+      "expect": "green",
+      "reason": "A full ledger refuses at each configured wait bound without running the body.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

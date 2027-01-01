@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: APP-SERVICE-CANNOT-START
+    module: src/ux-sim/sim-world/ops/app-service-cannot-start.ts

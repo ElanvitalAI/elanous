@@ -1,11 +1,12 @@
 import { hostname } from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { refusedByHeadquarters } from '../oauth/headquarters-refusal.js';
 import type { UserConfig } from '../user-config/schema.js';
 
 type Reason = 'missing-file' | 'expired' | 'other';
 const HOST = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
-export type NextTuiAuthFailureKind = 'codex-auth-missing' | 'codex-auth-failed' | 'codex-owner-auth-failed' | 'glm-auth-missing' | 'llm-unset';
+export type NextTuiAuthFailureKind = 'codex-auth-missing' | 'codex-auth-failed' | 'codex-owner-auth-failed' | 'glm-auth-missing' | 'llm-unset' | 'codex-headquarters-unconfirmed';
 /** Public, fixed text per kind — never provider error text or credential values. */
 export const NEXT_TUI_AUTH_FAILURE_TEXT: Readonly<Record<NextTuiAuthFailureKind, string>> = {
   'codex-auth-missing': 'Codex 인증이 준비되지 않았습니다. 주인 호스트에서 접근 미러를 갱신하세요.',
@@ -17,6 +18,8 @@ export const NEXT_TUI_AUTH_FAILURE_TEXT: Readonly<Record<NextTuiAuthFailureKind,
   'glm-auth-missing': 'GLM 자격 없음: ZAI Coding Plan 키(~/.cache/zai_api_key 또는 ZAI_API_KEY)를 찾지 못했습니다',
   // DEMO-ONBOARD-EN-COPY — a new machine with no provider must name the next step, not end in a bare failure.
   'llm-unset': 'No LLM is set up yet. Run `elanous onboarding sign-in` to use your ChatGPT, Claude or Google subscription (no API key), or add an API key with `elanous setup keys`, then resend.',
+  // The error says it with its reason (oauth/codex.ts CodexHeadquartersUnconfirmedError) and is shown as it is; this stands in when only the kind was kept.
+  'codex-headquarters-unconfirmed': 'This computer could not confirm that it is headquarters, so it does not use the Codex subscription for now. It asks again within a minute.',
 };
 /** Only these preflights may create a public auth failure. */
 export class NextTuiAuthError extends Error {
@@ -100,11 +103,12 @@ export async function preflightNextTuiAuth(
     if (await deps.load()) return;
     throw new Error('Codex auth absent');
   } catch (error) {
+    if (refusedByHeadquarters(error)) throw error;   // no account is at fault: the person reads that sentence, no account is tried or marked
     const reason = classifyNextAuthFailure(error);
     if (deps.owner) {
       let result: CodexOwnerRecovery;
       try { result = await deps.owner.recover(reason); }
-      catch { result = { ok: false, detail: 'recover:other' }; }
+      catch (failed) { if (refusedByHeadquarters(failed)) throw failed; result = { ok: false, detail: 'recover:other' }; }
       try { deps.owner.observe?.(result, reason); } catch { /* observation cannot block the turn */ }
       if (result.ok) return;
       throw new NextTuiAuthError('codex-owner-auth-failed', result.detail);

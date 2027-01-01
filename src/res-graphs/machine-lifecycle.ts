@@ -6,7 +6,6 @@ import { tryAdvisoryFileLock } from '../storage/advisory-file-lock.js';
 import { redactSecretText } from '../debug/secret-redaction.js';
 import { liveReadinessGate, readinessRemedy } from '../kit/host-readiness/index.js';
 import { opsNumber, policiesDir, withOpsValuesText } from '../kit/ops-values/reader.js';
-import { runGraph } from '../graph-runner/runner.js';
 import type { HostFact } from '../kit/resource-facts/types.js';
 import { disposable } from './spot-retire-guard.js';
 const graph = resolve(import.meta.dir, '../../graphs/guardian/machine-lifecycle.yaml');
@@ -290,6 +289,8 @@ export async function executeMachine(root: string, old: string, reason: string |
   decide: () => 'repair' | 'recover' | 'salvage' | 'cleanup' | 'scale-out' | 'replace' | 'idle' | 'keep', preemptible = false, successor = '') {
   const dir = join(root, 'machine-lifecycle');
   let fresh = successor, fault = '', error = '', decision = '', cause: unknown;
+  // Read-only capacity checks do not need the lifecycle graph runner.
+  const { runGraph } = await import('../graph-runner/runner.js');
   const result = await runGraph(graph, { quiet: true, deps: { root, startedBy: 'machine-lifecycle', inProcessHandlers: { machine: async ({ nodeId: step }) => {
     let outcome = 'ok';
     try {

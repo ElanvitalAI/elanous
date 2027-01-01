@@ -124,7 +124,7 @@ export function LiveCameraControl({ onFrameUploaded }: Props) {
         ■ Stop
       </button>
       <span
-        className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+        className="rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
         data-testid="live-camera-stats"
         aria-live="polite"
       >

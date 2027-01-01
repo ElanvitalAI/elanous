@@ -7,7 +7,7 @@ import { exerciseConvene } from './chat-convene.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'chat-convene-simple-mode',
-  title: 'One project chat answers a lookup and opens the stage for a weekly report',
+  title: 'One project chat answers a lookup, stays a chat while a weekly report is made, and opens the stage on a press',
   async run(ctx) {
     const requirePwa = createRequire(new URL('../../../../apps/pwa/package.json', import.meta.url));
     const { createElement } = requirePwa('react') as { createElement: (component: unknown, props: Record<string, unknown>) => unknown };
@@ -20,17 +20,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const reportRequest = 'Make this week’s R&D report and list what I must decide.';
 
     let page: RenderedPage | undefined;
-    let project: string;
     const lines: string[] = [];
     const originalLog = console.log;
     console.log = (...args: unknown[]) => { lines.push(args.map(String).join(' ')); };
     const stage = '[data-elanous-elan-stage]';
-    const card = '[data-organ-run]';
+    const answer = '[data-elanous-sheet]';
     try {
       await exerciseConvene(ctx.universeRoot, false, {
         mission: reportRequest,
-        async before(projectId, store) {
-          project = projectId;
+        async before(_projectId, store) {
           page = await renderPwa('../../../../apps/pwa/src/components/chat/ElanStage.tsx', 'ElanStage', async (path, _method, _body, signal) => {
             const url = new URL(path, 'http://device');
             const after = Number(url.searchParams.get('after'));
@@ -43,10 +41,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             const ref = url.pathname.match(/^\/v1\/organs\/([^/]+)\/events$/)?.[1];
             if (ref) return store.wait(ref, after, wait, signal ?? undefined);
             throw new Error(`Unexpected request: ${path}`);
-          }, { project, children: lookup }, {
+          }, { children: lookup }, {
             sessionId: 'fixture-session', userAgent: 'Mozilla/5.0 Elanous/0.4.6 Electron/39.0.0',
           });
-          if (page.doc.querySelector(`${stage},${card}`) || lines.some(line => line.startsWith('elanous-stage-link '))
+          if (page.doc.querySelector(stage) || lines.some(line => line.startsWith('elanous-stage-link '))
             || !page.doc.querySelector('[data-elanous-sheet]') || !page.doc.querySelector('a[href="/context/CONTEXT-INDEX.md"]')) {
             throw new Error('The lookup must show its sheet and source with the stage closed');
           }
@@ -56,18 +54,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           if (!page?.update) throw new Error('Expected the same project chat');
           const run = blocks[0];
           if (run?.kind !== 'organ_run') throw new Error('Expected a run receipt');
-          await page.update({ project, children: [...lookup, message('report-question', 'user', reportRequest), message('weekly-report', 'assistant', '', blocks)] });
-          const runCard = page.doc.querySelector(`${card}[data-organ-run="${run.receipt.runId}"]`);
-          if (!page.doc.querySelector(stage) || !runCard || page.doc.querySelectorAll(card).length !== 1
-            || !page.doc.querySelector('[data-elanous-sheet]')) {
-            throw new Error('The weekly report must open the stage and add a card to the lookup conversation');
-          }
-          const link = runCard.querySelector<HTMLAnchorElement>('a');
-          const expected = `elanous-stage-link ${JSON.stringify({ kind: 'live', organ: run.receipt.stageRef })}`;
-          const before = lines.filter(line => line === expected).length;
-          await page.act(() => link?.click());
-          if (lines.filter(line => line === expected).length <= before) throw new Error('Open stage must target the run');
-          ctx.recorder.event('chat.weekly-report', { cards: page.doc.querySelectorAll(card).length, stage: true, openTargetsRun: true });
+          const children = [...lookup, message('report-question', 'user', reportRequest), message('weekly-report', 'assistant', '', blocks)];
+          await page.update({ children });
+          if (page.doc.querySelector(stage) || !page.doc.querySelector(answer)) throw new Error('The weekly report must leave the chat a chat');
+          await page.update({ organ: run.receipt.stageRef, children });
+          for (let i = 0; i < 100 && !page.doc.querySelector(stage); i++) await page.act(() => new Promise(resolve => setTimeout(resolve, 10))); // source: at most a second for one read of the lines
+          if (page.doc.querySelector(stage)?.getAttribute('data-elanous-elan-stage') !== run.receipt.stageRef || !page.doc.querySelector(answer)) throw new Error('«Show» must open the stage of this run, with the conversation in it');
+          await page.update({ children });
+          if (page.doc.querySelector(stage) || !page.doc.querySelector(answer)) throw new Error('«Back to the chat» must close the stage');
+          ctx.recorder.event('chat.weekly-report', { openedByItself: false, openedOnPress: true });
         },
       });
       return { ok: true };

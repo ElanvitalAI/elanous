@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RE-SUCCESS-RATIO-IS-MEASURED-ON-HQ": {
+      "expect": "green",
+      "greenSince": "2026-12-31 RE-SUCCESS-RATIO-IS-MEASURED-ON-HQ",
+      "reason": "The CLI reads the usual seat folder without an override, explains its cohort, and refuses missing or damaged evidence."
+    }
+  }
+}

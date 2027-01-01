@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-BOTH-TIMES-BEFORE-IT-STARTS": {
+      "expect": "green",
+      "greenSince": "SIX-WAYS-BOTH-TIMES-BEFORE-IT-STARTS",
+      "reason": "The dispatch door reports both policy times before launching."
+    }
+  }
+}

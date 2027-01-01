@@ -1,0 +1,5 @@
+schema: 1
+world: pwa
+scenarios:
+  - id: APPS-CARD-GRID
+    module: src/ux-sim/sim-world/pwa/apps-card-grid.ts

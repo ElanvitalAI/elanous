@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/TERMINAL-OUTPUT-BATCH": {
+      "expect": "green",
+      "greenSince": "2026-12-30 CASE-REPAIR-81F85008-19107-1",
+      "reason": "Resize hands queued output to every attached session before changing terminal size."
+    }
+  }
+}

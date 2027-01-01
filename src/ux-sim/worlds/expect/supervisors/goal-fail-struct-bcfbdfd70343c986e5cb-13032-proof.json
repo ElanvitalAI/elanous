@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-BCFBDFD70343C986E5CB-13032-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The shipped security-result gate classifies large complete listings and refuses unmeasurable changes."
+    }
+  }
+}

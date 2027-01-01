@@ -46,9 +46,11 @@ print(json.dumps(p.load_host_admission()[0]))
     if (populated.status !== 0 || populated.stdout.trim() !== '["fixture-a", "fixture-b"]') {
       return { ok: false, reason: 'existing placement order changed', diff: JSON.stringify({ status: populated.status, stdout: populated.stdout, stderr: populated.stderr }) };
     }
-    writeFileSync(cli, '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+    // another program: no good answer of it is kept, so its failure is refused
+    const broken = join(ctx.universeRoot, 'facts-broken');
+    writeFileSync(broken, '#!/bin/sh\nexit 1\n', { mode: 0o700 });
     const failed = spawnSync('python3', ['-B', '-c', python, resolve('seat-state/RES/tools/pregate.py')], {
-      env: { ...process.env, HOME: ctx.universeRoot, RES_FACTS_CLI: cli, RES_ADMITTED_HOSTS: '' }, encoding: 'utf8', timeout: 5000,
+      env: { ...process.env, HOME: ctx.universeRoot, RES_FACTS_CLI: broken, RES_ADMITTED_HOSTS: '' }, encoding: 'utf8', timeout: 5000,
     });
     if (failed.status !== 2 || !failed.stderr.includes('PREGATE_WORLD_FACTS_FAILED') || failed.stderr.includes('No server returned by world facts')) {
       return { ok: false, reason: 'failed read was mistaken for an empty answer', diff: JSON.stringify({ status: failed.status, stderr: failed.stderr }) };

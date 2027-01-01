@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-52720-PROOF": {
+      "expect": "green",
+      "reason": "The doctor paths work and landing admission requires a green receipt for the current head.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

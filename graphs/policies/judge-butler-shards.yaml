@@ -4,8 +4,9 @@ k_max: 8
 lease_minutes: 10
 review_wait_target_min: 10
 judge_wait_target_min: 10
-work_per_body: 10
-body_max: 16
+# Fresh installations start with capacity sized for judge demand; ledger overrides remain authoritative.
+work_per_body: 3
+body_max: 80
 fixed_conversion_max: 4
 stage_max_age_min: 30
 event_watch_ms: 1000

@@ -1,4 +1,5 @@
 // kit/compute-grant — policy (graphs/policies/compute-grant.yaml) · codes · seat tokens. 🔗 내부 문서 `COMPUTE-GRANT`
+import { parseLinePolicy, type LinePolicy } from './run-line.js';
 import { parseFilesPolicy, type GrantFilesPolicy } from './files.js';
 import { loadProviderAdapter, type ProviderAdapterSpec } from './providers.js';
 import { createHash, randomBytes, randomInt } from 'node:crypto';
@@ -22,6 +23,8 @@ export interface ServerlessJobPolicy {
   responseMetadataBytes: number;
   pollMs: number;
   requestMs: number;
+  /** seconds a run may wait inside RunPod for a worker, on top of its own max_seconds */
+  heldSeconds: number;
 }
 
 export interface GrantJobSpec {
@@ -107,8 +110,8 @@ export interface LlmSurfaceSpec {
   modelsShape: 'anthropic' | null;
   modelsMatch: string | null;
   /** CLASS-IMAGE-RELAY — one image path on this surface: every call on it goes out with this model (catalog route), n = 1, base64 ·
-   *  null = the surface has no image path */
-  image?: { path: string; model: string } | null;
+   *  null = the surface has no image path · fromPerSeatMicros = a seat with a smaller share is told the pictures are not open yet */
+  image?: { path: string; model: string; fromPerSeatMicros?: number } | null;
 }
 export interface GrantPolicy {
   spot?: { nonce: number; expected: number; ttl: number; lease: number; heartbeat: number; misses: number;
@@ -126,6 +129,7 @@ export interface GrantPolicy {
     redeemPerPeerPerMin: number;
     /** socket addresses (a local TLS proxy) allowed to name the caller via X-Forwarded-For (relay-peer.ts) · [] = none */
     trustedProxies: string[] };
+  line?: LinePolicy;
   defaults: { runsPerSeatPerHour: number; concurrentPerSeat: number };
   jobs: Record<string, GrantJobSpec>;
   classDefaultProvider: string | null;
@@ -200,12 +204,13 @@ function parseServerlessJob(raw: unknown, maxGlbBytes: number): ServerlessJobPol
     responseMetadataBytes: positiveInt(r.response_metadata_bytes, 'response_metadata_bytes'),
     pollMs: positiveInt(r.poll_ms, 'poll_ms'),
     requestMs: positiveInt(r.request_ms, 'request_ms'),
+    heldSeconds: r.held_seconds === undefined ? 0 : positiveInt(r.held_seconds, 'held_seconds'),
   };
 }
 
 export function parseGrantPolicy(
   raw: unknown,
-  loadVideo: () => { durations?: readonly number[] } | undefined = () => loadHiggsfieldPolicy().video,
+  loadVideo: () => { durations?: readonly number[] } | undefined = () => loadHiggsfieldPolicy().seatVideo,
 ): GrantPolicy {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, any>;
   const relay = (r.relay ?? {}) as Record<string, unknown>;
@@ -286,6 +291,7 @@ export function parseGrantPolicy(
       recordMinIntervalMs: interval(hint.record_min_interval_ms),
       criticalMinConfig: str(hint.critical_min_config),
     },
+    line: r.line === undefined ? undefined : parseLinePolicy(r.line),
     recovery: r.recover === undefined ? undefined : (() => {
       const rec = r.recover && typeof r.recover === 'object' && !Array.isArray(r.recover) ? r.recover as Record<string, unknown> : null;
       if (!rec) throw new Error('compute-grant policy: invalid recover');
@@ -406,7 +412,9 @@ function parseSurfaceImage(raw: unknown): LlmSurfaceSpec['image'] {
   if (!path) return null;
   const route = str(v.model_route);
   const model = route ? catalogRouteModelId(route) : str(v.model); // `model` (an id as is) is kept for fixtures
-  return model && /^[\w./:-]{1,120}$/.test(model) ? { path, model } : null;
+  const from = v.from_per_seat_usd === undefined ? undefined : Number(v.from_per_seat_usd);
+  if (from !== undefined && !(Number.isFinite(from) && from >= 0)) return null; // a typo closes the pictures, it never opens them
+  return model && /^[\w./:-]{1,120}$/.test(model) ? { path, model, ...(from === undefined ? {} : { fromPerSeatMicros: Math.round(from * 1e6) }) } : null;
 }
 
 function parseSurfaces(raw: unknown): Record<string, LlmSurfaceSpec> {
@@ -462,14 +470,17 @@ export function loadGrantPolicy(path = COMPUTE_GRANT_POLICY_PATH): GrantPolicy {
   if (!overlay?.relay || !Object.hasOwn(overlay.relay, 'runpod_serverless')) {
     return parseGrantPolicy(withRelayOverlay(raw, overlay));
   }
-  // Host overlay only: relay.runpod_serverless: { endpoint: <id>, usd_per_hour: <rate>, max_usd_per_hour?: <ceiling> }
+  // Host overlay only: relay.runpod_serverless: { endpoint: <id>, usd_per_hour: <rate>, max_usd_per_hour?: <ceiling>, max_workers?: <n> }
   const { runpod_serverless: host, ...relay } = overlay.relay;
   const policy = parseGrantPolicy(withRelayOverlay(raw, { ...overlay, relay }));
-  const { endpoint, usd_per_hour: rate, max_usd_per_hour: ceiling } = (host ?? {}) as Record<string, unknown>;
+  const { endpoint, usd_per_hour: rate, max_usd_per_hour: ceiling, max_workers: workers } = (host ?? {}) as Record<string, unknown>;
   if (typeof endpoint === 'string' && /^[A-Za-z0-9_-]+$/.test(endpoint.trim()) &&
       typeof rate === 'number' && Number.isFinite(rate) && rate > 0) {
     policy.runpodServerlessHost = { endpoint: endpoint.trim(), usdPerHour: rate };
   }
+  // the endpoint's most workers is set beside it: as many runs start at once, the others wait in our line (run-line.ts)
+  const lane = policy.line?.lanes['runpod-serverless'];
+  if (lane && typeof workers === 'number' && Number.isSafeInteger(workers) && workers > 0) lane.atOnce = workers;
   // The rate ceiling of the Serverless jobs is this relay's operating value (대표 12-13 «운영 값은 원장/오버레이 · 값 바꾸려 PR 금지»):
   // the host that picked the GPU pool sets it next to that pool's rate. The packaged value stays the default; the job's own
   // host_max_usd_per_hour (policy) clamps it, so a typo cannot open an unbounded hold. The hold (max_seconds × ceiling) follows it.

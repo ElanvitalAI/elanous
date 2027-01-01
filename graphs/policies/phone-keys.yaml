@@ -1,0 +1,25 @@
+schema: 1
+# The key of one phone (src/auth/phone-keys.ts).
+# A QR is for the phone that is in the hand now.
+invite_ms: 600000
+# A phone that stays away this long is no longer trusted: thirty days.
+unused_ms: 2592000000
+# How often «used» is written down, and how soon an open connection follows an ended key.
+used_note_ms: 3600000
+look_ms: 3000
+lock_wait_ms: 3000
+name_characters: 40
+# The headquarters asks the Tailnet once a minute which device stands behind an address.
+device_known_ms: 60000
+claim_max_characters: 2048
+# How long the settings page waits for one answer of `elanous phone`.
+wait_ms: 25000
+wait_look_ms: 700
+# How long a phone's kept shell (src/web-terminal/phone-shell.ts) may take to answer before the phone gets a usual shell.
+shell_wait_ms: 6000
+# A yes signed by the finger (src/auth/finger-proof.ts): how long its number works, and how many may wait for one phone.
+finger_ms: 120000
+finger_open_questions: 20
+# How often one question in the chat is put to a phone again after a yes that does not count: with the finger's key, and without.
+finger_tries: 10
+yes_tries: 3

@@ -46,7 +46,7 @@ function snapshot(root: string) {
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'WEAVE-PLAY-CANVAS',
+  id: 'WEAVE-PLAY-CANVAS-OPS',
   title: 'Verify the Weave Play canvas through the real Play API',
   async run(ctx) {
     const root = join(ctx.universeRoot, 'weave-play-canvas');

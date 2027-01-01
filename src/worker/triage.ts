@@ -14,8 +14,9 @@ import { uncheckable, type Ask, type ConditionRead, type DoneLine } from './wrap
 /** In the order they are tried. The names are the ones the run doctor uses for goals outside the graph. */
 export const WAYS = ['done', 'prerequisite', 'criteria', 'partial', 'split', 'again'] as const;
 export type Way = (typeof WAYS)[number];
-/** met = the check passed · named = a proof is named, the check has not passed · open = none, or it shows less than the line. */
-export interface LineRow extends DoneLine { readonly now: 'met' | 'named' | 'open'; readonly proof?: string; readonly why?: string }
+/** met = the check passed and another company's brain read the proof · unseen = the check passed, no other brain said anything about it ·
+ *  named = a proof is named, the check has not passed · open = none, or it shows less than the line. */
+export interface LineRow extends DoneLine { readonly now: 'met' | 'unseen' | 'named' | 'open'; readonly proof?: string; readonly why?: string }
 export interface Choice { readonly way: Way; readonly why: string; /** prerequisite: a cell or #pull-request · done: the scene that is green. */ readonly on?: string; /** split: the pieces · partial: the lines that stay open. */ readonly rest?: readonly DoneLine[]; readonly keep?: readonly DoneLine[]; /** again: what the body is told on top of the refusal. */ readonly tell?: string }
 export interface Facts {
   readonly refusal: Pick<WrapRefusal, 'step' | 'code' | 'act' | 'words'>;
@@ -47,11 +48,12 @@ export function chooseWay(f: Facts): Choice | 'ask' | null {
   if (r.code === 'condition-wrong' && !f.limit) return { way: 'criteria', why: r.words.split('\n')[0]!.slice(0, 200) };
   const big = TOO_BIG.test(f.said);
   if (!f.limit && !(big && !once('again'))) return f.missing ? landedAlready(f.missing.on) : { way: 'again', why: r.code };
-  const held = f.rows.filter(l => l.now !== 'open'), open = f.rows.filter(l => l.now === 'open');
+  // A proof that is only named proves nothing yet: the check has to pass first (createTriage asks it before it comes here).
+  const held = f.rows.filter(l => l.now === 'met' || l.now === 'unseen'), open = f.rows.filter(l => l.now === 'open'), begun = f.rows.some(l => l.now !== 'open');
   // A scene that is red proves no line, so nothing of it is safe to land.
-  if (once('partial') && f.changed && f.keepsTests && held.length && open.length && ['line-open', 'proof-easier', 'condition-wrong'].includes(r.code))
+  if (once('partial') && f.changed && f.keepsTests && held.length && held.length + open.length === f.rows.length && open.length && ['line-open', 'proof-easier', 'condition-wrong'].includes(r.code))
     return { way: 'partial', keep: held, rest: open, why: `${held.map(l => l.id).join(', ')} proven, ${open.map(l => l.id).join(', ')} left` };
-  const pieces = held.length && f.changed ? f.rows : open.length ? open : f.rows;
+  const pieces = begun && f.changed ? f.rows : open.length ? open : f.rows;
   if (pieces.length > 1 && (big || r.code === 'line-open' || /minutes|turns|repairs/u.test(f.limit ?? ''))) return { way: 'split', rest: pieces, why: big ? 'the body says it is more than one body can do' : f.limit ?? 'too big' };
   return r.code === 'line-open' || big ? 'ask' : { way: 'again', why: f.limit ?? r.code };
 }
@@ -116,6 +118,8 @@ export interface TriagePorts {
   source(file: string): string | null;
   said(): string;
   changed(): boolean; keepsTests(): boolean;
+  /** Every scene and test the body named passes on the folder as it is, and is red without the change. */
+  passes(): Promise<boolean>;
   /** Green on the folder as it is · null = it could not be run. */
   green(scene: string): Promise<boolean | null>;
   /** The scenes that may show the goal done already. */
@@ -149,12 +153,12 @@ export function createTriage(p: TriagePorts): {
   readonly end: Choice | null; readonly rest: readonly DoneLine[]; report(): string;
 } {
   const seen = new Map<string, string | null>(), easier = new Map<string, number>(), tried: Way[] = [], was = new Map(p.lines().map(l => [l.id, l.text]));
-  let rows: LineRow[] = [], looks = 0, asked = false, end: Choice | null = null, rest: DoneLine[] = [], unlooked = false;
+  let rows: LineRow[] = [], looks = 0, asked = false, end: Choice | null = null, rest: DoneLine[] = [];
   const key = (id: string, proof: { file: string; assert: string }) => `${id}\0${proof.file}\0${proof.assert}`;
   const table = (passed: boolean): LineRow[] => {
     const { proofs, open } = p.read();
     return p.lines().map(l => { const proof = proofs.get(l.id), less = proof && seen.get(key(l.id, proof)), why = open.get(l.id) ?? (less || ((easier.get(l.id) ?? 0) >= LOOKS ? 'two proofs showed less than the line' : undefined));
-      return { ...l, now: !proof || why ? 'open' : passed ? 'met' : 'named', ...(proof ? { proof: `${proof.file}: ${proof.assert.slice(0, 160)}` } : {}), ...(why ? { why } : {}) }; });
+      return { ...l, now: !proof || why ? 'open' : !passed ? 'named' : seen.has(key(l.id, proof)) ? 'met' : 'unseen', ...(proof ? { proof: `${proof.file}: ${proof.assert.slice(0, 160)}` } : {}), ...(why ? { why } : {}) }; });
   };
   return {
     async rejudge(no) {
@@ -167,22 +171,24 @@ export function createTriage(p: TriagePorts): {
         const reply = await p.ask(askProofs(fresh.map(l => ({ ...l, ...proofs.get(l.id)! })), files)).catch(() => null);
         let said: { id?: unknown; easier?: unknown; why?: unknown }[] = [];
         try { const v: unknown = JSON.parse(/\[[\s\S]*\]/u.exec(reply ?? '')?.[0] ?? '[]'); if (Array.isArray(v)) said = v.filter(x => x && typeof x === 'object'); } catch { /* no answer is not «easier» */ }
-        unlooked = !said.length;
-        for (const l of fresh) { const a = said.find(x => x.id === l.id); if (!a) continue;
+        // A line it did not answer for stays «unseen»: silence is no yes.
+        for (const l of fresh) { const a = said.find(x => x.id === l.id); if (typeof a?.easier !== 'boolean') continue;
           const less = a.easier === true; seen.set(key(l.id, proofs.get(l.id)!), less ? `it shows less: ${String(a.why ?? '').replace(/\s+/gu, ' ').slice(0, 200)}` : null);
           if (less) easier.set(l.id, (easier.get(l.id) ?? 0) + 1); }
       }
       rows = table(no === null);
       // A goal about secrets, money, deletion or customers hears it once. It has no way of its own out of a second refusal, so that one goes to the reviewer in the table.
-      const less = no || told ? [] : rows.filter(r => r.now === 'open');
+      const less = no || told ? [] : rows.filter(r => r.now === 'open'), unseen = rows.filter(r => r.now === 'unseen').length;
       return { no: less.length ? `easier: ${less.length} of ${rows.length} proofs show less than their line. Prove each line itself, in the scene or test, and name the new assertion:\n${less.map(l => `- ${l.id}: ${l.text} (${l.why})`).join('\n')}` : null,
-        why: `${rows.map(l => `${l.id} ${l.now}`).join(', ')}${unlooked ? ', no other brain looked' : ''}` };
+        why: `${rows.map(l => `${l.id} ${l.now}`).join(', ')}${unseen ? `, no other brain looked at ${unseen} of ${rows.length}` : ''}` };
     },
     async triage(refusal, limit) {
       rows = p.changed() ? table(false) : p.lines().map(l => ({ ...l, now: 'open' }));
       const said = p.said(), on = missingWork(`${refusal.words}\n${said}`, p.id, p.missing);
       let greenBefore: string | null = null;
       if (refusal.step === 'work' && !p.changed()) for (const s of new Set([...said.matchAll(/already-on-main:?\s+([\w-]+\/[\w-]+)/gu)].map(m => m[1]!).concat(/already/iu.test(said) ? p.scenes : []))) if (await p.green(s).catch(() => null)) { greenBefore = s; break; }
+      // Part of the work may be kept only when it holds by itself: ask the check of what is named, once, when this is where the walk would end.
+      if ((limit || tried.includes('again') && TOO_BIG.test(said)) && !p.guarded && !tried.includes('partial') && p.keepsTests() && rows.some(r => r.now === 'named') && rows.some(r => r.now === 'open') && await p.passes().catch(() => false)) rows = table(true);
       let c = chooseWay({ refusal, said, rows, limit, tried, guarded: p.guarded, changed: p.changed(), keepsTests: p.keepsTests(), greenBefore, missing: on ? { on, landed: p.landed(on) !== null } : null });
       if (c === 'ask') { c = asked || !p.ask ? { way: 'again', why: limit ?? refusal.code } : await readAnswer(await p.ask(askWay(p.goal, refusal.words, said)).catch(() => null), `${refusal.words}\n${said}`); asked = true;
         if (c.way === 'prerequisite' && p.landed(c.on!) !== null) c = landedAlready(c.on!); }

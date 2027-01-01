@@ -1,16 +1,13 @@
 bodies:
   gate:
-    # 출처: Apple M3 Ultra (32 logical CPUs), macOS, 2026-12-07 KST, POOL-GATE-RSS-MEASURE.
-    # /usr/bin/time -l RSS bytes / peak 1-second ps tree RSS KiB for each command, three runs each.
-    # bun test scripts/ratchets/always-ratchets.test.ts test/rules-contract.test.ts
-    #   2145288192/2124912, 2057748480/2019792, 2158673920/2122928
-    # node node_modules/typescript/bin/tsc -p <changed-file config> (origin/main~20..origin/main, root TS project)
-    #   5838209024/5692448, 5960007680/5788816, 5902925824/5726768
-    # bun test src/kit/fleet-conductor/pregate-room.test.ts
-    #   115163136/144, 113016832/144, 121520128/144
-    # Nearest-rank p90 of the greater RSS reading per run: 5960007680 bytes, rounded up to 256 MiB.
-    rss_mb: 5888
-    # 출처: Same host, date and commands above. /usr/bin/time -l real/user/sys seconds.
+    # 출처: 153 landing checks on the servers, 2026-12-30 05:06 to 07:19 KST, from their receipts: `peakMb` of each step (RSS of its whole
+    # process tree, read while it runs). A check's peak is its largest step; steps run one after another.
+    #   all checks: median 8493, p75 9122, p90 10003, p95 15308, max 19741 MiB
+    #   the rules step (124 times the largest): median 8450, p90 9433, max 10003. A type check of changed files goes over 14 GiB in 8% of the checks.
+    # Nearest-rank p90, rounded up to 256 MiB. (5888 was a type check measured alone on one Mac, 12-07.)
+    rss_mb: 10240
+    # 출처: Apple M3 Ultra (32 logical CPUs), macOS, 2026-12-07 KST, POOL-GATE-RSS-MEASURE, three runs each: the two rules files, tsc of the
+    # changed files (origin/main~20..origin/main), pregate-room.test.ts. /usr/bin/time -l real/user/sys seconds.
     # Rules: 31.67/27.59/23.52, 32.33/23.97/26.66, 27.83/24.44/25.73
     # Typecheck: 64.01/70.24/2.78, 47.44/59.87/1.81, 55.79/67.97/2.65
     # Focused: 0.32/0.21/0.18, 0.25/0.22/0.14, 0.34/0.25/0.21

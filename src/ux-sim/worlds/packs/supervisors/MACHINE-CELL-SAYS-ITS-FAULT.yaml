@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: MACHINE-CELL-SAYS-ITS-FAULT, module: src/ux-sim/sim-world/supervisors/MACHINE-CELL-SAYS-ITS-FAULT.ts }

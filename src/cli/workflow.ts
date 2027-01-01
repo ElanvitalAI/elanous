@@ -39,7 +39,7 @@ interface RunOpts {
  *  copy (rather than imported from src/nexus/api/workflows.ts) to avoid
  *  pulling the HTTP server graph into a CLI invocation that doesn't
  *  need it. */
-export function buildCliWorkflowDeps(): WorkflowDeps {
+export function buildCliWorkflowDeps(streamLLM?: typeof import('../llm.js').streamLLM): WorkflowDeps {
   return {
     callLLM: async ({ prompt, model, provider: providerName, signal, onPartialChunk }) => {
       const llm = require('../llm.js') as typeof import('../llm.js');
@@ -64,7 +64,7 @@ export function buildCliWorkflowDeps(): WorkflowDeps {
       // streaming consumer attaches (rare for `elanous workflow run` but
       // kept for parity with the NEXUS deps wire so a future CLI flag
       // like `--stream` can opt in without touching the runtime).
-      return llm.streamLLM(
+      return (streamLLM ?? llm.streamLLM)(
         [{ role: 'user', content: prompt }],
         onPartialChunk ? (delta: string) => onPartialChunk(delta) : () => {},
         opts,

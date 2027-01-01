@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-REFS-INDEX": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Through the page's client and the real route over real files: an id is found where it is written and everywhere it is pointed at, a shell block is not counted, missing and double are listed, and the answer comes from the files alone."
+    }
+  }
+}

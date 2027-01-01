@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "entries": {
-    "supervisors/REVIEW-RELAY-NO-CROSS-MODEL-SPILL": {
+    "supervisors/REVIEW-RELAY-NO-CROSS-MODEL-SPILL-SUPERVISORS": {
       "expect": "green",
       "reason": "A saturated agy review is deferred without admitting Terra.",
       "greenSince": "2026-12-14"

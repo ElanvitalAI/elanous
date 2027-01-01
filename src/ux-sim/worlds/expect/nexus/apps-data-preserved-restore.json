@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-DATA-PRESERVED-RESTORE": {
+      "expect": "green",
+      "reason": "Restoring a selected app database preserves the pre-restore copy, restores the selected rows, and refuses a failed preserve copy.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

@@ -31,16 +31,16 @@ async function fixture() {
 test('queued inputs are FIFO ahead of ordinary lines and lifecycle audits correlate without plaintext', async () => {
   const f = await fixture();
   try {
-    await f.core.do(f.pane, 'ordinary1', 'test');
-    await f.send('priority1'); await f.send('priority2');
-    await f.core.do(f.pane, 'ordinary2', 'test');
+    await f.core.do(f.pane, 'regular1', 'test');
+    await f.send('urgent1'); await f.send('urgent2');
+    await f.core.do(f.pane, 'regular2', 'test');
     expect(f.writes).toEqual([]); await f.core.drain(); expect(f.writes).toEqual([]);
     f.idle();
     for (let i = 0; i < 4; i++) { await f.core.drain(); f.tick(); }
-    expect(f.writes).toEqual(['priority1\r', 'priority2\r', '⇢ test · ordinary1\r', '⇢ test · ordinary2\r']);
+    expect(f.writes).toEqual(['urgent1\r', 'urgent2\r', '⇢ test · regular1\r', '⇢ test · regular2\r']);
     const ids = [...new Set(f.rows.map((r) => r.requestId))]; expect(ids).toHaveLength(2);
     for (const id of ids) expect(f.rows.filter((r) => r.requestId === id).map((r) => r.result)).toEqual(['executing', 'queued', 'delivering', 'delivered']);
-    expect(JSON.stringify(f.rows)).not.toContain('priority1');
+    expect(JSON.stringify(f.rows)).not.toContain('urgent1');
   } finally { f.cleanup(); }
 });
 

@@ -1,3 +1,4 @@
+import { atOnce } from '../fleet/guardian-spot-workers.js';
 import { strict as assert } from 'node:assert';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { readFileSync } from 'node:fs';
@@ -17,7 +18,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     mkdirSync(ledgerDir, { recursive: true });
     writeFileSync(join(ledgerDir, 'ledger.json'), JSON.stringify({ goals: {}, pregates: {}, batches: {} }));
 
-    const basePolicy = loadSpotPolicy();
+    const basePolicy = atOnce(loadSpotPolicy());
     const policy = {
       ...basePolicy,
       fleet: { ...basePolicy.fleet, minWorkers: 0 },

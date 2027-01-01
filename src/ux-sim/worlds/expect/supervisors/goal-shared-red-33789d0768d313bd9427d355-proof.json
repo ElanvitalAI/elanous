@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-33789D0768D313BD9427D355-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The real release graph pauses for approval and resumes once through publish, docs landing, verification and development bump against fake external devices; the unrelated PR is pinned in the run input."
+    },
+    "supervisors/GOAL-LAND-REPAIR-65618-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The existing approval-resume proof exercises the real release graph with fake external devices and retains the unrelated PR in run input."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-8D1B7730C6146B81C415-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29 FU-MAIN-8D1B7730C6146B81C415",
+      "reason": "FU-EDGE-MACHINE-BUNDLE-RETRY-CAP-REST-C1 passes on main (Windows fallback + retry cap = 3) and fails without the Windows fallback."
+    }
+  }
+}

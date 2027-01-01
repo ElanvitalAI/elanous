@@ -41,7 +41,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       check('C1 empty Korean', text().includes('첫') && !/Create|No rooms|Direct messages|Enable room|Jump to/.test(text()), text());
       await mount('ko-KR', 'room');
       check('E2 user content unchanged', text().includes('Project Alpha') && text().includes('Hello world'), text());
-      check('C1 room Korean', !/Invite agent|Direct messages|People & agents|Add a topic|Reply in thread|Today|Send/.test(text()), text());
+      check('C1 room Korean', !/Invite a bot|Direct messages|People & agents|Add a topic|Reply in thread|Today|Send/.test(text()), text());
       const labels = [...win.document.querySelectorAll('[aria-label], [placeholder], [title]')].map(el => [el.getAttribute('aria-label'), el.getAttribute('placeholder'), el.getAttribute('title')].join(' ')).join(' ');
       check('C1 accessible labels Korean', !/New room|Message actions|More actions|Add reaction|Message #|React |Rooms/.test(labels), labels);
       const threadButton = [...win.document.querySelectorAll('button')].find(b => b.textContent === '스레드에서 답장');
@@ -50,7 +50,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       check('C1 menu opens', await click('더 보기'), text());
       check('C1 menu Korean', text().includes('방에 고정') && !text().includes('Pin to room'), text());
       await mount('en-US', 'room');
-      check('C2 English unchanged', text().includes('Invite agent') && text().includes('Direct messages') && text().includes('Hello world'), text());
+      check('C2 English unchanged', text().includes('Invite a bot') && text().includes('Direct messages') && text().includes('Hello world'), text());
       await mount('ko-KR', 'error');
       check('E1 failed load Korean', !text().includes('Failed to fetch') && !text().includes('Rooms are not available'), text());
       await act(async () => root.unmount());

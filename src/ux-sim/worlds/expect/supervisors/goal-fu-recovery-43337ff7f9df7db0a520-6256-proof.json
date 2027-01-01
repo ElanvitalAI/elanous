@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-43337FF7F9DF7DB0A520-6256-PROOF": {
+      "expect": "green",
+      "reason": "Composite capacity waits retain both busy hosts and request room before notifying the server owner.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

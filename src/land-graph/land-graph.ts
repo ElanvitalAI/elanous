@@ -1,4 +1,6 @@
+import { isLedgerRefusal } from './refusal-events.js';
 import type { MainReceiptFields } from './receipt-rules.js';
+import { isPrListComplete } from './pr-list-completeness.js';
 import { capsuleRefusal } from './capsule-refusal.js';
 import { holdKeyNumber, warnInvalidHoldKey } from './hold-keys.js';
 import { emitSignal } from '../kit/supervision/signals.js';
@@ -51,12 +53,14 @@ import type { EarlyIntegrationTrigger } from '../kit/feature-overlap/claim-ops.j
 import { debug } from '../debug/log.js';
 import { createHash } from 'node:crypto';
 import { indexLandLedger } from './ledger-index.js';
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { security4Hits } from '../judge-butler/done-when.js';
+import { inheritedHold, noteLetGo } from './inherited-hold.js';
 import { opsNumber } from '../kit/ops-values/reader.js';
 import { mainSecurityStatus, measureMainSecurity, readMainSecurityState, windowRoom, writeMainSecurityState, type MainLandReads } from './post-land-main.js';
 import { appendSecurityFu, assessChange, checkHitsFromWhy, comparePostLandCandidates, DEFAULT_SECURITY_FU_POLICY, inSecurityWindow, loadSecurityFuPolicy, readSecurityFuQueue, scorePostLandReview, securityClassesOf, type ChangeAssessment } from './post-land-security-fu.js';
+import { runSettlementPass } from './post-land-security-settlement.js';
 import { reviewSubject } from '../kit/stage-ledger/review.js';
 import { DEFAULT_SECURITY_RECEIPT_LINE, skippedReview, type SecurityReviewState } from './security-review-policy.js';
 import { isParkedRepairWhy, type ReviewAdmission } from './review-hold.js';
@@ -93,9 +97,12 @@ import { classifyIsolationExit, classifyWaiverExit, guardErrorClass, isolationCa
 import { coordinatorOf, fillFix, reconcileIncidents, resolveOwner, type IncidentPolicy, type IncidentTick, type Refusal } from './refusal-incident.js';
 import { checkDeclaredOrder } from './declared-order.js';
 import { acquireLockSync } from '../storage/file-lock.js';
+import { acquireLock, landHome, pidAlive } from './land-lock.js';
+export { acquireLock, landHome, lockHolderAlive, pidAlive } from './land-lock.js';
 import { createDecideStepClock, NO_DECIDE_STEPS, timedDecideDeps, type DecideSteps } from './decide-steps.js';
 import { rehomeCurrent, type ReceiptRehome, type RehomeJob, type RehomeOutcome } from './receipt-rehome.js';
 import { seatOf } from '../kit/writer-seat/index.js';
+import { repairPromise } from './post-land-repair.js';
 import { repairCellPass, type RepairCellDeps, type RepairCellPolicy, type RepairCellTick } from './repair-cell.js';
 import {
   reconcileMergedLandRepairCells,
@@ -151,6 +158,7 @@ export function fleetProposalParent(pr: PrInfo): number | null {
 }
 
 export interface Receipt extends MainReceiptFields {
+  /** The head conflicts with main and this landing commit was measured instead. Read by the judge only. */ landingCommit?: string;
   /** A conflicting GREEN is not a completed measurement for the finisher. */
   disagreeingGreenHost?: string;
   inferredHost?: boolean;
@@ -197,6 +205,8 @@ export interface BaselineDiff { receipt: string; command: string; headPass: numb
 export interface TerraReview {
   verdict: string;
   securityFindings: string[];
+  /** Explicit scorer receipt for the changed lines, not merely a list of files. */
+  diffRead?: { pr: number; head: string; diff: string };
   /** Non-security functional must-fix findings (TC 3-axis separation · auto-waiver forbidden). */
   mustFix?: string[];
 }
@@ -716,6 +726,7 @@ export interface LedgerRow {
     | 'post-land-review' | 'post-land-review-intent' | 'post-land-review-recovered'
     /** TEMP-HQ-SECURITY-ADVISORY: its readback closed — `why` = `security-fu score …` | `clear …` | `overdue …` (card · still read back). */
     | 'post-land-reviewed'
+    | 'post-land-settlement-attempt' | 'post-land-settlement-done'
     | 'post-land-core-fu-failed'
     /** SECURITY-PRE-LAND-GATE-REMOVE: the security FU cell of a landed head (score ≥ threshold) · `why` = the cell id or the failure. */
     | 'post-land-security-fu-cell' | 'post-land-security-fu-cell-failed'
@@ -771,7 +782,6 @@ export interface LedgerRow {
   engineHash?: string;
 }
 
-export const landHome = (stateRoot: string) => join(stateRoot, 'land-graph');
 const ledgerPath = (s: string) => join(landHome(s), 'ledger.jsonl');
 /** LAND-TICK-INFLIGHT-SERIAL-HOLD: rung when a tick parks re-measures past its decide budget — the land trigger watches it. */
 export const parkedBellPath = (s: string) => join(landHome(s), 'parked.bell');
@@ -860,7 +870,7 @@ export function appendLedger(
   }
   // REPAIR-THROUGHPUT ④: a churn refusal (or a semantic smart-merge) on a NEW PR·head wakes the repair lane (landing-repair trigger ·
   // condition on repair-wake.json) instead of waiting for its clock · the same head re-recorded never rewrites it (dedupe).
-  if (!rowToWrite.synthetic && !rowToWrite.persist && ((rowToWrite.event === 'refused' && !!rowToWrite.cls && CHURN_REFUSALS.includes(rowToWrite.cls)) || (rowToWrite.event === 'smart-merge' && rowToWrite.result === 'semantic-conflict'))) {
+  if (!rowToWrite.synthetic && !rowToWrite.persist && ((isLedgerRefusal(rowToWrite) && !!rowToWrite.cls && CHURN_REFUSALS.includes(rowToWrite.cls)) || (rowToWrite.event === 'smart-merge' && rowToWrite.result === 'semantic-conflict'))) {
     try { noteRepairWake(stateRoot, { pr: rowToWrite.pr, head: rowToWrite.head, at: rowToWrite.at }); } catch { /* the ledger row stands · the clock still wakes the lane */ }
   }
 }
@@ -1005,14 +1015,23 @@ const HOLDS_SENSITIVE_FALLBACK: readonly { cls: string; re: RegExp }[] = [
   { cls: 'money', re: /(^|\/)(billing|budget|spend|cost|price|pricing)[^/]*$|^src\/res-graphs\/|^scripts\/res\/|^graphs\/policies\/guardian-spot-workers|^src\/kit\/brain-supply\// },
   { cls: 'customer', re: /^apps\/desktop\/.*(update|installer|setup)|(^|\/)feed\/|class-code|win-install/ },
 ];
+/** Reject a partially malformed table: dropping one row would silently remove a safeguard. */
+export function parseHoldsSensitivePolicy(text: string): readonly { cls: string; re: RegExp }[] {
+  const y = parseYaml(text) as { paths?: unknown } | null;
+  if (!Array.isArray(y?.paths) || !y.paths.length) throw new Error('missing sensitive paths');
+  const rows = y.paths.map((r: { cls?: unknown; re?: unknown } | null) => {
+    if (!r || (r.cls !== 'money' && r.cls !== 'customer') || typeof r.re !== 'string' || !r.re.trim()) throw new Error('invalid sensitive path');
+    return { cls: r.cls, re: new RegExp(r.re, 'i') };
+  });
+  if (!rows.some(r => r.cls === 'money') || !rows.some(r => r.cls === 'customer')) throw new Error('missing sensitive class');
+  return rows;
+}
 let holdsSensitiveCache: readonly { cls: string; re: RegExp }[] | null = null;
 /** money · customer paths for the unreadable-holds rule (graphs/policies/land-holds-unreadable.yaml · built-in fallback). */
 function holdsSensitiveTable(): readonly { cls: string; re: RegExp }[] {
   if (holdsSensitiveCache) return holdsSensitiveCache;
   try {
-    const y = parseYaml(readFileSync(join(policiesDir(), 'land-holds-unreadable.yaml'), 'utf8')) as { paths?: { cls?: unknown; re?: unknown }[] };
-    const rows = (y?.paths ?? []).filter(r => typeof r?.cls === 'string' && typeof r?.re === 'string').map(r => ({ cls: r.cls as string, re: new RegExp(r.re as string, 'i') }));
-    holdsSensitiveCache = rows.length ? rows : HOLDS_SENSITIVE_FALLBACK;
+    holdsSensitiveCache = parseHoldsSensitivePolicy(readFileSync(join(policiesDir(), 'land-holds-unreadable.yaml'), 'utf8'));
   } catch { holdsSensitiveCache = HOLDS_SENSITIVE_FALLBACK; }
   return holdsSensitiveCache;
 }
@@ -1112,6 +1131,7 @@ async function evaluateOneCondition(
 /** End exactly the hold that was judged. Another writer's hold is taken over into this tick instead · true = it is gone by our hand. */
 function endHold(stateRoot: string, holds: Record<string, HoldRecord>, pr: number, judged: HoldRecord): boolean {
   const ended = clearHold(stateRoot, pr, h => JSON.stringify(h) === JSON.stringify(judged));
+  if (ended) noteLetGo(stateRoot, pr, judged.by, undefined, judged.reason);
   const current = readHolds(stateRoot)[String(pr)];
   if (current) holds[String(pr)] = current; else if (ended) delete holds[String(pr)];  // gone or unread by us: this tick keeps the judged one
   return ended;
@@ -1124,6 +1144,10 @@ function endHold(stateRoot: string, holds: Record<string, HoldRecord>, pr: numbe
  * - An unreadable fact keeps the hold and records why.
  * - Crash-safe: recovers any unclosed `hold.release-intent`, writes intent before `clearHold`, then one `hold.released` row.
  */
+/** Does the reason of a hold wait for somebody's eyes or word («DIRECTOR reads it first»)? Then only that ends it, also when a time was given. */
+export const asksForReading = (reason: string): boolean =>
+  /\b(?:re-?)?(?:read|review|look|check|approv|confirm|verif|decid|inspect)(?:s|ed|er|ers|ing|es|al|als|e|y|ies|ied)?\b|읽|검토|확인|승인|리뷰|판단|말하면|보기로|본 뒤/iu.test(reason);
+
 export async function sweepConditionalHolds(
   d: Pick<LandDeps, 'stateRoot' | 'mode' | 'dry' | 'synthetic' | 'prNow' | 'landedPr' | 'closedPr' | 'landedOnMain' | 'receipt' | 'reviewHold' | 'postOnce'>,
   holds: Record<string, HoldRecord>,
@@ -1189,13 +1213,12 @@ export async function sweepConditionalHolds(
     if (landed(prNum)) { release(prNum, hold, `#${prNum} landed`); continue; }
     const missing = hold.conditions === undefined || (Array.isArray(hold.conditions) && hold.conditions.length === 0);
     const timeOnly = Array.isArray(hold.conditions) && hold.conditions.length > 0 && hold.conditions.every(c => c?.kind === 'until');
-    // Only explicitly named routine maintenance on a known, non-sensitive PR may expire by time alone.
-    // Ambiguous reasons and unavailable file lists continue to require an owner-supplied condition.
+    // Time alone cannot clear a sensitive hold, one whose file sensitivity is unknown, or one that waits for somebody to read it.
     const pr = opts.currentPrs.get(prNum);
-    const maintenance = /^(?:(?:temporary|scheduled|routine)\s+)?maintenance$/i.test(hold.reason.trim())
-      && Array.isArray(pr?.files) && holdsSensitiveHits(pr.files).length === 0;
-    if (missing || (timeOnly && !maintenance)) {
-      const detail = missing ? 'release condition missing' : 'time alone cannot release an unclassified hold; a non-time condition is required';
+    const reader = asksForReading(hold.reason), sensitive = /\b(?:security|money)\b|보안|금융|결제/iu.test(hold.reason)
+      || !Array.isArray(pr?.files) || holdsSensitiveHits(pr.files).length > 0;
+    if (missing || (timeOnly && (sensitive || reader))) {
+      const detail = missing ? 'release condition missing' : reader ? 'time alone cannot release a hold that waits for a person or a check to read it' : 'time alone cannot release an unclassified hold; a non-time condition is required';
       unreadableNotes.set(prNum, detail);
       checks.push({ pr: prNum, status: 'kept', why: `${hold.reason} (${detail}; owner ${hold.by})` });
       const holdId = fingerprint(hold);
@@ -1225,29 +1248,6 @@ export async function sweepConditionalHolds(
     release(prNum, hold, results.map(r => r.why).join('; '));
   }
   return { checks, unreadableNotes };
-}
-
-/** kit/trigger-lock (DUPLICATION-MAP §1-2): a lock whose writer pid is gone is a dead tick's lock — take it over now, not after
- *  60 min. A live pid (or EPERM = alive, not ours) keeps it; an unreadable pid falls back to the 60-min age rule. */
-export function lockHolderAlive(raw: string, isAlive: (pid: number) => boolean = pidAlive): boolean | null {
-  const pid = Number(raw.trim());
-  return Number.isInteger(pid) && pid > 0 ? isAlive(pid) : null;
-}
-export const pidAlive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code === 'EPERM'; } };
-
-/** `file` = the lock's name under <stateRoot>/land-graph (the land tick's tick.lock · the PR triage run's pr-triage.lock). */
-export function acquireLock(stateRoot: string, nowMs = Date.now(), isAlive: (pid: number) => boolean = pidAlive, file = 'tick.lock'): (() => void) | null {
-  mkdirSync(landHome(stateRoot), { recursive: true });
-  const p = join(landHome(stateRoot), file);
-  try {
-    if (existsSync(p)) {
-      let holder: boolean | null = null;
-      try { holder = lockHolderAlive(readFileSync(p, 'utf8'), isAlive); } catch { holder = null; }
-      if (holder === false || (holder === null && nowMs - statSync(p).mtimeMs > 60 * 60_000)) rmSync(p, { force: true });
-    }
-    const fd = openSync(p, 'wx'); writeFileSync(fd, String(process.pid)); closeSync(fd);
-    return () => rmSync(p, { force: true });
-  } catch { return null; }
 }
 
 /**
@@ -1294,6 +1294,8 @@ export interface LandDeps {
   listPrs(caller?: 'pr-triage' | 'land-graph' | 'land-graph-check' | 'land-graph-check-current', maxAgeSec?: number): Promise<PrInfo[]>;
   /** `snapshot` = the open-PR snapshot this caller already read (one sweep, many PRs) · absent = read the shared file again. */
   prNow(pr: number, snapshot?: import('../kit/gh-governor/open-pr-snapshot.js').OpenPrSnapshotCopy, freshBody?: boolean): Promise<PrInfo | null>;
+  /** Some check-inventory callers require a whole snapshot before doing any work; the normal land tick continues with known PRs. */
+  stopOnIncompleteList?: boolean;
   /** The shared open-PR snapshot file as it is now. Never refreshes it and never waits for a refresher. */
   openSnapshot?(maxAgeSec?: number): import('../kit/gh-governor/open-pr-snapshot.js').OpenPrSnapshotCopy | null;
   receipt(pr: number, head: string): Receipt | null;
@@ -1530,6 +1532,8 @@ export interface TickResult {
   /** GH-BUDGET-GOVERNOR ④: the open-PR read failed (GitHub cooldown · secondary limit · network) — a skipped tick, not an
    *  exception: `error` still names it (no KPI · no breach line · voice refuses to answer) and the next tick retries. */
   skipped?: 'gh-error';
+  /** The open-PR list of this tick was stale or not whole. The tick went on with the PRs it got and concluded nothing about an absent one. */
+  listIncomplete?: string;
   /** LAND-STEWARD-TICK-RECORD: set when writing fired.json or last-tick.json failed — never disguise record failure as healthy completion. */
   recordError?: string;
   landedReadActor?: string;
@@ -1781,6 +1785,9 @@ export function vetoFor(d: Pick<LandDeps, 'org' | 'judHold'> & Partial<Pick<Land
   const own = holdVerdict(holds[String(pr.number)], d.org).block;
   if (own) return own;
   const unreadable = holdsUnreadable(holds);
+  // A-SUCCESSOR-KEEPS-THE-HOLD: what continues or replaces a held one keeps that hold, also when the held one was closed for it
+  const inherited = d.stateRoot === undefined ? null : inheritedHold(d.stateRoot, pr, holds, h => !!holdVerdict(h, d.org).block, unreadable);
+  if (inherited) return inherited;
   if (unreadable) {
     const hits = holdsSensitiveHits(pr.files ?? []);
     if (hits.length) return `land holds unreadable — a security · money · delete · customer PR waits until they read again (${hits[0]})`;
@@ -1890,6 +1897,9 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
   })() : null;
   const wallClock = d.clock ?? Date.now;
   const startedAt = wallClock(); // LAND-TICK-CEILING phase clock (wall time, or injectable test clock)
+  const budgetMs = typeof d.tickBudgetSec === 'number' && d.tickBudgetSec > 0 ? d.tickBudgetSec * 1000 : null;
+  const budgetClock = wallClock; const budgetStart = startedAt;
+  const overBudget = (): boolean => budgetMs !== null && budgetClock() - budgetStart >= budgetMs;
   const release = d.dry ? () => {} : acquireLock(d.stateRoot);
   const out: TickResult = { mode: d.mode, locked: false, decisions: [], landed: [] };
   if (!release) return { ...out, locked: true };
@@ -1981,6 +1991,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
     // LAND-REHOME-NO-REGATE-GREEN (OP 12-15 03:3x: RED 51 % of the last hour's pregates · most on old decide-parked PRs the supply fed —
     // a real RED against today's main nobody fixes): the receipt supply asks a pregate only for a head that moved within
     // pr-aging.yaml supply.fresh_head_max_days (the same «fresh» the throughput supply counts · unknown age = fresh · no policy = all).
+    // A positively mergeable old head is also eligible for the normal receipt-supply path below.
     // One batched head-time read (kit/pr-aging headCommitTimes) for every PR of the tick on the first supply candidate — never one git per PR.
     let supplyTimes: ReadonlyMap<string, number> | null = null;
     const freshForSupply = (pr: PrInfo): boolean => {
@@ -2061,6 +2072,15 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
         // SECURITY-PRE-LAND-GATE-REMOVE: post-land work is about MERGED PRs — the open snapshot first, then the landed-PR door.
         const landedNow = async (n: number): Promise<PrInfo | null> =>
           (await prSeen(n).catch(() => null)) ?? (d.landedPr ? await d.landedPr(n).catch(() => null) : null);
+        // The same bounded pass also catches up previously scored lands. Never infer a diff receipt from a file list.
+        if (!d.dry && d.repairCell?.settleSecurity) {
+          let remaining = 0;
+          try { remaining = opsNumber('security-review.yaml#post_land_review.settlement_per_tick', d.stateRoot); } catch { /* fail closed */ }
+          await runSettlementPass({ rows, limit: remaining, overBudget, board: () => d.repairCell!.board(),
+            landed: landedNow, review: (pr, head) => readback?.(pr, head) ?? null,
+            weights: scoring.weights, write: d.repairCell.settleSecurity,
+            mark: (pr, head, event) => row({ pr, head, event }), record: d.record });
+        }
         // Close only after the checklist write. A retry reuses the PR's stable cell ID.
         const openCoreCell = (pr: number, head: string, author: string | null, findings: string[]): void => {
           const id = `POST-LAND-CORE-${pr}`;
@@ -2069,15 +2089,16 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
               const board = d.repairCell?.board();
               if (!board || !d.repairCell || !author) throw new Error('current board or PR owner unavailable');
               if (!board.ids.has(id)) {
-                const proof = { kind: 'sim', ref: `land/GOAL-${id}-PROOF`, status: 'new' } as const;
+                const proof = { kind: 'sim', ref: `land/GOAL-${id}-PROOF`, status: 'new' } as const, promise = repairPromise(pr, findings);
                 d.repairCell.add(board.version, {
+                  origin: { by: 'generator', generator: 'post-land-core', purpose: 'work' }, doneCriterion: promise.doneCriterion,
                   id, owner: author, source: `PR #${pr}`, dispatchKind: 'code',
                   title: `Fix post-land core findings from PR #${pr}`,
                   body: `Review #${pr} @${head}\n\n${findings.map(finding => `- ${finding}`).join('\n')}`,
                   contract: {
                     contract: 'goal-contract@1',
                     sim: { device: 'land', status: 'exists' },
-                    core: [{ id: 'C1', claim: `The behaviours reported in the review of #${pr} are corrected`, security4: 'none', proof }],
+                    core: promise.claims.map((claim, i) => ({ id: `C${i + 1}`, claim, security4: 'none' as const, proof })),
                     edges: [{ id: 'E1', case: 'Inputs outside the reported failures retain their current results', expect: 'fixed', proof }],
                     universe: [{ id: 'U1', universe: 'test', event: `Reproduce the reported failures from #${pr} with synthetic inputs`, proof }],
                   },
@@ -2111,6 +2132,8 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
               if (!board.ids.has(id)) {
                 const proof = { kind: 'sim', ref: `land/GOAL-${id}-PROOF`, status: 'new' } as const;
                 d.repairCell.add(board.version, {
+                  origin: { by: 'generator', generator: 'security-fu', purpose: 'work' },
+                  doneCriterion: `The review of #${pr} @${head.slice(0, 12)} finds no ${cls} risk on main any more, or the reason why it is none stands in the record of the cell`,
                   id, owner: scoring.fuOwner, source: `PR #${pr}`, dispatchKind: 'code',
                   title: `Post-land security follow-up for PR #${pr} (score ${score})`,
                   body: `Landed #${pr} @${head} · post-land security ${source} score ${score} ≥ ${scoring.threshold} · class ${cls ?? 'unknown'} · author ${author ?? '?'} · cc OP\n`
@@ -2224,7 +2247,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
 
     steps.mark('resume-post-land');
     let prs: PrInfo[];
-    try { prs = await d.listPrs('land-graph-check'); for (const p of prs) { authors.set(p.number, p.author); prsByNo.set(p.number, p); } } catch (e) {
+    try { prs = await d.listPrs('land-graph-check'); if (d.stopOnIncompleteList && !isPrListComplete(prs)) throw new Error('open PR inventory is stale or incomplete'); for (const p of prs) { authors.set(p.number, p.author); prsByNo.set(p.number, p); } } catch (e) {
       out.error = `No check requested: open pull request list is stale or unavailable: ${e instanceof Error ? e.message : String(e)}`; out.skipped = 'gh-error';
       // GH-BUDGET-GOVERNOR ④ (11-28 21:4x 실측: cooldown 동안 runs «done» but this file stayed at the last full tick → «틱 정지»):
       // a skipped tick still stamps the tick file — the last full tick's numbers stay, `at` · `skipped` · `lastSkipped` say this wake.
@@ -2246,6 +2269,9 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
       }
       return out;
     }
+    // One slow or partial answer of GitHub does not stop the road: the PRs that were read go on. Only «it is not in the list» means nothing then.
+    const listWhole = isPrListComplete(prs);
+    if (!listWhole) out.listIncomplete = `open pull request list is stale or incomplete: this tick went on with the ${prs.length} it got and concludes nothing about an absent one`;
     // LAND-LOCAL-GIT-FRESH (12-01 10:1x–11:2x 실측: 0 lands for 70 min — every ready PR «gh-error · pr re-read failed» because
     // the local-git-latest refs (prNow's only source · fail closed past stale_max_sec) had no scheduled refresher and only a
     // successful land refreshed them): the tick refreshes them itself, once, before deciding (policy cadence · API 0 · fail-open).
@@ -2342,7 +2368,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
       // window reads null) — r1 #46490 C2.
       try { out.finisherKpi = recordFinisherKpi(d.stateRoot, null, now); sweepFinisherKnobs(d.stateRoot, now); } catch (e) { finishStatus.errors.push(`finisher-kpi: ${String(e).slice(0, 160)}`); }
     }
-    const settledFinishes = finBook && finDeps ? settle(finBook, { ...finDeps, headNow: n => currentPrs.get(n)?.head }) : [];
+    const settledFinishes = finBook && finDeps ? settle(finBook, { ...finDeps, headNow: n => currentPrs.get(n)?.head, headUnknown: n => !listWhole && !currentPrs.has(n) }) : [];
     const settledFinisherPrs = new Set(settledFinishes.map(j => j.pr));
     const activeFinisherPrs = new Set(finBook ? Object.values(finBook.jobs).filter(j => j.state === 'running' || j.state === 'resolving').map(j => j.pr) : []);
     for (const pr of finishStatus.inFlight) activeFinisherPrs.add(pr);
@@ -2361,6 +2387,15 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
       if (!v) return null;
       const note = holdSweep.unreadableNotes.get(p.number);
       return note ? `${v} (unreadable: ${note})` : v;
+    };
+    // The cheap no-receipt decision intentionally does not read review findings. Before asking for a check,
+    // read the real admission: a failed review or explicit hold is not receipt supply.
+    const checkSupplyAllowed = (p: PrInfo): boolean => {
+      if (p.state !== 'OPEN' || p.draft || p.base !== 'main' || p.headMove === 'CONFLICTING' || holdWithNote(p)) return false;
+      try {
+        const admission = d.reviewHold?.(p, null);
+        return !admission || admission.admit || (admission.cls === 'review-required' && !admission.openCore);
+      } catch { return false; }
     };
     // LAND-DECIDE-INCREMENTAL: read prior decide cache once, resolve main SHA once, and memoize git diff per prevMainSha.
     const inc = d.incremental ?? null;
@@ -2619,9 +2654,6 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
     // resubmit all retired). It still collects/settles whatever the desk already has, notices merged trains, finishes
     // last miles, sends refusal cards, runs the post-land security review, and ages.
     const submitRetired = d.mode === 'live' && !d.dry && d.deskSubmitRetire === true;
-    const budgetMs = typeof d.tickBudgetSec === 'number' && d.tickBudgetSec > 0 ? d.tickBudgetSec * 1000 : null;
-    const budgetClock = d.clock ?? Date.now; const budgetStart = budgetClock();
-    const overBudget = (): boolean => budgetMs !== null && budgetClock() - budgetStart >= budgetMs;
     let deferredLands = 0;
     // LAND-TICK-INFLIGHT-SERIAL-HOLD: the decide pass's own budget (train-manager agent.yaml `decide_budget_sec`) — past it no PR is
     // re-measured this tick (the next tick takes it) so the tick ends, the 2-min cooldown fires again and decisions keep flowing.
@@ -2710,6 +2742,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
       if (tryNow && down) deskFail(down);
       for (const p of [...outage.pending]) {
         const cur = currentPrs.get(p.pr);
+        if (!cur && !listWhole && !landingResolved(p.pr, p.head)) continue; // absent from a partial list: the reservation stays for the next tick
         if (!cur || cur.head !== p.head || landingResolved(p.pr, p.head)) {
           outage.pending = outage.pending.filter(x => x !== p);
           if (cur && !landingResolved(p.pr, p.head)) row({ pr: p.pr, head: p.head, event: 'refused', cls: 'land-error', why: 'reservation released: the head moved while the gate desk was refusing lands · next tick re-decides' });
@@ -3109,7 +3142,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
           if (prevPark) notSeenTwice.push(pr.number);
           const h12 = `${pr.number}-${pr.head.slice(0, 12)}-`;
           if (rehome && !(finishDesk && smartMergePregate(pr)) && (prevPark || reviewedClear.has(pr.number)) && pr.state === 'OPEN' && !pr.draft && freshForSupply(pr)
-            && pr.base === 'main' && !pr.crossRepo && receiptFp.startsWith('verified-receipts|')
+            && pr.base === 'main' && !pr.crossRepo && checkSupplyAllowed(pr) && receiptFp.startsWith('verified-receipts|')
             && !receiptFp.includes(`g:${h12}`) && !receiptFp.includes(`r:${h12}`)
             && !supplyBlocked(pr) && mayStillAsk(pr)) {
             const rh = await rehomeCurrent(rehome, pr.number, pr.head, rehomeOut.requested,
@@ -3385,7 +3418,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
       }
       const fk = d.finisher ? finishKindFor(dec.cls, { why: dec.why, noBaselineInReceipt: !!receipt && (!receipt.focusedBaseline || !Number.isSafeInteger(receipt.focusedBaseline.onMain)), ...(pr.crossRepo || !pr.headRef ? { crossRepo: true } : {}),
         ...(redSteps && !receipt?.reusedFrom ? { redSteps, autofix: !!d.finisher.autofix } : {}) }) : null;
-      if (fk && (!(fk === 'pregate' || fk === 'pregate-retry') || !supplyBlocked(pr)) && !cands.some(c => c.pr.number === pr.number && c.kind === 'rebuild')) { // a rebuild moves the head first
+      if (fk && (!(fk === 'pregate' || fk === 'pregate-retry') || (checkSupplyAllowed(pr) && !supplyBlocked(pr))) && !cands.some(c => c.pr.number === pr.number && c.kind === 'rebuild')) { // a rebuild moves the head first
         const ph = fk === 'refresh' ? parentHeads() : undefined;
         // Pre-running pregate while a PR still waits on declared `after:` deps or un-cleared security-4 review is speculative and yields to budget caps.
         const depOrder = fk === 'pregate' && declaredAfter(pr.body ?? '').length > 0
@@ -3419,13 +3452,13 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
       }
       // LAND-30-RECEIPT-SUPPLY: a ready head with no same-head receipt (none · or only an older head's) gets its one pregate-light here —
       // nobody else pregates a non-draft PR (pr-triage pregates drafts only), so it waited forever while the pregate lane idled.
-      const supply = (dec.cls === 'no-receipt' || dec.cls === 'stale-head') && freshForSupply(pr) && !supplyBlocked(pr);
+      const supply = (dec.cls === 'no-receipt' || dec.cls === 'stale-head') && checkSupplyAllowed(pr) && !supplyBlocked(pr) && (freshForSupply(pr) || pr.mergeableNow === true);
       // These stale heads have one owner for receipt supply: the prioritized finisher batch.
       const prioritySupply = finishDesk && dec.cls === 'stale-head' && smartMergePregate(pr);
       const rh = rehome && !parkedRepair && !prioritySupply && !supplyBlocked(pr) && (dec.cls === 'focused-unreadable' || dec.cls === 'receipt-security-repair' || supply)
         ? await rehomeCurrent(rehome, pr.number, pr.head, rehomeOut.requested, async () => checkSupplyHead(pr.number),
           dec.cls === 'receipt-security-repair' ? dec.why : undefined,
-          supply ? `receipt supply: ${dec.why}` : undefined) : null;
+          supply ? `receipt supply: ${dec.why}` : undefined, false, false, supply && dec.cls === 'stale-head') : null;
       if (rh) {
         rehomeOut.outcomes.push(rh);
         if (rh.action === 'requested') rehomeOut.requested++;
@@ -3754,11 +3787,12 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
         for (const c of cands) pending.set(finishCandidateKey(c), c);
         book.pending = [...pending.values()].filter(c => {
           const p = cur.get(c.pr.number);
+          if (!p && !listWhole) return true; // absent from a partial list: a one-time reservation (rebuild after retarget) waits for a list that holds the PR
           return p?.state === 'OPEN' && !proposals.has(p.number) && !p.draft && p.head === c.pr.head;
         });
         outcomes = harvested.slice();
         if (finisherDeskReadable && !finishStatus.inFlight.length && !overBudget() && canStart()) {
-          const eligible = book.pending.filter(c => !activeFinisherPrs.has(c.pr.number) && !out.landed.includes(c.pr.number)
+          const eligible = book.pending.filter(c => cur.has(c.pr.number) && !activeFinisherPrs.has(c.pr.number) && !out.landed.includes(c.pr.number)
             && !deskOpenPrs.has(c.pr.number) && !outage.pending.some(p => p.pr === c.pr.number)
             && landingResolved(c.pr.number, c.pr.head) && !vetoFor(d, holds, c.pr)
             && (!(c.kind === 'pregate' || c.kind === 'pregate-retry') || !supplyBlocked(cur.get(c.pr.number) ?? c.pr)));
@@ -3911,7 +3945,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
     // INCIDENT-ONE-OWNER-CLOCK: open / resolve / climb the clock once per tick (live only — shadow and plan never mail).
     if (ip && d.mode === 'live') {
       out.incidents = reconcileIncidents({ stateRoot: d.stateRoot, policy: ip, now, refusals: refusals.filter(r => blocked.has(r.pr)),
-        openPrs: new Map(prs.filter(p => p.state === 'OPEN').map(p => [p.number, contentRedHeads.get(p.number) ?? p.head] as const)), stillBlocked: blocked,
+        openPrs: new Map(prs.filter(p => p.state === 'OPEN').map(p => [p.number, contentRedHeads.get(p.number) ?? p.head] as const)), stillBlocked: blocked, openPrsPartial: !listWhole,
         ...(d.synthetic ? { domain: 'land-refusal-synthetic' } : {}),
         post: (to, body, opts) => { try { d.post(to, body, { ...opts, kind: opts.kind ?? 'event' }); } catch { /* one failed mail must not stop the tick — the case row stands */ } } });
     }
@@ -3945,7 +3979,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
           const openHeads = new Map(prs.filter(p => p.state === 'OPEN').map(p => [p.number, p.head] as const));
           const pruned: typeof factsCache.entries = {};
           for (const [k, v] of Object.entries(factsCache.entries)) {
-            if (openHeads.get(v.pr) === v.head) pruned[k] = v;
+            if (openHeads.get(v.pr) === v.head || (!listWhole && !openHeads.has(v.pr))) pruned[k] = v;
           }
           writeFactsCache(d.stateRoot, { schema: 1, updatedAt: d.now().toISOString(), entries: pruned });
         } catch { /* fail-open */ }
@@ -3975,7 +4009,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
           const mergedEntries: Record<string, DecideCacheEntry> = { ...nextCacheEntries };
           const openSet = new Set(prs.map(p => String(p.number)));
           for (const [k, v] of Object.entries(disk.entries)) {
-            if (!openSet.has(k)) continue;
+            if (listWhole && !openSet.has(k)) continue;
             const ours = mergedEntries[k];
             if (!ours || (v.decidedAt && ours.decidedAt && v.decidedAt > ours.decidedAt)) mergedEntries[k] = v;
           }
@@ -3998,7 +4032,16 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
     if (readError) { out.error = readError; noteRecordErr(readError); }
     if (!d.dry && !d.synthetic) {
       try {
-        writeFileSync(join(landHome(d.stateRoot), 'last-tick.json'), JSON.stringify({ at, mode: d.mode, decisions: out.decisions.length, landed: out.landed, slots: d.slots, phases: out.phases, decideSlow: out.decideSlow,
+        const tickPath = join(landHome(d.stateRoot), 'last-tick.json');
+        // Keep one predecessor, never the nested tick. Skipped and failed ticks re-stamp old counters.
+        let previousDecide;
+        try {
+          const prev = JSON.parse(readFileSync(tickPath, 'utf8'));
+          if (!prev.skipped && !prev.readError && prev.mode === d.mode && prev.budget?.deferredDecides > 0) {
+            previousDecide = { at: prev.at, deferredDecides: prev.budget.deferredDecides };
+          }
+        } catch { /* first tick or unreadable predecessor breaks the streak */ }
+        writeFileSync(tickPath, JSON.stringify({ at, mode: d.mode, previousDecide, decisions: out.decisions.length, ...(out.listIncomplete ? { listIncomplete: out.listIncomplete } : {}), landed: out.landed, slots: d.slots, phases: out.phases, decideSlow: out.decideSlow,
           ...(out.decideSteps ? { decideSteps: out.decideSteps } : {}), orderBasis: out.orderBasis,
           landedReads: out.landedReads, landedReadActor: out.landedReadActor, readError,
           ...(out.incremental ? { incremental: out.incremental } : {}),
@@ -4008,7 +4051,7 @@ export async function tickLand(d0: LandDeps): Promise<TickResult> {
           ...(out.finisherDesk ? { finisherDesk: out.finisherDesk } : {}),
           ...(out.finisherKpi ? { finisherKpi: out.finisherKpi } : {}),
           ...(out.budget ? { budget: out.budget } : {}),
-          ...(out.repairCells ? { repairCells: { ...out.repairCells, outcomes: out.repairCells.outcomes.filter(o => o.action !== 'skip').slice(0, 40) } } : {}),
+          ...(out.repairCells ? { repairCells: { ...out.repairCells, outcomes: out.repairCells.outcomes.filter(o => o.action !== 'skip' && o.action !== 'waits').slice(0, 40) } } : {}),
           ...(out.rehome ? { rehome: { requested: out.rehome.requested, outcomes: out.rehome.outcomes.filter(o => o.action !== 'not-stranded').slice(0, 40), done: out.rehome.done.slice(0, 40) } } : {}),
           ...(hot ? { hotRecords: (() => { try { return hitRate(hotRows ?? readHotRows(d.stateRoot)).line; } catch { return null; } })() } : {}),
           ready: readyPrs.size, readyNotLanded: [...readyPrs].filter(pr => !out.landed.includes(pr)).length, gateRefused: gateRefusedPrs.size,

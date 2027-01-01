@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-B21C1B1AA1": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Heavy-repair routing in light-repair.ts preserves L3 and never permits light placement."
+    }
+  }
+}

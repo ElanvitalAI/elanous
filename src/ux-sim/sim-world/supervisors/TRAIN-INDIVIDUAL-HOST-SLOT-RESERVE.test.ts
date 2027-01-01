@@ -12,10 +12,10 @@ import { LIVE_SLOT_PROBE_CMD, liveSlotProbe, loadLandTrainPolicyFile, runShard, 
 import { parseLandTrainPolicy, type Car } from '../../../land-graph/train/plan.js';
 
 const policy = parseLandTrainPolicy(loadLandTrainPolicyFile());
-// These scenes model two 9 GB checks on a 32 GB gate-only host, independently
+// These scenes model two 9 GB checks on a 48 GB gate-only host, independently
 // of the live fleet's changing per-check memory allowance.
 const slots: NonNullable<ReturnType<typeof loadLandChecksPolicy>['slots']> = {
-  memReserveGb: 16, memReserveGateSpotGb: 8, boxGb: 24,
+  memReserveGb: 32, memReserveGateSpotGb: 24, boxGb: 24,
   ratchetPerHost: 1, ratchetInstallSec: 300,
   memGb: { gates: 4, ratchet: 9, tsc: 9, isolation: 3 },
   waitSec: 120, pollSec: 15, probeCacheSec: 60,
@@ -25,7 +25,7 @@ const kb = (gb: number) => Math.round(gb * 1048576);
 const probeStdout = (totalGb: number, availGb: number, tscN = 0, isoN = 0) =>
   `${kb(totalGb)}\n${kb(availGb)}\n${tscN}\n${isoN}\n`;
 
-function spotHost(index: number, memGb = 32, memAvailGb = 28): HostFact {
+function spotHost(index: number, memGb = 48, memAvailGb = 44): HostFact {
   const readiness = { at: new Date().toISOString(), verdict: 'ready' as const, failed: [], repoLagH: 0,
     passed: ['repo_fresh', 'data_disk', 'base', 'work_tree', 'git_identity', 'impl_role', 'worker_identity', 'pty_spawn', 'relay_status', 'gate_mirror', 'gate_role', 'gate_runtime', 'eln_version', 'root_disk', 'unheld', 'tailnet_name'] };
   return {
@@ -62,13 +62,13 @@ function makeCars(root: string, count: number): Car[] {
 
 test('C1/E1/U1 · 8 ready cars fan out with cached probe; no host exceeds measured slot cap (2 and 2) and all 8 land', async () => {
   using s = setupScene();
-  const hosts = [spotHost(0, 32, 28), spotHost(1, 32, 28)];
+  const hosts = [spotHost(0, 48, 44), spotHost(1, 48, 44)];
   const ranked = hosts.map(h => h.host);
   const probeCalls: Record<string, number> = {};
   let t = 1_000_000;
   const probe = cachedSlotProbe(async (host) => {
     probeCalls[host] = (probeCalls[host] ?? 0) + 1;
-    return { status: 0, stdout: probeStdout(32, 28, 0, 0) };
+    return { status: 0, stdout: probeStdout(48, 44, 0, 0) };
   }, slots.probeCacheSec!, () => t);
   const slotReserve = createTscSlotReserve({
     probe,
@@ -135,11 +135,11 @@ test('C1/E1/U1 · 8 ready cars fan out with cached probe; no host exceeds measur
 
 test('C2/E2 · throwing or aborting a check releases its reserved slot so the next waiting car takes it', async () => {
   using s = setupScene();
-  // One host with cap 1 (via mem_reserve_gb knob = 20 on 32 GB host -> floor((32-20)/9) = 1).
-  const host = spotHost(0, 32, 30);
-  const knobHost: HostFact = { ...host, guardian: { capacity: { memGb: 32, [KNOB.memReserveGb]: 20 } } };
+  // One host with cap 1 (via mem_reserve_gb knob = 36 on 48 GB host -> floor((48-36)/9) = 1).
+  const host = spotHost(0, 48, 46);
+  const knobHost: HostFact = { ...host, guardian: { capacity: { memGb: 48, [KNOB.memReserveGb]: 36 } } };
   const ranked = [knobHost.host];
-  const probe = cachedSlotProbe(async () => ({ status: 0, stdout: probeStdout(32, 30, 0, 0) }), slots.probeCacheSec!);
+  const probe = cachedSlotProbe(async () => ({ status: 0, stdout: probeStdout(48, 46, 0, 0) }), slots.probeCacheSec!);
   const slotReserve = createTscSlotReserve({
     probe,
     slots,
@@ -189,7 +189,7 @@ test('C2/E2 · throwing or aborting a check releases its reserved slot so the ne
 });
 
 test('R3-1a · late dispatch (after the probe started) is added to the probe count', async () => {
-  const host = spotHost(0, 32, 28);
+  const host = spotHost(0, 48, 44);
   let resolveProbe!: (v: { status: number | null; stdout: string }) => void;
   let probeCalls = 0;
   const probe = cachedSlotProbe(() => {
@@ -205,7 +205,7 @@ test('R3-1a · late dispatch (after the probe started) is added to the probe cou
   // Probe #1 starts in-flight; a1 and a2 both share it and dispatch AFTER it started.
   const p1 = slotReserve.acquire(['spot-0'], { timeoutMs: 200 });
   const p2 = slotReserve.acquire(['spot-0'], { timeoutMs: 200 });
-  resolveProbe({ status: 0, stdout: probeStdout(32, 28, 0, 0) });
+  resolveProbe({ status: 0, stdout: probeStdout(48, 44, 0, 0) });
   const [a1, a2] = await Promise.all([p1, p2]);
   expect(a1.ok && a2.ok).toBe(true);
   expect(probeCalls).toBe(1);
@@ -219,14 +219,14 @@ test('R3-1a · late dispatch (after the probe started) is added to the probe cou
 });
 
 test('R3-1b · cache expiry: fresh probe that now includes the job does not double-count it', async () => {
-  const host = spotHost(0, 32, 28);
+  const host = spotHost(0, 48, 44);
   let t = 1_000_000;
   let probeCalls = 0;
   const probe = cachedSlotProbe(async () => {
     probeCalls++;
     // Probe #1: 0 running; probe #2 (after a1): 1 running; probe #3+ (after a1 & a2): 2 running.
     const running = Math.min(2, probeCalls - 1);
-    return { status: 0, stdout: probeStdout(32, 28, running, 0) };
+    return { status: 0, stdout: probeStdout(48, 44, running, 0) };
   }, slots.probeCacheSec!, () => t);
   const slotReserve = createTscSlotReserve({
     probe,
@@ -257,7 +257,7 @@ test('R3-1b · cache expiry: fresh probe that now includes the job does not doub
 
 test('R2-2 · runShard stays unmeasured and does not run unreserved when every probe fails', async () => {
   using s = setupScene();
-  const hosts = [spotHost(0, 32, 28), spotHost(1, 32, 28)];
+  const hosts = [spotHost(0, 48, 44), spotHost(1, 48, 44)];
   const ranked = hosts.map(h => h.host);
   const slotReserve = createTscSlotReserve({
     probe: async () => ({ status: 255, stdout: '' }),
@@ -286,12 +286,12 @@ test('R2-2 · runShard stays unmeasured and does not run unreserved when every p
 });
 
 test('R2-3 · host full of outside work re-probes and waits within deadline instead of failing at once', async () => {
-  const host = spotHost(0, 32, 28);
+  const host = spotHost(0, 48, 44);
   let probeCalls = 0;
   const probe = cachedSlotProbe(async () => {
     probeCalls++;
     // First probe sees outside tscN=2 (full); subsequent probes see outside work finished.
-    return { status: 0, stdout: probeStdout(32, 28, probeCalls === 1 ? 2 : 0, 0) };
+    return { status: 0, stdout: probeStdout(48, 44, probeCalls === 1 ? 2 : 0, 0) };
   }, slots.probeCacheSec!);
   const slotReserve = createTscSlotReserve({
     probe,
@@ -307,11 +307,11 @@ test('R2-3 · host full of outside work re-probes and waits within deadline inst
 
 test('R2-4 · slot acquisition and run share one deadline in runShard', async () => {
   using s = setupScene();
-  const host = spotHost(0, 32, 30);
-  const knobHost: HostFact = { ...host, guardian: { capacity: { memGb: 32, [KNOB.memReserveGb]: 20 } } };
+  const host = spotHost(0, 48, 46);
+  const knobHost: HostFact = { ...host, guardian: { capacity: { memGb: 48, [KNOB.memReserveGb]: 36 } } };
   const ranked = [knobHost.host];
   const slotReserve = createTscSlotReserve({
-    probe: cachedSlotProbe(async () => ({ status: 0, stdout: probeStdout(32, 30, 0, 0) }), slots.probeCacheSec!),
+    probe: cachedSlotProbe(async () => ({ status: 0, stdout: probeStdout(48, 46, 0, 0) }), slots.probeCacheSec!),
     slots,
     hostKind: () => reserveKindOf(knobHost),
     knobs: () => knobHost,
@@ -344,9 +344,9 @@ test('R2-4 · slot acquisition and run share one deadline in runShard', async ()
 });
 
 test('R3-2a · slow probe races the deadline and times out without overrunning', async () => {
-  const host = spotHost(0, 32, 28);
+  const host = spotHost(0, 48, 44);
   const slotReserve = createTscSlotReserve({
-    probe: () => new Promise(resolve => setTimeout(() => resolve({ status: 0, stdout: probeStdout(32, 28, 0, 0) }), 500)),
+    probe: () => new Promise(resolve => setTimeout(() => resolve({ status: 0, stdout: probeStdout(48, 44, 0, 0) }), 500)),
     slots,
     hostKind: () => reserveKindOf(host),
   });
@@ -359,11 +359,11 @@ test('R3-2a · slow probe races the deadline and times out without overrunning',
 });
 
 test('R3-2b · slot that frees too late (after deadline) times out without acquiring', async () => {
-  const host = spotHost(0, 32, 30);
-  const knobHost: HostFact = { ...host, guardian: { capacity: { memGb: 32, [KNOB.memReserveGb]: 20 } } };
+  const host = spotHost(0, 48, 46);
+  const knobHost: HostFact = { ...host, guardian: { capacity: { memGb: 48, [KNOB.memReserveGb]: 36 } } };
   let remoteTsc = 0;
   const slotReserve = createTscSlotReserve({
-    probe: cachedSlotProbe(async () => ({ status: 0, stdout: probeStdout(32, 30, remoteTsc, 0) }), slots.probeCacheSec!),
+    probe: cachedSlotProbe(async () => ({ status: 0, stdout: probeStdout(48, 46, remoteTsc, 0) }), slots.probeCacheSec!),
     slots: { ...slots, pollSec: 0.02 },
     hostKind: () => reserveKindOf(knobHost),
     knobs: () => knobHost,
@@ -387,13 +387,13 @@ test('R3-2b · slot that frees too late (after deadline) times out without acqui
 
 test('R4-1 · reserve → probe (job not visible yet) → the next request must NOT get the slot', async () => {
   // 1-slot host: reserve a1, expire cache, fresh probe still reports tscN=0 (remote tsc not started yet).
-  const baseHost = spotHost(0, 32, 30);
-  const oneSlotHost: HostFact = { ...baseHost, guardian: { capacity: { memGb: 32, [KNOB.memReserveGb]: 20 } } };
+  const baseHost = spotHost(0, 48, 46);
+  const oneSlotHost: HostFact = { ...baseHost, guardian: { capacity: { memGb: 48, [KNOB.memReserveGb]: 36 } } };
   let t = 1_000_000;
   let probeCalls = 0;
   const probe1 = cachedSlotProbe(async () => {
     probeCalls++;
-    return { status: 0, stdout: probeStdout(32, 30, 0, 0) };
+    return { status: 0, stdout: probeStdout(48, 46, 0, 0) };
   }, slots.probeCacheSec!, () => t);
   const reserve1 = createTscSlotReserve({
     probe: probe1,
@@ -413,12 +413,12 @@ test('R4-1 · reserve → probe (job not visible yet) → the next request must 
 
   // 2-slot host with 1 outside job (tscN=1) and 1 unstarted reservation (b1):
   // fresh probe still sees tscN=1 (outside job only, b1 not visible yet) -> b2 must NOT get the slot.
-  const twoSlotHost = spotHost(0, 32, 28);
+  const twoSlotHost = spotHost(0, 48, 44);
   let countedIds: string[] = [];
   let remoteTsc = 1;
   const probe2 = cachedSlotProbe(async () => ({
     status: 0,
-    stdout: probeStdout(32, 28, remoteTsc, 0),
+    stdout: probeStdout(48, 44, remoteTsc, 0),
     countedIds,
   }), slots.probeCacheSec!, () => t);
   const reserve2 = createTscSlotReserve({
@@ -446,7 +446,7 @@ test('R4-1 · reserve → probe (job not visible yet) → the next request must 
 
 test('R4-2 · 10 s finishing grace stays inside one deadline', async () => {
   using s = setupScene();
-  const host = spotHost(0, 32, 30);
+  const host = spotHost(0, 48, 46);
   const ranked = [host.host];
 
   // 1) With > 10 s remaining, runShard gives sh (remaining - 10_000) ms and killGraceMs = 10_000 ms.
@@ -484,7 +484,7 @@ test('R4-2 · 10 s finishing grace stays inside one deadline', async () => {
 
 test('R5-1 · REAL train/live path (runShard + liveSlotProbe): late dispatch, probe refresh, confirmStarted, and countedIds prevent losing a slot', async () => {
   using s = setupScene();
-  const host = spotHost(0, 32, 28); // cap = 2
+  const host = spotHost(0, 48, 44); // cap = 2
   const ranked = [host.host];
 
   // Part A: runShard wires confirmStarted via onStarted on a late dispatch + probe refresh (even without countedIds).
@@ -498,7 +498,7 @@ test('R5-1 · REAL train/live path (runShard + liveSlotProbe): late dispatch, pr
     if (probeCountA === 1) {
       return new Promise<{ status: number | null; stdout: string }>((r) => { resolveProbe1 = r; });
     }
-    return { status: 0, stdout: probeStdout(32, 28, outsideTsc + job1Tsc, 0) };
+    return { status: 0, stdout: probeStdout(48, 44, outsideTsc + job1Tsc, 0) };
   }, () => t);
   const reserveA = createTscSlotReserve({
     probe: probeA,
@@ -543,7 +543,7 @@ test('R5-1 · REAL train/live path (runShard + liveSlotProbe): late dispatch, pr
   await new Promise(r => setTimeout(r, 10));
   expect(probeCountA).toBe(1);
   expect(job1Dispatched).toBe(false);
-  resolveProbe1({ status: 0, stdout: probeStdout(32, 28, outsideTsc, 0) });
+  resolveProbe1({ status: 0, stdout: probeStdout(48, 44, outsideTsc, 0) });
   await new Promise(r => setTimeout(r, 10));
   expect(job1Dispatched).toBe(true);
   expect(reserveA.inFlight('spot-0')).toBe(1);
@@ -602,7 +602,7 @@ test('R5-1 · REAL train/live path (runShard + liveSlotProbe): late dispatch, pr
     const ids = [...activeRemoteIds];
     return {
       status: 0,
-      stdout: `${probeStdout(32, 28, ids.length, 0)}---SLOTS---\n${ids.join('\n')}\n`,
+      stdout: `${probeStdout(48, 44, ids.length, 0)}---SLOTS---\n${ids.join('\n')}\n`,
     };
   }, () => t);
   const firstProbe = await probeB('spot-0');
@@ -671,8 +671,8 @@ test('R5-1 · REAL train/live path (runShard + liveSlotProbe): late dispatch, pr
 
 test('R5-2 · count reads 0 → marker appears → next request must not get the slot (markers read first, count second)', async () => {
   using s = setupScene();
-  const host = spotHost(0, 20, 18); // cap = 1 with reserve=10, tsc=10
-  const cap1Slots = { ...slots, pollSec: 0.02, memReserveGateSpotGb: 8, memGb: { ...slots.memGb, tsc: 10 } };
+  const host = spotHost(0, 36, 34); // cap = 1 with reserve=24, tsc=10
+  const cap1Slots = { ...slots, pollSec: 0.02, memReserveGateSpotGb: 24, memGb: { ...slots.memGb, tsc: 10 } };
   const ranked = [host.host];
 
   const remoteHome = join(s.root, 'remote-home');
@@ -716,7 +716,7 @@ test('R5-2 · count reads 0 → marker appears → next request must not get the
     const idx = res.out.indexOf(marker);
     const body = idx >= 0 ? res.out.slice(idx + marker.length).trim().split(/\r?\n/) : [];
     const normalized = idx >= 0 && body.length === 4
-      ? `${res.out.slice(0, idx + marker.length)}\n${kb(20)}\n${kb(18)}\n${body[2]}\n${body[3]}\n`
+      ? `${res.out.slice(0, idx + marker.length)}\n${kb(36)}\n${kb(34)}\n${body[2]}\n${body[3]}\n`
       : res.out;
     return { status: res.rc, stdout: normalized };
   }, () => t);
@@ -828,7 +828,7 @@ test('R5-2 · count reads 0 → marker appears → next request must not get the
 // The login shell of a Mac host is zsh, of a Linux host bash; both run the real probe text.
 for (const shell of ['sh', '/bin/bash', '/bin/zsh'].filter(x => x === 'sh' || existsSync(x))) test(`R7-1 · ${shell}: one outside tsc + my marker without a compiler = two jobs, so cap 2 gives no third slot`, async () => {
   using s = setupScene();
-  const host = spotHost(0, 32, 28); // cap = 2
+  const host = spotHost(0, 48, 44); // cap = 2
   const home = join(s.root, 'home'), bin = join(s.root, 'bin'), table = join(s.root, 'procs');
   const slotsDir = join(home, '.cache', 'op-enqueue-tsc', 'slots');
   mkdirSync(slotsDir, { recursive: true }); mkdirSync(bin, { recursive: true });
@@ -846,7 +846,7 @@ for (const shell of ['sh', '/bin/bash', '/bin/zsh'].filter(x => x === 'sh' || ex
       const [ids, body] = res.out.split('---PROBE---\n');
       const counts = body!.trim().split('\n').slice(2);
       seen.push(`${ids!.trim() ? 'counted' : '-'}/${counts[0]}`);
-      return { status: res.rc, stdout: `${ids}---PROBE---\n${kb(32)}\n${kb(28)}\n${counts.join('\n')}\n` };
+      return { status: res.rc, stdout: `${ids}---PROBE---\n${kb(48)}\n${kb(44)}\n${counts.join('\n')}\n` };
     }, () => t),
     slots: { ...slots, pollSec: 0.02 },
     hostKind: () => reserveKindOf(host),
@@ -887,7 +887,7 @@ test('R7-2 · the reserved host fills up before the check starts: its slot is gi
   using s = setupScene();
   const hosts = [spotHost(0), spotHost(1)], ranked = hosts.map(h => h.host);
   const reserve = createTscSlotReserve({
-    probe: async () => ({ status: 0, stdout: probeStdout(32, 28, 0, 0) }), slots: { ...slots, pollSec: 0.02 }, hostKind: h => reserveKindOf(hosts.find(x => x.host === h)),
+    probe: async () => ({ status: 0, stdout: probeStdout(48, 44, 0, 0) }), slots: { ...slots, pollSec: 0.02 }, hostKind: h => reserveKindOf(hosts.find(x => x.host === h)),
   });
   const full = { rc: 2, out: 'TSC_PREFLIGHT result=unmeasured main=m head=h host= secs=1 reason=no-free-slot' };
   const run = async (fullHosts: number) => {
@@ -921,7 +921,7 @@ test('R7-3 · the first host never frees: the check gives up its wait there earl
   using s = setupScene();
   const hosts = [spotHost(0), spotHost(1)], ranked = hosts.map(h => h.host);
   const reserve = createTscSlotReserve({
-    probe: async () => ({ status: 0, stdout: probeStdout(32, 28, 0, 0) }), slots, hostKind: h => reserveKindOf(hosts.find(x => x.host === h)),
+    probe: async () => ({ status: 0, stdout: probeStdout(48, 44, 0, 0) }), slots, hostKind: h => reserveKindOf(hosts.find(x => x.host === h)),
   });
   const calls: { host: string; waitedSec: number; rc: number }[] = [];
   const result = await runShard(s.paths, policy, 'tsc', { host: '', spot: true }, 'commit', 'main',
@@ -934,7 +934,7 @@ test('R7-3 · the first host never frees: the check gives up its wait there earl
         let t = 0;
         const io: RemoteIo = {
           createBundle: () => '/bundle', removeLocal: () => {}, copy: () => true, now: () => t, sleep: ms => { t += ms; },
-          probe: () => ({ status: 0, stdout: probeStdout(32, 28, full ? 9 : 0, 0) }), hostKind: () => reserveKindOf(hosts[0]),
+          probe: () => ({ status: 0, stdout: probeStdout(48, 44, full ? 9 : 0, 0) }), hostKind: () => reserveKindOf(hosts[0]),
           ssh: () => ({ status: 0, stdout: 'TSC_PREFLIGHT result=passed fast=complete errors=0', stderr: '' }),
         };
         const r = runRemoteCheck('tsc', { pr: '1', head: 'a'.repeat(40), main: 'b'.repeat(40), tree: '/repo', hosts: [host], fast: true }, io, withSlotWait(scenePolicy, opts.env!));
@@ -957,7 +957,7 @@ test('E2 · a rejected slot probe falls through to the next host and is not cach
       spot0Calls++;
       if (!spot0Ok) throw new Error('ssh transport error');
     }
-    return { status: 0, stdout: probeStdout(32, 28, 0, 0) };
+    return { status: 0, stdout: probeStdout(48, 44, 0, 0) };
   }, slots.probeCacheSec!);
   const reserve = createTscSlotReserve({ probe, slots, hostKind: () => 'gate-spot' });
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ALL-SCREENS-SAY-ONE-THING": {
+      "expect": "green",
+      "reason": "The door sends a deciding device sentence and preserves ordinary guest wishes.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

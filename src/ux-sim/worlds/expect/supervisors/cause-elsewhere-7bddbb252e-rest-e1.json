@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-7BDDBB252E-REST-E1": {
+      "expect": "green",
+      "greenSince": "0.4.34",
+      "reason": "Partial evidence for the existing screen ledger and Aside continuation policy consumers; other consumers and the unidentified predecessor are not covered.",
+      "productFiles": [
+        "graphs/policies/computer-use.yaml",
+        "src/rtcu/screen-ledger-policy.ts",
+        "src/nexus/worker-registry/aside-app-continuation.ts"
+      ]
+    }
+  }
+}

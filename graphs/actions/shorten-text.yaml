@@ -1,0 +1,5 @@
+version: action@1
+id: shorten-text
+title: { ko: 짧게 줄이기, en: Shorten }
+kind: ask
+run: { transform: { ko: 'Shorten the text, preserving its meaning and language. Return only the shortened text.', en: 'Shorten the text, preserving its meaning and language. Return only the shortened text.' } }

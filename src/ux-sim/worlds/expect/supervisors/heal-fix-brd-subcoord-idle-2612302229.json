@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-BRD-SUBCOORD-IDLE-2612302229": {
+      "expect": "green",
+      "greenSince": "HEAL-FIX-BRD-SUBCOORD-IDLE-2612302229 partial per-cell read isolation",
+      "reason": "Two idle ticks and a locked predecessor read do not prevent a different refill cell from progressing; the failure remains visible and a later pull retries."
+    }
+  }
+}

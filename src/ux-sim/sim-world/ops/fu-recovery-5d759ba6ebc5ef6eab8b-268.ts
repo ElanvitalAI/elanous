@@ -41,7 +41,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       stdout: [
         'os=Linux', `epoch=${epochSec}`, 'tailnet=ok', 'bun=1.3.4', 'node=v25.8.2', 'git=git version 2.43.0',
         'mirror_clean=ok', 'source_managed=ok', 'source_whole=ok', 'history_whole=ok', 'repo=/r', `head_epoch=${epochSec}`,
-        'modules=/r', 'native=ok', 'pty_spawn=ok', 'disk_free_kb=209715200', 'mem_total_kb=33554432',
+        'modules=/r', 'native=ok', 'pty_spawn=ok', 'disk_free_kb=209715200', 'root_free_kb=314572800', 'mem_total_kb=33554432',
         'work_tree=true', 'origin_url=https://example.invalid/repo.git', 'git_name=Worker', 'git_email=worker@example.invalid',
         'gate_runtime=ok', `brain_mirror=${host === 'fixed-worker' && fixedRenewed ? 'ready' : 'invalid'}`, 'brain_auth=ok',
       ].join('\n') + '\n',

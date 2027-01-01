@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CELL-PR-LINK-READ-BY-ASSIGN-REST-SHARED-LOOKUP": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The assignment, work-next and work-who paths read shared PR and fleet landing evidence."
+    }
+  }
+}

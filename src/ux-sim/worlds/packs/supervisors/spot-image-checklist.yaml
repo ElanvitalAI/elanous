@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SPOT-IMAGE-CHECKLIST
+    module: src/ux-sim/sim-world/supervisors/spot-image-checklist.ts

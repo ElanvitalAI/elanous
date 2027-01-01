@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56078-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-56078",
+      "reason": "Withdrawal, post-withdrawal re-recording, second withdrawal, and retained-receipt handling pass; landing admission is not exercised by this scene."
+    }
+  }
+}

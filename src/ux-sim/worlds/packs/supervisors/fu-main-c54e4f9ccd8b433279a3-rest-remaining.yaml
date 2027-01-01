@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: FU-MAIN-C54E4F9CCD8B433279A3-REST-REMAINING
+    module: src/ux-sim/sim-world/supervisors/fu-main-c54e4f9ccd8b433279a3-rest-remaining.ts
+  - id: GOAL-LAND-REPAIR-63774-PROOF
+    module: src/ux-sim/sim-world/supervisors/fu-main-c54e4f9ccd8b433279a3-rest-remaining.ts

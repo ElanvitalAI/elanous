@@ -76,9 +76,17 @@ describe('TUI-RESUME-PICKER incident — next TUI sent «/resume» to the model'
 
   test('a saved chat still on the store placeholder title shows «New chat», like the header — never «(new session)»', () => {
     const untitled = createSession({ source: 'tui' }).id;
-    appendMessage(untitled, { role: 'assistant', content: 'an answer without a user line first', ts: new Date().toISOString() });
+    appendMessage(untitled, { role: 'assistant', content: '   ', ts: new Date().toISOString() });
     const line = resumeListLines(resumeCandidates(null), null).find((l) => l.includes(untitled.slice(0, 8)));
     expect(line).toMatch(/ New chat$/);
+    expect(line).not.toContain('(new session)');
+  });
+
+  test('a chat with only a meaningful assistant message uses it as its recovered title', () => {
+    const id = createSession({ source: 'tui' }).id;
+    appendMessage(id, { role: 'assistant', content: 'An answer without a user line first', ts: new Date().toISOString() });
+    const line = resumeListLines(resumeCandidates(null), null).find((l) => l.includes(id.slice(0, 8)));
+    expect(line).toMatch(/ An answer without a user line first$/);
     expect(line).not.toContain('(new session)');
   });
 

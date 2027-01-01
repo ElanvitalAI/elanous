@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-QUESTION-UNREADABLE-APPROVALS": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Partial: an unavailable approval list does not erase a waiting question; deadline conditions remain unimplemented."
+    }
+  }
+}

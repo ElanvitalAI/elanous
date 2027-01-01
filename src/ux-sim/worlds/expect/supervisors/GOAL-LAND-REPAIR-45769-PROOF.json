@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-45769-PROOF": {
+      "expect": "green",
+      "reason": "PR #45769 keeps AUTOPSY-PR-DUPLICATE and autopsy duplicate-disposition classification green on origin/main and admits only a non-conflicting same-head green receipt.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

@@ -14,5 +14,6 @@ test('allocation and review share the account operating values', () => {
   expect(effectivePolicy([]).paidDailyCapUsd).toBe(accounts.openrouter.accounts.default.daily_credit_budget);
   expect(effectivePolicy([]).providers.grok.windowCapPct).toBe(accounts.grok.weekly_cap_percent);
   expect(accounts.grok.accounts.default.subscription_cap_percent).toBe(accounts.grok.weekly_cap_percent);
-  expect(review.blocked.grok.weekly_cap_percent).toBe(accounts.grok.weekly_cap_percent);
+  // source: #58070 — review has its own stricter Grok cap.
+  expect(review.blocked.grok.weekly_cap_percent).toBe(70);
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/FAR-TEST-LIST-STAYS-SMALL": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The list every cheap check reads names a few of the tests left for later and counts all of them."
+    }
+  }
+}

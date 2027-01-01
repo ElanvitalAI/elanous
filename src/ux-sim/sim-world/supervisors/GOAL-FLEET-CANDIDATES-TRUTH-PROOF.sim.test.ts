@@ -75,7 +75,7 @@ test('C2 · a full queue beside an idle host is red: top reason, owner, door —
     w.place(later(21));
     expect(w.mails).toHaveLength(1);
     expect(w.mails[0]).toMatchObject({ to: 'GUARDIAN' });
-    expect(w.mails[0]!.body).toContain('1 goals queued · top hold: no brain can start a mission');
+    expect(w.mails[0]!.body).toContain('1 goals queued · top hold: codex login missing');
   } finally { rmSync(w.root, { recursive: true, force: true }); }
 });
 

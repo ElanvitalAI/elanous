@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-STEP-OF-A-CELL-STARTS": {
+      "expect": "green",
+      "greenSince": "A-STEP-OF-A-CELL-STARTS",
+      "reason": "A step of a cell starts on its server and writes its own scene; a piece of the splitter without its file list is still refused, with the list it starts."
+    }
+  }
+}

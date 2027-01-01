@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64289-PROOF": {
+      "expect": "green",
+      "reason": "The shipped Union boundary validates calls while a weave runs the Union and passes its answer onward.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

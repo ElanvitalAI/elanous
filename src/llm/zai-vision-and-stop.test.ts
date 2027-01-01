@@ -95,6 +95,25 @@ describe('GLM 직결 — 이미지', () => {
     expect(JSON.stringify(seen[0])).not.toContain(SECRET);
   });
 
+  test('glm-5.4 에 이미지 → 그 모델 그대로(스스로 본다)', async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    await withFakeFetchDevice([{
+      url: ZAI_URL, method: 'POST',
+      response: (request) => {
+        seen.push(JSON.parse(request.body ?? '{}') as Record<string, unknown>);
+        return new Response(OK_SSE, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      },
+    }], async () => {
+      const p = makeZaiCodingPlanProvider({ provider: 'glm', model: 'glm-5.4' } as never, {
+        key: () => SECRET, ledgerPath: join(tmp('zai-img54-'), 'l.jsonl'), gate: new ZaiConcurrencyGate(() => 3), quotaSnapshot: () => null,
+        makeCompat: makeOpenAICompatProvider as never,
+      });
+      await drain(p.streamChat!([{ role: 'user', content: [{ type: 'image', mediaType: 'image/png', base64: PNG_B64 }] }], {}));
+    });
+    expect(seen.map((b) => b.model)).toEqual(['glm-5.4']);
+    expect(JSON.stringify(seen[0]!.messages)).toContain(`data:image/png;base64,${PNG_B64}`);
+  });
+
   test('도구 결과 이미지 → 합성 user 메시지(follow-up)로 image_url 이 실린다', async () => {
     const seen: Array<Record<string, unknown>> = [];
     await withFakeFetchDevice([{
@@ -121,10 +140,10 @@ describe('GLM 직결 — 이미지', () => {
 });
 
 describe('GLM 직결 — 이미지 요청의 OpenRouter 폴백', () => {
-  test('overage=openrouter · 1308 → 이미지 요청은 openrouter/z-ai/glm-5.3-flash 로(text-only glm-5.3 아님)', async () => {
+  for (const [model, answers] of [['glm-5.3', 'openrouter/z-ai/glm-5.3-flash'], ['glm-5.4', 'openrouter/z-ai/glm-5.4']] as const) test(`overage=openrouter · 1308 → ${model} 의 이미지 요청은 ${answers} 로(text-only 모델 아님)`, async () => {
     const orModels: string[] = [];
     await withFakeFetchDevice([{ url: ZAI_URL, method: 'POST', response: () => new Response('{"error":{"code":"1308","message":"Usage limit reached for 5 hour"}}', { status: 429 }) }], async () => {
-      const p = makeZaiCodingPlanProvider({ provider: 'glm', model: 'glm-5.3', zaiCodingPlan: { overage: 'openrouter' } } as never, {
+      const p = makeZaiCodingPlanProvider({ provider: 'glm', model, zaiCodingPlan: { overage: 'openrouter' } } as never, {
         key: () => SECRET, ledgerPath: join(tmp('zai-or-img-'), 'l.jsonl'), gate: new ZaiConcurrencyGate(() => 3), quotaSnapshot: () => null,
         makeCompat: makeOpenAICompatProvider as never, openRouterKey: () => 'or-key',
         makeOpenRouter: () => ({
@@ -135,6 +154,6 @@ describe('GLM 직결 — 이미지 요청의 OpenRouter 폴백', () => {
       });
       await drain(p.streamChat!([{ role: 'user', content: [{ type: 'image', mediaType: 'image/png', base64: PNG_B64 }] }], {}));
     });
-    expect(orModels).toEqual(['openrouter/z-ai/glm-5.3-flash']);
+    expect(orModels).toEqual([answers]);
   });
 });

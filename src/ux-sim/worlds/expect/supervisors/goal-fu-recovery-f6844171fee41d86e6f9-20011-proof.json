@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-F6844171FEE41D86E6F9-20011-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30 FU-RECOVERY-F6844171FEE41D86E6F9-20011",
+      "reason": "A target-preserving repair survives a newer pinned main, and the recorded refusal is classified."
+    }
+  }
+}

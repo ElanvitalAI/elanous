@@ -26,7 +26,6 @@ import { draftWithinBudget, triageWithinBudget } from './triage-budget.js';
 import { askSteward, classifyIssue, installedCapabilities, planIssues, ruleJudgment, unsafeReason, type ClassifiedIssue, type StewardAsk } from './triage-plan.js';
 import { failureAlertText, markStageStart, markStageEnd, readFailureStreak, shouldAlert, writeFailureStreak, type FailureStreak, type StewardStage } from './failure-streak.js';
 import { briefVerdictChange } from './digest-delivery.js';
-import { loadLiaisonMap } from '../kit/liaison/index.js';
 
 export type Rung = 0 | 1 | 2 | 3 | 4 | 5 | 'hitl';
 /** `other` = the judge chose human review for a reason outside the four named ones (kept as HITL, never downgraded). */
@@ -126,7 +125,10 @@ function parseJudgment(issue: TriageIssue, raw: unknown, tracks?: Record<string,
 }
 
 /** Liaison is authoritative for known actors; retain configured legacy tracks and fail open if unavailable. */
-function stewardTracks(tracks?: Record<string, string>): Record<string, string> | undefined {
+async function stewardTracks(tracks?: Record<string, string>): Promise<Record<string, string> | undefined> {
+  // Keep command-node subprocess startup independent from the full liaison kit. Race and lock commands may
+  // provide their own stage runner and should be ready before optional triage policy data is loaded.
+  const { loadLiaisonMap } = await import('../kit/liaison/index.js');
   const liaison = loadLiaisonMap();
   if (!liaison) return tracks;
   const table = { ...tracks };
@@ -384,7 +386,7 @@ async function checkStewardSchedules(root: string, settings: StewardSettings, de
   const elapsed = now.getTime() - Date.parse(previous.at ?? '');
   if (Number.isFinite(elapsed) && elapsed >= 0 && elapsed < SCHEDULE_CHECK_MS) return;
   const inventory = deps.scheduleInventory ?? (() => {
-    const repo = deps.root ? process.cwd() : defaultLoopRoot();
+    const repo = deps.root ?? defaultLoopRoot();
     const registryOptions = { now, root: repo, stateRoot: root,
       ...(deps.root ? { schedules: [] } : {}) };
     const { entries } = entriesFromRegistry({ now, listAllLoops: () => listAllLoops(registryOptions) });
@@ -505,7 +507,7 @@ export async function runStewardStage(stage: 'sync' | 'triage' | 'schedule' | 'r
     const ticks = readTriageTicks(root);
     const cycle = triageTickCycle(ticks.at(-1), triageTickKey(issues));
     const budget = triageTickBudget({ cycle, issueCount: issues.length });
-    const decisions = await triageIssues(issues, judge, deps.decide, stewardTracks(settings.tracks), previous, deps.ask, budget);
+    const decisions = await triageIssues(issues, judge, deps.decide, await stewardTracks(settings.tracks), previous, deps.ask, budget);
     writeFileSync(judgments, JSON.stringify(decisions));
     const events = triageItemEvents({ cycle, issues, decisions, previous });
     const metrics = triageItemMetrics(events);

@@ -205,7 +205,7 @@ export function evaluateWorkflowNodeSkip(
   const sources = opts.onlyNode ? [] : opts.workflow.nodes.filter((n) => n.on_error === node.id).map((n) => n.id);
   const failedSources = sources.filter((source) => outputs[source] && !outputs[source]!.ok);
   if (sources.length !== 0 && failedSources.length === 0) return 'on_error source did not fail';
-  if (opts.dryRun && isTriggerVariant(node)) return 'dry-run';
+  if (opts.dryRun && isTriggerVariant(node) && !(isManualTriggerNode(node) && node.manualTrigger.fields)) return 'dry-run';
   if (opts.onlyNode) return null;
   return shouldSkipWorkflowNode(node, outputs, failedSources);
 }
@@ -374,6 +374,7 @@ async function dispatchNode(
     } catch { /* best-effort */ }
     return { ok: true, output, durationMs: 0 };
   }
+  if ('call' in node) return { ok: false, output: '', error: `graph unit calls cannot be executed by the workflow runtime: ${node.call}`, durationMs: 0 };
   if (isPluginKindNode(node)) return executePluginKindNode(node, ctx, deps);
   if (isPromptNode(node)) return executePromptNode(node, ctx, deps);
   if (isBashNode(node)) return executeBashNode(node, ctx, deps);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-42643-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Usage command exit 1 with JSON rows is accepted as a valid measurement in patrol-run and dev-cli while non-0/1 exits, signals, timeouts, and malformed outputs fail."
+    }
+  }
+}

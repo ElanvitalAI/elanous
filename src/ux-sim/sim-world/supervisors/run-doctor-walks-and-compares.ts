@@ -28,7 +28,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     await tickAgent(card, body, ports, new Date('2026-12-27T00:01:00Z'));
     await tickAgent(card, body, ports, new Date('2026-12-27T00:02:00Z'));
     const lost = failures(root).filter(row => row.signature === 'watch-diff:lost');
-    if (lost.length !== 1 || lost[0]?.ref !== 'watch-diff:lost:b1:A' || lost[0]?.count !== 1) return simWorldFailure('lost outcome missing or counted twice', 'lost outcome missing or counted twice');
+    if (lost.length !== 1 || lost[0]?.source !== 'watch-diff:lost:b1:A' || lost[0]?.count !== 1) return simWorldFailure('lost outcome missing or counted twice', 'lost outcome missing or counted twice');
     const policy = loadIncidentPolicy().policy;
     if (!policy) return simWorldFailure('policy missing', 'policy missing');
     const sent: IncidentNotice[] = [];

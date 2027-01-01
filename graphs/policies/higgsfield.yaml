@@ -7,6 +7,13 @@ uploadPath: /files/generate-upload-url
 requestTimeoutMs: 30000
 pollIntervalMs: 3000
 maxPolls: 200
+# A paid order is fetched again after a wait that was too short or a restart, never paid twice.
+orders:
+  keep_hours: 48
+  # A finished job whose file cannot be read this often is given up.
+  tries: 5
+  # Clock difference allowed when an order is looked for in the supplier's own list.
+  clock_slack_s: 60
 maxMetadataBytes: 1048576
 maxInputBytes: 20971520
 maxResultBytes: 67108864
@@ -16,7 +23,16 @@ image:
   defaultSize: 1k
   sizes: [1k, 2k]
   quality: low
+# The person's own key. Price per second is Higgsfield's list price for 720p, read 2026-12-29:
+# https://open.higgsfield.ai/models/bytedance/seedance-2.0/image-to-video/playground
 video:
+  path: /bytedance/seedance-2.0/image-to-video
+  resolution: 720p
+  usd_per_second: 0.1735
+  defaultSeconds: 10
+  durations: [4, 5, 10, 15]
+# Class seats, held at a fixed price per run (compute-grant.yaml · image-to-video-higgsfield): another model needs another hold.
+seatVideo:
   path: /minimax/h3-highspeed/image-to-video
   resolution: 480P
   defaultSeconds: 10
@@ -33,9 +49,20 @@ cli:
   status: [account, status, --json]
   login: [auth, login]
   generate: [generate, create]
-  wait: [--json, --wait]
+  # Asks what one job costs in credits; nothing is made and no picture is sent.
+  price: [generate, cost]
+  priceForm: [--json]
+  # A job is ordered first and its number kept; only then is it waited for. The answers are lists.
+  createForm: [--json]
+  result: [generate, wait]
+  resultForm: [--json, --timeout, 20m]
+  look: [generate, get]
+  recent: [generate, list]
+  lookForm: [--json]
+  failed: [failed, nsfw, canceled, cancelled]
   loginTimeoutMs: 300000
-  generationTimeoutMs: 660000
+  # Longer than resultForm: a film takes nine minutes and more at the supplier.
+  generationTimeoutMs: 1260000
   promptFlag: --prompt
   inputExtensions:
     image/png: png
@@ -49,5 +76,12 @@ cli:
   video:
     model: kling3_0
     args: [--mode, std, --sound, 'off']
+    durationFlag: --duration
+    referenceFlag: --start-image
+  # Film shots of Atelier Motion: a move the person describes. Its price in credits is asked before every press.
+  # With its own sound: the price is the same (asked 2026-12-29), and the person decides in the shot whether it is heard.
+  filmVideo:
+    model: seedance_2_0
+    args: [--mode, std, --resolution, 720p, --aspect_ratio, auto, --generate_audio, 'true']
     durationFlag: --duration
     referenceFlag: --start-image

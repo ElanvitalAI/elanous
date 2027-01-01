@@ -54,3 +54,13 @@ test("officially cancelled goals are excluded from execution yield", () => {
     outcomes: [{ goal: "CANCELLED", class: "cancelled", reason: "official cancellation", wallMin: null, peakRssMb: null, body: "child-harness" }] };
   expect(executionYield([batch], at).local.implement).toBeUndefined();
 });
+
+test("capsule preflight refusals are excluded from execution yield", () => {
+  const at = "2026-12-23T12:00:00Z";
+  const batch: ExecutionBatch = { at, finishedAt: at, executionPath: "capsule", hostClass: "local",
+    goalKinds: { REFUSED: "implement", OK: "implement" },
+    produced: { OK: "pr:42" },
+    outcomes: [{ goal: "REFUSED", class: "preflight", reason: "preflight refused", wallMin: null, peakRssMb: null, body: "child-harness" }] };
+  expect(executionYield([batch], at, "pr").local.implement?.capsule).toEqual({ goals: 1, outputs: 1, rate: 1 });
+  expect(executionYield([batch], at).local.implement?.capsule).toEqual({ goals: 1, outputs: 1, rate: 1 });
+});

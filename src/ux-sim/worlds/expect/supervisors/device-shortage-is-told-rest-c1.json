@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DEVICE-SHORTAGE-IS-TOLD-REST-C1": {
+      "expect": "green",
+      "reason": "Judge-butler notifies each device owner once per day with waiting deviceTopics and when each feature began waiting, while reviewFleet keeps the removed device-REAL false alarm absent.",
+      "greenSince": "2026-12-31T13:25:00.000Z"
+    }
+  }
+}

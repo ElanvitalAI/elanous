@@ -1,1 +1,1 @@
-{"schema":1,"entries":{"desktop/DOCTOR-REMEDY-RETENTION":{"expect":"green","greenSince":"DOCTOR-REMEDY-RETENTION","reason":"Five-release ceiling preserves live references, orphan grace and fail-closed safety."}}}
+{"schema":1,"entries":{"desktop/DOCTOR-REMEDY-RETENTION":{"expect":"green","greenSince":"DOCTOR-REMEDY-RETENTION","reason":"Signed recent generations protect parts; orphan grace, deletion receipts and repeat collection are checked alongside feed, five release-update version pruning, PC part retention and Windows update backup cleanup."}}}

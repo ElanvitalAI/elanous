@@ -82,6 +82,27 @@ test('scene runner reads undo.number events from the actual receipt artifacts', 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('a scene file with several scenes is judged by every scene of every seed', () => {
+  const root = mkdtempSync(join(tmpdir(), 'undo-pack-test-'));
+  try {
+    for (const scene of ['A', 'B']) {
+      mkdirSync(join(root, scene));
+      writeFileSync(join(root, scene, 'events.jsonl'), JSON.stringify({ kind: `seen.${scene}` }) + '\n');
+      writeFileSync(join(root, `${scene}.json`), JSON.stringify({ scenarios: [{ dir: join(root, scene) }] }));
+    }
+    const run = (seed: number, scene: string, status = 'pass') => ({ seed, scene, runId: `${scene}${seed}`, status, firstDiff: status === 'fail' ? `${scene} went red` : null, summaryPath: join(root, `${scene}.json`) });
+    const pack = (runs: unknown[], verdict = 'green') => JSON.stringify({ schema: 'simkit-receipt@1', verdict, scenes: ['A', 'B'], runs });
+    const measure = (stdout: string) => sceneRunner(join(root, 'missing-dependencies'), 1000, answers(stdout))(root, 'demo/pack', [1, 2]);
+    const all = [run(1, 'A'), run(1, 'B'), run(2, 'A'), run(2, 'B')];
+    const green = measure(pack(all));
+    expect(green.status).toBe('green');
+    expect(green.events).toEqual(expect.arrayContaining(['seen.A', 'seen.B']));
+    expect(measure(pack(all.slice(0, 3)))).toMatchObject({ status: 'error', firstRedLine: expect.stringContaining('incomplete scene runs') });
+    expect(measure(pack([run(1, 'A'), run(1, 'B'), run(2, 'A'), run(2, 'A')]))).toMatchObject({ status: 'error', firstRedLine: expect.stringContaining('incomplete scene runs') });
+    expect(measure(pack([run(1, 'A'), run(1, 'B', 'fail'), run(2, 'A'), run(2, 'B')], 'red'))).toMatchObject({ status: 'red', firstRedLine: 'B went red' });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 const SHIPPED_SCENE = 'supervisors/JUDGE-NO-ROWS-NO-SIGN';
 test('the runner reads what the shipped sim run command prints', async () => {
   const root = mkdtempSync(join(tmpdir(), 'undo-real-test-'));

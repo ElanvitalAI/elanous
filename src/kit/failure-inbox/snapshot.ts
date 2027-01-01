@@ -6,12 +6,14 @@ import type { Failure } from './index.js';
 // One initial parse; under the writer lock, consume only revisions appended since it.
 export function inboxSnapshot(root: string) {
   const file = join(root, 'failure-inbox.jsonl'), rows = new Map<string, Failure>();
-  let offset = 0;
+  let offset = 0, ino = 0;
   const refresh = () => {
     if (!existsSync(file)) return;
     const fd = openSync(file, 'r');
     try {
-      const size = fstatSync(fd).size;
+      const { size, ino: now } = fstatSync(fd);
+      // Another writer put a trimmed file in place (working-file.ts). It has the newest row of every case: read it from its start.
+      if (now !== ino) { ino = now; offset = 0; }
       if (size < offset) throw Error('Failure inbox was truncated during sweep');
       const buf = Buffer.alloc(size - offset);
       readSync(fd, buf, 0, buf.length, offset);

@@ -42,7 +42,7 @@ import { lowerGraphV2 } from '../lower.js';
 import { MANAGED_POD } from '../managed-pod-port.js';
 import { loadWeavePlayPolicy, type WeavePlayPolicy } from './policy.js';
 import { createFakeClock, createSimWorld, type SimBoundaryCall, type SimWorld } from './sim-world.js';
-import type { ScreenRecording } from './screen-recording.js';
+import { SCREEN_ACTION_CONTRACT, screenPreviewOutput, type ScreenRecording } from './screen-recording.js';
 
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -77,6 +77,9 @@ export interface PlayWeaveInput {
   readonly cassettePath?: string;
   /** RTCU-WEAVE-PLAY-NODE — recorded screen brains for `computer-use.run@1` nodes (absent = «녹화 없음» · pending). */
   readonly screenRecordings?: readonly ScreenRecording[];
+  /** The recorded screen run this draft was made from. Its picture is shown when no step of this Play showed the screen:
+   *  a draft that begins with the person's approval stops there, and the person should see what the approval is about. */
+  readonly screenPreview?: ScreenRecording;
   /** WEAVE-OPS-PLAY-EDGES — require simulation stand-ins for every outside effect (auto-enabled for operations weaves). */
   readonly requireStandIns?: boolean;
 }
@@ -490,7 +493,7 @@ export async function playWeaveWithRunner(input: PlayWeaveInput, runGraph: (path
     ? withOverrides(baseYaml, format, { [input.override.node]: input.override.with }) : baseYaml;
   let world: SimWorld;
   const requireStandIns = input.requireStandIns ?? isOperationsWeave(yaml);
-  let missingStandIn: { nodeId: string; kind: 'capability' | 'handler' | 'bash'; key: string } | undefined;
+  let missingStandIn: { nodeId: string; kind: 'capability' | 'handler' | 'bash' | 'tool'; key: string } | undefined;
   const controller = new AbortController();
   try {
     const devices = new Map<string, string>();
@@ -677,7 +680,8 @@ export async function playWeaveWithRunner(input: PlayWeaveInput, runGraph: (path
     ...(pausedAt ? { pausedAt, pausedWith: nodeWith(readFileSync(graphFile, 'utf8'), format, pausedAt) } : {}),
     ...(input.from ? { from: input.from } : prior?.result.from ? { from: prior.result.from } : {}),
     steps,
-    outputs: [...(prior?.result.outputs ?? []), ...(prior ? [] : recipeWarnings), ...world.outputs],
+    outputs: [...(prior?.result.outputs ?? []), ...(prior ? [] : recipeWarnings), ...world.outputs,
+      ...(prior || world.outputs.some(output => output.contract === SCREEN_ACTION_CONTRACT) ? [] : screenPreviewOutput(graph.entry, input.screenPreview))],
     interventions,
     costUsd: grid?.costUsd ?? 0,
     ...(grid ? { grid } : {}),

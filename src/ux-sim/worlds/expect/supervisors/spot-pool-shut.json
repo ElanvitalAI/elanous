@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-POOL-SHUT": {
+      "expect": "green",
+      "greenSince": "2026-12-29 SPOT-POOL-SHUT",
+      "reason": "Two distinct reclaims rank the pool after 32GB until the two-hour window expires."
+    }
+  }
+}

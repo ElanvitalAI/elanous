@@ -262,6 +262,26 @@ test('upload identity reads ledger config, lets env override, and builds the gcl
   expect(() => resolveUploadIdentity(policy, {}, () => 'not-an-email')).toThrow('invalid-upload-identity');
 });
 
+test('the operating account goes before the config account, an env override before both', () => {
+  const home = mkdtempSync(join(tmpdir(), 'desktop-feed-home-')), own = names.automation!, robot = 'sim-operations@example-proj.iam.gserviceaccount.com';
+  roots.push(home);
+  const file = join(home, 'seats', own.file), folder = join(home, '.config/sim-ops');
+  const env = { HOME: home, ELANOUS_SEAT_STATE: join(home, 'seats') };
+  const who = (over = {}) => resolveUploadIdentity(policy, { ...env, ...over }, path => path === names.account_config ? CALLER : SA);
+  expect(who()).toMatchObject({ account: CALLER, source: { account: 'config' }, warnings: [expect.stringContaining('cannot be read')] });
+  mkdirSync(join(file, '..'), { recursive: true });
+  writeFileSync(file, `${own.account_key}=${robot}\n${own.folder_key}=.config/sim-ops  # under HOME\n`);
+  expect(who().warnings).toEqual([expect.stringContaining('is not here')]);
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'credentials.db'), '');
+  const own1 = who();
+  expect(gcloudIdentityArgs(own1)).toEqual([`--account=${robot}`, `--impersonate-service-account=${SA}`]);
+  expect([own1.source.account, own1.env?.CLOUDSDK_CONFIG, own1.warnings.length]).toEqual(['automation', folder, 0]);
+  expect(who({ [names.account_env]: 'other@example.com' })).toMatchObject({ account: 'other@example.com', source: { account: 'env' }, warnings: [] });
+  writeFileSync(file, `${own.account_key}=not-an-account\n`);
+  expect(who().warnings).toEqual([expect.stringContaining('names no operating account')]);
+});
+
 test('upload identity reads a dotted config path from the config file', () => {
   const root = mkdtempSync(join(tmpdir(), 'desktop-feed-config-'));
   roots.push(root);

@@ -94,7 +94,7 @@ export function loadSelfBreachPolicy(path = SELF_BREACH_POLICY_PATH): SelfBreach
 /** The flow KPI read (value null = unmeasured). */
 export interface FlowRead { readonly kpi: string; readonly dir: 'at_least' | 'at_most'; readonly value: number | null; readonly target: number;
   /** why the value is null (QW-3): `upstream:<stage>` · `starved:<stages>` · `unmeasured` — the held row carries it */
-  readonly held?: string; readonly front?: 'land' }
+  readonly held?: string; readonly front?: 'land'; readonly frontHeld?: true }
 export const breached = (f: FlowRead): boolean | null => (f.value === null ? null : f.dir === 'at_least' ? f.value < f.target : f.value > f.target);
 /** toward the target (or past it) since `before` */
 const improved = (f: FlowRead, before: number): boolean => f.value !== null && (breached(f) === false || (f.dir === 'at_least' ? f.value > before : f.value < before));
@@ -211,6 +211,9 @@ export function selfBreachTick(o: {
   const ordered = mainRed ? [...rule.levers].sort((a, b) => Number(b.lever === 'land-repair-lane') - Number(a.lever === 'land-repair-lane')) : rule.levers;
   let repairEmpty = false;
   for (const l of ordered) {
+    if (actor === 'TRAIN-MANAGER' && flow.frontHeld && l.lever === 'land-repair-lane') {
+      skip(l.lever, 'stage front is held — repair lane not pulled'); continue;
+    }
     if (mainRed && l.lever !== 'land-repair-lane' && !repairEmpty) {
       skip(l.lever, 'land is the front red — repair lane has not established that it has no candidates'); continue;
     }
@@ -383,7 +386,6 @@ export const SELF_LEVER_BODIES: Readonly<Record<string, (stateRoot: string, acto
   // JUDGE-BUTLER-ACT-BODY: core re-review (REVIEW-LOOP) · scene job (gate desk) · receipt re-request (DSP) · one defect row (TC)
   'landed-review-core-request': (stateRoot) => (require('./self-levers-judge.js') as typeof import('./self-levers-judge.js')).landedReviewCoreLever(judgePorts(stateRoot)),
   'judge-scene-request': (stateRoot) => (require('./self-levers-judge.js') as typeof import('./self-levers-judge.js')).judgeSceneRequestLever(judgePorts(stateRoot)),
-  'judge-scene-author': root => (require('./judge-scene-author.js') as typeof import('./judge-scene-author.js')).judgeSceneAuthorLever(root),
   'judge-defect-bundle': (stateRoot) => (require('./self-levers-judge.js') as typeof import('./self-levers-judge.js')).judgeDefectBundleLever(judgePorts(stateRoot)),
   // TRAIN-MANAGER-STACK-REBIND-LEVER: a stacked PR over a merged-not-retargeted · closed · stalled base → own commits onto main
   'land-stack-rebind': (stateRoot) => {

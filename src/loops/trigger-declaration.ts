@@ -1,8 +1,8 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { LineCounter, parse as parseYaml, parseDocument } from 'yaml';
 import { readDefinitionYaml } from '../definitions/yaml.js';
-import { detectorOwner } from '../kit/supervisor-index/owners.js';
+import { detectorOwner } from '../kit/supervisor-index/detector-owner.js';
 import { parsePredicate, parseWhen, type Predicate } from './trigger-conditions.js';
 import { triggerDeclDefaults } from './trigger-declaration-policy.js';
 import { stableTriggerFile } from './trigger-install-paths.js';
@@ -117,7 +117,7 @@ export function shippedTriggerFiles(root: string, registeredPaths: ReadonlySet<s
         return entry.name === 'recipes.yaml' || entry.name.endsWith('.rhythm.yaml') ? [] : [relative(root, path)];
       }
       try {
-        const { doc } = readDefinitionYaml(path);
+        const doc = parseDocument(readFileSync(path, 'utf8'), { uniqueKeys: true });
         // RAIL-TRIGGER-REGISTER-AUTOPSY-SUB (12-17): an events-only `loop.trigger` (autopsy-subscriber · train-manager [manual] …) is an
         // event-door subscriber (`eln graph event`), not a cron/condition registry row — selecting it made every rail re-register
         // refuse 29 such graphs («needs exactly one of cron | condition») and exit 1. A registered file is always re-read (its drift shows).
@@ -127,6 +127,22 @@ export function shippedTriggerFiles(root: string, registeredPaths: ReadonlySet<s
         return [relative(root, path)];
       }
     }).sort();
+}
+
+/** Read a trigger file's header fields without lowering a Weave body; falls back to full `readDefinitionYaml` when needed. */
+export function readTriggerHeaderYaml(path: string): ReturnType<typeof readDefinitionYaml> {
+  const source = readFileSync(path, 'utf8');
+  const lines = new LineCounter();
+  const doc = parseDocument(source, { lineCounter: lines, uniqueKeys: true });
+  if (doc.errors.length === 0 && doc.get('apiVersion') === 'elanous.dev/graph/v2') {
+    const id = doc.getIn(['graph', 'id']);
+    if (typeof id === 'string' && doc.has('loop')) {
+      doc.set('graph_id', id);
+      return { source, lines, doc };
+    }
+    return readDefinitionYaml(path);
+  }
+  return { source, lines, doc };
 }
 
 /** Use a source hash when invalid YAML cannot produce a normalized declaration hash. */

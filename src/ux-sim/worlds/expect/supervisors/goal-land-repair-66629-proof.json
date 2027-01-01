@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66629-PROOF": {
+      "expect": "green",
+      "reason": "The real session runtime retains the tool call identity through autonomous dispatch.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

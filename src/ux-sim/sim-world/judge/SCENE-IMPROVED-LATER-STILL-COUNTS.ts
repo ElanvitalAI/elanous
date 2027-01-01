@@ -7,6 +7,7 @@ import type { CellIn, PrFacts } from '../../../judge-butler/done-when.js';
 import { fileMemory } from '../../../judge-butler/memory.js';
 import type { GoalContract } from '../../../kit/goal-contract/index.js';
 import type { BoardJudgmentInput, SplitJudgment } from '../../../kit/requirement-judge/index.js';
+import { sceneCheckLines } from '../../../kit/requirement-judge/scene-check-line.js';
 import { reviewSceneRows } from '../../../kit/requirement-judge/scene-row-review.js';
 import { gitSceneSourceAt, sceneModule } from '../../../kit/requirement-judge/sim-evidence-scenes.js';
 import { assessSimEvidence, type SimSummaryIn } from '../../../kit/requirement-judge/sim-evidence.js';
@@ -23,8 +24,9 @@ type Answer = 'quote' | 'not-measured' | 'fails';
 /** A stand-in for the brain that answers the scene question with a line that really stands in the source it was given. */
 export const quotingReader = async (input: BoardJudgmentInput): Promise<SplitJudgment> => {
   if (!input.sceneReview) throw new Error('only the scene question is asked here');
-  // The shape of a measuring line that the judge takes as a quote.
-  const line = input.evidence[0]!.text.split('\n').map(l => l.trim()).find(l => l.length > 11 && /\b(?:expect|assert|throw|return|if)\b/u.test(l))!;
+  // A brain quotes a line that measures. Which lines do is the judge's own rule; a contract row with the word «expect» in it is none.
+  const text = input.evidence[0]!.text, [line] = sceneCheckLines(text, 'src/ux-sim/sim-world/supervisors/scene.ts', 'a'.repeat(40), 0, () => null);
+  if (!line) throw new Error('the scene has no line that measures');
   return { trusted: true, policyVersion: 'sim', requirements: [{ id: input.requirements[0]!.id, classification: 'must', fulfilled: true, evidenceIds: ['SCENE'], reason: line }] };
 };
 

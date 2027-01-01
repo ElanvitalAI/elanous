@@ -8,10 +8,13 @@
 // refetch). Connected rows show a brief detail; not-configured
 // rows show the setup hint.
 
-import { CheckCircle2, Circle, RefreshCw, AlertCircle } from 'lucide-react';
+import { CheckCircle2, Circle, RefreshCw } from 'lucide-react';
 import type { PlatformEntry } from '@/nexus/client';
 import { useOptionalNexusClient } from '@/nexus/hooks/use-nexus-context';
 import { usePlatforms } from '@/nexus/hooks/use-platforms';
+import { PlainError } from '@/components/shell/PlainError';
+import { useWords } from '@/lib/screen-words';
+import { SettingsCard } from './SettingsCard';
 
 export function PlatformConnectionsCard() {
   // Mirror QuickSetupCard's gating — when no Nexus client is in
@@ -24,50 +27,48 @@ export function PlatformConnectionsCard() {
 }
 
 function PlatformConnectionsCardInner() {
+  const t = useWords();
   const { data, isLoading, error, refetch, isFetching } = usePlatforms();
 
   const platforms = data?.platforms ?? [];
   const connectedCount = platforms.filter((p) => p.status === 'connected').length;
 
   return (
-    <section className="space-y-2" data-testid="platform-connections-card">
-      <header className="flex items-center justify-between">
-        <h2 className="text-sm font-medium">Platform connections</h2>
-        <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+    <SettingsCard
+      data-testid="platform-connections-card"
+      title={t('Connected services')}
+      actions={(
+        <>
           <span data-testid="platform-summary">
-            {data ? `${connectedCount} of ${platforms.length} connected` : isLoading ? 'loading…' : ''}
+            {data ? t('{count} of {total} connected', { count: connectedCount, total: platforms.length }) : isLoading ? t('Loading…') : ''}
           </span>
           <button
             type="button"
             onClick={() => refetch()}
             disabled={isFetching}
-            aria-label="Refresh platform connection status"
-            className="rounded p-1 hover:bg-surface-elevated disabled:opacity-50"
+            aria-label={t('Check the connections again')}
+            title={t('Check the connections again')}
+            className="rounded-lg p-1.5 hover:bg-muted"
           >
-            <RefreshCw className={`h-3 w-3 ${isFetching ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-4 w-4 ${isFetching ? 'animate-spin' : ''}`} />
           </button>
-        </div>
-      </header>
-
-      {error && (
-        <p className="flex items-center gap-1 text-[11px] text-error">
-          <AlertCircle className="h-3 w-3" />
-          {error instanceof Error ? error.message : 'Failed to load platform list'}
-        </p>
+        </>
       )}
-
-      {isLoading && !data && (
-        <p className="text-[11px] text-muted-foreground">Querying /v1/platforms…</p>
+    >
+      {error && (
+        <PlainError raw={error instanceof Error ? error.message : null}>
+          {t('Could not read the list of services. Press the round arrow to try again.')}
+        </PlainError>
       )}
 
       {data && (
-        <ul className="space-y-1.5" role="list">
+        <ul className="divide-y divide-border" role="list">
           {platforms.map((p) => (
             <PlatformRow key={p.id} entry={p} />
           ))}
         </ul>
       )}
-    </section>
+    </SettingsCard>
   );
 }
 
@@ -76,36 +77,31 @@ interface PlatformRowProps {
 }
 
 export function PlatformRow({ entry }: PlatformRowProps) {
+  const t = useWords();
   const connected = entry.status === 'connected';
   return (
     <li
       data-testid={`platform-row-${entry.id}`}
       data-status={entry.status}
-      className="flex items-start gap-3 rounded-md border border-border bg-surface px-3 py-2"
+      className="flex items-start gap-3 py-2 first:pt-0 last:pb-0"
     >
       <div className="mt-0.5 flex-shrink-0">
         {connected ? (
-          <CheckCircle2 className="h-4 w-4 text-green-600" aria-label="connected" />
+          <CheckCircle2 className="h-4 w-4 text-green-600" aria-label={t('Connected')} />
         ) : (
-          <Circle className="h-4 w-4 text-muted-foreground" aria-label="not configured" />
+          <Circle className="h-4 w-4 text-muted-foreground" aria-label={t('Not connected')} />
         )}
       </div>
       <div className="min-w-0 flex-1 space-y-0.5">
-        <div className="flex items-baseline gap-2">
-          <span className="text-[12px] font-medium">{entry.label}</span>
-          <span
-            className={`rounded-full px-1.5 py-0.5 text-[9px] font-medium uppercase tracking-wider ${
-              connected
-                ? 'bg-green-600/10 text-green-700'
-                : 'bg-muted text-muted-foreground'
-            }`}
-          >
-            {connected ? 'connected' : 'not configured'}
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="text-sm font-medium">{entry.label}</span>
+          <span className={`shrink-0 text-xs ${connected ? 'text-green-700 dark:text-green-400' : 'text-muted-foreground'}`}>
+            {connected ? t('Connected') : t('Not connected')}
           </span>
         </div>
-        <div className="text-[11px] text-muted-foreground">{entry.detail}</div>
+        <div className="text-xs text-muted-foreground">{entry.detail}</div>
         {!connected && entry.hint && (
-          <div className="text-[10px] italic text-muted-foreground/80">{entry.hint}</div>
+          <div className="text-xs text-muted-foreground">{entry.hint}</div>
         )}
       </div>
     </li>

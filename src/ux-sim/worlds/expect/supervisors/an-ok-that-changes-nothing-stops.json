@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/AN-OK-THAT-CHANGES-NOTHING-STOPS": {
+      "expect": "green",
+      "reason": "A loop agent verifies unchecked successful actions against later subject observations.",
+      "greenSince": "AN-OK-THAT-CHANGES-NOTHING-STOPS"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SCHEDULE-A-WINDOWS-JOB-C4": {
+      "expect": "green",
+      "greenSince": "SCHEDULE-A-WINDOWS-JOB-STEP-1",
+      "reason": "The real action runner previews a same-name replacement and preserves the existing job without yes."
+    }
+  }
+}

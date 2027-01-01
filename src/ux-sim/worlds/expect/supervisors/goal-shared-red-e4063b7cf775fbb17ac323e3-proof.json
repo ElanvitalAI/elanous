@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-E4063B7CF775FBB17AC323E3-PROOF": {
+      "expect": "green",
+      "reason": "Independent proof processes complete in one universe without scratch leaks or changes to their neighbor.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

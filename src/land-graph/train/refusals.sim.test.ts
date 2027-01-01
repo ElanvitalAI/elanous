@@ -44,6 +44,26 @@ test('escalating an open signal keeps the hourly remedy with the category owner 
 });
 
 describe('codes — structured fields only', () => {
+  test('a held draft remains a draft in intake supervision', () => {
+    const skipped = Array.from({ length: 24 }, (_, i) => ({ pr: 51000 + i % 3, why: 'held: draft', hold: { by: 'OP' } }));
+    const result = sup([{ at: new Date(T0 - MIN).toISOString(), event: 'train.intake-skip', skipped }], [], T0);
+    expect(result.now.total).toBe(0);
+    expect(result.now.waits).toEqual([expect.objectContaining({ id: 'draft', owner: 'author', count: 3 })]);
+  });
+  test('an owner hold does not hide a simultaneous review failure', () => {
+    const skipped = Array.from({ length: 24 }, (_, i) => ({ pr: 51000 + i % 3, why: 'held: owner', hold: { by: 'OP' }, reviewFail: true }));
+    const result = sup([{ at: new Date(T0 - MIN).toISOString(), event: 'train.intake-skip', skipped }], [], T0);
+    expect(result.now.total).toBe(24);
+    expect(result.acts[0]?.code).toBe('review-must-fix');
+  });
+  test('an owner hold does not hide structured unreadable or receipt failures', () => {
+    for (const [failure, code] of [[{ reason: 'pr-unreadable' }, 'pr-unreadable'], [{ lane: 'receipt' }, 'no-receipt']] as const) {
+      const skipped = Array.from({ length: 24 }, (_, i) => ({ pr: 51000 + i % 3, why: 'held: owner', hold: { by: 'OP' }, ...failure }));
+      const result = sup([{ at: new Date(T0 - MIN).toISOString(), event: 'train.intake-skip', skipped }], [], T0);
+      expect(result.now.total).toBe(24);
+      expect(result.acts[0]?.code).toBe(code);
+    }
+  });
   test('cls · event · event:verdict · host token', () => {
     expect(codeOf({ event: 'decision', action: 'wait', cls: 'review-required' }, T)).toEqual({ code: 'review-required', host: null });
     expect(codeOf({ event: 'decision', action: 'land', cls: 'ready' }, T)).toBeNull();
@@ -61,6 +81,13 @@ describe('codes — structured fields only', () => {
     expect(codeOf({ event: 'decision', action: 'hold', cls: 'held', why: 'held (land-hold by OP) — explicit hold, never auto-readied or landed; remove the mark to release' }, T)).toBeNull();
     // real refusals still count — the skip must not weaken the refusal ratchet
     expect(codeOf({ event: 'decision', action: 'wait', cls: 'review-fail' }, T)).toEqual({ code: 'review-fail', host: null });
+  });
+  test('green intake owner holds are informational and never create supervisor work', () => {
+    const land = rows(24, T0 - MIN, 1, 3, { event: 'train.green-intake-skip', why: 'held' });
+    const result = sup(land, [], T0);
+    expect(result.now.total).toBe(0);
+    expect(result.acts).toEqual([]);
+    expect(result.remedies).toEqual([]);
   });
   test('state MERGED and state CLOSED in train.intake-skip are not unclassified refusals', () => {
     const skipped = Array.from({ length: 24 }, (_, i) => ({

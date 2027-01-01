@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-49529-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The existing mail recovery scene passes; landing refuses missing, stale, failing, and conflicting evidence, and accepts a simulated same-head green receipt once."
+    }
+  }
+}

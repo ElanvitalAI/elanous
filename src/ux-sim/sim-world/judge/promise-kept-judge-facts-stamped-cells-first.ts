@@ -1,6 +1,6 @@
 // PROMISE-KEPT-JUDGE-FACTS-STAMPED-CELLS-FIRST — Stamped cells PR facts are read before all other cells including refreshes
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runTick, type ButlerPorts, type ButlerView } from '../../../judge-butler/body.js';
 import { collectPrFacts, type CollectorDeps } from '../../../judge-butler/collector.js';
@@ -93,12 +93,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const seed = open();
       collectPrFacts(priorityPrs, seed.sources);
       seed.cache.flush(true);
-      const saved = JSON.parse(readFileSync(cacheFile, 'utf8')) as { rows: Record<string, unknown> };
-      if (Object.keys(saved.rows).length !== 3) {
-        return { ok: false, diff: `U1 saved facts before clearing expected 3, observed ${Object.keys(saved.rows).length}` };
+      const rows = `${cacheFile}.d`; // one file for each PR
+      if (readdirSync(rows).length !== 3) {
+        return { ok: false, diff: `U1 saved facts before clearing expected 3, observed ${readdirSync(rows).length}` };
       }
-      saved.rows = {};
-      writeFileSync(cacheFile, JSON.stringify(saved));
+      for (const name of readdirSync(rows)) rmSync(join(rows, name));
       const fresh = open();
 
       // Verify baseline without stamped priority puts 14001..14003 at >= 3000.

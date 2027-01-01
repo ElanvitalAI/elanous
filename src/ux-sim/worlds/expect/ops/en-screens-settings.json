@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/EN-SCREENS-SETTINGS": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The Settings terminal preview follows the screen language."
+    }
+  }
+}

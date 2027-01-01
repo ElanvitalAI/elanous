@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-B3BBF889EC4535376DCE5DC9-PROOF": {
+      "expect": "green",
+      "reason": "The shared failure rule creates and launches one repair; unrelated PR changes remain intact.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

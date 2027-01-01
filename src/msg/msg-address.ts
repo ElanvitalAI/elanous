@@ -22,11 +22,14 @@ const liveSeatAliases = (): ReadonlyMap<string, string> => {
 /** Replace the registry alias reader (tests · sims); null = the live registry. */
 export function setSeatAliasReader(reader: (() => ReadonlyMap<string, string>) | null): void { seatAliasReader = reader; }
 
+/** Can this name (trimmed, upper case) be a seat at all? */
+export const isSeatId = (seat: string): boolean => /^[A-Z][A-Z0-9_-]{0,63}$/.test(seat);
+
 /** Normalize historic role names and renamed seats (registry aliases) to the current seats; leave other valid seats usable. */
 export function canonicalSeatId(value: string): string {
   if (typeof value !== 'string') throw new TypeError('seat must be a string');
   const seat = value.trim().toUpperCase();
-  if (!/^[A-Z][A-Z0-9_-]{0,63}$/.test(seat)) throw new Error('invalid seat ID');
+  if (!isSeatId(seat)) throw new Error('invalid seat ID');
   if (Object.hasOwn(SEAT_ALIASES, seat)) return SEAT_ALIASES[seat]!;
   let renamed: string | undefined;
   try { renamed = (seatAliasReader ?? liveSeatAliases)().get(seat); } catch { renamed = undefined; }

@@ -22,14 +22,34 @@ test('every stop WATCH can see has a first step it takes by itself; no step touc
   const seen = [...file('../../src/kit/director-catch/live.ts').matchAll(/\bhit\('([^']+)'/g), ...file('../../src/kit/director-catch/axes.ts').matchAll(/\bhit\('([^']+)'/g)].map(m => m[1]!);
   const { recipes } = watchHealPolicy();
   expect(seen.filter(line => !recipes[line])).toEqual([]);
+  expect(recipes['Fleet canary below target']).toEqual({ owner: 'RUN-DOCTOR', actions: ['recovery', 'owner-repair'] });
   for (const [line, r] of Object.entries(recipes)) {
-    expect([line, isSurgery(r.actions[0]) || own.has(r.actions[0]!)]).toEqual([line, true]);
+    expect([line, isSurgery(r.actions[0]) || own.has(r.actions[0]!) || (line === 'Fleet canary below target' && r.actions[0] === 'recovery')]).toEqual([line, true]);
     for (const a of r.actions.filter(isSurgery)) {
       expect([a, /budget|usd|cost|price|secret|token|account|login|permission|delete/i.test(a)]).toEqual([a, false]);
       if (a.startsWith('wake:')) expect(readGraphFile(join(policiesDir(), `../triggers/${a.slice(5)}.yaml`)).graph_id).toBe(a.slice(5));
       else expect(keys).toContain(`  ${/^value:([^:]+):/.exec(a)![1]}:`);
     }
   }
+});
+
+test('canary recovery is dispatched once and its failed receipt is not a healthy signal', () => {
+  const root = mkdtempSync(join(tmpdir(), 'canary-recovery-')), t0 = Date.UTC(2026, 11, 23);
+  const calls: (readonly string[])[] = [], line = 'Fleet canary below target', ref = 'fleet-canary';
+  const findings = new Map([[`${line}:${ref}`, { line, ref, evidence: 'failed probe' }]]);
+  const state = () => JSON.parse(readFileSync(join(root, 'loop-agents/fed-auditor/catch/heal.json'), 'utf8')).episodes[`${line}:${ref}`];
+  const tick = (now: number) => {
+    writeJsonAtomic(join(root, 'loop-agents/heal/last-tick.json'), { at: new Date(now).toISOString() });
+    watchHeal(root, now, findings, () => false, args => { calls.push(args); return { rc: 1, out: 'submit failed' }; }, 1000);
+  };
+  try {
+    tick(t0);
+    expect(calls).toEqual([['fail', 'submit', 'Fleet canary below target', '--kind', 'loop', '--ref', 'fleet-canary', '--by', 'FED-AUDITOR', '--evidence', 'failed probe']]);
+    expect(state()).toMatchObject({ status: 'open', receipt: { rc: 1, out: 'submit failed' } });
+    tick(t0 + 60_000);
+    expect(calls).toHaveLength(1);
+    expect(state().status).toBe('open');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('a step that cannot be read or fails says so and does nothing', () => {
@@ -109,7 +129,7 @@ test('an incident somebody else closed does not end the watch: that case closes 
     tick(t0 + 6 * 60_000, new Map([find('Judge line', 'x'), find('Train stalled', 'land')]), 'Main status stale');
     expect(state()['Main status stale:main'].status).toBe('closed');
     expect(state()['Train stalled:land']).toMatchObject({ status: 'open', dispatched: true });
-    expect(woke).toEqual(['four-hour-clear-sweep', 'land-graph']);
+    expect(woke).toEqual(['silence-watch-agent', 'land-graph']);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -129,7 +149,7 @@ test('a busy incident ledger holds back the one case whose recipe changed: its o
     writeFileSync(join(root, 'incidents/incident.lock'), String(process.pid)); // somebody alive is writing the ledger
     tick(t0 + 6 * 60_000, new Map([stop('Main status stale', 'main'), stop('Train stalled', 'land')]));
     expect(state().episodes['Main status stale:main']).toEqual(e);
-    expect(woke).toEqual(['four-hour-clear-sweep', 'land-graph']);
+    expect(woke).toEqual(['silence-watch-agent', 'land-graph']);
     expect(state().episodes['Train stalled:land'].incidentPending).toBe(true);
     rmSync(join(root, 'incidents/incident.lock'));
     tick(t0 + 7 * 60_000, new Map([stop('Main status stale', 'main')]));

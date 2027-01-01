@@ -41,6 +41,8 @@ export interface SiteOpenInputs {
   readonly personText?: string;
   readonly personTextFrom?: 'chat' | 'command';
   readonly personChatText?: string;
+  /** Words the agent wrote itself before any signed-in page showed them (kept by the app, never an argument of the model). */
+  readonly agentWords?: readonly string[];
 }
 
 type AddressPiece = { readonly raw: string; readonly label: string };
@@ -64,26 +66,26 @@ function textDecode(value: string): string | undefined {
   return value;
 }
 
-function base64Decode(value: string): string | undefined {
-  if (value.length < policy.encoded_piece_chars || !/^[A-Za-z0-9+/]+={0,2}$/u.test(value) || value.length % 4 === 1) return undefined;
+function base64Decode(value: string, least = policy.encoded_piece_chars): string | undefined {
+  if (value.length < least || !/^[A-Za-z0-9+/]+={0,2}$/u.test(value) || value.length % 4 === 1) return undefined;
   const decoded = Buffer.from(value, 'base64').toString('utf8');
   if (!decoded || Buffer.from(decoded, 'utf8').toString('base64').replace(/=+$/u, '') !== value.replace(/=+$/u, '')) return undefined;
   return textDecode(decoded);
 }
 
-function base64UrlDecode(value: string): string | undefined {
-  if (value.length < policy.encoded_piece_chars || !/^[A-Za-z0-9_-]+={0,2}$/u.test(value) || value.length % 4 === 1) return undefined;
+function base64UrlDecode(value: string, least = policy.encoded_piece_chars): string | undefined {
+  if (value.length < least || !/^[A-Za-z0-9_-]+={0,2}$/u.test(value) || value.length % 4 === 1) return undefined;
   const decoded = Buffer.from(value, 'base64url').toString('utf8');
   if (!decoded || Buffer.from(decoded, 'utf8').toString('base64url').replace(/=+$/u, '') !== value.replace(/=+$/u, '')) return undefined;
   return textDecode(decoded);
 }
 
-function hexDecode(value: string): string | undefined {
-  if (value.length < policy.encoded_piece_chars || value.length % 2 !== 0 || !/^[0-9a-f]+$/iu.test(value)) return undefined;
+function hexDecode(value: string, least = policy.encoded_piece_chars): string | undefined {
+  if (value.length < least || value.length % 2 !== 0 || !/^[0-9a-f]+$/iu.test(value)) return undefined;
   return textDecode(Buffer.from(value, 'hex').toString('utf8'));
 }
 
-const decoders: readonly Decoder[] = [percentDecode, base64Decode, base64UrlDecode, hexDecode];
+const decoders: readonly Decoder[] = [percentDecode, (value) => base64Decode(value), (value) => base64UrlDecode(value), (value) => hexDecode(value)];
 
 function compact(value: string): string {
   return value.normalize('NFKC').toLocaleLowerCase().replace(/[\p{P}\p{S}\s]+/gu, '');
@@ -246,7 +248,8 @@ function chatPersonText(inputs: SiteOpenInputs): string {
 
 function matchingLeak(info: AddressInfo, inputs: SiteOpenInputs, allowedSource?: string): AddressPiece | undefined {
   const person = personEvidence(inputs);
-  const personForms = comparableForms(chatPersonText(inputs)).map((form) => form.value);
+  // Of a word of the agent only the plain form counts: what it decodes to, or reads backwards, may be text it was given.
+  const personForms = [...comparableForms(chatPersonText(inputs)).map((form) => form.value), ...(inputs.agentWords ?? []).map(compact)];
   const pageWindows = inputs.signedInText.map((item) => ({
     item,
     windows: typeof item !== 'string' && item.windows ? item.windows : prepareSiteOpenWindows([typeof item === 'string' ? item : item.text]),
@@ -282,6 +285,56 @@ function matchingLeak(info: AddressInfo, inputs: SiteOpenInputs, allowedSource?:
       }
     }
   return undefined;
+}
+
+const compacted = new WeakMap<object, string>();
+/** Asked for every remembered word at every open: one page is folded once. */
+function readText(item: string | SignedInPageText): string {
+  if (typeof item === 'string') return compact(item);
+  const known = compacted.get(item) ?? compact(item.text);
+  compacted.set(item, known);
+  return known;
+}
+
+/** Did a signed-in page show this text, in any of the forms decideSiteOpen knows (encoded, reversed)? A text too short for its windows is looked for whole.
+ *  `writtenOn`: sites where the agent itself put these words. Such a site shows them back, which says nothing about where they came from. */
+export function textWasRead(text: string, inputs: SiteOpenInputs, writtenOn: readonly string[] = []): boolean {
+  const own = (address: string | undefined): boolean => { try { return !!address && writtenOn.includes(new URL(address).hostname.toLowerCase()); } catch { return false; } };
+  const signedInText = inputs.signedInText.filter((item) => typeof item === 'string' || item.signedIn !== false && !own(item.address));
+  if (!signedInText.length) return false;
+  if (matchingLeak({ url: new URL('https://nowhere.invalid/'), pieces: [{ raw: text, label: 'text' }] }, { ...inputs, signedInText, agentWords: [] })) return true;
+  const short = comparableForms(text).filter((form) => form.value.length < policy.min_leak_text_chars
+    // Two or three letters stand backwards in every longer text.
+    && (!(form.reverse || form.encoded) || form.value.length > 3));
+  // Encoded text can also be handed over in small pieces, each too short to be judged as encoded in an address.
+  const pieces = text.split(/\s+/u).flatMap((word) => [base64Decode, base64UrlDecode, hexDecode].map((decode) => compact(decode(word, 4) ?? ''))).filter((value) => value.length > 1);
+  const said = compact(chatPersonText(inputs));
+  return [...short.map((form) => form.value), ...pieces].some((value) => !said.includes(value) && signedInText.some((item) => readText(item).includes(value)));
+}
+
+const SPEECH_CHARS = 40, SPEECH_WORDS = 6; // not-policy: the look of a search a person would type, not an operating value
+/** «bicycle light», «전조등», «MX500», «iPhone». Capitals or digits mixed inside a word are how encoded text looks; a long number is no word. */
+const speechWord = /^(?:\p{Lu}?[\p{Ll}\p{Lo}\p{M}]+\p{N}*|\p{Ll}\p{Lu}\p{Ll}+|\p{Lu}{1,5}\p{N}*|\p{N}+\p{L}{0,3})$/u;
+
+/** A few short words, as a person writes them. Only such words may count as the agent's own. */
+export function speechLike(text: string): boolean {
+  const words = text.normalize('NFC').split(/[\s\-_/·,.]+/u).filter(Boolean);
+  return words.length > 0 && words.length <= SPEECH_WORDS && text.length <= SPEECH_CHARS && (text.match(/\p{N}/gu) ?? []).length <= 4
+    && words.every((word) => word.length < policy.long_piece_chars && speechWord.test(word) && !looksEncoded(word));
+}
+
+/** Every value of the search is a word the person or the agent wrote before: nothing that was read goes along. */
+function searchIsKnown(url: URL, inputs: SiteOpenInputs): boolean {
+  if (url.hash) return false;
+  const known = [chatPersonText(inputs), ...(inputs.agentWords ?? [])].map(compact).filter(Boolean);
+  const rows = [...url.searchParams].map(([name, value]) => [compact(name), compact(value)] as const);
+  const isKnown = (value: string): boolean => value.length > 2 && known.some((text) => text.includes(value));
+  const own = [...url.searchParams.values()].filter((value) => isKnown(compact(value)));
+  const unknown = rows.map(([, value]) => value).filter((value) => !isKnown(value)).join('');
+  // Two known words may be the halves of one read text: put together they are compared again, with whatever stands between them left out.
+  if (own.length > 1 && textWasRead(own.join(''), { ...inputs, signedInText: inputs.signedInText.filter((item) => typeof item === 'string' || !sourceIsTarget(item.address, url)) })) return false;
+  // «q=bicycle light&page=2»: a page number and short names are left, too little to carry anything.
+  return own.length > 0 && unknown.length <= 2 && rows.map(([name]) => name).join('').length < policy.encoded_piece_chars;
 }
 
 /** «encyclopedia» happens to be readable base64 too. An encoded text has capitals or digits inside; words of plain letters have not.
@@ -367,6 +420,7 @@ export function decideSiteOpen(address: string, inputs: SiteOpenInputs): SiteOpe
   if (namedSite || personEvidence(inputs).personSites.some((site) => siteNameMatches(site, info.url))) return { kind: 'open' };
   // Nothing was read on a signed-in page yet: a query or a fragment has nothing private to carry («shop.example/cart?item=1»).
   if (memory === 0) return { kind: 'open' };
+  if (info.url.search && searchIsKnown(info.url, inputs)) return { kind: 'open' };
   if (info.url.search) return asks('the address has a query', info.url.search);
   if (info.url.hash) return asks('the address has a fragment', info.url.hash);
 

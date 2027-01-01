@@ -88,13 +88,14 @@ export interface World {
   readonly root: string;
 }
 
-function world(opts: { plans: unknown[]; planFor?: (user: string) => unknown; pastFailures?: Record<string, number>; failAlways?: readonly string[]; boardRefuses?: boolean; graphChildren?: boolean; random: () => number }): World {
+function world(opts: { plans: unknown[]; planFor?: (user: string) => unknown; pastFailures?: Record<string, number>; failAlways?: readonly string[]; boardRefuses?: boolean; graphChildren?: boolean; maxReplans?: number; random: () => number }): World {
+  const policy = loadFleetDecomposePolicy();
   const root = mkdtempSync(join(tmpdir(), 'sim-fleet-decompose-'));
   const prompts: string[] = []; const registered: string[] = []; const launches: string[] = []; const cards: DecomposeCard[] = []; const blocked: string[] = [];
   let answer = 0;
   let pr = 43000 + Math.floor(opts.random() * 100) * 10;
   const ports: FleetDecomposePorts = {
-    policy: loadFleetDecomposePolicy(),
+    policy: opts.maxReplans === undefined ? policy : { ...policy, plan: { ...policy.plan, maxReplans: opts.maxReplans } },
     fileExists: (p) => REPO.has(p),
     pathState: (p) => (REPO.has(p) ? 'file' : [...REPO].some((f) => f.startsWith(`${p}/`)) ? 'dir' : 'missing'),
     listFiles: () => [...REPO],
@@ -189,6 +190,17 @@ async function indivisibleScene(ctx: SimWorldScenarioContext): Promise<Outcome> 
     same('no side effects', [w.registered.length, w.launches.length, w.cards.length, w.blocked.length], [0, 0, 0, 0]),
     same('summary says one capsule', out.summary.includes('big but indivisible') && out.summary.includes('launchable as one capsule') && !out.summary.includes('no capsule'), true),
   ));
+}
+
+/** plans with 4, 3 and 2 faults and then a good one: past max_replans it goes on while a plan is better than all before it ·
+ *  2 faults every time: it stops at max_replans and the cell runs whole · max_replans 0: the first rejected plan is the last. */
+async function replanWhileBetterScene(ctx: SimWorldScenarioContext): Promise<Outcome> {
+  const faulty = (n: number) => ({ subcells: [...TWO.subcells, ...Array.from({ length: n }, (_, i) => sub(`ENT-LEDGER-UNIFY-${i + 3}`, [`src/nowhere/${i}.ts`]))] });
+  const run = (plans: Record<string, unknown>[], calls: number, terminal: string, maxReplans?: number) => inWorld({ plans, maxReplans, pastFailures: { 'ENT-LEDGER-UNIFY': 2 }, random: ctx.random }, BIG_GOAL,
+    (w, out) => first(same('terminal', out.terminal, terminal), same('llm calls', w.prompts.length, calls), same('cards', w.cards.length, 0)));
+  const better = await run([faulty(4), faulty(3), faulty(2), TWO], 4, 'decomposed');
+  const stuck = better.ok ? await run([faulty(2)], 3, 'indivisible') : better;
+  return stuck.ok ? run([faulty(2), TWO], 1, 'indivisible', 0) : stuck;
 }
 
 /** every board write refused (the HQ relay too) → unregistered → needs a person · not one sub-cell launched. */
@@ -451,6 +463,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: 'DECOMPOSE-TINY-UNTOUCHED', title: 'goal-decompose: a tiny cell → launch as is · no brain · no board row · no child', run: tinyUntouchedScene },
   { id: 'DECOMPOSE-NEEDS-DESIGN', title: 'goal-decompose: open questions → a decision card with them · no launch', run: needsDesignScene },
   { id: 'DECOMPOSE-INDIVISIBLE', title: 'goal-decompose: a big cell with no valid split after max_replans → indivisible (launched as one capsule) · no board row · no child · no card', run: indivisibleScene },
+  { id: 'DECOMPOSE-REPLAN-WHILE-BETTER', title: 'goal-decompose: plans with 4, 3 and 2 faults go on to a good one past max_replans · the same faults again and again stop there · max_replans 0 never plans again', run: replanWhileBetterScene },
   { id: 'DECOMPOSE-BOARD-UNREGISTERED', title: 'goal-decompose: every board write refused (HQ relay too) → needs a person · no sub-cell launched', run: boardUnregisteredScene },
   { id: 'DECOMPOSE-GRAPH-CHILD-PR', title: 'goal-decompose: graph-engine children ending «graph pr-opened · … · pr <url>» count as done on the first try (one launch each · no duplicate PR · parent decomposed) · a gate-failed graph child still blocks', run: graphChildPrScene },
   { id: 'DECOMPOSE-SUBCELL-FAILS-TWICE', title: 'goal-decompose: a sub-cell fails twice → dependants never start · parent blocked with the autopsy', run: subcellFailsTwiceScene },

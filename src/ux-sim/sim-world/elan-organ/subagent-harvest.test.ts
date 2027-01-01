@@ -9,11 +9,19 @@ for (const scene of simWorldScenarios) test(scene.id, async () => {
   const universeRoot = mkdtempSync(join(tmpdir(), 'subagent-harvest-'));
   try {
     const run = { world: 'elan-organ', engine: 'graph', seed: 1 } as const;
+    const recorder = createSimWorldRecorder({ ...run, dir: universeRoot, scenario: scene.id });
+    const checks: Record<string, unknown>[] = [];
+    const event = recorder.event.bind(recorder);
+    recorder.event = (name, data) => {
+      if (data && typeof data === 'object' && 'checks' in data) checks.push((data as { checks: Record<string, unknown> }).checks);
+      event(name, data);
+    };
     expect(await scene.run({ ...run, scenarioId: scene.id, universeRoot, random: () => 0,
       device: () => { throw Error('No devices'); },
-      recorder: createSimWorldRecorder({ ...run, dir: universeRoot, scenario: scene.id }),
+      recorder,
       readProduct: () => { throw new Error('Unexpected product read'); },
     })).toEqual({ ok: true });
+    if (scene.id === 'GOAL-SUBAGENT-FLEET-HARVEST-PATCH-TO-PR-PROOF') expect(checks.at(-1)?.handoff).toBe(true);
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
 });
 

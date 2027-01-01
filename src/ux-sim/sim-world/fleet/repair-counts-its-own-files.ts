@@ -68,6 +68,54 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     assert.deepEqual([heavy.placed().some(y => y.kind === 'subagent'), heavy.row().isolationLevel], [false, 'L3']);
     return { clean, own, undone };
   }),
+  scene('SCENES-ONLY', 'A pull request of scenes alone goes to a light body, also when a scene lies under a protected path; a product file on such a path is handed back', async root => {
+    const SCENE = 'src/ux-sim/sim-world/auth/session.ts', OLD = `security, money or a customer's PC: auth:${SCENE}`;
+    const run = async (name: string, own?: string, beside?: string, marked?: string) => {
+      const w = await world(join(root, name), { 42: { branch: BRANCH, file: SCENE } }); if (beside) w.push(BRANCH, beside, 'its own part\n');
+      if (marked) { const path = join(w.d().dir, 'ledger.json'), l = JSON.parse(readFileSync(path, 'utf8')) as Ledger; Object.assign(Object.values(l.goals)[0]!, { isolationLevel: 'L3', notLight: marked }); writeFileSync(path, JSON.stringify(l)); }
+      const [x] = w.placed(), before = w.tip(BRANCH), told = x?.goals[0]?.goal?.includes('commit nothing and name that file');
+      if (x?.kind !== 'subagent' || !own) return [x?.kind === 'subagent', w.row().notLight];
+      w.answer(x, f => { writeFileSync(join(f, SCENE), 'repaired\n'); writeFileSync(join(f, own), 'repaired\n'); git(f, ['add', '-A']); git(f, ['commit', '-qm', 'repair']); }); await w.harvest();
+      return [told, w.tip(BRANCH) !== before, w.row().isolationLevel === 'L3', new RegExp(`"why":"the repair touched: [^"]*${KEPT}`, 'u').test(w.log())];
+    };
+    const seen = { scenes: await run('scenes', SCENE), product: await run('product', KEPT), beside: await run('beside', undefined, PART), kept: await run('kept', undefined, KEPT),
+      // The rows a build before this one kept: the one of scenes alone goes now, the other stays with the reason in full.
+      old: await run('old', SCENE, undefined, OLD), old_beside: await run('old-beside', undefined, PART, OLD), old_kept: await run('old-kept', SCENE, undefined, `security, money or a customer's PC: auth:${KEPT}`) };
+    assert.deepEqual(seen, { scenes: [true, true, false, false], product: [true, false, true, true], beside: [false, `${OLD} beside ${PART}`], kept: [false, seen.kept[1]],
+      old: [true, true, false, false], old_beside: [false, `${OLD} beside ${PART}`], old_kept: [false, `security, money or a customer's PC: auth:${KEPT}`] });
+    assert.match(String(seen.kept[1]), /^security, money/u);
+    return seen;
+  }),
+  scene('EVERY-ROAD', 'A guarded repair never starts in a light body: not as a subagent, not as the child of a server without a login, not when its files are unread or read otherwise a moment later', async root => {
+    type Facts = ReturnType<NonNullable<ConductorPorts['repairFacts']>>;
+    const guarded = { files: [KEPT], conflict: false };
+    const run = async (name: string, o: { file?: string; child?: boolean; then?: (now: Facts) => Facts; level?: string }) => {
+      const w = await world(join(root, name), { 42: { branch: BRANCH, ...(o.file ? { file: o.file } : {}) } }), ports = w.d().ports, ask = ports.repairFacts!, path = join(w.d().dir, 'ledger.json');
+      let reads = 0;
+      // The line reads it first; what stands at the door a moment later is another answer.
+      Object.assign(ports, { repairFacts: (t: Parameters<typeof ask>[0]) => { const now = ask(t); return ++reads > 1 && o.then ? o.then(now) : now; }, ...(o.child ? { githubLogin: () => false } : {}) });
+      const l = JSON.parse(readFileSync(path, 'utf8')) as Ledger, g = Object.values(l.goals)[0]!;
+      if (o.child) Object.assign(g, { isolationLevel: 'L3', notLight: 'a light body gave it back' }); else if (o.level) Object.assign(g, { isolationLevel: o.level });
+      writeFileSync(path, JSON.stringify(l));
+      const kinds = w.placed().map(x => x.kind), events = w.log().trim().split('\n').map(x => JSON.parse(x) as Record<string, unknown>), placed = events.find(e => e.kind === 'placed');
+      return { kinds, stopped: events.filter(e => e.kind === 'repair-not-light').map(e => [e.head === w.tip(BRANCH), e.why]), stays: w.row().notLight ?? null, status: w.row().status,
+        placed: placed ? [placed.lightRepair, placed.repairHead === w.tip(BRANCH), placed.lightWhy] : null };
+    };
+    const why = `security, money or a customer's PC: auth:${KEPT}`, unread = 'what it changes could not be read';
+    const seen = { plain: await run('plain', {}), child: await run('child', { child: true }),
+      kept: await run('kept', { file: KEPT }), kept_child: await run('kept-child', { file: KEPT, child: true }), kept_level: await run('kept-level', { file: KEPT, level: 'L2b' }),
+      turned: await run('turned', { then: () => guarded }), turned_child: await run('turned-child', { child: true, then: () => guarded }),
+      gone: await run('gone', { then: () => null }), gone_child: await run('gone-child', { child: true, then: () => null }) };
+    const ok = '1 files, none of sign-in, money or a customer\'s PC';
+    assert.deepEqual([seen.plain.kinds, seen.plain.placed, seen.child.kinds, seen.child.placed], [['subagent'], [42, true, ok], ['child-harness'], [42, true, ok]], JSON.stringify(seen).slice(0, 1400));
+    for (const [name, x] of Object.entries(seen)) if (/^(?:turned|gone)|_child$/u.test(name)) assert.deepEqual([x.kinds, x.placed, x.status], [[], null, 'verified'], `${name} ${JSON.stringify(x)}`);
+    // A server with a login keeps the heavier body for it.
+    for (const x of [seen.kept, seen.kept_level]) assert.deepEqual([x.kinds, x.stays?.startsWith('security, money'), x.placed?.[0]], [['child-harness'], true, undefined], JSON.stringify(x));
+    for (const x of [seen.turned, seen.turned_child]) assert.deepEqual([x.stopped, x.stays], [[[true, why]], why], JSON.stringify(x));
+    // Unread is no finding about it: it is not marked, and the next round asks again.
+    for (const x of [seen.gone, seen.gone_child]) assert.deepEqual([x.stopped, x.stays === unread], [[[true, unread]], false], JSON.stringify(x));
+    return seen;
+  }),
   scene('MAIN-TEST', "A test that main changed, and changed again after the repair merged it, is main's own; the pull request's own test still may not ask for less", async root => {
     const TEST = 'src/both.test.ts', said = (...x: string[]) => x.map(n => `test('${n}', () => { expect(${n}).toBe(0); });\n`).join('');
     const run = async (name: string, own: (folder: string) => void, mine = false, later = true) => {

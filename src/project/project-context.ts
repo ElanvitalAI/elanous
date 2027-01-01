@@ -19,10 +19,12 @@
 //          판단 근거 = the policy's instruction list ⊕ the knowledge retrieval (BM25 ⊕ cosine RRF, project-knowledge.yaml) ·
 //          수복과 인계 = a missing or unreadable file is skipped and named in `skipped`, a failed index keeps its status in the manifest
 //          and the next sync retries — reading context never breaks a turn or an organ (callers fail soft).
-import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
-import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { parse as parseYaml } from 'yaml';
 import { debug } from '../debug/log.js';
+import { redactSecretText } from '../debug/secret-redaction.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { getProjectKnowledge, isSupportedKnowledgeFile, safeUploadName, type KnowledgeHit, type ProjectKnowledge } from './project-knowledge.js';
 import { ProjectStore, type Project } from './project-store.js';
@@ -32,7 +34,10 @@ import { ProjectStore, type Project } from './project-store.js';
 export interface ProjectContextPolicy {
   readonly instructionFiles: readonly string[];
   readonly contextFolder: string;
+  readonly stateFile: string;
   readonly maxInstructionChars: number;
+  readonly maxStateChars: number;
+  readonly maxStateSteps: number;
   readonly maxReadRows: number;
 }
 
@@ -58,10 +63,19 @@ export function parseProjectContextPolicy(raw: unknown): ProjectContextPolicy {
     if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1) throw new Error(`project-context policy: ${key} must be a positive integer`);
     return v;
   };
+  const optInt = (key: string, fallback: number): number => {
+    const v = p[key];
+    if (v === undefined) return fallback;
+    if (typeof v !== 'number' || !Number.isSafeInteger(v) || v < 1) throw new Error(`project-context policy: ${key} must be a positive integer`);
+    return v;
+  };
   return {
     instructionFiles,
     contextFolder: plainRelative(p.context_folder, 'context_folder'),
+    stateFile: p.state_file === undefined ? 'STATE.md' : plainRelative(p.state_file, 'state_file'),
     maxInstructionChars: int('max_instruction_chars'),
+    maxStateChars: optInt('max_state_chars', 8000),
+    maxStateSteps: optInt('max_state_steps', 5),
     maxReadRows: int('max_read_rows'),
   };
 }
@@ -108,7 +122,39 @@ export interface ProjectContextReading {
 
 export interface ContextReadRow { readonly at: string; readonly by: 'chat' | 'organ'; readonly ref: string; readonly files: readonly string[] }
 
+export type WorkStepStatus = 'done' | 'failed' | 'aborted' | 'timeout' | 'empty';
+
+export interface WorkStepState {
+  readonly stepId?: string;
+  readonly by: 'chat' | 'organ';
+  readonly ref: string;
+  readonly brain?: string;
+  readonly status: WorkStepStatus;
+  readonly goal?: string;
+  readonly summary: string;
+  readonly next?: string;
+  readonly files?: readonly string[];
+  readonly at?: string;
+}
+
+export interface StateNoteResult {
+  readonly ok: boolean;
+  readonly path?: string;
+  readonly written?: boolean;
+  readonly reason?: string;
+}
+
 export const evidenceLine = (file: string): string => `Read: ${file}`;
+
+/** Scrub keys, login credentials, and tokens before writing the folder state note. */
+export function scrubStateText(input: string): string {
+  const base = redactSecretText(input);
+  return base
+    .replace(/\b(passphrase|passcode|login(?:[_-]?(?:user|name|id|pass|key))?)\b(\s*[:=]\s*)(["']?)[^\s"',;)]+/gi, '$1$2$3***')
+    .replace(/\r?\n/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 
 // ── receptor ────────────────────────────────────────────────────────
 
@@ -283,11 +329,17 @@ export class ProjectContextReceptor {
     return out;
   }
 
+  /** The rule files are the person's own: they are read here and never written, joined or tidied. A chat reads every one of them. */
   private instructionFiles(folder: string): { files: InstructionFile[]; skipped: string[] } {
     const files: InstructionFile[] = []; const skipped: string[] = [];
+    const seenSources = new Set<string>();
+    const seenTexts = new Set<string>();
     let realFolder: string;
     try { realFolder = realpathSync(folder); } catch { return { files, skipped }; }
-    for (const rel of this.policy.instructionFiles) {
+    const candidates = this.policy.instructionFiles.includes(this.policy.stateFile)
+      ? this.policy.instructionFiles
+      : [...this.policy.instructionFiles, this.policy.stateFile];
+    for (const rel of candidates) {
       const path = join(folder, ...rel.split('/'));
       // an instruction file must resolve inside the project (a context/ or file link to another place is not this project's)
       try {
@@ -295,12 +347,18 @@ export class ProjectContextReceptor {
         if (inside.startsWith('..') || isAbsolute(inside)) { skipped.push(rel); continue; }
       } catch { continue; }
       let text: string;
-      try { text = readFileSync(path, 'utf8'); }
+      try {
+        const sourcePath = realpathSync(path);
+        if (seenSources.has(sourcePath)) continue;
+        seenSources.add(sourcePath);
+        text = readFileSync(sourcePath, 'utf8');
+      }
       catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') skipped.push(rel);
         continue;
       }
-      if (!text.trim()) continue;
+      if (!text.trim() || seenTexts.has(text)) continue;
+      seenTexts.add(text);
       const cut = text.length > this.policy.maxInstructionChars;
       files.push({ file: rel, path, text: cut ? `${text.slice(0, this.policy.maxInstructionChars)}\n… (cut)` : text, cut });
     }
@@ -325,7 +383,14 @@ export class ProjectContextReceptor {
     const p = this.project(projectId);
     const folder = p?.primaryFolder ?? null;
     if (folder) this.ensureRegistered(projectId);
-    const { files: instructions, skipped } = folder ? this.instructionFiles(folder) : { files: [] as InstructionFile[], skipped: [] as string[] };
+    let panelInstructions: string | undefined;
+    try { panelInstructions = this.knowledgeStore().instructionsBlock(projectId); }
+    catch (error) {
+      debug.log('project.context', 'instructions-unavailable', { reason: error instanceof Error ? error.message : String(error) }, { level: 'warn' });
+    }
+    const { files: instructions, skipped } = folder
+      ? this.instructionFiles(folder)
+      : { files: [] as InstructionFile[], skipped: [] as string[] };
     let passages: KnowledgeHit[] = []; let passagesBlock: string | undefined;
     if (query.trim()) {
       try {
@@ -345,13 +410,12 @@ export class ProjectContextReceptor {
       const file = folder && hit.path ? this.relativeName(folder, hit.path) : hit.name;
       if (!files.includes(file)) files.push(file);
     }
-    let panelInstructions: string | undefined;
-    try { panelInstructions = this.knowledgeStore().instructionsBlock(projectId); }
-    catch (error) {
-      debug.log('project.context', 'instructions-unavailable', { reason: error instanceof Error ? error.message : String(error) }, { level: 'warn' });
-    }
+    const panelBody = panelInstructions?.replace(/^Project instructions \(set in the Elanous Project panel\):\n/u, '').trim() ?? '';
+    const visibleInstructions = panelBody
+      ? instructions.filter((f) => !((f.file === 'AGENTS.md' || f.file === 'CLAUDE.md') && f.text.trim() === panelBody))
+      : instructions;
     const block = [
-      ...instructions.map((f) => `Project instructions (${f.file}):\n${f.text}`),
+      ...visibleInstructions.map((f) => `Project instructions (${f.file}):\n${f.text}`),
       ...(panelInstructions ? [panelInstructions] : []),
       ...(passagesBlock ? [passagesBlock] : []),
     ].join('\n\n');
@@ -392,6 +456,158 @@ export class ProjectContextReceptor {
     }
     return rows.reverse().slice(0, Math.max(0, limit));
   }
+
+  /**
+   * CHAT-STATE-IN-FOLDER — update the folder's state note at the end of a work step so a new chat with any AI brain
+   * can continue from it. Never stores keys, login credentials, or other secrets; writes atomically via temp+rename.
+   */
+  recordStepState(projectId: string, step: WorkStepState): StateNoteResult {
+    const p = this.project(projectId);
+    if (!p) return { ok: false, reason: 'no-project-folder' };
+    const statePath = join(p.primaryFolder, ...this.policy.stateFile.split('/'));
+    const parent = dirname(statePath);
+    try {
+      mkdirSync(parent, { recursive: true });
+      const realFolder = realpathSync(p.primaryFolder);
+      const realParent = realpathSync(parent);
+      const inside = relative(realFolder, realParent);
+      if (inside.startsWith('..') || isAbsolute(inside)) {
+        debug.log('project.context', 'state-outside-project', {}, { level: 'warn' });
+        return { ok: false, reason: 'state-outside-project' };
+      }
+      let there = false;
+      try {
+        const st = lstatSync(statePath);
+        there = true;
+        if (st.isSymbolicLink() || !st.isFile()) return { ok: false, reason: 'unsafe-state-path' };
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return { ok: false, reason: 'state-stat-failed' };
+      }
+
+      const at = step.at ?? this.now().toISOString();
+      const brainLabel = scrubStateText(step.brain || step.ref || step.by);
+      const refLabel = scrubStateText(step.ref || step.by);
+      const goal = step.goal ? scrubStateText(step.goal).slice(0, 400) : '';
+      const summary = scrubStateText(step.summary || (step.status === 'done' ? 'Step completed.' : `Step ${step.status}.`)).slice(0, 1200);
+      const next = step.next ? scrubStateText(step.next).slice(0, 400) : '';
+      const files = (step.files ?? []).map((f) => scrubStateText(f)).filter(Boolean);
+      const stepId = step.stepId ? scrubStateText(step.stepId).replace(/-->/g, '') : '';
+
+      const existingState = this.readStateText(statePath);
+      // Only a note that begins as the one written below is Elanous's own. Any other file of this name is the person's (or cannot be
+      // read): a rewrite would drop its task lists and cut it at the limit.
+      if (there && !/^# Project State\r?\n\r?\n- \*\*Updated:\*\* \d{4}-\d\d-\d\dT/.test(existingState)) {
+        return { ok: true, path: statePath, written: false, reason: 'not-our-file' };
+      }
+      const existingLines = this.readStateStepLines(existingState);
+      if (stepId && existingLines.some((line) => line.includes(`<!-- step:${stepId} -->`))) {
+        return { ok: true, path: statePath, written: false, reason: 'duplicate-step' };
+      }
+
+      const parts = [
+        goal ? `Goal: ${goal}` : '',
+        `Result: ${summary}`,
+        next ? `Next: ${next}` : '',
+      ].filter(Boolean).join(' | ');
+      const stepTag = stepId ? ` <!-- step:${stepId} -->` : '';
+      const newLine = `- [${at}] **${step.status}** (${step.by} · ${brainLabel} · ref:${refLabel}) — ${parts}${stepTag}`;
+      const stripTs = (line: string) => line.replace(/^- \[[^\]]+\]\s*/, '');
+      if (!stepId && existingLines.length > 0 && stripTs(existingLines[0]!) === stripTs(newLine)) {
+        return { ok: true, path: statePath, written: false, reason: 'duplicate-step' };
+      }
+
+      const recentLines = [newLine, ...existingLines].slice(0, this.policy.maxStateSteps);
+      const header = [
+        '# Project State',
+        '',
+        `- **Updated:** ${at}`,
+        `- **Project:** ${scrubStateText(p.name)}`,
+        `- **Last step:** ${step.status} (${step.by} · ${brainLabel})`,
+        ...(goal ? [`- **Current goal:** ${goal}`] : []),
+        `- **Summary:** ${summary}`,
+        ...(next ? [`- **Next:** ${next}`] : []),
+        ...(files.length ? [`- **Files:** ${files.join(', ')}`] : []),
+      ];
+      const preservedNotes = this.readStateNotes(existingState);
+      // Bound only our generated material. Never truncate or redact the person's bytes.
+      const limit = this.policy.maxStateChars;
+      const heading = '\n## Recent steps\n';
+      const endMarker = '<!-- Elanous recent steps end -->\n';
+      let generatedHeader = redactSecretText(header.join('\n'));
+      const firstStepSize = redactSecretText(recentLines[0] ?? '').length + 1;
+      const headerBudget = Math.max(0, limit - heading.length - endMarker.length - firstStepSize);
+      if (generatedHeader.length > headerBudget) {
+        // Cut at a line boundary so the next update can still identify the header.
+        const prefix = generatedHeader.slice(0, headerBudget);
+        generatedHeader = prefix.slice(0, Math.max(0, prefix.lastIndexOf('\n')));
+      }
+      let generated = generatedHeader + heading;
+      for (const line of recentLines) {
+        const safeLine = redactSecretText(line) + '\n';
+        if (generated.length + safeLine.length + endMarker.length > limit) break;
+        generated += safeLine;
+      }
+      const content = generated + endMarker + preservedNotes;
+
+      const tmpPath = join(parent, `.${basename(statePath)}.${process.pid}.${randomUUID()}.tmp`);
+      try {
+        writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o644 });
+        renameSync(tmpPath, statePath);
+      } catch (err) {
+        try { unlinkSync(tmpPath); } catch { /* ignore cleanup failure */ }
+        throw err;
+      }
+      debug.log('project.context', 'state-updated', { by: step.by, status: step.status, steps: recentLines.length });
+      return { ok: true, path: statePath, written: true };
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      debug.log('project.context', 'state-write-failed', { reason }, { level: 'warn' });
+      return { ok: false, reason };
+    }
+  }
+
+  private readStateText(statePath: string): string {
+    try { return readFileSync(statePath, 'utf8'); } catch { return ''; }
+  }
+
+  // Legacy notes have no ownership markers. Recognize only the generated header at
+  // the start and the contiguous, generated-looking entries under Recent steps.
+  private stateGeneratedSpans(text: string): { headerEnd: number; stepsStart: number; stepsEnd: number } {
+    const header = /^# Project State\n\n(?:- \*\*(?:Updated|Project|Last step|Current goal|Summary|Next|Files):\*\*[^\n]*\n)*/.exec(text);
+    const headerEnd = header?.[0].length ?? 0;
+    const stepPattern = /- \[[^\]\n]+\] \*\*(?:done|failed|[^*\n]+)\*\* \([^\n]* · [^\n]* · ref:[^\n]*\) — [^\n]*\n/g;
+    const headingPattern = /^## Recent steps\n/gm;
+    headingPattern.lastIndex = headerEnd;
+    let heading: RegExpExecArray | null;
+    while ((heading = headingPattern.exec(text))) {
+      const bodyStart = headingPattern.lastIndex;
+      stepPattern.lastIndex = bodyStart;
+      const marker = '<!-- Elanous recent steps end -->\n';
+      const first = stepPattern.exec(text);
+      if ((!first || first.index !== bodyStart) && !text.startsWith(marker, bodyStart)) continue;
+      let end = first?.index === bodyStart ? stepPattern.lastIndex : bodyStart;
+      while (true) {
+        stepPattern.lastIndex = end;
+        const next = stepPattern.exec(text);
+        if (!next || next.index !== end) break;
+        end = stepPattern.lastIndex;
+      }
+      if (text.startsWith(marker, end)) end += marker.length;
+      return { headerEnd, stepsStart: heading.index, stepsEnd: end };
+    }
+    return { headerEnd, stepsStart: text.length, stepsEnd: text.length };
+  }
+
+  private readStateStepLines(text: string): string[] {
+    const { stepsStart, stepsEnd } = this.stateGeneratedSpans(text);
+    return text.slice(stepsStart, stepsEnd).split('\n').slice(1).filter((line) => line.startsWith('- ['));
+  }
+
+  private readStateNotes(text: string): string {
+    const { headerEnd, stepsStart, stepsEnd } = this.stateGeneratedSpans(text);
+    return text.slice(headerEnd, stepsStart) + text.slice(stepsEnd);
+  }
+
 }
 
 let shared: ProjectContextReceptor | null = null;

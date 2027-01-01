@@ -1,5 +1,6 @@
 import { deepEqual, equal, ok } from 'node:assert/strict';
-import { mkdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { answerAndStart, handDiskRow, liveHandWtAgeDeps, loadHandWtAgePolicy, readHandWtAgeReceipt, runHandWtAge, writeHandWtAgeReceipt } from '../../../kit/reap/hand-wt-age.js';
 import type { SimWorldScenario } from '../types.js';
@@ -60,6 +61,48 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       deepEqual(normalTwo.removed, normalOne.removed); deepEqual(normalTwo.caches, normalOne.caches);
       deepEqual(normalTwo.removed, [batch]);
       ok(normalTwo.mode === 'normal' && normalOne.mode === 'normal');
+      // A separate garden keeps the original disk checks' inputs untouched. Use real linked
+      // worktrees and a local origin so the pass itself decides what is saved.
+      const garden = join(base, 'garden'); const gardenHome = join(base, 'garden-home');
+      const repo = join(base, 'repo'); const origin = join(base, 'origin.git');
+      mkdirSync(repo, { recursive: true });
+      const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, stdio: 'pipe' });
+      git(repo, 'init', '-q', '-b', 'main'); git(repo, 'config', 'user.name', 'Scene'); git(repo, 'config', 'user.email', 'scene@example.test');
+      writeFileSync(join(repo, 'file'), 'saved\n'); git(repo, 'add', 'file'); git(repo, 'commit', '-qm', 'saved');
+      git(repo, 'clone', '-q', '--bare', repo, origin); git(repo, 'remote', 'add', 'origin', origin);
+      const trees = join(garden, 'HAND', 'worktrees'); mkdirSync(trees, { recursive: true });
+      const tree = (name: string) => { const path = join(trees, name); git(repo, 'worktree', 'add', '-q', '-b', `scene-${name}`, path); return path; };
+      const clean = tree('old-clean'); const never = tree(policy.neverRemove[0]!);
+      const recent = tree('recent'); const busy = tree('busy'); const unsaved = tree('unsaved'); const middle = tree('middle');
+      writeFileSync(join(unsaved, 'file'), 'only here\n'); git(unsaved, 'add', 'file'); git(unsaved, 'commit', '-qm', 'unsaved');
+      const age = (path: string, date: Date) => {
+        for (const name of readdirSync(path)) { const child = join(path, name); if (statSync(child).isDirectory()) age(child, date); else utimesSync(child, date, date); }
+        utimesSync(path, date, date);
+      };
+      const ancient = new Date(now.getTime() - (policy.maxAgeDays * 24 + 48) * 3600000);
+      for (const path of [clean, never, busy, unsaved]) age(path, ancient);
+      age(recent, now);
+      age(middle, new Date(now.getTime() - ((policy.maxAgeDays * 24 + policy.pressure.maxAgeHours) / 2) * 3600000));
+      const gardenFleet = join(gardenHome, policy.pressure.fleetBatchRoot.slice(2));
+      const protectedBatch = join(gardenFleet, 'fc-incomplete'); mkdirSync(protectedBatch, { recursive: true });
+      writeFileSync(join(protectedBatch, 'goals.json'), '{}'); age(protectedBatch, ancient);
+      const gardenCaches = policy.pressure.caches.map(entry => join(gardenHome, entry.slice(2)));
+      for (const cache of gardenCaches) mkdirSync(cache, { recursive: true });
+      const gardenDeps = { ...deps, busyPaths: () => [busy], device: (path: string) => path === garden ? 1 : 2 };
+      const gardenRun = () => runHandWtAge({ root: garden, homeDir: gardenHome, stateRoot: join(base, 'garden-state'), policy, apply: false, fleetBelowMb: 60000 }, gardenDeps);
+      sameDisk = false; low = 50000;
+      const gardenNormal = gardenRun();
+      equal(gardenNormal.mode, 'normal');
+      equal(gardenNormal.kept['never-remove'], 1, `normal never-remove: expected 1, observed ${gardenNormal.kept['never-remove'] ?? 0}`);
+      deepEqual(gardenNormal.removed, [clean]); deepEqual(gardenNormal.caches, []);
+      deepEqual(gardenNormal.kept, { busy: 1, 'never-remove': 1, recent: 2, 'commits-only-here': 1, 'fleet-layout-unknown': 1 });
+      deepEqual(gardenNormal.onlyHere, [unsaved]);
+      low = 15000;
+      const gardenPressure = gardenRun();
+      equal(gardenPressure.mode, 'pressure'); deepEqual(gardenPressure.removed, [middle, clean].sort());
+      deepEqual(gardenPressure.caches, gardenCaches);
+      deepEqual(gardenPressure.kept, { busy: 1, 'never-remove': 1, recent: 1, 'commits-only-here': 1, 'fleet-layout-unknown': 1 });
+      deepEqual(gardenPressure.onlyHere, [unsaved]);
       ctx.recorder.event('cleaner.full-disk', { mode: receipt.mode, held: row.status, unread: true });
       return { ok: true };
     } catch (e) { return { ok: false, reason: 'Cleaner disk contract failed', diff: e instanceof Error ? e.stack ?? e.message : String(e) }; }

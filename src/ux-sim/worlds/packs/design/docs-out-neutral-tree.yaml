@@ -1,0 +1,5 @@
+schema: 1
+world: design
+scenarios:
+  - id: DOCS-OUT-NEUTRAL-TREE
+    module: src/ux-sim/sim-world/design/DOCS-OUT-NEUTRAL-TREE.ts

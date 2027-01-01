@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAC-APP-UPDATE-BRINGS-CLI": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Main-window Darwin startup exercises upgrade, unchanged versions, download retry and concurrent starts."
+    }
+  }
+}

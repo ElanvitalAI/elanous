@@ -23,6 +23,7 @@ test('the disabling mutation (rc passthrough) makes the proof RED', () => {
     if (out.ok) return;
     expect(out.reason).toBe('repair-off');
     expect(out.diff).toContain('want rc=null reason=remote-mem-wait');
-    expect(out.diff).toContain('repair-off keeps the job on msb1');
+    expect(out.diff).toContain('memory refusal: receipt rc=255 reason=none, job rc=255 why=none; want rc=null reason=remote-mem-wait why=infra remote-mem-wait');
+    expect(out.diff).toContain('23GB with commit-graph warning: memory refusal: receipt rc=255 reason=none, job rc=255 why=none');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

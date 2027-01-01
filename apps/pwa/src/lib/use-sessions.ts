@@ -34,6 +34,13 @@ export function useSessions(
   return list;
 }
 
+/** Whether the computer has answered the initial list request. */
+export function useSessionListReceived(): boolean {
+  const { client } = useDaemon();
+  const svc = getSessionsService(client);
+  return useSyncExternalStore((notify) => svc.subscribe(notify), () => svc.hasReceivedList(), () => false);
+}
+
 /** A failed list read is not the same as an empty list. */
 export function useSessionListError(): boolean {
   const { client } = useDaemon();
@@ -43,6 +50,13 @@ export function useSessionListError(): boolean {
     () => svc.hasListError(),
     () => false,
   );
+}
+
+/** Elanous does not answer at the moment: it is being opened again. */
+export function useSessionListAway(): boolean {
+  const { client } = useDaemon();
+  const svc = getSessionsService(client);
+  return useSyncExternalStore((notify) => svc.subscribe(notify), () => svc.isAway(), () => false);
 }
 
 /** picker 가 처음 열릴 때 force refresh 후 list 반환. */

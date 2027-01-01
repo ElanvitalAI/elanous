@@ -1,0 +1,5 @@
+schema: 1
+world: enterprise
+scenarios:
+  - id: ENTERPRISE-SUBAGENT-VERB-MAKE-L2B
+    module: src/ux-sim/sim-world/enterprise/subagent-verb-make-l2b.ts

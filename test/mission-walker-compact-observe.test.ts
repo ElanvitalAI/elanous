@@ -60,8 +60,14 @@ describe('walker 실행 관측 — turn/tool/liveness (llm.ts)', () => {
     expect(llmSrc).toMatch(/debug\.log\('mission\.walker',\s*'tool-heartbeat',\s*\{\s*\.\.\.opts\.missionContext/);
   });
   test('tool 관측은 missionContext 가드 안(일반 채팅/LLM 무영향)', () => {
-    const disp = llmSrc.slice(llmSrc.indexOf('result = await handlers.dispatchTool') - 1200, llmSrc.indexOf('result = await handlers.dispatchTool'));
-    expect(disp).toMatch(/if\s*\(opts\.missionContext\)\s*debug\.log\('mission\.walker',\s*'tool'/);
+    const events = llmSrc.split('\n').filter(line => /debug\.log\('mission\.walker', 'tool(?:-heartbeat)?'/.test(line));
+    expect(events).toHaveLength(3);
+    for (const event of events) {
+      expect(event).toMatch(/if\s*\(opts\.missionContext\)\s*debug\.log\('mission\.walker',\s*'tool(?:-heartbeat)?'/);
+    }
+    expect(events.some(line => line.includes("phase: 'start'"))).toBe(true);
+    expect(events.some(line => line.includes("phase: 'done'"))).toBe(true);
+    expect(events.some(line => line.includes("'tool-heartbeat'"))).toBe(true);
   });
   test('summarizeWalkerToolArgs 는 command/file/pattern 식별 필드를 뽑는다', () => {
     expect(summarizeWalkerToolArgs('Bash', { command: 'bun test x' })).toContain('bun test');

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-437AB91B88A7761D09981640-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-SHARED-RED-437AB91B88A7761D09981640-PROOF",
+      "reason": "The review relay call satisfies the shared ProcessEnv contract and retains relay and local placement behavior."
+    }
+  }
+}

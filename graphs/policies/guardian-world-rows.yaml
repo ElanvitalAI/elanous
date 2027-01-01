@@ -8,6 +8,8 @@
 # Q: which rows must the brain always see, and which door does each bad row offer?
 # A: five families (desk · spot graph · hosts · accounts · clamps) — unreadable / older than the age below = one incident ·
 #    each bad row = one closed choice running the door below (the pulse runs the brain's pick next tick · {target} = the row).
+# SPOT-LAUNCH-ONE-DOOR: non-spot doors append demand rows only. guardian-spot-workers is the sole consumer that may launch a spot VM;
+# concurrent rows are coalesced by demand, so KPI capacity and fleet-conductor cannot create two launches for one minute.
 #
 # 세 얼굴: 관측 = brain facts «세계 표 …» ⊕ loop-agents/guardian/world-actions.jsonl (act ⊕ outcome rows) / 판단 근거 = thresholds /
 #   수복과 인계 = doors (each with its undo) · an unobservable family = elan contradiction → OP.

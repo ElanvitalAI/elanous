@@ -1,5 +1,5 @@
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { delimiter, dirname, join } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { getTestStateRoot } from '../nexus/paths.js';
@@ -15,7 +15,7 @@ import { createGateRunner, graphGateResult, judgeGate } from '../../scripts/rele
 import type { GateResult, GateRunner } from '../../scripts/release-loop/gate-types.js';
 import { runNpmPublish } from '../../scripts/release-loop/npm-publish-node.js';
 import { runPublish } from '../../scripts/release-loop/publish-node.js';
-import { resumeReleaseRun } from '../../scripts/release-loop/resume-release.js';
+import { resumeReleaseRun as resumeReleaseRunCore } from '../../scripts/release-loop/resume-release.js';
 import { runAutoApprove } from '../../scripts/release-loop/auto-approve-node.js';
 import { runTrafficPrep, TRAFFIC_PREP_LEAD_MS } from '../../scripts/release-loop/traffic-prep.js';
 import { runVerify } from '../../scripts/release-loop/verify-node.js';
@@ -36,6 +36,20 @@ async function resumePastWinSignedUpload(
   await opts.eventBus?.flush({ graphId: state.graphId, runId: state.runId });
   decideGraphApproval(state.graphId, state.runId, 'approved', 'OP', opts.root);
   return runGraph(RELEASE_GRAPH, { resumeRunId: state.runId, pinChildUniverse: true, quiet: true, deps: opts.deps, ...(opts.eventBus ? { eventBus: opts.eventBus } : {}) });
+}
+
+/** Resume uses a machine-wide OP lock unless an explicit config universe is selected. */
+async function resumeReleaseRun(...args: Parameters<typeof resumeReleaseRunCore>): ReturnType<typeof resumeReleaseRunCore> {
+  const root = getTestStateRoot();
+  if (!root) throw new Error('release simulation rig requires --test isolated mode');
+  const previous = getElanousConfigDirOverride();
+  setElanousConfigDir(root);
+  resetEffectiveInstanceRoot();
+  try { return await resumeReleaseRunCore(...args); }
+  finally {
+    if (previous === undefined) resetElanousConfigDir(); else setElanousConfigDir(previous);
+    resetEffectiveInstanceRoot();
+  }
 }
 
 /** The sim world executes the same live subscribers against its isolated state root. */
@@ -1261,7 +1275,7 @@ function stringList(value: unknown, where: string): string[] {
 
 function releaseGraphShape(fanout = false): { nodeIds: Set<string>; edges: Map<string, Record<string, unknown>> } {
   const graphPath = fanout ? join(dirname(RELEASE_GRAPH), 'release-loop-fanout.yaml') : RELEASE_GRAPH;
-  const parsed = parseGraphTemplateYaml(readFileSync(graphPath, 'utf8'));
+  const parsed = parseGraphTemplateYaml(readFileSync(graphPath, 'utf8'), graphPath, graphPath);
   if (!parsed.template || parsed.errors.length) throw new Error(`release graph is invalid: ${parsed.errors.map((issue) => issue.message).join('; ')}`);
   const nodeIds = new Set(parsed.template.nodes.map((node) => node.nodeId));
   const edges = new Map<string, Record<string, unknown>>();
@@ -1673,7 +1687,7 @@ async function runGateWaiveCase(scenario: ReleaseSimRigScenario, item: ReleaseSi
           }
           return devices.publishRunner(program, args);
         };
-        const result = runPublish(publishRunner, undefined, { now: () => Date.now(), sleep: () => {} }, root);
+        const result = runPublish(publishRunner, root, { now: () => Date.now(), sleep: () => {} }, root);
         npmPublishEvidence = { ...(npmPublishEvidence ?? {}), publishNodeResult: result,
           publishNodeExternalCalls: devices.publishCalls };
         nodeTimings[nodeId] = { startedAtMs, endedAtMs: performance.now() };
@@ -1884,7 +1898,7 @@ async function runGateWaiveCase(scenario: ReleaseSimRigScenario, item: ReleaseSi
   let resumed = fixtureOwnerWaiver || item.unmeasuredGateShape || plainOwnerWaive
     ? (await resumeReleaseRun({ runId, from: 'gate', ...(fixtureOwnerWaiver || plainOwnerWaive ? { ownerWaive: 'gate' as const, acceptedRegressions: [] }
       : { waive: 'gate' as const, acceptedRegressions }), reason, approvedBy: 'OP',
-      partial: false, commandRoot: downstreamFailure ? createResumeCommandRoot(root) : REPOSITORY_ROOT }, {
+      partial: false, commandRoot: createResumeCommandRoot(root) }, {
       root, repo: REPOSITORY_ROOT, graphPath: RELEASE_GRAPH, runBash, trafficFile, ledgerRoot: root,
       eventBus,
       git, isAncestor: () => true,
@@ -1984,26 +1998,45 @@ async function runGateWaiveCase(scenario: ReleaseSimRigScenario, item: ReleaseSi
   return result;
 }
 
+/** Resolve the first successful transition of the historical release graph fixture. */
+export function releaseSimCutNode(graphText: string): string {
+  const graph = parseYaml(graphText) as { entry_node?: unknown; edges?: Array<{ from?: unknown; map?: { ok?: unknown } }> } | null;
+  if (!graph || typeof graph.entry_node !== 'string' || !Array.isArray(graph.edges)) throw new Error('release graph entry has no successful cut transition');
+  const cutNode = graph.edges.find((edge) => edge?.from === graph.entry_node)?.map?.ok;
+  if (typeof cutNode !== 'string' || !cutNode) throw new Error('release graph entry has no successful cut transition');
+  return cutNode;
+}
+
 async function runOldGraphMeasuredWaiverCase(scenario: ReleaseSimRigScenario, item: ReleaseSimRigCase, root: string,
   edges: Map<string, Record<string, unknown>>): Promise<ReleaseSimRigCaseResult> {
   const commandRoot = join(root, `${scenario.id}-${item.id}-command-root`);
   const graphDir = join(commandRoot, 'graphs', 'release');
   const graphPath = join(graphDir, 'release-loop.yaml');
-  const sourceGraph = readFileSync(RELEASE_GRAPH, 'utf8');
+  const sourceGraph = readFileSync(join(REPOSITORY_ROOT, 'scripts/release-loop/fixtures/release-loop-before-62749.yaml'), 'utf8');
   const oldGraph = sourceGraph
     .replace("  - { node_id: known-issues, kind: agent, recipe: 'cmd:known-issues', max_visits: 1 }\n", '')
     .replace('  - { from: docs, on: outcome, map: { ok: known-issues, fail: traffic-failed-restore, error: traffic-failed-restore } }\n',
       '  - { from: docs, on: outcome, map: { ok: notes-check, fail: traffic-failed-restore, error: traffic-failed-restore } }\n')
     .replace('  - { from: known-issues, on: outcome, map: { ok: notes-check, fail: traffic-failed-restore, error: traffic-failed-restore } }\n', '');
   if (oldGraph === sourceGraph || oldGraph.includes('node_id: known-issues')) throw new Error('old graph fixture did not remove the known-issues path');
+  const cutNode = releaseSimCutNode(oldGraph);
   mkdirSync(graphDir, { recursive: true });
   mkdirSync(join(commandRoot, 'apps', 'pwa'), { recursive: true });
   symlinkSync(join(REPOSITORY_ROOT, 'node_modules'), join(commandRoot, 'node_modules'), 'dir');
   symlinkSync(join(REPOSITORY_ROOT, 'apps/pwa/node_modules'), join(commandRoot, 'apps', 'pwa', 'node_modules'), 'dir');
   writeFileSync(graphPath, oldGraph);
   writeFileSync(join(graphDir, 'recipes.yaml'), readFileSync(join(REPOSITORY_ROOT, 'graphs/release/recipes.yaml')));
+  // The old graph is a release checkout, not a trusted modification of the shipped graph.
+  const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+  const checkoutGit = (...args: string[]) => execFileSync('git', ['-C', commandRoot, '-c', 'user.name=simulation',
+    '-c', 'user.email=simulation@example.invalid', '-c', 'commit.gpgsign=false', ...args],
+  { env: { ...gitEnv, NODE_ENV: process.env.NODE_ENV ?? 'test', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' }, encoding: 'utf8' }).trim();
+  checkoutGit('init', '-q');
+  checkoutGit('add', 'graphs/release/release-loop.yaml', 'graphs/release/recipes.yaml');
+  checkoutGit('commit', '-q', '-m', 'simulated old release');
+  const checkoutCommit = checkoutGit('rev-parse', 'HEAD');
 
-  const runId = `release-sim-${scenario.id}-${item.id}`;
+  const runId = mintRunId();
   const releaseVersion = '0.2.45';
   const introducedId = 'src/task-orchestrator/surfaces/pod-pool-cli.test.ts > harness CLI reads gatePodPool from the explicit isolated config';
   const reason = 'Known gate failures remain in this release. Users may encounter these issues during normal use.';
@@ -2018,25 +2051,26 @@ async function runOldGraphMeasuredWaiverCase(scenario: ReleaseSimRigScenario, it
     const { nodeId } = parseContext(options.env ?? process.env);
     dispatchedNodes.push(nodeId);
     const startedAtMs = performance.now();
-    const result = nodeId === 'version-release'
+    const result = nodeId === cutNode
       ? { exitCode: 0, stdout: `${JSON.stringify({ outcome: 'ok', version: releaseVersion, commit: cutTip(), branch: `release/${releaseVersion}` })}\n`, stderr: '' }
       : nodeId === 'gate'
         ? { exitCode: 1, stdout: `${JSON.stringify({ outcome: 'fail', verdict: 'fail', commit: cutTip(), introduced: [introducedId],
           preexisting: 0, knownEnv: 0, durationMs: 1, stalledEnv: [], stalledShards: [], unmeasuredRecheckFiles: [], unmeasuredErrors: [],
           rcNonzeroNoFailures: [], abortedShards: 0 })}\n`, stderr: '' }
-        : { exitCode: 0, stdout: '{"outcome":"ok","verdict":"pass"}\n', stderr: '' };
+        : runGateCutoverCommand(_command, options.env) ?? resultForNode(nodeId, undefined, releaseVersion);
     nodeTimings[nodeId] = { startedAtMs, endedAtMs: performance.now() };
     return result;
   };
   const git = (args: string[]) => args[0] === 'ls-remote' ? `${cutTip()}\trefs/heads/release/${releaseVersion}`
     : args[0] === 'rev-parse' ? cutTip() : '';
-  const first = await runGraph(graphPath, { madeByUs: true, runId, input: { version: releaseVersion, branchCut: true, previousVersion: '0.2.44' },
+  const first = await runGraph(graphPath, { releaseCheckout: { root: commandRoot, commit: checkoutCommit }, runId,
+    input: { version: releaseVersion, branchCut: true, previousVersion: '0.2.44' },
     pinChildUniverse: true, quiet: true, eventBus, deps: { root, runBash } });
   const initialState = JSON.parse(readFileSync(first.statePath, 'utf8')) as GraphRunState;
   const snapshotGraph = readFileSync(`${first.statePath}.graph/graph.yaml`, 'utf8');
   const initialOk = first.status === 'failed' && initialState.status === 'failed' && first.path.includes('gate')
-    && snapshotGraph.includes('node_id: known-issues') === false;
-  if (!initialOk) throw new Error(`old graph fixture did not persist the expected failed run and graph snapshot: ${first.status}`);
+    && snapshotGraph.includes('id: known-issues') === false && snapshotGraph.includes('node_id: known-issues') === false;
+  if (!initialOk) throw new Error(`old graph fixture did not persist the expected failed run and graph snapshot: ${JSON.stringify({ status: first.status, initialStatus: initialState.status, path: first.path, dispatchedNodes, hasIdKnownIssues: snapshotGraph.includes('id: known-issues'), hasNodeIdKnownIssues: snapshotGraph.includes('node_id: known-issues') })}`);
   const initialDispatchedNodes = [...dispatchedNodes];
   dispatchedNodes.length = 0;
   const ledgerBeforeResume = readFileSync(first.statePath, 'utf8');
@@ -2391,7 +2425,8 @@ async function runCase(scenario: ReleaseSimRigScenario, item: ReleaseSimRigCase,
         : 'receipt-audit key mismatch followed by complete introduced failure collection',
       evidence: kaist && beforeSearch?.status !== 404 ? 'unmeasured' : 'introduced',
       failureIds, sourceFiles, independentFiles: true, causePr: kaist ? 36051 : 36027 };
-    const runId = `release-sim-${scenario.id}-${item.id}-${randomUUID()}`;
+    // Use the production run identity: subscriber ledgers reject overlong scenario-derived IDs.
+    const runId = mintRunId();
     let deployedRepairFiles: string[] = [];
     let deployedRepairArtifactPaths: string[] = [];
     const macro = await runReleaseMacrophageIncidentSim({ runId, incidents: [incident], repairLandedIds: [incidentId],
@@ -2737,12 +2772,15 @@ async function runCase(scenario: ReleaseSimRigScenario, item: ReleaseSimRigCase,
     item.unmeasuredGateShape ? sharedUnmeasuredGateFixture : undefined);
 
   if (item.mode === 'approval-graph-path-mismatch') {
-    const waiting = await runGraph(RELEASE_GRAPH, { runId, input: scenario.input, pinChildUniverse: true, quiet: true, eventBus,
+    const waiting = await runGraph(RELEASE_GRAPH, { runId, input: { ...scenario.input, releaseGateFanout: true }, pinChildUniverse: true, quiet: true, eventBus,
       deps: { root, runBash, log: capture } });
     let refusal = '';
     try {
-      await runGraph(RELEASE_GRAPH, { resumeRunId: runId, input: scenario.input, useCurrentGraph: true,
-        graphSource: `${readFileSync(RELEASE_GRAPH, 'utf8')}\n# simulated alternate approval graph source\n`, pinChildUniverse: true, quiet: true, eventBus,
+      // Simulate an older paused approval hash so resume tests the real approvalSourceHash check against the verified shipped graph.
+      const pausedState = JSON.parse(readFileSync(waiting.statePath, 'utf8')) as Record<string, unknown>;
+      writeFileSync(waiting.statePath, `${JSON.stringify({ ...pausedState, approvalSourceHash: '0'.repeat(64) }, null, 2)}\n`);
+      await runGraph(RELEASE_GRAPH, { resumeRunId: runId, input: { ...scenario.input, releaseGateFanout: false }, useCurrentGraph: true,
+        pinChildUniverse: true, quiet: true, eventBus,
         deps: { root, runBash, log: capture } });
     } catch (error) { refusal = error instanceof Error ? error.message : String(error); }
     const saved = listGraphRuns(root).runs.find((run) => run.runId === runId);
@@ -2907,7 +2945,8 @@ export async function runReleaseSimRigScenarioWithExecutor(source: string, optio
   const sharedUnmeasuredGateFixture: SharedUnmeasuredGateFixture = {
     runId: `release-sim-${scenario.id}-unmeasured-gate-shared`, initialRuns: 0,
   };
-  for (const item of scenario.cases) cases.push(await runCase(scenario, item, root, edges, sharedUnmeasuredGateFixture,
+  for (const item of scenario.cases) cases.push(await runCase(scenario, item, root,
+    item.mode === 'approval-graph-path-mismatch' ? releaseGraphShape(true).edges : edges, sharedUnmeasuredGateFixture,
     options.executorConcurrency ?? SIM_GATE_EXECUTOR_CONCURRENCY, options.supplementalFailureAt));
   const result: ReleaseSimRigResult = { id: scenario.id, pass: cases.every((item) => item.pass), universe: root, cases,
     table: cases.map((item) => ({ scenario: item.id, path: item.path.join(' → '), status: item.status,

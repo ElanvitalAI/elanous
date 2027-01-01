@@ -250,7 +250,13 @@ test('YAML app action authorization follows its declared role allow list', async
       const allowed = await execute('viewer');
       expect(allowed).toMatchObject({ pass: true, appSimulation: { receipts: [{ outcome: 'passed' }] },
         appSimulationEvidence: { events: ['action.summarize.completed'] } });
+      expect(allowed.appSimulationEvidence?.apiCalls).toMatchObject([
+        { method: 'POST', path: '/actions/summarize', role: 'viewer', status: 200, response: { ok: true } },
+      ]);
       const denied = await execute('editor');
+      expect(denied.appSimulationEvidence?.apiCalls).toMatchObject([
+        { method: 'POST', path: '/actions/summarize', role: 'editor', status: 401, response: { error: 'unauthorized' } },
+      ]);
       expect(denied).toMatchObject({ pass: false, appSimulation: { receipts: [{ outcome: 'failed', summary: expect.stringContaining('unauthorized') }] },
         appSimulationEvidence: { events: [] } });
       await destroyWorld(world);
@@ -893,6 +899,24 @@ test.skipIf(process.platform !== 'darwin')('world CLI sandbox denies network acc
   expect(result.error).toBeUndefined();
   expect(result.status).toBe(0);
   expect(result.stdout.trim()).toBe('BLOCKED');
+});
+
+test('world runner ignores the caller’s obsolete config environment', async () => {
+  await withWorldRoot(async (root) => {
+    const previous = process.env.ELANOUS_CONFIG_DIR;
+    process.env.ELANOUS_CONFIG_DIR = join(root, 'caller-config');
+    try {
+      const world = await createWorld(worldPath);
+      try {
+        expect(await verifyWorldNetworkIsolation(world, scenarioPath)).toBe(true);
+        expect((await runWorldScenario(world, scenarioPath)).pass).toBe(true);
+        expect(process.env.ELANOUS_CONFIG_DIR).toBe(join(root, 'caller-config'));
+      } finally { await destroyWorld(world); }
+    } finally {
+      if (previous === undefined) delete process.env.ELANOUS_CONFIG_DIR;
+      else process.env.ELANOUS_CONFIG_DIR = previous;
+    }
+  });
 });
 
 test.skipIf(process.platform !== 'linux')('Linux network-zero worlds block external requests and record zero world network events', async () => {

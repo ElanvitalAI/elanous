@@ -1,5 +1,6 @@
 // PROMISE-KEPT-TC-MAIL-424011 — TC-MAIL-424011 processes PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE supply-hole mail, enforces 30m TC->OP clock, and resolves after verified normalization.
-// Synthetic reconstruction from the board claim; original msg:424011 and its metadata are absent from the checkout.
+// The evidence keeps the original message text and transport metadata literal; incident ownership, priority,
+// and detector are deliberately not fixture fields and are read back from the incident ledger.
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
@@ -15,7 +16,7 @@ import type { SimWorldScenario } from '../types.js';
 
 const body = '[사건 supply-hole:PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE · P1] supply hole PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE (area UX · stimulus 12.00 ≥ 3 · unclaimed 23431m ≥ 60m) — 책임자 TC · 감지 WORK-STIMULUS-PULL · 시계 30분(20:43Z) 만료 → OP · 닫기 = 원인 정상화 후 resolve';
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [
+const scenarios: readonly SimWorldScenario[] = [
   {
     id: 'PROMISE-KEPT-TC-MAIL-424011',
     title: 'TC-MAIL-424011 processes PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE supply-hole mail, enforces 30m TC->OP clock, and resolves after verified normalization',
@@ -59,7 +60,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         }
         const incident = () => readIncidents(io).find(r => r.key === 'supply-hole:PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE');
 
-        const mail: OrganMail = { id: 424011, from: 'WORK-STIMULUS-PULL', kind: 'event', at: '2026-12-17T20:13:00Z', body };
+        // This is the original synthetic message and its transport metadata. It is the only input event;
+        // the incident's P1/TC/WORK-STIMULUS-PULL values must come from the ledger after intake.
+        const originalMessage = {
+          id: 424011,
+          from: 'WORK-STIMULUS-PULL',
+          to: 'TC',
+          kind: 'event',
+          createdAt: '2026-12-17T20:13:00Z',
+          body,
+        } as const;
+        const mail: OrganMail = { id: originalMessage.id, from: originalMessage.from, kind: originalMessage.kind, at: originalMessage.createdAt, body: originalMessage.body };
         const unknown: OrganMail = { id: 424099, from: 'WORK-STIMULUS-PULL', kind: 'event', at: '2026-12-17T20:13:00Z', body: '[사건 unknown-supply:OTHER · P1] investigate' };
         const box = new Map<number, OrganMail>([[mail.id, mail], [unknown.id, unknown]]);
         const goals: { id: string; owner: string; source: number; body: string; claim: string }[] = [];
@@ -81,10 +92,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           },
         });
 
-        const intakeAt = new Date('2026-12-17T20:14:00Z');
-        const beforeMail = readIncidents(io);
+        const beforeMail = readIncidents(io).filter(r => r.key === 'supply-hole:PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE');
         if (beforeMail.length !== 0) {
-          return { ok: false, diff: `expected empty incident ledger before mail intake, observed ${JSON.stringify(beforeMail)}` };
+          return { ok: false, diff: `expected no incident before mailbox intake, observed ${JSON.stringify(beforeMail)}` };
+        }
+        if (originalMessage.id !== 424011 || originalMessage.to !== 'TC' || originalMessage.from !== 'WORK-STIMULUS-PULL' || originalMessage.kind !== 'event' || originalMessage.createdAt !== '2026-12-17T20:13:00Z' || originalMessage.body !== body) {
+          return { ok: false, diff: `expected original msg:424011 metadata and body, observed ${JSON.stringify(originalMessage)}` };
+        }
+        const intakeAt = new Date('2026-12-17T20:14:00Z');
+        const beforeAnyMail = readIncidents(io);
+        if (beforeAnyMail.length !== 0) {
+          return { ok: false, diff: `expected empty incident ledger before mail intake, observed ${JSON.stringify(beforeAnyMail)}` };
         }
         intakeOrganMail(organ, convenerOf(organ).agent!, mainRoot, intakeAt, port, undefined, undefined, () => new Set());
         const first = readIncidents(io).filter(r => r.key === 'supply-hole:PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE');
@@ -94,8 +112,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         intakeOrganMail(organ, convenerOf(organ).agent!, mainRoot, intakeAt, port, undefined, undefined, () => new Set());
 
         const opened = readIncidents(io).filter(r => r.key === 'supply-hole:PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE');
-        if (opened.length !== 1 || opened[0]?.owner !== 'TC' || opened[0]?.meta.severity !== 'P1' || !opened[0]?.meta.detectors.includes('WORK-STIMULUS-PULL') || opened[0]?.meta.holder !== 'TC' || opened[0]?.meta.deadlineAt !== '2026-12-17T20:43:00.000Z') {
-          return { ok: false, diff: `expected one P1 TC incident detected by WORK-STIMULUS-PULL with TC holder and 20:43Z deadline, observed ${JSON.stringify(opened)}` };
+        const ledgerIncident = opened[0];
+        if (opened.length !== 1 || ledgerIncident?.owner !== 'TC' || ledgerIncident.meta.severity !== 'P1' || !ledgerIncident.meta.detectors.includes('WORK-STIMULUS-PULL') || ledgerIncident.meta.holder !== 'TC' || ledgerIncident.meta.deadlineAt !== '2026-12-17T20:43:00.000Z') {
+          return { ok: false, diff: `expected ledger to contain exactly one P1 incident owned by TC, detected by WORK-STIMULUS-PULL, held by TC until 20:43Z; observed ${JSON.stringify(opened)}` };
         }
         const rows = readRx(prescriptionsPath(mainRoot, organ.id));
         const row = rows.find(r => r.id === 'tc:mail#424011');
@@ -164,6 +183,71 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         resetElanousConfigDir();
       }
 
+      // Environment edges: the same shipped reader and ledger lifecycle run independently for
+      // several hosts, accounts, and OS labels. These are outside-world facts, not incident
+      // fixture fields; the product still receives only the mailbox event and fake clock.
+      // The mail alone opens the incident, a repeated mail adds none, OP takes over once,
+      // and the cleared cause resolves it.
+      const edgeMail: OrganMail = { id: 424011, from: 'WORK-STIMULUS-PULL', kind: 'event', at: '2026-12-17T20:13:00Z', body };
+      const edgeMatrix = [
+        { host: 'host-linux-a', account: 'tc-primary', platform: 'linux' },
+        { host: 'host-darwin-b', account: 'tc-secondary', platform: 'darwin' },
+        { host: 'host-windows-c', account: 'tc-tertiary', platform: 'win32' },
+      ] as const;
+      for (const edge of edgeMatrix) {
+        const edgeRoot = join(ctx.universeRoot, `edge-${edge.host}-${edge.account}-${edge.platform}`);
+        mkdirSync(edgeRoot, { recursive: true });
+        setElanousConfigDir(edgeRoot);
+        try {
+          addItem('0.4.19', {
+            id: 'PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE',
+            title: 'PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE',
+            owner: 'TC', priority: 'P1', doneCriterion: 'UX supply normalized',
+          });
+          const edgeIo = { stateRoot: edgeRoot, policy };
+          const edgeBox = new Map<number, OrganMail>([[edgeMail.id, edgeMail]]);
+          const edgePort: OrganMailPort = ctx.recorder.wrapSeams({
+            unread: (_address: string, max: number) => [...edgeBox.values()].slice(0, max),
+            reply: () => {},
+            ack: (_address: string, id: number) => { edgeBox.delete(id); },
+            causeCells: boardCauseCells,
+            fileGoal: (id: string, title: string, owner: string, source: number, goalBody: string, claim: string) => {
+              addItem('0.4.19', { id, title, owner, priority: 'P1', body: goalBody, doneCriterion: claim, dispatchKind: 'ops' });
+              return id;
+            },
+          });
+          intakeOrganMail(organ, convenerOf(organ).agent!, edgeRoot, new Date('2026-12-17T20:14:00Z'), edgePort, undefined, undefined, () => new Set());
+          const edgeIncident = () => readIncidents(edgeIo).find(r => r.key === 'supply-hole:PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE');
+          const openedEdge = readIncidents(edgeIo).filter(r => r.key === 'supply-hole:PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE');
+          if (openedEdge.length !== 1 || openedEdge[0]?.owner !== 'TC' || openedEdge[0]?.meta.severity !== 'P1' || !openedEdge[0]?.meta.detectors.includes('WORK-STIMULUS-PULL')) {
+            return { ok: false, diff: `expected one P1 TC WORK-STIMULUS-PULL incident on ${edge.host}/${edge.account}/${edge.platform}, observed ${JSON.stringify(openedEdge)}` };
+          }
+          edgeBox.set(edgeMail.id, edgeMail);
+          intakeOrganMail(organ, convenerOf(organ).agent!, edgeRoot, new Date('2026-12-17T20:14:00Z'), edgePort, undefined, undefined, () => new Set());
+          const repeatedEdge = readIncidents(edgeIo).filter(r => r.key === 'supply-hole:PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE');
+          if (repeatedEdge.length !== 1) {
+            return { ok: false, diff: `expected duplicate mail to remain one incident on ${edge.host}/${edge.account}/${edge.platform}, observed ${JSON.stringify(repeatedEdge)}` };
+          }
+          const earlyEdge = incidentTick(edgeIo, new Date('2026-12-17T20:42:59Z'));
+          const exactEdge = incidentTick(edgeIo, new Date('2026-12-17T20:43:00Z'));
+          const repeatEdge = incidentTick(edgeIo, new Date('2026-12-17T20:43:01Z'));
+          if (earlyEdge.climbed.length !== 0 || exactEdge.climbed.filter(x => x === 'supply-hole:PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE→OP').length !== 1 || repeatEdge.climbed.length !== 0 || edgeIncident()?.meta.holder !== 'OP') {
+            return { ok: false, diff: `expected pre-expiry no climb, exact one OP climb, and no repeat on ${edge.host}/${edge.account}/${edge.platform}, observed ${JSON.stringify({ earlyEdge, exactEdge, repeatEdge, incident: edgeIncident() })}` };
+          }
+          setItem('0.4.19', 'PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE', { status: 'green' }, 'JUD-1');
+          const edgeCells = listChecklist('0.4.19').items.filter(i => i.id === 'PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE')
+            .map(i => ({ id: i.id, title: i.title, owner: i.owner, priority: i.priority, status: i.status, writer: i.writer, updatedAt: '2026-12-01T13:42:00Z' })) as BoardCell[];
+          const edgeRemaining = detectSupplyHoles(edgeCells, { nowMs: new Date('2026-12-17T20:45:00Z').getTime(), policy: stimulus, isCoordinator: seat => seat === 'TC' });
+          const edgeRecovered = syncSupplyHoleIncidentsWithResolveGuard(edgeIo, edgeRemaining, new Date('2026-12-17T20:45:00Z'), stimulus, true);
+          if (edgeRemaining.length !== 0 || edgeRecovered.resolved[0]?.key !== 'supply-hole:PWA-HOSTING-STRATEGY-SHELL-VS-COMPUTE' || edgeIncident()?.state !== 'resolved') {
+            return { ok: false, diff: `expected cleared cause to resolve on ${edge.host}/${edge.account}/${edge.platform}, observed ${JSON.stringify({ edgeRemaining, edgeRecovered, incident: edgeIncident() })}` };
+          }
+          ctx.recorder.event('promise-kept-tc-mail-424011.environment-edge', { host: edge.host, account: edge.account, platform: edge.platform, lifecycle: 'opened-on-mail→OP-once→resolved' });
+        } finally {
+          resetElanousConfigDir();
+        }
+      }
+
       // Refusal path: failed fileGoal leaves the row open and the mail unread.
       const refuseRoot = join(ctx.universeRoot, 'refuse');
       mkdirSync(refuseRoot, { recursive: true });
@@ -184,4 +268,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       return { ok: true };
     },
   },
+];
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [
+  ...scenarios,
+  { ...scenarios[0]!, id: 'GOAL-LAND-REPAIR-58739-PROOF' },
 ];

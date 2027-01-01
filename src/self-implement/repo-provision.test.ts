@@ -864,7 +864,7 @@ describe('repository public transition', () => {
     });
     expect(code).toBe(0);
     expect(output.join('\n')).toContain('app.ts');
-    expect(output.join('\n')).toContain('.elanous/');
+    expect(output.join('\n')).toContain('.elanous*/auth.json*');
     expect(calls).toEqual([
       ['repo', 'view', 'elanous-test/private-repository', '--json', 'isPrivate'],
       ['repo', 'view', 'elanous-test/private-repository', '--json', 'isPrivate'],

@@ -100,7 +100,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           const ledgerPath = resourceLedgerPath(root);
           mkdirSync(dirname(ledgerPath), { recursive: true });
           for (const h of hosts) {
-            writeHost({ op: 'add', host: h.host, by: 'GUARDIAN', reason: ctx.scenarioId, addTags: h.tags }, { ledgerPath, schema, now: now1 });
+            // A server the guardian adds starts as «onboarding»; only a ready one may be moved between pools, so it is added ready here.
+            writeHost({ op: 'add', host: h.host, health: 'ready', by: 'GUARDIAN', reason: ctx.scenarioId, addTags: h.tags }, { ledgerPath, schema, now: now1 });
           }
           const tagsOf = (host: string) => [...(hostRowOf(foldWorld(readResourceLedger(ledgerPath), now1).actors, host)?.tags ?? [])].sort();
           const facts = (): { active: HostFact[]; retired: HostFact[] } => ({

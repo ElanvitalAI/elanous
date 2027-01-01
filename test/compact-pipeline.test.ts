@@ -15,9 +15,11 @@ function archDir(): string {
 
 describe('Wave 2 · pipeline orchestrator', () => {
   test('combines Layer 1 (budget trim) + Layer 2 (microcompact)', async () => {
-    const huge = Array.from({ length: 500 }, (_, i) => `line ${i}`).join('\n');
+    const dir = mkdtempSync(join(archDir(), 'long-archive-directory-'.repeat(6)));
+    const huge = Array.from({ length: 5000 }, (_, i) => `line ${i}`).join('\n');
     const messages: LLMMessage[] = [];
-    // 6 old turns with huge tool_results, plus 4 recent turns with small ones
+    // An old short result reaches Layer 2; the six large ones leave Layer 1 references.
+    messages.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'old-short', content: 'small' }] });
     for (let i = 1; i <= 6; i++) {
       messages.push({
         role: i % 2 === 1 ? 'user' : 'assistant',
@@ -32,20 +34,24 @@ describe('Wave 2 · pipeline orchestrator', () => {
     }
     const r = await runCompactPipeline(messages, {
       policy: {
-        toolOutputCharBudget: 200,
+        toolOutputCharBudget: archiveReferencePath('default', dir).length + 512,
         toolOutputTailLines: 5,
         microcompactAgeThreshold: 2,
         preserveLastN: 4,
-        archiveDir: archDir(),
+        archiveDir: dir,
       },
     });
     // Layer 1: huge results trimmed (only old ones; preserveLastN=4 spares the new-* batch)
     expect(r.diagnostics.layer1ResponsesTrimmed).toBe(6);
     expect(r.diagnostics.layer1ToolOutputBudgetSavedChars).toBeGreaterThan(0);
-    // Layer 2: cleared old tool_results — but they were already trimmed by Layer 1,
-    // so the count reflects how many got placeholder-replaced after that
-    expect(r.diagnostics.layer2MicrocompactCleared).toBeGreaterThan(0);
-    expect(r.diagnostics.archived).toBeGreaterThan(0);
+    // Layer 2 clears the short result but must retain Layer 1's recovery references.
+    expect(r.diagnostics.layer2MicrocompactCleared).toBe(1);
+    expect(JSON.stringify(r.messages[0])).toContain('[Old tool result content cleared]');
+    for (const message of r.messages.slice(1, 7)) {
+      expect(JSON.stringify(message)).toContain('[Full output saved to:');
+      expect(JSON.stringify(message)).toContain('[tool_use_id:');
+    }
+    expect(r.diagnostics.archived).toBe(7);
   });
 
   test('archive jsonl written when archive enabled', async () => {

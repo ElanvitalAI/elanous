@@ -29,7 +29,9 @@ interface BootProbeSpec {
 
 interface BootProbeResult {
   readonly label: string;
-  readonly healthStatus: number;
+  readonly bootError: string | null;
+  readonly serverStopped: boolean;
+  readonly healthStatus: number | null;
   readonly endpointBaseUrl: string | null;
   readonly policyEvent: { ev: string; data: Record<string, unknown> } | null;
   readonly warnings: string[];
@@ -97,62 +99,82 @@ async function runBootProbes(
         };
 
         let realServer = null;
+        let serverStopped = false;
         let handle = null;
         try {
-          handle = await runNexus({
-            detachForTesting: true,
-            skipHttpServer: false,
-            skipRuntimeApi: false,
-            noAuth: true,
-            httpHost: '127.0.0.1',
-            httpStartPort: spec.reportedPort,
-            skipSupervisor: true,
-            mcpEnabled: false,
-            skipRestoreFromPending: true,
-            skipEnvMigration: true,
-            registerDaemonTab: false,
-            registerSettingsTab: false,
-            skipPushcutChannel: true,
-            skipPwaChannel: true,
-            skipTelegramChannel: true,
-            skipDiscordChannel: true,
-            skipTerminalChannel: true,
-            skipIntentPrediction: true,
-            autoMountShare: false,
-            skipHeadlessSetupCheckForTesting: true,
-            warmCapturedEnvForTesting: () => {},
-            cleanGhostTailscaleServeFn: async () => {},
-            toolCwd: spec.stateDir,
-            startNexusHttpServerFn: (serverOpts) => {
-              realServer = startNexusHttpServer({ ...serverOpts, startPort: bindPort, portRange: 1 });
-              const reportedPort = serverOpts.startPort ?? spec.reportedPort;
-              return {
-                ...realServer,
-                port: reportedPort,
-                url: 'http://' + realServer.hostname + ':' + reportedPort,
-                stop: () => realServer.stop(),
-              };
-            },
-          });
+          try {
+            handle = await runNexus({
+              detachForTesting: true,
+              skipHttpServer: false,
+              skipRuntimeApi: false,
+              noAuth: true,
+              httpHost: '127.0.0.1',
+              httpStartPort: spec.reportedPort,
+              skipSupervisor: true,
+              mcpEnabled: false,
+              skipRestoreFromPending: true,
+              skipEnvMigration: true,
+              registerDaemonTab: false,
+              registerSettingsTab: false,
+              skipPushcutChannel: true,
+              skipPwaChannel: true,
+              skipTelegramChannel: true,
+              skipDiscordChannel: true,
+              skipTerminalChannel: true,
+              skipIntentPrediction: true,
+              autoMountShare: false,
+              skipHeadlessSetupCheckForTesting: true,
+              warmCapturedEnvForTesting: () => {},
+              cleanGhostTailscaleServeFn: async () => {},
+              toolCwd: spec.stateDir,
+              startNexusHttpServerFn: (serverOpts) => {
+                realServer = startNexusHttpServer({ ...serverOpts, startPort: bindPort, portRange: 1 });
+                const reportedPort = serverOpts.startPort ?? spec.reportedPort;
+                return {
+                  ...realServer,
+                  port: reportedPort,
+                  url: 'http://' + realServer.hostname + ':' + reportedPort,
+                  stop: () => {
+                    serverStopped = true;
+                    return realServer.stop();
+                  },
+                };
+              },
+            });
 
-          const res = await fetch('http://127.0.0.1:' + realServer.port + '/v1/health');
-          const nexusDir = (spec.testStateRoot ?? spec.stateDir) + '/nexus';
-          const endpoint = resolveDaemonEndpoint({
-            cwd: spec.stateDir,
-            nexusRootFn: () => nexusDir,
-            lifecycleFn: () => findNexusLifecycleStateAt(nexusDir),
-            listFn: () => [],
-          });
-          await handle?.release();
-          handle = null;
-          out[spec.label] = {
-            label: spec.label,
-            healthStatus: res.status,
-            endpointBaseUrl: endpoint?.baseUrl ?? null,
-            policyEvent,
-            warnings,
-            lockCleaned: !existsSync(nexusDir + '/.lock'),
-          };
+            const res = await fetch('http://127.0.0.1:' + realServer.port + '/v1/health');
+            const nexusDir = (spec.testStateRoot ?? spec.stateDir) + '/nexus';
+            const endpoint = resolveDaemonEndpoint({
+              cwd: spec.stateDir,
+              nexusRootFn: () => nexusDir,
+              lifecycleFn: () => findNexusLifecycleStateAt(nexusDir),
+              listFn: () => [],
+            });
+            await handle?.release();
+            handle = null;
+            out[spec.label] = {
+              label: spec.label,
+              bootError: null,
+              serverStopped,
+              healthStatus: res.status,
+              endpointBaseUrl: endpoint?.baseUrl ?? null,
+              policyEvent,
+              warnings,
+              lockCleaned: !existsSync(nexusDir + '/.lock'),
+            };
+          } catch (err) {
+            const nexusDir = (spec.testStateRoot ?? spec.stateDir) + '/nexus';
+            out[spec.label] = {
+              label: spec.label,
+              bootError: err instanceof Error ? err.message : String(err),
+              serverStopped,
+              healthStatus: null,
+              endpointBaseUrl: null,
+              policyEvent,
+              warnings,
+              lockCleaned: !existsSync(nexusDir + '/.lock'),
+            };
+          }
         } finally {
           debug.log = origLog;
           console.warn = origWarn;
@@ -237,6 +259,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const r = probe.results[label];
         if (
           !r ||
+          r.bootError !== null ||
           r.healthStatus !== 200 ||
           r.policyEvent?.ev !== 'not-production' ||
           r.policyEvent.data.port !== port ||
@@ -247,17 +270,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         }
       }
 
-      // E1 (1): Production root on retired port 31416 still emits mismatch warning (pinned U1 behavior).
+      // E1 (1): Production root on retired port 31416 emits mismatch warning and refuses boot (on_mismatch: refuse).
       const rProdMismatch = probe.results['prod-retired-31416'];
       if (
         !rProdMismatch ||
-        rProdMismatch.healthStatus !== 200 ||
-        rProdMismatch.endpointBaseUrl !== 'http://127.0.0.1:31416' ||
+        rProdMismatch.bootError !== `nexus port policy: production universe must use :${DEFAULT_NEXUS_HTTP_PORT}` ||
+        !rProdMismatch.serverStopped ||
+        rProdMismatch.healthStatus !== null ||
         rProdMismatch.policyEvent?.ev !== 'mismatch' ||
         rProdMismatch.policyEvent.data.port !== 31416 ||
         rProdMismatch.policyEvent.data.expected !== DEFAULT_NEXUS_HTTP_PORT ||
         rProdMismatch.policyEvent.data.retired !== true ||
-        rProdMismatch.policyEvent.data.action !== 'warn' ||
+        rProdMismatch.policyEvent.data.action !== 'refuse' ||
         !rProdMismatch.warnings.some((w) => w.includes(`NEXUS PORT POLICY — production universe on :31416, policy says :${DEFAULT_NEXUS_HTTP_PORT} (retired port)`)) ||
         !rProdMismatch.lockCleaned
       ) {
@@ -268,6 +292,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const rProdOk = probe.results[`prod-ok-${DEFAULT_NEXUS_HTTP_PORT}`];
       if (
         !rProdOk ||
+        rProdOk.bootError !== null ||
         rProdOk.healthStatus !== 200 ||
         rProdOk.endpointBaseUrl !== `http://127.0.0.1:${DEFAULT_NEXUS_HTTP_PORT}` ||
         rProdOk.policyEvent?.ev !== 'ok' ||

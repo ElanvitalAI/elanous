@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/COREFIX-49909": {
+      "expect": "green",
+      "reason": "L1 fleet driver with a scripted fake reviewer and snapshot lease failures.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

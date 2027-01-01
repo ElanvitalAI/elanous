@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CLOUD-VENDOR-SEEN-BY-ACCESS-TABLE": {
+      "expect": "green",
+      "reason": "A synthetic member's design receives only vendor cards allowed by the access table; hidden and missing rows are excluded.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

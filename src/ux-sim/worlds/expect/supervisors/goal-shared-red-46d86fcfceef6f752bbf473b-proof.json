@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-46D86FCFCEEF6F752BBF473B-PROOF": {
+      "expect": "green",
+      "reason": "Release graph preserves publication after a failed upgrade host",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

@@ -39,13 +39,20 @@ export interface DaemonPromptBody {
    *  the request rather than silently falling back. */
   tools?: DaemonToolSurfaceKind;
   personaId?: string;
+  /** CHAT-PICKS-A-BOT «기억 없이» — per-conversation switch: while `true` the
+   *  daemon loads no bot note into the prompt and writes none for it. */
+  pwaMemoryless?: boolean;
   /** DESKTOP-PROJECT-CHAT-BIND — project named by the desktop chat (`/app/chat?project=<id>`). Untrusted: the
    *  prompt handlers keep it only when it names an existing project and the session has none of its own. */
   projectId?: string;
   /** CHAT-DRAWS-ON-THE-SECOND-ROAD — this page draws a table and a page of an answer (src/acp/chat-shows.ts); only `true` counts. */
   chatWidgets?: boolean;
+  /** The page is as narrow as a phone; only `true` counts, and only with `chatWidgets`. */
+  chatPhone?: boolean;
   /** Ephemeral turn: run without persisting a session to disk. */
   ephemeral?: boolean;
+  /** The page's own id of this message: sent again under the same id it is not run twice (src/acp/taken-messages.ts). */
+  messageId?: string;
 }
 
 export interface DaemonPromptRequest {
@@ -62,7 +69,10 @@ export interface DaemonPromptRequest {
    *  null as "use the daemon's boot-time surface". */
   tools: DaemonToolSurfaceKind | null;
   personaId?: string;
+  /** CHAT-PICKS-A-BOT «기억 없이» — copied from the body when `true`. */
+  pwaMemoryless?: boolean;
   chatWidgets?: boolean;
+  chatPhone?: boolean;
   ephemeral?: boolean;
 }
 
@@ -127,15 +137,16 @@ export function parseDaemonPromptBody(
       effectiveSystemPrompt: composeDaemonSystemPrompt(
         systemPrompt,
         body.source || body.chatWidgets === true
-          ? { ...(body.source ? writeInputSourceMeta(body.source) : {}), ...(body.chatWidgets === true ? { elanous: { chatWidgets: true } } : {}) }
+          ? { ...(body.source ? writeInputSourceMeta(body.source) : {}), ...(body.chatWidgets === true ? { elanous: { chatWidgets: true, ...(body.chatPhone === true ? { chatPhone: true } : {}) } } : {}) }
           : undefined,
         undefined,
         userText,
         sessionId,
       ),
       tools: body.tools ?? null,
-      ...(body.chatWidgets === true ? { chatWidgets: true } : {}),
+      ...(body.chatWidgets === true ? { chatWidgets: true, ...(body.chatPhone === true ? { chatPhone: true } : {}) } : {}),
       ...(typeof body.personaId === 'string' && body.personaId.trim() ? { personaId: body.personaId } : {}),
+      ...(body.pwaMemoryless === true ? { pwaMemoryless: true } : {}),
       ...(body.ephemeral === true ? { ephemeral: true } : {}),
     },
   };

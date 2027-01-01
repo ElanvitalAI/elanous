@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-PREGATE-RUNTIME-DRIFT-P0": {
+      "expect": "green",
+      "reason": "Rail installs the pinned repo pregate and refuses an HQ-only runtime replacement with an observed drift report.",
+      "greenSince": "PROMISE-KEPT-PREGATE-RUNTIME-DRIFT-P0"
+    }
+  }
+}

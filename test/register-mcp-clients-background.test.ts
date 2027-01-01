@@ -24,7 +24,7 @@ describe('registerMcpClients — background-boot compatible shape (PR2 C)', () =
   test('promise resolves to a handle with shutdown() even when boot is slow', async () => {
     let disposed = 0;
     const p = registerMcpClients({
-      servers: [{ id: 'slow', transport: 'stdio', command: ['fake'] }],
+      servers: [{ id: 'slow', transport: 'stdio', command: [process.execPath] }],
       logger: { info: () => {}, warn: () => {} },
       registerRuntime: () => {},
       handshakeTimeoutMs: 0, // disable the bound for this test
@@ -53,7 +53,7 @@ describe('registerMcpClients — background-boot compatible shape (PR2 C)', () =
     // the helper itself shouldn't reject. (Mirrors PR2's
     // catch-and-warn wrapper in nexus/index.ts.)
     const handle = await registerMcpClients({
-      servers: [{ id: 'broken', transport: 'stdio', command: ['fake'] }],
+      servers: [{ id: 'broken', transport: 'stdio', command: [process.execPath] }],
       logger: { info: () => {}, warn: () => {} },
       registerRuntime: () => {},
       handshakeTimeoutMs: 0,
@@ -123,7 +123,7 @@ describe('registerMcpClients — background-boot compatible shape (PR2 C)', () =
     const handle = await registerMcpClients({
       servers: [
         { id: 'remote', transport: 'http', url: 'https://mcp.example.com' },
-        { id: 'local', transport: 'stdio', command: ['fake'] },
+        { id: 'local', transport: 'stdio', command: [process.execPath] },
       ],
       logger: { info: () => {}, warn: () => {} },
       registerRuntime: () => {},

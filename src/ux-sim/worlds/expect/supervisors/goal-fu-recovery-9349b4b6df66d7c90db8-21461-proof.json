@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-9349B4B6DF66D7C90DB8-21461-PROOF": {
+      "expect": "green",
+      "reason": "PlacesNear unasked read classification and readonly dispatch",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

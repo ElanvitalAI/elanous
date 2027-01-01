@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SERVICE-IN-ONE-FILE": {
+      "expect": "red",
+      "reason": "Partial only: concurrent native wake requests share one start; compiled fallback and real post-reboot timings remain unproven.",
+      "redReason": "compiled service and reboot evidence missing"
+    }
+  }
+}

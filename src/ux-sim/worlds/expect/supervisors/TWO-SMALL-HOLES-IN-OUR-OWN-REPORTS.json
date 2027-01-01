@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TWO-SMALL-HOLES-IN-OUR-OWN-REPORTS": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The day report exposes every measured hour and missing hour, and an empty mail road still reports a stop without duplicate cards."
+    }
+  }
+}

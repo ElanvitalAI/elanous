@@ -7,11 +7,14 @@
 //     {t:"line", text}                    — a progress line the terminal would have printed
 //     {t:"confirm"|"choose"|"ask"|"secret", id, …}   — a question; the app answers on stdin {id, answer}
 //     {t:"open-url", url}                 — a vendor sign-in page: the app opens it in its own browser pane (human tab)
+//     {t:"page-opened", url}              — Windows: our own sign-in gave this page to the browser itself; the app only says so
+//     {t:"page-by-program"}               — Windows: a maker's program is running and opens its page itself; it may not say so
 //     {t:"done", ok, vendor?, model?, reason?}
 //   stdin: {id, answer} per line. A pasted key («secret») is read here and never echoed back or logged.
 //
 // No system browser: the vendor CLI (and elanous's own ChatGPT OAuth) open pages through `open` / `xdg-open` / $BROWSER.
 // Those are shimmed to a script that writes the URL to a sink file this process watches, so the page lands in the app.
+import { makersSignInPage } from './ai-connect.js';
 import { spawn } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -31,6 +34,8 @@ export type SignInEvent =
   | { t: 'ask'; id: string; prompt: string }
   | { t: 'secret'; id: string; prompt: string }
   | { t: 'open-url'; url: string }
+  | { t: 'page-opened'; url: string }
+  | { t: 'page-by-program' }
   | { t: 'done'; ok: boolean; vendor?: SubscriptionVendor; model?: string; reason?: string };
 
 export interface EventIo {
@@ -84,7 +89,7 @@ export function watchUrlSink(sink: string, onUrl: (url: string) => void, interva
 }
 
 /** Run a vendor command with pipes (no terminal): its lines become sanitized `line` events. */
-export function pipedAttached(emit: (e: SignInEvent) => void) {
+export function pipedAttached(emit: (e: SignInEvent) => void, printed: (line: string) => void = () => {}) {
   return (command: string, args: readonly string[], env: NodeJS.ProcessEnv, timeoutMs: number): Promise<number | null> => new Promise((resolve) => {
     let child;
     try { child = spawn(command, [...args], { env, stdio: ['ignore', 'pipe', 'pipe'] }); }
@@ -94,7 +99,9 @@ export function pipedAttached(emit: (e: SignInEvent) => void) {
       if (!stream) continue;
       createInterface({ input: stream }).on('line', (line) => {
         // eslint-disable-next-line no-control-regex
-        const text = sanitizeLine(line.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '')).trim();
+        const plain = line.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '');
+        printed(plain); // before the address loses its query to the sanitizer
+        const text = sanitizeLine(plain).trim();
         if (text) emit({ t: 'line', text });
       });
     }
@@ -109,6 +116,8 @@ export function eventDeps(
   kit: { describe: (s: VendorState) => string; ready: (s: VendorState) => boolean; label: Readonly<Record<SubscriptionVendor, string>> },
   /** Called once the person picked a way in: from then on a page a vendor opens is theirs to sign in on. */
   onArmed: () => void = () => {},
+  /** Every line a vendor's program printed, unsanitized (never emitted from here). */
+  printed: (line: string) => void = () => {},
 ): Pick<SignInDeps, 'print' | 'confirm' | 'choose' | 'ask' | 'askSecret' | 'attached'> {
   let seq = 0;
   const nextId = () => `q${++seq}`;
@@ -144,7 +153,7 @@ export function eventDeps(
       const a = await io.answer(id);
       return typeof a === 'string' ? a : undefined;
     },
-    attached: (command, args, env, timeoutMs) => { onArmed(); return pipedAttached(io.emit)(command, args, env, timeoutMs); },
+    attached: (command, args, env, timeoutMs) => { onArmed(); return pipedAttached(io.emit, printed)(command, args, env, timeoutMs); },
   };
 }
 
@@ -179,6 +188,7 @@ export interface RunSignInEventsDeps {
   env?: NodeJS.ProcessEnv;
   /** Add another subscription or sign in again: ask even when a brain is already set. */
   again?: boolean;
+  platform?: NodeJS.Platform;
 }
 
 export async function runSignInEvents(service: string | undefined, deps: RunSignInEventsDeps = {}): Promise<SignInResult | null> {
@@ -206,6 +216,9 @@ export async function runSignInEvents(service: string | undefined, deps: RunSign
   env.ELANOUS_BROWSER_IN_APP = '1';
   env.PATH = `${shims.pathPrefix}${delimiter}${env.PATH ?? ''}`;
   env.BROWSER = shims.browser;
+  // Windows cannot run our stand-in opener (a shell script): ChatGPT's and Google's pages are opened by the sign-in itself, so
+  // they are only reported. 12-30, a clean Windows 11: ChatGPT's page was open in Edge while the row said it did not open.
+  const windows = (deps.platform ?? process.platform) === 'win32';
   // Detection runs vendor status commands, and one of them (`agy -p /usage` signed out) opens Google's sign-in page by
   // itself (measured 12-03 on a clean macOS HOME). A page is shown only after the person picked a way in.
   let armed = false;
@@ -215,7 +228,7 @@ export async function runSignInEvents(service: string | undefined, deps: RunSign
     // A PTY settle callback can see a URL prefix before the rest of the write arrives.
     if (agyUrlShown && (url.length <= agyUrlShown.length || !url.startsWith(agyUrlShown))) return;
     agyUrlShown = url;
-    emit({ t: 'open-url', url });
+    emit({ t: windows ? 'page-opened' : 'open-url', url });
   };
   const stop = watchUrlSink(sink, (url) => {
     if (agyActive) openAgyUrl(url);
@@ -225,7 +238,15 @@ export async function runSignInEvents(service: string | undefined, deps: RunSign
   try {
     const kit = await import('./subscription-sign-in.js');
     armed = !!service && kit.parseVendorName(service) !== 'agy';
-    const hooks = eventDeps({ emit, answer }, { describe: kit.describeVendorState, ready: kit.ready, label: kit.SIGN_IN_CHOICE_LABEL }, () => { stop.flush(); armed = true; });
+    // Windows: a vendor's program cannot open its page through our shim (a shell script), so the page never reached the app and
+    // the person waited for a browser that did not come. The address it prints instead is handed over as the page, once.
+    let printedPage: string | undefined;
+    const printed = !windows ? undefined : (line: string) => {
+      if (printedPage || !armed) return;
+      const url = makersSignInPage(line);
+      if (url) { printedPage = url; emit({ t: 'open-url', url }); }
+    };
+    const hooks = eventDeps({ emit, answer }, { describe: kit.describeVendorState, ready: kit.ready, label: kit.SIGN_IN_CHOICE_LABEL }, () => { stop.flush(); armed = true; }, printed);
     const run = deps.run ?? (async (s, d) => (await import('./subscription-sign-in-cli.js')).runSignInCommand(s, d));
     // ChatGPT: Elanous's own sign-in (it opens its page through the shim and writes ~/.codex/auth.json, so the `codex` command
     // shares the login). The `codex login` CLI opens the browser itself on macOS (LaunchServices, not `open`/$BROWSER —
@@ -233,6 +254,10 @@ export async function runSignInEvents(service: string | undefined, deps: RunSign
     const binary = (v: Parameters<typeof kit.vendorBinary>[0]) => (v === 'codex' ? null : kit.vendorBinary(v, env));
     const result = await run(service, {
       ...hooks, isTTY: true, env, wsl: false, binary,
+      ...(windows ? {
+        pageOpened: (url: string) => emit({ t: 'page-opened', url }),
+        attached: (...call: Parameters<NonNullable<typeof hooks.attached>>) => { if (call[0] !== 'bash') emit({ t: 'page-by-program' }); return hooks.attached!(...call); },
+      } : {}),
       agyBrowserSignIn: async (command, childEnv, timeoutMs, ptyOutputSettleMs) => {
         armed = false;
         stop.flush();

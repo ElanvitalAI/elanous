@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62642-PROOF": {
+      "expect": "green",
+      "reason": "The recorder contract type-checks and terminal focus and shell input run together.",
+      "greenSince": "2026-12-29",
+      "productFiles": [
+        "apps/pwa/src/components/terminal/TerminalPanel.tsx",
+        "apps/pwa/src/components/terminal/TerminalView.tsx"
+      ]
+    }
+  }
+}

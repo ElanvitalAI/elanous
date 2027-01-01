@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HELPER-DRINK-DOOR-PROJECTION": {
+      "expect": "green",
+      "greenSince": "ELAN-ASK-RUN-8481EEF9-5C1F-4610-A82B-2454741A8994-1",
+      "reason": "The door's open-drink projection returns open drink questions oldest first with kind, cups, place and request time, excluding host-refused drinks."
+    }
+  }
+}

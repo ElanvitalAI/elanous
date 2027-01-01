@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-58518-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Missing land counts hold the board with front null and no repair failure; measured land-front still runs repair first. Missing PR counts also hold the front without repair when order input is unreadable; the real train tick, land-front, and independent train shortfall paths retain their outcomes."
+    }
+  }
+}

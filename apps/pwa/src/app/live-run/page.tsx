@@ -11,11 +11,13 @@ import { GraphInstanceLiveScreen } from '@/components/live-run/GraphInstanceLive
 import { ReleaseRunsView } from '@/components/ops/ReleaseRunsView';
 import { claimSetupLink, readSetupLinkToken } from '@/lib/setup-link';
 import { loadDaemonConfig, saveDaemonConfig } from '@/lib/daemon-config';
+import { buttonVariants } from '@/components/ui/button';
 import { useOperator } from '@/lib/use-operator';
 import { CoevolutionMetricsPanel, DEMO_COEVOLUTION_LEDGER } from './coevolution-metrics';
+import { TwoComputers } from '@/components/live-run/TwoComputers';
 
 export default function LiveRunPage() {
-  return <Suspense fallback={<p className="p-4 text-sm">런 장면을 불러오는 중…</p>}><LiveRunRoute /></Suspense>;
+  return <Suspense fallback={<p className="p-4 text-sm">실행 장면을 불러오는 중…</p>}><LiveRunRoute /></Suspense>;
 }
 
 function LiveRunRoute() {
@@ -75,20 +77,21 @@ function LiveRunRoute() {
     if (source === 'resource' && !operator) return <p className="p-4">운영자만 볼 수 있습니다</p>;
     if (!['harness', 'graph', 'release', 'resource'].includes(source ?? '')
       || (source !== 'resource' && !runId))
-      return <p role="alert" className="p-4">인스턴스 출처와 런 식별자를 확인해 주세요.</p>;
+      return <p role="alert" className="p-4">인스턴스 출처와 실행 식별자를 확인해 주세요.</p>;
     return <GraphInstanceLiveScreen instanceKey={source === 'resource' ? { source: 'resource' }
       : { source: source as 'harness' | 'graph' | 'release', ...(runId ? { runId } : {}), ...(source !== 'harness' && graphId ? { graphId } : {}) }} />;
   }
   if (params.get('view') === 'release') return operator ? <ReleaseRunsView /> : <p className="p-4">운영자만 볼 수 있습니다</p>;
   if (params.get('view') === 'coevolution-metrics') return <div className="min-h-screen bg-slate-100 px-4 py-8"><CoevolutionMetricsPanel ledger={DEMO_COEVOLUTION_LEDGER} /></div>;
   const runId = params.get('run')?.trim() || null;
-  if (!runId) return <><div className="flex justify-end gap-2 px-4 pt-2">{operator && <Link href="/live-run/?view=instance&source=resource" className="rounded border border-border px-2 py-1 text-xs text-text-secondary hover:bg-surface-elevated">자원 현황</Link>}<Link href="/live-run/?view=instance-sim" className="rounded border border-border px-2 py-1 text-xs text-text-secondary hover:bg-surface-elevated">인스턴스 재생</Link><Link href="/live-run/adaptive/" className="rounded border border-border px-2 py-1 text-xs text-text-secondary hover:bg-surface-elevated">적응형 그래프 재생</Link>{operator && <Link href="/live-run?view=release" className="rounded border border-border px-2 py-1 text-xs text-text-secondary hover:bg-surface-elevated">릴리스 그래프</Link>}</div><LiveRunAutoFollowPanel /></>;
+  if (params.get('twoComputers') === '1' && runId) return <TwoComputers runId={runId} />;
+  if (!runId) return <><div className="flex flex-wrap justify-end gap-2 pt-2 pr-16 pl-4">{/* the beta chip stands in the free corner */}{operator && <Link href="/live-run/?view=instance&source=resource" className={buttonVariants({ variant: 'outline' })}>자원 현황</Link>}<Link href="/live-run/?view=instance-sim" className={buttonVariants({ variant: 'outline' })}>인스턴스 재생</Link><Link href="/live-run/adaptive/" className={buttonVariants({ variant: 'outline' })}>적응형 그래프 재생</Link>{operator && <Link href="/live-run?view=release" className={buttonVariants({ variant: 'outline' })}>릴리스 그래프</Link>}</div><LiveRunAutoFollowPanel /></>;
   const stageMode = params.get('stage') === '1';
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      {!stageMode && <div className="flex justify-end gap-2 px-4 pt-2"><Link href="/live-run/adaptive/" className="rounded border border-border px-2 py-1 text-xs text-text-secondary hover:bg-surface-elevated">적응형 그래프 재생</Link>{operator && <Link href="/live-run?view=release" className="rounded border border-border px-2 py-1 text-xs text-text-secondary hover:bg-surface-elevated">릴리스 그래프</Link>}</div>}
-      {!stageMode && <div className="flex shrink-0 justify-end px-4 pt-2"><button type="button" aria-label="최신 런 자동 따라가기" onClick={() => router.replace('/live-run/')} className="rounded border border-border bg-surface px-2 py-1 text-xs text-text-secondary hover:bg-surface-elevated">
-        최신 런 자동 따라가기
+      {!stageMode && <div className="flex flex-wrap justify-end gap-2 pt-2 pr-16 pl-4"><Link href="/live-run/adaptive/" className={buttonVariants({ variant: 'outline' })}>적응형 그래프 재생</Link>{operator && <Link href="/live-run?view=release" className={buttonVariants({ variant: 'outline' })}>릴리스 그래프</Link>}</div>}
+      {!stageMode && <div className="flex shrink-0 justify-end px-4 pt-2"><button type="button" aria-label="최신 실행 자동 따라가기" onClick={() => router.replace('/live-run/')} className={buttonVariants({ variant: 'outline' })}>
+        최신 실행 자동 따라가기
       </button></div>}
       <LiveRunPanel />
     </div>

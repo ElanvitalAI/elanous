@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PULSE-READS-ONLY-THE-END-OF-CASES
+    module: src/ux-sim/sim-world/supervisors/pulse-reads-only-the-end-of-cases.ts

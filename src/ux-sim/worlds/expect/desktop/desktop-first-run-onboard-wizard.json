@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-FIRST-RUN-ONBOARD-WIZARD": {
+      "expect": "green",
+      "greenSince": "2026-12-26 DESKTOP-FIRST-RUN-ONBOARD-WIZARD",
+      "reason": "Windows first-run wizard invokes onboarding doctor (native + WSL) and shows progress table; only failed rows expand with Fix; WSL missing stays fixable."
+    }
+  }
+}

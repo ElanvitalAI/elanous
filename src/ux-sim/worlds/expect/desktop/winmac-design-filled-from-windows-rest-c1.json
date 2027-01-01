@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINMAC-DESIGN-FILLED-FROM-WINDOWS-REST-C1": {
+      "expect": "green",
+      "reason": "Partial C1: complete layer text is retained in the design read-back; source provenance remains",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

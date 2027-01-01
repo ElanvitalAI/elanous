@@ -24,6 +24,7 @@ import { join } from 'node:path';
 import { parseArgv, type FlagKind } from './lib/argv.js';
 import { probeSoundEnd } from '../src/video-pipeline/recipes/ffmpeg.js';
 import { lyricFidelity, lyricLines, sayLyricFidelity, type LyricFidelity } from '../src/video-pipeline/recipes/music-qc.js';
+import { engineLicenseRefusal } from '../src/video-pipeline/engine-policy.js';
 import { genImage, genMusicAny, genVoice, parseSrt, scpFrom, sshRun, transcribe,
   type MusicEngine, type RemoteResult } from '../src/video-pipeline/recipes/remote.js';
 import { writeStdoutJson } from '../src/cli/stdout-json.js';
@@ -146,19 +147,19 @@ if (rt.kind === 'ok') {
 //      그래서 그 엔진이 죽으면 ***음악 축이 통째로 0***이 됐고, 산출은 그냥 「없음」이라고만 했다.
 //   ⇒ 🔑 ***순서를 데이터로 받고, 「어느 엔진이 만들었나」와 「무엇을 못 물어봤나」를 «둘 다» 적는다.***
 //
-// ⚠️ 기본 순서의 근거 — 가사가 있으면 «노래»가 필요하니 YuE2 가 먼저,
-//   기악 배경이면 ACE-Step 이 빠르다(실측 21초). MiniMax 는 마지막 안전망.
-const DEFAULT_ENGINES: MusicEngine[] = ['yue2-audiocpp', 'acestep-cpp', 'minimax-mlx'];
-const VALID_ENGINES: readonly MusicEngine[] = ['yue2-audiocpp', 'acestep-cpp', 'minimax-mlx'];
+// 만든 음악을 영상에 써도 되는 엔진만 돈다 — 거절 이유는 graphs/policies/motion-oss-engines.yaml 의 deny 에 있다.
+const KNOWN_ENGINES: readonly MusicEngine[] = ['yue2-audiocpp', 'acestep-cpp', 'minimax-mlx'];
+const VALID_ENGINES: readonly MusicEngine[] = KNOWN_ENGINES.filter((x) => !engineLicenseRefusal(x));
 
-let musicEngines: MusicEngine[] = S.music?.engines ?? DEFAULT_ENGINES;
+const asked = ((S.music?.engines ?? []) as MusicEngine[]).filter((x) => VALID_ENGINES.includes(x));
+let musicEngines: MusicEngine[] = asked.length ? asked : [...VALID_ENGINES];
 const engFlag = P.values['music-engine'];
 if (engFlag !== undefined) {
   const picked = engFlag.split(',').map((x) => x.trim()).filter(Boolean);
   // ⛔ 모르는 이름을 «조용히 버리지» 않는다 — 버리면 「내가 고른 엔진이 안 돌았다」가 안 보인다.
   const bad = picked.filter((x) => !VALID_ENGINES.includes(x as MusicEngine));
   if (bad.length > 0) {
-    console.error(`⛔ --music-engine 에 모르는 이름: ${bad.join(', ')} — 쓸 수 있는 것: ${VALID_ENGINES.join(', ')}`);
+    console.error(`⛔ --music-engine 에 쓸 수 없는 이름: ${bad.map((x) => engineLicenseRefusal(x) ? `${x} (${engineLicenseRefusal(x)})` : x).join(', ')} — 쓸 수 있는 것: ${VALID_ENGINES.join(', ')}`);
     process.exit(3);
   }
   musicEngines = picked as MusicEngine[];

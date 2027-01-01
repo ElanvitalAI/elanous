@@ -3,7 +3,8 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import computeGrantPolicy from '../../../graphs/policies/compute-grant.yaml';
-import { readSeats, redeemCode, seatsFile } from '../compute-grant/client.js';
+import { readSeats, redeemCode, runGen3dOnSeat, seatsFile } from '../compute-grant/client.js';
+import { gen3d } from './commands/gen3d.js';
 import { parseGrantPolicy } from '../compute-grant/policy.js';
 import { meshyAdapter } from '../compute-grant/providers.js';
 import { makeGrantRelay } from '../compute-grant/relay.js';
@@ -680,3 +681,19 @@ test('gen3d seat fallback: a refusal after a hold (request id) ends the run with
     expect(jobsCalled).toEqual(['image-to-3d-meshy']);
     expect(result).toEqual({ refused: 'provider-credit-out', request_id: 'req-held-1' });
   }));
+
+test('an AI that waited its nine minutes tells the person the model is still being made, how long, and to ask again', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'runner-still-'));
+  try {
+    const photo = join(dir, 'photo.jpg'), seatsPath = join(dir, 'seats.json');
+    await writeFile(photo, JPEG);
+    await writeFile(seatsPath, JSON.stringify({ seats: [{ relay: RELAY, grant: 'g', seat: 's', token: 't', from: 'NURION Class', jobs: ['image-to-3d-meshy'], until: '2099-01-01T00:00:00.000Z', redeemedAt: '2027-01-04T03:00:00.000Z' }] }));
+    const waited = await runGen3dOnSeat({ seatsPath, imagePath: photo, job: 'image-to-3d-meshy', outDir: dir, waitMs: 40, sleep: () => new Promise((go) => setTimeout(go, 5)), // wait-reason: stands for the seconds between two looks
+      fetch: async () => Response.json({ run: 'r', state: 'waiting', ahead: 4, seconds: 700 }, { status: 202 }) });
+    expect(waited).toMatchObject({ ok: false, refusal: 'still-making', minutes: 12 });
+    if (waited.ok) throw new Error('no model was made');
+    const answer = await gen3d.run({ cwd: dir, locale: 'ko', runner: { run: async () => ({ refused: waited.refusal, minutes: waited.minutes }) } }, { image_path: photo });
+    expect(answer).toMatchObject({ code: 'still-making', about_minutes: 12 });
+    expect(String(answer.message)).toContain('같은 image_path');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});

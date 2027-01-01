@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REVIEW-REFUSAL-PARTIAL-RECONCILIATION
+    module: src/ux-sim/sim-world/supervisors/review-refusal-partial-reconciliation.ts

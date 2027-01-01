@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/APPS-CARD-GRID": {
+      "expect": "green",
+      "reason": "The Apps entry shows the owner's current cards in both languages, with available actions and a responsive grid.",
+      "greenSince": "2026-12-30",
+      "productFiles": ["apps/pwa/src/app/apps/page.tsx", "apps/pwa/src/components/my-apps/MyAppsRow.tsx", "apps/pwa/src/components/my-apps/MyAppCard.tsx", "apps/pwa/src/lib/my-apps/client.ts", "apps/pwa/src/lib/words/my-apps.ts"]
+    }
+  }
+}

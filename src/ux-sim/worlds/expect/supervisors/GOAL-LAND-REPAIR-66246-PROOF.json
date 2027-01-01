@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66246-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "PR #66246 source packaging during lease startup works with main and passes both failure and active-lease reuse paths."
+    }
+  }
+}

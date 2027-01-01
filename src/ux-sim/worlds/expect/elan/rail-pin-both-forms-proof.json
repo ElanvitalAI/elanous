@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/RAIL-PIN-BOTH-FORMS-PROOF": {
+      "expect": "green",
+      "reason": "The real rail pin test checks the install assertions for old-form and Weave graphs.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

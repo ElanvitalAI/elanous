@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CAPTAIN-PREFERS-NEAREST-CAPACITY": {
+      "expect": "green",
+      "reason": "CAPTAIN-SPREADS-GRIDS-2: local capacity wins, then spot, then fixed, while pinned writer groups stay whole.",
+      "greenSince": "2027-01-01T00:00:00.000Z"
+    }
+  }
+}

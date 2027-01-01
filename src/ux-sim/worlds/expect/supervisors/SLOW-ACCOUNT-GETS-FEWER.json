@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SLOW-ACCOUNT-NO-NUMBERS-IS-NORMAL": {
+      "expect": "green",
+      "greenSince": "SLOW-ACCOUNT-GETS-FEWER",
+      "reason": "Accounts without numbers share new conversations evenly."
+    },
+    "supervisors/SLOW-ACCOUNT-SLOW-GETS-FEWER": {
+      "expect": "green",
+      "greenSince": "SLOW-ACCOUNT-GETS-FEWER",
+      "reason": "The slow account gets fewer new conversations and the quick ones stay even."
+    },
+    "supervisors/SLOW-ACCOUNT-KEEPS-HALF-OF-ITS-SHARE": {
+      "expect": "green",
+      "greenSince": "SLOW-ACCOUNT-GETS-FEWER",
+      "reason": "A very slow account still holds half of its even share."
+    },
+    "supervisors/SLOW-ACCOUNT-WAVE-IS-OVER": {
+      "expect": "green",
+      "greenSince": "SLOW-ACCOUNT-GETS-FEWER",
+      "reason": "When the slow answers are older than the window the account is normal again and catches up."
+    },
+    "supervisors/SLOW-ACCOUNT-NEW-ACCOUNT-IS-NORMAL": {
+      "expect": "green",
+      "greenSince": "SLOW-ACCOUNT-GETS-FEWER",
+      "reason": "An account that joins without numbers gets as much as a quick one."
+    },
+    "supervisors/SLOW-ACCOUNT-LONG-ANSWERS-DO-NOT-COUNT": {
+      "expect": "green",
+      "greenSince": "SLOW-ACCOUNT-GETS-FEWER",
+      "reason": "Long answers say nothing about an account."
+    },
+    "supervisors/SLOW-ACCOUNT-OFF-IS-THE-OLD-WAY": {
+      "expect": "green",
+      "greenSince": "SLOW-ACCOUNT-GETS-FEWER",
+      "reason": "With the value 0 speed is not looked at."
+    },
+    "supervisors/SLOW-ACCOUNT-NOBODY-MOVES": {
+      "expect": "green",
+      "greenSince": "SLOW-ACCOUNT-GETS-FEWER",
+      "reason": "A conversation that runs on the slow account stays there."
+    },
+    "supervisors/SLOW-ACCOUNT-SAYS-WHY": {
+      "expect": "green",
+      "greenSince": "SLOW-ACCOUNT-GETS-FEWER",
+      "reason": "The record names the reason once per conversation, by short ids only."
+    }
+  }
+}

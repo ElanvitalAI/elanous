@@ -1,4 +1,8 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { expect, test } from 'bun:test';
+import { writeMetaPr } from '../kit/pr-facts/meta-batch.js';
 import { collectPrFacts, type CollectorDeps } from './collector.js';
 import { collectFleetFacts, fleetFacts, snapshotSources } from '../kit/pr-facts/fleet.js';
 import type { PrFacts } from './done-when.js';
@@ -25,4 +29,20 @@ test('headquarters and separately collected fleet facts agree on a covered findi
   const fleet = fleetFacts({ cache: cache as never, sources, store: store as never, kinds: {} as never, build: null, policyHash: null, main: null, version: 'test', pending: () => {} })([old, repair]);
   expect(hq, 'headquarters expected true').toBe(true);
   expect(fleet.get(old)?.reviewCoreClear, 'fleet expected true but returned false').toBe(true);
+});
+
+test('a server that cannot read GitHub judges by the PR text headquarters sent with the job', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kept-meta-'));
+  try {
+    const head = heads.get(old)!;
+    const sources = { merged: heads, landedHead: () => head, cacheDir: dir, prMeta: () => null, receipt: () => null, security: () => [],
+      contractReview: () => ({ reviewCoreClear: true, securityClear: false }) } as unknown as CollectorDeps;
+    const mirror = { head: () => null, paths: () => [], ownChange: () => '', delta: () => null };
+    const run = () => collectFleetFacts(old, head, JSON.parse(JSON.stringify(snapshotSources(sources, old, head))), '.', async () => new Map(), mirror);
+    await expect(run()).rejects.toThrow('PR metadata unavailable or moved');
+    writeMetaPr(join(dir, 'pr-meta.json'), old, { head: 'c'.repeat(40), files: ['x.ts'], body: 'another head' });
+    await expect(run()).rejects.toThrow('PR metadata unavailable or moved');
+    writeMetaPr(join(dir, 'pr-meta.json'), old, { head, files: ['x.ts'], body: 'text' });
+    expect((await run()).facts.files).toEqual(['x.ts']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

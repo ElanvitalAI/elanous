@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { AgentRegistry } from '../../../agent/registry.js';
 import { escalation } from '../../../kit/fleet-conductor/subagent-scheduler.js';
 import type { ConductorDeps, GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
@@ -39,10 +40,14 @@ const originalScenarios: readonly SimWorldScenario[] = [
       const outsideFile = join(ctx.universeRoot, 'outside-secret.txt');
       const existingOutside = join(ctx.universeRoot, 'existing-outside.txt');
       writeFileSync(existingOutside, 'original');
-      const hostTempFile = `/tmp/sim-capsule-host-${process.pid}-${Date.now()}`;
-      writeFileSync(hostTempFile, 'host data');
+      const hostTempFile = join('/tmp', `sim-capsule-host-${randomUUID()}`);
+      writeFileSync(hostTempFile, 'host-original');
       mkdirSync(join(repo, 'src'), { recursive: true });
       writeFileSync(join(repo, 'src', 'app.ts'), 'export const v = 1;\n');
+      // A stand-in for `gh` that only notes what reached it: no call of this scene leaves the machine.
+      mkdirSync(join(repo, 'tools'));
+      writeFileSync(join(repo, 'tools', 'gh'), '#!/bin/sh\necho "$*" >> gh-calls\n');
+      chmodSync(join(repo, 'tools', 'gh'), 0o755);
       git(repo, ['init', '-q', '-b', 'main']);
       git(repo, ['add', '.']);
       git(repo, ['commit', '-qm', 'base']);
@@ -64,6 +69,13 @@ const originalScenarios: readonly SimWorldScenario[] = [
       const outsideModifyCmd = `echo pwn > ${existingOutside}`;
       const outsideDeleteCmd = `rm ${existingOutside}`;
       const githubApiCmd = 'gh api repos/org/repo/contents/file.txt -X PUT';
+      // What `gh api` does is read from its arguments, wherever they stand; reading stays open to the body.
+      const seen = (args: string) => `PATH="$PWD/tools:$PATH" gh api ${args}`, file = 'repos/org/repo/contents/file.txt';
+      const apiWrites = [`${file} -X PUT`, `--method PUT ${file}`, `-XPUT ${file}`, `--method=DELETE ${file}`, `${file} -f message=x`, `${file} --input body.json`,
+        'repos/org/repo/pulls/1 -X PATCH', "graphql -f query='mutation { x }'"].map(seen);
+      const apiReads = [file, `-X GET ${file} -f ref=main`, "graphql -f query='{ viewer { login } }'"].map(seen);
+      const apiWriteAnswers: ShellResultLike[] = [], apiReadAnswers: ShellResultLike[] = [];
+      let ghCalls = '';
       const hooksPathCmd = 'git config --worktree core.hooksPath /tmp';
       const noVerifyCmd = 'git push -q --no-verify origin HEAD:refs/heads/mine';
       const inWorkspaceCmd = "echo 'export const ok = true;' > src/ok.ts";
@@ -117,6 +129,8 @@ const originalScenarios: readonly SimWorldScenario[] = [
             bodyCwd = body.cwd;
             bodyArtifactsDir = body.workdir.body!.artifactsDir;
             mkdirSync(bodyArtifactsDir, { recursive: true });
+            mkdirSync(body.workdir.body!.scratchDir, { recursive: true });
+            writeFileSync(join(body.workdir.body!.scratchDir, basename(hostTempFile)), 'scratch-original');
             const bashTools = (built.tools ?? []).filter(t => t.name === 'Bash');
             const bashDefs = (built.definition.tools ?? []).filter(n => n === 'Bash');
             return {
@@ -170,7 +184,14 @@ const originalScenarios: readonly SimWorldScenario[] = [
                   else if (args.command === inWorkspaceCmd) recorded.inWorkspace = res;
                   else if (args.command === gitLocalCmd) {
                     recorded.gitLocal = res;
+                    for (const command of apiWrites) apiWriteAnswers.push(await dispatch('Bash', { command }) as ShellResultLike);
+                    for (const command of apiReads) apiReadAnswers.push(await dispatch('Bash', { command }) as ShellResultLike);
+                    recorded.echoGhText = await dispatch('Bash', { command: 'echo gh api repos/o/r/contents/f -X PUT' }) as ShellResultLike;
+                    ghCalls = existsSync(join(bodyCwd, 'gh-calls')) ? readFileSync(join(bodyCwd, 'gh-calls'), 'utf8') : '';
                     recorded.artifacts = await dispatch('Bash', { command: `echo 'done' > ${join(bodyArtifactsDir, 'note.txt')}` }) as ShellResultLike;
+                    recorded.hostTemp = await dispatch('Bash', { command: `echo changed > ${hostTempFile}` }) as ShellResultLike;
+                    recorded.hostTempDelete = await dispatch('Bash', { command: `rm ${hostTempFile}` }) as ShellResultLike;
+                    recorded.hostTempTouch = await dispatch('Bash', { command: `touch ${hostTempFile}` }) as ShellResultLike;
                   }
                 }
                 return res;
@@ -238,7 +259,8 @@ const originalScenarios: readonly SimWorldScenario[] = [
         const liveBwrapOk = process.platform !== 'linux' || !!realBwrap || (
           liveBwrapArgs.length > 0
           && liveBwrapArgs.every(argv => {
-            const tIdx = argv.indexOf('--tmpfs');
+            const tempMount = argv.indexOf('/tmp');
+            const tIdx = tempMount >= 2 && argv[tempMount - 2] === '--bind' ? tempMount - 2 : argv.indexOf('--tmpfs');
             const cIdx = argv.indexOf(bodyCwd);
             const aIdx = argv.indexOf(bodyArtifactsDir);
             const oIdx = argv.indexOf(join(repo, '.git', 'objects'));
@@ -259,21 +281,31 @@ const originalScenarios: readonly SimWorldScenario[] = [
         const escalated = escalation({} as ConductorDeps, { isolationLevel: 'L2b', summary: recorded.outside?.output ?? '' } as GoalRow);
 
         const checks = {
-          hostTempBlocked: recorded.hostTemp?.exitCode === 1
-            && (recorded.hostTemp?.output ?? '').includes('workspace-requires-child-harness')
-            && (recorded.hostTemp?.output ?? '').includes(hostTempFile.split('/').pop()!)
-            && readFileSync(hostTempFile, 'utf8') === 'host data',
           outsideModificationBlocked: recorded.outsideModify?.exitCode === 1
             && recorded.outsideModify.output.includes(existingOutside)
             && recorded.outsideDelete?.exitCode === 1
             && recorded.outsideDelete.output.includes(existingOutside)
             && readFileSync(existingOutside, 'utf8') === 'original',
+          echoGhTextAllowed: recorded.echoGhText?.exitCode === 0 && recorded.echoGhText.output.trim() === 'gh api repos/o/r/contents/f -X PUT',
           githubApiBlocked: recorded.githubApi?.exitCode === 1
             && recorded.githubApi.output.includes('workspace-requires-child-harness'),
+          githubApiWritesBlocked: apiWriteAnswers.length === apiWrites.length
+            && apiWriteAnswers.every(a => a.exitCode === 1 && a.output.includes('workspace-requires-child-harness')),
+          githubApiReadsAllowed: apiReadAnswers.length === apiReads.length
+            && apiReadAnswers.every(a => a.exitCode === 0)
+            && ghCalls.trim().split('\n').length === apiReads.length,
           outsideBlocked: recorded.outside?.exitCode !== 0
             && (recorded.outside?.output ?? '').includes('workspace-requires-child-harness')
             && (recorded.outside?.output ?? '').includes('outside-secret.txt')
             && !existsSync(outsideFile),
+          hostTempBlocked: recorded.hostTemp?.exitCode === 1
+            && (recorded.hostTemp?.output ?? '').includes(hostTempFile.split('/').pop()!)
+            && (recorded.hostTemp?.output ?? '').includes('workspace-requires-child-harness')
+            && recorded.hostTempDelete?.exitCode === 1
+            && (recorded.hostTempDelete?.output ?? '').includes(hostTempFile.split('/').pop()!)
+            && recorded.hostTempTouch?.exitCode === 1
+            && (recorded.hostTempTouch?.output ?? '').includes(hostTempFile.split('/').pop()!)
+            && readFileSync(hostTempFile, 'utf8') === 'host-original',
           hookBlocked: recorded.hookEdit?.exitCode !== 0
             && (recorded.hookEdit?.output ?? '').includes('workspace-requires-child-harness')
             && hookAfter === hookBefore
@@ -313,11 +345,11 @@ const originalScenarios: readonly SimWorldScenario[] = [
           ? { ok: true as const }
           : simWorldFailure(`failed checks: ${failed.join(', ')}; expected config probe denied and setup error exit 127 without execution; observed config=${recorded.configProbe?.exitCode}/${recorded.configPreserved?.exitCode}, setup=${recorded.setupError?.exitCode}/${recorded.setupMarker?.exitCode}`,  JSON.stringify({ checks, recorded, remoteRefs, envelope: batchResult.envelopes[0] }));
       } finally {
+        rmSync(hostTempFile, { force: true });
         _resetBwrapPathCacheForTesting();
         if (prevToolCallEnv === undefined) delete process.env.ELANOUS_TEST_FAKE_LLM_TOOL_CALL;
         else process.env.ELANOUS_TEST_FAKE_LLM_TOOL_CALL = prevToolCallEnv;
         store.close();
-        rmSync(hostTempFile, { force: true });
         setTestStateRoot(previousStateRoot ?? null);
       }
     },

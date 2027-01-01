@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/FLEET-GRAPH-CLEANUP-HOST-GONE": {
+      "expect": "green",
+      "greenSince": "SCENE-AUTHOR-9E1DEE4F7D89A1880B9F7242",
+      "reason": "Disconnected hosts retain all five resources with a reason and recheck."
+    }
+  }
+}

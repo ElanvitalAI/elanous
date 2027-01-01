@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-BOOK-KEEPSAKE": {
+      "expect": "green",
+      "greenSince": "GUEST-BOOK-KEEPSAKE",
+      "reason": "The PDF of an evening is read back: what the wall could show, once each, and nothing else."
+    }
+  }
+}

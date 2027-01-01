@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-FU-MAIN-D028381752FB67A5F224-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-FU-MAIN-D028381752FB67A5F224-PROOF.ts }

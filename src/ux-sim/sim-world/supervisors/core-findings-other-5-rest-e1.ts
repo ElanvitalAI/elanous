@@ -18,6 +18,36 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id,
   title: 'Existing liaison and owned-door checks remain enforced without adding behavior',
   async run(ctx) {
+    // Preservation baseline at the sender entry: the owned door is admitted, but a
+    // foreign door cannot be added alongside it, regardless of entrance or order.
+    for (const entrance of ['cli', 'tool'] as const) {
+      for (const [refs, expected] of [
+        [['act:land-repair'], 'post'],
+        [['act:judge-scene-request'], 'refuse'],
+        [['act:land-repair', 'act:judge-scene-request'], 'refuse'],
+        [['act:judge-scene-request', 'act:land-repair'], 'refuse'],
+      ] as const) {
+        const result = gatePost({ entrance, envelope: {
+          from: 'OP', to: 'TRAIN-MANAGER', kind: 'request', intent: 'request', needsAck: true,
+          refs: [...refs], body: 'Check the repair lane',
+        } }, { pendingPassive: () => 0, turnsLastHour: () => 0 });
+        if (result.action !== expected || (result.action === 'refuse' && !result.error.startsWith('no-act-door:'))) {
+          return simWorldFailure(`C1 ${entrance} refs=${JSON.stringify(refs)}: expected ${expected}${expected === 'refuse' ? ' with no-act-door:' : ''}, observed ${JSON.stringify(result)}`);
+        }
+      }
+    }
+    // An unregistered door is foreign too, including when paired with an owned door.
+    for (const entrance of ['cli', 'tool'] as const) {
+      for (const refs of [['act:not-a-registered-door'], ['act:land-repair', 'act:not-a-registered-door'],
+        ['act:not-a-registered-door', 'act:land-repair']]) {
+        const result = gatePost({ entrance, envelope: {
+          from: 'OP', to: 'TRAIN-MANAGER', kind: 'request', intent: 'request', needsAck: true,
+          refs, body: 'Check the repair lane',
+        } }, { pendingPassive: () => 0, turnsLastHour: () => 0 });
+        if (result.action !== 'refuse' || !result.error.startsWith('no-act-door:'))
+          return simWorldFailure(JSON.stringify({ entrance, refs, result }), 'Unregistered action door must be refused');
+      }
+    }
     // Re-enter both existing real doors. Their literal refusal and acceptance checks remain
     // the source of truth; this scene pins their combined contract without adding a route.
     {

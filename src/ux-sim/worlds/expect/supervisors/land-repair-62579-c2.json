@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-62579-C2": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-62579-1",
+      "reason": "Runs LAND-62579-ROOM-DISK-REST through the contract's LAND-REPAIR-62579-C2 entry point."
+    }
+  }
+}

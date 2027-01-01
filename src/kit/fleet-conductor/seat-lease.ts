@@ -7,6 +7,7 @@
 // Observe = events seats-lent / seats-back · judge = room of the guardian, tools and brain door, never a name · recover = a lost residence drops its row only.
 import { createHash } from 'node:crypto';
 import type { RunningBody } from '../gate-desk/placement.js';
+import { noteSeatBack, noteSeatOn } from './seat-notes.js';
 import { withTurn } from './turn.js';
 import { atTurn, event, heldHosts, hostBatchRoom, hostTier, lightBatchRoom, readLedger, runningBodies, saveLedger, type ConductorDeps, type Ledger } from './graph-nodes.js';
 
@@ -17,7 +18,7 @@ export interface LentSeat {
 }
 /** What the captain reads. It names no server: HQ carries the work and asks `seatHost`. */
 export interface SeatRow { readonly seat: string; readonly residence: string; readonly kinds: readonly ['subagent']; readonly places: number; readonly until: number; readonly epoch: number }
-export interface SeatWant { readonly batch: string; /** bodies at the same time */ readonly want: number; /** end of the chunk, ms */ readonly until: number; /** residences this captain gave up on */ readonly without?: readonly string[]; /** a replacement captain: one place even when its share is used up, as many as its share leaves otherwise */ readonly nextCaptain?: true; readonly check?: true }
+export interface SeatWant { readonly batch: string; /** the seats of these batches stand on other servers than the ones asked for */ readonly apart?: readonly string[]; /** bodies at the same time */ readonly want: number; /** end of the chunk, ms */ readonly until: number; /** residences this captain gave up on */ readonly without?: readonly string[]; /** a replacement captain: one place even when its share is used up, as many as its share leaves otherwise */ readonly nextCaptain?: true; readonly check?: true }
 export interface SeatsGiven { readonly seats: readonly SeatRow[]; /** why there are fewer than wanted */ readonly short?: string }
 
 export const residenceOf = (host: string): string => `r-${createHash('sha256').update(host.toLowerCase()).digest('hex').slice(0, 10)}`;
@@ -47,18 +48,18 @@ export function lendOnLedger(d: ConductorDeps, l: Ledger, captain: string, ask: 
   // Independent and legacy chunks may use the remaining room on a host.
   const chunks = Object.values(l.chunks ?? {});
   const ownChunk = ask.nextCaptain ? chunks.find(c => `${c.batch}-captain` === ask.batch && c.captain === captain) : undefined;
-  const siblings = new Set(ownChunk?.job ? chunks.filter(c => c.job === ownChunk.job && c.batch !== ownChunk.batch).map(c => `${c.batch}-captain`) : []);
+  const siblings = new Set([...ask.apart ?? [], ...(ownChunk?.job ? chunks.filter(c => c.job === ownChunk.job && c.batch !== ownChunk.batch).map(c => `${c.batch}-captain`) : [])]);
   const captainHosts = new Set(lentRows(l).filter(s => siblings.has(s.batch)).map(s => s.host));
-  const pool = new Set(d.ports.poolSpots?.().map(s => s.host));
   let free = 0, unfit = 0;
   const offers = d.ports.hosts(d.policy.placement.purpose).flatMap(host => {
-    if (d.ports.gateway?.(host) || held.has(host) || leaving(d, host) || pool.has(host)) return [];
+    if (d.ports.gateway?.(host) || held.has(host) || leaving(d, host)) return [];
     const placed = hostBatchRoom(d, l, host).placed, room = lightBatchRoom(d, l, host, placed)?.left ?? 0;   // null = no sandbox or no measured facts: no tools for a body
     free += room;
+    if (room <= 0) return [];   // no seat, whatever could think there
     // A place without a brain is no seat.
     let brain = false; try { brain = !d.ports.accountPin(host).wait; } catch { /* not known = no */ }
     if (!brain) unfit++;
-    return room > 0 && brain && (ask.nextCaptain || ask.check || !mine.has(residenceOf(host))) && !without.has(residenceOf(host)) && (!ask.nextCaptain || !captainHosts.has(host)) ? [{ host, room, tier: hostTier(d, host) }] : [];
+    return brain && (ask.nextCaptain || ask.check || !mine.has(residenceOf(host))) && !without.has(residenceOf(host)) && (!ask.nextCaptain || !captainHosts.has(host)) ? [{ host, room, tier: hostTier(d, host) }] : [];
   }).sort((a, b) => a.tier - b.tier || b.room - a.room || a.host.localeCompare(b.host));
   // Shares of all light seats: the free ones, the ones that are out, and the ones where a goal of the fleet runs. Without the last, a full fleet
   // of 30 light bodies with 2 free seats was «3 seats», a quarter of it was none, and a captain that waited got nothing (12-25 19:34).
@@ -126,20 +127,34 @@ async function inTurn<T>(d: ConductorDeps, change: (l: Ledger) => T): Promise<T>
 /** LOAN-READS-BEFORE-ITS-TURN (12-26 17:23 to 19:09: every ten minutes one loan of the green proofs held the ledger for 100 to 320 s and no body started
  *  meanwhile. It read the facts of all servers twice for each server, inside the turn). What the servers and the accounts say is read once, before the turn. */
 export function readBeforeLoan(d: ConductorDeps): ConductorDeps {
-  const { ports } = d, held = heldHosts(d, readLedger(d)), hosts = [...ports.hosts(d.policy.placement.purpose)], room = ports.roomReader?.(), pool = ports.poolSpots?.();
+  const { ports } = d, l = readLedger(d), held = heldHosts(d, l), hosts = [...ports.hosts(d.policy.placement.purpose)], room = ports.roomReader?.();
   const asked = hosts.filter(h => !ports.gateway?.(h) && !held.has(h) && !leaving(d, h));
   const early = <T>(ask: (host: string) => T): ((host: string) => T) => {
     const said = new Map<string, T>();
     for (const h of asked) try { said.set(h, ask(h)); } catch { /* asked again in the turn, where a fault has its meaning */ }
     return h => said.has(h) ? said.get(h)! : ask(h);
   };
-  return { ...d, ports: { ...ports, hosts: (purpose, placement) => !placement && purpose === d.policy.placement.purpose ? hosts : ports.hosts(purpose, placement),
-    accountPin: early(h => ports.accountPin(h)), ...(ports.missionAvailable ? { missionAvailable: early(h => ports.missionAvailable!(h)) } : {}),
-    ...(room ? { resourceRoom: room } : {}), ...(pool ? { poolSpots: () => pool } : {}) } };
+  const read: ConductorDeps = { ...d, ports: { ...ports, hosts: (purpose, placement) => !placement && purpose === d.policy.placement.purpose ? hosts : ports.hosts(purpose, placement),
+    ...(ports.missionAvailable ? { missionAvailable: early(h => ports.missionAvailable!(h)) } : {}),
+    ...(room ? { resourceRoom: room } : {}) } };
+  // Who may think there is asked only where a seat is free: that question is a command on the server (12-29: 32 of the 53 s before a loan, all for servers that were full).
+  // A server that got room in the meantime is left to the next look.
+  const pins = new Map<string, ReturnType<typeof ports.accountPin>>(), full = new Set<string>();
+  for (const h of asked) try { if (!((lightBatchRoom(read, l, h, hostBatchRoom(read, l, h).placed)?.left ?? 0) > 0)) full.add(h); else pins.set(h, ports.accountPin(h)); } catch { /* asked again in the turn, where a fault has its meaning */ }
+  return { ...read, ports: { ...read.ports, accountPin: (h, ...more) => pins.get(h) ?? (full.has(h) ? { account: null, why: 'it had no room', wait: 'it had no room' } : ports.accountPin(h, ...more)) } };
 }
 export const lendSeats = async (live: ConductorDeps, captain: string, ask: SeatWant): Promise<SeatsGiven> => { const d = readBeforeLoan(live); return inTurn(d, l => lendOnLedger(atTurn(d), l, captain, ask)); };
-export const renewSeats = (d: ConductorDeps, captain: string, batch: string): Promise<SeatRow[]> => inTurn(d, l => renewOnLedger(atTurn(d), l, captain, batch));
-export const returnSeats = (d: ConductorDeps, captain: string, back: readonly Pick<LentSeat, 'seat' | 'epoch'>[]): Promise<number> => inTurn(d, l => returnOnLedger(atTurn(d), l, captain, back));
+/** SEATS-GO-ON-WITHOUT-THE-TURN: what the captain says about its own seats is a note beside the ledger. When a note cannot be written, the turn is taken as before. */
+export async function renewSeats(d: ConductorDeps, captain: string, batch: string): Promise<SeatRow[]> {
+  const now = atTurn(d), l = readLedger(now), mine = lentRows(l).filter(s => s.captain === captain && s.batch === batch && usable(s, now.now.getTime())), on = renewOnLedger(now, l, captain, batch);
+  try { for (const s of mine) noteSeatOn(d.dir, s.seat, s.epoch, s.until, !on.some(o => o.seat === s.seat)); return on; }
+  catch (error) { event(now, { kind: 'seat-note-failed', captain, why: String(error).slice(0, 200) }); return inTurn(d, again => renewOnLedger(atTurn(d), again, captain, batch)); }
+}
+export async function returnSeats(d: ConductorDeps, captain: string, back: readonly Pick<LentSeat, 'seat' | 'epoch'>[]): Promise<number> {
+  const now = atTurn(d), l = readLedger(now), mine = back.filter(b => { const s = l.lent?.[b.seat]; return s?.captain === captain && s.epoch === b.epoch; });
+  try { for (const s of mine) noteSeatBack(d.dir, s.seat, s.epoch); return returnOnLedger(now, l, captain, mine); }
+  catch (error) { event(now, { kind: 'seat-note-failed', captain, why: String(error).slice(0, 200) }); return inTurn(d, again => returnOnLedger(atTurn(d), again, captain, back)); }
+}
 /** Where HQ puts the work of a seat · null = this seat is not to be used (past its time, an older epoch, unknown). */
 export function seatHost(d: ConductorDeps, seat: string, epoch: number): string | null {
   const s = readLedger(d).lent?.[seat];

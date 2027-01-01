@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/URGENT-QUESTION-BREAKS-THROUGH": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Partial: quiet hours hold owner questions, except one that ends before the morning; decision-ledger-backed money and security urgency is checked against normal and rule notices. Apple delivery and the switch remain unimplemented."
+    }
+  }
+}

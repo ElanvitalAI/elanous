@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { loadHostTagSchema, tagError } from '../../kit/resource-facts/host-tags.js';
 import { readReceiptRows } from '../../kit/receipt/index.js';
 import {
   HOST_INSTALL_CAPABILITY_ID,
@@ -116,4 +117,8 @@ describe('HOST-INSTALL-CAPABILITY', () => {
     expect(inv.ok).toBe(false);
     expect((inv.result as { legacyRailScriptCalls?: number } | undefined)?.legacyRailScriptCalls).toBe(1);
   });
+});
+
+test('the host registry admits the dotnet capability tag', () => {
+  expect(tagError('capability:dotnet', loadHostTagSchema())).toBeNull();
 });

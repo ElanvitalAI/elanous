@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: CHAT-LIVE-WIDGET
+    module: src/ux-sim/sim-world/desktop/CHAT-LIVE-WIDGET.ts
+    packages: [apps/pwa]

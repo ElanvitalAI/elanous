@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: HAND-RED-GETS-ITS-REPAIR
+    module: src/ux-sim/sim-world/land/hand-red-gets-its-repair.ts

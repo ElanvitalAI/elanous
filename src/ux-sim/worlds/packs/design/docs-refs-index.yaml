@@ -1,0 +1,5 @@
+schema: 1
+world: design
+scenarios:
+  - id: DOCS-REFS-INDEX
+    module: src/ux-sim/sim-world/design/DOCS-REFS-INDEX.ts

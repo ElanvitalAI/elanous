@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RESULT-GOES-TO-THE-SCREEN-NAMED
+    module: src/ux-sim/sim-world/supervisors/RESULT-GOES-TO-THE-SCREEN-NAMED.ts

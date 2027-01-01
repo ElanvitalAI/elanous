@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-67BB5124A3CA914B0A6CA444-PROOF": {
+      "expect": "green",
+      "reason": "The changed-type gate accepts the repaired synthetic PWA importer, preserves an unrelated change, and catches the original diagnostic without the repair.",
+      "greenSince": "2026-12-30 SHARED-RED-67BB5124A3CA914B0A6CA444"
+    }
+  }
+}

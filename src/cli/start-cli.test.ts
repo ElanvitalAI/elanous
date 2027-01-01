@@ -114,7 +114,7 @@ describe('start CLI', () => {
       OPENAI_API_KEY: '', ANTHROPIC_API_KEY: '', GEMINI_API_KEY: '', GOOGLE_API_KEY: '', GROK_API_KEY: '',
       XAI_API_KEY: '', OPENROUTER_API_KEY: '' };
     const run = (command: 'start' | 'doctor', input: Record<string, string>) => {
-      const result = Bun.spawnSync([process.execPath, entry, `--test=${isolated}`, command, ...(command === 'start' ? ['--no-login', '--json'] : ['--json'])], {
+      const result = Bun.spawnSync([process.execPath, entry, `--test=${isolated}`, '--test-live-llm', command, ...(command === 'start' ? ['--no-login', '--json'] : ['--json'])], {
         cwd: process.cwd(), env: { ...env, ...input }, stdout: 'pipe', stderr: 'pipe', timeout: 20_000,
       });
       expect(result.signalCode).toBeUndefined();

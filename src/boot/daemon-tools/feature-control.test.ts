@@ -142,3 +142,38 @@ test('a studio asked for by name opens its window each time, and one that did no
   works = false;
   expect(await say()).toEqual({ ok: false, code: 'failed', message: 'Atelier did not open.' } as never);
 });
+
+test('incomplete device outcomes never claim an open or close succeeded', async () => {
+  const surface = { specs: [], dispatch: async () => null } as unknown as DaemonToolSurface;
+  const tool = await withFeatureControl(surface, async () => false, {
+    present: () => true,
+    send: async (request) => request.verb === 'list'
+      ? { ok: true, features: [{ id: 'weave', label: 'Weave canvas', verbs: ['open', 'close'] }] }
+      : { ok: true, ...weave },
+  });
+  for (const verb of ['open', 'close']) {
+    const result = await tool.dispatch('feature_control', { verb, feature: 'weave' }, { signal: new AbortController().signal } as never) as Record<string, unknown>;
+    expect(result).toEqual({ ok: false, code: 'failed', message: 'The device did not provide enough information to confirm what happened. Check its current state before saying the action succeeded.' });
+  }
+});
+
+test('malformed open rows and a missing feature cannot become success', async () => {
+  const surface = { specs: [], dispatch: async () => null } as unknown as DaemonToolSurface;
+  let answer: Record<string, unknown> = {};
+  const tool = await withFeatureControl(surface, async () => false, {
+    present: () => true,
+    send: async (request) => request.verb === 'list'
+      ? { ok: true, features: [{ id: 'weave', label: 'Weave canvas', verbs: ['open', 'close'] }] }
+      : answer,
+  });
+  for (const value of [
+    { ok: true, label: 'Weave canvas', closed: 1, open: [] },
+    { ok: true, ...weave, closed: 1, open: [null] },
+    { ok: true, ...weave, closed: 1, open: [{ feature: 'weave' }] },
+  ]) {
+    answer = value;
+    const result = await tool.dispatch('feature_control', { verb: 'close', feature: 'weave' }, { signal: new AbortController().signal } as never) as Record<string, unknown>;
+    expect(result.ok).toBe(false);
+    expect(result.code).toBe('failed');
+  }
+});

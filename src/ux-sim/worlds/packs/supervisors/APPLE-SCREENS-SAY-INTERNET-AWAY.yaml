@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: APPLE-SCREENS-SAY-INTERNET-AWAY
+    module: src/ux-sim/sim-world/supervisors/APPLE-SCREENS-SAY-INTERNET-AWAY.ts

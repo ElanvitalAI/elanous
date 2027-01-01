@@ -75,15 +75,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const conductor = conductorPolicy();
 
       let panes: Pane[] = [];
-      const inputs: Array<{ terminalId: string; data: string }> = [];
+      const inputs: Array<{ terminalId: string; line: string }> = [];
       let unreachable = '';
       // One fake daemon for the chat and the cells: only the ACP / HTTP boundary is synthetic.
       const acpFor = (sessionId: string) => ({
         ready: Promise.resolve(sessionId),
         on: () => () => {}, onAny: () => () => {}, onRequest: () => () => {}, onState: () => () => {}, close: () => {},
-        send: async (method: string, params: { terminalId: string; data: string }) => {
-          if (method === 'terminal/input' && params.terminalId === unreachable) throw new Error('socket closed');
-          if (method === 'terminal/input') inputs.push({ terminalId: params.terminalId, data: params.data });
+        send: async (method: string, params: { terminalId: string; line: string }) => {
+          if (method === 'terminal/line' && params.terminalId === unreachable) throw new Error('socket closed');
+          if (method === 'terminal/line') { inputs.push({ terminalId: params.terminalId, line: params.line }); return { state: 'sent' }; }
           return method === 'elanous/skills/list' ? { entries: [] } : { stopReason: 'end_turn' };
         },
       });
@@ -168,7 +168,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       await act(async () => { (doc.querySelector('[data-el="conductor-send"]') as HTMLButtonElement).click(); });
       await settle();
       check('b send to chosen cells once', JSON.stringify(inputs) === JSON.stringify([
-        { terminalId: 't-claude', data: 'bun test\r' }, { terminalId: 't-codex', data: 'bun test\r' },
+        { terminalId: 't-claude', line: 'bun test' }, { terminalId: 't-codex', line: 'bun test' },
       ]) && chatText().includes('Sent «bun test» to 2 of 2 cells.'), { inputs, chat: chatText().slice(-200) });
       // The second window's conversation got none of it.
       check('b3 other window chat untouched', (secondHost.querySelector('[data-chat-history]')?.children.length ?? -1) === 0

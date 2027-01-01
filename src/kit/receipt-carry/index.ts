@@ -11,6 +11,7 @@ import { opsNumber } from '../ops-values/reader.js';
 import { putReceiptRow, readReceiptRows } from '../receipt/index.js';
 import { loadReceiptLedgerShape, receiptLedgerPath } from '../receipt/ledger-policy.js';
 import { compareIdentity, identityAt, loadReceiptIdentityPolicy, ownBase, type OwnIdentity, type ReceiptIdentityPolicy } from '../receipt-identity/index.js';
+import { guardedRepairBetween } from '../receipt-identity/guarded-mark.js';
 import { SHA40 } from '../smart-merge/delta.js';
 import type { AcrossMain } from './across-main.js';
 import { isCode, mergedTree, ownLines, reachOf } from './reads.js';
@@ -449,7 +450,11 @@ export function carryReceipt(input: Input): Decision {
     return null;
   }
   let failure: string | null;
-  try { failure = measure(); } catch { failure = 'policy or git unreadable'; }
+  try {
+    failure = measure();
+    // GUARDED-REPAIR: the fleet repaired a guarded pull request between these heads: nothing older counts for the new one.
+    if (!failure && oldHead !== newHead && guardedRepairBetween(gitAt(repo), oldHead, newHead) !== false) failure = 'a guarded repair since then needs its own proof';
+  } catch { failure = 'policy or git unreadable'; }
   const verdict = failure ? 'rerun' : 'carry';
   const why = [kind, failure ?? evidence.sameOwnChange, evidence.steadyGreens && `green on ${evidence.steadyGreens} mains in a row`, evidence.tests && `tests=${evidence.tests.length}`, waiverReason].filter(Boolean).join(' · ').replace(/[\r\n]+/g, ' ');
   try {

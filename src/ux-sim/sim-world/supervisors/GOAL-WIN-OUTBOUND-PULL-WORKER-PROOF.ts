@@ -151,38 +151,43 @@ export function createPullWorkerScenarios(fault?: PullWorkerFault, timeoutMs = S
           };
           const workerA = pullLoop('https://relay.invalid', first.token, sendA,
             (j, signal, post, hooks) => runAssignment(j, signal, post, hooks, sendA));
+          let workerB: ReturnType<typeof pullLoop> | undefined;
           try {
             await workerA.tick(undefined, true);
             await waitStage('lost-network:upstreamStarted', upstreamStarted.promise, { worker: workerA, failure: () => failureA, timeoutMs });
             assert.ok(oldLease, 'pullLoop must acquire lease before network loss');
             networkLost = true;
+            assert.equal(workerA.busy(), true, 'worker A remains busy while the relay is unreachable');
+            assert.equal(workerA.ticket()?.lease, oldLease, 'worker A keeps its old lease while retrying');
             releaseUpstream.resolve();
-            await waitIdle('lost-network:workerA.idle', workerA, () => failureA, timeoutMs);
-          } finally {
-            releaseUpstream.resolve();
-            workerA.close();
-          }
 
-          const next = await enroll('win-b');
-          at += queue.policy.ttl + 1;
-          const doneB = Promise.withResolvers<void>();
-          let failureB: string | null = null;
-          const sendB = async (url: string, init: RequestInit) => {
-            const path = new URL(url).pathname;
-            if (path.endsWith('/events')) return waitAbort(init.signal);
-            const res = await relayHandle(new Request(url, init));
-            if (!res.ok) failureB ??= `${path} -> ${res.status}`;
-            if (path.endsWith('/result') && res.ok) doneB.resolve();
-            return res;
-          };
-          const workerB = pullLoop('https://relay.invalid', next.token, sendB,
-            (j, signal, post, hooks) => runAssignment(j, signal, post, hooks, sendB));
-          try {
+            const next = await enroll('win-b');
+            at += queue.policy.ttl + 1;
+            const doneB = Promise.withResolvers<void>();
+            let failureB: string | null = null;
+            const sendB = async (url: string, init: RequestInit) => {
+              const path = new URL(url).pathname;
+              if (path.endsWith('/events')) return waitAbort(init.signal);
+              const res = await relayHandle(new Request(url, init));
+              if (!res.ok) failureB ??= `${path} -> ${res.status}`;
+              if (path.endsWith('/result') && res.ok) doneB.resolve();
+              return res;
+            };
+            workerB = pullLoop('https://relay.invalid', next.token, sendB,
+              (j, signal, post, hooks) => runAssignment(j, signal, post, hooks, sendB));
             await workerB.tick(undefined, true);
             await waitStage('lost-network:doneB', doneB.promise, { worker: workerB, failure: () => failureB, timeoutMs });
             await waitIdle('lost-network:workerB.idle', workerB, () => failureB, timeoutMs);
+
+            // A's result retry is 2000 ms; leave a full retry interval of margin before declaring it stuck.
+            // source: 내부 문서 `SIMKIT` §2
+            networkLost = false;
+            await waitIdle('lost-network:workerA.recovered', workerA, () => failureA, Math.max(timeoutMs, 5000));
+            assert.equal(failureA, '/v1/spot/result -> 409', 'the relay rejects A after its lease expires');
           } finally {
-            workerB.close();
+            releaseUpstream.resolve();
+            workerB?.close();
+            workerA.close();
           }
           assert.equal((await call('result', { id: 'review', lease: oldLease, receipt: {} }, first.token)).status, 409);
           expectedSeat = 'win-b';

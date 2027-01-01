@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63814-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-63814-PROOF",
+      "reason": "The recovery scene runs its real tests with the current Bun rather than a PATH offload shim."
+    }
+  }
+}

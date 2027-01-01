@@ -6,6 +6,7 @@ import { createPatch } from 'diff';
 import { debug } from '../debug/log.js';
 import { notifyOwners } from '../loops/checker.js';
 import { FENCE_FAILURE_STREAK, fenceAlertRole, readFenceOutcome } from './fence-outcomes.js';
+import { hostPath, hostPathShell, type HostLayout } from '../worker/host-layout.js';
 
 const quote = (value: string): string => `'${value.replaceAll("'", "'\"'\"'")}'`;
 
@@ -13,9 +14,11 @@ const quote = (value: string): string => `'${value.replaceAll("'", "'\"'\"'")}'`
  * Arbiter (gcp-dream) outage retains the current lease and forbids promotion;
  * this wrapper does not change the fence's lease or promotion decisions.
  * cron runs with PATH=/usr/bin:/bin, so bun is baked in as an absolute path (OP 10-06 NO-GO). */
-export function renderHqFenceWrapper({ entry, configDir, bun, logFile }: { entry: string; configDir: string; bun: string; logFile?: string }): string {
+export function renderHqFenceWrapper({ entry, configDir, bun, logFile, layout }: { entry: string; configDir: string; bun: string; logFile?: string; layout?: HostLayout }): string {
   if (!isAbsolute(bun)) throw new Error(`hq-fence: bun must be an absolute path: ${bun}`);
   const log = logFile ?? join(configDir, 'logs', 'hq-fence.log');
+  const hostFileShell = hostPathShell(hostPath('hq', { id: 'host' }, layout));
+  const seenFileShell = hostPathShell(hostPath('hq', { id: 'seen-generation' }, layout));
   return `#!/bin/sh
 # Arbiter outage: retain the lease, do not promote; hq fence owns that decision.
 ENTRY=${quote(entry)}
@@ -23,6 +26,8 @@ CONFIG_DIR=${quote(configDir)}
 # cron has no PATH for bun — the absolute path was resolved when this wrapper was installed.
 BUN=${quote(bun)}
 LOG=${quote(log)}
+FL_HOST_FILE=${hostFileShell}
+FL_SEEN=${seenFileShell}
 # Last resort when no alert path works: one line in a log file, no bun needed.
 log_line() {
   mkdir -p "$(dirname "$LOG")" 2>/dev/null

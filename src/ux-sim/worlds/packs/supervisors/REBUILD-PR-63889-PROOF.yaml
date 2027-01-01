@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REBUILD-PR-63889-PROOF
+    module: src/ux-sim/sim-world/supervisors/REBUILD-PR-63889-PROOF.ts
+  - id: GOAL-FU-RECOVERY-68BC83DE5012288482BB-22263-PROOF
+    module: src/ux-sim/sim-world/supervisors/REBUILD-PR-63889-PROOF.ts

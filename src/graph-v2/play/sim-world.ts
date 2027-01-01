@@ -22,10 +22,16 @@ import {
   type GraphContractId,
 } from '../../graph-runner/capabilities.js';
 import type { InProcessHandler, InProcessHandlerContext, InProcessHandlerRegistry, InProcessHandlerResult } from '../../graph-runner/in-process-registry.js';
+import { createElanUnitHandler, type ElanCellEnd, type ElanCellStart } from '../../graph-runner/runner/elan-unit.js';
+import { createOrganUnitHandler } from '../../graph-runner/runner/organ-unit.js';
+import { emptyBoard, organTick, type OrganState } from '../../kit/elan-organ/tick.js';
+import type { LiveElanEnd, LiveOrganDeps } from '../../kit/elan-organ/live.js';
+import type { OrganSpec } from '../../kit/elan-organ/spec.js';
+import { runAggregate } from '../../kit/elan-organ/aggregate-package.js';
 import type { GraphRunOptions } from '../../graph-runner/runner-types.js';
 import { createTaDecideHandler, createTaMakeHandler, type MakeRequest } from '../../graph-runner/ta-decide-make-handlers.js';
 import { replayLlmCassette } from '../../ux-sim/sim-llm-record.js';
-import { stubFor } from '../../ux-sim/simkit/assumptions.js';
+import { createFakeWorld } from '../../ux-sim/simkit/fake-world.js';
 import type { PlayAssumptionSet, PlayOutput, PlayStub, SimGridEvent, SimGridSnapshot } from '../../nexus/api/weave-play-wire.js';
 import { parse as parseYaml } from 'yaml';
 import { createFakeCloudVm } from '../../ux-sim/fake-cloud-vm.js';
@@ -52,7 +58,7 @@ export function createFakeClock(startIso: string): FakeClock {
 /** One call that reached the fake boundary. */
 export interface SimBoundaryCall {
   readonly seq: number;
-  readonly kind: 'capability' | 'handler' | 'bash' | 'llm';
+  readonly kind: 'capability' | 'handler' | 'bash' | 'llm' | 'tool';
   readonly key: string;
   readonly nodeId: string;
   /** Absent for a cmd recipe or a prompt call (the runner hands those no run context). */
@@ -271,21 +277,12 @@ export function createSimWorld(input: SimWorldInput): SimWorld {
   const outputs: PlayOutput[] = [];
   const llm = { replayed: 0, stubbed: 0 };
   const stubbedHandlers = new Set<string>();
-  const failures = new Map<string, number>();
+  const fakeWorld = createFakeWorld({ ...set, journal: () => calls });
   const outside = new Set(policy.sim.outsideSendContracts);
   let seq = 0;
 
-  /** failFirst: node id counter wins over contract counter (same precedence as stubs). */
-  const failFirst = (nodeId: string, key?: string): boolean => {
-    for (const k of [nodeId, key]) {
-      if (k === undefined || set.failFirst?.[k] === undefined) continue;
-      const used = failures.get(k) ?? 0;
-      failures.set(k, used + 1);
-      return used < set.failFirst[k]!;
-    }
-    return false;
-  };
-  const push = (row: Omit<SimBoundaryCall, 'seq'>) => { calls.push({ seq: ++seq, ...row }); };
+  const failFirst = fakeWorld.failFirst;
+  const push = (row: Omit<SimBoundaryCall, 'seq'>) => { fakeWorld.record({ seq: ++seq, ...row }); };
   /** Apply a stub's latency on the fake clock; past the policy timeout the call is a timeout (never a wall-clock wait). */
   const delayed = (stub: PlayStub | undefined): boolean => {
     const ms = stub?.delayMs ?? 0;
@@ -295,7 +292,7 @@ export function createSimWorld(input: SimWorldInput): SimWorld {
 
   const answer = (kind: 'capability' | 'handler', c: InProcessHandlerContext, key: string, okOutcome: string): InProcessHandlerResult => {
     const row = { kind, key, nodeId: c.nodeId, graphId: c.graphId, runId: c.runId };
-    const stub = stubFor(set, c.nodeId, key);
+    const stub = fakeWorld.stubFor(c.nodeId, key);
     if (input.requireStandIns && !stub) {
       push({ ...row, answer: 'stub', ok: false });
       input.onMissingStandIn?.({ nodeId: c.nodeId, kind, key });
@@ -339,7 +336,7 @@ export function createSimWorld(input: SimWorldInput): SimWorld {
   // A screen-action node with no stub in the set replays its recorded brain through the real adapter (plan preview only).
   const screen = screenActionProvider(input.screenRecordings ?? [], input.stateRoot);
   const screenAnswer = async (c: InProcessHandlerContext): Promise<InProcessHandlerResult> => {
-    if (stubFor(set, c.nodeId, SCREEN_ACTION_CONTRACT) || set.failFirst?.[c.nodeId] !== undefined || set.failFirst?.[SCREEN_ACTION_CONTRACT] !== undefined)
+    if (fakeWorld.stubFor(c.nodeId, SCREEN_ACTION_CONTRACT) || set.failFirst?.[c.nodeId] !== undefined || set.failFirst?.[SCREEN_ACTION_CONTRACT] !== undefined)
       return answer('capability', c, SCREEN_ACTION_CONTRACT, 'ok');
     const ran = await screen.invoke(c);
     outputs.push(...ran.outputs);
@@ -371,9 +368,62 @@ export function createSimWorld(input: SimWorldInput): SimWorld {
     return { ok: true, ref: `${req.kind}: ${req.ask.slice(0, 48)} [${sha(prompt).slice(0, 8)}]`, checks: Object.fromEntries(req.doneWhen.map(c => [c, true])), costUsd: 0 };
   };
   const makers = new Proxy({}, { get: () => maker, has: () => true, getOwnPropertyDescriptor: () => ({ configurable: true, enumerable: true, value: maker }) }) as Record<string, typeof maker>;
+  const simulatedElanStart: ElanCellStart = async (template, req, ctx) => {
+    const id = `sim-${sha(`${template}:${req.goal}:${ctx.nodeId}:${ctx.runId}`).slice(0, 12)}`;
+    return {
+      id,
+      done: Promise.resolve<ElanCellEnd>({ verdict: 'done', reason: `simulated Elan receipt for ${template}`, artifacts: [] }),
+    };
+  };
+  const elanUnit = createElanUnitHandler({ start: simulatedElanStart });
+  const simulatedOrganDeps = (spec: OrganSpec): LiveOrganDeps => {
+    let state: OrganState | null = null;
+    let board = emptyBoard();
+    return {
+      door: {
+        open: async (_need, _brain, start) => {
+          const handle = await start();
+          return 'refused' in handle ? handle : { body: `sim:${handle.elan}`, handle };
+        },
+        release: () => {},
+      },
+      start: async (req) => {
+        const end: LiveElanEnd = { verdict: 'done', reason: 'simulated organ receipt', artifacts: [] };
+        return { elan: `sim-${sha(`${req.template}:${req.lease}`).slice(0, 12)}`, done: Promise.resolve(end) };
+      },
+      brainOf: () => ({ declared: null, grade: null, route: 'simulated', family: 'simulated', channel: 'native', model: 'simulated', skipped: [] }),
+      tick: async (facts, now, deps) => {
+        const next = await organTick(spec, state, facts, board, now, deps);
+        state = next.state;
+        board = next.board;
+        return next;
+      },
+      aggregate: (aggregateInput) => runAggregate({ ...aggregateInput, root: input.stateRoot ?? '.' }),
+      emit: () => {},
+      now: () => clock.now(),
+      sleep: async () => {},
+    };
+  };
+  const organUnit = createOrganUnitHandler({ deps: (spec) => simulatedOrganDeps(spec) });
   const known: Record<string, InProcessHandler> = {
     'ta-make': createTaMakeHandler({ makers, now: () => clock.now().toISOString() }),
     'ta-decide': createTaDecideHandler({ now: () => clock.now().toISOString() }),
+    'elan-unit': async (c) => {
+      if (fakeWorld.stubFor(c.nodeId, 'handler:elan-unit')) return answer('handler', c, 'handler:elan-unit', 'done');
+      const result = await elanUnit(c);
+      const simulated = { ...result, ok: result.outcome === 'done' };
+      push({ kind: 'handler', key: 'elan-unit', nodeId: c.nodeId, graphId: c.graphId, runId: c.runId, answer: 'pure', ok: simulated.ok });
+      outputs.push({ kind: 'json', node: c.nodeId, contract: 'handler:elan-unit', title: `${c.nodeId} · 엘란 시뮬 영수 (Elan sim receipt)`, body: JSON.stringify(simulated.result ?? {}) });
+      return simulated;
+    },
+    'organ-unit': async (c) => {
+      if (fakeWorld.stubFor(c.nodeId, 'handler:organ-unit')) return answer('handler', c, 'handler:organ-unit', 'done');
+      const result = await organUnit(c);
+      const simulated = { ...result, ok: result.outcome === 'done' };
+      push({ kind: 'handler', key: 'organ-unit', nodeId: c.nodeId, graphId: c.graphId, runId: c.runId, answer: 'pure', ok: simulated.ok });
+      outputs.push({ kind: 'json', node: c.nodeId, contract: 'handler:organ-unit', title: `${c.nodeId} · 기관 시뮬 영수 (Organ sim receipt)`, body: JSON.stringify(simulated.result ?? {}) });
+      return simulated;
+    },
   };
   const unplacedHandler = (name: string): InProcessHandler => {
     if (Object.hasOwn(known, name)) {
@@ -386,7 +436,7 @@ export function createSimWorld(input: SimWorldInput): SimWorld {
       if (ELAN_SIM_HANDLERS.has(name) && !outputs.some(o => o.node === c.nodeId && o.contract === `handler:${name}`)) {
         outputs.push({ kind: 'json', node: c.nodeId, contract: `handler:${name}`, title: `${c.nodeId} · 엘란 시뮬 미연결 (Elan sim not connected · stub)`, body: '{"stub":true}' });
       }
-      if (ELAN_SIM_HANDLERS.has(name) && !stubFor(set, c.nodeId, `handler:${name}`)) {
+      if (ELAN_SIM_HANDLERS.has(name) && !fakeWorld.stubFor(c.nodeId, `handler:${name}`)) {
         push({ kind: 'handler', key: name, nodeId: c.nodeId, graphId: c.graphId, runId: c.runId, answer: 'stub', ok: false });
         return { ok: false, outcome: 'failed', error: 'Elan simulation is not connected' };
       }
@@ -408,7 +458,7 @@ export function createSimWorld(input: SimWorldInput): SimWorld {
   // Play last entered (`enterNode`): its stub · failFirst · delay apply exactly as for a capability or handler.
   const runBash = async (body: string): Promise<{ stdout: string; stderr: string; exitCode: number }> => {
     const row = { kind: 'bash' as const, key: `bash:${sha(body).slice(0, 12)}`, nodeId: currentNode };
-    const stub = stubFor(set, currentNode, row.key);
+    const stub = fakeWorld.stubFor(currentNode, row.key);
     if (input.requireStandIns && !stub) {
       push({ ...row, answer: 'stub', ok: false });
       input.onMissingStandIn?.({ nodeId: currentNode, kind: 'bash', key: row.key });
@@ -450,7 +500,27 @@ export function createSimWorld(input: SimWorldInput): SimWorld {
         callMcp: async () => ({ structuredContent: { stub: true, text: toolAnswer('mcp') } }),
         runSkill: async () => toolAnswer('skill'),
         runCft: async () => ({ stub: true, text: toolAnswer('cft') }),
-      },
+        simulate: async ({ entry, nodeId, nodeInput }) => {
+        const key = `tool:${entry.kind}`;
+        const stub = fakeWorld.stubFor(nodeId, key);
+        const row = { kind: 'tool' as const, key, nodeId };
+        if (failFirst(nodeId, key)) {
+          push({ ...row, answer: 'fail-first', ok: false });
+          return { ok: false, outcome: 'fail', error: `${key} unavailable in Play` };
+        }
+        if (delayed(stub)) {
+          push({ ...row, answer: 'timeout', ok: false });
+          return { ok: false, outcome: 'fail', error: `${key} timed out on the fake clock` };
+        }
+        const ok = stub?.ok ?? true;
+        const executor = Object.keys(entry.run ?? {})[0] ?? entry.kind;
+        // Keep the concise legacy label for generic node IDs; name the node explicitly when it is the executor.
+        const text = nodeId === executor ? `(stub) ${key} · ${nodeId}` : `(stub) plugin tool · ${executor}`;
+        const result = stub && Object.hasOwn(stub, 'result') ? stub.result : { stub: true, text, ...inputSummary(nodeInput) };
+        push({ ...row, answer: stub ? 'stub' : 'echo', ok });
+        outputs.push(classifyPlayOutput(nodeId, key, result, policy.sim.outputBodyMax));
+        return { ok, outcome: stub?.outcome ?? (ok ? 'ok' : 'fail'), result, evidence: { stub: true }, costUsd: 0 };
+      } },
       runBash: async (body) => onDevice(currentNode, () => runBash(body), outcome => ({
         stdout: JSON.stringify({ outcome: outcome === 'timeout' ? 'fail' : outcome }), stderr: outcome === 'timeout' ? 'grid device timed out' : 'grid device unavailable', exitCode: outcome === 'rework' ? 0 : 1,
       })) } };

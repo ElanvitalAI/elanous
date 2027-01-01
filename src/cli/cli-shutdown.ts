@@ -1,5 +1,4 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { readFileSync } from 'node:fs';
 import { constants } from 'node:os';
 import { resolve } from 'node:path';
 import { installTestParentWatch } from '../instance/test-parent-watch.js';
@@ -51,6 +50,17 @@ export function installCliShutdown(args: readonly string[]): void {
       process.exit(SIGTERM_EXIT);
     }, graceMs(command.join(' '))).unref();
   });
+}
+
+const RESULT_SAID_MS = 180_000; // not-policy: a batch has nothing left to do after its result; HQ takes the result itself two minutes later.
+/** A batch has written its result. Something that one of its bodies left open may not keep the program: it held its seat and its result for hours
+ *  (1 January, three seats). In another program, as a scene that runs the command in its own process, nothing is ended. */
+export function endAfterResult(args: readonly string[] = process.argv.slice(2), waitMs = RESULT_SAID_MS): void {
+  if (cliCommandPath(args).join(' ') !== 'fleet batch') return;
+  setTimeout(() => {
+    process.stderr.write('elanous: the result is written and something is still open; the program ends here\n');
+    process.exit();
+  }, waitMs).unref();
 }
 
 const SUPERVISED = 'ELANOUS_CLI_SHUTDOWN_CHILD';
@@ -203,26 +213,27 @@ async function guardCliGroup(watchdogPid: number, relay: boolean, cliArgs: strin
   let pulseDeadline: ReturnType<typeof setTimeout> | undefined;
   let pulseActive = false;
   let pulseRecorded = false;
+  let pulseCutScheduled = false;
+  let pulseNaturallyExited = false;
+  cli.once('exit', (_code, signal) => { pulseNaturallyExited = signal === null; });
   const recordPulseCut = () => {
-    if (!config || !pulseActive || pulseRecorded || cli.exitCode !== null || cli.signalCode !== null) return;
-    // The child may have exited naturally but not yet been reaped by the guard.
-    if (process.platform === 'linux' && cli.pid) {
+    if (!config || !pulseActive || pulseRecorded || pulseCutScheduled || cli.exitCode !== null || cli.signalCode !== null) return;
+    pulseCutScheduled = true;
+    setTimeout(() => {
+      pulseCutScheduled = false;
+      if (!config || !pulseActive || pulseRecorded || pulseNaturallyExited || cli.exitCode !== null || cli.signalCode !== null) return;
+      pulseRecorded = true;
+      const { root, startedAt, build } = config;
       try {
-        const stat = readFileSync(`/proc/${cli.pid}/stat`, 'utf8');
-        if (stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z') return;
-      } catch { /* an unavailable observation is not evidence of a natural exit */ }
-    }
-    pulseRecorded = true;
-    const { root, startedAt, build } = config;
-    try {
-      const { fileAgentMemory } = require('../loop-agent/memory.js') as typeof import('../loop-agent/memory.js');
-      const { readPulseStep } = require('../kit/guardian-pulse/pulse-turn.js') as typeof import('../kit/guardian-pulse/pulse-turn.js');
-      const elapsedSec = (Date.now() - Date.parse(startedAt)) / 1000;
-      const step = readPulseStep(root, cli.pid);
-      fileAgentMemory(root, 'guardian', 'OP').appendCase({ at: new Date().toISOString(), kind: 'probe', subject: 'pulse-timeout', why: `step ${step} · ran ${elapsedSec}s`, decidedBy: 'GUARDIAN', supervisedBy: 'OP', extra: { step, elapsedSec, build, startedAt } });
-    } catch (error) {
-      process.stderr.write(`guardian pulse timeout ledger: ${String(error)}\n`);
-    }
+        const { fileAgentMemory } = require('../loop-agent/memory.js') as typeof import('../loop-agent/memory.js');
+        const { readPulseStep } = require('../kit/guardian-pulse/pulse-turn.js') as typeof import('../kit/guardian-pulse/pulse-turn.js');
+        const elapsedSec = (Date.now() - Date.parse(startedAt)) / 1000;
+        const step = readPulseStep(root, cli.pid);
+        fileAgentMemory(root, 'guardian', 'OP').appendCase({ at: new Date().toISOString(), kind: 'probe', subject: 'pulse-timeout', why: `step ${step} · ran ${elapsedSec}s`, decidedBy: 'GUARDIAN', supervisedBy: 'OP', extra: { step, elapsedSec, build, startedAt } });
+      } catch (error) {
+        process.stderr.write(`guardian pulse timeout ledger: ${String(error)}\n`);
+      }
+    }, 50);
   };
   if (pulse && config) {
     const { startedAt, capSec } = config;

@@ -96,6 +96,66 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(readFileSync(output, 'utf8'), 'run\n');
       await turn;
       ctx.recorder.event('chat.question.reconnected', { sameCard: true, remainingDecreased: true, toolRuns: 1 });
+
+      // E3: two mounted pages answer the same approval at the same time.  The
+      // server owns the decision, so the second response must not dispatch a
+      // second tool call.
+      result = undefined;
+      // DaemonClient normally shares one physical socket per session. Two
+      // mounted pages are two machines here, so give the second page its own
+      // client/transport rather than accidentally testing two hooks on one tab.
+      const secondMachine = new DaemonClient({ baseUrl: `http://127.0.0.1:${socket.port}`, token: '', provider: '' } as never);
+      const third = secondMachine.connectAcp({ sessionId }); connections.push(third);
+      const page3 = mount(third, sessionId); await page3.open();
+      assert.equal(await third.ready, sessionId);
+      const raceTurn = third.send('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'run the tool twice' }] }).catch(() => undefined);
+      await until(() => !!page2.card.pendingRequest && !!page3.card.pendingRequest, `two approval cards did not appear: page2=${!!page2.card.pendingRequest} page3=${!!page3.card.pendingRequest}`);
+      assert.equal(page2.card.pendingRequest!.toolCall.toolCallId, 'approval-1');
+      assert.equal(page3.card.pendingRequest!.toolCall.toolCallId, 'approval-1');
+      await act(async () => {
+        page2.card.choose(page2.card.pendingRequest!, 'allow_once');
+        page3.card.choose(page3.card.pendingRequest!, 'allow_once');
+      });
+      await until(() => result !== undefined, 'racing approval did not complete');
+      assert.equal(result, 'done');
+      assert.equal(readFileSync(output, 'utf8'), 'run\nrun\n');
+      await raceTurn;
+      ctx.recorder.event('chat.question.race', { answers: 2, toolRuns: 1 });
+
+      // E1: leave the returned approval unanswered.  The refusal is the real
+      // tool result, not an answer prepared by the scene.
+      result = undefined;
+      const timeoutTurn = third.send('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'run and let approval expire' }] }).catch(() => undefined);
+      await until(() => !!page2.card.pendingRequest, 'timeout approval did not appear');
+      const timeoutMs = page2.card.pendingRequest!.timeoutMs!;
+      assert.ok(timeoutMs > 0, `timeout ${timeoutMs}`);
+      await until(() => result !== undefined, 'unanswered approval did not expire');
+      const timeoutResult = result as { code?: unknown; error?: unknown };
+      assert.equal(timeoutResult.code, 'approval-timeout');
+      assert.match(String(timeoutResult.error), /시한 초과|timeout/i);
+      assert.equal(readFileSync(output, 'utf8'), 'run\nrun\n');
+      await timeoutTurn;
+      ctx.recorder.event('chat.question.timeout', { refused: true, reasonShown: true, toolRuns: 0 });
+
+      // E2: restart the nexus while the question is waiting. Closing the
+      // server is the restart boundary; the pending turn must be refused and
+      // expose cancellation instead of dispatching the tool. Wait for the
+      // previous card to leave the hook before starting this turn: the same
+      // synthetic toolCallId is deliberately reused by runTurn, so a stale
+      // card would otherwise make this assertion observe the prior question.
+      await until(() => !page3.card.pendingRequest, 'previous approval card did not clear');
+      result = undefined;
+      const restartTurn = third.send('session/prompt', { sessionId, prompt: [{ type: 'text', text: 'run while nexus restarts' }] }).catch(() => undefined);
+      await until(() => !!page3.card.pendingRequest, 'restart approval did not appear');
+      abort.abort();
+      await until(() => result !== undefined, 'nexus restart did not refuse approval');
+      const restartResult = result as { code?: unknown; error?: unknown };
+      assert.equal(restartResult.code, 'approval-cancelled', `E2 nexus restart: expected approval-cancelled, observed ${String(restartResult.code)}`);
+      assert.match(String(restartResult.error), /취소|cancel/i, `E2 nexus restart: expected cancellation reason, observed ${String(restartResult.error)}`);
+      assert.equal(readFileSync(output, 'utf8'), 'run\nrun\n');
+      await restartTurn;
+      await server;
+      ctx.recorder.event('chat.question.restart', { refused: true, reasonShown: true, toolRuns: 0 });
       return { ok: true };
     } catch (error) {
       return { ok: false, diff: error instanceof Error ? error.message : String(error) };

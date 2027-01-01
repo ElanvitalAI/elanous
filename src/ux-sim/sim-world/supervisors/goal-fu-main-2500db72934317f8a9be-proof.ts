@@ -12,7 +12,7 @@ const names = [
   '승격 PWA 검사는 비PWA 진단을 소유하지 않고 기존 검사 로그 문면을 유지한다',
   '혼합 변경은 root와 PWA가 서로 겹치지 않는 입력 범위를 관측하고 각각 실행한다',
   'JSX .tsx optional 필드 변경은 판정기와 게이트 모두 기존 touch-clean 경로를 유지한다',
-  '승격 기준 진단을 못 얻으면 명시적으로 알리고 현재 진단을 면제하지 않는다',
+  'refused baseline slot is unmeasured rather than a confirmed regression',
   '승격은 기준에 없던 실제 broken consumer를 계속 막는다',
   '승격은 기준의 무관 진단을 파일명과 수로 보이게 면제한다',
 ];

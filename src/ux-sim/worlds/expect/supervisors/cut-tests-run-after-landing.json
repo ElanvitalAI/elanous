@@ -3,8 +3,8 @@
   "entries": {
     "supervisors/CUT-TESTS-RUN-AFTER-LANDING": {
       "expect": "green",
-      "greenSince": "2026-12-26",
-      "reason": "Partial evidence: omitted test filenames are preserved; completed green and red full suites close covered landed rows. Tracking cells and overdue jobs remain."
+      "greenSince": "2026-12-25",
+      "reason": "Post-landing wide check consumer closes landed PRs, opens board items on omitted failures, and schedules 24h overdue wide-check jobs."
     }
   }
 }

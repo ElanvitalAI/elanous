@@ -17,7 +17,7 @@ const record = (value: unknown): value is Record<string, unknown> => value !== n
 
 export const WEAVE_PLAY_OUTPUT_POLICY: WeavePlayOutputPolicy = parseWeavePlayOutputPolicy(weavePlayPolicyPack);
 
-export type WeavePlayClient = Partial<Pick<NexusClient, 'playWeave' | 'compareWeavePlayAb' | 'getWeavePlay' | 'getWeavePlayAssumptions' | 'putWeavePlayAssumptions'>>;
+export type WeavePlayClient = Partial<Pick<NexusClient, 'playWeave' | 'compareWeavePlayAb' | 'getWeavePlay' | 'getWeavePlayAssumptions' | 'putWeavePlayAssumptions' | 'getGraphRunFeed' | 'getGraphRunFeedRun'>>;
 
 export async function compareWeavePlayAb(client: WeavePlayClient, graphId: string, body: PlayAbRequest): Promise<PlayAbResponse> {
   if (!client.compareWeavePlayAb) return { ok: false, error: 'A/B comparison is unavailable' };

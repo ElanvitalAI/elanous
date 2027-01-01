@@ -1,6 +1,7 @@
 import { spawn as nodeSpawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { startHandTurnClock, type HandTurnClock, type HandTurnEndReason, type HandTurnSummary } from '../acp/hand-turn-clock.js';
 import { join } from 'node:path';
+import { collectCodexCliSessionUsage, discoverCodexHomes } from '../budget/codex-cli-session-usage.js';
 import { codexNextAccount, type LiveCodexHomePorts } from './codex-cli-home.js';
 import { codexAccountLine, watchCodexLine } from './codex-line-stop.js';
 import { codexPrompt, measureModel, modelArgs } from './mission-model.js';
@@ -104,6 +105,7 @@ export async function runCodexExec({ cwd, prompt, env, model, effort, resumeSess
     const finish = (exitCode: number | null): void => {
       if (settled) return;
       settled = true;
+      accountLine.close?.();
       const summary = timedOut ? (timeoutSummary ?? turnClock.summary()) : turnClock.complete();
       child.stdout.off('data', onData);
       const finalLine = pending;
@@ -124,6 +126,21 @@ export async function runCodexExec({ cwd, prompt, env, model, effort, resumeSess
       if (timedOut) turnClock.keepWork();
       state.heldMs = summary.heldMs;
       state.endReason = timedOut ? summary.endReason : 'completed';
+      const codexHome = env.CODEX_HOME?.trim() || (env.HOME ? join(env.HOME, '.codex') : null);
+      const stateDir = env.ELANOUS_STATE_DIR?.trim() || env.ELANOUS_CONFIG_DIR?.trim() || undefined;
+      const envHome = env.HOME?.trim();
+      const discovered = stateDir || envHome
+        ? discoverCodexHomes({ ...(stateDir ? { stateDir } : {}), homeDir: envHome ?? '' })
+        : [];
+      const codexHomes = [...new Set([...(codexHome ? [codexHome] : []), ...discovered])];
+      if (codexHomes.length > 0) {
+        try {
+          collectCodexCliSessionUsage({
+            codexHomes,
+            ...(stateDir ? { stateDir } : {}),
+          });
+        } catch { /* Fail-soft: never lose the mission result if usage collection fails. */ }
+      }
       resolve(state);
     };
     const turnClock = startHandTurnClock({

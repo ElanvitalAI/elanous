@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-F77B63F0985ABB42EB97-4785-PROOF": {
+      "expect": "green",
+      "reason": "Both host orders preserve the avoided and room-zero verdict, without launching the queued job.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

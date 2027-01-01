@@ -14,7 +14,7 @@ import { readCodexPluginList } from '../acp/codex-plugins.js';
 import { emitDecision } from '../live/detail-switch.js';
 import { OFFICIAL_INDEX_KEYS } from '../market/official-keys.js';
 import { registerTemplateMarketCommands } from '../market/template-cli.js';
-import { installPlugin, listInstalledPlugins, PluginInstallError, removePlugin, type InstallEvent } from '../plugins/install/plugin-install.js';
+import { installPlugin, keptFiles, listInstalledPlugins, PluginInstallError, removePlugin, type InstallEvent } from '../plugins/install/plugin-install.js';
 import { runBundledPluginScenes } from '../plugins/install/plugin-scenes.js';
 import { credentialStatus, setPluginCredentials } from '../plugins/install/plugin-credentials.js';
 import { makePlugin } from '../plugins/maker/plugin-maker.js';
@@ -383,6 +383,7 @@ export function registerPluginCommands(program: Command, deps: {
         const ledger: unknown = existsSync(ledgerPath) ? JSON.parse(readFileSync(ledgerPath, 'utf8')) : [];
         if (!Array.isArray(ledger) || !ledger.every(row => row && typeof row.market === 'string' && typeof row.name === 'string' && typeof row.version === 'string')) throw new Error('invalid plugin ledger');
         const registered = new Set(ledger.map((row: { market: string; name: string; version: string }) => `${row.market}/${row.name}/${row.version}`));
+        // Built-in jobs remain installed for the runtime, but are not user-facing plugins.
         const installed = listInstalledPlugins(root)
           .filter(item => registered.has(`${item.market}/${item.name}/${item.version}`))
           .filter(item => !INTERNAL_JOBS.has(item.name));
@@ -452,6 +453,7 @@ export function registerPluginCommands(program: Command, deps: {
         const count = removePlugin(name, elanousStateRoot());
         debug.log('plugin.cli', 'remove', { count });
         console.log(`Removed ${count} installation(s) of ${name}`);
+        for (const kept of count ? keptFiles(elanousStateRoot()).filter(row => row.name === name) : []) console.log(`The ${kept.files} file(s) you made are kept here: ${kept.folder}`);
       } catch {
         console.error('plugin remove failed');
         process.exitCode = 1;
@@ -478,7 +480,7 @@ export function registerPluginCommands(program: Command, deps: {
         };
         const card = buildPluginCard(resolved.dir, inspectOpts);
         const proof = buildPluginProofBundle(resolved.dir, inspectOpts);
-        const studioAccess = card.studio ? mayUseStudio(card.studio.access) : undefined;
+        const studioAccess = card.studio ? mayUseStudio(card.studio.access, {}, card.studio.id) : undefined;
         if (opts.json) stdout.write(JSON.stringify({ card, proof, ...(studioAccess ? { studioAccess } : {}) }) + '\n');
         else {
           console.log(`${card.name}@${card.version} (${card.id}) — publisher: ${card.registrar.publisher} · market: ${card.registrar.market}`);

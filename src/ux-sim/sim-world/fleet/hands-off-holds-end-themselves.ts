@@ -32,7 +32,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         store.appendWithProvenance({ from: 'land-graph', to, kind: 'request', intent: 'request', needsAck: true, body }, key);
       } });
       const first = await tickLand(deps());
+      if (!readHolds(w.stateRoot)['209'] || w.merges.has(209) || !first.holdChecks?.some(c => c.pr === 209 && c.status === 'kept'))
+        return { ok: false, diff: `ordinary timed hold not kept on first tick: ${JSON.stringify(first.holdChecks)}` };
       const second = await tickLand(deps());
+      if (!readHolds(w.stateRoot)['209'] || w.merges.has(209) || !second.holdChecks?.some(c => c.pr === 209 && c.status === 'kept'))
+        return { ok: false, diff: `ordinary timed hold not kept on second tick: ${JSON.stringify(second.holdChecks)}` };
       store.flushOpDigestIfDue({ force: true });
       const messages = store.list('OP').filter(m => m.body.includes('PR #203 is held'));
       if (messages.length !== 1 || !first.holdChecks?.some(c => c.pr === 203 && c.why.includes('release condition missing')) || !second.holdChecks?.some(c => c.pr === 203 && c.why.includes('release condition missing')) || !readHolds(w.stateRoot)['203'])
@@ -82,6 +86,28 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const last = await tickLand(deps());
       if (readHolds(w.stateRoot)['203'] || !last.holdChecks?.some(c => c.pr === 203 && c.status === 'released') || store.list('OP').filter(m => m.body.includes('PR #203 is held')).length !== 1)
         return { ok: false, diff: `supplied condition did not release: ${JSON.stringify(last.holdChecks)}` };
+      // An ordinary timed hold needs no maintenance label; a money-path hold still cannot expire by time.
+      w.add({ number: 210 });
+      w.add({ number: 211, files: ['src/billing/price.ts'] });
+      const read = { 212: '0.4.29; DIRECTOR reads it; real picture first', 213: '가입 화면 · DIRECTOR 가 읽은 뒤 풉니다' };
+      for (const number of Object.keys(read).map(Number)) w.add({ number });
+      const deadline = '2026-12-23T08:00:00.000Z';
+      setHold(w.stateRoot, 210, 'waiting for launch window', 'JUD', new Date(w.clock), [{ kind: 'until', at: deadline }]);
+      setHold(w.stateRoot, 211, 'scheduled maintenance', 'JUD', new Date(w.clock), [{ kind: 'until', at: deadline }]);
+      for (const [number, reason] of Object.entries(read)) setHold(w.stateRoot, Number(number), reason, 'JUD', new Date(w.clock), [{ kind: 'until', at: deadline }]);
+      await tickLand(deps());
+      if (!readHolds(w.stateRoot)['210'] || w.merges.has(210))
+        return { ok: false, diff: 'expected ordinary timed hold retained before deadline; observed release' };
+      w.clock = Date.parse(deadline);
+      const timed = await tickLand(deps());
+      if (readHolds(w.stateRoot)['210'] || !timed.holdChecks?.some(c => c.pr === 210 && c.status === 'released'))
+        return { ok: false, diff: `expected ordinary timed hold released at deadline; observed hold=${JSON.stringify(readHolds(w.stateRoot)['210'])}, checks=${JSON.stringify(timed.holdChecks)}` };
+      if (!readHolds(w.stateRoot)['211'] || w.merges.has(211))
+        return { ok: false, diff: 'expected money-path hold retained at deadline; observed release or merge' };
+      for (const number of Object.keys(read)) if (!readHolds(w.stateRoot)[number] || w.merges.has(Number(number)) || store.list('JUD').filter(m => m.body.includes(`PR #${number} is held`)).length !== 1)
+        return { ok: false, diff: `expected the hold that waits for a reader (#${number}) to stay past its time with one question to its owner; observed ${JSON.stringify(timed.holdChecks)}` };
+      if (store.list('JUD').some(m => m.body.includes('PR #210 is held')))
+        return { ok: false, diff: 'expected no condition request for ordinary timed hold; observed request' };
       ctx.recorder.event('hold-lifecycle', { predecessor: 201, released: [202, 203], requested: messages.length, retained: [204, 205] });
       return { ok: true };
     } finally {

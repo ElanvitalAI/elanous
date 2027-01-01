@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PS1-FILES-ONE-WRITER": {
+      "expect": "green",
+      "greenSince": "2027-01-01 PS1-FILES-ONE-WRITER",
+      "reason": "All product .ps1 writers route through writePs1File with a single UTF-8 BOM, exclusive creation, 0o600 mode support, and scanner exclusion of scenes and tests."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-GOAL-FROM-SET": {
+      "expect": "green",
+      "reason": "A goal includes the chosen requirements and their references and document versions, excluding unchosen material and refusing unknown IDs.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/STRIP-PHONE-OWNER": {
+      "expect": "green",
+      "greenSince": "STRIP-PHONE-OWNER",
+      "reason": "The registration route's product function accepts the authenticated phone, is idempotent, and rejects another or unauthenticated phone."
+    }
+  }
+}

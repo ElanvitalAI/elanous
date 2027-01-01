@@ -9,7 +9,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BIRTH_ENV } from './birth-env.js';
 import { removeAtEnd } from './remove-at-end.js';
+import { removeDeadRunLeftovers } from './dead-run-leftovers.js';
 
+// A run that was killed left its folder and its socket: this run takes away those whose process is gone (dead-run-leftovers.ts).
+const LEFT_AFTER_MS = 6 * 3_600_000; // not-policy: longer than any test run, so a live run that another container started is never touched
+removeDeadRunLeftovers(tmpdir(), /^elanous-test-gh-(\d+)$/u, { olderThanMs: LEFT_AFTER_MS });
+if (process.platform !== 'win32') removeDeadRunLeftovers('/tmp', /^eln-test-gh-(\d+)\.sock$/u, { olderThanMs: LEFT_AFTER_MS });
 const dir = join(tmpdir(), `elanous-test-gh-${process.pid}`), log = join(dir, 'calls.log');
 rmSync(dir, { recursive: true, force: true });
 mkdirSync(dir, { recursive: true });

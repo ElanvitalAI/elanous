@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PLAYBOOK-RECIPE-CAPTURE-TO-CHAT": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Partial: the shipped capture menu hands app-window PNG bytes to a stand-in page on both simulated platforms; composer and sent message are not measured."
+    }
+  }
+}

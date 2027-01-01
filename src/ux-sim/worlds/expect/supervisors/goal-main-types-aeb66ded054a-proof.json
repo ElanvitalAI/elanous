@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-AEB66DED054A-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "src/kit/director-catch/surgery.test.ts typechecks with zero diagnostics and watchHeal dispatches canary recovery with readonly string[] args."
+    }
+  }
+}

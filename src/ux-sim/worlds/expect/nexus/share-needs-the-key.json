@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/SHARE-NEEDS-THE-KEY": {
+      "expect": "green",
+      "reason": "A visitor over the private network gets nothing without the key on the conversations, the tools, the chat line and the voice line; with the key all work, and the window on the computer itself works without it.",
+      "greenSince": "2026-12-29 SHARE-NEEDS-THE-KEY"
+    },
+    "nexus/PHONE-KEY-OF-ITS-OWN": {
+      "expect": "green",
+      "reason": "The code of a QR works once and for ten minutes and gives one phone its own key; the key works after 25 hours, ends after 30 days without use, and when it is ended the next request is refused and the open chat line and event stream close.",
+      "greenSince": "2026-12-29 PHONE-KEY-THAT-STAYS"
+    },
+    "nexus/PHONE-KEY-BOUND-AT-HEADQUARTERS": {
+      "expect": "green",
+      "reason": "On a headquarters only a phone on the headquarters' own list changes a code for a key, only at its gate, and the key works on that phone alone: not from another device, not past the gate.",
+      "greenSince": "2026-12-29 PHONE-KEY-THAT-STAYS"
+    },
+    "nexus/SHARE-LEAVES-A-HEADQUARTERS-ITS-GATE": {
+      "expect": "green",
+      "reason": "With a Tailnet policy the visitors' door does not open and the operator gate works as before: the listed laptop and the listed tablet come in with a good ticket, once; without a ticket, or from another device, nobody does.",
+      "greenSince": "2026-12-29 SHARE-NEEDS-THE-KEY"
+    },
+    "nexus/PHONE-NOTICE-FROM-HEADQUARTERS": {
+      "expect": "green",
+      "reason": "With notices opened for the test only, a headquarters sends to its own listed phone alone: the laptop cannot put itself in its place, a question of the house does not ring, the block that goes to Apple holds no readable word, and an ended phone is told nothing.",
+      "greenSince": "2026-12-29 PHONE-NOTICE-FROM-HEADQUARTERS"
+    },
+    "nexus/DECISION-RINGS-ITS-OWNER-ONCE": {
+      "expect": "green",
+      "reason": "With notices open, a decision that is the owner's own rings on their listed phone once: at once by day or when it cannot wait, in the morning of the phone otherwise, without the question or its name; one that another seat may answer, and any card that does not say it is for the owner (installs, incidents, elans, OP), never rings.",
+      "greenSince": "2026-12-29 DECISION-RINGS-ITS-OWNER-ONCE"
+    },
+    "nexus/NIGHT-IS-WHERE-THE-PHONE-IS": {
+      "expect": "green",
+      "reason": "The phone tells the name of its time zone when it opens the app or leaves its name; at 23:30 in Sydney nothing rings it while the headquarters in Seoul says 21:30 and somebody works there, three notices of the night ring at eight in the morning of Sydney, and a place instead of a zone is refused.",
+      "greenSince": "2026-12-29 NIGHT-IS-WHERE-THE-PHONE-IS"
+    },
+    "nexus/ANSWER-RINGS-THE-PHONE-THAT-ASKED": {
+      "expect": "green",
+      "reason": "A question from the share sheet of the owner's phone rings that phone once when it is answered or could not be answered, without a word of it, in the morning when it is night there, and not while the phone shows the chat; the sheet is told beforehand; the same chat continued at a computer, a share that did not ask and one from a laptop stay silent.",
+      "greenSince": "2026-12-29 ANSWER-RINGS-THE-PHONE-THAT-ASKED"
+    },
+    "nexus/RESULT-STAYS-IN-THE-PHONE-APP": {
+      "expect": "green",
+      "reason": "The result of a rule that Apple refused once is sent again and only until Apple takes it, ends that never ring do not use up the hour, and until its owner opens it the result stands in the app, for the phone's own key alone; a question stands there until it is answered.",
+      "greenSince": "2026-12-30 RESULT-STAYS-IN-THE-PHONE-APP"
+    }
+  }
+}

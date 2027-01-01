@@ -12,6 +12,7 @@ import { writeWarmJobManifest, warmReferenceFromJobArtifacts } from '../../scrip
 import type { ActualWarmLeaseEvidence } from '../task-orchestrator/surfaces/warm-reuse-evidence.js';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { hostPath, type HostLayout } from '../worker/host-layout.js';
 
 const SHA = /^[0-9a-f]{40}$/i;
 const MARKER = 'ELANOUS_PRLAND_SHADOW';
@@ -68,14 +69,15 @@ export function landingPodShadowScript(head: string, main: string, afterGate = '
   ].join('\n');
 }
 
-function landWarmColdTestScript(files: readonly string[], head: string, attemptId: string): string {
+function landWarmColdTestScript(files: readonly string[], head: string, attemptId: string, layout?: HostLayout): string {
   if (files.some((file) => !LAND_TEST_PATH.test(file)) || !SHA.test(head) || !/^[0-9a-f-]{36}$/i.test(attemptId))
     throw new Error('pod shadow: invalid warm test scope');
+  const outboxRel = hostPath('outbox', {}, layout).slice(2);
   return files.map((file, index) => {
-    const prefix = `"$HOME/outbox/pr-land-warm/${index}"`;
+    const prefix = `"$HOME/${outboxRel}/pr-land-warm/${index}"`;
     const quotedFile = `'${file}'`;
     return [
-      `mkdir -p "$HOME/outbox/pr-land-warm"`,
+      `mkdir -p "$HOME/${outboxRel}/pr-land-warm"`,
       `bun test --reporter=junit --reporter-outfile=${prefix}.junit.xml ${quotedFile} >${prefix}.log 2>&1`,
       'test_rc=$?',
       `printf '%s' "$test_rc" >${prefix}.rc`,

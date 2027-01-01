@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINMAC-DESIGN-FILLED-FROM-WINDOWS": {
+      "expect": "green",
+      "reason": "Checked table figures, source notes, undo, duplicate names and an oversized figure are exercised on an existing design.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

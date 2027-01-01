@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SAVED-THINGS": {
+      "expect": "green",
+      "reason": "갈무리 keeps an article, a post, a video, a thought and a picture at once; an unreadable page is still kept and says so; the same address stays one thing; search, links, tags, put away and take back, export and quoted material work on the real door and store; no private address is asked and no password or token reaches the disk.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

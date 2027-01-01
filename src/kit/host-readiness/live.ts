@@ -1,10 +1,15 @@
 import { codexAccountsProbe } from '../../secret/codex-cli-mirror.js';
 import { sandboxInstall } from './resource-probes.js';
+import { opsNumber } from '../ops-values/reader.js';
+import { endedRunStateOn, failedCopiesOn, keptWorkOn, leftoverCopiesOn, loadRoomPolicy, rentedWorker, type RoomPolicy } from '../../guardian/host-room-table.js';
+import { RUN_STATE_ENV } from '../../worker/ended-run-state.js';
+import { LEFTOVER_ENV } from '../../worker/leftover-copies.js';
+import { spotRoomTold } from '../resource-facts/spot-room.js';
 import { debug } from '../../debug/log.js';
 import { decodeProbeOutput } from '../win-ps/ps51.js';
 import { isWindowsHost, readinessArgv, windowsProbe } from './windows.js';
 import { isOfficePc, judgeOffice, type OfficeReport } from './office.js';
-import { sweepWorkspaceGc, type WorkspaceGcPort, type GcPolicy } from '../../worker/capsule-workspace-gc.js';
+import { FAILED_COPY_ASKS_ENV, FAILED_COPY_ENV, SPOT_AUTOPSY_ENV, sweepWorkspaceGc, type WorkspaceGcPort, type GcPolicy } from '../../worker/capsule-workspace-gc.js';
 import { hostPath, hostPathShell } from '../../worker/host-layout.js';
 // kit/host-readiness/live — GUARDIAN's readiness sweep (HOST-READINESS-GATE · graphs/triggers/host-readiness.yaml).
 // Periodic graph: probe → apply eligible repairs → remeasure → registry row.
@@ -14,7 +19,7 @@ import { seenGenerationScript } from '../../hq/host-seen.js';
 import { hqSeenGenerationPath, ownHqGeneration } from '../../hq/hq.js';
 import { queueWork } from '../compute-grant/spot-work.js';
 import { tailnetIdentity, type ServerAddresses } from './server-address.js';
-import { brainProbe, usesRelay, repairs, type Apply } from './normalize.js';
+import { brainProbe, isCodexMirrorTarget, usesRelay, repairs, type Apply } from './normalize.js';
 import { readFileSync } from 'node:fs';
 import { holderProbe, observeTabs } from './hand-tab.js';
 import { homedir } from 'node:os';
@@ -27,6 +32,7 @@ import { resourceKindOf } from './contract.js';
 import { loadTscRadiusPolicy } from '../tsc-radius/live.js';
 import { projectRail, readRailRows, spotsLeftBehind } from '../stage-ledger/rail.js';
 import { liveStateRoot } from '../stage-ledger/rail-live.js';
+import { loadCapacityPolicy } from '../resource-facts/capacity.js';
 import type { HostFact } from '../resource-facts/types.js';
 import { NOT_READY } from '../resource-facts/host-tags.js';
 import type { WorldActor } from '../../resource-ledger/world-types.js';
@@ -37,6 +43,7 @@ import {
   type CheckResult, type ReadinessMoment, type ReadinessPolicy, type ReadinessRow,
 } from './index.js';
 import { behindMain, liveMainLine, mainCopyDue, type MainLine } from './main-copy.js';
+import { ROOT_DISK_FREE_KB } from '../resource-facts/capacity.js';
 
 export interface SshResult { readonly status: number | null; readonly stdout: string; readonly stderr: string; readonly startMs: number; readonly endMs: number }
 /** input = what the script reads: a remote command is one argument, and Linux takes 128 KB of it. */
@@ -65,6 +72,11 @@ export function liveRoleCtx(stateRoot = liveStateRoot()): RoleCtx {
 }
 
 export interface SweepDeps {
+  /** Wall-clock start of the process, including lock and setup. */
+  readonly began?: number;
+  readonly report?: (report: SweepReport) => void;
+  /** Called synchronously when a host's sweep starts, before any outside work. */
+  readonly onStart?: () => void;
   /** OFFICE-PC-READINESS: ask an office PC over the relay · null = no answer. Absent = not connected, and the PC stays unmeasured. */
   readonly office?: (host: string) => Promise<OfficeReport | null>;
   /** Servers the last sweep had no time for. They go first, before the ones whose verdict is about to run out. */
@@ -75,6 +87,8 @@ export interface SweepDeps {
   readonly inboxRoot?: string;
   readonly authDoor?: AuthDoor;
   readonly apply?: Apply;
+  readonly gapRepairs?: (host: string) => readonly string[];
+  readonly skipGapHandoff?: boolean;
   /** role-probe context (HQ version · patch lag) · absent = role checks that need it stay unmeasured (held) */
   readonly role?: RoleCtx;
   /** The address each rented server is recorded under · absent or not listed = the name check decides `tailnet_name`. */
@@ -95,6 +109,8 @@ export interface SweepDeps {
 export interface HostSweepResult {
   readonly capabilityGaps?: { before: CapabilityGap[]; after: CapabilityGap[] };
   readonly staleMissionScratchKiB?: number;
+  /** A work folder that is not fully moved to the data disk: its path, and why. */
+  readonly workLeft?: string;
   /** The type-check slot lock: `none`, or its age in seconds and its holder. */
   readonly tscLock?: string;
   readonly mirrorFailure?: 'expired' | 'revoked' | 'invalid';
@@ -112,6 +128,8 @@ export interface HostSweepResult {
   readonly kind: 'relay' | 'permanent';
   readonly outcome: 'ready' | 'not-ready' | 'unreachable';
   readonly failed: readonly string[];
+  /** the programs the scenes and tests name, and whether this server has each */
+  readonly toolchain?: ReadinessRow['toolchain'];
   /** every check id that passed (base ⊕ role) — the row a lane reads (RESOURCE-READINESS-CONTRACT) */
   readonly passed?: readonly string[];
   readonly checks: readonly CheckResult[];
@@ -127,13 +145,19 @@ export function countTscLocks(results: readonly HostSweepResult[], staleSec: num
   const read = results.filter(r => r.tscLock);
   return { read: read.length, stale: read.filter(r => parseInt(r.tscLock!, 10) > staleSec).map(r => `${r.host} (${r.tscLock!.replace(' ', 's, holder ').trim()})`) };
 }
-export interface SweepReport { /** not started in time, first in the next sweep */ readonly left?: readonly string[]; readonly tscLocks?: TscLockCount; readonly capabilityTagDrift?: number; readonly at: string; readonly measured: number; readonly results: readonly HostSweepResult[]; readonly written: number; readonly changed: readonly string[]; readonly writeFailed: readonly string[] }
+export interface SweepReport { readonly started?: number; /** not started in time, first in the next sweep */ readonly left?: readonly string[]; readonly tscLocks?: TscLockCount; readonly capabilityTagDrift?: number; readonly at: string; /** failed beside a row that was written: the failure inbox or a gap hand-over, each with its reason */ readonly sideFailed?: readonly string[]; readonly measured: number; readonly results: readonly HostSweepResult[]; readonly written: number; readonly changed: readonly string[]; readonly writeFailed: readonly string[] }
 
+/** Registry tag of a server that nobody repairs: it is measured, its row is written, no repair is applied to it. */
+export const KEPT_TAG = 'repair:kept-as-it-is';
 const WORKER = new Set(['gate', 'test', 'test-shard', 'hand', 'review', 'browser', 'service']);
+/** DOWN-SERVER-COMES-BACK: a row in the registry can say «down» while the server answers: a failed preparation closes it that way. Nobody measured it
+ *  any more, so it stayed closed for good (12-28 17:41 to 12-29: a paid server with nothing to do). Its own load reading, taken after the closing, shows it lives. */
+const downButAnswers = (h: HostFact, now: number, maxAgeMin: number): boolean => h.registryHealth === 'down'
+  && now - Date.parse(h.loadAt ?? '') <= maxAgeMin * 60_000;
 /** Pure: the hosts a sweep measures — active, non-HQ workers the liveness pulse does not call unreachable. */
-export function sweepTargets(hosts: readonly HostFact[], policy?: ReadinessPolicy): HostFact[] {
+export function sweepTargets(hosts: readonly HostFact[], policy?: ReadinessPolicy, now = Date.now()): HostFact[] {
   const target = (role: string) => WORKER.has(role) || !!policy?.roleChecks?.[role]?.length;
-  return hosts.filter(h => !h.hq && (h.state ?? 'active') === 'active' && h.health !== 'unhealthy' && (isOfficePc(h.tags, policy?.office) || h.roles.some(target)
+  return hosts.filter(h => !h.hq && (h.state ?? 'active') === 'active' && (h.health !== 'unhealthy' || downButAnswers(h, now, loadCapacityPolicy().maxFactAgeMin)) && (isOfficePc(h.tags, policy?.office) || h.roles.some(target)
     || h.tags?.some(t => t.startsWith('role:') && target(t.slice('role:'.length)))));
 }
 
@@ -147,12 +171,19 @@ const posixProbeFailed = (r: SshResult): boolean =>
  *  ran past 40 s, every measured value was thrown away and the host read «unreachable» for 55 minutes). It starts after the last
  *  measurement, outlives the ssh call, and a second one does not start while the first still runs.
  *  It has its own limit (perl alarm: macOS has no `timeout`), so a hung cleanup ends and the next sweep starts it again. */
-const workspaceCleanup = (limitS: number) => `(
+/** What a spot is told with its clean-up: its disk line, and how long a failed body's copy stays under it. A rented server that the policy names is told
+ *  that the logs of an ended run are no work (ended-run-state.ts). Every other server is told nothing. */
+export const cleanupTold = (h: Pick<HostFact, 'preemptible' | 'tags'> & Partial<Pick<HostFact, 'host' | 'hq' | 'paid' | 'roles'>>, policy: RoomPolicy = loadRoomPolicy()): string[] => {
+  const room = spotRoomTold(h, policy.classes.spot.act_gb), server = { ...h, host: h.host ?? '', hq: h.hq ?? false, paid: h.paid ?? false, roles: h.roles ?? [] };
+  const day = opsNumber('capsule-workspace-gc.yaml#short_disk_autopsy_ms');
+  return [...room, ...(room.length ? [`${SPOT_AUTOPSY_ENV}=${day}`] : []), ...(endedRunStateOn(policy, server) ? [`${RUN_STATE_ENV}=1`] : []), ...(failedCopiesOn(policy, server) ? [`${FAILED_COPY_ENV}=${day}`] : rentedWorker(server) && keptWorkOn(policy, server) ? [`${FAILED_COPY_ASKS_ENV}=1`] : []), ...(leftoverCopiesOn(policy, server) ? [`${LEFTOVER_ENV}=1`] : [])];
+};
+export const workspaceCleanup = (limitS: number, told: readonly string[]) => `(
   pidfile="$HOME/.elanous/capsule-ws-sweep.pid"
   running=$(cat "$pidfile" 2>/dev/null)
   if [ -z "$running" ] || ! ps -p "$running" -o command= 2>/dev/null | grep -q "ws sweep"; then
     mkdir -p "$HOME/.elanous"
-    nohup perl -e 'alarm shift; exec @ARGV or exit 127' ${Math.ceil(limitS)} eln capsule ws sweep --json </dev/null >/dev/null 2>&1 &
+    nohup perl -e 'alarm shift; exec @ARGV or exit 127' ${Math.ceil(limitS)} ${told.length ? `env ${told.join(' ')} ` : ''}eln capsule ws sweep --json </dev/null >/dev/null 2>&1 &
     echo $! > "$pidfile"
   fi
 )
@@ -183,8 +214,8 @@ export async function sweepHost(d: SweepDeps, h: HostFact): Promise<HostSweepRes
   }
   // Only a server that takes implementation work is changed; every other one (a customer's relay, a check lane) is only measured.
   const works = h.roles.includes('hand') || !!h.tags?.includes('role:hand');
-  const cleanup = (works ? sandboxInstall : '') + (d.workspaceGc ? '' : workspaceCleanup(d.policy.sweep.cleanupTimeoutS));
-  const script = isWindowsHost(h.tags) ? windowsProbe(d.policy) : probeScript(d.policy, h.tags, usesRelay(h) ? [brainProbe(h)] : []) + '\n' + tellGeneration(d, h) + '\n' + codexAccountsProbe + '\n' + authProbeScript(h, d.policy) + auth + (d.tabRoots ? '\n' + holderProbe : '') + '\n' + cleanup;
+  const cleanup = (works ? sandboxInstall : '') + (d.workspaceGc ? '' : workspaceCleanup(d.policy.sweep.cleanupTimeoutS, cleanupTold(h)));
+  const script = isWindowsHost(h.tags) ? windowsProbe(d.policy) : probeScript(d.policy, h.tags, usesRelay(h) ? [brainProbe(h)] : []) + '\n' + `echo "root_free_kb=$(${ROOT_DISK_FREE_KB})"` + '\n' + tellGeneration(d, h) + '\n' + codexAccountsProbe + '\n' + authProbeScript(h, d.policy) + auth + (d.tabRoots ? '\n' + holderProbe : '') + '\n' + cleanup;
   let r = await d.ssh(h.host, script, d.policy.sweep.probeTimeoutS * 1000);
   if (!isWindowsHost(h.tags) && posixProbeFailed(r)) {
     const remaining = d.policy.sweep.probeTimeoutS * 1000 - (r.endMs - r.startMs);
@@ -201,7 +232,8 @@ export async function sweepHost(d: SweepDeps, h: HostFact): Promise<HostSweepRes
 export function sweepHostSync(d: Pick<SweepDeps, 'policy' | 'done' | 'now' | 'tipEpoch' | 'role' | 'addresses'>, h: HostFact, ssh = liveSshSync): HostSweepResult {
   const measuredAt = d.now().toISOString();
   if (isOfficePc(h.tags, d.policy.office)) return officeSilent(h, measuredAt, 'measured by the periodic sweep');
-  let r = ssh(h.host, isWindowsHost(h.tags) ? windowsProbe(d.policy) : probeScript(d.policy, h.tags, usesRelay(h) ? [brainProbe(h)] : []) + '\n' + tellGeneration(d, h) + '\n' + codexAccountsProbe, d.policy.sweep.probeTimeoutS * 1000);
+  const probe = isWindowsHost(h.tags) ? windowsProbe(d.policy) : probeScript(d.policy, h.tags, usesRelay(h) ? [brainProbe(h)] : []) + '\n' + `echo "root_free_kb=$(${ROOT_DISK_FREE_KB})"` + '\n' + tellGeneration(d, h) + '\n' + codexAccountsProbe;
+  let r = ssh(h.host, probe, d.policy.sweep.probeTimeoutS * 1000);
   if (!isWindowsHost(h.tags) && posixProbeFailed(r)) {
     const remaining = d.policy.sweep.probeTimeoutS * 1000 - (r.endMs - r.startMs);
     if (remaining > 0) {
@@ -247,7 +279,9 @@ function judgeHost(d: Pick<SweepDeps, 'moment' | 'policy' | 'done' | 'tipEpoch' 
   const qualified = Object.keys(authChecks).filter(id => id.includes(':') && lines[id] === 'ok');
   lines.platform_tag = isWindowsHost(h.tags) ? 'ok' : 'missing';
   const policy = withDiskLine((isWindowsHost(h.tags) || lines.os === 'Windows') && d.policy.windows ? { ...d.policy, required: d.policy.windows.required } : d.policy, h);
-  const j = judgeReadiness(lines, policy, skewS, d.tipEpoch, { ...(d.role ?? { hqVersion: null, maxPatchLag: 0 }), missedBuild: d.role?.missedBuilds?.get(h.host) }, d.moment);
+  // Batch capacity keeps the work-disk `disk_free_kb`; readiness's minimum-free-space check is root-only.
+  const readinessLines = { ...lines, disk_free_kb: (isWindowsHost(h.tags) || lines.os === 'Windows') ? lines.disk_free_kb : lines.root_free_kb ?? '' };
+  const j = judgeReadiness(readinessLines, policy, skewS, d.tipEpoch, { ...(d.role ?? { hqVersion: null, maxPatchLag: 0 }), missedBuild: d.role?.missedBuilds?.get(h.host) }, d.moment);
   j.passed.push(...qualified);
   const status = lines.brain_mirror;
   // Relay workers authenticate through HQ; an unused local mirror cannot invalidate that session.
@@ -259,7 +293,7 @@ function judgeHost(d: Pick<SweepDeps, 'moment' | 'policy' | 'done' | 'tipEpoch' 
   const overLimit = Number.isSafeInteger(kb) && kb > d.policy.scratchMaxMiB * 1024;
   const mainOld = mainCopyDue(behindMain(lines, d.role?.main), d.policy.mainCopy);
   const seenHq = /^\d+$/.test(lines.hq_generation ?? '') ? Number(lines.hq_generation) : undefined;
-  return { host: h.host, kind, measuredAt, ...(seenHq !== undefined && Number.isSafeInteger(seenHq) && { hqGeneration: seenHq }), ...(mainOld && { mainOld }), ...(lines.tsc_lock && { tscLock: lines.tsc_lock }), ...(overLimit && { staleMissionScratchKiB: kb }), ...(mirrorFailure && { mirrorFailure }), ...(brainCopyWatch && { brainCopyWatch, brainLease, ...(lines.brain_copy_used && { brainCopyUsed: lines.brain_copy_used }) }), ...(brainAuth === 'ok' || brainAuth === 'missing' ? { brainAuth } : {}), diskPercent: Number(lines.disk_percent), outcome: j.verdict, repoLagH: j.repoLagH, failed: j.failed, passed: brainAuth === 'ok' ? [...j.passed, 'brain_auth'] : j.passed, checks: j.checks, why: j.verdict === 'ready' ? 'all required checks passed' : `failed: ${j.failed.join(',')}` };
+  return { host: h.host, kind, measuredAt, ...(seenHq !== undefined && Number.isSafeInteger(seenHq) && { hqGeneration: seenHq }), ...(mainOld && { mainOld }), ...(lines.tsc_lock && { tscLock: lines.tsc_lock }), ...(overLimit && { staleMissionScratchKiB: kb }), ...(lines.work_left && { workLeft: lines.work_left }), ...(mirrorFailure && { mirrorFailure }), ...(brainCopyWatch && { brainCopyWatch, brainLease, ...(lines.brain_copy_used && { brainCopyUsed: lines.brain_copy_used }) }), ...(brainAuth === 'ok' || brainAuth === 'missing' ? { brainAuth } : {}), diskPercent: Number(lines.disk_percent), outcome: j.verdict, repoLagH: j.repoLagH, ...(j.toolchain && { toolchain: j.toolchain }), failed: j.failed, passed: brainAuth === 'ok' ? [...j.passed, 'brain_auth'] : j.passed, checks: j.checks, why: j.verdict === 'ready' ? 'all required checks passed' : `failed: ${j.failed.join(',')}${j.failed.includes('server_bun') ? ` (${j.checks.find(c => c.id === 'server_bun')?.value})` : ''}` };
 }
 
 // Renew on the last scheduled probe at or before half-life. If the window is shorter
@@ -278,7 +312,9 @@ export function rowFor(r: HostSweepResult, fact: Partial<HostFact> | undefined,
   const notReadySince = r.outcome === 'not-ready'
     ? (prev?.verdict === 'not-ready' ? (prev.notReadySince ?? prev.at) : at)
     : undefined;
-  const row: ReadinessRow = { verdict: r.outcome, at, ...(notReadySince !== undefined && { notReadySince }), ...(r.repoLagH !== undefined && { repoLagH: r.repoLagH }), ...(r.hqGeneration !== undefined && { hqGeneration: r.hqGeneration }), failed: [...r.failed], ...(r.passed ? { passed: [...r.passed] } : {}), kind: r.kind, reason: r.why.slice(0, 300) };
+  const bunFailures = r.failed.includes('server_bun')
+    ? (prev?.serverBunRepairFailures ?? 0) + (r.actions?.some(a => a.startsWith('server-bun:')) ? 1 : 0) : 0;
+  const row: ReadinessRow = { verdict: r.outcome, at, ...(bunFailures > 0 && { serverBunRepairFailures: bunFailures }), ...(notReadySince !== undefined && { notReadySince }), ...(r.repoLagH !== undefined && { repoLagH: r.repoLagH }), ...(r.hqGeneration !== undefined && { hqGeneration: r.hqGeneration }), failed: [...r.failed], ...(r.passed ? { passed: [...r.passed] } : {}), ...(r.toolchain && { toolchain: r.toolchain }), kind: r.kind, reason: r.why.slice(0, 300) };
   const kind = resourceKindOf(r.kind === 'relay', fact?.paid);
   const tierAge = policy.lifecycle?.get(kind)?.verdictMaxAgeS;
   // OFFICE-PC-READINESS: placement drops an office row at its own max age, so its half-life counts here too.
@@ -286,7 +322,8 @@ export function rowFor(r: HostSweepResult, fact: Partial<HostFact> | undefined,
   const maxAgeS = Math.min(...ages);   // no lifecycle: 0, every measurement lands
   const ageMs = prev ? Date.parse(at) - Date.parse(prev.at) : Infinity;
   const halfMs = maxAgeS * 1000 / 2;
-  if (!force && prev && prev.repoLagH === row.repoLagH && prev.hqGeneration === row.hqGeneration && prev.verdict === row.verdict && prev.failed.join(',') === row.failed.join(',') && (prev.passed ?? []).join(',') === (row.passed ?? []).join(',')
+  const tools = (x: ReadinessRow): string => JSON.stringify(Object.entries(x.toolchain?.tools ?? {}).sort(([a], [b]) => a.localeCompare(b)));
+  if (!force && prev && tools(prev) === tools(row) && prev.serverBunRepairFailures === row.serverBunRepairFailures && prev.repoLagH === row.repoLagH && prev.hqGeneration === row.hqGeneration && prev.verdict === row.verdict && prev.failed.join(',') === row.failed.join(',') && (prev.passed ?? []).join(',') === (row.passed ?? []).join(',')
     && ageMs < halfMs && ageMs + (policy.sweepIntervalMs ?? 0) <= halfMs) return null;
   return row;
 }
@@ -315,10 +352,14 @@ export async function sweepReadiness(d: SweepDeps): Promise<SweepReport> {
   const all = [...urgent, ...regular], owedTurn = (d.first ?? []).flatMap(name => all.find(h => h.host === name) ?? []);
   const targets = [...new Set([...owedTurn, ...all])];
   const tscStaleSec = loadTscRadiusPolicy().slots.lockStaleSec;
+  const inbox = d.inboxRoot ? await import('../failure-inbox/index.js') : null;
   let written = 0; const changed: string[] = []; const writeFailed: string[] = [];
+  // READINESS-ONE-SERVER-IS-NOT-THE-ROUND: what failed beside a server's row (the failure inbox, the hand-over of a gap). The row itself was written, so
+  // this is said with its own reason and does not call the round's rows «not written».
+  const sideFailed: string[] = []; const said = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, 120);
   // Servers that have not started when `startWithinS` is up wait for the next sweep, which starts with them. `endsWithinS` ends the ones still
   // being read: each ssh gets only the time that is left, and a server cut short is «left» too, not called unreachable.
-  const began = Date.now(), spent = () => Date.now() - began, endMs = d.policy.sweep.endsWithinS * 1000;
+  const began = d.began ?? Date.now(), spent = () => Date.now() - began, endMs = d.policy.sweep.endsWithinS * 1000;
   const inTime = () => spent() < Math.min(d.policy.sweep.startWithinS * 1000, endMs), probeMs = d.policy.sweep.probeTimeoutS * 1000;
   const lags = d.hosts.flatMap(h => { const lag = readinessCurrent(h)?.repoLagH; return lag === undefined ? [] : [lag]; }), stopH = (d.policy.mainCopy?.stopMin ?? Infinity) / 60;
   const mostFresh = lags.filter(lag => lag > stopH).length * 2 <= lags.length;
@@ -331,15 +372,22 @@ export async function sweepReadiness(d: SweepDeps): Promise<SweepReport> {
   let closed = false; const judged = new Map<string, HostSweepResult>();
   const sweepOne = async (h: HostFact) => {
     let r = await sweepHost(timed, h);
+    const initialR = r;
     const measuredFact = (result: HostSweepResult): HostFact => {
       const row = rowFor(result, undefined, d.policy);
       return { ...h, readiness: row ?? undefined, capability: row ? healMeasurements(row, h.capability) : undefined };
     };
-    const before = capabilityGaps(measuredFact(r), d.now().getTime(), gapPolicy);
+    const initialFact = measuredFact(r);
+    const before = capabilityGaps(initialFact, d.now().getTime(), gapPolicy);
     let verificationLost = false;
-    if (d.apply && !isWindowsHost(h.tags) && !r.failed.includes('platform')) {
+    const gapChecks = d.gapRepairs?.(h.host) ?? [];
+    const pulled = d.ssh === liveSsh && !!gatewayHost(h.host);
+    // A server its keeper marked «kept as it is» (registry tag KEPT_TAG) is measured and never repaired: its row says so, once, without a failed check of the repair.
+    const kept = h.tags?.includes(KEPT_TAG) === true;
+    if (kept && repairs(h, r, pulled, gapChecks).length) r = { ...r, actions: ['kept-as-it-is'] };
+    if (d.apply && !kept && !isWindowsHost(h.tags) && !r.failed.includes('platform')) {
       const actions: string[] = [];
-      for (const action of repairs(h, r, d.ssh === liveSsh && !!gatewayHost(h.host))) {
+      for (const action of repairs(h, r, pulled, gapChecks)) {
         if (endMs - spent() < 2 * probeMs) break; // no time for the repair and the check after it: the next sweep does both
         let ok = false;
         try { ok = await d.apply(action, h, r.checks.filter(c => !c.ok).map(c => c.id)); }
@@ -350,32 +398,46 @@ export async function sweepReadiness(d: SweepDeps): Promise<SweepReport> {
         const next = await sweepHost(timed, h);
         verificationLost = next.outcome === 'unreachable';
         r = { ...(next.outcome === 'unreachable' ? r : next), actions };
-        if (next.outcome === 'unreachable' || repairs(h, r).length || (actions.some(a => a.startsWith('brain-auth:')) && r.brainAuth !== 'ok')) actions.push('verification:failed');
+        if (next.outcome === 'unreachable' || repairs(h, r, pulled, gapChecks).length || (actions.some(a => a.startsWith('brain-auth:')) && r.brainAuth !== 'ok')) actions.push('verification:failed');
       }
     }
     if (!closed && d.inboxRoot && d.authDoor && !isWindowsHost(h.tags) && !r.failed.includes('platform')) r = await restoreAuth(d.inboxRoot, h, d.policy, r, () => sweepHost(timed, h), d.now,
       async (provider, host) => closed ? { result: 'deferred' } : d.authDoor!(provider, host)); // no new sign-in after the end
-    const { closeFailure, failures, recordFailure } = await import('../failure-inbox/index.js');
     if (closed) return undefined; // last look: from here to the row nothing waits, so the end cannot come in between
     // A failed verification cannot reuse the pre-repair evidence as restored capability.
     const current = verificationLost
-      ? { ...h, readiness: undefined, capability: undefined } : measuredFact(r);
-    const after = capabilityGaps(current, d.now().getTime(), gapPolicy);
+      ? { ...h, readiness: undefined, capability: undefined }
+      : r === initialR ? initialFact : measuredFact(r);
+    const after = !verificationLost && r === initialR ? before : capabilityGaps(current, d.now().getTime(), gapPolicy);
     r = { ...r, capabilityGaps: { before, after } };
     judged.set(h.host, r); // it writes now, so the report counts it
     const stuck = countTscLocks([r], tscStaleSec).stale[0];
+    const workLeftLine = 'Needs attention: a work folder is not fully moved to the data disk. Compare it before you remove it.';
     const watchLine = 'WATCH: native Codex login present on worker. Verify lease before removing hand copy.';
-    if (d.inboxRoot && (r.mirrorFailure || r.brainCopyWatch || r.staleMissionScratchKiB || stuck)) try {
+    if (d.inboxRoot && inbox && (r.mirrorFailure || r.brainCopyWatch || r.staleMissionScratchKiB || r.workLeft || stuck)) try {
+      const { recordFailure } = inbox;
       const report = { kind: 'host' as const, ref: h.host, by: 'WATCH' };
       if (r.staleMissionScratchKiB) recordFailure('Stale mission scratch exceeds policy. Verify ownership before cleanup.',
         { ...report, by: 'HEAL', evidence: `${r.staleMissionScratchKiB} KiB older than ${d.policy.scratchHours} h, limit ${d.policy.scratchMaxMiB} MiB` }, d.inboxRoot, now);
+      // Every sweep says it again: one open row, not a new failure each time.
+      if (r.workLeft) recordFailure(workLeftLine, { ...report, by: 'HEAL', evidence: r.workLeft }, d.inboxRoot, now, 'observe');
       if (stuck) recordFailure('Type-check slot lock is stuck. Every type check on this host fails until its holder ends.', { ...report, by: 'HEAL', evidence: stuck }, d.inboxRoot, now);
-      if (r.mirrorFailure) recordFailure('Codex CLI mirror ' + r.mirrorFailure + '. Renew on the owner host.',
-        { ...report, signature: 'mirror-' + r.mirrorFailure }, d.inboxRoot, now); // its own row: an expired mirror is not one more «WATCH»
+      if (r.mirrorFailure) {
+        if (isCodexMirrorTarget(h, d.ssh === liveSsh && !!gatewayHost(h.host))) {
+          if (r.mirrorFailure) recordFailure('Codex CLI mirror ' + r.mirrorFailure + '. Renew on the owner host.',
+            { ...report, signature: 'mirror-' + r.mirrorFailure }, d.inboxRoot, now); // its own row: an expired mirror is not one more «WATCH»
+        } else {
+          recordFailure(
+            isCodexMirrorTarget(h, d.ssh === liveSsh && !!gatewayHost(h.host))
+              ? 'Codex CLI mirror ' + r.mirrorFailure + '. Renew on the owner host.'
+              : 'Codex CLI mirror ' + r.mirrorFailure + ' on non-mirror host. Remove stale mirror.',
+            { ...report, signature: 'mirror-' + r.mirrorFailure }, d.inboxRoot, now); // its own row: an expired mirror is not one more «WATCH»
+        }
+      }
       if (r.brainCopyWatch) recordFailure(watchLine,
         { ...report, signature: 'brain-copy-watch', handoff: 'resource-lease', evidence: `Selected Codex mirror lease: ${r.brainLease ?? 'unverified'} (local check only); native account equivalence and active users not verified.${r.brainCopyUsed ? ` Kept: ${r.brainCopyUsed}.` : ''}` },
         d.inboxRoot, now, r.brainCopyUsed ? 'observe' : 'occurrence'); // kept on purpose: one open row, not a new failure each sweep
-    } catch { writeFailed.push(r.host + ': failure inbox unavailable'); }
+    } catch (e) { sideFailed.push(`${r.host}: failure inbox unavailable (${said(e)})`); }
     const tags = [...h.tags ?? []].sort();
     const drift = Boolean(h.tags && r.passed && JSON.stringify(tags) !== JSON.stringify(measuredTags(tags, r.passed)));
     const verdict = rowFor(r, h, d.policy, drift);
@@ -384,19 +446,21 @@ export async function sweepReadiness(d: SweepDeps): Promise<SweepReport> {
     // a failed write is this host's only (the others still land) · not counted as written → the next sweep writes it again
     if (row) { try { const n = d.writeRows([{ host: r.host, row }]); if (n > 0) { written += n; changed.push(r.host); } else writeFailed.push(`${r.host}: refused`); } catch (e) { writeFailed.push(`${r.host}: ${(e as Error).message.slice(0, 120)}`); } }
     const mirrorRenewed = !r.mirrorFailure && r.brainAuth === 'ok' && r.passed?.includes('codex_mirror');
-    if (d.inboxRoot && r.outcome !== 'unreachable' && (!r.brainCopyWatch || mirrorRenewed)) try {
+    if (d.inboxRoot && inbox && r.outcome !== 'unreachable' && (!r.brainCopyWatch || mirrorRenewed || !r.workLeft)) try {
+      const { closeFailure, failures } = inbox;
       for (const open of failures(d.inboxRoot)) {
         if (open.closed !== undefined || open.kind !== 'host' || open.ref !== h.host) continue;
         if ((!r.brainCopyWatch && open.line === watchLine)
+          || (!r.workLeft && open.line === workLeftLine)
           || (mirrorRenewed && /^Codex CLI mirror (?:expired|revoked|invalid)\. Renew on the owner host\.$/u.test(open.line))) {
           await closeFailure(open.id, `host ready ${h.host}`, d.inboxRoot, now).catch(() => {}); // needs a host that is ready; else the row waits
         }
       }
     } catch { /* failure inbox unavailable */ }
-    if (d.inboxRoot) try {
+    if (d.inboxRoot && !d.skipGapHandoff) try {
       const restored = !row || changed.includes(r.host) ? healBundleView(current, d.now().getTime()).bundles : [];
       await handoffGaps(d.inboxRoot, h.host, after, restored, d.now().getTime());
-    } catch { writeFailed.push(r.host + ': capability gap handoff unavailable'); }
+    } catch (e) { sideFailed.push(`${r.host}: capability gap handoff unavailable (${said(e)})`); }
     return r;
   };
   // An error while one host is judged is that host's alone. It has no result, so nothing counts it as unreachable or replaces it: its last
@@ -404,13 +468,13 @@ export async function sweepReadiness(d: SweepDeps): Promise<SweepReport> {
   let stop = (): void => {};
   const over = new Promise<undefined>(res => { stop = () => { closed = true; res(undefined); }; });
   // The sweep writes what it has at this moment, so its node is never cut without a report.
-  const end = setTimeout(stop, endMs);
+  const end = setTimeout(stop, Math.max(0, endMs - spent()));
   const one = (h: HostFact) => Promise.race([over, sweepOne(h).catch((e: unknown) => {
     if (closed || spent() >= endMs) return undefined;
     writeFailed.push(`${h.host}: check error ${(e instanceof Error ? e.message : String(e)).slice(0, 160)}`);
     return null;
   })]).then(r => r === undefined ? judged.get(h.host) : r);
-  const started = await pool(targets, d.policy.sweep.concurrency, one, inTime);
+  const started = await pool(targets, d.policy.sweep.concurrency, h => { d.onStart?.(); return one(h); }, inTime);
   const silent = started.flatMap((r, i) => r?.outcome === 'unreachable' ? [i] : []);
   if (d.again && silent.length) {
     // One lost answer costs a healthy server its work until the next sweep. The second try starts inside the sweep's own time as well.
@@ -433,21 +497,23 @@ export async function sweepReadiness(d: SweepDeps): Promise<SweepReport> {
     const hosts = shared.get(r.failed[0]!) ?? [];
     hosts.push(r.host); shared.set(r.failed[0]!, hosts);
   }
-  if (d.inboxRoot) for (const [check, hosts] of shared) {
-    if (hosts.length < 3 || hosts.length * 2 < previouslyReady.length) continue;
-    try {
-      const { recordFailure } = await import('../failure-inbox/index.js');
-      recordFailure('A readiness check newly failed across the fleet. Investigate the check and remeasure affected hosts.',
-        { kind: 'loop', ref: `host-readiness:${check}`, by: 'GUARDIAN', evidence: `Check ${check}; affected: ${hosts.join(', ')}` }, d.inboxRoot, now, 'observe');
-    } catch { writeFailed.push(`shared check ${check}: failure inbox unavailable`); }
-  }
   const capabilityTagDrift = results.filter(r => {
     const tags = [...targets.find(h => h.host === r.host)?.tags ?? []].sort();
     return r.passed && !changed.includes(r.host) && JSON.stringify(tags) !== JSON.stringify(measuredTags(tags, r.passed));
   }).length;
   const tscLocks = countTscLocks(results, tscStaleSec);
   console.error(`TSC locks: ${tscLocks.read} hosts read, ${tscLocks.stale.length} stale${tscLocks.stale.length ? ': ' + tscLocks.stale.join('; ') : ''}`);
-  return { tscLocks, capabilityTagDrift, at: d.now().toISOString(), measured: results.filter(r => r.outcome !== 'unreachable').length, results, written, changed, writeFailed, ...(left.length ? { left } : {}) };
+  const report: SweepReport = { started: started.length, tscLocks, capabilityTagDrift, at: d.now().toISOString(), measured: results.filter(r => r.outcome !== 'unreachable').length, results, written, changed, writeFailed, ...(sideFailed.length ? { sideFailed: [...sideFailed] } : {}), ...(left.length ? { left } : {}) };
+  d.report?.(report);
+  if (d.inboxRoot) for (const [check, hosts] of shared) {
+    if (hosts.length < 3 || hosts.length * 2 < previouslyReady.length) continue;
+    try {
+      const { recordFailure } = await import('../failure-inbox/index.js');
+      recordFailure('A readiness check newly failed across the fleet. Investigate the check and remeasure affected hosts.',
+        { kind: 'loop', ref: `host-readiness:${check}`, by: 'GUARDIAN', evidence: `Check ${check}; affected: ${hosts.join(', ')}` }, d.inboxRoot, now, 'observe');
+    } catch (e) { sideFailed.push(`shared check ${check}: failure inbox unavailable (${said(e)})`); }
+  }
+  return sideFailed.length ? { ...report, sideFailed } : report;
 }
 
 // ── live ports ──────────────────────────────────────────────────────────────────────────────────────────────────────────

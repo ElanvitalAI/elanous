@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-PHONE-READS-THE-SET": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Through the link's own door and page part: a link to every board lists and reads the documents under docs/ of its own project, cannot save, cannot reach another project, and an ended link gives nothing."
+    }
+  }
+}

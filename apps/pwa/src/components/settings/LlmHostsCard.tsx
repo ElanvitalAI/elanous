@@ -21,6 +21,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { useDaemon } from '../providers/DaemonProvider';
 import { Button } from '../ui/button';
+import { PlainError } from '@/components/shell/PlainError';
+import { useWords } from '@/lib/screen-words';
+import { SELECT_CLASS, SettingsCard } from './SettingsCard';
 import { Input } from '../ui/input';
 import {
   type LlmHostConfig,
@@ -54,6 +57,7 @@ interface CardState {
 }
 
 export function LlmHostsCard() {
+  const t = useWords();
   const { client, config } = useDaemon();
   const [state, setState] = useState<CardState>({ status: 'idle' });
   const [refreshNonce, setRefreshNonce] = useState(0);
@@ -101,11 +105,11 @@ export function LlmHostsCard() {
     const cleanEndpoint = endpoint.trim();
     const cleanKey = apiKey.trim();
     if (!cleanName || !cleanEndpoint) {
-      toast.error('name + endpoint 필수');
+      toast.error(t('Enter a name and an address.'));
       return;
     }
     if (kind === 'anthropic-openai-wrap' && !cleanKey) {
-      toast.error('Anthropic 은 apiKey 필수');
+      toast.error(t('This kind needs an API key.'));
       return;
     }
     setBusy(true);
@@ -136,17 +140,17 @@ export function LlmHostsCard() {
         },
       ];
       await client.setLlmHosts(next);
-      toast.success(`host '${cleanName}' 추가됨`);
+      toast.success(t('Added {name}', { name: cleanName }));
       setName('');
       setApiKey('');
       setShowAdd(false);
       refresh();
     } catch (e) {
-      toast.error(`추가 실패: ${e instanceof Error ? e.message : String(e)}`);
+      toast.error(t('Not saved. Try again in a moment.'), { description: e instanceof Error ? e.message : String(e) });
     } finally {
       setBusy(false);
     }
-  }, [client, name, kind, endpoint, apiKey, state.data, refresh]);
+  }, [client, name, kind, endpoint, apiKey, state.data, refresh, t]);
 
   const handleRemove = useCallback(
     async (target: string) => {
@@ -167,85 +171,69 @@ export function LlmHostsCard() {
             return base;
           });
         await client.setLlmHosts(next);
-        toast.success(`host '${target}' 제거됨`);
+        toast.success(t('Removed {name}', { name: target }));
         refresh();
       } catch (e) {
-        toast.error(`제거 실패: ${e instanceof Error ? e.message : String(e)}`);
+        toast.error(t('Not saved. Try again in a moment.'), { description: e instanceof Error ? e.message : String(e) });
       } finally {
         setBusy(false);
       }
     },
-    [client, state.data, refresh],
+    [client, state.data, refresh, t],
   );
 
   const handleReset = useCallback(async () => {
     setBusy(true);
     try {
       await client.clearLlmHosts();
-      toast.success('env / legacy 로 환원');
+      toast.success(t('Back to the servers from the start-up settings'));
       refresh();
     } catch (e) {
-      toast.error(`reset 실패: ${e instanceof Error ? e.message : String(e)}`);
+      toast.error(t('Not saved. Try again in a moment.'), { description: e instanceof Error ? e.message : String(e) });
     } finally {
       setBusy(false);
     }
-  }, [client, refresh]);
+  }, [client, refresh, t]);
 
   if (!config.baseUrl) return null;
 
   const data = state.data;
-  const sourceBadgeClass =
-    data?.source === 'override'
-      ? 'bg-fuchsia-100 text-fuchsia-700 dark:bg-fuchsia-900 dark:text-fuchsia-200'
-      : data?.source === 'env'
-        ? 'bg-amber-100 text-amber-700 dark:bg-amber-900 dark:text-amber-200'
-        : 'bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300';
 
   return (
-    <section className="space-y-2" data-testid="llm-hosts-card">
-      <header className="flex items-center justify-between">
-        <h2 className="text-sm font-medium">LLM Hosts</h2>
-        <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
-          {data && (
-            <span
-              className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase ${sourceBadgeClass}`}
-              data-testid="llm-hosts-source-badge"
-            >
-              {data.source}
-            </span>
-          )}
+    <SettingsCard
+      data-testid="llm-hosts-card"
+      title={t('AI servers of your own')}
+      lead={t('Addresses of AI servers Elanous may use, on this computer or elsewhere.')}
+      actions={(
+        <>
+          {data && <span data-testid="llm-hosts-source-badge">{t(data.source === 'override' ? 'Set here' : 'From the start-up settings')}</span>}
           <span data-testid="llm-hosts-count">
-            {data
-              ? `${data.count} host${data.count === 1 ? '' : 's'}`
-              : state.status === 'loading'
-                ? 'loading…'
-                : ''}
+            {data ? t('{count} servers', { count: data.count }) : state.status === 'loading' ? t('Loading…') : ''}
           </span>
           <Button
             variant="outline"
-            size="sm"
             onClick={refresh}
             disabled={state.status === 'loading' || busy}
             data-testid="llm-hosts-refresh"
           >
-            Refresh
+            {t('Refresh')}
           </Button>
-        </div>
-      </header>
-
-      <div className="rounded-md border border-border bg-card p-3 text-xs space-y-2">
+        </>
+      )}
+    >
+      <div className="space-y-3 text-sm">
         {/* RFC #2161 Phase 4 — server flags legacy `'anthropic'` kind
             usage. Yellow banner so users migrate before the next
             release removes the alias. */}
         {data?.deprecations && data.deprecations.length > 0 && (
           <div
-            className="rounded border border-amber-300 bg-amber-50 p-2 text-[11px] text-amber-800 dark:border-amber-700 dark:bg-amber-900/30 dark:text-amber-200"
+            className="text-xs text-amber-700 dark:text-amber-400"
             data-testid="llm-hosts-deprecations"
           >
-            <p className="font-medium">호환성 경고 · 다음 release 에서 제거 예정</p>
+            <p className="font-medium">{t('These still work, but will be removed in a later version:')}</p>
             <ul className="ml-4 list-disc">
               {data.deprecations.map((msg) => (
-                <li key={msg} className="font-mono text-[10px]">
+                <li key={msg} className="font-mono text-[11px]">
                   {msg}
                 </li>
               ))}
@@ -253,50 +241,43 @@ export function LlmHostsCard() {
           </div>
         )}
         {state.status === 'error' && (
-          <p className="text-rose-500" data-testid="llm-hosts-error">
-            조회 실패 · {state.error}
-          </p>
-        )}
-        {state.status === 'loading' && !data && (
-          <p className="text-muted-foreground">Probing /v1/llm/hosts…</p>
+          <PlainError data-testid="llm-hosts-error" raw={state.error}>{t('Could not read the list of servers. Press Refresh to try again.')}</PlainError>
         )}
         {data && data.hosts.length === 0 && (
           <p className="text-muted-foreground">
-            No hosts configured. Add one below to enable a remote LLM provider
-            (e.g. Anthropic / Gemini API direct).
+            {t('No server yet. Add one to use an AI that runs somewhere else.')}
           </p>
         )}
         {data && data.hosts.length > 0 && (
-          <ul className="space-y-1" data-testid="llm-hosts-list">
+          <ul className="divide-y divide-border" data-testid="llm-hosts-list">
             {data.hosts.map((h) => (
               <li
                 key={h.name}
-                className="flex items-center gap-2 rounded border border-border bg-muted/30 px-2 py-1"
+                className="flex items-center gap-2 py-2 first:pt-0"
                 data-testid={`llm-host-row-${h.name}`}
               >
                 <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex items-center gap-1.5 font-mono text-[11px] font-medium">
+                  <div className="flex items-center gap-2 text-sm font-medium">
                     <span>{h.name}</span>
-                    <span className="rounded bg-muted px-1 text-[9px] uppercase text-muted-foreground">
+                    <span className="text-xs font-normal text-muted-foreground">
                       {h.kind}
                     </span>
                     {h.apiKey === '[redacted]' && (
                       <span
-                        className="rounded bg-emerald-100 px-1 text-[9px] uppercase text-emerald-700 dark:bg-emerald-900 dark:text-emerald-200"
-                        title="apiKey configured (server-side, not echoed)"
+                        className="text-xs font-normal text-emerald-700 dark:text-emerald-400"
+                        title={t('A key is saved. It is never shown here.')}
                         data-testid={`llm-host-key-badge-${h.name}`}
                       >
-                        key
+                        {t('Key saved')}
                       </span>
                     )}
                   </div>
-                  <div className="truncate font-mono text-[10px] text-muted-foreground">
+                  <div className="truncate font-mono text-[11px] text-muted-foreground">
                     {h.endpoint}
                   </div>
                 </div>
                 {data.source === 'override' && (
                   <Button
-                    size="sm"
                     variant="outline"
                     onClick={() => {
                       void handleRemove(h.name);
@@ -304,7 +285,7 @@ export function LlmHostsCard() {
                     disabled={busy}
                     data-testid={`llm-host-remove-${h.name}`}
                   >
-                    Remove
+                    {t('Remove')}
                   </Button>
                 )}
               </li>
@@ -314,86 +295,95 @@ export function LlmHostsCard() {
 
         <div className="flex flex-wrap gap-2 pt-1">
           <Button
-            size="sm"
+            variant="outline"
             onClick={() => setShowAdd((v) => !v)}
             disabled={busy}
             data-testid="llm-hosts-add-toggle"
           >
-            {showAdd ? 'Cancel add' : 'Add host'}
+            {showAdd ? t('Cancel') : t('Add a server')}
           </Button>
           {data?.source === 'override' && (
             <Button
-              size="sm"
-              variant="outline"
+              variant="ghost"
               onClick={() => {
                 void handleReset();
               }}
               disabled={busy}
               data-testid="llm-hosts-reset"
             >
-              Reset to env/legacy
+              {t('Back to the start-up settings')}
             </Button>
           )}
         </div>
 
         {showAdd && (
           <div
-            className="mt-2 space-y-1.5 rounded border border-dashed border-border p-2"
+            className="space-y-2 border-t border-border pt-3"
             data-testid="llm-hosts-add-form"
           >
-            <Input
-              value={name}
-              placeholder="name (e.g. anthropic-cloud)"
-              onChange={(e) => setName(e.target.value)}
-              data-testid="llm-hosts-add-name"
-              className="text-[11px]"
-            />
-            <select
-              value={kind}
-              onChange={(e) => onKindChange(e.target.value as LlmHostKind)}
-              className="flex h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
-              data-testid="llm-hosts-add-kind"
-            >
-              {KIND_OPTIONS.map((k) => (
-                <option key={k} value={k}>
-                  {k}
-                </option>
-              ))}
-            </select>
-            <Input
-              value={endpoint}
-              placeholder="endpoint URL"
-              onChange={(e) => setEndpoint(e.target.value)}
-              data-testid="llm-hosts-add-endpoint"
-              className="text-[11px]"
-            />
-            {kind === 'anthropic-openai-wrap' && (
+            <label className="block space-y-1 text-xs">
+              <span className="font-medium">{t('Name')}</span>
               <Input
-                type="password"
-                value={apiKey}
-                placeholder="apiKey (sk-ant-…)"
-                onChange={(e) => setApiKey(e.target.value)}
-                data-testid="llm-hosts-add-apikey"
-                className="text-[11px]"
+                value={name}
+                placeholder="anthropic-cloud"
+                onChange={(e) => setName(e.target.value)}
+                data-testid="llm-hosts-add-name"
               />
+            </label>
+            <label className="block space-y-1 text-xs">
+              <span className="font-medium">{t('Kind')}</span>
+              <select
+                value={kind}
+                onChange={(e) => onKindChange(e.target.value as LlmHostKind)}
+                className={SELECT_CLASS}
+                data-testid="llm-hosts-add-kind"
+              >
+                {KIND_OPTIONS.map((k) => (
+                  <option key={k} value={k}>
+                    {k}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block space-y-1 text-xs">
+              <span className="font-medium">{t('Address')}</span>
+              <Input
+                value={endpoint}
+                placeholder="https://"
+                onChange={(e) => setEndpoint(e.target.value)}
+                data-testid="llm-hosts-add-endpoint"
+              />
+            </label>
+            {kind === 'anthropic-openai-wrap' && (
+              <label className="block space-y-1 text-xs">
+                <span className="font-medium">{t('API key')}</span>
+                <Input
+                  type="password"
+                  value={apiKey}
+                  placeholder="sk-ant-…"
+                  onChange={(e) => setApiKey(e.target.value)}
+                  data-testid="llm-hosts-add-apikey"
+                />
+              </label>
             )}
             <Button
-              size="sm"
+              variant="outline"
               onClick={() => {
                 void handleAdd();
               }}
               disabled={busy || !name.trim() || !endpoint.trim()}
               data-testid="llm-hosts-add-submit"
             >
-              {busy ? 'Saving…' : 'Save'}
+              {busy ? t('Saving…') : t('Save')}
             </Button>
           </div>
         )}
       </div>
 
-      <p className="text-[10px] text-muted-foreground">
-        In-memory override · daemon restart reverts to <code className="rounded bg-muted px-1">ELANOUS_LLM_HOSTS</code> env / legacy single host. Permanent change → set the env var in <code className="rounded bg-muted px-1">.zshrc</code> or <code className="rounded bg-muted px-1">launchctl setenv</code>. PUT replaces the full list, so re-add Anthropic/Gemini hosts in one go (existing apiKeys appear as <code className="rounded bg-muted px-1">[redacted]</code> and aren&rsquo;t round-trippable).
+      <p className="text-xs text-muted-foreground">
+        {t('Kept until Elanous restarts. To keep it for good, set this in the start-up settings:')} <code className="rounded bg-muted px-1">ELANOUS_LLM_HOSTS</code>.{' '}
+        {t('Adding or removing a server writes the whole list again, and saved keys of the other servers are lost: enter them again.')}
       </p>
-    </section>
+    </SettingsCard>
   );
 }

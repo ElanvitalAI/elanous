@@ -1,0 +1,5 @@
+schema: 1
+world: release
+scenarios:
+  - id: WIN-FEED-WAITS-FOR-INSTALL-PART
+    module: src/ux-sim/sim-world/release/win-feed-waits-for-install-part.ts

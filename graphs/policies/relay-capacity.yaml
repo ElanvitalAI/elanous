@@ -14,3 +14,5 @@ hostBufferBytes: 2097152
 hostSlots: 128
 hostsPerMember: 8
 hostControlHeadroomBytes: 65536
+# A relay that serves one company's computer alone: its pages come fifty files at a time, so that computer may send this many times faster.
+wholeHostTimes: 16

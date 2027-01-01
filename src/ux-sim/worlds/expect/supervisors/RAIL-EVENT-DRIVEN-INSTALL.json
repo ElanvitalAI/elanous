@@ -4,7 +4,7 @@
     "supervisors/RAIL-EVENT-DRIVEN-INSTALL": {
       "expect": "green",
       "greenSince": "2026-12-26",
-      "reason": "A synthetic operational landing enters the live trigger, runs the real rail graph once at the 25 minute debounce, records its run id and actor, and a red main check performs no install or rail event; shadow mode is disabled."
+      "reason": "A synthetic operational landing enters the trigger and runs the rail graph and CLI once at the 25 minute debounce with a simulated host installation; a red main check performs no install or rail event. The simulation run id is not evidence of a production installation."
     }
   }
 }

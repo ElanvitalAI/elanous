@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/CONNECT-PR-SCREEN-PROOF-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31 CONNECT-PR-SCREEN-PROOF-REST-OPEN",
+      "reason": "The governed PR-opening door attaches a commit-matched screen proof picture when a screen file changed, refuses stale or unreadable captures, and forwards the proof through REST PR creation."
+    }
+  }
+}

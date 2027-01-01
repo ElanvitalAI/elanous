@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { readResourceLedger } from '../resource-ledger/resource-ledger.js';
 import { adviseBudget, proposalCard, type AdvisorHost } from './advisor.js';
 import type { AllocBudgetPolicy } from './alloc-events.js';
-import { grant, grantLlm, reclaimExpired } from './alloc.js';
+import { grant, grantLlm, reclaimExpired, release } from './alloc.js';
 import { budgetView, foldAllocations, type AllocUsageSnapshot } from './fold.js';
 import { DEFAULT_ALLOC_POLICY } from './policy.js';
 
@@ -19,7 +19,7 @@ const CUT = new Date('2026-11-26T18:30:00.000Z'); // 03:30 KST
 const snap = (codex: number, orLeft = 893, extra: AllocUsageSnapshot['accounts'] = []): AllocUsageSnapshot => ({ ts: T0.getTime(), accounts: [
   { provider: 'codex', account: 'team', usedPercent: codex, resetsIn: '2h 0m', status: 'ok' },
   { provider: 'openrouter', account: 'main', usedPercent: null, leftUsd: orLeft, status: 'ok' }, ...extra] });
-const deps = (seat: string, now: Date, s: AllocUsageSnapshot) => ({ path, now: () => now, snapshot: () => s, env: { ELANOUS_TRACK: seat }, cwd: '/tmp' });
+const deps = (seat: string, now: Date, s: AllocUsageSnapshot, readReleaseUsePct?: () => number | null | undefined) => ({ path, now: () => now, snapshot: () => s, ...(readReleaseUsePct ? { readReleaseUsePct } : {}), env: { ELANOUS_TRACK: seat }, cwd: '/tmp' });
 function writePolicy(p: Partial<AllocBudgetPolicy>): void {
   mkdirSync(dirname(path), { recursive: true });
   appendFileSync(path, `${JSON.stringify({ event: 'alloc-budget-policy', at: '2026-11-26T00:00:00.000Z', by: 'RES', policy: { ...DEFAULT_ALLOC_POLICY, version: 'sim', ...p } })}\n`);
@@ -50,28 +50,37 @@ describe('seed 2 — an account at its cap', () => {
     const w = grantLlm({ provider: 'codex', purpose: 'work' }, deps('TC', T0, s));
     expect([w.status, w.etaAt]).toEqual(['queued', '2026-11-27T04:00:00.000Z']);
     const p0 = grantLlm({ provider: 'codex', purpose: 'p0-cell' }, deps('TC', T0, s));
-    expect([p0.status, p0.mode, p0.alerts]).toEqual(['granted', 'override', ['codex 창 96% ≥ 상한 95%']]);
-    expect(foldAllocations(readResourceLedger(path), T0).map(r => r.state)).toEqual(['queued', 'active']);
+    expect([p0.status, p0.etaAt, p0.reason, p0.alerts]).toEqual(['queued', '2026-11-27T04:00:00.000Z', 'codex 창 96% ≥ 상한 95%', []]);
+    expect(foldAllocations(readResourceLedger(path), T0).map(r => r.state)).toEqual(['queued', 'queued']);
+  });
+  test('P0 overrides a budget cap when the usage curve remains positive', () => {
+    writePolicy({ providers: { codex: { windowCapPct: 90, stepDownTo: 'openrouter' } } });
+    const p0 = grantLlm({ provider: 'codex', purpose: 'p0-cell' }, deps('TC', T0, snap(91, 0)));
+    expect([p0.status, p0.mode, p0.alerts]).toEqual(['granted', 'override', ['codex 창 91% ≥ 상한 90%']]);
   });
 });
 
-describe('seed 3 — the cut window reserve (KST 03:00–06:30)', () => {
-  test('LLM: normal work leaves 20 % of the window for the cut; the cut itself gets the whole cap', () => {
-    const s = snap(70); // work ceiling in the cut window = 95 × (90 − 20) % = 66.5
-    const work = grantLlm({ provider: 'codex', purpose: 'work' }, deps('TC', CUT, s));
-    expect([work.mode, work.reason]).toEqual(['stepped-down', 'codex 창 70% ≥ work 상한 66.5% (컷 창 예비 20%) → openrouter']);
-    const cut = grantLlm({ provider: 'codex', purpose: 'cut' }, deps('REL', CUT, s));
+describe('seed 3 — the cut reserve follows actual release use, not the clock', () => {
+  test('LLM: no release at 03:30 KST leaves 0 %; active release use reserves only what it uses', () => {
+    const s = snap(70);
+    const workIdle = grantLlm({ provider: 'codex', purpose: 'work' }, deps('TC', new Date(CUT.getTime() - 2), s));
+    expect(workIdle.mode).toBe('granted');
+    release(workIdle.id, null, deps('TC', new Date(CUT.getTime() - 1), s)); // work that ended before the release does not mix with it
+    const cut = grantLlm({ provider: 'codex', purpose: 'cut' }, deps('REL', CUT, snap(72)));
     expect([cut.mode, cut.resource.type === 'llm' && cut.resource.provider]).toEqual(['granted', 'codex']);
-    const day = grantLlm({ provider: 'codex', purpose: 'work' }, deps('TC', T0, s)); // 11:00 KST — no reserve
+    // Release used 10% (72 -> 82): work ceiling = 95 * (90 - 10)% = 76% -> 82% steps down
+    const workDuring = grantLlm({ provider: 'codex', purpose: 'work' }, deps('TC', CUT, snap(82), () => 10));
+    expect([workDuring.mode, workDuring.reason]).toEqual(['stepped-down', 'codex 창 82% ≥ work 상한 76% (발행 예비 10%) → openrouter']);
+    const day = grantLlm({ provider: 'codex', purpose: 'work' }, deps('TC', T0, s)); // 11:00 KST — under 76%
     expect(day.mode).toBe('granted');
   });
-  test('host: work queues behind the reserve, the cut is granted', () => {
+  test('host: cut and work share host capacity by actual slot use', () => {
     writePolicy({ hostSlots: { 'msb1': 10 }, hostOrder: ['msb1'] });
-    grant({ consumer: 'manual', purpose: 'cut', resource: { type: 'host', host: 'msb1', cpuSlots: 6 } }, deps('REL', CUT, snap(10)));
+    grant({ consumer: 'manual', purpose: 'cut', resource: { type: 'host', host: 'msb1', cpuSlots: 8 } }, deps('REL', CUT, snap(10)));
     const work = grant({ consumer: 'manual', purpose: 'work', resource: { type: 'host', host: 'msb1', cpuSlots: 2 } }, deps('TC', CUT, snap(10)));
-    expect([work.status, work.reason]).toEqual(['queued', 'msb1 6+2 > 7 슬롯 (work)']);
+    expect([work.status, work.reason]).toEqual(['queued', 'msb1 8+2 > 9 슬롯 (work)']);
     const cut = grant({ consumer: 'manual', purpose: 'cut', resource: { type: 'host', host: 'msb1', cpuSlots: 2 } }, deps('REL', CUT, snap(10)));
-    expect([cut.status, cut.mode, cut.reason]).toEqual(['granted', 'granted', 'msb1 8/10 슬롯']);
+    expect([cut.status, cut.mode, cut.reason]).toEqual(['granted', 'granted', 'msb1 10/10 슬롯']);
   });
 });
 
@@ -125,5 +134,17 @@ describe('budget advisor seeds', () => {
     const p = adviseBudget({ ...base(snap(30, 0), policy), hosts: [], queues: null });
     const t = p.find(x => x.kind === 'topup')!;
     expect([t.title, t.route, t.costUsd, t.why]).toEqual(['OpenRouter 크레딧 $350 충전', 'ceo', 350, '잔액 0 — 바닥 사다리(glm) 사라짐']);
+  });
+});
+
+describe('cutReservePct — per-release usage vs non-ledger usage in grantLlm', () => {
+  test('cutReservePct separates per-release usage from non-ledger usage in grantLlm', () => {
+    // Daytime release starts at 70%; non-ledger work consumes 10% (account reaches 80%).
+    const cut = grantLlm({ provider: 'codex', purpose: 'cut' }, deps('REL', T0, snap(70)));
+    expect(cut.status).toBe('granted');
+    const later = new Date(T0.getTime() + 60_000);
+    // Without per-release usage (or with readReleaseUsePct returning 0), non-ledger 10% is not reserved for the release.
+    const work = grantLlm({ provider: 'codex', purpose: 'work' }, deps('TC', later, snap(80)));
+    expect([work.status, work.mode, work.resource.type === 'llm' ? work.resource.provider : '']).toEqual(['granted', 'granted', 'codex']);
   });
 });

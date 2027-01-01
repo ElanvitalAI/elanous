@@ -105,6 +105,38 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         return { ok: false, reason: `${host} missing from IT request`, diff: JSON.stringify(r.itRequest) };
       }
     }
+    // Exercise classification through the shipped preflight, with only the network faked.
+    for (const fault of ['407', 'tls'] as const) {
+      const host = 'updates.elanous.ai';
+      const r = await runNetworkPreflight({ env: {}, platform: 'linux', fetchImpl: async (url) => {
+        if (new URL(url).host !== host) return { status: 200 };
+        if (fault === '407') return { status: 407 };
+        throw Object.assign(new Error('fetch failed'), { cause: { code: 'SELF_SIGNED_CERT_IN_CHAIN' } });
+      } });
+      const row = r.results.find((x) => x.host === host);
+      const hint = fault === '407' ? row?.reason?.includes('proxy') : row?.tlsInterception && formatPreflightKo(r).includes('회사 프록시가 HTTPS');
+      if (row?.status !== 'blocked' || !hint) return { ok: false, diff: `${fault}: expected blocked and proxy hint; observed ${JSON.stringify(row)}` };
+    }
+    // A clock-controlled slow network must name all affected hosts, offer alternatives,
+    // and make only bodyless HEAD probes (no report transmission).
+    const policy = preflightPolicy();
+    let ticks = 0;
+    const requests: { url: string; method: string; redirect: string; body: boolean }[] = [];
+    const slow = await runNetworkPreflight({ env: { HTTPS_PROXY: 'http://proxy.invalid:8080' }, platform: 'linux',
+      now: () => ticks++ < policy.targets.length ? 0 : policy.slowMs,
+      fetchImpl: async (url, init) => {
+        requests.push({ url, method: init.method, redirect: init.redirect, body: 'body' in init });
+        return { status: 200 };
+      } });
+    const expectedHosts = policy.targets.map((t) => t.host).sort().join(', ');
+    const koHosts = /허용 대상 도메인: (.*)$/m.exec(slow.itRequest?.ko ?? '')?.[1]?.split(', ').sort().join(', ');
+    const enHosts = /Domains: (.*)$/m.exec(slow.itRequest?.en ?? '')?.[1]?.split(', ').sort().join(', ');
+    if (slow.results.length !== policy.targets.length || slow.results.some((r) => r.status !== 'slow' || r.ms !== policy.slowMs || !r.alternatives.some((a) => a.available)) || koHosts !== expectedHosts || enHosts !== expectedHosts || !slow.proxy.detected) {
+      return { ok: false, diff: `slow network: expected every policy target slow with ms, proxy, alternative and exact bilingual domains; observed ${JSON.stringify(slow)}` };
+    }
+    if (requests.length !== policy.targets.length || requests.some((r) => r.method !== 'HEAD' || r.redirect !== 'manual' || r.body)) {
+      return { ok: false, diff: `network: expected one bodyless HEAD per target and no report transmission; observed ${JSON.stringify(requests)}` };
+    }
     return { ok: true };
   },
 }];

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CANARY-HOST-TAKES-NO-TESTS-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "CANARY-HOST-TAKES-NO-TESTS-REST-REMAINING",
+      "reason": "The existing canary hold scene covers additional room entry points and expiry; the complete placement inventory remains unmeasured."
+    }
+  }
+}

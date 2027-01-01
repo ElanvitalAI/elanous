@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-EXCALIDRAW-READ-BY-THE-AI": {
+      "expect": "green",
+      "reason": "A project chat reads drawing meaning, refuses outside paths and describes free strokes without rewriting files.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

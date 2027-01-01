@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61100-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "Both main and PR harvest checks and failure paths run through the real scene."
+    }
+  }
+}

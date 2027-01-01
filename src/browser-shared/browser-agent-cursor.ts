@@ -30,14 +30,14 @@ export function browserCursor(cdp: Cdp, active = () => true) {
   let generation = 0;
   return {
     /** Draw this step's marker. Returns the step's token (for settle/hide) — false when nothing was drawn. */
-    async show(action: Parameters<CursorPreview>[0], target: CursorTarget, paused = false, member?: string): Promise<number | false> {
+    async show(action: Parameters<CursorPreview>[0], target: CursorTarget, paused = false, member?: string, locale?: string): Promise<number | false> {
       const current = ++generation;
       if (!active()) return false;
       const contextId = await cursorContext(cdp);
       if (current !== generation || !active()) return false;
       context = contextId;
       const color = cursorColorFor(member);
-      const label = stepCaption({ action, target: target.label, irreversible: paused }).slice(0, policy.bubble_length);
+      const label = stepCaption({ action, target: target.label, irreversible: paused, locale }).slice(0, policy.bubble_length);
       // A paused marker has no timer: it waits for the person's decision and goes on handoff, the next action, the person's
       // tab, closing the pane, or navigation (the document it lives in goes away).
       const params = { member: member ?? '', id: current, x: target.x, y: target.y, label, color, paused, dwell: paused ? 0 : policy.dwell_ms };

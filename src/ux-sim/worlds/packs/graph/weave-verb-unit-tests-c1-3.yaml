@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: WEAVE-VERB-UNIT-TESTS-C1-3
+    module: src/ux-sim/sim-world/graph/weave-verb-unit-tests-c1-3.ts

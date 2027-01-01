@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
-import { defaultAttachmentBaseDir, resolveAttachmentPath } from '../../boot/attachment-store.js';
+import { attachmentDirs, resolveAttachmentPath } from '../../boot/attachment-store.js';
 import { detectCard, NotACardError, runCardFollowup } from '../../card-followup/core.js';
 import { debug } from '../../debug/log.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
@@ -21,10 +21,12 @@ type CardDeps = {
 };
 
 function withinAttachmentStore(path: string): boolean {
-  try {
-    const relativePath = relative(realpathSync(defaultAttachmentBaseDir()), realpathSync(path));
-    return relativePath !== '' && relativePath !== '..' && !relativePath.startsWith(`..${sep}`) && !isAbsolute(relativePath);
-  } catch { return false; }
+  return attachmentDirs().some((dir) => {
+    try {
+      const relativePath = relative(realpathSync(dir), realpathSync(path));
+      return relativePath !== '' && relativePath !== '..' && !relativePath.startsWith(`..${sep}`) && !isAbsolute(relativePath);
+    } catch { return false; }
+  });
 }
 
 /** The in-memory set identifies only work launched by this daemon; disk is the pollable ledger. */

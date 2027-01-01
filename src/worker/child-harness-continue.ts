@@ -41,8 +41,12 @@ export interface ChildHarnessContinueResult {
   readonly lostMinutes?: number;
   /** A repair's focused tests were incomplete; the PR check decides. */
   readonly repairTestsNotFinished?: true;
+  /** Everything else passed; the type check was ended at our own limit. */
+  readonly typesNotChecked?: true;
   readonly graphRunId?: string;
   readonly stageTimings?: readonly import('./child-harness-graph.js').CapsuleStageTiming[];
+  readonly member?: import('./union-member.js').UnionMember;
+  readonly memberReceipt?: import('./child-harness-graph.js').UnionMemberReceipt;
   readonly state: ChildHarnessEndState;
   readonly turns: number;
   readonly sessionId: string | null;
@@ -158,7 +162,8 @@ export async function continueChildHarness(opts: {
    * CHILD-HARNESS-DONE-NEEDS-ARTIFACT: a done line whose artifact contract is incomplete is interim.
    * Return the gap reason to continue the same session; null accepts the done. Cap spent → blocked, never done.
    */
-  readonly rejectDone?: (reply: string) => string | null | Promise<string | null>;
+  /** `more.open` = one more continuation of this session is still possible after this answer. */
+  readonly rejectDone?: (reply: string, more?: { readonly open: boolean }) => string | null | Promise<string | null>;
   /** BLOCKED-NEEDS-EVIDENCE: a blocked line ends the body only when this takes it. Otherwise the same session goes on with what it says. */
   readonly judgeBlocked?: (reply: string, continued: number) => BlockedVerdict;
   /** What the body's folder looks like. While it changes, the cap does not run down: the cap counts turns that changed nothing. */
@@ -212,7 +217,7 @@ async function runContinues(opts: Parameters<typeof continueChildHarness>[0]): P
     const end = childHarnessEndLine(reply);
     // A done line without the artifact contract is not the end — continue the same session.
     if (end?.state === 'done' || (!end && ran.exitCode === 0 && !childHarnessReplyIsInterim(reply))) {
-      const gap = await opts.rejectDone?.(reply) ?? null;
+      const gap = await opts.rejectDone?.(reply, { open: open && !!sessionId }) ?? null;
       const stoppedAfter = opts.stopped?.() ?? null;
       if (stoppedAfter !== null) return { state: 'blocked', turns, sessionId, reply, reason: `stopped: ${stoppedAfter}` };
       if (!gap) return { state: 'done', turns, sessionId, reply, reason: end?.text || 'done' };

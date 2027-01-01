@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-6E58F54079DF7F87CA27-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The real readiness sweep reports only oversized stale orphan scratch."
+    }
+  }
+}

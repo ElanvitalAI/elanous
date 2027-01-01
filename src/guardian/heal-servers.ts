@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { parse } from 'yaml';
 import { terminateTree } from '../shell-primitive/terminate-tree.js';
 
-export interface Step { outcome: string; ms: number; why?: string; answer?: unknown }
+export interface Step { outcome: string; ms: number; why?: string; skipped?: boolean; answer?: unknown }
 
 /** One command, ended at its own limit with everything it started, SIGKILL at last. It stays in the run's process group, so stopping the run
  *  still reaches it. Nothing it left behind can hold the answer: the pipe is closed too. */
@@ -26,8 +26,8 @@ export function runStep(command: string, limit: number, env: NodeJS.ProcessEnv):
     child.on('close', code => {
       if (late) return;
       try {
-        const answer = JSON.parse(out.trim().split('\n').pop() ?? '') as { outcome?: string; why?: string };
-        finish({ outcome: code === 0 && answer.outcome ? answer.outcome : 'fail', ...(answer.why ? { why: answer.why } : {}), answer });
+        const answer = JSON.parse(out.trim().split('\n').pop() ?? '') as { outcome?: string; why?: string; skipped?: boolean };
+        finish({ outcome: code === 0 && answer.outcome ? answer.outcome : 'fail', ...(answer.why ? { why: answer.why } : {}), ...(answer.skipped === true ? { skipped: true } : {}), answer });
       } catch { finish({ outcome: 'fail', why: `no answer, exit ${code}` }); }
     });
   });
@@ -40,7 +40,8 @@ export async function healServers(names: readonly string[], dir: string, env: No
   const hasTick = steps.some(s => s.name === 'host-room');
   const results = await Promise.all(steps.map(s => runStep(recipes[s.name]!.command, recipes[s.name]!.timeout_ms,
     hasTick && s.name === 'host-room-list' ? { ...env, ELANOUS_ROOM_WAIT_FOR_TICK: '1' } : env)));
-  const failed = steps.flatMap((s, i) => s.counts && results[i]!.outcome !== 'ok' ? [`${s.name}: ${results[i]!.why ?? results[i]!.outcome}`] : []);
+  // A skipped host-sanity tick is owned by the process holding its lock; preserve its failed step, but do not fail this graph run.
+  const failed = steps.flatMap((s, i) => s.counts && !results[i]!.skipped && results[i]!.outcome !== 'ok' ? [`${s.name}: ${results[i]!.why ?? results[i]!.outcome}`] : []);
   return { outcome: failed.length ? 'fail' : 'ok', ...(failed.length ? { why: failed.join(' · ') } : {}), steps: Object.fromEntries(steps.map((s, i) => [s.name, results[i]!])) };
 }
 

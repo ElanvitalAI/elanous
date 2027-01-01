@@ -33,6 +33,7 @@ export interface OpenIncident { readonly key: string; readonly seenAt: number; r
 export interface AutoResolveFacts {
   hostGone(host: string): boolean | null;
   kpiOk(agent: string, seenAt: number): boolean | null;
+  stageRowsOk?(agent: string, seenAt: number): boolean | null;
   readbackMet(readbackId: string): boolean | null;
   prClosed?(pr: number, seenAt: number): boolean | null;
   loopTicked?(agent: string, seenAt: number): boolean | null;
@@ -93,7 +94,12 @@ export function autoResolvePlan(open: readonly OpenIncident[], p: AutoResolvePol
       } else if (rule.fact === 'pr-closed') gone = facts.prClosed?.(Number(subject), seenAt) ?? null;
       else if (rule.fact === 'loop-ticked') gone = facts.loopTicked?.(subject, seenAt) ?? null;
       else if (rule.fact === 'quiet') gone = facts.quietFor?.(inc, rule.quietHours!, rule.minTicks!, rule.maxGapHours!) ?? null;
-      else gone = rule.fact === 'kpi-ok' ? facts.kpiOk(subject, seenAt) : facts.readbackMet(subject);
+      else if (rule.fact === 'kpi-ok' && key.split(':').at(-1)?.split('+').includes('contract-breach')) {
+        const causes = key.split(':').at(-1)!.split('+');
+        const stageOk = facts.stageRowsOk?.(subject, seenAt) ?? null;
+        gone = stageOk === true && causes.every(c => c === 'contract-breach') ? true
+          : stageOk === true ? facts.kpiOk(subject, seenAt) : stageOk;
+      } else gone = rule.fact === 'kpi-ok' ? facts.kpiOk(subject, seenAt) : facts.readbackMet(subject);
     } catch { gone = null; }
     if (gone !== true) continue;
     out.push({ key, seenAt, rule: rule.id, why: `auto-resolve ${rule.id}: ${FACT_KO[rule.fact](subject)}` });

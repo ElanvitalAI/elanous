@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61780-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The real mission workers and HQ claim handler exclude a competing run and preserve local lock safeguards."
+    }
+  }
+}

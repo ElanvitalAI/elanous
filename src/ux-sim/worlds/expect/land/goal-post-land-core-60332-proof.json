@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-60332-PROOF": {
+      "expect": "green",
+      "reason": "The real handles and apps test entrance says «not measured here» without PostgreSQL, is red when a given one does not answer, and refuses one on another machine.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

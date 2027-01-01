@@ -25,6 +25,7 @@ import {
   waitForMissionAnswer,
 } from './mission-out.js';
 import { readMissionWorkerEvents } from './mission-worker-events.js';
+import { testMissionClaim } from './test-mission-claim.js';
 import type { MissionLineEvent } from './mission-line.js';
 import type { requestRemotePtyControl } from '../pty-shell/pty-control-ipc.js';
 
@@ -224,7 +225,7 @@ describe('MISSION-CORRECTION-HEADLESS — durable headless apply', () => {
       }
       writeFileSync(outPath, 'Completed narrowed scope cleanly.\n', 'utf8');
       return { code: 0 };
-    });
+    }, testMissionClaim);
 
     expect(seenPrompts.length).toBe(2);
     expect(seenPrompts[0]).not.toContain('[Elanous parent correction');

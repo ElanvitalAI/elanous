@@ -1,0 +1,24 @@
+# 한마디로 부탁한 건배사 — 열두 명이 저마다 한 조각씩 동시에 쓰고, 다 읽은 한 명이 한 줄로 맺는다. 쓰는 대로 화면에 보인다.
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: guest-toast
+  version: 1.0.0
+  layer: flow
+  purpose: 여럿이 함께 쓰는 건배사
+cap: L3
+loop:
+  title: 함께 쓰는 건배사
+  description: 건배사 한 줄을 여러 일꾼이 한 조각씩 나누어 쓰고 한 명이 맺어 큰 화면에 보여 준다. 다른 인사말이나 연설문에는 쓰지 않는다
+  exec_request: true
+  shown_as_written: true # 한 명이 쓸 때마다 화면에 나온다
+  inputs: [ ask ]
+  trigger:
+    events: [ manual ]
+entry: write
+terminal: [ done, failed ]
+nodes:
+  - { id: write, type: gate, recipe: 'handler:guest-toast-write', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
+edges:
+  - { from: write, on: outcome, map: { done: done, fail: failed, error: failed } }

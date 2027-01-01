@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65370-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-65370-PROOF",
+      "reason": "Direct starts and queued starts each record delivery at their own start boundary."
+    }
+  }
+}

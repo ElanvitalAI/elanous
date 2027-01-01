@@ -229,7 +229,7 @@ function isShallow(program: string, args: readonly string[]): boolean {
 }
 
 /** Headquarters: the machine with its folder, or the one the ledger names. A role that cannot be read is not headquarters. */
-function atHeadquarters(): boolean {
+export function atHeadquarters(): boolean {
   if (existsSync(`${normalizePath(process.env.HOME?.trim() || homedir())}${DEFAULT_WIDE_ROOTS[0]}`)) return true;
   try { return (require('../kit/heavy-offload/live.js') as typeof import('../kit/heavy-offload/live.js')).onHq(); } catch { return false; }
 }
@@ -303,6 +303,6 @@ export function wideSearchTrapArgv(argv: readonly string[], cwd?: string): WideS
 }
 
 /** The user-facing refusal message with the alternative command. */
-export function wideSearchRefusal(trap: WideSearchTrap, surface: 'Bash' | 'RunShell' = 'Bash'): string {
+export function wideSearchRefusal(trap: WideSearchTrap, surface: 'Bash' | 'RunShell' | 'PowerShell' = 'Bash'): string {
   return `${surface} refused (WIDE-SEARCH-TRAP): ${trap.reason}. ${trap.suggestion}.`;
 }

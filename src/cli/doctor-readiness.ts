@@ -1,3 +1,4 @@
+import { doctorCodexPolicy } from './doctor-static-tools.js';
 import { loadHandSpawnPolicy } from '../kit/hand-spawn/policy.js';
 import { windowsDoctorPolicy, windowsDoctorText } from './doctor-onboarding.js';
 import { remediesFor, type DistroFamily } from './doctor-distro.js';
@@ -5,6 +6,7 @@ import type { UsableLlm } from '../llm/usable-llm.js';
 import { providerSecretNames } from '../nexus/install/launchd.js';
 import { win32 } from 'node:path';
 import type { BackendEngine, BackendTier } from '../nexus/apps/backend-tier.js';
+import { psQuote } from '../platform/ps-quote.js';
 import {
   formatClaudeDesktopDoctorRow,
   probeClaudeDesktop,
@@ -298,9 +300,9 @@ function harnessTools(deps: ReadinessDeps, separateRg: boolean): ReadinessItem |
   const needsRg = !separateRg && rgOnPath === false;
   const missing = [needsRg ? 'rg' : '', codexOnPath === false ? 'codex' : ''].filter(Boolean);
   if (codexOnPath === true && deps.codexVersion !== undefined) {
-    const minimum = loadHandSpawnPolicy().codex.pinVersion;
+    const minimum = deps.platform === 'linux' ? doctorCodexPolicy().version : loadHandSpawnPolicy().codex.pinVersion;
     const comparison = deps.codexVersion === null ? null : compareToolVersions(deps.codexVersion, minimum);
-    if (comparison !== null && comparison < 0) return item('harness-tools', 'manual', `codex ${deps.codexVersion} is older than ${minimum} on PATH`, 'upgrade codex on PATH');
+    if (comparison !== null && (deps.platform === 'linux' ? comparison !== 0 : comparison < 0)) return item('harness-tools', 'manual', `codex ${deps.codexVersion} version skew: policy ${minimum} on PATH`, deps.platform === 'linux' ? 'elanous doctor --fix --yes' : 'upgrade codex on PATH');
   }
   // 정적 codex 바이너리(node 불필요)가 이미 있으면 node 부재는 결손이 아니다.
   // Windows 네이티브에서는 MCP(npx)와 실습 코드가 Node 를 기대하므로 node 부재도 처방 대상이다.
@@ -397,7 +399,7 @@ export function checkInstallPath(deps: ReadinessDeps): ReadinessItem {
     'install-path',
     'fixable',
     `installed at ${shown} but ${shownBin} is not on PATH in this shell; open a new shell to read the installer PATH update`,
-    windows ? `$env:PATH = '${bin.replace(/'/g, "''")}' + [IO.Path]::PathSeparator + $env:PATH` : `export PATH=${shellQuote(bin)}:"$PATH"`,
+    windows ? `$env:PATH = ${psQuote(bin)} + [IO.Path]::PathSeparator + $env:PATH` : `export PATH=${shellQuote(bin)}:"$PATH"`,
   );
 }
 

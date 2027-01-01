@@ -1,0 +1,48 @@
+{
+  "title": "개장 시 빈 캐시",
+  "card": "cache-cold-start-01",
+  "nodes": [
+    {
+      "id": "SVC-users",
+      "name": "동시 요청",
+      "runs": "external"
+    },
+    {
+      "id": "SVC-cache",
+      "name": "빈 캐시",
+      "runs": "native"
+    },
+    {
+      "id": "SVC-loader",
+      "name": "공동 로딩",
+      "runs": "native"
+    },
+    {
+      "id": "SVC-source",
+      "name": "좌석 원본",
+      "runs": "native"
+    }
+  ],
+  "edges": [
+    {
+      "from": "SVC-users",
+      "to": "SVC-cache",
+      "label": "조회"
+    },
+    {
+      "from": "SVC-cache",
+      "to": "SVC-loader",
+      "label": "한 번만 로딩"
+    },
+    {
+      "from": "SVC-loader",
+      "to": "SVC-source",
+      "label": "원본 조회"
+    },
+    {
+      "from": "SVC-loader",
+      "to": "SVC-cache",
+      "label": "결과 채움"
+    }
+  ]
+}

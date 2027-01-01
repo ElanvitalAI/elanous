@@ -7,9 +7,13 @@ function validAssumption(statement: string, source: unknown): boolean {
   const match = statement.trim().match(/^(user|assumed):\s*(\S[^\r\n]*)$/u);
   if (!match || match[1] !== source) return false;
   const content = match[2]!.trim();
-  return !/[?？][\s"'”’)]*$/u.test(content)
-    && !/^(?:which|what|should|would|could|can|do|does|is|are|will|how|when|where|who|why)\b/iu.test(content)
-    && !/(?:까요|나요|습니까|할까)[.!。]?$/u.test(content);
+  // Resolved interview choices retain their question for traceability; validate
+  // the answer rather than mistaking an answered question for a clarification.
+  const answered = /^.+[?？]\s*->\s*(\S.*)$/u.exec(content);
+  const assertion = answered ? answered[1]!.trim() : content;
+  return !/[?？][\s"'”’)]*$/u.test(assertion)
+    && !/^(?:which|what|should|would|could|can|do|does|is|are|will|how|when|where|who|why)\b/iu.test(assertion)
+    && !/(?:까요|나요|습니까|할까)[.!。]?$/u.test(assertion);
 }
 export interface TestStrategyItem {
   id: string; kind: 'unit' | 'api' | 'seed' | 'fault'; target: string;

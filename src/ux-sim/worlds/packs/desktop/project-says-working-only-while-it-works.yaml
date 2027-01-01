@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PROJECT-SAYS-WORKING-ONLY-WHILE-IT-WORKS
+    module: src/ux-sim/sim-world/desktop/project-says-working-only-while-it-works.ts

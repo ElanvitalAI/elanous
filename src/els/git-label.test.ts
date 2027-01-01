@@ -192,4 +192,19 @@ describe('gitLabelRunner (accuracy against a real synthetic repo — 판정식 �
     try { expect(await gitLabelRunner(dir)).toBeNull(); }
     finally { try { rmSync(dir, { recursive: true, force: true }); } catch { /* gone */ } }
   });
+
+  test('a `.git` folder without a HEAD makes no checkout of what is around it; a real one above it still counts', async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'label-false-git-')));
+    try {
+      const inner = join(dir, 'inner');
+      mkdirSync(join(inner, '.git', 'left-behind'), { recursive: true });
+      expect(await gitLabelRunner(inner)).toBeNull();
+      const watched: string[] = [];
+      const labels = createGitLabels(async () => null, undefined, undefined, (root) => { watched.push(root); return () => {}; });
+      labels.refresh([inner]); await tick(50);
+      expect(watched).toEqual([]);
+      execSync(`git -C ${JSON.stringify(dir)} init -b main`, { stdio: 'pipe' });
+      expect((await gitLabelRunner(inner))?.root).toBe(dir);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
 });

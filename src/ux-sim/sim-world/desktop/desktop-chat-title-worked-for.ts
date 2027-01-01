@@ -23,7 +23,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         blocks: [{ kind: 'tool_use', id: 't', name: 'project_relations', input: {}, status: 'done', startedAt: t0 + 33_000, endedAt: t0 + 34_000, output: 'ok' }],
       } as never, minimal: true }));
       const worked = (html.match(/data-elanous-worked-for[^>]*>([^<]*)</)?.[1] ?? '').trim();
-      const turnCounted = worked === 'Worked for 34s ·';
+      const turnCounted = worked === 'Worked for 34s';
       // 예행 3 D13 — the live runtime stamps the final message at the turn's END (timestamp after the tools) and carries
       // its start in turnStartedAt: a 39 s turn whose one tool ran at 33–34 s reads «Worked for 39s», not «1s».
       const live = renderToStaticMarkup(createElement(ChatMessageView, { message: {
@@ -37,7 +37,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         blocks: [{ kind: 'tool_use', id: 't', name: 'project_read', input: {}, status: 'done', startedAt: t0, endedAt: t0 + 1_000, output: 'ok' }],
       } as never, minimal: true }));
       const sameWorked = (same.match(/data-elanous-worked-for[^>]*>([^<]*)</)?.[1] ?? '').trim();
-      const liveCounted = liveWorked === 'Worked for 39s ·' && sameWorked === 'Worked for 39s ·';
+      const liveCounted = liveWorked === 'Worked for 39s' && sameWorked === 'Worked for 39s';
       ctx.recorder.event('desktop.chat-title-worked-for.check', { titlesPlain, bold, heading, worked, liveWorked });
       return titlesPlain && turnCounted && liveCounted ? { ok: true }
         : { ok: false, diff: `bold=«${bold}» heading=«${heading}» worked=«${worked}» live=«${liveWorked}» same=«${sameWorked}»` };

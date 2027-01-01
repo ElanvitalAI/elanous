@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DELETED-CHAT-TAKES-ITS-FILES
+    module: src/ux-sim/sim-world/desktop/deleted-chat-takes-its-files.ts

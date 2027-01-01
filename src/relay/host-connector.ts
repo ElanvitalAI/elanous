@@ -27,6 +27,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { openToOthers } from "../platform/private-mode.js";
 import { privateWindowsPolicyParent, windowsPolicyFile } from "../platform/windows-credential-root.js";
 import { ownerOnly, writeOwnerOnlyFile, type Protect } from "../kit/compute-grant/owner-only.js";
+import { OUTSIDE_LINE_CAPABILITY } from "./outside-line.js";
+import { DEVICE_TICKETS_CAPABILITY, writeDeviceTickets, type DeviceTicket } from "./device-tickets.js";
 import {
   acceptDaemonChannel,
   challengeMessage,
@@ -46,6 +48,7 @@ import {
 } from "./mux.js";
 import { elanousConfigDir } from "../nexus/config/paths.js";
 import type { AutoPublicAppRegistration } from "./public-app-auto-registration.js";
+import { validateRelayUrl } from './relay-url.js';
 
 const CLIENT_ID_BYTES = 4;
 const APP_RESPONSE_LIMIT = Math.floor((MAX_MUX_FRAME_BYTES - 1024) * 0.7);
@@ -80,6 +83,9 @@ export interface RelayHostResponse {
 }
 
 export interface RelayHostConnectorOptions {
+  /** An answer that is too large for one frame goes in pieces instead of «too large». Only for a relay that serves one computer alone: on a shared one such
+   * an answer would take the line of everybody behind it. */
+  readonly largeInPieces?: boolean;
   readonly managedEnrollment?: HostEnrollmentClientOptions;
   readonly relayUrl: string;
   readonly daemonKeys: DaemonKeyPair;
@@ -104,9 +110,18 @@ export interface RelayHostConnectorOptions {
   readonly onError?: (error: Error) => void;
   readonly onClose?: () => void;
   readonly onTrafficState?: (state: { state: "ok" | "near" | "slow"; endsAt: string }) => void;
+  /** A small device came in by a ticket this computer named. Its bytes go to the device door, never to `handleRequest`. Absent: such lines are closed. */
+  readonly onDeviceLine?: (line: RelayDeviceLine) => RelayDeviceEnd;
+  /** A browser on a foreign computer wants the terminals. Its bytes go to that door, never to `handleRequest`. Absent: such lines are closed. */
+  readonly onOutsideLine?: (line: RelayOutsideLine) => RelayDeviceEnd;
   readonly signal?: AbortSignal;
   readonly readyTimeoutMs?: number;
 }
+
+export interface RelayDeviceLine { send(bytes: Uint8Array): void; close(): void }
+/** `handle`: the name in the address, as the relay saw it. `known`: a finger opened it, so it no longer counts as a stranger's. */
+export interface RelayOutsideLine { readonly handle: string; send(bytes: Uint8Array): void; close(code?: number): void; known(): void }
+export interface RelayDeviceEnd { take(bytes: Uint8Array): void; gone(): void }
 
 export interface RelayHostIdentity {
   readonly daemonKeys: DaemonKeyPair;
@@ -118,6 +133,14 @@ export interface RelayHostIdentity {
 export interface RelayHostConnection {
   readonly serverId: string;
   readonly readyState: number;
+  /** This relay said that it takes tickets for small devices. */
+  readonly takesDeviceTickets: boolean;
+  /** Names every ticket that is good from now on. False = this relay takes none, and nothing was sent. */
+  nameDeviceTickets(tickets: readonly DeviceTicket[]): boolean;
+  /** This relay carries lines from outside to the door for terminals. */
+  readonly takesOutsideLines: boolean;
+  /** Says whether the owner opened that door. False = this relay takes none, and nothing was sent. */
+  sayOutsideDoor(on: boolean): boolean;
   registerPublicApp(
     input: Omit<AutoPublicAppRegistration, "serverId">,
   ): Promise<void>;
@@ -413,39 +436,7 @@ export async function loadOrCreateRelayHostIdentity(
   };
 }
 
-function loopback(hostname: string): boolean {
-  const normalized = hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  return (
-    normalized === "localhost" ||
-    normalized === "127.0.0.1" ||
-    normalized === "::1"
-  );
-}
-
-export function validateRelayUrl(value: string): URL {
-  let url: URL;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new Error("relayUrl must be a ws:// or wss:// URL");
-  }
-  if (
-    url.username ||
-    url.password ||
-    url.hash ||
-    (url.protocol !== "wss:" && url.protocol !== "ws:")
-  ) {
-    throw new Error(
-      "relayUrl must be a ws:// or wss:// URL without credentials or fragment",
-    );
-  }
-  if (url.protocol === "ws:" && !loopback(url.hostname.toLowerCase())) {
-    throw new Error("non-loopback relay connections require wss://");
-  }
-  if (!url.pathname || url.pathname === "/") url.pathname = "/host";
-  if (url.pathname !== "/host") throw new Error("relayUrl path must be /host");
-  return url;
-}
+export { validateRelayUrl };
 
 /**
  * PHONE-RELAY-PASEO — what a phone needs to reach this host through the relay without a tailnet:
@@ -680,6 +671,9 @@ export async function connectRelayHost(
   const clients = new Map<number, ClientChannel>();
   const clientQueues = new Map<number, Promise<void>>();
   const pendingCredits = new Map<string, { resolve: (status: string) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+  const deviceLines = new Map<number, RelayDeviceEnd>();
+  let takesDeviceTickets = false;
+  let takesOutsideLines = false;
   let hostFrameCredit = false;
   let monthlyPacing = false;
   let nextFrameSendAt = 0;
@@ -905,7 +899,13 @@ export async function connectRelayHost(
       .toLowerCase()
       .startsWith("text/event-stream");
     const isTextResponse = /^(text\/|application\/json(?:;|$))/i.test(response?.headers.get("content-type") ?? "");
-    if (response && (isEventStream || (rawStream && response.body && ![204, 205, 304].includes(response.status)))) {
+    let inPieces = false;
+    if (options.largeInPieces && response?.body && !isEventStream && !rawStream) {
+      const whole = new Uint8Array(await response.arrayBuffer());
+      inPieces = whole.byteLength > APP_RESPONSE_LIMIT;
+      response = new Response(whole, { status: response.status, headers: response.headers });
+    }
+    if (response && (isEventStream || inPieces || (rawStream && response.body && ![204, 205, 304].includes(response.status)))) {
       const streamEnvelope = await responseEnvelope(response, true);
       const envelopeFrame = state.encoder.encode({
         streamId,
@@ -1251,6 +1251,8 @@ export async function connectRelayHost(
     if (control.type === "authenticated") {
       authenticated = true;
       hostFrameCredit = Array.isArray(control.capabilities) && control.capabilities.includes("host-frame-credit-v1");
+      takesDeviceTickets = Array.isArray(control.capabilities) && control.capabilities.includes(DEVICE_TICKETS_CAPABILITY);
+      takesOutsideLines = Array.isArray(control.capabilities) && control.capabilities.includes(OUTSIDE_LINE_CAPABILITY);
       monthlyPacing = Array.isArray(control.capabilities) && control.capabilities.includes("monthly-pacing-v1");
       clearTimeout(readyTimer);
       if (
@@ -1300,6 +1302,33 @@ export async function connectRelayHost(
         else pending.reject(new Error("relay app registration rejected"));
       }
     }
+    if (authenticated && control.type === "client-connected" && (control as { device?: unknown }).device === true && Number.isInteger(control.clientId)) {
+      const id = control.clientId as number;
+      const close = () => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "device-line-close", clientId: id })); };
+      if (!options.onDeviceLine) { deviceLines.set(id, { take() {}, gone() {} }); close(); return; }
+      deviceLines.set(id, options.onDeviceLine({
+        send: (bytes) => { if (deviceLines.has(id) && socket.readyState === WebSocket.OPEN) socket.send(clientPrefixed(id, bytes)); },
+        close,
+      }));
+      return;
+    }
+    const outside = (control as { outside?: unknown }).outside;
+    if (authenticated && control.type === "client-connected" && typeof outside === "string" && Number.isInteger(control.clientId)) {
+      const id = control.clientId as number;
+      const say = (value: object) => { if (deviceLines.has(id) && socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ ...value, clientId: id })); };
+      deviceLines.set(id, { take() {}, gone() {} });
+      const line: RelayOutsideLine = { handle: outside, close: (code = 1000) => say({ type: "outside-line-close", code }), known: () => say({ type: "outside-line-known" }),
+        send: (bytes) => { if (deviceLines.has(id) && socket.readyState === WebSocket.OPEN) socket.send(clientPrefixed(id, bytes)); } };
+      if (!options.onOutsideLine) { line.close(); return; }
+      deviceLines.set(id, options.onOutsideLine(line));
+      return;
+    }
+    if (control.type === "client-disconnected" && deviceLines.has(control.clientId as number)) {
+      const line = deviceLines.get(control.clientId as number)!;
+      deviceLines.delete(control.clientId as number);
+      line.gone();
+      return;
+    }
     if (
       control.type === "client-disconnected" &&
       Number.isInteger(control.clientId)
@@ -1328,6 +1357,11 @@ export async function connectRelayHost(
     const bytes = binaryMessage(event.data);
     const prefixed = bytes && clientPrefix(bytes);
     if (!prefixed) return;
+    const deviceLine = deviceLines.get(prefixed.clientId);
+    if (deviceLine) {
+      try { deviceLine.take(prefixed.payload); } catch (error) { reportError(error); }
+      return;
+    }
     const previous = clientQueues.get(prefixed.clientId) ?? Promise.resolve();
     const next = previous
       .then(() => processBinary(prefixed.clientId, prefixed.payload))
@@ -1356,6 +1390,8 @@ export async function connectRelayHost(
     }
     clients.clear();
     clientQueues.clear();
+    for (const line of deviceLines.values()) line.gone();
+    deviceLines.clear();
     if (!authenticated)
       rejectReady(
         new Error(
@@ -1381,8 +1417,20 @@ export async function connectRelayHost(
 
   return {
     serverId,
+    get takesDeviceTickets() { return takesDeviceTickets; },
+    get takesOutsideLines() { return takesOutsideLines; },
+    sayOutsideDoor(on) {
+      if (!takesOutsideLines || socket.readyState !== WebSocket.OPEN) return false;
+      socket.send(JSON.stringify({ type: "outside-door", on }));
+      return true;
+    },
     get readyState() {
       return socket.readyState;
+    },
+    nameDeviceTickets(tickets) {
+      if (!takesDeviceTickets || socket.readyState !== WebSocket.OPEN) return false;
+      socket.send(JSON.stringify({ type: "device-tickets", tickets: writeDeviceTickets(tickets) }));
+      return true;
     },
     registerPublicApp(input) {
       return sendAppControl("public-app-register", { ...input, serverId }).then(() => undefined);

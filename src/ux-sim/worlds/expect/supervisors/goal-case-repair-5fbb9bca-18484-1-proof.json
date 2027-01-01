@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-5FBB9BCA-18484-1-PROOF": {
+      "expect": "green",
+      "reason": "The targeted stop reaches only the selected hand.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

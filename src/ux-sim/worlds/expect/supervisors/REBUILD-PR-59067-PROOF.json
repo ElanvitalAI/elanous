@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-59067-PROOF": {
+      "expect": "green",
+      "greenSince": "REBUILD-PR-59067",
+      "reason": "HEAL recovery and adjacent sanity boundaries pass under the current conservative duplicate-close policy."
+    }
+  }
+}

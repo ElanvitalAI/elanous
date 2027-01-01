@@ -7,6 +7,8 @@ const refusal = (): Error => Object.defineProperties(new Error(HAND_STOP_UNAVAIL
 
 export function requestHandStop(_stateRoot: string, _via: 'tray' | 'cli'): void { throw refusal(); }
 
+export function holdHandStop(_stateRoot: string, _via: string): void { throw refusal(); }
+
 export function watchHandStop(_stateRoot: string, _app: string, _onStop: () => void, _pollMs = 50): () => void {
   throw refusal();
 }

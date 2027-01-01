@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-5768E02B6D931C3D6725-22069-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The real repair hook handles large diff output, and the capture cut reproduces ENOBUFS."
+    }
+  }
+}

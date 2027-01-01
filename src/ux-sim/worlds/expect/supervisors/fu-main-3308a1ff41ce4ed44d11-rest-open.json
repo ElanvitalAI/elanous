@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-3308A1FF41CE4ED44D11-REST-OPEN": {
+      "expect": "green",
+      "reason": "The shipped fleet screen command preserves the read-only, deduplicated and ordered union with and without test instances.",
+      "greenSince": "FU-MAIN-3308A1FF41CE4ED44D11-REST-OPEN"
+    }
+  }
+}

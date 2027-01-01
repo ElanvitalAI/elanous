@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-MISSING-MIX-IS-SAID": {
+      "expect": "green",
+      "reason": "Missing and broken mixes reach each routing caller and the persisted log with the same sentence, even after a cached read.",
+      "greenSince": "2026-12-31T00:00:00.000Z"
+    }
+  }
+}

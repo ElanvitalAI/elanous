@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58049-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-58049-CLASH-1227",
+      "reason": "Both scenes retain their checks and the landing graph admits a reviewed matching head."
+    }
+  }
+}

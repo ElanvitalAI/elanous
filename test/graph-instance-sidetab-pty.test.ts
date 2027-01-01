@@ -34,7 +34,7 @@ test('N03: Next g-key reads a fake graph ledger and keeps its progress and statu
       },
       ready: { label: 'Next boot', until: screen => screen.includes('❯ ') },
       steps: [
-        { label: 'focus side tab', chunks: ['\x1c', 's'], gapMs: 50, until: '세션 · PTY' },
+        { label: 'focus side tab', chunks: ['\x1c', 's'], gapMs: 50, until: 'Sessions · PTY' },
         { label: 'fake graph in Next rich side tab', keys: 'g', until: screen => screen.includes('● build') && screen.includes('1/2') && screen.includes('상태 │') && screen.includes('running') },
       ],
       artifactPath: process.env.ELANOUS_RICH_SIDETAB_RECEIPT,

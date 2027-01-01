@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/POST-LAND-CORE-59005-REST-E1": {
+      "expect": "green",
+      "greenSince": "POST-LAND-CORE-59005-REST-E1",
+      "reason": "Normal captain input remains taken once with one completed step, while the delivered 59005 undo proof remains green."
+    }
+  }
+}

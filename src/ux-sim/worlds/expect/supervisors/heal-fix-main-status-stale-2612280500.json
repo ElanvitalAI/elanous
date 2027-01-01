@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-MAIN-STATUS-STALE-2612280500": {
+      "expect": "green",
+      "reason": "The stale reading and repeated wakeups retain their signal; verification expires and unrelated train work continues, including a counterfactual with the deadline withheld.",
+      "greenSince": "2026-12-28 partial diagnostic repair"
+    }
+  }
+}

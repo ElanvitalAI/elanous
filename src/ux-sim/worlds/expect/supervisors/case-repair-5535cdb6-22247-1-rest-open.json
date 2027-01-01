@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-5535CDB6-22247-1-REST-OPEN": {
+      "expect": "green",
+      "reason": "Startup failures retain every conflict line and the existing tail.",
+      "greenSince": "CASE-REPAIR-5535CDB6-22247-1-REST-OPEN"
+    }
+  }
+}

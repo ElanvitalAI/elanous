@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test';
-import { oldFormText } from '../../src/graph-v2/graph-document.js';
+import { graphDocument, oldFormText } from '../../src/graph-v2/graph-document.js';
+import { weaveFromOldForm } from '../../src/graph-v2/from-old-form.js';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { parseGraphTemplateYaml } from '../../src/self-implement/graph-yaml.js';
 
 const REPO = resolve(import.meta.dir, '../..');
@@ -19,8 +20,13 @@ function writeExe(filePath: string, content: string): void {
 }
 
 describe('RAIL-PIN-DESIRED-SHA · graphs/ops/rail.yaml & isolated script switches', () => {
-  test('graphs/ops/rail.yaml parses cleanly and routes install through eln rail run lock+pin+rollback', () => {
-    const raw = oldFormText(readFileSync(join(REPO, 'graphs/ops/rail.yaml'), 'utf8'), join(REPO, 'graphs/ops/rail.yaml'));
+  for (const form of ['old-form', 'Weave'] as const) test(`graphs/ops/rail.yaml ${form} parses cleanly and routes install through eln rail run lock+pin+rollback`, () => {
+    const file = join(REPO, 'graphs/ops/rail.yaml');
+    const source = readFileSync(file, 'utf8');
+    const original = oldFormText(source, file);
+    const converted = weaveFromOldForm(original, { trusted: true });
+    expect(converted.notCarried).toEqual([]);
+    const raw = form === 'old-form' ? original : stringifyYaml(graphDocument(converted.text, file, { justToShow: true }));
     const parsed = parseYaml(raw) as { nodes?: Array<{ node_id?: string; input?: { run?: string } }> };
     const validated = parseGraphTemplateYaml(raw, 'graphs/ops/rail.yaml');
     expect(validated.errors).toEqual([]);

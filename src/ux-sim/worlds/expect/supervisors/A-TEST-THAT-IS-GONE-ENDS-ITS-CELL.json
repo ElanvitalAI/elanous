@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-TEST-THAT-IS-GONE-ENDS-ITS-CELL": { "expect": "green", "reason": "The cell of a red test ends when a landing took the test away, and stays when that landing may have hidden the fault.", "greenSince": "A-TEST-THAT-IS-GONE-ENDS-ITS-CELL" }
+  }
+}

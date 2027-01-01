@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SHARED-GRID-OF-GRIDS": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Three captains on three servers with three subscriptions finish one shared job without duplicate work after one captain is stopped, and HQ writes one receipt."
+    }
+  }
+}

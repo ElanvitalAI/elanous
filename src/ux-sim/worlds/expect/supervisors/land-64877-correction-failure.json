@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-64877-CORRECTION-FAILURE": {
+      "expect": "green",
+      "greenSince": "2027-01-01 LAND-REPAIR-64877-1",
+      "reason": "The real correction scene produces a green SimKit receipt; loss of its run state fails the proof."
+    }
+  }
+}

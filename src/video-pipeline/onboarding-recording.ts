@@ -317,6 +317,7 @@ export interface MotionStep {
   height: number;
   reason: string;
   sourceSeq: number;
+  input?: { x: number; y: number };
 }
 
 export function writeMotionTracks(dir: string, runId: string, shotId: string, steps: MotionStep[], complete: boolean) {
@@ -361,16 +362,19 @@ export function readMotionCapture(dir: string): { ok: true; steps: MotionStep[] 
       if (!s || !Number.isSafeInteger(s.start_ms) || s.start_ms !== end ||
           !Number.isSafeInteger(s.end_ms) || s.end_ms <= s.start_ms ||
           !Number.isSafeInteger(s.width) || s.width <= 0 || !Number.isSafeInteger(s.height) || s.height <= 0 ||
-          !Number.isSafeInteger(s.sourceSeq) || s.sourceSeq <= 0 || typeof s.reason !== 'string' || !s.reason.trim() ||
-          typeof s.frame !== 'string' || !/^frames\/\d{6}\.rgba$/.test(s.frame) ||
-          typeof s.frameSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(s.frameSha256)) throw Error('Invalid capture step');
+           !Number.isSafeInteger(s.sourceSeq) || s.sourceSeq <= 0 || typeof s.reason !== 'string' || !s.reason.trim() ||
+           typeof s.frame !== 'string' || !/^frames\/\d{6}\.rgba$/.test(s.frame) ||
+           typeof s.frameSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(s.frameSha256) ||
+           (s.input !== undefined && (!s.input || !Number.isFinite(s.input.x) || !Number.isFinite(s.input.y)))
+        ) throw Error('Invalid capture step');
+
       const path = join(dir, s.frame);
       if (!lstatSync(join(dir, 'frames')).isDirectory() || !lstatSync(path).isFile()) throw Error('Invalid masked frame');
       const bytes = readFileSync(path);
       if (bytes.length !== s.width * s.height * 4 || createHash('sha256').update(bytes).digest('hex') !== s.frameSha256)
         throw Error('Masked frame verification failed');
       steps.push({ start_ms: s.start_ms, end_ms: s.end_ms, frame: s.frame, width: s.width, height: s.height,
-        sourceSeq: s.sourceSeq, reason: s.reason, frameSha256: s.frameSha256 });
+        sourceSeq: s.sourceSeq, reason: s.reason, frameSha256: s.frameSha256, input: s.input });
       end = s.end_ms;
     }
     return { ok: true, steps };

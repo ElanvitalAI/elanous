@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CAPTAIN-ELANS-SIDE-BY-SIDE": {
+      "expect": "green",
+      "reason": "CAPTAIN-ELANS-SIDE-BY-SIDE: elans work at the same time under the one renewed lease of their captain; a cut server keeps what one of them finished.",
+      "greenSince": "2026-12-28T12:10:00.000Z"
+    }
+  }
+}

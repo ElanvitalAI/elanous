@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CONNECT-GRID-FACTS-RECIPE": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The named facts recipe gathers synthetic facts with provenance and a shared source limit, both directly and through the union command."
+    }
+  }
+}

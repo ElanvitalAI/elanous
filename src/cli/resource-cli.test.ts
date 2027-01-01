@@ -22,8 +22,8 @@ afterEach(() => { process.exitCode = originalExitCode ?? 0; });
 test('index registers resource status alongside loop without changing the other commands', () => {
   expect(program.commands.map(command => command.name())).toContain('resource');
   const resourceCommand = program.commands.find(command => command.name() === 'resource')!;
-  expect(resourceCommand.commands.map(command => command.name())).toEqual(['status']);
-  expect(resourceCommand.commands[0]!.options.map(option => option.flags)).toEqual(['--json']);
+  expect(resourceCommand.commands.map(command => command.name())).toEqual(['optimize', 'steward-pregate', 'goal-line', 'status']);
+  expect(resourceCommand.commands.find(command => command.name() === 'status')!.options.map(option => option.flags)).toEqual(['--json']);
   expect(program.commands.find(command => command.name() === 'loop')).toBeDefined();
 });
 

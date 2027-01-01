@@ -23,6 +23,10 @@ const run = withSceneProofs(async ({ green, yellow, want, at: { elsewhere, produ
   await yellow('last-landing', /review_core/u, { second: true, last: [FIRST], gone: [told({ pr: LAST, texts: [FIRST] })] });
   await yellow('customer', /DIRECTOR's reading|review_core/u, { ...two, gone: [told()], claim: 'The approval of a customer keeps the evidence' });
   await yellow('customer-read', /review_core/u, { ...two, gone: [told()], claim: 'The approval of a customer keeps the evidence', person: true });
+  await yellow('money-read', /review_core/u, { ...two, gone: [told()], claim: 'The approval of a payment keeps the evidence', person: true });
+  await yellow('secret-read', /review_core/u, { ...two, gone: [told()], claim: 'The approval of a credential keeps the evidence', person: true,
+    instead: { core: [{ id: 'C1', claim: 'The approval of a credential keeps the evidence', security4: 'secret', proof: { kind: 'sim', ref: 'supervisors/SETTLED-FORMULA-ONE', status: 'exists' } }] } });
+  await yellow('deletion-read', /review_core/u, { ...two, gone: [told()], claim: 'The approval of deletion keeps the evidence', person: true });
   await yellow('product-moved', /the product changed after the scene proof/u, { ...two, gone: [told()], at: productMoved });
 });
 

@@ -124,6 +124,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const pkg = join(dir, 'node_modules/elanous');
       mkdirSync(join(pkg, 'src/platform'), { recursive: true });
       symlinkSync(join(import.meta.dir, '../../../version'), join(pkg, 'src/version'));
+      symlinkSync(join(import.meta.dir, '../../../instance'), join(pkg, 'src/instance'));
+      mkdirSync(join(pkg, 'src/nexus'), { recursive: true });
+      symlinkSync(join(import.meta.dir, '../../../nexus/install'), join(pkg, 'src/nexus/install'));
       copyFileSync(join(import.meta.dir, '../../../../bin/elanous.mjs'), join(pkg, 'bin/elanous.mjs'));
       writeFileSync(join(pkg, 'src/platform/windows-child-hide.ts'),
         "export function installWindowsChildHide() { console.log('ready'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0); }");

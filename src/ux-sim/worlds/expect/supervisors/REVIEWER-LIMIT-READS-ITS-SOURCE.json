@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEWER-LIMIT-READS-ITS-SOURCE": {
+      "expect": "green",
+      "greenSince": "2026-12-24 SC-2715",
+      "reason": "GitHub and reviewer limits retain their source across multiple log lines."
+    }
+  }
+}

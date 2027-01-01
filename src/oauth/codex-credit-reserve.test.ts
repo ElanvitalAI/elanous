@@ -1,6 +1,7 @@
 // SUBSCRIPTION-EXHAUST-REROUTE (0.2.24) — 크레딧 예비분 ⊕ 넘김 = OpenRouter.
 //   🩸 10-11: 구독 3계정 100% · 크레딧 29,401 · 하루 소모 25,132. 크레딧이 0 이 돼도 회전은 `credits-allowed` 로 codex 에 머문다.
 //   계약: 잔액이 «알려져» 예비분 이하 → no-candidate → 폴백(우선 openrouter) · 예비분 초과 → 종전 · 모름 → 종전(fail-open).
+import { GLM_OPENROUTER_MODEL } from '../kit/resource-facts/glm-model.js';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -87,13 +88,13 @@ describe('resolveRunFallback — 예비분 넘김 대상 = openrouter (운영 �
     } finally { (debug as any).log = original; }
   };
 
-  test('잔액 ≤ 예비분(기본 2000) → grok 이 아니라 openrouter/z-ai/glm-5.3 ⊕ credit-reserve-hit 관측', () => {
+  test('잔액 ≤ 예비분(기본 2000) → grok 이 아니라 default GLM ⊕ credit-reserve-hit 관측', () => {
     const store = setup(1500, {});
     expect(inspectCodexRotation(process.env, { storePath: store })).toMatchObject({ reason: 'no-candidate', creditReserveHit: { balance: 1500, reserve: DEFAULT_CODEX_CREDIT_RESERVE } });
     const { decision, logs } = run(store);
     expect(decision).toEqual({ action: 'switch-backend', backend: 'openrouter', model: CREDIT_RESERVE_OPENROUTER_MODEL });
     expect(logs.find((l) => l.category === 'llm.codex' && l.event === 'credit-reserve-hit')?.data)
-      .toMatchObject({ balance: 1500, reserve: 2000, next: 'openrouter', model: 'openrouter/z-ai/glm-5.3' });
+      .toMatchObject({ balance: 1500, reserve: 2000, next: 'openrouter', model: GLM_OPENROUTER_MODEL });
   });
 
   test('설정 예비분 · 설정 OR 모델을 따른다', () => {

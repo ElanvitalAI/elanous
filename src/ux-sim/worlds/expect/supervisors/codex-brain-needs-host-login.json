@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CODEX-BRAIN-NEEDS-HOST-LOGIN": {
+      "expect": "green",
+      "reason": "Codex candidates require fresh account-specific host login evidence.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

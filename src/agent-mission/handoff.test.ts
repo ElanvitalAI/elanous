@@ -8,6 +8,8 @@ import { handoffMission, loginCard, missionDiff, waitForHumanLogin, type Handoff
 import { runPtyControlLoop } from '../autopilot/pty-control-loop.js';
 import { runAgentMission, codexBackend, createMissionControlBrain, setAgentMissionTimingForTest } from './driver.js';
 import type { PtyHandle } from '../pty-shell/registry.js';
+import type { BodyCostEvent } from '../resource-ledger/body-cost.js';
+import { readResourceLedger, resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
 import { useSignedInCodexAccount } from './codex-account.fixture.js';
 
 useSignedInCodexAccount();
@@ -218,6 +220,42 @@ test('runAgentMission uses real control loops across three fake PTYs and gates a
     expect(creations).toBe(1);
     expect(events.filter((event) => event.startsWith('pty:') || event === 'gate/PR')).toEqual(['pty:codex', 'pty:claude', 'pty:repair', 'gate/PR']);
     expect(events.some((event) => event.includes('Previous controller summary: Missing assertion'))).toBe(true);
+  } finally { rmSync(wt, { recursive: true, force: true }); }
+}), 10_000);
+
+test('a handover from Codex to Claude writes the use of each body on a row of its own', async () => withFakeMissionClock(async () => {
+  const wt = mkdtempSync(join(tmpdir(), 'mission-two-meters-'));
+  try {
+    execFileSync('git', ['init', '-q', wt]);
+    writeFileSync(join(wt, 'existing.ts'), 'old\n');
+    execFileSync('git', ['add', 'existing.ts'], { cwd: wt });
+    execFileSync('git', ['-c', 'user.email=test@test', '-c', 'user.name=test', 'commit', '-qm', 'base'], { cwd: wt });
+    const rows = () => readResourceLedger(resourceLedgerPath()).filter((e): e is BodyCostEvent => e.event === 'body-cost' && String(e.id).startsWith('two-meters-'));
+    let stage = 'codex';
+    let atHandover: string[] = [];
+    const result = await runAgentMission({ mission: 'Build', repo: wt, branch: 'fixture', agent: codexBackend,
+      evidence: { kind: 'doc', dirRel: 'docs', glob: /x/ }, memory: false, enhance: false, commit: true, screensDir: join(wt, 'screens'),
+    }, {
+      workerId: 'two-meters',
+      createWorktree: (() => ({ path: wt, branch: 'fixture', base: 'HEAD' })) as never,
+      recordWorktreeProvenance: () => {},
+      checkClaudeSubscription: () => ({ ok: true, authMethod: 'claude.ai', apiProvider: 'firstParty', reason: 'subscription' }),
+      startPty: ((opts) => {
+        stage = opts.kind!;
+        if (stage === 'claude') atHandover = rows().map(row => row.kind);
+        return { id: opts.id!, kind: opts.kind!, nickname: 'fixture', accessMode: 'auto',
+          isAlive: () => true, canWrite: () => true, drainDelta: () => '',
+          renderScreen: async () => 'MISSION-COMPLETE', renderScreenPng: async () => null, write: () => {}, kill: () => {},
+        } as unknown as PtyHandle;
+      }),
+      controlStream: async () => stage === 'codex'
+        ? '{"action":"handoff","to":"claude","mission":"Review","reason":"Other eyes"}'
+        : '{"action":"handoff","to":"elanous","mission":"Gate","reason":"Review complete"}',
+      handoffOperations: { gateAndPr: async () => {} },
+    });
+    expect(result.ok).toBe(true);
+    expect(atHandover).toEqual(['codex']); // the first body's row is closed before the second body starts
+    expect(rows().map(row => [row.kind, row.brain, row.outcome])).toEqual([['codex', 'codex', 'completed'], ['claude', 'claude', 'completed']]);
   } finally { rmSync(wt, { recursive: true, force: true }); }
 }), 10_000);
 

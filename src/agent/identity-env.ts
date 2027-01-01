@@ -20,7 +20,7 @@
 
 import { debug } from '../debug/log.js';
 import { getCapturedEnv, capturedEnvAvailable } from '../shell-env-bootstrap.js';
-import { withoutVaultKeys } from '../nexus/boot-vault-keys.js';
+import { withoutInheritedVaultKeys, withoutVaultKeys } from '../nexus/boot-vault-keys.js';
 import { resolveCurrentInstance } from '../instance/current.js';
 export { stateDirSourceForChild } from '../instance/state-dir-source.js';
 
@@ -183,7 +183,9 @@ export function buildPtyEnv(
   // hydrated from the vault. Do not give those to an interactive shell: its
   // own startup files and explicit exports remain authoritative.
   const capturedEnv = getCapturedEnv();
-  const captured = capturedEnv === process.env ? withoutVaultKeys(capturedEnv) as Record<string, string> : capturedEnv;
+  // The login-shell capture inherited this process's environment, vault keys included: those leave it as well (by name and the
+  // same value in memory, nothing written into the child's environment).
+  const captured = capturedEnv === process.env ? withoutVaultKeys(capturedEnv) as Record<string, string> : withoutInheritedVaultKeys(capturedEnv);
   const identity = identityEnv(env);
   let fallbackStateDir: string | undefined;
   // ⛔⭐⭐ **딱지는 「없을 때 붙인다」가 아니라 「파생이면 붙인다」다**(자기치유 · 2026-08-19).

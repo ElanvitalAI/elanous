@@ -11,6 +11,7 @@ import { ChatPageCard } from './ChatPageCard';
 type WorkView = {
   id: string;
   title: string;
+  closed?: boolean;
   parts: readonly Part[];
   newEntries?: number;
 };
@@ -120,7 +121,7 @@ export function WorkPageCard({ id }: { id: string }) {
     if (!res.ok) return res;
     const html = await res.text();
     const parts = workRef.current?.parts ?? [];
-    return new Response(withPartScreen(html, parts, { standIn: true }), {
+    return new Response(withPartScreen(html, parts, { standIn: true, closed: Boolean(workRef.current?.closed) }), {
       status: res.status,
       headers: { 'content-type': 'text/html; charset=utf-8' },
     });
@@ -162,8 +163,21 @@ export function WorkPageCard({ id }: { id: string }) {
     }
   };
 
+  const handleToggleClosed = async (close: boolean): Promise<void> => {
+    setNotice('');
+    try {
+      const res = await client.fetchResponse(`/v1/works/${encodeURIComponent(id)}/${close ? 'close' : 'open'}`, { method: 'POST' });
+      if (!res.ok) throw new Error(String(res.status));
+      setWork(await res.json() as WorkView);
+      setRev((r) => r + 1);
+      await loadEntries();
+    } catch {
+      setNotice(t('That did not work. Please try again.'));
+    }
+  };
+
   if (failed) return <p role="alert" className="my-2 text-xs text-destructive">{t('Could not load this page.')}</p>;
-  if (!work) return <p role="status" className="my-2 text-xs text-muted-foreground">{t('Loading…')}</p>;
+  if (!work) return <p role="status" className="my-2 text-xs text-muted-foreground">{t('Waking up…')}</p>;
 
   const partMap = new Map(work.parts.map((p) => [p.id, p]));
   const takesBookings = work.parts.some((p) => p.kind === 'booking');
@@ -176,6 +190,20 @@ export function WorkPageCard({ id }: { id: string }) {
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <strong className="text-[13px]">{t(takesBookings ? 'Incoming bookings {count}' : 'Incoming messages {count}', { count: activeCount })}</strong>
             <div className="flex items-center gap-2">
+              {work.closed && (
+                <span data-elanous-work-closed-badge className="rounded border border-border px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                  {t('Page is down')}
+                </span>
+              )}
+              <button
+                type="button"
+                data-elanous-work-close={!work.closed ? '' : undefined}
+                data-elanous-work-open={work.closed ? '' : undefined}
+                onClick={() => void handleToggleClosed(!work.closed)}
+                className="rounded border border-border px-2 py-0.5 font-medium hover:bg-muted"
+              >
+                {t(work.closed ? 'Open page again' : 'Take page down')}
+              </button>
               <button type="button" data-elanous-work-back onClick={() => void handleBack()} className="rounded border border-border px-2 py-0.5 font-medium hover:bg-muted">
                 {t('Step back')}
               </button>

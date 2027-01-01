@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-TC-MAIL-486106": {
+      "expect": "green",
+      "reason": "msg:486106 intake confirms mail#486057 author/priority and batch b-00mxzaggza-291f8e accessible repository/test-host paths while preserving all TC-MAIL-486106 boundary checks.",
+      "greenSince": "2026-12-31 PROMISE-KEPT-TC-MAIL-486106"
+    }
+  }
+}

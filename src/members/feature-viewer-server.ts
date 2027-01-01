@@ -7,9 +7,10 @@ import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { openToOthers } from '../platform/private-mode.js';
 import { inWindowsCredentialRoot } from '../platform/windows-credential-root.js';
 import { FEATURE_VIEWER_FRESH_MS, FEATURE_VIEWER_OFFLINE_MS, FEATURE_VIEWER_REQUEST_MS, FEATURE_VIEWER_RETRY_MS } from './feature-viewer-policy.js';
+import { readMemberFunctionAvailability, type MemberFunctionAvailability } from './closed-member-functions.js';
 export { FEATURE_VIEWER_FRESH_MS, FEATURE_VIEWER_RETRY_MS } from './feature-viewer-policy.js';
 
-export interface LocalFeatureViewer { member: boolean; company: boolean; memberUntil?: number }
+export interface LocalFeatureViewer { member: boolean; company: boolean; memberUntil?: number; memberId?: string; functions: readonly MemberFunctionAvailability[] }
 const digest = (session: TuiMemberSession) => createHash('sha256').update(session.nexusUrl).update('\0').update(session.sessionToken).digest('hex');
 
 export function createFeatureViewerSource(options: {
@@ -22,6 +23,7 @@ export function createFeatureViewerSource(options: {
   const session = options.session ?? (() => readTuiMemberSession(tuiMemberSessionPath(options.configDir, process.env.ELANOUS_MEMBER_SESSION_FILE), 0, { allowDesktop: true })); // 출처: inspect the existing private session envelope even if its token expired while offline.
   const path = join(options.configDir, 'feature-member-cache.json');
   let companyKey: string | undefined;
+  let verifiedMember: { key: string; id: string } | undefined;
   let last: { key: string; at: number; ttl: number; value: LocalFeatureViewer } | undefined;
   const inflight = new Map<number, Promise<LocalFeatureViewer>>();
   let activeKey: string | undefined;
@@ -35,12 +37,15 @@ export function createFeatureViewerSource(options: {
       return saved.key === key && typeof saved.at === 'number' && saved.at <= clock() && clock() - saved.at <= FEATURE_VIEWER_OFFLINE_MS ? saved.at + FEATURE_VIEWER_OFFLINE_MS : undefined;
     } catch { return undefined; }
   }
+  const closedFunctions = (): readonly MemberFunctionAvailability[] => readMemberFunctionAvailability(undefined);
   function current(): LocalFeatureViewer {
     const s = session();
-    if (!s) { companyKey = undefined; return { member: false, company: false }; }
+    if (!s) { companyKey = undefined; verifiedMember = undefined; return { member: false, company: false, functions: closedFunctions() }; }
     const key = digest(s);
     const memberUntil = cachedUntil(key);
-    return { member: memberUntil !== undefined, company: memberUntil !== undefined && companyKey === key, ...(memberUntil === undefined ? {} : { memberUntil }) };
+    const functions = last?.key === key ? last.value.functions : closedFunctions();
+    return { member: memberUntil !== undefined, company: memberUntil !== undefined && companyKey === key, functions, ...(memberUntil === undefined ? {} : { memberUntil }),
+      ...(memberUntil !== undefined && verifiedMember?.key === key ? { memberId: verifiedMember.id } : {}) };
   }
   function save(key: string): void {
     const tmp = join(options.configDir, `.feature-member-${randomUUID()}.json`);
@@ -50,10 +55,10 @@ export function createFeatureViewerSource(options: {
   async function refresh(): Promise<LocalFeatureViewer> {
     const s = session();
     const key = s ? digest(s) : undefined;
-    if (key !== activeKey) { activeKey = key; generation++; last = undefined; companyKey = undefined; }
-    if (!s || !key) return { member: false, company: false };
+    if (key !== activeKey) { activeKey = key; generation++; last = undefined; companyKey = undefined; verifiedMember = undefined; }
+    if (!s || !key) return { member: false, company: false, functions: closedFunctions() };
     const attempt = generation;
-    if (last && clock() >= last.at && clock() - last.at < last.ttl) return last.value.memberUntil !== undefined && last.value.memberUntil <= clock() ? { member: false, company: false } : last.value;
+    if (last && clock() >= last.at && clock() - last.at < last.ttl) return last.value.memberUntil !== undefined && last.value.memberUntil <= clock() ? { member: false, company: false, functions: closedFunctions() } : last.value;
     const pending = inflight.get(attempt);
     if (pending) return pending;
     const sameSession = () => { const latest = session(); return generation === attempt && !!latest && digest(latest) === key; };
@@ -70,8 +75,8 @@ export function createFeatureViewerSource(options: {
         });
         if (!sameSession()) return current();
         if (response.status === 401 || response.status === 403) { // 출처: member-service authentication rejection.
-          companyKey = undefined; try { unlinkSync(path); } catch { /* absent */ }
-          return remember({ member: false, company: false }, FEATURE_VIEWER_RETRY_MS);
+          companyKey = undefined; verifiedMember = undefined; try { unlinkSync(path); } catch { /* absent */ }
+          return remember({ member: false, company: false, functions: closedFunctions() }, FEATURE_VIEWER_RETRY_MS);
         }
         if (!response.ok) throw new Error('member service unavailable');
         const data: unknown = await response.json();
@@ -80,11 +85,13 @@ export function createFeatureViewerSource(options: {
         if (!sameSession()) return current();
         const memberships = (data as { memberships: unknown[] }).memberships;
         companyKey = memberships.some(row => !!row && typeof row === 'object' && (row as { companyLogin?: unknown }).companyLogin === true) ? key : undefined;
+        verifiedMember = { key, id: (data as { memberId: string }).memberId };
         save(key);
-        return remember({ member: true, company: companyKey === key, memberUntil: clock() + FEATURE_VIEWER_OFFLINE_MS }, FEATURE_VIEWER_FRESH_MS);
+        return remember({ member: true, company: companyKey === key, memberId: verifiedMember.id, memberUntil: clock() + FEATURE_VIEWER_OFFLINE_MS, functions: readMemberFunctionAvailability(data) }, FEATURE_VIEWER_FRESH_MS);
       } catch {
         if (!sameSession()) return current();
         companyKey = undefined;
+        verifiedMember = undefined;
         return remember(current(), FEATURE_VIEWER_RETRY_MS);
       }
     })();

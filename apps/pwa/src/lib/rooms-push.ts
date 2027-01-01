@@ -11,7 +11,7 @@ export async function enableRoomPush(client: RoomsFetcher, sw: Pick<ServiceWorke
   const existing = await registration.pushManager.getSubscription();
   const sub = existing ?? await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key as unknown as BufferSource });
   const result = await client.fetchJson<{ id: string }>('/v1/rooms/push', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ subscription: sub.toJSON() }),
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ subscription: { ...sub.toJSON(), lang: globalThis.navigator?.language } }),
   });
   if (!result.id) throw new Error('Missing subscription id');
   return result.id;

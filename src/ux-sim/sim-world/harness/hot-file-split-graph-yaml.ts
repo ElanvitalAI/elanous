@@ -29,7 +29,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       readMap: () => ({ nodes: [], edges }),
       readRows: () => readHotSplitRows(ctx.universeRoot),
       append: row => appendHotSplitRow(ctx.universeRoot, row),
-      addCell: cell => ctx.recorder.event('cell-registered', { id: cell.id }),
       cellDone: cell => cell === CELL && green,
       log: (event, data) => ctx.recorder.event(HOT_SPLIT_LOG, { ...data, event }),
     };

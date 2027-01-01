@@ -3,3 +3,5 @@ world: supervisors
 scenarios:
   - id: WATCH-ELANOUS-VOICE-COMMAND
     module: src/ux-sim/sim-world/supervisors/WATCH-ELANOUS-VOICE-COMMAND.ts
+  - id: PROMISE-KEPT-WATCH-ELANOUS-VOICE-COMMAND
+    module: src/ux-sim/sim-world/supervisors/PROMISE-KEPT-WATCH-ELANOUS-VOICE-COMMAND.ts

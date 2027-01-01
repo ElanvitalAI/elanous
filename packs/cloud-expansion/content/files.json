@@ -1,0 +1,26 @@
+{
+  "type": "document",
+  "id": "files",
+  "vendor": "gcp",
+  "title": "사진·영상·문서 파일",
+  "source": "https://docs.cloud.google.com/storage/docs/introduction",
+  "sources": [
+    {
+      "url": "https://docs.cloud.google.com/storage/docs/introduction",
+      "read": "2026-12-29T18:53:47Z"
+    },
+    {
+      "url": "https://docs.cloud.google.com/storage/docs/access-control/signed-urls",
+      "read": "2026-12-29T18:54:26Z"
+    },
+    {
+      "url": "https://docs.cloud.google.com/storage/docs/soft-delete",
+      "read": "2026-12-29T18:54:31Z"
+    },
+    {
+      "url": "https://docs.cloud.google.com/storage/docs/locations",
+      "read": "2026-12-29T18:54:50Z"
+    }
+  ],
+  "body": "필요: 사람이 올린 파일을 보관하고 허락된 사람에게 보여 준다.\n내 컴퓨터: 앱 폴더 밖의 정해진 폴더에 저장하고 데이터베이스에는 이름과 주인만 적는다.\nGoogle Cloud: Cloud Storage 버킷. 올리고 받을 때는 시간이 정해진 서명 주소를 앱이 만들어 준다.\n고르는 기준: 파일이 앱 서버의 디스크를 넘거나 앱 인스턴스가 둘 이상이면 옮긴다. 자주 안 보는 파일은 다른 저장 등급을 견준다.\n비용을 움직이는 것: 저장량, 바깥으로 나가는 데이터, 요청 수. 영상은 나가는 데이터가 대부분을 차지하기 쉽다.\n자주 틀리는 것: 버킷 전체를 공개한다. 서명 주소는 가진 사람 누구나 쓸 수 있으니 짧게 준다(최대 7일). 지운 파일도 기본 7일은 보관되어 저장 값이 든다. 버킷 위치를 나중에 쉽게 바꿀 수 있다고 본다.\n되돌아오기: 파일을 폴더로 내려받는다. 받는 동안 나가는 데이터 값을 먼저 계산한다.\n결정과 반증: 파일이 한 대 디스크와 백업 안에 넉넉히 들어가면 옮기지 않는다."
+}

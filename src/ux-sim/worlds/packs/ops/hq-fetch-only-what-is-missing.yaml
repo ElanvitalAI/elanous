@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HQ-FETCH-ONLY-WHAT-IS-MISSING
+    module: src/ux-sim/sim-world/ops/hq-fetch-only-what-is-missing.ts

@@ -23,8 +23,14 @@ export interface AcpTransportConnection {
   audience?: AcpAudience;
   /** True only for a direct loopback Electron desktop app connection (no proxy). Absent = false (fail-closed). */
   localDesktop?: boolean;
+  /** The page stands on another computer than this service: nothing that opens in a window here is seen by that person. Absent = no sign of it. */
+  elsewhere?: boolean;
   /** True only for a web/WS bridge connection (PWA / webchat). Absent = false (native ACP). */
   webClient?: boolean;
+  /** The phone whose own key opened this connection. */
+  phone?: { id: string; device?: string };
+  /** How the line ended, once it has: the socket's own number, and whether it was given up because nobody was heard on it. Never words of the other side. */
+  ended?: { code?: number; silent?: boolean };
   /** Resolves when the peer's network has taken nearly everything sent; absent = it always has. */
   caughtUp?: () => Promise<void>;
   /** Close the connection. Safe to call more than once. */

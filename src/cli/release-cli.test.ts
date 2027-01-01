@@ -244,7 +244,7 @@ async function seedFailedReleaseRun(root: string, runId = 'recovery-fixture') {
   git(root, 'clone', '--bare', '-q', checkout, bare);
   git(checkout, 'remote', 'add', 'origin', bare);
   const graphPath = join(checkout, 'graphs', 'release', 'release-loop.yaml');
-  const state = await runGraph(graphPath, { madeByUs: true, runId, input: { version, branchCut: true }, deps: { root,
+  const state = await runGraph(join(import.meta.dir, '../../graphs/release/release-loop.yaml'), { runId, input: { version, branchCut: true }, deps: { root,
     runBash: async (command) => {
       const gateFailed = command.includes('/gate-node.ts');
       return { stdout: JSON.stringify(command.includes('version-node.ts release')

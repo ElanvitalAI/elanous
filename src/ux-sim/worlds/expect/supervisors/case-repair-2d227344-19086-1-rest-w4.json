@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-2D227344-19086-1-REST-W4": {
+      "expect": "green",
+      "reason": "A refused type-check slot remains unmeasured with an explicit reason; real type errors remain red.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

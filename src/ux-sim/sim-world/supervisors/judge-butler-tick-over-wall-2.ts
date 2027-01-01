@@ -5,6 +5,7 @@ import { join, resolve, sep } from 'node:path';
 import type { ButlerPorts, ButlerView, TickReport } from '../../../judge-butler/body.js';
 import { mailVoiceInbox } from '../../../judge-butler/live.js';
 import { butlerHome, fileMemory } from '../../../judge-butler/memory.js';
+import { loadPrFactsCachePolicy } from '../../../kit/pr-facts/sign-cache.js';
 import { judgeButlerTickWith, liveJudgeButlerIo } from '../../../loop-agent/v3/kind-runners.js';
 import { setElanousConfigDir } from '../../../elanous-config-dir.js';
 import { MsgStore } from '../../../msg/msg-store.js';
@@ -17,6 +18,9 @@ const repo = resolve(import.meta.dir, '../../../..');
 const fixtureWallSec = 2; // accelerated scene clock
 const secondsToMs = 1000;
 const wrapperMs = 5 * secondsToMs; // synthetic wrapper cut, later than the watchdog
+// Ends a whole tick that hangs, and judges no speed: a plain tick took 5 s on a shared server, writing 4,000 cells and one tick over them 5.6 to 16 s.
+// What the tick may cost is judged below, by its read counts and its own budgets.
+const wholeTickMs = 50 * secondsToMs;
 
 // Incident fixture sizes from JUDGE-BUTLER-LEASE-READ-ONCE.
 const fixtureCells = 4_000;
@@ -120,7 +124,7 @@ export function runLeaseTickFixture(root: string) {
   const env: Record<string, string | undefined> = { ...process.env, HOME: root, ELANOUS_STATE_DIR: root, ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_PHASE_OFF: '1' };
   delete env.NODE_ENV;
   const child = spawnSync(process.execPath, [import.meta.path, root, 'leases'], {
-    cwd: root, encoding: 'utf8', timeout: wrapperMs, killSignal: 'SIGKILL', env: env as NodeJS.ProcessEnv,
+    cwd: root, encoding: 'utf8', timeout: wholeTickMs, killSignal: 'SIGKILL', env: env as NodeJS.ProcessEnv,
   });
   if (child.status !== 0) throw new Error(child.stderr || String(child.error ?? child.signal));
   const line = child.stdout.split('\n').find(line => line.startsWith(leaseResultPrefix));
@@ -228,7 +232,7 @@ interface PackTickObservation {
 
 export function runPackTickFixture(root: string): PackTickObservation {
   const child = spawnSync(process.execPath, [import.meta.path, root, 'packs'], {
-    cwd: root, encoding: 'utf8', timeout: wrapperMs, killSignal: 'SIGKILL',
+    cwd: root, encoding: 'utf8', timeout: wholeTickMs, killSignal: 'SIGKILL',
     env: { ...process.env, HOME: root, ELANOUS_STATE_DIR: root, ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_PHASE_OFF: '1' },
   });
   if (child.status !== 0) throw new Error(child.stderr || String(child.error ?? child.signal));
@@ -267,13 +271,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const root = mkdtempSync(join(ctx.universeRoot, 'judge-wall-'));
     try {
-      const child = (mode: string) => spawnSync(process.execPath, [import.meta.path, root, mode], {
-        cwd: repo, encoding: 'utf8', timeout: wrapperMs, killSignal: 'SIGKILL',
+      const child = (mode: string, cutMs: number) => spawnSync(process.execPath, [import.meta.path, root, mode], {
+        cwd: repo, encoding: 'utf8', timeout: cutMs, killSignal: 'SIGKILL',
         env: { ...process.env, HOME: root, ELANOUS_STATE_DIR: root, ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_PHASE_OFF: '1' },
       });
       const report = join(butlerHome(root), 'last-tick.json');
       const read = () => JSON.parse(readFileSync(report, 'utf8'));
-      const blocked = child('blocked');
+      const blocked = child('blocked', wrapperMs);
       let killed;
       try { killed = read(); }
       catch { return { ok: false, reason: 'watchdog-report-missing', diff: String(blocked.stderr) }; }
@@ -284,12 +288,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         return { ok: false, reason: 'watchdog-report-invalid', diff: JSON.stringify(killed) };
       }
       unlinkSync(join(root, 'config.json'));
-      const recovered = child('recovered');
+      const recovered = child('recovered', wholeTickMs);
       if (recovered.status !== 0) return { ok: false, reason: 'recovery-child-failed', diff: String(recovered.stderr) };
       const next = read();
+      // After a cut round the collecting goes on for the policy's short time only (JUDGE-KEEPS-WHAT-IT-CHECKED).
+      const shortCollectSec = loadPrFactsCachePolicy().cutCollectSec, policyCollectSec = (await liveJudgeButlerIo()).early().collect_budget_sec!;
       ctx.recorder.event('judge-butler.recovered', { prevKilled: next.prevKilled, budget: next.budget });
       if (!(next.prevKilled?.phase === 'collect.prep' && next.prevKilled?.sec > 0
-        && next.deferred?.includes('collect.fresh') && next.budget?.collectHardSec === 0 && !next.killedBy)) {
+        && next.deferred?.includes('collect.fresh') && next.budget?.collectHardSec === shortCollectSec && shortCollectSec < policyCollectSec && !next.killedBy)) {
         return { ok: false, reason: 'recovery-report-invalid', diff: JSON.stringify(next) };
       }
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/POST-LAND-CORE-63845-REST-OPEN": {
+      "expect": "green",
+      "reason": "POST-LAND-CORE-63845-REST-OPEN: unrelated commands carrying gh api tokens as arguments pass through the capsule Bash entrance while real gh api writes remain blocked.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

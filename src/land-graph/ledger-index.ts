@@ -26,7 +26,19 @@ function add(index: Index, row: LedgerRow) {
   if (row.event === 'decision') index.decisions.set(row.pr, row);
 }
 
+const READS = 3, PAUSE_MS = 5; // not-policy: a neighbour that disturbs three whole reads in a row is not a landing
+
+/** A landing can touch the file at the very moment the read is checked: its time has moved, its new size is not seen yet. Growth is accepted by the
+ *  read itself; that moment was not, and it still ended judge rounds (24 from 12-26 to 12-29). The read starts again on the file as it is now. */
 export function indexLandLedger(path: string) {
+  for (let left = READS - 1; ; left--) {
+    try { return readLandLedger(path); }
+    catch (error) { if (!left || !String(error).includes('changed during read')) throw error; }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, PAUSE_MS); // the neighbour finishes its write
+  }
+}
+
+function readLandLedger(path: string) {
   const st = statSync(path, { bigint: true, throwIfNoEntry: false });
   const prior = cached?.path === path ? cached : undefined;
   // A same-size in-place rewrite can leave both 64B head and tail fingerprints unchanged.

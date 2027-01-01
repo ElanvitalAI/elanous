@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/ELAN-ASK-RUN-BB2FD178-0E24-4FC1-892C-FA94B26FA4E6-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30 ELAN-ASK-RUN-BB2FD178-0E24-4FC1-892C-FA94B26FA4E6-REST-OPEN",
+      "reason": "The find-the-cause workflow template accepts a question and three papers, returns one likely cause with quoted passages from at least two papers and counter-evidence beneath it, or reports missing evidence when unsupported."
+    }
+  }
+}

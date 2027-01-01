@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-MISSION-FOLDER-SHARES-ITS-FILES": {
+      "expect": "green",
+      "greenSince": "FLEET-CHECKOUT-CLONE",
+      "reason": "A mission folder is a registered worktree at the asked commit with nothing changed or extra; on a Mac it is a clone that shares its files, and a write in it never reaches the fleet checkout."
+    }
+  }
+}

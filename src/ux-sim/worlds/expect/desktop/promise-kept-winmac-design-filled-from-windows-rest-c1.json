@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PROMISE-KEPT-WINMAC-DESIGN-FILLED-FROM-WINDOWS-REST-C1": {
+      "expect": "green",
+      "reason": "The shipped Windows-table design fill keeps value equality and prints file, sheet and cell provenance on page read-back.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

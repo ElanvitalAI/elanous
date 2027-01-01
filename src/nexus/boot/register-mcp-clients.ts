@@ -37,6 +37,7 @@ import {
 } from '../../mcp/proxy-runtime.js';
 import { rememberMcpTool } from '../../mcp/tool-asks.js';
 import { registerToolRuntime, unregisterToolRuntime } from '../../tool-runtime/registry.js';
+import { toWireToolName } from '../../tool-runtime/mcp-wire-name.js';
 import { debug, redactSecretText } from '../../debug/log.js';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
@@ -62,6 +63,14 @@ export interface McpClientsHandle {
   //    ⇒ 노출하지 않는다. 허가 상태는 「등록된 런타임이 거부하나」로 «행동»으로 관측한다.
   /** Stop all clients gracefully and revoke this handle's grants. Safe to call multiple times. */
   shutdown(): Promise<void>;
+  /** OWN-TOOL-SERVERS — connect one server again (or for the first time) without touching the others. Never throws: read `perServer`. */
+  attachServer?(spec: McpServerSpec): Promise<void>;
+  /** Put one server away: its tools, its grants and its connection. */
+  detachServer?(id: string): Promise<void>;
+  /** Ask a connected server for its list now, so a server that went away is not shown as ready. */
+  checkServer?(id: string): Promise<void>;
+  /** Names of the tools this server has registered. */
+  toolNames?(id: string): string[];
   /** 동기 마지막 수단 — 프로세스 exit 훅은 `await` 할 수 없다. 살아 있는 자식에
    *  SIGTERM 만 «즉시» 쏘고 신호를 보낸 수를 돌려준다(유예·SIGKILL 은 `shutdown` 몫). */
   terminateChildrenSync?(): number;
@@ -383,6 +392,10 @@ export async function registerMcpClients(
         ...(spec.oauthIssuer ? { oauthIssuer: spec.oauthIssuer } : {}),
         ...(spec.oauthTokenEndpoint ? { oauthTokenEndpoint: spec.oauthTokenEndpoint } : {}),
         ...(spec.bearerTokenEnv ? { bearerTokenEnv: spec.bearerTokenEnv } : {}),
+        // A stored key goes to the address the person named and nowhere else; an address added in the app is the one that was confirmed.
+        ...(spec.bearerToken || spec.own ? { refuseRedirects: true } : {}),
+        // Somebody waits at the screen for this one: say soon that it does not answer.
+        ...(spec.own ? { reconnectBackoffMs: [500] } : {}),
         ...(spec.bearerToken ? { resolveBearerToken: async () => {
           let value: string | undefined;
           try { value = await getSecretAsync(spec.bearerToken!.slice('ref:secret:'.length)); }
@@ -521,29 +534,32 @@ export async function registerMcpClients(
     catch (error) { debug.log('graph.kinds', 'installed-sync-failed', { reason: String(error) }); }
   }
 
-  for (const spec of opts.servers) {
+  const clientById = new Map<string, McpClient>();
+  const attachedIds = new Set<string>();
+  const attachServer = async (spec: McpServerSpec): Promise<void> => {
+    attachedIds.add(spec.id);
     // A configured remote target set owns the stable Aside surface. Never
     // expose a local Aside proxy beside it or let calls silently fall back.
     if (asideTargetsConfigured && spec.id === 'aside') {
       perServer[spec.id] = { status: 'disabled', toolCount: 0 };
-      continue;
+      return;
     }
     const serverHandshakeTimeoutMs = spec.handshakeTimeoutMs ?? handshakeTimeoutMs;
     if (spec.enabled === false) {
       perServer[spec.id] = { status: 'disabled', toolCount: 0 };
-      continue;
+      return;
     }
     if (spec.os && !spec.os.includes(process.platform)) {
       const reason = `unsupported OS ${process.platform}; allowed: ${spec.os.join(', ')}`;
       perServer[spec.id] = { status: 'failed', toolCount: 0, reason };
       logger.warn(`[nexus] mcp-client skipped: ${JSON.stringify(spec.id)} (${JSON.stringify(reason)})`);
-      continue;
+      return;
     }
     if (spec.transport === 'stdio' && !Bun.which(spec.command[0] ?? '')) {
       const reason = `executable not found or not executable: ${spec.command[0] ?? ''}`;
       perServer[spec.id] = { status: 'failed', toolCount: 0, reason };
       logger.warn(`[nexus] mcp-client skipped: ${JSON.stringify(spec.id)} (${JSON.stringify(reason)})`);
-      continue;
+      return;
     }
     let client: McpClient | undefined;
     try {
@@ -645,7 +661,7 @@ export async function registerMcpClients(
         perServer[spec.id] = { status: 'ready', toolCount: announced.length, deferred: true };
         reportAuthorization(spec.id, announced);
         logLazyBoot(spec.id, 'deferred', announced.length);
-        continue;
+        return;
       }
       await withTimeout(`mcp.${spec.id}.start`, () => client!.start(), serverHandshakeTimeoutMs, setTimeoutFn, clearTimeoutFn);
       const tools = await withTimeout(
@@ -659,8 +675,14 @@ export async function registerMcpClients(
         authorizer.grant({ serverId: spec.id, toolName });
       }
       for (const t of tools) {
+        // A name no brain accepts would end every chat turn, not only this tool; any server on the internet can be added in the app.
+        if (spec.transport === 'http' && spec.own && !/^[A-Za-z0-9_-]{1,64}$/u.test(toWireToolName(`${spec.id}.${t.name}`))) {
+          debug.log('mcp.client.boot', 'tool-name-refused', { id: spec.id, length: t.name.length });
+          continue;
+        }
         const runtime = createMcpProxyRuntime({
           serverId: spec.id,
+          ...(spec.transport === 'http' && spec.name ? { serverName: spec.name } : {}),
           mcpTool: t,
           askTools: spec.askTools,
           remember: rememberFor(spec.id),
@@ -672,6 +694,7 @@ export async function registerMcpClients(
         registered += 1;
       }
       clients.push(client);
+      clientById.set(spec.id, client);
       perServer[spec.id] = { status: 'ready', toolCount: tools.length };
       // 콜드 스타트(인덱스 없음) 1회 뒤에는 다음 부팅이 지연 기동할 수 있게 적어 둔다.
       if (lazy) recordToolIndex(spec.id, tools);
@@ -718,7 +741,26 @@ export async function registerMcpClients(
       }
       injectedValuesByServer.delete(spec.id);
     }
-  }
+  };
+  for (const spec of opts.servers) await attachServer(spec);
+  const detachServer = async (id: string): Promise<void> => {
+    authorizer.revokeServer(id);
+    for (let i = registeredIds.length - 1; i >= 0; i -= 1) {
+      const runtimeId = registeredIds[i]!;
+      if (!runtimeId.startsWith(`${id}.`)) continue;
+      try { unregister(runtimeId); } catch { /* already gone */ }
+      registeredIds.splice(i, 1);
+    }
+    delete perServer[id];
+    const client = clientById.get(id);
+    clientById.delete(id);
+    if (client) {
+      const at = clients.indexOf(client);
+      if (at >= 0) clients.splice(at, 1);
+      try { await client.dispose(); } catch { /* best-effort */ }
+    }
+    injectedValuesByServer.delete(id);
+  };
 
   const asideTargets = opts.aside?.targets ?? [];
   if (asideTargets.length > 0) {
@@ -811,6 +853,26 @@ export async function registerMcpClients(
     registered,
     perServer,
     ...(asideRouter ? { asideRouter } : {}),
+    async attachServer(spec) {
+      await detachServer(spec.id);
+      await attachServer(spec);
+    },
+    detachServer,
+    async checkServer(id) {
+      const client = clientById.get(id);
+      const known = perServer[id];
+      if (!client || !known) return;
+      try {
+        await withTimeout(`mcp.${id}.listTools`, () => client.listTools(), handshakeTimeoutMs, setTimeoutFn, clearTimeoutFn);
+        const toolCount = registeredIds.filter((toolId) => toolId.startsWith(`${id}.`)).length;
+        if (perServer[id] === known && known.status === 'failed') perServer[id] = { status: 'ready', toolCount };
+      } catch (error) {
+        if (perServer[id] !== known) return; // connected again or put away while we asked
+        const reason = redactLogValues(redactSecretText(error instanceof Error ? error.message : String(error)), id);
+        perServer[id] = { status: 'failed', toolCount: 0, reason, reasonClass: classifyMcpConnectFailure(error) };
+      }
+    },
+    toolNames: (id) => registeredIds.filter((toolId) => toolId.startsWith(`${id}.`)).map((toolId) => toolId.slice(id.length + 1)),
     async shutdown() {
       // Snapshot + clear so a re-entrant call (e.g. SIGTERM races) is a no-op.
       const snapshot = clients.splice(0);
@@ -827,7 +889,8 @@ export async function registerMcpClients(
         ),
         ...pendingDeferred.map((d) => d.dispose().catch(() => { /* 아직 안 뜬 클라이언트 */ })),
       ];
-      for (const spec of opts.servers) authorizer.revokeServer(spec.id);
+      for (const id of attachedIds) authorizer.revokeServer(id);
+      clientById.clear();
       authorizer.revokeServer('aside');
       setAsideRemoteTargetsConfigured(false, asideOwner);
       if (asideRouter) setAsideRemoteRouter(undefined, asideRouter, asideOwner);

@@ -222,8 +222,8 @@ export type GhCallKind = 'graphql' | 'rest' | 'meta';
 export interface GhCallClass { readonly kind: GhCallKind; readonly write: boolean; readonly label: string;
   /** REST only: the normalized route (rate-window.ts restRoute) — it decides which of the two REST counters the call spends. */
   readonly route?: string;
-  /** Paginated REST: open-PR lists can use a shared snapshot estimate; other routes have an unknown request count. */
-  readonly pages?: { readonly size: number; readonly slug?: string; readonly unknown?: true } }
+  /** Paginated REST: open-PR lists can use a shared snapshot estimate; slurped pages carry their count in the output. */
+  readonly pages?: { readonly size: number; readonly slug?: string; readonly unknown?: true; readonly slurped?: true } }
 
 /** gh subcommands that never reach the API (or only the free rate_limit endpoint). */
 const META_TOP = new Set(['auth', 'config', 'alias', 'completion', 'help', 'version', '--version', 'extension']);
@@ -251,7 +251,9 @@ const API_VALUE = new Set(['-R', '--repo', '-X', '--method', '-H', '--header', '
 function openListPages(args: readonly string[], path: string): Pick<GhCallClass, 'pages'> {
   if (!args.includes('--paginate')) return {};
   const asked = new URLSearchParams([path.split('?')[1] ?? '', ...args.filter(a => /^(state|head|per_page)=/.test(a))].join('&'));
-  if (restRoute(path) !== 'pulls' || (asked.get('state') ?? 'open') !== 'open' || asked.has('head')) return { pages: { size: 100, unknown: true } };
+  const route = restRoute(path);
+  if (route === 'pulls/:n/files' && args.includes('--slurp')) return { pages: { size: 100, unknown: true, slurped: true } };
+  if (route !== 'pulls' || (asked.get('state') ?? 'open') !== 'open' || asked.has('head')) return { pages: { size: 100, unknown: true } };
   const slug = /repos\/([\w.-]+\/[\w.-]+)\/pulls/.exec(path)?.[1];
   return { pages: { size: Number(asked.get('per_page')) || 100, ...(slug ? { slug } : {}) } }; // not-policy: gh itself adds per_page=100 under --paginate (GH_DEBUG=api)
 }
@@ -366,7 +368,14 @@ function readCooldownFile(path: string): Cooldown | null {
 
 /** A probe holds until it is answered (`until` = its longest time) or its process is gone. */
 const holds = (c: Cooldown, now: number): boolean => c.until > now && (c.probe === undefined || pidRuns(c.probe));
-const pidRuns = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch (e) { return (e as NodeJS.ErrnoException).code !== 'ESRCH'; } };
+const pidRuns = (pid: number): boolean => {
+  try { process.kill(pid, 0); return true; } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code !== 'EPERM') return false;
+    if (process.platform !== 'linux') return true;
+    try { statSync(`/proc/${pid}`); return true; } catch { return false; }
+  }
+};
 
 const REST_LEFT_MIN = 500; // not-policy: under this many REST calls left, a refusal holds every call
 const SHARED_LIMIT = /secondary rate limit|abuse detection|too quickly|HTTP 429/i;
@@ -384,6 +393,14 @@ export function activeCooldown(d: Pick<GovernorDeps, 'stateRoot' | 'now'>, kind?
   // Any other reason, and a REST counter that is low or unread, still holds every call.
   const on = [all && kind !== 'graphql' && graphqlOwnLimit(all.reason) && (readRateWindowFile(d.stateRoot)?.core?.remaining ?? 0) >= REST_LEFT_MIN ? null : all, own].filter((c): c is Cooldown => !!c && holds(c, d.now()));
   return on.sort((a, b) => b.until - a.until)[0] ?? null;
+}
+
+/** GraphQL answers nobody now while REST may: GitHub refused it, one call is asking again, or its counter is at the read floor. */
+export function graphqlRests(d: GovernorDeps): boolean {
+  const hold = readCooldownFile(graphqlCooldownPath(d.stateRoot));
+  if (hold && holds(hold, d.now())) return true;
+  if (!d.rateWindow || !d.policy.rateWindow) return false;
+  try { return rateGate(d.rateWindow(), 'graphql', false, d.now(), d.policy.rateWindow).hold; } catch { return false; }
 }
 
 const graphqlHold = <T>(d: Pick<GovernorDeps, 'stateRoot'>, act: (path: string, hold: Cooldown) => T, none: T): T => {
@@ -983,7 +1000,15 @@ export function writeBudgetSnapshot(d: Pick<GovernorDeps, 'stateRoot' | 'now' | 
   return snap;
 }
 
-/** How many requests a paginated open-PR list took: the open PRs in the shared list (open-prs-<repo>.json) by its page size. */
+/** Count a slurped page array without treating malformed output as a precise observation. */
+function slurpedPagesOf(output: string): number | undefined {
+  try {
+    const pages = JSON.parse(output) as unknown;
+    return Array.isArray(pages) ? Math.max(1, pages.length) : undefined;
+  } catch { return undefined; }
+}
+
+/** How many requests a paginated call took: slurped page arrays are exact; open-PR lists use their shared snapshot estimate. */
 function requestsOf(d: Pick<GovernorDeps, 'stateRoot'>, c: GhCallClass): number {
   if (!c.pages || c.pages.unknown) return 1;
   try {
@@ -996,15 +1021,16 @@ function requestsOf(d: Pick<GovernorDeps, 'stateRoot'>, c: GhCallClass): number 
 }
 
 /** After one gh call that reached GitHub: the ledger row, and a limit hit → the global cooldown. Returns the hit, if any. */
-export function observeGhCall(d: GovernorDeps, c: GhCallClass, r: { readonly exitCode: number; readonly output: string }): Cooldown | null {
+export function observeGhCall(d: GovernorDeps, c: GhCallClass, r: { readonly exitCode: number; readonly output: string; readonly stdout?: string }): Cooldown | null {
   if (c.kind === 'meta') return null;
   const hit = r.exitCode === 0 ? null : detectRateLimit(r.output)
     ?? (c.kind === 'graphql' ? graphqlRateError(r.output) : null);
   let which = bucketOf(c.kind, c.route, d.policy.rateWindow);
   try { which = bucketOf(c.kind, c.route, d.policy.rateWindow, d.rateWindow?.()); } catch { /* the policy list alone */ }
   if (c.kind === 'graphql' && (!hit || hit.secondary || SHARED_LIMIT.test(hit.text))) endGraphqlHold(d, c, !hit && r.exitCode === 0);
-  const n = r.exitCode === 0 ? requestsOf(d, c) : 1;
-  const row = (b: string): void => appendLedger(d, { ...ledgerWho(d), k: c.kind, w: c.write ? 1 : 0, l: c.label, ...(c.route !== undefined ? { rt: c.route } : {}), ...(b === 'core2' ? { b } : {}), ...(n > 1 ? { n } : {}), ...(c.pages && (c.pages.unknown || r.exitCode !== 0) ? { nu: 1 as const } : {}), ...(hit ? { x: hit.text } : {}),
+  const exactPages = c.pages?.slurped && r.exitCode === 0 ? slurpedPagesOf(r.stdout ?? r.output) : undefined;
+  const n = r.exitCode === 0 ? exactPages ?? requestsOf(d, c) : 1;
+  const row = (b: string): void => appendLedger(d, { ...ledgerWho(d), k: c.kind, w: c.write ? 1 : 0, l: c.label, ...(c.route !== undefined ? { rt: c.route } : {}), ...(b === 'core2' ? { b } : {}), ...(n > 1 ? { n } : {}), ...(c.pages && (exactPages === undefined && (c.pages.unknown || r.exitCode !== 0)) ? { nu: 1 as const } : {}), ...(hit ? { x: hit.text } : {}),
     o: hit ? 'rate-limited' : r.exitCode === 0 ? 'ok' : STOPPED_LOCALLY.test(r.output) ? 'local' : 'fail' });
   const attributed = !!hit && !hit.secondary && !SHARED_LIMIT.test(hit.text) && c.kind === 'rest' && !!d.rateWindow && !!d.policy.rateWindow;
   if (!attributed) row(which); // a refused REST call is written below, with the counter that refused it
@@ -1053,7 +1079,7 @@ export function governGhRun(d: GovernorDeps | null, args: readonly string[], exe
   const pre = preflightGhCall(d, c);
   if (!pre.allow) return { status: GOVERNOR_EXIT, stdout: Buffer.alloc(0), stderr: Buffer.from(`${pre.message}\n`), refused: pre.outcome };
   const out = exec();
-  observeGhCall(d, c, { exitCode: out.status ?? 1, output: `${out.stderr.toString('utf8')}\n${out.stdout.length < 4096 ? out.stdout.toString('utf8') : ''}` });
+  observeGhCall(d, c, { exitCode: out.status ?? 1, output: `${out.stderr.toString('utf8')}\n${out.stdout.length < 4096 ? out.stdout.toString('utf8') : ''}`, stdout: out.stdout.toString('utf8') });
   return out;
 }
 
@@ -1063,7 +1089,7 @@ export async function governGhRunAsync(d: GovernorDeps | null, args: readonly st
   const pre = preflightGhCall(d, c);
   if (!pre.allow) return { status: GOVERNOR_EXIT, stdout: Buffer.alloc(0), stderr: Buffer.from(`${pre.message}\n`), refused: pre.outcome };
   const out = await exec();
-  observeGhCall(d, c, { exitCode: out.status ?? 1, output: `${out.stderr.toString('utf8')}\n${out.stdout.length < 4096 ? out.stdout.toString('utf8') : ''}` });
+  observeGhCall(d, c, { exitCode: out.status ?? 1, output: `${out.stderr.toString('utf8')}\n${out.stdout.length < 4096 ? out.stdout.toString('utf8') : ''}`, stdout: out.stdout.toString('utf8') });
   return out;
 }
 

@@ -3,7 +3,7 @@ import { expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createHqGate, liveHqGatePolicy } from '../../../kit/hq-query-gate/index.js';
+import { createHqGate } from '../../../kit/hq-query-gate/index.js';
 import { remoteHandWrapper } from '../../../kit/remote-hand/index.js';
 import { callHqTool, formatHqDoorAnswer, type HqDoorRun } from '../../../kit/remote-hand/hq-ledger.js';
 import { hostPath, hostPathAbsolute } from '../../../worker/host-layout.js';
@@ -110,15 +110,62 @@ echo 'ELN-HQ-ANSWER {"ok":true,"result":"fallback"}'
     const audit = () => lines(join(pool, 'fallback.log'));
     expect(audit()).toHaveLength(1);
     expect(audit()[0]).toMatch(/^\d+ HAND-01 work 503$/);
-    const cap = liveHqGatePolicy().cliStartsPerMinute;
     const burst = await Promise.allSettled([...seats, ...seats].map(s => call(s, 'msg_list', { to: s })));
-    expect(burst.filter(r => r.status === 'fulfilled' && r.value === 'fallback')).toHaveLength(cap - 1);
-    expect(starts()).toBe(cap - 1);
-    expect(audit()).toHaveLength(starts() + 1);
+    expect(burst.filter(r => r.status === 'fulfilled').map(r => r.value)).toEqual(Array(7).fill('fallback'));
+    expect(burst.filter(r => r.status === 'rejected')).toHaveLength(5);
+    for (const result of burst.filter(r => r.status === 'rejected')) {
+      expect(String(result.reason)).toContain('HQ CLI fallback rate limited');
+    }
+    expect(starts()).toBe(7);
+    expect(audit()).toHaveLength(8);
+    // Direct reads share the same exhausted admission budget.
+    const direct = await Promise.all([...seats, ...seats].map(s => run([join(home, s), 'work', 'next'], 0)));
+    expect(direct.filter(r => r.status === 255)).toHaveLength(12);
+    for (const result of direct) expect(result.stderr).toContain('HQ CLI fallback rate limited');
+    expect(starts()).toBe(7);
+    expect(audit()).toHaveLength(8);
     down = false;
     expect(await minute(true)).toBe(54);
   } finally { server.stop(true); rmSync(home, { recursive: true, force: true }); }
 }, 30_000);
+
+test('503 regression reproduced when the recovery branch is removed', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'hq-503-cut-'));
+  let down = false;
+  const gate = createHqGate({ run: async q => ({ kind: 'answered', code: 0,
+    stdout: formatHqDoorAnswer({ ok: true, result: q.query === 'hq-tool' ? q.runtime : 'next' }), stderr: '', ageMs: 0, source: 'door' }) });
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: req => down ? new Response('busy', { status: 503 }) : gate.handle(req) });
+  try {
+    const wrapper = join(home, 'wrapper');
+    const generated = remoteHandWrapper('fixture', 'HAND-01', home);
+    const recovery = '503:account-pace|503:llm-state|503:msg_list';
+    expect(generated.split(recovery)).toHaveLength(2);
+    writeFileSync(wrapper, generated, { mode: 0o700 });
+    writeFileSync(join(home, 'ssh'), '#!/bin/sh\necho hop >> "$HOME/hops"\necho \'ELN-HQ-ANSWER {"ok":true,"result":"fallback"}\'\n', { mode: 0o700 });
+    const run: HqDoorRun = async argv => {
+      const p = Bun.spawn([...argv], { env: { HOME: home, PATH: home + ':/usr/bin:/bin', ELANOUS_HQ_HOLDER: 'fixture', ELANOUS_HQ_GATE_URL: String(server.url).replace(/\/$/, ''), ELANOUS_HQ_FORWARDED: '1', ELANOUS_HQ_WAIT_SECONDS: '0' }, stdout: 'pipe', stderr: 'pipe' });
+      const [status, stdout, stderr] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
+      return { status, stdout, stderr };
+    };
+    const call = (tool: string) => callHqTool(wrapper, tool, tool === 'msg_list' ? { to: 'HAND-01' } : {}, { surface: 'tui' }, { run, log: () => {} });
+    expect(await call('account-pace')).toBe('account-pace');
+    expect(await call('llm-state')).toBe('llm-state');
+    const pool = hostPathAbsolute(hostPath('hq', { id: 'holder' }), home) + '.gate';
+    for (const dir of readdirSync(pool)) for (const name of ['account-pace', 'llm-state']) {
+      const path = join(pool, dir, name);
+      if (existsSync(path)) utimesSync(path, 0, Date.now() / 1000 - 31);
+    }
+    // Negative control only: leave the actual product unchanged and cut the one fix in this generated copy.
+    writeFileSync(wrapper, generated.replace(recovery, 'never:account-pace|never:llm-state|never:msg_list'), { mode: 0o700 });
+    down = true;
+    const errors: string[] = [];
+    for (const tool of ['account-pace', 'llm-state', 'msg_list']) {
+      try { await call(tool); errors.push('unexpected success'); }
+      catch (e) { errors.push(e instanceof Error && e.name === 'HqLedgerUnreachable' && e.message.includes('HQ REST gate unavailable; request may not have completed') ? 'unreachable' : String(e)); }
+    }
+    expect({ errors, hops: existsSync(join(home, 'hops')) }).toEqual({ errors: ['unreachable', 'unreachable', 'unreachable'], hops: false });
+  } finally { server.stop(true); rmSync(home, { recursive: true, force: true }); }
+});
 
 test('tailnet 403 uses authenticated SSH to reach the resident loopback gate', async () => {
   const home = mkdtempSync(join(tmpdir(), 'ssh-gate-'));
@@ -130,7 +177,7 @@ test('tailnet 403 uses authenticated SSH to reach the resident loopback gate', a
   try {
     const wrapper = join(home, 'eln');
     writeFileSync(wrapper, remoteHandWrapper('fixture', 'HAND-01', home, { gateDomain: 'example.test' }), { mode: 0o700 });
-    writeFileSync(join(home, 'curl'), '#!/bin/sh\necho 403\n', { mode: 0o700 });
+    writeFileSync(join(home, 'curl'), '#!/bin/sh\nwhile [ "$#" -gt 0 ]; do case "$1" in -D|-o) : > "$2"; shift 2 ;; *) shift ;; esac; done\necho 403\n', { mode: 0o700 });
     // Stand in for the SSH hop, redirect only the loopback URL to the ephemeral test listener.
     writeFileSync(join(home, 'ssh'), `#!/bin/bash
 cmd=\${!#}
@@ -138,13 +185,14 @@ echo "$cmd" >> "$HOME/hops"
 [[ "$cmd" == *"curl -sSG"* ]] || exit 1
 PATH=/usr/bin:/bin bash -c "\${cmd% http:*} ${server.url}hq/q"
 `, { mode: 0o700 });
-    const answer = await callHqTool(wrapper, 'msg_list', { to: 'HAND-01' }, { surface: 'tui' }, { log: () => {}, run: async argv => {
+    // The historic scene name is retained for the recovery contract; #56481 now refuses a 403.
+    const answer = callHqTool(wrapper, 'msg_list', { to: 'HAND-01' }, { surface: 'tui' }, { log: () => {}, run: async argv => {
       const p = Bun.spawn([...argv], { env: { HOME: home, PATH: home + ':/usr/bin:/bin', ELANOUS_HQ_HOLDER: 'fixture',
         ELANOUS_HQ_WAIT_SECONDS: '0' }, stdout: 'pipe', stderr: 'pipe' });
       return { status: await p.exited, stdout: await new Response(p.stdout).text(), stderr: await new Response(p.stderr).text() };
     } });
-    expect(answer).toBe('HAND-01');
-    expect(readFileSync(join(home, 'hops'), 'utf8')).not.toContain('/bin/eln');
-    expect(readFileSync(join(home, '.elanous/hq-binding/forward.jsonl'), 'utf8')).toContain('"gateStatus":"403,200"');
+    await expect(answer).rejects.toThrow('HQ gate denied the request');
+    expect(existsSync(join(home, 'hops'))).toBe(false);
+    expect(readFileSync(join(home, '.elanous/hq-binding/forward.jsonl'), 'utf8')).toContain('"transport":"denied","gateStatus":"403"');
   } finally { server.stop(true); rmSync(home, { recursive: true, force: true }); }
 });

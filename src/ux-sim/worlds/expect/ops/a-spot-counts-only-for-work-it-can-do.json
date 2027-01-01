@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/A-SPOT-COUNTS-ONLY-FOR-WORK-IT-CAN-DO": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "An idle implementation worker without the hand role leaves the slot open; capable and starting workers cover it."
+    }
+  }
+}

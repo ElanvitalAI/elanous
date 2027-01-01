@@ -7,7 +7,9 @@ import { pushScopeEnv } from './push-scope.js';
 export const LAUNCH_VALUE_KEYS: readonly string[] = [
   ...WORK_LIMIT_KEYS.map(key => `work-limits.yaml#${key}`),
   'mission-push-scope.yaml#enabled',
+  'fleet-conductor.yaml#foreign_pr.file_cap',
+  'fleet-conductor.yaml#foreign_pr.extra_files',
 ];
 
 export const launchEnv = (stateRoot?: string): Record<string, string> =>
-  ({ ...workLimitsEnv(workLimits(process.env, stateRoot)), ...pushScopeEnv(stateRoot) });
+  ({ ...workLimitsEnv(workLimits(process.env, stateRoot), stateRoot), ...pushScopeEnv(stateRoot) });

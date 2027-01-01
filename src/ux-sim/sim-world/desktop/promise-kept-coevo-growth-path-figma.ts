@@ -28,6 +28,14 @@ async function buildAttempt(root: string, run: string, seed: number, opts?: { se
     },
     async perform() { title = 'Display'; },
   };
+  let cardTitle = 'Settings';
+  const cardDriver: RecipeDriver = {
+    mode: 'dry-run',
+    async observe() {
+      return { app, title: cardTitle, elements: [{ layer: 'ax', role: 'button', name: 'Display', box: { x: 110, y: 38, w: 20, h: 20 } }] };
+    },
+    async perform() { cardTitle = 'Display'; },
+  };
   await runWithRecipe({ goal: say, target_app: app }, {
     store, driver, scenario: run, now: Date.now, planner: async () => ({ ok: true, lines: recording.lines }),
   });
@@ -36,7 +44,11 @@ async function buildAttempt(root: string, run: string, seed: number, opts?: { se
   return {
     instruction: { say, app },
     ref: { graph: id, run, node: 'hand' },
-    cardDeps: { host, focus: { current: () => app } },
+    cardDeps: {
+      provider: async () => ({ ok: true, outcome: 'done', result: { lines: recording.lines } }),
+      host: { ...host, recipeStore: store, recipeDriver: cardDriver },
+      focus: { current: () => app },
+    },
     replayInput: {
       storeDir, store, driver, recording, seed,
       motionFrame: { app, width: 1, height: 1, pixels, regions: [{ kind: 'field', role: 'password', rect: [0, 0, 1, 1] }] },

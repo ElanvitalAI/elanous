@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ATELIER-MOTION-SCRIPT-INPUT": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "A pinned published note enters Director Elan as Higgsfield shot blocks, passes skill-bridge, promotes valid generated shots into shotlist@1, and exposes excluded-block reasons for human review."
+    }
+  }
+}

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: MAIN-HOURLY-TELLS-THE-SAME-HOUR, module: src/ux-sim/sim-world/supervisors/MAIN-HOURLY-TELLS-THE-SAME-HOUR.ts }

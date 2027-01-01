@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/FACTS-NEWER-THAN-THE-MIRROR": {
+      "expect": "green",
+      "greenSince": "FACTS-NEWER-THAN-THE-MIRROR",
+      "reason": "The judge uses facts read against a newer main than its mirror holds, and none that are older than their landing."
+    }
+  }
+}

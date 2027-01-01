@@ -1,0 +1,11 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: RULE-ASKS-WITH-MY-CHOICES
+    module: src/ux-sim/sim-world/nexus/rule-asks-with-my-choices.ts
+  - id: RULE-ASKS-WITH-MY-CHOICES-C1
+    module: src/ux-sim/sim-world/nexus/rule-asks-with-my-choices.ts
+  - id: RULE-ASKS-WITH-MY-CHOICES-C2
+    module: src/ux-sim/sim-world/nexus/rule-asks-with-my-choices.ts
+  - id: RULE-ASKS-WITH-MY-CHOICES-C3
+    module: src/ux-sim/sim-world/nexus/rule-asks-with-my-choices.ts

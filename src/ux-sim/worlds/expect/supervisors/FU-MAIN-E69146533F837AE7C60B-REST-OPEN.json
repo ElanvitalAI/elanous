@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-E69146533F837AE7C60B-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-E69146533F837AE7C60B-REST-OPEN",
+      "reason": "The shipped smart merge proof exercises both successful resolutions and all failure paths without publishing failures."
+    }
+  }
+}

@@ -54,3 +54,23 @@ test('a run recorded before identity keys (no runKey) settles under its head key
   });
   expect(plan.steps.map(s => [s.action, s.target])).toEqual([['settle', `43711@${next.slice(0, 12)}`]]);
 });
+
+test('unknown reread is once per PR-own diff and never overlaps an equal-identity run', () => {
+  const state = emptyReviewLoopState();
+  const plan = (head: string, pr = 43711) => planReviewTick({
+    waits: [{ pr, head, since: '', trainAskedAt: now.toISOString(), unknownReread: true }], state,
+    runStates: new Map(), hasResult: () => true, free: 1, now,
+    decide: () => ({ reviewer: 'terra', line: '' }), policy,
+    identityKey: (_pr, h) => h === 'c'.repeat(40) ? 'other-diff' : 'own-diff',
+    sameIdentity: (_pr, a, b) => a !== 'c'.repeat(40) && b !== 'c'.repeat(40),
+  });
+  expect(plan(old).steps[0]?.action).toBe('review');
+  state.runs.push({ pr: 43711, head: old, reviewer: 'terra', token: 't', pid: 1, startedAt: now.toISOString(), attempt: 1, log: 'l' });
+  expect(plan(next).steps).toEqual([]);
+  state.runs = [];
+  state.unknownRereads = { '43711@id:own-diff': 1 };
+  state.settled['43711@id:own-diff'] = { at: '', pr: 43711, head: next, reviewer: 'terra', verdict: 'FAIL', disposition: 'author-card', must: [], edge: [], rejected: [] };
+  expect(plan(next).steps).toEqual([]);
+  expect(plan('c'.repeat(40)).steps[0]?.action).toBe('review');
+  expect(plan(next, 43712).steps[0]?.action).toBe('review');
+});

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SELF-HEAL-CLOSURE-SAYS-WHO-CLOSED
+    module: src/ux-sim/sim-world/supervisors/SELF-HEAL-CLOSURE-SAYS-WHO-CLOSED.ts

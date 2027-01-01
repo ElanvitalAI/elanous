@@ -25,7 +25,7 @@ function world(root: string, preemptible: boolean) {
   const checkpoint: SpotCheckpointPolicy = { ...shipped, hq: { ...shipped.hq, store } };
   const live = { policy: checkpoint, storeAbs: store, remoteRepo: '~/fleet-repo', url: repo };
   writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ batches: {}, pregates: {}, goals: { [GOAL]: { id: GOAL, title: GOAL, version: 'sim', kind: 'implement', world: 'fleet', priority: 'P0',
-    done: '', why: '', route: 'goal', status: 'verified', attempts: 0, at: new Date(T0).toISOString(), triedHosts: [], goal: `${GOAL}: make the parts.` } } }));
+    done: '', why: '', route: 'goal', status: 'verified', attempts: 0, at: new Date(T0).toISOString(), triedHosts: [], goal: `# ${GOAL} — make the parts\n\nMake the parts.` } } }));
   const launches: Array<{ host: string; batch: string; goal: string }> = [], shippedFrom: string[] = [];
   const dead = new Set<string>(), finished = new Map<string, string>();
   let up = ['a'], minute = 0, waited = 0, forged = false;
@@ -61,7 +61,7 @@ function world(root: string, preemptible: boolean) {
     },
     finish(h: string) {
       const l = launches.filter(x => x.host === h).at(-1)!;
-      finished.set(`${h}/${l.batch}`, JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [{ id: GOAL, state: 'done', summary: `CAPSULE_SHIP ${GOAL} branch=capsule/${l.batch}` }] }));
+      finished.set(`${h}/${l.batch}`, JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [{ id: GOAL, state: 'done', summary: `CAPSULE_SHIP ${GOAL} branch=capsule/${l.batch} head=cccccccccccccccccccccccccccccccccccccccc` }] }));
     } };
 }
 type World = ReturnType<typeof world>;

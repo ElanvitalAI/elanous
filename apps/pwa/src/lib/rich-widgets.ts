@@ -4,6 +4,8 @@
 // and the image viewer's «open in the built-in browser» address. One renderer for every chat surface (web · desktop), no
 // second stack (neighbour DESKTOP-INLINE-REVIEW-CARDS reuses it).
 
+import { checkGrid, rowRole } from '../../../../src/widget-sums/grid-sums';
+
 /** Defaults in code (no option, no flag): how much of a sheet the chat shows before «Show all». */
 export const SHEET_PREVIEW_ROWS = 50;
 /** A sheet bigger than this is cut (the download still has every row read). */
@@ -174,6 +176,11 @@ const NUMBER_RE = /^[-+(]?\s*[$€£¥₩]?\s*\d[\d,]*(\.\d+)?\s*%?\)?$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2})?)?/;
 const TOTALS_RE = /^(grand\s+)?(total|totals|sum|합계|총계|소계)$/i;
 
+/** What a line is by its name: «총액» and «Amount due» are totals as much as «합계». */
+const roleOf = (row: string[]): ReturnType<typeof rowRole> => rowRole(row.find((c) => c.trim() && cellNumber(c) === null) ?? '');
+/** A line that says again what stands above it: adding it once more would count it twice. */
+const saidAgain = (row: string[]): boolean => ['subtotal', 'total'].includes(roleOf(row)) || /^(?:평균|average|avg|mean)$/iu.test(row[0]?.trim() ?? '');
+
 /** «1,234.5» «$12» «(30)» «12%» → number; anything else → null. */
 export function cellNumber(cell: string): number | null {
   const t = cell.trim();
@@ -214,7 +221,7 @@ export function sheetFromCells(all: string[][], name: string): Sheet | null {
   if (body.length > SHEET_MAX_ROWS) body = body.slice(0, SHEET_MAX_ROWS);
   let totals: string[] | undefined;
   const last = body[body.length - 1];
-  if (last && body.length > 1 && last.some((c) => TOTALS_RE.test(c))) { totals = last; body = body.slice(0, -1); }
+  if (last && body.length > 1 && (last.some((c) => TOTALS_RE.test(c)) || roleOf(last) === 'total')) { totals = last; body = body.slice(0, -1); }
   return sheetFromGrid(name, header.map((h, i) => h || `Column ${i + 1}`), body, totals, truncated);
 }
 
@@ -222,13 +229,25 @@ export function sheetFromCells(all: string[][], name: string): Sheet | null {
  *  through here, so a changed cell re-checks the totals at once. */
 export function sheetFromGrid(name: string, header: string[], body: string[][], totals?: string[], truncated = false): Sheet {
   const columns = header.map((h, i) => ({ name: h, type: columnType(body.map((r) => r[i] ?? '')) }));
+  const counted = body.filter((row) => !saidAgain(row));
   const sums = columns.map((c, i) => c.type === 'number'
-    ? tidy(body.reduce((acc, r) => acc + (cellNumber(r[i] ?? '') ?? 0), 0))
+    ? tidy(counted.reduce((acc, r) => acc + (cellNumber(r[i] ?? '') ?? 0), 0))
     : null);
   let totalsChecked = 0;
   const totalsUnchecked = totals
     ? columns.flatMap((c, i) => (c.type !== 'number' && cellNumber(totals[i] ?? '') !== null ? [i] : []))
     : [];
+  // A bill has a subtotal, a tax or a discount between its rows and its total, and a price for one is never added up: the same reading as
+  // the check of the answer. Asked only when the plain sum of the rows is not the total, and only a cell it really looked at is let through.
+  let fits: Set<number> | undefined;
+  const bill = (): Set<number> => {
+    if (!fits) {
+      const { faults, roles, judged } = checkGrid([header, ...body, totals!]);
+      for (const one of faults) if (one.row === body.length + 1 && one.should !== null && sums[one.column] !== null) sums[one.column] = one.should; // «≠» says what it should be
+      fits = new Set(roles.at(-1) === 'total' ? header.flatMap((_, i) => (judged.has(`${body.length}:${i}`) && !faults.some((one) => one.column === i) ? [i] : [])) : []);
+    }
+    return fits;
+  };
   const totalsMismatch = columns.map((c, i) => {
     if (!totals || c.type !== 'number') return false;
     const raw = (totals[i] ?? '').trim();
@@ -236,7 +255,7 @@ export function sheetFromGrid(name: string, header: string[], body: string[][], 
     // A totals cell edited to words in a number column does not add up to anything: flagged, not skipped.
     if (said === null) return raw !== '';
     totalsChecked += 1;
-    return Math.abs(said - sums[i]!) > 1e-6 * Math.max(1, Math.abs(said));
+    return Math.abs(said - sums[i]!) > 1e-6 * Math.max(1, Math.abs(said)) && !bill().has(i);
   });
   return { name, columns, rows: body, ...(totals ? { totals } : {}), totalsMismatch, totalsChecked, totalsUnchecked, sums, truncated };
 }

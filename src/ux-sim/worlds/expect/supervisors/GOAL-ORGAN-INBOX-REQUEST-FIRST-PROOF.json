@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ORGAN-INBOX-REQUEST-FIRST-PROOF": {
+      "expect": "red",
+      "reason": "SCENE-AUTHOR-9A663E5804C80A9DD33AB93B: tick-cli.ts runs supervisorTick before inboxPass so tight-budget DSP tick skips inbox with no-wall-room and posts 0 replies to OP",
+      "redReason": "dsp-inbox-skipped-no-wall-room"
+    }
+  }
+}

@@ -7,6 +7,13 @@ import { replayVerifier } from '../immune/vaccine.js';
 import { checkTreatment } from '../immune/treg.js';
 import type { Treatment } from '../immune/types.js';
 import type { BatchRow, ConductorDeps, Ledger } from './graph-nodes.js';
+import { isWindowsHost } from '../host-readiness/windows.js';
+
+/** Silence is a signal, not proof that a physical worker has stopped. */
+export function physicalWindows(d: ConductorDeps, b: BatchRow): boolean {
+  const tags = d.ports.hostTags?.(b.host);
+  return !!tags && isWindowsHost(tags) && tags.includes('billing:owned');
+}
 
 export const antigen = 'host.dead-but-ready';
 export interface Replacement {

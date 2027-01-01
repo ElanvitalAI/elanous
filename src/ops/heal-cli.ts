@@ -24,6 +24,8 @@ export async function runOpsHeal(signal: string): Promise<number> {
         addItem(version, {
           id, title: `TB card improvement after three ${repeatedSignal} signals`, owner: card.owner,
           priority: 'P1', dispatchKind: 'ops',
+          body: `The signal ${repeatedSignal} came a third time after the steps of its card had run: ${card.escalate.message}`,
+          doneCriterion: `The card of ${repeatedSignal} ends the cause: after its steps the signal does not come again.`,
           doneProof: { universe: 'ops-synthetic', command: `eln ops heal ${repeatedSignal}` },
           origin: { by: 'generator', generator: 'heal', purpose: 'work' },
         });

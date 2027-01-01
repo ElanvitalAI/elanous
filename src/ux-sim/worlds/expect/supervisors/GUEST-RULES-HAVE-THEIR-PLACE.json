@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-RULES-HAVE-THEIR-PLACE": {
+      "expect": "green",
+      "greenSince": "GUEST-RULES-HAVE-THEIR-PLACE",
+      "reason": "A real device on the real door with a made-up rule, and the real planner with a made-up answer of the house."
+    }
+  }
+}

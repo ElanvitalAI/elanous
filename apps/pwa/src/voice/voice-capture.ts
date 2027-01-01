@@ -14,6 +14,7 @@
 // they move the BI-2 effective margin to ~4× of the quiet baseline.
 
 import { debugLog } from '@/lib/debug';
+import { nearVoice } from './near-voice';
 
 export interface VoiceCaptureOpts {
   /** Hz — target sample rate the encoded PCM frames carry. STT
@@ -26,6 +27,10 @@ export interface VoiceCaptureOpts {
   /** Called for each downsampled int16 LE frame. Backpressure is the
    *  caller's responsibility. */
   onFrame: (pcm: Uint8Array) => void;
+  /** 'far': people across a room. The clean-up of a phone call takes far voices for noise, so it stays off, and the rumble of the room (below
+   *  the voices) is cut. Measured 2026-12-28 on made-up speech: a small gain at most, two runs of the same sound differ by up to 14 of 100 words. 'near': one person speaks into the device and others
+   *  talk behind: the clean-up stays on and what is far below the near voice is made quiet (near-voice.ts). Left out: the clean-up alone. */
+  place?: 'near' | 'far';
   /** Surfaced when getUserMedia / worklet wiring fails. */
   onError?: (err: Error) => void;
 }
@@ -40,6 +45,8 @@ export interface VoiceCaptureHandle {
   setMicGain(value: number): void;
 }
 
+const ROOM_CUT_HZ = 140; // not-policy: below the lowest voices that carry words
+const ROOM_CUT_Q = [0.54, 1.31]; // not-policy: two steps of one even fourth-order cut
 const DEFAULT_TARGET_HZ = 16000;
 const DEFAULT_FRAME_BYTES = 640;
 
@@ -99,6 +106,7 @@ export async function startVoiceCapture(opts: VoiceCaptureOpts): Promise<VoiceCa
   let node: AudioWorkletNode | null = null;
   let source: MediaStreamAudioSourceNode | null = null;
   let gain: GainNode | null = null;
+  let near: ReturnType<typeof nearVoice> | null = null;
 
   debugLog('voice.capture.start', { targetHz, frameBytes });
   try {
@@ -108,8 +116,8 @@ export async function startVoiceCapture(opts: VoiceCaptureOpts): Promise<VoiceCa
     });
     stream = await navigator.mediaDevices.getUserMedia({
       audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
+        echoCancellation: opts.place !== 'far',
+        noiseSuppression: opts.place !== 'far',
         autoGainControl: true,
         channelCount: 1,
       },
@@ -124,13 +132,26 @@ export async function startVoiceCapture(opts: VoiceCaptureOpts): Promise<VoiceCa
     node = new AudioWorkletNode(ctx, 'elanous-capture', {
       processorOptions: { targetHz, frameBytes },
     });
+    if (opts.place === 'near') near = nearVoice(opts.onFrame);
+    const give = near ? near.push : opts.onFrame;
     node.port.onmessage = (ev: MessageEvent<ArrayBuffer>) => {
-      opts.onFrame(new Uint8Array(ev.data));
+      give(new Uint8Array(ev.data));
     };
     source = ctx.createMediaStreamSource(stream);
     gain = ctx.createGain();
     gain.gain.value = 1;
-    source.connect(gain);
+    if (opts.place === 'far') {
+      let last: AudioNode = source;
+      for (const q of ROOM_CUT_Q) {
+        const cut = ctx.createBiquadFilter();
+        cut.type = 'highpass';
+        cut.frequency.value = ROOM_CUT_HZ;
+        cut.Q.value = q;
+        last.connect(cut);
+        last = cut;
+      }
+      last.connect(gain);
+    } else source.connect(gain);
     gain.connect(node);
     debugLog('voice.capture.wired', { hasGain: true });
     // Don't connect node → ctx.destination — we don't want the
@@ -153,6 +174,7 @@ export async function startVoiceCapture(opts: VoiceCaptureOpts): Promise<VoiceCa
       try { gain?.disconnect(); } catch { /* ignore */ }
       try { node?.disconnect(); } catch { /* ignore */ }
       try { stream?.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
+      near?.end();
       try { await ctx?.close(); } catch { /* ignore */ }
     },
     setMicGain(value: number) {

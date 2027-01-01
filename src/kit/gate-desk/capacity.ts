@@ -76,7 +76,7 @@ export function parseCapacityPolicy(text: string): CapacityPolicy {
 
 // ── ledger rows ────────────────────────────────────────────────────────────────────────────────────────────────────────
 interface RowBase { readonly v: 1; readonly id: string; readonly type: string; readonly at: string; readonly by: string; readonly why: string }
-export interface ScaleReason { /** Checks that keep their place while a land hold stands. They are not in `queued` and ask for no server. */ readonly heldWaiting?: number; readonly eligibleHosts?: readonly string[]; readonly hostRoom?: number; readonly capRoom?: number | null; readonly queued: number; readonly oldestAgeMin: number; readonly estMin: number; readonly targetMin: number; readonly running: number; readonly room: number; readonly needSlots: number;
+export interface ScaleReason { /** Checks that keep their place while a land hold stands. They are not in `queued` and ask for no server. */ readonly heldWaiting?: number; /** Waiting jobs of a background kind. They are not in `queued` and ask for no server. */ readonly backgroundWaiting?: number; readonly eligibleHosts?: readonly string[]; readonly hostRoom?: number; readonly capRoom?: number | null; readonly queued: number; readonly oldestAgeMin: number; readonly estMin: number; readonly targetMin: number; readonly running: number; readonly room: number; readonly needSlots: number;
   /** DESK-ROOM-AVOID-HONEST: free slots left out of `room` because every queued job of the group avoids that host · absent = 0. */
   readonly avoidedRoom?: number; readonly roomZero?: Readonly<Record<string, number>>;
   /** Total slots required by service time / target wait, before the fixed scale-request limit. */
@@ -127,6 +127,13 @@ export function estMinutes(jobs: readonly Job[], kind: string, policy: CapacityP
   return p50(runs) ?? policy.estDefaultMin[kind] ?? 10; // not-policy: last resort when a kind has neither history nor a default row
 }
 
+/** «The hosts that have it are busy» and «no host has it» call for different repairs. */
+function capableLine(zero?: Readonly<Record<string, number>>): string {
+  if (!zero) return '';
+  const rows = Object.entries(zero).sort((a, b) => b[1] - a[1]), n = rows.reduce((sum, r) => sum + r[1], 0);
+  return n ? ` · ${n} host(s) have it, none has room: ${rows.map(([why, count]) => `${why} ${count}`).join(', ')}` : ' · no host has it';
+}
+
 /**
  * Desk tick (pure): per capability pool (tagged kinds needing the same host tags) and shared untagged lane pool, need =
  * ceil(Σ uncovered queued slot-minutes / remaining window) − free room. Over (need > 0) for scale_up_after_min →
@@ -143,6 +150,8 @@ export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: Ca
   /** Host room per lane before any lane cap (free host slots less desk runners). */ hostRoom?: Readonly<Record<string, number>>;
   /** Capability-filtered free slots by kind, before applying the shared lane cap. */
   kindHostRoom?: Readonly<Record<string, number>>;
+  /** Per tagged kind: why the hosts that have its capability give no room (why → hosts) · {} = no host has it. */
+  kindZero?: Readonly<Record<string, Readonly<Record<string, number>>>>;
   /** Eligible free slots per host for each tagged kind. */
   kindHostFree?: Readonly<Record<string, Readonly<Record<string, number>>>>;
   /** Lane cap room per lane (cap − in-flight) · absent/null = no cap (host room alone bounds the lane). */ capRoom?: Readonly<Record<string, number | null>>;
@@ -186,14 +195,14 @@ export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: Ca
     const key = pool ? `${lane}:${kindsIn.map((k) => k.id).join('+')}` : kind ? `${lane}:${kind.id}` : lane;
     const kindIds = new Set(kindsIn.map((k) => k.id));
     const queuedJobs: Job[] = [];
-    let heldWaiting = 0;
+    let heldWaiting = 0, backgroundWaiting = 0;
     const active = new Map<string, number>();
     let activeSlots = 0;
     let occupiedSlotMs = 0;
     for (const job of i.jobs) {
       const kind = i.kinds.kinds.get(job.kind);
       if (!kind || !kindIds.has(kind.id)) continue;
-      if (job.status === 'queued') { if (i.held && heldWaitsWhy(job, i.kinds, i.held)) heldWaiting += 1; else queuedJobs.push(job); }
+      if (job.status === 'queued') { if (kind.backgroundMax) backgroundWaiting += 1; else if (i.held && heldWaitsWhy(job, i.kinds, i.held)) heldWaiting += 1; else queuedJobs.push(job); }
       if (job.status === 'running') {
         activeSlots += kind.slots;
         active.set(kind.id, (active.get(kind.id) ?? 0) + 1);
@@ -254,7 +263,7 @@ export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: Ca
     // A wall-clock rollback must not leave hysteresis anchored in the future indefinitely.
     const m: LaneMemory = { overSince: over ? Math.min(prev.overSince ?? now, now) : null, emptySince: laneIdle ? Math.min(prev.emptySince ?? now, now) : null };
     const eligibleHosts = Object.entries(groupFree ?? {}).filter(([host, free]) => free > 0 && queuedJobs.some(job => (hostFree || taggedFree?.[job.kind]?.[host] !== undefined) && !jobAvoidNow(job, i.kinds.desk, now).avoid.has(host))).map(([host]) => host);
-    const reason: ScaleReason = { ...(heldWaiting ? { heldWaiting } : {}), eligibleHosts, hostRoom, capRoom: capLeft, roomZero: kind ? i.kindRoomZero?.[kind.id] ?? i.roomZero?.[lane] : i.roomZero?.[lane], queued: queuedJobs.length, oldestAgeMin: Math.round(oldest * 10) / 10, estMin: Math.round(estMax * 10) / 10, targetMin: Number.isFinite(targetMin) ? targetMin : 0, running, room, needSlots, requiredSlots: Math.ceil(load + activeSlots), ...(avoidedRoom > 0 ? { avoidedRoom } : {}) };
+    const reason: ScaleReason = { ...(heldWaiting ? { heldWaiting } : {}), ...(backgroundWaiting ? { backgroundWaiting } : {}), eligibleHosts, hostRoom, capRoom: capLeft, roomZero: kind ? i.kindRoomZero?.[kind.id] ?? i.roomZero?.[lane] : i.roomZero?.[lane], queued: queuedJobs.length, oldestAgeMin: Math.round(oldest * 10) / 10, estMin: Math.round(estMax * 10) / 10, targetMin: Number.isFinite(targetMin) ? targetMin : 0, running, room, needSlots, requiredSlots: Math.ceil(load + activeSlots), ...(avoidedRoom > 0 ? { avoidedRoom } : {}) };
     const held = (roomRow?.lanes[lane] ?? []);
     const heldSlots = held.reduce((s, h) => s + h.slots, 0);
     const busy = [...pending, ...requests].some((r) => r.lane === lane);
@@ -267,7 +276,7 @@ export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: Ca
     const base = { v: 1 as const, at: iso(now), by, lane, reason, ttlMin: policy.requestTtlMin, expiresAt: iso(now + policy.requestTtlMin * MIN) };
     if (kind && (taggedRoom === undefined || member)) {
       // Untagged kinds share the lane pool · a capability pool's members share its ask. Their breakdown makes no extra request.
-      if (queuedJobs.length || running) out.push({ lane, jobKind: kind.id, ...reason, over, empty, held: heldSlots, action: member ? poolAction.get(kind.id) ?? action : action });
+      if (queuedJobs.length || running || backgroundWaiting) out.push({ lane, jobKind: kind.id, ...reason, over, empty, held: heldSlots, action: member ? poolAction.get(kind.id) ?? action : action });
       continue;
     }
     mem[key] = m;
@@ -286,8 +295,9 @@ export function planScale(i: { jobs: readonly Job[]; kinds: JobKinds; policy: Ca
     if (kind && capabilityBlocked) {
       // 12-22: «blocked on capability» read as «no host has it» while every capable host was only full. Say why those hosts are closed.
       const closed = Object.entries(i.kindRoomZero?.[kind.id] ?? {}).map(([why, n]) => `${why} ${n}`).join(' · ');
-      action = closed ? `${askKind}: no room for ${kind.requiredHostTag} (its hosts: ${closed}) · ${reason.queued} queued`
-        : `${askKind}: blocked on capability ${kind.requiredHostTag} · ${reason.queued} queued`;
+      const capDetail = capableLine(i.kindZero?.[kind.id]);
+      action = closed ? `${askKind}: no room for ${kind.requiredHostTag} (its hosts: ${closed}) · ${reason.queued} queued${capDetail}`
+        : `${askKind}: blocked on capability ${kind.requiredHostTag} · ${reason.queued} queued${capDetail}`;
       if (!busy && cooled && !capBound && room <= 0) {
         const slots = Math.min(Math.max(Math.min(...kindsIn.map((k) => k.slots)), Math.ceil(needSlots)), policy.stepMaxSlots, limit, headroom ?? Infinity);
         requests.push({ ...base, id: rid('request', now, `${lane}-up`), type: 'request', kind: requestKind, slots,

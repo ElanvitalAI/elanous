@@ -50,13 +50,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         return simWorldFailure(JSON.stringify(cleared), 'PR #57178 with apps/pwa/src/components/chat/ChatLayout.tsx product repair must pass proofOnly');
       }
 
-      // E1: Merged ChatLayout.tsx has no conflict markers and aligns shownUsers/beforeUser trim filtering with storedUsers.
+      // E1: Merged ChatLayout.tsx has no conflict markers and counts the messages of the person as the store does (storedUserNumber).
       const chatLayout = readFileSync(join(REPO, 'apps/pwa/src/components/chat/ChatLayout.tsx'), 'utf8');
       if (/^(?:<<<<<<<|=======|>>>>>>>)/m.test(chatLayout)) {
         return simWorldFailure('conflict-markers-present', 'apps/pwa/src/components/chat/ChatLayout.tsx must not contain conflict markers');
       }
-      if (!chatLayout.includes("!selected.text.trim()") || !chatLayout.includes("snapshot.filter(m => m.role === 'user' && m.text.trim())")) {
-        return simWorldFailure('missing-chat-layout-guard', 'apps/pwa/src/components/chat/ChatLayout.tsx must keep symmetric user-message trim filtering');
+      if (!chatLayout.includes("!selected.text.trim()") || !chatLayout.includes('storedUserNumber(original.messages, snapshot, index)')) {
+        return simWorldFailure('missing-chat-layout-guard', 'apps/pwa/src/components/chat/ChatLayout.tsx must leave out empty messages of the person and count the others as the store does');
       }
 
       // U1: A land tick refuses the old head for proof-only and lands the repaired head once on a green same-head receipt.

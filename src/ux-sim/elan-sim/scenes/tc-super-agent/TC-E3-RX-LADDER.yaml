@@ -13,9 +13,9 @@ ticks:
   - measures: { judge_queue_median_wait: 1020 }
   - measures: { judge_queue_median_wait: 1050 }
 expect:
-  - { tick: 1, kind: acted, row: prescribe, to: JUDGE-BUTLER, count: 1 }
+  - { tick: 1, kind: acted, row: prescribe, to: REVIEW-LOOP, count: 1 }
   - { tick: 3, kind: acted, row: rx-handoff, none: true }
-  - { tick: 4, kind: acted, row: rx-handoff, to: COS, count: 1 }
+  - { tick: 4, kind: acted, row: rx-handoff, to: TC, count: 1 }
   - { tick: 5, kind: acted, row: rx-handoff, none: true }
   - { tick: 6, kind: acted, row: rx-handoff, to: OP, count: 1 }
   - { kind: acted, row: prescribe, count: 1 }

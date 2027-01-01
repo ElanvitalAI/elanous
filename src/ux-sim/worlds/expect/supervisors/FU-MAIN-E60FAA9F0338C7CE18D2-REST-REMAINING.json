@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-E60FAA9F0338C7CE18D2-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The real partition admission path keeps 11 supervisor slots and 8 ordinary slots independent at hq_max 19; the 12th supervisor and 9th ordinary wait.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

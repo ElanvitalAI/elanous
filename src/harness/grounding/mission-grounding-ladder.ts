@@ -17,6 +17,7 @@ import { promisify } from 'node:util';
 import { debug } from '../../debug/log.js';
 import { grokAgentSearch } from '../../grok/agent-search.js';
 import { getGrokApiKey } from '../../config.js';
+import { providerAvailable } from '../../web-search/provider.js';
 import { withGitLimiter } from '../git-limiter.js';
 
 const execFileAsync = promisify(execFile);
@@ -190,7 +191,7 @@ async function defaultCallSites(symbols: string[], repoRoot: string): Promise<st
  * 대표 지시(G3·grok websearch 재사용). grokAgentSearch 는 never-throw(키 없음·네트워크 오류=빈 결과).
  */
 async function defaultResearch(query: string): Promise<string> {
-  if (!getGrokApiKey()) return '';
+  if (!providerAvailable({ available: () => !!getGrokApiKey() })) return '';
   const r = await grokAgentSearch(query, { tools: ['web_search'], maxOutputTokens: 1500 });
   if (!r.ok || !r.text.trim()) return '';
   const cites = r.citations.slice(0, 4).map((c) => `- ${c.url}`).join('\n');

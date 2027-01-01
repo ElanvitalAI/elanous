@@ -25,6 +25,7 @@ import type {
   AskUserQuestionRequest,
   AskUserQuestionResult,
 } from '../ask-user-question/types.js';
+import { readTicked } from '../ask-user-question/types.js';
 
 // ── method names ──────────────────────────────────────────────────
 
@@ -75,8 +76,9 @@ export function parseElanousAskRequestPayload(raw: unknown): ElanousAskRequestPa
   const o = raw as { id?: unknown; request?: unknown };
   if (typeof o.id !== 'string' || !o.id) return null;
   if (!o.request || typeof o.request !== 'object') return null;
-  const req = o.request as { questions?: unknown };
+  const req = o.request as { questions?: unknown; expiresAt?: unknown };
   if (!Array.isArray(req.questions) || req.questions.length === 0) return null;
+  if (req.expiresAt !== undefined && typeof req.expiresAt !== 'string') return null;
   // 더 깊은 검증 (per-question header / options) 은 dispatcher 의
   // parseQuestionRequest 가 이미 수행 — wire 에서는 shape sniff 만.
   return { id: o.id, request: o.request as AskUserQuestionRequest };
@@ -101,7 +103,7 @@ export function coerceAskResult(raw: unknown): AskUserQuestionResult {
   if (!raw || typeof raw !== 'object') {
     return { answers: {}, cancelled: true };
   }
-  const o = raw as { answers?: unknown; otherText?: unknown; cancelled?: unknown; answeredBy?: unknown };
+  const o = raw as { answers?: unknown; otherText?: unknown; cancelled?: unknown; answeredBy?: unknown; interviewReply?: unknown };
   const answers: Record<string, string | string[]> = {};
   if (o.answers && typeof o.answers === 'object') {
     for (const [k, v] of Object.entries(o.answers)) {
@@ -118,6 +120,16 @@ export function coerceAskResult(raw: unknown): AskUserQuestionResult {
       if (typeof v === 'string') ot[k] = v;
     }
     if (Object.keys(ot).length > 0) out.otherText = ot;
+  }
+  const ticked = readTicked((raw as { ticked?: unknown }).ticked);
+  if (ticked) out.ticked = ticked;
+  if (o.interviewReply && typeof o.interviewReply === 'object' && !Array.isArray(o.interviewReply)) {
+    const reply = o.interviewReply as { kind?: unknown; selectedOptions?: unknown; editedAssumptions?: unknown };
+    const stringMap = (value: unknown): value is Record<string, string> => !!value && typeof value === 'object' && !Array.isArray(value) && Object.values(value).every(v => typeof v === 'string');
+    if (reply.kind === 'accept-recommended') out.interviewReply = { kind: 'accept-recommended' };
+    else if (reply.kind === 'answered' && stringMap(reply.selectedOptions) && (reply.editedAssumptions === undefined || stringMap(reply.editedAssumptions))) {
+      out.interviewReply = { kind: 'answered', selectedOptions: reply.selectedOptions, ...(reply.editedAssumptions === undefined ? {} : { editedAssumptions: reply.editedAssumptions }) };
+    }
   }
   if (o.cancelled === true) out.cancelled = true;
   if (o.answeredBy === 'human' || o.answeredBy === 'agent') out.answeredBy = o.answeredBy;

@@ -210,7 +210,7 @@ describe('buildOutboundSubstrate · with apns config', () => {
 
 describe('OutboundRouter end-to-end via substrate', () => {
   test('router.route() dispatches through registered ios-push channel', async () => {
-    let received: { token: string; alertTitle: string } | null = null;
+    let received: { token: string; alertTitle?: string } | null = null;
     const sub = buildOutboundSubstrate({
       apnsConfig: STUB_CFG,
       readKeyFile: () => 'pem',

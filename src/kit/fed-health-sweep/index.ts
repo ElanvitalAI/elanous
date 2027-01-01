@@ -957,7 +957,11 @@ export function recoverFederationHealth(
         // Parse errors fail into the existing recovery/handoff ledger; never replace them with {}.
         const doc = JSON.parse(readFileSync(clampFile, 'utf8')) as StageClampDocument;
         const remove = (row: StageClampRow) => row.stage === f.subject && staleClamp(row, nowMs, policy);
-        if (!clampRows(doc).some(remove)) continue;
+        if (!clampRows(doc).some(remove)) {
+          // Seen and answered: without a row the sweep reads as an anomaly nobody treated.
+          actions.push({ at, actor, checkId: f.checkId, action: 'keep-stage-clamp', target: f.subject, outcome: 'signaled', detail: `clamp for ${f.subject} was renewed after it was seen` });
+          continue;
+        }
         const next = Array.isArray(doc) ? doc.filter(row => !remove(row)) : {
           ...doc,
           clamps: (doc.clamps ?? []).filter(row => !remove(row)),

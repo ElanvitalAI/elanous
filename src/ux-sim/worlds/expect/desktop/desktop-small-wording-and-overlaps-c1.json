@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-SMALL-WORDING-AND-OVERLAPS-C1": {
+      "expect": "green",
+      "reason": "The real Booth Studio HTML and localization functions measure eight Korean desktop areas; each has its words and a small-screen wrap, overflow, grid, or ellipsis guard.",
+      "greenSince": "LAND-REPAIR-66325"
+    }
+  }
+}

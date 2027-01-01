@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: OFFICE-PC-JOB-EXECUTION
+    module: src/ux-sim/sim-world/desktop/office-pc-job-execution.ts

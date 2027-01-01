@@ -10,14 +10,37 @@ export interface RelayUsageReport {
   readonly month: string;
   readonly sequence: number;
   readonly bytes: number;
+  /** Optional Korean day and slow-mode bytes, frozen with the report for retries. */
+  readonly slowDay?: string;
+  readonly slowBytes?: number;
   /** Internal marker carried in a header; it does not change the report identity. */
   readonly nearRequested?: boolean;
+}
+
+export interface RelayUsageSnapshotRequest {
+  readonly relayId: string;
+  readonly memberId: string;
+  readonly slowDay: string;
+  readonly slowDayLimit?: number;
+  readonly leaseBytes?: number;
+}
+
+export interface RelayUsageSnapshot {
+  readonly month: string;
+  readonly slowDay: string;
+  readonly totalBytes: number;
+  readonly slowTotalBytes: number;
+  readonly relayTotalBytes: number;
+  readonly relaySlowBytes: number;
+  readonly slowDayLeaseBytes?: number;
 }
 
 export interface RelayUsageReceipt {
   readonly month: string;
   /** The server total for this month after applying this report at most once. */
   readonly totalBytes: number;
+  readonly slowDay?: string;
+  readonly slowTotalBytes?: number;
   readonly nearClaimed?: boolean;
 }
 

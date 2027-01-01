@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-28576005339A-PROOF": {
+      "expect": "green",
+      "greenSince": "MAIN-TYPES-28576005339A",
+      "reason": "The actual PWA chat scene runs and its source has no TS18048 under the prompt function's real return type.",
+      "productFiles": [
+        "src/boot/daemon-runtime.ts"
+      ]
+    }
+  }
+}

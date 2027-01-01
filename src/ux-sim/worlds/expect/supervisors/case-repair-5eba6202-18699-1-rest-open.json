@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-5EBA6202-18699-1-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31 CASE-REPAIR-5EBA6202-18699-1-REST-OPEN",
+      "reason": "The repair driver retains merge diagnostics after cleanup failure, and the real Git runner names an empty-output failure."
+    }
+  }
+}

@@ -42,6 +42,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     } });
     assert.deepEqual([red.read.slice(0, 2), red.sent[0]], [[1, 4], 'LAND-REPAIR-1'], red.log().slice(-1500));
 
+    // Of every four one is the oldest that can start, though newer reds stand before it. With one of the old ones at work already it is the others' turn,
+    // and one that lost twice has no turn for its age.
+    const six6 = Object.fromEntries([1, 2, 3, 4, 5, 6].map(n => [n, { branch: `fleet/p${n}`, title: 'fleet: a part' }]));
+    const turn = async (name: string, change?: (g: Goals) => void) => (await round(at(name), six6, 7, { change: (g, l) => {
+      for (const n of [1, 2, 3, 4, 5, 6]) g[`LAND-REPAIR-${n}`]!.at = `2026-12-23T00:00:0${n}.000Z`;
+      l.batches = {}; for (const n of [4, 5, 6]) { Object.assign(g[`LAND-REPAIR-${n}`]!, { status: 'placed', batch: `B${n}` });
+        l.batches[`B${n}`] = { id: `B${n}`, host: 'worker-1', kind: 'subagent', at: new Date().toISOString(), state: 'placed', goals: [`LAND-REPAIR-${n}`] }; }
+      change?.(g);
+    } })).sent[0];
+    assert.deepEqual([await turn('age'), await turn('age-had', g => { g['LAND-REPAIR-5']!.oldestTurn = true; }), await turn('age-lost', g => { g['LAND-REPAIR-1']!.previousRepairs = [{ status: 'failed' }, { status: 'carded' }]; })],
+      ['LAND-REPAIR-1', 'LAND-REPAIR-3', 'LAND-REPAIR-2']);
+
     // The pull request is closed: the repair is over. One that GitHub still calls open stays, though the list does not have it.
     const shut = await round(at('shut'), { 1: { branch: 'fleet/one', state: 'CLOSED' }, 2: { branch: 'fleet/two' } }, 7, { listed: () => false });
     assert.deepEqual([shut.w.row(ID).status, shut.w.row('LAND-REPAIR-2').status !== 'done'], ['done', true], shut.log().slice(-1500));
@@ -62,6 +74,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const six = await round(at('six'), Object.fromEntries([1, 2, 3, 4, 5, 6].map(n => [n, { branch: `fleet/p${n}`, ...(n === 6 ? { state: 'CLOSED' } : {}) }])), 7, { listed: () => false, hosts: 0 });
     assert.notEqual(six.w.row('LAND-REPAIR-6').status, 'done'); await runConductorNode('place', six.d());
     assert.equal(six.w.row('LAND-REPAIR-6').status, 'done', six.log().slice(-1500));
+    // A piece of a repair names its pull request too (12-30: 42 «LAND-REPAIR-58164-CLASH-1227» stood in the line for up to four days). What a merged one left
+    // to do is still to do, and so is the piece of an open one.
+    const pieces = ['LAND-REPAIR-1-CLASH-1227', 'LAND-REPAIR-1-CLASH-1227-REST-REMAINING', 'LAND-REPAIR-2-CLASH-1227', 'LAND-REPAIR-2-REST-REMAINING', 'LAND-REPAIR-3-CLASH-1227', 'LAND-REPAIR-BATCH-1'];
+    const parts = await round(at('parts'), { 1: { branch: 'fleet/one', state: 'CLOSED' }, 2: { branch: 'fleet/two', state: 'MERGED' }, 3: { branch: 'fleet/three' } }, 7, { listed: () => false, hosts: 0, change: g => {
+      for (const id of pieces) g[id] = { ...g[ID], id, title: id };
+    } });
+    assert.deepEqual(pieces.map(id => parts.w.row(id).status === 'done'), [true, true, true, false, false, false], parts.log().slice(-1500));
+    assert.match(parts.w.row(pieces[0]!).summary ?? '', /^#1 is CLOSED/u);
     // A running batch holds the same files: the repair of a closed pull request is over all the same.
     const busy = await round(at('busy'), { 1: { branch: 'fleet/one', state: 'CLOSED' }, 2: { branch: 'fleet/two' } }, 7, { listed: n => n === 2, change: (g, l) => {
       Object.assign(g['LAND-REPAIR-2']!, { status: 'placed', batch: 'B', files: ['src/part.py'] }); g[ID]!.files = ['src/part.py'];
@@ -75,7 +95,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // A repair that only a server with a login may do says so.
     const seat = await round(at('seat'), { 1: { branch: 'UX/one' } }, 0), wait = seat.w.row(ID).wait;
     assert.equal(wait?.code, 'repair-refused', seat.log().slice(-1500));
-    assert.match(wait!.why, /GitHub login .* another seat owns the branch/u);
+    assert.equal(wait!.why, 'only a server with a GitHub login may repair it: the owner may still be working on the branch');
     return { ok: true };
   },
 }];

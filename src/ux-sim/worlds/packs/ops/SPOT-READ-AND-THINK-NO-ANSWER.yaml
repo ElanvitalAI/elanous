@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SPOT-READ-AND-THINK-NO-ANSWER
+    module: src/ux-sim/sim-world/ops/spot-no-answer.ts

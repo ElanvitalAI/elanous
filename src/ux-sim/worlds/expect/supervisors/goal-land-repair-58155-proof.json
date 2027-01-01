@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58155-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-58155",
+      "reason": "The launchd installer preserves unknown owners, and a simulated landing tick refuses missing, stale, failing, or conflicting evidence while accepting a green same-head receipt."
+    }
+  }
+}

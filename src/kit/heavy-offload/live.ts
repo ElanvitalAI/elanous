@@ -21,7 +21,7 @@ const factHqHosts = (): string[] => {
 };
 
 /** Is this machine HQ? The role env of the policy decides, else its hosts and the world ledger. */
-export const onHq = (env: NodeJS.ProcessEnv = process.env): boolean => isHq(loadOffloadPolicy(), env, selfHostName(), factHqHosts());
+export const onHq = (env: Readonly<Record<string, string | undefined>> = process.env): boolean => isHq(loadOffloadPolicy(), env, selfHostName(), factHqHosts());
 
 const realCwd = (cwd: string): string => { try { return realpathSync(cwd); } catch { return resolve(cwd); } };
 // ── snapshot ────────────────────────────────────────────────────────────────────────────────────────────────────────────

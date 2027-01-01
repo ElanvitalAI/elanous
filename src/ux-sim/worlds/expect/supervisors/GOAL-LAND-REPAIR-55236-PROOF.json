@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-55236-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-55236",
+      "reason": "The merged PR #55236 grid proof passes and a landing tick accepts only a green same-head receipt."
+    }
+  }
+}

@@ -8,6 +8,7 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSyn
 import { join, resolve } from 'node:path';
 import { artifactFile, type ArtifactRegistration, type ArtifactsLedger } from './artifacts-ledger.js';
 import { artifactRef, normalizeOrganEvent, ORGAN_ID, type OrganDept, type OrganEvent } from './organ-event.js';
+import { TEAM_RUN_PREFIX } from '../kit/team-run/events.js';
 import type { WorkCanvasPolicy } from './work-policy.js';
 
 export interface OrganMeta {
@@ -16,6 +17,8 @@ export interface OrganMeta {
   readonly root: string | null;
   readonly project: string | null;
   readonly title: string | null;
+  /** The chat that started it, when one did. */
+  readonly chat?: string;
   readonly updatedAt: string;
 }
 
@@ -36,13 +39,14 @@ export interface OrganEventPage {
 
 export interface OrganEventStore {
   readonly dir: string;
-  append(organ: string, raw: readonly unknown[], opts?: { root?: string | null; project?: string | null; reset?: boolean }): { appended: number; lastSeq: number } | { error: string };
+  append(organ: string, raw: readonly unknown[], opts?: { root?: string | null; project?: string | null; chat?: string; reset?: boolean }): { appended: number; lastSeq: number } | { error: string };
   read(organ: string, after: number, limit?: number): OrganEventPage | null;
   /** Like read, but when nothing is past `after` it waits up to waitMs for an append (or the abort). */
   wait(organ: string, after: number, waitMs: number, signal?: AbortSignal): Promise<OrganEventPage | null>;
   all(organ: string): readonly OrganEvent[] | null;
   meta(organ: string): OrganMeta | null;
-  list(opts?: { prefix?: string; strict?: boolean }): OrganSummary[];
+  /** `chat` = only what this chat started, its own teams included. */
+  list(opts?: { prefix?: string; strict?: boolean; chat?: string }): OrganSummary[];
   // Optional so a store written before the organs-list long-poll (or a test double) still type-checks; without them the
   // list is answered at once with version 0 (a plain poll), which the stage treats as «look again later».
   /** Appends since this daemon started (any organ) — the organs list's long-poll cursor (DESKTOP-ELAN-STAGE). */
@@ -140,6 +144,7 @@ export function createOrganEventStore(opts: { dir: string; policy: WorkCanvasPol
         root: o.root !== undefined ? (o.root ? resolve(o.root) : null) : prior?.root ?? null,
         project: o.project ?? (typeof goal?.project === 'string' ? goal.project : null) ?? prior?.project ?? null,
         title: (typeof formed?.title === 'string' ? formed.title : null) ?? prior?.title ?? null,
+        ...(o.chat ?? prior?.chat ? { chat: o.chat ?? prior?.chat } : {}),
         updatedAt: at.toISOString(),
       };
       writeFileSync(metaFile(organ), `${JSON.stringify(meta)}\n`, 'utf8');
@@ -217,13 +222,16 @@ export function createOrganEventStore(opts: { dir: string; policy: WorkCanvasPol
     meta(organ) { return ORGAN_ID.test(organ) ? readMeta(organ) : null; },
     list(options) {
       let names: string[];
-      try { names = readdirSync(dir).filter((n) => ORGAN_ID.test(n) && n.startsWith(options?.prefix ?? '')); }
+      // The runs of a chat's own team are read by their id; they are no organs of the Work page.
+      const teams = options?.chat !== undefined || options?.prefix?.startsWith(TEAM_RUN_PREFIX) === true;
+      try { names = readdirSync(dir).filter((n) => ORGAN_ID.test(n) && n.startsWith(options?.prefix ?? '') && (teams || !n.startsWith(TEAM_RUN_PREFIX))); }
       catch (error) {
         if (options?.strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
         return [];
       }
       const out: OrganSummary[] = [];
       for (const organ of names) {
+        if (options?.chat !== undefined && readMeta(organ)?.chat !== options.chat) continue;
         const events = load(organ, options?.strict);
         if (!events?.length && options?.strict) continue;
         if (!events) continue;

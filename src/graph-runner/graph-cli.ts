@@ -14,7 +14,7 @@ import { diffWaitBaseline, lintWaitReasonsYaml, readWaitBaseline } from '../grap
 import { defaultGraphsDir } from '../self-implement/graph-templates.js';
 import type { GraphVariantPlan } from '../self-implement/graph-variant.js';
 import { debug } from '../debug/log.js';
-import { decideGraphApproval, graphRunAlive, lastJsonObject, latestGraphRun, findGraphRuns, listGraphRunRows, manageGraphRun, readGraphRun, runGraph, type GraphRunOptions, type GraphRunState } from './runner.js';
+import { decideGraphApproval, graphRunAlive, lastJsonObject, latestGraphRun, lookupGraphRuns, listGraphRunRows, manageGraphRun, readGraphRun, runGraph, type GraphRunOptions, type GraphRunState } from './runner.js';
 import { defaultCapabilityRegistryForGraph } from './plugin-graph-providers.js';
 import { GraphProviderInstallError } from '../plugins/install/plugin-install.js';
 import { importN8nExecuteWorkflow } from '../graph-v2/n8n-import.js';
@@ -40,6 +40,8 @@ import {
   publishGraphVersion,
   readGraphPublishLedger,
   rollbackGraphVersion,
+  rollbackOperationsGraphsFromWeave,
+  switchOperationsGraphsToWeave,
 } from './graph-publish.js';
 import { readSpacePolicyLock, readSpacePolicyLockHistory, setSpacePolicyLock, spacePolicyLockPath, type SpacePolicyLock } from '../graph-v2/space-scope-lock.js';
 import { applyCanvasEdit, hasCanvasHistory, pinActiveGraph, readCanvasApplyHistory, rollbackCanvas } from '../graph-v2/author/apply-history.js';
@@ -89,12 +91,31 @@ export function registerGraphCommands(program: Command, runsDeps: {
     .description('Show an old graph as Weave, compare what the engine gets, or write the Weave to a new file')
     .option('--check', 'Compare the rewritten graph')
     .option('--all', 'Check every operations graph')
+    .option('--switch', 'After the whole inventory is green, move every old graph to its .weave.yaml file')
+    .option('--rollback', 'Restore every old graph recorded by the last fleet switch')
     .option('--out <path>', 'Write it to this new file, only when the engine gets the same')
-    .action(async (file: string | undefined, opts: { check?: boolean; all?: boolean; out?: string }) => {
+    .action(async (file: string | undefined, opts: { check?: boolean; all?: boolean; switch?: boolean; rollback?: boolean; out?: string }) => {
       try {
         const { weaveFromOldForm, checkWeaveFiles, operationsGraphFiles, writeWeaveFile } = await import('../graph-v2/from-old-form.js');
         if (opts.all) {
           const roots = file ? [resolve(file)] : [resolve('graphs'), resolve('plugins')];
+          if (opts.rollback) {
+            const result = rollbackOperationsGraphsFromWeave({ root: runsDeps.root });
+            console.log(JSON.stringify(result));
+            if (!result.ok) process.exitCode = 1;
+            return;
+          }
+          if (opts.switch) {
+            const result = switchOperationsGraphsToWeave({
+              files: operationsGraphFiles(roots),
+              check: files => checkWeaveFiles(files, { classifyNonGraphs: true }).map(row => ({ ...row })),
+              convert: filePath => weaveFromOldForm(readFileSync(filePath, 'utf8')).text,
+              root: runsDeps.root,
+            });
+            console.log(JSON.stringify(result));
+            if (!result.ok) process.exitCode = 1;
+            return;
+          }
           const rows = checkWeaveFiles(operationsGraphFiles(roots), { classifyNonGraphs: true });
           const words = new Map<string, number>();
           for (const row of rows) {
@@ -555,17 +576,25 @@ export function registerGraphCommands(program: Command, runsDeps: {
           if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('--input must be a JSON object');
           input = parsed as Record<string, unknown>;
         }
-        const graphHeader: unknown = opts.resume ? parseYaml(readFileSync(file, 'utf8')) : undefined;
+        const root = runsDeps.root ?? effectiveInstanceRoot();
+        const resumeRun = opts.resume && !opts.useCurrentGraph && !existsSync(file)
+          ? lookupGraphRuns(root, { runId: opts.resume }).runs.find(run => run.graphPath === resolve(file))
+          : undefined;
+        const snapshotGraphFile = resumeRun?.graphSnapshot && resumeRun.statePath
+          ? join(`${resumeRun.statePath}.graph`, 'graph.yaml')
+          : undefined;
+        const readableGraphFile = snapshotGraphFile && existsSync(snapshotGraphFile) ? snapshotGraphFile : file;
+        const graphHeader: unknown = opts.resume ? parseYaml(readFileSync(readableGraphFile, 'utf8')) : undefined;
         const header = graphHeader && typeof graphHeader === 'object' && !Array.isArray(graphHeader)
           ? graphHeader as { graph?: { id?: unknown } } : undefined;
         const appBuildResume = Boolean(opts.resume && header?.graph?.id === 'app-build');
         if (appBuildResume && (opts.input !== undefined || opts.useCurrentGraph))
           throw new Error('app-build resume uses only the saved input and graph snapshot');
-        const saved = appBuildResume ? readGraphRun('app-build', opts.resume!, runsDeps.root ?? effectiveInstanceRoot()) : undefined;
+        const saved = appBuildResume ? readGraphRun('app-build', opts.resume!, root) : undefined;
         if (interruptedVisit && (!saved || interruptedApprovalVisit(saved, opts.from) !== interruptedVisit)) throw new Error('interrupted approval changed');
         const savedInput = saved?.input && typeof saved.input === 'object' && !Array.isArray(saved.input)
           ? saved.input as Record<string, unknown> : undefined;
-        const verifiedOwnerId = opts.dryRun ? undefined : await resolveGraphCliVerifiedOwner(file, savedInput ?? input, runsDeps.ownerDeps);
+        const verifiedOwnerId = opts.dryRun ? undefined : await resolveGraphCliVerifiedOwner(readableGraphFile, savedInput ?? input, runsDeps.ownerDeps);
         const memoryIdentity = !opts.dryRun && verifiedOwnerId && isRememberUnit(file)
           ? rememberIdentity(verifiedOwnerId, runsDeps.root ?? effectiveInstanceRoot()) : undefined;
         if (memoryIdentity && opts.resume && (input || opts.useCurrentGraph))
@@ -797,8 +826,8 @@ export function registerGraphCommands(program: Command, runsDeps: {
           // The CLI tick callback is the graph counterpart of the workflow webhook router's onEmit.
           source.subscribeGraph(graphFile, async () => {
             try {
-              const { notifyGraphEvents } = await import('./graph-notify.js');
-              const result = await graphTick(graphFile, { startIfIdle: true, deps: { notify: async () => { await notifyGraphEvents(); } } });
+              const { tellAboutGraph } = await import('./graph-notify.js');
+              const result = await graphTick(graphFile, { startIfIdle: true, deps: { notify: async () => { await tellAboutGraph(graphFile); } } });
               if (result.status === 'refused') return { ok: false, error: `refused: ${result.reason}` };
               if (result.status === 'failed') return { ok: false, runId: result.runId, error: 'failed' };
               return result.runId ? { ok: true, runId: result.runId } : { ok: false, error: `no run (${result.action})` };
@@ -806,7 +835,9 @@ export function registerGraphCommands(program: Command, runsDeps: {
               debug.log('graph.runner', 'webhook-tick-failed', { file: graphFile, error: error instanceof Error ? error.message : String(error) });
               return { ok: false, error: error instanceof Error ? error.message : String(error) };
             }
-          });
+          // This listener has no gate in front of it (the Nexus route asks for the owner's key first). Any program
+          // on this computer, and any web page open on it, can post here: without auth the door stays closed.
+          }, { authRequired: true });
           if (!source.subscriptions().length) throw new Error('graph triggers.webhook is missing');
           await source.start();
           const server = Bun.serve({
@@ -836,26 +867,26 @@ export function registerGraphCommands(program: Command, runsDeps: {
           // The CLI tick callback is the graph counterpart of the workflow scheduler's onEmit.
           const onScheduledTick = async (fire: { nodeId: string; scheduledAt: number }) => {
             try {
-              const { notifyGraphEvents } = await import('./graph-notify.js');
+              const { tellAboutGraph } = await import('./graph-notify.js');
               if (cutEventSubscribed) {
                 const { emitDueReleaseCutEvents } = await import('../release-loop/release-schedule.js');
                 const { runUnattendedRelease } = await import('../../scripts/release-loop/unattended-release.js');
                 try {
                   await emitDueReleaseCutEvents(new Date().toISOString(), async event => {
                     const fired = await runUnattendedRelease({ version: event.version, triggerEvent: event });
-                    await notifyGraphEvents();
+                    await tellAboutGraph(graphFile);
                     if (fired.state?.status === 'failed') console.error(`graph tick: ${fired.state.runId}: failed`);
                   });
                 } catch (error) {
                   debug.log('graph.runner', 'cut-event-failed', { file: graphFile, error: error instanceof Error ? error.message : String(error) });
                   console.error(`graph cut event: ${error instanceof Error ? error.message : String(error)}`);
                 }
-                const resumed = await graphTick(graphFile, { deps: { notify: async () => { await notifyGraphEvents(); } } });
+                const resumed = await graphTick(graphFile, { deps: { notify: async () => { await tellAboutGraph(graphFile); } } });
                 if (resumed.status === 'refused') console.error(`graph tick: refused: ${resumed.reason}`);
                 else if (resumed.status === 'failed') console.error(`graph tick: ${resumed.runId}: failed`);
                 return;
               }
-              const result = await runScheduledGraphTick(graphFile, fire, { notify: async () => { await notifyGraphEvents(); } });
+              const result = await runScheduledGraphTick(graphFile, fire, { notify: async () => { await tellAboutGraph(graphFile); } });
               if (result.status === 'refused') console.error(`graph tick: refused: ${result.reason}`);
               else if (result.status === 'failed') console.error(`graph tick: ${result.runId}: failed`);
             } catch (error) {
@@ -878,7 +909,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
           return;
         }
         const result = await graphTick(file, { startIfIdle: opts.start, ...(input === undefined ? {} : { input }),
-          deps: { notify: async () => { const { notifyGraphEvents } = await import('./graph-notify.js'); await notifyGraphEvents(); } } });
+          deps: { notify: async () => { const { tellAboutGraph } = await import('./graph-notify.js'); await tellAboutGraph(resolve(file)); } } });
         if (opts.json) await writeStdoutJson(JSON.stringify(result) + '\n');
         else console.log(`graph tick: ${result.action}${result.runId ? ` ${result.runId}: ${result.status}` : ''}`);
         if (result.status === 'failed' || result.status === 'refused') process.exitCode = 1;
@@ -930,7 +961,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
         let approver = opts.by;
         const root = runsDeps.root ?? effectiveInstanceRoot();
         const saved = readGraphRun(graphId, runId, root);
-        if (saved.pending?.memoryItemId && saved.graphPath && isRememberUnit(saved.graphPath)) {
+        if (saved.memoryIdentity || (saved.pending?.memoryItemId && saved.graphPath && isRememberUnit(saved.graphPath))) {
           const owner = await resolveGraphCliVerifiedOwner(rememberUnit, undefined, runsDeps.ownerDeps);
           const identity = rememberIdentity(owner, root);
           if (identity.memberId !== saved.memoryIdentity?.memberId || identity.universe !== saved.memoryIdentity.universe)
@@ -1011,7 +1042,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
       if (opts.follow) process.once('SIGINT', interrupt);
       try {
         if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runId) || runId === '.' || runId === '..') throw new Error(`invalid run id: ${runId}`);
-        const { runs: matches } = findGraphRuns({ runId, prefix: true }, runsDeps.root);
+        const { runs: matches } = lookupGraphRuns(runsDeps.root, { runId, prefix: true });
         if (matches.length !== 1) throw new Error(matches.length ? `ambiguous run id: ${runId}` : `no run: ${runId}`);
         const saved = matches[0]!;
         for await (const event of watchGraphRunEvents(runsDeps.root ?? effectiveInstanceRoot(), saved.graphId, saved.runId,
@@ -1034,7 +1065,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
     .option('--outcome <outcome>', 'Filter by outcome')
     .action((runId: string, opts: { to: string; type?: string; node?: string; outcome?: string }) => {
       try {
-        const { runs: matches } = findGraphRuns({ runId }, runsDeps.root);
+        const { runs: matches } = lookupGraphRuns(runsDeps.root, { runId });
         if (matches.length !== 1) throw new Error(matches.length ? `ambiguous run id: ${runId}` : `no run: ${runId}`);
         const saved = matches[0]!;
         const match = { ...(opts.node ? { nodeId: opts.node } : {}),
@@ -1092,7 +1123,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
           // Without the sink the stop/destroy observation lines never reach the log store (only `graph run` had it).
           await (await import('../domains/standalone-log-sink.js')).registerStandaloneLogSink('graph');
           if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runId) || runId === '.' || runId === '..') throw new Error(`invalid run id: ${runId}`);
-          const { runs: matches, unreadable } = findGraphRuns({ runId, prefix: true }, runsDeps.root);
+          const { runs: matches, unreadable } = lookupGraphRuns(runsDeps.root, { runId, prefix: true });
           if (matches.length !== 1) throw new Error(matches.length ? `ambiguous run id: ${runId}\n${matches.map(state => `${state.graphId}/${state.runId}`).join('\n')}` : `no run: ${runId}`);
           const saved = matches[0]!;
           // Stopping a live release root skips the graph's traffic-failed-restore node.
@@ -1138,7 +1169,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
       try {
         await (await import('../domains/standalone-log-sink.js')).registerStandaloneLogSink('graph');
         if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runId) || runId === '.' || runId === '..') throw new Error(`invalid run id: ${runId}`);
-        const { runs: matches, unreadable } = findGraphRuns({ runId, prefix: true }, runsDeps.root);
+        const { runs: matches, unreadable } = lookupGraphRuns(runsDeps.root, { runId, prefix: true });
         if (matches.length !== 1) {
           if (matches.length) console.error(`ambiguous run id: ${runId}\n${matches.map((state) => `${state.graphId}/${state.runId}`).join('\n')}`);
           else console.error(`no run: ${runId}`);
@@ -1191,7 +1222,7 @@ export function registerGraphCommands(program: Command, runsDeps: {
     .action(async (runId: string, opts: { json?: boolean }) => {
       try {
         if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runId) || runId === '.' || runId === '..') throw new Error(`invalid run id: ${runId}`);
-        const { runs: matches, unreadable } = findGraphRuns({ runId, prefix: true }, runsDeps.root);
+        const { runs: matches, unreadable } = lookupGraphRuns(runsDeps.root, { runId, prefix: true });
         debug.log('graph.runs', 'status', { count: matches.length, unreadable, alive: matches.filter((state) => alive(state) === true).length });
         if (matches.length !== 1) {
           if (matches.length) console.error(`ambiguous run id: ${runId}\n${matches.map((state) => `${state.graphId}/${state.runId}`).join('\n')}`);
@@ -1283,9 +1314,9 @@ export function registerGraphCommands(program: Command, runsDeps: {
     .option('--json', 'Print latest run state as JSON')
     .action(async (graphId: string, opts: { json?: boolean }) => {
       try {
-        const state = latestGraphRun(graphId);
+        const state = latestGraphRun(graphId, runsDeps.root);
         if (opts.json) await writeStdoutJson(JSON.stringify(state) + '\n');
-        else console.log(state ? `${state.graphId} ${state.runId}: ${state.status} (${state.path.join(' → ')})${state.pending ? ` — ${state.pending.message}` : ''}` : `no runs: ${graphId}`);
+        else console.log(state ? `${state.graphId} ${state.runId}: ${state.status} (${state.path.join(' → ')})${state.reason ? ` — ${state.reason}` : ''}${state.pending ? ` — ${state.pending.message}` : ''}` : `no runs: ${graphId}`);
         if (!state) process.exitCode = 1;
       } catch (error) {
         console.error(`graph status: ${error instanceof Error ? error.message : String(error)}`);

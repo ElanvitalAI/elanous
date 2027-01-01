@@ -1,0 +1,5 @@
+# REVIEW-STARTS (12-31): how many actions one round of the review loop may start. A round comes about every 4 minutes; with 12 a round
+# 280 pull requests waited while 12 of the 20 places on our own servers stood empty.
+# 0 = the phase decides (review-loop/agent.yaml phase.knobs.max_per_tick). A phase that brakes (fewer than NORMAL) keeps its number.
+# Observe: the loop's own line says «틱 행동 상한 N (source)» · `eln ops-value show`. Undo: `eln ops-value unset`.
+per_round: 0

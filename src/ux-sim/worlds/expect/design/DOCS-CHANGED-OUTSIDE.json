@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-CHANGED-OUTSIDE": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The shipped tab and route follow a temporary project's externally changed markdown, keep unsaved text, and offer to restore a removed file."
+    }
+  }
+}

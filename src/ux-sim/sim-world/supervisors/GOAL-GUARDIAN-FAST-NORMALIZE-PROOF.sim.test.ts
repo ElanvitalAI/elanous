@@ -45,9 +45,18 @@ test('one graph sweep repairs identity and access independently and publishes on
     writeRows: rows => rows.length,
   });
   expect(calls.sort()).toEqual(['held/brain-auth', 'held/fixed-kit', 'joining/brain-auth', 'joining/fixed-kit']);
-  expect(verifyStep(root, +now).outcome).toBe('fail');
+  expect(result.outcome).toBe('fail');
   expect(result.unverified).toEqual(['held']);
+  // source: #64081 (READINESS-ONE-SERVER-IS-NOT-THE-ROUND, graphs/loop-agents/guardian/nodes/host-readiness-report.ts):
+  // one unverified host does not fail the entire round in verifyStep, so verifyStep reports outcome='ok' while
+  // explicitly naming the unverified host in `attention` rather than passing silently.
+  const verified = verifyStep(root, +now);
+  expect(verified).toMatchObject({ outcome: 'ok', measured: 3 });
+  expect(String(verified.attention)).toContain('held: repair not confirmed');
   const report = JSON.parse(readFileSync(join(root, 'host-readiness/last.json'), 'utf8'));
+  expect(report.results[0].checks.find((check: { id: string }) => check.id === 'eln_version')).toMatchObject({
+    ok: false, value: 'unmeasured — HQ version unavailable',
+  });
   expect(report.results[0].passed).toContain('git_identity');
   expect(report.results[0].passed).toContain('brain_auth');
   expect(report.results[0].brainAuth).toBe('ok');

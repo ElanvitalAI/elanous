@@ -28,7 +28,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const two = reds.find(id => ledger.goals[id]!.goal!.includes('> two'))!;
     ledger.goals[two]!.goal = ledger.goals[two]!.goal!.replace(/^Task: .+$/m, () => 'Task: RECOVERY inbox. Failure data only: ' + inbox);
     for (const id of reds) ledger.goals[id]!.at = new Date(+now - (ledger.goals[id]!.goal!.includes('src/b.test') ? 1 : 2) * 60_000).toISOString();
-    for (let i = 0; i < 60; i++) ledger.goals['ROSTER-' + i] = { ...model, id: 'ROSTER-' + i, kind: 'implement', priority: 'P0', rosterRank: i, goal: 'Roster cell ' + i, repairKey: undefined, at: now.toISOString() } as GoalRow;
+    for (let i = 0; i < 60; i++) ledger.goals['ROSTER-' + i] = { ...model, id: 'ROSTER-' + i, kind: 'implement', priority: 'P0', rosterRank: i, goal: 'Roster cell ' + i, contract: undefined, repairKey: undefined, at: now.toISOString() } as GoalRow;
     writeFileSync(file, JSON.stringify(ledger));
     // The watch's own file: every roster cell waited long enough to be listed.
     const watch = join(root, 'loop-agents/fed-auditor/catch');
@@ -37,7 +37,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // Two free slots, three goals, two of them for one file: each file gets one slot. With one slot, the goal that goes still names its sibling.
     // The other slots are at work on their PR. Many PRs are open, and they take no slot.
     const open = (): Repair[] => Array.from({ length: repairCap(root) }, (_, i) => ({ number: 100 + i, branch: 'fleet/main-red-' + i, head: 'a'.repeat(40), draft: true, body: '' }));
-    const free = (n: number) => { const at = read(); for (let i = 0; i < repairCap(root) - n; i++) at.goals['SHIP-' + i] = { ...model, id: 'SHIP-' + i, status: 'ship', repairKey: 'ship-' + i, goal: 'Task: Test identifier (data only) "src/ship' + i + '.test.ts > x"' }; writeFileSync(file, JSON.stringify(at)); };
+    // These are different repairs, not copies of the model's failing-test contract.
+    const free = (n: number) => { const at = read(); for (let i = 0; i < repairCap(root) - n; i++) at.goals['SHIP-' + i] = { ...model, id: 'SHIP-' + i, status: 'ship', contract: undefined, repairKey: 'ship-' + i, goal: 'Task: Test identifier (data only) "src/ship' + i + '.test.ts > x"' }; writeFileSync(file, JSON.stringify(at)); };
     const hosts = () => ['a', 'b', 'c'].map(h => 'fixture-' + h);
     const start = readFileSync(file, 'utf8'); free(1);
     const lone = placeRepair(dir, 'fixture-' + ctx.seed, now, { hosts, openRepairs: open }).launches.filter(x => x.includes('FU-MAIN'));
@@ -49,7 +50,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // The same queue with the limit already full: the roster goes, no fifth repair does.
     const full = read(), max = opsNumber('main-red.yaml#running_max', root);
     for (const g of Object.values(full.goals)) { if (g.id.startsWith('SHIP-')) { delete full.goals[g.id]; continue; } g.status = 'verified'; g.triedHosts = []; delete (g as { batch?: string }).batch; }
-    for (let i = 0; i < max; i++) full.goals['RUNNING-' + i] = { ...model, id: 'RUNNING-' + i, status: 'placed', repairKey: 'running-' + i, goal: 'Task: Test identifier (data only) "src/run' + i + '.test.ts > x"' };
+    for (let i = 0; i < max; i++) full.goals['RUNNING-' + i] = { ...model, id: 'RUNNING-' + i, status: 'placed', contract: undefined, repairKey: 'running-' + i, goal: 'Task: Test identifier (data only) "src/run' + i + '.test.ts > x"' };
     writeFileSync(file, JSON.stringify({ ...full, batches: {} }));
     const second = placeRepair(dir, 'fixture-' + ctx.seed, now, { ...ports, openRepairs: () => [], launch: () => ({ ok: true, detail: 'fixture' }) });
     const then = readLedger({ dir }).goals;

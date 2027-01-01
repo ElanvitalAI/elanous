@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-79C06553244FEDC5E070DEB1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31 SHARED-RED-79C06553244FEDC5E070DEB1",
+      "reason": "Release graph dry-run previews the automatic path including packed-service without executing commands, and both focused tests pass."
+    }
+  }
+}

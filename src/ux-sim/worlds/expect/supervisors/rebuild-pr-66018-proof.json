@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-66018-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01 ELAN-ASK-RUN-C21F4937-AAF0-4519-BF7A-DC275A9678B3",
+      "reason": "C1 E1 rebuild PR 66018: closeDoor on missing at action door and same-tick replay in notSigned while preserving judge-door-before-fresh boundaries."
+    }
+  }
+}

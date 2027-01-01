@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/A-GONE-SERVER-CLOSES-ITS-FAILURES": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "A failure about a server that the world ledger has retired or removed ends with the proof «server gone», without a letter and outside the repair numbers; a failure about a name without a row or about a live server stays open."
+    }
+  }
+}

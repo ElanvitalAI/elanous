@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runSimKit } from '../../simkit/run.js';
 
-test('green intake queues only the over-cap head with an OP core waiver', async () => {
+test('green intake admits exact and carried OP core waivers, not changed diffs or other PRs', async () => {
   const parent = mkdtempSync(join(tmpdir(), 'round-cap-waiver-'));
   try {
     const { receipt } = await runSimKit({

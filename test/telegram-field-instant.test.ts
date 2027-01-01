@@ -2,7 +2,6 @@ import { afterEach, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { TelegramBot } from '../src/telegram.js';
 import type { FieldReelRunner } from '../src/field/field-reel.js';
 import type { UserConfig } from '../src/user-config/types.js';
@@ -12,14 +11,6 @@ import { buildUserConfig, saveUserConfig } from '../src/user-config.js';
 const roots: string[] = [];
 afterEach(() => { for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 
-function video(): Buffer {
-  const result = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'color=c=black:s=32x32:r=1',
-    '-frames:v', '1', '-c:v', 'mpeg4', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1'],
-  { maxBuffer: 1024 * 1024 });
-  if (result.status !== 0) throw new Error(`video fixture failed: ${result.stderr.toString()}`);
-  return result.stdout;
-}
-
 async function upload(caption: string, configMode?: 'standard' | 'instant', album = false, subsequentCaptions: Array<string | undefined> = [undefined]) {
   const rootDir = mkdtempSync(join(tmpdir(), 'tg-field-instant-'));
   roots.push(rootDir);
@@ -28,12 +19,13 @@ async function upload(caption: string, configMode?: 'standard' | 'instant', albu
   const subtitles: string[] = [];
   const modes: Array<{ event: string; mode: string; source: string }> = [];
   const originalLog = debug.log;
+  // The runner is the renderer boundary; mode selection and Telegram replies need only non-empty bytes.
+  const reel = Buffer.from('fixture-video');
   debug.log = ((category: string, event: string, data?: Record<string, unknown>) => {
     if (category === 'telegram.field' && event === 'reel-mode') modes.push(data as { event: string; mode: string; source: string });
   }) as typeof debug.log;
   let polls = 0;
   let bot: TelegramBot;
-  const reel = video();
   const runner: FieldReelRunner = async (dir, opts) => {
     runnerModes.push(opts.mode);
     const file = join(dir, 'reel', 'reel-9x16.mp4');
@@ -61,7 +53,7 @@ async function upload(caption: string, configMode?: 'standard' | 'instant', albu
     return Response.json({ ok: true, result: { message_id: 30 } });
   }) as typeof fetch;
   bot = new TelegramBot({ token: '123:test', allowedUsers: [10], fetchImpl, perChatGapMs: 0,
-    fieldRootDir: () => rootDir, fieldReel: { quietMs: 10, runner, autoFeed: false },
+    fieldRootDir: () => rootDir, fieldReel: { quietMs: 10, runner, validate: () => true, autoFeed: false },
     ...(configMode ? { slashContext: { userConfig: { telegram: { fieldReelMode: configMode } } as UserConfig } } : {}),
     onMessage: async () => { throw new Error('field upload must not reach the LLM'); },
   });

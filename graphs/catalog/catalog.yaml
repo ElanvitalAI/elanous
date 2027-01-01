@@ -396,7 +396,7 @@ roles:
     outcomes: [ok, fail]
     effects: mixed
     spawn: runtime
-    body: { ref: "src/workflow-runtime/executor.ts:314", symbol: "wf:<이름> → runWorkflowToCompletion (W1 · 아직 없음)", llm: mixed }
+    body: { ref: "src/graph-unify/wf-graph-native.ts:653", symbol: "wf:<이름> → runWorkflowViaGraphToCompletion (W1 · 아직 없음)", llm: mixed }
     contract: { inputs: [workflow-name, arguments], outputs: [output, outcome] }
 
   - role: approval

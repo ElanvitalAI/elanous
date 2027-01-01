@@ -36,6 +36,24 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (result.status !== 200 || JSON.stringify(result.body.palette?.map(row => row.hex)) !== JSON.stringify(expected) || !result.body.palette?.every(row => row.share === 0.2) || !result.body.system?.provenance?.length) return fail(`${kind} extraction or role mapping failed: ${JSON.stringify(result)}`);
       ctx.recorder.event('design.palette', { kind, colours: result.body.palette.length });
     }
+    // Colours in the same buckets as real backgrounds would not appear as new
+    // HEX rows if mistakenly counted, but would still skew the painted shares.
+    const ordinaryPage = await extract({ source: 'page' }, async (tool, args) => {
+      if (tool !== 'desktop_browser_evaluate' || typeof args.expression !== 'string') return { ok: false, error: 'Unexpected browser request' };
+      const elements = colours.map((backgroundColor, i) => ({
+        style: {
+          display: 'block', visibility: 'visible', opacity: '1', backgroundColor,
+          color: colours[0], borderTopColor: colours[2],
+          borderTopWidth: i === 0 ? '0px' : '2px', borderTopStyle: i === 1 ? 'hidden' : i === 0 ? 'solid' : 'none',
+        },
+        childNodes: i % 2 ? [] : [{ nodeType: 3, textContent: ' \n\t ' }],
+        getBoundingClientRect: () => ({ left: 0, top: 0, right: 10, bottom: 10 }),
+      }));
+      const execute = new Function('document', 'getComputedStyle', 'innerWidth', 'innerHeight', `return ${args.expression}`);
+      return { ok: true, value: JSON.stringify(execute({ querySelectorAll: () => elements }, (el: typeof elements[number]) => el.style, 10, 10)), truncated: false };
+    });
+    if (ordinaryPage.status !== 200 || JSON.stringify(ordinaryPage.body.palette) !== JSON.stringify(page.body.palette)) return fail(`unpainted text or borders changed page colours or shares: ${JSON.stringify(ordinaryPage)}`);
+    ctx.recorder.event('design.palette.unpainted', { colours: ordinaryPage.body.palette?.length });
     const one = await extract({ source: 'page' }, fakeBrowser(['rgb(255, 255, 255)']));
     if (one.status !== 422 || one.body.reason !== 'Not enough distinct colours to map roles.' || one.body.palette?.length !== 1) return fail(`single colour was not refused: ${JSON.stringify(one)}`);
     const unpaintedLeak = await extract({ source: 'page' }, async (tool, args) => {

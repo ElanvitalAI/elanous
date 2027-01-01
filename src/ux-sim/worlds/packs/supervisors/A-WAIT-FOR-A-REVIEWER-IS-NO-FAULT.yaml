@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: A-WAIT-FOR-A-REVIEWER-IS-NO-FAULT
+    module: src/ux-sim/sim-world/supervisors/A-WAIT-FOR-A-REVIEWER-IS-NO-FAULT.ts

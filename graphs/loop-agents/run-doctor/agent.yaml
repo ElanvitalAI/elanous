@@ -90,6 +90,13 @@ elan:
 # tier: info = 옛 재고·생존 KPI(지우지 않고 정보 줄로) · source: pending = 측정원이 아직 없다(note = 누가 짓나 · 꾸미지 않는다).
 kpis:
   - { name: block_resolve_p50_min, consumer: RUN-DOCTOR, tier: primary, at_most: $policies.block_resolve_p50_max_min, unit: "분", source: situation }
+  - { name: failure_route_p50_min, consumer: RUN-DOCTOR, tier: info, at_most: 5, unit: "분", source: failure-inbox }
+  - { name: failure_quick_min, consumer: RUN-DOCTOR, tier: info, at_most: 15, unit: "분", source: failure-inbox }
+  - { name: failure_structural_min, consumer: RUN-DOCTOR, tier: info, at_most: 30, unit: "분", source: failure-inbox }
+  - { name: failure_close_p50_min, consumer: RUN-DOCTOR, tier: info, at_most: 60, unit: "분", source: failure-inbox }
+  - { name: failure_open_over_4h, consumer: RUN-DOCTOR, tier: info, at_most: 0, unit: "건", source: failure-inbox }
+  - { name: failure_duplicate_merge_rate, consumer: RUN-DOCTOR, tier: info, at_least: 1, unit: "비율", source: failure-inbox }
+  - { name: passed_waiting_1h, consumer: RUN-DOCTOR, tier: info, at_most: 0, unit: "PR", source: pr-aging }
   - { name: re_success_ratio, consumer: RUN-DOCTOR, definition: "재시도 성공 비율 — 같은 실패 서명 2회째는 재시도로 세지 않고 판정 갈래로 간다(칸 → BRD 되돌림 · 두뇌 바꾸기 · 몸 교체 → GUARDIAN) · 12-07 17:26 부터 0.34 방치 · 갈래 실행 = RUN-DOCTOR-SIGNATURE-BRANCH", tier: info, at_least: $policies.re_success_ratio_min, unit: "비율" }
   - { name: hand_stall_p50_min, consumer: RUN-DOCTOR, tier: info, at_most: $policies.hand_stall_p50_min_max, unit: "분", from: { file: hand-stall-kpi.json, path: p50Min } }
   - { name: stalled_hands_over_10m, consumer: RUN-DOCTOR, tier: info, at_most: $policies.stalled_hands_over_10m_max, unit: "손", from: { file: hand-stall-kpi.json, path: over10 } }
@@ -156,6 +163,7 @@ supervises:
   # (dsp 는 배정 · 손 풀 크기는 수호자) — 화면 분류 → LLM 오류 멈춤 이어가기 · 재기동 사다리 · KPI 3틱 위반 = 사건 + OP 카드
   - { graph: hand-tab-health, kpis: [hand_tab_healthy] }        # 손탭 건강 (kind tab-health.observe · graphs/triggers/hand-tab-health.yaml)
   # ORGANS-LIVE-FROM-SOURCE (대표 12-06 10:5x «바로 실전 투입» · No shadow mode): 착지 수리 기관의 실전 실행 — organ.yaml supervisor.ref 가 이 닥터 · 착지는 열차(TRAIN-MANAGER)
+  - { graph: failure-captain, kpis: [] }                        # repair captain of repeated failures (src/kit/failure-inbox/captain.ts, every 10 min)
   - { graph: land-repair-organ, kpis: [] }                      # 착지 수리 기관 (graphs/triggers/land-repair-organ.yaml · 30분)
 workers: { kind: [pane-agent], state: [stalled], door: restart, act: retry-loop, after_min: 15 }
 wake:

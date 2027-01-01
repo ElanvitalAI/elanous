@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { handleSessionsStoreFork, handleSessionsStoreGet, handleSessionsStoreList } from './sessions-store.js';
+import { saidWith, sharedToText } from '../../share/shared-thing.js';
 import { loadSession } from '../../session/index.js';
 import {
   HARNESS_SESSION_ORIGIN,
@@ -248,6 +249,26 @@ describe('handleSessionsStoreList — harness origin default hide', () => {
     return await res.json() as { sessions: Array<{ id: string; origin?: string; sourceKind?: string; projectId?: string }>; total: number };
   }
 
+  it('names the bot of the last answer, and nobody once Elanous itself answered', async () => {
+    const chat = createSession({ origin: 'pwa', title: 'chat' }, sessionRoot);
+    const answered = async () => (await list()).sessions.map((s) => (s as { answeredBy?: string }).answeredBy);
+    const add = (role: 'user' | 'assistant', content: string, botTurnOwner?: string) => appendMessage(chat.id, { role, content, ts: new Date().toISOString(), ...(botTurnOwner !== undefined ? { botTurnOwner } : {}) }, sessionRoot);
+    add('user', '@writer a table'); add('assistant', 'here', 'writer'); add('user', 'thanks');
+    expect(await answered()).toEqual(['writer']);
+    add('assistant', 'welcome', '');
+    expect(await answered()).toEqual([undefined]);
+  });
+
+  it('tells the shared picture a chat began with, and nothing once the person wrote with it', async () => {
+    const thing = { kind: 'picture' as const, title: 'IMG_0596.JPG', file: { id: 'att-m1abc-0a1b', name: 'IMG_0596.JPG', type: 'image/jpeg', size: 12 } };
+    const alone = createSession({ origin: 'pwa', title: 'a' }, sessionRoot), spoken = createSession({ origin: 'pwa', title: 'b' }, sessionRoot);
+    addUser(alone.id, sharedToText(thing)); addUser(spoken.id, saidWith('what is this?', [thing]));
+    const shared = Object.fromEntries((await list()).sessions.map((s) => [s.id, (s as { shared?: unknown }).shared]));
+    expect(shared).toEqual({ [alone.id]: { kind: 'picture', title: 'IMG_0596.JPG', picture: 'att-m1abc-0a1b', size: 12 }, [spoken.id]: undefined });
+    addUser(alone.id, '설명해 줘');
+    expect((await list()).sessions.map((s) => (s as { shared?: { asked?: string } }).shared?.asked).filter(Boolean)).toEqual(['설명해 줘']);
+  });
+
   it('기본 목록은 하니스 origin 을 숨기고 사람·신분없는 옛 세션은 남긴다', async () => {
     const human = createSession({ origin: 'cli', title: 'human' }, sessionRoot);
     const old = createSession({ title: 'unlabeled old' }, sessionRoot);
@@ -312,6 +333,18 @@ describe('handleSessionsStoreList — harness origin default hide', () => {
     expect(ids).toContain(human.id);
     expect(ids).toContain(scheduled.id);
     expect(ids).not.toContain(harness.id);
+  });
+
+  it('does not send key-like text in a session read', async () => {
+    const secret = 'sk-' + crypto.randomUUID().replaceAll('-', '') + crypto.randomUUID().replaceAll('-', '');
+    const chat = createSession({ origin: 'pwa', title: 'chat' }, sessionRoot);
+    addUser(chat.id, `before ${secret} after`);
+    const response = handleSessionsStoreGet(new Request(`http://localhost:31415/v1/sessions/store/${chat.id}`), chat.id, OPTS);
+    const body = await response.text();
+    expect(response.status).toBe(200);
+    expect(body.includes(secret)).toBe(false);
+    expect(body.includes('before ')).toBe(true);
+    expect(body.includes(' after')).toBe(true);
   });
 
   it('기본 목록에서 고른 사람 세션은 GET 으로 이어서 열 수 있다', async () => {

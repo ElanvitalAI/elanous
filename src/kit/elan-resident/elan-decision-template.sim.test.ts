@@ -17,6 +17,7 @@ import { elanOrganObserveWith, type KindRunner } from '../../loop-agent/v3/kind-
 import { runListedTick } from '../../loop-agent/v3/listed-tick.js';
 import { budget } from '../tick-clock/index.js';
 import { loadOrgans } from '../elan-organ/spec.js';
+import { runPulseElan } from './pulse.js';
 import { ELAN_DECISION_CONTRACT, judgeElanDecision, parseBrainMissing, type ElanOrganDeps } from './index.js';
 
 const T0 = new Date('2026-12-19T00:00:00.000Z');
@@ -74,6 +75,34 @@ async function tickWith(root: string, now: Date, answerOf: () => string, seen: S
 }
 
 describe('ELAN-DECISION-TEMPLATE', () => {
+  test('NO-DECISION with no executable door still asks the supervisor through the real pulse wrapper', async () => {
+    const root = world();
+    const seen: Seen = { systems: [], cards: [], receipts: [] };
+    const spec = { selfCheck: { afterMin: 1 }, brain: { model: 'stub', perHourMax: 2, timeoutSec: 1, picksMax: 1 } } as const; // 출처: #50052 — two simulated ticks two minutes apart, immediate stub, at most one pick
+    const deps: ElanOrganDeps = {
+      agentId: 'guardian', existence: 'guardian',
+      brain: () => ({ async complete(system: string) { seen.systems.push(system); return { model: 'stub', text: OWNERLESS }; } }),
+      receipt: row => seen.receipts.push(row),
+      owners: () => ['OP'],
+      repair: (key, to, body) => { seen.cards.push({ key, to, body }); return seen.cards.length; },
+    };
+    const first = await runPulseElan(spec, deps, {
+      agentId: 'guardian', address: 'GUARDIAN', supervisor: 'OP', now: T0,
+      kpi: { name: 'demand', target: 0, dir: 'at_most', unit: '' }, value: 1,
+      facts: [], facet: { demand: 1, demandLine: 'one blocked demand', choices: [], organChoices: [] }, acted: {}, actions: [],
+    }, root);
+    const second = await runPulseElan(spec, deps, {
+      agentId: 'guardian', address: 'GUARDIAN', supervisor: 'OP', now: at(2),
+      kpi: { name: 'demand', target: 0, dir: 'at_most', unit: '' }, value: 1,
+      facts: [], facet: { demand: 1, demandLine: 'one blocked demand', choices: [], organChoices: [] }, acted: {}, actions: [],
+    }, root);
+    expect(first.picks).toEqual([]);
+    expect(second.facts.some(line => line.includes('결정 무효 카드'))).toBe(true);
+    expect(seen.cards).toHaveLength(1);
+    expect(seen.cards[0]!.to).toBe('OP');
+    expect(seen.receipts.at(-1)!.noDecision).toEqual({ kind: 'no-action-no-owner', organs: ['scale-dispatch'] });
+  });
+
   test('NO-DECISION: picks [] ⊕ ownerless missing on a breach → «결정 무효» · one supervisor card · receipt noDecision', async () => {
     const root = world();
     const seen: Seen = { systems: [], cards: [], receipts: [] };

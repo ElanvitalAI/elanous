@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PROMISE-KEPT-CHAT-ONE-RULE-BOOK": {
+      "expect": "green",
+      "reason": "Chat and terminal read AGENTS.md, CLAUDE.md and the panel; the files keep exactly what was written into them.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

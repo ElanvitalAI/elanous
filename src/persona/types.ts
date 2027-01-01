@@ -16,6 +16,7 @@ export type PersonaBrand =
   | 'claude' | 'codex' | 'gemini' | 'elanous-as-child' | 'local-llm' | 'auto';
 
 export interface PersonaBot {
+  readonly enabled?: boolean;
   readonly memory: boolean;
   readonly connections: readonly string[];
   readonly automations: readonly string[];

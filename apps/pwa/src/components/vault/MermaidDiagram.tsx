@@ -2,7 +2,7 @@
 
 // ── MermaidDiagram — 옵시디언 노트의 ```mermaid 블록을 SVG 로 그린다 (2026-10-08) ──
 //
-// 원인: VaultMarkdown 은 react-markdown 만 쓰고 mermaid 펜스를 «일반 코드»로 넘겼다 ⇒ 소스 글자가 그대로 보였다.
+// 원인: MarkdownView 은 react-markdown 만 쓰고 mermaid 펜스를 «일반 코드»로 넘겼다 ⇒ 소스 글자가 그대로 보였다.
 // 선택(omni-crawl 조사): 공식 `mermaid` 패키지를 «클라이언트에서» `mermaid.render()` 로 부른다.
 //   - rehype-mermaid 는 기본 전략이 playwright(서버 headless 브라우저)라 정적 export PWA 에 안 맞는다.
 //   - 래퍼 패키지(react-markdown-mermaid 등)는 결국 같은 `mermaid.render` 를 감싼다 — 의존 하나를 더 들일 이유가 없다.

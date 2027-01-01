@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "entries": {
-    "supervisors/TRAIN-SERVE-FENCE": {
+    "supervisors/TRAIN-SERVE-FENCE-SUPERVISORS": {
       "expect": "green",
       "greenSince": "2026-12-13",
       "reason": "The original HQ finishes its running train after lease transfer. Its next departure is fenced and the pending queue line stays intact."

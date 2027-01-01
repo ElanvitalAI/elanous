@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/OWNER-ONLY-REST-OPEN": {
+      "expect": "green",
+      "reason": "The running-work route asks only the owner's computers and retains the existing local behavior.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

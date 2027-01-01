@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/POWERSHELL-SHOWS-WHAT-IT-WOULD-DO": {
+      "expect": "green",
+      "greenSince": "POWERSHELL-SHOWS-WHAT-IT-WOULD-DO",
+      "reason": "An unpreviewed PowerShell script reports that its effects cannot be shown before it runs."
+    }
+  }
+}

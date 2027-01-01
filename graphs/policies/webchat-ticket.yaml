@@ -1,0 +1,5 @@
+# The ticket that brings a signed-in member to the chat on the member's own computer. The member server signs it, the computer checks it.
+# id: public half of an Ed25519 key, 43 letters (base64url of the raw 32 bytes). An empty list accepts no ticket.
+# Two may stand here at once, so that a key can be changed without a gap. The private half never leaves the member server.
+publicKeys:
+  t2701a: XMBh4lJxinSclBlz82dJxGUrbl1ceibK0ezJssxQkeY

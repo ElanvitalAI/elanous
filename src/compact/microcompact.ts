@@ -15,6 +15,7 @@ import {
   appendArchiveEntry,
   getDefaultArchiveDir,
 } from './archive.js';
+import { outcomeNote } from './done-so-far.js';
 import { DEFAULT_COMPACT_POLICY, type CompactPolicy } from './types.js';
 
 const MICROCOMPACT_PLACEHOLDER = '[Old tool result content cleared]';
@@ -78,7 +79,7 @@ export function applyMicrocompact(
         block.type !== 'tool_result'
         || typeof block.content !== 'string'
         || block.content === MICROCOMPACT_PLACEHOLDER
-        || block.content.startsWith(`${MICROCOMPACT_PLACEHOLDER}\n[tool_use_id: `)
+        || block.content.startsWith(`${MICROCOMPACT_PLACEHOLDER}\n[`)
         || /^\[Full output saved to: .*\]\n\[tool_use_id: /.test(block.content)
       ) {
         // Array content (image tool_result) is opaque to microcompact —
@@ -89,9 +90,9 @@ export function applyMicrocompact(
         continue;
       }
       // Keep the host-bound selector in the prompt, not just in the archive.
-      const replacement = policy.archiveEnabled
+      const replacement = (policy.archiveEnabled
         ? `${MICROCOMPACT_PLACEHOLDER}\n[tool_use_id: ${JSON.stringify(block.tool_use_id)}] [sha256-utf16le: ${createHash('sha256').update(block.content, 'utf16le').digest('hex')}]`
-        : MICROCOMPACT_PLACEHOLDER;
+        : MICROCOMPACT_PLACEHOLDER) + outcomeNote(block); // the words go, how it ended stays
       if (policy.archiveEnabled && !appendArchiveEntry(
         {
           ts: now(),

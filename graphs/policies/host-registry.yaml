@@ -54,11 +54,11 @@ axes:
   brain:
     values: [agy, claude, codex, gemini, glm, grok]
   capability:
-    values: [windows-sandbox, userns, no-userns, gate-mirror, build-smoke, tsc-slot, disk, desktop-test-win, desktop-test-mac, gh-auth, brain-login, brain-login:grok, brain-login:claude] # declare userns only after the host's unprivileged network namespace probe succeeds
+    values: [windows-sandbox, userns, no-userns, dotnet, gate-mirror, build-smoke, tsc-slot, disk, desktop-test-win, desktop-test-mac, gh-auth, brain-login, brain-login:grok, brain-login:claude] # declare capabilities only after the corresponding host probe succeeds
   role:
     # win-test (HOST-HEALTH-WINDOWS-PROBE A5 · 12-16): a Windows real-machine host for the win-receipt runner only — not in
     # gate-review-hand (role:test would make it a pregate · test-run · review candidate · 대표 12-07 «손 배정 없음»)
-    values: [hq, hand, gate, test, test-shard, review, burst, codex-mirror, release-host, release-absorb, golden-image, els, browser, service, win-test, mission-pad, judge-body, judge-park, office-pc]
+    values: [hq, hand, gate, test, test-shard, review, burst, codex-mirror, codex-only-mirror, release-host, release-absorb, golden-image, els, browser, service, win-test, mission-pad, judge-body, judge-park, office-pc]
   cloud:
     values: [gcp, aws, local, runpod]
   billing:
@@ -87,6 +87,9 @@ axes:
     values: [git-locks]
   experiment:
     values: [allowed]
+  # READINESS-ONE-SERVER-IS-NOT-THE-ROUND: a server its keeper wants measured and never repaired (src/kit/host-readiness/live.ts KEPT_TAG).
+  repair:
+    values: [kept-as-it-is]
   # WIN-TEST-HOST-PARALLELS-REGISTER: a host carrying a Parallels Windows VM for the win-receipt runner — the VM (name or UUID)
   # and its base snapshot NAME (graphs/policies/land-win-real-machine.yaml runner.prl). The VM itself is not a registry row.
   prl-vm:   # a name may hold spaces («Windows 11» · passed to prlctl as one quoted argument) · a UUID is safest
@@ -104,19 +107,33 @@ implies:
 # by load: a host in both pools whose load1/cores passes a pool's load_max leaves every pool but the one that needs it most; a pool
 # with no host under its load_max borrows the least-loaded host from another pool that keeps ≥ min_hosts (the tag moves, it is not copied).
 host_pools:
+  # 12-28 (IDLE-SERVERS-TAKE-WORK): one reading of 0.93 took the implementation role off a 16-core server for one to two hours, and
+  # the largest local machine stood outside for 24 hours after one reading of 1.00. Twelve of 32 servers did nothing while 2,200 goals
+  # waited. The placer refuses an overloaded server by itself on every tick, so this split only acts on a real, lasting overload and
+  # a server comes back soon. return_wait_max_min = the longest wait after repeated overloads.
+  # 12-31: one reading of 1.47 at 12:16 still took the role off that machine, and it stayed away for seven hours, because every short
+  # peak over 1.0 started the 20 minutes again. overload_after_min = the load must stay over load_max this long before a role is taken.
+  # return_peak_max_min = a peak that ends within this time does not start the quiet interval again. away_max_min = after this time the
+  # role is back with the first reading at or below load_max.
   gate:
     tag: 'role:gate'
-    load_max: 0.9
-    # Guardian return hysteresis: conservative margin and 30-minute observation window.
-    return_load: 0.5
-    return_after_min: 30
+    load_max: 1.4
+    return_load: 1.0
+    return_after_min: 10
+    return_wait_max_min: 20
+    overload_after_min: 20
+    return_peak_max_min: 10
+    away_max_min: 60
     min_hosts: 1
   implementation:
     tag: 'role:hand'
-    load_max: 0.9
-    # Guardian return hysteresis: conservative margin and 30-minute observation window.
-    return_load: 0.5
-    return_after_min: 30
+    load_max: 1.4
+    return_load: 1.0
+    return_after_min: 10
+    return_wait_max_min: 20
+    overload_after_min: 20
+    return_peak_max_min: 10
+    away_max_min: 60
     min_hosts: 1
 
 # Route purposes that select by tag instead of by legacy role (src/kit/resource-facts/route.ts eligibility).
@@ -146,7 +163,8 @@ reconcile:
   # GUARDIAN-HOST-HEAL (12-17): an untagged active row that a census instance matches by name gets its `cloud:<provider>` tag back
   # (safe heal · drift kind cloud-tag-missing) — from then on it is judged like every VM (stopped → power row · gone → retire).
   # Self-heal (the reconcile graph applies these as GUARDIAN · everything else stays a proposal):
-  #   cloud-unregistered → add the row with health onboarding and only its cloud tag (no role tag = no consumer picks it)
+  #   cloud-unregistered → add the row with health onboarding, its cloud tag and, for a spot, billing:spot (no role tag = no consumer picks it)
+  #   billing-tag-missing → an active row of a spot without a billing tag gets billing:spot (the cloud says so)
   #   registry-missing   → retire, only when the row is not the HQ and its route health is not healthy (a host that still
   #                        answers is a naming drift, not a dead VM — alert, never retire)
   # A failed act escalates to escalate_to (the OP door relays it to 대표 by Telegram).
@@ -173,7 +191,7 @@ reconcile:
   # login no longer blinds the census (12-11: «gcp unavailable · drift []»). A project no caller can read = GCP unavailable.
   # No `gcp_census` = the old single-project gcloud default (the CLI's active account and project).
   gcp_census:
-    projects: [pearlplaygroud, elanous-ops, elanous-user-ops]
+    projects: [example-project, elanous-ops, elanous-user-ops]
     impersonate: 'guardian-sa@{project}.iam.gserviceaccount.com'
     callers: [joosung@elanvital.ai, user-email]
 

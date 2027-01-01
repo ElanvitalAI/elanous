@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SWEEP-GUARDIAN-LEDGER-BLOAT": {
+      "expect": "green",
+      "reason": "The shared signal writer refuses oversized rows and bounds retained bytes before patrol.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

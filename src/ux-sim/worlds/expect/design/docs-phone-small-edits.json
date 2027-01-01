@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-PHONE-SMALL-EDITS": {
+      "expect": "green",
+      "greenSince": "2027-01-01 GOAL-LAND-REPAIR-67083-PROOF",
+      "reason": "The scene uses the authorized document door for edits and retains the read-only link check."
+    }
+  }
+}

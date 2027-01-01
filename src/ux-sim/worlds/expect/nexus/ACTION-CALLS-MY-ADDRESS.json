@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/ACTION-CALLS-MY-ADDRESS": {
+      "expect": "green",
+      "greenSince": "ACTION-CALLS-MY-ADDRESS",
+      "reason": "The action and approval routes run with a played phone and outside network."
+    }
+  }
+}

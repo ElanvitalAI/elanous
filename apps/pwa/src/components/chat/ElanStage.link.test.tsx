@@ -4,7 +4,9 @@ import { afterEach, expect, test } from 'bun:test';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { DaemonContext } from '@/components/providers/DaemonProvider';
 import { ElanStage } from './ElanStage';
-import { daemonOf, fakeDaemon } from './ElanStage.browser-test-support';
+import { daemonOf, fakeDaemon, onAVisiblePage } from './ElanStage.browser-test-support';
+
+onAVisiblePage();
 
 let tree: ReactTestRenderer | undefined;
 afterEach(async () => { if (tree) await act(async () => { tree!.unmount(); }); tree = undefined; });
@@ -19,7 +21,7 @@ test('DESKTOP-SIDE-PANEL-WORK: a chat with no project, in the desktop app, reads
     const d = fakeDaemon();
     const daemon = daemonOf(d.client);
     await act(async () => {
-      tree = create(<DaemonContext.Provider value={daemon}><ElanStage project={null}><p data-chat>conversation</p></ElanStage></DaemonContext.Provider>);
+      tree = create(<DaemonContext.Provider value={daemon}><ElanStage><p data-chat>conversation</p></ElanStage></DaemonContext.Provider>);
       await new Promise((r) => setTimeout(r, 5));
     });
     // the first read (no organs) is the past; the long-poll then waits on version 0
@@ -29,7 +31,7 @@ test('DESKTOP-SIDE-PANEL-WORK: a chat with no project, in the desktop app, reads
     expect(said).toEqual(['elanous-stage-link {"kind":"live","organ":"mission-1"}']);
     await d.release({ organs: [{ ...organ, dissolved: true }], version: 2 });
     expect(said).toEqual(['elanous-stage-link {"kind":"live","organ":"mission-1"}', 'elanous-stage-link {"kind":"dissolved","organ":"mission-1"}']);
-    // the chat itself never bloomed (not its project)
+    // the chat itself never opened the stage: nobody pressed «Show»
     expect(tree!.root.findAll((n) => typeof n.type === 'string' && n.props['data-elanous-stage-tile'] !== undefined).length).toBe(0);
   } finally {
     console.log = log;

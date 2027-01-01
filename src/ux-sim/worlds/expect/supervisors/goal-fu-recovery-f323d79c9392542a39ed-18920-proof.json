@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-F323D79C9392542A39ED-18920-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A repair that lost its target receives the missing pin and recovery guidance, and merging it preserves both histories and passes the real hook."
+    }
+  }
+}

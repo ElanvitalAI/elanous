@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "self-implement/WEAVE-ORCHESTRATOR-TEST-BOTH-FORMS": {
+      "expect": "green",
+      "reason": "Both graph forms run the same orchestrator tests with identical assertion counts.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

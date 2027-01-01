@@ -29,9 +29,9 @@ const listed = (core: ReturnType<typeof createElsCore>) => JSON.parse(core.list(
   tabs: Array<{ id: string; label: string; master?: true }>; panes: Array<{ pane: string; title: string; master?: true }>;
 };
 
-test('policy file declares the master seats [OP, CLAUDE-OP], the «★ master» badge and a 30 s verdict window; a malformed pack throws', () => {
+test('policy file declares the master seats [DIRECTOR, OP, CLAUDE-OP], the «★ master» badge and a 30 s verdict window; a malformed pack throws', () => {
   const policy = masterTabsPolicyFrom(parseYaml(readFileSync(MASTER_TABS_POLICY_FILE, 'utf8')));
-  expect(policy.seats).toEqual(['OP', 'CLAUDE-OP']);
+  expect(policy.seats).toEqual(['DIRECTOR', 'OP', 'CLAUDE-OP']);
   expect(policy.badge).toBe('★ master');
   expect(policy.peerCacheSec).toBe(30);
   expect(() => masterTabsPolicyFrom('nope')).toThrow('not a map');

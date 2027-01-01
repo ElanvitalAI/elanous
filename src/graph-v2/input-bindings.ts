@@ -1,9 +1,19 @@
+// Identity follows the lowered node payload, without adding fields to the runner input or its version hash.
+const literalInputs = new WeakSet<object>();
+export function isOldFormLiteralInput(input: unknown): boolean {
+  return !!input && typeof input === 'object' && literalInputs.has(input);
+}
+export function markOldFormLiteralInput(input: unknown): void {
+  if (input && typeof input === 'object') literalInputs.add(input);
+}
+
 /** Resolve whole-value Graph v2 bindings for node input payloads. */
 export function bindGraphV2NodeInput(
   nodeInput: unknown,
   graphInput: unknown,
   outputs: Readonly<Record<string, unknown>>,
 ): unknown {
+  if (isOldFormLiteralInput(nodeInput)) return nodeInput;
   const root = graphInput && typeof graphInput === 'object'
     ? graphInput as Record<string, unknown> : {};
   const omittedOptional = Symbol('omitted optional graph input');

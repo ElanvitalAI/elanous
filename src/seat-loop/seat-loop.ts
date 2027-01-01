@@ -24,6 +24,7 @@ import { getUserConfig } from '../user-config/reader.js';
 import type { PersonaLoopConfig, SeatLoopConfig, SeatLoopMode, UserConfig } from '../user-config/types.js';
 import { checkSeatBudget, type RunningSeatPod } from '../org/seat-budget.js';
 import { DEFAULT_STALL_PARENTS, findStalls } from '../org/stall-escalation.js';
+import { ONE_CALL_ENV } from '../session/program-chats.js';
 import { openMsgStore, type MessageEnvelope } from '../msg/msg-store.js';
 import { loadLayeredPersonaDirs, resolveRepositoryPersonaDir, resolveStatePersonaDir } from '../persona/global-registry.js';
 import { orderedPersonaTodos, personaTodoPath, readPersonaTodos, type PersonaTodo } from '../persona/persona-todo.js';
@@ -164,7 +165,7 @@ export function seatLoopLaunchCommand(seat: string, args: readonly string[],
 const defaultRun = async (args: string[], seat: string, launchSeat?: (role: string) => string): Promise<string> => {
   const { argv, cwd, env } = seatLoopLaunchCommand(seat, args, launchSeat ?? seatLoopLaunchSeat);
   const { stdout } = await exec(argv[0]!, argv.slice(1), {
-    cwd, env, encoding: 'utf8',
+    cwd, env: args[0] === 'agent' && args.includes('--no-tools') ? { ...env, [ONE_CALL_ENV]: '1' } : env, encoding: 'utf8',
     timeout: args[0] === 'harness' && args[1] === 'say' ? 3_600_000 : 120_000, maxBuffer: 4 * 1024 * 1024,
   });
   return stdout;

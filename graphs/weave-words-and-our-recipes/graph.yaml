@@ -8,7 +8,8 @@ entry: handler
 nodes:
   - id: handler
     type: agent
-    recipe: handler:kit-trigger-lock-simulation
+    handler: kit-trigger-lock-simulation
+    with: { syntheticLock: { occupied: false } }
   - id: command
     type: agent
     recipe: cmd:echo

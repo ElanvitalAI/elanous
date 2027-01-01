@@ -11,6 +11,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useOptionalNexusClient } from '@/nexus/hooks/use-nexus-context';
 import { Button } from '@/components/ui/button';
+import { PlainError } from '@/components/shell/PlainError';
+import { useWords, type Words } from '@/lib/screen-words';
+import { SettingsCard } from './SettingsCard';
 
 interface AuditEntry {
   ts: number;
@@ -37,6 +40,7 @@ interface TestState {
 const AUDIT_TAIL = 1;     // we only need the most recent pushcut entry
 
 export function PushcutSettingsCard() {
+  const t = useWords();
   const client = useOptionalNexusClient();
   const [audit, setAudit] = useState<AuditState>({ status: 'idle' });
   const [test, setTest] = useState<TestState>({ status: 'idle' });
@@ -92,23 +96,23 @@ export function PushcutSettingsCard() {
       if (res.ok && body.ok) {
         setTest({
           status: 'ok',
-          banner: `✓ sent → ${body.notificationName ?? '(unknown)'}`,
+          banner: t('Sent to {name}', { name: body.notificationName ?? 'Pushcut' }),
         });
         // Refresh the audit panel so the new entry shows up.
         void refresh();
       } else {
         setTest({
           status: 'error',
-          banner: `✗ ${body.reason ?? `HTTP ${res.status}`}${body.hint ? ` · ${body.hint}` : ''}`,
+          banner: `${body.reason ?? `HTTP ${res.status}`}${body.hint ? ` · ${body.hint}` : ''}`,
         });
       }
     } catch (err) {
       setTest({
         status: 'error',
-        banner: `✗ ${(err as Error).message}`,
+        banner: (err as Error).message,
       });
     }
-  }, [client, refresh]);
+  }, [client, refresh, t]);
 
   useEffect(() => {
     void refresh();
@@ -118,91 +122,68 @@ export function PushcutSettingsCard() {
 
   const last = audit.lastEntry;
   const lastDeliveryAgo = last
-    ? formatAgo(Date.now() - last.ts)
-    : '(no Pushcut deliveries recorded yet)';
+    ? formatAgo(Date.now() - last.ts, t)
+    : t('Nothing sent yet');
 
   return (
-    <section
+    <SettingsCard
       data-testid="pushcut-settings-card"
-      className="rounded border border-border/60 bg-card/40 p-4 shadow-sm"
-    >
-      <header className="mb-2 flex items-start justify-between gap-2">
-        <h3 className="text-sm font-semibold">📲 Pushcut HITL channel</h3>
-        <Button
-          data-testid="pushcut-settings-refresh"
-          variant="ghost"
-          size="sm"
-          onClick={() => void refresh()}
-          aria-label="Refresh Pushcut status"
-        >
-          ↻
+      title={t('Questions on your iPhone (Pushcut)')}
+      lead={t('Elanous can ask you through the Pushcut app when you are away.')}
+      actions={(
+        <Button data-testid="pushcut-settings-refresh" variant="ghost" onClick={() => void refresh()}>
+          {t('Refresh')}
         </Button>
-      </header>
-
+      )}
+    >
       <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 text-xs">
-        <dt className="text-muted-foreground">Last delivery</dt>
-        <dd
-          data-testid="pushcut-last-delivery"
-          className="font-mono"
-        >
+        <dt className="text-muted-foreground">{t('Last sent')}</dt>
+        <dd data-testid="pushcut-last-delivery">
           {audit.status === 'loading' ? '…' : lastDeliveryAgo}
         </dd>
         {last ? (
           <>
-            <dt className="text-muted-foreground">Last answer</dt>
-            <dd className="font-mono">{last.answer ? 'yes' : 'no'} · {last.elapsedMs}ms</dd>
-            <dt className="text-muted-foreground">Last requestId</dt>
-            <dd className="font-mono break-all">{last.requestId}</dd>
+            <dt className="text-muted-foreground">{t('Last answer')}</dt>
+            <dd>{last.answer ? t('Yes') : t('No')} · {last.elapsedMs}ms</dd>
+            <dt className="text-muted-foreground">{t('Number of the question')}</dt>
+            <dd className="break-all font-mono">{last.requestId}</dd>
           </>
         ) : null}
-        <dt className="text-muted-foreground">Total recorded</dt>
-        <dd className="font-mono">
+        <dt className="text-muted-foreground">{t('Sent in all')}</dt>
+        <dd>
           {audit.status === 'ok' ? audit.count ?? 0 : '—'}
         </dd>
       </dl>
 
       {audit.status === 'error' ? (
-        <p className="mt-2 text-xs text-destructive">
-          audit fetch failed: {audit.error}
-        </p>
+        <PlainError raw={audit.error}>{t('Could not read what was sent. Press Refresh to try again.')}</PlainError>
       ) : null}
 
-      <div className="mt-3 flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Button
           data-testid="pushcut-test-button"
           variant="outline"
-          size="sm"
           disabled={test.status === 'sending'}
           onClick={() => void fireTest()}
         >
-          {test.status === 'sending' ? '…' : 'Test notification'}
+          {test.status === 'sending' ? '…' : t('Send a test')}
         </Button>
-        {test.banner ? (
-          <span
-            data-testid="pushcut-test-banner"
-            className={
-              test.status === 'ok'
-                ? 'text-xs text-emerald-600 font-mono'
-                : 'text-xs text-destructive font-mono'
-            }
-          >
-            {test.banner}
-          </span>
+        {test.banner ? (test.status === 'ok'
+          ? <span data-testid="pushcut-test-banner" role="status" className="text-xs text-emerald-700 dark:text-emerald-400">{test.banner}</span>
+          : <PlainError data-testid="pushcut-test-banner" raw={test.banner}>{t('The test was not sent. Check the Pushcut key.')}</PlainError>
         ) : null}
       </div>
 
-      <p className="mt-2 text-[11px] text-muted-foreground">
-        Audit log: <span className="font-mono">$ELANOUS_DIR/hitl-log.jsonl</span>{' '}
-        (rotates at 100 MB · cv-3 β-4)
+      <p className="text-xs text-muted-foreground">
+        {t('Everything sent is written down in')} <code className="rounded bg-muted px-1">$ELANOUS_DIR/hitl-log.jsonl</code>
       </p>
-    </section>
+    </SettingsCard>
   );
 }
 
-function formatAgo(deltaMs: number): string {
-  if (deltaMs < 0) return 'just now';
-  if (deltaMs < 60_000) return `${Math.floor(deltaMs / 1000)}s ago`;
-  if (deltaMs < 3_600_000) return `${Math.floor(deltaMs / 60_000)}m ago`;
-  if (deltaMs < 86_400_000) return `${Math.floor(deltaMs / 3_600_000)}h ago`;
-  return `${Math.floor(deltaMs / 86_400_000)}d ago`;
+function formatAgo(deltaMs: number, t: Words): string {
+  if (deltaMs < 60_000) return t('just now');
+  if (deltaMs < 3_600_000) return t('{n} min ago', { n: Math.floor(deltaMs / 60_000) });
+  if (deltaMs < 86_400_000) return t('{n} h ago', { n: Math.floor(deltaMs / 3_600_000) });
+  return t('{n} days ago', { n: Math.floor(deltaMs / 86_400_000) });
 }

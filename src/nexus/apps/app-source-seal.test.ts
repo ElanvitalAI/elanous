@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { reopenSealedAppSource, sealAppSource } from './app-source-seal.js';
+import { writeDesignCards } from '../../app-build-docs/cards-file.js';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -50,6 +51,25 @@ test('verified source-artifact@1 bytes are copied into a private atomic seal wit
   expect(existsSync(join(sealed.sealPath, '.elanous', 'seal.json'))).toBe(true);
   expect(existsSync(join(sealed.sealPath, 'seal.json'))).toBe(false);
   expect(existsSync(join(sealed.sealPath, 'source-artifact.json'))).toBe(false);
+});
+
+test('project design cards do not enter or prevent the real source seal', async () => {
+  const { input, appRoot } = fixture();
+  expect(writeDesignCards(appRoot, { assumptions: [{ source: 'assumed', statement: 'assumed: local' }] })).toBe(true);
+  const sealed = await sealAppSource(input);
+  expect(sealed.files).toBe(3);
+  expect(existsSync(join(sealed.sealPath, '.elanous', 'design', 'cards.json'))).toBe(false);
+  expect(sealed.frontendAssets?.has('cards.json')).toBe(false);
+  expect(writeDesignCards(appRoot, { live: 'https://notes--owner.elanous.app' })).toBe(true);
+  expect((await sealAppSource(input)).artifactDigest).toBe(sealed.artifactDigest);
+  const design = join(appRoot, '.elanous', 'design');
+  writeFileSync(join(design, '.cards-00000000-0000-4000-8000-000000000000.tmp'), '{}', { mode: 0o600 });
+  expect((await sealAppSource(input)).artifactDigest).toBe(sealed.artifactDigest);
+  writeFileSync(join(design, 'unrecognized'), 'unexpected', { mode: 0o600 });
+  await expect(sealAppSource(input)).rejects.toThrow('app source seal refused');
+  rmSync(join(design, 'unrecognized'));
+  symlinkSync(join(appRoot, 'ARCHITECTURE.md'), join(design, 'unexpected'));
+  await expect(sealAppSource(input)).rejects.toThrow('app source seal refused');
 });
 
 test('sealed bytes reopen after source removal without a new build authority or reseal', async () => {

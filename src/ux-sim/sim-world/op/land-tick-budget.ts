@@ -99,7 +99,7 @@ export function landTickBudgetFailures(scene: ReturnType<typeof runLandTickBudge
   if (!a1 || !a2 || !a3 || !a4) return ['an audit returned a reason'];
   const acts1 = a1.acts.map(a => `${a.class}:${a.act}:${a.pr ?? a.host}`);
   if (a1.first?.class !== 'classify-red-hold' || a1.first.owner !== 'TRAIN-MANAGER' || a1.first.step !== 0) f.push(`a1 first ${JSON.stringify(a1.first)}`);
-  for (const must of ['classify-red-hold:reclassify-request:43408', 'classify-red-hold:reclassify-request:44393', 'ratchet-violation:repair-one:44506',
+  for (const must of ['classify-red-hold:reclassify-request:43408', 'classify-red-hold:reclassify-request:44393', 'ratchet-violation:ratchet-owner-request:44506',
     'host-only-red:quarantine-request:host-a', 'repair-lane-conflict:repair-one:44403',
     'repair-lane-conflict:author-notice:44403', 'review-hold:reviewer-reassign-request:44197']) {
     if (!acts1.includes(must)) f.push(`a1 missing act ${must}`);
@@ -111,12 +111,12 @@ export function landTickBudgetFailures(scene: ReturnType<typeof runLandTickBudge
   if (a1.top.length !== 5) f.push(`a1 top ${a1.top.length}`);
   if (a1.total !== 19) f.push(`a1 total ${a1.total}`);
   if (!a1.acts.every(a => a.owner && (a.rc === 0 || a.out?.startsWith('branch-unknown')))) f.push('a1 an act without owner or rc');
-  // Both heads are queued directly, including a head with no known branch.
-  const ratchet = a1.acts.find(a => a.act === 'repair-one' && a.pr === 44506);
-  if (ratchet?.argv.join(' ') !== `repair-wake 44506 --head ${'c'.repeat(40)}` || ratchet.rc !== 0) f.push(`a1 repair-one argv ${ratchet?.argv.join(' ')}`);
+  // A ratchet red goes to its owner by mail, once a head (#61418); the merge conflict is queued for repair, with no known branch.
+  const ratchet = a1.acts.filter(a => a.act === 'ratchet-owner-request');
+  if (ratchet.length !== 1 || ratchet[0]!.owner !== 'RUN-DOCTOR' || ratchet[0]!.rc !== 0 || !ratchet[0]!.argv.some(a => a.includes('#44506 @cccccccccccc'))) f.push(`a1 ratchet owner ${JSON.stringify(ratchet)}`);
   const lane = a1.acts.find(a => a.act === 'repair-one' && a.pr === 44403);
   if (lane?.argv.join(' ') !== `repair-wake 44403 --head ${'e'.repeat(40)}` || lane.rc !== 0 || scene.calls.some(c => c.includes('{branch}'))) f.push(`a1 repair lane ${JSON.stringify(lane)}`);
-  if (scene.wakes.length !== 2 || !scene.wakes.some(w => w.pr === 44506 && w.head === 'c'.repeat(40)) || !scene.wakes.some(w => w.pr === 44403 && w.head === 'e'.repeat(40))) f.push(`repair wakes ${JSON.stringify(scene.wakes)}`);
+  if (scene.wakes.length !== 1 || !scene.wakes.some(w => w.pr === 44403 && w.head === 'e'.repeat(40))) f.push(`repair wakes ${JSON.stringify(scene.wakes)}`);
   // host-only red goes to the guardian
   if (a1.acts.find(a => a.act === 'quarantine-request')?.owner !== 'GUARDIAN') f.push('quarantine not to GUARDIAN');
   // audit 2: not shrunk → step 1 = up of TRAIN-MANAGER (TC) · same-head acts never repeated

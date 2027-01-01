@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/COREFIX-48418": {
+      "expect": "green",
+      "reason": "A request survives a snapshot outage longer than the inbox window.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

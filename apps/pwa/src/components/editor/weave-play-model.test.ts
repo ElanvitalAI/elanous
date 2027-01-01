@@ -4,11 +4,18 @@ import { getWeavePlayAssumptions, playWeave, PLAY_DOOR_MISSING, WEAVE_PLAY_OUTPU
 import type { EdgeReport, PlayOutput } from '../../../../../src/nexus/api/weave-play-wire';
 import { FAKE_ASSUMPTIONS, FAKE_GRAPH, FAKE_GRAPH_ID, fakePlayDoor } from './weave-play-fake';
 import {
-  activeSet, canvasStatusOf, changedWith, continueRequest, designImageSrc, designOutputView, edgeRowsSorted, elanSimUnlinked, emptySession, liveEditDraft, outputTabs,
+  activeSet, canvasStatusOf, changedWith, continueRequest, designImageSrc, designOutputView, edgeRowsSorted, elanSimUnlinked, emptySession, failedPlaySteps, liveEditDraft, outputTabs,
   overlayLedgerOf, parseSetYaml, parseWeavePlayOutputPolicy, parseWebPreviewSizes, passRateText, phaseOf, pickOutputTab, playOverlay,
   playRequest, playStatusLine, renderWebPreview, setDiffLines, setYaml, stripAnsi, terminalView, terminalWorkbenchCell, TERMINAL_EMPTY_LINE,
   valueOf, WEB_PREVIEW_SIZES, webSandboxFrame,
 } from './weave-play-model';
+
+test('failed steps use ordered recorded reasons and omit recovered or unknown nodes', () => {
+  const exit = (seq: number, node: string, outcome: string, reason?: string) => ({ seq, ts: '', type: 'node-exit' as const, node, outcome, reason });
+  expect(failedPlaySteps([])).toEqual([]);
+  expect(failedPlaySteps([exit(3, 'a', 'error', 'later'), exit(1, 'a', 'failed', 'first'), exit(2, 'b', 'failed'), exit(4, 'b', 'done'), exit(5, 'c', 'unknown', 'not an error')])).toEqual([{ node: 'a', reason: 'first' }]);
+  expect(failedPlaySteps([exit(1, 'x', 'failed', '  ')])).toEqual([{ node: 'x', reason: null }]);
+});
 
 const intent = { graphId: FAKE_GRAPH_ID, yaml: 'nodes: []', set: '기본' };
 const Y = { yaml: 'nodes: []' };

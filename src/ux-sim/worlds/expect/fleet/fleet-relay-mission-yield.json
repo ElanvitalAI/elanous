@@ -4,7 +4,7 @@
     "fleet/FLEET-RELAY-MISSION-YIELD": {
       "expect": "green",
       "greenSince": "2026-12-12",
-      "reason": "The relay worker fails over and ships, stops at 200 turns after tool use, and the fleet conductor rewrites refused goals and classifies all four failure summaries as retryable."
+      "reason": "The relay worker fails over and ships, ends when it only repeats itself after tool use, and the fleet conductor rewrites refused goals and classifies all failure summaries as retryable."
     }
   }
 }

@@ -20,8 +20,9 @@ const READ: Readonly<Record<string, readonly [number, string]>> = {
   'src/worker/subagent-relay-live.ts': [1, 'the root it was given'],
 };
 const code = (text: string): string => text.replace(/\/\*[\s\S]*?\*\//gu, '').replace(/(^|\s)\/\/.*$/gmu, '$1');
-const opensSeen = (text: string): number => { const c = code(text); return READS_PROCESSES.test(c) ? (c.match(OPENS) ?? []).length : 0; };
-const walksHome = (text: string): boolean => WALKS_HOME.test(code(text));
+// Every pull request pays for this walk (12-29: 69 s on a busy server). The remarks are taken out only of a file that has the word at all.
+const opensSeen = (text: string): number => { if (!text.includes('lsof')) return 0; const c = code(text); return READS_PROCESSES.test(c) ? (c.match(OPENS) ?? []).length : 0; };
+const walksHome = (text: string): boolean => (/\bfind\b/u.test(text) && /HOME|~/u.test(text) || text.includes('homedir()')) && WALKS_HOME.test(code(text));
 
 function* sources(dir: string): Generator<string> {
   for (const e of readdirSync(dir, { withFileTypes: true })) {

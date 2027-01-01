@@ -52,10 +52,10 @@ const HTML = '<!doctype html><html><head><title>골목 커피</title></head><bod
 const press = async (what: string): Promise<void> => { await act(async () => { document.querySelector(`[data-elanous-chat-page-${what}]`)!.dispatchEvent(new window.Event('click', { bubbles: true })); await new Promise((done) => setTimeout(done, 20)); }); };
 const show = async (): Promise<void> => { await act(async () => { root.render(<AnswerPage html={HTML} drawn code={<code />} />); }); };
 
-test('in the desktop app pressing the picture opens the page in a tab of its own; again, the same address', async () => {
+test('in the desktop app the page opens in a tab of its own; again, the same address', async () => {
   agent = 'x @elanous/desktop/0.4.28 Electron/37';
   await show();
-  await press('picture');
+  await press('browser');
   await press('browser');
   expect(sent.map((row) => [row.html.includes('한 잔'), row.at])).toEqual([[true, undefined], [true, `/made/${'a'.repeat(32)}`]]);
   const link = `elanous://open-in-browser?url=${encodeURIComponent(`http://127.0.0.1:9/made/${'a'.repeat(32)}`)}&tab=own`;
@@ -81,12 +81,20 @@ test('when the app does not take the page, the empty tab is closed and the card 
   expect(host.querySelector('[role="status"].text-destructive')).not.toBeNull();
 });
 
-test('a card that takes entries is not covered; every view of one card has its own mark', async () => {
+test('every view of one card has its own mark', async () => {
   const load = async (): Promise<Response> => new Response(HTML, { headers: { 'content-type': 'text/html' } });
   await act(async () => { root.render(<><ChatPageCard name="a.html" load={load} /><ChatPageCard name="a.html" load={load} /></>); });
-  expect(document.querySelector('[data-elanous-chat-page-picture]')).toBeNull();
   await press('side');
   const ids = [...document.querySelectorAll('article[data-elanous-chat-page-id]')].map((el) => el.getAttribute('data-elanous-chat-page-id'));
   expect(new Set(ids).size).toBe(2);
   expect(document.querySelector('[data-elanous-chat-page-panel]')!.getAttribute('data-elanous-chat-page-id')).toBe(ids[0]!);
+});
+
+// The CEO's Mac 12-28: an invisible button over the whole page took the wheel and the scroll bar.
+test('nothing lies over the page of an answer, so it scrolls inside its card', async () => {
+  await show();
+  const frame = host.querySelector('iframe')!;
+  expect(frame).not.toBeNull();
+  const box = frame.closest('.h-96')!;
+  expect(box.querySelectorAll('button, a, .absolute.inset-0').length).toBe(0);
 });

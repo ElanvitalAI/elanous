@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OPS-VALUE-REACH-CHECK-REST-REMAINING-REST-U1-REST-REMAINING": {
+      "expect": "green",
+      "reason": "Partial evidence: an unregistered remote body read is refused by name; complete registry classification and the remaining contract are not proven.",
+      "greenSince": "OPS-VALUE-REACH-CHECK-REST-REMAINING-REST-U1-REST-REMAINING partial"
+    }
+  }
+}

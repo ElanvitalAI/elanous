@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-SERVERS-TOOLS-REACH-THE-DESK": {
+      "expect": "green",
+      "greenSince": "2027-01-01 A-SERVERS-TOOLS-REACH-THE-DESK",
+      "reason": "The programs a server was measured to have are in its row, and the desk places a scene that names one there and nowhere else."
+    }
+  }
+}

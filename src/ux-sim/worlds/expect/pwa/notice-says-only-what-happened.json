@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/NOTICE-SAYS-ONLY-WHAT-HAPPENED": {
+      "expect": "green",
+      "greenSince": "0.4.31 ONE-DOOR-FOR-NOTICES",
+      "reason": "Over the real API: one event calls one device once (the computer in use, else the phones), nothing comes for the chat that is open in front of the person, the list has what waits first and one press answers a file change, an answered question is gone everywhere, and the real service worker shows a locked phone only the kind of thing in its language."
+    }
+  }
+}

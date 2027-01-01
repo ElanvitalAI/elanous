@@ -228,4 +228,19 @@ describe('ElevenLabsScribeRealtimeProvider', () => {
     expect(provider.id).toBe('elevenlabs-scribe-realtime');
     expect(provider.format.sampleRate).toBe(16_000);
   });
+
+  it('goes on listening with the model for several languages, and takes each sentence once with its language', async () => {
+    const { ctor, latest } = makeFakeWebSocketCtor();
+    const finals: [string, string | undefined][] = [];
+    const opening = new ElevenLabsScribeRealtimeProvider({ id: 'elevenlabs-scribe-realtime', apiKey: 'k', WebSocketCtor: ctor })
+      .openSession({ continuous: true, onFinal: (text, language) => { finals.push([text, language]); } });
+    latest().triggerOpen();
+    const session = await opening;
+    const asked = new URL(latest().url).searchParams;
+    expect([asked.get('model_id'), asked.get('commit_strategy'), asked.get('multilang_mode'), asked.get('language_code')]).toEqual(['scribe_v3_live', 'turn_prediction', 'true', null]);
+    latest().triggerMessage(JSON.stringify({ message_type: 'committed_transcript_with_timestamps', text: 'すみません。', language_code: 'ja', words: [] }));
+    latest().triggerMessage(JSON.stringify({ message_type: 'committed_transcript', text: 'すみません。' }));
+    expect(finals).toEqual([['すみません。', 'ja']]);
+    await session.abort();
+  });
 });

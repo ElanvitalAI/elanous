@@ -10,7 +10,7 @@ import { sweepReadiness, type SweepDeps } from '../../../kit/host-readiness/live
 import { liveMainLine, refreshMainCopy } from '../../../kit/host-readiness/main-copy.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
-const GOOD = ['tailnet=ok', 'bun=1', 'git=git', 'node=v26.0', 'native=ok', 'pty_spawn=ok', 'disk_free_kb=99999999', 'mem_total_kb=99999999'];
+const GOOD = ['tailnet=ok', 'bun=1', 'git=git', 'node=v26.0', 'native=ok', 'pty_spawn=ok', 'disk_free_kb=99999999', 'root_free_kb=314572800', 'mem_total_kb=99999999'];
 const URL = 'https://example.invalid/repo.git';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -35,7 +35,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const main = (host: string) => git(join(homes.get(host)!, 'mirror/elanous-agent.git'), ['rev-parse', 'refs/heads/main']);
       const ssh: SweepDeps['ssh'] = async (host, script) => {
         const asked = script.includes('echo "repo=$R"'), startMs = Date.now();
-        const r = spawnSync('bash', ['-c', asked ? probe : script], { encoding: 'utf8', env: { PATH: process.env.PATH, HOME: homes.get(host)!, GIT_CONFIG_NOSYSTEM: '1' } });
+        const r = spawnSync('bash', ['-c', asked ? probe : script], { encoding: 'utf8', env: { NODE_ENV: 'test', PATH: process.env.PATH, HOME: homes.get(host)!, GIT_CONFIG_NOSYSTEM: '1' } });
         return { status: r.status, stdout: asked ? [r.stdout, ...GOOD, `epoch=${Math.floor(Date.now() / 1000)}`].join('\n') : r.stdout, stderr: r.stderr, startMs, endMs: Date.now() };
       };
       const fact = (host: string, lagH?: number): HostFact => ({ host, state: 'active', roles: ['gate'], hq: false, paid: true, paidApproved: true, priority: 1, ncpu: 8, note: null, source: 'ledger', health: 'healthy', registryHealth: 'ready', tags: ['billing:spot'],

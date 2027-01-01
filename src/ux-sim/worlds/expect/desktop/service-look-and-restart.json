@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SERVICE-LOOK-AND-RESTART": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The shipped Windows action door forwards a stopped Spooler inspection to PowerShell."
+    }
+  }
+}

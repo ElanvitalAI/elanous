@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-964922DC24D8F54EEADC-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Synthetic capsule payer path and its pinned regression test pass."
+    }
+  }
+}

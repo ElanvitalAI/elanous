@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-MAKES-NO-CELL": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "A file that many features change three days in a row is written down once in the overlap ledger with its weight and its pairs; no cell is made of it, and a cell made before still ends a split."
+    }
+  }
+}

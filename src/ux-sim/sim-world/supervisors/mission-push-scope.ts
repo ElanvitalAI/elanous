@@ -79,7 +79,7 @@ function fleetSends(state: string): { batch: boolean; mission: boolean } {
     const batch = fleetBatchScript({ kind: 'child-harness', workDir: '~/w', runId: 'r',
       universe: { patch: null, stamp: { kind: 'prod', headSha: sha, baseSha: sha, patchHash: null, patchBytes: 0, configDirId: 'x', stateRootName: 'x' } } },
       loadRemoteUniversePolicy(), 'true', {}).includes(`export ${PUSH_SCOPE_ENV}='on'`);
-    for (const f of ['ssh', 'scp']) writeFileSync(join(at, f), `#!/bin/sh\necho "$*" >> '${log}'\n`, { mode: 0o755 });
+    for (const f of ['ssh', 'scp']) writeFileSync(join(at, f), `#!/bin/sh\necho "$*" >> '${log}'\ncat >> '${log}'\n`, { mode: 0o755 });   // the start script comes on stdin
     const policy = loadFleetConductorPolicy();
     const { ports } = liveDeps({ input: { vars: { seatState: at, stateRoot: at } } } as never,
       { policy: { ...policy, placement: { ...policy.placement, sshArgv: [join(at, 'ssh')], scpArgv: [join(at, 'scp')] } } });

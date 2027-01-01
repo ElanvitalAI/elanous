@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-4AC1B1FF1FE065020F88C0B0-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-SHARED-RED-4AC1B1FF1FE065020F88C0B0-PROOF",
+      "reason": "registerWinOfficeCommands registers add once alongside member commands and is idempotent."
+    }
+  }
+}

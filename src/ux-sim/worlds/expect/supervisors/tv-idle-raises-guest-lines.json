@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TV-IDLE-RAISES-GUEST-LINES": {
+      "expect": "green",
+      "greenSince": "TV-IDLE-RAISES-GUEST-LINES",
+      "reason": "The real runner, local device door and TV page cycle eligible guest-book lines and yield to new work."
+    }
+  }
+}

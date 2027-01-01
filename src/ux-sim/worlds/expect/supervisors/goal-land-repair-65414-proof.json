@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65414-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-65414",
+      "reason": "Default execution returns the answer and explicit background execution completes under its ticket."
+    }
+  }
+}

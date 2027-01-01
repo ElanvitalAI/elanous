@@ -11,6 +11,8 @@ import { PassThrough } from 'node:stream';
 import { endAfterSalvage, salvagePush, type SalvagePushOps } from './capsule-salvage-push.js';
 import { loadFleetBatchPolicy, runFleetBatch, type BatchEnvelope } from './fleet-batch.js';
 import { liveBatchRemote } from './fleet-batch-remote.js';
+import { withRemoteBatchRunRecord } from './fleet-batch-run-record.js';
+import { loadRunLedger } from '../self-implement/run-ledger.js';
 import { loadFleetPoolPolicy } from './fleet-pool.js';
 import { setTestStateRoot } from '../nexus/paths.js';
 
@@ -88,6 +90,25 @@ const receipt = (id: string, summary: string, extra: Partial<BatchEnvelope> = {}
 });
 const newLog = () => ({ calls: [] as string[], beats: 0, stops: [] as string[] });
 const goal = { id: 'CELL-1', cellId: 'CELL-1', goal: 'Build feature' };
+
+test('HQ records the lease sent through the real SSH adapter', async () => {
+  const root = tmp();
+  let command = '';
+  const ssh = fakeSsh(() => ({ code: 0, stdout: receipt('CELL-1', 'Completed') }), newLog());
+  const remote = liveBatchRemote(ORIGIN, 60_000, { artifactRoot: join(root, 'artifacts'), exec: (argv, signal) => {
+    command = argv.at(-1)!;
+    return ssh(argv, signal);
+  } }, { runId: 'batch-lease-test' });
+  const wrapped = withRemoteBatchRunRecord(remote, { runId: 'batch-lease-test', originHost: 'hq', ledgerDir: root });
+  const result = await wrapped.run('worker-a', goal);
+  expect(result.state).toBe('finished');
+  const rows = loadRunLedger('batch-lease-test', root)!;
+  expect(rows.length).toBe(1);
+  const lease = rows[0]!.data.lease;
+  expect(typeof lease).toBe('string');
+  expect(command).toContain('ELANOUS_FLEET_BATCH_DISPATCH_LEASE=');
+  expect(command).toContain(lease as string);
+});
 
 test('remote CHILD_RESULT: the worker gets the goal without the HQ cell claim and the receipt returns inline', async () => {
   const root = tmp();

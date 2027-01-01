@@ -1,0 +1,8 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-LAND-REPAIR-50205-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-DESK-RETIRED-HOST-JOB-REAP-PROOF.ts }
+  - { id: GOAL-DESK-RETIRED-HOST-JOB-REAP-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-DESK-RETIRED-HOST-JOB-REAP-PROOF.ts }
+  - { id: DESK-RETIRED-HOST-HQ-NETWORK-CUT, module: src/ux-sim/sim-world/supervisors/GOAL-DESK-RETIRED-HOST-JOB-REAP-PROOF.ts }
+  - { id: DESK-RETIRED-HOST-UNREADABLE-REGISTRY, module: src/ux-sim/sim-world/supervisors/GOAL-DESK-RETIRED-HOST-JOB-REAP-PROOF.ts }
+  - { id: DESK-RETIRED-HOST-LEASE-REUSE-AND-EXHAUST, module: src/ux-sim/sim-world/supervisors/GOAL-DESK-RETIRED-HOST-JOB-REAP-PROOF.ts }

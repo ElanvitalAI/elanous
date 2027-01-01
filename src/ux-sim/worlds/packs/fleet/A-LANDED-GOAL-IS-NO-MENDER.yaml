@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: A-LANDED-GOAL-IS-NO-MENDER
+    module: src/ux-sim/sim-world/fleet/A-LANDED-GOAL-IS-NO-MENDER.ts

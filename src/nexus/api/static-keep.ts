@@ -15,9 +15,11 @@ export const KEEP_LONG = 'public, max-age=31536000, immutable';
 export const ASK_FIRST = 'no-cache';
 export const NEVER_KEEP = 'no-store';
 
-/** Next puts sixteen hex digits of the content into the name. `_buildManifest.js` and `_ssgManifest.js` have none: they are asked about. */
+/** Next puts sixteen hex digits of the content into the name, eight for media. `_buildManifest.js` and `_ssgManifest.js` have none: they are asked about. */
 export function isHashedBuildFile(pathname: string): boolean {
   if (!pathname.startsWith(BUILD_PREFIX)) return false;
+  // A typeface or picture of the build: Next gives it eight digits of its content. It was asked about again at every start.
+  if (/^\/app\/_next\/static\/media\/[^/]+\.[a-f0-9]{8}\.[a-z0-9]+$/.test(pathname)) return true;
   return /(?:^|[-.])[a-f0-9]{16}(?=[-.])/.test(pathname.slice(pathname.lastIndexOf('/') + 1));
 }
 

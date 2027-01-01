@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-B91F907B9E-C2": {
+      "expect": "green",
+      "reason": "Registry consumers retain their stale window policies.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

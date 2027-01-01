@@ -58,15 +58,15 @@ tailnet link needs a token once. The browser on the daemon's own machine
 (`localhost`) does not.
 :::
 
-A device that is not connected yet shows a banner saying it is not
-connected to the daemon (인증 필요 — authentication needed). To connect it:
+A device that is not connected yet says so and shows nothing else. To connect it:
 
-1. On a device that already works, open **Settings › Connect token (other
-   devices)** and press **Generate connect token**, then copy it.
-2. On the new device, open **Settings › Daemon** and paste it into
-   **Bearer token**.
+1. On the computer, open **Settings › Phone** in the Elanous app. A phone or
+   tablet with the Elanous app points at the QR there.
+2. Without the app, open the link you were sent (`elanous phone link` prints
+   one) and choose **Use it in this browser**. It works once, for ten minutes.
 
-The token is kept in that browser, so you do this once per browser.
+The key is kept in that browser, so you do this once per browser. The computer
+lists it with the phones, and **Disconnect** there ends it.
 
 If the link stops working from another device, check
 `elanous nexus pwa share status` and run `elanous nexus pwa share enable`

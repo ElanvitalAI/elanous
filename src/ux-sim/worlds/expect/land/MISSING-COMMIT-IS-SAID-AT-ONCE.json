@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/MISSING-COMMIT-IS-SAID-AT-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Under the merge lock a new main commit that is not in the partial clone is fetched once by its name; the question for it downloads nothing, and a main that cannot be read lands nothing."
+    }
+  }
+}

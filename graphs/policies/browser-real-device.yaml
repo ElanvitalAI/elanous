@@ -1,5 +1,7 @@
 # RFC-ELANOUS-BROWSER-SOTA §5. One recording per scene across the two platforms.
 consecutive: 3
+# PR #64877: maximum age of a desktop-bound operator observation.
+scene_a_observation_max_age_ms: 300000
 A: { seconds: 90, taps: 1 }
 B: { seconds: 60 }
 C: { seconds: 180 }

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-41366FF7A501C42B216DDD07-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The ninth default background Agent queues at eight and runs once a slot opens, with at most eight active."
+    },
+    "supervisors/GOAL-LAND-REPAIR-63629-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Addressed background completion receipts survive registry resets while the ninth Agent still queues and completes."
+    }
+  }
+}

@@ -6,7 +6,7 @@ export const formPolicy = raw as {
   version: number;
   min_print_dpi: number;
   panel_offset_m: number;
-  picker: { layout: string; button: string; icon: string };
+  picker: { layout: string; button: string; icon: string; counter: string };
   forms: Record<BoothForm, { open: string[]; walls: string[]; surfaces: PanelKind[]; sample: [number, number] }>;
   island: { camera_clearance_m: number; prop_x_ratio: number; prop_z_ratio: number; central_width_ratio: number; central_depth_ratio: number; central_height_ratio: number; sign_width_ratio: number; sign_height_m: number; sign_thickness_m: number; sign_above_m: number; meeting_min_side_m: number; meeting_width_m: number; meeting_depth_m: number; meeting_height_m: number; tower_width_m: number; tower_height_extra_m: number };
 };

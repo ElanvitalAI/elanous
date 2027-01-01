@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-52193-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Mirror cleanup survives the merge and the landing tick rejects missing, stale, and red receipts while accepting a same-head green receipt."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SIX-WAYS-MEMBERS-HAVE-NAMES
+    module: src/ux-sim/sim-world/fleet/six-ways-members-have-names.ts

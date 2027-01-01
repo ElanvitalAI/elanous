@@ -1,5 +1,5 @@
 import { expect, setDefaultTimeout, test } from 'bun:test';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -265,11 +265,47 @@ test('tier 1 return sync carries the release board pointer, gate verdict, trust 
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
+test('return snapshot refuses a database that disappears before backup', () => {
+  const home = mkdtempSync(join(tmpdir(), 'hq-snapshot-missing-'));
+  try {
+    const source = join(home, '.elanous-hqstate', 'msg', 'messages.db');
+    const bin = join(home, 'bin');
+    mkdirSync(join(home, '.elanous-hqstate', 'msg'), { recursive: true });
+    mkdirSync(bin);
+    const python = spawnSync('which', ['python3'], { encoding: 'utf8' });
+    expect(python.status).toBe(0);
+    const init = spawnSync(python.stdout.trim(), ['-c', 'import sqlite3,sys; sqlite3.connect(sys.argv[1]).execute("create table important (v text)")', source]);
+    expect(init.status).toBe(0);
+    writeFileSync(join(bin, 'python3'), `#!/bin/sh\nrm -f "$2"\nexec '${python.stdout.trim()}' "$@"\n`);
+    chmodSync(join(bin, 'python3'), 0o755);
+    const result = spawnSync('bash', ['-c', returnSnapshotScript], { encoding: 'utf8', env: {
+      ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: home, HQ_RETURN_TS: '20261203-060000',
+    } });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('backup failed: msg/messages.db');
+    expect(result.stdout).not.toContain('return-snapshot=');
+    expect(existsSync(source)).toBe(false);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
 test('handback install merges mail written on the home HQ during promotion instead of overwriting it (HQ-MAIL-FENCE)', () => {
   const home = mkdtempSync(join(tmpdir(), 'hq-mail-fence-'));
   try {
     const ddl = 'CREATE TABLE msg_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, kind TEXT, reply_to INTEGER, created_at TEXT NOT NULL, provenance_json TEXT);';
-    const sql = (db: string, q: string) => { const r = spawnSync('sqlite3', [db, q], { encoding: 'utf8' }); expect(r.status).toBe(0); return r.stdout.trim(); };
+    const sql = (db: string, q: string) => {
+      const script = [
+        'import sqlite3, sys',
+        'path, query = sys.argv[1:]',
+        'with sqlite3.connect(path) as connection:',
+        '    if query.lstrip().lower().startswith(\'select\'):',
+        '        print(connection.execute(query).fetchone()[0] or \'\')',
+        '    else:',
+        '        connection.executescript(query)',
+      ].join('\n');
+      const r = spawnSync('python3', ['-c', script, db, q], { encoding: 'utf8' });
+      expect(r.status).toBe(0);
+      return r.stdout.trim();
+    };
     const row = (n: number, who: string) => `INSERT INTO msg_messages(sender,recipient,body,created_at) VALUES('${who}','X','m${n}','2026-12-03T00:00:0${n}Z');`;
     const stage = join(home, '.elanous-hq-return', '20261203-060000');
     const state = join(home, '.elanous');
@@ -282,6 +318,45 @@ test('handback install merges mail written on the home HQ during promotion inste
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('mail-merged=2');
     expect(sql(join(state, 'msg', 'messages.db'), "SELECT group_concat(body) FROM (SELECT body FROM msg_messages ORDER BY id)")).toBe('m1,m2,m3,m4');
+    const retry = spawnSync('bash', ['-c', returnInstallScript], { encoding: 'utf8',
+      env: { ...process.env, HOME: home, ELANOUS_STATE_DIR: state, HQ_RETURN_TS: '20261203-060000', HQ_RETURN_SOURCE: `${stage}/` } });
+    expect(retry.status).toBe(0);
+    expect(retry.stdout).toContain('mail-merged=0');
+    expect(sql(join(state, 'msg', 'messages.db'), "SELECT group_concat(body) FROM (SELECT body FROM msg_messages ORDER BY id)")).toBe('m1,m2,m3,m4');
+    writeFileSync(join(stage, 'msg', 'messages.db'), 'not a database');
+    const broken = spawnSync('bash', ['-c', returnInstallScript], { encoding: 'utf8',
+      env: { ...process.env, HOME: home, ELANOUS_STATE_DIR: state, HQ_RETURN_TS: '20261203-060000', HQ_RETURN_SOURCE: `${stage}/` } });
+    expect(broken.status).not.toBe(0);
+    expect(broken.stderr).toContain('quick_check failed: msg/messages.db');
+    expect(sql(join(state, 'msg', 'messages.db'), "SELECT group_concat(body) FROM (SELECT body FROM msg_messages ORDER BY id)")).toBe('m1,m2,m3,m4');
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('handback refuses a failed mail merge even when its output looks numeric', () => {
+  const home = mkdtempSync(join(tmpdir(), 'hq-mail-merge-failure-'));
+  try {
+    const stage = join(home, '.elanous-hq-return', '20261203-060000');
+    const state = join(home, '.elanous');
+    const bin = join(home, 'bin');
+    mkdirSync(join(stage, 'msg'), { recursive: true });
+    mkdirSync(join(state, 'msg'), { recursive: true });
+    mkdirSync(bin);
+    const python = spawnSync('which', ['python3'], { encoding: 'utf8' });
+    expect(python.status).toBe(0);
+    const ddl = 'CREATE TABLE msg_messages (id INTEGER PRIMARY KEY, sender TEXT, recipient TEXT, body TEXT, kind TEXT, reply_to INTEGER, created_at TEXT, provenance_json TEXT)';
+    for (const db of [join(stage, 'msg', 'messages.db'), join(state, 'msg', 'messages.db')]) {
+      const setup = spawnSync(python.stdout.trim(), ['-c', 'import sqlite3,sys; db=sqlite3.connect(sys.argv[1]); db.execute(sys.argv[2]); db.commit()', db, ddl]);
+      expect(setup.status).toBe(0);
+    }
+    writeFileSync(join(bin, 'python3'), `#!/bin/sh\nif [ "$#" -eq 3 ] && [ "$1" = - ] && [ "$3" = '${join(state, 'msg', 'messages.db')}' ]; then echo 0; exit 1; fi\nexec '${python.stdout.trim()}' "$@"\n`);
+    chmodSync(join(bin, 'python3'), 0o755);
+    const result = spawnSync('bash', ['-c', returnInstallScript], { encoding: 'utf8', env: {
+      ...process.env, PATH: `${bin}:${process.env.PATH}`, HOME: home, ELANOUS_STATE_DIR: state,
+      HQ_RETURN_TS: '20261203-060000', HQ_RETURN_SOURCE: `${stage}/`,
+    } });
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('mail merge failed');
+    expect(result.stdout).not.toContain('return-sync=');
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 

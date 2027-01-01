@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SWEEP-MACROPHAGE-TICK-NO-ACTION-C1": {
+      "expect": "green",
+      "reason": "MACROPHAGE healthy quiet ticks with 0 KPI breaches do not report tick-no-action while unreasoned breach ticks still do.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

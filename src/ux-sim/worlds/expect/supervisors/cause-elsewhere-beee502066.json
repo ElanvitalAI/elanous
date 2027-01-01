@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-BEEE502066": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real cadence world fits the real cron group limit; a full group still refuses another trigger."
+    }
+  }
+}

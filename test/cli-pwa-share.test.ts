@@ -88,6 +88,14 @@ describe('inspectTailscaleServeMount', () => {
     expect(await inspect(0, '{not json')).toBe('unknown');
   });
 
+  test('a headquarters: only the road to its gate counts, never one past it', async () => {
+    const gate = (status: unknown) => inspectTailscaleServeMount({ port: 31415, gatePort: 31414, serveCmdFn: async () => ({ exitCode: 0, stdout: JSON.stringify(status), stderr: '' }) });
+    const web = (port: number) => ({ TCP: { '31415': { HTTPS: true } }, Web: { 'hq.example.ts.net:31415': { Handlers: { '/': { Proxy: `http://127.0.0.1:${port}` } } } } });
+    expect(await gate(web(31414))).toBe('mounted');
+    expect(await gate(web(31415))).toBe('unmounted');
+    expect(await gate({ TCP: { '31415': { TerminateTLS: 'hq.example.ts.net', TCPForward: 'localhost:31415' } } })).toBe('unmounted');
+  });
+
   // ⛔ 2026-08-14 실측 회귀 — 위 픽스처는 전부 `tcp://` 접두를 가진 «추정» 형태다.
   //   진짜 `tailscale serve status --json` 은 스킴 없이 준다. 그 형태를 mounted 로 못 읽어
   //   동작하는 tailnet 주소를 감췄다. 아래가 그 실물이다.

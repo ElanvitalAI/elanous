@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { buildCloudExitSummary, type CloudExitEntry } from './cloud-leave-list.js';
 
 type Row = Record<string, unknown>;
 const obj = (value: unknown): Row => value && typeof value === 'object' && !Array.isArray(value) ? value as Row : {};
@@ -21,7 +22,15 @@ const pluginRoot = process.env.ELANOUS_ARCHITECTURE_PLUGIN_ROOT || resolve(impor
 const iconDataPath = join(pluginRoot, 'references/official-gcp-icon-data.json');
 const registryPath = join(pluginRoot, 'references/official-gcp-icons.json');
 
-export interface StructuredDesignResult { html: string; diagram: string; nodeCount: number; flowCount: number; }
+export interface StructuredDesignResult {
+  html: string;
+  diagram: string;
+  nodeCount: number;
+  flowCount: number;
+  exitSummary: readonly CloudExitEntry[];
+  hardParts: readonly string[];
+  hardPartWarning: string | null;
+}
 
 export function generateStructuredDesign(raw: unknown): StructuredDesignResult {
   const d = obj(raw);
@@ -268,13 +277,14 @@ export function generateStructuredDesign(raw: unknown): StructuredDesignResult {
   const tocRows = longFlow
     ? [['요약 · 배경 · 요구사항','2'],['구성도','3'],['구성 요소 표','4'],['데이터 흐름','5'],['보안 등급 · 용량','6'],['비용 예측 · 절감안 · 대안','7'],['결정 기록 · 부록','8']]
     : [['요약 · 배경 · 요구사항','2'],['구성도','3'],['구성 요소 표 · 데이터 흐름','4'],['보안 등급 · 용량','5'],['비용 예측 · 절감안 · 대안','6'],['결정 기록 · 부록','7']];
+  const exit = buildCloudExitSummary(provider, nodes);
   const html = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>${escaped(title)}</title><style>${css}</style></head><body>
 <section class="cover"><div><p class="kicker">SYSTEM ARCHITECTURE / ${provider === 'gcp' ? 'GOOGLE CLOUD' : provider === 'aws' ? 'AWS' : provider === 'local' ? 'LOCAL' : 'GENERAL'}</p><h1>${escaped(title)}</h1><p class="subtitle">${escaped(summary)}</p></div><div class="meta">Architecture ${escaped(version)} · ${escaped(region)} · Structured design input v1</div></section>
 <section class="page"><p class="head">01 / SUMMARY</p><h2>목차</h2>${table(['내용','쪽'],tocRows)}<h2>요약</h2><div class="summary">${escaped(summary)}</div><h2>배경</h2><p>${escaped(background)}</p><h2>요구사항</h2>${table(['ID','유형','요구사항','검증'],sectionRows('requirements',['id','kind','statement','verification']))}</section>
 <section class="page"><p class="head">02 / ARCHITECTURE</p><h2>구성도</h2><img class="diagram" src="architecture.png" alt="Structured system architecture diagram"><p class="caption">${provider === 'gcp' ? 'Google Cloud official icons · ' : provider === 'aws' ? 'AWS official architecture icons · ' : ''}editable sources: architecture.excalidraw, architecture.drawio · SVG export · architecture ${escaped(version)}</p><h2>선택 패턴</h2><p>${escaped(pattern)}</p></section>
 <section class="page"><p class="head">03 / COMPONENTS</p><h2>구성 요소 표</h2>${table(['요소','선택 서비스','역할','대안','AWS / GCP 대응'],componentRows)}${longFlow ? '</section><section class="page"><p class="head">04 / DATA FLOW</p>' : ''}<h2>데이터 흐름</h2>${table(['#','출발','도착','동작','형식'],flowRows)}</section>
 <section class="page"><p class="head">${longFlow ? '05' : '04'} / SECURITY AND SCALE</p><h2>보안 등급</h2>${table(['등급','데이터','통제'],sectionRows('security',['class','data','controls']))}<h2>용량·확장</h2>${table(['항목','가정','검증'],sectionRows('capacity',['item','assumption','verification']))}</section>
-<section class="page"><p class="head">${longFlow ? '06' : '05'} / COST AND OPTIONS</p><h2>비용 예측</h2><p>입력의 가정 단가를 사용한 계획값이며 공급자 견적이 아니다.</p>${table(['항목','산식','월 USD'],costRows)}<h2>절감안</h2>${table(['안','기제','안전 조건'],sectionRows('savings',['name','mechanism','guardrail']))}<h2>대안</h2>${table(['대안','선택 기준','보류 이유'],sectionRows('alternatives',['name','when','tradeoff']))}</section>
-<section class="page"><p class="head">${longFlow ? '07' : '06'} / DECISIONS AND SOURCES</p><h2>결정 기록</h2>${table(['ID','결정','근거','재검토 조건'],sectionRows('decisions',['id','decision','rationale','revisit']))}<h2>부록</h2><h3>출처</h3><ul>${referenceHtml}</ul><h3>검증 범위</h3><p>구조화 JSON에서 편집 도식과 문서 원고를 생성한 뒤 기존 diagram-master 및 PDF 조판 경로로 렌더한다. 아이콘 바이트·문서 절·PDF 페이지를 검증한다. 설계 타당성과 실제 비용은 별도 검토 대상이다.</p></section></body></html>`;
-  return { html, diagram, nodeCount: nodes.length, flowCount: flows.length };
+<section class="page"><p class="head">${longFlow ? '06' : '05'} / COST AND OPTIONS</p><h2>비용 예측</h2><p>입력의 가정 단가를 사용한 계획값이며 공급자 견적이 아니다.</p>${table(['항목','산식','월 USD'],costRows)}<h2>절감안</h2>${table(['안','기제','안전 조건'],sectionRows('savings',['name','mechanism','guardrail']))}${exit.htmlWarning}<h2>대안</h2>${table(['대안','선택 기준','보류 이유'],sectionRows('alternatives',['name','when','tradeoff']))}</section>
+<section class="page"><p class="head">${longFlow ? '07' : '06'} / DECISIONS AND SOURCES</p><h2>결정 기록</h2>${table(['ID','결정','근거','재검토 조건'],sectionRows('decisions',['id','decision','rationale','revisit']))}<h2>부록</h2><h3>출처</h3><ul>${referenceHtml}</ul><h3>검증 범위</h3><p>구조화 JSON에서 편집 도식과 문서 원고를 생성한 뒤 기존 diagram-master 및 PDF 조판 경로로 렌더한다. 아이콘 바이트·문서 절·PDF 페이지를 검증한다. 설계 타당성과 실제 비용은 별도 검토 대상이다.</p></section>${exit.htmlSummary}</body></html>`;
+  return { html, diagram, nodeCount: nodes.length, flowCount: flows.length, exitSummary: exit.entries, hardParts: exit.hardParts, hardPartWarning: exit.hardPartWarning };
 }

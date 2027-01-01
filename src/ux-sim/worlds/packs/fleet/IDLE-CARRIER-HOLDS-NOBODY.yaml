@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: IDLE-CARRIER-HOLDS-NOBODY
+    module: src/ux-sim/sim-world/fleet/IDLE-CARRIER-HOLDS-NOBODY.ts

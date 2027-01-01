@@ -21,7 +21,8 @@ import { execFile, spawn } from 'node:child_process';
 import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { DEFAULT_NEXUS_HTTP_PORT } from '../../../src/nexus/default-port.js';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
+import { isAliveLock, type LockMeta } from '../../../src/telegram-lock.js';
 import { dirname, join, posix, win32 } from 'node:path';
 import { createInterface } from 'node:readline';
 import { bundledGitPolicy } from '../../../src/platform/default-shell.js';
@@ -32,9 +33,11 @@ import installScript from '../../../scripts/install.ps1' with { type: 'text' };
 import bunPinText from '../../../.bun-version' with { type: 'text' };
 import { needsCliUpgrade } from './first-run-cli-release.js';
 import { parseNexusShow, parseRuntimeSidecar, type DaemonConnection } from './daemon-probe.js';
-import { LIMITED_MODE_ENV, limitedModeLocale } from '../../../src/ui/windows-limited-mode.js';
+import { LIMITED_MODE_ENV, limitedModeLocale, windowsSetupText } from '../../../src/ui/windows-limited-mode.js';
 import { sanitizeLogLine, FirstRunSetup, type SetupDeps, firstRunPolicy, installerProgress, type CliOpts, type Detected, type FirstRunPolicy, type HealthAnswer, type KitResult, type KitRun, type RunResult, type SignInProcess } from './first-run-setup.js';
 import { windowsToWslPath } from './wsl-path.js';
+import { createChatsNote, parseChatsLine, type ChatsAsk } from '../../../src/platform/chats-move.js';
+import { createSwitchNote, parseSwitchRefusal, switchHandoverEnv, switchRefusal, switchRefusalText, type SwitchHandover, type SwitchRefusal } from '../../../src/platform/wsl-switch-refusal.js';
 import { findPart, pruneStore, storeKeepSet, repairMissLine, repairPolicy, sha256File, type FetchLike, type RepairPolicy } from './doctor-remedy.js';
 import { armInstallDeadline, attemptVerdict, type GuardSpawn } from './firstrun-install-guard.js';
 import { createWindowsHost, parseInstallJsonVersion, type WindowsHostDeps } from './first-run-win.js';
@@ -55,6 +58,11 @@ export interface NativeFallbackPolicy {
   readonly wakeWaitMs: number;
   /** The longer wait while the process this app started is still alive. */
   readonly wakeWaitAliveMs: number;
+  /** A service that ends by itself is started this often, while the tries stay within `startTriesMs`. */
+  readonly startTries: number;
+  readonly startTriesMs: number;
+  /** Where «Send the problem» writes to; empty = the button is not shown. */
+  readonly problemMail: string;
   readonly runtimeFile: string;
   readonly installTimeoutMs: number;
   /** How long ending the installer's tree may take before the attempt is reported as «could not be stopped». */
@@ -103,7 +111,8 @@ export function parseNativeFallbackPolicy(raw: unknown): NativeFallbackPolicy {
     stateDir: s('state_dir'), markerFile: s('marker_file'), daemonLog: s('daemon_log'),
     installPrefix: s('install_prefix'), shim: s('shim'),
     startArgs: l('start_args'), stopArgs: l('stop_args'),
-    wakeWaitMs: n('wake_wait_ms'), wakeWaitAliveMs: n('wake_wait_alive_ms'), runtimeFile: s('runtime_file'), installTimeoutMs: n('install_timeout_ms'), killCapMs: n('kill_cap_ms'),
+    wakeWaitMs: n('wake_wait_ms'), wakeWaitAliveMs: n('wake_wait_alive_ms'), startTries: n('start_tries'), startTriesMs: n('start_tries_ms'),
+    problemMail: need(typeof root.problem_mail === 'string', root.problem_mail as string, 'problem_mail').trim(), runtimeFile: s('runtime_file'), installTimeoutMs: n('install_timeout_ms'), killCapMs: n('kill_cap_ms'),
     readyLine: s('ready_line'),
     installShells: need(isList(shells) && shells.length === 2, shells as [string, string], 'install_shells'),
     installShellPaths: l('install_shell_paths'),
@@ -234,12 +243,17 @@ export function createNativeHost(deps: NativeHostDeps) {
   const isAlive = deps.isAlive ?? pidAlive;
   const stateDir = join(deps.localAppData, ...native.stateDir.split('\\'));
   const markerPath = join(stateDir, native.markerFile);
+  const switchNote = createSwitchNote(stateDir);
+  const chatsNote = createChatsNote(stateDir);
   const savedMarker = join(stateDir, nativePolicyPack.windows.upgrade.saved_marker);
   const prefix = join(deps.localAppData, native.installPrefix);
   const shimPath = join(prefix, ...native.shim.split('\\'));
   const runtimePath = join(deps.home, ...native.runtimeFile.split('\\'));
 
   let remedyMiss: string | undefined;
+  /** A download or the installer met a full disk. */
+  let diskFull = false;
+  const DISK_FULL_LINE = /\bENOSPC\b|not enough space on the disk|디스크 공간이 부족/i;
   /** FIRSTRUN_DEPS_MISSING: the app's package has no dependency cache beside it → a verified part from the PC's store or a
    *  mirror (DOCTOR-REMEDY-CATALOG). None → the installer's registry road, and the line says what to allow or import. */
   const remedyDepsCache = async (run: KitRun): Promise<{ path: string; kind: string; sha256: string } | undefined> => {
@@ -254,6 +268,7 @@ export function createNativeHost(deps: NativeHostDeps) {
         store, policy, onLine: run.onLine, ...(deps.remedyFetch ? { fetchImpl: deps.remedyFetch } : {}),
         ...(deps.openMirrors?.() ? { openMirrors: deps.openMirrors() } : {}),
       });
+      if (!found.ok && found.code === 'REPAIR_DISK_FULL') { diskFull = true; return undefined; }
       if (!found.ok) { remedyMiss = repairMissLine(found, policy); run.onLine(remedyMiss); return undefined; }
       // the PC keeps the current part and one earlier generation (roll back) — never user files
       const keep = storeKeepSet(store, found.part.sha256, policy.keepGenerations, policy);
@@ -278,6 +293,7 @@ export function createNativeHost(deps: NativeHostDeps) {
         store, policy, onLine: run.onLine, ...(deps.remedyFetch ? { fetchImpl: deps.remedyFetch } : {}),
         ...(deps.openMirrors?.() ? { openMirrors: deps.openMirrors() } : {}),
       });
+      if (!found.ok && found.code === 'REPAIR_DISK_FULL') diskFull = true;
       return found.ok ? { path: found.path, sha256: found.part.sha256 } : undefined;
     } catch { return undefined; }
   };
@@ -307,7 +323,7 @@ export function createNativeHost(deps: NativeHostDeps) {
     const s = shim();
     if (!s) { resolve({ code: null, stdout: '' }); return; }
     let child: ReturnType<Spawn>;
-    try { child = spawnImpl(s.bun, [s.entry, ...args], { cwd: deps.home, env, windowsHide: true, stdio: [opts.input !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'] }); }
+    try { child = spawnImpl(s.bun, [s.entry, ...args], { cwd: deps.home, env: opts.env ? { ...env, ...opts.env } : env, windowsHide: true, stdio: [opts.input !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'] }); }
     catch { resolve({ code: null, stdout: '' }); return; }
     // stdin carries a member session or a recovery key (never argv).
     if (opts.input !== undefined) { child.stdin?.on('error', () => undefined); child.stdin?.end(opts.input); }
@@ -322,14 +338,30 @@ export function createNativeHost(deps: NativeHostDeps) {
   });
 
   let version: string | null = null;
+  let verifyFault = '';
   let recoveryChild: ReturnType<Spawn> | null = null;
   /** The daemon process of the last start(), until it ends. */
   let started: ReturnType<Spawn> | null = null;
+  let lastStartAttempt: { failed: boolean; ended: boolean } | null = null;
+  /** Starts in a row that ended by themselves (0 after an answer). */
+  let endedInRow = 0;
+  /** A service of another start (the sign-in task, a terminal) holds the lock: ours ending beside it is no failure. */
+  const lockHeld = (): boolean => {
+    try {
+      const lock = JSON.parse(readFileSync(join(dirname(runtimePath), '.lock'), 'utf8')) as LockMeta;
+      return typeof lock.pid === 'number' && lock.host === hostname() && isAlive(lock.pid) && isAliveLock(lock);
+    } catch { return false; }
+  };
+  const nothingRuns = () => !!lastStartAttempt?.ended && started === null && runtimePid() === null && !lockHeld();
+  let waking: Promise<HealthAnswer> | null = null;
   const host = {
     shimPath,
     /** The daemon version its last health answer named. */
     version(): string | null { return version; },
     markerPath,
+    /** Why the last switch to WSL ended on Windows, kept until the app has said it. */
+    switchNote,
+    chatsNote,
     /** The first run moved to Windows itself (the marker is there). */
     active(): boolean { return marker() !== null; },
     marker,
@@ -341,13 +373,14 @@ export function createNativeHost(deps: NativeHostDeps) {
 
     async health(): Promise<HealthAnswer> {
       const baseUrl = runtimeBaseUrl();
-      if (!baseUrl) return { up: false, reason: `no running daemon in ${runtimePath}` };
+      if (!baseUrl) return { up: false, reason: 'the service is not running', ...(nothingRuns() ? { ended: endedInRow } : {}) };
       try {
         const r = await (deps.fetchImpl ?? fetch)(`${baseUrl}/v1/health`, { signal: AbortSignal.timeout(3_000) });
         const body = await r.json() as { ok?: unknown; setupMode?: unknown; nexusVersion?: unknown };
         // only the Nexus health document is proof of identity (src/desktop/daemon-health.ts)
         if (body.ok !== true || typeof body.nexusVersion !== 'string' || !body.nexusVersion.trim()) return { up: false, reason: `${baseUrl}/v1/health is not the Elanous daemon` };
         version = body.nexusVersion;
+        endedInRow = 0;
         return { up: true, baseUrl, setupMode: body.setupMode === true };
       } catch (error) {
         return { up: false, reason: error instanceof Error ? error.message : String(error) };
@@ -375,14 +408,19 @@ export function createNativeHost(deps: NativeHostDeps) {
         const body = await response.json() as Record<string, unknown>;
         const limited = body.limitedMode as { reasons?: unknown } | undefined;
         const platform = body.platform ?? (Array.isArray(limited?.reasons) ? 'win32' : undefined);
-        return response.ok && body.ok === true && typeof body.nexusVersion === 'string' && !!body.nexusVersion.trim()
-          && typeof body.daemonSha === 'string' && /^[a-f0-9]+$/i.test(body.daemonSha)
-          && platform === expected && !(expected === 'linux' && limited);
-      } catch { return false; }
+        verifyFault = !response.ok || body.ok !== true || typeof body.nexusVersion !== 'string' || !body.nexusVersion.trim() ? 'not-elanous'
+          : typeof body.daemonSha !== 'string' || !/^[a-f0-9]+$/i.test(body.daemonSha) ? 'no-commit'
+            : platform === undefined ? 'no-platform' : platform !== expected || (expected === 'linux' && limited) ? 'other-side' : '';
+      } catch { verifyFault = 'no-answer'; }
+      return !verifyFault;
     },
+    /** Why the last verifyMode said no: a fixed word for the log. */
+    verifyFault: (): string => verifyFault,
 
     /** Recovery must not launch another child while its previous start is still running. */
-    recoveryRunning(): boolean { return recoveryChild !== null; },
+    recoveryRunning(): boolean { return recoveryChild !== null || lockHeld(); },
+    /** The last start is over and no other service is there. */
+    endedByItself(): boolean { return nothingRuns(); },
     startForRecovery(): boolean {
       if (recoveryChild) return true;
       return host.start(true);
@@ -418,12 +456,23 @@ export function createNativeHost(deps: NativeHostDeps) {
             daemonEnv[key] = [win32.dirname(bundled), path].filter(Boolean).join(win32.delimiter);
           }
         }
-        const child = spawnImpl(s.bun, [s.entry, ...native.startArgs], { cwd: deps.home, env: daemonEnv, windowsHide: true, detached: true, stdio: ['ignore', fd, fd] });
+        let child: ReturnType<Spawn>;
+        try {
+          child = spawnImpl(s.bun, [s.entry, ...native.startArgs], { cwd: deps.home, env: daemonEnv, windowsHide: true, detached: true, stdio: ['ignore', fd, fd] });
+        } catch {
+          return false;
+        }
+        const attempt = { failed: false, ended: false };
+        lastStartAttempt = attempt;
         if (trackRecovery) recoveryChild = child;
         started = child;
         const clearRecoveryChild = () => { if (recoveryChild === child) recoveryChild = null; if (started === child) started = null; };
-        child.once('error', clearRecoveryChild);
-        child.once('exit', clearRecoveryChild);
+        child.once('error', () => { attempt.failed = true; clearRecoveryChild(); });
+        child.once('exit', (code: number | null) => {
+          attempt.ended = true; endedInRow += 1;
+          console.warn(`[desktop] the Windows service ended by itself (exit ${code ?? 'none'}, start ${endedInRow} in a row)`);
+          clearRecoveryChild();
+        });
         child.unref();
       } finally { closeSync(fd); }
       return true;
@@ -431,20 +480,32 @@ export function createNativeHost(deps: NativeHostDeps) {
 
     /** Health, waking the daemon first when it is not running (the app's launch, after a restart of Windows). */
     async wake(waitMs = native.wakeWaitMs): Promise<HealthAnswer> {
+      if (waking) return waking;
+      waking = host.wakeOnce(waitMs);
+      try { return await waking; } finally { waking = null; }
+    },
+    async wakeOnce(waitMs: number): Promise<HealthAnswer> {
       // The launch and the setup both pass here: a terminal's `eln` works again even when the daemon is already up.
       const healed = healShims(dirname(shimPath), env, undefined,
         name => console.warn(`[desktop] command file left as it is (its bun is missing, and it is not exactly what the installer writes): ${name}`));
       if (healed.length) console.log(`[desktop] command files repaired: ${healed.join(', ')}`);
       const first = await host.health();
       if (first.up) return first;
-      if (!host.start()) return { up: false, reason: `Elanous is not installed on Windows (${shimPath} missing)` };
+      if (!host.start()) return { up: false, reason: shim() ? 'The Windows service could not be started' : `Elanous is not installed on Windows (${shimPath} missing)` };
       let last: HealthAnswer = first;
+      let tries = 1;
       // Files just unpacked are read by the virus scanner on their first start (129 s on a clean PC, 12-25): giving up on a
       // process that is still starting sent the setup back to its beginning.
       for (let waited = 0; waited < waitMs || (started !== null && waited < native.wakeWaitAliveMs); waited += 1_000) {
         await sleep(1_000);
         last = await host.health();
         if (last.up) return last;
+        if (lastStartAttempt?.failed) return { up: false, reason: 'The Windows service could not be started' };
+        // It started and ended, and no other service is there. One more try always (a start can be cut off by an update's last
+        // step), further ones only while they end at once; a process that is still there is waited for above.
+        if (!nothingRuns()) continue;
+        if (tries < native.startTries && (tries === 1 || waited < native.startTriesMs) && host.start()) { tries += 1; continue; }
+        return { up: false, reason: 'The Windows service ended right after each start', ended: tries };
       }
       return last;
     },
@@ -497,8 +558,11 @@ export function createNativeHost(deps: NativeHostDeps) {
       };
       let progress = marks.start;
       run.onProgress(progress, 'Installing Elanous on Windows');
+      diskFull = false;
+      const noRoomLeft = (): KitResult => ({ ok: false, restartPending: false, diskFull: true, detail: windowsSetupText().diskFull });
       const depsCache = await remedyDepsCache(run);
-      const bunPart = await remedyBunRuntime(run);
+      const bunPart = diskFull ? undefined : await remedyBunRuntime(run);
+      if (diskFull) return noRoomLeft(); // the installer would fill what is left; the installed version is untouched
       const [streamingShell, legacyShell] = native.installShells;
       const shellExists = deps.shellExists ?? existsSync;
       // The desktop main process runs on Electron's Node runtime. Bun is available in the test runner.
@@ -590,6 +654,7 @@ export function createNativeHost(deps: NativeHostDeps) {
               if (streaming) stream.setEncoding('utf8');
               createInterface({ input: stream, crlfDelay: Infinity }).on('line', (line) => {
                 run.onLine(line);
+                if (DISK_FULL_LINE.test(line)) diskFull = true;
                 if (!streaming) {
                   raise(Math.round(installerProgress(deps.policy, 0, line) * marks.legacyLinePercent / 100));
                   return;
@@ -627,7 +692,7 @@ export function createNativeHost(deps: NativeHostDeps) {
         r = await install(legacyShell, false, progress);
       }
       const failed = attemptVerdict(r, attemptTimeout, remedyMiss);
-      if (failed) return failed;
+      if (failed) return diskFull && !failed.restartPending ? noRoomLeft() : failed;
       if (!shim()) return { ok: false, restartPending: false, detail: `Installing Elanous on Windows finished, but ${shimPath} is missing.` };
       const previous = marker();
       const m: NativeMarker = { mode: 'native', since: previous?.since || (deps.now?.() ?? new Date()).toISOString(), codes: [...new Set([...(previous?.codes ?? []), ...codes])] };
@@ -711,11 +776,12 @@ export function createNativeHost(deps: NativeHostDeps) {
 }
 
 // File menu IPC stays on the native CLI even when the active daemon is in WSL.
-export async function requestWindowsMode(runCli: NativeHost['runCli'], mode: 'native' | 'wsl', continueNative = false, locale?: string) {
+export async function requestWindowsMode(runCli: NativeHost['runCli'], mode: 'native' | 'wsl', continueNative = false, locale?: string, handover?: SwitchHandover) {
   const policy = firstRunPolicy();
   // Allow the setup kit and its separate transfer process their full budgets.
   const result = await runCli(['doctor', '--' + mode, '--yes', '--json', ...(continueNative ? ['--continue-native'] : [])], {
     timeoutMs: policy.windowsKit.timeoutMs + policy.windowsKit.timeoutMs + policy.member.cliTimeoutMs,
+    ...(handover ? { env: switchHandoverEnv(handover) } : {}),
   });
   // A crashed or interrupted doctor may not have written its JSON receipt.
   // Keep the menu usable and offer a retry rather than throwing into IPC.
@@ -724,7 +790,12 @@ export async function requestWindowsMode(runCli: NativeHost['runCli'], mode: 'na
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'retry';
   const reply = parsed as Record<string, unknown>;
   if (result.code === 0 && reply.ok === true && (reply.status === mode || reply.status === 'pending')) {
-    return reply.status === 'pending' ? 'pending' : mode;
+    return reply.status === 'pending' ? reply.reopens === true ? 'pending_reopen' : 'pending' : mode;
+  }
+  const refusal = mode === 'wsl' && reply.ok === false ? switchRefusal(reply.reason, reply.names, reply.step) : null;
+  if (refusal) {
+    const t = nativePolicyPack.windows.upgrade[limitedModeLocale(locale)];
+    return { type: 'info' as const, title: 'Elanous', message: refusal.reason === 'not-returned' ? t.enable : t.stayed, detail: switchRefusalText(refusal, locale), buttons: [t.understood], defaultId: 0, cancelId: 0 };
   }
   if (mode === 'wsl' && reply.ok === false && typeof reply.reason === 'string'
       && (reply.status === 'native-restored' || reply.status === 'native-recovery-failed')) {
@@ -743,6 +814,14 @@ export async function requestWindowsMode(runCli: NativeHost['runCli'], mode: 'na
 }
 
 export type NativeHost = ReturnType<typeof createNativeHost>;
+
+/** The switch moved Elanous to the other side while the app is still connected to this one (`distro` null = Windows itself).
+ *  Starting the service of the old side again would take the shared port from the new one. */
+export function sideChanged(native: Pick<NativeHost, 'marker' | 'canReturn'>, distro: string | null): boolean {
+  if (distro === null) return native.canReturn();
+  const marker = native.marker();
+  return !!marker && !marker.handover;
+}
 export type WslHost = ReturnType<typeof createWindowsHost>;
 
 // ── the Windows host the app uses: WSL first, Windows itself when WSL cannot run ──────────
@@ -768,6 +847,8 @@ async function canBindNativePort(port: number): Promise<boolean> {
 export interface FallbackHostDeps {
   /** The person's home: where the note «the service is down on purpose» is kept. */
   home?: string;
+  /** The folder of Elanous on Windows. With it the chats come along in both directions. */
+  windowsState?: string;
   sharedPort?: number;
   warn?: (line: string) => void;
   run?: SetupDeps['run'];
@@ -823,11 +904,25 @@ export function createWindowsFallbackHost(deps: FallbackHostDeps) {
     const url = await wslUrl();
     return !!url && !await native.answersHealth(url);
   };
+  /** Elanous is stopped on both sides while this runs. A chat that stays behind is said and stops nothing. */
+  const moveChats = async (from: 'windows' | 'ubuntu'): Promise<void> => {
+    if (!deps.windowsState) return;
+    const ask: ChatsAsk = { from, windows: deps.windowsState, ...(deps.locale ? { locale: deps.locale } : {}) };
+    const answer = await wsl.runCli(['doctor', 'wsl-chats'], { timeoutMs: setup.windowsKit.timeoutMs, input: JSON.stringify(ask) }).catch(() => null);
+    const result = answer?.code === 0 ? parseChatsLine(answer.stdout) : null;
+    if (!result) console.warn(`[desktop] the chats were not moved: rc ${answer?.code ?? 'none'}`);
+    native.chatsNote?.write({ from, result });
+  };
+  /** Where the last return to Windows stopped: fixed words for the note and the log. */
+  let returnStep = '';
   // WSL and Windows share a port. Keep the previous route until Windows proves its identity.
-  const returnNative = async (onLine: KitRun['onLine'] = () => {}, continueNative = false): Promise<KitResult> => {
+  // `chats`: the person goes back after working in Ubuntu. A switch that did not finish has nothing to bring back.
+  const returnNative = async (onLine: KitRun['onLine'] = () => {}, continueNative = false, chats = false): Promise<KitResult> => {
+    returnStep = 'start';
     try {
       const m = native.marker();
       if (!m && !native.canReturn()) return retry();
+      returnStep = 'ubuntu-stop';
       const stopped = continueNative ? 'unknown' : await stopWsl().catch(() => false);
       if (stopped === 'unknown') {
         if (!continueNative) return { ...retry(), nativeChoice: 'unknown', detail: words.unknown };
@@ -840,8 +935,16 @@ export function createWindowsFallbackHost(deps: FallbackHostDeps) {
         (deps.warn ?? onLine)(words.stop_failed);
         return retry();
       }
+      if (chats && !m) {
+        returnStep = 'chats';
+        if (stopped === true) await moveChats('ubuntu');
+        else if (deps.windowsState) native.chatsNote?.write({ from: 'ubuntu', result: null });
+      }
+      returnStep = 'windows-start';
       const health = await native.wake();
-      if (!health.up || !await native.verifyMode(health.baseUrl, 'win32')) return retry();
+      if (!health.up) return retry();
+      if (!await native.verifyMode(health.baseUrl, 'win32')) { returnStep = `windows-identity ${native.verifyFault?.() ?? ''}`.trim(); return retry(); }
+      returnStep = 'windows-marker';
       if (m?.handover) {
         const runTask: SetupDeps['run'] = deps.run ?? ((command, args, opts) => new Promise(resolve => {
           execFile(command, args, { windowsHide: true, timeout: opts.timeoutMs }, (error, stdout, stderr) => {
@@ -857,6 +960,7 @@ export function createWindowsFallbackHost(deps: FallbackHostDeps) {
       return { ok: true, native: true, restartPending: false, detail: words.native };
     } catch { return retry(); }
   };
+  let ubuntuFault = '';
   const verifyWsl = async () => {
     const { waitMs, pollMs } = setup.health;
     const sleep = deps.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
@@ -864,6 +968,7 @@ export function createWindowsFallbackHost(deps: FallbackHostDeps) {
     do {
       const url = await wslUrl();
       if (url && await native.verifyMode(url, 'linux')) return true;
+      ubuntuFault = url ? native.verifyFault?.() ?? '' : 'no-address';
       await sleep(pollMs);
     } while (now() < deadline);
     return false;
@@ -871,19 +976,51 @@ export function createWindowsFallbackHost(deps: FallbackHostDeps) {
   type TransferOptions = { overwrite?: boolean; onBackup?: (path: string) => void };
   const retire = async (run: TransferOptions = {}) => {
     if (!native.active()) return true;
+    let refusal: SwitchRefusal = { reason: 'not-copied', names: [] };
     try {
       if (deps.transferCli) {
+        // A Windows service that still answers holds the port Ubuntu is about to take.
+        const old = await native.health?.();
+        if (old?.up && await native.verifyMode(old.baseUrl, 'win32') && !await native.stop()) {
+          refusal = { ...refusal, step: 'windows/stop' };
+          throw new Error('WSL_TRANSFER_FAILED');
+        }
         const overwrite = run.overwrite || native.marker()?.overwriteWsl;
-        const result = await deps.transferCli(['doctor', 'wsl-transfer', ...(overwrite ? ['--yes'] : [])], { timeoutMs: setup.windowsKit.timeoutMs });
+        // The options of `doctor` stand before the action: behind it the command line does not know them.
+        const result = await deps.transferCli(['doctor', ...(overwrite ? ['--yes'] : []), 'wsl-transfer'], { timeoutMs: setup.windowsKit.timeoutMs });
+        if (result.code !== 0) refusal = parseSwitchRefusal(result.stdout) ?? refusal;
         const [receipt, backup, ...extra] = result.stdout.trim().split(/\r?\n/);
-        if (result.code !== 0 || receipt !== 'WSL_TRANSFER_OK' || extra.length || (backup && !isWslBackupPath(backup)) || !await verifyWsl()) throw new Error('WSL_TRANSFER_FAILED');
+        if (result.code !== 0 || receipt !== 'WSL_TRANSFER_OK' || extra.length || (backup && !isWslBackupPath(backup))) {
+          if (!refusal.step) refusal = { ...refusal, step: `windows/command rc-${result.code ?? 'none'}` };
+          throw new Error('WSL_TRANSFER_FAILED');
+        }
+        if (!await verifyWsl()) { refusal = { ...refusal, step: `windows/ubuntu-answers ${ubuntuFault}`.trim() }; throw new Error('WSL_TRANSFER_FAILED'); }
         if (backup) run.onBackup?.(backup);
+        // The settings are there. Now the chats, with Ubuntu stopped again; the service then starts with them.
+        if (deps.windowsState && existsSync(join(deps.windowsState, 'sessions'))) {
+          const [command, ...args] = setup.restart.win32;
+          if (await stopWsl() === true) await moveChats('windows');
+          else native.chatsNote?.write({ from: 'windows', result: null });
+          await wsl.runDaemonHost(command!, args, { timeoutMs: setup.restart.timeoutMs });
+          if (!await verifyWsl()) { refusal = { ...refusal, step: `windows/ubuntu-after-chats ${ubuntuFault}`.trim() }; throw new Error('WSL_TRANSFER_FAILED'); }
+        }
+        refusal = { ...refusal, step: 'windows/retire' };
       }
-      if (await native.retire(!!deps.transferCli)) return true;
+      if (await native.retire(!!deps.transferCli)) {
+        native.switchNote?.take(); // the reason of an earlier try is over
+        return true;
+      }
     } catch { /* Only a fixed retry message may leave this boundary. */ }
     if (deps.transferCli) {
+      native.chatsNote?.take(); // Elanous stays on Windows, where every chat still is
       const restored = await returnNative();
+      console.warn(`[desktop] the switch to WSL stopped: ${String(refusal.reason)}${refusal.step ? ` at ${refusal.step}` : ''}`);
+      native.switchNote?.write(restored.ok ? refusal : { ...refusal, step: `${refusal.step ?? ''} return ${returnStep}`.trim() });
       if (restored.nativeChoice) return restored;
+      // «Elanous goes on in Windows» is said only when Windows is back.
+      const said: SwitchRefusal = restored.ok ? refusal : { ...refusal, reason: 'not-returned' };
+      if (!restored.ok) console.warn(`[desktop] the return to Windows did not finish: ${returnStep}`);
+      return { ...retry(), ...(restored.ok ? { native: true } : {}), refusal: said, detail: switchRefusalText(said, deps.locale) };
     }
     return false;
   };
@@ -902,6 +1039,10 @@ export function createWindowsFallbackHost(deps: FallbackHostDeps) {
       },
     },
     wslState() { return wsl.runCli(['doctor', 'wsl-state'], { timeoutMs: setup.member.cliTimeoutMs }); },
+    /** Why the last switch to WSL ended on Windows, until the app has said it. */
+    switchNote: native.switchNote,
+    /** How many chats came along, until the app has said it. */
+    chatsNote: native.chatsNote,
     /** Which road the app is on (the marker decides). */
     upgradePending(): boolean { return !!native.marker()?.handover; },
     mode(): 'native' | 'wsl' { return onNative() ? 'native' : 'wsl'; },
@@ -913,21 +1054,32 @@ export function createWindowsFallbackHost(deps: FallbackHostDeps) {
       if (!m) return { ...await wsl.detect(), canReturnNative: native.canReturn() };
       if (!m.handover) return native.detect(appVersion);
       // WSL was being added across a Windows restart: follow its kit; WSL answering = it took over.
-      const d = await wsl.detect();
+      let d = await wsl.detect();
+      // Windows starts the kit's task some seconds after the desktop, and Elanous may be open before it. Until then the setup is
+      // not over: ending it here is what left the person on Windows without a word.
+      const until = now() + setup.windowsKit.resumeStartMs;
+      while (d.state !== 'healthy' && d.state !== 'needs-brain' && d.kitMode !== 'attach' && now() < until && await wsl.resumeWaiting?.()) {
+        // wait-reason: Windows gives no event for the start of a task
+        await (deps.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))))(setup.windowsKit.pollMs);
+        d = await wsl.detect();
+      }
       if (d.state === 'healthy' || d.state === 'needs-brain') {
         const retired = await retire();
         if (retired === true) return d;
-        if (retired) return { ...d, nativeRecovery: retired };
-        if (!onNative()) throw new Error(words.retry);
+        if (retired && !retired.refusal) return { ...d, nativeRecovery: retired };
+        if (!onNative()) throw new Error(retired ? retired.detail : words.retry);
       } else {
         if (d.kitMode === 'attach') return d;
         const restored = await returnNative();
         if (restored.nativeChoice) return { ...d, nativeRecovery: restored };
         if (!restored.ok) throw new Error(words.retry);
+        native.switchNote?.write({ reason: 'unfinished', names: [] });
       }
       return native.detect();
     },
     health(): Promise<HealthAnswer> { return road().health(); },
+    /** Start the service again and wait for it; WSL starts it with the look itself. */
+    wake(): Promise<HealthAnswer> { return onNative() ? native.wake() : wsl.health(); },
     resolveBin(): string | null { return road().resolveBin(); },
     runCli(args: readonly string[], opts: CliOpts): Promise<RunResult> { return road().runCli(args, opts); },
     runDaemonHost(command: string, args: readonly string[], opts: { timeoutMs: number; onLine?: (line: string) => void }): Promise<RunResult> {
@@ -939,6 +1091,12 @@ export function createWindowsFallbackHost(deps: FallbackHostDeps) {
     kitLogAge(): number | null { return wsl.kitLogAge(); },
     /** DESKTOP-WIN-RESUME-OPEN-APP: the kit's one-time «open after the restart» is not needed once setup is done (either road). */
     clearReopen(): Promise<void> { return wsl.clearReopen(); },
+    onboardingDoctor() {
+      return wsl.onboardingDoctor((args) => native.runCli(args, { timeoutMs: setup.windowsKit.timeoutMs }));
+    },
+    fixOnboardingDoctor(side: 'native' | 'wsl', rowId?: string) {
+      return wsl.fixOnboardingDoctor(side, rowId, (args) => native.runCli(args, { timeoutMs: setup.windowsKit.timeoutMs }));
+    },
 
     // A healthy native daemon would otherwise bypass FirstRunSetup after an app update.
     async start(appVersion: string, showSetup: () => Promise<void>): Promise<DaemonConnection | 'setup' | null> {
@@ -952,26 +1110,37 @@ export function createWindowsFallbackHost(deps: FallbackHostDeps) {
     /** The app's launch on the Windows road: the daemon's address (woken when needed); null = read WSL as before. */
     async connect(): Promise<DaemonConnection | null> {
       const m = native.marker();
-      if (!m) return null;
+      if (!m) {
+        // Elanous moved to Ubuntu, but a Windows service still answers on the shared port: it would be taken for Ubuntu's.
+        if (native.canReturn()) {
+          const old = await native.health();
+          if (old.up && await native.verifyMode(old.baseUrl, 'win32') && !await native.stop()) console.warn('[desktop] the old Windows service did not stop');
+        }
+        return null;
+      }
       // A WSL handover: the app reads WSL; once WSL answers, the Windows road is retired — and while a Windows daemon still
       // answers on the shared port, the app does not take that answer for WSL.
       if (m.handover) {
         if (!(await wsl.health()).up) return null;
-        return (await retire()) === true ? null : { kind: 'down', reason: deps.transferCli ? words.retry : 'WSL is ready, but Elanous on Windows did not stop. Quit Elanous and open it again.' };
+        const retired = await retire();
+        return retired === true ? null : { kind: 'down', reason: retired ? retired.detail ?? words.retry : 'WSL is ready, but Elanous on Windows did not stop. Quit Elanous and open it again.' };
       }
       const h = await native.wake();
-      return h.up ? { kind: 'up', baseUrl: h.baseUrl, version: native.version() ?? 'unknown' } : { kind: 'down', reason: `Elanous on Windows: ${h.reason}` };
+      return h.up ? { kind: 'up', baseUrl: h.baseUrl, version: native.version() ?? 'unknown' } : { kind: 'down', reason: `Elanous on Windows: ${h.reason}`, ...(h.ended ? { ended: true as const } : {}) };
     },
 
     async runKit(run: KitRun & TransferOptions & { switchToWsl?: boolean }): Promise<KitResult & { kitThrew?: boolean }> {
       // The Windows service may step aside for WSL here: the app must not start it again meanwhile.
-      const release = deps.home ? holdService(join(deps.home, '.elanous'), 'setup') : () => {};
+      const marker = native.marker();
+      const reason = run.returnNative ? 'return-to-windows'
+        : run.switchToWsl || (marker && (marker.handover || run.mode !== 'user')) ? 'move-to-wsl' : 'setup';
+      const release = deps.home ? holdService(join(deps.home, '.elanous'), reason) : () => {};
       try { return await runKitNow(run); } finally { release(); }
     },
   };
   async function runKitNow(run: KitRun & TransferOptions & { switchToWsl?: boolean }): Promise<KitResult & { kitThrew?: boolean }> {
       const m = native.marker();
-      if (run.returnNative) return returnNative(run.onLine, run.continueNative);
+      if (run.returnNative) return returnNative(run.onLine, run.continueNative, true);
       const wasNative = !!m;
       // On the Windows road a plain kit run (an older CLI raised, a broken install) stays there; «Check again» (elevate) and a
       // kit resumed after the restart (attach) try WSL.
@@ -1030,8 +1199,18 @@ export function createWindowsFallbackHost(deps: FallbackHostDeps) {
       const codes = nativeFallbackCodes(policy, blocked, r.declined === true);
       if (codes.length) run.onLine(`[setup] WSL cannot run on this PC (${codes.join(', ')}) — ${wasNative ? 'Elanous stays on Windows itself' : 'installing Elanous on Windows itself'}`);
       if (wasNative) {
-        const restored = await returnNative(run.onLine);
-        if (!restored.ok) return restored;
+        const kept = blocked.includes('ubuntu') ? 'ubuntu-not-ready' : blocked.includes('drives') ? 'ubuntu-drives' : null;
+        // The kit started nothing in an Ubuntu it left alone, so there is nothing to stop there first: an Ubuntu that opens as root
+        // cannot even be asked, and that ended here with a general line (12-30, real PC). Windows answering for itself is enough.
+        const back = kept !== null && !m?.handover && await native.wake().then(health => health.up && native.verifyMode(health.baseUrl, 'win32'), () => false);
+        if (!back) {
+          const restored = await returnNative(run.onLine);
+          if (!restored.ok) return restored;
+        }
+        if (kept) { // the kit left the person's own Ubuntu as it is: say that, not a general line
+          const refusal: SwitchRefusal = { reason: kept, names: [] };
+          return { ...retry(), native: true, refusal, detail: switchRefusalText(refusal, deps.locale) };
+        }
         return r.declined || !codes.length ? r : ready();
       }
       if (!codes.length) return r;
@@ -1047,7 +1226,7 @@ export function createWindowsAppHost(deps: WindowsHostDeps & { home: string }): 
   const native = createNativeHost({ policy: deps.policy, localAppData: deps.localAppData, home: deps.home, ...(deps.env ? { env: deps.env } : {}) });
   const checkPath = join(deps.localAppData, 'Elanous', 'setup-kit', 'check.json');
   return createWindowsFallbackHost({
-    wsl, native, home: deps.home, locale: deps.locale, policy: deps.policy, sleep: deps.sleep,
+    wsl, native, home: deps.home, windowsState: join(deps.home, '.elanous'), locale: deps.locale, policy: deps.policy, sleep: deps.sleep,
     transferCli: native.runCli, warn: line => console.warn(line),
     readCheck: () => {
       try { return existsSync(checkPath) ? { text: readFileSync(checkPath, 'utf8'), mtimeMs: statSync(checkPath).mtimeMs } : null; }

@@ -57,7 +57,7 @@ export async function runConductorScene(root: string): Promise<ConductorSceneRes
     { id: C, title: 'Judge butler stall', status: 'yellow', priority: 'P0', doneCriterion: 'Stall is noticed within ten minutes', contract: simCellContract(C) },
     { id: D, title: 'Organ live start', status: 'yellow', priority: 'P0', doneCriterion: '', contract: simCellContract(D) },
     { id: E, title: 'Pick the RFC for the inbox', status: 'yellow', priority: 'P1', doneCriterion: '', contract: simCellContract(E) },
-    { id: 'DOCS-REFRESH', title: 'Docs', status: 'yellow', priority: 'P0', doneCriterion: '', contract: simCellContract('DOCS-REFRESH') },
+    { id: 'BACKLOG-REFRESH', title: 'Docs', status: 'yellow', priority: 'P0', doneCriterion: '', contract: simCellContract('BACKLOG-REFRESH') },
     // 0387b651c0: a command alone is only a plan; this fixture represents a completed proof.
     { id: 'MEMORY-COHERENCE-DIRECTORY', title: 'Memory', status: 'yellow', priority: 'P0', doneCriterion: '완료 증거 명령: eln sim run memory/MEMORY-COHERENCE-DIRECTORY --cell MEMORY-COHERENCE-DIRECTORY (sim 장면 PR #123 · 착지 뒤 유효)', contract: simCellContract('MEMORY-COHERENCE-DIRECTORY') },
     { id: 'GREEN-ONE', title: 'Already green', status: 'green', priority: 'P0', doneCriterion: '' },
@@ -138,7 +138,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const tail = ['cards', 'pregate', 'pass'];
     const checks = [
       { ok: eq(r.paths[0], ['read', 'done']) && r.events.includes('lock-takeover:other'), reason: 'a held conductor lock did not make the second run busy' },
-      { ok: eq(r.paths[1], ['read', 'route', 'write', 'verify', 'harvest', 'execution', 'place', ...tail, 'report', 'done']), reason: 'tick 1 did not walk read → route → write → verify → harvest → execution → place' },
+      { ok: eq(r.paths[1], ['read', 'route', 'write', 'verify', 'harvest', 'pr-book', 'execution', 'place', ...tail, 'report', 'done']), reason: 'tick 1 did not walk read → route → write → verify → harvest → pr-book → execution → place' },
       { ok: eq(r.launches.map(x => x.ids), [[A, B, C], [A, B, C], [B]]), reason: 'goals were launched for cells other than the small ones' },
       { ok: eq(r.launches.map(x => x.host), ['hand-a', 'hand-b', 'hand-b']), reason: 'the refused batch was not placed again on the next host' },
       { ok: eq(r.launches[0]?.env, { ELANOUS_CODEX_ACCOUNT: 'acct-b', ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_CAPSULE_RELAY: '1' }), reason: 'the account pin from the llm-accounts route was not put on the placement' },

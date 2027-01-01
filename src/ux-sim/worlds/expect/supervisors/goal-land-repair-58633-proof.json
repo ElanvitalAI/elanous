@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58633-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "The merged scene runs both spot proofs and the landing and review gates examine the same head.",
+      "productFiles": [
+        "scripts/res/spot-actuator.sh"
+      ]
+    }
+  }
+}

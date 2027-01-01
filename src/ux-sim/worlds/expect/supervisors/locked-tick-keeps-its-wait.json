@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LOCKED-TICK-KEEPS-ITS-WAIT": {
+      "expect": "green",
+      "greenSince": "2026-12-24 LOCKED-TICK-KEEPS-ITS-WAIT",
+      "reason": "A scheduled run waits without consuming the running agent tick or its original place."
+    }
+  }
+}

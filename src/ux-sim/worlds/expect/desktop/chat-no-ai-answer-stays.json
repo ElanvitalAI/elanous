@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-NO-AI-ANSWER-STAYS": {
+      "expect": "green",
+      "reason": "Notice persists and stays out of model context.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

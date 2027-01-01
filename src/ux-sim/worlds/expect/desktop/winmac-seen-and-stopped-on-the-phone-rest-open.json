@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINMAC-SEEN-AND-STOPPED-ON-THE-PHONE-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Partial evidence: a paired phone watches and stops a two-computer ACP session but cannot prepare or run; an unconfirmed desktop stop is not reported as successful. Phone card, per-computer outcomes, same-address isolation and network loss remain open."
+    }
+  }
+}

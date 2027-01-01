@@ -31,7 +31,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = ['verified', 'fake
     const repo = join(root, 'repo'); mkdirSync(repo);
     const git = (...a: string[]) => execFileSync('git', ['-c', 'user.name=Sim', '-c', 'user.email=sim@example.invalid', ...a], { cwd: repo, encoding: 'utf8' }).trim();
     const commit = (file: string) => { writeFileSync(join(repo, file), 'x'); git('add', file); git('commit', '-qm', file); return git('rev-parse', 'HEAD'); };
-    git('init', '-q'); const without = commit('one.txt'), main = commit('here.test.ts'); git('update-ref', 'refs/remotes/origin/main', main); const beside = commit('two.txt');
+    git('init', '-q'); commit('one.txt'); commit('gone.test.ts'); git('rm', '-q', 'gone.test.ts'); git('commit', '-qm', 'remove test');
+    const without = git('rev-parse', 'HEAD'), main = commit('here.test.ts'); git('update-ref', 'refs/remotes/origin/main', main); const beside = commit('two.txt');
     const inRepo: CloseDeps = { ...deps, git: gitAt(repo) };
     try {
       save();
@@ -57,7 +58,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = ['verified', 'fake
         const state = mainRedStatePath(root), head = 'a'.repeat(40); mkdirSync(dirname(state), { recursive: true });
         writeFileSync(state, JSON.stringify({ head, checkedAt: new Date(now).toISOString(), status: 'green' }));
         await close(measured, 'host ready ' + head);
-        await close(add('gone.test.ts > a case', 'test'), 'test-gone ' + main, inRepo);
+        await close(add('gone.test.ts > a case', 'test'), 'test-gone ' + without, inRepo);
         check(failures(root).filter(r => r.closed !== undefined).length === 8, 'Missing closure');
       } else if (scene === 'fake-evidence') {
         const pr = add('42', 'pr');

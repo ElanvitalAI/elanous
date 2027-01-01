@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-TABLE-SERIALIZATION": {
+      "expect": "green",
+      "reason": "Cell edits and inserted rows preserve surrounding text and align escaped multilingual cells.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

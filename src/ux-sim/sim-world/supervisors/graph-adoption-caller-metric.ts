@@ -106,6 +106,27 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         return simWorldFailure('direct-land conversion cell must remain blocked after legacy script replay');
       }
       ctx.recorder.event('adoption.shipped-entry', { rows: observedRows.length, directLandLegacyCalls: dl.legacyCalls, directLandLedgerRows: dl.ledgerRows, owner: dl.owner });
+
+      // Remove the external legacy caller, then measure again through the same production tick.
+      // A positive gate here must use the new live observation, not a hand-written adoption row.
+      writeFileSync(cronBin, '#!/bin/sh\n');
+      const cleanRoot = join(simRoot, 'clean-state');
+      mkdirSync(join(cleanRoot, 'ops-graphs'), { recursive: true });
+      writeFileSync(join(cleanRoot, 'ops-graphs', `${graphId}.jsonl`),
+        JSON.stringify({ at: nowIso, runId: 'r2', outcome: 'ok' }) + '\n');
+      const cleanDb = openTriggerRegistry(cleanRoot);
+      cleanDb.close();
+      const cleanEnv = { ...env, ELANOUS_STATE_DIR: cleanRoot, ELANOUS_STATE_DIR_SOURCE: stateDirSourceForChild(cleanRoot) };
+      const cleanTick = spawnSync('bun', [entryPath, '--tick'], { env: cleanEnv, encoding: 'utf8', timeout: 30_000 });
+      if (cleanTick.status !== 0) return simWorldFailure(`clean shipped tick expected exit 0; observed ${cleanTick.status}: ${cleanTick.stderr}`);
+      const cleanPath = join(cleanRoot, 'ops-graphs', 'adoption.jsonl');
+      const clean = latestAdoption(cleanPath, graphId);
+      if (!clean || clean.legacyCalls !== 0 || clean.ledgerRows !== 1 || clean.owner !== 'TRAIN-MANAGER') {
+        return simWorldFailure(`clean observation expected owner=TRAIN-MANAGER legacyCalls=0 ledgerRows=1; observed ${JSON.stringify(clean)}`);
+      }
+      const cleanGate = adoptionCellGate(cell, id => latestAdoption(cleanPath, id), policy, new Date());
+      if (cleanGate.need !== 'met') return simWorldFailure(`clean conversion gate expected met; observed ${JSON.stringify(cleanGate)}`);
+      ctx.recorder.event('adoption.clean-shipped-entry', { legacyCalls: clean.legacyCalls, ledgerRows: clean.ledgerRows, gate: cleanGate.need });
     } finally {
       try { db?.close(); } catch { /* ignore */ }
       rmSync(simRoot, { recursive: true, force: true });

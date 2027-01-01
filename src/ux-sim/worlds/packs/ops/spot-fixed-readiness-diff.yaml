@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: OPS-SPOT-FIXED-READINESS-DIFF
+    module: src/ux-sim/sim-world/ops/spot-fixed-readiness-diff.ts

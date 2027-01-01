@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/TERMINAL-TEAM-WORKS-TOGETHER": {
+      "expect": "green",
+      "greenSince": "2026-12-31 TERMINAL-TEAM-WORKS-TOGETHER",
+      "reason": "Work goes over between terminals until every member has worked and nothing is open; a closed, silent, asking or endless member is named, and a stop ends what the team opened."
+    }
+  }
+}

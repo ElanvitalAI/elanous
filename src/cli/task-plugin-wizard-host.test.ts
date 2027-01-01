@@ -28,6 +28,7 @@ describe('task plugin wizard host adapters', () => {
     await deps.notify?.('wizard finished');
 
     expect(questions).toEqual([{
+      requestId: expect.stringMatching(/^question-[0-9a-f-]+$/u),
       questions: [{
         id: 'plugin_wizard_1', header: '플러그인', question: 'What should the missing tool do?',
         options: [

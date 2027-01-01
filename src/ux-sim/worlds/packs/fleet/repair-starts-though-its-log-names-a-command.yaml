@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: REPAIR-STARTS-THOUGH-ITS-LOG-NAMES-A-COMMAND
+    module: src/ux-sim/sim-world/fleet/repair-starts-though-its-log-names-a-command.ts

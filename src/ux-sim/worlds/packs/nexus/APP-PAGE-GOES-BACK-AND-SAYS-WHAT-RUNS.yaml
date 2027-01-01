@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: APP-PAGE-GOES-BACK-AND-SAYS-WHAT-RUNS
+    module: src/ux-sim/sim-world/nexus/APP-PAGE-GOES-BACK-AND-SAYS-WHAT-RUNS.ts

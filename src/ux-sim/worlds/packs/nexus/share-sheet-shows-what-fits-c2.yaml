@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: SHARE-SHEET-SHOWS-WHAT-FITS-C2
+    module: src/ux-sim/sim-world/nexus/share-sheet-shows-what-fits-c2.ts

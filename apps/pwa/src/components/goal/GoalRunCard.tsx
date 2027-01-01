@@ -19,7 +19,7 @@ import { isDesktopUserAgent } from '@/lib/desktop-menu-tree';
 const POLL_MS = 1500;
 
 /** The checks this run was held to, from its own ledger. */
-function checksOf(events: readonly unknown[]): readonly CopilotCheck[] {
+export function checksOf(events: readonly unknown[]): readonly CopilotCheck[] {
   const clarified = [...events].reverse().find((e): e is { doneWhen: CopilotCheck[] } => (e as { type?: unknown }).type === 'clarified' && Array.isArray((e as { doneWhen?: unknown }).doneWhen));
   return clarified?.doneWhen ?? [];
 }

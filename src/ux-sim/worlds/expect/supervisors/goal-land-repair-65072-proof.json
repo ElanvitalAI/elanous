@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65072-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The fleet switch and rollback scenario runs while the scene expectation guard detects omission."
+    }
+  }
+}

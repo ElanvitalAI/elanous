@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-B8B8AA05E2F06D28E196FA2B-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The named check passes, the real gate rejects and accepts a repaired synthetic tree, and unrelated changes are preserved."
+    }
+  }
+}

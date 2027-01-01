@@ -29,7 +29,7 @@ const prepaidProviders = (pack: LlmAccountPack): string[] => Object.entries(pack
 export interface PhaseCard {
   readonly title: string; readonly category: 'money';
   readonly scqa: { readonly s: string; readonly c: string; readonly q: string; readonly a: string };
-  readonly options: ReadonlyArray<{ readonly key: string; readonly label: string; readonly consequence: string }>;
+  readonly options: ReadonlyArray<{ readonly key: string; readonly label: string; readonly consequence: string; readonly refuses?: true }>;
   readonly recommendation: { readonly option: string; readonly why: string };
   readonly raisedBy: { readonly agent: string }; readonly refs: readonly string[];
 }
@@ -93,7 +93,7 @@ export const phaseCard = (phase: string, why: string, day: string): PhaseCard =>
     q: `${phase} 로 갈까요?`, a: '승인하면 수호자가 대표 mode 오버라이드(이 결정 id)로 들어가고, 거절이면 지금 국면을 유지한다.' },
   options: [
     { key: 'a', label: `${phase} 승인`, consequence: `수호자가 CEO mode:${phase} 오버라이드를 24h 쓴다(이 결정 id 가 근거)` },
-    { key: 'b', label: '보류', consequence: '지금 국면 유지 · 작업은 더 싼 경로로 계속' },
+    { key: 'b', label: '보류', consequence: '지금 국면 유지 · 작업은 더 싼 경로로 계속', refuses: true },
   ],
   recommendation: { option: 'b', why: '예산 밖 지출은 대표 확인 뒤에만 — 작업은 폴백으로 계속 돈다' },
   raisedBy: { agent: 'guardian' }, refs: [`llm-phase:${phase}`, `day:${day}`],

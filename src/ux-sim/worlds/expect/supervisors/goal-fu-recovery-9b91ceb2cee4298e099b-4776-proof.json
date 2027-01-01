@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-9B91CEB2CEE4298E099B-4776-PROOF": {
+      "expect": "green",
+      "reason": "Both host orders retain the room-0, avoidance, unread and verdict causes without launching.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-7C3755F4F0C20DF915F2-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "0.4.28",
+      "reason": "A separate CLI sees a live frame-less PTY registration before checkpoint."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: FAILURE-NOT-SHOWN-ASKS-THE-CHECK-AGAIN
+    module: src/ux-sim/sim-world/fleet/FAILURE-NOT-SHOWN-ASKS-THE-CHECK-AGAIN.ts

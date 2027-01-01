@@ -2,6 +2,9 @@
 // RELEASE-BRANCH ⊕ RELEASE-REHEARSAL-RC (10-06): prerelease runs publish to npm `next` and skip the
 // post-publish nodes that touch main or the operating hosts.
 
+import { spawnSync } from 'node:child_process';
+import { SPAWN_SYNC_MAX_BUFFER } from '../../src/util/spawn-sync-output.js';
+
 export const PRERELEASE_KINDS = ['rc', 'alpha', 'beta'] as const;
 export type PrereleaseKind = (typeof PRERELEASE_KINDS)[number];
 
@@ -45,4 +48,21 @@ export function nextPrereleaseVersion(base: string, kind: PrereleaseKind, taken:
     if (/^(0|[1-9]\d*)$/.test(n)) next = Math.max(next, Number(n) + 1);
   }
   return `${prefix}${next}`;
+}
+
+/** Remote `release/<base>-<kind>.*` branches and `v<base>-<kind>.*` tags — read-only. */
+export function remoteReleaseRefs(base: string, kind: PrereleaseKind, repo = process.cwd()): string[] {
+  // git-spawn-allow: read-only ls-remote to number a prerelease.
+  const result = spawnSync('git', ['ls-remote', 'origin', `refs/heads/release/${base}-${kind}.*`, `refs/tags/v${base}-${kind}.*`], {
+    cwd: repo, encoding: 'utf8', maxBuffer: SPAWN_SYNC_MAX_BUFFER,
+  });
+  if (result.status !== 0 || result.error) throw new Error(`git ls-remote failed: ${(result.stderr || result.error || 'no output').toString().trim()}`);
+  return result.stdout.split('\n').map((line) => line.split(/\s+/)[1] ?? '').filter(Boolean);
+}
+
+/** `0.2.18` + `rc` → the next free `0.2.18-rc.<n>`; a stable run keeps its version. */
+export function resolveRunVersion(version: string, prerelease: PrereleaseKind | undefined, deps: { releaseRefs?: (base: string, kind: PrereleaseKind) => string[] } = {}): string {
+  if (!prerelease) return version;
+  if (!isStableVersion(version)) throw new Error(`--prerelease takes the base version x.y.z: ${version}`);
+  return nextPrereleaseVersion(version, prerelease, (deps.releaseRefs ?? remoteReleaseRefs)(version, prerelease));
 }

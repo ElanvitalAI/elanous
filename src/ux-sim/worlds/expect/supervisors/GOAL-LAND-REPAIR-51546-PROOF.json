@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-51546-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-51546",
+      "reason": "Fleet events and main proof gates run; simulated landing rejects conflicts, red and stale receipts and accepts one green same-head receipt."
+    }
+  }
+}

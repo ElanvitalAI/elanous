@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/HELD-CUT-CANNOT-BE-MARKED-DONE": {
+      "expect": "green",
+      "reason": "A failed rehearsal refuses hand mark and skip with recovery instructions, while the held-cut card offers waiver and resume without mark.",
+      "greenSince": "2027-01-05 HELD-CUT-CANNOT-BE-MARKED-DONE"
+    }
+  }
+}

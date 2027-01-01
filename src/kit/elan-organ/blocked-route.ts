@@ -136,3 +136,11 @@ export function askWorldBlocked(q: { readonly organ: string; readonly title: str
   writeBlockedRow(p.statePath, { ...plan.row, card: c.id });
   return c;
 }
+
+/** ORGAN-UNIT-IS-NO-QUESTION (12-29: 39 cards «unit blocked» stood in the ledger and nothing read their answer). A part that keeps failing is work for the one who repairs runs: one mail
+ *  for each part and cause, however many formations of the organ meet it again. Never a card: a card is for what only the CEO can decide. */
+export function tellUnitFailed(q: { readonly organ: string; readonly node: string; readonly title: string; readonly problem: string }, p: Pick<BlockedAskPorts, 'route' | 'mail'>): { readonly delegated: string } | { readonly refused: string } {
+  const unit = q.node.slice('unit-blocked:'.length), route = p.route();
+  const mail = p.mail(route.to, blockedKey(`${q.organ}:${unit}`, q.problem), [`[기관 부품 실패 → ${route.to}] ${q.title}: ${unit}`, `원인: ${q.problem}`, '행동: 원인을 고친다. 기관의 다음 편성이 이 부품을 다시 집는다. 답장은 필요 없다.'].join('\n'));
+  return mail === null ? { refused: `the mail to ${route.to} could not be written` } : { delegated: `${route.to} (mail #${mail})` };
+}

@@ -48,6 +48,11 @@ impl:
   roles: { research: research, make: make, verify: verify, review: verify }
   bodies: [terra-default, "hq:agy"]
 
+# Captain member slices carry the requested isolation ladder into the child.
+member:
+  default_ladder_level: 3
+  max_ladder_level: 3
+
 profiles:
   n10-hosts3:
     goal: M5-UNION-N10-HOSTS3

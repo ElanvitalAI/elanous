@@ -1,0 +1,5 @@
+schema: 1
+world: elan
+scenarios:
+  - id: ELAN-SWEEP-MACROPHAGE-TICK-NO-ACTION-C1
+    module: src/ux-sim/sim-world/elan/elan-sweep-macrophage-tick-no-action-c1.ts

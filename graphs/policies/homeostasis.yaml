@@ -20,6 +20,7 @@ inner:
   stale_after_sec: 120      # outer: a homeostasis heartbeat older than this = the inner watchdog is dead → restart it ⊕ ladder
   history: 90               # healthy samples kept per vital (the adaptive band reads them)
   max_runtime_h: 24         # the sidecar exits after this (the outer pass respawns it) — no immortal process
+  missing_entry_rounds: 2   # consecutive rounds where the watchdog's own program file is missing before it ends
 
 # Vitals and their set-point bands. Adaptive: high = max(base, mean + k·sd of the agent's own healthy history) once min_samples
 # exist — the band follows the agent's normal, never ratchets on its own sickness (out-of-band samples never enter the history).

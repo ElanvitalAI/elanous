@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: A-REAL-RUN-ON-MAIN-PROVES-A-GONE-FAULT
+    module: src/ux-sim/sim-world/judge/A-REAL-RUN-ON-MAIN-PROVES-A-GONE-FAULT.ts

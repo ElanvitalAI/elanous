@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/MAIN-REPAIR-DEFERRED-SAID-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Main repair deferral is emitted once per cell per day and asks the owner once for failure evidence."
+    }
+  }
+}

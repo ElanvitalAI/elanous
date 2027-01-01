@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66180-PROOF": {
+      "expect": "green",
+      "reason": "Baseline stops retain redacted evidence while environmental failures remain harvestable.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

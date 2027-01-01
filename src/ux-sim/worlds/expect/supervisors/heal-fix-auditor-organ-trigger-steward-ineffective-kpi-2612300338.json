@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-AUDITOR-ORGAN-TRIGGER-STEWARD-INEFFECTIVE-KPI-2612300338": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Synthetic declaration failures exercise the live steward at the three observation times; another trigger advances, the handoff remains visible and the per-version refusal expires automatically."
+    }
+  }
+}

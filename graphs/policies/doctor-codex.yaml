@@ -1,0 +1,8 @@
+# GitHub release rust-v0.173.0 asset SHA-256 digests, including the paired shell host.
+version: 0.173.0
+sha256:
+  x86_64: 9f2e6e3cc1979d74c262aab702db9c1140d3c7480594e7bc02955544ccd24619
+  aarch64: a85c2cbc13783d191e1828c2474e86099a6d9350dddff42aa5fd88b6d07c39cc
+host_sha256:
+  x86_64: 637c7ff464ad1fc2bc5f21cafb4ceef4a638f9d247f762b754d295bb10faa61d
+  aarch64: 7cfb7a5aa5d80639a0986cb1b4efc12c73468aaf5cf8dbf381c4c1badb60305b

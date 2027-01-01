@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-ASK-RUN-8F6549AC-BF00-4FAC-B910-D39C512CBA16-2-C2": {
+      "expect": "green",
+      "greenSince": "2027-01-01 shared universe budget",
+      "reason": "Concurrent devices in a shared universe are serialized, and warning request, stop, same-day refusal and reopening are checked."
+    }
+  }
+}

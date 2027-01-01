@@ -38,6 +38,8 @@ export interface LiveRelay {
   readonly port: SubagentPort;
   /** The agent that works now: the relay keeps one id for the fleet, the registry has one per leg. */
   current(): string;
+  /** True once max_legs escalation has launched the heavier child-harness successor. */
+  escalated(): boolean;
 }
 
 export interface LiveRelayInput {
@@ -52,6 +54,26 @@ export interface LiveRelayInput {
   readonly git: (args: readonly string[]) => string;
   readonly processes?: (root: string) => number[] | null;
   readonly wait?: (ms: number) => Promise<void>;
+  readonly escalate?: (baton: SubagentCheckpoint, reason: string, signal: AbortSignal) => SubagentRun;
+}
+
+export function relayHandoverPrompt(
+  baton: SubagentCheckpoint,
+  reason: string,
+  workspace: string,
+  successor: 'subagent' | 'child-harness' = 'subagent',
+): string {
+  const intro = successor === 'child-harness'
+    ? `You take over this work as a child-harness successor after subagent handovers reached the limit (${reason}). Its files are already in ${workspace}; do not start over and do not revert them.`
+    : `You take over this work from an earlier subagent that stopped (${reason}). Its files are already in ${workspace}; do not start over and do not revert them.`;
+  return [
+    baton.goal,
+    intro,
+    `Files changed so far: ${baton.files.join(', ') || 'none'}. Read \`git diff ${baton.base}\` first.`,
+    `Its plan: ${baton.plan.remaining.join(' ')}`,
+    ...baton.decisions.map(d => `Its decisions: ${d.decision}`),
+    ...baton.questions,
+  ].join('\n\n');
 }
 
 /** HQ decides (subagent-relay.yaml#live) and tells the body at launch: a pad has no copy of the ledger. */
@@ -60,9 +82,10 @@ export const relayLaunchEnv = (): Record<string, string> => opsNumber('subagent-
 
 export function liveRelay(input: LiveRelayInput): LiveRelay {
   const { registry } = input, legs = new Map<string, Leg>(), runs = new Map<string, SubagentRun>(), look = new Map<string, () => void>();
+  const aborts = new Map<string, () => boolean>();
   const wait = input.wait ?? (ms => new Promise<void>(r => { setTimeout(r, ms); }));
   const processes = input.processes ?? processesInside;
-  let current = '';
+  let current = '', hasEscalated = false;
   const ours = (pids: readonly number[]): Set<number> => {
     const r = spawnSync('ps', ['-Ao', 'pid=,ppid='], { encoding: 'utf8', timeout: 15_000, maxBuffer: 16 * 1024 * 1024 });
     const parent = new Map((r.stdout ?? '').split('\n').map(l => l.trim().split(/\s+/).map(Number) as [number, number]));
@@ -125,13 +148,23 @@ export function liveRelay(input: LiveRelayInput): LiveRelay {
     },
     start(baton, reason) {
       debug.log('subagent.relay', 'handed-over', { cell: input.cell, reason, from: baton.history.at(-1)?.body, files: baton.files.length });
-      return spawn([baton.goal, `You take over this work from an earlier subagent that stopped (${reason}). Its files are already in ${input.workspace}; do not start over and do not revert them.`,
-        `Files changed so far: ${baton.files.join(', ') || 'none'}. Read \`git diff ${input.base}\` first.`,
-        `Its plan: ${baton.plan.remaining.join(' ')}`, ...baton.decisions.map(d => `Its decisions: ${d.decision}`), ...baton.questions].join('\n\n'));
+      return spawn(relayHandoverPrompt(baton, reason, input.workspace, 'subagent'));
     },
-    escalate(_baton, reason) { throw new Error(`handed over too often (${reason}); a heavier body should continue`); },
+    escalate(baton, reason) {
+      if (!input.escalate) throw new Error(`handed over too often (${reason}); a heavier body should continue`);
+      debug.log('subagent.relay', 'escalated', { cell: input.cell, reason, from: baton.history.at(-1)?.body, files: baton.files.length });
+      const controller = new AbortController();
+      const run = input.escalate(baton, reason, controller.signal);
+      hasEscalated = true;
+      current = run.id;
+      aborts.set(run.id, () => { controller.abort(); return true; });
+      return run;
+    },
   };
-  return { port: { relay, spawn: ({ goal }) => spawn(goal), abort: id => registry.abort(id),
-    steer: (id, text, from) => agentRegistrySubagentPort(registry, input.options(new AbortController().signal)).steer(id, text, from) },
-    current: () => current };
+  return { port: { relay, spawn: ({ goal }) => spawn(goal), abort: id => aborts.get(id)?.() ?? registry.abort(id),
+    steer: (id, text, from) => {
+      if (aborts.has(id)) throw new Error('Escalated child-harness body cannot be steered inline');
+      return agentRegistrySubagentPort(registry, input.options(new AbortController().signal)).steer(id, text, from);
+    } },
+    current: () => current, escalated: () => hasEscalated };
 }

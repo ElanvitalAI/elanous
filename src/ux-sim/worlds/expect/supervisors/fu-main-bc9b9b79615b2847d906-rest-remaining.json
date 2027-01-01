@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-BC9B9B79615B2847D906-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-BC9B9B79615B2847D906-REST-REMAINING",
+      "reason": "The recovery contract reaches the worker measurement input while existing PR and outside-path guards remain effective."
+    }
+  }
+}

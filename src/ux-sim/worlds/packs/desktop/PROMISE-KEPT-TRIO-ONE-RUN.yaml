@@ -1,0 +1,4 @@
+schema: 1
+world: desktop
+scenarios:
+  - { id: PROMISE-KEPT-TRIO-ONE-RUN, module: src/ux-sim/sim-world/desktop/TRIO-ONE-RUN.ts }

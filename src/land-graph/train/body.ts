@@ -85,7 +85,7 @@ export interface ShardResult { failingTests?: string[]; infra?: boolean; /** the
 
 /** REVIEW-REFUSAL-NOT-REVIEWER: the review port's first finding when the review mix has no usable reviewer (every tier blocked). */
 export const REVIEWER_SUPPLY_EMPTY = 'reviewer-supply-empty';
-/** SECURITY-PRE-LAND-GATE-REMOVE: does a held car go to the human node? A hub car always (a transport hold never) · a security-4 car
+/** SECURITY-PRE-LAND-GATE-REMOVE: is a held car named in `human` of the run? A hub car always (a transport hold never) · a security-4 car
  *  only while the security review is pre-land (`mode: blocking`) — post-land its hold is an ordinary hold (대표 12-07 · 12-13). */
 /** LAND-REVIEW-FAIL-BLOCKS-AT-MERGE (0.4.16 P0 · 12-15 #45922): the reason a car carries when the merge step's re-read of the review
  *  admission finds a blocking FAIL on its exact head (saved after the car boarded) — it parks (backoff hold · its line stays queued). */
@@ -237,13 +237,13 @@ export interface TrainRunResult {
   runId: string | undefined;
   landed: { pr: number; head: string; mergeSha?: string; train: number }[];
   refused: { pr: number; head: string; why: string }[];
-  culprits: { pr: number; head: string; why: string; evidence?: string; failingTests?: string[] }[];
+  culprits: { pr: number; head: string; why: string; evidence?: string; failingTests?: string[]; host?: string }[];
   /** park = do not requeue: the car cannot board until its head changes (conflicts with main · needs a merge) */
   sentBack: { infra?: boolean; pr: number; why: string; park?: { jobKey?: string; head: string; until?: number; /** also retry the same head after the policy backoff (a HOLD) · absent = only a new head (needs-merge) */ backoff?: boolean; /** transport (reviewer / quota down) — a human card only after repeated holds */ transport?: boolean } }[];
   staleDiverts?: StaleDivert[];
   deferred: Deferred[];
   trains: { id: number; cars: number[]; pGreen?: number; verdict: CheckVerdict; main: string; commit: string | null; speculative?: boolean }[];
-  /** Hub or security cars still unresolved after the run (the human node). */
+  /** Hub or security cars still unresolved after the run: left out and held, with their reason in the ledger. */
   human: { pr: number; why: string }[];
   adjustments: { situation: string; knob: string; from: number | string; to: number | string; reason: string }[];
   speculation: { started: number; kept: number; discarded: number };
@@ -481,6 +481,7 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
       return first;
     }
     const from = first.measuredHost ?? first.redHosts?.tsc;
+    ports.ledger({ event: 'train.check-host-fault', commit, cars: head(cars), host: from ?? null, detail: first.detail.slice(0, 300) });
     if (from) excluded.add(from);
     const exhausted: CheckResult = { verdict: 'unmeasured', infra: true, detail: first.detail };
     if (signal?.aborted || !policy.check.unmeasuredKeepBundle) return exhausted;
@@ -489,7 +490,7 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
     const to = retry.measuredHost ?? retry.redHosts?.tsc;
     ports.ledger({ event: 'train.infra_retry', commit, cars: head(cars), from, to, verdict: retry.verdict, detail: first.detail.slice(0, 300) });
     if (retry.verdict === 'unmeasured' || fault(retry) || (from && to === from))
-      return { ...exhausted, detail: retry.detail };
+      return { ...exhausted, detail: from && to === from ? `No independent retry host: ${retry.detail}` : retry.detail };
     return retry;
   };
   // WAIT-ONLY-FOR-YOUR-OWN-CHECK (12-24 04:38): five cars rode, three of them green on up to 27 mains, and all five were put down on the check of
@@ -505,15 +506,15 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
     if (rest.length) { pending.unshift({ cars: rest, ejects }); ports.ledger({ event: 'train.rest-goes-on', cars: head(rest), waiting: head(cars.filter(c => keyOf(c.pr))) }); }
     return rest.length > 0;
   };
-  const holdInfra = (cars: readonly Car[]) => {
-    for (const car of cars) out.sentBack.push({ pr: car.pr, infra: true, why: 'Infrastructure retry exhausted',
+  const holdInfra = (cars: readonly Car[], detail = '') => {
+    for (const car of cars) out.sentBack.push({ pr: car.pr, infra: true, why: `Infrastructure retry exhausted${detail ? `: ${detail}` : ''}`,
       park: { head: car.head, backoff: true } });
   };
   // Re-enter verdict on the exact failed rebuild. The build node checks main again before reuse.
   const revisit = (main: string, built: Awaited<ReturnType<TrainPorts['build']>>, result: CheckResult) => {
     dropSpeculation('combined recheck failed');
     if (result.waiting) { waitForJobs(built.merged, result.waiting); return; }
-    if (result.infra) return holdInfra(built.merged);
+    if (result.infra) return holdInfra(built.merged, result.detail);
     if (built.merged.length === 1 && current?.cars.length === 1) {
       out.sentBack.push({ pr: built.merged[0]!.pr, why: 'Solo recheck failed: ' + result.detail });
       return;
@@ -1329,7 +1330,9 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
       const poison = poisonCulprit.get(car.pr);
       const why = `combined check red with this car alone on main ${current!.main.slice(0, 12)} (train ${current!.id})${ratchetId ? ` · diff-ratchet:${ratchetId}` : ''}${poison ? ` · ${poison}` : ''}`;
       const failingTests = current!.failingTests;
-      out.culprits.push({ pr: car.pr, head: car.head, why, ...(failingTests?.length ? { failingTests } : {}), evidence: current!.sig?.slice(0, 600) });
+      const redHosts = [...new Set(Object.values(current!.measuredRed?.hosts ?? {}).filter((h): h is string => !!h))];
+      out.culprits.push({ pr: car.pr, head: car.head, why, ...(failingTests?.length ? { failingTests } : {}), evidence: current!.sig?.slice(0, 600),
+        ...(redHosts.length === 1 ? { host: redHosts[0] } : {}) });
       failures.push({ car, kind: 'culprit', why: `${why} · ${(current!.sig ?? '').slice(0, 200)}` });
       ports.ledger({ event: 'train.culprit', pr: car.pr, head: car.head, why, failingTests });
       // LAND-TRAIN-BATCH-RESTORE: a stacked descendant of the culprit carries its changes — it waits (parked) instead of being checked
@@ -1378,7 +1381,7 @@ export function trainHandlers(queue: readonly Car[], ports: TrainPorts, basePoli
         return ok({ cars: current!.cars.length, ...(again && { again }) });
       }
       if (current!.infra) {
-        holdInfra(current!.cars);
+        holdInfra(current!.cars, current!.sig);
         return ok({ cars: current!.cars.length, infra: true });
       }
       const key = head(current!.cars).join(',');

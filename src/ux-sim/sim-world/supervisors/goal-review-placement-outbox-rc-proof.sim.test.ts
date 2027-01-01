@@ -82,8 +82,8 @@ test('empty success needs no ordinary merge, while loop bodies require bytes', a
   const { events, run } = scene(() => ({ rc: 0, stdout: Buffer.alloc(0) }), async () => {
     throw new Error('Unexpected merge');
   });
-  expect(await run()).toBe(0);
-  expect(events).toEqual(['fetch', 'remove']);
-  expect(await run(true)).toBe(EX_TEMPFAIL);
+  expect(await run()).toBe(75);
+  expect(events).toEqual(['fetch', 'outbox-retained']);
+  expect(await run(true)).toBe(75);
   expect(events.slice(2)).toEqual(['fetch', 'outbox-retained']);
 });

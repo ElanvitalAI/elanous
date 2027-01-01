@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-BOARD-CONNECTORS-C2": {
+      "expect": "green",
+      "reason": "The real board handle creates a connected note on empty ground.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

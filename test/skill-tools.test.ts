@@ -1,6 +1,6 @@
 // ── skill-tools (Bash bridge) tests ──
 
-import { describe, test, expect } from 'bun:test';
+import { afterEach, beforeEach, describe, test, expect } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -123,6 +123,17 @@ describe('dispatchBash — failure modes', () => {
 });
 
 describe('dispatchBash — timeout', () => {
+  let originalWorkLimits: string | undefined;
+  beforeEach(() => {
+    originalWorkLimits = process.env.ELANOUS_WORK_LIMITS;
+    // source: #56380 — isolate these caller-limit tests from the launcher's shared floors.
+    process.env.ELANOUS_WORK_LIMITS = JSON.stringify({ command_default_sec: 1, command_max_sec: 1 });
+  });
+  afterEach(() => {
+    if (originalWorkLimits === undefined) delete process.env.ELANOUS_WORK_LIMITS;
+    else process.env.ELANOUS_WORK_LIMITS = originalWorkLimits;
+  });
+
   test('command exceeding timeout is killed with [timed out] marker', async () => {
     const dir = tmpDir();
     try {

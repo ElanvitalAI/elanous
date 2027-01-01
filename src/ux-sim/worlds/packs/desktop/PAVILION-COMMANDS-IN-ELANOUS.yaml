@@ -3,3 +3,4 @@ world: desktop
 scenarios:
   - id: PAVILION-COMMANDS-IN-ELANOUS
     module: src/ux-sim/sim-world/desktop/pavilion-commands-in-elanous.ts
+    packages: [apps/desktop]

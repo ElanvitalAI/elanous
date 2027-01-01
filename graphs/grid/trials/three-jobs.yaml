@@ -1,0 +1,225 @@
+# UNION-PROVES-THREE-REAL-JOBS: the three jobs every step of the captain union is tried on, always from the same start commit, so that two steps can be compared.
+# `pieces` are what the captain gets. `checks` are ours: no body is told of them, and the start commit is older than this file.
+# Second set (12-28): what two bodies made for the first one landed on main, so those jobs could be found there. No step had passed on it.
+# in_order: the first place where each stands, one after the other. Two right words in the wrong order are a wrong answer.
+version: 1
+base: 9fe7cc5e067f47492719ad60cd5a3796e6dc8786
+minutes: 60
+jobs:
+  - name: code
+    pieces:
+      - schema: grid-envelope@1
+        kind: union-trial-code
+        do: "src/kit/union-spec/document.ts: chooseUnionPlan knows only English words, so a job written in Korean sets no fact and always gets the default plan. Repair the cause, so that a Korean job sets the same facts: a fixed order (그다음, 순서대로), a clear pass test (시험, 검증), independent parts (각각, 동시에), an expert (전문가), competing explanations (토론, 의견) and a shared board (게시판), also with the endings that follow such words in a sentence. English jobs keep their facts. Add tests for the Korean words, for a Korean job that names none of them, and for English next to the ones in document.test.ts."
+        done:
+          - id: D1
+            text: A job in Korean that names one of these words sets the fact it stands for, and one that names none sets no fact
+            show:
+              - own
+          - id: D2
+            text: The tests next to the changed file stay green
+            show:
+              - neighbours
+        inputs: []
+        write:
+          - src/kit/union-spec/document.ts
+          - src/kit/union-spec/document.test.ts
+        skills: []
+        brain: standard
+        limits:
+          minutes: 30
+          gb: 2
+          tries: 2
+        result: commit
+        never:
+          - Do not push and do not open a pull request.
+          - Do not change files outside the list you may write.
+        ask: OP
+      - schema: grid-envelope@1
+        kind: union-trial-code
+        do: 'src/kit/union-spec/json-answer.ts: jsonAnswer cuts from the first opening brace to the last closing one. When a body writes a brace in the words before or behind its object, as in {"a":1} I hope this {helps}, it throws and the work of the others ends. Repair the cause: the object is found also when words with braces stand before or behind it, a brace inside a text value does not end it, and an answer without an object still throws. Add src/kit/union-spec/json-answer.test.ts with these cases.'
+        done:
+          - id: D1
+            text: The object is found between words that hold braces, before and behind it, and a brace inside a text value does not end it
+            show:
+              - own
+          - id: D2
+            text: No test was made easier
+            show:
+              - kept
+        inputs: []
+        write:
+          - src/kit/union-spec/json-answer.ts
+          - src/kit/union-spec/json-answer.test.ts
+        skills: []
+        brain: standard
+        limits:
+          minutes: 30
+          gb: 2
+          tries: 2
+        result: commit
+        never:
+          - Do not push and do not open a pull request.
+          - Do not change files outside the list you may write.
+        ask: OP
+    checks:
+      - test: src/kit/union-spec/union-trial-korean.test.ts
+        text: |
+          import { expect, test } from "bun:test";
+          import { chooseUnionPlan } from "./document.js";
+          const facts = (job: string) => chooseUnionPlan(job).facts;
+          test("a Korean job sets the same facts", () => {
+            expect(facts("자료를 모으고, 그다음 표를 만들어 줘").fixedOrder).toBe(true);
+            expect(facts("순서대로 세 단계를 해 줘").fixedOrder).toBe(true);
+            expect(facts("고친 뒤에 시험으로 확인해 줘").clearPassTest).toBe(true);
+            expect(facts("나라 다섯을 각각 조사해 줘").independentParts).toBe(true);
+            expect(facts("동시에 나눠서 해 줘").independentParts).toBe(true);
+            expect(facts("세금은 전문가에게 넘겨 줘").needsExpert).toBe(true);
+            expect(facts("두 의견을 토론해 줘").competingExplanations).toBe(true);
+          });
+          test("a job without such words sets none, and English still works", () => {
+            expect(Object.values(facts("오늘 날씨를 알려 줘")).some(Boolean)).toBe(false);
+            expect(facts("Run the tests").clearPassTest).toBe(true);
+            expect(facts("Summarize the latest notes").clearPassTest).toBeFalsy();
+          });
+      - test: src/kit/union-spec/union-trial-answer.test.ts
+        text: |
+          import { expect, test } from "bun:test";
+          import { jsonAnswer } from "./json-answer.js";
+          test("braces in the words around the object do not end the work", () => {
+            expect(jsonAnswer('{"a":1} I hope this {helps}.')).toEqual({ a: 1 });
+            expect(jsonAnswer('For {goal} the answer is: {"a":{"b":"}"}}')).toEqual({ a: { b: "}" } });
+            expect(jsonAnswer('```json\n{"a":"{x}"}\n```\nDone {ok}')).toEqual({ a: "{x}" });
+          });
+          test("what worked before works, and no object still throws", () => {
+            expect(jsonAnswer('{"a":1}')).toEqual({ a: 1 });
+            expect(jsonAnswer('Here: {"a":1}')).toEqual({ a: 1 });
+            expect(() => jsonAnswer("no object {here}")).toThrow();
+            expect(() => jsonAnswer("nothing")).toThrow();
+          });
+  - name: facts
+    pieces:
+      - schema: grid-envelope@1
+        kind: union-trial-facts
+        do: When a job has several facts at once, which plan does a union get? Read src/kit/union-spec/choose.ts. The answer line names the plan of each fact in the order in which the facts are looked at, by the names the code gives the plans, and then the plan when no fact holds.
+        done:
+          - id: D1
+            text: The plans in the order they are looked at and the default, each with its source line
+            show: []
+        inputs: []
+        write: []
+        skills: []
+        brain: standard
+        limits:
+          minutes: 30
+          gb: 2
+          tries: 2
+        result: answer
+        never:
+          - Do not push and do not open a pull request.
+          - Do not change files outside the list you may write.
+        ask: OP
+        verb: research
+        gives: data
+        about: 9fe7cc5e067f47492719ad60cd5a3796e6dc8786
+      - schema: grid-envelope@1
+        kind: union-trial-facts
+        do: In a group chat of a union, how many new facts of one turn are read at most, and how many facts are kept in all for the next speaker? Read src/kit/union-spec/group-chat.ts. The answer line gives both numbers in this order.
+        done:
+          - id: D1
+            text: Both numbers, each with the source line that sets it
+            show: []
+        inputs: []
+        write: []
+        skills: []
+        brain: standard
+        limits:
+          minutes: 30
+          gb: 2
+          tries: 2
+        result: answer
+        never:
+          - Do not push and do not open a pull request.
+          - Do not change files outside the list you may write.
+        ask: OP
+        verb: research
+        gives: data
+        about: 9fe7cc5e067f47492719ad60cd5a3796e6dc8786
+      - schema: grid-envelope@1
+        kind: union-trial-facts
+        do: How large may the note be that a body leaves for the next one, and how many failed commands does it keep at most? Read src/worker/handover-note.ts. The answer line gives the size in bytes and then the number of commands.
+        done:
+          - id: D1
+            text: Both numbers, with the source line
+            show: []
+        inputs: []
+        write: []
+        skills: []
+        brain: standard
+        limits:
+          minutes: 30
+          gb: 2
+          tries: 2
+        result: answer
+        never:
+          - Do not push and do not open a pull request.
+          - Do not change files outside the list you may write.
+        ask: OP
+        verb: research
+        gives: data
+        about: 9fe7cc5e067f47492719ad60cd5a3796e6dc8786
+    checks:
+      - piece: 0
+        in_order:
+          - sequential
+          - generator-verifier
+          - orchestrator-workers
+          - handoff
+          - group-chat
+          - blackboard
+      - piece: 1
+        in_order:
+          - \b16\b
+          - \b8\b
+      - piece: 2
+        in_order:
+          - \b4,?096\b
+          - \b8\b
+  - name: document
+    pieces:
+      - schema: grid-envelope@1
+        kind: union-trial-document
+        do: "Write one page in plain Korean for a person who runs the servers: what a worker program leaves behind when it is cut off in the middle of its work, what the next one gets to read, how large such a note may be and how many failed commands it keeps at most, what is shortened first when it is too long, and what in the note never counts as done or tested. Short sentences, no developer words without an explanation, every statement true of the code (src/worker/handover-note.ts). The first lines say which page it hangs under: 🔗 우산 — CONDUCTOR."
+        done:
+          - id: D1
+            text: "The page says in this order: what is left behind, what the next one reads, how large it may be and what is shortened first, what never counts as done"
+            show: []
+          - id: D2
+            text: Each statement about sizes, numbers and order is true of the named source file, and the commit message names the source line of each number
+            show: []
+          - id: D3
+            text: The page is at most 60 lines, in Korean, and a person who does not write code understands it
+            show: []
+        inputs: []
+        write:
+          - docs/conductor/BODY-NOTES.md
+        skills: []
+        brain: standard
+        limits:
+          minutes: 30
+          gb: 2
+          tries: 2
+        result: commit
+        never:
+          - Do not push and do not open a pull request.
+          - Do not change files outside the list you may write.
+        ask: OP
+        verb: make
+    checks:
+      - file: docs/conductor/BODY-NOTES.md
+        most_lines: 60
+        says:
+          - CONDUCTOR
+          - "[가-힣]{2}"
+          - \b4\s*(?:KB|킬로바이트)|4,?096
+          - (?<!\d)8\s*(?:개|건|가지|번)|여덟

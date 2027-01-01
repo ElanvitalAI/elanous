@@ -5,6 +5,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
+import { Database } from 'bun:sqlite';
 import { parse } from 'yaml';
 import { continueRefusal } from '../../agent-mission/mission-continue.js';
 import { createMissionOutStore } from '../../agent-mission/mission-out.js';
@@ -17,10 +18,13 @@ import { spawnElanousBun } from '../../instance/spawn-elanous.js';
 import type { Job } from '../../kit/gate-desk/index.js';
 import { runtimeRoot } from '../../instance/cli-bin.js';
 import { liveRepairConductorFleet } from '../../kit/elan-implement/live.js';
-import { readLedger, type GoalStatus, type BatchState } from '../../kit/fleet-conductor/graph-nodes.js';
+import { elanGoalId } from '../../kit/fleet-conductor/external-goal.js';
+import { endedRows, openEnded } from '../../kit/fleet-conductor/ended-batches.js';
+import { readLedger, type BatchRow, type GoalStatus, type BatchState } from '../../kit/fleet-conductor/graph-nodes.js';
 import type { FleetCollect } from '../../worker/fleet.js';
 import { mainStatus } from '../train/main-status.js';
 import { changeUrgent } from '../train/urgent.js';
+import { completedFleetEventIds, readFleetTriggerEvents, type FleetGraphEvent } from './fleet-events.js';
 import { policiesDir, withOpsValues } from '../../kit/ops-values/reader.js';
 import { readOpenPrSnapshotFile, type SnapshotTarget } from '../../kit/gh-governor/open-pr-snapshot.js';
 import { processBorn } from '../../kit/gate-desk/runner.js';
@@ -106,7 +110,7 @@ function readGoalCleanupContext(root: string, work: FlowWork): GoalCleanupContex
     return { ok: false, cause: keepReceipt('ledger-unavailable', 'the goal status is missing or invalid') };
   if (typeof goal.batch !== 'string' || !goal.batch.trim())
     return { ok: false, cause: keepReceipt('ledger-unavailable', 'the goal batch reference is missing or invalid') };
-  const batch = data.batches[goal.batch];
+  const batch = openEnded(join(root, 'loop-agents', 'fleet-conductor'), data.batches)[goal.batch];
   if (!isRecord(batch)) return { ok: false, cause: keepReceipt('ledger-unavailable', 'the referenced batch is missing or invalid') };
   if (typeof batch.state !== 'string' || !batchStates.includes(batch.state as BatchState))
     return { ok: false, cause: keepReceipt('ledger-unavailable', 'the batch state is missing or invalid') };
@@ -315,6 +319,9 @@ export interface LiveFlowDeps {
   readonly replanDraft?: FlowPorts['replanDraft'];
   readonly secondLook?: FlowPorts['secondLook'];
   readonly writeContract?: FlowPorts['writeContract'];
+  /** Fleet boundary for an isolated execution universe. */
+  readonly fleet?: Pick<ReturnType<typeof liveRepairConductorFleet>, 'spawn' | 'collect' | 'stop'>
+    & Partial<Pick<ReturnType<typeof liveRepairConductorFleet>, 'goalIdFor'>>;
 }
 
 export function liveFlowPorts(root: string, repo: string, ask: GoalFlowAsk, run: string, deps: LiveFlowDeps = {}): FlowPorts {
@@ -329,7 +336,7 @@ export function liveFlowPorts(root: string, repo: string, ask: GoalFlowAsk, run:
     return read(Bun.spawn(argv, { cwd: repo, stdout: 'pipe', stderr: 'pipe', stdin: 'ignore' }));
   };
   const must = async (argv: string[]) => { const r = await exec(argv); if (r.rc) throw new Error(`${argv.slice(0, 3).join(' ')}: ${(r.err || r.out).slice(-300)}`); return r.out; };
-  const ref = `refs/elanous/goal-flow/${run}`, fleet = liveRepairConductorFleet(root);
+  const ref = `refs/elanous/goal-flow/${run}`, fleet = deps.fleet ?? liveRepairConductorFleet(root);
   let worker: string | undefined, currentMissionId = ask.missionId, wrappedPr: number | undefined, wrappedAlready: { readonly code: string; readonly why: string; readonly already: true } | undefined, lastWorkResult: FleetCollect['result'] = null;
   const mainNow = async () => { if (ask.replay) return ask.replay.main; await must(['git', 'fetch', '-q', '--refmap=', 'origin', `+refs/heads/main:${ref}/main`]); return must(['git', 'rev-parse', `${ref}/main`]); };
   let receiptAsked: string | undefined;   // the head whose boarding receipt was asked for; the desk answers from one that is there
@@ -396,7 +403,35 @@ export function liveFlowPorts(root: string, repo: string, ask: GoalFlowAsk, run:
       return red(row.cls === 'held' ? 'paused' : row.cls === 'review-required' ? 'pending' : 'review-fail', row.why);
     },
   };
-  return {
+  const spawnRequest = { target: 'child-harness' as const, owner: 'goal-to-main', goal: ask.goal, params: { elan: 'goal-to-main' } };
+  const requestedGoalId = ask.goal
+    ? fleet.goalIdFor?.(spawnRequest) ?? elanGoalId(String(spawnRequest.params.elan), (spawnRequest.goal ?? '').split('\n')[0]!.slice(0, 40))
+    : (ask.pr ? `pr-${ask.pr}` : '');
+  let activeGoalId = [...rowsOf(root)].reverse().find(r => r.node === 'worker-spawn' && r.requestGoal === requestedGoalId && r.goal)?.goal ?? requestedGoalId;
+  const seenFleetEvents = completedFleetEventIds(rowsOf(root), activeGoalId);
+  const resolveWorker = (goal = activeGoalId, restartSettled = false): string | undefined => {
+    if (worker) return worker;
+    const row = goal ? readLedger({ dir: join(root, 'loop-agents', 'fleet-conductor') }).goals[goal] : undefined;
+    // A new request must let the conductor decide how to restart a settled goal; event cleanup still needs the old worker.
+    if (restartSettled && row && ['done', 'failed', 'card', 'carded'].includes(row.status)) return undefined;
+    const rows = rowsOf(root);
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const r = rows[i]!;
+      if (goal && r.goal !== goal) continue;
+      if ((r.node === 'pick-body' || r.node === 'harvest-cleanup') && r.outcome === 'ok') break;
+      if (r.worker) { worker = r.worker; return worker; }
+    }
+    if (goal) {
+      if (row) {
+        const attempt = (row as { previousRepairs?: unknown[] }).previousRepairs?.length;
+        worker = `conductor:${goal}${attempt ? `@${attempt}` : ''}`;
+        return worker;
+      }
+    }
+    return undefined;
+  };
+  const ports: FlowPorts = {
+    get goalId() { return activeGoalId; },
     ...(!ask.pr && ask.goal ? {
       wrap: {
         acts: ['retry'],
@@ -404,12 +439,20 @@ export function liveFlowPorts(root: string, repo: string, ask: GoalFlowAsk, run:
         record: () => {},
         repair: async () => null,
         step: async name => {
+          const eventWaiting = () => {
+            if (!activeGoalId) return false;
+            const pending = readFleetTriggerEvents(root, activeGoalId, seenFleetEvents);
+            return pending.events.length > 0 || pending.errors.length > 0;
+          };
+          if (eventWaiting()) return 'fleet event awaiting goal graph';
           if (name === 'pick') return hasGoalEvidence({ id: 'goal', goal: ask.goal! }) ? null : 'evidence missing for goal';
           if (name === 'place') {
-            if (worker) return null;
-            const r = await fleet.spawn({ target: 'child-harness', owner: 'goal-to-main', goal: ask.goal!, params: { elan: 'goal-to-main' } });
+            if (resolveWorker(activeGoalId, true)) return null;
+            const r = await fleet.spawn(spawnRequest);
             if (!r.ok) return r.refused;
             worker = r.workerId;
+            activeGoalId = /^conductor:([^@#]+)/.exec(worker)?.[1] ?? activeGoalId;
+            appendJsonl(goalFlowLedger(root), { run, node: 'worker-spawn', outcome: 'ok', at: new Date().toISOString(), sec: 0, requestGoal: requestedGoalId, goal: activeGoalId, worker });
             return null;
           }
           if (name === 'prepare') {
@@ -431,6 +474,7 @@ export function liveFlowPorts(root: string, repo: string, ask: GoalFlowAsk, run:
             if (wrappedPr || wrappedAlready) return null;
             const started = now(), wallMs = loadFlowPolicy().wallMs.implement;
             while (true) {
+              if (eventWaiting()) return 'fleet event awaiting goal graph';
               const c = await fleet.collect(worker!);
               if ('refused' in c) return c.refused;
               if (c.final) {
@@ -484,13 +528,17 @@ export function liveFlowPorts(root: string, repo: string, ask: GoalFlowAsk, run:
       if (ask.pr) return ask.pr;
       if (wrappedAlready) return wrappedAlready;
       if (wrappedPr) return wrappedPr;
-      if (!worker) {
-        const r = await fleet.spawn({ target: 'child-harness', owner: 'goal-to-main', goal: ask.goal!, params: { elan: 'goal-to-main' } });
+      let w = resolveWorker(activeGoalId, true);
+      if (!w) {
+        const r = await fleet.spawn(spawnRequest);
         if (!r.ok) { if (r.refused.startsWith('busy')) return undefined; return { code: 'no-host', why: r.refused }; }
-        worker = r.workerId;
+        worker = w = r.workerId;
+        const spawnedGoal = /^conductor:([^@#]+)/.exec(w)?.[1];
+        if (spawnedGoal) activeGoalId = spawnedGoal;
+        appendJsonl(goalFlowLedger(root), { run, node: 'worker-spawn', outcome: 'ok', at: new Date().toISOString(), sec: 0, requestGoal: requestedGoalId, goal: activeGoalId, worker: w });
       }
-      const ans = implementedAnswer(root, worker, await fleet.collect(worker));
-      if (typeof ans === 'number') currentMissionId ??= goalMissionId(root, worker);
+      const ans = implementedAnswer(root, w, await fleet.collect(w));
+      if (typeof ans === 'number') currentMissionId ??= goalMissionId(root, w);
       return ans;
     },
     headOf: async pr => ask.replay?.head ?? (await must(['git', 'ls-remote', 'origin', `refs/pull/${pr}/head`])).split('\t')[0]!,
@@ -541,6 +589,59 @@ export function liveFlowPorts(root: string, repo: string, ask: GoalFlowAsk, run:
       if (covers && status === 'red') return red('main-red', `main is red at ${row.head.slice(0, 12)}: ${(row.failingChecks ?? []).join(', ')}`);
       return covers && row.status === 'green' ? { ok: true, evidence: `${at.slice(0, 12)} is in main, green at ${row.head.slice(0, 12)}` } : red('pending', `main measured at ${row.head.slice(0, 12)}, not yet past ${at.slice(0, 12)}`);
     },
+    fleetEvents: async () => {
+      if (!activeGoalId) return [];
+      const { events, errors } = readFleetTriggerEvents(root, activeGoalId, seenFleetEvents);
+      if (errors.length) return [{ type: 'unknown' as FleetGraphEvent['type'], goal: activeGoalId, why: errors[0]!, at: new Date().toISOString() }];
+      for (const ev of events) if (ev.eventId) seenFleetEvents.add(ev.eventId);
+      return events;
+    },
+    pickBody: async () => { worker = undefined; },
+    oldBodyStopped: async (ev) => {
+      if (!ev.batch || !ev.host) return false;
+      const file = join(root, 'loop-agents', 'fleet-conductor', 'ledger.json');
+      const ledger = JSON.parse(readFileSync(file, 'utf8')) as { batches?: Record<string, { id?: string; host?: string; goals?: string[]; state?: string; oldBodyStoppedAt?: string }> };
+      const body = ledger.batches?.[ev.batch];
+      return body?.id === ev.batch && body.host === ev.host && body.goals?.includes(ev.goal) === true && (body.state === 'harvested' || (body.state === 'lost' && typeof body.oldBodyStoppedAt === 'string' && !Number.isNaN(Date.parse(body.oldBodyStoppedAt))));
+    },
+    keepBody: async () => { /* running body stays as-is on the version it started with */ },
+    harvestCleanup: async (ev) => {
+      const w = resolveWorker(ev.goal || activeGoalId);
+      if (!w) throw new Error('worker identity unavailable for cleanup');
+      const file = join(root, 'loop-agents', 'fleet-conductor', 'ledger.json');
+      const workerGoal = /^conductor:([^@#]+)/.exec(w)?.[1];
+      if (!workerGoal || workerGoal !== ev.goal) throw new Error('worker does not identify this goal');
+      const before = JSON.parse(readFileSync(file, 'utf8')) as { goals?: Record<string, { status?: string; batch?: string; host?: string }> };
+      const row = before.goals?.[workerGoal];
+      if (!row || (row.status === 'placed' && (!row.batch || !row.host))) throw new Error('worker body identity unavailable for cleanup');
+      const stopped = await fleet.stop(w, ev.why);
+      if (!stopped.ok) throw new Error(`stop failed: ${stopped.refused}`);
+      const policy = loadFlowPolicy();
+      const deadline = ports.now() + policy.fleetEvents.oldBodyWaitMs;
+      for (; ;) {
+        const c = await fleet.collect(w);
+        if ('refused' in c) throw new Error(`collect failed: ${c.refused}`);
+        if (c.final) {
+          const after = JSON.parse(readFileSync(file, 'utf8')) as { goals?: Record<string, { status?: string }>; batches?: Record<string, { id?: string; host?: string; goals?: string[]; state?: string; oldBodyStoppedAt?: string }> };
+          const finalRow = after.goals?.[workerGoal];
+          if (!finalRow || !['done', 'failed', 'card', 'carded'].includes(finalRow.status ?? '')) throw new Error('worker termination unconfirmed');
+          if (row.batch) {
+            const body = after.batches?.[row.batch];
+            if (!body || body.id !== row.batch || body.host !== row.host || !body.goals?.includes(workerGoal) || !(body.state === 'harvested' || (body.state === 'lost' && body.oldBodyStoppedAt && !Number.isNaN(Date.parse(body.oldBodyStoppedAt))))) throw new Error('worker body termination unconfirmed');
+          }
+          if (row.batch && !c.cleanup) throw new Error('worker cleanup receipt unavailable');
+          if (c.cleanup && c.cleanup.left.length > 0) {
+            throw new Error(`cleanup left worktrees: ${c.cleanup.left.map(l => `${l.path}: ${l.reason}`).join('; ')}`);
+          }
+          worker = undefined;
+          return;
+        }
+        if (ports.now() + policy.pollMs > deadline) {
+          throw new Error(`worker ${w} did not stop within ${policy.fleetEvents.oldBodyWaitMs}ms`);
+        }
+        await ports.sleep(policy.pollMs); // the old body answers only when it is asked again
+      }
+    },
     cleanupCause: work => cleanupCause(root, work),
     cleanup: (work, resource) => cleanupResource(root, repo, work, resource, { mains: [`${ref}/main`, 'refs/remotes/origin/main'] }),
     rows: () => rowsOf(root),
@@ -580,9 +681,10 @@ export function liveFlowPorts(root: string, repo: string, ask: GoalFlowAsk, run:
     ...(deps.replanDraft ? { replanDraft: deps.replanDraft } : {}),
     ...(deps.secondLook ? { secondLook: deps.secondLook } : {}),
     ...(deps.writeContract ? { writeContract: deps.writeContract } : {}),
-    record: row => appendJsonl(goalFlowLedger(root), { run, mode: ask.replay ? 'replay' : ask.wait ? 'run' : 'shadow', ...row }),
+    record: row => appendJsonl(goalFlowLedger(root), { run, mode: ask.replay ? 'replay' : ask.wait ? 'run' : 'shadow', ...(worker ? { worker } : {}), ...(activeGoalId ? { goal: activeGoalId } : {}), ...row }),
     now, sleep,
   };
+  return ports;
 }
 
 const goalRow = (root: string, worker: string) => readLedger({ dir: join(root, 'loop-agents', 'fleet-conductor') }).goals[/^conductor:([^@#]+)/.exec(worker)?.[1] ?? ''];
@@ -603,7 +705,9 @@ export function repairWaits(root: string, worker: string, askedAt: number): { co
 /** The conductor's class for a goal without a PR (execution-yield.ts GoalOutcome), newest first. */
 function goalClass(root: string, worker: string): { class: string; reason: string } | undefined {
   const goal = /^conductor:([^@#]+)/.exec(worker)?.[1];
-  return Object.values(readLedger({ dir: join(root, 'loop-agents', 'fleet-conductor') }).batches).sort((a, b) => b.at.localeCompare(a.at)).flatMap(b => b.outcomes ?? []).find(o => o.goal === goal);
+  if (!goal) return undefined;
+  const dir = join(root, 'loop-agents', 'fleet-conductor'), newest = (rows: BatchRow[]) => rows.sort((a, b) => b.at.localeCompare(a.at)).flatMap(b => b.outcomes ?? []).find(o => o.goal === goal);
+  return newest(Object.values(readLedger({ dir }).batches)) ?? newest(endedRows(dir, { goals: new Set([goal]) }));
 }
 /** What the walk is told about the goal it waits for. */
 export function implementedAnswer(root: string, worker: string, c: FleetCollect | { readonly refused: string }): Awaited<ReturnType<FlowPorts['implemented']>> {
@@ -668,8 +772,20 @@ export async function takenOnce(root: string, ports: Pick<FlowPorts, 'implemente
   const other = takeRun(root, pr, await ports.headOf(pr), born, me);
   return other === null ? pr : { code: 'running', why: `another run (process ${other}) already takes #${pr} to main` };
 }
+/** The database's write lock is held for the walk; the OS releases it on a crash. */
+export function claimGoalWalk(root: string, goal: string): () => void {
+  const dir = join(root, 'land-graph', 'goal-locks');
+  mkdirSync(dir, { recursive: true });
+  const db = new Database(join(dir, `${createHash('sha256').update(goal).digest('hex')}.sqlite`), { create: true });
+  try { db.run('BEGIN IMMEDIATE'); } catch (error) { db.close(); throw error; }
+  return () => { try { db.run('ROLLBACK'); } finally { db.close(); } };
+}
 async function walkOnce(root: string, repo: string, ask: GoalFlowAsk, repairs: boolean, deps: LiveFlowDeps = {}): Promise<ShadowResult> {
   const id = crypto.randomUUID(), steps: FlowRow[] = [], ports = liveFlowPorts(root, repo, ask, id, deps);
-  const r = await runGoalFlow({ ...ports, ...(repairs ? { implemented: () => takenOnce(root, ports) } : {}), record: row => { steps.push(row); ports.record(row); } }, repairs, undefined, ask.startedBy ?? 'person');
-  return { pr: [...steps].reverse().find(s => s.pr)?.pr ?? ask.pr ?? 0, head: [...steps].reverse().find(s => s.head)?.head ?? '', green: r.green, code: r.green ? '' : r.refusal?.code ?? 'error', why: r.green ? steps.at(-1)?.why ?? '' : r.refusal?.why ?? r.run.reason ?? '', run: r.run.runId, steps };
+  const lockKey = ask.goal ? liveRepairConductorFleet(root).goalIdFor({ target: 'child-harness', owner: 'goal-to-main', goal: ask.goal, params: { elan: 'goal-to-main' } }) : `pr-${ask.pr}`;
+  const release = claimGoalWalk(root, lockKey);
+  try {
+    const r = await runGoalFlow({ ...ports, ...(repairs ? { implemented: () => takenOnce(root, ports) } : {}), record: row => { steps.push(row); ports.record(row); } }, repairs, undefined, ask.startedBy ?? 'person');
+    return { pr: [...steps].reverse().find(s => s.pr)?.pr ?? ask.pr ?? 0, head: [...steps].reverse().find(s => s.head)?.head ?? '', green: r.green, code: r.green ? '' : r.refusal?.code ?? 'error', why: r.green ? steps.at(-1)?.why ?? '' : r.refusal?.why ?? r.run.reason ?? '', run: r.run.runId, steps };
+  } finally { release(); }
 }

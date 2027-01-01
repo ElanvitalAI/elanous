@@ -43,6 +43,7 @@ import { relativeHistoryAge } from '../../acp/channel-browser-catalog.js';
 import { loadSelfDevRun } from '../../self-dev/run-store.js';
 import { getDefaultLogStore, LogStore, type LogStoreRow } from '../../mss/logging/log-store.js';
 import { readProdInstances } from '../../mss/logging/instance-registry.js';
+import { typedLineAllowed } from '../../pty-shell/typed-log.js';
 import { realpathSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -1485,12 +1486,11 @@ export async function handleTerminalControl(
       : result.status === 'failed' || result.status === 'write-failed' ? 502
       : result.status === 'denied' ? 409
       : 200;
-    if (debug.enabled) {
+    if (debug.enabled && (!isInput || typedLineAllowed('control', id))) {
       debug.log('nexus.terminals.control', 'dispatch', {
         id,
         action,
         status: result.status,
-        ...(isInput ? { bytes: (payload as { chars: string }).chars.length } : {}),
       });
     }
     return jsonResponse({ id, action, ...result }, status);

@@ -8,6 +8,7 @@ import type { PulseMeasure } from './op-pulse.js';
 import { DEFAULT_BURST_CONFIG, startBurst, type BurstState } from './op-pulse-burst.js';
 import { actuateBurst, burstActuatorPolicyPath, normalizeBurstState, parseBurstActuatorPolicy, type BurstActuators } from './op-pulse-burst-actuate.js';
 import { readActiveBurst, runPulse, writeBurst, type PulseExtra, type PulseProbes } from './op-pulse-run.js';
+import { appendSpotLaunchRequest, coalesceSpotLaunchRequests, readSpotLaunchRequests } from '../kit/res-organs/world-rows-live.js';
 
 const RHYTHM = join(import.meta.dir, '../../graphs/triggers/op-pulse.rhythm.yaml');
 const POLICY_TEXT = readFileSync(burstActuatorPolicyPath(), 'utf8');
@@ -37,6 +38,19 @@ const probes = (doors?: BurstActuators): PulseProbes => ({ now: () => clock, loc
 const pulse = (window: string, doors?: BurstActuators, stage = 'live') =>
   runPulse(probes(doors), { rhythmPath: RHYTHM, seatState: join(dir, 'seat'), stateRoot: join(dir, 'state'), window, stage });
 const start = () => writeBurst(burstPath(), startBurst({ goal: 'land', until: STOP_AT, scope: ['ALL'], by: 'OP', now: T0, preset: preset4h }, null));
+
+describe('one spot launch door', () => {
+  test('simultaneous KPI and fleet asks are request rows and coalesce to one spot decision', () => {
+    const root = join(dir, 'res');
+    const at = T0.toISOString();
+    appendSpotLaunchRequest(root, { id: 'kpi:minute', at, source: 'kpi-capacity', extra: 1, why: 'KPI host room', until: min(30).toISOString() });
+    appendSpotLaunchRequest(root, { id: 'fleet:minute', at, source: 'fleet-conductor', extra: 2, why: 'fleet host room', until: min(30).toISOString() });
+    const rows = readSpotLaunchRequests(root, T0);
+    expect(rows).toHaveLength(2);
+    expect(coalesceSpotLaunchRequests(rows)?.id).toBe('fleet:minute');
+    expect(coalesceSpotLaunchRequests(rows)?.extra).toBe(2);
+  });
+});
 
 describe('burst-actuators policy (graphs/policies/burst-actuators.yaml)', () => {
   test('shipped doors: hands and VMs launch · pregate and land hand off to their existing owners', () => {

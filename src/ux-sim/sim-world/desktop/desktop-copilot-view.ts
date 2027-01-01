@@ -22,6 +22,11 @@ const requirePwa = createRequire(new URL('../../../../apps/pwa/package.json', im
 type ReactLike = { createElement: (type: unknown, props?: Record<string, unknown> | null, ...children: unknown[]) => unknown; act: (fn: () => Promise<void>) => Promise<void> };
 type ReactDomClientLike = { createRoot: (el: Element) => { render: (node: unknown) => void; unmount: () => void } };
 
+export function hasPassingCopilotProgress(progress: string, displayedChecks?: number): boolean {
+  return /^([1-9]\d*) of \1 checks pass$/.test(progress)
+    && (displayedChecks === undefined || progress === `${displayedChecks} of ${displayedChecks} checks pass`);
+}
+
 const QUESTIONS = ['Which product is launching?', 'Which date goes on the page?'];
 const ASKING: SimGoal = {
   id: 'G4', goal: 'Make the landing page for the launch.', files: { 'notes.txt': 'launch soon\n' },
@@ -31,7 +36,7 @@ const ASKING: SimGoal = {
   },
   plan: { parts: [{ id: 'p1', title: 'Launch page', kind: 'design', brief: 'Write index.html with a visitor-readable launch headline, date, and team list.', dependsOn: [], checks: ['c1', 'c2'] }] },
   judge: {},
-  correct: { p1: { 'index.html': '<!doctype html><title>Solar 1.0 launch</title><h1>Solar 1.0 launches Jan 4</h1><p>See what is arriving and who is bringing it to you.</p><ul><li>Ada — lead</li><li>Lin — design</li></ul>\n' } },
+  correct: { p1: { 'index.html': '<!doctype html><html><head><title>Solar launch</title></head><body><h1>Solar 1.0 launches January 4</h1><p>Meet Solar, a simpler way for teams to organize their work and share progress together.</p><p>Join us on January 4 to see the product and learn how to get started.</p><h2>Meet the team</h2><ul><li>Ada — lead</li><li>Lin — design</li></ul></body></html>\n' } },
   flawed: { p1: { 'index.html': '<!doctype html><title>Solar 1.0 launch</title><h1>Solar 1.0 launches Jan 4</h1><p>See what is arriving.</p><ul><li>Ada — lead</li></ul>\n' } },
 };
 
@@ -154,7 +159,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const events = (await client.fetchJson('/v1/copilot/runs/copilot-scene-1/events?after=0') as { events: unknown[] }).events;
       checks.push({ name: 'every event the page folds is the conductor schema v1', ok: events.length > 10 && events.every((e) => copilotEventProblems(e).length === 0), observed: events.length });
       const shown = [...doc.querySelectorAll('[data-elanous-copilot-check]')].map((el) => el.getAttribute('data-elanous-copilot-check'));
-      checks.push({ name: 'done-when: every check met on the files, in a plain folder', ok: shown.length > 0 && shown.every((c) => c === 'pass') && /^(\d+) of \1 checks pass$/.test(text('[data-elanous-copilot-progress]')) && text('[data-elanous-copilot-head]').includes('plain folder'), observed: { shown, progress: text('[data-elanous-copilot-progress]') } });
+      checks.push({ name: 'done-when: every check met on the files, in a plain folder', ok: shown.length > 0 && shown.every((c) => c === 'pass') && hasPassingCopilotProgress(text('[data-elanous-copilot-progress]'), shown.length) && text('[data-elanous-copilot-head]').includes('plain folder'), observed: { shown, progress: text('[data-elanous-copilot-progress]') } });
       const parts = [...doc.querySelectorAll('[data-elanous-copilot-part]')].map((el) => `${el.getAttribute('data-elanous-copilot-part')}:${el.textContent?.includes('try 2') ? 'try2' : 'try1'}:${el.textContent?.includes('Elanous') ? 'elanous' : '?'}`);
       checks.push({ name: 'plan: two parts on Elanous, the first retried', ok: JSON.stringify(parts) === JSON.stringify(['done:try2:elanous', 'done:try1:elanous']), observed: parts });
       const kinds = [...doc.querySelectorAll('[data-elanous-copilot-interaction]')].map((el) => el.getAttribute('data-elanous-copilot-interaction'));

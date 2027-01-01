@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-109BC8FBDC53C48EBB9D7E8D-PROOF": {
+      "expect": "green",
+      "greenSince": "SHARED-RED-109BC8FBDC53C48EBB9D7E8D",
+      "reason": "The worker fleet pool simulation passes the implicit-any type check."
+    }
+  }
+}

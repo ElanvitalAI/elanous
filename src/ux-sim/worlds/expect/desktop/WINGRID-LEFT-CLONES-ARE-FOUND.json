@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINGRID-LEFT-CLONES-ARE-FOUND": {
+      "expect": "green",
+      "greenSince": "WINGRID-LEFT-CLONES-ARE-FOUND",
+      "reason": "Only a marked, expired, unjournaled, unlocked and stopped clone is removed"
+    }
+  }
+}

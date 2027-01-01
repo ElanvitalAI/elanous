@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-B9611FFB158C0F633B1F-PROOF": {
+      "expect": "green",
+      "reason": "Synthetic events enter bindGateDeskScale, evaluate plan.requests on tick 2, refuse scale-up, and route the GUARDIAN budget card to OP.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

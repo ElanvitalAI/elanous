@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58823-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-58823",
+      "reason": "The recorded no-test note is ignored, real test subjects remain repairable, and removing the intake guard reproduces one failure."
+    }
+  }
+}

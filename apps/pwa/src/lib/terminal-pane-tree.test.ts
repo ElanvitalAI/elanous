@@ -17,6 +17,8 @@ import {
   paneRects,
   paneStatus,
   parseTerminalPanesCommand,
+  withRecentSsh,
+  pickedLauncherToStart,
   projectTerminalRows,
   readPaneLayout,
   savePaneLayout,
@@ -133,6 +135,18 @@ test('choosing a launcher sets it on that pane and focuses it; the start line is
   expect(launcherStartLine(policy, 'shell')).toBeNull();
   expect(launcherStartLine(policy, null)).toBeNull();
   expect(launcherStartLine(policy, 'unknown')).toBeNull();
+  // els of another computer: this computer's own elanous holds the terminal, when the service says where it is; else ssh as before.
+  const own = [{ id: 'eln', resolvedPath: '/home/a b/bin/elanous' }] as never;
+  expect(launcherStartLine(policy, 'els:me@studio', own)).toBe("'/home/a b/bin/elanous' side --on me@studio\r");
+  expect(launcherStartLine(policy, 'ssh:studio', own)).toBe('ssh studio\r');
+  expect(launcherStartLine(policy, 'eln', own)).toBe('eln\r');
+  expect(launcherStartLine(policy, 'els:studio', [{ id: 'eln', resolvedPath: null }] as never)).toMatch(/^ssh -t studio /u);
+  // A key is let in once: the line has no quote inside its own (PowerShell drops those), and it is neither kept nor offered again.
+  const letIn = `ssh:me@web1#AAAA${'b'.repeat(64)}.elanous-desktop.pc.0a1b2c3d`, line = launcherStartLine(policy, letIn)!;
+  expect(line).toMatch(/^ssh [^']* me@web1 '[^'"]*'\r$/u);
+  expect(parseTerminalPanesCommand({ action: 'new', launcher: letIn })).toEqual({ action: 'new', launcher: letIn });
+  expect(withRecentSsh(['ssh:web2'], letIn)).toEqual(['ssh:web2']);
+  for (const bad of [`${letIn};id`, `ssh:me@web1#AAAA${'b'.repeat(64)}`, `els:me@web1#AAAA${'b'.repeat(64)}.x`, `ssh:-oX#AAAA${'b'.repeat(64)}.x`]) expect(launcherStartLine(policy, bad)).toBeNull();
 });
 
 test('the picker key answers only installed launchers', () => {
@@ -258,4 +272,10 @@ test('layoutWithNewPane: one new picker pane right of the focus · the limit or 
   for (let i = 0; i < 5; i++) full = layoutWithNewPane(full, mint, 4)!;
   expect(paneLeaves(full.root)).toHaveLength(4);
   expect(layoutWithNewPane(full, mint, 4)).toEqual(full);
+});
+
+test('a cell opened for a server starts its ssh, in the list or not; another program must be installed', () => {
+  expect(pickedLauncherToStart('ssh:me@web1', [])).toBe('ssh:me@web1');
+  expect(pickedLauncherToStart('ssh:-oProxyCommand=x', [])).toBeNull();
+  expect(pickedLauncherToStart('claude', [])).toBeNull();
 });

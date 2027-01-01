@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-CHECK-NOT-HELD-BY-ITS-AFTERWORK": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Main check releases main-verify.lock as soon as the verdict is written and runs wide-check afterwork in the background without holding the next check."
+    }
+  }
+}

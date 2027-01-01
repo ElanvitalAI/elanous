@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HOT-FILE-SPLIT-WIN-REAL-MACHINE-E1A645
+    module: src/ux-sim/sim-world/supervisors/hot-file-split-win-real-machine-e1a645.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-A77C70AE95": {
+      "expect": "green",
+      "greenSince": "CAUSE-ELSEWHERE-A77C70AE95",
+      "reason": "Interview assumptions pass the downstream planning contract while preserving selected and existing assumptions."
+    }
+  }
+}

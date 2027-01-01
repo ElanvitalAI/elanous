@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-3A094D97500899A28E56B77E-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The shared union-spec ratchet test exists and passes its focused check.",
+      "productFiles": [
+        "src/kit/union-spec/schema.ts"
+      ]
+    }
+  }
+}

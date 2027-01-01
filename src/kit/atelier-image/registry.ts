@@ -37,6 +37,7 @@ export function createImageRegistry(engines: Partial<Record<ImageEngineId, Image
         const result = await operation(candidate);
         signal?.throwIfAborted();
         if (result.status === 'unavailable') continue;
+        if (result.status === 'not-open') return result;
         if (result.status === 'ready' && result.image.bytes.byteLength) {
           return { status: 'ready', engine, image: result.image };
         }

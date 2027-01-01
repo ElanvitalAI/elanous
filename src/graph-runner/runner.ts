@@ -6,7 +6,7 @@ import { failedRunReason } from './failure-reason.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawnSync } from 'node:child_process';
-import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { openHandler, openPart } from './open-part-list.js';
 import { savedByOwner } from './owner-saves.js';
@@ -100,7 +100,7 @@ import { ArgFeedbackLedger, type ArgFeedbackIdentity } from './arg-feedback-life
 import { ArgFeedbackDurabilityError, readDurableArgFeedbackOutcome } from './arg-feedback-consumer.js';
 export { UnitNotFoundError } from '../self-implement/graph-unit-resolver.js';
 import { createGraphVariant } from '../self-implement/graph-variant.js';
-import { killTree, needsShellMessage, runnerShell, spawnScript, treeOptions, treeProcessStartMs, type ProcessTreeDeps } from '../platform/process-tree.js';
+import { killTree, treeOptions, treeProcessStartMs, type ProcessTreeDeps } from '../platform/process-tree.js';
 import { START_TOLERANCE_MS } from '../harness/harness-stop.js';
 import { liveMainThreadDeps, mainThreadRunBash } from './main-thread.js';
 import { executeBashNode } from '../workflow-runtime/nodes/bash.js';
@@ -121,7 +121,7 @@ import {
 import { classifyJsonOutput } from './classify-json-output.js';
 import { handMark } from './hand-mark.js';
 import { requireInProcessHandler, type EffectRecovery, type InProcessHandlerRegistry, type InProcessHandlerResult } from './in-process-registry.js';
-import { askBeforeOrder, capabilityNameFromRecipe, dispatchGraphCapability, dispatchGraphContract, graphContractValueMatches } from './capabilities.js';
+import { orderApproval, capabilityNameFromRecipe, dispatchGraphCapability, dispatchGraphContract, graphContractValueMatches, type GraphContractId } from './capabilities.js';
 import { prepareGraphPreconditions } from './graph-precondition.js';
 import { CAP_REQUIREMENT, capChangeAllowed, capRefusalReason, graphRunCap, nodeEffectiveCap } from './cap-inherit.js';
 import { assertLoopRelationsRegistered } from './loop-relations.js';
@@ -158,7 +158,9 @@ import { applyReleaseOpCommand, emptyReleaseOpState, parseReleaseOpBufferedEvent
 import { openMsgStore } from '../msg/msg-store.js';
 import type { MsgStore } from '../msg/msg-store.js';
 import { consumeWaiverEventFromLedger, gateWaiverEvidence, hasExactWaiverEvidence } from '../release-loop/waiver-events.js';
-import { fanOutGraphSource, graphWhenConditionState, nextNode, planHarnessLoopRoute, releaseRouteReachesKnownIssues, selectNextEdge, topLevelTerminalStatus, type PlannedStep } from './runner-routing.js';
+import { fanOutGraphSource, graphWhenConditionState, nextNode, planHarnessLoopRoute, releaseRouteReachesKnownIssues, selectNextEdge, toCapabilityChecker, topLevelTerminalStatus, type PlannedStep } from './runner-routing.js';
+import { NODE_KILL_GRACE_MS, realRunBash } from './runner/shell.js';
+import { emitGraphNodeLifecycle, emitGraphNodeProgress, emitGraphRunIdleWake } from './runner/notifications.js';
 import { lastJsonObject, STOPPED_NODE_ERROR } from './runner-primitives.js';
 import { runStructuredPrompt } from './prompt-output.js';
 import { declaredHealEdges, graphHealManifest, type DeclaredHealEdge } from './declared-heal-edges.js';
@@ -175,6 +177,8 @@ import {
   graphRunAlive,
   findGraphRunsWithReader,
   graphRunPath,
+  findGraphRunWithReader,
+  lookupGraphRunsWithReader,
   isDecisionClaim,
   latestGraphRunWithReader,
   listGraphRunsWithReader,
@@ -205,6 +209,7 @@ import {
   hasApprovedGraphNodeInputWithReader,
   hitlChoiceDecision,
   pendingHitlChoices,
+  eventRuleHitlChoices,
   type ApprovedGraphNodeInputCheck,
   type ExpectedGraphApprovalVisit,
 } from './runner/approval.js';
@@ -223,7 +228,9 @@ import {
 function findReleaseCutNode<T extends { nodeId: string }>(nodes: readonly T[]): T | undefined {
   return nodes.find((node) => RELEASE_CUT_NODE_IDS.includes(node.nodeId));
 }
-export { graphWhenConditionState, nextNode, selectNextEdge, type GraphEdgeChoice } from './runner-routing.js';
+export { graphWhenConditionState, nextNode, selectNextEdge, type CapabilityAvailability, type GraphEdgeChoice } from './runner-routing.js';
+export { NODE_KILL_GRACE_MS, killNodeGroup, realRunBash } from './runner/shell.js';
+export { onGraphNodeLifecycle, onGraphNodeProgress, onGraphRunIdleWake, type GraphNodeProgressNotice, type GraphRunIdleWake } from './runner/notifications.js';
 export { lastJsonObject, STOPPED_NODE_ERROR } from './runner-primitives.js';
 export { RELEASE_NODE_COMMANDS } from '../../scripts/release-loop/runner-release-node-commands.js';
 export { activeReleaseCloudDeadline } from '../../scripts/release-loop/cloud-lease-deadline.js';
@@ -231,6 +238,7 @@ export { classifyExternalResumeEvent, evaluateResumePrecheck, ResumePrecheckBloc
 import { bindUnitInput, resolveUnit, resolveUnitInputBinding, validateUnitCalls, validateUnitCallsWithResolver, type ResolvedUnit } from './runner/subgraph.js';
 import { isOrganCall } from './runner/organ-unit.js';
 import { isElanCall } from './runner/elan-unit.js';
+import { isUnionCall } from './runner/union-call.js';
 export { resolveUnit, validateUnitCalls } from './runner/subgraph.js';
 import { bindGraphV2StaticMapItemWithInput, fanOutFailureDiagnostics } from './runner/fan-out.js';
 export { bindGraphV2StaticMapItem } from './runner/fan-out.js';
@@ -697,93 +705,6 @@ function readGraphRunIfPresent(graphId: string, runId: string, root: string): Gr
   }
 }
 
-
-
-/** Grace between SIGTERM and SIGKILL when a cmd node's process group is stopped (timeout · abort). */
-export const NODE_KILL_GRACE_MS = 5_000; // not-policy: SIGTERM→SIGKILL signal-protocol grace for an exiting process group, not a tunable knob
-
-/** Signal a cmd node's whole process group — the `/bin/bash -c` wrapper AND every command it forked. Killing only the
- *  wrapper (execFile `timeout`) orphaned the real command: `bash -c 'bun … tick && echo ok || echo fail'` forks bun, so a
- *  timed-out node left bun running under launchd. 11-30 20:3x: 93 orphaned train-manager ticks + land-steward ticks kept
- *  walking worktrees with git, load 300, every loop tick then timed out too (LOOP-TICK-ORPHANS). */
-export function killNodeGroup(pid: number | undefined, signal: NodeJS.Signals, fallback?: () => void, deps: ProcessTreeDeps = {}): void {
-  try { killTree(pid, signal, { ...deps, fallback }); } catch { /* already gone */ }
-}
-
-const NODE_OUTPUT_MAX_BYTES = 10 * 1024 * 1024; // not-policy: the execFile maxBuffer this runner already used inline (10 MiB), kept per stream
-
-export function realRunBash(onSpawn: (pid: number) => boolean, graceMs = NODE_KILL_GRACE_MS, deps: ProcessTreeDeps = {}): BashRun {
-  return (body, opts) => new Promise((resolve, reject) => {
-    let unverified: ReturnType<typeof setTimeout> | undefined;
-    let deadline: ReturnType<typeof setTimeout> | undefined;
-    let hardKill: ReturnType<typeof setTimeout> | undefined;
-    let failure: Error | undefined;
-    let settled = false;
-    // spawn (not execFile): Bun's execFile ignores `detached` (measured on msb1 11-30 — the child shared the runner's
-    // group and kill(-pid) hit ESRCH). detached = the node leads its own process group, so a stop reaches the forked command.
-    const shell = runnerShell('bash', deps);
-    if (!shell.found) throw new Error(`${shell.reason}: ${needsShellMessage()}`);
-    const child = spawnScript(shell, body, { cwd: opts.cwd, env: opts.env, stdio: ['ignore', 'pipe', 'pipe'] }, deps);
-    let stopping = false;
-    const out: Buffer[] = []; const err: Buffer[] = [];
-    const stopGroup = (why?: Error): void => {
-      if (why && !failure) failure = why;
-      if (stopping) return;
-      stopping = true;
-      killNodeGroup(child.pid, 'SIGTERM', () => child.kill('SIGTERM'), deps);
-      if (treeOptions(deps).detached) {
-        // stays armed after bash exits: a child blocked in a sync call ignores SIGTERM.
-        hardKill = setTimeout(() => killNodeGroup(child.pid, 'SIGKILL', undefined, deps), graceMs);
-        hardKill.unref?.();
-      }
-    };
-    const onAbort = (): void => stopGroup(Object.assign(new Error('The operation was aborted'), { name: 'AbortError', code: 'ABORT_ERR' }));
-    // per stream, like execFile's maxBuffer (Terra #41019 r1 MF1): stdout and stderr each get the full budget.
-    const collect = (sink: Buffer[]) => { let bytes = 0; return (chunk: Buffer): void => {
-      bytes += chunk.length;
-      if (bytes > NODE_OUTPUT_MAX_BYTES) { stopGroup(Object.assign(new Error('stdout/stderr maxBuffer length exceeded'), { code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' })); return; }
-      sink.push(chunk);
-    }; };
-    child.stdout?.on('data', collect(out));
-    child.stderr?.on('data', collect(err));
-    const finish = (fn: () => void): void => {
-      if (settled) return;
-      settled = true;
-      if (unverified) clearTimeout(unverified);
-      if (deadline) clearTimeout(deadline);
-      opts.signal?.removeEventListener('abort', onAbort);
-      fn();
-    };
-    child.on('error', (error) => finish(() => reject(error)));
-    child.on('close', (code, signal) => finish(() => {
-      const stdout = Buffer.concat(out).toString('utf8'); const stderr = Buffer.concat(err).toString('utf8');
-      if (failure) { reject(Object.assign(failure, { stdout, stderr })); return; }
-      if (code === null) { reject(Object.assign(new Error(`Command failed: killed by ${signal ?? 'signal'}`), { killed: true, signal, code: null, stdout, stderr })); return; }
-      resolve({ stdout, stderr, exitCode: code });
-    }));
-    if (opts.timeoutMs && opts.timeoutMs > 0) {
-      deadline = setTimeout(() => stopGroup(Object.assign(new Error(`Command failed: timed out after ${opts.timeoutMs} ms`), { killed: true, signal: 'SIGTERM', code: null })), opts.timeoutMs);
-    }
-    if (opts.signal) {
-      if (opts.signal.aborted) onAbort();
-      else opts.signal.addEventListener('abort', onAbort, { once: true });
-    }
-    if (child.pid) {
-      try {
-        if (!onSpawn(child.pid)) {
-          // A process can exit before ps observes it. A completed child is safe to report;
-          // an unverified child still running must not be left without a tracked PID.
-          unverified = setTimeout(() => {
-            if (child.exitCode !== null || child.signalCode !== null) return;
-            stopGroup(new Error(`cannot verify node process start: ${child.pid}`));
-          }, 500);
-        }
-      } catch (error) { stopGroup(error as Error); }
-    }
-  });
-}
-
-
 const VALID_GRAPH_RUN_STATUSES: ReadonlySet<GraphRunState['status']> = new Set([
   'running', 'done', 'failed', 'budget-exceeded', 'awaiting-approval', 'paused', 'cancelled',
 ]);
@@ -953,7 +874,7 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
   if (options.releaseGateShardReroute && (!options.resumeRunId || options.fromNodeId !== 'gate')) throw new Error('shard reroute requires release resume --from gate');
   const root = options.workdir?.stateRoot ?? options.deps?.root ?? getTestStateRoot() ?? effectiveInstanceRoot();
   const matchingRuns = options.resumeRunId && !options.resumeGraphId
-    ? findGraphRuns({ runId: options.resumeRunId }, root).runs.filter((run) => run.graphPath === resolve(path)) : [];
+    ? lookupGraphRuns(root, { runId: options.resumeRunId }).runs.filter((run) => run.graphPath === resolve(path)) : [];
   if (matchingRuns.length > 1) throw new Error(`ambiguous run id: ${options.resumeRunId}`);
   const currentSource = options.resumeRunId && (options.resumeGraphId || matchingRuns.length) && !options.useCurrentGraph
     ? undefined : options.graphSource ?? readFileSync(path, 'utf8');
@@ -1072,8 +993,23 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
     if (!origin.text && recipe.startsWith('handler:') && !(own && Object.hasOwn(own, recipe.slice('handler:'.length))) && !openHandler(recipe)) closed(recipe);
     return handler;
   };
+  const hasExplicitCapability = toCapabilityChecker(options.deps?.availableCapabilities);
+  const hasRuntimeCapability = (capability: string): boolean => {
+    if (options.deps?.edgeCapabilities?.has(capability) || hasExplicitCapability(capability)) return true;
+    if (options.deps?.inProcessHandlers && Object.hasOwn(options.deps.inProcessHandlers, capability)) return true;
+    const registry = options.deps?.capabilityProviders;
+    const providers = registry && 'contracts' in registry ? registry.providers : undefined;
+    if (registry && !('contracts' in registry) && Object.hasOwn(registry, capability)) return true;
+    if (providers?.some((provider) =>
+      (provider.id === capability || provider.provides.includes(capability as GraphContractId))
+      && (!provider.keyEnv?.length || provider.keyEnv.some((name) => Boolean(process.env[name]?.trim())))
+      && (provider.available ? provider.available() === true : true))) {
+      return true;
+    }
+    return false;
+  };
   const callPart = (unit: ResolvedUnit, ask: GraphRunOptions): Promise<GraphRunState> => insideRun({ ...origin,
-    part: { path: unit.path, source: unit.source, ours: ourPart(unit), frame: 'organ' in unit || 'elan' in unit } }, () => runGraph(unit.path, ask));
+    part: { path: unit.path, source: unit.source, ours: ourPart(unit) || ('union' in unit && origin.ours === true), frame: 'organ' in unit || 'elan' in unit || 'union' in unit } }, () => runGraph(unit.path, ask));
   const units = validateUnitCallsWithResolver(graph, path, options.unitContext?.ancestors ?? [], undefined, unitResolver,
     origin.free ? undefined : unit => { if (ourPart(unit) && !openPart(unit.template.graphId, origin.owner)) closed(unit.template.graphId); });
   const unitPins: NonNullable<GraphRunState['unitPins']> = Object.fromEntries([...units].map(([node, unit]) => [node, {
@@ -1516,17 +1452,33 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
       graphId: event.graphId, runId: event.runId, nodeId: event.source.nodeId, at: event.emittedAt, data });
   }, { type: 'release.gate.progress' });
   const statePath = graphRunPath(graphId, runId, root);
-  // A resume owns the run from the first state read through its last write and command.
-  // Fail closed on a concurrent (or interrupted) owner rather than replaying a command.
+  // Serialize publication and reclamation with management and ledger writes. An unknown
+  // or legacy owner is never evicted: only ESRCH proves the recorded PID is dead.
   const resumeLock = `${statePath}.resume.lock`;
-  if (options.resumeRunId) {
-    mkdirSync(dirname(statePath), { recursive: true });
-    try { mkdirSync(resumeLock); }
-    catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(`run is already being resumed: ${graphId}/${runId}`);
-      throw error;
+  const releaseResumeLock = (): void => {
+    if (!options.resumeRunId) return;
+    withRunWriteLock(statePath, () => {
+      const owner = readClaimOwner(resumeLock);
+      if (owner?.token === resumeToken) rmSync(resumeLock, { recursive: true });
+    });
+  };
+  const resumeToken = randomUUID();
+  if (options.resumeRunId) withRunWriteLock(statePath, () => {
+    if (existsSync(resumeLock)) {
+      const owner = readClaimOwner(resumeLock);
+      let dead = false;
+      if (owner && Number.isSafeInteger(owner.pid) && owner.pid > 0 && owner.host === hostname() &&
+          typeof owner.claimedAt === 'string' && Number.isFinite(Date.parse(owner.claimedAt))) {
+        try { process.kill(owner.pid, 0); } catch (error) { dead = (error as NodeJS.ErrnoException).code === 'ESRCH'; }
+      }
+      if (!dead) throw new Error(`run is already being resumed: ${graphId}/${runId}`);
+      rmSync(resumeLock, { recursive: true });
     }
-  }
+    const owner: LaunchClaimOwner = { pid: process.pid, pidStartedAt: new Date(Date.now() - process.uptime() * 1000).toISOString(),
+      host: hostname(), claimedAt: new Date().toISOString(), token: resumeToken };
+    if (!renameStagedOwnerDir(dirname(statePath), runId, resumeLock, owner))
+      throw new Error(`run is already being resumed: ${graphId}/${runId}`);
+  });
   const graphSubscriptionDisposers: (() => void)[] = [];
   const registeredGraphSubscriptionNodes = new Set<string>();
   const disposeGraphSubscriptions = (): void => { for (const dispose of graphSubscriptionDisposers.splice(0)) dispose(); };
@@ -1962,7 +1914,8 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
         // GRAPH-WHEN-EVAL: replay the same condition state the run saw (graph input ⊕ the prior node's declared outputs).
         const next = branchOutcome !== undefined && priorEdge?.join
           ? priorEdge.join : nextNode(graph.edges, prior.nodeId, exitOutcome, namedOutcome,
-            graphWhenConditionState(state.input, graph.nodes.find((node) => node.nodeId === prior.nodeId), lastJsonObject(prior.output)));
+            graphWhenConditionState(state.input, graph.nodes.find((node) => node.nodeId === prior.nodeId), lastJsonObject(prior.output)),
+            hasRuntimeCapability);
         const declaredHealTransition = (state.healTransitions ?? []).some((item) => item.from === prior.nodeId
           && item.visit === priorVisit && item.to === recorded.nodeId
           && healEdges.some((edge) => edge.edgeRef === item.edgeRef));
@@ -2463,10 +2416,7 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
     };
     try { supervisorProgress?.observe(event); }
     catch (error) { reportHookFailure(error); }
-    for (const listener of graphNodeLifecycleListeners()) {
-      try { listener(event); }
-      catch (error) { reportHookFailure(error); }
-    }
+    emitGraphNodeLifecycle(event, reportHookFailure);
     const hook = options.deps?.nodeLifecycle;
     if (hook) {
       lifecycleObserverQueue = lifecycleObserverQueue.then(async () => {
@@ -2965,12 +2915,13 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
         disposeReleaseGraphEventAdapters();
         disposeAdaptiveGateHealAdapter();
         disposeAppBuildArgAdapter();
-        if (options.resumeRunId && existsSync(resumeLock)) rmdirSync(resumeLock);
+        releaseResumeLock();
         return state;
       }
     }
   }
   let activeLifecycleNode: { nodeId: string; visit: number } | undefined;
+  let stoppedByCaller = false;
   // Only the first iteration can be the visit interrupted by process death.
   let initialResumeIteration = options.resumeRunId !== undefined && (!options.fromNodeId || !!state.currentNode?.effectRecovery);
   try {
@@ -3004,6 +2955,14 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
       persist();
       break;
     }
+    // A run of immediately resolved node handlers must not starve timers or other residents.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    if (options.signal?.aborted) {
+      state.status = 'failed';
+      state.reason = 'cancelled';
+      persist();
+      break;
+    }
     if (loopBudget.wallMs !== undefined && state.startedAt) {
       const wallVerdict = checkLoopWallBudget(state.startedAt, loopBudget.wallMs);
       if (wallVerdict.exceeded) {
@@ -3016,7 +2975,7 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
         break;
       }
     }
-    options.deps?.beforeNode?.();
+    try { options.deps?.beforeNode?.(); } catch (error) { stoppedByCaller = true; throw error; }
     // GRAPH-NODE-CORRECTIONS: drain pending corrections.jsonl entries at every node boundary.
     const pendingCorrections = drainPendingNodeCorrections(correctionsFile, appliedCorrectionIds, current);
     if (pendingCorrections.length > 0) {
@@ -3161,8 +3120,8 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
       (memoryApprovalItemId ? `\nMemory item ${memoryApprovalItemId}: ${memoryApprovalText}` : '') } : undefined;
     // A step that spends a person's money waits at the step itself, on every visit and in every graph, however the run was started.
     // It is not left to the author of the graph: a graph without a question would order at once.
-    const orderAsk = approval || state.dryRun || resumingCompleted ? undefined : askBeforeOrder(requiredContractForNode(node), options.deps?.capabilityProviders);
-    const question = approval ?? (orderAsk === undefined ? undefined : { approval: orderAsk });
+    const order = approval || state.dryRun || resumingCompleted ? undefined : orderApproval(requiredContractForNode(node), options.deps?.capabilityProviders);
+    const question = approval ?? (order?.askBeforeOrder === undefined ? undefined : { approval: order.askBeforeOrder });
     // Reversible only when the recipe says `irreversible: false` for the very node the author wrote. A node added or changed
     // while running (growth, append, variant, adjustment) borrows that recipe for something else. The grade is pinned with the
     // pause it was shown for.
@@ -3184,13 +3143,13 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
     if (question && (!state.dryRun || document.dry_run_await_approval === true) && !state.pending?.decision) {
       if (!state.pending) {
         state.pending = { nodeId: current, message: question.approval, since: new Date().toISOString(),
-          inputSha256: stableSha256(state.input), ...(memoryApprovalItemId ? { memoryItemId: memoryApprovalItemId } : {}), ...(portSourceNode && memoryApprovalTarget ? { memoryTarget: memoryApprovalTarget } : {}), ...pendingHitlChoices(node), ...approvalGrade };
+          inputSha256: stableSha256(state.input), ...(order?.orderPrice === 'unknown' ? { priceBeforeOrder: 'unknown' as const } : {}), ...(memoryApprovalItemId ? { memoryItemId: memoryApprovalItemId } : {}), ...(portSourceNode && memoryApprovalTarget ? { memoryTarget: memoryApprovalTarget } : {}), ...pendingHitlChoices(node), ...eventRuleHitlChoices(graphId, state.input), ...approvalGrade };
         state.approvalSourceHash = approvalSourceHash;
       }
       state.status = 'awaiting-approval';
       if (!state.dryRun && !state.pending.notifiedAt) {
         try {
-          log('approval-pending', { graphId, runId, nodeId: current, message: state.pending.message, since: state.pending.since });
+          log('approval-pending', { graphId, runId, nodeId: current, since: state.pending.since });
           if (await emitReleaseStage(current, 'wait')) state.pending = { ...state.pending, notifiedAt: new Date().toISOString() };
         } catch (error) {
           persist();
@@ -3202,7 +3161,7 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
       break;
     }
     // The answer is taken off the run before the order, so that a run that stops during the order can go on; the answer stays in its own file.
-    const orderAnswer = orderAsk === undefined ? undefined : state.pending;
+    const orderAnswer = order?.askBeforeOrder === undefined ? undefined : state.pending;
     if (orderAnswer) {
       delete state.pending;
       delete state.approvalSourceHash;
@@ -3261,6 +3220,7 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
     let error: string | undefined;
     let shellBranch = false;
     let commandFailureReason: string | undefined;
+    let unitReason: string | undefined;
     let commandReportedOutcome: unknown;
     let output: unknown;
     if (operatorNoGo) {
@@ -3650,7 +3610,7 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
             : dataObserveAction
             ? executeGraphV2DataObserve(dataObserveAction, mapBinding.nodeInput, handlerContext.nodeInput, graphInputForBinding, outputs)
             : requiredContract
-            ? await dispatchGraphContract(requiredContract, handlerContext, capabilityRegistry,
+            ? await dispatchGraphContract(requiredContract, { ...handlerContext, ourRun: origin.ours === true }, capabilityRegistry,
               declaredPreconditions ? {
                 deadlineAtMs: preconditionDeadlineAtMs, signal: options.signal,
                 beforeInvoke: provider => {
@@ -3672,9 +3632,15 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
                   }),
               } : undefined, fileBrowserProfileBooks(root))
             : capabilityName
-              ? await dispatchGraphCapability(capabilityName, handlerContext, options.deps?.capabilityProviders)
+              ? await dispatchGraphCapability(capabilityName, { ...handlerContext, ourRun: origin.ours === true }, options.deps?.capabilityProviders)
               : recovery ? { ...recovery, ok: true, outcome: 'needs-human' }
-              : await inProcessHandler!({ ...handlerContext, ourRun: origin.ours === true }); } finally { progress.stop(); if (liveNodeProgress.get(progressNodeId) === progress) liveNodeProgress.delete(progressNodeId); } })());
+              : await inProcessHandler!({ ...handlerContext,
+                // Weave handler values are node-scoped and override the run envelope, while
+                // nodeInput remains available to handlers that already consume it directly.
+                ...(graph.v2 && handlerContext.nodeInput && typeof handlerContext.nodeInput === 'object' && !Array.isArray(handlerContext.nodeInput)
+                  ? { input: { ...(handlerContext.input && typeof handlerContext.input === 'object' && !Array.isArray(handlerContext.input) ? handlerContext.input : {}), ...handlerContext.nodeInput } }
+                  : {}),
+                ourRun: origin.ours === true }); } finally { progress.stop(); if (liveNodeProgress.get(progressNodeId) === progress) liveNodeProgress.delete(progressNodeId); } })());
           if (!result || typeof result.ok !== 'boolean' || typeof result.outcome !== 'string' || !result.outcome.trim())
             throw new Error(`invalid in-process handler result: ${current}`);
           if ('hardBarrier' in result && result.hardBarrier) {
@@ -4246,8 +4212,8 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
       // Graph-v2 unit nodes carry authoring metadata in their input payload. Keep it
       // available to the called unit's prompt without changing the public unit contract.
       // WEAVE-ELAN-NODE: `with: { goal }` (the hire wizard's cell goal) rides the same context.graphNode metadata
-      const graphNodeMetadata = Object.fromEntries(['type', 'skill', 'uses', 'packs', 'goal']
-        .filter(key => Object.hasOwn(callMetadata, key)).map(key => [key, callMetadata[key]]));
+      const graphNodeMetadata = Object.fromEntries(['type', 'skill', 'uses', 'packs', 'goal', ...(isUnionCall(node.call) ? ['question', 'parts', 'sides', 'stages', 'checks', 'facts'] : [])]
+        .filter(key => Object.hasOwn(callMetadata, key)).map(key => [key, isUnionCall(node.call) || key === 'goal' ? bindUnitInput(callMetadata[key], previous, state.input, []).value : callMetadata[key]]));
       if (Object.keys(graphNodeMetadata).length > 0 && contract.inputs.includes('context')) {
         const context = inputs.context && typeof inputs.context === 'object' && !Array.isArray(inputs.context)
           ? inputs.context as Record<string, unknown> : {};
@@ -4311,7 +4277,7 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
           throw new Error(`unit input schema mismatch: ${current}`);
         // WEAVE-ORGAN-NODE: an organ unit re-resolves through its own call (organ.yaml ⊕ the synthesized unit · same hash rule)
         // WEAVE-ELAN-NODE: an Elan cell re-resolves through its own call the same way
-        const currentUnit = isOrganCall(node.call) || isElanCall(node.call) ? resolveGraphUnit(node.call!, path) : resolveGraphUnit(`${unit.template.graphId}@${unit.template.version}`, path);
+        const currentUnit = isOrganCall(node.call) || isElanCall(node.call) || isUnionCall(node.call) ? resolveGraphUnit(node.call!, path) : resolveGraphUnit(`${unit.template.graphId}@${unit.template.version}`, path);
         if (currentUnit.path !== unit.path || currentUnit.hash !== unit.hash)
           throw new Error(`unit source changed before call: ${current}`);
         const visitIndex = (unitVisits.get(unit.template.graphId) ?? 0) + 1;
@@ -4389,6 +4355,7 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
           throw new Error(`unit output schema mismatch: ${current}`);
         output = JSON.stringify(result);
         ok = child.status === 'done';
+        if (!ok) unitReason = child.reason;
         debug.log('graph.unit', 'exit', { ...info, exit: childExit, steps, visit: visitIndex, enteredAtMs, exitedAtMs, durationMs });
         log('graph.unit', { ...info, phase: 'exit', exit: childExit, steps, visit: visitIndex, enteredAtMs, exitedAtMs, durationMs });
       } catch (cause) {
@@ -4420,8 +4387,23 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
           artifactsDir: dirname(statePath), outputs,
         });
         if (text.missing.length) throw new Error(`missing prompt reference: ${text.missing.join(', ')}`);
-        // The LLM is injected only; production wiring to a provider is a follow-up slice.
-        if (!callLLM) throw new Error('prompt node requires an injected LLM (deps.callLLM)');
+        let invoke = callLLM;
+        if (prompt.llmRoute) {
+          const [provider, name] = prompt.llmRoute.split(':');
+          const { catalogRoute } = await import('../kit/resource-facts/llm-catalog.js');
+          const route = catalogRoute(name!);
+          const { PROVIDERS } = await import('../llm.js');
+          if (route.provider !== provider || !Object.hasOwn(PROVIDERS, route.provider)) {
+            throw new Error(`Catalog route ${name} does not use supported provider ${provider}`);
+          }
+          const { buildCliWorkflowDeps } = await import('../cli/workflow.js');
+          const routed = buildCliWorkflowDeps(options.deps?.routedLlmStream).callLLM;
+          invoke = async prompt => {
+            reserveGraphProviderCalls(root, loopBudgetScopes, withRunWriteLock);
+            return routed({ prompt, provider: route.provider, model: route.modelId, signal: options.signal });
+          };
+        }
+        if (!invoke) throw new Error('prompt node requires an injected LLM (deps.callLLM)');
         let promptText = text.text;
         if (node.memory?.action === 'read') {
           const identity = options.deps?.memoryIdentity;
@@ -4449,12 +4431,12 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
         }
         if (prompt.output) {
           // GRAPH-LLM-JSON-OUTPUT: the stored output is the declared JSON (⊕ `outcome`, the key the next edge reads).
-          const structured = await runStructuredPrompt(promptText, prompt.output, callLLM);
+          const structured = await runStructuredPrompt(promptText, prompt.output, invoke);
           output = JSON.stringify(structured.output ?? { attempts: structured.attempts });
           ok = structured.ok;
           if (structured.error) error = structured.error;
         } else {
-          output = await callLLM(promptText);
+          output = await invoke(promptText);
           ok = true;
         }
       } catch (cause) {
@@ -4647,17 +4629,20 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
         debug.log('release-loop.node', 'failed', { graphId, runId, nodeId: current, ...releaseDetail });
       }
       // A verb can exit zero and route to failed. Keep its diagnostic on the node for failedRunReason.
-      if (graph.unit && graphId.startsWith('verb-') && command && !commandFailureReason) {
+      // The same holds one level up: the graph that called the verb reads why from the verb's own answer.
+      if (((graph.unit && graphId.startsWith('verb-') && command) || (!ok && !error && units.has(current))) && !commandFailureReason) {
         const report = lastJsonObject(output);
         if (report?.outcome === 'failed') {
           const evidence = report.evidence as Record<string, unknown> | undefined;
           const result = report.result as Record<string, unknown> | undefined;
           const why = [report.why, report.reason, report.error, report.detail, evidence?.error,
-            result?.detail, evidence?.detail, evidence?.limitations].find(
+            result?.detail, evidence?.detail, evidence?.limitations, evidence?.reason].find(
             (value): value is string => typeof value === 'string' && !!value.trim());
           if (why) commandFailureReason = redactCredentials(why.trim());
         }
       }
+      // A step that died before it could answer left its words only in the run of the verb.
+      if (!ok && !error && !commandFailureReason && unitReason) commandFailureReason = redactCredentials(unitReason);
       const rawFailureMessage = !ok
         ? redactCredentials([commandFailureReason ?? error ?? joinFailureMessage ?? `Node ${current} failed without a diagnostic.`,
           ...(releaseDetail ? [`${releaseDetail.kind}${releaseDetail.markers.length ? ` · ${releaseDetail.markers.join(', ')}` : ''}${releaseDetail.locations.length ? ` · ${releaseDetail.locations.join(', ')}` : ''}${releaseDetail.stderrTail ? ` · ${releaseDetail.stderrTail}` : ''}`] : [])].join(' · '))
@@ -4711,10 +4696,11 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
     // A dry run never executes the switch recipe; preview its pinned policy choice instead.
     const dryRunCutover = state.dryRun && graphId === 'release-loop' && current === 'gate-cutover-switch'
       ? releaseGateCutoverPath(state.input) : undefined;
-    // CANVAS-CHAT-AUTHOR: a dry run never parks for a person. A declared two-option HITL whose edge maps only its
+    // CANVAS-CHAT-AUTHOR: a dry run never parks for a person. A declared 2+ option HITL whose edge maps only its
     // option exits (no `ok`) previews the default — the «no» a timed-out approval takes — instead of dead-ending.
     const dryRunHitlDefault = state.dryRun && dryRunCutover === undefined && reported === undefined && node.kind === 'hitl'
-      && node.hitl?.options.length === 2 && !graph.edges.some(edge => edge.from === current && (edge.to !== undefined || Object.hasOwn(edge.map ?? {}, 'ok')))
+      && node.hitl?.options.length !== undefined && node.hitl.options.length >= 2
+      && !graph.edges.some(edge => edge.from === current && (edge.to !== undefined || Object.hasOwn(edge.map ?? {}, 'ok')))
       ? node.hitl.options.find(option => option.default === true)?.exit : undefined;
     const namedOutcome: string | undefined = typeof dryRunCutover === 'string' ? dryRunCutover
       : typeof reported === 'string' ? reported : dryRunHitlDefault;
@@ -4783,7 +4769,7 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
     let appBuildRepairEvent: GraphEvent | undefined;
     if (supportsAppBuildArg && !state.dryRun && !resumingCompleted
       && (APP_BUILD_REPAIR_SOURCE_NODES as readonly string[]).includes(current)) {
-      const staticNext = nextNode(graph.edges, current, ok ? 'ok' : 'fail', namedOutcome, whenConditionState(current));
+      const staticNext = nextNode(graph.edges, current, ok ? 'ok' : 'fail', namedOutcome, whenConditionState(current), hasRuntimeCapability);
       if (staticNext === undefined || staticNext === 'failed') {
         const parsedOut = lastJsonObject(completedRecord?.output);
         const outResult = parsedOut?.result && typeof parsedOut.result === 'object' && !Array.isArray(parsedOut.result)
@@ -4844,7 +4830,7 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
     if (appBuildRepairEvent) await publishLifecycleEvent(appBuildRepairEvent);
     if (!blockedByPrecondition && postForbidNext.length) {
       const outgoingPostEdge = graph.edges.find(edge => edge.from === current);
-      const natural = nextNode(graph.edges, current, ok ? 'ok' : 'fail', namedOutcome, whenConditionState(current));
+      const natural = nextNode(graph.edges, current, ok ? 'ok' : 'fail', namedOutcome, whenConditionState(current), hasRuntimeCapability);
       const branch = namedOutcome && outgoingPostEdge?.branches?.[namedOutcome];
       const forbidden = [natural, ...(branch ?? []), branch ? outgoingPostEdge?.join : undefined]
         .find(nodeId => nodeId && postForbidNext.includes(nodeId));
@@ -5152,7 +5138,8 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
     } else {
       if (plannedStep) current = plannedStep.to;
       else {
-        const choice = selectNextEdge(graph.edges, current, edgeOutcome, namedOutcome, whenConditionState(current));
+        const choice = selectNextEdge(graph.edges, current, edgeOutcome, namedOutcome, whenConditionState(current), hasRuntimeCapability);
+        if (choice.fallbackExhausted && options.deps?.edgeCapabilities !== undefined) whenRouteFailure = `graph-fallback-exhausted: ${completedNodeId} has no eligible fallback`;
         // Older generated host schedules masked payload failure as done. Honor
         // their declared failure terminal without rewriting the deployed YAML.
         current = node.recipe === 'cmd:host-schedule-run' && namedOutcome === 'fail'
@@ -5376,6 +5363,7 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
       state.pendingSubscriptionActions = [];
       state.status = 'failed';
       if (whenRouteFailure) state.reason = whenRouteFailure;
+      else state.reason ??= 'no-outgoing-edge';
       persist();
       if (!state.dryRun && graphId === 'release-loop') {
         recordReleaseRunFailure(state, root, `Graph ${graphId}/${runId} failed after ${fromNodeId} (no outgoing edge)`);
@@ -5386,6 +5374,11 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
     }
   }
   } catch (error) {
+    // The caller stopped here on purpose (an edit of somebody else that still waits for a yes): nothing failed, and the run goes on from here later.
+    if (stoppedByCaller) throw error;
+    state.status = 'failed';
+    state.reason = `${activeLifecycleNode?.nodeId ?? state.currentNode ?? 'graph'}: ${redactCredentials(error instanceof Error ? error.message : String(error)).split(/\r?\n/u)[0]!.slice(0, 500)}`;
+    try { persist(); } catch { /* preserve the original exception when the record cannot be written */ }
     if (activeLifecycleNode) {
       try { await emitNodeLifecycle('leave', activeLifecycleNode.nodeId, activeLifecycleNode.visit,
         { outcome: 'fail', reason: 'execution-failed' }); }
@@ -5397,7 +5390,7 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
     }
     if (options.requireEventLedger) {
       state.status = 'failed';
-      state.reason = 'graph-execution-failed';
+      state.reason ??= 'graph-execution-failed';
       try { persist(); }
       catch { /* the original exception is the failure reported to the caller */ }
     }
@@ -5432,7 +5425,7 @@ async function runGraphInside(path: string, options: GraphRunOptions & { shellDe
     disposeReleaseGraphEventAdapters();
     disposeAdaptiveGateHealAdapter();
     disposeAppBuildArgAdapter();
-    if (options.resumeRunId && existsSync(resumeLock)) rmdirSync(resumeLock);
+    releaseResumeLock();
     // A launcher that failed (not crashed) before its ledger releases its claim; a crash leaves it for the stale rule.
     if (launchClaimDir) rmSync(launchClaimDir, { recursive: true, force: true });
   }
@@ -5484,12 +5477,23 @@ export function manageGraphRun(graphId: string, runId: string, action: 'stop' | 
     throw new Error(`run is not running: ${graphId}/${runId}`);
   }
   const lock = `${file}.resume.lock`;
-  if (existsSync(lock) && (!lstatSync(lock).isDirectory() || readdirSync(lock).length > 0)) throw new Error('invalid resume lock');
+  if (existsSync(lock) && (!lstatSync(lock).isDirectory() || readdirSync(lock).some(name => name !== 'owner.json'))) throw new Error('invalid resume lock');
+  const lockOwner = existsSync(lock) ? readClaimOwner(lock) : undefined;
+  if (existsSync(lock) && readdirSync(lock).length && !lockOwner) throw new Error('invalid resume lock');
+  if (lockOwner && (lockOwner.pid !== state.pid || lockOwner.host !== hostname()))
+    throw new Error(`run is being resumed: ${graphId}/${runId}`);
   if (existsSync(lock) && state.status !== 'running') {
     // A resume persists «running» right after taking the lock; an older empty lock on a finished run is a crash leftover.
     const ageMs = Date.now() - statSync(lock).mtimeMs;
     if (ageMs < RESUME_LOCK_GRACE_MS) throw new Error(`run is being resumed: ${graphId}/${runId}`);
-    rmdirSync(lock);
+    if (lockOwner) {
+      let dead = false;
+      if (lockOwner.host === hostname() && Number.isSafeInteger(lockOwner.pid) && lockOwner.pid > 0) {
+        try { process.kill(lockOwner.pid, 0); } catch (error) { dead = (error as NodeJS.ErrnoException).code === 'ESRCH'; }
+      }
+      if (!dead) throw new Error(`run is being resumed: ${graphId}/${runId}`);
+    }
+    rmSync(lock, { recursive: true });
     debug.log('graph.runs', 'stale-resume-lock-cleared', { graphId, runId, ageMs: Math.round(ageMs), status: state.status });
   }
   if (state.status === 'running') {
@@ -5561,9 +5565,9 @@ export function manageGraphRun(graphId: string, runId: string, action: 'stop' | 
       if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
     } finally {
       // The failed ledger is durable even if its runner vanished between verification and signaling.
-      if (existsSync(lock)) rmdirSync(lock);
+      if (existsSync(lock)) rmSync(lock, { recursive: true });
     }
-  } else if (existsSync(lock)) rmdirSync(lock);
+  } else if (existsSync(lock)) rmSync(lock, { recursive: true });
   if (action === 'destroy') {
     for (const path of runArtifacts(state)) rmSync(path, { recursive: true, force: true });
   }
@@ -5666,6 +5670,14 @@ export function sampleGraphRuns(root: string) {
   return listGraphRunsWithReader(readGraphRun, root, { entries: 32, ledgers: 10 });
 }
 
+export function findGraphRun(graphId: string, runId: string, root = effectiveInstanceRoot()): GraphRunState | null {
+  return findGraphRunWithReader(graphId, runId, readGraphRun, root);
+}
+
+export function lookupGraphRuns(root = effectiveInstanceRoot(), options: { graphId?: string; runId?: string; prefix?: boolean } = {}) {
+  return lookupGraphRunsWithReader(readGraphRun, root, options);
+}
+
 export function listGraphRuns(root = effectiveInstanceRoot()): { runs: GraphRunState[]; unreadable: number } {
   return listGraphRunsWithReader(readGraphRun, root);
 }
@@ -5684,70 +5696,6 @@ export function latestGraphRun(graphId: string, root = effectiveInstanceRoot()):
 
 // Keep the lightweight public callable contract aligned with its implementation.
 void (runGraph satisfies GraphRun);
-
-/** Process-wide node lifecycle listeners. A TUI that is idle still hears a node end. */
-const graphNodeLifecycleListenerSet = new Set<(event: GraphNodeLifecycleEvent) => void>();
-function graphNodeLifecycleListeners(): ReadonlySet<(event: GraphNodeLifecycleEvent) => void> {
-  return graphNodeLifecycleListenerSet;
-}
-
-export function onGraphNodeLifecycle(listener: (event: GraphNodeLifecycleEvent) => void): () => void {
-  graphNodeLifecycleListenerSet.add(listener);
-  return () => { graphNodeLifecycleListenerSet.delete(listener); };
-}
-
-/** A node-progress the run ledger recorded (ELS-GRAPH-LIVE-VIEW): the same structured fields, for in-process viewers. */
-export interface GraphNodeProgressNotice {
-  readonly graphId: string;
-  readonly runId: string;
-  readonly nodeId: string;
-  readonly visit: number;
-  readonly dryRun: boolean;
-  readonly at: string;
-  readonly progress: GraphNodeProgressData;
-}
-const graphNodeProgressListenerSet = new Set<(notice: GraphNodeProgressNotice) => void>();
-export function onGraphNodeProgress(listener: (notice: GraphNodeProgressNotice) => void): () => void {
-  graphNodeProgressListenerSet.add(listener);
-  return () => { graphNodeProgressListenerSet.delete(listener); };
-}
-function emitGraphNodeProgress(notice: GraphNodeProgressNotice): void {
-  for (const listener of graphNodeProgressListenerSet) {
-    try { listener(notice); }
-    catch { /* a viewer never changes the node */ }
-  }
-}
-
-/**
- * One wake per run, not per node. Intermediate node ends stay on the lifecycle
- * listener (the queue). Only a finished run or a node parked for approval knocks.
- * A dry run never knocks. A retry that is not the run's final failure does not
- * reach here — runGraph only calls this on the way out.
- */
-export interface GraphRunIdleWake {
-  readonly graphId: string;
-  readonly runId: string;
-  readonly status: 'done' | 'failed' | 'awaiting-approval';
-  readonly dryRun: boolean;
-  readonly nodeId?: string;
-}
-const graphRunIdleWakeListenerSet = new Set<(wake: GraphRunIdleWake) => void>();
-export function onGraphRunIdleWake(listener: (wake: GraphRunIdleWake) => void): () => void {
-  graphRunIdleWakeListenerSet.add(listener);
-  return () => { graphRunIdleWakeListenerSet.delete(listener); };
-}
-function emitGraphRunIdleWake(state: { graphId: string; runId: string; status: string; dryRun?: boolean; pending?: { nodeId?: string } }): void {
-  if (state.dryRun) return;
-  if (state.status !== 'done' && state.status !== 'failed' && state.status !== 'awaiting-approval') return;
-  const wake: GraphRunIdleWake = {
-    graphId: state.graphId, runId: state.runId, status: state.status, dryRun: false,
-    ...(state.status === 'awaiting-approval' && state.pending?.nodeId ? { nodeId: state.pending.nodeId } : {}),
-  };
-  for (const listener of graphRunIdleWakeListenerSet) {
-    try { listener(wake); }
-    catch { /* an idle door must not change the run outcome */ }
-  }
-}
 
 /** ALLOCATOR-MIDRUN-REBIND: node-resume lease health check & live brain/host rebind seam. */
 export function evaluateNodeResumeRebind(

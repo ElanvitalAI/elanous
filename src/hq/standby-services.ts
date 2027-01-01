@@ -11,12 +11,16 @@ import { DEFAULT_NEXUS_HTTP_PORT } from '../nexus/default-port.js';
 import { hostPath, hostPathAbsolute } from '../worker/host-layout.js';
 import { loadNexusPortPolicy } from '../nexus/universe-ports.js';
 
-export const defaultHqNexusPort = 31416; // the promote run's temporary nexus (handed off to the service below)
+export function hqNexusPort(policyPath?: string): number {
+  return loadNexusPortPolicy(policyPath).production.nexus;
+}
 
-/** The production nexus port the standby nexus service binds — graphs/policies/nexus-ports.yaml production.nexus (31415 · 대표 12-11),
- *  not the promote run's temporary port. DR-1213 live run: a Linux standby unit on 31416 left every client's 31415 door empty. */
+export const defaultHqNexusPort = hqNexusPort();
+
+/** The production nexus port the standby nexus service binds — graphs/policies/nexus-ports.yaml production.nexus (31415 · 대표 12-11).
+ *  DR-1213 live run: a Linux standby unit on 31416 left every client's 31415 door empty. */
 function productionNexusPort(): number {
-  try { return loadNexusPortPolicy().production.nexus; } catch { return DEFAULT_NEXUS_HTTP_PORT; }
+  try { return hqNexusPort(); } catch { return DEFAULT_NEXUS_HTTP_PORT; }
 }
 
 const standbyManagedServices: readonly HqManagedServiceLabel[] = [
@@ -275,8 +279,11 @@ export function ensureStandbyServicePlists(input: {
       failed.push(spec.label);
       continue;
     }
-    // Regenerate pre-marker units and handwritten units that execute seat-state code.
-    const existsRes = input.run(input.host, `test -f ${shellQuote(spec.plistPath)} && grep -q ${shellQuote(spec.stateDir)} ${shellQuote(spec.plistPath)} && grep -Fq ELANOUS_HQ_UNIVERSE ${shellQuote(spec.plistPath)} && ! grep -Eq '(^|[ /="])seat-state/[^ ]*\\.(py|sh|mjs|js|ts)' ${shellQuote(spec.plistPath)}`);
+    // Regenerate pre-marker units, handwritten units that execute seat-state code, and nexus units missing the policy port.
+    const portCheck = spec.label === 'com.elanous.nexus'
+      ? ` && grep -Fq ${shellQuote(String(spec.programArguments[spec.programArguments.indexOf('--port') + 1] ?? ''))} ${shellQuote(spec.plistPath)}`
+      : '';
+    const existsRes = input.run(input.host, `test -f ${shellQuote(spec.plistPath)} && grep -q ${shellQuote(spec.stateDir)} ${shellQuote(spec.plistPath)} && grep -Fq ELANOUS_HQ_UNIVERSE ${shellQuote(spec.plistPath)}${portCheck} && ! grep -Eq '(^|[ /="])seat-state/[^ ]*\\.(py|sh|mjs|js|ts)' ${shellQuote(spec.plistPath)}`);
     if (existsRes.status === 0) {
       alreadyPresent.push(spec.label);
       continue;

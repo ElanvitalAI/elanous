@@ -4,10 +4,8 @@
     "fleet/PROMISE-KEPT-FLEET-PR-OPEN-READY": {
       "expect": "green",
       "greenSince": "0.4.28",
-      "reason": "Fleet implement template and capsule PR opening open ready PRs when own pregate is GREEN and draft PRs with Draft reason when unverified, preserving shipGoalText rewrite.",
-      "productFiles": [
-        "graphs/policies/fleet-conductor.yaml"
-      ]
+      "reason": "HQ reads pregate state before creating ready or draft requests while the original fleet checks remain pinned.",
+      "productFiles": ["graphs/policies/fleet-conductor.yaml", "src/kit/fleet-conductor/graph-nodes.ts", "src/kit/fleet-conductor/index.ts", "src/kit/fleet-conductor/ship-round.ts", "src/worker/capsule-salvage-push.ts"]
     }
   }
 }

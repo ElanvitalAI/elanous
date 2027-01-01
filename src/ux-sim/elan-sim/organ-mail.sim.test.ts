@@ -15,7 +15,7 @@ const REPO = resolve(import.meta.dir, '../../..');
 const causeRefs: Record<string, readonly number[]> = {
   'TC-MAIL-TO-GOAL': [2, 4, 5, 6], 'TC-S01-MAIL-DRAIN': [13, 17], 'TC-S03-RX-NOT-SELF': [33],
   'TC-S07-RUNAWAY-CAP': [701, 702, 703, 704, 705, 706, 707, 708, 709, 710, 711, 712],
-  'TC-S08-BRAIN-DOWN': [81], 'UX-TRIGGER-EXCEPTION-ACK': [2103], 'MK-TRIGGER-EXCEPTION-ACK': [2103], 'MK-MAIL-TO-GOAL': [21],
+  'TC-S08-BRAIN-DOWN': [81], 'TC-E4-STAGE-RUNAWAY': [1401], 'UX-TRIGGER-EXCEPTION-ACK': [2103], 'MK-TRIGGER-EXCEPTION-ACK': [2103], 'MK-MAIL-TO-GOAL': [21],
 };
 async function runMailScene(agent: string, file: string) {
   const path = join(REPO, `src/ux-sim/elan-sim/scenes/${agent}/${file}.yaml`);

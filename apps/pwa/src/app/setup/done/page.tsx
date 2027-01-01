@@ -67,7 +67,7 @@ export default function SetupDonePage() {
       <section className="flex flex-col gap-3">
         <h2 className="text-sm font-semibold">{t('Go straight to chat')}</h2>
         <p className="text-xs text-muted-foreground">
-          {t('Chat is ready once an LLM is set up. Add the rest later in /settings.')}
+          {t('Chat is ready once an AI is connected. Add the rest later in Settings.')}
         </p>
         <div>
           <Link href="/chat" data-testid="setup-done-chat-link">
@@ -86,7 +86,7 @@ function ActiveLlmCard({ load }: { load: LoadState }) {
   const t = useWords();
   if (load.status === 'loading' || load.status === 'idle') {
     return (
-      <section className="rounded border border-border bg-card p-4">
+      <section className="rounded-lg border border-border bg-card p-4">
         <p className="text-sm text-muted-foreground">{t('Checking status…')}</p>
       </section>
     );
@@ -95,7 +95,7 @@ function ActiveLlmCard({ load }: { load: LoadState }) {
     return (
       <section className="rounded border border-destructive/40 bg-destructive/5 p-4">
         <p className="text-sm text-destructive">
-          {t('Could not load LLM status: {message}', { message: load.message })}
+          {t('Could not check the connected AI: {message}', { message: load.message })}
         </p>
       </section>
     );
@@ -110,7 +110,7 @@ function ActiveLlmCard({ load }: { load: LoadState }) {
       <header className="flex items-center justify-between gap-3">
         <div>
           <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
-            {t('Current LLM provider')}
+            {t('AI in use now')}
           </p>
           <p className="mt-1 font-mono text-base font-semibold">
             {provider}

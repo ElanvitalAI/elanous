@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LIVE-EYES-DAEMON-LIMIT": {
+      "expect": "green",
+      "greenSince": "2027-01-01 daemon warning",
+      "reason": "The daemon requests a warning, stops at the cap, and refuses a later start in the shared universe until the next day."
+    }
+  }
+}

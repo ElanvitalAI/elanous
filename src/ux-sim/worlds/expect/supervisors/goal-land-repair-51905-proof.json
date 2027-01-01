@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-51905-PROOF": {
+      "expect": "green",
+      "reason": "PR #51905 keeps both origin/main git-archive isolation and JUnit testcase verification green and lands only on a non-conflicting same-head green receipt.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

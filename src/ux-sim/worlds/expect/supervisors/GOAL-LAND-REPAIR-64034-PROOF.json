@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64034-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-64034",
+      "reason": "A verified Windows table fills the existing design through figuresIntoDesign, preserves source-cell provenance, and reopens with one undoable history step."
+    }
+  }
+}

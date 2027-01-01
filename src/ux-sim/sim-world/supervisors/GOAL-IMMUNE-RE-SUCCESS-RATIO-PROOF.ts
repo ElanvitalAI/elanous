@@ -65,7 +65,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const payload = JSON.parse(await runCli(root, true)) as { re_success_ratio: number | null };
     assert.equal(payload.re_success_ratio, 2 / 3);
     const text = await runCli(root, false);
-    assert.ok(text.split('\n').includes('re_success_ratio · 0.667 · 2/3 settled RED PRs recovered in 24h (target >= 0.5 · met)'));
+    assert.ok(text.split('\n').includes('re_success_ratio · 0.667 · 2/3 settled RED PRs recovered (open RED marks of any age plus RED receipts in last 24h; GREEN receipts in last 48h; settled >= 60min) (target >= 0.5 · met)'));
     return { ok: true };
   },
 }, {
@@ -83,7 +83,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const payload = JSON.parse(await runCli(root, true)) as { re_success_ratio: number | null };
     assert.equal(payload.re_success_ratio, 1 / 3);
     const text = await runCli(root, false);
-    assert.ok(text.split('\n').includes('re_success_ratio · 0.333 · 1/3 settled RED PRs recovered in 24h (target >= 0.5 · breached)'));
+    assert.ok(text.split('\n').includes('re_success_ratio · 0.333 · 1/3 settled RED PRs recovered (open RED marks of any age plus RED receipts in last 24h; GREEN receipts in last 48h; settled >= 60min) (target >= 0.5 · breached)'));
     return { ok: true };
   },
 }, {
@@ -91,7 +91,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'Missing lanes, empty settled cohorts and corrupt doctor state stay unmeasured until live evidence arrives',
   async run({ universeRoot: root }) {
     assert.equal(JSON.parse(await runCli(root, true)).re_success_ratio, null);
-    assert.ok((await runCli(root, false)).split('\n').includes('re_success_ratio · unmeasured'));
+    assert.ok((await runCli(root, false)).split('\n').includes('re_success_ratio · unmeasured (seat-state pregate lanes missing, unreadable or damaged)'));
     mkdirSync(pregateLaneDir('PREGATE-RED', root), { recursive: true });
     mkdirSync(pregateLaneDir('PREGATE-GREEN', root), { recursive: true });
     receipt(root, 'PREGATE-RED', 301, '555555555555', 'synth-host-a', now + 5 * min);
@@ -103,7 +103,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.equal(JSON.parse(await runCli(root, true)).re_success_ratio, null);
     writeDoctorState(root, JSON.stringify({ marks: {} }));
     assert.equal(JSON.parse(await runCli(root, true)).re_success_ratio, 1);
-    assert.ok((await runCli(root, false)).split('\n').includes('re_success_ratio · 1.000 · 1/1 settled RED PRs recovered in 24h (target >= 0.5 · met)'));
+    assert.ok((await runCli(root, false)).split('\n').includes('re_success_ratio · 1.000 · 1/1 settled RED PRs recovered (open RED marks of any age plus RED receipts in last 24h; GREEN receipts in last 48h; settled >= 60min) (target >= 0.5 · met)'));
     return { ok: true };
   },
 }];

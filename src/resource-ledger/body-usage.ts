@@ -52,16 +52,6 @@ export function folderUsage(folder: string, proc = '/proc'): { gib: number; chec
     return { gib: kib / 1024 ** 2, checkGib: checkKib / 1024 ** 2 };
   } catch { return null; }
 }
-/** Caller supplies an exclusive body cgroup, so the kernel's lifetime peak and CPU cover exited descendants too. */
-export function cgroupBodyUsage(path: string): BodyUsage | null {
-  try {
-    const read = (name: string) => readFileSync(`${path}/${name}`, 'utf8');
-    const cpu = /^usage_usec (\d+)$/m.exec(read('cpu.stat'));
-    if (!cpu) return null;
-    return { gib: Number(read('memory.current')) / 1024 ** 3, peakGib: Number(read('memory.peak')) / 1024 ** 3,
-      cpuSeconds: Number(cpu[1]) / 1e6, scratchGib: null };
-  } catch { return null; }
-}
 /** One completion-time disk measurement; paths and filenames never enter the ledger. */
 export function scratchBodyGib(path: string | undefined): number | null {
   if (!path) return null;

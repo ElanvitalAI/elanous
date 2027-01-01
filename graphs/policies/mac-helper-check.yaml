@@ -1,0 +1,13 @@
+# MAC-HELPER-BUILD-CHECK — do the native parts of the Mac app still compile (the screen-control helper in Swift, the finger part)?
+# Run by graphs/triggers/mac-helper-check.yaml. It needs a Mac with Apple's command line tools; no key is used and nothing is signed.
+# 12-31: the helper did not compile from 05:30, the desktop check of main (on Linux) stayed green, and a person found it by chance at noon.
+version: 1
+host: ios-build-check.yaml  # ssh name of that Mac, or the policy file of the check whose Mac is used too; empty = off. Moved with `eln ops-value set mac-helper-check.yaml#host <name>`
+folder: mac-helper-check  # in the home of that Mac: source, build products and log of this check alone
+min_free_gb: 5            # less room there: not measured
+max_run_min: 10           # one build takes seconds
+tries: 3                  # a run without an answer about the code is tried so many times for one content
+retry_min: 15
+main_again_min: 60        # a main that stays red is reported to its repair door again after so long
+main_fresh_hours: 24      # main is compiled again after so long although nothing changed: the tools of the Mac change too
+list_max_age_min: 30      # an older list of open pull requests is not used

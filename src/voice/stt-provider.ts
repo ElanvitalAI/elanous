@@ -134,11 +134,10 @@ export async function createSTTProvider(
         'openai-realtime',
         'streaming WebSocket variant is implemented in PR-S1V.2-stream',
       );
-    case 'elevenlabs-scribe':
-      throw new STTProviderNotImplementedError(
-        'elevenlabs-scribe',
-        'Premium provider is implemented in a follow-up PR',
-      );
+    case 'elevenlabs-scribe': {
+      const { ElevenLabsScribeProvider } = await import('./stt-providers/elevenlabs-scribe.js');
+      return new ElevenLabsScribeProvider(cfg);
+    }
     default: {
       // Exhaustive switch — `cfg` is `never` here at compile time.
       const _exhaustive: never = cfg;

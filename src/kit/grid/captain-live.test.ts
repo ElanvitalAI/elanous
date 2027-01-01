@@ -3,8 +3,37 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { captainHere, goalOf, readChunk, runCaptainUnionStep, type CaptainPorts } from './captain-live.js';
+import { captainHere, gather, goalOf, readChunk, type CaptainPorts } from './captain-live.js';
 import { envelopeId, type WorkEnvelope } from './envelope.js';
+import { memberPiece } from './member.js';
+
+test('captain accepts missing facts and checks every given quotation without a repository lookup', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'captain-given-'));
+  try {
+    const repo = join(root, 'repo'); mkdirSync(repo);
+    git(repo, 'init', '-q', '-b', 'main'); writeFileSync(join(repo, 'a.txt'), 'repository content\n'); git(repo, 'add', '-A'); git(repo, 'commit', '-qm', 'base');
+    const question = 'Should we move? Rent is 100. Moving costs 200.';
+    const env = memberPiece('decision', { taskId: 'decision', description: 'decide', prompt: 'Advise', subagentType: 'general-purpose', depth: 0 }, 5, question);
+    if (typeof env === 'string') throw new Error(env);
+    const cases = [
+      { name: 'quoted', proof: '"Rent is 100."', answer: 'The question says "Rent is 100."', settled: 'answered' },
+      { name: 'missing', proof: 'NO FACTS USED', answer: 'The question does not say what the new rent would be.', settled: 'answered' },
+      { name: 'invented', proof: '"Rent is 100."', answer: 'The question says "Moving costs 300."', settled: 'stuck' },
+    ];
+    for (const c of cases) {
+      const dir = join(root, c.name); mkdirSync(dir); const batch = `b-${c.name}`;
+      writeFileSync(join(dir, 'chunk.json'), JSON.stringify({ batch, captain: 'cap', base: git(repo, 'rev-parse', 'HEAD'), places: 1, tries: 1, envelopes: [env] }));
+      writeFileSync(join(dir, 'lease.json'), JSON.stringify({ batch, captain: 'cap', until: T0 + leaseWindowMs }));
+      let calls = 0;
+      await captainHere(dir, repo, { now: () => T0, see: async () => new Map(), batch: async goal => {
+        calls++;
+        return [{ id: goal.id, state: 'done', summary: `GRID_RECEIPT ${envelopeId(env)}\nD1 proven ${c.proof}\nanswer ${c.answer}\nGRID_END` }];
+      } });
+      const rows = readFileSync(join(dir, 'receipts.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line) as { settled: string; why?: string });
+      expect({ name: c.name, settled: rows.at(-1)?.settled, calls }).toEqual({ name: c.name, settled: c.settled, calls: 1 });
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 import { plainWork } from '../../ux-sim/sim-world/fleet/grid-work-envelope.js';
 
 const T0 = Date.parse('2026-12-25T00:00:00Z');
@@ -22,63 +51,6 @@ const greenSee: CaptainPorts['see'] = async (_chunk, e) =>
 
 const receiptFor = (e: WorkEnvelope): string =>
   [`GRID_RECEIPT ${envelopeId(e)}`, ...e.done.map(d => `${d.id} proven check`), 'GRID_END'].join('\n');
-
-test('captain union opens exactly once after three improving real jobs and retries transient availability', async () => {
-  const attempts: number[] = [];
-  const waits: string[] = [];
-  const result = await runCaptainUnionStep({ id: 'union-step' }, [
-    { id: 'job-1', run: () => ({ state: 'passed' as const, improved: true, record: 'job-1 validation record' }) },
-    { id: 'job-2', run: attempt => { attempts.push(attempt); return attempt === 1 ? { state: 'waiting' as const, record: 'brain relay saturated' } : { state: 'passed' as const, improved: true, record: 'job-2 validation record' }; } },
-    { id: 'job-3', run: () => ({ state: 'passed' as const, improved: true, record: 'job-3 validation record' }) },
-  ], async attempt => { waits.push(attempt.state); });
-  expect(result.open).toBe(true);
-  expect(result.openedNow).toBe(true);
-  expect(result.consecutivePasses).toBe(3);
-  expect(result.reason).toContain('validation record: job-1 validation record | job-2 validation record | job-3 validation record');
-  expect(attempts).toEqual([1, 2]);
-  expect(result.open && result.consecutivePasses === 3 && attempts.join(',') === '1,2' && waits.join(',') === 'waiting').toBe(true);
-  const repeat = await runCaptainUnionStep({ id: 'union-step', alreadyOpen: true }, []);
-  expect(repeat.openedNow).toBe(false);
-  expect(repeat.reason).toContain('not opened again');
-});
-
-test('captain union resets the pass count after one failed job', async () => {
-  const result = await runCaptainUnionStep({ id: 'union-step' }, [
-    { id: 'job-1', run: () => ({ state: 'passed' as const, improved: true, record: 'job-1 passed' }) },
-    { id: 'job-2', run: () => ({ state: 'failed' as const, record: 'job-2 failed' }) },
-    { id: 'job-3', run: () => ({ state: 'passed' as const, improved: true, record: 'job-3 passed' }) },
-    { id: 'job-4', run: () => ({ state: 'passed' as const, improved: true, record: 'job-4 passed' }) },
-  ]);
-  expect(result.open).toBe(false);
-  expect(result.consecutivePasses).toBe(2);
-  expect(result.reason).toContain('pass count is 2');
-});
-
-test('captain union keeps a non-improving step closed with no use shown', async () => {
-  const result = await runCaptainUnionStep({ id: 'union-step' }, [1, 2, 3].map(n => ({
-    id: `job-${n}`,
-    run: () => ({ state: 'passed' as const, improved: false, record: `job-${n} validation record` }),
-  })));
-  expect(result.open).toBe(false);
-  expect(result.consecutivePasses).toBe(3);
-  expect(result.reason).toContain('no use shown');
-});
-
-test('captain union retries a lost server without changing the validation result', async () => {
-  let attempts = 0;
-  const result = await runCaptainUnionStep({ id: 'union-step' }, [1, 2, 3].map(n => ({
-    id: `job-${n}`,
-    run: () => {
-      attempts++;
-      return attempts === 2
-        ? { state: 'server-lost' as const, record: 'server lost during validation' }
-        : { state: 'passed' as const, improved: true, record: `job-${n} validation record` };
-    },
-  })));
-  expect(result.open).toBe(true);
-  expect(result.validations).toHaveLength(3);
-  expect(result.reason).not.toContain('server lost during validation');
-});
 
 test('the second same-kind captain job names the first job lesson source in its goal', () => {
   const env = plainWork({ do: 'Apply the same-kind repair.', write: ['src/a.ts'], done: [{ id: 'D1', text: 'src/a.ts passes' }] });
@@ -267,4 +239,111 @@ test('captainHere makes two Elans with different roles, joins them, and equals s
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('a captain that was replaced writes nothing into the book of the next one; one whose lease only ended still says how far it came', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'captain-live-replaced-'));
+  try {
+    for (const replaced of [true, false]) {
+      const repo = join(root, `repo-${replaced}`), dir = join(root, `chunk-${replaced}`); mkdirSync(repo); mkdirSync(dir);
+      git(repo, 'init', '-q', '-b', 'main'); writeFileSync(join(repo, 'a.txt'), 'a\n'); git(repo, 'add', '-A'); git(repo, 'commit', '-qm', 'base');
+      const work = plainWork({ do: 'Repair src/a.txt.', write: ['src/a.txt'], done: [{ id: 'D1', text: 'a is repaired' }] }), lease = (until: number, turn: number) => writeFileSync(join(dir, 'lease.json'), JSON.stringify({ batch: 'turns', captain: 'cap', until, turn }));
+      writeFileSync(join(dir, 'chunk.json'), JSON.stringify({ batch: 'turns', captain: 'cap', base: git(repo, 'rev-parse', 'HEAD'), places: 1, tries: 2, envelopes: [work] })); lease(T0 + leaseWindowMs, 1);
+      const end = await captainHere(dir, repo, { now: () => T0, see: greenSee, batch: async goal => {
+        if (replaced) { lease(T0 + leaseWindowMs, 2); writeFileSync(join(dir, 'captain.json'), JSON.stringify({ run: 'the next one', turn: 2 })); } else lease(T0 - 1, 1);
+        return [{ id: goal.id, state: 'failed', summary: 'too late' }];
+      } });
+      expect(end.stopped).toBe('lease-lost');
+      const rows = readFileSync(join(dir, 'receipts.jsonl'), 'utf8').trim().split('\n').map(l => (JSON.parse(l) as { settled: string }).settled);
+      expect(rows.includes('late')).toBe(!replaced);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a join asked for again is the one there is, also a second later; other pieces make another one', () => {
+  const root = mkdtempSync(join(tmpdir(), 'grid-join-')), repo = join(root, 'repo'), before = process.env.GIT_COMMITTER_DATE;
+  try {
+    mkdirSync(repo); git(repo, 'init', '-q', '-b', 'main'); writeFileSync(join(repo, 'start.txt'), 'start\n'); git(repo, 'add', '-A'); git(repo, 'commit', '-qm', 'start');
+    const base = git(repo, 'rev-parse', 'HEAD'), pieces = ['a', 'b', 'c'].map(f => { git(repo, 'checkout', '-q', '-B', `body-${f}`, base); writeFileSync(join(repo, `${f}.txt`), f); git(repo, 'add', '-A'); git(repo, 'commit', '-qm', f); return { envelope: f, head: git(repo, 'rev-parse', 'HEAD') }; });
+    const at = (second: number, of: typeof pieces) => { process.env.GIT_COMMITTER_DATE = new Date(T0 + second * 1000).toISOString(); return gather(repo, join(root, 'gather'), { batch: 'fc-1', base }, of); };
+    const first = at(0, pieces.slice(0, 2)), again = at(1, pieces.slice(0, 2));
+    expect([again.head, again.branch, again.unfit.size]).toEqual([first.head, 'grid/fc-1', 0]);
+    const more = at(2, pieces); expect(more.head).not.toBe(first.head); expect(git(repo, 'show', `${more.head}:c.txt`)).toBe('c');
+    // A branch that was moved since is not what was joined: the pieces are joined again.
+    git(repo, 'update-ref', 'refs/heads/grid/fc-1', base); expect(git(repo, 'show', `${at(3, pieces).head}:c.txt`)).toBe('c');
+  } finally { if (before === undefined) delete process.env.GIT_COMMITTER_DATE; else process.env.GIT_COMMITTER_DATE = before; rmSync(root, { recursive: true, force: true }); }
+});
+
+test('wingrid open conditions keep member commands isolated and recover safely', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'wingrid-open-'));
+  try {
+    const repo = join(root, 'repo'); mkdirSync(repo);
+    git(repo, 'init', '-q', '-b', 'main'); writeFileSync(join(repo, 'work.txt'), 'base\n'); git(repo, 'add', '-A'); git(repo, 'commit', '-qm', 'base');
+    const base = git(repo, 'rev-parse', 'HEAD');
+    const envA = plainWork({ do: 'Repair member A.', write: ['work.txt'], done: [{ id: 'D1', text: 'A repaired' }] });
+    const envB = plainWork({ do: 'Repair member B.', write: ['work.txt'], done: [{ id: 'D1', text: 'B repaired' }] });
+    const makeChunk = (name: string, batch: string, envelopes: WorkEnvelope[]) => {
+      const dir = join(root, name); mkdirSync(dir); writeFileSync(join(dir, 'chunk.json'), JSON.stringify({ batch, captain: 'cap', base, places: 1, tries: 1, envelopes })); writeFileSync(join(dir, 'lease.json'), JSON.stringify({ batch, captain: 'cap', until: T0 + leaseWindowMs })); return dir;
+    };
+    const commands: string[] = [];
+    const run = (dir: string, env: WorkEnvelope) => captainHere(dir, repo, { now: () => T0, see: greenSee, batch: async goal => { commands.push(goal.goal); return [{ id: goal.id, state: 'done', summary: receiptFor(env) }]; } });
+    const endA = await run(makeChunk('a', 'a-job', [envA]), envA);
+    await run(makeChunk('b', 'b-job', [envB]), envB);
+    expect(commands.length === 2 && commands[0]!.includes(envelopeId(envA)) && !commands[0]!.includes(envelopeId(envB)) && commands[1]!.includes(envelopeId(envB)) && !commands[1]!.includes(envelopeId(envA))).toBe(true);
+    expect(endA.done).toBe(1);
+
+    let repeatCalls = 0;
+    const repeat = await captainHere(join(root, 'a'), repo, { now: () => T0, see: greenSee, batch: async () => { repeatCalls++; return []; } });
+    expect(repeatCalls === 0 && repeat.done === 1 && repeat.left.length === 0).toBe(true);
+
+    const bad = makeChunk('bad', 'bad-job', [envA, envB]);
+    writeFileSync(join(bad, 'chunk.json'), JSON.stringify({ batch: 'bad-job', captain: 'cap', base, places: 1, tries: 1, envelopes: [envA, envB], elans: [{ role: 'same' }, { role: 'same' }] }));
+    expect(() => readChunk(bad)).toThrow(/distinct roles/u);
+
+    const cut = makeChunk('cut', 'cut-job', [envA]);
+    const cutEnd = await captainHere(cut, repo, { now: () => T0, see: greenSee, batch: async () => { writeFileSync(join(cut, 'lease.json'), JSON.stringify({ batch: 'cut-job', captain: 'other', until: T0 + leaseWindowMs, turn: 2 })); return [{ id: 'ignored', state: 'failed', summary: 'cut' }]; } });
+    expect(cutEnd.stopped === 'lease-lost' && cutEnd.done === 0).toBe(true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('captainHere pins shared writers and settles four bodies as one accepted result', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'captain-live-combine-'));
+  try {
+    const repo = join(root, 'repo');
+    mkdirSync(join(repo, 'src'), { recursive: true });
+    git(repo, 'init', '-q', '-b', 'main');
+    for (const file of ['shared-output.txt', 'independent-a.txt', 'independent-b.txt']) writeFileSync(join(repo, 'src', file), 'base\\n');
+    git(repo, 'add', '-A');
+    git(repo, 'commit', '-qm', 'base');
+    const base = git(repo, 'rev-parse', 'HEAD');
+    const envelopes = [
+      plainWork({ do: 'Write the first shared result.', write: ['src/shared-output.txt'], done: [{ id: 'D1', text: 'the first shared result is present' }] }),
+      plainWork({ do: 'Write the second shared result.', write: ['src/shared-output.txt'], done: [{ id: 'D1', text: 'the second shared result is present' }] }),
+      plainWork({ do: 'Write independent A.', write: ['src/independent-a.txt'], done: [{ id: 'D1', text: 'independent A is present' }] }),
+      plainWork({ do: 'Write independent B.', write: ['src/independent-b.txt'], done: [{ id: 'D1', text: 'independent B is present' }] }),
+    ];
+    const dir = join(root, 'grid');
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'chunk.json'), JSON.stringify({ batch: 'combine-four', captain: 'captain-a', base, places: 2, tries: 1, envelopes }));
+    writeFileSync(join(dir, 'lease.json'), JSON.stringify({ batch: 'combine-four', captain: 'captain-a', until: T0 + leaseWindowMs }));
+    const groups: string[][] = [];
+    const end = await captainHere(dir, repo, {
+      now: () => T0,
+      see: greenSee,
+      batch: async goal => {
+        const group = envelopes.filter(e => goal.goal.includes(envelopeId(e)));
+        groups.push(group.map(e => envelopeId(e)));
+        const summary = group.flatMap(e => [`GRID_RECEIPT ${envelopeId(e)}`, ...e.done.map(d => `${d.id} proven check`), 'GRID_END']).join('\n');
+        return [{ id: goal.id, state: 'done', summary }];
+      },
+    });
+
+    expect({
+      done: end.done,
+      stuck: end.stuck,
+      left: end.left.length,
+      groups: groups.map(group => group.length).sort((a, b) => a - b),
+      sharedCalls: groups.filter(group => group.some(id => id === envelopeId(envelopes[0]!) || id === envelopeId(envelopes[1]!))).length,
+    }).toEqual({ done: 4, stuck: 0, left: 0, groups: [1, 1, 1, 1], sharedCalls: 2 });
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

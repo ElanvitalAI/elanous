@@ -41,7 +41,7 @@ describe('conductor view (DESKTOP-TERMINAL-MODE-CONDUCTOR-CHAT)', () => {
   test('send: chosen open cells once each · blank line sends nothing · plain view carries nothing', () => {
     const policy = parseConductorPolicy(pack('3|2|x'));
     const context = conductorContext([{ id: 'b', kind: 'terminal', terminalId: 'tb', launcher: 'shell' }], () => 'idle', () => [], policy);
-    expect(planCellsSend(context, ['b', 'b', 'gone'], ' ls ')).toEqual([{ terminalId: 'tb', data: 'ls\r' }]);
+    expect(planCellsSend(context, ['b', 'b', 'gone'], ' ls ')).toEqual([{ terminalId: 'tb', body: context.rows.find((row) => row.id === 'b')!.body, line: 'ls' }]);
     expect(planCellsSend(context, ['b'], '  ')).toEqual([]);
     expect(conductorTurnMeta('plain', context)).toBeNull();
     expect(conductorToolsOn('plain', context)).toBe(false);

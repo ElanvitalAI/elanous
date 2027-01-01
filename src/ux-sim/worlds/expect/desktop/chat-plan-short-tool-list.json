@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-PLAN-SHORT-TOOL-LIST": {
+      "expect": "green",
+      "reason": "The step before an answer reads what each tool is for, not its whole manual.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

@@ -88,10 +88,10 @@ describe('done-when — evidence only, never security-4', () => {
 });
 
 describe('memory — level / kill switch', () => {
-  test('default live; only JUD/OP/CLAUDE-OP/CEO may demote; the change is a case', () => {
+  test('default live; only JUD/OP/DIRECTOR/CLAUDE-OP/CEO may demote; the change is a case', () => {
     const m = fileMemory(mkdtempSync(join(tmpdir(), 'butler-mem-')));
     expect(m.level().level).toBe('live');
-    expect(() => m.setLevel('L1', 'POOL-2', 'x')).toThrow('only JUD/OP/CLAUDE-OP/CEO');
+    expect(() => m.setLevel('L1', 'POOL-2', 'x')).toThrow('only JUD/OP/DIRECTOR/CLAUDE-OP/CEO');
     m.setLevel('off', 'jud', 'kill switch drill');
     expect(m.level()).toMatchObject({ level: 'off', by: 'JUD' });
     expect(m.cases().at(-1)).toMatchObject({ kind: 'level', subject: 'off', decidedBy: 'JUD' });

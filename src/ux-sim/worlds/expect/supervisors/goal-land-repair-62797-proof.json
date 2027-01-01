@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62797-PROOF": {
+      "expect": "green",
+      "reason": "Restoration and card followup product paths run with a simulated HTTP boundary and the chat integration check.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

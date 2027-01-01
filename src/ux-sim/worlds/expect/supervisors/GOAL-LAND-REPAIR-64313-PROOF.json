@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64313-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-64313",
+      "reason": "Stopped runs retain completed words alongside credit exhaustion and stopped cards retain their round."
+    }
+  }
+}

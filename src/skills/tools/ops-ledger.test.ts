@@ -167,7 +167,8 @@ describe('ops-ledger msg tools (우편)', () => {
   });
 
   test('좌석 정규화 · ALL 발신 거부 · 인자 검증', async () => {
-    const posted = await dispatchMsgPost({ from: 'coo', to: 'cto', body: '별칭 좌석', refs: ['act:rail-now'] }, msgDeps);
+    // This test checks aliases, not action routing: informational mail does not require a TC act door.
+    const posted = await dispatchMsgPost({ from: 'coo', to: 'cto', body: '별칭 좌석', kind: 'info', refs: ['act:rail-now'] }, msgDeps);
     expect(posted.message!.from).toBe('OP');
     expect(posted.message!.to).toBe('TC');
 

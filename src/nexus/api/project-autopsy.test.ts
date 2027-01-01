@@ -97,3 +97,21 @@ test('project autopsy keeps unreadable runs and malformed IDs distinct', async (
   expect(unavailable.status).toBe(500);
   expect(await unavailable.json()).toEqual({ error: 'runs-unavailable' });
 });
+
+test('project autopsy separates explicit duplicate PR closures from generic failures', async () => {
+  const response = handleProjectAutopsy(request(), PROJECT_1, {
+    getProject: () => project,
+    readRuns: () => [{
+      runId: 'run-a', projectId: PROJECT_1, status: 'failed', startedAt: '2026-10-14T00:00:00Z',
+      version: null, path: [], nodes: [
+        { nodeId: 'close', ok: false, summary: 'Duplicate writer cleanup — same cell DISK-STEWARD-SWEEP-UNREGISTERED: existing open PR #41561' },
+        { nodeId: 'test', ok: false, summary: 'duplicate object key' },
+      ],
+    }],
+    listApprovals: () => [],
+  });
+  expect(await response.json()).toMatchObject({
+    failures: [{ kind: 'pr:duplicate' }, { kind: 'other' }],
+    causes: [{ kind: 'other', count: 1 }, { kind: 'pr:duplicate', count: 1 }],
+  });
+});

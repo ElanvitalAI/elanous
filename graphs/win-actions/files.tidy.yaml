@@ -1,0 +1,12 @@
+id: files.tidy
+title: Tidy my Downloads — carry out the plan that was shown, by its planId (files = only these of the plan, when the person leaves some out)
+kind: change
+input:
+  type: object
+  required: [path, planId]
+  properties:
+    path: { type: string }
+    planId: { type: string }
+    files: { type: array }
+run:
+  ts: src/win-actions/files-tidy.ts

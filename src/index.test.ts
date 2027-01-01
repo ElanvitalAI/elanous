@@ -1,5 +1,6 @@
 import { setDefaultTimeout, afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import { Command } from 'commander';
+import { ASIDE_ABILITY_LIST, asideAbilityRows } from './aside/ability-ledger.js';
 import { spawnSync } from 'node:child_process';
 import { registerOpsCommands } from './cli/ops-cli.js';
 import { setUserConfigOverlay } from './user-config.js';
@@ -89,7 +90,10 @@ afterEach(() => {
 
 describe.concurrent('config get universe selection', () => {
   test('source CLI reads the operating house by default and --test reads an isolated house', async () => {
-    const root = await mkdtemp(join(tmpdir(), 'elanous-config-universe-'));
+    // The test guard permits a fake operating home only inside this tree's own scratch.
+    const scratch = join(REPO_CWD, '.elanous-test');
+    mkdirSync(scratch, { recursive: true });
+    const root = await mkdtemp(join(scratch, 'elanous-config-universe-'));
     const home = join(root, 'home');
     const testRoot = join(root, 'test');
     const cli = new URL('../bin/elanous.mjs', import.meta.url).pathname;
@@ -111,7 +115,7 @@ describe.concurrent('config get universe selection', () => {
         const [stdout, stderr, code] = await Promise.all([
           new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
         ]);
-        expect(code).toBe(0);
+        expect(code, `CLI ${args.join(' ')} failed: ${stderr}`).toBe(0);
         expect(stderr).toBe('');
         expect(stdout.trim()).toBe(expected);
       }
@@ -4571,6 +4575,7 @@ describe('harness browser-act CLI wiring', () => {
     const result = Bun.spawnSync({
       cmd: [process.execPath, new URL('../bin/elanous.mjs', import.meta.url).pathname, '--test', 'harness', 'browser-act', 'https://example.test', '#save'],
       cwd: new URL('../', import.meta.url).pathname,
+      env: { ...process.env, ELANOUS_CAPSULE_PROD_DISPATCH: undefined },
       stdout: 'pipe',
       stderr: 'pipe',
     });
@@ -4622,6 +4627,7 @@ describe('harness orchestrate canonical entrance capability', () => {
     // 🌿 수확 가지 보존 그림자 — `harness salvage-retention`(DRAFT-NOT-ARCHIVE 후속 · 지울 후보 수만 보고).
     'salvage-retention',
     'say',
+    'status',
     // 🛑 런 정지 — `harness stop <runId>`(stopHarnessRun).
     'stop',
     'trajectory',
@@ -5271,7 +5277,7 @@ describe('chat --json finalReply (2026-09-23)', () => {
             r.onDelta('name=x scripts=3');
             r.onToolCall?.({ name: 'update_goal', args: {} });
             r.onDelta('name=x scripts=3');
-            return { provider: 'test', model: 'test' };
+            return { text: 'name=x scripts=3', provider: 'test', model: 'test' };
           };
           await runChatTurnCli({ cfg, userText: 'q', explicitSessionId: undefined, reuseActive: false, forceNew: true, json: true, enableTools: true, runTurn });
         `],
@@ -5312,7 +5318,7 @@ describe('CLI universal preamble wiring', () => {
               systemPrompt: request.systemPrompt,
               toolCount: request.tools?.length ?? 0,
             });
-            return { provider: 'test', model: 'test' };
+            return { text: 'ok', provider: 'test', model: 'test' };
           };
           for (const enableTools of [false, true]) {
             await runChatTurnCli({
@@ -6271,6 +6277,37 @@ describe.concurrent('LIFE-KINDS: 생산 진입점', () => {
       ].join('\n'));
       // 보존 — 기존 런 원장 형식의 자리(run-ledger)는 이 명령이 건드리지 않는다.
       expect(existsSync(join(stateDir, 'run-ledger'))).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, REAL_CLI_TEST_TIMEOUT_MS);
+
+  test('browser aside-list prints every Aside ability with yes/no and its scene from the ledger', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'aside-list-cli-'));
+    const stateDir = join(root, 'state');
+    try {
+      const expectDir = join(root, 'src', 'ux-sim', 'worlds', 'expect', 'browser');
+      mkdirSync(expectDir, { recursive: true });
+      writeFileSync(
+        join(expectDir, 'ASIDE-DOES-WHAT-OURS-CANNOT-YET.json'),
+        JSON.stringify({ schema: 1, entries: { 'browser/ASIDE-DOES-WHAT-OURS-CANNOT-YET': { expect: 'green' } } }),
+      );
+      const res = await spawnRealCliBytes([process.execPath, ELANOUS_BIN, `--test=${stateDir}`, 'browser', 'aside-list'], {
+        cwd: root,
+        env: { ...process.env, ELANOUS_CAPSULE_PROD_DISPATCH: undefined, ELANOUS_STATE_DIR: stateDir, HOME: join(root, 'home'), ELANOUS_SUPPRESS_XDG_WARNING: '1', ELANOUS_REPO_ROOT: root },
+        // source: src/index.test.ts#L6224
+        timeoutMs: 120_000,
+      });
+      expect(res.exitCode).toBe(0);
+      const lines = new TextDecoder().decode(res.stdout).trim().split('\n');
+      // The literals below check presentation; this checks they cover the ledger's entire list.
+      expect(lines.map(line => line.split(': ')[0])).toEqual([...ASIDE_ABILITY_LIST]);
+      expect(lines.map(line => line.split(': ')[0])).toEqual(asideAbilityRows().map(row => row.ability));
+      expect(lines).toEqual([
+        'browser: yes (ASIDE-DOES-WHAT-OURS-CANNOT-YET)',
+        'repl: no (none)',
+        'selection: no (none)',
+      ]);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

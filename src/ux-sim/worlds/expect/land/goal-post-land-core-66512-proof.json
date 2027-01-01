@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-66512-PROOF": {
+      "expect": "green",
+      "reason": "The land-hold scene initializes its bare origin with or without an existing parent and preserves its hold checks.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

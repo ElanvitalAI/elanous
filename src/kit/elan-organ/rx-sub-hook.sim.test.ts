@@ -11,6 +11,7 @@ import { prescriptionsPath } from './coordinator-observe.js';
 import { owedRx, readRxStrict } from './rx-actor.js';
 import { evidenceCells, liveLevers, liveSubRxTick, liveSubRxTickFor, rxDoorLine, subRxAtDoor, supplyAddressOf } from './rx-levers-live.js';
 import { loadAuthority, loadRxLeverPolicy, parseRxLeverPolicy, rxCauseOf, subRxTick } from './rx-sub-hook.js';
+import { landRepairLaneLever, liveLandRepairPorts } from './rx-levers-bodies.js';
 
 const NOW = new Date('2026-12-17T05:00:00.000Z');
 const withRoot = (f: (root: string) => void) => { const root = mkdtempSync(join(tmpdir(), 'rx-sub-hook-')); try { f(root); } finally { rmSync(root, { recursive: true, force: true }); } };
@@ -115,6 +116,20 @@ test('should-3: the door step — a throwing hook never reaches the tick (error 
   // ORG-SUPPLY-UNDER-TC: dsp is governed now (dsp-reassign) — mail-only actors stay ungoverned
   expect(subRxAtDoor(root, 'admin', home('admin'), NOW)).toEqual({});
   expect(() => readFileSync(join(home('admin'), 'rx-levers-last.json'))).toThrow();
+}));
+
+test('stage train repair write failure identifies the actual conflict head in the prescription log', () => withRoot(root => {
+  const id = 'tc:stage-capacity:stage:train@2026-12-17T05:00:00.000Z';
+  appendRx(prescriptionsPath(root, 'tc'), [row(id, 'TRAIN-MANAGER')]);
+  mkdirSync(join(root, 'land-graph'), { recursive: true });
+  writeFileSync(join(root, 'land-graph', 'train.jsonl'), `${JSON.stringify({ at: NOW.toISOString(), event: 'train.conflict', pr: 901, head: 'a'.repeat(40), why: 'conflict' })}\n`);
+  const ports = liveLandRepairPorts(root);
+  const result = subRxTick({ stateRoot: root, actor: 'TRAIN-MANAGER', now: NOW, organIds: ['tc'], repair: () => 'SIM-REPAIR',
+    levers: { 'land-repair-lane': landRepairLaneLever({ ...ports, writeWake: () => { throw new Error('disk unavailable'); } }) } });
+  expect(result.held.map(h => h.why).join(' | ')).toContain(`repair wake write failed for #901@${'a'.repeat(40)}`);
+  const logged = readFileSync(join(root, 'elan', 'rx-levers', 'TRAIN-MANAGER.jsonl'), 'utf8');
+  expect(logged).toContain(`repair wake write failed for #901@${'a'.repeat(40)}`);
+  expect(readRx(prescriptionsPath(root, 'tc'))[0]?.status).toBe('open');
 }));
 
 test('council-disabled: doorless stage-capacity row is carded once with no_act_door while actionable council row stays untouched', async () => {

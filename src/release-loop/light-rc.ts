@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { debug } from '../debug/log.js';
 import { runSelfGateCliAsync, type SelfGateCliOptions, type SelfGateCliResult } from '../self-implement/gate-cli.js';
 import { dispatchHeavyCheck, isValidGateHost, type DispatchDeps, type DispatchOptions } from '../self-implement/gate-remote.js';
-import { latestPublishedPreviousVersion } from '../../scripts/release-loop/unattended-release.js';
+import { latestPublishedPreviousVersion } from './release-settings.js';
 import { baseVersion, isReleaseVersion } from '../../scripts/release-loop/release-version.js';
 import type { GateOptions, GateResult, GateRunner } from '../../scripts/release-loop/gate-types.js';
 import { executeTuiNodeCheck, type ExecutedTuiCheck } from '../../scripts/release-loop/tui-node-checks.js';

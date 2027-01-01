@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELS-UPDATE-PENDING-NOT-FIRED": {
+      "expect": "green",
+      "reason": "A pending request after a completed wave waits with a reason, follows the latest target without touching human tabs, and identifies failures.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

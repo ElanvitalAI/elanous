@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: REVIEW-TICK-USES-ITS-ROOM
+    module: src/ux-sim/sim-world/judge/REVIEW-TICK-USES-ITS-ROOM.ts

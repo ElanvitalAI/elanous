@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: CHATS-READ-PLACE-FOLLOWS
+    module: src/ux-sim/sim-world/nexus/CHATS-READ-PLACE-FOLLOWS.ts

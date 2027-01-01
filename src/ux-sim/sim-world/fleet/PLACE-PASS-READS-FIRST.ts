@@ -22,7 +22,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const ids = Array.from({ length: 200 }, (_, i) => i < 3 ? `LAND-REPAIR-${i + 1}` : `G-${i}`);
       const goals = ids.map(id => ({ ...goal(id, 'verified'), ...(id.startsWith('LAND-REPAIR-') ? { kind: 'land-repair' } : {}) }));
       writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: Object.fromEntries(goals.map(g => [g.id, g])), batches: {}, pregates: {} }));
-      const heads = [1, 2, 3].map(n => String(n).repeat(40)), asked: string[] = [], launches: string[] = [], texts: string[] = [];
+      const heads = [1, 2, 3].map(n => String(n).repeat(40)), asked: string[] = [], launches: string[] = [], texts: string[] = [], bare = new Set(ids.filter((_, i) => i % 2));
       let clock = START, active = 0, peak = 0, historyReads = 0, single = 0, historyInside = false, diffInside = false;
       const base = loadFleetConductorPolicy();
       const standing = repairStandingReader(state, dir, base, '.', async head => {
@@ -36,8 +36,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         preemptible: () => false, throughput: () => ({ lands: null, target: null }), boards: () => [], accountPin: () => ({ account: null, why: 'sim' }), mail: () => true,
         brain: async () => 'brief', readBatch: () => null, endedBatches: async () => [],
         openPrs: () => heads.map((head, i) => ({ number: i + 1, state: 'OPEN', isDraft: true, headRefOid: head, headRefName: `fleet/p${i + 1}`, baseRefName: 'main', title: 'fleet: repair', body: '', labels: [], isCrossRepository: false, files: [] })) as never,
-        cellVersions: () => { if (!failHistory) throw new Error('history read in the turn'); single++; return ['0.4.25', '0.4.24']; },
-        cellVersionsMany: cells => { historyReads++; historyInside ||= turnHolder({ dir }) !== null; clock += 120_000; if (failHistory) throw new Error('history unreadable'); return new Map(cells.map(id => [id, ['0.4.25', '0.4.24']])); },
+        cellVersions: () => { single++; if (!failHistory) throw new Error('history read in the turn'); return ['0.4.25', '0.4.24']; },
+        cellVersionsMany: cells => { historyReads++; historyInside ||= turnHolder({ dir }) !== null; clock += 120_000; if (failHistory) throw new Error('history unreadable'); return new Map(cells.filter(id => !bare.has(id)).map(id => [id, ['0.4.25', '0.4.24']])); },   // a cell without history is not in the answer
         cellBodies: version => version === '0.4.24' ? new Map(ids.map(id => [id, `older body of ${id}`])) : new Map(),
         repairStanding: standing,
         launch: (_host, _batch, rows) => { launches.push(...rows.map(g => g.id)); texts.push(...rows.map(g => g.goal)); return { ok: true, detail: 'started' }; },
@@ -54,7 +54,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.deepEqual(JSON.parse(readFileSync(join(dir, 'repair-sizes.json'), 'utf8'))[heads[1]!], 3);
       assert.ok(launches.length > 0, 'goals start when one head cannot be measured, and when the read of all histories failed');
       assert.ok(texts.some(text => text.includes('older body of ')), 'the pass carries a body from the older board');
-      assert.equal(single > 0, failHistory);   // edge: the read of all failed, so each cell is read by itself
+      assert.equal(single > 0, failHistory);   // edge: the read of all failed, so each cell is read by itself; a cell without history is not asked about again
       assert.equal(readFileSync(join(dir, 'events.jsonl'), 'utf8').includes('cell-history-ahead'), failHistory);
       return { d, ids, launches };
     };

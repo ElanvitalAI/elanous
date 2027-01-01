@@ -16,7 +16,7 @@ test('focused and changed-tsc measure the main-merged tree', () => {
     put('scripts/ci-typecheck-changed.ts', "import { value } from '../src/value'; if (value !== 1) process.exit(1);\n");
     git('add', '-A'); git('commit', '-qm', 'base'); git('checkout', '-qb', 'pr');
     put('src/change.ts', 'export const change = true;\n');
-    put('src/change.test.ts', "import { test } from 'bun:test'; import './value.test'; test('change', () => {});\n");
+    put('src/change.test.ts', "import { expect, test } from 'bun:test'; import './value.test'; test('change', () => { expect(1).toBe(1); });\n");
     git('add', '-A'); git('commit', '-qm', 'pr'); const head = git('rev-parse', 'HEAD');
     git('checkout', '-q', 'main'); put('src/value.ts', 'export const value = 1;\n');
     git('add', '-A'); git('commit', '-qm', 'fix on main'); const main = git('rev-parse', 'HEAD');

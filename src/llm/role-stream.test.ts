@@ -5,6 +5,28 @@ import { debug } from '../debug/log.js';
 import { streamRoleLlm } from './role-stream.js';
 import { streamLLM } from '../llm.js';
 
+test('local role requests reach a server that only accepts the configured model', async () => {
+  const received: unknown[] = [];
+  const server = Bun.serve({
+    hostname: '127.0.0.1', port: 0,
+    async fetch(request) {
+      const body = await request.json() as { model: string };
+      received.push(body.model);
+      if (body.model !== 'customer-model-xyz') return new Response('unknown model', { status: 404 });
+      return new Response('data: {"choices":[{"delta":{"content":"answer from local"}}]}\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
+    },
+  });
+  try {
+    const config = { ...getUserConfig(), roleModels: {}, roleModelTiers: {}, roleLlm: {}, llm: { provider: 'local' as const, model: 'customer-model-xyz', baseUrl: `http://127.0.0.1:${server.port}/v1` } };
+    const answers: string[] = [];
+    for (const question of ['one', 'two', 'three', 'four', 'five']) {
+      answers.push(await streamRoleLlm('planning', [{ role: 'user', content: question }], () => {}, { config }));
+    }
+    expect(received).toEqual(['customer-model-xyz', 'customer-model-xyz', 'customer-model-xyz', 'customer-model-xyz', 'customer-model-xyz']);
+    expect(answers).toEqual(['answer from local', 'answer from local', 'answer from local', 'answer from local', 'answer from local']);
+  } finally { server.stop(true); }
+});
+
 const fakeProvider: LLMProvider = {
   name: 'openai', defaultModel: 'default', available: () => true,
   async *chat() {},

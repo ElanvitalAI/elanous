@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINMAC-DESIGN-FILLED-FROM-WINDOWS-REST-U1": {
+      "expect": "green",
+      "reason": "Office fan-out gathers sales from three simulated PCs and publishes a page containing their sales and eight empty places; existing art-place behavior remains covered.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

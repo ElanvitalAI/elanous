@@ -199,7 +199,7 @@ function existingSplitFile(repo: string, ref: string): boolean {
  * scenes may be scaffolded; an unregistered `exists` reference is refused. */
 export function planSplitProofs(contract: GoalContract, repo: string, policy: CellDoorPolicy): { scenes: string[]; files: string[] } {
   const registry = sceneRegistry(repo, policy);
-  const { planSimKitScene } = require('../../ux-sim/simkit/scaffold.js') as typeof import('../../ux-sim/simkit/scaffold.js');
+  const { planSimKitScene, sceneFileInAnySpelling } = require('../../ux-sim/simkit/scaffold.js') as typeof import('../../ux-sim/simkit/scaffold.js');
   const scenes = new Set<string>();
   const files = new Set<string>();
   for (const { proof: rawProof } of proofRows(contract)) {
@@ -229,7 +229,9 @@ export function planSplitProofs(contract: GoalContract, repo: string, policy: Ce
     if (scenes.has(proof.ref)) continue;
     const plan = planSimKitScene(proof.ref, { repoRoot: repo, packRoot: join(repo, policy.sceneRegistry) });
     for (const path of Object.keys(plan.files)) {
-      if (existsSync(path)) throw new Error(`scene scaffold would overwrite ${relative(repo, path)} — resolve the conflict first`);
+      // in any spelling: a Linux server would not see `MY-SCENE.ts` when it asks for `my-scene.ts`
+      const here = sceneFileInAnySpelling(path);
+      if (here) throw new Error(`scene scaffold would overwrite ${relative(repo, here)} — resolve the conflict first`);
       files.add(relative(repo, path));
     }
     scenes.add(proof.ref);
@@ -275,14 +277,18 @@ export const HEAD_ROOT = '/pr-head';   // a name for the commit in memory, never
 const GIT_READ_MAX_BYTES = 512 * 1024 * 1024;   // not-policy: the room of one git answer · 12-25: 12,400 registry files are 60 MB
 /** HEAD-REGISTRY-IN-MEMORY: the names under the registry and sim-world, and the registry files' text, by two git reads. Until 12-25 the commit
  *  was unpacked into a temp folder: 22,700 files written and deleted again for each PR read, every few minutes on HQ. null = no registry there. */
-export function headPackFiles(repo: string, head: string, policy: Pick<CellDoorPolicy, 'sceneRegistry'>): PackFiles | null {
+export function headPackFiles(repo: string, head: string, policy: Pick<CellDoorPolicy, 'sceneRegistry'>, world?: string): PackFiles | null {
   const git = (args: string[], input?: string): Buffer => {
     const r = spawnSync('git', args, { cwd: repo, maxBuffer: GIT_READ_MAX_BYTES, ...(input === undefined ? {} : { input }) });
     if (r.status !== 0) throw new Error('PR head scene registry unavailable');
     return r.stdout;
   };
   const text = new Map<string, string>(), names = new Map<string, Set<string>>(), wanted: { path: string; sha: string }[] = [];
-  for (const row of git(['ls-tree', '-r', '-z', head, '--', policy.sceneRegistry, 'src/ux-sim/sim-world']).toString('utf8').split('\0')) {
+  if (world !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/u.test(world)) throw new Error('invalid scene world');
+  const registryPaths = world === undefined ? [policy.sceneRegistry] : [
+    `${policy.sceneRegistry}/sim-world-${world}.yaml`, `${policy.sceneRegistry}/packs/${world}`, `${policy.sceneRegistry}/expect/${world}`,
+  ];
+  for (const row of git(['ls-tree', '-r', '-z', head, '--', ...registryPaths, 'src/ux-sim/sim-world']).toString('utf8').split('\0')) {
     const [, sha, rel] = /^\d+ blob ([0-9a-f]+)\t(.+)$/su.exec(row) ?? [];
     if (!sha || !rel) continue;
     const path = join(HEAD_ROOT, rel);
@@ -757,7 +763,9 @@ const gitTop = (cwd: string): string => {
 const shq = (s: string): string => /^[A-Za-z0-9_./:@=+-]+$/u.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`;
 
 /** `eln work cell …` — registered on the `work` group (the light entry loads only work-cli for `eln work …`). */
-export function registerCellCommands(parent: Command): void {
+type CellSceneRunner = (options: { ref: string }) => Promise<{ receipt: { verdict: string; totals: { runs: number }; events: readonly string[] } }>;
+
+export function registerCellCommands(parent: Command, deps: { runSimKit?: CellSceneRunner } = {}): void {
   const cell = parent.command('cell').description('Cell door — write a cell\'s goal contract, scaffold its proof scenes, check a PR head, list proof gaps (graphs/policies/cell-door.yaml)');
   cell.command('new <id>')
     .description('Write the goal-contract@1 YAML · scaffold every planned scene (red until real) · fill the E4 command · list the files the PR must carry')
@@ -831,11 +839,14 @@ export function registerCellCommands(parent: Command): void {
       let plan: ContractScene[];
       try { plan = o.run.flatMap(t => t.split(',')).filter(t => t.trim()).map(parseContractScene); }
       catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exitCode = 2; return; }
-      const { runSimKit } = await import('../../ux-sim/simkit/run.js');
+      const runSimKit = deps.runSimKit ?? (await import('../../ux-sim/simkit/run.js')).runSimKit;
       const out = await runContractScenes(plan, async (ref): Promise<ContractSceneVerdict> => {
         const { receipt } = await runSimKit({ ref });
         // a setup failure (scene not on this tree · pack unreadable) runs nothing — that is «could not run», never a verdict
         if (receipt.totals.runs === 0) throw new Error(receipt.events.find(e => e.startsWith('setup:')) ?? 'simkit: no run');
+        if (receipt.verdict !== 'green' && receipt.verdict !== 'red' && receipt.verdict !== 'expected-red') {
+          throw new Error(`simkit: ${receipt.verdict || 'unknown verdict'}`);
+        }
         return receipt.verdict;
       });
       if (o.json) console.log(JSON.stringify(out)); else for (const l of out.lines) console.log(l);

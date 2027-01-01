@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-ADDRESS-GRADE": {
+      "expect": "green",
+      "reason": "One-page grade changes ask first and revoke old links atomically.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

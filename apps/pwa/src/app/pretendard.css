@@ -1,12 +1,9 @@
-/* Pretendard Variable 1.3.9 · SIL OFL 1.1 · fonts/Pretendard-LICENSE.txt.
- * Keep Latin, digits and punctuation in Geist; fetch only for Korean text.
- * Relative asset URLs are bundled by Next.js, just like geist.css.
+/* Pretendard Variable 1.3.9-pieces · SIL OFL 1.1 · fonts/Pretendard-LICENSE.txt.
+ * The one interface face for Korean, Latin, digits and punctuation (DESIGN.md «Typography»). Other scripts fall to the platform fonts.
+ * It comes in pieces by the letters drawn (fonts/pretendard-pieces.css); Next.js bundles them.
  */
-@font-face {
-  font-family: "Pretendard Variable";
-  font-style: normal;
-  font-weight: 45 920;
-  font-display: swap;
-  src: url('./fonts/PretendardVariable.woff2') format('woff2');
-  unicode-range: U+1100-11FF, U+3130-318F, U+A960-A97F, U+AC00-D7A3, U+D7B0-D7FF;
-}
+@import './fonts/pretendard-pieces.css';
+
+/* Named here and nowhere else: a browser fetches a typeface only when something is drawn with it. In the phone app that waits until the phone has it (lib/phone-font.ts). */
+:root { --app-face: "Pretendard Variable"; }
+[data-phone-app]:not([data-phone-font]) { --app-face: -apple-system; }

@@ -40,7 +40,6 @@ export const simWorldScenarios = [{
       readMap: () => ({ nodes: [], edges }),
       readRows: () => [...rows],
       append: (row) => { rows.push(row); },
-      addCell: (item) => recorder.event('overlap.cell-registered', { cell: item.id }),
       cellDone: (id) => done && id === cell,
       log: (event, data) => recorder.event(HOT_SPLIT_LOG, { ...data, synthetic: true, event }),
     };

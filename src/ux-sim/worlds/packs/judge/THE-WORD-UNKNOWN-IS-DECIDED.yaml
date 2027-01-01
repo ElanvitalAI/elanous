@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: THE-WORD-UNKNOWN-IS-DECIDED
+    module: src/ux-sim/sim-world/judge/THE-WORD-UNKNOWN-IS-DECIDED.ts

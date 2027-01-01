@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-4C55897E-6576-1-REST-W5": {
+      "expect": "green",
+      "reason": "An unreadable obligation ledger stays unknown after a measured tick and recovers when readable.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

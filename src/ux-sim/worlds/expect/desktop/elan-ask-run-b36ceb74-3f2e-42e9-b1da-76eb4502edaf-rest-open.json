@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ELAN-ASK-RUN-B36CEB74-3F2E-42E9-B1DA-76EB4502EDAF-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Executable checks verify C1 isolation, C2 --now work handback, C3 creation failure reporting, and C4 interruption recovery."
+    }
+  }
+}

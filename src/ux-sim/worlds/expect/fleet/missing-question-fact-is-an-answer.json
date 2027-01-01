@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/MISSING-QUESTION-FACT-IS-AN-ANSWER": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Missing question facts return answers through the union command."
+    }
+  }
+}

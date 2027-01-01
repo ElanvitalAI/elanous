@@ -4,9 +4,9 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, isAbsolute, join } from 'node:path';
+import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { elnArgv, liveTrafficDeps, runTrafficNode } from '../res-graphs/release-traffic.js';
-import { cleanupWindowsOldUpdateFiles, elanousCliArgv, installedBin, prependElanousBinToPath } from './cli-bin.js';
+import { cleanupWindowsOldUpdateFiles, elanousCliArgv, installedBin, prependElanousBinToPath, runtimeRoot } from './cli-bin.js';
 import { effectiveInstanceRoot } from './resolve.js';
 
 const saved = { path: process.env.PATH, cwd: process.cwd(), state: process.env.ELANOUS_STATE_DIR, eln: process.env.ELANOUS_TRAFFIC_ELN, nodeEnv: process.env.NODE_ENV };
@@ -194,5 +194,77 @@ describe('cleanupWindowsOldUpdateFiles — installer-owned scope (WIN-UPDATE-FIL
       expect(start('win32').map(dir => dir.replaceAll('\\', '/'))).toContain(join(prefix, 'bin').replaceAll('\\', '/'));
       expect(start('linux')).not.toContain(join(prefix, 'bin'));
     } finally { rmSync(prefix, { recursive: true, force: true }); }
+  });
+
+  test('prependElanousBinToPath keeps caller-prepended tool dirs ahead of $ELANOUS_HOME/bin while staying ahead of system dirs', () => {
+    const root = mkdtempSync(join(tmpdir(), 'cli-bin-path-order-'));
+    try {
+      const installHome = join(root, 'elanous-home');
+      const installBin = join(installHome, 'bin');
+      const fakeBin = join(root, 'fake-bin');
+      const offloadShim = join(root, 'offload-shim');
+      mkdirSync(installBin, { recursive: true });
+      mkdirSync(fakeBin, { recursive: true });
+      mkdirSync(offloadShim, { recursive: true });
+      writeFileSync(join(installBin, 'eln'), '');
+      writeFileSync(join(installBin, 'gh'), '');
+      writeFileSync(join(fakeBin, 'gh'), '');
+      writeFileSync(join(offloadShim, 'shim-rules.sh'), '');
+      writeFileSync(join(offloadShim, 'bun'), '');
+
+      const env: NodeJS.ProcessEnv = { HOME: root, ELANOUS_HOME: installHome, PATH: [fakeBin, '/usr/local/bin', '/usr/bin', '/bin'].join(delimiter) };
+      const first = prependElanousBinToPath(env, { home: root, scriptPath: '', cleanupDirs: [], manifestPaths: [] });
+      expect(first.split(delimiter)).toEqual([fakeBin, installBin, '/usr/local/bin', '/usr/bin', '/bin']);
+      expect(prependElanousBinToPath(env, { home: root, scriptPath: '', cleanupDirs: [], manifestPaths: [] })).toBe(first);
+
+      const hqEnv: NodeJS.ProcessEnv = {
+        HOME: root, ELANOUS_HOME: installHome, ELANOUS_HOST_ROLE: 'hq',
+        PATH: [fakeBin, offloadShim, '/usr/bin', '/bin'].join(delimiter),
+      };
+      const hqPath = prependElanousBinToPath(hqEnv, { home: root, scriptPath: '', cleanupDirs: [], manifestPaths: [] }).split(delimiter);
+      expect(hqPath).toEqual([fakeBin, offloadShim, installBin, '/usr/bin', '/bin']);
+
+      const customOnlyEnv: NodeJS.ProcessEnv = { HOME: root, ELANOUS_HOME: installHome, PATH: fakeBin };
+      expect(prependElanousBinToPath(customOnlyEnv, { home: root, scriptPath: '', cleanupDirs: [], manifestPaths: [] }).split(delimiter))
+        .toEqual([fakeBin, installBin]);
+
+      const emptyEnv: NodeJS.ProcessEnv = { HOME: root, ELANOUS_HOME: installHome, PATH: '' };
+      expect(prependElanousBinToPath(emptyEnv, { home: root, scriptPath: '', cleanupDirs: [], manifestPaths: [] }).split(delimiter))
+        .toEqual([installBin]);
+
+      const winBin = join(installHome, 'bin');
+      writeFileSync(join(winBin, 'eln.cmd'), '');
+      const winSysRoot = join(root, 'Windows');
+      const winSys32 = join(winSysRoot, 'System32');
+      const winEnv: NodeJS.ProcessEnv = { HOME: root, ELANOUS_HOME: installHome, SystemRoot: winSysRoot, PATH: `${fakeBin}${delimiter}${winSys32}` };
+      expect(prependElanousBinToPath(winEnv, { home: root, scriptPath: '', platform: 'win32', cleanupDirs: [], manifestPaths: [] }).split(delimiter))
+        .toEqual([fakeBin, winBin, winSys32]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
+describe('runtimeRoot — shipped code root independent of ELANOUS_RUNTIME_ROOT', () => {
+  test('exposes shipped code root with and without ELANOUS_RUNTIME_ROOT override', () => {
+    const shipped = resolve(import.meta.dir, '../..');
+    const prev = process.env.ELANOUS_RUNTIME_ROOT;
+    try {
+      delete process.env.ELANOUS_RUNTIME_ROOT;
+      expect(runtimeRoot()).toBe(shipped);
+      expect(runtimeRoot({ shipped: true })).toBe(shipped);
+      expect(runtimeRoot.shipped()).toBe(shipped);
+      expect(runtimeRoot.shippedCodeRoot).toBe(shipped);
+
+      const override = mkdtempSync(join(tmpdir(), 'runtime-override-'));
+      try {
+        process.env.ELANOUS_RUNTIME_ROOT = override;
+        expect(runtimeRoot()).toBe(override);
+        expect(runtimeRoot({ shipped: true })).toBe(shipped);
+        expect(runtimeRoot.shipped()).toBe(shipped);
+        expect(runtimeRoot.shippedCodeRoot).toBe(shipped);
+      } finally { rmSync(override, { recursive: true, force: true }); }
+    } finally {
+      if (prev === undefined) delete process.env.ELANOUS_RUNTIME_ROOT;
+      else process.env.ELANOUS_RUNTIME_ROOT = prev;
+    }
   });
 });

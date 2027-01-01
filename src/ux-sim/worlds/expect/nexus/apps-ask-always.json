@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-ASK-ALWAYS": {
+      "expect": "green",
+      "reason": "Partial: put-away fails closed until owner approval exists.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

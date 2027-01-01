@@ -1,3 +1,4 @@
+import { GLM_MODEL, GLM_OPENROUTER_MODEL } from '../kit/resource-facts/glm-model.js';
 import { resolveAcpBinPath } from '../acp/client.js';
 import { resolveModelAlias } from '../intelligence-map/model-alias.js';
 import { describe, expect, spyOn, test, afterAll } from 'bun:test';
@@ -32,16 +33,16 @@ const B = { model: 'grok-4', provider: getProvider('grok-4')!, label: 'grok' };
 const C = { model: 'claude-opus', provider: getProvider('claude-opus')!, label: 'claude' };
 
 test('GLM cannot be selected as primary or fallback reviewer', () => {
-  const glm = { model: 'z-ai/glm-5.3', label: 'glm' };
+  const glm = { model: `z-ai/${GLM_MODEL}`, label: 'glm' };
   expect(() => buildReviewProviderAttempts(glm, [B])).toThrow('GLM review is prohibited');
   expect(buildReviewProviderAttempts(A, [glm, B]).map((attempt) => attempt.model)).toEqual([A.model, B.model]);
 });
 
 test('REVIEW-GLM-INHERITED-SKIP: a GLM review role moves to a non-GLM reviewer instead of failing the run', () => {
-  expect(replacementForGlmReviewer('openrouter/z-ai/glm-5.3', [])).toBe('gpt-6.1-terra');
-  expect(replacementForGlmReviewer('glm', ['z-ai/glm-5.3', 'grok-4'])).toBe('grok-4');
+  expect(replacementForGlmReviewer(GLM_OPENROUTER_MODEL, [])).toBe('gpt-6.1-terra');
+  expect(replacementForGlmReviewer('glm', [`z-ai/${GLM_MODEL}`, 'grok-4'])).toBe('grok-4');
   expect(replacementForGlmReviewer('gpt-6.1-terra', ['grok-4'])).toBeUndefined();
-  const replaced = replacementForGlmReviewer('z-ai/glm-5.3', [])!;
+  const replaced = replacementForGlmReviewer(`z-ai/${GLM_MODEL}`, [])!;
   expect(isGlmReviewModel(replaced)).toBe(false);
   expect(buildReviewProviderAttempts({ model: replaced, label: 'primary' }, [B]).map((a) => a.model)).toEqual([replaced, B.model]);
 });
@@ -49,7 +50,7 @@ test('REVIEW-GLM-INHERITED-SKIP: a GLM review role moves to a non-GLM reviewer i
 test('runner rejects a direct GLM attempt before calling a provider', async () => {
   let calls = 0;
   // The rejection precedes provider use; avoid credential-dependent GLM resolution.
-  const glm = { model: 'z-ai/glm-5.3', label: 'glm', provider: B.provider };
+  const glm = { model: `z-ai/${GLM_MODEL}`, label: 'glm', provider: B.provider };
   await expect(runReviewWithFallback([glm], async () => { calls++; return 'VERDICT: PASS'; }))
     .rejects.toThrow('GLM review is prohibited');
   expect(calls).toBe(0);
@@ -298,7 +299,7 @@ describe('self review isolated CLI model routing', () => {
       expect(run.status, `stdout=${run.stdout}\nstderr=${run.stderr}`).not.toBe(0);
       expect(existsSync(capture)).toBe(false);
       expect(`${run.stdout}\n${run.stderr}`).toContain('GLM');
-      const rejected = spawnSync(process.execPath, [join(import.meta.dir, '..', '..', 'bin/elanous.mjs'), `--test=${configDir}`, '--config-dir', configDir, 'self', 'review', '1', '--json', '--model', 'glm-5.3'],
+      const rejected = spawnSync(process.execPath, [join(import.meta.dir, '..', '..', 'bin/elanous.mjs'), `--test=${configDir}`, '--config-dir', configDir, 'self', 'review', '1', '--json', '--model', GLM_MODEL],
         { cwd: root, env: childEnv, encoding: 'utf8', timeout: 90_000 });
       expect(rejected.status).not.toBe(0);
       expect(`${rejected.stdout}\n${rejected.stderr}`).toContain('GLM');
@@ -353,7 +354,7 @@ describe('REVIEW-GLM-INHERITED-SKIP — the real seam with a GLM review role', (
       process.env.OPENROUTER_API_KEY = 'test-review-openrouter-key';
       writeFileSync(join(repo, 'changed.ts'), 'export const changed = true;\n');
       setUserConfigOverlay((config) => ({ ...config,
-        roleLlm: {}, roleModelTiers: {}, roleModels: { review: 'openrouter/z-ai/glm-5.3' },
+        roleLlm: {}, roleModelTiers: {}, roleModels: { review: GLM_OPENROUTER_MODEL },
         llm: { ...config.llm, provider: 'openrouter', reviewFallbackModels: ['glm', 'grok-4'] },
       }));
       const providers: string[] = [];
@@ -502,7 +503,7 @@ describe('buildReviewProviderAttempts — 순서와 중복 제거', () => {
   test('GLM primary is rejected even when aliases or other fallback candidates exist', () => {
     expect(() => buildReviewProviderAttempts({ model: 'glm', label: 'primary' }, [
       { model: 'glm', label: 'duplicate-alias' },
-      { model: 'openrouter/z-ai/glm-5.3', label: 'duplicate-canonical' },
+      { model: GLM_OPENROUTER_MODEL, label: 'duplicate-canonical' },
       B,
     ])).toThrow('GLM review is prohibited');
   });
@@ -654,11 +655,11 @@ describe('runReviewWithFallback — 계약 넷', () => {
       calls.push(attempt.label);
       return 'should not call';
     }, () => {}, {
-      preSkipped: [{ label: 'primary', model: 'openrouter/z-ai/glm-5.3', provider: 'openrouter', why: 'no-credential' }],
+      preSkipped: [{ label: 'primary', model: GLM_OPENROUTER_MODEL, provider: 'openrouter', why: 'no-credential' }],
       skipUnavailable: (attempt) => ({ label: attempt.label, model: attempt.model,
         provider: attempt.provider!.name, why: 'availability-check-failed' }),
     }))
-      .rejects.toThrow(`no-usable-provider: openrouter(openrouter/z-ai/glm-5.3)=no-credential, ${A.provider.name}(${A.model})=availability-check-failed, grok(${B.model})=availability-check-failed`);
+      .rejects.toThrow(`no-usable-provider: openrouter(${GLM_OPENROUTER_MODEL})=no-credential, ${A.provider.name}(${A.model})=availability-check-failed, grok(${B.model})=availability-check-failed`);
     expect(calls).toEqual(['grok']);
   });
 
@@ -804,7 +805,7 @@ describe('TA-POD-REVIEW-PROVIDER-ALLOW — per-role provider chains', () => {
   const TERRA = 'gpt-6.1-terra';
   const GROK = 'grok-4.7';
   const QWEN = 'openrouter/openai/gpt-6-luna';
-  const GLM = 'openrouter/z-ai/glm-5.3';
+  const GLM = GLM_OPENROUTER_MODEL;
   const grokAt = (usedPercent: number | null) => () => grokQuotaFromUsageSnapshot(usedPercent === null ? null : { windows: [{ kind: 'weekly', remainingPercent: 100 - usedPercent }] });
   const only = (...providers: string[]) => (candidate: ChainCandidate) => providers.includes(candidate.provider);
   const ALL = only('openai-codex', 'grok', 'openrouter');
@@ -851,17 +852,17 @@ describe('TA-POD-REVIEW-PROVIDER-ALLOW — per-role provider chains', () => {
   test('GLM configured for review or judgement is refused with an event; recovery may use it', () => {
     const { events, off } = captureChainEvents();
     try {
-      const config = { llm: { roleProviderChains: { review: ['glm-5.3', QWEN], judgement: [GLM], recovery: [GLM] } } };
+      const config = { llm: { roleProviderChains: { review: [GLM_MODEL, QWEN], judgement: [GLM], recovery: [GLM] } } };
       const review = resolveRoleProviderChain('review', { config, isAvailable: ALL });
       expect(review.source).toBe('config');
       expect(review.candidates.map((c) => c.model)).toEqual([QWEN]);
-      expect(review.skipped.map((s) => [s.model, s.why])).toEqual([['glm-5.3', 'not-in-review-allowlist']]);
+      expect(review.skipped.map((s) => [s.model, s.why])).toEqual([[GLM_MODEL, 'not-in-review-allowlist']]);
       const judgement = resolveRoleProviderChain('judgement', { config, isAvailable: ALL });
-      expect(judgement.exhaustedReason).toBe('role-chain-exhausted: judgement: openrouter(openrouter/z-ai/glm-5.3)=not-in-review-allowlist');
+      expect(judgement.exhaustedReason).toBe(`role-chain-exhausted: judgement: openrouter(${GLM_OPENROUTER_MODEL})=not-in-review-allowlist`);
       expect(resolveRoleProviderChain('recovery', { config, isAvailable: ALL }).candidates.map((c) => c.model)).toEqual([GLM]);
       expect(events.map((e) => [e.event, e.data.role, e.data.model ?? null])).toEqual([
-        ['review-not-allowed', 'review', 'glm-5.3'],
-        ['review-not-allowed', 'judgement', 'openrouter/z-ai/glm-5.3'],
+        ['review-not-allowed', 'review', GLM_MODEL],
+        ['review-not-allowed', 'judgement', GLM_OPENROUTER_MODEL],
         ['exhausted', 'judgement', null],
       ]);
     } finally { off(); }
@@ -871,25 +872,25 @@ describe('TA-POD-REVIEW-PROVIDER-ALLOW — per-role provider chains', () => {
     const { events, off } = captureChainEvents();
     try {
       const config = { llm: { roleProviderChains: {
-        review: ['z-ai-glm-5.3', 'openrouter/z-ai/glm-5.3:free', 'anthropic/claude-opus-5.5', TERRA],
+        review: [`z-ai-${GLM_MODEL}`, `${GLM_OPENROUTER_MODEL}:free`, 'anthropic/claude-opus-5.5', TERRA],
         judgement: [GLM],
         recovery: [GLM],
       } } };
       const review = resolveRoleProviderChain('review', { config, isAvailable: ALL });
       expect(review.candidates.map((c) => c.model)).toEqual([TERRA]);
       expect(review.skipped.map((s) => [s.model, s.why])).toEqual([
-        ['z-ai-glm-5.3', 'not-in-review-allowlist'],
-        ['openrouter/z-ai/glm-5.3:free', 'not-in-review-allowlist'],
+        [`z-ai-${GLM_MODEL}`, 'not-in-review-allowlist'],
+        [`${GLM_OPENROUTER_MODEL}:free`, 'not-in-review-allowlist'],
         ['anthropic/claude-opus-5.5', 'not-in-review-allowlist'],
       ]);
       const judgement = resolveRoleProviderChain('judgement', { config, isAvailable: ALL });
-      expect(judgement.exhaustedReason).toBe('role-chain-exhausted: judgement: openrouter(openrouter/z-ai/glm-5.3)=not-in-review-allowlist');
+      expect(judgement.exhaustedReason).toBe(`role-chain-exhausted: judgement: openrouter(${GLM_OPENROUTER_MODEL})=not-in-review-allowlist`);
       expect(resolveRoleProviderChain('recovery', { config, isAvailable: ALL }).candidates.map((c) => c.model)).toEqual([GLM]);
       expect(events.map((e) => [e.event, e.data.role, e.data.model ?? null])).toEqual([
-        ['review-not-allowed', 'review', 'z-ai-glm-5.3'],
-        ['review-not-allowed', 'review', 'openrouter/z-ai/glm-5.3:free'],
+        ['review-not-allowed', 'review', `z-ai-${GLM_MODEL}`],
+        ['review-not-allowed', 'review', `${GLM_OPENROUTER_MODEL}:free`],
         ['review-not-allowed', 'review', 'anthropic/claude-opus-5.5'],
-        ['review-not-allowed', 'judgement', 'openrouter/z-ai/glm-5.3'],
+        ['review-not-allowed', 'judgement', GLM_OPENROUTER_MODEL],
         ['exhausted', 'judgement', null],
       ]);
     } finally { off(); }

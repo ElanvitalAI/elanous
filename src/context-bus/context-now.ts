@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { isMainThread, parentPort, workerData, Worker } from 'node:worker_threads';
 import { queryRunningRuns, type QueriedRunningRunsResult } from '../self-implement/running-runs.js';
 import { loadRunLedger, resolveFederatedRunLedgerDirectories, runLedgerDir } from '../self-implement/run-ledger.js';
@@ -9,7 +9,7 @@ import { debug, redactSecretText } from '../debug/log.js';
 import { DecisionLedger, type DecisionEntry } from '../decisions/decision-ledger.js';
 import { listChecklist, type Checklist } from '../release-loop/checklist.js';
 import { boardVersion } from '../release-loop/board-version.js';
-import { effectiveInstanceRoot, prodInstanceRoot, releaseLedgerRoot } from '../instance/resolve.js';
+import { effectiveInstanceRoot, prodInstanceRoot, releaseLedgerRoot, sameInstanceRoot } from '../instance/resolve.js';
 import { readReleaseRuns, type ReleaseRunView } from '../nexus/api/ops-api.js';
 import { gateShardsPath, readGateShards, summarizeShards } from '../release-loop/gate-shards.js';
 import { getSchedule, listSchedules } from '../release-loop/release-schedule.js';
@@ -155,7 +155,7 @@ function runningRunFacts(now: Date, queryRuns: () => QueriedRunningRunsResult = 
   caller: 'context-now',
   noCache: false,
 }, {
-  ledgerDirectories: () => resolve(effectiveInstanceRoot()) === resolve(prodInstanceRoot())
+  ledgerDirectories: () => sameInstanceRoot(effectiveInstanceRoot(), prodInstanceRoot())
     ? [...new Set([runLedgerDir(), ...resolveFederatedRunLedgerDirectories({ includeTest: false })])]
     : [runLedgerDir()],
 })): Extract<ContextFact, { kind: 'run' }>[] {

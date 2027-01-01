@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-C8390701834C4A6C2AFB-19245-PROOF": {
+      "expect": "green",
+      "reason": "Verified green no-change receipt is harvested without a failure outcome.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

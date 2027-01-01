@@ -5,15 +5,15 @@ import { join } from 'node:path';
 import type { SimWorldScenarioContext } from '../types.js';
 import { simWorldScenarios } from './secretary-first-run-two-questions.js';
 
-for (const seed of [1, 2]) {
-  test(`Bots home and secretary scene seed ${seed}`, async () => {
+for (const scenario of simWorldScenarios) for (const seed of [1, 2]) {
+  test(`${scenario.id} scene seed ${seed}`, async () => {
     const universeRoot = mkdtempSync(join(tmpdir(), 'secretary-first-run-'));
     try {
-      const result = await simWorldScenarios[0]!.run({
+      const result = await scenario.run({
         seed,
         universeRoot,
         world: 'pwa',
-      scenarioId: 'BOTS-HOME-AND-SECRETARY-TOGETHER',
+        scenarioId: scenario.id,
         engine: 'legacy',
         recorder: { event() {} },
       } as unknown as SimWorldScenarioContext);

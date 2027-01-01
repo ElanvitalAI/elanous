@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/APPLE-SCREENS-FIND-ELANOUS": {
+      "expect": "green",
+      "greenSince": "APPLE-SCREENS-FIND-ELANOUS",
+      "reason": "The real house door publishes nonpersonal service records and sends a goodbye on close through a simulated network."
+    }
+  }
+}

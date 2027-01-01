@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HARNESS_SPACE_ENV } from '../harness/harness-space.js';
 import type { ContentBlock } from '../llm.js';
 import {
   HARNESS_SESSION_ORIGIN,
+  adoptSession,
   appendMessage,
   collectToolUseById,
   createSession,
@@ -288,4 +289,16 @@ describe('toolTraceFieldsFromContent — structured copy, no string parse', () =
     expect(loaded!.messages[0]!.toolArgs).toBeUndefined();
     expect(loaded!.messages[0]!.toolResult).toBeUndefined();
   });
+});
+
+test('a terminal of a seat marks its conversation, made here or taken over; a person\'s folder marks nothing', () => {
+  const names = ['ELANOUS_LLM_MODE', 'ELANOUS_ELS_PARENT_PANE', 'ELANOUS_SEAT_PASSIVE', 'ELANOUS_TRACK', 'ELANOUS_SEAT', 'ELANOUS_ELS_PANE', 'COORD_ID'], env = names.map((name) => [name, process.env[name]] as const), folder = process.cwd();
+  const home = mkdtempSync(join(tmpdir(), 'seat-chat-')), seat = join(home, 'seats', 'TC');
+  try {
+    for (const name of names) delete process.env[name];
+    mkdirSync(seat, { recursive: true }); process.chdir(seat);
+    expect([createSession({ source: 'tui' }, home), adoptSession('taken-over', { source: 'tui', transport: 'acp' }, home), adoptSession('from-the-app', { source: 'pwa' }, home)].map((m) => m.begunBy)).toEqual(['seat', 'seat', undefined]);
+    process.chdir(home);
+    expect(adoptSession('own-folder', { source: 'tui' }, home).begunBy).toBeUndefined();
+  } finally { process.chdir(folder); for (const [name, was] of env) if (was === undefined) delete process.env[name]; else process.env[name] = was; rmSync(home, { recursive: true, force: true }); }
 });

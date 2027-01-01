@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-54253-PROOF": {
+      "expect": "green",
+      "reason": "PR 54253 pins blocked, stale, conflicting, or red heads and lands the repaired head with a green receipt and passing review.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

@@ -22,7 +22,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       mkdirSync(dir, { recursive: true });
       writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: Object.fromEntries(Array.from({ length: o.goals ?? 0 }, (_g, i) => [`G${i}`, goal(`G${i}`, 'verified')])), batches: {}, pregates: {} }));
       const w = { now: T0, hosts: ['desk', 'spot-a', 'spot-b', 'paid'], markets: { desk: 'local', paid: 'paid' } as Record<string, string>, away: new Set<string>(), off: new Set<string>(), noTools: new Set<string>(), noBrain: new Set<string>(),
-        busy: new Set<string>(), silent: new Set<string>(), started: [] as string[], cap: o.cap ?? 8, d: (runId = 'sim'): ConductorDeps => deps(runId), dir };
+        busy: new Set<string>(), silent: new Set<string>(), started: [] as string[], asked: [] as string[], cap: o.cap ?? 8, d: (runId = 'sim'): ConductorDeps => deps(runId), dir };
       const base = loadFleetConductorPolicy();
       const ports = (): Partial<ConductorPorts> => ({
         clock: () => w.now, hosts: (_p, r) => (r ? r.candidates.map(c => c.host) : [...w.hosts]), market: h => (w.markets[h] ?? 'spot') as never,
@@ -30,7 +30,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         batchHost: h => ({ hostname: h, cpus: 16, load1: 1, totalRamMb: 131072, freeRamMb: 120000, measuredAt: new Date(w.now).toISOString() }),
         sandbox: h => !w.noTools.has(h), preemptible: () => false, goingAway: h => w.away.has(h), machineEnded: h => w.off.has(h),
         busyFolders: async (h, own) => w.silent.has(h) ? null : own.filter(f => w.busy.has(f)),
-        accountPin: h => ({ account: null, why: 'sim', ...(w.noBrain.has(h) ? { wait: 'every account is full' } : {}) }),
+        accountPin: h => { w.asked.push(h); return { account: null, why: 'sim', ...(w.noBrain.has(h) ? { wait: 'every account is full' } : {}) }; },
         throughput: () => ({ lands: null, target: null }), boards: () => [], mail: () => true, brain: async () => 'brief', readBatch: () => null, endedBatches: async () => [],
         launch: (h, _b, goals) => { w.started.push(...goals.map(() => h)); return { ok: true, detail: 'started' }; },
       });
@@ -131,6 +131,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.deepEqual(got.seats.map(s => s.residence), [residenceOf('paid')]); assert.match(got.short!, /2 without a brain/u);
       const full = world('c7b', { cap: 0 }), none = await lendSeats(full.d(), 'one', { batch: 'b1', want: 5, until: end });
       assert.equal(none.seats.length, 0); assert.ok(none.short);
+      // Who may think there is a command on the server: a full one is not asked it, a free one once.
+      assert.deepEqual(full.asked, []); const free = world('c7c'); await lendSeats(free.d(), 'one', { batch: 'b1', want: 1, until: end }); assert.deepEqual(free.asked, free.hosts);
       assert.ok(readFileSync(join(w.dir, 'events.jsonl'), 'utf8').includes('"kind":"seats-lent"'));
       // The end of the chunk is the end of every row.
       const late = await lendSeats(w.d(), 'two', { batch: 'b2', want: 1, until: T0 + 5 * MIN });

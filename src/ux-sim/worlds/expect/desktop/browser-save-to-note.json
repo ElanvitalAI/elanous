@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BROWSER-SAVE-TO-NOTE": {
+      "expect": "red",
+      "reason": "The real right-click menu does not offer Save to Note; note and memory behavior remains unmeasured.",
+      "redReason": "right-click Save to Note entry is missing"
+    }
+  }
+}

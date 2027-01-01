@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, wr
 import { join } from 'node:path';
 import { loadFleet, nodeDecide, saveFleet } from '../../../res-graphs/spot-workers.js';
 import { HOST, NONE, NOW, git, world } from './spot-retire-keeps-work.js';
+import { drainSpotJobs } from '../../../worker/spot-park.js';
 import type { SimWorldScenario } from '../types.js';
 
 const demand = (workers: number) => [{ stage: 'test', forecast: 45, servable: 45, workers }];
@@ -124,10 +125,10 @@ export const leavingScenes: Record<string, () => Promise<void>> = {
       const why = out?.outcome === 'fail' ? w.why() : ''; rmSync(folder, { recursive: true, force: true }); return { gone: w.s.terminated === 1, kept, why };
     };
     const fake = 'https://github.com/example/repo.git';
-    // A made-up remote is not proof of disposable work, even in a temporary folder.
-    // If HQ cannot fetch its advertised base, the machine must stay.
+    // A made-up remote is not proof of disposable work, even in a temporary folder. HQ cannot fetch the base it names,
+    // so the server brings that base itself (LEAVING-HAS-A-WAY-OUT): it may go, and every commit is at HQ.
     for (const r of [await at('fake', fake, true), await at('fake-home', fake, false), await at('fake-long', fake, true, 21), await at('unknown', 'https://github.com/someone/else.git', true)]) {
-      assert.equal(r.gone, false); assert.equal(r.kept, false); assert.match(r.why, /HQ does not hold what it took/);
+      assert.deepEqual(r, { gone: true, kept: true, why: '' });
     }
     // No address: the work is taken whole, even for short temporary repositories.
     assert.deepEqual(await at('none-tmp', null, true), { gone: true, kept: true, why: '' });
@@ -156,6 +157,18 @@ export const leavingScenes: Record<string, () => Promise<void>> = {
     assert.equal((await w.tick(NONE))?.outcome, 'fail'); assert.equal(told.length, 0);
     w.s.now = new Date(+NOW + 2 * 60_000); await w.tick(NONE);
     assert.equal(told[0]?.key, 'spot-leave-held:' + HOST); assert.match(told[0]!.detail, /31 min .*work running outside the ledgers: bun/); assert.equal(w.s.terminated, 0);
+  }),
+  // 12-29: three spots ordered to end stayed 12 hours. Each held a goal that was done, with a shipment nobody would try again.
+  'the shipment of a goal that ended does not keep a leaving spot, and its commits still reach HQ': () => world(async w => {
+    const at = join(w.root, 'loop-agents/fleet-conductor'); mkdirSync(at, { recursive: true });
+    const goal = (status: string) => writeFileSync(join(at, 'ledger.json'), JSON.stringify({ goals: { G: { id: 'G', status, cls: 'hq-ship', ship: { host: HOST, branch: 'capsule/x', tries: 3 } } }, batches: {}, pregates: {} }));
+    git(w.repo, 'checkout', '-qb', 'capsule/x'); writeFileSync(join(w.repo, 'only'), 'only'); git(w.repo, 'add', 'only'); git(w.repo, 'commit', '-qm', 'only');
+    const only = git(w.repo, 'rev-parse', 'HEAD'); git(w.repo, 'checkout', '-q', 'main');
+    w.deps.drainJobs = (root, host, now) => drainSpotJobs(root, host, now, { dir: at, now: w.s.now, policy: {} } as never);   // no shipping round in this world
+    burst(w); goal('ship'); assert.equal((await w.tick(NONE))?.outcome, 'fail');
+    assert.equal(w.s.terminated, 0); assert.equal(w.why(), 'Pending spot handoff');
+    goal('done'); assert.equal((await w.tick(NONE))?.outcome, 'ok');
+    assert.equal(w.s.terminated, 1); assert.equal(git(join(w.root, 'hq.git'), 'show', only + ':only'), 'only');
   }),
   'five unanswered checks never terminate': () => world(async w => {
     burst(w); w.s.cut = true; for (let i = 0; i < 5; i++) { later(w, i); assert.equal((await w.tick(NONE))?.outcome, 'fail'); }

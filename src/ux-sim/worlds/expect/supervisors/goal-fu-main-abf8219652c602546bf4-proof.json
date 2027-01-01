@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-ABF8219652C602546BF4-PROOF": {
+      "expect": "green",
+      "reason": "The test typechecks, removing its reader reproduces TS2741, and the reversible computer scene succeeds.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

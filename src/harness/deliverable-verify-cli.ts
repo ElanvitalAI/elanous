@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { Option, type Command } from 'commander';
 import { artifactLaunchDeclarationClassification, inspectArtifactLaunchDeclaration, type ArtifactLaunchDeclarationClassification, type ArtifactLaunchDeclarationStopPosition } from '../self-implement/goal-author.js';
-import { observeDeliverables, type DeliverableObservationDeps, type DeliverableObservationResult } from './deliverable-observation.js';
+import { compareDeliverableObservations, observeDeliverables, type DeliverableObservationDeps, type DeliverableObservationResult, type DeliverablePreservationResult } from './deliverable-observation.js';
 import { launchGoalArtifact, type ArtifactLaunchDeps, type ArtifactLaunchResult, type ArtifactPortAttribution } from './artifact-launcher.js';
 
 export type DeliverableVerifyStatus = 'observed' | 'no-launch-declaration' | 'no-port-declaration' | 'invalid-launch-declaration' | 'read-error' | 'launch-failed';
@@ -12,6 +12,8 @@ export interface DeliverableVerifyReport {
   readonly goalPath: string;
   readonly target?: string;
   readonly observation?: DeliverableObservationResult;
+  /** When supplied, the parent CASE prerequisites are compared against this baseline. */
+  readonly preservation?: DeliverablePreservationResult;
   readonly errors?: readonly string[];
   /** `--launch` 로 «켜서» 봤을 때만 — 포트 응답을 우리 자식에게 귀속시킬 수 있었나. */
   readonly attribution?: ArtifactPortAttribution;
@@ -24,6 +26,8 @@ export interface DeliverableVerifyReport {
 }
 
 export interface DeliverableVerifyDeps extends DeliverableObservationDeps {
+  /** Earlier observation of the parent CASE prerequisites, if this run is a preservation check. */
+  baseline?: DeliverableObservationResult;
   readGoal?: (path: string) => Promise<string>;
   /**
    * ⭐ `--launch` 의 실행 심. 기본은 `launchGoalArtifact`.
@@ -42,6 +46,8 @@ export interface DeliverableVerifyDeps extends DeliverableObservationDeps {
 }
 
 const taskIdFor = (goalPath: string): string => goalPath;
+const preservationFor = (baseline: DeliverableObservationResult | undefined, observation: DeliverableObservationResult): DeliverablePreservationResult | undefined =>
+  baseline === undefined ? undefined : compareDeliverableObservations(baseline, observation);
 
 /**
  * ⭐ 기본 포트 소유 조회 — 그 포트를 «듣고 있는» pid.
@@ -79,7 +85,12 @@ export async function launchAndVerifyGoalDeliverable(
   try {
     const observe = deps.observe ?? observeDeliverables;
     const observation = await observe([{ taskId: taskIdFor(goalPath), target: launched.handle.url }], { verify: deps.verify, backend: deps.backend });
-    return { status: 'observed', goalPath, target: launched.handle.url, observation, attribution: launched.handle.attribution };
+    const preservation = preservationFor(deps.baseline, observation);
+    return {
+      status: 'observed', goalPath, target: launched.handle.url, observation,
+      ...(preservation === undefined ? {} : { preservation }),
+      attribution: launched.handle.attribution,
+    };
   } finally {
     await launched.handle.stop();
   }
@@ -109,7 +120,12 @@ export async function verifyGoalDeliverable(goalPath: string, deps: DeliverableV
 
   const target = `http://127.0.0.1:${declaration.port}`;
   const observation = await observeDeliverables([{ taskId: taskIdFor(goalPath), target }], { verify: deps.verify, backend: deps.backend });
-  return { status: 'observed', goalPath, target, observation, ...(declarationStoppedAt !== undefined && { declarationStoppedAt }) };
+  const preservation = preservationFor(deps.baseline, observation);
+  return {
+    status: 'observed', goalPath, target, observation,
+    ...(preservation === undefined ? {} : { preservation }),
+    ...(declarationStoppedAt !== undefined && { declarationStoppedAt }),
+  };
 }
 
 export function renderDeliverableVerifyReport(report: DeliverableVerifyReport): string[] {
@@ -137,6 +153,14 @@ export function renderDeliverableVerifyReport(report: DeliverableVerifyReport): 
   }
   for (const unmeasured of report.observation!.unmeasured) {
     lines.push(`unmeasured: ${unmeasured.reason}`);
+  }
+  if (report.preservation !== undefined) {
+    const { prerequisiteDeliverables, unchanged, changed, unmeasured, preserved } = report.preservation;
+    lines.push(`prerequisites: ${prerequisiteDeliverables.join(', ') || 'none'}`);
+    lines.push(`preservation: ${preserved ? 'unchanged' : 'not-proven'}`);
+    if (unchanged.length) lines.push(`preserved: ${unchanged.join(', ')}`);
+    if (changed.length) lines.push(`changed: ${changed.join(', ')}`);
+    if (unmeasured.length) lines.push(`preservation-unmeasured: ${unmeasured.join(', ')}`);
   }
   return lines;
 }

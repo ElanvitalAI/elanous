@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-9F818A349D23-PROOF": {
+      "expect": "green",
+      "reason": "The existing desktop scene exercises live project turn status.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

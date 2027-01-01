@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-55707-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The host-readiness HEAL repair should pass while the disabled-repair edge remains unresolved."
+    }
+  }
+}

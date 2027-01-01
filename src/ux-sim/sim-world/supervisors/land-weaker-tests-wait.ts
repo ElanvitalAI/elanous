@@ -26,7 +26,11 @@ export const landWeakerTestsWaitScenario: SimWorldScenario = {
       writeFileSync(dirTestFile, "test('one', () => {\n  expect(1).toBe(1);\n  expect(2).toBe(2);\n});\n");
       git('add', '.'); git('commit', '-qm', 'base');
       git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD'));
-      const policy = loadReviewHoldPolicy();
+      // This scene measures the weaker-test mark, not review supply. The shipped absence delegation ended 2026-12-30 00:00 KST; from
+      // then on every PR also waits for a clearing review. The scene states its own window so the answer does not follow the wall clock.
+      const shipped = loadReviewHoldPolicy();
+      const inForce = { id: 'scene-window', grantedAt: new Date(Date.now() - 3_600_000).toISOString(), expiresAt: new Date(Date.now() + 3_600_000).toISOString() }; // not-policy: a window around the scene's own run
+      const policy = { ...shipped, absenceDelegation: inForce };
       const gate = (withRepo = true) => createLiveReviewHold({ stateRoot: state, configRoot: state, ...(withRepo ? { winRepo: repo } : {}), policy: () => policy,
         postLand: () => true, accept: () => true, carries: () => ({ same: false, unmeasured: false, reason: 'different' }) });
       const pr = 12345;
@@ -47,6 +51,10 @@ export const landWeakerTestsWaitScenario: SimWorldScenario = {
       assert.equal(admission(deleted).admit, false);
       writeReviewWaiver(state, policy, { pr, head: deleted, by: 'DIRECTOR', via: 'tty', reason: `@${deleted.slice(0, 12)} TEST-DELETE-${pr}: accepted` });
       assert.equal(admission(deleted).admit, true);
+      // Outside a delegation the same ruling clears the weaker-test mark, and the PR then waits only for a clearing review.
+      const expired = createLiveReviewHold({ stateRoot: state, configRoot: state, winRepo: repo, policy: () => ({ ...shipped, absenceDelegation: { ...inForce, expiresAt: inForce.grantedAt } }),
+        postLand: () => true, accept: () => true, carries: () => ({ same: false, unmeasured: false, reason: 'different' }) }).admission({ number: pr, head: deleted, title: 'tests', files: ['sample.test.ts'] }, receipt, null);
+      assert.equal(expired.admit, false); assert.equal(expired.cls, 'review-required'); assert.doesNotMatch(expired.why, /deleted test file/);
       const skip = commit(original.replace("test('one'", "test.skip('one'")); receiptFor(skip);
       result = admission(skip); assert.equal(result.admit, false); assert.match(result.why, /added test skip/);
       const fewer = commit(original.replace('  expect(2).toBe(2);\n', '')); receiptFor(fewer);

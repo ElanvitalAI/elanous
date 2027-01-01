@@ -119,8 +119,8 @@ export async function agyBrowserSignIn(
     } else if (settled && recentLines.length > 0) {
       inspectScreen(terminal, true);
     }
-    // A clean Antigravity profile starts with Google OAuth highlighted.
-    if (!googleSelected && /^(?:>|❯|›)\s*1\.\s*Google OAuth$/i.test(text)) {
+    // A clean Antigravity profile starts with Google highlighted («Google OAuth» before, «Continue with Google» since 1.5).
+    if (!googleSelected && /^(?:>|❯|›)\s*1\.\s*(?:Google OAuth|Continue with Google)$/i.test(text)) {
       googleSelected = true;
       recentLines.length = 0;
       terminal.write('\r');
@@ -146,7 +146,7 @@ export async function agyBrowserSignIn(
       cwd: tmpdir(),
       env,
       terminal: {
-        cols: 160,
+        cols: 2000, // not-policy: wider than any sign-in address, so it is never folded and handed over cut in two
         rows: 30,
         name: 'xterm-256color',
         data(terminal, chunk) {

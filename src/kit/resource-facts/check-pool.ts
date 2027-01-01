@@ -133,14 +133,33 @@ export function movedGateHostSet(
 }
 
 /** One lane of the desk's own last count (last-scale.json). `hosts` = for each server of the lane, the checks it runs now and the ones it can still take. */
-interface LaneCount { lane: string; jobKind?: string; queued: number; running: number; capRoom?: number | null; hosts?: Record<string, { running: number; free: number }> }
+interface LaneCount { lane: string; jobKind?: string; queued: number; running: number; /** Of the queued ones: comparisons of the hand line. One starts at a time. */ comparing?: number; capRoom?: number | null; hosts?: Record<string, { running: number; free: number }> }
+
+interface PoolSplit { moved: Set<string>; kept: Set<string>; othersWait: boolean }
+/** ONE-SPLIT-A-PASS (12-29 07:29Z, 08:06Z): the desk writes its count anew while a pass runs. The room list then offered a server that the placement
+ *  had already given to the landing checks, and every waiting check was refused there. Whoever holds a map here reads the split once. */
+export type PoolSplits = Map<string, PoolSplit>;
+let splits: PoolSplits | null = null;
+export function withPoolSplits<T>(held: PoolSplits, fn: () => T): T {
+  const outer = splits; splits = held;
+  try { return fn(); } finally { splits = outer; }
+}
+function splitMoved(hosts: readonly PoolHostCandidate[], opts: { stateRoot?: string; nowMs?: number }): PoolSplit {
+  const root = opts.stateRoot ?? elanousStateRoot(), had = splits?.get(root);
+  if (had) return had;
+  const split = splitNow(hosts, opts);
+  if (hosts.length) splits?.set(root, split);
+  return split;
+}
 
 /** DESK-SHARES-CHECK-SERVERS · RECEIPTS-KEEP-A-SERVER: how the moved servers are split between the landing checks and the other checks.
  *  12-24 02:49Z: share 100, 28 landing checks waited or ran, one server was kept for each, so all 15 were barred: 74 receipts stood still for
  *  two hours while the running checks sat on 9 servers.
  *  Kept for landing = checks that run or may start now ÷ what one server takes, rounded up, + 1; servers that run a landing check first; the others keep 2 usable ones while they wait.
+ *  LIGHT-CHECKS-GET-IDLE-SERVERS (12-29 00:26Z): 48 of 52 waiting landing checks were comparisons, and the seats on hand servers were not counted. Two
+ *  servers were left to 700 light checks while the kept ones had 16 seats free. One comparison counts, and what the hand servers take is not kept here.
  *  An old count still decides (the last one known). Without any count half of the servers is kept, never all of them. */
-function splitMoved(hosts: readonly PoolHostCandidate[], opts: { stateRoot?: string; nowMs?: number }): { moved: Set<string>; kept: Set<string>; othersWait: boolean } {
+function splitNow(hosts: readonly PoolHostCandidate[], opts: { stateRoot?: string; nowMs?: number }): PoolSplit {
   const moved = movedGateHostSet(hosts, opts), all = [...moved];
   if (!all.length) return { moved, kept: moved, othersWait: false };
   const lanes = lastCounts(opts.stateRoot ?? elanousStateRoot());
@@ -154,12 +173,27 @@ function splitMoved(hosts: readonly PoolHostCandidate[], opts: { stateRoot?: str
   const serving = pool.flatMap(h => { const n = on.get(h); return n ? [n.running + n.free] : []; });
   const perServer = serving.length ? serving.reduce((a, b) => a + b, 0) / serving.length : 1;
   // Not the length of the line but what may start now: 12-24 02:52Z the line jumped to 113 for a lane that runs 16 at once.
-  const mayRun = Math.min(landing.queued + landing.running, landing.running + (landing.capRoom ?? Infinity));
-  const want = Math.ceil(mayRun / perServer) + 1; // not-policy: the one for the next landing check
+  const waiting = Math.max(0, landing.queued - Math.max(0, (landing.comparing ?? 0) - 1)); // not-policy: one comparison may start
+  const mayRun = Math.min(waiting + landing.running, landing.running + (landing.capRoom ?? Infinity));
+  const elsewhere = [...on].reduce((sum, [h, n]) => sum + (moved.has(h) ? 0 : n.running + n.free), 0);
+  const want = Math.ceil(Math.max(0, mayRun - elsewhere) / perServer) + 1; // not-policy: the one for the next landing check
   const most = othersWait ? Math.max(1, pool.length - 2) : all.length; // not-policy: two servers stay with the checks that wait
   const rank = (h: string) => (on.get(h)?.running ?? 0) > 0 ? 0 : usable.includes(h) ? 1 : 2;
   const order = [...all].sort((a, b) => rank(a) - rank(b));
-  return { moved, kept: new Set(order.slice(0, Math.min(want, most))), othersWait };
+  const kept = new Set(order.slice(0, Math.min(want, most)));
+  if (othersWait && typeof landing.capRoom === 'number') lendSpare(kept, moved, on, onOthers, landing.running + landing.capRoom);
+  return { moved, kept, othersWait };
+}
+
+/** FREE-CHECK-PLACES-ARE-LENT (12-29 12:02Z): the landing checks may run `limit` at once. 50 places were kept for them, 25 of those stood free, and 359
+ *  light checks waited. A kept server that runs no landing check is lent while the places left without it still cover the whole limit, so whatever
+ *  landing check comes next finds one. As soon as they do not, nothing is lent any more and the server runs empty and comes back.
+ *  A server that runs a light check takes no landing check (the desk keeps the two apart), so its places are not counted for landing. */
+function lendSpare(kept: Set<string>, moved: ReadonlySet<string>, on: ReadonlyMap<string, { running: number; free: number }>, onOthers: ReadonlyMap<string, { running: number; free: number }>, limit: number): void {
+  const places = (h: string) => { const n = on.get(h); return n && !onOthers.get(h)?.running ? n.running + n.free : 0; };
+  let spare = [...on.keys()].reduce((sum, h) => sum + (kept.has(h) || !moved.has(h) ? places(h) : 0), 0) - limit;
+  const idle = [...kept].filter(h => !on.get(h)?.running && ((on.get(h)?.free ?? 0) > 0 || (onOthers.get(h)?.running ?? 0) > 0)).sort((a, b) => places(a) - places(b));
+  for (const h of idle) if (spare >= places(h)) { spare -= places(h); kept.delete(h); }
 }
 
 /** The moved servers that the other checks must leave alone now. */

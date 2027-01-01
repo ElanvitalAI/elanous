@@ -8,8 +8,6 @@
 import { randomUUID } from 'node:crypto';
 import { appendFileSync, chmodSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { parse as parseYaml } from 'yaml';
 import { appendMissionWorkerEvent } from './mission-worker-events.js';
 import { terminateTree } from '../shell-primitive/terminate-tree.js';
 import type { MissionOutRecord, MissionReplyMessageFields } from './mission-out.js';
@@ -77,24 +75,6 @@ export type HeadlessCorrectionApplyResult =
       reason: string;
       lineId?: string;
     };
-
-const POLICY_PATH = fileURLToPath(
-  new URL('../../graphs/policies/mission-headless-correction.yaml', import.meta.url),
-);
-
-/** Read bounded headless correction re-run budget from graphs/policies/mission-headless-correction.yaml. */
-export function headlessCorrectionRerunBudget(policyPath: string = POLICY_PATH): number {
-  try {
-    const parsed = parseYaml(readFileSync(policyPath, 'utf8')) as {
-      headless_correction?: { max_reruns?: unknown };
-    } | null;
-    const raw = parsed?.headless_correction?.max_reruns;
-    if (typeof raw === 'number' && Number.isInteger(raw) && raw >= 0) return raw;
-  } catch {
-    // Unreadable policy file falls back to safe single rerun.
-  }
-  return 1;
-}
 
 const MISSION_ID_RE = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 

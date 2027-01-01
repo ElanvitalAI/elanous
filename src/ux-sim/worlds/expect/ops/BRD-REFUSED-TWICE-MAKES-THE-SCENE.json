@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/BRD-REFUSED-TWICE-MAKES-THE-SCENE": {
+      "expect": "green",
+      "reason": "Two identical refusals hand over once, and changed evidence reopens the cell without holding other cells.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-HOST-CHECK-OF-SPOT-AWS-12261346-05A0A295-2612300200-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30 AWS host-check replay",
+      "reason": "A refused or hung host does not stop another retirement, and a killed holder is recovered."
+    }
+  }
+}

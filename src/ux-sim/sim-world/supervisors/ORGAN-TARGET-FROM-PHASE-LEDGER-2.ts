@@ -137,6 +137,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ctx.recorder.event('cos.handoff', { stored, steps: after.steps });
     if (after.steps.length !== 1 || replay.steps.length || stored?.actor !== 'TC' || stored.step !== 1 || stored.status !== 'handoff')
       return fail('Overdue prescription must advance exactly once', { after, replay, stored });
+    // A separate future-due input proves that the sweep does not hand off an open prescription early.
+    openPrescription(file, { id: 'future-shortfall', owner: compiled.address, deputy: 'TC', dueAt: new Date(late.getTime() + 60_000).toISOString(), verify: 'greens_per_hour >= 15' }, now);
+    const initialFuture = readRx(file).find(rx => rx.id === 'future-shortfall');
+    const beforeFutureDue = await sweep(late);
+    const future = readRx(file).find(rx => rx.id === 'future-shortfall');
+    if (!initialFuture || beforeFutureDue.steps.length !== 0 || future?.step !== 0 || future.actor !== initialFuture.actor || future.status !== 'open')
+      return fail('Future open prescription must remain with its original actor at step 0', { initialFuture, beforeFutureDue, future });
     return { ok: true };
     } finally {
       if (prevConfigDir !== undefined) setElanousConfigDir(prevConfigDir);

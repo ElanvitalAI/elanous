@@ -71,12 +71,15 @@ test('OP can revive a single conductor card through the autopilot goal CLI', () 
   const program = new Command().exitOverride();
   registerAutopilotGoalCommands(program, {
     callerSeat: () => 'OP',
-    revive: (id: string, by: string) => { calls.push([id, by]); },
+    revive: (id: string, by: string, fix?: string) => { calls.push([id, by, fix]); },
     out: { log: line => lines.push(line), error: line => { throw new Error(line); } },
   });
   program.parse(['node', 'eln', 'autopilot', 'goal', 'revive', 'LAND-REPAIR-45409']);
-  expect(calls).toEqual([['LAND-REPAIR-45409', 'OP']]);
+  expect(calls).toEqual([['LAND-REPAIR-45409', 'OP', undefined]]);
   expect(lines).toEqual(['LAND-REPAIR-45409 → routed']);
+  // «a repair goes back only to a server whose own build holds the fix»: the commit reaches the door as it was named.
+  program.parse(['node', 'eln', 'autopilot', 'goal', 'revive', 'LAND-REPAIR-45409', '--needs', 'f'.repeat(40)]);
+  expect(calls[1]).toEqual(['LAND-REPAIR-45409', 'OP', 'f'.repeat(40)]);
 });
 
 test('a coordinator cannot use --from to impersonate an HQ seat for revival', () => {

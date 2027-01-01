@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/WHAT-I-ALLOWED": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Partial: the notice-list answer door retains three answers, with unobserved device and outcome explicitly unknown; other answer doors and the waiting page remain."
+    }
+  }
+}

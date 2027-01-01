@@ -12,8 +12,10 @@ import { TSC_HEAP_MB } from '../../../typecheck-ratchet.js';
 import { parseHqRelayRef } from '../../../llm/brain-relay/policy.js';
 import { appendRunLedgerEntry, type RunLedgerEntry } from '../../../self-implement/run-ledger.js';
 
-const { HOME: home, FAULT: fault, PR, BRANCH } = process.env;
-const mark = (s: string) => appendFileSync(join(home!, 'trace'), s);
+// The scene's folder is named by the scene (SIM_HOME). It used to be read from HOME: a start that lost the made-up HOME wrote «trace» into a real home.
+const { SIM_HOME: home, FAULT: fault, PR, BRANCH } = process.env;
+if (!home) throw Error('SIM_HOME missing: the scene names its folder, the home is never used');
+const mark = (s: string) => appendFileSync(join(home, 'trace'), s);
 const root = process.env.ELANOUS_STATE_DIR!;
 export async function runCapsule(argv: string[], goal: BatchGoal) {
   const env = process.env;
@@ -50,7 +52,7 @@ else if(process.env.FAULT !== 'unchanged') appendFileSync('README.md','// edited
   const seams = defaultSeams({ repoRoot: process.cwd(), configDir: config, stateDir: config, approvePr: async () => true, ptyAvailable: () => true,
     runHeadlessGoalLoopPty: async opts => {
       // The login PTY is rebuilt only from explicit options (ELANOUS_HARNESS_ENTRANCE included): fault=pty proves the entrance reaches the child without the graph environment.
-      const child = { HOME: home, PATH: process.env.PATH, FAULT: fault, ...opts.childEnv,
+      const child = { HOME: home, SIM_HOME: home, PATH: process.env.PATH, FAULT: fault, ...opts.childEnv,
         ELANOUS_STATE_DIR: opts.stateDir, ELANOUS_STATE_DIR_SOURCE: opts.stateDirSource };
       const actual: Record<string, string | undefined> = fault === 'pty' ? child : { ...env, FAULT: fault, ...opts.childEnv };
       if (fault === 'B' || fault === 'relay-off') delete actual.ELANOUS_LLM_MODEL;
@@ -111,7 +113,7 @@ export async function worker(goal: BatchGoal) {
         try { console.log(JSON.stringify(await runCapsule(...JSON.parse(process.env.INPUT)))) }
         catch(e) { console.log(JSON.stringify({stage:'error', detail:String(e)})) }`;
       const child = spawn(process.execPath, ['-e', exec], { cwd, detached: true, stdio: ['pipe','pipe','pipe'],
-        env: { ...env, NODE_ENV: 'test', ELANOUS_TSC_SLOT_DIR: join(home!, 'slots'), INPUT: JSON.stringify([argv, goal]), FAULT: fault, PR, BRANCH } });
+        env: { ...env, NODE_ENV: 'test', SIM_HOME: home, ELANOUS_TSC_SLOT_DIR: join(home!, 'slots'), INPUT: JSON.stringify([argv, goal]), FAULT: fault, PR, BRANCH } });
       if (fault === 'killed') {
         child.once('close', (_, signal) => writeFileSync(join(home!, 'killed'), String(signal)));
         child.kill('SIGKILL');

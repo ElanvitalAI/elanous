@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadGuardianBackupPlan } from './hq-survival-backup-graph.js';
@@ -22,6 +22,32 @@ afterEach(() => {
     if (dir) rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('installed seat-state backup resolves default layout through the installed CLI', () => {
+  const root = scratch('backup-installed-');
+  const tools = join(root, 'seat-state', 'OP', 'tools');
+  const bin = join(root, 'bin');
+  mkdirSync(tools, { recursive: true }); mkdirSync(bin);
+  const installed = join(tools, 'hq-survival-backup.sh');
+  copyFileSync(SCRIPT, installed);
+  writeFileSync(join(bin, 'eln'), `#!/bin/bash\nexec ${JSON.stringify(Bun.which('bun'))} ${JSON.stringify(join(REPO, 'bin/elanous.mjs'))} "$@"\n`, { mode: 0o755 });
+  const graph = join(root, 'graph.json');
+  writeFileSync(graph, JSON.stringify([{ host: 'test-peer', path: 'config.json', tags: ['backup', 't1', 'path'] }]));
+  const env = { ...process.env, NODE_ENV: 'test', HOME: root, PATH: `${bin}:${process.env.PATH}`, HQ_BACKUP_SRC: root,
+    HQ_BACKUP_GRAPH_FILE: graph, HQ_BACKUP_GRAPH_RESOLVER: join(REPO, 'scripts/hq-survival-backup-graph.ts'), HQ_BACKUP_LOCAL_MODE: '1' };
+  const run = spawnSync('bash', [installed, 'targets'], { cwd: root, env, encoding: 'utf8', timeout: 60_000 });
+  expect(run.status, `${run.stdout}\n${run.stderr}`).toBe(0);
+  expect(run.stdout).toContain('peer=test-peer');
+  expect(run.stdout).toContain('t1_paths=config.json');
+  writeFileSync(join(bin, 'eln'), '#!/bin/bash\nexit 1\n', { mode: 0o755 });
+  const failed = spawnSync('bash', [installed, 'targets'], { cwd: root, env, encoding: 'utf8', timeout: 60_000 });
+  expect(failed.status).not.toBe(0);
+  expect(failed.stdout).not.toContain('peer=test-peer');
+  writeFileSync(join(bin, 'eln'), '#!/bin/bash\nexit 0\n', { mode: 0o755 });
+  const empty = spawnSync('bash', [installed, 'targets'], { cwd: root, env, encoding: 'utf8', timeout: 60_000 });
+  expect(empty.status).not.toBe(0);
+  expect(empty.stderr).toContain('HQ layout path unreadable');
+}, 60_000);
 
 describe('SURVIVAL-BACKUP-CRITPATH-PRUNE-2', () => {
   test('loadGuardianBackupPlan resolves standby host from federation and backup targets from policy YAML', () => {
@@ -103,6 +129,19 @@ describe('SURVIVAL-BACKUP-CRITPATH-PRUNE-2', () => {
     expect(fpRun.stdout).toContain('peer=graph-host-7');
     expect(fpRun.stdout).toContain('files=2');
   });
+});
+
+test('the current and the previous board folder travel with t1; an unreadable or foreign pointer names none', () => {
+  const src = scratch('backup-board-');
+  mkdirSync(join(src, 'release'), { recursive: true });
+  const boards = (pointer: string): string[] => {
+    writeFileSync(join(src, 'release', 'current-board.json'), pointer);
+    return loadGuardianBackupPlan({ srcDir: src, repoRoot: REPO }).t1Paths.filter((p) => /^release\/[0-9.]/u.test(p));
+  };
+  expect(boards('{"current":"7.8.9","previous":"7.8.8"}')).toEqual(['release/7.8.9', 'release/7.8.8']);
+  expect(boards('{"current":"7.8.9","previous":"7.8.9"}')).toEqual(['release/7.8.9']);
+  expect(boards('{"current":"../../etc","previous":null}')).toEqual([]);
+  expect(boards('{ half')).toEqual([]);
 });
 
 test('rejects an empty backup graph before starting a backup', () => {

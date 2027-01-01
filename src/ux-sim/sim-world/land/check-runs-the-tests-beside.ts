@@ -40,6 +40,42 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if ((mode === 'new-red' || mode === 'delta-red') && (receipt.failure !== 'focused' || JSON.stringify(receipt.focusedBaseline?.newRed) !== JSON.stringify([`${testFile} > neighbor checks value`]))) errors.push(`${mode}: expected focused failure for the existing importing test`);
       if (mode.endsWith('main-red') && (receipt.failure !== null || JSON.stringify(receipt.focusedBaseline?.preexisting) !== JSON.stringify([`${testFile} > already red`]))) errors.push(`${mode}: expected only the preexisting failure to be subtracted`);
     }
+    // A policy file is read by no import: the test that every settable value stands in its file runs with it, and never replaces the test of changed code.
+    for (const mode of ['policy-red', 'policy-green', 'policy-and-untested-code'] as const) {
+      const repo = join(ctx.universeRoot, mode); mkdirSync(repo, { recursive: true });
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+      const put = (file: string, text: string) => { const p = join(repo, file); mkdirSync(join(p, '..'), { recursive: true }); writeFileSync(p, text); };
+      git('init', '-qb', 'main'); git('config', 'user.name', 'SimKit'); git('config', 'user.email', 'simkit@example.invalid');
+      put('package.json', '{"private":true}'); put('scripts/ci-typecheck-changed.ts', 'process.exit(0);\n');
+      put('graphs/policies/slots.yaml', 'slots: 4\n'); put('src/conductor/lonely.ts', 'export const one = 1;\n');
+      put('src/kit/ops-values/ops-values.test.ts', "import { test, expect } from 'bun:test';\nimport { readFileSync } from 'node:fs';\ntest('every key exists', () => expect(readFileSync('graphs/policies/slots.yaml', 'utf8')).toContain('slots:'));\n");
+      git('add', '-A'); git('commit', '-qm', 'main'); git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD'));
+      put('graphs/policies/slots.yaml', mode === 'policy-red' ? 'room: 4\n' : 'slots: 5\n');
+      if (mode === 'policy-and-untested-code') put('src/conductor/lonely.ts', 'export const one = 2;\n');
+      git('add', '-A'); git('commit', '-qm', 'pr');
+      const result = spawnSync(process.execPath, ['-e', buildPregateLightScript(null, null)], { cwd: repo, encoding: 'utf8', env: { ...process.env, CLAUDECODE: undefined, AGENT: undefined, REPL_ID: undefined } });
+      const receipt = JSON.parse(/__GATE_DESK_PREGATE_BEGIN__\r?\n(.+)\r?\n__GATE_DESK_PREGATE_END__/u.exec(result.stdout ?? '')?.[1] ?? '{}') as { failure?: string | null; focused?: string[] };
+      const want = { 'policy-red': 'focused', 'policy-green': null, 'policy-and-untested-code': 'no-focused-stage' }[mode];
+      if (receipt.failure !== want || !receipt.focused?.includes('src/kit/ops-values/ops-values.test.ts')) errors.push(`${mode}: ${JSON.stringify({ failure: receipt.failure, focused: receipt.focused, want })}`);
+    }
+    // package.json is read by no import either: the test of what customers install runs with a change of it.
+    for (const mode of ['list-red', 'list-green', 'list-and-untested-code'] as const) {
+      const repo = join(ctx.universeRoot, mode); mkdirSync(repo, { recursive: true });
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+      const put = (file: string, text: string) => { const p = join(repo, file); mkdirSync(join(p, '..'), { recursive: true }); writeFileSync(p, text); };
+      const listTest = 'src/version/customer-package-files.test.ts', list = (...files: string[]) => put('package.json', JSON.stringify({ private: true, files }));
+      git('init', '-qb', 'main'); git('config', 'user.name', 'SimKit'); git('config', 'user.email', 'simkit@example.invalid');
+      list('src', '!src/worlds/**'); put('scripts/ci-typecheck-changed.ts', 'process.exit(0);\n'); put('src/conductor/lonely.ts', 'export const one = 1;\n');
+      put(listTest, "import { test, expect } from 'bun:test';\nimport { readFileSync } from 'node:fs';\ntest('the worlds stay out', () => expect(readFileSync('package.json', 'utf8')).toContain('!src/worlds/**'));\n");
+      git('add', '-A'); git('commit', '-qm', 'main'); git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD'));
+      if (mode === 'list-red') list('src'); else list('src', 'bin', '!src/worlds/**');
+      if (mode === 'list-and-untested-code') put('src/conductor/lonely.ts', 'export const one = 2;\n');
+      git('add', '-A'); git('commit', '-qm', 'pr');
+      const result = spawnSync(process.execPath, ['-e', buildPregateLightScript(null, null)], { cwd: repo, encoding: 'utf8', env: { ...process.env, CLAUDECODE: undefined, AGENT: undefined, REPL_ID: undefined } });
+      const receipt = JSON.parse(/__GATE_DESK_PREGATE_BEGIN__\r?\n(.+)\r?\n__GATE_DESK_PREGATE_END__/u.exec(result.stdout ?? '')?.[1] ?? '{}') as { failure?: string | null; focused?: string[] };
+      const want = { 'list-red': 'focused', 'list-green': null, 'list-and-untested-code': 'no-focused-stage' }[mode];
+      if (receipt.failure !== want || !receipt.focused?.includes(listTest)) errors.push(`${mode}: ${JSON.stringify({ failure: receipt.failure, focused: receipt.focused, want })}`);
+    }
     return errors.length ? { ok: false, reason: errors.join('; '), diff: errors.join('; ') } : { ok: true };
   },
 }];

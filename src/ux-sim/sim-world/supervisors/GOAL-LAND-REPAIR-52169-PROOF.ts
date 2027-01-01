@@ -3,6 +3,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { failures, promoteRepeatFailures, recordFailure } from '../../../kit/failure-inbox/index.js';
 import { capabilityView, healMeasurements } from '../../../kit/host-readiness/capability.js';
+import { loadReadinessContract } from '../../../kit/host-readiness/contract.js';
 import { capabilityGaps, handoffGaps, loadGapPolicy, type CapabilityGap } from '../../../kit/host-readiness/gap-loop.js';
 import { loadReadinessPolicy, type ReadinessRow } from '../../../kit/host-readiness/index.js';
 import { liveWriteRows, sweepReadiness, type SshResult } from '../../../kit/host-readiness/live.js';
@@ -65,6 +66,9 @@ function makeProbe(atMs: number, rootFreeKb: string): SshResult {
       data_disk: 'missing',
       gate_runtime: 'ok',
       gate_mirror: 'ok',
+      gate_mirror_main: '0123456789abcdef0123456789abcdef01234567',
+      gate_mirror_main_epoch: String(atMs / 1000),
+      gate_mirror_now: String(atMs / 1000),
       pty_spawn: 'ok',
       unheld: 'ok',
       tailnet_name: 'ok',
@@ -84,6 +88,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const root = ctx.universeRoot;
         const now = Date.parse('2026-12-23T09:00:00Z');
         const policy = loadReadinessPolicy();
+        const contract = loadReadinessContract();
+        const role = { hqVersion: null, maxPatchLag: contract.maxPatchLag, mirrorMaxMainAgeS: contract.mirrorMaxMainAgeS };
         const gapPolicy = loadGapPolicy(root);
         const ledger = resourceLedgerPath(root);
         const min = opsNumber('failure-inbox.yaml#repeat_structural_min', root);
@@ -147,6 +153,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const sweep1 = await sweepReadiness({
           hosts,
           policy,
+          role,
           done: null,
           now: () => new Date(t1),
           inboxRoot: root,
@@ -173,6 +180,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         await sweepReadiness({
           hosts,
           policy,
+          role,
           done: null,
           now: () => new Date(t2),
           inboxRoot: root,

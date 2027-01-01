@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-17D25C3DCC52E5AE0529-3694-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "TRAIN-MANAGER requests review after a quiet tick and the real landing tick resolves the existing incident before its deadline."
+    }
+  }
+}

@@ -57,7 +57,7 @@ test('the first editor save writes the opened path and passes the GET mtime', as
   const { NoteEditor } = await import('./NoteEditor');
   harness.render(NoteEditor as never, { path: 'Nested/note.md', onClose: () => {} });
   await harness.settle();
-  await click('저장');
+  await click('Save');
   expect(reads).toEqual(['/v1/vault/read?path=Nested%2Fnote.md&maxBytes=8388608']);
   expect(requests).toEqual([{
     path: '/v1/vault/file', method: 'PUT',
@@ -70,9 +70,9 @@ test('the editor displays an mtime conflict instead of a saved indication', asyn
   const { NoteEditor } = await import('./NoteEditor');
   harness.render(NoteEditor as never, { path: 'note.md', onClose: () => {} });
   await harness.settle();
-  await click('저장');
-  expect(harness.findAll((element) => element.type === 'span' && harness.textOf(element) === '⚠ 충돌')).toHaveLength(1);
-  expect(harness.findAll((element) => element.type === 'span' && harness.textOf(element) === '✓ 저장됨')).toHaveLength(0);
+  await click('Save');
+  expect(harness.findAll((element) => element.type === 'span' && harness.textOf(element) === 'Changed in two places')).toHaveLength(1);
+  expect(harness.findAll((element) => element.type === 'span' && harness.textOf(element) === 'Saved')).toHaveLength(0);
 });
 
 test('a conflict without currentMtime (note deleted on disk) still shows the conflict', async () => {
@@ -80,9 +80,9 @@ test('a conflict without currentMtime (note deleted on disk) still shows the con
   const { NoteEditor } = await import('./NoteEditor');
   harness.render(NoteEditor as never, { path: 'note.md', onClose: () => {} });
   await harness.settle();
-  await click('저장');
-  expect(harness.findAll((element) => element.type === 'span' && harness.textOf(element) === '⚠ 충돌')).toHaveLength(1);
-  expect(harness.findAll((element) => element.type === 'span' && harness.textOf(element) === '✗ 오류')).toHaveLength(0);
+  await click('Save');
+  expect(harness.findAll((element) => element.type === 'span' && harness.textOf(element) === 'Changed in two places')).toHaveLength(1);
+  expect(harness.findAll((element) => element.type === 'span' && harness.textOf(element) === 'Not saved')).toHaveLength(0);
 });
 
 test('new notes use create-only, and a duplicate never calls onCreated', async () => {
@@ -93,12 +93,12 @@ test('new notes use create-only, and a duplicate never calls onCreated', async (
   await harness.settle();
   const input = harness.find((element) => element.type === 'input');
   harness.act(() => (input.props.onChange as (event: { target: { value: string } }) => void)({ target: { value: 'title' } }));
-  await click('생성');
+  await click('Make');
   expect(requests).toEqual([{
     path: '/v1/vault/file', method: 'PUT', body: { path: 'title.md', content: '# title\n\n', createOnly: true },
   }]);
   expect(created).toEqual([]);
-  expect(harness.findAll((element) => element.type === 'p' && harness.textOf(element) === '이미 존재하는 노트입니다')).toHaveLength(1);
+  expect(harness.findAll((element) => element.type === 'p' && harness.textOf(element) === 'A note with this title is already there.')).toHaveLength(1);
 });
 
 test('daily note uses the Daily directory and a create-only request', async () => {
@@ -106,7 +106,7 @@ test('daily note uses the Daily directory and a create-only request', async () =
   const { NewNoteDialog } = await import('./NewNoteDialog');
   harness.render(NewNoteDialog as never, { onClose: () => {}, onCreated: (path: string) => created.push(path) });
   await harness.settle();
-  await click('오늘 데일리노트');
+  await click('Note for today');
   const today = new Date();
   const date = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
   expect(requests).toEqual([{

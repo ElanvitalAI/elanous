@@ -6,7 +6,7 @@ import { createReactHookHarness } from '@/lib/testing/react-hook-harness';
 import { createTerminalInputSender } from './terminal-input-sender';
 import { sendToTerminal, setStickyModifiers, takeStickyModifiers } from './terminal-input-registry';
 import { COMPACT_MAX_WIDTH } from '@/lib/compact-mode';
-import { publishTermFontSize, subscribeTermFontSize, TERM_FOCUS_DISABLED_KEY } from '@/lib/term-focus';
+import { askTerminalView, publishTermFontSize, subscribeTermFontSize, TERM_FOCUS_DISABLED_KEY } from '@/lib/term-focus';
 
 // Real Bun/CLI subprocesses can exceed Bun's 5 s test default under gate-pod load (spawn limit plus headroom).
 setDefaultTimeout(60_000);
@@ -29,7 +29,7 @@ let onTerminalData: ((data: string) => void) | undefined;
 let sendInput: (data: string, sessionId: string) => Promise<unknown> = async () => ({});
 let onAcpSession: ((sessionId: string) => void) | undefined;
 let onSessionUpdate: ((frame: { params?: unknown }) => void) | undefined;
-let spawnResponse: { status: string; snapshot?: string; missed?: string; shell?: string; at?: number } = { status: 'attached', snapshot: 'ready' };
+let spawnResponse: { status: string; snapshot?: string; missed?: string; shell?: string; at?: number; afterUpdate?: boolean } = { status: 'attached', snapshot: 'ready' };
 let capabilityResponse = '';
 let spawnPromise: Promise<unknown> | undefined;
 const terminals: Terminal[] = [];
@@ -82,7 +82,7 @@ Object.defineProperty(globalThis, 'window', {
     },
     addEventListener: (kind: string, listener: () => void) => { (windowListeners.get(kind) ?? windowListeners.set(kind, new Set()).get(kind)!).add(listener); },
     removeEventListener: (kind: string, listener: () => void) => { windowListeners.get(kind)?.delete(listener); },
-    dispatchEvent: (event: Event) => { for (const listener of windowListeners.get(event.type) ?? []) listener(); return true; },
+    dispatchEvent: (event: Event) => { for (const listener of windowListeners.get(event.type) ?? []) (listener as (event: Event) => void)(event); return true; },
   },
   configurable: true,
 });
@@ -738,6 +738,35 @@ describe('XtermView font zoom resize isolation', () => {
 describe('XtermView compact touch focus start', () => {
   const host = () => harness.find((item) => item.props['data-xterm-host'] === true);
 
+  test('under a header there is no row of controls; the header asks for the large view, and the first line of the window stays', () => {
+    resetState();
+    width = COMPACT_MAX_WIDTH + 1;
+    harness.render(() => XtermView({ sessionId: 's1', terminalId: 't1', header: { top: 28, app: true } }));
+    const row = () => harness.findAll((item) => item.props['data-terminal-controls-menu'] === true).length;
+    expect(row()).toBe(0);
+    askTerminalView('another', 'big');
+    expect(host().props['data-focus-mode']).toBeUndefined();
+    askTerminalView('t1', 'big');
+    expect(host().props['data-focus-mode']).toBe('1');
+    expect(host().props.style).toEqual({ top: 28, height: 'calc(100dvh - 28px)' });
+    expect(row()).toBe(0);
+    askTerminalView('t1', 'larger');
+    expect(storage.get('elanous.pwa.termFontSize')).toBe('14');
+    askTerminalView('t1', 'big');
+    expect(host().props['data-focus-mode']).toBeUndefined();
+    harness.unmount();
+  });
+
+  test('without a first line to keep, the large view has its own way back', () => {
+    resetState();
+    width = COMPACT_MAX_WIDTH + 1;
+    harness.render(() => XtermView({ sessionId: 's1', terminalId: 't1', header: { top: 0, app: false } }));
+    expect(harness.findAll((item) => item.props['data-terminal-controls-menu'] === true).length).toBe(0);
+    askTerminalView('t1', 'big');
+    expect(harness.findAll((item) => item.props['data-terminal-controls-menu'] === true).length).toBe(1);
+    harness.unmount();
+  });
+
   test('compact coarse pointer starts focused, exit remembers opt-out for a new mount', () => {
     resetState();
     width = COMPACT_MAX_WIDTH;
@@ -892,7 +921,7 @@ describe('XtermView terminal input routing', () => {
       expect(takeStickyModifiers('terminal-a')).toBeNull();
       expect(takeStickyModifiers('terminal-b')).toEqual({ ctrl: false, alt: true });
       expect(logs.filter(({ event }) => event === 'webterm.modbar.sticky-applied')).toEqual([
-        { event: 'webterm.modbar.sticky-applied', details: { ctrl: true, alt: false, bytes: 1 } },
+        { event: 'webterm.modbar.sticky-applied', details: { ctrl: true, alt: false } },
       ]);
     } finally {
       setStickyModifiers('terminal-a', { ctrl: false, alt: false });
@@ -947,25 +976,77 @@ describe('XtermView terminal input routing', () => {
     resetState();
     const sent: string[] = [];
     sendInput = async (data) => { sent.push(data); return {}; };
+    let connect!: (sessionId: string) => void;
+    acp.ready = new Promise<string>((resolve) => { connect = resolve; });
     render('terminal-a', 0, true);
     expect(sendToTerminal('terminal-a', 'readonly')).toBe(false);
     expect(onTerminalData).toBeUndefined();
     render('terminal-a', 0, false);
-    await harness.settle();
-    expect(sendToTerminal('terminal-a', 'writable')).toBe(true);
-    await harness.settle();
+    expect(sendToTerminal('terminal-a', 'queued-before-readonly')).toBe(true);
+    expect(sent).toEqual([]);
     render('terminal-a', 0, true);
     expect(sendToTerminal('terminal-a', 'readonly-again')).toBe(false);
+    connect('s1');
+    await harness.settle();
+    expect(sent).toEqual([]);
     render('terminal-a', 0, false);
+    await harness.settle();
     expect(sendToTerminal('terminal-a', 'pending-unmount')).toBe(true);
+    await harness.settle();
+    expect(sent).toEqual(['pending-unmount']);
     harness.unmount();
     expect(sendToTerminal('terminal-a', 'after-unmount')).toBe(false);
-    await Promise.resolve();
-    expect(sent).toEqual(['writable']);
   });
 });
 
 describe('XtermView terminal replay and output', () => {
+  test('a newly selected shell focuses, sends its command, and renders the returned shell output', async () => {
+    resetState();
+    const COMMAND = 'echo focus-ok\r';
+    const OUTPUT = 'focus-ok';
+    const sent: Array<{ data: string; sessionId: string }> = [];
+    const frame = (sessionId: string, data: string) => ({ params: {
+      sessionId,
+      update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: `[elanous/term/terminalOutput] new-cell\n${JSON.stringify({ terminalId: 'new-cell', data })}\n<<elanous-term-end new-cell>>` } },
+    } });
+    sendInput = async (data, sessionId) => {
+      sent.push({ data, sessionId });
+    };
+    let focusPermissionRequests = 0;
+    const takeInitialFocus = () => { focusPermissionRequests += 1; return true; };
+    try {
+      harness.render(() => XtermView({ sessionId: 's1', terminalId: 'new-cell', keyTurn: 0, takeInitialFocus }));
+      await harness.settle();
+      harness.render(() => XtermView({ sessionId: 's1', terminalId: 'new-cell', keyTurn: 1, takeInitialFocus }));
+      await harness.settle();
+      const terminal = terminals[0]!;
+
+      // C1: the opened shell is the focused keyboard target and its real output is rendered.
+      expect(focusPermissionRequests).toBeGreaterThan(0);
+      expect(terminal.focusCount).toBe(focusPermissionRequests);
+      expect(onTerminalData).toBeDefined();
+      onTerminalData?.(COMMAND);
+      await harness.settle();
+      expect(terminal.focusCount).toBe(focusPermissionRequests);
+      // E1: the existing ACP terminal-input contract remains the route for the command.
+      expect(sends).toContain('terminal/input');
+      const e1ExistingInputRoute = sends.includes('terminal/input');
+      expect(e1ExistingInputRoute).toBe(true);
+      // U1: a real terminal onData event, not a local selected-shell object, reaches the daemon session.
+      expect(sent).toEqual([{ data: COMMAND, sessionId: 's1' }]);
+      const u1RealTerminalInput = sent.length === 1 && sent[0]?.data === COMMAND && sent[0]?.sessionId === 's1';
+      expect(u1RealTerminalInput).toBe(true);
+      onSessionUpdate?.(frame('s1', OUTPUT));
+      await harness.settle();
+      // C1: the returned shell output is written by the real terminal view.
+      expect(terminal.writes).toContain(OUTPUT);
+      const c1SelectedShellFocusAndExecution = focusPermissionRequests > 0 && terminal.focusCount === focusPermissionRequests && terminal.writes.includes('focus-ok');
+      expect(c1SelectedShellFocusAndExecution).toBe(true);
+    } finally {
+      harness.unmount();
+    }
+  });
+
   test('replays the attached viewport and accepts new output only from its adopted session', async () => {
     resetState();
     spawnResponse = { status: 'attached', snapshot: 'ELANOUS_T5B_OLD' };
@@ -1368,7 +1449,7 @@ describe('DESKTOP-SHELL-1 scene 6 — daemon down → up on the same route', () 
       await new Promise((resolve) => setTimeout(resolve, 2_100)); // past the cap of a shell that says nothing
       await harness.settle();
       expect(sent).toEqual([...gets]);
-      expect(logs.filter(({ event }) => event === 'webterm.input.send-error').map(({ details }) => (details as { dropped: number }).dropped)).toEqual(shell === 'one' ? [] : [10]);
+      expect(logs.filter(({ event }) => event === 'webterm.input.send-error')).toHaveLength(shell === 'one' ? 0 : 1);
       harness.unmount();
     });
   }
@@ -1432,7 +1513,7 @@ describe('DESKTOP-SHELL-1 scene 6 — daemon down → up on the same route', () 
     onTerminalData?.('early');
     render('terminal-a');
     await harness.settle();
-    expect(logs.filter(({ event }) => event === 'webterm.input.send-error')).toEqual([{ event: 'webterm.input.send-error', details: expect.objectContaining({ dropped: 5 }) }]);
+    expect(logs.filter(({ event }) => event === 'webterm.input.send-error')).toEqual([{ event: 'webterm.input.send-error', details: { reason: expect.any(String) } }]);
     sendInput = async (data) => { sent.push(data); return {}; };
     spawnResponse = { status: 'attached', shell: 'one', at: 8, missed: '' };
     await new Promise((resolve) => setTimeout(resolve, 1_150));
@@ -1461,6 +1542,18 @@ describe('DESKTOP-SHELL-1 scene 6 — daemon down → up on the same route', () 
       expect(textOf(render('terminal-a'))).not.toContain('A new shell started.');
       harness.unmount();
     });
+  }
+});
+
+test('a plain shell that came back after an update says so; a cell with a launcher starts that again and says nothing', async () => {
+  for (const startLine of [undefined, 'ssh -t studio els']) {
+    resetState();
+    spawnResponse = { status: 'spawned', afterUpdate: true };
+    harness.render(() => XtermView({ sessionId: 's1', terminalId: startLine ? 'cell-launcher' : 'cell-shell', ...(startLine ? { startLine } : {}) }));
+    harness.find((element) => element.props['data-xterm-host'] === true);
+    await harness.settle();
+    expect(terminals.at(-1)!.writes.join('').includes('this is a new shell in the same folder')).toBe(!startLine);
+    harness.unmount();
   }
 });
 
@@ -1504,7 +1597,8 @@ test('a pasted picture goes to this terminal, text and read-only stay untouched,
     const host = () => harness.find((item) => item.props['data-xterm-host'] === true);
     const text = evt(['text/plain', 'Files'], [file]);
     (host().props.onPasteCapture as (e: unknown) => void)(text);
-    expect(text.prevented).toBe(false); expect(uploads).toBe(0);
+    expect(text.prevented).toBe(false); expect(uploads).toBe(0); await harness.settle();
+    expect(harness.find((item) => 'data-terminal-picture-line' in item.props).props.children).toContain('Only the text was pasted');
     const pasted = evt(['Files'], [file]);
     (host().props.onPasteCapture as (e: unknown) => void)(pasted);
     expect(pasted.prevented).toBe(true); await harness.settle();

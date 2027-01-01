@@ -77,6 +77,17 @@ describe('remoteSeatMigrate', () => {
     expect(calls.slept).toBe(3);
   });
 
+  test('a hung remote screen read expires without holding another host', async () => {
+    const { p, calls } = ports(['unused']);
+    p.read = () => new Promise<string | null>(() => {});
+    const failing = remoteSeatMigrate('HAND-L1', pane, p, { waitMs: 10, pollMs: 1 });
+    const other = ports(['{"status":"success","reason":"accepted"}']);
+    expect((await remoteSeatMigrate('HAND-L2', { ...pane, host: 'other' }, other.p, { waitMs: 10, pollMs: 1 })).ok).toBe(true);
+    const outcome = await Promise.race([failing, new Promise<'hung'>(resolve => setTimeout(() => resolve('hung'), 100))]);
+    expect(outcome).toMatchObject({ ok: false, line: 'minih update-seat HAND-L1 결과 없음(0초)' });
+    expect(calls.close).toEqual(['minih:wx/tx/px']);
+  });
+
   test('the host refuses to open a pane → fail without reading', async () => {
     const { p, calls } = ports(['x'], { ok: false, line: 'rc=1 mbp refused' });
     const r = await remoteSeatMigrate('HAND-L1', pane, p, { waitMs: 10, pollMs: 1 });

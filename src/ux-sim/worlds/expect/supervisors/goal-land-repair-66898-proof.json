@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66898-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-66898-PROOF",
+      "reason": "The built PWA serves both bundled and newly declared public studios and refuses private ones."
+    }
+  }
+}

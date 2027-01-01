@@ -38,11 +38,11 @@ function makeFakeDriver(replies: readonly string[], sessionId: string, ship?: { 
   const argvs: string[][] = [], told: string[] = [];
   const host: ChildHarnessHost = {
     git(_cwd, args) {
-      if (args[0] === 'worktree' && args[1] === 'add') mkdirSync(args[4]!, { recursive: true });
+      if (args[0] === 'worktree' && args[1] === 'add') mkdirSync(args.at(-2)!, { recursive: true });
       if (args[0] === 'worktree' && args[1] === 'remove') rmSync(args.at(-1)!, { recursive: true, force: true });
       if (ship && args[0] === 'status') return ship.changed;
       if (ship && args[0] === 'rev-list') return '0\n';
-      return args[0] === 'rev-parse' ? 'base0\n' : '';
+      return args[0] === 'rev-parse' ? '0123456789abcdef0123456789abcdef01234567\n' : '';
     },
     start(argv, _cwd, env) {
       argvs.push([...argv]);

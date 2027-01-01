@@ -19,7 +19,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     // Run the five named tests, not an authored result. A nonzero exit, timeout or missing count is a failure.
     const repo = resolve(import.meta.dir, '../../../..');
-    const test = spawnSync(process.execPath, ['test', file, '--test-name-pattern', '혼합 변경은|JSX .tsx optional|승격 기준 진단|승격은 기준'], { cwd: repo, encoding: 'utf8', timeout: 120_000 });
+    const test = spawnSync(process.execPath, ['test', file, '--test-name-pattern', '혼합 변경은|JSX .tsx optional|refused baseline slot is unmeasured rather than a confirmed regression|승격은 기준'], { cwd: repo, encoding: 'utf8', timeout: 120_000 });
     const output = `${test.stdout ?? ''}\n${test.stderr ?? ''}`;
     assert.equal(test.status, 0, `named test run failed: ${output}`);
     assert.match(output, /\b5 pass\b/);

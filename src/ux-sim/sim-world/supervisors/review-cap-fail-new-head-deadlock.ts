@@ -1,4 +1,10 @@
 // REVIEW-CAP-FAIL-NEW-HEAD-DEADLOCK — Capped PR with open core FAIL gets one rereview on new head and cannot land without fresh verdict
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { HEAD_NORMAL, OPTS, harness } from '../../../agent-substrate/self-review-cli-repo-fixture.js';
+import { runSelfReviewCliCommand } from '../../../agent-substrate/self-review-cli.js';
+import { SCENE_ABSENCE_WINDOW } from '../scene-absence-window.js';
 import { decideReviewCapPolicy, REVIEW_CAP_R5_LIMIT } from '../../../agent-substrate/review-cap-policy.js';
 import { landRereviewHead } from '../../../agent-substrate/self-review-cli.js';
 import { loadReviewHoldPolicy, reviewAdmission, type ReviewHoldFacts, type ReviewRecord } from '../../../land-graph/review-hold.js';
@@ -10,7 +16,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     id: 'REVIEW-CAP-FAIL-NEW-HEAD-DEADLOCK',
     title: 'Capped PR with open core FAIL gets one rereview on new head and cannot land without fresh verdict',
     async run(ctx) {
-      const policy = loadReviewHoldPolicy();
+      const policy = { ...loadReviewHoldPolicy(), absenceDelegation: SCENE_ABSENCE_WINDOW };
       const pr = 50796;
       const oldHead = 'a'.repeat(40);
       const newHead = 'b'.repeat(40);
@@ -106,6 +112,47 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const deadlockMutated = deadlockScene(true);
       if (!deadlockLive.before || !deadlockLive.allowed || !deadlockLive.after || !deadlockMutated.before || deadlockMutated.allowed || deadlockMutated.after) {
         return simWorldFailure(`Expected deadlockScene live/mutated invariants to hold; observed ${JSON.stringify({ deadlockLive, deadlockMutated })}.`);
+      }
+
+      // Exercise the shipped CLI with a decision produced by admission, not a fabricated release.
+      const cliBefore = reviewAdmission({ ...baseFacts, head: HEAD_NORMAL }, policy);
+      if (cliBefore.admit || cliBefore.cls !== 'review-required') {
+        return simWorldFailure(`Expected CLI head to require review; observed ${JSON.stringify(cliBefore)}.`);
+      }
+      const root = mkdtempSync(join(tmpdir(), 'review-cap-scene-'));
+      const previousRoot = process.env.ELANOUS_STATE_DIR;
+      process.env.ELANOUS_STATE_DIR = root;
+      try {
+        const dir = join(root, 'review-results');
+        mkdirSync(dir, { recursive: true });
+        for (let i = 0; i < REVIEW_CAP_R5_LIMIT; i++) {
+          const head = (i + 1).toString(16).repeat(40);
+          writeFileSync(join(dir, `pr-${pr}-${head.slice(0, 12)}.json`), JSON.stringify({
+            pr: String(pr), headCommit: head, reviewed: true, verdict: i === 0 ? 'fail' : 'pass',
+            mustFix: [], reviewedAt: i + 1, at: `2026-12-14T10:0${i}:00Z`,
+          }));
+        }
+        mkdirSync(join(root, 'land-graph'), { recursive: true });
+        const ledger = join(root, 'land-graph', 'ledger.jsonl');
+        const h = harness({ review: { verdict: 'pass', reviewed: true, mustFix: [], shouldFix: [] } });
+        // A decision for another head must not open the door.
+        writeFileSync(ledger, JSON.stringify({ event: 'decision', pr, head: newHead, cls: cliBefore.cls, why: cliBefore.why }) + '\n');
+        const refused = await runSelfReviewCliCommand([String(pr)], { ...OPTS, json: true, full: true }, h.deps);
+        if (refused.failed !== 1 || h.reviewInputs.length !== 0) {
+          return simWorldFailure(`Expected wrong-head decision to refuse review without dispatch; observed ${JSON.stringify({ refused, calls: h.reviewInputs.length, errors: h.errs })}.`);
+        }
+        writeFileSync(ledger, JSON.stringify({ event: 'decision', pr, head: HEAD_NORMAL, cls: cliBefore.cls, why: cliBefore.why }) + '\n');
+        const allowed = await runSelfReviewCliCommand([String(pr)], { ...OPTS, json: true, full: true }, h.deps);
+        if (allowed.failed !== 0 || Array.from(h.reviewInputs).length !== 1 || allowed.results[0]?.headCommit !== HEAD_NORMAL) {
+          return simWorldFailure(`Expected exact-head land decision to dispatch one review; observed ${JSON.stringify({ allowed, calls: h.reviewInputs.length, errors: h.errs })}.`);
+        }
+        const again = await runSelfReviewCliCommand([String(pr)], { ...OPTS, json: true, full: true }, h.deps);
+        if (again.failed !== 1 || Array.from(h.reviewInputs).length !== 1) {
+          return simWorldFailure(`Expected consumed rereview to be refused without another dispatch; observed ${JSON.stringify({ again, calls: h.reviewInputs.length, errors: h.errs })}.`);
+        }
+      } finally {
+        if (previousRoot === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = previousRoot;
+        rmSync(root, { recursive: true, force: true });
       }
 
       ctx.recorder.event('review.cap-fail-new-head-deadlock', {

@@ -25,6 +25,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const pr = (head: string): PrInfo => ({ number: PR, head, base: 'main', draft: false, state: 'OPEN', title: '[OP] sim one reader', author: 'OP', files: ['src/cli/pr-cli.ts'], labels: [] });
     const at = '2026-12-14T10:00:00.000Z';
     const hold = (reviews: readonly ReviewRecord[]) => (): LiveReviewHold => ({
+      awaitsSecondReading: () => false,
       admission: (p, _dir, landHold) => reviewAdmission({
         pr: p.number, head: p.head, title: p.title, labels: p.labels ?? [], files: p.files, landHold,
         pregateSecurity: { status: 'CLEAN', candidates: 0 }, postLand: true, reviews, waivers: [],

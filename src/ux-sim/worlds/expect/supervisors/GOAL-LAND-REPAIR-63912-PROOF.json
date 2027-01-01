@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63912-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The product reports broken train evidence, isolates the resting prescription, and resumes it at expiry."
+    }
+  }
+}

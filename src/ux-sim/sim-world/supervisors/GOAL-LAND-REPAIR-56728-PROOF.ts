@@ -41,7 +41,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const kb = (gb: number) => Math.round(gb * 1048576);
       const probe = cachedSlotProbe(async (host) => {
         if (host === 'spot-0' && !spot0Ok) throw new Error('ssh transport error');
-        return { status: 0, stdout: `${kb(32)}\n${kb(28)}\n0\n0\n` };
+        return { status: 0, stdout: `${kb(64)}\n${kb(60)}\n0\n0\n` };
       }, 60);
       const reserve = createTscSlotReserve({ probe, slots, hostKind: () => 'gate-spot' });
       const fallback = await reserve.acquire(['spot-0', 'spot-1'], { timeoutMs: 100 });

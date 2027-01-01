@@ -1,0 +1,15 @@
+id: powerpoint.fill
+name: powerpoint.fill
+title: Fill a PowerPoint template
+description: Fill PowerPoint slide text, tables and notes without Office.
+kind: change
+input:
+  type: object
+  required: [template, file, values]
+  properties:
+    template: { type: string }
+    file: { type: string }
+    values: { type: object }
+    rows: { type: array, items: { type: object } }
+run:
+  ts: src/win-actions/powerpoint-fill.ts

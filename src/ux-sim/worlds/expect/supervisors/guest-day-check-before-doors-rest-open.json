@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-DAY-CHECK-BEFORE-DOORS-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "GUEST-DAY-CHECK-BEFORE-DOORS-REST-OPEN",
+      "reason": "The shipped door observation reads the running house without opening it and names an away device and its list."
+    }
+  }
+}

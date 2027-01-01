@@ -21,6 +21,7 @@ import { resolvePreferredCodexBinary } from './codex-auth.js';
 import { createInterface, type Interface as ReadlineInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
 import { debug } from '../debug/log.js';
+import { customerCliEnv } from '../kit/customer-cli-env.js';
 import {
   CodexAppServerError,
   type IncomingMessage,
@@ -468,8 +469,10 @@ export interface SpawnCodexAppServerOpts {
   remoteSocketPath?: string;
   /** Env vars merged onto current env · e.g. `CODEX_API_KEY`.
    *  ⛔⭐ 계약: 넘긴 값이 «이기고» 나머지 부모 env 는 «보존»된다. 그리고 이 병합은
-   *  `process.env` 를 «안 바꾼다» — 계정별 쿼터 측정(`usage --account`)이 여기에 걸려 있다. */
+   *  `process.env` 를 «안 바꾼다» — 계정별 쿼터 측정(`usage --account`)이 여기에 걸려 있다.
+   *  Set false only when the caller already built a complete child environment. */
   env?: Record<string, string>;
+  inheritParentEnv?: boolean;
   /** ⛔ 테스트 심 — 위 env 병합 계약을 무는 유일한 방법이다. 프로덕션은 항상 기본값. */
   spawnImpl?: typeof spawnChild;
   /** Working directory for the child · default current. */
@@ -593,8 +596,11 @@ function envValue(env: NodeJS.ProcessEnv, name: string, platform = process.platf
   return key ? env[key] : undefined;
 }
 
-function mergeSpawnEnv(overrides: Record<string, string> | undefined): NodeJS.ProcessEnv {
-  const merged = { ...process.env };
+function mergeSpawnEnv(
+  overrides: Record<string, string> | undefined,
+  inheritParentEnv = true,
+): NodeJS.ProcessEnv {
+  const merged: Record<string, string | undefined> = inheritParentEnv ? { ...process.env } : {};
   for (const [name, value] of Object.entries(overrides ?? {})) {
     if (process.platform === 'win32') {
       const existing = Object.keys(merged).find((candidate) => candidate.toUpperCase() === name.toUpperCase());
@@ -602,7 +608,7 @@ function mergeSpawnEnv(overrides: Record<string, string> | undefined): NodeJS.Pr
     }
     merged[name] = value;
   }
-  return merged;
+  return merged as NodeJS.ProcessEnv;
 }
 
 function findWindowsShellCommandCandidate(codexBinary: string, cwd: string, env: NodeJS.ProcessEnv): string | undefined {
@@ -739,7 +745,7 @@ export function spawnCodexRemoteTui(opts: {
   const spawnFn = opts.spawnImpl ?? spawnChild;
   return spawnFn(opts.codexBinary, buildCodexRemoteSideTabArgs(opts.socketPath).remoteTuiArgs, {
     cwd: opts.cwd,
-    env: { ...process.env, ...(opts.env ?? {}) },
+    env: customerCliEnv(mergeSpawnEnv(opts.env), 'codex') as NodeJS.ProcessEnv,
     stdio: 'inherit',
   });
 }
@@ -756,7 +762,7 @@ export function spawnCodexAppServer(
   // models ("requires a newer version of Codex"). See
   // resolvePreferredCodexBinary.
   const binary = opts.codexBinary ?? resolvePreferredCodexBinary();
-  const effectiveEnv = mergeSpawnEnv(opts.env);
+  const effectiveEnv = customerCliEnv(mergeSpawnEnv(opts.env, opts.inheritParentEnv !== false), 'codex') as NodeJS.ProcessEnv;
   const codeModeHost = resolveCodexCodeModeHostBinary(
     binary, opts.cwd ?? process.cwd(), effectiveEnv, opts.platform ?? process.platform,
   );

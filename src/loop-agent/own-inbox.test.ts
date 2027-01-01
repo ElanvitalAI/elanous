@@ -65,6 +65,20 @@ test('a tab question → delivered → one-line reply (reply_to) → seen ⊕ ac
   } finally { store.close(); }
 });
 
+test('a retryable request keeps durable retry pending without a delivered receipt or compatibility ack', async () => {
+  const { store } = fresh();
+  try {
+    const id = store.post({ from: 'OP', to: 'DSP', kind: 'question', intent: 'request', needsAck: true, body: 'Repair #59758' }).id;
+    const rep = await answerOwnInbox({ address: 'DSP', store, l0: 'OP', now: new Date(),
+      voice: async () => ({ reply: 'unused', refs: [], folded: false }),
+      door: async () => ({ retry: true, durableRetry: true, reply: '', refs: ['request-cells:retry'] }) });
+    expect(rep).toMatchObject({ read: 1, answered: 0, failed: [id] });
+    expect(store.db.query('SELECT message_id, recipient FROM msg_inbox_durable_retries').all()).toEqual([{ message_id: id, recipient: 'DSP' }]);
+    expect(store.listReceipts({ messageId: id }).map(r => `${r.state}:${r.source}`)).toEqual(['posted:ledger']);
+    expect(store.explicitAck('DSP', id)).toBeNull();
+  } finally { store.close(); }
+});
+
 test('a voice that throws leaves the mail delivered (not seen · not acked) and the next tick answers it · a folded voice writes no bus item', async () => {
   const { dir, store } = fresh();
   try {

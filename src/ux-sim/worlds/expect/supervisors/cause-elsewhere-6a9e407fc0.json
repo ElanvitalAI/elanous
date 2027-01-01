@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-6A9E407FC0": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "SendHead.setUp in seat-state/RES/tools/test_pregate_send_head.py includes graphs/policies/pregate-light.yaml and aligns expected stages with desktop-main-build, so pregate.worker no longer fails with FileNotFoundError."
+    }
+  }
+}

@@ -16,6 +16,7 @@
 //
 // 세 얼굴: 관측 = the rows ⊕ the case ledger (eln loop body hand-tab-health status · `eln loop owners` detect→act) / 판단 근거 =
 //   the graph's body.policies through pn() / 수복과 인계 = the ladder above · every door is a port (sims inject them).
+import { updateHelperTitle, updateHelperWorkspace } from '../../seat/update-helper-pane.js';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { BodyEnv } from '../registry.js';
@@ -377,7 +378,7 @@ export interface RemoteMigratePorts {
 /** The one-shot command on the hand's host: that host's own in-place move (same pane · same session · current install). Run in the
  *  seat folder so seat control authorizes the seat itself (sender = target · src/seat/seat-control.ts) — no OP identity crosses hosts. */
 export const remoteMigrateArgs = (seat: string, pane: ListedHandPane): string[] => [
-  'new', '--host', String(pane.host), '--ws', 'HND-OPS', '--cwd', String(pane.cwd), '--title', `update-seat ${seat}`, '--raw', '--',
+  'new', '--host', String(pane.host), '--ws', updateHelperWorkspace, '--cwd', String(pane.cwd), '--title', updateHelperTitle(seat), '--raw', '--',
   'els', 'update-seat', seat, '--in-place',
 ];
 
@@ -392,13 +393,29 @@ export async function remoteSeatMigrate(seat: string, pane: ListedHandPane, port
   if (!opened.ok || !opened.address) return { ok: false, mode, line: `${pane.host} els new 실패 — ${opened.line}`.slice(0, 200) };
   const waitMs = opts.waitMs ?? 60_000; const pollMs = opts.pollMs ?? 2_000;
   let result: { status?: string; reason?: string } | null = null;
-  for (let waited = 0; waited <= waitMs && !result; waited += pollMs) {
-    const text = await ports.read(opened.address);
-    const m = text ? /\{"status":"[^"]+"[^\n]*\}/u.exec(text) : null;
-    if (m) { try { result = JSON.parse(m[0]) as { status?: string; reason?: string }; } catch { result = null; } }
-    if (!result) await ports.sleep(pollMs);
+  const deadline = Date.now() + waitMs;
+  const timedOut = Symbol('remote read timeout');
+  try {
+    for (let waited = 0; waited <= waitMs && !result; waited += pollMs) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const text = await Promise.race([
+        Promise.resolve(ports.read(opened.address)),
+        // Bound a stalled remote screen read by the remaining deadline so other hands can proceed.
+        new Promise<typeof timedOut>(resolve => { timer = setTimeout(() => resolve(timedOut), Math.max(0, deadline - Date.now())); }),
+      ]).finally(() => { if (timer) clearTimeout(timer); });
+      if (text === timedOut) break;
+      const match = text?.match(/\{"status":"[^"]+"[^\n]*\}/u);
+      if (match) {
+        try { result = JSON.parse(match[0]); } catch { /* wait for a complete result */ }
+      }
+      // wait-reason: the update runs on another machine and only its pane tells when it is done
+      if (!result) await ports.sleep(pollMs);
+    }
+  } catch {
+    return { ok: false, mode, line: `${pane.host} update-seat ${seat} 응답을 읽지 못했다` };
+  } finally {
+    try { await ports.close(opened.address); } catch { /* the helper is hidden from the sidebar */ }
   }
-  try { await ports.close(opened.address); } catch { /* the helper pane is one-shot — a leftover exited pane is harmless */ }
   if (!result) return { ok: false, mode, line: `${pane.host} update-seat ${seat} 결과 없음(${Math.round(waitMs / 1000)}초)` };
   const line = `${pane.host} update-seat ${seat} ${result.status ?? '?'}${result.reason ? `(${result.reason})` : ''} — 같은 세션 · 턴 경계 이전`;
   return { ok: result.status === 'success', mode, line };

@@ -40,6 +40,14 @@ desktop_win_native_fallback:
   # While the process it started is still alive the app waits longer: 12-25, a clean Windows 11 PC, the first start after the
   # one-step unpack answered after 129 s (the virus scan now falls into the start).
   wake_wait_alive_ms: 300000
+  # A service that starts and ends again (12-30 walk: the app waited 120 s several times over and said so after 6-8 minutes) is
+  # started again this often, as long as the first tries end within start_tries_ms: after three early ends in a row the service
+  # leaves its one-file form (src/version/service-file.ts), so the fourth try is another way in. Then the person is told.
+  start_tries: 4
+  start_tries_ms: 12000
+  # «Send the problem» opens the person's own mail to the address of our home page and privacy page (CEO, 12-30). It is the one of
+  # storyboards/site/site2-two-sites.yaml; a test compares the two. Empty = no such button.
+  problem_mail: "joosung@elanvital.ai"
   # ~/.elanous/nexus/runtime.json — the same sidecar the macOS app reads (desktop-daemon-probe.yaml runtime_files).
   runtime_file: .elanous\nexus\runtime.json
   # The installer (bun bootstrap + package + dependencies): 370 s on the 12-14 test PC with an empty bun cache.
@@ -81,6 +89,8 @@ windows:
   simulation:
     daemon_port: 31415
   upgrade:
+    # false = the menu does not offer the switch to WSL. The way back to Windows stays for a PC that has switched.
+    menu_entry: true
     bind_host: "127.0.0.1"
     backup_dir: backups
     backup_prefix: wsl-prev-
@@ -106,7 +116,52 @@ windows:
       back: "Return to native Windows mode"
       native: "Native Windows mode selected. Reopen Elanous."
       wsl: "WSL mode selected. Reopen Elanous."
+      moved_wsl: "Elanous now runs in Ubuntu (WSL)"
+      # Said in the question before the switch and once more after it.
+      comes_along: "Your chats come along. The originals stay on Windows. API keys come along too. An AI you signed in to (ChatGPT, Claude and others) asks you to sign in once more in Ubuntu."
+      sign_in_again: "An AI you signed in to (ChatGPT, Claude and others) asks you to sign in once more here."
+      # The way back. Only the chats go back; the rest of Windows is as the person left it.
+      back_question: "Return to Elanous in Windows. The chats you had in Ubuntu come along, and the originals stay there. Settings, keys and projects you changed in Ubuntu are not copied."
+      # What the move would end. It never starts while an answer is being written or a terminal is open.
+      work:
+        answer: "Elanous is writing an answer. Moving now would end it. Press again when the answer is there."
+        terminal: "A terminal is open in Elanous. Moving would end what runs in it. Close your terminals in Elanous, then press again."
+        unknown: "If Elanous is writing an answer or a terminal is open in it, that ends."
+      chats:
+        sides: { windows: Windows, ubuntu: Ubuntu }
+        origin: { windows: "{title} (from Windows)", ubuntu: "{title} (from Ubuntu)" }
+        one: "Your chat came along."
+        every: "All {all} chats came along."
+        some: "{moved} of {all} chats came along."
+        both: "{both} chats went on in both places. You have both of each, and the name of the one that came says where from."
+        both_one: "One chat went on in both places. You have both, and the name of the one that came says where from."
+        failed: "These did not come along:"
+        more: "and {more} more"
+        kept: "They are still there on the {side} side."
+        unknown: "Not all chats could be moved this time. They are still there on the {side} side, and nothing is deleted."
+        why: { full: the disk is full, gone: its file is missing, unreadable: it could not be read or written }
+      moved_native: "Elanous now runs in Windows"
       pending: "Restart Windows and sign in. If setup stops, run elanous doctor --wsl again."
+      pending_reopen: "Windows restarts now to finish WSL. After you sign in, Elanous opens by itself and goes on from here."
+      continuing: "Continuing after the restart…"
+      stayed: "Elanous stays on Windows"
+      understood: "OK"
+      reasons:
+        ubuntu-used: "Elanous inside Ubuntu was already used (chats, a sign-in or keys), so nothing there was overwritten. Elanous goes on in Windows with everything you had. Ubuntu keeps its own: open the Ubuntu window and type elanous to use it."
+        ubuntu-not-ready: "The Ubuntu that is already on this PC did not answer, or it does not open with an ordinary user. Nothing in it was changed, and Elanous goes on in Windows. Open Ubuntu once from the Start menu. If it asks for a user, make one with a name in small letters. Then press «Linux side (WSL)…» again."
+        ubuntu-drives: "The Ubuntu that is already on this PC shows the Windows drives in another place than /mnt, so Elanous cannot read its files there. Nothing in it was changed, and Elanous goes on in Windows. To switch, take «root» and «enabled» out of [automount] in /etc/wsl.conf, run wsl --shutdown, and press «Linux side (WSL)…» again."
+        other-keys: "Ubuntu already holds other values for these keys: {names}. Nothing was changed, and Elanous goes on in Windows. To switch, open the Ubuntu window, remove them there with «elanous secret rm <name>», and press «Linux side (WSL)…» again."
+        no-same-version: "Ubuntu must get the same Elanous version as Windows, and no package of this version was found. Nothing was installed. Check the internet connection, or update Elanous, and press «Linux side (WSL)…» again."
+        unfinished: "The setup of Ubuntu did not finish after the restart, so Elanous goes on in Windows. Nothing of yours changed. To try again: File › Development environment › Linux side (WSL)…"
+        not-returned: "The switch to Ubuntu did not finish, and the return to Windows did not finish either. Nothing of yours changed. Press Retry, or close Elanous and open it again."
+        not-copied: "Ubuntu is ready, but your settings could not be copied into it, so Elanous goes on in Windows. Nothing of yours changed. To try again: File › Development environment › Linux side (WSL)…"
+      switching:
+        title: "Setting up the Linux side (WSL)"
+        approval: "Windows asks for permission for PowerShell. Press «Yes»."
+        starting: "Getting ready…"
+        copying: "Copying your settings from Windows into Ubuntu"
+        elapsed: "{min} min {sec} s so far. Still working."
+        keep: "You can keep using your PC. The first time it takes about 15 minutes, with one restart in between."
       continue_native: "Continue with native Windows"
       retry_native: "Retry"
       unknown: "Could not read the WSL distribution list. Continue without stopping WSL, or retry."
@@ -130,7 +185,49 @@ windows:
       back: "네이티브로 돌아가기"
       native: "네이티브 모드를 선택했습니다. Elanous를 다시 여세요."
       wsl: "WSL 모드를 선택했습니다. Elanous를 다시 여세요."
+      moved_wsl: "이제 Elanous 가 Ubuntu(WSL)에서 돌아가요"
+      comes_along: "대화도 함께 옮겨요. 원본은 Windows 에 그대로 남아요. API 키도 함께 옮겨요. 로그인해서 쓰던 AI(ChatGPT·Claude 등)는 Ubuntu 에서 한 번 더 로그인해야 해요."
+      sign_in_again: "로그인해서 쓰던 AI(ChatGPT·Claude 등)는 여기서 한 번 더 로그인해야 해요."
+      back_question: "Windows 의 Elanous 로 돌아가요. Ubuntu 에서 나눈 대화도 함께 옮기고, 원본은 그대로 남아요. Ubuntu 에서 바꾼 설정·키·프로젝트는 옮기지 않아요."
+      work:
+        answer: "지금 답을 쓰고 있어요. 옮기면 그 답이 끊겨요. 답이 끝난 뒤 다시 눌러 주세요."
+        terminal: "Elanous 안에 열린 터미널이 있어요. 옮기면 그 안에서 돌던 것이 끝나요. 터미널을 닫은 뒤 다시 눌러 주세요."
+        unknown: "답을 쓰는 중이거나 열린 터미널이 있으면 끝나요."
+      chats:
+        sides: { windows: Windows, ubuntu: Ubuntu }
+        origin: { windows: "{title} (Windows에서)", ubuntu: "{title} (Ubuntu에서)" }
+        one: "대화를 옮겼어요."
+        every: "대화 {all}개를 모두 옮겼어요."
+        some: "대화 {all}개 중 {moved}개를 옮겼어요."
+        both: "대화 {both}개는 양쪽에서 따로 이어졌어요. 둘 다 남겼고, 옮겨 온 쪽 이름에 어디서 왔는지 적었어요."
+        both_one: "대화 1개는 양쪽에서 따로 이어졌어요. 둘 다 남겼고, 옮겨 온 쪽 이름에 어디서 왔는지 적었어요."
+        failed: "옮기지 못한 대화"
+        more: "그 밖에 {more}개"
+        kept: "{side} 쪽에는 그대로 있어요."
+        unknown: "이번에는 대화를 다 옮기지 못했어요. {side} 쪽에 그대로 있고, 지워진 것은 없어요."
+        why: { full: 디스크가 가득 찼어요, gone: 대화 파일이 없어요, unreadable: 읽거나 쓸 수 없었어요 }
+      moved_native: "이제 Elanous 가 Windows 에서 돌아가요"
       pending: "Windows를 재시작하고 로그인하세요. 설치가 멈추면 elanous doctor --wsl을 다시 실행하세요."
+      pending_reopen: "WSL 설치를 마치려고 Windows 를 다시 시작해요. 다시 로그인하면 Elanous 가 저절로 열려 여기서부터 이어서 해요."
+      continuing: "Windows 를 다시 시작했고, 하던 설치를 이어서 하고 있어요"
+      stayed: "Elanous 는 Windows 에서 계속해요"
+      understood: "확인"
+      reasons:
+        ubuntu-used: "Ubuntu 안의 Elanous 를 이미 쓴 적이 있어서(대화·로그인·키) 덮어쓰지 않았어요. 지금 쓰던 것은 그대로 Windows 에서 계속 쓸 수 있어요. Ubuntu 안의 것도 그대로 있어요. Ubuntu 창을 열고 elanous 를 입력하면 쓸 수 있어요."
+        ubuntu-not-ready: "이 PC 에 있던 Ubuntu 가 답하지 않거나, 보통 사용자로 열리지 않아요. 그 안에 바꾼 것은 없고, Elanous 는 Windows 에서 계속해요. 시작 메뉴에서 Ubuntu 를 한 번 열어 주세요. 사용자를 만들라고 하면 이름을 영어 소문자로 정해 주세요. 그다음 «리눅스 환경 (WSL)…» 를 다시 눌러 주세요."
+        ubuntu-drives: "이 PC 에 있던 Ubuntu 는 Windows 드라이브를 /mnt 가 아닌 곳에 두고 있어서, 거기서는 Elanous 가 파일을 읽을 수 없어요. 그 안에 바꾼 것은 없고, Elanous 는 Windows 에서 계속해요. 옮기려면 /etc/wsl.conf 의 [automount] 에서 root 와 enabled 줄을 지우고 wsl --shutdown 을 실행한 뒤 «리눅스 환경 (WSL)…» 를 다시 눌러 주세요."
+        other-keys: "Ubuntu 에 이 키들이 다른 값으로 이미 있어요: {names}. 바꾼 것은 없고, Elanous 는 Windows 에서 계속해요. 옮기려면 Ubuntu 창에서 «elanous secret rm <이름>» 으로 지운 뒤 «리눅스 환경 (WSL)…» 를 다시 눌러 주세요."
+        no-same-version: "Ubuntu 에는 Windows 와 같은 판의 Elanous 를 넣어야 하는데, 이 판의 설치 파일을 찾지 못했어요. 설치한 것은 없어요. 인터넷 연결을 확인하거나 Elanous 를 업데이트한 뒤 «리눅스 환경 (WSL)…» 를 다시 눌러 주세요."
+        unfinished: "다시 시작한 뒤 Ubuntu 설치가 끝나지 않아서 Elanous 는 Windows 에서 계속해요. 쓰던 것은 그대로예요. 다시 하려면 파일 › 개발 환경 › 리눅스 환경 (WSL)… 를 눌러 주세요."
+        not-returned: "Ubuntu 로 옮기기를 마치지 못했고, Windows 로 되돌아가는 것도 아직 끝나지 않았어요. 쓰던 것은 그대로예요. 다시 시도를 누르거나, Elanous 를 닫았다가 다시 열어 주세요."
+        not-copied: "Ubuntu 는 준비됐지만 설정을 그쪽으로 옮기지 못해서 Elanous 는 Windows 에서 계속해요. 쓰던 것은 그대로예요. 다시 하려면 파일 › 개발 환경 › 리눅스 환경 (WSL)… 를 눌러 주세요."
+      switching:
+        title: "리눅스 환경(WSL)을 준비하고 있어요"
+        approval: "Windows 가 PowerShell 허락을 묻습니다. «예»를 눌러 주세요."
+        starting: "준비하고 있어요…"
+        copying: "Windows 의 설정을 Ubuntu 로 옮기고 있어요"
+        elapsed: "{min}분 {sec}초째예요. 계속하고 있어요."
+        keep: "그동안 PC 를 계속 써도 돼요. 처음에는 15분쯤 걸리고, 중간에 한 번 다시 시작해요."
       continue_native: "네이티브로 계속"
       retry_native: "다시 시도"
       unknown: "WSL 배포판 목록을 확인할 수 없습니다. WSL을 중지하지 않고 계속하거나 다시 시도하세요."

@@ -109,11 +109,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const expected = sample.orders.map(order => {
         const body = `[OP · 오더 · 기한 30분 · 다음 틱 검증] ${order.body}`;
         if (order.kind === 'cell') {
+          // A cell made by the machine names its maker, the path it is about and the scene that proves it.
           return [
             'release', 'checklist', 'add', order.cell,
             `${order.named} cannot act on ${order.symptom}: build the act or name the owner who has it`,
-            '--version', version, '--priority', 'P0', '--kind', 'code', '--owner', order.owner,
-            '--ref', 'graphs/policies/order-routes.yaml', '--body', body,
+            '--made-by', 'order-routes', '--version', version, '--priority', 'P0', '--kind', 'code', '--owner', order.owner,
+            '--ref', 'graphs/policies/order-routes.yaml', '--body', `${body}\n대상 경로: graphs/policies/order-routes.yaml`,
+            '--proof-universe', 'sim', '--proof-command', `eln sim run 'supervisors/GOAL-${order.cell}-PROOF'`,
             '--done', `An order for ${order.symptom} runs an act, and graphs/policies/order-routes.yaml names that act`,
           ];
         }

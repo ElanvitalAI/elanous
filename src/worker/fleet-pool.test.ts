@@ -9,7 +9,7 @@ const none = new Map();
 
 describe('fleet-pool policy', () => {
   test('the file has no count cap — only per-kind RAM/CPU, shapes, account concurrency, context, leases', () => {
-    expect(policy.bodies).toEqual({ gate: { rssMb: 5888, cpu: 2 }, 'hetero-cli': { rssMb: 900, cpu: 1 }, 'in-process': { rssMb: 160, cpu: 0.25 }, 'child-harness': { rssMb: 900, cpu: 1 }, pod: { rssMb: 2048, cpu: 1 }, 'hand-tab': { rssMb: 350, cpu: 0.5 } });
+    expect(policy.bodies).toEqual({ gate: { rssMb: 10240, cpu: 2 }, 'hetero-cli': { rssMb: 900, cpu: 1 }, 'in-process': { rssMb: 160, cpu: 0.25 }, 'child-harness': { rssMb: 900, cpu: 1 }, pod: { rssMb: 2048, cpu: 1 }, 'hand-tab': { rssMb: 350, cpu: 0.5 } });
     expect(policy.shapes).toEqual({ light: ['in-process', 'hetero-cli', 'child-harness', 'pod'], artifact: ['child-harness', 'hetero-cli', 'pod', 'in-process'], heavy: ['pod', 'child-harness', 'in-process'], stateful: ['hand-tab', 'pod'], interactive: ['hand-tab'] });
     expect([policy.parentBudgetTokens, policy.leaseTtlS, policy.preemptGraceS, policy.maxRedispatch, policy.goingAwayDir]).toEqual([24000, 90, 30, 6, 'RES/graph-state/going-away']);
     expect(policy.accountConcurrency['openai-codex']).toBe(24);

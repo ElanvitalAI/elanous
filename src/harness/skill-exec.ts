@@ -45,6 +45,19 @@ const HARNESS_EXEC_BLOCK_PATTERNS: readonly RegExp[] = [
   /consensus/i,         // *-consensus — 다수 에이전트 투표
 ];
 
+/** Reading Google mail, calendar, files and tables may start by itself. A request that sends, makes, changes or removes something waits for a
+ *  person, whatever list the caller brings. (The skill's own wrapper, skills/google-workspace/scripts/gws-safe.sh, refuses a write as well.) */
+const GOOGLE_WRITE = new RegExp([
+  String.raw`\b(?:send|reply|respond|forward|compose|write|create|make|add|invite|accept|decline|move|rename|edit|fill|upload|delete|remove|trash|archive|cancel)\b`,
+  // These are also names of things that are read («my schedule», «the latest update»), so the thing they act on must follow.
+  String.raw`\b(?:schedule|book|draft|change|update|share|copy|label|mark)\s+(?:a|an|the|my|it|this|that|these|those|all|with)\b`,
+  '보내|보낼|답장(?!\\s+찾아줘)|회신|써\\s*(?:줘|서|주)|만들|잡아|옮겨|옮기|바꿔|바꾸|고쳐|채워|올려|지워|지우',
+  '(?:발송|전송|전달|작성|생성|추가|등록|예약|초대|수락|거절|이동|변경|수정|공유|업로드|복사|삭제|취소|보관)\\s*(?:해|하|시켜)',
+].join('|'), 'iu');
+export function waitsForPerson(objective: string, skill: string): boolean {
+  return /^google-workspace$/i.test(skill) && GOOGLE_WRITE.test(objective);
+}
+
 /** Explicitly OP-approved defaults may bypass a broad config pattern block. */
 const HARNESS_EXEC_BLOCK_EXCEPTIONS: ReadonlySet<string> = new Set([
   'attractiveness-panel',
@@ -112,6 +125,7 @@ export async function execHarnessSkill(
   if (!top || !detect.unambiguous) return null;                       // 모호 → 실행 안 함
   if (top.score < SKILL_HINT_MIN_SCORE) return null;                  // 약한 신호 → 실행 안 함
   if (!top.matchedTriggers || top.matchedTriggers.length === 0) return null; // 명시 트리거만
+  if (waitsForPerson(objective, top.name)) return null;               // a write to Google waits for a person
   if (!allowlist.has(top.name)) return null;                          // allowlist 밖 → 실행 안 함(hint 만)
   try {
     const r = await invoke(objective, top.name);

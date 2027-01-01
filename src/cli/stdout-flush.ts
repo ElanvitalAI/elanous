@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { fstatSync, writeSync } from 'node:fs';
 import { format } from 'node:util';
 
@@ -10,13 +11,23 @@ export async function writeStderrFully(text: string): Promise<void> {
   await new Promise<void>((resolve) => { process.stderr.write(text.endsWith('\n') ? text : `${text}\n`, () => resolve()); });
 }
 
+const syncOutputCapture = new AsyncLocalStorage<(fd: 1 | 2, text: string) => void>();
+
+/** Capture direct descriptor writes only within an in-process CLI simulation. */
+export function withCapturedSyncOutput<T>(capture: (fd: 1 | 2, text: string) => void, run: () => T): T {
+  return syncOutputCapture.run(capture, run);
+}
+
 const STALL_WAITS = 1_000; // not-policy: about two seconds without progress, then the stream keeps the rest in memory
 
 /** Write every byte now. A pipe takes 64 KiB at a time; a reader that is slower than us is waited for. After a long stall the
  *  rest goes to the stream, so a paused reader (`| less`) never blocks this process and still gets everything. */
 export function writeFullySync(fd: 1 | 2, text: string): void {
+  const line = text.endsWith('\n') ? text : `${text}\n`;
+  const capture = syncOutputCapture.getStore();
+  if (capture) { capture(fd, line); return; }
   const stream = fd === 1 ? process.stdout : process.stderr;
-  const bytes = Buffer.from(text.endsWith('\n') ? text : `${text}\n`, 'utf8');
+  const bytes = Buffer.from(line, 'utf8');
   if (stream.writableLength > 0) { stream.write(bytes); return; } // keep the order of what is already queued
   for (let at = 0, waits = 0; at < bytes.length;) {
     try { at += writeSync(fd, bytes, at); waits = 0; }

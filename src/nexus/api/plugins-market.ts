@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { compare as compareSemver } from 'semver';
 import { listWizardDrafts, saveWizardDraft, type WizardResearchDraft } from '../../plugins/maker/wizard-generate.js';
 import { dirname, join } from 'node:path';
@@ -8,10 +8,11 @@ import { knownPackIds } from '../../plugins/core/known-packs.js';
 import { isDeclarationOnlyStudio, listStudios } from '../../plugins/core/studio.js';
 import { BUILTIN_DIR, USER_DIR } from '../../plugins/core/host.js';
 import { mayUseFeature, type FeatureViewer } from '../../members/feature-access.js';
+import { createCompanyWorkspaceStore } from '../../members/company-workspace.js';
 import { debug } from '../../debug/log.js';
 import { OFFICIAL_INDEX_KEYS } from '../../market/official-keys.js';
 import { verifyIndex, type MarketplaceIndex } from '../../market/signed-index.js';
-import { installPlugin, listInstalledPlugins, removePlugin, type InstallEvent } from '../../plugins/install/plugin-install.js';
+import { bringBackPluginFiles, installPlugin, keptFiles, listInstalledPlugins, removePlugin, type InstallEvent } from '../../plugins/install/plugin-install.js';
 import { updateMarket, type MarketFetchOptions } from '../../plugins/install/market-fetch.js';
 import { userConfigPath } from '../../user-config.js';
 import { jsonResponse } from './json-response.js';
@@ -160,7 +161,23 @@ export async function handlePluginWizardSave(req: Request, opts: MetaApiOpts, ro
 
 export function handlePluginsGet(req: Request, opts: MetaApiOpts, root?: string): Response {
   if (!checkAuth(req, opts)) return jsonResponse({ error: 'unauthorized' }, 401);
-  return jsonResponse(listInstalledPlugins(root).filter(plugin => !INTERNAL_JOBS.has(plugin.name)));
+  return jsonResponse(listInstalledPlugins(root).filter(plugin => !INTERNAL_JOBS.has(plugin.name)).map(plugin => {
+    // This is a declaration check only: never import a market studio to decide whether it can open.
+    try {
+      const loaded = loadPluginManifestFromDir(plugin.path, { id: plugin.name, main: './plugin.ts', allowClaudeManifest: true });
+      if (!loaded.manifest.studio) return plugin;
+      const present = (path: string) => {
+        try { lstatSync(path); return true; }
+        catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
+      };
+      if (!statSync(plugin.path).isDirectory()) throw new Error('studio directory unavailable');
+      const declarationOnly = loaded.manifest.id === plugin.name && isDeclarationOnlyStudio(loaded, present(join(plugin.path, 'plugin.ts')))
+        && !present(join(plugin.path, loaded.manifest.main));
+      return { ...plugin, studioBoundary: declarationOnly ? 'declaration-only' : 'unavailable' };
+    } catch {
+      return { ...plugin, studioBoundary: 'unknown' };
+    }
+  }));
 }
 
 export async function handleStudiosGet(req: Request, opts: MetaApiOpts, root?: string, pluginDirs: readonly string[] = [BUILTIN_DIR, USER_DIR]): Promise<Response> {
@@ -195,14 +212,16 @@ export async function handleStudiosGet(req: Request, opts: MetaApiOpts, root?: s
       let entries: string[];
       try { entries = readdirSync(dir); }
       catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error; }
-      for (const entry of entries) scan(join(dir, entry), entry);
+      // Keep discovery order stable across filesystems while retaining directory precedence.
+      for (const entry of entries.sort().reverse()) scan(join(dir, entry), entry);
     }
     for (const item of listInstalledPlugins(stateRoot)) {
       if (registered.has(`${item.market}/${item.name}/${item.version}`)) scan(item.path, item.name, true);
     }
     const known = new Set(knownPackIds(undefined, root));
     const studios = listStudios(manifests.values()).map(studio => {
-      const accessDecision = mayUseFeature(studio.id, { ...opts.featureViewer?.(req), studio: studio.access });
+      const accessDecision = mayUseFeature(studio.id, { ...opts.featureViewer?.(req), studio: studio.access, studioId: studio.id,
+        workspaceStore: createCompanyWorkspaceStore({ path: join(stateRoot, 'company-workspace.json') }) });
       return { ...studio, accessDecision, missingPacks: studio.packs.filter(pack => !known.has(pack)) };
     }).filter(studio => studio.accessDecision.state !== 'invalid' && (studio.accessDecision.state !== 'hidden' || studio.accessDecision.allowed)
       // a studio that declares itself hidden is not named to anyone it is not open for
@@ -283,6 +302,26 @@ export async function handlePluginsInstall(req: Request, opts: MetaApiOpts, root
     },
   });
   return new Response(stream, { headers: { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' } });
+}
+
+/** Folders of removed studios that hold files the person made. */
+export function handlePluginsKeptGet(req: Request, opts: MetaApiOpts, root?: string): Response {
+  if (!checkAuth(req, opts)) return jsonResponse({ error: 'unauthorized' }, 401);
+  return jsonResponse(keptFiles(root ?? elanousStateRoot()));
+}
+
+export function handlePluginsBringBack(req: Request, name: string, opts: MetaApiOpts, root?: string): Response {
+  if (!checkAuth(req, opts)) return jsonResponse({ error: 'unauthorized' }, 401);
+  if (!MARKET_NAME.test(name)) return jsonResponse({ error: 'bad_request' }, 400);
+  try {
+    const result = bringBackPluginFiles(name, root);
+    debug.log('nexus.plugins-market', 'bring-back', { name, ...result });
+    return jsonResponse(result);
+  } catch (error) {
+    const reason = safeReason(error);
+    debug.log('nexus.plugins-market', 'bring-back', { name, reason });
+    return jsonResponse({ error: reason }, 500);
+  }
 }
 
 export function handlePluginsRemove(req: Request, name: string, opts: MetaApiOpts, root?: string): Response {

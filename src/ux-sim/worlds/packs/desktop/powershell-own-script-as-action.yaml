@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: POWERSHELL-OWN-SCRIPT-AS-ACTION
+    module: src/ux-sim/sim-world/desktop/powershell-own-script-as-action.ts
+    tools: [pwsh]

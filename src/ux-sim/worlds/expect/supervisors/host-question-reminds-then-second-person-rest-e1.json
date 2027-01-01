@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-QUESTION-REMINDS-THEN-SECOND-PERSON-REST-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "An answer at any time (before reminder, between reminder and second-person escalation, after escalation, or with queued work pending) stops all host-question follow-ups at once."
+    }
+  }
+}

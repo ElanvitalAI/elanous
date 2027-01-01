@@ -29,6 +29,7 @@ import {
   readMissionWorkerEvents,
 } from '../../../agent-mission/mission-worker-events.js';
 import { resolveMissionName } from '../../../agent-mission/mission-name.js';
+import { testMissionClaim } from '../../../agent-mission/test-mission-claim.js';
 import type { ControlObservation, PtyControlDeps, RunSupervisor } from '../../../autopilot/pty-control-loop.js';
 import type { StreamLLMFn } from '../../../autopilot/llm-control-brain.js';
 import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
@@ -304,7 +305,7 @@ async function runS5LifecycleScenario(ctx: SimWorldScenarioContext): Promise<{ o
     }) as unknown as typeof spawn;
 
     writeSyntheticMissionLease(env.missionRoot, 'claude');
-    await runMissionOutWorker(env.missionRoot, rec.missionId, createProcessAgentRunner(env.missionRoot, scriptedSpawn));
+    await runMissionOutWorker(env.missionRoot, rec.missionId, createProcessAgentRunner(env.missionRoot, scriptedSpawn), testMissionClaim);
 
     const capturedEvents = readMissionWorkerEvents(env.missionRoot, rec.missionId).map((row) => row.event);
     const doneStatus = await runMissionCliJson(env.missionRoot, ['status', rec.missionId]);

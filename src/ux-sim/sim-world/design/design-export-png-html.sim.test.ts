@@ -9,7 +9,7 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-for (const scene of ['DESIGN-EXPORT-PNG-HTML', 'DESIGN-EXPORT-REPEAT', 'DESIGN-EXPORT-PREVIEW-PARITY']) {
+for (const scene of ['DESIGN-EXPORT-PNG-HTML', 'DESIGN-EXPORT-REPEAT', 'DESIGN-EXPORT-PREVIEW-PARITY', 'DESIGN-EXPORT-ANY-LANGUAGE']) {
   test(`SimKit design/${scene} exports the saved frame through the route (3 seeds)`, async () => {
     const parent = mkdtempSync(join(tmpdir(), 'sim-design-export-'));
     tempDirs.push(parent);

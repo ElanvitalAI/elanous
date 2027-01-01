@@ -53,6 +53,10 @@ export type ContentBlock =
   | { type: 'tool_result'; tool_use_id: string; content: string | ToolResultContentItem[]; isError?: boolean };
 
 export interface LLMMessage {
+  /** Display-only service notice. */
+  chatNotice?: true;
+  /** Local history ownership; never forwarded to the model provider. */
+  botTurnOwner?: string;
   role: 'system' | 'user' | 'assistant';
   /** Runtime check text stored separately from the answer; not sent to model providers. */
   finalAnswerCheckText?: string;
@@ -163,9 +167,22 @@ export interface LLMRequestHooks {
 
 export interface LLMOpts extends LLMRequestHooks {
   model?: string;
-  /** REVIEW-NATIVE-ACP-CHANNELS — the call must run on the subscription only: a provider with a paid key route (grok: XAI/GROK
-   *  API key · the 401 → key downgrade) refuses instead of paying. Providers with no paid route inside them ignore it. */
+  /** REVIEW-NATIVE-ACP-CHANNELS — the call must run on the subscription only: a provider with a login and a paid key route (grok: XAI/GROK
+   *  API key · the 401 → key downgrade; openai-codex: `llm.apiKey`) refuses instead of paying. Providers with no paid route inside them ignore it. */
   subscriptionOnly?: boolean;
+  /** Next to `subscriptionOnly`, for the owner's own things only: the AI the owner chose has no login here, just the key he wrote down for it.
+   *  That key may answer; the call still never moves on to another brain that costs money. Never set it for a guest. */
+  ownKey?: boolean;
+  /** Text in, text out: only a brain on the list in llm/words-only.ts may answer, and no tool goes along. */
+  wordsOnly?: boolean;
+  /** Require the Codex stream to resolve a named OAuth subscription before sending. */
+  requireNamedSubscription?: boolean;
+  /** A separately sourced OAuth subscription; never a key-based credential. */
+  subscriptionCredential?: () => Promise<{ account: string; state: import('../oauth/store.js').ProviderAuthState } | null>;
+  /** PAID-ROAD-BY-USE — the use this call serves (a row of llm/uses.yaml, or `terminal`). Without one it never goes on with a paid brain by itself. */
+  use?: string;
+  /** One line when the call goes on with a paid brain: the model really used, and why. */
+  onPaidSwitch?(line: string): void;
   /** OpenRouter Chat Completions structured output. Other providers keep their existing wire body. */
   responseFormat?: { type: 'json_schema'; json_schema: { name: string; strict: true; schema: Record<string, unknown> } };
   /** Explicit research surface verdict from the turn router. Relaxes early
@@ -179,6 +196,9 @@ export interface LLMOpts extends LLMRequestHooks {
    *  mark its launcher sets. A body works through the shell, so rounds without a file read never end its turn, and
    *  with no limit of its own it gets the seat's {@link SEAT_TOOL_LOOP_MAX_TURNS}, not the chat's. */
   bodyLoop?: boolean;
+  /** Called at the last moment before a request leaves, with the road it takes, also after a change of provider. A road that turns out to be
+   *  another one than its name says is named «<provider>:other-address». It may throw: then nothing is sent on that road. */
+  beforeRequest?(road: string, model: string): void;
   /** Reports the provider and model actually attempted, including fallbacks. */
   onResolvedProvider?(provider: string, model: string): void;
   /** The actual provider session opened for this answer, when the backend exposes it. */
@@ -215,6 +235,8 @@ export interface LLMOpts extends LLMRequestHooks {
   streamTotalTimeoutMs?: number;
   /** Optional per-request usage telemetry from the provider stream. */
   onUsage?(usage: LLMUsage): void;
+  /** The subscription account that answers this request, by its name on this host — called again when the request moves to another. */
+  onAccount?(name: string): void;
   onContextWindow?(window: { used: number; size: number; breakdown?: Record<string, number> }): void;
   /** Optional request-size policy. Providers that expose a serialized request
    *  can compact the normalized conversation before sending it. The callback
@@ -266,7 +288,8 @@ export interface LLMOpts extends LLMRequestHooks {
   /** Optional model role attached to this request's usage observation. */
   usageRole?: UsageRole;
   /** A person reads this answer as it comes (chat window · TUI · messenger). Omitted for a mission, a relay request or any call whose
-   *  answer a program reads: those get the model's words only, never a line meant for a person. */
+   *  answer a program reads: those get the model's words only, never a line meant for a person. When no provider is left the person
+   *  reads the refusal as text; every other caller gets it as an error (ProviderFallbackError). */
   personReads?: boolean;
   /** Optional per-call metering phase; absent calls keep the existing ledger shape. */
   usagePhase?: string;

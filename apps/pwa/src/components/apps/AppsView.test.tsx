@@ -5,7 +5,9 @@ import { DaemonContext } from '@/components/providers/DaemonProvider';
 import type { DaemonClient } from '@/lib/daemon-client';
 import { appOpenRequestKey, cellLayoutPolicy } from '@/lib/cell-layout';
 import { DESKTOP_APPS } from '@/lib/apps-client';
+import { screenWords } from '@/lib/screen-words';
 import { AppsView } from './AppsView';
+import { consentWords } from './RunnableAppCard';
 
 const card = { id: 'photo-booth', name: 'Photo Booth', icon: '📸', publisher: 'Instructor · KD class', description: 'Take a photo.', verified: true,
   source: 'shared', installed: false, permissions: ['camera'], consent: 'Uses: camera', needsConsent: true, entry: 'https://photo-booth--kd.elanous.app/', consentKey: '1.0.0|https://photo-booth--kd.elanous.app/|camera' };
@@ -52,7 +54,9 @@ test('three rows from one search · Run asks the one line first · Allow opens t
   const daemon = { client, config: { baseUrl: '', token: '', provider: '' }, setConfig: () => {}, sessionId: '', setSessionId: () => {} };
   await act(async () => root.render(createElement(DaemonContext.Provider, { value: daemon }, createElement(AppsView, { go: (u: string) => went.push(u) }))));
   await tick();
-  expect([...host.querySelectorAll('[data-elanous-apps-row] h2')].map((h) => h.textContent)).toEqual(['My apps', 'Shared with you', 'Marketplace']);
+  // A row with nothing in it is no heading; the box for a code stands in «Shared with you».
+  expect([...host.querySelectorAll('[data-elanous-apps-row] h2')].map((h) => h.textContent)).toEqual(['Shared with you']);
+  expect(host.querySelector('[data-elanous-apps-row="shared"] [data-elanous-apps-redeem]')).not.toBeNull();
   expect(host.querySelector('input[type=search]')?.getAttribute('placeholder')).toBe(DESKTOP_APPS.searchPlaceholder);
   const text = host.querySelector('[data-elanous-app-card="photo-booth"]')?.textContent ?? '';
   for (const piece of ['Photo Booth', 'Instructor · KD class', 'Take a photo.', 'Verified', 'Run']) expect(text).toContain(piece);
@@ -69,4 +73,11 @@ test('three rows from one search · Run asks the one line first · Allow opens t
   expect(went).toEqual(['/app/chat/']);
   expect(JSON.parse(memory.get(appOpenRequestKey(cellLayoutPolicy(), null)) ?? 'null')).toEqual({ id: 'photo-booth', name: 'Photo Booth', entry: card.entry, allow: ['camera'] });
   expect(JSON.parse(memory.get(DESKTOP_APPS.recentStorageKey) ?? '[]').map((a: { id: string }) => a.id)).toEqual(['photo-booth']);
+});
+
+test('the line of what an app uses is said in Korean; a thing the list does not know stays as written', () => {
+  const ko = (text: string) => screenWords(text, true);
+  expect(consentWords('Uses: camera, files in this project', ko)).toBe('쓰는 것: 카메라, 이 프로젝트의 파일');
+  expect(consentWords('Uses: camera, a new thing', ko)).toBe('쓰는 것: 카메라, a new thing');
+  expect(consentWords('Uses nothing on this computer.', ko)).toBe('이 컴퓨터의 것을 쓰지 않습니다.');
 });

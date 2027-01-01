@@ -9,13 +9,13 @@ import { createCodexBrain, directorPolicy, pickBrain, resolveDirectorRoute } fro
 
 const schema = { type: 'object', additionalProperties: false, required: ['scenes'], properties: { scenes: { type: 'array' } } };
 
-test('resolveDirectorRoute uses catalogRouteModelId and rejects missing or forbidden claude/glm routes', () => {
+test('resolveDirectorRoute uses catalogRouteModelId and rejects missing or forbidden routes; Claude may direct', () => {
   const resolved = resolveDirectorRoute(directorPolicy.codex_route, directorPolicy.forbidden_families);
   expect(resolved.modelId).toBe(catalogRouteModelId(directorPolicy.codex_route));
   expect(directorPolicy.forbidden_families).not.toContain(resolved.family);
 
   expect(() => resolveDirectorRoute('nonexistent-route-xyz', directorPolicy.forbidden_families)).toThrow(/nonexistent-route-xyz/);
-  expect(() => resolveDirectorRoute('claude-acp', directorPolicy.forbidden_families)).toThrow(/claude/i);
+  expect(resolveDirectorRoute('claude-acp', directorPolicy.forbidden_families).family).toBe('claude');
   expect(() => resolveDirectorRoute('glm', directorPolicy.forbidden_families)).toThrow(/glm/i);
   expect(() => resolveDirectorRoute('or-glm', directorPolicy.forbidden_families)).toThrow(/glm/i);
 });
@@ -118,6 +118,16 @@ test('createCodexBrain omits --image when no photo, enforces max_output_bytes, h
   expect(timeoutResult).toEqual({ status: 'timeout' });
 });
 
+test('a Codex that never answers counts as not signed in, and is told to stop', async () => {
+  let stopped = false;
+  const none = { has: async () => false, get: async () => null, list: async () => [], set: async () => {}, delete: async () => {} };
+  const picked = await pickBrain({
+    keys: none, seatsFile: join(tmpdir(), 'no-seats-here'), locale: 'ko', policy: { ...directorPolicy, check_s: 0.05 },
+    exec: (_file, _args, opts) => new Promise(() => { opts.signal?.addEventListener('abort', () => { stopped = true; }, { once: true }); }),
+  });
+  expect([picked.status, stopped]).toEqual(['none', true]);
+});
+
 test('pickBrain selects Codex subscription when signed in, reports pending when only OpenRouter key exists, or none with llm guidance', async () => {
   const scratch = mkdtempSync(join(tmpdir(), 'pick-brain-test-'));
   try {
@@ -187,10 +197,10 @@ test('pickBrain selects Codex subscription when signed in, reports pending when 
         keys: memoryKeyStore({}),
         seatsFile,
         locale: 'en',
-        policy: { ...directorPolicy, codex_route: 'claude-acp' },
+        policy: { ...directorPolicy, codex_route: 'glm' },
         codexLogin: async () => 'logged-in',
       }),
-    ).rejects.toThrow(/claude/i);
+    ).rejects.toThrow(/glm/i);
     expect(readdirSync(scratch)).toEqual(['seats.json']);
   } finally {
     rmSync(scratch, { recursive: true, force: true });

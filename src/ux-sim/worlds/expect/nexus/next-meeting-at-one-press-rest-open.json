@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/NEXT-MEETING-AT-ONE-PRESS-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30 NEXT-MEETING-AT-ONE-PRESS-REST-OPEN",
+      "reason": "Chromium measures the rendered SecretaryCard with app CSS at 402x874 and checks its title and Join and Map links fit in one row; the calendar-to-card path checks their destinations."
+    }
+  }
+}

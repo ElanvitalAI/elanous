@@ -25,8 +25,10 @@ export function noteLaunchWaits(goals: readonly WaitingGoal[], named: ReadonlyMa
   const codes: Record<string, number> = {}, said: { id: string; code: string }[] = [], over: WaitingGoal[] = [];
   for (const g of goals) {
     if (g.status !== 'verified') { if (g.wait && g.status === 'placed') { delete g.wait; changed = true; } continue; }
-    const since = g.wait?.since ?? [g.at, g.progressAt ?? g.at].sort().at(-1)!;
-    const hold = named.get(g.id) ?? { ...rest, hosts: [] }, late = +o.now - Date.parse(since) >= o.sayAfterMin * 60_000;
+    const hold = named.get(g.id) ?? { ...rest, hosts: [] };
+    const since = hold.code === 'same-failure' && g.wait?.code !== 'same-failure'
+      ? o.now.toISOString() : g.wait?.since ?? [g.at, g.progressAt ?? g.at].sort().at(-1)!;
+    const late = +o.now - Date.parse(since) >= o.sayAfterMin * 60_000;
     if (late && !g.wait?.said) { said.push({ id: g.id, code: hold.code }); codes[hold.code] = (codes[hold.code] ?? 0) + 1; }
     // Room cannot move a goal that now waits for something else, so it hands its first place back.
     g.wait = { since, at: o.now.toISOString(), code: hold.code, why: hold.why.slice(0, 200), ...(hold.hosts.length ? { hosts: hold.hosts } : {}),

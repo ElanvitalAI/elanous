@@ -26,9 +26,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         tool('sleep', '/bin/sleep 0.05');
         const folder = (id: string) => { const d = join(work, id); mkdirSync(join(d, 'a/b'), { recursive: true }); writeFileSync(join(d, 'a/b/file'), id); return d; };
         const end = (...paths: string[]) => spawnSync('sh', ['-c', `${DISCARD}\ndiscard "$@"`, 'check', ...paths],
-          { encoding: 'utf8', env: { ...process.env, HOME: home, ELN_DISCARD_HOME: join(home, 'd'), PATH: `${bin}:${process.env.PATH}` } });
+          { encoding: 'utf8', env: { ...process.env, HOME: home, ELN_DISCARD_HOME: join(home, 'd'), ELN_BOX_ROOT: root, PATH: `${bin}:${process.env.PATH}` } });
         const waiting = () => existsSync(join(work, '.eln-discard')) ? readdirSync(join(work, '.eln-discard')).length : 0;
-        return { root, work, home, folder, end, waiting, log: () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean),
+        return { root, work, tool, home, folder, end, waiting, log: () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean),
           others: (text: string) => writeFileSync(join(root, 'others'), text), idle: () => !existsSync(join(home, 'd/lock')) };
       };
 
@@ -72,6 +72,24 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       link.end(mine);
       assert.deepEqual([existsSync(mine), readdirSync(other)], [false, ['a']]);
       assert.ok(await until(link.idle));
+      // E5 (01-01, 12 of 25 servers) the box of a check stops everything the check started, also what has a session of its own: the service
+      // manager of the user starts the deleter, so it is not among them. The stand-in manager notes the name it was given.
+      const boxed = world('boxed'), me = spawnSync('id', ['-un'], { encoding: 'utf8' }).stdout.trim();
+      mkdirSync(join(boxed.root, 'var/lib/systemd/linger'), { recursive: true }); writeFileSync(join(boxed.root, 'var/lib/systemd/linger', me), '');
+      boxed.tool('systemd-run', `printf '%s\\n' "$*" > "${join(boxed.root, 'unit')}"
+while [ "$1" != -- ]; do case "$1" in --setenv=*) export "\${1#--setenv=}";; -p) shift;; esac; shift; done; shift
+"$@" </dev/null >/dev/null 2>&1 &`);
+      boxed.tool('nohup', `echo inside > "${join(boxed.root, 'inside')}"; exec /usr/bin/nohup "$@"`);
+      assert.equal(boxed.end(boxed.folder('done')).status, 0);
+      assert.ok(await until(() => boxed.waiting() === 0 && boxed.idle()), 'the deleter of the manager empties the bin');
+      assert.match(readFileSync(join(boxed.root, 'unit'), 'utf8'), /^--user --quiet --collect --unit=eln-discard-\d+-\d+ /u);
+      assert.equal(existsSync(join(boxed.root, 'inside')), false, 'nothing of it runs inside the check');
+      // E6 the manager refuses: it starts as before, and nothing stays
+      const refused = world('refused');
+      mkdirSync(join(refused.root, 'var/lib/systemd/linger'), { recursive: true }); writeFileSync(join(refused.root, 'var/lib/systemd/linger', me), '');
+      refused.tool('systemd-run', 'exit 1');
+      refused.end(refused.folder('done'));
+      assert.ok(await until(() => refused.waiting() === 0 && refused.idle()));
       return { ok: true };
     } catch (error) { return simWorldFailure(String(error), 'scripts/land/discard.sh'); }
   },

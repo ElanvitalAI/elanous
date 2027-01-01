@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TAKEN-BACK-AND-REPORTED-AGAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-30 TAKEN-BACK-AND-REPORTED-AGAIN",
+      "reason": "A record that a person took back from a sweep rests until the same failure is reported again; then it gets a repair goal, or a coordinator is called when its pull request is already over."
+    }
+  }
+}

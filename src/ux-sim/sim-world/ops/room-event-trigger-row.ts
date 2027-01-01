@@ -2,7 +2,7 @@ import { strict as assert } from 'node:assert';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DecisionLedger } from '../../../decisions/decision-ledger.js';
-import { runGraph } from '../../../graph-runner/runner.js';
+import { decideGraphApproval, runGraph } from '../../../graph-runner/runner.js';
 import { defaultConditionProbes } from '../../../loops/trigger-conditions.js';
 import { ROOM_MESSAGE_TOPIC, TRIGGER_EVENT_LEDGER, triggerEventLedgerPath } from '../../../loops/trigger-events.js';
 import { openTriggerRegistry, registerTrigger, tickTriggers, triggerDeclDefaults, type TriggerTickDeps } from '../../../loops/trigger-registry.js';
@@ -68,8 +68,15 @@ async function runRoomTriggerJourney(root: string): Promise<void> {
 apiVersion: elanous.dev/graph/v2
 graph: { id: ${GRAPH_ID}, version: 1.0.0, layer: flow, purpose: Reply in the requesting room thread }
 allow: { capabilities: [notify] }
-entry: reply
+entry: ask
 nodes:
+  - id: ask
+    type: hitl
+    with: { approval: 'Send the review card?' }
+    hitl:
+      options:
+        - { key: y, exit: approved }
+        - { key: N, exit: rejected, default: true }
   - id: reply
     type: notify
     requires: notify.room@1
@@ -80,6 +87,7 @@ nodes:
         - { id: approve, label: Approve }
         - { id: reject, label: Reject }
 edges:
+  - { from: ask, on: outcome, map: { approved: reply, rejected: failed } }
   - { from: reply, on: outcome, map: { done: done, failed: failed } }
 terminal: [done, failed]
 `);
@@ -100,7 +108,11 @@ terminal: [done, failed]
       now: () => clock, probes: defaultConditionProbes(), vars: { stateRoot: root, seatState: root },
       runGraph: async (_trigger, input, runId) => {
         runs.push(runId);
-        const result = await runGraph(file, { input: { ...input }, runId, quiet: true, deps: { root, capabilityProviders: providers } });
+        const parked = await runGraph(file, { input: { ...input }, runId, quiet: true, deps: { root, capabilityProviders: providers } });
+        assert.equal(parked.status, 'awaiting-approval');
+        assert.equal(parked.pending?.message, 'Send the review card? y → approved, N → rejected (default)');
+        decideGraphApproval(GRAPH_ID, runId, 'approved', 'person', root);
+        const result = await runGraph(file, { resumeRunId: runId, quiet: true, deps: { root, capabilityProviders: providers } });
         assert.equal(result.status, 'done', JSON.stringify(result.nodes.at(-1)));
         return { status: result.status, runId };
       },

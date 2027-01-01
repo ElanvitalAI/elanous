@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-MISSING-TOOL-RESTS-NO-SERVER": {
+      "expect": "green",
+      "greenSince": "0.4.33",
+      "reason": "A scene that misses a tool on one server is asked on another one, and that server goes on with the next cell; a server whose own copy of main is old still rests."
+    }
+  }
+}

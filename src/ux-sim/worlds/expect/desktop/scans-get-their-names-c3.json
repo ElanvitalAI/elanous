@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SCANS-GET-THEIR-NAMES-C3": {
+      "expect": "green",
+      "greenSince": "SCANS-GET-THEIR-NAMES-STEP-1",
+      "reason": "Runs the existing scan naming scene through the shipped action."
+    }
+  }
+}

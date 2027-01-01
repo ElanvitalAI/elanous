@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/KPI-OK-NEEDS-EVERY-PRIMARY-MEASURED": {
+      "expect": "green",
+      "reason": "A coordinator reports true only when every primary is measured and met; control is independent",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

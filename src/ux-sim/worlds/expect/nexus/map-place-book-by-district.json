@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/MAP-PLACE-BOOK-BY-DISTRICT": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Public Korean shop CSV converts into district files with manifest checksums; lookup fetches only the district, reuses cache offline, resolves renamed districts by code, and rejects tampered/cut-off files."
+    }
+  }
+}

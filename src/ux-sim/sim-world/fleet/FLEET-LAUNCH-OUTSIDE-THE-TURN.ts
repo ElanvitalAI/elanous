@@ -46,7 +46,7 @@ export function makeWorld(root: string, name: string, hosts: string[], ledger: L
   const launched: Array<{ host: string; batchId: string; goals: string[] }> = [];
   const waiters = new Map<string, { resolve: (r: { ok: boolean; detail: string }) => void; host: string }>();
   let refuseHosts = new Set<string>();
-  const unsureHosts = new Set<string>(), lentTo: Array<{ host: string; batch: string }> = [];
+  const unsureHosts = new Set<string>();
   let readBatchFn: ConductorPorts['readBatch'] = () => null;
   let drainFn: NonNullable<ConductorPorts['drain']> = () => null;
   let machineEndedFn: NonNullable<ConductorPorts['machineEnded']> = () => false;
@@ -66,12 +66,6 @@ export function makeWorld(root: string, name: string, hosts: string[], ledger: L
     drain: h => drainFn(h),
     machineEnded: (h, at) => machineEndedFn(h, at),
     endedBatches: async () => [],
-    borrow: (host, batch) => {
-      const had = lentTo.find(x => x.host === host);
-      if (had) return `lent to ${had.batch}`;
-      if (batch && host.startsWith('pool')) lentTo.push({ host, batch });
-      return null;
-    },
     launch: (async (host: string, batchId: string, goals: Array<{ id: string }>) => {
       launched.push({ host, batchId, goals: goals.map(g => g.id) });
       active++;
@@ -109,7 +103,6 @@ export function makeWorld(root: string, name: string, hosts: string[], ledger: L
     waiters,
     launched,
     unsureHosts,
-    lentTo,
     stats: () => ({ maxConcurrent, maxPerHost, active }),
     resolveAll: (ms = 90_000) => {
       nowMs += ms;
@@ -390,15 +383,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const end = readLedger(w.deps());
       assert.equal(Object.values(end.batches).filter(b => b.state === 'placed' && !b.launching).length, 2);
       assert.deepEqual(w.launched.map(x => x.goals[0]).sort(), ['G1', 'G2']);
-    }
-
-    // O6: A warm spot is lent when the goal is reserved, not when it starts, so nobody else gets it meanwhile.
-    {
-      const w = makeWorld(root, 'o6', ['pool-1'], { goals: { G1: goal('G1', 'verified') as never }, batches: {}, pregates: {} });
-      const run = nodeRefill(w.deps('refill-o6'), []);
-      for (let i = 0; i < 100 && w.waiters.size < 1; i++) await new Promise(r => setTimeout(r, 10));
-      assert.deepEqual(w.lentTo, [{ host: 'pool-1', batch: w.launched[0]?.batchId }]);
-      await started(w, run, 1);
     }
 
     // Req 8: claimShipRound takes over stale claim even if pid is alive, and refuses younger claim.

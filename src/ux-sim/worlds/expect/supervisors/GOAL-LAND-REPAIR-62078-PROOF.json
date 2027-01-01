@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62078-PROOF": {
+      "expect": "green",
+      "reason": "Placement uses work capacity, root safety remains independent, and cleanup follows each volume.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

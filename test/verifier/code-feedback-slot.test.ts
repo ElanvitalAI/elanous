@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { codeFeedbackBuiltin, __resetCodeFeedbackStateForTests, __setTscSpawnerForTests, type TscSpawnChild } from '../../src/verifier/builtins/code-feedback.js';
 import { TSC_RADIUS_POLICY_PATH, fileSlotPorts, loadTscRadiusPolicy } from '../../src/kit/tsc-radius/live.js';
 import { acquireSlot } from '../../src/kit/tsc-radius/index.js';
@@ -15,10 +15,14 @@ const ctx = { toolId: 'edit', surface: 'skill' } as const;
 beforeEach(() => {
   saved = Object.fromEntries(keys.map(k => [k, process.env[k]]));
   dir = mkdtempSync(join(tmpdir(), 'feedback-slot-'));
-  const policy = readFileSync(TSC_RADIUS_POLICY_PATH, 'utf8')
-    .replace(/mem_reserve_gb: \d+/, 'mem_reserve_gb: 0.001')
-    .replace(/land-full: 9\s+#/, 'land-full: 0.001 #');
+  const policy = readFileSync(TSC_RADIUS_POLICY_PATH, 'utf8');
   writeFileSync(join(dir, 'policy.yaml'), policy);
+  // The policy names its parts by file name (#43233): they lie beside the copy.
+  for (const [, part] of policy.matchAll(/^\w+: ([\w-]+\.yaml)$/gmu)) {
+    writeFileSync(join(dir, part!), readFileSync(join(dirname(TSC_RADIUS_POLICY_PATH), part!), 'utf8')
+      .replace(/mem_reserve_gb: \d+/, 'mem_reserve_gb: 0.001')
+      .replace(/land-full: \d+\s+#/, 'land-full: 0.001 #'));
+  }
   delete process.env.ELANOUS_TSC_SLOTS;
   process.env.ELANOUS_TSC_SLOT_DIR = dir;
   process.env.ELANOUS_TSC_RADIUS_POLICY = join(dir, 'policy.yaml');

@@ -17,11 +17,11 @@ SEAT=${ELANOUS_SEAT_STATE:-}; [ -n "$SEAT" ] || [ -n "${DR_DIR:-}" ] || SEAT=$(f
 DR=${DR_DIR:-$SEAT/OP/dr-1213}; W=${DR_WORK:-$DR/work}; LEDGER=${GOLDEN_LEDGER:-$DR/golden-ledger.tsv}
 POLICY=${GOLDEN_POLICY:-$T/../../graphs/policies/guardian-daily-golden.yaml}
 pol(){ [ -f "$POLICY" ] && awk -v k="$1" '$1==k":"{print $2; exit}' "$POLICY"; }
-PROJECT=${DR_GCP_PROJECT:-pearlplaygroud}; ZONE=${DR_GCP_ZONE:-asia-northeast3-a}; REGION=${ZONE%-*}
+PROJECT=${DR_GCP_PROJECT:-example-project}; ZONE=${DR_GCP_ZONE:-asia-northeast3-a}; REGION=${ZONE%-*}
 FAMILY=${DR_GOLDEN_FAMILY:-elanous-hq-golden}; KEEP=${DR_GOLDEN_KEEP:-$(pol golden_keep_last_n)}; KEEP=${KEEP:-3}; BMT=${DR_BUILDER_MACHINE:-n2-standard-8}
 # The spots share the SSD quota with the builder (12-23: 9,640 of 10,000 GB): pd-standard is outside it.
 BDT=${DR_BUILDER_DISK_TYPE:-pd-balanced}
-SA=${DR_GCP_SA:-elanous-ops-automation@pearlplaygroud.iam.gserviceaccount.com}
+SA=${DR_GCP_SA:-elanous-ops-automation@example-project.iam.gserviceaccount.com}
 REPO=${DR_HQ_REPO:-$(facts_path DEFAULT_HQ_REPO_SEGMENTS)}; HQD=$(basename "$(dirname "$REPO")")
 # G4 12-13: DR tools ride inside the image (same path under the HQ dir) so scene ② runs unattended on the cloud HQ VM.
 DRTOOLS=${DR_GOLDEN_TOOLS_DIR:-$DR/tools}

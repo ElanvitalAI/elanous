@@ -1657,7 +1657,7 @@ export function ShowroomLayout() {
                     data-testid={`showroom-add-agent-${brand}`}
                   >
                     <span className="font-medium">{brand}-cli</span>
-                    <span className="ml-1 text-[10px] text-zinc-500">CLI agent</span>
+                    <span className="ml-1 text-[11px] text-zinc-500">CLI agent</span>
                   </button>
                 ))}
               </div>
@@ -1693,7 +1693,7 @@ export function ShowroomLayout() {
               <Upload className="size-3.5" aria-hidden />
               Load
               {savedLayouts.length > 0 && (
-                <span className="ml-1 text-[10px] text-zinc-500">
+                <span className="ml-1 text-[11px] text-zinc-500">
                   {savedLayouts.length}
                 </span>
               )}
@@ -1715,7 +1715,7 @@ export function ShowroomLayout() {
                       data-testid={`showroom-load-${s.name}`}
                     >
                       <span className="font-medium">{s.name}</span>
-                      <span className="text-[10px] text-zinc-500">
+                      <span className="text-[11px] text-zinc-500">
                         {s.panels.length} panel · {new Date(s.savedAt).toLocaleString()}
                       </span>
                     </button>
@@ -1754,7 +1754,7 @@ export function ShowroomLayout() {
             DM
             {dmMode && (
               <span
-                className="ml-0.5 rounded bg-indigo-600 px-1 text-[9px] uppercase text-white"
+                className="ml-0.5 rounded bg-indigo-600 px-1 text-[11px] uppercase text-white"
                 data-testid="showroom-dm-toggle-on"
               >
                 on
@@ -1787,7 +1787,7 @@ export function ShowroomLayout() {
             mix
             {historyMode === 'mixed' && (
               <span
-                className="ml-0.5 rounded bg-fuchsia-600 px-1 text-[9px] uppercase text-white"
+                className="ml-0.5 rounded bg-fuchsia-600 px-1 text-[11px] uppercase text-white"
                 data-testid="showroom-history-mode-toggle-on"
               >
                 on
@@ -1819,7 +1819,7 @@ export function ShowroomLayout() {
             judge
             {roleJudgeBackend === 'local-llm' && (
               <span
-                className="ml-0.5 rounded bg-violet-600 px-1 text-[9px] uppercase text-white"
+                className="ml-0.5 rounded bg-violet-600 px-1 text-[11px] uppercase text-white"
                 data-testid="showroom-role-judge-toggle-on"
               >
                 LLM
@@ -1902,7 +1902,7 @@ export function ShowroomLayout() {
             {voice.active ? <Mic className="size-3.5" aria-hidden /> : <MicOff className="size-3.5" aria-hidden />}
             {voice.active && (
               <span
-                className="ml-0.5 rounded bg-emerald-600 px-1 text-[9px] uppercase text-white"
+                className="ml-0.5 rounded bg-emerald-600 px-1 text-[11px] uppercase text-white"
                 data-testid="showroom-voice-toggle-on"
               >
                 {voice.phase === 'listening' ? 'listen' : voice.phase}

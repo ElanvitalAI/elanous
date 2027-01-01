@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-E2E0B050FDD7E0773848-4762-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28 #61004",
+      "reason": "Synthetic events drive real gate-desk dispatch and check literal queue-change, inline-reservation and hold reasons."
+    }
+  }
+}

@@ -65,12 +65,12 @@ test('empty canvas adds one note to localStorage without changing YAML; read-onl
   const yaml = 'name: canvas\nnodes: []\n';
   let readonly!: ReturnType<typeof create>;
   await act(async () => { readonly = create(createElement(WorkflowGraph, { yaml, definition: { name: 'canvas', nodes: [] }, editable: false, onChangeYaml: () => { yamlChanges++; } })); });
-  expect(readonly.root.findAllByType('button').some((button) => button.children.includes('메모 추가'))).toBe(false);
+  expect(readonly.root.findAllByType('button').some((button) => button.children.includes('Add a memo'))).toBe(false);
   await act(async () => readonly.unmount());
 
   let renderer!: ReturnType<typeof create>;
   await act(async () => { renderer = create(createElement(WorkflowGraph, { yaml, definition: { name: 'canvas', nodes: [] }, editable: true, onChangeYaml: () => { yamlChanges++; } })); });
-  const add = renderer.root.findAllByType('button').find((button) => button.children.includes('메모 추가'))!;
+  const add = renderer.root.findAllByType('button').find((button) => button.children.includes('Add a memo'))!;
   expect(add).toBeDefined();
   add.props.onClick(); // Do not flush a note node into React Flow in the minimal test window.
   expect(loadNotes('canvas')).toEqual([{ id: 'note-1', x: 0, y: 0, text: '' }]);

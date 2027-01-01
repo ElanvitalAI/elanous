@@ -27,7 +27,8 @@ async function keeps(root: string): Promise<unknown> {
   const two = await chunkOf(root, 'whole', { pieces: 3, want: 0, hosts: 1, keepMost: MB20 }), state = join(root, 'state'), record = recordWorking(state, 'grid-fc-whole'), seen: unknown[] = [];
   const working = two.carry.working; Object.assign(two.carry, { working: (hosts: readonly string[]) => { working(hosts); record(new Map(hosts.map(h => [h, 1]))); seen.push(workingHosts(state).hosts); }, renew: () => { throw new Error('this chunk wants no seat'); } });
   const end = await two.run(); assert.deepEqual([end.done, end.stuck, end.said], [3, 0, 0], JSON.stringify(end));
-  for (const r of rows(two.w.dir)) assert.equal(git(two.w.repo('hq'), 'rev-parse', `${KEEP}fc-whole/${r.envelope}`), r.head);
+  const greens = rows(two.w.dir).filter(r => r.settled === 'taken'); assert.equal(greens.length, 3);
+  for (const r of greens) assert.equal(git(two.w.repo('hq'), 'rev-parse', `${KEEP}fc-whole/${r.envelope}`), r.head);
   assert.ok(seen.length > 0 && seen.every(h => JSON.stringify(h) === '{"cap-server":1}'), JSON.stringify(seen));
   await two.tick(); assert.deepEqual([two.book.over, workingHosts(state).hosts], ['the captain has ended', {}], 'after its end the server is free to go');
   assert.deepEqual([git(two.w.repo('hq'), 'for-each-ref', 'refs/grid-carry'), git(two.w.repo('cap-server'), 'for-each-ref', 'refs/grid-keep')], ['', ''], 'no name of the carrying is left');
@@ -45,7 +46,7 @@ async function keeps(root: string): Promise<unknown> {
   git(oc, 'update-ref', `refs/grid-keep/${id}`, stray); assert.deepEqual(odd.carry.keep(id, stray), { no: 'it does not come after the start of the chunk' });
   Object.assign(odd.carry, { look: () => ({ out: [], keep: [{ envelope: '0'.repeat(64), head: stray }], without: [], ended: false, quiet: 0 }), keep: () => { throw new Error('nobody keeps that'); } }); await carryOnce(odd.book, odd.carry);
   assert.equal(git(odd.w.repo('hq'), 'for-each-ref', 'refs/op-keep', 'refs/grid-carry'), '');
-  return { kept: rows(two.w.dir).length, tries };
+  return { kept: greens.length, tries };
 }
 export const simWorldScenarios: readonly SimWorldScenario[] = [{ id: 'GRID-CAPTAIN-KEEPS-AT-HQ', title: 'A server that goes away right after a piece is green takes no commit with it, and a server that works for a chunk is not idle', async run(ctx) {
   try { ctx.recorder.event('grid', { seen: await keeps(ctx.universeRoot) }); return { ok: true as const }; }

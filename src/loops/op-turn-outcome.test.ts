@@ -58,7 +58,8 @@ describe('retro draft carries the turn outcome', () => {
 
   test('turn_outcome: true reads the fed-state ledger under the run state root and flags request-only turns', () => {
     mkdirSync(join(dir, 'state', 'fed-state'), { recursive: true });
-    writeFileSync(join(dir, 'state', 'fed-state', 'facts.jsonl'), facts.map(f => JSON.stringify(f)).join('\n'));
+    // The legacy ledger prefix is append-ordered by time; backfills belong in day segments.
+    writeFileSync(join(dir, 'state', 'fed-state', 'facts.jsonl'), [...facts].sort((a, b) => a.ts.localeCompare(b.ts)).map(f => JSON.stringify(f)).join('\n'));
     retroDraft(ctx(true), { now: () => new Date(T('10:00')), run: () => ({ status: 0, stdout: '', stderr: '' }) });
     const text = readFileSync(join(dir, 'seat', 'OP', 'retro', 'R.md'), 'utf8');
     expect(text).toContain('- 턴 결과: OP 턴 5 · 행동 2 · ⚠ 요청만(상태 변화 0) 2 · 조용 1');

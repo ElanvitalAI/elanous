@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SCHEDULE-A-WINDOWS-JOB-C1": {
+      "expect": "green",
+      "greenSince": "SCHEDULE-A-WINDOWS-JOB-STEP-1",
+      "reason": "The real Windows action door validates Elanous actions, previews time and input for approval, isolates Elanous jobs, reports removed actions, and refuses replacement without confirmation."
+    }
+  }
+}

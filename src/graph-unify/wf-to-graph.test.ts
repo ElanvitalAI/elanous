@@ -8,10 +8,40 @@ import { runWorkflowViaGraphToCompletion as runWorkflowToCompletion } from './wf
 import { setWorkflowPin } from '../workflow-runtime/pin-data.js';
 import { join } from 'node:path';
 import { parseWorkflowYaml } from '../workflow-runtime/parser.js';
+import { validateWorkflow } from '../workflow-runtime/schema.js';
+import { simWorldScenarios } from '../ux-sim/sim-world/supervisors/GOAL-LAND-REPAIR-65780-PROOF.js';
 import { workflowToGraph, walkWorkflowGraph } from './wf-to-graph.js';
 import type { WorkflowDefinition, WorkflowDeps } from '../workflow-runtime/types.js';
 
 const workflow = (nodes: WorkflowDefinition['nodes']): WorkflowDefinition => ({ name: 'branch', description: 'branch', nodes });
+
+test('repair proof scene runs workflow validation and projection', async () => {
+  const events: unknown[] = [];
+  const result = await simWorldScenarios[0]!.run({ recorder: { event: (name: string, data: unknown) => events.push({ name, data }) } } as never);
+  expect(result).toEqual({ ok: true });
+  expect(events).toEqual([{ name: 'workflow-variants', data: { call: 'subgraph', nested: 'subworkflow', invalidRejected: true } }]);
+});
+
+test('validation keeps graph calls and subworkflows distinct after integration', () => {
+  const nodes = [
+    { id: 'call', call: 'unit@1', arguments: 'hello' },
+    { id: 'nested', kind: 'subworkflow', workflow: 'child-flow', inputs: { value: 'hello' } },
+  ];
+  const valid = validateWorkflow({ name: 'branch', description: 'branch', nodes });
+  expect(valid.ok).toBe(true);
+  expect(valid.workflow?.nodes).toEqual(nodes);
+  const projected = valid.workflow && workflowToGraph(valid.workflow);
+  expect(projected?.ok).toBe(true);
+  if (projected?.ok) expect(projected.graph.template.nodes.map(node => node.kind)).toEqual(['subgraph', 'subworkflow']);
+  for (const call of ['', '  ', 0, null]) {
+    const invalid = validateWorkflow({ name: 'branch', description: 'branch', nodes: [{ id: 'call', call }] });
+    expect(invalid.ok).toBe(false);
+    expect(invalid.issues).toContainEqual({ path: 'nodes[0].call', message: "'call' must be a non-empty string" });
+  }
+  const mixed = validateWorkflow({ name: 'branch', description: 'branch', nodes: [{ ...nodes[1], call: 'unit@1' }] });
+  expect(mixed.ok).toBe(false);
+  expect(mixed.issues).toContainEqual({ path: 'nodes[0]', message: "'call' cannot be combined with another node variant" });
+});
 
 test('projection orders join dependencies without dropping the original recipes or mutating YAML', () => {
   const input = workflow([
@@ -233,17 +263,57 @@ test('parallel and error-route executions retain workflow event/output shape wit
   } finally { resetElanousConfigDir(); rmSync(dir, { recursive: true, force: true }); }
 });
 
+for (const [file, call] of [
+  ['find-the-cause-together.yaml', 'union:group-chat@^1'],
+  ['pile-into-one-table.yaml', 'union:map-reduce@^1'],
+] as const) {
+  test(`${file} preserves its Union call in graph projection`, () => {
+    const path = join(import.meta.dir, '../../samples/workflows/templates', file);
+    const parsed = parseWorkflowYaml(readFileSync(path, 'utf8'));
+    expect(parsed.ok, JSON.stringify(parsed.issues)).toBe(true);
+    if (!parsed.workflow) throw new Error(`Could not parse ${file}`);
+    const projected = workflowToGraph(parsed.workflow);
+    expect(projected.ok).toBe(true);
+    if (!projected.ok) throw new Error(projected.reason);
+    const node = parsed.workflow.nodes.find(candidate => 'call' in candidate);
+    expect(node).toMatchObject({ call });
+    if (!node) throw new Error(`Missing Union call in ${file}`);
+    expect(projected.graph.recipes[node.id]).toEqual(node);
+    expect(walkWorkflowGraph(projected.graph)).toContain(node.id);
+  });
+}
+
+test('graph calls reject invalid or conflicting declarations and fail closed on execution', async () => {
+  for (const body of ['call: ""', 'call: unit@1\n    bash: echo', 'call: unit@1\n    arguments: 7', 'call: unit@1\n    kind: subworkflow']) {
+    const result = parseWorkflowYaml(`name: call-test\ndescription: test\nnodes:\n  - id: work\n    ${body}\n`);
+    expect(result.ok, body).toBe(false);
+  }
+  const parsed = parseWorkflowYaml('name: call-test\ndescription: test\nnodes:\n  - id: work\n    call: unit@1\n');
+  expect(parsed.ok).toBe(true);
+  if (!parsed.workflow) throw new Error('workflow missing');
+  const dir = mkdtempSync(join(tmpdir(), 'wf2g-call-'));
+  try {
+    setElanousConfigDir(join(dir, 'config'));
+    const result = await runWorkflowToCompletion({ workflow: parsed.workflow, arguments: '', artifactsDir: dir },
+      { callLLM: async () => '', runBash: async () => ({ stdout: '', stderr: '', exitCode: 0 }) });
+    expect(result.ok).toBe(false);
+    expect(result.outputs.work?.error).toContain('graph unit calls cannot be executed by the workflow runtime');
+  } finally { resetElanousConfigDir(); rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('all 21 repository workflow YAML files have a measured conversion rate', () => {
   const root = join(import.meta.dir, '../../samples/workflows');
   const paths = [root, join(root, 'templates')].flatMap(dir => readdirSync(dir).filter(name => name.endsWith('.yaml')).map(name => join(dir, name)));
-  expect(paths).toHaveLength(21);
+  // source: samples/workflows/ and samples/workflows/templates/ at this revision.
+  expect(paths).toHaveLength(26);
   const results = paths.map(file => {
     const parsed = parseWorkflowYaml(readFileSync(file, 'utf8'));
-    expect(parsed.workflow).toBeDefined();
+    expect(parsed.workflow, `${file}: ${JSON.stringify(parsed.issues)}`).toBeDefined();
     return { file, converted: parsed.workflow ? workflowToGraph(parsed.workflow) : null };
   });
   const converted = results.filter(result => result.converted?.ok).length;
-  expect(converted).toBe(21);
+  // source: samples/workflows/ and samples/workflows/templates/ at this revision.
+  expect(converted).toBe(26);
   expect(results.filter(result => !result.converted?.ok).map(result => result.file)).toEqual([]);
   for (const result of results) {
     if (!result.converted?.ok) continue;

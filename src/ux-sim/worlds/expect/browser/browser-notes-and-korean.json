@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-NOTES-AND-KOREAN": {
+      "expect": "green",
+      "reason": "A note goes to Saved without a notes folder, the drawer speaks Korean, the address begins with the site, and a step stays in the tab of its chat.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

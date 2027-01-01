@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PLAYBOOK-KEYS-FOR-EACH-SYSTEM
+    module: src/ux-sim/sim-world/desktop/playbook-keys-for-each-system.ts

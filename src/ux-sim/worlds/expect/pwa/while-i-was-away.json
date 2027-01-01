@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/WHILE-I-WAS-AWAY": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Partial: route covers computer view and acknowledgement; shipped mobile screen journey remains unverified."
+    }
+  }
+}

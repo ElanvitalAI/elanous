@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-A762EFE1EBE4712B4302-18264-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-FU-RECOVERY-A762EFE1EBE4712B4302-18264-PROOF",
+      "reason": "The real guests check command reports every readiness condition and succeeds when all independent observations are ready."
+    }
+  }
+}

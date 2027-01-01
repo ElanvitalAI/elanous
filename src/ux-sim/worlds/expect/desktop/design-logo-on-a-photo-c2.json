@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-LOGO-ON-A-PHOTO-C2": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The saved picture is made from the original file, in perspective and in its own proportions; the strength counts once; flat again is the file that came in."
+    }
+  }
+}

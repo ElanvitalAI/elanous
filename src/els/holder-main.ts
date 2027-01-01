@@ -67,11 +67,12 @@ async function main(): Promise<void> {
   const cols = num('--cols');
   const rows = num('--rows');
   const grace = num('--grace-ms');
+  const keepOutput = num('--keep-output');
   const holder = await startHolder({ stateRoot, paneId, cwd: arg('--cwd') ?? process.cwd(), command,
-    title: arg('--title') ?? command[0], env: contractEnv ? { ...paneEnv(),
+    title: arg('--title') ?? command[0], env: keepOutput ? {} : contractEnv ? { ...paneEnv(),
       ...Object.fromEntries(['ELANOUS_TRACK', 'ELANOUS_ELS_PARENT_PANE', 'ELANOUS_ELS_PARENT_SEAT', 'ELANOUS_ELS_WORKER_ID']
         .flatMap(key => process.env[key] === undefined ? [] : [[key, process.env[key]!]])) } : paneEnv(),
-    contractEnv, generationNonce: arg('--generation-nonce'),
+    contractEnv, generationNonce: arg('--generation-nonce'), ...(keepOutput ? { keepOutput } : {}),
     ...(cols !== undefined ? { cols } : {}), ...(rows !== undefined ? { rows } : {}),
     ...(grace !== undefined ? { exitGraceMs: grace } : {}) });
   // 외부 신호 = 명시적 종료: 자식을 죽이고 원장·소켓을 정리한 뒤 나간다. 그 외의 경로(접속 끊김)는 무시한다.

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CAPTAIN-SPREADS-GRIDS": {
+      "expect": "green",
+      "reason": "CAPTAIN-SPREADS-GRIDS: one job on two servers with a cut server, one result, no finished piece done again, local before spot before fixed.",
+      "greenSince": "2026-12-28T10:40:00.000Z"
+    }
+  }
+}

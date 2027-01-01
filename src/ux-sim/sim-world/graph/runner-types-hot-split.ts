@@ -25,7 +25,6 @@ export function replayRunnerTypesHotSplit(log: HotSplitIo['log'], useSplitPaths 
     readMap: () => ({ nodes: [], edges }),
     readRows: () => rows.slice(),
     append: row => { rows.push(row); },
-    addCell: () => {},
     cellDone: cell => complete && cell === CELL,
     log,
   };

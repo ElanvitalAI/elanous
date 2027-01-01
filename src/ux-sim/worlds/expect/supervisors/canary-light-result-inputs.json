@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CANARY-LIGHT-RESULT-INPUTS": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Completed light-check inputs and the existing canary scene are available."
+    }
+  }
+}

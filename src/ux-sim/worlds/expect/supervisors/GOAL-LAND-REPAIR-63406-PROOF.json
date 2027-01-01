@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63406-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Mission commands retain goal-file identity and HQ admission across independent servers, refusals and recovery."
+    }
+  }
+}

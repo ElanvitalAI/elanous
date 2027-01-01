@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-RECEIVER-OFFERS-MEMORY": {
+      "expect": "green",
+      "reason": "Receiver availability and project selection are checked against literals.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

@@ -31,3 +31,12 @@ deny:
     reason: 'No license: Fish Speech has no approved commercial license in this policy.'
   - aliases: [audiocraft, audiocraft-weights]
     reason: 'Non-commercial weights: AudioCraft weights are excluded from commercial production.'
+  # Read 2026-12-29. A weight that is free to download is not free to use in a customer's film.
+  - aliases: [ltx2-mlx]
+    reason: 'LTX-2 community licence: its use rules forbid a product that competes with the maker''s own film tools; a written yes is needed first.'
+  - aliases: [yue2-audiocpp]
+    reason: 'YuE2: non-commercial weights; not for films made for customers or for our own promotion.'
+  - aliases: [qwen-image-mlx]
+    reason: 'Not cleared: Qwen-Image-2.1 carries the qwen-research licence.'
+  - aliases: [minimax-music3-mlx, minimax-mlx]
+    reason: 'Not cleared: nobody has read the licence of the MiniMax-Music3 weights for this use yet.'

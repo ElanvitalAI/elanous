@@ -1,5 +1,6 @@
-import { readdirSync, realpathSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync } from 'node:fs';
 import { liveWatch } from '../util/live-watch.js';
+import { watchTree } from '../util/tree-watch.js';
 import { basename, dirname, join } from 'node:path';
 import { execGit } from '../git-fs/dirty.js';
 import { findGitDir } from '../git-fs/locate.js';
@@ -28,8 +29,13 @@ export interface GitLabels {
 }
 
 function worktreeRoot(cwd: string): string | null {
-  try { return findGitDir(realpathSync(cwd))?.root ?? null; }
-  catch { return null; }
+  try {
+    // A `.git` without a HEAD is no repository: Git looks further up, and so does the label. One left in /tmp made a checkout of all of /tmp (12-28).
+    for (let git = findGitDir(realpathSync(cwd)); git; git = dirname(git.root) === git.root ? null : findGitDir(dirname(git.root))) {
+      if (existsSync(join(git.gitDir, 'HEAD'))) return git.root;
+    }
+    return null;
+  } catch { return null; }
 }
 
 // What a label is made of inside a Git folder. The rest (objects, other worktrees, audit refs, FETCH_HEAD, lock files) changes for every
@@ -59,15 +65,19 @@ export function labelWatches(root: string, git: { gitDir: string; commonGitDir: 
     { dir: join(git.commonGitDir, 'refs'), recursive: true, matters: inGit('refs/') }];
 }
 
+/** Ends the watch. `ready`: the first look at the label waits for it, so no change falls between the look and the watch. */
+type RootWatch = (() => void) & { readonly ready?: Promise<unknown> };
+
 // Watch the checkout and the Git metadata its label is made of. A failed watch never
 // falls back to periodic git status; the cached answer remains available.
-function watchWorktree(root: string, changed: () => void): () => void {
+function watchWorktree(root: string, changed: () => void): RootWatch {
   const watchers = new Map<string, { close(): void }>();
-  let closed = false;
+  const trees: Array<Promise<void>> = [];
+  let closed = false, starting = true;
   const attach = ({ dir, recursive, matters }: LabelWatch): void => {
     if (closed || watchers.has(dir)) return;
     try {
-      const watcher = liveWatch(dir, { recursive, persistent: false }, (_event, file) => {
+      const told = (_event: string, file: string | null): void => {
         // A top folder made later is watched from then on; one that went away is forgotten, so that it can come back.
         if (dir === root) {
           const now = new Set(topFolders(root));
@@ -75,13 +85,17 @@ function watchWorktree(root: string, changed: () => void): () => void {
           for (const name of now) attach(topWatch(root, name));
         }
         if (file === null || matters(file)) changed();
-      });
+      };
+      const tree = recursive ? watchTree(dir, told) : undefined;
+      if (tree && starting) trees.push(tree.ready);
+      const watcher = tree ?? liveWatch(dir, { persistent: false }, told);
       watcher.on('error', () => { watcher.close(); if (watchers.get(dir) === watcher) watchers.delete(dir); });
       watchers.set(dir, watcher);
     } catch { /* unsupported or inaccessible watch: keep the cached answer */ }
   };
   for (const watch of labelWatches(root, findGitDir(root))) attach(watch);
-  return () => { closed = true; for (const watcher of watchers.values()) watcher.close(); };
+  starting = false;
+  return Object.assign(() => { closed = true; for (const watcher of watchers.values()) watcher.close(); }, { ready: Promise.all(trees) });
 }
 
 interface WorktreeLabel {
@@ -91,7 +105,7 @@ interface WorktreeLabel {
   probedAt: number;
   /** The one look due when the gap ends, so a change inside it shows without another listing. */
   due?: ReturnType<typeof setTimeout>;
-  close: () => void;
+  close: RootWatch;
   label?: GitLabel;
 }
 
@@ -99,7 +113,7 @@ export function createGitLabels(
   run: GitLabelRunner,
   now: () => number = () => performance.now(),
   resolveRoot: (cwd: string) => string | null = worktreeRoot,
-  watchRoot: (root: string, changed: () => void) => () => void = watchWorktree,
+  watchRoot: (root: string, changed: () => void) => RootWatch = watchWorktree,
   probeGapMs: number = REFRESH_MS,
 ): GitLabels {
   const worktrees = new Map<string, WorktreeLabel>();
@@ -144,6 +158,7 @@ export function createGitLabels(
       entry.probedAt = now();
       void (async () => {
         try {
+          if (entry.close.ready) await entry.close.ready;
           const label = await run(root);
           if (label) entry.label = label;
         } catch {

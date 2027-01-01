@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OPS-VALUE-REACH-CHECK-REST-REMAINING-REST-U1": {
+      "expect": "green",
+      "reason": "Synthetic reach checks, changed work limits on an empty host, and preservation of OPS-VALUE-REACH-CHECK.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

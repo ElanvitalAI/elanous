@@ -12,7 +12,7 @@ retention:
 
 clouds:
   gcp:
-    - { project: pearlplaygroud }
+    - { project: example-project }
     - { project: elanous-ops, account: joosung@elanvital.ai }
     - { project: elanous-user-ops, account: joosung@elanvital.ai }
   aws:
@@ -24,7 +24,7 @@ golden_roles:
     family: elanous-hq-golden
     # DR-GOLDEN-IMAGE (대표 12-13): bake from the newest family image (no source VM has to stay alive) — reader scripts/dr/hq-golden-bake.sh
     # via graphs/triggers/hq-golden-daily.yaml (05:10 · after the 04:40 full backup · before the 06:00 release).
-    source: { cloud: gcp, project: pearlplaygroud, from: family-latest }   # → elanous-ops once its credential is restored
+    source: { cloud: gcp, project: example-project, from: family-latest }   # → elanous-ops once its credential is restored
     method: builder-vm-from-family   # builder VM → rail-installed sha (git bundle) → live sanitize → stop → images create → builder deleted
     storage_location: asia-northeast3
     precheck: [secrets-zero-scan]

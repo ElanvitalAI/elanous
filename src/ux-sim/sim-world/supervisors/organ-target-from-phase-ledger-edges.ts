@@ -1,4 +1,5 @@
-// ORGAN-TARGET-FROM-PHASE-LEDGER-EDGES — Real BRD ticks via runCoordinatorTickCli fall back to YAML target on
+// ORGAN-TARGET-FROM-PHASE-LEDGER-EDGES — Real TRAIN-MANAGER ticks (its primary KPI is the land rate, the one the phase ledger sets; BRD's is the
+// roster depth since #60478) via runCoordinatorTickCli fall back to YAML target on
 // missing/expired/corrupted phase ledgers, keep consumer mail <= 1 across N consecutive below-threshold ticks,
 // and perform zero writes outside the temporary stateRoot.
 import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync, readFileSync } from 'node:fs';
@@ -40,7 +41,7 @@ function snapshotFiles(dir: string): Map<string, string> {
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'ORGAN-TARGET-FROM-PHASE-LEDGER-EDGES',
-    title: 'Real BRD ticks via runCoordinatorTickCli fall back to YAML target on missing/expired/corrupted phase ledgers, dedup consumer mail, and never write outside stateRoot',
+    title: 'Real TRAIN-MANAGER ticks via runCoordinatorTickCli fall back to YAML target on missing/expired/corrupted phase ledgers, dedup consumer mail, and never write outside stateRoot',
     async run(ctx) {
       const root = join(ctx.universeRoot, 'temp-state');
       const outsideRoot = join(ctx.universeRoot, 'outside-state');
@@ -54,7 +55,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const postToStore = (key: string, to: string, body: string, kind = 'request'): number | null => {
         const store = openMsgStore(msgDbPath);
         try {
-          const w = appendOnce(store, key, () => ({ from: 'BRD', to, body, kind, intent: messageIntent(kind), refs: [key.slice(0, 200)] }));
+          const w = appendOnce(store, key, () => ({ from: 'TRAIN-MANAGER', to, body, kind, intent: messageIntent(kind), refs: [key.slice(0, 200)] }));
           return w.fresh ? w.mail.id : null;
         } finally {
           store.close();
@@ -63,16 +64,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
 
       const outsideBefore = snapshotFiles(outsideRoot);
 
-      const tickBrd = async (claims: number, at: Date) => {
+      const tickLand = async (lands: number, at: Date) => {
         writeFileSync(join(sitDir, 'situation.json'), JSON.stringify({
           at: at.toISOString(),
-          readyToClaimPerH: claims,
+          landsPerH: lands,
           readyCells: 25,
         }));
         const w = world({
           root,
           ready: 25,
-          claims,
+          claims: lands,
           turn: [JSON.stringify({ summary: 'cell-body', commands: [{ cmd: 'cell-body', version: '0.4.27', cell: 'X', body: 'y' }] })],
         });
         const ports: Partial<CoordinatorTickPorts> = {
@@ -99,12 +100,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const prev = process.env.ELANOUS_STATE_DIR;
         process.env.ELANOUS_STATE_DIR = outsideRoot;
         try {
-          await runCoordinatorTickCli({ id: 'brd' }, ports);
+          await runCoordinatorTickCli({ id: 'train-manager' }, ports);
         } finally {
           if (prev === undefined) delete process.env.ELANOUS_STATE_DIR;
           else process.env.ELANOUS_STATE_DIR = prev;
         }
-        return JSON.parse(readFileSync(join(root, 'loop-agents/brd/last-tick.json'), 'utf8')) as {
+        return JSON.parse(readFileSync(join(root, 'loop-agents/train-manager/last-tick.json'), 'utf8')) as {
           kpiLine: string;
           kpiOk: boolean | null;
           flowKpiOk: boolean | null;
@@ -116,9 +117,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const t0 = new Date('2026-12-25T01:00:00Z');
 
       // 1. Missing phase ledger -> YAML default target (50). 35 < 50 -> breach.
-      const missingTick = await tickBrd(35, t0);
+      const missingTick = await tickLand(35, t0);
       ctx.recorder.event('edges.missing', missingTick);
-      if (missingTick.kpiLine !== 'ready_to_claim_per_hour 35 칸/h (target ≥ 50)' || missingTick.kpiOk !== false) {
+      if (missingTick.kpiLine !== 'lands_per_hour 35 /h (target ≥ 50)' || missingTick.kpiOk !== false) {
         return simWorldFailure('Missing phase ledger must fall back to YAML default target 50', JSON.stringify(missingTick));
       }
 
@@ -134,47 +135,47 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       if (!activeSet.ok) return simWorldFailure('Active phase set refused', JSON.stringify(activeSet));
       appendRow(root, activeSet.row);
 
-      const activeTick = await tickBrd(35, t0);
+      const activeTick = await tickLand(35, t0);
       ctx.recorder.event('edges.active', activeTick);
-      if (activeTick.kpiLine !== 'ready_to_claim_per_hour 35 칸/h (target ≥ 30)' || activeTick.kpiOk !== true) {
-        return simWorldFailure('Active ACCEL phase must set BRD target to 30', JSON.stringify(activeTick));
+      if (activeTick.kpiLine !== 'lands_per_hour 35 /h (target ≥ 30)' || activeTick.kpiOk !== true) {
+        return simWorldFailure('Active ACCEL phase must set the land target to 30', JSON.stringify(activeTick));
       }
 
       // 3. Expired phase ledger (t0 + 20m > 10m TTL) -> falls back to YAML default target 50.
       const expiredAt = new Date(t0.getTime() + 20 * 60_000);
-      const expiredTick = await tickBrd(35, expiredAt);
+      const expiredTick = await tickLand(35, expiredAt);
       ctx.recorder.event('edges.expired', expiredTick);
-      if (expiredTick.kpiLine !== 'ready_to_claim_per_hour 35 칸/h (target ≥ 50)' || expiredTick.kpiOk !== false) {
+      if (expiredTick.kpiLine !== 'lands_per_hour 35 /h (target ≥ 50)' || expiredTick.kpiOk !== false) {
         return simWorldFailure('Expired phase ledger must fall back to YAML default target 50', JSON.stringify(expiredTick));
       }
 
       // 4. Corrupted phase ledger -> falls back to YAML default target 50.
       writeFileSync(phaseLedgerPath(root), '{"v":1,"type":"desired","phase":"ACCEL"\n{not-json\n{"broken":true}\n');
       const corruptedAt = new Date(expiredAt.getTime() + 5 * 60_000);
-      const corruptedTick = await tickBrd(35, corruptedAt);
+      const corruptedTick = await tickLand(35, corruptedAt);
       ctx.recorder.event('edges.corrupted', corruptedTick);
-      if (corruptedTick.kpiLine !== 'ready_to_claim_per_hour 35 칸/h (target ≥ 50)' || corruptedTick.kpiOk !== false) {
+      if (corruptedTick.kpiLine !== 'lands_per_hour 35 /h (target ≥ 50)' || corruptedTick.kpiOk !== false) {
         return simWorldFailure('Corrupted phase ledger must fall back to YAML default target 50', JSON.stringify(corruptedTick));
       }
 
       // 5. N consecutive below-threshold flow ticks -> consumer mail <= 1.
       // Reset ledger & memory cleanly for the consecutive-ticks check.
       rmSync(phaseLedgerPath(root), { force: true });
-      const mem = fileAgentMemory(root, 'brd', 'OP');
+      const mem = fileAgentMemory(root, 'train-manager', 'OP');
       mem.writeState({ ...mem.readState(), kpiOk: true, breachSince: null });
 
       const tSeq0 = new Date('2026-12-25T02:00:00Z');
       const seqOffsetsMin = [0, 35, 65, 95];
       const seqResults = [];
       for (const offset of seqOffsetsMin) {
-        const res = await tickBrd(8, new Date(tSeq0.getTime() + offset * 60_000));
+        const res = await tickLand(8, new Date(tSeq0.getTime() + offset * 60_000));
         seqResults.push(res);
       }
       const store = openMsgStore(msgDbPath);
       const allMail = store.listAfter(0, 50);
       store.close();
       ctx.recorder.event('edges.consecutive', { seqResults, mailCount: allMail.length, mailKeys: allMail.map(m => m.refs) });
-      if (seqResults.some(r => r.kpiOk !== false || r.kpiLine !== 'ready_to_claim_per_hour 8 칸/h (target ≥ 50)')) {
+      if (seqResults.some(r => r.kpiOk !== false || r.kpiLine !== 'lands_per_hour 8 /h (target ≥ 50)')) {
         return simWorldFailure('Every consecutive below-threshold tick must record kpiOk false against target 50', JSON.stringify(seqResults));
       }
       if (allMail.length > 1) {

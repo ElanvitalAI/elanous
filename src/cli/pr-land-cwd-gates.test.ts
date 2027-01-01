@@ -1,14 +1,44 @@
 // `pr land --cwd <tree>` measures typecheck and mock-module restore against that tree, not process.cwd().
-import { expect, setDefaultTimeout, test } from 'bun:test';
+import { afterAll, beforeAll, expect, setDefaultTimeout, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { resolveTscScript, runGate } from '../../scripts/ci-typecheck-changed.js';
 import { runMockModuleRestoreGate } from '../../scripts/ci-mock-module-restore-gate.js';
 import { runPrLand, runPrLandMockModuleRestoreGate, runPrLandTypecheckGate, runPrLandTypecheckWithReceipt, shouldRefusePrLandLocalHeavySteps } from './pr-cli.js';
 
 setDefaultTimeout(60_000);
+
+const prevSlotDir = process.env.ELANOUS_TSC_SLOT_DIR;
+const prevTscBaseRef = process.env.TSC_BASE_REF;
+const prevGateRemoteChild = process.env.ELANOUS_GATE_REMOTE_CHILD;
+const prevK8sServiceHost = process.env.KUBERNETES_SERVICE_HOST;
+let testSlotDir: string | undefined;
+
+beforeAll(() => {
+  // The caller's base belongs to its checkout, not these independent fixture repositories.
+  delete process.env.TSC_BASE_REF;
+  // Remote gate runners set these flags to bypass HQ local-heavy guards; clear them so HQ guard tests stay deterministic.
+  delete process.env.ELANOUS_GATE_REMOTE_CHILD;
+  delete process.env.KUBERNETES_SERVICE_HOST;
+  if (!process.env.ELANOUS_TSC_SLOT_DIR) {
+    testSlotDir = mkdtempSync(join(tmpdir(), 'prland-tsc-slots-'));
+    process.env.ELANOUS_TSC_SLOT_DIR = testSlotDir;
+  }
+});
+
+afterAll(() => {
+  if (prevTscBaseRef === undefined) delete process.env.TSC_BASE_REF;
+  else process.env.TSC_BASE_REF = prevTscBaseRef;
+  if (prevGateRemoteChild === undefined) delete process.env.ELANOUS_GATE_REMOTE_CHILD;
+  else process.env.ELANOUS_GATE_REMOTE_CHILD = prevGateRemoteChild;
+  if (prevK8sServiceHost === undefined) delete process.env.KUBERNETES_SERVICE_HOST;
+  else process.env.KUBERNETES_SERVICE_HOST = prevK8sServiceHost;
+  if (prevSlotDir === undefined) delete process.env.ELANOUS_TSC_SLOT_DIR;
+  else process.env.ELANOUS_TSC_SLOT_DIR = prevSlotDir;
+  if (testSlotDir) rmSync(testSlotDir, { recursive: true, force: true });
+});
 
 test('pr land refuses local test-suite and PWA gates on HQ unless the heavy gate already ran remotely', () => {
   const seat = '/sim/home/elanous-hq/seats/OP';
@@ -17,6 +47,12 @@ test('pr land refuses local test-suite and PWA gates on HQ unless the heavy gate
   expect(shouldRefusePrLandLocalHeavySteps({}, 'MacBookProM5', seat, true)).toBe(false);
   expect(shouldRefusePrLandLocalHeavySteps({ CI: '1' }, 'MacBookProM5', seat, false)).toBe(true);
   expect(shouldRefusePrLandLocalHeavySteps({}, 'msb1', '/tmp/worktree', false)).toBe(false);
+});
+
+test('pr land allows local heavy steps inside remote gate runners when ELANOUS_GATE_REMOTE_CHILD or KUBERNETES_SERVICE_HOST is set', () => {
+  const seat = '/sim/home/elanous-hq/seats/OP';
+  expect(shouldRefusePrLandLocalHeavySteps({ ELANOUS_GATE_REMOTE_CHILD: '1' }, 'MacStudioB1', seat, false)).toBe(false);
+  expect(shouldRefusePrLandLocalHeavySteps({ KUBERNETES_SERVICE_HOST: '10.0.0.1' }, 'MacStudioB1', seat, false)).toBe(false);
 });
 
 test('pr land routes its in-process typecheck from an HQ symlink to the canonical checkout', () => {
@@ -215,6 +251,24 @@ test('runPrLand refuses HQ local heavy gates before invoking the test suite or P
     expect(pwaCalls).toBe(0);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+test('fixture gate rejects a foreign base and succeeds once it is isolated', () => {
+  const { dir, base } = docsOnlyTree();
+  try {
+    process.env.TSC_BASE_REF = 'not-a-fixture-revision';
+    const foreign = capture((log, error, exit) => runGate({ cwd: dir, log, warn: error, error, exit }));
+    expect(foreign.code).toBe(1);
+    expect(foreign.lines.join('\n')).toContain('변경 파일 수집 실패');
+    delete process.env.TSC_BASE_REF;
+    const isolated = capture((log, error, exit) => runGate({ cwd: dir, log, warn: error, error, exit }));
+    expect(isolated.code).toBe(0);
+    expect(isolated.lines.join('\n')).toContain(`base=${base}`);
+    expect(isolated.lines.join('\n')).toContain('[tsc-gate] PASS');
+  } finally {
+    delete process.env.TSC_BASE_REF;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('tsc gate reads both docs-only and TypeScript changes from --cwd', () => {
   const { dir, base, head } = docsOnlyTree();
   expect(base).not.toBe(head);
@@ -280,11 +334,28 @@ test('standalone CI gate refuses a dependency-free checkout even when installed 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+function hasAncestorBunTypes(startDir: string): boolean {
+  let current = startDir;
+  while (true) {
+    if (existsSync(join(current, 'node_modules', 'bun-types')) || existsSync(join(current, 'node_modules', '@types', 'bun-types'))) return true;
+    const next = dirname(current);
+    if (next === current) return false;
+    current = next;
+  }
+}
+
 test('a dependency-free worktree keeps the real target tsconfig and fails on missing bun-types using installed top-level tsc', () => {
-  const { dir } = docsOnlyTree();
+  const parent = hasAncestorBunTypes(tmpdir()) && !hasAncestorBunTypes('/tmp') ? '/tmp' : tmpdir();
+  const { dir } = docsOnlyTree(parent);
   const installed = mkdtempSync(join(tmpdir(), 'prland-installed-cli-'));
   try {
-    copyFileSync(join(import.meta.dir, '../../tsconfig.json'), join(dir, 'tsconfig.json'));
+    const targetTsconfig = join(dir, 'tsconfig.json');
+    copyFileSync(join(import.meta.dir, '../../tsconfig.json'), targetTsconfig);
+    if (hasAncestorBunTypes(dir)) {
+      const cfg = JSON.parse(readFileSync(targetTsconfig, 'utf8'));
+      cfg.compilerOptions = { ...cfg.compilerOptions, typeRoots: ['./node_modules/@types'] };
+      writeFileSync(targetTsconfig, JSON.stringify(cfg, null, 2));
+    }
     copyFileSync(join(import.meta.dir, '../../tsconfig.gate.json'), join(dir, 'tsconfig.gate.json'));
     rmSync(join(dir, 'node_modules'), { recursive: true, force: true });
     mkdirSync(join(dir, 'src'), { recursive: true });

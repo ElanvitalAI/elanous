@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ANTIBODY-TREATMENT-GUARDS": {
+      "expect": "green",
+      "reason": "Antibody design rejects duplicate, missing and future treatment evidence.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

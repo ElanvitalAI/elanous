@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62082-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-62082",
+      "reason": "Both default and explicitly supplied isolated rehearsal paths execute through the captain."
+    }
+  }
+}

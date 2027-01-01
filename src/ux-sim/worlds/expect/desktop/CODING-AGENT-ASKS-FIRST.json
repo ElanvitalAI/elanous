@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CODING-AGENT-ASKS-FIRST": {
+      "expect": "green",
+      "reason": "A coding AI starts from the chat only after one question, never for members, rooms, scheduled or started turns; the terminal and unattended roads are as before.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

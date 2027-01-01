@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-CAUSE-LANDING-PREGATE-REVIEW-1": {
+      "expect": "green",
+      "reason": "Restore the landing audit pregate review door: review-must-open is a per-PR hold, not a broken pregate-head door.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

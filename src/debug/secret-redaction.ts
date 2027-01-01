@@ -45,6 +45,8 @@ const SECRET_TEXT_RULES: readonly { readonly id: string; readonly re: RegExp; re
   { id: 'gitlab-pat', re: /\b(glpat-)[0-9A-Za-z_-]{20,}/g, to: '$1***' },
   { id: 'slack-token', re: /\b(xox[abprs]-)[0-9A-Za-z-]{10,}/g, to: '$1***' },
   { id: 'gcp-api-key', re: /\b(AIza)[0-9A-Za-z_-]{35}\b/g, to: '$1***' },
+  // Gemini keys made since 2026-05 («auth keys»). Google states no length, so every run of 20 or more counts.
+  { id: 'gemini-auth-key', re: /\b(AQ\.)[0-9A-Za-z_-]{20,}/g, to: '$1***' },
   { id: 'jwt', re: /\b(ey)[A-Za-z0-9_-]{10,}\.ey[A-Za-z0-9._\\/-]{10,}/g, to: '$1***' },
   // OP #97323 (JUD 20261119-1126 must 1) — AWS 이름 있는 자격 인자: 값 문자 종류와 무관하게 통째 가린다.
   // base64 블롭 규칙이 «/» 를 클래스에서 뺀 탓에 «/» 섞인 40자(wJalr…EXAMPLEKEY)가 3조각으로 나뉘어

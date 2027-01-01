@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-160CB17DB0B398DF383B-4696-PROOF": {
+      "expect": "green",
+      "reason": "The real desk reports an avoided verdict in the failure inbox.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

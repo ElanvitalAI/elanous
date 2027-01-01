@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/THE-WORD-UNKNOWN-IS-DECIDED": {
+      "expect": "green",
+      "greenSince": "THE-WORD-UNKNOWN-IS-DECIDED",
+      "reason": "Only an «unknown» word changes, only by changed lines that two conversations read, with a record and an undo."
+    }
+  }
+}

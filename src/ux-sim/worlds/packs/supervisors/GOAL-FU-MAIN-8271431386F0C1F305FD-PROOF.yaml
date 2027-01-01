@@ -1,0 +1,6 @@
+# 칸: FU-MAIN-8271431386F0C1F305FD · SCENE-AUTHOR-F003491D215022BB8F4DCFA0
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-FU-MAIN-8271431386F0C1F305FD-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-FU-MAIN-8271431386F0C1F305FD-PROOF.ts

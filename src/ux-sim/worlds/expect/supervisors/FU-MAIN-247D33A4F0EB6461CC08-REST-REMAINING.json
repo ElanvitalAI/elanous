@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-247D33A4F0EB6461CC08-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-247D33A4F0EB6461CC08-REST-REMAINING",
+      "reason": "The real dormant-writer security policy regression and its full existing suite pass."
+    }
+  }
+}

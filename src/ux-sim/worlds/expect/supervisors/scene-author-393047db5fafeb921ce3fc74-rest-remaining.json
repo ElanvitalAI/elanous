@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-AUTHOR-393047DB5FAFEB921CE3FC74-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-30T03:25:00.000Z",
+      "reason": "C1 literal scene proves diagnostic distinction, recovery add count=1, and scheduler fired/dispatched at the real supply-refill graph entry."
+    }
+  }
+}

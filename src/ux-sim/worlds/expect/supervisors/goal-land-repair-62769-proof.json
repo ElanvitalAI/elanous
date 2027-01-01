@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62769-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Member speech and unbound agent overflow remain functional together."
+    }
+  }
+}

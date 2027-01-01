@@ -9,6 +9,7 @@
 // taxonomy. Extracted from the original CameraAttachButton inline
 // fetch so each call site stays a thin presentation layer.
 
+import type { AttachmentOrigin } from '../../../../src/boot/attachment-policy';
 import { debugLog } from './debug';
 
 export interface AttachmentMeta {
@@ -32,6 +33,9 @@ export interface UploadAttachmentOpts {
   file: Blob;
   /** Override filename. Defaults to `(file as File).name` or `upload.bin`. */
   filename?: string;
+  /** Pasted into a terminal: the store keeps it for a week only. */
+  from?: AttachmentOrigin;
+  signal?: AbortSignal;
 }
 
 export type UploadAttachmentResult =
@@ -56,10 +60,12 @@ export async function uploadAttachment(opts: UploadAttachmentOpts): Promise<Uplo
   const form = new FormData();
   form.append('file', opts.file, filename);
   form.append('filename', filename);
+  if (opts.from) form.append('from', opts.from);
   try {
     const res = await fetch(`${baseUrl}/v1/attachments`, {
       method: 'POST',
       body: form,
+      ...(opts.signal ? { signal: opts.signal } : {}),
       ...(opts.token ? { headers: { authorization: `Bearer ${opts.token}` } } : {}),
     });
     if (!res.ok) {

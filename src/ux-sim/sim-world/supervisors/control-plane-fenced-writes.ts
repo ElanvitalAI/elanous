@@ -170,6 +170,90 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const zeroGenQueue = enqueueCanonical(queueFile, { pr: PR_NUM, note: 'zero-gen' }, { stateRoot, generation: 0 });
       const queueAfterZeroGen = readFileSync(queueFile, 'utf8');
 
+      // E1 edges: exercise each shipped write door against an out-of-contract input. Every fixture has all three
+      // control-plane files so the assertion catches a partial write, not merely a failed return value.
+      const edgeFiles = (edgeRoot: string): string[] => [
+        join(edgeRoot, 'land-graph', 'train', 'hq-lane.queue'),
+        join(edgeRoot, 'land-graph', 'ledger.jsonl'),
+        join(edgeRoot, 'hq', 'control-plane-fence.json'),
+      ];
+      const edgeSnapshot = (edgeRoot: string): string => edgeFiles(edgeRoot).map(file => {
+        if (!existsSync(file)) return `${file}:<missing>`;
+        return `${file}:${readFileSync(file, 'utf8')}`;
+      }).join('|');
+      const makeEdgeRoot = (name: string, fence: string, ledger: string): string => {
+        const edge = join(root, `e1-${name}`);
+        mkdirSync(join(edge, 'land-graph', 'train'), { recursive: true });
+        mkdirSync(join(edge, 'hq'), { recursive: true });
+        writeFileSync(join(edge, 'land-graph', 'train', 'hq-lane.queue'), '# hq-lease-generation: 2\n48101|edge-stable\n');
+        writeFileSync(join(edge, 'land-graph', 'train', 'hq-lane.queue.lk'), '');
+        writeFileSync(join(edge, 'land-graph', 'train', 'hq-lane.queue.lock'), '');
+        writeFileSync(join(edge, 'land-graph', 'ledger.jsonl'), ledger);
+        writeFileSync(join(edge, 'hq', 'control-plane-fence.json'), fence);
+        return edge;
+      };
+      const edgeFailures: string[] = [];
+      const edgeResults: { label: string; reason: string; unchanged: boolean }[] = [];
+      const checkEdge = (label: string, edge: string, operation: () => unknown): void => {
+        const before = edgeSnapshot(edge);
+        let reason = '';
+        try {
+          const result = operation();
+          if (result && typeof result === 'object' && 'reason' in result && typeof result.reason === 'string') reason = result.reason;
+          else if (result && typeof result === 'object' && 'ok' in result && result.ok === false) reason = 'operation returned failure without a reason';
+          else reason = 'operation returned success without a refusal reason';
+        } catch (error) {
+          reason = error instanceof Error ? error.message : String(error);
+        }
+        const unchanged = before === edgeSnapshot(edge);
+        edgeResults.push({ label, reason, unchanged });
+        if (!reason.trim() || /[\r\n]/u.test(reason.trim()) || !unchanged) {
+          edgeFailures.push(`E1 ${label}: expected non-empty single-line reason and zero diff; observed reason=${JSON.stringify(reason)} stateChanged=${!unchanged}`);
+        }
+      };
+      const stableEdgeLedger = JSON.stringify({ at: '2026-12-25T00:00:00Z', pr: PR_NUM, head: headSha, mode: 'live', event: 'landing', why: 'edge fixture', generation: 2 }) + '\n';
+      const emptyLedgerFence = makeEdgeRoot('empty-ledger-fence', '', '');
+      checkEdge('empty ledger and empty fence', emptyLedgerFence, () => {
+        appendLedger(emptyLedgerFence, {
+          at: '2026-12-25T00:00:04Z', pr: PR_NUM, head: headSha, mode: 'live', event: 'landing', why: 'must refuse', generation: 2,
+        });
+      });
+      const invalidPrEdge = makeEdgeRoot('invalid-pr', JSON.stringify({ latestGeneration: 2, holder: LEADER_B }) + '\n', stableEdgeLedger);
+      checkEdge('unknown PR id', invalidPrEdge, () => executeDirectLandGitFirst({
+        repo, pr: 99999, expectedHead: headSha, stateRoot: invalidPrEdge, snapshotRow: null, hqDeps: bDeps,
+        gh: () => ({ ok: true, status: 0, stdout: 'must not run\n', stderr: '' }),
+      }));
+      const unreadableLeaseEdge = makeEdgeRoot('unreadable-lease', JSON.stringify({ latestGeneration: 2, holder: LEADER_B }) + '\n', stableEdgeLedger);
+      const unreadableLeaseDeps: HqDeps = {
+        ...bDeps,
+        store: { read: () => { throw new Error('lease response unavailable'); }, cas: () => false },
+      };
+      checkEdge('unreadable lease response', unreadableLeaseEdge, () => enqueueCanonical(
+        join(unreadableLeaseEdge, 'land-graph', 'train', 'hq-lane.queue'), { pr: PR_NUM, note: 'must refuse' },
+        { stateRoot: unreadableLeaseEdge, hqDeps: unreadableLeaseDeps },
+      ));
+      const unresponsiveGhEdge = makeEdgeRoot('unresponsive-gh', JSON.stringify({ latestGeneration: 2, holder: LEADER_B }) + '\n', stableEdgeLedger);
+      checkEdge('unresponsive gh response', unresponsiveGhEdge, () => executeDirectLandGitFirst({
+        repo, pr: PR_NUM, expectedHead: headSha, stateRoot: unresponsiveGhEdge, snapshotRow: null, hqDeps: bDeps,
+        gh: () => ({ ok: false, status: null, stdout: '', stderr: '' }),
+      }));
+      const deniedGhEdge = makeEdgeRoot('denied-gh', JSON.stringify({ latestGeneration: 2, holder: LEADER_B }) + '\n', stableEdgeLedger);
+      checkEdge('gh permission denied', deniedGhEdge, () => executeDirectLandGitFirst({
+        repo, pr: PR_NUM, expectedHead: headSha, stateRoot: deniedGhEdge, snapshotRow: null, hqDeps: bDeps,
+        gh: () => ({ ok: false, status: 403, stdout: '', stderr: 'permission denied' }),
+      }));
+      const nonHolderEdge = makeEdgeRoot('non-holder', JSON.stringify({ latestGeneration: 2, holder: LEADER_B }) + '\n', stableEdgeLedger);
+      checkEdge('non-holder write', nonHolderEdge, () => enqueueCanonical(
+        join(nonHolderEdge, 'land-graph', 'train', 'hq-lane.queue'), { pr: PR_NUM, note: 'must refuse' },
+        { stateRoot: nonHolderEdge, hqDeps: aDeps },
+      ));
+      const expiredLeaseEdge = makeEdgeRoot('expired-lease', JSON.stringify({ latestGeneration: 2, holder: LEADER_B }) + '\n', stableEdgeLedger);
+      const expiredLeaseDeps: HqDeps = { ...bDeps, store: fileLeaseStore(leasePath, () => nowSec + 2_000) };
+      checkEdge('expired lease write', expiredLeaseEdge, () => enqueueCanonical(
+        join(expiredLeaseEdge, 'land-graph', 'train', 'hq-lane.queue'), { pr: PR_NUM, note: 'must refuse' },
+        { stateRoot: expiredLeaseEdge, hqDeps: expiredLeaseDeps },
+      ));
+
       const fenceState = readControlPlaneFence(join(stateRoot, 'hq', 'control-plane-fence.json'));
       const ledgerRows = readLedger(stateRoot);
       const landedRows = ledgerRows.filter(r => r.event === 'landed' && r.pr === PR_NUM);
@@ -185,6 +269,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         lateQueueOk: lateQueue.ok,
         lateLedgerRejected,
         zeroGenRejected: !zeroGenQueue.ok,
+        edgeCount: edgeResults.length,
+        edgeReasonsSingleLine: edgeResults.every(edge => edge.reason.trim().length > 0 && !/[\r\n]/u.test(edge.reason)),
+        edgeFilesUnchanged: edgeResults.every(edge => edge.unchanged),
+        edgeResults,
         latestGeneration: fenceState.ok ? fenceState.state?.latestGeneration : null,
       });
       ctx.recorder.event('simkit.metric', {
@@ -203,6 +291,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       if (lateQueue.ok || lateQueueTextBefore !== lateQueueTextAfter) diffs.push('late queue write from A was not rejected cleanly');
       if (!lateLedgerRejected || ledgerCountBeforeLate !== ledgerCountAfterLate) diffs.push('late ledger write from A was not rejected cleanly');
       if (zeroGenQueue.ok || queueAfterZeroGen !== lateQueueTextAfter) diffs.push('zero-generation queue write was not rejected cleanly');
+      diffs.push(...edgeFailures);
       if (!lateQueueTextBefore.startsWith('# hq-lease-generation: 2\n')) diffs.push('queue file did not carry generation 2');
       if (landedRows[0]?.generation !== 2) diffs.push(`landed ledger row generation: expected 2, observed ${String(landedRows[0]?.generation)}`);
       if (!fenceState.ok || fenceState.state?.latestGeneration !== 2) diffs.push(`fence latestGeneration: expected 2, observed ${JSON.stringify(fenceState)}`);

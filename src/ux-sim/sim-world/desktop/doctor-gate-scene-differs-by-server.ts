@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { remoteHandWrapper } from '../../../kit/remote-hand/index.js';
 import { liveHqMailBase } from '../../../kit/remote-hand/hq-mail-client.js';
@@ -52,15 +52,34 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       await waitFile(join(home, 'locked'));
       const firstPending = command(`${shim}:${process.env.PATH}`);
       await waitFile(join(home, 'contended'));
+      // The lock holder publishes the old lease it started before the move.
+      utimesSync(holder, new Date(), new Date());
       writeFileSync(join(home, 'release-lock'), '');
       await lock.exited;
       const first = await firstPending;
+      const oldAnswer = readFileSync(join(home, 'old-answer'), 'utf8');
+      const cacheBeforeMail = readFileSync(gate, 'utf8').trim();
       writeFileSync(join(home, 'release-mail'), '');
       const mailResult = await mail;
       const cacheAfterMail = readFileSync(gate, 'utf8').trim();
+      const observedAtMs = Date.now();
+      const holderStat = statSync(holder);
+      const gateStat = statSync(gate);
+      ctx.recorder.event('cache-before-second-command', {
+        observedAtMs,
+        holder: readFileSync(holder, 'utf8').trim(),
+        holderMtimeMs: holderStat.mtimeMs,
+        holderAgeMs: observedAtMs - holderStat.mtimeMs,
+        gate: cacheAfterMail,
+        gateMtimeMs: gateStat.mtimeMs,
+        gateAgeMs: observedAtMs - gateStat.mtimeMs,
+      });
       const second = await command();
       const detail = { first, second, mailResult, cacheAfterMail, calls };
       ctx.recorder.event('gate-move-and-late-mail', detail);
+      const expectedGate = `http://127.0.0.1:${p1}`;
+      if (oldAnswer !== answer(p0) || cacheBeforeMail !== expectedGate || cacheAfterMail !== expectedGate)
+        return { ok: false, reason: 'lease overlap: expected old mail answer and new gate before and after mail', diff: JSON.stringify({ expected: { oldAnswer: answer(p0), cacheBeforeMail: expectedGate, cacheAfterMail: expectedGate }, observed: { oldAnswer, cacheBeforeMail, cacheAfterMail } }) };
       if (first.code !== 0 || first.out !== 'gate-1' || second.code !== 0 || second.out !== 'gate-1' || cacheAfterMail !== `http://127.0.0.1:${p1}` || calls.join(',') !== '1:/hq/q,1:/hq/q')
         return { ok: false, reason: 'late mail replaced the moved gate', diff: JSON.stringify(detail) };
       return { ok: true };

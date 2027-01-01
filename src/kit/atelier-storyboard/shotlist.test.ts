@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { engineSeconds, splitDurations, policy } from './shotlist.js';
+import { billedShotLengths, engineSeconds, splitDurations, policy } from './shotlist.js';
 
 import {
   canRegenerate,
@@ -45,6 +45,16 @@ function fixture(): Shotlist {
     })),
   };
 }
+test('billed lengths exclude free and captured shots and disappear when no rounding is needed', () => {
+  const list = shots(fixture());
+  expect(Object.values(billedShotLengths(list)!)).toEqual([6, 4, 24]); // source: graphs/policies/higgsfield.yaml
+  list[0].pick.source = 'free';
+  list[1].capture = { reasons: [] };
+  expect(Object.values(billedShotLengths(list)!)).toEqual([4, 4, 16]); // source: graphs/policies/higgsfield.yaml
+  for (const shot of list) shot.dur_s = 4;
+  expect(billedShotLengths(list)).toBeUndefined();
+  expect(billedShotLengths([])).toBeUndefined();
+});
 test('YAML round trip and named validation errors', () => {
   const board = fixture();
   expect(parseShotlist(serializeShotlist(board))).toEqual({ ok: true, value: board });

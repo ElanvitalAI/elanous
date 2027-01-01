@@ -16,7 +16,7 @@ import { resetLlmAccountPackCache } from '../../../kit/resource-facts/llm-accoun
 import { resetLlmDecisionCache } from '../../../kit/resource-facts/llm-decide.js';
 import { llmAccountsViewYaml, llmPackView } from '../../../kit/resource-facts/llm-pack.js';
 import { applySeatModelDirective, pickHandModel, readSeatModelDirective, usedShareFromSnapshot, writeSeatModelDirective } from '../../../seat/model-by-difficulty.js';
-import { enforceHandModelPolicy, readHandModelEnforceReceipts } from '../../../seat/hand-model-enforce.js';
+import { enforceHandModelPolicy, handPickSeed, readHandModelEnforceReceipts } from '../../../seat/hand-model-enforce.js';
 import type { BoardCell } from '../../../steward/space/work-next.js';
 import { clearSessionProvider, getSessionProvider, setSessionProvider } from '../../../tui-client/session-provider.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
@@ -87,7 +87,7 @@ async function enforce(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOu
     // ② 정책 국면 전환: 지금 공급 계획(라이브 walk — 현재 팩)은 다른 pick 을 낸다(실측 상태와 불일치).
     const snap = snapOf([20, 40, 60], 30, 300);
     const shareNow = (provider: string) => usedShareFromSnapshot(snap, provider);
-    const pickNow = (['easy', 'medium', 'hard'] as const).map((t) => pickHandModel(t, shareNow, { use: 'implementation' }));
+    const pickNow = (['easy', 'medium', 'hard'] as const).map((t, i) => pickHandModel(t, shareNow, { use: 'implementation', seed: handPickSeed(HANDS[i]!, cells[i]!.id) })); // the sweep draws the mix with the seat's cell since #47994
     if (pickNow.some((p) => p.none)) return fail('policy-no-pick', pickNow.map((p) => (p.none ? p.note : `${p.provider}/${p.model}`)));
     const wantNow = pickNow.map((p) => `${p.provider}/${p.model}`);
     if (wantNow.join('|') === ranOld.join('|')) return fail('policy-unchanged', { ranOld, wantNow }); // 전환 전제: 국면이 pick 을 바꿨다

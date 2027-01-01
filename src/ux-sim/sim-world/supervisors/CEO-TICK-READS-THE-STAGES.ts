@@ -4,12 +4,26 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { starters } from '../../../kit/op-mandate/index.js';
 import { runCeoTick } from '../../../kit/op-mandate/live.js';
+import { loadOrderRoutes } from '../../../msg/order-routes.js';
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'CEO-TICK-READS-THE-STAGES',
   title: 'The CEO tick names the red stages, and a deviation that its order did not clear becomes one search for the cause',
   async run({ universeRoot: root, recorder }) {
+    const routes = loadOrderRoutes().symptoms;
+    const expectedRoutes: Record<string, string> = {
+      supply: 'STAGE-RED-CAUSE-SUPPLY', hands: 'STAGE-RED-CAUSE-HANDS', impl: 'STAGE-RED-CAUSE-IMPL',
+      pregate: 'STAGE-RED-CAUSE-PREGATE', review: 'STAGE-RED-CAUSE-REVIEW', judge: 'STAGE-RED-CAUSE-JUDGE',
+      'cheap-check': 'STAGE-RED-CAUSE-CHEAP-CHECK', train: 'STAGE-RED-CAUSE-TRAIN',
+      land: 'STAGE-RED-CAUSE-LAND', 'rail-install': 'STAGE-RED-CAUSE-RAIL-INSTALL',
+    };
+    for (const [stage, cell] of Object.entries(expectedRoutes)) {
+      const route = routes[`cause-search:${stage}`];
+      if (route?.cell !== cell || route.find !== true || route.act !== undefined) {
+        return { ok: false, reason: `stage cause route changed: ${stage}`, diff: JSON.stringify(route) };
+      }
+    }
     const t0 = Date.parse('2026-12-23T00:31:00Z'), at = (tick: number) => t0 + tick * 15 * 60_000;
     const file = (path: string, value: unknown) => { mkdirSync(join(root, path, '..'), { recursive: true }); writeFileSync(join(root, path), JSON.stringify(value)); };
     const stage = (id: string, value: number, red: boolean) => ({ id, owner: `${id}-owner`, why: `${id} ${value}`, red, value });

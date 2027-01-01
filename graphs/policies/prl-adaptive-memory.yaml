@@ -1,0 +1,5 @@
+# Host free-memory admission and runtime suspension for Parallels carriers.
+tiers:
+  - { free: 60, memoryMb: 16384, cpus: 6 }
+  - { free: 40, memoryMb: 8192, cpus: 4 }
+suspend_free_percent: 30

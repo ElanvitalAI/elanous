@@ -21,9 +21,9 @@ const T0 = new Date('2026-12-12T22:50:00.000Z');
 const tmp = (): string => mkdtempSync(join(tmpdir(), 'fh-'));
 
 describe('fed-health-ledger policy', () => {
-  test('shipped table parses with the five health classes', () => {
+  test('shipped table parses with the six health classes', () => {
     expect(policy).not.toBeNull();
-    expect(policy.classes.map(c => c.id)).toEqual(['kpi-unacted', 'coordinator-contract', 'resource-saturation', 'release-mismatch', 'diagnosis-misjudge']);
+    expect(policy.classes.map(c => c.id)).toEqual(['kpi-unacted', 'coordinator-contract', 'ops-value-ending', 'resource-saturation', 'release-mismatch', 'diagnosis-misjudge']);
   });
   test('classify: the 12-12 intake keys', () => {
     expect(classifyFedHealth(policy, 'absent:outcome-kpi-breach-unacted@2026-12-12T22:24:00.000Z')?.id).toBe('kpi-unacted');

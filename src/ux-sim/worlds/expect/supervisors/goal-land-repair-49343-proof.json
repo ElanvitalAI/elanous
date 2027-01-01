@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-49343-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-49343",
+      "reason": "The real Rail scene preserves pinned installation and drift refusal; the landing tick requires a green same-head receipt and refuses conflict or red results.",
+      "productFiles": [
+        "src/cli/rail-ledger-cli.ts"
+      ]
+    }
+  }
+}

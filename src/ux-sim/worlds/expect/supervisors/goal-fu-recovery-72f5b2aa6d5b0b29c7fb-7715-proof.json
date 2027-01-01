@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-72F5B2AA6D5B0B29C7FB-7715-PROOF": {
+      "expect": "green",
+      "greenSince": "0.4.34",
+      "reason": "Busy workers are a capacity wait; the supervisor tells the server owner instead of opening a repair."
+    }
+  }
+}

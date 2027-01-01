@@ -111,7 +111,7 @@ test('concurrent GETs share one in-flight collection', async () => {
   });
   const first = request(handler);
   const second = request(handler);
-  await Promise.resolve();
+  await Bun.sleep(0);
   expect(calls).toBe(1);
   release(report);
   expect((await first)?.status).toBe(200);
@@ -127,19 +127,31 @@ test('usage fan-in stays synchronous past app-host routing and skips app routes'
     return new Promise<UnifiedUsageReport>((resolve) => { release = resolve; });
   });
   const state = createNexusState({ nexusVersion: 'test', phase: 'test' });
-  const send = () => routeRequest(new Request('http://localhost/v1/usage', {
-    headers: { authorization: 'Bearer owner-token', 'sec-fetch-site': 'cross-site' },
-  }), {
+  const opts = {
     state, registry: new TabRegistry(state), eventBus: new NexusEventBus(),
-    metaApi: { bearerToken: 'owner-token', noAuth: false }, usageHandler: handler,
-    appHost: { handle: () => undefined } as never,
+    metaApi: { bearerToken: 'owner-token', noAuth: false },
     appRoutes: [() => { appRouteCalls++; return undefined; }],
-  }, { requestIP: () => ({ address: '203.0.113.1' }) } as never,
-  null, createDevProxyRuntimeRef());
+  };
+  const server = { requestIP: () => ({ address: '203.0.113.1' }) } as never;
+  const send = (reached = () => {}, handle: () => undefined | Promise<undefined> = () => undefined) => routeRequest(new Request('http://localhost/v1/usage', {
+    headers: { authorization: 'Bearer owner-token', 'sec-fetch-site': 'cross-site' },
+  }), { ...opts, appHost: { handle } as never, usageHandler: () => { reached(); return handler(); } }, server, null, createDevProxyRuntimeRef());
 
+  // Other doors on the way take turns of their own, and their number changes. What the app host costs is measured against itself: one that has
+  // nothing to say at once costs no turn, and one that says so with a promise costs exactly one.
+  const turns = async (handle: () => undefined | Promise<undefined>): Promise<number> => {
+    let reached = false, count = 0;
+    const answer = send(() => { reached = true; }, handle);
+    while (!reached && count < 1_000) { await Promise.resolve(); count++; }
+    expect(reached).toBe(true);
+    void answer;
+    return count;
+  };
+  const atOnce = await turns(() => undefined);
+  expect(await turns(() => Promise.resolve(undefined))).toBe(atOnce + 1);
   const first = send();
   const second = send();
-  await Promise.resolve();
+  await Bun.sleep(0);
   expect(calls).toBe(1);
   expect(appRouteCalls).toBe(0);
   release(report);

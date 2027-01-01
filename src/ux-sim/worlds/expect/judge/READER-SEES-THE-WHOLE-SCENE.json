@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/READER-SEES-THE-WHOLE-SCENE": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "A check in a called scene file counts, the reader knows what the named review reported, an old «not measured» is asked once more, an old quote stands, and a refusal keeps its reason."
+    }
+  }
+}

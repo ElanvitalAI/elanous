@@ -1,7 +1,8 @@
 /// <reference types="bun-types" />
 // HOT-FILE-SPLIT-ELANSTAGE-TEST — the shared stage harness of the ElanStage.*.test.tsx files: the test's own literal
-// policy, the KD real4 run (170 organ-event@1 lines), a fake daemon whose long-polls the test releases page by page, and
+// policy, the demo real4 run (170 organ-event@1 lines), a fake daemon whose long-polls the test releases page by page, and
 // the tile finders. Each feature test file imports this; this file imports no test file (no cycle).
+import { afterAll, beforeAll } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { act, type ReactTestInstance } from 'react-test-renderer';
@@ -11,7 +12,16 @@ import type { StagePolicy } from '../../../../../src/work-canvas/elan-stage';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 // The tile's decision card shares the page's open-decisions poll (hitl-store), which listens for the page coming back to
 // the front — a visible page with no events is all it needs here (no `window`: the stage keeps its no-DOM paths).
-(globalThis as { document?: unknown }).document ??= { hidden: false, addEventListener: () => {}, removeEventListener: () => {} };
+// Each test file of the stage calls this once: the page is there for its tests and gone after them. Left behind, it broke ChatLayout.test.tsx in the same
+// run (sonner writes its style into any `document` it sees): 130 red tests that no change had caused (1 January, #66128 #66199 #66217).
+export function onAVisiblePage(): void {
+  let before: PropertyDescriptor | undefined;
+  beforeAll(() => {
+    before = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    if (!before) Object.defineProperty(globalThis, 'document', { configurable: true, writable: true, value: { hidden: false, addEventListener: () => {}, removeEventListener: () => {} } });
+  });
+  afterAll(() => { if (!before) Reflect.deleteProperty(globalThis, 'document'); });
+}
 
 export const POLICY: StagePolicy = {
   // 출처: 내부 문서 `ELAN-STAGE-UX` §4 — the test's own literal policy (rule 11), not the YAML
@@ -67,5 +77,5 @@ export const page = (from: number, to: number, done = false) => ({
 });
 export const tiles = (root: ReactTestInstance) => root.findAll((n) => typeof n.type === 'string' && n.props['data-elanous-stage-tile'] !== undefined);
 export const statusOf = (root: ReactTestInstance, id: string) => tiles(root).find((n) => n.props['data-elanous-stage-tile'] === id)?.props['data-status'];
-/** The organs-list answer that opens the kd-event-prep organ (gen 2, first line seen). */
+/** The organs-list answer that opens the demo-event-prep organ (gen 2, first line seen). */
 export const KD_OPEN = { organs: [{ organ: 'kd-event-prep', project: 'kd-event-prep', title: null, gen: 2, lastSeq: 1, lastAt: '2026-12-03T15:58:12.716Z', dissolved: false }], version: 1 };

@@ -223,7 +223,7 @@ export interface EdgeReport {
 }
 
 export type PlayResponse =
-  | { readonly ok: true; readonly play: PlayResult; readonly edges?: EdgeReport }
+  | { readonly ok: true; readonly play: PlayResult; readonly edges?: EdgeReport; readonly liveFirstFiringWindow?: { readonly start: string; readonly end: string } | null }
   | { readonly ok: false; readonly error: string; readonly lines?: readonly string[] };
 
 /** Routes (owner-auth /v1 gate):

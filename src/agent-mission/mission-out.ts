@@ -1,3 +1,5 @@
+import { relayUrlHere } from '../llm/brain-relay/serve-facts.js';
+import { keyFromCacheOrEnv } from '../config.js';
 import { registerMissionScratch } from './mission-scratch.js';
 import { assertSessionHome, continuedArgs, continueMismatch, continueRefusal, firstGoalOf, sessionIdOf, type MissionContinues, type MissionSession } from './mission-continue.js';
 import { AccountAtLineError, SessionAccountClosedError, TAKEOVER_NOTE, codexAccountLine, watchCodexLine } from './codex-line-stop.js';
@@ -6,17 +8,22 @@ import { approvalWait, waitingMissions } from './approval-wait.js';
 import { missionBlockedJudge, missionRowsJudge, type MissionBlockedJudge } from './mission-blocked.js';
 import type { PushScope } from './push-scope.js';
 import { reportMission } from '../land-graph/train/known-tests.js';
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from 'node:fs';
 import { terminateTree } from '../shell-primitive/terminate-tree.js';
 import { findElanousRepoRoot } from '../code-edit/system-file-guard.js';
 import { inferHqRoot } from '../instance/work-root.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { Database } from 'bun:sqlite';
+import { contractFromDocument } from '../kit/goal-contract/index.js';
 import { spawn, spawnSync } from 'node:child_process';
+import { hostname } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { prodInstanceRoot } from '../instance/resolve.js';
 import type { Command } from 'commander';
 import { isPidAlive } from '../process/pid-liveness.js';
 import { debug, redactSecretText } from '../debug/log.js';
-import type { AsyncLockHandle } from '../storage/file-lock.js';
+import { acquireLockAsync, type AsyncLockHandle } from '../storage/file-lock.js';
+import { withoutBareCodex } from '../oauth/bare-codex-home.js';
 import { applyMissionCodexHome, codexAccountClosed, liveCodexHomePorts, pinCodexWorkerHome, type CodexCliHomeChoice, type LiveCodexHomePorts } from './codex-cli-home.js';
 import type { HeldSeat } from '../worker/body-seat.js';
 import { missionBodyReady, nextMissionBody, reportMissionBody, type MissionBodyChoice, type MissionBodyReady } from './mission-body.js';
@@ -34,7 +41,6 @@ import {
   toWorkerArtifact,
 } from './mission-worker-events.js';
 import {
-  headlessCorrectionRerunBudget,
   markHeadlessCorrectionsConsumed,
   readPendingHeadlessCorrections,
   renderHeadlessCorrectionPrompt,
@@ -71,7 +77,7 @@ export interface MissionHandLine {
   ptyId?: string;
 }
 
-export function missionChildEnv(root: string, missionId: string, base: Readonly<Record<string, string | undefined>> = process.env, line?: MissionHandLine, agent?: MissionAgent, prompt = ''): NodeJS.ProcessEnv {
+export function missionChildEnv(root: string, missionId: string, base: Readonly<Record<string, string | undefined>> = process.env, line?: MissionHandLine, agent?: MissionAgent, prompt = '', noBareCodex?: () => string | null): NodeJS.ProcessEnv {
   const goal = prompt.split(/\r?\n/, 1)[0]?.match(/\[([^\]\r\n]+)\]/)?.[1]?.trim();
   const storeRoot = resolve(root);
   const childBase: Record<string, string> = {};
@@ -95,7 +101,8 @@ export function missionChildEnv(root: string, missionId: string, base: Readonly<
   };
   applyMissionWorkerPin(childEnv, base, agent);
   // Next's ambient NODE_ENV requirement does not apply to a filtered subprocess environment.
-  return childEnv as NodeJS.ProcessEnv;
+  // A bare `codex` typed in this hand's shell must not find the login of the machine (12-31: only eln's own shell was closed). A codex hand gets its account's home later.
+  return (agent === 'codex' ? childEnv : withoutBareCodex<Record<string, string | undefined>>(childEnv, noBareCodex)) as NodeJS.ProcessEnv;
 }
 
 /** Mission hands. codex/claude/grok are CLI children (grok = `grok -p` headless on the subscription login · MISSION-AGENT-GROK); agy is an ACP hand (`agy acp` · acp-hand-runner). */
@@ -180,6 +187,14 @@ export interface MissionOutRecord {
   /** Stamped by the worker itself: the body's process really started. */
   workerStartedAt?: string;
   prompt: string;
+  /** Digest of the exact input file, before launch instructions are added. */
+  goalFileDigest?: string;
+  /** Stable goal contract identity, retained for continuations. */
+  goalId?: string;
+  /** HQ admission held until this mission is terminal. */
+  hqClaim?: { goal: string; branch: string };
+  /** Original goal text before launch-specific push scope is appended. */
+  goalContent?: string;
   /** The push scope written into this goal text (MISSION-PUSH-SCOPE). */
   pushScope?: PushScope;
   /** The provider session of the body that ran last (MISSION-RETURN-TO-BODY). */
@@ -194,6 +209,7 @@ export interface MissionOutRecord {
   keepsWork?: true;
   cwd: string;
   workdir?: string;
+  branch?: string;
   outputPath: string;
   targetOutputPath: string;
   status: MissionOutStatus;
@@ -353,6 +369,96 @@ export async function waitForMissionAnswer(store: ReturnType<typeof createMissio
   return store.resolveAskTimeout(missionId, ask.sequence, defaults);
 }
 
+function contractGoalId(prompt: string): string | undefined {
+  const parsed = contractFromDocument(prompt);
+  return 'value' in parsed ? parsed.value.goal?.trim() : undefined;
+}
+
+function missionWorkingDirectory(cwd: string): string {
+  try { return realpathSync(cwd); }
+  catch { return resolve(cwd); }
+}
+
+/** Serialize lookup and record creation across CLI processes. The mission record, not the transient lock, is authoritative. */
+async function createForGoal<T>(root: string, goalId: string | undefined, goalContent: string, cwd: string | undefined, create: () => T, warned: Set<string> = new Set()): Promise<{ record: T } | { active: string }> {
+  const dir = join(root, 'agent-missions');
+  const lockDir = join(dir, 'goal-locks');
+  mkdirSync(lockDir, { recursive: true, mode: 0o700 });
+  const lockKey = goalId ?? `prompt:${goalContent}`;
+  const lockPath = join(lockDir, `${createHash('sha256').update(lockKey).digest('hex')}.sqlite`);
+  // SQLite's process-held lock is released on exit, including SIGKILL. Never unlink this database:
+  // replacing it while another process holds its inode would split the lock into two domains.
+  const lock = new Database(lockPath, { create: true });
+  try {
+    lock.exec('PRAGMA busy_timeout = 6000');
+    lock.exec('BEGIN IMMEDIATE');
+    try {
+      for (const name of readdirSync(dir)) {
+        if (!/^[0-9a-f]{8}-[0-9a-f-]{27}\.json$/i.test(name)) continue;
+        let value: MissionOutRecord;
+        try {
+          value = JSON.parse(readFileSync(join(dir, name), 'utf8')) as MissionOutRecord;
+          if (!value || value.missionId !== name.slice(0, -5) || typeof value.prompt !== 'string' || !['running', 'completed', 'cancelled', 'failed', 'timeout'].includes(value.status)) throw new Error('invalid record');
+        } catch {
+          const path = join(dir, name);
+          if (!warned.has(path)) { warned.add(path); console.error(`Cannot inspect mission record ${path}`); }
+          continue;
+        }
+        const sameWorkdir = cwd === undefined || (typeof value.cwd === 'string' && missionWorkingDirectory(value.cwd) === cwd);
+        if (value.status === 'running' && sameWorkdir && ((goalId && (value.goalId ?? contractGoalId(value.prompt)) === goalId)
+          || (value.goalContent ?? value.prompt) === goalContent)) return { active: value.missionId };
+      }
+      return { record: create() };
+    } finally { lock.exec('ROLLBACK'); }
+  } finally { lock.close(); }
+}
+
+/** Snapshot the branch and common repository, so worktrees on the same branch share a claim. */
+function missionBranch(cwd: string): { branch: string; common: string; tree: string } | undefined {
+  const git = (...args: string[]) => spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  const branch = git('symbolic-ref', '--quiet', '--short', 'HEAD');
+  const common = git('rev-parse', '--path-format=absolute', '--git-common-dir');
+  const tree = git('rev-parse', '--show-toplevel');
+  if (branch.status !== 0 || common.status !== 0 || tree.status !== 0 || !branch.stdout.trim()) return undefined;
+  return { branch: branch.stdout.trim(), common: realpathSync(common.stdout.trim()), tree: tree.stdout.trim() };
+}
+
+export async function createForBranch<T>(root: string, cwd: string, create: (branch?: string, warned?: Set<string>) => Promise<{ record: T } | { active: string }>): Promise<{ record: T } | { active: string; branchConflict?: true }> {
+  const target = missionBranch(cwd);
+  const warned = new Set<string>();
+  if (!target) return create(undefined, warned);
+  // A process-held SQLite lock in the common git directory covers all worktrees and state roots.
+  const lock = new Database(join(target.common, `mission-branch-${createHash('sha256').update(target.branch).digest('hex')}.sqlite`), { create: true });
+  try {
+    lock.exec('PRAGMA busy_timeout = 6000');
+    lock.exec('BEGIN IMMEDIATE');
+    try {
+      const roots = [...new Set([resolve(root), resolve(prodInstanceRoot()), resolve(target.tree, '.elanous-test')])];
+      for (const state of roots) {
+        const dir = join(state, 'agent-missions');
+        let names: string[];
+        try { names = readdirSync(dir); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') continue; throw e; }
+        for (const name of names) {
+          if (!/^[0-9a-f]{8}-[0-9a-f-]{27}\.json$/i.test(name)) continue;
+          let value: MissionOutRecord;
+          try {
+            value = JSON.parse(readFileSync(join(dir, name), 'utf8')) as MissionOutRecord;
+            if (!value || value.missionId !== name.slice(0, -5) || typeof value.prompt !== 'string' || !['running', 'completed', 'cancelled', 'failed', 'timeout'].includes(value.status)) throw new Error('invalid record');
+          } catch {
+            const path = join(dir, name);
+            if (!warned.has(path)) { warned.add(path); console.error(`Cannot inspect mission record ${path}`); }
+            continue;
+          }
+          if (value.status !== 'running' || (value.workerPid ? !isPidAlive(value.workerPid) : Date.now() - Date.parse(value.createdAt) >= MISSION_NO_WORKER_MS)) continue;
+          const recorded = typeof value.cwd === 'string' ? missionBranch(value.cwd) : undefined;
+          if (recorded?.common === target.common && (value.branch ?? recorded.branch) === target.branch) return { active: value.missionId, branchConflict: true };
+        }
+      }
+      return await create(target.branch, warned);
+    } finally { lock.exec('ROLLBACK'); }
+  } finally { lock.close(); }
+}
+
 export function createMissionOutStore(root: string, deps: MissionOutStoreDeps = {}) {
   const now = deps.now ?? (() => new Date());
   const withLock = async <T>(missionId: string, action: (lock: AsyncLockHandle) => T): Promise<T> => {
@@ -383,7 +489,7 @@ export function createMissionOutStore(root: string, deps: MissionOutStoreDeps = 
     } catch { return []; }
   };
   return {
-    create(input: { missionId?: string; agent: MissionAgent; prompt: string; deliverable?: string; keepsWork?: true; cwd: string; workdir?: string; outputPath: string; targetOutputPath: string; linearLink?: LinearMissionLink; requestedAgent?: MissionAgent; account?: string; model?: string; doorChosen?: true; allowFallback?: true; pushScope?: PushScope; continues?: MissionContinues }): MissionOutRecord {
+    create(input: { missionId?: string; agent: MissionAgent; prompt: string; goalId?: string; goalFileDigest?: string; goalContent?: string; hqClaim?: { goal: string; branch: string }; deliverable?: string; keepsWork?: true; cwd: string; workdir?: string; branch?: string; outputPath: string; targetOutputPath: string; linearLink?: LinearMissionLink; requestedAgent?: MissionAgent; account?: string; model?: string; doorChosen?: true; allowFallback?: true; pushScope?: PushScope; continues?: MissionContinues }): MissionOutRecord {
       const dir = join(root, 'agent-missions');
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const createdAt = now().toISOString();
@@ -543,7 +649,7 @@ export function createMissionOutStore(root: string, deps: MissionOutStoreDeps = 
         record.doneReceived = true;
         delete record.pendingFinalReply;
         atomicJson(safeRecordPath(root, missionId), record);
-        reportMission(root, missionId, new Date(record.updatedAt), finalText);
+        reportMission(root, missionId, new Date(record.updatedAt), finalText, hostname());
         const finalEvent = replies(missionId).find((event) => event.done);
         if (finalEvent) {
           try { deps.emit?.({ ...finalEvent, text: finalText }); } catch { /* persisted final reply remains authoritative */ }
@@ -777,10 +883,20 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
   const record = store.read(missionId);
   if (!record || record.status !== 'running') return;
   let seat: HeldSeat | null = null;
-  let releaseRelay: (() => void) | undefined, handOver: (() => boolean) | undefined, blocked: MissionBlockedJudge | undefined;
+  const hqClaim = record.hqClaim && { action: 'claim' as const, ...record.hqClaim, missionId, renew: true as const };
+  let launchClaim: { stop(): Promise<void> } | undefined;
+  let releaseRelay: (() => Promise<void>) | undefined, handOver: (() => boolean) | undefined, blocked: MissionBlockedJudge | undefined;
   try {
     await store.setPids(missionId, { workerPid: process.pid, workerStartedAt: new Date().toISOString() });
     if (store.read(missionId)?.status !== 'running') return;
+    // The claim of the launch lives while this worker says so, also while it waits for its seat.
+    if (hqClaim) {
+      const say = (event: string, error?: string) => debug.log('agent-mission', event, { missionId, goal: hqClaim.goal, branch: hqClaim.branch, ...(error ? { error } : {}) }, { level: 'warn' });
+      try {
+        const { requestHqMissionClaim, missionClaimTimes } = await import('./hq-mission-claim.js');
+        launchClaim = (await import('./claim-renewal.js')).renewClaim(async () => (await requestHqMissionClaim(hqClaim)).ok, () => say('hq-claim-lost'), missionClaimTimes().renewMs);
+      } catch (error) { say('hq-claim-not-renewed', redactSecretText(String(error))); } // the mission goes on
+    }
     // HOST-MEMORY-LEDGER: the agent starts only with a memory seat of this host
     if (!runAgent || deps.seat) seat = await (deps.seat ?? (await import('../worker/body-seat.js')).missionSeat)(missionId, () => store.read(missionId)?.status !== 'running');
     if (store.read(missionId)?.status !== 'running') return;
@@ -797,6 +913,17 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
       appendMissionWorkerEvent(root, missionId, { kind: 'result', ok: true, summary: 'its test is green on main: no brain was asked', artifacts: [toWorkerArtifact(record.targetOutputPath)] });
       return;
     }
+    // Ordinary local missions need no HQ; once configured, every body must claim there.
+    if (record.agent !== 'acp-hq-relay' || runAgent) {
+      const relayDeps = deps.relay?.relay;
+      const url = (relayDeps?.url ?? (() => relayUrlHere(deps.relay?.env)))();
+      const token = (relayDeps?.token ?? (() => keyFromCacheOrEnv('ELANOUS_BRAIN_RELAY_TOKEN')))();
+      if (url || token) {
+        const git = spawnSync('git', ['branch', '--show-current'], { cwd: record.cwd, encoding: 'utf8', timeout: 10_000 });
+        const branch = git.status === 0 ? git.stdout.trim() : '';
+        releaseRelay = await (await import('./hq-relay-mission.js')).holdMissionClaim(record, branch, { ...relayDeps, url: () => url, token: () => token }, deps.relay?.env);
+      }
+    }
     const basePrompt = record.agent === 'acp-hq-relay'
       ? record.prompt
       : record.agent === 'agy'
@@ -805,7 +932,7 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
     const relay = record.agent === 'acp-hq-relay' && !runAgent
       ? await (await import('./hq-relay-mission.js')).prepareHqRelayMission(record, { answered: model => store.setPids(missionId, { answeredModel: model }), goesOn: () => store.withdrawFinal(missionId), ...deps.relay, storeRoot: deps.relay?.storeRoot ?? root })
       : undefined;
-    releaseRelay = relay?.release;
+    if (relay) releaseRelay = relay.release;
     handOver = relay?.handOver;
     const runner = relay?.run ?? runAgent ?? createProcessAgentRunner(root);
     let currentPrompt = basePrompt;
@@ -967,10 +1094,10 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
       await store.setBody(missionId, swap.body);
       currentRecord = { ...record, agent: swap.body.agent, account: swap.body.account, doorChosen: swap.body.doorChosen ? true : undefined };
     }
-    const rerunBudget = headlessCorrectionRerunBudget();
     let reruns = 0;
     // A start failure that used up every body ends here: each body runs once, the last reason goes to a human.
-    while (!bodiesExhausted && reruns < rerunBudget) {
+    // Each run takes the corrections that came in, so it ends when nobody corrects any more.
+    while (!bodiesExhausted) {
       const liveRecord = store.read(missionId);
       if (!liveRecord || liveRecord.status !== 'running' || (result.failureClass === 'no-progress' && liveRecord.doneReceived)) break;
       const pendingCorrections = readPendingHeadlessCorrections(root, missionId);
@@ -979,7 +1106,7 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
       appendMissionWorkerEvent(root, missionId, {
         kind: 'state',
         state: 'working',
-        message: `applying ${pendingCorrections.length} headless parent correction(s) (rerun ${reruns + 1}/${rerunBudget})`,
+        message: `applying ${pendingCorrections.length} headless parent correction(s) (rerun ${reruns + 1})`,
       });
       currentRecord = { ...liveRecord, agent: currentRecord.agent };
       currentPrompt = renderHeadlessCorrectionPrompt(basePrompt, pendingCorrections);
@@ -1063,7 +1190,13 @@ export async function runMissionOutWorker(root: string, missionId: string, runAg
     // The attempt credential belongs to this worker job, including failure and
     // cancellation paths. Revocation is idempotent when a final line already
     // closed the token at the NEXUS ingress.
-    releaseRelay?.();
+    const finalStatus = store.read(missionId)?.status;
+    await launchClaim?.stop();
+    if (record.hqClaim && finalStatus && ['completed', 'failed', 'cancelled', 'timeout'].includes(finalStatus)) {
+      try { await (await import('./hq-mission-claim.js')).requestHqMissionClaim({ action: 'release', ...record.hqClaim, missionId }); }
+      catch (error) { debug.log('agent-mission', 'hq-claim-release-failed', { missionId, error: String(error) }, { level: 'warn' }); }
+    }
+    await releaseRelay?.();
     seat?.leave(); // the worker leads the agent's process group: the seat goes when the last of them is gone
     blocked?.release();
     createMissionLineStore(root).revoke(missionId);
@@ -1281,6 +1414,7 @@ export function createProcessAgentRunner(root: string, spawnProcess: typeof spaw
     if (spawnFailure) throw spawnFailure;
     child.stdin?.end(record.agent === 'codex' ? codexPrompt(prompt, backend.args) : prompt);
     const outcome = await processOutcome;
+    accountLine.close?.();
     await sessionSaved;
     if (outcome.error) throw outcome.error;
     if (accountLine.hit && outcome.code !== 0) throw accountLine.hit; // it had finished by itself = nothing to hand over
@@ -1387,6 +1521,10 @@ export function registerMissionOutCommand(program: Command, deps: {
   /** Test seam; production resolves the registered current NEXUS endpoint. */
   resolveNexusUrl?: () => string | null;
   handoffEnv?: Readonly<Record<string, string | undefined>>;
+  /** Outside-world HQ reader, injectable for an isolated universe. */
+  hqBranchSnapshot?: () => import('./mission-hq-branch.js').HqBranchSnapshot | null | Promise<import('./mission-hq-branch.js').HqBranchSnapshot | null>;
+  /** Reason already authorized by the fleet registration door. */
+  branchOverrideReason?: string;
 } = {}): Command {
   const write = deps.write ?? ((text) => process.stdout.write(text));
   const error = deps.error ?? ((text) => process.stderr.write(text));
@@ -1491,6 +1629,8 @@ export function registerMissionOutCommand(program: Command, deps: {
       let store: Awaited<ReturnType<typeof storeAt>> | undefined;
       let record: MissionOutRecord | undefined;
       let registeredWorkdir: { path: string; stateRoot: string } | undefined;
+      let hqClaim: { goal: string; branch: string; missionId: string } | undefined;
+      let workerLaunched = false;
       try {
         const prompt = opts.promptFile ? readFileSync(resolve(opts.promptFile), 'utf8') : opts.prompt ?? '';
         if (!prompt.trim()) return refuse(json, 'The mission prompt is empty', 2);
@@ -1502,6 +1642,18 @@ export function registerMissionOutCommand(program: Command, deps: {
           workdir = realpathSync(resolvedWorkdir);
           cwd = workdir;
         }
+        // Branch ownership is checked before a record or worker is created. The reason lives in the
+        // submitted goal contract, not in an inferred natural-language instruction.
+        const contract = contractFromDocument(prompt);
+        const suppliedReason = 'value' in contract ? contract.value.duplicateOverrideReason : undefined;
+        if (suppliedReason !== undefined && typeof suppliedReason !== 'string') return refuse(json, 'A duplicate override requires a nonblank reason', 2);
+        const { missionHqBranchRefusal } = await import('./mission-hq-branch.js');
+        const { branchOverrideFromEnv } = await import('../autopilot/mission-run-lock.js');
+        // The written reason and the override setting open both branch checks alike. A blank setting is refused below, in its own words.
+        const writtenReason = deps.branchOverrideReason ?? suppliedReason;
+        const branchOverride = writtenReason !== undefined ? { override: true, overrideReason: writtenReason } : branchOverrideFromEnv();
+        const branchRefusal = await missionHqBranchRefusal(cwd, writtenReason ?? (branchOverride.overrideReason?.trim() || undefined), deps.hqBranchSnapshot);
+        if (branchRefusal) return refuse(json, branchRefusal);
         // User projects can share both the package name and AGENTS.md. Require actual mission source.
         const candidate = findElanousRepoRoot(cwd);
         const repoRoot = candidate && existsSync(join(candidate, 'AGENTS.md'))
@@ -1558,7 +1710,93 @@ export function registerMissionOutCommand(program: Command, deps: {
         const pushScope = chosen.agent === 'acp-hq-relay' ? undefined : launchPushScope(await root(), cwd, chosen.agent);   // HQ pushes for a relay mission
         // FLEET-CODEX-OUTPUT-SYMLINK: the agent writes the internal file under the real directory · the reported target is unchanged
         const outputPath = canonicalOutputPath(`${targetOutputPath}.eln-mission-${missionId}.tmp`);
-        record = store.create({ missionId, agent: chosen.agent, ...(opts.agent && opts.agent !== chosen.agent ? { requestedAgent: opts.agent as MissionAgent } : {}), ...(chosen.account ? { account: chosen.account } : {}), ...(opts.model ?? prior?.model ?? prior?.answeredModel ? { model: opts.model ?? prior!.model ?? prior!.answeredModel } : {}), ...(chosen.doorChosen ? { doorChosen: true as const } : {}), ...(allowFallback ? { allowFallback: true as const } : {}), ...(prior ? { continues: { missionId: prior.missionId, session: prior.session! } } : {}), prompt: pushScope ? `${prompt.trimEnd()}\n\n${pushScopeText(pushScope)}\n` : prompt, ...(pushScope ? { pushScope } : {}), ...(opts.deliverable ? { deliverable: opts.deliverable } : {}), ...(opts.keepWork ? { keepsWork: true as const } : {}), cwd, ...(workdir ? { workdir } : {}), outputPath, targetOutputPath, ...(linearLink ? { linearLink } : {}) });
+        const goalFileDigest = opts.promptFile ? createHash('sha256').update(prompt, 'utf8').digest('hex') : undefined;
+        const dedupWorkdir = missionWorkingDirectory(cwd);
+        const missionDir = join(await root(), 'agent-missions');
+        let goalLock: AsyncLockHandle | undefined;
+        const { spawnSync } = await import('node:child_process');
+        const gitBranchAt = (dir: string): string => {
+          const r = spawnSync('git', ['-C', dir, 'symbolic-ref', '--short', 'HEAD'], { encoding: 'utf8' });
+          return r.status === 0 ? (r.stdout ?? '').trim() : '';
+        };
+        const missionBranch = process.env.ELANOUS_MISSION_BRANCH?.trim() || pushScope?.branch || gitBranchAt(workdir ?? cwd);
+        const { admitMissionBranch } = await import('../autopilot/mission-run-lock.js');
+        if (missionBranch || process.env.ELANOUS_MISSION_BRANCH !== undefined || branchOverride.override) {
+          const hqDir = process.env.ELANOUS_HQ_CONDUCTOR_DIR?.trim() || join(stateRootForBody, 'loop-agents', 'fleet-conductor');
+          const admission = admitMissionBranch({ branch: missionBranch, missionId, hqDir, ...branchOverride });
+          if (!admission.ok) return refuse(json, admission.reason);
+          if (admission.overridden) {
+            debug.log('agent-mission', 'branch-override', { missionId, branch: missionBranch, reason: admission.reason, conflictHost: admission.conflict.host, conflictMissionId: admission.conflict.missionId });
+          }
+        }
+        if (goalFileDigest) {
+          mkdirSync(missionDir, { recursive: true, mode: 0o700 });
+          goalLock = await acquireLockAsync(join(missionDir, 'goal-launch.lock'), { breakDeadHolder: true });
+        }
+        try {
+          if (goalLock && goalFileDigest) {
+            for (const name of readdirSync(missionDir)) {
+              if (!name.endsWith('.json') || !validId(name.slice(0, -5))) continue;
+              const existing = JSON.parse(readFileSync(join(missionDir, name), 'utf8')) as MissionOutRecord;
+              if (existing.missionId !== name.slice(0, -5) || !['running', 'completed', 'cancelled', 'failed', 'timeout'].includes(existing.status)) throw new Error(`Mission record is invalid: ${name}`);
+              if (existing.status === 'running' && typeof existing.cwd === 'string' && missionWorkingDirectory(existing.cwd) === dedupWorkdir
+                && (existing.goalFileDigest === goalFileDigest || (!existing.goalFileDigest && existing.prompt === prompt))) {
+                process.exitCode = 1;
+                out(opts, { refused: true, missionId: existing.missionId, reason: 'A mission with this goal is already running' });
+                return;
+              }
+            }
+            if (!goalLock.stillHeld()) throw new Error('Mission goal lock lost before launch');
+          }
+          const goalId = prior?.goalId ?? contractGoalId(prior ? firstGoalOf(id => missions.read(id), prior.missionId) : prompt);
+          if (chosen.agent === 'acp-hq-relay' && goalId && missionBranch && (!deps.startWorker || (await import('../llm/brain-relay/serve-facts.js')).relayUrlHere())) {
+            const pending = { goal: goalId, branch: missionBranch, missionId };
+            const { requestHqMissionClaim } = await import('./hq-mission-claim.js');
+            // An HQ that cannot answer never stops a start. The worker asks again, with the same claim, while it lives.
+            const ask = async (): Promise<Awaited<ReturnType<typeof requestHqMissionClaim>>> => {
+              try { return await requestHqMissionClaim({ action: 'claim', ...pending }); }
+              catch (error) {
+                debug.log('agent-mission', 'hq-claim-unheard', { missionId, goal: goalId, branch: missionBranch, error: redactSecretText(String(error)).slice(0, 240) }, { level: 'warn' });
+                return { ok: true };
+              }
+            };
+            let remote = await ask();
+            if (!remote.ok && remote.active) {
+              // Only the owning host has authoritative local process information.
+              // An unknown/missing PID or process group is not evidence of death.
+              const previous = store.read(remote.active);
+              const pid = previous?.workerPid;
+              let groupGone = false;
+              if (process.platform !== 'win32' && Number.isSafeInteger(pid) && pid! > 0 && !isPidAlive(pid!)) {
+                try { process.kill(-pid!, 0); }
+                catch (error) { groupGone = (error as NodeJS.ErrnoException).code === 'ESRCH'; }
+              }
+              if (groupGone && !previous?.shipping && previous?.hqClaim?.goal === goalId && previous.hqClaim.branch === missionBranch) {
+                const settled = await settleDeadMission(store, previous);
+                if (['completed', 'failed', 'cancelled', 'timeout'].includes(settled.status)) {
+                  await requestHqMissionClaim({ action: 'release', ...previous.hqClaim, missionId: previous.missionId }).catch(() => undefined);
+                  remote = await ask();
+                }
+              }
+            }
+            if (!remote.ok) {
+              process.exitCode = 1;
+              out(opts, { refused: true, reason: 'A mission for this goal and branch is already running', missionId: remote.active });
+              return;
+            }
+            hqClaim = pending;
+          }
+          const claim = await createForBranch(stateRootForBody, cwd, (branch, warned) => createForGoal(stateRootForBody, goalId, prompt, goalFileDigest ? dedupWorkdir : undefined, () => store!.create({ goalContent: prompt, ...(hqClaim ? { hqClaim: { goal: hqClaim.goal, branch: hqClaim.branch } } : {}), ...(branch ? { branch } : {}), ...(goalId ? { goalId } : {}), ...(goalFileDigest ? { goalFileDigest } : {}), missionId, agent: chosen!.agent, ...(opts.agent && opts.agent !== chosen.agent ? { requestedAgent: opts.agent as MissionAgent } : {}), ...(chosen.account ? { account: chosen.account } : {}), ...(opts.model ?? prior?.model ?? prior?.answeredModel ? { model: opts.model ?? prior!.model ?? prior!.answeredModel } : {}), ...(chosen.doorChosen ? { doorChosen: true as const } : {}), ...(allowFallback ? { allowFallback: true as const } : {}), ...(prior ? { continues: { missionId: prior.missionId, session: prior.session! } } : {}), prompt: pushScope ? `${prompt.trimEnd()}\n\n${pushScopeText(pushScope)}\n` : prompt, ...(pushScope ? { pushScope } : {}), ...(opts.deliverable ? { deliverable: opts.deliverable } : {}), ...(opts.keepWork ? { keepsWork: true as const } : {}), cwd, ...(workdir ? { workdir } : {}), outputPath, targetOutputPath, ...(linearLink ? { linearLink } : {}) }), warned));
+          if ('active' in claim) {
+            if (hqClaim) { await (await import('./hq-mission-claim.js')).requestHqMissionClaim({ action: 'release', ...hqClaim }).catch(() => undefined); hqClaim = undefined; }
+            process.exitCode = 1;
+            const reason = 'branchConflict' in claim ? 'A mission on this branch is already running' : 'A mission for this goal is already running';
+            if (json) out(opts, { refused: true, reason, missionId: claim.active });
+            else write(`REFUSED: ${reason}: ${claim.active}\n`);
+            return;
+          }
+          record = claim.record;
+        } finally { goalLock?.release(); }
         // The new record comes first: a session is never promised to a mission that does not exist.
         if (prior) { const taken = await store.takeSession(prior.missionId, missionId); if (taken) throw new Error(taken); }
         // Injected state roots are test fixtures: avoid discovering a global
@@ -1574,7 +1812,6 @@ export function registerMissionOutCommand(program: Command, deps: {
           } catch { /* invalid NEXUS configuration cannot receive a mission token */ }
         }
         // Credentials are issued by the worker for each actual body attempt.
-        const { mkdirSync } = await import('node:fs');
         mkdirSync(dirname(targetOutputPath), { recursive: true });
         let workerPid: number;
         let workerGone: (() => boolean) | undefined;
@@ -1604,6 +1841,11 @@ export function registerMissionOutCommand(program: Command, deps: {
             scope: 'mission', policy: wpolicy, extraEnv: MISSION_GENERATED_ENV_KEYS,
           });
           if (!verdict.ok) throw new Error(wd.elanWorkdirRefusalLine(verdict));
+          // The supervisor needs the claim credential; missionChildEnv strips it again before a brain or tool starts.
+          const relayUrl = (await import('../llm/brain-relay/serve-facts.js')).relayUrlHere(process.env);
+          const relayToken = (await import('../config.js')).keyFromCacheOrEnv('ELANOUS_BRAIN_RELAY_TOKEN');
+          if (relayUrl) Object.assign(workerEnv, { ELANOUS_BRAIN_RELAY_URL: relayUrl });
+          if (relayToken) Object.assign(workerEnv, { ELANOUS_BRAIN_RELAY_TOKEN: relayToken });
           wd.materializeElanWorkdir(body);
           if (pin) {
             wd.materializeElanWorkdir(pin);
@@ -1622,6 +1864,7 @@ export function registerMissionOutCommand(program: Command, deps: {
           workerPid = child.pid;
           workerGone = () => child.exitCode !== null || child.signalCode !== null;
         }
+        workerLaunched = true;
         await store.setPids(record.missionId, { workerPid });
         if (workdir) {
           const stateRoot = await root();
@@ -1646,6 +1889,10 @@ export function registerMissionOutCommand(program: Command, deps: {
         printAdvice();
         out(opts, { id: record.missionId, missionId: record.missionId, body: record.agent, status: 'running', artifacts: [] });
       } catch (e) {
+        if (hqClaim && !workerLaunched) {
+          try { await (await import('./hq-mission-claim.js')).requestHqMissionClaim({ action: 'release', ...hqClaim }); }
+          catch (error) { debug.log('agent-mission', 'hq-claim-release-failed', { missionId: hqClaim.missionId, error: String(error) }, { level: 'warn' }); }
+        }
         if (registeredWorkdir) {
           try { (await import('../worker/capsule-workspace-store.js')).finishMissionWorkspace(registeredWorkdir.path, registeredWorkdir.stateRoot); }
           catch { /* bookkeeping failure never masks launch error */ }

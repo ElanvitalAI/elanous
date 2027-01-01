@@ -106,7 +106,7 @@ const PROFILE_KEYS = new Set([
   'brand', 'models', 'mentionPatterns', 'avatarUrl', 'brandColor', 'browserPort', 'residence', 'capabilities', 'todo',
 ]);
 const NESTED_KEYS: Record<string, readonly string[]> = {
-  bot: ['memory', 'connections', 'automations', 'callableBy', 'respond_to', 'workplace', 'watch', 'may_alone', 'goal', 'budget', 'team', 'hands_to', 'from'],
+  bot: ['memory', 'connections', 'automations', 'callableBy', 'enabled', 'respond_to', 'workplace', 'watch', 'may_alone', 'goal', 'budget', 'team', 'hands_to', 'from'],
   'bot.workplace': ['kind', 'tools', 'checks'],
   'bot.watch': ['what', 'wakes', 'healthy'],
   'bot.goal': ['text', 'measure', 'report'],

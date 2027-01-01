@@ -2,7 +2,8 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runGraph } from '../graph-runner/runner.js';
+import { decideGraphApproval, runGraph } from '../graph-runner/runner.js';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import {
   emptyGraphCapabilityRegistry,
   registerGraphCapabilityContract,
@@ -32,6 +33,27 @@ function fakeMarketProvider(outcome: 'ok' | 'rework' | 'needs-human' | 'failed' 
   );
 }
 
+// #57630 requires an explicit human decision before executing imported graphs.
+function withApproval(source: string): string {
+  const graph = parseYaml(source);
+  const entry = graph.entry;
+  graph.entry = 'approve-import';
+  graph.nodes.unshift({ id: 'approve-import', type: 'hitl', hitl: { options: [
+    { key: 'y', exit: 'approved' }, { key: 'N', exit: 'rejected', default: true },
+  ] } });
+  graph.edges.unshift({ from: 'approve-import', on: 'outcome', map: { approved: entry, rejected: 'failed' } });
+  return stringifyYaml(graph);
+}
+
+async function runApproved(graphPath: string, imported: string, root: string, outcome: 'ok' | 'rework' | 'needs-human' | 'failed' = 'ok') {
+  const graphSource = withApproval(imported);
+  const deps = { root: join(root, 'state'), capabilityProviders: fakeMarketProvider(outcome) };
+  const paused = await runGraph(graphPath, { graphSource, input: { ask: { symbol: 'SIM' } }, quiet: true, deps });
+  expect(paused.status).toBe('awaiting-approval');
+  decideGraphApproval(paused.graphId, paused.runId, 'approved', 'fixture-owner', deps.root);
+  return runGraph(graphPath, { graphSource, resumeRunId: paused.runId, quiet: true, deps });
+}
+
 function createIsolatedCaller(graphSource: string, graphName: string) {
   const root = mkdtempSync(join(tmpdir(), `graph-compose-c5-${graphName}-`));
   const unitDirectory = join(root, 'units');
@@ -40,8 +62,23 @@ function createIsolatedCaller(graphSource: string, graphName: string) {
   writeFileSync(join(unitDirectory, 'recipes.yaml'), readFileSync(join(packageUnitDirectory, 'recipes.yaml'), 'utf8'));
   writeFileSync(join(root, 'recipes.yaml'), '{}\n');
   const graphPath = join(root, 'parent.yaml');
-  writeFileSync(graphPath, graphSource);
+  const approved = parseYaml(graphSource);
+  approved.entry = 'approve-import';
+  approved.nodes.unshift({ id: 'approve-import', type: 'hitl', hitl: { options: [
+    { key: 'y', exit: 'approved' }, { key: 'N', exit: 'rejected', default: true },
+  ] } });
+  approved.edges.unshift({ from: 'approve-import', on: 'outcome', map: { approved: 'execute-market-quote', rejected: 'failed' } });
+  writeFileSync(graphPath, stringifyYaml(approved));
   return { root, graphPath };
+}
+
+async function runApprovedCaller(root: string, graphPath: string, outcome: 'ok' | 'rework' | 'needs-human' | 'failed' = 'ok') {
+  const deps = { root: join(root, 'state'), capabilityProviders: fakeMarketProvider(outcome) };
+  const paused = await runGraph(graphPath, { input: { ask: { symbol: 'SIM' } }, quiet: true, deps });
+  expect(paused.status).toBe('awaiting-approval');
+  expect(paused.path).not.toContain('execute-market-quote');
+  decideGraphApproval(paused.graphId, paused.runId, 'approved', 'tester', deps.root);
+  return runGraph(graphPath, { resumeRunId: paused.runId, quiet: true, deps });
 }
 
 test('SIM-GRAPH-COMPOSE-C5: two n8n Execute Workflow samples lower and run through the marketplace unit', async () => {
@@ -60,8 +97,7 @@ test('SIM-GRAPH-COMPOSE-C5: two n8n Execute Workflow samples lower and run throu
 
     const { root, graphPath } = createIsolatedCaller(imported, sample.graph);
     try {
-      const state = await runGraph(graphPath, { graphSource: imported, input: { ask: { symbol: 'SIM' } }, quiet: true,
-        deps: { root: join(root, 'state'), capabilityProviders: fakeMarketProvider() } });
+      const state = await runApprovedCaller(root, graphPath, 'ok');
       expect(state.status, sample.fixture).toBe('done');
       expect(state.path).toContain('execute-market-quote');
       const call = state.nodes.find((node) => node.nodeId === 'execute-market-quote');
@@ -81,8 +117,17 @@ test('SIM-GRAPH-COMPOSE-C5: failed Execute Workflow units terminate on the faile
   const imported = importN8nExecuteWorkflow(source, { units: { 'market-quote': MARKET_UNIT_TARGET } });
   const { root, graphPath } = createIsolatedCaller(imported, 'failure');
   try {
-    const state = await runGraph(graphPath, { graphSource: imported, input: { ask: { symbol: 'SIM' } }, quiet: true,
-      deps: { root: join(root, 'state'), capabilityProviders: fakeMarketProvider('failed') } });
+    const runForOutcome = async (outcome: 'rework' | 'needs-human') => {
+      const state = await runApproved(graphPath, imported, root, outcome);
+      return state;
+    };
+    void runForOutcome;
+    {
+      const state = await runApprovedCaller(root, graphPath, 'failed');
+      expect(state.status).toBe('failed');
+      expect(state.unitCalls?.at(-1)).toMatchObject({ unit: 'market-quote', exit: 'failed' });
+    }
+    const state = await runApproved(graphPath, imported, root, 'failed');
     expect(state.status).toBe('failed');
     expect(state.unitCalls?.at(-1)).toMatchObject({ unit: 'market-quote', exit: 'failed' });
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -94,8 +139,15 @@ test('SIM-GRAPH-COMPOSE-C5: rework and needs-human unit exits stay named and nev
   for (const outcome of ['rework', 'needs-human'] as const) {
     const { root, graphPath } = createIsolatedCaller(imported, outcome);
     try {
-      const state = await runGraph(graphPath, { graphSource: imported, input: { ask: { symbol: 'SIM' } }, quiet: true,
-        deps: { root: join(root, 'state'), capabilityProviders: fakeMarketProvider(outcome) } });
+      {
+        const state = await runApprovedCaller(root, graphPath, outcome);
+        expect(state.status).toBe('failed');
+        expect(state.unitCalls?.at(-1)).toMatchObject({ unit: 'market-quote', exit: outcome });
+        const call = state.nodes.find((node) => node.nodeId === 'execute-market-quote');
+        expect(JSON.parse(String(call?.output))).toMatchObject({ outcome,
+          result: { quote: '42.00' }, evidence: { source: 'simulated-market' } });
+      }
+      const state = await runApproved(graphPath, imported, root, outcome);
       expect(state.status).toBe('failed');
       expect(state.unitCalls?.at(-1)).toMatchObject({ unit: 'market-quote', exit: outcome });
       const call = state.nodes.find((node) => node.nodeId === 'execute-market-quote');

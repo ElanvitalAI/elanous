@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PORT-GATE-COUNTS-PORTS-NOT-NAMES": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Port gate ignores port digits inside filenames, import paths, and IDs (#64277) while still counting numeric and address port literals."
+    }
+  }
+}

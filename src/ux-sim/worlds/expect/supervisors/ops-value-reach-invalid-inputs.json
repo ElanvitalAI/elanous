@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OPS-VALUE-REACH-INVALID-INPUTS": {
+      "expect": "green",
+      "reason": "The real reach entry point rejects synthetic unregistered values, unlisted bundled values, and headquarters-only values read by the server runtime with the offending value name in each diagnostic.",
+      "greenSince": "OPS-VALUE-REACH-CHECK-REST-REMAINING-REST-U1-REST-REMAINING-REST-REMAINING-2"
+    }
+  }
+}

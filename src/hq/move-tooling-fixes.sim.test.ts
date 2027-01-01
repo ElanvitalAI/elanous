@@ -164,6 +164,10 @@ describe('HQ-MOVE-TOOLING-FIXES — fence-audit, survival full order, standby to
     const mirrorDir = join(root, 'standby-mirror');
     const standbySeatState = join(root, 'standby-seat-state');
     const workDir = join(root, 'work');
+    const bin = join(root, 'bin');
+    mkdirSync(bin, { recursive: true });
+    // The host CLI must not inspect this synthetic federation or the real host lease.
+    writeFileSync(join(bin, 'eln'), '#!/bin/sh\ncase "$*" in "federation lint "*) echo "[]" ;; *) exit 1 ;; esac\n', { mode: 0o755 });
     mkdirSync(join(src, 'release'), { recursive: true });
     mkdirSync(join(src, 'msg'), { recursive: true });
     mkdirSync(join(hqDir, 'seat-state', 'OP', 'tools'), { recursive: true });
@@ -192,6 +196,7 @@ describe('HQ-MOVE-TOOLING-FIXES — fence-audit, survival full order, standby to
     const scriptEnv: NodeJS.ProcessEnv = {
       ...process.env,
       HOME: root,
+      PATH: `${bin}:${process.env.PATH}`,
       HQ_BACKUP_SRC: src,
       HQ_BACKUP_HQ: hqDir,
       HQ_BACKUP_LOCAL_MODE: '1',

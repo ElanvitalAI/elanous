@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63359-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real talk keeps confirmed facts and waits for quiet before announcing results."
+    }
+  }
+}

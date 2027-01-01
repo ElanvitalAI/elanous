@@ -42,14 +42,14 @@ export interface VaultStoreDeps {
   readonly kek?: VaultKekProvider;
   readonly now?: () => Date;
   readonly emit?: VaultEventSink;
-  /** HQ fence for writes. Default: `hqFenceDecision('ledger-cli')` (run, or bootstrap before any lease). */
+  /** HQ fence for writes. Default: `hqFenceAnswer().decide('ledger-cli')` (run, or bootstrap before any lease). */
   readonly writeAllowed?: () => Promise<boolean> | boolean;
 }
 
 async function defaultWriteAllowed(): Promise<boolean> {
   try {
-    const { hqFenceDecision } = await import('../../../../hq/hq.js');
-    const decision = hqFenceDecision('ledger-cli');
+    const { hqFenceAnswer } = await import('../../../../hq/fence-answer.js');
+    const decision = await hqFenceAnswer().decide('ledger-cli');
     return decision.run || decision.reason === 'no-lease';
   } catch { return false; }
 }

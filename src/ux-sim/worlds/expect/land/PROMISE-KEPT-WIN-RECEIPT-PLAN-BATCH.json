@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/PROMISE-KEPT-WIN-RECEIPT-PLAN-BATCH": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "One batch plans readable receipts, refuses an unreadable source, and preserves the earlier receipt-plan checks."
+    }
+  }
+}

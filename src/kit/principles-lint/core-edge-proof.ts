@@ -1,8 +1,13 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path';
-import { parse } from 'yaml';
-import { contractFromCard, parseGoalContract, type GoalProof } from '../goal-contract/index.js';
+import { parse as parseYamlJs } from 'yaml';
+
+const parse = (text: string): unknown =>
+  typeof Bun !== 'undefined' && typeof Bun.YAML?.parse === 'function' ? Bun.YAML.parse(text) : parseYamlJs(text);
+import { contractFromCard, parseGoalContract, scenesInstalled, type GoalProof } from '../goal-contract/index.js';
+import { DEFAULT_HQ_REPO_SEGMENTS } from '../resource-facts/defaults.js';
 import { readMemory, suggestReResolveEdges } from '../immune/memory-ledger.js';
 import { sceneRegisteredIn, deviceWorldRegistered } from '../requirement-judge/sim-evidence-scenes.js';
 import { loadSimWorldPack, type SimPackProblem } from '../../ux-sim/sim-world/pack-loader.js';
@@ -32,10 +37,11 @@ function isDir(dir: string): boolean {
 const SIM_WORLD_PACK_DIR = (): string => DEFAULT_SIM_WORLD_PACK_ROOT;
 const worldExists = (world: string, root: string): boolean => {
   const packs = resolve(root, relative(ROOT, SIM_WORLD_PACK_DIR()));
-  return (resolve(root) !== ROOT && isDir(packs) ? discoverSimWorldIds(packs) : SIM_WORLD_IDS).includes(world);
+  const discovered = resolve(root) !== ROOT && isDir(packs) ? discoverSimWorldIds(packs) : [];
+  return (discovered.length > 0 ? discovered : SIM_WORLD_IDS).includes(world);
 };
 
-function proofExists(proof: GoalProof, root: string, policy: ContractPolicy): boolean {
+function proofExists(proof: GoalProof, root: string, policy: ContractPolicy, cache?: SceneReadCache): boolean {
   if (proof.kind === 'synthetic') return policy.synthetic_prefixes.some(prefix => proof.ref === prefix || proof.ref.startsWith(prefix + ' '));
   if (proof.kind === 'sim') {
     const parts = /^([^/]+)\/([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*)$/.exec(proof.ref);
@@ -43,17 +49,17 @@ function proofExists(proof: GoalProof, root: string, policy: ContractPolicy): bo
     const [, world, scene] = parts;
     if (proof.status === 'new') {
       const packs = resolve(root, relative(ROOT, SIM_WORLD_PACK_DIR()));
-      if (isFile(join(packs, `sim-world-${world}.yaml`)) || isDir(join(packs, 'packs', world!)) || isDir(join(packs, 'expect', world!))) sceneRow(world!, scene!, root);
+      if (isFile(join(packs, `sim-world-${world}.yaml`)) || isDir(join(packs, 'packs', world!)) || isDir(join(packs, 'expect', world!))) sceneRow(world!, scene!, root, cache);
       return worldExists(world!, root);
     }
-    if (isDir(resolve(root, relative(ROOT, SIM_WORLD_PACK_DIR())))) return !!sceneRow(world!, scene!, root);
+    if (isDir(resolve(root, relative(ROOT, SIM_WORLD_PACK_DIR())))) return !!sceneRow(world!, scene!, root, cache);
     // JUDGE-C0-BUILD-SIM-DEVICE-UNSETTLEABLE: keyed by world/scene (the flat scene→world index kept one world per id, so
     // ops/BUILD-SIM-DEVICE read «missing» while supervisors held the id) · strict for every row (C0 is handled by rowProofExists)
     return sceneRegisteredIn(world!, scene!);
   }
   if (isAbsolute(proof.ref) || proof.ref.split(/[\\/]/).includes('..')) return false;
   const path = resolve(root, proof.ref);
-  return isFile(path) || (proof.kind === 'test' && root === ROOT && inWorkingRepo(proof.ref)) || (proof.status === 'new' && /\.(test|spec)\.[cm]?[jt]sx?$/.test(path) && isFile(path.replace(/\.(test|spec)(?=\.)/, '')));
+  return isFile(path) || (proof.status === 'new' && /\.(test|spec)\.[cm]?[jt]sx?$/.test(path) && isFile(path.replace(/\.(test|spec)(?=\.)/, ''))) || (proof.kind === 'test' && root === ROOT && known(testStands(proof.ref), proof.ref));
 }
 
 // PROOF-READ-ON-MAIN — S: the conductor asks before a launch whether the proofs a goal names exist. C (12-25): it asked the files of the HQ checkout,
@@ -100,7 +106,7 @@ function onMain(root: string, ref: string): OnMain | null {
   };
   return { scene, has: proof => {
     const [world, id] = proof.ref.split('/');
-    return proof.kind === 'sim' ? !!world && !!id && scene(world, id) !== null : git('cat-file', '-e', `${sha}:${proof.ref}`).status === 0;
+    return proof.kind === 'sim' ? !!world && !!id && scene(world, id) !== null : known(fileAt(root, sha, proof.ref), proof.ref);
   } };
 }
 
@@ -111,15 +117,15 @@ const reservedDeviceRow = (row: { id: string; claim?: string; proof: GoalProof }
   const m = /^([^/]+)\/BUILD-SIM-DEVICE$/.exec(row.proof.ref);
   return m && row.claim === `build sim device ${m[1]}` ? m[1]! : null;
 };
-function rowProofExists(row: { id: string; claim?: string; proof: GoalProof }, root: string, policy: ContractPolicy, main?: OnMain | null): boolean {
+function rowProofExists(row: { id: string; claim?: string; proof: GoalProof }, root: string, policy: ContractPolicy, main?: OnMain | null, cache?: SceneReadCache): boolean {
   const device = reservedDeviceRow(row);
   if (!device && main && row.proof.status !== 'new' && row.proof.kind !== 'synthetic' && !/(?:^[\\/]|\.\.)/.test(row.proof.ref)) return main.has(row.proof);
-  if (!device) return proofExists(row.proof, root, policy);
+  if (!device) return proofExists(row.proof, root, policy, cache);
   if (row.proof.status === 'new') return worldExists(device, root);
   if (resolve(root) !== ROOT) {
     // a PR head checkout: the device world must be a loadable pack in THAT checkout (no pack there = not settled)
     const packRoot = resolve(root, relative(ROOT, SIM_WORLD_PACK_DIR()));
-    return packRows(packRoot, device) !== undefined;
+    return packRows(packRoot, device, cache) !== undefined;
   }
   return deviceWorldRegistered(device);
 }
@@ -127,16 +133,32 @@ function rowProofExists(row: { id: string; claim?: string; proof: GoalProof }, r
 /** CELL-DOOR-TEST-PROOF-REPO (OP 12-09): an installed build ships no *.test.ts, so a door run from the install refused every
  *  existing test proof («proof unavailable») and authors fell back to naming scenes nobody wrote (186/188 open contract cells).
  *  A test proof also exists when the repo the caller works in has it — on disk, or on its main branch (a landed PR's test). */
-export function inWorkingRepo(ref: string, cwd: string = process.cwd()): boolean {
-  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', timeout: 5_000 });
-  if (top.status !== 0 || !top.stdout.trim()) return false;
-  const repo = top.stdout.trim();
-  if (isFile(resolve(repo, ref))) return true;
-  for (const rev of ['origin/main', 'main']) {
-    if (spawnSync('git', ['cat-file', '-e', `${rev}:${ref}`], { cwd: repo, timeout: 5_000 }).status === 0) return true;
-  }
-  return false;
+export function testStands(ref: string, cwd: string = process.cwd()): Asked {
+  const top = spawnSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', timeout: 5_000 }), repo = top.status === 0 ? top.stdout.trim() : '';
+  if (repo && isFile(resolve(repo, ref))) return 'found';
+  // HQ's loops run from the install in a folder that is no repository (12-31: three tests that stand on main read «missing», #51894 was refused 96 times).
+  // The same place as fedGitDir(); importing it here closes a circle of modules.
+  const hq = process.env.ELANOUS_FED_GIT_DIR || join(homedir(), ...DEFAULT_HQ_REPO_SEGMENTS);
+  const said = [repo, isDir(hq) ? hq : ''].filter(Boolean).map(onItsMain.bind(null, ref));
+  return said.includes('found') ? 'found' : top.status === null || said.includes('could not ask') ? 'could not ask' : 'not there';
 }
+
+export type Asked = 'found' | 'not there' | 'could not ask';
+/** Only the folders of the commit are read. HQ's repository is a partial copy: a question about the file itself would download it, and a slow download read as «missing». */
+function fileAt(repo: string, rev: string, path: string): Asked {
+  const r = spawnSync('git', ['ls-tree', '--full-tree', '--name-only', rev, '--', path], { cwd: repo, encoding: 'utf8', timeout: 5_000, env: { ...process.env, GIT_NO_LAZY_FETCH: '1' } });
+  return r.status !== 0 ? 'could not ask' : r.stdout.trim() ? 'found' : 'not there';
+}
+function onItsMain(ref: string, repo: string): Asked {
+  const revs = ['origin/main', 'main'].filter(rev => spawnSync('git', ['rev-parse', '--verify', '--quiet', `${rev}^{commit}`], { cwd: repo, timeout: 5_000, env: { ...process.env, GIT_NO_LAZY_FETCH: '1' } }).status === 0);
+  const said = revs.map(rev => fileAt(repo, rev, ref));
+  return said.includes('found') ? 'found' : !said.length || said.includes('could not ask') ? 'could not ask' : 'not there';
+}
+/** «Could not ask» is said as such and never as «missing»: the cell is refused this time and asked again with the next offer. */
+const known = (said: Asked, ref: string): boolean => {
+  if (said === 'could not ask') throw new Error(`git gave no answer about ${ref}; ask again`);
+  return said === 'found';
+};
 
 function targetPaths(subject: PrincipleSubject): string[] {
   const declared = (subject.goalText ?? '').split('## CONTRACT')[0]!.split('\n')
@@ -148,31 +170,39 @@ function targetPaths(subject: PrincipleSubject): string[] {
 }
 
 type PackRows = ReadonlyMap<string, { module: string }>;
-const packMemo = new Map<string, { stamp: string; rows: PackRows; problems: SimPackProblem[] }>();
+const packMemo = new Map<string, { dirStamp: string; stamp: string; rows: PackRows; problems: SimPackProblem[] }>();
 
 export function discardProofRows(root: string): void {
   const prefix = resolve(root, relative(ROOT, SIM_WORLD_PACK_DIR())) + sep;
   for (const key of packMemo.keys()) if (key.startsWith(prefix)) packMemo.delete(key);
 }
 
-function packRows(packRoot: string, world: string): PackRows | undefined {
+function packRows(packRoot: string, world: string, cache?: SceneReadCache): PackRows | undefined {
   if (!isValidSimWorldId(world)) return undefined;
-  const key = join(packRoot, world);
+  const key = join(packRoot, world), settled = cache?.settled(packRoot) ? cache.stamps : undefined, known = packMemo.get(key);
+  if (known && settled?.get(key) === known.stamp) return known.rows;
   const stamp = [packRoot, join(packRoot, `sim-world-${world}.yaml`),
     join(packRoot, 'packs', world), join(packRoot, 'expect', world)].map(path => {
     try { const st = statSync(path); return `${st.ino}:${st.mtimeMs}:${st.ctimeMs}`; }
     catch { return ''; }
   }).join('|');
+  // Large shard directories (e.g. 5,700+ supervisor shards in the repo's own pack root) cost ~24ms per readdir+stat loop;
+  // directory mtime/ctime in `stamp` already catches adds, removes, and renames, so skip per-file stat when `packRoot` is the repo pack dir or >100 rows.
+  if (known && known.dirStamp === stamp && (packRoot === SIM_WORLD_PACK_DIR() || known.rows.size > 100)) {
+    settled?.set(key, known.stamp);
+    return known.rows;
+  }
   const shards = join(packRoot, 'packs', world);
   let shardStamp = '';
   try { shardStamp = readdirSync(shards).filter(name => name.endsWith('.yaml')).sort().map(name => { const st = statSync(join(shards, name)); return `${name}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`; }).join('|'); } catch { /* loader reports an unreadable directory */ }
   const fullStamp = `${stamp}|${shardStamp}`;
-  const previous = packMemo.get(key);
-  if (previous?.stamp === fullStamp) return previous.rows;
+  const keep = shardStamp ? settled : undefined; // a folder that could not be listed is looked at again
+  if (known?.stamp === fullStamp) { keep?.set(key, fullStamp); return known.rows; }
   try {
     const problems: SimPackProblem[] = [];
     const rows = new Map(loadSimWorldPack(world, packRoot, undefined, undefined, p => problems.push(p)).scenarios.map(row => [row.id, row]));
-    packMemo.set(key, { stamp: fullStamp, rows, problems });
+    packMemo.set(key, { dirStamp: stamp, stamp: fullStamp, rows, problems });
+    keep?.set(key, fullStamp);
     return rows;
   } catch (error) {
     packMemo.delete(key);
@@ -181,10 +211,10 @@ function packRows(packRoot: string, world: string): PackRows | undefined {
 }
 
 /** A scene row from the packs of the repo the goal targets (`--repo`). */
-function sceneRow(world: string, scene: string, root: string): { module?: string } | undefined {
+function sceneRow(world: string, scene: string, root: string, cache?: SceneReadCache): { module?: string } | undefined {
   const packRoot = resolve(root, relative(ROOT, SIM_WORLD_PACK_DIR()));
-  if (!isDir(packRoot)) return resolve(root) === ROOT ? undefined : sceneRow(world, scene, ROOT);
-  const rows = packRows(packRoot, world);
+  if (!isDir(packRoot)) return resolve(root) === ROOT ? undefined : sceneRow(world, scene, ROOT, cache);
+  const rows = packRows(packRoot, world, cache);
   const problem = packMemo.get(join(packRoot, world))?.problems.find(p => p.id === scene);
   if (problem) throw new Error(problem.message);
   return rows?.get(scene);
@@ -201,8 +231,16 @@ const sourceTargets = (paths: readonly string[], root = ROOT): string[] =>
 export interface SceneReadCache {
   expect: Map<string, { stamp: string; table: ReturnType<typeof import('../../ux-sim/sim-world/expect-load.js').readSimWorldExpectTable> }>;
   sources: Map<string, { stamp: string; imports: readonly string[] }>;
+  /** PLAN-CHECKS-FILES-ONCE (12-28): each proof row checked all 16,704 scene files of the installed version again, most of a 520 s planning, and no time was
+   *  left to sign. An installed version never changes, so one check holds for the round. Files of a checkout are checked every time. */
+  stamps: Map<string, string>;
+  settled: (path: string) => boolean;
 }
-export const sceneReadCache = (): SceneReadCache => ({ expect: new Map(), sources: new Map() });
+/** Only the version's own folder: behind a link («current») another version can stand a moment later, so that path is checked every time. */
+const isInstalled = (path: string): boolean => {
+  try { return path.split(sep).includes('node_modules') && realpathSync(path) === path; } catch { return false; }
+};
+export const sceneReadCache = (settled: (path: string) => boolean = isInstalled): SceneReadCache => ({ expect: new Map(), sources: new Map(), stamps: new Map(), settled });
 
 /** A missing or unreadable stamp must never validate an old read. */
 function fileStamp(path: string): string {
@@ -229,7 +267,7 @@ export function sceneImportedTargets(proof: GoalProof, paths: readonly string[],
   const [world, scene] = proof.ref.split('/');
   if (!world || !scene) return new Set();
   const landed = main?.scene(world, scene);
-  const row = main && proof.status !== 'new' ? landed ?? undefined : landed ?? sceneRow(world, scene, root);
+  const row = main && proof.status !== 'new' ? landed ?? undefined : landed ?? sceneRow(world, scene, root, cache);
   // A planned scene is checked once its module exists.
   if (!row) return proof.status === 'new' ? 'all' : new Set();
   if (!row.module) return new Set();
@@ -250,7 +288,10 @@ export function sceneImportedTargets(proof: GoalProof, paths: readonly string[],
     try {
       const file = resolve(root, relative(ROOT, SIM_WORLD_PACK_DIR()), 'sim-world-expect.json');
       let stamp: string | undefined;
-      try { stamp = expectStamp(file); } catch { /* read again when the revision is unknown */ }
+      try {
+        stamp = cache?.stamps.get(file) ?? expectStamp(file);
+        if (cache?.settled(dirname(file))) cache.stamps.set(file, stamp);
+      } catch { /* read again when the revision is unknown */ }
       const previous = cache?.expect.get(file);
       if (stamp === undefined) cache?.expect.delete(file);
       const table = stamp !== undefined && previous?.stamp === stamp ? previous.table : readSimWorldExpectTable(file);
@@ -284,6 +325,9 @@ export function unsetDispatchKind(root = ROOT): string {
   } catch { return 'code'; }
 }
 
+/** How many core rows a cell may hold: who makes a cell by itself asks here, so that the door does not refuse it. */
+export const coreRowsMax = (): number => (parse(readFileSync(resolve(ROOT, 'graphs/policies/goal-contract.yaml'), 'utf8')) as ContractPolicy).core_max;
+
 export function checkCoreEdgeProof(stage: PrincipleStage, subject: PrincipleSubject): { error?: string; fix?: string; suggestions?: string[] } {
   // a declared writer (CLI hand · agent tool · generator — `origin` set) with no dispatchKind is judged as unset_dispatch_kind · store
   // calls without an origin are test/sim drivers (the same scope as done-proof-required) and keep the declared kind only
@@ -293,8 +337,9 @@ export function checkCoreEdgeProof(stage: PrincipleStage, subject: PrincipleSubj
   const result = subject.subject === 'cell' ? contractFromCard(subject) : subject.contract ?? parseGoalContract(undefined);
   try {
     const policy = parse(readFileSync(resolve(ROOT, 'graphs/policies/goal-contract.yaml'), 'utf8')) as ContractPolicy;
+    const haveScenes = scenesInstalled();
     if (policy?.schema !== 1 || !Number.isSafeInteger(policy.core_max) || policy.core_max < 1 || !Number.isSafeInteger(policy.scenes_max) || policy.scenes_max < 1
-      || !Array.isArray(policy.synthetic_prefixes) || policy.synthetic_prefixes.some(p => typeof p !== 'string' || !p.trim()) || typeof policy.docs_check_scene !== 'string' || !policy.docs_check_scene.trim() || !policy.edge_catalogue || !policy.device_paths || !Array.isArray(policy.invalid_scene_drivers) || !SIM_WORLD_IDS.includes(policy.default_device)) {
+      || !Array.isArray(policy.synthetic_prefixes) || policy.synthetic_prefixes.some(p => typeof p !== 'string' || !p.trim()) || typeof policy.docs_check_scene !== 'string' || !policy.docs_check_scene.trim() || !policy.edge_catalogue || !policy.device_paths || !Array.isArray(policy.invalid_scene_drivers) || (haveScenes && !SIM_WORLD_IDS.includes(policy.default_device))) {
       return { error: 'Invalid goal-contract proof policy' };
     }
     const paths = targetPaths(subject);
@@ -306,14 +351,17 @@ export function checkCoreEdgeProof(stage: PrincipleStage, subject: PrincipleSubj
     const device = Object.entries(policy.device_paths).find(([, prefixes]) => paths.some(path => prefixes.some(prefix => path.startsWith(prefix))))?.[0] ?? policy.default_device;
     const slug = subject.id.toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '');
     const scene = `${sim?.device ?? device}/GOAL-${slug ? slug + '-' : ''}PROOF`;
-    const fix = docsOnly
+    const fix = !haveScenes
+      ? 'This installation carries no scenes, so no sim block is asked for: prove every row with a test file, or with a command such as «bun test <file>»'
+      : docsOnly
       ? `Add edges_none_reason and a sim proof for ${policy.docs_check_scene}`
       : `Add sim: {device: ${device}, status: exists} · edges: [{id: E1, case: "Describe an input boundary", expect: pinned, proof: {kind: sim, ref: ${scene}, status: new}}] · universe: [{id: U1, universe: test, event: "Inject a synthetic event at the real entry point", proof: {kind: sim, ref: ${scene}, status: new}}]`;
     const rows = [...core, ...edges, ...(universe ?? [])];
     const main = subject.mainRef ? onMain(subject.repoRoot ?? ROOT, subject.mainRef) : null;
+    const callCache = sceneReadCache(() => true);
     const errors = rows.flatMap(row => {
       try {
-        return rowProofExists(row, subject.repoRoot ?? ROOT, policy, main) ? [] : [`${row.id} proof unavailable: ${row.proof.ref} (missing)`];
+        return rowProofExists(row, subject.repoRoot ?? ROOT, policy, main, callCache) ? [] : [`${row.id} proof unavailable: ${row.proof.ref} (${haveScenes || row.proof.kind !== 'sim' ? 'missing' : 'this installation carries no scenes'})`];
       } catch (error) {
         return [`${row.id} proof unavailable: ${row.proof.ref} (unreadable: ${String(error)})`];
       }
@@ -336,7 +384,7 @@ export function checkCoreEdgeProof(stage: PrincipleStage, subject: PrincipleSubj
         if (row.proof.kind !== 'sim' || errors.some(error => error.startsWith(`${row.id} proof unavailable:`))) continue;
         anySim = true;
         // a settled C0 «build sim device» row (proof status exists on an existing device) covers like the planned device it was
-        const hit = reservedDeviceRow(row) ? 'all' as const : sceneImportedTargets(row.proof, paths, subject.repoRoot ?? ROOT, main);
+        const hit = reservedDeviceRow(row) ? 'all' as const : sceneImportedTargets(row.proof, paths, subject.repoRoot ?? ROOT, main, callCache);
         if (hit !== 'all' && hit.size === 0) errors.push(`${row.id} scene must import a targeted entry point`);
         for (const path of hit === 'all' ? sourceTargets(paths, subject.repoRoot ?? ROOT) : hit) covered.add(path);
       }
@@ -358,7 +406,7 @@ export function checkCoreEdgeProof(stage: PrincipleStage, subject: PrincipleSubj
       }
     }
     if ('error' in result) errors.unshift(result.error);
-    return { ...(errors.length ? { error: errors.join(' · '), ...(missing.length ? { fix } : {}) } : {}), suggestions };
+    return { ...(errors.length ? { error: errors.join(' · '), ...(missing.length || !haveScenes ? { fix } : {}) } : {}), suggestions };
   } catch (error) {
     return { error: `Cannot read goal-contract proof policy: ${String(error)}` };
   }

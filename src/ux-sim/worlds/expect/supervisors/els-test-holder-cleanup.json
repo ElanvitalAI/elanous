@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELS-TEST-HOLDER-CLEANUP": {
+      "expect": "green",
+      "reason": "ELS-TEST-HOLDER-CLEANUP: test completion by pass, fail, or timeout leaves 0 holder-main/server processes from that test state dir while unrelated holders and real ELS stay alive (#51203).",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

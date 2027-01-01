@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-KEY-STAYS-HOME": {
+      "expect": "green",
+      "reason": "The daemon selects the person's key or the installation policy key, keeps credentials out of page answers and refusal text, names the missing key home, and refuses a second opening.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

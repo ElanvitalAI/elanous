@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-CAPSULE-SHARE-RAMP-KEYS": {
+      "expect": "green",
+      "reason": "FLEET-CAPSULE-SHARE-RAMP-KEYS: capsule_share · subagent_share · capsule_ramp thresholds are registered ops-value keys (values unchanged); dispatchPath reads the ledger capsule_share; the FLEET-LEAD ramp node moves one rung down at ratio 0.3, holds at 0.65, one rung up at 0.9, through the door with the measurement as reason.",
+      "greenSince": "2026-12-22 FLEET-CAPSULE-SHARE-RAMP-KEYS"
+    }
+  }
+}

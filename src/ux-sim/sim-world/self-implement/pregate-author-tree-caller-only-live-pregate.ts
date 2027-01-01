@@ -19,7 +19,7 @@ class ReachedDispatch(Exception): pass
 class Guard:
     def note(self, value): pass
     def finish(self): pass
-p.load_host_admission = lambda: (['fixture'], [], [])
+p.load_host_admission = lambda *_: (['fixture'], [], [])
 p.select_launcher_host = lambda args, *rest: setattr(args, 'host', 'fixture')
 p.check_identity = lambda *args: None
 p.completed_head_receipt = lambda *args: None

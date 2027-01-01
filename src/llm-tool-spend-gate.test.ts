@@ -62,11 +62,13 @@ test('a quota signal settles the failed account and reselects another account be
 test('unavailable rows stop without falling through to an unapproved provider', async () => {
   clearFakeEnv();
   const root = mkdtempSync(join(tmpdir(), 'tool-spend-')); roots.push(root);
+  const world = createLlmProviderWorld({ startIso: '2026-11-20T00:00:00Z', balanceUsd: 0 });
+  exhaustAllSubscriptions(world, '2026-11-20T05:00:00Z');
   let attempted = 0;
   const provider: LLMProvider = { name: 'openai-codex', defaultModel: 'gpt-6.2-sol', available: () => true, async *chat() {},
     async *streamChat() { attempted++; yield { type: 'text', delta: 'bad' }; } };
   __setLiveSpendTestSeam({ eligible: true, providerFor: () => provider, deps: { policyDir: root, lowBalanceMailer: async () => {},
-    readPolicy: async () => defaultSpendPolicyDoc(), observers: [], now: () => new Date('2026-11-20T00:00:00Z'), memory: createInMemoryGuardStore() } });
+    readPolicy: async () => defaultSpendPolicyDoc(), observers: [() => world.states()], now: () => world.clock.now(), memory: createInMemoryGuardStore() } });
   const log = spyOn(debug, 'log');
   try {
     await expect(streamLLMWithTools([{ role: 'user', content: 'hello' }], { onText() {}, async dispatchTool() { return 'ok'; } },

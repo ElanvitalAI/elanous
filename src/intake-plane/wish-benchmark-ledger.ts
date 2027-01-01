@@ -83,7 +83,7 @@ export function windowsWishLedgerMutexName(dir: string): string {
 
 export const WINDOWS_WISH_LEDGER_MUTEX_SDDL = 'D:P(A;;GA;;;OW)(A;;0x00100001;;;AU)S:(ML;;NW;;;LW)';
 
-function withLedgerLock(dir: string, action: () => void): void {
+export function withLedgerLock(dir: string, action: () => void): void {
   // Windows named mutexes are kernel-released on process exit and do not create
   // a path that can be redirected through a symlink or hard link.
   if (process.platform === 'win32') {

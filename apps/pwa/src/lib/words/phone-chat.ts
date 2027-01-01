@@ -1,0 +1,26 @@
+// PHONE-APP-B — words of the chat at phone width.
+export const PHONE_CHAT_KO: Readonly<Record<string, string>> = {
+  'Elanous': '엘라누스',
+  'Ask anything': '무엇이든 물어보세요',
+  'Call a bot': '봇 부르기',
+  'Files and photos': '파일 · 사진',
+  'See as a table': '표로 보기',
+  'See the chart': '차트로 보기',
+  'Copied. Paste it where you need it.': '복사했어요. 필요한 곳에 붙여 넣으세요.',
+  'Not done yet': '아직 안 끝남',
+  'Version {n}': '버전 {n}',
+  'Version {n} is still there': '버전 {n}도 남아 있어요',
+  'Press to open it': '누르면 열려요',
+  'Draw': '그리기',
+  'Draw on {name}': '{name}에 표시하기',
+  'Take the marks off {name}': '{name}의 표시 되돌리기',
+  'Move {name} forward': '{name} 앞으로 옮기기',
+  'Answer by drawing on it': '여기에 그려서 답하기',
+  'Actual size': '실제 크기',
+  'Fit to window': '화면에 맞추기',
+  'Previous picture': '앞 그림',
+  'Next picture': '다음 그림',
+  'The picture could not be opened for drawing.': '그림을 열지 못했어요. 다시 눌러 주세요.',
+  // The days of a long list of chats; «Today» and «Yesterday» stand with the rooms.
+  'Earlier': '이전',
+};

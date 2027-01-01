@@ -33,10 +33,15 @@ const count = (n: unknown): n is number => Number.isSafeInteger(n) && Number(n) 
 async function defaultGuestSceneA(ctx: { target: PrlTarget; run: PrlRun; timeoutMs: number }, pwsh: string): Promise<GuestSceneAOutcome> {
   // Run the packaged Elanous Browser Scene A rehearsal probe inside the guest user session.
   const cmd = `$ErrorActionPreference='Stop'; ` +
-    `$p = elanous browser state --json --args '{"rehearsal":true}'; ` +
+    `$p = elanous browser device-lane state --json; ` +
+    `if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; ` +
     `$m = elanous browser scene-a --json; ` +
+    `if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; ` +
     `Write-Output ($p + '::SCENE_A::' + $m)`;
   const r = ctx.run(['exec', ctx.target.vm, '--current-user', pwsh, '-NoProfile', '-NonInteractive', '-Command', cmd], ctx.timeoutMs);
+  if (!r.timedOut && r.status !== 0 && /unknown command ['"]scene-a['"]/i.test(`${r.stdout}\n${r.stderr ?? ''}`)) {
+    throw Error('Windows guest does not support browser scene-a');
+  }
   if (r.timedOut || r.status !== 0) throw Error('Guest rehearsal failed');
   const [stateRaw, metricsRaw] = r.stdout.trim().split('::SCENE_A::');
   if (!stateRaw || !metricsRaw) throw Error('Invalid guest rehearsal output');
@@ -81,13 +86,15 @@ export async function runParallelsSceneARehearsal(opts: {
       if (probe.timedOut || probe.status !== 0 || probe.stdout.trim() !== 'isolated') throw Error('Isolation unverified');
       const runGuest = deps.runGuestSceneA ?? (c => defaultGuestSceneA(c, p.pwsh));
       return runGuest({ target: snapTarget, run: conn.run, timeoutMs });
-    }, conn.unstick);
+    }, conn.unstick, undefined, conn.sh);
 
     if (!snap.restore.ok) {
       return { ok: false as const, reason: 'Snapshot restore failed; inspect Parallels VM', restore: snap.restore };
     }
     if ('error' in snap || !snap.value) {
-      return { ok: false as const, reason: 'Scene A guest rehearsal unavailable', restore: snap.restore };
+      const reason = 'error' in snap && snap.error === 'Windows guest does not support browser scene-a'
+        ? snap.error : 'Scene A guest rehearsal unavailable';
+      return { ok: false as const, reason, restore: snap.restore };
     }
 
     const { state, metrics } = snap.value;

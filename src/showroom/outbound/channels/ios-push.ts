@@ -11,7 +11,9 @@ import type {
 
 export interface ApnsPayload {
   aps: {
-    alert: { title: string; body?: string };
+    alert: { title: string; body?: string } | { 'loc-key': string; title?: undefined; body?: undefined };
+    /** 1 = the app's own extension may open and change the notice before it is shown. */
+    'mutable-content'?: 1;
     sound?: string;
     'interruption-level'?: 'passive' | 'active' | 'time-sensitive' | 'critical';
     'thread-id'?: string;
@@ -20,13 +22,15 @@ export interface ApnsPayload {
   link?: string;
   source?: string;
   payload?: Record<string, unknown>;
+  /** A locked notice (IPHONE-NOTICES): only the phone can open it. */
+  locked?: string;
 }
 
 export interface ApnsTransport {
   /** Send one APNs request. Returns true on 2xx · false otherwise.
    *  Production wires this to http2 (POST /3/device/<token>) with the
    *  JWT-signed .p8 auth header. */
-  send(token: string, payload: ApnsPayload): Promise<{ ok: boolean; reason?: string }>;
+  send(token: string, payload: ApnsPayload, one?: { /** The same name again takes the place of the notice before it. At most 64 bytes. */ readonly collapseId?: string }): Promise<{ ok: boolean; reason?: string }>;
 }
 
 export interface IosPushChannelDeps {

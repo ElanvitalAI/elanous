@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-BD150E8773": {
+      "expect": "green",
+      "reason": "The existing no-aging regression test runs the real policy-change gate and checks RED and the starvation incident.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

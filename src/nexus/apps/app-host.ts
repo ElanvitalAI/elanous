@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { createAppNumbers } from '../../app-card/acts/numbers.js';
 import {
   closeSync,
   constants as fsConstants,
@@ -22,7 +23,7 @@ import { parseAppManifest, type AppManifest } from './app-contract.js';
 import { createAppAuth, type AppAuthOptions, type IssuedAppInvitation } from './app-auth.js';
 import { detectDeclaredHtmlCharset, MADE_WITH_BADGE_ENTITLEMENT } from './made-with-badge.js';
 import { applyConceptProofBadge, type SimReceipt } from '../../ux-sim/sim-receipt.js';
-import { createAppDatabase, type AppDatabase } from './app-db.js';
+import { createAppDatabase, type AppDatabase, type AppScheduledJobRun, type AppScheduledJobRunInput } from './app-db.js';
 import { fingerprintAppSourceDirectory } from './app-source-snapshot.js';
 import type { NexusEventBus } from '../api/event-bus.js';
 import type { AppDbBackupOptions, AppDbBackupStatus } from './app-db-backup.js';
@@ -31,6 +32,11 @@ import type { Later } from '../../members/later.js';
 import type { MemberServerStore } from '../members/member-store.js';
 import { parsePublicAppHost, resolvePublicAppUserId } from '../../relay/relay-server.js';
 import type { AppServiceBinding } from './app-service-runtime.js';
+import { debug } from '../../debug/log.js';
+import { createAppRequestMetrics, type AppRequestMetrics } from './app-request-metrics.js';
+import { AppProtectionVault, appProtectionEnvironment, type AppProtectionEnvironment, type AppProtectionStatus } from './app-protection.js';
+import { createAppRequestLimits } from '../../app-run/limits.js';
+import { createIdleAppController, type IdleAppController } from '../../app-run/sleep.js';
 
 export type MemberOwnerStore = Pick<MemberServerStore, 'memberPlanForMember'>
   & Partial<Pick<MemberServerStore, 'publicUserSlugForMember'>>;
@@ -81,15 +87,28 @@ export interface NexusAppHostIssue {
 
 export interface NexusAppHost {
   /** Reserves app-host origins before API routing, even when no app bundle mounted. */
-  handle(req: Request): Response | undefined | Promise<Response | undefined>;
+  handle(req: Request, visitorAddress?: string, beforeServe?: () => Response | undefined): Response | undefined | Promise<Response | undefined>;
+  /** Apply the host gate before an alternate app-content renderer. */
+  guardAppRequest(req: Request): Response | Promise<Response> | undefined;
+  limitSnapshot?(appSlug: string): ReturnType<ReturnType<typeof createAppRequestLimits>['snapshot']>;
+  blockVisitorForDay?(appSlug: string, hash: string): boolean;
+  readNumbers?(appSlug: string): ReturnType<ReturnType<typeof createAppNumbers>['read']> | null;
+  readRunLogs?(appSlug: string, userSlug: string): Promise<import('./app-run-log.js').AppRunLogRecord[] | null>;
   /** Private member-store lookup; never accepts request-supplied identity. */
   setPublicUserSlugResolver?(resolve: (appSlug: string) => Later<string | null | undefined>): void;
   /** Server-only in-memory route for an approved test handle; restart requires a fresh verified publication. */
   registerDynamicService?(binding: { appSlug: string; userSlug: string; ownerId: string; runId: string;
-    artifactDigest: string; routeNonce: string; service: AppServiceBinding; stillAuthorized: () => boolean | Promise<boolean> }): void;
+    artifactDigest: string; routeNonce: string; manifest?: AppManifest; service?: AppServiceBinding; wake?: () => Promise<AppServiceBinding>;
+    idleTimeoutMs?: number; stateRoot?: string; onSleep?: (stopped: AppServiceBinding) => void;
+    onWake?: (started: AppServiceBinding) => void; stillAuthorized: () => boolean | Promise<boolean> }): void;
   unregisterDynamicService?(appSlug: string, ownerId: string, runId: string, artifactDigest: string): void;
+  sleepDynamicService?(appSlug: string): Promise<boolean>;
+  sleepState?(appSlug: string): { readonly asleep: boolean; readonly since?: number } | undefined;
   /** Trusted server-side invitation issuance. Public app-host requests cannot call this operation. */
   issueInvitation(appSlug: string, invitedBy: string, ttlMs?: number, role?: string): IssuedAppInvitation;
+  createPerson(appSlug: string, invitedBy: string, name: string, ttlMs: number): IssuedAppInvitation & { id: string };
+  listPeople(appSlug: string): ReturnType<ReturnType<typeof createAppAuth>['listPeople']>;
+  removePerson(appSlug: string, id: string): boolean;
   /** Trusted server-side Google-member owner session issuance; never exposed as a public app-host route. */
   issueOwnerSession(appSlug: string, memberId: string, authMethod?: 'email'): { sessionToken: string; expiresAt: string };
   /** Bind a generated app's verified owner and source before mounting; never accepts a public request. */
@@ -108,15 +127,30 @@ export interface NexusAppHost {
   mountDirectory(appSlug: string, entitlements?: Readonly<Record<string, unknown>>): void;
   /** Removes one dynamically mounted app after a failed publication attempt. */
   unmountDirectory(appSlug: string): void;
+  /** Reject archived app traffic using the durable lifecycle projection. */
+  setArchiveResolver(resolver: (appSlug: string) => boolean): void;
+  isArchived(appSlug: string): boolean;
   /** Connects the durable simulation proof used for the served attribution badge. */
   setConceptProofResolver(resolver: (appSlug: string) => SimReceipt | undefined): void;
+  runAppRpc?(appSlug: string, rpcName: string, params?: Readonly<Record<string, unknown>>, role?: string): unknown[];
+  recordScheduledJobRun?(appSlug: string, run: AppScheduledJobRunInput): AppScheduledJobRun | undefined;
+  listScheduledJobRuns?(appSlug: string, jobId?: string, limit?: number): readonly AppScheduledJobRun[];
+  hasScheduledJobSlot?(appSlug: string, jobId: string, scheduledSlot: string): boolean;
+  /** Runs a declared app RPC inside the app's own database isolation boundary. */
+  runRpc?(appSlug: string, name: string, params?: Readonly<Record<string, unknown>>, role?: string): unknown[];
+  setProtection(appSlug: string, environment: AppProtectionEnvironment, password: string): void;
+  clearProtection(appSlug: string, environment: AppProtectionEnvironment): void;
+  protectionStatus(appSlug: string, environment: AppProtectionEnvironment): AppProtectionStatus;
   close(): void;
 }
 
 export type NexusAppHostAuthOptions = Pick<AppAuthOptions, 'dir' | 'key' | 'now' | 'invitationTtlMs' | 'sessionTtlMs' | 'funnel'> & {
+  readonly protectionDirectory?: string;
+  readonly protectionLockoutMs?: number;
   readonly databaseDirectory?: string;
   readonly eventBus?: Pick<NexusEventBus, 'publishAppRowChange'>;
   readonly databaseBackup?: Omit<AppDbBackupOptions, 'appSlug' | 'databasePath' | 'database'>;
+  readonly allowTestPeriods?: boolean;
 };
 
 interface MountedApp {
@@ -350,7 +384,12 @@ function verifySnapshot(
   }
 }
 
-function mountApp(appsRoot: string, entryName: string, simulation?: NexusAppHostFsSimulation): MountedApp {
+function mountApp(
+  appsRoot: string,
+  entryName: string,
+  simulation?: NexusAppHostFsSimulation,
+  allowTestPeriods?: boolean,
+): MountedApp {
   if (!/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(entryName) || entryName.includes('--')) {
     throw new Error('app directory name is not a safe slug');
   }
@@ -360,7 +399,11 @@ function mountApp(appsRoot: string, entryName: string, simulation?: NexusAppHost
   if (!isInside(appsRoot, appRoot)) throw new Error('app root escapes apps directory');
   stableDirectory(appsRoot, appPath, appIdentity);
   const manifestPath = join(appRoot, 'app.yaml');
-  const parsed = parseAppManifest(readSnapshotFile(appRoot, manifestPath, simulation).toString('utf8'));
+  const parsed = parseAppManifest(
+    readSnapshotFile(appRoot, manifestPath, simulation).toString('utf8'),
+    undefined,
+    allowTestPeriods ? { allowTestPeriods: true } : undefined,
+  );
   if (!parsed.ok) throw new Error(`app.yaml rejected: ${parsed.errors.map(issue => `${issue.path} ${issue.reason}`).join('; ')}`);
 
   const manifest = parsed.manifest as AppManifest & { frontend?: { kind?: unknown; out?: unknown } };
@@ -400,10 +443,15 @@ function createNexusAppHost(
   publicUserSlug?: string,
   generatedOwnerBinding?: (appSlug: string) => GeneratedOwnerBinding | null,
   bindGeneratedOwner?: (appSlug: string, memberId: string, fingerprint: string) => void,
-): NexusAppHost {
+  requestMetrics?: ReturnType<typeof createAppRequestMetrics>,
+  numbersFor?: (appSlug: string) => ReturnType<typeof createAppNumbers>,
+  protection?: AppProtectionVault,
+): NexusAppHost & { requestMetrics(appSlug: string): AppRequestMetrics | null } {
+  const limits = createAppRequestLimits();
   let memberPublicUserSlug: ((appSlug: string) => Later<string | null | undefined>) | undefined;
   const dynamicServices = new Map<string, { appSlug: string; userSlug: string; ownerId: string; runId: string;
-    artifactDigest: string; routeNonce: string; service: AppServiceBinding; stillAuthorized: () => boolean | Promise<boolean> }>();
+    artifactDigest: string; routeNonce: string; manifest?: AppManifest; controller: IdleAppController; stillAuthorized: () => boolean | Promise<boolean> }>();
+  let archiveResolver: ((appSlug: string) => boolean) | undefined;
   let conceptProofResolver: ((appSlug: string) => SimReceipt | undefined) | undefined;
   const trustedGeneratedMount = (appSlug: string, mounted: MountedApp): GeneratedOwnerBinding | null | false => {
     try {
@@ -415,24 +463,77 @@ function createNexusAppHost(
   };
   const decorateHtml = (appSlug: string, html: string, mounted: MountedApp): string =>
     applyConceptProofBadge(html, conceptProofResolver?.(appSlug), mounted.entitlements);
-  return {
+  // A mounted app owns the exact label; otherwise its reserved -sim address uses the base app's gate.
+  const routedSlug = (hostname: string, publicApp: string): string => {
+    if (appProtectionEnvironment(hostname) !== 'preview' || !publicApp.endsWith('-sim')
+      || mounts.has(publicApp) || dynamicServices.has(publicApp)) return publicApp;
+    return publicApp.slice(0, -4);
+  };
+  let countFailed = false;
+  const host: NexusAppHost & {
+    requestMetrics(appSlug: string): AppRequestMetrics | null;
+    _handle(req: Request, peer?: string, beforeServe?: () => Response | undefined): Response | undefined | Promise<Response | undefined>;
+  } = {
     setPublicUserSlugResolver(resolve) { memberPublicUserSlug = resolve; },
     registerDynamicService(binding) {
       if (!parsePublicAppHost(`${binding.appSlug}--${binding.userSlug}.elanous.app`)
         || mounts.has(binding.appSlug) || dynamicServices.has(binding.appSlug)
-        || binding.service.ownerId !== binding.ownerId || binding.service.runId !== binding.runId
-        || binding.service.artifactDigest !== binding.artifactDigest
+        || (!binding.service && !binding.wake)
+        || (binding.service && (binding.service.ownerId !== binding.ownerId || binding.service.runId !== binding.runId
+          || binding.service.artifactDigest !== binding.artifactDigest))
         || !/^[0-9a-f]{48}$/.test(binding.routeNonce)) throw new Error('dynamic app route refused');
-      dynamicServices.set(binding.appSlug, binding);
+      const entry: { appSlug: string; userSlug: string; ownerId: string; runId: string;
+        artifactDigest: string; routeNonce: string; manifest?: AppManifest; controller: IdleAppController; stillAuthorized: () => boolean | Promise<boolean> } = {
+        appSlug: binding.appSlug,
+        userSlug: binding.userSlug,
+        ownerId: binding.ownerId,
+        runId: binding.runId,
+        artifactDigest: binding.artifactDigest,
+        routeNonce: binding.routeNonce,
+        manifest: binding.manifest,
+        stillAuthorized: binding.stillAuthorized,
+        controller: null as unknown as IdleAppController,
+      };
+      entry.controller = createIdleAppController({
+        appSlug: binding.appSlug,
+        stateRoot: binding.stateRoot,
+        initialService: binding.service,
+        wake: binding.wake,
+        stillAuthorized: binding.stillAuthorized,
+        isActive: () => dynamicServices.get(binding.appSlug) === entry,
+        idleTimeoutMs: binding.idleTimeoutMs,
+        onSleep: binding.onSleep,
+        onWake: binding.onWake,
+      });
+      dynamicServices.set(binding.appSlug, entry);
     },
     unregisterDynamicService(appSlug, ownerId, runId, artifactDigest) {
       const binding = dynamicServices.get(appSlug);
       if (!binding || binding.ownerId !== ownerId || binding.runId !== runId
         || binding.artifactDigest !== artifactDigest) throw new Error('dynamic app route refused');
+      binding.controller.dispose();
       dynamicServices.delete(appSlug);
     },
+    sleepDynamicService(appSlug) {
+      const binding = dynamicServices.get(appSlug);
+      if (!binding) return Promise.resolve(false);
+      return binding.controller.sleepNow();
+    },
+    sleepState(appSlug) {
+      const binding = dynamicServices.get(appSlug);
+      if (!binding) return undefined;
+      return binding.controller.sleepState();
+    },
     get slugs() { return [...mounts.keys()]; },
-    getManifest(appSlug) { return mounts.get(appSlug)?.manifest; },
+    requestMetrics(appSlug) { return requestMetrics?.read(appSlug) ?? null; },
+    getManifest(appSlug) { return mounts.get(appSlug)?.manifest ?? dynamicServices.get(appSlug)?.manifest; },
+    readNumbers(appSlug) { return mounts.has(appSlug) && numbersFor ? numbersFor(appSlug).read() : null; },
+    async readRunLogs(appSlug, userSlug) {
+      const binding = dynamicServices.get(appSlug);
+      if (!binding || binding.userSlug !== userSlug) return null;
+      if (!await binding.stillAuthorized() || dynamicServices.get(appSlug) !== binding) throw new Error('logs unavailable');
+      return binding.controller.current()?.logs.read() ?? [];
+    },
     databaseBackupStatus(appSlug) { return appDb?.backupStatus?.(appSlug) ?? null; },
     restoreDatabaseBackup(appSlug, targetPath) {
       if (!appDb?.restoreBackup) throw new Error('app database backup is not configured');
@@ -446,8 +547,38 @@ function createNexusAppHost(
       if (!unmountDirectory) throw new Error('dynamic app unmounting is unavailable');
       unmountDirectory(appSlug);
     },
+    setArchiveResolver(resolver) { archiveResolver = resolver; },
+    isArchived(appSlug) { return archiveResolver?.(appSlug) ?? false; },
     setConceptProofResolver(resolver) { conceptProofResolver = resolver; },
-    close() { appDb?.close(); },
+    runAppRpc(appSlug, rpcName, params, role = 'owner') {
+      if (!appDb) throw new Error('app-db-not-wired');
+      return appDb.rpc(appSlug, rpcName, params, role);
+    },
+    recordScheduledJobRun(appSlug, run) { return appDb?.recordScheduledJobRun?.(appSlug, run); },
+    listScheduledJobRuns(appSlug, jobId, limit) { return appDb?.listScheduledJobRuns?.(appSlug, jobId, limit) ?? []; },
+    hasScheduledJobSlot(appSlug, jobId, scheduledSlot) { return appDb?.hasScheduledJobSlot?.(appSlug, jobId, scheduledSlot) ?? false; },
+    setProtection(appSlug, environment, password) {
+      if (!mounts.has(appSlug) && !dynamicServices.has(appSlug)) throw new Error('app is not mounted');
+      if (!protection) throw new Error('app protection is unavailable');
+      protection.set(appSlug, environment, password);
+    },
+    clearProtection(appSlug, environment) {
+      if (!mounts.has(appSlug) && !dynamicServices.has(appSlug)) throw new Error('app is not mounted');
+      if (!protection) throw new Error('app protection is unavailable');
+      protection.clear(appSlug, environment);
+    },
+    protectionStatus(appSlug, environment) {
+      if (!protection) throw new Error('app protection is unavailable');
+      return protection.status(appSlug, environment);
+    },
+    runRpc(appSlug, name, params, role = 'owner') {
+      if (!appDb) throw new Error('app database is not configured');
+      return appDb.rpc(appSlug, name, params, role);
+    },
+    close() {
+      for (const entry of dynamicServices.values()) entry.controller.dispose();
+      appDb?.close();
+    },
     issueInvitation(appSlug, invitedBy, ttlMs, role) {
       const auth = authBySlug.get(appSlug);
       const mounted = mounts.get(appSlug);
@@ -466,6 +597,25 @@ function createNexusAppHost(
         if (via !== 'share-link') throw new Error('app role is not available through a share-link invitation');
       }
       return auth.issueInvitation({ appSlug, invitedBy, role: effectiveRole, ...(ttlMs !== undefined ? { ttlMs } : {}) });
+    },
+    createPerson(appSlug, invitedBy, name, ttlMs) {
+      const auth = authBySlug.get(appSlug);
+      const mounted = mounts.get(appSlug);
+      if (!mounted || !auth) throw new Error('app authentication unavailable');
+      const roles = mounted.manifest.roles as Record<string, unknown> | undefined;
+      const viewer = roles?.viewer;
+      if (roles && (typeof viewer !== 'object' || viewer === null || Array.isArray(viewer) || (viewer as Record<string, unknown>).via !== 'share-link')) throw new Error('viewer is not available through share-link');
+      return auth.createPerson({ appSlug, invitedBy, name, ttlMs, role: 'viewer' });
+    },
+    listPeople(appSlug) {
+      const auth = authBySlug.get(appSlug);
+      if (!mounts.has(appSlug) || !auth) throw new Error('app authentication unavailable');
+      return auth.listPeople(appSlug);
+    },
+    removePerson(appSlug, id) {
+      const auth = authBySlug.get(appSlug);
+      if (!mounts.has(appSlug) || !auth) throw new Error('app authentication unavailable');
+      return auth.removePerson(appSlug, id);
     },
     issueOwnerSession(appSlug, memberId, authMethod) {
       const auth = authBySlug.get(appSlug);
@@ -515,15 +665,67 @@ function createNexusAppHost(
       }
       return null;
     },
-    handle(req) {
+    guardAppRequest(req) {
+      const hostname = requestHostname(req);
+      if (!hostname) return undefined;
+      const localHost = hostname.endsWith(APP_HOST_SUFFIX);
+      const publicHost = parsePublicAppHost(hostname, PUBLIC_APP_DOMAIN);
+      if (!localHost && !publicHost) return undefined;
+      const slug = localHost ? hostname.slice(0, -APP_HOST_SUFFIX.length) : routedSlug(hostname, publicHost!.app);
+      return protection?.guard(req, slug, appProtectionEnvironment(hostname));
+    },
+    limitSnapshot(slug) {
+      if (!mounts.has(slug) && !dynamicServices.has(slug)) throw new Error('app not found');
+      return limits.snapshot(slug);
+    },
+    blockVisitorForDay(slug, hash) {
+      if (!mounts.has(slug) && !dynamicServices.has(slug)) return false;
+      return limits.blockForDay(slug, hash);
+    },
+    handle(req: Request, peer?: string, beforeServe?: () => Response | undefined) {
+      const startedAt = performance.now();
+      const record = (response: Response | undefined) => {
+        const hostname = requestHostname(req);
+        const publicHost = hostname ? parsePublicAppHost(hostname, PUBLIC_APP_DOMAIN) : undefined;
+        const slug = hostname?.endsWith(APP_HOST_SUFFIX)
+          ? hostname.slice(0, -APP_HOST_SUFFIX.length)
+          : publicHost?.app;
+        if (response && slug && requestMetrics) {
+          // The count never stops the app: a full disk or a folder that cannot be written costs one row, not the page.
+          try { requestMetrics.record(slug, req, response, startedAt, peer); }
+          catch (error) { if (!countFailed) { countFailed = true; debug.log('app-host', 'request-count-failed', { error: error instanceof Error ? error.message : String(error) }, { level: 'warn' }); } }
+        }
+        return response;
+      };
+      const result = this._handle(req, peer, beforeServe);
+      return result instanceof Promise ? result.then(record) : record(result);
+    },
+    _handle(req: Request, visitorAddress?: string, beforeServe?: () => Response | undefined) {
       const hostname = requestHostname(req);
       if (!hostname) return undefined;
       const localHost = hostname.endsWith(APP_HOST_SUFFIX);
       const publicHost = parsePublicAppHost(hostname, PUBLIC_APP_DOMAIN);
       if (!localHost && !hostname.endsWith(`.${PUBLIC_APP_DOMAIN}`)) return undefined;
       if (!localHost && !publicHost) return notFound();
-      const slug = localHost ? hostname.slice(0, -APP_HOST_SUFFIX.length) : publicHost!.app;
+      const slug = localHost ? hostname.slice(0, -APP_HOST_SUFFIX.length) : routedSlug(hostname, publicHost!.app);
+      try { if (archiveResolver?.(slug)) return notFound(); }
+      catch { return new Response('App lifecycle unavailable', { status: 503 }); }
+      const protectedResponse = protection?.guard(req, slug, appProtectionEnvironment(hostname));
+      if (protectedResponse instanceof Promise) return protectedResponse;
+      if (protectedResponse) return protectedResponse;
+      // Only the transport supplies this identity; never trust a client forwarding header.
+      // For transports without an address, share a conservative anonymous bucket.
       const serve = (): Response | undefined | Promise<Response | undefined> => {
+      if (mounts.has(slug) || dynamicServices.has(slug)) {
+        const configured = mounts.get(slug)?.manifest.limits;
+        const settings = typeof configured === 'object' && configured !== null && !Array.isArray(configured)
+          ? configured as { visitorPerMinute?: number; appPerMinute?: number } : {};
+        const decision = limits.check(slug, visitorAddress ?? 'unknown', settings);
+        if (!decision.allowed) return new Response('Too many requests', { status: 429,
+          headers: { 'retry-after': String(decision.retryAfterSeconds), 'cache-control': 'no-store' } });
+      }
+      const overridden = beforeServe?.();
+      if (overridden) return overridden;
       const dynamic = dynamicServices.get(slug);
       if (dynamic) {
         // The encrypted relay validates the public label, then forwards to this local app hostname.
@@ -540,14 +742,19 @@ function createNexusAppHost(
             return new Response('Forbidden', { status: 403 });
         }
         return (async () => {
+          let acquired = false;
           try {
             if (!await dynamic.stillAuthorized() || dynamicServices.get(slug) !== dynamic) return new Response('Unavailable', { status: 503 });
-            const response = await dynamic.service.proxy(req);
+            const service = await dynamic.controller.acquire();
+            acquired = true;
+            if (!await dynamic.stillAuthorized() || dynamicServices.get(slug) !== dynamic) return new Response('Unavailable', { status: 503 });
+            const response = await service.proxy(req);
             if (response.status !== 200) return response;
             const headers = new Headers(response.headers);
             headers.set('x-elanous-dynamic-route', dynamic.routeNonce);
             return new Response(response.body, { status: response.status, headers });
           } catch { return new Response('Unavailable', { status: 503 }); }
+          finally { if (acquired) dynamic.controller.release(); }
         })();
       }
       const mounted = mounts.get(slug);
@@ -566,12 +773,12 @@ function createNexusAppHost(
         if (!auth) return new Response('App authentication unavailable', { status: 503 });
         const token = url.searchParams.get('token') ?? '';
         const accepted = auth.acceptInvitation({ appSlug: slug, token });
-        if (accepted.status !== 200 || !accepted.cookie) return new Response('Unauthorized', { status: 401 });
+        if (accepted.status !== 200 || !accepted.cookie) return new Response('Invitation unavailable. Ask the owner for your own invitation.', { status: 401, headers: { 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
         return new Response(null, { status: 303, headers: {
           location: '/', 'set-cookie': accepted.cookie, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
         } });
       }
-      const rpcMatch = /^\/__rpc\/([a-zA-Z][a-zA-Z0-9_-]{0,63})$/.exec(url.pathname);
+      const rpcMatch = /^\/(?:__rpc|rpc)\/([a-zA-Z][a-zA-Z0-9_-]{0,63})$/.exec(url.pathname);
       if (rpcMatch) {
         return (async () => {
         if (req.method !== 'POST') return new Response(JSON.stringify({ error: 'method-not-allowed' }), { status: 405, headers: { allow: 'POST', 'content-type': 'application/json' } });
@@ -723,11 +930,35 @@ function createNexusAppHost(
       }
       return response;
       };
-      if (localHost) return serve();
+      const observedServe = () => {
+        if (!mounts.has(slug) || !numbersFor) return serve();
+        let end: ((status: number, bytes: number) => void) | undefined;
+        try { end = numbersFor(slug).begin(visitorAddress); } catch { /* traffic must not fail when numbers cannot be stored */ }
+        const observe = (response: Response | undefined) => {
+          if (!response || !end) return response;
+          if (!response.body) { try { end(response.status, 0); } catch {} return response; }
+          const reader = response.body.getReader();
+          let bytes = 0;
+          const body = new ReadableStream<Uint8Array>({
+            async pull(controller) {
+              try {
+                const chunk = await reader.read();
+                if (chunk.done) { try { end!(response.status, bytes); } catch {} controller.close(); }
+                else { bytes += chunk.value.byteLength; controller.enqueue(chunk.value); }
+              } catch (error) { try { end!(response.status, bytes); } catch {} controller.error(error); }
+            },
+            async cancel(reason) { try { end!(response.status, bytes); } catch {} await reader.cancel(reason); },
+          });
+          return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+        };
+        const result = serve();
+        return result instanceof Promise ? result.then(observe) : observe(result);
+      };
+      if (localHost) return observedServe();
       const unavailable = () => new Response(null, { status: 503, headers: { 'cache-control': 'no-store' } });
       const named = (user: string | null | undefined) => {
         const canonical = user ?? publicUserSlug;
-        return canonical && publicHost!.user === canonical ? serve() : notFound();
+        return canonical && publicHost!.user === canonical ? observedServe() : notFound();
       };
       let user: Later<string | null | undefined>;
       try { user = dynamicServices.get(slug)?.userSlug ?? memberPublicUserSlug?.(slug); } catch { return unavailable(); }
@@ -735,6 +966,7 @@ function createNexusAppHost(
       return user.then(value => ({ value }), () => null).then(found => found ? named(found.value) : unavailable());
     },
   };
+  return host;
 }
 
 /**
@@ -748,14 +980,22 @@ export function loadNexusAppHost(
   simulation?: NexusAppHostFsSimulation,
   authOptions?: NexusAppHostAuthOptions,
   publicUserSlug?: string,
-): { appHost: NexusAppHost; issues: readonly NexusAppHostIssue[] } {
+): { appHost: NexusAppHost & { requestMetrics(appSlug: string): AppRequestMetrics | null }; issues: readonly NexusAppHostIssue[] } {
   const mounts = new Map<string, MountedApp>();
   const authBySlug = new Map<string, ReturnType<typeof createAppAuth>>();
   const databases = new Map<string, AppDatabase>();
   const issues: NexusAppHostIssue[] = [];
   const configuredAppsRoot = resolve(appsDir);
+  const requestMetrics = createAppRequestMetrics(join(configuredAppsRoot, '..', 'app-request-metrics'), {
+    ...(authOptions?.now ? { now: () => new Date(authOptions.now!()) } : {}),
+  });
   const appsRoot = () => realpathSync(configuredAppsRoot);
   const authRoot = resolve(authOptions?.dir ?? join(configuredAppsRoot, '..', 'app-session-tokens'));
+  const protection = new AppProtectionVault({
+    directory: authOptions?.protectionDirectory ?? join(configuredAppsRoot, '..', 'app-protection-vault'),
+    ...(authOptions?.now ? { now: authOptions.now } : {}),
+    ...(authOptions?.protectionLockoutMs ? { lockoutMs: authOptions.protectionLockoutMs } : {}),
+  });
   const ownerBindingRoot = join(authRoot, '.generated-owner-bindings');
   const ownerBindingPath = (slug: string) => join(ownerBindingRoot, slug + '.json');
   const getGeneratedOwnerBinding = (slug: string) => readGeneratedOwnerBinding(ownerBindingPath(slug), slug);
@@ -777,7 +1017,7 @@ export function loadNexusAppHost(
   };
   const mountDirectory = (appSlug: string, entitlements?: Readonly<Record<string, unknown>>, initializeDatabase = true) => {
     const root = appsRoot();
-    const mountedBase = mountApp(root, appSlug, simulation);
+    const mountedBase = mountApp(root, appSlug, simulation, authOptions?.allowTestPeriods);
     const binding = getGeneratedOwnerBinding(appSlug);
     let marker = false;
     try {
@@ -892,6 +1132,17 @@ export function loadNexusAppHost(
         if (!database) throw new Error(`app not found: ${slug}`);
         return database.rpc(slug, name, params, role);
       },
+      recordScheduledJobRun(slug, run) {
+        const database = databases.get(slug);
+        if (!database?.recordScheduledJobRun) throw new Error(`app not found: ${slug}`);
+        return database.recordScheduledJobRun(slug, run);
+      },
+      listScheduledJobRuns(slug, jobId, limit) {
+        return databases.get(slug)?.listScheduledJobRuns?.(slug, jobId, limit) ?? [];
+      },
+      hasScheduledJobSlot(slug, jobId, scheduledSlot) {
+        return databases.get(slug)?.hasScheduledJobSlot?.(slug, jobId, scheduledSlot) ?? false;
+      },
       backupStatus(slug) { return databases.get(slug)?.backupStatus?.(slug) ?? null; },
       createBackupSnapshot(slug) { return databases.get(slug)?.createBackupSnapshot?.(slug) ?? false; },
       restoreBackup(slug, targetPath) {
@@ -903,5 +1154,6 @@ export function loadNexusAppHost(
     };
   }
   return { appHost: createNexusAppHost(mounts, authBySlug, appDb, authOptions?.funnel, mountDirectory, unmountDirectory,
-    publicUserSlug, getGeneratedOwnerBinding, bindGeneratedOwner), issues };
+    publicUserSlug, getGeneratedOwnerBinding, bindGeneratedOwner, requestMetrics,
+    slug => createAppNumbers(join(configuredAppsRoot, slug), authOptions?.now), protection), issues };
 }

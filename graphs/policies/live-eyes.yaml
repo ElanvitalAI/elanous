@@ -1,0 +1,17 @@
+# LIVE-EYES-TALK (내부 문서 `SKYDIVE-RESPONSE` §0c) — the live model that sees one window, hears and speaks. Read by src/live-eyes/.
+# It is eyes, ears and mouth. Work goes to our own agent, the hand stays Skydive; both are chosen by our code, never named by the model.
+model: gpt-live-1.2
+voice: { ko: noeul, other: marin }
+sessions_url: https://api.openai.com/v1/live/sessions
+watch_url: wss://api.openai.com/v1/live/sessions/{id}/attach
+# The first of these keys that the vault of this installation has. The trial key exists at headquarters only.
+keys: [OPENAI_LIVE_TRIAL_KEY, OPENAI_API_KEY]
+# Prices per minute from the service's model page, read on 2026-12-30.
+usd_per_minute: { voice: 0.05, seeing: 0.02, standby: 0.02 }
+day_limit_usd: 2
+frame_every_ms: 1000
+quiet_end_s: 90
+page_gone_s: 10
+watch_must_open_s: 8
+note_every_s: 15
+reason: A talk costs three to four dollars an hour and must not run on unseen; the limits are kept by the daemon, not by the page.

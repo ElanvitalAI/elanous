@@ -58,7 +58,7 @@ test('pending runs only; structured recent values without stdout; newest first',
   rmSync(join(dir, 'waiting.json.2.decision.json'));
   writeFileSync(join(dir, 'older.json'), JSON.stringify({ ...pending, runId: 'older', pending: { ...pending.pending, since: '2026-09-28T00:00:00Z' }, nodes: [] }));
   writeFileSync(join(dir, 'waiting.json.contexts'), '{}');
-  writeFileSync(join(dir, 'many.json'), JSON.stringify({ ...pending, runId: 'many', pending: { ...pending.pending, since: '2026-09-27T00:00:00Z' },
+  writeFileSync(join(dir, 'many.json'), JSON.stringify({ ...pending, runId: 'many', pending: { ...pending.pending, message: 'Publish many?', since: '2026-09-27T00:00:00Z' },
     nodes: Array.from({ length: 6 }, (_, index) => ({ nodeId: `step-${index}`, ok: index !== 5, output: `stdout-${index}` })) }));
   const response = await handleGraphApprovals(new Request('http://localhost/v1/graph-approvals'), { root, authorize: () => true });
   expect(response.status).toBe(200);
@@ -69,6 +69,75 @@ test('pending runs only; structured recent values without stdout; newest first',
   expect(items[0]).toEqual({ graphId: 'release-loop', runId: 'waiting', nodeId: 'approve-publish', message: 'Publish?', since: pending.pending.since,
     path: pending.path, irreversible: true, recent: [{ nodeId: 'prepare', ok: true, outcome: 'ready', summary: 'Ready' }] });
   expect(JSON.stringify(items)).not.toContain('raw secret stdout');
+});
+
+test('questions asked for by name stand in the list at once, one that is gone hides no other, and none stands twice', async () => {
+  const { root, pending } = fixture();
+  const dir = join(root, 'graph-runs', 'action-run'); mkdirSync(dir, { recursive: true });
+  for (const run of ['one', 'two']) writeFileSync(join(dir, `${run}.json`), JSON.stringify({ ...pending, graphId: 'action-run', runId: run }));
+  writeFileSync(join(dir, 'broken.json'), '{');
+  const list = async (names: string) => ((await (await handleGraphApprovals(new Request(`http://localhost/v1/graph-approvals${names}`), { root, authorize: () => true })).json()) as { items: { graphId: string; runId: string }[] }).items.filter(one => one.graphId === 'action-run').map(one => one.runId);
+  expect((await list('')).length).toBe(1); // alike: one of several
+  expect((await list('?names=action-run/one,action-run/two,action-run/gone,action-run/broken,../x,action-run/one/more')).sort()).toEqual(['one', 'two']);
+});
+
+test('rule question expiry uses its ask-time policy on both list and individual reads', async () => {
+  const { root, pending } = fixture();
+  const dir = join(root, 'graph-runs', 'event-rule-run'); mkdirSync(dir, { recursive: true });
+  const write = (since: string) => writeFileSync(join(dir, 'r.json'), JSON.stringify({ ...pending, graphId: 'event-rule-run', runId: 'r', pending: { ...pending.pending, since } }));
+  write('2030-01-01T12:30:00.000Z');
+  for (const path of ['/v1/graph-approvals', '/v1/graph-approvals/event-rule-run/r']) {
+    const response = await handleGraphApprovals(new Request(`http://localhost${path}`), { root, authorize: () => true });
+    const body = await response.json() as { items: Array<{ graphId: string; dueAt?: string }> };
+    expect(body.items.find(item => item.graphId === 'event-rule-run')?.dueAt).toBe('2030-01-02T12:30:00.000Z');
+  }
+  write('invalid');
+  const response = await handleGraphApprovals(new Request('http://localhost/v1/graph-approvals/event-rule-run/r'), { root, authorize: () => true });
+  const body = await response.json() as { items: Array<{ dueAt?: string }> };
+  expect(body.items[0]?.dueAt).toBeUndefined();
+});
+
+test('one question by name is read now: the waiting one comes, a decided or unknown one does not, and only for the owner', async () => {
+  const { root, dir, pending } = fixture();
+  const ask = async (run: string, own = true) => {
+    const response = await handleGraphApprovals(new Request(`http://localhost/v1/graph-approvals/release-loop/${run}`), { root, authorize: () => own });
+    return { status: response.status, runs: ((await response.json()) as { items?: Array<{ runId: string }> }).items?.map(item => item.runId) };
+  };
+  expect(await ask('waiting')).toEqual({ status: 200, runs: [] }); // its decision lies beside it
+  rmSync(join(dir, 'waiting.json.2.decision.json'));
+  // an older question that reads the same stands for both in the list; by name each is found
+  writeFileSync(join(dir, 'older.json'), JSON.stringify({ ...pending, runId: 'older', pending: { ...pending.pending, since: '2026-09-28T00:00:00Z' } }));
+  expect(await ask('waiting')).toEqual({ status: 200, runs: ['waiting'] });
+  expect(await ask('older')).toEqual({ status: 200, runs: ['older'] });
+  expect(await ask('done')).toEqual({ status: 200, runs: [] });
+  expect(await ask('nothing')).toEqual({ status: 200, runs: [] });
+  expect(await ask('up%2Fdown')).toEqual({ status: 200, runs: [] });
+  expect(await ask('waiting', false)).toEqual({ status: 401, runs: undefined });
+});
+
+test('a person sees neither the questions of headquarters\' own graphs nor one question twice, and never loses one of their own', async () => {
+  const { root, dir, pending } = fixture();
+  rmSync(join(dir, 'waiting.json.2.decision.json'));
+  const put = (graphId: string, runId: string, over: Record<string, unknown> = {}) => {
+    mkdirSync(join(root, 'graph-runs', graphId), { recursive: true });
+    writeFileSync(join(root, 'graph-runs', graphId, `${runId}.json`), JSON.stringify({ ...pending, graphId, runId, ...over }));
+  };
+  const asks = (since: string, message = 'Publish?') => ({ pending: { ...pending.pending, message, since } });
+  put('land-train', 'a', asks('2026-12-04T00:00:00Z', 'a car')); put('land-train', 'b', asks('2026-12-05T00:00:00Z', 'a car')); put('heal-loop', 'c');
+  put('my-graph', 'first', asks('2026-09-01T00:00:00Z')); put('my-graph', 'second', asks('2026-09-02T00:00:00Z')); put('my-graph', 'other', asks('2026-09-03T00:00:00Z', 'Send it?'));
+  put('my-graph', 'elsewhere', { ...asks('2026-09-04T00:00:00Z'), nodes: [{ nodeId: 'prepare', ok: true, output: '{"outcome":"ready","summary":"Another text"}' }] });
+  const get = async (query: string, federation: boolean) => {
+    const response = await handleGraphApprovals(new Request(`http://localhost/v1/graph-approvals${query}`), { root, federation, authorize: () => true });
+    return ((await response.json()) as { items: Array<{ graphId: string; runId: string; same?: number }> }).items.map(i => `${i.graphId}/${i.runId}${i.same ? ` x${i.same}` : ''}`).sort();
+  };
+  const own = ['my-graph/elsewhere', 'my-graph/first x2', 'my-graph/other', 'release-loop/waiting'];
+  expect(await get('', true)).toEqual(own);
+  expect(await get('?for=operations', true)).toEqual(['heal-loop/c', 'land-train/a x2', ...own]);
+  const marked = await (await handleGraphApprovals(new Request('http://localhost/v1/graph-approvals?for=operations'), { root, federation: true, authorize: () => true })).json() as { items: Array<{ graphId: string; operations?: true }> };
+  expect(marked.items.filter(i => i.operations).map(i => i.graphId).sort()).toEqual(['heal-loop', 'land-train']);
+  expect(await get('', false)).toEqual(['heal-loop/c', 'land-train/a x2', ...own]); // a customer's PC: every graph is their own
+  decideGraphApproval('my-graph', 'first', 'rejected', 'test', root);
+  expect(await get('', true)).toEqual(['my-graph/elsewhere', 'my-graph/other', 'my-graph/second', 'release-loop/waiting']); // the next one follows
 });
 
 test('POST decides with runner claim, hides the run on next GET; 404/409/400 and owner authentication', async () => {

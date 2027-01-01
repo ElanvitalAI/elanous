@@ -14,6 +14,7 @@ import type { LLMToolSpec } from '../../llm/tool-spec.js';
 // development dependency (see CLAUDE.md instrumentation guidance).
 
 import { spawn } from 'node:child_process';
+import { basename } from 'node:path';
 
 
 import {
@@ -22,7 +23,7 @@ import {
   type FeedbackEnvelope,
 } from '../../feedback/envelope.js';
 
-import { resolveSafe } from './path-guard.js';
+import { resolveSafe, SENSITIVE_GLOBS } from './path-guard.js';
 import { parseRgJsonMatchLine, searchRootRefusal } from '../../tool-runtime/ripgrep-core.js';
 import { ToolSafetyError, type DaemonToolDispatchCtx } from './types.js';
 import { debug } from '../../debug/log.js';
@@ -170,6 +171,11 @@ export async function dispatchGrep(
   ];
   if (args.case_insensitive) flags.push('-i');
   else flags.push('-S');
+  for (const glob of SENSITIVE_GLOBS) flags.push('-g', `!${glob}`); // what Read refuses is not found here either
+  if (/^\.elanous/u.test(basename(root))) for (const name of ['auth', 'config', 'secrets']) flags.push('-g', `!${name}.json*`);
+  if (/(^|[\\/])\.elanous[^\\/]*[\\/]relay([\\/]|$)/u.test(root)) throw new ToolSafetyError('sensitive', 'the keys of the lines to the outside lie there');
+  if (/^\.elanous(?!-(typecheck|worktrees)$)/u.test(basename(root))) flags.push('-g', '!relay/');
+  if (basename(root) === 'relay') for (const name of ['key', 'identity']) flags.push('-g', `!*-${name}`, '-g', `!*-${name}.json`);
   flags.push('--', args.pattern, root);
 
   const timeoutCtrl = new AbortController();

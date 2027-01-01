@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-544AEE4D-23102-1-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "GOAL-CASE-REPAIR-544AEE4D-23102-1-PROOF: openRows settles reserved C0 when its device world exists in the checkout"
+    }
+  }
+}

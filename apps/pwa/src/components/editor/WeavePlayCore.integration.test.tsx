@@ -46,11 +46,36 @@ describe('WEAVE-PLAY-CANVAS × WEAVE-PLAY-CORE (real door)', () => {
       await ed.change(ed.el('weave.play.target'), 'notify');
       await ed.change(ed.el('weave.play.monkey'), 'chaos.loop-agent-killed');
       await ed.click(ed.el('weave.play.chaos'));
-      await ed.settle(50);
+      await ed.waitFor(() => ed.all('weave.play.chaos.result').length === 1, 'chaos result');
       expect(text(ed.el('weave.play.chaos.result'))).toContain('notify · chaos.loop-agent-killed · PASS');
       const rows = readDrillLedger(drillLedgerPath(d.root, loadChaosCatalog()));
       expect(rows.filter(r => r.phase === 'verdict')).toMatchObject([
         { weaveNode: 'notify', monkey: 'chaos.loop-agent-killed', universe: 'sim', verdict: 'PASS' },
+      ]);
+    } finally { await ed.unmount(); }
+  }, 60_000);
+
+  test('an async-delayed real Play door settles assumptions, chaos click, and dragged cards without fixed-sleep races', async () => {
+    const d = await daemon();
+    const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const ed = await mountEditor(null, {
+      ...d,
+      play: async (method, pathname, req) => {
+        await delay(80);
+        return d.play!(method, pathname, req);
+      },
+    });
+    try {
+      expect(ed.el('weave.play.set').findAllByType('option').map((o) => o.props.value)).toEqual(['기본', '슬랙 실패']);
+      await ed.change(ed.el('weave.play.target'), 'notify');
+      await ed.change(ed.el('weave.play.monkey'), 'chaos.loop-agent-killed');
+      await ed.click(ed.el('weave.play.chaos'));
+      expect(text(ed.el('weave.play.chaos.result'))).toContain('notify · chaos.loop-agent-killed · PASS');
+      await ed.dropChaos('chaos.cos-down', 'fetch');
+      const rows = readDrillLedger(drillLedgerPath(d.root, loadChaosCatalog())).filter(r => r.phase === 'verdict');
+      expect(rows).toMatchObject([
+        { weaveNode: 'notify', monkey: 'chaos.loop-agent-killed', universe: 'sim', verdict: 'PASS' },
+        { weaveNode: 'fetch', monkey: 'chaos.cos-down', universe: 'sim', verdict: 'PASS' },
       ]);
     } finally { await ed.unmount(); }
   }, 60_000);
@@ -83,7 +108,7 @@ describe('WEAVE-PLAY-CANVAS × WEAVE-PLAY-CORE (real door)', () => {
     try {
       expect(ed.el('weave.play.set').findAllByType('option').map((o) => o.props.value)).toEqual(['기본', '슬랙 실패']);
       await ed.click(ed.el('weave.play.run'));
-      await ed.settle(50);
+      await ed.waitFor(() => ed.all('weave.play.status').length === 1 && text(ed.el('weave.play.status')).includes('끝남'), 'play done status');
       expect(text(ed.el('weave.play.status'))).toContain('끝남');
       expect(text(ed.el('weave.play.status'))).toContain('0원');
       const badges = ed.badges();
@@ -97,7 +122,7 @@ describe('WEAVE-PLAY-CANVAS × WEAVE-PLAY-CORE (real door)', () => {
     try {
       await ed.change(ed.el('weave.play.target'), 'notify');
       await ed.click(ed.el('weave.play.stop-before'));
-      await ed.settle(50);
+      await ed.waitFor(() => ed.all('weave.play.status').length === 1 && text(ed.el('weave.play.status')).includes('멈춤 notify 앞'), 'paused before notify');
       expect(text(ed.el('weave.play.status'))).toContain('멈춤 notify 앞');
       expect(ed.badges().notify).toBe('awaiting_approval');
       // The inspector shows the door's pausedWith (the node's live `with`) — add a key and continue with it.
@@ -106,14 +131,14 @@ describe('WEAVE-PLAY-CANVAS × WEAVE-PLAY-CORE (real door)', () => {
       await ed.click(ed.root.findAll((n) => n.type === 'button' && text(n) === '키 더하기')[0]!);
       await ed.change(ed.el('weave.play.live-edit.value.note'), 'edited on the canvas');
       await ed.click(ed.el('weave.play.live-edit.continue'));
-      await ed.settle(50);
+      await ed.waitFor(() => ed.all('weave.play.interventions').length === 1, 'interventions after continue');
       expect(text(ed.el('weave.play.interventions'))).toContain('개입 1');
       expect(text(ed.el('weave.play.interventions'))).toContain('"note":"edited on the canvas"');
       expect(ed.badges().notify).toBe('done');
 
       await ed.change(ed.el('weave.play.set'), '슬랙 실패');
       await ed.click(ed.el('weave.play.run'));
-      await ed.settle(50);
+      await ed.waitFor(() => ed.badges().notify === 'failed', 'notify failed badge');
       expect(ed.badges().notify).toBe('failed');
     } finally { await ed.unmount(); }
   }, 60_000);
@@ -135,7 +160,7 @@ describe('WEAVE-PLAY-CANVAS × WEAVE-PLAY-CORE (real door)', () => {
     const ed = await cmdEditor('build: { command: "make all" }\ncheck: { command: "make test" }\n');
     try {
       await ed.click(ed.el('weave.play.run'));
-      await ed.settle(50);
+      await ed.waitFor(() => ed.all('weave.play.status').length === 1 && text(ed.el('weave.play.status')).includes('끝남'), 'cmd play done');
       expect(text(ed.el('weave.play.status'))).toContain('끝남');
       expect(ed.badges()).toMatchObject({ build: 'done', check: 'done' });
       expect(text(ed.el('weave.play.panel'))).not.toContain('recipe 미선언');
@@ -146,7 +171,7 @@ describe('WEAVE-PLAY-CANVAS × WEAVE-PLAY-CORE (real door)', () => {
     const ed = await cmdEditor('build: { command: "make all" }\n');
     try {
       await ed.click(ed.el('weave.play.run'));
-      await ed.settle(50);
+      await ed.waitFor(() => ed.badges().build === 'done' && ed.badges().check === 'done', 'cmd stub play done');
       expect(ed.badges()).toMatchObject({ build: 'done', check: 'done' });
       await ed.click(ed.el('weave.play.output.tab.json'));
       const out = text(ed.el('weave.play.output'));
@@ -160,11 +185,11 @@ describe('WEAVE-PLAY-CANVAS × WEAVE-PLAY-CORE (real door)', () => {
     const ed = await mountEditor(null, await daemon());
     try {
       await ed.click(ed.el('weave.play.edges.run'));
-      await ed.settle(100);
+      await ed.waitFor(() => ed.all('weave.play.edge-row').length === 12, '12 edge rows');
       expect(ed.all('weave.play.edge-row')).toHaveLength(12);
       expect(text(ed.el('weave.play.edge-rate'))).toMatch(/^\d+\/12 · \d+%$/);
       await ed.click(ed.all('weave.play.edge-row')[0]!);
-      await ed.settle(50);
+      await ed.waitFor(() => text(ed.el('weave.play.panel')).includes('엣지 플레이'), 'edge play repaint');
       expect(text(ed.el('weave.play.panel'))).toContain('엣지 플레이');
     } finally { await ed.unmount(); }
   }, 120_000);

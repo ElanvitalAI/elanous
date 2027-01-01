@@ -14,7 +14,7 @@
 //          last, never the reason a route is empty.
 import { readFileSync, lstatSync, statfsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { homedir } from 'node:os';
+import { homedir, freemem } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { withOpsValues } from '../ops-values/reader.js';
@@ -173,26 +173,51 @@ export function validDiskFreeMb(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0;
 }
 
-/** Where work writes. Fleet batches may sit on a disk of their own (12-22: a host read 70 GB free on its home disk while the disk under
- *  `fleet-work` was full, so placement chose it and every launch died with ENOSPC). The host has the space of the fuller one.
- *  A folder that is not there is skipped. One that is there and cannot be read makes the whole answer unknown, never the other disk's space. */
-export const WORK_DIRS = ['', '/fleet-work'] as const;
-export function localDiskFreeMb(home = homedir(), free: (path: string) => number = p => { const fs = statfsSync(p); return fs.bavail * fs.bsize / 1024 ** 2; }): number | null {
-  const read: number[] = [];
-  for (const d of WORK_DIRS) {
-    try { read.push(free(home + d)); } catch {
-      let there = true;   // a link whose disk is not mounted is there too
-      try { lstatSync(home + d); } catch (e) { there = (e as NodeJS.ErrnoException).code !== 'ENOENT'; }
-      if (there) return null;
-    }
-  }
-  return read.length ? Math.min(...read) : null;
+/** Root volume free space, kept separate from work-directory capacity. */
+export function rootDiskFreeMb(free: (path: string) => number = p => { const fs = statfsSync(p); return fs.bavail * fs.bsize / 1024 ** 2; }): number | null {
+  try { const n = free('/'); return validDiskFreeMb(n) ? n : null; } catch { return null; }
 }
-/** One shell line: free KB of the fuller disk under the work folders · empty = unread. */
-export const DISK_FREE_KB = `for d in ${WORK_DIRS.map(d => `"$HOME${d}"`).join(' ')}; do [ -e "$d" ] || [ -L "$d" ] || continue; k=$(df -Pk "$d" 2>/dev/null | awk 'NR==2 {print $4}'); echo "\${k:--1}"; done | sort -n | awk 'NR==1 && $1>=0'`;
+export const ROOT_DISK_FREE_KB = `df -Pk / 2>/dev/null | awk 'NR==2 {print $4}'`;
+export const WORK_DIRS = ['', '/fleet-work'] as const;
+
+/** Fleet work lives under fleet-work when present, otherwise under home. A broken link is
+ * treated as present so an unreadable work disk never falls back to another disk. */
+export function localDiskFreeMb(home = homedir(), free: (path: string) => number = p => { const fs = statfsSync(p); return fs.bavail * fs.bsize / 1024 ** 2; }): number | null {
+  const work = home + WORK_DIRS[1];
+  try { const n = free(work); return validDiskFreeMb(n) ? n : null; } catch {
+    try { lstatSync(work); return null; } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return null;
+    }
+    try { const n = free(home); return validDiskFreeMb(n) ? n : null; } catch { return null; }
+  }
+}
+/** Free KB on the disk containing the work directory; empty means unreadable. */
+export const DISK_FREE_KB = `d="$HOME${WORK_DIRS[1]}"; if [ ! -e "$d" ] && [ ! -L "$d" ]; then d="$HOME"; fi; if out=$(df -Pk "$d" 2>/dev/null); then printf '%s\n' "$out" | awk 'NR==2 && $4 ~ /^[0-9]+$/ {print $4}'; fi`;
+
+/** Batch folders live under fleet-work; before it exists they will be created on HOME. */
+export function localWorkDiskFreeMb(home = homedir(), free: (path: string) => number = p => { const fs = statfsSync(p); return fs.bavail * fs.bsize / 1024 ** 2; }): number | null {
+  const work = join(home, 'fleet-work');
+  let path = work;
+  try { lstatSync(work); } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') return null;
+    path = home;
+  }
+  try { const value = free(path); return validDiskFreeMb(value) ? value : null; } catch { return null; }
+}
+/** Free KB where fleet-work resides, or HOME before the directory is created. Empty means unread. */
+export const WORK_DISK_FREE_KB = DISK_FREE_KB;
 
 /** One shell line → free RAM in KB (Linux MemAvailable · macOS (free + inactive + speculative) × page size) · empty = unread. */
 export const MEM_AVAIL_KB = `awk '/^MemAvailable:/{print $2; exit}' /proc/meminfo 2>/dev/null || vm_stat 2>/dev/null | awk '/page size of/{ps=$8} /Pages free|Pages inactive|Pages speculative/{gsub(/\\./,"",$NF); n+=$NF} END{if(n) printf "%d\\n", n*ps/1024}'`;
+/** This computer's own free RAM in GB, read the way every other server's is (MEM_AVAIL_KB). 12-31: HQ's row said 0 GB while about
+ *  45 were free, because Node's freemem() counts only the «free» pages on a Mac and leaves out the inactive ones; work is placed by
+ *  this number. A reading that fails falls back to freemem(), as before. */
+export function localMemAvailGb(read: () => string | undefined = () => { const r = spawnSync('sh', ['-c', MEM_AVAIL_KB], { encoding: 'utf8', timeout: 5_000 }); return r.status === 0 ? r.stdout : undefined; }, fallbackBytes: () => number = freemem): number { // not-policy: one local command
+  let line: string | undefined;
+  try { line = read(); } catch { line = undefined; }
+  return memGb(line?.trim().split('\n').at(-1)) ?? Math.round(fallbackBytes() / 2 ** 30);
+}
+
 /** Pure: the KB line → GB (rounded) · null = unread. */
 export function memGb(line: string | undefined): number | null {
   const kb = Number((line ?? '').trim());

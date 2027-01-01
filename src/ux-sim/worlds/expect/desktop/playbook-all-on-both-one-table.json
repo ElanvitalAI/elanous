@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PLAYBOOK-ALL-ON-BOTH-ONE-TABLE": {
+      "expect": "green",
+      "greenSince": "0.4.33",
+      "reason": "The shipped CLI runs checked recipes sequentially, reports an unavailable machine and keeps going."
+    }
+  }
+}

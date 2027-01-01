@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-BROKEN-WEB-BUILD-54D71038EC28-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29 MAIN-BROKEN-WEB-BUILD-54D71038EC28",
+      "reason": "static-generation.ts bounds each Next.js export attempt to 300s (covering the ~145-177s 60-page build + typecheck), static-generation.test.ts passes, and TRAIN-MANAGER main-web-build opens, cleans up mid-run, closes, and recurs on failure."
+    }
+  }
+}

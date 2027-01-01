@@ -20,7 +20,7 @@ import { loadSimEvidencePolicy, type SimSummaryIn } from '../../../kit/requireme
 import { extractTestFlag, resolveTestRoot } from '../../../cli/test-flag.js';
 import type { SimWorldEngine, SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 import { fail, row, same, wake, yellow } from './judge-binding.js';
-import { declared, full, runs, side, withCriterion } from './judge-sim-receipt.js';
+import { declared, full, runs, side, sourcePorts, withCriterion } from './judge-sim-receipt.js';
 
 const CRIT = 'JB-CRIT-EMPTY 장면이 5 seeds · 두 엔진에서 초록';
 const ID = ['-c', 'user.name=sim', '-c', 'user.email=sim@elanous.local', '-c', 'commit.gpgsign=false'];
@@ -62,7 +62,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const { stem, pr } = row(seed); const cell = `${stem}-CARRY`;
         const r = repo(join(ctx.universeRoot, `carry-merge-${engine}-s${seed}`, 'repo'), pr, seed);
         const out = await wake(ctx, `carry-merge-${engine}-s${seed}`, engine, [withCriterion(yellow(cell, `#${pr}`), CRIT)], [{ ...declared(pr, cell), landedHead: r.b }], [], undefined,
-          side(runs(pr, r.a, full('JB-CRIT-EMPTY'))), { ports: { simCarries: carriesIn(r) } });
+          side(runs(pr, r.a, full('JB-CRIT-EMPTY'))), { ports: { ...sourcePorts.ports, simCarries: carriesIn(r) } });
         if (!same(out.signed, [cell])) return fail('carry-not-signed', `seed ${seed} ${engine}: signed ${JSON.stringify(out.signed)} refused ${JSON.stringify(out.refused)}`);
         const want = `sim JB-CRIT-EMPTY 시드 5·graph+legacy·regression 0 (승계 ← ${r.a.slice(0, 12)} · PR 고유 변경 동일)`;
         if (!out.evidence[cell]!.includes(want)) return fail('sign-line', `seed ${seed} ${engine}: ${out.evidence[cell]} (want … ${want} …)`);
@@ -79,7 +79,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const { stem, pr } = row(seed); const cell = `${stem}-OWNCHG`;
         const r = repo(join(ctx.universeRoot, `carry-own-${engine}-s${seed}`, 'repo'), pr, seed);
         const out = await wake(ctx, `carry-own-${engine}-s${seed}`, engine, [withCriterion(yellow(cell, `#${pr}`), CRIT)], [{ ...declared(pr, cell), landedHead: r.c }], [], undefined,
-          side(runs(pr, r.a, full('JB-CRIT-EMPTY'))), { ports: { simCarries: carriesIn(r) } });
+          side(runs(pr, r.a, full('JB-CRIT-EMPTY'))), { ports: { ...sourcePorts.ports, simCarries: carriesIn(r) } });
         if (out.signed.length) return fail('own-changed-signed', `seed ${seed} ${engine}: signed ${JSON.stringify(out.signed)}`);
         const want = `시뮬 영수 미충족 — 장면 JB-CRIT-EMPTY 영수 없음(같은 PR head 의 sim world summary · 옛 head ${r.a.slice(0, 12)} 영수 승계 불가 — own commit ${r.c.slice(0, 12)} after the receipt)`;
         if (out.refused[cell] !== want) return fail('refusal-line', `seed ${seed} ${engine}: ${out.refused[cell] ?? 'no refusal'} (want ${want})`);
@@ -110,7 +110,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         }, world, sc, n, sha);
         const out = await wake(ctx, tag, engine, [withCriterion(yellow(inBuild, `#${pr}`), CRIT), withCriterion(yellow(notIn, `#${pr + 1}`), CRIT)],
           [{ ...declared(pr, inBuild), landedHead: r.b }, { ...declared(pr + 1, notIn), landedHead: other.b }], [], undefined,
-          side(summaries), { ports: { runSimScene: runScene, simSummaries: () => summaries } });
+          side(summaries), { ports: { ...sourcePorts.ports, runSimScene: runScene, simSummaries: () => summaries } });
         const wantRan = [1, 2, 3, 4, 5].map(s => `${pr}-${r.b.slice(0, 12)}-s${s}-JB-CRIT-EMPTY`);
         if (!same(ran, wantRan)) return fail('runs', `seed ${seed} ${engine}: ${JSON.stringify(ran)} (want ${JSON.stringify(wantRan)})`);
         if (!same(out.signed, [inBuild])) return fail('signed-set', `seed ${seed} ${engine}: signed ${JSON.stringify(out.signed)} refused ${JSON.stringify(out.refused)} (want [${inBuild}])`);

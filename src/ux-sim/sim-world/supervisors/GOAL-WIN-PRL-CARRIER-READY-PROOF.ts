@@ -44,6 +44,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         default: throw Error('Unexpected mutation: ' + args[0]);
       }
     };
+    // ps1-encoding: not-ps1 fixture bundle.zip
     const bundle = join(ctx.universeRoot, 'bundle.zip'); writeFileSync(bundle, 'synthetic app folder');
     const input = { host: host.host, bundle, by: 'sim-writer', hosts: [host], run,
       sh: (cmd: string) => ({ status: 0, stdout: cmd.includes('&& pwd') ? '/sim/share' : 'got' }),
@@ -65,7 +66,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const probe = fakePrl();
     const named: PrlRun = (a, ms) => a[0] === 'snapshot-list' ? { status: 0, stdout: JSON.stringify({ [id]: { name: 'named-base' } }) }
       : (a[0] === 'snapshot-switch' && assert.equal(a[3], id), probe.run(a, ms));
-    assert.equal((await vmProbe({ host: 'local', vm: 'sim-vm', snapshot: 'named-base' }, ctx.universeRoot, named)).result, 'pass');
+    assert.equal((await vmProbe({ host: 'local', vm: 'sim-vm', snapshot: 'named-base' }, ctx.universeRoot, named, undefined, { carrier: cmd => cmd.startsWith('# ELANOUS_ADAPTIVE_ACQUIRE') ? { status: 0, stdout: 'acquired' } : cmd.startsWith('# ELANOUS_ADAPTIVE_RELEASE') ? { status: 0, stdout: 'released' } : cmd.startsWith('# ELANOUS_ADAPTIVE_WATCH_START') ? { status: 0, stdout: 'ready' } : cmd.startsWith('# ELANOUS_ADAPTIVE_WATCH_') ? { status: 0, stdout: 'ok' } : { status: 0, stdout: 'System-wide memory free percentage: 85%' } })).result, 'pass');
     await exerciseParallels(ctx.universeRoot, true);
     ctx.recorder.event('carrier-ready', { prepared, snapshot, merged: 'receipt-pass → receipt-fail', base: 'stopped', probe: 'UUID' });
     return { ok: true };

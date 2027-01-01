@@ -10,7 +10,7 @@ import { repairConductorGoal, repairConductorGoals, reviveConductorGoal } from '
 import { randomUUID } from 'node:crypto';
 
 export interface AutopilotGoalCliDeps {
-  revive?: (id: string, by: string) => void;
+  revive?: (id: string, by: string, fix?: string) => void | Promise<void>;
   repair?: typeof repairConductorGoal;
   repairMany?: typeof repairConductorGoals;
   msgPath?: () => string;
@@ -78,12 +78,14 @@ export function registerAutopilotGoalCommands(program: Command, deps: AutopilotG
       }
     });
   goal.command('revive <id>').description('Reroute one carded fleet conductor goal for a fresh attempt')
-    .action((id: string) => {
+    .option('--needs <commit>', 'the commit that holds the fix: the goal goes only to a server whose build has it (default: the build HQ installed last)')
+    .action(async (id: string, opts: { needs?: string }) => {
       try {
         const by = callerSeat()?.trim().toUpperCase() ?? '';
         const verdict = goalSetterVerdict({ sender: by, ladder });
         if (!verdict.ok || verdict.by !== 'hq') throw new Error('HQ seat permission required');
-        (deps.revive ?? reviveConductorGoal)(id, by);
+        const waits = (deps.revive ?? reviveConductorGoal)(id, by, opts.needs);
+        if (waits) await waits;
         out.log(`${id} → routed`);
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);

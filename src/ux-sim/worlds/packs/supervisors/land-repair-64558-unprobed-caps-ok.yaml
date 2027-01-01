@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LAND-REPAIR-64558-UNPROBED-CAPS-OK
+    module: src/ux-sim/sim-world/supervisors/land-repair-64558-unprobed-caps-ok.ts

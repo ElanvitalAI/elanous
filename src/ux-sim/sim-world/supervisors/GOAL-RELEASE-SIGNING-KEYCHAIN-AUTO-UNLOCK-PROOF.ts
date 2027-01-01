@@ -16,6 +16,7 @@ import { desktopReleasePolicy, runDesktopBuild } from '../../../../scripts/relea
 import { readGraphContext, type CommandResult, type CommandRunner } from '../../../../scripts/release-loop/node-verdict.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 import { FAKE_KEYCHAIN_PASSWORD, fakeMacSigning, type FakeMacSigning } from '../release/mac-sign-fake.js';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 
 const RELEASE_KEYCHAIN = '/scene/keychains/signing.keychain-db';
 const LOGIN_KEYCHAIN = '/Users/scene/Library/Keychains/login.keychain-db';
@@ -24,12 +25,16 @@ const INTERNAL: CommandResult = { status: 1, stdout: '', stderr: 'scene-probe: e
 /** The build host's keychains: unlocked + partition-listed this boot · reboot relocks everything. */
 function keychainWorld() {
   const ready = new Set<string>();
+  let scripts = '';
   return {
-    reboot() { ready.clear(); },
+    reboot() { ready.clear(); scripts = ''; },
     /** security -i: an unlock with set-key-partition-list …codesign: for the same keychain makes it usable this boot */
     unlock(script: string): void {
+      if (!script.includes(`"${FAKE_KEYCHAIN_PASSWORD}"`)) return;
+      scripts += script;
       const kc = /unlock-keychain -p "(?:[^"\\]|\\.)*" "([^"]+)"/u.exec(script)?.[1];
-      if (kc && new RegExp(`set-key-partition-list -S [^\\n]*codesign:[^\\n]* "${kc.replace(/[.*+?^${}()|[\]\\/]/gu, '\\$&')}"`, 'u').test(script)) ready.add(kc);
+      const unlocked = kc ?? /unlock-keychain -p "(?:[^"\\]|\\.)*" "([^"]+)"/u.exec(scripts)?.[1];
+      if (unlocked && new RegExp(`set-key-partition-list -S [^\\n]*codesign:[^\\n]* "${unlocked.replace(/[.*+?^${}()|[\]\\/]/gu, '\\$&')}"`, 'u').test(scripts)) ready.add(unlocked);
     },
     sign(args: string[]): CommandResult | null {
       if (!args.includes('--sign')) return null;
@@ -51,7 +56,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     mkdirSync(distDir, { recursive: true });
     writeFileSync(join(distDir, policy.cli_package), 'candidate CLI');
     writeFileSync(join(prepared, policy.release_manifest), JSON.stringify({ version, tag: `v${version}`, sourceCommit: commit, distDir, publicRepo: 'example/elanous' }));
-    const graph = parse(readFileSync(new URL('../../../../graphs/release/release-loop.yaml', import.meta.url), 'utf8')) as { graph_id: string; nodes: Array<{ node_id: string; recipe?: string }> };
+    const graph = readGraphFile(new URL('../../../../graphs/release/release-loop.yaml', import.meta.url)) as { graph_id: string; nodes: Array<{ node_id: string; recipe?: string }> };
     const contextPath = join(ctx.universeRoot, 'release-context.json');
     writeFileSync(contextPath, JSON.stringify({ graphId: graph.graph_id, nodeId: graph.nodes.find(n => n.recipe === 'cmd:desktop-build')!.node_id, input: { version, previousVersion: '0.4.19' },
       outputs: { prepare: { outcome: 'ok', out: prepared, commit }, 'version-release': { commit }, verify: { outcome: 'ok' } } }));
@@ -60,6 +65,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     const attempt = async (fake: FakeMacSigning, o: { usable?: boolean } = {}) => {
       const builds: string[][] = []; const probes: string[][] = [];
+      const macSignatures: Array<{ keychain: string | null; status: number | null }> = [];
       const run: CommandRunner = (program, args, cwd) => {
         if (program === 'security' && args[0] === 'find-identity') return fake.handle(program, args)!;
         if (program === 'codesign' && args.includes('--sign')) { probes.push(args); return o.usable === false ? INTERNAL : world.sign(args)!; }
@@ -73,7 +79,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           builds.push(args);
           const dir = join(cwd!, policy.builder_output);
           mkdirSync(dir, { recursive: true });
-          if (args.includes('dist:mac')) { fake.makeApp(dir); for (const ext of ['dmg', 'zip', 'zip.blockmap']) writeFileSync(join(dir, `Elanous-${version}-arm64.${ext}`), `fixture ${ext}`); }
+          if (args.includes('dist:mac')) {
+            const keychain = args.find(a => a.startsWith('CSC_KEYCHAIN='))?.slice('CSC_KEYCHAIN='.length) ?? null;
+            const signature = world.sign(['--sign', 'Developer ID', '--keychain', keychain ?? ''])!;
+            macSignatures.push({ keychain, status: signature.status });
+            if (signature.status !== 0) return signature;
+            fake.makeApp(dir); for (const ext of ['dmg', 'zip', 'zip.blockmap']) writeFileSync(join(dir, `Elanous-${version}-arm64.${ext}`), `fixture ${ext}`);
+          }
           else writeFileSync(join(dir, `Elanous-${version}-windows-x64-setup.exe`), 'fixture exe');
           return ok;
         }
@@ -82,7 +94,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const runInput: typeof fake.runInput = (command, args, input, t) => { const r = fake.runInput(command, args, input, t); if (r.status === 0) world.unlock(input); return r; };
       let error = ''; let signed = false;
       try { const r = await runDesktopBuild(context(), run, { runInput }); signed = r.macSign.ok === true; rmSync(join(r.assetsDir, '..'), { recursive: true, force: true }); } catch (e) { error = String(e); }
-      return { error, signed, builtMac: builds.some(a => a.includes('dist:mac')), probes, unlocks: fake.unlocks.length };
+      return { error, signed, builtMac: builds.some(a => a.includes('dist:mac')), probes, unlocks: fake.unlocks.filter(s => s.startsWith('unlock-keychain ')).length, partitions: fake.unlocks.filter(s => s.startsWith('set-key-partition-list ')).length, macSignatures };
     };
     const fail = (name: string, detail: unknown) => simWorldFailure(name, JSON.stringify(detail));
     const leak = (x: { error: string }) => x.error.includes(FAKE_KEYCHAIN_PASSWORD) || x.error.includes(RELEASE_KEYCHAIN) || x.error.includes(LOGIN_KEYCHAIN);
@@ -90,12 +102,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // K1 — background build from the release-only keychain
     const k1 = await attempt(fakeMacSigning(policy.mac_sign));
     ctx.recorder.event('release.signing-keychain', { case: 'K1 background', ...k1 });
+    if (k1.macSignatures.length !== 1 || k1.macSignatures[0]?.keychain !== RELEASE_KEYCHAIN || k1.macSignatures[0]?.status !== 0) return fail('K1 dist:mac expected a signature from the unlocked release CSC_KEYCHAIN', { expected: { keychain: RELEASE_KEYCHAIN, status: 0 }, observed: k1.macSignatures });
     if (!k1.signed || k1.unlocks !== 1 || k1.probes.length !== 1 || !k1.probes[0]!.includes(RELEASE_KEYCHAIN)) return fail('K1 background build signs from the unlocked release keychain', k1);
+    if (k1.partitions !== 1) return fail('K1 expected one partition-list application', { expected: 1, observed: k1.partitions });
     // K2 — reboot relocks the keychain; the next run unlocks it again by itself
     world.reboot();
     const k2 = await attempt(fakeMacSigning(policy.mac_sign));
     ctx.recorder.event('release.signing-keychain', { case: 'K2 after reboot', ...k2 });
     if (!k2.signed || k2.unlocks !== 1) return fail('K2 after a reboot the node unlocks again and signs', k2);
+    if (k2.partitions !== 1 || k2.macSignatures.length !== 1 || k2.macSignatures[0]?.keychain !== RELEASE_KEYCHAIN || k2.macSignatures[0]?.status !== 0) return fail('K2 expected dist:mac to sign from the unlocked release keychain after reboot', { expected: { keychain: RELEASE_KEYCHAIN, status: 0, partitions: 1 }, observed: { signatures: k2.macSignatures, partitions: k2.partitions } });
     // K3 — the login keychain (GUI-only) is refused before unlock or build, names only
     const k3 = await attempt(fakeMacSigning(policy.mac_sign, { keychainPath: LOGIN_KEYCHAIN }));
     ctx.recorder.event('release.signing-keychain', { case: 'K3 login keychain', refused: k3.error !== '', builtMac: k3.builtMac, unlocks: k3.unlocks });

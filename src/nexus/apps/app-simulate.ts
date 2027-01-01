@@ -34,7 +34,7 @@ function checkSecretFields(value: unknown, path: string, errors: AppSimulationIs
     return;
   }
   if (typeof value === 'string') {
-    if (/^(?:cred:|https?:\/\/)/i.test(value) || /https?:\/\//i.test(value) || /(?:sk-|xai-|ghp_|gho_|github_pat_|AKIA|AIza|xoxb-)/i.test(value)) {
+    if (/^(?:cred:|https?:\/\/)/i.test(value) || /https?:\/\//i.test(value) || /(?:sk-|xai-|ghp_|gho_|github_pat_|AKIA|AIza|\bAQ\.[A-Za-z0-9_-]{16,}|xoxb-)/i.test(value)) {
       issue(errors, path, 'simulate 에 자격 값이나 URL 을 넣을 수 없다');
     }
     return;

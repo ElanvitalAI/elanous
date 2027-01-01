@@ -71,7 +71,24 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         ['unheld observer unchanged', actor(observer), observerBefore],
         ['heartbeat zombie refreshed', released?.state, 'live'],
       ] as const;
-      for (const [check, actual, expected] of checks) {
+      // 12-29: a missed ssh took a healthy server out. host-facts runs on a prescription only, and the disk round, which asks every
+      // server every ten minutes, said «held by reach» each time.
+      const diskRound = () => runPlaybook(`${PLAYBOOKS}/disk-pressure.yaml`, null, ports, { ...opts, by: 'RUN-DOCTOR', degraded: true, duty: 'disk-pressure' });
+      reachable.delete(heldHost);
+      runPlaybook(`${PLAYBOOKS}/host-hold.yaml`, null, ports, { ...opts, duty: 'hold-out-of-placement', onlyHost: heldHost });
+      diskRound();
+      const silent = actor(heldHost)?.meta.health, silentChoices = choices();
+      reachable.add(heldHost);
+      const round = diskRound();
+      const later = [
+        ['a server that does not answer stays held in the disk round', silent, 'reserved'],
+        ['and gets no work', silentChoices, [observer]],
+        ['the disk round ends the hold of a server that answers', [actor(heldHost)?.meta.health, actor(heldHost)?.meta.maintenance], ['healthy', null]],
+        ['it is chosen again', choices(), [heldHost, observer]],
+        ['no failed step', round.failed, []],
+        ['the operator keeps the closed server', actor(maintenanceHost), operatorHold],
+      ] as const;
+      for (const [check, actual, expected] of [...checks, ...later]) {
         ctx.recorder.event('guardian.reach-check', { check, actual, expected });
         if (JSON.stringify(actual) !== JSON.stringify(expected)) {
           return { ok: false, diff: `${check}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}` };

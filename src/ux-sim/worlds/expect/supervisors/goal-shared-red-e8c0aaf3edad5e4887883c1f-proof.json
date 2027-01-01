@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-E8C0AAF3EDAD5E4887883C1F-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real PR landing path merges a reused main-base PR once and leaves an unrelated PR's record and files intact."
+    }
+  }
+}

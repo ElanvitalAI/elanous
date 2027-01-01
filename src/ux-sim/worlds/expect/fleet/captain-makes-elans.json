@@ -3,7 +3,7 @@
   "entries": {
     "fleet/CAPTAIN-MAKES-ELANS": {
       "expect": "green",
-      "reason": "Runs the existing captain, memory, reuse, cleanup and secret-lesson scenes in isolated universes, including the comparison with the simple captain on two seeds.",
+      "reason": "Changes: tests only — runs the captain, memory, reuse, cleanup and secret-lesson scenes in isolated universes, compares with the simple captain on two seeds, and checks safe lesson recall.",
       "greenSince": "2026-12-27"
     }
   }

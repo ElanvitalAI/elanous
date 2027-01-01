@@ -555,3 +555,31 @@ describe('/v1/voice stays OPEN by decision; dev-proxy untouched', () => {
     expect(data?.state?.kind).toBe('dev-proxy');
   });
 });
+
+describe('a socket whose other side says nothing', () => {
+  /** A client that never answers a ping, as a sleeping phone or a page that is gone. */
+  async function endsAfter(phone: boolean, answers = false): Promise<number | null> {
+    const bridge = createWsBridge({
+      hostname: '127.0.0.1', port: 0, trace: () => {}, silent: { page: 200, phone: 900 }, acpOnConnection: () => {},
+      wsAuthVerifier: { verify: () => (phone ? { ok: true, until: () => () => {} } : { ok: true }) } as never,
+    });
+    const server = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: async (req, srv) => (await bridge.tryUpgrade(req, srv as never)) ?? new Response(null, { status: 101 }), websocket: bridge.websocket as never });
+    const began = performance.now();
+    try {
+      return await new Promise<number | null>((done) => {
+        const client = connect(server.port!, '127.0.0.1', () => client.write(`GET ${WS_ACP_PATH} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nAuthorization: Bearer x\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`));
+        client.on('data', (data) => { if (answers && data[0] === 0x89) client.write(Buffer.from([0x8a, 0x80, 0, 0, 0, 0])); });
+        client.on('error', () => {});
+        client.on('close', () => done(performance.now() - began));
+        setTimeout(() => { done(null); client.destroy(); }, 1_600);
+      });
+    } finally { server.stop(true); }
+  }
+
+  test('a page is closed soon, one that answers stays, and a phone may sleep much longer', async () => {
+    const [page, living, phone] = await Promise.all([endsAfter(false), endsAfter(false, true), endsAfter(true)]);
+    expect(page).toBeLessThan(700);
+    expect(living).toBeNull();
+    expect(phone).toBeGreaterThan(850);
+  });
+});

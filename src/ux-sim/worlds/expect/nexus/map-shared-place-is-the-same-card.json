@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/MAP-SHARED-PLACE-IS-THE-SAME-CARD": {
+      "expect": "green",
+      "greenSince": "2027-01-09 MAP-SHARED-PLACE-IS-THE-SAME-CARD",
+      "reason": "A map link enters through /v1/share, keeps the chosen point, and the shipped chat card draws one pin; a link without a point stays one place card without a guessed pin."
+    }
+  }
+}

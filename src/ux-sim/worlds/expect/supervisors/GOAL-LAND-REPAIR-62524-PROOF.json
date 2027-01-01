@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62524-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-62524",
+      "reason": "Train slot selection records the acquired host once and refuses an unrecordable selection."
+    }
+  }
+}

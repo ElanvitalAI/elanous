@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-BROWSER-AGENT-CURSOR-OVERLAY-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-BROWSER-AGENT-CURSOR-OVERLAY-PROOF.ts

@@ -168,7 +168,7 @@ export interface AppCard {
   readonly id: string;
   readonly name: string;
   readonly icon: string;
-  /** «Instructor · KD class» for an app shared with you (publisher · who shared it); the publisher alone otherwise. */
+  /** «Instructor · demo class» for an app shared with you (publisher · who shared it); the publisher alone otherwise. */
   readonly publisher: string;
   readonly description: string;
   readonly verified: boolean;

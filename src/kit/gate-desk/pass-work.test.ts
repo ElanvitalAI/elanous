@@ -4,8 +4,8 @@ import type { Job } from './index.js';
 
 const job = (kind: string, lane = 'pregate', slots = 1): Job => ({ key: `${kind}-${Math.random()}`, kind, status: 'queued', by: 'test', queuedAt: new Date(0).toISOString(), updatedAt: new Date(0).toISOString(), attempt: 1, params: {}, host: undefined, result: undefined } as Job & { kind: string; lane?: string; slots?: number });
 
-test('room normalization drops unusable capacity and floors fractional room', () => {
-  expect(passRoom([{ host: 'a', free: 2.9 }, { host: 'b', free: 0 }, { host: 'c', free: Number.NaN }])).toEqual([{ host: 'a', free: 2 }]);
+test('room normalization keeps a full server at 0, drops an unread one and floors fractional room', () => {
+  expect(passRoom([{ host: 'a', free: 2.9 }, { host: 'b', free: 0 }, { host: 'c', free: Number.NaN }])).toEqual([{ host: 'a', free: 2 }, { host: 'b', free: 0 }]);
 });
 
 test('pass room is a one-pass lane ledger: accepted jobs debit once and overflow does not', () => {

@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: CHAT-DRAFTS-EDIT-REDRAWS-CARDS-REST-REMAINING
+    module: src/ux-sim/sim-world/desktop/chat-drafts-edit-redraws-cards-rest-remaining.ts

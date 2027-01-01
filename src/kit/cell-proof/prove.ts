@@ -2,6 +2,7 @@
 // them, so no graph could. Q: what does a server need to answer for one cell? A: one ask, git and the scene door; the board and the sealed
 // store stay at headquarters. Observation: every run with its red text. Decision: the outcome below. Recovery: the same ask again gives the
 // same work, and `cannot-measure` says why.
+import { sensitiveContract } from './sensitive.js';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,7 +12,8 @@ import { bindPlannedScenes } from '../requirement-judge/contract-evidence.js';
 import type { GoalContract } from '../goal-contract/index.js';
 import { isUndoProductPath } from '../undo-records/product-path.js';
 import type { SceneRun } from '../undo-records/measure.js';
-import { askHash, contractHash, promiseScenes, proofHashes, proofHolds, type CellProof, type ProofOutcome, type ProveAsk, type SceneResult } from './index.js';
+import { NOT_STARTED, askHash, contractHash, promiseScenes, proofHashes, proofHolds, type CellProof, type ProofOutcome, type ProveAsk, type SceneResult } from './index.js';
+import { TOOL_MISSING, UNMEASURED } from '../../ux-sim/sim-world/scene-tools.js';
 
 const FULL = /^[0-9a-f]{40}$/u;
 /** The run says nothing about the promise: code that is not there, a name that is gone, no receipt. */
@@ -23,10 +25,12 @@ const gitOf = (repo: string): Git => (args, cwd = repo, input) => {
   return { ok: r.status === 0 && !r.error, out: r.status === 0 ? r.stdout : (r.stderr || r.error?.message || '').trim() };
 };
 
+export const ADDED_PRODUCT_BREAK = 'the pull requests of the cell only added product files';
+export const addedProductBreakAnswer = (files: readonly string[]): string => `${ADDED_PRODUCT_BREAK} (${files.slice(0, 3).join(', ')}); name 1–3 lines of them, or of the place that calls them, in breaks`;
 export interface AskCell { readonly id: string; readonly contract?: GoalContract | null; readonly breaks?: readonly { readonly file: string; readonly from: string; readonly to: string }[]; readonly sensitive?: boolean }
-/** What to measure for one cell: its landing, the scenes its promise names and the product files of that landing. A sentence = why it cannot be asked. */
-/** `landed`: the line `%H %P %s` of the first-parent commit of main that landed a pull request, for somebody who read that history once for many cells. */
-export function proveAsk(cell: AskCell, version: string, prs: readonly number[], repo: string, main: string, sceneFile: (ref: string) => string | null, landed?: (pr: number) => string | undefined): ProveAsk | string {
+interface Landing { readonly pr: number; readonly commit: string; readonly parent: string; readonly all: ReadonlySet<string>; readonly reverted: string[]; readonly kept: string[] }
+/** The landing a run of this cell takes back, and whether the landing that brought its scene is still to be found · a word = there is none. */
+export function takenBackNow(cell: AskCell, prs: readonly number[], repo: string, main: string, sceneFile: (ref: string) => string | null, landed?: (pr: number) => string | undefined): { readonly landing: Landing; readonly files: readonly string[]; readonly scenes: readonly string[]; readonly contract: GoalContract; /** the scene came with another landing */ readonly apart?: true } | string {
   if (!cell.contract) return 'the cell has no promise';
   if (cell.breaks !== undefined && (cell.breaks.length < 1 || cell.breaks.length > 3)) return 'a break needs between one and three product lines'; // not-policy: the contract permits one to three break entries
   if (cell.breaks?.length && (cell.sensitive || sensitiveContract(cell.contract))) return 'sensitive promises keep the trace or person road';
@@ -42,33 +46,42 @@ export function proveAsk(cell: AskCell, version: string, prs: readonly number[],
     const product = rows.filter(([, f]) => isUndoProductPath(f));
     return [{ pr, commit, parent, all: new Set(rows.map(([, f]) => f)), reverted: product.filter(([s]) => s !== 'A').map(([, f]) => f), kept: product.filter(([s]) => s === 'A').map(([, f]) => f) }];
   });
-  const base = (l: (typeof landings)[number]) => ({ v: 1 as const, cell: cell.id, version, contractHash: contractHash(contract), pr: l.pr, main, scenes, reverted: l.reverted, kept: l.kept,
-    ...(cell.breaks ? { breaks: cell.breaks } : {}), syntheticRows: (contract.universe ?? []).map(row => row.id) });
-  const order = (commit: string): number => Number(git(['rev-list', '--count', '--first-parent', commit]).out);
+  const places = new Map<string, number>(), order = (commit: string): number => places.get(commit) ?? (places.set(commit, Number(git(['rev-list', '--count', '--first-parent', commit]).out)), places.get(commit)!);
+  const of = { files: files as string[], scenes, contract };
   const whole = landings.find(l => l.reverted.length && files.every(f => l.all.has(f!)));
-  if (whole) return { ...base(whole), commit: whole.commit, parent: whole.parent };
+  if (whole) return { landing: whole, ...of };
   // A scene-only landing has no product file to take back. A validated break supplies the
   // counterfactual instead, so bind the ask to the newest landing that brought its scene.
   if (cell.breaks?.length) {
     const sceneLanding = landings.filter(l => scenes.some(scene => { const file = sceneFile(scene); return !!file && files.includes(file) && l.all.has(file); })).sort((a, b) => order(b.commit) - order(a.commit))[0];
-    if (sceneLanding) return { ...base(sceneLanding), commit: sceneLanding.commit, parent: sceneLanding.parent };
+    if (sceneLanding) return { landing: sceneLanding, ...of };
   }
   const last = landings.filter(l => l.reverted.length).sort((a, b) => order(b.commit) - order(a.commit))[0];
-  if (!last) return 'no pull request of the cell changed a product file on main';
+  if (!last) {
+    const added = [...new Set(landings.flatMap(l => l.kept))];
+    if (added.length && !cell.sensitive && !sensitiveContract(cell.contract)) return addedProductBreakAnswer(added);
+    return 'no pull request of the cell changed a product file on main';
+  }
+  return { landing: last, ...of, apart: true };
+}
+
+/** What to measure for one cell: its landing, the scenes its promise names and the product files of that landing. A sentence = why it cannot be asked. */
+/** `landed`: the line `%H %P %s` of the first-parent commit of main that landed a pull request, for somebody who read that history once for many cells. */
+export function proveAsk(cell: AskCell, version: string, prs: readonly number[], repo: string, main: string, sceneFile: (ref: string) => string | null, landed?: (pr: number) => string | undefined): ProveAsk | string {
+  const taken = takenBackNow(cell, prs, repo, main, sceneFile, landed); if (typeof taken === 'string') return taken;
+  const { landing: last, files, scenes, contract } = taken, git = gitOf(repo), order = (commit: string): number => Number(git(['rev-list', '--count', '--first-parent', commit]).out);
+  const base = (l: Landing) => ({ v: 1 as const, cell: cell.id, version, contractHash: contractHash(contract), pr: l.pr, main, scenes, reverted: l.reverted, kept: l.kept,
+    ...(cell.breaks ? { breaks: cell.breaks } : {}), syntheticRows: (contract.universe ?? []).map(row => row.id) });
+  if (!taken.apart) return { ...base(last), commit: last.commit, parent: last.parent };
   // the scene came with another landing: the later of the two is the state in which only the product change is taken back
-  const added = files.map(f => git(['log', '--first-parent', '--diff-filter=A', '--format=%H', main, '--', f!]).out.trim().split('\n').at(-1) ?? '');
+  const added = files.map(f => git(['log', '--first-parent', '--diff-filter=A', '--format=%H', main, '--', f]).out.trim().split('\n').at(-1) ?? '');
   if (added.some(c => !FULL.test(c))) return 'when the scene landed cannot be read';
   const late = added.reduce((a, b) => (order(a) >= order(b) ? a : b));
   return order(late) <= order(last.commit) ? { ...base(last), commit: last.commit, parent: last.parent }
     : { ...base(last), commit: late, parent: last.parent, change: { commit: last.commit, parent: last.parent } };
 }
 
-const SENSITIVE = /money|secret|password|token|permission|authorize|delet(?:e|ion)|customer data|고객|비밀|권한|삭제|결제|돈/iu;
-export function sensitiveContract(contract: GoalContract): boolean {
-  return contract.core.some(r => r.security4 !== 'none') ||
-    [...contract.core.map(r => r.claim), ...contract.edges.map(r => r.case), ...(contract.universe ?? []).map(r => r.event)].some(text => SENSITIVE.test(text));
-}
-
+export { sensitiveContract } from './sensitive.js';
 const relativeImport = /(?:from\s*|import\s*\(\s*|require\s*\(\s*)['"](\.[^'"]+)['"]/gu;
 const MAX_REACHABLE_FILES = 512; // not-policy: a scene proof may inspect at most this many reachable files per round
 /** What one commit holds, for somebody who asks about many scenes of the same commit. Only the last commit is kept. */
@@ -196,6 +209,9 @@ export function askAgain(ask: ProveAsk, last: CellProof | undefined, repo: strin
 export interface ProvePorts { readonly repo: string; readonly run: (checkout: string, scene: string, seeds: readonly number[]) => SceneRun; readonly now: () => number; readonly wallMs: number; readonly host?: string }
 type Try = { readonly files: readonly string[]; readonly runs: readonly SceneResult[]; readonly undone?: string };
 class OutOfTime extends Error {}
+/** What the runner says when this server has not what the scene needs (ux-sim/sim-world/scene-tools.ts). Nothing was measured: it is neither red nor a proof of red. */
+const LACKS = UNMEASURED;
+class NotHere extends Error {}
 
 /** One cell on one server. Nothing is stored here: headquarters checks the answer against git and seals it. */
 export function proveCell(ask: ProveAsk, ports: ProvePorts): CellProof {
@@ -208,8 +224,9 @@ export function proveCell(ask: ProveAsk, ports: ProvePorts): CellProof {
   const runAll = (): SceneResult[] => ask.scenes.map(scene => {
     if (ports.now() - started > ports.wallMs) throw new OutOfTime();
     const from = ports.now(), r = ports.run(at, scene, [1]), line = r.firstRedLine.slice(0, 3000); // not-policy: length of one red text
+    if (r.status !== 'green' && LACKS.test(line)) throw new NotHere(line.replace(TOOL_MISSING, '').slice(0, 200)); // not-policy: length of one cause
     const events = [...new Set([...(r.events ?? []), ...(r.eventIds ?? [])])];
-    return { scene, green: r.status === 'green', crash: r.status === 'error' || (r.status === 'red' && BROKEN.test(line)), line, seconds: Math.round((ports.now() - from) / 100) / 10, ...(events.length ? { events } : {}) };
+    return { scene, green: r.status === 'green', crash: r.status === 'error' || (r.status === 'red' && (BROKEN.test(line) || NOT_STARTED.test(line))), line, seconds: Math.round((ports.now() - from) / 100) / 10, ...(events.length ? { events } : {}) };
   });
   const state = (commit: string): boolean => git(['checkout', '-q', '-f', '--detach', commit], at).ok && git(['clean', '-fdq', 'src', 'apps', 'graphs', 'scripts'], at).ok;
   const change = ask.change ?? ask;
@@ -223,6 +240,7 @@ export function proveCell(ask: ProveAsk, ports: ProvePorts): CellProof {
     if (!ask.change || git(['rev-parse', `${change.commit}:${file}`]).out === git(['rev-parse', `${ask.commit}:${file}`]).out) return git(['checkout', '-q', change.parent, '--', file], at).ok;
     return git(['apply', '-R', '--recount', '-'], at, git(['diff', change.parent, change.commit, '--', file]).out).ok;
   };
+  const notBegun = (runs: readonly SceneResult[]): boolean => runs.some(r => !r.green && NOT_STARTED.test(r.line));
   const red = (runs: readonly SceneResult[]): boolean => !runs.some(r => r.crash) && runs.some(r => !r.green && !!r.line.trim());
   const tries: Try[] = [];
   const attempt = (files: readonly string[], undo: () => boolean, text?: string): boolean => {
@@ -273,7 +291,7 @@ export function proveCell(ask: ProveAsk, ports: ProvePorts): CellProof {
     } else if (prior) { withIt = [...prior.with]; without = prior.without; undone = prior.undone; }
     else {
       withIt = runAll();
-      if (!withIt.every(r => r.green)) return answer('cannot-measure', 'the scene is not green at its own landing');
+      if (!withIt.every(r => r.green)) return answer('cannot-measure', notBegun(withIt) ? 'the scene does not start at its own landing' : 'the scene is not green at its own landing');
       proved = removed(); const last = proved ? tries.at(-1)! : tries[0]!;
       without = last.runs; reverted = proved ? last.files : ask.reverted; undone = proved ? last.undone : undefined;
     }
@@ -283,15 +301,15 @@ export function proveCell(ask: ProveAsk, ports: ProvePorts): CellProof {
       onmain = runAll();
     }
     if (!onmain.every(r => r.green)) {
-      if (onmain.some(r => r.crash)) return answer('cannot-measure', 'the scene does not run on main');
+      if (onmain.some(r => r.crash)) return answer('cannot-measure', notBegun(onmain) ? 'the scene does not start on main' : 'the scene does not run on main');
       if (!state(ask.main)) return answer('cannot-measure', 'main could not be laid out');
       const again = runAll();
       if (again.every(r => r.green)) return answer('cannot-measure', 'red once and green once on main');
       return again.some(r => r.crash) ? answer('cannot-measure', 'the scene does not run on main') : answer('main-red', 'red on main now');
     }
-    return proved ? answer('proved', '') : stayed ? answer('scene-does-not-measure', 'stays green without the product change') : answer('cannot-measure', 'the build breaks without the change');
+    return proved ? answer('proved', '') : stayed ? answer('scene-does-not-measure', 'stays green without the product change') : answer('cannot-measure', notBegun(without) ? 'the scene does not start without the change' : 'the build breaks without the change');
   } catch (e) {
-    return answer('cannot-measure', e instanceof OutOfTime ? 'out of time' : `the program failed: ${String(e).slice(0, 200)}`); // not-policy: length of one cause
+    return answer('cannot-measure', e instanceof OutOfTime ? 'out of time' : e instanceof NotHere ? `this server lacks what the scene needs: ${e.message}` : `the program failed: ${String(e).slice(0, 200)}`); // not-policy: length of one cause
   } finally {
     if (added) git(['worktree', 'remove', '--force', at]);
     rmSync(tmp, { recursive: true, force: true });

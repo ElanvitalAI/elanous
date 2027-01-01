@@ -73,3 +73,20 @@ test('the live relay policy sizes the real pools', async () => {
   expect(acpLlmPoolFor('claude').policy.maxWorkers).toBe(fitted.backends.claude!.maxSessions);
   await disposeAcpLlmPools();
 });
+
+test('a pool with a store of its own starts every process with it, keeps the first name, and other pools keep the usual store', async () => {
+  const seen: (readonly string[])[] = [], agent = (o: { backendSpec?: { args: readonly string[] } }) => { seen.push(o.backendSpec!.args); return { alive: true, pid: null, start: async () => {}, stop: async () => {}, whenExited: () => new Promise(() => {}) } as never; };
+  const pool = (id: 'agy' | 'claude') => new AcpLlmPool({ ...ACP_LLM_BACKENDS[id], spec: async () => ({ id, command: 'true', args: ['acp'] }) as never }, { createAgent: agent as never, policy: { ...defaultPoolPolicy(), maxWorkers: SEATS } });
+  const relay = pool('agy'), plain = pool('agy'), claude = pool('claude');
+  expect(() => relay.keepStore('../elsewhere')).toThrow('not a store name');
+  relay.keepStore('oneoff-2026-12-29'); relay.keepStore('oneoff-2026-12-30'); claude.keepStore('oneoff-2026-12-29');
+  await relay.lease(); await relay.lease(); await plain.lease(); plain.keepStore('oneoff-2026-12-29'); await plain.lease(); await claude.lease();
+  expect(seen).toEqual([['acp', '--app_data_dir=oneoff-2026-12-29'], ['acp', '--app_data_dir=oneoff-2026-12-29'], ['acp'], ['acp'], ['acp']]);
+  for (const p of [relay, plain, claude]) await p.dispose();
+});
+
+test('the relay names its store by the day it started, from the policy', async () => {
+  const kept: string[] = [], real = AcpLlmPool.prototype.keepStore; AcpLlmPool.prototype.keepStore = function (name) { kept.push(name); };
+  try { seatPools(policy(5, 4)); } finally { AcpLlmPool.prototype.keepStore = real; await disposeAcpLlmPools(); }
+  expect(kept).not.toEqual([]); for (const name of kept) expect(name).toMatch(/^antigravity-oneoff-\d{4}-\d{2}-\d{2}$/u);
+});

@@ -28,6 +28,18 @@ type LandGlobalCheck = {
 /** 착지 게이트가 실물 판정하는 next.md 경로 꼴 — 이번 착지가 이 꼴을 바꿀 때만 next.md 판정(landNextMdGate)이 돈다. */
 const NEXT_MD_PATTERN = /^release\/next\.md$/;
 
+/** The road the clock starts every night (release-rocket → src/release-loop/release-graph-exec.ts) and what it reads. */
+const NIGHTLY_RELEASE_PATTERN = /^(?:scripts\/announce-loop\/.+|src\/release-loop\/.+|graphs\/release-rocket\/.+|graphs\/policies\/release-[^/]+\.yaml|src\/cli\/release-graph-cli[^/]*\.ts)$/;
+/** Its tests. The landing train reads the same six files from graphs/policies/land-train-suites.yaml (land-global-checks.test.ts holds the two equal). */
+export const NIGHTLY_RELEASE_TESTS = [
+  'src/release-loop/release-graph-exec.test.ts',
+  'src/release-loop/release-graph-quick-surgery.test.ts',
+  'src/cli/release-graph-cli.test.ts',
+  'src/release-loop/cut-commit.test.ts',
+  'src/release-loop/desktop-before-publish.test.ts',
+  'src/release-loop/release-notes-brain.sim.test.ts',
+] as const;
+
 export const LAND_GLOBAL_CHECKS: readonly LandGlobalCheck[] = [
   { pattern: /^apps\/pwa\/.+\.tsx$/, test: 'test/hook-order-sweep.test.ts', why: 'PWA 컴포넌트 훅 순서(#24719)' },
   { pattern: NEXT_MD_PATTERN, test: 'scripts/release-story/draft.test.ts', why: '판 노트 초안·브랜드 규칙(#24688)' },
@@ -43,6 +55,8 @@ export const LAND_GLOBAL_CHECKS: readonly LandGlobalCheck[] = [
   { pattern: /^src\/(?:[^/]+\/)+[^/]+-cli(?:-command)?(?<!\.test)\.ts$/, test: 'src/index.test.ts', why: 'src/cli 밖 명령 등록 모듈의 하위 명령 목록(10-11 #26232)' },
   // 그래프·플러그인·키트 YAML 이 내장 그림자 단계(stage/mode shadow · cutover_after > 0 · 합의율 관문)를 들이면 착지가 거부한다.
   { pattern: /^(?:graphs|plugins|src\/kit)\/.+\.ya?ml$/, test: 'scripts/ratchets/no-shadow-stage.test.ts', why: '내장 그림자 단계 금지(CEO 11-29 21:0x NO-SHADOW-STAGE)' },
+  // 12-31 #65586: a repair nobody asked for changed a file the release reads, and none of the release's own tests ran.
+  ...NIGHTLY_RELEASE_TESTS.map(test => ({ pattern: NIGHTLY_RELEASE_PATTERN, test, why: 'the release of the night (12-31 #65586)' })),
 ];
 
 /** 바뀐 파일 → 끌려오는 전역 시험(표 순서 · 중복 없음). */

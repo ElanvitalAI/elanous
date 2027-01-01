@@ -25,6 +25,7 @@ import { dirname, join as joinPath } from 'node:path';
 import { nexusLogsDir } from '../paths.js';
 import { runCli as defaultRunCli, type RunCli } from '../config/secrets/cli-helper.js';
 import { debug } from '../../debug/log.js';
+import { refuseRealUserService } from '../../instance/real-user-service.js';
 import { defaultServiceEnv, nexusRunCommand, persistProviderKeysToCache, type KeyCachePersistResult } from './launchd.js';
 
 export const SYSTEMD_UNIT_NAME = 'elanous-nexus.service';
@@ -140,6 +141,14 @@ function defaultCommand(): string[] {
   return nexusRunCommand();
 }
 
+/** A caller that gives its own unit folder and its own systemctl reaches nothing real. */
+function refusal(opts: SystemdOpts): string | null {
+  if ((opts.unitDir || opts.writeUnit) && opts.runCli) return null;
+  const reason = refuseRealUserService({ command: 'systemctl' });
+  if (reason) debug.log('nexus.install.systemd.refused', SYSTEMD_UNIT_NAME, { reason });
+  return reason;
+}
+
 export type InstallSystemdOutcome =
   | {
       outcome: 'installed';
@@ -152,7 +161,7 @@ export type InstallSystemdOutcome =
       /** `loginctl enable-linger` — 없으면 사용자 서비스는 «로그인해야» 뜬다(재부팅 뒤 데몬이 죽어 있다). */
       linger?: { ok: boolean; detail?: string };
     }
-  | { outcome: 'not-supported'; reason: string }
+  | { outcome: 'not-supported' | 'refused'; reason: string }
   | { outcome: 'error'; reason: string; unitPath?: string };
 
 export async function installSystemd(opts: SystemdOpts = {}): Promise<InstallSystemdOutcome> {
@@ -160,6 +169,8 @@ export async function installSystemd(opts: SystemdOpts = {}): Promise<InstallSys
   if (env.platform !== 'linux') {
     return { outcome: 'not-supported', reason: `systemd-user install is Linux-only (current: ${env.platform})` };
   }
+  const refused = refusal(opts);
+  if (refused) return { outcome: 'refused', reason: refused };
   // ⭐ 2026-09-24 (재시작 최소화 RFC S1b · launchd `#20112` 의 짝) — 유닛은 키를 굽지 않는다. 그 대신 셸에만 있던
   //   provider 키를 키 캐시(600)로 옮겨, 데몬 부팅의 `hydrateEnvFromKeyCache` 가 읽게 한다. 명시 env 를 준 호출은 건드리지 않는다.
   const keyCache = opts.env ? undefined : persistProviderKeysToCache();
@@ -237,7 +248,7 @@ export type UninstallSystemdOutcome =
       disabled: boolean;
       removedFile: boolean;
     }
-  | { outcome: 'not-supported'; reason: string }
+  | { outcome: 'not-supported' | 'refused'; reason: string }
   | { outcome: 'not-installed'; unitPath: string }
   | { outcome: 'error'; reason: string; unitPath?: string };
 
@@ -246,6 +257,8 @@ export async function uninstallSystemd(opts: SystemdOpts = {}): Promise<Uninstal
   if (env.platform !== 'linux') {
     return { outcome: 'not-supported', reason: `systemd-user install is Linux-only (current: ${env.platform})` };
   }
+  const refused = refusal(opts);
+  if (refused) return { outcome: 'refused', reason: refused };
 
   const cli = opts.runCli ?? defaultRunCli;
   const stop = await cli(['systemctl', '--user', 'stop', env.unitName]).catch(() => ({

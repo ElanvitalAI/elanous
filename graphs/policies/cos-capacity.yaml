@@ -62,6 +62,8 @@ doctor:
   # retried 3× per window holding a supervisor-reserve slot. The whole brain step now ends inside this budget (< recipe timeout_ms)
   # and falls back to the ranked first candidate with last-tick «degraded: brain-failed».
   brain_budget_ms: 60000
+  # HQ overload and predominantly infra refusals together may bind the land door. Missing inputs never match.
+  hq_overload_infra: { enabled: true, host: hq, infra_ratio_at_least: 0.5, cause: hq-overload-infra, action: Inspect HQ overload and infrastructure refusals; relieve pressure and verify the land door }
   checks:
     # red that is not the car (train classify «hold») ⊕ a red main probe, per window — main's own red outranks every stage
     main_red_not_car: { stage: main, max: 1, liaison: 착지, action: Rule the culprit or repair the main baseline before any downstream stage }
@@ -79,6 +81,8 @@ doctor:
     greens_per_hour: { stage: judge, target: greensPerHour, liaison: 판정, action: Restore verdict throughput }
     # JUDGE-GREEN-ZERO-1209: the judge queue's median wait (judge butler kpi) — 764 min with greens 0/h read as «clear» before
     judge_queue_median_wait: { stage: judge, max: 15, liaison: 판정, action: Read the judge refusal classes and supply the missing receipts or scenes }
+    # 08:20 audit · two successive ticks deferred decisions while the review loop had recovered.
+    land_decide_budget: { stage: land, at_least: 2, liaison: 착지, cause: land decide budget, action: Inspect slow land decisions and drain deferred PRs within the decide budget }
     lands_per_hour: { stage: land, target: landsPerHour, liaison: 착지, action: Restore landing throughput }
     # BOTTLENECK-DOCTOR-TRAIN-STALL-INPUT (12-10 20:18~23:02 KST: train landed 0 for 2 h+ · queue 42~54 · the doctor said «supply» 5 ticks):
     # minutes since the last train.landed row while cars wait — red preempts every upstream stage (main still first) · P0 mail.
@@ -121,6 +125,7 @@ doctor:
   # stage is the binding one and the listed upstream stages are skipped in `order` (their reds stay in the metrics). main is never skipped.
   # judge is downstream of land (order above) — nothing to skip there.
   land_stage:
+    decide_tick: land-graph/last-tick.json
     stage: land
     window_min: 60                  # Source: the throughput window (lands_per_hour · greens_per_hour are per 60 min)
     upstream_metric: green_receipts_per_hour

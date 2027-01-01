@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-DAY-IN-SETTINGS": {
+      "expect": "green",
+      "greenSince": "GUEST-DAY-IN-SETTINGS",
+      "reason": "The real settings card, owner HTTP router, door, runner and store with two local devices."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WINMAC-DESIGN-FILLED-FROM-WINDOWS
+    module: src/ux-sim/sim-world/desktop/WINMAC-DESIGN-FILLED-FROM-WINDOWS.ts

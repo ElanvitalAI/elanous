@@ -670,9 +670,11 @@ test('a busy configured host falls back through the remaining ledger hosts', () 
   const evidenceDir = mkdtempSync(join(tmpdir(), 'pr-land-heavy-'));
   const input = { pr: 55, head: HEAD, main: MAIN, repo: '/repo', evidenceDir };
   const hosts: string[] = [];
+  const recorded: string[] = [];
   try {
     const result = ensurePrLandHeavyRemote(input, {
       settings: { ...GATE_REMOTE_DEFAULTS, host: 'elanainuc-wsl' }, observe: () => {},
+      ...{ recordSelection: (host: string) => { recorded.push(host); return true; } },
       runRemote: (options: RemoteRunOptions) => {
         hosts.push(options.host);
         return options.host === 'msb1'
@@ -682,6 +684,20 @@ test('a busy configured host falls back through the remaining ledger hosts', () 
     });
     expect(result).toMatchObject({ ok: true, source: 'remote', host: 'msb1' });
     expect(hosts).toEqual(['elanainuc-wsl', 'msb1']);
+    expect(recorded).toEqual(['elanainuc-wsl', 'msb1']);
+  } finally { rmSync(evidenceDir, { recursive: true, force: true }); }
+});
+
+test('unrecordable full-gate host selection stops before remote work', () => {
+  const evidenceDir = mkdtempSync(join(tmpdir(), 'pr-land-heavy-'));
+  let calls = 0;
+  try {
+    const result = ensurePrLandHeavyRemote({ pr: 155, head: HEAD, main: MAIN, repo: '/repo', evidenceDir }, {
+      settings: { ...GATE_REMOTE_DEFAULTS, slotWaitSeconds: 0 }, observe: () => {}, recordSelection: () => false,
+      runRemote: () => { calls++; return { kind: 'busy' }; },
+    });
+    expect(result).toMatchObject({ ok: false, source: 'unmeasured', reason: 'host selection could not be recorded' });
+    expect(calls).toBe(0);
   } finally { rmSync(evidenceDir, { recursive: true, force: true }); }
 });
 

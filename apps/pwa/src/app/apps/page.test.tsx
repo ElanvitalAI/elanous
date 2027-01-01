@@ -63,6 +63,12 @@ test('shows app, simulation and real-operation states, then opens an app-scoped 
   expect(host.textContent).toContain('공유 링크 생성 완료');
 });
 
+test('the live card shows its recorded revision but does not invent a live address', async () => {
+  await mount(async () => ({ apps: [{ ...liveApp, lifecycle: { ...liveApp.lifecycle, currentVersion: 'revision-4' } }] }));
+  expect(host.textContent).toContain('Live version: revision-4');
+  expect(host.textContent).not.toContain('https://');
+});
+
 test('shows connection guidance rather than an apps-list error when the daemon is offline', async () => {
   await mount(async () => { throw new Error('offline'); });
   expect(host.textContent).toContain('데몬에 연결되지 않았습니다');

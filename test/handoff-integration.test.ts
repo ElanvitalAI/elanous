@@ -96,6 +96,10 @@ beforeEach(() => {
   // explicit no-op (src/session/index.ts:56-58), which silently turned
   // this isolation off and leaked ~97 runs' worth of fixture sessions
   // into the real store. Keep XDG for anything else that still reads it.
+  // This integration exercises the configured local provider through fake fetch,
+  // rather than the test universe's default in-process fake LLM.
+  savedEnv.ELANOUS_LLM_MODE = process.env.ELANOUS_LLM_MODE;
+  process.env.ELANOUS_LLM_MODE = 'real';
   savedEnv.ELANOUS_STATE_DIR = process.env.ELANOUS_STATE_DIR;
   savedEnv.XDG_DATA_HOME = process.env.XDG_DATA_HOME;
   savedEnv.XDG_STATE_HOME = process.env.XDG_STATE_HOME;

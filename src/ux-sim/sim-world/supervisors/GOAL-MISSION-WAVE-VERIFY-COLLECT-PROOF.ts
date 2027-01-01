@@ -27,7 +27,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const ports = {
         readMission: () => !reachable ? { unreachable: 'mirror status unavailable' }
           : terminal ? { status: 'done', summary } : { status: 'running' },
-        missionBranch: () => { branchReads++; return { ahead: 0, head: 'a'.repeat(40) }; },
+        missionPushCheck: () => ({ ok: true }), missionBranch: () => { branchReads++; return { ahead: 0, head: 'a'.repeat(40) }; },
         prView: () => prReadable ? { state: 'OPEN', branch: registration.branch,
           head: (mode === 'mismatch' ? 'b' : 'a').repeat(40), isDraft: false, labels: [] } : null,
       } as unknown as ConductorPorts;

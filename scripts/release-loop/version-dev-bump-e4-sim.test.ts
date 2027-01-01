@@ -184,7 +184,7 @@ function setupGitUniverse(opts: UniverseOptions) {
   const statePath = join(root, 'sim-state.json');
   writeFileSync(statePath, JSON.stringify({ calls: [], merges: 0, failMerge: opts.failMerge === true }));
 
-  const runDevBump = (version: string) => {
+  const runNode = (kind: 'dev-bump' | 'prepare-graph-cut', version: string) => {
     const prevPath = process.env.PATH;
     const prevRoot = process.env.VERSION_NODE_TEST_ROOT;
     const prevCtx = process.env.ELANOUS_GRAPH_CONTEXT;
@@ -192,7 +192,7 @@ function setupGitUniverse(opts: UniverseOptions) {
     process.env.VERSION_NODE_TEST_ROOT = root;
     delete process.env.ELANOUS_GRAPH_CONTEXT;
     try {
-      return versionNodeMain(['dev-bump', '--version', version, '--json'], repo);
+      return versionNodeMain([kind, '--version', version, '--json'], repo);
     } finally {
       if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
       if (prevRoot === undefined) delete process.env.VERSION_NODE_TEST_ROOT; else process.env.VERSION_NODE_TEST_ROOT = prevRoot;
@@ -200,12 +200,26 @@ function setupGitUniverse(opts: UniverseOptions) {
     }
   };
 
+  const runDevBump = (version: string) => runNode('dev-bump', version);
+
   const readState = () => JSON.parse(readFileSync(statePath, 'utf8')) as { calls: string[]; merges: number; prNumber?: number };
 
-  return { root, remote, repo, runDevBump, readState };
+  return { root, remote, repo, runNode, runDevBump, readState };
 }
 
 describe('RELEASE-VERSION-DEV-BUMP-1795986088959-37594-E4 simulation universe', () => {
+  test('0.5.1 is cut from a main that still says 0.4.34-dev.0, and main goes on to 0.5.2-dev.0', () => {
+    const { repo, runNode, readState } = setupGitUniverse({ pkgVersion: '0.4.34-dev.0' });
+    const before = gitExec(repo, 'rev-parse', 'origin/main');
+    expect(runNode('prepare-graph-cut', '0.5.1')).toMatchObject({ outcome: 'ok', version: '0.5.1', commit: before });
+    expect(readState().merges).toBe(0);
+    expect(runNode('dev-bump', '0.5.1')).toMatchObject({ outcome: 'ok', version: '0.5.2-dev.0' });
+    expect(readState().merges).toBe(1);
+    gitExec(repo, 'fetch', 'origin', 'main');
+    for (const file of ['package.json', 'server.json', 'integrations/acp-registry/elanous/agent.json'])
+      expect(JSON.parse(gitExec(repo, 'show', `origin/main:${file}`)).version).toBe('0.5.2-dev.0');
+  });
+
   test('1. end-to-end 0.3.40-dev.0 -> 0.4.1-dev.0 aligns package.json, server.json, ACP agent.json, and bun.lock; re-run is idempotent', () => {
     const { repo, runDevBump, readState } = setupGitUniverse({ pkgVersion: '0.3.40-dev.0' });
     const beforeSha = gitExec(repo, 'rev-parse', 'origin/main');

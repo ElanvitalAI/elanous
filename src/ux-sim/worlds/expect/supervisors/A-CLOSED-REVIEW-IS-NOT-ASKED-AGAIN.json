@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-CLOSED-REVIEW-IS-NOT-ASKED-AGAIN": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "A rented server answers the open question of HQ about a landed head over the round cap, and a change whose first-round cores are closed is asked once."
+    }
+  }
+}

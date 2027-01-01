@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-794FBDF3-6041-1-PROOF": {
+      "expect": "green",
+      "reason": "Combined room rejection preserves evidence and takes capacity steps before repair.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

@@ -33,6 +33,7 @@ export interface HostRow extends ReturnType<typeof capabilityView> {
   /** ledger = the guardian's world ledger · policy / default = a seed the ledger has not adopted (never a candidate for new work). */
   readonly source: 'ledger' | 'policy' | 'default';
   readonly updatedAt: string | null;
+  readonly maintenance?: { readonly phase: 'draining' | 'maintenance'; readonly reason: string | null; readonly windowEnd: string | null };
 }
 export interface HostFilter { readonly provider?: string; readonly lifecycle?: HostLifecycle; readonly role?: string; readonly all?: boolean; readonly ledgerOnly?: boolean }
 /** Storage behind the door — the only thing that knows where rows live. */
@@ -44,6 +45,7 @@ export interface FactLike extends Evidence {
   readonly health: string; readonly source: string; readonly preemptible?: boolean; readonly tags?: readonly string[];
   readonly state?: 'active' | 'retired' | 'removed'; readonly registryHealth?: string; readonly loadAt?: string | null;
   readonly guardian?: Readonly<Record<string, unknown>>;
+  readonly maintenance?: HostRow['maintenance'];
 }
 const tagValue = (tags: readonly string[], key: string): string | null => tags.find((t) => t.startsWith(`${key}:`))?.slice(key.length + 1) || null;
 const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
@@ -64,6 +66,7 @@ export function hostRowOf(f: FactLike, costPerHourUsd: number | null = null): Ho
     state: f.state ?? 'active', ...capabilityView(f),
     hq: f.hq, serving: !f.paid || f.paidApproved, expiresAt: str(g.leaseEndsAt) ?? str(g.expiresAt), idleSince: str(g.idleSince),
     source: f.source === 'ledger' || f.source === 'policy' ? f.source : 'default', updatedAt: f.loadAt ?? null,
+    ...(f.maintenance ? { maintenance: f.maintenance } : {}),
   };
 }
 

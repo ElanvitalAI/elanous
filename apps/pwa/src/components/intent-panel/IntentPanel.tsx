@@ -90,7 +90,7 @@ export function IntentPanelView({
         <div className="flex items-center gap-2">
           {ranking && (
             <span
-              className="text-[10px] text-zinc-400 dark:text-zinc-500"
+              className="text-[11px] text-zinc-400 dark:text-zinc-500"
               data-testid="intent-panel-version"
             >
               v{ranking.version}

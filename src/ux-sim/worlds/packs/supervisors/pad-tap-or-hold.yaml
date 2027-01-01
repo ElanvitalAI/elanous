@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PAD-TAP-OR-HOLD
+    module: src/ux-sim/sim-world/supervisors/pad-tap-or-hold.ts

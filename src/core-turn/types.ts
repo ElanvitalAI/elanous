@@ -181,6 +181,8 @@ export interface CoreTurnContext {
   researchEntry?: 'default' | 'on-request';
   /** Full prompt (system + history + current user blocks). */
   messages: LLMMessage[];
+  /** What the host looks up before the first request when the person asks to fill the form in front (its field names). */
+  formInFront?: () => Promise<LLMMessage[]>;
   /** Optional provider request-size hook. Only providers with a measured
    *  serializer consume it; all others retain their existing request path. */
   requestSizeGuard?: LLMOpts['requestSizeGuard'];

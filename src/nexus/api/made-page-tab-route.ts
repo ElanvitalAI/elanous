@@ -2,7 +2,7 @@
 //   POST /v1/made-pages  {html, at?}   the owner's app hands over the page as its card shows it → {path}; `at` = the address it had before
 //   GET  /made/<32 hex>                the page; no sign-in, because nobody can guess the address and it is gone when the app stops
 // A page an AI wrote must never act as the person who opened it. The header puts it in a sandbox: it has no origin, so this app does not
-// take it for its own screen (the same-origin pass), it reads no cookie or storage, calls no address and sends no form.
+// take it for its own screen (the same-origin pass), it reads no cookie or storage, loads from no address and sends no form.
 import { randomBytes } from 'node:crypto';
 import { debug } from '../../debug/log.js';
 import { isWholePage, MAX_PAGE_BYTES } from '../../works/works.js';

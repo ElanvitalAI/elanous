@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { intakeOrganMail, type OrganMailPort } from '../../../kit/elan-organ/coordinator-mail.js';
 import { loadOrgans } from '../../../kit/elan-organ/spec.js';
+import { readRx } from '../../../kit/elan-ledger/index.js';
+import { prescriptionsPath } from '../../../kit/elan-organ/coordinator-mail.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -21,6 +23,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       fileGoal: (cell, _title, _owner, _mail, body) => { filed = cell; goal = body; return cell; },
     };
     const result = intakeOrganMail(spec, 'tc-super-agent', ctx.universeRoot, new Date('2026-12-23T12:00:00Z'), port, undefined, undefined, () => new Set());
+    const row = readRx(prescriptionsPath(ctx.universeRoot, spec.id)).find(r => r.id === 'tc:mail#452104');
+    if (result.read !== 1 || filed !== '' || !unread || row?.status !== 'open' || row.actor !== 'DSP' || row.door !== 'fleet-goal' || !row.why?.startsWith('Human request remains with its owner')) return simWorldFailure(`human request was not retained: ${JSON.stringify({ result, filed, unread, row })}`);
     if (result.read !== 1 || filed !== '') return simWorldFailure(`unknown-cause mail was unexpectedly filed: ${result.read} ${filed}`);
 
     let knownUnread = true;

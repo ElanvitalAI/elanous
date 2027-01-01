@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-BROKEN-FILE-HEALS": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The shipped DocTabs component over /v1/design/docs and real files: a cut-off drawing shows reason and line, proposes repair with diff before writing, keeps complete elements after apply, preserves the broken original beside it, and offers no repair for a non-text file."
+    }
+  }
+}

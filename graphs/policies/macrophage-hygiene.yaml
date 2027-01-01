@@ -76,14 +76,26 @@ hand_wt_age:
     free_mb_below: 20480
     release_free_mb_at_least: 30720
 
-# OLD-TEST-FOLDERS-GO (src/kit/reap/test-folders.ts): folders finished tests left. Only names our own tests make, plus simkit/simkit-<time>-<pid>,
+# OLD-TEST-FOLDERS-GO (src/kit/reap/test-folders.ts): folders finished tests left. Only names our own tests and makers make, plus simkit/simkit-<time>-<pid>,
 # whose receipt stays. Any other name is somebody's work and is never looked at.
 test_folders:
   roots: [/tmp, /var/tmp]
-  name_prefixes: [elanous-test-, elanous-deterministic-test-, lg-nonrepo-, elanous-install-, brain-route-cli-, brain-door-, code-brain-cache-, elanous-gate-remote-, elt-]
-  idle_hours: 4
+  work_roots: ['${home}/fleet-work']     # <work>/tree/.elanous-test: only while no program is in <work>
+  sim_roots: ['${home}/.cache']          # <here>/simkit/simkit-<time>-<pid> only, nothing else in this folder (12-31: 99 GB on one server)
+  name_prefixes: [elanous-test-, elanous-deterministic-test-, lg-nonrepo-, elanous-install-, brain-route-cli-, brain-door-, code-brain-cache-, elanous-gate-remote-, res-a161-, elt-, elanous-maker-]   # elanous-maker-: a document maker's own folder whose parent died (src/agent/write-wall.ts)
+  # These count on a rented server only (HQ adds --rented). On a person's or a hand's machine such a name may be somebody's work.
+  # Only as mkdtemp ends it (six random letters and digits), and never with a repository that points outside the folder.
+  rented_name_prefixes: [head-move-remote-, harness-wt-, fc-infra-, yaml-ratchet-, yaml-mergebase-, butler-, sim-e4-, rail-landing-, class-code-sim-, directive-, origin-url-, task-mission-advance-, guardian-v3-, dr-door-, geo-check-, parent-home-, onb1-first-run-, elanous-pwa-build-]
+  idle_hours: 6
   max_seconds: 1200
   batch: 200                           # processes are read again before each batch is removed
+
+# OLD-PAGE-BUILDS-GO (src/kit/reap/page-builds.ts): finished web builds under <root>/<work copy>/apps/pwa/.pwa-generations. Same pass as
+# test_folders where HQ adds --rented · on a machine of our own only when host-room.yaml `old_screens_host` names it.
+page_builds:
+  roots: ['${home}', '${home}/source']
+  keep_newest: 5
+  idle_hours: 24
 
 # Off-HQ registered checkouts. Paths are relative to the host's home.
 source_worktree_reap:
@@ -98,3 +110,18 @@ source_worktree_reap:
   open_pr_timeout_ms: 15000
   git_timeout_ms: 60000
   salvage_dir: loop-agents/guardian/worktree-bundles
+
+# SERVER-DISK-NAMED-BY-KIND (src/kit/hand-workspace/disk.ts · `eln hand workspace disk`): what fills this server's disk, by kind. Reading only.
+disk_kinds:
+  kind_seconds: 60                     # one kind; a folder with millions of files is told as «not measured to the end», never as a size
+  overall_seconds: 180
+  evidence_limit: 5                    # largest folders and unread folders named for each kind
+  hidden_names: ['*login*', '*secret*', '*token*', '*credential*', '*key*', '*.pem', '.env*']   # counted, never named
+  kinds:
+    ended_tests: [/tmp, /var/tmp]
+    work_folders: ['${home}/elanous-hands', '${home}/fleet-work', '${home}/.elanous/worktrees']
+    downloaded_parts: ['${home}/.cache', '${home}/.bun/install/cache', '${home}/.npm', '${home}/Downloads']
+    old_versions: ['${home}/.elanous/versions', '${home}/.local/share/elanous/versions']
+    records: ['${home}/.elanous/state', '${home}/.elanous/logs', '${home}/.elanous-hqstate', '${home}/elanous-hq']
+    container_images: [docker]         # asked of docker itself
+    repositories: ['${home}/source', '${home}/repos']

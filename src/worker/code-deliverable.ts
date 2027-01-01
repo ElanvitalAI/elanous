@@ -1,14 +1,16 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { ArtifactEnvelope } from '../kit/elan-organ/artifact.js';
 
 export interface CodeDeliverable {
   kind: 'CODE'; branch: string; base: string; head: string; files: string[];
   tests: { head: string; command: string; exitCode: number; receipt: string };
 }
+export type ReportReceipt = ArtifactEnvelope;
 export type CodeGit = (args: readonly string[]) => string;
 export const CODE_RECEIPT = 'code-deliverable.json';
 const PACKS = 'src/ux-sim/worlds/packs/';
-export const CODE_INSTRUCTION = `Return CODE, not a member PR. Commit your work on the branch you are on (a new branch when HEAD is detached). Do not push it: the push check can take longer than one command may, so the fleet pushes your commit after you end your turn. Write ${CODE_RECEIPT} in ELANOUS_ELAN_ARTIFACTS as JSON: {kind:"CODE",branch,base,head,files,tests:{head,command,exitCode:0,receipt}}. base/head are full commit SHAs; files are the exact changed paths; tests record the command and output at head. Never rewrite a remote branch. When the base commit already does everything the goal asks: change and commit nothing, write no ${CODE_RECEIPT}, and give the line \`already-on-main: <path>:<line>\` for the code that does it.`;
+export const CODE_INSTRUCTION = `Return CODE, not a member PR. Commit your work on the branch you are on (a new branch when HEAD is detached). Do not push it: the push check can take longer than one command may, so the fleet pushes your commit after you end your turn. Write ${CODE_RECEIPT} in ELANOUS_ELAN_ARTIFACTS as JSON: {kind:"CODE",branch,base,head,files,tests:{head,command,exitCode:0,receipt}}. base/head are full commit SHAs; files are the exact changed paths; tests record the command and output at head. Never rewrite a remote branch. Korean words for a screen of apps/pwa: put them into a file of apps/pwa/src/lib/words; a new file adds one line to words/all.ts at its place in the alphabet, and nothing to screen-words.ts. When the base commit already does everything the goal asks: change and commit nothing, write no ${CODE_RECEIPT}, and give the line \`already-on-main: <path>:<line>\` for the code that does it.`;
 
 /** What the body says is there already: `already-on-main: <path>:<line>`, each place read from the unchanged folder. null = it does not say so, or a
  *  place it names is not there. The claim closes no cell: HQ still looks for the green scene on main (harvest-outcomes.ts). */
@@ -31,7 +33,8 @@ function checkSlice(raw: unknown, base: string, git: CodeGit, published?: (d: Co
   git(['check-ref-format', `refs/heads/${d.branch}`]);
   published?.(d);
   git(['merge-base', '--is-ancestor', base, d.head]);
-  if (Number(git(['rev-list', '--count', `${base}..${d.head}`]).trim()) < 1) throw new Error('CODE has no commits');
+  const count = git(['rev-list', '--count', `${base}..${d.head}`]).trim();
+  if (!/^[0-9]+$/.test(count) || !Number.isSafeInteger(Number(count)) || Number(count) < 1) throw new Error('CODE has no commits');
   const files = git(['diff', '--name-only', '-z', base, d.head]).split('\0').filter(Boolean).sort();
   const listed = [...new Set(d.files)].sort();
   if (JSON.stringify(files) !== JSON.stringify(listed)) {
@@ -50,6 +53,25 @@ export const validateCodeDeliverable = (raw: unknown, base: string, git: CodeGit
   if (remote[0] !== d.head || remote[1] !== `refs/heads/${d.branch}`) throw new Error('CODE branch head does not match origin');
   git(['fetch', '--no-tags', at, `refs/heads/${d.branch}`]);
 });
+
+export function validateReportReceipt(raw: unknown): ReportReceipt {
+  const receipt = raw as Partial<ReportReceipt>;
+  const version = receipt.version;
+  if (!receipt || receipt.apiVersion !== 'elanous/elan-artifact@1' || receipt.kind !== 'doc'
+      || typeof receipt.id !== 'string' || !receipt.id.trim() || typeof receipt.title !== 'string' || !receipt.title.trim()
+      || typeof receipt.path !== 'string' || !receipt.path.trim() || receipt.path.startsWith('/') || receipt.path.includes('..')
+      || !receipt.producedBy || typeof receipt.producedBy.elan !== 'string' || !receipt.producedBy.elan.trim()
+      || typeof receipt.producedBy.template !== 'string' || !receipt.producedBy.template.trim()
+      || typeof receipt.producedBy.role !== 'string' || !receipt.producedBy.role.trim()
+      || !receipt.facts || typeof receipt.facts !== 'object' || Array.isArray(receipt.facts)
+      || typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1) throw new Error('Invalid report receipt');
+  return receipt as ReportReceipt;
+}
+
+export function validateReportReceipts(raw: unknown): ReportReceipt[] {
+  if (!Array.isArray(raw) || raw.length === 0) throw new Error('Missing report receipt');
+  return raw.map(validateReportReceipt);
+}
 
 /** On a server that hands its work to HQ, a slice ends as a commit on the member's own local branch: nothing leaves the server, and nothing is
  *  asked of the remote, also when the server could. HQ takes the branch from here (captain-code.ts). */

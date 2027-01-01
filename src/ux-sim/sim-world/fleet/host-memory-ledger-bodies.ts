@@ -21,17 +21,17 @@ const sorted = (o: Record<string, unknown>) => Object.keys(o).sort().map(k => `$
 function world(root: string, seats = true, TOTAL_GB = 28) {
   const policy = loadTscRadiusPolicy(), slots = { ...policy.slots, dir: join(root, 'slots') };
   const ports = { ...fileSlotPorts(slots, () => {}, true), memory: () => ({ totalGb: TOTAL_GB, availableGb: TOTAL_GB }) };
-  const ledger = join(slots.dir, 'ledger.json'), rows = () => (JSON.parse(readFileSync(ledger, 'utf8')) as { kind: string; gb: number }[]);
+  const ledger = join(slots.dir, 'ledger.json'), rows = () => (JSON.parse(readFileSync(ledger, 'utf8')) as { kind: string; gb: number; group?: number }[]);
   const live = new Set<string>();
   let at = 0, most = 0, runs = 0;
   /** One batch of goals of `min` minutes. Several started together read the same free memory. */
-  async function batch(goals: readonly (Omit<BatchGoal, 'goal'> & { id: string; min: number })[], inside?: () => void, more: { stuck?: number; signal?: AbortSignal; env?: Record<string, string> } = {}) {
+  async function batch(goals: readonly (Omit<BatchGoal, 'goal'> & { id: string; min: number })[], inside?: () => void, more: { stuck?: number; force?: { pid: number; gone: Promise<unknown>; beforeKill?: () => void }; signal?: AbortSignal; env?: Record<string, string> } = {}) {
     const store = new WorkerRegistryStore(':memory:'), from = new Map<string, { at: number; min: number }>(), waits: string[] = [];
     const driver: FleetDriver = {
       id: 'child-harness',
-      async spawn(input, _p, _e, _f, onPid) { if (more.stuck) onPid?.(more.stuck); const ref = `${input.goal}-${++runs}`; from.set(ref, { at, min: goals.find(g => g.id === input.goal)!.min }); live.add(ref); most = Math.max(most, live.size); inside?.(); return { ref, registryId: `sim:${ref}`, adopt: false }; },
+      async spawn(input, _p, _e, _f, onPid) { if (more.stuck || more.force) onPid?.(more.stuck ?? more.force!.pid); const ref = `${input.goal}-${++runs}`; from.set(ref, { at, min: goals.find(g => g.id === input.goal)!.min }); live.add(ref); most = Math.max(most, live.size); inside?.(); return { ref, registryId: `sim:${ref}`, adopt: false }; },
       async collect(ref) { const b = from.get(ref)!; if (at - b.at < b.min) return {}; live.delete(ref); return { result: { ok: true, summary: 'done' } }; },
-      async stop(ref) { if (more.stuck) throw new Error('its processes are still there'); live.delete(ref); return 'stopped'; },
+      async stop(ref) { if (more.stuck) throw new Error('its processes are still there'); if (more.force) { more.force.beforeKill?.(); process.kill(-more.force.pid, 'SIGKILL'); await more.force.gone; } live.delete(ref); return 'stopped'; },
     };
     const env = more.env ?? bodySeatsEnv('w', () => ({ guardian: { capacity: { [KNOB.memorySeats]: seats ? 1 : 0 } } }));
     const host = { hostname: 'synthetic', cpus: 32, load1: 0, totalRamMb: TOTAL_GB * 1024, freeRamMb: TOTAL_GB * 1024 };
@@ -110,6 +110,18 @@ const CASES: Record<string, { title: string; run(root: string): Promise<unknown>
         return [sorted(r.states), kept, whileAlive, orphan, sorted(next.states), w.rows().length];
       } finally { try { process.kill(-body.pid!, 'SIGKILL'); } catch { /* already gone */ } }
     } },
+  '-FORCED-STOP': { title: 'A forced stop ends the actual process before its memory seat is returned to the next body', want: ['a:stopped', true, 'SIGKILL', 0, 'b:done', 0],
+    run: async root => {
+      const w = world(root), stop = new AbortController(), body = spawn('sleep', ['120'], { stdio: 'ignore', detached: true });
+      const gone = new Promise<string | null>(done => body.once('exit', (_code, signal) => done(signal)));
+      try {
+        let heldByBody = false;
+        const r = await w.batch([{ id: 'a', min: 90, expectedRamMb: 6144 }], () => stop.abort('stop requested'), { force: { pid: body.pid!, gone, beforeKill: () => { heldByBody = w.rows().some(row => row.group === body.pid); } }, signal: stop.signal });
+        const signal = await gone, remaining = w.rows().length;
+        const next = await w.batch([{ id: 'b', min: 5, expectedRamMb: 6144 }]);
+        return [sorted(r.states), heldByBody, signal, remaining, sorted(next.states), w.rows().length];
+      } finally { try { process.kill(-body.pid!, 'SIGKILL'); } catch { /* already gone */ } }
+    } },
   '-NEXT-SERVER': { title: 'The first server has no seat in time: the goal goes on to the second at once; with no other server left it says so and is placed again later', want: ['a:done', 'one two', 0, 'a:refused', true],
     run: async () => {
       const go = async (hosts: string[]) => {
@@ -130,7 +142,7 @@ const CASES: Record<string, { title: string; run(root: string): Promise<unknown>
     run: async root => {
       const mb = 1024, tree = processTreeRss(10, [`10 1 ${2 * 1024 * mb} bun run child`, `11 10 ${3 * 1024 * mb} bun test`, `12 10 ${1024 * mb} node /repo/node_modules/.bin/tsc -p x`, `13 12 ${4 * 1024 * mb} /repo/lib/tsgo -p x`, `14 1 ${9 * 1024 * mb} other`].join('\n'))!;
       const body = (tree.bytes - tree.checkBytes) / 1024 ** 2;
-      const row = { id: 'a', expectedRamMb: body, files: [], kind: 'code' } as unknown as GoalRow;
+      const row = { id: 'a', done: 'Run the goal', expectedRamMb: body, files: [], kind: 'code' } as unknown as GoalRow;
       const [sent] = parseGoalsText(JSON.stringify([batchGoalFromRow(row, 'a', null)])) as BatchGoal[];
       const w = world(root); let seat = 0;
       const r = await w.batch([{ ...sent!, id: 'a', cellId: undefined, min: 5 }], () => { seat = w.rows()[0]!.gb; });

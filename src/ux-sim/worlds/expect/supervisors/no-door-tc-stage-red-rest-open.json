@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/NO-DOOR-TC-STAGE-RED-REST-OPEN": {
+      "expect": "red",
+      "reason": "SCENE-AUTHOR-EEA72B1C8436F4B041954FB0: order-routes.yaml has no act for stage-red yet; existing cause-search routes and NO-DOOR-TC-STAGE-RED fallback remain pinned on main.",
+      "redReason": "order-routes.yaml has no act for stage-red; sendOrder opens NO-DOOR-TC-STAGE-RED instead of running an act"
+    }
+  }
+}

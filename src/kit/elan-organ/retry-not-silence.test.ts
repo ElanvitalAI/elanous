@@ -111,3 +111,11 @@ test('a retry cannot conceal another unanswered backlog unit', async () => {
   const result = await organTick(spec, failed.state, { ...facts, pending: [...facts.pending, { id: 'other', since: now.toISOString() }] }, failed.board, now);
   expect(result.contract!.counts.silence).toBe(1);
 });
+
+
+test('an empty member failure keeps an explicit reason', async () => {
+  const first = await organTick(spec, null, facts, emptyBoard(), now);
+  const slot = first.state.slots[0]!.id;
+  const failed = await organTick(spec, first.state, { ...facts, stages: { [slot]: 'failed' }, failureReasons: { [slot]: '   ' } }, first.board, now);
+  expect(failed.state.units.work!.retry!.reason).toBe('member failed without a reason');
+});

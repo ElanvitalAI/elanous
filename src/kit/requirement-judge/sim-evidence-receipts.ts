@@ -73,6 +73,8 @@ export function passingSimSeed(text: string | undefined, expected: { runId: stri
  *  «no receipt» and re-ran the same head every retry window — while the runs were measured: the scene at that head still
  *  expected RED (a C1 baseline · the implementation not in that head). `bound` = the summary is this run's (schema · run id ·
  *  source head · seed) — a bound failing summary is a real verdict the judge may read (unmet → the writer), never a pass. */
+/** The head has the scene and not what the scene asks for: only a new head can turn it green. */
+export const HEAD_LACKS_IT = 'the scene at this head still expects RED';
 export type ScopedSeedVerdict = { readonly pass: true } | { readonly pass: false; readonly bound: boolean; readonly expectsRed: boolean; readonly why: string };
 export function scopedSeedVerdict(text: string | undefined, expected: { runId: string; head: string; scene: string; world: string; seed: number }, policy: SimEvidencePolicy): ScopedSeedVerdict {
   if (!text) return { pass: false, bound: false, expectsRed: false, why: 'no summary.json from the run' };
@@ -85,15 +87,37 @@ export function scopedSeedVerdict(text: string | undefined, expected: { runId: s
   const list = recs.map(r => `${r.verdict}@${r.engine}${r.observedReason ? `(${String(r.observedReason).slice(0, 60)})` : ''}`).join(' ');
   const expectsRed = recs.length > 0 && recs.every(r => r.expected === 'red');
   return { pass: false, bound: true, expectsRed,
-    why: `${list || 'no record of the scene'}${expectsRed ? ' — the scene at this head still expects RED (baseline only · the implementation is not in this head)' : ''}` };
+    why: `${list || 'no record of the scene'}${expectsRed ? ` — ${HEAD_LACKS_IT} (baseline only · the implementation is not in this head)` : ''}` };
 }
 
 /** JUDGE-MAIN-RED-NOT-BLOCKING: the main commit (12 hex) a main baseline run id names (`main_red.baseline_run_id`) · null = not one. */
 export function mainBaselineHead(runId: string, policy: Pick<SimEvidencePolicy, 'mainRed'> = loadSimEvidencePolicy()): string | null {
-  const [pre, post] = policy.mainRed.baselineRunId.split('{head12}') as [string, string | undefined];
-  const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-  const m = new RegExp(`^${esc(pre)}([0-9a-f]{12})${esc(post ?? '')}(?:-|$)`, 'iu').exec(runId);
+  const m = baselineForm(policy.mainRed.baselineRunId).exec(runId);
   return m ? m[1]!.toLowerCase() : null;
+}
+
+const baselineForms = new Map<string, RegExp>();
+function baselineForm(pattern: string): RegExp {
+  const known = baselineForms.get(pattern);
+  if (known) return known;
+  const [pre, post] = pattern.split('{head12}') as [string, string | undefined];
+  const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+  const form = new RegExp(`^${esc(pre)}([0-9a-f]{12})${esc(post ?? '')}(?:-|$)`, 'iu');
+  baselineForms.set(pattern, form);
+  return form;
+}
+
+const RUN_NAMES_MAX = 100_000;   // not-policy: six times the runs that headquarters keeps
+let runNames = { pr: '', main: '', of: new Map<string, RunName>() };
+export interface RunName { readonly pr: { readonly pr: number; readonly head12: string } | null; readonly main12: string | null }
+/** RUN-NAMES-READ-ONCE: what a run id says never changes, and the judge asks all of them again for each of its 1,600 cells: 12-29 this was the largest
+ *  part of its own CPU time. Read once per process and pattern. */
+export function runName(runId: string, policy: Pick<SimEvidencePolicy, 'mainRed' | 'runIdBinding'>): RunName {
+  if (runNames.pr !== policy.runIdBinding || runNames.main !== policy.mainRed.baselineRunId || runNames.of.size >= RUN_NAMES_MAX)
+    runNames = { pr: policy.runIdBinding, main: policy.mainRed.baselineRunId, of: new Map() };
+  let said = runNames.of.get(runId);
+  if (!said) runNames.of.set(runId, said = { pr: receiptNameParts(runId, policy.runIdBinding), main12: mainBaselineHead(runId, policy) });
+  return said;
 }
 
 /** JUDGE-MAIN-RED-NOT-BLOCKING ③: sim world summaries a PR comment / body carries verbatim (a fenced JSON block of

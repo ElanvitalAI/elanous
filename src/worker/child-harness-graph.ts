@@ -14,6 +14,9 @@
 // 세 얼굴: 관측 = the run ledger of the child's runId (graph events · node kinds · launch door fleet-batch) ⊕ the capsule's end line
 //          `graph <stage> · run <id> · pr <url>` · 판단 근거 = the graph YAML's terminal_status ⊕ the policy's engines map ·
 //          수복과 인계 = a failed terminal is an incomplete end naming the stage and run id (run-doctor reads that run's ledger).
+import { redactSecretText } from '../debug/secret-redaction.js';
+import { policiesDir } from '../kit/ops-values/reader.js';
+import { TYPES_NOT_CHECKED_END } from '../kit/receipt/types-answer.js';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -22,6 +25,7 @@ import type { GoalPhaseTiming, GoalTimeoutPhase } from '../kit/fleet-conductor/e
 import type { GraphRunState } from '../graph-runner/runner-types.js';
 import type { ChildHarnessContinueResult } from './child-harness-continue.js';
 import { nodeFailureText, type FailureNodeRecord } from '../graph-runner/failure-reason.js';
+import { unionMember, type UnionMember } from './union-member.js';
 
 export const CHILD_HARNESS_ENGINES = ['agent', 'graph'] as const;
 export type ChildHarnessEngine = (typeof CHILD_HARNESS_ENGINES)[number];
@@ -163,6 +167,9 @@ export interface GraphRunEnd {
   readonly prNumber: number | null;
   readonly branch: string | null;
   readonly detail: string | null;
+  /** Selected by the fleet, not inferred from the child's generic terminal detail. */
+  readonly worktreeDelivery?: string | null;
+  readonly implementationSummary?: string | null;
   /** `graph` when the run walked runGraph (the default since #42322) · `legacy` when something asked for the old chain. */
   readonly engine: string | null;
   /** The runGraph ledger id (`si-<run>`) — `<stateRoot>/graph-runs/<graph>/<id>.json` holds the walked path. */
@@ -178,7 +185,8 @@ export function parseGraphRunEnd(out: string): GraphRunEnd {
       if (typeof j.stage !== 'string') continue;
       const s = (k: string): string | null => (typeof j[k] === 'string' && (j[k] as string) ? (j[k] as string) : null);
       return { stage: j.stage, ok: j.ok === true, runId: s('runId'), prUrl: s('prUrl'), branch: s('branch'),
-        prNumber: typeof j.prNumber === 'number' ? j.prNumber : null, detail: s('detail') ?? s('error'), engine: s('engine'), graphRunId: s('graphRunId') };
+        prNumber: typeof j.prNumber === 'number' ? j.prNumber : null, detail: s('detail') ?? s('error'),
+        ...(s('implementationSummary') ? { implementationSummary: s('implementationSummary') } : {}), engine: s('engine'), graphRunId: s('graphRunId') };
     } catch { /* not JSON */ }
   }
   return { stage: null, ok: false, runId: null, prUrl: null, prNumber: null, branch: null, detail: null, engine: null, graphRunId: null };
@@ -224,7 +232,14 @@ export function readGraphRunFailure(stateRoot: string, graphId: string, graphRun
     if (!node) return null;
     const message = nodeFailureText(node) || run.reason || 'no error recorded';
     // open-pr wraps the PR manager's cause below a checkout location. Retain the operation without Git stderr.
-    const why = message.match(/^self-implement PR push 실패:/m)?.[0] ?? message.split('\n')[0]!.trim();
+    let why = message.match(/^self-implement PR push 실패:/m)?.[0] ?? message.split('\n')[0]!.trim();
+    if (/^implement-abort=no-diff\b/u.test(message)) {
+      // Use the same disclosure bound as the fleet's no-change answer, after redaction.
+      const policy = parseYaml(readFileSync(join(policiesDir(), 'fleet-conductor.yaml'), 'utf8')) as { autopsy?: { no_change_answer_max_chars?: unknown } };
+      const max = policy.autopsy?.no_change_answer_max_chars;
+      if (typeof max !== 'number' || !Number.isSafeInteger(max) || max <= 0) throw new Error('autopsy.no_change_answer_max_chars must be a positive integer');
+      why = [...redactSecretText(message)].slice(0, max).join('').trim();
+    }
     return `failed node ${node.nodeId} (${kinds[node.nodeId] ?? 'unknown'}): ${why}`;
   } catch { return null; }
 }
@@ -239,14 +254,17 @@ export function nodeKindLine(dist: Readonly<Record<string, number>>): string {
 export function graphEndLine(end: GraphRunEnd, kinds?: string | null): string {
   return [`graph ${end.stage ?? 'no-terminal'}`, `engine ${end.engine ?? 'unknown'}`, `run ${end.runId ?? 'none'}`,
     ...(end.graphRunId ? [`graph-run ${end.graphRunId}`] : []), ...(kinds ? [kinds] : []), ...(end.prUrl ? [`pr ${end.prUrl}`] : []),
-    ...(end.detail ? [end.detail.split('\n')[0]!.slice(0, 200)] : [])].join(' · ');
+    ...(end.detail ? [end.detail.split('\n')[0]!.slice(0, 200)] : []),
+    ...(end.stage === 'worktree-completed' && end.worktreeDelivery ? [`delivery path: ${end.worktreeDelivery}`] : []),
+    ...(end.implementationSummary?.trim() ? [`implementation explanation: ${end.implementationSummary.trim()}`] : [])].join(' · ');
 }
 
 /** Judge a graph run's end by the graph's own terminal_status: done terminal → done · failed terminal / none → blocked. */
 export function judgeGraphRunEnd(end: GraphRunEnd, exitCode: number | null, terminals: Readonly<Record<string, 'done' | 'failed'>>, stopped: string | null, kinds?: string | null): ChildHarnessContinueResult {
   const reply = graphEndLine(end, kinds);
   const base = { turns: 1, sessionId: end.runId, reply,
-    ...(end.stage === 'worktree-completed' && end.detail === 'tests not finished — PR check decides' ? { repairTestsNotFinished: true as const } : {}) };
+    ...(end.stage === 'worktree-completed' && end.detail === 'tests not finished — PR check decides' ? { repairTestsNotFinished: true as const } : {}),
+    ...(end.stage === 'worktree-completed' && end.detail === TYPES_NOT_CHECKED_END ? { typesNotChecked: true as const } : {}) };
   if (stopped !== null) return { ...base, state: 'blocked', reason: `stopped: ${stopped}` };
   if (end.stage === null) return { ...base, state: 'blocked', reason: `graph run printed no terminal (exit ${exitCode ?? 'signal'})` };
   if (end.stage === 'error') return { ...base, state: 'blocked', reason: end.detail ?? 'graph runner aborted (failure detail unavailable)' };
@@ -283,24 +301,53 @@ export function doneArtifactGap(reply: string, prExists: PrExists): string | nul
   return null;
 }
 
+export interface UnionMemberReceipt {
+  readonly member: UnionMember;
+  readonly receipt: string | null;
+  readonly kind: 'graph' | 'code' | 'envelope' | 'workspace' | 'none';
+  readonly status: 'done' | 'blocked' | 'budget' | 'failed';
+}
+
+export function attachUnionMemberReceipt(
+  result: ChildHarnessContinueResult,
+  member: UnionMember | undefined,
+  receipt?: { readonly receipt?: string | null; readonly kind?: UnionMemberReceipt['kind'] },
+): ChildHarnessContinueResult {
+  if (member === undefined) return result;
+  const validMember = unionMember(member);
+  const receiptValue = typeof receipt?.receipt === 'string' && receipt.receipt.trim() ? receipt.receipt.trim() : null;
+  const kind: UnionMemberReceipt['kind'] = receiptValue ? (receipt?.kind ?? 'graph') : (receipt?.kind ?? 'none');
+  return {
+    ...result,
+    member: validMember,
+    memberReceipt: { member: validMember, receipt: receiptValue, kind, status: result.state },
+  };
+}
+
 /** Pure: a «done» end whose required artifact is missing becomes blocked (the capsule then keeps its worktree for autopsy).
  *  Not done, or no artifact required → unchanged. PR named and exists → done. PR named but cannot be checked → done, reason
  *  says unverified. PR named and absent, or no PR named → blocked «done without artifact: …». */
 export function requireDoneArtifact(end: ChildHarnessContinueResult, artifact: DoneArtifact | null, prRef: string | null, prExists: PrExists,
   envelopes: () => readonly string[] = () => []): ChildHarnessContinueResult {
   if (end.state !== 'done' || artifact === null) return end;
+  const blockWith = (reason: string): ChildHarnessContinueResult => ({
+    ...end,
+    state: 'blocked',
+    reason,
+    ...(end.memberReceipt ? { memberReceipt: { ...end.memberReceipt, status: 'blocked' } } : {}),
+  });
   // a document body's «done» = at least one valid elan-artifact@1 envelope in its artifacts dir (no PR · GitHub never asked)
   if (artifact === 'envelope') {
     const ids = envelopes();
-    if (!ids.length) return { ...end, state: 'blocked', reason: `done without artifact: no elan-artifact@1 envelope (${end.reason})` };
-    // the checked evidence rides the result the Elan judges (its reply is prose — 12-04 KD run11 aws2: hint-free units, the bodies
+    if (!ids.length) return blockWith(`done without artifact: no elan-artifact@1 envelope (${end.reason})`);
+    // the checked evidence rides the result the Elan judges (its reply is prose — 12-04 demo run11 aws2: hint-free units, the bodies
     // wrote valid envelopes but never said «elan-artifact@1» in their reply, so the pack's artifact judge failed every body)
     const checked = `checked: elan-artifact@1 envelope(s) ${ids.join(' · ')}`;
     return { ...end, reply: end.reply ? `${end.reply}\n${checked}` : checked, reason: `${end.reason} · ${checked}` };
   }
-  if (prRef === null) return { ...end, state: 'blocked', reason: `done without artifact: no PR named (${end.reason})` };
+  if (prRef === null) return blockWith(`done without artifact: no PR named (${end.reason})`);
   const seen = prExists(prRef);
-  if (seen === false) return { ...end, state: 'blocked', reason: `done without artifact: PR ${prRef} not found (${end.reason})` };
+  if (seen === false) return blockWith(`done without artifact: PR ${prRef} not found (${end.reason})`);
   return seen === null ? { ...end, reason: `${end.reason} · PR ${prRef} unverified` } : { ...end, reason: `${end.reason} · PR ${prRef}` };
 }
 

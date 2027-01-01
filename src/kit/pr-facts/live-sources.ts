@@ -6,11 +6,12 @@ import { listChecklist } from '../../release-loop/checklist.js';
 import { evidencePrRefs, HQ_REPO_DIR, readGreenTriageSources } from '../../release-loop/green-triage.js';
 import { liveBindingContext } from '../../land-graph/pr-binding.js';
 import { liveSecurityReviewState } from '../../land-graph/security-review-policy.js';
-import { simSceneIndex } from '../requirement-judge/sim-evidence-scenes.js';
+import { simSceneIndex, unreadSceneWorlds } from '../requirement-judge/sim-evidence-scenes.js';
 import { contractReviewAtLanded, reviewCarryDoor } from '../requirement-judge/contract-review.js';
 import { landingFilesReader, readMetaPr } from './meta-batch.js';
 import { judgeMirror } from './judge-mirror.js';
 import { loadPrFactsCachePolicy, receiptFoldersMark, signingCache } from './sign-cache.js';
+import { unreadPrReporter } from './unread-report.js';
 import { judgeReceipt } from '../../land-graph/judge-receipt.js';
 
 /** Shared source projection: the judge reads generations; the executor snapshots mutable evidence for a body. */
@@ -27,6 +28,7 @@ export function liveFactsSources(stateRoot: string, version: string, items = lis
     file: join(butlerHome(stateRoot), 'sign-cache.json'),
     rulesRoot: codeRoot,
     scenes: () => simSceneIndex(),
+    unreadWorlds: () => unreadSceneWorlds(),
     inactiveRefreshTicks: loadPrFactsCachePolicy().inactiveRefreshTicks,
     sceneMigrationsPerRound: loadPrFactsCachePolicy().sceneMigrationsPerRound,
   });
@@ -34,6 +36,7 @@ export function liveFactsSources(stateRoot: string, version: string, items = lis
   const factsMirror = judgeMirror(HQ_REPO_DIR, []);
   const sources: CollectorDeps = {
     signingCache: cache,
+    onSourceError: unreadPrReporter(stateRoot),
     ownChangeMain: () => factsMirror.main?.() ?? null,
     ownChangeSettled: (then, landing) => !!factsMirror.settled?.(then, landing),
     mainReceiptGit,

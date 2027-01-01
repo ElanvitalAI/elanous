@@ -6,14 +6,18 @@ import React, { useCallback, useRef, useState } from 'react';
 import type { InstalledPluginWire, MarketIndexResponse, MarketPluginWire } from '@/nexus/client';
 import { openFeatureWindow } from '@/lib/feature-card';
 import { useKorean } from '@/lib/screen-words';
+import { PageFrame } from '@/components/shell/PageFrame';
 
 export interface StudioMarketClient {
   getPluginsIndex(): Promise<MarketIndexResponse>;
   getInstalledPlugins(): Promise<InstalledPluginWire[]>;
   installMarketPlugin(spec: string, acceptedCapabilities: string[], onLine: (line: string) => void): Promise<void>;
   removeMarketPlugin(name: string): Promise<{ removed: number }>;
+  getKeptPluginFiles(): Promise<KeptFolder[]>;
+  bringBackPluginFiles(name: string): Promise<{ copied: number; left: number }>;
 }
 
+interface KeptFolder { name: string; folder: string; files: number }
 interface FoundStudio { market: string; plugin: MarketPluginWire }
 
 const SIGNED = 'ok';
@@ -66,7 +70,7 @@ export function StudioMarketView({ client, openWindow = openFeatureWindow }: {
   openWindow?: (page: EventTarget, feature: string) => Promise<{ ok: boolean }>;
 }) {
   const korean = useKorean();
-  const [shelf, setShelf] = useState<{ studios: FoundStudio[]; installed: InstalledPluginWire[] } | null>(null);
+  const [shelf, setShelf] = useState<{ studios: FoundStudio[]; installed: InstalledPluginWire[]; kept: KeptFolder[] } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const asked = useRef(0);
@@ -77,10 +81,11 @@ export function StudioMarketView({ client, openWindow = openFeatureWindow }: {
   const load = useCallback(async () => {
     const mine = asked.current += 1;
     try {
-      const [index, have] = await Promise.all([client.getPluginsIndex(), client.getInstalledPlugins()]);
+      // An Elanous that does not know the kept folders yet still shows its market.
+      const [index, have, kept] = await Promise.all([client.getPluginsIndex(), client.getInstalledPlugins(), client.getKeptPluginFiles().catch(() => [])]);
       if (mine !== asked.current) return null;
       if (!index || !Array.isArray(index.markets) || !Array.isArray(have)) throw new Error('invalid market');
-      const next = { studios: foundStudios(index), installed: have };
+      const next = { studios: foundStudios(index), installed: have, kept: Array.isArray(kept) ? kept : [] };
       setShelf(next);
       return next;
     } catch {
@@ -121,11 +126,25 @@ export function StudioMarketView({ client, openWindow = openFeatureWindow }: {
 
   const open = async (found: FoundStudio) => {
     setNotice(null);
+    let editions: InstalledPluginWire[];
+    try { editions = await client.getInstalledPlugins(); } catch {
+      setNotice(text(`${found.plugin.name} did not open: could not check its restricted boundary.`, `${found.plugin.name} 을 열지 못했습니다. 제한된 실행 환경을 확인할 수 없습니다.`));
+      return;
+    }
+    const matching = Array.isArray(editions) ? editions.filter(row => row.name === found.plugin.name && row.market === found.market) : [];
+    if (!matching.length || matching.some(row => row.studioBoundary !== 'declaration-only')) {
+      setNotice(text(`${found.plugin.name} did not open: restricted studio boundary is unavailable or could not be checked.`, `${found.plugin.name} 을 열지 못했습니다. 제한된 실행 환경을 사용할 수 없거나 확인할 수 없습니다.`));
+      return;
+    }
     const page = typeof window === 'undefined' ? new EventTarget() : window;
-    const answer = await openWindow(page, found.plugin.name);
-    setNotice(answer.ok
-      ? text(`Opened ${found.plugin.name}.`, `${found.plugin.name} 을 열었습니다.`)
-      : text(`${found.plugin.name} did not open.`, `${found.plugin.name} 이 열리지 않았습니다.`));
+    try {
+      const answer = await openWindow(page, found.plugin.name);
+      setNotice(answer.ok
+        ? text(`Opened ${found.plugin.name}.`, `${found.plugin.name} 을 열었습니다.`)
+        : text(`${found.plugin.name} did not open.`, `${found.plugin.name} 이 열리지 않았습니다.`));
+    } catch {
+      setNotice(text(`${found.plugin.name} did not open.`, `${found.plugin.name} 이 열리지 않았습니다.`));
+    }
   };
 
   const remove = async (found: FoundStudio) => {
@@ -146,27 +165,53 @@ export function StudioMarketView({ client, openWindow = openFeatureWindow }: {
     await load();
   };
 
+  const bringBack = async (found: FoundStudio) => {
+    if (busy) return;
+    setBusy(found.plugin.name);
+    setNotice(null);
+    try {
+      const { copied, left } = await client.bringBackPluginFiles(found.plugin.name);
+      setNotice(text(`Brought back ${copied} files.${left ? ` ${left} stay only in the kept folder: a file of the same name is already there, or the file can run.` : ''}`,
+        `파일 ${copied}개를 가져왔습니다.${left ? ` ${left}개는 보관 폴더에만 있습니다. 같은 이름의 파일이 이미 있거나, 실행할 수 있는 파일입니다.` : ''}`));
+    } catch {
+      setNotice(text('The files were not brought back. They are still in the kept folder.', '파일을 가져오지 못했습니다. 보관 폴더에 그대로 있습니다.'));
+    }
+    setBusy(null);
+    await load();
+  };
+
   return <section aria-label={text('Studios from the market', '마켓의 스튜디오')}>
-    <h1>{text('Studios from the market', '마켓의 스튜디오')}</h1>
-    <p>{text('Only a market whose signature checks is listed.', '서명이 확인된 마켓만 나옵니다.')}</p>
-    <button type="button" onClick={() => { void load(); }}>{text('Refresh', '다시 읽기')}</button>
-    {notice && <p role="status">{notice}</p>}
-    {studios === null && !notice && <p>{text('Loading the market…', '마켓을 불러오는 중…')}</p>}
-    {studios?.length === 0 && <p>{text('No signed studio is on the market.', '서명이 확인된 스튜디오가 마켓에 없습니다.')}</p>}
-    {studios && studios.length > 0 && <ul>{studios.map(found => {
-      const have = editionOf(installed, found.plugin.name);
-      const newer = have !== null && isNewerEdition(have, found.plugin.version);
-      const spec = `${found.plugin.name}@${found.market}`;
-      return <li key={spec} data-studio={found.plugin.name} data-market={found.market} data-signature={SIGNED} data-version={found.plugin.version}>
-        <span>{found.plugin.name}</span>
-        <span> · {found.plugin.version}</span>
-        <span> · {found.market}</span>
-        {have === null && <button type="button" disabled={busy !== null} onClick={() => { void take(found); }}>{text('Take', '받기')}</button>}
-        {have !== null && <button type="button" onClick={() => { void open(found); }}>{text('Open', '열기')}</button>}
-        {newer && <button type="button" disabled={busy !== null} onClick={() => { void take(found); }}>{text(`Update to ${found.plugin.version}`, `${found.plugin.version} 으로 업데이트`)}</button>}
-        {have !== null && <button type="button" disabled={busy !== null} onClick={() => { void remove(found); }}>{text('Remove', '지우기')}</button>}
-        {have !== null && <p>{text(`Installed ${have}`, `설치됨 ${have}`)}</p>}
-      </li>;
-    })}</ul>}
+    <PageFrame title={text('Studios from the market', '마켓의 스튜디오')} lead={text('Only a market whose signature checks is listed.', '서명이 확인된 마켓만 나옵니다.')}
+      actions={<button type="button" onClick={() => { void load(); }}>{text('Refresh', '다시 읽기')}</button>}>
+      {notice && <p role="status" className="text-sm">{notice}</p>}
+      {studios === null && !notice && <p className="text-sm text-muted-foreground">{text('Loading the market…', '마켓을 불러오는 중…')}</p>}
+      {studios?.length === 0 && <p className="text-sm text-muted-foreground">{text('No signed studio is on the market.', '서명이 확인된 스튜디오가 마켓에 없습니다.')}</p>}
+      {studios && studios.length > 0 && <ul className="space-y-3">{studios.map(found => {
+        const have = editionOf(installed, found.plugin.name);
+        const newer = have !== null && isNewerEdition(have, found.plugin.version);
+        const spec = `${found.plugin.name}@${found.market}`;
+        const kept = (shelf?.kept ?? []).filter(row => row.name === found.plugin.name);
+        return <li key={spec} className="space-y-3 rounded-lg border border-border bg-card p-4" data-studio={found.plugin.name} data-market={found.market} data-signature={SIGNED} data-version={found.plugin.version}>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <span className="text-sm font-semibold">{found.plugin.name}</span>
+              <p className="text-xs text-muted-foreground">{found.plugin.version} · {found.market}{have !== null && ` · ${text(`Installed ${have}`, `설치됨 ${have}`)}`}</p>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {have === null && <button type="button" disabled={busy !== null} onClick={() => { void take(found); }}>{text('Take', '받기')}</button>}
+              {have !== null && <button type="button" onClick={() => { void open(found); }}>{text('Open', '열기')}</button>}
+              {newer && <button type="button" disabled={busy !== null} onClick={() => { void take(found); }}>{text(`Update to ${found.plugin.version}`, `${found.plugin.version} 으로 업데이트`)}</button>}
+              {have !== null && <button type="button" disabled={busy !== null} onClick={() => { void remove(found); }}>{text('Remove', '지우기')}</button>}
+            </div>
+          </div>
+          {kept.length > 0 && <div className="flex flex-wrap items-end justify-between gap-3 border-t border-border pt-3">
+            <div className="min-w-0 space-y-1 text-sm">{kept.map(row => <p key={row.folder} data-kept={row.folder}>{have === null
+              ? text(`The ${row.files} files you made are kept on the computer that runs Elanous:`, `만드신 파일 ${row.files}개는 엘라누스가 도는 컴퓨터에 그대로 있습니다:`)
+              : text(`${row.files} files from an earlier install are kept here:`, `지난번에 만드신 파일 ${row.files}개가 보관되어 있습니다:`)} <code className="break-all text-xs text-muted-foreground">{row.folder}</code></p>)}</div>
+            {have !== null && <button type="button" disabled={busy !== null} onClick={() => { void bringBack(found); }}>{text('Bring back', '가져오기')}</button>}
+          </div>}
+        </li>;
+      })}</ul>}
+    </PageFrame>
   </section>;
 }

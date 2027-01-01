@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-FD412E77B522A03238D3-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-FD412E77B522A03238D3-REST-REMAINING",
+      "reason": "The existing outbox regression stays green and duplicate condition answers remain unmeasured."
+    }
+  }
+}

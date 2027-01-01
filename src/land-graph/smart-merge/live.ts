@@ -5,7 +5,11 @@
 // HQ never runs tsc or tests here — both go to remote hosts; no host → «unmeasured» (the train's own combined check still runs).
 import { askBlock } from './block-check.js';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, existsSync } from 'node:fs';
+import { gitAt } from '../../git-fs/smart-run.js';
+import { policiesDir } from '../../kit/ops-values/reader.js';
+import { createHash } from 'node:crypto';
+import { Database } from 'bun:sqlite';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import type { LlmResolve } from '../../kit/smart-merge/conflict-ladder.js';
@@ -16,6 +20,28 @@ import type { IntentAnswer } from './plan.js';
 const REPO_ROOT = resolve(import.meta.dir, '../../..');
 export const SMART_MERGE_GRAPH_POLICY = join(REPO_ROOT, 'graphs/policies/smart-merge-graph.yaml');
 const KIT_POLICY = join(REPO_ROOT, 'src/kit/smart-merge/policy.yaml');
+
+const focusedProgressPath = (repo: string, root: string, pr: number) => join(root, 'land-graph', 'focused-progress',
+  `${createHash('sha256').update(JSON.stringify([resolve(repo), pr])).digest('hex')}.sqlite`);
+const focusedProgressTtl = () => {
+  const ttl = (parseYaml(readFileSync(join(policiesDir(), 'main-red.yaml'), 'utf8')) as { lane_progress_ttl_ms?: unknown }).lane_progress_ttl_ms;
+  if (typeof ttl !== 'number' || !Number.isSafeInteger(ttl) || ttl <= 0) throw Error('invalid focused progress expiry');
+  return ttl;
+};
+
+/** Compare whole commit objects, allowing only synthetic author/committer timestamps to differ. */
+function sameSyntheticCommit(a: string, b: string): boolean {
+  const normalize = (text: string) => {
+    const split = text.indexOf('\n\n');
+    if (split < 0) return null;
+    const header = text.slice(0, split);
+    if (!/^author land-graph <land-graph@elanous\.local> [0-9]+ [+-][0-9]{4}$/m.test(header) ||
+        !/^committer [^\n]+ <[^<>]+> [0-9]+ [+-][0-9]{4}$/m.test(header)) return null;
+    return header.replace(/^(author|committer) ([^\n]+ <[^<>]+>) [0-9]+ [+-][0-9]{4}$/gm, '$1 $2 <timestamp>') + text.slice(split);
+  };
+  const first = normalize(a);
+  return first !== null && first === normalize(b);
+}
 
 export const loadSmartMergeGraphPolicy = (path = SMART_MERGE_GRAPH_POLICY): SmartMergeGraphPolicy => parseSmartMergeGraphPolicy(readFileSync(path, 'utf8'));
 
@@ -84,6 +110,24 @@ export function liveBoundaries(o: LiveBoundaryOpts, policy: SmartMergeGraphPolic
         }
       };
     },
+    resumeFocusedCommit({ worktree, pr, commit, main }) {
+      if (policy.verify.focusedTests === 'off') return null;
+      const path = focusedProgressPath(o.repo, o.stateRoot, pr);
+      if (!existsSync(path)) return null;
+      try {
+        const db = new Database(path, { readonly: true });
+        let row: { identity: string; completed: number; started: number } | null;
+        try { row = db.query('SELECT identity, completed, started FROM progress WHERE id = 1').get() as typeof row; }
+        finally { db.close(); }
+        const now = Date.now();
+        if (!row || !Number.isSafeInteger(row.completed) || row.completed <= 0 || !Number.isSafeInteger(row.started) || row.started > now || now - row.started >= focusedProgressTtl()) return null;
+        const identity: unknown = JSON.parse(row.identity);
+        if (!Array.isArray(identity) || identity.length !== 3 || identity[1] !== main || typeof identity[0] !== 'string' || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(identity[0]) || identity[0] === commit) return null;
+        const git = gitAt(worktree);
+        const previous = git(['cat-file', 'commit', identity[0]]), current = git(['cat-file', 'commit', commit]);
+        return previous.status === 0 && current.status === 0 && sameSyntheticCommit(previous.stdout, current.stdout) ? identity[0] : null;
+      } catch { return null; } // No trustworthy prior result: run the new commit from the start.
+    },
     async checks({ worktree, pr, commit, main, files }) {
       const details: string[] = [];
       let unmeasured = false;
@@ -102,6 +146,12 @@ export function liveBoundaries(o: LiveBoundaryOpts, policy: SmartMergeGraphPolic
         const rl = require('../../kit/smart-merge/repair-lane.js') as typeof import('../../kit/smart-merge/repair-lane.js');
         const tests = rl.focusedTests(worktree, files);
         if (tests.length) {
+          const { opsNumber, resolveOpsValues } = require('../../kit/ops-values/reader.js') as typeof import('../../kit/ops-values/reader.js');
+          let batchSize: number;
+          try {
+            if (resolveOpsValues(o.stateRoot).unreadable) throw Error('ops ledger unreadable');
+            batchSize = opsNumber('main-red.yaml#lane_tests_per_refresh', o.stateRoot);
+          } catch (error) { return { verdict: 'unmeasured', detail: `focused test policy unreadable: ${String(error)}` }; }
           // eslint-disable-next-line @typescript-eslint/no-require-imports
           const gr = require('../../self-implement/gate-remote.js') as typeof import('../../self-implement/gate-remote.js');
           // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -111,16 +161,44 @@ export function liveBoundaries(o: LiveBoundaryOpts, policy: SmartMergeGraphPolic
             const r = gr.runOnRemote({ repo: wt, host, mirror: settings.mirror, commit: head, argv: ['bun', 'test', ...fs], hostCap: gr.gateRemoteHostCap(settings, host), timeoutMs: 10 * 60_000 });
             return r.kind === 'ran' ? { kind: 'ran', ok: r.rc === 0, out: `${r.stdout.toString('utf8')}${r.stderr.toString('utf8')}` } : { kind: r.kind, why: r.kind === 'busy' ? `busy ${r.occupied ?? '?'}` : r.reason };
           });
-          const f = focused(worktree, tests, commit);
-          // red on the merge → the same test files on main alone (pregate's baseline-focused rule): red there too = a failure main
-          // already has, not this merge's (live #42405 12-04) · a test file main does not have keeps the merge's verdict
-          const onMain = (t: string) => spawnSync('git', ['cat-file', '-e', `${main}:${t}`], { cwd: worktree }).status === 0;
-          const base = !f.ok && !f.transient && tests.every(onMain) ? focused(worktree, tests, main) : null;
-          const preexisting = !!base && !base.ok && !base.transient;
-          details.push(`focused ${tests.length} test file(s): ${f.ok ? 'green' : f.transient ? 'unmeasured' : preexisting ? `red on main too (pre-existing · ${base!.host ?? '?'})` : 'red'}${f.host ? ` on ${f.host}` : ''}`);
-          if (!f.ok && !f.transient && !preexisting) return { verdict: 'red', detail: `${details.join(' · ')}\n${f.why}` };
-          if (preexisting) unmeasured = true;
-          if (f.transient) unmeasured = true;
+          try {
+            // Never reuse an observation for a movable ref. smart-merge supplies full object IDs.
+            if (![commit, main].every(ref => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(ref))) throw Error('focused check requires immutable commit IDs');
+            const ttl = focusedProgressTtl();
+            const dir = join(o.stateRoot, 'land-graph', 'focused-progress');
+            mkdirSync(dir, { recursive: true });
+            const db = new Database(focusedProgressPath(o.repo, o.stateRoot, pr), { create: true });
+            try {
+              db.run('CREATE TABLE IF NOT EXISTS progress (id INTEGER PRIMARY KEY CHECK (id = 1), identity TEXT NOT NULL, completed INTEGER NOT NULL, started INTEGER NOT NULL)');
+              const outcome = db.transaction(() => {
+                const identity = JSON.stringify([commit, main, tests]);
+                const row = db.query('SELECT identity, completed, started FROM progress WHERE id = 1').get() as { identity: string; completed: number; started: number } | null;
+                const now = Date.now();
+                if (row && (!Number.isSafeInteger(row.completed) || row.completed < 0 || !Number.isSafeInteger(row.started))) throw Error('invalid focused progress');
+                const current = row && row.identity === identity && row.started <= now && now - row.started < ttl && row.completed < tests.length ? row : null;
+                const start = current?.completed ?? 0;
+                const batch = tests.slice(start, start + batchSize);
+                const f = focused(worktree, batch, commit);
+                // A failing batch is pre-existing only when those same files also fail on main.
+                const onMain = (t: string) => spawnSync('git', ['cat-file', '-e', `${main}:${t}`], { cwd: worktree }).status === 0;
+                const base = !f.ok && !f.transient && batch.every(onMain) ? focused(worktree, batch, main) : null;
+                const preexisting = !!base && !base.ok && !base.transient;
+                const detail = `focused ${batch.length} test file(s): ${f.ok ? 'green' : f.transient ? 'unmeasured' : preexisting ? `red on main too (pre-existing · ${base!.host ?? '?'})` : 'red'}${f.host ? ` on ${f.host}` : ''}`;
+                if (!f.ok) return { detail, verdict: f.transient || preexisting ? 'unmeasured' as const : 'red' as const, why: f.why };
+                const completed = start + batch.length;
+                if (completed === tests.length) {
+                  db.query('DELETE FROM progress WHERE id = 1').run();
+                  return { detail, verdict: 'green' as const };
+                }
+                db.query('INSERT INTO progress (id, identity, completed, started) VALUES (1, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET identity=excluded.identity, completed=excluded.completed, started=excluded.started')
+                  .run(identity, completed, current?.started ?? now);
+                return { detail: `${detail} · focused ${tests.length - completed} test file(s) not checked: refresh limit`, verdict: 'unmeasured' as const };
+              }).immediate();
+              details.push(outcome.detail);
+              if (outcome.verdict === 'red') return { verdict: 'red', detail: `${details.join(' · ')}\n${outcome.why}` };
+              if (outcome.verdict === 'unmeasured') unmeasured = true;
+            } finally { db.close(); }
+          } catch (error) { return { verdict: 'unmeasured', detail: `focused progress unavailable: ${String(error)}` }; }
         }
       }
       return { verdict: unmeasured ? 'unmeasured' : 'green', detail: details.join(' · ') || 'no code / test files to check' };

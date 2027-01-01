@@ -62,7 +62,7 @@ export const BYPASS_DEPLOY_PATTERNS: ReadonlyArray<{ id: string; pattern: RegExp
 ];
 
 /** Shell-capable tool names whose command text the guard inspects. */
-const SHELL_TOOL_NAMES = new Set(['Bash', 'RunShell', 'bash', 'run_shell']);
+const SHELL_TOOL_NAMES = new Set(['Bash', 'RunShell', 'PowerShell', 'bash', 'run_shell']);
 
 function shellCommandText(name: string, args: Record<string, unknown>): string | null {
   if (!SHELL_TOOL_NAMES.has(name) && !name.startsWith('PtyShell') && !name.startsWith('pty_shell')) return null;

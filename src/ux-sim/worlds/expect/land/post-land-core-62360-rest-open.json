@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/POST-LAND-CORE-62360-REST-OPEN": {
+      "expect": "green",
+      "reason": "Real mission entry starts workers that reach a held local brain server; distinct workdirs run concurrently, same-workdir duplicates are refused, and unrelated prompts run.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

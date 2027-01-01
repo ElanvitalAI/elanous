@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-A951A92017": {
+      "expect": "green",
+      "reason": "The ineffective-KPI handler must open target-scoped recovery before its repair goal.",
+      "greenSince": "2026-12-30T00:00:00.000Z"
+    }
+  }
+}

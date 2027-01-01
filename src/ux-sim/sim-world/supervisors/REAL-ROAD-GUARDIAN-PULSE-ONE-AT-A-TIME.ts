@@ -5,13 +5,14 @@ import { join } from 'node:path';
 import { spawnElanousBun } from '../../../instance/spawn-elanous.js';
 import { readHeldTick } from '../../../kit/tick-lock/locked-tick.js';
 import { readPulseStep } from '../../../kit/guardian-pulse/pulse-turn.js';
+import { waitWithScene } from '../wait-with-scene.js';
 
 // #57921: exercise the shipped CLI with a controlled remote host device.
 export async function concurrentPulse(root: string) {
   mkdirSync(root, { recursive: true });
   const home = join(root, 'loop-agents', 'guardian');
   mkdirSync(join(root, 'devices'), { recursive: true });
-  writeFileSync(join(root, 'devices', 'ssh'), '#!/bin/sh\ntouch "$HOME/device-started"\nwhile [ ! -f "$HOME/device-release" ]; do sleep .1; done\nexit 1\n', { mode: 0o755 });
+  writeFileSync(join(root, 'devices', 'ssh'), `#!/bin/sh\ntouch "$HOME/device-started"\n${waitWithScene('"$HOME/device-release"')}\nexit 1\n`, { mode: 0o755 });
   const env = { ...process.env, ELANOUS_STATE_DIR: root, ELANOUS_STATE_DIR_SOURCE: 'test', HOME: root, HERDR_ENV: '', PATH: `${join(root, 'devices')}:${process.env.PATH}` };
   const args = ['loop', 'guardian', 'pulse', '--json'];
   const first = spawnElanousBun(args, { stateDir: root, env, stdout: 'pipe', stderr: 'pipe' });

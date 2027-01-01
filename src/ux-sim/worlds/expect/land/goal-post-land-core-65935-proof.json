@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-65935-PROOF": {
+      "expect": "green",
+      "greenSince": "POST-LAND-CORE-65935",
+      "reason": "The real fleet cleanup asks a valid HQ through a synthetic no-answer transport and preserves unsafe trees."
+    }
+  }
+}

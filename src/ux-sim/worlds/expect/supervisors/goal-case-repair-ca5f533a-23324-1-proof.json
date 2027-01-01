@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-CA5F533A-23324-1-PROOF": {
+      "expect": "green",
+      "reason": "A dead owner with an old checkout lock is recovered when GNU find and GNU stat options are unavailable.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

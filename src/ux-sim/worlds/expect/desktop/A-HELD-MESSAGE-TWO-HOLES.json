@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/A-HELD-MESSAGE-WAITS-WITH-ITS-COPY": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The shipped chat page, its two roads and the chat service with a synthetic browser and model. A real screen and a real network are not covered."
+    },
+    "desktop/A-HELD-MESSAGE-RUNS-ONCE-WITHOUT-A-LINE": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The shipped chat page, its two roads and the chat service with a synthetic browser and model. A real screen and a real network are not covered."
+    },
+    "desktop/A-HELD-MESSAGE-WAITS-FOR-THE-PERSON-AFTER-A-RESTART": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The shipped chat page, its two roads and the chat service with a synthetic browser and model. A real screen and a real network are not covered."
+    }
+  }
+}

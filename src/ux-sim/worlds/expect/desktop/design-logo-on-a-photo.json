@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-LOGO-ON-A-PHOTO": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "A logo lies on a photo by the four corners of a surface; the page, the PNG, the SVG and the sheet of all screens show one and the same picture, and what stands above the logo covers it."
+    }
+  }
+}

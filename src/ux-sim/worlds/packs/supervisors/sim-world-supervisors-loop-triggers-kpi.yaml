@@ -4,7 +4,7 @@ schema: 1
 world: supervisors
 scenarios:
   - { id: SUP-WIP1-ACTIVE, module: src/ux-sim/sim-world/supervisors/wip1-active.ts }
-  - { id: SEAT-POOL-IDLE-IGNORES-WIP, module: src/ux-sim/sim-world/supervisors/seat-pool-wip.ts }
+  - { id: SEAT-POOL-IDLE-IGNORES-WIP-SUPERVISORS, module: src/ux-sim/sim-world/supervisors/seat-pool-wip.ts }
   - { id: SUP-YAML-RUNTIME, module: src/ux-sim/sim-world/supervisors/yaml-runtime.ts }
   - { id: SUP-YAML-SHIPPED, module: src/ux-sim/sim-world/supervisors/yaml-runtime.ts }
   - { id: SUP-CHAT-LINE, module: src/ux-sim/sim-world/supervisors/chat.ts }

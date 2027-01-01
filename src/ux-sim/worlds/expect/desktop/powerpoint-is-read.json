@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"desktop/POWERPOINT-IS-READ":{"expect":"green","reason":"Chat reads ordered PowerPoint slides and notes.","productFiles":["src/boot/daemon-tools/read.ts","src/extractors.ts","src/extractors-pptx.ts"],"greenSince":"2026-12-30"}}}

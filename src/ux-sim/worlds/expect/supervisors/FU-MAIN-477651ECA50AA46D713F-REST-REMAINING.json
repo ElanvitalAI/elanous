@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-477651ECA50AA46D713F-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Concurrent routed usage requests share one collection and receive identical independently readable answers."
+    }
+  }
+}

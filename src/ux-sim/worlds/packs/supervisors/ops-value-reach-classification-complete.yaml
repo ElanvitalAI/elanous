@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: OPS-VALUE-REACH-CLASSIFICATION-COMPLETE
+    module: src/ux-sim/sim-world/supervisors/ops-value-reach-classification-complete.ts

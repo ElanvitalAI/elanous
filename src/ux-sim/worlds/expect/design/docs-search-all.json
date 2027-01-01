@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-SEARCH-ALL": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real document route finds a Korean word across document kinds, including decomposed text."
+    }
+  }
+}

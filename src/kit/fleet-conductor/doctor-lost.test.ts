@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { appendFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { failures } from '../failure-inbox/index.js';
@@ -18,6 +18,14 @@ test('equal lost outcomes across hosts remain one case across replay', () => {
     recordLostOutcomes(batches, root, +at);
     recordLostOutcomes(batches, root, +at + 1);
     expect(failures(root).map(r => r.count)).toEqual([2]);
+    // A pass that brings nothing new leaves the inbox and its lock alone; a new one is still recorded.
+    const inbox = join(root, 'failure-inbox.jsonl'), before = readFileSync(inbox, 'utf8');
+    writeFileSync(`${inbox}.lock`, `${process.pid}\n`);
+    try { expect(recordLostOutcomes(batches, root, +at + 2)).toBe(2); } finally { rmSync(`${inbox}.lock`); }
+    expect(readFileSync(inbox, 'utf8')).toBe(before);
+    const more = { ...batches, b2: { ...batches.b0!, id: 'b2' } };
+    expect(recordLostOutcomes(more, root, +at + 3)).toBe(3);
+    expect(failures(root).map(r => r.count)).toEqual([3]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

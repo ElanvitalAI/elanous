@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-LOGO-ON-A-PHOTO-C1": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The corners are kept, opened again and taken back; crossed, flat and turned-over corners are refused, and only fields an older version knows are kept."
+    }
+  }
+}

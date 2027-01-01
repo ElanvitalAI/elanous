@@ -1,6 +1,8 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import type { ClosedLogin } from '../kit/capsule-login/index.js';
+import { ghApiWrite } from '../kit/gh-governor/api-write.js';
 import { inspectHarnessCommandWriteTargets } from '../harness/harness-write-boundary.js';
 
 export interface CapsuleShellConfinement {
@@ -10,6 +12,8 @@ export interface CapsuleShellConfinement {
   readonly scratchDir?: string;
   readonly hookDirs?: readonly string[];
   readonly gitMetadataDirs?: readonly string[];
+  /** The host's GitHub login is not inside. */
+  readonly login?: ClosedLogin;
 }
 
 const TEMP = canonicalPath('/tmp');
@@ -51,8 +55,9 @@ function detectResultGateBypass(command: string): string | null {
     || /\bGIT_CONFIG_(?:PARAMETERS|KEY_\d+|VALUE_\d+)\b[^;\n]*hooksPath/i.test(command)) {
     return `${REFUSED_PREFIX}: capsule shell refused core.hooksPath override`;
   }
-  if (/\bgh\s+api\b[^;\n|&]*repos\/[^/\s]+\/[^/\s]+\/contents\b[^;\n|&]*(?:-X|--method)\s*(?:PUT|DELETE|PATCH)\b/i.test(command)
-    || /\b(?:curl|wget)\b[^;\n|&]*api\.github\.com\/repos\/[^/\s]+\/[^/\s]+\/contents\b/i.test(command)) {
+  const written = ghApiWrite(command);
+  if (written) return `${REFUSED_PREFIX}: capsule shell refused GitHub API write (${written})`;
+  if (/\b(?:curl|wget)\b[^;\n|&]*api\.github\.com\/repos\/[^/\s]+\/[^/\s]+\/contents\b/i.test(command)) {
     return `${REFUSED_PREFIX}: capsule shell refused GitHub file API write`;
   }
   return null;
@@ -104,11 +109,12 @@ export function capsuleShellCommandReject(
 
   const isHookPath = (target: string) => [...hookPaths].some(h => isWithin(target, h));
   if (confinement.scratchDir) allowedRoots.push(canonicalPath(confinement.scratchDir));
-  // Every tool writes to /tmp. The body has its own there, so only a folder that somebody else made in the real /tmp is outside.
+  // Only Linux overlays /tmp with scratch. Refuse any pre-existing host entry,
+  // including names that also exist in scratch, so refusals identify the path.
   const isOwnTemp = (target: string): boolean => {
-    if (!confinement.scratchDir || !isWithin(target, TEMP)) return false;
+    if (process.platform !== 'linux' || !confinement.scratchDir || !existsSync(confinement.scratchDir) || !isWithin(target, TEMP)) return false;
     const first = target.slice(TEMP.length + 1).split(sep);
-    return existsSync(join(confinement.scratchDir, first[0]!)) || !existsSync(join(TEMP, first[0]!));
+    return !existsSync(join(TEMP, first[0]!));
   };
   const isAllowedWrite = (target: string) =>
     DEVICE_PATHS.has(target)

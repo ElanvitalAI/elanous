@@ -7,23 +7,23 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ExecRequestRunner } from './runner.js';
 import { ExecRequestStore } from './store.js';
-import * as sender from '../web-push/sender.js';
-import { _setPushSubsPathForTest, addSubscription } from '../web-push/subscriptions.js';
+import { trialDoor } from '../notices/trial-door.js';
 
 const roots: string[] = [];
-afterEach(() => { _setPushSubsPathForTest(null); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
-function fixture(subscribed = true) {
+const doors: ReturnType<typeof trialDoor>[] = [];
+afterEach(() => { for (const door of doors.splice(0)) door.close(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'exec-transition-'));
   roots.push(root);
-  _setPushSubsPathForTest(join(root, 'push-subs.json'));
-  if (subscribed) addSubscription({ subscription: { endpoint: 'https://example.test/push', keys: { p256dh: 'a', auth: 'b' } } });
+  const door = trialDoor(root);
+  doors.push(door);
   const store = new ExecRequestStore(root);
-  return { root, store, runner: new ExecRequestRunner({ store, root }) };
+  return { root, store, runner: new ExecRequestRunner({ store, root }), told: (id: string) => door.door.list().filter(one => one.key === `exec-${id}`).map(one => [one.kind, one.n, one.url]) };
 }
 const tick = async () => { await Bun.sleep(10); };
 
 test('plain question is answered once as a downloadable report, while missing inputs and null answers still fail', async () => {
-  const { root, store } = fixture(false);
+  const { root, store } = fixture();
   let calls = 0;
   let title = '행사 준비 상황 알려줘';
   let reply: { title: string; text: string } | null = { title: 'CMO', text: '# 상황\n확인 필요' };
@@ -56,7 +56,7 @@ test('plain question is answered once as a downloadable report, while missing in
 });
 
 test('multiple graphless questions account for every seat and retain a null answer failure', async () => {
-  const { root, store } = fixture(false);
+  const { root, store } = fixture();
   const calls: string[] = [];
   let secondAnswers = true;
   const runner = new ExecRequestRunner({ store, root, graphs: async () => [],
@@ -90,7 +90,7 @@ test('multiple graphless questions account for every seat and retain a null answ
 });
 
 test('a missing-input plan among graphless seats blocks the question shortcut and preserves both failures', async () => {
-  const { root, store } = fixture(false);
+  const { root, store } = fixture();
   let answers = 0;
   const runner = new ExecRequestRunner({ store, root, graphs: async () => [],
     plan: async () => [
@@ -111,7 +111,7 @@ test('a missing-input plan among graphless seats blocks the question shortcut an
 });
 
 test('a graphless draft without a missing-input marker is not mistaken for a plain question', async () => {
-  const { root, store } = fixture(false);
+  const { root, store } = fixture();
   let answers = 0;
   const runner = new ExecRequestRunner({ store, root, graphs: async () => [],
     plan: async () => [{ seat: 'CMO', title: '인스타 피드 초안', graphId: '', inputs: {}, reason: 'CMO: 요청에 맞는 설치된 실행 그래프가 없습니다' }],
@@ -125,7 +125,7 @@ test('a graphless draft without a missing-input marker is not mistaken for a pla
 });
 
 test('a question mixed with an unexecutable draft cannot mark the draft done', async () => {
-  const { root, store } = fixture(false);
+  const { root, store } = fixture();
   let answers = 0;
   const runner = new ExecRequestRunner({ store, root, graphs: async () => [],
     plan: async () => [
@@ -145,7 +145,7 @@ test('a question mixed with an unexecutable draft cannot mark the draft done', a
 });
 
 test('a question mark in the middle cannot turn a graphless work item into a seat answer', async () => {
-  const { root, store } = fixture(false);
+  const { root, store } = fixture();
   let answers = 0;
   const runner = new ExecRequestRunner({ store, root, graphs: async () => [],
     plan: async () => [
@@ -163,7 +163,7 @@ test('a question mark in the middle cannot turn a graphless work item into a sea
 });
 
 test('attached business card follows the graph execution path, not the seat answer path', async () => {
-  const { root, store } = fixture(false);
+  const { root, store } = fixture();
   const photo = join(root, 'uploads', 'card.jpg');
   mkdirSync(join(root, 'uploads')); writeFileSync(photo, 'card');
   let answers = 0;
@@ -184,78 +184,45 @@ test('attached business card follows the graph execution path, not the seat answ
   expect(answers).toBe(0);
 });
 
-test('running → done, running → failed and planning → failed each send once; repeated aggregation sends none', async () => {
-  const { root, store, runner } = fixture();
-  const send = spyOn(sender, 'sendPushToAll').mockResolvedValue({ attempted: 1, delivered: 1, removed: 0, errors: [] });
-  try {
-    const done = store.create('보고서 작성');
-    done.status = 'running';
-    done.seats = [{ seat: 'COO', title: '보고', status: 'running', graphId: 'report', runId: 'run-done' }];
-    store.save(done);
-    const dir = join(root, 'graph-runs', 'report');
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'run-done.json'), JSON.stringify({ graphId: 'report', runId: 'run-done', status: 'done', path: [], nodes: [{ output: '{"summary":"완료 요약"}' }] }));
-    expect(runner.get(done.id)?.status).toBe('done');
-    await tick();
-    expect(send.mock.calls[0]![0]).toMatchObject({ title: '맡긴 일 완료 · 보고서 작성', body: '완료 요약', url: `/exec?id=${done.id}`, tag: `exec-${done.id}` });
-    runner.get(done.id);
-    expect(send).toHaveBeenCalledTimes(1);
-
-    const failed = store.create('두 번째 요청');
-    failed.status = 'running';
-    failed.seats = [{ seat: 'COO', title: '보고', status: 'running', graphId: 'report', runId: 'run-failed' }];
-    store.save(failed);
-    writeFileSync(join(dir, 'run-failed.json'), JSON.stringify({ graphId: 'report', runId: 'run-failed', status: 'failed', path: [], nodes: [{ error: '실패 이유' }] }));
-    expect(runner.get(failed.id)?.status).toBe('failed');
-    await tick();
-    expect(send.mock.calls[1]![0]).toMatchObject({ title: '맡긴 일 실패 · 두 번째 요청', body: '실패 이유', url: `/exec?id=${failed.id}`, tag: `exec-${failed.id}` });
-    runner.get(failed.id);
-    expect(send).toHaveBeenCalledTimes(2);
-
-    const planning = store.create('계획 실패');
-    runner.reconcileInterrupted();
-    await tick();
-    expect(store.get(planning.id)?.status).toBe('failed');
-    expect(send.mock.calls[2]![0]).toMatchObject({ title: '맡긴 일 실패 · 계획 실패', body: '데몬 재시작으로 COO 계획이 중단됐습니다' });
-    runner.reconcileInterrupted();
-    expect(send).toHaveBeenCalledTimes(3);
-  } finally { send.mockRestore(); }
-});
-
-test('new approval sends once across repeat reads; push failure does not stop aggregation', async () => {
-  const { root, store, runner } = fixture();
-  const send = spyOn(sender, 'sendPushToAll').mockRejectedValue(new Error('offline'));
-  try {
-    const item = store.create('게시 요청');
+test('running → done, running → failed and planning → failed each call the person once; repeated aggregation does not', () => {
+  const { root, store, runner, told } = fixture();
+  const dir = join(root, 'graph-runs', 'report');
+  mkdirSync(dir, { recursive: true });
+  for (const [status, node] of [['done', { output: '{"summary":"완료 요약"}' }], ['failed', { error: '실패 이유' }]] as const) {
+    const item = store.create('보고서 작성');
     item.status = 'running';
-    item.seats = [{ seat: 'COO', title: '게시', status: 'running', graphId: 'publish', runId: 'run-approval' }];
+    item.seats = [{ seat: 'COO', title: '보고', status: 'running', graphId: 'report', runId: `run-${status}` }];
     store.save(item);
-    const dir = join(root, 'graph-runs', 'publish');
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'run-approval.json'), JSON.stringify({ graphId: 'publish', runId: 'run-approval', status: 'awaiting-approval', path: ['publish'], nodes: [], pending: { nodeId: 'publish', message: '승인?', since: new Date().toISOString() } }));
-    expect(runner.get(item.id)?.approvals).toHaveLength(1);
-    await tick();
-    expect(send.mock.calls[0]![0]).toMatchObject({ title: '게시 승인 대기 · 게시 요청', body: '승인하거나 보류해 주세요', url: `/exec?id=${item.id}`, tag: `exec-${item.id}` });
+    writeFileSync(join(dir, `run-${status}.json`), JSON.stringify({ graphId: 'report', runId: `run-${status}`, status, path: [], nodes: [node] }));
+    expect(runner.get(item.id)?.status).toBe(status);
     runner.get(item.id);
-    expect(send).toHaveBeenCalledTimes(1);
-    writeFileSync(join(dir, 'run-approval.json'), JSON.stringify({ graphId: 'publish', runId: 'run-approval', status: 'done', path: [], nodes: [{ output: '{"summary":"게시 완료"}' }] }));
-    expect(runner.get(item.id)?.status).toBe('done');
-    await tick();
-    expect(send).toHaveBeenCalledTimes(2);
-    expect(store.get(item.id)?.status).toBe('done');
-  } finally { send.mockRestore(); }
+    expect(told(item.id)).toEqual([[`task_${status}`, 1, '/app/home/']]);
+  }
+  const planning = store.create('계획 실패');
+  runner.reconcileInterrupted(); runner.reconcileInterrupted();
+  expect(store.get(planning.id)?.status).toBe('failed');
+  expect(told(planning.id)).toEqual([['task_failed', 1, '/app/home/']]);
 });
 
-test('zero subscriptions do not call the sender during runner transitions', async () => {
-  const { store, runner } = fixture(false);
-  const send = spyOn(sender, 'sendPushToAll').mockResolvedValue({ attempted: 0, delivered: 0, removed: 0, errors: [] });
-  try {
-    const item = store.create('계획 실패');
-    runner.reconcileInterrupted();
-    await tick();
-    expect(store.get(item.id)?.status).toBe('failed');
-    expect(send).toHaveBeenCalledTimes(0);
-  } finally { send.mockRestore(); }
+test('a new approval waits once across repeat reads, is over when it is answered, and the end takes its place', () => {
+  const { root, store, runner, told } = fixture();
+  const item = store.create('게시 요청');
+  item.status = 'running';
+  item.seats = [{ seat: 'COO', title: '게시', status: 'running', graphId: 'publish', runId: 'run-approval' }];
+  store.save(item);
+  const dir = join(root, 'graph-runs', 'publish');
+  mkdirSync(dir, { recursive: true });
+  const run = (state: Record<string, unknown>) => writeFileSync(join(dir, 'run-approval.json'), JSON.stringify({ graphId: 'publish', runId: 'run-approval', path: ['publish'], nodes: [], ...state }));
+  run({ status: 'awaiting-approval', pending: { nodeId: 'publish', message: '승인?', since: new Date().toISOString() } });
+  expect(runner.get(item.id)?.approvals).toHaveLength(1);
+  runner.get(item.id);
+  expect(told(item.id)).toEqual([['task_waiting', 1, '/app/headquarters/']]);
+  run({ status: 'running' });
+  expect(runner.get(item.id)?.approvals).toHaveLength(0);
+  expect(told(item.id)).toEqual([]);
+  run({ status: 'done', path: [], nodes: [{ output: '{"summary":"게시 완료"}' }] });
+  expect(runner.get(item.id)?.status).toBe('done');
+  expect(told(item.id)).toEqual([['task_done', 1, '/app/home/']]);
 });
 
 // EXEC2 — 10-02 운영 실측: 맡긴 일 done 도 results 0 이었다(doc-draft·geo-check 가 `<graphId>/<runId>/` 에 파일을 쓰고 · geo-check 는 `report` 키 · 글만 낸 그래프는 버려짐).
@@ -271,7 +238,7 @@ function seatRun(root: string, store: ExecRequestStore, graphId: string, runId: 
 }
 
 test('EXEC2: a file in the run\'s own <graphId>/<runId>/ directory and geo-check `report` become results and are served', () => {
-  const { root, store, runner } = fixture(false);
+  const { root, store, runner } = fixture();
   const runId = 'run-own-dir';
   const own = join(root, 'graph-runs', 'doc-draft', runId);
   mkdirSync(own, { recursive: true });
@@ -292,7 +259,7 @@ test('EXEC2: a file in the run\'s own <graphId>/<runId>/ directory and geo-check
 });
 
 test('EXEC2: a sibling run\'s directory is still refused', () => {
-  const { root, store, runner } = fixture(false);
+  const { root, store, runner } = fixture();
   const other = join(root, 'graph-runs', 'doc-draft', 'run-other');
   mkdirSync(other, { recursive: true });
   writeFileSync(join(other, 'draft.md'), '# 남의 것');
@@ -302,7 +269,7 @@ test('EXEC2: a sibling run\'s directory is still refused', () => {
 });
 
 test('EXEC2: a done graph that only answered in text gets one redacted report result; no output at all stays 0', () => {
-  const { root, store, runner } = fixture(false);
+  const { root, store, runner } = fixture();
   const { item } = seatRun(root, store, 'doc-draft', 'run-text', { status: 'done', nodes: [
     { output: JSON.stringify({ outcome: 'ok', markdown: '# 안내\n키 sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA 끝' }) }, { output: 'null' }] });
   const got = runner.get(item.id)!;
@@ -322,7 +289,7 @@ test('EXEC2: a done graph that only answered in text gets one redacted report re
 });
 
 test('EXEC2: a failed run reports the failing node\'s error, not «그래프 런 failed»', () => {
-  const { root, store, runner } = fixture(false);
+  const { root, store, runner } = fixture();
   const { item } = seatRun(root, store, 'doc-draft', 'run-check-fail', { status: 'failed', nodes: [
     { output: JSON.stringify({ outcome: 'ok', markdown: '# x' }) },
     { output: JSON.stringify({ outcome: 'fail', error: '설치 명령 끝에 마침표가 붙었다' }) },
@@ -331,7 +298,7 @@ test('EXEC2: a failed run reports the failing node\'s error, not «그래프 런
 });
 
 test('a request said on the watch lists the browser steps of the graph it started, under its own id', async () => {
-  const { root, store } = fixture(false);
+  const { root, store } = fixture();
   const runner = new ExecRequestRunner({ store, root, graphs: async () => [{ id: 'g', title: 'G', description: '', path: join(root, 'g.yaml') }],
     plan: async () => [{ seat: 'COO', title: 'Look', graphId: 'g', inputs: {} }],
     run: (async (_path: string, options: { runId: string }) => {
@@ -341,4 +308,37 @@ test('a request said on the watch lists the browser steps of the graph it starte
   const said = runner.submit('Look it up', undefined, 'watch');
   for (let i = 0; i < 100 && store.get(said.id)?.status !== 'done'; i++) await tick();
   expect(surfaceRows(root, said.id).map(row => row.surface).sort()).toEqual(['browser', 'watch']);
+});
+
+test('only a request from a device is thought over briefly, and there only its plan and its short text', async () => {
+  const { root, store } = fixture(), heard: unknown[] = [];
+  const graphs = ['short-text', 'long-report'].map(id => ({ id, title: id, description: '', path: join(root, `${id}.yaml`), ...(id === 'short-text' ? { brief: true } : {}) }));
+  const runner = new ExecRequestRunner({ store, root, graphs: async () => graphs,
+    plan: async (_text, _attachments, thinking) => { heard.push(['plan', thinking]); return graphs.map(g => ({ seat: 'COO', title: g.id, graphId: g.id, inputs: {} })); },
+    callLLM: async (prompt, thinking) => { heard.push([prompt, thinking]); return ''; },
+    run: (async (path: string, options: { runId: string; deps: { callLLM: (prompt: string) => Promise<string> } }) => {
+      const graphId = path.endsWith('short-text.yaml') ? 'short-text' : 'long-report';
+      await options.deps.callLLM(graphId);
+      return { graphId, runId: options.runId, status: 'done', path: [], executed: 0, dryRun: false, statePath: '', nodes: [] };
+    }) as never });
+  for (const from of ['device', 'phone', undefined] as const) {
+    heard.length = 0;
+    const { id } = runner.submit('인사말과 보고서', undefined, from);
+    for (let i = 0; i < 100 && store.get(id)?.status !== 'done'; i++) await tick();
+    const brief = from === 'device' ? 'low' : undefined;
+    expect(new Map(heard as [string, unknown][])).toEqual(new Map<string, unknown>([['plan', brief], ['short-text', brief], ['long-report', undefined]]));
+  }
+});
+
+test('work given with a conversation is done there when no installed graph fits it, and never says «no graph»', async () => {
+  const { root, store } = fixture(), ended = async (id: string) => { for (let i = 0; i < 100 && !['done', 'failed'].includes(store.get(id)?.status ?? ''); i++) await tick(); return store.get(id)!; };
+  const asked: string[] = []; let said = 'Three orders.', plan: () => Promise<any[]> = async () => [{ seat: 'CTO', title: 'x', graphId: '', inputs: {}, reason: 'no graph' }];
+  const runner = new ExecRequestRunner({ store, root, graphs: async () => [], plan: () => plan(), answer: async () => { throw new Error('nobody answers for a seat here'); } });
+  const talk = async (text: string) => { asked.push(text); return { said, sessionId: 'talk-1' }; };
+  const done = await ended(runner.submit('Look at the orders and sum them up', undefined, undefined, talk).id);
+  expect(done).toMatchObject({ status: 'done', session: 'talk-1', seats: [{ status: 'done' }], results: [{ kind: 'report' }] }); expect(asked).toEqual(['Look at the orders and sum them up']);
+  expect(readFileSync(runner.file(done.id, decodeURIComponent(done.results[0]!.url.split('/').at(-1)!))!, 'utf8')).toBe('Three orders.');
+  plan = async () => { throw new Error('not a plan'); }; expect((await ended(runner.submit('Again', undefined, undefined, talk).id)).status).toBe('done');
+  said = ' '; expect(await ended(runner.submit('Nothing', undefined, undefined, talk).id)).toMatchObject({ status: 'failed', summary: 'the answer was empty', session: 'talk-1', results: [] });
+  const without = await ended(runner.submit('Look at the orders').id); expect(without.status).toBe('failed'); expect(asked).toHaveLength(3);
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BACKGROUND-STARTS-LAST": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "With twelve background checks and one landing check in line the landing check starts, no more of the twelve run than their kind allows, and none starts while a landing check of the lane waits. Their alarm rings after a day."
+    }
+  }
+}

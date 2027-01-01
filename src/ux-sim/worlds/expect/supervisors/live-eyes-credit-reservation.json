@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LIVE-EYES-CREDIT-RESERVATION": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Existing HTTP-boundary scene checks reservation, settlement and competing talks."
+    }
+  }
+}

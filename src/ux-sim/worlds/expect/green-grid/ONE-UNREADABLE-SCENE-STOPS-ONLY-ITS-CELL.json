@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "green-grid/ONE-UNREADABLE-SCENE-STOPS-ONLY-ITS-CELL": {
+      "expect": "green",
+      "greenSince": "ONE-UNREADABLE-SCENE-STOPS-ONLY-ITS-CELL",
+      "reason": "A scene that cannot be read on main stops only its own cell; the other yellow cells get their next step in the same look."
+    }
+  }
+}

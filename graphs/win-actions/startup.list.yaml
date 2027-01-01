@@ -1,0 +1,8 @@
+id: startup.list
+title: List startup entries (partial inventory)
+kind: read
+input:
+  type: object
+  additionalProperties: false
+run:
+  ps: scripts/win-actions/startup.ps1

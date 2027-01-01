@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-VERSION-SAYS-WHAT-CHANGED": {
+      "expect": "green",
+      "reason": "Version checkpoints retain the request and actual file changes from their preview snapshots.",
+      "greenSince": "2026-12-30 APPS-VERSION-SAYS-WHAT-CHANGED"
+    }
+  }
+}

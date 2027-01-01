@@ -1,6 +1,6 @@
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import {
@@ -177,13 +177,13 @@ function resolveRepositoryNodeModules(repoRoot: string): string[] {
     }
     if (parent === dirname(parent)) break;
   }
-  if (sources.length === 0) throw new Error(`cannot find node_modules for installed package at ${repoRoot}`);
   return sources;
 }
 
 function linkRepositoryNodeModules(repoRoot: string, stagedRepo: string, appNodeModules?: string): void {
   const sources = resolveRepositoryNodeModules(repoRoot);
   if (appNodeModules && existsSync(appNodeModules) && !sources.includes(appNodeModules)) sources.push(appNodeModules);
+  if (sources.length === 0) throw new Error(`cannot find node_modules for installed package at ${repoRoot}`);
   if (sources.length === 1) {
     symlinkSync(sources[0]!, join(stagedRepo, 'node_modules'), 'dir');
     return;
@@ -220,6 +220,7 @@ export function linkStagedRepoDirectory(repoRoot: string, stagedRepo: string, na
 }
 
 function stagePolicyDirectory(source: string, destination: string): void {
+  if (!existsSync(source)) return;
   mkdirSync(destination, { recursive: true });
   for (const entry of readdirSync(source, { withFileTypes: true })) {
     const input = join(source, entry.name);
@@ -287,7 +288,7 @@ function recoverStoppedMigration(out: string): string | undefined {
   return undefined;
 }
 
-const SCREEN_BUILD_TIMEOUT_MS = 120_000;
+const SCREEN_BUILD_TIMEOUT_MS = 300_000;
 
 export interface StaticBuildTestHooks {
   /** Test seam invoked after staging; production always runs Next.js directly. */
@@ -369,7 +370,7 @@ export async function runStaticBuild(appDir = resolve(import.meta.dir, '..'), ho
             cwd: stagedApp,
             stdio: 'inherit',
             timeout: SCREEN_BUILD_TIMEOUT_MS,
-            // A hard kill makes the two-minute bound hold even when the build ignores SIGTERM.
+            // A hard kill makes the five-minute bound hold even when the build ignores SIGTERM.
             killSignal: 'SIGKILL',
             env: {
               ...process.env,
@@ -413,8 +414,19 @@ export async function runStaticBuild(appDir = resolve(import.meta.dir, '..'), ho
       await publish();
     }
   } finally {
-    rmSync(temporaryRoot, { recursive: true, force: true });
+    await discardStagedCopy(temporaryRoot);
   }
+}
+
+/** INSTALL-DOES-NOT-WAIT-FOR-THE-DELETE: an install does not wait for the delete: the screen is in place, and on 12-31 the delete of
+ *  its 65,000 files alone took a busy msb1 more than six minutes of the install's thirteen. */
+async function discardStagedCopy(root: string): Promise<void> {
+  const beside = process.env.ELANOUS_PWA_INSTALL_BUILD === '1' && process.platform !== 'win32' && await new Promise<boolean>((done) => {
+    const child = spawn('nice', ['rm', '-rf', root], { detached: true, stdio: 'ignore' });
+    child.once('error', () => done(false));
+    child.once('spawn', () => { child.unref(); done(true); });
+  });
+  if (!beside) rmSync(root, { recursive: true, force: true });
 }
 
 if (import.meta.main) {

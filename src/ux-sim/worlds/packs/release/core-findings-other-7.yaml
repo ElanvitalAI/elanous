@@ -1,0 +1,5 @@
+schema: 1
+world: release
+scenarios:
+  - id: CORE-FINDINGS-OTHER-7
+    module: src/ux-sim/sim-world/release/CORE-FINDINGS-OTHER-7.ts

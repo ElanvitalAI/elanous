@@ -1,3 +1,4 @@
+import { StaticLeaseExpiredError } from '../secret/static-lease-consumer.js';
 import { runSearchWithDeadline } from '../graph-runner/capability-providers/search-web-deadline.js';
 // ── Web-search provider interface ──
 //
@@ -102,6 +103,15 @@ export interface WebSearchProvider {
 
 
 /** Readiness is metadata only: never log keys or assume that a key proves quota. */
+/** An optional tool whose key lease ended is «not available»: it never ends a turn whose own brain works. The key resolver has already
+ *  written `secret.lease.expired`. From 29 December to 1 January 18 light bodies on one computer ended here on a Grok key that they did not use. */
+export function providerAvailable(provider: { available(): boolean }): boolean {
+  try { return provider.available(); } catch (error) {
+    if (error instanceof StaticLeaseExpiredError) return false;
+    throw error;
+  }
+}
+
 export async function webSearchProviderReady(provider: WebSearchProvider, signal?: AbortSignal, timeoutMs = 15_000): Promise<boolean> {
   try {
     return await runSearchWithDeadline(async scope => {

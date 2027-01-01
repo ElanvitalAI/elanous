@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-RED-OF-MAIN-NEEDS-TWO-SERVERS": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "A build of main that one server could not finish in time is asked of the next one; main is broken only when two servers say red of the same commit, and a green of that commit closes the range again. The servers' answers, the commits and the clock are invented."
+    }
+  }
+}

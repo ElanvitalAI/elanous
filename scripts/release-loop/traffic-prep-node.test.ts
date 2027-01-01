@@ -12,6 +12,7 @@ import {
   TRAFFIC_PREP_VALID_AFTER_CUT_MS,
 } from './traffic-prep.js';
 import type { TrafficFile } from './traffic-transition.js';
+import { readGraphFile } from '../../src/graph-v2/graph-document.js';
 
 // Real release graph runs exceed Bun's 5 s test default under gate-pod load (same bound as release-loop-graph.test.ts).
 setDefaultTimeout(60_000);
@@ -149,7 +150,7 @@ test('rc rehearsal: the run start is the cut — the base schedule is ignored an
 });
 
 test('release graph order: traffic-prep is the entry and precedes cut-branch, with a plugin binding and an unbounded hold recipe', () => {
-  const graph = yaml(readFileSync(GRAPH, 'utf8')) as { entry_node: string; nodes: Array<{ node_id: string; recipe: string }>; edges: Array<{ from: string; map?: Record<string, string> }> };
+  const graph = readGraphFile(GRAPH) as { entry_node: string; nodes: Array<{ node_id: string; recipe: string }>; edges: Array<{ from: string; map?: Record<string, string> }> };
   expect(graph.entry_node).toBe('traffic-prep');
   const [first, second] = graph.nodes.map((node) => node.node_id);
   expect([first, second]).toEqual(['traffic-prep', 'cut-branch']);
@@ -167,7 +168,7 @@ test('graph: traffic-prep → cut-branch, and a run failure restores the pre-pre
   const seen: string[] = [];
   try {
     const state = await runGraph(GRAPH, { input: { version: '9.9.9', previousVersion: '0.2.3' }, deps: { root: f.root, runBash: async (_body, options) => {
-      const env = { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: options.env!.ELANOUS_GRAPH_CONTEXT! };
+      const env = { NODE_ENV: 'test' as const, ELANOUS_GRAPH_CONTEXT: options.env!.ELANOUS_GRAPH_CONTEXT! };
       const nodeId = JSON.parse(readFileSync(env.ELANOUS_GRAPH_CONTEXT, 'utf8')).nodeId as string;
       seen.push(nodeId);
       const lines: string[] = [];

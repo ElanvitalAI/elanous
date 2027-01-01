@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-A653DB8A2B": {
+      "expect": "green",
+      "greenSince": "CAUSE-ELSEWHERE-A653DB8A2B",
+      "reason": "The real notice door rings an iPhone without the letter in its payload and retains the answerable step and chat."
+    }
+  }
+}

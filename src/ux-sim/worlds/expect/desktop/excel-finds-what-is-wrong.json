@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/EXCEL-FINDS-WHAT-IS-WRONG": {
+      "expect": "green",
+      "reason": "The action identifies seven planted mistakes by sheet and cell and reports all checks on a clean workbook.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

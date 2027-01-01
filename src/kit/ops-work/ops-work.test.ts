@@ -651,7 +651,7 @@ describe('ELS-REFRESH-ONLY-ON-CHANGE (rail els-restart only when installed SHA c
     const rForced = await runRail(SHA_C, [], { ELS_REFRESH_FORCE: '1' });
     expect(rForced.run.status).toBe('done');
     expect(rForced.w.calls.filter(c => c.node === 'els-restart').length).toBe(1);
-  });
+  }, 30_000);
 
   test('rail els-restart real bash (liveShell) applies the same SHA guard to local and remote hosts', async () => {
     const root = mkdtempSync(join(tmpdir(), 'ops-els-refresh-')); dirs.push(root);

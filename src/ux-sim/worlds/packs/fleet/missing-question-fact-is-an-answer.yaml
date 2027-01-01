@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: MISSING-QUESTION-FACT-IS-AN-ANSWER
+    module: src/ux-sim/sim-world/fleet/missing-question-fact-is-an-answer.ts

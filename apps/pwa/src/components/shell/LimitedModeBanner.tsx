@@ -77,8 +77,8 @@ export function wslBadgeText(mode: LimitedMode | null, locale: string, route: st
 
 export function WslBadge({ label, compact = false }: { label: string; compact?: boolean }) {
   return <span data-needs-wsl-badge title={label} className={compact
-    ? 'absolute right-0 top-0 rounded bg-amber-100 px-0.5 text-[9px] text-amber-950'
-    : 'ml-auto shrink-0 rounded bg-amber-100 px-1 text-[10px] text-amber-950'}>
+    ? 'absolute right-0 top-0 rounded bg-amber-100 px-0.5 text-[11px] text-amber-950'
+    : 'ml-auto shrink-0 rounded bg-amber-100 px-1 text-[11px] text-amber-950'}>
     {compact ? <><span aria-hidden>!</span><span className="sr-only">{label}</span></> : label}
   </span>;
 }

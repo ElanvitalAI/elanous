@@ -17,7 +17,15 @@
 // stream + filter on `kind: 'workflow.approval-requested'` (PR
 // follow-up — wired below by `setApprovalListener`).
 
-import { getApprovalJourneyLedger } from './approval-journey.js';
+import { join } from 'node:path';
+import { effectiveInstanceRoot } from '../../instance/resolve.js';
+import { ApprovalJourneyLedger, getApprovalJourneyLedger } from './approval-journey.js';
+
+function recordHttpAnswer(runId: string, outcome: 'approved' | 'rejected', response?: string): void {
+  const ledger = getApprovalJourneyLedger() ?? new ApprovalJourneyLedger({ dir: join(effectiveInstanceRoot(), 'approval-audit') });
+  ledger.append({ type: outcome === 'approved' ? 'approval.approved' : 'approval.rejected', id: runId,
+    origin: 'workflow', workflowAnswer: true, outcome, ...(response === undefined ? {} : { response }) });
+}
 
 export interface PendingApprovalSummary {
   runId: string;
@@ -99,9 +107,10 @@ export function registerApproval(runId: string, message: string): Promise<string
 
 /** Resolve a pending approval. Returns true when an entry existed
  *  (i.e. the approve POST is targeting a real runId). */
-export function resolveApproval(runId: string, response: string | undefined): boolean {
+export function resolveApproval(runId: string, response: string | undefined, recordAnswer = false): boolean {
   const p = PENDING.get(runId);
   if (!p) return false;
+  if (recordAnswer) recordHttpAnswer(runId, 'approved', response);
   PENDING.delete(runId);
   // SCALE-S-APPROVAL — record the decision on the shared journey ledger
   // so both approval origins (workflow + ACP tool) leave the same trace.
@@ -122,9 +131,10 @@ export function resolveApproval(runId: string, response: string | undefined): bo
 
 /** Reject a pending approval — surfaces as an Error inside the
  *  executor, which fails the approval node + the workflow. */
-export function rejectApproval(runId: string, reason?: string): boolean {
+export function rejectApproval(runId: string, reason?: string, recordAnswer = false): boolean {
   const p = PENDING.get(runId);
   if (!p) return false;
+  if (recordAnswer) recordHttpAnswer(runId, 'rejected', reason);
   PENDING.delete(runId);
   // SCALE-S-APPROVAL — record the rejection on the shared journey ledger.
   try {

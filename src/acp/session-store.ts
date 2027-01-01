@@ -15,9 +15,10 @@
 //     (full-transcript replay would be 60s+). See turn-runner
 //     resolveSessionId ①.
 
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join as joinPath } from 'node:path';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
+import { readKept, writeKept } from '../storage/sync-file.js';
 import { migrateLegacyXdgFile } from '../storage/legacy-elanous-dir-migrate.js';
 import { canonicalizeBackendId } from './backend-registry.js';
 
@@ -77,12 +78,13 @@ function defaultStorePath(): string {
   return joinPath(elanousStateRoot(), 'acp-sessions.json');
 }
 
+const jsonList = (text: string): unknown[] | undefined => { const value: unknown = JSON.parse(text); return Array.isArray(value) ? value : undefined; };
+
 function readRecords(path: string): AcpSessionRecord[] {
-  if (!existsSync(path)) return [];
   try {
-    const raw = readFileSync(path, 'utf-8');
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
+    const read = readKept(path, jsonList);
+    if (typeof read !== 'object') return [];
+    const parsed = read.value;
     // Defensive filter — drop malformed entries rather than throwing,
     // so one bad row written by a crashed bot doesn't brick startup.
     const records: AcpSessionRecord[] = [];
@@ -119,11 +121,8 @@ function readRecords(path: string): AcpSessionRecord[] {
 function writeRecords(path: string, records: AcpSessionRecord[]): void {
   const dir = dirname(path);
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-  // Atomic write: tmp + rename. Prevents a half-written file from
-  // being loaded on the next read if the bot crashes mid-save.
-  const tmp = `${path}.tmp-${process.pid}`;
-  writeFileSync(tmp, JSON.stringify(records, null, 2), 'utf-8');
-  renameSync(tmp, path);
+  // Atomic and flushed; the last text stays beside it, and an unreadable file is copied before it is replaced.
+  writeKept(path, JSON.stringify(records, null, 2), jsonList);
 }
 
 function sameKey(a: AcpSessionRecord, chatId: string, threadId: string | undefined, backendId: string): boolean {

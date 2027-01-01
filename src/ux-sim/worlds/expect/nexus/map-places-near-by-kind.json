@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/MAP-PLACES-NEAR-BY-KIND": {
+      "expect": "green",
+      "greenSince": "2026-01-09",
+      "reason": "The chat tool reads the played local place book and reports its date, ranks shops and asks about ambiguous anchors."
+    }
+  }
+}

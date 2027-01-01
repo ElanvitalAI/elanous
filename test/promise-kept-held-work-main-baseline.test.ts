@@ -19,7 +19,8 @@ test('main drops an omitted held PR and carriedHere returns null for its carrier
       .replace("'./land-graph.js'", JSON.stringify(resolve(sourceDir, 'land-graph.ts')));
     writeFileSync(oldFile, oldSource);
     const old = await import(oldFile);
-    mock.module(resolve(sourceDir, 'carried-hold.ts'), () => old);
+    const current = await import('../src/land-graph/carried-hold.js');
+    mock.module(resolve(sourceDir, 'carried-hold.ts'), () => ({ ...current, ...old }));
     const { fixture } = await import('../src/ux-sim/sim-world/land/BUNDLE-live-fixture.js');
     const { snapshotPath } = await import('../src/kit/gh-governor/open-pr-snapshot.js');
     const { carriedHere } = await import('../src/land-graph/train/live.js');

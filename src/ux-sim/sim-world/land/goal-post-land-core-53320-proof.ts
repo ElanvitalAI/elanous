@@ -14,8 +14,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     let reads = 0, refusals = 0;
     const r = rig(join(ctx.universeRoot, 'conductor'), 'WAITING', () => false, {
       readBatch: () => { reads++; return answer; },
-      cellAdd: () => { refusals++; return false; },
-      cellRefusal: () => 'board unavailable', boardPredecessors: () => true,
+      pieceNote: () => { refusals++; throw new Error('board unavailable'); }, boardPredecessors: () => true,
       crossStatus: () => new Map([[id, 'open']]),
     });
     r.hosts = ['host-a'];

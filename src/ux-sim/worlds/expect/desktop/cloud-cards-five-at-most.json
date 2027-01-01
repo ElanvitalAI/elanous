@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CLOUD-CARDS-FIVE-AT-MOST": {
+      "expect": "green",
+      "reason": "Cloud design cards reach the design and retain their source links, with a five-card cap and no vendor cards for local-only designs.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

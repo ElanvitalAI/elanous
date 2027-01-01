@@ -23,7 +23,7 @@ async function run(root: string) {
   assert.equal(defaultGoal.verb, 'make'); assert.equal(defaultGoal.deliverable, 'code'); assert.equal(envelopeId(legacy), '48691491624360e6194fb1bc156956a883b57fd0bf9b2dac0aef92b51ece6d09');
   const unknown = parseEnvelope({ ...good, verb: 'invent' }); assert.ok(!unknown.ok && unknown.errors.some(x => x.startsWith('verb:')));
   assert.ok(!parseEnvelope({ ...good, gives: 'bad' }).ok); assert.ok(!parseEnvelope({ ...good, write: ['x'] }).ok); assert.ok(!parseEnvelope({ ...good, from: { pr: 1, branch: 'b', head: base } }).ok);
-  const goal = goalOf({ batch: 'b', base }, [good]); assert.equal(goal.verb, 'verify'); assert.equal(goal.deliverable, 'document'); assert.equal(goalOf({ batch: 'b', base }, [data]).deliverable, 'data'); assert.deepEqual(goal.isolationTags, ['kind:document', 'verb:verify']); assert.match(toBody(good, 'subagent').text, /Commit nothing/u);
+  const goal = goalOf({ batch: 'b', base }, [good]); assert.equal(goal.verb, 'verify'); assert.equal(goal.deliverable, 'document'); assert.equal(goalOf({ batch: 'b', base }, [data]).deliverable, 'data'); assert.deepEqual(goal.isolationTags, ['kind:doc', 'repo:read', 'verb:verify']); assert.match(toBody(good, 'subagent').text, /Commit nothing/u);
   const placed: string[][] = [], other = { ...code, do: 'other', verb: 'verify' as const };
   await runCaptain({ lease: { batch: 'b', captain: 'c', until: now + 1000, envelopes: [code, other] }, places: 1, now: () => now, renew: () => now + 1000, batch: group => { placed.push(group.map(e => e.do)); return []; }, settle: () => 'said' });
   assert.deepEqual(placed, [['code'], ['other']]);

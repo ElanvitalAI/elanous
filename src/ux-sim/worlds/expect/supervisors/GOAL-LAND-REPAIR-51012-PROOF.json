@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-51012-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28 LAND-REPAIR-51012",
+      "reason": "MCP builtin CLI native count and isolated MsgInbox store pass on the merged tree; simulated landing holds stale, red, and conflicted heads and admits a same-head green once."
+    }
+  }
+}

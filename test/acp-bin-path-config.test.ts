@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AcpAgent } from '../src/acp/client.js';
@@ -41,10 +41,11 @@ function writeConfig(acp: unknown): void {
   resetUserConfig();
 }
 
-function makeAgent(logs: string[]): AcpAgent {
+function makeAgent(logs: string[], env?: Record<string, string>): AcpAgent {
   return new AcpAgent({
     backendId: STUB_ID,
     cwd: process.cwd(),
+    env,
     log: (message) => logs.push(message),
   });
 }
@@ -89,7 +90,7 @@ describe('AcpAgent configured binary paths', () => {
     writeConfig({ binaryPaths: { [STUB_ID]: missingPath } });
     const logs: string[] = [];
 
-    await expect(makeAgent(logs).start()).rejects.toThrow('acp spawn failed');
+    await expect(makeAgent(logs).start()).rejects.toThrow(`ACP_BIN_BLOCKED(configured-missing): configured ACP binary not found: ${missingPath}`);
     expectSpawnObservation(logs, {
       bin: missingPath,
       args: stubPath,
@@ -99,21 +100,30 @@ describe('AcpAgent configured binary paths', () => {
   });
 
   test('keeps the existing default fallback when no path is configured and when config is unreadable', async () => {
-    writeFileSync(join(configDir, 'config.json'), '{not-json');
-    resetUserConfig();
-    const logs: string[] = [];
-    const agent = makeAgent(logs);
-
+    const command = process.platform === 'win32' ? 'acp-test-bun.exe' : 'acp-test-bun';
+    const binary = join(configDir, command);
+    copyFileSync(process.execPath, binary);
+    ACP_BACKENDS[STUB_ID]!.command = command;
     try {
-      await agent.start();
-      expectSpawnObservation(logs, {
-        bin: 'bun',
-        args: stubPath,
-        path: 'bun',
-        reason: 'default',
-      });
+      for (const config of [null, '{not-json']) {
+        if (config !== null) writeFileSync(join(configDir, 'config.json'), config);
+        resetUserConfig();
+        const logs: string[] = [];
+        const agent = makeAgent(logs, { PATH: configDir });
+        try {
+          await agent.start();
+          expectSpawnObservation(logs, {
+            bin: binary,
+            args: stubPath,
+            path: binary,
+            reason: 'default',
+          });
+        } finally {
+          await agent.stop().catch(() => {});
+        }
+      }
     } finally {
-      await agent.stop().catch(() => {});
+      ACP_BACKENDS[STUB_ID]!.command = 'bun';
     }
   }, 20_000);
 });

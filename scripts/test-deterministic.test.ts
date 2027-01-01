@@ -47,7 +47,6 @@ const script = join(import.meta.dir, 'test-deterministic.ts');
 const repositoryImportOnlyAliases = [
   'src/boot/ws-bridge.test.ts',
   'src/res-graphs/vm-lease-azure.test.ts',
-  'src/ux-sim/sim-world/supervisors/GOAL-PWA-HOME-LOADING-NOT-OFFLINE-PROOF.test.ts',
   'scripts/install.ps1.test.ts',
   'scripts/lib/nl-routing-measurement.test.ts',
   'test/pwa-sessions-service.test.ts',
@@ -809,7 +808,7 @@ describe('runDeterministicTests core.bare guard', () => {
     });
     expect(code).toBe(1);
     expect(messages).toEqual([
-      '[test-deterministic] import-only 별칭 6개는 전체 시험에서 제외한다 — 명시 경로 선택은 그대로 실행한다.',
+      `[test-deterministic] import-only 별칭 ${repositoryImportOnlyAliases.length}개는 전체 시험에서 제외한다 — 명시 경로 선택은 그대로 실행한다.`,
       '[test-deterministic] core.bare changed false -> false,true; restore failed: expected false, got false,true',
     ]);
   });
@@ -843,7 +842,7 @@ describe('runDeterministicTests core.bare guard', () => {
       spawn: () => ({ pid: process.pid, exited: Promise.resolve(0), kill: () => true }),
     });
     expect(code).toBe(0);
-    expect(messages).toEqual(['[test-deterministic] import-only 별칭 6개는 전체 시험에서 제외한다 — 명시 경로 선택은 그대로 실행한다.']);
+    expect(messages).toEqual([`[test-deterministic] import-only 별칭 ${repositoryImportOnlyAliases.length}개는 전체 시험에서 제외한다 — 명시 경로 선택은 그대로 실행한다.`]);
   });
 });
 
@@ -967,6 +966,20 @@ describe('mock.module process isolation', () => {
       expect(result.status).toBe(0);
       expect((`${result.stdout}\n${result.stderr}`).match(/Ran 1 test across 1 file/g) ?? []).toHaveLength(2);
     }
+  });
+
+  test('a test with its own RunShell key runs in its own process, whatever loaded the code before it', () => {
+    const root = makeRoot();
+    mkdirSync(join(root, 'test'));
+    // The same shape as the product: the key is read once, when the code loads.
+    writeFileSync(join(root, 'test', 'gateway.ts'), "const key = process.env.SIM_RUNSHELL_KEY; export const hasKey = () => !!key;\n");
+    writeFileSync(join(root, 'test', 'runshell-test-issuer.ts'), "process.env.SIM_RUNSHELL_KEY = 'made up'; export {};\n");
+    writeFileSync(join(root, 'test', 'a-first.test.ts'), "import { expect, test } from 'bun:test'; import { hasKey } from './gateway.js'; test('no key', () => { expect(hasKey()).toBe(false); });\n");
+    writeFileSync(join(root, 'test', 'b-key.test.ts'), "import { expect, test } from 'bun:test'; import './runshell-test-issuer.js'; import { hasKey } from './gateway.js'; test('key', () => { expect(hasKey()).toBe(true); });\n");
+    expect(deriveMockModuleTestFiles({ cwd: root })).toEqual(['test/b-key.test.ts']);
+    const result = spawnSync('bun', ['run', script, '--cwd', root, 'test/a-first.test.ts', 'test/b-key.test.ts'], { cwd: process.cwd(), encoding: 'utf8', timeout: 30_000 });
+    expect(result.status).toBe(0);
+    expect((`${result.stdout}\n${result.stderr}`).match(/Ran 1 test across 1 file/g) ?? []).toHaveLength(2);
   });
 
   test('path-selected runs parse only reachable tests and plan the same commands as a full scan', async () => {
@@ -1605,8 +1618,8 @@ describe('mock.module process isolation', () => {
   });
 
   test('lists each repository import-only alias once', () => {
-    expect(repositoryImportOnlyAliases.length).toBe(6);
-    expect(new Set(repositoryImportOnlyAliases).size).toBe(6);
+    expect(repositoryImportOnlyAliases.length).toBe(5);
+    expect(new Set(repositoryImportOnlyAliases).size).toBe(5);
   });
 
   test('keeps Bun preload values while excluding CDP and isolating mock files', async () => {

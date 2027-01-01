@@ -48,6 +48,9 @@ export interface SignalRow {
   readonly t: 'signal'; readonly key: string; readonly at: string; readonly receptor: string; readonly topic: string; readonly entity: string;
   readonly change: string; readonly severity: Severity; readonly evidence_url: string | null; readonly confidence: number;
   readonly routes: readonly string[]; readonly published: string | null;
+  /** Structured goal-post fields are emitted when an external item declares a goal post. */
+  readonly goal?: string; readonly deadline?: string; readonly kpi?: { readonly name: string; readonly target: number };
+  readonly roles?: readonly { readonly role: string; readonly verbs?: readonly string[]; readonly domains?: readonly string[]; readonly kpis?: readonly string[]; readonly doors?: readonly string[] }[];
 }
 export interface RunRow { readonly t: 'run'; readonly at: string; readonly receptor: string; readonly ok: boolean; readonly credits: number; readonly items: number; readonly fresh: number; readonly errors: readonly string[] }
 export interface NoteRow { readonly t: 'refused' | 'budget-capped'; readonly at: string; readonly receptor: string; readonly why: string }
@@ -135,8 +138,12 @@ export async function tick(d: TickDeps): Promise<TickReport> {
         const key = `${r.id}:${s.entity}:${sha(it.id ?? it.url)}`;
         if (seen.has(key)) continue;
         const { level, confidence } = classify(r, `${it.title}\n${it.text}`);
-        fresh.push({ t: 'signal', key, at: nowIso, receptor: r.id, topic: r.topic, entity: s.entity, change: `${it.title} — ${it.text.replace(/\s+/gu, ' ').slice(0, 220)}`.slice(0, 300),
-          severity: level, evidence_url: it.url, confidence, routes: r.routes, published: it.published });
+        const change = `${it.title} — ${it.text.replace(/\s+/gu, ' ').slice(0, 220)}`.slice(0, 300);
+        const goal = /roles=([^;]+);\s*kpi=([^;]+);\s*deadline=([^;\s]+)/u.exec(it.text);
+        const goalFields = goal ? { goal: `move ${goal[2]!.trim()}`, deadline: new Date(goal[3]!).toISOString(), kpi: { name: goal[2]!.trim(), target: 1 },
+          roles: goal[1]!.split(',').map(role => ({ role: role.trim(), verbs: ['rx'], domains: ['ops'], kpis: [goal[2]!.trim()], doors: ['rx.open'] })) } : {};
+        fresh.push({ t: 'signal', key, at: nowIso, receptor: r.id, topic: goal ? 'goal-post' : r.topic, entity: s.entity, change,
+          severity: level, evidence_url: it.url, confidence, routes: r.routes, published: it.published, ...goalFields });
         seen.add(key);
       }
     }

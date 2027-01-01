@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ELAN-ASK-RUN-6B7C047F-5EF6-478F-A0F0-895976BB333E-REST-OPEN": {
+      "expect": "green",
+      "reason": "Partial evidence: the blind comparison judges an unsupported member preference omitted from the final decision.",
+      "greenSince": "2026-12-31T00:00:00.000Z"
+    }
+  }
+}

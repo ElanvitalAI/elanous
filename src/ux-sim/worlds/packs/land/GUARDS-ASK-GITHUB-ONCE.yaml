@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: GUARDS-ASK-GITHUB-ONCE
+    module: src/ux-sim/sim-world/land/GUARDS-ASK-GITHUB-ONCE.ts

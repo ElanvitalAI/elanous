@@ -1,8 +1,9 @@
 import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, realpathSync, readdirSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as gateNode from './gate-node';
 import * as publishNode from './publish-node.js';
 import * as unattendedNode from './unattended-release.js';
@@ -11,21 +12,21 @@ import { setElanousConfigDir, resetElanousConfigDir } from '../../src/elanous-co
 // FREEZE1 off-state parity (OP 10-04 19:39 condition ①): with no landing-freeze file, gate · publish · unattended
 // retain their pre-freeze behavior, with explicit release-policy selection and the measured publish-process receipt.
 // An independent checkout of the pre-FREEZE1 base (parent of the first commit that brought the freeze in — or HEAD
-// before the change is committed: its own scripts and src, only node_modules shared) and this checkout run the same
+// before the change is committed: its own scripts and src, with its historical ACP SDK) and this checkout run the same
 // isolated scenario; the historical capture must match GOLDEN, while current behavior may add the policy selection.
 // This is a deliberate pin: a later change that alters these nodes' off-state output must update this test.
 // GOLDEN (the same capture taken from main before FREEZE1) is used when full historical objects are unavailable
 // (not a work tree, shallow clone, or credential-free partial clone).
 // GOLDEN provenance: captured 2026-10-04 from origin/main d958ff5b (pre-FREEZE1) by running this file's `capture` against
 // that checkout's three nodes; with git history, the test re-derives the same value from the pre-freeze base each run.
-const GOLDEN = {"gate": {"outcome": "regression", "commit": "cccccccccccccccccccccccccccccccccccccccc", "introduced": ["src/b.test.ts > B"], "preexisting": 1, "fixed": 1, "knownEnv": 0, "knownEnvCleared": [], "stalledEnv": [], "baselineSource": "instance"}, "gateCalls": ["add cccccccccccccccccccccccccccccccccccccccc @<tmp>/cut", "bun install @<tmp>/cut", "bun install @<tmp>/cut/apps/pwa", "sweep @<tmp>/cut", "bun run test:deterministic ./src/b.test.ts @<tmp>/cut", "snapshot bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb @<tmp>/baseline", "bun install @<tmp>/baseline", "bun install @<tmp>/baseline/apps/pwa", "bun run test:deterministic ./src/b.test.ts @<tmp>/baseline", "bun run test:deterministic ./src/c.test.ts @<tmp>/cut", "removeSnapshot @<tmp>/baseline", "remove @<tmp>/cut"], "publish": {"outcome": "ok", "verdict": "pass", "summary": "published v0.2.4 · 0 assets downloadable", "tag": "v0.2.4"}, "publishCalls": [["git", "show", "release-docs/0.2.4:release/public/docs/releases/0.2.4.md"], ["git", "show", "release-docs/0.2.4:website/pages.json"], ["bun", "bin/elanous.mjs", "release", "publish", "--dir", "dist", "--notes-file", "<notes>", "--yes", "--json"]], "unattended": {"input": {"gatePodPool": "pool", "graphCutover": "legacy", "version": "0.2.4", "previousVersion": "0.2.3"}, "dryRun": false, "state": {"status": "done"}}, "graphInput": {"gatePodPool": "pool", "graphCutover": "legacy", "version": "0.2.4", "previousVersion": "0.2.3"}};
+const GOLDEN = {"gate": {"outcome": "regression", "commit": "cccccccccccccccccccccccccccccccccccccccc", "introduced": ["src/b.test.ts > B"], "preexisting": 1, "fixed": 1, "knownEnv": 0, "knownEnvCleared": [], "stalledEnv": [], "baselineSource": "instance"}, "gateCalls": ["add cccccccccccccccccccccccccccccccccccccccc @<tmp>/cut", "bun install @<tmp>/cut", "bun install @<tmp>/cut/apps/pwa", "sweep @<tmp>/cut", "bun run test:deterministic ./src/b.test.ts @<tmp>/cut", "snapshot bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb @<tmp>/baseline", "bun install @<tmp>/baseline", "bun install @<tmp>/baseline/apps/pwa", "bun run test:deterministic ./src/b.test.ts @<tmp>/baseline", "bun run test:deterministic ./src/c.test.ts @<tmp>/cut", "removeSnapshot @<tmp>/baseline", "remove @<tmp>/cut"], "publish": {"outcome": "ok", "verdict": "pass", "summary": "published v0.2.4 · 0 assets downloadable", "tag": "v0.2.4"}, "publishCalls": [["git", "show", "release-docs/0.2.4:release/public/docs/releases/0.2.4.md"], ["git", "show", "release-docs/0.2.4:website/pages.json"], ["bun", "bin/elanous.mjs", "release", "publish", "--dir", "dist", "--notes-file", "<notes>", "--yes", "--json"]], "unattended": {"input": {"gatePodPool": "pool", "version": "0.2.4", "previousVersion": "0.2.3"}, "dryRun": false, "state": {"status": "done"}}, "graphInput": {"gatePodPool": "pool", "version": "0.2.4", "previousVersion": "0.2.3"}};
 
 function expectedCurrentWithPolicy() {
   const expected = structuredClone(GOLDEN);
   Object.assign(expected.gate, { trainReceiptReuse: { source: 'full-sweep', carried: 0, total: null, remeasure: null, selectedFiles: null, receipts: 0, receiptKeys: [], reasons: [], reasonCounts: {}, planReasons: ['no-reuse-plan-selected'] } });
-  Object.assign(expected.unattended.input, { gateExecutor: 'pod', gateImagePin: 'cut-commit' });
-  Object.assign(expected.graphInput, { gateExecutor: 'pod', gateImagePin: 'cut-commit' });
-  Object.assign(expected.publish, { publishProcess: { status: 0,
+  Object.assign(expected.unattended.input, { graphCutover: 'legacy', gateExecutor: 'pod', gateImagePin: 'cut-commit', opApprovalMarker: 'publish requires human approval' });
+  Object.assign(expected.graphInput, { graphCutover: 'legacy', gateExecutor: 'pod', gateImagePin: 'cut-commit', opApprovalMarker: 'publish requires human approval' });
+  Object.assign(expected.publish, { showcaseFeatures: [], publishProcess: { status: 0,
     stdout: JSON.stringify({ ok: true, published: true, tag: 'v0.2.4', assets: [] }), stderr: '' } });
   return expected;
 }
@@ -70,6 +71,8 @@ async function capture(mods: Mods, assertCurrentDiagnostics = false): Promise<st
   delete (gate as { baselineCache?: unknown }).baselineCache;
   // publish
   const proot = realpathSync(mkdtempSync(join(tmpdir(), 'cap-pub-'))); roots.push(proot);
+  // Publishing marks both the instance and machine-wide freeze authorities; isolate both for this test.
+  setElanousConfigDir(proot);
   process.env.ELANOUS_STATE_DIR = proot;
   const runId = 'freeze-off-parity';
   const decidedAt = '2026-10-04T00:00:00.000Z';
@@ -85,7 +88,7 @@ async function capture(mods: Mods, assertCurrentDiagnostics = false): Promise<st
   Object.assign(outputs, { 'approve-publish': approval, prepare: { outcome: 'ok', commit: 'a', out: 'dist' }, 'version-release': { commit: 'a' }, docs: { outcome: 'ok', branch: 'release-docs/0.2.4' } });
   process.env.ELANOUS_GRAPH_CONTEXT = JSON.stringify({ nodeId: 'publish', runId, input: { version: '0.2.4', previousVersion: '0.2.3' }, outputs });
   const pcalls: string[][] = [];
-  const pub = mods.runPublish((cmd: string, args: string[]) => { pcalls.push([cmd, ...args.map((a) => a.replace(/\/[^ ]*notes\.md$/, '<notes>'))]); return { status: 0, stdout: args.some((a) => a.endsWith('website/pages.json')) ? JSON.stringify({ pages: [] }) : args.includes('publish') ? JSON.stringify({ ok: true, published: true, tag: 'v0.2.4', assets: [] }) : '# 0.2.4\nHello', stderr: '' }; }, undefined, undefined, proot);
+  const pub = mods.runPublish((cmd: string, args: string[]) => { pcalls.push([cmd, ...args.map((a) => a.replace(/\/[^ ]*notes\.md$/, '<notes>'))]); return { status: 0, stdout: args.some((a) => a.endsWith('website/pages.json')) ? JSON.stringify({ pages: [] }) : args.includes('publish') ? JSON.stringify({ ok: true, published: true, tag: 'v0.2.4', assets: [] }) : '# 0.2.4\nHello', stderr: '' }; }, proot, undefined, proot);
   // unattended
   const uroot = realpathSync(mkdtempSync(join(tmpdir(), 'cap-un-'))); roots.push(uroot);
   // The unattended runner is machine-wide outside an explicitly selected config universe (OP-r17a seat
@@ -130,8 +133,7 @@ function freezeCommit(): string | null {
   return commit || null;
 }
 
-/** An independent checkout of `rev` (its own scripts and src — every dependency of the nodes as of that commit);
- *  only node_modules is shared. */
+/** An independent checkout of `rev`, sharing dependencies except for the pinned pre-freeze ACP SDK. */
 function treeAt(rev: string, expectFreeze: boolean): { dir: string; base: string } {
   const git = (...args: string[]) => spawnSync('git', args, { cwd: REPO, encoding: 'utf8', maxBuffer: 1024 * 1024 * 1024 });
   const base = git('rev-parse', rev);
@@ -142,7 +144,20 @@ function treeAt(rev: string, expectFreeze: boolean): { dir: string; base: string
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'freeze-parity-')));
   const archive = spawnSync('sh', ['-c', `git archive ${base.stdout.trim()} scripts src package.json tsconfig.json | tar -x -C '${dir}'`], { cwd: REPO, encoding: 'utf8' });
   if (archive.status !== 0) throw new Error(`git archive ${rev} failed: ${archive.stderr.trim()}`);
-  symlinkSync(join(REPO, 'node_modules'), join(dir, 'node_modules'));
+  const modules = join(dir, 'node_modules');
+  const currentModules = join(REPO, 'node_modules');
+  mkdirSync(modules);
+  for (const entry of readdirSync(currentModules)) {
+    if (entry !== '@agentclientprotocol') symlinkSync(join(currentModules, entry), join(modules, entry), 'dir');
+  }
+  const scope = join(modules, '@agentclientprotocol');
+  mkdirSync(scope);
+  for (const entry of readdirSync(join(currentModules, '@agentclientprotocol'))) {
+    if (entry !== 'sdk') symlinkSync(join(currentModules, '@agentclientprotocol', entry), join(scope, entry), 'dir');
+  }
+  // The historical tree imported the 1.5 SDK; the current 2.x SDK removed its ClientSideConnection export.
+  const historicalSdk = dirname(dirname(fileURLToPath(import.meta.resolve('freeze-parity-acp-sdk'))));
+  symlinkSync(historicalSdk, join(scope, 'sdk'), 'dir');
   return { dir, base: base.stdout.trim() };
 }
 

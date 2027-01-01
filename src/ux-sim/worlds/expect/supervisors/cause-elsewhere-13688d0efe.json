@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-13688D0EFE": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The governor scene typechecks; its cooldown and moved-head callers and the separate REST quota hold scene pass."
+    }
+  }
+}

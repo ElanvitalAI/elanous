@@ -16,3 +16,8 @@ main_window:
   state_file: main-window.json
   # Moves/resizes are written this long after the last one (a drag writes once).
   save_debounce_ms: 400
+
+# Mac's old title line stays available until the page takes responsibility for it.
+title_bar:
+  height_px: 28
+  traffic_lights_inset_px: 78

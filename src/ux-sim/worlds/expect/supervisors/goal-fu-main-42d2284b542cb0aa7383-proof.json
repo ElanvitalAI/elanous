@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-42D2284B542CB0AA7383-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The real agent listing forwards the supplied clock to synthetic fresh, stale and unreadable KPI ticks."
+    }
+  }
+}

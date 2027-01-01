@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/IMMUNE-FAILURE-SLA-ESCALATE":{"expect":"green","greenSince":"2026-12-28","reason":"One overdue failure notifies the liaison-map accountable organ once while preserving the escalation ladder."}}}

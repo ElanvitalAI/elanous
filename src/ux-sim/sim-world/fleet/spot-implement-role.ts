@@ -33,6 +33,7 @@ export interface SpotImplementResult {
   readonly ask: { written: number[]; file: number | null };
   readonly first: { path: string[]; roles: unknown; preemptible: unknown; handHeld: unknown; leases: string[] };
   readonly beforeProof: { outcome: string; why: unknown };
+  readonly split: unknown[];
   readonly proof: { outcome: string; roles: unknown; family: string | null; prs: unknown; leases: string[] };
   readonly place: { launches: Array<{ host: string; ids: string[]; env: Record<string, string> }>; permanentPin: Record<string, string> };
   readonly harvest: { goal: string; pregate: string | null };
@@ -92,6 +93,9 @@ export async function runSpotImplementScene(universe: string): Promise<SpotImple
     const beforeProof = { outcome: before.outcome, why: before.why ?? null };
 
     // ④ one real fleet capsule PASSed on it (the drill batch: done ⊕ PR) → the image's proof ⊕ the key lease → hand
+    // The proof goal is answered with «split it»: no body ran, so the image has neither passed nor failed. A real failure is one.
+    const answer = async (summary: string) => (await nodeHand({ ...w.deps(), readBatch: () => batchOut([{ id: 'G', state: 'failed', summary }]) }, 'hand-proof', sim1, 'fc-split', 'G')).outcome;
+    const split = [await answer('decompose G: split into 3 pieces → HQ writes and places them, this goal waits for them'), readHandProof(w.deps(), 'golden-aws'), await answer('incomplete blocked · could not start')];
     const pr = await nodeHand(w.deps(), 'hand-proof', sim1, 'fc-drill-1');
     const proof = { outcome: pr.outcome, roles: w.registry[sim1]?.roles, family: readHandProof(w.deps(), 'golden-aws')?.imageFamily ?? null,
       prs: (pr.proof as { envelopes?: Array<{ pr: number | null }> } | undefined)?.envelopes?.map(e => e.pr) ?? null, leases: [...leases] };
@@ -115,7 +119,7 @@ export async function runSpotImplementScene(universe: string): Promise<SpotImple
     const sim2 = Object.keys(w.registry).find(h => h !== sim1) ?? null;
     const second = { host: sim2, roles: sim2 ? w.registry[sim2]?.roles : null, leases: leases.slice(leasesBefore) };
 
-    return { ask: { written: asks, file: askFile.extra }, first, beforeProof, proof, place: { launches: launches.map(l => ({ ...l, env: { ...l.env } })), permanentPin: { account: permanentPin.account ?? '' } }, harvest, second };
+    return { ask: { written: asks, file: askFile.extra }, first, beforeProof, split, proof, place: { launches: launches.map(l => ({ ...l, env: { ...l.env } })), permanentPin: { account: permanentPin.account ?? '' } }, harvest, second };
   } finally { w.restoreEnv(); }
 }
 
@@ -133,8 +137,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       { ok: eq([r.first.roles, r.first.preemptible, r.first.leases], [['gate', 'test'], true, []]), reason: 'a spot worker got hand (or a key) before its capsule proof, or lacks the preemptible fact' },
       { ok: r.first.handHeld === 'no fleet capsule PASS yet on image golden-aws (spot-workers hand-proof)', reason: 'the held hand role did not say why' },
       { ok: eq(r.beforeProof, { outcome: 'none', why: 'no free host for ta-launch' }), reason: 'the conductor placed on a spot worker without the hand role' },
+      { ok: eq(r.split, ['again', null, 'fail']), reason: 'a proof goal that was split counted as a pass or a failure of the image' },
       { ok: eq(r.proof, { outcome: 'ok', roles: ['gate', 'test', 'hand'], family: 'golden-aws', prs: [777], leases: ['spot-aws-sim-1:brain-relay'] }), reason: 'the capsule PASS did not write the proof, lease the key (⊕ the HQ relay token) and add hand' },
-      { ok: r.place.launches.length === 1 && r.place.launches[0]!.host === 'spot-aws-sim-1' && eq(r.place.launches[0]!.env, { ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'vendor/sim-or-model', ELANOUS_CAPSULE_PROD_DISPATCH: '1' }), reason: 'the spot capsule was not launched with the OpenRouter brain env (or carried a codex pin)' },
+      { ok: r.place.launches.length === 1 && r.place.launches[0]!.host === 'spot-aws-sim-1' && eq(r.place.launches[0]!.env, { ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'vendor/sim-or-model', ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_CAPSULE_RELAY: '1' }), reason: 'the spot capsule was not launched with the OpenRouter brain env (or carried a codex pin)' },
       { ok: eq(r.place.permanentPin, { account: 'sim-codex-acct' }), reason: 'a permanent hand host lost its codex pin' },
       { ok: eq(r.harvest, { goal: 'done', pregate: 'queued' }), reason: 'the spot capsule result was not harvested into a pregate' },
       { ok: r.second.host === 'spot-aws-sim-2' && eq(r.second.roles, ['gate', 'test', 'hand']) && eq(r.second.leases, ['spot-aws-sim-2:brain-relay']), reason: 'the next worker of a proven image did not get hand (with its own key lease) at onboarding' },

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-AD4CAA7C35C06E5A1861-21405-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The focused landing guard tests complete without the repeated real export scan. Live PR state is not measured."
+    }
+  }
+}

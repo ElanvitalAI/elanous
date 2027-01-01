@@ -1,8 +1,9 @@
-import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseAllDocuments } from 'yaml';
+import { parseAllDocuments, stringify } from 'yaml';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { debug } from '../debug/log.js';
+import { graphDocument, isWeave } from '../graph-v2/graph-document.js';
 import { applyDecidedApprovals, raiseApprovalCard, type GraphApprovalCardDeps } from './graph-approval-card.js';
 import { shellQuote } from './approval-outcome.js';
 import type { GraphRunState } from './runner-types.js';
@@ -21,10 +22,15 @@ export interface GraphNotificationEvent {
 export interface GraphNotifyOptions {
   root?: string;
   graphsDir?: string;
+  /** Look at these graphs only, wherever they lie. A tick tells about its own graph; a folder with thousands of runs takes minutes. */
+  files?: readonly string[];
   dryRun?: boolean;
   send?: (message: string, event: GraphNotificationEvent) => Promise<void> | void;
   approvalCard?: Pick<GraphApprovalCardDeps, 'ledger'>;
 }
+
+/** How a step ended is news for a day. Without this the first look at an old graph would send every ending it ever had. */
+const NODE_NOTICE_MS = 24 * 60 * 60_000; // not-policy: how long an ending counts as news, not a limit that somebody tunes
 
 type NotificationSetting = boolean | string | { on?: string | string[]; enabled?: boolean };
 type NodeDeclaration = { node_id?: string; notify?: NotificationSetting };
@@ -41,29 +47,36 @@ function filesUnder(dir: string, extension: string): string[] {
     : entry.isFile() && entry.name.endsWith(extension) ? [join(dir, entry.name)] : []).sort();
 }
 
-function* graphDocuments(graphsDir: string): Generator<unknown> {
-  for (const file of [...filesUnder(graphsDir, '.yaml'), ...filesUnder(graphsDir, '.yml')].sort()) {
+function* graphDocuments(files: readonly string[]): Generator<unknown> {
+  for (const file of files) {
     for (const document of parseAllDocuments(readFileSync(file, 'utf8'))) {
       if (document.errors.length) throw document.errors[0];
-      yield document.toJS();
+      const value: unknown = document.toJS();
+      if (!isWeave(value)) { yield value; continue; }
+      // Only the names of the steps and their wish for a notice are read here; nothing of it runs. One graph that is still being
+      // written must not silence all the others.
+      try { yield graphDocument(stringify(value), file, { justToShow: true }); }
+      catch (error) { debug.log('graph.notify', 'unreadable-graph', { file, error: error instanceof Error ? error.message : String(error) }); }
     }
   }
 }
 
-function declarations(graphsDir: string): Map<string, Map<string, NodeDeclaration>> {
+function declarations(files: readonly string[]): Map<string, Map<string, NodeDeclaration>> {
   const graphs = new Map<string, Map<string, NodeDeclaration>>();
-  for (const doc of graphDocuments(graphsDir)) {
+  for (const doc of graphDocuments(files)) {
     if (!doc || typeof doc !== 'object' || Array.isArray(doc)) continue;
-    const graph = doc as { graph_id?: unknown; nodes?: unknown };
-    if (typeof graph.graph_id !== 'string' || !Array.isArray(graph.nodes)) continue;
+    const graph = doc as { apiVersion?: unknown; graph_id?: unknown; graph?: { id?: unknown }; nodes?: unknown };
+    const v2 = graph.apiVersion === 'elanous.dev/graph/v2';
+    const graphId = v2 ? graph.graph?.id : (graph.graph_id ?? graph.graph?.id);
+    if (typeof graphId !== 'string' || !Array.isArray(graph.nodes)) continue;
     const nodes = new Map<string, NodeDeclaration>();
     for (const raw of graph.nodes) {
-      if (raw && typeof raw === 'object' && typeof (raw as NodeDeclaration).node_id === 'string') {
-        const node = raw as NodeDeclaration;
-        nodes.set(node.node_id!, node);
-      }
+      if (!raw || typeof raw !== 'object') continue;
+      const node = raw as NodeDeclaration & { id?: unknown };
+      const nodeId = v2 ? node.id : (node.node_id ?? node.id);
+      if (typeof nodeId === 'string') nodes.set(nodeId, node);
     }
-    graphs.set(graph.graph_id, nodes);
+    graphs.set(graphId, nodes);
   }
   return graphs;
 }
@@ -94,10 +107,10 @@ export function formatApprovalMessage(event: Pick<GraphNotificationEvent, 'graph
 }
 
 /** Observe persisted runs only. Notification progress lives exclusively in the JSONL ledger. */
-export function collectGraphEvents(options: Pick<GraphNotifyOptions, 'root' | 'graphsDir'> = {}): GraphNotificationEvent[] {
+export function collectGraphEvents(options: Pick<GraphNotifyOptions, 'root' | 'graphsDir' | 'files'> = {}): GraphNotificationEvent[] {
   const root = options.root ?? effectiveInstanceRoot();
   const graphsDir = options.graphsDir ?? join(process.cwd(), 'graphs');
-  const graphs = declarations(graphsDir);
+  const graphs = declarations(options.files ?? [...filesUnder(graphsDir, '.yaml'), ...filesUnder(graphsDir, '.yml')].sort());
   const events: GraphNotificationEvent[] = [];
   const runRoot = join(root, 'graph-runs');
   let graphDirectories;
@@ -113,17 +126,18 @@ export function collectGraphEvents(options: Pick<GraphNotifyOptions, 'root' | 'g
     if (!nodes) continue;
     const runDir = join(runRoot, graphId);
     for (const entry of readdirSync(runDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (!entry.isFile() || !entry.name.endsWith('.json') || entry.name.endsWith('.decision.json')) continue;
+      if (!entry.isFile() || !entry.name.endsWith('.json') || entry.name.slice(0, -'.json'.length).includes('.json')) continue; // decisions, agent ticks … beside a run
       const file = join(runDir, entry.name);
       const state = JSON.parse(readFileSync(file, 'utf8')) as GraphRunState;
       if (state.graphId !== graphId || file !== join(runRoot, graphId, `${state.runId}.json`)) throw new Error(`run identity mismatch: ${file}`);
       if (!Array.isArray(state.nodes) || !Array.isArray(state.path) || state.dryRun) continue;
+      const recent = Date.now() - statSync(file).mtimeMs < NODE_NOTICE_MS;
       const visits = new Map<string, number>();
       for (const record of state.nodes) {
         const visit = (visits.get(record.nodeId) ?? 0) + 1;
         visits.set(record.nodeId, visit);
         const status = record.ok ? 'ok' : 'fail';
-        if (!nodes.has(record.nodeId) || !wantsNotification(nodes.get(record.nodeId)?.notify, 'node', status)) continue;
+        if (!recent || !nodes.has(record.nodeId) || !wantsNotification(nodes.get(record.nodeId)?.notify, 'node', status)) continue;
         events.push({ id: JSON.stringify([state.graphId, state.runId, 'node', record.nodeId, visit]),
           graphId: state.graphId, runId: state.runId, kind: 'node', nodeId: record.nodeId, visit, status,
           message: `Graph ${state.graphId} / run ${state.runId} — ${record.nodeId} #${visit}: ${status}` });
@@ -177,6 +191,16 @@ async function loadFlock(): Promise<FlockFn | null> {
   return loaded;
 }
 
+/** Before a tick: tell about this graph. A notice that cannot go out (no Telegram, offline) never keeps the graph from going on; it is tried again next time. */
+export async function tellAboutGraph(file: string, options: Omit<GraphNotifyOptions, 'files' | 'graphsDir'> = {}): Promise<void> {
+  try { await notifyGraphEvents({ ...options, files: [file] }); }
+  catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    debug.log('graph.notify', 'not-sent', { file, error: reason });
+    console.error(`graph notice not sent: ${reason}`);
+  }
+}
+
 export async function notifyGraphEvents(options: GraphNotifyOptions = {}): Promise<GraphNotificationEvent[]> {
   const root = options.root ?? effectiveInstanceRoot();
   const ledgerPath = join(root, 'graph-runs', 'notifications.jsonl');
@@ -190,7 +214,7 @@ export async function notifyGraphEvents(options: GraphNotifyOptions = {}): Promi
       if (!entry || typeof entry !== 'object' || typeof (entry as { id?: unknown }).id !== 'string') throw new Error(`invalid graph notification ledger: ${ledgerPath}`);
       sent.add((entry as { id: string }).id);
     }
-    return collectGraphEvents({ root, graphsDir: options.graphsDir }).filter((event) => !sent.has(event.id));
+    return collectGraphEvents({ root, graphsDir: options.graphsDir, files: options.files }).filter((event) => !sent.has(event.id));
   };
   if (options.dryRun) return collectFresh();
   const syncApprovals = () => {
@@ -200,7 +224,7 @@ export async function notifyGraphEvents(options: GraphNotifyOptions = {}): Promi
       debug.log('graph.approval-card', 'skipped', { graphId: undefined, runId: undefined, nodeId: undefined,
         decisionId: undefined, outcome: undefined, reason: error instanceof Error ? error.message : String(error) });
     }
-    for (const event of collectGraphEvents({ root, graphsDir: options.graphsDir })) {
+    for (const event of collectGraphEvents({ root, graphsDir: options.graphsDir, files: options.files })) {
       if (event.kind !== 'approval') continue;
       try {
         const state = JSON.parse(readFileSync(join(root, 'graph-runs', event.graphId, `${event.runId}.json`), 'utf8')) as GraphRunState;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ASKED-NINE-INSURANCE-PAPERS": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The simulated comparison sends the fictional question through the shipped command, passes four person reports to the join, and checks the joined answer and expired paper. The committed live row can honestly be not measured."
+    }
+  }
+}

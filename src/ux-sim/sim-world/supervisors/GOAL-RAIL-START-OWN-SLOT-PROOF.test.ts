@@ -231,21 +231,21 @@ test('the CEO slot comes out of the ordinary limit, so the total stays at max_ch
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('CLEAR-SWEEP-PIECES-STARVED: the check of main starts while the ordinary slots are full, one of its slot mates at a time', async () => {
+test('A measurement starts while the ordinary slots are full, one of its slot mates at a time', async () => {
   const h = busyHost();
   for (let i = 0; await h.launched(`ordinary-${i}`, 'graphs/triggers/pr-triage.yaml'); i++);
-  expect(await h.launched('four-hour-clear-sweep', 'graphs/triggers/four-hour-clear-sweep.yaml')).toBe(true);
-  expect(await h.launched('fed-observe', 'graphs/ops/fed-observe.yaml')).toBe(false); // they share the slot, not the ordinary queue
+  expect(await h.launched('fed-observe', 'graphs/ops/fed-observe.yaml')).toBe(true);
+  expect(await h.launched('stage-meter', 'graphs/triggers/stage-meter.yaml')).toBe(false); // they share the slot, not the ordinary queue
   expect(await h.launched('heal-agent', 'graphs/triggers/heal-agent.yaml')).toBe(true); // a measurement never keeps the repair waiting
   expect(await h.launched('op-landing-auditor', 'graphs/triggers/op-landing-auditor.yaml')).toBe(true); // nor does the audit wait for the numbers
-  h.end('four-hour-clear-sweep'); h.later(1);
+  h.end('fed-observe'); h.later(1);
   expect(await h.launched('stage-meter', 'graphs/triggers/stage-meter.yaml')).toBe(true); // or keep them waiting while it acts
   const { stages } = tickLoadPolicy(undefined, { stateRoot: '/nonexistent' }); const caps = loadRunTimeoutPolicy().perGraph;
   for (const [id, share] of stages) if (share.name === 'meter') expect(caps).toHaveProperty(id); // one slow reading is stopped at its own limit, not waited for
   h.end('stage-meter'); h.later(1);
-  expect(await h.launched('four-hour-clear-sweep', 'graphs/triggers/four-hour-clear-sweep.yaml')).toBe(true);
+  expect(await h.launched('fed-observe', 'graphs/ops/fed-observe.yaml')).toBe(true);
   expect(await h.launched('heal-agent', 'graphs/triggers/heal-agent.yaml')).toBe(false);
-  expect(await h.launched('four-hour-clear-sweep', 'graphs/triggers/four-hour-clear-sweep.yaml')).toBe(false);
+  expect(await h.launched('fed-observe', 'graphs/ops/fed-observe.yaml')).toBe(false);
 }, 60000);
 
 interface TriggerGraphDoc {
@@ -349,6 +349,7 @@ test('RELEASE-NIGHT-ALARMS-OWN-SLOT: real tickTriggers schedule hits both 2-minu
                     getSlots: h => config[h] ?? null,
                     setSlots: (h, n) => { config[h] = n; return true; },
                     hostUp: () => true,
+                    hostLoad: () => 90 / 18, // the load of this launcher's host: the check slots follow it since 12-26
                     requestCapacity: () => 'ok',
                     updateAll: () => true,
                     card: () => {},

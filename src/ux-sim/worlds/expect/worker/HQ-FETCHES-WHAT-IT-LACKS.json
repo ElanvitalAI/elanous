@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/HQ-FETCHES-WHAT-IT-LACKS": {
+      "expect": "green",
+      "reason": "HQ asks every rented server for the saved work it lacks, fetches just that within the bounds of a round, and says how old the oldest is that it still lacks.",
+      "greenSince": "2027-01-01 HQ-FETCHES-WHAT-IT-LACKS"
+    }
+  }
+}

@@ -65,7 +65,7 @@ export function engineMismatchScene(): { mismatch: string | null; unreported: st
  *  model it was asked for (a valid verdict of its own route).
  *  gemini-approved = the placement approved gemini-acp (fallback mark) and gemini answered · grok-approved-other = the placement
  *  approved grok but another engine answered · gemini = another engine answered with no placement approval · unreported. */
-export function routedReviewScene(answer: 'gemini-approved' | 'grok-approved-other' | 'gemini' | 'unreported' | 'terra' | 'same',
+export function routedReviewScene(answer: 'gemini-approved' | 'grok-approved-other' | 'gemini' | 'unreported' | 'unreported-all' | 'terra' | 'same',
   /** failure paths: the reviewer rows the loop gets (null = review.yaml gave none) · absent = the live policy rows */
   rows?: Readonly<Record<string, ReviewerChannelRow>> | null, extra: readonly string[] = []): {
   commands: string[][]; code: number; routes: string[]; persisted: string[]; ok: string[]; out: Record<string, unknown> | null; refused: string[]; errs: string[] } {
@@ -91,6 +91,7 @@ export function routedReviewScene(answer: 'gemini-approved' | 'grok-approved-oth
       commands.push([...args]);
       const model = asked(args);
       routes.push(model);
+      if (answer === 'unreported-all') return { stdout: verdict({ reviewer: 'agy-claude' }), stderr: '', status: 0 };
       if (answer === 'terra' && commands.length === 1) return { stdout: verdict({ respondedModel: DEFAULT_ROUTE_POLICY.routes['terra-third']!.model }), stderr: '', status: 0 };
       if (answer === 'same' || model !== ac.model) return { stdout: verdict({ respondedModel: model }), stderr: '', status: 0 };
       if (answer === 'gemini-approved') return { stdout: verdict({ reviewer: 'gemini-acp', respondedModel: modelOf('gemini-acp'), fallback: 'agy-claude placement: no eligible host' }), stderr: '', status: 0 };

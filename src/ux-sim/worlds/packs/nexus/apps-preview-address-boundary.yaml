@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: APPS-PREVIEW-ADDRESS-BOUNDARY
+    module: src/ux-sim/sim-world/nexus/apps-preview-address-boundary.ts

@@ -354,6 +354,11 @@ export function updateInstallProgress(status: string, requested: number | undefi
   return `Install: ${status} · Migration requested for ${requested ?? 'an unknown number of'} seats · Progress every 30s`;
 }
 
+/** Screens that rest while nobody looks: the server tells them when somebody comes (loop-view-visibility.ts). */
+export function restsUnseen(command: readonly string[] | null | undefined): boolean {
+  return loopViewAgentOf(command) !== undefined || !!command?.some((word, k) => word === 'loop' && command[k + 1] === 'trigger' && /^(?:loops|triggers)$/u.test(command[k + 2] ?? ''));
+}
+
 /** Pure mirror of loopViewPaneAgent (src/federation/up-plan.ts — no src/loop-agent import): extracts `<agent>` from `… loop view <agent>`. */
 export function loopViewAgentOf(command: readonly string[] | null | undefined): string | undefined {
   if (!command) return undefined;

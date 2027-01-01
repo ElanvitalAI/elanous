@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-BROKEN-WEB-BUILD-23C66A6A3B3E-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29 MAIN-BROKEN-WEB-BUILD-23C66A6A3B3E",
+      "reason": "origin/main (37b51bb1be92) builds apps/pwa cleanly (60 static pages, 2/2 exported), static-generation.ts bounds each Next.js export attempt to >=300s, static-generation.test.ts passes, and TRAIN-MANAGER main-web-build opens, cleans up mid-run, closes, and recurs on failure."
+    }
+  }
+}

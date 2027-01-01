@@ -61,8 +61,10 @@ test('selecting an earlier message switches to a fork and replaces the input wit
   await act(async () => { tree = create(<Host />); });
   const textarea = () => tree!.root.findByType('textarea');
   await act(async () => { textarea().props.onChange({ target: { value: 'old draft' } }); });
-  const buttons = tree!.root.findAll(node => node.type === 'button' && node.children.includes('Edit and restart from here'));
+  const buttons = tree!.root.findAll(node => node.type === 'button' && node.props['aria-label'] === 'Edit and restart from here');
   expect(buttons).toHaveLength(2);
+  // Beside the bubble: a row of its own under the message would leave a gap above the answer.
+  expect(buttons.map(button => button.parent!.props['data-elanous-message'])).toEqual(['user', 'user']);
   const before = listSessions({}, root);
   await act(async () => { buttons[0]!.props.onClick(); await new Promise(resolve => setTimeout(resolve, 30)); });
   expect(forkCalls).toBe(0);
@@ -77,7 +79,7 @@ test('selecting an earlier message switches to a fork and replaces the input wit
   expect(loadSession(active, root)?.messages.map(m => m.content)).toEqual(['first', 'answer']);
   expect(loadSession(source.id, root)?.messages.map(m => m.content)).toEqual(['first', 'answer', 'edit me', 'later']);
   await act(async () => { tree!.root.findByType(ChatInput).props.onSubmit('a new question'); });
-  const restartWhileAnswering = tree!.root.findAll(node => node.type === 'button' && node.children.includes('Edit and restart from here'));
+  const restartWhileAnswering = tree!.root.findAll(node => node.type === 'button' && node.props['aria-label'] === 'Edit and restart from here');
   expect(restartWhileAnswering).not.toEqual([]);
   expect(restartWhileAnswering.every(button => button.props.disabled)).toBe(true);
   expect(forkCalls).toBe(1);

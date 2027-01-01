@@ -41,7 +41,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       pregateStart: () => { throw Error('Unexpected pregate'); }, pregatePoll: () => null, prReady: () => false, mail: () => false,
     };
     const p = loadFleetConductorPolicy();
-    const d = { dir, runId: 'sim', now: new Date(at), ports, policy: { ...p, yield: { ...p.yield, explorationShare: 0, subagentShare: 0 } } };
+    const d = { dir, runId: 'sim', now: new Date(at), ports, policy: { ...p, yield: { ...p.yield, capsuleShare: 0, subagentShare: 0 } } };
     assert.equal(nodePlace(d).outcome, 'placed');
     host = 'sim-replacement';
     d.now = new Date('2026-12-22T05:00:00Z');

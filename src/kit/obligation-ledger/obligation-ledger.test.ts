@@ -1,7 +1,9 @@
 // kit/obligation-ledger — pure judgment on synthetic ledgers (ADMIN-STEWARD-LOOP). Literal expectations (OPS-RULES 11): no real
 // filing number, name or document path — ids SIM-* and paths /sim/*.
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { readObligationState } from './index.js';
 import { join } from 'node:path';
 import { dayOf, daysLeft, decideObligations, parseLedger, parseObligationPack, prepCard, questionsCard, rungOf, type ObligationPolicy } from './index.js';
 
@@ -9,6 +11,17 @@ const REPO = join(import.meta.dir, '..', '..', '..');
 const shipped = () => parseObligationPack(readFileSync(join(REPO, 'graphs', 'policies', 'admin-obligations.yaml'), 'utf8'));
 const policy: ObligationPolicy = { rungs: [30, 7, 1], midDays: 7, questionEveryDays: 7, dayOffsetMin: 540 };
 const ledger = (rows: string) => `version: 0\nitems:\n${rows}`;
+
+test('a failed state read is not a fresh empty state', () => {
+  const home = mkdtempSync(join(tmpdir(), 'obligation-read-'));
+  try {
+    expect(readObligationState(home)).toEqual({ carded: [], lastQuestionsAt: null });
+    symlinkSync(home, join(home, 'obligations.json'));
+    expect(() => readObligationState(home)).toThrow();
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
 
 describe('pack', () => {
   test('the shipped pack parses: instance key · consult card · mirrored kinds refused', () => {

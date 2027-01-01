@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-67143-PROOF": {
+      "expect": "green",
+      "reason": "The live talk proof and main's names and missing-key behavior both work through the real talk door.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

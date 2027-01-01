@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-50119-PROOF": {
+      "expect": "green",
+      "reason": "The L2b body passes and only a green receipt for the current head admits a landing tick.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

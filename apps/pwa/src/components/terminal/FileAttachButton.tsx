@@ -29,9 +29,13 @@ interface Props {
   chatLimits?: boolean;
   /** Bare webchat: hand raw files to the caller (browser-side read, no upload). */
   onLocalFiles?: (files: File[]) => void;
+  /** The chat sends the files up itself, so that a message can wait for them. */
+  onPicked?: (files: File[]) => void;
+  /** With its name next to the picture, as a line of a menu. */
+  named?: boolean;
 }
 
-export function FileAttachButton({ onAttached, chatLimits = false, onLocalFiles }: Props) {
+export function FileAttachButton({ onAttached, chatLimits = false, onLocalFiles, onPicked, named = false }: Props) {
   const { config } = useDaemon();
   const t = useWords();
   const [busy, setBusy] = useState(false);
@@ -41,6 +45,7 @@ export function FileAttachButton({ onAttached, chatLimits = false, onLocalFiles 
     const picked = takePickedFiles(ev.target);
     if (picked.length === 0) return;
     if (onLocalFiles) { onLocalFiles(picked); return; }
+    if (onPicked) { onPicked(picked); return; }
     if (!config.baseUrl) {
       toast.error(NEXUS_URL_MISSING);
       return;
@@ -96,6 +101,7 @@ export function FileAttachButton({ onAttached, chatLimits = false, onLocalFiles 
         className="flex min-h-11 min-w-11 items-center justify-center rounded p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
       >
         {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <FilePlus2 className="h-3.5 w-3.5" />}
+        {named && <span>{t('Files and photos')}</span>}
       </button>
       <input
         ref={inputRef}

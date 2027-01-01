@@ -11,13 +11,16 @@ const files = [
 export const simWorldScenarios = [{
   id: 'LANDING-LINE-STOPS-WHEN-TOLD',
   async run() {
-    for (const file of files) {
+    // Three programs that share nothing: side by side they take as long as the longest one. One after the other, twice (the replay), they took 23 s of the
+    // 30 s of the test on an idle server, and ran past it on a busy one (12-28). Every one is waited for and any red is the answer, in the order of the list.
+    const red = (await Promise.all(files.map(async file => {
       const child = Bun.spawn([process.execPath, 'test', file], { cwd: root, stdout: 'pipe', stderr: 'pipe' });
       const [stdout, stderr, code] = await Promise.all([
         new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
       ]);
-      if (code !== 0) return { ok: false, error: `${file} exited ${code}\n${stdout}\n${stderr}` };
-    }
+      return code === 0 ? null : `${file} exited ${code}\n${stdout}\n${stderr}`;
+    }))).filter(error => error !== null);
+    if (red.length) return { ok: false, error: red.join('\n') };
     return { ok: true };
   },
 }];

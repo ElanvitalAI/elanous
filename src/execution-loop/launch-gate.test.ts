@@ -75,6 +75,17 @@ describe('activeRunsForGoal', () => {
     }
   });
 
+  test('an open chat window is no goal run: it hides neither an absent goal nor a running one', () => {
+    const chat = run('running', { runId: 'run-chat', ptyRefs: [{ instance: 'prod', id: 'tui:1', kind: 'tui' }] });
+    const calls = [{ event: 'child-first-llm-call' as const, runId: 'run-chat', data: {} }, { event: 'child-first-tool-call' as const, runId: 'run-chat', data: {} }];
+    const load = (id: string) => id === 'run-chat' ? calls : ledger(goalId);
+    expect(activeRunsForGoal(goalId, { queryRuns: () => observation([chat]), loadLedger: load })).toEqual([]);
+    expect(activeRunsForGoal(goalId, { queryRuns: () => observation([chat, run('running')]), loadLedger: load })).toEqual([runId]);
+    // The same ledger in another terminal, or a start without a goal in a window, is still not known.
+    expect(activeRunsForGoal(goalId, { queryRuns: () => observation([run('running', { runId: 'run-chat' })]), loadLedger: load })).toBe('unknown');
+    expect(activeRunsForGoal(goalId, { queryRuns: () => observation([chat]), loadLedger: () => [{ event: 'start' as const, runId: 'run-chat', data: {} }] })).toBe('unknown');
+  });
+
   test('a live run with no goal ID stays unknown and preserves the reason', () => {
     const logs: Array<{ event: string; data: unknown }> = [];
     const log = spyOn(debug, 'log').mockImplementation((category, event, data) => {

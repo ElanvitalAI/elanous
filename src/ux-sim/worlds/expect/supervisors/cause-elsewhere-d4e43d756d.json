@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-D4E43D756D": {
+      "expect": "green",
+      "reason": "Detached self gate receives the launcher work item.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

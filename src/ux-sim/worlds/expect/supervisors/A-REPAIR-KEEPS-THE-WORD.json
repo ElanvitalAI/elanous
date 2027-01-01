@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-REPAIR-KEEPS-THE-WORD": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The repair of the failure record and the captain's repair carry the guarded word of the goal that failed; the repairs of ordinary goals stay ordinary."
+    }
+  }
+}

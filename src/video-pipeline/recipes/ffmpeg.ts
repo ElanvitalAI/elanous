@@ -1,5 +1,7 @@
 /** ⛔ ffmpeg 를 «부르는 한 자리» — 각 레시피가 따로 부르면 함정도 따로 밟는다. */
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { accessSync, constants, statSync } from 'node:fs';
+import { delimiter, join } from 'node:path';
 
 export interface RunResult {
   readonly ok: boolean;
@@ -10,8 +12,31 @@ export interface RunResult {
   readonly out: string;
 }
 
+function resolveMediaBinary(name: 'ffmpeg' | 'ffprobe'): string {
+  const override = name === 'ffmpeg' ? process.env.ELANOUS_FFMPEG_BIN : process.env.ELANOUS_FFPROBE_BIN;
+  if (override) return override;
+  const pathEntry = (process.env.PATH ?? '').split(delimiter).find((dir) => {
+    if (!dir) return false;
+    const candidate = join(dir, name);
+    try {
+      accessSync(candidate, constants.X_OK);
+      return statSync(candidate).isFile();
+    } catch {
+      return false;
+    }
+  });
+  return pathEntry ? join(pathEntry, name) : name;
+}
+
 export function run(bin: string, args: readonly string[], timeoutMs = 180_000, cwd?: string): RunResult {
-  const r = spawnSync(bin, [...args], { encoding: 'utf8', timeout: timeoutMs, cwd, env: process.env });
+  const executable = bin === 'ffmpeg' || bin === 'ffprobe' ? resolveMediaBinary(bin) : bin;
+  const r = spawnSync(executable, [...args], {
+    encoding: 'utf8',
+    timeout: timeoutMs,
+    killSignal: 'SIGKILL',
+    cwd,
+    env: process.env,
+  });
   // ⛔ 「죽었다」와 「거부했다」를 섞지 않는다 — 시그널로 죽으면 status 가 null 이다.
   return {
     ok: r.status === 0,
@@ -23,7 +48,7 @@ export function run(bin: string, args: readonly string[], timeoutMs = 180_000, c
 }
 
 export const ffmpeg = (args: readonly string[], t?: number, cwd?: string): RunResult =>
-  run(process.env.ELANOUS_FFMPEG_BIN || 'ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args], t, cwd);
+  run('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', ...args], t, cwd);
 
 /**
  * ⛔⭐⭐ 되읽기의 «단 하나의» 자 — 길이를 «컨테이너 헤더»가 아니라 ***센 프레임***으로 읽는다.
@@ -112,4 +137,33 @@ export function probeSoundEnd(path: string, thresholdDb = -45, minGap = 0.6):
   // 마지막 무음이 «파일 끝에 닿지 않으면» 꼬리가 아니다(0.05s 여유).
   if (lastEnd < dur - 0.05) return { dur, soundEnd: dur, tailSilence: 0 };
   return { dur, soundEnd: lastStart, tailSilence: dur - lastStart };
+}
+
+export interface MediaRunOptions { readonly timeoutMs: number; readonly signal?: AbortSignal; readonly cwd?: string; readonly env?: NodeJS.ProcessEnv }
+export type MediaRunResult = RunResult & { /** The program is not on this computer. */ readonly missing?: true; readonly timedOut?: true };
+/** The same one door for a caller that must not stand still meanwhile (the service of the chat): `run` holds the whole process. */
+export function runAsync(bin: string, args: readonly string[], o: MediaRunOptions): Promise<MediaRunResult> {
+  const executable = bin === 'ffmpeg' || bin === 'ffprobe' ? resolveMediaBinary(bin) : bin;
+  return new Promise((done) => {
+    const child = spawn(executable, [...args], { cwd: o.cwd, env: o.env ?? process.env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    let out = '', err = '', timedOut = false, over = false;
+    const end = (): void => {
+      // On Windows the program is a starter with the real one under it: both go.
+      if (process.platform === 'win32' && child.pid) spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
+      child.kill('SIGKILL');
+    };
+    const timer = setTimeout(() => { timedOut = true; end(); }, o.timeoutMs); // wait-reason: a media program that hangs is ended at its limit
+    const finish = (result: MediaRunResult): void => {
+      if (over) return;
+      over = true;
+      clearTimeout(timer);
+      o.signal?.removeEventListener('abort', end);
+      done(result);
+    };
+    child.stdout.setEncoding('utf8').on('data', (part: string) => { out += part; });
+    child.stderr.setEncoding('utf8').on('data', (part: string) => { err = (err + part).slice(-2_000_000); }); // not-policy: a long film tells its quiet places here
+    child.on('error', (error: NodeJS.ErrnoException) => finish({ ok: false, code: null, signal: null, err: error.message, out, ...(error.code === 'ENOENT' ? { missing: true as const } : {}) }));
+    child.on('close', (code, signal) => finish({ ok: code === 0, code, signal, err: err.trim(), out: out.trim(), ...(timedOut ? { timedOut: true as const } : {}) }));
+    if (o.signal?.aborted) end(); else o.signal?.addEventListener('abort', end, { once: true });
+  });
 }

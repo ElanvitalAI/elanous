@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/OPEN-FINDINGS-CLOSED-GUARDIAN-PULSE-ONE-AT-A-TIME": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The shipped pulse executes one turn and reports its holder to a concurrent command."
+    }
+  }
+}

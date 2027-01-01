@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/STUDIO-ADDS-ACTIONS": {
+      "expect": "green",
+      "reason": "Installed studio actions appear with their studios, reject dishonest kinds, and leave on removal",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

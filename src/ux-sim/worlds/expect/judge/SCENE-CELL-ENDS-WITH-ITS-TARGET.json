@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/SCENE-CELL-ENDS-WITH-ITS-TARGET": {
+      "expect": "green",
+      "greenSince": "SCENE-CELL-ENDS-WITH-ITS-TARGET",
+      "reason": "An order for the scene of another cell ends as done, never green, when that scene is green on main and two conversations saw no critical gap."
+    }
+  }
+}

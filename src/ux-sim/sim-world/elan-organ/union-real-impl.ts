@@ -31,7 +31,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         room: () => ({ slots: { alpha: 1, beta: 1, gamma: 1 }, skipped: [] }),
         remote: { leaseMs: 1, ready: async () => true, async run(host, raw) {
           const unit = parseGoalsText(JSON.stringify([raw]))[0]!;
-          assert.ok(unit.verb); assert.equal(unit.deliverable, 'code');
+          assert.ok(unit.verb); assert.equal(unit.deliverable, unit.verb === 'make' ? 'code' : 'document');
           assert.ok(heads.has(unit.base!)); // members of one wave start before a neighbour's commit is merged
           if (fault === 'lost' && unit.verb === 'make' && !lost) { lost = true; return { state: 'lost', detail: 'host lost' }; }
           const sha = (++serial).toString(16).padStart(40, '0');
@@ -46,7 +46,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           return { state: 'finished', envelope: { id: unit.id!, goal: unit.goal, lane: '', workerId: `body-${serial}`, left: [],
             ...(fault === 'unmeasured' ? {} : { measurement: { driver: 'child-harness', rss_mb: 1024, minutes: 60, source: 'synthetic' } }),
             state: reviewFail ? 'failed' : 'done', summary: reviewFail ? 'Review failed' : 'done', pid: serial, answeredBy: [{ provider: fault !== 'same-body' && raw.goal.includes(': review.') ? 'review-body' : 'make-body', model: 'synthetic' }], selectedBrain: { name: 'fixture', model: 'synthetic', provider: fault !== 'same-body' && raw.goal.includes(': review.') ? 'review-body' : 'make-body', billing: 'subscription' },
-            ...(fault === 'missing' ? {} : { code: payload }) } };
+            ...(unit.deliverable === 'document' ? { reply: 'Completed the requested review or investigation.' } : fault === 'missing' ? {} : { code: payload }) } };
         } },
       });
       const result = await runUnionImplementation(root, 'fixture-cell', 'A small change', {
@@ -57,7 +57,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           release(_organ, lease) { leases.delete(lease); } },
         accept: async (pr, head) => ({ pr, head, url: `https://example.invalid/repo/pull/${pr}`, mergeSha: head, checks: 'synthetic acceptance', landed: true }),
         pr: async () => { prs++; return 42; }, autopsy: async () => { autopsies++; return 'recover'; },
-      }, `sim-${fault}`);
+      }, `sim-${fault.replace(/[:.]/g, '-')}`);
       const success = ['none', 'lost', 'push-race'].includes(fault);
       assert.equal(result.ok, success, JSON.stringify(result)); 
       // Work that passed the union's own check is kept as an ordinary PR even when its review or its spread falls short.

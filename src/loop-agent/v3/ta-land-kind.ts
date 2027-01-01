@@ -157,7 +157,7 @@ export function liveTaLandDeps(env: BodyEnv): TaLandDeps {
     openCell(cellId, owner, priority, title, body, source) {
       try {
         const { spawnElanousSync } = require('../../instance/spawn-elanous.js') as typeof import('../../instance/spawn-elanous.js');
-        const r = spawnElanousSync(['release', 'checklist', 'add', cellId, title, '--owner', owner, '--kind', 'code', '--priority', priority, '--body', body, '--source', source],
+        const r = spawnElanousSync(['release', 'checklist', 'add', cellId, title, '--made-by', 'ta-land', '--owner', owner, '--kind', 'code', '--priority', priority, '--body', body, '--source', source],
           { encoding: 'utf8', timeout: 60_000, env: { ...process.env, ELANOUS_TRACK: 'OP' } });
         const tail = `${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-1)[0] ?? '';
         return r.status === 0 ? { ok: true, line: `칸 ${cellId} 추가 (주인 ${owner})` } : { ok: false, line: `칸 ${cellId} 추가 실패 rc=${r.status} ${tail.slice(0, 160)}` };

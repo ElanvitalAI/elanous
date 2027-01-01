@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-DRAWIO-VIEW": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The shipped viewer reads a temporary project's two-page file, switches pages, draws labels and positions, handles compressed pages and shows untrusted labels as text."
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ELAN-ASK-RUN-5724C893-242E-4BB7-9D67-E563E793F082-REST-OPEN": {
+      "expect": "green",
+      "reason": "Partial: preserves the Windows-first synthetic transport and records that Mac-first coverage and hardware completion are unmeasured.",
+      "greenSince": "2026-12-30",
+      "productFiles": [
+        "src/rtcu/cross-os-mac-to-windows-open.md"
+      ]
+    }
+  }
+}

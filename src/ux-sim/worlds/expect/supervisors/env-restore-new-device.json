@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ENV-RESTORE-NEW-DEVICE": {
+      "expect": "red",
+      "reason": "The second device must restore tools, sign-ins and shell keys through doctor after vault sync, and show one pinned Fix row for a missing tool.",
+      "redReason": "doctor does not restore the environment profile after vault sync"
+    },
+    "supervisors/GOAL-LAND-REPAIR-57484-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The real landing tick pins conflict, changed-file red and stale receipts, then lands PR 57484 exactly once from a same-head green receipt while checking the repaired env-restore implementation has no conflict markers."
+    }
+  }
+}

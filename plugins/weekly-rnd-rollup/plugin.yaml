@@ -5,7 +5,8 @@ version: 0.1.0
 description: Three R&D divisions, one checked rollup and one owner sign-off
 organ: graphs/loop-agents/_organs/weekly-rnd-rollup/organ.yaml
 trust: builtin
-capabilities: [proc:elanous]
+graphs: [graphs/weekly-rnd-package.yaml]
+capabilities: [proc:elanous, weekly-rnd]
 skills:
   - { id: weekly-rnd-rollup, path: skills/weekly-rnd-rollup }
 handlers:

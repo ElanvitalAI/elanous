@@ -5,6 +5,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { guardianRoomTick, usdPerLand, type RoomWait } from '../../../kit/fleet-conductor/room-limits.js';
 import { fleetRoomRows, type FleetStageCap } from '../../../kit/stage-slots/live.js';
+import { writeGuardianTick } from '../../../kit/liaison/guardian-tick-record.js';
+import { writeSituation } from '../../../kit/liaison/live.js';
 import { coordinatorKpi } from '../../../loop-agent/v3/tick-kpi.js';
 import type { SimWorldScenario } from '../types.js';
 import { goal, world } from './fleet-place-in-two-minutes.js';
@@ -60,11 +62,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const stale = look(140, null);
     assert.deepEqual(stale.kpi, { goal_room_wait_min: null, vm_usd_per_land: null });
 
-    // Its first number is this one, and an unmeasured one is not «met».
+    // Its first number is this one, read from the picture all seats share, and an unmeasured one is not «met».
+    const picture = (min: number) => writeSituation(state, { now: at(min).toISOString(), targets: { landsPerH: 20, greensPerH: 10 }, landsLastHour: 0, greensLastHour: 0, land: { readyToLand: 0, slots: 1 },
+      hands: { free: [], holdingIdle: [] }, frozen: [], readyCells: 0, awaitingPregate: [] }, undefined, { reviewCap: () => 1 })?.goalRoomWaitMin;
+    assert.equal(picture(140), null);
     assert.equal(coordinatorKpi('guardian', 'GUARDIAN', state, at(140))?.ok, null);
     await pass(150); await pass(160); look(161, 0.8);
+    const waited = (ids.length + 4) * 60;
+    assert.equal(picture(161), waited);
     const kpi = coordinatorKpi('guardian', 'GUARDIAN', state, at(161));
     assert.deepEqual([kpi?.ok, kpi?.line.startsWith('goal_room_wait_min ')], [ids.length * 60 <= 600, true]);
+    // What GUARDIAN writes after its tick is this number too, and never another one under its name.
+    writeGuardianTick(state, at(161).toISOString(), {});
+    const said = (JSON.parse(readFileSync(join(state, 'loop-agents/guardian/last-tick.json'), 'utf8')) as { kpiLine: string }).kpiLine;
+    assert.ok(said.startsWith(`goal_room_wait_min ${waited} `), said);
     // $6 of spots, $3.5 an hour of fixed servers for ten hours, 50 landings. Nothing landed is not «free».
     assert.deepEqual([usdPerLand(6, 3.5, 10, 50), usdPerLand(6, 3.5, 10, 0), usdPerLand(6, null, 10, 50)], [0.82, null, null]);
     recorder.event('room-wait', { limits: first.goals, kpi: second.kpi });

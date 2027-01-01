@@ -2,8 +2,9 @@
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { submit, type Job } from '../../../kit/gate-desk/index.js';
-import { liveDeskStore, loadJobKinds, runPregateLightJob } from '../../../kit/gate-desk/live.js';
+import { dispatchOnce, fileDeskStore, interruptAttempt, parseJobKinds, submit, type Job } from '../../../kit/gate-desk/index.js';
+import { interruptSpotJobs, liveDeskStore, loadJobKinds, runPregateLightJob, settlePullPregateJob } from '../../../kit/gate-desk/live.js';
+import { acceptPullReceipt, makePullReceiptUpload } from '../../../kit/gate-desk/pull.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 function git(cwd: string, args: readonly string[]): string {
@@ -167,4 +168,53 @@ function recoveryScene(refusal: boolean): SimWorldScenario {
   };
 }
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [recoveryScene(false), recoveryScene(true)];
+export const simWorldScenarios: readonly SimWorldScenario[] = [
+  recoveryScene(false),
+  recoveryScene(true),
+  {
+    id: 'QUALITY-GO-ON-FROM-STEP-PARTIAL-RECEIPT',
+    title: 'Partial: interrupted attempts preserve only their own receipts',
+    async run(ctx) {
+      const kinds = parseJobKinds(readFileSync(new URL('../../../../graphs/policies/job-kinds.yaml', import.meta.url), 'utf8'));
+      const store = fileDeskStore(join(ctx.universeRoot, 'desk'), () => 1000);
+      const deps = {
+        nowMs: 1000, runnerHost: 'hq', alive: () => true, kill: () => {}, launch: () => 42,
+        room: (lane: string) => lane === 'pregate' ? [{ host: 'spot1', free: 2 }] : [], registryHosts: () => new Set(['spot1']),
+      };
+      const run = (pr: string, receiptAttempt: number) => {
+        const job = submit(store, kinds, { kind: 'pregate-light', by: 'SIM', params: { pr, head: 'a'.repeat(40) } }, 0).job;
+        dispatchOnce(store, kinds, deps);
+        const running = store.read(job.key)!;
+        const dir = join(store.root, 'receipts', job.key);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(join(dir, 'receipt.json'), JSON.stringify({ key: job.key, kind: 'pregate-light', attempt: receiptAttempt, params: { pr, head: 'a'.repeat(40) }, steps: [{ name: 'focused', exit: 0 }] }));
+        interruptAttempt(store, running, deps);
+        const partial = JSON.parse(readFileSync(join(dir, '1.partial.json'), 'utf8')) as { receiptPath?: string };
+        return { queued: store.read(job.key), copied: existsSync(join(dir, 'interrupted-1.json')), partial };
+      };
+      const current = run('101', 1);
+      const stale = run('102', 2);
+      // A complete result uploaded before the host disappears must not be thrown away by the spot watcher.
+      const stateRoot = join(ctx.universeRoot, 'hq'), seatState = join(ctx.universeRoot, 'seat');
+      const liveStore = liveDeskStore(stateRoot);
+      const head = 'b'.repeat(40), id = 'c'.repeat(32), host = 'spot2';
+      const live = submit(liveStore, loadJobKinds(), { kind: 'pregate-light', by: 'SIM', params: { pr: '103', head } }, 0).job;
+      liveStore.write({ ...live, status: 'running', host, remoteRun: { id, transport: 'pull', delta: null } });
+      const stdout = '__GATE_DESK_PREGATE_BEGIN__\n' + JSON.stringify({ head, grade: 'L2', focused: ['src/a.test.ts'], steps: [{ name: 'diff-check', exit: 0 }, { name: 'focused', exit: 0 }, { name: 'changed-tsc', exit: 0 }], failure: null }) + '\n__GATE_DESK_PREGATE_END__\n';
+      const upload = makePullReceiptUpload({ id, jobKey: live.key, attempt: 1, host, head }, { rc: 0, ms: 20, stdout, stderr: '\n__GATE_REMOTE_RC=0\n' });
+      const accepted = acceptPullReceipt(stateRoot, upload);
+      interruptSpotJobs(stateRoot, host, 1000);
+      const retained = liveStore.read(live.key);
+      const runner = { local: () => ({ rc: 0, stdout: '', stderr: '' }), ssh: () => { throw new Error('lost host'); } };
+      const settled = settlePullPregateJob(stateRoot, live.key, 1, { pregateBoundary: { seatState, runner, pull: true } });
+      const checks = {
+        current: current.queued?.status === 'queued' && current.queued.attempt === 2 && current.copied,
+        stale: stale.queued?.status === 'queued' && stale.queued.attempt === 2 && !stale.copied && !stale.partial.receiptPath,
+        completed: accepted.ok && retained?.status === 'running' && retained.attempt === 1 && settled?.status === 'done' && settled.result?.rc === 0,
+      };
+      ctx.recorder.event('partial-interruption-evidence', { checks });
+      const failed = Object.entries(checks).filter(([, ok]) => !ok).map(([name]) => name);
+      return failed.length ? simWorldFailure('interruption evidence checks failed: ' + failed.join(', ') + ' ' + JSON.stringify({ accepted, retained, settled })) : { ok: true };
+    },
+  },
+];

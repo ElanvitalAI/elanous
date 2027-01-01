@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COREFIX-50072": {
+      "expect": "green",
+      "reason": "Acquisition restores the original state and capability lookup is isolated to printer steps.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

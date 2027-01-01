@@ -6,6 +6,7 @@
 import { describe, test, expect } from 'bun:test';
 import { parseOpenAISSELines, parseAnthropicSSELines, streamLLMWithTools, observeRequestTools, type LLMStreamEvent, type LLMProvider, type LLMMessage } from '../src/llm.js';
 import { compactForLog, debug } from '../src/debug/log.js';
+import { resetUserConfig, setUserConfigOverlay } from '../src/user-config.js';
 
 async function collect(gen: AsyncGenerator<LLMStreamEvent, void, unknown>): Promise<LLMStreamEvent[]> {
   const out: LLMStreamEvent[] = [];
@@ -166,9 +167,11 @@ describe('streamLLMWithTools', () => {
     // ("Checking...") still streams to the user via onText and is preserved in
     // the structured transcript (onTurnComplete) — it just isn't the answer.
     expect(final).toBe(' done.');
-    // onText streams all text deltas across turns (both visible to the user);
-    // filter the empty-delta finalization emits the loop uses to normalize.
-    expect(textChunks.filter(Boolean)).toEqual(['Checking...', ' done.']);
+    // onText streams all text deltas across turns (both visible to the user),
+    // inserting a paragraph break (\n\n) before a post-tool round's first
+    // visible text (#37833, #39361); filter the empty-delta finalization emits
+    // the loop uses to normalize.
+    expect(textChunks.filter(Boolean)).toEqual(['Checking...', '\n\n done.']);
     expect(calls).toEqual([{ name: 'echo', args: { x: 'hi' } }]);
     expect(results).toEqual([{ name: 'echo', result: { echoed: 'hi' } }]);
   });
@@ -197,6 +200,17 @@ describe('streamLLMWithTools', () => {
     });
     const wasDiagEnabled = debug.isDiagEnabled();
     debug.setDiagEnabled(true);
+    // Isolate from host ~/.elanous/config.json and seat/body env vars
+    // (`COORD_ID`, `ELANOUS_ELAN_BODY`, `seats/<SEAT>/` cwd) so `gpt-5.4`
+    // (`codex` family) is deterministically unbounded while `claude-*` stays finite.
+    setUserConfigOverlay((cfg) => ({
+      ...cfg,
+      llm: {
+        ...cfg.llm,
+        answerPriority: 'quality',
+        maxTurns: undefined,
+      },
+    }));
     try {
       await streamLLMWithTools(
         [{ role: 'user', content: 'unbounded budget' }] as LLMMessage[],
@@ -205,6 +219,8 @@ describe('streamLLMWithTools', () => {
           provider: fakeProvider([[{ type: 'text', delta: 'done' }]]),
           model: 'gpt-5.4',
           tools: [{ name: 'noop', description: '', parameters: {} }],
+          seatLoop: false,
+          bodyLoop: false,
         },
       );
       await streamLLMWithTools(
@@ -215,6 +231,8 @@ describe('streamLLMWithTools', () => {
           model: 'claude-3-opus',
           tools: [{ name: 'noop', description: '', parameters: {} }],
           maxTurns: Number.NEGATIVE_INFINITY,
+          seatLoop: false,
+          bodyLoop: false,
         },
       );
       await streamLLMWithTools(
@@ -225,6 +243,8 @@ describe('streamLLMWithTools', () => {
           model: 'claude-3-sonnet',
           tools: [{ name: 'noop', description: '', parameters: {} }],
           maxTurns: Number.NaN,
+          seatLoop: false,
+          bodyLoop: false,
         },
       );
       await streamLLMWithTools(
@@ -235,9 +255,13 @@ describe('streamLLMWithTools', () => {
           model: 'claude-3-haiku',
           tools: [{ name: 'noop', description: '', parameters: {} }],
           maxTurns: 4,
+          seatLoop: false,
+          bodyLoop: false,
         },
       );
     } finally {
+      setUserConfigOverlay(null);
+      resetUserConfig();
       debug.setDiagEnabled(wasDiagEnabled);
       unregister();
     }

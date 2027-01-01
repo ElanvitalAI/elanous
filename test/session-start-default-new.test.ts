@@ -24,6 +24,7 @@ import {
   takePendingAttachSessionId,
 } from '../src/session/index.js';
 import { ptyAvailable, startPty, unregisterPty } from '../src/pty-shell/registry.js';
+import { prodInstanceRoot } from '../src/instance/resolve.js';
 
 const root = new URL('../', import.meta.url).pathname;
 
@@ -421,7 +422,9 @@ describe('진입점 배선 — 모든 기본이 «새 세션»', () => {
 describe('실물 진입점 — elanous chat · agent (가짜 로컬 LLM · 격리 HOME)', () => {
   test('인자 없음 → 매번 새 세션 · --continue → 직전 활성 세션 · --resume <id> → 그 세션 · agent 도 같은 기본', async () => {
     const home = mkdtempSync(join(tmpdir(), 'elanous-h8-cli-'));
-    const configDir = join(home, 'state');
+    // A test universe deliberately fences HTTP providers; use an operating root
+    // inside this disposable HOME to exercise only the loopback recording server.
+    const configDir = prodInstanceRoot(home);
     const readyPath = join(home, 'llm-ready.txt');
     const serverPath = join(home, 'llm-server.ts');
     mkdirSync(configDir);
@@ -432,16 +435,20 @@ describe('실물 진입점 — elanous chat · agent (가짜 로컬 LLM · 격�
     const bodyPath = join(home, 'llm-bodies.jsonl');
     writeFileSync(serverPath, `const readyPath = process.argv[2]!; const bodyPath = process.argv[3]!; const server = Bun.serve({ port: 0, async fetch(req) { (await import('node:fs')).appendFileSync(bodyPath, await req.text() + '\\n'); return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\\n\\ndata: [DONE]\\n\\n', { headers: { 'content-type': 'text/event-stream' } }); } }); await Bun.write(readyPath, String(server.port));`);
     const env: Record<string, string | undefined> = { ...process.env };
+    for (const key of Object.keys(env)) if (key.startsWith('ELANOUS_')) delete env[key];
     for (const key of [
       'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_DATA_HOME', 'XAI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY',
-      'GEMINI_API_KEY', 'OPENROUTER_API_KEY', 'CODEX_HOME', 'ELANOUS_HARNESS_SPACE', 'ELANOUS_HARNESS_SPACE_ID',
+      'GEMINI_API_KEY', 'OPENROUTER_API_KEY', 'CODEX_HOME', 'BUN_TEST',
     ]) delete env[key];
+    env.NODE_ENV = 'production';
+    env.ELANOUS_LLM_MODE = 'real';
+    env.ELANOUS_TEST_FAKE_LLM = '0';
     const server = Bun.spawn([process.execPath, serverPath, readyPath, bodyPath], { env: env as Record<string, string> });
     try {
       for (let attempts = 0; !existsSync(readyPath) && attempts < 100; attempts += 1) await Bun.sleep(30);
       const port = readFileSync(readyPath, 'utf8').trim();
       const run = (args: string[], tail: string[] = ['--json', 'hello'], input?: string): string => {
-        const result = spawnSync(process.execPath, ['bin/elanous.mjs', `--test=${configDir}`, ...args, ...tail], {
+        const result = spawnSync(process.execPath, ['bin/elanous.mjs', ...args, ...tail], {
           ...(input !== undefined ? { input } : {}),
           cwd: root,
           env: {

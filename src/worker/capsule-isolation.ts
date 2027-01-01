@@ -9,6 +9,41 @@ import { readsOnly } from './capsule-tools.js';
 import { runSnapshotTool, snapshotToolSpecs } from './capsule-snapshot-tools.js';
 export type IsolationLevel = 'L0' | 'L1' | 'L2a' | 'L2b' | 'L3';
 export interface CapsuleWorkspace { readonly level: IsolationLevel; readonly tag: string }
+export type CopyOnWriteBackend = 'clonefile' | 'overlay' | 'fuse-overlayfs' | 'reflink' | 'copy';
+
+export interface CopyOnWriteBackendSelection {
+  readonly platform: NodeJS.Platform | string;
+  readonly uid?: number;
+  readonly available: readonly CopyOnWriteBackend[];
+}
+
+/**
+ * Pick a backend that can write above a sealed snapshot without making the
+ * lower tree writable. Linux overlayfs needs a privileged mount; an
+ * unprivileged capsule must therefore prefer fuse-overlayfs and skip a bare
+ * overlayfs probe when fuse is absent. The caller supplies probes so this
+ * decision stays deterministic and does not turn a failed mount into success.
+ */
+export function selectSealedLowerCowBackend(input: CopyOnWriteBackendSelection): CopyOnWriteBackend | null {
+  const available = new Set(input.available);
+  if (input.platform === 'darwin') {
+    if (available.has('clonefile')) return 'clonefile';
+    if (available.has('copy')) return 'copy';
+    return null;
+  }
+  if (input.platform === 'win32') return available.has('copy') ? 'copy' : null;
+  if (input.platform === 'linux') {
+    const privileged = input.uid === undefined || input.uid === 0;
+    if (privileged && available.has('overlay')) return 'overlay';
+    if (!privileged && available.has('fuse-overlayfs')) return 'fuse-overlayfs';
+    if (available.has('reflink')) return 'reflink';
+    if (available.has('copy')) return 'copy';
+    return null;
+  }
+  return available.has('copy') ? 'copy' : null;
+}
+
+export const selectCopyOnWriteBackend = selectSealedLowerCowBackend;
 const LEVELS: readonly IsolationLevel[] = ['L0', 'L1', 'L2a', 'L2b', 'L3'];
 export function maxIsolationLevel(a?: unknown, b?: unknown): IsolationLevel | undefined {
   const ia = typeof a === 'string' ? LEVELS.indexOf(a as IsolationLevel) : -1;
@@ -57,6 +92,10 @@ export function isolationTags(params: Readonly<Record<string, unknown>>, read: I
   if (typeof params.expectedMinutes === 'number' && params.expectedMinutes > bounded(policy.duration, read, policy.duration.max)) tags.push('risk:long');
   return tags;
 }
+/** SAME-GUARD-AT-THE-DESK (12-30): a contract row with any class but `none`, `unknown` too, is no work for a subagent. The server refuses it there;
+ *  the desk that places the goal asks this same question, so such a goal goes to a child harness at once (12-30: 11 were sent to a server first). */
+export const contractIsGuarded = (contract?: { readonly core: readonly { readonly security4: string }[] } | null): boolean =>
+  (contract?.core ?? []).some(c => c.security4 !== 'none');
 /** The conductor's question: may HQ hand this level to a subagent now? No ledger row is the closed answer (the lowest level), so dropping or
  *  expiring the value never opens code writing. A pad has no copy of the ledger: it obeys the level HQ chose, within subagentMayHold. */
 export const subagentCeilingAllows = (level: IsolationLevel, read: IsolationReader): boolean => subagentMayHold(level, read)
@@ -68,10 +107,33 @@ export function validateSubagentWorkspace(w: CapsuleWorkspace, read: IsolationRe
   if (!subagentMayHold(w.level, read))
     throw new Error(JSON.stringify({ code: 'workspace-requires-child-harness', ...w }));
 }
+/** One-step upward promotion on the isolation ladder (L0 -> L1 -> L2a -> L2b -> L3 -> null). */
+export function promoteIsolationStep(level: IsolationLevel): IsolationLevel | null {
+  const index = policy.levels.indexOf(level);
+  if (index < 0 || index + 1 >= policy.levels.length) return null;
+  return policy.levels[index + 1]!;
+}
+const SERVICE_START_PATTERNS: readonly RegExp[] = [
+  /\bsystemctl\s+(?:start|restart|reload|enable)\b/i,
+  /\bservice\s+\S+\s+(?:start|restart|reload)\b/i,
+  /\blaunchctl\s+(?:load|bootstrap|start|kickstart)\b/i,
+  /\bdocker(?:\s+compose)?\s+(?:up|start)\b/i,
+  /\bdocker\s+run\b(?=.*(?:-d\b|--detach\b))/i,
+  /\b(?:pm2|supervisorctl)\s+(?:start|restart)\b/i,
+  /(?:^|[;&|]\s*)(?:setsid|nohup)\s+/i,
+];
+/** Return a promotion reason when an L2b tool call crosses an L3 effect boundary (e.g., service start). */
+export function l2bPromotionReason(toolName: string, args: Readonly<Record<string, unknown>>): string | null {
+  if (toolName !== 'Bash' && toolName !== 'PtyShell') return null;
+  const cmd = typeof args.command === 'string' ? args.command : typeof args.cmd === 'string' ? args.cmd : '';
+  if (!cmd) return null;
+  return SERVICE_START_PATTERNS.some(re => re.test(cmd)) ? 'service-start' : null;
+}
 /** Pool boundary: immutable, git-free root pinned until release. On owner loss, retain while a workspace ledger row references its lower. */
 export interface SnapshotLease { root: string; snapshotHit?: boolean; release(): void | Promise<void> }
 export type CapsuleWorkspaceRow = CapsuleWorkspace & {
   readonly goal: string;
+  readonly backend?: string;
   readonly root: string | null;
   readonly kind?: 'workspace' | 'tool-refused' | 'watch';
   readonly overReach?: boolean | number;
@@ -85,6 +147,12 @@ export interface IsolationPorts {
   read?: IsolationReader;
   acquireSnapshot?: (repo: string, base: string, stateRoot: string, workspace: CapsuleWorkspace) => Promise<SnapshotLease>;
   record?: (row: CapsuleWorkspaceRow) => void;
+  cowBackend?: import('./capsule-cow.js').CowBackendKind;
+  measureHost?: () => import('./fleet-batch-capacity.js').BatchHost;
+  testSlotWaitMs?: { readonly maxWaitMs: number; readonly pollMs: number };
+  testPeakMb?: number;
+  testSlotGate?: import('./capsule-cow.js').TestSlotGate;
+  /** ASK-THE-DOCTOR: what a body asks before it ends blocked (absent: nobody; the live driver asks over the relay) */
   askDoctor?: import('./ask-doctor.js').AskDoctor;
 }
 export function recordCapsuleWorkspace(stateRoot: string, row: CapsuleWorkspaceRow): void {

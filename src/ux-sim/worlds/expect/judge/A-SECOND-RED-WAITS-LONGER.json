@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/A-SECOND-RED-WAITS-LONGER": {
+      "expect": "green",
+      "greenSince": "A-SECOND-RED-WAITS-LONGER",
+      "reason": "From the second red at the same head on, the wait before the next run doubles up to six hours; a new head, a changed scene or promise, a run without a result, a server fault and a hand that asks by name go at once; a head without the implementation waits for a new head and its cell says so once."
+    }
+  }
+}

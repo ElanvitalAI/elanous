@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SPOT-OWN-RETIRE-IS-NOT-A-RECLAIM
+    module: src/ux-sim/sim-world/supervisors/SPOT-OWN-RETIRE-IS-NOT-A-RECLAIM.ts

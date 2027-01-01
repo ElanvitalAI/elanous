@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-PREVIEW-ARCHIVED-SNAPSHOT": {
+      "expect": "green",
+      "reason": "A retired snapshot shows an unavailable and possibly archived message instead of the newer page.",
+      "greenSince": "2026-12-31 ELAN-ASK-RUN-1E7B0C81-BF0D-419F-9162-28D42DAC9B7A-3"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58890-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-58890",
+      "reason": "PR #58890 merges origin/main with a non-empty proof scene and lands on a green same-head receipt while refusing stale/red heads."
+    }
+  }
+}

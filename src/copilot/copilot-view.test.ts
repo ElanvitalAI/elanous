@@ -5,7 +5,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CopilotEvent } from './events.js';
-import { loadCopilotPolicy } from './goal.js';
+import { loadCopilotPolicy, parseClarified } from './goal.js';
 import { runCopilotGoal } from './graph.js';
 import { SIM_GOALS, createSimWorld, type SimGoal } from '../ux-sim/sim-world/copilot/copilot-world.js';
 import { answerNote, copilotView, memberLabel } from './copilot-view.js';
@@ -71,6 +71,14 @@ describe('copilotView over the conductor stream', () => {
     const answered = copilotView(await runGoal(asking, { answer: (c) => Object.fromEntries(c.questions.map((q) => [q, 'Solar 1.0'])) }));
     expect(answered.needsYou).toEqual([]);
     expect(answered.finished?.verdict).toBe('done');
+  });
+
+  test('choice rows remain aligned and invalid options fall back to text', () => {
+    const goal = parseClarified(JSON.stringify({ questions: ['Color?', 'Size?'], choices: [['Red', 'Blue'], ['one\nline', 'two']] }), loadCopilotPolicy());
+    expect('questions' in goal && goal.questions).toEqual(['Color?', 'Size?']);
+    expect('choices' in goal && goal.choices).toEqual([['Red', 'Blue'], []]);
+    const legacy = parseClarified(JSON.stringify({ questions: ['Name?'] }), loadCopilotPolicy());
+    expect('choices' in legacy).toBe(false);
   });
 
   test('the answer note is one numbered line per question (what the live port reads)', () => {

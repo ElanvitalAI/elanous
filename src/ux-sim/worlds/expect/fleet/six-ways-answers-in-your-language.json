@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ANSWERS-IN-YOUR-LANGUAGE": {
+      "expect": "green",
+      "reason": "Every member receives the Korean answer and preservation rule, including with English material.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

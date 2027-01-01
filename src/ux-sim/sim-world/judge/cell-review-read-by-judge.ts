@@ -71,7 +71,8 @@ export const simWorldScenarios: SimWorldScenario[] = [{ id: ID, title: 'The judg
   assert('E1', 'security-reviewed work ignores a failed cell record', true, securityReviewed.signed);
   for (const title of ['money', 'deletion', 'customer']) {
     const sensitive = await judge(title, { ...original, newCoreFindings: ['new bug'] }, { sensitiveTitle: title, oldClear: true });
-    assert('E1', `${title} work ignores a failed cell record`, true, sensitive.signed);
+    // The failed record is not what stops it (it would say «new core finding»): such a cell waits for a held proof and DIRECTOR's reading.
+    assert('E1', `${title} work ignores a failed cell record`, true, !sensitive.signed && sensitive.why.includes('is signed only by a held scene proof') && !sensitive.why.includes('new core finding'));
   }
   const failedOverClear = await judge('old-clear', { ...original, newCoreFindings: ['new bug'] }, { oldClear: true });
   assert('E1', 'new core finding overrides old clear reviews', false, failedOverClear.signed); assert('E1', 'overriding finding is named', true, failedOverClear.why.includes('new core finding'));

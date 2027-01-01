@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-MEMBERS-HAVE-NAMES": {
+      "expect": "green",
+      "reason": "Document names distinguish attempts in all six ways, including members sharing a body.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

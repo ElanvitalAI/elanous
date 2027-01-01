@@ -39,7 +39,7 @@ test('red and undecided yellow fail while known issues, moves and blocked stay s
   setItem('0.2.6', 'known', { disposition: 'known-issue', evidence: 'tracked issue' }, 'TC');
   setItem('0.2.6', 'moved', { disposition: 'move' }, 'TC');
   setItem('0.2.6', 'blocked', { disposition: 'block' }, 'TC');
-  setItem('0.2.6', 'green', { status: 'green', disposition: 'block' }, 'TC');
+  setItem('0.2.6', 'green', { status: 'green', disposition: 'block' }, 'OP');
   setItem('0.2.6', 'done', { status: 'done' }, 'TC');
   const original = summarizeChecklist(listChecklist('0.2.6'));
   const { code, result } = node(root, '0.2.6');
@@ -228,9 +228,11 @@ test('CLI disposition set and piped 100-item status JSON remain complete', () =>
   const items = Array.from({ length: 100 }, (_, index) => ({ id: `K${index}`, title: `title ${index} ${'long description '.repeat(45)}`, status: 'yellow', updatedAt: new Date().toISOString(), updatedBy: 'TC' }));
   writeFileSync(join(dir, 'checklist.json'), JSON.stringify({ version: '0.2.6', released: '', dev: '', items, history: [] }));
   // An ambient ELANOUS_CONFIG_DIR (train/pod shells) makes the CLI print a deprecation line on stdout; the explicit --config-dir below is the only config input.
-  const { ELANOUS_CONFIG_DIR: _ambientConfigDir, ...cleanEnv } = process.env;
-  const env = { ...cleanEnv, HOME: join(root, '..'), ELANOUS_STATE_DIR: root };
+  // This subprocess is an isolated CLI test, not a production capsule dispatch.
+  const { ELANOUS_CONFIG_DIR: _ambientConfigDir, ELANOUS_CAPSULE_PROD_DISPATCH: _capsuleDispatch, ...cleanEnv } = process.env;
+  const env = { ...cleanEnv, HOME: root, ELANOUS_STATE_DIR: root };
   const set = spawnSync('bun', ['bin/elanous.mjs', '--config-dir', root, '--test', 'release', 'checklist', 'set', 'K0', '--version', '0.2.6', '--disposition', 'known-issue'], { cwd: repo, encoding: 'utf8', env });
+  if (set.status !== 0) throw new Error(`checklist set failed: ${set.stderr}`);
   expect(set.status).toBe(0);
   const invalid = spawnSync('bun', ['bin/elanous.mjs', '--config-dir', root, '--test', 'release', 'checklist', 'set', 'K0', '--version', '0.2.6', '--disposition', 'skip'], { cwd: repo, encoding: 'utf8', env });
   expect(invalid.status).not.toBe(0);
@@ -247,11 +249,11 @@ test('screen cells without a full 짝: line or with an untracked ⏳ warn withou
   addItem('0.2.6', { id: 'UNTRACKED', title: 'untracked wait', kind: 'screen' });
   addItem('0.2.6', { id: 'FULL', title: 'all tracked', kind: 'screen' });
   addItem('0.2.6', { id: 'PLAIN', title: 'not a screen cell' });
-  setItem('0.2.6', 'NOLINE', { status: 'green', evidence: '#1 landed' }, 'TC');
-  setItem('0.2.6', 'SHORT', { status: 'green', evidence: '짝: PWA ✅ · 데스크톱 ✅ · 폴드 ✅ · 아이폰 ✅' }, 'TC');
-  setItem('0.2.6', 'UNTRACKED', { status: 'green', evidence: '#2\n짝: PWA ✅ · 데스크톱 ⏳(DT3) · 폴드 ❌(대안: 텔레그램) · 아이폰 ⏳(칸 F1b) · 아이패드 —' }, 'TC');
-  setItem('0.2.6', 'FULL', { status: 'green', evidence: '짝: PWA ✅ · 데스크톱 ✅ #3 · 폴드 ❌(대안: 텔레그램 @자리) · 아이폰 ⏳(칸 F1b) · 아이패드 ⏳(칸 F1b)' }, 'TC');
-  setItem('0.2.6', 'PLAIN', { status: 'green' }, 'TC');
+  setItem('0.2.6', 'NOLINE', { status: 'green', evidence: '#1 landed' }, 'OP');
+  setItem('0.2.6', 'SHORT', { status: 'green', evidence: '짝: PWA ✅ · 데스크톱 ✅ · 폴드 ✅ · 아이폰 ✅' }, 'OP');
+  setItem('0.2.6', 'UNTRACKED', { status: 'green', evidence: '#2\n짝: PWA ✅ · 데스크톱 ⏳(DT3) · 폴드 ❌(대안: 텔레그램) · 아이폰 ⏳(칸 F1b) · 아이패드 —' }, 'OP');
+  setItem('0.2.6', 'FULL', { status: 'green', evidence: '짝: PWA ✅ · 데스크톱 ✅ #3 · 폴드 ❌(대안: 텔레그램 @자리) · 아이폰 ⏳(칸 F1b) · 아이패드 ⏳(칸 F1b)' }, 'OP');
+  setItem('0.2.6', 'PLAIN', { status: 'green' }, 'OP');
   const { code, result } = node(root, '0.2.6');
   expect(code).toBe(0);
   expect(result).toMatchObject({ outcome: 'ok', ok: true });
@@ -296,7 +298,7 @@ test('GATE-ENTRY-ALIGN: release run entry check judges like the node — past th
     addItem('0.2.6', { id: 'URGENT', title: 'P0 open', owner: 'TC', priority: 'P0' });
     await expect(runUnattendedRelease({ version: '0.2.6' }, deps)).rejects.toThrow('release checklist blocked: URGENT');
     expect(graphs).toBe(0);
-    setItem('0.2.6', 'URGENT', { status: 'green' }, 'TC');
+    setItem('0.2.6', 'URGENT', { status: 'green' }, 'OP');
     await runUnattendedRelease({ version: '0.2.6' }, deps);
     expect(graphs).toBe(1);
     // The entry check only judges; carrying the non-P0 yellow stays the node's job.

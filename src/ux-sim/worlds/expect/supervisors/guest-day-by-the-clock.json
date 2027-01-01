@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-DAY-BY-THE-CLOCK": {
+      "expect": "green",
+      "greenSince": "GUEST-DAY-BY-THE-CLOCK",
+      "reason": "Evening hours open and close guest mode on schedule with last-call warning, good-bye refusal, and in-flight completion."
+    }
+  }
+}

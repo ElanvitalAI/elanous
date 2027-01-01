@@ -1,5 +1,6 @@
 schema: 1
 world: supervisors
+seeds: [1, 2]
 scenarios:
   - id: REVIEW-SHOWS-NEIGHBOR-FILES
     module: src/ux-sim/sim-world/supervisors/review-shows-neighbor-files.ts

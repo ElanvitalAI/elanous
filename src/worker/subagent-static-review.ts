@@ -84,7 +84,7 @@ export async function prepareStaticReview(
       }
       try {
         const output = await lease.readGit(args.operation as 'tree' | 'show', path as string | undefined);
-        reads++;
+        reads += 1;
         return output;
       } catch (error) {
         refused = true;

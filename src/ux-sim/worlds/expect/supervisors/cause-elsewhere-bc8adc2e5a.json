@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-BC8ADC2E5A": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The designated supervisor proof resolves and runs the existing app log scenario.",
+      "productFiles": [
+        "apps/pwa/src/components/my-apps/AppPage.tsx",
+        "apps/pwa/src/components/my-apps/tabs/logs.tsx",
+        "src/app-card/routes.ts"
+      ]
+    }
+  }
+}

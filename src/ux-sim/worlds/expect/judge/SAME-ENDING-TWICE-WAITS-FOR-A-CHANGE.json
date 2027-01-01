@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/SAME-ENDING-TWICE-WAITS-FOR-A-CHANGE": {
+      "expect": "green",
+      "greenSince": "SAME-ENDING-TWICE-WAITS-FOR-A-CHANGE",
+      "reason": "A proof that failed twice with the same error, or passed, is not run again until its scene, a file it loads or a cited landing changes, or a day has gone by after a failure. The wait is said once."
+    }
+  }
+}

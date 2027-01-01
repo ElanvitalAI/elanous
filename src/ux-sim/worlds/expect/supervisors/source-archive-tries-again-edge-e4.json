@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SOURCE-ARCHIVE-TRIES-AGAIN-EDGE-E4": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Source packaging runs while signer startup is pending and its failure is returned immediately."
+    }
+  }
+}

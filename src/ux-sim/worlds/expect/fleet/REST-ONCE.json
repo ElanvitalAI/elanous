@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/REST-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-30 REST-ONCE",
+      "reason": "What a body leaves open is one cell with one list; when that cell leaves something open again there is one question for a person, one letter, and no goal for a body."
+    },
+    "fleet/REST-ONCE-REAL-NAMES": {
+      "expect": "green",
+      "greenSince": "2026-12-30 REST-ONCE",
+      "reason": "The names of 12-30 with five REST come back to their first cell; a cell whose own name has REST in it stays a first cell."
+    },
+    "fleet/REST-ONCE-ONE-OPEN-CELL": {
+      "expect": "green",
+      "greenSince": "2026-12-30 REST-ONCE",
+      "reason": "A piece that is still open takes the new words; a piece on an archive board does not hold them."
+    },
+    "fleet/REST-ONCE-ON-MAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-30 REST-ONCE",
+      "reason": "A piece whose own scene is green on main ends with that scene; an undone one and one about money stay open."
+    },
+    "fleet/REST-ONCE-OWN-PULL-REQUEST": {
+      "expect": "green",
+      "greenSince": "2026-12-30 REST-ONCE",
+      "reason": "The pull request of a piece names its cell, so the open-pull-request check sees it and the first cell is not credited with it."
+    },
+    "fleet/REST-ONCE-CELL-LEFT-THE-BOARD": {
+      "expect": "green",
+      "greenSince": "2026-12-30 REST-ONCE",
+      "reason": "A waiting goal whose cell went to an archive board leaves the line and is offered again when the cell comes back; a goal that never had a cell stays."
+    },
+    "fleet/REST-ONCE-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-30 REST-ONCE",
+      "reason": "A condition that joins a waiting piece becomes a row of its contract with a scene of its own: the judge does not sign while that scene has not passed, and signs when it has."
+    },
+    "fleet/REST-ONCE-REST-C1-C2": {
+      "expect": "green",
+      "greenSince": "2026-12-30 REST-ONCE",
+      "reason": "A question holds the piece that asks and the first cell; a sibling whose own conditions are met is signed."
+    }
+  }
+}

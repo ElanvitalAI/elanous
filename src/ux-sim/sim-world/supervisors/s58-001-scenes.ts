@@ -16,7 +16,7 @@ async function seatCap(): Promise<SimWorldScenarioOutcome> {
 
 async function duration(): Promise<SimWorldScenarioOutcome> {
   const allowed = parseGrantPolicy(raw).jobs['image-to-video-higgsfield']?.durations;
-  const provider = loadHiggsfieldPolicy().video.durations;
+  const provider = loadHiggsfieldPolicy().seatVideo.durations;
   const result = await runVideoSeat(false, 15);
   if (!provider.includes(15) || !allowed || allowed.includes(15) || allowed.join(',') !== '4,5,10' ||
       result.failure !== 'run-failed' || result.detail !== 'unsupported-input' || result.calls.length !== 0 ||

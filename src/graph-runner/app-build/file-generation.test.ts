@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { Database } from 'bun:sqlite';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -22,6 +22,27 @@ function fixture(seedRequested = false) {
     plan: roles.map((role, index) => ({ path: role === 'architecture' ? 'ARCHITECTURE.md' : role + '/main.ts', purpose: 'Complete ' + role,
       role, dependsOn: index ? [roles[index - 1] === 'architecture' ? 'ARCHITECTURE.md' : roles[index - 1] + '/main.ts'] : [] })) };
 }
+test('generated architecture documents mask a detected value supplied by the planner', async () => {
+  const value = 'sk-' + randomBytes(24).toString('hex');
+  const input = fixture();
+  input.architecture.markdown += '\n' + value;
+  const result = await generatePlannedFiles(input, { callLLM: async prompt => reply(prompt) });
+  expect(result.ok).toBe(true);
+  const documents = result.files.filter(file => file.path === 'ARCHITECTURE.md' || file.path === 'ARCHITECTURE.html');
+  expect(documents.length).toBe(2);
+  expect(documents.every(file => !file.content.includes(value))).toBe(true);
+});
+
+test('generated source containing a known app value is refused without retaining it', async () => {
+  const value = randomBytes(24).toString('hex');
+  const result = await generatePlannedFiles({ ...fixture(), knownValues: [value], maxRepairAttempts: 0 }, { callLLM: async prompt => { // 출처: .rules/30-harness/testing-gates.md R-TST36 — fixture rejects on first response.
+    const { file } = JSON.parse(prompt);
+    return JSON.stringify({ path: file.path, content: 'export const generated = ' + JSON.stringify(value) + ';' });
+  } });
+  expect(result.ok).toBe(false);
+  expect(JSON.stringify(result).includes(value)).toBe(false);
+});
+
 function reply(prompt: string): string {
   const { file } = JSON.parse(prompt);
   return JSON.stringify({ path: file.path, content: 'export const generated = ' + JSON.stringify(file.role) + ';' });
@@ -358,4 +379,105 @@ test('OP fixed four cases have identical fresh and matching-hash resume decision
     const resumed = await generatePlannedFiles({ ...input, resume: { ...good.resume, files } }, { callLLM: async prompt => { calls++; return reply(prompt); } });
     expect(resumed.ok).toBe(expected); expect(calls).toBe(0);
   }
+});
+
+test('JSON generation and resume reject known values as well as malformed JSON', async () => {
+  const input = fixture();
+  input.plan[1] = { ...input.plan[1]!, path: 'database/main.json' };
+  input.plan[2] = { ...input.plan[2]!, dependsOn: ['database/main.json'] };
+  const known = 'private-app-value-for-regression';
+  const options = { ...input, knownValues: [known], maxRepairAttempts: 0 };
+  const answer = (prompt: string, json: string) => JSON.stringify({ path: JSON.parse(prompt).file.path, content: json });
+  const good = await generatePlannedFiles(options, { callLLM: async prompt => answer(prompt, JSON.parse(prompt).file.path.endsWith('.json') ? '{"ok":true}' : 'export const ok = true;') });
+  if (!good.ok) throw new Error(good.code);
+  for (const content of ['{broken}', '{"value":"private-app-value-for-regression"}']) {
+    const fresh = await generatePlannedFiles(options, { callLLM: async prompt => answer(prompt, content) });
+    expect(fresh.ok).toBe(false);
+    const files = good.resume.files.slice(0, 2);
+    files[1] = { ...files[1]!, content, sha256: createHash('sha256').update(content).digest('hex') };
+    const resumed = await generatePlannedFiles({ ...options, resume: { ...good.resume, files } }, { callLLM: async () => { throw new Error('unexpected'); } });
+    expect(resumed.ok).toBe(false);
+    if (resumed.ok) throw new Error('unexpected completion');
+    expect(resumed.code).toBe('INVALID_RESUME');
+  }
+});
+
+test('planned JSON rejects malformed output and invalid matching-hash checkpoints', async () => {
+  const input = fixture();
+  input.plan[1] = { ...input.plan[1]!, path: 'database/main.json' };
+  input.plan[2] = { ...input.plan[2]!, dependsOn: ['database/main.json'] };
+  const response = (prompt: string, content: string) => JSON.stringify({ path: JSON.parse(prompt).file.path, content });
+  const invalid = await generatePlannedFiles(input, { callLLM: async prompt => response(prompt, '{broken}') });
+  expect(invalid.ok).toBe(false);
+  const good = await generatePlannedFiles(input, { callLLM: async prompt => response(prompt, JSON.parse(prompt).file.path.endsWith('.json') ? '{"nodes":[],"edges":[]}' : 'export const ok = true;') });
+  if (!good.ok) throw new Error(good.code);
+  const files = good.resume.files.slice(0, 2);
+  files[1] = { ...files[1]!, content: '{broken}', sha256: createHash('sha256').update('{broken}').digest('hex') };
+  const resumed = await generatePlannedFiles({ ...input, resume: { ...good.resume, files } }, { callLLM: async () => { throw new Error('unexpected'); } });
+  expect(resumed.ok).toBe(false);
+  if (resumed.ok) throw new Error('unexpected completion');
+  expect(resumed.code).toBe('INVALID_RESUME');
+});
+
+test('personal data document is a deterministic generated artifact across checkpoint recovery', async () => {
+  const input = fixture();
+  input.architecture.markdown = input.architecture.markdown.replace('## dataModel\n',
+    '## dataModel\n| Field | Purpose | Retention |\n| --- | --- | --- |\n| contact | Booking | Until deletion |\n');
+  const deps = { callLLM: async (prompt: string) => reply(prompt) };
+  const generated = await generatePlannedFiles({ ...input, personalData: true }, deps);
+  expect(generated.ok).toBe(true);
+  if (!generated.ok) return;
+  const doc = generated.files.find(file => file.path === 'docs/05-data.md');
+  expect(doc?.content).toContain('| contact | Booking | Until deletion |');
+  expect(generated.resume.files.some(file => file.path === 'docs/05-data.md')).toBe(false);
+  const resumed = await generatePlannedFiles({ ...input, personalData: true, resume: generated.resume }, { callLLM: async () => { throw new Error('unexpected model call'); } });
+  expect(resumed.ok).toBe(true);
+  expect(resumed.files.find(file => file.path === 'docs/05-data.md')).toEqual(doc);
+  // No table of fields in the plan: the app is still generated, with the data document and without the visitors' page. Never a refusal.
+  const bare = await generatePlannedFiles({ ...fixture(), personalData: true }, deps);
+  expect(bare.ok).toBe(true);
+  expect(bare.files.some(file => file.path === 'docs/05-data.md')).toBe(true);
+  expect(bare.files.some(file => file.path.endsWith('information-collected.html'))).toBe(false);
+  const changed = await generatePlannedFiles({ ...input, personalData: false, resume: generated.resume }, deps);
+  expect(changed.ok).toBe(false);
+  if (!changed.ok) expect(changed.code).toBe('INVALID_RESUME');
+});
+
+test('personal disclosure is a safe generated frontend asset and survives recovery', async () => {
+  const input = fixture();
+  input.architecture.markdown = input.architecture.markdown.replace('## dataModel\n',
+    '## dataModel\n| Field | Purpose | Retention |\n| --- | --- | --- |\n| contact | Booking & support | Until deletion |\n');
+  input.plan = input.plan.map(file => file.role === 'frontend' ? { ...file, path: 'frontend/index.html' }
+    : { ...file, dependsOn: file.dependsOn.map(path => path === 'frontend/main.ts' ? 'frontend/index.html' : path) });
+  const result = await generatePlannedFiles({ ...input, personalData: true, frontendRoot: 'frontend' }, { callLLM: async prompt => { const file = JSON.parse(prompt).file; return file.path === 'frontend/index.html' ? JSON.stringify({ path: file.path, content: '<!doctype html><html><body><main>Booking</main></body></html>' }) : reply(prompt); } });
+  expect(result.ok).toBe(true);
+  if (!result.ok) return;
+  expect(result.files.find(file => file.path === 'frontend/index.html')?.content).toContain('<a href="/information-collected.html">Information collected</a>');
+  const disclosure = result.files.find(file => file.path === 'frontend/information-collected.html');
+  expect(disclosure?.content).toContain('<th scope="row">contact</th><td>Booking &amp; support</td><td>Until deletion</td>');
+  const resumed = await generatePlannedFiles({ ...input, personalData: true, frontendRoot: 'frontend', resume: result.resume }, { callLLM: async () => { throw new Error('unexpected'); } });
+  expect(resumed.files.find(file => file.path === 'frontend/information-collected.html')).toEqual(disclosure);
+  // The page and its link speak the app's own language.
+  const html = async (prompt: string) => { const file = JSON.parse(prompt).file; return file.path === 'frontend/index.html' ? JSON.stringify({ path: file.path, content: '<!doctype html><html lang="ko"><body><main>예약</main></body></html>' }) : reply(prompt); };
+  const korean = await generatePlannedFiles({ ...input, personalData: true, frontendRoot: 'frontend', lang: 'ko' }, { callLLM: html });
+  expect(korean.ok).toBe(true);
+  expect(korean.files.find(file => file.path === 'frontend/index.html')?.content).toContain('<nav aria-label="개인정보"><a href="/information-collected.html">수집하는 정보</a></nav>');
+  const koreanPage = korean.files.find(file => file.path === 'frontend/information-collected.html')?.content ?? '';
+  expect(koreanPage).toContain('<html lang="ko">');
+  expect(koreanPage).toContain('<th>항목</th><th>쓰는 까닭</th><th>보관 기간</th>');
+  expect(koreanPage).not.toContain('Information collected');
+  // A plan without the table gets no link to a page that does not exist.
+  const noTable = fixture();
+  noTable.plan = input.plan;
+  const unlinked = await generatePlannedFiles({ ...noTable, personalData: true, frontendRoot: 'frontend', lang: 'ko' }, { callLLM: html });
+  expect(unlinked.ok).toBe(true);
+  expect(unlinked.files.find(file => file.path === 'frontend/index.html')?.content).not.toContain('information-collected.html');
+  expect(unlinked.files.some(file => file.path === 'frontend/information-collected.html')).toBe(false);
+  const conflict = await generatePlannedFiles({ ...input, personalData: true, frontendRoot: 'frontend', plan: [...input.plan,
+    { path: 'frontend/information-collected.html', role: 'frontend', purpose: 'collision', dependsOn: ['ARCHITECTURE.md'] }] }, { callLLM: async prompt => { const file = JSON.parse(prompt).file; return file.path === 'frontend/index.html' ? JSON.stringify({ path: file.path, content: '<html><body>Booking</body></html>' }) : reply(prompt); } });
+  expect(conflict.ok).toBe(false);
+  if (!conflict.ok) expect(conflict.code).toBe('PERSONAL_DISCLOSURE_PATH_CONFLICT');
+  const invalid = await generatePlannedFiles({ ...input, personalData: true, frontendRoot: '../outside' }, { callLLM: async prompt => reply(prompt) });
+  expect(invalid.ok).toBe(false);
+  if (!invalid.ok) expect(invalid.code).toBe('PERSONAL_FRONTEND_INVALID');
 });

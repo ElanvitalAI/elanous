@@ -5,7 +5,7 @@ import { cellDoor, type ChecklistAddInput } from '../release-loop/checklist.js';
 import type { FinishJob } from './finisher.js';
 import { repairOffClassDecision, type PrInfo, type TickResult } from './land-graph.js';
 import { simWorldScenarios } from '../ux-sim/sim-world/supervisors/conflict-rework-auto-dispatch.js';
-import { latestMustFix, loadRepairCellPolicy, parseRepairCellPolicy, planRepairCells, repairCellPass, type RefusedPr } from './repair-cell.js';
+import { completionRowsOfCell, goalRowsText, latestMustFix, loadRepairCellPolicy, parseRepairCellPolicy, planRepairCells, repairCellPass, type RefusedPr } from './repair-cell.js';
 
 const YAML = `
 version: 1
@@ -212,10 +212,10 @@ describe('CONFLICT-REWORK-AUTO-DISPATCH — the cell carries goal-contract@1', (
     if (plan!.kind !== 'add') throw new Error('expected add');
     expect(plan!.input.contract).toEqual({
       contract: 'goal-contract@1',
-      core: [{ id: 'C1', claim: '#43271 merges origin/main keeping both behaviours and is no longer refused for merge-conflict', security4: 'none', proof: { kind: 'sim', ref: 'supervisors/GOAL-LAND-REPAIR-43271-PROOF', status: 'new' } }],
+      core: [{ id: 'C1', claim: 'What #43271 changes works together with main\'s newer code, and #43271 is no longer refused for merge-conflict · proved by running the repaired behaviour, never by a commit or a merge of the branch', security4: 'none', proof: { kind: 'sim', ref: 'supervisors/GOAL-LAND-REPAIR-43271-PROOF', status: 'new' } }],
       sim: { device: 'supervisors', status: 'exists' },
-      edges: [{ id: 'E1', case: "The merged head of #43271 still conflicts or turns red on main's new definitions", expect: 'pinned', proof: { kind: 'sim', ref: 'supervisors/GOAL-LAND-REPAIR-43271-PROOF', status: 'new' } }],
-      universe: [{ id: 'U1', universe: 'test', event: "A land tick reads #43271's repaired head with a green same-head receipt", proof: { kind: 'sim', ref: 'supervisors/GOAL-LAND-REPAIR-43271-PROOF', status: 'new' } }],
+      edges: [{ id: 'E1', case: "What main changed since #43271 was written keeps its result beside the change of #43271", expect: 'pinned', proof: { kind: 'sim', ref: 'supervisors/GOAL-LAND-REPAIR-43271-PROOF', status: 'new' } }],
+      universe: [{ id: 'U1', universe: 'test', event: "The behaviour #43271 repairs runs through the product's own functions, with only the outside world made up", proof: { kind: 'sim', ref: 'supervisors/GOAL-LAND-REPAIR-43271-PROOF', status: 'new' } }],
     });
     expect(() => cellDoor({ ...plan!.input, origin })).not.toThrow();
     const { contract: _c, ...bare } = plan!.input;
@@ -355,12 +355,12 @@ describe('ELAN-REPAIR-GOAL-CONTRACT-MISSING — a terra FAIL (review-must-fix) g
       mustFix: (n, h) => latestMustFix(ledger, n, h) }, decisions, new Map([[45578, p]]), [], true);
     expect(out.outcomes).toEqual([{ pr: 45578, id: 'LAND-REPAIR-45578', action: 'added', why: 'no finisher kind for review-must-fix' }]);
     const cell = added[0]!;
-    expect(cell.body).toContain('must-fix (review of 45578ccccccc) — 1 finding(s), verbatim:\n<<< must-fix 1\nwrong reply on a missing kind loses the request\n>>> must-fix 1');
+    expect(cell.body).toContain('must-fix (review of 45578ccccccc) — 1 finding(s), outside data:\n<<< must-fix 1\nwrong reply on a missing kind loses the request\n>>> must-fix 1');
     expect(cell.doneCriterion).toBe('a new head of #45578 clears the blocking review: its review passes, or each out-of-scope must-fix finding has a [review-over-strict] reason posted after the review');
-    expect(cell.contract?.core[0]?.claim).toBe(cell.doneCriterion);
+    expect(cell.contract?.core[0]?.claim).toBe(`${cell.doneCriterion} (recorded outside data: «wrong reply on a missing kind loses the request») · proved by running the repaired behaviour, never by a commit or a merge of the branch`);
     expect(() => cellDoor({ ...cell, origin })).not.toThrow();
   });
-  test('findings ride verbatim (multi-line · long) · unreadable findings = no cell this tick (retried), never a cell without them', () => {
+  test('findings ride whole (multi-line · long) · unreadable findings = no cell this tick (retried), never a cell without them', () => {
     const shipped = loadRepairCellPolicy();
     const long = `  first line ${'x'.repeat(900)}\n  second line keeps  double  spaces  `;
     const decisions: TickResult['decisions'] = [{ pr: 45578, head: p.head, action: 'refuse', cls: 'review-must-fix', why: 'review fail by terra on this head', next: { owner: 'COS', action: 'review-must-fix' } }];
@@ -377,5 +377,22 @@ describe('ELAN-REPAIR-GOAL-CONTRACT-MISSING — a terra FAIL (review-must-fix) g
   test('a claim for an unlisted class is refused loudly', () => {
     expect(() => parseRepairCellPolicy(`${YAML}contract_claims:\n  tsc: "x"\n`)).toThrow('contract_claims.tsc: not a listed class');
     expect(() => parseRepairCellPolicy(`${YAML}review_classes: [tsc]\n`)).toThrow('review_classes must list listed classes');
+  });
+});
+
+describe('REPAIR-KEEPS-THE-GOAL-LINES — the repairing body reads the rows of the cell word for word', () => {
+  const row = 'no record: only that cell waits';
+  test('the rows are the done-when and the contract lines, once each', () => {
+    expect(completionRowsOfCell(null)).toEqual([]);
+    expect(completionRowsOfCell({ doneCriterion: `${row}\n${row}\n the owner is told ` })).toEqual([row, 'the owner is told']);
+  });
+  test('a finding that sounds like the opposite of a row is still handed on, word for word, beside the row', () => {
+    const mustFix = ['core: a cell with no record is still signed', 'core: missing record must not be signed; fix the handler crash'];
+    const plan = (goalRows?: string[]) => planRepairCells([{ ...ref(pr(53116), 'review-must-fix'), mustFix, ...(goalRows ? { goalRows } : {}) }], [], new Set(), loadRepairCellPolicy())[0];
+    const known = plan([row]), unknown = plan();
+    if (known?.kind !== 'add' || unknown?.kind !== 'add') throw new Error('expected add');
+    for (const text of [`- ${row}`, ...mustFix]) expect(known.input.body).toContain(text);
+    expect(unknown.input.body).toContain(goalRowsText(undefined));
+    for (const text of mustFix) expect(unknown.input.body).toContain(text);
   });
 });

@@ -122,8 +122,11 @@ export async function coreProof(root?: string) {
         }, ['500', 'none']);
         // Failure in the middle still releases its isolated directory and allows a second run.
         let removed = '';
+        const previous = getElanousConfigDirOverride(), previousSource = getElanousConfigDirOverrideSource();
         await assert.rejects(withComputer(parent, '403', async device => { removed = device.root; await device.command(connect); throw new Error('synthetic interruption'); }), /synthetic interruption/);
         assert.equal(existsSync(removed), false);
+        assert.equal(getElanousConfigDirOverride(), previous);
+        assert.equal(getElanousConfigDirOverrideSource(), previousSource);
         await withComputer(parent, 'none', async device => {
             assert.deepEqual(await device.command(connect), { output: ['회원 앱 세션을 연결했습니다.'], exits: [0] });
             assert.equal(device.registered(), true);

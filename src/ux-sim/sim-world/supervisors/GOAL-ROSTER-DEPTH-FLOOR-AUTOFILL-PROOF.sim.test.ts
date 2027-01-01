@@ -39,7 +39,7 @@ async function refill(scheduled:string[] = []) {
 test('drained board and empty next board → OP backlog → real next fleet placement',async () => {
   const dir = world(), db = openTriggerRegistry(root), launched:string[] = [];
   const decl = readTriggerDecl(graph,process.cwd());
-  expect(decl.cron).toBe('*/10 * * * *');
+  expect(decl.cron).toBe('2-59/10 * * * *');
   const blocked = {id:'WAIT',title:'Wait',priority:'P1',status:'yellow',contract:simCellContract('WAIT'),predecessors:['BUSY']};
   const ports:ConductorPorts = {
     boards:()=>[working], throughput:()=>({lands:0,target:30}), roster:()=>['WAIT','BUSY'],

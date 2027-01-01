@@ -1,0 +1,21 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: SHARE-NEEDS-THE-KEY
+    module: src/ux-sim/sim-world/nexus/share-needs-the-key.ts
+  - id: PHONE-KEY-OF-ITS-OWN
+    module: src/ux-sim/sim-world/nexus/phone-key.ts
+  - id: PHONE-KEY-BOUND-AT-HEADQUARTERS
+    module: src/ux-sim/sim-world/nexus/phone-key.ts
+  - id: SHARE-LEAVES-A-HEADQUARTERS-ITS-GATE
+    module: src/ux-sim/sim-world/nexus/share-needs-the-key.ts
+  - id: PHONE-NOTICE-FROM-HEADQUARTERS
+    module: src/ux-sim/sim-world/nexus/phone-key.ts
+  - id: DECISION-RINGS-ITS-OWNER-ONCE
+    module: src/ux-sim/sim-world/nexus/phone-key.ts
+  - id: NIGHT-IS-WHERE-THE-PHONE-IS
+    module: src/ux-sim/sim-world/nexus/phone-key.ts
+  - id: ANSWER-RINGS-THE-PHONE-THAT-ASKED
+    module: src/ux-sim/sim-world/nexus/phone-key.ts
+  - id: RESULT-STAYS-IN-THE-PHONE-APP
+    module: src/ux-sim/sim-world/nexus/phone-key.ts

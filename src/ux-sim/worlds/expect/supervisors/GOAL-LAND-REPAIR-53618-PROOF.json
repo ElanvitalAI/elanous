@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-53618-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28 LAND-REPAIR-53618",
+      "reason": "Runs both shell adapter scenes and exercises landing decisions using synthetic same-head, stale, missing, conflict and changed-typecheck receipts."
+    }
+  }
+}

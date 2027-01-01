@@ -13,10 +13,16 @@ helpers: 4
 sweep_budget_sec: 30
 sweep_max_rows: 20
 # SWEEP-OPENS-FEW-GOALS: how many repair goals the sweep opens for records older than failure_close_p50_min, in one sweep and in one hour; those
-# reported most often go first. A newer failure has no such limit. On 12-24 a sweep that had stood still for an hour had 984 old P0 records
+# reported most often go first. A newer failure has its own limit below. On 12-24 a sweep that had stood still for an hour had 984 old P0 records
 # in front of it; on a copy, the first 230 of them became 188 goals.
 sweep_goals_max: 3
 sweep_goals_per_hour: 20
+# The same for newer records, so that both together have a bound: 40 an hour. Source: 12-29, 122 records an hour came in, 602 repairs of records
+# already waited, and the sweep had stood still for 19 hours. More of them only make that line longer: raise it when fewer than 200 wait. A newer record without a place stays open and is an old one after its hour.
+sweep_new_goals_per_hour: 20
+# SWEEP-ENDS-WHAT-IS-OVER: records that one sweep ends together because their pull request is over or their repair measured green. Source: 12-30,
+# about 4,200 of 10,035 open records; one line of about 1 KB each.
+sweep_over_max: 500
 # Repair goals one conductor run takes from the queue (FAILURE-GOAL-QUEUE). Source: 12-22, 704 incidents were open over 4 h and a run
 # comes about every 5 minutes, so 100 clears that backlog in 8 runs; one goal is one small ledger row.
 goal_queue_max: 100
@@ -27,6 +33,35 @@ failure_close_p50_min: 60
 failure_open_over_4h: 0
 # A failure seen this many times gets one STRUCTURAL P0 cell (promoteRepeatFailures).
 repeat_structural_min: 3
+# A loop record like these reminds an owner of a date or a target; nothing broke (12-31: the repair captain was asked for the cause of nine of them).
+# No captain, no goal, no structural cell: it stands in `eln fail reminders` and its owner gets one line a day (reminders.ts).
+reminder_lines:
+  - '^\S+ does not close «.*» in time$'
+  - '^\S+ does not handle ownerless «.*» intake in time$'
+  - '^Ownerless «.*» intake was not handed off in time$'
+  - ' below target$'
+# A record whose whole line is one of these says that a pull request or a host waits, not that something broke: no structural cell however often it
+# comes (12-29: 550 open cells promised «Remove the cause of the repeated failure «dropped»»). The record stays; the repair of its own pull request too.
+wait_lines:
+  - dropped
+  - dropped-for-repair
+  - busy-files
+  - check-wait
+  - held
+  - in-queue
+  - waits-its-turn
+  - not-ours
+  - stacked-base
+  - receipt-regate
+  - repeat-cap
+  - review-fail
+  - clash-with-main
+  - merge-conflict
+  - overlap
+  - size
+  - train.intake-skip
+  - 'Gate verdicts held: *'   # why each one is held stands in its own pull request
+  - Only a login that has not answered keeps this host open. Ask its brain once and restore it if that fails.
 # A fleet case becomes mass when any one hourly threshold is reached.
 fleet_mass_count: 8
 fleet_mass_share_min_count: 5
@@ -34,7 +69,7 @@ fleet_mass_share_percent: 20
 fleet_mass_lost_minutes: 600
 # Fleet failures become one mass case as soon as any independent signal crosses its line.
 mass_count: 200
-mass_share: 0.5
+mass_share: 0.5                        # counted from fleet_mass_share_min_count failures on
 mass_hours_lost: 24
 suspect_landing_window_hours: 24
 suspect_lookup_timeout_ms: 2000
@@ -69,6 +104,55 @@ benign_messages:
   - { line: 'nothing to commit, working tree clean', reason: 'Git working tree is clean' }
   - { line: 'Already up to date.', reason: 'Git has no incoming changes' }
 
+# FAILURE-CASES-GET-A-CAPTAIN: one captain groups the open mass cases and the goals under `cause-first` by cause, one elan takes each group,
+# another one checks its answer, and only a confirmed cause becomes a fleet goal (src/kit/failure-inbox/captain.ts, graphs/triggers/failure-captain.yaml).
+# Source: 12-28, seven cases held 107 goals and 117 more waited under cause-first with nobody looking for a cause.
+captain:
+  groups_at_once: 3     # groups that have an elan at the same time (operating value)
+  cases_max: 30         # cases in one captain call; those with the most goals behind them go first
+  asks_max: 2           # a cause that is not confirmed is asked for once more with the reason
+  reads_max: 10         # answers with reads of the code one member may give before it has to answer
+  read_chars: 9000      # one read
+  text_chars: 3000      # one record, one cause, one goal text
+  again_min: 120        # a refused cause, and a landed repair without its test, are looked at again after this
+  done_try_again_min: 1440 # a failure seen once whose goal is done without a landing: nobody is asked about it for a day (DIRECTOR 12-31)
+  no_cause_again_min: 4320 # two answers nobody could confirm: the group is asked again after this (3 days; operating value), or after again_min when something about it is new
+  round_min: 50         # a round starts no turn after this; the groups that are left are first in the next one
+  answer_min: 6         # one turn of one brain
+
 close:
   backfill_age_days: 14
   bulk_max: 100
+# Tests of a part that leaves the product soon: a red one is recorded and opens no repair. After the day «failure-inbox-leaving-tests» in
+# src/kit/resource-facts/defaults.ts they count again, so a removal that never comes is seen.
+# 12-31: seven pull requests in one day repaired tests of a release graph that nobody starts any more (graphs/release/release-loop.yaml).
+leaving_tests:
+  why: only the older release graph uses it, and that graph is removed in 0.5.2
+  files:
+    - scripts/release-loop/release-loop-graph.test.ts
+    - scripts/release-loop/release-loop-graph-gate.test.ts
+    - scripts/release-loop/release-loop-graph-publish.test.ts
+    - scripts/release-loop/release-loop-graph-structure.test.ts
+    - scripts/release-loop/release-gate-fanout-sim.test.ts
+    - scripts/release-loop/release-gate-independent-export-sim.test.ts
+    - scripts/release-loop/release-graph-fanout-mock.test.ts
+    - scripts/release-loop/release-post-publish-fanout-sim.test.ts
+    - scripts/release-loop/release-postgate-fanout-sim.test.ts
+    - scripts/release-loop/release-pod-reuse-subgraph.test.ts
+    - scripts/release-loop/emergency-publish-end-to-end-sim.test.ts
+    - scripts/release-loop/emergency-publish-graph-sim.test.ts
+    - scripts/release-loop/approval-hitl-live-sim.test.ts
+    - scripts/release-loop/adaptive-gate-heal-adapter.test.ts
+    - scripts/release-loop/adaptive-gate-heal.sim.test.ts
+    - scripts/release-loop/heal-auto-append-reenter.sim.test.ts
+    - scripts/release-loop/resume.test.ts
+    - scripts/release-loop/resume-release.test.ts
+    - scripts/release-loop/resume-recut-gate-waive.test.ts
+    - scripts/release-loop/resume-tooling-only.test.ts
+    - scripts/release-loop/rla-postland-recovery-hitl.sim.test.ts
+    - scripts/release-loop/rla-rehearsal-incident-sim-b.test.ts
+    - scripts/release-loop/vault-note-node.test.ts
+    - src/ux-sim/release-day-0307-replay.test.ts
+    - src/ux-sim/release-node-commands-binding-sim.test.ts
+    - src/ux-sim/release-sim-rig.test.ts
+    - src/ux-sim/release-graph-receipt-audit.test.ts

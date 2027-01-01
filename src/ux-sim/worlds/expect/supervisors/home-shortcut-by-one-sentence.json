@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOME-SHORTCUT-BY-ONE-SENTENCE": {
+      "expect": "green",
+      "greenSince": "HOME-SHORTCUT-BY-ONE-SENTENCE",
+      "reason": "Partial: Windows Mac requirement and host-only allowlist management, exact phrase matching and guest rejection. Sentence execution and receipts remain unimplemented."
+    }
+  }
+}

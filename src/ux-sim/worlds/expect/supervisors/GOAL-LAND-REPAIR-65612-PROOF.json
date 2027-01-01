@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65612-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Real commit builds, protected commit door and retained preview versions work together."
+    }
+  }
+}

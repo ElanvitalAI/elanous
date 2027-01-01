@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-VOICE-HOLD": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Voice transcript update replaces the waiting sentence."
+    }
+  }
+}

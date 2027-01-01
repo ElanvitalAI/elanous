@@ -7,6 +7,7 @@ import { createPortal } from 'react-dom';
 import { renderMermaidSvg } from '@/components/vault/MermaidDiagram';
 import { readMermaidThemePreference, selectMermaidTheme } from '@/components/vault/mermaid-theme';
 import { useWords } from '@/lib/screen-words';
+import { ToScreen } from '../ToScreen';
 
 /** An image has only the computer's own fonts, so the text is measured with the same ones it is drawn with. */
 const FONT = '"Apple SD Gothic Neo","Malgun Gothic","Noto Sans CJK KR",system-ui,sans-serif';
@@ -108,6 +109,7 @@ export function ChatDiagram({ source, code }: { source: string; code: ReactNode 
       <button type="button" aria-label={t('See it large')} onClick={() => setLarge(true)} className="block max-h-[28rem] w-full cursor-zoom-in overflow-auto" style={{ background: drawn.ground }}>
         {picture('mx-auto block h-auto max-w-full')}
       </button>
+      <ToScreen src={diagramUrl(drawn.svg)} ground={drawn.ground} className="px-3 py-2" />
       {pngFailed && <p role="status" className="px-3 py-1.5 text-destructive">{t('The PNG could not be made. SVG works.')}</p>}
       <details data-elanous-chat-diagram-code className="border-t border-border px-3 py-1.5"><summary className="cursor-pointer text-muted-foreground">{t('See the code')}</summary>{code}</details>
       {large && typeof document !== 'undefined' && createPortal(

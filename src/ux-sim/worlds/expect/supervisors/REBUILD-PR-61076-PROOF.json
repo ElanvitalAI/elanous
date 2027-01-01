@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-61076-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "The W3 landing-lane repair boundary refuses protected PRs without placement or push."
+    }
+  }
+}

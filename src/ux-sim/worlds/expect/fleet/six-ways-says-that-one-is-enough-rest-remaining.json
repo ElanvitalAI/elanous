@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-SAYS-THAT-ONE-IS-ENOUGH-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Partial: core-turn disclosure and an accepted offer reach work_together with a fake model and fake members; all forms and chat entry paths remain unmeasured."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SHARED-PICTURE-IS-SEEN": {
+      "expect": "green",
+      "reason": "A picture shared without words is in what the model gets when the question comes and when it is asked again; no tool, no question; the kept history stays words.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

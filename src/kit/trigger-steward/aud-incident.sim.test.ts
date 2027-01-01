@@ -26,6 +26,33 @@ const speakRows = (root: string, id: string) => {
   try { return readFileSync(join(root, 'loop-agents', id, 'speak.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as Record<string, string>); } catch { return []; }
 };
 
+test('an unreadable fleet member does not prevent another member from being audited', async () => {
+  const stateRoot = tmp('aud-read-isolation-');
+  const now = Date.parse('2026-12-29T23:17:24.237Z');
+  for (const id of ['steward-mail', 'other-job'])
+    seedAgent(stateRoot, { id, l0: 'OP', tickAgoMin: 1, kpiOk: false, breachAgoMin: 130 }, now);
+  let fail = true;
+  const deps: FleetAuditDeps = {
+    members: () => ['steward-mail', 'other-job'].map(id => ({ id, l0: 'OP', trigger: null, cadenceMin: 30 })),
+    reading: (member, at, window) => {
+      if (member.id === 'steward-mail' && fail) throw new Error('injected read failure');
+      return readFleetReading(stateRoot, member, at, window);
+    },
+    refire: () => ({ ok: false, line: 'no trigger' }), post: () => 1, bus: () => 'posted', notify: () => true,
+  };
+  const card = readGraphBody('supervisor-auditor-agent').card;
+  const body = createFleetAuditBody({ stateRoot, card }, deps);
+  const ports: AgentPorts = { memory: fileAgentMemory(stateRoot, card.id, card.supervisor), post: () => 1, beat: () => {} };
+  const tick = (at: number) => tickAgent(card, body, ports, new Date(at), { graph: GRAPH_BODY_TICK, ...(card.policies ? { policies: card.policies } : {}) });
+  const first = await tick(now);
+  expect(first.acted).toContain('owner-card:other-job');
+  expect(first.kpi).toBe(null);
+  expect(first.kpiOk).toBe(null);
+  fail = false;
+  const recovered = await tick(now + 60_000);
+  expect(recovered.acted).toContain('owner-card:steward-mail');
+});
+
 test('S1 우편 행이 안 생긴 카드(OP 기계 요약 보관)는 digest:<행> — «카드 #0 · msg:0» 이 아니다', () => {
   expect(postedRef({ id: 0, digested: 41 })).toBe('digest:41');
   expect(postedRef({ id: 417001 })).toBe(417001);

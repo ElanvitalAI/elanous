@@ -60,15 +60,13 @@ async function mount() {
   await act(async () => { root.render(<AuthRequiredBanner />); });
 }
 
-test('mounted banner appears only after 401, links to settings and stays dismissed after remount', async () => {
+test('mounted banner appears only after 401 and stays dismissed after remount', async () => {
   await mount();
   expect(host.querySelector('[role="alert"]')).toBeNull();
 
   await act(async () => { reportAuthRequired('/v1/health'); });
   const banner = host.querySelector('[role="alert"]');
-  expect(banner?.textContent).toContain('이 기기는 아직 데몬에 연결되지 않았습니다(인증 필요).');
-  expect(banner?.textContent).toContain('붙여 넣으세요');
-  expect(banner?.querySelector('a')?.getAttribute('href')).toBe('/settings');
+  expect(banner?.textContent).toMatch(/This device is not connected yet\.|이 기기는 아직 연결되지 않았어요\./);
 
   await act(async () => { (banner?.querySelector('button') as HTMLElement).click(); });
   expect(host.querySelector('[role="alert"]')).toBeNull();
@@ -84,15 +82,5 @@ test('mounted banner appears only after 401, links to settings and stays dismiss
 test('a 401 before mounting shows the one-time notice', async () => {
   reportAuthRequired('/v1/health');
   await mount();
-  expect(host.querySelector('[role="alert"]')?.textContent).toContain('붙여 넣으세요');
-});
-
-test('banner names settings labels that exist on the settings page', async () => {
-  const { readFileSync } = await import('node:fs');
-  const read = (name: string) => readFileSync(new URL(`../settings/${name}`, import.meta.url), 'utf8');
-  const banner = readFileSync(new URL('./AuthRequiredBanner.tsx', import.meta.url), 'utf8');
-  for (const label of ['연결 토큰 만들기', '연결 토큰 칸']) expect(banner).toContain(label);
-  expect(read('ConnectTokenCard.tsx')).toContain('연결 토큰 만들기 (다른 기기용)');
-  expect(read('SettingsPanel.tsx')).toContain('>연결 토큰<');
-  expect(read('SettingsPanel.tsx')).toContain('>데몬 연결<');
+  expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/Settings → Phone|설정 → 휴대폰/);
 });

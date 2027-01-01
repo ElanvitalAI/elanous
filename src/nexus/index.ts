@@ -26,6 +26,7 @@ import { classifyNexusStatus, type NexusHttpHealth } from './status-line.js';
 import {
   deleteNexusRuntime,
   readNexusRuntime,
+  serviceFileStatusLine,
   writeNexusRuntime,
   type NexusRuntimeMeta,
 } from './runtime.js';
@@ -90,6 +91,8 @@ import { type PtyBackend, createWebtermSpawn, resolveWebtermCwd } from './webter
 import { SettingsTabController } from './config/settings-controller.js';
 import { tryRegisterSettings } from './boot/register-settings.js';
 import { registerMcpClients, type McpClientsHandle } from './boot/register-mcp-clients.js';
+import { createOwnToolServers } from '../mcp/own-tool-servers.js';
+import { registerOwnToolServerTool } from '../mcp/own-tool-server-tool.js';
 import { syncInstalledPluginNodes } from '../graph-kinds/installed-plugin-nodes.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import type { McpReloadOutcome, McpReloadServerResult } from './api/admin-mcp-reload.js';
@@ -102,8 +105,11 @@ import { wireWorkflowApprovalEvents } from './api/workflow-event-bridge.js';
 import { wireAgentStatusEvents } from './api/agent-status-event-bridge.js';
 import { wireHudSegmentEvents } from './api/hud-event-bridge.js';
 import { wireSessionStoreEvents } from './api/session-store-events.js';
+import { wireChatNames } from '../session/name-chat.js';
 import { wireSessionDirWatch } from './api/session-dir-watch.js';
 import { wireSessionS3Backup } from '../session/s3-backup.js';
+import { wireChatCopy } from '../session/locked-copy-hook.js';
+import { chatCopyRound, chatCopyStatus, wireChatCopyWake } from '../cli/chat-copy-run.js';
 import { wireDaemonHistoryToStore, makeSessionStoreReadThrough } from './api/session-history-mirror.js';
 import { HudStore } from './state/hud-store.js';
 import { AgentStatusStore } from '../agent-status/store.js';
@@ -121,7 +127,7 @@ import {
 } from '../workflow-runtime/daemon.js';
 import { discoverWorkflows as discoverWorkflowsForDaemon } from '../workflow-runtime/discovery.js';
 import { buildDefaultWorkflowDeps as buildWorkflowDaemonDeps } from './api/workflows.js';
-import { startNexusHttpServer, type NexusHttpServer, type NexusWsBridgeInit } from './api/http-server.js';
+import { runningRooms, startNexusHttpServer, type NexusHttpServer, type NexusWsBridgeInit } from './api/http-server.js';
 import { createOutputCardActionDeps } from './api/output-card-handler.js';
 import { liveActiveProjectFolder } from './api/design-check.js';
 import { WorkerRegistryStore } from './worker-registry/store.js';
@@ -158,8 +164,10 @@ import { createAppLifecycleStore, type AppLifecycleStore } from './apps/app-db.j
 import { createAppSimulationStore, type AppSimulationStore } from './apps/app-simulation-db.js';
 import { resolveConceptProofForFingerprint } from './apps/app-simulation.js';
 import { createAppSimulationRoute } from './apps/app-simulation-route.js';
+import { createAppArchiveRoute } from './apps/app-archive.js';
 import { createAppPromoteRoute } from './apps/app-promote.js';
 import { fingerprintAppSourceDirectory, withAppSourceLock } from './apps/app-source-snapshot.js';
+import { saveVersionPreviewSnapshot } from './apps/app-version-preview.js';
 import {
   claimNexusFunnelFirstSuccess,
   tryCreateNexusFunnelRuntime,
@@ -167,6 +175,7 @@ import {
   type NexusFunnelRuntime,
 } from './apps/funnel-observe.js';
 import { createAppActions, handleAppActionRequest, type AppActionDeclaration, type AppActionDeps } from './apps/app-actions.js';
+import { createAppScheduledJobs, type AppScheduledJobsService } from './apps/app-scheduled-jobs.js';
 import { createAppStorage, type AppStorage } from './apps/app-storage.js';
 import { createAppStorageRoute } from './apps/app-storage-route.js';
 import { createAppJobLedger, createAppJobs, createAppJobsGenerateAction, handleAppJobRequest, type AppGenerationRuntime } from './apps/app-jobs.js';
@@ -216,6 +225,11 @@ import {
   registerHitlAuditHook,
 } from '../hitl/audit-log.js';
 import { createPwaConfirmChannel, createPwaQuestionChannel } from './api/hitl-pwa-channel.js';
+import { programPhone } from './api/program-asks.js';
+import { askOwnerRuntime } from '../tool-runtime/ask-owner-runtime.js';
+import { askUserQuestionRuntime } from '../tool-runtime/ask-user-question-runtime.js';
+import { getToolRuntime, registerToolRuntime } from '../tool-runtime/registry.js';
+import { createAppPhoneConfirmChannel, createAppPhoneQuestionChannel, ownerRequest, type AppPhoneTransport } from './api/hitl-phone-channel.js';
 import { registerDefaultQuestionChannels, requestQuestion } from '../hitl/question.js';
 import { approvalCardDir } from '../hitl/store.js';
 import {
@@ -297,11 +311,13 @@ import type {
 } from '../acp/transport/types.js';
 import { createAuthVerifier, type AcpAuthTokenRecord, type AcpAuthVerifier } from '../acp/transport/auth.js';
 import { matchTempToken } from '../auth/temp-tokens.js';
+import { endsWithPhoneKey, matchPhoneKey } from '../auth/phone-keys.js';
 import { loadEnvelope, type TokenStoreEnvelope, type TokenStorePaths } from '../auth/token-store.js';
 import {
   createVoiceRestHandler,
   initDaemonSttProvider,
 } from '../voice/voice-rest-handler.js';
+import { sttThatWorks } from '../voice/voice-that-works.js';
 import {
   createStubPwaVoiceAdapter,
   type PwaVoiceAdapter,
@@ -322,6 +338,8 @@ import {
   defaultServe as defaultTailscaleServe,
   type ShareTailnetValue,
 } from './onboarding/pwa-share-prompt.js';
+import { shareUniverse } from './onboarding/test-universe-share.js';
+import { isOperationalConfigAndState } from '../config.js';
 import { runFirstBootWizard } from './onboarding/first-boot-wizard.js';
 // Phase 2 of RESEARCH-tox-surface-agnostic-boot-2026-05-13 — surface-
 // agnostic TOX bootstrap + subagent surface bridge to globalAgentRegistry.
@@ -334,7 +352,7 @@ import { setAgentHopCap } from '../agent/registry.js';
 import type { SidebarTabSurface } from '../ui/widgets/sidebar-tab-surface.js';
 import { defaultIO, runOnboardingStep, type WizardIO } from '../onboarding.js';
 import { codeRevision, packageVersion } from '../version/code-revision.js';
-import { inServiceFile, serviceRunsAlready } from '../version/service-file.js';
+import { inServiceFile, serviceFileFallback, serviceRunsAlready } from '../version/service-file.js';
 
 // 데몬 배너·`nexus status`·연결 라벨이 보이는 판 = 제품 판(`package.json`) — 옛 내부 상수 `0.17.0` 이 0.2.x 제품 옆에 떴다(🅞 M5 · M5c).
 export const NEXUS_VERSION = packageVersion();
@@ -440,6 +458,8 @@ export interface RunNexusOptions {
   msgSseForTesting?: { stateRoot: string; token: string; port?: number };
   /** Test-only observation of the live continuation scheduler created by runNexus. */
   onContinuationSchedulerStarted?: (scheduler: import('../dispatch/continuation-scheduler.js').ContinuationScheduler) => void;
+  /** Test-only: whose copy the wake looks at, and how often. */
+  chatCopyWakeForTesting?: Parameters<typeof wireChatCopyWake>[0];
   /** Test-only PWA registry dependency seam. Production uses the registry defaults. */
   pwaRegistrationDeps?: PwaRegistrationDeps;
   /** Test-only runtime-sidecar observation emitted after each write. */
@@ -575,6 +595,9 @@ export interface RunNexusOptions {
    *  when skipRuntimeApi is also false (channel needs the runtime
    *  hitlPending awaitCallback delegate). */
   skipPwaChannel?: boolean;
+  /** Tests replace the owner's phone (src/nexus/api/program-asks.ts). While a phone takes notices of this computer it is the sole phone
+   *  channel and Pushcut stays silent for the same request. */
+  appPhoneTransport?: AppPhoneTransport;
   /** Skip the Telegram HITL channel wire-up (β-1b · 2026-05-08).
    *  Default `false` — production reads `ELANOUS_TELEGRAM_HITL_BOT_TOKEN`
    *  + `ELANOUS_TELEGRAM_HITL_CHAT_ID` from the env; when both are set,
@@ -670,6 +693,11 @@ export interface RunNexusOptions {
   doctorContractKick?: Pick<import('../cli/doctor-contract-kick.js').DoctorKickDeps, 'configDir' | 'spawnDetached' | 'platform' | 'contract'> & { delayMs?: number };
   /** Test-only fake app action providers and credentials; production never supplies this. */
   appActionDepsForTesting?: Omit<Partial<AppActionDeps>, 'secrets'>;
+  /** Test-only clock and poll cadence for app-declared scheduled jobs. */
+  appScheduledJobsForTesting?: {
+    readonly now?: () => Date;
+    readonly pollIntervalMs?: number;
+  };
   /** Test-only observer sink to assert events emitted by the production Nexus boot wiring. */
   funnelObserverForTesting?: NexusFunnelEventSink;
   /** Injected app generation queue/provider; tests use fake Higgsfield and production adapters are configured separately. */
@@ -744,6 +772,8 @@ export interface RunNexusHandle {
    *  dispatcher reads this map on every webterm-tab keypress to
    *  forward keystrokes into the child PTY. */
   webtermSessions?: NexusWebtermSessionRegistry;
+  /** App-declared scheduled job runner started during normal Nexus boot. */
+  appScheduledJobs?: AppScheduledJobsService;
 }
 
 /** ACP WS auth gate for the NEXUS HTTP bridge.
@@ -817,10 +847,13 @@ export function buildNexusWsBridgeAuth(
 /** 단기 소유자 토큰(`elanous token issue`)도 ACP 웹소켓에서 받는다 — 기존 검증이 거부할 때만 해시·만료로 한 번 더 본다. */
 function withTempTokens(base: AcpAuthVerifier, dir?: string): AcpAuthVerifier {
   return {
-    verify(raw) {
+    verify(raw, device) {
       const first = base.verify(raw);
       if (first.ok) return first;
       const token = (raw as { token?: unknown } | null)?.token;
+      const from = { ...(dir ? { dir } : {}), ...(device ? { device } : {}) };
+      const phone = matchPhoneKey(token, from);
+      if (phone) return { ok: true, phone: { id: phone.id, ...(phone.device ? { device: phone.device } : {}) }, until: (close) => endsWithPhoneKey(token as string, close, from) };
       return typeof token === 'string' && matchTempToken(token, dir ? { dir } : {}) ? { ok: true } : first;
     },
   };
@@ -860,6 +893,8 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
   }
 
   const leasePortFromLauncher = checkLauncherLeaseBoot(opts, process.env, () => resolveCurrentInstance().kind);
+  // Before the first question to the settings: the stop of the bots is answered by the file itself only.
+  if (!opts.detachForTesting) (await import('./config/settings-repair.js')).repairSettingsAtStart();
   const { assertSecretStoreReady } = await import('../secret/sync/startup.js');
   assertSecretStoreReady();
   const noAuth = opts.noAuth === true || process.env.ELANOUS_NEXUS_NO_AUTH === '1';
@@ -933,6 +968,10 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     });
   } catch { /* fail-soft — watchdog 없이도 데몬 부팅 진행 */ }
 
+  // HQ-QUESTION-DOES-NOT-HOLD: from here on nothing in the server waits for ssh to know whether this is still headquarters.
+  let hqAnswer: { first: Promise<unknown>; stop: () => void } | undefined;
+  if ((await import('../hq/tick-gate.js')).hqConfigured(getUserConfig().hq)) hqAnswer = (await import('../hq/fence-answer.js')).hqFenceAnswer().keep();
+
   // W9d-FU U5 — Patcher daemon handle captured at function-level scope
   // so the shutdown closure (`wrappedRelease`) can see it even though
   // the boot block lives in an inner try/catch. Assigned by the inner
@@ -964,45 +1003,65 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
   let mcpReloadInFlight: Promise<McpReloadOutcome> | undefined;
   const reloadMcpClients = (): Promise<McpReloadOutcome> => {
     if (mcpReloadInFlight) return mcpReloadInFlight;
-    const run = (async (): Promise<McpReloadOutcome> => {
-      // 기동 중 부팅이 아직 날고 있으면 먼저 착지시킨다 — 안 그러면 우리가 세운
-      // 새 핸들을 그 부팅이 뒤늦게 덮어쓴다.
-      if (mcpClientsBootPromise) {
-        try { await mcpClientsBootPromise; } catch { /* 부팅 실패는 여기서 삼킨다 — 재장전이 그것을 대체한다 */ }
-      }
-      const reloadUserConfig = opts.reloadUserConfigForTesting
-        ?? (await import('../user-config.js')).reloadUserConfig;
-      const fresh = reloadUserConfig();
-      const previous = mcpClientsHandle;
-      mcpClientsHandle = undefined;
-      mcpClientsBootPromise = undefined;
-      if (previous) {
-        try { await previous.shutdown(); } catch { /* 옛 자식 정리 실패가 새 등록을 막지 않는다 */ }
-      }
-      if (fresh.mcp?.enabled === false) {
-        return { reloaded: false, registered: 0, perServer: {}, skippedReason: 'mcp-disabled' };
-      }
-      const register = opts.registerMcpClientsFn ?? registerMcpClients;
-      const handle = await register({
-        servers: fresh.mcp?.servers ?? [],
-        handshakeTimeoutMs: fresh.mcp?.handshakeTimeoutMs,
-      });
-      mcpClientsHandle = handle;
-      mcpClientsBootPromise = Promise.resolve(handle);
-      const perServer: Record<string, McpReloadServerResult> = {};
-      for (const [serverId, result] of Object.entries(handle.perServer)) {
-        perServer[serverId] = {
-          status: result.status,
-          toolCount: result.toolCount,
-          ...(result.reason === undefined ? {} : { reason: result.reason }),
-        };
-      }
-      return { reloaded: true, registered: handle.registered, perServer };
-    })();
-    mcpReloadInFlight = run;
-    void run.finally(() => { mcpReloadInFlight = undefined; });
+    mcpReloadInFlight = inMcpTurn(rebuildMcpClients).finally(() => { mcpReloadInFlight = undefined; });
+    return mcpReloadInFlight;
+  };
+  // One change of the connections at a time: a reload and a server added on the page never work on the same handle together.
+  let mcpTurn: Promise<unknown> = Promise.resolve();
+  const inMcpTurn = <T>(job: () => Promise<T>): Promise<T> => {
+    const run = mcpTurn.then(job);
+    mcpTurn = run.catch(() => undefined);
     return run;
   };
+  const rebuildMcpClients = async (): Promise<McpReloadOutcome> => {
+    // 기동 중 부팅이 아직 날고 있으면 먼저 착지시킨다 — 안 그러면 우리가 세운
+    // 새 핸들을 그 부팅이 뒤늦게 덮어쓴다.
+    if (mcpClientsBootPromise) {
+      try { await mcpClientsBootPromise; } catch { /* 부팅 실패는 여기서 삼킨다 — 재장전이 그것을 대체한다 */ }
+    }
+    const reloadUserConfig = opts.reloadUserConfigForTesting
+      ?? (await import('../user-config.js')).reloadUserConfig;
+    const fresh = reloadUserConfig();
+    const previous = mcpClientsHandle;
+    mcpClientsHandle = undefined;
+    mcpClientsBootPromise = undefined;
+    if (previous) {
+      try { await previous.shutdown(); } catch { /* 옛 자식 정리 실패가 새 등록을 막지 않는다 */ }
+    }
+    if (fresh.mcp?.enabled === false) {
+      return { reloaded: false, registered: 0, perServer: {}, skippedReason: 'mcp-disabled' };
+    }
+    const register = opts.registerMcpClientsFn ?? registerMcpClients;
+    const handle = await register({
+      servers: fresh.mcp?.servers ?? [],
+      handshakeTimeoutMs: fresh.mcp?.handshakeTimeoutMs,
+    });
+    mcpClientsHandle = handle;
+    mcpClientsBootPromise = Promise.resolve(handle);
+    const perServer: Record<string, McpReloadServerResult> = {};
+    for (const [serverId, result] of Object.entries(handle.perServer)) {
+      perServer[serverId] = {
+        status: result.status,
+        toolCount: result.toolCount,
+        ...(result.reason === undefined ? {} : { reason: result.reason }),
+      };
+    }
+    return { reloaded: true, registered: handle.registered, perServer };
+  };
+  // OWN-TOOL-SERVERS — what the settings page, the chat and the words of the person change. Only the server that changed is connected again.
+  const ownToolServers = createOwnToolServers({
+    off: () => opts.mcpEnabled === false,
+    handle: () => mcpClientsHandle,
+    connect: (spec, id) => inMcpTurn(async () => {
+      if (opts.mcpEnabled === false) return;
+      if (mcpClientsBootPromise) await mcpClientsBootPromise.catch(() => undefined);
+      const handle = mcpClientsHandle;
+      if (!handle?.attachServer || !handle.detachServer) { await rebuildMcpClients(); return; }
+      if (spec) await handle.attachServer(spec);
+      else await handle.detachServer(id);
+    }),
+  });
+  const forgetOwnToolServerTool = registerOwnToolServerTool(ownToolServers);
 
   let stopCoordinatorLease: (() => Promise<void>) | undefined;
   let leaseReleasePending: Promise<void> | undefined;
@@ -1057,6 +1116,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     phase: NEXUS_PHASE,
     ...(runtimeSourceHead && /^[0-9a-f]{40}$/.test(runtimeSourceHead) ? { sourceHead: runtimeSourceHead } : {}),
     ...(inServiceFile() ? { oneFile: true as const } : {}),
+    ...(serviceFileFallback() ? { serviceFileFallback: true as const } : {}),
   };
   writeNexusRuntime(runtime);
   opts.onRuntimeSidecarWrite?.(runtime);
@@ -1219,12 +1279,17 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
   // 발행해 PWA /sessions 가 즉시 갱신(polling → push). 텔레그램 턴이 데몬 내에서
   // 돌므로 onMessageAppended 가 여기서 발화 → session.updated 발행.
   wireSessionStoreEvents(eventBus);
+  const stopChatNames = wireChatNames((sessionId) => eventBus.publish({ ts: Date.now(), kind: 'session.updated', detail: { sessionId } }));
   // S3b (2026-07-10) — cross-process 보강. in-process 리스너는 데몬 안 세션만 잡으므로
   // 별 프로세스(CLI elanous·agent-cli)가 디스크에 쓴 세션 갱신은 fs.watch 로 SSE 발행.
   wireSessionDirWatch(eventBus);
   // 세션 object-storage 백업(2026-07-10) — 변경된 세션을 디바운스 후 S3 로 durable 백업.
   // S3 미가용이면 no-op(로컬only). 복원은 restoreSessionFile / session-s3 CLI.
   wireSessionS3Backup();
+  // CHAT-LOCKED-COPY — off until the person turns it on; off costs one look at the switch a minute.
+  wireChatCopy({ on: () => chatCopyStatus().on, round: () => chatCopyRound() });
+  // Its own wake: not every person has a workflow or an installed graph, and an unfinished «off» goes on for everybody.
+  const endChatCopyWake = wireChatCopyWake(opts.chatCopyWakeForTesting);
   const registry = new TabRegistry(state);
 
   // PR μ — load SwitchRegistry built-ins so subsequent code
@@ -1353,6 +1418,8 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
   let workerRegistryStore: WorkerRegistryStore | undefined;
   let appStorageService: AppStorage | undefined;
   let appLifecycleStore: AppLifecycleStore | undefined;
+  let appScheduledJobs: AppScheduledJobsService | undefined;
+  let appJobScheduler: import('../app-run/schedule.js').AppJobScheduler | undefined;
   let appSimulationStore: AppSimulationStore | undefined;
   let appGenerationRuntime = opts.appGenerationRuntime;
   let appFunnelRuntime: NexusFunnelRuntime | undefined;
@@ -1431,6 +1498,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
   // V2.2-3 (2026-05-12) — NEXUS-hosted Discord workflow trigger bot.
   // Wired below once the workflow daemon is constructed.
   let webPushDecisionTimer: ReturnType<typeof setInterval> | undefined;
+  let stopNoticeRounds: (() => void) | undefined;
   let workflowDiscordBot: NexusDiscordTriggerBotHandle | undefined;
   let workflowGrokbotBot: { start(): void; stop(): Promise<void> } | undefined;
   // V2.2-4 (2026-05-12) — NEXUS-hosted Telegram workflow trigger bot.
@@ -1699,6 +1767,8 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
       }
     };
     runtimeRunTurn = runTurn;
+    // ROOMS-BOT-TOOLS — a bot called in the owner's own room answers through the same turn as the chat.
+    (await import('../rooms/room-tool-turn.js')).setRoomTurnRunner(runTurn);
 
     // ACP server — deferred transport so wsBridge can drive each new
     // WS connection through the same shared `ctx` (sessions, dualRole,
@@ -1846,11 +1916,20 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     // CHAT-SCHEDULE-OWN-CLOCK — each due Automation is one turn in the conversation it was asked in (same door as a window).
     if (process.env.NODE_ENV !== 'test') {
       const [{ ChatClock }, { runScheduledTurn }] = await Promise.all([import('../domains/chat-clock.js'), import('../acp/scheduled-turn.js')]);
+      const inRoom = (id: string | null | undefined): id is string => !!id?.startsWith('room:');
       const clock = new ChatClock({ turn: async (input) => {
+        if (inRoom(input.sessionId)) {
+          const rooms = runningRooms();
+          if (!rooms) throw new Error('Rooms are not ready');
+          return rooms.runScheduled({ sessionId: input.sessionId, text: input.text, ...(input.signal ? { signal: input.signal } : {}) });
+        }
         const handler = acpHandlerRef?.current;
         if (!handler) throw new Error('the chat service is not ready');
         return runScheduledTurn(handler, input);
-      }, hasConversation: (id) => runtimeHistory!.has(id), note: (id, text) => runtimeHistory!.append(id, [{ role: 'assistant', content: text }]),
+      }, hasConversation: (id) => inRoom(id) ? runningRooms()?.hasConversation(id) ?? true : runtimeHistory!.has(id),
+      // A room says a missing answer itself, with its «ask again».
+      note: (id, text) => { if (!inRoom(id)) runtimeHistory!.append(id, [{ role: 'assistant', content: text }]); },
+      notice: (id, title, failed) => { void import('../event-rules/inside.js').then(({ insideHappened }) => insideHappened(failed ? 'timed_failed' : 'timed_done', { once: `timed:${id}:${Date.now()}`, name: title })); if (!inRoom(id)) void import('../notices/chat-notices.js').then(({ chatNotice }) => chatNotice(failed ? 'schedule_failed' : 'schedule_done', id, title)); },
       watch: async (job, due) => {
         if (!job.session_id) throw new Error('Watch conversation unavailable');
         const [{ wakeWatch }, { effectiveStateRoot }] = await Promise.all([import('../bot-watch/run.js'), import('../instance/resolve.js')]);
@@ -1885,21 +1964,28 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     // overrides for fakes. Telegram/Discord/Terminal also auto-skip
     // when their config (env vars / TTY gate) is missing.
     const channels: ConfirmChannel[] = [];
+    // Asked at each question: a phone may be connected or leave while this runs.
+    const appPhone = opts.appPhoneTransport ?? programPhone;
+    channels.push(createAppPhoneConfirmChannel(appPhone));
     if (!opts.skipPushcutChannel) {
       const pushcutClient = getPushcutClient();
       const notificationName = opts.pushcutNotificationName
         ?? process.env['ELANOUS_HITL_NOTIFY']
         ?? 'monad-confirm';
-      channels.push(createPushcutConfirmChannel({
+      const pushcut = createPushcutConfirmChannel({
         client: pushcutClient,
         notificationName,
         awaitCallback: (requestId) => runtimeHitlPending!.awaitCallback(requestId),
-      }));
+      });
+      // Stand back only when the phone channel can actually deliver this request.
+      channels.push({ ...pushcut, request: async (req) => req.delivery !== 'pushcut' && appPhone.available() && ownerRequest(req) ? null : pushcut.request(req) });
     }
+    const CARD_WAITS_MS = 3_600_000; // not-policy: the longest a question may wait; the question itself ends its card
     if (!opts.skipPwaChannel) {
       channels.push(createPwaConfirmChannel({
         bus: eventBus,
-        awaitCallback: (requestId) => runtimeHitlPending!.awaitCallback(requestId),
+        awaitCallback: (requestId) => runtimeHitlPending!.awaitCallback(requestId, CARD_WAITS_MS),
+        forget: (requestId) => runtimeHitlPending!.forget(requestId),
       }));
     }
     if (!opts.skipTelegramChannel) {
@@ -1941,14 +2027,14 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     // AskQuestionBridge; this channel is the next-tier resolver when
     // that bridge throws AskBridgeUnavailable. Binary confirm stays on
     // createPwaConfirmChannel — options are enclosed, not folded.
-    if (!opts.skipPwaChannel) {
-      registerDefaultQuestionChannels([
-        createPwaQuestionChannel({
-          bus: eventBus,
-          awaitCallback: (requestId) => runtimeHitlPending!.awaitQuestionCallback(requestId),
-        }),
-      ]);
-    }
+    registerDefaultQuestionChannels([
+      createAppPhoneQuestionChannel(appPhone),
+      ...(!opts.skipPwaChannel ? [createPwaQuestionChannel({
+        bus: eventBus,
+        awaitCallback: (requestId) => runtimeHitlPending!.awaitQuestionCallback(requestId, CARD_WAITS_MS),
+        forget: (requestId) => runtimeHitlPending!.forget(requestId),
+      })] : []),
+    ]);
     // ACP-independent AskUserQuestion resolver. The tool dispatcher only
     // sees the resolver hook — without this, a daemon that never gets an
     // ACP onHandle rejects with "no TUI deps + no resolver hook" even
@@ -1966,6 +2052,9 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
       setAskUserQuestionResolver(defaultAskResolver);
       installedDefaultAskResolver = defaultAskResolver;
     }
+    // A script on this computer asks by `POST /v1/tools/ask_user_question/call`. Without this it was an «unknown tool» until some MCP client had called.
+    if (!getToolRuntime(askUserQuestionRuntime.id)) registerToolRuntime(askUserQuestionRuntime);
+    if (!getToolRuntime(askOwnerRuntime.id)) registerToolRuntime(askOwnerRuntime);
     // cv-3 β-4 audit log (Round 2 · 2026-05-08). Every confirm
     // round-trip lands in $ELANOUS_DIR/hitl-log.jsonl as line-delimited
     // JSON. The hook is fire-and-forget — confirm.ts never awaits it,
@@ -2274,10 +2363,10 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     if (!skipRuntime && runtimeHistory) {
       // Resolve the batch provider only when the authenticated REST route is used.
       const voiceRest = createVoiceRestHandler({
-        getSttProvider: () => initDaemonSttProvider({
+        getSttProvider: sttThatWorks(() => initDaemonSttProvider({
           id: 'openai-whisper',
           apiKey: getUserConfig().voice?.stt?.apiKey?.trim() || undefined,
-        }),
+        })),
       });
 
       // Phase 5b (PWA voice 일원화 server-side TTS · 2026-05-07) —
@@ -2530,6 +2619,11 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
       try { appSimulationStore?.close(); } catch { /* best-effort */ }
       appSimulationStore = undefined;
     }
+    appHost.setArchiveResolver(slug => {
+      if (!appLifecycleStore) throw new Error('app lifecycle unavailable');
+      const status = appLifecycleStore.snapshot(slug)?.status;
+      return status === 'trashed' || status === 'purged';
+    });
     appHost.setConceptProofResolver(slug => {
       try {
         const currentFingerprint = fingerprintAppSourceDirectory(joinPath(nexusRootDir(), 'apps', slug));
@@ -2837,6 +2931,14 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
       console.warn(`[nexus] continuation scheduler wire failed: ${(err as Error).message}`);
     }
 
+    // HOST-SCHEDULE-INTERNAL — the daemon IS the registry tick's beat (graphs/policies/trigger-clock.yaml `pulse:` · 60 s);
+    // the crontab line only ticks when this beat went quiet (`--if-stale`). Hosts without the tick entry are skipped.
+    // It belongs to the daemon, not to its workflows: inside the block below, a headquarters without one workflow file never
+    // started it, nor the listener that judges a cell when its record arrives (no `judge-flow` line since 2026-12-22).
+    if (process.env.NODE_ENV !== 'test') await import('../loops/trigger-pulse.js').then(m => m.startDaemonBeat()).catch((err: unknown) => {
+      console.warn(`[nexus] trigger-pulse wiring failed: ${err instanceof Error ? err.message : String(err)}`);
+    });
+
     // Surface-unification v2.1 FU-3 (2026-05-11) — workflow-runtime
     // daemon boot. Discovers workflows, builds shared deps, fans
     // trigger lifecycle into the SSE event bus, and exposes
@@ -2944,19 +3046,17 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
           const recordNexusPlaneBeat = () => import('../kit/watchdog-plane/index.js')
             .then(({ recordCoreLoopBeatSafe }) => { recordCoreLoopBeatSafe('nexus', { stateRoot: effectiveInstanceRoot() }); })
             .catch(() => { /* best-effort */ });
-          // HOST-SCHEDULE-INTERNAL — the daemon IS the registry tick's beat (graphs/policies/trigger-clock.yaml `pulse:` · 60 s);
-          // the crontab line only ticks when this beat went quiet (`--if-stale`). Hosts without the tick entry are skipped.
           if (process.env.NODE_ENV !== 'test') {
             void recordNexusPlaneBeat();
-            try {
-              const { startTriggerPulse } = await import('../loops/trigger-pulse.js');
-              startTriggerPulse({ stateRoot: effectiveInstanceRoot, schedules: () => listScheduleRows(bridgeScheduleDb), spawn: defaultSpawnJob, log: (line) => console.log(line) });
-            } catch (err) {
-              console.warn(`[nexus] trigger-pulse wiring failed: ${err instanceof Error ? err.message : String(err)}`);
-            }
           }
           // 주기 sweep(데몬 wake-from-sleep 복구) — 5분마다.
-          const cuTimer = setInterval(() => { void runCatchUp(); if (process.env.NODE_ENV !== 'test') { void recordNexusPlaneBeat(); void runTriggerClock(); void runOpRevival(); }
+          // FIX-IT-FROM-THE-CHAT — a repair that landed or was installed says so in the chat it was asked in.
+          const runFixNews = () => import('../domains/app-fix-tool.js')
+            .then(async ({ tellFixes, liveFixState }) => { const { repairInstalled } = await import('../notices/chat-notices.js');
+              return tellFixes(liveFixState, (id, text) => { runtimeHistory!.append(id, [{ role: 'assistant', content: text }]); }, undefined, repairInstalled); })
+            .catch((error: unknown) => { debug.log('app.fix', 'news-failed', { reason: (error instanceof Error ? error.message : String(error)).slice(0, 200) }); }); // not-policy: a log line; the next round tries again
+          const cuTimer = setInterval(() => { void runCatchUp();
+            if (process.env.NODE_ENV !== 'test') void runFixNews(); if (process.env.NODE_ENV !== 'test') { void recordNexusPlaneBeat(); void runTriggerClock(); void runOpRevival(); }
             if (Date.now() >= nextMemberBackupAt) memberBackupTick?.(); }, 5 * 60_000);
           if (typeof (cuTimer as { unref?: () => void }).unref === 'function') {
             (cuTimer as { unref: () => void }).unref();
@@ -2973,6 +3073,10 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
           const msg = err instanceof Error ? err.message : String(err);
           console.warn(`[nexus] workflow daemon start failed: ${msg}`);
         });
+
+        // DELETED-CHAT-TAKES-ITS-FILES — uploads of 30 days ago that no chat or room uses.
+        const oldUploads = setTimeout(() => { void import('./api/meta-api.js').then(({ sweepOldUploads }) => sweepOldUploads()); }, 10 * 60_000); // wait-reason: the start itself stays light
+        (oldUploads as { unref?: () => void }).unref?.();
 
         // §P2 배선 — 세션 presence grace TTL 스위퍼(무조건·60s 틱). 연결 드롭으로
         // grace 유예된 구독자가 재연결 없이 TTL 초과하면 left 로 이탈 확정(reconcile 관측).
@@ -3137,16 +3241,23 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
       console.warn(`[nexus] workflow daemon boot skipped: ${msg}`);
     }
 
+    // ONE-DOOR-FOR-NOTICES — the rounds that decide whom, where and when a notice calls.
+    if (!isAutonomousRunContext()) {
+      const { startNoticeRounds } = await import('../notices/notice-door.js');
+      stopNoticeRounds = startNoticeRounds();
+    }
+
     // Decision cards use the same ledger and first-start baseline as the messaging transports.
     if ((getUserConfig().raw?.decisions as { cards?: unknown } | undefined)?.cards !== false && !isAutonomousRunContext()) {
       try {
         const { DecisionCardService } = await import('../decisions/decision-cards.js');
-        const { webPushDecisionTransport, webPushRings, webPushUrgency } = await import('../decisions/web-push-decision-cards.js');
-        const { listSubscriptions } = await import('../web-push/subscriptions.js');
+        const { webPushRings, webPushUrgency } = await import('../decisions/web-push-decision-cards.js');
+        const { decisionNotices } = await import('../notices/decision-notices.js');
+        const { decisionSurfaces } = await import('../work-canvas/hitl.js');
         const { DecisionLedger } = await import('../decisions/decision-ledger.js');
         const ledger = new DecisionLedger();
-        const service = new DecisionCardService({ transport: webPushDecisionTransport(ledger), ownerIds: [], ledger,
-          sendFilter: (entry, now) => webPushRings(webPushUrgency(entry, now)), deferredReason: webPushUrgency });
+        const service = new DecisionCardService({ transport: decisionNotices(ledger), ownerIds: [], ledger,
+          sendFilter: (entry, now) => webPushRings(webPushUrgency(entry, now)) || decisionSurfaces(entry).os, deferredReason: webPushUrgency });
         await service.tick();
         webPushDecisionTimer = setInterval(() => {
           void service.tick().catch((error: unknown) => {
@@ -3154,7 +3265,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
           });
         }, 20_000);
         webPushDecisionTimer.unref();
-        debug.log('decisions.webpush', 'attached', { subscribers: listSubscriptions().length });
+        debug.log('decisions.webpush', 'attached', { door: 'notices' });
       } catch (error) {
         debug.log('decisions.webpush', 'attach-failed', { reason: error instanceof Error ? error.message.slice(0, 80) : 'unknown' }, { level: 'warn' });
       }
@@ -3338,6 +3449,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
       console.warn(`[nexus] tailscale serve ghost cleanup skipped: ${msg}`);
     }
 
+    await hqAnswer?.first; // the first answer stands before the first request; it is limited in time
     const startHttpServer = opts.startNexusHttpServerFn ?? startNexusHttpServer;
     const appActionExecutor = createAppActions({
       readAudioObject: async ({ appSlug, reference }) => {
@@ -3421,6 +3533,24 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
       },
       run: input => appActionExecutor.run(input),
     });
+    appScheduledJobs = createAppScheduledJobs({
+      appHost,
+      runAction: input => appActionExecutor.run(input),
+      ...opts.appScheduledJobsForTesting,
+    });
+    appScheduledJobs.start();
+    try {
+      const { createAppJobScheduler } = await import('../app-run/schedule.js');
+      appJobScheduler = createAppJobScheduler({
+        databasePath: joinPath(nexusRootDir(), 'app-job-schedules.sqlite'),
+        host: appHost,
+        lifecycleSnapshot: slug => appLifecycleStore?.snapshot(slug),
+        runAction: input => appActionExecutor.run(input),
+      });
+      appJobScheduler.start();
+    } catch (error) {
+      debug.log('nexus.app-jobs', 'scheduler-unavailable', { reason: error instanceof Error ? error.message : 'unknown' }, { level: 'warn' });
+    }
     const appPublishRoute = appPublishAdapter
       ? (request: Request) => appPublishAdapter.handleApiRequest(request)
       : undefined;
@@ -3588,6 +3718,8 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
       getManifest: slug => appHost.getManifest(slug),
       appSourceRoot: slug => joinPath(nexusRootDir(), 'apps', slug),
       fingerprintApp: slug => fingerprintAppSourceDirectory(joinPath(nexusRootDir(), 'apps', slug)),
+      fingerprintArtifact: slug => fingerprintAppSourceDirectory(joinPath(nexusRootDir(), 'apps', slug), { includeGeneratedFiles: true }),
+      savePreviewSnapshot: (slug, fingerprint) => saveVersionPreviewSnapshot(slug, fingerprint, joinPath(nexusRootDir(), 'apps', slug)),
       withSourceLock: (slug, run) => withAppSourceLock(slug, joinPath(nexusRootDir(), 'apps', slug), run),
       publish: event => { pushEvent(state, event); },
     }) : undefined;
@@ -3598,8 +3730,15 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
       authorizeOwner: async (candidate, slug) => !!httpServer
         && !!await fetchAppMemberOwner(candidate, slug, httpServer.url),
       currentFingerprint: slug => fingerprintAppSourceDirectory(joinPath(nexusRootDir(), 'apps', slug)),
+      currentArtifactFingerprint: slug => fingerprintAppSourceDirectory(joinPath(nexusRootDir(), 'apps', slug), { includeGeneratedFiles: true }),
       withSourceLock: (slug, run) => withAppSourceLock(slug, joinPath(nexusRootDir(), 'apps', slug), run),
       config: () => getUserConfig()?.global?.nexus ?? {},
+    });
+    const appArchiveRoute = createAppArchiveRoute({
+      lifecycle: appLifecycleStore,
+      hasApp: slug => appHost.slugs.includes(slug),
+      authorizeOwner: async (candidate, slug) => !!httpServer && !!await fetchAppMemberOwner(candidate, slug, httpServer.url),
+      withSourceLock: (slug, run) => withAppSourceLock(slug, joinPath(nexusRootDir(), 'apps', slug), run),
     });
     const appJobRoute = appGenerationRuntime
       ? (request: Request) => handleAppJobRequest(request, {
@@ -3642,6 +3781,8 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
         if (opts.warmCapturedEnvForTesting) opts.warmCapturedEnvForTesting();
         else void import('../shell-env-bootstrap.js').then(({ warmCapturedEnv }) => warmCapturedEnv()).catch(() => undefined);
         void import('../web-terminal/preview-tap-registry.js').then(() => import('../preview/terminal.js')).catch(() => undefined);
+        // A phone whose key ended while Elanous was off: its shell ends now.
+        void import('../web-terminal/phone-shell.js').then(({ endShellsWithoutPhone }) => endShellsWithoutPhone()).catch(() => undefined);
       }, 1_500);
       (warm as { unref?: () => void }).unref?.();
     }
@@ -3686,6 +3827,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     }
     const outputCardRoot = joinPath(effectiveInstanceRoot(), 'rtcu');
     httpServer = startHttpServer({
+      visitorDoor: shareUniverse() === 'prod' && isOperationalConfigAndState(),
       outputCardRoot,
       outputCardActionDeps: createOutputCardActionDeps(outputCardRoot, liveActiveProjectFolder),
       workerRegistrySnapshot: () => {
@@ -3716,19 +3858,27 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
       ...(metaApiOpts ? { metaApi: metaApiOpts } : {}),
       getMcpClients: () => mcpClientsHandle,
       reloadMcpClients,
+      ownToolServers,
       ...(getMcpWidgetServerId ? { getMcpWidgetServerId } : {}),
       ...(pwaStaticDir ? { staticDir: pwaStaticDir } : {}),
       appHost: withGeneratedAppsPrivateIngress(publicAppHost, slug => generatedAppPublisher?.isPrivateSlug(slug) ?? false),
+      appRuntimeLocation: () => hostname(),
       appLifecycleSnapshot: (slug: string) => {
         if (!appLifecycleStore) throw new Error('app lifecycle store is unavailable');
         return appLifecycleStore.snapshot(slug);
+      },
+      appLifecycleSnapshots: () => {
+        if (!appLifecycleStore) throw new Error('app lifecycle store is unavailable');
+        return appLifecycleStore.snapshots();
       },
       appSimulationSnapshot: (slug: string) => {
         if (!appSimulationStore) throw new Error('app simulation store is unavailable');
         return appSimulationStore.snapshot(slug);
       },
       ...(appPublicUserSlug ? { appPreviewUserSlug: appPublicUserSlug } : {}),
-      appRoutes: [generatedAppPublishRoute, dynamicAppPublishRoute, localAppBuildIssuerBridge, ...(appPublishRoute ? [appPublishRoute] : []), ...(appSiteTakeDownRoute ? [appSiteTakeDownRoute] : []), ...(appSiteDeployRoute ? [appSiteDeployRoute] : []), absorbBriefingsRoute, appActionRoute, ...(appSimulationRoute ? [appSimulationRoute] : []), appPromoteRoute, appStorageRoute, ...(appJobRoute ? [appJobRoute] : [])],
+      appScheduledJobs,
+      ...(appJobScheduler ? { appJobScheduler } : {}),
+      appRoutes: [generatedAppPublishRoute, dynamicAppPublishRoute, localAppBuildIssuerBridge, ...(appPublishRoute ? [appPublishRoute] : []), ...(appSiteTakeDownRoute ? [appSiteTakeDownRoute] : []), ...(appSiteDeployRoute ? [appSiteDeployRoute] : []), absorbBriefingsRoute, appActionRoute, ...(appSimulationRoute ? [appSimulationRoute] : []), appPromoteRoute, appArchiveRoute, appStorageRoute, ...(appJobRoute ? [appJobRoute] : [])],
       ...(runtimeIntentPrediction ? { intentPrediction: runtimeIntentPrediction } : {}),
       // next-fluent(태스크 완료 → 다음 액션 1-클릭 칩·2026-07-15) — mission-fabric-aware source +
       // 항상 켜진 라우트(기본 ON). personas 만 선택 사항이며, route 는 503(not-wired) 안 냄.
@@ -3859,15 +4009,33 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     // 11-16 the HQ nexus drifted to 31416 with no rule or guard; every remote hand then fell back to the ssh door.
     try {
       const ports = await bootWait(import('./universe-ports.js'));
-      const registryMod = await bootWait(import('../mss/logging/instance-registry.js'));
       // The effective universe root (--config-dir · ELANOUS_STATE_DIR stamp · prod home) — the same resolver `where` uses.
-      const stateDir = (await bootWait(import('../instance/resolve.js'))).effectiveInstanceRoot();
+      const resolveMod = await bootWait(import('../instance/resolve.js'));
+      const stateDir = resolveMod.effectiveInstanceRoot();
+      const { getElanousConfigDirOverride } = await bootWait(import('../elanous-config-dir.js'));
+      const configOverride = getElanousConfigDirOverride();
+      const stateStamp = process.env.ELANOUS_STATE_DIR?.trim();
+      const resolvedKind = configOverride
+        ? resolveMod.resolveInstance({ explicitFlagRoot: configOverride }).kind
+        : stateStamp
+          ? resolveMod.resolveInstance({ stampedStateDir: stateStamp }).kind
+          : resolveMod.resolveInstance().kind;
       const isTest = (await bootWait(import('./paths.js'))).getTestStateRoot() !== undefined
         || (await bootWait(import('../cli/test-flag.js'))).getAppliedGlobalTestRoot() !== undefined
-        || registryMod.isTestInstance({ stateDir })
+        || resolvedKind === 'test'
         || process.env.ELANOUS_STATE_DIR_SOURCE === 'test';
-      const verdict = ports.checkNexusPort({ stateDir, port: httpServer.port, isTest }, ports.loadNexusPortPolicy());
+      const policy = ports.loadNexusPortPolicy();
+      const verdict = ports.checkNexusPort({ stateDir, port: httpServer.port, isTest }, policy);
       debug.log('nexus.port-policy', verdict.kind, { port: httpServer.port, ...(verdict.kind === 'mismatch' ? { expected: verdict.expected, retired: verdict.retired, action: verdict.action } : {}) });
+      if (process.platform === 'darwin' && !isTest) {
+        try {
+          const { checkInstalledLaunchdPlistDrift } = await bootWait(import('./install/launchd.js'));
+          const drift = checkInstalledLaunchdPlistDrift({ policy, failureInboxRoot: stateDir });
+          if (drift.status === 'drift') {
+            console.warn(`  ⚠ NEXUS PORT POLICY — installed launchd plist ${drift.plistPath} has --port ${drift.rawPort ?? drift.installedPort ?? 'missing'}, policy says :${drift.expectedPort} (incident=${drift.incidentId ?? 'recorded'})`);
+          }
+        } catch { /* fail-soft: plist drift audit never blocks boot */ }
+      }
       if (verdict.kind === 'mismatch') {
         console.warn(`  ⚠ NEXUS PORT POLICY — production universe on :${verdict.port}, policy says :${verdict.expected}${verdict.retired ? ' (retired port)' : ''} · graphs/policies/nexus-ports.yaml`);
         if (verdict.action === 'refuse') {
@@ -4149,6 +4317,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     }
   }
   const wrappedRelease = async (drained = false): Promise<void> => {
+    hqAnswer?.stop();
     const failures: string[] = [];
     function close(name: string, fn: () => void) {
       try { fn(); } catch { failures.push(name); }
@@ -4161,6 +4330,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
       try { await stopTrainWorkerLifecycle?.(); } catch { /* best effort */ }
     }
     pushEvent(state, { kind: 'nexus.shutdown' });
+    close('chat-names', stopChatNames);
     pwaRegistration.unregister();
     try { unsubscribeWebtermTabLifecycle(); } catch { /* swallow */ }
     try { stopTaRepairEventCollector(); } catch { /* swallow */ }
@@ -4238,7 +4408,9 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
         console.warn(`[nexus] continuation scheduler stop failed: ${(err as Error).message}`);
       }
     }
+    stopNoticeRounds?.();
     if (webPushDecisionTimer) { clearInterval(webPushDecisionTimer); webPushDecisionTimer = undefined; }
+    endChatCopyWake();
     // R5 — stop the dig-goal armer poller (no-op when never armed).
     if (chatClock) { chatClock.stop(); chatClock = undefined; }
     if (digArmerHandle) { clearInterval(digArmerHandle); digArmerHandle = undefined; }
@@ -4331,6 +4503,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
         try { await mcpClientsHandle.shutdown(); } catch { /* swallow */ }
       }
     };
+    forgetOwnToolServerTool();
     void disposeMcp().catch(() => { /* swallow */ });
     try { stopMemberHeartbeat?.(); } catch { /* best-effort shutdown */ }
     try { stopFeatureViewerWatch?.(); } catch { /* best-effort shutdown */ }
@@ -4345,11 +4518,14 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
     close('workers', () => workerRegistryStore?.close());
     workerRegistryStore = undefined;
     close('jobs', () => appGenerationRuntime?.jobs.close());
+    close('appJobScheduler', () => appJobScheduler?.close()); appJobScheduler = undefined;
     close('lifecycle', () => appLifecycleStore?.close());
     generatedAppPublisher?.close(); generatedAppPublisher = undefined;
     void dynamicAppPublisher?.close(); dynamicAppPublisher = undefined;
     close('deployment', () => deploymentOwnerMemberStore?.close());
     deploymentOwnerMemberStore = undefined;
+    close('appScheduledJobs', () => appScheduledJobs?.stop());
+    close('appHost', () => deploymentOwnerAppHost?.close());
     deploymentOwnerAppHost = undefined;
     close('simulation', () => appSimulationStore?.close());
     appLifecycleStore = undefined;
@@ -4441,6 +4617,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
 
       chatSessions,
       webtermSessions,
+      ...(appScheduledJobs ? { appScheduledJobs } : {}),
     };
   }
 
@@ -4651,6 +4828,7 @@ export async function runNexus(opts: RunNexusOptions = {}): Promise<RunNexusHand
 
       chatSessions,
       webtermSessions,
+      ...(appScheduledJobs ? { appScheduledJobs } : {}),
     };
   }
 
@@ -4866,6 +5044,8 @@ async function printStatus(): Promise<void> {
   }
   if (runtime) {
     console.log(`  version   ${runtime.nexusVersion} (phase: ${runtime.phase})${runtime.oneFile ? ' · one file' : ''}`);
+    const serviceLine = serviceFileStatusLine(runtime);
+    if (serviceLine) console.log(serviceLine);
     if (runtime.template) console.log(`  template  ${runtime.template}`);
     if (runtime.httpPort) console.log(`  http      http://${runtime.httpHost ?? '127.0.0.1'}:${runtime.httpPort}`);
   }

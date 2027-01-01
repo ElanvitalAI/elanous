@@ -70,7 +70,7 @@ test('REST bot turn aborts and does not restart without a person', async () => {
       await new Promise<void>(resolve => ctx.signal!.addEventListener('abort', () => resolve(), { once: true }));
       return { stopReason: 'aborted', finalText: '' };
     });
-    const options = { history: new DaemonSessionHistory(), request: { sessionId: 'rest-session', userText: 'hello', effectiveSystemPrompt: 'Base', personaId: bot }, dispatchToolErrorMessage: 'unavailable', fastPathEnabled: false } as unknown as Parameters<typeof runDaemonPromptTurn>[0];
+    const options = { nobodyToAsk: false as const, history: new DaemonSessionHistory(), request: { sessionId: 'rest-session', userText: 'hello', effectiveSystemPrompt: 'Base', personaId: bot }, dispatchToolErrorMessage: 'unavailable', fastPathEnabled: false } as unknown as Parameters<typeof runDaemonPromptTurn>[0];
     const pending = runDaemonPromptTurn(options);
     await entered;
     botTurnStop.stop();

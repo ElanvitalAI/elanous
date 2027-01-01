@@ -4,7 +4,7 @@
 //   student    = the REAL daemon routes (routeRequest: POST /v1/apps/catalog/redeem · GET /v1/apps/catalog · POST …/run)
 //                reaching the instructor's relay, and the REAL page flow (apps-client.ts redeemSharedApp · runApp · openAppInCell).
 // Done-when: publish prints a code ELN-XXXX-XXXX, a link <relay>/g/<code> and the app deep link; the link page says it is an app.
-// Done-when: the student pastes the LINK → the app is in «Shared with you» (Instructor · KD class · Verified); pasting the CODE
+// Done-when: the student pastes the LINK → the app is in «Shared with you» (Instructor · demo class · Verified); pasting the CODE
 //            alone (no relay known) says to open the link — one line, nothing added.
 // Done-when: Run asks the one line first; Allow → installed → the chat page opens it in a cell.
 // Done-when: a withdrawn code and an expired code each answer one clear line and add nothing; a bad code says it is not valid.

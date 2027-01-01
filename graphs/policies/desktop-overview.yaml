@@ -36,7 +36,7 @@ page:
 
 # The «Needs you» strip, in this order. Words = src/maturity/desktop-overview.ts PaneState.
 strip:
-  order: [needs-approval, error-loop, needs-reply]
+  order: [needs-approval, error-loop, needs-reply, asks-update]
 
 # The «New pane» chooser. Elanous is always first and always the first recommendation (대표 12-04 10:15 «엘라누스만으로 구성된
 # 것이 가장 잠재성이 높다»): it routes across the person's subscriptions itself. `provider` = the /v1/usage provider names

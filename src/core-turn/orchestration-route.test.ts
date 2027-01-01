@@ -8,11 +8,11 @@ const spec = (name: string) => ({ name, description: name, parameters: { type: '
 const restores: Array<{ mockRestore(): void }> = [];
 afterEach(() => { while (restores.length) restores.pop()!.mockRestore(); });
 
-async function ladderCalls(userText: string, seat: string | null, tools: string[]): Promise<number> {
+async function ladderCalls(userText: string, seat: string | null, tools: string[], held?: string): Promise<number> {
   let calls = 0;
   restores.push(spyOn(llm, 'streamLLMWithTools').mockImplementation(async () => 'done'));
   await runCoreTurn({ sessionId: 'orch-route-test', messages: [{ role: 'user', content: userText }], userText,
-    tools: tools.map(spec), dispatchTool: async () => 'ok', signal: new AbortController().signal },
+    tools: tools.map((name) => (name === held ? { ...spec(name), alwaysLoad: true, shouldDefer: false } : spec(name))), dispatchTool: async () => 'ok', signal: new AbortController().signal },
   { runResearch: async () => { calls += 1; return { ok: true, output: 'evidence' }; }, stallSeat: seat, stallMailer: async () => {} });
   return calls;
 }
@@ -79,4 +79,11 @@ test('pool-tool-named counts only exact identifier-shaped names as whole tokens'
   expect(orchestrationSkipReason('use desktop_browser_opener', null, ['desktop_browser_open'], coordinators)).toBeNull();
   expect(orchestrationSkipReason('Read the latest Fed minutes and Plan a summary', null, ['Read', 'Plan', 'WebSearch'], coordinators)).toBeNull();
   expect(orchestrationSkipReason('websearch 2027 rates', null, ['WebSearch'], coordinators)).toBeNull();
+});
+
+// ROOMS-BROWSER-BESIDE (12-29, real brain): «read this page and tell me until when …» went to three web searchers, who cannot see the page.
+test('a line about the page in front stays with the tool the host holds for it, not with the research ladder', async () => {
+  const line = 'research what this page says about the 2027 market fees', pool = ['WebSearch', 'WebFetch', 'desktop_browser_snapshot'];
+  expect(await ladderCalls(line, null, pool)).toBe(1);
+  expect(await ladderCalls(line, null, pool, 'desktop_browser_snapshot')).toBe(0);
 });

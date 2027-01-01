@@ -59,7 +59,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const cls = typeof row.cls === 'string' ? row.cls : '';
       if (row.event === 'decision' && !cls) return null;
       if (cls === 'landed' || cls === 'state-merged' || cls === 'state-closed') return null; // ← 'held' absent: pre-repair
-      return { code: cls || row.event, host: null };
+      const event = typeof row.event === 'string' ? row.event : '';
+      return { code: cls || event, host: null };
     };
     let invalidEventRejected = false;
     try { preRepair({ event: 7 }); } catch (error) {

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PAD-ASKS-AGAIN-WHEN-UNSURE-REST-OPEN
+    module: src/ux-sim/sim-world/supervisors/pad-asks-again-when-unsure-rest-open.ts

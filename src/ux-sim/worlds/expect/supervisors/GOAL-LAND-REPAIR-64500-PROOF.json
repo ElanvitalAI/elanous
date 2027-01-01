@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64500-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "A made app is never started on Linux, and on a Mac it runs through its product path, closed in."
+    }
+  }
+}

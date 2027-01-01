@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-EA86B739-5347-1-REST-W2-REST-PRIOR-PIECE": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Prior W2 release-hold, landing-rule rewrite refusal, unread-diff fail-closed, and ordinary fleet placement stay green."
+    }
+  }
+}

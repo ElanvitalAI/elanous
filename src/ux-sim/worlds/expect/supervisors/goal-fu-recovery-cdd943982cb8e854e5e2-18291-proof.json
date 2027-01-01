@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-CDD943982CB8E854E5E2-18291-PROOF": {
+      "expect": "green",
+      "reason": "A repair that lost its target receives the pinned base and actionable recovery, and the merged repair passes the real hook.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-ROLLBACK-ANY-VERSION": {
+      "expect": "green",
+      "reason": "The one-page route switches versions and retains the prior live version and history; hosted apps and card interaction remain to be proven.",
+      "greenSince": "2026-12-29 APPS-ROLLBACK-ANY-VERSION"
+    }
+  }
+}

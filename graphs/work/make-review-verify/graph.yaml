@@ -2,43 +2,50 @@
 # Input: ask, context.workdir (absolute), context.focused_test (relative test file).
 # Review and verify read the maker's immutable handoff. A FAIL review spends
 # one retry and records the transition. After two retries, failure needs a human.
-graph_id: make-review-verify
-version: 1
-entry_node: make
-terminal_nodes: [done, failed]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: make-review-verify
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: make
+terminal: [ done, failed ]
 nodes:
-  - node_id: make
-    kind: agent
+  - id: make
+    type: agent
     recipe: 'handler:body'
     max_visits: 1
-    input: { body: codex, kind: code, allow_fallback: false }
-  - node_id: review
-    kind: decision
+    with: { body: codex, kind: code, allow_fallback: false }
+  - id: review
+    type: decision
     recipe: 'handler:body'
     max_visits: 3
-    input: { body: claude-acp, kind: code, allow_fallback: false, verdict: true, handoff_from: '$make.result.handoff' }
-  - node_id: verify
-    kind: gate
+    with: { body: claude-acp, kind: code, allow_fallback: false, verdict: true, handoff_from: '$make.result.handoff' }
+    legacy_literal_input: true
+  - id: verify
+    type: gate
     recipe: 'handler:body'
     max_visits: 1
-    input: { body: child-harness, kind: code, allow_fallback: false, focused_test: true, handoff_from: '$make.result.handoff' }
-  - node_id: aggregate
-    kind: subgraph
+    with: { body: child-harness, kind: code, allow_fallback: false, focused_test: true, handoff_from: '$make.result.handoff' }
+    legacy_literal_input: true
+  - id: aggregate
+    type: subgraph
     call: aggregate@1
-    recipe: none
     max_visits: 1
     budget: { inner_steps: 2 }
-    input:
+    with:
       context:
         body_receipt: '$make.result'
         units: []
         aggregate:
-          merge: [files, evidence]
+          merge: [ files, evidence ]
           checks:
             - { check: all-parts-done, onFail: needs-human }
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ result, evidence ] }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: make, on: outcome, map: { done: review, failed: failed, fail: failed } }
   - { from: review, on: outcome, map: { PASS: verify, FAIL: failed, failed: failed, fail: failed } }
@@ -47,6 +54,6 @@ edges:
 heal_edges:
   - kind: retry
     from: review
-    on: [FAIL]
+    on: [ FAIL ]
     attempts: 2
     escalate: failed

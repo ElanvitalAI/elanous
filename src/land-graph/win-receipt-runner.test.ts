@@ -4,7 +4,7 @@ import { pickPrTarget } from './win-receipt-runner-target.js';
 import { measureWindows, parseEvidence, readBlobs, runnerPolicy, failureIds, matchesRunnerBaseline, runnerJournal } from './win-receipt-runner.js';
 import { failures } from '../kit/failure-inbox/index.js';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { exerciseRunner, isMainArchive } from '../ux-sim/sim-world/land/win-receipt-auto-runner.js';
@@ -25,6 +25,29 @@ test('bundle measurements journal every actual no-result attempt', async () => {
     expect(rows.map(row => [row.pr, row.head, row.attempt, row.reason])).toEqual([
       [123, head, 1, 'no-tests'], [123, head, 2, 'no-tests'],
     ]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('waiting for a machine spends no attempt and is written once, until something else happened', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'win-bundle-waits-'));
+  try {
+    const repo = join(root, 'repo'), git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' }).trim();
+    mkdirSync(join(repo, 'src/platform'), { recursive: true }); git('init', '-q');
+    writeFileSync(join(repo, 'src/platform/win-device.ts'), 'export const device = true;'); writeFileSync(join(repo, 'src/platform/win-device.test.ts'), 'test');
+    git('add', '.'); git('commit', '-qm', 'native'); const head = git('rev-parse', 'HEAD');
+    let clock = Date.parse('2026-12-29T00:00:00Z');
+    const item = (number: number) => ({ key: `pr:${number}`, topic: 'windows', number, head, title: '', labels: [], files: ['src/platform/win-device.ts'], state: 'MERGED', draft: false, base: '', author: '' });
+    const options = { root, repo, now: () => clock, store: { decide: () => 'missing', inspect: () => 'missing' }, open: () => [], hosts: () => [] } as unknown as Parameters<typeof measureWindows>[0];
+    const run = async () => { clock += runnerPolicy().backoff_sec * 1000; expect(await measureWindows(options, [item(1), item(2)] as never)).toEqual({}); };
+    const rows = () => readFileSync(runnerJournal(root), 'utf8').trim().split('\n').map(line => JSON.parse(line)).map(r => [r.pr, r.attempt, r.reason, r.handoff]);
+    for (let i = 0; i < runnerPolicy().max_attempts + 1; i++) await run();
+    const waits = [[1, 0, 'no-host', undefined], [2, 0, 'no-host', undefined]];
+    expect(rows()).toEqual(waits);
+    // A machine came, was lost in the middle of the work until one attempt is left, and is away again.
+    const tried = Array.from({ length: runnerPolicy().max_attempts - 1 }, (_, i) => ({ at: '2026-12-29T01:00:00.000Z', pr: 1, head, attempt: i + 1, reason: 'ssh' }));
+    writeFileSync(runnerJournal(root), readFileSync(runnerJournal(root), 'utf8') + tried.map(r => JSON.stringify(r) + '\n').join(''));
+    clock = Date.parse('2026-12-30T00:00:00Z'); await run(); await run();
+    expect(rows()).toEqual([...waits, ...tried.map(r => [1, r.attempt, 'ssh', undefined]), [1, tried.length, 'no-host', undefined]]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -52,7 +75,14 @@ test('measureWindows enforces backoff, consecutive-failure handoff, carrier inci
     const baseSnap = 'eln-base-sim';
     const baseId = '{11111111-1111-1111-1111-111111111111}';
     const carrierHome = join(root, 'carrier-home');
+    const carrierBin = join(root, 'carrier-bin');
+    const adaptiveLockPath = join(root, 'adaptive-lock');
     mkdirSync(carrierHome, { recursive: true });
+    mkdirSync(carrierBin, { recursive: true });
+    writeFileSync(join(carrierBin, 'memory_pressure'), '#!/bin/sh\necho "System-wide memory free percentage: 85%"\n');
+    chmodSync(join(carrierBin, 'memory_pressure'), 0o755);
+    writeFileSync(join(carrierBin, 'sysctl'), '#!/bin/sh\necho "total = 64.00M  used = 1.00M  free = 40.00M"\n');
+    chmodSync(join(carrierBin, 'sysctl'), 0o755);
     let clock = Date.parse('2026-12-23T01:00:00Z');
     let guestReady = false;
     let prlCalls = 0;
@@ -68,7 +98,8 @@ test('measureWindows enforces backoff, consecutive-failure handoff, carrier inci
     } as unknown as Parameters<typeof measureWindows>[0]['store'];
     const remote: NonNullable<Parameters<typeof measureWindows>[0]['remote']> = (cmd, argv) => {
       if (cmd === 'ssh' && argv.length === 4) {
-        const r = spawnSync('sh', ['-c', argv[3]!], { encoding: 'utf8', env: { NODE_ENV: 'test', PATH: process.env.PATH ?? '', HOME: carrierHome } });
+        const script = argv[3]!.replaceAll('/tmp/elanous-prl-adaptive-memory.lock', adaptiveLockPath);
+        const r = spawnSync('sh', ['-c', script], { encoding: 'utf8', env: { NODE_ENV: 'test', PATH: `${carrierBin}:${process.env.PATH ?? ''}`, HOME: carrierHome } });
         return { status: r.status, stdout: r.stdout ?? '' };
       }
       return { status: 0, stdout: '' };
@@ -77,6 +108,8 @@ test('measureWindows enforces backoff, consecutive-failure handoff, carrier inci
     const prl: NonNullable<Parameters<typeof measureWindows>[0]['prl']> = () => (args) => {
       prlCalls++;
       const verb = args[0];
+      if (verb === 'list' && args.includes('-j') && args.includes('-a')) return { status: 0, stdout: JSON.stringify([{ status: vmState }]) };
+      if (verb === 'list' && args.includes('-j') && args.includes('-i')) return { status: 0, stdout: JSON.stringify([{ Hardware: { memory: { size: '16384Mb' }, cpu: { cpus: 6 } } }]) };
       if (verb === 'list') return { status: 0, stdout: `ID: ${vmUuid}\nName: ${vm}\n` };
       if (verb === 'snapshot-list') return { status: 0, stdout: JSON.stringify({ [baseId]: { name: baseSnap } }) };
       if (verb === 'snapshot-switch' || verb === 'resume' || verb === 'start') { vmState = 'running'; return { status: 0, stdout: '' }; }

@@ -1,6 +1,7 @@
 import { gateTestBaseline } from '../lib/gate-test-env.js';
 import { gateDepsInstallScript } from '../../src/task-orchestrator/surfaces/pod-gate-deps.js';
 import { installSlotScript } from '../../src/task-orchestrator/surfaces/pod-install-slots.js';
+import { hostPath, hostPathShell, type HostLayout } from '../../src/worker/host-layout.js';
 import { isGateSpawnLaneFile } from './spawn-lane.js';
 
 export const shellQuoteArgument = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
@@ -30,7 +31,7 @@ export function gateEnvBaselineLine(env: Readonly<Record<string, string>> = gate
  * `shard.timeout` so the artifact reader does not mistake an unfinished child for a test verdict.
  * A part without `.rc` did not finish. The shell itself always exits 0 (as before).
  */
-export function gateShardShell(o: { parts: readonly (readonly string[])[]; cdpPatterns: readonly string[]; softSeconds: number; cachePrefix: string; installSlots: number; depsDir?: string; beatSeconds?: number; parallelParts?: number; testTimeoutMs?: number; partLimitSeconds?: number; rulesBaseSha?: string; sourceBinding?: { cutSha: string; attemptId: string } }): string {
+export function gateShardShell(o: { parts: readonly (readonly string[])[]; cdpPatterns: readonly string[]; softSeconds: number; cachePrefix: string; installSlots: number; depsDir?: string; beatSeconds?: number; parallelParts?: number; testTimeoutMs?: number; partLimitSeconds?: number; rulesBaseSha?: string; sourceBinding?: { cutSha: string; attemptId: string }; layout?: HostLayout }): string {
   if (o.rulesBaseSha !== undefined && !/^[0-9a-f]{40}$/.test(o.rulesBaseSha)) throw new Error('invalid rules gate base SHA');
   // The planner keeps spawn files in their own shards; reject a mixed part rather than silently lose its limit.
   for (const part of o.parts) {
@@ -58,8 +59,9 @@ export function gateShardShell(o: { parts: readonly (readonly string[])[]; cdpPa
     ...commands.slice(group * width, (group + 1) * width).map((line) => `(${line}) & pids+=("$!")`),
     'for pid in "${pids[@]}"; do wait "$pid" || true; done; pids=()',
   ].join('; ')).join('; ');
+  const outboxShell = hostPathShell(hostPath('outbox', {}, o.layout));
   return [
-    'mkdir -p "$HOME/outbox"; O="$HOME/outbox"',
+    `mkdir -p ${outboxShell}; O=${outboxShell}`,
     'stage_at() { printf "%s\\t%s\\n" "$1" "$2" >> "$O/stages.tsv"; }',
     'stage() { stage_at "$(date +%s)" "$1"; }',
     // This shell's first moment, captured before anything else runs so clone-end/shell-start keep their meaning.

@@ -1,5 +1,5 @@
 // LATE-WEAK-PROOF-REMEASURES-CELL (DIRECTOR 12-23): the live post-land pass on a real board. A cell signed on a head whose later review says
-// its proof proves nothing keeps its green, gets one line, and one ownerless goal measures it again. Real: git main, the review ledger file,
+// its proof proves nothing keeps its green and says so in one line; the round keeps the words of the review, and no cell is made. Real: git main, the review ledger file,
 // the rulings file, the boards. #51070 of 12-23 is cell SIGNED-LATE.
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -14,7 +14,7 @@ import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'LATE-WEAK-PROOF-REMEASURES-CELL',
-  title: 'A review that doubts the proof of a signed cell gets the cell measured again',
+  title: 'A review that doubts the proof of a signed cell is told at the cell and counted, and no cell is made of it',
   async run({ universeRoot, recorder }) {
     const previous = getElanousConfigDirOverride(), source = getElanousConfigDirOverrideSource();
     setElanousConfigDir(universeRoot, 'flag');
@@ -48,30 +48,30 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const row = (n: number, kind: string, by: string): string => `12-23\tREVIEW-${n}-PROOF-${kind}\t@${head(n).slice(0, 12)} read\t${by}\t${by}\n`;
       writeFileSync(rulings, row(13, 'OK', 'DIRECTOR') + row(14, 'OK', 'TC') + row(17, 'OPEN', 'TC'));
 
-      const policy = { ...loadPostLandRepairPolicy(), perPass: 2 }, start = Date.now();
+      const policy = loadPostLandRepairPolicy(), start = Date.now();
       const pass = (min: number, file = rulings) => { livePostLandRepairs(universeRoot, repo, new Date(start + min * 60_000), policy, file); return readLateWeakProof(universeRoot); };
-      const goals = (): string[] => listChecklist(now).items.map(i => i.id).filter(id => id.startsWith('REMEASURE-')).sort();
-      const blind = { state: pass(0, join(universeRoot, 'gone.tsv')), goals: goals(), said: postLandRepairStatus(universeRoot, new Date(start)) };
-      const first = { state: pass(2), goals: goals() };
-      const soon = pass(4)?.at === first.state?.at && goals().length === first.goals.length;
-      const last = { state: pass(13), goals: goals() };
+      const cells = (): string[] => [now, older].flatMap(v => listChecklist(v).items.map(i => i.id)).sort(), before = cells().join();
+      const lines = (id: string): number => [now, older].flatMap(v => listChecklist(v).items).filter(i => i.id === id).flatMap(i => (i.evidence ?? '').split('\n')).filter(l => l.includes('뒤 리뷰가 증명을 의심한다')).length;
+      const blind = { state: pass(0, join(universeRoot, 'gone.tsv')), lines: lines('SIGNED-LATE'), said: postLandRepairStatus(universeRoot, new Date(start)) };
+      const first = pass(2);
+      const soon = pass(4)?.at === first?.at;
+      const last = pass(13);
       pass(24);
-      const cell = listChecklist(older).items.find(i => i.id === 'SIGNED-LATE'), goal = listChecklist(now).items.find(i => i.id === 'REMEASURE-SIGNED-LATE');
-      const seen = { blind, soon, first, last, end: goals(), said: postLandRepairStatus(universeRoot, new Date(start + 24 * 60_000)),
-        cell: { status: cell?.status, lines: (cell?.evidence ?? '').split('\n').filter(l => l.includes('REMEASURE-SIGNED-LATE')).length },
-        untouched: listChecklist(now).items.filter(i => ['SIGNED-SOUND', 'SIGNED-RULED', 'NOT-SIGNED', 'SIGNED-REREAD', 'SIGNED-FIXED'].includes(i.id) && (i.evidence ?? '').includes('REMEASURE-')).map(i => i.id),
-        goal: { owner: goal?.owner ?? null, priority: goal?.priority, kind: goal?.dispatchKind, finding: goal?.body?.includes(weak), head: goal?.body?.includes(`#11@${head(11).slice(0, 12)}`) } };
+      const doubted = ['SIGNED-BY-ROW', 'SIGNED-FALSE', 'SIGNED-LATE', 'SIGNED-SELF-RULED'];
+      const seen = { blind, soon, first, last, newCells: cells().join() !== before, said: postLandRepairStatus(universeRoot, new Date(start + 24 * 60_000)),
+        status: listChecklist(older).items.find(i => i.id === 'SIGNED-LATE')?.status, lines: doubted.map(lines),
+        untouched: ['SIGNED-SOUND', 'SIGNED-RULED', 'NOT-SIGNED', 'SIGNED-REREAD', 'SIGNED-FIXED'].filter(id => lines(id)) };
       recorder.event('land.late-weak-proof-remeasures-cell', seen);
-      const all = 'REMEASURE-SIGNED-BY-ROW,REMEASURE-SIGNED-FALSE,REMEASURE-SIGNED-LATE,REMEASURE-SIGNED-SELF-RULED';
+      const late = last?.doubted.find(d => d.cell === 'SIGNED-LATE');
       const wrong = [
-        ...(blind.goals.length || !blind.state?.unmeasured || !blind.said.includes('서명 뒤 증명 부족 미측정') ? ['unreadable rulings read as none'] : []),
+        ...(seen.newCells ? ['a cell was made'] : []),
+        ...(blind.lines || !blind.state?.unmeasured || !blind.said.includes('서명 뒤 증명 부족 미측정') ? ['unreadable rulings read as none'] : []),
         ...(!soon ? ['a second pass inside the gap'] : []),
-        ...(first.goals.length !== 2 || first.state?.missing.length !== 2 ? ['one pass opened more than it may, or did not say what it left'] : []),
-        ...(seen.end.join() !== all || last.state?.missing.length ? ['doubted signatures and goals differ'] : []),
-        ...(seen.cell.status !== 'green' || seen.cell.lines !== 1 ? ['the signed cell lost its green, or does not say once that it is measured again'] : []),
+        ...(last?.doubted.map(d => d.cell).sort().join() !== doubted.join() || last.missing.length ? ['doubted signatures and the count differ'] : []),
+        ...(late?.finding !== weak || late.head !== `11@${head(11).slice(0, 12)}` ? ['the round does not keep the words of the review'] : []),
+        ...(seen.status !== 'green' || seen.lines.join() !== '1,1,1,1' ? ['a signed cell lost its green, or does not say the doubt once'] : []),
         ...(seen.untouched.length ? ['a sound, ruled, reread or unsigned cell was marked'] : []),
-        ...(seen.goal.owner || seen.goal.priority !== 'P0' || seen.goal.kind !== 'code' || !seen.goal.finding || !seen.goal.head ? ['the goal does not carry the doubt'] : []),
-        ...(!seen.said.includes('서명 뒤 증명 부족 4 · 다시 재기 칸 없음 0') ? ['the status line does not count them'] : []),
+        ...(!seen.said.includes('서명 뒤 증명 부족 4 · 칸에 줄 없음 0') ? ['the status line does not count them'] : []),
       ];
       return wrong.length ? { ok: false, diff: JSON.stringify({ wrong, seen }) } : { ok: true };
     } finally {

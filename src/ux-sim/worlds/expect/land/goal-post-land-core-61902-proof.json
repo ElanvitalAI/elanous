@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-61902-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The real GitRun stub typechecks, has only supported properties, and existing post-land outcomes remain unchanged."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MAKER-SEES-AN-OUTSIDE-AI-WITHOUT-A-MODEL-NAME
+    module: src/ux-sim/sim-world/supervisors/maker-sees-an-outside-ai-without-a-model-name.ts

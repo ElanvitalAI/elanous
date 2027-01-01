@@ -35,7 +35,7 @@ async function restore(first: 'repeat' | 'failed-repair' | 'refused-write') {
         steps.push('probe');
         return { status: 0, stderr: '', startMs: +now, endMs: +now,
           stdout: ['tailnet=ok', 'bun=1.3.4', 'node=v25.8.2', 'git=git version 2.43.0', 'repo=/synthetic', 'modules=/synthetic', 'native=ok', 'pty_spawn=ok',
-            'disk_free_kb=209715200', 'mem_total_kb=33554432', 'brain_auth=ok', 'work_tree=true', 'origin_url=https://example.invalid/repo.git', 'git_name=sim',
+            'disk_free_kb=209715200', 'root_free_kb=209715200', 'mem_total_kb=33554432', 'brain_auth=ok', 'work_tree=true', 'origin_url=https://example.invalid/repo.git', 'git_name=sim',
             'git_email=sim@example.invalid', 'epoch=' + (+now / 1000), 'gate_runtime=' + (repaired ? 'ok' : 'missing')].join('\n') };
       },
       apply: async action => {

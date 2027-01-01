@@ -1,12 +1,12 @@
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { prepareDeterministicChildEnvironment } from '../../scripts/lib/deterministic-env.js';
 import { debug, redactSecretText } from '../debug/log.js';
 import { runGitCommand } from '../git-fs/runner.js';
 import type { GitRunResult } from '../git-fs/retry.js';
-import { linkWorktreeDependencies, worktreeAddTimeoutForRepo } from '../git-fs/worktree.js';
+import { linkWorktreeDependencies, removeWorktreeDependencyScratch, worktreeAddTimeoutForRepo } from '../git-fs/worktree.js';
 import { reapStaleGateWorktrees } from './gate-baseline-reap.js';
 
 export type GateFailureAttribution = 'introduced' | 'preexisting' | 'unknown' | 'precondition-unmet' | 'flaky-timeout' | 'flaky-rerun' | 'load-timeout';
@@ -415,18 +415,26 @@ export function extractGateTestFailures(log: string, currentFileExists?: (file: 
   const lines = stripAnsi(log).split('\n');
   let currentFile: string | undefined;
   let lastBoundary = -1;
+  let inSummary = false;
   const failRe = /^\s*(?:\(fail\)|[✗×])\s+(.+?)\s*$/u;
   const headerOf = (line: string): string | undefined =>
     line.trim().match(/^([\w@+~./-]+\.(?:test|spec)\.[cm]?[tj]sx?):$/)?.[1];
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
+    // Summary entries repeat failures without file headers; a later run may have its own headers.
+    if (/^\s*\d+ tests? failed:\s*$/u.test(line)) {
+      inSummary = true;
+      continue;
+    }
     const headerFile = headerOf(line);
     if (headerFile) {
+      inSummary = false;
       currentFile = headerFile;
       lastBoundary = i;
       continue;
     }
+    if (inSummary) continue;
     if (TEST_OUTPUT_BOUNDARY_RE.test(line)) {
       lastBoundary = i;
       continue;
@@ -1228,6 +1236,7 @@ export function withBaselineWorktree<T>(cwd: string, baseRef: string, run: (base
   reapBeforeGateAdd(cwd);
   const baselineDir = mkdtempSync(join(tmpdir(), 'elanous-gate-baseline-'));
   let attached = false;
+  const dependencyScratch = process.env.ELANOUS_WORKTREE_DEPS_DIR === undefined ? `${realpathSync(baselineDir)}-deps` : undefined;
   try {
     const started = Date.now();
     const addTimeout = worktreeAddTimeoutForRepo(cwd, undefined, baseRef);
@@ -1241,7 +1250,7 @@ export function withBaselineWorktree<T>(cwd: string, baseRef: string, run: (base
     });
     if (add.status !== 0) return classifyBaselineWorktreeAddFailure(add, elapsedMs, addTimeout.ms, worktreeAddFailureContext(cwd, baselineDir, baseRef));
     attached = true;
-    linkDependencies(cwd, baselineDir);
+    linkDependencies(cwd, baselineDir, dependencyScratch);
     return run(baselineDir);
   } catch (error) {
     return {
@@ -1251,7 +1260,12 @@ export function withBaselineWorktree<T>(cwd: string, baseRef: string, run: (base
       log: `baseline setup failed: ${String(error)}`,
     };
   } finally {
-    removeGateWorktree(cwd, baselineDir, !attached);
+    try {
+      removeBaselineDependencies(dependencyScratch);
+      restoreSharedDependencyStorePermissions(baselineDir);
+    } finally {
+      removeGateWorktree(cwd, baselineDir, !attached);
+    }
     try {
       rmSync(baselineDir, { recursive: true, force: true });
     } catch (error) {
@@ -1265,6 +1279,7 @@ export async function withBaselineWorktreeAsync<T>(cwd: string, baseRef: string,
   reapBeforeGateAdd(cwd);
   const baselineDir = mkdtempSync(join(tmpdir(), 'elanous-gate-baseline-'));
   let attached = false;
+  const dependencyScratch = process.env.ELANOUS_WORKTREE_DEPS_DIR === undefined ? `${realpathSync(baselineDir)}-deps` : undefined;
   try {
     const started = Date.now();
     const addTimeout = worktreeAddTimeoutForRepo(cwd, undefined, baseRef);
@@ -1278,19 +1293,62 @@ export async function withBaselineWorktreeAsync<T>(cwd: string, baseRef: string,
     });
     if (add.status !== 0) return classifyBaselineWorktreeAddFailure(add, elapsedMs, addTimeout.ms, worktreeAddFailureContext(cwd, baselineDir, baseRef));
     attached = true;
-    linkDependencies(cwd, baselineDir);
+    linkDependencies(cwd, baselineDir, dependencyScratch);
     return await run(baselineDir);
   } catch (error) {
     return { status: 'unknown', unknownReason: 'infrastructure-failure', childResponsibility: 'none', log: `baseline setup failed: ${String(error)}` };
   } finally {
-    removeGateWorktree(cwd, baselineDir, !attached);
+    try {
+      removeBaselineDependencies(dependencyScratch);
+      restoreSharedDependencyStorePermissions(baselineDir);
+    } finally {
+      removeGateWorktree(cwd, baselineDir, !attached);
+    }
     try { rmSync(baselineDir, { recursive: true, force: true }); }
     catch (error) { debug.log('self-implement', 'gate.baseline.cleanup', { stage: 'exception', dir: baselineDir, error: String(error) }); }
   }
 }
 
-function linkDependencies(cwd: string, dir: string): void {
-  const dependencyLinks = linkWorktreeDependencies(cwd, dir, ['node_modules']);
+function removeBaselineDependencies(dependencyScratch?: string): void {
+  if (!dependencyScratch || !existsSync(dependencyScratch)) return;
+  const removed = removeWorktreeDependencyScratch(dependencyScratch, dependencyScratch);
+  if (!removed && existsSync(dependencyScratch)) {
+    throw new Error('Failed to remove baseline dependency scratch');
+  }
+}
+
+function restoreSharedDependencyStorePermissions(baselineDir: string): void {
+  const sharedStore = process.env.ELANOUS_WORKTREE_DEPS_DIR;
+  if (!sharedStore || !existsSync(sharedStore)) return;
+  let root: string;
+  try { root = realpathSync(sharedStore); } catch { return; }
+  const pending: string[] = [];
+  for (const relative of ['node_modules', 'apps/pwa/node_modules']) {
+    const link = join(baselineDir, relative);
+    try {
+      if (!lstatSync(link).isSymbolicLink()) continue;
+      const target = realpathSync(link);
+      if (target.startsWith(`${root}${sep}`)) pending.push(target);
+    } catch { /* no linked dependency tree */ }
+  }
+  while (pending.length > 0) {
+    const current = pending.pop()!;
+    let stat;
+    try { stat = lstatSync(current); } catch { continue; }
+    if (stat.isSymbolicLink()) continue;
+    try { chmodSync(current, stat.mode | (stat.isDirectory() ? 0o700 : 0o600)); } catch (error) {
+      debug.log('self-implement', 'gate.baseline.dependencies-permission-restore', { path: current, error: String(error) }, { level: 'warn' });
+      continue;
+    }
+    if (stat.isDirectory()) {
+      try { pending.push(...readdirSync(current).map(name => join(current, name))); }
+      catch (error) { debug.log('self-implement', 'gate.baseline.dependencies-permission-restore', { path: current, error: String(error) }, { level: 'warn' }); }
+    }
+  }
+}
+
+function linkDependencies(cwd: string, dir: string, dependencyScratch?: string): void {
+  const dependencyLinks = linkWorktreeDependencies(cwd, dir, ['node_modules'], { sharedStoreRoot: dependencyScratch });
   debug.log('self-implement', 'gate.baseline.dependencies', { cwd, dir, dependencyLinks });
 }
 
@@ -1298,8 +1356,10 @@ function withVerifyWorktree<T>(cwd: string, baseRef: string, run: (dir: string) 
   reapBeforeGateAdd(cwd);
   let dir = '';
   let attached = false;
+  let dependencyScratch: string | undefined;
   try {
     dir = mkdtempSync(join(tmpdir(), 'elanous-gate-baseline-'));
+    dependencyScratch = process.env.ELANOUS_WORKTREE_DEPS_DIR === undefined ? `${realpathSync(dir)}-deps` : undefined;
     const started = Date.now();
     const addTimeout = worktreeAddTimeoutForRepo(cwd, undefined, baseRef);
     const add = runGitCommand(cwd, gateWorktreeAddArgs(dir, baseRef), { encoding: 'utf8', timeout: addTimeout.ms, killSignal: 'SIGKILL' });
@@ -1312,14 +1372,19 @@ function withVerifyWorktree<T>(cwd: string, baseRef: string, run: (dir: string) 
     });
     if (add.status !== 0) return classifyBaselineWorktreeAddFailure(add, elapsedMs, addTimeout.ms, worktreeAddFailureContext(cwd, dir, baseRef));
     attached = true;
-    linkDependencies(cwd, dir);
+    linkDependencies(cwd, dir, dependencyScratch);
     return run(dir);
   } catch (error) {
     const reason = `baseline setup failed: ${String(error)}`;
     return { status: 'unknown', log: reason, output: reason };
   } finally {
     if (dir) {
-      removeGateWorktree(cwd, dir, !attached);
+      try {
+        removeBaselineDependencies(dependencyScratch);
+        restoreSharedDependencyStorePermissions(dir);
+      } finally {
+        removeGateWorktree(cwd, dir, !attached);
+      }
       try {
         rmSync(dir, { recursive: true, force: true });
       } catch (error) {

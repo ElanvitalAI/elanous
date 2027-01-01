@@ -15,6 +15,7 @@ import { closeSync, chmodSync, existsSync, fsyncSync, openSync, readFileSync, re
 import { randomUUID } from 'node:crypto';
 import { poolSnapshot, stagePoolWrite, type GateCommit } from './pool-writer.js';
 import { dirname } from 'node:path';
+import { syncDirectory } from '../platform/durable-dir.js';
 import { withFileLockSync } from '../storage/file-lock.js';
 import { guardConfigWrite } from '../kit/config-overwrite-guard/index.js';
 
@@ -53,14 +54,11 @@ export function casUserConfigPath(o: { readonly path: string; readonly key: stri
   readonly gate?: GateCommit;
   readonly undoGateId?: string;
   /** test seam: the lock (default = the shared `<config>.lock`) */ readonly lock?: <T>(fn: () => T) => T;
-  /** test seam: directory fsync after rename (default = openSync(dir, 'r') + fsyncSync) */ readonly fsyncDir?: (dir: string) => void }): CasResult {
+  /** test seam: directory fsync after rename (default = syncDirectory) */ readonly fsyncDir?: (dir: string) => void }): CasResult {
   const keys = o.key.split('.').filter(Boolean);
   if (!keys.length || keys.some(k => k === '__proto__' || k === 'constructor' || k === 'prototype')) return { ok: false, wrote: false, current: undefined, line: `bad key ${o.key}` };
   const lock = o.lock ?? (<T,>(fn: () => T): T => withFileLockSync(`${o.path}.lock`, fn));
-  const fsyncDir = o.fsyncDir ?? ((dir: string) => {
-    const dfd = openSync(dir, 'r');
-    try { fsyncSync(dfd); } finally { closeSync(dfd); }
-  });
+  const fsyncDir = o.fsyncDir ?? ((dir: string) => syncDirectory(dir));
   try {
     return lock(() => {
       if (!existsSync(o.path)) return { ok: false, wrote: false, current: undefined, line: `${o.path} missing — nothing written` };

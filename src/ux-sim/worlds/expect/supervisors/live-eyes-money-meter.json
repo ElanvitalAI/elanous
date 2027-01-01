@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LIVE-EYES-MONEY-METER": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Reported seconds and initial clock fallback are exercised; empty usage reports remain untested."
+    }
+  }
+}

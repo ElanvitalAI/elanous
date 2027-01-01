@@ -7,6 +7,8 @@ scenarios:
     module: src/ux-sim/sim-world/supervisors/immune-spot-oscillation-antigen.ts
   - id: GOAL-IMMUNE-SPOT-OSCILLATION-ANTIGEN-PROOF
     module: src/ux-sim/sim-world/supervisors/goal-immune-spot-oscillation-antigen-proof.ts
+  - id: GOAL-LAND-REPAIR-59282-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-immune-spot-oscillation-antigen-proof.ts
   - id: IMMUNE-SPOT-OSCILLATION-DUPLICATE
     module: src/ux-sim/sim-world/supervisors/goal-immune-spot-oscillation-antigen-proof.ts
   - id: IMMUNE-SPOT-OSCILLATION-STALE

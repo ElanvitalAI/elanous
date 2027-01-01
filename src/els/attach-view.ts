@@ -229,6 +229,7 @@ export interface PaneRow {
   /** ELS-SIDE-WORKER-GROUPS: the parent group of a headless worker row whose parent is not a pane here ('' = no parent) —
    *  the side list draws such rows folded under one line per group, below the tabs. */
   readonly capsuleGroup?: string;
+  readonly capsuleGroupCandidates?: readonly string[];
   readonly capsuleFanout?: string;
 }
 
@@ -372,6 +373,7 @@ export function parsePaneRows(listJson: string): PaneRow[] {
         ...(typeof cap.parentPane === 'string' && cap.parentPane ? { parentPane: cap.parentPane } : {}),
         ...(typeof cap.cwd === 'string' && cap.cwd ? { cwd: cap.cwd } : {}),
         ...(typeof cap.group === 'string' ? { capsuleGroup: cap.group } : {}),
+        ...(Array.isArray(cap.groupCandidates) ? { capsuleGroupCandidates: cap.groupCandidates.filter((c): c is string => typeof c === 'string' && c.length > 0) } : {}),
         ...(typeof cap.groupLabel === 'string' && cap.groupLabel ? { capsuleGroupLabel: cap.groupLabel } : {}),
         ...(typeof cap.fanout === 'string' && cap.fanout ? { capsuleFanout: cap.fanout } : {}),
       });

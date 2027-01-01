@@ -127,7 +127,7 @@ export async function landedByCommitScene(root: string) {
       readBatch: () => null,
       readMission: () => ({ status: 'done' as const, summary: 'mission done · committed', agent: 'codex', tried: [{ body: 'codex', class: 'completed', why: 'completed', code: 0, items: 9, output: true }] }),
       // the branch read over ssh (live: rev-list --count base..branch ⊕ rev-parse) — the same git, in the fake host home
-      missionBranch: (_h: string, co: string, br: string, b: string) => {
+      missionPushCheck: () => ({ ok: true }), missionBranch: (_h: string, co: string, br: string, b: string) => {
         const cwd = join(home, co.replace(/^~\//, ''));
         return { ahead: Number(git(cwd, 'rev-list', '--count', `${b}..${br}`)), head: git(cwd, 'rev-parse', '--verify', `${br}^{commit}`) };
       },

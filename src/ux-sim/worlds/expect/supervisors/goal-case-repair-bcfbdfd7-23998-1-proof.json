@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-BCFBDFD7-23998-1-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Head retains the deleted proof assertions in the surviving case twin."
+    }
+  }
+}

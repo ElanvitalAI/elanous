@@ -34,6 +34,8 @@ const SEG = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
 /** a sub-path segment under a resolved kind (dot dirs such as .universe-cache allowed · never . or ..) */
 const SUB = /^[A-Za-z0-9._-]+$/u;
 const PLACEHOLDERS = new Set(['<owner>', '<id>']);
+/** The fixed folders under work/<owner>/ (elan-workdir.yaml host_layout.dirs): a job folder beside them may not take their names. */
+const OWNER_FIXED = new Set(['worktrees', 'tmp', 'logs', 'out']);
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 const homeRel = (v: unknown): string | null =>
   (typeof v === 'string' && /^~\/[^/]/u.test(v.trim()) && !v.trim().split('/').includes('..') ? v.trim().replace(/\/+$/u, '') : null);
@@ -99,6 +101,7 @@ const seg = (v: string | undefined, what: string): string | null => {
 export function resolveHostPath(kind: string, opts: HostPathOpts = {}, layout: HostLayout = loadHostLayout()): HostPathResolution {
   if (!isHostLayoutKind(kind)) throw new Error(`host path: unknown kind «${kind}» (${HOST_LAYOUT_KINDS.join('|')})`);
   const owner = seg(opts.owner, 'owner'); const id = seg(opts.id, 'id');
+  if (kind === 'work' && id && OWNER_FIXED.has(id)) throw new Error(`host path: «${id}» is a fixed folder of every owner (${[...OWNER_FIXED].join(' · ')}), not a job id`);
   const out: string[] = [];
   let cut = false;
   for (const s of layout.dirs[kind].split('/')) {

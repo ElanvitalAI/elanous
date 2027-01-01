@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62749-PROOF": { "expect": "green", "greenSince": "LAND-REPAIR-62749", "reason": "The real graph lowerer preserves the packed service node and its outcomes." }
+  }
+}

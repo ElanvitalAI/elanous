@@ -274,6 +274,8 @@ test('LAND-GATE-REQUIRE-CONTRACT-SCENE: a receipt names the contract-scene verdi
   expect(contractScenesOf({ failure: 'core-proof-absent: CELL-1·land/MISSING-SCENE', steps: [{ name: 'core-proof', exit: 1 }] })).toBe('red');
   expect(contractScenesOf({ contractScenes: { status: 'red' } })).toBe('red');
   expect(contractScenesOf({ contractScenes: { status: 'unmeasured' } })).toBe('red');
+  // said in the receipt for the judge of the cell: it stops no landing and is no green
+  expect(contractScenesOf({ coreProof: { status: 'red', note: 'x' }, contractScenes: { status: 'noted' } })).toBeUndefined();
   expect(contractScenesOf({ coreProof: 'pass' })).toBe('absent');
   expect(contractScenesOf({ contractScenes: '' })).toBe('absent');
   const dir = makeTempDir('contract-scene-');

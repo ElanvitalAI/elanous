@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/PROMISE-KEPT-M5-SPOT-PREEMPT-REHIRE": {
+      "expect": "green",
+      "reason": "The shipped guardian watch drains a preempted spot, stops its meter, admits one ready replacement, and ignores a repeated notice.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

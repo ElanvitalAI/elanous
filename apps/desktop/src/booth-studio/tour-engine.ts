@@ -13,6 +13,7 @@ export function higgsfieldTourEngine(
   return {
     kind: auth.mode === 'subscription' ? 'subscription' : 'apiKey',
     durations: auth.policy.video.durations,
+    waiting: input => client.waiting(input),
     async imageToVideo(input) {
       const result = await client.imageToVideo(input);
       return result.ok ? { ok: true, output: result.file } : result;

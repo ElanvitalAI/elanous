@@ -1,0 +1,5 @@
+schema: 1
+world: design
+scenarios:
+  - id: DOCS-OFF-UNTIL-OPENED
+    module: src/ux-sim/sim-world/design/docs-off-until-opened.ts

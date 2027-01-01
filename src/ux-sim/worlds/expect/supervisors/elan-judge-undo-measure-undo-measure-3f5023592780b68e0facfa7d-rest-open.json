@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-JUDGE-UNDO-MEASURE-UNDO-MEASURE-3F5023592780B68E0FACFA7D-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "ELAN-JUDGE-UNDO-MEASURE-UNDO-MEASURE-3F5023592780B68E0FACFA7D-REST-OPEN",
+      "reason": "Sealed undo records for each missing row of FU-MAIN-C4533FB3BED3337E8244 are accepted by undoRowRound and runTick while GOAL-FU-MAIN-C4533FB3BED3337E8244-PROOF remains green on main."
+    }
+  }
+}

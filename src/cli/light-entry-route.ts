@@ -114,8 +114,18 @@ export function selectLightCliRoute(args: readonly string[]): LightCliRoute | un
       if (!((command[1] === 'hand' && args.includes('--help'))
         || (command.length === 1 && args.length === 2 && (args[1] === '--help' || args[1] === '-h')))) return undefined;
       break;
+    case 'side-help':
+      if (!(command.length === 1 && args.slice(index + 1).length === 1 && (args[index + 1] === '--help' || args[index + 1] === '-h'))) return undefined;
+      break;
+    case 'side-widget-ls':
+      if (args.slice(index).length !== 3) return undefined;
+      break;
     case 'logs':
       if (!isSupportedLogsShape(args)) return undefined;
+      break;
+    case 'loop-activity':
+      if (args.slice(index).join('\0') !== 'loop\0activity\0--json'
+        || args.slice(0, index).some(arg => arg !== '--test' && !arg.startsWith('--test='))) return undefined;
       break;
     case 'loop-trigger-tick':
     case 'loop-trigger-launch': // one positional: the run id

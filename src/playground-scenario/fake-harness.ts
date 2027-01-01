@@ -8,6 +8,7 @@
 // against the running DisplayCoordinator + playground-widget.
 // The runner doesn't know the difference.
 
+import { createFakeWorld } from '../ux-sim/simkit/fake-world.js';
 import type {
   ClickTarget,
   MountSpec,
@@ -49,10 +50,11 @@ export function createFakeHarness(initial: Partial<FakeHarnessState> = {}): {
     events: initial.events ? [...initial.events] : [],
   };
 
+  const world = createFakeWorld({ journal: () => state.events });
   const harness: PlaygroundHarness = {
     mount(spec: MountSpec): void {
       state.modalStack.push(spec.id);
-      state.events.push({ type: 'mount', id: spec.id });
+      world.record({ type: 'mount', id: spec.id });
       // Minimal synthetic render for tests that assert on
       // render-contains. Real harness paints actual ANSI.
       state.lastRender = `[mounted:${spec.id}:${spec.kind}] ` + state.lastRender;
@@ -61,28 +63,28 @@ export function createFakeHarness(initial: Partial<FakeHarnessState> = {}): {
       if (modalId) {
         const idx = state.modalStack.lastIndexOf(modalId);
         if (idx >= 0) state.modalStack.splice(idx, 1);
-        state.events.push({ type: 'dismiss', id: modalId });
+        world.record({ type: 'dismiss', id: modalId });
       } else {
         const popped = state.modalStack.pop() ?? null;
-        state.events.push({ type: 'dismiss', id: popped });
+        world.record({ type: 'dismiss', id: popped });
       }
     },
     click(target: ClickTarget, button: 'left' | 'right' | 'double'): void {
       if (target.kind === 'component') {
         state.lastClickedComponentId = target.componentId;
       }
-      state.events.push({ type: 'click', target, button });
+      world.record({ type: 'click', target, button });
     },
     key(event: KeyEvent): void {
-      state.events.push({ type: 'key', event });
+      world.record({ type: 'key', event });
     },
     setTheme(name: string): void {
       state.theme = name;
-      state.events.push({ type: 'theme', name });
+      world.record({ type: 'theme', name });
     },
     setContextKey(key, value): void {
       (state.contextKeys as Record<string, unknown>)[key as string] = value;
-      state.events.push({ type: 'context-key', key: String(key), value });
+      world.record({ type: 'context-key', key: String(key), value });
     },
     getContextKey(key) {
       return state.contextKeys[key] as never;

@@ -21,3 +21,8 @@ export function fullRequestOf(env: Readonly<Record<string, string | undefined>>)
   const i = raw.indexOf('|');
   return i < 0 ? { by: raw.slice(0, 60), why: '' } : { by: raw.slice(0, i).slice(0, 60) || 'unknown', why: raw.slice(i + 1).slice(0, 240) };
 }
+
+/** A refusal the next run clears by itself with `--full` (the refusal text names it: «전체 검사가 필요하면 --full»). One rule for the
+ *  review loop and `eln review`: each asks for one full review, never twice in a row. */
+export const refusalWantsFull = (refusal: string | null): boolean =>
+  refusal !== null && (refusal.startsWith('delta-base-invalid') || refusal.startsWith('delta-diff-unavailable'));

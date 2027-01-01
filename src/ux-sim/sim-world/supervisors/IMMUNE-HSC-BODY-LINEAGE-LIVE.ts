@@ -1,6 +1,10 @@
 import { mkdirSync, readFileSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readCases } from '../../../kit/case-ledger/index.js';
+import { fileMemory } from '../../../judge-butler/memory.js';
+import { GUARDIAN_DEMOTERS, GUARDIAN_ID, GUARDIAN_SUPERVISOR } from '../../../guardian-agent/body.js';
+import { runResidentPulse } from '../../../guardian-agent/pulse.js';
+import type { CaseTreatmentEvent } from '../../../kit/immune/memory-ledger.js';
 import type { BodyObservation } from '../../../kit/elan-stem/bodies.js';
 import {
   hscBodyLineageLedgerPath,
@@ -237,6 +241,40 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ledgerLines.length < 4
     ) {
       return simWorldFailure(`E1 reset-failure escalation failed: ${JSON.stringify({ failedCycle, brokenAfter, newAlerts })}`);
+    }
+
+    // Exercise the shipped pulse's treatment-event convergence independently of the direct-cycle
+    // fixtures above. A separate antigen keeps the old scene's inputs and checks unchanged.
+    const pulseRoot = join(stateRoot, 'pulse-convergence');
+    const pulseMemory = fileMemory(pulseRoot, { agent: GUARDIAN_ID, supervisor: GUARDIAN_SUPERVISOR, demoters: GUARDIAN_DEMOTERS });
+    const pulseSignature = { ...signature, target: `pulse-${seed}` };
+    const pulseTreatment = { ...treatment, target: pulseSignature.target };
+    const pulseEvents: CaseTreatmentEvent[] = Array.from({ length: 16 }, (_, i) => ({
+      signature: pulseSignature, treatment: pulseTreatment, outcome: 'success',
+      at: new Date(start + i).toISOString(), eventId: `pulse-success-${i}`, reason: 'verified recovery', simReplaySha,
+    }));
+    const pulse = (at: number, events: CaseTreatmentEvent[]) => runResidentPulse({
+      stateRoot: pulseRoot, now: new Date(at), memory: pulseMemory, onlySub: 'fuel',
+      probes: () => [], fuelSnapshot: () => null, credentials: () => [], scanSecrets: () => [],
+      refreshFuel: () => {}, supervisors: () => [], post: () => null,
+      heavy: () => { throw new Error('unexpected heavy port'); }, beat: () => {}, treatmentEvents: () => events,
+    });
+    const pulseGrade = (at: number) => {
+      const hit = recall(pulseSignature, readMemory(pulseRoot), memoryPolicy, at);
+      return hit.kind === 'hit' ? hit.row.body.grade : hit.kind;
+    };
+    const pulseAt = start + 1000;
+    const firstPulse = pulse(pulseAt, pulseEvents);
+    if (firstPulse.level !== 'live' || pulseGrade(pulseAt) !== 'auto') {
+      return simWorldFailure(`E1 pulse convergence expected live auto memory; observed ${JSON.stringify({ level: firstPulse.level, grade: pulseGrade(pulseAt) })}`);
+    }
+    const feedback: CaseTreatmentEvent[] = [1, 2].map(i => ({
+      signature: pulseSignature, treatment: pulseTreatment, outcome: 'false-positive',
+      at: new Date(pulseAt + i).toISOString(), eventId: `pulse-fp-${i}`,
+    }));
+    const secondPulse = pulse(pulseAt + 1000, [...pulseEvents, ...feedback]);
+    if (secondPulse.level !== 'live' || pulseGrade(pulseAt + 1000) !== 'signal-only') {
+      return simWorldFailure(`E1 pulse convergence expected live signal-only after two false positives; observed ${JSON.stringify({ level: secondPulse.level, grade: pulseGrade(pulseAt + 1000) })}`);
     }
 
     void convergeEvents;

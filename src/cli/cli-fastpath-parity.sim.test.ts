@@ -11,6 +11,15 @@ const scratch = mkdtempSync(join(tmpdir(), 'cli-fastpath-parity-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 const timeoutMs = 30_000; // 출처: 내부 문서 `CLI-LIGHT` §S full-tree startup, with CI headroom
 
+async function withStateRoot(prefix: string, fn: (stateRoot: string) => Promise<void>): Promise<void> {
+  const stateRoot = mkdtempSync(join(scratch, prefix));
+  try {
+    await fn(stateRoot);
+  } finally {
+    rmSync(stateRoot, { recursive: true, force: true });
+  }
+}
+
 async function run(args: string[], stateRoot: string, full = false, injectTestFlag = true, enableLogs = false) {
   const env = { HOME: stateRoot, XDG_CONFIG_HOME: join(stateRoot, '.config'), ELANOUS_TEST_HOME: stateRoot, NO_COLOR: '1',
     ELANOUS_FAST_ROOT: full ? '0' : undefined, NODE_ENV: enableLogs ? undefined : 'test' };
@@ -40,8 +49,7 @@ for (const [args, expected] of [
   [['self', 'utterance', '-h'], 0],
   [['self', 'utterance', '--origin', 'unknown'], 1],
 ] as const) {
-  test(`${args.join(' ')} · stdout, stderr and status agree`, async () => {
-    const stateRoot = mkdtempSync(join(scratch, 'route-'));
+  test(`${args.join(' ')} · stdout, stderr and status agree`, () => withStateRoot('route-', async (stateRoot) => {
     // The msg root deliberately keeps all root flags on its index parser.
     const injectTestFlag = args[0] !== 'msg';
     // Prime the explicit test root so one-time config materialization appears
@@ -52,19 +60,17 @@ for (const [args, expected] of [
     expect(light).toEqual(full);
     expect(light.exitCode).toBe(expected);
     expect(samples(stateRoot).slice(-2).map(row => row.route)).toEqual(['full', 'light']);
-  }, timeoutMs * 3);
+  }), timeoutMs * 3);
 }
 
-test('an unknown subcommand stays on index', async () => {
-  const stateRoot = mkdtempSync(join(scratch, 'unknown-'));
+test('an unknown subcommand stays on index', () => withStateRoot('unknown-', async (stateRoot) => {
   const result = await run(['bus', 'unknown'], stateRoot);
   expect(result.exitCode).not.toBe(0);
   expect(result.stderr).toContain("unknown command 'unknown'");
   expect(samples(stateRoot).map(row => row.route)).toEqual(['full']);
-}, timeoutMs);
+}), timeoutMs);
 
-test('mission reply persists a mission.reply event in the light universe logs.db', async () => {
-  const stateRoot = mkdtempSync(join(scratch, 'mission-'));
+test('mission reply persists a mission.reply event in the light universe logs.db', () => withStateRoot('mission-', async (stateRoot) => {
   const store = createMissionOutStore(stateRoot);
   const record = store.create({ agent: 'codex', prompt: 'fixture', cwd: stateRoot,
     outputPath: join(stateRoot, 'draft'), targetOutputPath: join(stateRoot, 'out') });
@@ -77,10 +83,9 @@ test('mission reply persists a mission.reply event in the light universe logs.db
       .toEqual([{ data: expect.stringContaining(record.missionId) }]);
   } finally { db.close(); }
   expect(samples(stateRoot).map(row => row.route)).toEqual(['light']);
-}, timeoutMs);
+}), timeoutMs);
 
-test('three isolated spawn rows produce the KPI and route hint on both lanes', async () => {
-  const stateRoot = mkdtempSync(join(scratch, 'kpi-'));
+test('three isolated spawn rows produce the KPI and route hint on both lanes', () => withStateRoot('kpi-', async (stateRoot) => {
   await run(['cli', 'kpi', '--json'], stateRoot);
   const directory = join(stateRoot, 'cli-spawn');
   mkdirSync(directory, { recursive: true });
@@ -103,4 +108,4 @@ test('three isolated spawn rows produce the KPI and route hint on both lanes', a
     'cli: 90/h spawns · full 60/h · light 30/h · CPU 61.5 s/h · p50 boot full 900ms / light 50ms · top full: job status 60/h\nroute candidate: job status\n' });
   expect(samples(stateRoot).at(-1)).toMatchObject({ route: 'light', argv: ['cli', 'kpi'] });
   console.log(light.stdout.trimEnd());
-}, timeoutMs * 3);
+}), timeoutMs * 3);

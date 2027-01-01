@@ -1,3 +1,4 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { failures } from '../../../kit/failure-inbox/index.js';
 import { hostObservation, liveHostHealthTick, loadHostObservationPolicy, recordHostObservations } from '../../../kit/host-liveness/observations.js';
@@ -21,12 +22,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         health: name === maintenance ? policy.downHealth : policy.readyHealth }, { ledgerPath, now });
       if (added.result !== 'applied') return simWorldFailure('Could not seed synthetic host');
     }
+    const reconcileDir = join(root, 'host-registry', 'reconcile');
+    mkdirSync(reconcileDir, { recursive: true });
+    writeFileSync(join(reconcileDir, 'last.json'), JSON.stringify({
+      at: now.toISOString(),
+      measured: ['aws'],
+      unavailable: [],
+      matches: [{ host, provider: 'aws', state: 'stopped' }],
+    }));
     const failure = (at: Date) => hostObservation({ host, signal: 'ssh', ok: false,
       source: 'sim:transport', by: 'GUARDIAN', at: at.toISOString(), detail: 'class=ssh-refused' });
+    const selfProbeFailure = (at: Date) => hostObservation({ host, signal: 'ssh', ok: false,
+      source: 'guardian:self-probe', by: 'GUARDIAN', at: at.toISOString(), detail: 'class=ssh-refused alt=lan-fail(192.168.1.9)' });
     recordHostObservations(Array.from({ length: policy.downAfterConsecutiveFail }, (_, i) =>
       failure(new Date(now.getTime() - (policy.downAfterConsecutiveFail - i) * policy.probeTimeoutSec * 1000))), ledgerPath);
     const tick = () => liveHostHealthTick(now, { ledgerPath, stateRoot: root, leases: [],
-      probe: name => name === host ? [failure(now)] : [],
+      probe: name => name === host ? [selfProbeFailure(now)] : [],
+      gateway: () => 'absent',
     });
     const first = tick(), second = tick();
     const rows = failures(root), row = rows[0];
@@ -53,7 +65,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     checks.unclassified = third.applied.some(t => t.host === unclassified && t.to === policy.downHealth)
       && failures(root).some(r => r.ref === unclassified && r.owner === 'HEAL' && r.status === 'routed');
     // A second actual ready → down transition still counts, even while the first repair is open.
-    const next = new Date(now.getTime() + 1000);
+    const next = new Date(now.getTime() + (policy.downAfterConsecutiveFail + 1) * policy.probeTimeoutSec * 1000);
     const restored = writeHost({ op: 'set', host, by: 'GUARDIAN', reason: 'Synthetic recovery',
       health: policy.readyHealth }, { ledgerPath, now });
     recordHostObservations(Array.from({ length: policy.downAfterConsecutiveFail }, (_, i) =>

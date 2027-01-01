@@ -7,3 +7,5 @@ scenarios:
     module: src/ux-sim/sim-world/fleet/cause-first-hold.ts
   - id: CAUSE-FIRST-HOLD-PAUSED
     module: src/ux-sim/sim-world/fleet/cause-first-hold.ts
+  - id: A-KNOWN-FAILURE-GETS-ITS-TURN
+    module: src/ux-sim/sim-world/fleet/cause-first-hold.ts

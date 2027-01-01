@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { publishInternalDist } from '../../../../scripts/publish-internal-dist.js';
 import { buildRelease } from '../../../../scripts/release-build.js';
+import { writePs1File } from '../../../platform/win-ps1-write.js';
 import { discoverSimWorldIds } from '../world-registry.js';
 import { resolveSimKitPackRef } from '../../simkit/pack-ref.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
@@ -14,7 +15,9 @@ function writeTree(root: string, files: Record<string, string>): void {
   for (const [rel, body] of Object.entries(files)) {
     const abs = join(root, rel);
     mkdirSync(dirname(abs), { recursive: true });
-    writeFileSync(abs, body);
+    if (rel.toLowerCase().endsWith('.ps1')) writePs1File(abs, body);
+    // ps1-encoding: not-ps1 the remaining fixture paths are not PowerShell scripts
+    else writeFileSync(abs, body);
   }
 }
 

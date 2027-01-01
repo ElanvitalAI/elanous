@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-75DC12DDC7BDE4802150-24858-PROOF": {
+      "expect": "green",
+      "reason": "Capture destinations work and the registration has one case-stable owner.",
+      "greenSince": "2027-01-01 FU-RECOVERY-75DC12DDC7BDE4802150-24858"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-2831B2CD-22190-1-PROOF": {
+      "expect": "green",
+      "reason": "Refused admission remains not measured and its detail reaches the receipt.",
+      "greenSince": "CASE-REPAIR-2831B2CD-22190-1"
+    }
+  }
+}

@@ -39,7 +39,7 @@ test('default entrypoint reads origin/main despite a divergent real git worktree
   const original = readFileSync(file, 'utf8');
   const commit = execFileSync('git', ['rev-parse', '--verify', 'origin/main^{commit}'], { cwd, encoding: 'utf8' }).trim();
   const baseline = execFileSync('git', ['show', `${commit}:${path}`], { cwd, encoding: 'utf8' });
-  const baselineDefault = "const DEFAULT_PROJECT_ID = 'pearlplaygroud';";
+  const baselineDefault = "const DEFAULT_PROJECT_ID = 'example-project';";
   expect(baseline).toContain(baselineDefault);
   expect(original).toContain(baselineDefault);
   const divergent = original.replace(baselineDefault, "const DEFAULT_PROJECT_ID = 'synthetic-other-project';");

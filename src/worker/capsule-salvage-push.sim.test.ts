@@ -160,8 +160,11 @@ test('S1 done without its PR, uncommitted green work → commit · push capsule/
   expect(needsSalvagePush(e0, false)).toBe(true);
   const s = salvagePush({ id: 'cap1', goal: 'fix the lane test\nmore', baseSha: 'base0', end: e0, policy: SP, ops: f.ops });
   expect(s).toEqual({ pushed: true, branch: 'capsule/cap1', prUrl: 'https://github.com/o/r/pull/50001', line: 'salvaged to https://github.com/o/r/pull/50001 (draft · capsule/cap1)' });
-  expect(f.calls).toEqual(['status --porcelain', 'add -A', '-c -c commit -q --no-verify -m …', 'rev-list --count base0..HEAD', 'rev-parse --verify -q refs/remotes/origin/main',
+  expect(f.calls).toEqual(['status --porcelain', 'diff --name-only -z HEAD --', 'diff --cached --name-only -z HEAD --', 'ls-files --others --exclude-standard -z', 'add -A -- .', 'diff --name-only -z HEAD --', 'diff --cached --name-only -z HEAD --', 'ls-files --others --exclude-standard -z', // what is new at the top, and what is there to commit
+    'ls-tree --name-only -z HEAD', 'rev-parse -q --verify MERGE_HEAD^{commit}', 'ls-tree --name-only -z MERGE_HEAD', 'rev-parse -q --verify refs/remotes/origin/main^{commit}', 'ls-tree --name-only -z refs/remotes/origin/main', 'diff --cached --name-only -z HEAD --', 'diff --cached --name-only --diff-filter=A -z HEAD --',
+    '-c -c commit -q --no-verify -m …', 'rev-list --count base0..HEAD', 'rev-parse --verify -q refs/remotes/origin/main',
     'rev-list --count base0..HEAD ^refs/remotes/origin/main', 'rev-list --count --no-merges base0..HEAD ^refs/remotes/origin/main',
+    'log -z --no-merges --format= --name-only --diff-filter=A base0..HEAD ^refs/remotes/origin/main', // no key-named file in its own commits
     'push -q origin HEAD:refs/heads/capsule/cap1', 'symbolic-ref --quiet --short refs/remotes/origin/HEAD']);
   expect(f.prs).toEqual([{ head: 'capsule/cap1', base: 'main', title: 'capsule salvage: fix the lane test' }]);
   const e1 = endAfterSalvage(e0, s);
@@ -228,7 +231,7 @@ for (const changed of [true, false]) test(`S6 real driver: local salvage ${chang
     const d = createChildHarnessFleetDriver(host);
     const policy = loadWorkerFleetPolicy().drivers['child-harness']!;
     const s = await d.spawn({ goal: 'port the scene', owner: 'sim', params: { repo, runtime: 'eln', goalId: 'SYNTHETIC-PATCH' } }, policy, () => {});
-    const clean = await d.cleanup!(s.ref, policy);
+    const clean: { removed: readonly (string | undefined)[] } = await d.cleanup!(s.ref, policy);
     const e = d.end(s.ref)!;
     if (changed) {
       expect(e.state).toBe('done');
@@ -239,7 +242,7 @@ for (const changed of [true, false]) test(`S6 real driver: local salvage ${chang
       expect(e.reply).toContain(`CAPSULE_NO_CHANGE SYNTHETIC-PATCH base=${'a'.repeat(40)}`);
       expect(pushed).toEqual([]);
     }
-    expect(clean.removed.length).toBe(changed ? 1 : 0);
+    expect(clean.removed).toEqual(changed ? [d.folder!(s.ref)] : []);
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
 

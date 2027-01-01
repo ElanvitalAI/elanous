@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62407-PROOF": {
+      "expect": "green",
+      "reason": "Both incident thread and capacity paths remain runnable after resolving the conflicting proofs.",
+      "greenSince": "2026-12-29",
+      "productFiles": ["src/kit/cos-capacity/index.ts", "src/kit/incident/live.ts", "src/kit/cos-capacity/supervisor.ts", "src/kit/cos-capacity/info-response-fixture.ts"]
+    }
+  }
+}

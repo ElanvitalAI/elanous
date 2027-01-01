@@ -32,7 +32,7 @@ import { openAutopilotMissionsDb, getMission } from '../src/autopilot/mission-re
 import { sendOutbound } from '../src/domains/outbound-alert.js';
 import { loadMissionOrigin } from '../src/autopilot/mission-origin.js';
 import { notifyMissionRerunButton, notifyPhaseResult, notifyPhaseProgress, notifyMissionReviewSummary, notifyArcResult } from '../src/autopilot/mission-notify.js';
-import { acquireRunLock, releaseRunLock } from '../src/autopilot/mission-run-lock.js';
+import { acquireRunLock, admitMissionBranch, branchOverrideFromEnv, releaseRunLock } from '../src/autopilot/mission-run-lock.js';
 import { resumeAfterSplit } from '../src/autopilot/mission-split-resume.js';
 import { runMultiphaseMission, parsePhaseVerdict, assessWalkerGrounding, persistPhaseProgress } from '../src/autopilot/mission-multiphase-executor.js';
 import { defaultArcVerifier } from '../src/autopilot/mission-arc-verify.js';
@@ -257,9 +257,38 @@ try {
 
 // 중복 실행 가드(대표 2026-07-12) — 같은 미션 run-mission 이 이미 살아있으면 조기 종료(single-flight).
 //   재실행/재spawn 이 겹쳐도 페이즈를 두 프로세스가 경쟁 집행하지 않도록. 종료 시 자동 해제.
-if (!acquireRunLock(missionId)) {
+const overlapReason = process.env.ELANOUS_MISSION_OVERLAP_REASON?.trim() || undefined;
+if (!acquireRunLock(missionId, {
+  goal,
+  overlapReason,
+  onOverlap: (rec) => {
+    console.log(`[run-mission] ${missionId} — intentional overlap allowed (reason: ${rec.reason})`);
+    try { debugLog.log('mission.exec.overlap', 'allowed', { missionId: rec.missionId, goal: rec.goal?.slice(0, 120), reason: rec.reason, activePids: rec.activePids }); } catch { /* fail-soft */ }
+  },
+})) {
   console.log(`[run-mission] ${missionId} — 이미 실행 중(락 보유) · 중복 프로세스 조기 종료`);
   process.exit(0);
+}
+{
+  const { spawnSync } = await import('node:child_process');
+  const gitBranch = (() => {
+    const r = spawnSync('git', ['-C', process.cwd(), 'symbolic-ref', '--short', 'HEAD'], { encoding: 'utf8' });
+    return r.status === 0 ? (r.stdout ?? '').trim() : '';
+  })();
+  const missionBranch = process.env.ELANOUS_MISSION_BRANCH?.trim() || gitBranch;
+  const branchOverride = branchOverrideFromEnv();
+  if (missionBranch || process.env.ELANOUS_MISSION_BRANCH !== undefined || branchOverride.override) {
+    const admission = admitMissionBranch({ branch: missionBranch, missionId, ...branchOverride });
+    if (!admission.ok) {
+      console.error(`[run-mission] REFUSED: ${admission.reason}`);
+      releaseRunLock(missionId);
+      process.exit(1);
+    }
+    if (admission.overridden) {
+      console.log(`[run-mission] branch override allowed (${missionBranch}) · reason=${admission.reason}`);
+      try { const { debug } = await import('../src/debug/log.js'); debug.log('mission.exec.branch-override', 'allowed', { missionId, branch: missionBranch, reason: admission.reason, conflictHost: admission.conflict.host, conflictMissionId: admission.conflict.missionId }); } catch { /* fail-soft */ }
+    }
+  }
 }
 // ★ split 자동재개 갭 수정(대표 2026-07-21·기본 안정화 첫 타겟) — split(자율 폐루프)은 이 프로세스가
 //   락 보유 중 일어나므로 mission-phase-split 의 즉시 재spawn 이 "이미 실행 중" 조기종료 → 서브페이즈
@@ -294,14 +323,14 @@ const resumeSplitIfNeeded = (): void => {
     alreadyDone: () => respawnDone,
     markDone: () => { respawnDone = true; },
     markSkipRelease: () => { skipLockRelease = true; },
-    releaseLock: () => releaseRunLock(missionId),
+    releaseLock: () => releaseRunLock(missionId, { goal }),
     spawnRun: () => defaultSpawnRunMission(missionId),
     observe: (e) => { try { debugLog.log('mission.exec.split-resume', e, { missionId }); } catch { /* fail-soft */ } },
   });
 };
 // exit 핸들러 = 최종 보장 경로 — split 재개(idempotent)를 먼저 시도(락 해제·skipLockRelease 설정 포함),
 //   그 다음 split 아닐 때만 락 해제(정상 종료). SIGTERM 은 teardown 후 process.exit(0)→이 핸들러로 수렴.
-process.on('exit', () => { resumeSplitIfNeeded(); if (!skipLockRelease) releaseRunLock(missionId); });
+process.on('exit', () => { resumeSplitIfNeeded(); if (!skipLockRelease) releaseRunLock(missionId, { goal }); });
 
 // ★ agent-loop-substrate 조각3 — graceful teardown 계약(SIGTERM/SIGINT cancel 시 결정론적 자원 회수·좀비 방지).
 //   종전엔 exit 핸들러(sync)만 있어 cancel(SIGTERM) 경로에서 정리 보장이 없었다(중지 시 좀비 위험). 등록 자원을
@@ -309,7 +338,7 @@ process.on('exit', () => { resumeSplitIfNeeded(); if (!skipLockRelease) releaseR
 //   관측(mission.exec.teardown)·자기인지(ok/failed)·셀프힐(fail-soft 격리로 좀비 잔존 방지).
 const { createTeardownContract } = await import('../src/agent-substrate/teardown.js');
 const missionTeardown = createTeardownContract();
-missionTeardown.register('run-lock', () => { if (!skipLockRelease) releaseRunLock(missionId); });
+missionTeardown.register('run-lock', () => { if (!skipLockRelease) releaseRunLock(missionId, { goal }); });
 // ★ SIGTERM/SIGINT race 차단(리뷰 3차·대표 2026-07-21) — teardown 은 LIFO. split-resume 를 run-lock
 //   **후** 등록해 **먼저** 실행되게 한다: split 이면 resume(skipLockRelease 설정→락 해제→재spawn 원자적)가
 //   먼저 돌고, 뒤이은 run-lock 은 skipLockRelease=true 라 skip(조기 락 해제로 외부가 끼어드는 중복실행 race

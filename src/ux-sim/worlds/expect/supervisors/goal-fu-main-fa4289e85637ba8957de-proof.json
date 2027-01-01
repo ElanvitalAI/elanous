@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-FA4289E85637BA8957DE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "Host failure observations spaced by probeTimeoutSec reach HEAL, recur cleanly, and pinned GOAL-IMMUNE-HOST-FAILURE-TO-HEAL-PROOF.test.ts passes."
+    }
+  }
+}

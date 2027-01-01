@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/IDLE-CARRIER-HOLDS-NOBODY": {
+      "expect": "green",
+      "greenSince": "IDLE-CARRIER-HOLDS-NOBODY",
+      "reason": "A repair waits for a named failure only behind a goal that can work and at most the policy's hours, and a failure of a pull request's own files has no carrier at all."
+    }
+  }
+}

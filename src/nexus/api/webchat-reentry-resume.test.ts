@@ -179,6 +179,9 @@ describe('WEBCHAT-REENTRY-RESUME', () => {
         .map((f) => (f.data as { delta?: string })?.delta ?? '');
       expect(deltas.join('')).toBe('첫 번째 조각 두 번째 조각');
       expect(frames.some((f) => f.event === 'turn-end')).toBe(true);
+      // Reload from disk, not the live history cache, as a later conversation would.
+      const reopened = new DaemonSessionHistory({ diskDir: root });
+      expect(reopened.get(sessionId)).toContainEqual({ role: 'assistant', content: '첫 번째 조각 두 번째 조각' });
     } finally {
       releaseSecondChunk();
       deleteSession(sessionId, root);

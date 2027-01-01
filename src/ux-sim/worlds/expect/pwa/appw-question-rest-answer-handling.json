@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/APPW-QUESTION-REST-ANSWER-HANDLING": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "APPW-QUESTION-CARD-IN-CHAT-REST-U1-1: app-build interview accepts and forwards the four specified answers (including conditional crowd and pre-specified request answers) while preserving pending-question behavior."
+    }
+  }
+}

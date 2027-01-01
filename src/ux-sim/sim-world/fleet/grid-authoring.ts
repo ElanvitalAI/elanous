@@ -1,7 +1,7 @@
 // GRID-AUTHORING: the existing captain reader must compare written goals with their source cells.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { captainHere } from '../../../kit/grid/captain-live.js';
 import { envelopeId } from '../../../kit/grid/envelope.js';
@@ -64,6 +64,70 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(endNoReader.said, 1);
       assert.equal(endNoReader.agreed, 0);
       assert.equal(endNoReader.head, null);
+
+      // Shipped wave: keep the commits, let the question be written by the captain, and let
+      // the outside reader answer only after it has seen that question.  This is deliberately
+      // derived from the question files rather than a pre-written verdict.
+      const waveRepo = join(ctx.universeRoot, 'author-wave-repo'), waveChunk = join(ctx.universeRoot, 'author-wave-chunk');
+      mkdirSync(join(waveRepo, 'docs/goals'), { recursive: true }); mkdirSync(join(waveRepo, 'docs/cells'), { recursive: true });
+      mkdirSync(join(waveRepo, 'docs/documents'), { recursive: true }); mkdirSync(waveChunk, { recursive: true });
+      const waveGit = (...args: string[]) => execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@invalid', ...args], { cwd: waveRepo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+      waveGit('init', '-q'); writeFileSync(join(waveRepo, 'start'), 'start'); waveGit('add', '.'); waveGit('commit', '-qm', 'base'); const waveBase = waveGit('rev-parse', 'HEAD');
+      const waveDone = (id: string, text: string, scene?: string) => [{ id, text, ...(scene ? { scene } : {}) }];
+      const waveSource = plainWork({ do: 'Write the source cell docs/cells/CELL-A.md: CELL-A has all seven verbs.', write: ['docs/cells/CELL-A.md'], done: waveDone('CELL', 'CELL-A records all seven verbs', 'fleet/GRID-AUTHORING') });
+      const waveScene = plainWork({ do: 'Write the GRID-AUTHORING scene implementation.', write: ['src/ux-sim/sim-world/fleet/grid-authoring-wave.ts'], done: waveDone('SCENE', 'The GRID-AUTHORING scene runs the captain wave', 'fleet/GRID-AUTHORING') });
+      const waveDocument = plainWork({ do: 'Write the document for CELL-A.', write: ['docs/documents/CELL-A.md'], done: waveDone('DOC', 'The CELL-A document is present', 'fleet/GRID-AUTHORING') });
+      const weakGoal = plainWork({ do: 'Write a goal from docs/cells/CELL-A.md. The source says all seven verbs; the draft says only the first verb.', write: ['docs/goals/GOAL-WEAK.md'], done: waveDone('WEAK', 'The goal preserves CELL-A: only the first verb') });
+      const sameGoalA = plainWork({ do: 'Write a goal from docs/cells/CELL-A.md preserving all seven verbs (piece A).', write: ['docs/goals/GOAL-CELL.md'], done: waveDone('SAME-A', 'The goal preserves CELL-A: all seven verbs') });
+      const sameGoalB = plainWork({ do: 'Write a goal from docs/cells/CELL-A.md preserving all seven verbs (piece B).', write: ['docs/goals/GOAL-CELL.md'], done: waveDone('SAME-B', 'The goal preserves CELL-A: all seven verbs') });
+      const waveEnvelopes = [waveSource, waveScene, waveDocument, weakGoal, sameGoalA, sameGoalB];
+      writeFileSync(join(waveChunk, 'chunk.json'), JSON.stringify({ batch: 'author-wave', captain: 'c', base: waveBase, places: 1, tries: 2, envelopes: waveEnvelopes }));
+      writeFileSync(join(waveChunk, 'lease.json'), JSON.stringify({ batch: 'author-wave', captain: 'c', until: 100 }));
+      const goalDocument = (claim: string, _file: string) => ['Goal title', '- GoalId: 0123456789abcdef', '- RootIntent: test', '- GoalType: research', '', ...['PROBLEM', 'WHAT TO BUILD', 'ACCEPTANCE CRITERIA', 'REQUIRED EVIDENCE', 'SCOPE BOUNDARY', '답하지 못하는 것', '불변식', '판정 신호'].flatMap(x => [`## ${x}`, x === 'ACCEPTANCE CRITERIA' ? `- ${claim}` : '- [proof] content', '']), '## CONTRACT', '```yaml', JSON.stringify({ contract: 'goal-contract@1', goal: 'CELL-A', sim: { device: 'fleet', status: 'exists' }, core: [{ id: 'C1', claim, security4: 'none', proof: { kind: 'sim', ref: 'fleet/GRID-AUTHORING', status: 'new' } }], edges: [{ id: 'E1', case: 'An empty input', expect: 'fixed', proof: { kind: 'sim', ref: 'fleet/GRID-AUTHORING', status: 'new' } }], universe: [{ id: 'U1', universe: 'test', event: 'work', proof: { kind: 'sim', ref: 'fleet/GRID-AUTHORING', status: 'new' } }] }), '```'].join('\n');
+      let waveCalls = 0, sameGroups = 0, weakAttempts = 0, readerQuestionCount = 0, readerVerdicts: string[] = [];
+      const waveWait = async (_ms: number) => {
+        const ask = join(waveChunk, 'ask'), keep = join(waveChunk, 'keep'), kept = join(waveChunk, 'kept');
+        if (existsSync(keep)) for (const name of readdirSync(keep)) {
+          const offer = JSON.parse(readFileSync(join(keep, name), 'utf8')) as { envelope: string; head: string };
+          writeFileSync(join(kept, `${offer.envelope}.json`), JSON.stringify(offer));
+        }
+        if (!existsSync(ask)) return;
+        for (const name of readdirSync(ask).filter(x => x.endsWith('.json') && !x.endsWith('.answer.json') && !x.endsWith('.status.json'))) {
+          const question = JSON.parse(readFileSync(join(ask, name), 'utf8')) as { envelope: string; text: string; open: readonly { id: string }[] };
+          const weak = question.text.includes('only the first verb');
+          readerQuestionCount++;
+          const piece = /GRID_READ ([0-9a-f]{64})/u.exec(question.text)?.[1] ?? question.envelope;
+          const reply = [`GRID_READ ${piece}`, ...question.open.map(line => `${line.id} ${weak ? 'no' : 'yes'} ${weak ? 'the written condition is easier than CELL-A' : 'the written condition matches CELL-A'}`), 'GRID_END'].join('\n');
+          readerVerdicts.push(weak ? 'no' : 'yes');
+          writeFileSync(join(ask, `${name.slice(0, -5)}.answer.json`), JSON.stringify({ envelope: question.envelope, head: name.slice(name.indexOf('-') + 1, -5), end: { state: 'done', summary: '', sessionId: 'reader-session', reply, answeredBy: [{ provider: 'maker-b', model: 'reader' }] } }));
+        }
+      };
+      const waveEnd = await captainHere(waveChunk, waveRepo, { keep: true, now: () => 0, wait: waveWait, see: async (_c, e) => new Map(e.done.map(d => [d.id, { state: 'green' as const, by: 'fake check' }])), batch: async goal => {
+        waveCalls++;
+        const same = goal.goal.includes('2 pieces of work on the same files'); if (same) sameGroups++;
+        const weak = goal.goal.includes('docs/goals/GOAL-WEAK.md'); if (weak) weakAttempts++;
+        if (goal.goal.includes('docs/cells/CELL-A.md')) writeFileSync(join(waveRepo, 'docs/cells/CELL-A.md'), 'CELL-A: all seven verbs\n');
+        if (goal.goal.includes('grid-authoring-wave.ts')) { mkdirSync(join(waveRepo, 'src/ux-sim/sim-world/fleet'), { recursive: true }); writeFileSync(join(waveRepo, 'src/ux-sim/sim-world/fleet/grid-authoring-wave.ts'), 'export const scene = \'GRID-AUTHORING\';\n'); }
+        if (goal.goal.includes('docs/documents/CELL-A.md')) writeFileSync(join(waveRepo, 'docs/documents/CELL-A.md'), 'CELL-A document: all seven verbs\n');
+        if (weak) writeFileSync(join(waveRepo, 'docs/goals/GOAL-WEAK.md'), goalDocument(weakAttempts === 1 ? 'The goal preserves CELL-A: only the first verb' : 'The goal preserves CELL-A: all seven verbs', 'GOAL-WEAK'));
+        if (same) writeFileSync(join(waveRepo, 'docs/goals/GOAL-CELL.md'), goalDocument('The goal preserves CELL-A: all seven verbs', 'GOAL-CELL'));
+        waveGit('add', '.'); if (waveGit('status', '--porcelain')) waveGit('commit', '-qm', `wave ${waveCalls}`); const head = waveGit('rev-parse', 'HEAD');
+        const receipts = waveEnvelopes.map(e => `GRID_RECEIPT ${envelopeId(e)}\n${e.done.map(d => `${d.id} proven yes`).join('\n')}\nGRID_END`).join('\n');
+        return [{ id: goal.id, state: 'done', reply: `CODE draft ${waveBase}..${head}\n${receipts}`, summary: '', sessionId: 'maker-session', answeredBy: [{ provider: 'maker-a', model: 'writer' }] }];
+      } });
+      assert.equal(waveCalls, 7, `the captain ran the source, scene, document, weak retry and merged same-cell body (calls=${waveCalls}, groups=${sameGroups}, weak=${weakAttempts}, verdicts=${readerVerdicts.join(',')})`);
+      assert.ok(readerQuestionCount >= 3, 'the captain wrote reader questions from the committed wave');
+      assert.ok(sameGroups >= 1, 'two pieces targeting the same cell became one body group');
+      assert.equal(weakAttempts, 2, 'the weakened clause was rejected and corrected on the next body');
+      assert.ok(readerVerdicts.includes('no'), 'another brain rejected the weakened clause');
+      assert.ok(readerVerdicts.includes('yes'), 'another brain approved the repaired goals');
+      assert.equal(waveEnd.said, 0, 'no goal was used before another brain read it');
+      assert.equal(waveEnd.left.length, 1, `the only left piece is the weakened goal rejected by the reader: ${JSON.stringify(waveEnd.left)}`);
+      assert.equal(waveEnd.stuck, 1, `the weakened goal was refused by another brain: ${JSON.stringify(waveEnd)}`);
+      assert.match(waveEnd.left[0]?.why ?? '', /read it and says no/u);
+      assert.ok(waveEnd.head, 'the captain gathered the approved wave');
+      assert.equal(existsSync(join(waveRepo, 'docs/cells/CELL-A.md')), true, 'the source cell was written');
+      assert.equal(existsSync(join(waveRepo, 'docs/documents/CELL-A.md')), true, 'the document was written');
       // Exercise both gates through the captain using separate committed drafts.
       const rejected = async (name: string, draft: string) => {
         const r = join(ctx.universeRoot, `author-${name}-repo`), d = join(ctx.universeRoot, `author-${name}-chunk`);

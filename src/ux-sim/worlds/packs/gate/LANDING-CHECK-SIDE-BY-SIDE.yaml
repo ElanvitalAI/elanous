@@ -1,0 +1,5 @@
+schema: 1
+world: gate
+scenarios:
+  - id: LANDING-CHECK-SIDE-BY-SIDE
+    module: src/ux-sim/sim-world/gate/LANDING-CHECK-SIDE-BY-SIDE.ts

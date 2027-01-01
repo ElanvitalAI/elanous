@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66954-PROOF": {
+      "expect": "green",
+      "reason": "The worker test has no cold body import and the real repair retains its explanation.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58037-PROOF": {
+      "expect": "green",
+      "reason": "The existing POOL scenario retains its checks and the landing graph admits a simulated same-head clear review.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

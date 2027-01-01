@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63837-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-63837",
+      "reason": "The stale repair refusal preserves both sets of recovery guidance."
+    }
+  }
+}

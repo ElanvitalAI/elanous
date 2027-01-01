@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65799-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-65799",
+      "reason": "Runs the real phone action and notice scenario and independently pins the current action list."
+    }
+  }
+}

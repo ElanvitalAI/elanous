@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WEB-TYPES-ON-MAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-29 WEB-TYPES-ON-MAIN",
+      "reason": "A missing NODE_ENV opens one PR-attributed incident; the error-free control opens zero, and an unavailable build is unmeasured."
+    },
+    "supervisors/GOAL-LAND-REPAIR-62051-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-62051",
+      "reason": "An occupied cycle lock remains unmeasured without running the external build."
+    },
+    "supervisors/GOAL-LAND-REPAIR-61970-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29 LAND-REPAIR-61970",
+      "reason": "The real cycle detects a web type error and checks a clean control."
+    }
+  }
+}

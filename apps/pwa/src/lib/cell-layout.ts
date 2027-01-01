@@ -217,6 +217,7 @@ export type CellStatusWord = 'working' | 'waiting' | 'needs-you';
 const PANE_STATE_WORD: Record<PaneState, CellStatusWord> = {
   running: 'working',
   'needs-approval': 'needs-you',
+  'asks-update': 'needs-you',
   'needs-reply': 'needs-you',
   'error-loop': 'needs-you',
   idle: 'waiting',

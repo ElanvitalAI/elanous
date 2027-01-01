@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-ACP-BIN-MISSING-FALLBACK": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Missing ACP reviewer is excluded with ledger and guardian evidence, then returns after supply and cooldown."
+    }
+  }
+}

@@ -1,0 +1,7 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SIX-WAYS-A-DEBATE-ENDS-IN-A-DECISION
+    module: src/ux-sim/sim-world/fleet/six-ways-a-debate-ends-in-a-decision.ts
+  - id: SIX-WAYS-A-DEBATE-ENDS-IN-A-DECISION-REST-OPEN
+    module: src/ux-sim/sim-world/fleet/six-ways-a-debate-ends-in-a-decision.ts

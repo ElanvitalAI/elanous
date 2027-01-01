@@ -25,6 +25,21 @@
       "expect": "green",
       "greenSince": "2026-12-26 FLEET-RED-OF-ASKED-GOALS-IS-REPAIRED",
       "reason": "Five in a round, the newest first."
+    },
+    "fleet/FLEET-UNMEASURED-ASKS-NEXT-SERVER": {
+      "expect": "green",
+      "greenSince": "2026-12-29 FLEET-UNMEASURED-ASKS-AGAIN",
+      "reason": "A check that measured nothing is asked again, at most three times more, then a person hears it once."
+    },
+    "fleet/FLEET-UNMEASURED-OLD-ROWS": {
+      "expect": "green",
+      "greenSince": "2026-12-29 FLEET-UNMEASURED-ASKS-AGAIN",
+      "reason": "One that stands there already is measured once more; a real red, another owner’s and a different error stay."
+    },
+    "fleet/FLEET-RED-OF-ASKED-GOALS-REFUSED-GOAL": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "A new head is checked although its repair waits for a body it cannot get."
     }
   }
 }

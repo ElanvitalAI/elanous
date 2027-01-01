@@ -1,3 +1,4 @@
+import { GLM_MODEL, GLM_OPENROUTER_MODEL } from '../kit/resource-facts/glm-model.js';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -90,7 +91,8 @@ describe('catalog drift — 파생 핀이 catalog SSoT 와 정합(2026-07-15)', 
     //   foldDiscoveredModels), 시험 런타임은 경로를 명시하지 않으면 스냅숏을 안 읽는다. 그래서 여기선
     //   사다리 «전부»가 빈다. ⛔ 오늘의 모델명을 박지 않고 «사다리 전부»로 파생한다. 닿는지는 아래 시험이 누른다.
     const { openrouter: derivedOnly, ...hand } = gaps;
-    expect(derivedOnly).toEqual([...new Set(MODEL_TIERS.map((tier) => LLM_TIER_MAP_BY_PROVIDER.openrouter[tier].model))].sort());
+    expect(derivedOnly).toEqual([...new Set(MODEL_TIERS.map((tier) => LLM_TIER_MAP_BY_PROVIDER.openrouter[tier].model))]
+      .filter((model) => model !== GLM_OPENROUTER_MODEL).sort());   // the default GLM has its own record (catalog/models/openrouter/)
 
     // 📏 2026-09-23 실측. ⚠️ 닫으면 이 목록을 줄이고 «무엇을 그라운딩했는지» 적어라.
     expect(hand).toEqual({
@@ -104,7 +106,7 @@ describe('catalog drift — 파생 핀이 catalog SSoT 와 정합(2026-07-15)', 
       // 📏 2026-09-25: 사다리를 최신 세대 이름으로 옮겼다(OpenRouter 목록 실측) — 기술자가 없는 사실은 그대로다.
       kimi: ['kimi-k3'],
       qwen: ['qwen3.8-27b', 'qwen3.8-flash', 'qwen3.8-max'],
-      glm: ['glm-5.3', 'glm-5.3-flash'],
+      glm: [GLM_MODEL, 'glm-5.3-flash'].sort(),
       // BEDROCK-MODELS-ALL: 명시 사다리는 등록된 비-Anthropic mantle-openai id를 고른다.
       //   Bedrock 가격·창의 정적 catalog 레코드는 아직 없으므로 이 구멍을 이름으로 드러낸다.
       bedrock: ['deepseek.v3.2', 'openai.gpt-6-luna', 'openai.gpt-6-sol', 'zai.glm-4.7-flash', 'zai.glm-5'],

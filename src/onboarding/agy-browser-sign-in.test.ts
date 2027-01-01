@@ -238,3 +238,28 @@ sleep 2
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// 12-30, a clean Windows 11 with Antigravity 1.x: the first choice is called «Continue with Google», and a 160-column terminal cut its address.
+test('today\'s first screen («Continue with Google») is answered, and the terminal is wide enough for the whole address', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-browser-continue-'));
+  const command = join(dir, 'agy'); const marker = join(dir, 'opened');
+  const url = `https://accounts.google.com/o/oauth2/auth?state=${'s'.repeat(600)}`;
+  const opened: string[] = [];
+  try {
+    writeFileSync(command, `#!/bin/sh
+printf ' > 1. Continue with Google\\n   2. Use enterprise SSO\\n'
+IFS= read -r choice
+[ -z "$choice" ] || exit 5
+cols=$(stty size | cut -d' ' -f2)
+printf '%s\\n' '${url}' | fold -w "$cols"
+while [ ! -f "$TEST_OPENED" ]; do sleep 0.02; done
+printf 'Signed in successfully\\n'
+IFS= read -r cmd
+[ "$cmd" = /exit ]
+`, { mode: 0o700 });
+    const { ptyOutputSettleMs } = loadSubscriptionSignInPolicy().agy;
+    const status = await agyBrowserSignIn(command, { ...process.env, TEST_OPENED: marker }, 4000, ptyOutputSettleMs, (value) => { opened.push(value); writeFileSync(marker, ''); });
+    expect(opened).toEqual([url]);
+    expect(status).toBe(0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

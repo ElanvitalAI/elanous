@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SEARCH-REFUSAL-PLAIN-WORDS": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Customer Grep refuses a broad root in plain words without an internal filename."
+    }
+  }
+}

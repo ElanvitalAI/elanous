@@ -21,7 +21,10 @@
 import { classifyRunFailure, runFailureEvidence } from '../../kit/failure-class/run.js';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { DUPLICATE_PR_DISPOSITION_RE } from '../../self-implement/regate-detail.js';
 import { ledgerRecurrenceProof } from '../../kit/principles-lint/index.js';
+import { sensitiveWords } from '../../kit/goal-contract/sensitive-words.js';
+import type { GoalContract } from '../../kit/goal-contract/index.js';
 import type { BodyEnv } from '../registry.js';
 import type { ActionResult, AgentBody, BodyCtx, Observation, PlannedAction, Subject } from '../runtime.js';
 import { agentHome } from '../memory.js';
@@ -51,6 +54,8 @@ export interface Death {
   readonly text: string;
   /** HAND-RAISE-ZERO-BY-DESIGN — structured fields of a resolved hand-raise (`reasons`, `answerText`, `cell`). */
   readonly handRaise?: HandRaiseEvidence;
+  /** Number of resolved blocks of this cell for this reason in the window. */
+  readonly repeat?: number;
 }
 export interface AutopsyRow { readonly id: string; readonly at: string; readonly kind: DeathKind; readonly ref: string; readonly cls: string; readonly basis: 'structured' | 'text' | 'none'; readonly refs?: readonly string[]; readonly removed?: boolean }
 export interface CellRow { readonly cls: string; readonly cellId: string; readonly at: string; readonly removed?: boolean }
@@ -62,12 +67,25 @@ export interface AutopsyDeps {
   record(rows: readonly AutopsyRow[]): void;
   cells(): CellRow[];
   /** proof = how the cell closes (PRINCIPLES-LINT doneProof): the death class's recurrence read from the autopsy ledger. */
-  openCell(cellId: string, title: string, body: string, source: string, proof?: { universe: string; command: string }): { ok: boolean; line: string };
+  openCell(cellId: string, title: string, body: string, source: string, proof?: { universe: string; command: string }, contract?: GoalContract, done?: string): { ok: boolean; line: string };
   recordCell(c: CellRow): void;
   /** Optional audit-ledger hands_per_land reader for the observation window. */
   handsPerLand?(now: Date): { hands: number; landed: number; ratio: number | null };
   /** Optional hand-raise policy override (defaults to graphs/policies/hand-raise-autopsy.yaml). */
   handRaisePolicy?(): HandRaiseAutopsyPolicy;
+}
+
+function classifyPrClosedLine(line: string): string | null {
+  if (DUPLICATE_PR_DISPOSITION_RE.test(line)) return 'pr:duplicate';
+  if (/supersed|replaced by|대체|→\s*#\d+/iu.test(line)) return 'pr:superseded';
+  if (/duplicate|중복/iu.test(line)) return 'pr:duplicate';
+  if (/abandon|수확하지 않|폐기/iu.test(line)) return 'pr:abandoned';
+  if (/\bsplit\b|쪼개|쪼갬|나눠|분할/iu.test(line)) return 'pr:split';
+  if (/24h|stale|오래된/iu.test(line)) return 'pr:stale-24h';
+  // the harness close-triage line is a structured marker of our own producer («멈춘 사유 <reason>») — last resort
+  const stop = /멈춘 사유 ([a-z][a-z0-9-]*)/u.exec(line)?.[1];
+  if (stop) return `pr:harness-stop:${stop}`;
+  return null;
 }
 
 /** Cause class of one death — structured first, closing text second, else `unclassified`. */
@@ -90,15 +108,10 @@ export function classifyDeath(
   const prefix = d.kind === 'land-refused' ? 'land' : 'pr';
   if (d.cls) return { cls: `${prefix}:${d.cls}`, basis: 'structured' };
   if (d.kind === 'pr-closed') {
-    const t = d.text;
-    if (/supersed|replaced by|대체|→\s*#\d+/iu.test(t)) return { cls: 'pr:superseded', basis: 'text' };
-    if (/duplicate|중복/iu.test(t)) return { cls: 'pr:duplicate', basis: 'text' };
-    if (/abandon|수확하지 않|폐기/iu.test(t)) return { cls: 'pr:abandoned', basis: 'text' };
-    if (/\bsplit\b|쪼개|쪼갬|나눠|분할/iu.test(t)) return { cls: 'pr:split', basis: 'text' };
-    if (/24h|stale|오래된/iu.test(t)) return { cls: 'pr:stale-24h', basis: 'text' };
-    // the harness close-triage line is a structured marker of our own producer («멈춘 사유 <reason>») — last resort
-    const stop = /멈춘 사유 ([a-z][a-z0-9-]*)/u.exec(t)?.[1];
-    if (stop) return { cls: `pr:harness-stop:${stop}`, basis: 'text' };
+    for (const line of d.text.split(/\r?\n/u)) {
+      const cls = classifyPrClosedLine(line);
+      if (cls) return { cls, basis: 'text' };
+    }
   }
   return { cls: 'unclassified', basis: 'none' };
 }
@@ -114,7 +127,28 @@ export function stuckRows(rows: readonly AutopsyRow[], ids: ReadonlySet<string>)
 export const cellsToday = (cells: readonly CellRow[], now: Date): number => cells.filter(c => !c.removed && now.getTime() - Date.parse(c.at) < 86_400_000).length; // 출처: cells_per_day = 하루(24h) 창 · RFC-run-doctor-and-postmortem §4 E3
 export const cellIdFor = (cls: string): string => `AUTOPSY-${cls.toUpperCase().replace(/[^A-Z0-9]+/gu, '-').replace(/^-|-$/gu, '').slice(0, 48)}`;
 
-export function liveDeps(stateRoot: string): AutopsyDeps {
+function resolvedHandRaises(rows: ReturnType<typeof readCellBlockRows>, since: number): Death[] {
+  const lastBlock = new Map<string, ReturnType<typeof readCellBlockRows>[number]>();
+  const grouped = new Map<string, Death>();
+  for (const row of rows) {
+    const cellKey = JSON.stringify([row.version, row.cell]);
+    if (row.op === 'block') { lastBlock.set(cellKey, row); continue; }
+    const prior = lastBlock.get(cellKey);
+    lastBlock.delete(cellKey);
+    if (!prior || Date.parse(row.at) < since) continue;
+    const reasons = [prior.about, prior.kind, prior.reason].filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
+    const key = JSON.stringify([row.version, row.cell, prior.about ?? '', prior.kind ?? '', prior.reason ?? '']);
+    const answerText = (row.reason ?? '').trim();
+    const earlier = grouped.get(key);
+    grouped.set(key, { id: earlier?.id ?? `hand:${row.cell}:${row.at}`, kind: 'hand-raise', ref: `cell:${row.cell}`,
+      at: row.at, cls: null, text: answerText, repeat: (earlier?.repeat ?? 0) + 1,
+      handRaise: { cell: row.cell, reasons, answerText, hand: prior.by, answeredBy: row.on,
+        refs: [...new Set([...(earlier?.handRaise?.refs ?? []), ...(prior.refs ?? []), ...(row.refs ?? [])])] } });
+  }
+  return [...grouped.values()];
+}
+
+export function liveDeps(stateRoot: string, readClosedPrs?: (args: string[]) => string | null): AutopsyDeps {
   const home = agentHome(stateRoot, 'autopsy');
   const rowsPath = join(home, 'autopsy.jsonl');
   const cellsPath = join(home, 'cells.jsonl');
@@ -167,7 +201,7 @@ export function liveDeps(stateRoot: string): AutopsyDeps {
         }
       } catch { unknown.push('land-graph'); }
       // closed-unmerged PRs
-      const out = gh(['pr', 'list', '--state', 'closed', '--limit', '80', '--json', 'number,closedAt,mergedAt,title,body,comments']);
+      const out = (readClosedPrs ?? gh)(['pr', 'list', '--state', 'closed', '--limit', '80', '--json', 'number,closedAt,mergedAt,title,body,comments']);
       if (out === null) unknown.push('gh');
       else {
         try {
@@ -191,24 +225,7 @@ export function liveDeps(stateRoot: string): AutopsyDeps {
       try {
         const blocksFile = cellBlocksPath(stateRoot);
         if (existsSync(blocksFile)) {
-          const lastBlock = new Map<string, ReturnType<typeof readCellBlockRows>[number]>();
-          for (const row of readCellBlockRows(blocksFile)) {
-            const key = `${row.version}:${row.cell}`;
-            if (row.op === 'block') { lastBlock.set(key, row); continue; }
-            if (Date.parse(row.at) < since) continue;
-            const prior = lastBlock.get(key);
-            const reasons = [prior?.about, prior?.kind, prior?.reason].filter((x): x is string => typeof x === 'string' && x.trim().length > 0);
-            const answerText = (row.reason ?? '').trim();
-            deaths.push({
-              id: `hand:${row.cell}:${row.at}`,
-              kind: 'hand-raise',
-              ref: `cell:${row.cell}`,
-              at: row.at,
-              cls: null,
-              text: answerText,
-              handRaise: { cell: row.cell, reasons, answerText, hand: prior?.by ?? row.by, answeredBy: row.on, refs: [...new Set([...(prior?.refs ?? []), ...(row.refs ?? [])])] },
-            });
-          }
+          deaths.push(...resolvedHandRaises(readCellBlockRows(blocksFile), since));
         }
       } catch { unknown.push('cell-blocks'); }
       return { deaths, unknown };
@@ -224,13 +241,14 @@ export function liveDeps(stateRoot: string): AutopsyDeps {
     rows: () => fold(readJsonlFile<AutopsyRow>(rowsPath), r => r.id),
     record: rows => append(rowsPath, rows),
     cells: () => fold(readJsonlFile<CellRow>(cellsPath), c => c.cellId),
-    openCell(cellId, title, body, source, proof) {
+    openCell(cellId, title, body, source, proof, contract, done) {
       try {
         // the same universe as this process (spawnElanousSync stamps the state root) — never a hard-coded binary
         const { spawnElanousSync } = require('../../instance/spawn-elanous.js') as typeof import('../../instance/spawn-elanous.js');
-        const r = spawnElanousSync(['release', 'checklist', 'add', cellId, title, '--owner', 'OP', '--kind', 'code', '--priority', 'P2', '--body', body, '--source', source,
-          ...(proof ? ['--proof-universe', proof.universe, '--proof-command', proof.command] : [])],
-          { encoding: 'utf8', timeout: 60_000, env: { ...process.env, ELANOUS_TRACK: 'OP' } });
+        const r = spawnElanousSync(['release', 'checklist', 'add', cellId, title, '--made-by', 'autopsy', '--owner', 'OP', '--kind', 'code', '--priority', 'P2', '--body', body, '--source', source,
+          ...(proof ? ['--proof-universe', proof.universe, '--proof-command', proof.command] : []),
+          ...(contract ? ['--contract', '-'] : []), ...(done ? ['--done', done] : [])],
+          { encoding: 'utf8', timeout: 60_000, input: contract ? JSON.stringify(contract) : undefined, env: { ...process.env, ELANOUS_TRACK: 'OP' } });
         const tail = `${r.stdout ?? ''}${r.stderr ?? ''}`.trim().split('\n').slice(-1)[0] ?? '';
         return r.status === 0 ? { ok: true, line: `칸 ${cellId} 추가` } : { ok: false, line: `칸 ${cellId} 추가 실패 rc=${r.status} ${tail.slice(0, 160)}` };
       } catch (e) { return { ok: false, line: `칸 추가 실패 — ${e instanceof Error ? e.message : String(e)}` }; }
@@ -265,7 +283,7 @@ export function createBody(env: BodyEnv, deps: AutopsyDeps = liveDeps(env.stateR
     const byId = new Map(deaths.map(d => [d.id, d] as const));
     const fixable = stuck.filter(r => { const d = byId.get(r.id); return !!d && classifyDeath(d, hp).cls !== 'unclassified'; });
     const subjects: Subject[] = [];
-    for (const d of todo.slice(0, 30)) subjects.push({ id: d.id, kind: `death-${d.kind}`, summary: `${d.ref} 미분류 (${d.cls ?? '구조 원인 없음'})`, ageMin: (nowMs - Date.parse(d.at)) / 60_000 });
+    for (const d of todo.slice(0, 30)) subjects.push({ id: d.id, kind: `death-${d.kind}`, summary: `${d.ref} 미분류 (${d.cls ?? '구조 원인 없음'})${d.repeat ? ` · 반복 ${d.repeat}회` : ''}`, ageMin: (nowMs - Date.parse(d.at)) / 60_000 });
     for (const r of stuck.slice(0, 10)) {
       const fix = fixable.includes(r);
       subjects.push({ id: r.id, kind: fix ? 'death-reclassifiable' : 'death-unclassified', summary: fix ? `${r.ref} 미분류 행 — 새 근거로 분류 가능(${classifyDeath(byId.get(r.id)!, hp).cls})` : `${r.ref} 원인 근거 없음 — 사람 판정 필요`, ageMin: (nowMs - Date.parse(r.at)) / 60_000 });
@@ -293,6 +311,8 @@ export function createBody(env: BodyEnv, deps: AutopsyDeps = liveDeps(env.stateR
     return { kpi: unknown.length ? null : todo.length + stuck.length, subjects, facts, patterns };
   };
 
+  const needsPerson = (cls: string): boolean => sensitiveWords(cls);
+
   const plan = (obs: Observation, ctx: { now: Date }): PlannedAction[] => {
     const out: PlannedAction[] = [];
     if (obs.subjects.some(s => s.kind.startsWith('death-') && s.kind !== 'death-unclassified' && s.kind !== 'death-reclassifiable')) out.push({ action: 'classify', target: 'pending', why: `미분류 사망 — 최대 ${pn('classify_batch')}건 분류` });
@@ -301,7 +321,7 @@ export function createBody(env: BodyEnv, deps: AutopsyDeps = liveDeps(env.stateR
     // SUPERVISOR-JOURNAL-DEFECTS (11-27 journal: open-cell failed 29× on «오늘 칸 2개 — 하루 한도 2»): the daily cap is a plan
     // input, not an action failure — plan only as many cells as today's budget leaves; the rest wait (a fact line, no row).
     const left = Math.max(0, pn('cells_per_day') - cellsToday(deps.cells(), ctx.now));
-    for (const s of obs.subjects.filter(x => x.kind === 'repeat-class').slice(0, left)) out.push({ action: 'open-cell', target: s.id, why: s.summary });
+    for (const s of obs.subjects.filter(x => x.kind === 'repeat-class' && !needsPerson(x.id.replace(/^cls:/u, ''))).slice(0, left)) out.push({ action: 'open-cell', target: s.id, why: s.summary });
     return out;
   };
 
@@ -342,6 +362,7 @@ export function createBody(env: BodyEnv, deps: AutopsyDeps = liveDeps(env.stateR
       describe: `같은 원인 꼴이 ‹cell_window_days›일에 ‹cell_repeat›회 넘으면 그 꼴의 구조 칸 하나를 연다(꼴당 평생 1칸 · 하루 ‹cells_per_day›칸) — 되돌림: eln release checklist rm <칸>`,
       run(target, ctx): ActionResult {
         const cls = target.replace(/^cls:/u, '');
+        if (needsPerson(cls)) return { ok: false, line: `${cls}: a person must decide this case` };
         const cells = deps.cells();
         if (cells.some(c => c.cls === cls)) return { ok: false, line: `${cls}: 이미 칸이 있다` };
         const today = cellsToday(cells, ctx.now);
@@ -361,13 +382,27 @@ export function createBody(env: BodyEnv, deps: AutopsyDeps = liveDeps(env.stateR
           : `부검반: ${pn('cell_window_days')}일 안 같은 원인 꼴 ${cls} ${rs.length}회. 사례 ${refs}. 처방을 반복하지 말고 이 꼴이 생기는 구조를 고친다.`
             + (cls === 'pr:refused-then-closed:pregate-red'
               ? ' 각 PR의 거절 당시 head에 묶인 pregate RED 영수증과 실패 단계를 확인하고, 닫힌 이유 및 수리 경로를 대조한다. 영수증이 없으면 원인을 추측하지 말고 누락을 표시해 담당자에게 확인을 요청한다. 공통 실패를 재현하는 검사를 먼저 만들고 상류 원인을 수리한 뒤 동일 검사로 검증한다.'
-              : '');
+              : cls === 'pr:duplicate'
+                ? ' 각 사례의 닫는 댓글에서 먼저 열린 PR 또는 착지 커밋을 확인한다. 칸 식별자가 어떤 표면에 기록됐는지 공급 보충의 열린 PR 제외 판정과 대조한다. 칸이나 착지 근거를 확인할 수 없으면 누락을 표시한다.'
+                : '');
+        const scene = { kind: 'sim' as const, ref: `supervisors/${cellId}`, status: 'new' as const };
+        const contract: GoalContract = { contract: 'goal-contract@1', sim: { device: 'supervisors', status: 'exists' },
+          core: [{ id: 'C1', claim: `The repeated cause ${cls} in cases ${refs} no longer recurs`, security4: 'unknown', proof: scene }],
+          edges: [{ id: 'E1', case: `The cause ${cls} recurs in another case`, expect: 'pinned', proof: scene }],
+          universe: [{ id: 'U1', universe: 'test', event: `Replay the cases ${refs} with cause ${cls}`, proof: scene }] };
+        const done = `The cause ${cls} no longer recurs in the autopsy ledger after the cases ${refs} are repaired.`;
         const r = deps.openCell(cellId, title, bodyText, `loop:autopsy ${refs}`,
-          ledgerRecurrenceProof('autopsy', cls)); // PRINCIPLES-LINT doneProof: the class's 24 h recurrence on this agent's ledger
+          ledgerRecurrenceProof('autopsy', cls), contract, done); // PRINCIPLES-LINT doneProof: the class's 24 h recurrence on this agent's ledger
         if (r.ok) deps.recordCell({ cls, cellId, at: ctx.now.toISOString() });
         return { ok: r.ok, line: r.line, ref: `cell:${cellId}`, ...(r.ok ? { undo: `eln release checklist rm ${cellId}` } : {}) };
       },
     },
   };
-  return { observe, plan, actions };
+  return { observe, plan, actions, planHandoff(ctx) {
+    const cells = new Set(deps.cells().map(c => c.cls));
+    const entry = [...repeatedClasses(deps.rows(), ctx.now.getTime())].find(([cls]) => !cells.has(cls) && needsPerson(cls));
+    if (!entry) return null;
+    const [cls, rows] = entry;
+    return { key: `autopsy:${cls}`, detail: `A person must decide how to handle repeated cause ${cls}. Cases: ${rows.map(r => r.ref).join(', ')}.` };
+  } };
 }

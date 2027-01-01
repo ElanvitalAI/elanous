@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ASKED-ORDER-FROM-ABROAD": {
+      "expect": "green",
+      "greenSince": "#65235",
+      "reason": "The shipped comparison entry is exercised with fictional handoff members and a fictional judge; this is not a live subscription result."
+    }
+  }
+}

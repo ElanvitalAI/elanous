@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-56952F00-13339-1-PROOF": {
+      "expect": "green",
+      "greenSince": "CASE-REPAIR-56952F00-13339-1",
+      "reason": "Permitted no-change receipts are requested and forwarded; unfinished work and invalid claims fail."
+    }
+  }
+}

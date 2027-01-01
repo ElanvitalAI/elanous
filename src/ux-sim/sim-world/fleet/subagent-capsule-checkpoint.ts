@@ -72,7 +72,7 @@ export async function capsuleCheckpointScene(root: string, kind: 'reclaimed' | '
         } } };
     // The OS process view is the simulated server's device, not the host that happens to run the simulation.
     }, { ...realChildHarnessHost, git, prExists: () => true, ...(options.realProbe ? {} : { workspaceQuiet: options.quietProbe ?? (async () => simulatedProcessesQuiet(tool ? [tool] : [])) }) }, { rulesGatePolicy: null, afterDone: null, shipToHqPolicy: null, salvagePushPolicy: null,
-      spotCheckpointPolicy: policy }, { read: () => undefined });
+      spotCheckpointPolicy: policy, env: { ...process.env, ELANOUS_UNIVERSE_HEAD_SHA: undefined, ELANOUS_UNIVERSE_PATCH_HASH: undefined } }, { read: () => undefined });
     const workdir = resolveElanWorkdirContract({ ...currentElanWorkdirFacts({ run: 'checkpoint', repo }), universe: 'sim',
       stateRoot: join(root, 'state'), configDir: join(root, 'config'), prodRoot: join(root, 'prod'), stateDirSource: 'sim' }, loadElanWorkdirPolicy());
     const result = await runFleetBatch({ goals: [{ id: 'member', goal: 'Make the part.', isolationTags: ['verb:make'], files: ['part'] }, ...(leaves && kind !== 'noted' ? [{ id: 'next', goal: 'Make it better.', isolationTags: ['verb:make'], files: ['part'] }] : [])],
@@ -81,7 +81,7 @@ export async function capsuleCheckpointScene(root: string, kind: 'reclaimed' | '
       policy: { ...loadFleetBatchPolicy(), refuseLocalOnHq: false }, sleep: () => Bun.sleep(1) });
     const envelope = result.envelopes[0]!, checkpoint = hasRef();
     if (kind === 'finished') return { ok: envelope.state === 'done' && seen && !checkpoint, seen, state: envelope.state, checkpoint, summary: envelope.summary };
-    if (kind === 'no-copy') return { ok: envelope.state !== 'done' && envelope.summary.includes('fleet stopped it') && !checkpoint && bodies === 1, state: envelope.state, bodies, summary: envelope.summary };
+    if (kind === 'no-copy') return { ok: envelope.state === 'failed' && envelope.summary.includes('stopped: infra_interrupted') && !checkpoint && bodies === 1, state: envelope.state, bodies, summary: envelope.summary };
     if (!checkpoint) return { ok: false, state: envelope.state, checkpoint, summary: envelope.summary };
     // SPOT-RECLAIM-SIGNAL-MOVES-WORK-NOW: the last copy says that the body stopped, and nothing started after the notice.
     const said = parseCheckpointMessage(git(repo, ['log', '-1', '--format=%B', ref])).reason ?? '', notStarted = result.envelopes[1]?.summary ?? '';

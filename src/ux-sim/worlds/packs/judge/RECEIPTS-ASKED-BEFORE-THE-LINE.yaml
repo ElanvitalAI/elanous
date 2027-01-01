@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: RECEIPTS-ASKED-BEFORE-THE-LINE
+    module: src/ux-sim/sim-world/judge/RECEIPTS-ASKED-BEFORE-THE-LINE.ts

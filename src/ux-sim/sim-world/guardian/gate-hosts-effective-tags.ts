@@ -14,17 +14,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       hq: false, priority: 1, ncpu: null, note: null } as const;
     const registry = join(ctx.universeRoot, 'hosts.json');
     writeFileSync(registry, JSON.stringify([
-      { ...ready, host: 'msb1', roles: ['gate'], tags: ['body:codex=ok', 'shell:keys'] },
+      { ...ready, host: 'msb1', roles: ['gate'], tags: ['body:codex=ok', 'shell:keys', 'body:codex=ok'] },
       { ...ready, host: 'other', roles: ['test'], tags: ['shell:keys'] },
       { ...ready, host: 'empty', roles: ['gate'], tags: [] },
       { ...ready, host: 'legacy', roles: ['gate'] },
       { ...ready, host: 'explicit', roles: [], tags: ['role:gate'] },
+      { ...ready, host: 'reserved', health: 'reserved', roles: ['gate'], tags: ['role:gate'] },
+      { ...ready, host: 'retired', state: 'retired', roles: ['gate'], tags: ['role:gate'] },
     ] satisfies HostFact[]));
     const rows: HostFact[] = JSON.parse(readFileSync(registry, 'utf8'));
     const schema = loadHostTagSchema();
     const observed = {
       incident: ratchetGateHosts(rows.slice(0, 2), schema),
-      requested: ratchetGateHosts(rows, schema, ['explicit', 'other', 'legacy', 'empty', 'msb1', 'msb1']),
+      requested: ratchetGateHosts(rows, schema, ['explicit', 'other', 'legacy', 'empty', 'reserved', 'retired', 'msb1', 'msb1']),
     };
     const expected = { incident: ['msb1'], requested: ['explicit', 'legacy', 'empty', 'msb1'] };
     ctx.recorder.event('ratchet-gate-hosts', { observed, expected });

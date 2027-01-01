@@ -6,6 +6,7 @@
 import { useEffect, useState } from 'react';
 import { SessionsStoreApi, type ChatPlaceView } from '@/lib/sessions-store-api';
 import type { DaemonClient } from '@/lib/daemon-client';
+import { samePane } from '@/lib/desktop-work-embed';
 import { useWords } from '@/lib/screen-words';
 
 export interface ChatPlacePanelProps {
@@ -38,7 +39,7 @@ export function ChatPlacePanel({ sessionId, client, projectId, turn = false, onO
 
   const openFolder = () => {
     if (onOpenFolder) { onOpenFolder(); return; }
-    if (projectId && typeof window !== 'undefined') window.location.assign(`/app/project/?id=${encodeURIComponent(projectId)}`);
+    if (projectId && typeof window !== 'undefined') window.location.assign(samePane(`/app/project/?id=${encodeURIComponent(projectId)}`));
   };
 
   return (

@@ -105,12 +105,12 @@ describe('DESKTOP-SHELL-1 scene 2 — literal bytes render a literal grid', () =
       fillRect: (x, y, w, h) => { calls.push(`rect ${String(ctx.fillStyle)} ${x},${y},${w},${h}`); },
       fillText: (text, x, y) => { calls.push(`text ${ctx.font} ${String(ctx.fillStyle)} ${text} ${x},${y}`); },
     };
-    renderGhosttyFrame(ctx, t.snapshot(), { cellWidth: 10, cellHeight: 20, fontFamily: 'mono', fontSize: 16 });
+    renderGhosttyFrame(ctx, t.snapshot(), { cellWidth: 10, cellHeight: 20, fontFamily: 'mono', fontSize: 16, baseline: 16 });
     expect(calls).toEqual([
       'rect rgb(0,0,0) 0,0,60,40',
       'rect rgb(181,189,104) 0,0,10,20',
-      'text bold 16px mono rgb(255,255,255) A 0,0',
-      'text 16px mono rgb(255,255,255) 한 10,0',
+      'text bold 16px mono rgb(255,255,255) A 0,16',
+      'text 16px mono rgb(255,255,255) 한 10,16',
       'rect rgb(255,255,255) 30,18,10,2',
     ]);
   });

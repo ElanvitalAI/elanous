@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-D1785659-23241-1-PROOF": {
+      "expect": "green",
+      "reason": "CASE-REPAIR-D1785659-23241-1: unconfirmed could-not-measure gate does not assert environment deficit without independent evidence",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

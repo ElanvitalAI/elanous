@@ -8,10 +8,11 @@
  *   5 land dead        launchd python3.9 crash: PRs ready, the graph lands 0, its last tick long ago
  * Expected decisions are literals written from the doc's lever table (not derived from the controller's LEVERS).
  */
-import { afterAll, describe, expect, spyOn, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
+import { _setCliBinSearchForTesting } from '../storage/cli-bin.js';
 import { readConflictBacklog, liveThroughputActuators, longestPhaseOf, throughputLedgerPath } from './throughput-controller-live.js';
 import { decideThroughput, executeThroughput, renderThroughputBlock, type ThroughputSnapshot } from './throughput-controller.js';
 import * as checklist from '../release-loop/checklist.js';
@@ -19,7 +20,6 @@ import * as currentVersion from '../ops-dashboard/current-version.js';
 import * as greenTriage from '../release-loop/green-triage.js';
 import * as desk from '../kit/gate-desk/index.js';
 import * as deskLive from '../kit/gate-desk/live.js';
-import { _setCliBinSearchForTesting } from '../storage/cli-bin.js';
 import { landOrder, type LedgerRow, type PrInfo } from '../land-graph/land-graph.js';
 import { NOW, ago, base, rng, seedWorld, HOT } from '../../test/fixtures/throughput-controller-sim-fixtures.js';
 
@@ -113,15 +113,25 @@ test('unseated pregate routing retries despite an earlier card and reports desk 
 });
 
 describe('throughput controller — HOLD-aware live snapshot', () => {
+  const originalPath = process.env.PATH;
+  afterEach(() => {
+    _setCliBinSearchForTesting(null);
+    if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath;
+  });
   const now = new Date('2026-11-27T00:00:00.000Z');
   const candidates = [
     { id: 'CELL-A', mergedPrs: [40301] }, { id: 'CELL-B', mergedPrs: [40302] },
     { id: 'CELL-C', mergedPrs: [40303] }, { id: 'CELL-D', mergedPrs: [40304] },
   ];
   const mockSnapshotInputs = () => {
-    const fakeGh = join(liveRoot, 'gh');
+    // Both direct PATH lookup and the CLI resolver must use the same isolated fake.
+    const bin = join(liveRoot, 'bin');
+    mkdirSync(bin, { recursive: true });
+    const fakeGh = join(bin, 'gh');
     writeFileSync(fakeGh, '#!/bin/sh\nprintf "[]\\n"\n');
     chmodSync(fakeGh, 0o755);
+    const previousPath = process.env.PATH;
+    process.env.PATH = `${bin}${delimiter}${previousPath ?? ''}`;
     _setCliBinSearchForTesting(name => name === 'gh' ? [fakeGh] : []);
     const checklistSpy = spyOn(checklist, 'listChecklist').mockReturnValue({ items: [] } as unknown as ReturnType<typeof checklist.listChecklist>);
     const versionSpy = spyOn(currentVersion, 'resolveCurrentVersion').mockReturnValue({ version: '0.3.38', source: 'board', theme: null, rosterCount: null, schedule: null, published: false });
@@ -196,6 +206,19 @@ describe('throughput controller — seeded 11-26 worlds', () => {
   });
 
   test('hot lane routes a shared GitHub author to COS for an OP branch', async () => { // Historical name; policy #52567 now routes to RUN-DOCTOR.
+    const world = seedWorld(1);
+    const prs = world.openPrs!.map((p, i) => i === 0 ? { ...p, author: 'joosung80', headRefName: 'OP/foo' } : p);
+    const verdict = decideThroughput({ ...world, openPrs: prs });
+    expect(verdict.binding.kind).toBe('hot-file-churn');
+    const action = verdict.lever.actions.find(a => a.key.startsWith(`merge-main:${prs[0]!.pr}:`))!;
+    expect(action.to).toEqual(['RUN-DOCTOR']);
+    const posted: string[] = [];
+    await executeThroughput({ ...verdict, safety: [], lever: { ...verdict.lever, actions: [action] } },
+      { card: to => { posted.push(to); return '1'; }, sentKeys: () => new Set(), record: () => {} }, 'live');
+    expect(posted).toEqual(['RUN-DOCTOR']);
+  });
+
+  test('hot lane routes a shared GitHub author to the repair owner for an OP branch', async () => {
     const world = seedWorld(1);
     const prs = world.openPrs!.map((p, i) => i === 0 ? { ...p, author: 'joosung80', headRefName: 'OP/foo' } : p);
     const verdict = decideThroughput({ ...world, openPrs: prs });

@@ -24,12 +24,12 @@ afterEach(() => {
 
 describe('CEO-TG-TO-ELS-OP-LIVE-3: OP-channel scene & failure verification', () => {
   for (const seed of [1, 2, 3, 4, 5]) {
-    test(`ops/CEO-TG-TO-ELS-OP-LIVE gate scene passes on legacy & graph engines (seed ${seed})`, async () => {
+    test(`ops/CEO-TG-TO-ELS-OP-LIVE-OPS gate scene passes on legacy & graph engines (seed ${seed})`, async () => {
       const runDir = mkTemp(`ceo-op-gate-s${seed}-`);
       const out = await runSimWorldPackInProcess({
         world: 'ops',
         packRoot: SIM_WORLD_PACK_ROOT,
-        only: 'CEO-TG-TO-ELS-OP-LIVE',
+        only: 'CEO-TG-TO-ELS-OP-LIVE-OPS',
         seed,
         engine: 'both',
         expectFile: SHARD_EXPECT,
@@ -108,9 +108,9 @@ describe('CEO-TG-TO-ELS-OP-LIVE-3: OP-channel scene & failure verification', () 
     }
   });
 
-  test('CEO-TG-TO-ELS-OP-LIVE is registered green in standalone pack & expect shard', () => {
-    expect(readFileSync(SHARD_YAML, 'utf8')).toContain('CEO-TG-TO-ELS-OP-LIVE');
+  test('CEO-TG-TO-ELS-OP-LIVE-OPS is registered green in standalone pack & expect shard', () => {
+    expect(readFileSync(SHARD_YAML, 'utf8')).toContain('CEO-TG-TO-ELS-OP-LIVE-OPS');
     const exp = JSON.parse(readFileSync(SHARD_EXPECT, 'utf8')) as { entries: Record<string, { expect: string }> };
-    expect(exp.entries['ops/CEO-TG-TO-ELS-OP-LIVE']?.expect).toBe('green');
+    expect(exp.entries['ops/CEO-TG-TO-ELS-OP-LIVE-OPS']?.expect).toBe('green');
   });
 });

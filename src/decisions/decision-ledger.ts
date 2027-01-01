@@ -10,6 +10,7 @@ import { getUserConfig } from '../user-config/reader.js';
 import { registeredSeats, resolveSeat } from '../seat-address/seat-address.js';
 import { isSeatId } from '../seat-dispatch/seat-questions.js';
 import { openMsgStore } from '../msg/msg-store.js';
+import { OWNER_QUESTION_CARD_AGENT } from '../browser-shared/owner-question.js';
 
 // CHAIN-CUT-HAND-RAISE-LADDER — the decision shapes live in the leaf decision-types.ts (re-exported here unchanged).
 export { HUMAN_DECISION_VIA } from './decision-types.js';
@@ -147,8 +148,9 @@ function validate(input: RaiseInput, historical = false): RaiseInput {
     if (o.reasons !== undefined && (!Array.isArray(o.reasons) || !o.reasons.length || o.reasons.length > 6)) throw new Error('option reasons must be a list of 1..6 chips');
     const reasons = o.reasons?.map(r => { const t = safe(single(r, 'option reason')); if (Array.from(t).length > 40) throw new Error('option reason chip exceeds 40 characters'); return t; });
     const defaultReason = o.defaultReason === undefined ? undefined : (() => { const t = safe(single(o.defaultReason, 'option default reason')); if (Array.from(t).length > 300) throw new Error('option default reason exceeds 300 characters'); return t; })();
-    return { key: single(o.key, 'option key'), label: safe(single(o.label, 'option label')), consequence: safe(single(o.consequence, 'option consequence')), ...(reasons ? { reasons } : {}), ...(defaultReason ? { defaultReason } : {}) };
+    return { key: single(o.key, 'option key'), label: safe(single(o.label, 'option label')), consequence: safe(single(o.consequence, 'option consequence')), ...(reasons ? { reasons } : {}), ...(defaultReason ? { defaultReason } : {}), ...(o.refuses === true ? { refuses: true as const } : {}) };
   });
+  if (options.length && options.every(o => o.refuses)) throw new Error('not every option can be the refusal');
   if (options.some(o => !/^[a-z]$/.test(o.key)) || new Set(options.map(o => o.key)).size !== options.length) throw new Error('option keys must be unique lowercase letters');
   const recommendation = 'skipped' in input.recommendation
     ? { skipped: true as const, reason: safe(single(input.recommendation.reason, 'skip reason')) }
@@ -702,6 +704,8 @@ export class DecisionLedger {
       if (!old.options.some(o => o.key === choice)) throw new Error(`option not found: ${choice}`);
       const at = utc(decidedAt ?? this.now().toISOString());
       if (old.raisedAt && at < old.raisedAt) throw new Error('decision before raise');
+      // The deadline is enforced while holding the same lock as the decision, not by the card sweep's snapshot.
+      if (old.raisedBy.agent === OWNER_QUESTION_CARD_AGENT && (!old.dueAt || !Number.isFinite(Date.parse(old.dueAt)) || Date.parse(old.dueAt) <= this.now().getTime())) throw new Error('browser question expired');
       this.append({ type: 'decided', id, at, by, choice, version: this.version(at), ...(note ? { note: safe(single(note, 'note')) } : {}), ...(proof ? { proof } : {}) });
       debug.log('decisions', 'decided', { id, category: old.category, by: by.kind });
       const decided = this.show(id);
@@ -838,7 +842,8 @@ export class DecisionLedger {
   }
   addOptions(id: string, options: DecisionOption[], agent: string): DecisionEntry {
     if (!Array.isArray(options) || options.length < 2) throw new Error('at least two options required');
-    const clean = options.map(o => ({ key: single(o.key, 'option key'), label: safe(single(o.label, 'option label')), consequence: safe(single(o.consequence, 'option consequence')) }));
+    const clean = options.map(o => ({ key: single(o.key, 'option key'), label: safe(single(o.label, 'option label')), consequence: safe(single(o.consequence, 'option consequence')), ...(o.refuses === true ? { refuses: true as const } : {}) }));
+    if (clean.length && clean.every(o => o.refuses)) throw new Error('not every option can be the refusal');
     if (clean.some(o => !/^[a-z]$/.test(o.key)) || new Set(clean.map(o => o.key)).size !== clean.length) throw new Error('option keys must be unique lowercase letters');
     return this.locked(() => {
       const old = this.show(id);
@@ -993,8 +998,9 @@ export function importDecisionMarkdown(ledger: DecisionLedger, path: string): Ma
 }
 
 /** PR-1 — only the known `via` values and a short id-shaped platform user id survive; anything else is dropped. */
-function cleanHuman(by: { kind: 'human'; via?: unknown; platformUserId?: unknown }): DecisionActor {
+function cleanHuman(by: { kind: 'human'; via?: unknown; platformUserId?: unknown; deviceId?: unknown }): DecisionActor {
   const via = (HUMAN_DECISION_VIA as readonly unknown[]).includes(by.via) ? by.via as HumanDecisionVia : undefined;
   const platformUserId = typeof by.platformUserId === 'string' && /^[0-9A-Za-z_-]{1,64}$/.test(by.platformUserId) ? by.platformUserId : undefined;
-  return { kind: 'human', ...(via ? { via } : {}), ...(platformUserId ? { platformUserId } : {}) };
+  const deviceId = typeof by.deviceId === 'string' && /^[0-9A-Za-z_-]{1,64}$/.test(by.deviceId) ? by.deviceId : undefined;
+  return { kind: 'human', ...(via ? { via } : {}), ...(platformUserId ? { platformUserId } : {}), ...(deviceId ? { deviceId } : {}) };
 }

@@ -60,6 +60,8 @@ export interface HarnessBodyInput {
   readonly capabilityProviders?: NonNullable<GraphRunOptions['deps']>['capabilityProviders'];
   readonly runBash?: NonNullable<GraphRunOptions['deps']>['runBash'];
   readonly dryRun?: boolean;
+  /** Fires when the Elan is stopped: the graph run ends with the step that runs. */
+  readonly signal?: AbortSignal;
 }
 export interface HarnessBodyResult {
   readonly graphId: string;
@@ -110,7 +112,7 @@ export async function runHarnessBody(w: HarnessBodyInput): Promise<HarnessBodyRe
   }
   const worldState = createBodyWorldHandlers(w, graphId, createClassifyFailureHandler());
   const state = await runGraph(path, { ...(inOurGraphs(src) ? { madeByUs: true as const } : {}),
-    runId: w.runId, input: { ask: w.ask, context: w.context, prior: {} }, quiet: true, ...(w.dryRun ? { dryRun: true } : {}),
+    runId: w.runId, input: { ask: w.ask, context: w.context, prior: {} }, quiet: true, ...(w.signal ? { signal: w.signal } : {}), ...(w.dryRun ? { dryRun: true } : {}),
     deps: {
       root: w.root,
       ...(w.capabilityProviders ? { capabilityProviders: w.capabilityProviders } : {}),

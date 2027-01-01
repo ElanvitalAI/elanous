@@ -1,5 +1,6 @@
 // `eln loop butler tick|status` · `eln loop demote|promote judge-butler` — the judge-butler's doors (registered under `eln loop`).
 import { stageLabel } from '../org/stage-label.js';
+import { policiesDir } from '../kit/ops-values/reader.js';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -89,12 +90,13 @@ export function registerButlerCommands(loop: Command): void {
     .requiredOption('--finding <number>', 'position among the fixed core findings of the landed review, from 1 (among the open ones with --repair)').requiredOption('--scene <world/id>')
     .option('--repair <number>', 'the later pull request that fixed an open finding').option('--repair-landed <commit>', 'the landed commit of that repair')
     .option('--maker <brain>', 'a brain that wrote the repair, as the mission record names it (repeatable); another brain is asked whether the finding is gone', (value: string, all: string[]) => [...all, value], [] as string[])
-    .action(async (o: { release: string; cell: string; pr: string; landed: string; finding: string; scene: string; repair?: string; repairLanded?: string; maker: string[] }) => {
+    .option('--maker-conversation <id>', 'a repair maker mission or session id (repeatable)', (value: string, all: string[]) => [...all, value], [] as string[])
+    .action(async (o: { release: string; cell: string; pr: string; landed: string; finding: string; scene: string; repair?: string; repairLanded?: string; maker: string[]; makerConversation: string[] }) => {
       try {
         if (!o.repair !== !o.repairLanded || !o.repair !== !o.maker.length) throw new Error('--repair, --repair-landed and --maker go together');
         const { liveFindingProof } = await import('../kit/requirement-judge/finding-proof-live.js');
         const result = await liveFindingProof(stateRoot(), { version: o.release, cell: o.cell, pr: Number(o.pr), landed: o.landed, finding: Number(o.finding), scene: o.scene, undo: await Bun.stdin.text(),
-          ...(o.repair && o.repairLanded ? { repair: { pr: Number(o.repair), landed: o.repairLanded, makers: o.maker } } : {}) });
+          ...(o.repair && o.repairLanded ? { repair: { pr: Number(o.repair), landed: o.repairLanded, makers: o.maker, conversations: o.makerConversation } } : {}) });
         console.log(JSON.stringify(result));
         if ('refused' in result) process.exitCode = 1;
       } catch (e) { console.error(`finding-proof: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
@@ -203,6 +205,54 @@ export function registerButlerCommands(loop: Command): void {
         holdCount: Number(o.hold),
       });
       out(receipt, !!o.json, `jud-kingdom-day (${receipt.engine} s${receipt.seed}): tabs=${receipt.judTabsActive} tabMail=${receipt.judTabMailCount} green=${receipt.counts.greenSigned}/${receipt.counts.greenTarget} sec=${receipt.counts.securityReviewed}/${receipt.counts.securityTarget} e4=${receipt.counts.e4Executed}/${receipt.counts.e4Target} hold=${receipt.counts.holdRespected}/${receipt.counts.holdTarget} shadow=${receipt.shadowAgreement.agreementPct}%`);
+    });
+  b.command('reserve <name>').description('Reserve a cell or hand on judging.yaml restrictions without a PR (OP seat only)')
+    .requiredOption('--why <text>', 'why this name is reserved')
+    .requiredOption('--until <time>', '22:00 · 2h · 90m · ISO')
+    .option('--by <seat>', 'seat acting as OP (default ELANOUS_TRACK)')
+    .option('--id <id>', 'optional restriction id')
+    .option('--json')
+    .action(async (name: string, o: { why: string; until: string; by?: string; id?: string; json?: boolean }) => {
+      try {
+        const { reserveRestriction } = await import('../kit/restriction-policy/restrictions.js');
+        const entry = reserveRestriction({ policyPath: join(policiesDir(), 'judging.yaml'), stateRoot: stateRoot(), name, by: byOf(o.by), why: o.why, until: o.until, ...(o.id ? { id: o.id } : {}) });
+        out(entry, !!o.json, `reserved ${entry.scope} (${entry.id}) by ${entry.issuer} until ${entry.expires}: ${entry.reason}`);
+      } catch (e) { console.error(`butler reserve: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
+    });
+  b.command('release <nameOrId>').description('Release a runtime reservation from judging.yaml restrictions (OP seat only)')
+    .option('--by <seat>', 'seat acting as OP (default ELANOUS_TRACK)')
+    .option('--json')
+    .action(async (nameOrId: string, o: { by?: string; json?: boolean }) => {
+      try {
+        const { releaseRestriction } = await import('../kit/restriction-policy/restrictions.js');
+        const removed = releaseRestriction({ stateRoot: stateRoot(), nameOrId, by: byOf(o.by) });
+        out({ removed }, !!o.json, removed.length ? `released ${removed.map(r => `${r.scope} (${r.id})`).join(', ')}` : `no matching runtime reservation for ${nameOrId}`);
+      } catch (e) { console.error(`butler release: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
+    });
+  b.command('reserved').description('Show the restrictions list (who reserved each name, why, and until when)')
+    .option('--json')
+    .action(async (o: { json?: boolean }) => {
+      try {
+        const { listRestrictions } = await import('../kit/restriction-policy/restrictions.js');
+        const policyPath = join(policiesDir(), 'judging.yaml');
+        const rows = listRestrictions(policyPath, { stateRoot: stateRoot() });
+        out(rows, !!o.json, rows.length ? rows.map(r => `${r.id}  ${r.scope}  by ${r.issuer}  until ${r.expires}  [${r.active ? 'active' : 'expired'}]  «${r.reason}»`).join('\n') : 'no restrictions');
+      } catch (e) { console.error(`butler reserved: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
+    });
+  b.command('read <cell>').description('Write down that a seat acting as OP read this cell: a warning or a taking-back older than the reading no longer waits (OP seat only)')
+    .requiredOption('--why <text>', 'what was read and what it showed')
+    .option('--by <seat>', 'seat acting as OP (default ELANOUS_TRACK)').option('--version <v>', 'the board (default: the board the judge works on)')
+    .action(async (cell: string, o: { why: string; by?: string; version?: string }) => {
+      try {
+        const { isOpFaceSeat } = await import('../seat/director-seat.js'), { OP_READING_MARK } = await import('../release-loop/feature-store.js');
+        const seat = byOf(o.by), why = o.why.replace(/\s+/gu, ' ').trim();
+        if (!isOpFaceSeat(seat)) throw new Error(`only a seat that acts as OP may write a reading (got ${seat || 'empty'})`);
+        if (!why) throw new Error('--why is required');
+        const version = o.version ?? (await import('./live.js')).butlerTarget({ hqRoot: defaultHqRoot() }).version;
+        const { appendEvidenceLine } = await import('../release-loop/checklist.js');
+        if (!version || !appendEvidenceLine(version, cell, `${OP_READING_MARK}${new Date().toISOString()} · ${seat} · ${why}`, seat)) throw new Error(`${cell} is not on ${version ?? 'a board'}, or it changed while writing`);
+        console.log(`reading written: ${cell} on ${version}`);
+      } catch (e) { console.error(`butler read: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }
     });
   loop.command('demote <id>').description(`Demote a loop agent: L1 = rules only (no voice) · shadow = plan, write nothing · off = kill switch`)
     .requiredOption('--to <level>', 'L1 | shadow | off').option('--by <seat>', 'JUD | OP | CLAUDE-OP | CEO (default ELANOUS_TRACK)').option('--reason <text>', 'why', 'demoted')

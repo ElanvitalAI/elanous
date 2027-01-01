@@ -4,6 +4,7 @@ import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { SPAWN_SYNC_MAX_BUFFER } from '../../src/util/spawn-sync-output.js';
 
 const root = join(import.meta.dir, '../..');
 const allowed = new Set(['default', 'metadata', 'viewport', 'generateMetadata', 'generateViewport', 'generateStaticParams',
@@ -21,7 +22,7 @@ test('the reader sees a second export, and leaves types alone', () => {
 });
 
 test('no page of the web app exports anything but the page', () => {
-  const listed = spawnSync('git', ['ls-files', '-z', '--', 'apps/pwa/src/app'], { cwd: root, encoding: 'utf8' });
+  const listed = spawnSync('git', ['ls-files', '-z', '--', 'apps/pwa/src/app'], { maxBuffer: SPAWN_SYNC_MAX_BUFFER, cwd: root, encoding: 'utf8' });
   expect(listed.status).toBe(0);
   const pages = listed.stdout.split('\0').filter(path => /(^|\/)page\.tsx?$/.test(path));
   expect(pages).toContain("apps/pwa/src/app/chat/page.tsx");

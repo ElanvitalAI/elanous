@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-F3CE6665EC32310A6A67506B-PROOF": {
+      "expect": "green",
+      "reason": "Real office CLI refuses unknown and insufficient memory without changing the carrier or its journal.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

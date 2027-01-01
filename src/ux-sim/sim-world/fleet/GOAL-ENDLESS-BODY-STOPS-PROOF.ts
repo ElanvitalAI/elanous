@@ -181,7 +181,7 @@ const scenes: readonly SimWorldScenario[] = [{
     } });
     try {
       pool.launch({ taskId: 'endless-1', description: 'sim', prompt: '', universe: 'test', payer: null, bodies: ['in-process'], isolationLevel: 'L0' });
-      for (let i = 0; i < 20; i++) await tick();
+      for (let i = 0; i < 2000 && !a.calls.get('endless-1'); i++) await tick(); // its first tool call, however slow the first start is
       pool.tick();
       const before = [pool.snapshot().live, a.calls.get('endless-1')! > 0];
       rssMb = 1500; pool.tick();

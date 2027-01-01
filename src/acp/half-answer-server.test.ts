@@ -1,8 +1,10 @@
 import { expect, test } from 'bun:test';
+import { join } from 'node:path';
 import * as acp from '@agentclientprotocol/sdk';
 import { createInProcessAcpBridge } from '../tui-client/acp-transport-local.js';
 import { runAcpServer } from './server.js';
-import { clear, read } from './half-answer.js';
+import policy from '../../graphs/policies/chat-half-answer.yaml';
+import { clear, keepWhileWriting, read, recover } from './half-answer.js';
 import { appendMessage, createSession, loadSession } from '../session/index.js';
 import type { AcpConnectionHandler, AcpTransportServer } from './transport/index.js';
 
@@ -86,4 +88,40 @@ for (const engine of ['nothing', 'an empty row', 'its own words'] as const) test
   } finally {
     finish(); stop.abort(); await server; clear(sessionId);
   }
+});
+
+// UPDATE-WITHOUT-ASKING — an update ends the service while an answer is being written (desktop-update-without-asking.yaml answer_wait_ms).
+for (const road of ['acp', 'http'] as const) for (const signal of ['SIGTERM', 'SIGKILL'] as const) test(`a service ended in the middle of an answer leaves what was written, marked as stopped (${road}, ${signal})`, async () => {
+  const sessionId = createSession().id;
+  const child = Bun.spawn([process.execPath, join(import.meta.dir, 'half-answer-service.fixture.ts'), sessionId, road], { env: { ...process.env }, stdout: 'pipe', stderr: 'inherit' });
+  try {
+    let said = '';
+    const written = () => Number(/wrote (\d+)\n(?!.*wrote)/s.exec(said)?.[1] ?? 0);
+    const reading = (async () => { for await (const piece of child.stdout) said += new TextDecoder().decode(piece); })();
+    for (let i = 0; i < 1500 && written() < 5; i++) await Bun.sleep(10); // wait-reason: the other process starts and writes
+    const before = written();
+    expect(before).toBeGreaterThanOrEqual(5);
+    await Bun.sleep(Number(policy.interval_ms) + 200); // wait-reason: at most one interval is not on disk yet
+    child.kill(signal);
+    await child.exited; await reading;
+    expect(recover(sessionId).kind).toBe('found'); // what the next service does when the chat is opened again
+    const [half, ...more] = loadSession(sessionId)!.messages.filter(m => m.role === 'assistant');
+    const pieces = half!.content.trim().split(' ').map(Number);
+    expect(pieces).toEqual(pieces.map((_, i) => i + 1));
+    expect(pieces.length).toBeGreaterThanOrEqual(before);
+    expect(half!.halfAnswer).toBeDefined(); // the page says «Stopped here» for it
+    expect([more, read(sessionId).kind]).toEqual([[], 'missing']);
+  } finally { child.kill('SIGKILL'); clear(sessionId); }
+}, 30_000);
+
+test('an answer over HTTP that ended by itself leaves no half answer', () => {
+  const sessionId = createSession().id;
+  const half = keepWhileWriting(sessionId);
+  half.wrote('hel'); half.wrote('lo');
+  expect(read(sessionId)).toMatchObject({ kind: 'found', answer: { text: 'hel' } });
+  half.end();
+  expect(read(sessionId).kind).toBe('missing');
+  const unknown = keepWhileWriting('no-such-session');
+  unknown.wrote('x'); unknown.end();
+  expect(read('no-such-session').kind).toBe('missing');
 });

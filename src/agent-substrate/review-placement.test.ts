@@ -11,6 +11,8 @@ import { liveStickyReassignmentState, liveStickyReview, reconcileStickyReassignm
 import { fileReviewLedgerStore, loadReviewStagePolicy, recordReviewResult } from '../kit/stage-ledger/review.js';
 import { explicitReviewerOf, placedReviewArgv, reviewBrainRequest, type PlacedReviewBrain } from './review-brain-placement.js';
 import { opAllowsReviewOverCap } from './self-review-cli.js';
+import { runReviewBody } from './review-body.js';
+import { failures } from '../kit/failure-inbox/index.js';
 import { decideReviewPlacement, EX_TEMPFAIL, OUTBOX_LEDGERS, OUTBOX_SEED_LINES, filesBackCommand, mergeOutboxRows, seedOutboxTar, loadReviewPlacementPolicy, placeSelfReview, prNumbersOf, remoteReviewCommand, selfReviewArgvOf, type PlacementHost, type PlacementRunDeps } from './review-placement.js';
 import { pinFixedReviewColumn } from '../kit/review-mix/fixed-column.fixture.js';
 // REVIEW-SUPPLY-ADAPTIVE: these scenes test the decision logic over the fixed 12-13 column (kit/review-mix/fixed-column.fixture).
@@ -65,6 +67,8 @@ describe('REVIEW-REMOTE-PLACEMENT', () => {
     expect(review?.host).toBe('minim5');
     expect(review?.command).toContain("ELANOUS_REVIEW_PLACED=1");
     expect(review?.command).toContain("self review '43107' '--json' '--save' 'land'");
+    // EVERY-REVIEW-NAMES-ITS-SERVER: the body writes this name on its result
+    expect(review?.command).toContain("ELANOUS_REVIEW_HOST='minim5'");
     expect(rows.map(r => r.event)).toEqual(['decision', 'outbox-merged', 'done']);
     expect(rows.at(-1)!.data).toMatchObject({ host: 'minim5', rc: 0 });
   });
@@ -73,7 +77,18 @@ describe('REVIEW-REMOTE-PLACEMENT', () => {
     const { d, rows, calls } = sim({ localCap: 0, refuse: new Set(['minim5']) });
     expect(await run(d)).toBe(0);
     expect(calls.filter(c => c.command.includes(' self review ')).map(c => c.host)).toEqual(['minim5', 'msb1']);
+    expect(calls.filter(c => c.command.includes(' self review ')).at(-1)!.command).toContain("ELANOUS_REVIEW_HOST='msb1'");
     expect(rows.map(r => r.event)).toEqual(['decision', 'host-refused', 'outbox-merged', 'done']);
+  });
+
+  test('review host attempts are recorded in order and an unwritable ledger stops dispatch', async () => {
+    const { d, calls } = sim({ localCap: 0, refuse: new Set(['minim5']) });
+    const recorded: string[] = [];
+    expect(await run({ ...d, recordSelection: host => { recorded.push(host); return true; } })).toBe(0);
+    expect(recorded).toEqual(['minim5', 'msb1']);
+    const before = calls.length;
+    expect(await run({ ...d, recordSelection: () => false })).toBe(EX_TEMPFAIL);
+    expect(calls.length).toBe(before);
   });
 
   test('scene: every remote host down → wait rows here (no review body runs) → EX_TEMPFAIL past wait_max_min', async () => {
@@ -584,4 +599,91 @@ describe('sticky reassignment tracks remote starts', () => {
       }
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
+});
+
+describe('REVIEW-BODY fleet shortage evidence', () => {
+  test('fleet-pinned wait-expired preserves host, wait outcome, and underlying placement reason in recoverFleet evidence while keeping EX_TEMPFAIL and redacting secrets', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'review-body-shortage-'));
+    try {
+      let nowMs = Date.parse('2026-12-28T00:00:00Z');
+      let stdout = '';
+      const code = await runReviewBody(['self', 'review', '49715', '--json'], {
+        ...process.env,
+        ELANOUS_REVIEW_FLEET_HOST: 'fixture-fleet',
+      }, root, {
+        policy: { ...policy, waitMaxMin: 0, waitPollSec: 0 },
+        local: async () => { throw new Error('Unexpected local review'); },
+        ports: {
+          localHost: 'mshq',
+          hosts: () => ({ localCap: 0, hosts: [] }),
+          ssh: () => ({ rc: 255 }),
+          localFiles: () => null,
+          takeFiles: () => {},
+          overCapAllow: () => [],
+          seedOutbox: () => null,
+          mergeOutbox: async () => ({ appended: {}, jud: [] }),
+          callId: () => 'c1',
+          sleep: async () => { nowMs += 1000; return true; },
+          now: () => nowMs,
+          log: () => {},
+          fail: () => {},
+          reviewerBlocked: reviewer => reviewer !== 'gemini-acp' ? 'provider auth failed: Bearer sk-secret-provider-token-1234567890' : null,
+          out: buf => { stdout += buf.toString(); },
+        },
+      });
+      expect(code).toBe(EX_TEMPFAIL);
+      const parsed = JSON.parse(stdout.trim());
+      expect(parsed).toMatchObject({ pr: 49715, reviewed: false, refusal: 'review-placement-unavailable' });
+      const rows = failures(root).filter(row => row.line === 'REVIEW fleet unavailable for review');
+      expect(rows).toHaveLength(1);
+      const evidence = rows[0]!.evidence ?? '';
+      expect(evidence).toContain('fixture-fleet');
+      expect(evidence).toContain('=wait');
+      expect(evidence).toContain('wait-expired');
+      expect(evidence).toContain('absent from placement candidates');
+      expect(evidence).toContain('review cap 0');
+      expect(evidence).toContain('provider auth failed: Bearer ***');
+      expect(evidence).not.toContain('sk-secret-provider-token-1234567890');
+      expect(parsed.failureReason).toContain('review cap 0');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }, 20_000);
+});
+
+test('loop overload exclusion crosses the sticky placement door and names the reassignment', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'review-overload-pin-'));
+  try {
+    const pr = 45885, head = 'a'.repeat(40), now = new Date('2026-12-14T00:00:00Z');
+    const originalMix = loadReviewMixPolicy();
+    const mix = { ...originalMix, mix: { ...originalMix.mix, 'claude-acp': 50, terra: 50 } };
+    const io = { store: fileReviewLedgerStore(root), policy: loadReviewStagePolicy().policy! };
+    expect(recordReviewResult(io, { pr, head, actor: 'SELF-REVIEW', via: 'self-review', reviewer: 'claude-acp', reviewed: true, verdict: 'pass' }, now).ok).toBe(true);
+    const { d, rows } = sim({ localCap: 0, hosts: [{ host: 'host-b', cap: 1, load1: 0, ncpu: 1 }] });
+    const request = reviewBrainRequest(pr, {}, process.env).brain!;
+    const brain = { ...request, decision: decideReviewer({ pr, policy: mix, signals: null }) };
+    const dispatched: string[] = [], failures: string[] = [];
+    const run = (excluded: string[], token: string, block = false) => placeSelfReview({
+      localHost: 'host-a', reviewArgv: [String(pr)], prArgs: [String(pr)], policy, brain,
+      env: { ELANOUS_REVIEW_SLOT_TOKEN: token, ELANOUS_REVIEW_LOOP_MIX: '1', ELANOUS_REVIEW_LOOP_HEAD: head, ELANOUS_REVIEW_OVERLOAD_EXCLUDED: JSON.stringify(excluded) },
+      loopBody: async (_host, command) => {
+        const value = /ELANOUS_REVIEW_BRAIN='([^']+)'/u.exec(command)?.[1];
+        if (!value) throw new Error('missing placed brain');
+        dispatched.push(JSON.parse(value).reviewer);
+        return { rc: 0 };
+      },
+    }, { ...d, now: () => now.getTime(), fail: why => failures.push(why),
+      brainChoices: () => (host, reviewer) => ({ ok: true, host, role: 'review', account: 'default', id: mix.reviewers[reviewer].engine, provider: 'openai-codex', model: '', billing: 'subscription', why: 'fixture', skipped: [], failoverLeft: 0 }),
+      reviewerBlocked: reviewer => reviewer !== 'claude-acp' && (block || reviewer !== 'terra') ? 'fixture blocked' : null,
+      sticky: { policy: () => mix, read: (id, p, at) => liveStickyReview(root, id, p, at), authors: () => [],
+        attemptState: (...args) => reconcileStickyReassignment(root, ...args),
+        record: (id, p, from, to, why, at, attemptId, state, remote) => recordStickyReassignment(root, id, p, from, to, why, at, attemptId, state, remote) },
+    });
+    expect(await run([], 'healthy')).toBe(0);
+    expect(dispatched).toEqual(['claude-acp']);
+    expect(await run(['claude-acp'], 'blocked', true)).toBe(EX_TEMPFAIL);
+    expect(dispatched).toEqual(['claude-acp']);
+    expect(failures.join(' ')).toContain('overloaded at this PR head');
+    expect(await run(['claude-acp'], 'overloaded')).toBe(0);
+    expect(dispatched).toEqual(['claude-acp', 'terra']);
+    expect(rows.find(r => r.event === 'reviewer-reassigned')?.data).toMatchObject({ from: 'claude-acp', reviewer: 'terra', why: 'overloaded at this PR head' });
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

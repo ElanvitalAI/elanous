@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-019867C6BC28959DC024-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-019867C6BC28959DC024-REST-REMAINING",
+      "reason": "The real handleTerminalsList entry point preserves two existing local terminal rows, reports roots=1 and federated=false, and remains stable on a repeated read; the ledger is an injected outside failure and never turns into success."
+    }
+  }
+}

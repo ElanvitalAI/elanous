@@ -2,13 +2,10 @@ import type { JudgeStandardsPolicy } from './index.js';
 import { canonicalMessageAddress } from '../../msg/msg-address.js';
 import { judgeOrderCell } from '../../msg/msg-validation.js';
 import type { MsgStore } from '../../msg/msg-store.js';
-import { addItem, listChecklist } from '../../release-loop/checklist.js';
 
 export interface RefusalState {
   version: string | null;
-  // These writes survive both window expiry and the per-release window reset.
-  pendingRegistrations?: Array<{ version: string; code: string; sample: string; error?: string }>;
-  refusalWindows?: Record<string, { times: number[]; sample: string; registered?: string; error?: string }>;
+  refusalWindows?: Record<string, { times: number[]; sample: string }>;
 }
 
 type Policy = JudgeStandardsPolicy['signRefusal'];
@@ -19,55 +16,15 @@ export const refusalCode = (policy: Policy, why: string) =>
 export function countRefusal(state: RefusalState, policy: Policy, code: string, cell: string, now: number) {
   if (!policy) return;
   const windows: NonNullable<RefusalState['refusalWindows']> = state.refusalWindows ??= {};
-  const previous = windows[code];
-  const times = [...(previous?.times ?? []), now].filter(t => t >= now - policy.windowMs);
-  windows[code] = { ...previous, times: times.slice(-policy.threshold), sample: cell };
+  windows[code] = { times: [...(windows[code]?.times ?? []), now].filter(t => t >= now - policy.windowMs), sample: cell };
 }
 
-export function registerUpstream(state: RefusalState, policy: Policy, now: number, add: typeof addUpstream) {
-  const pending = state.pendingRegistrations ??= [];
-  const version = state.version;
-  if (policy && version) {
-    for (const [code, row] of Object.entries(state.refusalWindows ?? {})) {
-      if (row.registered || pending.some(p => p.version === version && p.code === code)) continue;
-      // A saved write error from before the queue existed also proves the threshold was met.
-      if (!row.error && row.times.filter(t => t >= now - policy.windowMs).length < policy.threshold) continue;
-      pending.push({ version, code, sample: row.sample });
-    }
-  }
-  state.pendingRegistrations = pending.filter(job => {
-    const row = job.version === version ? state.refusalWindows?.[job.code] : undefined;
-    try {
-      const id = add(job.version, job.code, job.sample);
-      if (row) {
-        row.registered = id;
-        delete row.error;
-      }
-      return false;
-    } catch (e) {
-      job.error = String(e);
-      if (row) row.error = job.error;
-      return true;
-    }
-  });
-}
-
-function addUpstream(version: string, code: string, sample: string): string {
-  const id = `JUDGE-UP-${code.toUpperCase()}-${version.replace(/[^a-z0-9]/gi, '-')}`;
-  const exists = () => listChecklist(version).items.some(item => item.id === id);
-  if (!exists()) {
-    try {
-      addItem(version, {
-        id, title: `Prevent repeated judge refusals for ${code}`, dispatchKind: 'code',
-        body: `Trace code:${code} from src/judge-butler/body.ts to the evidence producer for cell:${sample}. Repair the producer and retain the sign check.`,
-        security4: 'unknown',
-        source: `JUDGE-BUTLER code:${code} cell:${sample}`,
-        doneCriterion: `Reproduce ${code} on ${sample} and verify the upstream fix prevents recurrence.`,
-        origin: { by: 'generator', generator: 'judge-butler', purpose: 'work' },
-      });
-    } catch (e) { if (!exists()) throw e; }
-  }
-  return id;
+/** The reasons that refused again and again in the window, with their number and the last cell. The judge's round tells them; no machine makes a cell of them. */
+export function repeatedRefusals(state: RefusalState, policy: Policy, now: number): Record<string, { count: number; cell: string }> {
+  return Object.fromEntries(Object.entries(state.refusalWindows ?? {}).flatMap(([code, row]) => {
+    const count = policy ? row.times.filter(t => t >= now - policy.windowMs).length : 0;
+    return policy && count >= policy.threshold ? [[code, { count, cell: row.sample }]] : [];
+  }));
 }
 
 // Share the predicate with the voice inbox so a receipt never generates a second reply.
@@ -77,7 +34,6 @@ export const signOrderSql = `m.kind = 'request' AND json_valid(m.refs_json) AND 
 export function signOrders(store: MsgStore, seat: string) {
   const recipient = canonicalMessageAddress(seat);
   return {
-    addUpstream,
     pending() {
       const rows = store.db.query(`SELECT m.id, m.refs_json, m.body FROM msg_messages m
         WHERE m.recipient = ? AND ${signOrderSql}

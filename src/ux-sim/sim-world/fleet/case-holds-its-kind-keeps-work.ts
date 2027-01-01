@@ -18,6 +18,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       goal: `${id} — implement\n\nTask: x\n\n${contractDocumentBlock(simCellContract(id))}\n`,
     } as unknown as GoalRow);
     const goals = Object.fromEntries([goal('HELD-1', 'environment'), goal('HELD-2', 'environment'), goal('HELD-3', 'environment'), goal('HELD-4', 'environment'), goal('FREE-1', 'other'), goal('FREE-2', 'other'), goal('FREE-3', 'other'), goal('FREE-4', 'other')].map(g => [g.id, g]));
+    goals['HELD-1']!.progressAt = '2026-12-20T00:00:00.000Z';
+    goals['HELD-2']!.goesOn = true;
     writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches: {}, pregates: {} }));
     writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: 'sim', paths: { local: { implement: 'capsule' }, spot: {} }, limited: {} }));
     const sent: string[] = [];
@@ -29,7 +31,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     nodePlace(d);
     assert.deepEqual(sent.filter(id => id.startsWith('FREE')).sort(), ['FREE-1', 'FREE-2', 'FREE-3', 'FREE-4'], 'unrelated goals continue to be placed');
     assert.deepEqual(sent.filter(id => id === 'HELD-1' || id === 'HELD-2'), [], 'failed goals belonging to an open case are not retried on another host');
-    assert.deepEqual(sent.filter(id => id.startsWith('HELD')), ['HELD-3'], 'one goal of the held kind must be placed as a probe');
+    assert.deepEqual(sent.filter(id => id.startsWith('HELD')).sort(), ['HELD-3', 'HELD-4'], 'goals the case does not name go on, although they failed in the same way');
     assert.equal(Object.values(readLedger(d).goals).filter(g => g.status === 'verified' && g.cls === 'environment').length, 2);
     ctx.recorder.event('placement', { sent });
     return { ok: true };

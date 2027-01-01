@@ -6,7 +6,7 @@ import { tune } from '../../../kit/flow-council/levers.js';
 import { MINUTE } from '../../../kit/pipeline-council/index.js';
 import type { SimWorldScenario } from '../types.js';
 
-const HEADROOM = 'pregate-host-spread.yaml#spread.local_headroom_max', SLOTS = 'stage-slots.yaml#stages.test.remote_lane.slots_per_host';
+const HEADROOM = 'pregate-host-spread.yaml#spread.local_headroom_max', SLOTS = 'stage-slots.yaml#stages.test.remote_lane.unmeasured_slots_per_host';
 const PERIOD = 30 * MINUTE, HOUR = 60 * MINUTE;
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{

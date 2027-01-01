@@ -17,6 +17,14 @@ import { elanousStateRoot } from '../../autopilot/state-paths.js';
 
 class Refused extends Error {}
 
+const NOTICE_LOOK_MS = 1000; // not-policy: the watch on this machine asks its cloud once a second too
+const readNotice = () => { try { return JSON.parse(readFileSync(join(elanousStateRoot(), 'spot', 'notice.json'), 'utf8')); } catch { return undefined; } };
+/** The time until the next beat, cut short by a notice: with 30 s between two beats HQ heard of a reclaim up to 30 s late. */
+export async function untilNotice(ms: number, read: () => unknown = readNotice): Promise<void> {
+  for (const due = Date.now() + ms; Date.now() < due && !read();) await Bun.sleep(Math.min(NOTICE_LOOK_MS, due - Date.now()));  // wait-reason: a notice is looked for once a second
+}
+/** A beat that did not arrive is sent again soon. Waiting a whole beat (30 s) let a line cut of 60 s use up the 90 s in which a job stays this machine's. */
+const BEAT_AGAIN_MS = 5000;  // not-policy: the retry step inside one policy beat
 export async function runSpotHeartbeat(base: string, nonceUrl: string,
   send: (url: string, init: RequestInit) => Promise<Response> = fetch,
   local: { heal?: ReturnType<typeof createSpotHeal>; sleep?: (ms: number) => Promise<unknown>;
@@ -82,9 +90,9 @@ export async function runSpotHeartbeat(base: string, nonceUrl: string,
   const subagent = local.subagent ?? createSpotSubagentPort(local.subagentRuntime);
   const jobs = local.subagents ? remoteSubagentHost(base, seat.token, send, { ...local.subagents, subagent: local.subagents.subagent ?? subagent }) : pullLoop(base, seat.token, send, undefined, subagent);
   try { while (!jobs.retired() && now() < Math.min(seat.expires, credentialExpiry)) {
-    let notice;
+    let notice, wait = seat.heartbeatMs;
     if (local.notice) notice = local.notice();
-    else try { notice = JSON.parse(readFileSync(join(elanousStateRoot(), 'spot', 'notice.json'), 'utf8')); } catch { /* no notice */ }
+    else notice = readNotice();
     try {
       const health = notice ? 'GREEN' : heal.probe(!!jobs.ticket());
       // A going-away notice drains before the heartbeat (preemption fast path); otherwise the pull follows it.
@@ -99,9 +107,10 @@ export async function runSpotHeartbeat(base: string, nonceUrl: string,
     } catch (error) {
       if (error instanceof Refused) { heal.lease('retire'); throw error; }
       if (!leaseRed) { heal.lease('RED'); leaseRed = true; }
+      wait = Math.min(wait, BEAT_AGAIN_MS);
       process.stderr.write('Heartbeat unavailable, retrying within the seat lease.\n');
     }
-    await (local.sleep ?? Bun.sleep)(Math.max(0, Math.min(seat.heartbeatMs, credentialExpiry - now())));
+    await (local.sleep ?? (notice ? Bun.sleep : untilNotice))(Math.max(0, Math.min(wait, credentialExpiry - now())));  // wait-reason: the next beat is due then
   }
     heal.lease('retire');
   } finally { jobs.close(); release();

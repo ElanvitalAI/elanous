@@ -9,6 +9,8 @@ import { randomUUID } from 'node:crypto';
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { join, resolve } from 'node:path';
+import { parse } from 'yaml';
+import { policiesDir } from '../kit/ops-values/reader.js';
 import type { DeploySettings, ScenarioTransport } from './win-scenario-runner.js';
 
 export type PrlTarget = { host: string; vm: string; snapshot: string };
@@ -37,8 +39,8 @@ export function prlRun(host: string, spawn: typeof spawnSync = spawnSync): PrlRu
   };
 }
 
-/** Only the observed GetResult invalid-argument answer may be retried; GetRetCode fails closed. */
-export const PRL_TRANSIENT = /PrlJob_GetResult:\s*Invalid argument/i;
+/** The observed transient invalid-argument answer may be printed as either SDK operation name; only these two forms are retried. */
+export const PRL_TRANSIENT = /PrlJob_Get(?:Result|RetCode):\s*Invalid argument/i;
 const GUEST_STARTING = /Unable to open new session/i;
 export type ExecRetry = { tries: number; baseMs: number; maxMs: number };
 export const NO_RETRY: ExecRetry = { tries: 1, baseMs: 0, maxMs: 0 };
@@ -68,6 +70,7 @@ export function carrierShare(host: string, o: { hostShare: string; guestShare: s
     guestDir: o.guestShare + '\\' + id,
     put(name, bytes) {
       if (!/^[\w.-]+$/.test(name)) throw Error('guest name');
+      // ps1-encoding: not-ps1 preserve supplied carrier-share bytes without changing guest artifacts
       if (local) { mkdirSync(local, { recursive: true, mode: 0o700 }); writeFileSync(join(local, name), bytes, { mode: 0o644 }); return; }
       const r = ssh(`mkdir -p -- ${sh(rel)} && cat > ${sh(rel + '/' + name)}`, bytes);
       if (r.error || r.status !== 0) throw Error('share put');
@@ -154,12 +157,17 @@ export function guest(run: PrlRun, vm: string, timeoutMs: number, id = randomUUI
      *  transient retry never doubles a chunk) combined once after a part-count check. */
     put(name: string, bytes: Buffer, chunk = 1000) {
       if (!/^[\w.-]+$/.test(name)) throw Error('guest name');
+      if (!Number.isSafeInteger(chunk) || chunk <= 0) throw Error('guest chunk size');
       if (opts.share) {
         opts.share.put(name, bytes);
         must(ps(`Copy-Item -Force -LiteralPath '${opts.share.guestDir}\\${name}' -Destination (Join-Path ${dir} '${name}')`), 'guest put');
         return;
       }
       const b64 = bytes.toString('base64');
+      if (!b64) {
+        must(ps(`$ErrorActionPreference = 'Stop'; [IO.File]::WriteAllBytes((Join-Path ${dir} '${name}'), [byte[]]@())`), 'guest put');
+        return;
+      }
       let n = 0;
       for (let i = 0; i < b64.length || i === 0; i += chunk, n++)
         must(ps(`Set-Content -NoNewline -Encoding ascii -LiteralPath (Join-Path ${dir} '${name}.b64.${n}') -Value '${b64.slice(i, i + chunk)}'`), 'guest put');
@@ -175,7 +183,13 @@ export function guest(run: PrlRun, vm: string, timeoutMs: number, id = randomUUI
     get(name: string): Buffer {
       if (!/^[\w.-]+$/.test(name)) throw Error('guest name');
       const r = must(ps(`[Convert]::ToBase64String([IO.File]::ReadAllBytes((Join-Path ${dir} '${name}')))`), 'guest get');
-      return Buffer.from(r.stdout.trim(), 'base64');
+      const encoded = r.stdout.trim();
+      // Buffer's base64 decoder silently accepts broken input; never turn an
+      // unreadable guest response into apparently successful file bytes.
+      if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) throw Error('guest get: invalid base64');
+      const bytes = Buffer.from(encoded, 'base64');
+      if (bytes.toString('base64') !== encoded) throw Error('guest get: invalid base64');
+      return bytes;
     },
     /** Run a pushed .ps1 as the logged-in user. Output goes to files, never to the console. NOT retried (not idempotent). */
     script(name: string, ms = timeoutMs) {
@@ -277,7 +291,7 @@ export function prlVmLock(t: { vm: string }, o: { run: PrlRun; sh: CarrierSh; di
 export function releasePrlVmLock(sh: CarrierSh, lock: { id: string; token: string; dir: string }): boolean {
   if (!/^[\w.-]+$/.test(lock.dir) || !/^[a-f0-9-]{36}$/.test(lock.id) || !/^[a-f0-9-]{36}$/.test(lock.token)) return false;
   const l = `"$HOME/${lock.dir}/${lock.id}"`;
-  const result = sh(`[ "$(cat ${l}/owner 2>/dev/null)" = ${lock.token} ] && rm -rf ${l}; exit 0`);
+  const result = sh(`if [ ! -e ${l} ]; then exit 0; fi; owner=$(cat ${l}/owner) || exit 1; [ "$owner" = ${lock.token} ] || exit 1; rm -rf ${l} || exit 1; [ ! -e ${l} ]`);
   return result.status === 0;
 }
 /** True when a stale lock's recorded owner (this host · pid gone) was removed. Never throws; any doubt = false (the lock stays). */
@@ -310,16 +324,19 @@ if [ -n "$old" ]; then echo stale; else echo busy; fi`;
 
 /** The base snapshot by NAME (`prlctl snapshot-list <vm> -j` · id → { name }). Exactly one match = its id. Never creates, deletes or
  *  switches anything — a missing base is OP's one-time job (the user's own snapshots stay untouched). */
-export function baseSnapshot(run: PrlRun, vm: string, name: string): { id: string } | { reason: 'prl-base-snapshot-missing' | 'prl-base-snapshot-ambiguous' | 'prl-snapshot-list' } {
+export function baseSnapshot(run: PrlRun, vm: string, name: string): { id: string; date?: string } | { reason: 'prl-base-snapshot-missing' | 'prl-base-snapshot-ambiguous' | 'prl-snapshot-list' } {
   const r = run(['snapshot-list', vm, '-j'], 30_000);
   if (r.status !== 0 || r.timedOut) return { reason: 'prl-snapshot-list' };
-  let list: Record<string, { name?: unknown }>;
+  let list: Record<string, { name?: unknown; date?: unknown }>;
   try { list = JSON.parse(r.stdout.trim() || '{}'); } catch { return { reason: 'prl-snapshot-list' }; }
   if (!list || typeof list !== 'object' || Array.isArray(list)) return { reason: 'prl-snapshot-list' };
   const ids = Object.entries(list).filter(([, v]) => v && typeof v === 'object' && v.name === name).map(([id]) => id);
   if (!ids.length) return { reason: 'prl-base-snapshot-missing' };
   if (ids.length > 1 || !NAME.test(ids[0]!)) return { reason: 'prl-base-snapshot-ambiguous' };
-  return { id: ids[0]! };
+  const date = list[ids[0]!]?.date;
+  // Accept only an explicitly zoned timestamp, never guess the carrier's timezone.
+  return typeof date === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(date) && Number.isFinite(Date.parse(date))
+    ? { id: ids[0]!, date: new Date(date).toISOString() } : { id: ids[0]! };
 }
 
 /** Snapshot → resume → fn → snapshot again, whatever fn did. The VM ends stopped or suspended, matching the base, or the result says so. A VM stuck in a
@@ -337,7 +354,118 @@ export function restorePrlSnapshot(t: PrlTarget, run: PrlRun = prlRun(t.host), u
   return { ok: switched && ['stopped', 'suspended'].includes(now), state: now, switched, ms: Date.now() - t0, ...(unstuck ? { unstuck } : {}) };
 }
 
-export async function withSnapshot<T>(t: PrlTarget, run: PrlRun, fn: () => Promise<T>, unstick?: PrlUnstick, beforeStart?: () => boolean) {
+// One policy table: thresholds are free-memory percentages, memory is in MiB.
+const memoryPolicy = parse(readFileSync(join(policiesDir(), 'prl-adaptive-memory.yaml'), 'utf8')) as {
+  tiers: { free: number; memoryMb: number; cpus: number }[]; suspend_free_percent: number;
+};
+if (!Array.isArray(memoryPolicy?.tiers) || !memoryPolicy.tiers.length ||
+    !memoryPolicy.tiers.every((tier, i, rows) => Number.isSafeInteger(tier.free) && tier.free > 0 && tier.free <= 100 &&
+      Number.isSafeInteger(tier.memoryMb) && tier.memoryMb > 0 && Number.isSafeInteger(tier.cpus) && tier.cpus > 0 &&
+      (i === 0 || rows[i - 1]!.free > tier.free)) ||
+    !Number.isSafeInteger(memoryPolicy.suspend_free_percent) || memoryPolicy.suspend_free_percent < 0 ||
+    memoryPolicy.suspend_free_percent >= memoryPolicy.tiers.at(-1)!.free) throw Error('Invalid Parallels adaptive memory policy');
+const PRL_MEMORY_TIERS = memoryPolicy.tiers;
+const PRL_SUSPEND_FREE_PERCENT = memoryPolicy.suspend_free_percent;
+
+// A failed or malformed carrier reading is not evidence that there is room to start.
+export function prlHostFreePercent(sh: CarrierSh): number | null {
+  const r = sh('memory_pressure -Q');
+  if (r.status !== 0) return null;
+  const match = /^System-wide memory free percentage:\s*(\d+(?:\.\d+)?)%\s*$/m.exec(r.stdout);
+  if (!match) return null;
+  const value = Number(match[1]);
+  return value >= 0 && value <= 100 ? value : null;
+}
+
+// One lock per carrier, not per VM or account. Unknown ownership is never reclaimed automatically.
+const ADAPTIVE_LOCK = '/tmp/elanous-prl-adaptive-memory.lock';
+function adaptiveLock(carrier: CarrierSh): (() => boolean) | null {
+  const token = randomUUID();
+  const acquired = carrier(`# ELANOUS_ADAPTIVE_ACQUIRE\numask 077\nmkdir ${ADAPTIVE_LOCK} 2>/dev/null || { echo busy; exit 0; }\nprintf %s ${token} > ${ADAPTIVE_LOCK}/owner || exit 1\necho acquired`);
+  if (acquired.status !== 0 || acquired.stdout.trim() !== 'acquired') return null;
+  return () => {
+    const released = carrier(`# ELANOUS_ADAPTIVE_RELEASE\n[ "$(cat ${ADAPTIVE_LOCK}/owner 2>/dev/null)" = ${token} ] || exit 1\nrm -f ${ADAPTIVE_LOCK}/owner && rmdir ${ADAPTIVE_LOCK} && echo released`);
+    return released.status === 0 && released.stdout.trim() === 'released';
+  };
+}
+
+// A carrier process is required: synchronous prlctl calls can block the caller's JS event loop.
+// Unknown readings trigger suspension, never a fabricated zero. The lock stays held if the
+// watcher cannot be stopped, so a delayed suspend cannot affect a subsequent run.
+function startPressureWatch(carrier: CarrierSh, vm: string): boolean {
+  const watch = carrier(`# ELANOUS_ADAPTIVE_WATCH_START
+lock=${ADAPTIVE_LOCK}
+swap() { sysctl -n vm.swapusage | awk '{ for (i=1;i<=NF;i++) if ($i == "used" && $(i+1) == "=") { v=$(i+2); if (v !~ /^[0-9]+([.][0-9]+)?[KMG]$/) exit 1; unit=substr(v,length(v)); n=substr(v,1,length(v)-1); if (unit=="G") n*=1024; if (unit=="K") n/=1024; print n; found=1; exit } } END { if (!found) exit 1 }'; }
+base=$(swap) || exit 1
+[ -n "$base" ] || exit 1
+(
+  echo ready > "$lock/watch-ready"
+  prev=$base
+  while [ ! -e "$lock/watch-stop" ]; do
+    if [ -e "$lock/watch-active" ]; then
+      f=$(memory_pressure -Q | awk -F: '/^System-wide memory free percentage:/ { gsub(/[ %\\t]/,"",$2); if ($2 ~ /^[0-9]+([.][0-9]+)?$/ && ($2+0) >= 0 && ($2+0) <= 100) { print $2; found=1 } } END { if (!found) exit 1 }') || f=unknown
+      s=$(swap) || s=unknown
+      if [ -e "$lock/watch-pressure" ] || [ "$f" = unknown ] || [ "$s" = unknown ] || awk -v f="$f" -v s="$s" -v p="$prev" 'BEGIN { exit !(f < ${PRL_SUSPEND_FREE_PERCENT} || s > p) }'; then
+        echo pressure > "$lock/watch-pressure"
+        prlctl suspend ${sh(vm)} >/dev/null 2>&1 || :
+      fi
+      [ "$s" = unknown ] || prev=$s
+    fi
+    sleep 1
+  done
+  echo done > "$lock/watch-done"
+) </dev/null >/dev/null 2>&1 &
+i=0
+while [ ! -e "$lock/watch-ready" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+[ -e "$lock/watch-ready" ] && echo ready`);
+  return watch.status === 0 && watch.stdout.trim() === 'ready';
+}
+function pressureWatchCommand(carrier: CarrierSh, action: 'activate' | 'stop'): 'ok' | 'pressure' | 'unknown' {
+  const result = carrier(action === 'activate'
+    ? `# ELANOUS_ADAPTIVE_WATCH_ACTIVATE\ntouch ${ADAPTIVE_LOCK}/watch-active && echo ok`
+    : `# ELANOUS_ADAPTIVE_WATCH_STOP\ntouch ${ADAPTIVE_LOCK}/watch-stop || exit 1\ni=0\nwhile [ ! -e ${ADAPTIVE_LOCK}/watch-done ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i+1)); done\n[ -e ${ADAPTIVE_LOCK}/watch-done ] || exit 1\nif [ -e ${ADAPTIVE_LOCK}/watch-pressure ]; then result=pressure; else result=ok; fi\nrm -f ${ADAPTIVE_LOCK}/watch-{ready,active,stop,done,pressure} 2>/dev/null\n# POSIX sh has no brace expansion.\nrm -f ${ADAPTIVE_LOCK}/watch-ready ${ADAPTIVE_LOCK}/watch-active ${ADAPTIVE_LOCK}/watch-stop ${ADAPTIVE_LOCK}/watch-done ${ADAPTIVE_LOCK}/watch-pressure\necho "$result"`);
+  return result.status === 0 && (result.stdout.trim() === 'ok' || result.stdout.trim() === 'pressure') ? result.stdout.trim() as 'ok' | 'pressure' : 'unknown';
+}
+
+function carrierCensus(run: PrlRun): 'host-vm-unknown' | 'host-vm-busy' | null {
+  const census = run(['list', '-a', '-j'], 30_000);
+  let states: unknown;
+  if (census.status === 0 && !census.timedOut) {
+    try { states = JSON.parse(census.stdout); } catch { /* Fail closed on malformed output. */ }
+  }
+  if (!Array.isArray(states) || states.length === 0 || states.some(row => !row || typeof row.status !== 'string' || !['stopped', 'suspended', 'running', 'paused'].includes(row.status.toLowerCase()))) return 'host-vm-unknown';
+  return states.some(row => ['running', 'paused'].includes(row.status.toLowerCase())) ? 'host-vm-busy' : null;
+}
+
+/** `sh` = the shell of a test carrier of ours: one guest at a time, memory by policy, and a watch that suspends the guest under pressure.
+ *  `null` = the Mac of a person: other guests may run there, its guest keeps the memory its owner gave it, and work that is already inside a
+ *  snapshot may go back to it and on again. */
+export async function withSnapshot<T>(t: PrlTarget, run: PrlRun, fn: () => Promise<T>, unstick?: PrlUnstick, beforeStart?: () => boolean, sh: CarrierSh | null = carrierSh(t.host)) {
+  if (!sh) return withLockedSnapshot(t, run, fn, unstick, beforeStart, null);
+  const unlock = adaptiveLock(sh);
+  if (!unlock) {
+    const before: Restore = { ok: false, state: 'unknown', switched: false, ms: 0 };
+    return { error: 'host-lock-unavailable', before, restore: before } as const;
+  }
+  // Snapshot switching may itself start a guest: check before touching the snapshot.
+  const census = carrierCensus(run);
+  if (census) {
+    const before: Restore = { ok: false, state: 'unknown', switched: false, ms: 0 };
+    return { error: unlock() ? census : 'host-lock-release', before, restore: before } as const;
+  }
+  let result: Awaited<ReturnType<typeof withLockedSnapshot<T>>>;
+  try { result = await withLockedSnapshot(t, run, fn, unstick, beforeStart, sh); }
+  catch (error) {
+    const before: Restore = { ok: false, state: 'unknown', switched: false, ms: 0 };
+    result = { error: error instanceof Error ? error.message : String(error), before, restore: before };
+  }
+  if ('error' in result && result.error === 'host-pressure-watch-unknown') return result;
+  if (!['stopped', 'suspended'].includes(result.restore.state)) return result;
+  if (!unlock()) return { error: 'host-lock-release', before: result.before, restore: result.restore } as const;
+  return result;
+}
+
+async function withLockedSnapshot<T>(t: PrlTarget, run: PrlRun, fn: () => Promise<T>, unstick: PrlUnstick | undefined, beforeStart: (() => boolean) | undefined, sh: CarrierSh | null) {
   let unstuck: string | undefined;   // any unstick of this run (before or after fn) stays on the final restore row
   const back = (): Restore => {
     const r = restorePrlSnapshot(t, run, unstick);
@@ -346,18 +474,67 @@ export async function withSnapshot<T>(t: PrlTarget, run: PrlRun, fn: () => Promi
   };
   const before = back();
   if (!before.switched) return { error: 'snapshot-switch', before, restore: before } as const;
+  if (!before.ok) return { error: 'snapshot-state', before, restore: before } as const;
   if (beforeStart) {
     let allowed = false;
     try { allowed = beforeStart() === true; } catch { /* Unknown is not permission to start. */ }
     if (!allowed) return { error: 'pre-start', before, restore: back() } as const;
   }
-  if (run([before.state === 'stopped' ? 'start' : 'resume', t.vm], 120_000).status !== 0 && state(run, t.vm) !== 'running')
-    return { error: 'resume', before, restore: back() } as const;
-  try {
-    return { value: await fn(), before, restore: back() } as const;
-  } catch (error) {
-    return { error: error instanceof Error ? error.message : String(error), before, restore: back() } as const;
+  if (sh) {
+    // A census can reject an already-running guest, but is not an atomic carrier-wide lock.
+    const census = carrierCensus(run);
+    if (census) return { error: census, before, restore: before } as const;
+    const free = prlHostFreePercent(sh);
+    const tier = free === null ? undefined : PRL_MEMORY_TIERS.find(row => free >= row.free);
+    if (!tier) return { error: 'host-memory-unavailable', before, restore: before } as const;
+    // A suspended VM contains saved RAM; never change its configuration here.
+    if (before.state === 'stopped') {
+      if (state(run, t.vm) !== 'stopped') return { error: 'vm-not-stopped', before, restore: before } as const;
+      const configured = run(['set', t.vm, '--memsize', String(tier.memoryMb), '--cpus', String(tier.cpus)], 30_000);
+      if (configured.status !== 0 || configured.timedOut) return { error: 'vm-configure', before, restore: before } as const;
+    } else {
+      const info = run(['list', '-i', '-j', t.vm], 30_000);
+      let memoryMb: number | null = null;
+      let cpus: number | null = null;
+      if (info.status === 0 && !info.timedOut) {
+        try {
+          const rows = JSON.parse(info.stdout);
+          const hw = Array.isArray(rows) && rows.length === 1 ? rows[0]?.Hardware : null;
+          const raw = hw?.memory?.size;
+          const match = typeof raw === 'string' ? /^(\d+)\s*mb$/i.exec(raw) : null;
+          if (match) memoryMb = Number(match[1]);
+          const rawCpus = hw?.cpu?.cpus;
+          if ((typeof rawCpus === 'number' || (typeof rawCpus === 'string' && /^\d+$/.test(rawCpus))) && Number.isSafeInteger(Number(rawCpus))) cpus = Number(rawCpus);
+        } catch { /* Unknown configuration is not permission to resume. */ }
+      }
+      // Saved RAM cannot be resized. A different tier must wait for an explicitly stopped VM.
+      if (memoryMb !== tier.memoryMb || cpus !== tier.cpus)
+        return { error: 'suspended-memory-unavailable', before, restore: before } as const;
+    }
+    if (!startPressureWatch(sh, t.vm)) return { error: 'host-pressure-watch-unknown', before, restore: before } as const;
+    // Measure once more after setup, immediately before the start/resume decision.
+    const fresh = prlHostFreePercent(sh);
+    if (fresh === null || PRL_MEMORY_TIERS.find(row => fresh >= row.free) !== tier) {
+      const stopped = pressureWatchCommand(sh, 'stop');
+      return { error: stopped === 'unknown' ? 'host-pressure-watch-unknown' : 'host-memory-changed', before, restore: before } as const;
+    }
   }
+  let value: T | undefined;
+  let failure: string | undefined;
+  try {
+    if (sh && pressureWatchCommand(sh, 'activate') !== 'ok') failure = 'host-pressure-watch-activate';
+    else if (run([before.state === 'stopped' ? 'start' : 'resume', t.vm], 120_000).status !== 0 && state(run, t.vm) !== 'running') failure = 'resume';
+    else value = await fn();
+  } catch (error) { failure = error instanceof Error ? error.message : String(error); }
+  const pressure = sh ? pressureWatchCommand(sh, 'stop') : 'ok';
+  if (pressure === 'unknown') {
+    run(['suspend', t.vm], 120_000);
+    return { error: 'host-pressure-watch-unknown', before, restore: before } as const;
+  }
+  const restore = back();
+  if (pressure === 'pressure') return { error: 'host-memory-pressure', before, restore } as const;
+  if (failure) return { error: failure, before, restore } as const;
+  return { value: value as T, before, restore } as const;
 }
 
 const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
@@ -406,6 +583,7 @@ export function prlctlTransport(o: { run: PrlRun; vm: string; dir: string; timeo
       } catch { /* not confirmed */ }
       return ended;
     },
+    // ps1-encoding: not-ps1 preserve fetched guest artifact bytes
     async fetch(files) { for (const file of files) writeFileSync(join(o.dir, file), g.get(file), { mode: 0o600 }); },
   };
 }
@@ -435,7 +613,7 @@ try {
 `;
 
 export async function vmProbe(t: PrlTarget, dir: string, run: PrlRun = prlRun(t.host), timeoutMs = 120_000,
-  opts: { retry?: ExecRetry; share?: CarrierShare; settle?: number; denyGuestPaths?: readonly string[] } = {}) {
+  opts: { retry?: ExecRetry; share?: CarrierShare; settle?: number; denyGuestPaths?: readonly string[]; carrier?: CarrierSh } = {}) {
   const steps: { step: string; ms: number }[] = [];
   const timed = <T>(step: string, fn: () => T) => { const t0 = Date.now(); const v = fn(); steps.push({ step, ms: Date.now() - t0 }); return v; };
   const base = t.snapshot.startsWith('{') ? { id: t.snapshot } : baseSnapshot(run, t.vm, t.snapshot);
@@ -448,13 +626,15 @@ export async function vmProbe(t: PrlTarget, dir: string, run: PrlRun = prlRun(t.
     timed('put', () => g.put('probe.ps1', ps1(PROBE_PS1)));
     timed('script', () => g.script('probe.ps1'));
     const facts = timed('get', () => JSON.parse(g.get('probe.json').toString('utf8')));
+    // ps1-encoding: not-ps1 writes probe.png
     if (facts.frame) writeFileSync(join(dir, 'probe.png'), timed('frame', () => g.get('probe.png')), { mode: 0o600 });
     return facts as Record<string, unknown>;
-  });
+  }, undefined, undefined, opts.carrier ?? carrierSh(t.host));
   // A probe without its screen frame proves nothing about the desktop: no frame = fail, not pass.
   const framed = 'value' in out && (out.value as Record<string, unknown>).frame === true;
   const result = { result: 'value' in out && out.restore.ok && framed ? 'pass' : 'fail', target: { vm: t.vm, snapshot: t.snapshot },
     steps, ...out };
+  // ps1-encoding: not-ps1 writes probe-run.json
   writeFileSync(join(dir, 'probe-run.json'), JSON.stringify(result, null, 1), { mode: 0o600 });
   return result;
 }

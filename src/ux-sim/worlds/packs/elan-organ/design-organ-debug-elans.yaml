@@ -1,5 +1,0 @@
-schema: 1
-world: elan-organ
-scenarios:
-  - id: DESIGN-ORGAN-DEBUG-ELANS
-    module: src/ux-sim/sim-world/ops/design-organ-debug-elans.ts

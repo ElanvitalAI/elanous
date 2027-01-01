@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "cli/APPS-KIND-STATIC": {
+      "expect": "green",
+      "reason": "Partial: shipped add command refuses a key-like file by name; site creation remains unfinished.",
+      "greenSince": "2026-12-30 APPS-KIND-STATIC partial"
+    }
+  }
+}

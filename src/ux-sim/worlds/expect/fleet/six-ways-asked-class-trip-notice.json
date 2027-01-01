@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ASKED-CLASS-TRIP-NOTICE": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Simulated item checks return altered cost and missing supplies, a simulated verifier returns a silent date choice, and the shipped comparison entry honestly reports unfinished without a measurement port. The real subscription comparison is not measured."
+    }
+  }
+}

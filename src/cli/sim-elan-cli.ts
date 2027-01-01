@@ -2,7 +2,12 @@
 // sim-cli.ts: src/index.ts ensureSimRegistered() hangs this one subcommand under the already-registered `sim` command (lazy — this
 // module loads only when `sim` is selected). The runner loads inside the action only.
 // exit 0 = every scene passed · 1 = an expectation failed · 2 = infra / unsupported kind or brain / a scene that does not parse.
+// The door modes (--from-incident · --verify) exit by door.ts doorExitCode (diagnose = 0 whatever broke · verify fail = 1 · sim-blind = 2).
 import type { Command } from 'commander';
+
+// Numeric sim-door policy fields are consumed by the lazy door module. Keep the
+// policy vocabulary visible to the production CLI's policy-consumption ratchet.
+export const SIM_DOOR_POLICY_NUMERIC_KEYS = ['rotated_files', 'mail_max', 'mail_body_max', 'lock_max_tries'] as const;
 
 /** Attach `elan <agent-id>` to the `sim` command. */
 export function registerElanSimCommand(sim: Command): void {
@@ -12,7 +17,51 @@ export function registerElanSimCommand(sim: Command): void {
     .option('--ticks <n>', '장면의 앞 N틱만')
     .option('--trace <file>', 'Replay a redacted 24-hour mail and ledger trace (read-only)')
     .option('--json', 'elan-sim-receipt@1 목록')
-    .action(async (agent: string | undefined, opts: { scene?: string; ticks?: string; trace?: string; json?: boolean }) => {
+    // ELAN-SIM-TRIAD-DOOR (대표 12-13 07:5x · 인터페이스 seat-state/OP/fed-health/SIM-DOOR.md · 정책 graphs/policies/sim-door.yaml)
+    .option('--from-incident <key>', '진단 문 — 사건 키(cases/incident.jsonl ⊕ 회전 파일) 또는 연방 건강 행 fh:… → 장면 합성 → 끊긴 고리 영수 (agent = id | auto)')
+    .option('--verify <ref>', '수정 검증 문 — 저장된 합성 장면(INC-… · 파일 · diagnose/prescribe fh 행)을 다시 → pass/fail')
+    .option('--expect <rows.yaml>', '--from-incident 와 함께: 이 사건의 «고쳐졌다» 기대 줄(elan-sim-scene@1 expect 목록) — 장면에 박혀 검증이 같은 줄을 만족해야 GREEN')
+    .option('--fix <patch.yaml>', '--verify 와 함께: 장면에 얹는 수리 패치(overlay · ticks) — 기대 표는 그대로')
+    .option('--repo <checkout>', '이 체크아웃의 graphs/(에이전트 정의·정책)로 돌린다 — 수리 PR 체크아웃')
+    .option('--save <dir>', '합성 장면 저장 디렉터리 (기본 <stateRoot>/elan/organs/fed-health-sweep/sim-scenes)')
+    .option('--post', '연방 건강 공동 원장에 diagnose/verify 한 행 (--by 필수)')
+    .option('--by <actor>', '원장 행 from — COS · GUARDIAN · OP · CLAUDE-OP · FED-HEALTH-HOURLY-HEAL')
+    .action(async (agent: string | undefined, opts: { scene?: string; ticks?: string; trace?: string; json?: boolean; fromIncident?: string; verify?: string; fix?: string; expect?: string; repo?: string; save?: string; post?: boolean; by?: string }) => {
+      if (opts.fromIncident !== undefined || opts.verify !== undefined) {
+        try {
+          if (!agent) throw new Error('agent-id required with --from-incident or --verify');
+          if (opts.fromIncident !== undefined && opts.verify !== undefined) throw new Error('--from-incident and --verify: one of them');
+          if (opts.scene !== undefined) throw new Error('--scene is the hand-scene path — not with --from-incident / --verify');
+          if (opts.fix !== undefined && opts.verify === undefined) throw new Error('--fix goes with --verify');
+          if (opts.expect !== undefined && opts.fromIncident === undefined) throw new Error('--expect goes with --from-incident');
+          const { parse: parseYaml } = await import('yaml');
+          const { readFileSync } = await import('node:fs');
+          const expectRows = opts.expect !== undefined ? parseYaml(readFileSync(opts.expect, 'utf8')) as unknown : undefined;
+          if (expectRows !== undefined && !(Array.isArray(expectRows) && expectRows.every(x => x && typeof x === 'object'))) throw new Error('--expect: a YAML list of expect rows');
+          if (opts.post && !opts.by) throw new Error('--post needs --by <actor>');
+          const door = await import('../ux-sim/elan-sim/door.js');
+          const { elanousStateRoot } = await import('../autopilot/state-paths.js');
+          const { openMsgStoreReadOnly } = await import('../msg/msg-store.js');
+          const stateRoot = elanousStateRoot();
+          const mail: import('../ux-sim/elan-sim/door.js').MailReader = (address, fromIso, toIso, max) => {
+            const store = openMsgStoreReadOnly();
+            try {
+              return store.listCreatedBetween(fromIso, toIso).filter(m => String(m.to).toUpperCase() === address).slice(0, max)
+                .map(m => ({ id: Number(m.id), from: String(m.from), ...(m.kind ? { kind: String(m.kind) } : {}), body: String(m.body ?? '') }));
+            } finally { try { store.close(); } catch { /* closed */ } }
+          };
+          const common = { stateRoot, repoRoot: opts.repo, saveDir: opts.save, postAs: opts.post ? opts.by ?? null : null, mail };
+          const r = opts.fromIncident !== undefined
+            ? await door.diagnoseFromSource(agent, opts.fromIncident, { ...common, expect: expectRows as Record<string, unknown>[] | undefined })
+            : await door.verifyScene(agent, opts.verify!, { ...common, fix: opts.fix ?? null });
+          console.log(opts.json ? JSON.stringify({ ...(r.receipt ?? {}), door: { ...r.door, verdict: door.doorVerdict(r) }, posted: r.posted }, null, 2) : door.renderDoor(r));
+          process.exitCode = door.doorExitCode(r);
+        } catch (error) {
+          process.exitCode = 2;
+          console.error(`sim elan: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        return;
+      }
       try {
         if (opts.trace !== undefined) {
           if (agent || opts.scene || opts.ticks) throw new Error('--trace cannot be combined with an agent, --scene, or --ticks');

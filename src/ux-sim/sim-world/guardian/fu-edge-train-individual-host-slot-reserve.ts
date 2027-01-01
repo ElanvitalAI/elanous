@@ -49,7 +49,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           );
         }
 
-        ctx.recorder.event('fu-edge.host-slot-reacquire', { caps, run });
+        // Keep the original replay and its checks pinned; exercise a separate marker-aware cached sample.
+        const marked = await replay(ctx, caps, true, true, true);
+        equal(`U1 ${name} marker-aware shards dispatch with a reservation`, 8, marked.reservationAtDispatch.filter(n => n > 0).length);
+        equal(`U1 ${name} marker-aware fan-out completes`, [8, 8, 8], [marked.selected, marked.landed, marked.dispatches.length]);
+        for (const [i, cap] of caps.entries()) {
+          const host = `spot-${i}`;
+          const room = marked.room[i];
+          const thrown = marked.throws[i];
+          equal(`C1 ${name} ${host} after fan-out: full capacity held, extra refused, released`,
+            [host, cap, cap, false, 0], room ? [room.host, room.acquired, room.held, room.extraAccepted, room.afterRelease] : null);
+          equal(`C1 ${name} ${host} throwing shard: reservation held at dispatch, full capacity held, extra refused, released`,
+            [host, host, 'simulated check failure', true, cap, cap, false, 0],
+            thrown ? [thrown.host, thrown.dispatched, thrown.thrown, thrown.atDispatch > 0, thrown.acquired, thrown.held, thrown.extraAccepted, thrown.afterRelease] : null);
+        }
+        ctx.recorder.event('fu-edge.host-slot-reacquire', { caps, run, marked });
       }
 
       ctx.recorder.event('simkit.metric', { tasks: totalTasks, completed: totalCompleted, hints: 0, calls: configs.length });

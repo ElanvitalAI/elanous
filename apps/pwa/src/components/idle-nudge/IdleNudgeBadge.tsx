@@ -51,10 +51,10 @@ export function IdleNudgeBadge(props: IdleNudgeBadgeProps): ReactElement | null 
   if (state.kind === 'loading') return null;
   if (state.kind === 'idle') return null;
   if (state.kind === 'defer') {
-    return <span className="text-[10px] opacity-60">nudge deferred until {new Date(state.nextAt).toLocaleTimeString()}</span>;
+    return <span className="text-[11px] opacity-60">nudge deferred until {new Date(state.nextAt).toLocaleTimeString()}</span>;
   }
   if (state.kind === 'error') {
-    return <span className="text-[10px] text-rose-700">{state.message}</span>;
+    return <span className="text-[11px] text-rose-700">{state.message}</span>;
   }
   const hours = Math.round(state.decision.idleMs / (60 * 60 * 1000));
   return (

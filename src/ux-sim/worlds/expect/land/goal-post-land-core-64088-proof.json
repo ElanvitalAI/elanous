@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-64088-PROOF": {
+      "expect": "green",
+      "reason": "Legacy office add keeps unknown provenance while known snapshot mismatches are refused.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

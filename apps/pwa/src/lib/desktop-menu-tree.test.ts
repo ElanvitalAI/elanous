@@ -38,9 +38,9 @@ test('desktop policy menu, rail, chrome and chat labels are English', () => {
   ];
   expect(labels).toEqual([
     'Home', 'Overview', 'Work', 'Copilot', 'Search', 'Chat', 'Bots', 'Project', 'Runs', 'Board', 'Terminal', 'Browser', 'Design', 'Check',
-    'Rooms', 'Graph', 'Apps', 'Agents', 'Utilities', 'Automations', 'Notes', 'Voice notes', 'Credentials', 'Settings', 'Space',
+    'Rooms', 'Saved things', 'Graph', 'Apps', 'Agents', 'Utilities', 'Automations', 'Notes', 'Voice notes', 'Credentials', 'Settings', 'Space',
     'Overview', 'Chat', 'Space', 'Terminal', 'Agents', 'Project', 'Copilot',
-    'Live sessions', 'Share capture', 'Voice', 'Pending approvals',
+    'Live sessions', 'Share capture', 'Pending approvals',
     'No project', 'Apps', 'Operational sessions',
   ]);
 });

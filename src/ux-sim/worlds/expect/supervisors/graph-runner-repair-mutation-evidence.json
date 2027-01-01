@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GRAPH-RUNNER-REPAIR-MUTATION-EVIDENCE": {
+      "expect": "green",
+      "greenSince": "2027-01-01 CORE-FINDINGS-GRAPH-RUNNER-2-5",
+      "reason": "The integrated scene executes the original scenes and literal checks for all three repairs."
+    }
+  }
+}

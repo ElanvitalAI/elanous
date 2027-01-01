@@ -9,18 +9,23 @@ import { proveFinding, reviewThatRaised, type FindingProofRow, type ReviewedHead
 import { restrictedCell, savedReviewAt } from './contract-review.js';
 import { findingGone, makerFamily, liveGoneReviewer, type GoneReviewer } from './finding-gone.js';
 import type { EvidenceDispatchOutcome, EvidenceRunRequest } from '../../release-loop/checklist-evidence-run.js';
-import { listChecklist } from '../../release-loop/checklist.js';
-import { HQ_REPO_DIR } from '../../release-loop/green-triage.js';
+import { listChecklist, type ChecklistItem } from '../../release-loop/checklist.js';
+import { evidencePrRefs, HQ_REPO_DIR } from '../../release-loop/green-triage.js';
+import { recordEligible } from './record-eligibility.js';
+import { headBranchOf, repairMakers, type HeadBranch } from './repair-makers.js';
+import { runGhCliWithResult } from '../../git-fs/gh-cli.js';
 import { placementRemoteHosts } from '../../self-implement/gate-remote.js';
 
 export interface FindingProofRequest { readonly version: string; readonly cell: string; readonly pr: number; readonly landed: string; readonly finding: number; readonly scene: string; readonly undo: string;
   /** The later pull request that fixed a finding which was open when the cell landed. */
-  readonly repair?: { pr: number; landed: string; /** The brains that wrote it, as the mission record names them. */ makers: readonly string[] } }
+  readonly repair?: { pr: number; landed: string; /** The brains that wrote it, as the mission record names them. */ makers: readonly string[]; conversations?: readonly string[] } }
 /** What the live run reads outside the state root. A scene replaces the board and the test host. */
 export interface FindingProofDoors { readonly repo: string; readonly scenesOf: (version: string, cell: string) => readonly string[];
   /** A security, money, deletion or customer cell. A cell that is not found counts as one. */
-  readonly restricted: (version: string, cell: string) => boolean; readonly hosts: () => { local: string; test: readonly string[] };
-  readonly dispatch: (request: EvidenceRunRequest) => EvidenceDispatchOutcome; readonly reviewer: GoneReviewer }
+  readonly restricted: (version: string, cell: string) => boolean; readonly eligible?: (version: string, cell: string, pr: number, landed: string, repair: { pr: number; landed: string }) => boolean; readonly hosts: () => { local: string; test: readonly string[] };
+  readonly dispatch: (request: EvidenceRunRequest) => EvidenceDispatchOutcome; readonly reviewer: GoneReviewer;
+  /** The branch of the repair's pull request, to find the missions that made it. */
+  readonly branchOf?: (pr: number) => HeadBranch | null }
 
 export function liveDoors(): FindingProofDoors {
   const deps = defaultChecklistEvidenceRunDeps('JUDGE', () => true);
@@ -31,11 +36,30 @@ export function liveDoors(): FindingProofDoors {
       return contract ? [...contract.core, ...contract.edges, ...(contract.universe ?? [])].flatMap((row) => row.proof.kind === 'sim' ? [row.proof.ref] : []) : [];
     },
     restricted: (version, cell) => { const item = listChecklist(version).items.find((row) => row.id === cell); return !item || restrictedCell(item); },
+    eligible: (version, cell, pr, landed, repair) => {
+      try { return findingProofEligible(listChecklist(version).items.find(row => row.id === cell), gitAt(HQ_REPO_DIR), pr, landed, repair); }
+      catch { return false; }
+    },
     // The same list the dispatch below admits, so no host is asked that it would refuse. Headquarters is never in it.
     hosts: () => ({ local: deps.localHost(), test: placementRemoteHosts('test-run', 'finding-proof') }),
     dispatch: (request) => deps.dispatch(request),
     reviewer: liveGoneReviewer,
+    branchOf: (pr) => headBranchOf((args) => { const read = runGhCliWithResult(args, { cwd: HQ_REPO_DIR, caller: 'finding-proof' }); return { status: read.exitCode, stdout: read.stdout.toString('utf8') }; }, pr),
   };
+}
+
+/** Decide same-company eligibility from the actual checklist row and both landed diffs. */
+export function findingProofEligible(item: ChecklistItem | undefined, git: GitRun, pr: number, landed: string, repair: { pr: number; landed: string }): boolean {
+  try {
+    if (!item) return false;
+    const refs = evidencePrRefs(item.evidence ?? '');
+    if (!refs.includes(pr) || refs.some(ref => ref !== pr)) return false;
+    const facts = [{ pr, landed }, repair].map(row => {
+      const diff = git(['diff', '--name-only', '--no-renames', `${row.landed}^1`, row.landed]);
+      return { pr: row.pr, merged: true, landedHead: row.landed, files: diff.status === 0 ? diff.stdout.split('\n').filter(Boolean) : null, receipt: null, securityFindings: [], binding: null };
+    });
+    return recordEligible(item, item.contract, facts);
+  } catch { return false; }
 }
 
 /** Every saved review of the pull request, newest first. */
@@ -107,7 +131,11 @@ export async function liveFindingProof(stateRoot: string, request: FindingProofR
     }
     throw new Error(`No test host ran the scene: ${why.join(' · ') || 'none registered'}`);
   };
+  // Looked up only where a reader of the maker's company may count at all.
+  const ordinary = !!repair && !doors.restricted(request.version, request.cell) && doors.eligible?.(request.version, request.cell, request.pr, landed, repair) === true;
+  const known = ordinary ? repairMakers(stateRoot, doors.branchOf?.(repair.pr) ?? null) : null;
   return proveFinding(stateRoot, git, { cell: request.cell, pr: request.pr, head: review.head, landed, main, review, earlier, ...(repair ? { repair } : {}), finding: request.finding, scene: request.scene,
     cellScenes: [...doors.scenesOf(request.version, request.cell), ...(repair?.scenes ?? [])], undo: request.undo, restricted: doors.restricted(request.version, request.cell),
-    ...(repair ? { gone: (text: string, fixLines, red) => findingGone({ git, main, finding: text, raised: { pr: request.pr, landed }, repair, fixLines, scene: request.scene, red, makers: [...request.repair!.makers, ...signedBy(git, repair)] }, doors.reviewer) } : {}) }, runScene);
+    ...(repair ? { gone: (text: string, fixLines, red) => findingGone({ git, main, finding: text, raised: { pr: request.pr, landed }, repair, fixLines, scene: request.scene, red,
+      allowSame: !!known, makerConversations: known?.map((maker) => maker.conversation), makers: [...request.repair!.makers, ...signedBy(git, repair), ...(known ?? []).map((maker) => maker.brain)] }, doors.reviewer) } : {}) }, runScene);
 }

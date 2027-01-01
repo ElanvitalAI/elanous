@@ -34,6 +34,8 @@ test('a line names the keys this computer has', () => {
   expect(keysHere('칸 닫기 (⌘W)', false)).toBe('칸 닫기 (Alt+Shift+W)');
   expect(keysHere('브라우저 열기 (⌘⇧B)', false)).toBe('브라우저 열기 (Ctrl+Shift+B)');
   expect(keysHere('칸 닫기 (⌘W)', true)).toBe('칸 닫기 (⌘W)');
+  expect(['⌘⇧J', '⌘K', '⇧⌘O', '⌘⇧+', '⌘⇧Space', '⌘1', '⌘↵', '⌘\\', '⌥⌘S'].map((keys) => keysHere(`(${keys})`, false)))
+    .toEqual(['(Ctrl+Shift+J)', '(Ctrl+K)', '(Ctrl+Shift+O)', '(Ctrl+Shift++)', '(Ctrl+Shift+Space)', '(Ctrl+1)', '(Ctrl+↵)', '(Ctrl+\\)', '(Ctrl+Alt+S)']);
   // the cells' own keys, as the page listens for them outside a Mac
   const press = (key: string) => paneKeyAction({ key, altKey: true, shiftKey: true, ctrlKey: false, metaKey: false }, false)?.kind;
   expect([press('T'), press('W'), press('G')]).toEqual(['new', 'close', 'grid']);

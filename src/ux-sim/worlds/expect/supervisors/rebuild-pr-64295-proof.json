@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-64295-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The existing room scene exercises alternating debate turns and decision context, Stop, and the four-bot refusal."
+    }
+  }
+}

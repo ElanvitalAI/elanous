@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-15683FC8019C77C66B77-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Rail restart and failure behavior is exercised through the real graph."
+    }
+  }
+}

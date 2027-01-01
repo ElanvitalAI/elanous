@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-A-LOST-MEMBER-IS-NOT-AN-ANSWER": {
+      "expect": "green",
+      "greenSince": "2026-12-29 SIX-WAYS-A-LOST-MEMBER-IS-NOT-AN-ANSWER",
+      "reason": "The chat records lost members and retries once without counting lost parts as answers."
+    }
+  }
+}

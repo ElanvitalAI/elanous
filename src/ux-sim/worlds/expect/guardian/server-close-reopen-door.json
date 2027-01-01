@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/SERVER-CLOSE-REOPEN-DOOR": {
+      "expect": "green",
+      "greenSince": "0.4.31 SERVER-CLOSE-REOPEN-DOOR",
+      "reason": "sanityTick records readiness-gap disk when closing and automatically reopens only after a later ready measurement, preserving an independent close reason and leaving an unrelated close degraded."
+    }
+  }
+}

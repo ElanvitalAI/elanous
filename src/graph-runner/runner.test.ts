@@ -5,8 +5,12 @@ import { execFileSync, spawn } from 'node:child_process';
 import { setPluginCredentials } from '../plugins/install/plugin-credentials.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { oldFormText } from '../graph-v2/graph-document.js';
 import { decideGraphApproval, latestGraphRun, listGraphRuns, manageGraphRun, releaseNodeFailureDetail, resolveUnit, runGraph, runGraphClassifyNode, verifyReleaseCommandRoot, type GraphRunOptions } from './runner.js';
+import * as runner from './runner.js';
+import * as shell from './runner/shell.js';
+import * as notices from './runner/notifications.js';
 import { classifyReworkBudgetShadow } from '../self-implement/classify-shadow.js';
 import { createReworkBudgetJudgment, REWORK_BUDGET_JUDGMENT } from '../self-implement/rework-budget-judgment.js';
 import { getElanousConfigDir, resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
@@ -2921,11 +2925,21 @@ test('heal-loop no-edge failure remains persisted when its OP alert callback thr
   expect(existsSync(join(root, 'heal', 'inbox.jsonl'))).toBe(false);
 });
 
+function releaseFixtureSource(removeEdge: boolean): string {
+  const graph = join(import.meta.dir, '../../graphs/release/release-loop.yaml');
+  const document = parseYaml(oldFormText(readFileSync(graph, 'utf8'), graph));
+  if (removeEdge) {
+    const edge = document.edges.find((item: { from: string }) => item.from === 'readiness-countdown');
+    expect(edge.map.ok).toBe('traffic-cut-start');
+    delete edge.map.ok;
+  }
+  return stringifyYaml(document);
+}
+
 test('release-loop with no outgoing edge records the failed run exactly once', async () => {
   const root = mkdtempSync(join(tmpdir(), 'graph-release-no-edge-'));
   dirs.push(root);
-  const graph = join(import.meta.dir, '../../graphs/release/release-loop.yaml');
-  const source = readFileSync(graph, 'utf8').replace('ok: traffic-cut-start, fail: failed, error: failed', 'fail: failed, error: failed');
+  const source = releaseFixtureSource(true);
   const local = join(root, 'release-loop.yaml');
   writeReleaseGraphFixture(local, source);
   writeFileSync(join(root, 'recipes.yaml'), readFileSync(join(import.meta.dir, '../../graphs/release/recipes.yaml'), 'utf8'));
@@ -2944,8 +2958,7 @@ test('a broken heal inbox does not replace either persisted release failure verd
     const root = mkdtempSync(join(tmpdir(), 'graph-release-heal-broken-'));
     dirs.push(root);
     const graph = join(root, 'release-loop.yaml');
-    const source = readFileSync(join(import.meta.dir, '../../graphs/release/release-loop.yaml'), 'utf8');
-    writeReleaseGraphFixture(graph, branch === 'no-edge' ? source.replace('ok: traffic-cut-start, fail: failed, error: failed', 'fail: failed, error: failed') : source);
+    writeReleaseGraphFixture(graph, releaseFixtureSource(branch === 'no-edge'));
     writeFileSync(join(root, 'recipes.yaml'), readFileSync(join(import.meta.dir, '../../graphs/release/recipes.yaml'), 'utf8'));
     mkdirSync(join(root, 'heal'));
     writeFileSync(join(root, 'heal', 'inbox.jsonl'), '{invalid-json}\n');
@@ -4022,4 +4035,12 @@ test('an explicit config dir pins the state-backed config root for every cmd chi
     if (priorState === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = priorState;
     rmSync(explicit, { recursive: true, force: true });
   }
+});
+
+test('runner exposes the same shell functions and process-wide subscriptions as the split modules', () => {
+  expect(runner.realRunBash).toBe(shell.realRunBash);
+  expect(runner.killNodeGroup).toBe(shell.killNodeGroup);
+  expect(runner.onGraphNodeLifecycle).toBe(notices.onGraphNodeLifecycle);
+  expect(runner.onGraphNodeProgress).toBe(notices.onGraphNodeProgress);
+  expect(runner.onGraphRunIdleWake).toBe(notices.onGraphRunIdleWake);
 });

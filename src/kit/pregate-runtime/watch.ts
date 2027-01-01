@@ -7,7 +7,9 @@ export function watchPregate(target: PregateTarget, stateRoot: string, installed
   const dir = join(stateRoot, 'land-graph');
   const alert = join(dir, 'pregate-runtime.alert');
   let issue: string | undefined;
-  try {
+  const byHand = existsSync(join(target.runtimeDir, 'pregate.py')) && !existsSync(join(target.runtimeDir, 'pregate.py.revision'));
+  if (byHand) issue = 'Pregate runtime was put there by hand and no rail keeps it up to date';
+  else try {
     const version = readFileSync(join(target.runtimeDir, 'pregate.py.revision'), 'utf8').trim();
     if (!installed || !/^[0-9a-f]{7,40}$/i.test(installed) || !version.startsWith(installed.toLowerCase())) {
       issue = 'Pregate revision differs from installed rail or install identity is missing';
@@ -22,11 +24,11 @@ export function watchPregate(target: PregateTarget, stateRoot: string, installed
     rmSync(alert, { force: true });
     return { ok: true };
   }
-  const message = '[rail-watch] ' + issue + ' at ' + (installed ?? 'unknown') + '. Inspect doctor pregate-runtime before the next rail.';
+  const message = '[rail-watch] ' + issue + ' at ' + (byHand ? target.runtimeDir : installed ?? 'unknown') + '. Inspect doctor pregate-runtime before the next rail.';
   if (!existsSync(alert) || readFileSync(alert, 'utf8') !== message) {
     target.notify(message);
     mkdirSync(dir, { recursive: true });
     writeFileSync(alert, message);
   }
-  return { ok: false, issue };
+  return { ok: byHand, issue };   // said once; it is no fault of the build this watch looks at
 }

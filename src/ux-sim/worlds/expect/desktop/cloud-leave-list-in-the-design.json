@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CLOUD-LEAVE-LIST-IN-THE-DESIGN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A cloud design with database and files ends with an exit summary for both using leave_when from building-blocks.json and leave-again; a hard part (Spanner) is disclosed before choice; a local design has no exit summary."
+    }
+  }
+}

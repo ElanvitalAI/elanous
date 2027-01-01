@@ -187,7 +187,7 @@ test('r1d m2: every registering job kind starts as a group leader (desk runner Â
   expect(src('kit/gate-desk/runner.ts')).toMatch(/export function spawnDeskRunner[\s\S]{0,400}detached: true[\s\S]{0,300}detached: true/u);
   expect(src('harness/harness-queue.ts')).toMatch(/harness-queue-child\.ts'\)[\s\S]{0,400}detached: true/u);
   expect(src('ux-sim/sim-world/kernel.ts')).toMatch(/spawn\(command, \[\.\.\.args, runner[^\]]*\], \{[^}]*detached: true/u);
-  expect(src('ux-sim/sim-world/kernel.ts')).toMatch(/spawn\(command, \[\.\.\.args, runner, `--sim-launcher-pid=\$\{process\.pid\}`\], \{[^}]*detached: true/u);
+  expect(src('ux-sim/sim-world/kernel.ts')).toMatch(/spawn\(command, \[\.\.\.args, runner, `--sim-launcher-pid=\$\{process\.pid\}`, \.\.\.configArgs\], \{[^}]*detached: true/u);
   expect(src('index.ts')).toMatch(/reexecAsGroupLeader\(\);\n\s*if \(grouped !== null\) \{ process\.exitCode = grouped; return; \}\n\s*const \{ observeSelfGateTrainMarker/u);
 });
 

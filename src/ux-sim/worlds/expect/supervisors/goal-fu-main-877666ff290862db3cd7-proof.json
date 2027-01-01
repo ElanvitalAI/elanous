@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-877666FF290862DB3CD7-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The real onboarding CLI exercises the first-note SSH fixture and checks managed and permanent host outcomes."
+    }
+  }
+}

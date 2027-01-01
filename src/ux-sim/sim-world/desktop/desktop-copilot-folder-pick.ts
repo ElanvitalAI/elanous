@@ -42,7 +42,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       await choose();
       await page.settle();
       checks.push({ name: 'desktop window: «Choose…» asks the shell and fills the Folder field with its answer',
-        ok: shown === 'Choose…' && JSON.stringify(opened) === JSON.stringify(['elanous://pick-folder?key=copilot']) && folderValue(page.doc) === '/mnt/d/Work/practice',
+        ok: shown === 'Choose…' && JSON.stringify(opened) === JSON.stringify(['elanous://pick-folder?key=copilot&list=1']) && folderValue(page.doc) === '/mnt/d/Work/practice',
         observed: { shown, opened, folder: folderValue(page.doc) } });
       answerWith = null;
       await choose();

@@ -3,15 +3,15 @@ import { landingPolicy } from '../../../loops/rail-landing-policy.js';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { railDesiredPin, railDesiredRollback, railLedgerRun } from '../../../cli/rail-ledger-cli.js';
 import { resolveFacts } from '../../../kit/resource-facts/facts.js';
-import { readRailRows } from '../../../kit/stage-ledger/rail.js';
 import { createRailInstallDevice } from '../../../kit/stage-ledger/rail-world-install.js';
+import { probeAfterHQ } from '../../../worker/fleet-canary.js';
 import { join } from 'node:path';
 import { canaryScene } from '../fleet/fleet-canary-after-rail.js';
 import { capsule, type CapsuleDevice } from '../fleet/capsule-e2e-chain.js';
 import { git } from '../fleet/spot-edge-conductor.js';
 import { loadIncidentPolicy } from '../../../kit/incident/index.js';
 import { resourceFacts } from '../../../kit/resource-facts/index.js';
-import { closeRequest, loadRailPolicy, openRequest } from '../../../kit/stage-ledger/rail.js';
+import { closeRequest, loadRailPolicy, openRequest, projectRail, readRailRows, spotsLeftBehind } from '../../../kit/stage-ledger/rail.js';
 import { harvestCanary } from '../../../worker/fleet-canary.js';
 import { canaryLedger } from '../../../worker/fleet-canary-ledger.js';
 import { gateChangedFiles, resolveGateComparisonBase } from '../../../self-implement/seams.js';
@@ -137,7 +137,93 @@ async function fastestServer(root: string) {
 }
 
 
-async function majoritySpotInstall(root: string, checkAfterInstall: (isolated: readonly { host: string; disposable?: boolean }[]) => void = () => {}) {
+let majoritySpotsTurn: Promise<void> = Promise.resolve();
+
+export async function majoritySpots(root: string, inspect?: (names: string[]) => void) {
+  mkdirSync(root, { recursive: true });
+  const previousTurn = majoritySpotsTurn;
+  let releaseTurn!: () => void;
+  majoritySpotsTurn = new Promise(resolve => { releaseTurn = resolve; });
+  await previousTurn;
+  const previousTmp = process.env.TMPDIR;
+  process.env.TMPDIR = root;
+  try {
+  let device!: CapsuleDevice;
+  await capsule(root, 'implement', 'bash', '', { spot: false, ready: d => { device = d; } });
+  const repo = device.hq;
+  // The real canary publishes commits from this fixture, not from the helper's Git environment.
+  git(repo, ['config', 'user.name', 'SimKit']);
+  git(repo, ['config', 'user.email', 'sim@example.invalid']);
+  const base = git(repo, ['rev-parse', 'HEAD']).trim();
+  writeFileSync(join(repo, 'spot-build.ts'), 'export const spotBuild = true;\n');
+  git(repo, ['add', 'spot-build.ts']);
+  git(repo, ['commit', '-qm', 'spot build']);
+  git(repo, ['push', 'origin', 'main']);
+  const sha = git(repo, ['rev-parse', 'HEAD']).trim();
+  const hq = 'sim-hq', fixed = [device.host, 'sim-fixed'], spots = ['spot-1', 'spot-2', 'spot-3', 'spot-4'];
+  const facts = resolveFacts({ policy: null, hqHost: hq, actors: [hq, ...fixed, ...spots].map(host => ({
+    id: 'host:' + host, kind: 'host' as const, host, declaredState: 'on' as const, state: 'on' as const, reason: null,
+    meta: { tags: ['os:linux', 'role:hand'], registryHealth: 'ready', health: 'healthy',
+      ...(spots.includes(host) ? { paid: true, paidApproved: true, preemptible: true } : {}) },
+  })) });
+  const incident = { stateRoot: root, policy: loadIncidentPolicy().policy!, fanout: () => {} };
+  const observations: Promise<void>[] = [];
+  const ports = { facts, incident, sleep: async () => {}, observed: (done: Promise<void>) => { observations.push(done); },
+    device: () => ({ repo, seams: device.seams, gh: (args: string[]) => args[1] === 'create' ? 'https://sim.invalid/pull/1' : '' }) };
+  const messages: string[] = [];
+  const failedInstalls: string[] = [];
+  const install = createRailInstallDevice(hq, undefined, { origin: async () => device.origin, async run(host, argv) {
+    if (spots.includes(host) && (argv.includes('checkout') || argv.includes('cat-file'))) {
+      failedInstalls.push(host);
+      throw new Error('git failed (128)');
+    }
+    return argv[0] === 'eln' || argv.includes('HEAD') ? sha : '';
+  } }, { restMs: 1 });
+  const railDir = join(root, 'rail');
+  const run = (pin: string, mode: 'initial' | 'spots' | 'majority') => railLedgerRun([], {
+    stateRoot: root, host: hq, out: () => {}, err: line => messages.push(line),
+    env: { OPS_GRAPH: 'rail', ELANOUS_ACTOR: 'graph:rail' }, railAllowed: () => true,
+    readWorldFacts: () => facts, raiseIncident: () => 'sim', observeHostFailure: () => {},
+    launchOuter: () => ({ ok: true, line: 'sim' }),
+    afterHQ: (r, id, commit, over, got) => mode === 'spots' ? probeAfterHQ(r, id, commit, ports, over, got) : Promise.resolve(),
+    installHost: async call => {
+      if (mode === 'initial') return { ok: true, installedSha: call.sha, screenSha: call.sha };
+      if (mode === 'majority' && fixed.includes(call.host)) return { ok: false, installedSha: null, detail: 'server failed' };
+      const result = await install(call);
+      return result.ok ? { ...result, screenSha: call.sha } : result;
+    },
+  }, { worldHosts: true, railDir, pin, pinRepo: repo, rollbackOnFail: true });
+  const pinned = () => (JSON.parse(readFileSync(join(railDir, 'DESIRED.json'), 'utf8')) as { sha: string }).sha;
+  const initial = await run(base, 'initial');
+  const rc = await run(sha, 'spots');
+  const installedPin = pinned();
+  const db = canaryLedger(root);
+  let requestId: string | undefined;
+  try { requestId = (db.query('SELECT request FROM events WHERE installSha=?').get(sha) as { request: string } | null)?.request; }
+  finally { db.close(); }
+  if (requestId) await harvestCanary(root, requestId, ports);
+  await Promise.all(observations);
+  const receiptDb = canaryLedger(root);
+  let received = false;
+  try { received = !!receiptDb.query("SELECT 1 FROM results WHERE installSha=? AND json_extract(row, '$.reason')='ok'").get(sha); }
+  finally { receiptDb.close(); }
+  const projection = projectRail(readRailRows(root));
+  const entry = projection.entries.find(e => e.id === requestId);
+  const leftBehind = [...spotsLeftBehind(projection).entries()].sort(([a], [b]) => a.localeCompare(b));
+  const names = spots.filter(host => messages.some(line => line.includes(`${host}: install failed`)));
+  const excluded = spots.filter(host => failedInstalls.includes(host) && entry?.isolatedHosts?.some(isolated => isolated.host === host && isolated.pinnedSha === sha) && !entry?.installedHosts?.includes(host));
+  const replacementReasons = spots.map(host => entry?.isolatedHosts?.find(isolated => isolated.host === host)?.detail ?? null);
+  inspect?.(names);
+  const failed = await run(base, 'majority');
+  return { initial, rc, installedPin, sha, names, excluded, leftBehind, received, failed, afterFailure: pinned(), replacementReasons };
+  } finally {
+    if (previousTmp === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previousTmp;
+    releaseTurn();
+  }
+}
+
+export async function majoritySpotInstall(root: string, checkAfterInstall: (isolated: readonly { host: string; disposable?: boolean }[]) => void = () => {}) {
   mkdirSync(root, { recursive: true });
   try {
   let device!: CapsuleDevice;
@@ -256,29 +342,42 @@ export async function runRailAsksAfterRollbackProof(
   const runAuto = async () => {
     const autoSummary: Record<string, unknown> = {};
     const s = railLandingScene(0, true, universeRoot);
+    let outerLaunches = 0;
+    const tick = (minute: number, options: Parameters<typeof s.tick>[1] = {}) => s.tick(minute, {
+      ...options, rail: { ...options.rail, launchOuter: () => { outerLaunches++; return { ok: true, line: 'simulated outer watcher' }; } },
+    });
     try {
       const railDir = join(s.dir, 'seat', 'OP', 'rail');
       s.land(0); const initial = s.main();
-      await s.tick(due);
+      await tick(due);
       s.info.commit = initial; s.info.installedAt = new Date(Date.UTC(2026, 11, 19, 0, due)).toISOString();
       const before = s.calls.length;
       check('initial install count', 1, before);
       check('initial desired pin recorded', initial, readDesiredSha(railDir));
       s.land(due + 1, secret); const bad = s.main();
-      await s.tick(t);
-      const first = s.ledger.list({ status: 'open' })[0];
+      await tick(t);
+      const firstCards = s.ledger.list({ status: 'open' });
+      check('first approval is requested', 1, firstCards.length);
+      const first = firstCards[0];
       if (!first) throw Error('expected first install card, observed none');
+      check('first approval names risky file', true, s.ledger.show(first.id).scqa.c.includes(secret));
       s.ledger.decide(first.id, 'a', { kind: 'auto', agent: 'OP', delegation: 'simulation' }, 'read ' + secret);
-      await s.tick(t + 1, { hqFail: 'the checkout is dirty' });
+      await tick(t + 1, { hqFail: 'the checkout is dirty' });
       check('failed install did not write', before, s.calls.length);
+      check('failed install reports failure', true, s.results.length > 0 && s.results.at(-1) !== 0);
+      const council = readFileSync(join(s.dir, 'loops/rail-council.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      check('failed commit recorded as rolled back', [bad], council.filter(row => row.rolledBack === bad).map(row => row.rolledBack));
+      const desired = JSON.parse(readFileSync(join(railDir, 'DESIRED.json'), 'utf8'));
+      check('desired returned to the previous install', s.info.commit, desired.sha);
+      check('desired names the rolled-back commit', bad, desired.rolledBackFrom);
       check('auto rollback restores DESIRED.json', initial, readDesiredSha(railDir));
       check('auto rollback records rolledBack in rail-council.jsonl', 'rolledBack', latestCouncilState(s.dir, bad));
-      await s.tick(t + 3);
+      await tick(t + 3);
       const openAfterRollback = s.ledger.list({ status: 'open' }).map(c => c.id);
       check('rolled back newest green is not asked again', [], openAfterRollback);
       check('rolled back newest green is not reinstalled', before, s.calls.length);
       s.land(t + 4); const repair = s.main();
-      await s.tick(t + 5);
+      await tick(t + 5);
       const cards = s.ledger.list({ status: 'open' });
       check('repair gets exactly one new card', 1, cards.length);
       let repairInstalled = false;
@@ -288,14 +387,17 @@ export async function runRailAsksAfterRollbackProof(
         check('repair card includes risky range', true, s.ledger.show(cards[0].id).scqa.c.includes(secret));
         check('no install before repair answer', before, s.calls.length);
         s.ledger.decide(cards[0].id, 'a', { kind: 'auto', agent: 'OP', delegation: 'simulation' }, 'read ' + secret);
-        await s.tick(t + 6);
+        await tick(t + 6);
         const installedAfter = s.calls.slice(before).map(c => c.sha);
         check('approved repair installed', [repair], installedAfter);
         check('auto rollback repair updates DESIRED.json', repair, readDesiredSha(railDir));
+        await tick(t + 7);
+        check('repeated tick does not reinstall repair', [repair], s.calls.slice(before).map(c => c.sha));
         repairInstalled = installedAfter.length === 1 && installedAfter[0] === repair;
       }
       check('repair is a different commit', true, repair !== bad);
       Object.assign(autoSummary, {
+        outerLaunches,
         initialInstalled: before,
         failedWrites: s.calls.length > before && !repairInstalled ? s.calls.length - before : 0,
         councilStateAfterRollback: latestCouncilState(s.dir, bad),
@@ -312,15 +414,19 @@ export async function runRailAsksAfterRollbackProof(
   const runManual = async () => {
     const manualSummary: Record<string, unknown> = {};
     const s2 = railLandingScene(0, true, universeRoot);
+    let outerLaunches = 0;
+    const tick = (minute: number, options: Parameters<typeof s2.tick>[1] = {}) => s2.tick(minute, {
+      ...options, rail: { ...options.rail, launchOuter: () => { outerLaunches++; return { ok: true, line: 'simulated outer watcher' }; } },
+    });
     try {
       const railDir2 = join(s2.dir, 'seat', 'OP', 'rail');
       s2.land(0); const initial2 = s2.main();
-      await s2.tick(due);
+      await tick(due);
       s2.info.commit = initial2; s2.info.installedAt = new Date(Date.UTC(2026, 11, 19, 0, due)).toISOString();
       const before2 = s2.calls.length;
       check('manual path initial install count', 1, before2);
       s2.land(due + 1, secret); const bad2 = s2.main();
-      await s2.tick(t);
+      await tick(t);
       const first2 = s2.ledger.list({ status: 'open' })[0];
       if (!first2) throw Error('expected manual path install card, observed none');
       s2.ledger.decide(first2.id, 'a', { kind: 'auto', agent: 'OP', delegation: 'simulation' }, 'read ' + secret);
@@ -338,12 +444,12 @@ export async function runRailAsksAfterRollbackProof(
       check('repeated manual rollback preserves rolledBack record', 'rolledBack', latestCouncilState(s2.dir, bad2));
       const missingPrevRc = railDesiredRollback({ dir: join(s2.dir, 'empty-rail'), by: 'OP' }, cliDeps);
       check('manual rollback without prior pin fails cleanly', 2, missingPrevRc);
-      await s2.tick(t + 3);
+      await tick(t + 3);
       const openAfterManual = s2.ledger.list({ status: 'open' }).map(c => c.id);
       check('manually rolled back newest green is not asked again', [], openAfterManual);
       check('manually rolled back newest green is not installed', before2, s2.calls.length);
       s2.land(t + 4); const repair2 = s2.main();
-      await s2.tick(t + 5);
+      await tick(t + 5);
       const cards2 = s2.ledger.list({ status: 'open' });
       check('manual rollback repair gets exactly one new card', 1, cards2.length);
       let repair2Installed = false;
@@ -353,7 +459,7 @@ export async function runRailAsksAfterRollbackProof(
         check('manual repair card includes risky range', true, s2.ledger.show(cards2[0].id).scqa.c.includes(secret));
         check('no install before manual repair answer', before2, s2.calls.length);
         s2.ledger.decide(cards2[0].id, 'a', { kind: 'auto', agent: 'OP', delegation: 'simulation' }, 'read ' + secret);
-        await s2.tick(t + 6);
+        await tick(t + 6);
         const installedAfter2 = s2.calls.slice(before2).map(c => c.sha);
         check('approved manual repair installed', [repair2], installedAfter2);
         check('manual rollback repair updates DESIRED.json', repair2, readDesiredSha(railDir2));
@@ -361,6 +467,7 @@ export async function runRailAsksAfterRollbackProof(
       }
       check('manual repair is a different commit', true, repair2 !== bad2);
       Object.assign(manualSummary, {
+        outerLaunches,
         initialInstalled: before2,
         rollbackRc: rbRc,
         repeatRollbackRc: repeatRbRc,
@@ -404,6 +511,8 @@ export async function runDeliveredSpotHarvestOrderProof(
   }
 }
 
+const PARTS_AT_ONCE = 4; // not-policy: how many parts of this one scene wait for their programs at the same time
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-FLEET-CANARY-AFTER-RAIL-PROOF', title: 'Verified rail installs gate board placement through remote fleet canaries',
   async run(ctx) {
@@ -428,22 +537,25 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       { part: 'U1.1 judge the real canary on its own files', event: body('behind'),
         expect: (r: Awaited<ReturnType<typeof newerServer>>) => ({ expected: { canary: 'ok', files: ['.fleet-canary/probe.txt'] }, observed: { canary: r.canary, files: r.files } }) },
     ];
-    const failures: string[] = [];
-    try {
-      const rollbackProof = await runRailAsksAfterRollbackProof(join(ctx.universeRoot, 'rail-asks-after-rollback'), ctx.recorder);
+    // Every part has a folder and servers of its own and mostly waits for its own programs. One after the other they took over five minutes a seed,
+    // past the time a scene may take (simkit.yaml run.scene_kill_ms), so a few run at once. What they say is written down in the order below.
+    type Part = (failures: string[], recorder: Pick<SimWorldRecorder, 'event'>) => Promise<void>;
+    const parts: Part[] = [];
+    parts.push(async (failures, recorder) => { try {
+      const rollbackProof = await runRailAsksAfterRollbackProof(join(ctx.universeRoot, 'rail-asks-after-rollback'), recorder);
       failures.push(...rollbackProof.failures);
     } catch (error) {
       failures.push(`rollback scene: expected completed product execution, observed ${String(error).replace(/[\r\n\u2028\u2029]+/g, ' ')}`);
-    }
-    try {
+    } });
+    parts.push(async failures => { try {
       const { expected, observed } = await fastestServer(join(ctx.universeRoot, 'fastest'));
       if (observed.host !== expected.host || observed.resultHost !== expected.host || observed.reason !== expected.reason)
         failures.push(`fastest gating host: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}`);
     } catch (error) {
       failures.push(`fastest gating host: expected completed product execution, observed ${String(error).replace(/[\r\n\u2028\u2029]+/g, ' ')}`);
-    }
+    } });
 
-    try {
+    parts.push(async failures => { try {
       const spotRoot = join(ctx.universeRoot, 'majority-spots');
       let caught = false;
       try { await majoritySpotInstall(spotRoot, isolated => {
@@ -470,9 +582,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       check('majority remaining failure restores the prior pin', r.sha, r.lastPin);
     } catch (error) {
       failures.push(`majority spots: expected completed product execution, observed ${String(error).replace(/[\r\n\u2028\u2029]+/g, ' ')}`);
-    }
+    } });
 
-    for (const row of cases) {
+    for (const row of cases) parts.push(async failures => {
       try {
         const { expected, observed } = row.expect(await row.event());
         if (JSON.stringify(expected) !== JSON.stringify(observed))
@@ -480,18 +592,54 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       } catch (error) {
         failures.push(`${row.part}: expected completed product execution, observed ${String(error).replace(/[\r\n\u2028\u2029]+/g, ' ')}`);
       }
-    }
-    for (const mode of ['spot','wrong','open','fault','short'] as const) {
+    });
+    for (const mode of ['spot','wrong','open','fault','short'] as const) parts.push(async (failures, recorder) => {
       try {
         if (mode === 'spot') {
-          const { order } = await runDeliveredSpotHarvestOrderProof(join(ctx.universeRoot, mode), ctx.recorder);
+          const { order } = await runDeliveredSpotHarvestOrderProof(join(ctx.universeRoot, mode), recorder);
           if (JSON.stringify(order) !== JSON.stringify(['implement', 'repair', 'repair']))
             failures.push(`canary harvest order: expected ["implement","repair","repair"], observed ${JSON.stringify(order)}`);
         } else {
-          ctx.recorder.event(mode,{ rows: await canaryScene(join(ctx.universeRoot,mode),mode) });
+          recorder.event(mode,{ rows: await canaryScene(join(ctx.universeRoot,mode),mode) });
         }
       }
       catch (error) { failures.push(`${mode}: expected existing scene to pass, observed ${String(error).replace(/[\r\n\u2028\u2029]+/g, ' ')}`); }
+    });
+    const said = parts.map(() => ({ failures: [] as string[], events: [] as Parameters<SimWorldRecorder['event']>[] }));
+    let next = 0;
+    await Promise.all(Array.from({ length: PARTS_AT_ONCE }, async () => {
+      for (let i = next++; i < parts.length; i = next++) await parts[i]!(said[i]!.failures, { event: (...args) => { said[i]!.events.push(args); } });
+    }));
+    for (const { events } of said) for (const event of events) ctx.recorder.event(...event);
+    const failures = said.flatMap(part => part.failures);
+    // majoritySpots temporarily changes process.env.TMPDIR; do not run it alongside the other parts.
+    try {
+      const tmpBefore = process.env.TMPDIR;
+      let injected = false;
+      try {
+        await majoritySpots(join(ctx.universeRoot, `majority-spots-throw-${ctx.seed}`), names => {
+          if (names.join(',') !== 'injected-mismatch') throw new Error('injected SPOT old copies named check');
+        });
+      } catch (error) {
+        if (error instanceof Error && error.message === 'injected SPOT old copies named check') injected = true;
+        else throw error;
+      }
+      if (!injected || process.env.TMPDIR !== tmpBefore) failures.push('SPOT injected check must throw and restore TMPDIR');
+      const spot = await majoritySpots(join(ctx.universeRoot, `majority-spots-${ctx.seed}`));
+      const check = (label: string, expected: unknown, observed: unknown) => {
+        if (JSON.stringify(expected) !== JSON.stringify(observed)) failures.push(`${label}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}`);
+      };
+      check('SPOT baseline and install succeed', [0, 0], [spot.initial, spot.rc]);
+      check('SPOT old copies named', ['spot-1', 'spot-2', 'spot-3', 'spot-4'], spot.names);
+      check('SPOT old copies excluded', ['spot-1', 'spot-2', 'spot-3', 'spot-4'], spot.excluded);
+      check('SPOT replacement reasons recorded', ['its copy of the source does not have this commit: replace the server', 'its copy of the source does not have this commit: replace the server', 'its copy of the source does not have this commit: replace the server', 'its copy of the source does not have this commit: replace the server'], spot.replacementReasons);
+      check('SPOT readiness receives each missed build', [['spot-1', spot.sha], ['spot-2', spot.sha], ['spot-3', spot.sha], ['spot-4', spot.sha]], spot.leftBehind);
+      check('SPOT build pin retained', true, spot.installedPin === spot.sha);
+      check('SPOT build receives canary', true, spot.received);
+      check('SPOT remaining majority failure', 1, spot.failed);
+      check('SPOT remaining majority keeps pin', true, spot.afterFailure === spot.sha);
+    } catch (error) {
+      failures.push(`SPOT: expected completed product execution, observed ${String(error).replace(/[\r\n\u2028\u2029]+/g, ' ')}`);
     }
     if (failures.length) throw Error(failures.join('\u2028'));
     return { ok: true };

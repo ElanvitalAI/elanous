@@ -1,7 +1,9 @@
 // REVIEW-FAIL-HISTORY-CORE-REREVIEW (0.4.19 P1 · 대표 12-18 12:5x 결정 B) — the rule's parser, path classifier and need (pure).
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
-import { FAIL_HISTORY_REREVIEW_CODE, LAND_REVIEW_HOLD_POLICY_FILE, failHistoryCoreHit, failHistoryRereviewNeed, parseReviewHoldPolicy, reviewAdmission, type ReviewRecord } from './review-hold.js';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { FAIL_HISTORY_REREVIEW_CODE, LAND_REVIEW_HOLD_POLICY_FILE, createLiveReviewHold, failHistoryCoreHit, failHistoryRereviewNeed, parseReviewHoldPolicy, reviewAdmission, type ReviewRecord } from './review-hold.js';
 
 const shipped = readFileSync(LAND_REVIEW_HOLD_POLICY_FILE, 'utf8');
 const policy = parseReviewHoldPolicy(shipped);
@@ -52,4 +54,26 @@ test('the real admission door holds an unreviewed new head after an open core fa
   }, policy);
   expect(admission).toMatchObject({ admit: false, cls: 'review-required', openCore: true });
   expect(admission.why).toContain('FAIL-HISTORY-CORE-REREVIEW: core fix awaiting delta verdict');
+});
+
+test('awaitsSecondReading: the same decision, asked without its writes — the repaired head yes · a held one, a read one and the failed head itself no', () => {
+  const root = mkdtempSync(join(tmpdir(), 'second-reading-'));
+  try {
+    const failed = 'a'.repeat(40); const repaired = 'b'.repeat(40); const read = 'c'.repeat(40);
+    mkdirSync(join(root, 'review-results'));
+    const save = (head: string, verdict: string, at: string, findings: unknown[]) => writeFileSync(join(root, 'review-results', `pr-52783-${head.slice(0, 12)}.json`),
+      JSON.stringify({ pr: '52783', headCommit: head, reviewed: true, verdict, at, reviewer: 'terra', model: 'gpt-6.1-terra', securityFindings: [], findings, mustFix: findings.map(f => (f as { text: string }).text) }));
+    save(failed, 'fail', '2026-12-30T03:00:00Z', [{ text: 'A core defect remains', class: 'core' }]);
+    const writes: string[] = [];
+    const hold = createLiveReviewHold({ stateRoot: root, configRoot: root, accept: () => true, policy: () => policy, postLand: () => true,
+      carries: () => ({ same: false, unmeasured: false, reason: 'new diff' }), onPostCheck: () => { writes.push('post-check'); } });
+    const pr = (head: string, title = 'fix: the defect') => ({ number: 52783, head, title, labels: [], files: ['src/land-graph/plan.ts'] });
+    expect(hold.awaitsSecondReading(pr(repaired), null)).toBe(true);
+    expect(hold.admission(pr(repaired), null, null)).toMatchObject({ admit: false, cls: 'review-required', openCore: true });
+    expect(hold.awaitsSecondReading(pr(repaired), 'OP reads it')).toBe(false);
+    expect(hold.awaitsSecondReading(pr(failed), null)).toBe(false);
+    save(read, 'pass', '2026-12-30T05:00:00Z', []);
+    expect(hold.awaitsSecondReading(pr(read), null)).toBe(false);
+    expect(writes).toEqual([]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

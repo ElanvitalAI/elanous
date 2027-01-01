@@ -4,6 +4,8 @@
 import { spawnSync } from 'node:child_process';
 import { isAbsolute, resolve } from 'node:path';
 import { debug } from '../debug/log.js';
+import { phoneOpenAddress } from '../nexus/api/phone-open-page.js';
+import { computerName, isHeadquarters, PHONE_ROAD_WORDS, phoneCodeLink, phoneRoad } from './phone.js';
 
 export interface PhoneEndpoint { host: string; port: number; tls: boolean }
 
@@ -89,16 +91,54 @@ export interface RunPhoneLinkOpts {
   relay?: boolean;
   /** USB 안드로이드에 adb 로 바로 건넨다(루프백 ⊕ adb reverse). 문자열이면 기기 serial. */
   android?: boolean | string;
+  /** A key that ends within a day, in the link itself (older phone apps). */
   temp?: boolean;
+  /** On a headquarters: a QR that only a phone on the headquarters' own list can use. */
+  headquarters?: boolean;
   ttl?: string;
   qr?: boolean;
   out?: { log: (s: string) => void; error: (s: string) => void };
+}
+
+/** The ordinary way. undefined = this computer goes through its relay instead (set up, and no private network). */
+async function linkWithCode(out: { log: (s: string) => void; error: (s: string) => void }, opts: RunPhoneLinkOpts): Promise<number | undefined> {
+  const found = await phoneRoad({}, { headquarters: opts.headquarters });
+  if (!found.base) {
+    const away = found.road === 'no-tailscale' || found.road === 'tailscale-off' || found.road === 'not-shared';
+    if (away && !opts.headquarters && await resolvePhoneRelayPairing().catch(() => undefined)) return undefined;
+    out.error(`✗ ${opts.headquarters && found.road === 'headquarters' ? '이 컴퓨터는 본부가 아니에요. `elanous phone link` 만 쓰면 돼요.' : PHONE_ROAD_WORDS[found.road as keyof typeof PHONE_ROAD_WORDS]}`);
+    return 1;
+  }
+  const { makePhoneInvite } = await import('../auth/phone-keys.js');
+  const invite = makePhoneInvite({ headquarters: opts.headquarters });
+  const link = phoneCodeLink(found.base, invite, await computerName());
+  out.log('휴대폰의 엘라누스에서 «QR 비추기»를 누르고 이 QR을 비추세요. 10분 동안 한 번만 쓸 수 있어요.');
+  out.log('');
+  if (opts.qr !== false) out.log((await import('../kit/compute-grant/qr.js')).qrText(link));
+  out.log('');
+  out.log(link);
+  out.log('');
+  out.log('메시지로 보낼 때는 이 주소를 보내세요. 휴대폰에서 누르면 엘라누스가 열려요.');
+  out.log(phoneOpenAddress(found.base, link));
+  out.error('연결된 휴대폰은 이 컴퓨터에서 내가 하는 일을 모두 할 수 있어요. 보기: elanous phone list · 끊기: elanous phone end <번호>');
+  if (opts.headquarters) out.error('본부에 등록된 휴대폰(operator.phones)에서만 열려요. 연결 키는 그 휴대폰에서만 쓸 수 있어요.');
+  return 0;
 }
 
 export async function runPhoneLink(opts: RunPhoneLinkOpts = {}): Promise<number> {
   const out = opts.out ?? { log: (s: string) => console.log(s), error: (s: string) => console.error(s) };
   if (opts.local && opts.relay) {
     out.error('✗ --simulator 와 --relay 는 함께 쓸 수 없다 — 둘 중 하나만 선택하라.');
+    return 1;
+  }
+  // A phone on the private network gets a QR that works once; the key it then holds is its own (src/auth/phone-keys.ts). The other
+  // ways below lead to a device at this very computer, or through the relay: there a key goes that ends within a day.
+  if (!opts.local && !opts.android && !opts.relay && !opts.temp) {
+    const plain = await linkWithCode(out, opts);
+    if (plain !== undefined) return plain;
+  }
+  if (!opts.local && !opts.android && await isHeadquarters()) {
+    out.error(`✗ ${PHONE_ROAD_WORDS.headquarters}`);
     return 1;
   }
   const { runNexusShow } = await import('./nexus-show.js');
@@ -127,20 +167,15 @@ export async function runPhoneLink(opts: RunPhoneLinkOpts = {}): Promise<number>
   const ep = picked.kind === 'relay' ? undefined : endpointFromBaseUrl(picked.base);
   if (picked.kind !== 'relay' && !ep) { out.error(`✗ 넥서스 주소를 읽지 못했다: ${picked.base}`); return 1; }
 
-  let token: string;
-  let tokenNote: string;
-  if (opts.temp) {
-    const { issueTempToken, parseTtl } = await import('../auth/temp-tokens.js');
-    const issued = issueTempToken({ ttlMs: parseTtl(opts.ttl ?? '24h'), label: 'phone' });
-    token = issued.token;
-    tokenNote = `단기 토큰 · ${issued.expiresAt} 까지 · 폐기: elanous token revoke ${issued.id}`;
-  } else {
-    const { loadEnvelope } = await import('../auth/token-store.js');
-    const env = loadEnvelope();
-    if (!env?.active) { out.error('✗ 소유자 토큰이 없다 — `elanous token rotate` 로 한 번 만든 뒤 다시.'); return 1; }
-    token = env.active;
-    tokenNote = '소유자 토큰(설정의 Bearer 와 같다) · 바꾸려면 elanous token rotate';
+  // Without an address that a phone can reach there is no QR and no key, only what to do.
+  if (route.kind === 'loopback' && !direct) {
+    out.error(`✗ ${PHONE_ROAD_WORDS['not-shared']}`);
+    return 1;
   }
+  const { issueTempToken, parseTtl } = await import('../auth/temp-tokens.js');
+  const issued = issueTempToken({ ttlMs: parseTtl(opts.ttl ?? '24h'), label: 'phone' });
+  const token = issued.token;
+  const tokenNote = `단기 키 · ${issued.expiresAt} 까지 · 끊기: elanous token revoke ${issued.id}`;
 
   const link = route.kind === 'relay' ? buildPhoneRelayLink(route.pairing, token) : buildPhoneConnectLink(ep!, token);
   try { debug.log('phone.link', 'issued', { kind: picked.kind, tls: ep?.tls ?? true, temp: !!opts.temp }); } catch { /* 관측 실패가 발급을 막지 않는다 */ }
@@ -178,7 +213,6 @@ export async function runPhoneLink(opts: RunPhoneLinkOpts = {}): Promise<number>
     out.error(`주소: 릴레이 ${new URL(route.pairing.clientUrl).origin} — tailnet 없이 붙는다 · 데몬 공개키는 링크에 핀(종단간 암호: 릴레이는 내용을 못 읽는다)`);
   } else {
     out.error(`주소: ${ep!.tls ? 'https' : 'http'}://${ep!.host}:${ep!.port} (${route.kind === 'tailnet' ? 'tailnet — 휴대폰이 같은 tailnet 에 있어야 한다' : '루프백 — 이 Mac 의 시뮬레이터 전용'})`);
-    if (route.kind === 'loopback' && !opts.local) out.error('⚠ tailnet 주소도 릴레이 설정도 없다 — 실제 휴대폰에서는 닿지 않는다. `elanous nexus show` 로 tailnet 을 확인하거나 `nexus.relay` 를 설정하라.');
   }
   out.error(`토큰: ${tokenNote}`);
   out.error('⚠ 이 링크는 이 Mac 을 조작할 수 있는 토큰을 담는다 — 남에게 보내거나 공개 캡처에 싣지 않는다.');

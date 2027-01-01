@@ -12,6 +12,10 @@ const root = mkdtempSync(join(tmpdir(), 'head-move-remote-'));
 const ownState = process.env.ELANOUS_STATE_DIR;
 process.env.ELANOUS_STATE_DIR = root;
 process.env.ELANOUS_CONFIG_DIR = root;
+if (process.platform === 'linux') try { // an earlier run that was cut off left its folder here
+  const [{ clearEndedHeadMoves }, { withoutRunState }, { endedRunFiles }] = await Promise.all([import('../../worker/leftover-copies.js'), import('../../worker/ended-run-state.js'), import('../../worker/capsule-workspace-gc.js')]);
+  clearEndedHeadMoves((copy, ignored) => withoutRunState(copy, undefined, ignored, endedRunFiles()), Date.now(), { tmp: [tmpdir()] });
+} catch (e) { console.error(`earlier merge folders were not looked at: ${String(e)}`); }
 try {
   const { pr, main, green } = JSON.parse(process.argv[2] ?? '') as { pr: PrInfo; main: string; green: boolean }; // not-policy: first script argument
   if (!pr?.headRef || !/^[0-9a-f]{40}$/u.test(pr.head) || !/^[0-9a-f]{40}$/u.test(main)) throw Error('invalid pinned input');

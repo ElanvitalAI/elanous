@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-HIDPI-SCALE-COORD": {
+      "expect": "green",
+      "greenSince": "RTCU-HIDPI-SCALE-COORD",
+      "reason": "Scale-2 HiDPI rendering and pointer coordinates stay aligned; unreachable scenario host fails over to next host, unexpected screen emits dry-run plan only, and unconsented remote support opens 0 connections."
+    }
+  }
+}

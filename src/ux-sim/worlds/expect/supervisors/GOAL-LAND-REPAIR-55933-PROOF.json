@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-55933-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "The repaired SERVICE-IN-ONE-FILE proof runs cleanly on both engines without pack collisions, and the landing tick pins red/stale/conflicting heads while admitting the repaired head with a green same-head receipt."
+    }
+  }
+}

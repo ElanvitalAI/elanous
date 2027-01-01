@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-64966-PROOF": {
+      "expect": "green",
+      "reason": "A replacement PR receives a wake despite unchanged inventory counts while unchanged stalled inventory stays held.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

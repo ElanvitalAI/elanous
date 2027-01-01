@@ -4,18 +4,95 @@
   "version": "0.1.0",
   "studio": {
     "id": "atelier",
-    "name": { "en": "Atelier", "ko": "아뜰리에" },
-    "packs": ["pavilion", "motion"],
-    "look": { "theme": "atelier", "icon": "atelier" },
+    "name": {
+      "en": "Atelier",
+      "ko": "아뜰리에"
+    },
+    "packs": [
+      "pavilion",
+      "motion"
+    ],
+    "look": {
+      "theme": "atelier",
+      "icon": "atelier"
+    },
     "home": "canvas",
     "menu": [
-      { "id": "canvas", "label": { "en": "Canvas" }, "open": "canvas" },
-      { "id": "storyboard", "label": { "en": "Storyboard" }, "open": "storyboard" },
-      { "id": "pavilion", "label": { "en": "Pavilion" }, "open": "pavilion" }
+      {
+        "id": "canvas",
+        "label": {
+          "en": "Canvas"
+        },
+        "open": "canvas"
+      },
+      {
+        "id": "storyboard",
+        "label": {
+          "en": "Storyboard"
+        },
+        "open": "storyboard"
+      },
+      {
+        "id": "pavilion",
+        "label": {
+          "en": "Pavilion"
+        },
+        "open": "pavilion"
+      }
     ],
     "elans": [],
-    "weaves": ["motion/*"],
-    "access": { "mode": "free" },
-    "web": { "pictures": ["/app/studio-art/atelier.svg"], "availability": "available" }
+    "weaves": [
+      "motion/*"
+    ],
+    "access": {
+      "mode": "free"
+    },
+    "web": {
+      "pictures": [
+        "/app/studio-art/atelier.svg"
+      ],
+      "availability": "available"
+    },
+    "samples": [
+      {
+        "id": "small-exhibition",
+        "name": {
+          "en": "Small exhibition",
+          "ko": "작은 전시"
+        },
+        "input": {
+          "title": "작은 전시 안내",
+          "date": "토요일 14:00",
+          "description": "종이와 색으로 만드는 작은 전시",
+          "color": "#365a80"
+        }
+      },
+      {
+        "id": "neighborhood-bookshop",
+        "name": {
+          "en": "Neighborhood bookshop",
+          "ko": "동네 책방"
+        },
+        "input": {
+          "title": "책방의 하루",
+          "date": "일요일 11:00",
+          "description": "가상의 책방 행사",
+          "color": "#704e36"
+        }
+      },
+      {
+        "id": "spring-walk",
+        "name": {
+          "en": "Spring walk",
+          "ko": "봄 산책"
+        },
+        "input": {
+          "title": "봄 산책",
+          "date": "수요일 10:00",
+          "description": "공원에서 만나는 봄",
+          "color": "#35634a"
+        }
+      }
+    ]
   }
 }

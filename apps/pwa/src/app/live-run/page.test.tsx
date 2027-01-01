@@ -191,8 +191,8 @@ test('auto-follow route keeps the no-daemon guidance when Nexus is unavailable',
       </AppRouterContext.Provider>,
     );
   });
-  expect(root!.root.findByType('h1').children.join('')).toBe('런 장면');
-  expect(root!.root.findByType('p').children.join('')).toContain('데몬에 연결되면 최근 하니스 런을 자동으로 따라갑니다.');
+  expect(root!.root.findByType('h1').children.join('')).toBe('실행 장면');
+  expect(root!.root.findByType('p').children.join('')).toContain('데몬에 연결되면 최근 실행을 자동으로 따라갑니다.');
 });
 
 

@@ -28,7 +28,7 @@ test('S1 judge lane fair share: 140 pr-facts behind 20 pregates on one shared 10
   for (let pr = 101; pr <= 240; pr++) submit(store, kinds, { kind: 'pr-facts', by: 'JUDGE-BUTLER', params: { pr: String(pr), head: 'b'.repeat(40), old: 'none', policy: 'p' } }, 0);
   // the 12-09 shape: both lanes list the same physical hosts (one pool spent once per pass · GATE-DESK-DISPATCH-ZERO)
   const pool = [{ host: 'vm1', free: 4 }, { host: 'vm2', free: 2 }, { host: 'vm3', free: 2 }, { host: 'vm4', free: 2 }];
-  const r = dispatchOnce(store, kinds, { nowMs: 1, runnerHost: 'hq', alive: () => true, kill: () => {}, launch: () => 7, room: () => pool, registryHosts: () => new Set(pool.map((h) => h.host)) });
+  const r = dispatchOnce(store, kinds, { nowMs: 1, runnerHost: 'hq', alive: () => true, kill: () => {}, launch: () => 7, room: () => pool, prHeads: () => ({ fetchedAtMs: 1, heads: new Map(Array.from({ length: 20 }, (_, i) => [i + 1, 'a'.repeat(40)])), files: new Map(Array.from({ length: 20 }, (_, i) => [i + 1, [{ path: 'readme.md' }]])) }), registryHosts: () => new Set(pool.map((h) => h.host)) });
   const by = (k: string) => r.launched.filter((l) => l.kind === k).length;
   expect(r.launched).toHaveLength(10);
   // literal split (OPS-RULES 11): pregate min_share 1 → pr-facts min_share 4 → the rest by priority (pregate 2 before pr-facts 2.5)

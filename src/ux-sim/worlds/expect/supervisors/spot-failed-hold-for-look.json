@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-FAILED-HOLD-FOR-LOOK": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The bounded hold keeps failed spots out of the pool, preserves failing output on HQ and expires into retirement."
+    },
+    "supervisors/SPOT-FAILED-OUTPUT-KEEPS-NO-KEY": {
+      "expect": "green",
+      "reason": "A failed onboarding step that prints a made-up key leaves its reason but not the key; a failed auth step leaves only its exit code.",
+      "greenSince": "2026-12-29 SPOT-FAILED-OUTPUT-KEEPS-NO-KEY"
+    }
+  }
+}

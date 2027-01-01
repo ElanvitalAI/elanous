@@ -83,7 +83,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{ id: 'UNTRUSTED-
   const home = mkdtempSync(join(tmpdir(), 'install-')), pack = (id: string): string => join(home, 'versions', id, 'node_modules/elanous');
   try {
     const now = pack('new'); mkdirSync(now, { recursive: true });
-    for (const part of ['src', 'graphs', 'bin', 'scripts', 'plugins', 'package.json', 'tsconfig.json']) cpSync(join(REPO, part), join(now, part), { recursive: true, filter: from => !/\.test\.tsx?$/u.test(from) });
+    for (const part of ['src', 'graphs', 'bin', 'scripts', 'plugins', 'policies', 'package.json', 'tsconfig.json']) cpSync(join(REPO, part), join(now, part), { recursive: true, filter: from => !/\.test\.tsx?$/u.test(from) });
     for (const part of ['node_modules', 'apps']) symlinkSync(join(REPO, part), join(now, part));
     const place = 'graphs/units/verbs/execute.yaml', was = join(pack('old'), place), copied = join(home, 'copy', place);
     for (const at of [was, copied]) { mkdirSync(dirname(at), { recursive: true }); cpSync(join(dirname(EXECUTE), 'recipes.yaml'), join(dirname(at), 'recipes.yaml')); writeFileSync(at, `${text}# the text before the install\n`); }

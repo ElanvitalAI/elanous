@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65452-PROOF": {
+      "expect": "green",
+      "reason": "Worker recovery and the newer jobs route retain their observed results together.",
+      "greenSince": "2026-12-31 LAND-REPAIR-65452"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-CLEAN-UP-THAT-CANNOT-RUN-SAYS-SO": {
+      "expect": "green",
+      "reason": "The headquarters' clean-up of 12-21 could not find lsof and read as a run that had nothing to remove.",
+      "greenSince": "2026-12-29 A-CLEAN-UP-THAT-CANNOT-RUN-SAYS-SO"
+    }
+  }
+}

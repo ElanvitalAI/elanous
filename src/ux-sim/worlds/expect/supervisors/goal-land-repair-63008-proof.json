@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63008-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Scheduled jobs run through the app host while both scheduled-job and chat-copy timer registrations remain present."
+    }
+  }
+}

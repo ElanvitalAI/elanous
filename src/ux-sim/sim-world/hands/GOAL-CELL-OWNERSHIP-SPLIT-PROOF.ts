@@ -3,7 +3,7 @@
 // (ownership: section) over a synthetic board, and the real board supply rate (kit/liaison readyClaimsPerHour).
 //   E1 12-17 01:4x shape — ready cells all held by coordinators (OP · TC · UX) · mail / incident cells mixed in: before
 //      (split off · the rollback switch) the 10 hands pull almost nothing; after they pull the ready code cells as WRITER
-//      (the coordinator stays owner) and never a *-MAIL-* / LAND-REPAIR-* cell
+//      (the coordinator stays owner) and never a *-MAIL-* cell (LAND-REPAIR-* is ON the pool since LAND-REPAIR-HAND-POOL 12-18)
 //   E2 the accountable coordinator TC has no live body (no activity) — its cells are still executed
 //   E3 a supervisor seat (OP) never takes a pool lease — handPull or not
 //   C2 a crown-marked coordinator cell stays with its accountable seat (requires crown · no hand has it)
@@ -31,7 +31,7 @@ function board(): BoardCell[] {
   cells.push(cell('CROWN-SIGN', 'OP', { title: '\u{1F451} 서명 카드 확인' }));
   for (let i = 0; i < 3; i++) cells.push(cell(`TC-MAIL-${i + 1}`, 'TC'));
   for (let i = 0; i < 2; i++) cells.push(cell(`LAND-REPAIR-4690${i}`, 'OP'));
-  return cells; // 30 cells: 24 code · 1 crown · 3 mail · 2 incident
+  return cells; // 30 cells: 24 code · 1 crown · 3 mail · 2 repair (on the pool)
 }
 
 function world(policy: PullPolicy) {
@@ -73,7 +73,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const rows: Row[] = [];
     const row = (id: string, ok: boolean, got: string) => { rows.push({ id, ok, got }); ctx.recorder.event('cell-ownership.split', { case: id, ok, got }); };
     const own = shipped.ownership;
-    row('P0', own?.split === true && (own?.supervisorSeats ?? []).includes('OP') && !!offPoolLane('TC-MAIL-1', own) && !!offPoolLane('LAND-REPAIR-1', own),
+    row('P0', own?.split === true && (own?.supervisorSeats ?? []).includes('OP') && !!offPoolLane('TC-MAIL-1', own) && !offPoolLane('LAND-REPAIR-1', own),
       `split=${own?.split} supervisors=${own?.supervisorSeats.join(',')} lanes=${own?.offPoolLanes.join(',')}`);
 
     // E1 before — the rollback switch (split: false) is the 12-17 pull: only the 2 unowned cells move

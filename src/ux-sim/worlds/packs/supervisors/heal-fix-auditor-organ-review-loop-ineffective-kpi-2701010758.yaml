@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HEAL-FIX-AUDITOR-ORGAN-REVIEW-LOOP-INEFFECTIVE-KPI-2701010758
+    module: src/ux-sim/sim-world/supervisors/heal-fix-auditor-organ-review-loop-ineffective-kpi-2701010758.ts
+  - id: HEAL-FIX-AUDITOR-ORGAN-REVIEW-LOOP-INEFFECTIVE-KPI-2701010758-C1
+    module: src/ux-sim/sim-world/supervisors/heal-fix-auditor-organ-review-loop-ineffective-kpi-2701010758.ts

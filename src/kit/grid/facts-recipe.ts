@@ -1,9 +1,10 @@
 // GRID-RECIPE-FACTS: gather public facts across many bodies with source+date on every value,
 // "not found" on empty values, 5% recheck by a different body, and a grid-wide per-minute limit per source.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { redactSecretText } from '../../debug/secret-redaction.js';
 import { carrierLock } from '../fleet-conductor/lend-chunk.js';
+import { runtimeRoot } from '../../instance/cli-bin.js';
 import { parseUnionSpec } from '../union-spec/schema.js';
 import type { Chunk } from './captain-live.js';
 import { parseEnvelope, type WorkEnvelope } from './envelope.js';
@@ -126,7 +127,7 @@ export class GridSourceRateLimiter {
     }
   }
 
-  async acquire(sourceId: string): Promise<void> {
+  async acquire(sourceId: string, start?: () => void): Promise<void> {
     const limit = this.limits.get(sourceId);
     if (limit === undefined) throw new Error(`Unknown source: ${sourceId}`);
     const prev = this.queues.get(sourceId) ?? Promise.resolve();
@@ -139,6 +140,7 @@ export class GridSourceRateLimiter {
           timestamps.push(now);
           this.totals.set(sourceId, (this.totals.get(sourceId) ?? 0) + 1);
           if (timestamps.length > (this.maxSeen.get(sourceId) ?? 0)) this.maxSeen.set(sourceId, timestamps.length);
+          start?.();
           return;
         }
         const waitMs = Math.max(1, timestamps[0]! + 60_000 - now);
@@ -184,7 +186,7 @@ export function selectRecheckIndices(count: number, fraction = 0.05): number[] {
   return picked;
 }
 
-export function loadFactsTemplate(root = resolve(import.meta.dir, '../../..')) {
+export function loadFactsTemplate(root = runtimeRoot()) {
   const yaml = readFileSync(join(root, 'graphs/unions/templates/facts.yaml'), 'utf8');
   const parsed = parseUnionSpec(yaml);
   if (Array.isArray(parsed)) throw new Error(`Invalid facts.yaml template: ${parsed.map(r => r.message).join('; ')}`);
@@ -280,10 +282,11 @@ export async function runFactsGrid(
         const existing = book.facts[query.id];
         if (existing && existing.status !== 'failed') continue;
         const source = sourceById.get(query.sourceId)!;
-        await limiter.acquire(query.sourceId);
         let record: FactRecord;
         try {
-          const raw = await ports.fetchFact(body, query, source);
+          let pending!: Promise<RawFactAnswer>;
+          await limiter.acquire(query.sourceId, () => { pending = ports.fetchFact(body, query, source); });
+          const raw = await pending;
           record = normalizeFactAnswer(query, raw, body);
         } catch (e) {
           record = {
@@ -317,9 +320,10 @@ export async function runFactsGrid(
         return;
       }
       const source = sourceById.get(query.sourceId)!;
-      await limiter.acquire(query.sourceId);
       try {
-        const raw = await ports.fetchFact(otherBody, query, source);
+        let pending!: Promise<RawFactAnswer>;
+        await limiter.acquire(query.sourceId, () => { pending = ports.fetchFact(otherBody, query, source); });
+        const raw = await pending;
         const norm = normalizeFactAnswer(query, raw, otherBody);
         const recheckedAt = new Date(ports.now()).toISOString();
         if (norm.status === 'failed') {

@@ -18,6 +18,7 @@ import {
 } from '../../../../src/maturity/desktop-new-project';
 import type { DaemonClient } from './daemon-client';
 import { NEW_CHAT_QUERY } from './desktop-space';
+import type { Words } from './screen-words';
 import { chatSwitchFor } from './project-chat-list';
 
 export function loadDesktopNewProjectPolicy(raw: unknown): DesktopNewProjectPolicy {
@@ -34,6 +35,14 @@ export interface NewProjectRecord { readonly id: string; readonly name: string; 
 export type NewProjectOutcome =
   | { readonly ok: true; readonly project: NewProjectRecord; readonly created: boolean }
   | { readonly ok: false; readonly error: string; readonly message: string; readonly existingPath?: string };
+
+/** Why there is no project, in the language of the screen. Two of the sentences carry a value of their own. */
+export function sayNoProject(t: Words, why: Pick<Extract<NewProjectOutcome, { ok: false }>, 'message' | 'existingPath'>): string {
+  const most = /^Use at most (\d+) characters\.$/.exec(why.message), there = /^A folder named «(.*)» already exists\. /.exec(why.message);
+  if (most) return t('Use at most {count} characters.', { count: most[1]! });
+  if (there) return t('A folder named «{name}» already exists. Open it instead, or pick another name.', { name: there[1]! });
+  return t(why.message);
+}
 
 type Client = Pick<DaemonClient, 'fetchResponse'>;
 

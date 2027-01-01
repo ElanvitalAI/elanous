@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
+import { debug } from '../../debug/log.js';
 import { redactSecretText } from '../../debug/secret-redaction.js';
 import { gitAt } from '../../git-fs/smart-run.js';
 import { elanousInvocation } from '../../instance/spawn-elanous.js';
@@ -20,7 +21,7 @@ import { breakProposalQuestion, liveReader, parseBreakProposal, readerQuestionLi
 import { breakProposalCurrent, reachableProductFiles, sensitiveContract, validateBreaks } from '../cell-proof/prove.js';
 import { readerCompany } from './reader.js';
 import { proofView } from './green-needs.js';
-import type { BoardCell } from './green-state-live.js';
+import { filesAt, type BoardCell } from './green-state-live.js';
 import { readPrepareBook, reserveProposalBundle, type BreakProposalRecord, type Need, type PrepareAnswer, type PrepareCell, type PreparePorts, type PrepareSaid } from './green-prepare.js';
 import { DAY, readCards, runGreenTriage, triageNumbers, triageStops, type Depth, type Look, type TriageCell, type TriagePolicy } from './green-triage.js';
 
@@ -33,21 +34,26 @@ export function triageValues(root: string): Values {
   return { ...p, dodge: p.triage_dodge!, dodge_looks: p.triage_dodge_looks!, second_every: p.triage_second_every!, differ: p.triage_differ!, differ_reads: p.triage_differ_reads! };
 }
 
+/** Main could not be read. That says nothing about a cell: the round ends, and nobody is told that a file is gone. */
+export class MainUnread extends Error {}
+/** Files of main, asked for together · one that is not there has no entry. */
+const textsOf = (repo: string, main: string, files: readonly string[]): ReadonlyMap<string, string> => { try { return new Map([...filesAt(repo, main, files)].map(([f, b]) => [f, b.toString('utf8')])); } catch (e) { throw new MainUnread(`main ${main.slice(0, 12)} could not be read: ${redactSecretText(e instanceof Error ? e.message : String(e)).slice(0, 200)}`); } }; // not-policy: length of a short commit name and of a cause
 const numbered = (text: string): string[] => text.split('\n').map((l, i) => `${i + 1}: ${l}`);
 /** The lines of main that the landings of a cell wrote, with what stands around them, or the whole files when they fit. `whole` = every line of every file was shown. */
 export function landedCode(repo: string, main: string, prs: readonly number[], room: number): { readonly text: string; readonly whole: boolean; readonly files: readonly string[] } {
-  const git = gitAt(repo), out = (args: readonly string[]): string => { const r = git([...args]); return r.status === 0 ? r.stdout : ''; }, parts = new Map<string, Set<string>>();
+  const git = gitAt(repo), out = (args: readonly string[]): string => { const r = git([...args]); if (r.status === null) throw new MainUnread(`git ${args[0]} did not end`); return r.status === 0 ? r.stdout : ''; }, parts = new Map<string, Set<string>>();
   for (const pr of prs) {
     const [commit, parent] = out(['log', '--first-parent', '--format=%H %P', '-E', `--grep=\\(#${pr}\\)$`, '-1', main]).trim().split(' '); if (!commit || !parent) continue;
-    for (const file of out(['diff', '--name-only', '--no-renames', parent, commit]).split('\n').filter(f => f && isUndoProductPath(f))) {
-      const added = parts.get(file) ?? new Set<string>(); parts.set(file, added);
-      for (const l of out(['diff', '-U0', '--no-renames', '--no-color', parent, commit, '--', file]).split('\n')) if (/^\+(?!\+\+)/u.test(l) && l.trim().length > 8) added.add(l.slice(1).trim());
-    }
+    const files = out(['diff', '--name-only', '--no-renames', parent, commit]).split('\n').filter(f => f && isUndoProductPath(f)), heads = new Map(files.map(f => [`diff --git a/${f} b/${f}`, f]));
+    for (const file of files) if (!parts.has(file)) parts.set(file, new Set());
+    let added: Set<string> | undefined;   // the file whose lines come now; a line of a text never starts with the word of a head
+    if (files.length) for (const l of out(['diff', '-U0', '--no-renames', '--no-color', '--src-prefix=a/', '--dst-prefix=b/', parent, commit, '--', ...files]).split('\n'))
+      if (l.startsWith('diff --git ')) added = parts.get(heads.get(l) ?? ''); else if (/^\+(?!\+\+)/u.test(l) && l.trim().length > 8) added?.add(l.slice(1).trim());   // not-policy: a shorter line says nothing about a place
   }
-  const fits = [...parts.keys()].reduce((n, f) => n + numbered(out(['show', `${main}:${f}`])).reduce((x, l) => x + Math.min(l.length, 400) + 1, f.length + 60), 0) <= room;
+  const texts = textsOf(repo, main, [...parts.keys()]), fits = [...parts.keys()].reduce((n, f) => n + numbered(texts.get(f) ?? '').reduce((x, l) => x + Math.min(l.length, 400) + 1, f.length + 60), 0) <= room;
   let text = '', whole = parts.size > 0 && fits;
   for (const [file, added] of parts) {
-    const now = out(['show', `${main}:${file}`]); if (!now) { text += `\n### ${file} is not on main any more\n`; continue; }
+    const now = texts.get(file); if (!now) { text += `\n### ${file} is not on main any more\n`; continue; }
     const lines = numbered(now), near = new Set<number>(); now.split('\n').forEach((l, i) => { if (added.has(l.trim())) for (let n = Math.max(0, i - NEAR); n <= Math.min(lines.length - 1, i + NEAR); n++) near.add(n); });
     const seen = fits || lines.length <= 200 ? lines : lines.flatMap((l, i) => near.has(i) ? [l] : near.has(i - 1) ? ['…'] : []), piece = `\n### ${file}${near.size ? '' : ' (none of the landed lines is in it now)'}\n${seen.map(l => l.slice(0, 400)).join('\n')}\n`;
     if (text.length + piece.length > room) { whole = false; text += piece.slice(0, Math.max(0, room - text.length)); break; } text += piece;
@@ -84,8 +90,11 @@ export interface TriageAsk { readonly root: string; readonly repo: string; reado
 /** One bundle, cell after cell. `ask` = one turn of a brain; a scene gives its own. */
 export async function runTriageDoor(a: TriageAsk, board: readonly NamedCell[], io: { readonly now: () => number; readonly sleep: (ms: number) => Promise<void>; readonly ask: (text: string, not: readonly string[]) => (() => Promise<{ readonly reply: string; readonly brain: string; readonly sessionId?: string; readonly model?: string }>) | null }): Promise<PrepareAnswer[]> {
   const values = triageValues(a.root), began = io.now(), byId = new Map(board.map(c => [c.id, c])), view = proofView({ board, repo: a.repo, main: a.main, stampRoot: a.stampRoot }), git = gitAt(a.repo), limit = readerQuestionLimit() ?? 0, sensitive = new RegExp(values.triage_sensitive.join('|'), 'iu'), steps = new RegExp(values.triage_steps.join('|'), 'iu');
+  let unread: MainUnread | undefined; const seen = <T>(read: () => T): T => { try { return read(); } catch (e) { if (e instanceof MainUnread) unread = e; throw e; } };
+  /** What was settled before stays; no other cell is judged, and each keeps its place and its turns. */
+  const stopped = (): PrepareAnswer[] => { const said = new Set(answers.map(x => x.cell)), rest = a.cells.filter(c => !said.has(c.cell)); debug.log('kit.grid.triage', 'the round ended: main could not be read', { why: unread!.message, later: rest.length }, { level: 'warn' }); return [...answers, ...rest.map(c => ({ cell: c.cell, later: true as const }))]; };
   const files = new Map<string, string[]>(), hasLine = (file: string, line: number, quotes: readonly string[]): boolean => {
-    if (!files.has(file)) { const r = git(['show', `${a.main}:${file}`]); files.set(file, r.status === 0 ? r.stdout.split('\n') : []); }
+    if (!files.has(file)) files.set(file, seen(() => textsOf(a.repo, a.main, [file])).get(file)?.split('\n') ?? []);
     const near = files.get(file)!.slice(Math.max(0, line - 1 - OFF), line + OFF).join('\n'); return line > 0 && line <= files.get(file)!.length && quotes.some(q => quoteStands(q.replace(/^\s*\d+: /u, ''), near));
   };
   const answers: PrepareAnswer[] = [], proofs = new Map(readProofRecords(a.stampRoot).flatMap(r => r.kind === 'proof' ? [[r.cell, r] as const] : []));
@@ -100,7 +109,8 @@ export async function runTriageDoor(a: TriageAsk, board: readonly NamedCell[], i
       const refused = (why: string): PrepareAnswer => ({ cell: want.cell, proposal: { promise: contract ? contractHash(contract) : '', main: a.main, sceneFiles: contract ? proofHashes(a.repo, a.main, scenes, []).sceneFiles : {}, breaks: [], mainText: {}, why, at: io.now() } });
       if (!contract || sensitiveContract(contract)) { answers.push(refused('the promise is sensitive or has no contract')); continue; }
       if (!reached.length) { answers.push(refused('the scene reaches no product file')); continue; }
-      const productFiles = reached.map(file => ({ file, text: git(['show', `${a.main}:${file}`]).stdout })), question = breakProposalQuestion(rows.map(r => ({ id: r.id, text: r.text })), '', productFiles), from = io.now();
+      let texts: ReadonlyMap<string, string>; try { texts = seen(() => textsOf(a.repo, a.main, reached)); } catch { return stopped(); }
+      const productFiles = reached.map(file => ({ file, text: texts.get(file) ?? '' })), question = breakProposalQuestion(rows.map(r => ({ id: r.id, text: r.text })), '', productFiles), from = io.now();
       let turn = io.ask(question, []); while (!turn && io.now() - from <= values.triage_wait_min * 60_000) { await io.sleep(WAIT); /* wait: ordinary proposal reader slot */ turn = io.ask(question, []); }
       if (!turn) { answers.push({ cell: want.cell, later: true }); continue; }
       let parsed: readonly BreakProposal[] | null = null;
@@ -127,7 +137,7 @@ export async function runTriageDoor(a: TriageAsk, board: readonly NamedCell[], i
     const look = async (depth: Exclude<Depth, 'D0'>, not: readonly string[], doubt?: Look, last: readonly string[] = []) => {
       let shown = '', whole = false;
       if (depth === 'D3' || depth === 'D4') {
-        const room = limit - 6000 - words.length, scenes = depth === 'D4' ? view.scenes && sceneText(a, contract ? promiseScenes(contract) : [], git, Math.floor(room / 2)) : '', code = landedCode(a.repo, a.main, landings, room - scenes.length); whole = code.whole;
+        const room = limit - 6000 - words.length, scenes = depth === 'D4' ? view.scenes && seen(() => sceneText(a, contract ? promiseScenes(contract) : [], git, Math.floor(room / 2))) : '', code = seen(() => landedCode(a.repo, a.main, landings, room - scenes.length)); whole = code.whole;
         const proof = depth === 'D4' ? proofs.get(c.id) : undefined;
         shown = `code of main, written by its landings (${code.files.length ? whole ? 'all of it' : 'NOT all of it' : 'no landing changed the product'}):${code.text}${scenes ? `\nscene:${scenes}` : ''}${proof ? `\nlast measuring${proof.reverted.length + proof.kept.length ? '' : ' (this record does not name the files that were taken out; some were)'}: ${JSON.stringify({ ...proof, ...(proof.reverted.length + proof.kept.length ? {} : { reverted: undefined, kept: undefined, productFiles: undefined }) }).slice(0, 1500)}` : ''}`;
       }
@@ -136,15 +146,18 @@ export async function runTriageDoor(a: TriageAsk, board: readonly NamedCell[], i
       while (!(turn = (last.length ? io.ask(text, [...new Set([...not, ...last])]) : null) ?? io.ask(text, not))) { if (io.now() - from > values.triage_wait_min * 60_000) return null; await io.sleep(WAIT); }
       const got = await turn(); return { look: parseLook(got.reply), brain: got.brain, sessionId: got.sessionId, model: got.model, whole };
     };
-    const { card, why } = await runGreenTriage(a.root, cell, { now: io.now, machine, look, line: hasLine, onBoard: id => byId.has(id), bodies: values.triage_bodies }, values);
+    const { card, why }: Awaited<ReturnType<typeof runGreenTriage>> = await runGreenTriage(a.root, cell, { now: io.now, machine, look, line: hasLine, onBoard: id => byId.has(id), bodies: values.triage_bodies }, values).catch((e: unknown) => { if (unread) return { why: unread.message }; throw e; });
+    if (unread && !card) return stopped();
     answers.push(card ? card.body === values.triage_bodies.person ? { cell: c.id, verdict: 'person', body: card.body, why: `${card.verdict}: ${card.why}` } : { cell: c.id, verdict: card.verdict, body: card.body, why: card.why } : why === 'no brain has room for a look' ? { cell: c.id, later: true } : { cell: c.id, why });
+    if (unread) return stopped();
   }
   return answers;
 }
 function sceneText(a: TriageAsk, scenes: readonly string[], git: ReturnType<typeof gitAt>, room: number): string {
   let text = ''; for (const s of scenes) {
-    const id = s.split('/').at(-1)!, r = git(['grep', '-lE', `id: *['"\`]${id.replace(/\W/gu, '\\$&')}['"\`]`, a.main, '--', 'src/ux-sim/sim-world']), file = r.status === 0 ? r.stdout.split('\n')[0]?.replace(`${a.main}:`, '') : '';
-    const body = file ? git(['show', `${a.main}:${file}`]) : null; text += body?.status === 0 ? `\n### ${file}\n${numbered(body.stdout).map(l => l.slice(0, 400)).join('\n')}\n` : `\n### ${s}: no file on main has it\n`;
+    const id = s.split('/').at(-1)!, r = git(['grep', '-lE', `id: *['"\`]${id.replace(/\W/gu, '\\$&')}['"\`]`, a.main, '--', 'src/ux-sim/sim-world']); if (r.status !== 0 && r.status !== 1) throw new MainUnread(`main ${a.main.slice(0, 12)} could not be searched`); // not-policy: length of a short commit name
+    const file = r.status === 0 ? r.stdout.split('\n')[0]?.replace(`${a.main}:`, '') : '';
+    const body = file ? textsOf(a.repo, a.main, [file]).get(file) : undefined; text += body !== undefined ? `\n### ${file}\n${numbered(body).map(l => l.slice(0, 400)).join('\n')}\n` : `\n### ${s}: no file on main has it\n`;
   }
   return text.slice(0, Math.max(0, room));
 }

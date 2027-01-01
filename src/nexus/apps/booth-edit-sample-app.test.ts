@@ -14,6 +14,7 @@ import { loadPluginManifestFromDir } from '../../plugins/core/manifest.js';
 import {
   buildMaskPayload,
   createEnterpriseMarketListing,
+  estimateBoothEditCost,
   runBoothEditWorkflow,
   type BoothDesktopBridge,
   type BoothEditProxyRequest,
@@ -49,8 +50,12 @@ describe('BOOTH-EDIT-SAMPLE-APP (0.4.17 P0): booth photo mask -> BYOK edit -> GL
     const proxyCalls: BoothEditProxyRequest[] = [];
     const savedFiles: Array<{ path: string; bytesBase64: string }> = [];
     const bucketUploads: Array<{ orgId: string; key: string; contentType: string }> = [];
+    const events: string[] = [];
 
     const bridge: BoothDesktopBridge = {
+      showEditCost(estimate) { events.push(`cost:${estimate.label}`); },
+      async snapshotProjectFile() { return null; },
+      async deleteProjectFile() {},
       async readProjectFile(relativePath) {
         return {
           fileName: relativePath,
@@ -69,6 +74,7 @@ describe('BOOTH-EDIT-SAMPLE-APP (0.4.17 P0): booth photo mask -> BYOK edit -> GL
         return { key, status: 201 };
       },
       async invokeAiProxy(_provider, request) {
+        events.push('proxy');
         proxyCalls.push(request);
         if (request.operation === 'inpaint') {
           return {
@@ -105,6 +111,8 @@ describe('BOOTH-EDIT-SAMPLE-APP (0.4.17 P0): booth photo mask -> BYOK edit -> GL
       bucketKey: 'orgs/org-k/files/booths/hall-a-edited.png',
     });
 
+    expect(events[0]).toBe(`cost:${estimateBoothEditCost(true).label}`);
+    expect(events.indexOf('proxy')).toBeGreaterThan(0);
     expect(result.mode).toBe('desktop-bridge');
     expect(result.loadedFile).toBe('booths/hall-a-draft.png');
     expect(result.maskStrokeCount).toBe(2);
@@ -127,6 +135,51 @@ describe('BOOTH-EDIT-SAMPLE-APP (0.4.17 P0): booth photo mask -> BYOK edit -> GL
       maxX: 120, // Source: 내부 문서 `ENTERPRISE-SPACE` §3j (mask box fixture)
       maxY: 120, // Source: 내부 문서 `ENTERPRISE-SPACE` §3j (mask box fixture)
     });
+  });
+
+  test('shows the brush cost before running and keeps the original picture after refusal or proxy failure', async () => {
+    const original = Buffer.from('original-picture').toString('base64');
+    let saved = 0;
+    let uploaded = 0;
+    let proxyCalls = 0;
+    const notices: string[] = [];
+    const bridge: BoothDesktopBridge = {
+      showEditCost(estimate) { notices.push(estimate.label); },
+      async snapshotProjectFile() { return null; },
+      async deleteProjectFile() {},
+      async readProjectFile() { return { fileName: 'source.png', mimeType: 'image/png', width: 100, height: 80, bytesBase64: original }; },
+      async writeProjectFile() { saved += 1; return { savedPath: 'out.png', bytes: 0 }; },
+      async uploadToOrgBucket() { uploaded += 1; return { key: 'out.png', status: 201 }; },
+      async invokeAiProxy() {
+        proxyCalls += 1;
+        return { ok: false, provider: 'higgsfield', keySource: 'member-byok', outputUrl: '', outputBase64: '', format: 'image/png' as const };
+      },
+    };
+    const input = { bridge, sourceRelativePath: 'source.png', strokes: [{ x: 10, y: 20, radius: 5 }], instruction: 'navy', generateGlb: false, outputRelativePath: 'out.png', orgId: 'org', bucketKey: 'out.png' } as const;
+    await expect(runBoothEditWorkflow(input)).rejects.toThrow('proxied booth image edit failed');
+    expect(notices).toEqual([estimateBoothEditCost(false).label]);
+    expect(saved).toBe(0);
+    expect(uploaded).toBe(0);
+    expect(proxyCalls).toBe(1);
+    await expect(runBoothEditWorkflow({ ...input, strokes: [{ x: 100, y: 20, radius: 5 }] })).rejects.toThrow('brush stroke');
+    expect(saved).toBe(0);
+    expect(uploaded).toBe(0);
+    expect(proxyCalls).toBe(1);
+    expect(Buffer.from(original, 'base64').toString()).toBe('original-picture');
+  });
+
+  test('legacy desktop bridge completes brush edit without snapshot or delete methods', async () => {
+    const calls: string[] = [];
+    const bridge: BoothDesktopBridge = {
+      async readProjectFile(path) { calls.push('read'); return { fileName: path, mimeType: 'image/png', width: 50, height: 50, bytesBase64: 'b3JpZw==' }; },
+      async invokeAiProxy(_provider, request) { calls.push(`proxy:${request.operation}`); return { ok: true, provider: 'higgsfield', keySource: 'member-byok', outputUrl: 'result', outputBase64: 'ZWRpdA==', format: 'image/png' }; },
+      async writeProjectFile(path, bytes) { calls.push(`write:${bytes}`); return { savedPath: path, bytes: 4 }; },
+      async uploadToOrgBucket(_org, key, bytes) { calls.push(`upload:${bytes}`); return { key, status: 201 }; },
+    };
+    const result = await runBoothEditWorkflow({ bridge, sourceRelativePath: 'in.png', strokes: [{ x: 5, y: 5, radius: 2 }], instruction: 'edit', generateGlb: false, outputRelativePath: 'out.png', orgId: 'org', bucketKey: 'out.png' });
+    expect(result.savedProjectPath).toBe('out.png');
+    expect(result.uploadedBucketKey).toBe('out.png');
+    expect(calls).toEqual(['read', 'proxy:inpaint', 'write:ZWRpdA==', 'upload:ZWRpdA==']);
   });
 
   test('falls back cleanly with Desktop guidance when PWA runs without desktop bridge', async () => {

@@ -223,7 +223,9 @@ export async function tune(root: string, now: number, period: number, add = regi
       if (guard == null || !Number.isFinite(step) || floor > ceiling) continue;
       const old = current(key), prior = old && rowLive(old, now) ? old : undefined;
       if (prior?.until) continue;
-      const from = opsNumber(key, root);
+      // A lever whose value left the policy file (12-29 05:55) ended the whole meeting as failed: it is named and the next lever is tried.
+      let from: number;
+      try { from = opsNumber(key, root); } catch (error) { log('no-value', { stage, key, error: String(error).slice(0, 200) }); continue; }
       const to = clampOpsNumber(key, Math.max(floor, Math.min(ceiling, from + step)));
       if (reverted.some(r => r.key === key && r.to === to)) { log('barred', { stage, key, to }); continue; }
       if ((to-from)*step <= 0 || Math.abs(to-from) > Math.abs(step)+Number.EPSILON) continue;

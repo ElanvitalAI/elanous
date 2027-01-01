@@ -64,12 +64,12 @@ export function NodeBodyBrainFold({ node, kind, context, onPick }: {
       <span className="w-10 text-text-tertiary">{name}</span>
       {control}
       <span className="font-mono text-text-primary">{label}</span>
-      <span className="rounded bg-surface px-1 text-[10px] text-text-tertiary">{inherited}</span>
+      <span className="rounded bg-surface px-1 text-[11px] text-text-tertiary">{inherited}</span>
     </div>
   );
   return (
     <details className="md:col-span-2 rounded-md border border-border px-2 py-1" data-testid="node-body-brain">
-      <summary className="cursor-pointer text-[10px] uppercase tracking-wide text-text-tertiary">몸·두뇌</summary>
+      <summary className="cursor-pointer text-[11px] uppercase tracking-wide text-text-tertiary">몸·두뇌</summary>
       <div className="mt-1 flex flex-col gap-1">
         {row('몸', view.body.label, view.body.inherited, (
           <select aria-label="몸" value={ownWith.body?.role ?? 'auto'} className="rounded border border-border bg-surface text-[11px]"
@@ -85,7 +85,7 @@ export function NodeBodyBrainFold({ node, kind, context, onPick }: {
             {models.map((m) => <option key={m} value={m}>{m}</option>)}
           </select>
         ), 'node-brain')}
-        {view.brain.why && <p className="pl-12 text-[10px] text-text-tertiary" data-testid="node-brain-why">왜: {view.brain.why}</p>}
+        {view.brain.why && <p className="pl-12 text-[11px] text-text-tertiary" data-testid="node-brain-why">왜: {view.brain.why}</p>}
         {row('effort', view.effort.label, view.effort.inherited, (
           <select aria-label="effort" value={ownWith.brain?.effort ?? 'auto'} className="rounded border border-border bg-surface text-[11px]"
             onChange={(e) => pick({ effort: e.target.value as BodyBrainChoice['effort'] })}>
@@ -93,8 +93,8 @@ export function NodeBodyBrainFold({ node, kind, context, onPick }: {
             {NODE_EFFORTS.map((x) => <option key={x} value={x}>{x}</option>)}
           </select>
         ), 'node-effort')}
-        {view.issues.map((issue) => <p key={issue} role="note" className="text-[10px] text-warning">{issue}</p>)}
-        {pickError && <p role="alert" className="text-[10px] text-error">{pickError}</p>}
+        {view.issues.map((issue) => <p key={issue} role="note" className="text-[11px] text-warning">{issue}</p>)}
+        {pickError && <p role="alert" className="text-[11px] text-error">{pickError}</p>}
       </div>
     </details>
   );

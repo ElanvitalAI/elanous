@@ -2,7 +2,7 @@
 // and the 3D room (second), a replayed meeting and a live one. A surface only draws what this returns; it never adds a line.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { CouncilRow } from './ledger.js';
+import { readCouncilRows, type CouncilRow } from './ledger.js';
 import { redactCouncilText } from './redact.js';
 
 export const EMPTY_ROOM_LABEL = '회의 없음';
@@ -55,6 +55,11 @@ function seatPosition(index: number, count: number, dimension: RoomDimension): r
   if (dimension === '2d') return [index, 0];
   const angle = (2 * Math.PI * index) / count;
   return [Math.round(Math.cos(angle) * 1000) / 1000, 0, Math.round(Math.sin(angle) * 1000) / 1000];
+}
+
+/** Shipped ledger entry: every surface starts here instead of constructing a parallel set of rows. */
+export function buildRoomViewFromLedger(ledgerPath: string, options: RoomOptions): RoomView {
+  return buildRoomView(readCouncilRows(ledgerPath), options);
 }
 
 export function buildRoomView(rows: readonly CouncilRow[], options: RoomOptions): RoomView {

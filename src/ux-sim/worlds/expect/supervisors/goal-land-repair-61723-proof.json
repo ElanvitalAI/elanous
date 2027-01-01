@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61723-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The proof runs direct and split module-relative policy reads through the ratchet while the shared resolver stays clear."
+    }
+  }
+}

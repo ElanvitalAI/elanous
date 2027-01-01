@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-93DC946E7815A19BA144CB5A-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The existing source-writer ladder check passes without changing unrelated repository content."
+    }
+  }
+}

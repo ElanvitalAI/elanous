@@ -376,8 +376,8 @@ export function GraphWizardChat({
               <p>만들고 싶은 일을 한 줄로 적으세요. 이어서 말하면 지금 그래프를 고칩니다.</p>
               <div className="mt-2 flex flex-wrap gap-1.5">
                 {WIZARD_EXAMPLES.map((example) => (
-                  <button key={example} type="button" onClick={() => { void send(example); }} disabled={busy}
-                    className="rounded-full border border-border px-2.5 py-1 text-left text-foreground hover:bg-muted disabled:opacity-50">{example}</button>
+                  <button key={example} type="button" onClick={() => { void send(t(example)); }} disabled={busy}
+                    className="rounded-full border border-border px-2.5 py-1 text-left text-foreground hover:bg-muted disabled:opacity-50">{t(example)}</button>
                 ))}
               </div>
             </li>
@@ -455,29 +455,30 @@ export function GraphWizardChat({
 
 /** The prominent «말로 만들기» entry above the graph list — one line, example chips, «만들기». */
 export function GraphWizardEntry({ onStart }: { onStart: (prompt: string) => void }) {
+  const t = useWords();
   const [text, setText] = useState('');
   const [hint, setHint] = useState<string | null>(null);
   function start(value: string) {
-    if (!value.trim()) { setHint('무엇을 만들지 한 줄로 적어 주세요.'); return; }
+    if (!value.trim()) { setHint(t('Write in one line what to make.')); return; }
     setHint(null);
     onStart(value.trim());
   }
   return (
-    <section aria-label="말로 만들기" data-testid="graph-wizard-entry" className="border-b border-border bg-primary/5 px-4 py-3">
-      <h2 className="text-sm font-semibold">말로 만들기</h2>
-      <p className="text-xs text-muted-foreground">하고 싶은 일을 말하면 그래프 초안이 생깁니다. 이어서 말하며 고치세요.</p>
+    <section aria-label={t('Make it by saying it')} data-testid="graph-wizard-entry" className="border-b border-border bg-primary/5 px-4 py-3">
+      <h2 className="text-sm font-semibold">{t('Make it by saying it')}</h2>
+      <p className="text-xs text-muted-foreground">{t('Say what you want done and a first graph appears. Go on talking to change it.')}</p>
       <form className="mt-2 flex flex-col gap-2 min-[640px]:flex-row min-[640px]:items-end" onSubmit={(event) => { event.preventDefault(); start(text); }}>
-        <textarea aria-label="만들고 싶은 일" value={text} rows={2} onChange={(event) => setText(event.target.value)}
+        <textarea aria-label={t('What to make')} value={text} rows={2} onChange={(event) => setText(event.target.value)}
           onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); start(text); } }}
-          placeholder="예: PR 리뷰하고 문제 없으면 머지"
+          placeholder={t('For example: {example}', { example: t(WIZARD_EXAMPLES[1]!) })}
           className="min-h-[2.5rem] flex-1 resize-none rounded border border-border bg-background px-2 py-1.5 text-sm text-foreground" />
-        <button type="submit" className="rounded bg-primary px-4 py-2 text-sm text-primary-foreground">만들기</button>
+        <button type="submit" className="rounded bg-primary px-4 py-2 text-sm text-primary-foreground">{t('Create')}</button>
       </form>
       {hint && <p role="status" className="mt-1 text-xs text-amber-500">{hint}</p>}
       <div className="mt-2 flex flex-wrap gap-1.5 text-xs">
         {WIZARD_EXAMPLES.map((example) => (
-          <button key={example} type="button" onClick={() => start(example)}
-            className="rounded-full border border-border px-2.5 py-1 hover:bg-muted">{example}</button>
+          <button key={example} type="button" onClick={() => start(t(example))}
+            className="rounded-full border border-border px-2.5 py-1 hover:bg-muted">{t(example)}</button>
         ))}
       </div>
     </section>

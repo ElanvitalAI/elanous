@@ -28,12 +28,12 @@ function world(cells: Record<string, string | null>, rows: Record<string, Row> =
   writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches: {}, pregates: {} }));
   writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: 'sim', paths: { local: { implement: 'capsule' }, spot: {} }, limited: {} }));
   const sent: string[] = [], landed = new Set<number>(), p = loadFleetConductorPolicy();
-  const ports = { hosts: () => ['pad'], preemptible: () => false, batchHost: (hostname: string) => ({ hostname, totalRamMb: 65536, freeRamMb: 65536, cpus: 32 }), accountPin: () => ({ account: null, why: 'sim' }),
+  const ports = { mail: () => true, hosts: () => ['pad'], preemptible: () => false, batchHost: (hostname: string) => ({ hostname, totalRamMb: 65536, freeRamMb: 65536, cpus: 32 }), accountPin: () => ({ account: null, why: 'sim' }),
     prView: () => null, missionAvailable: () => ({ door: 'native', why: 'sim' }), failureFacts: () => new Map(failures(root).map(r => [r.id, r])), mergedOnMain: (pr: number) => landed.has(pr),
     launch: (_h: string, _b: string, out: readonly { id: string }[]) => { sent.push(...out.map(g => names[g.id]!)); return { ok: true, detail: 'sim' }; }, ...over } as unknown as ConductorPorts;
   const place = (hours = 0) => { sent.length = 0;
     for (let i = 0; i < 4; i++) nodePlace({ dir, runId: 'sim', now: new Date(Date.parse(AT) + hours * HOUR + i * 60_000), ports,
-      policy: { ...p, placement: { ...p.placement, hostBatchesMax: 100, hostCoresPerBatch: 1 }, yield: { ...p.yield, explorationShare: 0, subagentShare: 0 } } } as ConductorDeps);
+      policy: { ...p, placement: { ...p.placement, hostBatchesMax: 100, hostCoresPerBatch: 1 }, yield: { ...p.yield, capsuleShare: 0, subagentShare: 0 } } } as ConductorDeps); // 출처: 내부 문서 `SIMKIT` §4 — fixture turns the capsule share off for deterministic placement (was explorationShare)
     return [...sent].sort(); };
   const events = () => readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as Record<string, any>);
   return { place, events, landed, id };
@@ -57,6 +57,10 @@ test('E1 · an open PR nobody lands holds the others for the policy window only'
   const hours = loadFleetConductorPolicy().placement.sameFailureWaitHours, rows = { A: { status: 'done', pr: 7, progressAt: AT } };
   expect(world({ A: LOST, B: LOST }, rows).place(hours - 1)).toEqual([]);
   expect(world({ A: LOST, B: LOST }, rows).place(hours + 1)).toEqual(['B']);
+  const active = world({ A: LOST, B: LOST }, { A: { status: 'placed', progressAt: AT } });
+  expect(active.place(0)).toEqual([]);
+  expect(active.place(hours - 1)).toEqual([]);
+  expect(active.place(hours + 1)).toEqual(['B']);
 });
 
 test('E2 · the same line with another commit or run id is one failure; another count or name is not', () => {
@@ -96,10 +100,10 @@ describe('conflicts with main', () => {
     nodePlace({ dir, runId: 'sim', now: new Date(Date.parse(AT) + 60_000), ports, policy: { ...p, placement: { ...p.placement, hostBatchesMax: 100, hostCoresPerBatch: 1, ...(max === undefined ? {} : { clashRepairsMax: max }) }, yield: { ...p.yield, explorationShare: 0, subagentShare: 0 } } } as ConductorDeps);
     const events = existsSync(join(dir, 'events.jsonl')) ? readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as Record<string, any>) : [];
     const said = events.find(e => e.kind === 'clash-repairs'), num = (ids: string[] = []) => ids.map(i => Number(i.slice(12)));
-    return { go: num(said?.go), beside: said?.beside, later: said?.later, twins: num((events.find(e => e.kind === 'same-failure-wait')?.goals ?? []).map((g: { cell: string }) => g.cell)) };
+    return { go: num(said?.go), beside: said?.beside, later: said?.later, held: Object.fromEntries(((events.find(e => e.kind === 'place-tick')?.holds ?? []) as { code: string; goals?: number }[]).filter(h => h.code.endsWith('-cap')).map(h => [h.code, h.goals])), twins: num((events.find(e => e.kind === 'same-failure-wait')?.goals ?? []).map((g: { cell: string }) => g.cell)) };
   }
   test('three PRs that conflict are three goals; three that one broken test of main failed are one', () => {
-    expect(prs({ 11: { files: ['a'] }, 12: { files: ['b'] }, 13: { files: ['c'] } })).toEqual({ go: [13, 12, 11], beside: 0, later: 0, twins: [] });
+    expect(prs({ 11: { files: ['a'] }, 12: { files: ['b'] }, 13: { files: ['c'] } })).toEqual({ go: [13, 12, 11], beside: 0, later: 0, held: {}, twins: [] });
     expect(prs({ 11: { files: ['a'], line: MAIN }, 12: { files: ['b'], line: MAIN }, 13: { files: ['c'], line: MAIN } }).twins).toEqual([12, 13]);
   });
   test('two PRs that change one file go one after the other, also when the first is already at work', () => {
@@ -108,7 +112,7 @@ describe('conflicts with main', () => {
   });
   test('what the release asks for goes first, then the newest, and no more than the limit at once', () => {
     const rows = { 11: { files: ['a'], title: 'fix it (CELL-TWO)' }, 12: { files: ['b'] }, 13: { files: ['c'] }, 14: { files: ['d'], title: 'fix it (CELL-ONE)' } };
-    expect(prs(rows, ['CELL-ONE', 'CELL-TWO'], 3)).toMatchObject({ go: [14, 11, 13], later: 1 });
+    expect(prs(rows, ['CELL-ONE', 'CELL-TWO'], 3)).toMatchObject({ go: [14, 11, 13], later: 1, held: { 'clash-cap': 1 } });
     expect(prs({ ...rows, 15: { files: ['e'], status: 'placed', batch: 'fc-1' } }, ['CELL-ONE', 'CELL-TWO'], 3)).toMatchObject({ go: [14, 11], later: 2 });
   });
 });

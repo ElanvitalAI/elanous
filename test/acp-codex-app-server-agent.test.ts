@@ -276,7 +276,7 @@ describe('CodexAppServerAgent · lifecycle observation', () => {
     const request = spyOn(h.client, 'request').mockImplementation(((method: string, ...args: unknown[]) =>
       method === 'turn/start'
         ? Promise.reject(error)
-        : originalRequest(method as never, ...(args as never))) as never);
+        : originalRequest(method, args[0])) as never);
     const prompt = h.agent.prompt(session, [{ type: 'text', text: 'secret-input' }], () => {});
     await expect(prompt).rejects.toThrow(remote);
     const failure = recorded.events.find((event) => event.event === 'prompt-failed')!;

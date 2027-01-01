@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/CONNECT-ASIDE-ABILITY-LIST": {
+      "expect": "green",
+      "reason": "browser aside-list prints every Aside ability from src/aside/ability-ledger.ts with yes or no and its scene through the shipped CLI entry.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

@@ -1,19 +1,23 @@
-import { classifyEnvelope, type BatchEnvelopeLite, type FleetConductorPolicy } from './index.js';
+import { causeElsewhere, runtimeLine } from '../../worker/repair-end.js';
+import { GREEN_EVIDENCE_PERMISSION } from '../failure-inbox/green-permission.js';
+import { childResultOf, classifyEnvelope, type BatchEnvelopeLite, type FleetConductorPolicy } from './index.js';
+import { causeInstruction } from './known-failure.js';
 import type { BatchRow, GoalRow } from './graph-nodes.js';
 import type { GoalOutcome } from './execution-yield.js';
 import { BODY, FINE, loadCausePolicy, nameFailures, UNNAMED } from './failure-causes.js';
 
 export function allowsEvidenceClose(g: GoalRow): boolean {
+  // Older goal rows can lack a done condition; that alone does not permit evidence close.
+  const done = g.done ?? '';
   // Require an affirmative permission and refuse explicit PR requirements, including negated permissions.
-  if (/\b(?:do not|don't|never|cannot|can't|must not|may not|not)\b[^.\n;]*\b(?:without (?:opening )?(?:a )?PR|no[- ]PR)\b|\bPR\s+(?:is\s+)?(?:required|mandatory)\b/i.test(g.done)) return false;
-  return /\b(?:may|can|allowed to)\b[^.\n;]*\bwithout (?:opening )?(?:a )?PR\b|\bno[- ]PR\s+(?:is\s+)?(?:allowed|permitted)\b/i.test(g.done)
-    || !!(g.kind === 'main-red' && g.external && g.why?.startsWith('failure-inbox '));
+  if (/\b(?:must|shall|required to|need to)\s+(?:open|create|submit)\s+(?:a\s+)?(?:pull request|PR)\b|\b(?:pull request|PR)\s+(?:is\s+)?(?:required|mandatory)\b|\b(?:requires?|must have)\s+(?:an?\s+)?(?:pull request|PR)\b|\b(?:do not|don't|never|cannot|can't|must not|may not|not)\b[^.\n;]*\b(?:without (?:opening )?(?:a )?PR|no[- ]PR)\b|\bPR\s+(?:is\s+)?(?:required|mandatory)\b/i.test(done)) return false;
+  return !!g.turn?.test || done.includes(GREEN_EVIDENCE_PERMISSION) || /\b(?:may|can|allowed to)\b[^.\n;]*\bwithout (?:opening )?(?:a )?PR\b|\bno[- ]PR\s+(?:is\s+)?(?:allowed|permitted)\b|\bif already green,\s*close without opening a PR\b/i.test(done);
 }
 
 export function evidenceCloseInstruction(g: GoalRow): string {
   const conditions = g.contract?.core ?? [];
   const end = conditions.length ? `\nBefore your final result, give exactly one line for each condition below: DONE_CONDITION <id> <proven|not-measured|not-done> <evidence or reason>. Never call an unmeasured condition proven. If any condition is not proven, say part in the pull request and name what remains.\n${conditions.map(c => `${c.id}: ${c.claim}`).join('\n')}\n` : '';
-  return end + (allowsEvidenceClose(g) ? `\nIf the done-when permits closing without a PR and the named tests pass, end with: CHILD_RESULT ${g.id} pr=none test-green <tested commit sha, 40 hex> <positive pass count> pass 0 fail\nHQ runs the test on main itself before it closes the goal.\n` : '');
+  return causeInstruction(g) + end + (allowsEvidenceClose(g) ? `\nIf the done-when permits closing without a PR and the named tests pass, end with: CHILD_RESULT ${g.id} pr=none test-green <tested commit sha, 40 hex> <positive pass count> pass 0 fail\nHQ runs the test on main itself before it closes the goal.\n` : '');
 }
 
 /** What HQ measures itself on the new head of a repair. */
@@ -68,7 +72,7 @@ export function noChange(e: BatchEnvelopeLite): boolean {
 
 /** The scene a worker names instead of a pull request: «CHILD_RESULT <cell> pr=none already-on-main <world/scene>». A claim, not a proof. */
 export const alreadyOnMain = (e: BatchEnvelopeLite, id: string): string | null =>
-  [...e.summary.matchAll(/^CHILD_RESULT (\S+) pr=none already-on-main (\S+\/\S+)/gmu)].filter(m => m[1] === id).at(-1)?.[2] ?? null;
+  [...`${e.summary}\n${e.reply ?? ''}`.replace(/ · last reply: /gu, '\n').matchAll(/^CHILD_RESULT (\S+) pr=none already-on-main (\S+\/\S+)/gmu)].filter(m => m[1] === id).at(-1)?.[2] ?? null;
 
 /** Failure classes that say no more than «nothing was changed». Any other class is why the body changed nothing, and is what the row says. */
 const OPEN_CAUSE = ['unclassified', 'no-diff', 'no-change'];
@@ -82,6 +86,72 @@ function savedClockCommit(e: BatchEnvelopeLite): boolean {
   return !!((local && local[1] === e.id && !local[3]!.includes('..')) || (remote && Number.isSafeInteger(Number(remote[1])) && !remote[3]!.includes('..')));
 }
 
+const MACHINE_FOOTER = /^(?:CAPSULE_NO_CHANGE\s|started-from=[a-f0-9]{40}$|handoff\s+\/\S+|CHILD_RESULT\s)/u;
+
+export function isSceneOrProofGoal(g: Pick<GoalRow, 'id' | 'kind' | 'scenesOnly' | 'goal' | 'contract'> | undefined): boolean {
+  if (!g) return false;
+  const name = g.contract?.goal ?? g.id;
+  return g.kind === 'sim-scene' || g.scenesOnly === true
+    || /^(?:GREEN-SCENE-|SCENE-AUTHOR-|SIM-SCENE-|PROOF-)/u.test(g.id)
+    || /^(?:GREEN-SCENE-|SCENE-AUTHOR-|SIM-SCENE-|PROOF-)/u.test(name)
+    || Boolean(g.goal && (/^Asks for: scenes only\b/mu.test(g.goal) || /^\s*"?goal"?:\s*"?(?:GREEN-SCENE-|SCENE-AUTHOR-|SIM-SCENE-|PROOF-)/mu.test(g.goal)));
+}
+
+export function isProductGoal(g: Pick<GoalRow, 'id' | 'contract' | 'goal'> | undefined): boolean {
+  if (!g) return false;
+  const name = g.contract?.goal ?? g.id;
+  return g.id.startsWith('PROMISE-KEPT-') || name.startsWith('PROMISE-KEPT-')
+    || Boolean(g.goal && /^\s*"?goal"?:\s*"?PROMISE-KEPT-/mu.test(g.goal));
+}
+
+/** A failure row keeps the last answer on ONE line behind `[last-answer] ` (withLastAnswer folds every line break), so there the marker stands
+ *  after a bold sign or the end of a sentence. Only that kept answer is opened this way: elsewhere a marker still begins its line. */
+function answerLines(answer: string, marker: 'PRODUCT' | 'PAST'): string[] {
+  const at = answer.indexOf('[last-answer] '), text = at < 0 ? answer.replaceAll('\\n', '\n').replace(/ · last reply: /gu, '\n')
+    : answer.slice(at + '[last-answer] '.length).replace(new RegExp(`(\\s)(?=\\*\\*${marker}:)|([.!?:)\`]\\s+)(?=${marker}:)`, 'gu'), '$1$2\n');
+  return text.split(/\r?\n/u);
+}
+
+export function extractAnswerMarker(answer: string, marker: 'PRODUCT' | 'PAST', maxChars = 2000): string | null {
+  if (!answer.trim()) return null;
+  const lines = answerLines(answer, marker);
+  const pattern = new RegExp(`^(?:\\*\\*)?(${marker}:)(?:\\*\\*)?(?:\\s+(.*)|\\s*)$`, 'u');
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i]!.trim();
+    const m = pattern.exec(trimmed);
+    if (!m) continue;
+    let body = (m[2] ?? '').trim();
+    if (trimmed.startsWith('**') && body.endsWith('**')) body = body.slice(0, -2).trim();
+    const parts = [body ? `${marker}: ${body}` : `${marker}:`];
+    if (!body) {
+      for (let j = i + 1; j < lines.length; j++) {
+        const next = lines[j]!.trim();
+        if (!next || MACHINE_FOOTER.test(next)) break;
+        parts.push(next);
+      }
+    }
+    const whole = parts.join('\n').trim();
+    const chars = [...whole];
+    return chars.length > maxChars ? chars.slice(0, maxChars).join('') : whole;
+  }
+  return null;
+}
+
+export function harvestAnswerFinding(g: GoalRow | undefined, e: BatchEnvelopeLite, maxChars = 2000, b?: BatchRow): { readonly cls: 'product-finding' | 'past-promise'; readonly text: string } | null {
+  if (!g || e.state === 'continue' || e.state === 'timeout' || e.state === 'refused') return null;
+  if (b?.produced?.[e.id] || (g.batch === b?.id && g.status === 'done' && g.pr) || savedClockCommit(e) || childResultOf(e.summary)?.pr) return null;
+  if (!noChange(e) && (e.state === 'done' || /CHILD_CLOCK_|COMMIT_ONLY_BRANCH/u.test(e.summary))) return null;
+  if (isSceneOrProofGoal(g)) {
+    const text = extractAnswerMarker(e.reply ?? '', 'PRODUCT', maxChars) ?? extractAnswerMarker(e.summary, 'PRODUCT', maxChars);
+    if (text) return { cls: 'product-finding', text };
+  }
+  if (isProductGoal(g)) {
+    const text = extractAnswerMarker(e.reply ?? '', 'PAST', maxChars) ?? extractAnswerMarker(e.summary, 'PAST', maxChars);
+    if (text) return { cls: 'past-promise', text };
+  }
+  return null;
+}
+
 /** Snapshot every goal, including ones whose mutable goal row has disappeared. */
 export function harvestOutcomes(b: BatchRow, goals: Record<string, GoalRow>, envelopes: readonly BatchEnvelopeLite[], p: FleetConductorPolicy, now: Date, missing = 'batch finished without an envelope for this goal',
   environment: ReadonlyMap<string, string> = new Map()): GoalOutcome[] {
@@ -91,10 +161,16 @@ export function harvestOutcomes(b: BatchRow, goals: Record<string, GoalRow>, env
     if (!e && previous) return previous;
     const g = goals[goal];
     const failure = e ? classifyEnvelope(e.summary, p) : null;
-    const cls = environment.has(goal) ? 'environment' : !e ? 'lost' : e.state === 'continue' ? (savedClockCommit(e) ? 'continue' : 'agent-fail') : b.produced?.[goal] || (g?.batch === b.id && g.status === 'done' && g.pr) ? 'pr' : handedOver(g, b.id) ? 'handed-over' : evidenceClose(g, e) ? 'closed-with-evidence' : noChange(e) && (e.state === 'done' || !failure || OPEN_CAUSE.includes(failure.cls)) ? 'no-change'
+    const finding = !environment.has(goal) && e && !handedOver(g, b.id) && !evidenceClose(g, e)
+      ? harvestAnswerFinding(g, e, p.autopsy.findingMaxChars ?? 2000, b)
+      : null;
+    const cls = environment.has(goal) ? 'environment' : !e ? 'lost' : e.state === 'continue' ? (savedClockCommit(e) ? 'continue' : 'agent-fail') : b.produced?.[goal] || (g?.batch === b.id && g.status === 'done' && g.pr) ? 'pr' : handedOver(g, b.id) ? 'handed-over' : evidenceClose(g, e) ? 'closed-with-evidence' : finding ? finding.cls : noChange(e) && (e.state === 'done' || !failure || OPEN_CAUSE.includes(failure.cls)) ? 'no-change'
       : g?.batch === b.id && g.status === 'done' && g.why?.startsWith('not opened:') ? 'verified-elsewhere'
       : e.state === 'timeout' ? 'timeout' : e.state === 'refused' ? 'preflight' : p.autopsy.classes.find(c => c.cls === failure?.cls)?.outcome ?? 'agent-fail';
-    return { goal, ...(e ? { reportedReason: e.reportedReason ?? '', failureStage: e.stage ?? 'unclassified', bodyLastLine: (e.reply || e.summary || '').trim().split(/\r?\n/).at(-1) ?? '' } : {}), ...(e?.graphRunId ? { graphRunId: e.graphRunId } : {}), ...(e?.stageTimings ? { stageTimings: e.stageTimings } : {}), class: cls, reason: e ? e.summary || (e.reason !== 'ok' && e.reason) || `empty envelope summary (${e.state})` : missing,
+    const bodyLines = (e?.reply ?? '').trim().split(/\r?\n/u).filter(line => line.trim() && !runtimeLine(line) && !/^(?:CAPSULE_NO_CHANGE\b|CHILD_RESULT\s+\S+\s+pr=none\s+implement-abort=|started-from=|handoff \/)/u.test(line) && !(e && noChange(e) && /^(?:graph \S+ · engine |(?:failed node .*?: )?implement-abort=[a-z-]+(?:\s|$))/u.test(line)));
+    const keptAnswer = / · last reply: ([^\n]*)/u.exec(e?.summary ?? '')?.[1];
+    const bodyLastLine = bodyLines.at(-1) ?? keptAnswer ?? (e && noChange(e) ? '(silent)' : (e?.summary ?? '').trim().split(/\r?\n/u).at(-1) ?? '');
+    return { goal, ...(e ? { reportedReason: e.reportedReason ?? '', failureStage: e.stage ?? 'unclassified', bodyLastLine } : {}), ...(e?.graphRunId ? { graphRunId: e.graphRunId } : {}), ...(e?.stageTimings ? { stageTimings: e.stageTimings } : {}), class: cls, reason: finding ? finding.text : e ? e.summary || (e.reason !== 'ok' && e.reason) || `empty envelope summary (${e.state})` : missing,
       wallMin: measured(e?.measurement?.minutes) ?? measured((now.getTime() - Date.parse(b.at)) / 60_000),
       peakRssMb: measured(e?.rssPeakMb) ?? measured(e?.measurement?.rss_mb),
       ...(measured(e?.toolCalls) !== null || measured(e?.measurement?.tool_calls) !== null ? { toolCalls: measured(e?.toolCalls) ?? measured(e?.measurement?.tool_calls) } : {}),
@@ -109,6 +185,23 @@ export function harvestOutcomes(b: BatchRow, goals: Record<string, GoalRow>, env
   return rows;
 }
 
+/** A-FAILURE-SAYS-WHAT-FAILED: the line a failure record starts with. A body's last sentence («Added and committed the missing scene») says neither
+ *  what failed nor what was asked. null = nothing failed: the goal was split, its test is green, or a repair named a cause elsewhere. */
+export function failureLine(row: Pick<GoalOutcome, 'goal' | 'reason'>, asked = ''): string | null {
+  const lines = row.reason.trim().split(/\r?\n/u);
+  // Capsule replies prepend `started-from=<sha>` (and optional handoff) before the real summary; strip them so failure-inbox records the failure line, not the base commit marker.
+  while (lines.length && (!lines[0]!.trim() || /^(?:started-from=[a-f0-9]{40}|handoff \/\S+ \(\d+ files?\))$/u.test(lines[0]!.trim()))) lines.shift();
+  const said = lines.join('\n').trim() || 'Failure without detail';
+  if (/(?:^|· )decompose \S+: split into \d+ pieces/u.test(said) || /\btest-green [a-f0-9]{40} [1-9]\d* pass 0 fail\b/u.test(said)) return null;
+  const check = /· failed check: ([^\n]+?)(?= · (?:turns|session|last reply|pr) |$)/mu.exec(said)?.[1];
+  if (check) return `The check of ${row.goal} failed: ${check}`;
+  if (causeElsewhere(said)) return null;
+  if (!/done without artifact: there is no commit and no changed file/u.test(said)) return said;
+  const tool = / · last tool ([^\n]+?)\)(?: · |$)/mu.exec(said)?.[1], done = asked.replace(/\s+/gu, ' ').trim().slice(0, 160); // not-policy: length of one line
+  const reply = / · last reply: ([^\n]*)/u.exec(said)?.[1]?.trim();
+  return `${row.goal} changed nothing · asked for: ${done || 'not on its row'}${tool ? ` · last tool ${tool}` : ''}${reply ? ` · last reply: ${reply}` : ''}`;
+}
+
 const SPLIT = 'split into ';
 /** The body is done and HQ has its work: a commit HQ is still publishing, or a split whose cells are on the board. Not a failure. */
 const handedOver = (g: GoalRow | undefined, batch: string): boolean => g?.batch === batch && (g.status === 'ship' || g.status === 'outer-check' || g.clockResume === true || g.why?.startsWith(SPLIT));
@@ -121,7 +214,9 @@ export function settleOutcomes(batches: Record<string, BatchRow>, goals: Record<
     if (!batch.outcomes) continue;
     for (const row of batch.outcomes) if (row.class === 'handed-over' && !handedOver(goals[row.goal], batch.id)) {
       const g = goals[row.goal];
-      if (g?.batch === batch.id && g.pr) row.class = 'pr'; else row.class = 'agent-fail';
+      if (g?.batch === batch.id && g.pr) row.class = 'pr';
+      else if (g?.batch === batch.id && g.status === 'done' && g.terms?.commitOnly && g.commit?.head && g.ship?.head === g.commit.head && g.ship.expectedHead === g.commit.head) row.class = 'commit';
+      else row.class = 'agent-fail';
     }
     nameFailures(batch.outcomes, policy);
     for (const row of batch.outcomes) if (row.cause === UNNAMED && !row.told) unheard.push({ batch, row });

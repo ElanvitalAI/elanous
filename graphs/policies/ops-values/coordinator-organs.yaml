@@ -1,2 +1,2 @@
 keys:
-  coordinator-organs.yaml#mail_route.goal_cell.on: { type: int, min: 0, max: 1, owner: OP }
+  coordinator-organs.yaml#mail_route.goal_cell.on: { type: int, min: 0, max: 1, owner: OP, reach: headquarters}

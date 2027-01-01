@@ -272,4 +272,4 @@ export function writeBaseCacheOk(body: string, rc: number): string {
 }
 
 export { acquireSlot, admitSlot, bodyCheckGb, seenSizeGb, liveEntries, releaseSlot } from './slot-ledger.js';
-export type { AcquireResult, HostMemory, SlotEntry, SlotPorts, SlotVerdict } from './slot-ledger.js';
+export type { AcquireResult, HeavyWorkLane, HeavyWorkReceipt, HostMemory, SlotEntry, SlotPorts, SlotVerdict } from './slot-ledger.js';

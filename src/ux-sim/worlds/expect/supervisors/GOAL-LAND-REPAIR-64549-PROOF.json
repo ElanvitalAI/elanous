@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64549-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-64549-PROOF",
+      "reason": "TC super-agent drops scale-dispatch and DSP fleet line relays verified TC front-red prescriptions on main."
+    }
+  }
+}

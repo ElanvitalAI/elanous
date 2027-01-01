@@ -12,6 +12,8 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
+import { useWords } from '@/lib/screen-words';
+import { MODEL_TIER_LABELS } from '@/lib/model-tier-spec';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import {
   applyBudgetFallback,
@@ -36,6 +38,7 @@ export interface BudgetGuardWatcherProps {
 const DEFAULT_POLL_MS = 60_000;
 
 export function BudgetGuardWatcher(props: BudgetGuardWatcherProps): React.ReactNode {
+  const t = useWords();
   const { pollMs = DEFAULT_POLL_MS, onAdjustCap } = props;
   const { config } = useDaemon();
   const [status, setStatus] = useState<BudgetStatusBody | null>(null);
@@ -68,7 +71,7 @@ export function BudgetGuardWatcher(props: BudgetGuardWatcherProps): React.ReactN
       if (choice === 'continue') {
         dismissBudget(status.monthYYYYMM, status.status === 'ok' ? 'warning' : status.status);
         setStatus({ ...status, status: 'ok' }); // local-state hide
-        toast.message('Continuing at current tier — elanous will nag again at next threshold.');
+        toast.message(t('Nothing changed. Elanous tells you again at the next limit.'));
         return;
       }
       const result = await applyBudgetFallback(
@@ -79,18 +82,18 @@ export function BudgetGuardWatcher(props: BudgetGuardWatcherProps): React.ReactN
         tier,
       );
       if (result === 'synced') {
-        toast.success(`Switched STT/LLM/TTS to ${tier}.`);
+        toast.success(t('Listening, thinking and speaking now use «{name}».', { name: t(MODEL_TIER_LABELS[tier]) }));
       } else if (result === 'offline') {
-        toast.error('Daemon offline — change saved locally, will sync when online.');
+        toast.error(t('Elanous is not answering. The choice is kept here and sent when it is back.'));
       } else {
-        toast.error(`Budget fallback failed: ${result}.`);
+        toast.error(t('Not changed. Try again in a moment.'), { description: result });
       }
       // Mark dismissed for this month+status so the modal doesn't
       // re-open on the next poll while the spend keeps climbing.
       dismissBudget(status.monthYYYYMM, status.status === 'ok' ? 'warning' : status.status);
       setStatus({ ...status, status: 'ok' });
     },
-    [config.baseUrl, config.token, status],
+    [config.baseUrl, config.token, status, t],
   );
 
   const handleDismiss = useCallback((): void => {

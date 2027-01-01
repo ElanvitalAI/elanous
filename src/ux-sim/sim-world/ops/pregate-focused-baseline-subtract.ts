@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readPregateReceipt } from '../../../kit/receipt/index.js';
 import { redVerdict } from '../../../land-graph/red-receipt.js';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runPregateLightJob } from '../../../kit/gate-desk/live.js';
 import type { SimWorldScenario } from '../types.js';
@@ -31,9 +31,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (mode === 'fixed') put('src/with space/calc.test.ts', mainTest.replace('toBe(2)', 'toBe(1)'));
       put('src/with space/calc.ts', `export const value = ${extra ? 3 : 2};\n`);
       if (extra) put('src/with space/calc.test.ts', mainTest + "test('new failure', () => expect(3).toBe(4));\n");
-      // A run of many tests ends with bun printing every failure again without its file: the last file read here is new on this head.
-      if (mode === 'recap') put('src/with space/calc.test.ts', mainTest);
-      if (mode === 'recap') put('src/with space/zz-last.test.ts', "import { expect, test } from 'bun:test';\n" + Array.from({ length: 40 }, (_, i) => `test('ok ${i}', () => expect(1).toBe(1));\n`).join(''));
+      // A run of many tests ends with bun printing every failure again without its file: this one is long enough for that.
+      if (mode === 'recap') put('src/with space/calc.test.ts', mainTest + Array.from({ length: 40 }, (_, i) => `test('ok ${i}', () => expect(1).toBe(1));\n`).join(''));
       // Main fails «main failure» in calc.test.ts; this head breaks a test of the same name in another file.
       if (mode === 'same-name') { put('src/with space/calc.test.ts', mainTest); put('src/with space/twin.test.ts', "import { expect, test } from 'bun:test';\ntest('main failure', () => expect(1).toBe(2));\n"); }
       git('add', '-A'); git('commit', '--allow-empty', '-qm', 'change'); const head = git('rev-parse', 'HEAD');
@@ -56,11 +55,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         const reason = mode === 'timeout' ? 'TIMEOUT' : 'worktree add failed';
         if (!('rc' in result) || result.rc !== null || receipt.status !== 'ERROR' || !receipt.failure?.includes(reason)
           || readPregateReceipt(dir) || !parsed || redVerdict(parsed)?.kind !== 'infra-only') errors.push(`whole result: expected valid ${mode} infrastructure receipt, observed ${JSON.stringify({ result, receipt, parsed })}`);
+      } else if (mode === 'fixed') {
+        // GREEN-NEEDS-NO-MAIN-RUN: nothing failed here, so main is not asked and the receipt says so.
+        const said = receipt.focusedBaseline;
+        if (existsSync(join(dir, 'baseline-focused.raw')) || !said?.mainNotRun || said.mainFiles?.length || said.newRed?.length || parsed?.focusedBaseline?.mine !== 0)
+          errors.push(`whole result: expected a green run without a run of main, observed ${JSON.stringify(said) ?? 'undefined'}`);
       } else {
         const raw = readFileSync(join(dir, 'baseline-focused.raw'));
         const baseline = parsed?.focusedBaseline;
         if (!raw.includes('(fail) main failure') || createHash('sha256').update(raw).digest('hex') !== receipt.rawSha256['baseline-focused.raw']
-          || baseline?.mine !== (extra || mode === 'same-name' ? 2 : mode === 'fixed' ? 0 : 1) || baseline.onMain !== 1
+          || baseline?.mine !== (extra || mode === 'same-name' ? 2 : 1) || baseline.onMain !== 1
           || baseline.newFailures.length !== (extra || mode === 'same-name' ? 1 : 0)) errors.push(`whole result: expected valid ${mode} baseline evidence, observed ${JSON.stringify(baseline) ?? 'undefined'}`);
       }
       return { result, receipt };
@@ -70,7 +74,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const recap = run('107', 'recap');
     if (JSON.stringify(recap.receipt.focusedBaseline?.newRed) !== '[]' || recap.receipt.focusedBaseline?.preexisting?.length !== 1
       || !/tests? failed:/.test(readFileSync(join(recap.receipt.rawDir, 'focused.raw'), 'utf8'))) errors.push(`whole result: expected recap baseline only with a failure summary, observed ${JSON.stringify(recap.receipt.focusedBaseline) ?? 'undefined'}`);
-    git('rm', '-q', 'src/with space/zz-last.test.ts');
     const twin = run('108', 'same-name');
     if (JSON.stringify(twin.receipt.focusedBaseline?.newRed) !== '["src/with space/twin.test.ts > main failure"]') errors.push(`whole result: expected twin.test.ts failure as new, observed ${JSON.stringify(twin.receipt.focusedBaseline?.newRed) ?? 'undefined'}`);
     git('rm', '-q', 'src/with space/twin.test.ts');

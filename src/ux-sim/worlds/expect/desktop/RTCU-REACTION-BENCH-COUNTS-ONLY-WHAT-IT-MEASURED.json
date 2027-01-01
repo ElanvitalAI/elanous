@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/RTCU-REACTION-BENCH-COUNTS-ONLY-WHAT-IT-MEASURED": {
+      "expect": "green",
+      "greenSince": "2026-12-31 RTCU-REACTION-BENCH-COUNTS-ONLY-WHAT-IT-MEASURED",
+      "reason": "The command runs and retains synthetic trials, reports measured shares and rejects malformed receipts."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64986-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31 GOAL-LAND-REPAIR-64986-PROOF",
+      "reason": "The repair guards the optional shipment policy before reading gitSsh, and the proof runs the repaired supervisor through both simulation engines."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-GOODBYE-BUDGET-IN-OLD-BASH": {
+      "expect": "green",
+      "reason": "With EPOCHREALTIME empty, slow goodbye steps finish within the 30s budget and name unfinished steps on stderr.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

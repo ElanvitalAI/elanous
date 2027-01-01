@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64548-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-64548",
+      "reason": "The reminder API and current automation rules run together."
+    }
+  }
+}

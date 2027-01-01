@@ -53,6 +53,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return simWorldFailure('last-row age not measured', 'last-row age not measured');
     writeFileSync(join(ledgerDir, 'fired.json'), JSON.stringify({ progressAt: new Date(now - 60_000).toISOString() }));
     const incidentRoot = join(ctx.universeRoot, 'state');
+    const unmodifiedProbe = parseCanaryPack(readFileSync(join(repo, 'graphs/policies/rail-canary.yaml'), 'utf8')).pack?.probes.find(p => p.id === 'land-tick-age');
+    if (!unmodifiedProbe) return simWorldFailure('unmodified canary policy invalid', 'unmodified canary policy invalid');
+    const landAge = readProbe(unmodifiedProbe, canaryDeps, new Date(now)).value;
+    if (landAge !== 1)
+      return simWorldFailure(`expected fired.json land-tick-age 1 minute; observed ${String(landAge)}`, `expected fired.json land-tick-age 1 minute; observed ${String(landAge)}`);
+    const stall = tickRailStallIncident(incidentRoot, new Date(now));
+    if (stall.train !== 16)
+      return simWorldFailure(`expected train.jsonl last-row age 16 minutes; observed ${String(stall.train)}`, `expected train.jsonl last-row age 16 minutes; observed ${String(stall.train)}`);
+    if (stall.land !== 1)
+      return simWorldFailure(`expected land-tick-age 1 minute; observed ${String(stall.land)}`, `expected land-tick-age 1 minute; observed ${String(stall.land)}`);
     const tick = () => tickRailWatch({ stateRoot: incidentRoot, now: () => new Date(now), installedSha: () => null,
       runSmokes: () => [], landedBetween: () => null, post: () => {}, recipients: [],
       landingStall: t => { tickRailStallIncident(incidentRoot, t); } });

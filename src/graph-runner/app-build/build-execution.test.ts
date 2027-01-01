@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, realpathSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -164,6 +164,17 @@ test('private byte checkpoints survive a fresh host but never count as sandbox e
   expect(await restarted.load(grant)).toEqual({ planDigest: sha('plan'), files });
   await restarted.materialize(grant, files, {});
   expect(h.commands).toHaveLength(1);
+});
+
+test('build diagnostics mask encoded detector matches without changing the test result', async () => {
+  const h = setup(); const grant = await h.host.reserve(h.grant.ownerId, h.grant.runId, h.grant.appSlug);
+  const encoded = Buffer.from('sk-' + randomBytes(24).toString('hex')).toString('base64');
+  const host = createBuildExecution({ ...h.options, shell: (async () => ({ outcome: 'exit', exitCode: 1,
+    stdout: 'diagnostic ' + encoded, stderr: '', elapsedMs: 0, approvalKey: 'synthetic', sandboxed: true, sandboxTool: 'sandbox-exec', truncated: false })) as typeof runShell });
+  const report = await host.verify(grant, [{ path: 'fixture.test.ts', content: 'export {}' }]);
+  expect(report.passed).toBe(false);
+  expect(report.diagnostic.includes(encoded)).toBe(false);
+  expect(report.diagnostic).toContain('[redacted');
 });
 
 test('unsupported sandbox platforms fail closed without a shell or app artifact', async () => {

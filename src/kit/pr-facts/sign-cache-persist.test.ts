@@ -6,6 +6,7 @@ import { describe, expect, test } from 'bun:test';
 import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { simWorldScenarios as contendedWalkScenarios } from '../../ux-sim/sim-world/judge/judge-collect-contended-walk.js';
 import { collectPrFacts, type CollectorDeps } from '../../judge-butler/collector.js';
 import { indexLandLedger } from '../../land-graph/ledger-index.js';
 import { simSceneIndex } from '../requirement-judge/sim-evidence-scenes.js';
@@ -310,6 +311,16 @@ test('bounded inline migration preserves checks, marks and original row content'
   expect(readdirSync(lists)).toHaveLength(1);
 });
 
+test('PR collection scene completes a contended walk and preserves its records', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'judge-collect-pr-'));
+  try {
+    const scenario = contendedWalkScenarios[0]!;
+    const result = await scenario.run({ universeRoot: root, engine: 'legacy', seed: 1, world: 'judge', scenarioId: scenario.id,
+      recorder: { event() {} } } as unknown as Parameters<typeof scenario.run>[0]);
+    expect(result).toEqual({ ok: true });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60_000);
+
 test('flush removes an unreferenced list but retains a named list', () => {
   const index = new Map([['A', 'judge']]);
   const w = world(100, { scenes: () => index });
@@ -319,4 +330,16 @@ test('flush removes an unreferenced list but retains a named list', () => {
   const unused = `${'f'.repeat(64)}.json`; writeFileSync(join(dir, unused), '[]');
   const t = w.tick(); t.cache.beginPass(); t.cache.flush(true);
   expect(readdirSync(dir)).toEqual([live]);
+});
+
+test('scene index stamp tracks mutations to the same map', () => {
+  const index = new Map([['ONE', 'supervisors']]);
+  const original = sceneIndexStamp(index);
+  index.set('ONE', 'ops');
+  expect(sceneIndexStamp(index)).not.toBe(original);
+  index.set('TWO', 'supervisors');
+  expect(sceneIndexStamp(index)).not.toBe(original);
+  index.delete('TWO');
+  index.set('ONE', 'supervisors');
+  expect(sceneIndexStamp(index)).toBe(original);
 });

@@ -22,9 +22,12 @@
 //   the hook hands the row up (COS → OP) with the reason.
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { createHash, randomUUID } from 'node:crypto';
+import { tryAdvisoryFileLock } from '../../storage/advisory-file-lock.js';
 import type { Lever } from './rx-sub-hook.js';
 // #47893 pregate release-build-gate: never sources.ts (its main-guarded await breaks a require() in the bundle)
 import { loadCoordinatorOrganPolicy } from './coordinator-organ-policy.js';
+import { refusalEvents } from '../../land-graph/refusal-reader.js';
 
 const MIN_MS = 60_000; // not-policy: unit conversion
 const HOUR_MS = 60 * MIN_MS; // not-policy: «the last hour» = the TC row's own hour (tc-stage-jam per_stage_hour_max window)
@@ -32,7 +35,7 @@ const LIST_MAX = 10; // not-policy: one pull names at most this many heads (the 
 
 // ── land-repair-lane (TRAIN-MANAGER) ────────────────────────────────────────────────────────────────────────────────────────────
 
-export interface LandRow { readonly at: string; readonly pr: number; readonly head: string; readonly event: string; readonly action?: string; readonly cls?: string; readonly why?: string; readonly verdict?: string; readonly synthetic?: boolean; readonly persist?: boolean }
+export interface LandRow { readonly at: string; readonly pr: number; readonly head: string; readonly event: string; readonly action?: string; readonly cls?: string; readonly why?: string; readonly verdict?: string; readonly until?: string; readonly synthetic?: boolean; readonly persist?: boolean }
 export interface RepairFact { readonly at: string; readonly pr: number; readonly head: string }
 export interface WakeEntry { readonly pr: number; readonly head: string; readonly at: string; readonly freshness?: true }
 export interface LandRepairPorts {
@@ -46,8 +49,7 @@ export interface LandRepairPorts {
   churnClasses: readonly string[];
 }
 
-const isLedgerRefusal = (r: LandRow): boolean =>
-  r.event === 'refused' || (r.event === 'decision' && (r.action === 'refuse' || r.action === 'skip'));
+import { isLedgerRefusal } from '../../land-graph/refusal-events.js';
 
 const isTrainRefusal = (r: LandRow): boolean =>
   r.event === 'train.parked' || r.event === 'train.hold' || r.event === 'train.conflict' || (r.event === 'train.shard' && r.verdict === 'red');
@@ -85,8 +87,7 @@ export function landRepairPlan(p: Pick<LandRepairPorts, 'churnClasses'> & { ledg
   const hour = rows.filter(r => isLedgerRefusal(r) && inHour(r.at));
   const trainHour = (p.train ?? []).filter(r => !r.synthetic && !r.persist && isTrainRefusal(r) && inHour(r.at));
   const classes = new Map<string, number>();
-  for (const r of hour) classes.set(r.cls ?? 'unclassified', (classes.get(r.cls ?? 'unclassified') ?? 0) + 1);
-  for (const r of trainHour) {
+  for (const r of refusalEvents(rows, trainAll, nowMs - HOUR_MS, nowMs + 1)) {
     const cls = r.cls || (typeof r.why === 'string' && r.why.split(/[:·(]/u)[0]?.trim().slice(0, 40)) || r.event;
     classes.set(cls, (classes.get(cls) ?? 0) + 1);
   }
@@ -119,7 +120,8 @@ export function landRepairPlan(p: Pick<LandRepairPorts, 'churnClasses'> & { ledg
 
 export function landRepairLaneLever(ports: LandRepairPorts, prIds?: readonly number[], conflicts?: readonly RepairFact[]): Lever {
   return (_rx, now) => {
-    const plan = landRepairPlan({ conflicts, churnClasses: ports.churnClasses, ledger: ports.ledger(), train: ports.train?.(), repairs: ports.repairRows(), excluded: ports.excluded(), wake: ports.wake() }, now.getTime());
+    const train = ports.train?.() ?? [];
+    const plan = landRepairPlan({ conflicts, churnClasses: ports.churnClasses, ledger: ports.ledger(), train, repairs: ports.repairRows(), excluded: ports.excluded(), wake: ports.wake() }, now.getTime());
     if (prIds) {
       plan.heads = plan.heads.filter(h => prIds.includes(h.pr));
       plan.prune = plan.prune.filter(key => prIds.includes(Number(key.split('@')[0])));
@@ -130,7 +132,13 @@ export function landRepairLaneLever(ports: LandRepairPorts, prIds?: readonly num
     const prunedNote = pruned.size ? ` · pruned from the wake ${[...pruned].map(k => `#${k.split('@')[0]}`).join(', ')}` : '';
     if (!plan.heads.length) {
       if (pruned.size) ports.writeWake(kept);
-      return { ok: false, why: `nothing for the repair lane — churn heads in the hour: excluded ${plan.skipped.excluded} · held ${plan.skipped.held} · already taken ${plan.skipped.taken} · refusals in the hour: ${top} (the jam is not the lane's)${prunedNote}` };
+      const backoff = [...new Set(train.filter(r => r.event === 'train.loop-backoff' && !r.synthetic && !r.persist &&
+        Number.isSafeInteger(r.pr) && r.pr > 0 && (!prIds || prIds.includes(r.pr)) &&
+        Number.isFinite(Date.parse(r.at)) && Date.parse(r.at) <= now.getTime() &&
+        typeof r.until === 'string' && Date.parse(r.until) > now.getTime()).map(r => r.pr))].slice(0, LIST_MAX);
+      // This is a ledger observation, not proof it remains blocked: an outage recovery can clear it early.
+      const backoffNote = backoff.length ? ` · queue backoff reported: ${backoff.map(pr => `#${pr}`).join(', ')}` : '';
+      return { ok: false, why: `nothing for the repair lane — churn heads in the hour: excluded ${plan.skipped.excluded} · held ${plan.skipped.held} · already taken ${plan.skipped.taken} · refusals in the hour: ${top} (the jam is not the lane's)${prunedNote}${backoffNote}` };
     }
     // Preserve unrelated pending entries: the live wake writer keeps at most 50.
     // Replacing an entry for the same PR costs no additional slot.
@@ -143,7 +151,10 @@ export function landRepairLaneLever(ports: LandRepairPorts, prIds?: readonly num
     if (!pick.length) return { ok: false, why: `repair wake at capacity — no head admitted · refusals in the hour: ${top}` };
     const at = now.toISOString();
     const keep = kept.filter(w => !pick.some(h => h.pr === w.pr));
-    ports.writeWake([...keep, ...pick.map(h => ({ pr: h.pr, head: h.head, at }))]);
+    try { ports.writeWake([...keep, ...pick.map(h => ({ pr: h.pr, head: h.head, at }))]); }
+    catch (error) {
+      return { ok: false, why: `repair wake write failed for ${pick.map(h => `#${h.pr}@${h.head}`).join(', ')}: ${error instanceof Error ? error.message : String(error)}` };
+    }
     return { ok: true, why: `repair lane woken for ${pick.length} head(s) (${pick.map(h => `#${h.pr}${h.again ? ' again' : ''}`).join(', ')}${plan.heads.length > pick.length ? ' …' : ''}) · refusals in the hour: ${top}${plan.heads.length > pick.length ? ' · remaining heads await capacity or next pull' : ''}${prunedNote}` };
   };
 }
@@ -158,7 +169,10 @@ export function liveLandRepairPorts(stateRoot: string): LandRepairPorts {
     train: () => {
       const p = join(stateRoot, 'land-graph', 'train.jsonl');
       if (!existsSync(p)) return [];
-      return readFileSync(p, 'utf8').split('\n').filter(l => l.trim()).flatMap(l => { try { return [JSON.parse(l) as LandRow]; } catch { return []; } });
+      return readFileSync(p, 'utf8').split('\n').filter(l => l.trim()).map((line, i) => {
+        try { const row: unknown = JSON.parse(line); if (!row || typeof row !== 'object' || Array.isArray(row)) throw Error('expected object'); return row as LandRow; }
+        catch { throw Error(`train ledger unreadable: invalid line ${i + 1}`); }
+      });
     },
     repairRows: () => rl.readRepairRows(stateRoot).filter(r => !r.synthetic),
     excluded: () => new Map([...rl.readExcludedRepairHeads(stateRoot)].map(([k, e]) => [k, e.why] as const)),
@@ -348,25 +362,50 @@ export interface BrdRefillPorts {
   writeUndo(rows: ReadonlyArray<{ cell: string; version: string; predecessors: readonly string[]; cleared: readonly string[] }>, now: Date): string | null;
   /** the act: set the cell's predecessors to `keep` ⊕ one evidence line */
   setPredecessors(cell: string, version: string, keep: readonly string[], why: string): void;
+  /** Durable, bounded isolation for one board cell; omitted by pure callers. */
+  hold?: {
+    reason(cell: string, version: string, now: Date): string | null;
+    record(cell: string, version: string, now: Date, reason: string): void;
+  };
 }
 const PRED_DONE = new Set(['green', 'done']);
 
 /** Pure: the cells whose unmet predecessors all landed → what to clear. */
-export function refillPlan(p: Pick<BrdRefillPorts, 'cells' | 'statusOf' | 'landedOf'>): Array<{ cell: string; version: string; predecessors: readonly string[]; cleared: string[]; prs: number[] }> {
+export function refillPlan(p: Pick<BrdRefillPorts, 'cells' | 'statusOf' | 'landedOf' | 'hold'>, failures?: string[], now?: Date): Array<{ cell: string; version: string; predecessors: readonly string[]; cleared: string[]; prs: number[] }> {
   const out: Array<{ cell: string; version: string; predecessors: readonly string[]; cleared: string[]; prs: number[] }> = [];
   for (const c of p.cells()) {
-    const unmet = c.predecessors.filter(id => !PRED_DONE.has(p.statusOf(id, c.version) ?? ''));
-    if (!unmet.length) continue; // already claimable on predecessors (another blocker holds it — not this lever's)
-    const prs = unmet.map(id => p.landedOf(id, c.version));
-    if (prs.some(x => x === null)) continue; // a real dependency still open — kept
-    out.push({ cell: c.id, version: c.version, predecessors: c.predecessors, cleared: unmet, prs: prs as number[] });
+    try {
+      const held = now && p.hold?.reason(c.id, c.version, now);
+      if (held) { failures?.push(`${c.id}@${c.version}: held: ${held}`); continue; }
+    } catch (error) {
+      if (!failures) throw error;
+      failures.push(`${c.id}@${c.version}: hold could not be read: ${String(error)}`);
+      continue;
+    }
+    try {
+      const unmet = c.predecessors.filter(id => !PRED_DONE.has(p.statusOf(id, c.version) ?? ''));
+      if (!unmet.length) continue;
+      const prs = unmet.map(id => p.landedOf(id, c.version));
+      if (prs.some(x => x === null)) continue;
+      out.push({ cell: c.id, version: c.version, predecessors: c.predecessors, cleared: unmet, prs: prs as number[] });
+    } catch (error) {
+      if (!failures) throw error;
+      const reason = error instanceof Error ? error.message : String(error);
+      failures.push(`${c.id}@${c.version}: ${reason}`);
+      if (now && p.hold) {
+        try { p.hold.record(c.id, c.version, now, reason); }
+        catch (holdError) { failures.push(`${c.id}@${c.version}: hold could not be recorded: ${String(holdError)}`); }
+      }
+    }
   }
   return out;
 }
 
 export function brdReadyRefillLever(ports: BrdRefillPorts): Lever {
   return (rx, now) => {
-    const plan = refillPlan(ports).slice(0, LIST_MAX);
+    const failures: string[] = [];
+    const plan = refillPlan(ports, failures, now).slice(0, LIST_MAX);
+    if (!plan.length && failures.length) return { ok: false, why: `predecessor reads failed: ${failures.join('; ')}` };
     if (!plan.length) return { ok: false, why: `no cell is blocked only by a landed predecessor (${ports.cells().length} cells with predecessors on the window) — true ready starvation: BRD next-board pull / new cells` };
     const undo = ports.writeUndo(plan, now);
     if (!undo) return { ok: false, why: 'undo file not written — no predecessor cleared (undo first)' };
@@ -374,10 +413,16 @@ export function brdReadyRefillLever(ports: BrdRefillPorts): Lever {
     for (const r of plan) {
       const keep = r.predecessors.filter(id => !r.cleared.includes(id));
       try { ports.setPredecessors(r.cell, r.version, keep, `BRD ready-refill (TC Rx ${rx.id}): predecessor ${r.cleared.map((id, i) => `${id} landed #${r.prs[i]}`).join(' · ')} — no longer blocks · undo ${undo}`); done.push(`${r.cell}@${r.version}`); }
-      catch { /* the next pull retries this cell */ }
+      catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        failures.push(`${r.cell}@${r.version}: ${reason}`);
+        try { ports.hold?.record(r.cell, r.version, now, reason); }
+        catch (holdError) { failures.push(`${r.cell}@${r.version}: hold could not be recorded: ${String(holdError)}`); }
+      }
     }
-    return done.length ? { ok: true, why: `${done.length} cell(s) claimable — landed predecessors cleared (${done.join(', ')}) · undo ${undo}` }
-      : { ok: false, why: `predecessor writes failed for ${plan.length} cell(s) · undo ${undo}` };
+    const failureNote = failures.length ? ` · failures: ${failures.join('; ')}` : '';
+    return done.length ? { ok: true, why: `${done.length} cell(s) claimable — landed predecessors cleared (${done.join(', ')}) · undo ${undo}${failureNote}` }
+      : { ok: false, why: `predecessor writes failed for ${plan.length} cell(s) · undo ${undo}${failureNote}` };
   };
 }
 
@@ -385,6 +430,44 @@ export function liveBrdRefillPorts(stateRoot: string, confirm?: (pr: number) => 
   const { join: j } = require('node:path') as typeof import('node:path');
   const { existsSync, mkdirSync } = require('node:fs') as typeof import('node:fs');
   const { landedCellsOf } = require('./cell-landed.js') as typeof import('./cell-landed.js');
+  const holdDir = j(stateRoot, 'elan', 'rx-levers', 'brd-refill-holds');
+  const holdFile = (cell: string, version: string) => j(holdDir, `${createHash('sha256').update(JSON.stringify([cell, version])).digest('hex')}.json`);
+  const locked = <T>(file: string, fn: () => T): T => {
+    const release = tryAdvisoryFileLock(`${file}.lock`);
+    if (!release) throw new Error('cell hold is busy');
+    try { return fn(); } finally { release(); }
+  };
+  const hold: NonNullable<BrdRefillPorts['hold']> = {
+    reason: (cell, version, now) => {
+      const file = holdFile(cell, version);
+      return locked(file, () => {
+        let text: string;
+        try { text = readFileSync(file, 'utf8'); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
+        const row = JSON.parse(text) as { cell?: unknown; version?: unknown; until?: unknown; reason?: unknown };
+        if (row.cell !== cell || row.version !== version || typeof row.until !== 'number' || !Number.isFinite(row.until) || typeof row.reason !== 'string') throw new Error('invalid cell hold record');
+        return now.getTime() < row.until ? `${row.reason} (until ${new Date(row.until).toISOString()})` : null;
+      });
+    },
+    record: (cell, version, now, reason) => {
+      const { loadRxLeverPolicy } = require('./rx-sub-hook.js') as typeof import('./rx-sub-hook.js');
+      const restMin = loadRxLeverPolicy().stop?.restMin;
+      if (!restMin) throw new Error('refill hold policy unavailable');
+      const file = holdFile(cell, version);
+      locked(file, () => {
+        try {
+          const prior = JSON.parse(readFileSync(file, 'utf8')) as { cell?: unknown; version?: unknown; until?: unknown; reason?: unknown };
+          if (prior.cell !== cell || prior.version !== version || typeof prior.until !== 'number' || !Number.isFinite(prior.until) || typeof prior.reason !== 'string') throw new Error('invalid cell hold record');
+          if (now.getTime() < prior.until) return;
+        } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+        const temp = `${file}.${randomUUID()}.tmp`;
+        try {
+          writeFileSync(temp, JSON.stringify({ cell, version, until: now.getTime() + restMin * MIN_MS, reason }), { mode: 0o600 });
+          renameSync(temp, file);
+        } finally { try { require('node:fs').unlinkSync(temp); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; } }
+      });
+    },
+  };
   const db = (): import('bun:sqlite').Database | null => {
     const p = j(stateRoot, 'release', 'features.sqlite');
     if (!existsSync(p)) return null;
@@ -399,6 +482,7 @@ export function liveBrdRefillPorts(stateRoot: string, confirm?: (pr: number) => 
     } finally { d.close(); }
   };
   return {
+    hold,
     cells: () => {
       const d = db(); if (!d) return [];
       try {
@@ -495,9 +579,9 @@ export function handTabRestartLever(ports: Pick<RelaunchPorts, 'fire'> & { reado
   };
 }
 
-// ── guardian-hands-supply (GUARDIAN) · TC-NO-DOOR-HANDS-GUARDIAN ─────────────────────────────────────────────────────────────────
-// Guarded hands act door for GUARDIAN: claim-for idle hands on ready cells when idle_with_work_seats exist, and append an
-// idempotent capacity-request Rx row in GUARDIAN's own ledger when live/working hands are insufficient against the stage target.
+// ── guardian-hands-supply (GUARDIAN) · TC-NO-DOOR-HANDS-GUARDIAN / run-doctor-hands-supply (RUN-DOCTOR) · TC-NO-DOOR-HANDS-RUN-DOCTOR ──
+// Guarded hands act door for GUARDIAN and RUN-DOCTOR: claim-for idle hands on ready cells when idle_with_work_seats exist, and
+// append an idempotent capacity-request Rx row in GUARDIAN's own ledger when live/working hands are insufficient against the target.
 export interface GuardianHandsPorts {
   table(now: Date): {
     readonly at: string;
@@ -517,7 +601,7 @@ export interface GuardianHandsPorts {
   }): { readonly ok: boolean; readonly id: string; readonly why?: string };
 }
 
-export function guardianHandsSupplyLever(ports: GuardianHandsPorts): Lever {
+function handsSupplyLever(ports: GuardianHandsPorts): Lever {
   return (rx, now) => {
     const table = ports.table(now);
     if (!table) return { ok: false, why: 'stage-capacity table missing, stale or unreadable' };
@@ -582,12 +666,20 @@ export function guardianHandsSupplyLever(ports: GuardianHandsPorts): Lever {
   };
 }
 
-export function liveGuardianHandsPorts(stateRoot: string): GuardianHandsPorts {
+export function guardianHandsSupplyLever(ports: GuardianHandsPorts): Lever {
+  return handsSupplyLever(ports);
+}
+
+export function runDoctorHandsSupplyLever(ports: GuardianHandsPorts): Lever {
+  return handsSupplyLever(ports);
+}
+
+function liveHandsSupplyPorts(stateRoot: string, actor: string): GuardianHandsPorts {
   return {
     table: (now) => (require('../stage-capacity/live.js') as typeof import('../stage-capacity/live.js')).readLatestTable(stateRoot, now.getTime(), 30),
     claimFor: (now, value, target) => (require('../stage-capacity/levers.js') as typeof import('../stage-capacity/levers.js'))
       .liveIdleHandClaimFor(stateRoot)
-      .pull({ now, actor: 'GUARDIAN', flow: { kpi: 'stage_throughput:hands', value, target } as never }),
+      .pull({ now, actor, flow: { kpi: 'stage_throughput:hands', value, target } as never }),
     requestCapacity: (input) => {
       const id = `tc:stage-capacity:request:resource:hands@${input.at}`;
       try {
@@ -613,4 +705,12 @@ export function liveGuardianHandsPorts(stateRoot: string): GuardianHandsPorts {
       }
     },
   };
+}
+
+export function liveGuardianHandsPorts(stateRoot: string): GuardianHandsPorts {
+  return liveHandsSupplyPorts(stateRoot, 'GUARDIAN');
+}
+
+export function liveRunDoctorHandsPorts(stateRoot: string): GuardianHandsPorts {
+  return liveHandsSupplyPorts(stateRoot, 'RUN-DOCTOR');
 }

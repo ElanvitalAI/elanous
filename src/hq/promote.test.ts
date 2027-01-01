@@ -14,13 +14,13 @@ function hostRunner(holder: string | null = 'MacStudioB1') {
     lease: () => ({ holder, generation: holder ? 7 : null, expired: !holder }),
     run(_host, script) {
       calls.push(script);
-      if (script.includes('s.bind(("127.0.0.1", 31416))') && !script.includes('nexus run')) return { status: 0, stdout: 'port=31416 available\n', stderr: '' };
+      if (script.includes('s.bind(("127.0.0.1", 31415))') && !script.includes('nexus run')) return { status: 0, stdout: 'port=31415 available\n', stderr: '' };
       if (script.includes('HQ_PROMOTE_MAX_AGE_SECONDS=')) return { status: 0, stdout: JSON.stringify({ ok: true, tag: '20261201-063109',
         ageSeconds: 120, stale: false, dbs: 5, dbsOk: 5, bad: [], lint: 0 }), stderr: '' };
       return { status: 0, stdout: script.includes('hq promote --help') ? 'host=MacStudioB1'
         : script.includes('HQ_PROMOTE_MIRROR_TAG=') ? 'promotion files=3 bytes=12B mirror=20261201-063109'
         : script.includes("config['hq'] = hq") ? 'hq.hostName=MacStudioB1'
-        : script.includes('nexus run') ? 'health=200 port=31416 pid=42 listener_pid=42'
+        : script.includes('nexus run') ? 'health=200 port=31415 pid=42 listener_pid=42'
         : script.includes('steward mode rescue') ? '{"mode":"rescue"}' : 'OK', stderr: '' };
     },
   };
@@ -83,7 +83,7 @@ test('apply executes ordered steps, confirms values and stops when checksum veri
   expect(result.ok).toBe(true);
   expect(result.lines.slice(3).map(l => l.status)).toEqual(['done', 'done', 'done', 'done', 'done', 'done']);
   expect(calls.slice(3)[0]).toContain('HQ_PROMOTE_MAX_AGE_SECONDS=1800');
-  expect(calls.slice(3)[1]).toContain('s.bind(("127.0.0.1", 31416))');
+  expect(calls.slice(3)[1]).toContain('s.bind(("127.0.0.1", 31415))');
   expect(calls.slice(3)[2]).toContain('HQ_PROMOTE_MIRROR_TAG=20261201-063109');
   expect(calls.slice(3)[3]).toContain("config['hq'] = hq");
   expect(calls.slice(3)[4]).toContain('--no-mcp');
@@ -135,7 +135,7 @@ test('host config mismatch and unhealthy nexus fail closed', () => {
   expect(preflight.lines.find(l => l.step === 'preflight installed hq')?.status).toBe('failed');
   expect(calls).toHaveLength(3);
   const unhealthy: PromoteRunner = { ...runner, run(host, script) {
-    if (script.includes('nexus run')) return { status: 0, stdout: 'health=503 port=31416', stderr: '' };
+    if (script.includes('nexus run')) return { status: 0, stdout: 'health=503 port=31415', stderr: '' };
     return runner.run(host, script);
   } };
   const failed = promoteHq('msb1', true, unhealthy);
@@ -302,7 +302,7 @@ test('a mirror replaced after the freshness check, or a symlinked mirror entry, 
 });
 
 test('occupied or unreadable promotion port stops before replacing the existing universe', () => {
-  for (const failure of ['port=31416 occupied', 'permission denied']) {
+  for (const failure of ['port=31415 occupied', 'permission denied']) {
     const dir = mkdtempSync(join(tmpdir(), 'hq-promote-precopy-'));
     try {
       const target = join(dir, '.elanous-hqstate');
@@ -310,7 +310,7 @@ test('occupied or unreadable promotion port stops before replacing the existing 
       writeFileSync(join(target, 'sentinel'), 'previous universe');
       const { runner, calls } = hostRunner();
       const guarded: PromoteRunner = { ...runner, run(host, script) {
-        if (script.includes('s.bind(("127.0.0.1", 31416))') && !script.includes('nexus run')) {
+        if (script.includes('s.bind(("127.0.0.1", 31415))') && !script.includes('nexus run')) {
           calls.push(script);
           return { status: 1, stdout: '', stderr: failure };
         }
@@ -330,18 +330,18 @@ test('nexus health passes an explicit --tool-cwd so an isolated (non-~/.elanous)
   const { runner } = hostRunner();
   let script = '';
   const capture: PromoteRunner = { ...runner, run(host, command) {
-    if (command.includes('nexus run')) { script = command; return { status: 0, stdout: 'health=200 port=31416 pid=42 listener_pid=42', stderr: '' }; }
+    if (command.includes('nexus run')) { script = command; return { status: 0, stdout: 'health=200 port=31415 pid=42 listener_pid=42', stderr: '' }; }
     return runner.run(host, command);
   } };
   expect(promoteHq('msb1', true, capture).ok).toBe(true);
-  expect(script).toContain('--config-dir "$HOME/.elanous-hqstate" nexus run --port 31416 --http-host 127.0.0.1 --tool-cwd "$HOME/.elanous-hqstate" --no-mcp');
+  expect(script).toContain('--config-dir "$HOME/.elanous-hqstate" nexus run --port 31415 --http-host 127.0.0.1 --tool-cwd "$HOME/.elanous-hqstate" --no-mcp');
 });
 
 test('nexus health refuses an already occupied port even when that listener returns 200', () => {
   const { runner } = hostRunner();
   let script = '';
   const capture: PromoteRunner = { ...runner, run(host, command) {
-    if (command.includes('nexus run')) { script = command; return { status: 0, stdout: 'health=200 port=31416 pid=42 listener_pid=42', stderr: '' }; }
+    if (command.includes('nexus run')) { script = command; return { status: 0, stdout: 'health=200 port=31415 pid=42 listener_pid=42', stderr: '' }; }
     return runner.run(host, command);
   } };
   expect(promoteHq('msb1', true, capture).ok).toBe(true);
@@ -350,13 +350,13 @@ test('nexus health refuses an already occupied port even when that listener retu
     const lsof = join(dir, 'lsof');
     const curl = join(dir, 'curl');
     const elanous = join(dir, 'elanous');
-    writeFileSync(lsof, '#!/bin/sh\ncase "$*" in *-iTCP:31416*) echo 44444;; *) echo "$PPID";; esac\n');
+    writeFileSync(lsof, '#!/bin/sh\ncase "$*" in *-iTCP:31415*) echo 44444;; *) echo "$PPID";; esac\n');
     writeFileSync(curl, '#!/bin/sh\necho 200\n');
     writeFileSync(elanous, '#!/bin/sh\nprintf started >> "$HOME/started"\n');
     for (const file of [lsof, curl, elanous]) chmodSync(file, 0o700);
     const actual = spawnSync('bash', ['-c', script], { encoding: 'utf8', env: { ...process.env, HOME: dir, PATH: `${dir}:${process.env.PATH}` } });
     expect(actual.status).not.toBe(0);
-    expect(actual.stderr).toContain('port=31416 occupied or unreadable');
+    expect(actual.stderr).toContain('port=31415 occupied or unreadable');
     expect(existsSync(join(dir, 'started'))).toBe(false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -369,7 +369,7 @@ test('lsof silently returning 1 on every port fails the control listener before 
     chmodSync(lsof, 0o700);
     const { runner, calls } = hostRunner();
     const remote: PromoteRunner = { ...runner, run(host, command) {
-      if (command.includes('s.bind(("127.0.0.1", 31416))') && !command.includes('nexus run')) {
+      if (command.includes('s.bind(("127.0.0.1", 31415))') && !command.includes('nexus run')) {
         calls.push(command);
         const res = spawnSync('bash', ['-c', command], { encoding: 'utf8', env: { ...process.env, HOME: dir, PATH: `${dir}:${process.env.PATH}` } });
         return { status: res.status, stdout: res.stdout, stderr: res.stderr };
@@ -387,7 +387,7 @@ test('lsof exit 1 with an error never starts nexus, even if socket bind would su
   const { runner } = hostRunner();
   let script = '';
   const capture: PromoteRunner = { ...runner, run(host, command) {
-    if (command.includes('nexus run')) { script = command; return { status: 0, stdout: 'health=200 port=31416 pid=42 listener_pid=42', stderr: '' }; }
+    if (command.includes('nexus run')) { script = command; return { status: 0, stdout: 'health=200 port=31415 pid=42 listener_pid=42', stderr: '' }; }
     return runner.run(host, command);
   } };
   expect(promoteHq('msb1', true, capture).ok).toBe(true);
@@ -409,7 +409,7 @@ test('lsof exit 1 with an error never starts nexus, even if socket bind would su
 // The health fixtures emulate the listener through lsof. Keep the Python bind
 // probe real, but let the OS select a free port so the test can run beside HQ.
 function isolateHealthBind(script: string): string {
-  const bind = 's.bind(("127.0.0.1", 31416))';
+  const bind = 's.bind(("127.0.0.1", 31415))';
   expect(script).toContain(bind);
   return script.replaceAll(bind, 's.bind(("127.0.0.1", 0))');
 }
@@ -418,7 +418,7 @@ test('unhealthy response and timeout terminate the new nexus and release the por
   const { runner } = hostRunner();
   let script = '';
   const capture: PromoteRunner = { ...runner, run(host, command) {
-    if (command.includes('nexus run')) { script = command; return { status: 0, stdout: 'health=200 port=31416 pid=42 listener_pid=42', stderr: '' }; }
+    if (command.includes('nexus run')) { script = command; return { status: 0, stdout: 'health=200 port=31415 pid=42 listener_pid=42', stderr: '' }; }
     return runner.run(host, command);
   } };
   expect(promoteHq('msb1', true, capture).ok).toBe(true);
@@ -426,7 +426,7 @@ test('unhealthy response and timeout terminate the new nexus and release the por
     const dir = mkdtempSync(join(tmpdir(), 'hq-promote-health-fail-'));
     try {
       mkdirSync(join(dir, '.elanous-hqstate'));
-      writeFileSync(join(dir, 'lsof'), '#!/bin/sh\ncase "$*" in *-iTCP:31416*) if [ -f "$HOME/nexus-pid" ] && kill -0 "$(cat "$HOME/nexus-pid")" 2>/dev/null; then cat "$HOME/nexus-pid"; else exit 1; fi;; *) echo "$PPID";; esac\n');
+      writeFileSync(join(dir, 'lsof'), '#!/bin/sh\ncase "$*" in *-iTCP:31415*) if [ -f "$HOME/nexus-pid" ] && kill -0 "$(cat "$HOME/nexus-pid")" 2>/dev/null; then cat "$HOME/nexus-pid"; else exit 1; fi;; *) echo "$PPID";; esac\n');
       writeFileSync(join(dir, 'elanous'), '#!/bin/sh\necho $$ > "$HOME/nexus-pid"\nexec /usr/bin/sleep 60\n');
       writeFileSync(join(dir, 'curl'), response === 'timeout' ? '#!/bin/sh\nexit 28\n' : '#!/bin/sh\necho 503\n');
       writeFileSync(join(dir, 'sleep'), '#!/bin/sh\n/usr/bin/sleep 0.01\n');
@@ -434,7 +434,7 @@ test('unhealthy response and timeout terminate the new nexus and release the por
       const actual = spawnSync('bash', ['-c', isolateHealthBind(script)], { encoding: 'utf8', timeout: 20_000,
         env: { ...process.env, HOME: dir, PATH: `${dir}:${process.env.PATH}` } });
       expect(actual.status, actual.stderr).toBe(1);
-      expect(actual.stderr).toContain('nexus stopped port=31416 released');
+      expect(actual.stderr).toContain('nexus stopped port=31415 released');
       const pid = Number(readFileSync(join(dir, 'nexus-pid'), 'utf8').trim());
       expect(() => process.kill(pid, 0)).toThrow();
       expect(actual.stderr).toContain(response === 'timeout' ? 'health=000' : 'health=503');
@@ -450,7 +450,7 @@ test('a surviving new process cannot claim an existing process health=200 after 
     const lsof = join(dir, 'lsof');
     const elanous = join(dir, 'elanous');
     const curl = join(dir, 'curl');
-    writeFileSync(lsof, '#!/bin/sh\ncase "$*" in *-iTCP:31416*) if [ ! -f "$HOME/probed" ]; then touch "$HOME/probed"; exit 1; fi; echo 44444;; *) echo "$PPID";; esac\n');
+    writeFileSync(lsof, '#!/bin/sh\ncase "$*" in *-iTCP:31415*) if [ ! -f "$HOME/probed" ]; then touch "$HOME/probed"; exit 1; fi; echo 44444;; *) echo "$PPID";; esac\n');
     writeFileSync(elanous, '#!/bin/sh\nprintf started > "$HOME/started"\nsleep 3\n');
     writeFileSync(curl, '#!/bin/sh\nprintf 200\n');
     for (const file of [lsof, elanous, curl]) chmodSync(file, 0o700);
@@ -476,7 +476,7 @@ test('nexus health accepts only a 200 from the spawned listener PID', () => {
     const lsof = join(dir, 'lsof');
     const elanous = join(dir, 'elanous');
     const curl = join(dir, 'curl');
-    writeFileSync(lsof, '#!/bin/sh\ncase "$*" in *-iTCP:31416*) if [ ! -f "$HOME/probed" ]; then touch "$HOME/probed"; exit 1; fi; cat "$HOME/nexus-pid";; *) echo "$PPID";; esac\n');
+    writeFileSync(lsof, '#!/bin/sh\ncase "$*" in *-iTCP:31415*) if [ ! -f "$HOME/probed" ]; then touch "$HOME/probed"; exit 1; fi; cat "$HOME/nexus-pid";; *) echo "$PPID";; esac\n');
     writeFileSync(elanous, '#!/bin/sh\necho $$ > "$HOME/nexus-pid"\nsleep 3\n');
     writeFileSync(curl, '#!/bin/sh\nprintf 200\n');
     for (const file of [lsof, elanous, curl]) chmodSync(file, 0o700);
@@ -489,7 +489,7 @@ test('nexus health accepts only a 200 from the spawned listener PID', () => {
     } };
     const result = promoteHq('msb1', true, capture);
     expect(result.ok, result.lines.at(-1)?.measurement).toBe(true);
-    expect(result.lines.find(line => line.step === '⑤ nexus health')?.measurement).toMatch(/health=200 port=31416 pid=\d+ listener_pid=\d+/);
+    expect(result.lines.find(line => line.step === '⑤ nexus health')?.measurement).toMatch(/health=200 port=31415 pid=\d+ listener_pid=\d+/);
     expect(result.lines.at(-1)?.step).toBe('⑥ steward rescue');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
@@ -604,7 +604,7 @@ test('a failed health check also stops grandchildren of the new nexus', () => {
   const { runner } = hostRunner();
   let script = '';
   const capture: PromoteRunner = { ...runner, run(host, command) {
-    if (command.includes('nexus run')) { script = command; return { status: 0, stdout: 'health=200 port=31416 pid=42 listener_pid=42', stderr: '' }; }
+    if (command.includes('nexus run')) { script = command; return { status: 0, stdout: 'health=200 port=31415 pid=42 listener_pid=42', stderr: '' }; }
     return runner.run(host, command);
   } };
   expect(promoteHq('msb1', true, capture).ok).toBe(true);
@@ -612,7 +612,7 @@ test('a failed health check also stops grandchildren of the new nexus', () => {
   let grandchild = 0;
   try {
     mkdirSync(join(dir, '.elanous-hqstate'));
-    writeFileSync(join(dir, 'lsof'), '#!/bin/sh\ncase "$*" in *-iTCP:31416*) exit 1;; *) echo "$PPID";; esac\n');
+    writeFileSync(join(dir, 'lsof'), '#!/bin/sh\ncase "$*" in *-iTCP:31415*) exit 1;; *) echo "$PPID";; esac\n');
     writeFileSync(join(dir, 'elanous'), '#!/bin/sh\n( /bin/sleep 60 & echo $! > "$HOME/grandchild-pid"; wait ) &\nexec /bin/sleep 60\n');
     writeFileSync(join(dir, 'curl'), '#!/bin/sh\necho 503\n');
     writeFileSync(join(dir, 'sleep'), '#!/bin/sh\n/bin/sleep 0.05\n');
@@ -728,12 +728,18 @@ test.skipIf(Boolean(missingVaultTools))('T1 backs up inline config secrets while
       { host: 'host-a', path: 'federation.yaml', tags: ['backup', 't1', 'path'] },
     ]));
     const standby = join(home.dir, 'standby');
+    const lintLog = join(home.dir, 'backup-lint.log');
+    const lint = join(home.dir, 'bin', 'eln');
+    // The backup invokes eln, not the promotion fixture's elanous executable.
+    writeFileSync(lint, '#!/bin/sh\n[ "$1 $2 $3 $5" = "federation lint --file --json" ] || exit 1\nprintf "%s %s %s %s\\n" "$1" "$2" "$3" "$5" > "$HQ_TEST_LINT_LOG"\nprintf "[]\\n"\n');
+    chmodSync(lint, 0o700);
     const backup = vault.backup({
       ...home.env, HOME: '/home/host-b', HQ_BACKUP_SRC: source, HQ_BACKUP_GRAPH_FILE: graph,
-      HQ_BACKUP_LOCAL_MODE: '1', HQ_BACKUP_WORK: join(home.dir, 'work'),
+      HQ_BACKUP_LOCAL_MODE: '1', HQ_BACKUP_WORK: join(home.dir, 'work'), HQ_TEST_LINT_LOG: lintLog,
       HQ_BACKUP_STANDBY_ROOT: standby, HQ_BACKUP_MIRROR: home.mirror,
     });
     expect(backup.status, backup.stderr).toBe(0);
+    expect(readFileSync(lintLog, 'utf8')).toBe('federation lint --file --json\n');
     const mirrorText = readFileSync(join(home.mirror, 'config.redacted.json'), 'utf8');
     expect(mirrorText.includes(vaultValue)).toBe(false);
     expect(JSON.parse(mirrorText).cwd).toBe('/home/host-b/tools');

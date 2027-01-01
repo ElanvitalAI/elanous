@@ -1,3 +1,4 @@
+import { GLM_MODEL, GLM_OPENROUTER_MODEL } from '../kit/resource-facts/glm-model.js';
 import { expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -32,15 +33,15 @@ test('REPAIR-TIER-MODEL: aggregate the first post-merge 24h window without writi
   const mergedAt = '2026-10-13T08:00:00.000Z';
   const cards: RepairTierModelSource[] = [
     { taskId: 'ta-high', tier: '상', repairs: [
-      { pr: 30, at: '2026-10-13T07:59:59.000Z', runId: 'before-merge', fromModel: 'glm/glm-5.3', toModel: 'openai-codex/gpt-6-sol', status: 'failed' },
-      { pr: 30, at: '2026-10-13T09:00:00.000Z', runId: 'first-sol', fromModel: 'glm/glm-5.3', toModel: 'openai-codex/gpt-6-sol', status: 'failed' },
-      { pr: 30, at: '2026-10-14T09:00:00.000Z', runId: 'outside-window', fromModel: 'glm/glm-5.3', toModel: 'openai-codex/gpt-6-sol', status: 'applied' },
+      { pr: 30, at: '2026-10-13T07:59:59.000Z', runId: 'before-merge', fromModel: `glm/${GLM_MODEL}`, toModel: 'openai-codex/gpt-6-sol', status: 'failed' },
+      { pr: 30, at: '2026-10-13T09:00:00.000Z', runId: 'first-sol', fromModel: `glm/${GLM_MODEL}`, toModel: 'openai-codex/gpt-6-sol', status: 'failed' },
+      { pr: 30, at: '2026-10-14T09:00:00.000Z', runId: 'outside-window', fromModel: `glm/${GLM_MODEL}`, toModel: 'openai-codex/gpt-6-sol', status: 'applied' },
     ] },
     { taskId: 'ta-mid', tier: '중', repairs: [
-      { pr: 31, at: '2026-10-13T10:00:00.000Z', runId: 'mid-glm', fromModel: 'openrouter/z-ai/glm-5.3', toModel: 'openrouter/z-ai/glm-5.3', status: 'applied' },
+      { pr: 31, at: '2026-10-13T10:00:00.000Z', runId: 'mid-glm', fromModel: GLM_OPENROUTER_MODEL, toModel: GLM_OPENROUTER_MODEL, status: 'applied' },
     ] },
     { taskId: 'ta-unknown', repairs: [
-      { pr: 32, at: '2026-10-14T08:59:00.000Z', runId: 'unknown-luna', fromModel: 'glm/glm-5.3', toModel: 'openai-codex/gpt-6-luna', status: 'requested' },
+      { pr: 32, at: '2026-10-14T08:59:00.000Z', runId: 'unknown-luna', fromModel: `glm/${GLM_MODEL}`, toModel: 'openai-codex/gpt-6-luna', status: 'requested' },
     ] },
   ];
 
@@ -51,10 +52,10 @@ test('REPAIR-TIER-MODEL: aggregate the first post-merge 24h window without writi
   expect(result.byTierModel).toEqual([
     { tier: 'unknown', model: 'openai-codex/gpt-6-luna', n: 1 },
     { tier: '상', model: 'openai-codex/gpt-6-sol', n: 1 },
-    { tier: '중', model: 'openrouter/z-ai/glm-5.3', n: 1 },
+    { tier: '중', model: GLM_OPENROUTER_MODEL, n: 1 },
   ]);
   expect(result.solTargets).toEqual([{ taskId: 'ta-high', pr: 30, runId: 'first-sol', at: '2026-10-13T09:00:00.000Z',
-    tier: '상', fromModel: 'glm/glm-5.3', toModel: 'openai-codex/gpt-6-sol', status: 'failed' }]);
+    tier: '상', fromModel: `glm/${GLM_MODEL}`, toModel: 'openai-codex/gpt-6-sol', status: 'failed' }]);
   expect(cards).toEqual(snapshot);
 });
 
@@ -68,7 +69,7 @@ test('REPAIR-TIER-MODEL: N=0 stays unmeasured', () => {
 test('REPAIR-TIER-MODEL: observedAt is an exclusive snapshot boundary', () => {
   const result = aggregateRepairTierModel({ cards: [{ taskId: 'ta-first', tier: '특', repairs: [
     { pr: 30, at: '2026-10-13T09:00:00.000Z', runId: 'first', fromModel: 'glm', toModel: 'openai-codex/gpt-6-sol', status: 'failed' },
-    { pr: 30, at: '2026-10-13T10:00:00.000Z', runId: 'at-observation', fromModel: 'glm', toModel: 'openrouter/z-ai/glm-5.3', status: 'applied' },
+    { pr: 30, at: '2026-10-13T10:00:00.000Z', runId: 'at-observation', fromModel: 'glm', toModel: GLM_OPENROUTER_MODEL, status: 'applied' },
   ] }], mergedAt: '2026-10-13T08:00:00.000Z', observedAt: '2026-10-13T10:00:00.000Z' });
   expect(result).toMatchObject({ status: 'unmeasured', reason: 'window-incomplete', n: 1 });
   expect(result.byTierModel).toEqual([{ tier: '특', model: 'openai-codex/gpt-6-sol', n: 1 }]);
@@ -173,7 +174,7 @@ test('exact review must-fix launches one graph-routed commit-only worker, record
   const first = await runRepairCycle(f.input({ request: async (request: RepairLaunchRequest) => { launches.push(request); } }));
   expect(first.decision).toBe('repair-requested');
   expect(launches).toHaveLength(1);
-  expect(launches[0]).toMatchObject({ pr: 30, head: A, model: { provider: 'openrouter', model: 'openrouter/z-ai/glm-5.3' } });
+  expect(launches[0]).toMatchObject({ pr: 30, head: A, model: { provider: 'openrouter', model: GLM_OPENROUTER_MODEL } });
   expect(readFileSync(launches[0]!.goalFile, 'utf8')).toContain('fix the broken assertion');
   expect(readTaskCard(f.card.id, f.statePath)?.repairs?.[0]).toMatchObject({ status: 'requested', fromModel: 'openai-codex/gpt-6-sol' });
   const second = await runRepairCycle(f.input({ request: async (request: RepairLaunchRequest) => { launches.push(request); } }));
@@ -269,9 +270,9 @@ test('provider mismatch stops only if the next worker would use the same model r
     request: async (request: RepairLaunchRequest) => { requests.push(request); }, notify: () => {} };
   await runRepairCycle(f.input(opts));
   writeFileSync(requests[0]!.resultPath, JSON.stringify({ pr: 30, head: A, runId: requests[0]!.runId, ok: false,
-    reason: 'review fallback: ambiguous or unsupported primary model "glm-5.3"' }));
+    reason: `review fallback: ambiguous or unsupported primary model "${GLM_MODEL}"` }));
   await runRepairCycle(f.input(opts));
-  expect(readTaskCard(f.card.id, f.statePath)?.repairs?.[0]?.failureSignature).toBe('provider:ambiguous-primary:glm-5.3');
+  expect(readTaskCard(f.card.id, f.statePath)?.repairs?.[0]?.failureSignature).toBe(`provider:ambiguous-primary:${GLM_MODEL}`);
   expect((await runRepairCycle(f.input(opts))).decision).toBe('repair-stopped');
   expect(requests).toHaveLength(1);
 });
@@ -523,7 +524,7 @@ test('two repair relaunches exhaust the card and notify its owner once', async (
   const f = fixture();
   const repairs: NonNullable<TaskCard['repairs']> = [1, 2].map((n) => ({ pr: 30, head: A, branch: 'feature', at: now.toISOString(),
     move: 'narrow-relaunch', runId: `run-${n}`, resultPath: join(f.dir, `result-${n}.json`),
-    fromModel: 'openai-codex/gpt-6-sol', toModel: 'openrouter/openrouter/z-ai/glm-5.3', status: 'failed' as const }));
+    fromModel: 'openai-codex/gpt-6-sol', toModel: `openrouter/${GLM_OPENROUTER_MODEL}`, status: 'failed' as const }));
   writeTaskCards(f.statePath, [{ ...f.card, repairs }]);
   const messages: string[] = [];
   expect((await runRepairCycle(f.input({ liveMoves: new Set(), notify: (_seat: string, body: string) => messages.push(body) }))).decision).toBe('repair-stopped');
@@ -537,7 +538,7 @@ test('two applied repairs do not consume the failed-repair convergence budget', 
   const f = fixture();
   const repairs: NonNullable<TaskCard['repairs']> = [1, 2].map((n) => ({ pr: 30, head: n === 1 ? A : B,
     branch: 'feature', at: now.toISOString(), move: 'narrow-relaunch', runId: `run-applied-${n}`,
-    resultPath: join(f.dir, `applied-${n}.json`), fromModel: 'glm/glm-5.3', toModel: 'glm/glm-5.3',
+    resultPath: join(f.dir, `applied-${n}.json`), fromModel: `glm/${GLM_MODEL}`, toModel: `glm/${GLM_MODEL}`,
     status: 'applied' as const, commit: n === 1 ? B : 'd'.repeat(40) }));
   writeTaskCards(f.statePath, [{ ...f.card, repairs }]);
   const launches: RepairLaunchRequest[] = [];
@@ -553,7 +554,7 @@ test('an overdue missing receipt stays requested so a late Pod result can still 
   const runId = 'run-overdue';
   const repairs: NonNullable<TaskCard['repairs']> = [{ pr: 30, head: A, branch: 'feature',
     at: new Date(now.getTime() - 4 * 60 * 60_000).toISOString(), move: 'narrow-relaunch', runId,
-    resultPath: join(f.dir, 'late-result.json'), fromModel: 'glm/glm-5.3', toModel: 'glm/glm-5.3', status: 'requested' }];
+    resultPath: join(f.dir, 'late-result.json'), fromModel: `glm/${GLM_MODEL}`, toModel: `glm/${GLM_MODEL}`, status: 'requested' }];
   writeTaskCards(f.statePath, [{ ...f.card, repairs }]);
   const result = await runRepairCycle(f.input());
   expect(result.decision).toBe('repair-pending');
@@ -570,7 +571,7 @@ test('a six-hour missing receipt alerts its owner once and retries a failed noti
   const f = fixture();
   const repairs: NonNullable<TaskCard['repairs']> = [{ pr: 30, head: A, branch: 'feature',
     at: new Date(now.getTime() - 7 * 60 * 60_000).toISOString(), move: 'narrow-relaunch', runId: 'run-alert',
-    resultPath: join(f.dir, 'missing.json'), fromModel: 'glm/glm-5.3', toModel: 'glm/glm-5.3', status: 'requested' }];
+    resultPath: join(f.dir, 'missing.json'), fromModel: `glm/${GLM_MODEL}`, toModel: `glm/${GLM_MODEL}`, status: 'requested' }];
   writeTaskCards(f.statePath, [{ ...f.card, repairs }]);
   let attempts = 0;
   const notify = (_seat: string, body: string) => {
@@ -592,7 +593,7 @@ test('an interrupted receipt alert claim is retried after ten minutes', async ()
   const runId = 'run-interrupted-alert';
   const repairs: NonNullable<TaskCard['repairs']> = [{ pr: 30, head: A, branch: 'feature',
     at: new Date(now.getTime() - 7 * 60 * 60_000).toISOString(), move: 'narrow-relaunch', runId,
-    resultPath: join(f.dir, 'missing.json'), fromModel: 'glm/glm-5.3', toModel: 'glm/glm-5.3', status: 'requested' }];
+    resultPath: join(f.dir, 'missing.json'), fromModel: `glm/${GLM_MODEL}`, toModel: `glm/${GLM_MODEL}`, status: 'requested' }];
   writeTaskCards(f.statePath, [{ ...f.card, repairs, history: [{ at: now.toISOString(), event: 'repair-receipt-alert-claimed',
     pr: 30, head: A, runId, resultPath: repairs[0]!.resultPath }] }]);
   let alerts = 0;
@@ -610,7 +611,7 @@ test('exhausted repair notifies the checklist owner when the card seat is absent
   const f = fixture();
   const repairs: NonNullable<TaskCard['repairs']> = [1, 2].map((n) => ({ pr: 30, head: A, branch: 'feature', at: now.toISOString(),
     move: 'narrow-relaunch', runId: `run-${n}`, resultPath: join(f.dir, `result-${n}.json`),
-    fromModel: 'openai-codex/gpt-6-sol', toModel: 'openrouter/openrouter/z-ai/glm-5.3', status: 'failed' as const }));
+    fromModel: 'openai-codex/gpt-6-sol', toModel: `openrouter/${GLM_OPENROUTER_MODEL}`, status: 'failed' as const }));
   setElanousConfigDir(f.dir);
   try {
     addItem('0.2.28', { id: 'REPAIR-CELL', title: 'repair owner fallback', owner: 'MK/rel' });
@@ -625,7 +626,7 @@ test('exhausted repair with ambiguous checklist owner records refusal and sends 
   const f = fixture();
   const repairs: NonNullable<TaskCard['repairs']> = [1, 2].map((n) => ({ pr: 30, head: A, branch: 'feature', at: now.toISOString(),
     move: 'narrow-relaunch', runId: `run-${n}`, resultPath: join(f.dir, `result-${n}.json`),
-    fromModel: 'openai-codex/gpt-6-sol', toModel: 'openrouter/openrouter/z-ai/glm-5.3', status: 'failed' as const }));
+    fromModel: 'openai-codex/gpt-6-sol', toModel: `openrouter/${GLM_OPENROUTER_MODEL}`, status: 'failed' as const }));
   setElanousConfigDir(f.dir);
   try {
     addItem('0.2.27', { id: 'REPAIR-CELL', title: 'older owner', owner: 'TC' });
@@ -643,7 +644,7 @@ test('failed owner message remains observable and is retried on the next tick', 
   const f = fixture();
   const repairs: NonNullable<TaskCard['repairs']> = [1, 2].map((n) => ({ pr: 30, head: A, branch: 'feature', at: now.toISOString(),
     move: 'narrow-relaunch', runId: `run-${n}`, resultPath: join(f.dir, `result-${n}.json`),
-    fromModel: 'openai-codex/gpt-6-sol', toModel: 'openrouter/openrouter/z-ai/glm-5.3', status: 'failed' as const }));
+    fromModel: 'openai-codex/gpt-6-sol', toModel: `openrouter/${GLM_OPENROUTER_MODEL}`, status: 'failed' as const }));
   writeTaskCards(f.statePath, [{ ...f.card, repairs }]);
   let calls = 0;
   const notify = () => { calls++; if (calls === 1) throw new Error('message bus unavailable'); };
@@ -734,22 +735,22 @@ test('repair stays bound to the card source PR when a later tick presents anothe
 
 test('repair model respects tier and measured subscription without reducing GLM capacity on retry', () => {
   const f = fixture();
-  expect(alternateRepairModel(f.card).to.model).toBe('openrouter/z-ai/glm-5.3');
+  expect(alternateRepairModel(f.card).to.model).toBe(GLM_OPENROUTER_MODEL);
   expect(alternateRepairModel({ ...f.card, childLlm: undefined })).toEqual({
-    from: 'unknown', to: { provider: 'openrouter', model: 'openrouter/z-ai/glm-5.3' },
+    from: 'unknown', to: { provider: 'openrouter', model: GLM_OPENROUTER_MODEL },
   });
   const afterGlm: TaskCard = { ...f.card, repairs: [{ pr: 30, head: A, branch: 'feature', at: now.toISOString(),
     move: 'narrow-relaunch', runId: 'run-1', resultPath: 'x', status: 'failed', fromModel: 'openai-codex/gpt-6-sol',
-    toModel: 'openrouter/openrouter/z-ai/glm-5.3' }] };
-  expect(alternateRepairModel(afterGlm).to).toEqual({ provider: 'openrouter', model: 'openrouter/z-ai/glm-5.3' });
+    toModel: `openrouter/${GLM_OPENROUTER_MODEL}` }] };
+  expect(alternateRepairModel(afterGlm).to).toEqual({ provider: 'openrouter', model: GLM_OPENROUTER_MODEL });
   expect(alternateRepairModel({ ...afterGlm, tier: '상' }, { codexSubscription: true, grokSubscription: true }).to).toEqual({ provider: 'openai-codex', model: 'gpt-6-sol' });
   expect(alternateRepairModel({ ...afterGlm, tier: '상', pr: 31 }, { codexSubscription: true, grokSubscription: true }).to).toEqual({ provider: 'grok', model: 'grok-4.6' });
   expect(alternateRepairModel({ ...afterGlm, tier: '상' }, { codexSubscription: false, grokSubscription: true }).to).toEqual({ provider: 'grok', model: 'grok-4.6' });
   expect(alternateRepairModel({ ...afterGlm, tier: '특' }, { codexSubscription: false, grokSubscription: false }).to).toEqual({ provider: 'openai-codex', model: 'gpt-6-sol' });
   expect(alternateRepairModel({ ...afterGlm, tier: '상', repairs: [{ ...afterGlm.repairs![0]!, toModel: 'openai-codex/gpt-6-sol' }] },
     { codexSubscription: false, grokSubscription: false }).to).toEqual({ provider: 'openai-codex', model: 'gpt-6-sol' });
-  expect(alternateRepairModel({ ...afterGlm, tier: '중' }, { codexSubscription: true, grokSubscription: true }).to.model).toBe('openrouter/z-ai/glm-5.3');
-  expect(alternateRepairModel({ ...f.card, tier: '하', childLlm: { provider: 'openrouter', model: 'openrouter/z-ai/glm-5.3-flash' } }).to.model).toBe('openrouter/z-ai/glm-5.3');
+  expect(alternateRepairModel({ ...afterGlm, tier: '중' }, { codexSubscription: true, grokSubscription: true }).to.model).toBe(GLM_OPENROUTER_MODEL);
+  expect(alternateRepairModel({ ...f.card, tier: '하', childLlm: { provider: 'openrouter', model: 'openrouter/z-ai/glm-5.3-flash' } }).to.model).toBe(GLM_OPENROUTER_MODEL);
 });
 
 test('live quota inputs gate Sol before repair model selection, including missing and exhausted quota', async () => {
@@ -764,7 +765,7 @@ test('live quota inputs gate Sol before repair model selection, including missin
   const unknown = await repairModelAvailability(async () => ({ ...input,
     codexCandidates: [{ name: 'team' }], grokUsedPercent: undefined }));
   expect(unknown).toEqual({ codexSubscription: false, grokSubscription: false });
-  expect(alternateRepairModel(card, unknown).to.model).toBe('openrouter/z-ai/glm-5.3');
+  expect(alternateRepairModel(card, unknown).to.model).toBe(GLM_OPENROUTER_MODEL);
   const unreadable = await repairModelAvailability(async () => { throw new Error('quota source down'); });
   expect(unreadable).toEqual(unknown);
 });
@@ -775,10 +776,10 @@ test('repair cycle reads quota and passes the tier model to the worker request',
   for (const [tier, usedPercent, expected] of [
     ['상', 42, 'gpt-6-sol'],
     ['상', 100, 'grok-4.6'],
-    ['중', 42, 'openrouter/z-ai/glm-5.3'],
+    ['중', 42, GLM_OPENROUTER_MODEL],
   ] as const) {
     const f = fixture();
-    writeTaskCards(f.statePath, [{ ...f.card, tier, childLlm: { provider: 'openrouter', model: 'openrouter/z-ai/glm-5.3' } }]);
+    writeTaskCards(f.statePath, [{ ...f.card, tier, childLlm: { provider: 'openrouter', model: GLM_OPENROUTER_MODEL } }]);
     const launches: RepairLaunchRequest[] = [];
     const outcome = await runRepairCycle(f.input({ modelAvailability: undefined,
       readBudgetInputs: async () => ({ ...quota, codexCandidates: [{ name: 'team', reached: usedPercent >= 100, usedPercent }] }),
@@ -791,14 +792,14 @@ test('repair cycle reads quota and passes the tier model to the worker request',
 
 test('TA-PARENT-ROLE-LLM: card parent policy survives automatic same-PR repair request', async () => {
   const f = fixture();
-  const pin = 'audit={"provider":"openrouter","model":"openrouter/z-ai/glm-5.3"}';
+  const pin = `audit={"provider":"openrouter","model":"${GLM_OPENROUTER_MODEL}"}`;
   writeTaskCards(f.statePath, [{ ...f.card, parentRoleLlm: [pin] }]);
   const launches: RepairLaunchRequest[] = [];
   const outcome = await runRepairCycle(f.input({ request: async (request: RepairLaunchRequest) => { launches.push(request); } }));
   expect(outcome.decision).toBe('repair-requested');
   expect(launches).toHaveLength(1);
   expect(launches[0]?.parentRoleLlm).toEqual([pin]);
-  expect(launches[0]?.model).toEqual({ provider: 'openrouter', model: 'openrouter/z-ai/glm-5.3' });
+  expect(launches[0]?.model).toEqual({ provider: 'openrouter', model: GLM_OPENROUTER_MODEL });
 });
 
 test('PLANNING-FOLLOWS-CHILD-LLM: inferred planning pin survives a same-PR repair request', async () => {
@@ -815,23 +816,23 @@ test('PLANNING-FOLLOWS-CHILD-LLM: inferred planning pin survives a same-PR repai
 test('tier-less repair cards dispatch as 중 and never charge Sol on even PRs', () => {
   const f = fixture();
   expect(alternateRepairModel(f.card, { codexSubscription: true, grokSubscription: true }).to)
-    .toEqual({ provider: 'openrouter', model: 'openrouter/z-ai/glm-5.3' });
+    .toEqual({ provider: 'openrouter', model: GLM_OPENROUTER_MODEL });
   const afterGlm: TaskCard = { ...f.card, repairs: [{ pr: 30, head: A, branch: 'feature', at: now.toISOString(),
     move: 'narrow-relaunch', runId: 'run-1', resultPath: 'x', status: 'failed', fromModel: 'openai-codex/gpt-6-sol',
-    toModel: 'openrouter/openrouter/z-ai/glm-5.3' }] };
+    toModel: `openrouter/${GLM_OPENROUTER_MODEL}` }] };
   expect(alternateRepairModel(afterGlm, { codexSubscription: true, grokSubscription: true }).to)
-    .toEqual({ provider: 'openrouter', model: 'openrouter/z-ai/glm-5.3' });
+    .toEqual({ provider: 'openrouter', model: GLM_OPENROUTER_MODEL });
 });
 
 test('하-tier repairs recover old flash attempts with the subscription GLM, never downgrade full GLM', () => {
   const f = fixture();
   const failed = (toModel: string): TaskCard => ({ ...f.card, tier: '하', repairs: [{ pr: 30, head: A, branch: 'feature', at: now.toISOString(),
     move: 'narrow-relaunch', runId: 'run-1', resultPath: 'x', status: 'failed', fromModel: 'a', toModel }] });
-  expect(alternateRepairModel({ ...f.card, tier: '하' }).to).toEqual({ provider: 'openrouter', model: 'openrouter/z-ai/glm-5.3' });
-  expect(alternateRepairModel(failed('openrouter/openrouter/z-ai/glm-5.3')).to).toEqual({ provider: 'openrouter', model: 'openrouter/z-ai/glm-5.3' });
-  expect(alternateRepairModel(failed('openrouter/openrouter/z-ai/glm-5.3-flash')).to).toEqual({ provider: 'openrouter', model: 'openrouter/z-ai/glm-5.3' });
+  expect(alternateRepairModel({ ...f.card, tier: '하' }).to).toEqual({ provider: 'openrouter', model: GLM_OPENROUTER_MODEL });
+  expect(alternateRepairModel(failed(`openrouter/${GLM_OPENROUTER_MODEL}`)).to).toEqual({ provider: 'openrouter', model: GLM_OPENROUTER_MODEL });
+  expect(alternateRepairModel(failed('openrouter/openrouter/z-ai/glm-5.3-flash')).to).toEqual({ provider: 'openrouter', model: GLM_OPENROUTER_MODEL });
   expect(alternateRepairModel(failed('openrouter/openrouter/z-ai/glm-5.3-flash'), { codexSubscription: true, grokSubscription: true }).to)
-    .toEqual({ provider: 'openrouter', model: 'openrouter/z-ai/glm-5.3' });
+    .toEqual({ provider: 'openrouter', model: GLM_OPENROUTER_MODEL });
   expect(alternateRepairModel(failed('openai-codex/gpt-6-luna')).to).toEqual({ provider: 'openai-codex', model: 'gpt-6-luna' });
 });
 
@@ -839,7 +840,7 @@ test('a failed Sol repair waits for subscription capacity instead of downgrading
   const f = fixture();
   const repairs: NonNullable<TaskCard['repairs']> = [{ pr: 30, head: A, branch: 'feature', at: now.toISOString(),
     move: 'narrow-relaunch', runId: 'run-sol', resultPath: join(f.dir, 'sol.json'), status: 'failed',
-    fromModel: 'glm/glm-5.3', toModel: 'openai-codex/gpt-6-sol' }];
+    fromModel: `glm/${GLM_MODEL}`, toModel: 'openai-codex/gpt-6-sol' }];
   writeTaskCards(f.statePath, [{ ...f.card, tier: '상', repairs }]);
   let launches = 0;
   const result = await runRepairCycle(f.input({ modelAvailability: { codexSubscription: false, grokSubscription: false },
@@ -854,7 +855,7 @@ test('a subscription deferred repair alerts its owner after six hours and retrie
   const f = fixture();
   const repairs: NonNullable<TaskCard['repairs']> = [{ pr: 30, head: A, branch: 'feature',
     at: new Date(now.getTime() - 7 * 60 * 60_000).toISOString(), move: 'narrow-relaunch', runId: 'run-sol-overdue',
-    resultPath: join(f.dir, 'sol.json'), status: 'failed', fromModel: 'glm/glm-5.3', toModel: 'openai-codex/gpt-6-sol' }];
+    resultPath: join(f.dir, 'sol.json'), status: 'failed', fromModel: `glm/${GLM_MODEL}`, toModel: 'openai-codex/gpt-6-sol' }];
   writeTaskCards(f.statePath, [{ ...f.card, tier: '상', repairs }]);
   let alerts = 0;
   const notify = () => { if (++alerts === 1) throw new Error('owner inbox unavailable'); };

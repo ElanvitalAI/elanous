@@ -22,7 +22,8 @@
 //   • The audit step is the last write; readers (PWA settings, live
 //     view) can use listApprovals() to render the journey.
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync } from 'node:fs';
+import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { dirname, join } from 'node:path';
 
 export type ApprovalJourneyKind = 'workflow' | 'acp-tool';
@@ -32,6 +33,7 @@ export interface ApprovalJourneyEvent {
     | 'approval.requested'
     | 'approval.approved'
     | 'approval.rejected'
+    | 'approval.unanswered'
     | 'approval.executed'
     | 'approval.audited';
   /** Correlation id — the nexus runId or the ACP session approval id. */
@@ -42,6 +44,12 @@ export interface ApprovalJourneyEvent {
   subject?: string;
   /** Decision surface that answered (e.g. 'pwa'). */
   surface?: string;
+  /** Exact response, including ACP timeouts and choices. */
+  outcome?: string;
+  /** This decision came from the workflow response endpoint, not race cleanup. */
+  workflowAnswer?: true;
+  /** Optional free-text workflow response supplied with the decision. */
+  response?: string;
   at?: number;
 }
 
@@ -62,7 +70,7 @@ export class ApprovalJourneyLedger {
     if (!existsSync(opts.dir)) mkdirSync(opts.dir, { recursive: true });
     // Touch the ledger file eagerly so an empty scale-S world always has
     // approvals.jsonl present from the start (PWA journey view contract).
-    if (!existsSync(this.path)) writeFileSync(this.path, '', 'utf8');
+    closeSync(openSync(this.path, 'a'));
   }
 
   /** Append one journey event. Returns the event written (with `at`). */
@@ -180,28 +188,31 @@ export function recordWorkflowApproval(
 }
 
 /** Record an ACP tool approval decision on the shared journey ledger.
- *  Mirrors recordWorkflowApproval so both origins leave the same trace
- *  shape — the PWA renders one journey either way. Best-effort. */
+ *  A write failure is reported to the caller so it cannot grant an unrecorded approval. */
+export function isAcpApprovalChoice(value: string): boolean {
+  return value.startsWith('choice:') && value.slice('choice:'.length).trim().length > 0;
+}
+
 export function recordAcpToolApproval(
   sessionId: string,
   toolName: string,
   decision: 'allow-once' | 'allow-always' | 'deny-once' | 'deny-always' | 'timeout' | 'cancelled' | string,
 ): ApprovalJourneyEvent[] {
-  const ledger = activeLedger;
-  if (!ledger) return [];
+  const ledger = activeLedger ?? new ApprovalJourneyLedger({ dir: join(effectiveInstanceRoot(), 'approval-audit') });
   const events: ApprovalJourneyEvent[] = [];
   const id = `acp:${sessionId}:${toolName}`;
   try {
     events.push(ledger.append({ type: 'approval.requested', id, origin: 'acp-tool', subject: toolName }));
-    const approved = decision === 'allow-once' || decision === 'allow-always';
+    const approved = decision === 'allow-once' || decision === 'allow-always' || isAcpApprovalChoice(decision);
+    const rejected = decision === 'deny-once' || decision === 'deny-always';
     events.push(
       ledger.append({
-        type: approved ? 'approval.approved' : 'approval.rejected',
+        type: approved ? 'approval.approved' : rejected ? 'approval.rejected' : 'approval.unanswered',
+        outcome: decision,
         id,
         origin: 'acp-tool',
-        surface: 'pwa',
       }),
     );
-  } catch { /* best-effort */ }
+  } catch (error) { throw error; }
   return events;
 }

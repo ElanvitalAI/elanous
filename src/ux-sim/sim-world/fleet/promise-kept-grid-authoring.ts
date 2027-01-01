@@ -1,6 +1,7 @@
 // PROMISE-KEPT-GRID-AUTHORING — Mechanically green goal authoring still requires another brain's review before gathering
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { captainHere } from '../../../kit/grid/captain-live.js';
@@ -100,6 +101,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
               id: g.id,
               state: 'done',
               summary: `CODE goal ${r2.base}..${head}\nGRID_RECEIPT ${envelopeId(item2)}\nD1 proven yes\nGRID_END`,
+              sessionId: 'maker',
               answeredBy: [{ provider: 'maker-a', model: 'author' }],
             }];
           },
@@ -138,6 +140,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
               id: g.id,
               state: 'done',
               summary: `CODE goal ${r3.base}..${head}\nGRID_RECEIPT ${envelopeId(item3)}\nD1 proven yes\nGRID_END`,
+              sessionId: 'maker',
               answeredBy: [{ provider: 'maker-a', model: 'author' }],
             }];
           },
@@ -148,6 +151,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
               state: 'done',
               summary: '',
               reply: `GRID_READ ${envelopeId(item3)}\nD1 no a condition became easier than the source cell\nGRID_END`,
+              sessionId: 'reader',
               answeredBy: [{ provider: 'maker-b', model: 'reader' }],
             }],
           },
@@ -181,6 +185,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
               id: g.id,
               state: 'done',
               summary: `CODE goal ${r4.base}..${head}\n${receipts}`,
+              sessionId: 'maker',
               answeredBy: [{ provider: 'maker-a', model: 'author' }],
             }];
           },
@@ -194,6 +199,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
                 state: 'done',
                 summary: '',
                 reply: `GRID_READ ${id}\nD1 yes no condition became easier than the source cell\nGRID_END`,
+                sessionId: 'reader',
                 answeredBy: [{ provider: 'maker-b', model: 'reader' }],
               }];
             },
@@ -205,6 +211,47 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         assert.equal(end4.said, 0);
         assert.equal(end4.agreed, 2, 'another maker reader agreed to both merged pieces');
         assert.ok(end4.head !== null, 'reviewed authored goal is gathered');
+
+        // Compare the actual source and written condition presented to the reader.
+        for (const [name, claim, expected] of [
+          ['preserved', 'Deliver all seven reports', 'agreed'],
+          ['weakened', 'Deliver one report', 'stuck'],
+        ] as const) {
+          const r = initRepo(`repo-${name}`);
+          const sourcePath = 'docs/goals/CELL-A.md';
+          const source = '# CELL-A\nC1: Deliver all seven reports\n';
+          writeFileSync(join(r.repo, sourcePath), source);
+          r.git('add', '.'); r.git('commit', '-qm', 'source cell');
+          const base = r.git('rev-parse', 'HEAD');
+          const dir = join(ctx.universeRoot, `chunk-${name}`);
+          mkdirSync(dir, { recursive: true });
+          const work = plainWork({ do: `Write goal from ${sourcePath}`, inputs: [{ at: sourcePath, sha256: createHash('sha256').update(source).digest('hex') }], write: ['docs/goals/GOAL-CELL.md'], done: [{ id: 'D1', text: 'The goal preserves CELL-A' }] });
+          writeFileSync(join(dir, 'chunk.json'), JSON.stringify({ batch: `pk-${name}`, captain: 'c', base, places: 1, tries: 1, envelopes: [work] }));
+          writeFileSync(join(dir, 'lease.json'), JSON.stringify({ batch: `pk-${name}`, captain: 'c', until: 100 }));
+          let readings = 0;
+          const end = await captainHere(dir, r.repo, {
+            now: () => 0,
+            see: seeGreen,
+            batch: async g => {
+              writeFileSync(join(r.repo, 'docs/goals/GOAL-CELL.md'), makeValidGoalDocument(claim));
+              r.git('add', '.'); r.git('commit', '-qm', 'write goal');
+              return [{ id: g.id, state: 'done', sessionId: 'author', answeredBy: [{ provider: 'maker-a', model: 'author' }], summary: `CODE goal ${base}..${r.git('rev-parse', 'HEAD')}\nGRID_RECEIPT ${envelopeId(work)}\nD1 proven yes\nGRID_END` }];
+            },
+            read: { companyOf, batch: async g => {
+              readings++;
+              const cell = /docs\/goals\/CELL-A\.md, all of it:\n\d+: # CELL-A\n\d+: C1: ([^\n]+)/u.exec(g.goal)?.[1];
+              const written = /^\+- (Deliver [^\n]+)$/mu.exec(g.goal)?.[1];
+              assert.ok(cell, 'reader must receive the source condition');
+              assert.ok(written, 'reader must receive the written goal condition');
+              const verdict = cell === written ? 'yes' : 'no';
+              return [{ id: g.id, state: 'done', sessionId: 'independent-reader', summary: '', answeredBy: [{ provider: 'maker-b', model: 'reader' }], reply: `GRID_READ ${envelopeId(work)}\nD1 ${verdict} source and goal compared\nGRID_END` }];
+            } },
+          });
+          assert.equal(readings, 1, `${name}: another maker must read the source and goal`);
+          assert.equal(end[expected], 1, `${name}: expected ${expected} after comparing conditions`);
+          if (expected === 'agreed') assert.ok(end.head, 'preserved goal is gathered');
+          else assert.equal(end.head, null, 'weakened goal is not gathered');
+        }
 
         ctx.recorder.event('promise-kept-grid-authoring', {
           noReaderSaid: end1.said,

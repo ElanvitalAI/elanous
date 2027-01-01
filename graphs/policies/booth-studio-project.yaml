@@ -12,10 +12,8 @@ scene_save_timeout_ms: 60000
 scene_save_poll_ms: 200
 thumbnail_width_px: 180
 dialog_style: |
-  .pavilion-project-dialog { width: min(560px, 94vw); max-height: 92vh; padding: 0; overflow: auto; border: 1px solid var(--line); border-radius: 12px; background: #edf0f3; color: var(--ink); }
-  .pavilion-project-dialog::backdrop { background: rgb(20 29 44 / .55); }
+  .pavilion-project-dialog { width: min(560px, 94vw); max-height: 92vh; padding: 0; overflow: auto; background: var(--bg); }
   .pavilion-project-dialog header, .pavilion-project-dialog footer { display: flex; align-items: center; justify-content: space-between; padding: 12px 18px; background: white; }
-  .pavilion-project-dialog h2 { color: var(--ink); font-size: 16px; text-transform: none; letter-spacing: normal; margin: 0; }
   .pavilion-project-content { padding: 18px; }
   .pavilion-project-actions { display: flex; flex-wrap: wrap; gap: 8px; }
   .pavilion-project-name { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-top: 16px; }

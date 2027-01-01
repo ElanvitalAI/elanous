@@ -20,7 +20,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       writeFileSync(join(root, 'triggers', 'flow.yaml'), `nodes: [{ node_id: ${id}, kind: subgraph, call: entry@1 }, { node_id: done, kind: gate }]\nedges: [{ from: ${id}, to: done }]`);
       writeFileSync(join(root, 'triggers', 'v2.yaml'), `apiVersion: elanous.dev/graph/v2\nnodes: [{ id: ${id}, type: store, call: entry@1 }, { id: middle, type: store, depends_on: [${id}] }]\nedges: [{ from: middle, to: done }]\nterminal: [done]`);
       writeFileSync(join(root, 'triggers', 'units', 'entry.yaml'), oldFormText(readFileSync('graphs/units/entry/entry.yaml', 'utf8'), 'graphs/units/entry/entry.yaml'));
-      const response = handleDesktopElanCards(new Request('http://device'), { agentsDir: join(root, 'agents'), stateRoot: root, authorize: () => true });
+      const response = handleDesktopElanCards(new Request('http://device'), { agentsDir: join(root, 'agents'), stateRoot: root, authorize: () => true, ownerProof: () => true, federation: true });
       const payload = await response.json() as { cards: Array<{ canvas: string; canvasGraphs: Record<string, CanvasGraphSource>; canvasUnits: Record<string, CanvasGraphSource> }> };
       const card = payload.cards[0];
       if (!card) return { ok: false, reason: 'resident card missing', diff: 'expected resident card; got none' };

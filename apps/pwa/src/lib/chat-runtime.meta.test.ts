@@ -66,7 +66,7 @@ describe('PWA slash-command boundary', () => {
   it('keeps the meta handlers, their slash equivalents and their outcomes', async () => {
     const cap = captureMetaLog();
     try {
-      expect(META_COMMANDS.map(({ name }) => name)).toEqual(['help', 'session', 'remaining', 'status', 'fork', 'new', 'rewind', 'undo', 'budget', 'history', 'clear', 'sessions', 'resume', 'persona', 'model', 'reasoning', 'provider', 'wish', 'run-skill']);
+      expect(META_COMMANDS.map(({ name }) => name)).toEqual(['help', 'permissions', 'session', 'remaining', 'status', 'fork', 'new', 'rewind', 'undo', 'budget', 'history', 'clear', 'sessions', 'resume', 'persona', '기억없이', 'memoryless', 'model', 'reasoning', 'provider', 'wish', 'run-skill']);
       expect(Object.keys(META_HANDLERS)).toEqual(META_COMMANDS.map(({ name }) => `:${name}`));
       for (const name of ['help', 'session', 'budget', 'history', 'clear']) {
         expect(await dispatchMeta(`/${name}`, ctx)).toEqual(await dispatchMeta(`:${name}`, ctx));
@@ -159,7 +159,7 @@ describe('PWA slash-command boundary', () => {
     expect((await dispatchMeta('/help', ctx))?.text).toBe(colon);
     expect(colon?.split('\n')).toEqual([
       '메타 명령(:이름 또는 /이름) (Meta commands):',
-      ...META_COMMANDS.map(({ name, description }) => `  ${['remaining', 'status', 'new', 'rewind', 'undo', 'sessions', 'resume', 'persona', 'model', 'reasoning', 'provider', 'run-skill'].includes(name) ? '/' : ':'}${name.padEnd(16)}${description}`),
+      ...META_COMMANDS.map(({ name, description }) => `  ${['remaining', 'status', 'new', 'rewind', 'undo', 'sessions', 'resume', 'persona', '기억없이', 'memoryless', 'permissions', 'model', 'reasoning', 'provider', 'run-skill'].includes(name) ? '/' : ':'}${name.padEnd(16)}${description}`),
     ]);
     for (const description of META_COMMANDS.map(({ description }) => description)) {
       expect(description).toMatch(/[가-힣]/);

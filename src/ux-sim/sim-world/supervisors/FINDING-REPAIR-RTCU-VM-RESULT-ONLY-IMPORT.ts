@@ -47,6 +47,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       writeFileSync(bindings, JSON.stringify([{ id: 'one', kind: 'file', path: one }, { id: 'two', kind: 'config', path: two }]));
       const invalid = await importReversibleResult(JSON.stringify(card), bindings, 'two', true);
       assert.equal(invalid.applied, false, `expected malformed UTF-8 rejected, observed applied=${invalid.applied}`);
+      assert.match(invalid.why, /regenerate the diff/, `expected the person to be sent to a new diff, observed ${invalid.why}`);
       assert.deepEqual(readFileSync(two), Buffer.from([0xff]), 'expected original malformed bytes unchanged');
       chmodSync(one, 0o666);
       const beforeMode = statSync(one).mode & 0o7777;

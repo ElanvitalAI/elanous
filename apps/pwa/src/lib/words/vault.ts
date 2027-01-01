@@ -1,7 +1,7 @@
 /** Human-written words for the credential vault; keys are the English text shown on an English device. */
 export const VAULT_KO: Readonly<Record<string, string>> = {
   'Credential vault': '자격 금고',
-  'Shared credential slot status in the Nexus vault': '넥서스 금고의 공통 자격 슬롯 상태',
+  'Shared credential slot status in the Nexus vault': '어떤 키를 갖고 있고 아직 되는지 보여 줍니다. 키 값은 보여 주지 않습니다.',
   'Refresh': '새로고침',
   'Checking credential status…': '자격 상태를 확인하고 있습니다.',
   'Could not read credential status. Check the connection and owner permissions.': '자격 상태를 읽지 못했습니다. 연결과 소유자 권한을 확인해 주세요.',

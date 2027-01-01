@@ -30,7 +30,7 @@ test('Scene 1 share receipt shows article title, source, and persisted ID after 
     caches: { keys: async () => ['elanous-pwa-share-target-test'], open: async () => cache },
     navigator: { locks: { request: async (_name: string, task: () => Promise<unknown>) => task() } },
     window: {
-      location: { search: `?shared=${shareId}`, href: `https://pwa.test/app/share/received/?shared=${shareId}`, replace: (url: string) => navigations.push(url) },
+      location: { search: `?shared=${shareId}&to=scrap`, href: `https://pwa.test/app/share/received/?shared=${shareId}`, replace: (url: string) => navigations.push(url) },
       history: { state: null, replaceState: (_state: unknown, _title: string, url: URL) => navigations.push(String(url)) },
     },
     fetch: async (input: URL, init?: RequestInit) => {
@@ -84,7 +84,7 @@ test('Scene 1 share receipt shows article title, source, and persisted ID after 
       text: '동시 접속·중복 예매·공정 대기열 검토', url: 'https://example.test/ticket-rush', files: [],
     }));
     entries.set(`/__share/${shareId}/progress/url`, new Response('1'));
-    location.search = `?shared=${shareId}`;
+    location.search = `?shared=${shareId}&to=scrap`;
     location.href = `https://pwa.test/app/share/received/?shared=${shareId}`;
     holdPost = true;
     await act(async () => {

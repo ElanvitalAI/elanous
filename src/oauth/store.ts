@@ -38,6 +38,7 @@ import { isCodexStoreKey } from './codex-account.js';
 import { legacyXdgElanousDir, migrateLegacyXdgFile } from '../storage/legacy-elanous-dir-migrate.js';
 import { prodInstanceRoot } from '../instance/resolve.js';
 import { withFileLockSync } from '../storage/file-lock.js';
+import { canBeSavedBeside } from '../storage/can-save-beside.js';
 import { getElanousConfigDir, getElanousConfigDirOverride } from '../elanous-config-dir.js';
 
 export interface OAuthTokens {
@@ -377,6 +378,8 @@ export function reconcileCodexTokensFromMirror(
   // ⛔⭐ 영속은 «읽은 그 계정»으로 간다 — 미러 경로와 저장 키가 갈리면 안 된다(3R must-fix).
   //   ⊕ 홈도 그 기록의 것을 그대로 들고 간다: 이름 계정이 codexHome 을 잃으면
   //     그 다음 미러가 «기본 홈»으로 새거나(기본 키였다면) 아예 안 간다.
+  // Where nothing can be kept the fresher sign-in is used for this run only; the file it came from still has it.
+  if (!canBeSavedBeside(elanousPath)) return { ...(state ?? { lastRefresh: new Date().toISOString() }), authMode: state?.authMode ?? 'chatgpt', tokens };
   return saveTokens(storeKey, tokens, {
     authMode: state?.authMode ?? 'chatgpt',
     ...(state?.codexHome ? { codexHome: state.codexHome } : {}),

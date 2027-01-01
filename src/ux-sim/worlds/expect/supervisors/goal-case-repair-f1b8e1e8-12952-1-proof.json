@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-F1B8E1E8-12952-1-PROOF": {
+      "expect": "green",
+      "reason": "Non-diagnostic reported reasons like ok use generic-body signatures instead of grouping unrelated failures under fleet:reason:[\"ok\",...], while meaningful failure reasons retain fleet:reason grouping.",
+      "greenSince": "0.4.31"
+    }
+  }
+}

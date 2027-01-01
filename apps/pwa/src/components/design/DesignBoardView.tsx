@@ -293,16 +293,16 @@ function FrameCard({
       ))}
       <span data-el="design.board.screen-comparison" className="grid min-h-0 flex-1 grid-cols-2 gap-2">
         <span className="flex min-w-0 flex-col gap-1">
-          <span className="text-[10px] text-muted-foreground">Mockup</span>
+          <span className="text-[11px] text-muted-foreground">Mockup</span>
           <WireframeThumb board={board} frame={frame} />
         </span>
         <span className="flex min-w-0 flex-col gap-1">
-          <span className="text-[10px] text-muted-foreground">Captured screen</span>
+          <span className="text-[11px] text-muted-foreground">Captured screen</span>
           {frame.verification?.screenshot
             ? <img data-el="design.board.screen-capture" src={frame.verification.screenshot}
                 alt={`Captured screen for ${frame.title}`} title={`Run: ${frame.verification.runId}`}
                 className="w-full rounded border object-contain" />
-            : <span className="text-[10px] text-muted-foreground">Run a screen check to capture</span>}
+            : <span className="text-[11px] text-muted-foreground">Run a screen check to capture</span>}
         </span>
       </span>
     </button>
@@ -343,7 +343,7 @@ export function WireframeThumb({ board, frame }: { board: DesignBoard; frame: De
   };
   collect(frame.layers);
   const markers = (layers: DesignLayer[]) => layers.filter(layer => layer.dataEl && frame.verification?.cards.some(card => card.dataEl === layer.dataEl))
-    .map(layer => <span key={layer.id} {...highlight(layer.id)} className="mx-1 text-[10px]">{layer.name}</span>);
+    .map(layer => <span key={layer.id} {...highlight(layer.id)} className="mx-1 text-[11px]">{layer.name}</span>);
   const px = (shape: keyof typeof WIREFRAME_SHAPE_PX) => ({ height: `${WIREFRAME_SHAPE_PX[shape]}px` });
   return (
     <span aria-hidden data-el="design.board.thumb" className="flex min-h-0 flex-1 flex-col" style={{ gap: `${WIREFRAME_GAP_PX}px`,
@@ -369,7 +369,7 @@ export function WireframeThumb({ board, frame }: { board: DesignBoard; frame: De
         <span
           data-part="omitted"
           style={{ height: `${WIREFRAME_OMITTED_PX}px`, ...(page ? { color: board.themeTokens['--fg'] } : {}) }}
-          className="shrink-0 text-[10px] leading-none text-muted-foreground"
+          className="shrink-0 text-[11px] leading-none text-muted-foreground"
         >
           +{omitted}{markers(hidden)}
         </span>

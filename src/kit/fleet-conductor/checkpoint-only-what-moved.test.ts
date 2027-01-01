@@ -29,10 +29,10 @@ test('a server whose saves did not move is asked but not fetched; what moved, wh
     const again = save('GOAL-1', 'one again'), three = save('GOAL-3', 'three');
     expect(pull()).toEqual({ heads: { 'GOAL-1': again, 'GOAL-2': two, 'GOAL-3': three }, fetched: 1 });
     git('update-ref', '-d', `${P}GOAL-2`);
-    expect(pull()).toEqual({ heads: { 'GOAL-1': again, 'GOAL-3': three }, fetched: 1 });
+    expect(pull()).toEqual({ heads: { 'GOAL-1': again, 'GOAL-3': three }, fetched: 0 });   // a name that went needs no fetch
     expect(pull().fetched).toBe(0);
     git('update-ref', '-d', `${P}GOAL-1`); git('update-ref', '-d', `${P}GOAL-3`);
-    expect(pull()).toEqual({ heads: {}, fetched: 1 });
+    expect(pull()).toEqual({ heads: {}, fetched: 0 });
     rmSync(spot, { recursive: true, force: true });
     expect(String(pull().heads)).toContain('fetch');
   } finally { process.env.PATH = path; rmSync(root, { recursive: true, force: true }); }

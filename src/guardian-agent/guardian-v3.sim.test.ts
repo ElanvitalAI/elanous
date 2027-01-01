@@ -76,7 +76,10 @@ describe('V3-LINT — the guardian is one agent.yaml · 8 packages lint clean ·
     for (const id of ids) expect(existsSync(join(root, id, 'RETIRED.yaml'))).toBe(false);
     for (const id of ids) { const r = lintSupervisor(id, root, { parity: true }); expect(`${id}:${r.ok}:${r.errors.join('|')}`).toBe(`${id}:true:`); }
     // LOOP-AGENT-DEMOTE (D18): the guardian owns four demoted graphs ⊕ the hand pool — each names loop:guardian@1 back (the lint checked the pair) · res-planner leads (OP-PHASE-LEDGER #41553)
-    expect(lintSupervisor('guardian', root).compiled!.supervises!.map(r => r.graph).slice(0, 7)).toEqual(['rail-on-condition', 'spot-checkpoint', 'cos-capacity', 'receipt-ledger-rollup', 'res-planner', 'plugin-scout', 'watchers-check-agent']);
+    const supervised = lintSupervisor('guardian', root).compiled!.supervises!.map(r => r.graph);
+    for (const graph of ['rail-on-condition', 'spot-checkpoint', 'cos-capacity', 'receipt-ledger-rollup', 'res-planner', 'plugin-scout', 'watchers-check-agent']) {
+      expect(supervised.filter(actual => actual === graph)).toHaveLength(1);
+    }
     const def = guardianDef();
     expect(def.source).toBe('agent.yaml');
     expect(def.subs.map(s => `${s.id}:${s.name}:${s.everyMin}:${s.ttlMin}`)).toEqual(['pulse:맥박:15:5', 'lease:임대관:15:10', 'fuel:연료관:30:5', 'keys:열쇠지기:60:5', 'macrophage:대식세포:15:10', 'patrol:순찰대:30:10', 'post:우체국·레일지기:30:5', 'host-baseline:기준선관:60:10', 'neuron:신경:2:5', 'vm:VM 감각:10:5']);

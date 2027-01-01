@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BD-SEES-LAND-DECIDE-DEFERRAL-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-17",
+      "reason": "Two consecutive land deferrals select TRAIN-MANAGER even with review lag. A single or repeated sample does not. Missing and stale ticks stay unmeasured."
+    }
+  }
+}

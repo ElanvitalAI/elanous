@@ -13,6 +13,9 @@
 import type { ContentBlock, LLMMessage } from '../llm.js';
 import { streamLLM } from '../llm.js';
 import { debug } from '../debug/log.js';
+import { isHumanUserMessage } from './pipeline.js';
+import { requestSizePolicy } from '../session/request-size-guard.js';
+import { truncateProportional } from './truncate-proportional.js';
 import { BUILTIN_CATALOG } from '../intelligence-map/model-catalog.js';
 import {
   boundedCompactTranscript,
@@ -57,6 +60,17 @@ export interface CompactSummarizeResult {
   /** The effective start of the preserved tail after retaining complete
    *  tool_use/tool_result pairs. */
   preservedTailFrom?: number;
+}
+
+/** The person's request is pinned in front of the summary and not in the transcript. Unseen, a summary said «no user goal is visible» beside it. */
+function pinnedRequest(anchors: readonly LLMMessage[]): string {
+  const request = [...anchors].reverse().find(isHumanUserMessage);
+  if (!request) return '';
+  const text = typeof request.content === 'string'
+    ? request.content
+    : (request.content as ContentBlock[]).flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n');
+  if (!text.trim()) return '';
+  return `The person's request (it stays in the conversation word for word: summarise towards it, do not repeat it, do not say that it is missing):\n\n${truncateProportional({ text, maxChars: requestSizePolicy().summaryInputMaxChars })}\n\n`;
 }
 
 function toolResultIds(message: LLMMessage): string[] {
@@ -167,7 +181,7 @@ export function getDefaultCompactProvider(deps?: {
         : getCompactSystemPrompt();
       const req: LLMMessage[] = [
         { role: 'system', content: systemPrompt },
-        { role: 'user', content: `Transcript to summarise:\n\n${transcript}` },
+        { role: 'user', content: `${pinnedRequest(args.messages.slice(0, sliceFrom))}Transcript to summarise:\n\n${transcript}` },
       ];
       const summarizerModel = resolveSummarizerModel(args.activeModelId, args.summarizerModel);
       const timeoutMs = args.timeoutMs ?? 45_000;

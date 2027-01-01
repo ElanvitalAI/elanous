@@ -17,6 +17,7 @@ import { runShell } from '../../shell-primitive/index.js';
 import { DEFAULT_TIMEOUT_MS, SHELL_MAX_OUTPUT } from '../../shell-primitive/types.js';
 import { macAppSandboxProfile } from '../../nexus/apps/app-service-runtime.js';
 import { redactSecretText } from '../../debug/log.js';
+import { safeText } from '../../app-run/redact.js';
 import { APP_BUILD_MAX_FILES, parseTestStrategy, type TestStrategyItem } from './contracts.js';
 
 type SourceFile = { path: string; content: string };
@@ -204,7 +205,7 @@ export function createBuildExecution(options: Options = {}) {
       const passed = results.every(result => result.exitCode === 0);
       const fileDigest = bundleHash(files);
       if (passed) verified.add(verifiedKey(grant, files));
-      return { passed, fileDigest, diagnostic: redactSecretText(results.map(result => result.stdout + '\n' + result.stderr).join('\n')),
+      return { passed, fileDigest, diagnostic: redactSecretText(safeText(results.map(result => result.stdout + '\n' + result.stderr).join('\n'))),
         sandbox: 'darwin-private-netoff-envempty' as const, truncated: results.some(result => result.truncated),
         ...(strategy === undefined ? {} : { testStrategySha256: hash(JSON.stringify(selected)), testReceipts }) };
     } finally { rmSync(attempt, { recursive: true, force: true }); }

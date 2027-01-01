@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-D59531EC-3785-1-REST-W2": {
+      "expect": "green",
+      "greenSince": "CASE-REPAIR-D59531EC-3785-1-REST-W2",
+      "reason": "Informational incident delivery and legacy deadlines preserve the active hold without owner SLA failures; actionable notices still get an SLA."
+    }
+  }
+}

@@ -45,7 +45,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       readMap: () => ({ nodes: [], edges }),
       readRows: () => readHotSplitRows(universeRoot),
       append: row => appendHotSplitRow(universeRoot, row),
-      addCell: cell => recorder.event('board.registered', { cell: cell.id }),
       cellDone: cell => done && cell === CELL,
       log: (event, data) => recorder.event(`${HOT_SPLIT_LOG}.${event}`, data),
     };

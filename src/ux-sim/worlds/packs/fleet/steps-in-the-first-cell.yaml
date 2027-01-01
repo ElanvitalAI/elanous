@@ -1,0 +1,11 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: STEPS-IN-THE-FIRST-CELL
+    module: src/ux-sim/sim-world/fleet/steps-in-the-first-cell.ts
+  - id: STEPS-IN-THE-FIRST-CELL-C2
+    module: src/ux-sim/sim-world/fleet/steps-in-the-first-cell.ts
+  - id: STEPS-IN-THE-FIRST-CELL-C3
+    module: src/ux-sim/sim-world/fleet/steps-in-the-first-cell.ts
+  - id: STEPS-IN-THE-FIRST-CELL-C4
+    module: src/ux-sim/sim-world/fleet/steps-in-the-first-cell.ts

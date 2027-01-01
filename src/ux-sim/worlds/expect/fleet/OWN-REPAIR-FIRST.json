@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/OWN-REPAIR-FIRST": {
+      "expect": "green",
+      "reason": "A repair ordered with a yes in the owner's own chat stands before the seats' requests, two at most, pushes nothing out, says its place and its start once in the chat, and calls the phone once and silently at night when it is installed.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

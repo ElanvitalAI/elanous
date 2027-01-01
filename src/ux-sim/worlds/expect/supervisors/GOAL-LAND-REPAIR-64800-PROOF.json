@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64800-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "PR #64800's target scene fleet/JUDGE-VIA-FLEET-BODY runs cleanly on main with gate-desk admission laneCap and judge-butler."
+    }
+  }
+}

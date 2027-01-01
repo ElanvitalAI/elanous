@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OPS-VALUE-REACH-CLASSIFICATION-COMPLETE": {
+      "expect": "green",
+      "reason": "Every registered value reports a headquarters, launch, or body reach destination.",
+      "greenSince": "OPS-VALUE-REACH-CLASSIFICATION-COMPLETE"
+    }
+  }
+}

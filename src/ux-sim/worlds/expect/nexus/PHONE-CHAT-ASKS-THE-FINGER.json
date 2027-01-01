@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/PHONE-CHAT-ASKS-THE-FINGER": {
+      "expect": "green",
+      "greenSince": "PHONE-CHAT-ASKS-THE-FINGER",
+      "reason": "The real chat page part and client, listener, phone key and chat server; made up: the app around the page with its secure chip, and the tool."
+    }
+  }
+}

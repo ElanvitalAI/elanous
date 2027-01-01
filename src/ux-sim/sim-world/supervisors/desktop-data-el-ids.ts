@@ -129,7 +129,7 @@ function mismatch(expected: unknown, actual: unknown, reason: string) {
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
-    id: 'DESKTOP-DATA-EL-IDS',
+    id: 'DESKTOP-DATA-EL-IDS-SUPERVISORS',
     title: 'data-el lint reports seeded missing and duplicate ids on a desktop board and passes it once fixed',
     async run({ random, recorder }) {
       const rounds = 8;

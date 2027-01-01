@@ -1,0 +1,17 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-STOP-WITHOUT-PROGRESS-PROOF
+    module: src/ux-sim/sim-world/fleet/GOAL-STOP-WITHOUT-PROGRESS-PROOF.ts
+  - id: GOAL-STOP-WITHOUT-PROGRESS-PROOF-HEAVY
+    module: src/ux-sim/sim-world/fleet/GOAL-STOP-WITHOUT-PROGRESS-PROOF.ts
+  - id: GOAL-STOP-WITHOUT-PROGRESS-PROOF-SUBAGENT
+    module: src/ux-sim/sim-world/fleet/GOAL-STOP-WITHOUT-PROGRESS-PROOF.ts
+  - id: GOAL-STOP-WITHOUT-PROGRESS-PROOF-WATCHDOG
+    module: src/ux-sim/sim-world/fleet/GOAL-STOP-WITHOUT-PROGRESS-PROOF.ts
+  - id: GOAL-STOP-WITHOUT-PROGRESS-PROOF-RECOVERY
+    module: src/ux-sim/sim-world/fleet/GOAL-STOP-WITHOUT-PROGRESS-PROOF.ts
+  - id: GOAL-STOP-WITHOUT-PROGRESS-PROOF-SPLIT
+    module: src/ux-sim/sim-world/fleet/GOAL-STOP-WITHOUT-PROGRESS-PROOF.ts
+  - id: GOAL-STOP-WITHOUT-PROGRESS-PROOF-CORRECTIONS
+    module: src/ux-sim/sim-world/fleet/GOAL-STOP-WITHOUT-PROGRESS-PROOF.ts

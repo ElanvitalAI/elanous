@@ -1,0 +1,5 @@
+schema: 1
+world: pwa
+scenarios:
+  - id: NOTICE-SAYS-ONLY-WHAT-HAPPENED
+    module: src/ux-sim/sim-world/pwa/notice-says-only-what-happened.ts

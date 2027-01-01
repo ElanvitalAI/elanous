@@ -45,6 +45,8 @@ export interface AcpReviewerOpts {
   door?: Pick<BrainDoor, 'ask'>;
   /** Called once after a completed turn: `acp:<backend>` ⊕ the session's own current model (undefined = not advertised). */
   onResolved?: (provider: string, model: string | undefined) => void;
+  /** Reports the ACP conversation used by the completed turn. */
+  onSession?: (id: string | undefined) => void;
   /** Called once after a completed turn with normalized repo-relative paths opened by read-only tool calls. */
   onOpenedFiles?: (files: readonly string[]) => void;
   /** Prompt deadline in milliseconds. Defaults to 600 seconds for Claude and agy, 300 for other backends. */
@@ -395,6 +397,7 @@ export function makeAcpReviewLLM(opts: AcpReviewerOpts): (prompt: string, images
       }
     }
     debug.log('acp-review', 'done', { backend, chars: text.length, toolCalls: observedToolCalls.size, allowed, denied, respondedModel: respondedModel ?? null });
+    try { opts.onSession?.(sessionId); } catch { /* observation only */ }
     try { opts.onResolved?.(`acp:${backend}`, respondedModel); } catch { /* observation seam must not fail a completed review */ }
     try {
       const opened = new Set<string>(approvedPermissionPaths);

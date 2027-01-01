@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-TOLD-WHEN-A-SCREEN-IS-LOST": {
+      "expect": "green",
+      "greenSince": "HOST-TOLD-WHEN-A-SCREEN-IS-LOST",
+      "reason": "Real door, devices, runner and store, with a made-up clock and push delivery."
+    }
+  }
+}

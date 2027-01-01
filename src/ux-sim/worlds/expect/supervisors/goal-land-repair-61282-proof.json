@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61282-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Unreadable lane holds repairs while release branches remain protected."
+    }
+  }
+}

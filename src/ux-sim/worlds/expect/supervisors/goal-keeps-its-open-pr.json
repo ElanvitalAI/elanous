@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-KEEPS-ITS-OPEN-PR": {
+      "expect": "green",
+      "greenSince": "2026-12-29 GOAL-KEEPS-ITS-OPEN-PR",
+      "reason": "A goal is not started again while its own pull request is open and fresh, or being repaired; a waiting second start goes back to the ended row; a closed or left-alone pull request frees the goal."
+    }
+  }
+}

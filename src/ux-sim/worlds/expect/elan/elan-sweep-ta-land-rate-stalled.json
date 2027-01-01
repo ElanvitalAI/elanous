@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SWEEP-TA-LAND-RATE-STALLED": {
+      "expect": "red",
+      "reason": "A historical stale tick is still recorded before the next scheduled run.",
+      "redReason": "TA land rate stalled patrol"
+    }
+  }
+}

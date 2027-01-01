@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58491-PROOF": {
+      "expect": "green",
+      "reason": "The retry scene passes and the simulated land tick refuses stale, red and conflicting receipts before admitting a green same-head receipt.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

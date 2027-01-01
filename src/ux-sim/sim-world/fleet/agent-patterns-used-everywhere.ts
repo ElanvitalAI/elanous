@@ -62,7 +62,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           launches.push(task.taskId);
           if (topology.pattern === 'handoff') return { ok: true, output: '{"done":"ok","open":"","result":"finished"}' };
           if (topology.pattern === 'generator-verifier') return { ok: true, output: launches.length === 1 ? 'finished' : '{"pass":true}' };
-          if (topology.pattern === 'group-chat') return { ok: true, output: '{"answer":"nothing new","newFacts":[]}' };
+          if (topology.pattern === 'group-chat') return { ok: true, output: '{"answer":"finished","newFacts":["decision evidence"],"decision":{"choice":"finished","evidence":"decision evidence","openDoubt":"none"}}' };
           if (topology.pattern === 'blackboard') return { ok: true, output: '{"answer":"finished","shared":[]}' };
           return { ok: true, output: 'finished' };
         },

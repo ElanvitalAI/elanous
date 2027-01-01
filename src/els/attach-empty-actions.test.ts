@@ -12,7 +12,7 @@ function setup() {
     request: async r => { requests.push(r); return r.op === 'new' ? { exitCode: 1, message: 'refused' } : { exitCode: 0, message: listing }; },
     attach: p => { attached.push(p); return { input() {}, resize() {}, scroll() {}, detach() {} }; },
     remote: { list: async () => ({ exitCode: 0, message: remote }), read: async () => ({ exitCode: 0, message: '' }) },
-    write: s => screens.push(plain(s)), size: () => ({ cols: 100, rows: 12 }), cwd: '/chief', env: {},
+    write: s => screens.push(plain(s)), size: () => ({ cols: 100, rows: 24 }), cwd: '/chief', env: {},
     setInterval: () => 0, clearInterval() {}, pollMs: 1000, chatCommand: ['eln'], memory: { load: () => ({}), save() {} },
   });
   return { app, screens, requests, attached };
@@ -22,11 +22,11 @@ for (const key of ['c', 'a', 'N'] as const) for (const location of ['local', 're
   test(`empty ${location} coordinator allows ${key} creation with correct local target`, async () => {
     const { app, screens, requests } = setup();
     await app.start('p'); await Bun.sleep(20);
-    const name = location === 'local' ? '🎼 CHIEF' : '🎼 ⇄OTHER CHIEF';
+    const name = location === 'local' ? '⭐ CHIEF' : '⭐ ⇄OTHER CHIEF';
     const y = screens.at(-1)!.split('\r\n').findIndex(line => line.includes(name)) + 1;
     expect(y).toBeGreaterThan(0);
     app.key(`\u001b[<0;5;${y}M`);
-    expect(screens.at(-1)!.split('\r\n')[0]!.split('│')[1]).toContain(location === 'local' ? '🎼 chief' : '🎼 ⇄other chief');
+    expect(screens.at(-1)!.split('\r\n')[0]!.split('│')[1]).toContain(location === 'local' ? '⭐ chief' : '⭐ ⇄other chief');
     app.key(`\u0002${key}`);
     if (key === 'c' && location === 'local') app.key('\r');
     await Bun.sleep(20);
@@ -44,9 +44,9 @@ test('workspace cycling includes local and remote empty coordinators in list ord
   const { app, screens, attached } = setup();
   await app.start('p'); await Bun.sleep(20);
   app.key('\u0002w');
-  expect(screens.at(-1)!.split('\r\n')[0]!.split('│')[1]).toContain('🎼 ⇄other chief');
+  expect(screens.at(-1)!.split('\r\n')[0]!.split('│')[1]).toContain('⭐ ⇄other chief');
   app.key('\u0002w');
-  expect(screens.at(-1)!.split('\r\n')[0]!.split('│')[1]).toContain('🎼 chief');
+  expect(screens.at(-1)!.split('\r\n')[0]!.split('│')[1]).toContain('⭐ chief');
   app.key('\u0002w');
   expect(attached).toEqual(['p', 'p']);
   app.key('\u0002q');

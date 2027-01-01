@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MEMBER-DB-ENDED-SESSION-BASELINE": {
+      "expect": "green",
+      "greenSince": "2026-12-31 FU-MAIN-1B3DCD2DD1F464971C02-REST-REMAINING-1",
+      "reason": "Records the named rules test's Bun outcome and explicitly does not claim PostgreSQL execution."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/MAP-WITHOUT-THE-INTERNET": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Saved answer places remain readable while pictures are silent and the ground returns on the online event."
+    }
+  }
+}

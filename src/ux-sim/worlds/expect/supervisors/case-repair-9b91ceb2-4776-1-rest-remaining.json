@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-9B91CEB2-4776-1-REST-REMAINING": {
+      "expect": "green",
+      "reason": "Reordered hosts retain one sorted hold cause and its repair history.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

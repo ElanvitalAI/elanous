@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-259AEC7430CA28E6893F-19411-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A green test receipt is not filed as a fleet failure; an actual failure is filed exactly once."
+    }
+  }
+}

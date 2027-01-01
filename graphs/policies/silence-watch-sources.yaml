@@ -26,6 +26,11 @@ sources:
     silence_min: 20
     owner: silence-watch
     escalate_to: OP
+  unread_proofs:            # source: 12-30, no scene proof was read from 04:00 to 07:00, 74 cells waited for it, and nothing said so
+    silence_min: 30         # no reading for so long …
+    more_than: 20           # … while more proven cells than this wait for one
+    owner: silence-watch
+    escalate_to: DIRECTOR
 absorbed_hq_scripts:
   - id: op-overdue-doorbell
     source: mail

@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HOST-ROLES-ONE-SOURCE-REST-OPEN
+    module: src/ux-sim/sim-world/supervisors/host-roles-one-source-rest-open.ts
+  - id: GOAL-LAND-REPAIR-63333-PROOF
+    module: src/ux-sim/sim-world/supervisors/host-roles-one-source-rest-open.ts

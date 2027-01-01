@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63847-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Both approval-gated action paths remain usable together."
+    }
+  }
+}

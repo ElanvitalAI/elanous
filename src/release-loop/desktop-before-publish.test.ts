@@ -11,6 +11,7 @@ const CLOCK = { rehearsalAt: '2026-12-24T13:00:00.000Z', cutAt: '2026-12-24T19:0
 const OPTS = { railHqHost: null, seatState: '/hq/seat-state', uid: 501, cli: 'elanous', repo: '/r', instanceRoot: '/i', pregateHosts: ['fixture'] };
 const DESKTOP = ['desktop-build', 'desktop-win-sign', 'desktop-win-feed-stage', 'desktop-feed-publish', 'desktop-mac-feed'];
 const PUBLIC = ['desktop-feed-publish', 'desktop-mac-feed'];
+let causes: Record<string, { causeKind: string; cause: string }> = {};
 let root: string, now: Date, minutes: Record<string, number>, exits: Record<string, number>, pid: number, version: string;
 let jobs: Map<number, { step: string; end: number; dir: string }>, began: Record<string, string>, runs: string[];
 
@@ -23,7 +24,7 @@ function receipt(step: string, dir: string) {
   const own = step === 'desktop-win-sign' ? { windowsSigned: 'signed', signed: true, signature: 'valid', timestamped: true, assetsDir: dir, installer: 'app.exe', sha256: hash }
     : step === 'desktop-feed-publish' ? { feedStatus: 'done', feedRunId: '123e4567-e89b-42d3-a456-426614174000' }
     : step === 'desktop-mac-feed' ? { macFeedVerified: true } : {};
-  writeFileSync(join(dir, `${step}.receipt.json`), JSON.stringify(exits[step] ? { ...base, outcome: 'fail', causeKind: 'mac-signing', cause: 'no key' } : { ...base, ...own }));
+  writeFileSync(join(dir, `${step}.receipt.json`), JSON.stringify(exits[step] ? { ...base, outcome: 'fail', ...(causes[step] ?? { causeKind: 'mac-signing', cause: 'no key' }) } : { ...base, ...own }));
 }
 function deps(): ExecDeps {
   return {
@@ -69,7 +70,7 @@ const logs = () => join(runDir(root, version), 'logs');
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'desktop-before-publish-'));
-  now = new Date('2026-12-24T19:12:00.000Z'); jobs = new Map(); began = {}; runs = []; exits = {}; pid = 1000;
+  now = new Date('2026-12-24T19:12:00.000Z'); jobs = new Map(); began = {}; runs = []; exits = {}; causes = {}; pid = 1000;
   // Measured on 0.4.24 and 0.4.25: build 20 min, Windows signing 34 min, publish 20 min, then notes and docs of the CLI release.
   minutes = { 'desktop-build': 20, 'desktop-win-sign': 34, 'desktop-win-feed-stage': 1, 'desktop-feed-publish': 2, 'desktop-mac-feed': 3, publish: 20, 'notes-land': 20, docs: 15, verify: 5 };
 });
@@ -85,7 +86,7 @@ test('the apps are signed before publish and public within minutes of its end, b
   expect(began['desktop-win-feed-stage']).toBe('04:46');
   expect(PUBLIC.map(id => began[id])).toEqual(['06:21', '06:23']);
   expect(state().steps.docs!.status).not.toBe('done');
-  expect(state().steps.verify!.status).not.toBe('done');
+  expect(state().steps['verify-notes']!.status).not.toBe('done');
 });
 
 for (const profile of ['quick-surgery', 'normal'] as const) test(`CLI verification failure holds both desktop feeds while the release continues (${profile})`, async () => {
@@ -116,6 +117,44 @@ test('Windows feed is staged by 05:00 without starting either public upload', as
   expect(state().steps['desktop-win-feed-stage']!.status).toBe('done');
   expect(began['desktop-feed-publish']).toBeUndefined();
   expect(began['desktop-mac-feed']).toBeUndefined();
+});
+
+test('Windows waits for a 20-minute install part while the Mac feed and release continue', async () => {
+  preparedAt0412('0.4.33');
+  minutes['install-parts'] = 20;
+  await until('06:35');
+  expect(state().steps['install-parts']?.status).toBe('running');
+  expect(began['desktop-feed-publish']).toBeUndefined();
+  expect(state().steps['desktop-mac-feed']?.status).toBe('done');
+  expect(began['notes-land']).toBeTruthy();
+  await until('06:50');
+  expect(state().steps['install-parts']?.status).toBe('done');
+  expect(state().steps['desktop-feed-publish']?.status).toBe('done');
+  expect(Date.parse(state().steps['desktop-feed-publish']!.startedAt!) >= Date.parse(state().steps['install-parts']!.endedAt!)).toBe(true);
+});
+
+for (const outcome of ['skipped', 'failed', 'waived', 'resume-mark'] as const) test(`missing install part (${outcome}) holds only Windows and tells an operator`, async () => {
+  preparedAt0412('0.4.33');
+  minutes['install-parts'] = 20;
+  await until('06:25');
+  const run = state();
+  run.steps['install-parts'] = outcome === 'skipped' ? { status: 'skipped', by: 'OP' }
+    : outcome === 'failed' ? { status: 'failed', exit: 1 }
+    : outcome === 'waived' ? { status: 'done', by: 'graph(soft-fail)', exit: 1 }
+    : { status: 'done', by: 'REL(resume)', ref: 'resume', exit: 0 };
+  saveRun(root, run);
+  // Prevent the simulated old process from completing after the state was changed.
+  for (const [id, job] of jobs) if (job.step === 'install-parts') jobs.delete(id);
+  await until('06:35');
+  expect(began['desktop-feed-publish']).toBeUndefined();
+  expect(state().steps['desktop-feed-publish']?.status).toBe('skipped');
+  expect(state().steps['desktop-mac-feed']?.status).toBe('done');
+  expect(began['notes-land']).toBeTruthy();
+  expect(readLedger(root, version).some(row => row.kind === 'card' && row.key === 'desktop-blocked' && String(row.body).includes('previous download address'))).toBe(true);
+  markDone(root, version, 'install-parts', 'OP', 'published-by-hand', now, OPTS);
+  resumeFrom(root, version, 'desktop-feed-publish', 'REL', now, OPTS);
+  await until('06:45');
+  expect(state().steps['desktop-feed-publish']?.status).toBe('done');
 });
 
 test('no public step starts while publish is not done', async () => {
@@ -162,6 +201,38 @@ for (const [name, failed, held, other] of [
   await until('07:15');
   expect(state().steps[held.at(-1)!]!.status).toBe('done');
   expect(runs.filter(id => DESKTOP.includes(id)).sort()).toEqual([failed, ...held].sort());
+});
+
+// A-WINDOWS-FAILURE-HOLDS-WINDOWS-ONLY (1 January: #66729 made a failed Windows step stop the whole release, which would have kept
+// npm and the Mac app back at 06:00). One part's failure holds that part, and it is never silent.
+for (const [what, cause] of [
+  ['the signing fails', { causeKind: 'win-signing', cause: 'Windows signing failed: the signing service refused the request' }],
+  ['the packed service does not start', { causeKind: 'win-signing', cause: 'packed service failed to start on the signing machine (exit 1): no answer on its port' }],
+] as const) test(`${what} on Windows: npm and the Mac feed still go out, the Windows feed pointer is not touched, and one loud card names cause and resume`, async () => {
+  preparedAt0412();
+  exits['desktop-win-sign'] = 1; causes['desktop-win-sign'] = cause;
+  await until('06:29');
+  // npm and the Mac app go out at their hour
+  expect(began.publish).toBe('06:00');
+  expect(state().steps.publish!.status).toBe('done');
+  expect(state().steps['desktop-mac-feed']!.status).toBe('done');
+  expect(state().hardStop).toBeNull();
+  // Windows: failed by name, not waived; nothing of it wrote a public address
+  expect(state().steps['desktop-win-sign']!.status).toBe('failed');
+  expect(state().steps['desktop-win-sign']!.by).not.toBe('graph(soft-fail)');
+  expect(began['desktop-win-feed-stage']).toBeUndefined();
+  expect(began['desktop-feed-publish']).toBeUndefined();
+  const rows = readLedger(root, V);
+  expect(rows.some(row => row.kind === 'step-failed' && row.step === 'desktop-win-sign' && row.hard === true && row.cause === cause.cause)).toBe(true);
+  expect(rows.some(row => row.kind === 'hard-stop')).toBe(false);
+  const cards = rows.filter(row => row.kind === 'card' && row.step === 'desktop-win-sign');
+  expect(cards.map(row => row.key)).toEqual(['windows-held']);
+  const body = String(cards[0]!.body);
+  expect(body).toContain('Windows is NOT released by this run');
+  expect(body).toContain(cause.cause);
+  expect(body).toContain('the last signed Windows version stays live');
+  expect(body).toContain(`Resume Windows only: eln release graph run ${V} --resume desktop-win-sign`);
+  expect(rows.some(row => row.kind === 'wake' && row.to === 'REL' && row.step === 'desktop-win-sign')).toBe(true);
 });
 
 test('a healed build cannot be marked, skipped or invented by mark-rest', async () => {

@@ -25,6 +25,7 @@ with (book / "calls").open("a") as calls:
 if step == "scaffold":
     flags = dict(zip(sys.argv[2::2], sys.argv[3::2]))
     (book / "chapters").mkdir()
+    (book / "scaffold-flags").write_text(" ".join(sys.argv[2:]))
     (book / "book.json").write_text(json.dumps({
         "title": flags["--title"], "style": flags["--style"],
         "series": "BOOKFORGE DEFAULT", "credit": "Typeset by Bookforge",
@@ -105,6 +106,80 @@ class ManuscriptTest(unittest.TestCase):
         metadata = json.loads((book / "book.json").read_text())
         self.assertEqual((metadata["series"], metadata["credit"], metadata["bookforge_credit"]), ("First", "", ""))
         self.assertEqual((book / "calls").read_text().splitlines().count("scaffold"), 1)
+
+    @unittest.skipUnless(importlib.util.find_spec("markdown_it"), "markdown-it-py is required for Markdown splitting")
+    def test_pictures_beside_the_manuscript_go_into_the_book_and_a_missing_one_is_named(self):
+        import hashlib
+        folder = self.root / "src"
+        (folder / "img").mkdir(parents=True)
+        (folder / "one.png").write_bytes(b"PNG1")
+        (folder / "img" / "two two.jpg").write_bytes(b"JPG2")
+        (folder / "three.png").write_bytes(b"PNG3")
+        outside = self.root / "secret.png"
+        outside.write_bytes(b"SECRET")
+        try:
+            (folder / "link.png").symlink_to(outside)
+        except OSError:
+            pass  # no links on this system: the case below is then simply a missing file
+        name = lambda data, ext: "pic-" + hashlib.sha256(data).hexdigest()[:16] + ext
+        one, two, three = name(b"PNG1", ".png"), name(b"JPG2", ".jpg"), name(b"PNG3", ".png")
+        # the person already has a file of that very name with other bytes in the output folder: it is never written over
+        assets = self.root / "output" / "book" / "assets"
+        assets.mkdir(parents=True)
+        (assets / one).write_bytes(b"THE PERSON'S OWN FILE")
+        source = folder / "manuscript.md"
+        source.write_text("# First\n\n![One](one.png)\n\nText with ![Two](img/two%20two.jpg \"출처: 나\") inside.\n\n"
+                          "![Gone](gone.png)\n\n![Out](../secret.png)\n\n![Link](link.png)\n\n![Net](https://example.test/a/net.png?x=1)\n\n"
+                          "```md\n![code](code.png)\n```\n\n- item ![One again](one.png)\n- next ![Lost](lost.png)\n\n"
+                          "> quoted ![Three][fig]\n\nBy name ![Nowhere][none] and ![fig] end.\n\n[fig]: three.png\n")
+        result = self.render(source)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["missing_pictures"], ["gone.png", "secret.png", "link.png", "net.png", "lost.png"])
+        book = Path(result["book_dir"])
+        own = one[:-4] + "-2.png"
+        self.assertEqual(sorted(p.name for p in (book / "assets").iterdir()), sorted([one, own, two, three]))
+        self.assertEqual((book / "assets" / one).read_bytes(), b"THE PERSON'S OWN FILE")
+        self.assertEqual((book / "assets" / own).read_bytes(), b"PNG1")
+        import re
+        chapter = re.sub(r"\n{3,}", "\n\n", (book / "chapters/ch-01.md").read_text())   # how many empty lines stand between blocks does not matter
+        self.assertIn(f"\n![One](../assets/{own})\n", chapter)
+        self.assertIn(f"Text with  inside.\n\n![Two](../assets/{two} \"출처: 나\")\n", chapter)
+        self.assertIn("![code](code.png)", chapter)
+        # inside a list or a quote: lifted to its own paragraph after that block, never left where the engine drops it
+        self.assertIn(f"- item \n- next \n\n![One again](../assets/{own})\n", chapter)
+        self.assertIn(f"> quoted \n\n![Three](../assets/{three})\n", chapter)
+        # by name: found ones are placed; a name nobody defined stays as the person wrote it
+        self.assertIn(f"By name ![Nowhere][none] and  end.\n\n![fig](../assets/{three})\n", chapter)
+        for gone in ("gone.png", "secret.png", "link.png", "example.test", "lost.png"):
+            self.assertNotIn(gone, chapter.replace("![code](code.png)", ""))
+        # a second run with the same pictures uses the same files
+        self.assertTrue(self.render(source)["ok"])
+        self.assertEqual(sorted(p.name for p in (book / "assets").iterdir()), sorted([one, own, two, three]))
+
+    @unittest.skipUnless(importlib.util.find_spec("markdown_it"), "markdown-it-py is required for Markdown splitting")
+    def test_without_an_author_the_book_carries_no_name(self):
+        source = self.root / "manuscript.md"
+        source.write_text("# First\n\nBody.\n")
+        result = self.render(source)
+        self.assertTrue(result["ok"], result)
+        book = Path(result["book_dir"])
+        self.assertNotIn("author", json.loads((book / "book.json").read_text()))
+        self.assertNotIn("--author", (book / "scaffold-flags").read_text())
+        self.assertNotIn("author", json.loads((book / "gate-report.json").read_text())["rendered_metadata"])
+        named = manuscript.render({"manuscript": str(source), "outDir": str(self.root / "named"), "style": "business", "author": "Kim"}, self.engine)
+        self.assertEqual(json.loads((Path(named["book_dir"]) / "book.json").read_text())["author"], "Kim")
+
+    def test_the_three_styles_print_no_default_name_or_report_number(self):
+        vendor = RENDERER / "vendor" / "bookforge"
+        for path in ("styles/business/theme.typ", "styles/practical/theme.typ", "templates/base.typ", "styles/insight/theme.html"):
+            text = (vendor / path).read_text(encoding="utf-8")
+            self.assertNotIn('author: meta.at("author", default: "bookforge")', text, path)   # the PDF's own properties
+            self.assertNotIn('[#meta.at("author", default: "bookforge")', text, path)       # cover line
+            self.assertNotIn('· #meta.at("author", default: "bookforge")', text, path)      # imprint
+        self.assertNotIn("ElanvitalAI", (RENDERER / "render_manuscript.py").read_text())
+        self.assertNotIn('book.get("author", "bookforge")', (vendor / "scripts/build_html.py").read_text(encoding="utf-8"))
+        business = (vendor / "styles/business/theme.typ").read_text(encoding="utf-8")
+        self.assertIn('default: if "author" in meta { "REPORT 01" } else { "" }', business)
 
     def test_existing_book_refits_once_without_scaffold(self):
         book = self.existing_book("refit")

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELAY-SERVES-THE-RELAY-STATION-REST-OPEN": {
+      "expect": "red",
+      "reason": "The shipped start must connect station intake and preserve fallback; the existing station scene remains pinned.",
+      "redReason": "shipped relay does not serve the station baton"
+    }
+  }
+}

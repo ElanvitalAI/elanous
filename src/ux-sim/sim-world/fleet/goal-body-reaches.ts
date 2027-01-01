@@ -39,7 +39,7 @@ function place(w: World, name: string, door: 'capsule' | 'mission', ids: readonl
     status: 'verified', at, attempts: 0, triedHosts: [], files: [`docs/${id}.md`], goal: `${id} — implement\n\nTask: x\n\n${contractDocumentBlock(simCellContract(id))}\n` } as unknown as GoalRow]));
   writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches: {}, pregates: {} }));
   writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: 'sim', paths: { local: { implement: door }, spot: {} }, limited: {} }));
-  const d = { dir, runId: 'sim', now: new Date(at), policy: { ...p, placement: { ...p.placement, hostBatchesMax: 100, hostCoresPerBatch: 1 }, yield: { ...p.yield, explorationShare: 0, subagentShare: 0 } },
+  const d = { dir, runId: 'sim', now: new Date(at), policy: { ...p, placement: { ...p.placement, hostBatchesMax: 100, hostCoresPerBatch: 1 }, yield: { ...p.yield, capsuleShare: 0, subagentShare: 0 } },
     ports: { hosts: () => ['sim-host'], preemptible: () => false, batchHost: (hostname: string) => ({ hostname, totalRamMb: 65536, freeRamMb: 65536, cpus: 32 }), accountPin: () => ({ account: null, why: 'sim' }),
       prView: () => null, missionAvailable: () => ({ door: 'native', why: 'sim' }), ...w.ports,
       launch: (_h: string, _b: string, rows: readonly { id: string; goal: string }[]) => { for (const g of rows) sent[g.id] = g.goal; return { ok: true, detail: 'sim' }; },

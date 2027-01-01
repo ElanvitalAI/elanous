@@ -1,4 +1,7 @@
+import { arch, freemem } from 'node:os';
 import { debug } from '../debug/log.js';
+import { getProviderForConfig, streamLLM } from '../llm.js';
+import { getUserConfig } from '../user-config.js';
 import { probeDocker } from '../llm/local-manager/docker-probe.js';
 import { probeLmstudio } from '../llm/local-manager/lmstudio-probe.js';
 import { probeMlx } from '../llm/local-manager/mlx-probe.js';
@@ -11,6 +14,10 @@ export interface DoctorLocalLlm {
   timedOut: boolean;
   /** Inventory lookup failed; absence of servers was not established. */
   failed?: boolean;
+  /** Models with a known file size within currently available memory. This is not a recommendation. */
+  localFitCandidates?: { id: string; runtime: LlmRuntime; sizeBytes: number }[];
+  chip?: string;
+  recommendations?: { id: string; runtime: LlmRuntime; wordsPerSecond: number }[];
 }
 
 const kinds = ['ollama', 'lmstudio', 'mlx', 'docker'] as const;
@@ -47,7 +54,7 @@ export async function localInventory(deps: {
   return { nodes, models, at: (deps.now ?? Date.now)(), cached: false, warnings };
 }
 
-export async function probeDoctorLocalLlm(inventory: () => Promise<LlmInventory> = () => localInventory(), timeoutMs = 3000): Promise<DoctorLocalLlm> {
+export async function probeDoctorLocalLlm(inventory: () => Promise<LlmInventory> = () => localInventory(), timeoutMs = 3000, hardware: () => { chip: string; availableBytes: number; platform?: string } = () => ({ chip: arch(), availableBytes: freemem(), platform: process.platform })): Promise<DoctorLocalLlm> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let result: DoctorLocalLlm;
   try {
@@ -55,6 +62,9 @@ export async function probeDoctorLocalLlm(inventory: () => Promise<LlmInventory>
       Promise.resolve().then(inventory),
       new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), timeoutMs); }),
     ]);
+    // `at === 0` is the empty/unobserved inventory sentinel used by callers that
+    // only need the stable node report. Do not claim hardware-derived facts for it.
+    const machine = snapshot === null || snapshot.at <= 0 ? undefined : hardware();
     result = snapshot === null
       ? { nodes: [], timedOut: true }
       : {
@@ -69,6 +79,15 @@ export async function probeDoctorLocalLlm(inventory: () => Promise<LlmInventory>
           }];
         })),
         timedOut: false,
+        ...(machine ? {
+          chip: machine.chip,
+          localFitCandidates: snapshot.models.filter((model) =>
+            snapshot.nodes.some((node) => node.id === model.nodeId && node.isLocal && node.reachable && node.runtimes.includes(model.runtime)) &&
+            typeof model.sizeBytes === 'number' && Number.isFinite(model.sizeBytes) && model.sizeBytes > 0 &&
+            Number.isFinite(machine.availableBytes) && machine.availableBytes > 0 && model.sizeBytes <= machine.availableBytes &&
+            (model.runtime !== 'mlx' && model.format !== 'mlx' || (machine.chip === 'arm64' && machine.platform === 'darwin'))
+          ).map((model) => ({ id: model.id, runtime: model.runtime, sizeBytes: model.sizeBytes! })),
+        } : {}),
       };
   } catch {
     result = { nodes: [], timedOut: false, failed: true };
@@ -84,6 +103,46 @@ export async function probeDoctorLocalLlm(inventory: () => Promise<LlmInventory>
   return result;
 }
 
+/** Benchmarks only a local runtime, serially. Successful inference is the fit check, not the file size estimate. */
+export async function recommendDoctorLocalLlm(result: DoctorLocalLlm, deps: {
+  chat?: (baseUrl: string, model: string) => Promise<string>;
+  now?: () => number;
+} = {}): Promise<DoctorLocalLlm> {
+  if (!result.localFitCandidates?.length) return result;
+  const now = deps.now ?? (() => performance.now());
+  const chat = deps.chat ?? (async (baseUrl: string, model: string) => {
+    const config = getUserConfig();
+    const provider = getProviderForConfig({ ...config, llm: { ...config.llm, provider: 'local', model, baseUrl } }, model);
+    if (provider.name !== 'local') throw new Error('local provider unavailable');
+    return streamLLM([{ role: 'user', content: 'In a few sentences, describe a peaceful landscape.' }], () => {}, {
+      provider, model, maxTokens: 128, temperature: 0, signal: AbortSignal.timeout(30000), usageSite: 'doctor-local-benchmark',
+    });
+  });
+  const recommendations: NonNullable<DoctorLocalLlm['recommendations']> = [];
+  for (const candidate of result.localFitCandidates ?? []) {
+    const node = result.nodes.find((n) => n.kind === candidate.runtime && n.reachable && n.models.includes(candidate.id));
+    if (!node || !isLocalEndpoint(node.baseUrl) || candidate.id.startsWith('local-llm:') || candidate.id.startsWith('local:')) continue;
+    try {
+      const start = now();
+      const text = await chat(node.baseUrl, candidate.id);
+      const elapsed = now() - start;
+      const words = typeof text === 'string' ? text.trim().split(/\s+/u).filter(Boolean).length : 0;
+      if (words > 0 && Number.isFinite(elapsed) && elapsed > 0) {
+        recommendations.push({ id: candidate.id, runtime: candidate.runtime, wordsPerSecond: words * 1000 / elapsed });
+      }
+    } catch { /* An unsuccessful inference is not a recommendation. */ }
+  }
+  return { ...result, recommendations };
+}
+
+function isLocalEndpoint(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (url.protocol === 'http:' || url.protocol === 'https:') &&
+      ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) && !url.username && !url.password;
+  } catch { return false; }
+}
+
 export function formatDoctorLocalLlm(result: DoctorLocalLlm): string[] {
   if (result.timedOut) return ['Local LLM:', '  시간 초과'];
   if (result.failed) return ['Local LLM:', '  로컬 LLM 인벤토리를 조회하지 못했다'];
@@ -91,5 +150,6 @@ export function formatDoctorLocalLlm(result: DoctorLocalLlm): string[] {
   return [
     'Local LLM:',
     ...result.nodes.map((node) => `  ${node.kind} · ${node.baseUrl} · ${node.reachable ? '닿음' : '안 닿음'} · 모델 ${node.models.length}개${node.models.length ? ` · ${node.models.slice(0, 5).join(', ')}` : ''}`),
+    ...(result.recommendations ?? []).map((model) => `  Recommended: ${model.id} (${model.runtime}) · ${model.wordsPerSecond.toFixed(1)} words/s measured here`),
   ];
 }

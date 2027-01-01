@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66316-PROOF": {
+      "expect": "green",
+      "reason": "Main's page reconnect behavior works alongside fail-closed Windows clipboard decoding.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

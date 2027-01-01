@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MACHINE-CELL-SAYS-ITS-FAULT": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "A machine's cell without a fault or a good end is refused and counted under its writer; one about money, secrets or deletion becomes a card; copied rows become a line at the first cell."
+    }
+  }
+}

@@ -90,10 +90,10 @@ const CASES: Record<string, { title: string; run(root: string): unknown }> = {
     return (Math.max(...on) === 1 && on.reduce((a, b) => a + b) === 5 && new Set(caps).size === caps.length) || { on, caps, t: w.tick() }; } },
   'CLOCK-AT-FIRST-START': { title: 'A slow reading before the first start takes no time from the starts, has a limit of its own, and after a start only the host used next is asked anew', run: root => {
     const go = (name: string, prepMaxSec: number) => {
-      const w = world(join(root, name), 0, 12), from = w.d(), asks: string[] = []; let slow = true, others = 0, last = '';
+      const w = world(join(root, name), 0, 12), from = w.d(), asks: string[] = []; let slow = true, offers = 0, others = 0, last = '';
       w.ports.resourceRoom = ((h: string, n: number, body?: string) => { const k = `${h} ${n} ${body}`; if (w.launched.length && asks.includes(k) && h !== last) others++; asks.push(k); const left = Math.max(0, 1 - n); return { cap: 1, left, slots: 1, ...(left ? {} : { why: 'batch cap' }) }; }) as never;
-      // the first host takes longer to answer than the whole time to place, and is taken when it is offered again
-      w.ports.borrow = (() => { if (!slow) return null; slow = false; Bun.sleepSync(700); return 'lent'; }) as never;
+      // once the room of every host is read, the pass looks whether one stays (first question), then offers one (second): that one takes longer to answer than the whole time to place, and is taken when it is offered again
+      const drain = w.ports.drain; w.ports.drain = ((h: string) => { if (slow && w.hosts.every(x => asks.some(k => k.startsWith(`${x} `))) && ++offers === 2) { slow = false; Bun.sleepSync(700); return { host: h }; } return drain?.(h) ?? null; }) as never;
       const start = w.ports.launchMission!; w.ports.launchMission = ((...a: Parameters<typeof start>) => { last = a[0]; return start(...a); }) as never;
       nodePlace({ ...from, policy: { ...from.policy, placement: { ...from.policy.placement, placeBudgetSec: 0.5, prepMaxSec } } }); const t = w.tick();
       return { placed: w.launched.length, others, prep: t.prepMs >= 700, sum: t.prepMs + t.startMs === t.tookMs, late: (t.holds ?? []).some((h: { code: string }) => h.code === 'place-time') };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-85D6D0C80BDF-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-MAIN-TYPES-85D6D0C80BDF-PROOF",
+      "reason": "TypeScript checks the actual store for duplicate implementations and the real event rule path runs with simulated devices."
+    }
+  }
+}

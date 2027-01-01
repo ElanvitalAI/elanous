@@ -68,16 +68,16 @@ describe('(a) review_slot_wait_p50 violation → per-host review cap rebalance',
   test('live port: POOL-CAPS compare-and-swap preserves unrelated budget fields', () => {
     const dir = mkdtempSync(join(tmpdir(), 'review-caps-'));
     const file = join(dir, 'POOL-CAPS.json');
-    writeFileSync(file, JSON.stringify({ review_cap: { minim5: 6, msb1: 8 }, pod_slots: { msb1: 3 } }));
+    writeFileSync(file, JSON.stringify({ review_cap: { 'minim5': 6, 'msb1': 8 }, pod_slots: { 'msb1': 3 } }));
     const pol = { ...POLICY, poolCapsFile: file };
     const ok = liveSetReviewHostCap('minim5', 6, 7, pol);
     expect(ok).toEqual({ ok: true, line: 'minim5 리뷰 상한 6→7 (POOL-CAPS)' });
-    expect(JSON.parse(require('node:fs').readFileSync(file, 'utf8'))).toEqual({ review_cap: { minim5: 7, msb1: 8 }, pod_slots: { msb1: 3 } });
+    expect(JSON.parse(require('node:fs').readFileSync(file, 'utf8'))).toEqual({ review_cap: { 'minim5': 7, 'msb1': 8 }, pod_slots: { 'msb1': 3 } });
     const stale = liveSetReviewHostCap('minim5', 6, 7, pol);
     expect(stale.ok).toBe(false);
     const bad = liveSetReviewHostCap('msb1', 8, 9, pol);
     expect(bad.ok).toBe(false);
-    expect(JSON.parse(require('node:fs').readFileSync(file, 'utf8')).review_cap).toEqual({ minim5: 7, msb1: 8 });
+    expect(JSON.parse(require('node:fs').readFileSync(file, 'utf8')).review_cap).toEqual({ 'minim5': 7, 'msb1': 8 });
   });
 
   test('the real pulse: 임대관 raises msb1 8→9 and minim5 6→7, posts ONE bus line · 35 min later raises again but stays quiet (60-min window) · 70 min later a second line', () => {

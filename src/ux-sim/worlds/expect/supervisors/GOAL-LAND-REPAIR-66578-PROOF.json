@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66578-PROOF": {
+      "expect": "green",
+      "reason": "The repaired body shell and pinned main isolation result run through the product entrypoints.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

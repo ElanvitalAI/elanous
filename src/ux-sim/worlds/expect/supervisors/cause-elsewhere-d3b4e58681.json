@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-D3B4E58681": {
+      "expect": "green",
+      "greenSince": "CAUSE-ELSEWHERE-D3B4E58681",
+      "reason": "Clean main accounts for all built PWA routes including /quick with /quick/what absent, and preserves menu groups, role filtering, and addNavRoute idempotency.",
+      "productFiles": [
+        "apps/pwa/src/components/shell/sidebar-non-menu-routes.ts"
+      ]
+    },
+    "supervisors/GOAL-LAND-REPAIR-64575-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-64575-PROOF",
+      "reason": "The original route inventory proof runs through the same shipped sidebar and autofix functions.",
+      "productFiles": [
+        "apps/pwa/src/components/shell/sidebar-non-menu-routes.ts"
+      ]
+    }
+  }
+}

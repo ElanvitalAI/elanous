@@ -11,8 +11,9 @@ import { loadReviewHoldPolicy, reviewAdmission } from '../../../land-graph/revie
 import { activeBoardVersion } from '../../../ops-dashboard/current-version.js';
 import { createGreenIntake } from '../../../land-graph/train/green-intake.js';
 import { loadLandTrainPolicyFile, resolveCars, type LivePaths } from '../../../land-graph/train/live.js';
-import { parseLandTrainPolicy, trainKpis } from '../../../land-graph/train/plan.js';
-import { fileQueueStore, serveQueue } from '../../../land-graph/train/queue.js';
+import { parseLandTrainPolicy, trainKpis, type Car } from '../../../land-graph/train/plan.js';
+import { fileQueueStore, pickTrain, serveQueue, type ServeDeps } from '../../../land-graph/train/queue.js';
+import { emptyTrainResult } from '../../../land-graph/train/body.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: SimWorldScenario[] = [{
@@ -48,7 +49,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
       git('read-tree', mainSha);
       git('add', file);
       const head = commit('-p', mainSha);
-      writePregateReceipt(join(root, 'green', String(number)), { pr: number, head, status: 'LIGHT_PASS_NOT_FULL_GATE' });
+      writePregateReceipt(join(root, 'green', String(number)), { pr: number, head, status: 'LIGHT_PASS_NOT_FULL_GATE', steps: [{ name: 'ratchet', exit: 0 }] });
       return { number, head, files: [file], author: '', draft: false, base: 'main', state: 'OPEN' as const };
     });
     const snapshot = localGitLatestPath(root, { slug: null, cwd: repo });
@@ -119,6 +120,73 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     if (!dsp?.reasons.includes('unblock DSP/supply') || dsp.score !== w.unblock + w.capacity + 0.5 ||
       green[0]?.score !== w.capacity + 0.5 || red[1]?.score !== w.must / 3 + 1 || absent.find(r => r.pr === 2)?.score !== 1)
       return simWorldFailure(JSON.stringify({ red, green, absent }));
+    // Exercise the production picker with an on-disk queue and external car facts supplied by the world.
+    const orderFile = join(root, 'leverage-window.queue');
+    const note = (hour: number) => `green=2026-12-20T0${hour}:00Z`;
+    writeFileSync(orderFile, [1, 2, 3, 4].map(pr => `${pr}|${note(pr)}\n`).join(''));
+    const orderQueue = fileQueueStore(orderFile);
+    const facts = new Map<number, Car>();
+    for (const [pr, score, file] of [[1, 40, 'docs/one.md'], [2, 30, 'src/two.ts'], [3, 20, 'docs/three.md'], [4, 10, 'src/four.ts']] as const)
+      facts.set(pr, { pr, head: `head${pr}`, files: [file], changedLines: 1, priorRefusals: 0, receipt: 'GREEN', leverage: { p0: false, score, reasons: [] } });
+    const asked: number[][] = [];
+    const deps: ServeDeps = { queue: orderQueue, ledger: () => {}, wait: async () => {}, runTrain: async () => emptyTrainResult(),
+      resolve: async prs => { asked.push([...prs]); return { cars: prs.map(pr => facts.get(pr)!), skipped: [] }; } };
+    // source: graphs/policies/land-train.yaml — small window and freshness turn expose selection versus boarding.
+    const windowPolicy = { ...policy, intake: { ...policy.intake, window: 3 }, train: { ...policy.train, freshFirst: 1 } };
+    const ordered = await pickTrain(deps, windowPolicy, new Set(), new Set(), undefined, undefined, undefined, false, new Map(), undefined, [], new Set([4]));
+    if (asked.map(prs => prs.join()).join('|') !== '4|1|3' || ordered.map(car => car.pr).join() !== '1,3,4' || orderQueue.read().map(row => row.pr).join() !== '2')
+      return simWorldFailure('fresh window or leverage order differs', JSON.stringify({ asked, ordered: ordered.map(car => car.pr), remaining: orderQueue.read() }));
+    writeFileSync(orderFile, [1, 2, 3, 4].map(pr => `${pr}|${note(pr)}\n`).join(''));
+    const productOrder = await pickTrain({ ...deps, queue: fileQueueStore(orderFile) }, windowPolicy, new Set(), new Set());
+    if (productOrder.map(car => car.pr).join() !== '1,3,4')
+      return simWorldFailure('product preference changed leverage order', JSON.stringify(productOrder.map(car => car.pr)));
+
+    const owedFile = join(root, 'leverage-owed.queue');
+    writeFileSync(owedFile, `1|${note(1)}\n`);
+    const owedQueue = fileQueueStore(owedFile), owedFacts = new Map<number, Car>();
+    owedFacts.set(1, { pr: 1, head: 'head1', files: ['src/shared.ts'], changedLines: 1, priorRefusals: 0, receipt: 'GREEN', leverage: { p0: false, score: 1, reasons: [] } });
+    let owedClock = now;
+    const owedDeps: ServeDeps = { ...deps, queue: owedQueue, now: () => owedClock,
+      resolve: async prs => ({ cars: prs.map(pr => owedFacts.get(pr)!), skipped: [] }) };
+    const rides: number[] = [], kept: string[] = [];
+    // source: graphs/policies/land-train.yaml — use the configured passed_over_max and advance past receipt_max_age_min.
+    for (let n = 0; n <= policy.train.passedOverMax!; n++) {
+      owedClock += policy.train.receiptMaxAgeMin * 60_000;
+      const pr = n + 2;
+      owedFacts.set(pr, { pr, head: `head${pr}`, files: ['src/shared.ts'], changedLines: 1, priorRefusals: 0, receipt: 'GREEN', leverage: { p0: false, score: 50, reasons: [] } });
+      writeFileSync(owedFile, `${owedQueue.read().map(row => `${row.pr}|${row.note}\n`).join('')}${pr}|${note(2)}\n`);
+      const train = await pickTrain(owedDeps, policy, new Set(), new Set());
+      rides.push(train[0]?.pr ?? -1);
+      if (n < policy.train.passedOverMax!) kept.push(owedQueue.read().find(row => row.pr === 1)?.note ?? 'missing');
+    }
+    const agedDeps: Pick<LandDeps, 'stateRoot' | 'now' | 'prNow' | 'receipt' | 'reviewHold'> = {
+      stateRoot: root, now: () => new Date(owedClock),
+      prNow: async () => ({ ...inputs[0]!, title: 'edit', body: '칸: DOC-TWEAK' }),
+      receipt: n => readPregateReceipt(join(root, 'green', String(n)), { expectedPr: n }),
+      reviewHold: p => reviewAdmission({ pr: p.number, head: p.head, title: p.title, files: p.files, labels: [],
+        landHold: null, pregateSecurity: { status: 'PASS', candidates: 0 }, now: owedClock, waivers: [],
+        carries: () => ({ same: false, unmeasured: false, reason: 'one receipt per PR' }),
+        reviews: [{ head: p.head, verdict: 'PASS', reviewer: '', at: new Date(now).toISOString() }] }, reviewPolicy),
+    };
+    const aged = await resolveCars([1], paths, agedDeps as LandDeps);
+    if (rides.join() !== '2,3,4,1' || kept.join('|') !== `${note(1)}|${note(1)}|${note(1)}` ||
+      aged.cars[0]?.pr !== 1 || !aged.cars[0]?.receipt || aged.skipped.length > 0)
+      return simWorldFailure('GREEN or passed-over turn differs', JSON.stringify({ rides, kept, aged }));
+    const p0File = join(root, 'leverage-p0-owed.queue');
+    writeFileSync(p0File, `1|p0 ${note(1)}\n`);
+    const p0Queue = fileQueueStore(p0File), p0Facts = new Map<number, Car>();
+    p0Facts.set(1, { ...owedFacts.get(1)!, leverage: { p0: true, score: 1, reasons: [] } });
+    const p0Deps: ServeDeps = { ...deps, queue: p0Queue, resolve: async prs => ({ cars: prs.map(pr => p0Facts.get(pr)!), skipped: [] }) };
+    const p0Rides: number[] = [];
+    // source: graphs/policies/land-train.yaml — repeat the configured fairness threshold within P0.
+    for (let n = 0; n <= policy.train.passedOverMax!; n++) {
+      const pr = n + 2;
+      p0Facts.set(pr, { ...owedFacts.get(pr)!, leverage: { p0: true, score: 50, reasons: [] } });
+      writeFileSync(p0File, `${p0Queue.read().map(row => `${row.pr}|${row.note}\n`).join('')}${pr}|p0 ${note(2)}\n`);
+      p0Rides.push((await pickTrain(p0Deps, policy, new Set(), new Set()))[0]?.pr ?? -1);
+    }
+    if (p0Rides.join() !== '2,3,4,1') return simWorldFailure('P0 passed-over turn differs', JSON.stringify(p0Rides));
+    ctx.recorder.event('train.leverage-window', { asked, ordered: ordered.map(car => car.pr), rides, kept, p0Rides });
     return { ok: true };
   },
 }];

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/HQ-MOVE-HANDBACK": {
+      "expect": "green",
+      "greenSince": "2026-12-13 DR-MOVE-AS-GRAPH",
+      "reason": "18 DR failure shapes (fake-LLM universe after return · job kinds outside literals · cloud queue re-submission · ⑤b · direction flip · two pollers · port conflict · dead nexus · gap mail · duplicate jobs · ledger conflict · fake-LLM review 0 · two trains · entry · CAS race · home items · crown timeout) and crash-resume end in the declared terminal with the lease where the data is."
+    }
+  }
+}

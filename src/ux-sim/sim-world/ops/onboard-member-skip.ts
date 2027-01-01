@@ -27,7 +27,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       };
       w.deps.member!.readSession = async () => {
         if (fault === 'read') throw new Error('synthetic read failure');
-        if (choice === 'cancel') w.setup.answerAccount(false);
+        if (choice === 'cancel') return await new Promise<string | null>(() => {});
         return name === 'restart' ? readFileSync(session, 'utf8') : 'synthetic-current-session';
       };
       w.deps.run = async (bin, args, options) => {
@@ -51,8 +51,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (choice) {
         await waitForMemberView(() => view()?.account?.phase === 'ask');
         w.setup.answerAccount(choice === 'cancel');
+        if (choice === 'cancel') {
+          await waitForMemberView(() => view()?.account?.phase === 'signing-in');
+          w.setup.answerAccount(false);
+          await waitForMemberView(() => view()?.account?.phase === 'ask');
+          assert.equal(w.state.consent?.account, undefined, 'cancel alone must not remember a skip');
+          w.setup.answerAccount(false);
+        }
         await waitForMemberView(() => view()?.vault?.phase === 'create');
         w.setup.answerVault();
+      }
+      if (fault === 'write') {
+        await waitForMemberView(() => !!view()?.memberIssue);
+        w.setup.answerMemberIssue(false);
       }
       await Promise.all([run, other]);
       const steps = view().steps.map(s => `${s.id}:${s.status}`);
@@ -73,7 +84,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     writeFileSync(session, 'original');
     for (const fault of ['read', 'write'] as const) {
       const result = await launch(fault, undefined, fault);
-      assert.deepEqual(result.steps, ['vault:failed', 'backup:pending', 'open:pending']);
+      assert.deepEqual(result.steps, ['vault:skipped', 'backup:skipped', 'open:done']);
       assert.deepEqual(result.calls, fault === 'read' ? [] : [save]);
       assert.deepEqual(result.writes, fault === 'read' ? [] : ['save:failed']);
       assert.equal(readFileSync(session, 'utf8'), 'original');
@@ -82,7 +93,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     for (const name of ['existing', 'concurrent', 'restart']) {
       const result = await launch(name);
       assert.deepEqual(result.steps, ['vault:skipped', 'backup:skipped', 'open:done']);
-      assert.deepEqual(result.calls, [save, status, 'secret backup restore --json']);
+      assert.deepEqual(result.calls, [save, status, 'secret backup restore --json', 'secret list', status, 'secret backup push --json']);
       assert.deepEqual(result.writes, ['save:committed']);
       assert.equal(readFileSync(session, 'utf8'), 'synthetic-current-session');
     }

@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"release/RELEASE-BUCKET-ONE-IDENTITY":{"expect":"green","greenSince":"2026-12-30","reason":"Every release step writes to the update bucket as the operating account of headquarters, says so when it cannot, and asks for the right before a long build."}}}

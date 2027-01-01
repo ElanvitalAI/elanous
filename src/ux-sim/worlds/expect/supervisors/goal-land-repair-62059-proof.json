@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62059-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "PR #62059 repairs src/kit/elan-organ/coordinator-mail.ts (boardCauseCells.join omits leading newline on empty body), keeps TC-MAIL-481421 green, and clears train proofOnly."
+    }
+  }
+}

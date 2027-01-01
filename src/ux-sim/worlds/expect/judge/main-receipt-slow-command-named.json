@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/MAIN-RECEIPT-SLOW-COMMAND-NAMED": {
+      "expect": "green",
+      "reason": "A main receipt proof refusal names the slow git command at any position, and names none when many short commands use up the limit.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

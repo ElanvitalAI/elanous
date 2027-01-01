@@ -1,5 +1,6 @@
 import { PAID_FALLBACK_ENV } from '../kit/resource-facts/paid-fallback-env.js';
-import { randomUUID } from 'node:crypto';
+import { goalHeading } from '../worker/goal-heading.js';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { atLeast, logWorkLimits, workLimits, WORK_LIMITS_ENV, type WorkLimits } from '../worker/work-limits.js';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -12,6 +13,8 @@ import { closeHqRelaySession, makeHqRelayProvider, type RelayClientDeps } from '
 import { relayTryLoop } from '../llm/brain-relay/cli.js';
 import { liveRelayPolicy, parseHqRelayRef } from '../llm/brain-relay/policy.js';
 import { BRAIN_RELAY_PATH } from '../llm/brain-relay/server.js';
+import { missionClaimTimes } from '../llm/brain-relay/mission-claim.js';
+import { relayUrlHere } from '../llm/brain-relay/serve-facts.js';
 import { keyFromCacheOrEnv } from '../config.js';
 import { seatStateRoot } from '../seat/seat-identity.js';
 import { acquireLockAsync } from '../storage/file-lock.js';
@@ -19,10 +22,71 @@ import { parseLastAnswerPolicy, withLastAnswer } from '../worker/last-answer.js'
 import { loadShipToHqPolicy, NOTHING_TO_SHIP, shipLocal } from '../worker/capsule-ship-to-hq.js';
 import { missionBlockedJudge, missionRowsJudge } from './mission-blocked.js';
 import { ownCommits } from '../worker/capsule-salvage-push.js';
+import { renewClaim } from './claim-renewal.js';
 import { missionNeedsCommit } from './mission-deliverable.js';
+import { acquireRunLock, releaseRunLock, runLockKey, type RunLockOpts } from '../autopilot/mission-run-lock.js';
 import type { MissionAgentRunner, MissionOutRecord } from './mission-out.js';
+import { contractFromDocument } from '../kit/goal-contract/index.js';
+
+/**
+ * Takes the claim of this goal and branch at HQ, for every mission body whatever its brain, and keeps it while the worker lives.
+ * Returns what gives it back. Throws only when another living worker has it: an HQ that cannot answer never stops a mission.
+ */
+export async function holdMissionClaim(record: MissionOutRecord, branch: string, deps: RelayClientDeps = {}, env: MissionEnv = process.env, renewMs?: number): Promise<() => Promise<void>> {
+  const contract = contractFromDocument(record.prompt), goal = 'value' in contract ? contract.value.goal : undefined;
+  const say = (event: string, detail?: string): void => {
+    const row = { missionId: record.missionId, goal: goal ?? null, branch: branch || null, ...(detail ? { detail: detail.slice(0, 240) } : {}) };
+    if (deps.log) deps.log(event, row, 'warn'); else debug.log('agent-mission', event, row, { level: 'warn' });
+  };
+  if (!goal || !branch) { say('mission-claim-none', 'goal or branch unknown'); return async () => {}; }
+  // Without its times a claim could not be kept: the mission goes on without one.
+  try { renewMs ??= missionClaimTimes().renewMs; } catch (error) { say('mission-claim-none', String(error)); return async () => {}; }
+  // The same mission started again is the same owner, and never in its own way.
+  const claim = { goal, branch, owner: createHash('sha256').update(record.missionId).digest('hex').slice(0, 36) };
+  /** false = another living worker has it. Throws when HQ gave no such answer. */
+  const ask = async (action: 'acquire' | 'release', renew = false): Promise<boolean> => {
+    const url = (deps.url ?? (() => relayUrlHere(env)))(), token = (deps.token ?? (() => keyFromCacheOrEnv('ELANOUS_BRAIN_RELAY_TOKEN')))();
+    if (!url || !token) throw new Error('no relay URL or lease');
+    const response = await (deps.fetch ?? fetch)(new URL(`${BRAIN_RELAY_PATH}/mission-claim`, url), {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ ...claim, action, ...(renew ? { renew } : {}), capsule: deps.capsuleBase?.() ?? claim.owner }),
+    });
+    const result = await response.json().catch(() => null) as { ok?: unknown; error?: { code?: unknown } } | null;
+    if (response.status === 409 && result?.error?.code === 'mission-claim-conflict') return false;
+    if (!response.ok || result?.ok !== true) throw new Error(`HTTP ${response.status}${response.ok ? ', invalid answer' : ''}`);
+    return true;
+  };
+  let held = false, lost = false;
+  const acquire = async (renew: boolean): Promise<boolean> => { const got = await ask('acquire', renew); held ||= got; return got; };
+  try { if (!await acquire(false)) throw new MissionClaimedError(); }
+  catch (error) {
+    if (error instanceof MissionClaimedError) throw error;
+    say('mission-claim-unheard', `the mission goes on: ${String(error)}`);
+  }
+  const renewal = renewClaim(() => acquire(true), () => { lost = true; say('mission-claim-lost', 'another worker has it now; this one goes on'); }, renewMs);
+  return async () => {
+    await renewal.stop();
+    if (lost) return;
+    // A claim HQ never confirmed is given back too (its answer may have been lost), without a second line.
+    try { await ask('release'); } catch (error) { if (held) say('mission-claim-release-failed', String(error)); }
+  };
+}
+
+/** Another living worker has this goal and branch. */
+export class MissionClaimedError extends Error {
+  constructor() { super('Another worker is running this goal and branch (HQ mission claim, HTTP 409)'); }
+}
 
 const safeHost = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+
+export function relayTerminationDetails(result: Awaited<ReturnType<typeof relayTryLoop>>): string {
+  const diagnostic = result.termination;
+  if (!diagnostic) return '';
+  const recent = diagnostic.recentTools.map(tool => `${tool.type}:${tool.exit === null ? 'unknown' : tool.exit}`).join(',') || 'none';
+  const label = { 'tool-exhaustion': 'tool-call exhaustion', 'no-work-text': 'no-work text termination', 'no-progress': 'repeated the same calls' }[diagnostic.kind];
+  return ` (${label}; turns=${diagnostic.turns}; tool-calls=${diagnostic.toolCalls}; recent-tools=${recent})`;
+}
 const policyFile = (name: string) => join(import.meta.dir, '../../graphs/policies', name);
 
 export function loadHqRelayMissionPolicy(limits: WorkLimits = workLimits()) {
@@ -32,6 +96,7 @@ export function loadHqRelayMissionPolicy(limits: WorkLimits = workLimits()) {
     if (!Number.isSafeInteger(v) || v <= 0) throw new Error(`mission-hq-relay: invalid ${key}`);
     return v;
   };
+  const turns = p?.max_turns === null ? Infinity : positive('max_turns');
   if (typeof p?.relay_url_env !== 'string' || !/^[A-Z_][A-Z0-9_]*$/.test(p.relay_url_env)) {
     throw new Error('mission-hq-relay: invalid relay_url_env');
   }
@@ -43,8 +108,8 @@ export function loadHqRelayMissionPolicy(limits: WorkLimits = workLimits()) {
     diagnosticMaxWords: positive('response_diagnostic_max_words'),
     urlEnv: p.relay_url_env as string,
     slots: positive('max_concurrent_per_spot'),
-    turns: positive('max_turns'),
-    nudges: Math.min(positive('max_no_commit_nudges'), positive('max_turns') - 1),
+    turns,
+    nudges: Math.min(positive('max_no_commit_nudges'), turns - 1),
     backendAttempts: positive('backend_attempts'),
     toolMs: atLeast(positive('tool_timeout_sec'), 'command_default_sec', limits) * 1000,
     toolMaxMs: Math.max(atLeast(positive('tool_timeout_sec'), 'command_default_sec', limits), limits.command_max_sec ?? 0) * 1000,
@@ -182,20 +247,41 @@ async function sendToHq(input: Shipment, timeout: number, relay: RelayClientDeps
   return await response.json() as Receipt;
 }
 
-export async function shipRelayMissionOnHq(): Promise<Receipt> {
+// Shipments targeting the same branch contend even when they have different goals.
+// This guard is on shipping only; it is not mission-run admission.
+export function acquireHqMissionRunClaim(goalId: string, branch: string, opts?: RunLockOpts): boolean {
+  const legacyKey = runLockKey(goalId, branch);
+  if (!acquireRunLock(legacyKey, opts)) return false;
+  if (acquireRunLock(`hq-shipping-branch:${branch}`, opts)) return true;
+  releaseRunLock(legacyKey, opts);
+  return false;
+}
+
+export function releaseHqMissionRunClaim(goalId: string, branch: string, opts?: RunLockOpts): void {
+  releaseRunLock(`hq-shipping-branch:${branch}`, opts);
+  releaseRunLock(runLockKey(goalId, branch), opts);
+}
+
+export async function shipRelayMissionOnHq(test?: { input: unknown; policy: ReturnType<typeof import('../kit/fleet-conductor/graph-nodes.js').loadFleetConductorPolicy>; cwd: string; gh: typeof import('../git-fs/gh-cli.js').runGhCliWithResult }): Promise<Receipt> {
   if (existsSync(join(getElanousConfigDir(), 'hq', 'WRITE-FREEZE'))) throw new Error('HQ write freeze');
-  const input = JSON.parse(await Bun.stdin.text()) as Shipment | null;
-  if (!input || !safeHost.test(input.host ?? '') || !safeHost.test(input.goalId ?? '') ||
+  const input = (test ? test.input : JSON.parse(await Bun.stdin.text())) as Shipment | null;
+  if (!input || !safeHost.test(input.host ?? '') || !safeHost.test(input.goalId ?? '') || typeof input.branch !== 'string' || !input.branch ||
       !/^[0-9a-f]{40}$/.test(input.expectedHead ?? '') || typeof input.title !== 'string' || typeof input.body !== 'string' ||
       (input.repo !== undefined && !safeShipRepo(input.repo))) {
     throw new Error('HQ shipping: malformed mission shipment');
   }
   const { liveShipToHq, loadFleetConductorPolicy } = await import('../kit/fleet-conductor/graph-nodes.js');
-  const policy = loadFleetConductorPolicy();
-  const result = liveShipToHq(input, policy, policy.ship.cwd.replace('{seatState}', seatStateRoot()));
-  if (!result.ok) throw new Error(result.detail);
-  if (!result.url) throw new Error('HQ shipping: PR URL missing');
-  return { head: result.head, url: result.url };
+  const policy = test?.policy ?? loadFleetConductorPolicy();
+  if (!acquireHqMissionRunClaim(input.goalId, input.branch)) throw new Error('HQ shipping: mission run already active for this goal and branch');
+  try {
+    // HQ owns this decision; never accept a sender's claim that its commit needs no check.
+    const result = liveShipToHq({ ...input, missionCheck: true }, policy, test?.cwd ?? policy.ship.cwd.replace('{seatState}', seatStateRoot()), test?.gh);
+    if (!result.ok) throw new Error(result.detail);
+    if (!result.url) throw new Error('HQ shipping: PR URL missing');
+    return { head: result.head, url: result.url };
+  } finally {
+    releaseHqMissionRunClaim(input.goalId, input.branch);
+  }
 }
 
 /** `ps` pid → ppid for every process (the relay shell's own descendants are found by walking it). */
@@ -291,13 +377,16 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
   spawnSender?: (queueDir: string) => void;
   /** the hq_relay policy (default: the live LLM pack's) — sims pin order and enabled backends */
   relayPolicy?: ReturnType<typeof liveRelayPolicy>['policy'];
+  /** a turn limit instead of the policy's (which has none) */
+  turns?: number;
   /** the wait between shipment attempts (sims: no real wait) */
   sleep?: (ms: number) => Promise<void>;
 } = {}): Promise<{ readonly blocked: boolean; run: MissionAgentRunner; publish: () => Promise<{ waiting: boolean }>;
   /** the mission's end is written: its shipment entry is done */ settled: () => void;
-  /** Did HQ take this mission's work, or may it have? Then its entry stays and a sender finishes it · false = nothing was shipped. */ handOver: () => boolean; release: () => void }> {
+  /** Did HQ take this mission's work, or may it have? Then its entry stays and a sender finishes it · false = nothing was shipped. */ handOver: () => boolean; release: () => Promise<void> }> {
   const env = deps.env ?? process.env;
-  const policy = loadHqRelayMissionPolicy(logWorkLimits('mission', env));
+  const asShipped = loadHqRelayMissionPolicy(logWorkLimits('mission', env));
+  const policy = deps.turns === undefined ? asShipped : { ...asShipped, turns: deps.turns, nudges: Math.min(asShipped.nudges, deps.turns - 1) };
   const model = parseHqRelayRef(env.ELANOUS_LLM_MODEL);
   const relayPolicy = deps.relayPolicy ?? liveRelayPolicy().policy;
   const backend = model?.backend ?? relayPolicy.order.find(id => relayPolicy.backends[id]?.enabled);
@@ -307,7 +396,7 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
   const host = env.ELANOUS_MISSION_RELAY_HOST ?? hostname().split('.')[0]!;
   if (!safeHost.test(host)) throw new Error('HQ relay mission: invalid worker host');
   const relayOptions: RelayClientDeps = {
-    url: () => env[policy.urlEnv]?.trim(),
+    url: () => relayUrlHere({ ELANOUS_BRAIN_RELAY_URL: env[policy.urlEnv] }),
     token: () => keyFromCacheOrEnv('ELANOUS_BRAIN_RELAY_TOKEN'),
     capsuleBase: () => `${host.slice(0, 23)}-${record.missionId}`,
     // Each terminal turn is a host-tagged latency sample. A failed turn is also surfaced in mission status.
@@ -332,10 +421,18 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
   };
   const baseSha = git(['rev-parse', 'HEAD']);
   // A body that goes on from parked work starts on park/<goal>/<head>, and its goal text sends it to a new branch from the newest main.
-  const parked = git(['branch', '--show-current']).startsWith('park/');
+  const branch = git(['branch', '--show-current']);
+  const parked = branch.startsWith('park/');
   // MISSION-DELIVERABLE-KIND: a mission that says it makes no code ends on its answer — no commit nudge, nothing to ship.
   // A kept mission also ends on its answer: its work stays in the folder, and the caller judges and delivers it.
   const answerOnly = kept || await missionNeedsCommit(record) === false;
+  // The no-change receipt path opens when the mission text itself asks for that receipt (the fleet's goal texts do), or when it plainly
+  // lets a green named test end without a change.
+  const permitsGreenNoChange = record.prompt.includes('pr=none test-green') || record.prompt.replace(/\s+/g, ' ').split(/(?<=\.)\s+(?=[A-Z])/).some(sentence =>
+    /\bif\b/i.test(sentence) && /\btests?\b/i.test(sentence) && /\b(?:green|pass(?:es|ing|ed)?|succeed(?:s|ed)?|successful)\b/i.test(sentence)
+    && !/\b(?:not|never|fail(?:s|ed)?\s+to)\s+(?:already\s+)?(?:green|pass|passing|succeed)/i.test(sentence)
+    && /(?:\bno (?:code |source |file )?changes?\b(?:(?:\s+(?:to|in)\s+(?:the\s+)?(?:code|source|files?|repository|repo)\b)|(?!\s+(?:to|in|for)\b))|(?<!not )(?<!never )(?<!don't )\b(?:leave|keep)\s+(?:the\s+)?(?:code|files?|source|repository|repo)\s+unchanged\b|\b(?:do not|don't|never)\s+(?:change|modify|edit)\s+(?:the\s+)?(?:code|files?|source|repository|repo|anything)\b|\b(?:stop|finish|end|exit|report)\b[^.;]*\bwithout\s+(?:any\s+)?(?:editing|changing|modifying|edits?|changes?)\b(?!\s+(?:to\s+)?(?:the\s+)?(?:doc|test)))/i.test(sentence));
+  const greenInstructions = 'If the explicitly permitted named test is already green and no change is needed, report exactly: CHILD_RESULT <goal> pr=none test-green <40-character lowercase commit SHA> <positive pass count> pass 0 fail. HQ verifies the claim.';
   const shipPolicy = loadShipToHqPolicy(policyFile('worker-fleet.yaml'));
   const slots = deps.slotsDir ?? join(tmpdir(), `elanous-mission-hq-relay-${process.getuid?.() ?? 'current'}`);
   mkdirSync(slots, { recursive: true, mode: 0o700 });
@@ -345,9 +442,12 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
       throw error;
     });
     if (!slot) continue;
+    let releaseClaim: () => Promise<void>;
+    try { releaseClaim = await holdMissionClaim(record, branch, relayOptions, env); }
+    catch (error) { slot.release(); throw error; }
     let answer = '', unmeasured = '';
     let turns = 0, nudges = 0;
-    let blocked = false;
+    let blocked = false, greenClaim = false;
     const claims = missionBlockedJudge(record), rows = missionRowsJudge(record, toolEnv);
     let reason = 'provider-error';
     // SHIP-ENTRY-FIRST: the entry is on disk before HQ is asked. HQ answers a second ask for the same head with the PR it has, so whatever
@@ -370,25 +470,27 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
     return {
       settled: () => { if (entry) dropEntry(); },
       handOver,
-      get blocked() { return blocked || answerOnly; },
-      release() {
+      get blocked() { return blocked || answerOnly || greenClaim; },
+      async release() {
         entryLock?.release();
         slot.release();
         claims.release();
+        await releaseClaim();
         relayOptions.log?.('mission-final', { missionId: record.missionId, turns, nudges, reason }, 'info');
       },
       async run(_record, prompt) {
         blocked = false;
-        const failures: { backend: string; why: string }[] = [];
+        const failures: { backend: string; why: string; termination?: 'tool-exhaustion' | 'no-work-text' | 'no-progress' }[] = [];
         let lastAnswer = '';
         for (const [i, id] of backends.entries()) {
           reason = 'provider-error';
           lastAnswer = '';
           let backendTurns = 0;
+          let recoveryAsked = false;
           const sessionId = crypto.randomUUID();
           let result: Awaited<ReturnType<typeof relayTryLoop>>;
           try {
-            result = await relayTryLoop(makeHqRelayProvider(id, relayOptions), `This is an HQ-relay mission. Run work and verification locally. ${kept ? 'Edit files with the WriteFile / EditFile tools (or RunShell) and commit locally; text in your reply is never applied to a file. Your caller takes the commit from this folder. Never open a pull request.' : answerOnly ? 'Your final response is the result; nothing is committed or shipped.' : 'Edit files with the WriteFile / EditFile tools (or RunShell) and commit locally; text in your reply is never applied to a file. The mission worker ships your commits to HQ and writes your final response. Reply with what you changed and how you verified it.'}\n\n${prompt}`, record.cwd, async (command, _cwd, timeoutSec) => {
+            result = await relayTryLoop(makeHqRelayProvider(id, relayOptions), `This is an HQ-relay mission. Run work and verification locally. ${kept ? 'Edit files with the WriteFile / EditFile tools (or RunShell) and commit locally; text in your reply is never applied to a file. Your caller takes the commit from this folder. Never open a pull request.' : answerOnly ? 'Your final response is the result; nothing is committed or shipped.' : permitsGreenNoChange ? 'If changes are needed, edit files with WriteFile / EditFile / RunShell and commit locally; text in your reply is never applied to a file. The mission worker ships commits to HQ. Reply with what you changed and how you verified it.' : 'Edit files with the WriteFile / EditFile tools (or RunShell) and commit locally; text in your reply is never applied to a file. The mission worker ships your commits to HQ and writes your final response. Reply with what you changed and how you verified it.'}${!kept && !answerOnly && permitsGreenNoChange ? ` ${greenInstructions}` : ''}\n\n${prompt}`, record.cwd, async (command, _cwd, timeoutSec) => {
               return runRelayMissionShell(command, { cwd: record.cwd, env: toolEnv, timeoutMs: Math.min(timeoutSec ? timeoutSec * 1000 : policy.toolMs, policy.toolMaxMs) });
             }, policy.turns, sessionId, id === 'agy', {
               fileTools: true, maxCommandSec: policy.toolMaxMs / 1000,
@@ -416,14 +518,24 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
                 if (answerOnly) return {};
                 // shipLocal commits a dirty tree itself — «nothing to ship» = no commit past the base AND a clean tree
                 if (work) return {};
+                // A claim is forwarded intact, never treated as measured evidence here.
+                if (permitsGreenNoChange && /^CHILD_RESULT \S+ pr=none test-green [a-f0-9]{40} [1-9]\d* pass 0 fail$/mu.test(text)) { greenClaim = true; return { blocked: true }; }
                 // A proof-only repair may hand HQ a claim without a commit. It is still a failed
                 // delivery here; HQ alone reads the board and decides whether the claim can count.
                 const proofAnswer = prompt.includes('proof only:') ? /^PROOF_ONLY_ANSWER: tests only — "[^"\r\n]{1,400}"\s*$/mu.exec(text)?.[0] : undefined;
                 if (proofAnswer) return { error: `proof-only-answer\n${proofAnswer}` };
-                if (nudges >= policy.nudges) return { error: `no-commit-after-${nudges}-nudges` };
+                if (nudges >= policy.nudges) {
+                  // First give this same session one bounded chance to finish a useful slice, even when it ran no tool.
+                  if (!recoveryAsked && !permitsGreenNoChange && canContinue) {
+                    recoveryAsked = true;
+                    await deps.goesOn?.();
+                    return { prompt: 'Continue in this same folder. If the whole goal cannot be finished now, finish and commit one useful piece, then name what remains. Do not report success without a commit.' };
+                  }
+                  return { error: `no-commit-after-${nudges}-nudges` };
+                }
                 if (!canContinue) return { error: 'max turns' };
                 nudges++;
-                return { prompt: RELAY_NO_COMMIT_NUDGE };
+                return { prompt: permitsGreenNoChange ? `No work was found. If the named test is already green, provide the required receipt rather than prose. ${greenInstructions} Otherwise continue the required work.` : RELAY_NO_COMMIT_NUDGE };
               },
             });
           } catch (error) {
@@ -436,7 +548,7 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
           if (result.ok && result.answer) {
             answer = result.answer + (unmeasured ? `\n${unmeasured}\n` : '');
             reason = 'cancelled'; // A successful run still has to win the shipment lock.
-            if (blocked || answerOnly) {
+            if (blocked || answerOnly || greenClaim) {
               reason = 'output-failed';
               writeFileSync(record.outputPath, answer, { mode: 0o600, flag: 'wx' });
               reason = blocked ? 'blocked' : 'answered';
@@ -447,8 +559,9 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
           // Keep the fleet's no-tool retry classification for an untouched checkout.
           const why = !result.toolRuns.length && failure.startsWith('no-commit-after-')
             ? `${failure} (no tool ran on this host)` : failure;
+          const diagnosticWhy = `${why}${relayTerminationDetails(result)}`;
           reason = failure;
-          failures.push({ backend: id, why });
+          failures.push({ backend: id, why: diagnosticWhy, ...(result.termination ? { termination: result.termination.kind } : {}) });
           // a tool already ran here = the checkout carries this brain's work — another brain never restarts on top of it
           // · and a claim that stayed unproven through its turns is the mission's end: another brain would begin the same count again
           const dirty = !answerOnly && Boolean(ownCommits(git, baseSha) !== '0' || git(['status', '--porcelain']));
@@ -468,7 +581,12 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
         const last = failures.at(-1);
         const failed = !last ? 'HQ relay returned no final answer' : failures.length > 1 ? `${last.why} (backends tried: ${failures.map(f => f.backend).join(' → ')})` : last.why;
         // RELAY-LAST-ANSWER-IN-REASON: a brain that ended in prose said why — keep it (the logs above still carry no answer text)
-        return { code: 1, stderr: last && /^(?:no-commit-after-|blocked-unproven )/.test(last.why) ? withLastAnswer(failed, lastAnswer, policy.lastAnswer, [relayOptions.token?.()]) : failed };
+        return {
+          code: 1,
+          stderr: last && (last.termination === 'no-work-text' || /^(?:no-commit-after-|blocked-unproven )/.test(last.why))
+            ? withLastAnswer(failed, lastAnswer, policy.lastAnswer, [relayOptions.token?.()])
+            : failed,
+        };
       },
       async publish() {
         reason = 'shipment-failed';
@@ -490,22 +608,8 @@ export async function prepareHqRelayMission(record: MissionOutRecord, deps: {
           reason = 'local-branch';
           return { waiting: false };
         }
-        let title: string | undefined;
-        let fence: string | undefined;
-        for (const line of record.prompt.split(/\r?\n/)) {
-          const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
-          if (marker) {
-            if (!fence) fence = marker;
-            else if (marker[0] === fence[0] && marker.length >= fence.length) fence = undefined;
-            continue;
-          }
-          if (fence) continue;
-          const heading = /^ {0,3}#(?:[ \t]+(.*)|[ \t]*)$/.exec(line);
-          if (heading) { title = (heading[1] ?? '').replace(/[ \t]+#+[ \t]*$/, '').trim(); break; }
-        }
-        // FINISHED-WORK-SHIPS-WITHOUT-A-HEADING (12-27: 139 finished goals in four hours, 54 hours of work, were thrown away here for a title):
-        // the title names the pull request, it never decides whether finished work is delivered.
-        if (!title || title.toLowerCase() === 'none') title = git(['log', '-1', '--format=%s', shipped.head]).trim() || record.missionId;
+        // A missing heading must not strand finished work; use the shipped commit's subject instead.
+        const title = goalHeading(record.prompt) || git(['log', '-1', '--format=%s', shipped.head]).trim() || record.missionId;
         const tries: string[] = [];
         const at = (deps.now ?? Date.now)();
         mkdirSync(queueDir, { recursive: true, mode: 0o700 });

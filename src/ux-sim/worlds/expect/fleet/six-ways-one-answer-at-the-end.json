@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ONE-ANSWER-AT-THE-END": {
+      "expect": "green",
+      "reason": "Six schedulers return answers and named open points, including failed synthesis.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

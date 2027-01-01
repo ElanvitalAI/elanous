@@ -77,17 +77,17 @@ describe('OPS1 release runs', () => {
       version="0.2.9" selectedRun={{ ...run, runId: 'another', version: '0.2.8' }} openedNodeId={null} log={null}
       onVersion={() => {}} onRun={() => {}} onNode={() => {}} />);
     expect(html).not.toContain('aria-label="노드 진행"');
-    expect(html).toContain('aria-label="런 목록"');
-    expect(html).toContain('런이 달라 못 잼');
+    expect(html).toContain('aria-label="실행 목록"');
+    expect(html).toContain('실행이 달라 못 잼');
     expect(html).not.toContain('aria-label="발행 진행"');
   });
   test('ambiguous ledger run ids cannot mix the selected run and flow', () => {
-    const duplicate = { ...run, status: 'failed', path: ['other'], nodes: [{ nodeId: 'other', ok: false, summary: '다른 런' }] };
+    const duplicate = { ...run, status: 'failed', path: ['other'], nodes: [{ nodeId: 'other', ok: false, summary: '다른 실행' }] };
     const view = (data: ReleaseRun[]) => renderToStaticMarkup(<ReleaseRunsContent result={{ kind: 'ready', data }}
       version="0.2.9" selectedRun={run} openedNodeId={null} log={null}
       onVersion={() => {}} onRun={() => {}} onNode={() => {}} />);
     const mixed = view([run, duplicate]);
-    expect(mixed).toContain('런이 달라 못 잼');
+    expect(mixed).toContain('실행이 달라 못 잼');
     expect(mixed).not.toContain('aria-label="노드 진행"');
     const matched = view([run]);
     expect(matched).toContain('aria-label="노드 진행" data-run-id="r1"');
@@ -164,7 +164,7 @@ describe('OPS1 release runs', () => {
     const latest = { ...run, runId: 'latest', startedAt: new Date(Date.now() - 60_000).toISOString() };
     const selected = { ...run, runId: 'selected', startedAt: new Date(Date.now() - 120_000).toISOString(),
       status: 'failed', nodes: run.nodes.map((node) => node.nodeId === 'waiting'
-        ? { ...node, ok: false, summary: '선택 런 실패', startedAt: '2026-10-02T16:45:00Z', endedAt: '2026-10-02T17:00:00Z' }
+        ? { ...node, ok: false, summary: '선택 실행 실패', startedAt: '2026-10-02T16:45:00Z', endedAt: '2026-10-02T17:00:00Z' }
         : node) };
     let runs = [latest, selected];
     const calls: string[] = [];
@@ -181,9 +181,9 @@ describe('OPS1 release runs', () => {
       };
       sameRun('latest');
       expect(flow().findAllByType('li').map((node) => node.props['data-node-state'])).toEqual(['done', 'current', 'pending']);
-      const buttons = tree!.root.findByProps({ 'aria-label': '런 목록' }).findAllByType('button');
+      const buttons = tree!.root.findByProps({ 'aria-label': '실행 목록' }).findAllByType('button');
       await act(async () => { buttons[1]!.props.onClick(); });
-      expect(tree!.root.findByProps({ 'aria-label': '런 목록' }).findAllByType('button')[1]!.props['aria-pressed']).toBe(true);
+      expect(tree!.root.findByProps({ 'aria-label': '실행 목록' }).findAllByType('button')[1]!.props['aria-pressed']).toBe(true);
       sameRun('selected');
       expect(flow().findAllByType('li').map((node) => node.props['data-node-state'])).toEqual(['done', 'failed', 'pending']);
       expect(flow().findAllByType('span').some((span) => span.children.includes('01:45–02:00 · 15분'))).toBe(true);
@@ -192,7 +192,7 @@ describe('OPS1 release runs', () => {
       expect(calls).toEqual(['/v1/ops/release/runs', '/v1/ops/release/runs']);
       sameRun('selected');
       expect(flow().findAllByType('li').map((node) => node.props['data-node-state'])).toEqual(['done', 'done', 'done']);
-      expect(tree!.root.findByProps({ 'aria-label': '런 목록' }).findAllByType('button')[1]!.props['aria-pressed']).toBe(true);
+      expect(tree!.root.findByProps({ 'aria-label': '실행 목록' }).findAllByType('button')[1]!.props['aria-pressed']).toBe(true);
     } finally {
       if (tree) await act(async () => { tree!.unmount(); });
       restoreGlobal('window', originalWindow);
@@ -207,7 +207,7 @@ describe('OPS1 release runs', () => {
     Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { search: '?run=r1' },
       setInterval: (fn: () => void) => { timers.set(1, fn); return 1; }, clearInterval: () => { timers.clear(); } } });
     Object.defineProperty(globalThis, 'document', { configurable: true, value: { hidden: false, addEventListener: () => {}, removeEventListener: () => {} } });
-    const other = { ...run, runId: 'other', startedAt: new Date(Date.now() - 60_000).toISOString(), path: ['other-node'], nodes: [{ nodeId: 'other-node', ok: null, summary: '다른 런' }] };
+    const other = { ...run, runId: 'other', startedAt: new Date(Date.now() - 60_000).toISOString(), path: ['other-node'], nodes: [{ nodeId: 'other-node', ok: null, summary: '다른 실행' }] };
     let runs = [run, other];
     const client = { fetchResponse: async () => new Response(JSON.stringify(runs)) };
     const daemon = { config: { baseUrl: '', token: '', provider: '' }, setConfig: () => {}, client: client as never, sessionId: 'test', setSessionId: () => {} };
@@ -216,7 +216,7 @@ describe('OPS1 release runs', () => {
       await act(async () => { tree = create(<DaemonContext.Provider value={daemon}><ReleaseRunsView /></DaemonContext.Provider>); });
       runs = [other];
       await act(async () => { for (const tick of [...timers.values()]) tick(); });
-      expect(JSON.stringify(tree!.toJSON())).toContain('런이 달라 못 잼');
+      expect(JSON.stringify(tree!.toJSON())).toContain('실행이 달라 못 잼');
       expect(tree!.root.findAllByProps({ 'aria-label': '노드 진행' })).toHaveLength(0);
     } finally {
       if (tree) await act(async () => { tree!.unmount(); });
@@ -273,7 +273,7 @@ describe('OPS1 release runs', () => {
       };
       sameRun('recent');
       expect(flowNode().findAllByProps({ title: 'recent-node' })).toHaveLength(1);
-      const otherButton = tree!.root.findByProps({ 'aria-label': '런 목록' }).findAllByType('button').find((button) => button.props['aria-pressed'] === false)!;
+      const otherButton = tree!.root.findByProps({ 'aria-label': '실행 목록' }).findAllByType('button').find((button) => button.props['aria-pressed'] === false)!;
       await act(async () => { otherButton.props.onClick(); });
       sameRun('same-version');
       expect(flowNode().findAllByProps({ title: 'same-version-node' })).toHaveLength(1);

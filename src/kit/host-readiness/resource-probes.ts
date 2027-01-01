@@ -1,6 +1,12 @@
 import { elanousSshCommand } from '../../instance/spawn-elanous.js';
 import { brainLoginProbe } from '../../secret/codex-cli-mirror.js';
+import { workLeftProbe } from './work-move.js';
 import { missionPathEnv } from '../fleet-conductor/mission-path.js';
+import { hostPath, hostPathShell } from '../../worker/host-layout.js';
+
+const HARVEST_PATH = hostPath('repo');
+const HARVEST_DIR = hostPathShell(HARVEST_PATH);
+const HARVEST_TARGET = HARVEST_PATH.startsWith('~/') ? HARVEST_PATH.slice(2) : HARVEST_PATH;
 // Resolve exactly as the mission door does; only fixed status bits leave the worker.
 export const missionLaunchProbe = `(
   command -v codex >/dev/null 2>&1 && launch_path=path || launch_path=install_dirs
@@ -35,13 +41,14 @@ export const resourceProbes = [
   (cd "$M" && bun -e 'const r=await Bun.build({entrypoints:["./src/kit/tsc-radius/live.ts"],target:"bun"}); if(!r.success) process.exit(1)' >/dev/null 2>&1) && echo build_smoke=ok
   (cd "$M" && ELANOUS_TSC_SLOTS=1 bun -e 'import {withTscSlot} from "./src/kit/tsc-radius/live.ts"; if(withTscSlot("affected","HEAL",()=>true,undefined,"tsc",0)!==true) process.exit(1)' >/dev/null 2>&1) && echo tsc_slot=ok
 fi`,
-  // COREFIX-50689: the tightest of the volumes work is written to, not `/` alone: a full separate work or temp volume is no room.
-  `echo "root_free_kb=$(for v in / "$HOME" ${WORK_ROOT} "\${TMPDIR:-/tmp}"; do df -Pk "$v" 2>/dev/null | awk 'NR==2 {print $4}'; done | sort -n | head -1)"`,
+  // Root is a safety floor, not the capacity of a separate work filesystem.
+  `echo "root_free_kb=$(if out=$(df -Pk / 2>/dev/null); then printf '%s\n' "$out" | awk 'NR==2 && $4 ~ /^[0-9]+$/ {print $4}'; fi)"`,
   `dev() { df -Pk "$1" 2>/dev/null | awk 'NR==2 {print $1}'; }
 D=$(dev ${WORK_ROOT})
 [ -n "$D" ] && [ "$D" = "$(dev /)" ] && [ "$D" = "$(dev "\${TMPDIR:-/tmp}")" ] && echo root_scratch=ok
 # TMPDIR unset in the probe shell = the job launcher decides it (12-21 aws5: fleet-work on /data, probe shell TMPDIR unset → false fail)
 [ -n "$D" ] && [ "$D" != "$(dev /)" ] && { [ -z "\${TMPDIR:-}" ] || [ "$D" = "$(dev "$TMPDIR")" ]; } && echo data_disk=ok`,
+  workLeftProbe(WORK_ROOT),
   `B="$HOME/mirror/elanous-agent.git"
 if [ -n "$R" ] && [ -w "$B/objects" ] && [ -w "$B/refs" ] && [ "$(git -C "$B" rev-parse --is-bare-repository 2>/dev/null)" = true ]; then
   sha=$(git -C "$B" rev-parse --verify -q "refs/heads/main^{commit}") &&
@@ -66,9 +73,9 @@ fi`,
   ) >/dev/null 2>&1 && echo pty_spawn=ok || echo pty_spawn=failed
   fi`,
   'gh auth status >/dev/null 2>&1 && echo gh_auth=ok',
-  // READY-GH-OR-HARVEST: HQ publishes for a host without a GitHub login by `git fetch <host>:<checkout>`. That needs the pack server on
-  // the non-interactive PATH (this shell) and a checkout it can read.
-  'command -v git-upload-pack >/dev/null 2>&1 && [ -n "$R" ] && git -C "$R" rev-parse --verify -q "HEAD^{commit}" >/dev/null 2>&1 && echo hq_harvest=ok',
+  // HARVEST-CHECK-LOOKS-AT-THE-COPY-IT-FETCHES: HQ publishes for a host without a GitHub login by `git fetch <host>:<repo>`
+  // where <repo> is hostPath('repo') (placement.remote_repo). Check that exact copy via git-upload-pack from $HOME and name the path on failure.
+  `H=${HARVEST_DIR}; if ! command -v git-upload-pack >/dev/null 2>&1; then echo "hq_harvest=missing-upload-pack:${HARVEST_PATH}"; elif [ ! -e "$H" ]; then echo "hq_harvest=missing:${HARVEST_PATH}"; elif ! hq_out=$(${HARVEST_PATH.startsWith('~/') ? `git -C "$HOME" ls-remote --upload-pack=git-upload-pack "${HARVEST_TARGET}" HEAD 2>/dev/null` : `git ls-remote --upload-pack=git-upload-pack "$H" HEAD 2>/dev/null`}) || [ -z "$hq_out" ] || ! git -C "$H" rev-parse --verify -q "HEAD^{commit}" >/dev/null 2>&1; then echo "hq_harvest=unreadable:${HARVEST_PATH}"; else echo hq_harvest=ok; fi`,
   brainLoginProbe,
   missionLaunchProbe,
   `if [ -z "$DOCKER_HOST" ] && docker context inspect --format '{{.Endpoints.docker.Host}}' | grep -q "^unix:" && docker ps --filter label=app=k3d -q 2>/dev/null | grep -q .; then

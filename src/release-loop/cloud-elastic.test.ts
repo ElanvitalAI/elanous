@@ -7,6 +7,7 @@ import { withSimClock } from '../ux-sim/fake-clock.js';
 import { createFakeCloudProvider } from '../ux-sim/fake-cloud-vm.js';
 import { ResourceLedger } from '../control-plane/ledger.js';
 import { runCloudElasticRecipe, CLOUD_ELASTIC_MONTHLY_CAP_KRW, CLOUD_ELASTIC_RECIPE_NODES, cloudElasticRecipeNodes, createNexusCloudElasticEventSink } from './cloud-elastic.js';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 
 const EPOCH = Date.parse('2026-11-06T00:00:00Z');
 const request = { id: 'rehearsal-vm', event: 'hard-rehearsal-regression', purpose: 'gate-bisect', provider: 'gcp' as const,
@@ -26,7 +27,7 @@ describe('RLA-CLOUD-ELASTIC fake-provider recipe', () => {
     expect(recipes['cloud-join']).toEqual({ command: 'bun scripts/release-loop/cloud-elastic-node.ts join', timeout_ms: 10_800_000 });
     // Source: .rules/30-harness/testing-gates.md — leave recipe budget covers its enforced cleanup window.
     expect(recipes['cloud-leave']).toEqual({ command: 'bun scripts/release-loop/cloud-elastic-node.ts leave', timeout_ms: 7_200_000 });
-    const graph = parseYaml(readFileSync(join(import.meta.dir, '../../graphs/release/release-loop.yaml'), 'utf8')) as { nodes: Array<{ node_id: string; max_visits: number }> };
+    const graph = readGraphFile(join(import.meta.dir, '../../graphs/release/release-loop.yaml')) as { nodes: Array<{ node_id: string; max_visits: number }> };
     const visits = new Map(graph.nodes.map(node => [node.node_id, node.max_visits]));
     expect(visits.get('gate')).toBe(4);
     for (const node of ['cloud-leave-ok', 'cloud-leave-fail', 'cloud-leave-error', 'cloud-leave-join-fail']) expect(visits.get(node)).toBe(visits.get('gate'));

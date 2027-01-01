@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64748-PROOF": {
+      "expect": "green",
+      "reason": "Freshness selects the window while the train retains leverage order and fairness.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

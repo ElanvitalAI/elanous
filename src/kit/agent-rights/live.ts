@@ -103,7 +103,12 @@ export function evaluateVmBudgetGuard(
   if (!request) {
     return { deny: true, to: policy.overCapCardTo, why: 'VM 대상·시간당 단가·예정 시간 미확인(fail-closed)' };
   }
-  const monthlyAccumulatedKrw = readMonthlyVmSpendKrw(stateRoot, opts.now ?? new Date(), policy);
+  let monthlyAccumulatedKrw: number;
+  try {
+    monthlyAccumulatedKrw = readMonthlyVmSpendKrw(stateRoot, opts.now ?? new Date(), policy);
+  } catch (e) {
+    return { deny: true, to: policy.overCapCardTo, why: '이번 달 VM 비용 판독 실패(fail-closed): ' + String(e).slice(0, 120) };
+  }
   const verdict = judgeVmStartBudget({ policy, monthlyAccumulatedKrw, request });
   if (!verdict.allow) {
     return {

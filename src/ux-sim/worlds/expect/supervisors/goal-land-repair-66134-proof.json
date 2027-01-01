@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66134-PROOF": {
+      "expect": "green",
+      "reason": "Baseline failure evidence is redacted and environment deficits remain harvestable.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

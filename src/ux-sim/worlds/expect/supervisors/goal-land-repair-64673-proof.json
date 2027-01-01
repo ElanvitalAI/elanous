@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64673-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-64673",
+      "reason": "The real action and approval routes run with a played phone and network."
+    }
+  }
+}

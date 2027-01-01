@@ -36,3 +36,26 @@ test('M5 records all three rows of the rendered stage slots table', async () => 
   expect(data.table).toMatch(/^gate\s+3\s+11\s+1→3\s/mu);
   expect(data.table).toMatch(/^rail\s+3\s+11\s+1→3\s/mu);
 });
+
+test('M5 supervisor intervention, guards and measured completion across seeds 1–3', async () => {
+  for (const seed of [1, 2, 3]) {
+    const universeRoot = mkdtempSync(join(tmpdir(), 'm5-arg-seed-'));
+    const events: Array<{ kind: string; data?: Readonly<Record<string, unknown>> }> = [];
+    try {
+      const ctx = { seed, universeRoot, recorder: { event: (kind: string, data?: Readonly<Record<string, unknown>>) => events.push({ kind, data }) } } as unknown as SimWorldScenarioContext;
+      const result = await simWorldScenarios[0]!.run(ctx);
+      expect(result, `seed ${seed}: ${JSON.stringify(result)}`).toEqual({ ok: true });
+      const data = events.find(e => e.kind === 'stage-slots.author-gate-rail')?.data;
+      const arg = data?.arg as { before: number; after: number; cycle: string; rollback: string; card: { status: string }; supervisorPath: string[] };
+      expect(arg.after).toBeGreaterThan(arg.before);
+      expect(arg.cycle).toBe('fail');
+      expect(arg.rollback).toBe('ok');
+      expect(arg.card.status).toBe('open');
+      expect(arg.supervisorPath).toContain('apply');
+      const metric = events.find(e => e.kind === 'simkit.metric')?.data;
+      expect(metric?.completed).toEqual(metric?.tasks);
+    } finally {
+      rmSync(universeRoot, { recursive: true, force: true });
+    }
+  }
+});

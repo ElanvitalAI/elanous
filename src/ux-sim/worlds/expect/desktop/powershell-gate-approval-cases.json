@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/POWERSHELL-GATE-APPROVAL-CASES": {
+      "expect": "green",
+      "reason": "Partial: shell gate asks for recursive deletion and Windows administration; hidden code and execution policy remain.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

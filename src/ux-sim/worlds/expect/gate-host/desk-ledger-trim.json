@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate-host/DESK-TRIM-OLD-ENDED": {
+      "expect": "green",
+      "reason": "10,000 old ended rows move to archive, receipt lookup, same-head reuse and resubmission keep working, and tick time drops.",
+      "greenSince": "MAIN-RED-WAVE-531"
+    },
+    "gate-host/DESK-TRIM-KEEPS-RUNNING": {
+      "expect": "green",
+      "reason": "Running and queued rows stay in jobs/ regardless of age; only ended rows past archive_after_days move.",
+      "greenSince": "MAIN-RED-WAVE-531"
+    },
+    "gate-host/DESK-TRIM-TORN-WRITE": {
+      "expect": "green",
+      "reason": "A torn archive write and pending intent recover on the next desk pass without losing or duplicating rows.",
+      "greenSince": "MAIN-RED-WAVE-531"
+    },
+    "gate-host/DESK-TRIM-COLLECT-ARCHIVED": {
+      "expect": "green",
+      "reason": "Uncollected ended jobs moved to archive can still be collected once via collect(), and resubmitted jobs are not double-collected.",
+      "greenSince": "MAIN-RED-WAVE-531"
+    }
+  }
+}

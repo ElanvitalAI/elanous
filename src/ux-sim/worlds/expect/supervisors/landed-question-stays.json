@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LANDED-QUESTION-STAYS": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Synthetic PR-head events exercise the real gate-desk stale-head entry point: landed-red stays queued, an unrelated stale check is canceled, and a repeated pass emits no duplicate answer."
+    }
+  }
+}

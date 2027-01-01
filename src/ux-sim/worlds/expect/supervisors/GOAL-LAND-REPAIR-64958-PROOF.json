@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64958-PROOF": {
+      "expect": "green",
+      "reason": "The production train preserves leverage ordering and aged green receipts.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

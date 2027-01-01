@@ -28,6 +28,7 @@ class FakeElement {
   className = '';
   textContent = '';
   value = '';
+  private compositionBase = '';
   readOnly = false;
   width = 0;
   height = 0;
@@ -48,7 +49,9 @@ class FakeElement {
   bars: string[] = [];
   getBoundingClientRect() { return { left: 0, top: 0, width: parseFloat(this.style.width ?? '0'), height: parseFloat(this.style.height ?? '0') }; }
   fire(type: string, init: Record<string, unknown> = {}): { prevented: boolean } {
-    // A browser puts the typed text into the field before it fires «input».
+    // A browser updates the textarea before firing an input event, including IME replacements.
+    if (type === 'compositionstart') this.compositionBase = this.value;
+    if (type === 'input' && init.isComposing && (init.inputType === 'insertCompositionText' || init.inputType === 'deleteCompositionText')) this.value = this.compositionBase + String(init.data ?? '');
     if (type === 'input' && !init.isComposing && init.inputType === 'insertText') this.value += String(init.data ?? '');
     const state = { prevented: false };
     const event = { type, defaultPrevented: false, preventDefault: () => { state.prevented = true; event.defaultPrevented = true; }, ...init };
@@ -90,26 +93,26 @@ describe('TERM-IME-HANGUL a — the composing syllable is visible at the cursor'
     const { term, sent, textarea, canvas, frame, compose, start } = await surface();
     term.write('ls '); // the shell echoed «ls »: cursor at column 3 (cell 8px wide, 12px tall)
     start();
-    expect(await frame()).toEqual(['l@0,0', 's@8,0']);
+    expect(await frame()).toEqual(['l@0,9.5', 's@8,9.5']);
     canvas.bars = [];
     compose('ㅎ');
-    expect(await frame()).toEqual(['l@0,0', 's@8,0', 'ㅎ@24,0']);
+    expect(await frame()).toEqual(['l@0,9.5', 's@8,9.5', 'ㅎ@27.4,9.5']);
     expect(canvas.bars).toContain('24,0,16,12'); // two columns are covered
     compose('하');
     compose('한');
     const composing = await frame();
-    expect(composing).toEqual(['l@0,0', 's@8,0', '한@24,0']);
+    expect(composing).toEqual(['l@0,9.5', 's@8,9.5', '한@27.4,9.5']);
     expect(sent).toEqual([]); // nothing reaches the PTY while composing
     textarea.fire('compositionend', { data: '한' });
     expect(sent).toEqual(['한']);
-    expect(await frame()).toEqual(['l@0,0', 's@8,0']);
+    expect(await frame()).toEqual(['l@0,9.5', 's@8,9.5']);
     term.write('한'); // echo: cursor now at column 5
     expect(await frame()).toEqual(composing); // the finished syllable stands exactly where the composing one stood
     start();
     compose('ㄱ');
-    expect(await frame()).toEqual([...composing, 'ㄱ@40,0']);
+    expect(await frame()).toEqual([...composing, 'ㄱ@43.4,9.5']);
     term.write('\r\n$ '); // output moved the cursor while composing: the letter follows on the next frame
-    expect(await frame()).toContain('ㄱ@16,12');
+    expect(await frame()).toContain('ㄱ@19.4,21.5');
     term.dispose();
   });
 });
@@ -243,7 +246,7 @@ describe('TERM-IME-HANGUL d — wide characters', () => {
     snap = term.snapshot()!;
     const rects: number[][] = [];
     const ctx = { fillStyle: '', font: '', textBaseline: 'top' as CanvasTextBaseline, fillRect: (...r: number[]) => { rects.push(r); }, fillText() {} };
-    renderGhosttyFrame(ctx, snap, { cellWidth: 8, cellHeight: 12, fontFamily: 'monospace', fontSize: 10 });
+    renderGhosttyFrame(ctx, snap, { cellWidth: 8, cellHeight: 12, fontFamily: 'monospace', fontSize: 10, baseline: 10 });
     expect(rects[rects.length - 1]).toEqual([0, 34, 16, 2]);
     term.dispose();
   });

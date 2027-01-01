@@ -1,0 +1,13 @@
+# Small apps the chat makes: one page each, kept on the computer that runs Elanous (내부 문서 `INSTANT-APPS`).
+schema: 1
+limits:
+  page_kb: 400        # one page, its pictures inside
+  versions: 30        # older ones than this are put away with the first save after it
+  text_chars: 4000    # one request of an app to an AI
+  speak_chars: 600
+# Quick answers for an app (a translated sentence): the small model of the first of these that answers (src/model-tier), then the person's own model.
+quick_providers: [gemini, openai]
+quick_timeout_ms: 12000
+# An app that listens while people talk (paid by the minute): so many at once on one computer, a sentence without a pause is settled after so long,
+# and a line that nobody ended closes by itself.
+hearing: { at_once: 3, sentence_ms: 9000, longest_minutes: 180 }

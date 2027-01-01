@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-OPS-LITERALS-TO-LEDGER-SWEEP-PROOF": {
+      "expect": "green",
+      "reason": "The real policy gate refuses new camelCase operating literals; inventory retains duplicate locations.",
+      "greenSince": "9e9ec598ad67a2b363a370f577700dacbc0a2e44"
+    }
+  }
+}

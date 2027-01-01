@@ -24,12 +24,12 @@ async function show(userAgent: string) {
   return { doc: dom.window.document, opened };
 }
 
-test('desktop: Settings starts with the account, the vault and My info, each one press away', async () => {
+test('desktop: Settings starts with the account, the phone, the vault, My info and updates, each one press away', async () => {
   const { doc, opened } = await show('Mozilla/5.0 Electron/38.0.0');
   const buttons = [...doc.querySelectorAll<HTMLButtonElement>('[data-settings-section]')];
-  expect(buttons.map((item) => item.firstElementChild?.textContent)).toEqual(['계정', '금고', '내 정보']);
+  expect(buttons.map((item) => item.firstElementChild?.textContent)).toEqual(['계정', '휴대폰', '금고', '내 정보', '업데이트']);
   for (const item of buttons) await act(async () => { item.click(); });
-  expect(opened).toEqual(['elanous://settings/account', 'elanous://settings/vault', 'elanous://settings/browser']);
+  expect(opened).toEqual(['elanous://settings/account', 'elanous://settings/phone', 'elanous://settings/vault', 'elanous://settings/browser', 'elanous://settings/updates']);
 });
 
 test('a plain browser has no settings window, so no card', async () => {

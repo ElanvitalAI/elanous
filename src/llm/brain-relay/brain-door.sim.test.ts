@@ -1,5 +1,6 @@
 // B1–B4 launch dev --implement through the production headless driver.
 // The child uses the real model router, relay client, goal loop and tools.
+import { GLM_MODEL } from '../../kit/resource-facts/glm-model.js';
 import { describe, expect, test } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -33,10 +34,10 @@ async function launch(relayPolicy: RelayPolicy, onHq: boolean, url: string | nul
   // A capsule on a worker keeps its config and its state in one derived `.elanous-test` root. Any other test root boots with the fake brain.
   const universe = join(root, '.elanous-test');
   mkdirSync(workdir);
-  const fakeBin = join(root, 'bin');
-  mkdirSync(fakeBin);
-  // No repository or PR exists in this checkout; fail closed rather than querying GitHub.
-  const fakeGh = join(fakeBin, 'gh');
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  // Background host probes must fail closed rather than querying GitHub.
+  const fakeGh = join(bin, 'gh');
   writeFileSync(fakeGh, '#!/bin/sh\nexit 1\n');
   chmodSync(fakeGh, 0o755);
   writeFileSync(join(workdir, 'evidence.txt'), 'checkout fixture evidence\n');
@@ -46,10 +47,13 @@ async function launch(relayPolicy: RelayPolicy, onHq: boolean, url: string | nul
   writeFileSync(preloadPath, httpFixture(auditPath, relayPolicy, onHq, down));
 
   const asked: string[] = [];
-  const { ELANOUS_STATE_DIR, ELANOUS_LLM_MODEL } = process.env;
+  const { ELANOUS_STATE_DIR, ELANOUS_LLM_MODEL, PATH } = process.env;
+  process.env.PATH = [bin, PATH].filter(Boolean).join(delimiter);
   process.env.ELANOUS_STATE_DIR = universe;
   process.env.ELANOUS_LLM_MODEL = OWN_MODEL;
   try {
+    // Host probes run in this process as well as in the child; neither may reach a real gh.
+    expect(Bun.which('gh', { PATH: process.env.PATH })).toBe(fakeGh);
     const result = await runHeadlessGoalLoopPty({
       binRoot: ROOT, cwd: workdir, configDir: universe,
       stateDir: process.env.ELANOUS_STATE_DIR,
@@ -59,7 +63,7 @@ async function launch(relayPolicy: RelayPolicy, onHq: boolean, url: string | nul
       maxWaitSec: 35, maxHardWaitSec: 40, pollMs: 1_000,
       childEnv: {
         // The deterministic gate gives the test a synthetic home with no Bun installation.
-        PATH: [fakeBin, dirname(process.execPath), process.env.PATH].filter(Boolean).join(delimiter),
+        PATH: [bin, dirname(process.execPath), PATH].filter(Boolean).join(delimiter),
         HOME: root,
         BUN_OPTIONS: `--preload=${preloadPath}`,
         NODE_ENV: 'development',
@@ -94,7 +98,7 @@ async function launch(relayPolicy: RelayPolicy, onHq: boolean, url: string | nul
     const audit = readFileSync(auditPath, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
     return { audit, asked };
   } finally {
-    for (const [key, value] of Object.entries({ ELANOUS_STATE_DIR, ELANOUS_LLM_MODEL })) {
+    for (const [key, value] of Object.entries({ ELANOUS_STATE_DIR, ELANOUS_LLM_MODEL, PATH })) {
       if (value === undefined) delete process.env[key];
       else process.env[key] = value;
     }
@@ -181,7 +185,7 @@ describe('BRAIN-DOOR core scenes', () => {
     const relayed = await launch({ ...policy, bodies: { 'self-implement': 'all' } }, true, URL, true);
     expect(relayed.audit).toContainEqual({ backend: 'fixture-a', outcome: 'ok', peer: '100.64.0.1' });
     const own = await launch(policy, true, URL, true);
-    expect(own.audit).toEqual([{ fallback: 'glm-5.3' }]);
+    expect(own.audit).toEqual([{ fallback: GLM_MODEL }]);
   }, 90_000);
 
   test('B4 unavailable at launch preserves the own brain; a connection failure falls back during the turn', async () => {
@@ -191,10 +195,10 @@ describe('BRAIN-DOOR core scenes', () => {
       [{ ...policy, bodies: { 'self-implement': 'off' } }, URL, true],
     ] as const) {
       const scene = await launch(p, false, url, hasToken);
-      expect(scene.audit).toEqual([{ fallback: 'glm-5.3' }]);
+      expect(scene.audit).toEqual([{ fallback: GLM_MODEL }]);
     }
     const failed = await launch(policy, false, URL, true, true);
-    expect(failed.audit).toEqual([{ transport: 'unreachable' }, { transport: 'unreachable' }, { fallback: 'glm-5.3' }]);
+    expect(failed.audit).toEqual([{ transport: 'unreachable' }, { transport: 'unreachable' }, { fallback: GLM_MODEL }]);
   }, 180_000);
 });
 
@@ -228,7 +232,7 @@ describe('RELAY-BODY-CHILD-HARNESS-DETACHED spot capsule without HQ identity', (
     const relayed = await launch(policy, false, URL, true, false, spotDoor(pinned));
     expect(relayed.audit).toContainEqual({ backend: 'fixture-a', outcome: 'ok', peer: '100.64.0.20' });
     const down = await launch(policy, false, URL, true, true, spotDoor(pinned));
-    expect(down.audit).toEqual([{ transport: 'unreachable' }, { transport: 'unreachable' }, { fallback: 'glm-5.3' }]);
+    expect(down.audit).toEqual([{ transport: 'unreachable' }, { transport: 'unreachable' }, { fallback: GLM_MODEL }]);
   }, 120_000);
 });
 
@@ -270,3 +274,9 @@ test('a cached relay provider reads fetch at turn time', async () => {
     globalThis.fetch = fetchBefore;
   }
 });
+
+test('the brain-door fixture restores the host PATH after a launch', async () => {
+  const pathBefore = process.env.PATH;
+  await launch(policy, false, URL, true);
+  expect(process.env.PATH).toBe(pathBefore);
+}, 90_000);

@@ -40,7 +40,7 @@ async function throughTheDoor(ctx: SimWorldScenarioContext): Promise<SimWorldSce
   const repo = mkdtempSync(join(ctx.universeRoot, 'split-repo-'));
   git(repo, ['init', '-q']);
   writeFileSync(join(repo, 'README.md'), 'split fixture\n');
-  commitIn(repo, 'base');
+  const base = commitIn(repo, 'base');
   git(repo, ['remote', 'add', 'origin', repo]); // the PR refs (refs/pull/<n>/head) live in this repo
   const DROP = 'SPLIT-SIM-3';
   const LIAR = 'SPLIT-SIM-4';
@@ -60,7 +60,7 @@ async function throughTheDoor(ctx: SimWorldScenarioContext): Promise<SimWorldSce
       atStart.set(id, shardsOf(id).filter(f => existsSync(join(cwd, f))));
       const pr = nextPr++;
       // the liar commits the shards, then removes them in its PR head, and names the first commit as its «pushed sha»
-      const claimed = id === LIAR ? commitIn(cwd, `${id} shards`) : null;
+      const claimed = id === LIAR ? git(cwd, ['rev-parse', 'HEAD']).trim() : null;
       if (id === DROP || id === LIAR) for (const f of shardsOf(id)) rmSync(join(cwd, f), { force: true });
       mkdirSync(join(cwd, 'src'), { recursive: true });
       writeFileSync(join(cwd, 'src', `${id.toLowerCase()}.ts`), `export const behavior = ${JSON.stringify(id)};\n`);
@@ -82,7 +82,7 @@ async function throughTheDoor(ctx: SimWorldScenarioContext): Promise<SimWorldSce
   const fleet: RunFleetBatchInput['fleet'] = {
     async spawn(req) {
       try {
-        const { ref } = await driver.spawn({ goal: req.goal!, owner: 'sim', params: { ...(req.params ?? {}), workdir } }, chPolicy, () => {});
+        const { ref } = await driver.spawn({ goal: req.goal!, owner: 'sim', params: { ...(req.params ?? {}), base, workdir } }, chPolicy, () => {});
         return { ok: true, workerId: ref, driver: 'child-harness', selection: null };
       } catch (e) { return { ok: false, refused: e instanceof Error ? e.message : String(e), selection: null }; }
     },
@@ -94,7 +94,7 @@ async function throughTheDoor(ctx: SimWorldScenarioContext): Promise<SimWorldSce
     },
     async stop() { return { ok: true, detail: 'stopped' }; },
   };
-  const { worker: ports } = await splitFixture(repo, async rows => {
+  const fixture = () => splitFixture(repo, async rows => {
     const goals: BatchGoal[] = parseGoalsText(JSON.stringify(rows)).map((g, i) => {
       const contract = contractFromGoal(g);
       if ('error' in contract) throw new Error(contract.error);
@@ -105,12 +105,13 @@ async function throughTheDoor(ctx: SimWorldScenarioContext): Promise<SimWorldSce
       host: { hostname: 'sim', totalRamMb: 32768, freeRamMb: 32768, cpus: 1, load1: 0 },
       policy: { capsuleRssMb: 450, testPeakMb: 3100, osReserveMb: 4096, cpuPerCapsule: 1, pollMs: 1, goalTimeoutMin: 90, refuseLocalOnHq: true } });
     return JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: out.envelopes });
-  });
+  }, true);
   const parent = { id: 'SPLIT-SIM', goal: 'legacy parent' };
   const subs: SubCell[] = children.map(id => ({ id, title: id, files: [`src/${id.toLowerCase()}.test.ts`], doneWhen: 'child behavior', dependsOn: [], sim: `eln sim new supervisors/${id}` }));
   const plan = { subcells: subs };
   const observed: Record<string, unknown> = {};
   for (const sub of subs) {
+    const { worker: ports } = await fixture();
     const registered = await ports.register(sub, parent, plan);
     if (!registered.ok) return { ok: false, reason: 'register-refused', diff: registered.detail };
     const r = await ports.runSubCell(sub, 1, parent, plan as never);
@@ -151,8 +152,13 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   if (!source) return { ok: false, reason: 'missing-contract', diff: sub.id };
   for (const row of [...source.core, ...source.edges, ...(source.universe ?? [])]) row.proof = { kind: 'sim', ref: 'supervisors/EXISTING', status: 'exists' };
   const parent = { id: 'SPLIT-EXISTING', goal: 'parent', contract: source };
-  const refused = await ports.register(sub, parent, { subcells: [sub] });
-  if (refused.ok || !refused.detail.includes('scene proof not registered') || existsSync(join(board, `${sub.id}.json`))) return { ok: false, reason: 'bare-scene-accepted', diff: refused.detail };
+  const refusal = splitProofRefusal(source, board, [], policy);
+  if (!refusal?.includes('scene proof not registered')) return { ok: false, reason: 'bare-scene-accepted', diff: refusal ?? 'missing refusal' };
+  const planned = await ports.register(sub, parent, { subcells: [sub] });
+  if (!planned.ok || !existsSync(join(board, `${sub.id}.json`))) return { ok: false, reason: 'new-scene-refused', diff: planned.detail };
+  const registeredContract = JSON.parse(readFileSync(join(board, `${sub.id}.json`), 'utf8'));
+  const childBody = readFileSync(join(board, `${sub.id}.body`), 'utf8');
+  if (registeredContract.core[0]?.proof.status !== 'new' || registeredContract.core[0]?.proof.ref !== 'supervisors/EXISTING' || !shardsOf('EXISTING').every(file => childBody.includes(file))) return { ok: false, reason: 'new-scene-not-planned', diff: childBody };
   writeSimKitScene('supervisors/EXISTING', { repoRoot: board, packRoot: join(board, policy.sceneRegistry) });
   const accepted = await ports.register(sub, parent, { subcells: [sub] });
   if (!accepted.ok || !existsSync(join(board, `${sub.id}.json`))) return { ok: false, reason: 'existing-scene-refused', diff: accepted.detail };

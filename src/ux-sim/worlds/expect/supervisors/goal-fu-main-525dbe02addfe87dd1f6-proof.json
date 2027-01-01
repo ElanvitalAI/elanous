@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-525DBE02ADDFE87DD1F6-PROOF": {
+      "expect": "green",
+      "reason": "Synthetic POSIX readiness sweep proves pty_spawn is non-required when node_modules is not required; disabling #55203 restores the pinned WIN-READINESS-TAG-TRANSITION failure.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

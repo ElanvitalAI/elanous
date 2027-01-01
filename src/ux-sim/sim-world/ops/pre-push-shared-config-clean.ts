@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { GIT_LOCATION_ENV_KEYS } from '../../../git-fs/location-env.js';
 import { PROBES } from '../../../kit/host-readiness/contract.js';
@@ -50,9 +50,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     git(cwd, 'add', '-A');
     git(cwd, 'commit', '-qm', 'change');
 
-    const line = probeScript(loadReadinessPolicy()).split('\n').filter(l => l.includes('echo "git_name=') || l.includes('git_shared_stray=')).join('\n');
+    const line = probeScript({ ...loadReadinessPolicy(), repoPaths: ['apart'] }).split('\n').filter(l => l.includes('echo "git_name=') || l.includes('git_shared_stray=')).join('\n');
     const identity = (tree = cwd) => {
-      const probe = parseProbe(execFileSync('sh', ['-c', 'R="$1"\n' + line, 'probe', tree], { env, encoding: 'utf8' }));
+      const probe = parseProbe(execFileSync('sh', ['-c', 'R="$1"\n' + line, 'probe', tree], { env: { ...env, HOME: root }, encoding: 'utf8' }));
       const judge = PROBES.probeGitIdentity;
       if (typeof judge !== 'function') throw new Error('git identity probe is not registered');
       const { ok, value } = judge(probe, { hqVersion: null, maxPatchLag: 0 });
@@ -81,21 +81,48 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // A clone does not copy the name, and the host may have none of its own.
     for (const tree of [plain, hub, apart]) { git(tree, 'config', 'user.name', 'Worker'); git(tree, 'config', 'user.email', 'worker@example.com'); }
     git(hub, 'worktree', 'add', '-q', '--detach', hubTree);
+    // A bare repository can also have an index and reflogs; neither proves it has a main checkout.
+    git(hub, 'config', 'core.logallrefupdates', 'true');
+    git(root, '--git-dir', hub, '--work-tree', hubTree, 'read-tree', 'HEAD');
+    const linked = join(root, 'linked'), apartLinked = join(root, 'apart-linked');
+    git(plain, 'worktree', 'add', '-q', '--detach', linked);
+    git(apart, 'worktree', 'add', '-q', '--detach', apartLinked);
     const stray = {
       both: polluted(config, cwd, worktree, bare), worktreeOnly: polluted(config, cwd, worktree), bareOnly: polluted(config, cwd, bare),
       plain: polluted(join(plain, '.git/config'), plain), plainBareOnly: polluted(join(plain, '.git/config'), plain, bare),
       plainWorktreeOnly: polluted(join(plain, '.git/config'), plain, worktree), bareHub: polluted(join(hub, 'config'), hubTree),
       apart: polluted(join(apartGit, 'config'), apart), apartBareOnly: polluted(join(apartGit, 'config'), apart, bare),
+      linkedClean: polluted(join(plain, '.git/config'), linked), linkedBare: polluted(join(plain, '.git/config'), linked, bare),
+      apartLinkedClean: polluted(join(apartGit, 'config'), apartLinked), apartLinkedBare: polluted(join(apartGit, 'config'), apartLinked, bare),
     };
-    const actual = { clean, stray };
+    // Run the complete shipped probe once, with only outside tools replaced and all state inside the universe.
+    const bin = join(root, 'bin');
+    mkdirSync(bin);
+    for (const tool of ['eln', 'elanous', 'sudo', 'tailscale', 'codex', 'gh']) {
+      const stub = join(bin, tool); writeFileSync(stub, '#!/bin/sh\nexit 1\n'); chmodSync(stub, 0o755);
+    }
+    const original = readFileSync(join(apartGit, 'config'), 'utf8');
+    git(root, 'config', '--file', join(apartGit, 'config'), 'core.bare', 'true');
+    const policy = loadReadinessPolicy();
+    const full = spawnSync('sh', ['-c', probeScript({ ...policy, repoPaths: ['apart-linked', 'apart'],
+      sweep: { ...policy.sweep, pathPrefix: bin } })], {
+      env: { ...env, HOME: root, ELANOUS_STATE_DIR: join(root, 'state'), ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_CONFIG_DIR: join(root, 'config') },
+      encoding: 'utf8', timeout: 30_000,
+    });
+    writeFileSync(join(apartGit, 'config'), original);
+    const fullLinkedBare = full.status === 0 ? parseProbe(full.stdout).git_shared_stray : `probe failed: ${full.status}`;
+    const actual = { clean, fullLinkedBare, stray };
     ctx.recorder.event('capsule.shared-config', actual);
     const expected = {
       clean: { push: 0, unchanged: true, readiness: { ok: true, value: 'Worker <worker@example.com>' } },
+      fullLinkedBare: 'core.bare',
       stray: {
         both: 'shared git config polluted: core.worktree,core.bare', worktreeOnly: 'shared git config polluted: core.worktree',
         bareOnly: 'shared git config polluted: core.bare', plain: 'ready', plainBareOnly: 'shared git config polluted: core.bare',
         plainWorktreeOnly: 'shared git config polluted: core.worktree', bareHub: 'ready',
         apart: 'ready', apartBareOnly: 'shared git config polluted: core.bare',
+        linkedClean: 'ready', linkedBare: 'shared git config polluted: core.bare',
+        apartLinkedClean: 'ready', apartLinkedBare: 'shared git config polluted: core.bare',
       },
     };
     if (JSON.stringify(actual) !== JSON.stringify(expected)) return { ok: false, reason: 'The shared git config was not protected', diff: JSON.stringify(actual) + pushed.stderr.slice(-600) };

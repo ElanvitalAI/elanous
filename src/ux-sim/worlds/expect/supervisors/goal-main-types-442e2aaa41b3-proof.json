@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-442E2AAA41B3-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "apps-cost-on-card-rest-e1 typechecks without unsafe casts and runs green."
+    }
+  }
+}

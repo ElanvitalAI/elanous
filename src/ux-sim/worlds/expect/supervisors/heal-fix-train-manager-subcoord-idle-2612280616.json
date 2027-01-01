@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-TRAIN-MANAGER-SUBCOORD-IDLE-2612280616": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "Replay records the two-TC-tick TRAIN-MANAGER idle reading, isolates three failed land-repair-lane pulls on one card, keeps the failure signal, lands unrelated cars, and resumes a later breach after the bounded rest interval without manual release."
+    }
+  }
+}

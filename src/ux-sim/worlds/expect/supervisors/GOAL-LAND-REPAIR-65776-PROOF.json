@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65776-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Missing reference pointers create an upstream repair cell; sensitive causes still require a person."
+    }
+  }
+}

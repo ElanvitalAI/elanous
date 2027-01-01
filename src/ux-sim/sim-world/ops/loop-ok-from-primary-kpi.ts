@@ -34,10 +34,10 @@ supervisor:
 goal: "Verify primary KPI tier drives kpiOk"
 policies:
   hot_file_churn_refusals_max: 0
-  lands_per_hour_min: 50
+  sample_primary_min: 50
 kpis:
   - { name: hot_file_churn_refusals, tier: info, at_most: $policies.hot_file_churn_refusals_max, unit: "건" }
-  - { name: lands_per_hour, tier: primary, at_least: $policies.lands_per_hour_min, unit: "/h", from: { file: primary.json, path: lands } }
+  - { name: lands_per_hour, tier: primary, at_least: $policies.sample_primary_min, unit: "/h", from: { file: primary.json, path: lands } }
 wake:
   trigger:
     cron: "*/5 * * * *"

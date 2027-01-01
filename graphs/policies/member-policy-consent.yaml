@@ -2,6 +2,10 @@
 version: 1
 # The date on https://elanous.ai/privacy. New members agree to it while joining.
 privacy: "2026-12-25"
+# Existing signup clients identify the terms document by revision, not a date.
+# Add a dated revision only after its publication date is confirmed.
+# 2026-12-25: the date on https://elanous.ai/terms, sent by the sign-in page of https://elanous.ai/members.
+signupTermsRevisions: ["terms-v1", "2026-12-25"]
 # Nobody is asked before this moment. null: not asked at all (the member server must first stop writing consents at sign-in).
 askFrom: null
 # From here the new policy applies to every member (the notice of 2026-12-25), so nothing is asked any more.

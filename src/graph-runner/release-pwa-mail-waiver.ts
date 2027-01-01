@@ -3,7 +3,7 @@ import { RELEASE_CUT_NODE_IDS } from '../../scripts/release-loop/release-node-id
 import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { parse as parseYaml } from 'yaml';
+import { graphDocument } from '../graph-v2/graph-document.js';
 import { defaultMsgStorePath, openMsgStoreReadOnly, type Message } from '../msg/msg-store.js';
 import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
 import { countsAsReal, runtimeUniverse } from '../provenance/provenance.js';
@@ -57,8 +57,9 @@ export function latestCutRecord(output: unknown): Record<string, unknown> {
 
 /** Resolve release identities from the declared plugin graph, not a parallel list in this verifier. */
 function pwaRoute() {
-  const manifest = loadReleaseGraphManifest(join(findElanousRepoRoot(import.meta.dir) ?? join(import.meta.dir, '../..'), 'graphs/release/plugin.json'));
-  const graph = parseYaml(manifest.graphSources[0] ?? '') as {
+  const graphDir = join(findElanousRepoRoot(import.meta.dir) ?? join(import.meta.dir, '../..'), 'graphs/release');
+  const manifest = loadReleaseGraphManifest(join(graphDir, 'plugin.json'));
+  const graph = graphDocument(manifest.graphSources[0] ?? '', join(graphDir, 'release-loop.yaml')) as {
     graph_id?: string; entry_node?: string;
     edges?: Array<{ from?: string; on?: string; branches?: { ok?: string[] }; join?: string }>;
   };

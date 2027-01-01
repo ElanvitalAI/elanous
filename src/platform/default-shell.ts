@@ -100,7 +100,7 @@ interface ShellProfile {
 }
 
 interface ShellProfilesPolicy {
-  webterm: { login_shells: string[]; login_args: string[]; powershell_utf8: string[] };
+  webterm: { login_shells: string[]; login_args: string[]; powershell_utf8: string[]; powershell_5_scripts: string };
   windows: { interactive: InteractiveCandidate[]; script: ScriptCandidate[] };
   posix: { interactive: InteractiveCandidate[]; script: ScriptCandidate[] };
   profiles: Record<ShellKind, ShellProfile>;
@@ -120,6 +120,8 @@ export interface UserShell {
   path: string;
   kind: ShellKind | 'other';
   args: string[];
+  /** Windows: PowerShell opened because no Git Bash is here. */
+  gitMissing?: true;
 }
 
 const SHELL_KINDS: readonly ShellKind[] = ['pwsh', 'powershell', 'bash', 'sh', 'zsh', 'dash', 'ksh'];
@@ -194,6 +196,7 @@ export function loadShellProfilesPolicy(value: unknown = policy): ShellProfilesP
       login_shells: list(webterm.login_shells, token, 'webterm.login_shells'),
       login_args: list(webterm.login_args, token, 'webterm.login_args'),
       powershell_utf8: list(webterm.powershell_utf8, token, 'webterm.powershell_utf8'),
+      powershell_5_scripts: list([webterm.powershell_5_scripts], token, 'webterm.powershell_5_scripts')[0]!,
     },
     windows: {
       interactive: candidates(windows.interactive, ['pwsh', 'powershell'], 'windows.interactive'),
@@ -313,7 +316,7 @@ function shellLookup(deps: ShellAdapterDeps) {
 }
 
 /** Interactive desktop tabs only. Script callers still require a POSIX interpreter. */
-export function windowsTerminalShell(deps: ShellAdapterDeps = {}): UserShell | undefined {
+export function windowsTerminalShell(deps: ShellAdapterDeps & { /** The caller tells it in its own words: nothing is printed in the shell. */ quiet?: boolean } = {}): UserShell | undefined {
   if ((deps.platform ?? process.platform) !== 'win32') return;
   const { env, selected, exists } = shellLookup(deps);
   const configured = selected(deps.shellPath, true) ?? selected(env.SHELL, true);
@@ -324,12 +327,13 @@ export function windowsTerminalShell(deps: ShellAdapterDeps = {}): UserShell | u
   const ps = legacyPowerShell(env);
   if (!exists(ps)) return; // Webterm can still discover a nonstandard user shell.
   const args = webtermShellArgs(ps, 'win32', deps.readShellProfiles);
+  if (deps.quiet) return { path: ps, kind: 'powershell', args, gitMissing: true };
   const notice = /^ko/i.test(env.LC_ALL || env.LANG || Intl.DateTimeFormat().resolvedOptions().locale)
     ? 'Git Bash 없음 — PowerShell 로 열었습니다 · 설치하려면 elanous doctor --add git-bash'
     : 'Git Bash was not found — opened PowerShell. To install Git for Windows, run elanous doctor --add git-bash';
   // The profile ends in -NoExit -Command <UTF-8 setup>. Only fixed text enters PowerShell.
   args[args.length - 1] += "; Write-Host '" + notice + "'";
-  return { path: ps, kind: 'powershell', args };
+  return { path: ps, kind: 'powershell', args, gitMissing: true };
 }
 
 /** Keep the freshly read user PATH and include the desktop shim and running Bun. */
@@ -354,7 +358,11 @@ export function webtermShellArgs(path: string, platform = process.platform, read
   const name = win32.basename(path).toLowerCase();
   if (name === gitBash.executable) return [...profiles.bash.interactive];
   const profile = [profiles.pwsh, profiles.powershell].find(p => p.executable === name);
-  return profile ? [...profile.interactive, ...webterm.powershell_utf8] : [];
+  if (!profile) return [];
+  const args = [...profile.interactive, ...webterm.powershell_utf8];
+  // The last argument is the startup command. Only the PowerShell of Windows itself needs the line: see the policy.
+  if (profile === profiles.powershell) args[args.length - 1] += `; ${webterm.powershell_5_scripts}`;
+  return args;
 }
 
 /** Resolve the interactive shell. A configured path takes precedence over automatic discovery. */
@@ -416,6 +424,9 @@ export function scriptShell(deps: ShellAdapterDeps = {}): ScriptShellResult {
   }
   return { found: false, reason: 'needs-sh' };
 }
+
+/** A bare program or tokens run directly; any other text is a line for a shell. */
+export const isShellLine = (cmd: string, args: number): boolean => args === 0 && /[ \t|&;<>$`(){}[\]"'\\*?]/.test(cmd);
 
 export function shellArgsFor(kind: ShellKind, command: string): string[] {
   return [...shellPolicy().profiles[kind].command, command];

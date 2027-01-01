@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/SERVER-DISK-SAYS-WHAT-IT-COULD-NOT-READ": {
+      "expect": "green",
+      "greenSince": "SERVER-DISK-NAMED-BY-KIND",
+      "reason": "A folder the reader cannot open is named with its reason, and its kind has no size."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CAPTAIN-SPREADS-GRIDS-DISTRIBUTION": {
+      "expect": "green",
+      "reason": "ELAN-ASK-RUN-E49849FA-AC23-4299-B132-83B549B2BD2C-1: four bodies on two servers, one accepted writer, and one held conflicting writer in one grid.",
+      "greenSince": "2026-12-27T18:00:00.000Z"
+    }
+  }
+}

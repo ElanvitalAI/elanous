@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/CODEX-ONLY-MIRROR-LEAVES-OTHER-LOGINS": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "A server tagged role:codex-only-mirror receives the allowed Codex accounts and its own Grok and Codex files stay byte for byte the same."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MAIN-TYPES-SEALED-UNDO-JUDGE-PROOF
+    module: src/ux-sim/sim-world/supervisors/main-types-sealed-undo-judge-proof.ts

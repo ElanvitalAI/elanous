@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SWEEP-MACROPHAGE-TICK-NO-ACTION-C2": {
+      "expect": "green",
+      "reason": "Two separate windows of 45 unreasoned breach ticks and no actions are recorded as the same recurrent finding.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

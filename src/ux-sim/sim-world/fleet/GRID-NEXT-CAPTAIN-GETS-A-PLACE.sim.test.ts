@@ -14,6 +14,6 @@ test('the replacement captain scene is green and registered', async () => {
   try {
     const ctx = { world: 'fleet', scenarioId: id, seed: 1, engine: 'graph', universeRoot, recorder: { event: (_: string, row: { point: number }) => rows.push(row.point) }, random: () => 0.5, device: () => { throw new Error('no device'); } } as unknown as SimWorldScenarioContext;
     expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
-    expect(rows.sort()).toEqual([1, 2, 3, 4, 5]);
+    expect(rows.sort()).toEqual([1, 2, 3, 4, 5, 6]);
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
 }, 120_000);

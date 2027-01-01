@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-SHARED-RED-25E7A23A497E1C2E7F544A06-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-shared-red-25e7a23a497e1c2e7f544a06-proof.ts

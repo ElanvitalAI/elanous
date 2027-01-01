@@ -4,13 +4,14 @@ import { parse } from 'yaml';
 import { loadIncidentPolicy, raise, readIncidents } from '../incident/index.js';
 import { debug } from '../../debug/log.js';
 import { eventsSince } from './events-since.js';
+import type { Job } from './index.js';
 
 type Row = Record<string, unknown>;
 const minute = 60_000;
 const valid = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v !== 'unknown';
 function lines(path: string, since?: number): Row[] {
   if (!existsSync(path)) throw new Error('ledger missing');
-  return (since === undefined ? readFileSync(path, 'utf8') : eventsSince(path, since)).split('\n').filter(line => line.trim()).map(line => {
+  return (since === undefined ? readFileSync(path, 'utf8') : eventsSince(path, since, undefined, 'placement')).split('\n').filter(line => line.trim()).map(line => {
     const row: unknown = JSON.parse(line);
     if (!row || typeof row !== 'object' || Array.isArray(row)) throw new Error('invalid ledger row');
     return row as Row;
@@ -31,11 +32,14 @@ function policyOf(text: string) {
 const count = (m: Record<string, number>, key: string) => { m[key] = (m[key] ?? 0) + 1; };
 
 /** Called inside the serialized desk pass. Unreadable inputs are reported as unknown, never an empty distribution. */
-export function observeJobQueue(stateRoot: string, root: string, policyText: string, now: number): void {
+export function observeJobQueue(stateRoot: string, root: string, policyText: string, now: number, listed?: () => readonly Job[]): void {
   try {
     const p = policyOf(policyText);
-    const jobs = readdirSync(join(root, 'jobs')).filter(name => name.endsWith('.json')).map(name => {
-      const job: Row = JSON.parse(readFileSync(join(root, 'jobs', name), 'utf8'));
+    const names = readdirSync(join(root, 'jobs')).filter(name => name.endsWith('.json'));
+    // The desk's own list holds the text of every job file and reads again only a file that changed. It leaves out a job it cannot read: a shorter list is unknown.
+    const rows = listed?.() as unknown as readonly Row[] | undefined;
+    if (rows && rows.length < names.length) throw new Error('invalid job');
+    const jobs = (rows ?? names.map(name => JSON.parse(readFileSync(join(root, 'jobs', name), 'utf8')) as Row)).map(job => {
       if (!valid(job.kind) || !valid(job.by) || !['queued', 'running', 'done', 'failed', 'lost', 'cancelled'].includes(String(job.status))) throw new Error('invalid job');
       return job;
     });

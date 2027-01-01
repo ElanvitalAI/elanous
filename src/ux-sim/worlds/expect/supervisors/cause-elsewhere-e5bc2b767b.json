@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-E5BC2B767B": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The real HTTP, chat, and tool parity test passes while the observation minute changes."
+    }
+  }
+}

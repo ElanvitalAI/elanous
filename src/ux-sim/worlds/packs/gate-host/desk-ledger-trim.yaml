@@ -1,0 +1,11 @@
+schema: 1
+world: gate-host
+scenarios:
+  - id: DESK-TRIM-OLD-ENDED
+    module: src/ux-sim/sim-world/gate-host/desk-ledger-trim.ts
+  - id: DESK-TRIM-KEEPS-RUNNING
+    module: src/ux-sim/sim-world/gate-host/desk-ledger-trim.ts
+  - id: DESK-TRIM-TORN-WRITE
+    module: src/ux-sim/sim-world/gate-host/desk-ledger-trim.ts
+  - id: DESK-TRIM-COLLECT-ARCHIVED
+    module: src/ux-sim/sim-world/gate-host/desk-ledger-trim.ts

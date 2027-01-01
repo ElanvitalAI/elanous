@@ -6,10 +6,24 @@ import { writePeerEdit } from '../nexus/api/graph-peer-edit.js';
 import { setPluginCredentials } from '../plugins/install/plugin-credentials.js';
 import { Command } from 'commander';
 import { registerGraphCommands } from './graph-cli.js';
-import { runGraph } from './runner.js';
+import { decideGraphApproval, runGraph } from './runner.js';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { emptyGraphCapabilityRegistry, registerGraphCapabilityContract, registerGraphCapabilityProviderDeclaration } from './capabilities.js';
 import { writeReleaseGraphFixture } from '../../test/helpers/release-graph-fixture.js';
 import { simCli } from '../ux-sim/in-process-cli.js';
+
+const webhookFixture = `graph_id: cli-webhook
+version: 1
+entry_node: a
+terminal_nodes: [done]
+triggers:
+  webhook: { method: POST, path: /hooks/graph, auth: { type: bearer, token: test-token } }
+nodes:
+  - { node_id: a, kind: agent, recipe: 'cmd:a', max_visits: 1, notify: false }
+  - { node_id: done, kind: gate, max_visits: 1 }
+edges:
+  - { from: a, to: done }
+`;
 import { lowerGraphV2 } from '../graph-v2/lower.js';
 import { runSimWorldPackInProcess, SIM_WORLD_PACK_ROOT } from '../ux-sim/sim-world/kernel.js';
 
@@ -145,15 +159,33 @@ test('graph import-n8n CLI maps an installed marketplace unit and writes lowered
     contract: { inputs: ['ask'], outputs: ['result', 'evidence'] } });
   const contract = { id: 'market.ohlcv@1' as const, input: { type: 'object' },
     output: { type: 'object', required: ['quote'], properties: { quote: { type: 'string' } } } };
+  let invocations = 0;
   const providers = registerGraphCapabilityProviderDeclaration(
     registerGraphCapabilityContract(emptyGraphCapabilityRegistry(), contract),
     { id: 'fixture-market', provides: ['market.ohlcv@1'], tier: 'free',
-      invoke: () => ({ ok: true, outcome: 'ok', result: { quote: '42.00' }, evidence: { source: 'cli-sim' } }) },
+      invoke: () => { invocations++; return { ok: true, outcome: 'ok', result: { quote: '42.00' }, evidence: { source: 'cli-sim' } }; } },
   );
-  const state = await runGraph(output, { input: { ask: { symbol: 'SIM' } }, quiet: true,
-    deps: { root: join(dir, 'graph-state'), capabilityProviders: providers } });
+  await expect(runGraph(output, { input: { ask: { symbol: 'SIM' } }, quiet: true,
+    deps: { root: join(dir, 'graph-state'), capabilityProviders: providers } }))
+    .rejects.toThrow("This step needs a person's approval on every path: execute-market-quote");
+  expect(invocations).toBe(0);
+  // A person must approve this imported execute node before it can call the unit.
+  const approved = parseYaml(source);
+  approved.entry = 'approve-import';
+  approved.nodes.unshift({ id: 'approve-import', type: 'hitl', hitl: { options: [
+    { key: 'y', exit: 'approved' }, { key: 'N', exit: 'rejected', default: true },
+  ] } });
+  approved.edges.unshift({ from: 'approve-import', on: 'outcome', map: { approved: 'execute-market-quote', rejected: 'failed' } });
+  writeFileSync(output, stringifyYaml(approved));
+  const deps = { root: join(dir, 'graph-state'), capabilityProviders: providers };
+  const paused = await runGraph(output, { input: { ask: { symbol: 'SIM' } }, quiet: true, deps });
+  expect(paused.status).toBe('awaiting-approval');
+  expect(invocations).toBe(0);
+  decideGraphApproval(paused.graphId, paused.runId, 'approved', 'tester', deps.root);
+  const state = await runGraph(output, { resumeRunId: paused.runId, quiet: true, deps });
   expect(state.status).toBe('done');
   expect(state.unitCalls?.at(-1)).toMatchObject({ unit: 'market-quote', exit: 'done' });
+  expect(invocations).toBe(1);
 });
 
 test('graph adapt-report measures same-goal A/A/B ledger paths, adaptations, landings and exclusions', async () => {
@@ -381,22 +413,72 @@ test('graph YAML triggers.schedule fires through the workflow scheduler into gra
   }
 }, 30000);
 
-test('graph triggers.webhook fails closed and directs callers to HOOK-IN', async () => {
+const openWebhookV2 = `apiVersion: elanous.dev/graph/v2
+graph: { id: cli-webhook, version: 1.0.0, layer: flow, purpose: a webhook without auth }
+triggers:
+  webhook: { method: POST, path: /hooks/graph }
+entry: a
+nodes:
+  - { id: a, type: gate }
+edges:
+  - { from: a, on: outcome, map: { ok: done, failed: failed } }
+terminal: [done, failed]
+`;
+
+test.each([['v1', webhookFixture.replace(', auth: { type: bearer, token: test-token }', '')], ['a Weave (v2)', openWebhookV2]])
+('graph tick --webhook refuses a webhook without auth in %s: no listener, no run, no saved state', async (_kind, yaml) => {
+  const dir = mkdtempSync(join(tmpdir(), 'graph-cli-webhook-open-'));
+  dirs.push(dir);
+  const stateRoot = join(dir, 'state');
+  const executed = join(dir, 'executed');
+  writeFileSync(join(dir, 'recipes.yaml'), `a:\n  command: "printf x >> '${executed}'"\n`);
+  writeFileSync(join(dir, 'graph.yaml'), yaml);
+  const controller = new AbortController();
+  let stdout = '';
+  const child = simCli(['--test', stateRoot, 'graph', 'tick', 'graph.yaml', '--webhook'], {
+    mode: 'spawn', allowPaths: [['graph', 'tick']], stateRoot, cwd: dir, timeoutMs: 30_000, signal: controller.signal,
+    // An open door would wait for calls for ever: stop as soon as it says it listens.
+    onStdout: chunk => { stdout += chunk; if (stdout.includes('active on')) controller.abort(); },
+  });
+  const result = await child;
+  expect(stdout).not.toContain('active on');
+  expect(result.exitCode).toBe(1);
+  expect(result.stderr).toContain('triggers.webhook without auth is refused (TRIGGER-WEBHOOK-ONE-DOOR): POST /hooks/graph');
+  expect(existsSync(executed)).toBe(false);
+  expect(existsSync(join(stateRoot, 'graph-runs'))).toBe(false);
+}, 30000);
+
+test('graph triggers.webhook accepts authenticated requests and ticks the graph', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'graph-cli-webhook-'));
   dirs.push(dir);
   const stateRoot = join(dir, 'state');
   const graph = join(dir, 'graph.yaml');
   const executed = join(dir, 'executed');
   writeFileSync(join(dir, 'recipes.yaml'), `a:\n  command: "printf x >> '${executed}'"\n`);
-  writeFileSync(graph, `graph_id: cli-webhook\nversion: 1\nentry_node: a\nterminal_nodes: [done]\ntriggers:\n  webhook: { method: POST, path: /hooks/graph }\nnodes:\n  - { node_id: a, kind: agent, recipe: 'cmd:a', max_visits: 1, notify: false }\n  - { node_id: done, kind: gate, max_visits: 1 }\nedges:\n  - { from: a, to: done }\n`);
-  const result = await simCli(['--test', stateRoot, 'graph', 'tick', 'graph.yaml', '--webhook'], {
+  writeFileSync(graph, webhookFixture);
+  const controller = new AbortController();
+  let stdout = '';
+  let exited = false;
+  const child = simCli(['--test', stateRoot, 'graph', 'tick', 'graph.yaml', '--webhook'], {
     mode: 'spawn', allowPaths: [['graph', 'tick']], stateRoot, cwd: dir, timeoutMs: 30_000,
+    signal: controller.signal, onStdout: chunk => { stdout += chunk; },
   });
-  expect(result.exitCode).toBe(1);
-  expect(result.stderr).toContain('graph tick: webhook-router graph webhook path retired (TRIGGER-WEBHOOK-ONE-DOOR): route plugin graph webhooks through els HOOK-IN (POST /els/v1/hook/<name>)');
-  expect(result.stdout).not.toContain('graph webhook:');
-  expect(existsSync(executed)).toBe(false);
-  expect(existsSync(join(stateRoot, 'graph-runs', 'cli-webhook'))).toBe(false);
+  void child.then(() => { exited = true; });
+  try {
+    for (let i = 0; i < 100 && !stdout.includes('graph webhook:') && !exited; i++) await Bun.sleep(100);
+    const url = stdout.match(/graph webhook: 1 active on (http:\/\/127\.0\.0\.1:\d+)/)?.[1];
+    expect(url).toBeDefined();
+    const unauthorized = await fetch(`${url}/hooks/graph`, { method: 'POST' });
+    expect(unauthorized.status).toBe(401);
+    expect(existsSync(executed)).toBe(false);
+    const response = await fetch(`${url}/hooks/graph`, { method: 'POST', headers: { authorization: 'Bearer test-token' } });
+    expect(response.status).toBe(202);
+    expect(await response.json()).toMatchObject({ ok: true, runId: expect.any(String), workflow: 'graph:cli-webhook' });
+    expect(readFileSync(executed, 'utf8')).toBe('x');
+  } finally {
+    controller.abort();
+    await child;
+  }
 }, 30000);
 
 test('a scheduled mine graph refuses a later peer edit without killing its schedule', async () => {

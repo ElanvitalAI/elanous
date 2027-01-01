@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-NPM-PROGRAMS-START-IN-OUR-TERMINAL
+    module: src/ux-sim/sim-world/desktop/win-npm-programs-start-in-our-terminal.ts

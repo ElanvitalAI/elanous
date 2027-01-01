@@ -8,6 +8,10 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { loadSpotPolicy, runSpotNode, type SpotDeps, type SpotFleet } from '../../../res-graphs/spot-workers.js';
 
+/** Scenes that judge the older lines one by one, in pools of one or two over minutes: the slow way out (fleet.leave) has its own scene,
+ *  A-WAITING-GOAL-HOLDS-ONLY-THE-SPOTS-IT-NEEDS. */
+export const atOnce = (policy: SpotDeps['policy']): SpotDeps['policy'] => ({ ...policy, fleet: { ...policy.fleet, leave: undefined } });
+
 /** the scenes' month (3,000,000원 ≈ $2,143) — their pace arithmetic and the BUDGET-CAP fixture are written against it; the shipped
  *  value moves by 대표 (12-19 → 4,200,000원) without changing what these scenes prove */
 const SCENE_MONTHLY_KRW = 3000000;
@@ -52,6 +56,7 @@ interface Opts {
   launchBarrier?: () => Promise<void>;
   stageSlots?: SpotDeps['stageSlots'];
   relayRoom?: SpotDeps['relayRoom'];
+  brainHosts?: SpotDeps['brainHosts'];
   placedBatches?: SpotDeps['placedBatches'];
   deskRunning?: SpotDeps['deskRunning'];
   onDemandStartAllowed?: boolean;
@@ -67,6 +72,8 @@ interface Opts {
   /** SPOT-RELAY-KIT seam: the brain relay as a spot sees it (absent = no relay readiness check) */
   relay?: SpotDeps['relay'];
   readBatch?: SpotDeps['readBatch'];
+  /** The shipped fleet.leave is in force. The other scenes here judge another rule in a small pool over minutes, and leave it out. */
+  leavesSlowly?: true;
   /** the policy offers the scene keeps (default: r8g.2xlarge ⊕ gcp) */
   offerType?: string;
 }
@@ -91,9 +98,9 @@ export function spotWorld(universe: string, o: Opts = {}) {
       return this.spot(step, host, offer);
     },
     // these scenes judge the demand/pressure path: floor 0 (the standing floor and the pace live in spot-workers.test.ts)
-    now, root, seatState: seat, worldLedgerPath: o.worldLedgerPath, policy: ((p) => ({ ...p, ...(o0.firstTries ? { scaleUp: { ...p.scaleUp, providerStop: { ...p.scaleUp.providerStop, firstTries: o0.firstTries } } } : {}), ...(o0.spotFirst ? { spot: { ...p.spot, first: o0.spotFirst } } : {}), offers: p.offers.filter(o => o0.offerIds ? o0.offerIds.includes(o.id) : o.type === (o0.offerType ?? 'r8g.2xlarge') || o.provider === 'gcp'), fleet: { ...p.fleet, minWorkers: 0 }, budget: { ...p.budget, monthlyKrw: o.monthlyKrw ?? SCENE_MONTHLY_KRW }, phases: { ...p.phases, hq_on_cloud: { ...p.phases.hq_on_cloud, minWorkers: 0 } } }))(loadSpotPolicy()),
+    now, root, seatState: seat, worldLedgerPath: o.worldLedgerPath, policy: ((p) => ({ ...p, ...(o0.firstTries ? { scaleUp: { ...p.scaleUp, providerStop: { ...p.scaleUp.providerStop, firstTries: o0.firstTries } } } : {}), ...(o0.spotFirst ? { spot: { ...p.spot, first: o0.spotFirst } } : {}), offers: p.offers.filter(o => o0.offerIds ? o0.offerIds.includes(o.id) : o.type === (o0.offerType ?? 'r8g.2xlarge') || o.provider === 'gcp'), fleet: { ...p.fleet, minWorkers: 0, ...(o0.leavesSlowly ? {} : { leave: undefined }) }, budget: { ...p.budget, monthlyKrw: o.monthlyKrw ?? SCENE_MONTHLY_KRW }, phases: { ...p.phases, hq_on_cloud: { ...p.phases.hq_on_cloud, minWorkers: 0 } } }))(loadSpotPolicy()),
     runRateUsd: o.runRateUsd ?? (() => 0),
-    stageSlots: o.stageSlots, relayRoom: o.relayRoom, placedBatches: o.placedBatches, deskRunning: o.deskRunning,
+    stageSlots: o.stageSlots, relayRoom: o.relayRoom, brainHosts: o.brainHosts, placedBatches: o.placedBatches, deskRunning: o.deskRunning,
     askOp: o.askOp, deskRows: o.deskRows,
     conductorDir: o.conductorDir, launchHosts: o.launchHosts,
     gateMinutes: () => o.gateMinutes ?? null,

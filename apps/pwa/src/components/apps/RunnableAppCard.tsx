@@ -8,6 +8,7 @@ import { useCallback, useState } from 'react';
 import { BadgeCheck } from 'lucide-react';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { DESKTOP_APPS, RECENT_APPS_EVENT, openAppInCell, runApp } from '@/lib/apps-client';
+import { useWords, type Words } from '@/lib/screen-words';
 import type { AppCard } from '../../../../../src/maturity/desktop-apps';
 
 export function AppIcon({ icon, name, size = 'h-10 w-10' }: { icon: string; name: string; size?: string }) {
@@ -20,8 +21,16 @@ function currentProjectId(): string | null {
   try { return new URLSearchParams(window.location.search).get('project'); } catch { return null; }
 }
 
+/** The line of what an app uses, each thing in the person's words. One the list does not know stays as the computer wrote it. */
+export function consentWords(consent: string, t: Words): string {
+  const prefix = `${DESKTOP_APPS.consentPrefix} `;
+  if (!consent.startsWith(prefix)) return t(consent);
+  return `${t(DESKTOP_APPS.consentPrefix)} ${consent.slice(prefix.length).split(', ').map((thing) => t(thing)).join(', ')}`;
+}
+
 export function RunnableAppCard({ app, go }: { app: AppCard; go?: (url: string) => void }) {
   const { client } = useDaemon();
+  const t = useWords();
   const [confirm, setConfirm] = useState<{ consent: string; consentKey: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -47,30 +56,29 @@ export function RunnableAppCard({ app, go }: { app: AppCard; go?: (url: string) 
   const onRun = (): void => { void start(null); };
 
   return (
-    <article data-elanous-app-card={app.id} className="flex items-start gap-3 rounded-xl border border-border bg-card p-4">
+    <article data-elanous-app-card={app.id} className="flex items-start gap-3 rounded-lg border border-border bg-card p-4">
       <AppIcon icon={app.icon} name={app.name} />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
-          <h3 className="truncate font-semibold">{app.name}</h3>
-          {app.verified && <span className="inline-flex items-center gap-0.5 text-[11px] text-primary" title={DESKTOP_APPS.verifiedLabel}>
-            <BadgeCheck className="h-3.5 w-3.5" aria-hidden="true" />{DESKTOP_APPS.verifiedLabel}</span>}
+          <h3 className="break-words text-sm font-semibold">{app.name}</h3>
+          {app.verified && <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground" title={t(DESKTOP_APPS.verifiedLabel)}>
+            <BadgeCheck className="size-3" aria-hidden="true" />{t(DESKTOP_APPS.verifiedLabel)}</span>}
         </div>
-        <p className="truncate text-xs text-muted-foreground">{app.publisher}</p>
-        <p className="mt-1 line-clamp-2 text-sm">{app.description}</p>
+        <p className="break-words text-xs text-muted-foreground">{app.publisher}</p>
+        <p className="mt-1 break-words text-sm">{app.description}</p>
         {confirm && (
-          <div role="dialog" aria-label={`Run ${app.name}`} className="mt-2 flex flex-wrap items-center gap-2 rounded-lg bg-muted px-3 py-2 text-sm">
-            <span data-elanous-app-consent>{confirm.consent}</span>
+          <div role="dialog" aria-label={t('Run {name}', { name: app.name })} className="mt-2 flex flex-wrap items-center gap-2 rounded-md bg-muted px-3 py-2 text-sm">
+            <span data-elanous-app-consent>{consentWords(confirm.consent, t)}</span>
             <button type="button" onClick={() => void start(confirm.consentKey)} disabled={busy}
-              className="ml-auto rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground disabled:opacity-60">Allow and run</button>
-            <button type="button" onClick={() => setConfirm(null)} className="rounded-md px-2 py-1 text-xs">Cancel</button>
+              className="ml-auto min-h-11 rounded-md bg-primary px-3 text-[13px] font-medium text-primary-foreground">{t('Allow and run')}</button>
+            <button type="button" onClick={() => setConfirm(null)} className="min-h-11 px-3">{t('Cancel')}</button>
           </div>
         )}
-        {error && <p role="alert" className="mt-1 text-xs text-destructive">{error}</p>}
+        {error && <p role="alert" className="mt-1 text-xs text-destructive">{t(error)}</p>}
       </div>
       {!confirm && (
-        <button type="button" onClick={onRun} disabled={busy} aria-label={`Run ${app.name}`}
-          className="shrink-0 rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-60">
-          {busy ? 'Starting…' : 'Run'}
+        <button type="button" onClick={onRun} disabled={busy} aria-label={t('Run {name}', { name: app.name })} className="min-h-11 px-3">
+          {t(busy ? 'Starting…' : 'Run')}
         </button>
       )}
     </article>

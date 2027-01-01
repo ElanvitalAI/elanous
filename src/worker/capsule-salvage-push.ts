@@ -11,6 +11,7 @@
 //    pushed. Numbers / names: graphs/policies/worker-fleet.yaml drivers.child-harness.salvage_push.
 // 세 얼굴: 관측 = the end reason «salvaged to PR N» ⊕ the PR itself · 판단 근거 = commits after the base ⊕ `git status` ⊕ the end
 //          state · 수복과 인계 = a push/PR failure is named in the reason and the worktree stays for autopsy (nothing removed unsalvaged).
+import { keyFilesCommitted, refuseKeyFiles, stageWork } from './commit-file-selector.js';
 import { leaseLostNow } from './body-lease.js';
 import { readCapsulePolicyBlock } from './capsule-policy-block.js';
 import type { ChildHarnessContinueResult } from './child-harness-continue.js';
@@ -154,13 +155,15 @@ export function commitSalvageWork(
   goal: string,
   end: ChildHarnessContinueResult,
   git: (args: readonly string[]) => string,
-): void {
-  if (!git(['status', '--porcelain']).trim()) return;
+): string[] {
+  if (!git(['status', '--porcelain']).trim()) return [];
   const state = onlyPrMissing(end) ? 'done' : end.state;
   const firstLine = goal.trim().split('\n')[0]!.slice(0, 80);
-  git(['add', '-A']);
+  const { leftOut, staged } = stageWork(git, goal);
+  if (leftOut.length && !staged) return [...leftOut];
   git(['-c', 'user.name=elanous-capsule', '-c', 'user.email=capsule@elanous.invalid', 'commit', '-q', '--no-verify',
     '-m', `capsule ${id}: salvage of «${firstLine}»`, '-m', `The capsule ended ${state} (${end.reason.slice(0, 200)}) with this work uncommitted; the parent committed it (CHILD-HARNESS-SALVAGE-PUSH).`]);
+  return [...leftOut];
 }
 
 /** Commit what is left, push it to `<prefix><id>`, open a draft PR. No change after the base → nothing pushed. */
@@ -179,17 +182,22 @@ export function salvagePush(input: {
   const { ops, policy } = input;
   const branch = `${policy.branchPrefix}${input.id}`;
   let pushed = false;
+  let exclusions = '';
   // 12-26: 6 bodies whose walk ended «pr ok» left drafts that said «ended blocked», so nobody checked or reviewed them.
   const state = onlyPrMissing(input.end) ? 'done' : input.end.state;
   const firstLine = input.goal.trim().split('\n')[0]!.slice(0, 80);
   try {
-    if (!input.commit) commitSalvageWork(input.id, input.goal, input.end, ops.git);
+    if (!input.commit) {
+      const left = commitSalvageWork(input.id, input.goal, input.end, ops.git);
+      exclusions = left.length ? ` · excluded ${left.join('; ')}` : '';
+    }
     const commit = input.commit ?? 'HEAD';
     if (input.commit) { ops.git(['merge-base', '--is-ancestor', input.baseSha, commit]); ops.git(['update-ref', `refs/heads/${branch}`, commit]); }
     const ahead = ownCommits(ops.git, input.baseSha, commit, policy.remote);
-    if (ahead === '0') return { pushed: false, branch: null, prUrl: null, line: 'nothing to salvage',
+    if (ahead === '0') return { pushed: false, branch: null, prUrl: null, line: `nothing to salvage${exclusions}`,
       ...(input.goalId ? { noChange: { goal: input.goalId, base: input.baseSha } } : {}) };
     if (!/^[1-9]\d*$/.test(ahead)) throw new Error('Invalid commit count from git');
+    refuseKeyFiles(keyFilesCommitted(ops.git, input.baseSha, commit, `refs/remotes/${policy.remote}/main`));
     const cell = input.goalId?.trim();
     // Proof references come from the committed patch, never from the child's completion claim.
     const proofs = cell ? ops.git(['diff', '--name-only', input.baseSha, commit, '--',
@@ -215,7 +223,7 @@ export function salvagePush(input: {
     input.record?.({ stage: 'draft', branch, prUrl });
     const no = /\/pull\/(\d+)/.exec(prUrl)?.[1];
     const result = cell && no && state === 'done' ? `CHILD_RESULT ${cell} pr=${no} head=${ops.git(['rev-parse', commit]).trim()}` : undefined;
-    return { pushed: true, branch, prUrl, ...(result ? { result } : {}), line: `salvaged to ${prUrl} (${draft ? 'draft' : 'ready'} · ${branch})` };
+    return { pushed: true, branch, prUrl, ...(result ? { result } : {}), line: `salvaged to ${prUrl} (${draft ? 'draft' : 'ready'} · ${branch})${exclusions}` };
   } catch (error) {
     const detail = (error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 200);
     input.record?.({ stage: 'autopsy', branch, pushed, reason: detail });
@@ -224,7 +232,7 @@ export function salvagePush(input: {
       return { pushed, branch, prUrl: null, line: `salvage pushed to ${policy.remote}/${branch} · draft PR failed: ${detail}` };
     }
     input.record?.({ stage: 'push', branch, pushed });
-    return { pushed, branch: null, prUrl: null, line: `salvage push failed: ${detail}` };
+    return { pushed, branch: null, prUrl: null, line: `salvage push failed: ${detail}${exclusions}` };
   }
 }
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/EXCEL-CHANGE-KEEPS-THE-LOOK": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The shipped action edits a report and preserves its other archive parts."
+    }
+  }
+}

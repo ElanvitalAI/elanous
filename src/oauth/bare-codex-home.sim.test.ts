@@ -6,6 +6,7 @@ import { hostname, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setUserConfigOverlay } from '../user-config.js';
 import { simCli } from '../ux-sim/in-process-cli.js';
+import { missionChildEnv } from '../agent-mission/mission-out.js';
 import { shellChildEnv } from '../shell-runner/child-env.js';
 import { forgetBareCodexHome, withoutBareCodex } from './bare-codex-home.js';
 
@@ -36,6 +37,19 @@ test('the policy that keeps default on its owner host decides, by the name of th
     expect(on('hq-owner')).toContain('bare-codex-is-off-here');
     expect(on(hostname())).toBeUndefined();
   } finally { names.forEach((k, i) => { process.env[k] = saved[i]; }); }
+});
+
+test('a mission that runs another CLI: a bare codex in its shell has no login either · a codex mission and a chosen home are unchanged', () => {
+  const root = mkdtempSync(join(tmpdir(), 'bare-codex-mission-'));
+  try {
+    const bin = join(root, 'bin'), base = { PATH: `${bin}:/usr/bin:/bin`, HOME: root };
+    mkdirSync(bin); writeFileSync(join(bin, 'codex'), '#!/bin/sh\necho "home=${CODEX_HOME:-the login of the machine}"\n'); chmodSync(join(bin, 'codex'), 0o755);
+    const typed = (agent: 'agy' | 'claude' | 'grok' | 'codex', env: Record<string, string> = {}) =>
+      spawnSync('codex', [], { env: missionChildEnv(root, 'mission-1', { ...base, ...env }, undefined, agent, '', refused), encoding: 'utf8' }).stdout;
+    for (const agent of ['agy', 'claude', 'grok'] as const) expect(typed(agent)).toContain('bare-codex-is-off-here');
+    expect(typed('agy', { CODEX_HOME: '/h/.codex-third' })).toBe('home=/h/.codex-third\n');
+    expect(typed('codex')).toBe('home=the login of the machine\n'); // its account's home is set after this, or the launch is refused
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('elanous started from that shell forgets the home before anything reads it', async () => {

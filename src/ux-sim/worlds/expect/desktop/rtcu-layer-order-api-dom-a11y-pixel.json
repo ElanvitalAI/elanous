@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-RTCU-LAYER-ORDER-API-DOM-A11Y-PIXEL": {
+      "expect": "green",
+      "reason": "Each screen step records the chosen layer and reason; replay, dry-run replanning, signature refusal and retained screen steps are verified.",
+      "greenSince": "2026-12-22"
+    }
+  }
+}

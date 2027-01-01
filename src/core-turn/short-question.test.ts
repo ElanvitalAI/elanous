@@ -1,5 +1,11 @@
 import { describe, expect, test } from 'bun:test';
-import { classifyTuiChatIntent } from './short-question';
+import { classifyTuiChatIntent, severalShortQuestion } from './short-question';
+
+test('recognizes explicit Korean and numbered English multi-AI short questions', () => {
+  expect(severalShortQuestion('여러 AI에게 물어봐: 지구는 둥글어?')).toBe('ko');
+  expect(severalShortQuestion('Ask two AIs: Is Earth round?')).toBe('en');
+  expect(severalShortQuestion('Ask two AIs: Deploy the code')).toBeUndefined();
+});
 
 // TUI-H1-ROUTE-WRITEVERB-FP (재점검 A · TF 10-17 #28487):
 // «도구 쓰지 말고 답해: … 첫 줄을 그대로 옮기고» 는 복사·전사 지시다 — write-verb 오탐으로

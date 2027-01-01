@@ -38,7 +38,7 @@ export interface StageFeedPorts {
 
 /** The daemon feed of one organ run: a fresh run's first post resets the organ's stage file, a resumed run's (the organ's state was
  *  still active when the driver started) appends to what the stage shows; the rest append. */
-export function stageFeed(organ: string, head: { readonly root?: string; readonly project?: string }, ports: StageFeedPorts, fresh = true): StageFeed {
+export function stageFeed(organ: string, head: { readonly root?: string; readonly project?: string; readonly chat?: string }, ports: StageFeedPorts, fresh = true): StageFeed {
   const backlog: Record<string, unknown>[] = [];
   let posted = 0; let first = true; let running: Promise<void> | null = null;
   const drain = async (): Promise<void> => {

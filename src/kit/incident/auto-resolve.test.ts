@@ -39,7 +39,7 @@ const state = (w: IncidentIo) => Object.fromEntries(readIncidents(w).map(i => [i
 describe('INCIDENT-CASE-RESOLVE-VERB auto-resolve', () => {
   test('the shipped policy declares the rules · a bad rule is an error, never a silent default', () => {
     const { policy } = loadIncidentPolicy();
-    expect([policy!.autoResolve!.maxPerSweep, policy!.autoResolve!.rules.map(r => `${r.id}:${r.fact}`), policy!.lockStaleEmptyMs]).toEqual([50, ['host-gone:host-gone', 'kpi-recovered:kpi-ok', 'readback-met:readback-met', 'pr-closed:pr-closed', 'pr-merge-conflict-closed:pr-closed', 'loop-ticks-again:loop-ticked', 'not-seen-again:quiet'], 10000]);
+    expect([policy!.autoResolve!.maxPerSweep, policy!.autoResolve!.rules.map(r => `${r.id}:${r.fact}`), policy!.lockStaleEmptyMs]).toEqual([50, ['host-gone:host-gone', 'kpi-recovered:kpi-ok', 'readback-met:readback-met', 'pr-closed:pr-closed', 'pr-merge-conflict-closed:pr-closed', 'pr-review-must-fix-closed:pr-closed', 'pr-pregate-red-closed:pr-closed', 'pr-baseline-failing-focused-closed:pr-closed', 'loop-ticks-again:loop-ticked', 'not-seen-again:quiet'], 10000]);
     const text = readFileSync(POLICY_PATH, 'utf8');
     expect(parseIncidentPolicy(text.replace('fact: kpi-ok', 'fact: guess')).error).toContain('auto_resolve.rules');
     expect(parseIncidentPolicy(text.replace('max_per_sweep: 50', 'max_per_sweep: 0')).error).toContain('max_per_sweep');
@@ -145,6 +145,28 @@ describe('INCIDENT-CASE-RESOLVE-VERB auto-resolve', () => {
     expect(runCaseAutoResolve({ stateRoot: w.stateRoot, now: () => at(5), facts: facts() }).output.split('\n')[0]).toBe('resolved 2 · kept open 5 (host-gone 1 · kpi-recovered 1)');
   });
 
+  test('closed PR pregate-red resolves only on a positive closed fact', () => {
+    const { policy } = loadIncidentPolicy();
+    const prFacts = facts({ prClosed: pr => pr === 600 ? true : pr === 601 ? false : null });
+    const plan = autoResolvePlan(['pr-600-pregate-red', 'pr-601-pregate-red', 'pr-602-pregate-red', 'pr-600-pregate-red-extra'].map(open), policy!.autoResolve!, prFacts);
+    expect(plan).toEqual([{ key: 'pr-600-pregate-red', seenAt: 0, rule: 'pr-pregate-red-closed', why: 'auto-resolve pr-pregate-red-closed: PR #600 is closed' }]);
+  });
+
+  test('closed PR baseline-failing-focused resolves only on a positive closed fact', () => {
+    const { policy } = loadIncidentPolicy();
+    const prFacts = facts({ prClosed: pr => pr === 600 ? true : pr === 601 ? false : null });
+    const plan = autoResolvePlan(['pr-600-baseline-failing-focused', 'pr-601-baseline-failing-focused', 'pr-602-baseline-failing-focused', 'pr-600-baseline-failing-focused-extra'].map(open), policy!.autoResolve!, prFacts);
+    expect(plan).toEqual([{ key: 'pr-600-baseline-failing-focused', seenAt: 0, rule: 'pr-baseline-failing-focused-closed', why: 'auto-resolve pr-baseline-failing-focused-closed: PR #600 is closed' }]);
+  });
+
+  test('closed review blocker resolves but open or unmeasured PRs stay open', () => {
+    const w = world(facts({ prClosed: pr => pr === 600 ? true : pr === 601 ? false : null }));
+    for (const pr of [600, 601, 602]) expect(raise(w, { key: `pr-${pr}-review-must-fix`, owner: 'TRAIN-MANAGER', severity: 'P1', detail: 'review', by: 'LAND-GRAPH' }, at(0)).outcome).toBe('opened');
+    expect(tick(w, at(5)).autoResolved).toEqual(['pr-600-review-must-fix']);
+    expect(state(w)).toEqual({ 'pr-600-review-must-fix': 'resolved', 'pr-601-review-must-fix': 'detected', 'pr-602-review-must-fix': 'detected' });
+    tick(w, at(5));
+    expect(state(w)['pr-600-review-must-fix']).toBe('resolved');
+  });
   // FAIL-STRUCT-278E69F342E0BB6EB7E0-3757: `pr-<n>-merge-conflict` (land-graph · TRAIN-MANAGER lane) had no closing rule —
   // the PR merged/closed and the incident stayed open, so every COS owner-sla tick re-minted «does not close pr-merge-conflict
   // in time» (x3). The pr-closed reader ends it the moment the PR leaves a fresh open-PR list.

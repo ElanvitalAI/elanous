@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-CHOOSES-WHAT-A-SCREEN-SHOWS-REST-U1": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The existing device-door scene checks both assigned screens and preserves named transfer."
+    }
+  }
+}

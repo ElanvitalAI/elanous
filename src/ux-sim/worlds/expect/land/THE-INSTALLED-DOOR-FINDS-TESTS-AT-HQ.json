@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/THE-INSTALLED-DOOR-FINDS-TESTS-AT-HQ": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "A repair cell whose test stands only on main in HQ's own repository is taken by the board once; a cell whose test nobody wrote is still refused."
+    }
+  }
+}

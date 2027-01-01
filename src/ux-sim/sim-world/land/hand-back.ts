@@ -40,7 +40,7 @@ async function run(root: string) {
   await w.set('system_lands.hand_back_min', '0'); got.off = [ask(DOC, 51), ask(DOC, 999)];
   return got;
 }
-const WANT = { first: '', early: '', onlyLooked: '', stillMeasured: '', late: 'person: the system may not land handed-back', again: 'person: the system may not land handed-back', handsOwn: 'shadow: the hand line lands this PR (system share 10%)',
+const WANT = { first: '', early: '', onlyLooked: '', stillMeasured: '', late: 'person: the system may not land handed-back', again: 'person: the system may not land handed-back', handsOwn: '',
   rows: [[DOC, 40 * MIN, 'train.desk-asked: its check queued']], landed: String(TEST), newHead: '',
   nineMinutes: '', trainLeft: '', emptyQueue: '', parkedOnly: '', newOneCame: '', stands: 'person: the system may not land handed-back', why: 'no train left for 10 minutes while a PR was in the queue', aboard: ['', '', 'person: the system may not land handed-back'], leftIt: 'person: the system may not land handed-back', held: ['', ''], released: ['', '', 'person: the system may not land handed-back'], newVersion: ['', 'person: the system may not land handed-back'], stoodBefore: ['', 'person: the system may not land handed-back'], off: ['', ''] };
 export const simWorldScenarios: readonly SimWorldScenario[] = [{ id: 'HAND-BACK-AFTER-TWENTY-MINUTES', title: 'A PR the system does not land in twenty minutes is the hand line\'s, once and with the reason', async run(ctx) {

@@ -166,7 +166,7 @@ export interface ElanGraphBodyRun {
   readonly calls?: number;
 }
 export type ElanGraphBodyPort = (req: { readonly elan: string; readonly unit: string; readonly ask: string; readonly graph: string; readonly world: ElanWorld;
-  readonly workdir: ElanWorkdirContract | null; readonly attempt: number }) => Promise<ElanGraphBodyRun>;
+  readonly workdir: ElanWorkdirContract | null; readonly attempt: number; /** fires when the Elan is stopped: the graph ends */ readonly signal?: AbortSignal }) => Promise<ElanGraphBodyRun>;
 
 export interface ElanCleanseReceipt {
   readonly organsStopped: number;
@@ -207,7 +207,8 @@ export interface ElanResult {
   readonly steps: number;
   readonly ticks: number;
   readonly organs: readonly { readonly unit: string; readonly organ: string; readonly ok: boolean | null; readonly refused?: string }[];
-  readonly units: readonly { readonly unit: string; readonly done: boolean; readonly evidence: string }[];
+  readonly units: readonly { readonly unit: string; readonly done: boolean; readonly evidence: string;
+    readonly result: string | null; readonly checks: readonly { readonly check: string; readonly ok: boolean | null; readonly evidence: string }[] }[];
   readonly recalled: readonly string[];
   /** A recalled lesson changed what this instance did (lesson apply KPI). */
   readonly lessonApplied: boolean;
@@ -446,6 +447,7 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
   const hints: ElanHint[] = [...(req.hints ?? []), ...goalInstructionHints(goal, req.owner),
     ...Object.entries(req.area ?? {}).map(([k, v]): ElanHint => ({ kind: 'area', from: req.owner, text: `${k}=${v}` }))];
   let stopReason: string | null = null;
+  const halted = new AbortController();
   let stage = 'wake'; let steps = 0; let ticks = 0; let waits = 0;
   const live = new Map<string, string>(); // unit → worker id
 
@@ -472,7 +474,8 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
     let memory: ElanMemory | null = null;
     let pack: ElanPack = { ...base, version: 1, lessons: [] };
     let recipes: ElanRecipe[] = [];
-    const units = items.map(u => ({ unit: u, rung: 0, consec: 0, done: false, evidence: '', retries: 0, retryAt: 0, since: 0, bodies: [] as string[] }));
+    const units = items.map(u => ({ unit: u, rung: 0, consec: 0, done: false, evidence: '', result: null as string | null,
+      checks: [] as { check: string; ok: boolean | null; evidence: string }[], retries: 0, retryAt: 0, since: 0, bodies: [] as string[] }));
 
     // ── sanitize ⊕ secrets ──
     const env = sanitizedEnv(deps.env, world.envKeep);
@@ -601,7 +604,7 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
         if (over) { reason = over; selfDestruct = true; return 'fail'; }
         const left = mine.filter(u => !u.done).length;
         // a tick that only watched live organs keep running (nothing ended · nothing spawned) is a wait, not a supervise decision —
-        // it spends no tick budget; the wall budget bounds the wait (12-04 KD run5 aws2: mice · admin child harnesses were still
+        // it spends no tick budget; the wall budget bounds the wait (12-04 demo run5 aws2: mice · admin child harnesses were still
         // working when 40 wait ticks × 20 s ran out → «budget: ticks 40 ≥ 40» with 77 of 90 wall minutes unused)
         let acted = false;
         // shrink: heavy by size goes back to normal when few units are left — never under an organ the job already grew to
@@ -627,10 +630,14 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
           } else if (c.cleanup) cleanups.push(c.cleanup);
           live.delete(u.unit); acted = true;
           const result = 'refused' in c ? { ok: false, summary: c.refused } : c.result ?? { ok: false, summary: 'no result' };
+          u.result = result.summary; u.checks = [];
           let pass = result.ok; const ev: string[] = [];
-          if (pass) for (const check of doneWhen) {
-            const j = await (deps.judge ?? defaultDoneWhenJudge)(check, { unit: u.unit, result, pack, world, stepReceiptBundle: currentStepReceiptBundle(u.unit), envelopes: () => runEnvelopeIds(workdir?.runDir, u.since, u.bodies) });
-            ev.push(j.evidence);
+          for (const check of doneWhen) {
+            let j: { ok: boolean | null; evidence: string };
+            if (!result.ok) j = { ok: null, evidence: `not checked: member failed: ${result.summary || 'no reason'}` };
+            else try { j = await (deps.judge ?? defaultDoneWhenJudge)(check, { unit: u.unit, result, pack, world, stepReceiptBundle: currentStepReceiptBundle(u.unit), envelopes: () => runEnvelopeIds(workdir?.runDir, u.since, u.bodies) }); }
+            catch (error) { j = { ok: null, evidence: `judge failed: ${String(error)}` }; }
+            u.checks.push({ check, ...j }); ev.push(j.evidence);
             if (j.ok !== true) pass = false;
           }
           organs.push({ unit: u.unit, organ: ladder[u.rung]!, ok: pass });
@@ -711,7 +718,13 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
         if (mine.some(u => !u.done)) {
           const now = deps.now().getTime();
           const deadlines = mine.filter(u => !u.done && u.retryAt > now).map(u => u.retryAt - now);
-          await deps.sleep(Math.min(spec.tick.everySec * 1000, ...deadlines));
+          // A stop does not wait for the end of the pause.
+          await new Promise<void>((resolve, reject) => {
+            if (halted.signal.aborted) return resolve();
+            const go = (): void => { halted.signal.removeEventListener('abort', go); resolve(); };
+            halted.signal.addEventListener('abort', go, { once: true });
+            deps.sleep(Math.min(spec.tick.everySec * 1000, ...deadlines)).then(go, reject); // wait-reason: the rest between two looks of the organ; a stop wakes it at once
+          });
         }
       }
       return 'ok';
@@ -736,12 +749,16 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
           // the graph body step walks its units one at a time (this loop awaits each graphBody) — the dirs that appear during this
           // call are this unit's attempt alone
           const since = Date.now(); const before = new Set(runBodyDirs(workdir?.runDir));
-          const b = await deps.graphBody({ elan: id, unit: u.unit, ask: composeGoal(u.unit), graph: graphRef, world, workdir, attempt });
+          const b = await deps.graphBody({ elan: id, unit: u.unit, ask: composeGoal(u.unit), graph: graphRef, world, workdir, attempt, signal: halted.signal });
           bodies.push({ unit: u.unit, graph: graphRef, outcome: b.outcome, steps: b.path.length, autopsies: [...b.autopsies], supervisor: b.supervisor, minutes: b.minutes ?? 0, calls: b.calls ?? 0 });
+          u.result = b.summary; u.checks = [];
           let pass = b.ok; const ev: string[] = [];
-          if (pass) for (const check of doneWhen) {
-            const j = await (deps.judge ?? defaultDoneWhenJudge)(check, { unit: u.unit, result: { ok: b.ok, summary: b.summary }, pack, world, stepReceiptBundle: currentStepReceiptBundle(u.unit), envelopes: () => runEnvelopeIds(workdir?.runDir, since, runBodyDirs(workdir?.runDir).filter(d => !before.has(d))) });
-            ev.push(j.evidence);
+          for (const check of doneWhen) {
+            let j: { ok: boolean | null; evidence: string };
+            if (!b.ok) j = { ok: null, evidence: `not checked: member failed: ${b.summary || 'no reason'}` };
+            else try { j = await (deps.judge ?? defaultDoneWhenJudge)(check, { unit: u.unit, result: { ok: b.ok, summary: b.summary }, pack, world, stepReceiptBundle: currentStepReceiptBundle(u.unit), envelopes: () => runEnvelopeIds(workdir?.runDir, since, runBodyDirs(workdir?.runDir).filter(d => !before.has(d))) }); }
+            catch (error) { j = { ok: null, evidence: `judge failed: ${String(error)}` }; }
+            u.checks.push({ check, ...j }); ev.push(j.evidence);
             if (j.ok !== true) pass = false;
           }
           organs.push({ unit: u.unit, organ: `graph:${graphRef}`, ok: pass });
@@ -885,7 +902,7 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
     const result: ElanResult = {
       id, template: t.id, generation: gen, warm: claim.warm, mode: 'live', verdict, ...(blocked ? { outcome: 'blocked' as const } : {}), reason: remoteRecallUnavailable ? `${reason} · Memory was unavailable; execution proceeded without it.` : reason, weight, weights,
       world: { name: world.name, minimal: world.minimal, reason: worldReason }, area: area.id, steps, ticks, organs,
-      units: units.map(u => ({ unit: u.unit, done: u.done, evidence: u.evidence })), recalled, lessonApplied, ...(appliedLesson ? { appliedLesson } : {}),
+      units: units.map(u => ({ unit: u.unit, done: u.done, evidence: u.evidence, result: u.result, checks: u.checks })), recalled, lessonApplied, ...(appliedLesson ? { appliedLesson } : {}),
       recipes: recipes.map(r => r.id), skillsRun, needsApproval, packVersion: pack.version,
       cleanse: { organsStopped: stopped, worktreesLeft: cleanups.reduce((n, c) => n + c.left.length, 0), leases: leases.length, revoked, values: 0, residue,
         autopsyKept: cleanups.flatMap(c => (c.kept ?? []).map(k => k.path)) },
@@ -925,7 +942,7 @@ export async function startElan(req: ElanRequest, deps: ElanDeps): Promise<ElanH
       hints.push({ kind: 'steer', from: 'note', text: text.slice(0, 200) });
       for (const wid of live.values()) await fleet.steer(wid, text).catch(() => undefined);
     },
-    stop(r) { stopReason = r; },
+    stop(r) { stopReason = r; halted.abort(new Error(r)); },
     progress: () => ({ weight, steps, ticks, stage }),
   };
 }

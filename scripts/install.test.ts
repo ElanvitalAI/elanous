@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, symlinkSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { setDefaultTimeout, afterEach, describe, expect, test as bunTest } from 'bun:test';
+import { setDefaultTimeout, afterAll, afterEach, describe, expect, test as bunTest } from 'bun:test';
 import { isUnprivilegedGitRepairOnlyFailure } from './install-doctor-result';
 import { INSTALL_DETERMINISTIC_SMOKE_TESTS, shouldRunInstallTest } from './lib/install-test-tier.js';
 import { runReleaseInstaller, type Runner } from '../src/cli/release-cli.js';
@@ -60,6 +60,25 @@ function setup(dir = fixture()) {
 }
 
 const hostBunCache = process.env.BUN_INSTALL_CACHE_DIR ?? join(process.env.BUN_INSTALL ?? join(homedir(), '.bun'), 'install', 'cache');
+// Bun keeps every tarball that it installs (`@T@…`), and each run installs the whole product several times: 58 copies of 453 MB filled a server on
+// 12-31. These installs read the host's packages, which they need offline, and what they add goes away with this folder, also after a failure.
+const ownCacheRoot = mkdtempSync(join(tmpdir(), 'elanous-install-cache-')), ownBunCache = join(ownCacheRoot, 'install', 'cache');
+mkdirSync(ownBunCache, { recursive: true });
+if (existsSync(hostBunCache)) {
+  for (const name of readdirSync(hostBunCache)) {
+    if (name.startsWith('@T@') || name === 'elanous-tmp') continue;
+    const src = join(hostBunCache, name);
+    const dst = join(ownBunCache, name);
+    // Scoped packages extract into `@scope/<pkg>`; symlinking `@scope` itself sends rename() into the read-only/cross-device host cache (EXDEV).
+    if (name.startsWith('@') && statSync(src).isDirectory()) {
+      mkdirSync(dst, { recursive: true });
+      for (const pkg of readdirSync(src)) symlinkSync(join(src, pkg), join(dst, pkg));
+    } else {
+      symlinkSync(src, dst);
+    }
+  }
+}
+afterAll(() => rmSync(ownCacheRoot, { recursive: true, force: true }), 120_000);
 
 function checkoutVersionName(path: string): string {
   const env = { ...process.env, PATH: path };
@@ -235,7 +254,7 @@ function run(args: string[], env: ReturnType<typeof setup> = setup(), path = hos
     encoding: 'utf8',
     // BUN_INSTALL points at the isolated home: install.sh prepends `${BUN_INSTALL}/bin`, and the host's (~/.bun) may hold an eln.
     // The package cache stays the host's — the offline install path depends on it.
-    env: { ...process.env, HOME: env.home, XDG_CONFIG_HOME: join(env.home, '.config'), XDG_CACHE_HOME: join(env.home, '.cache'), BUN_INSTALL: join(env.home, '.bun'), BUN_INSTALL_CACHE_DIR: hostBunCache, ELANOUS_INSTALL_PREFIX: installPrefix ?? env.prefix, ELANOUS_SHELL_STARTUP: env.startup, PATH: path, ELANOUS_INSTALL_LANG: 'en', ...runtimeExtra, NODE_ENV: 'test', ELANOUS_TEST_BIN_PATH_CANDIDATES: doctorBin },
+    env: { ...process.env, HOME: env.home, XDG_CONFIG_HOME: join(env.home, '.config'), XDG_CACHE_HOME: join(env.home, '.cache'), BUN_INSTALL: join(env.home, '.bun'), BUN_INSTALL_CACHE_DIR: ownBunCache, ELANOUS_INSTALL_PREFIX: installPrefix ?? env.prefix, ELANOUS_SHELL_STARTUP: env.startup, PATH: path, ELANOUS_INSTALL_LANG: 'en', ...runtimeExtra, NODE_ENV: 'test', ELANOUS_TEST_BIN_PATH_CANDIDATES: doctorBin },
   });
   const fakeBunCalls = bunShim ? parsedFakeBunCalls(bunShim.calls) : [];
   const fakeBunEnvCalls = bunShim && existsSync(bunShim.envCalls)
@@ -307,13 +326,21 @@ function pack(destination: string): string {
   return packageFixture(destination);
 }
 
+let cachedRealArchive: string | undefined;
 function packReal(destination: string): string {
-  // The full file list exceeds spawnSync's default buffer. Only the archive and diagnostics are needed.
-  const packed = spawnSync('bun', ['pm', 'pack', '--destination', destination], {
-    cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'],
-  });
-  expect(packed.status, packed.error?.message ?? packed.stderr).toBe(0);
-  return join(destination, readdirSync(destination).find(file => file.endsWith('.tgz'))!);
+  if (!cachedRealArchive) {
+    const cacheDir = join(ownCacheRoot, 'real-pack');
+    mkdirSync(cacheDir, { recursive: true });
+    // The full file list exceeds spawnSync's default buffer. Only the archive and diagnostics are needed.
+    const packed = spawnSync('bun', ['pm', 'pack', '--destination', cacheDir], {
+      cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    expect(packed.status, packed.error?.message ?? packed.stderr).toBe(0);
+    cachedRealArchive = join(cacheDir, readdirSync(cacheDir).find(file => file.endsWith('.tgz'))!);
+  }
+  const dest = join(destination, basename(cachedRealArchive));
+  copyFileSync(cachedRealArchive, dest);
+  return dest;
 }
 
 function tarSync(args: string[], stdout: 'pipe' | 'ignore' = 'pipe'): ReturnType<typeof spawnSync> {
@@ -330,19 +357,28 @@ function serveFile(file: string): { port: Promise<string>; stop: () => void } {
   return { port, stop: () => server.kill() };
 }
 
+let cachedRealWithPwaArchive: string | undefined;
 function packRealWithPwa(destination: string): string {
-  const source = packReal(destination);
-  const tree = join(destination, 'pwa-tree');
-  mkdirSync(tree);
-  const extracted = tarSync(['-xzf', source, '-C', tree]);
-  expect(extracted.status, `tar extract: ${extracted.stderr}`).toBe(0);
-  const pwaOut = join(tree, 'package', 'apps', 'pwa', 'out');
-  mkdirSync(pwaOut, { recursive: true });
-  writeFileSync(join(pwaOut, 'index.html'), '<html>built</html>');
-  const withPwa = join(destination, 'elanous-with-pwa.tgz');
-  const archived = tarSync(['-czf', withPwa, '-C', tree, 'package']);
-  expect(archived.status, `tar archive: ${archived.stderr}`).toBe(0);
-  return withPwa;
+  if (!cachedRealWithPwaArchive) {
+    const cacheDir = join(ownCacheRoot, 'real-pack-pwa');
+    mkdirSync(cacheDir, { recursive: true });
+    const source = packReal(cacheDir);
+    const tree = join(cacheDir, 'pwa-tree');
+    mkdirSync(tree);
+    const extracted = tarSync(['-xzf', source, '-C', tree]);
+    expect(extracted.status, `tar extract: ${extracted.stderr}`).toBe(0);
+    const pwaOut = join(tree, 'package', 'apps', 'pwa', 'out');
+    mkdirSync(pwaOut, { recursive: true });
+    writeFileSync(join(pwaOut, 'index.html'), '<html>built</html>');
+    const withPwa = join(cacheDir, 'elanous-with-pwa.tgz');
+    const archived = tarSync(['-czf', withPwa, '-C', tree, 'package']);
+    expect(archived.status, `tar archive: ${archived.stderr}`).toBe(0);
+    rmSync(tree, { recursive: true, force: true });
+    cachedRealWithPwaArchive = withPwa;
+  }
+  const dest = join(destination, 'elanous-with-pwa.tgz');
+  copyFileSync(cachedRealWithPwaArchive, dest);
+  return dest;
 }
 
 describe('scripts/install.sh', () => {
@@ -627,7 +663,7 @@ if [ "$1" = '-c' ] && [ "$2" = '%d' ]; then
 fi
 exec /usr/bin/stat "$@"
 `, { mode: 0o755 });
-    const cache = hostBunCache;
+    const cache = ownBunCache;
     const tempAlongsideCache = join(cache, 'elanous-tmp');
     const path = `${fakeBin}:${hostPathWithoutEln()}`;
     const installed = run(['--no-modify-path'], env, path, repoRoot, { TMPDIR: env.dir, ELANOUS_INSTALL_TEST_UNAME: process.platform === 'linux' ? 'Linux' : 'Darwin' });
@@ -883,7 +919,7 @@ exec /usr/bin/stat "$@"
     expect(installed.result.status, installed.result.stderr).toBe(0);
     expect(installed.result.stdout).toContain('Installed elanous');
     expect(installed.result.stderr).not.toContain('required command missing: git');
-    expect(installed.result.stderr).toContain('The Bun TUI needs no system Node.js, Python, or compiler.');
+    expect(installed.result.stderr).toContain("If something does not work later, run 'elanous doctor --fix --yes'");
     // The npm-pack install must not run optional native build scripts or require Git/compiler tools for the core TUI.
 
     const setupReport = await simCli(['setup', '--non-interactive'], {
@@ -892,7 +928,7 @@ exec /usr/bin/stat "$@"
       allowPaths: [['setup']],
       cwd: repoRoot,
       stateRoot: join(env.dir, 'setup-state'),
-      configRoot: join(env.home, '.elanous'),
+      configRoot: join(env.dir, 'setup-config'),
       injectTestFlag: false,
       env: { HOME: env.home, PATH: path, NODE_ENV: 'test', ELANOUS_TEST_BIN_PATH_CANDIDATES: '' },
     });
@@ -904,6 +940,7 @@ exec /usr/bin/stat "$@"
     // make·g++·gcc·cc are off this test PATH, so the toolchain probe must say manual, not ok.
     expect(setupReport.stdout).toContain('build-toolchain: manual');
     expect(setupReport.stdout).not.toContain('build-toolchain: ok');
+    expect(existsSync(join(env.dir, 'setup-config', 'config.json'))).toBe(false);
     expect(existsSync(join(env.home, '.elanous', 'config.json'))).toBe(false);
   }, 180_000);
 
@@ -930,7 +967,7 @@ exec /usr/bin/stat "$@"
     const version = spawnSync(elanous, ['--version'], { encoding: 'utf8', env: { ...process.env, HOME: env.home, PATH: path } });
     expect(version.status, version.stderr).toBe(0);
     const setupReport = spawnSync(elanous, ['setup', '--non-interactive'], {
-      encoding: 'utf8', env: { ...process.env, HOME: env.home, PATH: path, ELANOUS_CONFIG_DIR: join(env.home, '.elanous'), ELANOUS_STATE_DIR: join(env.home, '.elanous') },
+      encoding: 'utf8', env: { ...process.env, HOME: env.home, PATH: path, ELANOUS_CONFIG_DIR: join(env.dir, 'setup-state'), ELANOUS_STATE_DIR: join(env.dir, 'setup-state') },
     });
     expect(setupReport.status, setupReport.stderr).toBe(0);
     expect(setupReport.stdout).toContain('Setup: external command check');
@@ -1995,7 +2032,7 @@ describe('INST2 — finish in the same window', () => {
     const doctorBin = isolatedDoctorBin(env);
     const installEnv: NodeJS.ProcessEnv = {
       ...process.env, NODE_ENV: 'test', HOME: env.home, XDG_CONFIG_HOME: join(env.home, '.config'),
-      XDG_CACHE_HOME: join(env.home, '.cache'), BUN_INSTALL: join(env.home, '.bun'), BUN_INSTALL_CACHE_DIR: hostBunCache,
+      XDG_CACHE_HOME: join(env.home, '.cache'), BUN_INSTALL: join(env.home, '.bun'), BUN_INSTALL_CACHE_DIR: ownBunCache,
       ELANOUS_INSTALL_PREFIX: env.prefix, ELANOUS_INSTALL_SOURCE: packed, ELANOUS_SHELL_STARTUP: env.startup,
       ELANOUS_INSTALL_LANG: 'en', ELANOUS_INSTALL_INTERACTIVE: '1', ELANOUS_INSTALL_SETUP_EXEC: exec,
       ELANOUS_TEST_BIN_PATH_CANDIDATES: doctorBin, PATH: path, CI: '',
@@ -2063,7 +2100,7 @@ describe('INST2 — finish in the same window', () => {
     ].join('\n'), { mode: 0o755 });
     const { result } = run(['--no-modify-path', '--no-setup'], env, `${shim}:${process.env.PATH ?? ''}`, repoRoot, { ELANOUS_INSTALL_INTERACTIVE: '0', ELANOUS_INSTALL_TEST_CUSTOM_BUN: '1' });
     expect(result.status, result.stderr).toBe(0);
-    expect(`${result.stdout}${result.stderr}`).toContain('fetching them from the npm registry');
+    expect(`${result.stdout}${result.stderr}`).toContain('Downloading the parts Elanous needs');
     expect(`${result.stdout}${result.stderr}`).not.toContain('Blocked 3 postinstalls');
     const addCalls = readFileSync(calls, 'utf8');
     expect(addCalls).toContain('add --no-save --ignore-scripts --offline');

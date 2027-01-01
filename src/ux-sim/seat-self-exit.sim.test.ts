@@ -76,15 +76,18 @@ test.each(['human', 'op-mail'] as const)('seat_self_exit_records_handoff_and_exi
 });
 
 test('seat_self_exit exits the real TUI without external quit while input remains queued', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'seat-exit-pty-'));
+  const world = mkdtempSync(join(tmpdir(), 'seat-exit-pty-'));
+  const root = join(world, 'seats', 'SIM-SEAT');
+  const home = join(world, 'home');
   try {
+    mkdirSync(home, { recursive: true });
     mkdirSync(join(root, 'msg'), { recursive: true });
     mkdirSync(join(root, 'sessions'), { recursive: true });
     writeFileSync(join(root, 'config.json'), JSON.stringify({ onboarding: { completed: true }, errorReports: { enabled: false }, llm: { provider: 'openrouter', apiKey: 'test-only-key' } }));
     const handoff = join(root, 'HANDOFF.md');
     writeFileSync(handoff, '# Handoff\nWork transferred.\n');
     const store = new MsgStore(join(root, 'msg', 'messages.db'));
-    const mail = store.post({ from: 'OP', to: 'SYNTH-SEAT', kind: 'decision', refs: ['seat-self-exit:approved:SYNTH-SEAT'], body: 'Approve graceful exit.' });
+    const mail = store.post({ from: 'OP', to: 'SIM-SEAT', kind: 'decision', refs: ['seat-self-exit:approved:SIM-SEAT'], body: 'Approve graceful exit.' });
     store.close();
     const wrapper = join(root, 'wrapper.mjs');
     const bin = join(import.meta.dir, '..', '..', 'bin', 'elanous.mjs');
@@ -121,12 +124,12 @@ test('seat_self_exit exits the real TUI without external quit while input remain
       executable: process.execPath,
       args: ['{root}/wrapper.mjs', '--test={root}', '--config-dir', '{root}', '--test-state-dir', '{root}', '--tui', 'next'],
       root, rows: 24, cols: 100, quitKeys: '', exitTimeoutMs: 15000,
-      env: { ELANOUS_SEAT: 'SYNTH-SEAT', ELANOUS_SESSION_ROOT: join(root, 'sessions'), ELANOUS_TEST_FAKE_LLM: '1', ELANOUS_TEST_FAKE_LLM_AS_PROVIDER: '1' },
+      env: { HOME: home, ELANOUS_TEST_SEAT: 'SIM-SEAT', ELANOUS_TEST_SEAT_ROOT: world, ELANOUS_SESSION_ROOT: join(root, 'sessions'), ELANOUS_TEST_FAKE_LLM: '1', ELANOUS_TEST_FAKE_LLM_AS_PROVIDER: '1' },
       ready: { label: 'ready', timeoutMs: 30000, until: screen => screen.includes('❯') },
       steps: [
         { label: 'turn active', text: 'start turn', timeoutMs: 15000, until: screen => screen.includes('Working on start turn') },
         { label: 'queue flooded', text: 'queued input', timeoutMs: 15000, until: screen => {
-          if (!screen.includes('1 queued')) return false;
+          if (!/\b[1-9]\d* queued\b/.test(screen) || !screen.includes('나: queued input')) return false;
           writeFileSync(join(root, 'queue-ready'), 'ready');
           return true;
         } },
@@ -137,7 +140,7 @@ test('seat_self_exit exits the real TUI without external quit while input remain
     expect(readFileSync(handoff, 'utf8')).toContain('HANDOFF COMPLETE');
     expect(run.exitCode).toBe(0);
     expect(run.signal).toBeNull();
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally { rmSync(world, { recursive: true, force: true }); }
 }, 60000);
 
 test('seat_self_exit accepts a human-approved exit card for the current seat', async () => {

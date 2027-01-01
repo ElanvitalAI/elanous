@@ -8,6 +8,10 @@ import { AUTH_PANE_TOKEN_ENV, PaneRegistry, authorizeRequest } from './server-au
 import { elsJournalPath, loadJournal, saveJournal } from './journal.js';
 import { emptyJournal, type SpaceJournal } from './space.js';
 import { createLineDecoder } from './wire.js';
+import { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
+import { createCapsuleSpectatorManager } from './capsule-spectator.js';
+import { parsePaneRows, parseRemoteRows } from './attach-view.js';
+import { buildSpaceList } from './space-tabs-view.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -948,6 +952,70 @@ test('short virtual frames and saved PTY frames keep their existing rendering', 
   ptys[0]!.exit();
   await settle();
   expect(await core.frame(shell, 3)).toEqual({ exitCode: 0, message: 'first\ncheck\nreview\ndone' });
+});
+
+test('ELS sidebar places registry descendants under the owning seat and groups unresolved workers', async () => {
+  const { core, stored } = owner();
+  core.start();
+  const pane = paneOf(core.newPane({ ws: 'HQ', cwd: process.cwd(), command: ['eln'], title: 'UX', seatIdentity: 'UX' }));
+  const store = new WorkerRegistryStore(':memory:');
+  const manager = createCapsuleSpectatorManager({ core, store });
+  try {
+    store.registerWorker({ id: 'opaque-turn', kind: 'pane-agent', parent: `worker-${pane}` });
+    store.setActualState('opaque-turn', 'done');
+    store.registerWorker({ id: 'child', kind: 'inline-agent', goal: 'Owned work', parent: 'opaque-turn' });
+    store.registerWorker({ id: 'unresolved', kind: 'inline-agent', goal: 'Unknown work', parent: 'unknown-parent' });
+    const before = stored();
+    const capsules = manager.sidebarRows();
+    const rows = parsePaneRows(JSON.stringify({ ...JSON.parse(core.list().message), capsules }));
+    const lines = buildSpaceList(rows, pane, 80, 40);
+    expect(capsules.find(row => row.workerId === 'child')?.group).toBe('UX');
+    expect(lines.findIndex(line => line.includes('↳') && line.includes('Owned work'))).toBeGreaterThan(lines.findIndex(line => line.includes('UX')));
+    expect(capsules.find(row => row.workerId === 'unresolved')?.groupLabel).toBe('Background');
+    expect(stored()).toBe(before);
+  } finally {
+    manager.dispose();
+    store.close();
+  }
+});
+
+test('resolveOwner preserves candidates and places workers under remote roster owners over missing parents', async () => {
+  const { core } = owner();
+  core.start();
+  const store = new WorkerRegistryStore(':memory:');
+  const manager = createCapsuleSpectatorManager({ core, store });
+  try {
+    store.registerWorker({ id: 'remote-parent', kind: 'pane-agent', parent: 'gone-grandparent', owner: 'HAND-06' } as never);
+    store.setActualState('remote-parent', 'done');
+    store.registerWorker({ id: 'remote-child', kind: 'inline-agent', goal: 'Remote child work', parent: 'remote-parent' });
+    store.registerWorker({ id: 'remote-direct', kind: 'inline-agent', goal: 'Remote direct work', parent: 'gone-parent', owner: 'TC-H-REMOTE-1' } as never);
+
+    const capsules = manager.sidebarRows();
+    const childRow = capsules.find(row => row.workerId === 'remote-child');
+    const directRow = capsules.find(row => row.workerId === 'remote-direct');
+    expect(childRow?.groupCandidates).toEqual(['GONE-GRANDPARENT', 'HAND-06']);
+    expect(directRow?.groupCandidates).toEqual(['GONE-PARENT', 'TC-H-REMOTE-1']);
+
+    const remote = parseRemoteRows(JSON.stringify({
+      panes: [
+        { pane: 'r-hand', address: 'm1:seats/tab/r-hand', ws: 'seats', workspace: 'Seats', title: 'HAND-06', host: 'm1', seat: 'HAND-06', reach: 'up', state: 'working' },
+        { pane: 'r-tc', address: 'm1:seats/tab/r-tc', ws: 'seats', workspace: 'Seats', title: 'TC-H-REMOTE-1', host: 'm1', seat: 'TC-H-REMOTE-1', reach: 'up', state: 'working' },
+      ],
+    }));
+    const localRows = parsePaneRows(JSON.stringify({ ...JSON.parse(core.list().message), capsules }));
+    const lines = buildSpaceList([...localRows, ...remote], undefined, 80, 40);
+    const handIdx = lines.findIndex(line => line.includes('HAND-06'));
+    const childIdx = lines.findIndex(line => line.includes('↳') && line.includes('Remote child work'));
+    const tcIdx = lines.findIndex(line => line.includes('TC-H-REMOTE-1'));
+    const directIdx = lines.findIndex(line => line.includes('↳') && line.includes('Remote direct work'));
+    expect(handIdx).toBeGreaterThanOrEqual(0);
+    expect(childIdx).toBeGreaterThan(handIdx);
+    expect(tcIdx).toBeGreaterThanOrEqual(0);
+    expect(directIdx).toBeGreaterThan(tcIdx);
+  } finally {
+    manager.dispose();
+    store.close();
+  }
 });
 
 test('LEAD-DISPLAY-NAME: renaming a one-pane tab renames its pane title too · label = title', () => {

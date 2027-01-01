@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-67005-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The document editor preserves a refused draft and explains the state-line error."
+    }
+  }
+}

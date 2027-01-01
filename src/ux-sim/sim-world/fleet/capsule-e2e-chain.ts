@@ -65,7 +65,7 @@ export async function capsule(root: string, name: SceneCase, shell = 'bash', mut
     writeFileSync(join(work, 'goals.json'), JSON.stringify([{ id, goal: goalText, cell: id, ...(brainName ? { brain: brainName } : {}) }]));
     const out = spawnElanousSync(['--config-dir', home, 'fleet', 'batch',
       '--goals-file', join(work, 'goals.json'), '--json', '--kind', 'child-harness', '--repo', hq],
-      { bin: join(import.meta.dir, '../../../../bin/elanous.mjs'), stateDir: home, encoding: 'utf8', timeout: 40000, env: { ...process.env, ELANOUS_STATE_DIR: home, FLEET_BATCH_WORK: work, ELANOUS_LLM_MODE: 'real' } });
+      { bin: join(import.meta.dir, '../../../../bin/elanous.mjs'), stateDir: home, encoding: 'utf8', timeout: 40000, env: { ...process.env, SIM_HOME: home, ELANOUS_STATE_DIR: home, FLEET_BATCH_WORK: work, ELANOUS_LLM_MODE: 'real' } });
     const stdout = out.stdout.toString();
     const line = stdout.trim().split('\n').filter(l => l.startsWith('{')).at(-1);
     assert(line, 'batch printed no envelopes: ' + stdout.slice(-300) + out.stderr.toString().slice(-300));
@@ -100,6 +100,9 @@ export async function capsule(root: string, name: SceneCase, shell = 'bash', mut
   writeFileSync(path('hq/README.md'), 'base\n');
   // The external fixture's manifest is discovered by the production gate. Only tsc is synthetic.
   writeFileSync(path('hq/tsconfig.json'), '{}');
+  writeFileSync(path('hq/tsconfig.gate.json'), '{}');
+  mkdirSync(path('hq/scripts'), { recursive: true });
+  writeFileSync(path('hq/scripts/ci-typecheck-changed.ts'), 'process.exit(0);\n');
   writeFileSync(path('hq/Makefile'), 'test:\n\tbun check.ts\n');
   writeFileSync(path('hq/check.ts'), `
     import { runChildTypecheck } from '${join(import.meta.dir, '../../../self-implement/seams.ts')}';
@@ -120,8 +123,13 @@ export async function capsule(root: string, name: SceneCase, shell = 'bash', mut
     git(repo, ['config','user.name','SimKit']); git(repo, ['config','user.email','sim@example.invalid']);
     if (name === 'mismatch') git(repo, ['remote','set-url','origin',hq]);
     if (name === 'symlink') symlinkSync(repo, path('alias'));
-    writeFileSync(join(repo,'.git/hooks/post-commit'), '#!/bin/sh\ntest -f "$HOME/commit" && exit 0; printf C >> "$HOME/trace"\ngit rev-parse HEAD > "$HOME/commit"', { mode: 0o755 });
-    if (!device) writeFileSync(join(origin,'hooks/pre-receive'), '#!/bin/sh\nprintf S >> "$HOME/trace"\n' +
+    // The hooks name the scene's own folder. They wrote to "$HOME", and HQ's own push of a repair head (fleet-conductor graph-nodes: git -c
+    // core.hooksPath=… push) runs in the process of whoever runs the scene: its S went into that person's real home (~/trace, ~/commit on
+    // four machines, 2027-01-01). What the made-up host does is told from what HQ does by the HOME it runs with, and both stay in here.
+    const here = shellQuote(home), mine = '[ "$HOME" = ' + here + ' ]';
+    writeFileSync(join(repo,'.git/hooks/post-commit'), '#!/bin/sh\n' + mine + ' || { printf C >> ' + shellQuote(path('hq-trace')) + '; exit 0; }\n' +
+      'test -f ' + shellQuote(path('commit')) + ' && exit 0; printf C >> ' + shellQuote(path('trace')) + '\ngit rev-parse HEAD > ' + shellQuote(path('commit')), { mode: 0o755 });
+    if (!device) writeFileSync(join(origin,'hooks/pre-receive'), '#!/bin/sh\nif ' + mine + '; then printf S >> ' + shellQuote(path('trace')) + '; else printf S >> ' + shellQuote(path('hq-trace')) + '; fi\n' +
       (mutation === 'J' ? 'echo "push refused" >&2; exit 1' : 'exit 0'), { mode: 0o755 });
     if (name === 'implement' && !device) {
       const lock = join(repo,'.git/elanous-fetch-coalesce/repository-fetch.lock');
@@ -139,7 +147,7 @@ export async function capsule(root: string, name: SceneCase, shell = 'bash', mut
   const bin = (file: string, body: string) => writeFileSync(join(dir,file), '#!/bin/sh\n' + body, { mode: 0o755 });
   const worker = join(import.meta.dir, 'capsule-e2e-worker.ts');
   bin('eln', fault === 'hq-seen'
-    ? `exec ${shellQuote(process.execPath)} --preload ${shellQuote(join(import.meta.dir, 'hq-seen-batch-preload.ts'))} ${shellQuote(join(import.meta.dir, '../../../../bin/elanous.mjs'))} --test --config-dir ${shellQuote(home)} "$@"`
+    ? `SIM_HOME=${shellQuote(home)} exec ${shellQuote(process.execPath)} --preload ${shellQuote(join(import.meta.dir, 'hq-seen-batch-preload.ts'))} ${shellQuote(join(import.meta.dir, '../../../../bin/elanous.mjs'))} --test --config-dir ${shellQuote(home)} "$@"`
     : 'if [ "$1" = "--version" ]; then echo "0.4.28-sim"; exit 0; fi\nexec bun -e ' + shellQuote(`import {worker} from ${JSON.stringify(worker)}; await worker((await Bun.stdin.json())[0])`));
   bin('gh', `case "$1 $2" in
     "pr create") git ls-remote origin refs/heads/$BRANCH | grep -q "^$(git rev-parse HEAD)" || exit 1
@@ -154,7 +162,9 @@ export async function capsule(root: string, name: SceneCase, shell = 'bash', mut
   const profile = shell === 'bash' ? '.bash_profile' : '.zprofile';
   writeFileSync(path(profile), 'export PATH=/usr/bin:/bin\n' + (fault === 'shell' ? '' : 'export PATH="$HOME/bin:' + dirname(process.execPath) + ':$PATH"\n'));
   const facts = resourceFacts({ ledgerPath: path('ledger'), policyFile: path('facts') });
-  const policy = { ...d.policy, placement: { ...d.policy.placement, remoteRepo: repo }, ship: { ...d.policy.ship, gitSsh: 'false' } };
+  const ssh = path('ssh');
+  writeFileSync(ssh, '#!/bin/sh\nfor cmd do :; done\nexec sh -c "$cmd"\n', { mode: 0o755 });
+  const policy = { ...d.policy, placement: { ...d.policy.placement, remoteRepo: repo }, ship: { ...d.policy.ship, gitSsh: ssh } };
   git(hq, ['config', 'url.' + repo + '.insteadOf', host + ':' + repo]);
   const seams: LiveBatchRemoteSeams = { policy, artifactRoot: path('spill'),
     readPr: () => ({ state: 'OPEN', branch, head: head(), base: git(hq, ['rev-parse','main']).trim(), crossRepository: false }),
@@ -241,6 +251,8 @@ export async function capsule(root: string, name: SceneCase, shell = 'bash', mut
     assert.equal(e.state,'done'); assert.equal(rows[0]!.pr,pr, e.summary);
     assert.notEqual(head(),before); assert.equal(git(origin,['rev-parse', repair ? branch + '^' : branch]).trim(), read('commit'));
     if (repair) {
+      // HQ itself published the repair head: its push is recorded in the scene's folder, not in anybody's home.
+      assert.equal(read('hq-trace'), 'S');
       assert(git(origin,['log','-1','--format=%B',branch]).includes('Repair-Of: ' + before));
       assert(e.summary.includes(head().slice(0,12)), e.summary);
     }

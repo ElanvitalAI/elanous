@@ -1,7 +1,7 @@
 import { setDefaultTimeout, expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 
 // Real Bun/CLI subprocesses can exceed Bun's 5 s test default under gate-pod load (spawn limit plus headroom).
 setDefaultTimeout(60_000);
@@ -18,7 +18,7 @@ test('operating-root temp is redirected to a cleaned per-process folder', () => 
     test('report isolated temp', () => console.log('MERGED_TMP=' + tmpdir()));
   `);
   try {
-    const env = { ...process.env, HOME: home, TMPDIR: operatingTemp };
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, TMPDIR: operatingTemp };
     delete env.KEEP_TEST_TMP;
     delete env.ELANOUS_STATE_DIR;
     const child = Bun.spawnSync({ cmd: [process.execPath, 'test', fixture], cwd: process.cwd(), env, stdout: 'pipe', stderr: 'pipe' });
@@ -28,12 +28,45 @@ test('operating-root temp is redirected to a cleaned per-process folder', () => 
     const match = out.match(/^MERGED_TMP=(.+)$/m);
     expect(match).not.toBeNull();
     const actual = match![1]!;
-    expect(actual.startsWith(join(process.cwd(), '.elanous-test', 'elt-'))).toBe(true);
+    if (process.platform === 'win32') {
+      expect(actual.startsWith(join(process.cwd(), '.elanous-test', 'elt-'))).toBe(true);
+    } else {
+      expect(actual.startsWith(process.cwd() + sep)).toBe(false);
+      expect(actual.startsWith(operatingTemp + sep)).toBe(false);
+    }
     expect(existsSync(actual)).toBe(false);
     expect(readdirSync(operatingTemp)).toEqual([]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('checkout inside the operating home uses an isolated temporary state', () => {
+  const root = mkdtempSync(join(tmpdir(), 'preload-linked-home-'));
+  const home = join(root, 'home');
+  const fixture = join(root, 'linked-home.test.ts');
+  mkdirSync(home);
+  symlinkSync(process.cwd(), join(home, '.elanous'), 'dir');
+  writeFileSync(fixture, `
+    import { expect, test } from 'bun:test';
+    import { realpathSync } from 'node:fs';
+    import { sep } from 'node:path';
+    import { openSchedulesDb } from ${JSON.stringify(join(process.cwd(), 'src/domains/schedule-registry.ts'))};
+    test('isolated from operating home', () => {
+      const prod = realpathSync(process.env.HOME + '/.elanous');
+      const state = realpathSync(process.env.ELANOUS_STATE_DIR!);
+      expect(state === prod || state.startsWith(prod + sep)).toBe(false);
+      const db = openSchedulesDb();
+      db.close();
+    });
+  `);
+  try {
+    const child = Bun.spawnSync({ cmd: [process.execPath, 'test', fixture], cwd: process.cwd(),
+      env: { ...process.env, HOME: home, TMPDIR: join(home, '.elanous'), ELANOUS_RUN_ID: 'linked-home-test' }, stdout: 'pipe', stderr: 'pipe' });
+    const stderr = new TextDecoder().decode(child.stderr);
+    expect(child.exitCode, stderr).toBe(0);
+    expect(stderr).toContain('1 pass');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('preload clears inherited LLM and escalation selection env in every startup state', () => {
@@ -214,6 +247,24 @@ test('TESTS-TAKE-THEIR-FOLDERS-WITH-THEM: pass/fail cleanup, stale sweep, live/u
     chmodSync(unreadableFolder, 0o700);
     rmSync(liveFolder, { recursive: true, force: true });
     rmSync(unreadableFolder, { recursive: true, force: true });
+
+    // A run that was killed leaves its folder. The next run of this work folder takes it at once; one that another work folder made, one that
+    // somebody kept to look at, and one whose process still works stay.
+    const killTest = join(root, 'killed.test.ts');
+    writeFileSync(killTest, "import { test } from 'bun:test';\ntest('is killed', () => { process.kill(process.pid, 'SIGKILL'); });\n");
+    Bun.spawnSync({ cmd: [process.execPath, 'test', killTest], cwd: process.cwd(), env: baseEnv, stdout: 'pipe', stderr: 'pipe' });
+    const killed = listElt(startTmp);
+    expect(killed).toHaveLength(1);
+    Bun.spawnSync({ cmd: [process.execPath, 'test', killTest], cwd: process.cwd(), env: { ...baseEnv, KEEP_TEST_TMP: '1' }, stdout: 'pipe', stderr: 'pipe' });
+    const kept = listElt(startTmp);
+    expect(kept).toHaveLength(1);   // the killed one went with this run
+    expect(kept[0]).not.toBe(killed[0]);
+    const [, pid, tail] = killed[0]!.split('-') as [string, string, string], mark = tail.slice(0, 3), other = mark === '000' ? '111' : '000';
+    const elsewhere = `elt-${pid}-${other}abcdef`, works = `elt-${process.pid}-${mark}abcdef`;
+    for (const name of [elsewhere, works]) mkdirSync(join(startTmp, name));
+    expect(Bun.spawnSync({ cmd: [process.execPath, 'test', passTest], cwd: process.cwd(), env: baseEnv, stdout: 'pipe', stderr: 'pipe' }).exitCode).toBe(0);
+    expect(listElt(startTmp).sort()).toEqual([kept[0]!, elsewhere, works].sort());
+    for (const name of [kept[0]!, elsewhere, works]) rmSync(join(startTmp, name), { recursive: true, force: true });
 
     // 5. Long start TMPDIR falls back to /tmp so unix sockets work.
     const longStart = join(root, 'a'.repeat(60));

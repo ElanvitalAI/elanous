@@ -2,11 +2,11 @@
 // The screens are listed in english-screens/<group>.txt, one page file on each line. A screen that is not listed is not looked at.
 // Done-when: a listed screen has no Korean that is drawn on an English screen.
 // Done-when: what a listed screen says through the word list has a Korean row, so a Korean screen does not turn English.
-// Done-when: no English line is written twice in the word files.
+// Done-when: no English line is written twice in the word files; the two lists a screen looks up by itself are named with their reason (OWN_LISTS).
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fixedKorean, spokenWords } from '../../../../scripts/fixed-korean.js';
+import { doubledInFiles, doubledWords, fixedKorean, spokenWords, wordFiles } from '../../../../scripts/fixed-korean.js';
 import { screenWords } from '../../../../apps/pwa/src/lib/screen-words.js';
 import { renderNewsletterForSim, renderNextStepsForSim, renderRecommendationsForSim, renderSetupForSim } from '../../../../apps/pwa/src/app/setup/setup-render-sim.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
@@ -15,9 +15,6 @@ const PWA = fileURLToPath(new URL('../../../../apps/pwa/src/', import.meta.url))
 const LISTS = fileURLToPath(new URL('./english-screens/', import.meta.url));
 /** The same in both languages: a name, a number, a sign. */
 const SAME = /^[^a-z]*$|^(?:Elanous|Google|OpenRouter|TimelyRouter)$/u;
-
-/** English keys of the word files: a line that starts with a quoted key. */
-const keysOf = (source: string): string[] => [...source.matchAll(/^ {2}(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)"):/gmu)].map((m) => m[1] ?? m[2]!);
 
 export function wrongWords(file: string, source: string): string[] {
   return [
@@ -45,20 +42,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (screenWords('No preference has been recorded.', true) !== '기록된 수신 선택이 없습니다.') failures.push('newsletter Korean translation is incorrect');
     const screens = readdirSync(LISTS).flatMap((list) => readFileSync(join(LISTS, list), 'utf8').split('\n').map((line) => line.trim()).filter(Boolean));
     for (const file of screens) failures.push(...wrongWords(file, readFileSync(join(PWA, file), 'utf8')));
-    const seen = new Map<string, string>();
-    for (const file of ['screen-words.ts', ...readdirSync(join(PWA, 'lib/words')).map((name) => `words/${name}`)]) {
-      for (const key of keysOf(readFileSync(join(PWA, 'lib', file), 'utf8'))) {
-        if (seen.has(key)) failures.push(`«${key}» is written in ${seen.get(key)} and in ${file}`);
-        seen.set(key, file);
-      }
-    }
+    const words = wordFiles(join(PWA, 'lib')), doubled = doubledInFiles(words);
+    // One line for all of them: a report shows the first line only.
+    if (doubled.length) failures.unshift(`${doubled.length} English lines are written twice: ${doubled.join('; ')}`);
     // The check itself: what it is there for is caught, and a line that picks a language is not.
     const caught = [
       wrongWords('x.tsx', "const A = () => <p>터미널</p>;").length, wrongWords('x.tsx', "const A = () => <p>{t('Closed')}</p>;").length,
       wrongWords('x.tsx', "const A = () => <p>{t('Nobody wrote this row')}</p>;").length, wrongWords('x.tsx', "const A = () => <p>{korean ? '터미널' : 'Terminal'}</p>;").length,
+      doubledWords([{ file: 'a', source: "const A_KO = { 'Open': '열기', Save: '저장' };" }, { file: 'b', source: "export const B_KO = { Open: '열기' }; const B_EN = { Save: 'Save' };" }]).length,
     ].join();
-    ctx.recorder.event('desktop.check', { screens: screens.length, words: seen.size, caught });
-    if (caught !== '1,0,1,0') failures.push(`the check catches: got ${caught} want 1,0,1,0`);
+    ctx.recorder.event('desktop.check', { screens: screens.length, wordFiles: words.length, caught });
+    if (caught !== '1,0,1,0,1') failures.push(`the check catches: got ${caught} want 1,0,1,0,1`);
     return failures.length ? simWorldFailure(failures.join('\n')) : { ok: true };
   },
 }];

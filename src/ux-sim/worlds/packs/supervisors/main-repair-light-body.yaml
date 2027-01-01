@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MAIN-REPAIR-LIGHT-BODY
+    module: src/ux-sim/sim-world/supervisors/main-repair-light-body.ts
+  - id: MAIN-REPAIR-LIGHT-BODY-REST-U1
+    module: src/ux-sim/sim-world/supervisors/main-repair-light-body.ts
+  - id: GOAL-LAND-REPAIR-62682-PROOF
+    module: src/ux-sim/sim-world/supervisors/main-repair-light-body.ts
+  - id: GOAL-LAND-REPAIR-62728-PROOF
+    module: src/ux-sim/sim-world/supervisors/main-repair-light-body.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-BOARD-CONNECTORS-C3": {
+      "expect": "green",
+      "reason": "Deleting a note removes its attached arrow and preserves the other.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

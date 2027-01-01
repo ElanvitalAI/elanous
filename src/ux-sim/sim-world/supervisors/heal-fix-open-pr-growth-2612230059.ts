@@ -5,6 +5,10 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { appendLedger } from '../../../land-graph/land-graph.js';
+import { catchTick } from '../../../kit/director-catch/live.js';
+import { readJson, writeJsonAtomic } from '../../../kit/homeostasis/ledger.js';
+import { readTriggerDecl } from '../../../loops/trigger-declaration.js';
+import { openTriggerRegistry, registerTrigger, requestFire, setTriggerStage } from '../../../loops/trigger-registry.js';
 import { readRepairWake } from '../../../kit/smart-merge/repair-lane.js';
 import { prInventory, parsePrInventoryPolicy, type InventoryPr } from '../../../kit/pr-aging/inventory.js';
 import { parseLandTrainPolicy, type Car, type LandTrainPolicy } from '../../../land-graph/train/plan.js';
@@ -45,7 +49,7 @@ function queueWorld(): { store: QueueStore; lines: () => QueueLine[]; takes: num
 
 const car = (pr: number, head: string): Car => ({ pr, head, files: [`src/line/${pr}.ts`], changedLines: 1, priorRefusals: 0, receipt: `receipt-${pr}` });
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [{
+const scenarios: readonly SimWorldScenario[] = [{
   id: 'HEAL-FIX-OPEN-PR-GROWTH-2612230059',
   title: 'Open PR growth stays visible while one failing PR expires and the rest of the line lands',
   async run(ctx) {
@@ -59,33 +63,89 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const before = prInventory(inventoryRows(1000), inventoryPolicy, NOW);
     const after = prInventory(inventoryRows(1033), inventoryPolicy, NOW);
     check('C1 growth signal', [before.open_pr_inventory, after.open_pr_inventory, after.open_pr_inventory - before.open_pr_inventory], [1000, 1033, 33]);
+    const observedBefore = prInventory(inventoryRows(1259), inventoryPolicy, NOW);
+    const observedAfter = prInventory(inventoryRows(1295), inventoryPolicy, NOW);
+    check('U1 observed growth', [observedBefore.open_pr_inventory, observedAfter.open_pr_inventory, observedAfter.open_pr_inventory - observedBefore.open_pr_inventory], [1259, 1295, 36]);
 
-    // C1: the real land-graph ledger writer wakes landing-repair for the new failing PR head.
+    // Feed the measured readings to WATCH itself. Only its external wake/board ports are fake.
     const root = ctx.universeRoot;
+    const watchRoot = join(root, 'watch-growth');
+    const wakes: string[] = [];
+    const watchTick = (at: number, count: number) => {
+      writeJsonAtomic(join(watchRoot, 'loop-agents/heal/last-tick.json'), { at: new Date(at).toISOString() });
+      return catchTick(watchRoot, at, {
+        snapshot: { at, count }, decisions: [], hosts: () => ['sim-a', 'sim-b'],
+        git: args => ({ status: 0, stderr: '', stdout: args[0] === 'rev-parse' ? BASE : '1000' }),
+        door: () => ({ rc: 0, out: 'accepted' }),
+        surgery: { wake: graph => { wakes.push(graph); return true; }, value: () => 'not requested', repair: cell => cell.id },
+      });
+    };
+    watchTick(NOW - 3_600_000, observedBefore.open_pr_inventory);
+    watchTick(NOW, observedAfter.open_pr_inventory);
+    const watchState = JSON.parse(readFileSync(join(watchRoot, 'loop-agents/fed-auditor/catch/heal.json'), 'utf8'));
+    const episode = watchState.episodes['Open PR growth:open-prs'];
+    check('C1 WATCH growth dispatch', wakes.includes('landing-repair'), true);
+    check('U1 WATCH diagnostic preserved', [episode?.line, episode?.evidence], ['Open PR growth', '1259 to 1295']);
+
+    const before1259 = prInventory(inventoryRows(1259), inventoryPolicy, NOW);
+    const after1295 = prInventory(inventoryRows(1295), inventoryPolicy, NOW);
+    check('C1 1259 to 1295 growth signal', [before1259.open_pr_inventory, after1295.open_pr_inventory, after1295.open_pr_inventory - before1259.open_pr_inventory], [1259, 1295, 36]);
+
+    // Run WATCH against the actual samples; its real registry receives the landing-repair request.
+    const db = openTriggerRegistry(root);
+    try {
+      const start = NOW - 60 * 60_000;
+      registerTrigger(db, readTriggerDecl('graphs/triggers/landing-repair.yaml', process.cwd()), { now: new Date(start), packageRoot: process.cwd() });
+      setTriggerStage(db, 'landing-repair', 'live', new Date(start));
+      const wakes: string[] = [];
+      const tick = (at: number, count: number | null) => {
+        writeJsonAtomic(join(root, 'loop-agents/heal/last-tick.json'), { at: new Date(at).toISOString() });
+        return catchTick(root, at, {
+          decisions: [], hosts: () => ['host-a', 'host-b'], snapshot: count === null ? null : { at, count },
+          git: args => ({ status: 0, stderr: '', stdout: args[0] === 'rev-parse' ? BASE : '25' }),
+          door: () => ({ rc: 0, out: '' }),
+          surgery: { wake: (graph, reason, time) => {
+            const fired = requestFire(db, graph, time, reason);
+            if (fired) wakes.push(graph);
+            return fired ? true : 'not requested';
+          }, value: () => 'not asked', repair: cell => cell.id },
+        });
+      };
+      tick(start, 1259);
+      const growth = tick(NOW, 1295);
+      const episode = () => readJson<{ episodes: Record<string, { status: string; evidence: string }> }>(join(root, 'loop-agents/fed-auditor/catch/heal.json'))?.episodes['Open PR growth:open-prs'];
+      check('C1 WATCH growth and wake', [growth.result.active.includes('Open PR growth:open-prs'), episode()?.evidence, wakes], [true, '1259 to 1295', ['landing-repair']]);
+      tick(NOW, 1295);
+      check('C1 repeated WATCH does not wake twice', wakes, ['landing-repair']);
+      tick(NOW + 60_000, null);
+      check('C1 unknown does not close signal', episode()?.status, 'open');
+    } finally { db.close(); }
+
+    // The real land-graph ledger writer makes the failing PR head visible to repair.
     appendLedger(root, { at: new Date(NOW).toISOString(), pr: BAD, head: HEAD_BAD, mode: 'live', event: 'refused', cls: 'merge-conflict', why: 'the failing pull request conflicts with main' } as never);
     const wake = readRepairWake(root);
-    check('C1 WATCH landing-repair wake', wake?.prs.map(row => [row.pr, row.head]), [[BAD, HEAD_BAD]]);
+    check('C1 repair ledger retains failing head', wake?.prs.map(row => [row.pr, row.head]), [[BAD, HEAD_BAD]]);
 
     // C1: production train intake parks only the failing PR. A timed regate hold is used so its expiry
     // is automatic; unrelated cars are admitted and landed before the held PR is retried.
     const world = queueWorld();
     const policy = parseLandTrainPolicy(readFileSync('graphs/policies/land-train.yaml', 'utf8'));
-    const timedPolicy: LandTrainPolicy = { ...policy, intake: { ...policy.intake, holdBackoffSec: 1, idleSec: 1, workers: 1, window: 3, runDeadlineSec: 0, stallSec: 0 } };
+    const timedPolicy: LandTrainPolicy = { ...policy, intake: { ...policy.intake, idleSec: 1, workers: 1, window: 3, runDeadlineSec: 0, stallSec: 0 } };
+    check('C1 production hold limit seconds', policy.intake.holdBackoffSec, 600);
     let now = NOW;
-    let resolveCount = 0;
+    let badReads = 0;
     const events: Record<string, unknown>[] = [];
     const landed: number[] = [];
     const deps: ServeDeps = {
       queue: world.store,
       now: () => now,
-      wait: async ms => { now += Math.max(ms, 1_001); },
+      wait: async ms => { now += Math.max(ms, 600_000); },
       resolve: async prs => {
-        resolveCount++;
-        if (resolveCount === 1) return {
-          cars: [car(REST[0], HEAD_OK_1), car(REST[1], HEAD_OK_2)],
-          skipped: [{ pr: BAD, why: 'pregate job failed on this head', hold: { head: HEAD_BAD } }],
+        const failed = prs.includes(BAD) && ++badReads === 1;
+        return {
+          cars: prs.filter(pr => pr !== BAD || !failed).map(pr => car(pr, pr === BAD ? HEAD_BAD : pr === REST[0] ? HEAD_OK_1 : HEAD_OK_2)),
+          skipped: failed ? [{ pr: BAD, why: 'pregate job failed on this head', hold: { head: HEAD_BAD } }] : [],
         };
-        return { cars: prs.filter(pr => pr === BAD).map(pr => car(pr, HEAD_BAD)), skipped: [] };
       },
       runTrain: async cars => {
         landed.push(...cars.map(row => row.pr));
@@ -104,13 +164,35 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const unparked = events.filter(row => row.event === 'train.unpark' && row.pr === BAD);
     const holdUntil = typeof held[0]?.until === 'string' ? Date.parse(held[0].until) : NaN;
     check('C1 held identity', [...new Set(held.map(row => row.pr))], [BAD]);
-    check('C1 automatic expiry', [Number.isFinite(holdUntil), unparked.length > 0, now > NOW], [true, true, true]);
+    check('C1 diagnostic retained', [held[0]?.head, String(held[0]?.why).includes('pregate job failed on this head')], [HEAD_BAD, true]);
+    check('C1 unrelated work progresses', [landed, world.lines().length], [[2001, 2002, 1001], 0]);
+    check('C1 automatic expiry', [holdUntil - NOW, unparked.length > 0, now >= holdUntil], [600_000, true, true]);
+    check('C1 unaffected cars land before held car', landed, [2001, 2002, 1001]);
     check('C1 unrelated work progresses', [REST.every(pr => landed.includes(pr)), landed.includes(BAD), world.lines().length], [true, true, 0]);
+    {
+      const shortWorld = queueWorld();
+      const shortEvents: Record<string, unknown>[] = [];
+      const shortLanded: number[] = [];
+      let now = NOW;
+      badReads = 0;
+      await serveQueue({ ...deps, queue: shortWorld.store, now: () => now,
+        wait: async ms => { now += ms; }, ledger: event => shortEvents.push(event),
+        stop: () => shortLanded.includes(BAD),
+        runTrain: async cars => {
+          shortLanded.push(...cars.map(row => row.pr));
+          return { status: 'done', path: [], runId: undefined, landed: cars.map(row => ({ pr: row.pr, head: row.head, train: 1 })), refused: [], culprits: [], sentBack: [], deferred: [], trains: [], human: [], adjustments: [], speculation: { started: 0, kept: 0, discarded: 0 }, kpis: {} as TrainRunResult['kpis'] } satisfies TrainRunResult;
+        },
+      }, { ...timedPolicy, intake: { ...timedPolicy.intake, holdBackoffSec: 1 } });
+      const held = shortEvents.filter(row => row.event === 'train.parked' && row.pr === BAD);
+      const unparked = shortEvents.filter(row => row.event === 'train.unpark' && row.pr === BAD);
+      const holdUntil = typeof held[0]?.until === 'string' ? Date.parse(held[0].until) : NaN;
+    check('C1 automatic expiry', [holdUntil - NOW, unparked.length > 0, now >= holdUntil], [1000, true, true]);
+    }
     check('C1 no manual release', world.takes.some(prs => prs.includes(BAD)), true);
     check('C1 no fleet-wide hold', events.some(row => row.event === 'train.composition-hold'), false);
 
     ctx.recorder.event('open-pr-growth.replay', {
-      readings: [1000, 1033], delta: 33, failingPr: BAD, heldPrs: [...new Set(held.map(row => row.pr))],
+      readings: [1259, 1295], delta: 36, failingPr: BAD, heldPrs: [...new Set(held.map(row => row.pr))],
       landed, automaticExpiry: holdUntil, watchWake: wake?.prs.map(row => row.pr) ?? [], manualRelease: false,
     });
     return failures.length ? { ok: false as const, reason: 'Open PR growth replay did not keep the line moving', diff: failures.join(' · ') } : { ok: true as const };
@@ -210,4 +292,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     });
     return { ok: true };
   },
+}, {
+  id: 'HEAL-FIX-OPEN-PR-GROWTH-2612290028',
+  title: 'Replay open PR growth from 1259 to 1295 without holding the line',
+  run(ctx) { return simWorldScenarios[0]!.run(ctx); },
 }];
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [
+  ...scenarios,
+  {
+    id: 'GOAL-LAND-REPAIR-61846-PROOF',
+    title: 'Open PR growth wakes repair while unrelated pull requests continue',
+    run(ctx) { return scenarios[0]!.run(ctx); },
+  },
+];

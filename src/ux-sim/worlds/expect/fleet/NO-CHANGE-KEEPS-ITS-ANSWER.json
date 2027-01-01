@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/NO-CHANGE-KEEPS-ITS-ANSWER": {
+      "expect": "green",
+      "reason": "A no-change result keeps the body's answer.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

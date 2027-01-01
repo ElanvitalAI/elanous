@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-4BFBF8FE-212-1-PROOF": {
+      "expect": "green",
+      "reason": "Outside-target repair-diff-refused is classified as repair-scope-limit while ancestry failures remain repair-base-moved.",
+      "greenSince": "CASE-REPAIR-4BFBF8FE-212-1"
+    }
+  }
+}

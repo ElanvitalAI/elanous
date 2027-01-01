@@ -1,29 +1,10 @@
-/** The rows bun prints a second time at its end: «N tests failed:», its N failures without their files, its totals. A run inside a test
- *  prints such a list too, and a real failure can follow it. So a row is a repeat only when it says the same as a row already read, down to
- *  its measured time, in a whole list: exactly N rows, then totals up to «Ran N tests». Anything else is kept.
- *  For readers that have only the text. A gate that decides reads bun's junit file (compareFailures below). */
-export function closingListRows(lines: readonly string[]): Set<number> {
-  const out = new Set<number>(), seen = new Set<string>();
-  for (let i = 0; i < lines.length; i++) {
-    const n = Number(/^(\d+) tests? failed:\s*$/u.exec(lines[i]!)?.[1] ?? 0);
-    if (n) {
-      const rows: number[] = [];
-      let at = i + 1;
-      for (; at < lines.length && (!lines[at]!.trim() || lines[at]!.startsWith('(fail)')); at++) if (lines[at]!.trim()) rows.push(at);
-      while (at < lines.length && (!lines[at]!.trim() || /^\s*\d+ (?:pass|fail|skip|todo|filtered out|errors?|snapshots?|expect\(\) calls)\b/u.test(lines[at]!))) at++;
-      const repeat = (row: number) => /\[\s*\d+(?:\.\d+)?\s*(?:ms|s|m)\s*\]\s*$/u.test(lines[row]!) && seen.has(lines[row]!.trimEnd());
-      if (rows.length === n && /^Ran \d+ tests? across /u.test(lines[at] ?? '') && rows.every(repeat)) for (const r of rows) out.add(r);
-    }
-    if (lines[i]!.startsWith('(fail)')) seen.add(lines[i]!.trimEnd());
-  }
-  return out;
-}
-
 /** scripts/test-deterministic.ts prints this when a signal ended one of its processes: a run with this line did not measure all its files. */
 export const SUITE_PROCESS_KILLED = '[test-deterministic] a test process was killed before its result';
 
 /** One run of bun's tests: its output, the junit file it wrote (only at the end of its own run) and the test files it was given. */
-export interface TestRun { log: string; junit?: string | null; files?: readonly string[] }
+export interface TestRun { log: string; junit?: string | null; files?: readonly string[];
+  /** the bun runs this one is made of: each is read by its own totals, so an error outside any test is counted in the run it happened in */
+  parts?: readonly TestRun[] }
 
 /** Are this PR's test failures main's, or its own? The one answer for every gate. */
 export interface FailureCompare {
@@ -61,6 +42,10 @@ export function compareFailures(head: TestRun, base?: TestRun | null, ratchet = 
     return items.length && items.every(l => /^"(?:[^"\\]|\\.)*"$/u.test(l)) ? items : null;
   };
   const read = (run: TestRun): Read => {
+    if (run.parts?.length) {
+      const each = run.parts.map(read);
+      return { ended: each.every(r => r.ended), rows: new Map(each.flatMap(r => [...r.rows])), unclear: each.flatMap(r => r.unclear), paths: new Set(each.flatMap(r => [...r.paths])) };
+    }
     const xml = run.junit ?? '', rows = new Map<string, Said>(), unclear: string[] = [];
     const ended = xml.trimEnd().endsWith('</testsuites>');
     const lines = run.log.replace(/\x1b\[[0-9;]*[A-Za-z]/gu, '').split(/\r?\n/u);

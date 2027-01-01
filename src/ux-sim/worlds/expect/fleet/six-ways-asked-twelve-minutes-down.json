@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ASKED-TWELVE-MINUTES-DOWN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Fictional source answers precede the clock correction, which reaches synthesis; a fictional blind judge penalizes deployment-first. The separate live result may remain unmeasured without a subscription."
+    }
+  }
+}

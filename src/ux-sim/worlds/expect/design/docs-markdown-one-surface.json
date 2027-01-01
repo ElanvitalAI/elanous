@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-MARKDOWN-ONE-SURFACE": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The shipped markdown tab renders a table, task and sequence diagram, preserves unedited bytes on save, and saves conflicts as a separate file."
+    }
+  }
+}

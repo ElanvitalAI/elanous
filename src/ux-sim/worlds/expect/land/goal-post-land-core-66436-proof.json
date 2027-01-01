@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-66436-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The real app commit route masks an app vault value in its build output and both retained logs."
+    }
+  }
+}

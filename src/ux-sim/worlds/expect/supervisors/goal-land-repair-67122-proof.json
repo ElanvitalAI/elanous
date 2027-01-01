@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-67122-PROOF": {
+      "expect": "green",
+      "reason": "Real document tabs open and convert each Office file on repeated runs.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

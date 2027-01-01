@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-A48629B510E1FAF726A55F8F-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Reusing an existing PR with an explicit --base passes it to upsert, omitted --base leaves existing PR base untouched, and the named guard test passes."
+    }
+  }
+}

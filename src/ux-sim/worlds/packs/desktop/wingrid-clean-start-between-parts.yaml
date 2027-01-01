@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WINGRID-CLEAN-START-BETWEEN-PARTS
+    module: src/ux-sim/sim-world/desktop/wingrid-clean-start-between-parts.ts

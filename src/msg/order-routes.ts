@@ -41,7 +41,7 @@ export function sendOrder(door: OrderDoor, argv: readonly string[], symptom: str
   const [title, done] = route?.find
     ? [/unobserved|hq-overload/u.test(symptom) ? 'HQ stays overloaded and no known cause explains it: find the cause and fix it' : `${symptom.replace('cause-search:', '')} stays below its target: find the cause and fix it`, `The cause is named with its numbers, its fix has landed, and the next two CEO ticks no longer list ${symptom.replace('cause-search:', '')}`]
     : [`${named} cannot act on ${symptom}: build the act or name the owner who has it`, `An order for ${symptom} runs an act, and graphs/policies/order-routes.yaml names that act`];
-  const add = door(['release', 'checklist', 'add', cell, title,
+  const add = door(['release', 'checklist', 'add', cell, title, '--made-by', 'order-routes',
     // owner = the seat accountable for it (the hand that takes it holds the lease) · due = the release it is on
     ...(o.version ? ['--version', o.version] : []), '--priority', 'P0', '--kind', 'code', '--owner', route?.owner ?? routes.default_owner,
     // The cell door requires both a source path and a runnable proof scene.

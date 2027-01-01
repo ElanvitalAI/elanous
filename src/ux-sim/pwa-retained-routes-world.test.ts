@@ -10,6 +10,11 @@ import { createPwaRouteWorld, PWA_RETAINED_ROUTES } from './pwa-retained-routes-
 // Every built page must be classified once in FEATURE_MATURITY.pwaRoute (the one route table) and served by the real
 // static handler. PWA_RETAINED_ROUTES stays the short «must never disappear» core and must be a subset of it.
 const CLASSIFIED_ROUTES = [...new Set([...Object.keys(FEATURE_MATURITY.pwaRoute), '/404'])].sort();
+// Dynamic App Router pages are classified by their template but exported as concrete pages.
+const SERVED_ROUTE_EXAMPLES: Record<string, readonly string[]> = {
+  '/studios/[id]': ['/studios/atelier', '/studios/developer'],
+};
+const EXPORTED_ROUTES = CLASSIFIED_ROUTES.flatMap(route => SERVED_ROUTE_EXAMPLES[route] ?? [route]);
 
 function appRouterPages(root: string): string[] {
   const pages: string[] = [];
@@ -59,7 +64,7 @@ test('the merged App Router catalog matches the allowlist and the real Nexus sta
   try {
     expect(world.registeredRoutes).toEqual(CLASSIFIED_ROUTES);
     expect(PWA_RETAINED_ROUTES.filter((route) => !CLASSIFIED_ROUTES.includes(route))).toEqual([]);
-    for (const route of CLASSIFIED_ROUTES.filter((path) => path !== '/404')) {
+    for (const route of EXPORTED_ROUTES.filter((path) => path !== '/404')) {
       expect(await world.request(route)).toEqual({ status: 200, route });
     }
     for (const route of ['/workspace', '/approvals', '/market', '/pitch', '/showroom']) {

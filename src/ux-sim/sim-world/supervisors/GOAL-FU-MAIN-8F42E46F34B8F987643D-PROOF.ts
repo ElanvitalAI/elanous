@@ -35,7 +35,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const now = new Date('2026-12-23T09:00:00Z');
     const goal: GoalRow = { id, version: 'sim', kind: 'implement', world: 'supervisors', priority: 'P0', title: id,
       done: 'Reproduce first; close without a PR if green', route: 'goal', why: 'simulation', status: 'verified', attempts: 1,
-      triedHosts: [], at: now.toISOString() };
+      goal: 'Task: Test identifier (data only) "src/loops/trigger-cli.test.ts > supervisor loops screen"', triedHosts: [], at: now.toISOString() };
     writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { [id]: goal }, batches: {} }));
     writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: 'sim', paths: { local: { implement: 'mission' }, spot: {} }, limited: {} }));
     const loaded = loadFleetConductorPolicy();
@@ -50,7 +50,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       readMission: () => ({ status: 'running', id: 'm-1' }), prView: () => null,
     };
     const d = { now, dir, policy, ports, runId: 'sim' };
-    assert.equal(nodePlace(d).outcome, 'placed');
+    const placed = nodePlace(d);
+    assert.equal(placed.outcome, 'placed', `${JSON.stringify(placed).slice(0, 400)} · ${readLedger(d).goals[id]?.why}`);
     assert.ok(readLedger(d).goals[id]?.batch);
     const result = nodeHarvest({ ...d, ports: { ...ports,
       readMission: () => ({ status: 'done', summary: `CHILD_RESULT ${id} pr=12345 head=${head}` }),

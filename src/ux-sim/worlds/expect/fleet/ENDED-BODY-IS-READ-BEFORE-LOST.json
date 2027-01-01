@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ENDED-BODY-IS-READ-BEFORE-LOST": {
+      "expect": "green",
+      "greenSince": "ENDED-BODY-IS-READ-BEFORE-LOST",
+      "reason": "On a server that is being taken back a body that ended is harvested with its own result; one that still works stays alone; only a silent server or a body that the notice cut short is lost."
+    }
+  }
+}

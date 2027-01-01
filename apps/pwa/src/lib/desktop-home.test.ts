@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
-import { greeting, healthStrip, projectStatus, routeHint, subscriptionRows, summaryLine, workingNow, workSession, type HomeBody } from './desktop-home';
+import { greeting, healthStrip, projectStatus, routeHint, stepLabel, subscriptionRows, summaryLine, workingNow, workSession, type HomeBody } from './desktop-home';
+import { screenWords } from './screen-words';
 import { DESKTOP_MENU_TREE } from './desktop-menu-tree';
 
 // DESKTOP-HOME-FIRST-SCREEN — expected strings are written out (rule 11).
@@ -38,6 +39,17 @@ test('summary does not mistake an unavailable work source for an idle system', (
   expect(summaryLine(unavailableDecisions, 1)).toBe('Nothing is moving. Decisions could not be checked. 1 thing needs a look.');
 });
 
+test('a Korean person reads every line of Home in Korean', () => {
+  const ko = (text: string, values?: Record<string, string | number>) => screenWords(text, true, values);
+  const busy = body(2, [work('a', '2026-12-03T13:00:00Z')]);
+  expect(summaryLine(busy, 0, ko)).toBe('1가지 일을 하고 있습니다. 정해 주실 일이 2건 있습니다. 문제가 없습니다.');
+  expect(summaryLine(body(0, []), 0, ko)).toBe('지금 하는 일이 없습니다. 할 일을 말해 주세요.');
+  expect([3, 9, 14, 21].map((hour) => ko(greeting(hour)))).toEqual(['늦은 밤이네요.', '좋은 아침입니다.', '좋은 오후입니다.', '좋은 저녁입니다.']);
+  expect(healthStrip(null, null, 15, 'refused', ko)[0]!.label).toBe('엘라누스에 연결되지 않습니다');
+  expect([stepLabel('3 organs', ko), stepLabel('2/5', ko), stepLabel('working', ko)]).toEqual(['맡은 일 3개', '2/5', '작업 중']);
+  expect(ko(routeHint([], [], undefined, 0, 1).reason)).toBe('아직 프로젝트가 없습니다. 폴더를 열면 추가됩니다');
+});
+
 test('greeting follows the clock', () => {
   expect([3, 9, 14, 21].map(greeting)).toEqual(['Working late.', 'Good morning.', 'Good afternoon.', 'Good evening.']);
 });
@@ -74,11 +86,11 @@ test('the composer goes to the project of the newest recent conversation unless 
   expect(routeHint([], [], undefined, now, day)).toEqual({ projectId: null, label: 'Chat', reason: 'no project yet — open a folder to add one' });
 });
 
-test('project rows: working when a conversation moved recently, else idle', () => {
-  const now = Date.parse('2026-12-03T14:00:00Z');
-  expect(projectStatus([{ updatedAt: '2026-12-03T13:55:00Z' }], now, 600_000)).toEqual({ status: 'running', word: 'working' });
-  expect(projectStatus([{ updatedAt: '2026-12-03T13:00:00Z' }], now, 600_000)).toEqual({ status: 'idle', word: 'idle' });
-  expect(projectStatus([], now, 600_000)).toEqual({ status: 'idle', word: 'idle' });
+test('project rows reflect live turns and give waiting precedence', () => {
+  expect(projectStatus([{ turn: 'running' }])).toEqual({ status: 'running', word: 'working' });
+  expect(projectStatus([{ turn: 'running' }, { turn: 'waiting-for-you' }])).toEqual({ status: 'need', word: 'Needs your answer' });
+  expect(projectStatus([{ turn: null }])).toEqual({ status: 'idle', word: 'idle' });
+  expect(projectStatus([])).toEqual({ status: 'idle', word: 'idle' });
 });
 
 test('the Home numbers come from the menu-tree policy', () => {

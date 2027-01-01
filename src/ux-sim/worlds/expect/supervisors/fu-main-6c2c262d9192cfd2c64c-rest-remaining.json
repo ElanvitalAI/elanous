@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-6C2C262D9192CFD2C64C-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The steward measures at tick completion and preserves ledger counts when Git is unreadable.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

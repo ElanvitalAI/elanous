@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SCENE-AUTHOR-BECE15D909A568303847C0F5-REST-REMAINING
+    module: src/ux-sim/sim-world/supervisors/scene-author-bece15d909a568303847c0f5-rest-remaining.ts

@@ -112,7 +112,7 @@ test('frame: chat view during the turn — the echo row is below the latest tool
   const turnLine = screen.indexOf('❯ do the thing');
   const grep = screen.findIndex((line) => line.startsWith('✓ Grep'));
   const echo = screen.indexOf('❯ check the logs too');
-  const bash = screen.findIndex((line) => line.startsWith('⏺ Bash'));
+  const bash = screen.findIndex((line) => /^[⏺●] Bash/u.test(line));
   expect(turnLine).toBeGreaterThanOrEqual(0);
   expect(screen.filter((line) => line === '❯ check the logs too').length).toBe(1);
   expect(echo).toBe(grep + 1);

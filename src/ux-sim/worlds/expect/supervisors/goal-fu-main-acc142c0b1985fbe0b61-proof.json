@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-ACC142C0B1985FBE0B61-PROOF": {
+      "expect": "green",
+      "reason": "The pinned interleaving test ignores hostile global Git configuration; removing the isolation makes that test fail.",
+      "greenSince": "68b89c281d383e18df8e7c1c38eaa93def02cbbb"
+    }
+  }
+}

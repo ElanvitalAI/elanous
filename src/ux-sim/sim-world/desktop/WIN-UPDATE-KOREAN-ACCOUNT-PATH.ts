@@ -4,10 +4,10 @@
 //    that repaired it stopped with «start time mismatch (91712ms skew)»: the service had needed 91 s to load.
 // Q: is the running service of this installation known, and another program with that number still left alone?
 // A: a Korean Windows PowerShell answers in its own code page unless the command asks for UTF-8 first; the command does.
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createWindowsStopProbe, loadWinUpdateFileLockPolicy, windowsProcessIdentityCommand } from '../../../cli/self-update.js';
+import { createWindowsStopProbe, loadWinUpdateFileLockPolicy, runUpdateForInstallation, windowsProcessIdentityCommand } from '../../../cli/self-update.js';
 import type { SimWorldScenario } from '../types.js';
 
 const STARTED = '2026-12-24T02:20:00.000Z';
@@ -34,6 +34,17 @@ export const simWorldScenarios: SimWorldScenario[] = [{
         prefix: root, policy: loadWinUpdateFileLockPolicy(), runtimePaths: [runtimeJson], expectedBunPaths: [bun('홍길동')], isPidAlive: () => true,
         inspectProcess: () => ({ ...answer(command, path), startedAtMs: Date.parse(STARTED) - beganMsBefore }),
       }).probeState!().kind;
+      // Exercise the product's shim-based path discovery, rather than supplying its expected path.
+      // This remains a probe-level check; the full default update path requires a Windows host.
+      const discoveryPrefix = join(root, 'Users', '홍길동', 'Elanous');
+      mkdirSync(join(discoveryPrefix, 'bin'), { recursive: true });
+      writeFileSync(join(discoveryPrefix, 'bin', 'elanous.cmd'), `@echo off\r\n"%USERPROFILE%\\AppData\\Local\\elanous\\runtime\\bun\\1.5.0\\bun.exe" %*\r\n`);
+      const discovered = createWindowsStopProbe({
+        prefix: discoveryPrefix, policy: loadWinUpdateFileLockPolicy(), runtimePaths: [runtimeJson],
+        shell: { env: { USERPROFILE: 'C:\\Users\\홍길동' } }, isPidAlive: () => true,
+        inspectProcess: () => ({ executablePath: bun('홍길동'), startedAtMs: Date.parse(STARTED) }),
+      }).probeState!();
+      if (discovered.kind !== 'owned') return { ok: false, reason: 'korean-shim-discovery', diff: `expected owned from Korean account shim, observed ${JSON.stringify(discovered)}` };
       const command = windowsProcessIdentityCommand(2544);
       const seen = {
         own: state(command, bun('홍길동')),
@@ -44,6 +55,64 @@ export const simWorldScenarios: SimWorldScenario[] = [{
         otherProgram: state(command, 'C:\\Users\\홍길동\\other\\bun.exe'),
         ownWithoutTheFirstStatement: state(command.replace(/^\[Console\][^;]+; /, ''), bun('홍길동')),
       };
+      // Exercise the actual update and its default PowerShell identity reader. On this non-Windows host the
+      // executable is a 5.1 boundary double: it emits CP949 unless the *received command* requests UTF-8.
+      const ps = `C:\\korean-scene-${process.pid}\\powershell.exe`;
+      const psFile = join(root, ps);
+      writeFileSync(psFile, `#!/usr/bin/python3
+import json, os, sys
+command = sys.argv[-1]
+text = json.dumps({'executablePath': os.environ['SCENE_IMAGE'], 'startedAtUtc': os.environ['SCENE_STARTED']}, ensure_ascii=False)
+sys.stdout.buffer.write(text.encode('utf-8' if command.startswith('[Console]::OutputEncoding = [Text.UTF8Encoding]') else 'cp949'))
+`);
+      chmodSync(psFile, 0o755);
+      const savedPath = process.env.PATH;
+      const savedImage = process.env.SCENE_IMAGE;
+      const savedStarted = process.env.SCENE_STARTED;
+      process.env.PATH = `${root}:${savedPath ?? ''}`;
+      process.env.SCENE_STARTED = STARTED;
+      const flows: Record<string, unknown> = {};
+      try {
+        for (const which of ['owned', 'other'] as const) {
+          const prefix = join(root, 'Users', '홍길동', which, 'Elanous');
+          const oldDir = join(prefix, 'versions', '0.4.17', 'node_modules', 'elanous');
+          mkdirSync(oldDir, { recursive: true });
+          const installJson = join(prefix, 'install.json');
+          const original = JSON.stringify({ version: '0.4.17', versionDir: 'versions/0.4.17', source: 'https://example.invalid/releases/download/v0.4.17/elanous.tgz' });
+          writeFileSync(installJson, original);
+          process.env.SCENE_IMAGE = which === 'owned' ? bun('홍길동') : 'C:\\Users\\홍길동\\other\\bun.exe';
+          let alive = true;
+          const killed: number[] = [];
+          let installs = 0;
+          const probe = createWindowsStopProbe({
+            prefix, policy: loadWinUpdateFileLockPolicy(), runtimePaths: [runtimeJson], expectedBunPaths: [bun('홍길동')],
+            isPidAlive: () => alive, killPid: pid => { killed.push(pid); alive = false; },
+            shell: { env: { PATH: `C:\\korean-scene-${process.pid}` }, existsSync: p => p === ps },
+          });
+          const result = await runUpdateForInstallation({ version: '0.4.18' }, {
+            cliRoot: oldDir,
+            release: {
+              os: 'win32', serviceHoldDir: join(root, 'hold', which),
+              shell: { env: { PATH: `C:\\korean-scene-${process.pid}` }, existsSync: p => p === ps },
+              out: { log() {}, error() {} }, kickDocsIndex() {}, kickDoctorUpgrade() {},
+              listRailSafeProcesses: () => ({ status: 1, stdout: '', stderr: '' }), isReleaseRunActive: () => false,
+              fetchInstaller: async () => '# installer', wait: async () => {}, windowsStop: probe,
+              pruneVersions: () => ({ removed: [], kept: [] }),
+              run: () => { installs++; writeFileSync(installJson, JSON.stringify({ version: '0.4.18', versionDir: 'versions/0.4.18' })); return { status: 0, stderr: '', stdout: '' }; },
+            },
+          });
+          flows[which] = { exitCode: result.exitCode, reason: result.reason, killed, alive, installs, install: readFileSync(installJson, 'utf8') };
+          const expected = which === 'owned'
+            ? result.exitCode === 0 && result.installedVersion === '0.4.18' && !alive && killed.join(',') === '2544' && installs === 1 && readFileSync(installJson, 'utf8') !== original
+            : result.exitCode === 1 && result.reason.includes('image path mismatch') && alive && killed.length === 0 && installs === 0 && readFileSync(installJson, 'utf8') === original;
+          if (!expected) return { ok: false, reason: 'update-flow-mismatch', diff: `${which}: expected ${which === 'owned' ? 'stop and update to 0.4.18' : 'no stop and no changes'}, observed ${JSON.stringify(flows[which])}` };
+        }
+      } finally {
+        if (savedPath === undefined) delete process.env.PATH; else process.env.PATH = savedPath;
+        if (savedImage === undefined) delete process.env.SCENE_IMAGE; else process.env.SCENE_IMAGE = savedImage;
+        if (savedStarted === undefined) delete process.env.SCENE_STARTED; else process.env.SCENE_STARTED = savedStarted;
+      }
+      ctx.recorder.event('win-update-korean-account-path-flow', flows);
       ctx.recorder.event('win-update-korean-account-path', seen);
       return seen.own === 'owned' && seen.ownAfterASlowStart === 'owned' && seen.tookOverTheNumberLater === 'uncertain' && seen.tookOverTheNumberAtOnce === 'uncertain'
         && seen.otherProgram === 'uncertain' && seen.ownWithoutTheFirstStatement === 'uncertain'

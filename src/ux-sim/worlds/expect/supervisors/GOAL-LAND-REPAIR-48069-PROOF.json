@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-48069-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31 LAND-REPAIR-48069",
+      "reason": "The proof runs the repaired money doors and the newer main policy consumer through product functions in one supervisor scene."
+    }
+  }
+}

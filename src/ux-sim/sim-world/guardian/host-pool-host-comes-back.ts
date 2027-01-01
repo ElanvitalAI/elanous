@@ -16,7 +16,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const root = mkdtempSync('/tmp/pool-return-scene-');
     try {
-      const schema = loadHostTagSchema();
+      const real = loadHostTagSchema();
+      // The mechanism is walked with its own numbers (0.9 · 0.5 · 30 min, no longest wait, acts at the first reading); the shipped
+      // numbers have their own cases below and in A-ROLE-IS-NOT-LOST-BY-ONE-READING.
+      const schema = { ...real, hostPools: (real.hostPools ?? []).map(({ returnWaitMaxMin: _cap, overloadAfterMin: _over, returnPeakMaxMin: _peak, awayMaxMin: _away, ...p }) => ({ ...p, loadMax: 0.9, returnLoad: 0.5, returnAfterMin: 30 })) };
       const ledgerPath = resourceLedgerPath(root);
       mkdirSync(dirname(ledgerPath), { recursive: true });
       let now = new Date('2026-12-27T00:00:00Z');
@@ -64,6 +67,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       // A wait already doubled to 60 min: overloaded again 45 min after that return is still a repeat, and the wait doubles to 120.
       const repeat = planHostPools([{ ...base[0]!, guardian: { poolLoans: { 'role:hand': { returnedAt: new Date(now.getTime() - 45 * 60_000).toISOString(), waitMin: 60 } } } }, base[2]!], schema, now);
       check((repeat.observations.local as any)?.['role:hand']?.waitMin === 120, `repeat after a longer wait: ${JSON.stringify(repeat.observations)}`);
+      // IDLE-SERVERS-TAKE-WORK (12-28): with the shipped numbers one reading of 1.00 takes no role, and a wait that an older rule had
+      // doubled to 240 min ends after the longest wait of 20 min.
+      const both = { ...base[0]!, host: 'both', tags: ['role:gate', 'role:hand'], load1: 32 };
+      check(!planHostPools([both, base[2]!], real, now).moves.some(m => m.host === 'both'), 'one reading of 1.00 took a role');
+      const outside = (min: number) => ({ ...base[1]!, load1: 14, guardian: { poolLoans: { 'role:hand': { removedAt: new Date(now.getTime() - 26 * 60 * 60_000).toISOString(), waitMin: 240, lowSince: new Date(now.getTime() - min * 60_000).toISOString() } } } });
+      check(!planHostPools([outside(19), base[2]!], real, now).moves.some(m => m.kind === 'return'), 'came back before the longest wait');
+      check(planHostPools([outside(21), base[2]!], real, now).moves.some(m => m.kind === 'return' && m.addTags.includes('role:hand')), 'an old wait of 240 min was served past the longest wait');
       // The registry health changed 10 min ago, after the quiet interval began 40 min ago: the interval starts again, no return yet.
       const back = { ...base[1]!, registryHealthAt: new Date(now.getTime() - 10 * 60_000).toISOString(), guardian: { poolLoans: { 'role:hand': { removedAt: new Date(now.getTime() - 90 * 60_000).toISOString(), lowSince: new Date(now.getTime() - 40 * 60_000).toISOString() } } } };
       const restarted = planHostPools([back, base[2]!], schema, now);

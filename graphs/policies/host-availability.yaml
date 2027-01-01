@@ -16,6 +16,9 @@ reservations:
     expires_at: null
 
 availability:
+  tui_cpu_top_n: 16
+  idle_hand_cpu_percent: 80
+  idle_hand_window_min: 15
   facts_max_age_min: 20
   facts_stale_share: 0.7
   facts_no_write_min: 3

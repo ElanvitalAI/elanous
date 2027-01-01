@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-2B9BA2BE54A3BD575756-18937-PROOF": {
+      "expect": "green",
+      "reason": "An approved active handoff receives stop before stop reports success.",
+      "greenSince": "2026-12-30 FU-RECOVERY-2B9BA2BE54A3BD575756-18937"
+    }
+  }
+}

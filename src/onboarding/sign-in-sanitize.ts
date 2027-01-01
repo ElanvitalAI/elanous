@@ -5,6 +5,6 @@
 export function sanitizeLine(line: string): string {
   return line
     .replace(/(https?:\/\/[^\s?#]+)[?#][^\s]*/g, '$1?…')
-    .replace(/\b(sk-[A-Za-z0-9_-]{8,}|xai-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,})\b/g, '[redacted]')
+    .replace(/\b(sk-[A-Za-z0-9_-]{8,}|xai-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{20,}|AQ\.[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,})\b/g, '[redacted]')
     .replace(/\b[A-Za-z0-9_-]{40,}\b/g, '[redacted]');
 }

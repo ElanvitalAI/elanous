@@ -4,7 +4,7 @@
     "supervisors/GOAL-RES-STATE-QUICK-DB-AND-ROTATE-PROOF": {
       "expect": "green",
       "greenSince": "2026-12-19",
-      "reason": "World readers resume at the committed byte offset. Rotation archives the exact original and preserves merged and concurrent patches."
+      "reason": "World readers resume at the committed byte offset. Rotation keeps every row byte for byte, in the live file or in the moved rows, without a second copy of the whole, and preserves merged and concurrent patches."
     }
   }
 }

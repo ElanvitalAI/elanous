@@ -14,7 +14,8 @@ const SHIM = '@echo off\r\nrem elanous-wrapper\r\n"C:\\Users\\staff01\\AppData\\
 
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
-function scene(failure: string) {
+/** `upgradeOut` is what the fake `doctor --upgrade --json` prints (the default is a complete upgrade). */
+export function scene(failure: string, upgradeOut = '{"complete":true}') {
   const root = mkdtempSync(join(tmpdir(), 'win-native-scene-'));
   const local = join(root, 'Local');
   const home = join(root, 'home');
@@ -43,7 +44,7 @@ function scene(failure: string) {
       } else if (args.includes('doctor')) {
         order.push(args.slice(1).join(' '));
         if (!daemon.up) throw new Error('doctor before wake');
-        if (args.includes('--upgrade')) { out.write('{"complete":true}'); close(0); return; }
+        if (args.includes('--upgrade')) { out.write(upgradeOut); close(0); return; }
         const items = ['git', 'node', 'python', 'codex'].map(id => {
           order.push(id);
           return { id, result: failure === 'partial' && id === 'python' ? 'failed' : 'fixed' };

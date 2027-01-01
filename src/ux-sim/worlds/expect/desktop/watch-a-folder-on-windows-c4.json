@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WATCH-A-FOLDER-ON-WINDOWS-C4": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Reports a missing folder once per episode across a restart and dispatches again after it returns."
+    }
+  }
+}

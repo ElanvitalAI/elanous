@@ -1,0 +1,15 @@
+schema: 1
+world: land
+scenarios:
+  - id: SLOT-OWNER-GONE-BOTH-GONE
+    module: src/ux-sim/sim-world/land/slot-owner-gone.ts
+  - id: SLOT-OWNER-GONE-CHILD-LIVES
+    module: src/ux-sim/sim-world/land/slot-owner-gone.ts
+  - id: SLOT-OWNER-GONE-PID-REUSED
+    module: src/ux-sim/sim-world/land/slot-owner-gone.ts
+  - id: SLOT-OWNER-GONE-NOT-KNOWN
+    module: src/ux-sim/sim-world/land/slot-owner-gone.ts
+  - id: SLOT-OWNER-GONE-UNREADABLE
+    module: src/ux-sim/sim-world/land/slot-owner-gone.ts
+  - id: SLOT-OWNER-GONE-PARENT-ENDS-WHILE-READ
+    module: src/ux-sim/sim-world/land/slot-owner-gone.ts

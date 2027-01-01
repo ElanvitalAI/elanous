@@ -22,6 +22,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.equal(checked.passed, true);
     assert.equal(checked.testStepExecuted, true);
     assert.ok(prBody('External issue', 'Implement change', checked.log).includes('- npm test: test=PASS · exit 0'));
+    writeFileSync(join(repo, 'package.json'), JSON.stringify({ scripts: { test: 'node -e "process.exit(2)"' } }));
+    const failed = await gate(repo);
+    assert.equal(failed.passed, false);
+    assert.equal(failed.testStepExecuted, true);
+    assert.ok(prBody('External issue', 'Implement change', failed.log).includes('- npm test: test=FAIL · exit 2'));
     const log = `${'x'.repeat(4000)}\n[test] PASS bun test test/widget.test.ts — 3 pass | 0 fail\n[test] FAIL bun test test/other.test.ts — 1 fail`;
     const body = prBody('External issue', 'Implement change', log);
     assert.ok(body.includes('- bun test test/widget.test.ts: test=PASS · 3 pass | 0 fail'));

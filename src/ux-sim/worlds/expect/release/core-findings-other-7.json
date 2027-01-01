@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/CORE-FINDINGS-OTHER-7": {
+      "expect": "green",
+      "greenSince": "2026-12-28 CORE-FINDINGS-OTHER-7",
+      "reason": "CORE-FINDINGS-OTHER-7 · 0.4.32 · U1: the matching-key artifacts are passed to the actual publish verification path (the desktop-feed-publish graph · plan → route → upload → verify-cdn) and accepted — the pinned DESKTOP-FEED-SIGNING-KEY-WIRING scenario records the acceptance; E1: every check the pinned scenario makes today is still made.",
+      "productFiles": [
+        "scripts/release-loop/desktop-feed-publish.ts",
+        "scripts/release-loop/desktop-win-feed-stage.ts"
+      ]
+    }
+  }
+}

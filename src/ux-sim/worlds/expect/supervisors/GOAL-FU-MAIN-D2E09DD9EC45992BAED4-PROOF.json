@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-D2E09DD9EC45992BAED4-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Review selection excludes GLM and supplies a hard reviewer when budget is open."
+    }
+  }
+}

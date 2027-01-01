@@ -13,7 +13,22 @@ import { isSurgery, operate, repairCell, type Cut, type SurgeryPorts } from './s
 export type Finding = { line: string; ref: string; evidence: string; /** the loop that writes the file named by `ref` */ writer?: string };
 type Recipe = { owner: string; actions: string[] };
 type Episode = Finding & { key: string; owner: string; recipe?: Recipe; opened: number; deadline: number;
-  rung: number; status: 'open' | 'closed' | 'escalated' | 'approval' | 'unhealable' /* the last two: files written before 12-23 */; dispatched?: boolean; incidentPending?: boolean; receipt?: { rc: number | null; out: string } };
+  rung: number; status: 'open' | 'closed' | 'escalated' | 'approval' | 'unhealable' /* the last two: files written before 12-23 */; dispatched?: boolean; incidentPending?: boolean; wakeEvidence?: string; receipt?: { rc: number | null; out: string } };
+
+function hasInventoryProgress(prevEvidence: string | undefined, nextEvidence: string): boolean {
+  if (!prevEvidence || prevEvidence === nextEvidence) return false;
+  try {
+    const prev = JSON.parse(prevEvidence) as Record<string, unknown>;
+    const next = JSON.parse(nextEvidence) as Record<string, unknown>;
+    const keys = ['open_prs', 'idle_2h_prs', 'new_untriaged_prs'] as const;
+    if (keys.some(k => typeof prev[k] === 'number' && typeof next[k] === 'number')) {
+      return keys.some(k => typeof prev[k] === 'number' && typeof next[k] === 'number' && (next[k] as number) < (prev[k] as number));
+    }
+    return prevEvidence !== nextEvidence;
+  } catch {
+    return false;
+  }
+}
 type State = { episodes: Record<string, Episode>; events: { at: number; kind: string }[]; cuts?: Cut[] };
 const home = (root: string) => join(root, 'loop-agents/fed-auditor/catch');
 export function watchHealPolicy() {
@@ -125,8 +140,18 @@ export function watchHeal(root: string, now: number, findings: Map<string, Findi
       e.status = 'closed'; event('verified'); save(); continue;
     }
     // Nothing ends as «told somebody»: while the signal stands, the ladder starts again. The mail to the lead is not sent twice.
-    if (e.status !== 'open' && e.line !== 'Heal organ not ticking' && now >= Math.max(e.deadline, e.opened) + p.again_min * 60000)
-      Object.assign(e, { status: 'open', rung: 0, dispatched: false, recipe: p.recipes[e.line] ?? e.recipe, owner: p.recipes[e.line]?.owner ?? e.owner });
+    if (e.status !== 'open' && e.line !== 'Heal organ not ticking' && now >= Math.max(e.deadline, e.opened) + p.again_min * 60000) {
+      const nextRecipe = p.recipes[e.line] ?? e.recipe;
+      const firstAction = nextRecipe?.actions[0];
+      const firstStep = firstAction === 'wake-writer' ? (e.writer ? `wake:${e.writer}` : 'owner-repair') : firstAction;
+      const priorWakes = firstStep?.startsWith('wake:')
+        ? cuts.filter(c => c.cause === e.line && c.step === firstStep && c.ok).length
+        : 0;
+      const wakeHeld = e.line === 'PR inventory below target' && firstStep?.startsWith('wake:') && priorWakes >= p.urgent_after && !hasInventoryProgress(e.wakeEvidence, e.evidence);
+      if (!wakeHeld) {
+        Object.assign(e, { status: 'open', rung: 0, dispatched: false, recipe: nextRecipe, owner: p.recipes[e.line]?.owner ?? e.owner });
+      }
+    }
     if (e.status !== 'open') continue;
     if (e.line === 'Heal organ not ticking') { escalate(e, 'Repair organ unavailable'); continue; }
     if (surgery) e.recipe ??= { owner: e.owner, actions: ['owner-repair'] };
@@ -162,6 +187,7 @@ export function watchHeal(root: string, now: number, findings: Map<string, Findi
       }
       const cell = cut.cell;
       if (!did.ok) e.deadline = now; // it did nothing: the next tick takes the next step
+      else if (action.startsWith('wake:')) e.wakeEvidence = e.evidence;
       e.receipt = { rc: did.ok ? 0 : 1, out: did.said + (cell ? ` · repair ${cell}` : '') };
     }
     else if (action === 'recovery') e.receipt = door(['fail', 'submit', e.line, '--kind', e.ref === 'fleet-capacity' ? 'host' : 'loop', '--ref', e.ref, '--by', p.sender, '--evidence', e.evidence], timeout);

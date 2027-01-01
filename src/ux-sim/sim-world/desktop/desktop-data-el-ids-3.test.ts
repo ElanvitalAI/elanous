@@ -18,7 +18,7 @@ describe('desktop data-el supervisors shard evidence', () => {
     } as unknown as SimWorldScenarioContext;
     try {
       expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
-      expect(events).toEqual(['DESKTOP-DATA-EL-IDS', 'DESKTOP-DATA-EL-IDS-EDGE', 'DESKTOP-DATA-EL-IDS-UNIVERSE']);
+      expect(events).toEqual(['DESKTOP-DATA-EL-IDS-SUPERVISORS', 'DESKTOP-DATA-EL-IDS-EDGE', 'DESKTOP-DATA-EL-IDS-UNIVERSE']);
     } finally {
       rmSync(universeRoot, { recursive: true, force: true });
     }

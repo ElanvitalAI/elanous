@@ -1,4 +1,7 @@
 import { expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { productReader } from '../product-files.js';
 import type { SimWorldScenarioContext } from '../types.js';
@@ -22,3 +25,17 @@ for (const scenario of simWorldScenarios) {
     expect(events).toEqual(expectedEvents[scenario.id]);
   });
 }
+
+test('desktop/WIN-SHELL-ADAPTER works when shells are unavailable', () => {
+  const emptyPath = mkdtempSync(resolve(tmpdir(), 'shell-path-'));
+  try {
+    const result = spawnSync(process.execPath, [
+      'test', import.meta.path, '-t', 'desktop/WIN-SHELL-ADAPTER exercises the real adapter',
+    ], { env: { ...process.env, PATH: emptyPath }, encoding: 'utf8', timeout: 30_000 });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(0);
+    expect(result.stderr).toContain('1 pass');
+  } finally {
+    rmSync(emptyPath, { recursive: true, force: true });
+  }
+}, 60_000);

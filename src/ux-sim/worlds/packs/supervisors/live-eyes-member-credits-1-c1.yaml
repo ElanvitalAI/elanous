@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LIVE-EYES-MEMBER-CREDITS-1-C1
+    module: src/ux-sim/sim-world/supervisors/live-eyes-member-credits-1-c1.ts
+  - id: LIVE-EYES-MEMBER-CREDITS-1-C2
+    module: src/ux-sim/sim-world/supervisors/live-eyes-member-credits-1-c1.ts
+  - id: LIVE-EYES-MEMBER-CREDITS-1-C3
+    module: src/ux-sim/sim-world/supervisors/live-eyes-member-credits-1-c1.ts

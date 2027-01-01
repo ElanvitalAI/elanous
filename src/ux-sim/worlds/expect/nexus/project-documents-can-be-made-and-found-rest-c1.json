@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/PROJECT-DOCUMENTS-CAN-BE-MADE-AND-FOUND-REST-C1": {
+      "expect": "green",
+      "reason": "The new document action creates and opens a document.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

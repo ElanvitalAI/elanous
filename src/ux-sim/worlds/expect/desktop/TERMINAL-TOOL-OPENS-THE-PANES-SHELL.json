@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/TERMINAL-TOOL-OPENS-THE-PANES-SHELL": {
+      "expect": "green",
+      "greenSince": "TERMINAL-TOOL-OPENS-THE-PANES-SHELL",
+      "reason": "The tool, its text and the panes choose one shell; without Git each line opens in PowerShell only after a yes to exactly this line, also after an «always» for the terminal; where nobody can be asked nothing runs; with Git the line is a Git Bash line as before."
+    }
+  }
+}

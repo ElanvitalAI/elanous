@@ -1,0 +1,6 @@
+version: action@1
+id: ask
+title: { ko: 물어보기, en: Ask }
+icon: questionmark.bubble
+kind: ask
+run: { do: ask }

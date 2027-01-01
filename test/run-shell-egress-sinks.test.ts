@@ -11,7 +11,7 @@ import { makePrManager, type CmdResult, type CmdRunner } from '../src/autopilot/
 import { dispatchMsgPost } from '../src/skills/tools/ops-ledger.js';
 import { MsgStore } from '../src/msg/msg-store.js';
 import { postUpwardStatus, readUpwardMailPolicy } from '../src/kit/mail-route/upward-mail.js';
-import { readBus } from '../src/op-context-bus/bus.js';
+import { readBus, readContextBus } from '../src/op-context-bus/bus.js';
 import {
   deferOutbound,
   deliver,
@@ -28,6 +28,26 @@ const roots: string[] = [];
 afterEach(() => {
   setInProcessOutbound(null);
   for (const dir of roots.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+test('regular-seat mail and organ info take distinct redacted egress paths', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'rs-egress-route-'));
+  roots.push(root);
+  const dbPath = join(root, 'msg', 'messages.db');
+  const deps = { openStore: () => new MsgStore(dbPath), divertedRoot: join(root, 'diverted') };
+  const regular = await dispatchMsgPost({ from: 'TC-H-1', to: 'EGRESS-TEST', intent: 'info', body: `key=${SECRET}` }, deps);
+  const organ = await dispatchMsgPost({ from: 'TC-H-1', to: 'DSP', intent: 'info', body: `key=${SECRET}` }, deps);
+  expect(regular.ok).toBe(true);
+  expect(organ.ok).toBe(true);
+  const store = new MsgStore(dbPath);
+  try {
+    expect(store.list('EGRESS-TEST').map(row => row.body)).toEqual(['key=sk-or-v1-***']);
+    expect(store.list('DSP')).toHaveLength(0);
+  } finally {
+    store.close();
+  }
+  expect(organ.output).toContain('bus');
+  expect(readContextBus(root).map(row => row.body)).toEqual(['key=sk-or-v1-***']);
 });
 
 describe('RUNSHELL-OUTPUT-EGRESS-MASK-SINKS-FU: 0600 spill logs + PR/mail/outbound egress redaction', () => {
@@ -139,7 +159,8 @@ describe('RUNSHELL-OUTPUT-EGRESS-MASK-SINKS-FU: 0600 spill logs + PR/mail/outbou
     const result = await dispatchMsgPost(
       {
         from: 'TC-H-1',
-        to: 'DSP',
+        // A regular seat keeps this info message on the mail path; organ info goes to the context bus.
+        to: 'EGRESS-TEST',
         intent: 'info',
         body: `RunShell diagnostic: key=${SECRET}`,
         doneWhen: `check key=${SECRET}`,
@@ -162,10 +183,10 @@ describe('RUNSHELL-OUTPUT-EGRESS-MASK-SINKS-FU: 0600 spill logs + PR/mail/outbou
       expect(coalesced).not.toBeNull();
       expect(coalesced!.body).not.toContain(SECRET);
 
-      const dspRows = store.list('DSP');
-      expect(dspRows).toHaveLength(1);
-      expect(dspRows[0]!.body).not.toContain(SECRET);
-      expect(dspRows[0]!.doneWhen ?? '').not.toContain(SECRET);
+      const mailRows = store.list('EGRESS-TEST');
+      expect(mailRows).toHaveLength(1);
+      expect(mailRows[0]!.body).toBe('RunShell diagnostic: key=sk-or-v1-***');
+      expect(mailRows[0]!.doneWhen).toBe('check key=sk-or-v1-***');
     } finally {
       store.close();
     }

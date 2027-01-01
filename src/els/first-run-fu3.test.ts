@@ -63,8 +63,10 @@ test('③ herdr spaces fold into one «herdr» bundle below my spaces; it opens 
   ] }));
   const rows = [...herdr, ...local];
   const trim = (lines: readonly string[]) => lines.map((line) => line.replace(/\u001b\[[0-9;]*m/g, '').trimEnd());
-  expect(trim(buildSpaceList(rows, 'p1', 30, 4))).toEqual([' spaces', ' ○ UX', ' ▸ HERDR · 2', ' new · menu']);
-  expect(trim(buildSpaceList(rows, 'herdr:w2/t0/p0', 30, 6))).toEqual([' spaces', ' ○ UX', ' ▾ HERDR · 2', '   ● ⇄HERDR OP', '   ○ ⇄HERDR TC', ' new · menu']);
+  // The spaces stand above the rule, the agents below it (#40164). A selected space has a second line, and no space shows a status mark (#39746).
+  const spaces = (pane: string) => { const lines = trim(buildSpaceList(rows, pane, 30, 16)); return lines.slice(1, lines.findIndex(line => line.startsWith('─'))); };
+  expect(spaces('p1')).toEqual([' UX', '   1 agent · ux', ' ▸ HERDR · 2']);
+  expect(spaces('herdr:w2/t0/p0')).toEqual([' UX', ' ▾ HERDR · 2', '   ⇄HERDR OP', '   ⇄HERDR TC', '     1 agent · ⇄herdr TC']);
 });
 
 test('④ (OP #101592 · #101606) focus marker: the tab row is padded UPPERCASE «emoji NAME» like herdr (focused blue, others gray, ELS-TAB-STYLE-HERDR), the selected space is reverse video, and the block moves with the focus', () => {
@@ -75,5 +77,5 @@ test('④ (OP #101592 · #101606) focus marker: the tab row is padded UPPERCASE 
   const rows = withCommands(parsePaneRows(LS), LS);
   expect(buildTabRow(rows, 'p1', 20).line).toBe('\u001b[44;37m  OP  \u001b[49;39m  \u001b[100;37m  ZSH  \u001b[49;39m  +  ');
   expect(buildTabRow(rows, 'p2', 20).line).toBe('\u001b[100;37m  OP  \u001b[49;39m  \u001b[44;37m  ZSH  \u001b[49;39m  +  ');
-  expect(buildSpaceList(rows, 'p2', 12, 3)[1]).toBe('\u001b[7m ● OP       \u001b[27m');
+  expect(buildSpaceList(rows, 'p2', 12, 3)[1]).toBe('\u001b[7m OP         \u001b[27m');
 });

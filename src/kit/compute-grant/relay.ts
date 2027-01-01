@@ -1,4 +1,5 @@
-import { timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { KeptRuns, RunLine, type KeptRun } from './run-line.js';
 import { OrgCodeBatches } from './org-batch.js';
 import { browserMemberReady } from './browser-member.js';
 import { spotStatus } from './spot.js';
@@ -165,6 +166,9 @@ class RebindRefused extends Error {}
 export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request, onLongRun?: () => void): Promise<Response> } {
   const now = deps.now ?? Date.now;
   let queue: ReturnType<typeof spotJobs> | undefined;
+  const line = new RunLine(() => deps.policy().line, now);
+  let kept: KeptRuns | undefined;
+  const runs = () => kept ??= new KeptRuns(deps.store.db);
   let routes: ReturnType<typeof spotRoutes> | undefined;
   function identify(req: Request) {
     const p = deps.policy().spot;
@@ -760,6 +764,23 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
         }
       }
 
+      // PAVILION-3D-LINE — where this seat's run stands, or what came of it (kept until the app says it has the file)
+      if (url.pathname === '/v1/grant/run' && request.method === 'GET') {
+        const token = bearer(request);
+        const seat = token ? deps.store.seatByToken(token) : null;
+        if (!seat) return refuse('unknown-seat');
+        const run = runs().latest(seat.id, url.searchParams.get('job') ?? '');
+        return run ? json(standing(run)) : json({ state: 'none' });
+      }
+      if (url.pathname === '/v1/grant/run/taken' && request.method === 'POST') {
+        const token = bearer(request);
+        const seat = token ? deps.store.seatByToken(token) : null;
+        if (!seat) return refuse('unknown-seat');
+        const body = await readJson(request, policy.relay.maxBodyBytes);
+        if (typeof body?.run === 'string') runs().take(seat.id, body.run);
+        return json({ ok: true });
+      }
+
       if (url.pathname === '/mcp' && request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'POST' } });
       if ((url.pathname === '/v1/grant/run' || url.pathname === '/mcp') && request.method === 'POST') {
         const token = bearer(request);
@@ -826,6 +847,11 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
         const adapter = job ? deps.adapters[job.provider] : undefined;
         const runnable = !!(job && adapter && adapter.ready !== false &&
           (job.serverless ? deps.files && adapter.canRun?.(job) : job.image));
+        // the same photo again (a second press, a restarted app) is the same run: never a second place, never a second charge
+        const inputHash = createHash('sha256').update(JSON.stringify(body?.input ?? null)).digest('hex');
+        const known = deps.store.seatByToken(token);
+        const earlier = body?.later === true && known ? runs().latest(known.id, jobId) : null;
+        if (earlier && earlier.input_hash === inputHash && (earlier.state !== 'done' ? earlier.state !== 'again' : earlier.status === 200)) return json(standing(earlier), 202);
         const admit = deps.store.admitRun(token, { id: jobId, runnable, maxRunsPerSeat: job?.maxRunsPerSeat, holdMicros: job ? holdMicros(job) : 0 });
         if (!admit.ok) {
           audit({ event: 'run', grant: admit.grant?.id, seat: admit.seat?.id, job: jobId.slice(0, 48), outcome: 'refused', code: admit.refusal, peer });
@@ -837,7 +863,40 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
           audit({ event: 'run', grant: grant.id, seat: seat.id, job: jobId, outcome: 'refused', code: 'job-not-allowed', peer });
           return refuse('job-not-allowed');
         }
-        if (job!.serverless) onLongRun?.();
+        onLongRun?.(); // any run may stay silent for longer than the server's idle limit
+        runs().open({ job_ref: jobRef, grant_id: grant.id, seat_id: seat.id, job: jobId, input_hash: inputHash, created_ms: started }, policy.line?.keepMs ?? 0);
+        const work = perform().then(async (response) => {
+          runs().done(jobRef, response.status, await response.clone().text());
+          return response;
+        }, (e) => { runs().done(jobRef, 503, JSON.stringify({ error: { code: 'unavailable' } })); throw e; }).finally(() => line.done(jobRef, false));
+        if (body?.later === true) {
+          // a refusal or a quick finish is told at once; anything longer is written down and the app asks for it
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          await Promise.race([work.catch(() => {}), new Promise<void>((late) => { timer = setTimeout(late, policy.line?.answerWithinMs ?? 0); })]); // wait-reason: the first answer, compute-grant.yaml line.answer_within_ms
+          clearTimeout(timer);
+          const run = runs().latest(seat.id, jobId)!;
+          return run.state === 'done' ? json({ ...JSON.parse(run.answer!), run: run.job_ref }, run.status!) : json(standing(run), 202);
+        }
+        const answer = await work;
+        if (!request.signal.aborted) runs().take(seat.id, jobRef);
+        return answer;
+
+        async function perform(): Promise<Response> {
+        const left = body?.later === true ? undefined : request.signal;
+        const turn = await line.turn(job!.provider, jobRef, left);
+        const seatNow = deps.store.seatByToken(token);
+        const grantNow = deps.store.grant(grant.id);
+        const ended: RefusalCode | null = !seatNow || seatNow.revoked_at || seatNow.released_at ? 'seat-revoked' : grantNow?.status === 'revoked' ? 'grant-revoked'
+          : grantNow?.status === 'paused' ? 'grant-paused' : Date.parse(grant.expires_at) <= now() ? 'grant-expired' : null;
+        if (!turn || ended) {
+          deps.store.settle(grant.id, jobRef, 0, 0);
+          audit({ event: 'run', grant: grant.id, seat: seat.id, job: jobId, outcome: ended ? 'refused' : 'error', code: ended ?? 'left-the-line', costMicros: 0, ms: now() - started, peer });
+          return ended ? refuse(ended) : json({ error: { code: 'run-failed', message: 'The run did not start.' } }, 502);
+        }
+        runs().making(jobRef);
+        const beforeStart = new AbortController();
+        const leftEarly = () => beforeStart.abort();
+        left?.addEventListener('abort', leftEarly, { once: true });
         let key: string | null = null;
         try { key = await deps.keyFor(grant); } catch { key = null; }
         if (!key) {
@@ -847,7 +906,7 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
         }
         let result;
         try {
-          result = await adapter!.run(job!, { key, jobRef, deadlineMs: now() + job!.maxSeconds * 1000, signal: job!.serverless || adapter!.id === 'meshy' ? request.signal : undefined, input: (body?.input && typeof body.input === 'object' ? body.input : undefined) as Record<string, unknown> | undefined });
+          result = await adapter!.run(job!, { key, jobRef, deadlineMs: now() + job!.maxSeconds * 1000, signal: job!.serverless ? left : beforeStart.signal, onBegin: () => left?.removeEventListener('abort', leftEarly), onWorking: () => line.working(jobRef), onTask: (id) => runs().making(jobRef, id), input: (body?.input && typeof body.input === 'object' ? body.input : undefined) as Record<string, unknown> | undefined });
         } catch (e) {
           result = { ok: false, output: {}, seconds: (now() - started) / 1000, costMicros: holdMicros(job!), detail: maskKey((e as Error)?.message ?? String(e), key) };
         }
@@ -860,6 +919,7 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
           key = null;
           return json({ error: { code: 'run-unconfirmed', message: 'The run did not finish cleanly — the person who shared this credit has been told.' } }, 502);
         }
+        line.done(jobRef, result.ok);
         // A Serverless run delivers an artifact. Close its hold only after the file is available to the seat.
         let kept: Record<string, string | null> = {};
         if (result.ok && job!.serverless) {
@@ -902,6 +962,13 @@ export function makeGrantRelay(deps: GrantRelayDeps): { handle(request: Request,
           );
         }
         return json({ ok: true, ...recovery, job: jobId, output, cost: usd(s.settled), seconds: Math.round(result.seconds), max_seconds: job!.maxSeconds, left: b.left, badge: b });
+        }
+      }
+
+      function standing(run: KeptRun) {
+        const at = { run: run.job_ref, state: run.state, ask_again_ms: policy.line?.pollMs };
+        if (run.state === 'done') return { ...at, status: run.status, answer: JSON.parse(run.answer ?? '{}') as unknown };
+        return { ...at, ...line.place(run.job_ref) };
       }
 
       const file = /^\/v1\/grant\/files\/([A-Za-z0-9_]{1,64})$/.exec(url.pathname);

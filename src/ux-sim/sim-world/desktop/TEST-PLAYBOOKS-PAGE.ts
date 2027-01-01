@@ -16,7 +16,7 @@ export function createMadePlaybooksServer(wrong: boolean, calls: string[]) {
     async fetchResponse(path: string, init?: RequestInit): Promise<Response> {
       calls.push(`${init?.method ?? 'GET'} ${path}`);
       if (path === '/v1/decisions?status=open') return response({ headquarters: true, past: false, decisions: [] });
-      if (path === '/v1/graph-approvals') return response({ items: [] });
+      if (path === '/v1/graph-approvals' || path === '/v1/graph-approvals?for=operations') return response({ items: [] });
       if (path === '/v1/playbooks') return response({ playbooks: [playbook], machines: [{ id: 'mac-1', kind: 'mac', free: true }], missing: [] });
       if (path === '/v1/playbooks/runs' && init?.method === 'POST') return response({ run: { ...run, state: wrong ? 'wrong' : 'running', first_wrong: wrong ? { step: 'answer', says: 'See the answer' } : null } });
       if (path.startsWith('/v1/playbooks/runs/run-1?')) return response({ run: { ...run, state: wrong ? 'wrong' : 'ok', first_wrong: wrong ? { step: 'answer', says: 'See the answer' } : null }, steps: [{ id: 'open', state: 'ok', seconds: 0.2, expected: 'app', seen: 'app', shot: null }, { id: 'answer', state: wrong ? 'wrong' : 'ok', seconds: 1, expected: 'answer', seen: wrong ? 'blank' : 'answer', shot: wrong ? 'answer.png' : null }], log: { from: 0, lines: ['open', wrong ? 'answer: wrong' : 'answer: ok'] }, next: 2 });

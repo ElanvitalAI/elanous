@@ -3,7 +3,7 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
   enterWorktreeRuntime,
@@ -22,7 +22,8 @@ import {
   loadWorktreeSession,
 } from '../src/git-fs/worktree';
 import { __resetGitFsCache } from '../src/git-fs';
-import { getUserConfig, setUserConfigOverlay } from '../src/user-config';
+import { configuredWorktreeRoot, setUserConfigOverlay } from '../src/user-config';
+import { effectiveStateRoot } from '../src/instance/resolve';
 
 function runGit(cwd: string, args: string[]): string {
   return execFileSync('git', args, {
@@ -49,10 +50,7 @@ describe('EnterWorktree / ExitWorktree runtimes', () => {
     setWorktreeRuntimeDeps({ sessionId: () => SID });
     clearWorktreeSession(SID);
     repo = mkdtempSync(join(tmpdir(), 'gt4-repo-'));
-    // ⛔⭐⭐ worktree 뿌리를 «임시 디렉터리로» 덮는다 — 안 덮으면 EnterWorktree 가 실제
-    //    `~/.elanous/worktrees/` 아래에 worktree 를 만들고 사용자 디렉터리에 잔존물을 남긴다(리뷰 must-fix ②).
-    //    ⚠️ 그리고 종전 `parentCleanupPath` 는 `worktreeParentDir(repo)` 를 «뿌리 인자 없이» 계산해
-    //    옛 형제 경로를 가리켰다 — 즉 ***정리가 실제 생성 자리를 안 지우고 있었다.***
+    // A configured pool must not override the isolated test state pool.
     worktreeRootDir = mkdtempSync(join(tmpdir(), 'gt4-wtroot-'));
     setUserConfigOverlay((c) => ({
       ...c,
@@ -63,8 +61,8 @@ describe('EnterWorktree / ExitWorktree runtimes', () => {
     runGit(repo, ['add', '.']);
     runGit(repo, ['commit', '-q', '-m', 'init']);
     initSessionWorkingDir(repo);
-    // ⭐ 프로덕션이 실제로 쓰는 뿌리와 «같은 인자»로 계산한다(위 결손의 수리).
-    parentCleanupPath = worktreeParentDir(repo, getUserConfig().tools.selfImplement.worktreeRoot);
+    // Cleanup must follow the runtime's isolated pool, not the ignored config overlay.
+    parentCleanupPath = worktreeParentDir(repo, configuredWorktreeRoot());
   });
 
   afterEach(() => {
@@ -171,8 +169,10 @@ describe('EnterWorktree / ExitWorktree runtimes', () => {
     // SWD is now inside feat-a. Clear session so a second EnterWorktree is valid.
     clearWorktreeSession(SID);
     const r2 = await enterWorktreeRuntime.run({ name: 'feat-b' }, { surface: 'dashboard' });
-    // Both should sit under the configured repository root, not inside feat-a.
-    expect(r2.path).not.toContain(r1.path);
-    expect(r2.path).toContain(worktreeParentDir(repo, getUserConfig().tools.selfImplement.worktreeRoot));
+    // Both are siblings under the main repository's isolated worktree pool.
+    expect(dirname(r2.path)).toBe(dirname(r1.path));
+    expect(basename(r2.path)).toBe('feat-b');
+    expect(basename(dirname(r2.path))).toBe(`${basename(repo)}.worktrees`);
+    expect(r2.path.startsWith(join(effectiveStateRoot(), 'worktrees') + sep)).toBe(true);
   });
 });

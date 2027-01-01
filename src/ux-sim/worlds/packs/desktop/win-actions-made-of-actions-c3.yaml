@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-ACTIONS-MADE-OF-ACTIONS-C3
+    module: src/ux-sim/sim-world/desktop/win-actions-made-of-actions.ts

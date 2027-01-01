@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/OPEN-FINDINGS-CLOSED-FLEET-E2E-INTEGRATION-SCENE": {
+      "expect": "green",
+      "greenSince": "2026-12-27 OPEN-FINDINGS-CLOSED-FLEET-E2E-INTEGRATION-SCENE",
+      "reason": "runConductorNode('place') with default deferLaunch:true restores stage, reason, and owner in the ledger when launchMission returns notStarted:true (repaired by #54876)."
+    }
+  }
+}

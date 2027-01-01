@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-PHONE-SMALL-EDITS-C1": {
+      "expect": "green",
+      "greenSince": "DOCS-PHONE-SMALL-EDITS-STEP-1",
+      "reason": "Runs the existing phone editing scene through the document link and page."
+    }
+  }
+}

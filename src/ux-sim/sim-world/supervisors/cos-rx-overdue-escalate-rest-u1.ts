@@ -6,7 +6,7 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { boardCard, core4Council, foldBoard, type BoardInputs, type BodyFact } from '../../../coordination/board.js';
-import { loadCore4Policy, writeBoard } from '../../../coordination/board-live.js';
+import { loadCore4Policy, readBoardChecked, writeBoard } from '../../../coordination/board-live.js';
 import { loadTerrainInputs } from '../../../coordination/terrain-live.js';
 import { loadElanLedgerPolicy, readRx, run as runLedger } from '../../../kit/elan-ledger/index.js';
 import { observePrescription, openPrescription, prescriptionFile, readPrescriptions } from '../../../kit/mail-door/cos-prescriptions.js';
@@ -170,6 +170,37 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           'overdue judge-greens elan-ledger final escalation failed',
           `expected status=escalated; got steps=${sweep3.steps.length} status=${row3?.status}`,
         );
+      }
+
+      // The outside council state is synthetic; read and judge it through the same
+      // whole-board entry used by `eln fed board`, rather than fabricating BoardInputs.
+      const liveRoot = join(ctx.universeRoot, `cos-live-u1-s${ctx.seed}`);
+      const liveCouncil = join(liveRoot, 'cos', 'council');
+      mkdirSync(liveCouncil, { recursive: true });
+      writeFileSync(join(liveCouncil, 'state.json'), JSON.stringify({ rx: [
+        // The board re-check uses its own wall clock; an epoch due date keeps this
+        // synthetic overdue row stable on every host while `pastEdge` stays the
+        // scenario's injected first-read clock.
+        { id: rxId, stage: 'judge', owner: 'JUDGE-BUTLER', holder: 'REVIEW-LOOP', due: '1970-01-01T00:00:00.000Z', status: 'open' },
+        { id: 'land-ready', stage: 'land', owner: 'TRAIN-MANAGER', holder: 'TRAIN-MANAGER', due: '9999-12-31T00:00:00.000Z', status: 'open' },
+      ] }));
+      // A fresh synthetic body keeps the in-deadline control from escalating for
+      // the independent missing-body reason on the entry's mandatory re-read.
+      const trainBody = join(liveRoot, 'loop-agents', 'train-manager');
+      mkdirSync(trainBody, { recursive: true });
+      writeFileSync(join(trainBody, 'last-tick.json'), '{}');
+      const judgeBody = join(liveRoot, 'loop-agents', 'review-loop');
+      mkdirSync(judgeBody, { recursive: true });
+      writeFileSync(join(judgeBody, 'last-tick.json'), '{}');
+      const live = await readBoardChecked({ stateRoot: liveRoot, seatState: join(liveRoot, 'seat-state'), now: pastEdge });
+      const source = live.board.sources.find(s => s.id === 'council-rx');
+      const liveRx = live.board.rx.find(r => r.id === rxId);
+      const liveEsc = live.tick.escalations.filter(e => e.evidence.includes(`rx:${rxId}`));
+      if (!source?.ok || !liveRx?.overdue || liveRx.ownerAlive !== true
+        || !live.board.contradictions.some(c => c.kind === 'rx-overdue' && c.evidence.includes(`rx:${rxId}`))
+        || liveEsc.length !== 1 || liveEsc[0]?.organ !== 'TC' || liveEsc[0]?.to !== 'TC'
+        || live.tick.escalations.some(e => e.evidence.includes('rx:land-ready'))) {
+        return simWorldFailure('live board overdue judge-greens escalation failed', JSON.stringify({ source, liveRx, liveEsc }));
       }
 
       // 3. Core4 board fold + council: overdue judge-greens with silent/no-response owner → rx-overdue + rx-owner-no-body + escalation to TC

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SAME-LEVERAGE-NEXT-INSTALL": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "SCENE-WRITE-SAME-LEVERAGE-NEXT-INSTALL: exercises rail-on-condition ticks for C1, E1, E2, U1 (#55810). Checks successive urgent installs, one ask per installed build, no ask once installed, repeated rail ticks, and recovery after interruption."
+    }
+  }
+}

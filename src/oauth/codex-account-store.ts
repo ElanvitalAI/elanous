@@ -5,13 +5,15 @@
 //   (조회는 되는데 실행은 안 되던 그 자리 · MANUAL-llm-provider-operations §3a).
 // ⛔ 토큰 «값»은 어디에도 출력하지 않는다 — accountId 앞 8자만(R-LLM2).
 
+import { testLiveActive } from '../cli/test-live-llm.js';
 import { decidedAccountOrder, decidedCodexQuotaPolicy, decidedFallbackModel, decidedRotationThresholds } from '../kit/resource-facts/llm-decide.js';
 import { CodexAccountRefusedError, assertCodexAccountAllowed, codexFleetHost, orderWithoutDefault, ownerMayUseDefault, unnamedDefaultRefusalOf } from '../kit/resource-facts/codex-account-refusal.js';
 import { currentCodexAccountOverride, effectiveCodexAccountName } from './codex-account-override.js';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { homedir, hostname } from 'node:os';
-import { appendFileSync, mkdirSync, openSync, closeSync, unlinkSync, readFileSync, realpathSync, writeFileSync, statSync, renameSync } from 'node:fs';
+import { appendFileSync, mkdirSync, openSync, closeSync, unlinkSync, readFileSync, readdirSync, rmSync, realpathSync, writeFileSync, statSync, renameSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { codexAuthFileAccountId, consumeCodexResetCredits, listCodexResetCredits, type CodexResetCredit } from '../budget/codex-reset-credits.js';
 import { codexCredentialRoot, readAvailabilityState, writeAvailabilityState } from '../budget/codex-reset-credit-state.js';
@@ -49,6 +51,7 @@ import { getOpenRouterApiKey } from '../config.js';
 import { zaiStandsBy } from '../llm/zai-coding-plan.js';
 import { lookupOpenRouterModelSpec } from '../model-tier/llm-tier-map.js';
 import { extractChatGPTClaims } from './jwt.js';
+import { GLM_OPENROUTER_MODEL } from '../kit/resource-facts/glm-model.js';
 import { sendOutbound } from '../domains/outbound-alert.js';
 
 type CodexAccountOutboundSender = (text: string, kind?: string) => boolean;
@@ -295,7 +298,7 @@ function codexCreditsAllowedFromConfig(): boolean {
  *  (폴백이 서는 동안 계정을 0 으로 만들지 않는 몫). `llm.codexCreditReserve` 로 바꾼다(0 = 잔액 0 일 때만 넘김). */
 export const DEFAULT_CODEX_CREDIT_RESERVE = CODEX_CREDIT_RESERVE_DEFAULT;
 /** 예비분 넘김의 OpenRouter 모델(설정 `llm.openrouter.fallbackModel` 이 없을 때) — 대표 라우팅 «중» 시작 모델. */
-export const CREDIT_RESERVE_OPENROUTER_MODEL = 'openrouter/z-ai/glm-5.3';
+export const CREDIT_RESERVE_OPENROUTER_MODEL = GLM_OPENROUTER_MODEL;
 
 /** `llm.codexCreditReserve` — 유효하지 않거나 못 읽으면 기본(크레딧은 돈이라 예비분을 지킨다). */
 export function codexCreditReserveFromConfig(): number {
@@ -368,6 +371,13 @@ export function namedEntryWithoutCredential(storeKey: string, stored: { tokens?:
 /** MIRROR-REAL-ACCOUNT-NAME: a mirror's bare entry that only repeats a named account: listing it would count that account as `default`. */
 const repeatsNamed = (key: string, path: string): boolean => key === 'openai-codex' && loadTokens(key, path)?.aliasOf !== undefined;
 
+/** Only the account's own hold: a hold of the whole provider is no reason to prefer another account. */
+function isCodexAccountHeld(account: string): boolean {
+  try {
+    return Boolean((require('../kit/brain-door/llm-hook.js') as typeof import('../kit/brain-door/llm-hook.js')).brainAccountHeldHere('openai-codex', account));
+  } catch { return false; }
+}
+
 function buildRotationCandidates(path: string, now: number, env: NodeJS.ProcessEnv = process.env,
   quotaRead: QuotaSignalReader = createQuotaSignalDecisionReader(now)): RotationCandidate[] {
   // ⛔⭐ 회전 후보의 단위는 «스토어»가 아니라 «쓸 수 있는 계정»이다 (2026-11-22 · #126554).
@@ -420,6 +430,7 @@ function buildRotationCandidates(path: string, now: number, env: NodeJS.ProcessE
         unhealthy: namedEntryWithoutCredential(row.storeKey, stored)
           || isCodexUnauthorized(storePath, row.storeKey, codexHealthCredential(stored?.tokens ?? {}))
           || mirrorRejected !== undefined,
+        ...(isCodexAccountHeld(row.name) ? { held: true } : {}),
         ...(mirrorRejected === undefined ? {} : { mirrorRejected }),
         ...(usedPercent === undefined ? {} : { usedPercent }),
         ...(credits.balance === undefined ? {} : { creditBalance: credits.balance }),
@@ -427,6 +438,22 @@ function buildRotationCandidates(path: string, now: number, env: NodeJS.ProcessE
       } satisfies RotationCandidate;
     })
     .filter((c): c is NonNullable<typeof c> => c !== null);
+}
+
+/** An account's own hold makes it the later choice, never no choice: holds count only while another account could take the run on its
+ *  subscription. A hold comes from passing things too (a slow answer), and on a busy host every account can be held at once. */
+function settleHolds(candidates: readonly RotationCandidate[], order: readonly string[] | undefined, observeOnly = false): readonly RotationCandidate[] {
+  const held = candidates.filter(c => c.held && !c.unhealthy);
+  if (!held.length) return candidates;
+  const lines = { thresholdPercent: rotationThresholdFromConfig(), thresholdPercentByAccount: rotationThresholdsByAccountFromConfig() };
+  const free = candidates.some(c => {
+    const line = codexAccountThresholdPercent(c.name, lines);
+    return !c.held && !c.unhealthy && c.home.length > 0 && (!order?.length || order.includes(c.name))
+      && line > 0 && c.reached !== true && !(c.usedPercent !== undefined && c.usedPercent >= line);
+  });
+  if (free) return candidates.map(c => c.held ? { ...c, unhealthy: true } : c);
+  if (!observeOnly) debug.log('oauth.codex-account', 'holds-ignored', { held: held.map(c => c.name), why: 'no other account is free' }, { level: 'warn' });
+  return candidates;
 }
 
 function rotationCreditPace(candidates: readonly RotationCandidate[], now: number) {
@@ -658,6 +685,36 @@ function notifyCodexAccountEventWithUsage(
   }
 }
 
+const ROTATION_TOLD_MS = 86_400_000; // not-policy: a change that still holds is told again after a day
+const rotationToldHere = new Map<string, number>(); // only for a folder that cannot be written
+
+/** One small file per change «from → to» beside the account list, so every process of this computer knows what was told.
+ *  Runs are spread over several accounts, therefore each pair is remembered, not only the last account. */
+function rotationToldPlace(path: string, from: string, home: string | undefined): { readonly dir: string; readonly prefix: string } {
+  return { dir: join(dirname(path), 'codex-rotation-told'), prefix: `${createHash('sha256').update(`${from}\u0000${home ?? ''}`).digest('hex').slice(0, 16)}.` };
+}
+/** True for the one caller that has to tell this change. */
+function claimRotationNotice(path: string, from: string, home: string | undefined, to: string, now: number): boolean {
+  const { dir, prefix } = rotationToldPlace(path, from, home), file = join(dir, `${prefix}${encodeURIComponent(to)}`);
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try { if (now - statSync(file).mtimeMs >= ROTATION_TOLD_MS) rmSync(file, { force: true }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    try { closeSync(openSync(file, 'wx', 0o600)); } catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false; throw error; }
+    return true;
+  } catch {
+    const told = rotationToldHere.get(file);
+    if (told !== undefined && now - told < ROTATION_TOLD_MS) return false;
+    rotationToldHere.set(file, now);
+    return true;
+  }
+}
+/** The first account is in use again: leaving it the next time is a new change. */
+function forgetRotationNotices(path: string, from: string, home: string | undefined): void {
+  const { dir, prefix } = rotationToldPlace(path, from, home);
+  for (const file of rotationToldHere.keys()) if (file.startsWith(join(dir, prefix))) rotationToldHere.delete(file);
+  try { for (const name of readdirSync(dir)) if (name.startsWith(prefix)) rmSync(join(dir, name), { force: true }); } catch { /* nothing was told yet */ }
+}
+
 export function notifyCodexResetCreditConsumed(
   account: Pick<CodexAccountResolution, 'name'>,
   remainingCount: number | undefined,
@@ -791,7 +848,9 @@ export function inspectCodexRotation(
   const currentHomeInfo = effectiveCodexHome(current, loadTokens(current.storeKey, path), env);
   const currentHome = currentHomeInfo.home;
   const quotaRead = createQuotaSignalDecisionReader(now, deps.quotaRead);
-  const candidates = buildRotationCandidates(path, now, env, quotaRead);
+  const fleetNamed = effectiveCodexAccountName(env) ? [] : insteadOfDefault(path);
+  const accountOrder = fleetNamed.length ? orderWithoutDefault(accountOrderFromConfig(), fleetNamed) : accountOrderFromConfig();
+  const candidates = settleHolds(buildRotationCandidates(path, now, env, quotaRead), accountOrder, true);
   const currentSignalAttributable = signalAttributableToAccount(currentHomeInfo);
   const currentQuota = currentSignalAttributable && currentHome
     ? quotaRead(currentHome) : undefined;
@@ -802,8 +861,6 @@ export function inspectCodexRotation(
   const rawThreshold = rotationThresholdFromConfig();
   const thresholdPercentByAccount = rotationThresholdsByAccountFromConfig();
   const creditAccounts = codexCreditAccountsFromConfig();
-  const fleetNamed = effectiveCodexAccountName(env) ? [] : insteadOfDefault(path);
-  const accountOrder = fleetNamed.length ? orderWithoutDefault(accountOrderFromConfig(), fleetNamed) : accountOrderFromConfig();
   const decision = decideCodexRotation({
     current, explicit, enabled, disabledProvenance: rotationConfig.state, currentReached, currentUsedPercent, accountOrder, balanceKey: env.ELANOUS_SUBSTRATE === 'pod' && accountOrder?.length ? undefined : env.ELANOUS_RUN_ID?.trim(), accountWeights: accountWeightsForHost(), resetCreditAvailability: resetCreditAvailability(currentHome, now), thresholdPercent: rawThreshold, thresholdPercentByAccount, creditsAllowed: rotationCreditsGrant(candidates).allowed, creditReserve: codexCreditReserveFromConfig(), creditAccounts: creditAccounts.names, ...currentCredits, candidates, creditPace: rotationCreditPace(candidates, now),
   });
@@ -850,7 +907,7 @@ export function fleetNamedCodexAccounts(storePath: string = codexAccountReadStor
 function insteadOfDefault(storePath: string, observeOnly = false): string[] {
   const others = fleetNamedCodexAccounts(storePath);
   if (!others.length || !ownerMayUseDefault(observeOnly)) return others;
-  const home = buildRotationCandidates(storePath, Date.now(), {}).find(c => c.name === 'default')?.home;
+  const home = buildRotationCandidates(storePath, Date.now(), { NODE_ENV: process.env.NODE_ENV }).find(c => c.name === 'default')?.home;
   return home && !pinnedAccountExhausted(home, 'default') ? [] : others;
 }
 
@@ -869,7 +926,7 @@ export function codexAccountsWithoutLogin(storePath: string = codexAccountReadSt
 export function codexAccountsNow(storePath: string = codexAccountReadStorePath(authStorePath()), now = Date.now()) {
   const order = accountOrderFromConfig() ?? [], pays = codexCreditAccountsFromConfig().names, declared = loadLlmAccountPack().pack?.providers['openai-codex']?.accounts;
   const lines = { thresholdPercent: rotationThresholdFromConfig(), thresholdPercentByAccount: rotationThresholdsByAccountFromConfig() };
-  return buildRotationCandidates(storePath, now, {})
+  return buildRotationCandidates(storePath, now, { NODE_ENV: process.env.NODE_ENV })
     .filter(c => c.name !== 'default' || !fleetNamedCodexAccounts(storePath).length || ownerMayUseDefault())
     .map(c => ({ name: c.name, usedPercent: c.usedPercent, reached: c.reached, unhealthy: c.unhealthy,
       capPercent: order.length && !order.includes(c.name) ? 0 : codexAccountThresholdPercent(c.name, lines), mayPay: !!declared?.[c.name]?.credits || codexCreditAccountAllowed(c.name, pays) }));
@@ -914,7 +971,7 @@ function callerCodexLogin(env: NodeJS.ProcessEnv, storePath: string): CallerCode
   if (!home || !accounts.length) return { env };
   const owner = codexHomeOwner(home, accounts, storePath);
   if (!owner || owner === 'default') return { env };
-  const login = buildRotationCandidates(storePath, Date.now(), env).find(c => c.name === owner);
+  const login = settleHolds(buildRotationCandidates(storePath, Date.now(), env), orderWithoutDefault(accountOrderFromConfig(), accounts), true).find(c => c.name === owner);
   return !login || login.unhealthy || pinnedAccountExhausted(login.home, owner) ? { env } : { env: { ...env, ELANOUS_CODEX_ACCOUNT: owner, ELANOUS_CODEX_ACCOUNT_HOME: home }, name: owner };
 }
 
@@ -945,6 +1002,9 @@ export function resolveCodexAccountForRun(
   if (!blocked) {
     // A run pinned to `default` started when it was the only login here; it ends on the account it began with.
     if (reason !== 'pinned') assertDefaultWasNamed(account.name, login.name, storePath, reason === 'reset-credit-available', deps.observeOnly);
+    assertCodexAccountAllowed(account.name, undefined, deps.observeOnly);
+  } else if (testLiveActive()) {
+    // A test universe does not rotate, but `--test-live-llm` asks a real subscription: a ban of this host holds there too.
     assertCodexAccountAllowed(account.name, undefined, deps.observeOnly);
   }
   return account;
@@ -1008,6 +1068,10 @@ function decideCodexAccountForRun(
   //   (리뷰 should-fix: 테스트용 storePath 로 만든 핀이 운영 조회에 재사용될 수 있었다).
   const runId = env.ELANOUS_RUN_ID?.trim();
   const runKey = runId ? `${runId}\u0000${path}` : undefined;
+  const openAccounts = () => {
+    const fleetNamed = explicit ? [] : insteadOfDefault(path, deps.observeOnly);
+    return { fleetNamed, accountOrder: fleetNamed.length ? orderWithoutDefault(accountOrderFromConfig(), fleetNamed) : accountOrderFromConfig() };
+  };
   if (runKey) {
     const pinned = pinnedByRun.get(runKey);
     if (pinned) {
@@ -1034,24 +1098,26 @@ function decideCodexAccountForRun(
         && (pinnedRow ? namedEntryWithoutCredential(pinned.resolution.storeKey, pinnedRow)
           : !loadTokens(pinned.resolution.storeKey, codexOwnerMirrorAuthPath()));
       const unauthorized = isCodexUnauthorized(path, pinned.resolution.storeKey, codexHealthCredential(pinnedRow?.tokens ?? {}));
-      if (!exhausted && !mirrorExpired && !credentialGone && !unauthorized) { deps.onDecision?.('pinned'); if (!deps.observeOnly) noteCodexBillingDecision(pinned.creditReason); return pinned.resolution; }
+      // A held pin is let go only for an account that is free: with every one held, the run keeps the account it began with.
+      const held = isCodexAccountHeld(pinned.resolution.name)
+        && settleHolds(buildRotationCandidates(path, Date.now(), env), openAccounts().accountOrder, true).some(c => c.name === pinned.resolution.name && c.unhealthy);
+      if (!exhausted && !mirrorExpired && !credentialGone && !unauthorized && !held) { deps.onDecision?.('pinned'); if (!deps.observeOnly) noteCodexBillingDecision(pinned.creditReason); return pinned.resolution; }
       if (!deps.observeOnly) pinnedByRun.delete(runKey);
       if (!deps.observeOnly) debug.log('oauth.codex-account', 'pin-released',
-        { account: pinned.resolution.name, why: credentialGone ? 'credential-missing' : unauthorized ? 'unauthorized' : mirrorExpired ? 'mirror-expiring' : 'threshold-reached' }, { level: 'warn' });
+        { account: pinned.resolution.name, why: credentialGone ? 'credential-missing' : unauthorized ? 'unauthorized' : mirrorExpired ? 'mirror-expiring' : held ? 'brain-held' : 'threshold-reached' }, { level: 'warn' });
     }
   }
   const now = Date.now();
   const currentHomeInfo = effectiveCodexHome(current, loadTokens(current.storeKey, path), env);
   const currentHome = currentHomeInfo.home;
   const quotaRead = createQuotaSignalDecisionReader(now);
-  const candidates = buildRotationCandidates(path, now, env, quotaRead);
+  const { fleetNamed, accountOrder } = openAccounts();
+  const candidates = settleHolds(buildRotationCandidates(path, now, env, quotaRead), accountOrder, deps.observeOnly);
   const currentSignalAttributable = signalAttributableToAccount(currentHomeInfo);
   const currentQuota = currentSignalAttributable && currentHome ? quotaRead(currentHome) : undefined;
 
   const creditPace = rotationCreditPace(candidates, now);
   const creditsGrant = rotationCreditsGrant(candidates);
-  const fleetNamed = explicit ? [] : insteadOfDefault(path, deps.observeOnly);
-  const accountOrder = fleetNamed.length ? orderWithoutDefault(accountOrderFromConfig(), fleetNamed) : accountOrderFromConfig();
   const decision = decideCodexRotation({
     current,
     explicit,
@@ -1101,7 +1167,8 @@ function decideCodexAccountForRun(
   //   ⛔ 판정이 `reset-credit-available` 일 때만 닿는다 — 구독 남은 계정이 있으면(rotated) 여기 안 온다.
   if (decision.reason === 'reset-credit-available') void autoConsumeCodexResetCredit({ storePath: path });
   const resolved = applyRotation(current, decision);
-  if (resolved.source === 'rotated') {
+  if (resolved.source !== 'rotated') forgetRotationNotices(path, current.name, currentHome);
+  else if (claimRotationNotice(path, current.name, currentHome, resolved.name, now)) {
     notifyCodexAccountEventWithUsage('rotation', path, now,
       (usageSnapshot) => ({
         from: current.name,
@@ -1553,7 +1620,7 @@ export function resolveRunFallback(
       ?? (llm?.provider === 'openrouter' ? llm.model : undefined);
     // SUBSCRIPTION-EXHAUST-REROUTE — 크레딧 예비분에 닿은 «넘김»은 OpenRouter 가 먼저다(대표 OP 10-11: grok 이 아니다).
     //   운영 체인 `['codex-rotate','grok']` 에는 openrouter 칸이 없다 ⇒ 이 경로에만 codex 바로 뒤에 openrouter 를 끼운다
-    //   (나머지 칸은 그 뒤 · 키가 없으면 종전 체인으로). 모델은 `llm.openrouter.fallbackModel`, 없으면 «중» 기본 glm-5.3.
+    //   (나머지 칸은 그 뒤 · 키가 없으면 종전 체인으로). 모델은 `llm.openrouter.fallbackModel`, 없으면 «중» 기본 GLM.
     //   ⛔ 정책이 within-quota 면 체인 밖으로 안 나간다(종전 규칙 그대로).
     const reserveHit = snapshot.creditReserveHit;
     const reserveReroute = reserveHit !== undefined && codexPolicyAllowsFallback(quotaPolicy);

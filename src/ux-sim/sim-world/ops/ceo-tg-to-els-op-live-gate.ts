@@ -30,7 +30,7 @@ async function runGateScenario(ctx: SimWorldScenarioContext): Promise<SimWorldSc
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
-    id: 'CEO-TG-TO-ELS-OP-LIVE',
+    id: 'CEO-TG-TO-ELS-OP-LIVE-OPS',
     title: 'Gate verifies synthetic round trip and inactive failure',
     run: runGateScenario,
   },

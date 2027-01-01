@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-FC3B0C92DCCB4865AD5D-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A machine kept while the spot fleet ledger is busy is prepared on the next run after the ledger becomes free."
+    }
+  }
+}

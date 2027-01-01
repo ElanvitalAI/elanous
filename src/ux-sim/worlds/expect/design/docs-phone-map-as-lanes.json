@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-PHONE-MAP-AS-LANES": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "A phone reads the lane groups and opens their documents; a non-map stays a canvas."
+    }
+  }
+}

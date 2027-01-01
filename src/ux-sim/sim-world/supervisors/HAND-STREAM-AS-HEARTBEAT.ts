@@ -63,18 +63,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     try {
       const inbox = await stream.read();
       assert.match(new TextDecoder().decode(inbox.value), /event: inbox/);
+      await server.presenceWritten();
       assert.equal(pool()[0]?.heartbeatAt, now);
       assert.equal(pickPoolHand(pool(), 'TC'), undefined);
       now += policy.keepaliveMs;
       keepalive!();
       const ping = await stream.read();
       assert.equal(new TextDecoder().decode(ping.value), ': ka\n\n');
+      await server.presenceWritten();
       assert.equal(pool()[0]?.heartbeatAt, now);
       now += policy.silenceMs;
       assert.equal(pool()[0]?.heartbeatAt, undefined);
       keepalive!();
+      await server.presenceWritten();
       assert.equal(pool()[0]?.heartbeatAt, now);
     } finally { await stream.cancel(); }
+    await server.presenceWritten();
     assert.equal(pool()[0]?.heartbeatAt, undefined);
 
     let cadence: number | undefined;

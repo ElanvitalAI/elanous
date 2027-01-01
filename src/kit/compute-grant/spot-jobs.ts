@@ -21,7 +21,8 @@ export function pullPolicy({ heartbeat: beat, misses }: { heartbeat: number; mis
 const kinds = ['pregate', 'fleet-goal', 'land-repair', 'review', 'test-shard', 'mission', 'judge', 'rail-canary', 'heal-recipe', 'browser', 'office-check'] as const;
 export type SpotKind = typeof kinds[number];
 export interface SpotJob {
-  capsule?: 'subagent'; requirements?: string[]; risk?: Risk; id: string; kind: SpotKind; host: string; target?: string; ref: string; head: string; steps: unknown[];
+  /** the spot already holds this commit's history; the bundle starts after it */
+  base?: string; capsule?: 'subagent'; requirements?: string[]; risk?: Risk; id: string; kind: SpotKind; host: string; target?: string; ref: string; head: string; steps: unknown[];
   budget: number; deadline: number; bundle_url: string; sha256: string;
   policyHash: string; version: string;
 }

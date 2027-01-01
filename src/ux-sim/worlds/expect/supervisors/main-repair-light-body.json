@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-REPAIR-LIGHT-BODY": {
+      "expect": "green",
+      "reason": "Both branch capability and main repair placement, fallback and publication are checked.",
+      "greenSince": "2026-12-29"
+    },
+    "supervisors/GOAL-LAND-REPAIR-62682-PROOF": {
+      "expect": "green",
+      "reason": "The combined real conductor paths preserve branch capability and main repair fallback and publication.",
+      "greenSince": "2026-12-29"
+    },
+    "supervisors/GOAL-LAND-REPAIR-62728-PROOF": {
+      "expect": "green",
+      "reason": "The merged real conductor scenarios retain branch capability and execute the repair body.",
+      "greenSince": "2026-12-29"
+    },
+    "supervisors/MAIN-REPAIR-LIGHT-BODY-REST-U1": {
+      "expect": "green",
+      "reason": "Synthetic input reaches the real fleet batch entrypoint and executes the light-repair body",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

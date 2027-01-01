@@ -1,0 +1,6 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SERVICE-IN-ONE-FILE
+    module: src/ux-sim/sim-world/ops/service-in-one-file.ts
+    packages: [apps/desktop]

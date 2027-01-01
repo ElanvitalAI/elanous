@@ -18,7 +18,7 @@ describe('actual patrol with virtual clock and fake actuator', () => {
       const decisions: any[] = [];
       const deps: PatrolRunDeps = {
         now: () => new Date(now),
-        config: () => ({ mode: 'live', dormant: false, vmStartCommand: 'fake-start {host}', vmStopCommand: 'fake-stop {host}' }),
+        config: () => ({ mode: 'live', dormant: false, vmStartCommand: 'fake-start {host}', vmStopCommand: 'fake-stop {host}', policy: { preApprovedTestHosts: ['msb1'], cloudHosts: ['aws1'] } }),
         ledger: () => ['msb1', 'aws1'].map((host) => ({
           event: 'host-readiness-heartbeat' as const, at: new Date(now).toISOString(),
           heartbeat: { host, at: new Date(now).toISOString(), sshAvailable: true, maintenance: false, gateProtected: false, tools: {}, sample: { loadPercent: 10, load15Percent: 10, memoryAvailablePercent: 50, rootDiskUsedPercent: 50, tmpDiskUsedPercent: 50, load1: host === 'msb1' ? localLoad : 0.5 } },

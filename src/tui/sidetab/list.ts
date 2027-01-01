@@ -6,7 +6,7 @@ import {
   type SidetabRow,
   type SidetabScope,
 } from '../../sidetab-core/model.js';
-import { listPtyManifestRowsWithoutScreens, readPtyManifestScreens } from '../../pty-shell/pty-manifest.js';
+import { getPtyManifest, listPtyManifestRowsWithoutScreens, readPtyManifestScreens } from '../../pty-shell/pty-manifest.js';
 import { formatSidetabPeekLines } from './peek.js';
 import { isAgentSidetabRow, withAgentStates } from './agent-state.js';
 import { formatSidetabSectionFrame, type SidetabSectionId } from './sections.js';
@@ -46,8 +46,11 @@ export function readVisibleSidetabRows(
   const screens = new Map([...selectedScreens, ...readPtyManifestScreens(visible.flatMap((row) => {
     const id = ptyId(row); return id && id !== selectedId ? [id] : [];
   }))]);
-  const manifest = listPtyManifestRowsWithoutScreens();
-  const shown = new Map(manifest.flatMap((row) => { const screen = screens.get(row.id); return screen ? [[row.id, { ...row, ...screen }] as const] : []; }));
+  // Only visible rows can contribute agent state; don't scan the entire manifest on every paint.
+  const shown = new Map([...screens].flatMap(([id, screen]) => {
+    const row = getPtyManifest(id);
+    return row ? [[id, { ...row, ...screen }] as const] : [];
+  }));
   const snapshots = new Map([...screens].map(([id, screen]) => [id, screen.snapshot || screen.frame] as const));
   const enriched = withAgentStates(withSidetabPreviewSources(visible, snapshots), shown);
   indexes.forEach((index, i) => { plain[index] = enriched[i]!; });

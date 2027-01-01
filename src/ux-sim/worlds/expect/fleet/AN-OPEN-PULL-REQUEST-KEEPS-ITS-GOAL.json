@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/AN-OPEN-PULL-REQUEST-KEEPS-ITS-GOAL": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "A goal whose clock ran out keeps the number of its pull request and is not sent while that is open. Merged, its checks run on main and only what is red or unmeasured there goes on as the rest. Closed, it is free again."
+    }
+  }
+}

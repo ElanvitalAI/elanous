@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: OPEN-PR-COPY-NEVER-DROPPED
+    module: src/ux-sim/sim-world/supervisors/open-pr-copy-never-dropped.ts
+  - id: GOAL-LAND-REPAIR-62616-PROOF
+    module: src/ux-sim/sim-world/supervisors/open-pr-copy-never-dropped.ts

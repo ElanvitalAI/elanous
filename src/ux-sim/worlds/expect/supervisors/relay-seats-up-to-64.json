@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELAY-SEATS-UP-TO-64": {
+      "expect": "green",
+      "reason": "The shipped ops-value door accepts 40 codex seats, then the scene remeasures relay memory and connections with independent literals; a disabling mutation cannot verify as the requested result.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

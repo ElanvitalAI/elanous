@@ -1,0 +1,17 @@
+export const EVENT_RULE_TIME_KO: Record<string, string> = {
+  'At a reminder time': '정한 시간에 알려 주기',
+  'Reminder time follows the time zone of the phone receiving notices.': '알림을 받는 휴대전화의 현지 시간으로 알려 드려요.',
+  'Reminder time': '알림 시간',
+  'Reminder frequency': '반복',
+  'Reminder once': '한 번',
+  'Reminder on selected days': '선택한 요일마다',
+  'Reminder date': '알림 날짜',
+  'Reminder days': '알림 요일',
+  'Reminder Sunday': '일',
+  'Reminder Monday': '월',
+  'Reminder Tuesday': '화',
+  'Reminder Wednesday': '수',
+  'Reminder Thursday': '목',
+  'Reminder Friday': '금',
+  'Reminder Saturday': '토',
+};

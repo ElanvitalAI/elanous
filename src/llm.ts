@@ -14,6 +14,7 @@ export {
 import { resolveToolCallRepair } from './core-turn/tool-call-repair.js';
 import { foreignKeyIssuer } from './llm/key-issuer.js';
 import { textOnly } from './llm/stream-text.js';
+import { mayAnswer, NO_WORDS_ONLY_BRAIN, wordsOnlyBrain } from './llm/words-only.js';
 import { createSideEffectBudget, createStationarityTracker, retractedTargetOf, sideEffectFallbackSummary, sideEffectSummaryPrompt, takeDriveContinuation, toolFreshnessToken, stationarityFallbackSummary, stationarityNudgeNote, stationaritySummaryPrompt } from './llm/seat-action-stationarity.js';
 import { resolveModelProfile, type ModelProfile } from './llm-model-profiles.js';
 import { resolveRequestMaxTokens } from './llm/output-budget.js';
@@ -25,7 +26,7 @@ import { wellFormedLLMMessages } from './llm-wellformed.js';
 import { checkDepthRequirement, injectDepthGateIntoSupplement, type WorkDifficulty } from './llm/work-depth.js';
 import { truncateOutput } from './output-truncation.js';
 import { createHash, randomUUID } from 'node:crypto';
-import { isTestUniverseFakeProviderName, testFakeLlmDefaultSelected, testFakeLlmFencesInjectedProvider, testFakeLlmEnabled, testFakeLlmProvider } from './ux-sim/fake-llm.js';
+import { isSimFakeRouterProvider, isTestUniverseFakeProviderName, testFakeLlmDefaultSelected, testFakeLlmFencesInjectedProvider, testFakeLlmEnabled, testFakeLlmProvider } from './ux-sim/fake-llm.js';
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { globalAnchorPath } from './prompt-library/universal-preamble.js';
@@ -50,10 +51,12 @@ import {
 } from './config.js';
 import { StaticLeaseExpiredError } from './secret/static-lease-consumer.js';
 import { debug, getAmbientSessionId, redactSecrets, redactSecretText } from './debug/log.js';
+import { isRoomTurn } from './rooms/room-talk.js';
 import { emitTurnLife } from './debug/turn-life.js';
 import { llmObserveSend, notifyRequest, withLlmCallContext } from './session-runtime/llm-call-gateway.js';
 import { onUrgentSteer, urgentSteerVersion } from './session/urgent-steer.js';
 import { estimateMessagesTokens, estimateTokens } from './tokens.js';
+import { pageResultForModel } from './browser-shared/page-result-for-model.js';
 import { isVerifiedOpenGatewayModel } from './llm/opengateway-models.js';
 import { timelyRouterBaseUrl } from './llm/timelyrouter-credential.js';
 import { codexAccountReadStorePath } from './oauth/codex-owner-mirror.js';
@@ -98,10 +101,14 @@ import { shellOnlySearches } from './llm/shell-search.js';
 import { defaultFamilyToolPolicy, isUnmeasuredTamedFamily, resolveUnifiedTurnPolicy } from './llm/family-tool-policy.js';
 import { isZaiCodingPlanUrl, makeZaiCodingPlanProvider, ZAI_CREDENTIAL_MISSING_REASON, zaiCodingPlanAvailable, zaiLimitStopsRetry, zaiStandsBy } from './llm/zai-coding-plan.js';
 import { glmDefaultModel } from './model-tier/llm-tier-map.js';
+import { GLM_OPENROUTER_MODEL } from './kit/resource-facts/glm-model.js';
+import { repairBodyEffort } from './kit/brain-door/body-effort.js';
 import { makeHqProxyProvider } from './llm/hq-proxy-provider.js';
-import { acpLlmProviderForModel, isAcpRouteName } from './llm/acp-llm/route.js';
+import { acpLlmProviderForModel, isAcpRouteName, outsideProgramSkipLine } from './llm/acp-llm/route.js';
 import { ACP_LLM_BACKENDS, acpBackendInstalled, isAcpLlmBackendId, parseAcpModelRef } from './llm/acp-llm/backends.js';
+import { insideWriteWall } from './agent/write-wall.js';
 import { isolatedBrain, isTestLiveProvider, testLiveActive } from './cli/test-live-llm.js';
+import { mayStartPaying, notePaidTurn, paidRefusalLine, sayPaidSwitch, useOfCall } from './llm/paid-use.js';
 import { liveSubscriptionFallback, type SubscriptionFallbackStep } from './llm/acp-llm/subscription-fallback.js';
 import { isOpenRouterDeepSeekWireModel, nonEmptyReasoningDetails, openRouterDeepSeekCatalogEffort, openRouterDeepSeekEffort, openRouterDeepSeekRequestExtras, openRouterNeedsKimiToolSchema } from './llm/openrouter-deepseek.js';
 import { resolveModelAlias } from './intelligence-map/model-alias.js';
@@ -120,6 +127,7 @@ import { mintTurnUri } from './mss/uri/builder.js';
 import type { TurnUri } from './mss/uri/brand.js';
 import { acceptsToolResultImage, glmVisionFact, isVisionCapableModel, openRouterVisionFact } from './llm-vision-capability.js';
 import { lookupOpenRouterVision } from './llm/openrouter-vision-lookup.js';
+import { NO_LIMIT_TALK, PROGRESS_NOTE, progressNoteDue } from './llm/progress-note.js';
 import {
   maybeCaptureDecision,
   type TurnCheckpointLoopSnapshot,
@@ -3431,6 +3439,8 @@ function buildLocalProvider(opts: {
     async *streamChat(messages, opts = {}) {
       const requestedModel = opts.model || defaultModel;
       const { baseUrl, modelId } = resolveLocalLlmBase(requestedModel, baseUrlOverride);
+      // A key means somebody counts the use, wherever it answers.
+      opts.beforeRequest?.(!apiKey && (require('./els/hosts.js') as typeof import('./els/hosts.js')).isTailnetOrLoopback(URL.parse(baseUrl)?.hostname ?? '') ? 'local' : 'local:other-address', modelId);
       const url = baseUrl.endsWith('/chat/completions')
         ? baseUrl
         : `${baseUrl.replace(/\/$/, '')}/chat/completions`;
@@ -4121,6 +4131,8 @@ export type FallbackCandidateSkipReason =
   /** GUARDIAN-BRAIN-ROUTER — the guardian's brain door holds this provider on this host now (not signed in · window closed until
    *  its reset · a recent failure of its class) — the ladder walks past it instead of spending the turn on it. */
   | 'brain-held'
+  /** MAKER-WRITE-WALL — a separate program (claude · agy) keeps its sign-in in a home this step may not write. */
+  | 'outside-program'
   /** NO-SILENT-PAID-FALLBACK — the turn began on a subscription and this one costs credits (llm/accounts.yaml fallback_credits). */
   | 'paid-not-allowed';
 
@@ -4148,6 +4160,8 @@ function subscriptionCandidate(step: SubscriptionFallbackStep): { provider: LLMP
   const onPlan = step.provider === 'glm' ? zaiStandsBy() : authKindForProvider(step.provider, step.model) === 'oauth';
   if (!step.provider.startsWith('acp:') && !onPlan) return { reason: 'not-subscription' };
   const provider = providerByName(step.provider);
+  if (step.provider.startsWith('acp:') && onPlan && insideWriteWall()) return { reason:
+    (require('./kit/brain-door/llm-hook.js') as typeof import('./kit/brain-door/llm-hook.js')).brainOutHere(step.provider) ? 'brain-held' : 'outside-program' };
   if (!provider || !standsBy(provider)) return { reason: 'not-available' };
   if ((require('./kit/brain-door/llm-hook.js') as typeof import('./kit/brain-door/llm-hook.js')).brainOutHere(step.provider))
     return { reason: 'brain-held' };
@@ -4168,11 +4182,13 @@ function brainPaid(name: string): boolean {
   if (name === 'glm') return !zaiStandsBy();
   return (require('./kit/resource-facts/paid-provider.js') as typeof import('./kit/resource-facts/paid-provider.js')).paysCredits(name);
 }
-const startsPaying = (from: string, to: string): boolean => !brainPaid(from) && brainPaid(to);
+/** A paid brain that can really answer: only then was it chosen to pay. One without a key («openai» as the name of a setting) was not. */
+const chosenToPay = (name: string): boolean => brainPaid(name) && !!PROVIDERS[name] && standsBy(PROVIDERS[name]!);
+const startsPaying = (from: string, to: string): boolean => from !== to && !chosenToPay(from) && brainPaid(to);
 
 /** The line a person sees at a switch: moving from a subscription to a paid brain says so. */
-function providerSwitchLine(from: string, to: string, why: string): string {
-  return startsPaying(from, to) ? `⚠ 구독 ${from} 실패(${why}) → 유료 ${to} 로 이어감 — 사용한 만큼 돈이 듭니다` : `⚠ 공급자 전환: ${from} → ${to} (${why})`;
+function providerSwitchLine(from: string, to: string, why: string, model?: string): string {
+  return startsPaying(from, to) ? `⚠ ${brainPaid(from) ? '' : '구독 '}${from} 실패(${why}) → 유료 ${to}${model ? `(${model})` : ''} 로 이어감 — 사용한 만큼 돈이 듭니다` : `⚠ 공급자 전환: ${from} → ${to} (${why})`;
 }
 
 /** @internal test seam — the line shown at a provider switch. */
@@ -4218,13 +4234,13 @@ function explainFallbackCandidates(
     return { candidates, skipped };
   }
   const seen = new Set<string>();
-  const { paidFallbackAllowed } = require('./kit/resource-facts/paid-provider.js') as typeof import('./kit/resource-facts/paid-provider.js');
   const paid = brainPaid;
-  // A turn that really started on a paid brain was asked to spend; every other one may not start spending by itself.
+  // A turn that really started on a paid brain was asked to spend; every other one starts spending only when its use may (PAID-ROAD-BY-USE).
   const [first] = attemptedProviders;
-  const mayPay = !!first && paid(first) && !!PROVIDERS[first] && standsBy(PROVIDERS[first]!) || paidFallbackAllowed();
+  const chosen = !!first && chosenToPay(first);
+  const mayPay = !opts.subscriptionOnly && (chosen || mayStartPaying(opts).allowed);
   // Other subscriptions come before a paid step (12-22: GLM's 429 went straight to OpenRouter credits, no subscription was asked).
-  if (!(first && paid(first)) && providerNamesFromFallbackChain(chain).some(paid)) for (const step of liveSubscriptionFallback().steps) {
+  if (!chosen && providerNamesFromFallbackChain(chain).some(paid)) for (const step of liveSubscriptionFallback().steps) {
     if (attemptedProviders.has(step.provider)) continue;
     const check = subscriptionCandidate(step);
     if ('reason' in check) { skipped.push({ step: `route:${step.route}`, provider: step.provider, reason: check.reason }); continue; }
@@ -4268,7 +4284,7 @@ function remainingFallbackProviderNames(
   opts: LLMOpts & { provider?: LLMProvider },
 ): string[] {
   if (testFakeLlmDefaultSelected()) return [];
-  return explainFallbackCandidates(attemptedProviders, opts).candidates;
+  return mayAnswer(explainFallbackCandidates(attemptedProviders, opts).candidates, opts);
 }
 
 /** 폴백 후보를 고르는 «그 순간»에 빠진 칸과 이유를 남긴다 — `provider-fallback-exhausted` 가
@@ -4279,7 +4295,7 @@ function explainAndLogFallbackCandidatesDetails(
   context: { failedProvider: string; turn?: number },
   chain?: readonly string[],
 ): { candidates: string[]; skipped: FallbackCandidateSkip[] } {
-  const { candidates, skipped } = explainFallbackCandidates(attemptedProviders, opts, chain);
+  const { candidates: all, skipped } = explainFallbackCandidates(attemptedProviders, opts, chain), candidates = mayAnswer(all, opts);
   debug.log('llm.router', 'fallback-candidates', {
     ...(context.turn !== undefined ? { turn: context.turn } : {}),
     failedProvider: context.failedProvider,
@@ -4299,9 +4315,16 @@ function explainAndLogFallbackCandidates(
 }
 
 /** The line a person reads when only paid brains were left. */
-function paidStopReason(skipped: readonly FallbackCandidateSkip[]): string | undefined {
+function paidStopReason(skipped: readonly FallbackCandidateSkip[], opts: LLMOpts): string | undefined {
   const names = [...new Set(skipped.filter(s => s.reason === 'paid-not-allowed').map(s => s.provider))];
-  return names.length ? `구독을 쓸 수 없어 기다립니다 — 유료 두뇌(${names.join(', ')})로는 자동으로 넘어가지 않습니다. 쓰려면 /model 로 직접 고르세요` : undefined;
+  const outside = [...new Set(skipped.filter(s => s.reason === 'outside-program').map(s => outsideProgramSkipLine(s.provider!)))];
+  const lines = [...outside, ...(names.length ? [paidRefusalLine(names as string[], useOfCall(opts))] : [])];
+  return lines.length ? lines.join(' ') : undefined;
+}
+
+/** @internal test seam — what a person reads when a turn that began on `attempted` has nobody left. */
+export function _stopReasonForTest(attempted: readonly string[], opts: LLMOpts = {}): string | undefined {
+  return paidStopReason(explainFallbackCandidates(new Set(attempted), opts).skipped, opts);
 }
 
 function podNoUsableProviderReason(
@@ -4334,8 +4357,9 @@ export function openCircuitAlternative(active: string, chain: readonly string[],
 export function _explainAndLogFallbackCandidatesForTest(
   attempted: readonly string[],
   chain: readonly string[],
+  opts: LLMOpts = {},
 ): string[] {
-  return explainAndLogFallbackCandidates(new Set(attempted), {}, { failedProvider: attempted[0] ?? 'none' }, chain);
+  return explainAndLogFallbackCandidates(new Set(attempted), opts, { failedProvider: attempted[0] ?? 'none' }, chain);
 }
 
 function terminalFallbackVerdict(
@@ -4344,7 +4368,8 @@ function terminalFallbackVerdict(
   reason: string,
 ): ProviderFallbackTerminalVerdict {
   const unavailablePodChain = reason.startsWith('no-usable-provider:');
-  if (!unavailablePodChain && (verdict.action === 'stop' || verdict.action === 'exhaust')) return verdict;
+  // An exhausted chain carries its own bare words; a refusal that says why and what to do goes to the caller instead.
+  if (!unavailablePodChain && (verdict.action === 'stop' || (verdict.action === 'exhaust' && reason === verdict.reason))) return verdict;
   return { action: 'exhaust', category: verdict.category, attempts, reason };
 }
 
@@ -4366,7 +4391,7 @@ function acpRoutePinned(name: string): boolean {
 /** TUI-400-AUTOHEAL-FALLBACK — 같은 턴에서 `failedProviders` 가 실패했을 때 `llm.fallbackChain`(⊕ auto 후보)의
  *  «다음» 공급자. 턴 안 폴백과 같은 해석(`explainFallbackCandidates`)을 그대로 쓴다 — 체인을 따로 읽지 않는다. */
 export function nextTurnFallbackProvider(failedProviders: readonly string[]): LLMProvider | undefined {
-  return firstAvailableFallbackProvider(new Set(failedProviders), {});
+  return firstAvailableFallbackProvider(new Set(failedProviders), { usageRole: 'main' });
 }
 
 function firstAvailableFallbackProvider(attempted: ReadonlySet<string>, opts: LLMOpts): LLMProvider | undefined {
@@ -5048,16 +5073,17 @@ async function streamLLMCore(
   onChunk: (delta: string, full: string) => void,
   opts: StreamLLMOpts = {},
 ): Promise<string> {
+  if (opts.wordsOnly && (opts.tools?.length || opts.serverTools)) throw new Error(NO_WORDS_ONLY_BRAIN);
   const started = Date.now();
-  // NODE_ENV=test chooses a fake default, but an injected fixture provider
-  // owns this turn. Explicit fake and sim-world switches still forbid using it.
+  // An injected fake-mode simulation router may supply its fixture; all other
+  // injected providers remain fenced in explicit fake and sim-world modes.
   // Same contract as streamLLMWithTools (#36949) — preferExplicitProvider stays
   // the session-turn pin and is not required for a direct fixture injection.
   const forcedFake = testFakeLlmFencesInjectedProvider();
   const fakeDefault = testFakeLlmDefaultSelected()
-    && (!(opts.provider ?? opts.initialProvider) || forcedFake);
-  // Explicit fake/sim selection fences every injection path, including the
-  // session-turn pin. A plain test default still yields to an injected provider.
+    && (!(opts.provider ?? opts.initialProvider) || (forcedFake && !isSimFakeRouterProvider(opts.provider ?? opts.initialProvider)));
+  // The session-turn pin remains fenced except for an identified fake router.
+  // A plain test default still yields to an injected provider.
   let activeProvider = fakeDefault
     ? testUniverseProvider()
     : opts.provider ?? opts.initialProvider ?? await resolveDefaultProviderAsync(opts.model);
@@ -5074,6 +5100,17 @@ async function streamLLMCore(
       modelOverride ?? activeProvider.defaultModel,
     );
     activeProvider = finalized.provider;
+    if (opts.wordsOnly && !wordsOnlyBrain(activeProvider.name)) {
+      // The last look before anything is sent: a brain with hands of its own hands the call on, or nobody answers.
+      attemptedProviders.add(activeProvider.name);
+      const next = opts.provider || opts.initialProvider ? undefined : firstAvailableFallbackProvider(attemptedProviders, opts);
+      debug.log('llm.router', 'words-only', { passedOver: activeProvider.name, to: next?.name ?? null });
+      if (!next) throw new Error(NO_WORDS_ONLY_BRAIN);
+      activeProvider = next;
+      modelOverride = undefined;
+      attemptedProviders.add(next.name);
+      continue;
+    }
     const activeModel = finalized.model;
     const maxTokens = requestMaxTokens(activeProvider, activeModel, opts);
     logLlmProviderSelection(activeProvider);
@@ -5088,12 +5125,16 @@ async function streamLLMCore(
       provider: activeProvider.name, model: activeModel, site: opts.usageSite ?? 'stream-llm',
     }, { level: 'warn' });
     let answeredModel: string | null = activeModel;
+    let resolvedAccount: string | undefined;
     const effectiveOpts = { ...opts, onResolvedProvider: (name: string, model: string) => {
       answeredModel = model;
       opts.onResolvedProvider?.(name, model);
     }, onUnnamedAnswer: (name: string) => {
       answeredModel = null;
       opts.onUnnamedAnswer?.(name);
+    }, onAccount: (account: string) => {
+      resolvedAccount = account;
+      opts.onAccount?.(account);
     }, ...(maxTokens !== undefined ? { maxTokens } : {}),
       llmCallSelectionSource: opts.llmCallSelectionSource ?? (modelOverride === undefined && attemptedProviders.size > 1 ? 'fallback'
         : opts.preferExplicitProvider || opts.initialProvider || opts.sessionId ? 'session'
@@ -5186,14 +5227,21 @@ async function streamLLMCore(
       ...(opts.sessionId ? { sessionId: opts.sessionId } : {}),
     });
     if (err instanceof StreamTotalTimeoutError) {
+      const reason = sanitizeProviderFailureReason(err.message);
+      const reportAccount = activeProvider.name === 'openai-codex' ? (resolvedAccount ?? effectiveCodexAccountName()) : undefined;
+      if (!opts.signal?.aborted && activeProvider.name !== 'test-fake-llm' && !forcedFake) (require('./kit/brain-door/llm-hook.js') as typeof import('./kit/brain-door/llm-hook.js')).reportLlmProviderFailure(activeProvider.name, activeModel, reason, 'llm.turn', reportAccount);
       debug.log('llm.router.error', 'streamLLM', {
         provider: activeProvider.name, model: activeModel,
-        durationMs: Date.now() - started, message: sanitizeProviderFailureReason(err.message),
+        durationMs: Date.now() - started, message: reason,
       }, { level: 'error' });
       throw err;
     }
     if (opts.signal?.aborted) {
       // Stopped by the caller: no other brain takes the question over.
+      debug.log('llm.router.error', 'streamLLM', {
+        provider: activeProvider.name, model: activeModel,
+        durationMs: Date.now() - started, message: sanitizeProviderFailureReason(err?.message || String(err)),
+      }, { level: 'info' });
       debug.log('llm.stream', 'stopped', { provider: activeProvider.name, model: activeModel, textChars: full.length });
       throw err;
     }
@@ -5210,6 +5258,7 @@ async function streamLLMCore(
           kind: err.kind,
         }, { level: 'warn' });
         (await import('./session-runtime/provider-circuit.js')).recordProviderFailure(activeProvider.name, 'overload-failover', Date.now());
+        if (startsPaying(activeProvider.name, switched.name)) sayPaidSwitch(opts, providerSwitchLine(activeProvider.name, switched.name, err.kind ?? 'overloaded', switched.defaultModel));
         activeProvider = switched;
         modelOverride = undefined;
         attemptedProviders.add(activeProvider.name);
@@ -5217,8 +5266,9 @@ async function streamLLMCore(
       }
     }
     const reason = sanitizeProviderFailureReason(err?.message || String(err));
+    const reportAccount = activeProvider.name === 'openai-codex' ? (resolvedAccount ?? effectiveCodexAccountName()) : undefined;
     // GUARDIAN-BRAIN-ROUTER — the receptor: this provider failed on this host (classified there · fail-soft · not on an abort)
-    if (!opts.signal?.aborted && activeProvider.name !== 'test-fake-llm' && !forcedFake) (require('./kit/brain-door/llm-hook.js') as typeof import('./kit/brain-door/llm-hook.js')).reportLlmProviderFailure(activeProvider.name, activeModel, reason);
+    if (!opts.signal?.aborted && activeProvider.name !== 'test-fake-llm' && !forcedFake) (require('./kit/brain-door/llm-hook.js') as typeof import('./kit/brain-door/llm-hook.js')).reportLlmProviderFailure(activeProvider.name, activeModel, reason, 'llm.turn', reportAccount);
     debug.log('llm.router.error', 'streamLLM', {
       provider: activeProvider.name,
       model: activeModel,
@@ -5228,7 +5278,7 @@ async function streamLLMCore(
       ...(isAuthRejectionError(err) ? { authRejected: true } : {}),
     }, { level: opts.signal?.aborted ? 'info' : 'error' });
     // ACP-LLM-PR3-TUI-ROUTE — an ACP route is pinned like an explicit provider: its own error, no fallback.
-    if (opts.provider || activeProvider.name === 'test-fake-llm' || forcedFake || acpRoutePinned(activeProvider.name)) {
+    if (opts.provider || (activeProvider.name === 'test-fake-llm' && !opts.initialProvider) || forcedFake || acpRoutePinned(activeProvider.name)) {
       debug.log('llm', 'outcome', { provider: activeProvider.name, status: 'error', kind: 'streamLLM', durationMs: Date.now() - started });
       throw err;
     }
@@ -5252,6 +5302,7 @@ async function streamLLMCore(
         ...(opts.model ? { modelOverrideDropped: opts.model } : {}),
       }, { level: 'warn' });
       (await import('./session-runtime/provider-circuit.js')).recordProviderFailure(activeProvider.name, verdict.category, Date.now());
+      if (startsPaying(activeProvider.name, fallback.name)) sayPaidSwitch(opts, providerSwitchLine(activeProvider.name, fallback.name, verdict.category, fallback.defaultModel));
       activeProvider = fallback;
       modelOverride = undefined;
       attemptedProviders.add(activeProvider.name);
@@ -5270,7 +5321,7 @@ async function streamLLMCore(
       throw err;
     }
     const terminal = terminalFallbackVerdict(verdict, blockedProviders,
-      noUsableProviderReason ?? paidStopReason(fallbackPlan.skipped) ?? 'fallback candidates exhausted');
+      noUsableProviderReason ?? paidStopReason(fallbackPlan.skipped, opts) ?? 'fallback candidates exhausted');
     const screenError = formatProviderFallbackOutput(terminal);
     const finalText = full.length > 0 ? `${full}\n\n${screenError}` : screenError;
     const finalDelta = finalText.slice(full.length);
@@ -5280,8 +5331,10 @@ async function streamLLMCore(
       reason: terminal.reason,
       ...(fallback ? { skippedFallbackProvider: fallback.name, emittedChars: full.length } : {}),
     }, { level: 'error' });
-    onChunk(finalDelta, finalText);
     debug.log('llm', 'outcome', { provider: activeProvider.name, status: 'fallback-exhausted', kind: 'streamLLM', durationMs: Date.now() - started });
+    // Only a person can tell this line from an answer. A program would keep it as a summary, a note or a verdict, so it gets the error.
+    if (!opts.personReads) throw new ProviderFallbackError(terminal, err);
+    onChunk(finalDelta, finalText);
     return finalText;
   }
 }
@@ -5841,7 +5894,7 @@ export const MISSION_COMPACT_REREAD_HINT = [
 	 *
 	 *  grok is on this list so it no longer collapses into `default`.
 	 *  Pair: `MAX_TURNS_BUDGET_KEYS` in user-config.ts (override seam). */
-	export const NAMED_MAX_TURNS_FAMILIES = ['claude', 'codex', 'gemini', 'grok', 'openrouter'] as const;
+	export const NAMED_MAX_TURNS_FAMILIES = ['claude', 'codex', 'gemini', 'grok', 'openrouter', 'agy'] as const;
 	type NamedMaxTurnsFamily = typeof NAMED_MAX_TURNS_FAMILIES[number];
 	type FamilyMaxTurnsKey = NamedMaxTurnsFamily | 'default';
 
@@ -5879,13 +5932,17 @@ export const MISSION_COMPACT_REREAD_HINT = [
 	 *  자식이 6시간에 런 9개에서 마감 구간 도구 거부 25회(`tool-loop.synthesis-phase.tool-rejected`
 	 *  maxTurns=20). openrouter(kimi·glm·qwen)는 군이 'other' 라 잔여 default 20 으로 새던 것을
 	 *  provider 칸으로 뺐다. cost/balanced 는 명시적 저예산 모드라 유한하게 둔다(openrouter 는 codex 값).
-	 *  gemini · default(local 등)는 함수호출 병리 기록이 있어 이 판에서 안 연다. */
+	 *  gemini · default(local 등)는 함수호출 병리 기록이 있어 이 판에서 안 연다.
+	 *
+	 *  2026-12-29 — `acp:agy` hands us one tool call for each round, also when its model asked for many at once, and it fell on the residual 20: a body that
+	 *  had to read twenty files had its last two reads refused and ended with an empty answer (13 of 16 jobs), while codex reads them in two rounds without a
+	 *  cap. Counted in calls, so its numbers are larger; finite, because of the record of gemini above. */
 	const ANSWER_PRIORITY_MAX_TURNS: Record<
 	  'cost' | 'balanced' | 'quality' | 'exhaustive',
 	  Record<FamilyMaxTurnsKey, number>
 	> = {
-	  cost:       { claude: 6,  codex: 6,  gemini: 4,  grok: 4,  openrouter: 6,  default: 4 },
-	  balanced:   { claude: 12, codex: 12, gemini: 8,  grok: 6,  openrouter: 12, default: 6 },
+	  cost:       { claude: 6,  codex: 6,  gemini: 4,  grok: 4,  openrouter: 6,  agy: 6,  default: 4 },
+	  balanced:   { claude: 12, codex: 12, gemini: 8,  grok: 6,  openrouter: 12,  agy: 40, default: 6 },
 	  // gemini quality bumped 8 → 16 (2026-05-04) after self-debug session
 	  // showed function-call-only pathology exhausting the 8-turn budget
 	  // before W5-G could fire (needs noContentReadTurnStreak >= 4 + at
@@ -5906,8 +5963,8 @@ export const MISSION_COMPACT_REREAD_HINT = [
 	  // headroom claude exhaustive gives the default-family models, so
 	  // a typical 4-step setup with 2-3 long installs + Verify + final
 	  // synthesis comfortably fits inside the synthesis-phase window.
-	  quality:    { claude: 24, codex: 0,  gemini: 16, grok: 0,  openrouter: 0, default: 20 },
-	  exhaustive: { claude: 50, codex: 0,  gemini: 24, grok: 0,  openrouter: 0, default: 12 },
+	  quality:    { claude: 24, codex: 0,  gemini: 16, grok: 0,  openrouter: 0,  agy: 200, default: 20 },
+	  exhaustive: { claude: 50, codex: 0,  gemini: 24, grok: 0,  openrouter: 0,  agy: 400, default: 12 },
 	};
 
 	/** Resolve the family default maxTurns from user-config. Resolution
@@ -5923,6 +5980,7 @@ export const MISSION_COMPACT_REREAD_HINT = [
 	  //   openai-codex 의 모델은 군이 'gpt' 이고, openrouter 의 kimi·glm·qwen 은 군이 'other' 라 잔여 'default' 로 샌다.
 	  const familyKey = providerName === 'openai-codex' ? 'codex'
 	    : providerName === 'openrouter' ? 'openrouter'
+	    : providerName === 'acp:agy' ? 'agy'
 	    : familyMaxTurnsKey(modelFamily);
 	  // Per-family explicit override wins (incl. null/0 = unlimited).
 	  const override = cfg.llm.maxTurns?.[familyKey];
@@ -7756,7 +7814,7 @@ function toolResultContentForCall(toolName: string, result: unknown, inlineLimit
       ? JSON.stringify(result)
       : (result as { output: string }).output;
   } else {
-    content = typeof result === 'string' ? result : JSON.stringify(result);
+    content = typeof result === 'string' ? result : JSON.stringify(pageResultForModel(result, inlineLimitBytes));
   }
   if (!Number.isFinite(inlineLimitBytes) || inlineLimitBytes === undefined || inlineLimitBytes <= 0) return content;
   const safeToolName = toolName.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48) || 'tool';
@@ -7796,9 +7854,9 @@ function summarizeExecutionCommand(
       : [];
     return command.length > 0 ? command.join(' ') : 'RunShell(...)';
   }
-  if (name === 'Bash') {
+  if (name === 'Bash' || name === 'PowerShell') {
     const command = typeof args.command === 'string' ? args.command.trim() : '';
-    return command || 'Bash(...)';
+    return command || `${name}(...)`;
   }
   return null;
 }
@@ -8216,6 +8274,7 @@ const INSPECT_ACTION_TOOLS = new Set([
   'Edit',
   'Write',
   'Bash',
+  'PowerShell',
   'RunShell',
   'Agent',
   'UpdatePlan',
@@ -8232,6 +8291,7 @@ const VERIFY_ACTION_TOOLS = new Set([
   'Write',
   'RunShell',
   'Bash',
+  'PowerShell',
   'Agent',
   'ScheduleWakeup',
   'skill_exec',
@@ -8248,6 +8308,7 @@ const EXECUTION_ACTION_TOOLS = new Set([
   ...ACTION_PHASE_OPS_TOOLS,
   'RunShell',
   'Bash',
+  'PowerShell',
   'Agent',
   'UpdatePlan',
   'Plan',
@@ -8265,6 +8326,7 @@ const REPAIR_ACTION_TOOLS = new Set([
   'Write',
   'RunShell',
   'Bash',
+  'PowerShell',
   'Agent',
   'UpdatePlan',
   'Plan',
@@ -8328,13 +8390,13 @@ function isSearchOnlyTurn(
  *  analysis path while preserving substantive answer quality. */
 // PROJECT-CHAT-READ — a project chat reads its files through project_read / project_relations (Read refuses .xlsx);
 // those are content reads too, so W5-G counts only steps that read nothing (tool discovery · clock · search).
-const CONTENT_READ_TOOLS = new Set(['Read', 'Edit', 'Write', 'Lsp', 'project_read', 'project_relations']);
+const CONTENT_READ_TOOLS = new Set(['Read', 'Edit', 'Write', 'Lsp', 'project_read', 'project_relations', 'read_design_document']);
 function isNoContentReadTurn(
   pendingCalls: Array<{ id: string; name: string; args: Record<string, unknown> }>,
 ): boolean {
   // A shell step that reads, edits, tests or commits is work, not search (12-23: implement runs that work through Bash were ended after
   // four such steps and told their tools were used up; 295 cuts in one day on one server).
-  return pendingCalls.length > 0 && pendingCalls.every((call) => call.name === 'Bash' || call.name === 'RunShell'
+  return pendingCalls.length > 0 && pendingCalls.every((call) => call.name === 'Bash' || call.name === 'PowerShell' || call.name === 'RunShell'
     ? shellOnlySearches(call.args.command) : !CONTENT_READ_TOOLS.has(call.name));
 }
 /** W5-G classification, for scenes that prove which steps count as a content read (PROJECT-CHAT-READ). */
@@ -8405,7 +8467,8 @@ function getExplorationThreshold(
   //   출력하는 stall 을 막던 taming 레거시(§7020 주석·8캡과 동일 계열). 현대 프론티어는
   //   조기 컷(4~5턴)이 오히려 자유 조사를 끊는다 → 실제 예산(maxTurns hard-stop)/
   //   compaction 만 backstop 으로 두고 스트릭 컷은 면제(∞). 레거시 provider 만 taming 유지.
-  if (isFrontierExplorationFamily(modelFamily)) return Number.POSITIVE_INFINITY;
+  // SUBAGENT-NO-LIMITS: a loop without a turn limit has no search limit either (a GLM body lost its search tools mid-work).
+  if (isFrontierExplorationFamily(modelFamily) || maxTurns === Infinity) return Number.POSITIVE_INFINITY;
   const base = getExplorationSynthesisThreshold(maxTurns);
   return looksLikeStructuralAnalysis(messages) ? base + 1 : base;
 }
@@ -8639,8 +8702,8 @@ export function logAgentTurnUsage(model: string | null, usage: LLMUsage | 'unmea
     const rawCost = costFields?.cost as { kind?: string; usd?: number | null; apiEquivalentUsd?: number } | undefined;
     const startedOn = typeof providerNameOrOptions === 'string' ? undefined : providerNameOrOptions?.startedOn;
     if (values && startedOn && providerName && startsPaying(startedOn, providerName)) {
-      (require('./kit/resource-facts/auto-paid.js') as typeof import('./kit/resource-facts/auto-paid.js')).recordAutoPaid({
-        provider: providerName.replace(/^auto:/, ''), run: seatStamp ?? sessionId ?? site, usd: typeof rawCost?.usd === 'number' ? rawCost.usd : null });
+      notePaidTurn({ from: startedOn, provider: providerName.replace(/^auto:/, ''), model: model ?? costModel ?? null,
+        usd: typeof rawCost?.usd === 'number' ? rawCost.usd : null, run: seatStamp ?? sessionId ?? site });
     }
     if (costModel && values && (values.inputTokens !== undefined || values.outputTokens !== undefined || typeof rawCost?.usd === 'number')) {
       try {
@@ -8807,13 +8870,25 @@ export async function streamLLMWithTools(
   const circuit = !opts.provider && !opts.initialProvider && !testFakeLlmDefaultSelected()
     ? await import('./session-runtime/provider-circuit.js')
     : undefined;
-  // NODE_ENV=test chooses a fake default, but an injected fixture provider
-  // owns this turn. Explicit fake and sim-world switches still forbid using it.
+  // An injected fake-mode simulation router may supply its fixture; all other
+  // injected providers remain fenced in explicit fake and sim-world modes.
   const forcedFake = testFakeLlmFencesInjectedProvider();
   const fakeDefault = testFakeLlmDefaultSelected()
-    && (!(opts.provider ?? opts.initialProvider) || forcedFake);
-  const provider = fakeDefault ? testUniverseProvider() : opts.provider ?? opts.initialProvider ?? await resolveDefaultProviderAsync(opts.model);
-  const initial = finalizeStreamingProviderModel(provider, opts.model ?? provider.defaultModel);
+    && (!(opts.provider ?? opts.initialProvider) || (forcedFake && !isSimFakeRouterProvider(opts.provider ?? opts.initialProvider)));
+  const lastPersonMessage = [...messages].reverse().find(message => message.role === 'user');
+  const requestedStopSummary = !!lastPersonMessage && lastPersonMessage.speaker !== 'agent' && lastPersonMessage.speaker !== 'system'
+    && typeof lastPersonMessage.content === 'string' && /^\s*여기까지로\s*정리해\s*줘\s*[.!?。]*(?:\s*$|\s*\n)/u.test(lastPersonMessage.content);
+  let summaryProvider: LLMProvider | undefined;
+  let summaryModel: string | undefined;
+  if (requestedStopSummary && !fakeDefault && !opts.provider && !opts.initialProvider) {
+    for (const step of liveSubscriptionFallback().steps) {
+      const candidate = subscriptionCandidate(step);
+      if ('provider' in candidate) { summaryProvider = candidate.provider; summaryModel = step.model; break; }
+    }
+    if (!summaryProvider) throw new Error('No subscription is available for the stopped-run summary.');
+  }
+  const provider = fakeDefault ? testUniverseProvider() : summaryProvider ?? opts.provider ?? opts.initialProvider ?? await resolveDefaultProviderAsync(opts.model);
+  const initial = finalizeStreamingProviderModel(provider, summaryModel ?? opts.model ?? provider.defaultModel);
   let activeProvider = initial.provider;
   let activeModel = initial.model;
   /** ELN-SEAT-TURN-HARD-CAP ③ — the same-provider OpenRouter model step is taken at most once per call. */
@@ -8823,12 +8898,13 @@ export async function streamLLMWithTools(
   // 회로가 열려(open) 있으면, 체인 해석(`remainingFallbackProviderNames` 순서)의 첫
   // closed(없으면 half-open) 공급자로 이번 턴을 연다. 모두 open 이면 원래 1순위를 그대로
   // 쓴다(«갈 곳 없음 = 멈춤»이 아니다) — `circuit-all-open` 관측만 남긴다.
+  // The brain whose circuit is open is named first, as after a failure in the turn: a turn of a subscription looks only at other subscriptions.
   if (circuit && !isAcpRouteName(activeProvider.name) && circuit.circuitState(activeProvider.name, Date.now()) === 'open') {
-    const picked = openCircuitAlternative(activeProvider.name, remainingFallbackProviderNames(new Set(opts.skipProviders ?? []), opts), names => circuit.pickInitialProvider(names, Date.now()));
+    const picked = openCircuitAlternative(activeProvider.name, remainingFallbackProviderNames(new Set([activeProvider.name, ...(opts.skipProviders ?? [])]), opts), names => circuit.pickInitialProvider(names, Date.now()));
     if (picked) {
       circuitBlockedInitialProvider = activeProvider.name;
       debug.log('tui.survival', 'turn-opened-on-fallback', { blocked: activeProvider.name, opened: picked.name });
-      handlers.onStatus?.(`⚡ ${activeProvider.name} 회로 열림 — 이번 턴은 ${picked.name}`);
+      handlers.onStatus?.(startsPaying(activeProvider.name, picked.name) ? providerSwitchLine(activeProvider.name, picked.name, 'circuit open') : `⚡ ${activeProvider.name} 회로 열림 — 이번 턴은 ${picked.name}`);
       const pickedInitial = finalizeStreamingProviderModel(picked, picked.defaultModel);
       activeProvider = pickedInitial.provider;
       activeModel = pickedInitial.model;
@@ -8852,8 +8928,9 @@ export async function streamLLMWithTools(
   };
   const startedOn = circuitBlockedInitialProvider ?? activeProvider.name;
   const attemptedProviders = new Set<string>([
-    activeProvider.name,
+    // The brain the turn began on stands first: it decides whether the turn may move to a paid one.
     ...(circuitBlockedInitialProvider ? [circuitBlockedInitialProvider] : []),
+    activeProvider.name,
     ...(opts.skipProviders ?? []),
   ]);
   let blockedProviders: ProviderFallbackAttempt[] = [];
@@ -8875,6 +8952,12 @@ export async function streamLLMWithTools(
     tools: opts.tools?.map(t => t.name),
     toolsAvailable: !!provider.streamChat && (opts.tools?.length ?? 0) > 0,
   }, { level: 'info' });
+  const stopSummaryRequest = (text: string) => /^\s*여기까지로\s*정리해\s*줘\s*[.!?。]*(?:\s*$|\s*\n)/u.test(text);
+  const lastUser = [...messages].reverse().find(message => message.role === 'user');
+  let stopSummary = !!lastUser && lastUser.speaker !== 'agent' && lastUser.speaker !== 'system'
+    && typeof lastUser.content === 'string' && stopSummaryRequest(lastUser.content);
+  if (stopSummary && summaryProvider) opts = { ...opts, provider: summaryProvider, model: summaryModel, subscriptionOnly: true };
+  const stopSummaryInstruction = 'Stop further investigation. Give one consolidated answer using only what has already been said. Explicitly name what was not examined; do not present unexamined material as verified.';
   if (!provider.streamChat || ((opts.tools?.length ?? 0) === 0 && provider.name !== 'openai-codex')) {
     // No tool support or no tools requested — delegate to plain streamLLM.
     debug.log('llm.router', 'streamLLMWithTools.fallback', {
@@ -8886,7 +8969,7 @@ export async function streamLLMWithTools(
     //   on screen with the brain that really answers next (the same status line as the tool path).
     const ladder = !opts.provider && isAcpRouteName(activeProvider.name) && !acpRoutePinned(activeProvider.name);
     let shownProvider = activeProvider.name;
-    const fallbackText = await streamLLM(messages, handlers.onText, {
+    const fallbackText = await streamLLM(stopSummary ? [...messages, { role: 'user', content: stopSummaryInstruction }] : messages, handlers.onText, {
       ...(ladder
         ? { ...opts, initialProvider: activeProvider }
         : { ...opts, provider: activeProvider, preferExplicitProvider: true }),
@@ -8909,6 +8992,7 @@ export async function streamLLMWithTools(
   }
 
   const history: LLMMessage[] = [...messages];
+  if (stopSummary) history.push({ role: 'user', content: stopSummaryInstruction });
   // codex family tool-use discipline (opencode-style per-family prompt). The
   // now-unlimited codex loop uses prompt discipline (not a turn cap) as its
   // divergence defense. Injected BEFORE `initialHistoryLen` is captured, so
@@ -8923,6 +9007,8 @@ export async function streamLLMWithTools(
   const seatLoop = opts.seatLoop ?? isSeatToolLoop();
   const bodyLoop = opts.bodyLoop ?? Boolean(process.env.ELANOUS_ELAN_BODY?.trim());
   const memberChat = opts.memberChat === true && !seatLoop;
+  // CHAT-SHOWS-FINDINGS-AND-GOES-ON (12-28) — a person waits for this turn: a run of looks does not end it. The same call again and again does.
+  const personTurn = opts.personReads === true && !opts.researchTurn;
   const unifiedPolicy = seatLoop || memberChat
     ? resolveUnifiedTurnPolicy({
       mode: seatLoop ? 'seat' : 'member-chat',
@@ -9008,9 +9094,9 @@ export async function streamLLMWithTools(
   } catch { /* config unreadable — default 비-면제·hot-path 는 config 손상에 안 막힌다 */ }
   // SEAT-TURN-FOLLOWUPS / FAMILY-SPLIT-DROP — seat loops and measured non-tamed member-chat families are exempt from inspect/exploration walls by design.
   const memberExempt = memberChat && !isUnmeasuredTamedFamily(modelFamily);
-  const inspectBudgetThreshold = getInspectBudgetThreshold(history, modelFamily, codexInspectExemptFlag || seatLoop || memberExempt);
+  const inspectBudgetThreshold = getInspectBudgetThreshold(history, modelFamily, codexInspectExemptFlag || seatLoop || memberExempt || personTurn);
   const inspectFollowupMode = getInspectFollowupMode(history);
-  const explorationThresholdForTurn = opts.researchTurn || seatLoop || memberExempt
+  const explorationThresholdForTurn = opts.researchTurn || seatLoop || memberExempt || personTurn
     ? Number.POSITIVE_INFINITY
     : getExplorationThreshold(history, maxTurns, modelFamily);
   const maxTurnsUnbounded = maxTurns === Infinity;
@@ -9051,6 +9137,8 @@ export async function streamLLMWithTools(
       });
     }
     const original = handlers;
+    // ROOMS-BOT-TOOLS — of a turn in a room the log keeps which tool ran and how long, never what it was given or gave back.
+    const unkept = isRoomTurn(getAmbientSessionId());
     const toolCallTiming = new ToolCallTiming();
     handlers = {
       ...original,
@@ -9058,7 +9146,7 @@ export async function streamLLMWithTools(
         toolCallTiming.start(call.id);
         debug.log('chat.tool-call', call.name, {
           id: call.id,
-          args: previewToolArgs(call.args, 240),
+          ...(unkept ? {} : { args: previewToolArgs(call.args, 240) }),
         }, { level: 'info' });
         original.onToolCall?.(call);
       },
@@ -9066,7 +9154,7 @@ export async function streamLLMWithTools(
         const elapsedMs = toolCallTiming.consume(r.id);
         debug.log('chat.tool-result', r.name, {
           id: r.id,
-          preview: previewResult(r.result, 240),
+          ...(unkept ? {} : { preview: previewResult(r.result, 240) }),
           ...(elapsedMs !== undefined ? { elapsedMs } : {}),
         });
         original.onToolResult?.(r);
@@ -9252,7 +9340,7 @@ export async function streamLLMWithTools(
   const toolRepeatTracker = new DoomLoopTracker(TOOL_REPEAT_WINDOW);
   // SEAT-TURN-FOLLOWUPS ① — a seat loop replaces the 3× same-args dedup and the 5-window nudge with action stationarity
   // (8 identical consecutive calls → one note · 12 → one tools-off summary step). Member chat keeps both guards above.
-  const seatStationarity = seatLoop ? createStationarityTracker() : null;
+  const seatStationarity = seatLoop || personTurn ? createStationarityTracker() : null;
   // GOAL-DRIVE-NARROW ② — a goal-drive continuation (armed by the TUI when the drive opened) gets a side-effect budget.
   const driveSideEffects = seatLoop && (opts.driveContinuation ?? takeDriveContinuation()) ? createSideEffectBudget() : null;
   let driveSideEffectStop: { tool: string; why: 'duplicate' | 'over-budget' } | null = null;
@@ -9330,6 +9418,7 @@ export async function streamLLMWithTools(
       try {
         const pending = opts.drainPendingUserInput();
         if (pending.length > 0) {
+          if (pending.some(item => typeof item === 'string' ? stopSummaryRequest(item) : item.kind === 'operator' && stopSummaryRequest(item.text))) stopSummary = true;
           const { buildInterjectionContent } = require('./chat/interjection.js') as typeof import('./chat/interjection.js');
           // IMAGE-IN-STEER-FU — operator items may carry images: they join this user message as real image parts.
           // MAIL-ENVELOPE-INFO-NOT-ORDER — the mid-turn path decides trust with the same declared seats as the notice path
@@ -9342,6 +9431,7 @@ export async function streamLLMWithTools(
             const message = typeof content === 'string' ? content : content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n');
             const imageParts = typeof content === 'string' ? 0 : content.filter((part) => part.type === 'image').length;
             history.push({ role: 'user', content: typeof content === 'string' ? content : content.map((part) => ({ ...part })) });
+            if (stopSummary) history.push({ role: 'user', content: stopSummaryInstruction });
             // A queued user message begins a fresh request. Keep the repair
             // allowlist narrow for the failed request, but do not let its
             // one-turn gate reject tools requested by this new user turn.
@@ -9520,7 +9610,7 @@ export async function streamLLMWithTools(
       // (measured toolChars 67k → 2). Keep the same tools and forbid calls
       // with tool_choice:'none' instead. Other providers keep the legacy
       // empty tools (some ignore toolChoice).
-      const keepToolsNoCall = completionNeedsFinalTurn && activeProvider.name === 'openai-codex';
+      const keepToolsNoCall = completionNeedsFinalTurn && !stopSummary && activeProvider.name === 'openai-codex';
       const base = {
         ...opts,
         model: activeModel,
@@ -9528,13 +9618,14 @@ export async function streamLLMWithTools(
         // Provider layer: any caller-passed number is a cap (no in-provider continuation) — a role default marked
         // `maxTokensExplicit: false` continues once at THIS layer only, never twice (#38293 review r1).
         maxTokensExplicit: opts.maxTokens !== undefined || opts.maxTokensExplicit === true,
-        tools: completionNeedsFinalTurn && !keepToolsNoCall
+        tools: stopSummary || (completionNeedsFinalTurn && !keepToolsNoCall)
           ? []
           : turn === 0 && opts.firstTurnTools
             ? recoveryTool ? [...opts.firstTurnTools.filter(t => t.name !== recoveryTool.name), recoveryTool] : opts.firstTurnTools
             : activeTools,
         remainingFallbacks,
       };
+      if (stopSummary) return { ...base, toolChoice: undefined };
       if (keepToolsNoCall) return { ...base, toolChoice: 'none' as const };
       return turn === 0 ? base : { ...base, toolChoice: undefined };
     };
@@ -9709,6 +9800,7 @@ export async function streamLLMWithTools(
           const requestedProvider = activeProvider;
           gatedProviderSelected = false;
           policyEnforcedThisAttempt = false;
+          opts.beforeRequest?.(activeProvider.name, activeModel);
           const providerStream = gateToolRequests ? spendPolicyStream({
             messages: providerMessages, opts: providerOpts, original: requestedProvider,
             select: async () => {
@@ -9723,7 +9815,7 @@ export async function streamLLMWithTools(
             accountForRow: row => (require('./oauth/llm-call-live.js') as typeof import('./oauth/llm-call-live.js')).codexAccountNameForRow(row),
             providerForName: name => liveSpendTestSeam?.providerFor ? liveSpendTestSeam.providerFor(name) : providerByName(name),
             onDecision: outcome => { policyEnforcedThisAttempt = outcome !== 'pass-through'; },
-            onSelected: (selected, model) => { gatedProviderSelected = true; activeProvider = selected; activeModel = model; opts.onResolvedProvider?.(selected.name, model); logLlmProviderSelection(selected); },
+            onSelected: (selected, model) => { opts.beforeRequest?.(selected.name, model); gatedProviderSelected = true; activeProvider = selected; activeModel = model; opts.onResolvedProvider?.(selected.name, model); logLlmProviderSelection(selected); },
           }) : (logLlmProviderSelection(activeProvider), activeProvider.streamChat!(providerMessages, providerOpts));
           streamIter = restoreProviderToolCallNames(providerStream, nameMap.toOriginalName)[Symbol.asyncIterator]();
           streamAttemptStartedAt = Date.now();
@@ -9888,7 +9980,7 @@ export async function streamLLMWithTools(
                   category: 'stream-stall',
                   tools: activeTools.map((tool) => tool.name),
                 }, { level: 'warn' });
-                try { handlers.onStatus?.(providerSwitchLine(activeProvider.name, switched.name, 'stream-stall')); } catch { /* status is fail-soft */ }
+                try { handlers.onStatus?.(providerSwitchLine(activeProvider.name, switched.name, 'stream-stall', switched.defaultModel)); } catch { /* status is fail-soft */ }
                 const finalized = finalizeStreamingProviderModel(switched, switched.defaultModel);
                 activeProvider = finalized.provider;
                 activeModel = finalized.model;
@@ -9952,7 +10044,7 @@ export async function streamLLMWithTools(
                   category: 'stream-stall',
                   tools: activeTools.map((tool) => tool.name),
                 }, { level: 'warn' });
-                try { handlers.onStatus?.(providerSwitchLine(activeProvider.name, switched2.name, 'stream-stall')); } catch { /* status is fail-soft */ }
+                try { handlers.onStatus?.(providerSwitchLine(activeProvider.name, switched2.name, 'stream-stall', switched2.defaultModel)); } catch { /* status is fail-soft */ }
                 const finalized2 = finalizeStreamingProviderModel(switched2, switched2.defaultModel);
                 activeProvider = finalized2.provider;
                 activeModel = finalized2.model;
@@ -10001,7 +10093,7 @@ export async function streamLLMWithTools(
               status: err.status,
               kind: err.kind,
             }, { level: 'warn' });
-            handlers.onStatus?.(providerSwitchLine(activeProvider.name, switched.name, err.kind ?? err.name ?? 'unknown'));
+            handlers.onStatus?.(providerSwitchLine(activeProvider.name, switched.name, err.kind ?? err.name ?? 'unknown', switched.defaultModel));
             const finalized = finalizeStreamingProviderModel(switched, switched.defaultModel);
             activeProvider = finalized.provider;
             activeModel = finalized.model;
@@ -10045,7 +10137,7 @@ export async function streamLLMWithTools(
         // «원본 오류»를 그대로 올린다. 모델만 전달된 호출은 다음 provider의 기본 모델로 재시도한다.
         // ACP-LLM-PR3-TUI-ROUTE — an ACP route is pinned like an explicit provider: the vendor's own error
         //   (auth_required · quota · not_installed …, src/llm/acp-llm/errors.ts) reaches the person unchanged.
-        if (opts.provider || activeProvider.name === 'test-fake-llm' || forcedFake || acpRoutePinned(activeProvider.name)) throw err;
+        if (opts.provider || (activeProvider.name === 'test-fake-llm' && !opts.initialProvider) || forcedFake || acpRoutePinned(activeProvider.name)) throw err;
         if (evCount > 0) {
           debug.log('llm.router', 'fallback-candidates', {
             turn, failedProvider: activeProvider.name, candidates: [], skipped: [], outputEmitted: true, evCount, pendingCalls: pendingCalls.length,
@@ -10091,7 +10183,7 @@ export async function streamLLMWithTools(
             verdict,
             blockedProviders,
             podNoUsableProviderReason(verdict.action === 'exhaust' ? 'exhaust' : 'stop', fallbackPlan.skipped)
-              ?? (verdict.action === 'stop' ? verdict.reason : paidStopReason(fallbackPlan.skipped) ?? 'fallback candidates exhausted'),
+              ?? (verdict.action === 'stop' ? verdict.reason : paidStopReason(fallbackPlan.skipped, opts) ?? 'fallback candidates exhausted'),
           );
           debug.log('llm.router', terminal.action === 'exhaust' ? 'provider-fallback-exhausted' : 'provider-fallback-stop', {
             blockedProviders,
@@ -10127,7 +10219,7 @@ export async function streamLLMWithTools(
           tools: activeTools.map((tool) => tool.name),
           ...(opts.model ? { modelOverrideDropped: opts.model } : {}),
         }, { level: 'warn' });
-        handlers.onStatus?.(providerSwitchLine(activeProvider.name, fallback.name, verdict.category));
+        handlers.onStatus?.(providerSwitchLine(activeProvider.name, fallback.name, verdict.category, fallback.defaultModel));
         const finalized = finalizeStreamingProviderModel(fallback, fallback.defaultModel);
         activeProvider = finalized.provider;
         activeModel = finalized.model;
@@ -10464,6 +10556,12 @@ export async function streamLLMWithTools(
       continue;
     }
 
+    if (stopSummary) {
+      const finalText = 'Unable to produce a summary without further investigation. What was not examined remains unverified.';
+      handlers.onText('', finalText);
+      emitTurnComplete(finalText);
+      return finalText;
+    }
     if (turnText.length > 0) {
       clearVisibleAssistantTextForToolRound(handlers, sawToolRound);
     }
@@ -10551,6 +10649,7 @@ export async function streamLLMWithTools(
       'exploration-budget',
       effectiveModel,
       !terminalOnlyTurn
+        && !(bodyLoop && (verifyActionArmed || repairActionArmed))
         && exploratoryTurnStreak >= explorationThresholdForTurn
         && isExplorationBudgetTurn(pendingCalls)
         && !codexInspectionStillProgressing,
@@ -10562,14 +10661,16 @@ export async function streamLLMWithTools(
       && inspectFollowupMode === 'synthesis'
       && pendingCalls.length > 0;
     const inInspectActionPhase =
-      !terminalOnlyTurn
+      !bodyLoop
+      && !terminalOnlyTurn
       && inspectSynthesisArmed
       && inspectFollowupMode === 'action'
       && !verifyActionArmed
       && pendingCalls.length > 0
       && !isInspectActionTurn(pendingCalls);
     const inInspectExecutionPhase =
-      !terminalOnlyTurn
+      !bodyLoop
+      && !terminalOnlyTurn
       && inspectSynthesisArmed
       && inspectFollowupMode === 'execution'
       && !repairActionArmed
@@ -10579,14 +10680,16 @@ export async function streamLLMWithTools(
     // SEAT-TURN-FOLLOWUPS — a seat loop is not a code-repair pipeline: a failed shell step (e.g. a non-zero `eln` exit)
     // must not reject its next ops/search calls (terra test universe: repair-phase rejection ended seat turns early).
     const inRepairActionPhase =
-      !seatLoop
+      !bodyLoop
+      && !seatLoop
       && !terminalOnlyTurn
       && repairActionArmed
       && !verifyActionArmed
       && pendingCalls.length > 0
       && !isRepairActionTurn(pendingCalls);
     const inVerifyActionPhase =
-      !terminalOnlyTurn
+      !bodyLoop
+      && !terminalOnlyTurn
       && verifyActionArmed
       && pendingCalls.length > 0
       && !isVerifyActionTurn(pendingCalls);
@@ -10975,7 +11078,8 @@ export async function streamLLMWithTools(
       // Edit/Bash/Agent runs (and not after, which would defeat the
       // pause). Decision-boundary tools also persist a snapshot for
       // resume; cheap calls (Read/Grep/Lsp) skip the write.
-      const captureResult = maybeCaptureDecision({
+      // ROOMS-BOT-TOOLS: a turn in a room is stopped in the room and never resumed, so what it would run is not written down.
+      const captureResult = isRoomTurn(getAmbientSessionId()) ? { captured: false, paused: false } : maybeCaptureDecision({
         turnUri: checkpointTurnUri,
         toolIndex: checkpointToolIndex,
         history,
@@ -11009,7 +11113,7 @@ export async function streamLLMWithTools(
         call: { name: string; args: Record<string, unknown> },
         result: unknown,
       ): void => {
-        if (call.name !== 'RunShell' && call.name !== 'Bash') return;
+        if (call.name !== 'RunShell' && call.name !== 'Bash' && call.name !== 'PowerShell') return;
         if (isSteeredShellRejection(result)) {
           debug.log('llm.router', 'tool-loop.steered-rejection-not-failure', {
             turn,
@@ -11092,10 +11196,12 @@ export async function streamLLMWithTools(
       // A partial phase rejection must retain the provider's call order: a
       // rejected call is completed at its original position, so Agent fan-out
       // cannot move the surrounding permitted calls ahead of it.
-      const isParallelBatch = phaseRejectedCalls.length === 0 && agentIndices.length >= 2;
+      const isParallelBatch = phaseRejectedCalls.length === 0 && agentIndices.length >= 2
+        && !callsToDispatch.some(call => ['desktop_browser_downloads', 'desktop_browser_click', 'desktop_browser_steps'].includes(call.name));
 
       type DispatchedResult = { result: unknown; isError: boolean; phaseRejected: boolean };
       const dispatchedResults: Array<DispatchedResult | null> = new Array(callsToDispatch.length).fill(null);
+      let refusedSaveAnswer: string | undefined;
 
       // Stable arg signature — sorted keys so {a:1,b:2} and {b:2,a:1}
       // collapse to the same string. Used by the codex-family same-args
@@ -11378,6 +11484,7 @@ export async function streamLLMWithTools(
       const dispatchOne = async (
         call: typeof pendingCalls[number],
       ): Promise<DispatchedResult> => {
+        if (refusedSaveAnswer !== undefined) return { result: 'Not run: the person refused the save.', isError: true, phaseRejected: true };
         const refusal = handlers.refuseToolCall?.(call.name);
         if (refusal !== undefined) return { result: refusal, isError: true, phaseRejected: false };
         if (phaseRejectionMessage !== null && phaseRejectedCallIds.has(call.id)) {
@@ -11584,6 +11691,7 @@ export async function streamLLMWithTools(
           //  - call is in SEARCH_ONLY_TOOLS
           if (
             !opts.researchTurn
+            && !(bodyLoop && (verifyActionArmed || repairActionArmed))
             && dispatchedReadCount === 0
             && autoNarrowedReadCount === 0
             && searchOnlyTurnStreak >= 3
@@ -11824,6 +11932,10 @@ export async function streamLLMWithTools(
           isError = true;
         } finally {
           clearInterval(slowTimer);
+        }
+        if (['desktop_browser_downloads', 'desktop_browser_click', 'desktop_browser_steps'].includes(call.name) && result && typeof result === 'object' && !Array.isArray(result)) {
+          const row = result as Record<string, unknown>;
+          if (row.ok === false && row.code === 'approval-denied' && row.refusedSave === true && typeof row.output === 'string' && row.output) refusedSaveAnswer = row.output;
         }
         // ⭐ Hydration absorb (F2 gap④) — a dispatcher that resolved new tool
         // schemas hands them back on the result; lift them into the declared
@@ -12423,7 +12535,7 @@ export async function streamLLMWithTools(
             type: 'tool_result',
             tool_use_id: call.id,
             content: toolResultContentForCall(call.name,
-              `${JSON.stringify(imageBearing.rest)}\n${imageDroppedText()}`, toolResultInlineLimitBytes),
+              `${JSON.stringify(pageResultForModel(imageBearing.rest))}\n${imageDroppedText()}`, toolResultInlineLimitBytes),
             ...(isError ? { isError: true } : {}),
           });
         } else if (imageBearing && preparedToolImage?.block.type === 'image') {
@@ -12438,7 +12550,7 @@ export async function streamLLMWithTools(
             tool_use_id: call.id,
             content: [
               { type: 'image', mediaType: imageBlock.mediaType, base64: imageBlock.base64 },
-              { type: 'text', text: toolResultContentForCall(call.name, JSON.stringify(imageBearing.rest), toolResultInlineLimitBytes) },
+              { type: 'text', text: toolResultContentForCall(call.name, imageBearing.rest, toolResultInlineLimitBytes) },
               ...(preparedToolImage.notice ? [{ type: 'text' as const, text: preparedToolImage.notice }] : []),
             ],
             ...(isError ? { isError: true } : {}),
@@ -12455,6 +12567,13 @@ export async function streamLLMWithTools(
       if (appendedToolResultNotice && resultBlocks.length > 0) {
         const last = resultBlocks[resultBlocks.length - 1] as Extract<ContentBlock, { type: 'tool_result' }>;
         appendNoticeToToolResult(last, appendedToolResultNotice);
+      }
+      if (refusedSaveAnswer !== undefined) {
+        history.push({ role: 'user', content: resultBlocks });
+        handlers.onHistoryChanged?.(snapshotHistory());
+        handlers.onText('', refusedSaveAnswer);
+        emitTurnComplete(refusedSaveAnswer);
+        return refusedSaveAnswer;
       }
     }
 
@@ -12477,6 +12596,7 @@ export async function streamLLMWithTools(
         'not more data fetching. If the task is impossible with what you already have, ' +
         'say so concisely with what you did find. ' +
         'Do NOT start a new round of Bash/Read/Grep/Agent calls.\n' +
+        (opts.personReads ? NO_LIMIT_TALK : '') +
         '=================================';
       const last = resultBlocks[resultBlocks.length - 1] as Extract<ContentBlock, { type: 'tool_result' }>;
       appendNoticeToToolResult(last, warning);
@@ -12484,6 +12604,9 @@ export async function streamLLMWithTools(
       debug.log('llm.router', 'tool-loop.budget-warning.injected', {
         turn, maxTurns, threshold: budgetThreshold, remaining,
       });
+    } else if (!budgetWarningInjected && resultBlocks.length > 0 && progressNoteDue(turn + 1, opts.personReads === true)) {
+      appendNoticeToToolResult(resultBlocks[resultBlocks.length - 1] as Extract<ContentBlock, { type: 'tool_result' }>, PROGRESS_NOTE);
+      debug.log('llm.router', 'progress-note', { turn, maxTurns });
     }
 
     history.push({ role: 'user', content: resultBlocks });
@@ -12585,14 +12708,14 @@ export async function streamLLMWithTools(
       let synthesizedText: string | null = null;
       if (opts.researchTurn && !isUserInterventionRequired) {
         const { deliverFinalResearchMail } = await import('./llm/research-seat-final.js');
-        await deliverFinalResearchMail({ provider, model: effectiveModel, history, tools: activeTools, handlers, turn,
+        await deliverFinalResearchMail({ provider: activeProvider, model: activeModel, history, tools: activeTools, handlers, turn,
           ...(opts.sessionId ? { sessionId: opts.sessionId } : {}), ...(opts.signal ? { signal: opts.signal } : {}) });
       }
       if (shouldForceSynthesis) {
         forceSynthesisAttempted = true;
         synthesizedText = await tryForceSynthesisPass({
-          provider,
-          model: effectiveModel,
+          provider: activeProvider,
+          model: activeModel,
           history,
           turn,
           modelFamily,
@@ -12673,7 +12796,7 @@ export async function streamLLMWithTools(
     if (seatStationaryStop !== null && !hardStopText) {
       const { tool, run, why } = seatStationaryStop;
       const summary = forceSynthesisAttempted ? null : await tryForceSynthesisPass({
-        provider, model: effectiveModel, history, turn, modelFamily, streamingHandlers: handlers,
+        provider: activeProvider, model: activeModel, history, turn, modelFamily, streamingHandlers: handlers,
         ...(opts.sessionId ? { sessionId: opts.sessionId } : {}), tools: activeTools,
         promptText: why ? sideEffectSummaryPrompt(why, tool, run) : stationaritySummaryPrompt(tool, run),
       });
@@ -12688,6 +12811,7 @@ export async function streamLLMWithTools(
     if (
       !opts.researchTurn
       && !seatLoop
+      && !personTurn
       && !bodyLoop // four rounds of git, bun and eln are work, not a lost search
       && !forceSynthesisAttempted
       && noContentReadTurnStreak >= 4
@@ -12696,8 +12820,8 @@ export async function streamLLMWithTools(
     ) {
       forceSynthesisAttempted = true;
       const earlyText = await tryForceSynthesisPass({
-        provider,
-        model: effectiveModel,
+        provider: activeProvider,
+        model: activeModel,
         history,
         turn,
         modelFamily,
@@ -12781,14 +12905,14 @@ export async function streamLLMWithTools(
       || applyCodexBehaviorGuard('force-synthesis', effectiveModel, codexGuardCandidate, true));
   if (opts.researchTurn && loopTermination === 'budget-exhausted' && !codexContinuationNeeded && !forceSynthesisAttempted) {
     const { deliverFinalResearchMail } = await import('./llm/research-seat-final.js');
-    await deliverFinalResearchMail({ provider, model: effectiveModel, history, tools: activeTools, handlers, turn: maxTurns,
+    await deliverFinalResearchMail({ provider: activeProvider, model: activeModel, history, tools: activeTools, handlers, turn: maxTurns,
       ...(opts.sessionId ? { sessionId: opts.sessionId } : {}), ...(opts.signal ? { signal: opts.signal } : {}) });
   }
   if (shouldForceSynthesisOnBudget) {
     forceSynthesisAttempted = true;
     synthesizedText = await tryForceSynthesisPass({
-      provider,
-      model: effectiveModel,
+      provider: activeProvider,
+      model: activeModel,
       history,
       turn: maxTurns,
       modelFamily,
@@ -12864,7 +12988,7 @@ import type { LLMConfig as UCLLMConfig, UserConfig } from './user-config/types.j
 import { authStorePath, loadTokens, readCodexMirrorTokens } from './oauth/store.js';
 import { codexHealthCredential, recordCodexUnauthorized } from './oauth/codex-account-health.js';
 import { assertCodexBelowLine, noteCodexAnswer } from './oauth/codex-own-line.js';
-import { resolveCodexAccount, effectiveCodexHome, accountNameFromStoreKey as codexAccountNameOf } from './oauth/codex-account.js';
+import { accountNameFromStoreKey, resolveCodexAccount, effectiveCodexHome, accountNameFromStoreKey as codexAccountNameOf } from './oauth/codex-account.js';
 import { codexCreditSpendReason } from './oauth/codex-billing-route.js';
 import { join } from 'node:path';
 import {
@@ -12953,6 +13077,8 @@ function makeOpenAICompatProvider(
     defaultModel: model,
     available: () => (!!apiKey && !foreignIssuer) || grokSub !== null,
     async *streamChat(messages, opts = {}) {
+      const loginOnly = name === 'grok' ? grokSubscriptionOnlyRefusal(grokSub?.kind, opts.subscriptionOnly && !opts.ownKey) : null;
+      if (loginOnly) throw new Error(loginOnly);
       if (foreignIssuer && !grokSub) throw new Error(`${name} request refused before sending: the configured key belongs to ${foreignIssuer}`);
       if (!apiKey && !grokSub) {
         throw new Error(`${name} unavailable: configure apiKey via \`elanous setup\``);
@@ -13216,7 +13342,7 @@ export function openRouterWireModel(model: string): string {
   return model.startsWith('openrouter/') ? model.slice('openrouter/'.length) : model;
 }
 
-/** OpenRouter effort: call > resolved config (including escalation) > open-weight default.
+/** OpenRouter effort: call > resolved config (including escalation) > a repair body's policy row > open-weight default.
  *  Keep the existing effort mapping; Claude-family models use verbosity instead of reasoning. */
 const OPENROUTER_REASONING_EFFORT: Record<string, 'low' | 'medium' | 'high'> = {
   minimal: 'low', low: 'low', medium: 'medium', high: 'high', xhigh: 'high', max: 'high',
@@ -13234,8 +13360,9 @@ function openRouterReasoningField(
   const configEffort = configured === 'off' ? undefined : configured;
   // OR-DEEPSEEK-TUNE — deepseek/* 의 기본은 카탈로그 손 레코드(YAML `reasoning`) · 없으면 아래 기존 폴백.
   const catalogEffort = requested === undefined && configured === undefined ? openRouterDeepSeekCatalogEffort(model) : undefined;
-  const source = requested !== undefined ? 'call' : configured !== undefined ? 'config' : catalogEffort ? 'catalog' : openWeight ? 'default' : 'none';
-  const effort = requested ?? (configured !== undefined ? configEffort : catalogEffort ?? (openWeight ? 'medium' : undefined));
+  const bodyEffort = requested === undefined && configured === undefined ? repairBodyEffort(wireModel) : undefined;
+  const source = requested !== undefined ? 'call' : configured !== undefined ? 'config' : bodyEffort ? 'repair-body' : catalogEffort ? 'catalog' : openWeight ? 'default' : 'none';
+  const effort = requested ?? (configured !== undefined ? configEffort : bodyEffort ?? catalogEffort ?? (openWeight ? 'medium' : undefined));
   // The chosen semantic level still comes from call > config > catalog/default;
   // a profile only translates that level to this model's wire vocabulary.
   const profileMap = resolveModelProfile(model)?.reasoning.effort_map;
@@ -13256,6 +13383,7 @@ function openRouterReasoningField(
     : field === 'reasoning' ? { reasoning: { effort: sent! } } : {};
 }
 
+const CODEX_SUBSCRIPTION_ONLY_REFUSAL = 'Codex subscription unavailable (subscription-only call · an API key is never used): run `elanous login openai-codex`';
 /** Codex-specific provider. Prefers OAuth tokens from ~/.config/elanous/auth.json
  *  (refreshing them when within the 120s buffer) and falls back to the
  *  plain apiKey flow only when no tokens are on file. OAuth mode targets
@@ -13268,7 +13396,6 @@ function makeCodexProvider(cfg: UCLLMConfig): LLMProvider {
   // resolve (with refresh) inside the async generator so we never
   // block constructor-time callers. available() returns true if EITHER
   // OAuth tokens or an apiKey is configured.
-  const apiKey = cfg.apiKey;
   const hasOAuth = codexOAuthAvailable();
   // store=true wave: closure-scoped state so multi-turn callers
   // (dashboard reusing the same provider across a chat session) get
@@ -13284,7 +13411,7 @@ function makeCodexProvider(cfg: UCLLMConfig): LLMProvider {
     name: 'openai-codex',
     processFreeBetweenTurns: true,
     defaultModel: model,
-    available: () => hasOAuth || !!apiKey,
+    available: () => hasOAuth || !!cfg.apiKey,
     async *streamChat(messages, opts = {}) {
       // Resolve auth at call-time: re-load (in case user just ran
       // `elanous login`) and refresh if the access token is within the
@@ -13312,10 +13439,36 @@ function makeCodexProvider(cfg: UCLLMConfig): LLMProvider {
       // concurrent-refresh race (401 → re-read → retry). See
       // loadFreshCodexAuthState.
       let requestedAccount: { storeKey: string; storePath: string } | undefined;
-      const state = await loadFreshCodexAuthState({
-        onSelectedAccount: (storeKey, storePath) => { requestedAccount = { storeKey, storePath }; },
-      });
+      let state: import('./oauth/store.js').ProviderAuthState | null;
+      if (opts.requireNamedSubscription) {
+        if (!opts.subscriptionOnly || cfgBase || !opts.subscriptionCredential) throw new Error('A named Codex subscription is required for subscription-only requests');
+        const credential = await opts.subscriptionCredential();
+        if (!credential?.account?.trim() || credential.state.authMode !== 'chatgpt' || !credential.state.tokens.accessToken) throw new Error('A named Codex subscription is required for subscription-only requests');
+        state = credential.state;
+        requestedAccount = { storeKey: `openai-codex:${credential.account}`, storePath: '' };
+        try { opts.onAccount?.(credential.account); } catch { /* observation only */ }
+      } else {
+        try {
+          state = await loadFreshCodexAuthState({
+            onSelectedAccount: (storeKey, storePath) => {
+              requestedAccount = { storeKey, storePath };
+            },
+          });
+        } catch (err) {
+          if (requestedAccount) {
+            try { opts.onAccount?.(accountNameFromStoreKey(requestedAccount.storeKey)); } catch { /* observation only */ }
+          }
+          throw err;
+        }
+        if (state && requestedAccount) {
+          try { opts.onAccount?.(accountNameFromStoreKey(requestedAccount.storeKey)); } catch { /* observation only */ }
+        }
+      }
       if (requestedAccount) opts.onResolvedAccount?.(codexAccountNameOf(requestedAccount.storeKey));
+      // The caller asked for the login and nothing else: no login, no answer. The key is not looked at.
+      if (opts.subscriptionOnly && !opts.ownKey && (!state || /^api.?key$/iu.test(state.authMode ?? ''))) throw new Error(CODEX_SUBSCRIPTION_ONLY_REFUSAL);
+      // Only now is it known whether the subscription, its credits, an API key or another address answers.
+      opts.beforeRequest?.(state && !cfgBase ? 'openai-codex' : 'openai-codex:other-address', opts.model || model);
 
       // Precedence:
       //   OAuth tokens present → Codex Responses API at chatgpt.com/
@@ -13697,7 +13850,7 @@ function makeCodexProvider(cfg: UCLLMConfig): LLMProvider {
             }
             break;
           } catch (error) {
-            if (requestedAccount && responsesUrl.startsWith(CODEX_API_BASE_URL) && error instanceof ApiHttpError
+            if (!opts.requireNamedSubscription && requestedAccount && responsesUrl.startsWith(CODEX_API_BASE_URL) && error instanceof ApiHttpError
               && (error.status === 401 || error.status === 403)) {
               try { recordCodexUnauthorized(requestedAccount.storePath, requestedAccount.storeKey, codexHealthCredential(tokens)); }
               catch { /* preserve the original API error */ }
@@ -13726,6 +13879,7 @@ function makeCodexProvider(cfg: UCLLMConfig): LLMProvider {
         return;
       }
 
+      const apiKey = cfg.apiKey;
       if (!apiKey) {
         throw new Error('openai-codex unavailable: run `elanous login openai-codex` or set `llm.apiKey`');
       }
@@ -13977,7 +14131,7 @@ export function anyProviderAvailable(userConfig?: UserConfig): boolean {
 const OPENROUTER_ROUTE_FOR_WIP_PROVIDER = {
   kimi: 'openrouter/moonshotai/kimi-k3',
   qwen: 'openrouter/qwen/qwen3.8-max-0902',
-  glm: 'openrouter/z-ai/glm-5.3',
+  glm: GLM_OPENROUTER_MODEL,
 } as const;
 
 /** Resolve a review model shortcut before either provider inference or the wire call. */

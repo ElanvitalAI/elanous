@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "harness/CHAT-WINDOW-IS-NO-GOAL-RUN": {
+      "expect": "green",
+      "reason": "One chat window with a run number, open for seven days, hid from every launch whether its goal was already running.",
+      "greenSince": "2026-12-29 CHAT-WINDOW-IS-NO-GOAL-RUN"
+    }
+  }
+}

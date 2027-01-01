@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-ROLES-ONE-SOURCE-REST-REMAINING-REST-REMAINING-REST-E1": {
+      "expect": "green",
+      "reason": "Host-source and resource-facts preserve single-source ledger roles and role disagreement reporting",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

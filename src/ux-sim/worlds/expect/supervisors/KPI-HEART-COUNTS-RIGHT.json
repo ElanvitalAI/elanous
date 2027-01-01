@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/KPI-HEART-COUNTS-RIGHT": {
+      "expect": "green",
+      "greenSince": "2026-12-24 KPI-HEART-COUNTS-RIGHT",
+      "reason": "Retired cards are separate from delays, automatic block answers are not replies, repeated blocks are grouped, and unreadable watchers are unmeasured."
+    }
+  }
+}

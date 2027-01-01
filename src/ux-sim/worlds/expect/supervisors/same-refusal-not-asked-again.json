@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SAME-REFUSAL-NOT-ASKED-AGAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Real fetchApiWithRetry synthetic events ask once for 401/402/403/404/405/410/425 refusals, remeasure blocked code once, and retry delayed busy/disconnected requests."
+    }
+  }
+}

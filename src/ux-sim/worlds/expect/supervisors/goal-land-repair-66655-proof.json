@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66655-PROOF": {
+      "expect": "green",
+      "reason": "The attach app targets simulations for local seats and remote titles, and main’s live-patrol result remains pinned.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

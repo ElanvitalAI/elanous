@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PRL-VIRTUAL-PCS-IN-THE-APP-REST-OPEN": {
+      "expect": "green",
+      "reason": "Partial evidence: the Windows screen measurement path propagates an actionable missing-Parallels reason. PC list, controls and wake timeout remain unproven.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

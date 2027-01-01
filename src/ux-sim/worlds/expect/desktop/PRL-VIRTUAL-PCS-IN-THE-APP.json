@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PRL-VIRTUAL-PCS-IN-THE-APP": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Synthetic Parallels answers exercise the shipped virtual-PC door, including ownership and at-work refusal, missing Parallels, and wake timeout."
+    }
+  }
+}

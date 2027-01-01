@@ -198,11 +198,11 @@ export const ghProxyScenarios: readonly SimWorldScenario[] = [
       const w = makeShimWorld(d.tmp());
       const now = Date.now();
       writeCooldown(w.state, now + (120 + ctx.seed * 30) * 1000, now - 5_000);
-      const n = 40000 + ctx.seed;
-      const view = await runP('gh', ['pr', 'view', String(n), '--json', 'state'], w.env, w.cwd);
+      const n = 40000 + ctx.seed; // `reviewDecision` keeps the read a `gh pr view` (GH-PR-VERBS-REST turns the others)
+      const view = await runP('gh', ['pr', 'view', String(n), '--json', 'reviewDecision,state'], w.env, w.cwd);
       const afterView = w.calls().length;
       const auth = await runP('gh', ['auth', 'status'], w.env, w.cwd);
-      const door = await runP('gh', ['pr', 'view', String(n), '--json', 'state'], { ...w.env, ELN_GH_DOOR: '1' }, w.cwd);
+      const door = await runP('gh', ['pr', 'view', String(n), '--json', 'reviewDecision,state'], { ...w.env, ELN_GH_DOOR: '1' }, w.cwd);
       const calls = w.calls();
       ctx.recorder.event('smart-merge:gh-shim-cooldown', { view: view.code, auth: auth.code, door: door.code, calls });
       if (view.code !== 75 || view.out !== '') return fail('view-not-refused', JSON.stringify({ code: view.code, out: view.out.slice(0, 120) }));
@@ -211,7 +211,7 @@ export const ghProxyScenarios: readonly SimWorldScenario[] = [
       if (afterView !== 0) return fail('view-reached-github', JSON.stringify(calls));
       if (auth.code !== 0 || auth.out.trim() !== 'Logged in to github.invalid (fake)') return fail('auth-passthrough', JSON.stringify(auth));
       if (door.code !== 0 || door.out.trim() !== `{"number":${n},"state":"OPEN"}`) return fail('door-child', JSON.stringify(door));
-      return JSON.stringify(calls) === JSON.stringify(['auth status', `pr view ${n} --json state`]) ? { ok: true } : fail('calls', JSON.stringify(calls));
+      return JSON.stringify(calls) === JSON.stringify(['auth status', `pr view ${n} --json reviewDecision,state`]) ? { ok: true } : fail('calls', JSON.stringify(calls));
     }),
   },
   {
@@ -224,7 +224,7 @@ export const ghProxyScenarios: readonly SimWorldScenario[] = [
       const answers: { code: number | null; out: string }[] = [];
       const t0 = Date.now();
       for (let batch = 0; batch < 10; batch++) {
-        answers.push(...await Promise.all(Array.from({ length: 10 }, () => runP('gh', ['pr', 'view', String(n), '--json', 'number,state'], w.env, w.cwd))));
+        answers.push(...await Promise.all(Array.from({ length: 10 }, () => runP('gh', ['pr', 'view', String(n), '--json', 'number,reviewDecision,state'], w.env, w.cwd))));
       }
       const seconds = (Date.now() - t0) / 1000;
       const calls = w.calls();
@@ -232,7 +232,7 @@ export const ghProxyScenarios: readonly SimWorldScenario[] = [
       if (answers.some(a => a.code !== 0 || a.out.trim() !== `{"number":${n},"state":"OPEN"}`)) return fail('answers', JSON.stringify(answers.filter(a => a.code !== 0).slice(0, 3)));
       if (seconds > 60) return fail('too-slow-for-a-minute', String(seconds));
       // read_cache_sec 20 → at most 3 windows in a minute (the scene runs well inside one or two).
-      if (calls.length < 1 || calls.length > 3 || !calls.every(c => c === `pr view ${n} --json number,state`)) return fail('github-reads', JSON.stringify(calls));
+      if (calls.length < 1 || calls.length > 3 || !calls.every(c => c === `pr view ${n} --json number,reviewDecision,state`)) return fail('github-reads', JSON.stringify(calls));
       return { ok: true };
     }),
   },

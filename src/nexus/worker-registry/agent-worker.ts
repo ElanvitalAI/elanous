@@ -153,7 +153,7 @@ export class AgentWorkerBridge {
     if (!this.tabs || !entry.paneId) return;
     // When UnifiedWorkerRegistry shares this exact WorkerRegistryStore (zero duplicate state),
     // `row` is ALREADY projected live in `this.tabs.list()`; only register into a separate store.
-    if (this.tabs.list().some((t) => t.id === row.id)) return;
+    const alreadyProjected = this.tabs.list().some((t) => t.id === row.id);
     const tabWorker: UnifiedWorker = {
       id: row.id,
       kind: 'eln',
@@ -169,7 +169,8 @@ export class AgentWorkerBridge {
         return { dispose: () => { entry.completionListeners.delete(cb); } };
       },
     };
-    this.tabs.register(tabWorker);
+    if (alreadyProjected) this.tabs.attachExisting?.(tabWorker);
+    else this.tabs.register(tabWorker);
   }
 
   /**

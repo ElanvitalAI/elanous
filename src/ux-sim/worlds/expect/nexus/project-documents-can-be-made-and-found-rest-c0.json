@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/PROJECT-DOCUMENTS-CAN-BE-MADE-AND-FOUND-REST-C0": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The planning graph creates documents and the project documents CLI finds and reads one."
+    }
+  }
+}

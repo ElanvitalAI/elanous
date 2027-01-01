@@ -540,13 +540,15 @@ function buildSendInterceptor(req: DashboardSendRequest): SessionUpdateIntercept
         rawInput?: unknown;
         rawOutput?: unknown;
         status?: string;
-        _meta?: { reasoning?: unknown; status?: unknown };
+        _meta?: { reasoning?: unknown; status?: unknown; elanousTurn?: unknown };
       };
     };
     const inner = n.update;
     if (!inner) return;
     switch (inner.sessionUpdate) {
       case 'agent_message_chunk': {
+        // Turn boundaries carry no text; don't confuse them with empty commit chunks.
+        if (inner.content?.text === '' && inner._meta?.elanousTurn !== undefined) return;
         if (req.onText && inner.content?.type === 'text') {
           req.onText(inner.content.text ?? '');
         }

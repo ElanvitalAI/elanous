@@ -3,10 +3,69 @@ import { AgentRegistry } from '../../../agent/registry.js';
 import type { LLMProvider, LLMStreamEvent } from '../../../llm.js';
 import { createFleetPool, loadFleetPoolPolicy, type PoolNotification } from '../../../worker/fleet-pool.js';
 import { createResearchL0Runner, researchL0Envelope } from '../../../worker/fleet-research-l0.js';
+import { runFleetPool } from '../../../worker/fleet-pool-live.js';
+import { withFakeModelScene, type FakeModelScene } from '../../fake-llm.js';
+import { _resetWebSearchProvidersForTests, addWebSearchProvider } from '../../../web-search/index.js';
 import { getTestStateRoot, setTestStateRoot } from '../../../nexus/paths.js';
 import type { SimWorldScenario } from '../types.js';
 
 const source = 'https://example.org/research';
+
+// Exercise the shipped live door as well as the existing isolated pool checks below.
+// Interpose only to observe the boundary, not to supply a runner or its results.
+async function proveLiveDoor(): Promise<void> {
+  const tickMs = loadFleetPoolPolicy().tickS * 1000;
+  const originalTimeout = globalThis.setTimeout;
+  const scene: FakeModelScene = { ordinaryTool: 'WebSearch', requests: [], steps: [
+    { type: 'tool_call', id: 'write', name: 'Write', args: { file_path: '/must-not-exist/research.txt', content: 'forbidden' } },
+    { type: 'tool_call', id: 'search', name: 'WebSearch', args: { query: 'synthetic research question' } },
+    { type: 'text', delta: `The synthetic source supports the finding. [Source](${source})` },
+  ] };
+  const originalSpawn = AgentRegistry.prototype.spawn;
+  const dispatched: string[] = [];
+  AgentRegistry.prototype.spawn = function (opts) {
+    const dispatch = opts.dispatchTool;
+    return originalSpawn.call(this, { ...opts, dispatchTool: async (name, args) => {
+      dispatched.push(name);
+      return dispatch!(name, args);
+    } });
+  };
+  _resetWebSearchProvidersForTests(false);
+  addWebSearchProvider({ id: 'exa', displayName: 'fixture search', available: () => true,
+    async search() { return { providerName: 'fixture-search', durationMs: 0, hits: [{ url: source, title: 'Synthetic evidence', snippet: 'A fixture finding.' }] }; } });
+  try {
+    // Clock port: yield instead of sleeping the full pool tickS interval once the task settles.
+    globalThis.setTimeout = ((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) =>
+      originalTimeout(fn, delay === tickMs ? 0 : delay, ...args)) as typeof setTimeout;
+    let output = '';
+    const report = await withFakeModelScene(scene, () => runFleetPool({
+      tasks: [{ id: 'live-research-fixture', body: 'subagent', workKind: 'research', prompt: 'Research the synthetic question and cite the evidence.', universe: 'test' }],
+      hosts: [], universe: 'test', onOutput: (_id, content) => { output = content; },
+      signal: AbortSignal.timeout(40_000),
+    }));
+    assert.equal(report.notes.length, 1, `expected one live receipt, observed ${JSON.stringify(report)}`);
+    assert.equal(report.notes[0]!.ok, true, `expected successful live research, observed ${output}`);
+    assert.equal(report.notes[0]!.body, 'in-process');
+    assert.equal(report.notes[0]!.workspace, undefined);
+    const row = JSON.parse(output);
+    assert.equal(row.runId, 'live-research-fixture');
+    assert.equal(row.body, 'subagent');
+    assert.equal(row.isolationLevel, 'L0');
+    assert.equal(row.workspace, null);
+    assert.equal(row.writeTools, 0);
+    assert.equal(row.overReach, 1, `expected one refused Write as over-reach, observed ${row.overReach}`);
+    assert.deepEqual(row.refusals, ['Refused: L0 research permits only WebSearch.']);
+    assert.deepEqual(row.citations, [source]);
+    assert.deepEqual(dispatched, ['WebSearch'], `expected Write refused before dispatch; observed ${JSON.stringify(dispatched)}`);
+    assert.ok(scene.requests.every(request => JSON.stringify(request.tools) === JSON.stringify(['WebSearch'])));
+    assert.ok(JSON.stringify(scene.requests[1]?.messages).includes('Refused: L0 research permits only WebSearch.'), 'model must receive the one-line refusal');
+    assert.ok(JSON.stringify(scene.requests[2]?.messages).includes(source), 'model must receive search evidence');
+  } finally {
+    globalThis.setTimeout = originalTimeout;
+    AgentRegistry.prototype.spawn = originalSpawn;
+    _resetWebSearchProvidersForTests();
+  }
+}
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: 'GOAL-SUBAGENT-VERB-RESEARCH-L0-PROOF', title: 'Research returns a cited row through the pool subagent door', edge: 'happy' },
   { id: 'SUBAGENT-RESEARCH-L0-WRITE-REFUSED', title: 'An unadvertised write request is counted and research completes', edge: 'write' },
@@ -100,6 +159,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         assert.ok(events.every(e => e.row.runId === id));
       }
       if (edge === 'happy') {
+        await proveLiveDoor();
         for (const siblingId of ['SUBAGENT-RESEARCH-L0-WRITE-REFUSED', 'SUBAGENT-RESEARCH-L0-QUOTA', 'SUBAGENT-RESEARCH-L0-SEARCH-UNAVAILABLE']) {
           const sibling = simWorldScenarios.find(scene => scene.id === siblingId)!;
           assert.deepEqual(await sibling.run(ctx), { ok: true }, `${siblingId} must pass`);

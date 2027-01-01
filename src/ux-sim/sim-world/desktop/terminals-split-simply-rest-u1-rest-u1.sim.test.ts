@@ -49,4 +49,4 @@ test('split scene exposes stable terminal pane identity at the CellArea boundary
   } as never);
   expect(outcome).toEqual({ ok: true });
   expect(events.filter((event) => event.name === 'desktop.split.direction').every(({ data }) => data.paneIdentityReady)).toBe(true);
-});
+}, 120_000);

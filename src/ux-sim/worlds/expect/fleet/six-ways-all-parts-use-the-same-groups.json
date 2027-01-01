@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ALL-PARTS-USE-THE-SAME-GROUPS": {
+      "expect": "green",
+      "reason": "The shared measure is prepared before the parts and supplied to each.",
+      "greenSince": "2026-12-29T00:00:00.000Z"
+    }
+  }
+}

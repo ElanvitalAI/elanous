@@ -1,11 +1,9 @@
 // SPLIT-CARRIED-TO-HQ — 12-22 828a: a body split its goal, its host knew no HQ, and the finished split was lost with the folder
-// («Cannot route ledger write to HQ … found 0»). Real: the split graph, the worker's board port, the conductor's harvest, the door's
-// argv, and for `conductor` the `fleet batch` command itself. Replaced: the brain's plan, the scripted repo, the board process, children, the clock.
+// («Cannot route ledger write to HQ … found 0»). Real: the split graph, the worker's board port, the conductor's harvest, and for `conductor` the `fleet batch` command itself. Replaced: the brain's plan, the scripted repo, the board process, children, the clock.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { liveCellAdd, loadGoalSizePolicy, type EdgeCell } from '../../../kit/fleet-conductor/core-edge-split.js';
+import type { EdgeCell } from '../../../kit/fleet-conductor/core-edge-split.js';
 import { loadFleetConductorPolicy, nodeHarvest, readLedger, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
-import { splitOf } from '../../../kit/fleet-conductor/index.js';
 import { simWorldFailure, type SimWorldScenario, type SimWorldScenarioContext } from '../types.js';
 import { simCli } from '../../in-process-cli.js';
 import { BIG_GOAL, noHqBatchResult } from '../worker/fleet-decompose.js';
@@ -55,34 +53,28 @@ export async function splitScene(scene: Scene, root: string, random: () => numbe
     why: '', status: 'placed', attempts: 1, at: AT, triedHosts: [], goal: 'Do it.', batch: 'b', host: 'far' } },
     batches: { b: { id: 'b', host: 'far', goals: [PARENT], at: AT, state: 'placed', account: null, executionPath: 'capsule', hostClass: 'fixed' } } }));
   const board = new Map<string, string>([[PARENT, 'open'], ...(scene === 'split-already-in' ? KIDS.map(k => [k, 'green'] as [string, string]) : [])]);
-  const written: { id: string; argv: readonly string[]; launchable: boolean }[] = [];
-  const cellAdd = (cell: EdgeCell) => liveCellAdd(cell, loadGoalSizePolicy(), { writeTemp: name => name, spawn: (_bin, argv) => {
-    if (scene === 'refused' && cell.id === KIDS[1]) return { status: 1, out: 'refused: no proof world' };
-    if (board.has(cell.id)) return { status: 1, out: loadGoalSizePolicy().existsMarker };
-    board.set(cell.id, 'open'); written.push({ id: cell.id, argv, launchable: splitOf(cell)?.parent === PARENT });
-    return { status: 0, out: '' };
-  } });
+  const written: string[] = [], letters: string[] = [];
+  const pieceNote = (fits: (cell: { id: string }) => boolean, line: string) => { if (scene === 'refused' || !fits({ id: PARENT })) return null; if (!written.includes(line)) written.push(line); return PARENT; };
   const batch = scene === 'foreign-row' ? worker.batch.replaceAll(`"id":"${KIDS[1]}"`, '"id":"OTHER-CELL"') : worker.batch;
-  const ports = { mail: () => true, readBatch: () => batch, cellAdd, boardPredecessors: () => true, crossStatus: () => board } satisfies Partial<ConductorPorts>;
+  const ports = { mail: (_k: string, _f: string, _t: string, text: string) => { letters.push(text); return true; }, readBatch: () => batch, pieceNote, cellAdd: (cell: EdgeCell) => { throw new Error(`a cell of its own: ${cell.id}`); }, boardPredecessors: () => true, crossStatus: () => board } satisfies Partial<ConductorPorts>;
   nodeHarvest({ dir, now: new Date(Date.parse(AT) + 600_000), runId: 'sim', policy: loadFleetConductorPolicy(), ports: ports as unknown as ConductorPorts });
   const l = readLedger({ dir }), g = l.goals[PARENT]!;
-  return { worker: [worker.launched, worker.boardCalls], written: written.map(w => w.id), launchable: written.every(w => w.launchable),
-    after: written.at(-1)?.argv.slice(-2), priority: written[0]?.argv.includes('P0') ?? null, waits: l.prereqs?.[PARENT]?.names ?? [], status: g.status, attempts: g.attempts, summary: g.summary ?? '' };
+  return { worker: [worker.launched, worker.boardCalls], written, letters, steps: g.steps?.map(x => [x.id, x.after ?? []]) ?? [], waits: l.prereqs?.[PARENT]?.names ?? [], status: g.status, attempts: g.attempts, summary: g.summary ?? '' };
 }
 
 export async function redOf(scene: Scene, ctx: SimWorldScenarioContext): Promise<string | null> {
-  const r = await splitScene(scene, ctx.universeRoot, ctx.random), written = r.written.join();
+  const r = await splitScene(scene, ctx.universeRoot, ctx.random);
   const ok = String(r.worker) === '0,0' && r.attempts === 1 && (
-    // The body could write the board itself here. It hands the split back and ends, and its seat is free while the pieces run.
-    scene === 'no-hq' || scene === 'conductor' ? written === KIDS.join() && r.launchable && r.priority === true && String(r.after) === `--predecessor,${KIDS[0]}` && r.waits.join() === KIDS.join() && r.status === 'failed'
-      : r.waits.length === 0 && (scene === 'refused' ? r.status === 'placed' : r.status === 'autopsy') && (
-        scene === 'refused' ? written === KIDS[0] && r.summary.startsWith(`split not registered at HQ: ${KIDS[1]}`)
-          : scene === 'foreign-row' ? written === '' && r.summary.includes('OTHER-CELL is not a child of') : written === ''));
+    // The body could write the board itself here. It hands the split back and ends, and its seat is free while the steps run.
+    scene === 'no-hq' || scene === 'conductor' ? r.written.length === 1 && r.written[0]!.startsWith(`Steps after ${PARENT}, one body for each, in this order:\n1. `) && r.written[0]!.includes('\n2. ')
+      && JSON.stringify(r.steps) === JSON.stringify([[KIDS[0], []], [KIDS[1], [KIDS[0]]]]) && r.waits.join() === KIDS.join() && r.status === 'failed' && !r.letters.length
+      : !r.waits.length && !r.steps.length && !r.written.length && r.status === 'autopsy' && r.summary.startsWith('split not registered at HQ: ') && (
+        scene === 'refused' ? r.letters.length === 1 && r.letters[0]!.includes('2. ') : !r.letters.length && r.summary.includes(scene === 'foreign-row' ? 'OTHER-CELL is not a child of' : 'already complete')));
   return ok ? null : JSON.stringify(r);
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = SCENES.map(scene => ({
   id: `GOAL-SPLIT-CARRIED-TO-HQ-PROOF${scene === 'no-hq' ? '' : `-${scene.toUpperCase()}`}`,
-  title: `A split its host could not write reaches the board through HQ: ${scene}`,
+  title: `A split its host could not write reaches its cell through HQ: ${scene}`,
   async run(ctx) { const red = await redOf(scene, ctx); return red ? simWorldFailure(red) : { ok: true }; },
 }));

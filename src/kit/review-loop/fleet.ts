@@ -1,3 +1,4 @@
+import { debug } from '../../debug/log.js';
 import { mkdirSync, appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { butlerHome, BUTLER_SEAT } from '../../judge-butler/memory.js';
@@ -6,8 +7,10 @@ import { opsNumber } from '../ops-values/reader.js';
 import { loadJudgeQueuePolicy } from '../judge-queue/index.js';
 import { shardCount } from '../judge-queue/shards.js';
 import { launchKey, submit, TERMINAL, type RoomHost } from '../gate-desk/index.js';
-import { liveDeskStore, loadJobKinds, liveRoom } from '../gate-desk/live.js';
+import { liveDeskStore, loadJobKinds } from '../gate-desk/live.js';
 import { liveJudgeFleet } from '../gate-desk/judge-fleet.js';
+import { gatePlacement } from '../gate-desk/placement.js';
+import { thisHost } from '../brain-door/live.js';
 import { liveStageSlotsPolicy, stageSlotsSnapshotPath } from '../stage-slots/live.js';
 import { failures } from '../failure-inbox/index.js';
 import { resourceFacts } from '../resource-facts/index.js';
@@ -40,7 +43,27 @@ export function fleetRoom(now: number, hosts: readonly RoomHost[]) {
   return pool.sort((a, b) => a.index - b.index).map(row => row.host);
 }
 
-export function liveFleetRoom(root: string, now: number) {
+/** The seats of a server as the placement of a review reads them. cap null = nobody set one. */
+export interface ReviewSeats { readonly host: string; readonly cap: number | null; readonly inflight?: number }
+function liveSeats(root: string): readonly ReviewSeats[] {
+  try {
+    return (require('../../agent-substrate/review-placement.js') as typeof import('../../agent-substrate/review-placement.js')).livePlacementDeps(root, { loopRoute: 'review' }).hosts().hosts;
+  } catch (error) {
+    // Unread seats narrow nothing: each review asks for its seat itself, as before.
+    debug.log('review-loop', 'seats-unread', { error: String(error) }, { level: 'warn' });
+    return [];
+  }
+}
+
+/** Only as many starts for a server as it has free seats. The room above is CPU and memory. The placement also keeps a number of reviews for each
+ *  server, and on 12-31 that number was 0 for every server the loop named: 143 reviews in five hours waited there up to ten minutes and ended
+ *  «review cap 0», while three other servers had 17 free seats. A server the placement does not list stays: the review itself asks again. */
+export function onlySeats(hosts: readonly string[], seats: readonly ReviewSeats[]): string[] {
+  const left = new Map(seats.map(s => [s.host, Math.max(0, (s.cap ?? 0) - (s.inflight ?? 0))]));
+  return hosts.filter(h => { const n = left.get(h); if (n === undefined) return true; left.set(h, n - 1); return n > 0; });
+}
+
+export function liveFleetRoom(root: string, now: number, seats: (root: string) => readonly ReviewSeats[] = liveSeats) {
   const snap = read(stageSlotsSnapshotPath(root));
   const age = now - Date.parse(snap?.at);
   const fresh = age >= 0 && age <= liveStageSlotsPolicy().snapshotMaxAgeMin * minute;
@@ -52,15 +75,33 @@ export function liveFleetRoom(root: string, now: number) {
     const stages = snap.stages ?? {};
     return Number.isSafeInteger(stages[stage]?.cap) ? Math.max(0, stages[stage].cap) : 0;
   };
-  const stage = (name: string, bodies: readonly RoomHost[]) => {
+  const stage = (name: string, bodies: readonly RoomHost[], seated = (hosts: string[]) => hosts) => {
     const c = cap(name);
-    const room = fleetRoom(now, bodies);
+    const room = seated(fleetRoom(now, bodies));
     return c === null ? room : room.slice(0, c);
   };
-  const review = stage('review', liveRoom('review', now, root));
+  const reviewPlacement = require('../../agent-substrate/review-placement.js') as typeof import('../../agent-substrate/review-placement.js');
+  const starts: Record<string, number> = {};
+  const reviewHosts = seats(root).map(h => ({ load1: null, ncpu: null, ...h }));
+  const decided = reviewPlacement.decideReviewPlacement(
+    { localHost: thisHost(), localCap: 0, hosts: reviewHosts, env: {} as NodeJS.ProcessEnv, hostsTriedMax: Number.POSITIVE_INFINITY, starts },
+    gatePlacement(now, { event() {} }, root),
+  );
+  const reviewPool = decided.kind === 'remote'
+    ? decided.hosts.flatMap(host => Array.from({ length: Math.max(0, starts[host] ?? 0) }, (_, index) => ({ host, index })))
+    : [];
+  const reviewRoom = reviewPool.sort((a, b) => a.index - b.index).map(row => row.host);
+  const reviewCap = cap('review');
+  const review = reviewCap === null ? reviewRoom : reviewRoom.slice(0, reviewCap);
   const judge = stage('judge', liveJudgeFleet(root, now).bodies);
   return { review, judge };
 }
+
+/** Every reviewer only waited for a free place until the time was over. Nothing broke: no server was unreachable and no review stopped in the middle. */
+export const onlyWaited = (evidence: string): boolean => {
+  const tries = [...evidence.matchAll(/ · [\w-]+=([\w-]+)/gu)].map(m => m[1]);
+  return tries.length > 0 && tries.every(t => t === 'wait') && / · wait-expired(?: · |$)/u.test(evidence) && !/ · body-infra(?: · |$)/u.test(evidence);
+};
 
 export async function recoverFleet(root: string, now: number, stage: string, evidence: string) {
   const { recordFailure, submitFailure } = await import('../failure-inbox/index.js');
@@ -68,7 +109,8 @@ export async function recoverFleet(root: string, now: number, stage: string, evi
   const report = { by: 'REVIEW-LOOP', kind: 'loop' as const, ref: stage, evidence };
   // A placement refusal is one occurrence. The review-room check runs every hot tick, so a
   // still-open shortage is the same incident observed again — counting it minted FAIL-STRUCT-98F7731B2FC7D707F353.
-  if (stage === 'review' && !evidence.startsWith('PR ')) {
+  // The same holds for reviews that found all places taken: on 12-31 five of them («review cap 0») made the P0 cell FAIL-STRUCT-98F7731B2FC7D707F353-22561, which names no fault.
+  if (stage === 'review' && (!evidence.startsWith('PR ') || onlyWaited(evidence))) {
     recordFailure(line, report, root, now, 'observe');
     return;
   }
@@ -85,7 +127,7 @@ export function reviewFleet(root: string, now: number, waits: readonly {since:st
   const overdue = hot('review', review), sign = hot('judge', judge) && tick?.level === 'live' && age >= 0 && age <= loadJudgeQueuePolicy().triageFreshMin * minute;
   let hosts: ReturnType<typeof room>, unavailable = '';
   try { hosts = waits?.length || sign ? room(root, now) : { review: [], judge: [] }; }
-  catch (e) { hosts = { review: [], judge: [] }; unavailable = String(e).slice(0, 160); }
+  catch { hosts = { review: [], judge: [] }; unavailable = 'Room lookup failed'; }
   const { hosts: reviewHosts, requested } = requestReviewBodies(root, now, waits?.length ?? null,
     review, overdue, free, hosts.review, unavailable);
   const r1 = requested > 0;
@@ -94,24 +136,16 @@ export function reviewFleet(root: string, now: number, waits: readonly {since:st
   for (const h of reviewHosts) if (available.includes(h)) available.splice(available.indexOf(h), 1);
 
   const jobs: Goal[] = sign && Array.isArray(tick.fleetGoals) ? tick.fleetGoals : [];
-  const topics: string[] = sign && Array.isArray(tick.deviceTopics) ? tick.deviceTopics : [];
   const family = (cell: string) => cell.split('-')[0]!;
   const why = 'Review ' + (waits?.length ?? 'unknown') + ' p50 ' + review + 'm, judge ' + pending.length + ' p50 ' + judge + 'm ' + unavailable;
   return { why, reviewHosts, r1, overdue, needsAct: sign || blocked > 0 || !hosts.review.length, async act() {
     mkdirSync(home(root), { recursive: true });
     if (sign) appendFileSync(join(home(root), 'fleet-results.jsonl'), JSON.stringify({ now, pending: pending.length }) + '\n');
     if (r1 && (!hosts.review.length || blocked)) await recoverFleet(root, now, 'review',
-      why + ', checked stage slots, remote room after gate reserve and independent mix candidates. Blocked picks ' + blocked);
-    // Device topics are live recovery signals, not fleet goals. Process them even
-    // when the goal queue is empty, while keeping an open topic family one incident.
-    const openDevice = new Set(failures(root).filter(f => f.closed === undefined && f.line.startsWith('REVIEW fleet unavailable for device-')).map(f => f.line));
-    for (const group of new Set(topics.map(family))) {
-      const line = 'REVIEW fleet unavailable for device-' + group;
-      if (openDevice.has(line)) continue;
-      await recoverFleet(root, now, 'device-' + group,
-        'Real device required. Prepare one topic PR for ' + topics.filter(c => family(c) === group).join(', '));
-      openDevice.add(line);
-    }
+      why + ', Review room capacity: ' + (unavailable ? 'unavailable' : hosts.review.length) +
+      ', requested bodies ' + requested + ', free slots ' + free + '. Blocked picks ' + blocked);
+    // Device topics remain on the judge tick as evidence waits. Their presence alone does not
+    // establish a fleet shortage; only independently eligible fleet goals can open that incident.
     if (!jobs.length) return 0;
     const store = liveDeskStore(root), kinds = loadJobKinds();
     const ledger = store.list();

@@ -65,6 +65,15 @@ export const acpPoolPolicyPath = (root = resolve(import.meta.dir, '../../..')): 
 export function acpPoolStopGraceMs(path: string = acpPoolPolicyPath()): number { return poolMs('stop_grace_ms', 3_000, path); }
 
 /** One positive number of the policy file. `fallbackMs` is used only when the file cannot be read or has no valid value (the file is the source). */
+/** Prefix of the stores the brain relay keeps its questions in · empty or unreadable = the usual store. */
+export function relayStorePrefix(path: string = acpPoolPolicyPath()): string {
+  try { const v = (parseYaml(readFileSync(path, 'utf8')) as Record<string, unknown> | null)?.relay_store_prefix; return typeof v === 'string' ? v : ''; }
+  catch { return ''; }
+}
+
+/** One question and no conversation: this process keeps it in the relay's store of the day, not in the store of the person, which is loaded whole at every start. */
+export const oneoffStoreName = (): string | null => { const prefix = relayStorePrefix(); return prefix ? `${prefix}-${new Date().toLocaleDateString('sv-SE')}` : null; };
+
 function poolMs(key: string, fallbackMs: number, path: string = acpPoolPolicyPath()): number {
   try {
     const doc = parseYaml(readFileSync(path, 'utf8')) as Record<string, unknown> | null;
@@ -267,6 +276,8 @@ export class AcpLlmPool {
   private cooldown: { until: number; error: AcpLlmError } | null = null;
   private seq = 0;
   readonly now: () => number;
+  /** Folder in which the processes of this pool keep their conversations (profile.storeArgs) · undefined = the usual store of the person. */
+  private ownStore: string | undefined;
   private readonly burstDetector = new FailureBurstDetector({
     windowMs: poolMs('failure_burst_window_ms', 60_000),
     threshold: poolMs('failure_burst_threshold', 10),
@@ -284,6 +295,14 @@ export class AcpLlmPool {
     this.deps = deps;
     this.policy = deps.policy ?? defaultPoolPolicy();
     this.now = deps.now ?? Date.now;
+  }
+
+  /** From the first process on, this pool keeps its conversations in a store of its own. The first name stays: a conversation goes on in the store it began in. */
+  keepStore(name: string): void {
+    if (this.ownStore || this.seq || !this.profile.storeArgs) return;
+    if (!/^[\w-]+$/u.test(name)) throw new Error(`not a store name: ${name}`);
+    this.ownStore = name;
+    debug.log('llm.acp', 'own-store', { backend: this.profile.id, name });
   }
 
   /** The error a call gets right now without trying (null = try). */
@@ -408,7 +427,10 @@ export class AcpLlmPool {
     const worker: Worker = { n, agent: undefined as unknown as PoolAgent, busy: true, calls: 0, startedAt: nowMs, lastUsedAt: nowMs, live: [] };
     this.workers.push(worker);
     let spec: Awaited<ReturnType<AcpLlmPool['profile']['spec']>>;
-    try { spec = await openingStep(signal, () => this.profile.spec()); }
+    try {
+      spec = await openingStep(signal, () => this.profile.spec());
+      if (this.ownStore) spec = { ...spec, args: [...spec.args, ...this.profile.storeArgs!(this.ownStore)] };
+    }
     catch (error) { this.drop(worker, 'spec-failed'); this.wakeOne(); throw classifyAcpLlmError(this.profile, error, 'handshake'); }
     const opts: AcpAgentOpts = {
       backendId: spec.id,

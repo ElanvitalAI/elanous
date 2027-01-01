@@ -386,7 +386,7 @@ describe('release checklist CLI', () => {
       const cmd = new Command(); registerReleaseCommands(cmd);
       const release = cmd.commands.find((c) => c.name() === 'release')!;
       // recover-landing is part of this PR's CLI surface; keep the registered command and its help discoverable.
-      expect(release.commands.map((c) => c.name())).toEqual(['roster-reconcile', 'feed', 'status', 'critpath', 'graph', 'cadence', 'line', 'current', 'revision', 'gate-shards', 'schedule', 'place', 'rebalance', 'rollover-stranded', 'budget', 'pull-forward', 'checklist', 'prepare', 'yank', 'publish', 'tag', 'verify', 'notes', 'cut-branch', 'run', 'traffic-prep', 'preflight', 'light-rc', 'resume', 'recover', 'recover-landing', 'gate-history', 'rehearsal', 'auto-start']);
+      expect(release.commands.map((c) => c.name())).toEqual(['trace', 'roster-reconcile', 'feed', 'status', 'critpath', 'graph', 'cadence', 'line', 'current', 'revision', 'gate-shards', 'schedule', 'place', 'rebalance', 'rollover-stranded', 'budget', 'pull-forward', 'checklist', 'prepare', 'yank', 'publish', 'tag', 'verify', 'notes', 'cut-branch', 'run', 'traffic-prep', 'preflight', 'light-rc', 'resume', 'recover', 'recover-landing', 'gate-history', 'rehearsal', 'auto-start']);
       expect(release.commands.find((c) => c.name() === 'recover-landing')!.helpInformation()).toContain('착지 알림 수동 재생 입구');
       expect(release.commands.find((c) => c.name() === 'prepare')!.helpInformation()).toContain('네트워크 쓰기 없음');
       expect(release.commands.find((c) => c.name() === 'publish')!.helpInformation()).toContain('--notes-file <file>');

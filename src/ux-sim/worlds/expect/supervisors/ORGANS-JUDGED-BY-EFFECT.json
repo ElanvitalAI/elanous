@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ORGANS-JUDGED-BY-EFFECT": {
+      "expect": "green",
+      "greenSince": "2026-12-29 ORGANS-JUDGED-BY-EFFECT",
+      "reason": "Three ineffective actions request one cause repair; improvement and an existing open goal do not request another. The audit records actions and measured change."
+    }
+  }
+}

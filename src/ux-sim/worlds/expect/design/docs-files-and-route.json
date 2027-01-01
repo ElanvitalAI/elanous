@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-FILES-AND-ROUTE": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The shipped route lists, reads, saves and refuses unsafe project documents."
+    }
+  }
+}

@@ -179,3 +179,21 @@ test('BOARD-READ-ONCE: one list of cells answers many PRs the same as a list of 
   cells.push({ id: 'BOARD-LATE' });
   expect(bindingOf(1, { title: 'late (BOARD-LATE)', body: null }, shared)!.title).toEqual(['BOARD-LATE']);
 });
+
+test('RENAMES-READ-ONCE: the former names are asked once for one ledger snapshot, and each PR gets the answer that a list of its own gives', () => {
+  const cells = [{ id: 'NEW-NAME-ONE' }, { id: 'FOLLOW-UP-CELL', body: 'Cells: NEW-NAME-ONE, PLAIN-CELL' }, { id: 'PLAIN-CELL' }];
+  const none = { writes: [], claimants: [], writers: [] };
+  let asked = 0;
+  const trail = (id: string): CellTrail | undefined => { asked++; return id === 'NEW-NAME-ONE' ? { ...none, previousIds: ['OLD-NAME-ONE'] } : undefined; };
+  const metas = [
+    { title: 'x (OLD-NAME-ONE)', body: null }, { title: '', body: '칸: OLD-NAME-ONE', headRef: 'OP/old-name-one' },
+    { title: 'x (FOLLOW-UP-CELL)', body: null }, { title: 'nothing', body: null },
+  ];
+  const shared = metas.map((meta, i) => bindingOf(i + 1, meta, { cells, trail }));
+  expect(asked).toBe(cells.length); // it was every cell again for every PR
+  expect(shared).toEqual(metas.map((meta, i) => bindingOf(i + 1, meta, { cells: [...cells], trail })));
+  expect([shared[0]!.title, shared[1]!.declared, shared[1]!.branch, shared[2]!.followUp]).toEqual([['NEW-NAME-ONE'], ['NEW-NAME-ONE'], ['NEW-NAME-ONE'], ['NEW-NAME-ONE', 'PLAIN-CELL']]);
+  // Another snapshot of the ledger is another question: the old names are never carried over to it.
+  expect(bindingOf(1, metas[0], { cells, trail: () => undefined })!.title).toEqual([]);
+  expect(bindingOf(1, metas[0], { cells })!.title).toEqual([]);
+});

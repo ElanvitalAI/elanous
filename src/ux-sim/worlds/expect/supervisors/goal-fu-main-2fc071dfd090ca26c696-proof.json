@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-2FC071DFD090CA26C696-PROOF": {
+      "expect": "green",
+      "reason": "Seven terminated spot workers are replaced through the guardian entry point.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PRINTER-JOB-STUCK": {
+      "expect": "green",
+      "reason": "Partial: approved cancellation is exercised with fake Windows; inspection and default change remain unproven.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

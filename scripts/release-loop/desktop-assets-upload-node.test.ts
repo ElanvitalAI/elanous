@@ -220,20 +220,6 @@ describe('desktop-assets-upload-node upload plan wiring', () => {
         }),
         expectedReason: 'win-sign-failed:preflight-failed',
       },
-      {
-        name: 'absent-sign-receipt',
-        outputs: (fx) => ({ ...fx.baseOutputs }),
-        expectedReason: 'no-signed-windows-installer',
-      },
-      {
-        name: 'signed-claim-without-proof',
-        outputs: (fx) => ({
-          ...fx.baseOutputs,
-          'desktop-win-sign': { ...fx.signedSignOutput, verification: undefined },
-          'approve-win-signed-upload': { outcome: 'approved' },
-        }),
-        expectedReason: 'no-signed-windows-installer',
-      },
     ];
 
     for (const item of cases) {
@@ -261,6 +247,28 @@ describe('desktop-assets-upload-node upload plan wiring', () => {
         rmSync(root, { recursive: true, force: true });
       }
     }
+  });
+
+  test('an approved but unproven signature is not a skip', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'desktop-upload-unproven-'));
+    try {
+      const fx = await createUploadFixture(root); const gh = createFakeGhRunner();
+      await expect(runDesktopAssetsUpload({ graphId: 'release-loop', nodeId: 'desktop-assets-upload', runId: 'unproven',
+        input: { version: fx.version, previousVersion: '0.4.16' }, outputs: { ...fx.baseOutputs,
+          'desktop-win-sign': { ...fx.signedSignOutput, verification: undefined }, 'approve-win-signed-upload': { outcome: 'ok' } } }, gh.run)).rejects.toThrow('Signed Windows receipt');
+      expect(gh.uploadedFiles).toEqual([]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('a missing signing record cannot be treated as a skip', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'desktop-upload-missing-'));
+    try {
+      const fx = await createUploadFixture(root);
+      const gh = createFakeGhRunner();
+      await expect(runDesktopAssetsUpload({ graphId: 'release-loop', nodeId: 'desktop-assets-upload', runId: 'missing',
+        input: { version: fx.version, previousVersion: '0.4.16' }, outputs: fx.baseOutputs }, gh.run)).rejects.toThrow('Missing or unreadable desktop-win-sign');
+      expect(gh.uploadedFiles).toEqual([]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   test('an installer whose own signature does not hold is not uploaded, whatever the signing receipt says', async () => {

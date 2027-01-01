@@ -185,7 +185,29 @@ export function writeSituation(
       const inv = require('../pr-aging/inventory.js') as typeof import('../pr-aging/inventory.js');
       inventory = inv.readInventoryMeasures(join(stateRoot, 'land-graph', 'pr-triage.json'), Number.isFinite(nowMs) ? nowMs : Date.now());
     } catch { /* unread → unmeasured */ }
-    const s = { ...watchNumbers(stateRoot, nowMs), opsInstallLagMin: installLag(nowMs), readyToClaimPerH,
+    // Each owner writes its own metric; missing or malformed values remain unmeasured.
+    const ownerMetric = (agent: string, file: string, field: string, nested = false): number | null => {
+      try {
+        const row = JSON.parse(readFileSync(join(stateRoot, 'loop-agents', agent, file), 'utf8'));
+        const value = nested ? row?.kpi?.[field] : row?.[field];
+        return typeof value === 'number' && Number.isFinite(value) ? value : null;
+      } catch { return null; }
+    };
+    const seatAndGoalMin = ownerMetric('dsp', 'fleet-seats.json', 'seat_and_goal_min', true);
+    const capGapResolveRatio = ownerMetric('heal', 'last-tick.json', 'cap_gap_resolve_ratio');
+    // BRD's and GUARDIAN's primary KPI, each from the file its writer keeps; an old file is unmeasured, never its last good number.
+    const at = Number.isFinite(nowMs) ? nowMs : Date.now();
+    let placeableRosterDepth: number | null = null, goalRoomWaitMin: number | null = null;
+    try {
+      const d = (require('../supply-refill/depth.js') as typeof import('../supply-refill/depth.js')).latest(stateRoot, at)?.placeable;
+      if (typeof d === 'number' && Number.isFinite(d)) placeableRosterDepth = d;
+    } catch { /* unread → unmeasured */ }
+    try {
+      const f = JSON.parse(readFileSync(join(stateRoot, 'loop-agents', 'guardian', 'room-flow.json'), 'utf8')) as { at?: unknown };
+      const sp = require('../supply-pickable/live.js') as typeof import('../supply-pickable/live.js');
+      if (sp.fresh(f.at, at, sp.supplyPickablePolicy().freshMin)) goalRoomWaitMin = ownerMetric('guardian', 'room-flow.json', 'goal_room_wait_min', true);
+    } catch { /* unread → unmeasured */ }
+    const s = { ...watchNumbers(stateRoot, nowMs), opsInstallLagMin: installLag(nowMs), readyToClaimPerH, seatAndGoalMin, capGapResolveRatio, placeableRosterDepth, goalRoomWaitMin,
       pickablePerIdle: supply?.pickablePerIdle ?? null, pickableGoals: supply?.pickableGoals ?? null, pickableIdle: supply?.idleBodies ?? null,
       pickableWhy: supply?.pickableWhy ?? null, pickableFloor: supply?.pickableFloor ?? null, blockResolveP50Min, fleetGoalsDonePerHour, fleetGoalsToPrRatio, ...deskKpi, ...inventory, prescriptionConsumeP50Min: readPrescriptionLatency(stateRoot, nowMs)?.p50Min ?? null,
       ...situationFrom(tp, { openBlocks, judgeWaitMin, openIncidents, reviewWaiting, reviewSlots }), lastInstall, reviewQueue, reviewWaitingOverSlots, reviewDeadRows, ...pipe,

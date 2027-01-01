@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-D4E43D756D-2": {
+      "expect": "green",
+      "reason": "Supplied review work item does not override PR branch or select unrelated capsule review fragment.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

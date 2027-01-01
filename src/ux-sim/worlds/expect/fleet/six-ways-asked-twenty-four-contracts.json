@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ASKED-TWENTY-FOUR-CONTRACTS": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The synthetic comparison scene checks the shipped entry, the four worker outputs and a single date-ordered 24-contract table, including two unstated dates. This green does not establish a real measured comparison: the committed subscription attempts report not measured."
+    }
+  }
+}

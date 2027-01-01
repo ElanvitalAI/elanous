@@ -1,5 +1,5 @@
 import { test, expect } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { urgentOutcomePass } from './urgent-outcome.js';
@@ -66,5 +66,33 @@ test('torn ledger fails closed and open PR is observed not landed', async () => 
     writeFileSync(file, before);
     await urgentOutcomePass(file, at + 3600000, result('{"state":"open","merged_at":null}'));
     expect(rows(file)[1].outcome).toBe('not-landed');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a later look reads what was added, and another ledger in its place from the start', async () => {
+  const { root, file } = setup();
+  try {
+    const asked: number[] = [];
+    const view = async (pr: number) => { asked.push(pr); return { ok: true, stdout: Buffer.from('{"state":"open","merged_at":null}') }; };
+    const promoted = (rev: number, pr: number) => JSON.stringify({ event: 'train.must-land-set', at: '2026-12-24T08:00:00Z', rev, prs: [pr], by: 'OP', why: 'outage', release: '0.4.27' }) + '\n';
+    await urgentOutcomePass(file, at + 3600000, view);
+    appendFileSync(file, promoted(8, 43));
+    await urgentOutcomePass(file, at + 3600000, view);
+    await urgentOutcomePass(file, at + 3600000, view);
+    expect(asked).toEqual([42, 43]);
+    // A malformed row among the added ones refuses every look and counts nothing of what stands beside it.
+    const good = readFileSync(file, 'utf8');
+    writeFileSync(file, good + promoted(9, 44) + '{\n');
+    for (let i = 0; i < 2; i++) await expect(urgentOutcomePass(file, at + 3600000, view)).rejects.toThrow('Malformed train ledger');
+    writeFileSync(file, good + promoted(9, 44));
+    await urgentOutcomePass(file, at + 3600000, view);
+    expect(asked).toEqual([42, 43, 44]);
+    // The same file rewritten at the same length, and another file under the same name.
+    writeFileSync(file, readFileSync(file, 'utf8').replaceAll('"pr":44', '"pr":45').replace('"prs":[44]', '"prs":[45]'));
+    writeFileSync(`${file}.new`, promoted(10, 46));
+    await urgentOutcomePass(file, at + 3600000, view);
+    renameSync(`${file}.new`, file);
+    await urgentOutcomePass(file, at + 3600000, view);
+    expect(asked).toEqual([42, 43, 44, 46]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -14,6 +14,7 @@ export async function deadlineTrial(root: string, budget: number) {
   let id = 0;
   const child = new EventEmitter() as EventEmitter & { pid: number; stdout: EventEmitter & { destroy(): void }; stderr: EventEmitter & { destroy(): void }; kill(): void };
   child.pid = 42;
+  Object.assign(child, { exitCode: null });
   child.stdout = Object.assign(new EventEmitter(), { destroy() {} });
   child.stderr = Object.assign(new EventEmitter(), { destroy() {} });
   child.kill = () => {};

@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import { parse } from 'yaml';
 import type { WorkerCensus } from '../../worker/census.js';
 import type { WorkerBody, WorkerProfile } from '../../worker/profile.js';
-import { failures, recordFailure, recordFailureBatch, type Failure, type FailureCandidate } from '../failure-inbox/index.js';
+import { failures, recordFailure, recordFailureBatch, type FailureCandidate } from '../failure-inbox/index.js';
+import { findInboxRow } from '../failure-inbox/working-file.js';
 import { ledgerReadState, readLedger } from '../fleet-conductor/graph-nodes.js';
 import { loadPipelineCheckPolicy } from '../pipeline-check/index.js';
 import { acquireLockSync } from '../../storage/file-lock.js';
@@ -125,9 +126,7 @@ export function runBodyCaptains(input: { stateRoot: string; now: Date; census: W
       const detail = JSON.stringify({ host: w.host, body: w.body, state: w.state, heartbeatAt: w.heartbeatAt, parent: w.parent, cell: w.cell, episodeId });
       if (entry && (entry.episodeAt === episodeAt || entry.status === 'pending')) {
         if (entry.status === 'done') return;
-        const inboxPath = join(stateRoot, 'failure-inbox.jsonl');
-        const revisions: Failure[] = existsSync(inboxPath) ? readFileSync(inboxPath, 'utf8').split('\n').filter(Boolean).map(s => JSON.parse(s)) : [];
-        const existing = revisions.find(r => {
+        const existing = findInboxRow(stateRoot, r => {
           if (r.kind !== 'loop' || r.line !== line || !r.evidence) return false;
           try {
             const evidence = JSON.parse(r.evidence) as { episodeId?: unknown; state?: unknown; body?: unknown };

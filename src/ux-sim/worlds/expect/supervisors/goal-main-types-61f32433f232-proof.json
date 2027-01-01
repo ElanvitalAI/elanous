@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-61F32433F232-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The reach scene type-checks against the main suite policy and still drives the nightly desk."
+    }
+  }
+}

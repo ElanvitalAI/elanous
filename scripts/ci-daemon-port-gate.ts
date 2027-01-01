@@ -1,10 +1,13 @@
 /** Ratchet for daemon port literals in non-test TypeScript source. */
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join, relative, sep } from 'node:path';
+import ts from 'typescript';
 
 const ROOT = join(import.meta.dir, '..');
 const BASELINE_FILE = 'scripts/daemon-port-baseline.txt';
 const PORT = '31415';
+// Match standalone port numbers or :port in addresses, not digits embedded in filenames, import paths, or IDs.
+const PORT_LITERAL_RE = new RegExp(`(?<![A-Za-z0-9_.\\-/])${PORT}(?![A-Za-z0-9_-]|\\.[A-Za-z0-9_])`);
 
 type Hit = { lineNumber: number; line: string };
 type DaemonPortGateIo = {
@@ -73,10 +76,58 @@ export function scanDaemonPortSource(source: string): Hit[] {
     }
     quote = null;
     const trimmed = line.trim();
-    return code.trim() && code.includes(PORT)
+    return code.trim() && PORT_LITERAL_RE.test(code)
       ? [{ lineNumber: index + 1, line: trimmed }]
       : [];
   });
+}
+
+/** Mask only literal expected values of sim assertions, never the actual expression. */
+function maskSimAssertionExpectations(source: string): string {
+  const file = ts.createSourceFile('scene.ts', source, ts.ScriptTarget.Latest, true);
+  const ranges: Array<[number, number]> = [];
+  const literals = (node: ts.Expression): ts.Expression[] | null => {
+    if (ts.isStringLiteral(node) || ts.isNumericLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return [node];
+    if (node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword || node.kind === ts.SyntaxKind.NullKeyword) return [];
+    if (ts.isParenthesizedExpression(node)) return literals(node.expression);
+    if (ts.isArrayLiteralExpression(node)) {
+      const children = node.elements.map(element => ts.isSpreadElement(element) ? null : literals(element));
+      return children.some(child => child === null) ? null : children.flatMap(child => child!);
+    }
+    if (ts.isObjectLiteralExpression(node)) {
+      const children = node.properties.map(property => ts.isPropertyAssignment(property) && !ts.isComputedPropertyName(property.name) ? literals(property.initializer) : null);
+      return children.some(child => child === null) ? null : children.flatMap(child => child!);
+    }
+    return null;
+  };
+  const maskCondition = (node: ts.Expression): void => {
+    if (ts.isParenthesizedExpression(node)) return maskCondition(node.expression);
+    if (!ts.isBinaryExpression(node)) return;
+    if (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+      maskCondition(node.left);
+      maskCondition(node.right);
+    } else if (node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken && literals(node.left) === null) {
+      for (const literal of literals(node.right) ?? []) ranges.push([literal.getStart(file), literal.end]);
+    }
+  };
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'assert' && node.arguments[0]) {
+      maskCondition(node.arguments[0]);
+    }
+    if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+      && ts.isIdentifier(node.expression.expression) && node.expression.expression.text === 'assert'
+      && ['equal', 'strictEqual', 'deepEqual', 'deepStrictEqual'].includes(node.expression.name.text)) {
+      const expected = node.arguments[1];
+      if (expected) for (const literal of literals(expected) ?? []) ranges.push([literal.getStart(file), literal.end]);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  const chars = source.split('');
+  for (const [start, end] of ranges) {
+    for (let i = start; i < end; i++) if (chars[i] !== '\n' && chars[i] !== '\r') chars[i] = ' ';
+  }
+  return chars.join('');
 }
 
 export function scanDaemonPorts(root = ROOT): Map<string, Hit[]> {
@@ -89,7 +140,12 @@ export function scanDaemonPorts(root = ROOT): Map<string, Hit[]> {
       const path = join(dir, entry.name);
       if (entry.isDirectory()) walk(path);
       else if (entry.isFile() && entry.name.endsWith('.ts') && !entry.name.endsWith('.test.ts') && !entry.name.endsWith('.spec.ts')) {
-        const hits = scanDaemonPortSource(readFileSync(path, 'utf8'));
+        const source = readFileSync(path, 'utf8');
+        const parts = relative(src, path).split(sep);
+        const isSimScene = parts[0] === 'ux-sim' && parts[1] === 'sim-world';
+        const scanned = isSimScene && source.includes(PORT) ? maskSimAssertionExpectations(source) : source;
+        const lines = source.split('\n');
+        const hits = scanDaemonPortSource(scanned).map(hit => ({ ...hit, line: lines[hit.lineNumber - 1]!.trim() }));
         if (hits.length) entries.set(relative(root, path), hits);
       }
     }

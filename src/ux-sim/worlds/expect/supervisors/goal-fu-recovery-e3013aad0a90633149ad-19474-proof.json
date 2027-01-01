@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-E3013AAD0A90633149AD-19474-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30 FU-RECOVERY-E3013AAD0A90633149AD-19474",
+      "reason": "The real repair hook distinguishes stale and moved-main heads and the recorded refusal reaches the repair-base-moved classifier."
+    }
+  }
+}

@@ -49,7 +49,7 @@ export function StageBadge({
       title={title}
       data-stage-badge={kind}
       {...extra}
-      className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0 text-[10px] leading-4 ${colors[tone]}`}
+      className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0 text-[11px] leading-4 ${colors[tone]}`}
     >
       {children}
     </span>
@@ -253,7 +253,7 @@ export function StageHandoffArrows({
           data-stage-handoff-label={a.key}
           data-part={a.handoff.part}
           style={{ left: `${a.mx.toFixed(2)}%`, top: `${a.my.toFixed(2)}%`, transform: 'translate(-50%, -50%)' }}
-          className="absolute rounded-full border border-primary/40 bg-background/95 px-2 py-0.5 text-[10px] font-medium text-foreground shadow-sm"
+          className="absolute rounded-full border border-primary/40 bg-background/95 px-2 py-0.5 text-[11px] font-medium text-foreground shadow-sm"
         >
           {BODY_LABEL[a.from]} → {BODY_LABEL[a.to]} · {a.handoff.part}
         </div>
@@ -345,7 +345,7 @@ export function StageProgressMeter({
                 title={d.detail ?? d.label}
                 data-elanous-copilot-check={d.ok === null ? 'open' : d.ok ? 'pass' : 'fail'}
                 data-stage-check-id={d.id}
-                className="inline-flex items-center gap-1 rounded border border-border bg-background/80 px-1.5 py-0 text-[10px]"
+                className="inline-flex items-center gap-1 rounded border border-border bg-background/80 px-1.5 py-0 text-[11px]"
               >
                 <span style={{ color: d.ok === false ? 'var(--status-need)' : d.ok ? 'var(--status-ok)' : undefined }}>
                   {d.ok === null ? '○' : d.ok ? '✓' : '✗'}
@@ -418,7 +418,7 @@ export function StageResultsShelf({
           >
             <StageBadge kind="artifact-body" tone="neutral">{BODY_LABEL[item.body]}</StageBadge>
             <span className="truncate font-mono">{item.artifact.path}</span>
-            <span className="shrink-0 text-[10px] text-muted-foreground">{sizeLabel}</span>
+            <span className="shrink-0 text-[11px] text-muted-foreground">{sizeLabel}</span>
           </button>
         );
       })}
@@ -460,15 +460,22 @@ export function StageNeedsYouCard({
     <div className="space-y-2 text-sm" data-stage-needs-you={ask.card ?? 'none'} data-elanous-copilot-ask={ask.card ?? 'none'}>
       {!hideWhy && <p className="text-muted-foreground">{ask.why}</p>}
       {ask.questions.map((q, i) => (
-        <label key={q} className="block">
-          <span className="mb-1 block">{q}</span>
+        <fieldset key={`${i}-${q}`} className="block">
+          <legend className="mb-1 block">{q}</legend>
+          <div className="mb-2 flex flex-wrap gap-2">
+            {((ask.choices?.[i] ?? []).length > 1 ? ask.choices![i]! : [...new Set([...(ask.choices?.[i] ?? []), 'Use your best judgment'])]).map((choice) => <button key={choice} type="button" disabled={sent || !ask.card}
+              aria-pressed={answers[i] === choice}
+              onClick={() => setAnswers((prev) => prev.map((x, j) => j === i ? choice : x))}
+              className="min-h-12 rounded border border-border px-3 py-1 aria-pressed:bg-primary aria-pressed:text-primary-foreground">{choice}</button>)}
+          </div>
           <input
+            aria-label={q}
             value={answers[i] ?? ''}
             disabled={sent || !ask.card}
             onChange={(e) => setAnswers((prev) => prev.map((x, j) => (j === i ? e.target.value : x)))}
             className="w-full rounded border border-border bg-background px-2 py-1"
           />
-        </label>
+        </fieldset>
       ))}
       {ask.card && !sent && (
         <div className="flex gap-2">

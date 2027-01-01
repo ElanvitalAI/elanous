@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-9B47C00966": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "runtimeRoot exposes the shipped code root independently of ELANOUS_RUNTIME_ROOT while preserving default override behaviour."
+    }
+  }
+}

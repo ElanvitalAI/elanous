@@ -26,6 +26,11 @@
       "reason": "goal-decompose: a big cell whose every plan is one step is rejected max_replans times → indivisible (the batch launches it as one capsule) · 0 board rows · 0 children · 0 cards",
       "greenSince": "2026-12-04 FLEET-GOAL-AUTO-DECOMPOSE"
     },
+    "worker/DECOMPOSE-REPLAN-WHILE-BETTER": {
+      "expect": "green",
+      "reason": "goal-decompose: faults 4 → 3 → 2 → 0 take four plans although max_replans is 2 · 2 faults every time stop after three and the cell runs whole · max_replans 0 stops after the first rejected plan",
+      "greenSince": "2026-12-23 LIMITS-NEED-A-REASON"
+    },
     "worker/DECOMPOSE-BOARD-UNREGISTERED": {
       "expect": "green",
       "reason": "goal-decompose: every sub-cell board write refused (HQ relay included) → register answers unregistered → needs-human · 0 children launched · the summary names the unwritten rows",

@@ -50,7 +50,7 @@ function codexProbe(bin: string): LoginState {
   if (r.status === 1 && /^not logged in[.!]?$/i.test(text)) return 'out';
   return 'unknown';
 }
-async function codexBin(): Promise<string | null> { return (await import('../onboarding/subscription-sign-in.js')).findOnPath('codex'); }
+async function codexBin(): Promise<string | null> { const kit = await import('../onboarding/subscription-sign-in.js'); return kit.findOnPath('codex') ?? kit.findBatchOnPath('codex'); }
 
 /** Names only. The desktop app does not start from a shell, so a key in ~/.zshrc is not in its environment. */
 async function liveShellNames(): Promise<string[]> {
@@ -70,7 +70,7 @@ export async function liveLoginState(p: AiConnectProvider, timeoutMs: number, un
     return store.listProviders().some((id) => (id === 'openai-codex' || id.startsWith('openai-codex:')) && store.oauthConnectionStatus(id).connected) ? 'signed-in' : 'out';
   }
   if (p.id === 'codex') {
-    const bin = kit.findOnPath('codex');
+    const bin = kit.findOnPath('codex') ?? kit.findBatchOnPath('codex');
     if (bin) {
       const r = await capture(bin, ['login', 'status']);
       const text = r.stdout.trim();

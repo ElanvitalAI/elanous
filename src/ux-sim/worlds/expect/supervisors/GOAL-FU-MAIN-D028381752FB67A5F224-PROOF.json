@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-D028381752FB67A5F224-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-D028381752FB67A5F224",
+      "reason": "Runs tc-scale-dispatch-organ.sim.test.ts and exercises conductor recovery and harvest with a simulated open PR; external PR publication is not measured."
+    }
+  }
+}

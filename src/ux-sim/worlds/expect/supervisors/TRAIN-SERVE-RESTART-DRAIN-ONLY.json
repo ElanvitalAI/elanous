@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TRAIN-SERVE-RESTART-DRAIN-ONLY-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-29 TRAIN-SERVE-RESTART-DRAIN-ONLY",
+      "reason": "Guardian prescriptions record a TRAIN-MANAGER drain request and rail serve-upgrade watch drains and exits to KeepAlive without kickstarting land-train-serve.",
+      "productFiles": [
+        "graphs/loop-agents/guardian/homeostasis/service-restart.yaml",
+        "graphs/policies/rail-canary.yaml",
+        "graphs/policies/serve-upgrade-watch.yaml"
+      ]
+    },
+    "supervisors/TRAIN-SERVE-RESTART-DRAIN-ONLY-C2": {
+      "expect": "green",
+      "greenSince": "2026-12-29 TRAIN-SERVE-RESTART-DRAIN-ONLY",
+      "reason": "Manual serve restart reconciles recent 4h in-flight and parked PRs with the durable queue without losing items."
+    },
+    "supervisors/TRAIN-SERVE-RESTART-DRAIN-ONLY-C3": {
+      "expect": "green",
+      "greenSince": "2026-12-29 TRAIN-SERVE-RESTART-DRAIN-ONLY",
+      "reason": "Parked car age and reason KPIs are emitted and train-defect parks automatically unpark."
+    },
+    "supervisors/TRAIN-SERVE-RESTART-DRAIN-ONLY-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-29 TRAIN-SERVE-RESTART-DRAIN-ONLY",
+      "reason": "Drain timeout returns the assignment through the stall retry and reconciliation path."
+    },
+    "supervisors/TRAIN-SERVE-RESTART-DRAIN-ONLY-U1": {
+      "expect": "green",
+      "greenSince": "2026-12-29 TRAIN-SERVE-RESTART-DRAIN-ONLY",
+      "reason": "Supervised restart drains three parallel trains without boarding another and preserves two parked trains."
+    }
+  }
+}

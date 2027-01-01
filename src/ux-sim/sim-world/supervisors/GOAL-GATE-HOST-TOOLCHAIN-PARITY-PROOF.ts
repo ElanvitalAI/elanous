@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { dispatchOnce, fileDeskStore, isInfraOutcome, submit, type Job } from '../../../kit/gate-desk/index.js';
 import { liveRoom, loadJobKinds, runPregateLightJob } from '../../../kit/gate-desk/live.js';
@@ -106,10 +106,17 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     const binWith = join(root, 'bin-with');
     const binWithout = join(root, 'bin-without');
     const binUnexec = join(root, 'bin-unexec');
+    const utilities = join(root, 'utilities');
     mkdirSync(probeHome, { recursive: true });
     mkdirSync(binWith, { recursive: true });
     mkdirSync(binWithout, { recursive: true });
     mkdirSync(binUnexec, { recursive: true });
+    mkdirSync(utilities, { recursive: true });
+    // Keep the probe's ordinary utilities available without exposing host tools such as ffmpeg.
+    for (const utility of ['uname', 'head', 'df', 'awk', 'date', 'find', 'stat', 'du', 'ps', 'id', 'whoami', 'sysctl']) {
+      const executable = [`/usr/bin/${utility}`, `/bin/${utility}`, `/usr/sbin/${utility}`, `/sbin/${utility}`].find(existsSync);
+      if (executable) symlinkSync(executable, join(utilities, utility));
+    }
     // The real probe also checks gh auth; these isolated shells must not contact GitHub.
     for (const binDir of [binWith, binWithout, binUnexec]) {
       writeFileSync(join(binDir, 'gh'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
@@ -124,13 +131,14 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
       ['unexecutable-ffmpeg', binUnexec, false],
     ] as const) {
       const isolatedPolicy: ReadinessPolicy = { ...policy, sweep: { ...policy.sweep, pathPrefix: binDir } };
-      const shellRes = Bun.spawnSync(['sh', '-c', probeScript(isolatedPolicy)], {
-        env: { HOME: probeHome, PATH: `${binDir}:/usr/bin:/bin` },
+      const shellRes = Bun.spawnSync(['/bin/sh', '-c', probeScript(isolatedPolicy)], {
+        env: { HOME: probeHome, PATH: `${binDir}:${utilities}` },
       });
       if (shellRes.exitCode !== 0) {
         return fail(`C2 ${label} shell exit: expected 0, observed ${shellRes.exitCode}`, { stderr: shellRes.stderr.toString() });
       }
       const parsed = parseProbe(shellRes.stdout.toString());
+      if (!parsed.os || !parsed.arch || !parsed.epoch) return fail(`C2 ${label} utility probe: expected os, arch, and epoch, observed`, parsed);
       const judged = judgeReadiness(parsed, isolatedPolicy, 0, 1700000000);
       const observedFfmpeg = judged.toolchain?.tools?.ffmpeg;
       if (observedFfmpeg !== expectedFfmpeg) {

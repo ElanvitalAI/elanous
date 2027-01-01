@@ -16,10 +16,9 @@ function graphFile(id: string, path: string, auth?: string): string {
   return file;
 }
 
-test('TRIGGER-WEBHOOK-ONE-DOOR: webhook-router graph path is retired and never bypasses the bearer gate', async () => {
+test('TRIGGER-WEBHOOK-ONE-DOOR: a graph webhook mounts on the router and never bypasses the bearer gate', async () => {
   const source = createWebhookSource();
-  expect(() => source.subscribeGraph(graphFile('secured', '/hooks/secured', 'graph-token'), async () => ({ ok: true, runId: 'graph-run' })))
-    .toThrow(/TRIGGER-WEBHOOK-ONE-DOOR/);
+  source.subscribeGraph(graphFile('secured', '/hooks/secured', 'graph-token'), async () => ({ ok: true, runId: 'graph-run' }));
   await source.start();
   expect(source.isSelfVerifiedGraphRoute('POST', '/hooks/secured')).toBe(false);
   expect(isSelfVerifiedGraphWebhookRequest('POST', '/v1/workflows/webhooks/hooks/secured', {
@@ -28,6 +27,7 @@ test('TRIGGER-WEBHOOK-ONE-DOOR: webhook-router graph path is retired and never b
   expect(isSelfVerifiedGraphWebhookRequest('POST', '/v1/workflows/webhooks/hooks/secured', {
     isSelfVerifiedGraphWebhookRoute: source.isSelfVerifiedGraphRoute,
   })).toBe(false);
-  expect((await source.dispatch({ method: 'POST', path: '/hooks/secured', body: '{}', headers: { authorization: 'Bearer graph-token' } }))?.status).toBe(404);
+  expect((await source.dispatch({ method: 'POST', path: '/hooks/secured', body: '{}', headers: {} }))?.status).toBe(401);
+  expect((await source.dispatch({ method: 'POST', path: '/hooks/secured', body: '{}', headers: { authorization: 'Bearer graph-token' } }))?.status).toBe(202);
   await source.stop();
 });

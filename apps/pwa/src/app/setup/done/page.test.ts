@@ -40,7 +40,7 @@ describe('SetupDonePage — Phase 2 mount surface', () => {
     expect(html).toContain('elanous config set chat.fastPath false');
     expect(html).not.toContain('smart');
     expect(html.indexOf('Fix what can be fixed')).toBeLessThan(html.indexOf('Fast answers to short questions'));
-    expect(html.indexOf('Fast answers to short questions')).toBeLessThan(html.indexOf('Current LLM provider'));
+    expect(html.indexOf('Fast answers to short questions')).toBeLessThan(html.indexOf('AI in use now'));
     expect(html).toContain('Next setup steps (optional)');
     expect(html).toContain('Set up more if needed');
     expect(tree.root.findByProps({ 'data-testid': 'setup-done-link-channels' }).props.href).toBe('/settings#channels');
@@ -124,7 +124,7 @@ test.each(['en', 'ko'])('done page localizes settings links without changing the
   try {
     await act(async () => { tree = create(createElement(NexusProvider, { client, children: createElement(SetupDonePage) })); });
     const text = JSON.stringify(tree.toJSON());
-    expect(text).toContain(locale === 'ko' ? '곧장 chat 으로' : 'Go straight to chat');
+    expect(text).toContain(locale === 'ko' ? '바로 대화하기' : 'Go straight to chat');
     expect(text).toContain(locale === 'ko' ? 'Telegram / Discord 봇 연결' : 'Connect Telegram / Discord bots');
     expect(tree.root.findByProps({ 'data-testid': 'setup-done-link-channels' }).props.href).toBe('/settings#channels');
   } finally {

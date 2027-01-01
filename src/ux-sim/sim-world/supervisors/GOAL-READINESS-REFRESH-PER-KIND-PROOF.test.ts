@@ -26,7 +26,7 @@ function scene(active = contract) {
     probes.length = 0;
     return sweepReadiness({
       policy, done: null, now: () => new Date(now), tipEpoch: start / 1000,
-      role: { hqVersion: '1.0.0', maxPatchLag: active.maxPatchLag },
+      role: { hqVersion: '1.0.0', maxPatchLag: active.maxPatchLag, mirrorMaxMainAgeS: active.mirrorMaxMainAgeS },
       hosts: [fixed, spot].map(h => ({ ...h, tags: hostTags.get(h.host), readiness: rows.get(h.host) })),
       ssh: async host => {
         probes.push(host);
@@ -35,6 +35,7 @@ function scene(active = contract) {
           'native=ok', 'disk_free_kb=99999999', 'mem_total_kb=99999999', `epoch=${now / 1000}`,
           `head_epoch=${start / 1000}`, 'work_tree=true', 'origin_url=https://example.invalid/sim.git', 'git_name=sim', 'git_email=sim@example.invalid',
           'root_free_kb=209715200', 'data_disk=ok', 'tailnet_name=ok', 'remote_peer=ok', 'gate_mirror=ok',
+          'gate_mirror_main=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', `gate_mirror_main_epoch=${now / 1000}`, `gate_mirror_now=${now / 1000}`,
           'pty_spawn=ok', 'gate_runtime=ok', 'eln_version=1.0.0', 'brain_auth=ok'].join('\n');
         return { status: offline ? 255 : 0, stdout: offline ? '' : stdout, stderr: '', startMs: now, endMs: now };
       },

@@ -97,12 +97,14 @@ export async function graphBodyTick(graphId: string, opts: { stateRoot?: string;
   const { liveStateRoot, livePorts } = await import('../live.js');
   const { loadBodyForKind } = await import('../registry.js');
   const { tickAgent } = await import('../runtime.js');
-  const { agentHome } = await import('../memory.js');
+  const { agentHome, rotateCaseLedger } = await import('../memory.js');
   const stateRoot = opts.stateRoot ?? liveStateRoot();
   const now = opts.now ?? new Date();
   const live = opts.ports ? null : livePorts(gb.card, { stateRoot, llm: false });
   const ports = opts.ports ?? live!;
   try {
+    const rotateMb = gb.card.policies?.cases_rotate_mb;
+    if (rotateMb !== undefined) rotateCaseLedger(ports.memory.root, rotateMb * 1_048_576);
     const base: AgentBody = gb.workers
       ? { observe: () => ({ kpi: 0, subjects: [], facts: [] }), plan: () => [], actions: {} }
       : opts.body ?? await loadBodyForKind(gb.kind, { stateRoot, card: gb.card });

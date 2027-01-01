@@ -1,9 +1,9 @@
 schema: 1
 world: supervisors
 scenarios:
-  - id: BOTTLENECK-DOCTOR-RX-ROW-AND-PROBES
+  - id: BOTTLENECK-DOCTOR-RX-ROW-AND-PROBES-SUPERVISORS
     module: src/ux-sim/sim-world/supervisors/bottleneck-doctor-rx-row-and-probes.ts
-  - id: BOTTLENECK-DOCTOR-RX-ROW-AND-PROBES-EDGES
+  - id: BOTTLENECK-DOCTOR-RX-ROW-AND-PROBES-SUPERVISORS-EDGES
     module: src/ux-sim/sim-world/supervisors/bottleneck-doctor-rx-row-and-probes.ts
-  - id: BOTTLENECK-DOCTOR-RX-ROW-AND-PROBES-EVENT
+  - id: BOTTLENECK-DOCTOR-RX-ROW-AND-PROBES-SUPERVISORS-EVENT
     module: src/ux-sim/sim-world/supervisors/bottleneck-doctor-rx-row-and-probes.ts

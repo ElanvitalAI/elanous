@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-57809-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "A waiting repair check is reused only while its relevant facts remain unchanged."
+    }
+  }
+}

@@ -10,12 +10,13 @@
 #                                             retry → recheck · hold → hold · culprit → culprit → autopsy
 #                        ─red→ isolate (ownership first · riskiest eject · halves) → next
 #     autopsy (autopsy@1 subgraph) → lesson (one LANDING-KNOWHOW line ⊕ per-car / per-path refusal counts → carRisk) → next
-#   next ─more→ build · ─done→ verify → human-gate ─none→ done · ─hub car (or, under `mode: blocking` only, a security car)
-#        unresolved→ ask (human) → done
+#   next ─more→ build · ─done→ verify → done. A hub car (or, under `mode: blocking` only, a security car) left unresolved is not landed: it has
+#        its reason in the run ledger (train.human · train.done `human`) and its hold like any other car (backoff, then the repeat-cap order to
+#        TRAIN-MANAGER). No person is asked: 104 such questions stood unanswered from 12-04 on, and either answer only ended the run.
 #
 # Node kinds: observe (intake · red-evidence) · agent = in-process code (adapt · compose · recheck · hold · culprit · lesson ·
-# unmeasured · next · heuristic) · judge (review · isolate) · decision rule (route · verdict · human-gate) · decision llm
-# (classify-red) · git (build · land) · gate (check · verify) · subgraph (autopsy@1) · hitl (ask). Every handler =
+# unmeasured · next · heuristic) · judge (review · isolate) · decision rule (route · verdict) · decision llm
+# (classify-red) · git (build · land) · gate (check · verify) · subgraph (autopsy@1). Every handler =
 # src/land-graph/train/body.ts · numbers = graphs/policies/land-train.yaml ⊕ graphs/land/train-situations.yaml.
 
 apiVersion: elanous.dev/graph/v2
@@ -90,16 +91,6 @@ nodes:
   - { id: unmeasured, type: agent, recipe: 'handler:land-train-unmeasured', max_visits: 128 }
   - { id: next, type: agent, recipe: 'handler:land-train-next', max_visits: 512 }
   - { id: verify, type: gate, recipe: 'handler:land-train-verify', max_visits: 1 }
-  - id: human-gate
-    type: decision
-    max_visits: 1
-    decision:
-      mode: rule
-      choices: [ done, ask ]
-      rules:
-        - { when: 'human == 0', choice: done, rationale: 'no hub car (nor, under security-review mode blocking, a security car) is left unresolved' }
-      default_choice: ask
-  - { id: ask, type: hitl, recipe: 'approval:land-train-human', max_visits: 1 }
   - { id: done, type: gate, max_visits: 1 }
   - { id: idle, type: gate, max_visits: 1 }
   - { id: failed, type: gate, max_visits: 1 }
@@ -128,7 +119,5 @@ edges:
   - { from: lesson, on: outcome, map: { ok: next, fail: failed } }
   - { from: unmeasured, on: outcome, map: { ok: next, fail: failed } }
   - { from: next, on: outcome, map: { more: build, done: verify, fail: failed } }
-  - { from: verify, on: outcome, map: { ok: human-gate, fail: failed } }
-  - { from: human-gate, on: outcome, map: { done: done, ask: ask, failed: failed, hitl: ask } }
-  - { from: ask, on: outcome, map: { ok: done, fail: done, approved: done, rejected: done } }
+  - { from: verify, on: outcome, map: { ok: done, fail: failed } }
   - { from: idle, to: done }

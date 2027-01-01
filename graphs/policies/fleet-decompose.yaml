@@ -51,8 +51,8 @@ plan:
   timeout_ms: 240000
   min_subcells: 2
   max_subcells: 8
-  max_files_per_subcell: 2
-  # verify rejects a plan → the decompose node plans again with the reasons, at most this many times; then a decision card
+  # verify rejects a plan → the decompose node plans again with the reasons. After this many it goes on only while a plan has fewer faults
+  # than every plan before it; then the cell is launched whole. 0 = never plan again
   max_replans: 2
 
 # scout (code node before the brain): repo files whose PATH shares words with the cell text, ranked by shared words — the brain

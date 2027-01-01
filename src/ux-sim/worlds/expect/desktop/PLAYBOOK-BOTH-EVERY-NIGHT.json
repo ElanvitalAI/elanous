@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PLAYBOOK-BOTH-EVERY-NIGHT": {
+      "expect": "green",
+      "greenSince": "PLAYBOOK-BOTH-EVERY-NIGHT",
+      "reason": "Nightly playbook tables and unavailable-machine outcomes"
+    }
+  }
+}

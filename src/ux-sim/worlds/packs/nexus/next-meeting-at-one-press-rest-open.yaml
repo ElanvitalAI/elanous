@@ -1,0 +1,6 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: NEXT-MEETING-AT-ONE-PRESS-REST-OPEN
+    module: src/ux-sim/sim-world/nexus/next-meeting-at-one-press-rest-open.ts
+    packages: [apps/pwa]

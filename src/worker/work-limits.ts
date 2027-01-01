@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { policiesDir, loadOpsRegistry, withOpsValues } from '../kit/ops-values/reader.js';
 import { debug } from '../debug/log.js';
+import { capsulePushValues } from './capsule-push-values.js';
 
 const FILE = 'work-limits.yaml';
 export const WORK_LIMITS_ENV = 'ELANOUS_WORK_LIMITS';
@@ -42,8 +43,8 @@ export function workLimits(env: Env = process.env, stateRoot?: string): WorkLimi
 }
 
 /** What a launcher adds to the environment of a body on another host. Empty when no value is set. */
-export function workLimitsEnv(limits: WorkLimits = workLimits()): Record<string, string> {
-  return Object.keys(limits).length ? { [WORK_LIMITS_ENV]: JSON.stringify(limits) } : {};
+export function workLimitsEnv(limits: WorkLimits = workLimits(), stateRoot?: string): Record<string, string> {
+  return { [WORK_LIMITS_ENV]: JSON.stringify({ ...limits, foreign_pr: capsulePushValues(stateRoot) }) };
 }
 
 /** The same for a body that takes its goal from the spot queue: one field of the step, because no shell exports anything there. */

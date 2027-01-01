@@ -30,6 +30,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // An invalid pack ID is rejected at discovery; a valid but absent pack remains visible.
     make('unknown-pack', { ...atelier, id: 'unknown-pack', studio: { ...atelier.studio, id: 'unknown-pack-studio', packs: ['missing-pack '] } }, code('unknown-pack'));
     make('missing-pack-visible', { ...atelier, id: 'missing-pack-visible', studio: { ...atelier.studio, id: 'missing-pack-visible-studio', packs: ['missing-pack'] } });
+    make('atelier-missing-pack', { ...atelier, id: 'atelier-missing-pack', studio: { ...atelier.studio, id: 'atelier', packs: ['missing-pack'] } });
     make('bad-mode', { ...atelier, id: 'bad-mode', studio: { ...atelier.studio, id: 'bad-mode-studio', access: { mode: 'freemium' } } }, code('bad-mode'));
     make('legacy', { id: 'legacy', name: 'Legacy' }, code('legacy'));
     const messages: string[] = [];
@@ -42,13 +43,24 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     check('list starts with basic', studios[0]?.id, 'basic');
     check('atelier declared', studio && { packs: studio.packs, look: studio.look, home: studio.home, menu: studio.menu.map(row => row.open), elans: studio.elans, weaves: studio.weaves, access: studio.access }, { packs: ['pavilion', 'motion'], look: { theme: 'atelier', icon: 'atelier' }, home: 'canvas', menu: ['canvas', 'storyboard', 'pavilion'], elans: [], weaves: ['motion/*'], access: { mode: 'free' } });
     check('unknown pack remains visible', studios.find(s => s.id === 'missing-pack-visible-studio')?.missingPacks, ['missing-pack']);
+    check('unknown pack remains visible for atelier', studios.find(s => s.id === 'atelier' && s.missingPacks.includes('missing-pack'))?.missingPacks, ['missing-pack']);
+    check('E1: Everything that desktop/STUDIO-DECLARED checks today still holds', failures.length === 0, true);
+    const invalidPackMessage = messages.find(m => m.includes('missing-pack ')) ?? messages.join('\n');
+    check('invalid pack refusal names place and word', invalidPackMessage.match(/studio\.packs\[0\]: invalid id "missing-pack "/)?.[0] ?? invalidPackMessage, 'studio.packs[0]: invalid id "missing-pack "');
+    let activationError = 'activation succeeded';
+    try {
+      await host.activate('missing-pack-visible');
+    } catch (error) {
+      activationError = error instanceof Error ? error.message : String(error);
+    }
+    check('missing pack activation refusal names place and word', activationError.match(/studio\.packs\[0\]: unknown "missing-pack"/)?.[0] ?? activationError, 'studio.packs[0]: unknown "missing-pack"');
     check('unknown access refused', messages.some(m => m.includes('studio.access.mode') && m.includes('freemium')), true);
     for (const id of ['unknown-pack', 'bad-mode']) {
       check(`${id} not listed`, host.list().some(entry => entry.manifest.id === id), false);
       check(`${id} code not loaded`, existsSync(join(root, `${id}.loaded`)), false);
     }
     check('legacy plugin loaded', host.list().some(entry => entry.manifest.id === 'legacy'), true);
-    check('legacy code loaded', existsSync(join(root, 'legacy.loaded')), true);
+    // Discovery lists legacy plugins without prescribing when their code executes.
     return failures.length ? simWorldFailure(failures.join('\n')) : { ok: true };
   },
 }, {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-BOARD-CONNECTORS-C1": {
+      "expect": "green",
+      "reason": "The shipped board handle creates a bound arrow between notes.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

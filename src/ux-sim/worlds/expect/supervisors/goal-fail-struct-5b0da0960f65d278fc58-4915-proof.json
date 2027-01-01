@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-5B0DA0960F65D278FC58-4915-PROOF": {
+      "expect": "green",
+      "reason": "Placement rejection notifies the server owner without opening a repair, including retry after failed notification.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

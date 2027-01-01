@@ -61,7 +61,9 @@ export function installIdentityAt(versionRoot: string, readText: (p: string) => 
 }
 
 /** `swappedAt` (epoch ms) = when `current` was pointed at it — the settle clock; absent = from the first sighting. */
-export interface InstallProbe { readonly running: InstallIdentity; installed(): (InstallIdentity & { readonly swappedAt?: number }) | undefined }
+export interface InstallProbe { readonly running: InstallIdentity; installed(): (InstallIdentity & { readonly swappedAt?: number }) | undefined;
+  /** Entry script of whatever build is installed when it is started. */
+  readonly entry?: string }
 
 /** The live probe. Call it at boot: the running identity is read once, from this process's own version dir (a later
  *  realpath of `current` would already name the new one). undefined = not an installed version (a checkout never restarts). */
@@ -74,6 +76,7 @@ export function liveInstallProbe(packageRoot: string = PACKAGE_ROOT): InstallPro
   const running = installIdentityAt(resolve(root, '..', '..'));
   return {
     running,
+    entry: join(prefix, 'current', 'node_modules', 'elanous', 'bin', 'elanous.mjs'),
     installed: () => {
       try {
         const link = join(prefix, 'current');

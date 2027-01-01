@@ -1,0 +1,11 @@
+id: files.name-apply
+title: Show and approve the exact scan naming plan before applying it
+kind: change
+input:
+  type: object
+  required: [path, planId]
+  properties:
+    path: { type: string }
+    planId: { type: string }
+run:
+  ts: src/win-actions/files-name.ts

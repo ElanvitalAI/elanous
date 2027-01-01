@@ -41,7 +41,11 @@ let fetches: string[] = [];
 // The subscription ladder itself is test/acp-fallback-subscription.test.ts.
 const PINNED_PACK = mkdtempSync(join(tmpdir(), 'acp-pinned-pack-'));
 cpSync(join(import.meta.dir, '..', 'graphs', 'policies', 'llm'), PINNED_PACK, { recursive: true });
-writeFileSync(join(PINNED_PACK, 'uses.yaml'), readFileSync(join(PINNED_PACK, 'uses.yaml'), 'utf8').replace(/^(subscription_fallback:\n)  order: \[[^\]]*\]$/m, '$1  order: []'));
+const usesPath = join(PINNED_PACK, 'uses.yaml');
+const uses = readFileSync(usesPath, 'utf8');
+const pinnedUses = uses.replace(/^(subscription_fallback:\n(?:[ \t]*#[^\n]*\n)*)  order: \[[^\]]*\]$/m, '$1  order: []');
+if (pinnedUses === uses) throw new Error('Could not pin subscription_fallback.order in the test policy');
+writeFileSync(usesPath, pinnedUses);
 
 beforeEach(() => {
   process.env.LLM_POLICY_PACK_DIR = PINNED_PACK;

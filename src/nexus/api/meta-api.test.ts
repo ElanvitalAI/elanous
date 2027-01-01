@@ -1,3 +1,6 @@
+import { toolSurface } from '../../boot/daemon-tools/index.js';
+import { resetDaemonPluginRoutesForTest } from '../../boot/daemon-tools/plugin-routes.js';
+import { createChildPluginRoutes } from '../../cli/child-plugin-runtime.js';
 import { afterEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -609,3 +612,53 @@ test('ReportPdf is exposed only to an allowlisted relay webchat member requestin
     }
   }
 });
+
+// Follow the slot past DaemonToolDispatchCtx: the plugin bridge also resolves the owner.
+for (const path of ['prompt', 'deployment', 'dynamic', 'overlap'] as const) {
+  test(`app_build uses the verified member slot through the daemon bridge (${path})`, async () => {
+    const calls: unknown[] = [];
+    const banners: string[] = [];
+    const lookups: string[] = [];
+    const eventBus = new NexusEventBus();
+    const hitlPending = createHitlPendingCallbacks();
+    eventBus.subscribe(event => {
+      if (event.kind !== 'hitl.banner.show') return;
+      const detail = event.detail as { prompt: string; requestId: string };
+      banners.push(detail.prompt);
+      queueMicrotask(() => hitlPending.resolveAnswer(detail.requestId, true));
+    });
+    const ask = '콘서트 티케팅 시스템 만들어 배포해줘';
+    spyOn(coreTurnModule, 'runCoreTurn').mockImplementation(async ctx => {
+      await ctx.dispatchTool('app_build', { ask, appSlug: 'untrusted' }, { callId: path });
+      return { stopReason: 'end_turn', finalText: 'OK' };
+    });
+    resetDaemonPluginRoutesForTest(options => createChildPluginRoutes({
+      ...options, dispatchGraph: async (_plugin, graphId, _file, args, context) => {
+        calls.push([context?.verifiedOwner?.id, args.appSlug]);
+        return { graphId, status: 'done' };
+      },
+    }));
+    try {
+      const response = await handlePromptStreamPost(new Request('http://test/v1/prompt/stream', {
+        method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer synthetic' },
+        body: JSON.stringify({ sessionId: path, userText: ask, appSlug: 'spoofed' }),
+      }), {
+        noAuth: true, history: new DaemonSessionHistory(), eventBus, hitlPending,
+        toolSurface: toolSurface('chat'), toolCwd: process.cwd(),
+        resolveVerifiedOwner: (_, slug) => {
+          const id = path === 'overlap' ? 'other-member' : 'member-a';
+          if (!slug) return path === 'prompt' || path === 'overlap' ? { id } : undefined;
+          return path === 'deployment' || path === 'overlap' ? { id, memberId: id, appSlug: slug,
+            userSlug: 'alice', plan: 'free', entitlements: {} } : undefined;
+        },
+        resolveDynamicAppOwner: async () => path === 'dynamic' || path === 'overlap'
+          ? { memberId: 'member-a', userSlug: 'alice' } : null,
+        memberAppSlot: id => { lookups.push(id); return id === 'member-a' ? 'concert-a' : undefined; },
+      });
+      await response.text();
+      expect(banners).toEqual([expect.stringContaining('app_build')]);
+      expect(calls).toEqual([['member-a', 'concert-a']]);
+      expect(lookups).toEqual(['member-a']);
+    } finally { resetDaemonPluginRoutesForTest(); }
+  });
+}

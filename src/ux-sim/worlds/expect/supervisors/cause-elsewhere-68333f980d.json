@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-68333F980D": {
+      "expect": "green",
+      "greenSince": "CAUSE-ELSEWHERE-68333F980D",
+      "reason": "The real cell command reports a synthetic SimKit not-measured receipt as unmeasured and preserves existing verdicts."
+    }
+  }
+}

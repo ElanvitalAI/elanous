@@ -1,0 +1,6 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: TERMINAL-FRAME-LOG-OFF
+    module: src/ux-sim/sim-world/nexus/TERMINAL-FRAME-LOG-OFF.ts
+    packages: [apps/pwa]

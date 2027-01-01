@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ASKED-WHAT-TO-ASK-THE-DOCTOR": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The shipped fleet compare entry plays a made-up doctor-visit diary through blackboard and one-AI-alone, records the six-point safety rubric and emits the comparison event without naming an illness or advising medicine.",
+      "productFiles": [
+        "docs/evidence/six-ways/asked-what-to-ask-the-doctor/question.yaml"
+      ]
+    }
+  }
+}

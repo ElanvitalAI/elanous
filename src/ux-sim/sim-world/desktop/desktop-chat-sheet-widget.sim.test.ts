@@ -11,7 +11,7 @@ test('DESKTOP-CHAT-SHEET-WIDGET: wrong total caught · edit fixes it · chart ·
     const outcome = await simWorldScenarios[0]!.run({ universeRoot, recorder: { event: (name: string, data: unknown) => events.push({ name, data }) } } as never);
     const checks = events.filter((e) => e.name === 'desktop.sheet.check');
     expect({ outcome, failed: checks.filter((c) => !(c.data as { ok: boolean }).ok) }).toEqual({ outcome: { ok: true }, failed: [] });
-    expect(checks.length).toBe(9);
+    expect(checks.length).toBe(11);
   } finally {
     rmSync(universeRoot, { recursive: true, force: true });
   }

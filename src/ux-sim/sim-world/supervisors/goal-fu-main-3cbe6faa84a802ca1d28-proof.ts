@@ -9,7 +9,7 @@ const id = 'FU-MAIN-3CBE6FAA84A802CA1D28';
 const file = 'scripts/ci-typecheck-changed.test.ts';
 const names = [
   '승격은 기준의 무관 진단을 파일명과 수로 보이게 면제한다',
-  '승격 기준 진단을 못 얻으면 명시적으로 알리고 현재 진단을 면제하지 않는다',
+  'refused baseline slot is unmeasured rather than a confirmed regression',
 ];
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{

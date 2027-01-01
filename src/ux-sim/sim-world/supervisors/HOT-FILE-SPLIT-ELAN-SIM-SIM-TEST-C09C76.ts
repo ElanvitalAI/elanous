@@ -14,7 +14,18 @@ import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome
 const REPO = join(import.meta.dir, '../../../..');
 const ELAN_SIM_DIR = join(REPO, 'src/ux-sim/elan-sim');
 const SPLIT_MODULES = ['elan-sim.sim.test.ts', 'elan-sim.worlds.test.ts', 'elan-sim.cli.test.ts', 'elan-sim.detectors.test.ts', 'elan-sim.negative.test.ts'] as const;
-const BEFORE_LINES = 200;
+/** The blocks the split took out of elan-sim.sim.test.ts, by the module that owns each now. New tests may make any file longer; a block that comes back, or stands twice, undoes the split. */
+const MOVED_BLOCKS: Readonly<Record<string, string>> = {
+  'elan-sim.cli.test.ts': 'ELAN-SIM-M0 · CLI `eln sim elan`',
+  'elan-sim.detectors.test.ts': 'ELAN-SIM-M0 · federation detectors (pure · thresholds from graphs/policies/elan-sim.yaml)',
+  'elan-sim.negative.test.ts': 'ELAN-SIM-M0 · negative and honest cases',
+};
+/** The names of the describe blocks and tests of one test file. */
+export const testNames = (source: string): string[] =>
+  [...source.matchAll(/^\s*(?:describe|test|it)\((['"])(.+?)\1,/gmu)].map(m => m[2]!);
+export const splitModuleReferences = (source: string): string[] =>
+  [...source.matchAll(/(?:from|import)\s+(['"])\.\/([^'"]+)\.js\1/gu)]
+    .map(m => `${m[2]!}.ts`).filter(target => (SPLIT_MODULES as readonly string[]).includes(target));
 const AGENT = 'brd';
 const universe = (ctx: SimWorldScenarioContext, name: string): string => { const dir = join(ctx.universeRoot, name); mkdirSync(dir, { recursive: true }); return dir; };
 /** The three card-owned BRD scenes this split must keep — pinned by ID with the behavior row each one asserts. */
@@ -68,12 +79,15 @@ export const brdSplitScene = (sceneSource: BrdSceneSource = (agent) => defaultSc
 
   const missing = SPLIT_MODULES.filter(name => !existsSync(join(splitDir, name)));
   if (missing.length) return fail('the split elan-sim test modules must exist', missing);
-  const lines = Object.fromEntries(SPLIT_MODULES.map(name => [name, readFileSync(join(splitDir, name), 'utf8').split('\n').length - 1]));
-  if (lines['elan-sim.sim.test.ts']! >= BEFORE_LINES) return fail('elan-sim.sim.test.ts must be shorter after split', lines);
+  const written = Object.fromEntries(SPLIT_MODULES.map(name => [name, testNames(readFileSync(join(splitDir, name), 'utf8'))]));
+  const wrongPlace = Object.entries(MOVED_BLOCKS).filter(([owner, block]) => SPLIT_MODULES.some(name => written[name]!.includes(block) !== (name === owner)));
+  if (wrongPlace.length) return fail('each block the split moved must stand in its own module only', wrongPlace);
+  const all = Object.values(written).flat();
+  const twice = [...new Set(all.filter((name, i) => all.indexOf(name) !== i))];
+  if (twice.length) return fail('no test may stand in two of the split modules', twice);
 
   const graph = Object.fromEntries(SPLIT_MODULES.map(file => {
-    const imports = [...readFileSync(join(splitDir, file), 'utf8').matchAll(/(?:from|import)\s+'\.\/([^']+)\.js'/gu)]
-      .map(m => `${m[1]!}.ts`).filter(target => (SPLIT_MODULES as readonly string[]).includes(target));
+    const imports = splitModuleReferences(readFileSync(join(splitDir, file), 'utf8'));
     return [file, imports];
   }));
   const cycles: string[] = [];
@@ -88,23 +102,21 @@ export const brdSplitScene = (sceneSource: BrdSceneSource = (agent) => defaultSc
   for (const node of Object.keys(graph)) walk(node, []);
   if (cycles.length) return fail('elan-sim module reference graph must have 0 cycles', { cycles, graph });
 
-  // These two passing split modules are only partial evidence: the other two
-  // modules currently fail on main, so this is not an all-behavior claim.
-  const splitTests: Record<string, number> = {};
-  for (const [file, minimum] of [['elan-sim.cli.test.ts', 2], ['elan-sim.detectors.test.ts', 5]] as const) {
-    const child = Bun.spawn([process.execPath, 'test', join(splitDir, file)], {
-      cwd: REPO,
-      env: { ...process.env, ELANOUS_STATE_DIR: universe(ctx, `tests-${file}`), ELANOUS_STATE_DIR_SOURCE: 'explicit' },
-      stdout: 'pipe', stderr: 'pipe',
-    });
-    const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-    const output = `${stdout}\n${stderr}`;
-    const count = Number(output.match(/(?:^|\n)\s*(\d+) pass\b/u)?.[1] ?? 0);
-    if (code !== 0 || count < minimum) return fail(`${file}: split tests must run and pass`, { code, count, minimum, output });
-    splitTests[file] = count;
-  }
+  // The three modules that took the moved blocks: every test written in them must run and pass. The two others hold long world runs of their own;
+  // the ordinary test run has them, and here each seed would pay for them again.
+  const owners = Object.keys(MOVED_BLOCKS);
+  const expectedTotal = owners.reduce((sum, name) => sum + [...readFileSync(join(splitDir, name), 'utf8').matchAll(/^\s*(?:test|it)\(/gmu)].length, 0);
+  const child = Bun.spawn([process.execPath, 'test', ...owners.map(file => join(splitDir, file))], {
+    cwd: REPO,
+    env: { ...process.env, ELANOUS_STATE_DIR: universe(ctx, 'tests-moved-modules'), ELANOUS_STATE_DIR_SOURCE: 'explicit' },
+    stdout: 'pipe', stderr: 'pipe',
+  });
+  const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  const output = `${stdout}\n${stderr}`;
+  const splitTestTotal = Number(output.match(/(?:^|\n)\s*(\d+) pass\b/u)?.[1] ?? 0);
+  if (code !== 0 || splitTestTotal < expectedTotal) return fail('the modules that took the moved blocks must run and pass', { code, splitTestTotal, expectedTotal, modules: owners, output });
 
-  ctx.recorder.event('hot-file-split-brd-scenes', { engine: ctx.engine, real, mutated, failedRows, lines, cycles: cycles.length, graph, splitTests });
+  ctx.recorder.event('hot-file-split-brd-scenes', { engine: ctx.engine, real, mutated, failedRows, tests: Object.fromEntries(Object.entries(written).map(([name, list]) => [name, list.length])), cycles: cycles.length, graph, expectedTotal, splitTestTotal });
   return { ok: true };
 };
 
@@ -112,7 +124,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'HOT-FILE-SPLIT-ELAN-SIM-SIM-TEST-C09C76',
     title: 'The split-out BRD scenes pass at the elan-sim door with the flow KPI pinned — removing the overlay turns all three red',
-    engines: ['legacy', 'graph'],
+    engines: ['legacy'],   // nothing here asks which engine runs it
     run: brdSplitScene(),
   },
 ];

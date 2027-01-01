@@ -1,3 +1,4 @@
+import { SCENE_ABSENCE_WINDOW } from '../scene-absence-window.js';
 import { landRereviewHead } from '../../../agent-substrate/self-review-cli.js';
 import { decideReviewCapPolicy, REVIEW_CAP_R5_LIMIT } from '../../../agent-substrate/review-cap-policy.js';
 import { loadReviewHoldPolicy, reviewAdmission, type ReviewHoldFacts, type ReviewRecord } from '../../../land-graph/review-hold.js';
@@ -6,7 +7,7 @@ import { failHistoryCase } from './REVIEW-FAIL-HISTORY-CORE-REREVIEW-PROOF.js';
 import { measureReviewDoors } from './review-cap-land-door-proof.js';
 
 export function deadlockScene(mutation = false) {
-  const policy = loadReviewHoldPolicy();
+  const policy = { ...loadReviewHoldPolicy(), absenceDelegation: SCENE_ABSENCE_WINDOW };
   const head = 'b'.repeat(40), old = 'a'.repeat(40), pr = 48307;
   const now = Date.parse(policy.absenceDelegation!.grantedAt) + 3600000;
   const fail: ReviewRecord = { head: old, verdict: 'fail', reviewer: 'reviewer', at: new Date(now - 1000).toISOString(), security: 0, must: 1 };

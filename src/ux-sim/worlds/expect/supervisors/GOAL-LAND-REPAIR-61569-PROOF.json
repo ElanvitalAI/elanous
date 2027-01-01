@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61569-PROOF": {
+      "expect": "green",
+      "reason": "The real Codex start path preserves allowed values and does not reintroduce later parent environment values.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

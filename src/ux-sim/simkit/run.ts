@@ -18,10 +18,14 @@ import { publishSimReceipt } from '../../kit/requirement-judge/sim-evidence.js';
 import { runSimWorlds, SIM_WORLD_PACK_ROOT } from '../sim-world/kernel.js';
 import { sandboxedRunnerCommand } from '../world.js';
 import type { SimWorldEngineOption } from '../sim-world/types.js';
+import { removeEndedUniverses, removeLeftBrowsers } from './ended-universes.js';
 import { allocateSimIsolation, type SimIsolation, type SimIsolationDeps } from './isolation.js';
-import { resolveSimKitPackRef, type SimKitPackRef } from './pack-ref.js';
+import { declaredTypeCheckScenes, resolveSimKitPackRef, type SimKitPackRef } from './pack-ref.js';
 import { loadSimKitPolicy, type SimKitPolicy } from './policy.js';
 import { buildSimKitReceipt, rowFromSummary, type SimKitReceipt, type SimKitRunRow } from './receipt.js';
+import { withTypeCheckSlot } from './type-check-slot.js';
+import { loadTscRadiusPolicy } from '../../kit/tsc-radius/live.js';
+import type { SlotPorts, TscRadiusPolicy } from '../../kit/tsc-radius/index.js';
 
 export const SIMKIT_RUN_GRAPH = resolve(import.meta.dir, '../../../graphs/sim/simkit-run.yaml');
 const REPO_ROOT = resolve(import.meta.dir, '../../..');
@@ -55,6 +59,8 @@ export interface SimKitRunOptions {
   readonly onRow?: (row: SimKitRunRow) => void;
   /** A/B side: the kernel of the checkout under test (its own scene modules) instead of this checkout's. */
   readonly runWorlds?: typeof runSimWorlds;
+  /** Test seam: isolate the shared type-check ledger and its bounded wait. */
+  readonly typeCheckSlot?: { readonly policy: TscRadiusPolicy['slots']; readonly ports: SlotPorts; readonly waitMs: number };
   /** A/B side: also put the isolation env on this process for the runs (a kernel older than the `env` option inherits it). */
   readonly applyEnvToProcess?: boolean;
 }
@@ -123,6 +129,15 @@ async function pool<T>(items: readonly T[], width: number, work: (item: T) => Pr
   }));
 }
 
+/** `width` places for scene runs. A run that already holds a type-check place goes before the waiting ones: that place is one of few on the server. */
+function places(width: number): <T>(work: () => Promise<T>, first?: boolean) => Promise<T> {
+  let free = Math.max(1, width); const waiting: (() => void)[] = [];
+  return async (work, first = false) => {
+    if (free > 0) free--; else await new Promise<void>(go => { if (first) waiting.unshift(go); else waiting.push(go); });
+    try { return await work(); } finally { const next = waiting.shift(); if (next) next(); else free++; }
+  };
+}
+
 export async function runSimKit(options: SimKitRunOptions): Promise<SimKitRunResult> {
   const policy = options.policy ?? loadSimKitPolicy();
   const packRoot = options.packRoot ?? SIM_WORLD_PACK_ROOT;
@@ -160,6 +175,10 @@ export async function runSimKit(options: SimKitRunOptions): Promise<SimKitRunRes
           if (missing.length > 0 || options.onlyScenes.length === 0) throw new Error(`scenes not in ${options.ref}: ${missing.join(', ') || '(none given)'}`);
           pack = { ...pack, scenes: pack.scenes.filter((scene) => options.onlyScenes!.includes(scene)) };
         }
+        const ended = removeEndedUniverses(parent);
+        if (ended.removed.length || ended.failed.length) events.push(`ended-universes: removal of ${ended.removed.length} started${ended.failed.length ? `, not removed: ${ended.failed.join(' · ')}` : ''}`);
+        const left = removeLeftBrowsers(parent);
+        if (left.removed.length || left.failed.length) events.push(`left-browsers: removal of ${left.removed.length} started${left.failed.length ? `, not looked at: ${left.failed.join(' · ')}` : ''}`);
         isolation = await allocateSimIsolation(runTag, parent, policy.isolation,
           fallbackRoot ? { ...options.isolationDeps, lockParent: options.isolationDeps?.lockParent ?? fallbackRoot } : options.isolationDeps);
         if (options.isolate === undefined) {
@@ -179,17 +198,33 @@ export async function runSimKit(options: SimKitRunOptions): Promise<SimKitRunRes
       const packFile = p.kind === 'shard' && /\.ya?ml$/iu.test(p.ref) ? resolve(p.ref) : '';
       const jobs = seeds.flatMap((seed) => p.scenes.map((scene) => ({ seed, scene })));
       try {
+        // A place holds the memory of a whole type check, so a server has one or two. Every scene took one (12-31), and scenes that check no types
+        // pushed each other out and ended without a result. Only a row that says `typeCheck: true` takes one.
+        const typeCheck = declaredTypeCheckScenes(p.world, packRoot);
         if (options.applyEnvToProcess) Object.assign(process.env, iso.env());
         // inline runs share this process's env and test root (kernel withEnv) → one at a time
-        await pool(jobs, mode === 'inline' ? 1 : options.parallel ?? policy.run.parallel, async ({ seed, scene }) => {
+        const width = mode === 'inline' ? 1 : options.parallel ?? policy.run.parallel, inPlace = places(width);
+        const runJob = async ({ seed, scene }: { seed: number; scene: string }): Promise<void> => {
           const runId = `${runTag}-s${seed}-${scene}`;
-          const summary = await (options.runWorlds ?? runSimWorlds)({ worldId: p.world, seed, engine, only: scene, stateRoot: iso.root, runId, packRoot,
-            expectBaseFile: null, configDir: iso.configDir, env: { ...iso.env(), ELANOUS_SIMKIT_PACK_FILE: packFile }, isolate: mode, packKillMs: policy.run.sceneKillMs });
-          const published = options.pr !== undefined ? publish(summary.summaryPath, runId) : null;
-          const row = rowFromSummary(seed, scene, summary, published, policy.judge.passVerdicts);
+          const measure = async (): Promise<SimKitRunRow> => {
+            const summary = await (options.runWorlds ?? runSimWorlds)({ worldId: p.world, seed, engine, only: scene, stateRoot: iso.root, runId, packRoot,
+              expectBaseFile: null, configDir: iso.configDir, env: { ...iso.env(), ELANOUS_SIMKIT_PACK_FILE: packFile }, isolate: mode, packKillMs: policy.run.sceneKillMs });
+            const published = options.pr !== undefined ? publish(summary.summaryPath, runId) : null;
+            return rowFromSummary(seed, scene, summary, published, policy.judge.passVerdicts);
+          };
+          const slotPolicy = typeCheck.has(scene) ? options.typeCheckSlot?.policy ?? loadTscRadiusPolicy().slots : null;
+          const result = !slotPolicy ? { status: 'measured' as const, value: await inPlace(measure) } : await withTypeCheckSlot(() => inPlace(measure, true), {
+            owner: runId, waitMs: options.typeCheckSlot?.waitMs ?? slotPolicy.optionalWaitSec * 1000,
+            policy: slotPolicy, ports: options.typeCheckSlot?.ports });
+          const row: SimKitRunRow = result.status === 'measured' ? result.value : {
+            seed, scene, runId, summaryPath: '', status: 'not-measured', ok: false, verdicts: {},
+            firstDiff: `${result.reason}: ${result.detail}`, wallMs: Math.round(result.waitedMs), metrics: {}, published: null,
+          };
           rows.push(row);
           options.onRow?.(row);
-        });
+        };
+        // A scene that waits for its type-check place stands aside, so the ordinary ones go on; `width` stays the most that run at once.
+        await Promise.all([pool(jobs.filter(job => !typeCheck.has(job.scene)), width, runJob), pool(jobs.filter(job => typeCheck.has(job.scene)), width, runJob)]);
       } catch (error) {
         events.push(`run: ${error instanceof Error ? error.message : String(error)}`);
         return { ok: true, outcome: 'fail', error: String(error) };

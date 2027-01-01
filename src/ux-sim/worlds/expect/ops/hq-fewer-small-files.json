@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HQ-FEWER-SMALL-FILES": {
+      "expect": "green",
+      "reason": "Reads the PR head registry in memory and serializes minute checkpoint copies.",
+      "greenSince": "2026-12-25 HQ-FEWER-SMALL-FILES"
+    }
+  }
+}

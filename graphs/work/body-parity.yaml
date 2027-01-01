@@ -1,17 +1,24 @@
 # Run with scripts/body-parity.ts, which publishes the same fixture for every body.
-graph_id: body-parity
-version: 1
-entry_node: fixture
-terminal_nodes: [done, failed]
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: body-parity
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: fixture
+terminal: [ done, failed ]
 nodes:
-  - { node_id: fixture, kind: gate, recipe: 'handler:parity-fixture', max_visits: 1 }
-  - node_id: verify
-    kind: gate
+  - { id: fixture, type: gate, recipe: 'handler:parity-fixture', max_visits: 1 }
+  - id: verify
+    type: gate
     recipe: 'handler:body'
     max_visits: 1
-    input: { focused_test: true, allow_fallback: false, handoff_from: '$fixture.result.handoff' }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+    with: { focused_test: true, allow_fallback: false, handoff_from: '$fixture.result.handoff' }
+    legacy_literal_input: true
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: fixture, on: outcome, map: { done: verify, failed: failed, fail: failed } }
   - { from: verify, on: outcome, map: { PASS: done, FAIL: failed, failed: failed, fail: failed } }

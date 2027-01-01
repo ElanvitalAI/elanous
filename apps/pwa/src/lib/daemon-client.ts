@@ -13,11 +13,14 @@
  * frame protocol so the / page keeps working unchanged.
  */
 
+import { withFinger } from './phone-finger';
 import { SPACE_HOME_PATH } from '../../../../src/nexus/members/space-home-contract';
 import { reportAuthRequired } from './auth-required';
-import { buildAcpWsUrl, buildVoiceWsUrl, surfaceForwards, type DaemonConfig } from './daemon-config';
+import { buildAcpWsUrl, buildVoiceWsUrl, isBareWebChatOrigin, surfaceForwards, type DaemonConfig } from './daemon-config';
 import { debugLog } from './debug';
 import { ELANOUS_APPROVAL_ENDED_METHOD } from './elanous-ask-extensions';
+import { agentsNow, type AgentsNow } from './agent-status-now';
+import { reopenLiveEvents, subscribeLiveEvents } from './live-events';
 import { progressFramesPath } from './progress-frames-path';
 import type { AttachmentMeta } from './upload-attachment';
 import {
@@ -143,12 +146,21 @@ export interface PromptRequest {
   userContent?: PromptUserContentBlock[];
   provider?: string;
   personaId?: string;
+  /** CHAT-PICKS-A-BOT «기억 없이» — per-conversation switch: while `true` the
+   *  daemon loads no bot note into the prompt and writes none for it. */
+  pwaMemoryless?: boolean;
   /** DESKTOP-PROJECT-CHAT-BIND — the project this chat belongs to (`/chat?project=<id>`); the daemon validates it. */
   projectId?: string;
   /** The page draws a table and a page of an answer (src/acp/chat-shows.ts). */
   chatWidgets?: boolean;
+  /** The page is as narrow as a phone. */
+  chatPhone?: boolean;
   /** Ephemeral turn: do not persist a separate session on disk. */
   ephemeral?: boolean;
+  /** The id of a message that may have to be sent again: the service does not run it twice. */
+  messageId?: string;
+  /** Identifies this particular stream when stopping it. */
+  stopToken?: string;
 }
 
 export interface PromptResponse {
@@ -159,6 +171,8 @@ export interface PromptResponse {
   /** 실제 답한 LLM(백엔드 활성 provider+model) — PWA 메시지 태깅용. */
   provider?: string;
   model?: string;
+  /** This message had reached the service before, and its answer is only in the conversation. */
+  already?: boolean;
 }
 
 /** One row returned by GET /v1/terminals. A PTY registry row may contain
@@ -285,7 +299,7 @@ export interface PromptStreamHandlers {
   /** Fires once at stream start with the daemon-assigned sessionId
    *  (PWA may have submitted with no sessionId — the daemon mints one
    *  before any LLM call). */
-  onTurnBegin?: (info: { sessionId: string }) => void;
+  onTurnBegin?: (info: { sessionId: string; /** The sender's own id of the message that is answered. */ messageId?: string }) => void;
   /** Fires per LLM text delta. `delta` is the new fragment; `full` is
    *  the cumulative assistant text up to and including it. */
   onTextDelta?: (info: { delta: string; full: string }) => void;
@@ -423,6 +437,7 @@ export class DaemonClient {
     // only the new configuration; existing consumers observe CLOSED.
     this.acpConnections.forEach((connection) => connection.dispose());
     this.acpConnections.clear();
+    reopenLiveEvents(this);
   }
 
   // --- REST -----------------------------------------------------------
@@ -441,10 +456,8 @@ export class DaemonClient {
     // every caller — fetchJson's «Not Found» error, 404 branches, transcript texts of /rewind or /harness — behaves as
     // before, and the gate can never surface as an unhandled rejection (a caller that awaits without a catch).
     if (!surfaceForwards(path)) return new Response('Not Found', { status: 404, headers: { 'content-type': 'text/plain' } });
-    const res = await fetch(this.url(path), {
-      ...init,
-      headers: { ...this.authHeaders(), ...(init?.headers ?? {}) },
-    });
+    const send = (what?: RequestInit) => fetch(this.url(path), { ...what, headers: { ...this.authHeaders(), ...(what?.headers ?? {}) } });
+    const res = await withFinger(await send(init), init, send);
     // Space Home handles an absent member session with its Personal Space fallback.
     if (res.status === 401 && path !== SPACE_HOME_PATH) reportAuthRequired(path);
     return res;
@@ -497,6 +510,14 @@ export class DaemonClient {
   }
 
   async health(): Promise<{ ok: boolean }> {
+    // WEB-CHAT-PAGE-SENDS — the web chat of a member may not ask /v1/health (surfaceForwards), so the page took the service for
+    // absent and kept every message. It asks what it may: the member's own computer answers this, behind the same sign-in as the chat.
+    // 401 is that computer's answer too: the message goes out, and the person is told about the sign-in there.
+    if (isBareWebChatOrigin()) {
+      const answer = await fetch(this.url('/app/chat/relay-status'), { cache: 'no-store' });
+      await answer.body?.cancel(); // an answer left unread keeps its connection
+      return { ok: answer.status === 401 || (answer.ok && /json/iu.test(answer.headers.get('content-type') ?? '')) };
+    }
     return this.fetchJson<{ ok: boolean }>('/v1/health');
   }
 
@@ -755,21 +776,9 @@ export class DaemonClient {
     };
   }
 
-  /** ⛔⭐⭐⭐⭐ **두 구독을 «한 연결»로 합친다** — 19차 `[F]` · 2026-08-22.
-   *
-   *  📏 왜: `subscribeAgentStatusEvents` 와 `subscribeHudSegmentEvents` 는 각각
-   *  ***끝나지 않는 fetch 를 하나씩*** 연다. 채팅 탭 한 장이 그런 연결을 여럿 열면
-   *  ***브라우저의 HTTP/1.1 호스트당 한도(6)***에 닿고, 그 순간 죽는 것은 SSE 가 아니라
-   *  ***「나머지 전부」***다 — 관측 업로드 · 위젯 데이터 · 심지어 문서 요청.
-   *  (실측: 그 상태에서 PWA 로그 8분 0건 · 탭 리로드 불가.)
-   *
-   *  ⭐ 서버는 이미 `?topics=a,b` **콤마 다중 토픽**을 지원한다(`nexus/api/events.ts`).
-   *  ⇒ 한 번만 열고 **`ReadableStream.tee()`** 로 갈라 두 소비자에게 준다.
-   *    ⭐⭐ 소비자는 «자기 이벤트 이름이 아니면 무시»하도록 이미 짜여 있어 **수정이 필요 없다**
-   *      (`parsed.event !== 'agent.status'` / `!== 'hud.segment'` continue).
-   *
-   *  ⚠️ `tee()` 는 한쪽이 느리면 다른 쪽 버퍼가 는다 — 둘 다 프레임당 상수 시간이라 문제 없다.
-   *  ⚠️ 기존 두 메서드는 «남겨 둔다» — 다른 화면이 하나만 쓸 수 있고, 그때는 합칠 것이 없다. */
+  /** What the AI is doing and the line of figures over the chat. Both come over the page's one live line (live-events.ts), which comes
+   *  back by itself: a lasting connection each would take the six places a browser has for one computer, and photos and pages would
+   *  wait for ever (measured 2026-08-22: a chat tab with seven of them sent no log for eight minutes). */
   subscribeChatFeedbackEvents(
     sessionId: string,
     handlers: {
@@ -777,40 +786,36 @@ export class DaemonClient {
       hudSegment: HudSegmentEventHandlers;
     },
   ): () => void {
-    const ac = new AbortController();
     const topics = ['agent.status', 'hud.segment'];
-    const url = `${this.url('/v1/events')}?topics=${topics.join(',')}`;
     debugLog('webterm.chat-feedback.subscribe', { sessionId, topics });
-    void (async () => {
-      try {
-        const res = await fetch(url, {
-          method: 'GET',
-          headers: { accept: 'text/event-stream', ...this.authHeaders() },
-          signal: ac.signal,
-        });
-        if (res.status === 401) reportAuthRequired('/v1/events');
-        if (!res.ok || !res.body) {
-          const message = `${res.status}: ${await res.text()}`;
-          handlers.agentStatus.onError?.({ error: 'agent_status_failed', message });
-          handlers.hudSegment.onError?.({ error: 'hud_segment_failed', message });
-          return;
-        }
-        const [forStatus, forHud] = res.body.tee();
-        await Promise.all([
-          consumeAgentStatusSse(forStatus, sessionId, handlers.agentStatus),
-          consumeHudSegmentSse(forHud, sessionId, handlers.hudSegment),
-        ]);
-      } catch (err) {
-        if (ac.signal.aborted) return;
-        const message = err instanceof Error ? err.message : String(err);
-        handlers.agentStatus.onError?.({ error: 'agent_status_disconnected', message });
-        handlers.hudSegment.onError?.({ error: 'hud_segment_disconnected', message });
-      }
-      debugLog('webterm.chat-feedback.end', { sessionId });
-    })();
+    // One stream for as long as the chat stands, over every break of the line, so that the count of each status goes on.
+    const encoder = new TextEncoder();
+    let feed: ReadableStreamDefaultController<Uint8Array> | null = null;
+    const [forStatus, forHud] = new ReadableStream<Uint8Array>({ start: (controller) => { feed = controller; } }).tee();
+    void consumeAgentStatusSse(forStatus, sessionId, handlers.agentStatus);
+    void consumeHudSegmentSse(forHud, sessionId, handlers.hudSegment);
+    let told = 0;
+    const askNow = async (): Promise<void> => {
+      const before = told, now = await agentsNow(this);
+      if (!feed) return;
+      if (told !== before) return askNow(); // news came meanwhile: the answer may be older than it
+      handlers.agentStatus.onNow?.(now);
+    };
+    const leave = subscribeLiveEvents(this, {
+      topics,
+      onBack: () => { void askNow(); },
+      onEvent: (block) => { if (/^event: ?agent\.status$/m.test(block)) told += 1; if (/^event: ?(agent\.status|hud\.segment)$/m.test(block)) feed?.enqueue(encoder.encode(`${block}\n\n`)); },
+      onBroken: ({ status, message }) => {
+        const how = status === undefined ? 'disconnected' : 'failed';
+        handlers.agentStatus.onError?.({ error: `agent_status_${how}`, message });
+        handlers.hudSegment.onError?.({ error: `hud_segment_${how}`, message });
+      },
+    });
     return () => {
       debugLog('webterm.chat-feedback.dispose', { sessionId });
-      try { ac.abort(); } catch { /* swallow */ }
+      leave();
+      try { feed?.close(); } catch { /* closed already */ }
+      feed = null;
     };
   }
 
@@ -839,9 +844,12 @@ export class DaemonClient {
         ...(req.userContent !== undefined ? { userContent: req.userContent } : {}),
         ...(req.provider !== undefined ? { provider: req.provider } : {}),
         ...(req.personaId !== undefined ? { personaId: req.personaId } : {}),
+        ...(req.pwaMemoryless === true ? { pwaMemoryless: true } : {}),
         ...(req.projectId !== undefined ? { projectId: req.projectId } : {}),
-        ...(req.chatWidgets === true ? { chatWidgets: true } : {}),
+        ...(req.chatWidgets === true ? { chatWidgets: true, ...(req.chatPhone === true ? { chatPhone: true } : {}) } : {}),
         ...(req.ephemeral === true ? { ephemeral: true } : {}),
+        ...(req.messageId !== undefined ? { messageId: req.messageId } : {}),
+        ...(req.stopToken !== undefined ? { stopToken: req.stopToken } : {}),
       }),
     };
     if (handlers.signal) init.signal = handlers.signal;
@@ -851,7 +859,9 @@ export class DaemonClient {
     const res = await fetch(this.url(path), init);
     if (res.status === 401) reportAuthRequired(path);
     if (!res.ok || !res.body) {
-      throw new Error(`prompt/stream ${res.status}: ${await res.text()}`);
+      // `data`: the service itself said no. After any other failure nobody knows whether the message arrived.
+      const refused = new Error(`prompt/stream ${res.status}: ${await res.text()}`);
+      throw res.status >= 400 && res.status < 500 ? Object.assign(refused, { data: { status: res.status } }) : refused;
     }
     return parsePromptSseStream(res.body, handlers);
   }
@@ -1584,13 +1594,6 @@ export class DaemonClient {
     return this.url('/v1/personas/events');
   }
 
-  /** 라이브 세션 SSE(S3a) — on-disk 세션 생성/갱신 push. topics=session. 로
-   *  session.created / session.updated 만 수신(session-decision 은 제외). */
-  sessionStoreEventsUrl(): string | null {
-    if (!this.cfg.baseUrl) return null;
-    return `${this.url('/v1/events')}?topics=session.`;
-  }
-
   /** Fetch a bounded page of unified-log rows, optionally filtered by event. */
   async listLogs(params: Record<string, string> = {}): Promise<DaemonLogsResponse> {
     const qs = new URLSearchParams(params).toString();
@@ -1603,8 +1606,7 @@ export class DaemonClient {
   }
 
   /** 통합 로그 패브릭 SSE tail (LF4) — /v1/logs/stream 에 서버측 필터를
-   *  쿼리로 실어 연결. EventSource 는 헤더 불가 → same-origin auth 통과
-   *  (sessionStoreEventsUrl 동형). */
+   *  쿼리로 실어 연결. EventSource 는 헤더 불가 → same-origin auth 통과. */
   logsStreamUrl(params: Record<string, string> = {}): string | null {
     if (!this.cfg.baseUrl) return null;
     const qs = new URLSearchParams(params).toString();
@@ -1704,6 +1706,9 @@ export class DaemonClient {
   }
 }
 
+/** What a person types into a terminal: this side writes no log line about it, the server at most one a minute. */
+const TYPED = 'terminal/input';
+
 /** WebSocket error 의 사람 말 — 사유가 없는 이벤트에서 «언제·어디»만 적는다(토큰은 서브프로토콜이라 URL 에 없다). */
 export function describeSocketError(readyState: number, url: string): string {
   let host = 'unknown-host';
@@ -1716,9 +1721,10 @@ export function describeSocketError(readyState: number, url: string): string {
 class AcpConnectionImpl implements AcpConnection {
   private ws: WebSocket;
   private nextId = 1;
+  private typedId = 0;
   private pending = new Map<string | number, { resolve: (v: unknown) => void; reject: (e: unknown) => void }>();
-  private kindHandlers = new Map<string, Set<AcpFrameHandler>>();
-  private anyHandlers = new Set<AcpFrameHandler>();
+  private kindHandlers = new Map<string, Map<AcpFrameHandler, number>>();
+  private anyHandlers = new Map<AcpFrameHandler, number>();
   /** Inbound JSON-RPC request handlers keyed by method and registration
    *  token. A shared core serves many consumer leases, so a lease disposer
    *  must remove only the handler it registered. */
@@ -1848,9 +1854,10 @@ class AcpConnectionImpl implements AcpConnection {
     if (this.stateValue === 'FAILED' || this.stateValue === 'CLOSED' || this.ws.readyState !== WebSocket.OPEN) {
       return Promise.reject(this.stateError ?? new Error(`socket is ${this.stateValue}`));
     }
-    const id = this.nextId++;
+    // Keys have their own numbers: a gap between two logged requests would tell how many keys were typed.
+    const id = method === TYPED ? `typed-${++this.typedId}` : this.nextId++;
     const frame: AcpFrame = { jsonrpc: '2.0', id, method, params };
-    if (method !== 'elanous/debug-logs/ingest') debugLog('webterm.acp.send', { method, id }); // sending the log is not itself logged
+    if (method !== 'elanous/debug-logs/ingest' && method !== TYPED) debugLog('webterm.acp.send', { method, id }); // sending the log is not itself logged
     return new Promise((resolve, reject) => {
       const finish = () => signal?.removeEventListener('abort', abort);
       const abort = () => {
@@ -2002,16 +2009,14 @@ class AcpConnectionImpl implements AcpConnection {
   on(kind: NonNullable<AcpFrame['kind']>, cb: AcpFrameHandler): () => void {
     let set = this.kindHandlers.get(kind);
     if (!set) {
-      set = new Set();
+      set = new Map();
       this.kindHandlers.set(kind, set);
     }
-    set.add(cb);
-    return () => set!.delete(cb);
+    return holdHandler(set, cb);
   }
 
   onAny(cb: AcpFrameHandler): () => void {
-    this.anyHandlers.add(cb);
-    return () => this.anyHandlers.delete(cb);
+    return holdHandler(this.anyHandlers, cb);
   }
 
   onRequest(method: string, handler: AcpRequestHandler): () => void {
@@ -2149,7 +2154,7 @@ class AcpConnectionImpl implements AcpConnection {
       if (frame.method === 'session/update') frame.kind = 'sessionUpdate';
     }
     // Stream updates (terminal output, chat tokens) leave no line per frame — each line is posted back to the daemon.
-    if (frame.kind !== 'sessionUpdate') {
+    if (frame.kind !== 'sessionUpdate' && !String(frame.id).startsWith('typed-')) {
       debugLog('webterm.acp.frame.in', {
         method: frame.method ?? '(notif)',
         kind: frame.kind,
@@ -2207,10 +2212,22 @@ class AcpConnectionImpl implements AcpConnection {
     // Notification dispatch
     if (frame.kind) {
       const set = this.kindHandlers.get(frame.kind);
-      set?.forEach((h) => h(frame));
+      set?.forEach((_, h) => h(frame));
     }
-    this.anyHandlers.forEach((h) => h(frame));
+    this.anyHandlers.forEach((_, h) => h(frame));
   }
+}
+
+/** Two leases of one line may hold the same callback: a turn and the page that shows it. It hears each frame once, and goes when the last of them lets go. */
+function holdHandler(held: Map<AcpFrameHandler, number>, cb: AcpFrameHandler): () => void {
+  held.set(cb, (held.get(cb) ?? 0) + 1);
+  let mine = true;
+  return () => {
+    if (!mine) return;
+    mine = false;
+    const left = held.get(cb)! - 1;
+    if (left > 0) held.set(cb, left); else held.delete(cb);
+  };
 }
 
 class AcpConnectionLease implements AcpConnection {
@@ -2385,7 +2402,7 @@ export async function parsePromptSseStream(
       const ev = parseSseBlock(block);
       if (!ev) continue;
       if (ev.event === 'turn-begin') {
-        handlers.onTurnBegin?.(ev.data as { sessionId: string });
+        handlers.onTurnBegin?.(ev.data as { sessionId: string; messageId?: string });
       } else if (ev.event === 'text-delta') {
         handlers.onTextDelta?.(ev.data as { delta: string; full: string });
       } else if (ev.event === 'image-block') {
@@ -2462,7 +2479,7 @@ export async function consumeObserverSse(
         continue;
       }
       if (ev.event === 'turn-begin') {
-        handlers.onTurnBegin?.(ev.data as { sessionId: string });
+        handlers.onTurnBegin?.(ev.data as { sessionId: string; messageId?: string });
       } else if (ev.event === 'text-delta') {
         handlers.onTextDelta?.(ev.data as { delta: string; full: string });
       } else if (ev.event === 'image-block') {
@@ -2512,6 +2529,8 @@ export async function consumeObserverSse(
  *  only exit. */
 export interface AgentStatusEventHandlers {
   onFeedback: (env: FeedbackEnvelopeWire) => void;
+  /** The page was away and may have missed news: what each agent does now. */
+  onNow?: (now: AgentsNow) => void;
   onError?: (info: { error: string; message?: string }) => void;
 }
 

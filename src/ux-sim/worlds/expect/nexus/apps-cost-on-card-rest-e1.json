@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-COST-ON-CARD-REST-E1": {
+      "expect": "green",
+      "reason": "Unreadable usage ledger does not block the app page or card, and the card cost line states that the usage ledger could not be read.",
+      "greenSince": "2026-12-30 APPS-COST-ON-CARD-REST-E1"
+    }
+  }
+}

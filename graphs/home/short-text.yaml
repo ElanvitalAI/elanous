@@ -1,0 +1,26 @@
+# 한마디로 부탁한 짧은 글 하나 — 쓰고, 사람에게 보여 주고, 좋다고 하면 그 글이 결과가 된다.
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: short-text
+  version: 1.0.0
+  layer: flow
+  purpose: 짧은 문구 쓰기
+cap: L3
+loop:
+  title: 짧은 문구 쓰기
+  description: 부탁받은 짧은 글 하나(인사말, 안내 문구, 간판·카드 문구)를 써서 사람에게 보여 주고, 좋다고 하면 결과로 남긴다. 긴 글, 조사, 보내기에는 쓰지 않는다
+  exec_request: true
+  brief_at_device: true # 기기 앞에서 기다리는 사람의 짧은 글은 짧게 생각해도 된다
+  inputs: [ ask, occasion ]
+  trigger:
+    events: [ manual ]
+entry: draft
+terminal: [ done, failed ]
+nodes:
+  - { id: draft, type: prompt, recipe: 'prompt:draft', max_visits: 1 }
+  - { id: confirm, type: hitl, recipe: 'approval:confirm', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
+edges:
+  - { from: draft, on: outcome, map: { ok: confirm, fail: failed, error: failed } }
+  - { from: confirm, on: outcome, map: { ok: done, fail: failed, error: failed } }

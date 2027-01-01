@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-5CC9B0391711C1FDEFB7C43B-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Explicit synchronous Agent returns only after completion."
+    },
+    "supervisors/GOAL-LAND-REPAIR-63700-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Explicit synchronous Agent remains attached and returns its real result after the detach budget."
+    }
+  }
+}

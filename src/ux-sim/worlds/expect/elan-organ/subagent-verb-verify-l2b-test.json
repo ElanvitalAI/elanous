@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/SUBAGENT-VERB-VERIFY-L2B-TEST": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Real captainCodeStart verification with synthetic L2b tree, crash reclamation, zero residue, and exactly one flaky retry."
+    }
+  }
+}

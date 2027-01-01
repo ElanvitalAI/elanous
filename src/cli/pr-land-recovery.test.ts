@@ -101,12 +101,13 @@ nodes:
 edges:
   - { from: recover, on: outcome, map: { done: done, rework: done, needs-human: done, failed: failed } }
 `);
-    const run = await runGraph(graph, { input: { ask: 'recover landing refusal', context: { refusal: busy, pr, head }, prior: null }, deps: { root } });
+    await expect(runGraph(graph, { input: { ask: 'recover landing refusal', context: { refusal: busy, pr, head }, prior: null }, deps: { root } })).rejects.toThrow('This graph calls a part that cannot be used here.');
+    const run = await runGraph(graph, { madeByUs: true, input: { ask: 'recover landing refusal', context: { refusal: busy, pr, head }, prior: null }, deps: { root } });
     expect(run.status).toBe('done');
     expect(run.unitCalls?.[0]).toMatchObject({ unit: 'recover', entry: 'wait-retry', exit: 'rework' });
     expect(JSON.parse(String(run.nodes[0]?.output))).toMatchObject({ outcome: 'rework', result: { action: 'wait-retry', pr, head } });
     writeFileSync(graph, readFileSync(graph, 'utf8').replace('call_entry: wait-retry', 'call_entry: request-review'));
-    const mismatch = await runGraph(graph, { input: { ask: 'recover landing refusal', context: { refusal: busy, pr, head }, prior: null }, deps: { root } });
+    const mismatch = await runGraph(graph, { madeByUs: true, input: { ask: 'recover landing refusal', context: { refusal: busy, pr, head }, prior: null }, deps: { root } });
     expect(mismatch.status).toBe('failed');
     expect(mismatch.unitCalls?.[0]).toMatchObject({ unit: 'recover', entry: 'request-review', exit: 'failed' });
     expect(JSON.parse(String(mismatch.nodes[0]?.output))).toMatchObject({ outcome: 'failed', result: { action: 'none' } });
@@ -137,7 +138,8 @@ nodes:
 edges:
   - { from: recover, on: outcome, map: { done: done, rework: done, needs-human: done, failed: failed } }
 `);
-    const run = await runGraph(graph, { input: { ask: 'recover landing refusal', context: { refusal: busy, pr, head }, prior: null }, deps: { root } });
+    await expect(runGraph(graph, { input: { ask: 'recover landing refusal', context: { refusal: busy, pr, head }, prior: null }, deps: { root } })).rejects.toThrow('This graph calls a part that cannot be used here.');
+    const run = await runGraph(graph, { madeByUs: true, input: { ask: 'recover landing refusal', context: { refusal: busy, pr, head }, prior: null }, deps: { root } });
     expect(run.status).toBe('done');
     expect(run.unitCalls?.[0]).toMatchObject({ unit: 'recover', entry: 'plan', exit: 'rework' });
   } finally {

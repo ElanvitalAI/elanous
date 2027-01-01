@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-730ABB41-22736-1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "push-red synthetic checkout puts its bad-part refusal in test/rules-contract.test.ts while keeping the base green and isolation gate passing, so the fallback pre-push hook refuses the bad commit with TS2322 and the member repairs test/part.ts."
+    }
+  }
+}

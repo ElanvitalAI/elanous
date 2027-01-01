@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SCREEN-JOINS-BY-CAMERA
+    module: src/ux-sim/sim-world/supervisors/screen-joins-by-camera.ts
+    packages: [apps/pwa]

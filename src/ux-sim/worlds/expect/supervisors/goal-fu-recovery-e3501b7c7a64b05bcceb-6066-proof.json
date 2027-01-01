@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-E3501B7C7A64B05BCCEB-6066-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30 #63689",
+      "reason": "Gate dispatch and verdict retain avoided, cheap check running and spot draining evidence as a capacity wait."
+    }
+  }
+}

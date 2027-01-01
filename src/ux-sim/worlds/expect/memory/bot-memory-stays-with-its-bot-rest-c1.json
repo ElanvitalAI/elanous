@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "memory/BOT-MEMORY-STAYS-WITH-ITS-BOT-REST-C1": {
+      "expect": "green",
+      "greenSince": "BOT-MEMORY-STAYS-WITH-ITS-BOT-REST-C1",
+      "reason": "The real chat turn loads only the selected bot notes and the earlier memory contract remains green."
+    }
+  }
+}

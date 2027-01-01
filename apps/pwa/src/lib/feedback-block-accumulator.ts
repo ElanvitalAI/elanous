@@ -166,6 +166,18 @@ export function applyFeedbackEnvelope(
   env: FeedbackEnvelopeWire,
 ): ApplyResult {
   switch (env.kind) {
+    case 'union.progress': {
+      const payload = env.payload as { members?: unknown; open?: unknown } | null;
+      if (!Array.isArray(payload?.members) || !payload.members.every((row: unknown) => !!row && typeof row === 'object' && typeof (row as { name?: unknown }).name === 'string' && typeof (row as { words?: unknown }).words === 'string')) return 'unhandled';
+      const open = Array.isArray(payload.open) ? payload.open.filter((item): item is string => typeof item === 'string') : [];
+      const members = (payload.members as { name: string; words: string }[]).map(row => ({ name: row.name, role: '구성원', words: row.words, status: 'done' as const }));
+      const index = blocks.findIndex(block => block.kind === 'together' && (block.card.progressId === env.blockId || (!!env.parentToolCallId && block.toolCallId === env.parentToolCallId)));
+      const previous = blocks[index];
+      if (previous?.kind === 'together' && (!previous.card.running || (previous.card.progressSeq ?? 0) >= env.seq)) return 'unhandled';
+      const next: ChatBlock = { kind: 'together', ...(env.parentToolCallId ? { toolCallId: env.parentToolCallId } : {}), card: { answer: '진행 중', open: ['아직 끝나지 않았습니다.', ...open].join('\n'), members, running: true, progressId: env.blockId, progressSeq: env.seq } };
+      if (index < 0) blocks.push(next); else blocks[index] = next;
+      return 'applied';
+    }
     case 'organ.run': {
       const payload = env.payload as Pick<Extract<ChatBlock, { kind: 'organ_run' }>, 'receipt' | 'result'> | null;
       if (!payload?.receipt || payload.receipt.runId !== env.blockId) return 'unhandled';

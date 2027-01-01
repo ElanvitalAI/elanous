@@ -8,9 +8,9 @@ import type { HostFact } from '../../../kit/resource-facts/types.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 export async function proveGapLoop(root: string) {
-  const now = new Date('2026-12-21T12:00:00Z');
-  const host: HostFact = { host: 'synthetic-worker', roles: ['gate'], tags: ['role:gate', 'billing:spot'],
-    paid: true, paidApproved: true, preemptible: true, hq: false, health: 'healthy', priority: 0,
+  let now = new Date('2026-12-21T12:00:00Z');
+  const host: HostFact = { host: 'synthetic-worker', roles: ['gate'], tags: ['role:gate', 'billing:fixed'],
+    paid: true, paidApproved: true, preemptible: false, hq: false, health: 'healthy', priority: 0,
     ncpu: null, note: null, source: 'ledger', state: 'active' };
   let repaired = false;
   let diskReady = false;
@@ -20,11 +20,14 @@ export async function proveGapLoop(root: string) {
   const probe = (): SshResult => ({ status: 0, stderr: '', startMs: now.getTime(), endMs: now.getTime(),
     stdout: Object.entries({ os: 'Linux', arch: 'aarch64', bun: '1.3.4', node: 'v25.8.2', git: 'git version 2.43.0',
       tailnet: 'ok', repo: '/synthetic/work', modules: '/synthetic/work', native: 'ok',
-      disk_free_kb: '209715200', mem_total_kb: '33554432', epoch: String(now.getTime() / 1000),
-      gate_runtime: repaired ? 'ok' : 'missing', gate_mirror: 'ok', pty_spawn: 'ok',
+      disk_free_kb: '209715200', root_free_kb: '209715200', mem_total_kb: '33554432', epoch: String(now.getTime() / 1000),
+      gate_runtime: repaired ? 'ok' : 'missing', gate_mirror: 'ok',
+      gate_mirror_main: '0123456789abcdef0123456789abcdef01234567',
+      gate_mirror_main_epoch: '1797854390', gate_mirror_now: '1797854400', pty_spawn: 'ok',
       data_disk: diskReady ? 'ok' : 'missing', brain_auth: 'ok', work_tree: 'true', git_name: 'Synthetic', git_email: 'synthetic@example.invalid',
     }).map(([k, v]) => `${k}=${v}`).join('\n') });
   const deps = { hosts: [host], policy: loadReadinessPolicy(), done: null, now: () => now,
+    role: { hqVersion: null, maxPatchLag: 0, mirrorMaxMainAgeS: 60 },
     inboxRoot: root, ssh: async () => probe(),
     apply: async (action: string) => { calls.push(action); repaired = true; return true; },
     writeRows: (rows: readonly { host: string; row: ReadinessRow }[]) => {
@@ -34,6 +37,8 @@ export async function proveGapLoop(root: string) {
   const gap = first.results[0]?.capabilityGaps;
   const pending = failures(root).filter(row => row.by === 'HEAL' && row.ref === 'fleet-capacity');
   diskReady = true;
+  // The closure requires a measurement strictly newer than the recorded gap (#64732).
+  now = new Date('2026-12-21T12:00:01Z');
   const second = await sweepReadiness(deps);
   const ok = calls.includes('fixed-kit') && written.length === 2
     && gap?.before.some(g => g.bundle === 'B-PREGATE' && g.missing.includes('gate_runtime'))

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63988-PROOF": {
+      "expect": "green",
+      "reason": "The capsule allows unrelated command arguments and reads while refusing an executed API write using the final method.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

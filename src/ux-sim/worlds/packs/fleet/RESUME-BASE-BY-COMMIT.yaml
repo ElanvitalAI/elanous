@@ -1,0 +1,7 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: RESUME-BASE-BY-COMMIT
+    module: src/ux-sim/sim-world/fleet/RESUME-BASE-BY-COMMIT.ts
+  - id: CASE-HOLD-ENDS
+    module: src/ux-sim/sim-world/fleet/RESUME-BASE-BY-COMMIT.ts

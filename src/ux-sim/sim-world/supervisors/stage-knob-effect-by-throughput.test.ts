@@ -35,7 +35,7 @@ test('stage readers count completed units and current work; absent and future sa
       expect(liveStageWork(root, now, policy)(stage, since)).toEqual({ finished: 2, running: 3 });
     const store = liveDeskStore(root);
     for (const kind of ['pregate-light', 'land-run', 'judge-evidence', 'cheap-check']) {
-      const base: Job = { schema: 1, key: kind, kind, by: 'sim', status: 'running', attempt: 1,
+      const base: Job = { schema: 1, key: kind, kind, by: 'sim', status: 'running', host: 'sim-host', attempt: 1,
         params: {}, submittedAt: at, queuedAt: at, updatedAt: at };
       store.write(base); store.write({ ...base, key: kind + '-done', status: 'done', endedAt: at });
     }

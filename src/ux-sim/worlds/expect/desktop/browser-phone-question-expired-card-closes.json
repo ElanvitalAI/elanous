@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BROWSER-PHONE-QUESTION-EXPIRED-CARD-CLOSES": {
+      "expect": "green",
+      "reason": "App closure and expiry close phone questions, including taps racing the deadline.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

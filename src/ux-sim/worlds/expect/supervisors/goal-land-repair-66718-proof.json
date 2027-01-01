@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66718-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Fleet promotion retains cleanup evidence from both capsules."
+    }
+  }
+}

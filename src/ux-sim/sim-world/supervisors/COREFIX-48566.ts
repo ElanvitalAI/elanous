@@ -9,7 +9,7 @@ import type { SimWorldScenario } from '../types.js';
 const now = new Date('2026-12-20T12:00:00.000Z');
 const host = (name: string, factsAt?: string): HostFact => ({ host: name, roles: ['gate'], paid: false, paidApproved: false, hq: false, health: 'healthy', priority: 1, ncpu: 8, note: null, source: 'ledger', state: 'active', ...(factsAt && { factsAt }) });
 const policy = loadReadinessPolicy();
-const stdout = ['os=Linux', 'arch=aarch64', 'bun=1.3.4', 'node=v25.8.2', 'git=git version 2.43.0', 'tailnet=ok', 'repo=/srv/w/r', 'modules=/srv/w/r', 'native=ok', 'pty_spawn=ok', `disk_free_kb=${200 * 1048576}`, `mem_total_kb=${32 * 1048576}`, `epoch=${now.getTime() / 1000}`, `head_epoch=${now.getTime() / 1000}`].join('\n');
+const stdout = ['os=Linux', 'arch=aarch64', 'bun=1.3.4', 'node=v25.8.2', 'git=git version 2.43.0', 'tailnet=ok', 'repo=/srv/w/r', 'modules=/srv/w/r', 'native=ok', 'pty_spawn=ok', `disk_free_kb=${200 * 1048576}`, `root_free_kb=${300 * 1048576}`, `mem_total_kb=${32 * 1048576}`, `epoch=${now.getTime() / 1000}`, `head_epoch=${now.getTime() / 1000}`].join('\n');
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'COREFIX-48566', title: 'Guardian holds stale readiness, observes other writers and stops at its shared budget',

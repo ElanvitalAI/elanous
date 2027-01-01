@@ -44,6 +44,7 @@ test('app_build without a member connection surfaces the explicit needs_connecti
     needsConnection: true, code: 'VERIFIED_OWNER_REQUIRED', buildComplete: false });
   expect(out.error).toContain('needs_connection');
   expect(out.publicUrl).toBeUndefined();
+  expect(out.myApp).toBeUndefined();
   expect(calls.length).toBe(0); // 게이트에서 실행기에 닿지 않는다
 });
 
@@ -91,6 +92,7 @@ test('a confirmed member app build publishes the graph public URL', async () => 
     });
   expect(out).toMatchObject({ status: 'published', publicUrl: 'https://yongpyong-ski--member-1.elanous.app/',
     buildComplete: true, graphId: 'app-build' });
+  expect(out.myApp).toBe('hosted:yongpyong-ski');
   expect(seen?.ask).toContain(ASK); // 한 줄 그대로 + 호스트 주석
   expect(seen?.appSlug).toBe('yongpyong-ski'); // 슬롯은 서버 검증 문맥에서만
 });
@@ -283,4 +285,38 @@ test('app_build completes past the old wall cap and ordinary resume polls the in
   try {
     expect(await wallCapScene(root, { event: (kind, data) => console.log(kind, JSON.stringify(data)) })).toBe(true);
   } finally { rmWallCap(root, { recursive: true, force: true }); }
+});
+
+test('completed graph exposes its successful publish node to the chat card', async () => {
+  const out = await runAppBuild('app_build', { ask: ASK }, { surface: 'tui', verifiedOwner: OWNER }, {
+    requestConfirmation: async () => true,
+    dispatchGraph: async () => ({ status: 'done', nodes: [
+      { nodeId: 'publish', ok: true, executed: true, output: { ok: true, result: { status: 'published', publicUrl: 'https://yongpyong-ski--member-1.elanous.app/' } } },
+    ] }),
+  });
+  expect(out).toMatchObject({ status: 'published', buildComplete: true, myApp: 'hosted:yongpyong-ski', publicUrl: 'https://yongpyong-ski--member-1.elanous.app/' });
+});
+
+test('the plain line of an app that keeps personal information reaches the answer for the person, and is no failure', async () => {
+  const line = '이 앱은 개인정보를 받습니다. 삭제가 실제로 되는지는 저희가 확인하지 못했습니다.';
+  const out = await runAppBuild('app_build', { ask: ASK }, { surface: 'tui', verifiedOwner: OWNER }, {
+    requestConfirmation: async () => true,
+    dispatchGraph: async () => ({ status: 'done', nodes: [
+      { nodeId: 'publish', ok: true, executed: true, output: { ok: true, result: { status: 'published', publicUrl: 'https://yongpyong-ski--member-1.elanous.app/', personalDataNotice: line } } },
+    ] }),
+  });
+  expect(out).toMatchObject({ status: 'published', buildComplete: true, publicUrl: 'https://yongpyong-ski--member-1.elanous.app/', notice: line });
+  expect(out.error).toBeUndefined();
+});
+
+test('a failed last publish node cannot make a completed graph look published', async () => {
+  const out = await runAppBuild('app_build', { ask: ASK }, { surface: 'tui', verifiedOwner: OWNER }, {
+    requestConfirmation: async () => true,
+    dispatchGraph: async () => ({ status: 'done', nodes: [
+      { nodeId: 'publish', ok: true, executed: true, output: { ok: true, result: { publicUrl: 'https://old.example/' } } },
+      { nodeId: 'publish', ok: false, executed: true, output: { ok: false, result: { publicUrl: 'https://wrong.example/' } } },
+    ] }),
+  });
+  expect(out.status).toBe('failed');
+  expect(out.myApp).toBeUndefined();
 });

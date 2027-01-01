@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HEAL-NEVER-CLOSES-A-PERSONS-TAB": {
+      "expect": "green",
+      "greenSince": "HEAL-NEVER-CLOSES-A-PERSONS-TAB scene",
+      "reason": "Real host checks over a simulated day exclude protected and unknown tabs while repairing a real duplicate."
+    }
+  }
+}

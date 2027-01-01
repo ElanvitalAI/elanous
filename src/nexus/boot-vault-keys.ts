@@ -19,13 +19,23 @@ export interface VaultKeyDeps {
   matches?(id: string, keyEnv: string): boolean;
 }
 
-/** The names each environment got from the vault, noted when they are put there: a vault key is not the person's own variable. */
+/** The names each environment got from the vault, noted when they are put there: a vault key is not the person's own variable.
+ *  Only names are kept, in this process: no value and no fingerprint of a value leaves it. */
 const filledFromVault = new WeakMap<object, Set<string>>();
 
 /** This environment without what Elanous put there from the vault — what the person set. By the note, never by comparing values. */
 export function withoutVaultKeys(env: Readonly<Record<string, string | undefined>> = process.env): Record<string, string | undefined> {
   const ours = filledFromVault.get(env);
   return Object.fromEntries(Object.entries(env).filter(([name]) => !ours?.has(name)));
+}
+
+/** A copy of the environment made elsewhere (a login shell's printenv inherits this process's vault keys) without the keys this
+ *  process loaded from the vault: a name is dropped only while the copy still holds the very value loaded here (compared in
+ *  memory), so a person's own export of the same name stays. */
+export function withoutInheritedVaultKeys(copy: Readonly<Record<string, string>>, source: Readonly<Record<string, string | undefined>> = process.env): Record<string, string> {
+  const ours = filledFromVault.get(source);
+  if (!ours?.size) return { ...copy };
+  return Object.fromEntries(Object.entries(copy).filter(([name, value]) => !(ours.has(name) && source[name] === value)));
 }
 
 /** Fill `env[name]` from the vault for each key row the environment (already hydrated from the key cache) lacks. */

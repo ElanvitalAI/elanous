@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINGRID-RESULTS-ONE-TABLE-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The original table scene also checks missing and mismatched parts under this cell."
+    }
+  }
+}

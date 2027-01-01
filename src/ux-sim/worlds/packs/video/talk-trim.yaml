@@ -1,0 +1,6 @@
+schema: 1
+world: video
+scenarios:
+  - id: MOTION-TRIMS-TALK-BY-WORDS
+    module: src/ux-sim/sim-world/video/talk-trim.ts
+    tools: [ffmpeg, ffprobe]

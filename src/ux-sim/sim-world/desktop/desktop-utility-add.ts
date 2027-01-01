@@ -41,7 +41,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     dom.window.localStorage.setItem('elanous.pwa.debug.forward', 'off');
     const oldWindow = globalThis.window;
     const oldDocument = globalThis.document;
-    Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true });
+    const oldHtmlElement = globalThis.HTMLElement;
+    Object.assign(globalThis, { window: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true });
     const paths: string[] = [];
     const client = { fetchJson: async (path: string, init?: RequestInit) => {
       paths.push(path);
@@ -90,7 +91,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (failed) return { ok: false, reason: failed.name, diff: `${failed.name}: ${JSON.stringify(failed.observed)}` };
       return { ok: true };
     } finally {
-      Object.assign(globalThis, { window: oldWindow, document: oldDocument, IS_REACT_ACT_ENVIRONMENT: false });
+      Object.assign(globalThis, { window: oldWindow, document: oldDocument, HTMLElement: oldHtmlElement, IS_REACT_ACT_ENVIRONMENT: false });
       dom.window.close();
     }
   },

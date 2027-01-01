@@ -7,10 +7,10 @@ import type { ChatBlock, ChatMessage } from '@/lib/chat-runtime';
 import { ChatDropOverlay } from './ChatDropOverlay';
 import { ChatErrorBoundary } from './ChatErrorBoundary';
 import { ChatMessageView } from './ChatMessage';
-import { ChatQueueChips } from './ChatQueueChips';
 import { DeployConfirmCard } from './DeployConfirmCard';
 import { DeployResultCard } from './DeployResultCard';
 import { DeviceConnectCard } from './DeviceConnectCard';
+import { TurnWork } from './TurnWork';
 import { MobileChatStatus } from './MobileChatStatus';
 import { ProjectKnowledgeAside } from './ProjectKnowledgeAside';
 import { SessionDeleteConfirm } from './SessionDeleteConfirm';
@@ -44,7 +44,7 @@ describe('CHAT-SPEAKS-THE-SCREENS-LANGUAGE: windows of the chat that were fixed 
     ['publish', <DeployConfirmCard question="?" onYes={nothing} onNo={nothing} />, '공개 배포 확인'],
     ['published', <DeployResultCard result={{ status: 'published' } as never} />, '공개 배포 완료'],
     ['broken', <ChatErrorBoundary><Broken /></ChatErrorBoundary>, '대화를 열지 못했습니다'],
-    ['not connected', <DeviceConnectCard />, '이 기기를 연결해야 합니다'],
+    ['not connected', <DeviceConnectCard />, '이 기기는 아직 연결되지 않았어요.'],
     ['drop', <ChatDropOverlay />, '여기에 놓으면 첨부'],
     ['drop, local notes', <ChatDropOverlay local />, '파일당 100KB'],
     ['phone line', <MobileChatStatus activity={{ kind: 'quiet' } as never} decisions={1} menu={null} />, '지금 하는 중'],
@@ -128,14 +128,16 @@ describe('the browser card', () => {
 });
 
 describe('the folded work line', () => {
-  for (const { language, line } of [
-    { language: 'ko-KR', line: '대화에서 한 일 · 2 · 도구 · 진행 중' },
-    { language: 'en-US', line: 'Chat work · 2 · Tool · Running' },
+  for (const { language, line, steps } of [
+    { language: 'ko-KR', line: '작업 내용', steps: ['파일 읽기', '작업'] },
+    { language: 'en-US', line: 'What was done', steps: ['Read a file', 'Did a step'] },
   ]) {
     test(language, async () => {
       speak(language);
-      await act(async () => { tree = create(<ChatQueueChips queue={[]} onRemove={() => {}} onClear={() => {}} messages={[message([step('a', 'open', 'done'), { kind: 'tool_use', id: 'b', name: '', status: 'running' } as ChatBlock], true)]} />); });
-      expect(tree!.root.findByType('summary').children.join('')).toBe(line);
+      await act(async () => { tree = create(<TurnWork turn={[message([{ kind: 'tool_use', id: 'a', name: 'Read', status: 'done' } as ChatBlock, { kind: 'tool_use', id: 'b', name: '', status: 'running' } as ChatBlock], false)]} />); });
+      expect(tree!.root.findByType('summary').children[0]).toBe(line);
+      const shown = JSON.stringify(tree!.toJSON());
+      for (const words of steps) expect(shown).toContain(words);
     });
   }
 });

@@ -23,6 +23,7 @@
 // round trip, and the oauth-store layer mirrors them to ~/.codex so
 // the official CLI stays in sync.
 
+import { HQ_UNCONFIRMED } from './headquarters-refusal.js';
 import { CodexDeviceCodeExpiredError } from './codex-login-assist.js';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -40,6 +41,8 @@ import { resolveCodexCredentialOwnerHost } from '../nexus/config/secrets/cred-ow
 import { codexHealthCredential, recordCodexUnauthorized } from './codex-account-health.js';
 import { getUserConfig } from '../user-config.js';
 import { debug } from '../debug/log.js';
+import { logWhenChanged } from '../debug/log-change.js';
+import { canBeSavedBeside } from '../storage/can-save-beside.js';
 import { assertCodexLeaseUsable, isCodexLeaseEntry } from '../secret/codex-lease-guard.js';
 import { platform, release, arch } from 'node:os';
 import {
@@ -597,6 +600,16 @@ function readCodexOwnerMirror(ownerMirrorPath: string | undefined, probe: boolea
   return { state, storeKey: account.storeKey, storePath: mirrorPath };
 }
 
+/** The fence said no: this computer is not, or could not be confirmed as, headquarters. One sentence for the person who asked. */
+export class CodexHeadquartersUnconfirmedError extends Error {
+  readonly code = HQ_UNCONFIRMED;
+  constructor(readonly reason: string, holder?: string) {
+    super(reason === 'not-holder' && holder ? `Another computer (${holder}) is headquarters now, so this one does not use the Codex subscription.`
+      : `This computer could not confirm that it is headquarters (${reason}), so it does not use the Codex subscription for now. It asks again within a minute.`);
+    this.name = 'CodexHeadquartersUnconfirmedError';
+  }
+}
+
 export async function loadFreshCodexAuthState(
   opts: { fetchImpl?: typeof fetch; mirrorCodex?: boolean; ownerMirrorPath?: string;
     onSelectedAccount?: (storeKey: string, storePath: string) => void } = {},
@@ -614,8 +627,12 @@ export async function loadFreshCodexAuthState(
   const standalone = !accessOnly && !resolveCodexCredentialOwnerHost(ownerConfig);
   let tokenOwnerHost = !shouldUseCodexOwnerMirror(ownerConfig);
   if (tokenOwnerHost && !testRunner && !standalone) {
-    const { hqFenceDecision } = await import('../hq/hq.js');
-    tokenOwnerHost = hqFenceDecision('ledger-cli').run;
+    const { hqFenceAnswer } = await import('../hq/fence-answer.js');
+    const { hqConfigured } = await import('../hq/tick-gate.js');
+    const fence = await hqFenceAnswer().decide('ledger-cli'); // never the waiting way: this stands before every request, in the server too
+    // Two headquarters must never use one login: refused = no login at all, also not one in this host's store that has not ended yet.
+    if (!fence.run && hqConfigured(ownerConfig.hq) && !opts.ownerMirrorPath) throw new CodexHeadquartersUnconfirmedError(fence.reason, fence.holder);
+    tokenOwnerHost = fence.run;
   }
   if (!tokenOwnerHost) {
     // A non-owner host reads only the HQ-pushed access snapshot. It never
@@ -679,7 +696,7 @@ async function loadFreshCodexAccount(
         if (fallback?.authMode === 'chatgpt' && (fallback.chatGPT?.accountId || fallback.accountUuid)
           && fallback.tokens.accessToken && !isExpiringSoon(fallback, CODEX_REFRESH_BUFFER_MS)
           && (!fallback.chatGPT?.accountId || !fallback.accountUuid || fallback.chatGPT.accountId === fallback.accountUuid)) {
-          try { debug.log('llm.auth', 'path-found', { source: 'default-root',
+          try { logWhenChanged('llm.auth', 'path-found', `run:${defaultPath}`, { source: 'default-root',
             rootSha256: createHash('sha256').update(dirname(defaultPath)).digest('hex').slice(0, 16) }); } catch { /* fail-soft */ }
           opts.onSelectedAccount?.(account.storeKey, defaultPath);
           return fallback;
@@ -742,6 +759,13 @@ async function loadFreshCodexAccount(
   if (process.env.ELANOUS_REMOTE_CODEX_ACCESS_ONLY === '1') {
     observeCodexAuth('no-credential', { storeKey: account.storeKey, mirrorPath: mirrorPath ?? null, reason: 'access-only-expiring' });
     return null;
+  }
+  // The server ends the old sign-in as it gives the new one. Where the new one cannot be kept (a write boundary, a full disk) it would be lost.
+  if (!canBeSavedBeside(authStorePath())) {
+    observeCodexAuth('refresh-skipped-cannot-save', { storeKey: account.storeKey, refreshed: false, remainingSeconds: remainingSeconds(state) });
+    if (!isExpiringSoon(state, 0)) return state;
+    throw new Error('OpenAI Codex sign-in expired: the sign-in ran out, and it was not renewed because the new one could not be saved here. '
+      + 'Send one message in a normal chat, or run `elanous login openai-codex`, then try again.');
   }
   observeCodexAuth('refresh-start', {
     storeKey: account.storeKey, remainingSeconds: remainingSeconds(state),

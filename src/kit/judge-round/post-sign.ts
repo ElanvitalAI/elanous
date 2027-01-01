@@ -1,9 +1,12 @@
-import { TickBudgetExpired, tickRead, withTickBudget, type TickBudget } from '../tick-clock/index.js';
+import { budget, TickBudgetExpired, tickRead, withOwnTickBudget, withTickBudget, type TickBudget } from '../tick-clock/index.js';
 
 /** A bounded step after the last sign question. Steps are ordered by carry, then declaration order. */
 export interface PostSignStep<T = unknown> {
   readonly name: string;
   readonly run: () => Promise<T> | T;
+  /** A step the last round carried runs in this one even when the round has no time left, for at most this long. Without it a round that
+   *  signs until its end carries the step for ever (12-28: 750 PRs waited for a read that was never asked for; 0 greens). */
+  readonly owedMs?: number;
 }
 
 export interface PostSignRun {
@@ -38,7 +41,8 @@ export async function runPostSignSteps(
   for (const step of order) {
     const available = Math.max(0, clock.remainingMs() - (opts.reserveMs ?? 0));
     const share = left > 0 ? Math.floor(available / left) : 0;
-    if (share <= 0) {
+    const owed = step.owedMs !== undefined && share < step.owedMs && !!opts.carry?.includes(step.name) ? step.owedMs : 0;
+    if (share <= 0 && !owed) {
       carried.push(step.name);
       timings[step.name] = { seconds: 0, carried: true };
       opts.progress?.(step.name, 0, true);
@@ -48,7 +52,8 @@ export async function runPostSignSteps(
     const started = now();
     let didCarry = false;
     try {
-      const value = await withTickBudget(clock.slice(share, opts.reserveMs ?? 0), () => tickRead(Infinity, () => step.run()));
+      const read = () => tickRead(Infinity, () => step.run());
+      const value = await (owed ? withOwnTickBudget(budget('owed', { owed: owed / 1000 }, { clock: now }), read) : withTickBudget(clock.slice(share, opts.reserveMs ?? 0), read)); // not-policy: unit conversion
       values.set(step.name, value);
     } catch (error) {
       if (!(error instanceof TickBudgetExpired)) throw error;

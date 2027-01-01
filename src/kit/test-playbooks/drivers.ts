@@ -45,11 +45,14 @@ export async function startAppOnTestMachine(input: AppStartInput): Promise<{ pid
     `cat >"$R/test/config.json" <<JSON\n{"llm":{"provider":"local","baseUrl":"http://127.0.0.1:$MOCK_PORT/v1","model":"test-playbook-mock"},"onboarding":{"completed":true}}\nJSON`,
     `cat >"$R/mock.mjs" <<'JS'\nconst answer = 'playbook-answer';\nBun.serve({ port: Number(process.env.PLAYBOOK_MOCK_PORT), fetch(req) { const url = new URL(req.url); if (url.pathname.endsWith('/models')) return Response.json({ object:'list', data:[{ id:'test-playbook-mock', object:'model' }] }); if (url.pathname.endsWith('/chat/completions')) return Response.json({ id:'test-playbook-answer', object:'chat.completion', choices:[{ index:0, message:{ role:'assistant', content:answer }, finish_reason:'stop' }] }); return Response.json({ ok:true }); } });\nJS`,
     `HOME="$R/home" PLAYBOOK_MOCK_PORT="$MOCK_PORT" nohup "$BUN" "$R/mock.mjs" >"$R/mock.log" 2>&1 < /dev/null & MP=$!; echo "$MP" >"$R/mock.pid"`,
-    `HOME="$R/home" ELANOUS_HOME="$R/home/.local/share/elanous" ELANOUS_STATE_DIR="$R/home/.elanous" ELANOUS_CONFIG_DIR="$R/home/.elanous" ELANOUS_TOOL_CWD="$R/work" nohup "$BUN" "$SERVICE" --test="$R/test" nexus run --http-port "$SERVICE_PORT" --no-auto-build --no-auto-install --no-auto-restart >"$R/service.log" 2>&1 < /dev/null & SP=$!; echo "$SP" >"$R/service.pid"`,
+    'export HOME="$R/home"',
+    'export ELANOUS_HOME="$R/home/.local/share/elanous"',
+    'export ELANOUS_STATE_DIR="$R/home/.elanous" ELANOUS_CONFIG_DIR="$R/home/.elanous"',
+    `ELANOUS_TOOL_CWD="$R/work" nohup "$BUN" "$SERVICE" --test="$R/test" nexus run --http-port "$SERVICE_PORT" --no-auto-build --no-auto-install --no-auto-restart >"$R/service.log" 2>&1 < /dev/null & SP=$!; echo "$SP" >"$R/service.pid"`,
     `ready=0; for _ in $(seq 1 ${Math.ceil(STARTUP_WAIT_MS / STARTUP_POLL_MS)}); do curl -fsS -m 1 -o /dev/null "http://127.0.0.1:$SERVICE_PORT/v1/health" && { ready=1; break; }; sleep ${STARTUP_POLL_MS / 1000}; done; [ "$ready" = 1 ] || { kill "$SP" "$MP" 2>/dev/null || true; echo "NOT_MEASURED:service did not answer on $SERVICE_PORT"; exit 43; }`,
     // A new profile stops at the two first-run questions. These are only local answers of this run's own profile: no account, no AI, no key.
     `mkdir -p "$R/home/profile"; printf '%s\\n' '{"account":"not-now","ai":"none"}' >"$R/home/profile/first-run-consent.json"`,
-    `HOME="$R/home" ELANOUS_HOME="$R/home/.local/share/elanous" ELANOUS_STATE_DIR="$R/home/.elanous" ELANOUS_CONFIG_DIR="$R/home/.elanous" ELANOUS_DESKTOP_NO_UPDATE_CHECK=1 ELANOUS_DAEMON_URL="http://127.0.0.1:$SERVICE_PORT" nohup "$APP" --user-data-dir="$R/home/profile" --inspect=127.0.0.1:"$INSPECTOR_PORT" --remote-debugging-port="$DEBUG_PORT" --use-mock-keychain --lang=en -AppleLanguages '(en)' >"$R/app.log" 2>&1 < /dev/null & AP=$!; echo "$AP" >"$R/app.pid"`,
+    `ELANOUS_DESKTOP_NO_UPDATE_CHECK=1 ELANOUS_DAEMON_URL="http://127.0.0.1:$SERVICE_PORT" nohup "$APP" --user-data-dir="$R/home/profile" --inspect=127.0.0.1:"$INSPECTOR_PORT" --remote-debugging-port="$DEBUG_PORT" --use-mock-keychain --lang=en -AppleLanguages '(en)' >"$R/app.log" 2>&1 < /dev/null & AP=$!; echo "$AP" >"$R/app.pid"`,
     `ready=0; for _ in $(seq 1 ${Math.ceil(STARTUP_WAIT_MS / STARTUP_POLL_MS)}); do LIST=$(curl -fsS -m 1 "http://127.0.0.1:$DEBUG_PORT/json/list" 2>/dev/null || true); echo "$LIST" | grep -Eq '"url"[[:space:]]*:[[:space:]]*"http://127\\.0\\.0\\.1:'"$SERVICE_PORT"'/app/' && { ready=1; break; }; sleep ${STARTUP_POLL_MS / 1000}; done; [ "$ready" = 1 ] || { kill "$AP" "$SP" "$MP" 2>/dev/null || true; echo "NOT_MEASURED:app main page did not appear on $SERVICE_PORT"; exit 44; }`,
     `printf "APP_PID=%s SERVICE_PID=%s MOCK_PID=%s DEBUG_PORT=%s INSPECTOR_PORT=%s SERVICE_PORT=%s ROOT=%s COMMIT=%s\\n" "$AP" "$SP" "$MP" "$DEBUG_PORT" "$INSPECTOR_PORT" "$SERVICE_PORT" "$R" "$C"`,
   ].join('\n'); // one command a line: the end mark of a here-document must stand alone
@@ -64,8 +67,8 @@ export async function startAppOnTestMachine(input: AppStartInput): Promise<{ pid
   const read = (key: string) => Number(new RegExp(`${key}=(\\d+)`).exec(line)?.[1]);
   const appPid = read('APP_PID'); const servicePid = read('SERVICE_PID'); const mockPid = read('MOCK_PID');
   const remoteDebugPort = read('DEBUG_PORT'); const remoteInspectorPort = read('INSPECTOR_PORT'); const servicePort = read('SERVICE_PORT');
-  const debugTunnel = spawn('ssh', ['-N', '-L', `${localDebugPort}:127.0.0.1:${remoteDebugPort}`, host], { stdio: 'ignore' });
-  const inspectorTunnel = spawn('ssh', ['-N', '-L', `${localInspectorPort}:127.0.0.1:${remoteInspectorPort}`, host], { stdio: 'ignore' });
+  const debugTunnel = spawn('ssh', ['-N', '-L', `127.0.0.1:${localDebugPort}:127.0.0.1:${remoteDebugPort}`, host], { stdio: 'ignore' });
+  const inspectorTunnel = spawn('ssh', ['-N', '-L', `127.0.0.1:${localInspectorPort}:127.0.0.1:${remoteInspectorPort}`, host], { stdio: 'ignore' });
   const app = { pid: appPid, servicePid, debugPort: localDebugPort, inspectorPort: localInspectorPort, servicePort, commit: /COMMIT=([0-9a-f]{7,40})/i.exec(line)?.[1] ?? input.commit,
     stop: async () => {
       for (const tunnel of [debugTunnel, inspectorTunnel]) if (tunnel.pid) { try { process.kill(tunnel.pid, 'SIGTERM'); } catch { /* already gone */ } }

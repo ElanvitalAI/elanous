@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-EA86B739-5347-1-REST-W4": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Eligible repairs proceed on a readable HQ lane through selection and repair, while release-base repairs remain excluded and conductor placement respects current receipts."
+    }
+  }
+}

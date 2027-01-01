@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-9D76352CB8AF4786CC53-REST-REMAINING": {
+      "expect": "green",
+      "reason": "Concurrent spot Node proof workers use isolated fixtures and retain all readiness outcomes.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

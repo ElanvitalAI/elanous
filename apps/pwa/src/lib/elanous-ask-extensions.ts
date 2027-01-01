@@ -25,17 +25,34 @@ export interface AskQuestionOption {
   preview?: string;
 }
 
+/** A table to press, drawn in place of `question`. Mirrors `QuestionRows` of src/ask-user-question/types.ts. */
+export interface AskQuestionRows {
+  lead: string;
+  /** Told anew at each press: {count} ticked rows, {length} seconds under their spans. */
+  tally: string;
+  items: { id: string; text: string; ticked: boolean; span?: [number, number] }[];
+  after?: string;
+}
+
 export interface AskQuestion {
   id: string;
   header: string;
   question: string;
   options: AskQuestionOption[];
+  /** Zero-based recommended option, when supplied by the question. */
+  recommendedIndex?: number;
   multiSelect?: boolean;
   includeOther?: boolean;
+  rows?: AskQuestionRows;
+  /** Render only while each referenced question has the specified selected label. */
+  visibleWhen?: Record<string, string>;
 }
 
 export interface AskUserQuestionRequest {
+  appInterview?: import('../../../../src/graph-runner/app-build/bounded-interview').BoundedInterviewCard;
   questions: AskQuestion[];
+  /** Existing question-card deadline, carried unchanged from the ACP request. */
+  expiresAt?: string;
   /** AXON F4 optional routing hint — round-tripped only. */
   delivery?: string;
 }
@@ -59,9 +76,13 @@ export type AnswerValue = string | string[];
 /** Client → server response payload (returned as the JSON-RPC `result`
  *  of `elanous/ask/request`). */
 export interface AskUserQuestionResult {
+  interviewReply?: import('../../../../src/graph-runner/app-build/bounded-interview').BoundedInterviewReply;
   answers: Record<string, AnswerValue>;
   otherText?: Record<string, string>;
+  /** Ids of the ticked rows by question id, as the person left them. */
+  ticked?: Record<string, string[]>;
   cancelled?: boolean;
+  answeredBy?: 'human' | 'agent';
 }
 
 /** Sentinel label used when the user picks the "Other" row. Matches
@@ -76,8 +97,9 @@ export function parseElanousAskRequestPayload(raw: unknown): ElanousAskRequestPa
   const o = raw as { id?: unknown; request?: unknown };
   if (typeof o.id !== 'string' || !o.id) return null;
   if (!o.request || typeof o.request !== 'object') return null;
-  const req = o.request as { questions?: unknown };
+  const req = o.request as { questions?: unknown; expiresAt?: unknown };
   if (!Array.isArray(req.questions) || req.questions.length === 0) return null;
+  if (req.expiresAt !== undefined && typeof req.expiresAt !== 'string') return null;
   // Trust the shape past the questions[] gate — server-side dispatcher
   // has already validated the inner items via `parseQuestionRequest`.
   return { id: o.id, request: o.request as AskUserQuestionRequest };

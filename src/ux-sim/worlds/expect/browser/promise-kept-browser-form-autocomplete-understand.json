@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/PROMISE-KEPT-BROWSER-FORM-AUTOCOMPLETE-UNDERSTAND": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The original six forms and vault boundary checks still pass, with an explicit value-free audit ledger check."
+    }
+  }
+}

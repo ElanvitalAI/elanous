@@ -8,7 +8,7 @@ import { loadFleetConductorPolicy, nodePlace, readLedger, type ConductorPorts, t
 
 setDefaultTimeout(60_000); // the real place node: 5 to 12 seconds on a server at load 45
 const base = loadFleetConductorPolicy();
-const policy = { ...base, yield: { ...base.yield, explorationShare: 0 } };
+const policy = { ...base, yield: { ...base.yield, capsuleShare: 0 } }; // 출처: 내부 문서 `SIMKIT` §4 — fixture turns the capsule share off for deterministic placement (was explorationShare)
 const now = new Date('2026-12-22T05:33:28Z');
 type Pad = { subagent: number; mission: number; native?: boolean; brain?: boolean };
 
@@ -74,7 +74,7 @@ test('E1 · a pad without a mission door, a brain or room for a mission still ta
 });
 
 test('E2 · a pad with room for one mission and no small batch takes the repair', () => {
-  expect(world(90, 10, { only: pad({ subagent: 0, mission: 1 }) }).placed).toEqual(['LAND-REPAIR-500']);
+  expect(world(90, 10, { only: pad({ subagent: 0, mission: 1 }) }).placed).toEqual(['LAND-REPAIR-509']);
 });
 
 test('E3 · no broken PR: the tick is the small cells alone, in roster order', () => {

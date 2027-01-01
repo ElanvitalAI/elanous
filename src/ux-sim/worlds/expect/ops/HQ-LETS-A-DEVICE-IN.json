@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HQ-LETS-A-DEVICE-IN": {
+      "expect": "green",
+      "greenSince": "HQ-LETS-A-DEVICE-IN",
+      "reason": "A new computer of the owner's own shows a QR and a number inside the private network; only his finger on a known phone lets it in, once. Servers, tagged, shared and foreign machines, other browsers, used and late codes, and the same computer over the relay do not come in."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CODEX-CLI-GETS-ONLY-NAMED-ELANOUS-VALUES": {
+      "expect": "green",
+      "reason": "Real Codex exec and app-server and Higgsfield status subprocesses receive the named policy values and customer settings without unrelated provider keys or Elanous settings.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createMissionOutStore, runMissionOutWorker } from './mission-out.js';
+import { testMissionClaim } from './test-mission-claim.js';
 
 const TASK = 'Report the result of 2 + 2.';
 const OUTPUT = 'out.txt';
@@ -29,7 +30,7 @@ const captureAgyPrompt = (async () => {
     captured = prompt;
     await import('node:fs').then((fs) => fs.writeFileSync(rec.outputPath, '4', 'utf8'));
     return { code: 0 };
-  });
+  }, testMissionClaim);
   return record;
 })();
 const getPrompt = async (): Promise<string> => { await captureAgyPrompt; return captured; };

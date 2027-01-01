@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SCREEN-ASKS-BEFORE-A-KOREAN-DELETE
+    module: src/ux-sim/sim-world/ops/screen-asks-before-a-korean-delete.ts

@@ -220,7 +220,7 @@ export function ShowroomPanelView({
         <div className="flex items-center gap-2 text-xs">
           {panel.kind === 'agent' && (
             <span
-              className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] uppercase text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
+              className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[11px] uppercase text-amber-700 dark:bg-amber-900/40 dark:text-amber-300"
               data-testid={`showroom-panel-agent-badge-${panel.id}`}
               title={`agent CLI · brand=${panel.agentBrand}`}
             >
@@ -231,7 +231,7 @@ export function ShowroomPanelView({
           <span className="font-medium text-zinc-900 dark:text-zinc-100">
             @{displayName}
           </span>
-          <span className={`rounded px-1.5 py-0.5 text-[10px] uppercase ${stateClass}`}>
+          <span className={`rounded px-1.5 py-0.5 text-[11px] uppercase ${stateClass}`}>
             {panel.state}
           </span>
           {onPersona && (
@@ -239,7 +239,7 @@ export function ShowroomPanelView({
               <button
                 type="button"
                 onClick={() => setPersonaPickerOpen((v) => !v)}
-                className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] uppercase ${
+                className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] uppercase ${
                   boundPersona
                     ? 'bg-fuchsia-100 text-fuchsia-700 dark:bg-fuchsia-900/40 dark:text-fuchsia-300'
                     : 'bg-zinc-100 text-zinc-500 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-700'
@@ -270,15 +270,15 @@ export function ShowroomPanelView({
                   data-testid={`showroom-panel-persona-menu-${panel.id}`}
                 >
                   {personasResult.loading && (
-                    <p className="px-1.5 py-1 text-[10px] text-zinc-500">loading…</p>
+                    <p className="px-1.5 py-1 text-[11px] text-zinc-500">loading…</p>
                   )}
                   {personasResult.error && (
-                    <p className="px-1.5 py-1 text-[10px] text-rose-600">
+                    <p className="px-1.5 py-1 text-[11px] text-rose-600">
                       error: {personasResult.error}
                     </p>
                   )}
                   {!personasResult.loading && personas.length === 0 && (
-                    <p className="px-1.5 py-1 text-[10px] text-zinc-500">
+                    <p className="px-1.5 py-1 text-[11px] text-zinc-500">
                       no personas (yaml in <code>~/.elanous/personas/</code>)
                     </p>
                   )}
@@ -308,7 +308,7 @@ export function ShowroomPanelView({
                         />
                         {p.displayName}
                         {p.brand && (
-                          <span className="ml-1 text-[9px] uppercase text-zinc-500">
+                          <span className="ml-1 text-[11px] uppercase text-zinc-500">
                             {p.brand}
                           </span>
                         )}
@@ -337,7 +337,7 @@ export function ShowroomPanelView({
               <button
                 type="button"
                 onClick={() => setRolePickerOpen((v) => !v)}
-                className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] uppercase ${
+                className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] uppercase ${
                   panel.roleHint
                     ? 'bg-violet-100 text-violet-700 dark:bg-violet-900/40 dark:text-violet-300'
                     : 'bg-zinc-100 text-zinc-500 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-400 dark:hover:bg-zinc-700'
@@ -392,7 +392,7 @@ export function ShowroomPanelView({
             </div>
           )}
           {streaming && (
-            <span className="text-[10px] text-zinc-500" aria-live="polite">
+            <span className="text-[11px] text-zinc-500" aria-live="polite">
               streaming…
             </span>
           )}
@@ -413,7 +413,7 @@ export function ShowroomPanelView({
                   ? `${toolCalls.length} tool calls · ${runningToolCount} running`
                   : `${toolCalls.length} tool calls`
               }
-              className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${
+              className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[11px] font-medium ${
                 runningToolCount > 0
                   ? 'border-amber-300 bg-amber-50 text-amber-700 dark:border-amber-700 dark:bg-amber-900/30 dark:text-amber-300'
                   : 'border-zinc-300 bg-zinc-50 text-zinc-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300'
@@ -477,7 +477,7 @@ export function ShowroomPanelView({
                 <GitFork className="size-3.5" aria-hidden />
                 {outgoing.length > 0 && (
                   <span
-                    className="absolute -right-0.5 -top-0.5 flex size-3.5 items-center justify-center rounded-full bg-indigo-500 text-[8px] font-bold text-white"
+                    className="absolute -right-0.5 -top-0.5 flex size-3.5 items-center justify-center rounded-full bg-indigo-500 text-[11px] font-bold text-white"
                     aria-hidden
                   >
                     {outgoing.length}
@@ -489,7 +489,7 @@ export function ShowroomPanelView({
                   className="absolute right-0 top-full z-20 mt-1 w-56 rounded-md border border-zinc-200 bg-white p-2 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
                   data-testid={`showroom-panel-chain-menu-${panel.id}`}
                 >
-                  <p className="mb-1 text-[10px] uppercase text-zinc-500">
+                  <p className="mb-1 text-[11px] uppercase text-zinc-500">
                     Auto-forward to
                   </p>
                   {outgoing.length > 0 && (
@@ -572,7 +572,7 @@ export function ShowroomPanelView({
                   )}
                   {chainAddError && (
                     <p
-                      className="mt-1 text-[10px] text-rose-600 dark:text-rose-400"
+                      className="mt-1 text-[11px] text-rose-600 dark:text-rose-400"
                       data-testid={`showroom-panel-chain-error-${panel.id}`}
                     >
                       {chainAddError}
@@ -650,7 +650,7 @@ export function ShowroomPanelView({
                     </span>
                   )}
                   {(tc.status === 'pending' || tc.status === 'in_progress') && (
-                    <span className="text-[10px] text-amber-600 dark:text-amber-300">
+                    <span className="text-[11px] text-amber-600 dark:text-amber-300">
                       {tc.status === 'pending' ? 'pending' : 'running'}
                     </span>
                   )}
@@ -676,12 +676,12 @@ export function ShowroomPanelView({
             }`}
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[10px] uppercase text-zinc-500">{m.role}</span>
+              <span className="text-[11px] uppercase text-zinc-500">{m.role}</span>
               {m.role === 'assistant' && onPromoteAssistant && m.text.length > 0 && (
                 <button
                   type="button"
                   onClick={() => onPromoteAssistant({ messageId: m.id, text: m.text })}
-                  className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] text-indigo-600 hover:bg-indigo-50 dark:text-indigo-300 dark:hover:bg-indigo-900/30"
+                  className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[11px] text-indigo-600 hover:bg-indigo-50 dark:text-indigo-300 dark:hover:bg-indigo-900/30"
                   aria-label="Promote answer to prior context"
                   title="Promote → next broadcast 에 context 로 첨부"
                   data-testid={`showroom-panel-promote-${panel.id}-${m.id}`}
@@ -696,7 +696,7 @@ export function ShowroomPanelView({
         ))}
         {streaming && (
           <div className="mb-3 text-zinc-700 dark:text-zinc-300">
-            <span className="text-[10px] uppercase text-zinc-500">assistant…</span>
+            <span className="text-[11px] uppercase text-zinc-500">assistant…</span>
             <p className="whitespace-pre-wrap">{partial || '...'}</p>
           </div>
         )}
@@ -707,7 +707,7 @@ export function ShowroomPanelView({
         )}
       </div>
       <footer
-        className="border-t border-zinc-200/50 px-3 py-1.5 text-[10px] text-zinc-500 dark:border-zinc-700/50"
+        className="border-t border-zinc-200/50 px-3 py-1.5 text-[11px] text-zinc-500 dark:border-zinc-700/50"
         data-testid={`showroom-panel-footer-${panel.id}`}
       >
         <span data-testid={`showroom-panel-dm-footer-${panel.id}`}>

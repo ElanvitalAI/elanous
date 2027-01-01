@@ -21,15 +21,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const sent = await submitAskFleet({ fleet, runId: `run-${name}`, goal: 'Do one thing\n', host: 'pad-1', why: 'explicit fleet', base, seat: 'OP', append: () => {} }); assert.ok(sent.ok);
       const started: string[] = [];
       const tick = (hosts: string[], refuses: string[] = []) => {
-        const ports = { hosts: () => hosts, preemptible: (h: string) => h.startsWith('spot'), accountPin: () => ({ account: null, why: 'sim' }),
+        const ports = { resolveAskedBase: (commit: string) => ({ ok: true, commit }), seedRepair: () => ({ ok: true, detail: 'seeded' }), hosts: () => hosts, preemptible: (h: string) => h.startsWith('spot'), accountPin: () => ({ account: null, why: 'sim' }),
           launch: (host: string, _b: string, goals: readonly { base?: string }[]) => { if (refuses.includes(host)) return { ok: false, detail: 'connection refused' }; started.push(`${host} ${goals[0]?.base === base}`); return { ok: true, detail: 'started' }; } } as unknown as ConductorPorts;
         nodePlace({ dir, runId: 'sim', now: new Date(), policy: loadFleetConductorPolicy(), ports });
         return Object.values(readLedger({ dir }).goals)[0]!.status;
       };
-      return { tick, started };
+      return { tick, started, row: () => JSON.stringify(Object.values(readLedger({ dir }).goals)[0]) };
     };
     // C1 the named server is full or gone and a spot has room: the goal starts there, from the commit it was asked for
-    const spot = await world('spot'); assert.deepEqual([spot.tick(['spot-1']), spot.started], ['placed', ['spot-1 true']]);
+    const spot = await world('spot'); assert.deepEqual([spot.tick(['spot-1']), spot.started], ['placed', ['spot-1 true']], spot.row());
     const other = await world('other'); assert.deepEqual([other.tick(['pad-2']), other.started], ['placed', ['pad-2 true']]);
     // C2 a tick that sees no server leaves it in the line, and the next tick starts it
     const gone = await world('gone'); assert.equal(gone.tick([]), 'verified'); assert.equal(gone.tick(['pad-1']), 'placed');

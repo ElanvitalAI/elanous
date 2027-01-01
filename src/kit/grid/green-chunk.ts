@@ -108,6 +108,11 @@ export function makeGreenChunk(input: { repo: string; stateRoot: string; base: s
   return { chunk: { batch: input.batch, captain: input.captain, base: input.base, places: input.places, tries: 2, envelopes }, omitted };
 }
 
+/** The four files of a scene. `eln sim new` writes them in small letters; older ones stand under the id as it is written. Asking only
+ *  for the id made a piece give a file of main a second name in capitals, which a Mac or Windows checkout has no room for. */
+const sceneFiles = (world: string, id: string): string[] => [...new Set([id, id.toLowerCase()])].flatMap(name => [`src/ux-sim/sim-world/${world}/${name}.ts`,
+  `src/ux-sim/sim-world/${world}/${name}.sim.test.ts`, `src/ux-sim/worlds/packs/${world}/${name}.yaml`, `src/ux-sim/worlds/expect/${world}/${name}.json`]);
+
 export const PROPOSAL_PATH = 'src/ux-sim/green-measure-proposal.json';
 /** Only the committed proposal is evidence. Nothing outside the scenes tree may change. */
 export function measureCommittedPiece(repo: string, stateRoot: string, base: string, commit: string, spec: NonNullable<WorkEnvelope['measurement']>, ports: MeasurePorts) {
@@ -128,10 +133,7 @@ export function measureCommittedPiece(repo: string, stateRoot: string, base: str
   if (!Array.isArray(data.rows) || !Array.isArray(data.missing) || data.rows.some(r => !r || typeof r.cell !== 'string' || typeof r.row !== 'string' || typeof r.text !== 'string' || typeof r.scene !== 'string' || !Array.isArray(r.parts) || r.parts.some(p => !p || typeof p.text !== 'string' || typeof p.patch !== 'string')) || data.missing.some(m => !m || typeof m.cell !== 'string' || typeof m.row !== 'string' || typeof m.part !== 'string' || typeof m.reason !== 'string')) throw new Error('invalid proposal rows or missing parts');
   const scenes = data.rows.map(r => /^(\w[\w-]*)\/(\w[\w-]*)$/u.exec(r.scene));
   if (scenes.some(scene => !scene)) throw new Error('invalid scene name');
-  const allowed = new Set([PROPOSAL_PATH, ...scenes.flatMap(scene => {
-    const [, world, id] = scene!;
-    return [`src/ux-sim/sim-world/${world}/${id}.ts`, `src/ux-sim/sim-world/${world}/${id}.sim.test.ts`, `src/ux-sim/worlds/packs/${world}/${id}.yaml`, `src/ux-sim/worlds/expect/${world}/${id}.json`];
-  })]);
+  const allowed = new Set([PROPOSAL_PATH, ...scenes.flatMap(scene => sceneFiles(scene![1]!, scene![2]!))]);
   if (paths.some(path => !allowed.has(path))) throw new Error('the body changed a file outside its scenes');
   for (const path of paths) if (!/^100(?:644|755) blob /u.test(run('ls-tree', commit, '--', path))) throw new Error('a scene file is missing or not regular');
   const errors = checkParts(spec.locked, data.rows, data.missing, spec.stored);
@@ -168,7 +170,7 @@ export async function measureInProcess(repo: string, stateRoot: string, base: st
 export function wholeCommit(repo: string, base: string, commit: string, rows: readonly Proposal[], whole: readonly string[]): string {
   const chosen = rows.filter(row => whole.includes(row.cell));
   if (rows.some(row => !whole.includes(row.cell) && chosen.some(c => c.scene === row.scene))) throw new Error('whole and incomplete cells share a scene');
-  const paths = new Set(chosen.flatMap(row => { const [world, id] = row.scene.split('/'); return [`src/ux-sim/sim-world/${world}/${id}.ts`, `src/ux-sim/sim-world/${world}/${id}.sim.test.ts`, `src/ux-sim/worlds/packs/${world}/${id}.yaml`, `src/ux-sim/worlds/expect/${world}/${id}.json`]; }));
+  const paths = new Set(chosen.flatMap(row => { const [world, id] = row.scene.split('/'); return sceneFiles(world!, id!); }));
   const dir = mkdtempSync(join(tmpdir(), 'grid-whole-')), env = { ...process.env, GIT_INDEX_FILE: join(dir, 'index'), GIT_AUTHOR_NAME: 'grid captain', GIT_AUTHOR_EMAIL: 'captain@invalid', GIT_COMMITTER_NAME: 'grid captain', GIT_COMMITTER_EMAIL: 'captain@invalid' };
   const git = (args: string[], input?: string) => { const r = spawnSync('git', ['-C', repo, ...args], { env, input, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 120_000 }); if (r.status !== 0) throw new Error('cannot build whole-cell commit'); return r.stdout.trim(); };
   try {

@@ -1643,7 +1643,8 @@ test('rehearsal gate invokes executable TUI screen node and refuses a failed scr
     expect(args.slice(0, 3)).toEqual(['scripts/release-loop/tui-sim-node.ts', '--commit', CUT]);
     return { rc: 1, output: JSON.stringify({ commit: CUT, verdict: 'fail', attempts: 2, checks: [
       { id: 'boot', pass: true, detail: 'booted' }, { id: 'prompt', pass: true, detail: 'prompt' }, { id: 'status-bar', pass: true, detail: 'status' },
-      { id: 'help-opens', pass: true, detail: 'help' }, { id: 'help-closes', pass: false, detail: 'stuck' }, { id: 'no-error-text', pass: true, detail: 'clean' },
+      { id: 'help-opens', pass: true, detail: 'help' }, { id: 'help-closes', pass: false, detail: 'stuck' },
+      { id: 'esc-alive', pass: true, detail: 'alive' }, { id: 'no-error-text', pass: true, detail: 'clean' },
     ] }) };
   };
   expect(await judgeGate(options(f.instanceRoot), f.runner)).toMatchObject({ outcome: 'ok' });
@@ -3145,8 +3146,8 @@ test('cut Pod shards are balanced, concurrent, commit-pinned and preserve the se
     writeFileSync(join(artifactsDir, 'shard.rc'), `${rc}\n`);
     writeFileSync(join(artifactsDir, 'part-0.log'), output);
     writeFileSync(join(artifactsDir, 'part-0.rc'), `${rc}\n`);
-    const suites = paths.map((file) => file === 'src/b.test.ts'
-      ? `<testsuite file="${file}" tests="1" failures="1"><testcase name="fails" file="${file}"><failure message="B">B</failure></testcase></testsuite>`
+    const suites = paths.map((file) => file === 'src/b.test.ts' && !repaired
+      ? `<testsuite file="${file}" tests="1" failures="1"><testcase name="B" file="${file}"><failure message="B">B</failure></testcase></testsuite>`
       : `<testsuite file="${file}" tests="1"><testcase name="passes" file="${file}"></testcase></testsuite>`).join('');
     writeFileSync(join(artifactsDir, 'part-0.junit.xml'), `<testsuites>${suites}</testsuites>`);
     writeFileSync(join(artifactsDir, 'junit.xml'), `<testsuites>${suites}</testsuites>`);
@@ -4134,8 +4135,9 @@ test('with no baseline cache, the baseline is swept on the same Pod pool as the 
     podCalls++;
     const artifactsDir = join(root, `cut-shard-${podCalls}`);
     mkdirSync(artifactsDir);
-    writeFileSync(join(artifactsDir, 'shard.log'), `1 pass\n0 fail\nRan 1 test across 1 file.\n`);
-    writeFileSync(join(artifactsDir, 'shard.rc'), '0\n');
+    // Both cut and baseline contain the same failure, requiring a real baseline sweep.
+    writeFileSync(join(artifactsDir, 'shard.log'), `0 pass\n${runOutput(['src/a.test.ts > A'])}`);
+    writeFileSync(join(artifactsDir, 'shard.rc'), '1\n');
     return { exitCode: 0, artifactsDir, job: 'fake' };
   }, new PodPoolScheduler([{ context: 'pool-test', capacity: 1, k3dCluster: 'test' }]));
   runner.recheckPod = undefined;
@@ -4147,9 +4149,7 @@ test('with no baseline cache, the baseline is swept on the same Pod pool as the 
   const sweptTrees: string[] = [];
   runner.sweep = async (tree, logDir, pod, only) => {
     sweptTrees.push(tree);
-    const run = await serialSweep(tree, logDir, pod, only);
-    // The cut reports one failing file so the baseline has something to sweep (GATE-SPEED A4 skips a clean cut).
-    return tree.endsWith('/cut') ? { ...run, rc: 1, output: runOutput([`${file} > A`]) } : run;
+    return serialSweep(tree, logDir, pod, only);
   };
   const result = await judgeGate({ ...options(instanceRoot), repo, pod: { pool: 'pool-test', shards: 1 } }, runner);
   expect(result).toMatchObject({ outcome: 'ok', baselineSource: 'swept' });
@@ -5767,7 +5767,8 @@ test('a failure the console counts but never names is attributed from the shard 
     return { exitCode: 0, artifactsDir, job: 'fake' };
   }, new PodPoolScheduler([{ context: 'pool-test', capacity: 4, k3dCluster: 'test' }]), () => '');
   const result = await runner.sweep(repo, join(root, 'logs'), { pool: 'pool-test', shards: 1 });
-  expect(result.output).toContain('(fail) unknown slash command keeps "/x" text');
+  expect(result.validatedFailureIds).toEqual(['test/dashboard-vw-diet.test.ts > unknown slash command keeps "/x" text']);
+  expect(result.output).not.toContain('(fail) unknown slash command keeps "/x" text');
   expect(result.output).toContain('1 fail');
 });
 

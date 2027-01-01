@@ -83,6 +83,21 @@ test('a running landed trip owns its queued riders until it ends', () => {
   expect(store.read(rider.key)?.status).toBe('running');
 });
 
+test('receipts that travel with a running check take no place from the others', () => {
+  const store = world(0);
+  const ask = (pr: number, extra: Record<string, string> = {}) =>
+    submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { ...extra, pr: String(pr), head: String(pr).padStart(40, 'a') } }, pr).job;
+  const trip = { merged: 'true', on_main: 'b'.repeat(40) };
+  const leader = ask(20, trip), riders = [21, 22, 23, 24].map(pr => ask(pr, trip)), others = [31, 32].map(pr => ask(pr, trip));
+  store.write({ ...leader, status: 'running', host: 'minim5', startedAt: new Date(0).toISOString(), remoteRun: { id: 'active', delta: null },
+    riders: riders.map(r => ({ key: r.key, pr: r.params.pr!, head: r.params.head! })) });
+  const started: string[] = [];
+  const report = dispatchOnce(store, kinds, { ...deps(1_000, []), launch: j => { started.push(j.key); return 42; },
+    room: lane => lane === 'pregate' ? [{ host: 'spot1', free: 2 }] : [] });
+  expect(started.sort()).toEqual(others.map(o => o.key).sort());
+  expect(riders.map(r => report.waiting?.find(w => w.key === r.key)?.why)).toEqual(riders.map(() => 'travels with a running check'));
+});
+
 test('landed main second measurement never dispatches to its first host after soft avoidance expires', () => {
   const store = world(0);
   const sub = submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: '10', head: 'a'.repeat(40), merged: 'true', on_main: 'b'.repeat(40), avoid_hosts: 'spot1' } }, 0);
@@ -128,4 +143,16 @@ test('GATE-DESK-PLATFORM-AWARE-DISPATCH-1: submit normalizes legacy params.avoid
   const early = dispatchOnce(legacyStore, kinds, deps(4_000 + min(5), launched));
   expect(launched).toEqual([]);
   expect(early.avoidOnlyRoom?.some(j => j.key === legacyOnly.job.key)).toBe(true);
+});
+
+test('gone fault second witness never relaxes the first server exclusion', () => {
+  const store = world(0);
+  const sub = submit(store, kinds, { kind: 'offload-run', by: 'gone-faults', params: { snapshot: 'a'.repeat(40), cmd: '["true"]', cwd: '.', nonce: 'pair-1', gone_server: '1', avoid_hosts: 'spot1' } }, 0);
+  const launched: string[] = [];
+  const base = deps(min(30), launched);
+  dispatchOnce(store, kinds, { ...base, room: (lane: string) => lane === 'test-run' ? [{ host: 'spot1', free: 4 }] : [], registryHosts: () => new Set(['spot1']) });
+  expect(launched).toEqual([]);
+  expect(store.read(sub.job.key)?.status).toBe('queued');
+  dispatchOnce(store, kinds, { ...base, room: (lane: string) => lane === 'test-run' ? [{ host: 'spot1', free: 4 }, { host: 'minim5', free: 4 }] : [] });
+  expect(launched).toEqual(['minim5']);
 });

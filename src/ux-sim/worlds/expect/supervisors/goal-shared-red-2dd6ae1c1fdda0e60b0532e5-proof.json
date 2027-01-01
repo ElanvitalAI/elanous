@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-2DD6AE1C1FDDA0E60B0532E5-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "An after-record interruption and retry preserve existing office PCs."
+    }
+  }
+}

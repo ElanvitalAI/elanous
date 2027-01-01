@@ -8,7 +8,11 @@ type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
 const canon = (v: unknown): unknown => isObj(v) ? Object.fromEntries(Object.keys(v).sort().map(k => [k, canon(v[k])])) : Array.isArray(v) ? v.map(canon) : v;
 
-export function cacheChecksum(c: Pick<OpsCache, 'rev' | 'fetchedAt' | 'source' | 'values'>): string {
+export function snapshotPayload(c: Pick<OpsCache, 'rev' | 'fetchedAt' | 'source' | 'values'>) {
   const rows = [...c.values].sort((a, b) => a.key.localeCompare(b.key)).map(canon);
-  return createHash('sha256').update(JSON.stringify({ rev: c.rev, fetchedAt: c.fetchedAt, source: c.source, values: rows })).digest('hex').slice(0, 32);
+  return { rev: c.rev, fetchedAt: c.fetchedAt, source: c.source, values: rows };
+}
+
+export function cacheChecksum(c: Pick<OpsCache, 'rev' | 'fetchedAt' | 'source' | 'values'>): string {
+  return createHash('sha256').update(JSON.stringify(snapshotPayload(c))).digest('hex').slice(0, 32);
 }

@@ -36,7 +36,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       pregateStart: () => ({ ok: true, detail: 'sim' }), pregatePoll: () => null, prReady: () => true, mail: () => false,
     };
     const tick = (minute: number) => ({ dir, ports, now: new Date(Date.parse(at) + minute * 60_000), runId: 'sim',
-      policy: { ...policy, yield: { ...policy.yield, explorationShare: 0, subagentShare: 0 } } });
+      policy: { ...policy, yield: { ...policy.yield, capsuleShare: 0, subagentShare: 0 } } });
     assert.equal(nodePlace(tick(0)).outcome, 'placed');
     assert.doesNotMatch(sent[0]!, /Failure record/);
     nodeHarvest(tick(1));

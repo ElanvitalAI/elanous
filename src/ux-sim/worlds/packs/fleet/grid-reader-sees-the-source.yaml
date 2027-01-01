@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GRID-READER-SEES-THE-SOURCE
+    module: src/ux-sim/sim-world/fleet/grid-reader-sees-the-source.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-ELAN-JUDGE-UNDO-MEASURE-UNDO-MEASURE-06A7E1539F3143244AED5DCF-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-ELAN-JUDGE-UNDO-MEASURE-UNDO-MEASURE-06A7E1539F3143244AED5DCF-PROOF",
+      "reason": "The mission-specific entry point runs the shipped undo-measure judge proof and records sealed, answering records for MAIN-TYPES-41EF075482E3 E1."
+    }
+  }
+}

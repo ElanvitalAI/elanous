@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/POST-LAND-CORE-58518-REST-U1": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Synthetic inputs reproduce all reported #58518 failures at real entry points while keeping existing POST-LAND-CORE-58518 outcomes intact."
+    }
+  }
+}

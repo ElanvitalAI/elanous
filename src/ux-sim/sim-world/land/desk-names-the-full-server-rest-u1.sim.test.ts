@@ -17,3 +17,19 @@ test('DESK-NAMES-THE-FULL-SERVER-REST-U1 runs the shipped desk command and full-
     rmSync(universeRoot, { recursive: true, force: true });
   }
 }, 30_000);
+
+test('DESK-NAMES-THE-FULL-SERVER-REST-U1 keeps the full host seat refusal scenario', async () => {
+  const universeRoot = mkdtempSync(join(tmpdir(), 'desk-names-full-server-seat-'));
+  try {
+    const scenario = simWorldScenarios.find((item) => item.id === 'DESK-NAMES-THE-FULL-SERVER-REST-U1-SEAT');
+    expect(scenario).toBeDefined();
+    const result = await scenario!.run({
+      universeRoot,
+      seed: 1,
+      recorder: { event() {} },
+    } as never);
+    expect(result).toEqual({ ok: true });
+  } finally {
+    rmSync(universeRoot, { recursive: true, force: true });
+  }
+}, 30_000);

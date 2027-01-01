@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-C7CDCD1B2B6952C7C993818D-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30 SHARED-RED-C7CDCD1B2B6952C7C993818D",
+      "reason": "The real heavy-remote landing path completes after confirming a non-main final base."
+    },
+    "supervisors/GOAL-LAND-REPAIR-65150-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30 LAND-REPAIR-65150",
+      "reason": "The real landing path reports the confirmed base after a completed merge."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-C9104501C85822DB950028E5-PROOF": {
+      "expect": "green",
+      "reason": "The migrated files and their named ratchet stay green.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

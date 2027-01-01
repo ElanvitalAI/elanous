@@ -4,7 +4,7 @@
     "supervisors/GOAL-FU-RECOVERY-40DF513603014A32EEE9-2089-PROOF": {
       "expect": "green",
       "greenSince": "2026-12-23 FU-RECOVERY-40DF513603014A32EEE9-2089",
-      "reason": "Open REVIEW fleet unavailable for device-BROWSER is recorded once per incident and reopens only after closure."
+      "reason": "Device evidence alone does not open a fleet incident; a review shortage is recorded once and reopens after closure."
     }
   }
 }

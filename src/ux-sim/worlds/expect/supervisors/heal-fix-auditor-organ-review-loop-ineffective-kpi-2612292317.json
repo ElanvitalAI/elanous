@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63388-PROOF": {
+      "expect": "green",
+      "reason": "A stalled review resumes after expiry while another continues and the incident remains recorded.",
+      "greenSince": "2026-12-30T01:58:06.000Z"
+    },
+    "supervisors/HEAL-FIX-AUDITOR-ORGAN-REVIEW-LOOP-INEFFECTIVE-KPI-2612292317": {
+      "expect": "green",
+      "reason": "Failing PR is held alone, unrelated review continues, and the hold expires after the bounded timeout while the failure signal remains.",
+      "greenSince": "2026-12-30T01:58:06.000Z"
+    }
+  }
+}

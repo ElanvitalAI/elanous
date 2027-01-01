@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-59091-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Exercises browser-weave replay with password and one-time-code fields masked in storage and Play, while pinning the original replay boundaries."
+    }
+  }
+}

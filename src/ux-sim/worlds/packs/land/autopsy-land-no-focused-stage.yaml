@@ -5,3 +5,5 @@ scenarios:
     module: src/ux-sim/sim-world/land/autopsy-land-no-focused-stage.ts
   - id: SCENE-PR-FINDS-ITS-PACK
     module: src/ux-sim/sim-world/land/autopsy-land-no-focused-stage.ts
+  - id: EMPTY-TEST-IS-NO-TEST
+    module: src/ux-sim/sim-world/land/autopsy-land-no-focused-stage.ts

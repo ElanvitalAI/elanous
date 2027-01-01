@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-ROOM-HANGS-THE-NEWEST-DRAWING-REST-C2": {
+      "expect": "green",
+      "greenSince": "ELAN-ROOM-HANGS-THE-NEWEST-DRAWING-REST-C2",
+      "reason": "The real runner, store, device door and room listing show the removal while preserving the other drawings."
+    }
+  }
+}

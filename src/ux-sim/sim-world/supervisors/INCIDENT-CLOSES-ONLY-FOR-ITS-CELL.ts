@@ -16,7 +16,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const old = process.env.ELANOUS_STATE_DIR, source = process.env.ELANOUS_STATE_DIR_SOURCE;
     const errors: string[] = [];
     try {
-      for (const kind of ['goal', 'cell', 'root', 'linked'] as const) {
+      for (const kind of ['goal', 'cell', 'root', 'cause', 'linked'] as const) {
         const part = kind === 'linked' ? 'E1/U1 linked sweep' : `C1/U1 ${kind} mismatch`;
         const root = mkdtempSync(join(ctx.universeRoot, 'incident-link-'));
         try {
@@ -33,7 +33,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           const goal = ledger.goals[cell];
           if (!goal) throw Error(`expected generated goal ${cell}, observed missing`);
           const version = goal.version;
-          Object.assign(goal, { status: 'done', pr: 42 });
+          Object.assign(goal, { status: 'done', pr: 42, ...(kind === 'cause' || kind === 'linked' ? { turn: { at: goal.at } } : {}), ...(kind === 'linked' ? { cause: 'src/worker.ts — it never waited' } : {}) });
           if (kind === 'goal') goal.id = 'FU-RECOVERY-OTHER';
           writeJsonAtomic(ledgerPath({ dir }), ledger);
           if (kind === 'cell') appendFileSync(join(root, 'failure-inbox.jsonl'), JSON.stringify({ ...failures(root).find(r => r.id === id), cell: 'FU-RECOVERY-OTHER' }) + '\n');

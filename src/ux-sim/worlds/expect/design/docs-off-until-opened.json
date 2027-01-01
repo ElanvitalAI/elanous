@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-OFF-UNTIL-OPENED": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "No page loads a document viewer at its start: tried on a made page everywhere, and on the built page where the checkout has one. A page may grow by a tenth over its measured size; without a built page nothing is claimed.",
+      "productFiles": [
+        "graphs/policies/design-docs-size.yaml",
+        "scripts/ratchets/design-docs-chunks.ts"
+      ]
+    }
+  }
+}

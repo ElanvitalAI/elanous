@@ -3,8 +3,8 @@
   "entries": {
     "browser/ASIDE-DOES-WHAT-OURS-CANNOT-YET-REST-U1": {
       "expect": "green",
-      "reason": "Partial U1: real session-import tool names the explicitly selected Aside route and preserves successful import output; does not prove the Aside call or chat answer.",
-      "greenSince": "2026-12-27"
+      "greenSince": "2026-12-27",
+      "reason": "The selected Aside route and session import are checked in chat, and a site without a sign-in in our browser continues in the chosen Aside profile in one repl call (local or server remote router) and returns the answer to chat."
     }
   }
 }

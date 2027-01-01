@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-F2B4AE3A-4165-1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 CASE-REPAIR-F2B4AE3A-4165-1",
+      "reason": "Real seat-wait and DSP failure inbox retain bounded longest-waiting goal IDs for repair and doctor while first action ids and deduplication remain unchanged."
+    }
+  }
+}

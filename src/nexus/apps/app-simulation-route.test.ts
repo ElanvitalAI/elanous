@@ -7,7 +7,9 @@ import { createAppSimulationStore } from './app-simulation-db.js';
 import { createAppSimulationRoute } from './app-simulation-route.js';
 import type { AppSimulationRun } from './app-simulation-runner.js';
 import { loadNexusAppHost } from './app-host.js';
-import { fingerprintAppSourceDirectory } from './app-source-snapshot.js';
+import { fingerprintAppSourceDirectory, restoreAppSourceSnapshot } from './app-source-snapshot.js';
+import { saveVersionPreviewSnapshot } from './app-version-preview.js';
+import { createObjectStore } from '../../storage/object-store.js';
 
 const roots: string[] = [];
 let runDeclaredAppSimulation: typeof import('./app-simulation-runner.js').runDeclaredAppSimulation;
@@ -25,7 +27,7 @@ test('only an explicit authorized run writes app.sim events and a receipt to the
     data: { step: 'transcription', message: '받아쓰기 확인', receiptId: 'demo-receipt' } }],
   receipts: [{ id: 'demo-receipt', appId: 'voice-notes', runId: 'demo-run-1', outcome: 'passed' as const, summary: '완료' }] });
   const route = createAppSimulationRoute({ store, authorize: request => request.headers.get('authorization') === 'Bearer owner',
-    hasApp: slug => slug === 'voice-notes', fingerprintApp: () => 'a'.repeat(64), publish: event => published.push(event), runSimulation });
+    hasApp: slug => slug === 'voice-notes', fingerprintApp: () => 'a'.repeat(64), fingerprintArtifact: () => 'b'.repeat(64), publish: event => published.push(event), runSimulation });
   try {
     const path = 'http://nexus.invalid/v1/apps/voice-notes/simulations/run';
     expect((await route(new Request(path, { method: 'POST' })))?.status).toBe(401);
@@ -33,7 +35,7 @@ test('only an explicit authorized run writes app.sim events and a receipt to the
     const response = await route(new Request(path, { method: 'POST', headers: { authorization: 'Bearer owner' } }));
     expect(response?.status).toBe(200);
     expect(await response?.json()).toMatchObject({ ok: true, simulation: { status: 'passed',
-      events: [{ kind: 'app.sim.step', appId: 'voice-notes' }], receipts: [{ id: 'demo-receipt', outcome: 'passed', appFingerprint: 'a'.repeat(64) }] } });
+      events: [{ kind: 'app.sim.step', appId: 'voice-notes' }], receipts: [{ id: 'demo-receipt', outcome: 'passed', appFingerprint: 'a'.repeat(64), artifactFingerprint: 'b'.repeat(64) }] } });
     expect(published).toHaveLength(1);
   } finally { store.close(); }
 });
@@ -86,14 +88,16 @@ simulate:
   const declaredRun: AppSimulationRun = { appSlug: 'voice-notes', passed: true,
     networkEvidence: { sandboxEstablished: true, externalNetworkAttempts: 0, blockedNetworkAttempts: 0, unmeasuredCount: 0 },
     scenarios: [resultForScenario('happy-path', 1), resultForScenario('provider-failure-recovery', 2)] };
+  let observedDirectory: string | undefined;
   const route = createAppSimulationRoute({ store,
     authorize: () => true, hasApp: slug => slug === 'voice-notes', publish: () => undefined,
     appSourceRoot: () => root, fingerprintApp: () => fingerprint,
-    runDeclaredSimulation: async () => declaredRun,
+    runDeclaredSimulation: async (_slug, directory) => { observedDirectory = directory; return declaredRun; },
   });
   try {
     const response = await route(new Request('http://nexus.invalid/v1/apps/voice-notes/simulations/run', { method: 'POST' }));
     expect(response?.status).toBe(200);
+    expect(observedDirectory).toBe(root);
     expect(store.snapshot('voice-notes').receipts[0]?.conceptProof).toMatchObject({
       verdict: 'passed', appFingerprint: fingerprint,
       sandboxEstablished: true, externalNetworkAttempts: 0, blockedNetworkAttempts: 0, unmeasuredCount: 0,
@@ -145,6 +149,7 @@ simulate:
     hasApp: slug => slug === 'voice-notes', publish: () => undefined,
     appSourceRoot: slug => slug === 'voice-notes' ? appRoot : '',
     fingerprintApp: () => fingerprintAppSourceDirectory(appRoot),
+    savePreviewSnapshot: (slug, fingerprint) => saveVersionPreviewSnapshot(slug, fingerprint, appRoot, root),
     observeError: error => { routeError = error; },
     runDeclaredSimulation: async (slug) => {
       return runDeclaredAppSimulation({ manifest: hosted.appHost.getManifest(slug)! }, async (args) => {
@@ -179,6 +184,15 @@ simulate:
       requiredScenarios: [{ id: 'add-note', outcome: 'passed' }],
     });
     expect(store.snapshot('voice-notes').events[0]?.data.step).toBe('rpc.addNote.completed');
+    const fingerprint = fingerprintAppSourceDirectory(appRoot);
+    const snapshotFingerprint = readFileSync(join(root, 'app-preview-snapshots', 'voice-notes', fingerprint), 'utf8');
+    await Promise.all([saveVersionPreviewSnapshot('voice-notes', fingerprint, appRoot, root), saveVersionPreviewSnapshot('voice-notes', fingerprint, appRoot, root)]);
+    writeFileSync(join(outRoot, 'index.html'), '<html><body>new live version</body></html>');
+    const objects = createObjectStore({ provider: 'local', localDir: join(root, 'app-preview-objects'), bucket: '', publicBucket: '', prefix: '' });
+    const restored = restoreAppSourceSnapshot({ appSlug: 'voice-notes', deploymentId: fingerprint,
+      sourceRoot: root, expectedFingerprint: snapshotFingerprint, includeStaticExport: true, objectStore: objects, record: () => {} });
+    expect(readFileSync(join(restored.nextBuildInput.sourcePath, 'out', 'index.html'), 'utf8')).toBe('<html><body><main>simulated notes</main></body></html>');
+    await expect(saveVersionPreviewSnapshot('voice-notes', fingerprint, appRoot, root)).rejects.toThrow();
     const served = await hosted.appHost.handle(new Request('http://voice-notes.app.localhost/', {
       headers: { host: 'voice-notes.app.localhost' },
     }));

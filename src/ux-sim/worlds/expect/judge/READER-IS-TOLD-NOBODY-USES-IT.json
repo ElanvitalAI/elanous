@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/READER-IS-TOLD-NOBODY-USES-IT": {
+      "expect": "green",
+      "greenSince": "READER-IS-TOLD-NOBODY-USES-IT",
+      "reason": "The reader is told when a scene drives a product file that no other product file uses; the fact alone refuses nothing, and one look serves every cell of a commit."
+    }
+  }
+}

@@ -1,7 +1,7 @@
 // E4 + S-C simulation tests for AGENT-AS-WORKER (WORKER-UNIFY §6-5 · 0.4.4 P1).
 // Verifies real dispatchAgent + dispatchAgentOutput + WorkerRegistryStore + UnifiedWorkerRegistry
 // + (a) LOOP-AGENT-SCALE-OUT leased capsules through ONE spawn door (zero network, fake LLM only).
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,6 +15,8 @@ import { processStartStamp } from '../../els/peer-seat.js';
 import { dispatchChild, startElsServer } from '../../els/server.js';
 import { getAgentEventEmitter, wireAgentChildEvents } from '../../agent-events/emit.js';
 import { ScaleOutExecutor } from '../../kit/loop-scale-out/index.js';
+import { bindSubagentOverflow } from '../../worker/subagent-overflow.js';
+import { runSimWorlds } from '../../ux-sim/sim-world/kernel.js';
 import type { LLMProvider, LLMStreamEvent } from '../../llm.js';
 import { dispatchAgent } from '../../skills/tools/agent.js';
 import { setTestStateRoot } from '../paths.js';
@@ -104,7 +106,15 @@ function controlledProvider(replyText: string) {
   };
 }
 
+let inheritedSubagentDepth: string | undefined;
+beforeEach(() => {
+  inheritedSubagentDepth = process.env.ELANOUS_SUBAGENT_DEPTH;
+  delete process.env.ELANOUS_SUBAGENT_DEPTH;
+});
+
 afterEach(() => {
+  if (inheritedSubagentDepth === undefined) delete process.env.ELANOUS_SUBAGENT_DEPTH;
+  else process.env.ELANOUS_SUBAGENT_DEPTH = inheritedSubagentDepth;
   setActiveAgentWorkerBridge(null);
   setTestStateRoot(null);
   while (openStores.length > 0) {
@@ -500,22 +510,74 @@ describe('AGENT-AS-WORKER (WORKER-UNIFY §6-5)', () => {
     }
   });
 
-  test('fail-open: broken default worker registry root never aborts dispatchAgent', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'agent-as-worker-failopen-'));
+  test('broken default worker registry root aborts dispatchAgent before provider execution', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agent-as-worker-failclosed-'));
     tempDirs.push(dir);
     const blockingFile = join(dir, 'not-a-directory');
     writeFileSync(blockingFile, 'blocked');
     setTestStateRoot(blockingFile);
     setActiveAgentWorkerBridge(null);
+    let calls = 0;
+    const provider = immediateProvider('unexpected');
+    provider.streamChat = async function* () { calls++; yield { type: 'text', delta: 'unexpected' }; };
+    const before = globalAgentRegistry.list().length;
+    for (let i = 0; i < 2; i++) {
+      await expect(dispatchAgent(
+        { description: 'blocked task', prompt: 'must not run', subagent_type: 'worker-probe' },
+        { provider, resolveAgentDef: () => TEST_DEF, awaitResult: true },
+      )).rejects.toThrow();
+    }
+    expect(calls).toBe(0);
+    expect(globalAgentRegistry.list().length).toBe(before);
+  });
 
-    const res = await dispatchAgent(
-      { description: 'failopen task', prompt: 'run despite sqlite failure', subagent_type: 'worker-probe' },
+  test('foreground dispatch forwards text despite a failing observer', async () => {
+    const seen: string[] = [];
+    const result = await dispatchAgent(
+      { description: 'stream text', prompt: 'respond', subagent_type: 'worker-probe' },
       {
-        provider: immediateProvider('FAILOPEN_OK'),
-        resolveAgentDef: () => TEST_DEF,
-        awaitResult: true,
+        provider: immediateProvider('streamed answer'), resolveAgentDef: () => TEST_DEF, awaitResult: true,
+        onChildText: (delta) => { seen.push(delta); throw new Error('observer failed'); },
       },
     );
-    expect(res.output).toContain('FAILOPEN_OK');
+    expect(seen).toEqual(['streamed answer']);
+    expect(result.output).toContain('streamed answer');
+  });
+
+  test('land repair proof runs the broken remote registry through both simulation engines', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agent-remote-scene-'));
+    tempDirs.push(dir);
+    const result = await runSimWorlds({ stateRoot: dir, runId: 'land-repair-63588', worldId: 'supervisors', only: 'GOAL-LAND-REPAIR-63588-PROOF', seed: 1, engine: 'both', isolate: 'inline', expectBaseFile: null });
+    expect(result.ok).toBe(true);
+    expect(result.scenarios.map(row => [row.engine, row.actual, row.verdict])).toEqual([
+      ['legacy', 'pass', 'pass'], ['graph', 'pass', 'pass'],
+    ]);
+  }, 120_000);
+
+  test('broken default worker registry also prevents heavy remote dispatch', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agent-remote-failclosed-'));
+    tempDirs.push(dir);
+    const blockingFile = join(dir, 'not-a-directory');
+    writeFileSync(blockingFile, 'blocked');
+    setTestStateRoot(blockingFile);
+    setActiveAgentWorkerBridge(null);
+    let remoteCalls = 0;
+    bindSubagentOverflow({
+      async hosts() { return [{ name: 'remote', target: 'child-harness', online: true, freeSlots: 1 }]; },
+      async runRemote() { remoteCalls++; return { ok: true, output: 'unexpected' }; },
+    });
+    const before = globalAgentRegistry.list().length;
+    try {
+      for (let i = 0; i < 2; i++) {
+        await expect(dispatchAgent(
+          { description: 'remote blocked', prompt: 'must not run', budget_minutes: 30 },
+          { provider: immediateProvider('unexpected'), resolveAgentDef: () => TEST_DEF },
+        )).rejects.toThrow();
+      }
+      expect(remoteCalls).toBe(0);
+      expect(globalAgentRegistry.list().length).toBe(before);
+    } finally {
+      bindSubagentOverflow(null);
+    }
   });
 });

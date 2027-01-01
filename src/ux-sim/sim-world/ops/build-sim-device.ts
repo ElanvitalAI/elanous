@@ -1,5 +1,7 @@
 import { mkdirSync, rmSync } from 'node:fs';
 import { readResourceLedger, recordHostReadinessHeartbeat } from '../../../resource-ledger/resource-ledger.js';
+import { collectHostReadinessTick } from '../../../resource-ledger/host-readiness-collector.js';
+import { heartbeatDiagnostics } from '../../../resource-ledger/host-readiness.js';
 import { join } from 'node:path';
 import { loadRights, type RightsPorts } from '../../../kit/agent-rights/index.js';
 import { loadCard } from '../../../loop-agent/card.js';
@@ -36,6 +38,34 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       if (readResourceLedger(ledger).length !== 1) return { ok: false, diff: `identical readiness retry must write one row; got ${readResourceLedger(ledger).length}` };
       recordHostReadinessHeartbeat({ ...heartbeat, maintenance: true }, ledger);
       if (readResourceLedger(ledger).length !== 2) return { ok: false, diff: 'readiness change must write immediately' };
+      // The collector and ledger are real; only the SSH machine and clock are simulated.
+      const collectedLedger = join(ledgerDir, 'collected.jsonl');
+      const probe = [
+        '__UPTIME__\nup 2 days, load averages: 1.00 1.25 1.50', '__CORES__\n4',
+        '__FREE__\nMem: 1000000 400000 100000 10000 500000 600000',
+        '__DF_ROOT__\nFilesystem 1024-blocks Used Available Capacity Mounted on\n/dev/root 1000000 600000 400000 60% /',
+        '__DF_TMP__\nFilesystem 1024-blocks Used Available Capacity Mounted on\n/dev/tmp 1000000 200000 800000 20% /tmp',
+        '__TOOL_bun__\n/usr/bin/bun', '__TOOL_repoGit__\n/usr/bin/git',
+      ].join('\n');
+      const sampleTime = new Date('2026-12-10T00:00:00.000Z');
+      const collection = await collectHostReadinessTick({
+        hosts: () => [{ name: 'sim-machine', host: 'sim-machine', maintenance: true }],
+        run: () => ({ status: 0, stdout: probe, stderr: '' }),
+        events: () => readResourceLedger(collectedLedger),
+        record: item => recordHostReadinessHeartbeat(item, collectedLedger),
+        now: () => sampleTime,
+      });
+      const written = readResourceLedger(collectedLedger);
+      const collected = written[0];
+      if (collection.observed !== 1 || collection.unmeasured.length !== 0 || written.length !== 1
+        || collected?.event !== 'host-readiness-heartbeat' || collected.heartbeat.host !== 'sim-machine'
+        || collected.heartbeat.at !== '2026-12-10T00:00:00.000Z' || collected.heartbeat.maintenance !== true
+        || collected.heartbeat.sshAvailable !== true || collected.heartbeat.tools?.bun !== true
+        || collected.heartbeat.sample?.rootDiskUsedPercent !== 60 || collected.heartbeat.sample?.tmpDiskUsedPercent !== 20)
+        return { ok: false, diff: `collector did not record the measured maintenance host: ${JSON.stringify({ collection, written })}` };
+      const diagnosis = heartbeatDiagnostics(written, sampleTime)[0];
+      if (diagnosis?.verdict !== 'UNMEASURED' || diagnosis.reason !== 'maintenance')
+        return { ok: false, diff: `maintenance readiness was not withheld: ${JSON.stringify(diagnosis)}` };
       const stateRoot = join(ctx.universeRoot, 'brd-state');
       mkdirSync(stateRoot, { recursive: true });
       const card = flowPolicyCard(loadCard('brd'));

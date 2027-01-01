@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -8,7 +8,19 @@ import type { ElsResult } from './core.js';
 import type { SpaceJournal } from './space.js';
 
 const dirs: string[] = [];
-afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+const seatEnv = ['ELANOUS_SEAT', 'SEAT', 'ELANOUS_WORKSPACES'] as const;
+let savedEnv: (string | undefined)[] = [];
+beforeEach(() => {
+  savedEnv = seatEnv.map((key) => process.env[key]);
+  for (const key of seatEnv) delete process.env[key];
+});
+afterEach(() => {
+  seatEnv.forEach((key, index) => {
+    const value = savedEnv[index];
+    if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  });
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
 const stateDir = (): string => { const dir = mkdtempSync(join(tmpdir(), 'els-control-cli-')); dirs.push(dir); return dir; };
 const sha = (text: string): string => createHash('sha256').update(text).digest('hex');
 
@@ -33,22 +45,43 @@ const rules = (dir: string, list: unknown[]): void => writeFileSync(join(dir, 'c
 const audit = (dir: string): { result: string; principal: string; fromChars: number; fromSha256: string; text?: string }[] =>
   readFileSync(join(dir, 'control-audit.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line) as { result: string; principal: string; fromChars: number; fromSha256: string; text?: string });
 
-test('a local els do with no allow list is denied for the OS principal and never sent', async () => {
+test('a seatless local els do with no allow list is delivered and audited for the OS principal', async () => {
   const dir = stateDir();
   const done = await controlledDo(deps(dir), 'p1', 'echo hi');
-  expect(done).toEqual({ exitCode: 1, message: 'els do: denied for local:501 (not in control-allow.json)' });
+  expect(done).toEqual({ exitCode: 0, message: 'els do: p1 delivered 7 chars from OP' });
+  expect(sent).toEqual([{ pane: 'p1', text: 'echo hi', from: 'OP' }]);
+  expect(audit(dir).map((row) => row.result)).toEqual(['executing', 'executed']);
+  expect(audit(dir)[0]).toMatchObject({ principal: 'local:501' });
+  expect(audit(dir)[0]!.text).toBeUndefined();
+});
+
+test('--from is only shown: seatless default permits independently of a rule for the --from name', async () => {
+  const dir = stateDir();
+  rules(dir, [{ principal: 'OP', workspace: '*', pane: '*', actions: ['do'] }]);
+  const done = await controlledDo(deps(dir), 'p1', 'echo hi');
+  expect(done).toEqual({ exitCode: 0, message: 'els do: p1 delivered 7 chars from OP' });
+  expect(sent).toEqual([{ pane: 'p1', text: 'echo hi', from: 'OP' }]);
+  expect(audit(dir)[0]).toMatchObject({ principal: 'local:501', fromChars: 2, fromSha256: sha('OP'), result: 'executing' });
+});
+
+test('a local els do with no allow list is denied for the OS principal and never sent', async () => {
+  process.env.ELANOUS_SEAT = 'worker';
+  const dir = stateDir();
+  const done = await controlledDo(deps(dir), 'p1', 'echo hi');
+  expect(done.exitCode).toBe(1);
   expect(sent).toEqual([]);
-  expect(audit(dir).map((row) => row.result)).toEqual(['denied']);
+  expect(audit(dir)[0]).toMatchObject({ principal: 'local:501', result: 'denied' });
   expect(audit(dir)[0]!.text).toBeUndefined();
 });
 
 test('--from is only shown: a rule for the --from name does not authorize', async () => {
+  process.env.ELANOUS_SEAT = 'worker';
   const dir = stateDir();
   rules(dir, [{ principal: 'OP', workspace: '*', pane: '*', actions: ['do'] }]);
   const done = await controlledDo(deps(dir), 'p1', 'echo hi');
-  expect(done).toEqual({ exitCode: 1, message: 'els do: denied for local:501 (not in control-allow.json)' });
+  expect(done.exitCode).toBe(1);
   expect(sent).toEqual([]);
-  expect(audit(dir)[0]).toMatchObject({ principal: 'local:501', fromChars: 'OP'.length, fromSha256: sha('OP'), result: 'denied' });
+  expect(audit(dir)[0]).toMatchObject({ principal: 'local:501', fromChars: 2, fromSha256: '9a526bb7420e1c78eab1106a3238449735c3510cbf1d60bd1de8a3ee5358dd06', result: 'denied' });
 });
 
 test('a state folder owned by another uid refuses before anything is looked up or sent', async () => {
@@ -140,6 +173,7 @@ test('journal target carries its tab id for tab-scoped policy', async () => {
 });
 
 test('through the journal, an id rule and a name rule both authorize; a rule naming nothing real does not', async () => {
+  process.env.ELANOUS_SEAT = 'worker';
   for (const rule of [{ workspace: 'ws-1', pane: 'pn-1' }, { workspace: 'HQ', pane: 'main' }]) {
     const dir = stateDir();
     rules(dir, [{ principal: 'local:501', actions: ['do'], ...rule }]);
@@ -151,4 +185,9 @@ test('through the journal, an id rule and a name rule both authorize; a rule nam
   rules(dir, [{ principal: 'local:501', workspace: 'GONE', pane: '*', actions: ['do'] }]);
   const denied = await controlledDo(deps(dir, journalControl(journal)), 'main', 'echo hi');
   expect(denied.exitCode).toBe(1);
+  expect(sent).toEqual([
+    { pane: 'pn-1', text: 'echo hi', from: 'OP' },
+    { pane: 'pn-1', text: 'echo hi', from: 'OP' },
+  ]);
+  expect(audit(dir)[0]).toMatchObject({ principal: 'local:501', result: 'denied' });
 });

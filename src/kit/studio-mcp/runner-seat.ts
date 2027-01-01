@@ -13,7 +13,7 @@ const RECOVER_REFUSALS = new Set([
 
 export type SeatGen3dRunnerResult =
   | Exclude<Gen3dRunnerResult, { refused: Gen3dRefusal; detail?: string }>
-  | { refused: Gen3dRefusal; detail?: string; request_id?: string };
+  | { refused: Gen3dRefusal; detail?: string; request_id?: string; minutes?: number };
 
 export type SeatGen3dRecoverResult =
   | { glb_path: string; engine: 'meshy'; source: 'seat' }
@@ -197,6 +197,7 @@ export function createSeatGen3dRunner(options: SeatGen3dRunnerOptions): SeatGen3
           ...(stage ? { stage } : {}),
           ...(options.fetch ? { fetch: options.fetch } : {}),
           ...(options.now ? { now: options.now } : {}),
+          signal,
         }); await receipt?.finish(null, result.ok); }
         catch { await receipt?.finish(null, false).catch(() => {}); return { refused: 'engine-unavailable' }; }
         if (result.ok) {
@@ -212,7 +213,7 @@ export function createSeatGen3dRunner(options: SeatGen3dRunnerOptions): SeatGen3
           ? result.requestId
           : undefined;
         // Keep trying pre-hold alternatives, but distinguish spent class credit from a missing seat.
-        refused = { refused: result.creditExhausted ? 'seat-ended' : result.refusal, ...(safeId ? { request_id: safeId } : {}) };
+        refused = { refused: result.creditExhausted ? 'seat-ended' : result.refusal, ...(safeId ? { request_id: safeId } : {}), ...(result.minutes ? { minutes: result.minutes } : {}) };
         if (!isPreHoldCreditRefusal(result)) return refused;
       }
       return refused;

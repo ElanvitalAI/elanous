@@ -16,7 +16,7 @@ test('the offload entry runs the shipped graph without a relay and returns its p
     mkdirSync(dirname(join(w.land, TYPE_CHECKER)), { recursive: true }); writeFileSync(join(w.land, TYPE_CHECKER), 'process.exit(0);\n'); // a checker that finds nothing
     const pr = { number: 1, head, headRef: 'feature', body: '' }; // not-policy: fixture PR number
     const child = spawnSync(process.execPath, [join(import.meta.dir, 'head-move-remote.ts'), JSON.stringify({ pr, main, green: false })],
-      { cwd: w.land, encoding: 'utf8', env: { ...process.env, ELANOUS_BRAIN_RELAY_URL: '' } });
+      { cwd: w.land, encoding: 'utf8', env: { ...process.env, ELANOUS_BRAIN_RELAY_URL: '', TMPDIR: w.root } });
     expect(child.status).toBe(0); // not-policy: process success code
     const answer = JSON.parse(child.stdout.trim().split('\n').at(-1)!); // not-policy: receipt is the last line
     expect(answer.result?.outcome).toBe('merged');

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-A-CONTRADICTION-OPENS-A-TASK-AGAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "A contradictory finding reopens the affected board tasks."
+    }
+  }
+}

@@ -1,0 +1,26 @@
+id: schedule.add
+name: schedule.add
+title: Schedule an Elanous Windows action
+description: >-
+  Run one existing Elanous Windows action every week at the shown days and time with the shown input. Only actions that read
+  or change can be scheduled; deleting and sending ask each time. A name that is taken is refused, and the answer names that
+  job. Send replace true only when the person said that job may go.
+kind: change
+input:
+  type: object
+  required: [name, action, input, schedule]
+  properties:
+    name: { type: string, maxLength: 100 }
+    action: { type: string }
+    input: { type: object }
+    schedule:
+      type: object
+      required: [frequency, days, time]
+      properties:
+        frequency: { type: string, enum: [weekly] }
+        days: { type: array, minItems: 1, items: { type: string, enum: [Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday] } }
+        time: { type: string, description: "24 hour clock of this PC, for example 09:00" }
+    replace: { type: boolean }
+  additionalProperties: false
+run:
+  ps: scripts/win-actions/schedule.ps1

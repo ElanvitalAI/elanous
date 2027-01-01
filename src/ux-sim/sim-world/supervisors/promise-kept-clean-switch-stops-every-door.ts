@@ -37,7 +37,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
             ['hand', 'workspace', 'gc', '--worktrees', '--json', '--hq-root', hqRoot, '--hq-host', 'hq', ...c.args],
             {
               bin: cliBin,
-              stateDir: join(home, '.elanous'),
+              stateDir: join(root, 'state'), // its own folder: the test check refuses the settings of the HOME it is given
               encoding: 'utf8',
               env: { ...process.env, HOME: home },
               timeout: 30_000,

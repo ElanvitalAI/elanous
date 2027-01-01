@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-THE-JUDGE-DOES-NOT-KNOW-WHO": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The shipped comparison judges anonymous answers in both orders, validates quotes and marks disagreement uncertain."
+    }
+  }
+}

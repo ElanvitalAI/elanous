@@ -4,3 +4,9 @@
 version: 1
 customer_prefixes: [apps/, native/, release/, src/platform/, src/browser-shared/, src/browser-companion/, src/browser-world/]
 customer_suffixes: [.ps1]
+# REVIEW-LOOP-READS-OPEN-FIRST (12-31): 35 % of the starts read PRs that had already landed while 265 open GREEN ones waited.
+# After P0, must-today and train asks come the open PRs: GREEN heads that wait only for a second reading (the land graph's own
+# decision), then the other GREEN heads, then the rest. One start in `landed_one_in` reads a landed PR, because the judge waits for it.
+# A side with nothing waiting gives its places to the other. Reader: src/loop-agent/v3/review-loop-kind.ts.
+landed_one_in: 4
+second_reading_ask_sec: 15   # one round asks the land graph at most this long; the answers are kept, the next round goes on

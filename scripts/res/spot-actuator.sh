@@ -46,6 +46,135 @@ KEY=${KEY/#\~/$HOME}; [[ -n $KEY ]] || KEY=$HOME/.ssh/id_ed25519   # the HQ key 
 # the one-time tailnet join key object(s) of a host (spot-join/<host>/) — deleted at join, on a failed launch and at terminate
 join_key_drop() { local b; b=$(j .joinBucket); [[ -n $b ]] || return 0; timeout 60 aws s3 rm "s3://$b/spot-join/$1/" --recursive --only-show-errors --region "$JOIN_REGION" >/dev/null 2>&1 || true; }
 die() { local rc=$1; shift; printf '%s\n' "$*" >&2; jq -nc --arg e "$*" '{error:$e}'; exit "$rc"; }
+# What a new worker takes from the private bucket at boot, on either road: `source` and `pack` hold the signed addresses.
+worker_files() {
+  # SPOT-SOURCE-FROM-BUCKET: no source in the bucket = no worker, and nothing is spent.
+  source=''
+  if [[ -n $(j .hqRepo) ]]; then
+    source=$(bash "$HERE/spot-source-bundle.sh" "$(j .hqRepo)" "$bucket" "$JOIN_REGION" "$(j .source.fullEveryH)" "$(j .source.keepDays)" "$(j .source.urlS)" 2>"$boot.why") \
+      || { why=$(tail -c 300 "$boot.why"); rm -f "$boot.why"; die 1 "${why:-source bundle: failed}"; }
+    rm -f "$boot.why"
+  fi
+  # SPOT-CATCHUP-FROM-BUNDLE: the ready made version of HQ. Without one the worker is still launched and builds it itself.
+  want=$(j .wantSha); src=$(j .sourceDir); pack=''
+  # A bucket that does not answer is asked a second time, and its silence is not «there is no pack».
+  local n; pack_unread=''
+  [[ -z $want || -z $src ]] || for n in 1 2; do
+    if pack=$(bash "$HERE/spot-pack.sh" offer "$bucket" "$JOIN_REGION" "$want" "$(j .source.urlS)" 2>/dev/null); then pack_unread=''; break; fi
+    pack_unread=1; pack=${pack:-[]}
+  done
+  # A pack that did not run on one worker is not given to the next one of its kind.
+  [[ -z $pack ]] || pack=$(jq -c --argjson no "$(j '.packsRefused // []')" 'map(select(.box as $b | $no | index($b) | not))' <<<"$pack") || pack='[]'
+  # TESTS-BRING-THEIR-POSTGRES: the image for database tests. Nothing about it stops a launch: without it those tests say «not measured here».
+  testdb=$(bash "$HERE/spot-test-database.sh" boot "$bucket" "$JOIN_REGION" "$(j .source.urlS)" 2>/dev/null) || testdb=''
+}
+# The user data of an AWS machine ends at 16 KB. The image for database tests is the piece a worker can do without, so it goes first.
+boot_fits() {
+  local n; if [[ $transport == gateway ]]; then n=$(gzip -9 -c "$boot" | wc -c); else n=$(wc -c < "$boot"); fi
+  (( n > 16000 )) || return 0
+  sed '/^# BEGIN test-database$/,/^# END test-database$/d' "$boot" > "$boot.short" && cat "$boot.short" > "$boot"; rm -f "$boot.short"
+  echo "the start file was too long: this worker gets no image for database tests" >&2
+}
+# The boot lines that need the open network: source, pack, packages, node. The firewall comes after them.
+worker_installs() {
+  if [[ -n $source ]]; then
+    # The spot firewall below closes the bucket, so the source comes in first, beside the installs. The worker checks it in `source`.
+    printf 'SRC=/var/lib/elanous-source; MAIN=%q; install -d -m 755 -o "$U" -g "$U" "$SRC"\n(\n' "$(jq -r .main <<<"$source")"
+    jq -r '.parts | to_entries[] | [.key, .value.url, .value.sha256] | @tsv' <<<"$source" | while IFS=$'\t' read -r n u sum; do
+      printf 'curl -fsS --retry 5 --retry-all-errors --max-time 300 %q -o "$SRC/%s.bundle" 2>/dev/null && echo "%s  $SRC/%s.bundle" | sha256sum -c --status || { echo "part %s did not arrive whole" > "$SRC/failed"; exit; }\n' "$u" "$n" "$sum" "$n" "$n"
+    done
+    printf 'chown "$U:$U" "$SRC"/*; echo "$MAIN" > "$SRC/main"\n) & SOURCE_JOB=$!\n'
+  fi
+  [[ -z $pack ]] || bash "$HERE/spot-pack.sh" boot fetch "$want" "$src" <<<"$pack" || die 1 "pack boot lines"
+  [[ -z $testdb ]] || printf '%s\n' "$testdb"
+  # SPOT-APT-PACKAGES: tools the gates call that the golden image may lack (policy providers.apt_packages · package names only)
+  pk=$(apt_specs) || die 2 "invalid or unpinned apt package"
+  # SPOT-BOOT-NO-APT-WAIT: this is the only chance to install. The spot firewall below closes port 80, where Ubuntu's packages are.
+  if [[ $market == spot ]]; then
+    cat <<'UPGRADE_BOOT'
+# BEGIN spot-upgrade
+# Ubuntu starts its daily upgrade at a random moment in the first hour and holds the package lock for minutes (12-22: a spot lost for it).
+# Ask a running one to stop after its current package, as Ubuntu's own shutdown does. Never kill it.
+systemctl mask --now apt-daily.timer apt-daily-upgrade.timer
+for i in $(seq 1 36); do
+  busy=; for unit in apt-daily apt-daily-upgrade; do [ "$(systemctl show -p ActiveState --value $unit.service)" != activating ] || busy=$unit; done
+  [ -n "$busy" ] || break
+  [ ! -s /run/unattended-upgrades.pid ] || kill -TERM "$(cat /run/unattended-upgrades.pid)" 2>/dev/null
+  # why: the running upgrade stops after its current package
+  sleep 5
+done
+# END spot-upgrade
+UPGRADE_BOOT
+  fi
+  # The pull road closes the package servers from the first second (12-29: 157 s of waiting there, and nothing came). Its tools come with the image or the pack.
+  if [[ -n $pk && $transport != gateway ]]; then
+    printf 'PK=%q\n' "$pk"
+    # A missing package is written down here. The catch-up step reads it and fails by name: a later install cannot reach the server.
+    cat <<'PACKAGE_BOOT'
+if command -v apt-get >/dev/null; then
+  apt-get update -qq || true
+  # An image may hold a newer build than the pinned one (12-26: a spot was lost because apt does not go back). The pin is the least that will do.
+  has() { have=$(dpkg-query -W -f='${db:Status-Status} ${Version}' "${1%%=*}" 2>/dev/null); [ "${have%% *}" = installed ] && dpkg --compare-versions "${have#* }" ge "${1#*=}"; }
+  want=; for p in $PK; do has "$p" || want="$want $p"; done; PK_ALL=$PK PK=$want why=
+  if [ -n "$PK" ]; then
+  why=$(DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 -o Acquire::Retries=3 install -y --allow-downgrades -qq $PK 2>&1 >/dev/null) || true
+  fi
+  gone=; for p in $PK_ALL; do has "$p" || gone="$gone $p"; done
+  [ -z "$gone" ] || { echo "spot-packages missing:$gone · $(printf %s "$why" | grep -m1 '^E: ')" | tee "$HD/.elanous/spot/packages-missing"; }
+fi
+PACKAGE_BOOT
+  fi
+  # SPOT-IMAGE-NO-NODE: install only the verified binary. A failed boot cannot join or take a gate.
+  printf '# BEGIN spot-node\nNODE=%q\ncase $(uname -m) in\n' "$(j .node.target)"
+  for arch in x64 arm64; do
+    machine=x86_64; [[ $arch == arm64 ]] && machine='aarch64|arm64'
+    printf '  %s) ARCH=%q; NV=%q; URL=%q; SUM=%q ;;\n' "$machine" "$arch" \
+      "$(j ".node.architectures.$arch.version")" "$(j ".node.architectures.$arch.url")" "$(j ".node.architectures.$arch.sha256")"
+  done
+  printf '  *) echo "spot-node unsupported architecture" >&2; exit 1 ;;\nesac\n'
+  cat <<'NODE_BOOT'
+[[ -n $NV && -n $URL && $SUM =~ ^[a-f0-9]{64}$ ]] || { echo 'spot-node missing policy pin' >&2; exit 1; }
+# node-gyp fetches the headers from nodejs.org, which the spot firewall closes: they come with the binary, from the same verified archive.
+INC=${NODE%/bin/node}/include/node
+existing_version=
+if [[ -x $NODE ]]; then
+  existing_version=$("$NODE" --version 2>/dev/null) || { echo 'spot-node existing version probe failed' >&2; exit 1; }
+fi
+if [[ $existing_version != "$NV" || $("$NODE" -p process.arch 2>/dev/null) != "$ARCH" || $(cat "$INC/.version" 2>/dev/null) != "$NV" ]]; then
+  echo "spot-node install $NV linux-$ARCH"
+  (
+    set -e
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    curl -fsSL --retry 4 --retry-all-errors "$URL" > "$work/node.tar.xz"
+    echo "$SUM  $work/node.tar.xz" | sha256sum -c -
+    tar -xJf "$work/node.tar.xz" -C "$work" --strip-components=1 "node-$NV-linux-$ARCH/bin/node" "node-$NV-linux-$ARCH/include/node"
+    extracted_version=$("$work/bin/node" --version)
+    [[ $extracted_version == "$NV" && $("$work/bin/node" -p process.arch) == "$ARCH" ]]
+    install -m 755 "$work/bin/node" "$NODE"
+    mkdir -p "${INC%/node}"; rm -rf "$INC"; cp -r "$work/include/node" "$INC"; echo "$NV" > "$INC/.version"
+  )
+  if (( $? != 0 )); then echo 'spot-node install failed' >&2; exit 1; fi
+else
+  echo "spot-node reuse $NV linux-$ARCH"
+fi
+NODEDIR=${INC%/include/node}
+: "${ENVF:=/etc/environment}"
+if [[ $(grep "^npm_config_nodedir=" "$ENVF" 2>/dev/null || true) != "npm_config_nodedir=$NODEDIR" ]]; then
+  tmp_env=$(mktemp "$(dirname "$ENVF")/.env.XXXXXX")
+  if [[ -f $ENVF ]]; then grep -v "^npm_config_nodedir=" "$ENVF" > "$tmp_env" || true; fi
+  printf 'npm_config_nodedir=%s\n' "$NODEDIR" >> "$tmp_env"
+  chmod 644 "$tmp_env"
+  mv "$tmp_env" "$ENVF"
+fi
+# END spot-node
+NODE_BOOT
+  # SPOT-SIM-USERNS (12-07 P0 · judge queue 21): Ubuntu 24.04 blocks unprivileged user namespaces (AppArmor) — the sim world's
+  # network-zero sandbox (unshare -rn / bwrap --unshare-net · src/ux-sim/world.ts) then refuses and every sim-scene / E4 run on a
+  # Linux worker reads infra-error (no measurement · the judge cannot sign). A throwaway test worker allows them.
+  printf 'sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null; [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] && echo kernel.apparmor_restrict_unprivileged_userns=0 > /etc/sysctl.d/60-elanous-sim-userns.conf\n'
+}
+
 # Reject, rather than silently drop, malformed or unpinned package requests.
 apt_specs() {
   jq -er '(.aptPackages // []) | if type != "array" or any(.[]; type != "string" or (test("^[a-z0-9][a-z0-9.+-]*=[0-9][a-zA-Z0-9.+:~-]*$") | not)) then error("invalid or unpinned apt package") else join(" ") end' <<<"$offer"
@@ -99,28 +228,49 @@ launch_error() {
 # detached (it cuts its own ssh) — terminating the VM right after raced it and left an offline record (701 of 717 peers). So: ask the node to
 # log out, then wait (≤ 30 s) until HQ no longer sees it online; a node HQ cannot reach, or a status HQ cannot read, is not waited for.
 tailnet_drop() {
-  local _ st rc now remaining deadline
-  # Bash before 5 has no EPOCHREALTIME; use whole seconds rather than a frozen zero clock.
-  tailnet_now() { now=${EPOCHREALTIME/./}; if [[ -z $now ]]; then now=$(date +%s) || return 1; now+=000000; fi; }
-  tailnet_now || return 0; deadline=$((10#$now + 30000000))
-  timeout 15 ssh -o BatchMode=yes -o ConnectTimeout=6 -o ServerAliveInterval=3 -o ServerAliveCountMax=2 "$host" 'sudo nohup tailscale logout >/dev/null 2>&1 &' >/dev/null 2>&1 || return 0
+  local _ st rc now remaining deadline budget=30000000
+  # Bash before 5 has no EPOCHREALTIME; use whole seconds rather than a frozen zero clock or unbound var under set -u.
+  # Reserve 1s on the whole-second fallback so date +%s truncation never pushes total goodbye past the 30s limit.
+  tailnet_now() { local rt=${EPOCHREALTIME:-}; now=${rt/./}; if [[ -z $now ]]; then now=$(date +%s) || return 1; now+=000000; budget=29000000; fi; }
+  tailnet_now || { echo "spot-goodbye: unfinished=tailscale-logout,tailscale-status,tailscale-status-check,tailnet-propagate-wait,tailnet-offline-confirm (clock unavailable)" >&2; return 0; }
+  deadline=$((10#$now + budget))
+  timeout 15 ssh -o BatchMode=yes -o ConnectTimeout=6 -o ServerAliveInterval=3 -o ServerAliveCountMax=2 "$host" 'sudo nohup tailscale logout >/dev/null 2>&1 &' >/dev/null 2>&1
+  rc=$?
+  if (( rc != 0 )); then
+    echo "spot-goodbye: unfinished=tailscale-logout,tailscale-status,tailscale-status-check,tailnet-propagate-wait,tailnet-offline-confirm (rc=$rc)" >&2
+    return 0
+  fi
   for _ in {1..15}; do
-    tailnet_now || return 0; remaining=$((deadline - 10#$now))
-    (( remaining > 0 )) || return 0
+    tailnet_now || { echo "spot-goodbye: unfinished=tailscale-status,tailscale-status-check,tailnet-propagate-wait,tailnet-offline-confirm (clock unavailable)" >&2; return 0; }
+    remaining=$((deadline - 10#$now))
+    (( remaining > 0 )) || { echo "spot-goodbye: unfinished=tailscale-status,tailscale-status-check,tailnet-propagate-wait,tailnet-offline-confirm (30s budget exhausted)" >&2; return 0; }
     printf -v remaining '%d.%06d' "$((remaining / 1000000))" "$((remaining % 1000000))"
-    st=$(timeout "$remaining" tailscale status --json 2>/dev/null) || return 0
-    tailnet_now || return 0; remaining=$((deadline - 10#$now))
-    (( remaining > 0 )) || return 0
+    st=$(timeout "$remaining" tailscale status --json 2>/dev/null)
+    rc=$?
+    if (( rc != 0 )); then
+      echo "spot-goodbye: unfinished=tailscale-status,tailscale-status-check,tailnet-propagate-wait,tailnet-offline-confirm (rc=$rc)" >&2
+      return 0
+    fi
+    tailnet_now || { echo "spot-goodbye: unfinished=tailscale-status-check,tailnet-propagate-wait,tailnet-offline-confirm (clock unavailable)" >&2; return 0; }
+    remaining=$((deadline - 10#$now))
+    (( remaining > 0 )) || { echo "spot-goodbye: unfinished=tailscale-status-check,tailnet-propagate-wait,tailnet-offline-confirm (30s budget exhausted)" >&2; return 0; }
     printf -v remaining '%d.%06d' "$((remaining / 1000000))" "$((remaining % 1000000))"
     timeout "$remaining" jq -es --arg h "$host" 'if length != 1 then error("unreadable status") else .[0] | [.Peer[]? | select(.HostName==$h and .Online==true)] | length == 0 end' <<<"$st" >/dev/null 2>&1
     rc=$?
-    (( rc == 1 )) || return 0
-    tailnet_now || return 0; remaining=$((deadline - 10#$now))
-    (( remaining > 0 )) || return 0
+    if (( rc == 0 )); then
+      return 0
+    elif (( rc != 1 )); then
+      echo "spot-goodbye: unfinished=tailscale-status-check,tailnet-propagate-wait,tailnet-offline-confirm (rc=$rc)" >&2
+      return 0
+    fi
+    tailnet_now || { echo "spot-goodbye: unfinished=tailnet-propagate-wait,tailnet-offline-confirm (clock unavailable)" >&2; return 0; }
+    remaining=$((deadline - 10#$now))
+    (( remaining > 0 )) || { echo "spot-goodbye: unfinished=tailnet-propagate-wait,tailnet-offline-confirm (30s budget exhausted)" >&2; return 0; }
     printf -v remaining '%d.%06d' "$((remaining / 1000000))" "$((remaining % 1000000))"
     # Allow tailnet logout to propagate before checking again, within the remaining deadline.
-    timeout "$remaining" sleep 2 || return 0
+    timeout "$remaining" sleep 2 || { echo "spot-goodbye: unfinished=tailnet-propagate-wait,tailnet-offline-confirm (30s budget exhausted)" >&2; return 0; }
   done
+  echo "spot-goodbye: unfinished=tailnet-offline-confirm (max checks reached)" >&2
 }
 
 # Join and retire can run in parallel. Lock the short SSH config edit, keeping cloud and SSH waits outside.
@@ -154,7 +304,13 @@ with open(f"{path}.spot.lock", "a") as lock:
             begin, f"Host {host} {host}.*", f"  HostName {ip}", f"  User {user}",
             f"  IdentityFile {key}", "  IdentitiesOnly yes",
             "  UserKnownHostsFile ~/.ssh/spot-known_hosts",
-            "  StrictHostKeyChecking accept-new", end,
+            "  StrictHostKeyChecking accept-new",
+            # Every ssh, git and scp to this server shares one login. 12-29, HQ: 437 ssh starts a minute, 34 of 874 shared one; a login took
+            # 0.55 s, a call over the shared one 0.10 s. The server still answers each question itself. The socket name holds the address, so a
+            # server with a new address never gets an old connection. A dead connection is given up after 60 s: it takes its commands along,
+            # so not sooner. With no free session on it (sshd MaxSessions), ssh logs in by itself.
+            "  ControlMaster auto", "  ControlPath ~/.ssh/spot-%C", "  ControlPersist 120",
+            "  ServerAliveInterval 15", "  ServerAliveCountMax 4", end,
         ]
     with tempfile.NamedTemporaryFile(mode="w", dir=config.parent, delete=False) as tmp:
         tmp.write("\n".join(lines) + "\n")
@@ -280,18 +436,7 @@ case $step in
     # presigned URL that dies in 15 min, and join/terminate delete the object — the instance metadata holds only a dead URL.
 
     bucket=$(j .joinBucket); [[ -n $bucket ]] || die 2 "no joinBucket given"
-    # SPOT-SOURCE-FROM-BUCKET: no source in the bucket = no worker, and nothing is spent.
-    source=''
-    if [[ -n $(j .hqRepo) ]]; then
-      source=$(bash "$HERE/spot-source-bundle.sh" "$(j .hqRepo)" "$bucket" "$JOIN_REGION" "$(j .source.fullEveryH)" "$(j .source.keepDays)" "$(j .source.urlS)" 2>"$boot.why") \
-        || { why=$(tail -c 300 "$boot.why"); rm -f "$boot.why"; die 1 "${why:-source bundle: failed}"; }
-      rm -f "$boot.why"
-    fi
-    # SPOT-CATCHUP-FROM-BUNDLE: the ready made version of HQ. Without one the worker is still launched and builds it itself.
-    want=$(j .wantSha); src=$(j .sourceDir); pack=''
-    [[ -z $want || -z $src ]] || pack=$(bash "$HERE/spot-pack.sh" offer "$bucket" "$JOIN_REGION" "$want" "$(j .source.urlS)" 2>/dev/null) || pack='[]'
-    # A pack that did not run on one worker is not given to the next one of its kind.
-    [[ -z $pack ]] || pack=$(jq -c --argjson no "$(j '.packsRefused // []')" 'map(select(.box as $b | $no | index($b) | not))' <<<"$pack") || pack='[]'
+    worker_files
     obj="s3://$bucket/spot-join/$host/$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n').key"
     secret=$(j .joinKeySecret); tag=$(j .tailnetTag)
     [[ $secret =~ ^[A-Z_][A-Z0-9_]*$ && $tag =~ ^tag:[a-z][a-z0-9-]*$ ]] || die 2 "invalid spot tailnet identity"
@@ -310,99 +455,7 @@ case $step in
       printf 'touch "$HD/.ssh/authorized_keys"\n'
       while read -r k; do [[ -n $k ]] && printf 'grep -qxF %q "$HD/.ssh/authorized_keys" || echo %q >> "$HD/.ssh/authorized_keys"\n' "$k" "$k"; done <<<"$keys"
       printf 'chown "$U:$U" "$HD/.ssh/authorized_keys"; chmod 600 "$HD/.ssh/authorized_keys"\n'
-      if [[ -n $source ]]; then
-        # The spot firewall below closes the bucket, so the source comes in first, beside the installs. The worker checks it in `source`.
-        printf 'SRC=/var/lib/elanous-source; MAIN=%q; install -d -m 755 -o "$U" -g "$U" "$SRC"\n(\n' "$(jq -r .main <<<"$source")"
-        jq -r '.parts | to_entries[] | [.key, .value.url, .value.sha256] | @tsv' <<<"$source" | while IFS=$'\t' read -r n u sum; do
-          printf 'curl -fsS --retry 5 --retry-all-errors --max-time 300 %q -o "$SRC/%s.bundle" 2>/dev/null && echo "%s  $SRC/%s.bundle" | sha256sum -c --status || { echo "part %s did not arrive whole" > "$SRC/failed"; exit; }\n' "$u" "$n" "$sum" "$n" "$n"
-        done
-        printf 'chown "$U:$U" "$SRC"/*; echo "$MAIN" > "$SRC/main"\n) & SOURCE_JOB=$!\n'
-      fi
-      [[ -z $pack ]] || bash "$HERE/spot-pack.sh" boot fetch "$want" "$src" <<<"$pack" || die 1 "pack boot lines"
-      # SPOT-APT-PACKAGES: tools the gates call that the golden image may lack (policy providers.apt_packages · package names only)
-      pk=$(apt_specs) || die 2 "invalid or unpinned apt package"
-      # SPOT-BOOT-NO-APT-WAIT: this is the only chance to install. The spot firewall below closes port 80, where Ubuntu's packages are.
-      if [[ $market == spot ]]; then
-        cat <<'UPGRADE_BOOT'
-# BEGIN spot-upgrade
-# Ubuntu starts its daily upgrade at a random moment in the first hour and holds the package lock for minutes (12-22: a spot lost for it).
-# Ask a running one to stop after its current package, as Ubuntu's own shutdown does. Never kill it.
-systemctl mask --now apt-daily.timer apt-daily-upgrade.timer
-for i in $(seq 1 36); do
-  busy=; for unit in apt-daily apt-daily-upgrade; do [ "$(systemctl show -p ActiveState --value $unit.service)" != activating ] || busy=$unit; done
-  [ -n "$busy" ] || break
-  [ ! -s /run/unattended-upgrades.pid ] || kill -TERM "$(cat /run/unattended-upgrades.pid)" 2>/dev/null
-  sleep 5
-done
-# END spot-upgrade
-UPGRADE_BOOT
-      fi
-      if [[ -n $pk ]]; then
-        printf 'PK=%q\n' "$pk"
-        # A missing package is written down here. The catch-up step reads it and fails by name: a later install cannot reach the server.
-        cat <<'PACKAGE_BOOT'
-if command -v apt-get >/dev/null; then
-  apt-get update -qq || true
-  # An image may hold a newer build than the pinned one (12-26: a spot was lost because apt does not go back). The pin is the least that will do.
-  has() { have=$(dpkg-query -W -f='${db:Status-Status} ${Version}' "${1%%=*}" 2>/dev/null); [ "${have%% *}" = installed ] && dpkg --compare-versions "${have#* }" ge "${1#*=}"; }
-  want=; for p in $PK; do has "$p" || want="$want $p"; done; PK_ALL=$PK PK=$want why=
-  if [ -n "$PK" ]; then
-  why=$(DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 -o Acquire::Retries=3 install -y --allow-downgrades -qq $PK 2>&1 >/dev/null) || true
-  fi
-  gone=; for p in $PK_ALL; do has "$p" || gone="$gone $p"; done
-  [ -z "$gone" ] || { echo "spot-packages missing:$gone · $(printf %s "$why" | grep -m1 '^E: ')" | tee "$HD/.elanous/spot/packages-missing"; }
-fi
-PACKAGE_BOOT
-      fi
-      # SPOT-IMAGE-NO-NODE: install only the verified binary. A failed boot cannot join or take a gate.
-      printf '# BEGIN spot-node\nNODE=%q\ncase $(uname -m) in\n' "$(j .node.target)"
-      for arch in x64 arm64; do
-        machine=x86_64; [[ $arch == arm64 ]] && machine='aarch64|arm64'
-        printf '  %s) ARCH=%q; NV=%q; URL=%q; SUM=%q ;;\n' "$machine" "$arch" \
-          "$(j ".node.architectures.$arch.version")" "$(j ".node.architectures.$arch.url")" "$(j ".node.architectures.$arch.sha256")"
-      done
-      printf '  *) echo "spot-node unsupported architecture" >&2; exit 1 ;;\nesac\n'
-      cat <<'NODE_BOOT'
-[[ -n $NV && -n $URL && $SUM =~ ^[a-f0-9]{64}$ ]] || { echo 'spot-node missing policy pin' >&2; exit 1; }
-# node-gyp fetches the headers from nodejs.org, which the spot firewall closes: they come with the binary, from the same verified archive.
-INC=${NODE%/bin/node}/include/node
-existing_version=
-if [[ -x $NODE ]]; then
-  existing_version=$("$NODE" --version 2>/dev/null) || { echo 'spot-node existing version probe failed' >&2; exit 1; }
-fi
-if [[ $existing_version != "$NV" || $("$NODE" -p process.arch 2>/dev/null) != "$ARCH" || $(cat "$INC/.version" 2>/dev/null) != "$NV" ]]; then
-  echo "spot-node install $NV linux-$ARCH"
-  (
-    set -e
-    work=$(mktemp -d)
-    trap 'rm -rf "$work"' EXIT
-    curl -fsSL --retry 4 --retry-all-errors "$URL" > "$work/node.tar.xz"
-    echo "$SUM  $work/node.tar.xz" | sha256sum -c -
-    tar -xJf "$work/node.tar.xz" -C "$work" --strip-components=1 "node-$NV-linux-$ARCH/bin/node" "node-$NV-linux-$ARCH/include/node"
-    extracted_version=$("$work/bin/node" --version)
-    [[ $extracted_version == "$NV" && $("$work/bin/node" -p process.arch) == "$ARCH" ]]
-    install -m 755 "$work/bin/node" "$NODE"
-    mkdir -p "${INC%/node}"; rm -rf "$INC"; cp -r "$work/include/node" "$INC"; echo "$NV" > "$INC/.version"
-  )
-  if (( $? != 0 )); then echo 'spot-node install failed' >&2; exit 1; fi
-else
-  echo "spot-node reuse $NV linux-$ARCH"
-fi
-NODEDIR=${INC%/include/node}
-: "${ENVF:=/etc/environment}"
-if [[ $(grep "^npm_config_nodedir=" "$ENVF" 2>/dev/null || true) != "npm_config_nodedir=$NODEDIR" ]]; then
-  tmp_env=$(mktemp "$(dirname "$ENVF")/.env.XXXXXX")
-  if [[ -f $ENVF ]]; then grep -v "^npm_config_nodedir=" "$ENVF" > "$tmp_env" || true; fi
-  printf 'npm_config_nodedir=%s\n' "$NODEDIR" >> "$tmp_env"
-  chmod 644 "$tmp_env"
-  mv "$tmp_env" "$ENVF"
-fi
-# END spot-node
-NODE_BOOT
-      # SPOT-SIM-USERNS (12-07 P0 · judge queue 21): Ubuntu 24.04 blocks unprivileged user namespaces (AppArmor) — the sim world's
-      # network-zero sandbox (unshare -rn / bwrap --unshare-net · src/ux-sim/world.ts) then refuses and every sim-scene / E4 run on a
-      # Linux worker reads infra-error (no measurement · the judge cannot sign). A throwaway test worker allows them.
-      printf 'sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null; [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ] && echo kernel.apparmor_restrict_unprivileged_userns=0 > /etc/sysctl.d/60-elanous-sim-userns.conf\n'
+      worker_installs
       if [[ $prov == azure ]]; then
         cat "$HERE/spot-tailscale-boot.sh" || die 2 'Azure pinned Tailscale bootstrap missing'
       fi
@@ -410,6 +463,7 @@ NODE_BOOT
       printf 'umask 077; for i in $(seq 1 20); do curl -fsS --max-time 20 %q -o /root/.ts.key && break; sleep 6; done\n' "$url"
       [[ -z $source ]] || printf 'wait "$SOURCE_JOB"\n'
       [[ -z $pack ]] || printf 'wait "$PACK_JOB"\n'
+      printf '[ -z "${TDB_JOB:-}" ] || wait "$TDB_JOB"\n'
       if [[ $market == spot ]]; then
         printf '%s\n' '[ "$(dpkg-query -W -f=\${db:Status-Status}\ \${Version} nftables 2>/dev/null)" = "installed 1.0.9-1ubuntu0.2" ] || apt-get -o DPkg::Lock::Timeout=120 install -y -qq nftables=1.0.9-1ubuntu0.2 || { echo "spot-egress: nft missing"; exit 1; }'
         spot_egress
@@ -425,8 +479,16 @@ NODE_BOOT
         # SPOT-ACTUATOR-ONDEMAND-BASH32 (12-21 aws4 lifecycle live run): an on-demand offer leaves mo=() and macOS bash 3.2 under
         # `set -u` reads "${mo[@]}" as unbound → every on-demand launch died with «launch failed:» before run-instances. Expand only
         # when set. Optional offer disks (rootGb · dataGb) map to gp3 volumes deleted with the instance (fixed VMs: 100 G + 300 G).
+        boot_fits
+        userdata=file://$boot
         if [[ $(j .transport) == gateway ]]; then
-          bash "$HERE/../dr/spot-gateway-image.sh" audit "$boot" >/dev/null || die 1 "Gateway user-data failed the secret audit"
+          # A signed address opens one object for minutes; what follows its ? is not read as a login of ours.
+          sed -E 's#(https://[a-z0-9.-]+[.]amazonaws[.]com/[^?" \\]+)[\\]?[?][^" ]*#\1#g' "$boot" > "$boot.audit"
+          bash "$HERE/../dr/spot-gateway-image.sh" audit "$boot.audit" >/dev/null || { rm -f "$boot.audit"; die 1 "Gateway user-data failed the secret audit"; }
+          rm -f "$boot.audit"
+          # User-data ends at 16 KB; cloud-init opens a gzip one by itself.
+          if (( $(wc -c < "$boot") > 16000 )); then gzip -9 -c "$boot" > "$boot.gz" && mv "$boot.gz" "$boot" && userdata=fileb://$boot; fi
+          (( $(wc -c < "$boot") <= 16384 )) || die 1 "Gateway user-data is over 16 KB"
         fi
         bd=(); rg=$(j .rootGb); dg=$(j .dataGb)
         [[ -z $rg || $rg =~ ^[1-9][0-9]{0,4}$ ]] && [[ -z $dg || $dg =~ ^[1-9][0-9]{0,4}$ ]] || die 2 "invalid offer disk size"
@@ -447,7 +509,7 @@ NODE_BOOT
         out=$(timeout 90 aws ec2 run-instances --region "$region" --client-token "$host" --image-id "$image" --instance-type "$type" ${keyArgs[@]+"${keyArgs[@]}"} \
               --subnet-id "$(j .subnet)" --security-group-ids "$group" --associate-public-ip-address \
               --metadata-options "$metadata" ${bd[@]+"${bd[@]}"} ${mo[@]+"${mo[@]}"} --tag-specifications "$tags" "$vtags" \
-              --user-data "file://$boot" --query 'Instances[0].InstanceId' --output text 2>&1); rc=$?
+              --user-data "$userdata" --query 'Instances[0].InstanceId' --output text 2>&1); rc=$?
         if (( rc != 0 )); then launch_error "$out"; fi
         iid=$out
         if [[ $transport == gateway ]]; then gateway_expect; fi
@@ -458,6 +520,8 @@ NODE_BOOT
         # Without the notice duration the machine goes off about 30 s after it says so. The watch on it reads elanous-notice-sec to know which it got.
         # Source: docs.cloud.google.com/compute/docs/instances/create-use-spot (gcloud takes 0s or 120s)
         pm=(); [[ $market == spot ]] && pm=(--provisioning-model=SPOT --instance-termination-action=DELETE --preemption-notice-duration=120s --metadata=elanous-notice-sec=120)
+        # A rented machine gets no account of the project: nothing on it asks for one, and whoever takes it over finds none.
+        [[ $market != spot || $(j .spotAccount) == default ]] || pm+=(--no-service-account --no-scopes)
         out=$(timeout 300 gcloud compute instances create "elanous-$host" --zone "$zone" --machine-type "$type" --image-family "$family" --image-project "$gproj" \
               --boot-disk-size "$(j .diskGb)GB" --boot-disk-type pd-balanced "${pm[@]}" \
               --labels "owner=$OWNER,elanous-host=$host,market=$market" --metadata-from-file "startup-script=$boot" \
@@ -484,6 +548,12 @@ NODE_BOOT
     poll=$(j .pollS); repo=$(j .repoDir)
     [[ $poll =~ ^[1-9][0-9]*$ && $repo =~ ^~/[a-zA-Z0-9._/-]+$ ]] || die 2 "invalid watcher policy"
     scp -q -o BatchMode=yes "$HERE/spot-notice-watch.sh" "$host:.elanous/spot/spot-notice-watch.sh" || die 1 "watcher copy failed"
+    # HOST-SESSION-MEMORY-CAP: written to /etc/systemd/system.control, so it stays after a reboot. Undo: systemctl revert user.slice
+    memPct=$(j .sessionMemMaxPct)
+    if [[ -n $memPct ]]; then
+      [[ $memPct =~ ^[1-9][0-9]$ ]] || die 2 "invalid session memory share"
+      ssh -o BatchMode=yes "$host" "sudo systemctl set-property user.slice MemoryMax=$memPct%" >/dev/null 2>&1 || die 1 "session memory cap failed"
+    fi
     watcherGroup=
     [[ $market != spot ]] || watcherGroup=--gid=spotnotice
     ssh -o BatchMode=yes "$host" "chmod +x ~/.elanous/spot/spot-notice-watch.sh; sudo systemd-run --unit elanous-spot-notice $watcherGroup --property=Restart=always --uid=\$(id -u) \$HOME/.elanous/spot/spot-notice-watch.sh $host $prov live $poll $repo" >/dev/null 2>&1 \
@@ -510,13 +580,15 @@ GYP_SETUP
       for i in $(seq 1 120); do s=$(cat ~/.elanous/spot/pack 2>/dev/null || echo none); [ "${s%% *}" = running ] || break; sleep 2; done
       [ "${s%% *}" != running ] || { sudo -n systemctl stop elanous-spot-pack; s="failed it was not unpacked in 4 min"; }; echo "pack: $s"') || die 1 "unreachable: $host"
     pack=none; [[ $lost != "pack: "* ]] || { pack=${lost#pack: }; lost=''; }
-    [[ -z $lost ]] || die 1 "${lost:0:300}"
+    # Names carry their version (12-25), so the reason after them stood past the old 300 characters and was cut off.
+    [[ -z $lost ]] || die 1 "${lost:0:600}"
     pack=${pack:0:200} built=false box=''
     # Managed spot and on-demand workers can still boot a previous AMI during rollout.
     if [[ -n $(j .checkoutScript) && -n $(j .gitIdentity.name) ]]; then
       source "$HERE/../dr/golden-worker.sh"
       setup=$(worker_script "$HERE/../dr") || die 1 "official worker tools unavailable"
-      ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" 'bash -s' <<<"$setup" >&2 || die 1 "worker setup failed on $host"
+      ws=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" 'bash -s' <<<"$setup" 2>&1) \
+        || die 1 "worker setup failed on $host: $(tail -n 3 <<<"$ws" | tr '\n' ' ' | cut -c1-300)"
     fi
     # spot onboarding «catch-up»: a spot worker boots from the daily worker golden image (RES golden-daily) — the installed eln must run
     # The fleet ledger admits the host to this path while it is still quarantined from worker routing.
@@ -568,7 +640,7 @@ GYP_SETUP
       # SPOT-CATCHUP-NO-WEB-BUILD: a spot serves no web app. Building it took 165 s of a 504 s catch-up (12-23); the screen the image has is carried over.
       cu=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" "$gyp_setup
       rm -r -f ~/.elanous/spot/pack-modules; cd ~/$src && git fetch -q origin main && git checkout -q --detach $want && bun install --frozen-lockfile && { ELANOUS_INSTALL_INTERACTIVE=1 ELANOUS_INSTALL_ANSWER=y ELANOUS_INSTALL_SETUP_EXEC=/usr/bin/true ELANOUS_ACTOR=$actor $by self-update --from ~/$src --dev --skip-pwa-build >/tmp/elanous-spot-catchup.log 2>&1 || { tail -n 3 /tmp/elanous-spot-catchup.log; exit 1; }; }" 2>&1) \
-        || die 1 "catch-up to ${want:0:12} failed on $host: $(tail -n 3 <<<"$cu" | tr '\n' ' ' | cut -c1-300)"
+        || die 1 "catch-up to ${want:0:12} failed on $host: $(tail -n 3 <<<"$cu" | tr '\n' ' ' | tail -c 300)"
       v=$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" 'eln --version' 2>/dev/null | tail -1)
       [[ $v == *"$want"* ]] || die 1 "catch-up left eln at ${v:0:80} (want ${want:0:12})"
       built=true
@@ -760,9 +832,18 @@ EOS
 
   terminate)
     if [[ $transport == gateway ]]; then
+      # A start that lost its answer has no machine number in its row. The machine carries its name as a tag, so it is found by that; without
+      # it every end was refused and the machine went on costing money (12-29). No machine = nothing to take back at the relay.
       instance=$(j .instanceId)
-      [[ $instance =~ ^i-[a-f0-9]{8,17}$ ]] || die 2 "invalid gateway instance"
-      gateway_admin revoke "$instance" || die 1 "gateway revocation failed"
+      if [[ -z $instance ]]; then
+        instance=$(timeout 60 aws ec2 describe-instances --region "$region" --filters "Name=tag:elanous-host,Values=$host" "Name=tag:owner,Values=$OWNER" "Name=instance-state-name,Values=pending,running,stopping,stopped" \
+          --query 'Reservations[].Instances[].InstanceId' --output text 2>/dev/null) || die 1 "describe-instances failed for $host — its machine is not known"
+        [[ $instance != None ]] || instance=
+      fi
+      for one in $instance; do
+        [[ $one =~ ^i-[a-f0-9]{8,17}$ ]] || die 2 "invalid gateway instance"
+        gateway_admin revoke "$one" || die 1 "gateway revocation failed"
+      done
     fi
     fixed_name || [[ $host =~ ^spot- ]] || die 3 "refused: $host is not a spot-* host"
     case $prov in
@@ -808,7 +889,7 @@ EOS
       [[ $iid == i-* ]] && { timeout 30 aws ec2 delete-tags --region "$lc" --resources "$iid" --tags Key=elanous-keep-on >/dev/null 2>&1 || die 1 "keep-on tag removal failed"; }
     elif [[ $p == gcp ]]; then
       [[ -n $GCP_AUTH_MODE ]] || gcp_keyless_init   # the offer may carry no .provider — the host table says gcp
-      timeout 60 gcloud compute instances remove-labels "$nm" --zone "$lc" --project "${gproj:-pearlplaygroud}" ${gsa:+--impersonate-service-account=$gsa} --labels="$GCP_KEEP_ON_LABELS" --quiet >/dev/null 2>&1 || die 1 "keep-on label removal failed"
+      timeout 60 gcloud compute instances remove-labels "$nm" --zone "$lc" --project "${gproj:-example-project}" ${gsa:+--impersonate-service-account=$gsa} --labels="$GCP_KEEP_ON_LABELS" --quiet >/dev/null 2>&1 || die 1 "keep-on label removal failed"
     else die 2 "provider $p"; fi
     "$SSD/OP/tools/cloud-vm.sh" stop "$host" --apply --reason "$(j .reason)" --source guardian-spot-stepdown >&2 || die 1 "cloud-vm.sh stop $host failed"
     jq -nc --arg h "$host" '{stopped:$h}' ;;

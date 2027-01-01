@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-TEN-POSTERS": {
+      "expect": "green",
+      "greenSince": "GUEST-TEN-POSTERS",
+      "reason": "A real device on the real door, the real planner rule, the shipped graph and the real step, with a made-up model."
+    }
+  }
+}

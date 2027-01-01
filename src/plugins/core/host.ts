@@ -1,7 +1,8 @@
 import { recordStudioStartup } from '../../kit/studio-measures/startup.js';
 import { withCapabilityDiscoveryDescription } from './capability-discovery.js';
 import { knownPackIds } from './known-packs.js';
-import { isDeclarationOnlyStudio, listStudios, unknownStudioPacks, type StudioDeclaration } from './studio.js';
+import { isDeclarationOnlyStudio, listStudios, unknownStudioPacks, type StudioDeclaration, type StudioSample } from './studio.js';
+import { samplesOf } from './studio-samples.js';
 import { mayUseStudio, type StudioAccessQuestion } from '../../members/studio-access.js';
 class StudioCodeFailure extends Error {
   constructor(cause: unknown) { super(cause instanceof Error ? cause.message : String(cause), { cause }); }
@@ -24,11 +25,13 @@ class StudioCodeFailure extends Error {
 // commands. Full key-routing and LLM tool dispatch land in Phase 4.
 
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'fs';
-import { basename, dirname, join, resolve } from 'path';
+import { basename, dirname, extname, join, resolve } from 'path';
 import { listInstalledPlugins, parseDeclaredPluginRef } from '../install/plugin-install.js';
 import { studioFailed, studioQuarantinedVersion, studioSucceeded } from '../install/studio-health.js';
 import { compare as compareSemver, satisfies as satisfiesSemver } from 'semver';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
+import { parse as parseYaml } from 'yaml';
+import { policiesDir, withOpsValuesText } from '../../kit/ops-values/reader.js';
 import { homedir } from 'os';
 import type {
   ElanousPlugin, PluginContext, SlashCommand, PaneSlot, KeyEvent, Action, LLMToolDef,
@@ -69,6 +72,7 @@ import { loadPluginNodes } from '../../graph-kinds/plugin-nodes.js';
 import { registerOutboundAdapter } from '../../nexus/outbound/router.js';
 import { getNodeKindRegistration, listNodeKinds, unregisterPluginNodeKind, type NodeKindEntry } from '../../graph-kinds/registry.js';
 import { checkPeerCompat } from './multi-active.js';
+import { createIsolatedStudioPlugin, isIsolatedStudioPlugin, StudioBoundaryUnavailable } from './isolated-studio-runtime.js';
 
 /** Clamp a tool handler's return value to something short enough for
  *  the debug log. Preserves the shape for JSON.stringify so small
@@ -220,6 +224,8 @@ export interface HostHooks {
   /** Synthetic text submit — used by Action<'submit'>. Optional; host
    *  logs a warning if a plugin emits submit without this hook. */
   submitText?(text: string): Promise<void> | void;
+  /** Open a screen (e.g. 'canvas') on behalf of an activated studio plugin. */
+  openStudioScreen?(screen: string, studio: StudioDeclaration): Promise<unknown> | unknown;
 }
 
 export interface PluginHostOptions {
@@ -235,6 +241,8 @@ export interface PluginHostOptions {
   packsDir?: string;
   /** Optional installation state root for isolated host instances. */
   stateRoot?: string;
+  /** Overrides the policy's limit for one plugin's trial start (tests play a slow plugin with a short limit). */
+  trialLimitMs?: number;
   /** Who the person is, for the studio question. The program leaves it out: the shipped policy and the plan file answer. */
   studioAccess?: Omit<StudioAccessQuestion, 'feature'>;
 }
@@ -292,6 +300,7 @@ export class PluginHost {
   private userDir: string;
   private packsDir: string;
   private stateRoot: string | undefined;
+  private trialLimitMs: number | undefined;
   private readonly studioAccess: Omit<StudioAccessQuestion, 'feature'>;
   private tasks = new PluginTaskService();
   private themeCache = new Map<string, { mtimeMs: number; tokens: ThemeTokenInput }>();
@@ -321,6 +330,7 @@ export class PluginHost {
     this.userDir = opts.userDir ?? USER_DIR;
     this.packsDir = opts.packsDir ?? PACKS_DIR;
     this.stateRoot = opts.stateRoot;
+    this.trialLimitMs = opts.trialLimitMs;
     this.studioAccess = opts.studioAccess ?? {};
     this.statePersistence = opts.statePersistence ?? null;
     this.registerExecutionHistoryTools();
@@ -588,7 +598,7 @@ export class PluginHost {
       debug.log('plugin.discovery', 'error', { reason: 'invalid installed plugin ledger' }, { level: 'warn' });
     }
     for (const entry of this.available.values()) {
-      this.loadDiscoveredNodes(entry.path, entry.manifest);
+      if (!isIsolatedStudioPlugin(entry.plugin)) this.loadDiscoveredNodes(entry.path, entry.manifest);
     }
     this.scanPackNodes();
     debug.log('plugin.discovery', 'complete', { count: this.available.size });
@@ -724,38 +734,40 @@ export class PluginHost {
         }
         continue;
       }
-      try {
-        // Cache-bust via query string so /plugin reload works.
-        const mod = await import(`${entry}?t=${Date.now()}`);
-        const loaded: Partial<ElanousPlugin> | undefined = mod.default ?? mod.plugin;
-        const plugin = loaded ? normalizePluginExport(loaded, manifestLoad.manifest) : undefined;
-        if (!plugin || !plugin.name) {
-          const reason = 'no default export';
-          this.hooks.log(`⚠ plugin at ${entry} has ${reason}`);
-          debug.log('plugin.discovery', 'error', {
-            plugin: manifestLoad.manifest.id,
-            reason,
-          }, { level: 'error' });
+      let staticMeta: Partial<ElanousPlugin> = {};
+      if (!(source !== 'builtin' && manifestLoad.manifest.studio)) {
+        try {
+          const inspected = inspectPluginEntryMetadata(entry);
+          if (!inspected.ok) {
+            this.hooks.log(`⚠ plugin at ${entry} has ${inspected.reason}`);
+            debug.log('plugin.discovery', 'error', {
+              plugin: manifestLoad.manifest.id,
+              reason: inspected.reason,
+            }, { level: 'error' });
+            continue;
+          }
+          if (manifestLoad.inferred) staticMeta = inspected.metadata;
+        } catch (err: any) {
+          const reason = err?.message || String(err);
+          this.hooks.log(`⚠ failed to load plugin ${name}: ${reason}`);
+          debug.log('plugin.discovery', 'error', { plugin: name, reason }, { level: 'error' });
           continue;
         }
-        const existing = this.available.get(manifestLoad.manifest.id);
-        if (existing && existing.source === 'builtin' && source === 'user') {
-          this.hooks.log(`⚠ user plugin "${manifestLoad.manifest.id}" overrides built-in`);
-        }
-        this.available.set(manifestLoad.manifest.id, {
-          plugin,
-          manifest: manifestLoad.manifest,
-          manifestPath: manifestLoad.path,
-          manifestInferred: manifestLoad.inferred,
-          source,
-          path: pluginDir,
-        });
-        count++;
-      } catch (err: any) {
-        const reason = err?.message || String(err);
-        this.hooks.log(`⚠ failed to load plugin ${name}: ${reason}`);
-        debug.log('plugin.discovery', 'error', { plugin: name, reason }, { level: 'error' });
       }
+      if (existing && existing.source === 'builtin' && source === 'user') {
+        this.hooks.log(`⚠ user plugin "${manifestLoad.manifest.id}" overrides built-in`);
+      }
+      this.available.set(manifestLoad.manifest.id, {
+        plugin: source !== 'builtin' && manifestLoad.manifest.studio
+          ? createIsolatedStudioPlugin(manifestLoad.manifest, pluginDir, entry)
+          : normalizePluginExport(staticMeta, manifestLoad.manifest),
+        manifest: manifestLoad.manifest,
+        manifestPath: manifestLoad.path,
+        manifestInferred: manifestLoad.inferred,
+        source,
+        path: pluginDir,
+      });
+      count++;
     }
     debug.log('plugin.discovery', 'scan', { dir, source, exists, count });
   }
@@ -772,6 +784,12 @@ export class PluginHost {
     }));
   }
 
+  /** The starting works a studio declares, as fresh copies. Unknown or sample-less studios give none. */
+  studioSamples(studioId: string): StudioSample[] {
+    const matching = listStudios(this.list().map(entry => entry.manifest)).filter(studio => studio.id === studioId);
+    return samplesOf(matching.find(studio => studio.samples?.length) ?? matching[0]);
+  }
+
   active(): ActivePlugin | null {
     return this.activeEntry;
   }
@@ -785,6 +803,22 @@ export class PluginHost {
     return this.activePlugins().some(active => active.name === name || active.plugin.name === name);
   }
 
+  async openStudio(studioId: string, screen?: string): Promise<{ studio: StudioDeclaration; screen: string }> {
+    const entry = [...this.available.values()].find(item => item.manifest.studio?.id === studioId);
+    if (!entry?.manifest.studio) throw new Error(`studio "${studioId}" is not installed`);
+    const studio = entry.manifest.studio;
+    const targetScreen = screen ?? studio.home;
+    if (targetScreen !== studio.home && !studio.menu.some(item => item.open === targetScreen)) {
+      throw new Error(`studio "${studioId}" has no screen "${targetScreen}"`);
+    }
+    await this.activate(entry.manifest.id);
+    if (!this.hooks.openStudioScreen) {
+      throw new Error(`studio "${studioId}" cannot open screen "${targetScreen}" without a desktop opener`);
+    }
+    await this.hooks.openStudioScreen(targetScreen, studio);
+    return { studio, screen: targetScreen };
+  }
+
   activate(name: string): Promise<void> {
     return this.serializeLifecycle(() => this.activateWithDependenciesNow(name));
   }
@@ -792,10 +826,19 @@ export class PluginHost {
   /** Why this studio, or this tool or command of it, is closed to the person here. The one question is mayUseStudio. */
   private closedStudio(studio: StudioDeclaration | undefined, feature?: string): string | null {
     if (!studio) return null;
-    const answer = mayUseStudio(studio.access, { ...this.studioAccess, ...(feature === undefined ? {} : { feature }) });
+    const answer = mayUseStudio(studio.access, { ...this.studioAccess, ...(feature === undefined ? {} : { feature }) }, studio.id);
     if (answer.allowed) return null;
     debug.log('plugin.studio', 'closed', { studio: studio.id, ...(feature === undefined ? {} : { feature }), reason: answer.reason });
     return `${studio.name.en}: ${answer.reason}`;
+  }
+
+  private missingStudioPacks(studio: StudioDeclaration | undefined): string | null {
+    if (!studio) return null;
+    const known = new Set(knownPackIds(this.packsDir, this.stateRoot));
+    const missing = studio.packs.filter(pack => !known.has(pack));
+    if (!missing.length) return null;
+    return `This studio needs a pack that is not installed: ${missing.join(', ')}
+${unknownStudioPacks(studio, known).join('\n')}`;
   }
 
   private async activateWithDependenciesNow(name: string): Promise<void> {
@@ -806,6 +849,8 @@ export class PluginHost {
       const entry = this.resolveEntry(requested);
       if (!entry) throw new Error(`plugin "${requested}" not found — try /plugin list`);
       const id = entry.manifest.id;
+      const packError = this.missingStudioPacks(entry.manifest.studio);
+      if (packError) throw new Error(packError);
       const closed = this.closedStudio(entry.manifest.studio);
       if (closed) throw new Error(closed);
       if (visiting.has(id)) throw new Error(`plugin dependency cycle: ${[...visiting, id].join(' -> ')}`);
@@ -874,15 +919,120 @@ export class PluginHost {
     }
   }
 
+  /**
+   * What this is, said plainly: a TRIAL start, not a wall. An ordinary plugin's entry is started once in a child process so that a
+   * start that throws, or never returns, does not take the host with it. That child has the host's whole environment, files and
+   * network, and a plugin with hooks, panes, tools or commands is imported into the host itself right after a good trial. Only an
+   * installed studio is really closed off (isolated-studio-runtime.ts). A plugin without hooks gets its first state from the
+   * child's line, which is JSON; a plugin that is imported into the host makes its first state there, as it is.
+   */
+  private async loadPluginIsolated(entry: PluginEntry): Promise<{ plugin: ElanousPlugin; state: unknown }> {
+    if (isIsolatedStudioPlugin(entry.plugin)) {
+      return { plugin: entry.plugin, state: entry.plugin.initialState() };
+    }
+    const entryFile = join(entry.path, entry.manifest.main);
+    if (!existsSync(entryFile)) {
+      return { plugin: entry.plugin, state: entry.plugin.initialState() };
+    }
+    // A-PLUGIN-TRIAL-ALWAYS-ENDS: the trial start has a limit (policy). A plugin that never finishes its own start would otherwise
+    // hold «/plugin activate» for ever and leave its child behind. Over the limit exactly this child is ended, and the person is told.
+    const limitMs = this.trialLimitMs ?? pluginTrialLimitMs();
+    const proc = Bun.spawn(
+      [process.execPath, '-e', ISOLATED_ACTIVATION_RUNNER, entryFile, entry.manifest.id, String(Date.now())],
+      { cwd: entry.path, stdout: 'pipe', stderr: 'pipe' },
+    );
+    let over = false;
+    const limit = setTimeout(() => { over = true; try { proc.kill('SIGKILL'); } catch { /* already gone */ } }, limitMs); // wait-reason: the policy's limit for one plugin's trial start; cleared when the child ends
+    const collect = (stream: ReadableStream<Uint8Array>) => {
+      const box = { text: '', done: Promise.resolve() };
+      box.done = (async () => { const decoder = new TextDecoder(); for await (const chunk of stream) box.text += decoder.decode(chunk, { stream: true }); })().catch(() => { /* a closed pipe ends the reading */ });
+      return box;
+    };
+    const out = collect(proc.stdout), err = collect(proc.stderr);
+    let exitCode: number;
+    try { exitCode = await proc.exited; } finally { clearTimeout(limit); }
+    // The child is gone. Something it started may still hold its pipes open: what was written is already here, so the reading gets a moment, not for ever.
+    let grace: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([Promise.all([out.done, err.done]), new Promise<void>(done => { grace = setTimeout(done, TRIAL_PIPE_GRACE_MS); })]); // wait-reason: lets the last bytes of an ended child arrive; bounded so that a held pipe cannot hang the start
+    clearTimeout(grace);
+    if (over) {
+      const seconds = Math.round(limitMs / 100) / 10;
+      const reason = `plugin "${entry.manifest.id}" did not finish starting within ${seconds} seconds, so its trial process was ended and the plugin is not active. A plugin must return from its start (initialState) without waiting for a timer, a watcher or a connection.`;
+      this.hooks.log(`⚠ ${reason}`);
+      debug.log('plugin.discovery', 'error', { plugin: entry.manifest.id, reason: 'trial start over the limit', limitMs }, { level: 'error' });
+      throw new StudioCodeFailure(new Error(reason));
+    }
+    const stdoutText = out.text, stderrText = err.text;
+    const markerLine = stdoutText
+      .split('\n')
+      .reverse()
+      .find(line => line.startsWith(ISOLATED_PLUGIN_MARKER));
+    let parsed: {
+      ok?: boolean;
+      stage?: string;
+      message?: string;
+      state?: unknown;
+      hasHostHooks?: boolean;
+      metadata?: Partial<ElanousPlugin>;
+    } | undefined;
+    if (markerLine) {
+      try {
+        parsed = JSON.parse(markerLine.slice(ISOLATED_PLUGIN_MARKER.length));
+      } catch {
+        parsed = undefined;
+      }
+    }
+    if (!parsed || !parsed.ok || exitCode !== 0) {
+      const reason = parsed?.message || stderrText.trim() || `isolated plugin activation exited ${exitCode}`;
+      if (parsed?.stage === 'load' && reason === 'no default export') {
+        this.hooks.log(`⚠ plugin at ${entryFile} has ${reason}`);
+        debug.log('plugin.discovery', 'error', { plugin: entry.manifest.id, reason }, { level: 'error' });
+      } else if (parsed?.stage === 'load') {
+        this.hooks.log(`⚠ failed to load plugin ${entry.manifest.id}: ${reason}`);
+        debug.log('plugin.discovery', 'error', { plugin: entry.manifest.id, reason }, { level: 'error' });
+      }
+      throw new StudioCodeFailure(new Error(reason));
+    }
+    let state: unknown = parsed.state ?? {};
+    let basePlugin: ElanousPlugin;
+    if (parsed.hasHostHooks) {
+      const mod = await import(`${entryFile}?t=${Date.now()}`);
+      const loaded: Partial<ElanousPlugin> | undefined = mod.default ?? mod.plugin;
+      // This plugin runs in the host from here on, so its first state is made here too: the child's line is JSON, and a Set, a Map,
+      // a Date or a function would not arrive as it was (consensus-trader starts with a Set). The trial above has shown that the
+      // start returns and does not throw.
+      if (loaded && typeof loaded.initialState === 'function') {
+        try { const own = await loaded.initialState(); state = own === undefined ? {} : own; }
+        catch (error) { throw new StudioCodeFailure(error); }
+      }
+      basePlugin = loaded
+        ? normalizePluginExport({ ...loaded, initialState: () => state }, entry.manifest)
+        : normalizePluginExport({ ...parsed.metadata, initialState: () => state }, entry.manifest);
+    } else {
+      basePlugin = normalizePluginExport({ ...parsed.metadata, initialState: () => state }, entry.manifest);
+    }
+    const plugin: ElanousPlugin = {
+      ...basePlugin,
+      ...(Object.keys(entry.plugin.panes).length > 0 ? { panes: entry.plugin.panes } : {}),
+      ...(entry.plugin.llmTools && entry.plugin.llmTools.length > 0 ? { llmTools: entry.plugin.llmTools } : {}),
+      ...(entry.plugin.slashCommands && entry.plugin.slashCommands.length > 0 ? { slashCommands: entry.plugin.slashCommands } : {}),
+      ...(entry.plugin.widgets && entry.plugin.widgets.length > 0 ? { widgets: entry.plugin.widgets } : {}),
+      ...(entry.plugin.channelAdapters && entry.plugin.channelAdapters.length > 0 ? { channelAdapters: entry.plugin.channelAdapters } : {}),
+      ...(entry.plugin.onActivate ? { onActivate: entry.plugin.onActivate } : {}),
+      ...(entry.plugin.onDeactivate ? { onDeactivate: entry.plugin.onDeactivate } : {}),
+      ...(entry.plugin.buildLayout ? { buildLayout: entry.plugin.buildLayout } : {}),
+      ...(entry.plugin.isBusy ? { isBusy: entry.plugin.isBusy } : {}),
+      ...(entry.plugin.onKey ? { onKey: entry.plugin.onKey } : {}),
+    };
+    entry.plugin = plugin;
+    return { plugin, state };
+  }
+
   private async activateNow(name: string): Promise<void> {
     const entry = this.resolveEntry(name);
     if (!entry) throw new Error(`plugin "${name}" not found — try /plugin list`);
-    if (entry.manifest.studio) {
-      const known = new Set(knownPackIds(this.packsDir, this.stateRoot));
-      const missing = entry.manifest.studio.packs.filter(pack => !known.has(pack));
-      if (missing.length) throw new Error(`This studio needs a pack that is not installed: ${missing.join(', ')}
-${unknownStudioPacks(entry.manifest.studio, known).join('\n')}`);
-    }
+    const packError = this.missingStudioPacks(entry.manifest.studio);
+    if (packError) throw new Error(packError);
     if (this.activeEntries.has(entry.manifest.id)) return;
     const peers = this.activePlugins().map(active => this.available.get(active.name)!.manifest);
     if (peers.length > 0) {
@@ -891,22 +1041,25 @@ ${unknownStudioPacks(entry.manifest.studio, known).join('\n')}`);
       } else {
         const decision = checkPeerCompat(entry.manifest, peers);
         if (!decision.ok) throw new Error(decision.reason);
-        const occupiedSlots = new Map<PaneSlot, string>();
-        for (const active of this.activePlugins()) {
-          for (const slot of active.ownedSlots) occupiedSlots.set(slot, active.name);
-        }
-        const collision = (Object.keys(entry.plugin.panes) as PaneSlot[])
-          .find(slot => occupiedSlots.has(slot));
-        if (collision) {
-          throw new Error(`plugin "${entry.manifest.id}" cannot activate: pane slot "${collision}" is already owned by "${occupiedSlots.get(collision)}"`);
-        }
       }
     }
 
-    const plugin = entry.plugin;
+    const isolated = await this.loadPluginIsolated(entry);
+    const plugin = isolated.plugin;
+    if (peers.length > 0 && entry.manifest.allowMultiActive && peers.every(peer => peer.allowMultiActive)) {
+      const occupiedSlots = new Map<PaneSlot, string>();
+      for (const active of this.activePlugins()) {
+        for (const slot of active.ownedSlots) occupiedSlots.set(slot, active.name);
+      }
+      const collision = (Object.keys(plugin.panes) as PaneSlot[])
+        .find(slot => occupiedSlots.has(slot));
+      if (collision) {
+        throw new Error(`plugin "${entry.manifest.id}" cannot activate: pane slot "${collision}" is already owned by "${occupiedSlots.get(collision)}"`);
+      }
+    }
     const loadedWidgetTypes: string[] = [];
     try {
-      loadedWidgetTypes.push(...await this.loadManifestWidgets(entry));
+      if (!isIsolatedStudioPlugin(plugin)) loadedWidgetTypes.push(...await this.loadManifestWidgets(entry));
     } catch (err) {
       for (const type of loadedWidgetTypes) this.widgetHost?.unregisterType(type);
       throw err;
@@ -953,7 +1106,7 @@ ${unknownStudioPacks(entry.manifest.studio, known).join('\n')}`);
 
     let aiTools: LLMToolDef[];
     try {
-      aiTools = await this.resolveAITools(entry, plugin.llmTools ?? []);
+      aiTools = isIsolatedStudioPlugin(plugin) ? [] : await this.resolveAITools(entry, plugin.llmTools ?? []);
     } catch (err) {
       for (const type of loadedWidgetTypes) this.widgetHost?.unregisterType(type);
       throw err;
@@ -965,13 +1118,7 @@ ${unknownStudioPacks(entry.manifest.studio, known).join('\n')}`);
       throw new Error(`plugin tool "${collidingTool.name}" already belongs to an active plugin`);
     }
 
-    let state: unknown;
-    try {
-      try { state = plugin.initialState(); } catch (error) { throw new StudioCodeFailure(error); }
-    } catch (err) {
-      for (const type of loadedWidgetTypes) this.widgetHost?.unregisterType(type);
-      throw err;
-    }
+    const state = isolated.state;
     const ownedSlots = new Set<PaneSlot>(Object.keys(plugin.panes) as PaneSlot[]);
 
     getGlobalElementRegistry().register('plugin', entry.manifest.id, {
@@ -1008,32 +1155,36 @@ ${unknownStudioPacks(entry.manifest.studio, known).join('\n')}`);
     this.activeEntry = activating;
     this.activeEntries.set(activating.name, activating);
     try {
-      activating.ownedCommandDisposables.push(this.commands.registerPluginCommands({
-        pluginId: entry.manifest.id,
-        manifest: entry.manifest,
-        slashCommands: plugin.slashCommands ?? [],
-        context: () => this.buildContext(activating),
-      }));
-      activating.ownedTaskDisposables.push(this.tasks.registerPluginTasks(entry.manifest.contributes.tasks ?? [], {
-        pluginId: entry.manifest.id,
-        pluginDir: entry.path,
-        // WD7 — plugin workspaceDir follows the active project.
-        workspaceDir: getSessionCwd(),
-        execution: this.buildExecutionContext(activating),
-      }));
-      this.loadManifestDashboardContributions(entry, activating);
-      this.loadManifestPromptContributions(entry, activating);
-      // PX-3: register manifest-declared shell hooks BEFORE onActivate
-      // so the plugin can assume its own hooks are already wired when
-      // it boots.
-      this.registerManifestHooks(entry, activating);
-      // PX-4: missions + workflows register here too so onActivate sees
-      // them in globalMissionRegistry / workflow definition registry.
-      this.registerManifestMissions(entry, activating);
-      this.registerManifestWorkflows(entry, activating);
-      // PX-5: routes register at activate so the keyword detector +
-      // Turn hook see them immediately.
-      this.registerManifestRoutes(entry, activating);
+      // Manifest contributions can execute host code or control host surfaces.
+      // An isolated studio has no bridge for these; do not register them here.
+      if (!isIsolatedStudioPlugin(plugin)) {
+        activating.ownedCommandDisposables.push(this.commands.registerPluginCommands({
+          pluginId: entry.manifest.id,
+          manifest: entry.manifest,
+          slashCommands: plugin.slashCommands ?? [],
+          context: () => this.buildContext(activating),
+        }));
+        activating.ownedTaskDisposables.push(this.tasks.registerPluginTasks(entry.manifest.contributes.tasks ?? [], {
+          pluginId: entry.manifest.id,
+          pluginDir: entry.path,
+          // WD7 — plugin workspaceDir follows the active project.
+          workspaceDir: getSessionCwd(),
+          execution: this.buildExecutionContext(activating),
+        }));
+        this.loadManifestDashboardContributions(entry, activating);
+        this.loadManifestPromptContributions(entry, activating);
+        // PX-3: register manifest-declared shell hooks BEFORE onActivate
+        // so the plugin can assume its own hooks are already wired when
+        // it boots.
+        this.registerManifestHooks(entry, activating);
+        // PX-4: missions + workflows register here too so onActivate sees
+        // them in globalMissionRegistry / workflow definition registry.
+        this.registerManifestMissions(entry, activating);
+        this.registerManifestWorkflows(entry, activating);
+        // PX-5: routes register at activate so the keyword detector +
+        // Turn hook see them immediately.
+        this.registerManifestRoutes(entry, activating);
+      }
       // PX-3 P5: StateRestore hook — fires ONCE per plugin activation,
       // delivering the plugin's persisted state blob. Fire-and-forget;
       // return value ignored. Zero cost when no handlers registered.
@@ -1048,7 +1199,10 @@ ${unknownStudioPacks(entry.manifest.studio, known).join('\n')}`);
     }
     const ctx = this.buildContext(activating);
     try {
-      try { await plugin.onActivate?.(ctx); } catch (error) { throw new StudioCodeFailure(error); }
+      try { await plugin.onActivate?.(ctx); } catch (error) {
+        if (error instanceof StudioBoundaryUnavailable) throw error;
+        throw new StudioCodeFailure(error);
+      }
       for (const adapter of plugin.channelAdapters ?? []) {
         if (!entry.manifest.contributes.connectors?.some(connector => connector.id === adapter.type)) {
           throw new Error(`channel connector ${adapter.type} must be declared in contributes.connectors`);
@@ -2003,6 +2157,125 @@ function namespacePluginView(
     });
   }
   return out as PluginViewContribution;
+}
+
+const ISOLATED_PLUGIN_MARKER = '__ELANOUS_PLUGIN_INIT__:';
+const TRIAL_PIPE_GRACE_MS = 500; // not-policy: only how long the last bytes of an already ended child may take to arrive
+/** `graphs/policies/plugin-activation.yaml` → how long one plugin's trial start may take. */
+function pluginTrialLimitMs(): number {
+  try {
+    const file = 'plugin-activation.yaml';
+    const doc = parseYaml(withOpsValuesText(file, readFileSync(join(policiesDir(), file), 'utf8'))) as { trial_start_limit_s?: unknown } | null;
+    const seconds = Number(doc?.trial_start_limit_s);
+    if (Number.isFinite(seconds) && seconds > 0) return seconds * 1000;
+  } catch { /* the fallback below */ }
+  return 30_000; // not-policy: only when the policy file cannot be read; a start is never left without a limit
+}
+// The runner says its one line, waits until the line is written, and ends itself: a timer, a watcher or a connection that the
+// plugin opened must not keep the trial alive after the answer.
+const ISOLATED_ACTIVATION_RUNNER = `
+const [entryFile, manifestId, bust] = process.argv.slice(1);
+const marker = '${ISOLATED_PLUGIN_MARKER}';
+const say = async (answer, code) => {
+  await new Promise(done => process.stdout.write('\\n' + marker + JSON.stringify(answer) + '\\n', () => done()));
+  process.exit(code);
+};
+try {
+  const mod = await import(entryFile + '?t=' + bust);
+  const loaded = mod?.default ?? mod?.plugin;
+  if (!loaded || typeof loaded !== 'object' || !(loaded.name || manifestId)) {
+    await say({ ok: false, stage: 'load', message: 'no default export' }, 1);
+  }
+  let state = {};
+  if (typeof loaded.initialState === 'function') {
+    try {
+      const raw = await loaded.initialState();
+      state = raw === undefined ? {} : raw;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      await say({ ok: false, stage: 'initialState', message }, 1);
+    }
+  }
+  const hasHostHooks = Boolean(
+    typeof loaded.onActivate === 'function'
+    || typeof loaded.onDeactivate === 'function'
+    || typeof loaded.buildLayout === 'function'
+    || typeof loaded.isBusy === 'function'
+    || typeof loaded.onKey === 'function'
+    || (Array.isArray(loaded.widgets) && loaded.widgets.length > 0)
+    || (Array.isArray(loaded.channelAdapters) && loaded.channelAdapters.length > 0)
+    || (Array.isArray(loaded.llmTools) && loaded.llmTools.length > 0)
+    || (Array.isArray(loaded.slashCommands) && loaded.slashCommands.length > 0)
+    || (loaded.panes && typeof loaded.panes === 'object' && Object.keys(loaded.panes).length > 0)
+  );
+  const metadata = {
+    name: typeof loaded.name === 'string' ? loaded.name : manifestId,
+    ...(typeof loaded.version === 'string' ? { version: loaded.version } : {}),
+    ...(typeof loaded.description === 'string' ? { description: loaded.description } : {}),
+    ...(Array.isArray(loaded.requiredWidgets) ? { requiredWidgets: loaded.requiredWidgets } : {}),
+    ...(Array.isArray(loaded.keybindings) ? { keybindings: loaded.keybindings } : {}),
+  };
+  await say({ ok: true, state, hasHostHooks, metadata }, 0);
+} catch (err) {
+  const message = err instanceof Error ? err.message : String(err);
+  await say({ ok: false, stage: 'load', message }, 1);
+}
+`;
+
+function inspectPluginEntryMetadata(
+  entry: string,
+): { ok: true; metadata: Partial<ElanousPlugin> } | { ok: false; reason: string } {
+  const source = readFileSync(entry, 'utf8');
+  const ext = extname(entry).toLowerCase();
+  const loader = ext === '.tsx' ? 'tsx' : ext === '.jsx' ? 'jsx' : (ext === '.js' || ext === '.mjs' || ext === '.cjs') ? 'js' : 'ts';
+  const scanned = new Bun.Transpiler({ loader }).scan(source);
+  const hasDefault = scanned.exports.includes('default');
+  const hasNamedPlugin = scanned.exports.includes('plugin');
+  const isNullDefault = hasDefault && /\bexport\s+default\s+(?:null|undefined)\s*(?:;|$)/m.test(source);
+  const isNullNamed = !hasDefault && hasNamedPlugin && /\bexport\s+(?:const|let|var)\s+plugin\s*(?::[^=]+)?=\s*(?:null|undefined)\s*(?:;|$)/m.test(source);
+  if ((!hasDefault && !hasNamedPlugin) || isNullDefault || isNullNamed) {
+    return { ok: false, reason: 'no default export' };
+  }
+  // Only what is written directly in the exported plugin object. The first «name:» of the file is often a command's or a
+  // tool's (three built-in plugins were listed under a command's name); a name the source builds is left to the folder's name.
+  const own = ownStringProps(source);
+  const metadata: Partial<ElanousPlugin> = {};
+  if (own.name) metadata.name = own.name;
+  if (own.version) metadata.version = own.version;
+  if (own.description !== undefined) metadata.description = own.description;
+  return { ok: true, metadata };
+}
+
+/** The plain string properties `name`, `version` and `description` at the first level of the exported plugin object
+ *  (`export default {…}`, `export const plugin = {…}`, or `const x = {…}; export default x`). Read as text, never run. */
+export function ownStringProps(source: string): { name?: string; version?: string; description?: string } {
+  const opened = /\bexport\s+default\s*\{/.exec(source) ?? /\bexport\s+(?:const|let|var)\s+plugin\b[^={;]*=\s*\{/.exec(source)
+    ?? (() => {
+      const named = /\bexport\s+default\s+([A-Za-z_$][\w$]*)\s*;?\s*$/m.exec(source);
+      return named ? new RegExp(`\\b(?:const|let|var)\\s+${named[1]!.replace(/\$/g, '\\$')}\\b[^={;]*=\\s*\\{`).exec(source) : null;
+    })();
+  if (!opened) return {};
+  const found: Record<string, string> = {};
+  let depth = 1, i = opened.index + opened[0].length;
+  const skipString = (quote: string) => { i++; while (i < source.length && source[i] !== quote) i += source[i] === '\\' ? 2 : 1; i++; };
+  while (i < source.length && depth > 0) {
+    const ch = source[i]!;
+    if (ch === '/' && source[i + 1] === '/') { const end = source.indexOf('\n', i); i = end < 0 ? source.length : end; continue; }
+    if (ch === '/' && source[i + 1] === '*') { const end = source.indexOf('*/', i + 2); i = end < 0 ? source.length : end + 2; continue; }
+    if (ch === "'" || ch === '"' || ch === '`') { skipString(ch); continue; }
+    if (ch === '{' || ch === '[' || ch === '(') { depth++; i++; continue; }
+    if (ch === '}' || ch === ']' || ch === ')') { depth--; i++; continue; }
+    if (depth === 1 && (ch === 'n' || ch === 'v' || ch === 'd')) {
+      const prop = /^(name|version|description)\s*:\s*(['"`])((?:\\.|(?!\2)[^\\\n])*)\2\s*(?=[,}\n])/.exec(source.slice(i, i + 2000)); // not-policy: longer than any name, version or one-line description
+      const before = i === 0 ? '' : source[i - 1]!;
+      if (prop && !/[\w$.]/.test(before) && !(prop[2] === '`' && prop[3]!.includes('${')) && !(prop[1]! in found)) {
+        found[prop[1]!] = prop[3]!.replace(/\\(.)/g, '$1');
+        i += prop[0].length; continue;
+      }
+    }
+    i++;
+  }
+  return found;
 }
 
 function normalizePluginExport(plugin: Partial<ElanousPlugin>, manifest: PluginManifest): ElanousPlugin {

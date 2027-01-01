@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/RUN-ENDING-REPORT-ONE-ID": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Run and batch reports must reach HQ and merge under one ending id."
+    }
+  }
+}

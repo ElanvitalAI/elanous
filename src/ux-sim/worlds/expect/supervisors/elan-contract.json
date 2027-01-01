@@ -80,6 +80,11 @@
       "expect": "green",
       "greenSince": "2026-12-09 (ELAN-GAP-GUARDIAN-959CE6CD01EEE5C5)",
       "reason": "codex-home team·third 자격 만료에 기관(credential-renew)이 없으면 브레인이 missing-organ으로 명명·계수 · 표가 선언하면 action record로 breached KPI를 옮기고 브레인이 더 이상 명명하지 않는다"
+    },
+    "supervisors/REBUILD-PR-50052-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28 (REBUILD-PR-50052)",
+      "reason": "an empty executable choice table still sends an ownerless resident decision to the OP supervisor door, with one card and a noDecision receipt"
     }
   }
 }

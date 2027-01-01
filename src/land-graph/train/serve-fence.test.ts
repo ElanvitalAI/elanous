@@ -32,7 +32,7 @@ test('supervisors shard discovers and runs the handoff scene on both engines', a
     const result = await runSimWorldPackInProcess({
       world: 'supervisors',
       packRoot,
-      only: 'TRAIN-SERVE-FENCE',
+      only: 'TRAIN-SERVE-FENCE-SUPERVISORS',
       seed: 1,
       engine: 'both',
       expectFile: join(packRoot, 'expect/supervisors/train-serve-fence.json'),

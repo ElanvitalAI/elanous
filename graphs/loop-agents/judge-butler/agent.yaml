@@ -87,6 +87,7 @@ policies:
   # past this nothing is read: a never-read PR waits a tick (read first next pass) — the pass always ends (Terra #43107 must-fix)
   collect_hard_budget_sec: 600
   collect_carry_max_min: 180
+  collect_kept_min: 60          # CUT-ROUND-GOES-ON: after a round that was cut behind its collecting, the next one goes on with the saved rows this long
   # JUDGE-READS-OUTSIDE-ITS-SIGNING-TIME: cells whose scene is read at the same time, beside the sign line (never in it)
   scene_reads_at_once: 12
   # JUDGE-TICK-COMPLETE (12-07): the whole tick (process start → report) ends inside the trigger's sub-thread cap (1800 s ·
@@ -120,6 +121,16 @@ policies:
   # GATE-DESK (LOOP-AGENT-V4-FANOUT 2a): with the desk the butler runs nothing in its tick — E4 / scenes are SUBMITTED (idempotent ·
   # collected next tick); this caps a tick's submits (a flood still drains: the rest next tick)
   desk_submit_per_tick: 40
+  green_silence_alarm_min: 30  # NO-GREEN-IS-SAID: no green for this long = one card to the L0, again every hour, with the counts of the last round
+  plan_assess_sec: 240  # CUT-ROUND-GOES-ON: cells are assessed at most this long before scene runs are asked for; the rest is assessed in the next round
+  scene_ask_first_sec: 60  # SCENES-ASKED-BEFORE-THE-LINE: missing scene runs are asked for before the sign line, for at most this long
+  receipt_ask_first_max: 5  # RECEIPTS-ASKED-BEFORE-THE-LINE: test runs of landed PRs asked for before the sign line, of each kind (head · main), per round
+  receipt_ask_first_sec: 20
+  # SCENE-MEASURED-ON-MAIN: runs of today's scene on today's main, asked for per round. One run is ten passes on one server (up to 20 min) and 47 cells
+  # wait (12-28): three a round are done in half a day and leave the desk to the runs at landed heads.
+  scene_on_main_ask_max: 3
+  scene_on_main_try_max: 3  # the same text of a scene, per cell: a scene that runs half the repository is overtaken by main again and again
+  scene_on_main_files_max: 500  # a scene that runs more files gets no run on main: one of them changes before the run is read. The judge names what the scene proof lacks
   # JUDGE-LANDED-RED-REMEASURE: a landed head whose receipt holds a failure is measured again, at most this often (one per e4_retry_min)
   receipt_remeasure_max: 3
   main_receipt_ask_max: 3 # source: #55185
@@ -231,6 +242,9 @@ supervises:
 # tick only watches its lag. The KPIs above (greens_per_hour · judge_queue_median_wait …) stay the visible per-thread numbers —
 # the shared kind writes them into last-tick.json (kpis[].from). stall_after_min without a tick → one RUN-DOCTOR incident (the
 # same agent-agnostic watcher as the GUARDIAN wave2 precedent — no butler-specific TS).
+# FULL-ROUND-IS-WATCHED (12-28: no full round ended for 47 min and nobody was told — each one-cell run renews state.json lastTickAt, which the thread watch
+# also reads). RUN-DOCTOR watches the report of the full round alone. A round ends every 20–25 min; 40 = one round was lost. The card goes to the L0.
+stall_watch: { file: last-tick.json, stall_after_min: 40, incident_owner: OP }
 threads:
   incident_owner: RUN-DOCTOR
   stall_after_min: 15            # JUDGE-BUTLER-E4-NOCOMMAND-STALL: a restart must tick again within 15 min

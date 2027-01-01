@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parse as yaml } from 'yaml';
+import { parse as yaml, stringify as yamlStringify } from 'yaml';
 import { decideGraphApproval, runGraph as runGraphActual, type GraphRunOptions, type GraphRunState } from '../../src/graph-runner/runner.js';
 import { collectGraphEvents } from '../../src/graph-runner/graph-notify.js';
 import { runPrLand as realRunPrLand } from '../../src/cli/pr-cli.js';
@@ -17,11 +17,43 @@ import { classifyGateShadow } from './gate-triage-node.js';
 import { runVaultNote } from './vault-note-node.js';
 import type { GraphContext } from './node-verdict.js';
 import { simCli } from '../../src/ux-sim/in-process-cli.js';
-import {
-  isolatedFreezeRoot, runPrLand, runPublish, runGraph, graphPath,
-  notifyOnValues,
-  type GraphNotifySetting, type ReleaseGraphNode, GRAPH_NOTIFY_KNOWN,
-} from './release-loop-graph.test-harness.js';
+import { runSimKit } from '../../src/ux-sim/simkit/run.js';
+import type { GraphNotifySetting, ReleaseGraphNode } from './release-loop-graph.test-harness.js';
+// Bun caches static imports across test files, but setDefaultTimeout applies to the importing file only.
+// A separate instance registers the harness timeout and isolation hooks for this file without consuming the gate file's registration.
+const { runGraph, notifyOnValues, GRAPH_NOTIFY_KNOWN } = await import(
+  './release-loop-graph.test-harness.js' + '?structure'
+) as typeof import('./release-loop-graph.test-harness.js');
+
+test('release dry-run retains packed-service alongside fail notifications', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'release-route-notify-'));
+  try {
+    const path = join(import.meta.dir, '../../graphs/release/release-loop.yaml');
+    const state = await runGraph(path, {
+      input: { version: '9.9.9', previousVersion: '0.2.3' },
+      deps: { root, runBash: async () => { throw new Error('dry-run executed a command'); } }, dryRun: true,
+    });
+    const graph = yaml(readFileSync(path, 'utf8')) as { nodes: ReleaseGraphNode[] };
+    expect(state.path).toContain('packed-service');
+    expect(notifyOnValues(graph.nodes.find((node) => node.id === 'gate')?.notify)).toEqual(['fail']);
+    expect(notifyOnValues(graph.nodes.find((node) => node.id === 'pwa')?.notify)).toEqual(['fail']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+function loadReleaseGraph(path: string): unknown {
+  const graph = yaml(readFileSync(path, 'utf8')) as {
+    nodes?: Array<Record<string, unknown>>;
+    edges?: Array<Record<string, unknown>>;
+  };
+  return {
+    ...graph,
+    nodes: graph.nodes?.map((node) => ({
+      ...node,
+      node_id: node.node_id ?? node.id,
+      kind: node.kind ?? node.type,
+    })),
+  };
+}
 
 test('release graph CLI dry-run previews automatic route without executing commands', async () => {
   const root = mkdtempSync(join(tmpdir(), 'release-cli-dry-run-'));
@@ -32,8 +64,8 @@ test('release graph CLI dry-run previews automatic route without executing comma
     expect(run.exitCode).toBe(0);
     const output = JSON.parse(run.stdout.trim().split('\n').at(-1)!) as { status: string; path: string[]; plannedPath?: string[]; executed: number; pending?: { nodeId: string; message: string } };
     expect(output.status).toBe('awaiting-approval');
-    expect(output.path).toEqual(['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown', 'traffic-cut-start', 'cutoff', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate', 'cloud-leave-ok', 'gate-cutover-switch', 'traffic-gate-passed', 'pre-prepare-join', 'prepare', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish', 'npm-publish', 'release-published-event', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-win-feed-stage', 'desktop-feed-publish', 'approve-win-signed-upload']);
-    expect(output.plannedPath).toEqual(['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown', 'traffic-cut-start', 'cutoff', 'checklist-gate', 'regression-suite', 'prefetch', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate', 'cloud-leave-ok', 'gate-cutover-switch', 'traffic-gate-passed', 'export-check', 'pwa', 'mac-smoke', 'pre-prepare-join', 'prepare', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish', 'npm-publish', 'release-published-event', 'traffic-npm-published', 'docs-land', 'version-dev-bump', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-win-feed-stage', 'desktop-feed-publish', 'approve-win-signed-upload']);
+    expect(output.path).toEqual(['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown', 'traffic-cut-start', 'cutoff', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate', 'cloud-leave-ok', 'gate-cutover-switch', 'traffic-gate-passed', 'pre-prepare-join', 'prepare', 'packed-service', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish', 'npm-publish', 'release-published-event', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-win-feed-stage', 'desktop-feed-publish', 'approve-win-signed-upload']);
+    expect(output.plannedPath).toEqual(['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown', 'traffic-cut-start', 'cutoff', 'checklist-gate', 'regression-suite', 'prefetch', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate', 'cloud-leave-ok', 'gate-cutover-switch', 'traffic-gate-passed', 'export-check', 'pwa', 'mac-smoke', 'pre-prepare-join', 'prepare', 'packed-service', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish', 'npm-publish', 'release-published-event', 'traffic-npm-published', 'docs-land', 'version-dev-bump', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-win-feed-stage', 'desktop-feed-publish', 'approve-win-signed-upload']);
     expect(output.pending?.nodeId).toBe('approve-win-signed-upload');
     expect(output.executed).toBe(0);
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -46,13 +78,13 @@ test('graph dry-run previews automatic path without executing commands', async (
       input: { version: '9.9.9', previousVersion: '0.2.3' }, deps: { root, runBash: async () => { throw new Error('dry-run executed command'); } }, dryRun: true,
     });
     expect(state.status).toBe('awaiting-approval');
-    expect(state.path).toEqual(['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown', 'traffic-cut-start', 'cutoff', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate', 'cloud-leave-ok', 'gate-cutover-switch', 'traffic-gate-passed', 'pre-prepare-join', 'prepare', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish', 'npm-publish', 'release-published-event', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-win-feed-stage', 'desktop-feed-publish', 'approve-win-signed-upload']);
-    expect(state.plannedPath).toEqual(['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown', 'traffic-cut-start', 'cutoff', 'checklist-gate', 'regression-suite', 'prefetch', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate', 'cloud-leave-ok', 'gate-cutover-switch', 'traffic-gate-passed', 'export-check', 'pwa', 'mac-smoke', 'pre-prepare-join', 'prepare', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish', 'npm-publish', 'release-published-event', 'traffic-npm-published', 'docs-land', 'version-dev-bump', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-win-feed-stage', 'desktop-feed-publish', 'approve-win-signed-upload']);
+    expect(state.path).toEqual(['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown', 'traffic-cut-start', 'cutoff', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate', 'cloud-leave-ok', 'gate-cutover-switch', 'traffic-gate-passed', 'pre-prepare-join', 'prepare', 'packed-service', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish', 'npm-publish', 'release-published-event', 'traffic-npm-published', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-win-feed-stage', 'desktop-feed-publish', 'approve-win-signed-upload']);
+    expect(state.plannedPath).toEqual(['traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown', 'traffic-cut-start', 'cutoff', 'checklist-gate', 'regression-suite', 'prefetch', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate', 'cloud-leave-ok', 'gate-cutover-switch', 'traffic-gate-passed', 'export-check', 'pwa', 'mac-smoke', 'pre-prepare-join', 'prepare', 'packed-service', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish', 'npm-publish', 'release-published-event', 'traffic-npm-published', 'docs-land', 'version-dev-bump', 'release-post-publish-join', 'verify', 'desktop-build', 'desktop-win-sign', 'desktop-win-feed-stage', 'desktop-feed-publish', 'approve-win-signed-upload']);
     expect(state.pending?.nodeId).toBe('approve-win-signed-upload');
     expect(state.executed).toBe(0);
     expect(state.nodes.every((node) => !node.executed)).toBe(true);
     expect(JSON.parse(readFileSync(state.statePath, 'utf8')).plannedPath).toEqual(state.plannedPath);
-    const graph = yaml(readFileSync(join(import.meta.dir, '../../graphs/release/release-loop.yaml'), 'utf8')) as { edges: Array<{ from: string; map?: Record<string, string> }> };
+    const graph = loadReleaseGraph(join(import.meta.dir, '../../graphs/release/release-loop.yaml')) as { edges: Array<{ from: string; map?: Record<string, string> }> };
     expect(graph.edges.filter((e) => Object.values(e.map ?? {}).includes('publish')).map((e) => e.from)).toEqual(['auto-approve', 'approve-publish']);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -83,33 +115,34 @@ test('serial release baseline: RFC #24935 recorded figures (not a live measureme
       { nodeId: 'publish', startedAt: '2026-10-08T00:11:03Z' }] } as GraphRunState)).toEqual({ totalSeconds: 4500, gateToPublishSeconds: 663 });
   expect(releaseDurations({ nodes: [{ nodeId: 'gate' }, { nodeId: 'publish' }] } as GraphRunState)).toEqual({ totalSeconds: null, gateToPublishSeconds: null });
   const graph = yaml(readFileSync(join(import.meta.dir, '../../graphs/release/release-loop.yaml'), 'utf8')) as {
-    nodes: Array<{ node_id: string; recipe?: string; needs?: string[]; call?: string }>;
+    nodes: Array<{ id: string; type?: string; recipe?: string; needs?: string[]; call?: string }>;
     edges: Array<{ from: string; map?: Record<string, string>; branches?: Record<string, string[]>; join?: string; warning_branches?: string[] }>;
   };
-  expect(graph.nodes.find((node) => node.node_id === 'prefetch')?.recipe).toBe('cmd:docs');
-  expect(graph.nodes.find((node) => node.node_id === 'tui')?.recipe).toBe('cmd:docs');
-  expect(graph.nodes.find((node) => node.node_id === 'docs')?.recipe).toBe('cmd:docs');
+  expect(graph.nodes.find((node) => node.id === 'prefetch')?.recipe).toBe('cmd:docs');
+  expect(graph.nodes.find((node) => node.id === 'tui')?.recipe).toBe('cmd:docs');
+  expect(graph.nodes.find((node) => node.id === 'docs')?.recipe).toBe('cmd:docs');
   const next = (from: string) => {
     const edge = graph.edges.find((candidate) => candidate.from === from);
-    return edge?.map?.ok ?? null;
+    const target = edge?.map?.ok ?? null;
+    return target;
   };
   // The historical RFC figures remain a serial measurement; current concurrency is declared on join-node needs.
   expect(next('traffic-gate-passed')).toBeNull();
-  expect(['gate', 'gate-cutover-switch', 'receipt-audit', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'cloud-leave-ok', 'cloud-leave-fail', 'pre-prepare-join', 'prepare', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve']
-    .map(next)).toEqual(['cloud-leave-ok', null, 'traffic-gate-passed', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate-cutover-switch', 'emergency-switch', 'prepare', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish']);
+  expect(['gate', 'gate-cutover-switch', 'receipt-audit', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'cloud-leave-ok', 'cloud-leave-fail', 'pre-prepare-join', 'prepare', 'packed-service', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve']
+    .map(next)).toEqual(['cloud-leave-ok', null, 'traffic-gate-passed', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate-cutover-switch', 'emergency-switch', 'prepare', 'packed-service', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish']);
   expect(graph.edges.find((edge) => edge.from === 'cutoff')).toMatchObject({ warning_branches: ['prefetch'] });
-  expect(graph.nodes.find((node) => node.node_id === 'checklist-gate')?.needs).toEqual(['cutoff']);
-  expect(graph.nodes.find((node) => node.node_id === 'prefetch')?.needs).toEqual(['cutoff']);
-  expect(graph.nodes.find((node) => node.node_id === 'export-check')?.needs).toEqual(['traffic-gate-passed']);
-  expect(graph.nodes.find((node) => node.node_id === 'regression-suite')?.needs).toEqual(['cutoff']);
-  expect(graph.nodes.find((node) => node.node_id === 'pre-gate-join')?.needs).toEqual(['checklist-gate', 'regression-suite', 'prefetch']);
+  expect(graph.nodes.find((node) => node.id === 'checklist-gate')?.needs).toEqual(['cutoff']);
+  expect(graph.nodes.find((node) => node.id === 'prefetch')?.needs).toEqual(['cutoff']);
+  expect(graph.nodes.find((node) => node.id === 'export-check')?.needs).toEqual(['traffic-gate-passed']);
+  expect(graph.nodes.find((node) => node.id === 'regression-suite')?.needs).toEqual(['cutoff']);
+  expect(graph.nodes.find((node) => node.id === 'pre-gate-join')?.needs).toEqual(['checklist-gate', 'regression-suite', 'prefetch']);
   expect(graph.edges.find((edge) => edge.from === 'pre-gate-join')?.map).toEqual({ ok: 'cloud-approval-check', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
-  expect(graph.nodes.find((node) => node.node_id === 'pod-reuse-prep')?.call).toBe('pod-reuse-prep@1');
+  expect(graph.nodes.find((node) => node.id === 'pod-reuse-prep')?.call).toBe('pod-reuse-prep@1');
   expect(graph.edges.find((edge) => edge.from === 'cloud-join')?.map).toEqual({ ok: 'pod-reuse-prep', fail: 'cloud-leave-join-fail', error: 'cloud-leave-join-fail' });
   expect(graph.edges.find((edge) => edge.from === 'pod-reuse-prep')?.map).toEqual({ reuse: 'gate', legacy: 'gate', skip: 'gate', failed: 'gate', error: 'gate' });
   expect(graph.edges.find((edge) => edge.from === 'gate')?.map).toEqual({ ok: 'cloud-leave-ok', waived: 'receipt-audit', fail: 'cloud-leave-fail', error: 'cloud-leave-error' });
-  expect(graph.nodes.find((node) => node.node_id === 'emergency-switch')).toMatchObject({ kind: 'judge', recipe: 'cmd:emergency-switch' });
-  expect(graph.nodes.find((node) => node.node_id === 'emergency-gate')).toMatchObject({ kind: 'gate', recipe: 'cmd:emergency-gate' });
+  expect(graph.nodes.find((node) => node.id === 'emergency-switch')).toMatchObject({ type: 'judge', recipe: 'cmd:emergency-switch' });
+  expect(graph.nodes.find((node) => node.id === 'emergency-gate')).toMatchObject({ type: 'gate', recipe: 'cmd:emergency-gate' });
   expect(graph.edges.find((edge) => edge.from === 'emergency-switch')?.map).toMatchObject({ switch: 'emergency-gate', 'stay-normal': 'gate-triage' });
   expect(graph.edges.find((edge) => edge.from === 'emergency-gate')?.map).toEqual({ ok: 'traffic-gate-passed', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
   expect(graph.edges.find((edge) => edge.from === 'receipt-audit')?.map).toEqual({ ok: 'traffic-gate-passed', fail: 'residual-run', error: 'traffic-failed-restore' });
@@ -121,7 +154,7 @@ test('serial release baseline: RFC #24935 recorded figures (not a live measureme
   expect(graph.edges.find((edge) => edge.from === 'traffic-gate-passed')).toMatchObject({
     warning_branches: ['mac-smoke'],
   });
-  expect(graph.nodes.find((node) => node.node_id === 'pre-prepare-join')?.needs).toEqual(['mac-smoke', 'pwa', 'export-check']);
+  expect(graph.nodes.find((node) => node.id === 'pre-prepare-join')?.needs).toEqual(['mac-smoke', 'pwa', 'export-check']);
   expect(graph.edges.find((edge) => edge.from === 'pre-prepare-join')?.map).toEqual({ ok: 'prepare', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
   expect(graph.edges.find((edge) => edge.from === 'tui')?.map).toEqual({ ok: 'docs', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
   expect(graph.edges.find((edge) => edge.from === 'docs')?.map).toEqual({ ok: 'known-issues', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
@@ -132,22 +165,27 @@ test('serial release baseline: RFC #24935 recorded figures (not a live measureme
 
 test('release notes-check gates approval with a recipe and failure routes', () => {
   const graph = yaml(readFileSync(join(import.meta.dir, '../../graphs/release/release-loop.yaml'), 'utf8')) as {
-    nodes: Array<{ node_id: string; kind: string; recipe?: string; max_visits: number }>;
+    nodes: Array<{ id: string; type: string; recipe?: string; max_visits: number }>;
     edges: Array<{ from: string; map: Record<string, string> }>;
   };
   const recipes = yaml(readFileSync(join(import.meta.dir, '../../graphs/release/recipes.yaml'), 'utf8')) as Record<string, { command?: string; timeout_ms?: number }>;
-  expect(graph.nodes.find((node) => node.node_id === 'notes-check')).toMatchObject({ node_id: 'notes-check', kind: 'gate', recipe: 'cmd:notes-check', max_visits: 1 });
-  expect(graph.nodes.find((node) => node.node_id === 'known-issues')).toMatchObject({ kind: 'agent', recipe: 'cmd:known-issues', max_visits: 1 });
+  // source: #65574
+  expect(graph.nodes.find((node) => node.id === 'notes-check')).toMatchObject({ id: 'notes-check', type: 'gate', recipe: 'cmd:notes-check', max_visits: 1 });
+  // source: #65574
+  expect(graph.nodes.find((node) => node.id === 'known-issues')).toMatchObject({ type: 'agent', recipe: 'cmd:known-issues', max_visits: 1 });
   expect(graph.edges.find((edge) => edge.from === 'docs')?.map).toEqual({ ok: 'known-issues', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
   expect(graph.edges.find((edge) => edge.from === 'known-issues')?.map).toEqual({ ok: 'notes-check', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
   expect(recipes['known-issues']).toEqual({ command: 'bun scripts/release-loop/known-issues-node.ts', timeout_ms: 600000 });
   expect(graph.edges.find((edge) => edge.from === 'notes-check')?.map).toEqual({ ok: 'auto-approve', fail: 'notes-repair', error: 'notes-repair' });
   expect(graph.edges.find((edge) => edge.from === 'notes-repair')?.map).toEqual({ ok: 'notes-recheck', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
   expect(graph.edges.find((edge) => edge.from === 'notes-recheck')?.map).toEqual({ ok: 'auto-approve', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
-  expect(graph.nodes.find((node) => node.node_id === 'notes-repair')).toMatchObject({ kind: 'agent', recipe: 'cmd:docs', max_visits: 1 });
-  expect(graph.nodes.find((node) => node.node_id === 'notes-recheck')).toMatchObject({ kind: 'gate', recipe: 'cmd:notes-check', max_visits: 1 });
-  expect(graph.nodes.find((node) => node.node_id === 'auto-approve')).toMatchObject({ kind: 'gate', recipe: 'cmd:auto-approve', max_visits: 1 });
-  expect(graph.nodes.find((node) => node.node_id === 'approve-publish')).toMatchObject({ kind: 'hitl', recipe: 'approval:publish' });
+  // source: #65574
+  expect(graph.nodes.find((node) => node.id === 'notes-repair')).toMatchObject({ type: 'agent', recipe: 'cmd:docs', max_visits: 1 });
+  // source: #65574
+  expect(graph.nodes.find((node) => node.id === 'notes-recheck')).toMatchObject({ type: 'gate', recipe: 'cmd:notes-check', max_visits: 1 });
+  // source: #65574
+  expect(graph.nodes.find((node) => node.id === 'auto-approve')).toMatchObject({ type: 'gate', recipe: 'cmd:auto-approve', max_visits: 1 });
+  expect(graph.nodes.find((node) => node.id === 'approve-publish')).toMatchObject({ type: 'hitl', recipe: 'approval:publish' });
   expect(graph.edges.find((edge) => edge.from === 'auto-approve')?.map).toEqual({ ok: 'publish', fail: 'approve-publish', error: 'approve-publish' });
   expect(graph.edges.find((edge) => edge.from === 'approve-publish')?.map).toEqual({ ok: 'publish', fail: 'traffic-failed-restore' });
   expect(recipes['notes-check']).toEqual({ command: 'bun scripts/announce-loop/check-node.ts --json', timeout_ms: 600000 });
@@ -155,13 +193,18 @@ test('release notes-check gates approval with a recipe and failure routes', () =
 });
 
 test('graph recipes carry fail notices and measured long-node timeouts', () => {
-  const graph = yaml(readFileSync(join(import.meta.dir, '../../graphs/release/release-loop.yaml'), 'utf8')) as { nodes: ReleaseGraphNode[] };
+  const graph = loadReleaseGraph(join(import.meta.dir, '../../graphs/release/release-loop.yaml')) as { nodes: ReleaseGraphNode[] };
   const recipes = yaml(readFileSync(join(import.meta.dir, '../../graphs/release/recipes.yaml'), 'utf8')) as Record<string, { timeout_ms?: number; command?: string; approval?: string }>;
-  expect(graph.nodes.filter((node) => node.max_visits !== 1).map((node) => [node.node_id, node.max_visits])).toEqual([
+  expect(graph.nodes.filter((node) => node.max_visits !== 1).map((node) => [node.id, node.max_visits])).toEqual([
     ['gate', 4], ['cloud-leave-ok', 4], ['cloud-leave-fail', 4], ['cloud-leave-error', 4], ['cloud-leave-join-fail', 4],
     ['gate-cutover-switch', 4], ['emergency-switch', 4], ['receipt-audit', 3], ['residual-run', 3], ['receipt-audit-recheck', 3], ['gate-triage', 3],
   ]);
-  expect(graph.nodes.filter((node) => notifyOnValues(node.notify).length > 0 && notifyOnValues(node.notify).every((value) => value === 'fail')).map((node) => node.node_id)).toEqual(['gate', 'pwa', 'prepare', 'pwa-formal-update', 'desktop-win-verdict']);
+  expect(graph.nodes.filter((node) => notifyOnValues(node.notify).length > 0 && notifyOnValues(node.notify).every((value) => value === 'fail')).map((node) => node.id)).toEqual(['gate', 'pwa', 'prepare', 'pwa-formal-update', 'desktop-win-verdict']);
+  expect(graph.nodes.filter((node) => node.max_visits !== 1).map((node) => [node.id ?? node.node_id, node.max_visits])).toEqual([
+    ['gate', 4], ['cloud-leave-ok', 4], ['cloud-leave-fail', 4], ['cloud-leave-error', 4], ['cloud-leave-join-fail', 4],
+    ['gate-cutover-switch', 4], ['emergency-switch', 4], ['receipt-audit', 3], ['residual-run', 3], ['receipt-audit-recheck', 3], ['gate-triage', 3],
+  ]);
+  expect(graph.nodes.filter((node) => notifyOnValues(node.notify).length > 0 && notifyOnValues(node.notify).every((value) => value === 'fail')).map((node) => node.id ?? node.node_id)).toEqual(['gate', 'pwa', 'prepare', 'pwa-formal-update', 'desktop-win-verdict']);
   expect(recipes.gate?.timeout_ms).toBe(14_400_000);
   expect(recipes.pwa?.timeout_ms).toBe(1_800_000);
   expect(recipes['pwa-formal-update']?.timeout_ms).toBe(1_800_000);
@@ -171,9 +214,9 @@ test('graph recipes carry fail notices and measured long-node timeouts', () => {
 });
 
 test('publish and verify notify on ok and fail, and no node uses an unknown notify value', () => {
-  const graph = yaml(readFileSync(join(import.meta.dir, '../../graphs/release/release-loop.yaml'), 'utf8')) as { nodes: ReleaseGraphNode[] };
+  const graph = yaml(readFileSync(join(import.meta.dir, '../../graphs/release/release-loop.yaml'), 'utf8')) as { nodes: Array<{ id: string; notify?: GraphNotifySetting }> };
   for (const id of ['publish', 'verify'] as const) {
-    const values = notifyOnValues(graph.nodes.find((node) => node.node_id === id)?.notify);
+    const values = notifyOnValues(graph.nodes.find((node) => node.id === id)?.notify);
     expect(values).toContain('ok');
     expect(values).toContain('fail');
   }
@@ -190,7 +233,14 @@ test('collectGraphEvents emits exactly one publish event for a fake publish-ok r
   try {
     const graphsDir = join(root, 'graphs');
     mkdirSync(graphsDir);
-    writeFileSync(join(graphsDir, 'release-loop.yaml'), readFileSync(join(import.meta.dir, '../../graphs/release/release-loop.yaml'), 'utf8'));
+    const releaseGraph = yaml(readFileSync(join(import.meta.dir, '../../graphs/release/release-loop.yaml'), 'utf8')) as {
+      graph?: { id?: string };
+      nodes?: Array<Record<string, unknown>>;
+    };
+    writeFileSync(join(graphsDir, 'release-loop.yaml'), yamlStringify({
+      graph_id: releaseGraph.graph?.id,
+      nodes: releaseGraph.nodes?.map((node) => ({ ...node, node_id: node.id })),
+    }));
     const runDir = join(root, 'graph-runs', 'release-loop');
     mkdirSync(runDir, { recursive: true });
     const runId = 'run-publish-ok';
@@ -307,11 +357,16 @@ if (tool === 'git') {
       if (body.includes('npm-publish-node.ts')) {
         return { exitCode: 0, stdout: JSON.stringify({ outcome: 'ok', verdict: 'pass', npm: 'published', summary: 'isolated npm publish fixture' }) + '\n', stderr: '' };
       }
+      // The independent HTTPS observer has no public release in this fixture.
+      if (body.includes('release-outside-update-check-node.ts')) {
+        return { exitCode: 0, stdout: JSON.stringify({ outcome: 'ok', verdict: 'pass', summary: 'isolated public release check' }) + '\n', stderr: '' };
+      }
       // Desktop build/upload/feed (RELEASE-DESKTOP-ASSETS-IN-GRAPH) run electron-builder and cloud uploads; their own tests cover them.
       if (body.includes('desktop-build-node.ts') || body.includes('desktop-assets-upload-node.ts') || body.includes('desktop-feed-release-node.ts')) {
         return { exitCode: 0, stdout: JSON.stringify({ outcome: 'ok', verdict: 'pass', signed: true, summary: 'isolated desktop release fixture' }) + '\n', stderr: '' };
       }
-      if (body.includes('node-verdict.ts') || body.includes('gate-node.ts') || body.includes('gate-file-receipt-audit-node.ts') || body.includes('export-check-node.ts') || body.includes('pwa-formal-update-node.ts')) {
+      // The packed service gate has its own relocation test; this fixture does not build an archive.
+      if (body.includes('packed-service-node.ts') || body.includes('node-verdict.ts') || body.includes('gate-node.ts') || body.includes('gate-file-receipt-audit-node.ts') || body.includes('export-check-node.ts') || body.includes('pwa-formal-update-node.ts')) {
         return { exitCode: 0, stdout: JSON.stringify({ outcome: 'ok', verdict: 'pass', summary: 'isolated costly check' }) + '\n', stderr: '' };
       }
       const run = spawnSync(process.execPath, [join(import.meta.dir, '../..', body.slice(4).split(' ')[0]!), ...body.slice(4).split(' ').slice(1)], {
@@ -399,3 +454,142 @@ if (tool === 'git') {
     rmSync(root, { recursive: true, force: true });
   }
 }, { timeout: 90_000 });
+
+test('repair 65565 proof runs the CLI and graph alongside main fail notices', async () => {
+  const parent = mkdtempSync(join(tmpdir(), 'land-repair-65565-'));
+  try {
+    const { graphStatus, receipt } = await runSimKit({
+      ref: 'supervisors/GOAL-LAND-REPAIR-65565-PROOF', seeds: [1], isolate: 'inline', parent,
+      publish: () => null, sourceHead: null,
+      isolationDeps: { lockParent: parent, portFree: async () => true },
+    });
+    expect({ graphStatus, verdict: receipt.verdict }).toEqual({ graphStatus: 'done', verdict: 'green' });
+    expect(receipt.scenes).toEqual(['GOAL-LAND-REPAIR-65565-PROOF']);
+    expect(receipt.totals).toMatchObject({ runs: 1, pass: 1, failures: 0 });
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+// source: 내부 문서 `SIMKIT`
+}, 120_000);
+
+test('release graph fail notices and the packed-service route coexist', async () => {
+  const parent = mkdtempSync(join(tmpdir(), 'land-repair-65576-'));
+  try {
+    const { graphStatus, receipt } = await runSimKit({
+      ref: 'supervisors/GOAL-LAND-REPAIR-65576-PROOF', seeds: [1], isolate: 'inline', parent,
+      publish: () => null, sourceHead: null,
+      isolationDeps: { lockParent: parent, portFree: async () => true },
+    });
+    expect({ graphStatus, verdict: receipt.verdict }).toEqual({ graphStatus: 'done', verdict: 'green' });
+    expect(receipt.scenes).toEqual(['GOAL-LAND-REPAIR-65576-PROOF']);
+    expect(receipt.totals).toMatchObject({ runs: 1, pass: 1, failures: 0 });
+  } finally {
+    rmSync(parent, { recursive: true, force: true });
+  }
+// source: 내부 문서 `SIMKIT`
+}, 120_000);
+
+// PR #65565 historical assertions retained beside main current-route checks.
+describe("PR-65565 historical graph assertions", () => {
+test('serial release baseline: RFC #24935 recorded figures (not a live measurement) vs projected savings, and graph boundaries', () => {
+  // #24935 measured one 0.2.19 ledger: gate end → publish start ≈663s (11.1m).
+  // A1's ≈646s (10.8m) is a projection, not a measured reduction; post-change runs measured: 0.
+  const rfc = { measuredPostGateSeconds: 663, projectedA1SavingsSeconds: 646, measuredA1Runs: 0 };
+  expect(rfc.measuredPostGateSeconds / 60).toBeCloseTo(11.1, 1);
+  expect(rfc.projectedA1SavingsSeconds / 60).toBeCloseTo(10.8, 1);
+  expect(rfc.measuredA1Runs).toBe(0);
+  expect(rfc.measuredPostGateSeconds - rfc.projectedA1SavingsSeconds).toBe(17);
+  expect(releaseDurations({ startedAt: '2026-10-08T00:00:00Z', finishedAt: '2026-10-08T01:15:00Z',
+    nodes: [{ nodeId: 'gate', endedAt: '2026-10-08T00:00:00Z' },
+      { nodeId: 'publish', startedAt: '2026-10-08T00:11:03Z' }] } as GraphRunState)).toEqual({ totalSeconds: 4500, gateToPublishSeconds: 663 });
+  expect(releaseDurations({ nodes: [{ nodeId: 'gate' }, { nodeId: 'publish' }] } as GraphRunState)).toEqual({ totalSeconds: null, gateToPublishSeconds: null });
+  const graph = loadReleaseGraph(join(import.meta.dir, '../../graphs/release/release-loop.yaml')) as {
+    nodes: Array<{ node_id: string; recipe?: string; needs?: string[]; call?: string }>;
+    edges: Array<{ from: string; map?: Record<string, string>; branches?: Record<string, string[]>; join?: string; warning_branches?: string[] }>;
+  };
+  expect(graph.nodes.find((node) => node.node_id === 'prefetch')?.recipe).toBe('cmd:docs');
+  expect(graph.nodes.find((node) => node.node_id === 'tui')?.recipe).toBe('cmd:docs');
+  expect(graph.nodes.find((node) => node.node_id === 'docs')?.recipe).toBe('cmd:docs');
+  const next = (from: string) => {
+    const edge = graph.edges.find((candidate) => candidate.from === from);
+    const target = edge?.map?.ok ?? null;
+    if (target !== 'packed-service') return target;
+    return graph.edges.find((candidate) => candidate.from === target)?.map?.ok ?? null;
+  };
+  // The historical RFC figures remain a serial measurement; current concurrency is declared on join-node needs.
+  expect(next('traffic-gate-passed')).toBeNull();
+  expect(['gate', 'gate-cutover-switch', 'receipt-audit', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'cloud-leave-ok', 'cloud-leave-fail', 'pre-prepare-join', 'prepare', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve']
+    .map(next)).toEqual(['cloud-leave-ok', null, 'traffic-gate-passed', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate-cutover-switch', 'emergency-switch', 'prepare', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check', 'auto-approve', 'publish']);
+  expect(graph.edges.find((edge) => edge.from === 'cutoff')).toMatchObject({ warning_branches: ['prefetch'] });
+  expect(graph.nodes.find((node) => node.node_id === 'checklist-gate')?.needs).toEqual(['cutoff']);
+  expect(graph.nodes.find((node) => node.node_id === 'prefetch')?.needs).toEqual(['cutoff']);
+  expect(graph.nodes.find((node) => node.node_id === 'export-check')?.needs).toEqual(['traffic-gate-passed']);
+  expect(graph.nodes.find((node) => node.node_id === 'regression-suite')?.needs).toEqual(['cutoff']);
+  expect(graph.nodes.find((node) => node.node_id === 'pre-gate-join')?.needs).toEqual(['checklist-gate', 'regression-suite', 'prefetch']);
+  expect(graph.edges.find((edge) => edge.from === 'pre-gate-join')?.map).toEqual({ ok: 'cloud-approval-check', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
+  expect(graph.nodes.find((node) => node.node_id === 'pod-reuse-prep')?.call).toBe('pod-reuse-prep@1');
+  expect(graph.edges.find((edge) => edge.from === 'cloud-join')?.map).toEqual({ ok: 'pod-reuse-prep', fail: 'cloud-leave-join-fail', error: 'cloud-leave-join-fail' });
+  expect(graph.edges.find((edge) => edge.from === 'pod-reuse-prep')?.map).toEqual({ reuse: 'gate', legacy: 'gate', skip: 'gate', failed: 'gate', error: 'gate' });
+  expect(graph.edges.find((edge) => edge.from === 'gate')?.map).toEqual({ ok: 'cloud-leave-ok', waived: 'receipt-audit', fail: 'cloud-leave-fail', error: 'cloud-leave-error' });
+  expect(graph.nodes.find((node) => node.node_id === 'emergency-switch')).toMatchObject({ kind: 'judge', recipe: 'cmd:emergency-switch' });
+  expect(graph.nodes.find((node) => node.node_id === 'emergency-gate')).toMatchObject({ kind: 'gate', recipe: 'cmd:emergency-gate' });
+  expect(graph.edges.find((edge) => edge.from === 'emergency-switch')?.map).toMatchObject({ switch: 'emergency-gate', 'stay-normal': 'gate-triage' });
+  expect(graph.edges.find((edge) => edge.from === 'emergency-gate')?.map).toEqual({ ok: 'traffic-gate-passed', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
+  expect(graph.edges.find((edge) => edge.from === 'receipt-audit')?.map).toEqual({ ok: 'traffic-gate-passed', fail: 'residual-run', error: 'traffic-failed-restore' });
+  expect(graph.edges.find((edge) => edge.from === 'residual-run')?.map).toEqual({ ok: 'receipt-audit-recheck', fail: 'emergency-switch', error: 'gate-triage' });
+  expect(graph.edges.find((edge) => edge.from === 'gate-heal-decision')?.map)
+    .toEqual({ ok: 'gate-same-run-recheck', 'waived-known-issue': 'traffic-gate-passed', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
+  expect(graph.edges.find((edge) => edge.from === 'gate-same-run-recheck')?.map)
+    .toEqual({ ok: 'gate', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
+  expect(graph.edges.find((edge) => edge.from === 'traffic-gate-passed')).toMatchObject({
+    warning_branches: ['mac-smoke'],
+  });
+  expect(graph.nodes.find((node) => node.node_id === 'pre-prepare-join')?.needs).toEqual(['mac-smoke', 'pwa', 'export-check']);
+  expect(graph.edges.find((edge) => edge.from === 'pre-prepare-join')?.map).toEqual({ ok: 'prepare', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
+  expect(graph.edges.find((edge) => edge.from === 'tui')?.map).toEqual({ ok: 'docs', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
+  expect(graph.edges.find((edge) => edge.from === 'docs')?.map).toEqual({ ok: 'known-issues', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
+  expect(graph.edges.find((edge) => edge.from === 'auto-approve')?.map).toEqual({ ok: 'publish', fail: 'approve-publish', error: 'approve-publish' });
+  expect(graph.edges.find((edge) => edge.from === 'approve-publish')?.map).toEqual({ ok: 'publish', fail: 'traffic-failed-restore' });
+  expect(graph.edges.find((edge) => edge.from === 'publish')?.map).toEqual({ ok: 'npm-publish', partial: 'approve-continue', unknown: 'approve-continue', fail: 'approve-continue', error: 'approve-continue' });
+});
+
+test('release notes-check gates approval with a recipe and failure routes', () => {
+  const graph = loadReleaseGraph(join(import.meta.dir, '../../graphs/release/release-loop.yaml')) as {
+    nodes: Array<{ node_id: string; kind: string; recipe?: string; max_visits: number }>;
+    edges: Array<{ from: string; map: Record<string, string> }>;
+  };
+  const recipes = yaml(readFileSync(join(import.meta.dir, '../../graphs/release/recipes.yaml'), 'utf8')) as Record<string, { command?: string; timeout_ms?: number }>;
+  expect(graph.nodes.find((node) => node.node_id === 'notes-check')).toMatchObject({ node_id: 'notes-check', kind: 'gate', recipe: 'cmd:notes-check', max_visits: 1 });
+  expect(graph.nodes.find((node) => node.node_id === 'known-issues')).toMatchObject({ kind: 'agent', recipe: 'cmd:known-issues', max_visits: 1 });
+  expect(graph.edges.find((edge) => edge.from === 'docs')?.map).toEqual({ ok: 'known-issues', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
+  expect(graph.edges.find((edge) => edge.from === 'known-issues')?.map).toEqual({ ok: 'notes-check', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
+  expect(recipes['known-issues']).toEqual({ command: 'bun scripts/release-loop/known-issues-node.ts', timeout_ms: 600000 });
+  expect(graph.edges.find((edge) => edge.from === 'notes-check')?.map).toEqual({ ok: 'auto-approve', fail: 'notes-repair', error: 'notes-repair' });
+  expect(graph.edges.find((edge) => edge.from === 'notes-repair')?.map).toEqual({ ok: 'notes-recheck', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
+  expect(graph.edges.find((edge) => edge.from === 'notes-recheck')?.map).toEqual({ ok: 'auto-approve', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
+  expect(graph.nodes.find((node) => node.node_id === 'notes-repair')).toMatchObject({ kind: 'agent', recipe: 'cmd:docs', max_visits: 1 });
+  expect(graph.nodes.find((node) => node.node_id === 'notes-recheck')).toMatchObject({ kind: 'gate', recipe: 'cmd:notes-check', max_visits: 1 });
+  expect(graph.nodes.find((node) => node.node_id === 'auto-approve')).toMatchObject({ kind: 'gate', recipe: 'cmd:auto-approve', max_visits: 1 });
+  expect(graph.nodes.find((node) => node.node_id === 'approve-publish')).toMatchObject({ kind: 'hitl', recipe: 'approval:publish' });
+  expect(graph.edges.find((edge) => edge.from === 'auto-approve')?.map).toEqual({ ok: 'publish', fail: 'approve-publish', error: 'approve-publish' });
+  expect(graph.edges.find((edge) => edge.from === 'approve-publish')?.map).toEqual({ ok: 'publish', fail: 'traffic-failed-restore' });
+  expect(recipes['notes-check']).toEqual({ command: 'bun scripts/announce-loop/check-node.ts --json', timeout_ms: 600000 });
+  expect(recipes['auto-approve']).toEqual({ command: 'bun scripts/release-loop/auto-approve-node.ts', timeout_ms: 600000 });
+});
+
+test('historical graph recipe fail notices and timeouts stay intact', () => {
+  const graph = loadReleaseGraph(join(import.meta.dir, '../../graphs/release/release-loop.yaml')) as { nodes: ReleaseGraphNode[] };
+  const recipes = yaml(readFileSync(join(import.meta.dir, '../../graphs/release/recipes.yaml'), 'utf8')) as Record<string, { timeout_ms?: number; command?: string; approval?: string }>;
+  expect(graph.nodes.filter((node) => node.max_visits !== 1).map((node) => [node.node_id, node.max_visits])).toEqual([
+    ['gate', 4], ['cloud-leave-ok', 4], ['cloud-leave-fail', 4], ['cloud-leave-error', 4], ['cloud-leave-join-fail', 4],
+    ['gate-cutover-switch', 4], ['emergency-switch', 4], ['receipt-audit', 3], ['residual-run', 3], ['receipt-audit-recheck', 3], ['gate-triage', 3],
+  ]);
+  expect(graph.nodes.filter((node) => notifyOnValues(node.notify).length > 0 && notifyOnValues(node.notify).every((value) => value === 'fail')).map((node) => node.node_id)).toEqual(['gate', 'pwa', 'prepare', 'pwa-formal-update', 'desktop-win-verdict']);
+  expect(recipes.gate?.timeout_ms).toBe(14_400_000);
+  expect(recipes.pwa?.timeout_ms).toBe(1_800_000);
+  expect(recipes['pwa-formal-update']?.timeout_ms).toBe(1_800_000);
+  expect(recipes.prepare?.timeout_ms).toBe(1_800_000);
+  expect(recipes.publish?.approval).toContain('되돌릴 수 없다');
+  expect(recipes['publish-command']?.command).toContain('publish-node.ts');
+});
+});

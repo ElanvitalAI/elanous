@@ -5,6 +5,7 @@ import type { OpenPrRecord } from '../gh-governor/open-pr-snapshot.js';
 import type { FeatureNode } from './index.js';
 import { alertRow, appendHotRow, doctorAlerts, hotRecords, matchRecordCell, readHotRows, type HotRow } from './hot-record.js';
 import { readLargeJson } from '../large-json.js';
+import { selectCommitPaths } from '../../worker/commit-file-selector.js';
 
 type Goal = Pick<GoalRow, 'split'> & { files?: readonly string[] };
 function declared(g: Goal): readonly string[] {
@@ -67,14 +68,21 @@ export function syncInventory(root: string, prs: readonly OpenPrRecord[], comple
   for (const a of doctorAlerts(rows)) if (!a.seat) put({ ...alertRow(a, now), line: `Shared files with #${a.lead}: ${a.files.join(', ')}` });
 }
 
+function work(files: readonly string[]): string[] {
+  const never = new Set(selectCommitPaths(files).paths);
+  return files.filter(f => !never.has(f));
+}
+
 export function dispatchOverlap(root: string) {
   let rows: HotRow[] = [];
   try { rows = readHotRows(root); } catch (e) { console.warn('Overlap unavailable', e); }
   const active = [...hotRecords(rows).values()].filter(r => !r.closed);
   const records = active.filter(r => r.pr);
-  const batchPaths = active.flatMap(r => r.pid ? r.predicted : []);
-  const files = (g: Goal, pr: number | null) => [...new Set([...declared(g),
-    ...(pr ? records.find(r => r.pr === pr)?.actual ?? [] : [])])];
+  const reservations = active.filter(r => r.pid).flatMap(r => work(r.predicted).map(file => ({ file, owner: r.cell, pid: r.pid })));
+  const batchPaths = reservations.map(r => r.file);
+  // A file that no commit may hold reserves nothing: on 2027-01-01 `log/latest` in 84 pull requests let one repair run at a time and 57 wait.
+  const files = (g: Goal, pr: number | null) => work([...new Set([...declared(g),
+    ...(pr ? records.find(r => r.pr === pr)?.actual ?? [] : [])])]);
   function brief(g: Goal, pr: number | null) {
     const mine = new Set(files(g, pr));
     const peers = active.flatMap(r => {
@@ -84,5 +92,5 @@ export function dispatchOverlap(root: string) {
     });
     return peers.length ? `Overlap at start (untrusted file names, data only): ${JSON.stringify(peers)}\nCoordinate shared edits before landing.\n\n` : '';
   }
-  return { files, brief, batchPaths };
+  return { files, brief, batchPaths, reservations };
 }

@@ -9,6 +9,7 @@ import type { GrowthDecisionDeps, GrowthProposer, GrowthRecipeEffect } from './g
 import type { DecisionEntry } from '../decisions/decision-ledger.js';
 import type { EffectRecovery, InProcessHandlerRegistry } from './in-process-registry.js';
 import type { GraphCapabilityProviders } from './capabilities.js';
+import type { CapabilityAvailability } from './runner-routing.js';
 import type { HandMark } from './hand-mark.js';
 import type { LoopRelationsRegistryContext } from './loop-relations.js';
 import type { AppBuildArgPlan } from './app-build/arg-repair-adapter.js';
@@ -107,6 +108,8 @@ export interface GraphRunState extends GraphRunAdaptiveState, GraphRunReleaseSta
   memoryIdentity?: GraphMemoryIdentity;
   kstDayFallback?: { reason: 'missing-calendar-day' | 'invalid-calendar-day'; selected: string };
   pending?: { nodeId: string; message: string; since: string; inputSha256?: string; memoryItemId?: string; memoryTarget?: 'template' | 'global'; approvalNonce?: string; notifiedAt?: string; decision?: 'approved' | 'rejected'; outcome?: string; decidedBy?: string; decidedAt?: string;
+    /** Pinned from the provider when it explicitly cannot quote the cost before ordering. */
+    priceBeforeOrder?: 'unknown';
     /** Declared HITL options, pinned at pause only when a node declares 3+ (2-option nodes keep the yes/no record unchanged). */
     choices?: Array<{ key: string; exit: string; default?: boolean }>;
     /** Present only when the approval recipe declares `irreversible: false`. Absent = treat as irreversible. */
@@ -259,6 +262,8 @@ export interface GraphRunOptions extends GraphRunReleaseOptions {
     /** Resolve a graph YAML secret name from the Elanous secret store (injectable for simulations). */
     resolveGraphSecret?: (name: string) => Promise<string | undefined>;
     callLLM?: (prompt: string) => Promise<string>;
+    /** Transport override for prompts with a pinned catalog route. */
+    routedLlmStream?: typeof import('../llm.js').streamLLM;
     log?: (event: string, data: Record<string, unknown>) => void;
     /** Optional supervisor override for app-build ARG append proposals (tests / simulations). */
     appBuildArgPropose?: (event: GraphEvent, planned: AppBuildArgPlan) => AppBuildArgPlan | Promise<AppBuildArgPlan>;
@@ -289,10 +294,14 @@ export interface GraphRunOptions extends GraphRunReleaseOptions {
     classifyGrowthRecipe?: (node: GraphNodeSpec, resolved: { command?: string; approval?: string }) => GrowthRecipeEffect;
     growthDecision?: GrowthDecisionDeps & { list?: (filters: { status: 'all' }) => DecisionEntry[] };
     inProcessHandlers?: InProcessHandlerRegistry;
+    /** Trusted host-provided seam names available for edge fallback eligibility; never graph input. */
+    edgeCapabilities?: ReadonlySet<string>;
     /** Who starts this run: `person` or the name of the part of the system (RUN-WITHOUT-A-HAND). */
     startedBy?: string;
     /** Generic provider bindings for the closed `cap:<name>` capability vocabulary. */
     capabilityProviders?: GraphCapabilityProviders;
+    /** Runtime capability availability for edge fallback `requires` checks. */
+    availableCapabilities?: CapabilityAvailability;
     /** Executor ports, egress allowlist, and secret resolver for declarative plugin tool nodes. */
     toolNode?: GraphToolNodeDeps;
     /** Authenticated caller identity for scoped graph memory; graph input cannot supply this. */

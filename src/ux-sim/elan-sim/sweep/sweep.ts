@@ -111,11 +111,16 @@ export function sweepLive(p: SweepPolicy, o: { stateRoot: string; repoRoot?: str
   const sizes: SweepState['sizes'] = {};
   for (const r of readings) for (const f of r.files) sizes[f.path] = { bytes: f.bytes, at: o.now.toISOString() };
   // «?» = a ledger that exists and could not be read whole (not an Elan that keeps no cases.jsonl)
-  const unknown = readings.filter(r => r.unreadable || (r.kind === 'loop' && r.ticks === null && !r.noLedger)).map(r => r.id);
+  const unknown = readings.filter(
+    r => r.unreadable || (r.kind === 'loop' && !r.noLedger && (r.ticks === null || r.actions === null || r.breachTicks === null || r.breachZeroTicks === null)),
+  ).map(r => r.id);
+  const unknownLevels = readings.filter(r => r.level === null).map(r => r.id);
+  const unknownWriters = readings.filter(r => (r.unknownWriterTicks ?? 0) > 0).map(r => `${r.id}: ${r.unknownWriterTicks}`);
   const actionless = readings.filter(r => !r.retired && r.ticks !== null && r.ticks > 0 && r.actions === 0).map(r => r.address);
+  const gaps = [...(unknown.length ? [`«?» (ledger unreadable or tail short of the window): ${unknown.join(',')}`] : []), ...(unknownLevels.length ? [`«?» (agent level unreadable): ${unknownLevels.join(',')}`] : []), ...(unknownWriters.length ? [`unknown tick writer: ${unknownWriters.join(',')}`] : [])];
   return {
-    layer: 'live', status: unknown.length ? 'partial' : 'ok', why: unknown.length ? `«?» (ledger unreadable or tail short of the window): ${unknown.join(',')}` : null, findings,
-    seen: { elans: readings.length, loops: readings.filter(r => r.kind === 'loop').length, organs: readings.filter(r => r.kind === 'organ').length, unknown: unknown.length },
+    layer: 'live', status: gaps.length ? 'partial' : 'ok', why: gaps.length ? gaps.join(' · ') : null, findings,
+    seen: { elans: readings.length, loops: readings.filter(r => r.kind === 'loop').length, organs: readings.filter(r => r.kind === 'organ').length, unknown: unknown.length + unknownLevels.length + unknownWriters.length },
     carry: { sizes }, actionless,
   };
 }

@@ -1,13 +1,46 @@
-// CAPTAIN-ALONE — exercise the real captain and durable receipts on a simulated server.
+// CAPTAIN-ALONE — preserves explicit retry evidence and exercises the real captain's durable receipts.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
+import { createWorkerFleet, loadWorkerFleetPolicy, type FleetDriver } from '../../../worker/fleet.js';
+import { lintAgentDir } from '../../../loop-agent/v3/agent-yaml.js';
+import { startElan, resetElanWorldCache } from '../../../loop-agent/v5/elan-life.js';
+import { createElanLedger } from '../../../loop-agent/v5/elan-ledger.js';
+import { minimalWorld } from '../../../loop-agent/v5/world.js';
+import { parseOrganSpec } from '../../../kit/elan-organ/spec.js';
+import { emptyBoard, organTick } from '../../../kit/elan-organ/tick.js';
 import { captainHere, type CaptainPorts } from '../../../kit/grid/captain-live.js';
 import { envelopeId } from '../../../kit/grid/envelope.js';
 import { plainWork } from './grid-work-envelope.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
+const yaml = `
+apiVersion: elanous/elan-organ@1
+id: retry-sim
+title: retry
+goal: retry
+level: live
+priority: $policies.priority
+members:
+  - { role: convener, kind: resident, agent: dsp, duty: convene }
+  - { role: doctor, kind: resident, agent: run-doctor, duty: reap }
+  - { role: worker, kind: task, template: mission, isolation: none, max: $policies.per_role_max, duty: work }
+form: { source: weave-boundary, units_at_least: $policies.units_min, window_min: $policies.window_min }
+dissolve: { when_all_done: true, on_budget_exhausted: true, idle_min: $policies.idle_min }
+budget: { elan_runs_max: $policies.runs_max, wall_min: $policies.wall_min }
+members_fresh_min: $policies.fresh_min
+captain: { order: [convener, worker, doctor] }
+verbs:
+  - { verb: collect }
+signals: { topics: [organ.formed, organ.split], subscribers: [convener, doctor] }
+supervisor: { ref: run-doctor, arg: { max_edits: $policies.max_edits, allowed_kinds: [agent], authority: [repair, add-node] } }
+contract:
+  kpis: [{ name: organ_backlog, at_most: $policies.zero }, { name: organ_members_down, at_most: $policies.zero }]
+  organs: { organ_backlog: [split, resplit], organ_members_down: [reap, rebind] }
+policies: { priority: 3, per_role_max: 2, units_min: 1, window_min: 240, idle_min: 120, runs_max: 8, wall_min: 600, fresh_min: 30, max_edits: 2, zero: 0 }
+`;
 async function runJob(root: string, cut: boolean) {
   const repo = join(root, 'repo'), dir = join(root, 'chunk');
   mkdirSync(join(repo, 'src'), { recursive: true }); mkdirSync(dir, { recursive: true });
@@ -102,8 +135,68 @@ async function checkedJob(root: string, readerMode: 'independent' | 'same-sessio
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'CAPTAIN-ALONE', title: 'A captain gathers independently checked parts and resumes open work',
+  id: 'CAPTAIN-ALONE', title: 'A failed part keeps an explicit reason while the captain resumes open work',
   async run(ctx) {
+    const parsed = parseOrganSpec(yaml);
+    if (!parsed.spec) throw new Error(parsed.errors.join(' · '));
+    const now = new Date('2026-12-11T15:00:00.000Z');
+    const facts = { pending: [{ id: 'work', since: now.toISOString() }], members: { convener: 'up', doctor: 'up' } as const, hands: null };
+    mkdirSync(ctx.universeRoot, { recursive: true });
+    const first = await organTick(parsed.spec, null, facts, emptyBoard(), now);
+    const slot = first.state.slots[0]!.id;
+    const failed = await organTick(parsed.spec, first.state, { ...facts, stages: { [slot]: 'failed' }, failureReasons: { [slot]: '   ' } }, first.board, now);
+    const file = join(ctx.universeRoot, 'retry-observed.json');
+    writeFileSync(file, JSON.stringify(failed.state.units.work!.retry));
+    const observed = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(observed.reason, 'member failed without a reason');
+    assert.equal(observed.failures, 1);
+    assert.equal(observed.blocked, false);
+    // The captain's real life returns the two results and their separate, named judgments.
+    resetElanWorldCache();
+    const root = join(ctx.universeRoot, 'captain-job');
+    let clock = Date.parse('2026-12-11T15:00:00Z');
+    const clockNow = () => new Date(clock);
+    const store = new WorkerRegistryStore(join(root, 'workers.sqlite'), clockNow);
+    const launches: string[] = []; const judged: string[] = [];
+    const driver: FleetDriver = {
+      id: 'subagent',
+      async spawn(input, _policy, emit) {
+        const part = (input.goal ?? '').includes(' — first') ? 'first' : 'second';
+        launches.push(part);
+        setTimeout(() => emit({ kind: 'result', ok: true, summary: part === 'first' ? 'first output' : 'second output' }), 0);
+        return { ref: `member-${part}`, registryId: `organ:member-${part}`, adopt: false };
+      },
+      async collect() { return {}; },
+      async stop() { return 'stopped'; },
+      async cleanup(ref) { return { salvaged: [], removed: [ref], left: [] }; },
+    };
+    try {
+      const repo = resolve(import.meta.dir, '../../../..');
+      const template = lintAgentDir(join(repo, 'graphs/loop-agents/_templates/land-repair-task'), { triggersDir: join(repo, 'graphs/triggers') });
+      if (!template.compiled) throw Error(template.errors.join(' · '));
+      const task = { ...template.compiled, task: { ...template.compiled.task!, doneWhen: [] } };
+      const h = await startElan({ goal: 'complete both parts', items: ['first', 'second'], doneWhen: ['condition A', 'condition B'], owner: 'sim' }, {
+        template: task, fleet: createWorkerFleet({ store, policy: loadWorkerFleetPolicy(), drivers: [driver] }), worldGuide: null,
+        minimalWorld: () => ({ ...minimalWorld({ stateRoot: root, localOrgan: 'subagent', cwd: root, universe: 'sim', envKeep: ['PATH'] }),
+          host: { hostname: 'sim-host', totalRamMb: 65536, freeRamMb: 65536, cpus: 16, load1: 0 }, locations: { repo: root, train: 'sim-train', gate: 'sim-gate' } }),
+        memoryPort: () => null, secrets: () => null, skills: () => null, env: { PATH: '/bin' }, now: clockNow,
+        sleep: async ms => { clock += ms; await new Promise(r => setTimeout(r, 1)); }, ledger: () => createElanLedger(join(root, 'ledger'), clockNow),
+        log() {}, holder: 'sim', judge: async (check, context) => {
+          judged.push(`${context.unit}:${check}`);
+          return { ok: true, evidence: `checked ${check} for ${context.unit}` };
+        },
+      });
+      if ('refused' in h) throw Error(h.refused);
+      const result = await h.done;
+      assert.equal(result.verdict, 'done');
+      assert.deepEqual(launches, ['first', 'second']);
+      assert.deepEqual(judged, ['first:condition A', 'first:condition B', 'second:condition A', 'second:condition B']);
+      assert.deepEqual(result.units.map(u => ({ unit: u.unit, result: u.result, checks: u.checks })), [
+        { unit: 'first', result: 'first output', checks: [{ check: 'condition A', ok: true, evidence: 'checked condition A for first' }, { check: 'condition B', ok: true, evidence: 'checked condition B for first' }] },
+        { unit: 'second', result: 'second output', checks: [{ check: 'condition A', ok: true, evidence: 'checked condition A for second' }, { check: 'condition B', ok: true, evidence: 'checked condition B for second' }] },
+      ]);
+    } finally { store.close(); }
+    ctx.recorder.event('retry-reason-observed', observed);
     try {
       const normal = await runJob(join(ctx.universeRoot, 'normal'), false);
       const resumed = await runJob(join(ctx.universeRoot, 'resumed'), true);

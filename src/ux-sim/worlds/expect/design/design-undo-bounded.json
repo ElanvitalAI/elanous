@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DESIGN-UNDO-BOUNDED": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "A hundred writes to a 12 MB board leave a file of the board's size and a bounded past; undo is right, and an old over-size file opens and becomes small."
+    }
+  }
+}

@@ -28,6 +28,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const base = f.git('merge-base', 'main', f.oldHead).trim();
     const journal = runnerJournal(root);
     mkdirSync(join(journal, '..'), { recursive: true });
+    // ps1-encoding: not-ps1 fixture journal JSONL
     writeFileSync(journal, JSON.stringify({
       at: new Date().toISOString(),
       pr: pr.number,

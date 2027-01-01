@@ -265,12 +265,12 @@ test('GUARDIAN-SCALE-ON-DESK-REQUEST: a refused desk scale-up launches spots abo
     expect(nodeGuard(over).outcome).toBe('standing');
     expect(world.events().some(e => (e as { kind?: string }).kind === 'standing-deny')).toBe(false);
 
-    // At the ACCEL ceiling, standing approval covers nine workers, seven in the first wave.
+    // At the ACCEL ceiling, standing approval covers nine workers, and the whole shortfall is asked for at once (12-26).
     const approved = { ...base, deskRows: () => deskRows(at, 'refused', 27) };
     await nodeFacts(approved);
     expect(nodeGuard(approved).outcome).toBe('standing');
     await nodeLaunch(approved);
-    expect(world.calls.filter(call => call.startsWith('launch:'))).toHaveLength(7);
+    expect(world.calls.filter(call => call.startsWith('launch:'))).toHaveLength(9);
   } finally { world.restoreEnv(); rmSync(root, { recursive: true, force: true }); }
 });
 

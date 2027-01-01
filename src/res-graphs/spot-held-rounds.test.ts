@@ -46,13 +46,13 @@ test('no more spots leave for a full disk in a day than the policy says while wo
   expect(leave([row('s0'), ...hosts.slice(1).map(h => row(h, { state: 'retired', endedAt: at(-30).toISOString(), replacedAt: at(-40).toISOString() }))])).toBe(0);
 });
 
-test('a card that waits for a person does not hold the machine its commits are on · a shipment under way does', async () => {
+test('a card that waits for a person or a goal that ended does not hold the machine its commits are on · a shipment under way does', async () => {
   const root = mkdtempSync(join(tmpdir(), 'card-holds-'));
   try {
     const dir = join(root, 'loop-agents', 'fleet-conductor'), host = 'sim-card'; mkdirSync(dir, { recursive: true });
     const ledger = (status: string) => writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { G: { id: 'G', status, cls: 'hq-ship', ship: { host, branch: 'capsule/x', tries: 3 } } }, batches: {}, pregates: {} }));
     acceptSpotSignal(root, host, 'interrupt', at(0).toISOString(), T, () => {}, () => {}, true);
-    ledger('carded'); expect(await drainSpotJobs(root, host, T)).toBe(true);
-    ledger('ship'); expect(await drainSpotJobs(root, host, T, { dir, now: at(0), policy: {} } as never).catch(() => false)).toBe(false);
+    for (const status of ['carded', 'done', 'failed']) { ledger(status); expect(await drainSpotJobs(root, host, T)).toBe(true); }
+    for (const status of ['ship', 'card', 'placed']) { ledger(status); expect(await drainSpotJobs(root, host, T, { dir, now: at(0), policy: {} } as never).catch(() => false)).toBe(false); }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

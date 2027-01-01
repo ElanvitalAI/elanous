@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-943467F0-4164-1-PROOF": {
+      "expect": "green",
+      "reason": "Placement names each file-lane blocker and lets unrelated work launch.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

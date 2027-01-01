@@ -10,6 +10,8 @@ import { tickTimeoutMs, TickBudgetExpired } from '../kit/tick-clock/index.js';
 // no fixed model). A candidate that throws or streams nothing is skipped for EXHAUSTED_COOLDOWN_MS (an exhausted provider);
 // when every candidate fails the last error surfaces and the agent folds to its journal ⊕ memory.
 import { debug } from '../debug/log.js';
+import { refusedByHeadquarters } from '../oauth/headquarters-refusal.js';
+import { paysCredits } from '../kit/resource-facts/paid-provider.js';
 import { passedOverLine } from '../session-runtime/retry-policy.js';
 import { withCodexAccountOverride } from '../oauth/codex-account-override.js';
 import { liveVoiceSample, voiceStepSelect, type VoiceSample } from './role-voice-selection.js';
@@ -50,6 +52,8 @@ const cooldownMs = (policy?: LoopVoicePolicy): number => {
   const m = (policy ?? loopVoicePolicy()).failedStepCooldownMin;
   return typeof m === 'number' && m > 0 ? m * 60_000 : Number.POSITIVE_INFINITY;
 };
+/** A parked Codex step would let the next turn begin on the paid step behind it: after this refusal nothing is parked and no paid step is asked. */
+const NOT_PAID_FOR = 'not asked: headquarters could not confirm itself, and that never starts a paid brain';
 const exhausted = {
   has: (key: string, nowMs = Date.now()): boolean => {
     const until = exhaustedUntil.get(key);
@@ -124,7 +128,7 @@ export function roleLlm(role: string, opts: { maxTokens?: number; site: string; 
     if (!live.length) return null;
     return {
       async complete(system, user, copts) {
-        let last: unknown = null;
+        let last: unknown = null, noPay = false;
         const ex = new Set(copts?.exclude ?? []);
         const asked = live.filter(c => !ex.has(`${c.provider}/${c.model}`));
         if (!asked.length) throw new Error(`role ${role}: every candidate excluded (${[...ex].join(', ')})`);
@@ -140,6 +144,7 @@ export function roleLlm(role: string, opts: { maxTokens?: number; site: string; 
         const deadline = Number.isFinite(cap) ? Date.now() + cap : null;
         const passed = asked.filter(c => !fresh.includes(c)).map(c => `${c.provider}/${c.model}: parked after a failure`);
         for (const c of fresh.length ? fresh : asked) {
+          if (noPay && paysCredits(c.provider)) { passed.push(`${c.provider}/${c.model}: ${NOT_PAID_FOR}`); continue; }
           const remaining = deadline ? deadline - Date.now() : null;
           if (deadline && remaining !== null && remaining <= 1_000 && last !== null) break;
           try {
@@ -150,7 +155,7 @@ export function roleLlm(role: string, opts: { maxTokens?: number; site: string; 
                 ...(passed.length ? { llmCallPassedOver: passedOverLine(passed) } : {}) });
             if (!text.trim()) throw new Error(`${c.provider}/${c.model}: empty stream`);
             return { text, model: `${c.provider}/${c.model}` };
-          } catch (e) { last = e; passed.push(`${c.provider}/${c.model}: failed ${String(e instanceof Error ? e.message : e).slice(0, 120)}`); if (live.length > 1) exhausted.add(`${c.provider}/${c.model}`); }
+          } catch (e) { last = e; noPay ||= refusedByHeadquarters(e); passed.push(`${c.provider}/${c.model}: failed ${String(e instanceof Error ? e.message : e).slice(0, 120)}`); if (live.length > 1 && !refusedByHeadquarters(e)) exhausted.add(`${c.provider}/${c.model}`); }
         }
         throw last instanceof Error ? last : new Error(String(last));
       },
@@ -415,13 +420,14 @@ export function agentVoiceLlm(card: { readonly id: string; readonly voice: { rea
         throw new Error(`loop voice ${card.id}: no usable provider (${trail.join(' · ')})`);
       }
 
-      let last: unknown = null;
+      let last: unknown = null, noPay = false;
       const fresh = live.filter(c => {
         const parked = exhausted.has(c.key, nowMs);
         if (parked) trail.push(`${c.provider}/${c.model}: parked after a failure (until ${exhaustedVoiceProviders(nowMs)[c.key] ?? '?'})`);
         return !parked;
       });
       for (const c of fresh.length ? fresh : live) {
+        if (noPay && paysCredits(c.provider)) { trail.push(`${c.provider}/${c.model}: ${NOT_PAID_FOR}`); continue; }
         const remaining = deadline ? deadline - (vdeps.now ?? Date.now)() : null;
         if (deadline && remaining !== null && remaining <= 1_000 && last !== null) break;
         try {
@@ -442,9 +448,9 @@ export function agentVoiceLlm(card: { readonly id: string; readonly voice: { rea
           logTurn('ok', `${c.provider}/${c.model}`, [...trail, `${c.provider}/${c.model}: ok`]);
           return { text, model: `${c.provider}/${c.model}`, ...(trail.length ? { trail } : {}) };
         } catch (e) {
-          last = e;
+          last = e; noPay ||= refusedByHeadquarters(e);
           trail.push(`${c.provider}/${c.model}: failed ${String(e instanceof Error ? e.message : e).slice(0, 120)}`);
-          if (live.length !== 1) exhausted.add(c.key, (vdeps.now ?? Date.now)(), policy);
+          if (live.length !== 1 && !refusedByHeadquarters(e)) exhausted.add(c.key, (vdeps.now ?? Date.now)(), policy);
         }
       }
       logTurn('failed', null, trail);

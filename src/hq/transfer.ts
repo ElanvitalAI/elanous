@@ -295,6 +295,17 @@ export const TIER1_PATHS = ['federation.yaml', 'federation', 'stage-ledger', 'de
 /** On the standby: stop the nexus the promotion started (exact pid · never pkill), then `.backup` tier 1 into a return folder. */
 export const returnSnapshotScript = `set -u
 state="$HOME/.elanous-hqstate"; ts="$HQ_RETURN_TS"; out="$HOME/.elanous-hqstate-return/$ts"
+sqlite_backup() {
+  python3 - "$1" "$2" <<'PY'
+import sqlite3, sys
+from pathlib import Path
+source, target = sys.argv[1:]
+with sqlite3.connect(Path(source).resolve().as_uri() + '?mode=ro', uri=True) as src, sqlite3.connect(target) as dst:
+    src.backup(dst)
+    dst.execute('pragma journal_mode=delete')
+    dst.commit()
+PY
+}
 test -d "$state" || { echo "no promoted HQ state: $state" >&2; exit 1; }
 pidf="$state/nexus-promote.pid"
 if [ -f "$pidf" ]; then
@@ -310,7 +321,7 @@ mkdir -p "$out" || exit 1
 dbs=0; paths=0
 for f in ${TIER1_DATABASES.join(' ')}; do
   [ -f "$state/$f" ] || continue
-  mkdir -p "$out/$(dirname "$f")" && sqlite3 "$state/$f" ".backup '$out/$f'" && sqlite3 "$out/$f" 'pragma journal_mode=delete' >/dev/null || { echo "backup failed: $f" >&2; exit 1; }
+  mkdir -p "$out/$(dirname "$f")" && sqlite_backup "$state/$f" "$out/$f" || { echo "backup failed: $f" >&2; exit 1; }
   dbs=$((dbs+1))
 done
 for p in ${TIER1_PATHS.join(' ')}; do
@@ -323,10 +334,46 @@ echo "return-snapshot=$ts dbs=$dbs paths=$paths"`;
 /** On the home HQ: pull the return folder, check integrity, keep .pre-return-<ts> copies, then restore (SQLite backup API · no file copy over a live WAL). */
 export const returnInstallScript = `set -u
 ts="$HQ_RETURN_TS"; src="$HQ_RETURN_SOURCE"; stage="$HOME/.elanous-hq-return/$ts"; state="\${ELANOUS_STATE_DIR:-$HOME/.elanous}"
+sqlite_backup() {
+  python3 - "$1" "$2" <<'PY'
+import sqlite3, sys
+from pathlib import Path
+source, target = sys.argv[1:]
+with sqlite3.connect(Path(source).resolve().as_uri() + '?mode=ro', uri=True) as src, sqlite3.connect(target) as dst:
+    src.backup(dst)
+PY
+}
+sqlite_quick_check() {
+  python3 - "$1" <<'PY'
+import pathlib, sqlite3, sys
+with sqlite3.connect(pathlib.Path(sys.argv[1]).resolve().as_uri() + '?mode=ro', uri=True) as db:
+    print(db.execute('pragma quick_check').fetchone()[0])
+PY
+}
+sqlite_merge_home() {
+  python3 - "$1" "$2" <<'PY'
+import sqlite3, sys
+standby, home = sys.argv[1:]
+with sqlite3.connect(standby) as db:
+    db.execute('attach database ? as home', (home,))
+    before = db.total_changes
+    db.execute('''INSERT INTO main.msg_messages(sender,recipient,body,kind,reply_to,created_at,provenance_json)
+                  SELECT h.sender,h.recipient,h.body,h.kind,h.reply_to,h.created_at,h.provenance_json
+                  FROM home.msg_messages h
+                  WHERE NOT EXISTS (
+                    SELECT 1 FROM main.msg_messages m
+                    WHERE m.sender=h.sender AND m.recipient=h.recipient
+                      AND m.created_at=h.created_at AND m.body=h.body
+                  ) ORDER BY h.id''')
+    db.commit()
+    print(db.total_changes - before)
+PY
+}
 mkdir -p "$stage" && rsync -a "$src" "$stage/" || { echo "pull failed: $src" >&2; exit 1; }
 for f in ${TIER1_DATABASES.join(' ')}; do
   [ -f "$stage/$f" ] || continue
-  [ "$(sqlite3 -readonly "$stage/$f" 'pragma quick_check' 2>&1 | head -1)" = ok ] || { echo "quick_check failed: $f: $(sqlite3 -readonly "$stage/$f" 'pragma quick_check' 2>&1 | head -1)" >&2; exit 1; }
+  check=$(sqlite_quick_check "$stage/$f" 2>&1 | head -1)
+  [ "$check" = ok ] || { echo "quick_check failed: $f: $check" >&2; exit 1; }
 done
 dbs=0; paths=0
 for f in ${TIER1_DATABASES.join(' ')}; do
@@ -334,12 +381,12 @@ for f in ${TIER1_DATABASES.join(' ')}; do
   mkdir -p "$state/$(dirname "$f")" || exit 1
   # HQ-MAIL-FENCE: mail written on the home HQ while it was promoted away is not in the standby snapshot — merge it in (never overwrite).
   if [ "$f" = msg/messages.db ] && [ -f "$state/$f" ]; then
-    merged=$(sqlite3 "$stage/$f" "ATTACH '$state/$f' AS home; INSERT INTO main.msg_messages(sender,recipient,body,kind,reply_to,created_at,provenance_json) SELECT h.sender,h.recipient,h.body,h.kind,h.reply_to,h.created_at,h.provenance_json FROM home.msg_messages h WHERE NOT EXISTS (SELECT 1 FROM main.msg_messages m WHERE m.sender=h.sender AND m.recipient=h.recipient AND m.created_at=h.created_at AND m.body=h.body) ORDER BY h.id; SELECT changes();" 2>&1 | tail -1) || true
+    merged=$(sqlite_merge_home "$stage/$f" "$state/$f" 2>&1) || { echo "mail merge failed: $merged" >&2; exit 1; }
     case "$merged" in ''|*[!0-9]*) echo "mail merge failed: $merged" >&2; exit 1;; esac
     echo "mail-merged=$merged"
   fi
-  if [ -f "$state/$f" ]; then sqlite3 "$state/$f" ".backup '$state/$f.pre-return-$ts'" || { echo "pre-return copy failed: $f" >&2; exit 1; }; fi
-  sqlite3 "$state/$f" ".restore '$stage/$f'" || { echo "restore failed: $f" >&2; exit 1; }
+  if [ -f "$state/$f" ]; then sqlite_backup "$state/$f" "$state/$f.pre-return-$ts" || { echo "pre-return copy failed: $f" >&2; exit 1; }; fi
+  sqlite_backup "$stage/$f" "$state/$f" || { echo "restore failed: $f" >&2; exit 1; }
   dbs=$((dbs+1))
 done
 for p in ${TIER1_PATHS.join(' ')}; do
@@ -567,7 +614,7 @@ export function transferHq(direction: Direction, apply = false, deps: TransferDe
         signer: deps.hostKeySigner ?? ensureHqHostKeySigner(getElanousConfigDir()),
       });
       const missed = [...left, ...dist.left];
-      // Only an unreadable key of the new HQ stops here. A server that is off or late is named, and gets the key when it is back.
+      // An unreadable key of the new HQ or a refused signature stops here. A server that is off or late is named, and gets the key when it is back.
       if (!record('⑤a distribute standby host key', dist.ok ? 'done' : 'failed', `${dist.measurement}${namesLeft(missed)}`)) return result(false);
       if (dist.bundle) {
         const { host, hostAliases, publicKey, generation: at } = dist.bundle.payload;

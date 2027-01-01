@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-9B37F4E7F7B50D17F3FA-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The ledger-backed host floor rejects 15 GB, admits 27 GB, and preserves the earlier 32 GB routing checks.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

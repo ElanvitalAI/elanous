@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/KEEP-A-SHARED-TEXT-AS-MY-TEXT": {
+      "expect": "green",
+      "reason": "A phone shares a text to its computer's texts or clipboard, with secret and headless refusals",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

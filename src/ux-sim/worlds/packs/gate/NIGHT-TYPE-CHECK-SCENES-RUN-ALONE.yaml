@@ -1,0 +1,5 @@
+schema: 1
+world: gate
+scenarios:
+  - id: NIGHT-TYPE-CHECK-SCENES-RUN-ALONE
+    module: src/ux-sim/sim-world/gate/NIGHT-TYPE-CHECK-SCENES-RUN-ALONE.ts

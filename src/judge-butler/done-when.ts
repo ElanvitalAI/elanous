@@ -25,7 +25,9 @@ import { PR_BINDING_POLICY } from '../land-graph/pr-binding-policy.js';
 import { loadGreenRules, type FocusedOkRule, type GreenRules } from './cards.js';
 import { loadSimEvidencePolicy, syntheticOrLiveMarker, type SimEvidencePolicy } from '../kit/requirement-judge/sim-evidence.js';
 import type { ProofState } from '../kit/cell-proof/index.js';
+import { LANDING_GUARDED, landingCommitRefusal } from '../kit/requirement-judge/landing-commit.js';
 import { loadJudgeStandards } from '../kit/judge-standards/index.js';
+import { isOpFaceSeat } from '../seat/director-seat.js';
 
 export type Security4Class = 'auth' | 'secret' | 'remote-exec' | 'destroy';
 export type Security4Table = ReadonlyArray<{ cls: Security4Class; re: RegExp }>;
@@ -83,7 +85,14 @@ export interface CellIn {
   /** Preserve the same board inputs the cell review command measures. */
   readonly source?: string; readonly body?: string;
   /** Desk-backed line verified by the live reader against the current cell and landing. */
-  readonly verifiedSimE4?: string }
+  readonly verifiedSimE4?: string;
+  /** Latest green/done -> non-green take-back from board history (across versions). */
+  /** The history of the boards could not be read: no green is written on it. */
+  readonly historyUnread?: true;
+  readonly takenBack?: { readonly at: string; readonly by: string; readonly from?: string; readonly to?: string; readonly reason?: string };
+  /** Latest OP evidence entry from board history for this cell. */
+  readonly opReading?: { readonly at: string; readonly by: string; readonly text: string };
+}
 export type FocusedIn = { readonly pass: number; readonly fail: number } | { readonly exit: number } | null;
 export interface PrFacts {
   /** Collected on a previous pass. Cannot validate an unchanged refusal. */
@@ -122,6 +131,9 @@ export interface PrFacts {
   readonly reviewOpenCore?: readonly string[];
   readonly reviewLeft?: readonly string[];
   /** JUDGE-READS-EDGE-RULING: how many open findings DIRECTOR's ruling closed, and when it was written. */
+  /** Marked edge findings that DIRECTOR ruled edge cases: an ordinary cell leaves them to follow-ups (marked-edge.ts). */
+  readonly reviewMarkedEdges?: import('../kit/requirement-judge/marked-edge.js').MarkedEdges;
+  readonly reviewFirstRound?: import('../kit/requirement-judge/first-round.js').FirstRoundClosed;
   readonly reviewEdgeRuled?: { readonly count: number; readonly at: string; readonly fixed?: { readonly count: number; readonly at: string }; readonly weak?: { readonly count: number; readonly at: string; readonly scenes: readonly string[] } };
   /** JUDGE-GREEN-PR-BINDING: what the PR says about itself (body «칸» · title · branch · its post-merge sweep row);
    *  null = unknown (body not read yet · not merged) → the PR counts for no cell. */
@@ -150,6 +162,10 @@ export interface ReceiptFacts extends MainReceiptFields {
   readonly head: string; readonly dir: string; readonly focusedFiles: number; readonly focused: FocusedIn;
   /** The landed head could not be merged with main by the receipt worker. */
   readonly mergeMainError?: boolean;
+  /** LANDED-COMMIT-IS-THE-PROOF: the head conflicts with main, so the commit it landed with was measured. */
+  readonly landingCommit?: string;
+  /** The steps the landing check stopped at, when it holds no test result. */
+  readonly stoppedAt?: readonly string[];
   /** pregate grade (L0 = comment/doc-only, no focused stage) · the focused step exit (null = no focused step). */
   readonly grade?: string; readonly focusedExit?: number | null;
   /** pregate same-host focused-vs-main: head failures that also fail on main (newFailures = head-only names). */
@@ -192,13 +208,82 @@ export function simEvidenceLine(cell: CellIn, policy: Pick<SimEvidencePolicy, 's
 export const isE4Cell = (id: string): boolean => /-E4$/iu.test(id.trim());
 const e4RunId = (line: string): string => /^(?:E4 sim receipt — )(sim-scene-\w+\/\d+)\b/u.exec(line)?.[1] ?? /runId (\S+)/u.exec(line)?.[1] ?? 'evidence-run';
 
+const FAULT_GONE_READING_MARK = '[fault-gone-reading] ';
+const FAULT_GONE_CLOSED_MARK = 'fault gone without a repair';
+
+const isWarnedReadingReason = (reason: string): boolean =>
+  /\ba person reads it \(/iu.test(reason)
+  || /\btwo readers say whether the fault is gone or hidden\b/iu.test(reason)
+  || /\bchanged expected values\b/iu.test(reason)
+  || /^read first:/iu.test(reason)
+  || /\b(?:the test is not on main|the test was taken away by|the test is not in its file on main|its test is on main no more|its test was never on main)\b/iu.test(reason);
+
+/** C1/E1: newest reading in cell's own evidence asks for a person, changed expected values, or test on main no more,
+ *  and no newer clean reading or newer OP reading entry for this cell ended the wait. */
+function warnedReadingOf(cell: CellIn): string | null {
+  const lines = (cell.evidence ?? '').split(/\r?\n|⏎/u).map(l => l.trim()).filter(Boolean);
+  let newest: { idx: number; atMs: number; line: string; warned: boolean } | null = null;
+  const opReadings: Array<{ atMs: number }> = [];
+  if (cell.opReading && isOpFaceSeat(cell.opReading.by) && cell.opReading.text.trim()) {
+    const atMs = Date.parse(cell.opReading.at);
+    if (Number.isFinite(atMs)) opReadings.push({ atMs });
+  }
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx]!;
+    let atMs = NaN;
+    let warned = false;
+    if (line.startsWith(FAULT_GONE_READING_MARK)) {
+      const rest = line.slice(FAULT_GONE_READING_MARK.length);
+      const sep = rest.indexOf(' · ');
+      const timeStr = sep >= 0 ? rest.slice(0, sep).trim() : rest.trim();
+      const reason = sep >= 0 ? rest.slice(sep + 3).trim() : '';
+      atMs = Date.parse(timeStr);
+      warned = isWarnedReadingReason(reason);
+    } else if (line.startsWith(FAULT_GONE_CLOSED_MARK)) {
+      const m = / · read (\S+)/u.exec(line);
+      atMs = m ? Date.parse(m[1]!) : NaN;
+      warned = false;
+    } else {
+      continue;
+    }
+    const effectiveMs = Number.isFinite(atMs) ? atMs : -Infinity;
+    if (!newest || effectiveMs > newest.atMs || (effectiveMs === newest.atMs && idx > newest.idx)) {
+      newest = { idx, atMs: effectiveMs, line, warned };
+    }
+  }
+  if (!newest || !newest.warned) return null;
+  if (Number.isFinite(newest.atMs) && opReadings.some(op => op.atMs > newest!.atMs)) return null;
+  return newest.line;
+}
+
+/** C3/E4: a green that a seat took back is not signed again on the same proofs. Two things end the wait: a scene proof that was measured
+ *  after the taking-back and whose change also landed after it (a second run of the old change shows nothing new), or a reading that a seat
+ *  acting as OP wrote for this cell afterwards. A time that cannot be read ends nothing. */
+function takenBackMissingOf(cell: CellIn, proof?: ProofState): string | null {
+  const tb = cell.takenBack;
+  if (!tb) return null;
+  const taken = Date.parse(tb.at), after = (at: string | undefined): boolean => !!at && Date.parse(at) > taken;
+  if (cell.opReading && isOpFaceSeat(cell.opReading.by) && after(cell.opReading.at)) return null;
+  if (proof?.state === 'accepted' && after(proof.at) && after(proof.landedAt)) return null;
+  return `taken back ${tb.at} by ${tb.by}${tb.reason ? `: ${tb.reason}` : ''}`;
+}
+
 export function judgeCell(cell: CellIn, facts: ReadonlyMap<number, PrFacts>, rules: GreenRules = GREEN_RULES,
   stampedRows?: (cell: CellIn, facts: ReadonlyMap<number, PrFacts>) => boolean | string,
   sceneProof?: (cell: CellIn, facts: ReadonlyMap<number, PrFacts>) => ProofState): Verdict {
   const strict = judgeCellResult(cell, facts, rules, false);
+  if (strict.kind === 'security') return strict;
+  if (cell.historyUnread) { const why = 'the history of this cell on the boards could not be read: whether its green was taken back is unknown'; return { kind: 'missing', why, missing: [why] }; }
+  const warned = warnedReadingOf(cell);
+  if (warned) return { kind: 'missing', why: warned, missing: [warned] };
   // GREEN-BY-SCENE-PROOF: the landed change was already measured by the cell's own scene, at its commit and on main, so the bundle
   // receipt of the pull request is not asked for. Security findings, unknown files and an unknown landing still stand.
-  const proof = strict.kind === 'security' ? undefined : sceneProof?.(cell, facts);
+  const proof = sceneProof?.(cell, facts);
+  const takenBackRow = takenBackMissingOf(cell, proof);
+  if (takenBackRow) {
+    const why = `${takenBackRow} — a proof of a change that landed after ${cell.takenBack!.at}, or a reading by OP, is needed`;
+    return { kind: 'missing', why, missing: [takenBackRow, ...(strict.kind === 'missing' ? strict.missing : [])] };
+  }
   if (proof?.state === 'refused') { const why = `scene proof: ${proof.why}`; return { kind: 'missing', why: strict.kind === 'missing' ? `${why} · ${strict.why}` : why, missing: [why, ...(strict.kind === 'missing' ? strict.missing : [])] }; }
   if (proof?.state === 'accepted') { const proven = judgeCellResult(cell, facts, rules, false, proof.note); if (proven.kind !== 'missing') return proven; }
   if (proof?.state === 'waits' && strict.kind === 'missing') return { ...strict, why: `${strict.why} · ${proof.why}`, missing: [...strict.missing, proof.why] };
@@ -270,6 +355,10 @@ function judgeCellResult(cell: CellIn, facts: ReadonlyMap<number, PrFacts>, rule
       }
       if (main.rewrittenLines) whys.push(`#${f.pr} main receipt accepted: ${main.rewrittenLines} rewritten lines, all rows proven on main`);
     }
+    if (f.receipt.landingCommit !== undefined) {
+      const why = landingCommitRefusal(cell, f, pathHits);
+      if (why) { missing.push(`#${f.pr} ${why}`); continue; }
+    }
     if (f.receipt.head !== f.landedHead) { missing.push(`#${f.pr} receipt head ${f.receipt.head.slice(0, 12)} ≠ landed ${landed12} (re-run pregate on the landed head)`); continue; }
     if (f.receipt.reusedFrom && !rules.sameHead.includes('patch-id')) { missing.push(`#${f.pr} receipt reused by patch-id from ${f.receipt.reusedFrom.slice(0, 12)} — green_rules.same_head has no patch-id (re-run pregate on ${landed12})`); continue; }
     if (!f.receipt.reusedFrom && !rules.sameHead.includes('exact')) { missing.push(`#${f.pr} exact-head receipt not accepted by green_rules.same_head`); continue; }
@@ -290,6 +379,9 @@ function judgeCellResult(cell: CellIn, facts: ReadonlyMap<number, PrFacts>, rule
       else if (fx.fail > 0 && preexistingOnly(fb) && ok('preexisting-on-main')) focusedTxt = `focused ${fx.pass}/${fx.fail} preexisting-only (new 0 · ${fb!.mine} also red on main)`;
     }
     if (!focusedTxt) {
+      if (fx === null && f.receipt.stoppedAt?.length) {
+        missing.push(`#${f.pr} no test result: the landing check stopped at ${f.receipt.stoppedAt.join(', ')}${f.receipt.mergeMainError ? ' (the landed commit could not be merged with a later main)' : ''}`); continue;
+      }
       const seen = fx === null ? 'unreadable' : 'exit' in fx ? `exit ${fx.exit}` : `${fx.pass} pass ${fx.fail} fail`;
       const base = fb ? ` · baseline new ${fb.newFailures.length}${fb.newFailures.length ? ` (${fb.newFailures.slice(0, 2).join(', ')})` : ''}` : f.receipt.baselineUnread ? ` · ${f.receipt.baselineUnread}` : '';
       missing.push(`#${f.pr} focused exit 0 (${seen}${base})`); continue;
@@ -297,7 +389,8 @@ function judgeCellResult(cell: CellIn, facts: ReadonlyMap<number, PrFacts>, rule
     // the evidence ref stays «#PR@head dir focused» (the veto fingerprint); the patch-id reuse is told in the why only
     const ref = `#${f.pr}@${landed12} ${f.receipt.dir.split('/').pop()} ${focusedTxt}`;
     evidence.push(ref);
-    whys.push(f.receipt.reusedFrom ? `${ref} (receipt of ${f.receipt.reusedFrom.slice(0, 12)} · PR-own patch-id equal)` : ref);
+    if (f.receipt.landingCommit !== undefined) evidence.push(`#${f.pr} measured on ${f.receipt.landingCommit}: landing commit, because the head conflicts with main`);
+    whys.push(f.receipt.landingCommit !== undefined ? `${ref} (measured on ${f.receipt.landingCommit.slice(0, 12)}: landing commit, because the head conflicts with main)` : f.receipt.reusedFrom ? `${ref} (receipt of ${f.receipt.reusedFrom.slice(0, 12)} · PR-own patch-id equal)` : ref);
   }
   const unreadNote = unreadLandingPrs.length ? ` · ${unreadLandingPrs.map(p => `#${p} landing files unreadable`).join(' · ')}` : '';
   if (hits.length) return { kind: 'security', why: `security-4: ${[...new Set(hits)].slice(0, 4).join(', ')} — ${findings.length ? '실결함 → 거부권(judge-standards)' : '리뷰 필요(judge-standards)'}${unreadNote}`, hits: [...new Set(hits)], prs: [...new Set(hitPrs)], findings: [...new Set(findings)] };
@@ -311,7 +404,16 @@ function judgeCellResult(cell: CellIn, facts: ReadonlyMap<number, PrFacts>, rule
 /** BUTLER-E4-AUTORUN: the only gap is the E4 sim/test-universe evidence line. */
 export const signWithoutE4 = (v: Verdict): boolean => v.kind === 'sign' && v.e4 === null;
 
-export const RULES_VERSION: string = (() => {
-  const src = [SECURITY4_PATHS.map(p => `${p.cls}:${p.re.source}`).join('|'), isNonExecutablePath.toString(), judgeCell.toString(), judgeCellResult.toString(), mainReceiptForLanded.toString(), mainReceiptFieldsWhy.toString(), simEvidenceLine.toString(), JSON.stringify(GREEN_RULES), isE4Cell.toString(), bindsCell.toString(), boundPrs.toString(), ownEvidenceCite.toString(), JSON.stringify(PR_BINDING_POLICY), JSON.stringify(SIM_POLICY.syntheticAsLive)].join('\n');
-  return createHash('sha256').update(src).digest('hex').slice(0, 12);
-})();
+/** The files whose text says how a landing is judged. S: the full round runs the compiled program, the resident one-cell worker the source. C (12-30): the version
+ *  was a hash of the functions' text in the running program, and compiling rewrites that text: one build had two versions, each program took the refusals and
+ *  requests of the other as older than its own rules, and one failed proof was run 17 times in 105 minutes. A: both read the same files. */
+const RULE_FILES = ['./done-when.ts', '../land-graph/receipt-rules.ts', '../land-graph/cell-link.ts', '../land-graph/pr-binding.ts', '../kit/requirement-judge/landing-commit.ts'] as const;
+const rulesText = (): string => {
+  try { return RULE_FILES.map(f => readFileSync(join(import.meta.dir, f), 'utf8')).join('\n'); }
+  catch (error) { // The judge still starts, with the text of the running program: the version of before 12-30.
+    try { (require('../debug/log.js') as typeof import('../debug/log.js')).debug.log('judge-butler', 'rule-files-unread', { dir: import.meta.dir, error: String(error).slice(0, 200) }, { level: 'warn' }); } catch { /* observe only */ } // not-policy: length of a quoted error
+    return [isNonExecutablePath, judgeCell, judgeCellResult, landingCommitRefusal, LANDING_GUARDED.source, mainReceiptForLanded, mainReceiptFieldsWhy, simEvidenceLine, isE4Cell, bindsCell, boundPrs, ownEvidenceCite].map(String).join('\n');
+  }
+};
+export const RULES_VERSION: string = createHash('sha256').update([rulesText(),
+  SECURITY4_PATHS.map(p => `${p.cls}:${p.re.source}`).join('|'), JSON.stringify(GREEN_RULES), JSON.stringify(PR_BINDING_POLICY), JSON.stringify(SIM_POLICY.syntheticAsLive)].join('\n')).digest('hex').slice(0, 12);

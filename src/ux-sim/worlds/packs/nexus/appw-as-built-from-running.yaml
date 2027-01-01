@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: APPW-AS-BUILT-FROM-RUNNING
+    module: src/ux-sim/sim-world/nexus/appw-as-built-from-running.ts

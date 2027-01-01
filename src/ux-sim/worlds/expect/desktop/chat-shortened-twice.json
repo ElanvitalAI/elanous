@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-SHORTENED-TWICE": {
+      "expect": "green",
+      "reason": "A chat whose history is shortened twice, in a running answer and as a stored chat, still holds the first request and what was done before the first shortening, and every summary was made with the request in view.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

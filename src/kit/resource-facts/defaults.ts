@@ -4,6 +4,11 @@
 import type { Caps, HostFact, LlmRouting, ReviewPolicy } from './types.js';
 import { catalogRouteModelId } from './llm-catalog.js';
 
+/** Machine-wide clone admission book, shared by users of the same Mac. */
+export const DEFAULT_CLONE_STORAGE = {
+  places: '/Users/Shared/.elanous-clone-places/places.json',
+};
+
 type DefaultHost = Omit<HostFact, 'source' | 'note' | 'ncpu' | 'tags' | 'state' | 'guardian' | 'registryHealth'> & { ncpu?: number | null };
 
 /** Host census 11-27 — the last-resort seed only (every use is logged «default used»). Office and cloud hosts alike are
@@ -59,8 +64,8 @@ export const DEFAULT_LLM: LlmRouting = {
     // CLAUDE quota group (catalog slot review.agy-claude · the model id lives only in catalog.yaml).
     'agy-claude-acp': { provider: 'agy', accounts: ['default'], engine: 'agy-claude-acp', get model() { return catalogRouteModelId('review.agy-claude'); }, cost: 'subscription', owner: 'OP' },
     'grok': { provider: 'grok', accounts: ['default'], engine: 'grok', model: 'grok-4.7', cost: 'subscription', owner: 'GUARDIAN' },
-    'glm-plan': { provider: 'zai', accounts: ['plan-5h', 'plan-week'], engine: 'glm', model: 'glm-5.3', cost: 'subscription', owner: 'GUARDIAN' },
-    'glm-openrouter': { provider: 'openrouter', accounts: ['default'], engine: 'glm', model: 'z-ai/glm-5.3', cost: 'credits', owner: 'GUARDIAN' },
+    'glm-plan': { provider: 'zai', accounts: ['plan-5h', 'plan-week'], engine: 'glm', get model() { return catalogRouteModelId('glm-plan'); }, cost: 'subscription', owner: 'GUARDIAN' },
+    'glm-openrouter': { provider: 'openrouter', accounts: ['default'], engine: 'glm', get model() { return catalogRouteModelId('glm-openrouter'); }, cost: 'credits', owner: 'GUARDIAN' },
     // LOOP-VOICE-GRADES (대표 12-01 11:5x): the top loop-voice grade's third step — OpenRouter credits ($3/$15 per M · checked by OP).
     'gemini-openrouter': { provider: 'openrouter', accounts: ['default'], engine: 'gemini', model: 'google/gemini-4-hydrogen', cost: 'credits', owner: 'GUARDIAN' },
     // LLM-COST-DOWN (CEO 12-01 23:1x «glm 구독과 grok 구독 그리고 luna openrouter 로 분산»): the base loop-voice grade's first step.
@@ -101,6 +106,7 @@ export const DEFAULT_EXPIRIES: Readonly<Record<string, string>> = {
   'review-auto-chain': '2026-11-21T23:59:59+09:00',
   'harness-legacy-idle-event-wake': '2026-12-10',
   'harness-legacy-progress-frame': '2026-12-10',
+  'failure-inbox-leaving-tests': '2027-01-08T00:00:00+09:00',
 };
 
 /** Release docs build host (`deploy-pages --remote <h>`) when release.graph.pagesHost is unset — the seed, not a consumer literal. */
@@ -136,3 +142,7 @@ export function defaultHostLeaseFallback(): {
     ],
   };
 }
+
+/** Percent of a subscription that must be left when the doors open for an evening with guests (`eln guests check`). About 60 guests with three wishes each
+ *  are some 500 short questions; how many percent that is depends on the plan and was not measured on 12-31, so this is a careful line. */
+export const GUEST_EVENING_NEEDS = { session: 40, weekly: 10, monthly: 10 } as const;

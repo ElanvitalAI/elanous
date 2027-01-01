@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { railLedgerRun } from '../../../cli/rail-ledger-cli.js';
 import { readRailRows } from '../../../kit/stage-ledger/rail.js';
@@ -38,10 +38,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const drift = watchPregate(target, stateRoot, sha).ok;
     const alerted = messages.some(s => s.includes(sha));
     const second = await run();
-    const refused = second !== 0 && calls === 1 && readFileSync(join(runtimeDir, 'pregate.py'), 'utf8').includes('tampered');
-    const observed = { same, revision: revision === sha, receipt, clean, drift, alerted, refused };
+    const edited = readdirSync(runtimeDir).filter(name => name.includes('.edited.'));
+    const replaced = second === 0 && calls === 2 && hash(join(runtimeDir, 'pregate.py')) === hash(join(tools, 'pregate.py'))
+      && edited.length === 1 && readFileSync(join(runtimeDir, edited[0]!), 'utf8').includes('tampered');
+    const observed = { same, revision: revision === sha, receipt, clean, drift, alerted, replaced };
     ctx.recorder.event('pregate-finish', observed);
-    if (!same || revision !== sha || !receipt || !clean || drift || !alerted || !refused)
+    if (!same || revision !== sha || !receipt || !clean || drift || !alerted || !replaced)
       return { ok: false, diff: JSON.stringify({ observed, first, second, errors, messages }) };
     return { ok: true };
   },

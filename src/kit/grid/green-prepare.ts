@@ -4,6 +4,7 @@
 // the facts again. What a body says about its work never counts: a cell is ready when the board, main and the sealed store say so.
 // Observe = the four numbers of the round · judge = the facts of the next round · recover = a cell that fell in measuring or reading comes back with its
 // cause; after the last turn it stands on the list for a person. Places: ./green-command-live.ts gives the measuring and the preparing side their share by the stock.
+import { carryAgain, readAgain, startFault, type AgainDone } from './green-again.js';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runGraph } from '../../graph-runner/runner.js';
@@ -30,9 +31,16 @@ export interface PreparePorts {
 }
 export interface PreparePolicy { /** bundles at the same time · 0 = no new one */ readonly places: number; /** why there is no new one */ readonly shut?: string; readonly cells: number; readonly turns: number; readonly bundleMs: number; /** a verdict after which nothing about the cell changed in this time was a turn without a result */ readonly resultMs: number }
 interface Bundle { readonly id: string; readonly need: Need; readonly cells: readonly string[]; readonly at: number }
-interface Kept { need: Need; why: string; mark: string; /** turns that brought nothing, or were undone by the measuring */ turns: number; /** it was ready once */ ready?: number; card?: { verdict: string; body: string; at: number } }
-export interface PrepareBook { count: number; bundles: Bundle[]; cells: Record<string, Kept>; people: Record<string, { why: string; at: number; mark: string }>; /** counterfactual proposals and refusals, keyed by cell */ proposals: Record<string, BreakProposalRecord>; /** proposal turns reserved before their reader bundles start */ proposalStarts?: Record<string, { count: number; at: number }>; /** when a cell became ready */ ready: { cell: string; at: number }[]; stock: number; needs: Partial<Record<Need, number>>; /** cells with a verdict that waits for its body */ cards: Record<string, number>; /** yellow cells whose next step nobody does */ idle: Partial<Record<Need, number>>; /** when somebody last looked at the tests of main's repair cells */ tests?: number; at?: number; said?: string }
-export interface PrepareLine { readonly running: number; readonly ready: number; readonly stock: number; readonly idle: number; readonly people: number; readonly why: string; /** why no card became a goal */ readonly hands?: string }
+interface Kept { need: Need; why: string; mark: string; /** turns that brought nothing, or were undone by the measuring */ turns: number; /** the last start that no server or reader took: no turn, and the next try waits an hour */ lost?: number; /** it was ready once */ ready?: number; card?: { verdict: string; body: string; at: number } }
+export interface PrepareBook { count: number; bundles: Bundle[]; cells: Record<string, Kept>; people: Record<string, { why: string; at: number; mark: string }>; /** what became of the asks of `eln green again` */ again?: AgainDone; /** counterfactual proposals and refusals, keyed by cell */ proposals: Record<string, BreakProposalRecord>; /** proposal turns reserved before their reader bundles start */ proposalStarts?: Record<string, { count: number; at: number }>; /** when a cell became ready */ ready: { cell: string; at: number }[]; stock: number; needs: Partial<Record<Need, number>>; /** cells with a verdict that waits for its body */ cards: Record<string, number>; /** yellow cells whose next step nobody does */ idle: Partial<Record<Need, number>>; /** when somebody last looked at the tests of main's repair cells */ tests?: number; at?: number; said?: string }
+export interface PrepareLine { readonly running: number; readonly ready: number; readonly stock: number; readonly idle: number; readonly people: number; readonly why: string; /** why no card became a goal */ readonly hands?: string;
+  /** cells that a body here could prepare and that no bundle holds */ readonly waiting: number; /** cells left out because their scene cannot be read on main */ readonly unread: number }
+
+/** The start of the cause of a cell that no look can read. */
+export const UNREAD = 'its scene cannot be read on main: ';
+/** What a round says of its preparing. «ok» = something is being prepared or nothing waits; a fault is an error; a door that is shut on purpose only waits. */
+export const preparedOutcome = (line: PrepareLine | { readonly why: string }, shut: boolean): 'ok' | 'waits' | 'error' =>
+  !('waiting' in line) ? 'error' : line.running || !line.waiting ? 'ok' : shut ? 'waits' : 'error';
 
 const HOUR = 3_600_000;
 export const prepareBookPath = (root: string): string => join(root, 'loop-agents/grid/green-prepare.json');
@@ -64,12 +72,15 @@ export async function runGreenPrepare(root: string, p: PreparePorts, policy: Pre
   /** One turn that brought nothing. After the last one the cell waits for a person with its cause, until something about it changes. */
   const turned = (cell: string, cause: string): void => {
     const c = cells.get(cell), k = book.cells[cell]; if (!c || !k) return;
+    // 12-31: 60 cells stood on the list for a person because a server or a reader had not started. Nothing of them was read, so it is not one of their turns.
+    if (startFault(cause)) { k.why = cause; k.lost = now; return; }
     k.turns++; k.why = cause; if (k.turns >= policy.turns) { book.people[cell] = { why: `${c.need}: ${cause}`, at: now, mark: c.mark }; k.turns = 0; }
   };
   const look = async (): Promise<void> => {
     cells = new Map((await p.cells()).map(c => [c.cell, c]));
     for (const cell of Object.keys(book.cells)) if (!cells.has(cell)) delete book.cells[cell];   // green, or gone from the board
     for (const [cell, x] of Object.entries(book.people)) if (cells.get(cell)?.mark !== x.mark) delete book.people[cell];
+    carryAgain(book, readAgain(root), now);
     for (const c of cells.values()) {
       const was = book.cells[c.cell], done = c.need === 'measure' || c.need === 'sign-wait';
       if (!was) { book.cells[c.cell] = { need: c.need, why: c.why, mark: c.mark, turns: 0, ...(done ? { ready: now } : {}) }; continue; }
@@ -79,7 +90,7 @@ export async function runGreenPrepare(root: string, p: PreparePorts, policy: Pre
       if (was.mark === c.mark) { if (was.card && now - (ended?.at ?? was.card.at) > policy.resultMs) { const { verdict, body } = was.card; delete was.card; turned(c.cell, `${verdict} by ${body} changed nothing in time`); } continue; }
       const fell = was.ready !== undefined && !done;
       const tried = was.need === c.need ? was.card?.verdict : undefined;
-      was.need = c.need; was.why = c.why; was.mark = c.mark; delete was.card;
+      was.need = c.need; was.why = c.why; was.mark = c.mark; delete was.card; delete was.lost;
       if (done && was.ready === undefined) { was.ready = now; book.ready.push({ cell: c.cell, at: now }); }
       if (fell) { delete was.ready; turned(c.cell, `it came back: ${c.why}`); } else if (tried) turned(c.cell, `${tried} did not help: ${c.why}`);
     }
@@ -104,7 +115,7 @@ export async function runGreenPrepare(root: string, p: PreparePorts, policy: Pre
       book.bundles = book.bundles.filter(x => x.id !== b.id); save();
     }
   };
-  const free = (): PrepareCell[] => { const busy = new Set([...book.bundles.flatMap(b => b.cells), ...p.elsewhere()]); return [...cells.values()].filter(c => !busy.has(c.cell) && !book.people[c.cell] && !book.cells[c.cell]?.card
+  const free = (): PrepareCell[] => { const busy = new Set([...book.bundles.flatMap(b => b.cells), ...p.elsewhere()]); return [...cells.values()].filter(c => !busy.has(c.cell) && !book.people[c.cell] && !book.cells[c.cell]?.card && now - (book.cells[c.cell]?.lost ?? -HOUR) >= HOUR
     // Of the cells to measure only one whose landing changed no product file asks a body here: for the line to break, once.
     && (c.need !== 'measure' || c.product === false && !book.proposals[c.cell]?.breaks.length)); };
   const nothing = p.does.length ? 'no cell is left that a body here can prepare' : 'no body of this graph prepares cells yet';
@@ -138,5 +149,6 @@ export async function runGreenPrepare(root: string, p: PreparePorts, policy: Pre
   const handlers: InProcessHandlerRegistry = { 'green-prepare-look': step(look), 'green-prepare-collect': step(collect), 'green-prepare-open': step(open), 'green-prepare-say': step(say) };
   const run = await runGraph(join(defaultGraphsDir(), 'units/grid/green-prepare.yaml'), { quiet: true, deps: { root, inProcessHandlers: handlers } });
   if (run.status !== 'done') throw new Error(why || `green-prepare: ${run.status}`);
-  return { running: book.bundles.length, ready: book.ready.filter(r => now - r.at < HOUR).length, stock: book.stock, idle: Object.values(book.idle).reduce((n, x) => n + x, 0), people: Object.keys(book.people).length, why };
+  return { running: book.bundles.length, ready: book.ready.filter(r => now - r.at < HOUR).length, stock: book.stock, idle: Object.values(book.idle).reduce((n, x) => n + x, 0), people: Object.keys(book.people).length, why,
+    waiting: free().filter(c => p.does.includes(c.need)).length, unread: [...cells.values()].filter(c => c.why.startsWith(UNREAD)).length };
 }

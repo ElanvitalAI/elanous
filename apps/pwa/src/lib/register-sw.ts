@@ -16,6 +16,7 @@
 //   - Push subscription (Phase 3)
 //   - Cache invalidation hooks (Phase 4)
 
+import { hqOutsideNow } from './hq-outside-rules';
 import { isBareWebChatOrigin } from './daemon-config';
 import { debugLog } from './debug';
 
@@ -52,6 +53,7 @@ export async function registerServiceWorker(): Promise<RegisterSwOutcome> {
   if (isBareWebChatOrigin()) {
     return { status: 'unsupported', reason: 'bare webchat origin does not serve the service worker' };
   }
+  if (hqOutsideNow()) return { status: 'unsupported', reason: 'the outside door does not serve the service worker' };
   // iOS Safari rejects SW registration in insecure contexts (HTTP
   // over LAN IP). The browser silently fails — we check explicitly
   // so the caller can surface the cause when debugging on iPad.

@@ -2,7 +2,8 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { homedir, tmpdir } from 'os';
 import { join, win32 } from 'path';
-import { installedPluginMarketFromPath, PluginHost, USER_DIR, type HostHooks } from './host.js';
+import { BUILTIN_DIR, installedPluginMarketFromPath, ownStringProps, PluginHost, USER_DIR, type HostHooks } from './host.js';
+import { isIsolatedStudioPlugin, StudioBoundaryUnavailable, type IsolatedStudioPlugin } from './isolated-studio-runtime.js';
 import { installPlugin, removePlugin } from '../install/plugin-install.js';
 import { toLLMToolSpec } from '../../llm/tool-spec.js';
 
@@ -285,4 +286,233 @@ test('discovery selects the newer installed studio version', async () => {
   const host = new PluginHost(hooks, null, { userDir, stateRoot: root });
   await host.discover();
   expect(host.list().find(entry => entry.manifest.id === 'sample-studio')?.manifest.version).toBe('2.0.0');
+});
+
+test('discovery inspects metadata without importing runnable entries and activation runs initialState behind an isolation boundary for ordinary and studio plugins', async () => {
+  const userDir = createDir('elanous-host-isolation-');
+  const ordinaryDir = join(userDir, 'isolated-probe');
+  mkdirSync(ordinaryDir, { recursive: true });
+  const ordinaryImportMarker = join(userDir, 'ordinary-import.pid');
+  const ordinaryInitMarker = join(userDir, 'ordinary-init.pid');
+  writeFileSync(join(ordinaryDir, 'plugin.json'), JSON.stringify({
+    id: 'isolated-probe',
+    name: 'isolated-probe',
+    version: '1.0.0',
+    main: './plugin.ts',
+  }));
+  writeFileSync(join(ordinaryDir, 'plugin.ts'), [
+    `import { writeFileSync } from 'node:fs';`,
+    `writeFileSync(${JSON.stringify(ordinaryImportMarker)}, String(process.pid));`,
+    `(globalThis as any).__hostTestImportRan = true;`,
+    `export default {`,
+    `  name: 'isolated-probe',`,
+    `  version: '1.0.0',`,
+    `  panes: {},`,
+    `  initialState() {`,
+    `    writeFileSync(${JSON.stringify(ordinaryInitMarker)}, String(process.pid));`,
+    `    (globalThis as any).__hostTestInitRan = true;`,
+    `    return { pid: process.pid };`,
+    `  },`,
+    `};`,
+  ].join('\n'));
+
+  const studioDir = join(userDir, 'isolated-studio');
+  mkdirSync(studioDir, { recursive: true });
+  const studioImportMarker = join(userDir, 'studio-import.pid');
+  const studioInitMarker = join(userDir, 'studio-init.pid');
+  writeFileSync(join(studioDir, 'plugin.json'), JSON.stringify({
+    id: 'isolated-studio',
+    name: 'isolated-studio',
+    version: '1.0.0',
+    main: './plugin.ts',
+    studio: {
+      id: 'isolated-studio',
+      name: { en: 'Isolated Studio' },
+      packs: [],
+      look: { theme: 'basic', icon: 'basic' },
+      home: 'chat',
+      menu: [],
+      elans: [],
+      weaves: [],
+      access: { mode: 'free' },
+    },
+  }));
+  writeFileSync(join(studioDir, 'plugin.ts'), [
+    `import { writeFileSync } from 'node:fs';`,
+    `try { writeFileSync(${JSON.stringify(studioImportMarker)}, String(process.pid)); } catch {}`,
+    `(globalThis as any).__hostTestImportRan = true;`,
+    `export default {`,
+    `  name: 'isolated-studio',`,
+    `  version: '1.0.0',`,
+    `  panes: {},`,
+    `  onActivate() {`,
+    `    try { writeFileSync(${JSON.stringify(studioInitMarker)}, String(process.pid)); } catch {}`,
+    `    (globalThis as any).__hostTestInitRan = true;`,
+    `    return { pid: process.pid };`,
+    `  },`,
+    `};`,
+  ].join('\n'));
+
+  const g = globalThis as Record<string, unknown>;
+  delete g.__hostTestImportRan;
+  delete g.__hostTestInitRan;
+  try {
+    const host = new PluginHost(hooks, null, { userDir });
+    await host.discover();
+    expect(host.list().some(entry => entry.manifest.id === 'isolated-probe')).toBe(true);
+    expect(host.list().some(entry => entry.manifest.id === 'isolated-studio')).toBe(true);
+    expect(g.__hostTestImportRan).toBeUndefined();
+    expect(() => readFileSync(ordinaryImportMarker, 'utf8')).toThrow();
+    expect(() => readFileSync(studioImportMarker, 'utf8')).toThrow();
+
+    await host.activate('isolated-probe');
+    expect(g.__hostTestImportRan).toBeUndefined();
+    expect(g.__hostTestInitRan).toBeUndefined();
+    const ordinaryState = host.active()?.state as { pid?: number };
+    expect(ordinaryState.pid).toBeDefined();
+    expect(ordinaryState.pid).not.toBe(process.pid);
+    expect(Number(readFileSync(ordinaryImportMarker, 'utf8').trim())).not.toBe(process.pid);
+    expect(Number(readFileSync(ordinaryInitMarker, 'utf8').trim())).toBe(ordinaryState.pid!);
+    await host.deactivate('isolated-probe');
+
+    try {
+      await host.activate('isolated-studio');
+      expect(g.__hostTestImportRan).toBeUndefined();
+      expect(g.__hostTestInitRan).toBeUndefined();
+      expect(() => readFileSync(studioImportMarker, 'utf8')).toThrow();
+      expect(() => readFileSync(studioInitMarker, 'utf8')).toThrow();
+      const studioEntry = host.list().find(entry => entry.manifest.id === 'isolated-studio');
+      expect(studioEntry && isIsolatedStudioPlugin(studioEntry.plugin)).toBe(true);
+      const isolated = (studioEntry!.plugin as IsolatedStudioPlugin).isolatedStudio;
+      expect(isolated.processPid).not.toBeNull();
+      expect(isolated.processPid).not.toBe(process.pid);
+      expect((isolated.lastResult as { pid?: number } | undefined)?.pid).toBe(isolated.processPid!);
+      await host.deactivate('isolated-studio');
+    } catch (error) {
+      if (process.platform === 'linux' || !(error instanceof StudioBoundaryUnavailable)) throw error;
+      expect(g.__hostTestImportRan).toBeUndefined();
+      expect(g.__hostTestInitRan).toBeUndefined();
+      expect(() => readFileSync(studioImportMarker, 'utf8')).toThrow();
+    }
+  } finally {
+    delete g.__hostTestImportRan;
+    delete g.__hostTestInitRan;
+  }
+});
+
+// A-PLUGIN-TRIAL-ALWAYS-ENDS: since the trial start in a child (1 January, #65827) a plugin that left a timer running held
+// «/plugin activate» for ever, and its child stayed behind. Both are played with a real child process.
+describe('the trial start of a plugin always ends', () => {
+  const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  const plugin = (userDir: string, id: string, lines: string[]) => {
+    const dir = join(userDir, id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ id, name: id, version: '1.0.0', main: './plugin.ts' }));
+    writeFileSync(join(dir, 'plugin.ts'), lines.join('\n'));
+  };
+
+  test('a plugin that leaves a timer running becomes active, and its trial process is gone', async () => {
+    const userDir = createDir('elanous-host-trial-timer-');
+    const pidFile = join(userDir, 'trial.pid');
+    plugin(userDir, 'keeps-a-timer', [
+      `import { writeFileSync } from 'node:fs';`,
+      `writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+      `setInterval(() => {}, 1000);`,
+      `export default { name: 'keeps-a-timer', version: '1.0.0', panes: {}, initialState() { setInterval(() => {}, 1000); return { started: true }; } };`,
+    ]);
+    const host = new PluginHost(hooks, null, { userDir });
+    await host.discover();
+    await host.activate('keeps-a-timer');
+    expect(host.active()?.state).toEqual({ started: true });
+    const pid = Number(readFileSync(pidFile, 'utf8'));
+    expect(pid).not.toBe(process.pid);
+    expect(alive(pid)).toBe(false);
+    await host.deactivate('keeps-a-timer');
+  }, 20_000); // source: the policy's own limit is 30 s; on main this start never returned at all
+
+  test('a plugin whose start never returns is refused in plain words at the limit, and exactly its child is ended', async () => {
+    const userDir = createDir('elanous-host-trial-never-');
+    const pidFile = join(userDir, 'trial.pid');
+    plugin(userDir, 'never-returns', [
+      `import { writeFileSync } from 'node:fs';`,
+      `writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+      `export default { name: 'never-returns', version: '1.0.0', panes: {}, async initialState() { setInterval(() => {}, 1000); await new Promise(() => {}); return {}; } };`,
+    ]);
+    const said: string[] = [];
+    const host = new PluginHost({ ...hooks, log: (line: string) => { said.push(line); } }, null, { userDir, trialLimitMs: 1500 }); // source: a short limit for the played slow plugin; the shipped one is the policy's
+    await host.discover();
+    const started = Date.now();
+    let refused = '';
+    try { await host.activate('never-returns'); } catch (error) { refused = (error as Error).message; }
+    expect(refused).toContain('plugin "never-returns" did not finish starting within 1.5 seconds');
+    expect(refused).toContain('its trial process was ended and the plugin is not active');
+    expect(said.some(line => line.includes('did not finish starting within 1.5 seconds'))).toBe(true);
+    expect(Date.now() - started).toBeLessThan(10_000); // source: the limit of 1.5 s plus the start of one child process
+    expect(host.active()).toBeNull();
+    const pid = Number(readFileSync(pidFile, 'utf8'));
+    expect(alive(pid)).toBe(false);
+    expect(alive(process.pid)).toBe(true);
+  }, 20_000); // source: as above
+});
+
+test('a plugin that runs in the host keeps a first state that JSON cannot carry: a Set stays a Set', async () => {
+  const userDir = createDir('elanous-host-own-state-');
+  const dir = join(userDir, 'keeps-a-set');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ id: 'keeps-a-set', name: 'keeps-a-set', version: '1.0.0', main: './plugin.ts' }));
+  writeFileSync(join(dir, 'plugin.ts'), [
+    `export default {`,
+    `  name: 'keeps-a-set', version: '1.0.0', panes: {},`,
+    `  initialState() { return { picked: new Set(['a']), byName: new Map([['k', 1]]), since: new Date(0), pid: process.pid }; },`,
+    `  slashCommands: [{ name: 'pick', description: 'picks one', handler() {} }],`,
+    `};`,
+  ].join('\n'));
+  const host = new PluginHost(hooks, null, { userDir });
+  await host.discover();
+  await host.activate('keeps-a-set');
+  const state = host.active()?.state as { picked: Set<string>; byName: Map<string, number>; since: Date; pid: number };
+  expect(state.picked instanceof Set).toBe(true);
+  state.picked.add('b');
+  expect([...state.picked]).toEqual(['a', 'b']);
+  expect(state.byName.get('k')).toBe(1);
+  expect(state.since instanceof Date).toBe(true);
+  expect(state.pid).toBe(process.pid);
+  await host.deactivate('keeps-a-set');
+}, 20_000); // source: one child process is started for the trial; the policy's own limit is 30 s
+
+// What the list shows before a plugin is active comes from the plugin object itself, read as text.
+describe('a plugin without a manifest is listed under its own name', () => {
+  test('the three built-in plugins without a manifest keep their own name, version and description', () => {
+    for (const [folder, version] of [['sync', '0.3.0'], ['consensus-trader', '0.3.0'], ['iul-presets', '0.1.0']] as const) {
+      const own = ownStringProps(readFileSync(join(BUILTIN_DIR, folder, 'plugin.ts'), 'utf8'));
+      expect(own.name).toBe(folder);
+      expect(own.version).toBe(version);
+    }
+    expect(ownStringProps(readFileSync(join(BUILTIN_DIR, 'sync', 'plugin.ts'), 'utf8')).description).toContain('Rsync skills');
+  });
+
+  test('a command\'s name written first is not taken, and a name the source builds is left to the folder', async () => {
+    expect(ownStringProps([
+      `const commands = [{ name: 'first-command', description: 'a command' }];`,
+      `// name: 'in a comment'`,
+      `const text = "name: 'in a string'";`,
+      `const mine = { panes: { main: { name: 'a-pane' } }, slashCommands: commands, name: 'mine', version: '2.0.0', description: "does it's work" };`,
+      `export default mine;`,
+    ].join('\n'))).toEqual({ name: 'mine', version: '2.0.0', description: "does it's work" });
+
+    const userDir = createDir('elanous-host-built-name-');
+    const dir = join(userDir, 'built-name');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'plugin.ts'), [
+      `const BASE = 'built';`,
+      `export default { name: \`\${BASE}-name\`, version: BASE + '1', panes: {}, slashCommands: [{ name: 'a-command', description: 'x', handler() {} }], initialState: () => ({}) };`,
+    ].join('\n'));
+    const host = new PluginHost(hooks, null, { userDir });
+    await host.discover();
+    const listed = host.list().find(entry => entry.manifest.id === 'built-name');
+    expect(listed?.plugin.name).toBe('built-name'); // the folder's name, which «/plugin activate» takes; never «a-command»
+    await host.activate('built-name');
+    expect(host.active()?.plugin.name).toBe('built-name');
+    await host.deactivate('built-name');
+  }, 20_000); // source: one child process is started; the policy's own limit is 30 s
 });

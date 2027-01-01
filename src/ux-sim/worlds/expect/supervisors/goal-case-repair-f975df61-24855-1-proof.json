@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-F975DF61-24855-1-PROOF": {
+      "expect": "green",
+      "reason": "Changed blocked work remains incomplete while completed work succeeds.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

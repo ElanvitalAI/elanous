@@ -36,7 +36,7 @@ export const IDENTIFIER_FIX_HINT = "quote the key ('…': value) or rename the i
 export function changedFilesSince(base: string, root: string): string[] {
   const diff = spawnSync('git', ['diff', '--name-only', '--diff-filter=d', base], { cwd: root, encoding: 'utf8' });
   if (diff.status !== 0) throw new Error(`git diff ${base} failed: ${String(diff.stderr).trim()}`);
-  const untracked = spawnSync('git', ['ls-files', '--others', '--exclude-standard'], { cwd: root, encoding: 'utf8' });
+  const untracked = spawnSync('git', ['ls-files', '--others', '--exclude-standard'], { maxBuffer: 256 * 1024 * 1024, cwd: root, encoding: 'utf8' });
   if (untracked.status !== 0) throw new Error(`git ls-files --others failed: ${String(untracked.stderr).trim()}`);
   return [...new Set(`${diff.stdout}\n${untracked.stdout}`.split('\n').map((line) => line.trim()).filter(Boolean))];
 }

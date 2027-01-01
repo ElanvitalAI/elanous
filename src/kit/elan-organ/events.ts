@@ -14,6 +14,10 @@
 import type { OrganMemoryNote, OrganMove } from './tick.js';
 import type { CaptainPlacement } from './live.js';
 import type { OrganSpec } from './spec.js';
+import { teamLines, type TeamFact } from '../team-run/events.js';
+
+/** Why an organ ends when the chat that started it was stopped. */
+export const STOPPED_BY_CHAT = 'the chat was stopped';
 
 export const ORGAN_EVENT_API = 'elanous/organ-event@1';
 export interface OrganEventLine { readonly v: 1; readonly seq: number; readonly at: string; readonly organ: string; readonly gen: number; readonly type: string; readonly say?: string; readonly [k: string]: unknown }
@@ -98,7 +102,7 @@ export function organEvents(moves: readonly OrganMove[], ctx: OrganEventContext)
         push('signal.sent', { from: m.by, to: elanOf(m.slot), kind: 'reap', text: m.why });
         break;
       case 'dissolve':
-        push('organ.dissolved', { reason: m.why }, 'The work is done — the organ dissolves.');
+        push('organ.dissolved', { reason: m.why }, m.why === STOPPED_BY_CHAT ? 'The chat was stopped — the organ dissolves.' : 'The work is done — the organ dissolves.');
         break;
       default:
         push('signal.sent', { from: m.by, to: m.slot ? elanOf(m.slot) : 'organ', kind: m.kind, text: m.why, ...(m.body ? { body: m.body } : {}), ...(m.hand ? { hand: m.hand } : {}) });
@@ -110,7 +114,8 @@ export function organEvents(moves: readonly OrganMove[], ctx: OrganEventContext)
 /** One live Elan fact (the driver's): started on a slot · ended · an artifact it produced · the memory note at dissolution. */
 export type ElanFact =
   | { readonly kind: 'started'; readonly placement?: CaptainPlacement; readonly slot: string; readonly elan: string; readonly role: string; readonly units: readonly string[]; readonly brain: { readonly route: string; readonly family: string; readonly channel: string; readonly model: string } | null }
-  | { readonly kind: 'ended'; readonly slot: string; readonly elan: string; readonly role: string; readonly units: readonly string[]; readonly verdict: 'done' | 'failed' | 'died'; readonly reason: string }
+  | { readonly kind: 'ended'; readonly slot: string; readonly elan: string; readonly role: string; readonly units: readonly string[]; readonly verdict: 'done' | 'failed' | 'died'; readonly reason: string; /** it was asked to end by the person */ readonly stopped?: boolean }
+  | { readonly kind: 'stopped'; readonly stop: Pick<import('../team-run/run.js').TeamStop, 'ended' | 'left'> }
   | { readonly kind: 'artifact'; readonly slot: string; readonly role: string; readonly node: string; readonly artifact: import('./artifact.js').ArtifactEnvelope }
   | { readonly kind: 'refused'; readonly slot: string; readonly role: string; readonly by: 'brain' | 'door'; readonly why: string; /** the role's current Elan (null = none yet → the slot) */ readonly to?: string | null }
   | { readonly kind: 'memory'; readonly placements?: readonly CaptainPlacement[]; readonly note: OrganMemoryNote; readonly artifacts: number; readonly humanTouches: number };
@@ -121,12 +126,18 @@ export function elanEvents(facts: readonly ElanFact[], ctx: Pick<OrganEventConte
   const push = (type: string, fields: Record<string, unknown>, say?: string): void => {
     out.push(organEventSay({ v: 1, seq: ctx.seq0 + out.length + 1, at: ctx.at, organ: ctx.spec.id, gen: ctx.gen, type, ...(say ? { say } : {}), ...fields }));
   };
+  const member = (fact: TeamFact, more: Record<string, unknown>): void => {
+    for (const { type, say, ...fields } of teamLines(fact, more)) push(type, fields, say);
+  };
   for (const f of facts) {
     if (f.kind === 'started') {
-      for (const u of f.units) push('node.started', { ...(f.placement ? { placement: f.placement } : {}), node: u, dept: f.role, elan: f.elan, slot: f.slot, ...(f.brain ? { brain: f.brain } : {}) },
-        f.brain ? `${elanName(f.role)} starts ${u} on ${f.brain.route} (${f.brain.channel}).` : `${elanName(f.role)} starts ${u}.`);
+      for (const u of f.units) member({ kind: 'started', member: f.elan, node: u,
+        say: f.brain ? `${elanName(f.role)} starts ${u} on ${f.brain.route} (${f.brain.channel}).` : `${elanName(f.role)} starts ${u}.` },
+      { ...(f.placement ? { placement: f.placement } : {}), dept: f.role, slot: f.slot, ...(f.brain ? { brain: f.brain } : {}) });
     } else if (f.kind === 'ended') {
-      for (const u of f.units) push(f.verdict === 'done' ? 'node.done' : 'node.failed', { node: u, dept: f.role, elan: f.elan, slot: f.slot, note: f.reason });
+      for (const u of f.units) member({ kind: 'ended', member: f.elan, node: u, how: f.stopped && f.verdict !== 'done' ? 'stopped' : f.verdict, text: f.reason }, { dept: f.role, slot: f.slot });
+    } else if (f.kind === 'stopped') {
+      member({ kind: 'stopped', stop: f.stop }, {});
     } else if (f.kind === 'artifact') {
       push('artifact.produced', { node: f.node, dept: f.role, slot: f.slot, envelope: f.artifact, artifact: { id: f.artifact.id, kind: f.artifact.kind, title: f.artifact.title, sub: f.artifact.path, url: f.artifact.path, ...(f.artifact.version ? { version: f.artifact.version } : {}) } });
     } else if (f.kind === 'refused') {

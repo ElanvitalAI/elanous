@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-HEALTH-ON-CARD": {
+      "expect": "green",
+      "reason": "Partial: the real app list does not report an unobserved live lifecycle as alive.",
+      "greenSince": "APPS-HEALTH-ON-CARD partial"
+    }
+  }
+}

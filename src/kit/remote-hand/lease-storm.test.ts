@@ -122,7 +122,7 @@ test('six running hands pick up the host sweep on their next hq-tool exec', asyn
       return new Response(p.stdout).text();
     };
     const sweep = await simCli(['hand', 'wrapper-refresh', '--seats-root', root, '--json'], {
-      mode: 'spawn', allowPaths: [['hand', 'wrapper-refresh']], cwd: env.HOME, env, stateRoot: join(env.HOME, '.elanous'),
+      mode: 'spawn', allowPaths: [['hand', 'wrapper-refresh']], cwd: env.HOME, env, stateRoot: join(env.HOME, 'test-state'),
     });
     expect(sweep.exitCode).toBe(0);
     const replies = await Promise.all(paths.map(invoke));

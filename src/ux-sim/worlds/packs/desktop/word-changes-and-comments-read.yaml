@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WORD-CHANGES-AND-COMMENTS-READ
+    module: src/ux-sim/sim-world/desktop/word-changes-and-comments-read.ts

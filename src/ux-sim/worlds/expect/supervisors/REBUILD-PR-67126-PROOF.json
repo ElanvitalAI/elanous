@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-67126-PROOF": {
+      "expect": "green",
+      "reason": "The real Nexus app health scene exercises health transitions and card boundaries.",
+      "greenSince": "REBUILD-PR-67126-PROOF"
+    }
+  }
+}

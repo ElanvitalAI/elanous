@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/A-LANDED-SCENE-FINDS-ITS-CELL": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "A change that names no cell is linked by the scene it brought, when that scene is of one cell only and the product came with it."
+    }
+  }
+}

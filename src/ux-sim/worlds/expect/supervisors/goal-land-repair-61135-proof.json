@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61135-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-61135",
+      "reason": "The fleet proof checks ready and draft salvage and retains the no-change boundary.",
+      "productFiles": [
+        "graphs/policies/fleet-conductor.yaml",
+        "src/kit/fleet-conductor/graph-nodes.ts",
+        "src/kit/fleet-conductor/index.ts",
+        "src/kit/fleet-conductor/ship-round.ts",
+        "src/worker/capsule-salvage-push.ts"
+      ]
+    }
+  }
+}

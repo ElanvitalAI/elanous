@@ -86,6 +86,22 @@ test("win32 accepts a regular policy directory only under the profile", () => {
   expect(privateWindowsPolicyParent(parent, sibling)).toBe(false);
 });
 
+test("win32 accepts the selected config root and descendants but rejects aliases and siblings", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "relay-config-")));
+  roots.push(root);
+  const profile = mkdtempSync(join(root, "profile-"));
+  const configDir = mkdtempSync(join(root, "config-"));
+  const nested = mkdtempSync(join(configDir, "policy-"));
+  const sibling = mkdtempSync(join(root, "sibling-"));
+  const alias = join(configDir, "alias");
+  symlinkSync(nested, alias, "junction");
+  expect(privateWindowsPolicyParent(configDir, profile, { configDir })).toBe(true);
+  expect(privateWindowsPolicyParent(nested, profile, { configDir })).toBe(true);
+  expect(privateWindowsPolicyParent(sibling, profile, { configDir })).toBe(false);
+  expect(privateWindowsPolicyParent(alias, profile, { configDir })).toBe(false);
+  expect(privateWindowsPolicyParent(nested, undefined, { configDir })).toBe(true);
+});
+
 test("win32 refuses a policy junction even when its target is under the profile", () => {
   const profile = realpathSync(mkdtempSync(join(tmpdir(), "relay-profile-")));
   roots.push(profile);

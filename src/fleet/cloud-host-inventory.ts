@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import type { GcpCensusDoor } from '../kit/resource-facts/host-tags.js';
 import { classifyGcpFailure, gcpAutomationAuth, type GcpAuth } from './gcp-keyless-auth.js';
 
-export type CloudHost = { provider: 'aws' | 'gcp'; id: string; name: string; state: string; protected: true | null };
+export type CloudHost = { provider: 'aws' | 'gcp'; id: string; name: string; state: string; protected: true | null; /** The cloud may take it back (spot). */ spot?: true };
 /** `reason` (GCP-KEYLESS-AUTOMATION-AUTH E2) = why a provider is unavailable when known — `auth` (the credential itself failed:
  *  expired human session · WIF exchange refused · WIF configured but a credential missing) is «측정 불가», never «0 VMs». */
 export type CloudHostSnapshot = { hosts: CloudHost[]; providers: Array<{ provider: 'aws' | 'gcp'; status: 'measured' | 'unavailable'; reason?: 'auth' | 'permission' }> };
@@ -86,7 +86,8 @@ export async function cloudHostInventory(run: Run = runCommand, door: GcpDoor = 
         const name = String(query.provider === 'aws' ? item?.Tags?.find((t: any) => t?.Key === 'Name')?.Value ?? id : item?.name ?? '');
         const state = String(query.provider === 'aws' ? item?.State?.Name ?? '' : item?.status ?? '').toLowerCase();
         if (!id || !name || !state) throw new Error('incomplete provider record');
-        return { provider: query.provider, id, name, state, protected: ['elanous-dream', 'elanous-members', 'relay-edge-seoul-1'].includes(name) ? true : null };
+        const spot = query.provider === 'aws' ? item?.InstanceLifecycle === 'spot' : item?.scheduling?.provisioningModel === 'SPOT' || item?.scheduling?.preemptible === true;
+        return { provider: query.provider, id, name, state, ...(spot ? { spot: true as const } : {}), protected: ['elanous-dream', 'elanous-members', 'relay-edge-seoul-1'].includes(name) ? true : null };
       });
       return { provider: query.provider, status: 'measured' as const, hosts };
     } catch (e) {

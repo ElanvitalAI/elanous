@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-B0810F58062BBB77BC2E-PROOF": {
+      "expect": "green",
+      "reason": "Standalone app menu label repair (d412303b) passes on main and fails when reverted.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

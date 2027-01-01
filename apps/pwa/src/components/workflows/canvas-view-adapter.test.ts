@@ -1,6 +1,6 @@
 import { readGraphFile } from '../../../../../src/graph-v2/graph-document.js';
 import { expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { canvasViewAdapter } from './canvas-view-adapter';
 import { buildGraphFromDefinition, projectSupervisedGraph } from './workflow-graph-layout';
@@ -37,12 +37,17 @@ test('unresolved supervised graph is reported without leaking resource values', 
 });
 
 test('repository agent.yaml expands its declared supervised graph', () => {
-  const yaml = readFileSync('graphs/loop-agents/bottleneck-doctor/agent.yaml', 'utf8');
-  const graph = readGraphFile('graphs/triggers/bottleneck-doctor.yaml');
-  const result = canvasViewAdapter({ yaml, graphs: { 'bottleneck-doctor': graph }, expanded: ['bottleneck-doctor'] });
-  expect(result?.id).toBe('bottleneck-doctor');
-  expect(result?.graphs[0]?.id).toBe('bottleneck-doctor');
-  expect(result?.graphs[0]?.nodes.length).toBeGreaterThan(0);
+  // Any agent of the repository will do: one named here was removed one day, and this test stayed red (12-29).
+  const agents = readdirSync('graphs/loop-agents').map((name) => `graphs/loop-agents/${name}/agent.yaml`).filter((file) => existsSync(file)).map((file) => {
+    const yaml = readFileSync(file, 'utf8'), agent = parse(yaml) as { identity: { id: string }; supervises?: Array<{ graph: string }> };
+    return { yaml, id: agent.identity.id, ids: (agent.supervises ?? []).map((row) => row.graph) };
+  });
+  const whole = agents.find(({ ids }) => ids.length > 0 && ids.every((id) => existsSync(`graphs/triggers/${id}.yaml`)))!;
+  const graphs = Object.fromEntries(whole.ids.map((id) => [id, readGraphFile(`graphs/triggers/${id}.yaml`)]));
+  const result = canvasViewAdapter({ yaml: whole.yaml, graphs, expanded: [whole.id] });
+  expect(result?.id).toBe(whole.id);
+  expect(result?.graphs.map((graph) => graph.id)).toEqual(whole.ids);
+  for (const graph of result!.graphs) expect(graph.nodes.length, graph.id).toBeGreaterThan(0);
   expect(result?.missing).toEqual([]);
 });
 

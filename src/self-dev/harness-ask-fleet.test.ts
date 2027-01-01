@@ -2,6 +2,9 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { simCli } from '../ux-sim/in-process-cli.js';
 import { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
+import { writeHost } from '../resource-ledger/host-registry.js';
+import { resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
+import { liveWriteRows } from '../kit/host-readiness/live.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { conductorOverflowFleet } from '../kit/fleet-conductor/external-goal.js';
@@ -141,19 +144,23 @@ test('conductor places one ask batch and harvests its envelope into the originat
       async collect() { return { workerId: 'worker-1', state: 'done', final: true, result: { ok: true, summary: `graph pr-opened · engine graph · run child-123 · pr https://github.com/example/repo/pull/42`, outputPr: 'example/repo#42' }, tail: null, cleanup: null }; },
       async stop() { return { ok: true, detail: 'stopped' }; },
     } as RunFleetBatchInput['fleet'];
+    const seeds: unknown[] = [];
     const ports = {
       hosts: () => ['worker-b'], accountPin: () => ({ account: null, why: 'test' }),
+      resolveAskedBase: (base: string) => { expect(base).toBe('branch'); return { ok: true, commit: '0123456789abcdef0123456789abcdef01234567' }; },
+      seedRepair: (host: string, target: unknown) => { seeds.push({ host, target }); return { ok: true, base: '0123456789abcdef0123456789abcdef01234567' }; },
       launch: (_host: string, id: string, goals: readonly BatchGoalRow[]) => { batch = id; submitted = goals; return { ok: true, detail: 'started' }; },
       readBatch: () => batchOutput,
     } as unknown as ConductorPorts;
     const d = { dir, runId: 'conductor-test', now: new Date(), policy: loadFleetConductorPolicy(), ports };
     expect(nodePlace(d).outcome).toBe('placed');
+    expect(seeds).toEqual([{ host: 'worker-b', target: { pr: 0, branch: 'branch', head: '0123456789abcdef0123456789abcdef01234567' } }]);
     expect(submitted).toHaveLength(1);
-    expect(submitted[0]).toMatchObject({ goal: 'verbatim\nbody\n', base: 'branch', seat: 'OP', correlation: 'correlation-1', askRunId: 'run-scene' });
+    expect(submitted[0]).toMatchObject({ goal: 'verbatim\nbody\n', base: '0123456789abcdef0123456789abcdef01234567', seat: 'OP', correlation: 'correlation-1', askRunId: 'run-scene' });
     const goals = parseGoalsText(JSON.stringify(submitted));
     const result = await runFleetBatch({ goals: goals as RunFleetBatchInput['goals'], kind: 'child-harness', fleet: childFleet, host: { ...host, hostname: 'worker-b', load1: 0 }, policy, sleep: async () => {} });
     expect(requests).toHaveLength(1);
-    expect(requests[0]).toMatchObject({ goal: 'verbatim\nbody\n', params: { base: 'branch', seat: 'OP', correlation: 'correlation-1', askRunId: 'run-scene' } });
+    expect(requests[0]).toMatchObject({ goal: 'verbatim\nbody\n', params: { base: '0123456789abcdef0123456789abcdef01234567', seat: 'OP', correlation: 'correlation-1', askRunId: 'run-scene' } });
     batchOutput = JSON.stringify(result);
     expect(nodeHarvest(d).outcome).toBe('ok');
     expect(loadRunLedger('run-scene', runLedgerDir(root))).toMatchObject([{ event: 'fleet-result', data: { batch, host: 'worker-b', childRunId: 'child-123', pr: 42, envelope: { outputPr: 'example/repo#42' } } }]);
@@ -183,8 +190,13 @@ test('a server that refuses the launch sends an asked goal to the next one · th
 
 /** The universe's resource facts declare the fixture as a conductor placement host (role hand) — the plan only names such hosts. */
 function declareConductorHost(root: string, name: string): void {
+  const ledgerPath = resourceLedgerPath(root);
   mkdirSync(join(root, 'resource-facts'), { recursive: true });
-  writeFileSync(join(root, 'resource-facts', 'policy.json'), JSON.stringify({ hosts: { [name]: { roles: ['hand'], health: 'healthy' } } }));
+  writeFileSync(join(root, 'resource-facts', 'policy.json'), JSON.stringify({ hosts: { [name]: { health: 'healthy' } } }));
+  expect(writeHost({ op: 'add', host: name, by: 'GUARDIAN', reason: 'test fixture', roles: ['hand'] }, { ledgerPath: resourceLedgerPath(root) }).result).toBe('applied');
+  expect(writeHost({ op: 'set', host: name, by: 'GUARDIAN', reason: 'fixture ready', health: 'ready' }, { ledgerPath: resourceLedgerPath(root) }).result).toBe('applied');
+  expect(liveWriteRows([{ host: name, row: { verdict: 'ready', at: new Date(Date.now() + 1000).toISOString(), failed: [], hqGeneration: 1 } }], ledgerPath)).toBe(1);
+  expect(liveWriteRows([{ host: name, row: { verdict: 'ready', at: new Date().toISOString(), failed: [], hqGeneration: 1, probeHealthRevision: 2 } }], resourceLedgerPath(root))).toBe(1);
 }
 
 test('isolated CLI dry-run reports the candidate from the worker census', async () => {
@@ -223,7 +235,7 @@ test('isolated CLI fleet submission writes one goal and its run ledger', async (
     expect(refused.exitCode).toBe(2);
     expect(refused.stderr).toContain('--child-llm-provider');
     expect(refused.stderr).toContain('--child-llm-model');
-    const result = await simCli(['--config-dir', root, 'harness', 'ask', join(root, 'goal.md'), '--substrate', 'fleet', '--no-queue', '--base', 'feature/base', '--seat', 'OP', '--correlation', 'request-42', '--json'], { mode: 'spawn', stateRoot: root, configRoot: root, allowPaths: [['harness', 'ask']], timeoutMs: 30000, env: { NODE_ENV: 'test' } });
+    const result = await simCli(['--config-dir', root, 'harness', 'ask', join(root, 'goal.md'), '--substrate', 'fleet', '--no-queue', '--base', 'fixture/missing-fu-main-97f4f7a2d33be2440bf1', '--seat', 'OP', '--correlation', 'request-42', '--json'], { mode: 'spawn', stateRoot: root, configRoot: root, allowPaths: [['harness', 'ask']], timeoutMs: 30000, env: { NODE_ENV: 'test' } });
     expect(result.exitCode).toBe(0);
     const output = JSON.parse(result.stdout.trim());
     const runId = output.runId as string;
@@ -231,7 +243,14 @@ test('isolated CLI fleet submission writes one goal and its run ledger', async (
     expect(output.substrate).toBe('fleet');
     expect(output.host).toBe('worker-fixture');
     const rows = JSON.parse(readFileSync(join(root, 'loop-agents', 'fleet-conductor', 'ledger.json'), 'utf8')).goals;
-    expect(Object.values(rows)).toMatchObject([{ goal, base: 'feature/base', seat: 'OP', correlation: 'request-42', askRunId: runId }]);
-    expect(loadRunLedger(runId, runLedgerDir(root))).toMatchObject([{ event: 'fleet-submitted', data: { substrate: 'fleet', host: 'worker-fixture' } }]);
+    expect(Object.values(rows)).toMatchObject([{ goal, base: 'fixture/missing-fu-main-97f4f7a2d33be2440bf1', seat: 'OP', correlation: 'request-42', askRunId: runId }]);
+    expect(loadRunLedger(runId, runLedgerDir(root))).toMatchObject([
+      ...(Object.values(rows).some((row: any) => row.base === 'feature/base') ? [
+      { event: 'fleet-lint-unreadable', data: { substrate: 'fleet', correlation: 'request-42', reason: expect.stringContaining('feature/base not found') } },
+      ] : [
+        { event: 'fleet-lint-unreadable', data: { substrate: 'fleet', correlation: 'request-42', reason: expect.stringContaining('launch lint unreadable: fixture/missing-fu-main-97f4f7a2d33be2440bf1 not found') } },
+      ]),
+      { event: 'fleet-submitted', data: { substrate: 'fleet', host: 'worker-fixture' } },
+    ]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 40000);

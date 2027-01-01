@@ -46,6 +46,8 @@ import { fileAgentMemory } from '../memory.js';
 import { overdueAssignDoors } from '../../kit/mail-door/prescription-mail.js';
 import { livePost } from '../live.js';
 import { pn } from '../policy-context.js';
+import { liveSupplyPickable, supplyPickablePolicy } from '../../kit/supply-pickable/live.js';
+import { liveActive } from '../../kit/op-phase/live.js';
 import { blockedHandsIncidents, type StuckHandsTally } from '../../kit/stuck-hands/index.js';
 import { recoveryCovers, type RecoveryHold } from '../../kit/op-phase/index.js';
 import { isSupplyReadyCell, waitingForOrder } from '../../kit/supply-ready/index.js';
@@ -730,7 +732,17 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
       // starvation, not «met» — the demand is the backlog itself, never min() to green.
       const demand = elan ? elan.demand : (idle.length === 0 && ready.length > 0 ? ready.length : Math.min(idle.length, ready.filter(c => !heldWhy(c)).length));
       if (demand !== Math.min(idleFree.length, readyFree.length)) facts.push(`KPI = 수요 ${demand} (규칙 거른 값 ${Math.min(idleFree.length, readyFree.length)} — 힌트 대기·쿨다운도 쉬는 손)`);
-      const obs: ElanObservation = { kpi: demand, subjects, facts, ...(all.length ? { incidents: all } : {}), ...(elan ? { elan } : {}) };
+      // Keep the conductor result observable without replacing the demand that drives dispatch.
+      const measuredSupply = liveSupplyPickable(env.stateRoot, ctx.now.getTime(), supplyPickablePolicy());
+      const resultKpi = measuredSupply.pickablePerIdle;
+      const resultTarget = liveActive(env.stateRoot, ctx.now.getTime(), { write: false }).active.targets.landsPerHour;
+      const verdict = resultKpi === null || typeof resultTarget !== 'number' ? 'UNMEASURED' : resultKpi < resultTarget ? 'red' : 'green';
+      const resultLine = `placement_success_per_idle ${verdict} · ${resultKpi ?? '?'} goals/hand (target ≥ ${resultTarget ?? '?'}) · pickable ${measuredSupply.pickableGoals ?? '?'} · idle ${measuredSupply.idleBodies?.idle ?? '?'}${measuredSupply.why ? ` · ${measuredSupply.why}` : ''}`;
+      const obs: ElanObservation = {
+        kpi: demand,
+        summary: `idle_hands_with_ready_cells ${demand} · ${resultLine}`,
+        subjects, facts, ...(all.length ? { incidents: all } : {}), ...(elan ? { elan } : {})
+      };
       return tickHasTime() && !marks[decisionCursor] ? obs : { ...obs, partial: true };
     },
     plan(): PlannedAction[] {
@@ -1039,9 +1051,10 @@ export function createBody(env: BodyEnv, deps: DspDeps = liveDeps(env.stateRoot,
             const hinted = !entry.noPane && wakeOk && !entry.cell && cell && isReady(cell, closed) && !lastHints[cell.id] && !heldWhy(cell);
             if (hinted && cell) deps.hint(cell.id, p.seat, ctx.card.address, ctx.now);
             lastStopped = lastStopped.filter(s => s.seat !== p.seat);
-            return { ok: true, line: `${p.seat} 복구(${entry.why}${released ? ` · ${p.cell} unclaim` : ''}${hinted ? ` · ${p.cell} 힌트` : ''})${id !== null ? ` · 우편 ${cardLabel(id)}` : ''} · ${woke}`,
+            const ok = released || wakeOk;
+            return { ok, line: `${p.seat} recovery ${ok ? 'action completed' : 'not confirmed'} (${entry.why}${released ? ` · ${p.cell} unclaim` : ''}${hinted ? ` · ${p.cell} 힌트` : ''})${id !== null ? ` · 우편 ${cardLabel(id)}` : ''} · ${woke}`,
               ref: released || hinted ? `cell:${p.cell}` : `seat:${p.seat}`, undo: released ? `claim-for ${t}` : `unassign ${t}`,
-              before: entry.why, after: `recovered ${p.seat}` };
+              before: entry.why, ...(ok ? { after: released ? `freed ${p.cell}` : `woke ${p.seat}` } : {}) };
           });
         },
       },
@@ -1263,7 +1276,7 @@ export function liveDeps(stateRoot: string, card?: AgentCard, io: { readonly wor
       const { recordFailure } = require('../../kit/failure-inbox/index.js') as typeof import('../../kit/failure-inbox/index.js');
       const twice = step.way === DOCTOR;   // another key: the repair that did not help is not opened a third time
       recordFailure(twice ? `Two repairs did not end this hold of fleet goals: ${step.code}` : `Fleet seats are free while goals wait: ${step.code}`, { kind: 'loop', by: twice ? 'RUN-DOCTOR' : 'DSP', ref: `fleet-wait:${step.code}${twice ? ':after-two-repairs' : ''}`, signature: `${step.code}${twice ? ':after-two-repairs' : ''}`,
-        evidence: `${twice ? `Two repairs for fleet-wait:${step.code} were opened and the hold stayed. Read what they changed and why it did not help, then name and fix the real cause. ` : ''}${step.count} goals held, the oldest for ${step.oldestMin} minutes: ${step.why}. Hold owner and door: graphs/policies/fleet-conductor.yaml hold_owners.${step.code}` }, stateRoot, now.getTime());
+        evidence: `${twice ? `Two repairs for fleet-wait:${step.code} were opened and the hold stayed. Read what they changed and why it did not help, then name and fix the real cause. ` : ''}${step.count} goals held, the oldest for ${step.oldestMin} minutes: ${step.why}.${step.heldIds?.length ? ` Held goal IDs: ${step.heldIds.join(', ')}.` : ''} Hold owner and door: graphs/policies/fleet-conductor.yaml hold_owners.${step.code}` }, stateRoot, now.getTime());
     },
     writeWorkingHands(row) {
       const { agentHome } = require('../memory.js') as typeof import('../memory.js');

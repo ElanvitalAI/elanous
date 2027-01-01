@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-5DF0C801D90FB54653AF-17364-PROOF": {
+      "expect": "green",
+      "reason": "A queued rider stays with its running check without a repair.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: ANTIBODY-RECURRENCE-CELL
+    module: src/ux-sim/sim-world/supervisors/antibody-recurrence-cell.ts

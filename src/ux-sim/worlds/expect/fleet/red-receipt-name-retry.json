@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/RED-RECEIPT-NAME-RETRY": {
+      "expect": "green",
+      "reason": "An incomplete red receipt is read again after its failing name arrives; this scene does not prove shared-goal creation or PR repair waits.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

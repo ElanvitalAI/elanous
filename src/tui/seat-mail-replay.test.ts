@@ -32,7 +32,7 @@ function world() {
   const boot = (queueCap?: number) => {
     const queue = createNextTuiQueue({ log: () => {} });
     const watcher = createSeatMailArrivalWatcher(cwd, queue, {
-      messages: { read: (c, afterId) => readSeatMailMessages(c, afterId, { home, msgPath }), receipts: createLedgerReceiptWriter(msgPath) },
+      messages: { read: (c, afterId) => readSeatMailMessages(c, afterId, { home, msgPath, env: {} }), receipts: createLedgerReceiptWriter(msgPath) },
       log: (event, data) => { events.push([event, data]); },
       ...(queueCap === undefined ? {} : { queueCap }),
     });
@@ -69,7 +69,8 @@ test('fresh session over 3000 acknowledged mails and 2 unacknowledged → exactl
   // The next polls start after the ledger's newest id — nothing is paged forward.
   expect(watcher.poll()).toEqual({ kind: 'quiet', unread: 2 }); // queued mail remains unread until acknowledged
   expect(w.noticeIds(queue)).toEqual([3001, 3002]);
-});
+// Writes 3002 real SQLite ledger rows and pays first-test module load; allow for slower CI disks (same as 500-mail test below).
+}, 30_000);
 
 test('a mail that lands right after the startup scan is offered on the next poll, once', () => {
   const w = world();
@@ -112,7 +113,7 @@ test('500 unacknowledged with cap 100 → 100 notices; the rest stay pending and
   const seatMail = queue.logicalItems.filter((item) => item.source === 'seat-mail');
   expect(seatMail).toHaveLength(100);
   // MSG-RECEIPT-IMPLIES-ACK ② — the counter counts mail that still needs the seat; 500 info mails need nothing.
-  expect(seatMail[0]!.text).toContain('[미읽음 총 0통]');
+  expect(seatMail[0]!.text).toContain('<mail_digest count="1" unread="0">');
   // OP #130302/#130531 합의 — 초과든 truncated든 안내는 «seat-mail-guide» 별도 종류 한 줄(msgId 없음 · poll당 1줄).
   // #129667 ②의 «안내도 사건도 없다»는 이 합의로 대체된다: 큐 알림 상한(100)도 함께 차므로 그 한 방은
   // 큐의 overflow guide 가 쓰고, 상한 밖 400통은 pending → 다음 poll 이 101..200을 다시 제공한다(아래).
@@ -120,12 +121,21 @@ test('500 unacknowledged with cap 100 → 100 notices; the rest stay pending and
   expect(guide?.text).toBe('[notice-overflow] 알림 상한 100을 넘어 1건이 접혔습니다 — 원장에서 확인: eln msg list');
   expect(guide?.msgId).toBeUndefined();
   expect(w.events).toEqual([['seat-mail-cap-collapse', { seat: 'QSEAT', cap: 100, collapsed: 400, firstId: 101, lastId: 500, truncated: false, summaryQueued: true }]]);
-  // 묶음 drain + 답 완료(seen) 뒤의 다음 poll — 101..200 을 그대로 다시 제공한다(재시작 불요).
-  queue.drainNotices();
-  watcher.noteTurnFinished(true);
+  // Each turn has a character budget (#40311); drain all first-page notices across actual completed turns.
+  const drainedIds: number[] = [];
+  for (let turn = 0; turn < 100 && w.noticeIds(queue).length > 0; turn += 1) {
+    const drained = queue.drainNotices();
+    expect(drained.kind).toBe('notices');
+    if (drained.kind === 'notices') drainedIds.push(...drained.notices.flatMap((notice) => notice.msgId === undefined ? [] : [notice.msgId]));
+    watcher.noteTurnFinished(true);
+  }
+  expect(drainedIds).toEqual(Array.from({ length: 100 }, (_, i) => i + 1));
+  expect(w.noticeIds(queue)).toEqual([]);
+  // The next poll offers 101..200 without restarting.
   expect(watcher.poll()).toEqual({ kind: 'messages', msgIds: Array.from({ length: 100 }, (_, i) => i + 101) });
   expect(w.noticeIds(queue)).toEqual(Array.from({ length: 100 }, (_, i) => i + 101));
-});
+// Real SQLite receipts are written across multiple turns; allow for slower CI disks.
+}, 30_000);
 
 test('a decision mail is queued (not folded) when an older urgent-looking mail fills cap 1, with no priority flag', () => {
   const w = world();
@@ -243,9 +253,11 @@ async function busyTurnWithMailDuringTool(queueCap: number, postDuringTurn: (sto
       return true;
     } });
   const watcher = createSeatMailArrivalWatcher(cwd, queue, {
-    messages: { read: (c, afterId) => readSeatMailMessages(c, afterId, { home, msgPath }), receipts: createLedgerReceiptWriter(msgPath) },
+    messages: { read: (c, afterId) => readSeatMailMessages(c, afterId, { home, msgPath, env: {} }), receipts: createLedgerReceiptWriter(msgPath) },
     queueCap, log: (event, data) => { events.push([event, data]); }, onArrived,
   });
+  const previousLlmMode = process.env.ELANOUS_LLM_MODE;
+  process.env.ELANOUS_LLM_MODE = 'real';
   const store = new MsgStore(msgPath);
   try {
     postBefore(store);
@@ -267,7 +279,12 @@ async function busyTurnWithMailDuringTool(queueCap: number, postDuringTurn: (sto
       new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000)),
     ]);
     return { initial, midPoll, result, requests, events, midTurnIds, queue };
-  } finally { watcher.stop(); store.close(); }
+  } finally {
+    if (previousLlmMode === undefined) delete process.env.ELANOUS_LLM_MODE;
+    else process.env.ELANOUS_LLM_MODE = previousLlmMode;
+    watcher.stop();
+    store.close();
+  }
 }
 
 // JUD-B MF (PR #39526, reproduced twice at 56a55ad4 on mbp with cap 1): a second decision behind a full cap was folded

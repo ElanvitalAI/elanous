@@ -8,11 +8,15 @@ import { RELAY_HANDLE_CLAIM_PATH } from '../../members/relay-handle-claim-path.j
 import { handleCapsuleDetail, type CapsuleDetailSource } from './desktop-capsule-detail.js';
 import { DESKTOP_OWN_NEXUS_PATH, handleDesktopOwnNexus } from './desktop-own-nexus.js';
 import { verifyDesktopSecretHeader } from '../../boot/desktop-secret.js';
-import { DESKTOP_CAPSULE_DETAIL_PATH } from './rest-route-paths.js';
+import { ACTIONS_PATH, COPIED_THINGS_PATH, DESKTOP_CAPSULE_DETAIL_PATH, EVENT_IN_PATH, EVENT_RULES_PATH, GLANCE_PATH, PLACES_LOOKUP_PATH, QUICK_FILES_PATH, QUICK_FIND_PATH, QUICK_LINKS_PATH, QUICK_OPEN_PATH, QUICK_TEXTS_PATH, SAVED_PATH, STRIP_REGISTER_PATH, WRITING_STYLE_PATH } from './rest-route-paths.js';
+import { handleWritingStyle } from './writing-style.js';
+import { getElanousConfigDir } from '../../elanous-config-dir.js';
+import { registerRequestDevice, requestDevice } from './request-device.js';
 import { isEnterpriseBucketPath } from '../members/enterprise-bucket.js';
 import { isEnterpriseAppSharePath } from '../members/enterprise-app-share.js';
 import { SPACE_HOME_PATH } from '../members/space-home-contract.js';
 import { isOrgMarketPath } from '../members/org-market-api.js';
+import { handleStripRegistration } from './strip.js';
 // NEXUS · HTTP API server (Phase N-1 PR δ — read-only)
 //
 // Bun.serve mounting:
@@ -60,6 +64,7 @@ import { listProjects } from "../../project/project-store.js";
 import { handleProjectsGet, handleProjectsPost, handleProjectFoldersGet } from "./projects-route.js";
 import { markBrowserAppShell, protectBrowserShellResponse, refuseForeignAppFrame } from "../apps/app-web-drive.js";
 import { handleAppCatalog, isAppCatalogPath } from "../apps/app-catalog.js";
+import { isInstantAppsPath } from "../../instant-apps/routes.js";
 export { handleProjectsGet, handleProjectsPost, handleProjectFoldersGet } from "./projects-route.js";
 import { handleOutputsGet, type OutputsDeps } from "./outputs-route.js";
 import type { OrgMarketApi } from "../members/org-market-api.js";
@@ -115,6 +120,8 @@ import { loggedInIphone, spotAccess, type PeerWhois } from "./spot-access.js";
 import { DEFAULT_NEXUS_HTTP_PORT } from "../default-port.js";
 import { resolveCurrentInstance } from "../../instance/current.js";
 import { effectiveInstanceRoot } from "../../instance/resolve.js";
+import { createAppLifecycleStore } from '../apps/app-db.js';
+import { createAppSimulationStore } from '../apps/app-simulation-db.js';
 import {
   machineForToken,
   machineForExpiringToken,
@@ -170,6 +177,8 @@ import {
 import { resolvePublicAppUserId } from "../../relay/relay-server.js";
 import { isBareStaticAssetRequest } from "../../relay/bare-static-path.js";
 import { elanousConfigDir } from "../config/paths.js";
+import { checkWebChatTicket, WEBCHAT_TICKET_START, type WebChatTicketKeys } from "../../members/webchat-ticket.js";
+import { takeWebChatTicketOnce } from "../../members/webchat-ticket-used.js";
 
 export {
   type NexusPortProbe,
@@ -187,12 +196,19 @@ import {
   mainListenerRequiresTailnetIdentity,
   startTailnetAccess,
 } from "./tailnet-auth.js";
+import { openVisitorDoor } from "./visitor-door.js";
+import { endStreamWithPhoneKey, handlePhoneClaim, PHONE_CLAIM_PATH } from "./phone-claim.js";
+import { PHONE_OPEN_PATH, phoneOpenPage } from "./phone-open-page.js";
+import { handlePhoneDiary, PHONE_DIARY_PATH } from "./phone-diary.js";
+import { handlePhoneWork, PHONE_WORK_PATH, PHONE_WORK_STOP_PATH } from "./phone-work.js";
+import { phonePageAsked } from "./phone-page-times.js";
 import { debug } from "../../debug/log.js";
 import { NexusEventBus } from "./event-bus.js";
 import {
   tryHandleAdminMcpReload,
   type McpReloadOutcome,
 } from "./admin-mcp-reload.js";
+import { tryHandleMcpServers } from "./mcp-servers.js";
 import {
   createDevProxyRuntimeRef,
   tryHandleAdminDevProxy,
@@ -450,6 +466,8 @@ import {
 } from "./design-check.js";
 import { handleDesignPreviews } from "./design-previews-route.js";
 import { handleDesignBoards, type DesignBoardsRouteDeps } from "./design-boards.js";
+import { cameOverPrivateNetwork, designLinkDoor } from "./design-link.js";
+import { appLinkDoor } from "./app-link.js";
 import { handleDesignSystemCreate } from "./design-system-create-route.js";
 import {
   handleHitlAuditRecent,
@@ -475,10 +493,14 @@ import {
   DESIGN_PREVIEW_PATH_PREFIX,
   DESIGN_PREVIEWS_PATH,
   DESIGN_BOARDS_PATH,
+  DESIGN_LINKS_PATH,
+  DESIGN_DOCS_PATH,
+  DRAW_ASK_PATH,
   DESIGN_BOARD_PATH_PREFIX,
   DESIGN_SYSTEM_PATH,
   IPA_PATH_PREFIX,
   MANIFEST_PATH,
+  SESSIONS_MISSING_PATH,
   SPACE_GOALS_PATH,
   COMPANY_SPACE_JOIN_PATH,
   MEMBER_ORG_CODE_PATH,
@@ -503,6 +525,14 @@ import {
 } from "./consult-requests.js";
 import { ExecRequestRunner } from "../../exec-requests/runner.js";
 import {
+  handleRunningList,
+  handleRunningStop,
+  type RunningComputersOpts,
+  type RunningWorkSource,
+} from "./running-work.js";
+import { createHouseDevices, HOUSE_DEVICES_PATH, type HouseDevices } from "../../device-door/house-devices.js";
+import { createLivePcsDoor, WIN_PCS_PATH } from '../../rtcu/multi-os/pcs-door.js';
+import {
   FIELD_SERVER_MAX_BODY_BYTES,
   FIELD_UPLOADS_PATH,
   FIELD_REEL_PATH,
@@ -514,6 +544,8 @@ import {
 import { createAppUpload } from "../apps/app-upload.js";
 import { resolveStorageConfig } from "../../storage/object-store.js";
 import { handleLiveDetail, LIVE_DETAIL_PATH } from "./live-detail.js";
+import { stopLiveEyes } from "./live-eyes.js";
+import { closeVersionPreviewManager, versionPreviewAvailability, versionPreviewManager } from "../apps/app-version-preview.js";
 import { handleLiveShipped, LIVE_SHIPPED_PATH } from "./live-shipped.js";
 import {
   handleMcpWidgetCall,
@@ -558,6 +590,8 @@ import {
 } from "./errors.js";
 import { handleChatBackendDetection } from "./chat-backend-detection.js";
 import { handleChatFastPathConfig } from "./chat-fast-path-config.js";
+import { handleChatCopy } from "./chat-copy-settings.js";
+import { handleSettingsHealth } from "../config/settings-repair.js";
 import {
   connectInfoTokenAllowed,
   handleConnectInfoGet,
@@ -598,10 +632,13 @@ import { handleIntakeRoutePost } from "./intake-route.js";
 import { corsPreflight, jsonResponse } from "./json-response.js";
 import { projectRemoteElsHosts } from "../worker-registry/els-projection.js";
 import { DESKTOP_ELAN_CARDS_PATH, ELS_POPUP_TERMINAL_PATH, MISSION_WORKBENCH_PATH } from "./rest-route-paths.js";
+import { fingerGap } from "./finger-of-request.js";
 import { ELS_AGENTS_ANSWER_PATH, ELS_AGENTS_PATH, ELS_AGENTS_STOP_PATH, elsAgentsRoute } from "./els-agents-route.js";
 import type { SubagentUxProjection } from "../worker-registry/subagent-ux.js";
 import type { WorkerRegistrySnapshot } from "../worker-registry/types.js";
 import { isPublicRoute } from "./public-routes.js";
+import { handleNotices } from "../../notices/notices-api.js";
+import { noticeDoor } from "../../notices/notice-door.js";
 import { handleSchedulesActionPost } from "./schedules-action.js";
 import {
   handleSchedulesList,
@@ -610,7 +647,9 @@ import {
 } from "./schedules-read.js";
 import { handleIntakeRunsList } from "./intake-runs.js";
 import {
+  handleSessionsStoreContinuity,
   handleSessionsStoreList,
+  handleSessionsStoreMissing,
   handleSessionsStoreGet,
   handleSessionsStoreFork,
   handleSessionsStorePlace,
@@ -640,6 +679,7 @@ import {
   handleWorkflowPinDelete,
 } from "./workflow-pins.js";
 import {
+  handleAgentStatusGet,
   handleAgentStatusPost,
   handleHudSegmentPost,
   handleChatEventsGet,
@@ -655,6 +695,7 @@ import {
   handleSessionRegister,
   handleSessionsList,
   handleSimulationsList,
+  handleIphoneDoor,
   handleSubscribePush,
   handleTestPush,
   handleToolsList,
@@ -734,6 +775,8 @@ import {
   handleStudiosGet,
   handlePluginsMarketRefresh,
   handlePluginsInstall,
+  handlePluginsBringBack,
+  handlePluginsKeptGet,
   handlePluginsRemove,
   handlePluginWizardList,
   handlePluginWizardSave,
@@ -819,6 +862,7 @@ import { handleSelfEvent } from "./self-event.js";
 const TRADE_PROPOSAL_MODULE: string = "./trade-proposal.js";
 /** PITCH-ROOM — 투자자 피치 방(덱·티저)은 비공개다(release/public-export.yaml 이 pitch-api 를 뺀다). 공개본엔 모듈이 없어 404. */
 const PITCH_MODULE: string = "./pitch-api.js";
+const CROSS_OS_LIVE_MODULE: string = "../../rtcu/cross-os-live.js";
 import {
   handleShowroomLayoutDelete,
   handleShowroomLayoutGet,
@@ -1276,7 +1320,13 @@ export type WebChatHandoffConsumeFailure =
   | "webchat-handoff-invalid-signature"
   | "webchat-handoff-handle-mismatch"
   | "webchat-handoff-pin-mismatch"
-  | "webchat-handoff-expired";
+  | "webchat-handoff-expired"
+  // Only for the kind signed with the member server's private key. Never «unknown» here: that word tells the relay of an old computer.
+  | "webchat-handoff-malformed"
+  | "webchat-handoff-unknown-key"
+  | "webchat-handoff-not-yet"
+  | "webchat-handoff-spent"
+  | "webchat-handoff-not-kept";
 /** HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓒ1 (#39056) — consume 결과: 성공(원본 레코드) 또는 실패 사유. */
 export type WebChatHandoffConsumeResult =
   | {
@@ -1284,6 +1334,23 @@ export type WebChatHandoffConsumeResult =
       record: { memberId: string; handle: string };
     }
   | { ok: false; reason: WebChatHandoffConsumeFailure };
+
+/** The ticket of login.elanous.ai: signed by the member server, for this handle and the member this computer belongs to, taken once. */
+function takeSignedWebChatTicket(
+  token: string,
+  handle: string,
+  owner: string | undefined,
+  now: number,
+  signed: { readonly usedDir?: string; readonly keys?: WebChatTicketKeys },
+): WebChatHandoffConsumeResult {
+  const checked = checkWebChatTicket(token, now, signed.keys);
+  if (!checked.ok) return { ok: false, reason: checked.reason === "signature" ? "webchat-handoff-invalid-signature" : `webchat-handoff-${checked.reason}` };
+  const { ticket } = checked;
+  if (ticket.handle !== handle) return { ok: false, reason: "webchat-handoff-handle-mismatch" };
+  if (owner === undefined || ticket.memberId !== owner) return { ok: false, reason: "webchat-handoff-pin-mismatch" };
+  const took = takeWebChatTicketOnce(signed.usedDir ?? join(elanousConfigDir(), "webchat-tickets-used"), ticket, now);
+  return took === "taken" ? { ok: true, record: { memberId: ticket.memberId, handle } } : { ok: false, reason: `webchat-handoff-${took}` };
+}
 
 /**
  * WEBCHAT-SESSION-HANDOFF — 일회용 핸드오프 토큰 원장. 발급은 members-api 의
@@ -1294,6 +1361,7 @@ export function createWebChatHandoffLedger(
   appHost: object,
   // HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓒ1 (#39056) — 만료 시험 가속용 주입 clock.
   clock: () => number = Date.now,
+  signed: { readonly usedDir?: string; readonly keys?: WebChatTicketKeys } = {},
 ) {
   const handoffs =
     membersApiWebChatHandoffs.get(appHost) ??
@@ -1351,6 +1419,7 @@ export function createWebChatHandoffLedger(
       pinOwner: string | undefined,
       now: number = clock(),
     ): WebChatHandoffConsumeResult => {
+      if (token.startsWith(WEBCHAT_TICKET_START)) return takeSignedWebChatTicket(token, handle, pinOwner, now, signed);
       const key = readWebChatHandoffHmacKey();
       if (!key) return { ok: false, reason: "webchat-handoff-unknown" };
       const payload = verifyWebChatHandoffTokenSignature(token, key);
@@ -1803,6 +1872,9 @@ export function routeBareWebChatHostRequest(
 
 /** ROOMS-LEDGER-P0 — one Rooms API per daemon (lazy · 내부 문서 `ELANOUS-ROOMS` §4). */
 let nexusRoomsSingleton: NexusRoomsApi | undefined;
+/** For the Automation clock (nexus/index.ts): the Rooms of the running server, so that a due Automation of a room runs there. */
+let roomsOfServer: (() => NexusRoomsApi) | undefined;
+export const runningRooms = (): NexusRoomsApi | undefined => roomsOfServer?.();
 function nexusRoomsApi(opts: { metaApi?: Parameters<typeof checkAuth>[1] }): NexusRoomsApi {
   if (nexusRoomsSingleton) return nexusRoomsSingleton;
   // Members server only (same switch as defaultMembersApi): signed-in members and their enterprise spaces.
@@ -2050,6 +2122,8 @@ export interface NexusHttpServerOpts {
   fabricPlans?: FabricPlansRouteOpts;
   /** GRAPH-WIZARD 시험 주입(LLM·템플릿 뿌리). 운영은 비워 둔다. */
   graphWizard?: import("../../graph-wizard/generate.js").GraphWizardDeps;
+  /** send-out action's outside-world seam; production defaults to HTTPS plus the vault. */
+  actionOwnCall?: (approved: import('../../actions/own-calls.js').DirectOwnCall, current: import('../../actions/own-calls.js').DirectOwnCall) => Promise<import('../../actions/own-calls.js').OwnCallResult>;
   /** COEVO-CHAT-CARD-THREE-DOORS — recipe-ledger root for chat card doors (default: the instance rtcu folder). */
   outputCardRoot?: string;
   /** COREFIX-49345 — optional replay/recapture runner wired for POST /v1/rtcu/output-card/action. */
@@ -2078,6 +2152,10 @@ export interface NexusHttpServerOpts {
   graphRuns?: Pick<GraphRunsRouteDeps, "host" | "root">;
   skillExec?: SkillExecJobs;
   execRequests?: ExecRequestRunner;
+  runningSources?: readonly RunningWorkSource[];
+  runningComputers?: RunningComputersOpts;
+  /** DEVICE-CLIENT — the small devices at home; a test names its own network. Absent: this computer's own. */
+  houseDevices?: HouseDevices;
   spaceGoals?: GoalTabStore;
   seatRequests?: SeatRequestsDeps;
   consultRequests?: ConsultRequestsDeps;
@@ -2086,6 +2164,8 @@ export interface NexusHttpServerOpts {
   eventBus: NexusEventBus;
   /** Test seam for the read-only usage collector; production uses the cached handler. */
   usageHandler?: () => Promise<Response>;
+  /** Open the door that Tailscale sharing leads to: a visitor there always needs the key (visitor-door.ts). */
+  visitorDoor?: boolean;
   /** Isolated route tests only: permit loopback HTTP with a loopback Host. Never set in production. */
   allowInsecureResourceLedgerLoopbackForTests?: boolean;
   /** Test seam for the context-now ledgers; production reads the live ledgers. */
@@ -2141,6 +2221,8 @@ export interface NexusHttpServerOpts {
    *  프로덕션 부팅만 넘긴다. 없으면 그 라우트는 503 으로 fail-closed 하고,
    *  「기능이 없다」가 아니라 「이 데몬이 그 배선 없이 떴다」를 말한다. */
   reloadMcpClients?: () => Promise<McpReloadOutcome>;
+  /** OWN-TOOL-SERVERS — the person's own tool servers, changed from the settings page and the chat. */
+  ownToolServers?: import("../../mcp/own-tool-servers.js").OwnToolServers;
   /** Trusted server-side widget-to-MCP-server binding; request bodies never select this server. */
   getMcpWidgetServerId?: (req: Request) => string | undefined;
   /** iPhone Showroom Phase 1 P1-4 (2026-05-14) — mission router DI
@@ -2168,7 +2250,15 @@ export interface NexusHttpServerOpts {
   /** Durable lifecycle projection used by app tiles; missing rows remain null rather than inventing state. */
   /** App-version persistence override for isolated simulation worlds. Production opens the instance store per request. */
   appVersionStore?: () => AppVersionStore;
+  /** Isolated Nexus state root for app-version snapshots (defaults to the live Nexus root). */
+  appVersionPreviewRoot?: string;
   appLifecycleSnapshot?: (appSlug: string) => AppLifecycleSnapshot | null;
+  /** All lifecycle records, including apps no longer mounted by the host. */
+  appLifecycleSnapshots?: () => readonly AppLifecycleSnapshot[];
+  /** Scheduled job service for hosted apps. */
+  appJobScheduler?: import('../../app-card/acts/jobs.js').AppCardJobsService;
+  /** The machine actually hosting these mounted apps, when the server can identify it. */
+  appRuntimeLocation?: () => string | undefined;
   /** Simulation-only UI projection, isolated from the live lifecycle ledger. */
   appSimulationSnapshot?: (appSlug: string) => AppSimulationSnapshot;
   /** Ordered app-scoped route handlers. Backends register here so host dispatch stays centralized. */
@@ -2177,8 +2267,12 @@ export interface NexusHttpServerOpts {
   ) => Response | undefined | Promise<Response | undefined>)[];
   /** Stable, non-identifying install-derived owner label used by the proposed simulation preview host. */
   appPreviewUserSlug?: string;
+  /** Scheduled job runner and status reader for app-declared cron jobs. */
+  appScheduledJobs?: import("../apps/app-scheduled-jobs.js").AppScheduledJobsService;
   /** DESKTOP-APPS-FIND-RUN — instance root of the desktop «Apps» catalogue (app-catalog/); default = the effective instance root. */
   appCatalogRoot?: string;
+  /** Override page-place resolution for an isolated app host. */
+  appPagePlace?: (slug: string) => import('../../app-places/place.js').PagePlace;
   /** DESKTOP-APPS-FIND-RUN PR2 — how a redeem reaches the sharer's relay (sims hand it the relay; default = fetch · this install). */
   appCatalogDeps?: import("../apps/app-catalog.js").AppCatalogRouteDeps;
   /** P-2D.2 — runtime mutable ref for the dev-proxy upstream.
@@ -2531,7 +2625,7 @@ export function startNexusHttpServer(
             srv as BunServerLike,
             bridge,
             devProxyRef,
-            { hostname, port },
+            { hostname, port: server?.port ?? port },
             gridDataSource,
             loopEdgesDataSource,
             remoteElsCapabilities,
@@ -2548,8 +2642,10 @@ export function startNexusHttpServer(
         } catch {
           /* 복구 실패가 서버 기동을 막지 않는다 */
         }
+        void import("./event-rules.js").then(({ wakeEventRules }) => wakeEventRules(eventRulesPlace(opts))).catch((error: unknown) => debug.log("event-rules", "wake-failed", { error: String(error) }, { level: "warn" }));
+        void import("./actions.js").then(({ wakeActions }) => { const { root, pressed } = eventRulesPlace(opts); wakeActions({ root, work: pressed }); }).catch((error: unknown) => debug.log("actions", "wake-failed", { error: String(error) }, { level: "warn" }));
       }
-      resolvedPort = port;
+      resolvedPort = server.port ?? port;
       break;
     } catch (err) {
       // Bun.serve throws synchronously on EADDRINUSE — try next port.
@@ -2594,7 +2690,16 @@ export function startNexusHttpServer(
     }
   }
 
+  // A headquarters has its own gate (the Tailnet policy: identity, device list, one-time ticket). It keeps that road, and
+  // because this door is not there, `share enable` refuses to lead its address away from the gate.
+  const visitorDoor = opts.visitorDoor && !tailnetPolicyPath && opts.metaApi && !opts.metaApi.noAuth
+    ? openVisitorDoor(resolvedPort, (req, srv) => routeRequest(req, opts, srv, boundBridge, devProxyRef, { hostname, port: resolvedPort },
+        gridDataSource, loopEdgesDataSource, remoteElsCapabilities),
+      { idleTimeout: 255, maxRequestBodySize: FIELD_SERVER_MAX_BODY_BYTES, ...(boundBridge ? { websocket: boundBridge.websocket } : {}) })
+    : undefined;
+
   let stopRoomsTelegram: (() => void) | undefined;
+  roomsOfServer = () => nexusRoomsApi(opts);
   const roomsTelegramToken = process.env.ELANOUS_ROOMS_TELEGRAM_BOT_TOKEN?.trim();
   if (roomsTelegramToken && opts.metaApi) {
     try {
@@ -2629,6 +2734,8 @@ export function startNexusHttpServer(
 
   const url = `http://${hostname}:${resolvedPort}`;
   const stopInsideRelay = startInsideEventRelay();
+  // DEVICE-CLIENT — closed unless the person opened it; then nothing at all is made here.
+  houseDevices(opts).start();
   let serverStopped = false;
   let relayConnection: RelayHostConnection | undefined;
   let relayTrafficState: { state: "ok" | "near" | "slow"; endsAt: string } | undefined;
@@ -2763,13 +2870,16 @@ export function startNexusHttpServer(
                     new Response("Not Found", { status: 404 })
                   );
                 },
-              })) ?? opts.appHost!.handle(request),
+              })) ?? opts.appHost!.handle(request, request.headers.get('x-elanous-visitor-hash') ?? 'unknown'),
             onError: (error) =>
               debug.log("nexus.relay-host", "request-error", {
                 serverId: identity.serverId,
                 errorType: error.name,
               }),
+            // DEVICE-CLIENT — glasses: closed at once unless the person allowed the road from outside.
+            onDeviceLine: (line) => houseDevices(opts).outsideLine(line),
             onClose: () => {
+              houseDevices(opts).relay(undefined);
               // HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓑ (#39003): a dropped relay
               // connection unpins every handle — dead origins must not stay
               // linked on the member home.
@@ -2784,6 +2894,7 @@ export function startNexusHttpServer(
           if (serverStopped) connection.close();
           else {
             relayConnection = connection;
+            houseDevices(opts).relay(connection);
             relayRetryDelayMs = 1_000;
             debug.log("nexus.relay-host", "connected", {
               serverId: connection.serverId,
@@ -2860,6 +2971,7 @@ export function startNexusHttpServer(
     },
     stop() {
       serverStopped = true;
+      stopLiveEyes();
       if (relayRetryTimer) clearTimeout(relayRetryTimer);
       relayRetryTimer = undefined;
       relayAttemptController?.abort();
@@ -2867,6 +2979,8 @@ export function startNexusHttpServer(
       relayConnection?.close();
       relayConnection = undefined;
       tailnetServer?.stop(true);
+      visitorDoor?.stop();
+      houseDevices(opts).stop();
       stopInsideRelay();
       stopBoardEventSubscription?.();
       stopRoomsTelegram?.();
@@ -2876,11 +2990,41 @@ export function startNexusHttpServer(
         /* idempotent */
       }
       loopEdgesDataSource.close();
+      closeVersionPreviewManager(opts.appVersionPreviewRoot);
       opts.appHost?.close();
       setInProcessOutbound(null);
     },
   };
 }
+
+/** One per server: made when it starts, so that a door the person opened before opens again. */
+const houseDevicesOf = new WeakMap<NexusHttpServerOpts, HouseDevices>();
+function houseDevices(opts: NexusHttpServerOpts): HouseDevices {
+  let kept = opts.houseDevices ?? houseDevicesOf.get(opts);
+  if (!kept) {
+    kept = createHouseDevices({ dir: elanousConfigDir(), runner: () => opts.execRequests ?? execRequestRunner(), federation: () => {
+      const { inFederation } = require("../../kit/elan-organ/blocked-route.js") as typeof import("../../kit/elan-organ/blocked-route.js");
+      const { orgFilePath } = require("../../org/org-map.js") as typeof import("../../org/org-map.js");
+      return inFederation(orgFilePath());
+    } });
+    houseDevicesOf.set(opts, kept);
+  }
+  return kept;
+}
+
+/** The work of a rule. What no installed graph fits is done in a conversation, by the same door and with the same rights as an Automation at a set time: it
+ *  reads and searches, and says in its answer what waits for the person. */
+const eventRulesPlace = (opts: NexusHttpServerOpts) => {
+  const runner = () => opts.execRequests ?? execRequestRunner(), connect = opts.wsBridge?.acpOnConnection;
+  const byTalking = connect && (async (text: string, id: string, data?: string) => {
+    const [{ runScheduledTurn }, { chatClockPolicy }] = await Promise.all([import("../../acp/scheduled-turn.js"), import("../../domains/chat-clock.js")]);
+    const turn = await runScheduledTurn(connect, { jobId: `chat-rule-${id}`, sessionId: null, text, data, quiet: true, maxMs: chatClockPolicy().max_run_min * 60_000 });
+    if (turn.stopReason !== "end_turn") throw new Error(`the conversation ended with ${turn.stopReason}`);
+    return turn;
+  });
+  return { home: nexusRootDir(), root: effectiveInstanceRoot(), work: (sentence: string, data?: string): string => runner().submit(sentence, undefined, undefined, byTalking, data).id,
+    pressed: (sentence: string, data?: string): string => runner().submit(sentence, undefined, "action", byTalking, data).id, going: () => runner().store.list().filter((one) => one.status === "planning" || one.status === "running").length, workOf: (id: string) => runner().get(id), forgetWork: (id: string) => runner().forget(id) };
+};
 
 let execRequestRunnerInstance: ExecRequestRunner | undefined;
 /** 게으른 한 벌 — import 만으로는 만들지 않는다(재시작 복구가 import 에 묶이지 않게). */
@@ -3004,6 +3148,25 @@ function wireRelayHostChannelMember(req: Request, opts: NexusHttpServerOpts): Pr
     .then((member) => { if (member) relayHostMembers.set(req, { memberId: member.memberId }); });
 }
 
+/** Another door of this same router, as the person who asked: their credential, from where they asked, on the phone they asked with. */
+async function insideAs(req: Request, opts: NexusHttpServerOpts, server: BunServerLike, devProxyRef: DevProxyRuntimeRef, bind: { hostname: string; port: number }) {
+  const [{ markShared }, { markAnswerFor }] = await Promise.all([import("../../acp/nobody-to-ask.js"), import("../../notices/share-answer.js")]);
+  const from = (server as BunServerLike & { requestIP?: (request: Request) => { address: string } | null }).requestIP?.(req) ?? null;
+  const caller = { requestIP: () => from } as unknown as BunServerLike; // an inner step comes from where the person asked from
+  return async (path: string, body?: unknown, how?: { readonly rings: boolean }): Promise<Response> => {
+    const headers = new Headers(req.headers);
+    headers.delete("content-length");
+    const bytes = body instanceof Blob;
+    if (body !== undefined) headers.set("content-type", bytes ? "application/octet-stream" : "application/json");
+    const asked = new Request(new URL(path, req.url), body === undefined ? { headers } : { method: "POST", headers, body: bytes ? body : JSON.stringify(body) });
+    const device = requestDevice(req); // a phone's key is good on that phone alone: the inner step is still that phone
+    if (device) registerRequestDevice(asked, device);
+    if (device && how?.rings) markAnswerFor(asked, device);
+    markShared(asked);
+    return await routeRequest(asked, opts, caller, null, devProxyRef, bind) ?? new Response(null, { status: 404 });
+  };
+}
+
 export async function routeRequest(
   req: Request,
   opts: NexusHttpServerOpts,
@@ -3028,6 +3191,17 @@ export async function routeRequest(
       mainListenerRequiresTailnetIdentity(inboundPath) && !isVerifiedTailnetRequest(req))) {
     return jsonResponse({ error: "forbidden" }, 403);
   }
+  // DESIGN-WEB-LINK — a link opens the drawing boards of one folder, before and apart from every other sign-in.
+  const byLink = await designLinkDoor(req, { trusted: access !== "query" && access !== "remember" && cameOverPrivateNetwork(req, peer),
+    boards: (asked, pathname, folder) => handleDesignBoards(asked, pathname, { ...opts.designBoards, embeds: false, resolveRepository: () => ({ repoRoot: folder, repoSource: "project" }) }),
+    docs: async (asked, folder) => (await import("./design-docs.js")).handleDesignDocs(asked, { resolveRepository: () => ({ repoRoot: folder, repoSource: "project" }), projectFolder: () => null }) });
+  if (byLink) return byLink;
+  // INSTANT-APP-LINK — the same kind of link for one app made in the chat.
+  const appByLink = await appLinkDoor(req, { trusted: access !== "query" && access !== "remember" && cameOverPrivateNetwork(req, peer),
+    apps: async (asked) => (await import("../../instant-apps/live.js")).liveInstantApps(asked, opts.appCatalogRoot ?? effectiveInstanceRoot()) });
+  if (appByLink) return appByLink;
+  // EVENT-RULES — one event of one rule, before every door that writes a path into a log: this path may carry the value of an address.
+  if (inboundPath === EVENT_IN_PATH || inboundPath.startsWith(`${EVENT_IN_PATH}/`)) return (await import("./event-rules.js")).eventRulesApi(eventRulesPlace(opts)).eventIn(req, access !== "query" && access !== "remember" && cameOverPrivateNetwork(req, peer));
   registerAuthPeerAddress(req, peer);
   // HANDLE-BARE-HOST-WEBCCHAT-PROXY ⓐ (#39024 must ⓐ) — 위
   // wireRelayHostChannelMember 로 decideAuth 의 emt_ 신뢰채널 갈래에 회원 토큰
@@ -3056,7 +3230,7 @@ export async function routeRequest(
   const appResponse =
     bareOriginHandle !== undefined || adminNexusHost
       ? undefined
-      : opts.appHost?.handle(req);
+      : opts.appHost?.handle(req, peer);
   const resolvedAppResponse =
     appResponse instanceof Promise ? await appResponse : appResponse;
   if (resolvedAppResponse) return resolvedAppResponse;
@@ -3064,7 +3238,7 @@ export async function routeRequest(
   if (refusedFrame) return refusedFrame;
   const response = await routeShellRequest(req, opts, server, bridge, devProxyRef, bind,
     gridDataSource, loopEdgesDataSource, remoteElsCapabilities);
-  return response && protectBrowserShellResponse(req, response);
+  return response && endStreamWithPhoneKey(req, protectBrowserShellResponse(req, response));
 }
 
 async function serveHqQuery(req: Request, opts: NexusHttpServerOpts) {
@@ -3091,6 +3265,79 @@ async function routeShellRequest(
   remoteElsCapabilities?: RemoteElsCapabilities,
 ): Promise<Response | undefined> {
   const requestPath = new URL(req.url).pathname;
+  const appCommentsMatch =
+    /^\/v1\/apps\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\/comments$/.exec(
+      requestPath,
+    );
+  if (appCommentsMatch) {
+    if (!opts.metaApi)
+      return jsonResponse({ error: "meta-api-not-wired" }, 503);
+    if (!checkAuth(req, opts.metaApi) || !ownerCredentialAuth(req))
+      return jsonResponse({ error: "unauthorized" }, 401);
+    const appId = appCommentsMatch[1]!;
+    const manifest = opts.appHost?.getManifest(appId);
+    const currentVersion =
+      opts.appLifecycleSnapshots?.().find((snap) => snap.appId === appId)?.currentVersion ??
+      manifest?.version ??
+      null;
+    const { handleAppComments } = await import("../../app-card/acts/comments.js");
+    return handleAppComments(req, {
+      root: opts.appCatalogRoot ?? effectiveInstanceRoot(),
+      appSlug: appId,
+      currentVersion,
+      author: "owner",
+    });
+  }
+  // The saved simulation image is the only historical preview available for a checkpoint.
+  const appVersionPreviewMatch = /^\/v1\/apps\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\/version-preview$/.exec(requestPath);
+  if (appVersionPreviewMatch) {
+    if (!opts.metaApi) return jsonResponse({ error: "meta-api-not-wired" }, 503);
+    if (!checkAuth(req, opts.metaApi)) return jsonResponse({ error: "unauthorized" }, 401);
+    if (req.method !== "GET") return jsonResponse({ error: "method-not-allowed" }, 405);
+    const appId = appVersionPreviewMatch[1]!;
+    if (!opts.appHost?.getManifest(appId)) return jsonResponse({ error: "app-not-found" }, 404);
+    const params = new URL(req.url).searchParams;
+    const version = params.get("version");
+    const environment = params.get("environment");
+    if (!version || version.length > 256 || (environment !== "live" && environment !== "simulation"))
+      return jsonResponse({ error: "invalid-version" }, 400);
+    let store: AppVersionStore | undefined;
+    try {
+      store = (opts.appVersionStore ?? openAppVersionStore)();
+      const image = store.preview?.(appId, version, environment);
+      if (!image) return jsonResponse({ error: "preview-unavailable" }, 404);
+      const response = jsonResponse({ image });
+      response.headers.set("cache-control", "no-store");
+      return response;
+    } catch {
+      return jsonResponse({ error: "preview-unavailable" }, 503);
+    } finally { store?.close(); }
+  }
+  const versionPreviewMatch = /^\/v1\/apps\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\/versions\/([^/]+)\/preview$/.exec(requestPath);
+  if (versionPreviewMatch) {
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi) || !ownerCredentialAuth(req)) return jsonResponse({ error: "unauthorized" }, 401);
+    if (req.method !== "POST") return jsonResponse({ error: "method-not-allowed" }, 405);
+    const appId = versionPreviewMatch[1]!;
+    if (!opts.appHost?.getManifest(appId)) return jsonResponse({ error: "app-not-found" }, 404);
+    let versionId: string;
+    try { versionId = decodeURIComponent(versionPreviewMatch[2]!); } catch { return jsonResponse({ error: "invalid-version" }, 400); }
+    const environment = new URL(req.url).searchParams.get("environment");
+    if (environment !== "live" && environment !== "simulation") return jsonResponse({ error: "invalid-environment" }, 400);
+    let store: AppVersionStore | undefined;
+    let version: ReturnType<AppVersionStore['get']>;
+    try {
+      store = (opts.appVersionStore ?? openAppVersionStore)();
+      version = store.get(appId, versionId, environment);
+    } catch { return jsonResponse({ error: "app-versions-unavailable" }, 503); }
+    finally { store?.close(); }
+    if (!version) return jsonResponse({ error: "version-unavailable" }, 404);
+    try {
+      const manager = versionPreviewManager(opts.appVersionPreviewRoot);
+      const response = jsonResponse(await manager.open(appId, version.fingerprint), 201);
+      response.headers.set("cache-control", "no-store");
+      return response;
+    } catch { return jsonResponse({ error: "preview-unavailable" }, 404); }
+  }
   const appVersionsMatch =
     /^\/v1\/apps\/([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\/versions(?:\/(checkpoints))?$/.exec(
       requestPath,
@@ -3138,7 +3385,7 @@ async function routeShellRequest(
           Array.isArray(body) ||
           Object.keys(body).some(
             (key) =>
-              !["eventId", "trigger", "summary", "thumbnailObjectKey"].includes(
+              !["eventId", "trigger", "summary", "thumbnailObjectKey", "noteInput"].includes(
                 key,
               ),
           )
@@ -3154,7 +3401,9 @@ async function routeShellRequest(
       store = (opts.appVersionStore ?? openAppVersionStore)();
       const result = saving
         ? { checkpoint: store.checkpoint(appId, input!) }
-        : { versions: store.list(appId, environment ?? undefined) };
+        : { versions: store.list(appId, environment ?? undefined).map(version => ({ ...version,
+          previewAvailability: versionPreviewAvailability(appId, version.fingerprint, opts.appVersionPreviewRoot),
+        })) };
       const response = jsonResponse(result, saving ? 201 : 200);
       response.headers.set("cache-control", "no-store");
       return response;
@@ -3164,7 +3413,7 @@ async function routeShellRequest(
       if (
         saving &&
         error instanceof Error &&
-        error.message === "invalid checkpoint"
+        (error.message === "invalid checkpoint" || error.message === "invalid version note" || error.message === "invalid version file changes")
       )
         return jsonResponse({ error: "invalid-checkpoint" }, 400);
       debug.log("nexus.app-versions", "store-unavailable", { appId });
@@ -3179,6 +3428,36 @@ async function routeShellRequest(
     if (!opts.metaApi || !checkAuth(req, opts.metaApi))
       return jsonResponse({ error: "unauthorized" }, 401);
     return handleAppCatalog(req, opts.appCatalogRoot ?? effectiveInstanceRoot(), opts.appCatalogDeps);
+  }
+  // MY-APPS — only an owner credential may reach the app-card door.
+  if (requestPath === "/v1/my-apps" || requestPath.startsWith("/v1/my-apps/")) {
+    // APPS-BUILD-ON-PUSH — one road passes without the owner's credential: «a commit was made», sent by the hook of an
+    // app's own folder. It carries that folder's key, which the door itself compares; nothing else passes here.
+    const commitHook = req.method === "POST" && /^\/v1\/my-apps\/[^/]+\/commit$/u.test(requestPath) && req.headers.has("x-elanous-commit-key");
+    if (!commitHook && (!opts.metaApi || !checkAuth(req, opts.metaApi) || !ownerCredentialAuth(req)))
+      return jsonResponse({ error: "unauthorized" }, 401);
+    return (await import("../../app-card/routes.js")).handleMyApps(req,
+      opts.appHost && opts.appLifecycleSnapshots ? {
+        root: opts.appCatalogRoot ?? effectiveInstanceRoot(), host: opts.appHost,
+        commitOrigin: `http://${bind.hostname === '::1' ? '[::1]' : '127.0.0.1'}:${bind.port}`,
+        lifecycles: opts.appLifecycleSnapshots, versions: opts.appVersionStore ?? openAppVersionStore,
+        lifecycleStore: () => createAppLifecycleStore(),
+        simulations: () => createAppSimulationStore(),
+        userSlug: opts.appPreviewUserSlug, pagePlace: opts.appPagePlace,
+        ...(opts.appScheduledJobs ? { scheduledJobs: opts.appScheduledJobs } : {}),
+        ...(opts.appJobScheduler ? { jobs: opts.appJobScheduler } : {}),
+      } : undefined);
+  }
+  // INSTANT-APPS — small apps a chat made: kept here, their AI and voice answered here (the keys never reach the page).
+  if (isInstantAppsPath(requestPath)) {
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi))
+      return jsonResponse({ error: "unauthorized" }, 401);
+    const cleanHeaders = new Headers(req.headers);
+    cleanHeaders.delete("x-elanous-link-role");
+    const cleanReq = req.headers.has("x-elanous-link-role")
+      ? new Request(req.url, { method: req.method, headers: cleanHeaders, ...(req.method !== "GET" && req.method !== "HEAD" ? { body: await req.arrayBuffer() } : {}) })
+      : req;
+    return (await import("../../instant-apps/live.js")).liveInstantApps(cleanReq, opts.appCatalogRoot ?? effectiveInstanceRoot());
   }
   if (requestPath === "/v1/apps") {
     if (req.method !== "GET")
@@ -3223,10 +3502,23 @@ async function routeShellRequest(
         }
       }),
     );
+    let runtimeLocation: string | undefined;
+    try { runtimeLocation = opts.appRuntimeLocation?.()?.trim() || undefined; }
+    catch { /* An unavailable location is not a successful location. */ }
     const apps = opts.appHost.slugs.flatMap((slug) => {
       const manifest = opts.appHost!.getManifest(slug);
       if (!manifest) return [];
       let simulationHref: string | undefined;
+      let liveHref: string | undefined;
+      try {
+        if (lifecycleBySlug.get(slug)?.status === 'live') {
+          if (opts.appPreviewUserSlug) liveHref = publicAppAddress({ appSlug: slug, userSlug: opts.appPreviewUserSlug });
+          else if (requestHost === 'localhost' || requestHost === '127.0.0.1') {
+            const port = new URL(req.url).port;
+            liveHref = `http://${slug}.app.localhost${port ? `:${port}` : ''}`;
+          }
+        }
+      } catch { /* Do not invent an address for an invalid public app name. */ }
       try {
         if (opts.appPreviewUserSlug) {
           simulationHref = simulationPreviewAddress({
@@ -3240,6 +3532,7 @@ async function routeShellRequest(
       return [
         {
           slug,
+          ...(runtimeLocation ? { runtimeLocation } : {}),
           name: manifest.title,
           description:
             typeof manifest.description === "string"
@@ -3253,14 +3546,23 @@ async function routeShellRequest(
             receipt: simulationBySlug.get(slug)!.receipts[0]?.id,
             ...(simulationHref ? { href: simulationHref } : {}),
           },
-          production: {
-            status: "not-created",
-            href: consoleAddress(consoleTarget),
-          },
+          production: lifecycleBySlug.get(slug)?.status === 'live'
+            ? { status: 'live', ...(liveHref ? { href: liveHref } : {}) }
+            : { status: "not-created", href: consoleAddress(consoleTarget) },
         },
       ];
     });
     return jsonResponse({ apps });
+  }
+  if (requestPath.startsWith("/v1/apps/") && requestPath.endsWith("/numbers")) {
+    if (req.method !== "GET") return jsonResponse({ error: "method-not-allowed" }, 405);
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi)) return jsonResponse({ error: "unauthorized" }, 401);
+    if (!opts.appHost) return jsonResponse({ error: "app-host-not-wired" }, 503);
+    const slug = decodeURIComponent(requestPath.slice("/v1/apps/".length, -"/numbers".length));
+    if (!opts.appHost.getManifest(slug)) return jsonResponse({ error: "app-not-found" }, 404);
+    const metrics = (opts.appHost as { requestMetrics?: (appSlug: string) => unknown }).requestMetrics?.(slug);
+    if (!metrics) return jsonResponse({ error: "app-metrics-unavailable" }, 503);
+    return jsonResponse(metrics);
   }
   // Signed app-storage uploads use their own path so the bearer-authenticated
   // app API never shares credentials with the object PUT, but both endpoints
@@ -3373,6 +3675,32 @@ async function routeShellRequest(
     if (!(opts.testPlaybooks?.federation ?? inFederation(orgFilePath()))) return new Response(null, { status: 404 });
     const runner = opts.testPlaybooks?.runner ?? (headquartersPlaybookRunner ??= new PlaybookRunner({ root: runtimeRoot(), stateRoot: effectiveInstanceRoot() }));
     return (await createPlaybookRoute({ runner, authorize: () => true }))(req);
+  }
+
+  if (pathname === "/v1/guest-day") return (await import("../../device-door/guest-day-http.js")).handleGuestDay(req, { root: effectiveInstanceRoot(), authorize: () => !!opts.metaApi && checkAuth(req, opts.metaApi) && ownerCredentialAuth(req), offered: async () => { const response = await houseDevices(opts).handle(new Request(new URL(HOUSE_DEVICES_PATH, req.url))); const state = await response.json() as { state?: string }; return response.ok && state.state !== 'not-offered'; } });
+
+  // DEVICE-CLIENT — the switch, the six digits and the list of the devices at home: the owner's own credential only.
+  if (pathname === `${HOUSE_DEVICES_PATH}/notice-action` && req.method === "POST") {
+    // The push action carries a one-use, short-lived capability; it is the same owner approval as Settings,
+    // without putting the owner's bearer credential or any device secret on a locked phone.
+    return houseDevices(opts).handle(req);
+  }
+  if (pathname === HOUSE_DEVICES_PATH || pathname.startsWith(`${HOUSE_DEVICES_PATH}/`)) {
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi) || !ownerCredentialAuth(req)) return jsonResponse({ error: "unauthorized" }, 401);
+    return houseDevices(opts).handle(req);
+  }
+
+  if (pathname === WIN_PCS_PATH || pathname.startsWith(`${WIN_PCS_PATH}/`)) {
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi) || !ownerCredentialAuth(req)) return jsonResponse({ error: 'unauthorized' }, 401);
+    const { ownsGuestFromLedger } = require(CROSS_OS_LIVE_MODULE);
+    const door = createLivePcsDoor({ ownsGuest: ownsGuestFromLedger() });
+    if (pathname === WIN_PCS_PATH && req.method === 'GET') return jsonResponse(door.read());
+    const match = new RegExp(`^${WIN_PCS_PATH}/([^/]+)/(wake|sleep)$`).exec(pathname);
+    if (match && req.method === 'POST') {
+      const result = door.act(decodeURIComponent(match[1]!), match[2] as 'wake' | 'sleep');
+      return jsonResponse(result, result.ok ? 200 : 409);
+    }
+    return jsonResponse({ error: 'method-not-allowed' }, 405);
   }
 
   // Operator proxy credentials are distinct from the owner bearer. The ops handler
@@ -4065,6 +4393,98 @@ retry.addEventListener('click',async()=>{
       debug.log("nexus.auth", "ingest-token", { name, pathname });
     }
   }
+  // SAVED-THINGS — 갈무리 on this computer, for its owner alone. A signed-in member's own list comes with the member server (내부 문서 `SAVED-THINGS`).
+  if (pathname === SAVED_PATH || pathname.startsWith(`${SAVED_PATH}/`)) {
+    if (method === "OPTIONS") return corsPreflight("GET, POST, OPTIONS");
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi) || !ownerCredentialAuth(req)) return jsonResponse({ error: "not-here-yet" }, 403);
+    const { savedApi } = await import("./saved.js");
+    return (await savedApi(nexusRootDir())).handle(req);
+  }
+  if (pathname === QUICK_FILES_PATH) {
+    if (method === "OPTIONS") return corsPreflight("GET, OPTIONS");
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi) || !ownerCredentialAuth(req)) return jsonResponse({ error: "not-owner" }, 403);
+    return (await import("./quick-files.js")).handleQuickFiles(req);
+  }
+  // QUICK-LINKS — the computer owner's desktop links.
+  if (pathname === QUICK_LINKS_PATH || pathname === `${QUICK_LINKS_PATH}/fill`) {
+    if (method === "OPTIONS") return corsPreflight("GET, POST, DELETE, OPTIONS");
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi) || !ownerCredentialAuth(req)) return jsonResponse({ error: "not-owner" }, 403);
+    return (await import("./quick-links.js")).handleQuickLinks(req, getElanousConfigDir());
+  }
+  // BOX-FINDS-MY-FILES-AND-PROGRAMS — owner-only local program/file search and open/phone-offer.
+  if (pathname === QUICK_FIND_PATH) {
+    if (method === "OPTIONS") return corsPreflight("GET, OPTIONS");
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi) || !ownerCredentialAuth(req)) return jsonResponse({ error: "not-owner" }, 403);
+    return (await import("./quick-find.js")).handleQuickFind(req);
+  }
+  if (pathname === QUICK_OPEN_PATH) {
+    if (method === "OPTIONS") return corsPreflight("POST, OPTIONS");
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi) || !ownerCredentialAuth(req)) return jsonResponse({ error: "not-owner" }, 403);
+    return (await import("./quick-find.js")).handleQuickOpen(req);
+  }
+  // MAP-PLACE-BOOK-BY-DISTRICT — owner-only local shop lookup by district.
+  if (pathname === PLACES_LOOKUP_PATH) {
+    if (method === "OPTIONS") return corsPreflight("POST, OPTIONS");
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi) || !ownerCredentialAuth(req)) return jsonResponse({ error: "not-owner" }, 403);
+    return (await import("./places.js")).handlePlacesLookup(req, getElanousConfigDir());
+  }
+  if (pathname === `${ACTIONS_PATH}/chosen`) {
+    if (method === "OPTIONS") return corsPreflight("POST, OPTIONS");
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi) || !ownerCredentialAuth(req)) return jsonResponse({ error: "unauthorized" }, 401);
+    if (method !== "POST") return jsonResponse({ error: "method-not-allowed" }, 405);
+    const body = await req.json().catch(() => null) as { actions?: unknown } | null;
+    try {
+      const { saveChosenActions } = await import("../../actions/chosen.js");
+      return saveChosenActions(nexusRootDir(), body?.actions) ? jsonResponse({ ok: true }) : jsonResponse({ error: "invalid-selection" }, 400);
+    } catch { return jsonResponse({ error: "selection-unavailable" }, 503); }
+  }
+  // PHONE-ACTIONS-ONE-LIST — what a button of the owner may do. Each step goes through this router again as who pressed.
+  if (pathname === ACTIONS_PATH || pathname === `${ACTIONS_PATH}/run`) {
+    if (method === "OPTIONS") return corsPreflight("GET, POST, OPTIONS");
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi) || !ownerCredentialAuth(req)) return jsonResponse({ error: "unauthorized" }, 401);
+    const { root, pressed, going } = eventRulesPlace(opts), inside = await insideAs(req, opts, server, devProxyRef, bind);
+    return (await import("./actions.js")).handleActions(req, { root, work: pressed, ownCall: opts.actionOwnCall }, { inside, runs: going });
+  }
+  if (pathname === "/v1/quick/said") {
+    if (method === "OPTIONS") return corsPreflight("GET, POST, DELETE, OPTIONS");
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi) || !ownerCredentialAuth(req)) return jsonResponse({ error: "not-owner" }, 403);
+    return (await import("./quick-said.js")).handleQuickSaid(req, nexusRootDir());
+  }
+  // QUICK-TEXTS — one owner-only store for every chat surface.
+  if (pathname === QUICK_TEXTS_PATH || pathname.startsWith(`${QUICK_TEXTS_PATH}/`)) {
+    if (method === "OPTIONS") return corsPreflight("GET, POST, DELETE, OPTIONS");
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi) || !ownerCredentialAuth(req)) return jsonResponse({ error: "not-owner" }, 403);
+    return (await import("./quick-texts.js")).handleQuickTexts(req, nexusRootDir(), getElanousConfigDir());
+  }
+  if (pathname === COPIED_THINGS_PATH) {
+    if (method === "OPTIONS") return corsPreflight("GET, POST, DELETE, OPTIONS");
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi) || !ownerCredentialAuth(req)) return jsonResponse({ error: "not-owner" }, 403);
+    const { copiedThingsServiceFor, handleQuickCopied } = await import("./quick-copied.js");
+    return handleQuickCopied(req, nexusRootDir(), copiedThingsServiceFor(nexusRootDir()));
+  }
+  if (pathname === GLANCE_PATH) {
+    if (method === "OPTIONS") return corsPreflight("GET, OPTIONS");
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi) || !["bearer-match", "temp-token"].includes(bearerCredential(req, opts.metaApi) ?? ""))
+      return jsonResponse({ error: "unauthorized" }, 401);
+    return (await import("./glance.js")).handleGlance(req, nexusRootDir());
+  }
+  // EVENT-RULES — the owner's automation rules on this computer.
+  if (pathname === `${EVENT_RULES_PATH}/propose`) {
+    if (method === "OPTIONS") return corsPreflight("POST, OPTIONS");
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi) || !ownerCredentialAuth(req)) return jsonResponse({ error: "not-owner" }, 403);
+    return (await import("./event-rules.js")).eventRulesApi(eventRulesPlace(opts)).propose(req);
+  }
+  if (pathname === EVENT_RULES_PATH) {
+    if (method === "OPTIONS") return corsPreflight("GET, POST, OPTIONS");
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi) || !ownerCredentialAuth(req)) return jsonResponse({ error: "not-owner" }, 403);
+    return (await import("./event-rules.js")).eventRulesApi(eventRulesPlace(opts)).owner(req);
+  }
+  // LIVE-EYES-TALK — a live talk about the window in front: for the owner of this computer alone.
+  if (pathname === "/v1/live-eyes") {
+    if (method === "OPTIONS") return corsPreflight("GET, POST, OPTIONS");
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi) || !ownerCredentialAuth(req)) return jsonResponse({ error: "not-owner" }, 403);
+    return (await import("./live-eyes.js")).handleLiveEyes(req);
+  }
   if (pathname === "/v1/desktop/capsules/stop") {
     if (method === "OPTIONS") return corsPreflight("POST, OPTIONS");
     if (!opts.metaApi || opts.metaApi.noAuth || bearerCredential(req, opts.metaApi) !== "bearer-match")
@@ -4096,12 +4516,22 @@ retry.addEventListener('click',async()=>{
     response.headers.set("access-control-allow-origin", "*");
     return response;
   }
+  // SHARE-INTO-CHAT-AND-ROOM — the share sheet of the phone app: the places, and putting a thing there. Only for the owner of this
+  // computer; each step goes through this same router again with the caller's own credential.
+  if (pathname === "/v1/share") {
+    if (method === "OPTIONS") return corsPreflight("GET, POST, OPTIONS");
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi) || !ownerCredentialAuth(req)) return jsonResponse({ error: "unauthorized" }, 401);
+    const [{ handleShare }, { resolveAttachmentPath }, { operationalChat }, { answerRings }] = await Promise.all([
+      import("../../share/share-door.js"), import("../../boot/attachment-store.js"), import("../../share/operational-chat.js"), import("../../notices/share-answer.js")]);
+    return handleShare(req, { filePath: resolveAttachmentPath, operational: operationalChat, rings: () => answerRings(requestDevice(req)), inside: await insideAs(req, opts, server, devProxyRef, bind) });
+  }
   if (pathname === DESKTOP_ELAN_CARDS_PATH) {
     const { handleDesktopElanCards } = await import("./desktop-elan-cards.js");
     const { effectiveInstanceRoot } = await import("../../instance/resolve.js");
     const { fileURLToPath } = await import("node:url");
     return handleDesktopElanCards(req, {
       authorize: (request) => !!opts.metaApi && checkAuth(request, opts.metaApi),
+      ownerProof: (request) => ownerCredentialAuth(request),
       stateRoot: effectiveInstanceRoot(),
       agentsDir: fileURLToPath(new URL("../../../graphs/loop-agents", import.meta.url)),
     });
@@ -4147,7 +4577,7 @@ retry.addEventListener('click',async()=>{
     try {
       answerBody = JSON.parse(await req.text()); // body size: the server-wide maxRequestBodySize (FIELD_SERVER_MAX_BODY_BYTES)
     } catch { return jsonResponse({ error: "invalid-json" }, 400); }
-    const answer = await elsAgentsRoute().answer(answerBody, signal.operatorSource === "op-proxy" ? "op-proxy" : credential ?? "operator");
+    const answer = await elsAgentsRoute().answer(answerBody, signal.operatorSource === "op-proxy" ? "op-proxy" : credential ?? "operator", (q) => fingerGap(req, answerBody, q).gap);
     return jsonResponse(answer.body, answer.status);
   }
   if (pathname === COMPANY_SPACE_JOIN_PATH) {
@@ -4547,6 +4977,19 @@ retry.addEventListener('click',async()=>{
     return handleConsultRequests(req, opts.consultRequests);
   }
 
+  if (pathname === "/v1/running/stop") {
+    if (!hasOperatorBearer(req, opts)) return jsonResponse({ error: "unauthorized" }, 401);
+    if (method !== "POST") return jsonResponse({ error: "method-not-allowed" }, 405);
+    return handleRunningStop(req, opts, execRequestRunner);
+  }
+
+  if (pathname === "/v1/running") {
+    // This list is owner-only: same-origin and member credentials are not enough.
+    if (!hasOperatorBearer(req, opts)) return jsonResponse({ error: "unauthorized" }, 401);
+    if (method !== "GET") return jsonResponse({ error: "method-not-allowed" }, 405);
+    return handleRunningList(req, opts, execRequestRunner);
+  }
+
   if (
     pathname === "/v1/exec-requests" ||
     pathname.startsWith("/v1/exec-requests/")
@@ -4636,6 +5079,17 @@ retry.addEventListener('click',async()=>{
     });
   }
 
+  // A phone brings the code of its QR. A headquarters answers that at its Tailnet gate and nowhere else.
+  if (pathname === PHONE_CLAIM_PATH && !process.env.ELANOUS_NEXUS_TAILNET_POLICY) return handlePhoneClaim(req);
+  if (pathname === PHONE_OPEN_PATH && (method === "GET" || method === "HEAD")) return phoneOpenPage(req);
+  if (pathname === PHONE_DIARY_PATH) {
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi)) return jsonResponse({ error: "unauthorized" }, 401);
+    return handlePhoneDiary(req);
+  }
+  if (pathname === PHONE_WORK_PATH || pathname === PHONE_WORK_STOP_PATH) {
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi)) return jsonResponse({ error: "unauthorized" }, 401);
+    return handlePhoneWork(req);
+  }
   if (pathname === CREATIVE_WIDGET_ROUTE && method === "POST") {
     return handleCreativeWidget(req, (request) =>
       !!opts.metaApi && checkAuth(request, opts.metaApi) && ownerCredentialAuth(request));
@@ -4693,6 +5147,9 @@ retry.addEventListener('click',async()=>{
     if (mcpReloadRes) return mcpReloadRes;
   }
 
+  const mcpServersRes = await tryHandleMcpServers(req, pathname, opts.metaApi, opts.ownToolServers);
+  if (mcpServersRes) return mcpServersRes;
+
   if (pathname === "/v1/nexus/admin/pwa-dev-proxy") {
     if (!hasOperatorBearer(req, opts))
       return jsonResponse({ error: "unauthorized" }, 401);
@@ -4730,6 +5187,15 @@ retry.addEventListener('click',async()=>{
       if (!cfg)
         return jsonResponse({ error: "not_found", workflow: name }, 404);
       return jsonResponse(cfg, 200);
+    }
+  }
+  // CHATS-DRAFT-FOLLOWS — the words not sent yet of one chat, for the person's next device. Before the GET of a whole chat, which begins alike.
+  {
+    const match = /^\/v1\/sessions\/store\/([^/]+)\/continuity$/.exec(pathname);
+    if (match && (method === "GET" || method === "PUT")) {
+      if (!opts.metaApi)
+        return jsonResponse({ error: "meta-api-runtime-not-wired" }, 503);
+      return handleSessionsStoreContinuity(req, decodeURIComponent(match[1]!), opts.metaApi);
     }
   }
   // M4-6 (2026-05-12) — workflow publish/draft lifecycle. Sibling
@@ -4990,6 +5456,31 @@ retry.addEventListener('click',async()=>{
     return handleHarnessRunTraversalGet(req);
   }
 
+  // DESIGN-LINK-BUTTON — the phone links of a board: the owner of this computer only, never a member.
+  if (pathname === DESIGN_LINKS_PATH) {
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi) || !ownerCredentialAuth(req))
+      return jsonResponse({ error: "unauthorized" }, 401);
+    return (await import("./design-link-desk.js")).handleDesignLinks(req, {
+      place: async () => {
+        const asked = new URL(req.url); asked.pathname = DESIGN_BOARDS_PATH;
+        const seen = await (await handleDesignBoards(new Request(asked), DESIGN_BOARDS_PATH, opts.designBoards)).json() as { repoRoot?: string | null; boards?: readonly { id: string }[] };
+        return { folder: seen.repoRoot ?? null, boards: (seen.boards ?? []).map((b) => b.id) };
+      },
+      base: async () => (await import("../../cli/design-cli.js")).tailnetBase(),
+    });
+  }
+  // The documents of a project in Design: the owner of this computer only, never a member.
+  if (pathname === DESIGN_DOCS_PATH) {
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi) || !ownerCredentialAuth(req))
+      return jsonResponse({ error: "unauthorized" }, 401);
+    return (await import("./design-docs.js")).handleDesignDocs(req, opts.designBoards);
+  }
+  // A sentence draws into the drawing that is open in the chat: the owner's AI, never a member.
+  if (pathname === DRAW_ASK_PATH) {
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi) || !ownerCredentialAuth(req))
+      return jsonResponse({ error: "unauthorized" }, 401);
+    return (await import("../../design/docs/draw-ask.js")).handleDrawAsk(req);
+  }
   // DESIGN-RAIL-HOME — design boards (home list · board/canvas load + save). Reads follow
   // design-check/design-previews; POST/PUT are owner-authenticated before the body is read.
   if (
@@ -5105,6 +5596,13 @@ retry.addEventListener('click',async()=>{
       return jsonResponse({ error: "unauthorized" }, 401);
     const { handleProjectFileRaw } = await import("./project-file-route.js");
     return handleProjectFileRaw(req);
+  }
+  // CHAT-FILE-OPENS — a file handed over in a chat, or one the AI put beside it (chat-file-route.ts).
+  if (pathname === "/v1/chat-files/raw") {
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi))
+      return jsonResponse({ error: "unauthorized" }, 401);
+    const { handleChatFile } = await import("./chat-file-route.js");
+    return handleChatFile(req);
   }
   // DESKTOP-PROJECT-CONTEXT — the Project screen's context files ⊕ «Read: <file>» evidence (project-context-route.ts).
   if (pathname.startsWith("/v1/projects/") && pathname.includes("/context")) {
@@ -5239,6 +5737,11 @@ retry.addEventListener('click',async()=>{
     return handleAcpProviderCatalog(req, (request) =>
       !!opts.metaApi && checkAuth(request, opts.metaApi) && !setupBearerScopeDenied(request, opts.metaApi));
   }
+  if (pathname === "/v1/app-build/decision") {
+    if (method === "OPTIONS") return corsPreflight("POST, OPTIONS");
+    const { handleAppBuildRules } = await import("./app-build-rules.js");
+    return handleAppBuildRules(req, (request) => !!opts.metaApi && checkAuth(request, opts.metaApi));
+  }
   // DESKTOP-COPILOT-VIEW — the copilot door for the desktop view (copilot-route.ts): start a goal run in-process on this
   // universe, follow its events.jsonl by seq, open an artifact's preview copy, cancel. Answers go through /v1/decisions.
   if (pathname === "/v1/copilot/runs" || pathname.startsWith("/v1/copilot/runs/") || pathname === "/v1/copilot/practice" || pathname === "/v1/copilot/draft") {
@@ -5318,7 +5821,10 @@ retry.addEventListener('click',async()=>{
     const { effectiveInstanceRoot } = await import("../../instance/resolve.js");
     const organStore = () => workCanvasRuntime(effectiveInstanceRoot()).store;
     const panes = await live.listDesktopPanes();
+    const { runningTurns } = await import("../../acp/running-turns.js");
+    const { activeChatTurns } = await import("./chat-turn-lifecycle.js");
     return route.handleDesktopOverview(req, {
+      answers: () => runningTurns() + activeChatTurns(),
       authorize,
       policy: () => route.loadDesktopOverviewPolicy(),
       listPanes: () => panes,
@@ -5388,6 +5894,13 @@ retry.addEventListener('click',async()=>{
     });
   }
   // DESKTOP-NOTICED-CROSS-PROJECT — the project the desktop has open (File → Open Folder as Project… announces it).
+  // TERMINAL-TEAM — a terminal of the chat's team: bring it forward, or end them. The owner's own page only.
+  if (pathname === "/v1/terminal-teams") {
+    const { handleTerminalTeams } = await import("./terminal-teams-route.js");
+    const { teamDoor } = await import("../../terminal-team/tool.js");
+    const { desktopTeam } = await import("../../terminal-team/desktop.js");
+    return handleTerminalTeams(req, { authorize: (request: Request) => !!opts.metaApi && checkAuth(request, opts.metaApi) && ownerCredentialAuth(request), ...teamDoor(desktopTeam) });
+  }
   if (pathname === "/v1/desktop/active-project") {
     const { handleDesktopActiveProject } = await import("./desktop-active-project.js");
     const { effectiveInstanceRoot: activeRoot } = await import("../../instance/resolve.js");
@@ -5418,6 +5931,9 @@ retry.addEventListener('click',async()=>{
     const { effectiveInstanceRoot } = await import("../../instance/resolve.js");
     const instanceRoot = effectiveInstanceRoot();
     const runtime = workCanvasRuntime(instanceRoot);
+    // TERMINAL-TEAM — a team that ended with the service says so on the line of its chat.
+    const lineOf = pathname === "/v1/organs" ? url.searchParams.get("chat") : null;
+    if (lineOf && opts.metaApi && checkAuth(req, opts.metaApi)) await (await import("../../terminal-team/after-restart.js")).tellCutOff(lineOf);
     const answer = await handleWorkCanvas(req, {
       authorize: (request) => !!opts.metaApi && checkAuth(request, opts.metaApi),
       store: runtime.store,
@@ -5486,6 +6002,29 @@ retry.addEventListener('click',async()=>{
     if (!opts.metaApi || !checkAuth(req, opts.metaApi))
       return jsonResponse({ error: "unauthorized" }, 401);
     return handleChatFastPathConfig(req);
+  }
+
+  if (pathname === "/v1/settings-health" && method === "GET") {
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi))
+      return jsonResponse({ error: "unauthorized" }, 401);
+    return handleSettingsHealth();
+  }
+
+  if (pathname === "/v1/chat-copy" && (method === "GET" || method === "POST")) {
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi))
+      return jsonResponse({ error: "unauthorized" }, 401);
+    return handleChatCopy(req);
+  }
+  if (pathname === SESSIONS_MISSING_PATH && (method === "GET" || method === "POST")) {
+    if (!opts.metaApi)
+      return jsonResponse({ error: "meta-api-runtime-not-wired" }, 503);
+    return handleSessionsStoreMissing(req, opts.metaApi);
+  }
+
+  if (pathname === WRITING_STYLE_PATH || pathname.startsWith(`${WRITING_STYLE_PATH}/`)) {
+    if (!opts.metaApi || !checkAuth(req, opts.metaApi))
+      return jsonResponse({ error: "unauthorized" }, 401);
+    return handleWritingStyle(req, pathname);
   }
 
   if (pathname === "/v1/usage") {
@@ -5646,6 +6185,11 @@ retry.addEventListener('click',async()=>{
         opts.pluginStateRoot,
         opts.reloadMcpClients,
       );
+    }
+    const pluginBringBack = /^\/v1\/plugins\/([^/]+)\/bring-back$/.exec(pathname);
+    if (method === "POST" && pluginBringBack) {
+      if (!opts.metaApi) return jsonResponse({ error: "unauthorized" }, 401);
+      return handlePluginsBringBack(req, pluginBringBack[1]!, opts.metaApi, opts.pluginStateRoot);
     }
     const pluginRemove = /^\/v1\/plugins\/([^/]+)$/.exec(pathname);
     if (method === "DELETE" && pluginRemove) {
@@ -5897,6 +6441,7 @@ retry.addEventListener('click',async()=>{
       if (restToolId !== null && method === "POST") {
         if (!opts.metaApi)
           return jsonResponse({ error: "meta-api-runtime-not-wired" }, 503);
+        if (checkAuth(req, opts.metaApi)) server.timeout?.(req, 0); // a tool that asks a person answers after minutes; without this the line is cut after four
         return handleRuntimeToolCall(req, opts.metaApi, restToolId);
       }
     }
@@ -6257,6 +6802,12 @@ retry.addEventListener('click',async()=>{
       if (pathname === "/v1/push/test" && method === "POST") {
         return handleTestPush(req, opts.metaApi);
       }
+      if (pathname === STRIP_REGISTER_PATH && method === "POST") {
+        return handleStripRegistration(req, opts.metaApi);
+      }
+      if (pathname.startsWith("/v1/notices/")) {
+        return handleNotices(req, opts.metaApi);
+      }
       if (pathname === "/v1/voice/transcribe" && method === "POST") {
         return handleVoiceTranscribe(req, opts.metaApi);
       }
@@ -6276,6 +6827,7 @@ retry.addEventListener('click',async()=>{
       pathname === "/v1/push/subscribe" ||
       pathname.startsWith("/v1/push/subscribe/") ||
       pathname === "/v1/push/test" ||
+      pathname.startsWith("/v1/notices/") ||
       pathname === "/v1/voice/transcribe" ||
       pathname === "/v1/attachments" ||
       pathname === "/v1/agent-status" ||
@@ -6621,7 +7173,11 @@ retry.addEventListener('click',async()=>{
     if (pathname === "/v1/prompt" && method === "POST") {
       if (!opts.metaApi)
         return jsonResponse({ error: "meta-api-runtime-not-wired" }, 503);
-      return handlePromptPost(req, opts.metaApi);
+      return handlePromptPost(req, opts.metaApi, async (text) => {
+        const { root, pressed, going } = eventRulesPlace(opts);
+        const inside = await insideAs(req, opts, server, devProxyRef, bind);
+        return (await import('./actions.js')).runSaidAction(text, { root, work: pressed, ownCall: opts.actionOwnCall }, { inside, runs: going });
+      });
     }
     // Phase B-1 (PWA chat streaming · 2026-05-06) — SSE variant of
     // /v1/prompt. Same auth + body shape; emits text-delta + turn-end
@@ -6630,7 +7186,11 @@ retry.addEventListener('click',async()=>{
     if (pathname === "/v1/prompt/stream" && method === "POST") {
       if (!opts.metaApi)
         return jsonResponse({ error: "meta-api-runtime-not-wired" }, 503);
-      return handlePromptStreamPost(req, opts.metaApi);
+      return handlePromptStreamPost(req, opts.metaApi, async (text) => {
+        const { root, pressed, going } = eventRulesPlace(opts);
+        const inside = await insideAs(req, opts, server, devProxyRef, bind);
+        return (await import('./actions.js')).runSaidAction(text, { root, work: pressed, ownCall: opts.actionOwnCall }, { inside, runs: going });
+      });
     }
     // PR h/k · hitl callback-server NEXUS-host. Pushcut Shortcut posts
     // here after the user taps Yes/No. metaApi.hitlPending wired →
@@ -6939,6 +7499,7 @@ retry.addEventListener('click',async()=>{
   // through to the 404 below.
   if (pathMatchesStaticPrefix(pathname)) {
     if (opts.staticDir) {
+      phonePageAsked(req, pathname);
       const answer = await markBrowserAppShell(handleStaticAppRequest(url, { staticDir: opts.staticDir }));
       // The HQ address opens only after a sign-in: nothing from it stays in a browser.
       return sendStatic(req, isAdminNexusHostRequest(req) ? neverKept(answer) : answer);
@@ -6966,10 +7527,15 @@ retry.addEventListener('click',async()=>{
   if (pathname === "/v1/nexus/templates") return handleTemplatesList();
   // PR d · meta-API GET routes. VAPID public key is unauthed (PWA fetches
   // before pasting bearer); voice cost + attachment download are gated.
+  if (pathname === "/v1/notices" || pathname === "/v1/notices/answers") return opts.metaApi ? handleNotices(req, opts.metaApi) : jsonResponse({ error: "meta-api-not-wired" }, 503);
   if (pathname === "/v1/push/vapid-public-key") {
     if (!opts.metaApi)
       return jsonResponse({ error: "meta-api-not-wired" }, 503);
     return handleVapidPublicKey();
+  }
+  if (pathname === "/v1/push/iphone") {
+    if (!opts.metaApi) return jsonResponse({ error: "meta-api-not-wired" }, 503);
+    return handleIphoneDoor(req, opts.metaApi);
   }
   // T5.D — GET /v1/push/subscriptions list (PWA Notifications 카드 사용).
   if (pathname === "/v1/push/subscriptions") {
@@ -7170,6 +7736,7 @@ retry.addEventListener('click',async()=>{
   if (pathname === "/v1/sessions/store" && method === "GET") {
     if (!opts.metaApi)
       return jsonResponse({ error: "meta-api-runtime-not-wired" }, 503);
+    phonePageAsked(req, pathname);
     return handleSessionsStoreList(req, opts.metaApi);
   }
   // CHAT-PLACE-PANEL(0.4.27) — «이 대화의 자리» 뷰. 일반 :id GET 보다 앞에.
@@ -7519,6 +8086,10 @@ retry.addEventListener('click',async()=>{
       opts.metaApi,
       opts.pluginStateRoot,
     );
+  }
+  if (method === "GET" && pathname === "/v1/plugins/kept") {
+    if (!opts.metaApi) return jsonResponse({ error: "unauthorized" }, 401);
+    return handlePluginsKeptGet(req, opts.metaApi, opts.pluginStateRoot);
   }
   if (
     method === "GET" &&
@@ -7912,6 +8483,11 @@ retry.addEventListener('click',async()=>{
     if (!opts.metaApi)
       return jsonResponse({ error: "meta-api-runtime-not-wired" }, 503);
     return handleChatEventsGet(req, url, opts.metaApi);
+  }
+  if (pathname === "/v1/agent-status") {
+    if (!opts.metaApi)
+      return jsonResponse({ error: "meta-api-not-wired" }, 503);
+    return handleAgentStatusGet(req, opts.metaApi);
   }
   if (pathname === "/v1/config") return handleConfigGet();
   // M1-2b — friction-free model selection GET. Returns only the

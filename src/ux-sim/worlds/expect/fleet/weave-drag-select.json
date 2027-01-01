@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-DRAG-SELECT": {
+      "expect": "green",
+      "reason": "Pointer events select and move two cards; copy, group and delete act on both, each with one undo, while the outside card is preserved.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

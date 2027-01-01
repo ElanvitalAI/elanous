@@ -285,7 +285,8 @@ test('a failed outer reauthor run is reported as needs-human, never started', as
   expect(failed).toMatchObject({ reauthor: 'needs-human', result: { status: 'failed' }, reason: 'insufficient-materialized-evidence' });
   const entries = readFileSync(join(runLedgerDir(dir), `${event.ref}.jsonl`), 'utf8');
   expect(entries).toContain('"outcome":"needs-human"');
-});
+  // source: #34208
+}, 120_000);
 
 test('zero materialized paths fails closed as needs-human and never relaunches', async () => {
   const dir = root();

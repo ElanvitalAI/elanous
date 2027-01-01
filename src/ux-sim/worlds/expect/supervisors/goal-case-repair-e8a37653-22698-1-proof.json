@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-E8A37653-22698-1-PROOF": {
+      "expect": "green",
+      "reason": "The real empty-repair shipment path preserves supplied multi-line explanations and stays honest when none exists.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-ASK-RUN-D24C8D3F-4428-49F2-BB59-3CBAC148B6DE-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Screen-changing PRs require a successful merged-tree web build and non-screen PRs do not wait."
+    }
+  }
+}

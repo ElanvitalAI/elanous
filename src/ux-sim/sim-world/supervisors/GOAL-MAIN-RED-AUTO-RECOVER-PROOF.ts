@@ -100,9 +100,13 @@ export function placeRepair(dir: string, host: string, now: Date, more: Partial<
       missionAvailable: () => missionDoorFor({ nativeLogin: true, relayCli: true, relayEnabled: false, relayUrl: null }),
       accountPin: () => ({ account: null, why: 'sim' }),
       launchMission: (_, __, goal) => { launches.push(goal); return { ok: true, id: 'sim-repair' }; },
+      readMission: () => ({ status: 'running', id: 'sim-repair' }),
       ...more,
     };
-    const deps = { dir, now, policy: loadFleetConductorPolicy(), ports: fleet, runId: 'sim' };
+    const loaded = loadFleetConductorPolicy();
+    // source: 내부 문서 `SIMKIT` §4 — fixture turns the capsule share off for deterministic placement
+    const policy = { ...loaded, yield: { ...loaded.yield, capsuleShare: 0 } };
+    const deps = { dir, now, policy, ports: fleet, runId: 'sim' };
     nodePlace(deps);
     nodePlace(deps);
     return { launches, deps };

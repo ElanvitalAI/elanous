@@ -13,11 +13,13 @@ unnamed: { owner: RUN-DOCTOR, action: 'Read the original answer, name the cause 
 max_words: 400
 workspace_refusal_retry_max: 1
 causes:
+  - { cause: gate-network-timeout, way: partial, match: 'gate failed on an environment deficit \(network-timeout\) after gate-only retries; env-deficit, harvestable', owner: GUARDIAN, action: 'Restore network access; keep the implementation for harvest without rework' }
   # 12-25: 71 of 279 failures had no name. A brain that stops or rests goes first: its body then says «nothing to ship», which is true and not the cause.
   - { cause: brain-stopped-answering, way: again, classes: [brain-relay-cut], match: 'brain relay (?:upstream-failed|limit|unreachable|cooling-down|quota): |Codex API 429|Individual quota reached|did not start within \d+ seconds', owner: GUARDIAN, action: 'The goal goes to another brain by itself. Many in one hour = that subscription is used up or its door is broken: say which' }
   - { cause: brain-not-for-this-server, way: again, match: 'brain relay spot-scope', owner: GUARDIAN, action: 'Every brain this server may ask was refused: place the goal on a server that may ask another' }
   - { cause: split-pieces-not-read, way: prerequisite, match: 'split child PR head unconfirmed', owner: DSP, action: 'The pieces are done and their PRs were not read: read them by number, then the goal goes on' }
   - { cause: held-by-another, way: prerequisite, match: 'not claimed: [^\n]{0,200} is held by', owner: DSP, action: 'Another body works on this cell: wait for its answer' }
+  - { cause: relay-checkpoint-exhausted, way: partial, match: 'Relay requires checkpoint recovery: Error: handed over too often \(compactions\); a heavier body should continue', owner: DSP, action: 'Continue the preserved capsule with a heavier body' }
   # the host or its repository
   - { cause: worker-not-started, way: again, classes: [mission-startup-failed], match: 'worker-never-started', owner: DSP, action: 'Read the launch log of that host; place the goal again' }
   - { cause: checkout-race, way: again, match: 'index\.lock'': File exists|cannot lock ref|could not move to origin/main|invalid reference: FETCH_HEAD', owner: DSP, action: 'One job at a time moves a host''s repository; place the goal again' }
@@ -25,11 +27,15 @@ causes:
   - { cause: disk-full, way: again, match: 'No space left on device|ENOSPC', owner: GUARDIAN, action: 'Free or grow the disk before the host takes work again' }
   - { cause: body-resource-limit-or-sigkill, way: again, match: 'ELN_BODY_RESOURCE_LIMIT_OR_SIGKILL', owner: GUARDIAN, action: 'The line says which limit it was: memory, processes, or a stop from outside. Place the goal again; many of them = fewer bodies on that server' }
   # «lost» without such words has no known cause (12-24: a server's own keeper had ended the bodies): it stays unnamed, and its owner is asked.
-  - { cause: host-lost, way: again, classes: [environment], match: '^prelaunch|host lost before envelope|remote batch exit \d+ without a usable outcome', owner: GUARDIAN, action: 'Find why the host or its batch ended; the goal is placed again' }
+  - { cause: host-lost, way: again, match: '^prelaunch|host lost before envelope', owner: GUARDIAN, action: 'Find why the host or its batch ended; the goal is placed again' }
   - { cause: slots-refused, way: again, classes: [slots-refused], match: 'slot-timeout: no memory seat|no-free-slot: ', owner: DSP, action: 'Place the goal where there is room' }
   # HQ and GitHub
   - { cause: merge-conflict, way: again, match: 'Automatic merge failed', owner: TC, action: 'Give the repair the conflict list: it resolves the files and commits the merge' }
-  - { cause: repair-base-moved, way: again, match: 'repair-diff-refused|merge-base --is-ancestor', owner: TC, action: 'Compare the repair with the main it was built on; send it out again' }
+  - { cause: repair-diff-buffer-exhausted, way: again, match: 'repair-diff-refused[^\n]*Repair diff refused for [^\n]*spawnSync git ENOBUFS', owner: TC, action: 'Use the file-backed repair diff reader and retry the preserved repair; investigate if it still overflows' }
+  - { cause: repair-scope-limit, way: criteria, match: 'files \d+/\d+, outside tar', owner: TC, action: 'Inspect the named outside files and bring the repair within scope, or arrange a scope change' }
+  - { cause: repair-diff-output-buffer-limit, way: again, match: '(?i)repair diff refused.*ENOBUFS.*maxBuffer size limit', owner: TC, action: 'Stream or bound the repair diff output before retrying; keep the repair unchanged' }
+  - { cause: repair-base-moved, way: again, match: 'pinned repair base is not an ancestor', owner: TC, action: 'Compare the repair with the main it was built on; send it out again' }
+  - { cause: repair-ancestry-check-unconfirmed, match: 'merge-base --is-ancestor|could not check pinned repair base ancestry', owner: TC, action: 'Inspect Git status, stderr, and the relevant history before deciding what to do' }
   - { cause: github-cooldown, way: again, match: 'after cooldown|secondary rate limit|API rate limit', owner: DSP, action: 'Keep the branch and publish it when the limit ends' }
   - { cause: branch-not-named, way: again, match: 'remote ref refs/heads/none', owner: TC, action: 'The body left no work: read its own answer, not the branch' }
   - { cause: branch-name-taken, way: again, match: 'non-fast-forward|fetch first|before pushing again', owner: DSP, action: 'Publish the kept commit under a new branch name' }
@@ -38,9 +44,14 @@ causes:
   # Named work-left outcomes, before generic scene and class matches.
   - { cause: missing-proof-evidence, way: partial, match: '(?i)gave up with work left(?![^\n]*(?:blocked on (?:access|decision|other-pr|server)|permission denied|not permitted|EACCES|EPERM))[^\n]*(?:proof scene (?:was )?(?:never written|missing|not written)|missing proof evidence|scene [^\s]+ is missing)', owner: RUN-DOCTOR, action: 'Keep the completed work and arrange the missing proof scene' }
   - { cause: partial-completion, way: partial, match: '(?i)gave up with work left(?![^\n]*(?:blocked on (?:access|decision|other-pr|server)|permission denied|not permitted|EACCES|EPERM))', owner: RUN-DOCTOR, action: 'Keep the completed work and arrange only the remaining work' }
+  - { cause: gate-environment-deficit, way: partial, match: 'gate failed on an environment deficit \([^)\n]+\) after gate-only retries; env-deficit, harvestable', owner: RUN-DOCTOR, action: 'Keep the implemented branch without rework and arrange another gate measurement; do not treat the gate as passed' }
   # work that is finished, or that nobody needs
   - { cause: scene-read-as-command, way: again, match: 'scene (?:eln|elanous|bun) [^\n]*? is missing', owner: RUN-DOCTOR, action: 'The check of the rows read a command as the name of a scene: place the goal again with the repaired check' }
   - { cause: read-only-body, way: again, match: '읽기 전용 스냅샷|(?i)no exec/write tools|(?i)read-only (session|snapshot)', owner: DSP, action: 'Send work that changes files to a body that can write' }
+  # 12-31: 20 of 25 «no change» ends in 55 minutes were repairs that had ended on purpose with `cause elsewhere: <file>, <why>`
+  # (cause-elsewhere.ts): they found the cause, one goal mends that file, and the repair waits. That is work, not «nothing changed».
+  # It stands before the rows whose words such an answer also carries («could not reproduce», «nothing to ship»).
+  - { cause: cause-elsewhere, way: prerequisite, match: 'cause elsewhere: `?[\w@.-]+(?:/[\w@.()\[\]-]+)+`?, ', owner: DSP, action: 'One goal mends that file and the repair waits for it; when that cause is over the repair goes on by itself' }
   - { cause: main-already-green, way: done, match: 'No commits between main and|test-green [a-f0-9]{40}|pr=none already-on-main |(?i)already (green|passes|implements)|(?i)could not reproduce|(?i)no failure reproduced|(?i)(named )?tests? (already )?pass(es|ed)? on (the )?(clean )?(local )?.?origin/main', owner: BRD, action: 'Close the cell with this receipt; check main before a repair is launched' }
   - { cause: test-not-on-main, way: prerequisite, match: '(?i)(test|scene|file)[^\n]{0,200}(do(es)? not exist|(is|are) absent|absent (from|on))|(?i)lacks the named (scene|test)|(?i)(none of the|neither) [^\n]{0,20}named tests? exists?|did not match any test files', owner: BRD, action: 'Point the cell at the PR that brings the test, or close it' }
   # the commit exists and could not leave its host

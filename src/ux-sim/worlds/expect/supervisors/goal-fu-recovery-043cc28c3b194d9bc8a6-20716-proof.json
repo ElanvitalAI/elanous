@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-043CC28C3B194D9BC8A6-20716-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-RECOVERY-043CC28C3B194D9BC8A6-20716",
+      "reason": "The real doctor fixture typechecks with the required environment and its probe recovers."
+    }
+  }
+}

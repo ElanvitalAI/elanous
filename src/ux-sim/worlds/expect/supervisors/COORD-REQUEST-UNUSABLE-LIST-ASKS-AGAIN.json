@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COORD-REQUEST-UNUSABLE-LIST-ASKS-AGAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-21 COORD-REQUEST-UNUSABLE-LIST-ASKS-AGAIN",
+      "reason": "DSP requests correction for an unusable TSV, then registers distinct open PRs once and skips the merged PR without calling voice."
+    }
+  }
+}

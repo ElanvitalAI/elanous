@@ -68,6 +68,15 @@ carry_over:
   # regression_overlap); any other carried must follows r1's decision: its r1 class when that class does not block, else
   # `r1_non_core_class` — never blocking, whatever families it names. A PR without r1Eval keeps the rule above.
   r1_non_core_class: edge
+  # REVIEW-TRIAGE-MONEY-FAMILY (0.4.34 P0 · DIRECTOR 12-30): the r1 edge decision never passes a carried claim these words find; the
+  # engine reads it as it would without the carry. Measured on the 2,898 r1 edges of 12-23..12-30: 232 carry one of the words, and
+  # 1 carried edge passed in those 7 days (none of these words). Not the cell-proof vocabulary (src/kit/cell-proof/sensitive.ts):
+  # «돈» only as a word (돈을 · 돈이 · 금액; «돈다» is a loop), «token» only as a word (design tokens such as tokenRefs pass),
+  # and no `key` · `private` (file:///private/var paths, map keys).
+  r1_edge_guard:
+    - 'money|secret|password|\btokens?\b|permission|authorize|delet(?:e|ion)|customer data|고객|비밀|권한|삭제|결제'
+    - 'billing|payment|charge|청구|환불|요금'
+    - '돈을|돈이|금액'
 
 # REVIEW-TRIAGE-CORE-LABEL-NOT-LOWERED (0.4.18 P0 · OP 12-17 · #47446): the reviewer's own core label on a must («[core scene=…] …» ·
 # tested on the raw text) is `class` — a periphery marker rule below never lowers it. S: #47446's terra must «[core scene=land/STALE-

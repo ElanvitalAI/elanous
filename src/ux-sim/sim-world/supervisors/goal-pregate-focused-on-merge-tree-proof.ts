@@ -27,7 +27,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     put('scripts/ci-typecheck-changed.ts', `${observeTree(tscTreeFile)} import { value } from '../src/value'; if (value !== 1) process.exit(1);\n`);
     git('add', '-A'); git('commit', '-qm', 'base'); git('checkout', '-qb', 'pr');
     put('src/change.ts', 'export const change = true;\n');
-    put('src/change.test.ts', `${observeTree(focusedTreeFile)} import { test } from 'bun:test'; import './value.test'; test('change', () => {});\n`);
+    put('src/change.test.ts', `${observeTree(focusedTreeFile)} import { expect, test } from 'bun:test'; import './value.test'; test('change', () => { expect(1).toBe(1); });\n`);
     git('add', '-A'); git('commit', '-qm', 'pr'); const head = git('rev-parse', 'HEAD');
     const headRun = spawnSync(process.execPath, ['test', 'src/change.test.ts'], { cwd: repo, encoding: 'utf8' });
     git('checkout', '-q', 'main'); put('src/value.ts', 'export const value = 1;\n');

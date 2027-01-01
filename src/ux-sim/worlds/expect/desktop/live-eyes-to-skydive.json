@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-TO-SKYDIVE": {
+      "expect": "green",
+      "reason": "Partial: live dictation reaches the screen start card; spoken yes does not approve, and a card press reaches the hand.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

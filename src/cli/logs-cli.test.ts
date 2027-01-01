@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { spawn, spawnSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import * as nodeFs from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, parse, resolve } from 'node:path';
 import ts from 'typescript';
 import { withTestHome } from '../../test/helpers/with-test-home.js';
 
@@ -848,7 +848,7 @@ describe('Pod child observation gap', () => {
         '--event', 'pre-pr-sync', ...args,
       ], {
         cwd: process.cwd(),
-        env: { ...process.env, HOME: home, ELANOUS_STATE_DIR: stateDir, ELANOUS_CONFIG_DIR: stateDir },
+        env: { ...process.env, HOME: home, ELANOUS_STATE_DIR: join(home, 'cli-state'), ELANOUS_CONFIG_DIR: join(home, 'cli-state') },
         stdio: ['ignore', 'pipe', 'pipe'], timeout: 60_000,
       });
       let stdout = '';
@@ -904,7 +904,7 @@ describe('Pod child observation gap', () => {
     ].map((entry) => JSON.stringify(entry)).join('\n') + '\n');
     try {
       const result = spawnSync(process.execPath, ['bin/elanous.mjs', 'logs', '--instance', 'prod', '--since', String(now - 60_000), '--until', String(now), '--event', 'pre-pr-sync'], {
-        cwd: process.cwd(), env: { ...process.env, HOME: home, ELANOUS_STATE_DIR: stateDir, ELANOUS_CONFIG_DIR: stateDir },
+        cwd: process.cwd(), env: { ...process.env, HOME: home, ELANOUS_STATE_DIR: join(home, 'cli-state'), ELANOUS_CONFIG_DIR: join(home, 'cli-state') },
         encoding: 'utf8', timeout: 60_000,
       });
       expect(result.status).toBe(0);
@@ -1083,7 +1083,7 @@ describe('runLogsCli — 사람용 출력 wiring', () => {
     try {
       const fixtureEnv = { ELANOUS_STATE_DIR: prodState };
       // ⭐ 실물 진입점 한 번 — 아래 in-process 호출들과 같은 계약을 `bin/elanous.mjs` 가 그대로 내는지.
-      const defaultResult = runLogsReal(['--limit', '1'], home, fixtureEnv);
+      const defaultResult = runLogsReal(['--limit', '1'], home, { ELANOUS_STATE_DIR: join(home, 'cli-state') });
       expect(defaultResult.status).toBe(0);
       expect(defaultResult.stdout).toContain('scope');
       expect(defaultResult.stdout).not.toContain('안 본 스토어');
@@ -3151,6 +3151,10 @@ describe('resolveLogTargets — 인스턴스 타겟 해석 (LF7-b)', () => {
     const r = resolveLogTargets({ test: true }, { cwd: sub });
     expect(r.targets[0]!.name).toBe('test:my-repo');
     expect(r.targets[0]!.dbPath).toBe(join(repo, '.elanous-test', 'logs', 'logs.db'));
+    // TMPDIR may itself be nested inside another .elanous-test. Start at the
+    // filesystem root for the missing-state case instead of assuming its ancestry.
+    const root = parse(dir).root;
+    expect(resolveLogTargets({ test: true }, { cwd: root }).error).toContain('.elanous-test');
     // The test temp root can itself be inside a checkout's .elanous-test.
     // Put the missing case beyond the resolver's 30-level search horizon.
     const missing = join(dir, ...Array.from({ length: 30 }, () => 'nested'));
@@ -3522,7 +3526,7 @@ describe('runLogsCli — remote /v1/logs', () => {
     let server: Awaited<ReturnType<typeof startOutOfProcessLogServer>> | undefined;
     try {
       server = await startOutOfProcessLogServer(home, 'via-bare-r');
-      const cfg = join(home, '.elanous');
+      const cfg = join(home, 'test-state');
       writeTwoBookmarks(cfg, server.port, 'named');
       const res = spawnSync(process.execPath, ['bin/elanous.mjs', 'logs', '-r', '--limit', '1'], {
         cwd: process.cwd(),
@@ -3548,7 +3552,7 @@ describe('runLogsCli — remote /v1/logs', () => {
   //   📏 이 형태에 이른 궤적(복제 action → in-process 목 → 오류문만 봄)은 PR #14994 본문에 있다.
   it('LIVE CLI: `--remote <name>` fetches from THAT bookmark and renders the response', async () => {
     const home = mkdtempSync(join(tmpdir(), 'elanous-logs-live-ok-'));
-    const cfg = join(home, '.elanous');
+    const cfg = join(home, 'test-state');
     const hits = join(home, 'hits.jsonl');
     const serverJs = join(home, 'server.mjs');
     writeFileSync(serverJs, `

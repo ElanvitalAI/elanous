@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-9BC6D63A0EE817C95CBD-19710-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30 FU-RECOVERY-9BC6D63A0EE817C95CBD-19710",
+      "reason": "The repair push hook accepts a moved dispatch pin and refuses missing history."
+    }
+  }
+}

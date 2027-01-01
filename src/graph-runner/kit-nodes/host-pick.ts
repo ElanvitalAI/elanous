@@ -17,6 +17,7 @@ export function runHostPickKitNode(req: KitNodeRequest): InProcessHandlerResult 
   const probeMap = asRecord(inputs.probeMap) as Record<string, HostProbe | undefined>;
   const leaseFullList = Array.isArray(inputs.leaseFull) ? new Set(inputs.leaseFull.map(String)) : undefined;
   const picked = pickHost(purpose, {
+    ...(req.stateRoot ? { stateRoot: req.stateRoot } : {}),
     ...(facts ? { facts } : {}),
     ...(exclude ? { exclude } : {}),
     ...(needCpu !== undefined ? { needCpu } : {}),

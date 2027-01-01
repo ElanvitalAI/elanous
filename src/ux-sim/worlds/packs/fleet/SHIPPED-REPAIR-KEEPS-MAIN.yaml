@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SHIPPED-REPAIR-KEEPS-MAIN
+    module: src/ux-sim/sim-world/fleet/SHIPPED-REPAIR-KEEPS-MAIN.ts

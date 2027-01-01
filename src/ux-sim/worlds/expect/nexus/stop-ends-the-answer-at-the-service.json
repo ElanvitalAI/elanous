@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/STOP-ENDS-THE-ANSWER-AT-THE-SERVICE": {
+      "expect": "green",
+      "greenSince": "STOP-ENDS-THE-ANSWER-AT-THE-SERVICE",
+      "reason": "The shipped chat component and real stream handler exercise early and active stop, the next turn, isolation and reconnect."
+    }
+  }
+}

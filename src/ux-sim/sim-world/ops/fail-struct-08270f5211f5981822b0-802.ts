@@ -6,6 +6,7 @@ import { healTick } from '../../../guardian/heal-loop.js';
 import { failures, promoteRepeatFailures, recordHealResult } from '../../../kit/failure-inbox/index.js';
 import { loadReadinessPolicy, type ReadinessRow } from '../../../kit/host-readiness/index.js';
 import { healMeasurements } from '../../../kit/host-readiness/capability.js';
+import { loadReadinessContract } from '../../../kit/host-readiness/contract.js';
 import { sweepReadiness, type SshResult, type SweepDeps } from '../../../kit/host-readiness/live.js';
 import type { HostFact } from '../../../kit/resource-facts/types.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
@@ -51,10 +52,14 @@ function makeProbe(nowMs: number, state: { gateRuntime: boolean; dataDisk: boole
       modules: '/synthetic/work',
       native: 'ok',
       disk_free_kb: '209715200',
+      root_free_kb: '209715200',
       mem_total_kb: '33554432',
       epoch: String(nowMs / 1000),
       gate_runtime: state.gateRuntime ? 'ok' : 'missing',
       gate_mirror: 'ok',
+      gate_mirror_main: '0123456789abcdef0123456789abcdef01234567',
+      gate_mirror_main_epoch: String(nowMs / 1000),
+      gate_mirror_now: String(nowMs / 1000),
       pty_spawn: 'ok',
       data_disk: state.dataDisk ? 'ok' : 'missing',
       brain_auth: 'ok',
@@ -71,6 +76,8 @@ function makeProbe(nowMs: number, state: { gateRuntime: boolean; dataDisk: boole
 export async function proveFailStruct08270F5211F5981822B0_802(root: string, options: { repairEnabled?: boolean } = {}) {
   let nowMs = Date.parse('2026-12-22T08:00:00Z');
   const policy = loadReadinessPolicy();
+  const contract = loadReadinessContract();
+  const role = { hqVersion: null, maxPatchLag: contract.maxPatchLag, mirrorMaxMainAgeS: contract.mirrorMaxMainAgeS };
 
   // 1. Standing unresolved gap across repeated sweeps must not inflate count or promote FAIL-STRUCT.
   const mainRoot = join(root, 'main');
@@ -82,6 +89,7 @@ export async function proveFailStruct08270F5211F5981822B0_802(root: string, opti
 
   const deps = (canRepair: boolean): SweepDeps => ({
     policy,
+    role,
     done: null,
     hosts: facts(),
     now: () => new Date(nowMs),
@@ -148,6 +156,7 @@ export async function proveFailStruct08270F5211F5981822B0_802(root: string, opti
   const edgeFacts = (): HostFact[] => [makeHostFact(edgeReadiness, edgeCapability)];
   const edgeDeps = (): SweepDeps => ({
     policy,
+    role,
     done: null,
     hosts: edgeFacts(),
     now: () => new Date(nowMs),
@@ -187,6 +196,7 @@ export async function proveFailStruct08270F5211F5981822B0_802(root: string, opti
   ];
   const multiDeps = (canRepair: boolean): SweepDeps => ({
     policy,
+    role,
     done: null,
     hosts: multiFacts(),
     now: () => new Date(nowMs),
@@ -225,6 +235,7 @@ export async function proveFailStruct08270F5211F5981822B0_802(root: string, opti
   const pauseFacts = (): HostFact[] => [makeHostFact(pauseReadiness, pauseCapability)];
   const pauseDeps = (canRepair: boolean, withInbox = true): SweepDeps => ({
     policy,
+    role,
     done: null,
     hosts: pauseFacts(),
     now: () => new Date(nowMs),

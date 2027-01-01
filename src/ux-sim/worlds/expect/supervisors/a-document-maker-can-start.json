@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-DOCUMENT-MAKER-CAN-START": {
+      "expect": "green",
+      "reason": "A-DOCUMENT-MAKER-CAN-START: inside its write boundary the real `eln agent` asks the AI and writes the document; config, another chat, the sign-in, a hook and a file outside stay as they were; a sign-in is renewed only where the new one can be kept; an AI that is a separate program runs without the boundary and says so; a failure carries the maker's own words",
+      "greenSince": "2026-12-30T14:30:00.000Z"
+    }
+  }
+}

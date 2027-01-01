@@ -386,6 +386,8 @@ export interface ManualTriggerNode extends DagNodeBase {
   manualTrigger: {
     /** Optional author-visible description rendered on the card. */
     description?: string;
+    /** Named text inputs supplied as a JSON object to a manual run. */
+    fields?: Record<string, { label: string; required: boolean }>;
   };
 }
 
@@ -505,6 +507,12 @@ export interface SubworkflowNode extends DagNodeBase {
   inputs: Record<string, string>;
 }
 
+/** Invoke a unit/union by `call` reference (e.g. `union:map-reduce@^1`). */
+export interface CallNode extends DagNodeBase {
+  call: string;
+  arguments?: string;
+}
+
 /** Plugin node. `kind` is `<plugin>:<kind>` registered in the graph-kinds registry.
  *  The body lives on the registry entry's `run`, not on the node. */
 export interface PluginKindNode extends DagNodeBase {
@@ -512,7 +520,15 @@ export interface PluginKindNode extends DagNodeBase {
   inputs: Record<string, unknown>;
 }
 
+/** A graph unit reference retained for projection; workflow execution cannot dispatch it. */
+export interface GraphCallNode extends DagNodeBase {
+  call: string;
+  arguments?: string;
+  kind?: undefined;
+}
+
 export type DagNode =
+  | GraphCallNode
   | (PromptNode & { kind?: undefined })
   | (BashNode & { kind?: undefined })
   | (SkillNode & { kind?: undefined })
@@ -536,6 +552,7 @@ export type DagNode =
   | (TelegramTriggerNode & { kind?: undefined })
   | (ManualTriggerNode & { kind?: undefined })
   | (ChatTriggerNode & { kind?: undefined })
+  | (CallNode & { kind?: undefined })
   | SubworkflowNode
   | PluginKindNode;
 

@@ -82,6 +82,8 @@ export interface EnableOpts {
    *  UI can show "iPhone 15" instead of an opaque endpoint URL.
    *  Defaults to "${platform} ${date}" when undefined. */
   label?: string;
+  /** A computer is pushed to only when no phone subscribed. */
+  kind?: 'computer' | 'phone';
 }
 
 export async function enableNotifications(opts: EnableOpts): Promise<EnableOutcome> {
@@ -144,7 +146,7 @@ export async function enableNotifications(opts: EnableOpts): Promise<EnableOutco
         'content-type': 'application/json',
         ...(opts.token ? { authorization: `Bearer ${opts.token}` } : {}),
       },
-      body: JSON.stringify({ subscription: subJson, label }),
+      body: JSON.stringify({ subscription: subJson, label, lang: navigator.language, ...(opts.kind ? { kind: opts.kind } : {}) }),
     });
     if (!res.ok) {
       const detail = await res.text();

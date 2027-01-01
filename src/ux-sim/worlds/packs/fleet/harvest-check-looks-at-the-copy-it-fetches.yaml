@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: HARVEST-CHECK-LOOKS-AT-THE-COPY-IT-FETCHES
+    module: src/ux-sim/sim-world/fleet/harvest-check-looks-at-the-copy-it-fetches.ts

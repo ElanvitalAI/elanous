@@ -31,20 +31,15 @@
       "reason": "A synthetic ledger with one resolved and one open incident does not stop WATCH.",
       "greenSince": "2026-12-23"
     },
-    "supervisors/ONE-ITEM-NEVER-ENDS-THE-TICK": {
-      "expect": "green",
-      "reason": "repairSanity records the item that throws as failed and still writes the other item.",
-      "greenSince": "2026-12-23"
-    },
     "supervisors/ONE-ITEM-REPAIR-OFF": {
       "expect": "green",
-      "reason": "With repair off, the same two items do not both succeed.",
-      "greenSince": "2026-12-23"
+      "greenSince": "ONE-ITEM-NEVER-ENDS-THE-TICK",
+      "reason": "With repair off, the same two items do not both succeed."
     },
     "supervisors/ONE-ITEM-SYNTHETIC-LEDGER": {
       "expect": "green",
-      "reason": "A synthetic pair from today's ledger shape is one failed item and one continued item.",
-      "greenSince": "2026-12-23"
+      "greenSince": "ONE-ITEM-NEVER-ENDS-THE-TICK",
+      "reason": "A synthetic pair from today's ledger shape is one failed item and one continued item."
     }
   }
 }

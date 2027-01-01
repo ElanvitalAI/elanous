@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-PDF-READ": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Through the PDF viewer over the real route with the shipped pdf.js: a Korean PDF of three pages shows its pages and letters as text; a script does not run, a link is only its address, a locked and a broken file say so."
+    }
+  }
+}

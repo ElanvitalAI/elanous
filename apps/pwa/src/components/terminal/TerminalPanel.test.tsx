@@ -205,6 +205,12 @@ describe('TerminalPanel · source wiring only; not behavior validation', () => {
     expect(SRC).toContain('<TerminalPaneLayout');
   });
 
+  test('passes the active-cell focus turn into every real XtermView', () => {
+    expect(SRC).toContain('focusTurn={focusTurn}');
+    expect(SRC).toContain('takeInitialFocus={() => terminalId === activeId}');
+    expect(SRC).toContain('setFocusTurn((current) => current + 1)');
+  });
+
   test('pins minimized-storage and PTY summary, selection, and lineage names', () => {
     expect(SRC).toContain("const MINIMIZED_KEY = 'elanous.webterm.panelsMinimized'");
     expect(SRC).toContain('writePanelPreference(MINIMIZED_KEY');

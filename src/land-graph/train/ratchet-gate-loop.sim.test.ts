@@ -110,7 +110,7 @@ test('MAIN-STATUS-LIVE-WIRING · the main lane borrows a train gate when its res
     const hosts = Object.fromEntries(names.map(host => [host, { roles: ['gate'], health: 'healthy' }]));
     const facts = resolveFacts({ actors: null, ledger: null, policy: { hosts } as never, tagSchema: loadHostTagSchema() });
     const { main: [reserved], train: [other] } = splitGates(root, names);
-    const pool = (lane: 'main' | 'train') => ratchetPool(paths, policy, [], facts.hosts, [other!, reserved!], lane).map(h => h.host);
+    const pool = (lane: 'main' | 'train') => ratchetPool(paths, policy, [], facts.hosts, [reserved!, other!], lane).map(h => h.host);
     expect(pool('main')).toEqual([reserved!, other!]);
     expect(pool('train')).toEqual([other!]);
     const commands: string[] = [];
@@ -137,7 +137,7 @@ test('MAIN-STATUS-LIVE-WIRING · a cold gate still backs the main lane when the 
       host: other, carsKey: '[]', verdict: 'unmeasured', sec: 299, rc: 2 });
     writeFileSync(paths.ledgerFile, row + '\n' + row + '\n');
     const config = { ...policy, check: { ...policy.check, hostUnmeasuredBench: { after: 2, windowMin: 45 } } };
-    const pool = (lane: 'main' | 'train') => ratchetPool(paths, config, [], facts.hosts, [other!, reserved!], lane).map(h => h.host);
+    const pool = (lane: 'main' | 'train') => ratchetPool(paths, config, [], facts.hosts, [reserved!, other!], lane).map(h => h.host);
     expect(pool('main')).toEqual([reserved!, other!]);
     const commands: string[] = [];
     const result = await runShard(paths, config, 'ratchet', { host: reserved!, spot: false }, 'main', 'main', [], undefined, undefined, {
@@ -147,5 +147,19 @@ test('MAIN-STATUS-LIVE-WIRING · a cold gate still backs the main lane when the 
     });
     expect(commands).toEqual([other!]);
     expect(result.verdict).not.toBe('unmeasured');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+test('MAIN-ASKS-THE-FREEST · the check of main goes to the free gate, not to the first name of the alphabet', () => {
+  const root = mkdtempSync(join(tmpdir(), 'ratchet-main-free-'));
+  try {
+    const paths = { stateRoot: root, ledgerFile: join(root, 'train.jsonl'), tools: root, repo: root } as LivePaths;
+    const names = ['gate-a', 'gate-b', 'gate-c'];
+    const hosts = Object.fromEntries(names.map(host => [host, { roles: ['gate'], health: 'healthy' }]));
+    const facts = resolveFacts({ actors: null, ledger: null, policy: { hosts } as never, tagSchema: loadHostTagSchema() });
+    const pool = (ranked: string[], lane: 'main' | 'train') => ratchetPool(paths, policy, [], facts.hosts, ranked, lane).map(h => h.host);
+    expect(splitGates(root, names).main).toEqual(['gate-a']);
+    expect(pool(['gate-c', 'gate-b', 'gate-a'], 'main')).toEqual(['gate-c', 'gate-b', 'gate-a']);   // gate-a is busy: the ranking has it last
+    expect(pool(['gate-c'], 'main')).toEqual(['gate-c', 'gate-a', 'gate-b']);                      // without a reading: after the ranked ones, never gone
+    expect(pool(['gate-a', 'gate-c', 'gate-b'], 'train')).toEqual(['gate-c', 'gate-b']);          // still kept free of the train
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

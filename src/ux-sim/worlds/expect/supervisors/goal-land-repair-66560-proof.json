@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66560-PROOF": {
+      "expect": "green",
+      "reason": "Tracked fixtures are saved and failed copies retain their ordinary expiry and require HQ confirmation.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

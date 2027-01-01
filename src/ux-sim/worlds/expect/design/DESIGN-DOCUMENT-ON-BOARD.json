@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DESIGN-DOCUMENT-ON-BOARD": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The shipped board page takes a dropped Markdown file over the real doors: a file of the project, a picture that follows it, a clipboard and a web link without its words, paths outside refused."
+    }
+  }
+}

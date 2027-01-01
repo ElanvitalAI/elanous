@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-49113-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The landing repair registers SPOT-NEXUS-31415-TAG-PATH-ALLOW under the contract's supervisor ref without changing product behavior.",
+      "changes": "Changes: tests only — proof registration only; existing product behavior is unchanged."
+    }
+  }
+}

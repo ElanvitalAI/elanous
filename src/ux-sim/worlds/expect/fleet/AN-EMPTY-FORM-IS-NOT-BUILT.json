@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/AN-EMPTY-FORM-IS-NOT-BUILT": {
+      "expect": "green",
+      "greenSince": "AN-EMPTY-FORM-IS-NOT-BUILT",
+      "reason": "HQ opens no pull request and pushes no branch for a body that left only the untouched form of a scene; the goal ends as not built, with that reason. A form beside real work still goes out."
+    }
+  }
+}

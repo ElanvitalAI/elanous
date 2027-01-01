@@ -190,10 +190,13 @@ test('a mail stream supplies a heartbeat until the last connection closes withou
     const second = connect();
     const row = () => buildHandPool(input({ panes: new Map(), streamHeartbeats: mailStream.readHqMailStreamHeartbeats(root, NOW) }))
       .find((entry) => entry.seat === 'TC-H-2');
+    await server.presenceWritten();
     expect(row()).toMatchObject({ state: 'no-pane', heartbeatAt: NOW, closeCandidate: false });
     await first.body!.cancel();
+    await server.presenceWritten();
     expect(row()?.heartbeatAt).toBe(NOW);
     await second.body!.cancel();
+    await server.presenceWritten();
     expect(row()?.heartbeatAt).toBeUndefined();
   } finally {
     rmSync(root, { recursive: true, force: true });

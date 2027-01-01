@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/PRIVATE-SCENE-LEAVES-PUBLIC-COPY-BY-ITSELF": {
+      "expect": "green",
+      "reason": "A private-dependent scene leaves with its companions; a public scene stays complete and product imports remain guarded.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

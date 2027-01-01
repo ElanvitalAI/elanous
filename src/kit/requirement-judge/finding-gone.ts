@@ -11,13 +11,13 @@ export interface GoneAnswer { readonly id: string; readonly answer: 'gone' | 'st
   readonly scene_shows: 'yes' | 'no'; readonly scene_line: GoneQuote; readonly red_says: string; readonly missing: string; readonly why: string }
 export interface FixLine { readonly file: string; readonly line: number; readonly text: string; /** The repair took this line out. */ readonly gone?: true }
 /** Kept with the proof: who answered, who made the repair, on which commit, the digest of the question and the whole answer. */
-export interface GoneCheck { readonly brain: string; readonly makers: readonly string[]; readonly commit: string; readonly asked: string; readonly answer: GoneAnswer }
-/** A reviewer whose brain is none of the makers. */
-export type GoneReviewer = (makers: ReadonlySet<string>) => Promise<{ readonly brain: string; ask(question: string): Promise<{ text: string; brain?: string }> } | { readonly refused: string }>;
+export interface GoneCheck { readonly brain: string; readonly makers: readonly string[]; readonly commit: string; readonly asked: string; readonly answer: GoneAnswer; readonly sameCompany?: boolean; readonly conversation?: { readonly reader: string; readonly makers: readonly string[] } }
+/** A reviewer whose brain is none of the makers, or with `allowSame` one of the same company in a conversation of its own. */
+export type GoneReviewer = (makers: ReadonlySet<string>, allowSame?: boolean) => Promise<{ readonly brain: string; ask(question: string): Promise<{ text: string; brain?: string; conversation?: string }> } | { readonly refused: string }>;
 export interface GoneInput { readonly git: GitRun; readonly main: string; readonly finding: string; readonly raised: { pr: number; landed: string }; readonly repair: { pr: number; landed: string };
   readonly fixLines: readonly FixLine[]; readonly scene: string; readonly makers: readonly string[];
   /** What the scene said when the repair lines were taken out. */
-  readonly red: string }
+  readonly red: string; readonly allowSame?: boolean; readonly makerConversations?: readonly string[] }
 
 const KNOWN = new Set(['claude', 'gpt', 'gemini', 'grok', 'glm']), BARRED = new Set(['grok', 'glm']);
 const WHOLE_FILE = 1_500, QUESTION_CAP = 600_000; // not-policy: the reader gets whole functions, never a cut file; a larger question is refused
@@ -28,8 +28,8 @@ export function makerFamily(maker: string): string | null {
   const family = /^(?:agy|antigravity)$/iu.test(maker.trim()) ? undefined : reviewEngineFamily(maker);
   return family && KNOWN.has(family) ? family : null;
 }
-export const barredReviewer = (family: string | undefined, makers: ReadonlySet<string>): string | null =>
-  !family ? 'its family is unknown' : BARRED.has(family) ? `${family} does not review` : makers.has(family) ? `${family} made the repair` : null;
+export const barredReviewer = (family: string | undefined, makers: ReadonlySet<string>, allowSame = false): string | null =>
+  !family ? 'its family is unknown' : BARRED.has(family) ? `${family} does not review` : !KNOWN.has(family) ? 'its family is unknown' : makers.has(family) && !allowSame ? `${family} made the repair` : null;
 
 const HEAD = `You check whether earlier review findings are gone from the current code. You do not review anything else.
 
@@ -110,7 +110,9 @@ export async function findingGone(input: GoneInput, reviewer: GoneReviewer): Pro
   if (!makers.size) return { refused: 'The brain that made the repair is not named, so nobody can be asked' };
   const module = sceneFile(git, main, input.scene), scene = module && show(git, main, module);
   if (!module || !scene) return { refused: `The file of ${input.scene} is not on main` };
-  const chosen = await reviewer(makers);
+  const conversations = (input.makerConversations ?? []).map(s => s.trim()).filter(Boolean);
+  const allowSame = input.allowSame === true && conversations.length > 0;
+  const chosen = await reviewer(makers, allowSame);
   if ('refused' in chosen) return { refused: `No reviewer: ${chosen.refused}` };
 
   let extra = '';
@@ -125,9 +127,13 @@ export async function findingGone(input: GoneInput, reviewer: GoneReviewer): Pro
       '--- current code ---', ...files.map((file) => { const lines = show(git, main, file)!; return part(lines, file, near(file, lines), names); }),
       `--- scene ${input.scene} ---`, part(scene, module, [1], names), '--- red result ---', input.red].join('\n');
     if (question.length > QUESTION_CAP) return { refused: `The question is too long for one reviewer (${question.length} characters)` };
-    const said = await chosen.ask(question), brain = said.brain ?? chosen.brain;
-    const same = barredReviewer(reviewEngineFamily(brain) ?? reviewEngineFamily(chosen.brain), makers);
+    const said = await chosen.ask(question);
+    if (!said.brain?.trim()) return { refused: 'the actual reviewer is unknown' };
+    const brain = said.brain, family = reviewEngineFamily(brain);
+    const same = barredReviewer(family, makers, allowSame);
     if (same) return { refused: `The answer of ${brain} does not count: ${same}` };
+    const sameCompany = !!family && makers.has(family), reader = said.conversation?.trim() ?? '';
+    if (sameCompany && (!reader || !conversations.length || conversations.includes(reader))) return { refused: 'The same company needs a new reader conversation and named maker conversations' };
     const answer = parseAnswer(said.text, id);
     if (!answer) return { refused: 'The reviewer gave no answer for this finding' };
     if (answer.answer === 'cannot-tell' && round === 0 && answer.missing?.trim()) { extra = answer.missing; continue; }
@@ -141,15 +147,15 @@ export async function findingGone(input: GoneInput, reviewer: GoneReviewer): Pro
     const told = red.replace(/^(?:FAIL|RED)\s+\S+.*?\d+ms(?:\s*·)?/u, '').replaceAll(input.scene, '').replaceAll(input.scene.split('/').at(-1)!, '').replace(/\b(?:FAIL|RED|[CEU]\d+(?:\.\d+)?)\b:?/gu, '').trim();
     if (told.length < 12 || told.split(' ').length < 3) return { refused: `The reviewer quotes too little of the red result of ${input.scene}` }; // not-policy: fewer than three words name no defect
     if (!words(input.red).includes(red)) return { refused: `The reviewer does not find the finding in the red result of ${input.scene}` };
-    return { check: { brain, makers: [...makers].sort(), commit: main, asked: createHash('sha256').update(question).digest('hex'), answer } };
+    return { check: { brain, makers: [...makers].sort(), commit: main, asked: createHash('sha256').update(question).digest('hex'), answer, sameCompany, conversation: { reader, makers: conversations } } };
   }
   return { refused: 'The reviewer cannot tell' };
 }
 
-/** The review brain the door picks for this host, never one that made the repair. */
-export const liveGoneReviewer: GoneReviewer = async (makers) => {
+/** The review brain the door picks for this host. One of the maker's company only with `allowSame`. */
+export const liveGoneReviewer: GoneReviewer = async (makers, allowSame) => {
   const { liveBrainDoor } = await import('../brain-door/live.js');
-  const choice = liveBrainDoor().ask({ role: 'review', admit: (c) => barredReviewer(reviewEngineFamily(c.model), makers) });
+  const choice = liveBrainDoor().ask({ role: 'review', admit: (c) => barredReviewer(reviewEngineFamily(c.model), makers, allowSame) });
   if (!choice.ok) return { refused: choice.refused };
   const { loadReviewMixPolicy } = await import('../review-mix/index.js'), { reviewers } = loadReviewMixPolicy();
   const reviewer = (Object.keys(reviewers) as (keyof typeof reviewers)[]).find((name) => reviewers[name].acpBackend === choice.provider);
@@ -160,11 +166,11 @@ export const liveGoneReviewer: GoneReviewer = async (makers) => {
   return { brain: `acp:${choice.provider}/${choice.model}`, ask: async (question) => {
     // An empty folder: the reviewer answers from the question alone.
     const cwd = mkdtempSync(join(tmpdir(), 'finding-gone-'));
-    let answered: string | undefined;
+    let answered: string | undefined, conversation: string | undefined;
     try {
       const text = await withPlacedBrainAccount({ reviewer, account: choice.account ?? 'default' },
-        () => makeAcpReviewLLM({ cwd, backend: choice.provider, model: choice.model, onResolved: (_provider, model) => { answered = model; } })(question));
-      return { text, ...(answered && reviewEngineFamily(answered) ? { brain: `acp:${choice.provider}/${answered}` } : {}) };
+        () => makeAcpReviewLLM({ cwd, backend: choice.provider, model: choice.model, onResolved: (_provider, model) => { answered = model; }, onSession: (id) => { conversation = id; } })(question));
+      return { text, ...(conversation ? { conversation } : {}), ...(answered ? { brain: answered } : {}) };
     } finally { rmSync(cwd, { recursive: true, force: true }); }
   } };
 };

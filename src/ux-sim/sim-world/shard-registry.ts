@@ -66,6 +66,8 @@ export function discoverShardPackScenarios(
     readonly files?: PackFiles;
     /** With it, a broken expect file or a scene that two files name is reported and only that scene is left out. */
     readonly onProblem?: (problem: { id: string; files: readonly string[]; message: string }) => void;
+    /** Collision lint only needs registration IDs; skip full row validation for this read-only index. */
+    readonly fastIds?: boolean;
   } = {},
 ): SimWorldPackScenarioEntry[] {
   const expectShardDir = join(packRoot, 'expect', world);
@@ -80,23 +82,38 @@ export function discoverShardPackScenarios(
     .sort();
 
   // Worlds of this tree, not of the checkout the process was started in: a fixture names its own.
-  const knownWorlds = discoverSimWorldIds(packRoot, files);
+  const knownWorlds = opts.fastIds ? null : new Set(discoverSimWorldIds(packRoot, files));
+  // The names as they are written: a Mac finds GOAL-X.ts under goal-x.ts and a Linux host does not. One scene had two files on headquarters and one on
+  // every host that checks a pull request, so nothing refused it before it landed (12-28).
+  const moduleDir = join(repoRoot, `src/ux-sim/sim-world/${world}`);
+  const modules = new Set(files.exists(moduleDir) ? files.list(moduleDir) : []);
   const claimed = new Map<string, string>();
+  const copyOf = new Map<string, string>(); // file → the file it says it is a copy of (`duplicateOf`, as the expect loader reads it)
   for (const fileName of shardFiles) {
     const slug = fileName.slice(0, -'.json'.length);
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(slug)) continue;
     const relModule = `src/ux-sim/sim-world/${world}/${slug}.ts`;
     const absModule = join(repoRoot, relModule);
-    if (!files.exists(absModule)) continue;
+    if (!modules.has(`${slug}.ts`)) continue;
 
     const shardPath = join(expectShardDir, fileName);
     // A scene file that is there but cannot be read is named. Leaving it out would register the scene as absent.
     let table: ReturnType<typeof parseSimWorldExpectTable>;
     try {
-      let text: string;
-      try { text = files.read(shardPath); }
-      catch (error) { throw new Error(`scene file cannot be read: ${shardPath}: ${error instanceof Error ? error.message : String(error)}`); }
-      table = parseSimWorldExpectTable(text, { knownWorlds });
+      if (opts.fastIds) {
+        // Shard filenames are the registered scene IDs; collision lint does not need to
+        // reparse or validate every expectation row after the normal loader has done so.
+        table = { schema: 1, entries: { [`${world}/${slug}`]: {} as never } };
+      } else {
+        let text: string;
+        try { text = files.read(shardPath); }
+        catch (error) { throw new Error(`scene file cannot be read: ${shardPath}: ${error instanceof Error ? error.message : String(error)}`); }
+        table = parseSimWorldExpectTable(text, { knownWorlds });
+        if (text.includes('"duplicateOf"')) {
+          const copy = (JSON.parse(text) as { duplicateOf?: unknown }).duplicateOf;
+          if (typeof copy === 'string') copyOf.set(shardPath, join(packRoot, 'expect', copy));
+        }
+      }
     } catch (error) {
       if (!opts.onProblem) throw error;
       opts.onProblem({ id: slug.toUpperCase(), files: [shardPath], message: `scene file is broken: ${shardPath}: ${error instanceof Error ? error.message : String(error)}` });
@@ -111,6 +128,7 @@ export function discoverShardPackScenarios(
     for (const id of [...scenarioIds].sort()) {
       const prior = claimed.get(id);
       // Two files that name one scene: both paths, in file order, never a silent keep of the first.
+      if (prior && (copyOf.get(shardPath) === prior || copyOf.get(prior) === shardPath)) continue;
       if (prior && prior.toLowerCase() !== shardPath.toLowerCase()) {
         const both = [prior, shardPath].sort(), message = `scene ${id} is named by ${both.join(' and ')}`;
         if (!opts.onProblem) throw new Error(message);

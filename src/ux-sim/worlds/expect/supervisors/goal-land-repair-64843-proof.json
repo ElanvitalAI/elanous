@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64843-PROOF": {
+      "expect": "green",
+      "reason": "Repair spawn retains merge diagnostics and the original refusal if cleanup fails.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

@@ -79,6 +79,33 @@ describe('daemon port ratchet', () => {
     } finally { rmSync(root, { force: true, recursive: true }); }
   });
 
+  test('accepts immutable sim assertion expectations without exempting executable source', () => {
+    const root = mkdtempSync(join(tmpdir(), 'daemon-port-sim-'));
+    try {
+      const sim = join(root, 'src', 'ux-sim', 'sim-world', 'sample');
+      mkdirSync(sim, { recursive: true });
+      mkdirSync(join(root, 'scripts'));
+      writeFileSync(join(root, 'scripts', 'daemon-port-baseline.txt'), '');
+      writeFileSync(join(sim, 'scene.ts'), "assert.equal(actual, 'http://localhost:31415');\n");
+      expect(runDaemonPortGate({ args: [], cwd: root, log: () => {}, error: () => {} })).toBe(0);
+      writeFileSync(join(sim, 'scene.ts'), "assert.equal(actual, 'http://localhost:31415');\nconst port = 31415;\n");
+      expect(runDaemonPortGate({ args: [], cwd: root, log: () => {}, error: () => {} })).toBe(1);
+    } finally { rmSync(root, { force: true, recursive: true }); }
+  });
+
+  test('masks only equality expectations in direct sim assertions', () => {
+    const root = mkdtempSync(join(tmpdir(), 'daemon-port-direct-'));
+    try {
+      const sim = join(root, 'src', 'ux-sim', 'sim-world');
+      mkdirSync(sim, { recursive: true });
+      const scene = join(sim, 'scene.ts');
+      writeFileSync(scene, "assert(ok && actual === 'http://localhost:31415');\n");
+      expect([...scanDaemonPorts(root)]).toEqual([]);
+      writeFileSync(scene, "assert('http://localhost:31415' === actual);\nassert(port === 31415 + dynamic);\nconst port = 31415;\n");
+      expect(scanDaemonPorts(root).get('src/ux-sim/sim-world/scene.ts')?.map(hit => hit.lineNumber)).toEqual([1, 2, 3]);
+    } finally { rmSync(root, { force: true, recursive: true }); }
+  });
+
   test('measured per-file baseline renders and parses without losing counts', () => {
     const entries = new Map([['src/b.ts', 2], ['src/a.ts', 1]]);
     const text = renderDaemonPortBaseline(entries);
@@ -153,6 +180,47 @@ describe('daemon port ratchet', () => {
       expect(source).toContain("import { DEFAULT_NEXUS_HTTP_PORT } from '../../../nexus/default-port.js'");
       expect(source).not.toContain('31415');
       expect(scanDaemonPortSource(source)).toEqual([]);
+    }
+  });
+
+  test('ignores digits embedded in #64277 import paths, filenames, and IDs while counting numeric and address port literals', () => {
+    expect(scanDaemonPortSource([
+      "import { simWorldScenarios as c2 } from './promise-kept-nexus-port-31415-probe-rest-c2.js';",
+      "const id = 'PROMISE-KEPT-NEXUS-PORT-31415-PROBE-REST-C2';",
+      "import { a } from './31415-probe.js';",
+      "import { b } from './31415.js';",
+      "const path = 'foo/31415/bar';",
+      "const snake = 'nexus_31415_probe';",
+      'const larger = 131415 + 314150;',
+      "const addr = fetch('http://127.0.0.1:31415/health');",
+      'const port = 31415;',
+      "import { c } from './nexus-port-31415.js'; const mixed = 31415;",
+    ].join('\n'))).toEqual([
+      { lineNumber: 8, line: "const addr = fetch('http://127.0.0.1:31415/health');" },
+      { lineNumber: 9, line: 'const port = 31415;' },
+      { lineNumber: 10, line: "import { c } from './nexus-port-31415.js'; const mixed = 31415;" },
+    ]);
+  });
+
+  test('gate passes #64277 import-path and id lines and fails on new address or numeric port literals', () => {
+    const root = mkdtempSync(join(tmpdir(), 'daemon-port-names-'));
+    try {
+      mkdirSync(join(root, 'src'), { recursive: true });
+      mkdirSync(join(root, 'scripts'), { recursive: true });
+      writeFileSync(join(root, 'scripts', 'daemon-port-baseline.txt'), renderDaemonPortBaseline(new Map()));
+      writeFileSync(join(root, 'src', 'scene.ts'), [
+        "import { simWorldScenarios } from './promise-kept-nexus-port-31415-probe-rest-c2.js';",
+        "export const id = 'PROMISE-KEPT-NEXUS-PORT-31415-PROBE-REST-C2';",
+        'export const ref = simWorldScenarios;',
+      ].join('\n'));
+      expect(runDaemonPortGate({ args: [], cwd: root, log: () => {}, error: () => {} })).toBe(0);
+
+      writeFileSync(join(root, 'src', 'addr.ts'), "export const url = 'ws://127.0.0.1:31415/v1/acp';\n");
+      const errors: string[] = [];
+      expect(runDaemonPortGate({ args: [], cwd: root, log: () => {}, error: s => errors.push(s) })).toBe(1);
+      expect(errors.join('\n')).toContain('src/addr.ts: 0 → 1 (+1 daemon port line(s))');
+    } finally {
+      rmSync(root, { force: true, recursive: true });
     }
   });
 });

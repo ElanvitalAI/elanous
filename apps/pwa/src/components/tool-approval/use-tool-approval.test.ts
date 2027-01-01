@@ -3,26 +3,22 @@ import { afterAll, expect, mock, test } from 'bun:test';
 import React from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import type { AcpConnection, AcpRequestHandler, AcpStateHandler } from '@/lib/daemon-client';
-import * as dialogModule from '@/components/ui/dialog';
 import * as buttonModule from '@/components/ui/button';
 import { useToolApproval, type ApprovalChoice, type ToolApprovalRequest } from './use-tool-approval';
 import { ToolApprovalSheet } from './ToolApprovalSheet';
 import { approvalTitle } from '../chat/approval-title';
-const originalDialog = { ...dialogModule };
 const originalButton = { ...buttonModule };
 afterAll(() => {
-  mock.module('@/components/ui/dialog', () => originalDialog);
   mock.module('@/components/ui/button', () => originalButton);
 });
 
-mock.module('@/components/ui/dialog', () => Object.fromEntries(
-  ['Dialog', 'DialogContent', 'DialogDescription', 'DialogFooter', 'DialogHeader', 'DialogTitle'].map(
-    (key) => [key, (props: React.PropsWithChildren<Record<string, unknown>>) => React.createElement(key, props, props.children)],
-  ),
-));
 mock.module('@/components/ui/button', () => ({ Button: (props: React.PropsWithChildren<Record<string, unknown>>) => React.createElement('button', props, props.children) }));
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+/** The two answers in the order they stand, then what is behind ⋯ when it is open. */
+const pressed = (root: ReactTestRenderer['root'], name: string) => root.findAllByType('button').find((node) => node.props['data-el'] === name || node.props.children === name)!;
+const answers = (root: ReactTestRenderer['root']) => root.findAllByType('button').filter((node) => node.props['data-el'] !== 'tool-approval.more');
+const openMore = (root: ReactTestRenderer['root']) => act(() => { pressed(root, 'tool-approval.more').props.onClick(); });
 type Hook = ReturnType<typeof useToolApproval>;
 const options = [
   { kind: 'allow_once', optionId: 'a-1' },
@@ -60,7 +56,7 @@ function mount(sessionId: string | null = 's1') {
   };
 }
 
-test('sheet presents tool, 80-character argument summary, collapsed details, time and three choices', () => {
+test('the card says one plain sentence, the time and two answers; the exact input and «always» stand behind ⋯', () => {
   let renderer!: ReactTestRenderer;
   const rawInput = { command: 'x'.repeat(90) };
   const req: ToolApprovalRequest = { ...request('Bash'), toolCall: { ...request().toolCall, title: 'Bash', rawInput }, options: [
@@ -70,18 +66,40 @@ test('sheet presents tool, 80-character argument summary, collapsed details, tim
   act(() => { renderer = create(React.createElement(ToolApprovalSheet, {
     request: req, receivedAt: Date.now(), onChoose: (displayed: ToolApprovalRequest, choice: string) => { expect(displayed).toBe(req); chosen.push(choice); }, onCancel: (displayed: ToolApprovalRequest) => { expect(displayed).toBe(req); chosen.push('cancelled'); },
   })); });
-  const dialog = renderer.root.findByType('Dialog' as never);
-  expect(dialog.props.open).toBe(true);
-  const summary = renderer.root.findAllByType('p').find((node) => node.props.title);
-  expect(summary?.props.children).toBe('x'.repeat(80));
-  expect(renderer.root.findByType('details').props.children[0].props.children).toBe('Details');
-  expect(renderer.root.findByType('pre').props.children).toContain('x'.repeat(90));
-  expect(renderer.root.findAllByType('p').some(node => String(node.props.children).includes('Time left:'))).toBe(true);
-  expect(renderer.root.findAllByType('button').map(node => node.props.children)).toEqual(['Allow once', 'Always allow this tool', 'Reject']);
-  for (const button of renderer.root.findAllByType('button')) button.props.onClick();
-  expect(chosen).toEqual(['allow_once', 'allow_always', 'reject_once']);
-  dialog.props.onOpenChange(false);
-  expect(chosen.at(-1)).toBe('cancelled');
+  const root = renderer.root;
+  expect(root.findAllByProps({ role: 'dialog' })).toHaveLength(0);
+  expect(root.findByProps({ 'data-el': 'tool-approval.plain' }).props.children).toBe('It runs a command on this computer.');
+  expect(root.findAllByType('pre')).toHaveLength(0);
+  expect(JSON.stringify(renderer.toJSON())).toContain('Time left: 60s');
+  expect(answers(root).map(node => node.props.children)).toEqual(["Don't do it", 'Do it']);
+  openMore(root);
+  expect(root.findByType('pre').props.children).toContain('x'.repeat(90));
+  expect(answers(root).map(node => node.props.children)).toEqual(["Don't do it", 'Do it', 'Always do this without asking']);
+  for (const button of answers(root)) button.props.onClick();
+  expect(chosen).toEqual(['reject_once', 'allow_once', 'allow_always']);
+  act(() => renderer.unmount());
+});
+
+test('a command that can delete is shown open; a call with no plain sentence keeps its 80-character summary', () => {
+  const card = (title: string, rawInput: Record<string, unknown>) => React.createElement(ToolApprovalSheet, { receivedAt: Date.now(), onChoose: () => {}, onCancel: () => {},
+    request: { ...request(title), toolCall: { ...request().toolCall, title, rawInput }, options: [{ kind: 'allow_once', optionId: 'a-1' }, { kind: 'reject_once', optionId: 'r-1' }] } as ToolApprovalRequest });
+  let renderer!: ReactTestRenderer;
+  act(() => { renderer = create(card('Bash', { command: 'rm -r old' })); });
+  expect(renderer.root.findByType('pre').props.children).toContain('rm -r old');
+  act(() => { renderer.update(card('Read', { file_path: 'x'.repeat(90) })); });
+  expect(renderer.root.findAllByType('p').find((node) => node.props.title)?.props.children).toBe('x'.repeat(80));
+  expect(renderer.root.findAllByType('pre')).toHaveLength(0);
+  act(() => renderer.unmount());
+});
+
+test('a picture for a page is asked about in one sentence, without the raw call', () => {
+  const req: ToolApprovalRequest = { ...request('PagePicture'), plain: { en: 'Shall I put this picture into the page? me.png', ko: '이 사진을 페이지에 넣을까요? me.png' }, toolCall: { ...request().toolCall, title: 'PagePicture', rawInput: { from: '/home/me/me.png' } } };
+  let renderer!: ReactTestRenderer;
+  act(() => { renderer = create(React.createElement(ToolApprovalSheet, { request: req, receivedAt: Date.now(), onChoose: () => {}, onCancel: () => {} })); });
+  const said = renderer.root.findAllByType('p').map(node => String(node.props.children)).join(' ');
+  expect(said).toContain('Shall I put this picture into the page? me.png');
+  expect(said).not.toContain('no description');
+  expect(renderer.root.findAllByType('pre')).toHaveLength(0);
   act(() => renderer.unmount());
 });
 
@@ -95,24 +113,26 @@ test('a tool with no name to read cannot be allowed; a tool the app does not kno
   };
   let renderer!: ReactTestRenderer;
   act(() => { renderer = create(card(' \u200b')); });
-  const buttons = () => renderer.root.findAllByType('button').map(node => [String(node.props.children), node.props.disabled === true]);
+  const buttons = () => answers(renderer.root).map(node => [String(node.props.children), node.props.disabled === true]);
   const said = () => renderer.root.findAllByType('p').map(node => String(node.props.children));
-  expect(buttons()).toEqual([['Allow once', true], ['Always allow this tool', true], ['Reject', false]]);
+  expect(buttons()).toEqual([["Don't do it", false], ['Do it', true]]);
   expect(said().some(text => text.startsWith('This action has no name'))).toBe(true);
 
   act(() => renderer.update(card('mailroom.send_letter')));
-  expect(renderer.root.findByType('DialogDescription' as never).props.children).toBe('Tool: mailroom.send_letter');
+  expect(said()).toContain('mailroom.send_letter');
   expect(said()).toContain('This app has no description for this tool yet. Check where the call goes and what it sends.');
   expect(said()).toContain('Called on: mailroom');
-  expect(renderer.root.findByType('details').props.open).toBe(true);
   expect(renderer.root.findByType('pre').props.children).toContain('a@example.com');
-  expect(buttons()).toEqual([['Allow once', false], ['Reject', false]]);
-  act(() => renderer.root.findAllByType('button')[0]!.props.onClick());
+  openMore(renderer.root);
+  expect(buttons()).toEqual([["Don't do it", false], ['Do it', false]]);
+  act(() => pressed(renderer.root, 'Do it').props.onClick());
   expect(chosen).toEqual(['allow_once']);
   act(() => renderer.update(card('mailroom.read_letter')));
-  expect(buttons()).toEqual([['Allow once', false], ['Reject', false]]);
+  openMore(renderer.root);
+  expect(buttons()).toEqual([["Don't do it", false], ['Do it', false]]);
   act(() => renderer.update(card('mailroom.send_letter')));
-  expect(buttons()).toEqual([['Allow once', false], ['Always allow this tool', false], ['Reject', false]]);
+  openMore(renderer.root);
+  expect(buttons()).toEqual([["Don't do it", false], ['Do it', false], ['Always do this without asking', false]]);
   act(() => renderer.unmount());
 });
 
@@ -137,11 +157,37 @@ test('an interrupted card offers Resume but cannot approve the old request', () 
     onChoose: () => { chosen++; }, onCancel: () => {}, onResume: () => { resumed++; }, onDismissInterrupted: () => {},
   })); });
   const buttons = renderer.root.findAllByType('button');
-  expect(buttons.map(node => node.props.children)).toEqual(['Resume', 'Dismiss']);
-  act(() => buttons[0]!.props.onClick());
+  expect(buttons.map(node => node.props.children)).toEqual(['Dismiss', 'Resume']);
+  act(() => buttons[1]!.props.onClick());
   expect(resumed).toBe(1);
   expect(chosen).toBe(0);
   act(() => renderer.unmount());
+});
+
+test('what the computer saw the call want is the sentence of the card; a warning about loss stays with it', () => {
+  const ui = mount();
+  const ask = (command: string, plain: unknown) => { act(() => { void ui.receive({ ...request('Bash'), toolCall: { toolCallId: 'call-1', title: 'Bash', rawInput: { command } }, _meta: { elanousApprovalPlain: plain } }); }); return ui.hook.pendingRequest!; };
+  const shown = (one: ToolApprovalRequest) => {
+    let page!: ReactTestRenderer;
+    act(() => { page = create(React.createElement(ToolApprovalSheet, { request: one, receivedAt: Date.now(), onChoose: () => {}, onCancel: () => {} })); });
+    const of = (name: string) => page.root.findAll((node) => node.type === 'p' && node.props['data-el'] === name).map((node) => node.props.children);
+    const out = [of('tool-approval.plain'), of('tool-approval.warning')];
+    act(() => page.unmount());
+    return out;
+  };
+  const words = { en: 'It wants to change something on this computer', ko: '파일을 바꾸려고 해요' };
+  const first = ask('python3 make.py', words); expect(first.plain).toEqual(words);
+  expect(shown(first)).toEqual([[words.en], []]);
+  act(() => ui.hook.cancel(first));
+  const second = ask('rm *.txt', words);
+  expect(shown(second)).toEqual([[words.en], ['It runs a command on this computer that can change or delete something for good.']]);
+  act(() => ui.hook.cancel(second));
+  // The name of the one deleted file says more than what the computer saw.
+  const named = ask('rm note.txt', words);
+  expect(shown(named)).toEqual([['It deletes the file note.txt. This cannot be undone.'], []]);
+  act(() => ui.hook.cancel(named));
+  const third = ask('python3 make.py', { en: 'only one language' }); expect(third.plain).toBeUndefined();
+  ui.unmount();
 });
 
 test('the approval card has its own Stop: it ends the answer first, then closes the card', () => {
@@ -151,7 +197,8 @@ test('the approval card has its own Stop: it ends the answer first, then closes 
     request: request() as ToolApprovalRequest, receivedAt: Date.now(), onChoose: () => done.push('chosen'),
     onStop: () => done.push('stop'), onCancel: () => done.push('closed'),
   })); });
-  renderer.root.findAllByType('button').find((node) => node.props.children === 'Stop answer')!.props.onClick();
+  openMore(renderer.root);
+  pressed(renderer.root, 'Stop answer').props.onClick();
   expect(done).toEqual(['stop', 'closed']);
   act(() => renderer.unmount());
 });
@@ -416,8 +463,9 @@ test('saved sign-in card shows localized site and field names, three choices and
         request: req, receivedAt: Date.now(), onChoose: (_r, choice) => choices.push(choice), onCancel: () => {},
       })); });
       try {
-        expect(renderer.root.findAllByType('button').map(n => n.props.children)).toEqual(language === 'ko-KR'
-          ? ['이번만 허용', '이 사이트에서는 항상 허용', '거절'] : ['Allow once', 'Always for this site', 'Reject']);
+        openMore(renderer.root);
+        expect(answers(renderer.root).map(n => n.props.children)).toEqual(language === 'ko-KR'
+          ? ['하지 않기', '하기', '이 사이트에서는 항상 허용'] : ["Don't do it", 'Do it', 'Always for this site']);
         const rendered = JSON.stringify(renderer.toJSON());
         expect(rendered).toContain('login.example');
         expect(rendered).toContain(language === 'ko-KR' ? '저장된 로그인 정보를 사용할까요?' : 'Use saved sign-in?');
@@ -425,8 +473,8 @@ test('saved sign-in card shows localized site and field names, three choices and
         expect(rendered).toContain(language === 'ko-KR' ? '비밀번호' : 'Password');
         expect(rendered).toContain(language === 'ko-KR' ? '남은 시간: 60초' : 'Time left: 60s');
         expect(renderer.root.findAllByType('pre')).toHaveLength(0);
-        for (const button of renderer.root.findAllByType('button')) button.props.onClick();
-        expect(choices).toEqual(['allow_once', 'allow_always', 'reject_once']);
+        for (const button of answers(renderer.root)) button.props.onClick();
+        expect(choices).toEqual(['reject_once', 'allow_once', 'allow_always']);
       } finally { act(() => renderer.unmount()); }
     }
   } finally {
@@ -484,16 +532,15 @@ test('approval names follow screen language without exposing internal names', ()
       let chosen: ApprovalChoice | null = null;
       const req = { ...request(title), toolCall: { ...request(title).toolCall, rawInput: undefined } };
       act(() => { renderer = create(React.createElement(ToolApprovalSheet, { request: req, receivedAt: Date.now(), onChoose(_r, choice) { chosen = choice; }, onCancel() {} })); });
-      const description = renderer.root.findByType('DialogDescription' as never).props.children;
+      const description = renderer.root.findByProps({ 'data-el': 'tool-approval.plain' }).props.children;
       expect(description).toContain(expected);
       if (language === 'ko-KR' && title === 'PtyShellStart') expect(description).not.toContain(title);
-      const buttons = renderer.root.findAllByType('button');
-      expect(buttons[0]!.props.disabled).not.toBe(true);
-      expect(buttons[1]!.props.disabled).not.toBe(true);
-      // «Always» is not offered at the first sight of a tool the card cannot describe: allow once and reject are left.
+      openMore(renderer.root);
+      const buttons = answers(renderer.root);
+      for (const button of buttons) expect(button.props.disabled).not.toBe(true);
+      // «Always» is not offered at the first sight of a tool the card cannot describe: the two answers are left.
       expect(buttons.length).toBe(title === 'UnmappedInternalTool' || title === 'Run pwd' || title === 'functions.codex_approval_request' ? 2 : 3);
-      expect(buttons.at(-1)!.props.disabled).not.toBe(true);
-      act(() => { buttons[0]!.props.onClick(); });
+      act(() => { buttons[1]!.props.onClick(); });
       expect(chosen).toBe('allow_once');
       act(() => renderer.unmount());
     }
@@ -515,11 +562,10 @@ test('an unmapped Codex approval request keeps its original name and can be allo
     act(() => { renderer = create(React.createElement(ToolApprovalSheet, {
       request: req, receivedAt: Date.now(), onChoose: (_request, choice) => { chosen = choice; }, onCancel: () => {},
     })); });
-    expect(renderer.root.findByType('DialogDescription' as never).props.children).toContain('functions.codex_approval_request');
-    const buttons = renderer.root.findAllByType('button');
-    expect(buttons[0]!.props.children).toBe('이번만 허용');
-    expect(buttons[0]!.props.disabled).not.toBe(true);
-    act(() => buttons[0]!.props.onClick());
+    expect(renderer.root.findByProps({ 'data-el': 'tool-approval.plain' }).props.children).toContain('functions.codex_approval_request');
+    const allow = pressed(renderer.root, '하기');
+    expect(allow.props.disabled).not.toBe(true);
+    act(() => allow.props.onClick());
     expect(chosen).toBe('allow_once');
     act(() => renderer.unmount());
   } finally {
@@ -541,7 +587,8 @@ test('the rendered paid card shows the translated command and price and only the
       act(() => { renderer = create(React.createElement(ToolApprovalSheet, { request: paid, receivedAt: Date.now(), onChoose() {}, onCancel() {} })); });
       const text = JSON.stringify(renderer.toJSON());
       expect(text).toContain(language === 'ko-KR' ? '3D 모델 생성 · 최대 $0.60' : 'Generate a 3D model · Costs up to $0.60');
-      expect(renderer.root.findAllByType('button').map(node => node.props.children)).toEqual(language === 'ko-KR' ? ['이번만 허용', '거절'] : ['Allow once', 'Reject']);
+      openMore(renderer.root);
+      expect(answers(renderer.root).map(node => node.props.children)).toEqual(language === 'ko-KR' ? ['하지 않기', '하기'] : ["Don't do it", 'Do it']);
       act(() => renderer.unmount());
     }
   } finally {
@@ -555,4 +602,60 @@ test('the card of a cut answer speaks the screen language, and so does the messa
     expect(screenWords(line, true)).toMatch(/[가-힣]/u);
     expect(screenWords(line, false)).toBe(line);
   }
+});
+
+test('on a phone page a tool that cannot be taken back can only be refused; elsewhere it can be allowed', async () => {
+  const before = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  try {
+    for (const [agent, may] of [['Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X) Mobile', false], ['Mozilla/5.0 (X11; Linux x86_64)', true]] as const) {
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: agent, language: 'en' } });
+      const at = mount(); let answer!: Promise<unknown>;
+      act(() => { answer = Promise.resolve(at.receive({ ...request('Bash'), _meta: { elanousNeedsFinger: true } })); });
+      const asked = at.hook.pendingRequest!; expect(asked.needsFinger).toBe(true);
+      let sheet!: ReactTestRenderer;
+      act(() => { sheet = create(React.createElement(ToolApprovalSheet, { request: asked, receivedAt: Date.now(), onChoose: () => {}, onCancel: () => {} })); });
+      expect(sheet.root.findAllByProps({ 'data-el': 'tool-approval.on-the-computer' })).toHaveLength(may ? 0 : 1);
+      openMore(sheet.root);
+      expect(answers(sheet.root).filter((button) => !button.props.disabled).map((button) => button.props.children)).toEqual(may ? ["Don't do it", 'Do it', 'Always do this without asking'] : ["Don't do it"]);
+      act(() => sheet.unmount());
+      act(() => at.hook.choose(asked, 'allow_once')); expect(at.hook.pendingRequest === null).toBe(may);
+      if (!may) act(() => at.hook.choose(asked, 'reject_once'));
+      expect(await answer).toEqual({ outcome: { outcome: 'selected', optionId: may ? 'a-1' : 'r-1' } });
+      at.unmount();
+    }
+  } finally { if (before) Object.defineProperty(globalThis, 'navigator', before); else delete (globalThis as { navigator?: unknown }).navigator; }
+});
+
+test('a question with several answers has one press for each, and the pressed one is sent', async () => {
+  const named = [{ kind: 'allow_once', optionId: 'call-1-choice-account-1', name: 'work@example.test' }, { kind: 'allow_once', optionId: 'call-1-choice-account-2', name: 'home@example.test' }, { kind: 'reject_once', optionId: 'r-1', name: 'Not now' }];
+  const rawInput = { browserConfirmation: { kind: 'account-choice', site: 'login.example', button: 'Choose a saved sign-in', fields: [] } };
+  const ui = mount();
+  let answer: unknown;
+  act(() => { answer = ui.receive({ ...request('desktop_browser_fill_credential'), toolCall: { toolCallId: 'call-1', title: 'desktop_browser_fill_credential', rawInput }, options: named }); });
+  let sheet!: ReactTestRenderer;
+  act(() => { sheet = create(React.createElement(ToolApprovalSheet, { request: ui.hook.pendingRequest, receivedAt: Date.now(), onChoose: ui.hook.choose, onCancel: () => undefined })); });
+  expect(answers(sheet.root).map((node) => node.props.children)).toEqual(['work@example.test', 'home@example.test', "Don't do it"]);
+  expect(sheet.root.findByProps({ 'data-el': 'tool-approval.plain' }).props.children).toBe('Which saved sign-in should Elanous use for login.example?');
+  act(() => { pressed(sheet.root, 'home@example.test').props.onClick(); });
+  expect(await answer).toEqual({ outcome: { outcome: 'selected', optionId: 'call-1-choice-account-2' } });
+  // Two yeses with one name cannot be told apart: no question, as before.
+  expect(await mount().receive({ ...request('desktop_browser_fill_credential'), options: [named[0], { ...named[1], name: named[0]!.name }, named[2]] })).toEqual({ outcome: { outcome: 'cancelled' } });
+  act(() => sheet.unmount());
+});
+
+test('which tab of the AI may go is the same kind of question: one press for each tab', async () => {
+  const named = [{ kind: 'allow_once', optionId: 'call-1-choice-tab-1', name: 'Riga · one.example' }, { kind: 'allow_once', optionId: 'call-1-choice-tab-2', name: 'Oslo · two.example' }, { kind: 'reject_once', optionId: 'r-1', name: 'Not now' }];
+  const rawInput = { browserConfirmation: { kind: 'tab-choice', site: 'three.example', button: 'All tabs of the AI are in use. Which one may be closed?', fields: [] } };
+  const ui = mount();
+  let answer: unknown;
+  act(() => { answer = ui.receive({ ...request('desktop_browser_open'), toolCall: { toolCallId: 'call-1', title: 'desktop_browser_open', rawInput }, options: named }); });
+  let sheet!: ReactTestRenderer;
+  act(() => { sheet = create(React.createElement(ToolApprovalSheet, { request: ui.hook.pendingRequest, receivedAt: Date.now(), onChoose: ui.hook.choose, onCancel: () => undefined })); });
+  expect(answers(sheet.root).map((node) => node.props.children)).toEqual(['Riga · one.example', 'Oslo · two.example', "Don't do it"]);
+  expect(sheet.root.findByProps({ 'data-el': 'tool-approval.plain' }).props.children).toBe('All tabs of the AI are in use. Which one may be closed?');
+  act(() => { pressed(sheet.root, 'Oslo · two.example').props.onClick(); });
+  expect(await answer).toEqual({ outcome: { outcome: 'selected', optionId: 'call-1-choice-tab-2' } });
+  // Two yeses with one name cannot be told apart: no question, as before.
+  expect(await mount().receive({ ...request('desktop_browser_open'), options: [named[0], { ...named[1], name: named[0]!.name }, named[2]] })).toEqual({ outcome: { outcome: 'cancelled' } });
+  act(() => sheet.unmount());
 });

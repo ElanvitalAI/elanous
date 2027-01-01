@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: RULE-WORK-KNOWS-WHAT-WAITS-FOR-ME
+    module: src/ux-sim/sim-world/nexus/rule-work-knows-what-waits-for-me.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64398-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30 LAND-REPAIR-64398",
+      "reason": "The real loud-room card and controller separate a held utterance from other-person speech after a mode change."
+    }
+  }
+}

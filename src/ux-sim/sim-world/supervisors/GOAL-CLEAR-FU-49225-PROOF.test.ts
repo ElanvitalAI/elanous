@@ -1,5 +1,6 @@
 // The hand-cell test door runs the registered goal pack's real scenarios and expectations.
 import { runSimKit } from '../../simkit/run.js';
+import { readSimWorldExpectTable } from '../expect-load.js';
 import { expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,7 +11,7 @@ import { simWorldScenarios as watch } from './WATCH-SURVIVES-A-CLOSED-INCIDENT.j
 import { simWorldScenarios as oneItem } from './ONE-ITEM-NEVER-ENDS-THE-TICK.js';
 
 const root = join(import.meta.dir, '../../../..');
-const expected = JSON.parse(readFileSync(join(root, 'src/ux-sim/worlds/expect/supervisors/goal-clear-fu-49225-proof.json'), 'utf8'));
+const expected = readSimWorldExpectTable(join(root, 'src/ux-sim/worlds/sim-world-expect.json'));
 const pack = parse(readFileSync(join(root, 'src/ux-sim/worlds/packs/supervisors/GOAL-CLEAR-FU-49225-PROOF.yaml'), 'utf8'));
 
 const scenes = [...clearFu, ...watch, ...oneItem];

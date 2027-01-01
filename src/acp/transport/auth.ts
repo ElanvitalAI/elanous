@@ -57,11 +57,14 @@ export interface AcpAuthHandshake {
 }
 
 export type AcpAuthHandshakeResult =
-  | { ok: true }
+  /** `until`: the connection ends with its key. Called when it opens; the answer is called when it closed by itself. */
+  /** `phone`: whose key it was, when it was a phone's. */
+  | { ok: true; until?: (close: () => void) => () => void; phone?: { id: string; device?: string } }
   | { ok: false; reason: 'bad-token' | 'malformed' | 'expired' };
 
 export interface AcpAuthVerifier {
-  verify(handshake: unknown): AcpAuthHandshakeResult;
+  /** `device`: the device a headquarters' gate saw behind this connection. */
+  verify(handshake: unknown, device?: string): AcpAuthHandshakeResult;
 }
 
 /** Supplies the accepted set at verification time. Use this — not a fixed

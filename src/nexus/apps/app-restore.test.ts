@@ -7,6 +7,7 @@ import { createAppLifecycleStore } from './app-db.js';
 import { createAppLifecycleEvent } from './app-lifecycle-ledger.js';
 import { AppRestoreError, createAppRestoreService } from './app-restore.js';
 import { createAppSimulationStore } from './app-simulation-db.js';
+import { createAppSourceSnapshot } from './app-source-snapshot.js';
 import { createAppVersionStore, type AppVersionCheckpoint } from './app-versions.js';
 
 const TINY_PNG = Buffer.from(
@@ -225,6 +226,17 @@ describe('APP-RESTORE-VERSION', () => {
     }
   });
 
+  test('refuses a live restore when no materializer can switch the served app', async () => {
+    const w = createFixtureWorld();
+    const service = createAppRestoreService({ lifecycle: w.lifecycle, simulations: w.simulations, versions: w.versions, thumbnails: w.thumbnails });
+    try {
+      w.seedVersion(1, { environment: 'live' });
+      await expect(service.restore({ requestId: 'live-without-materializer', appId: 'notes', targetVersionId: 'v1', environment: 'live' }))
+        .rejects.toMatchObject({ code: 'materialize-failed' });
+      expect(w.versions.list('notes', 'live')).toHaveLength(1);
+    } finally { service.close(); w.close(); }
+  });
+
   test('fails closed on missing target, missing thumbnail, or failed materialization', async () => {
     const w = createFixtureWorld();
     const service = createAppRestoreService({
@@ -275,4 +287,40 @@ describe('APP-RESTORE-VERSION', () => {
       w.close();
     }
   });
+});
+
+test('restore records the target position and supplied file diff', async () => {
+  const w = createFixtureWorld();
+  const service = createAppRestoreService({ lifecycle: w.lifecycle, simulations: w.simulations, versions: w.versions, thumbnails: w.thumbnails,
+    now: () => new Date('2026-11-13T00:00:00Z'), id: () => 'restore-note',
+    fileChanges: () => [{ path: 'page.ts', kind: 'changed' }, { path: 'old.ts', kind: 'removed' }],
+  });
+  try {
+    w.seedVersion(1); w.seedVersion(2); w.seedVersion(3);
+    const restored = await service.restore({ requestId: 'restore-note', appId: 'notes', targetVersionId: 'v3', environment: 'simulation' });
+    expect(restored.checkpoint.note).toEqual({ sentence: '3번째 판과 같은 내용', files: [{ path: 'page.ts', kind: 'changed' }, { path: 'old.ts', kind: 'removed' }], counts: { added: 0, changed: 1, removed: 1 } });
+    expect(w.versions.list('notes')[0]?.note).toEqual(restored.checkpoint.note);
+  } finally { service.close(); w.close(); }
+});
+
+test('restore derives file changes from verified source snapshots', async () => {
+  const w = createFixtureWorld();
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const source = join(w.root, 'source'); mkdirSync(source);
+  const seedSnapshot = (n: number) => {
+    writeFileSync(join(source, 'page.ts'), `revision ${n}`);
+    const snapshot = createAppSourceSnapshot({ appSlug: 'notes', deploymentId: `source-${n}`, sourceRoot: source, objectStore: w.thumbnails, record: () => {} });
+    const event = createAppLifecycleEvent({ appId: 'notes', action: 'simulated', environment: 'simulation', actor: 'system', outcome: 'succeeded', appVersion: `source-${n}`, appFingerprint: snapshot.fingerprint, receiptId: `rcpt-source-${n}`, runId: `run-source-${n}` }, { id: () => `evt-source-${n}`, now: () => new Date(`2026-11-12T04:0${n}:00.000Z`) });
+    w.lifecycle.appendEvent(event);
+    w.simulations.record({ runId: event.runId!, events: [{ kind: 'app.sim.step', appId: 'notes', runId: event.runId!, ts: n, data: { step: 'preview', message: 'ok', receiptId: event.receiptId! } }], receipts: [{ id: event.receiptId!, appId: 'notes', runId: event.runId!, appFingerprint: snapshot.fingerprint, outcome: 'passed', summary: 'ok' }] });
+    const key = `apps/notes/versions/source-${n}/${snapshot.fingerprint}/${event.receiptId}.png`;
+    w.thumbnails.put(key, TINY_PNG, { contentType: 'image/png' });
+    w.versions.checkpoint('notes', { eventId: event.id, trigger: 'edit', summary: '변경', thumbnailObjectKey: key });
+  };
+  const service = createAppRestoreService({ lifecycle: w.lifecycle, simulations: w.simulations, versions: w.versions, thumbnails: w.thumbnails, sourceSnapshots: w.thumbnails, now: () => new Date('2026-11-13T00:00:00Z'), id: () => 'snapshot-diff' });
+  try {
+    seedSnapshot(1); seedSnapshot(2); seedSnapshot(3); seedSnapshot(4);
+    const restored = await service.restore({ requestId: 'snapshot-diff', appId: 'notes', targetVersionId: 'source-3', environment: 'simulation' });
+    expect(restored.checkpoint.note).toEqual({ sentence: '3번째 판과 같은 내용', files: [{ path: 'page.ts', kind: 'changed' }], counts: { added: 0, changed: 1, removed: 0 } });
+  } finally { service.close(); w.close(); }
 });

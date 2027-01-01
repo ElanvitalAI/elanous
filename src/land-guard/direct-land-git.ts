@@ -9,7 +9,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { readGraphFile } from '../graph-v2/graph-document.js';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { runGhCliWithResult } from '../git-fs/gh-cli.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
@@ -18,7 +18,7 @@ import { hqFenceDecision, readHqLease, type HqDeps } from '../hq/hq.js';
 import { detectRateLimit, GOVERNOR_EXIT } from '../kit/gh-governor/index.js';
 import { readOpenPrSnapshotFile, type OpenPrRecord } from '../kit/gh-governor/open-pr-snapshot.js';
 
-import { parseDenylist, scanForNames } from '../kit/customer-name-guard/index.js';
+import { readNames, scanForNames } from '../kit/customer-name-guard/index.js';
 import { trainSquashMessage } from '../kit/customer-name-guard/squash-message.js';
 import { readStagedLandingPrBody, withLandingTrailers } from '../kit/land-attribution/index.js';
 
@@ -506,11 +506,8 @@ export function executeDirectLandGitFirst(opts: DirectLandGitFirstOpts): DirectL
     if (!ready.ok) return ready.fail;
   }
 
-  let names: string[] = [];
-  if (opts.stateRoot) {
-    try { names = parseDenylist(readFileSync(join(opts.stateRoot, 'land-graph', 'customer-names.txt'), 'utf8')); }
-    catch { /* use the same optional denylist as the squash-message node */ }
-  }
+  // the same list as the squash-message node
+  const names = (opts.stateRoot && readNames(join(opts.stateRoot, 'land-graph', 'customer-names.txt'))) || [];
   const lane = opts.fromTrain === undefined ? undefined : opts.fromTrain ? 'train' : 'direct';
   const prBody = opts.prBody ?? meta.body;
   const title = scanForNames({ title: meta.title, added: [] }, names).length ? 'Pull request' : meta.title;
@@ -544,6 +541,16 @@ export function executeDirectLandGitFirst(opts: DirectLandGitFirstOpts): DirectL
   };
 }
 
+/** GUARDS-ASK-ONCE (12-28: three guards of one landing each fetched main and the head of the PR anew, 6 of 9 s every time): what base-main read of this
+ *  very head is noted in the folder of the run, and the guards after it read the note. No note, or one of another PR or head = git is asked. The merge under
+ *  the lock never reads it. */
+function notedMeta(file: string, pr: number, head: string): PrGitMetaResult | undefined {
+  try {
+    const row = JSON.parse(readFileSync(file, 'utf8')) as PrGitMetaResult;
+    return row.ok === true && row.pr === pr && row.head === head && typeof row.title === 'string' && typeof row.body === 'string' ? row : undefined;
+  } catch { return undefined; }   // not written yet, or cut short: asked as before
+}
+
 function runCli(argv: readonly string[]): number {
   const sub = argv[0];
   if (sub !== 'meta' && sub !== 'merge') {
@@ -562,7 +569,7 @@ function runCli(argv: readonly string[]): number {
   let bodyOut = '';
   let readyIfDraft = false;
   let jsonOut = false;
-  let subject = ''; let bodyFile = ''; let guardMain = ''; let visit = 1; let titleOut = '';
+  let subject = ''; let bodyFile = ''; let guardMain = ''; let visit = 1; let titleOut = ''; let note = ''; let noted = '';
 
   for (let i = 3; i < argv.length; i++) {
     const a = argv[i];
@@ -573,6 +580,8 @@ function runCli(argv: readonly string[]): number {
     if (a === '--ready-if-draft') { readyIfDraft = true; continue; }
     if (a === '--json') { jsonOut = true; continue; }
     if (a === '--subject-file' && argv[i + 1]) { subject = readFileSync(argv[++i]!, 'utf8').trim(); continue; }
+    if (a === '--note' && argv[i + 1]) { note = argv[++i]!; continue; }
+    if (a === '--noted' && argv[i + 1]) { noted = argv[++i]!; continue; }
     if (a === '--title-out' && argv[i + 1]) { titleOut = argv[++i]!; continue; }
     if (a === '--body-file' && argv[i + 1]) { bodyFile = argv[++i]!; continue; }
     if (a === '--guard-main' && argv[i + 1]) { guardMain = argv[++i]!; continue; }
@@ -581,7 +590,9 @@ function runCli(argv: readonly string[]): number {
   if (guardMain && !sha40Pattern.test(guardMain)) { process.stderr.write(`invalid --guard-main ${guardMain}\n`); return 2; }
 
   if (sub === 'meta') {
-    const res = readPrMetaViaGit({ repo, pr, expectedHead, ...(stateRoot ? { stateRoot } : {}), slug });
+    if (note) rmSync(note, { force: true });   // a guard round that asks again leaves no older answer behind
+    const res = (noted && notedMeta(noted, pr, expectedHead)) || readPrMetaViaGit({ repo, pr, expectedHead, ...(stateRoot ? { stateRoot } : {}), slug });
+    if (res.ok && note) { writeFileSync(`${note}.tmp`, JSON.stringify(res), 'utf8'); renameSync(`${note}.tmp`, note); }
     if (res.ok && bodyOut) writeFileSync(bodyOut, `${res.body}\n`, 'utf8');
     // squash-message node: the snapshot title (empty = not in the snapshot → the caller asks gh once)
     if (res.ok && titleOut) writeFileSync(titleOut, res.title ? `${res.title}\n` : '', 'utf8');

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-AUDITOR-ORGAN-DSP-INEFFECTIVE-KPI-2612300010": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Partial evidence only: a failed stopped-hand wake is recorded as a failure, not a recovery. This does not prove the full cell contract."
+    }
+  }
+}

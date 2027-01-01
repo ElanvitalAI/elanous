@@ -12,7 +12,8 @@ import { isInsideOpsRoot } from '../../../instance/test-write-guard.js';
 import type { SimSummaryIn } from '../../../kit/requirement-judge/sim-evidence.js';
 import type { SimWorldScenario } from '../types.js';
 import { tierModel } from '../../../llm/model-defaults.js';
-import { CELL_SECURITY_MODEL } from '../../../kit/requirement-judge/cell-review-scope.js';
+import { CELL_SECURITY_MODEL, cellReviewScope } from '../../../kit/requirement-judge/cell-review-scope.js';
+import { cellReviewHistory, judgeCellReview } from '../../../kit/requirement-judge/contract-review.js';
 import { quotingReader } from './SCENE-READ-WHERE-IT-STANDS.js';
 
 const ID = 'CELL-REVIEW-SCOPE';
@@ -135,34 +136,40 @@ mock.module(path, () => ({ ...real, streamLLM: async (messages, onChunk, options
       const judge = judgeTail.then(async () => {
         mkdirSync(join(repo, 'graphs/policies'), { recursive: true });
         writeFileSync(join(repo, 'graphs/policies/cell-review-scope.yaml'), JSON.stringify({ person_reads_first: !options.rolloutOff, read_by_person: options.listed === false ? [] : cells }));
-        return runTick({ now: new Date('2026-12-24T05:19:00Z'), version: '9.9.9', cells: [row], prFacts: facts, holds: [], blocks: [], hands: [] }, ports);
+        const asked = cellReviewScope({ cell, title: row.title, doneCriterion: row.doneCriterion, contract: freshContract, files: [...facts.values()].flatMap(f => f.files ?? []), source: 'judge', stage: 'prepare' }).eligible;
+        const review = asked ? judgeCellReview({ stateRoot: state, repo, main, cell, row, history: cellReviewHistory(repo, main) }) : null; // as the tick asks it
+        const tick = await runTick({ now: new Date('2026-12-24T05:19:00Z'), version: '9.9.9', cells: [row], prFacts: facts, holds: [], blocks: [], hands: [] }, ports);
+        return { tick, review };
       });
       judgeTail = judge.then(() => {}, () => {});
-      const tick = await judge;
-      const signed = tick.signed.includes(cell), why = [...tick.signRefused, ...tick.notSigned].map(r => r.why).join(' ');
-      resultEvents.set(caseIndex, { label, signed, why, saved });
-      return { signed, why, saved, calls };
+      const { tick, review } = await judge;
+      const signed = tick.signed.includes(cell), why = (review?.reasons ?? []).join(' '), refused = [...tick.signRefused, ...tick.notSigned].map(r => r.why).join(' ');
+      // These cells carry the word «unknown». A quoted answer of the review clears the review, never the signature: that needs a held proof and DIRECTOR's reading.
+      equal(`${label}.not-signed-by-a-review-alone (${refused})`, [false, true], [signed, refused.includes('is signed only by a held scene proof')]);
+      const reviewClear = !review?.blocking && !review?.deferred && (review?.clear === true || options.prClear === true);
+      resultEvents.set(caseIndex, { label, signed, reviewClear, why, refused, saved });
+      return { signed, reviewClear, deferred: review?.deferred === true, why, saved, calls };
     }
-    await batch(cells, async cell => { const result = await reviewAndJudge(cell, { cell }); equal(`C1.${cell}.signs (${result?.why})`, true, result?.signed); });
+    await batch(cells, async cell => { const result = await reviewAndJudge(cell, { cell }); equal(`C1.${cell}.review-clear (${result?.why})`, true, result?.reviewClear); });
     if (failures.length) return { ok: false, diff: failures.join('\u2028') };
     await batch(['not-listed', 'rollout-off', 'customer-stop'] as const, async label => {
       if (label === 'not-listed') {
         const result = await reviewAndJudge(label, { listed: false });
-        equal('P4.unlisted.pinned', false, result?.signed); equal('P4.unlisted.reason', true, result?.why.includes('a person reads this first'));
+        equal('P4.unlisted.pinned', false, result?.reviewClear); equal('P4.unlisted.reason', true, result?.why.includes('a person reads this first'));
       } else if (label === 'rollout-off') {
-        const result = await reviewAndJudge(label, { listed: false, rolloutOff: true }); equal('P4.rollout-off.signs', true, result?.signed);
+        const result = await reviewAndJudge(label, { listed: false, rolloutOff: true }); equal('P4.rollout-off.review-clear', true, result?.reviewClear);
       } else {
-        const result = await reviewAndJudge(label, { stop: 'Do not touch customer or 고객 records.' }); equal('C2.customer-stop.signs', true, result?.signed);
+        const result = await reviewAndJudge(label, { stop: 'Do not touch customer or 고객 records.' }); equal('C2.customer-stop.review-clear', true, result?.reviewClear);
       }
     });
     if (failures.length) return { ok: false, diff: failures.join('\u2028') };
     await batch([['customer-claim', { customer: true }], ['customer-done', { done: 'The 고객 output is readable.' }],
       ['money-stop', { stop: 'Do not move money.' }], ['payment-stop', { stop: 'Do not make payment.' }], ['deletion-stop', { stop: 'Do not perform deletion.' }]] as const, async ([label, options]) => {
-      const result = await reviewAndJudge(label, { ...options, refused: true }); equal(`C2.${label}.pinned`, false, result?.signed);
+      const result = await reviewAndJudge(label, { ...options, refused: true }); equal(`C2.${label}.pinned`, false, result?.reviewClear);
     });
     if (failures.length) return { ok: false, diff: failures.join('\u2028') };
     await batch(['unknown', 'secret', 'authz', 'exec-approval', 'data-loss'], async answer => {
-      const result = await reviewAndJudge(answer, { answer }); equal(`E1.${answer}.pinned`, false, result?.signed);
+      const result = await reviewAndJudge(answer, { answer }); equal(`E1.${answer}.pinned`, false, result?.reviewClear);
     });
     if (failures.length) return { ok: false, diff: failures.join('\u2028') };
     await batch([
@@ -175,16 +182,16 @@ mock.module(path, () => ({ ...real, streamLLM: async (messages, onChunk, options
       ['other-model', { edit: (r: Record<string, unknown>) => { (r.securityKind as Record<string, unknown>).model = 'another-model'; } }],
       ['missing-field', { edit: (r: Record<string, unknown>) => { delete (r.securityKind as Record<string, unknown>).askedAt; } }],
       ['missing-answer', { edit: (r: Record<string, unknown>) => { delete r.securityKind; } }],
-    ] as const, async ([label, options]) => { const result = await reviewAndJudge(label, options); equal(`E1.${label}.pinned`, false, result?.signed); });
+    ] as const, async ([label, options]) => { const result = await reviewAndJudge(label, options); equal(`E1.${label}.pinned`, false, result?.reviewClear); });
     await batch(['refused-scope-keeps-clear-pr-reviews', 'named-with-unknown', 'unreadable', 'dry'] as const, async label => {
       if (label === 'refused-scope-keeps-clear-pr-reviews') {
         const result = await reviewAndJudge(label, { answer: 'authz', prClear: true });
-        equal(`E1.refused-scope-keeps-clear-pr-reviews (${result?.why})`, true, result?.signed);
+        equal(`E1.refused-scope-keeps-clear-pr-reviews (${result?.why})`, true, result?.reviewClear);
       } else if (label === 'named-with-unknown') {
-        const result = await reviewAndJudge(label, { mixedKind: true, refused: true }); equal('E1.named-with-unknown.pinned', false, result?.signed);
+        const result = await reviewAndJudge(label, { mixedKind: true, refused: true }); equal('E1.named-with-unknown.pinned', false, result?.reviewClear);
       } else if (label === 'unreadable') {
-        const result = await reviewAndJudge(label, { corrupt: true }); equal('E1.unreadable.pinned', false, result?.signed);
-        equal('E1.unreadable.retry', true, result?.why.includes('cell review unmeasured') && result.why.includes('retry next tick'));
+        const result = await reviewAndJudge(label, { corrupt: true }); equal('E1.unreadable.pinned', false, result?.reviewClear);
+        equal('E1.unreadable.retry', true, result?.why.includes('cell review unmeasured') && result.deferred);
       } else await reviewAndJudge(label, { dry: true });
     });
     return failures.length ? { ok: false, diff: failures.join('\u2028') } : { ok: true };

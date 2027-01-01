@@ -3,8 +3,8 @@
   "entries": {
     "desktop/TERMINALS-SPLIT-SIMPLY-REST-C3": {
       "expect": "green",
-      "reason": "Windows Ctrl+D reaches shell input through the key route without splitting the terminal.",
-      "greenSince": "2026-12-27"
+      "greenSince": "2026-12-27",
+      "reason": "Windows Ctrl+D reaches shell input through the key route without splitting the terminal; it passes the real Ghostty encoder and sender, ends input on an isolated POSIX PTY, and Alt+Shift+Plus still splits. Windows-native shell EOF is not measured."
     }
   }
 }

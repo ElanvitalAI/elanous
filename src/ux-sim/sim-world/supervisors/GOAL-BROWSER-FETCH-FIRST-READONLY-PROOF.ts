@@ -52,7 +52,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       check('fetch failures are observable', observations.some(row => row.transport === 'fetch' && row.ok === false));
       await browserReadRuntime.run({ mode: 'screenshot' }, context);
       check('explicit current-page inspection retains CDP', opens === 1);
-      await browserNavigateRuntime.run({ url, waitForLoad: false }, context);
+      const denied = await browserNavigateRuntime.run({ url, waitForLoad: false }, context);
+      check('failed read requires approval before navigation', denied.output.includes('not approved') && opens === 1);
+      await browserNavigateRuntime.run({ url: 'https://other-task.invalid/notes', waitForLoad: false }, context);
       check('explicit navigation retains CDP', opens === 2);
     } finally {
       _resetWebFetchCache();

@@ -12,10 +12,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const old = process.env.ELANOUS_STATE_DIR;
     process.env.ELANOUS_STATE_DIR = ctx.universeRoot;
     try {
+      // The instructions around a diff grow with the review rules, so their size is asked here and not written down.
+      const small = 'diff --git a/x b/x\n@@ -0,0 +1 @@\n+x\n';
+      const probe = harness({ ghDiff: { status: 0, stdout: small, stderr: '' } });
+      let around = 0;
+      probe.deps.envModel = () => undefined;
+      probe.deps.reviewRepositoryPath = ctx.universeRoot;
+      probe.deps.reviewPullRequest = (input, llm) => reviewPullRequest(input, async prompt => {
+        around ||= Buffer.byteLength(prompt) - Buffer.byteLength(small);
+        return llm(prompt);
+      });
+      await runSelfReviewCliCommand(['46549'], { json: true, intent: 'Preserve the whole change', reviewerMix: null, noContextPack: true }, probe.deps);
+      if (around <= 0 || around >= 100000) return { ok: false, diff: `the instructions around a diff measured ${around} bytes` };
       for (const [pr, size, expected, pack] of [
         ['46551', 100, 'gemini-acp', true],
-        ['46553', 190500, 'gemini-acp', false],
-        // 240,274 diff bytes + 9,726 bytes of instructions and context = 250 KB.
+        // The whole diff fits only without the context pack.
+        ['46553', 199700 - around, 'gemini-acp', false],
+        // The whole diff is over the 200,000 bytes of the first reviewer and inside those of terra.
         ['46555', 240274, 'terra', false],
         ['46557', 250000, 'refuse', false],
       ] as const) {
@@ -47,7 +60,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         ctx.recorder.event('review', { pr, bytes, calls: prompts.length, reviewer: row?.reviewer, dropped: row?.droppedParts });
         if (expected === 'refuse') {
           if (outcome.failed !== 1 || prompts.length || existsSync(path) || row?.verdict !== null
-            || !/^input too large · \d+ bytes > 200000$/.test(String(row?.failureReason)))
+            || !/^input-too-large for every usable reviewer · \d+ bytes > largest cap 200000 /.test(String(row?.failureReason)))
             return { ok: false, diff: 'E1 oversized review was not refused before dispatch' };
           continue;
         }
@@ -55,8 +68,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         const saved = JSON.parse(readFileSync(path, 'utf8'));
         if (prompts.length !== 1 || !prompt.includes(diff) || prompt.includes('review context pack') !== pack
           || saved.reviewer !== expected || saved.verdict !== 'pass' || saved.inputBytes !== bytes
-          || JSON.stringify(saved.droppedParts) !== (pack ? '[]' : '["context-pack"]')
-          || (expected === 'terra' ? bytes !== 248977 : bytes > 200000))
+          // What was left out is named, and it is the context pack alone; a second line may say from which size to which.
+          || saved.droppedParts.includes('context-pack') === pack
+          || saved.droppedParts.some((part: string) => pack || !/^context-pack(?:$|-first-then-unchanged-neighbours: context-pack \(\d+ → \d+ bytes\)$)/.test(part))
+          || (expected === 'terra' ? bytes <= 200000 : bytes > 200000))
           return { ok: false, diff: `${pr}: ${bytes} bytes, ${prompts.length} calls, ${saved.verdict}, ${saved.reviewer}, pack=${prompt.includes('review context pack')}, full=${prompt.includes(diff)}, dropped=${saved.droppedParts}, saved=${saved.inputBytes}` };
       }
       // A stale adapter returning PASS with partial coverage must not create a landing receipt.

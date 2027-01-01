@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: ONE-FAILURE-IN-MANY-PRS-IS-REPAIRED-ONCE-REST-U1
+    module: src/ux-sim/sim-world/fleet/one-failure-in-many-prs-is-repaired-once-rest-u1.ts

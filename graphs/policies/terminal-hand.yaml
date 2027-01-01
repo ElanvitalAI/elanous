@@ -1,0 +1,9 @@
+# TERMINAL-HAND — how the app itself writes one line into a terminal tile. Reader: src/terminal-hand/write-line.ts.
+quiet_ms: 1500            # a person who typed this recently is still typing: nothing is written
+enter_after_ms: 500       # text first, Enter on its own later. Codex takes both in one piece as a paste and keeps the line in its box
+enter_after_windows_ms: 1500 # Windows hands text to a program more slowly
+drawn_ms: 10000           # this long a busy program may take to draw the typed line in its box; without the line on the screen no Enter
+look_ms: 3000             # this long the box is watched after an Enter: taken, or still there
+look_every_ms: 250        # between two looks at the screen
+max_chars: 2000           # longest line; more belongs in a file
+shell_start_ms: 30000     # this long a new shell may read its start files before a program is started in it; asks it something until then, the person answers

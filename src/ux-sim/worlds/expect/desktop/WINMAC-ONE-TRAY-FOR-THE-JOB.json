@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINMAC-ONE-TRAY-FOR-THE-JOB": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Synthetic step-boundary synchronization checks Korean names, concurrent edits, an open file and cancellation."
+    }
+  }
+}

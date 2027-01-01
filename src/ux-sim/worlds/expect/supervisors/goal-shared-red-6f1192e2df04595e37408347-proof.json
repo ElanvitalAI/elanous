@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-6F1192E2DF04595E37408347-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Mixed capsule isolation preserves the unrelated repository note."
+    }
+  }
+}

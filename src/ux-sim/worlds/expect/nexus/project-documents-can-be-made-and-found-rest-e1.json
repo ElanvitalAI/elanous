@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/PROJECT-DOCUMENTS-CAN-BE-MADE-AND-FOUND-REST-E1": {
+      "expect": "green",
+      "reason": "An empty project offers creation, opens the new document and lists it.",
+      "greenSince": "PROJECT-DOCUMENTS-CAN-BE-MADE-AND-FOUND-REST-E1"
+    }
+  }
+}

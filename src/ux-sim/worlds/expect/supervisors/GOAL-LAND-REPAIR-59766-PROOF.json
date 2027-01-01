@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-59766-PROOF": {
+      "expect": "green",
+      "reason": "The current isolation ladder and the L2b body both run; live landing admission is not measured.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

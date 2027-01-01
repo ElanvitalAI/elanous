@@ -200,13 +200,14 @@ export interface HostDispatchRow {
 export const hostDispatchLedgerPath = (stateRoot = effectiveInstanceRoot()): string =>
   join(stateRoot, 'resource-facts', 'host-pick-dispatch.jsonl');
 
-export function recordHostDispatch(host: string, purpose: string, opts: { stateRoot?: string; nowMs?: number } = {}): void {
+export function recordHostDispatch(host: string, purpose: string, opts: { stateRoot?: string; nowMs?: number } = {}): boolean {
   try {
     const p = hostDispatchLedgerPath(opts.stateRoot);
     mkdirSync(dirname(p), { recursive: true });
     const row: HostDispatchRow = { at: opts.nowMs ?? Date.now(), host, purpose, pid: process.pid };
     appendFileSync(p, `${JSON.stringify(row)}\n`);
-  } catch { /* fail-soft: dispatch ledger must never break routing */ }
+    return true;
+  } catch { return false; }
 }
 
 export function readRecentDispatchCounts(opts: { stateRoot?: string; windowSec?: number; nowMs?: number; purpose?: string } = {}): Record<string, number> {

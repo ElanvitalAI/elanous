@@ -18,6 +18,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useWords } from '@/lib/screen-words';
+import { SettingsCard, SyncNote } from './SettingsCard';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { debugLog } from '@/lib/debug';
 import {
@@ -42,11 +44,11 @@ interface ContextRow {
 }
 
 const CONTEXT_ROWS: readonly ContextRow[] = [
-  { key: 'default', label: 'Default',       hint: 'Fallback when a specific context isn\'t set' },
-  { key: 'chat',    label: 'Chat reply',    hint: 'Used by the PWA / TUI chat surface' },
-  { key: 'digest',  label: 'Morning digest', hint: 'Daily summary read-back (P2-D7)' },
-  { key: 'alert',   label: 'Push alerts',   hint: 'Urgency-driven voice for push notifications' },
-  { key: 'discord', label: 'Discord bot',   hint: 'X9 Discord voice channel + DM voice replies' },
+  { key: 'default', label: 'Default',       hint: 'When nothing else is chosen' },
+  { key: 'chat',    label: 'Chat reply',    hint: 'Answers read aloud in chat' },
+  { key: 'digest',  label: 'Morning digest', hint: 'The daily summary' },
+  { key: 'alert',   label: 'Push alerts',   hint: 'Alerts that speak' },
+  { key: 'discord', label: 'Discord bot',   hint: 'Voice channels and voice replies in Discord' },
 ] as const;
 
 type Mapping = Partial<Record<ContextRow['key'], string>>;
@@ -86,6 +88,7 @@ function describeVoice(v: VoiceLibraryEntry): string {
 }
 
 export function TtsVoiceIdPickerCard(): React.ReactNode {
+  const t = useWords();
   const { config } = useDaemon();
   const httpCfg: DaemonHttpConfig = useMemo(() => ({
     baseUrl: config.baseUrl,
@@ -193,60 +196,36 @@ export function TtsVoiceIdPickerCard(): React.ReactNode {
   const libraryReady = library !== null && library.voices.length > 0;
 
   return (
-    <section
+    <SettingsCard
       data-testid="tts-voice-id-picker-card"
-      className="rounded border border-border/60 bg-card/40 p-4 shadow-sm"
+      title={t('Whose voice speaks')}
+      lead={t('A different voice for each place. Choose one from the ElevenLabs library, or paste its id.')}
+      actions={(
+        <>
+          <SyncNote status={syncStatus} testId="tts-voice-sync-status" />
+          <Button type="button" variant="ghost" onClick={resetAll} disabled={!anyMapped} data-testid="tts-voice-reset-all">
+            {t('Reset all')}
+          </Button>
+        </>
+      )}
     >
-      <header className="mb-2 flex items-start justify-between">
-        <div>
-          <h3 className="text-sm font-semibold">🗣️ Voice identity (per context)</h3>
-          <p className="text-xs text-muted-foreground">
-            Pick a different voice per surface (chat / morning digest / alerts /
-            Discord). Browse the ElevenLabs library or paste a voice id directly.
-          </p>
-        </div>
-        {syncStatus === 'syncing' && (
-          <span className="rounded bg-blue-500/10 px-1.5 py-0.5 text-[10px] text-blue-600" data-testid="tts-voice-sync-status">
-            Syncing…
-          </span>
-        )}
-        {syncStatus === 'synced' && (
-          <span className="rounded bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-600" data-testid="tts-voice-sync-status">
-            Synced
-          </span>
-        )}
-        {syncStatus === 'offline' && (
-          <span className="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-600" data-testid="tts-voice-sync-status" title="Daemon unreachable">
-            Offline
-          </span>
-        )}
-        {syncStatus === 'error' && (
-          <span className="rounded bg-red-500/10 px-1.5 py-0.5 text-[10px] text-red-600" data-testid="tts-voice-sync-status">
-            Sync error
-          </span>
-        )}
-      </header>
 
       {library && !library.configured && (
-        <div
-          className="mb-3 rounded bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"
-          data-testid="tts-voice-library-unconfigured"
-        >
-          ElevenLabs API key not set — set <code className="font-mono">ELEVENLABS_API_KEY</code> in
-          your env or store via <code className="font-mono">elanous config set-secret elevenlabs.apiKey &lt;key&gt;</code>
-          {' '}to browse the 10k+ voice library.
-        </div>
+        <p className="text-xs text-amber-700 dark:text-amber-400" data-testid="tts-voice-library-unconfigured">
+          {t('To choose from the library, save an ElevenLabs key first:')} <code className="font-mono">elanous config set-secret elevenlabs.apiKey &lt;key&gt;</code>
+        </p>
       )}
 
-      <div className="space-y-2" data-testid="tts-voice-rows">
+      <div className="divide-y divide-border" data-testid="tts-voice-rows">
         {CONTEXT_ROWS.map((row) => {
           const current = mapping[row.key];
           const currentVoice = current ? voiceById.get(current) : undefined;
           return (
-            <div key={row.key} className="rounded-md border border-input bg-background px-3 py-2">
-              <div className="mb-1 flex items-baseline justify-between gap-2 text-xs">
+            <div key={row.key} className="py-3 first:pt-0 last:pb-0">
+              <div className="mb-1 flex items-baseline justify-between gap-2 text-sm">
                 <span className="font-medium" data-testid={`tts-voice-row-${row.key}-label`}>
-                  {row.label}
+                  {t(row.label)}
+                  <span className="ml-2 text-xs font-normal text-muted-foreground">{t(row.hint)}</span>
                 </span>
                 {currentVoice && (
                   <span className="text-[11px] text-muted-foreground" data-testid={`tts-voice-row-${row.key}-current-name`}>
@@ -255,12 +234,11 @@ export function TtsVoiceIdPickerCard(): React.ReactNode {
                   </span>
                 )}
                 {current && !currentVoice && (
-                  <span className="font-mono text-[10px] text-muted-foreground" data-testid={`tts-voice-row-${row.key}-current`}>
+                  <span className="font-mono text-[11px] text-muted-foreground" data-testid={`tts-voice-row-${row.key}-current`}>
                     {current}
                   </span>
                 )}
               </div>
-              <p className="mb-1 text-[10px] text-muted-foreground">{row.hint}</p>
               <div className="flex gap-2">
                 <Input
                   defaultValue={current ?? ''}
@@ -268,44 +246,38 @@ export function TtsVoiceIdPickerCard(): React.ReactNode {
                     const v = e.target.value.trim();
                     if (v !== (current ?? '')) void applyVoiceToContext(row.key, v || null);
                   }}
-                  placeholder="Voice id (paste) or use Browse →"
-                  className="text-xs"
+                  aria-label={t('Voice id for {name}', { name: t(row.label) })}
+                  placeholder={t('Voice id')}
                   data-testid={`tts-voice-row-${row.key}-input`}
                 />
                 <Button
                   type="button"
-                  size="sm"
                   variant={browsingFor === row.key ? 'default' : 'outline'}
                   onClick={() => setBrowsingFor(browsingFor === row.key ? null : row.key)}
                   disabled={!libraryReady}
-                  className="text-xs"
                   data-testid={`tts-voice-row-${row.key}-browse`}
-                  title={libraryReady ? 'Browse library' : 'Library not loaded yet'}
+                  title={libraryReady ? undefined : t('The library is not loaded')}
                 >
-                  Browse
+                  {t('Browse')}
                 </Button>
                 {currentVoice?.previewUrl && (
                   <Button
                     type="button"
-                    size="sm"
                     variant="ghost"
                     onClick={() => previewing === currentVoice.id ? stopPreview() : playPreview(currentVoice)}
-                    className="text-xs"
                     data-testid={`tts-voice-row-${row.key}-preview`}
                   >
-                    {previewing === currentVoice.id ? '⏸' : '▶'}
+                    {previewing === currentVoice.id ? t('Stop') : t('Listen')}
                   </Button>
                 )}
                 <Button
                   type="button"
                   variant="ghost"
-                  size="sm"
                   onClick={() => applyVoiceToContext(row.key, null)}
                   disabled={!current}
-                  className="text-xs text-muted-foreground"
                   data-testid={`tts-voice-row-${row.key}-clear`}
                 >
-                  Clear
+                  {t('Clear')}
                 </Button>
               </div>
             </div>
@@ -315,32 +287,30 @@ export function TtsVoiceIdPickerCard(): React.ReactNode {
 
       {showCatalog && libraryReady && (
         <div
-          className="mt-3 rounded-md border border-input bg-background p-2"
+          className="border-t border-border pt-3"
           data-testid="tts-voice-library-catalog"
         >
           <div className="mb-2 flex items-center justify-between gap-2">
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search voices (name · accent · gender · description)"
-              className="text-xs"
+              aria-label={t('Search voices')}
+              placeholder={t('Search voices')}
               data-testid="tts-voice-library-search"
             />
             <Button
               type="button"
-              size="sm"
               variant="ghost"
               onClick={() => setBrowsingFor(null)}
-              className="text-xs text-muted-foreground"
               data-testid="tts-voice-library-close"
             >
-              Close
+              {t('Close')}
             </Button>
           </div>
 
           {recent.length > 0 && !search && (
             <div className="mb-2" data-testid="tts-voice-recent-row">
-              <p className="mb-1 text-[10px] uppercase tracking-wider text-muted-foreground">Recently used</p>
+              <p className="mb-1 text-xs text-muted-foreground">{t('Recently used')}</p>
               <div className="flex flex-wrap gap-1">
                 {recent.map((id) => {
                   const v = voiceById.get(id);
@@ -349,7 +319,7 @@ export function TtsVoiceIdPickerCard(): React.ReactNode {
                     <button
                       key={id}
                       type="button"
-                      className="rounded border border-border/40 bg-muted/30 px-2 py-1 text-[11px] hover:bg-muted"
+                      className="rounded-full border border-border px-2.5 py-0.5 text-xs hover:bg-muted"
                       onClick={() => browsingFor && applyVoiceToContext(browsingFor, id)}
                       data-testid={`tts-voice-recent-${id}`}
                     >
@@ -361,12 +331,11 @@ export function TtsVoiceIdPickerCard(): React.ReactNode {
             </div>
           )}
 
-          <p className="mb-1 text-[10px] uppercase tracking-wider text-muted-foreground">
-            {filteredVoices.length} voice{filteredVoices.length === 1 ? '' : 's'}
-            {search && ` matching "${search}"`}
+          <p className="mb-1 text-xs text-muted-foreground">
+            {t('{count} voices', { count: filteredVoices.length })}
           </p>
           <div
-            className="max-h-64 space-y-1 overflow-y-auto pr-1"
+            className="max-h-64 divide-y divide-border overflow-y-auto pr-1"
             data-testid="tts-voice-library-list"
           >
             {filteredVoices.slice(0, 50).map((v) => {
@@ -374,12 +343,12 @@ export function TtsVoiceIdPickerCard(): React.ReactNode {
               return (
                 <div
                   key={v.id}
-                  className="flex items-center justify-between gap-2 rounded border border-border/40 bg-muted/20 px-2 py-1 text-xs"
+                  className="flex items-center justify-between gap-2 py-1.5 text-sm"
                   data-testid={`tts-voice-library-row-${v.id}`}
                 >
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-medium">{v.name}</div>
-                    <div className="truncate text-[10px] text-muted-foreground">
+                    <div className="truncate text-xs text-muted-foreground">
                       {describeVoice(v)}
                       {v.description && <span> · {v.description}</span>}
                     </div>
@@ -387,59 +356,41 @@ export function TtsVoiceIdPickerCard(): React.ReactNode {
                   {v.previewUrl && (
                     <Button
                       type="button"
-                      size="sm"
                       variant="ghost"
                       onClick={() => isPreviewingThis ? stopPreview() : playPreview(v)}
-                      className="text-xs"
                       data-testid={`tts-voice-library-preview-${v.id}`}
                     >
-                      {isPreviewingThis ? '⏸' : '▶'}
+                      {isPreviewingThis ? t('Stop') : t('Listen')}
                     </Button>
                   )}
                   <Button
                     type="button"
-                    size="sm"
+                    variant="outline"
                     onClick={() => browsingFor && applyVoiceToContext(browsingFor, v.id)}
-                    className="text-xs"
                     data-testid={`tts-voice-library-apply-${v.id}`}
                   >
-                    Apply
+                    {t('Use this voice')}
                   </Button>
                 </div>
               );
             })}
             {filteredVoices.length > 50 && (
-              <p className="text-center text-[10px] text-muted-foreground">
-                Showing first 50 of {filteredVoices.length} · refine the search to see more
+              <p className="text-center text-[11px] text-muted-foreground">
+                {t('The first 50 of {count}. Search to see others.', { count: filteredVoices.length })}
               </p>
             )}
             {filteredVoices.length === 0 && (
               <p className="px-2 py-4 text-center text-[11px] text-muted-foreground">
-                No voices match "{search}"
+                {t('No voice matches «{search}».', { search })}
               </p>
             )}
           </div>
         </div>
       )}
 
-      <div className="mt-3 flex items-center justify-between gap-2">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={resetAll}
-          disabled={!anyMapped}
-          className="text-xs text-muted-foreground"
-          data-testid="tts-voice-reset-all"
-        >
-          Reset all
-        </Button>
-        <p className="text-[10px] text-muted-foreground/80">
-          {libraryReady
-            ? `${library?.voices.length ?? 0} voices · library cache via daemon`
-            : 'Paste voice id manually until daemon library is reachable'}
-        </p>
-      </div>
-    </section>
+      {!libraryReady && (
+        <p className="text-xs text-muted-foreground">{t('The voice library cannot be reached now. You can still paste a voice id.')}</p>
+      )}
+    </SettingsCard>
   );
 }

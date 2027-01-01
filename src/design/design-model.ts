@@ -1,3 +1,5 @@
+import { validGradient, validPlace, validShape, type DesignGradient, type DesignPlace, type DesignShape } from './free-canvas.js';
+import { isDesignBlendMode, isValidQuad, type DesignBlendMode, type DesignQuad } from './perspective-quad.js';
 // Elanous Design core data contract — 보드 · 플로우 단계 ↔ 프레임 양방향 링크 · 테마 토큰 · 컴포넌트 · 장치 프레임.
 // Refer to 내부 문서 `ELANOUS-DESIGN` §1a (devices), §3 (ED2/ED3/ED4), §8 (project linkage).
 
@@ -27,6 +29,8 @@ export interface DesignLayer {
   readonly kind: DesignLayerKind;
   /** Visible content, independent of the layer name. */
   readonly text?: string;
+  /** PNG picture shown by an image layer. */
+  readonly imageData?: string;
   /** Inline PNG for an image layer, kept with the board for the canvas preview. */
   readonly imageSrc?: string;
   readonly componentId?: string;
@@ -45,6 +49,18 @@ export interface DesignLayer {
   /** Prototype navigation target and declared keyboard support for this button. */
   readonly flowTarget?: string;
   readonly keyboardAccessible?: boolean;
+  /** DESIGN-FREE-CANVAS: where the layer stands inside its frame or parent. Without it the layer follows the column layout. */
+  readonly at?: DesignPlace;
+  /** A vector drawing (a logo, an icon) kept as paths. */
+  readonly shape?: DesignShape;
+  readonly hidden?: boolean;
+  readonly locked?: boolean;
+  /** Its lines break by the measured widths of the letters. Words drawn before 2026-12-28 lack it and keep the lines they were drawn with until they are changed. */
+  readonly measured?: boolean;
+  /** DESIGN-COMPONENTS-FOLLOW: this is the original of a component; its copies take what changes in it (design-parts.ts). */
+  readonly main?: boolean;
+  /** The original this layer copies, or, inside a copy, the layer of the original it stands for. */
+  readonly of?: string;
   readonly children?: readonly DesignLayer[];
 }
 
@@ -60,6 +76,13 @@ export interface DesignBounds {
   readonly height: number;
 }
 
+
+export interface DesignLayerShadow {
+  readonly x: number;
+  readonly y: number;
+  readonly blur: number;
+  readonly colour: string;
+}
 
 /**
  * ED2 property-panel values that have no theme token of their own. Fill prefers `tokenRefs.fill`;
@@ -78,6 +101,25 @@ export interface DesignLayerStyle {
   readonly font?: string;
   /** Component variant name, e.g. primary · secondary · ghost. */
   readonly variant?: string;
+  readonly gradient?: DesignGradient;
+  readonly stroke?: string;
+  readonly strokeWidth?: number;
+  /** 0 to 1. */
+  readonly opacity?: number;
+  readonly align?: 'left' | 'center' | 'right';
+  readonly shadow?: DesignLayerShadow;
+  /** Blur of the ground in px (≥ 0). */
+  readonly blur?: number;
+  /** Line height in px (> 0). */
+  readonly lineHeight?: number;
+  /** Letter spacing in px. */
+  readonly letterSpacing?: number;
+  readonly italic?: boolean;
+  /** Image fit inside its box. */
+  readonly fit?: 'cover' | 'contain';
+  /** Legacy perspective coordinates and blend mode, retained for older boards. */
+  readonly corners?: DesignQuad;
+  readonly blend?: DesignBlendMode;
 }
 
 export const DESIGN_HEX_RE = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/u;
@@ -87,14 +129,28 @@ const isPx = (v: unknown): v is number => typeof v === 'number' && Number.isFini
 const isSafeText = (v: unknown): v is string =>
   typeof v === 'string' && v.trim().length > 0 && v.length <= DESIGN_TEXT_MAX && !/[{};<>\\]/u.test(v);
 
+const STYLE_KEYS = new Set([
+  'fill', 'color', 'radius', 'padding', 'font', 'variant', 'gradient',
+  'stroke', 'strokeWidth', 'opacity', 'align',
+  'shadow', 'blur', 'lineHeight', 'letterSpacing', 'italic', 'fit',
+]);
+
+/** Written by one test build of 1 January 2027: read without a complaint and left out (a picture on a surface is kept by embeds/laid.ts). */
+const GONE_KEYS = new Set(['corners', 'blend']);
+
 /** Validate a layer style record; returns the normalized style (undefined when empty) and pushes errors. */
 export function validateDesignLayerStyle(raw: unknown, path: string, errors: string[]): DesignLayerStyle | undefined {
   if (raw === undefined) return undefined;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) { errors.push(`${path}: style must be an object`); return undefined; }
   const r = raw as Record<string, unknown>;
-  const out: { fill?: string; color?: string; radius?: number; padding?: [number, number]; font?: string; variant?: string } = {};
+  const out: {
+    fill?: string; color?: string; radius?: number; padding?: [number, number]; font?: string; variant?: string;
+    gradient?: DesignGradient; stroke?: string; strokeWidth?: number; opacity?: number; align?: 'left' | 'center' | 'right';
+    shadow?: DesignLayerShadow; blur?: number; lineHeight?: number; letterSpacing?: number; italic?: boolean; fit?: 'cover' | 'contain';
+    corners?: DesignQuad; blend?: DesignBlendMode;
+  } = {};
   for (const key of Object.keys(r)) {
-    if (!['fill', 'color', 'radius', 'padding', 'font', 'variant'].includes(key)) errors.push(`${path}.${key}: unknown style field`);
+    if (!STYLE_KEYS.has(key) && !GONE_KEYS.has(key)) errors.push(`${path}.${key}: unknown style field`);
   }
   if (r.fill !== undefined) {
     if (typeof r.fill === 'string' && DESIGN_HEX_RE.test(r.fill)) out.fill = r.fill;
@@ -120,6 +176,58 @@ export function validateDesignLayerStyle(raw: unknown, path: string, errors: str
     if (isSafeText(r.variant)) out.variant = r.variant.trim();
     else errors.push(`${path}.variant: must be a short variant name`);
   }
+  if (r.gradient !== undefined) {
+    const gradient = validGradient(r.gradient);
+    if (gradient) out.gradient = gradient; else errors.push(`${path}.gradient: must be { from, to, angle } with HEX colours`);
+  }
+  if (r.stroke !== undefined) {
+    if (typeof r.stroke === 'string' && DESIGN_HEX_RE.test(r.stroke)) out.stroke = r.stroke;
+    else errors.push(`${path}.stroke: must be a HEX colour`);
+  }
+  if (r.strokeWidth !== undefined) {
+    if (isPx(r.strokeWidth)) out.strokeWidth = r.strokeWidth;
+    else errors.push(`${path}.strokeWidth: must be a number ≥ 0`);
+  }
+  if (r.opacity !== undefined) {
+    if (isPx(r.opacity) && r.opacity <= 1) out.opacity = r.opacity;
+    else errors.push(`${path}.opacity: must be between 0 and 1`);
+  }
+  if (r.align !== undefined) {
+    if (r.align === 'left' || r.align === 'center' || r.align === 'right') out.align = r.align;
+    else errors.push(`${path}.align: must be left, center or right`);
+  }
+  if (r.shadow !== undefined) {
+    const sh = r.shadow as Record<string, unknown>;
+    if (sh && typeof sh === 'object' && !Array.isArray(sh)
+      && typeof sh.x === 'number' && Number.isFinite(sh.x)
+      && typeof sh.y === 'number' && Number.isFinite(sh.y)
+      && isPx(sh.blur)
+      && typeof sh.colour === 'string' && DESIGN_HEX_RE.test(sh.colour)) {
+      out.shadow = { x: sh.x, y: sh.y, blur: sh.blur, colour: sh.colour };
+    } else errors.push(`${path}.shadow: must be { x, y, blur, colour } with HEX colour`);
+  }
+  if (r.blur !== undefined) {
+    if (isPx(r.blur)) out.blur = r.blur;
+    else errors.push(`${path}.blur: must be a number ≥ 0`);
+  }
+  if (r.lineHeight !== undefined) {
+    if (typeof r.lineHeight === 'number' && Number.isFinite(r.lineHeight) && r.lineHeight > 0) out.lineHeight = r.lineHeight;
+    else errors.push(`${path}.lineHeight: must be a number > 0`);
+  }
+  if (r.letterSpacing !== undefined) {
+    if (typeof r.letterSpacing === 'number' && Number.isFinite(r.letterSpacing)) out.letterSpacing = r.letterSpacing;
+    else errors.push(`${path}.letterSpacing: must be a finite number`);
+  }
+  if (r.italic !== undefined) {
+    if (typeof r.italic === 'boolean') out.italic = r.italic;
+    else errors.push(`${path}.italic: must be a boolean`);
+  }
+  if (r.fit !== undefined) {
+    if (r.fit === 'cover' || r.fit === 'contain') out.fit = r.fit;
+    else errors.push(`${path}.fit: must be cover or contain`);
+  }
+  if (isValidQuad(r.corners)) out.corners = r.corners.map((p) => ({ x: p.x, y: p.y })) as unknown as DesignQuad;
+  if (isDesignBlendMode(r.blend)) out.blend = r.blend;
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
@@ -178,7 +286,14 @@ export interface DesignFrame {
   readonly device: DesignDevice;
   readonly width: number;
   readonly height: number;
+  /** Where the frame stands on the board, its ground, and whether the person chose it among the drafts. */
+  readonly at?: { readonly x: number; readonly y: number };
+  readonly fill?: string;
+  readonly gradient?: DesignGradient;
+  readonly note?: string;
+  readonly picked?: boolean;
   readonly layers: readonly DesignLayer[];
+  readonly page?: string;
 }
 
 export type DesignFlowStepKind = 'screen' | 'decision' | 'action';
@@ -220,6 +335,10 @@ export interface DesignMomentNote {
 }
 
 export interface DesignBoard {
+  /** Optional home metadata; omitted by older board files. */
+  readonly project?: string;
+  readonly archivedAt?: string;
+  readonly pages?: readonly { readonly id: string; readonly title: string }[];
   readonly layerNotes?: readonly DesignLayerNote[];
   readonly momentNotes?: readonly DesignMomentNote[];
   readonly timeline?: { readonly cuts: readonly DesignTimelineCut[] };
@@ -236,6 +355,9 @@ export interface DesignBoard {
 }
 
 export interface CreateDesignBoardInput {
+  readonly project?: string;
+  readonly archivedAt?: string;
+  readonly pages?: readonly { readonly id: string; readonly title: string }[];
   readonly id: string;
   readonly projectId: string;
   readonly title: string;
@@ -259,6 +381,7 @@ const isNonEmpty = (v: unknown): v is string => typeof v === 'string' && v.trim(
 const isDevice = (v: unknown): v is DesignDevice => v === 'web' || v === 'mobile' || v === 'desktop';
 import imagePolicy from './design-image-policy.json';
 export const DESIGN_IMAGE_MAX_BYTES = imagePolicy.maxBytes;
+export const DESIGN_IMAGE_MAX_DIMENSION = imagePolicy.maxDimension;
 export function isDesignImageSrc(value: unknown): value is string {
   if (typeof value !== 'string' || value.length > Math.ceil(DESIGN_IMAGE_MAX_BYTES / 3) * 4 + 22
       || !/^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]*={0,2}$/u.test(value)
@@ -291,6 +414,19 @@ export function visitLayerTree(layers: readonly DesignLayer[], visit: (layer: De
   }
 }
 
+function frameExtras(f: Record<string, unknown>, path: string, errors: string[]): Partial<DesignFrame> {
+  const at = isObj(f.at) && Number.isFinite(f.at.x) && Number.isFinite(f.at.y) ? { x: f.at.x as number, y: f.at.y as number } : undefined;
+  if (f.at !== undefined && !at) errors.push(`${path}.at: must be { x, y } numbers`);
+  const fill = typeof f.fill === 'string' && DESIGN_HEX_RE.test(f.fill) ? f.fill : undefined;
+  if (f.fill !== undefined && !fill) errors.push(`${path}.fill: must be a HEX colour`);
+  const gradient = f.gradient === undefined ? undefined : validGradient(f.gradient);
+  if (gradient === null) errors.push(`${path}.gradient: must be { from, to, angle } with HEX colours`);
+  const note = typeof f.note === 'string' && f.note.length <= DESIGN_LAYER_TEXT_MAX ? f.note : undefined;
+  if (f.note !== undefined && note === undefined) errors.push(`${path}.note: must be a string of at most ${DESIGN_LAYER_TEXT_MAX} characters`);
+  if (f.picked !== undefined && typeof f.picked !== 'boolean') errors.push(`${path}.picked: expected a boolean`);
+  return { ...(at ? { at } : {}), ...(fill ? { fill } : {}), ...(gradient ? { gradient } : {}), ...(note ? { note } : {}), ...(f.picked === true ? { picked: true } : {}) };
+}
+
 function validateLayer(raw: unknown, path: string, seenIds: Set<string>, errors: string[]): DesignLayer | null {
   if (!isObj(raw)) { errors.push(`${path}: layer must be an object`); return null; }
   if (!isNonEmpty(raw.id)) errors.push(`${path}: missing layer id`);
@@ -300,6 +436,7 @@ function validateLayer(raw: unknown, path: string, seenIds: Set<string>, errors:
   if (!isNonEmpty(raw.name)) errors.push(`${path}: missing layer name`);
   if (!isLayerKind(raw.kind)) errors.push(`${path}: invalid layer kind ${String(raw.kind)}`);
   if (raw.text !== undefined && (typeof raw.text !== 'string' || raw.text.length > DESIGN_LAYER_TEXT_MAX)) errors.push(`${path}.text: must be a string of at most ${DESIGN_LAYER_TEXT_MAX} characters`);
+  if (raw.imageData !== undefined && (raw.kind !== 'image' || typeof raw.imageData !== 'string' || !/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/u.test(raw.imageData))) errors.push(`${path}.imageData: expected a PNG data URL on an image layer`);
   if (raw.imageSrc !== undefined && (raw.kind !== 'image' || !isDesignImageSrc(raw.imageSrc))) errors.push(`${path}.imageSrc: expected a PNG data URL on an image layer`);
   if (raw.componentId !== undefined && !isNonEmpty(raw.componentId)) errors.push(`${path}: invalid componentId`);
   if (raw.dataEl !== undefined && !isNonEmpty(raw.dataEl)) errors.push(`${path}: invalid dataEl`);
@@ -324,6 +461,13 @@ function validateLayer(raw: unknown, path: string, seenIds: Set<string>, errors:
     errors.push(`${path}.keyboardAccessible: expected a boolean on a button`);
   }
 
+  const at = raw.at === undefined ? undefined : validPlace(raw.at);
+  if (at === null) errors.push(`${path}.at: must be { x, y, w, h } numbers`);
+  const shape = raw.shape === undefined ? undefined : validShape(raw.shape);
+  if (shape === null) errors.push(`${path}.shape: must be { viewBox, paths: [{ d }] } with plain path data and HEX colours`);
+  if (raw.of !== undefined && !isNonEmpty(raw.of)) errors.push(`${path}.of: expected a layer id`);
+  for (const flag of ['hidden', 'locked', 'measured', 'main'] as const) if (raw[flag] !== undefined && typeof raw[flag] !== 'boolean') errors.push(`${path}.${flag}: expected a boolean`);
+
   let children: DesignLayer[] | undefined;
   if (raw.children !== undefined) {
     if (!Array.isArray(raw.children)) errors.push(`${path}.children: must be an array`);
@@ -347,10 +491,18 @@ function validateLayer(raw: unknown, path: string, seenIds: Set<string>, errors:
     ...(isBounds(raw.bounds) ? { bounds: { x: raw.bounds.x, y: raw.bounds.y, width: raw.bounds.width, height: raw.bounds.height } } : {}),
     tokenRefs,
     ...(typeof raw.text === 'string' ? { text: raw.text } : {}),
+    ...(typeof raw.imageData === 'string' && raw.kind === 'image' ? { imageData: raw.imageData } : {}),
     ...(raw.kind === 'image' && isDesignImageSrc(raw.imageSrc) ? { imageSrc: raw.imageSrc } : {}),
     ...(style !== undefined ? { style } : {}),
     ...(isNonEmpty(raw.flowTarget) ? { flowTarget: raw.flowTarget } : {}),
     ...(typeof raw.keyboardAccessible === 'boolean' ? { keyboardAccessible: raw.keyboardAccessible } : {}),
+    ...(at ? { at } : {}),
+    ...(shape ? { shape } : {}),
+    ...(raw.hidden === true ? { hidden: true } : {}),
+    ...(raw.locked === true ? { locked: true } : {}),
+    ...(raw.measured === true ? { measured: true } : {}),
+    ...(raw.main === true ? { main: true } : {}),
+    ...(isNonEmpty(raw.of) ? { of: raw.of } : {}),
     ...(children !== undefined ? { children } : {}),
   };
 }
@@ -365,6 +517,19 @@ export function validateDesignBoard(raw: unknown, opts: { readonly requireDefine
   if (!isNonEmpty(raw.title)) errors.push('board.title is required');
   if (!isDevice(raw.activeDevice)) errors.push(`board.activeDevice must be one of ${DESIGN_DEVICES.join('|')}`);
   if (!isNonEmpty(raw.updatedAt)) errors.push('board.updatedAt is required');
+  if (raw.project !== undefined && !isNonEmpty(raw.project)) errors.push('board.project must be a non-empty string');
+  if (raw.archivedAt !== undefined && !isNonEmpty(raw.archivedAt)) errors.push('board.archivedAt must be an ISO string');
+  let pages: { id: string; title: string }[] | undefined;
+  if (raw.pages !== undefined) {
+    if (!Array.isArray(raw.pages) || raw.pages.length === 0) errors.push('board.pages must be a non-empty array');
+    else {
+      const ids = new Set<string>(); pages = [];
+      for (const p of raw.pages) {
+        if (!isObj(p) || !isNonEmpty(p.id) || !isNonEmpty(p.title) || ids.has(p.id)) { errors.push('board.pages: invalid or duplicate page'); continue; }
+        ids.add(p.id); pages.push({ id: p.id, title: p.title });
+      }
+    }
+  }
 
   const themeTokens: Record<string, string> = {};
   if (!isObj(raw.themeTokens)) errors.push('board.themeTokens must be an object');
@@ -447,6 +612,7 @@ export function validateDesignBoard(raw: unknown, opts: { readonly requireDefine
       if (!isDevice(f.device)) errors.push(`board.frames[${i}]: invalid device ${String(f.device)}`);
       if (typeof f.width !== 'number' || !Number.isFinite(f.width) || f.width <= 0) errors.push(`board.frames[${i}]: invalid width`);
       if (typeof f.height !== 'number' || !Number.isFinite(f.height) || f.height <= 0) errors.push(`board.frames[${i}]: invalid height`);
+      if (f.page !== undefined && !isNonEmpty(f.page)) errors.push(`board.frames[${i}]: page must be a string`);
       if (!Array.isArray(f.layers)) { errors.push(`board.frames[${i}]: layers must be an array`); continue; }
 
       const seenLayerIds = new Set<string>();
@@ -471,7 +637,9 @@ export function validateDesignBoard(raw: unknown, opts: { readonly requireDefine
         device: isDevice(f.device) ? f.device : 'web',
         width: typeof f.width === 'number' ? f.width : 0,
         height: typeof f.height === 'number' ? f.height : 0,
+        ...frameExtras(f, `board.frames[${i}]`, errors),
         layers,
+        ...(isNonEmpty(f.page) ? { page: f.page } : {}),
       };
       if (parsed.id && !frameMap.has(parsed.id)) frameMap.set(parsed.id, parsed);
       frames.push(parsed);
@@ -555,10 +723,13 @@ export function validateDesignBoard(raw: unknown, opts: { readonly requireDefine
     board: {
       ...(layerNotes === undefined ? {} : { layerNotes }),
       ...(momentNotes === undefined ? {} : { momentNotes }),
+      ...(pages === undefined ? {} : { pages }),
       ...(timeline === undefined ? {} : { timeline }),
       schema: 1,
       id: raw.id as string,
       projectId: raw.projectId as string,
+      ...(typeof raw.project === 'string' ? { project: raw.project } : {}),
+      ...(typeof raw.archivedAt === 'string' ? { archivedAt: raw.archivedAt } : {}),
       title: raw.title as string,
       activeDevice: raw.activeDevice as DesignDevice,
       themeTokens,
@@ -576,12 +747,15 @@ export function createDesignBoard(input: CreateDesignBoardInput): DesignBoard {
     schema: 1,
     id: input.id,
     projectId: input.projectId,
+    ...(input.project === undefined ? {} : { project: input.project }),
+    ...(input.archivedAt === undefined ? {} : { archivedAt: input.archivedAt }),
     title: input.title,
     activeDevice: input.activeDevice ?? 'web',
     themeTokens: input.themeTokens ?? {},
     components: input.components ?? {},
     steps: input.steps ?? [],
     frames: input.frames ?? [],
+    ...(input.pages === undefined ? {} : { pages: input.pages }),
     ...(input.timeline === undefined ? {} : { timeline: input.timeline }),
     ...(input.layerNotes === undefined ? {} : { layerNotes: input.layerNotes }),
     ...(input.momentNotes === undefined ? {} : { momentNotes: input.momentNotes }),

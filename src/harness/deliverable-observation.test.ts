@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { DeployVerifyResult } from './browser-verify.js';
-import { observeDeliverables } from './deliverable-observation.js';
+import { compareDeliverableObservations, observeDeliverables } from './deliverable-observation.js';
 import { triageRun } from '../self-dev/orchestrate.js';
 import { debug } from '../debug/log.js';
 import type { LogRecord } from '../mss/logging/record.js';
@@ -190,5 +190,68 @@ describe('observeDeliverables', () => {
       reason: 'verify-exception',
       error,
     }]);
+  });
+
+  test('identifies parent prerequisites and proves measured observations unchanged', () => {
+    const before = {
+      deployFindings: new Map([
+        ['parent/part-0.ts', { target: 'file:///parent/part-0.ts', findings: [{ kind: 'empty-body' as const, certainty: 'confirmed' as const, message: 'none' }] }],
+        ['parent/part-1.ts', { target: 'file:///parent/part-1.ts' }],
+      ]),
+      unmeasured: [],
+    };
+    const after = {
+      deployFindings: new Map([
+        ['parent/part-0.ts', { target: 'file:///parent/part-0.ts', findings: [{ kind: 'empty-body' as const, certainty: 'confirmed' as const, message: 'none' }] }],
+        ['parent/part-1.ts', { target: 'file:///parent/part-1.ts' }],
+      ]),
+      unmeasured: [],
+    };
+
+    expect(compareDeliverableObservations(before, after)).toEqual({
+      prerequisiteDeliverables: ['parent/part-0.ts', 'parent/part-1.ts'],
+      unchanged: ['parent/part-0.ts', 'parent/part-1.ts'],
+      changed: [],
+      unmeasured: [],
+      preserved: true,
+    });
+  });
+
+  test('reports a changed prerequisite fingerprint as not preserved', () => {
+    const before = {
+      deployFindings: new Map([['parent/part-0.ts', { target: 'file:///parent/part-0.ts', fingerprint: 'before' }]]),
+      unmeasured: [],
+    };
+    const after = {
+      deployFindings: new Map([['parent/part-0.ts', { target: 'file:///parent/part-0.ts', fingerprint: 'after' }]]),
+      unmeasured: [],
+    };
+
+    expect(compareDeliverableObservations(before, after)).toEqual({
+      prerequisiteDeliverables: ['parent/part-0.ts'],
+      unchanged: [],
+      changed: ['parent/part-0.ts'],
+      unmeasured: [],
+      preserved: false,
+    });
+  });
+
+  test('never reports a changed or unmeasured prerequisite as preserved', () => {
+    const before = {
+      deployFindings: new Map([['parent/part-0.ts', { target: 'file:///parent/part-0.ts' }]]),
+      unmeasured: [],
+    };
+    const after = {
+      deployFindings: new Map(),
+      unmeasured: [{ taskId: 'parent/part-0.ts', kind: 'deliverable-unobserved' as const, reason: 'no-cdp' as const }],
+    };
+
+    expect(compareDeliverableObservations(before, after)).toEqual({
+      prerequisiteDeliverables: ['parent/part-0.ts'],
+      unchanged: [],
+      changed: [],
+      unmeasured: ['parent/part-0.ts'],
+      preserved: false,
+    });
   });
 });

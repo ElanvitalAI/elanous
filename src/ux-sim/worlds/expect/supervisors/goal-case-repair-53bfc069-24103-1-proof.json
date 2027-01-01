@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-53BFC069-24103-1-PROOF": {
+      "expect": "green",
+      "reason": "An empty repair shipment retains an available implementation explanation without inventing an unavailable one.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

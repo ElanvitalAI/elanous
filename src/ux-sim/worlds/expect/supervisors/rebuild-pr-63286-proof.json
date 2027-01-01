@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-63286-PROOF": {
+      "expect": "green",
+      "reason": "The language instruction and transcript projection are checked against a synthetic service; real model language selection is not verified.",
+      "greenSince": "REBUILD-PR-63286-PROOF"
+    }
+  }
+}

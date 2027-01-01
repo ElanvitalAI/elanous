@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-CORE-FINDINGS-WATCH-CLOSES-WITHOUT-THE-QUEUE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Changes: tests only — CORE-FINDINGS-WATCH-CLOSES-WITHOUT-THE-QUEUE was already repaired in #56566 (1714238255); this PR adds the PROMISE-KEPT scene only."
+    }
+  }
+}

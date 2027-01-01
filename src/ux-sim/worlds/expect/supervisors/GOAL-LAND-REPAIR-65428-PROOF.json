@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65428-PROOF": {
+      "expect": "green",
+      "greenSince": "0.4.34",
+      "reason": "The shipped ratchet distinguishes historical simulation evidence from executable legacy paths."
+    }
+  }
+}

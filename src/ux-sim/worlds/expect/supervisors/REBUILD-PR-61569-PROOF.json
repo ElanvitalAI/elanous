@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-61569-PROOF": {
+      "expect": "green",
+      "reason": "The existing subprocess scene checks named Elanous settings, provider keys and customer settings at the Codex and Higgsfield CLI boundaries.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

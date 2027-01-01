@@ -1,0 +1,7 @@
+schema: 1
+world: design
+scenarios:
+  - id: DOCS-UNTRUSTED-FILES
+    module: src/ux-sim/sim-world/design/docs-untrusted-files.ts
+  - id: DOCS-UNTRUSTED-FILES-C1
+    module: src/ux-sim/sim-world/design/docs-untrusted-files.ts

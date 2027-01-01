@@ -1,0 +1,5 @@
+schema: 1
+world: gate
+scenarios:
+  - id: MEASURED-RED-IS-TOLD
+    module: src/ux-sim/sim-world/gate/MEASURED-RED-IS-TOLD.ts

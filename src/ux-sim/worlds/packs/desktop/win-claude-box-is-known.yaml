@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-CLAUDE-BOX-IS-KNOWN
+    module: src/ux-sim/sim-world/desktop/win-claude-box-is-known.ts

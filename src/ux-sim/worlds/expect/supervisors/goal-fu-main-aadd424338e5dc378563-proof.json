@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-AADD424338E5DC378563-PROOF": {
+      "expect": "green",
+      "greenSince": "f57346a6a775 and verified on main",
+      "reason": "The fleet selector filters completed evidence, skipped, taken and green cells, preserves planned evidence, and orders P0 land repairs first; limits and repeated input are deterministic."
+    }
+  }
+}

@@ -10,7 +10,7 @@ import { grant, grantLlm, meterHost, reclaimExpired, release } from './alloc.js'
 import type { AllocUsageSnapshot } from './fold.js';
 import { allocSummaryLine, budgetView, byPeriod, byPurpose, byWho, foldAllocations, meteringKpi, providerRows, topConsumers } from './fold.js';
 import { proxySeatIdentity, resolveCallerIdentity, resolvePurpose } from './identity.js';
-import { DEFAULT_ALLOC_POLICY, effectivePolicy, inCutWindow, kstDay, mergePolicy } from './policy.js';
+import { cutReservePct, DEFAULT_ALLOC_POLICY, effectivePolicy, inCutWindow, kstDay, mergePolicy } from './policy.js';
 import { adviseBudget } from './advisor.js';
 import { reconcileMetering } from './reconcile.js';
 
@@ -164,6 +164,58 @@ describe('policy — data on the ledger, defaults only as fallback', () => {
     expect(inCutWindow(DEFAULT_ALLOC_POLICY, new Date('2026-11-26T21:29:00Z'))).toBe(true); // 06:29 KST
     expect(inCutWindow(DEFAULT_ALLOC_POLICY, new Date('2026-11-26T21:30:00Z'))).toBe(false); // 06:30 KST
     expect(kstDay(new Date('2026-11-26T15:00:00Z'))).toBe('2026-11-27');
+  });
+  test('cutReservePct follows actual release use, preserves last value when unreadable, and clears between runs', () => {
+    const ledgerPath = join(dir, 'reserve-test', 'events.jsonl');
+    const cutTime = new Date('2026-11-26T18:30:00.000Z'); // 03:30 KST
+    const snapAt = (codex: number | null, orLeft = 893): AllocUsageSnapshot => ({
+      ts: cutTime.getTime(),
+      accounts: [
+        { provider: 'codex', account: 'team', usedPercent: codex, status: codex === null ? 'error' : 'ok' },
+        { provider: 'openrouter', account: 'main', usedPercent: null, leftUsd: orLeft, status: 'ok' },
+      ],
+    });
+    const d = (s: AllocUsageSnapshot | null, readReleaseUsePct?: () => number | null | undefined) =>
+      ({ path: ledgerPath, now: () => cutTime, snapshot: () => s, ...(readReleaseUsePct ? { readReleaseUsePct } : {}), env: { ELANOUS_TRACK: 'TC' }, cwd: '/tmp' });
+
+    // No release running at 03:30 KST -> 0% reserved, full allocation usable
+    expect(cutReservePct({ rows: [], snap: snapAt(80), provider: 'codex', stateKey: ledgerPath })).toEqual({ reservePct: 0, unreadable: false });
+    const earlierWork = grantLlm({ provider: 'codex', purpose: 'work' }, { ...d(snapAt(80)), now: () => new Date(cutTime.getTime() - 2) });
+    expect(earlierWork.mode).toBe('granted');
+    release(earlierWork.id, null, { ...d(snapAt(80)), now: () => new Date(cutTime.getTime() - 1) });
+
+    // Release starts at 70%; without per-release measurement, account-wide delta (76%) is not attributed to the release
+    const cut = grantLlm({ provider: 'codex', purpose: 'cut' }, d(snapAt(70)));
+    const activeRows = foldAllocations(readResourceLedger(ledgerPath), cutTime);
+    const accountOnly = cutReservePct({ rows: activeRows, snap: snapAt(76), provider: 'codex', stateKey: ledgerPath });
+    expect(accountOnly.reservePct).toBe(0);
+    expect(accountOnly.unreadable).toBe(true);
+    expect(accountOnly.alert).toContain('account figure 76%');
+
+    // Per-release measurement sets reserve to actual release use (6%); persists to disk for repeated/multi-process reads
+    expect(cutReservePct({ rows: activeRows, snap: snapAt(76), provider: 'codex', stateKey: ledgerPath, readReleaseUsePct: () => 6 })).toEqual({ reservePct: 6, unreadable: false });
+    expect(cutReservePct({ rows: activeRows, snap: snapAt(76), provider: 'codex', stateKey: ledgerPath, readReleaseUsePct: () => 6 })).toEqual({ reservePct: 6, unreadable: false });
+
+    // Unreadable snapshot -> keeps last 6% and alerts owner
+    const unreadable = cutReservePct({ rows: activeRows, snap: null, provider: 'codex', stateKey: ledgerPath });
+    expect(unreadable.reservePct).toBe(6);
+    expect(unreadable.unreadable).toBe(true);
+    expect(unreadable.alert).toContain('owner: OP');
+
+    // Throwing reader -> keeps last 6% and alerts owner
+    const threw = cutReservePct({ rows: activeRows, snap: snapAt(80), provider: 'codex', stateKey: ledgerPath, readReleaseUsePct: () => { throw new Error('boom'); } });
+    expect(threw.reservePct).toBe(6);
+    expect(threw.unreadable).toBe(true);
+    expect(threw.alert).toContain('owner: OP');
+
+    // Release finishes -> between runs reserve returns to 0%
+    release(cut.id, null, d(snapAt(76)));
+    const afterRows = foldAllocations(readResourceLedger(ledgerPath), cutTime);
+    expect(cutReservePct({ rows: afterRows, snap: snapAt(76), provider: 'codex', stateKey: ledgerPath })).toEqual({ reservePct: 0, unreadable: false });
+    expect(cutReservePct({ rows: afterRows, snap: snapAt(80), provider: 'codex', stateKey: ledgerPath, readReleaseUsePct: () => 10 })).toEqual({ reservePct: 0, unreadable: false });
+    const workAfterRelease = grantLlm({ provider: 'codex', purpose: 'work' }, d(snapAt(80), () => 10));
+    expect(workAfterRelease.mode).toBe('granted');
+    expect(workAfterRelease.resource).toMatchObject({ provider: 'codex' });
   });
 });
 

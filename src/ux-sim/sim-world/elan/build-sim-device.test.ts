@@ -31,7 +31,8 @@ test('elan device does not invent a cause for an unreferenced organ request', as
   try {
     const device = await simWorldDevices[0]!.create({ universeRoot } as SimWorldScenarioContext);
     const text = readFileSync(join(REPO_ROOT, 'src/ux-sim/elan-sim/scenes/tc-super-agent/TC-MAIL-TO-GOAL.yaml'), 'utf8');
-    const receipt = await device.run(parseElanSimScene(text).scene!);
+    const parsed = parseElanSimScene(text).scene!;
+    const receipt = await device.run({ ...parsed, ticks: parsed.ticks.map(t => ({ ...t, mail: t.mail?.map(({ refs: _refs, ...m }) => m) })) });
     expect(receipt.verdict).toBe('fail');
     expect(receipt.ticks.flatMap(t => t.events.filter(e => e.row === 'fleet-goal'))).toEqual([]);
   } finally {

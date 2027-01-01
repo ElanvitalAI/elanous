@@ -10,11 +10,7 @@ import { simWorldFailure, type SimWorldScenario } from '../types.js';
 const repo = resolve(import.meta.dir, '../../../..');
 const remedy = 'apps/desktop/src/doctor-remedy.ts';
 
-function invokeGate(
-  cwd: string,
-  changed: ReadonlySet<string>,
-  runTscCmd?: (cmd: string) => { ran: boolean; exitCode?: number; out: string },
-) {
+function invokeGate(cwd: string, changed: ReadonlySet<string>) {
   const lines: string[] = [];
   const exits: number[] = [];
   const tscPath = join(repo, 'node_modules/typescript/bin/tsc');
@@ -27,7 +23,6 @@ function invokeGate(
       resolveTscScript: () => tscPath,
       withSlot: (_kind, _label, fn) => fn(),
       narrowPwaEnv: true,
-      ...(runTscCmd ? { runTscCmd } : {}),
       log: (line) => lines.push(line),
       warn: (line) => lines.push(line),
       error: (line) => lines.push(line),
@@ -104,28 +99,25 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return simWorldFailure(`Expected kit-only real gate PASS, got exits=${JSON.stringify(kitGate.exits)}: ${kitGate.joined}`, 'kit-only gate failed');
     }
 
-    const importerGate = invokeGate(tree, new Set(['src/platform/win-node-install.ts', 'src/cli/doctor-cli.ts']), () => ({
-      ran: true, exitCode: 2, out: missingOverlay.output,
-    }));
+    // The gate starts the compiler itself on the tree as it stands: first without the remedy, then with a broken one.
+    unlinkSync(join(tree, remedy));
+    const importerGate = invokeGate(tree, new Set(['src/platform/win-node-install.ts', 'src/cli/doctor-cli.ts']));
     ctx.recorder.event('importer-missing-remedy-gate', { exits: importerGate.exits });
     if (!importerGate.exits.includes(1) || !importerGate.joined.includes('TS2307')) {
-      return simWorldFailure(`Expected gate failure for missing remedy in changed importers, got exits=${JSON.stringify(importerGate.exits)}`, 'importer gate passed missing remedy');
+      return simWorldFailure(`Expected gate failure for missing remedy in changed importers, got exits=${JSON.stringify(importerGate.exits)}: ${importerGate.joined}`, 'importer gate passed missing remedy');
     }
 
-    const outsideGate = invokeGate(tree, new Set([kit]), () => ({
-      ran: true, exitCode: 2, out: missingOverlay.output,
-    }));
+    const outsideGate = invokeGate(tree, new Set([kit]));
     ctx.recorder.event('kit-outside-changed-gate', { exits: outsideGate.exits });
     if (outsideGate.exits.includes(1) || !outsideGate.joined.includes('src/platform/win-node-install.ts')) {
-      return simWorldFailure(`Expected touch-clean warning for outside-changed diagnostics, got exits=${JSON.stringify(outsideGate.exits)}`, 'outside-changed policy mismatch');
+      return simWorldFailure(`Expected touch-clean warning for outside-changed diagnostics, got exits=${JSON.stringify(outsideGate.exits)}: ${outsideGate.joined}`, 'outside-changed policy mismatch');
     }
 
-    const remedyGate = invokeGate(tree, new Set([remedy]), () => ({
-      ran: true, exitCode: 2, out: brokenOverlay.output,
-    }));
+    writeFileSync(join(tree, remedy), `${source}\nconst broken: number = "bad";\n`);
+    const remedyGate = invokeGate(tree, new Set([remedy]));
     ctx.recorder.event('remedy-type-error-gate', { exits: remedyGate.exits });
     if (!remedyGate.exits.includes(1) || !remedyGate.joined.includes('TS2322')) {
-      return simWorldFailure(`Expected gate failure for TS2322 in doctor-remedy.ts, got exits=${JSON.stringify(remedyGate.exits)}`, 'remedy gate passed TS2322');
+      return simWorldFailure(`Expected gate failure for TS2322 in doctor-remedy.ts, got exits=${JSON.stringify(remedyGate.exits)}: ${remedyGate.joined}`, 'remedy gate passed TS2322');
     }
 
     return { ok: true };

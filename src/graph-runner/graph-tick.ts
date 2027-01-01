@@ -8,7 +8,7 @@ import { peerEditRunGate } from '../nexus/api/graph-peer-edit.js';
 import { observeModelInputTokens } from '../harness/model-input-observation.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { DecisionLedger } from '../decisions/decision-ledger.js';
-import { latestGraphRun, findGraphRuns, runGraph, type GraphRunOptions, type GraphRunState } from './runner.js';
+import { latestGraphRun, findGraphRun, runGraph, type GraphRunOptions, type GraphRunState } from './runner.js';
 import { createDesignGenRegistry } from './capability-providers/design-gen-registry.js';
 import { claimGraphTriggerDispatchLease, GRAPH_TRIGGER_DISPATCH_LEASE_MS, GRAPH_TRIGGER_DISPATCH_RENEWAL_DIVISOR,
   getGraphTriggerDispatchBinding, releaseGraphTriggerDispatchLease, renewGraphTriggerDispatchLease,
@@ -107,9 +107,9 @@ export async function graphTick(path: string, options: GraphTickOptions = {}): P
   if (options.deps?.root && priorBinding && resolve(root) !== resolve(priorBinding.stateRoot))
     throw new Error(`graph trigger dispatch binding conflict: ${triggerId}/${dedupeKey}`);
   const observedLatest = priorBinding
-    ? findGraphRuns({ graphId, runId: priorBinding.runId }, boundRoot).runs[0] ?? null
+    ? findGraphRun(graphId, priorBinding.runId, boundRoot)
     : options.resumeRunId
-      ? findGraphRuns({ graphId, runId: options.resumeRunId }, boundRoot).runs[0] ?? null
+      ? findGraphRun(graphId, options.resumeRunId, boundRoot)
       : latestGraphRun(graphId, boundRoot);
   if (options.resumeRunId && !observedLatest) throw new Error(`graph run not found: ${graphId}/${options.resumeRunId}`);
   const suggestedRunId = priorBinding?.runId ?? (observedLatest && (observedLatest.status === 'running' || observedLatest.status === 'awaiting-approval')
@@ -137,7 +137,7 @@ export async function graphTick(path: string, options: GraphTickOptions = {}): P
     if (current.graphId !== graphId) throw new Error(`graph id changed during tick: ${graphId} -> ${current.graphId}`);
     const latest = leaseClaim.lease.runId === tickId && !priorBinding && !leaseClaim.existingBinding
       ? latestGraphRun(graphId, executionRoot)
-      : findGraphRuns({ graphId, runId: leaseClaim.lease.runId }, executionRoot).runs[0] ?? null;
+      : findGraphRun(graphId, leaseClaim.lease.runId, executionRoot);
     if (options.resumeRunId && !latest) throw new Error(`graph run not found: ${graphId}/${options.resumeRunId}`);
     const legacyApprovalNeedsReissue = latest?.status === 'awaiting-approval' && !!latest.pending &&
       !latest.pending.inputSha256 && !latest.growthPark;

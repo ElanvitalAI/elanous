@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-54652-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The merged brain-door test runs and a land tick requires a same-head green receipt."
+    }
+  }
+}

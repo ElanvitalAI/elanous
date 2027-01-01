@@ -126,6 +126,24 @@ test('compact AppShell reserves space for retained tabs and more, wide shell has
   expect(tree!.root.findByType('main').props.className).toBe('flex-1 overflow-auto min-w-0');
 });
 
+test('the start page and the chat have no bar at the top; what it held stands behind More', () => {
+  const config = { baseUrl: '', token: '', provider: '' };
+  const daemon = { config, client: new DaemonClient(config), sessionId: 's', setSessionId() {}, setConfig() {} };
+  const page = () => mount(createElement(DaemonContext.Provider, { value: daemon }, createElement(ThemeProvider, null,
+    createElement(AppShell, { activity: { kind: 'quiet' }, children: createElement('p', null, 'body') }))));
+  for (const at of ['/', '/chat']) {
+    pathname = at;
+    expect(page().findAllByType('header')).toHaveLength(0);
+    const more = open('More'), held = more.findByProps({ 'data-elanous-more-bar': true });
+    expect(held.findAllByProps({ 'aria-label': 'Quick settings' })).not.toEqual([]);
+    expect(held.findAllByType('button').some((node) => node.children.join('') === 'Wide view')).toBe(true);
+    act(() => tree!.unmount());
+  }
+  pathname = '/rooms';
+  expect(page().findAllByType('header')).toHaveLength(1);
+  expect(open('More').findAllByProps({ 'data-elanous-more-bar': true })).toHaveLength(0);
+});
+
 test('active group follows retained direct and nested routes, including more', () => {
   pathname = '/live-run/adaptive';
   mount();
@@ -144,7 +162,7 @@ test('retained more sheet groups files and settings without retired operations r
   const settings = more.findByProps({ 'aria-label': 'Settings' });
   expect(settings.findAllByType('a').map((node) => node.props.href)).toEqual(['/settings', '/credentials']);
   const files = more.findByProps({ 'aria-label': 'Files' });
-  expect(files.findAllByType('a').map((node) => node.props.href)).toEqual(['/vault', '/voice-notes']);  // Source: files group = /vault + /voice-notes — sidebar-nav-items.ts:121 (#37485).
+  expect(files.findAllByType('a').map((node) => node.props.href)).toEqual(['/saved', '/vault', '/voice-notes']);  // Source: files group = /vault + /voice-notes — sidebar-nav-items.ts:121 (#37485).
   expect(more.findAllByType('h2').map((node) => node.children.join(''))).toEqual(['Files', 'Settings']);  // Source: group headings render when files group has 2 visible items — MobileBottomTabs.tsx:115 (#37485).
   expect(more.findAllByType('a').map((node) => node.props.href)).not.toContain('/ops/release');
   act(() => tree!.unmount());
@@ -167,9 +185,9 @@ test('single visible item navigates directly without a sheet, and role/Labs hide
   expect(tree!.root.findAllByProps({ role: 'dialog' })).toHaveLength(0);
   // EDITOR-NAV-PUBLIC: 만들기 = 터미널 ⊕ 편집기 — 둘이라 시트로 연다(역할을 안 고른 기기에도 편집기가 보인다).
   expect(open('Build').findAllByType('a').map((node) => node.props.href)).toEqual(['/term', '/editor']);
-  act(() => tree!.root.findByProps({ 'aria-label': 'Close menu', className: 'rounded-md p-2' }).props.onClick());
+  act(() => tree!.root.findByProps({ 'aria-label': 'close menu', className: 'rounded-md p-2' }).props.onClick());
   const more = open('More');
-  expect(more.findAllByType('section').map((node) => node.props['aria-label'])).toEqual(['Settings']);
+  expect(more.findAllByType('section').map((node) => node.props['aria-label'])).toEqual(['Files', 'Settings']);
   expect(more.findAllByType('a').map((node) => node.props.href)).toContain('/settings');
   expect(more.findAllByType('a').map((node) => node.props.href)).not.toContain('/ops/release');
   act(() => tree!.unmount());
@@ -180,16 +198,16 @@ test('single visible item navigates directly without a sheet, and role/Labs hide
   expect(tree!.root.findByProps({ role: 'dialog' }).findAllByType('a').map((node) => node.props.href)).toEqual(['/term', '/editor', '/apps', '/design']);
   act(() => { store.set(NAV_SHOW_HIDDEN_KEY, '1'); window.dispatchEvent(new Event(NAV_PREFS_EVENT)); });
   expect(tree!.root.findByProps({ role: 'dialog' }).findAllByType('a').map((node) => node.props.href)).not.toContain('/control');
-  act(() => tree!.root.findByProps({ role: 'dialog' }).findByProps({ 'aria-label': 'Close menu', className: 'rounded-md p-2' }).props.onClick());
+  act(() => tree!.root.findByProps({ role: 'dialog' }).findByProps({ 'aria-label': 'close menu', className: 'rounded-md p-2' }).props.onClick());
   expect(open('More').findAllByType('a').map((node) => node.props.href)).not.toContain('/control');
 });
 
-test('sidebar renders the files group heading and collapse toggle for two visible items', () => {
+test('sidebar renders the files group heading and collapse toggle for several visible items', () => {
   mount(createElement(SidebarNav));
   const files = tree!.root.findByProps({ 'aria-label': 'Files' });
   expect(files.findAllByType('button')).toHaveLength(1);  // Source: collapse toggle appears when group has >1 visible item — SidebarNav.tsx:151 (#37485).
-  expect(files.findAllByType('a').map((node) => node.props.href)).toEqual(['/vault', '/voice-notes']);  // Source: files group = /vault + /voice-notes — sidebar-nav-items.ts:121 (#37485).
-  expect(files.findAllByType('a')[0]!.children.filter((child) => child === 'Obsidian notes')).toHaveLength(1);
-  expect(files.findAllByType('a')[0]!.findAllByType('svg')).toHaveLength(1);
+  expect(files.findAllByType('a').map((node) => node.props.href)).toEqual(['/saved', '/vault', '/voice-notes']);  // Source: files group = /saved + /vault + /voice-notes — sidebar-nav-items.ts:121 (#37485).
+  expect(files.findAllByType('a')[1]!.children.filter((child) => child === 'Obsidian notes')).toHaveLength(1);
+  expect(files.findAllByType('a')[1]!.findAllByType('svg')).toHaveLength(1);
   expect(files.findAll((node) => node.children.includes('Files')).length).toBeGreaterThan(0); // 출처: #37485 — sidebar-nav-items.ts files 그룹(/vault + /voice-notes) 라벨 'Files'
 });

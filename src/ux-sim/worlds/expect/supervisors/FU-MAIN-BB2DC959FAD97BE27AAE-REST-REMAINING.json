@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-BB2DC959FAD97BE27AAE-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-BB2DC959FAD97BE27AAE-REST-REMAINING",
+      "reason": "The original release must-land scene runs successfully twice in the same universe folder."
+    }
+  }
+}

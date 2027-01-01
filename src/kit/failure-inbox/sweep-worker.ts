@@ -28,7 +28,7 @@ export function runFailureSweep(root: string, now: number): Promise<Report> {
         const saved = readJson<Report & { at: string }>(join(root, 'failure-inbox-sweep.json'));
         const current = saved?.at === new Date(now).toISOString() ? saved : null;
         const processed = current?.processed ?? 0, eligible = current?.eligible ?? 0;
-        resolve({ status: 'partial', processed, eligible, open: current?.open ?? 0, skipped: current?.skipped ?? 0,
+        resolve({ status: 'partial', processed, eligible, open: current?.open ?? 0, skipped: current?.skipped ?? 0, over: current?.over ?? 0,
           elapsedMs: budgetMs, goalQueue: current?.goalQueue ?? null, line: `sweep: partial ${processed}/${current ? eligible : '?'} (wall budget)` });
       } else if (code === 0 && report) resolve(report);
       else reject(Error(`Failure sweep worker exited without a report (${signal ?? code})`));

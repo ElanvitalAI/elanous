@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: A-REFUSED-CELL-IS-COUNTED, module: src/ux-sim/sim-world/supervisors/A-REFUSED-CELL-IS-COUNTED.ts }

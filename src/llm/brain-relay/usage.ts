@@ -17,6 +17,8 @@ export interface RelayUsageRow {
   usageMissing: number;
   capsules: number;
   p50Ms: number | null;
+  /** turns per HQ account that answered («?» = the row names none) */
+  accounts: Record<string, number>;
 }
 export interface RelayUsage { sinceMs: number; rows: RelayUsageRow[]; refusals: Record<string, number>; closed: number }
 
@@ -34,9 +36,10 @@ export function summarizeRelayAudit(rows: readonly RelayAuditRow[], sinceMs: num
     if (row.outcome === 'refused') refusals[row.code ?? 'refused'] = (refusals[row.code ?? 'refused'] ?? 0) + 1;
     if (!row.backend) continue;
     let b = by.get(row.backend);
-    if (!b) { b = { r: { backend: row.backend, turns: 0, ok: 0, errors: 0, refused: 0, toolCalls: 0, inputTokens: 0, outputTokens: 0, usageMissing: 0, capsules: 0, p50Ms: null }, ms: [], caps: new Set() }; by.set(row.backend, b); }
+    if (!b) { b = { r: { backend: row.backend, turns: 0, ok: 0, errors: 0, refused: 0, toolCalls: 0, inputTokens: 0, outputTokens: 0, usageMissing: 0, capsules: 0, p50Ms: null, accounts: {} }, ms: [], caps: new Set() }; by.set(row.backend, b); }
     if (row.outcome === 'refused') { b.r.refused++; continue; }
     b.r.turns++;
+    b.r.accounts[row.account ?? '?'] = (b.r.accounts[row.account ?? '?'] ?? 0) + 1;
     if (row.outcome === 'ok') { b.r.ok++; b.ms.push(row.ms); } else b.r.errors++;
     b.r.toolCalls += row.toolCalls ?? 0;
     // a turn with no reported usage is counted as missing — never folded in as a real 0
@@ -68,6 +71,8 @@ export function relayUsageLines(u: RelayUsage, windowLabel: string): string[] {
   for (const r of u.rows) out.push(`  ${r.backend.padEnd(8)} ${String(r.turns).padStart(5)} ${`${r.ok}/${r.errors}`.padStart(7)} ${String(r.refused).padStart(8)} ${String(r.toolCalls).padStart(6)} ${`${r.inputTokens}/${r.outputTokens}${r.usageMissing ? '+?' : ''}`.padStart(14)} ${String(r.capsules).padStart(9)}  ${r.p50Ms === null ? '-' : `${(r.p50Ms / 1000).toFixed(1)}s`}`);
   const ref = Object.entries(u.refusals).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(' · ');
   if (ref) out.push(`  refused: ${ref}`);
+  const who = u.rows.filter(r => Object.keys(r.accounts).some(a => a !== '?')).map(r => `${r.backend} ${Object.entries(r.accounts).map(([a, n]) => `${a} ${n}`).join(', ')}`).join(' · ');
+  if (who) out.push(`  accounts: ${who}`);
   const missing = u.rows.filter(r => r.usageMissing).map(r => `${r.backend} ${r.usageMissing}`).join(' · ');
   if (missing) out.push(`  +? = turns with no reported usage (tokens unknown, totals are a lower bound): ${missing}`);
   if (u.closed) out.push(`  sessions closed (idle · close): ${u.closed}`);

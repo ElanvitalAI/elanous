@@ -11,7 +11,8 @@ import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 export { browserDeviceLane };
 
-const LINE = 'REVIEW fleet unavailable for device-BROWSER';
+const LINE = 'REVIEW fleet unavailable for review';
+const DEVICE_LINE = 'REVIEW fleet unavailable for device-BROWSER';
 
 type DailyMatrixRow = {
   readonly failureCell: { readonly id: string; readonly status: string } | null;
@@ -58,7 +59,7 @@ function tick(root: string, atMs: number, deviceTopics: readonly string[]) {
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-FAIL-STRUCT-40DF513603014A32EEE9-2089-PROOF',
-  title: 'An open device-BROWSER shortage is recorded once and not recounted on the next tick',
+  title: 'Device waits do not create outages; an open review shortage is recorded once',
   async run(ctx) {
     const laneOutcome = await browserDeviceLane[0]!.run(ctx);
     if (!laneOutcome.ok) return laneOutcome;
@@ -68,12 +69,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const root = join(ctx.universeRoot, 'recovery');
     const t0 = Date.parse('2026-12-22T12:00:00Z');
     tick(root, t0, deviceTopics);
-    const first = reviewFleet(root, t0, null, 0, () => ({ review: [], judge: [] }));
+    const waiting = reviewFleet(root, t0, null, 0, () => ({ review: [], judge: [] }));
+    if (!waiting) return simWorldFailure('no wait act', 'Judge sign did not ask the review fleet');
+    await waiting.act();
+    if (failures(root).some(f => f.line === DEVICE_LINE || f.line === LINE))
+      return simWorldFailure('wait opened incident', 'Device evidence alone created a fleet incident');
+    // source: #60957
+    const waits = [{ since: new Date(t0 - 120 * 60_000).toISOString() }];
+    const first = reviewFleet(root, t0, waits, 0, () => ({ review: [], judge: [] }));
     if (!first) return simWorldFailure('no fleet act', 'Judge sign did not ask the review fleet');
     await first.act();
     const opened = failures(root).filter(f => f.line === LINE);
     tick(root, t0 + 60_000, deviceTopics);
-    const second = reviewFleet(root, t0 + 60_000, null, 0, () => ({ review: [], judge: [] }));
+    const second = reviewFleet(root, t0 + 60_000, waits, 0, () => ({ review: [], judge: [] }));
     if (!second) return simWorldFailure('no second act', 'The next tick dropped the same device topic');
     await second.act();
     const again = failures(root).filter(f => f.line === LINE);
@@ -84,8 +92,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       again: again.map(f => f.count),
     });
     if (opened.length !== 1 || opened[0]!.count !== 1 || again.length !== 1 || again[0]!.count !== 1 ||
-      JSON.stringify(persisted.deviceTopics) !== JSON.stringify(deviceTopics))
-      return simWorldFailure(JSON.stringify({ opened, again, deviceTopics: persisted.deviceTopics }), 'device-BROWSER did not create one stable count=1 incident or lost deviceTopics');
+      failures(root).some(f => f.line === DEVICE_LINE) || JSON.stringify(persisted.deviceTopics) !== JSON.stringify(deviceTopics))
+      return simWorldFailure(JSON.stringify({ opened, again, deviceTopics: persisted.deviceTopics }), 'Review shortage was not stable, device outage was invented, or deviceTopics were lost');
     return { ok: true };
   },
 }];

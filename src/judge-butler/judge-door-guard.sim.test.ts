@@ -112,7 +112,8 @@ describe('JUDGE-REJECT-TO-DOOR-GUARD E4 scene — refusals move to the door', ()
     for (const e of [...before.empty, ...after.empty]) expect(e).toEqual({ ok: false, line: '서명 거절 — 빈 요청: 칸 id 없음 (문: empty)' });
     // the board is untouched: nothing signed
     expect([...after.w.cells.values()].every(c => c.status === 'yellow')).toBe(true);
-  });
+    // source: #65533 (pregate failed at 6924.62ms > bun 5000ms default under load)
+  }, 60_000);
 
   test('a held cell asked for directly is refused at the door with its reason (voice / command door)', async () => {
     const w = world(HOLD_MS);

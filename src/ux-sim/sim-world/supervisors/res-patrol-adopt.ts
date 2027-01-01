@@ -1,9 +1,11 @@
 import { basename, join, resolve } from 'node:path';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { adoptionCellGate, adoptionTick, latestAdoption, loadGraphAdoptionPolicy } from '../../../kit/ops-work/adoption.js';
-import type { OpsWorkEntry } from '../../../kit/ops-work/index.js';
+import { adoptionCellGate, adoptionFindings, adoptionTick, latestAdoption, legacyShimRows, liveRuns, loadGraphAdoptionPolicy, refViolations, replacedScripts, scanScriptRefs } from '../../../kit/ops-work/adoption.js';
+import { censusFindings, collectSightings, normalizeScriptPath, registeredPaths } from '../../../kit/ops-work/census.js';
+import { loadOpsWorkPolicy, type OpsWorkEntry } from '../../../kit/ops-work/index.js';
 import { runGraph } from '../../../graph-runner/runner.js';
 import { readResourceLedger } from '../../../resource-ledger/resource-ledger.js';
+import { listFires, listTriggers } from '../../../loops/trigger-ledger-read.js';
 import { openTriggerRegistry, promoteTrigger, readTriggerDecl, registerTrigger, rollbackTrigger, tickTriggers, type TriggerDecl } from '../../../loops/trigger-registry.js';
 import { runResPatrolWith, type PatrolRunDeps } from '../../../res-policy/patrol-run.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
@@ -91,7 +93,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const db = openTriggerRegistry(ctx.universeRoot);
     const schedule: string[] = [];
     const legacyExecutions: Array<{ at: string; path: string }> = [];
-    const graphRuns: Array<{ status: string; runId: string; nodes: number; finishedAt?: string }> = [];
+    const graphRuns: Array<{ status: string; runId: string; nodes: number; firstNodeId?: string; finishedAt?: string }> = [];
     let graphResult: Awaited<ReturnType<typeof runResPatrolWith>> | undefined;
     try {
       registerTrigger(db, declaration);
@@ -127,7 +129,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             },
           });
           const endedAt = run.finishedAt ?? run.nodes.at(-1)?.endedAt;
-          graphRuns.push({ status: run.status, runId, nodes: run.nodes.length, ...(endedAt ? { finishedAt: endedAt } : {}) });
+          graphRuns.push({ status: run.status, runId, nodes: run.nodes.length, firstNodeId: run.nodes[0]?.nodeId, ...(endedAt ? { finishedAt: endedAt } : {}) });
           return { status: run.status, runId };
         },
       }, { only: graphId });
@@ -153,6 +155,101 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const liveVerdict = adoptionCellGate(cell, id => latestAdoption(ledgerPath, id), policy, observedAt);
       ctx.recorder.event('adoption.live', { runs: graphRuns.length, legacyCalls: inWindow.length, replayDiff, verdict: liveVerdict, trigger: trigger.event });
       if (liveVerdict.need !== 'met') return fail('daily adoption gate', 'met', liveVerdict);
+
+      // Exercise production trigger-registry readers (discovery & routing), 24h run-ledger reader (liveRuns),
+      // legacy-execution reader (legacyShimRows + collectSightings), and negative cases for bypassing callers / legacy runs.
+      const windowStart = new Date(observedAt.getTime() - policy.detect.windowH * 3_600_000);
+      const regRow = listTriggers(db).find(r => r.graphId === graphId);
+      const fires = listFires(db, graphId, 20);
+      if (!regRow || regRow.stage !== 'live' || fires.length < 1) {
+        return fail('production trigger registry routing', { stage: 'live', minFires: 1 }, { regRow: regRow?.stage, fires: fires.length });
+      }
+      const graphRunObs = liveRuns(graphRoot, graphId, windowStart, observedAt);
+      if (graphRunObs.runs < 1 || !graphRunObs.lastRunAt) {
+        return fail('production liveRuns on graphRoot', { minRuns: 1, hasLastRunAt: true }, graphRunObs);
+      }
+
+      if (!liveRun.firstNodeId) return fail('graph node record', 'a recorded node ID', liveRun.firstNodeId);
+      const obsRoot = join(ctx.universeRoot, 'obs-prod');
+      const obsStepLedger = join(obsRoot, 'ops-graphs', `${graphId}.jsonl`);
+      const obsAdoptionLedger = join(obsRoot, 'ops-graphs', 'adoption.jsonl');
+      mkdirSync(join(obsRoot, 'ops-graphs'), { recursive: true });
+      writeFileSync(obsStepLedger, `${JSON.stringify({ at: observedAt.toISOString(), runId: liveRun.runId, nodeId: liveRun.firstNodeId, outcome: 'ok' })}\n`);
+      const prodRunsClean = liveRuns(obsRoot, graphId, windowStart, observedAt);
+      const prodLegacyClean = legacyShimRows(obsRoot, graphId, windowStart);
+      if (prodRunsClean.runs !== 1 || prodRunsClean.okRuns !== 1 || prodRunsClean.ledgerRuns !== 1 || prodRunsClean.ledgerRows !== 1 || prodLegacyClean !== 0) {
+        return fail('production clean readers', { runs: 1, okRuns: 1, ledgerRuns: 1, ledgerRows: 1, legacy: 0 }, { prodRunsClean, prodLegacyClean });
+      }
+      adoptionTick({
+        policy, now: observedAt, entries: [entry], declaredAt: () => now,
+        runs: (g, since) => liveRuns(obsRoot, g, since, observedAt),
+        legacy: (e, since) => ({ count: legacyShimRows(obsRoot, e.graphId, since), sources: [] }),
+        registered: e => listTriggers(db).some(t => t.graphId === e.graphId && t.stage === 'live'),
+      }, { stampPath: join(obsRoot, 'adoption-clean.stamp'), ledgerPath: obsAdoptionLedger, openKeys: () => [], raise: () => 'opened', resolve: () => {} });
+      const prodCleanVerdict = adoptionCellGate(cell, id => latestAdoption(obsAdoptionLedger, id), policy, observedAt);
+      if (prodCleanVerdict.need !== 'met') return fail('production clean adoption gate', 'met', prodCleanVerdict);
+
+      // Negative case 1: observed legacy execution via legacy-shim row + crontab sighting blocks adoption.
+      writeFileSync(obsStepLedger, `${JSON.stringify({ at: observedAt.toISOString(), runId: liveRun.runId, nodeId: liveRun.firstNodeId, outcome: 'ok' })}\n${JSON.stringify({ at: observedAt.toISOString(), runId: 'legacy-1', nodeId: liveRun.firstNodeId, caller: 'legacy-shim:cron', outcome: 'ok' })}\n`);
+      const prodLegacySeen = legacyShimRows(obsRoot, graphId, windowStart);
+      if (prodLegacySeen !== 1) return fail('production legacyShimRows observed', 1, prodLegacySeen);
+      const opsPolicy = loadOpsWorkPolicy();
+      const simHome = `/home/scene-${ctx.seed}`;
+      const simSeatState = `${simHome}/hq/seat-state`;
+      const legacyScript = `${simSeatState}/OP/tools/cron-res-patrol-8dbd.sh`;
+      const { sightings } = collectSightings({
+        crontab: () => `*/5 * * * * zsh ${legacyScript}`,
+        launchd: () => [],
+        processes: () => '',
+      }, opsPolicy, simHome);
+      const legacySighting = sightings.filter(s => normalizeScriptPath(s.path, simHome) === legacyScript);
+      if (legacySighting.length !== 1) return fail('production legacy sighting discovery', 1, sightings);
+      const legacyObservedAt = new Date(observedAt.getTime() + 1000);
+      const legacyTick = adoptionTick({
+        policy, now: legacyObservedAt, entries: [entry], declaredAt: () => now,
+        runs: (g, since) => liveRuns(obsRoot, g, since, legacyObservedAt),
+        legacy: (e, since) => {
+          const shim = legacyShimRows(obsRoot, e.graphId, since);
+          const count = (shim ?? 0) + legacySighting.length;
+          return { count, knownCount: count, sources: [...(shim ? [`legacy-shim×${shim}`] : []), ...legacySighting.map(s => `${s.source}:${s.path}`)] };
+        },
+        registered: e => listTriggers(db).some(t => t.graphId === e.graphId && t.stage === 'live'),
+      }, { stampPath: join(obsRoot, 'adoption-legacy.stamp'), ledgerPath: obsAdoptionLedger, openKeys: () => [], raise: () => 'opened', resolve: () => {} });
+      const legacyBlockedVerdict = adoptionCellGate(cell, id => latestAdoption(obsAdoptionLedger, id), policy, legacyObservedAt);
+      const legacyFindings = adoptionFindings({
+        policy, now: legacyObservedAt, entries: [entry], declaredAt: () => now,
+        runs: (g, since) => liveRuns(obsRoot, g, since, legacyObservedAt),
+        legacy: (e, since) => {
+          const shim = legacyShimRows(obsRoot, e.graphId, since);
+          const count = (shim ?? 0) + legacySighting.length;
+          return { count, knownCount: count, sources: [...(shim ? [`legacy-shim×${shim}`] : []), ...legacySighting.map(s => `${s.source}:${s.path}`)] };
+        },
+        registered: e => listTriggers(db).some(t => t.graphId === e.graphId && t.stage === 'live'),
+      });
+      if (legacyTick.rows !== 1 || legacyBlockedVerdict.need !== 'missing' || !legacyFindings.findings.some(f => f.kind === 'legacy-live')) {
+        return fail('negative observed legacy execution', { need: 'missing', kind: 'legacy-live' }, { legacyTick, legacyBlockedVerdict, findings: legacyFindings.findings });
+      }
+
+      // Negative case 2: bypassing caller in repo code and in crontab census.
+      const scripts = new Set(replacedScripts([entry]).keys());
+      const bypassRefs = scanScriptRefs([{ path: 'src/bypass-caller.ts', text: `run("{seatState}/OP/tools/${oldPath}");\n` }], scripts, policy);
+      const bypassVerdict = refViolations(bypassRefs, policy, observedAt);
+      if (bypassVerdict.unallowed.length !== 1 || bypassVerdict.unallowed[0]?.script !== oldPath) {
+        return fail('negative bypassing caller refViolations', { unallowed: 1, script: oldPath }, bypassVerdict);
+      }
+      const known = registeredPaths([entry], opsPolicy, { seatState: simSeatState, home: simHome }, null);
+      const bypassCensus = censusFindings(sightings, known, opsPolicy);
+      if (bypassCensus.length !== 1 || bypassCensus[0]?.path !== legacyScript) {
+        return fail('negative bypassing caller census', { count: 1, path: legacyScript }, bypassCensus);
+      }
+      ctx.recorder.event('adoption.production_readers', {
+        graphRootRuns: graphRunObs.runs,
+        prodCleanRuns: prodRunsClean.okRuns,
+        legacyBlocked: legacyBlockedVerdict.need,
+        bypassUnallowed: bypassVerdict.unallowed.length,
+        bypassCensus: bypassCensus.length,
+      });
+
       return { ok: true };
     } finally {
       db.close();

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66867-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-66867-PROOF",
+      "reason": "Personal action discovery and disk envelope validation run together through win actions."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HELD-SERVER-EMPTIES-ITS-BIN
+    module: src/ux-sim/sim-world/supervisors/HELD-SERVER-EMPTIES-ITS-BIN.ts

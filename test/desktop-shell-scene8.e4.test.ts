@@ -1,6 +1,6 @@
 // DESKTOP-SHELL-1 scene 8 (0.4.3 · 내부 문서 `DESKTOP-APP` §5 1주 #8 · §4b S scale) — E4 proof.
 //
-// S scale: no seats, no loop agents, no seat-state — one fresh state root holding only what els and the card store write.
+// S scale: no seats, no loop agents, no seat-state — one fresh state root holding els, its watchdog beat, and the card store.
 // Parts: a real els server (synthetic CLI pane on a fake PTY) ⊕ the Nexus Agents route (createElsAgentsRoute over the real
 // federated `els ls`) ⊕ the shell's terminal (the libghostty surface the desktop window and PWA /term draw with).
 //   desktop run: the terminal attaches to the pane → a dangerous line (`rm -rf build`) reaches the els control door → the door
@@ -145,9 +145,9 @@ describe('DESKTOP-SHELL-1 scene 8 — S scale: window · terminal · one approva
   test('desktop window and PWA-only runs approve the held line once with identical els writes and audit lines', async () => {
     const desktop = await scenario(true);
     const pwa = await scenario(false);
-    // S scale: the state root holds only els and the card store — no seat-state, no loop state.
-    expect(desktop.stateEntries).toEqual(['els', 'hitl']);
-    expect(pwa.stateEntries).toEqual(['els', 'hitl']);
+    // S scale: els, its watchdog beat, and the card store — no seat-state, no loop state.
+    expect(desktop.stateEntries).toEqual(['els', 'hitl', 'watchdog-plane']);
+    expect(pwa.stateEntries).toEqual(['els', 'hitl', 'watchdog-plane']);
     expect(desktop.card).toMatchObject({ approved: true, surface: 'desktop', by: 'desktop:owner-bearer' });
     // The door lines: the approved intent, then the executed result — the text only as its length and sha256.
     expect(desktop.doorLines.map(line => [line.result, line.danger])).toEqual([['executing', 'approved'], ['executed', 'approved']]);

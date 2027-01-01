@@ -26,6 +26,7 @@ import { NexusEventBus } from '../../../../../src/nexus/api/event-bus';
 import { routeRequest } from '../../../../../src/nexus/api/http-server';
 import { createDevProxyRuntimeRef } from '../../../../../src/nexus/api/admin-dev-proxy';
 import { defaultGraphsDir } from '../../../../../src/self-implement/graph-templates';
+import { oldFormText } from '../../../../../src/graph-v2/graph-document';
 
 describe('editor sharing boundary', () => {
   test('existing create/update save payloads, version result and error mapping are preserved', async () => {
@@ -55,7 +56,8 @@ describe('editor sharing boundary', () => {
     const prior = process.env.ELANOUS_STATE_DIR;
     process.env.ELANOUS_STATE_DIR = rootDir;
     mkdirSync(join(rootDir, 'graphs'), { recursive: true });
-    const yaml = readFileSync(join(defaultGraphsDir(), 'research-loop.yaml'), 'utf8').replace(/^graph_id:.*$/m, 'graph_id: mine');
+    const researchLoopFile = join(defaultGraphsDir(), 'research-loop.yaml');
+    const yaml = oldFormText(readFileSync(researchLoopFile, 'utf8'), researchLoopFile).replace(/^graph_id:.*$/m, 'graph_id: mine');
     writeFileSync(join(rootDir, 'graphs', 'mine.yaml'), yaml);
     const requests: string[] = [];
     let rejectGrant = false;
@@ -93,10 +95,10 @@ describe('editor sharing boundary', () => {
       act(() => { root = create(<GraphShareControl {...props} />); });
       expect(root!.root.findAllByProps({ role: 'note' })).toHaveLength(0);
       act(() => {
-        root!.root.findByProps({ 'aria-label': '공유용 그래프 토큰' }).props.onChange({ target: { value: token } });
-        root!.root.findByProps({ 'aria-label': '공유 권한' }).props.onChange({ target: { value: 'edit' } });
+        root!.root.findByProps({ 'aria-label': 'Token for sharing this graph' }).props.onChange({ target: { value: token } });
+        root!.root.findByProps({ 'aria-label': 'What they may do' }).props.onChange({ target: { value: 'edit' } });
       });
-      expect(root!.root.findByProps({ role: 'note' }).children.join('')).toBe('상대가 바꾼 그래프를 실행하면 상대 명령이 이 기계에서 돈다 — 실행 전 승인 필요');
+      expect(root!.root.findByProps({ role: 'note' }).children.join('')).toBe('When you run a graph they changed, their commands run on this computer. Look at it before you run it.');
       await act(async () => { root!.root.findAllByType('button').at(-1)!.props.onClick(); });
       expect((await client.getRunGraphAccess('mine')).grants).toEqual([{ recipient: hash, permission: 'edit' }]);
       expect(requests.slice(0, 2)).toEqual(['PUT http://localhost/v1/graphs/mine/access', 'GET http://localhost/v1/graphs/mine/access']);
@@ -105,10 +107,10 @@ describe('editor sharing boundary', () => {
       expect((await peer('GET', '/v1/graphs/mine/yaml', undefined, otherToken))?.status).toBe(401);
       expect((await peer('GET', '/v1/graphs/mine/versions'))?.status).toBe(401);
       expect((await peer('GET', '/v1/graphs/mine/access'))?.status).toBe(401);
-      expect(root!.root.findByProps({ role: 'status' }).children.join('')).toContain('편집 권한을 부여');
+      expect(root!.root.findByProps({ role: 'status' }).children.join('')).toContain('The right to edit was given');
       rejectGrant = true;
       await act(async () => { root!.root.findAllByType('button').at(-1)!.props.onClick(); });
-      expect(root!.root.findByProps({ role: 'status' }).children.join('')).toContain('권한 설정 실패');
+      expect(root!.root.findByProps({ role: 'status' }).children.join('')).toContain('The right could not be given');
       expect((await client.getRunGraphAccess('mine')).grants).toHaveLength(1);
       act(() => { root!.update(<GraphShareControl context={{ ...snapshot, saved: false } as typeof props.context} client={client} />); });
       expect(root!.root.findAllByType('button').at(-1)!.props.disabled).toBe(true);
@@ -138,7 +140,7 @@ describe('editor sharing boundary', () => {
     try {
       act(() => { root = create(<GraphShareControl context={null} client={client} />); });
       act(() => { root!.root.findAllByType('button')[0]!.props.onClick(); });
-      const token = root!.root.findByProps({ 'aria-label': '공유용 그래프 토큰' }).props.value as string;
+      const token = root!.root.findByProps({ 'aria-label': 'Token for sharing this graph' }).props.value as string;
       expect(token).toMatch(/^eg_[a-f0-9]{48}$/);
       expect(root!.root.findAllByType('button').at(-1)!.props.disabled).toBe(true);
       expect(client.putRunGraphAccess).not.toHaveBeenCalled();
@@ -165,16 +167,16 @@ describe('GraphEditorPalette', () => {
     try {
       act(() => { root = create(<GraphEditorPalette groups={groups} />); });
       const details = root!.root.findByType('details');
-      const wide = root!.root.findAllByProps({ 'aria-label': '노드 팔레트' }).find((node) => node.type === 'div')!;
+      const wide = root!.root.findAllByProps({ 'aria-label': 'Node palette' }).find((node) => node.type === 'div')!;
       expect(details.props.open).toBeUndefined();
       expect(details.props.className).toContain('min-[640px]:hidden');
-      expect(details.findByType('summary').children).toEqual(['노드 더하기 (', '3', ')']);
+      expect(details.findByType('summary').children).toEqual(['Add a node (3)']);
       expect(wide.props.className).toContain('hidden');
       expect(wide.props.className).toContain('min-[640px]:block');
       for (const container of [details, wide]) {
-        expect(container.findByType('strong').children).toEqual(['노드 팔레트']);
+        expect(container.findByType('strong').children).toEqual(['Node palette']);
         const sections = container.findAllByType('section');
-        expect(sections.map((section) => section.props['aria-label'])).toEqual(['작업 노드', '실행 단계 노드']);
+        expect(sections.map((section) => section.props['aria-label'])).toEqual(['Work nodes', 'Run step nodes']);
         expect(sections.map((section) => section.findAllByType('span').filter((node) => node.props['data-graph']).map((node) => [node.props.title, node.props['data-graph']]))).toEqual([
           [['Bash node', 'workflow'], ['Custom node', 'workflow']], [['Harness node', 'harness']],
         ]);
@@ -190,7 +192,7 @@ describe('GraphEditorPalette', () => {
     let root: ReturnType<typeof create> | undefined;
     try {
       act(() => { root = create(<GraphEditorPalette groups={groups} onAdd={(entry) => added.push(`${entry.graph}:${entry.kind}`)} />); });
-      const wide = root!.root.findAllByProps({ 'aria-label': '노드 팔레트' }).find((node) => node.type === 'div')!;
+      const wide = root!.root.findAllByProps({ 'aria-label': 'Node palette' }).find((node) => node.type === 'div')!;
       const buttons = wide.findAllByType('button');
       expect(buttons.map((button) => button.props['data-graph'])).toEqual(['workflow', 'workflow', 'harness']);
       act(() => { buttons[0]!.props.onClick(); buttons[2]!.props.onClick(); });
@@ -207,7 +209,7 @@ describe('GraphEditorPalette', () => {
       const partial = graphEditorNodeGroups(palette.filter((entry) => entry.graph === 'workflow'));
       act(() => { root = create(<GraphEditorPalette groups={partial} />); });
       expect(root!.root.findAllByProps({ role: 'status' })).toHaveLength(2);
-      expect(root!.root.findByType('summary').children).toEqual(['노드 더하기 (', String(partial[0]!.kinds.length + partial[1]!.kinds.length), ')']);
+      expect(root!.root.findByType('summary').children).toEqual([`Add a node (${partial[0]!.kinds.length + partial[1]!.kinds.length})`]);
       expect(partial[0]!.fallback).toBe(false);
       expect(partial[1]!.kinds.every((entry) => entry.graph === 'harness')).toBe(true);
     } finally {
@@ -236,10 +238,10 @@ describe('GraphEditorPalette', () => {
       await act(async () => { root = create(<NexusProvider client={client} queryClient={queryClient}><GraphEditor /></NexusProvider>); });
       expect(root!.root.findAllByType(ReactFlow)).toHaveLength(1);
       const buttons = root!.root.findAllByType('button');
-      await act(async () => { buttons.find((button) => button.children.includes('위브 목록'))!.props.onClick(); });
+      await act(async () => { buttons.find((button) => button.children.includes('Weave list'))!.props.onClick(); });
       expect(root!.root.findAllByType(WorkflowsPanel)).toHaveLength(1);
       expect(root!.root.findAllByType(GraphWizardEntry)).toHaveLength(1);
-      await act(async () => { root!.root.findAllByType('button').find((button) => button.children.includes('실행 그래프 목록'))!.props.onClick(); });
+      await act(async () => { root!.root.findAllByType('button').find((button) => button.children.includes('Run graphs'))!.props.onClick(); });
       const list = root!.root.findByType(RunGraphView);
       expect(typeof list.props.onOpenInCanvas).toBe('function');
       expect(typeof list.props.onNewGraph).toBe('function');
@@ -247,12 +249,45 @@ describe('GraphEditorPalette', () => {
       expect(root!.root.findByType(GraphCanvasEditor).props.initialGraph.graphId).toBe('saved');
       expect(root!.root.findByType(GraphCanvasEditor).props.initialSaved).toBe(true);
       expect(typeof root!.root.findByType(GraphCanvasEditor).props.renderActions).toBe('function');
-      await act(async () => { root!.root.findAllByType('button').find((button) => button.children.includes('통합 캔버스'))!.props.onClick(); });
+      await act(async () => { root!.root.findAllByType('button').find((button) => button.children.includes('Shared canvas'))!.props.onClick(); });
       expect(root!.root.findByType(ReactFlow).props.nodes).toHaveLength(0);
     } finally {
       if (root) await act(async () => { root!.unmount(); });
       if (hadWindow) (globalThis as { window?: unknown }).window = priorWindow;
       else delete (globalThis as { window?: unknown }).window;
+    }
+  });
+
+  test('a film chosen in the file dialog has no sharing and no knowledge pack; another file has both again', async () => {
+    const client = createNexusClient({ baseUrl: 'http://localhost', fetchImpl: (async (input) => {
+      const path = new URL(String(input)).pathname;
+      return Response.json(path === '/v1/graph/kinds' ? { kinds: palette } : { graphs: [], workflows: [], packs: [], runs: [], pending: [] });
+    }) as typeof fetch });
+    const files = [true, false].map((film, i) => ({ name: `${i}.weave.yaml`, film, text: `graph_id: file-${i}\nentry_node: step\nterminal_nodes: [step]\nnodes:\n  - node_id: step\n    kind: agent\n    recipe: cmd:step\n` }));
+    const own = ['window', 'navigator'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const), info = console.info;
+    const page: Record<string, any> = { addEventListener() {}, removeEventListener() {}, dispatchEvent: () => true, history: { replaceState() {} }, requestAnimationFrame: (run: () => void) => setTimeout(run, 0), cancelAnimationFrame: clearTimeout };
+    Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: page });
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, writable: true, value: { userAgent: 'Electron/1', language: 'en-US' } });
+    console.info = ((line: string) => {
+      const request = page.__elanousWeaveRequests?.[line.slice('elanous-weave-file '.length)];
+      request?.resolve(request.payload.action === 'open' ? files.shift() : {});
+    }) as typeof console.info;
+    let root: ReturnType<typeof create> | undefined;
+    try {
+      await act(async () => { root = create(<NexusProvider client={client} queryClient={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><GraphEditor /></NexusProvider>); });
+      const press = async (words: string) => { await act(async () => { root!.root.findAllByType('button').find(button => button.children.includes(words))!.props.onClick(); }); };
+      await press('Run graphs');
+      await act(async () => { root!.root.findByType(RunGraphView).props.onNewGraph(); });
+      const rows = () => [root!.root.findAllByType(GraphShareControl).length, root!.root.findAllByProps({ id: 'knowledge-pack' }).length];
+      expect(rows()).toEqual([1, 1]);
+      await press('Open weave file…');
+      expect(rows()).toEqual([0, 0]);
+      await press('Open weave file…');
+      expect(rows()).toEqual([1, 1]);
+    } finally {
+      if (root) await act(async () => { root!.unmount(); });
+      console.info = info;
+      for (const [key, value] of own) { if (value) Object.defineProperty(globalThis, key, value); else delete (globalThis as Record<string, unknown>)[key]; }
     }
   });
 
@@ -272,8 +307,8 @@ describe('GraphEditorPalette', () => {
     try {
       await act(async () => { root = create(<NexusProvider client={client} queryClient={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><GraphEditor /></NexusProvider>); });
       for (const graph of ['workflow', 'harness']) for (let i = 0; i < 2; i++) await act(async () => {
-        const button = root!.root.findAllByProps({ 'aria-label': '노드 팔레트' }).find((node) => node.type === 'div')!
-          .findAllByType('button').find((item) => item.props['data-graph'] === graph && item.children.includes(graph === 'workflow' ? 'bash' : 'agent'))!;
+        const button = root!.root.findAllByProps({ 'aria-label': 'Node palette' }).find((node) => node.type === 'div')!
+          .findAllByType('button').find((item) => item.props['data-graph'] === graph && item.props['aria-label'].includes(graph === 'workflow' ? 'Run a command' : 'AI agent'))!;
         button.props.onClick();
       });
       const flow = () => root!.root.findByType(ReactFlow);
@@ -283,7 +318,7 @@ describe('GraphEditorPalette', () => {
       await act(async () => { flow().props.onEdgesChange([{ type: 'remove', id: 'workflow-bash-1:workflow-bash-2' }]); flow().props.onNodesChange([{ type: 'remove', id: 'harness-agent-2' }]); });
       expect(flow().props.nodes.map((node: { id: string }) => node.id)).toEqual(['workflow-bash-1', 'workflow-bash-2', 'harness-agent-1']);
       expect(flow().props.edges).toHaveLength(0);
-      const sections = root!.root.findAllByType('section').filter((node) => String(node.props['aria-label']).endsWith('검증과 저장'));
+      const sections = root!.root.findAllByType('section').filter((node) => String(node.props['aria-label']).endsWith(': check and save'));
       await act(async () => { sections[0]!.findByType('input').props.onChange({ target: { value: 'tasks' } }); sections[1]!.findByType('input').props.onChange({ target: { value: 'steps' } }); });
       for (const section of sections) {
         await act(async () => { section.findAllByType('button')[0]!.props.onClick(); });
@@ -318,17 +353,17 @@ describe('GraphEditorPalette', () => {
     (globalThis as { window?: unknown }).window = { addEventListener() {}, removeEventListener() {} };
     try {
       await act(async () => { root = create(<NexusProvider client={client} queryClient={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><GraphEditor /></NexusProvider>); });
-      const wide = root!.root.findAllByProps({ 'aria-label': '노드 팔레트' }).find((node) => node.type === 'div')!;
+      const wide = root!.root.findAllByProps({ 'aria-label': 'Node palette' }).find((node) => node.type === 'div')!;
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
-      expect(wide.findAllByType('button').map((button) => button.props['aria-label'])).toContain('작업 노드 subworkflow 추가');
-      await act(async () => { wide.findAllByType('button').find((button) => button.props['aria-label'] === '작업 노드 subworkflow 추가')!.props.onClick(); });
+      expect(wide.findAllByType('button').map((button) => button.props['aria-label'])).toContain('Add Work nodes: Another Weave');
+      await act(async () => { wide.findAllByType('button').find((button) => button.props['aria-label'] === 'Add Work nodes: Another Weave')!.props.onClick(); });
       expect(root!.root.findByType(ReactFlow).props.nodes.map((node: { data: { kind: string } }) => node.data.kind)).toEqual(['subworkflow']);
-      const section = root!.root.findAllByType('section').find((node) => node.props['aria-label'] === '작업 노드 검증과 저장')!;
+      const section = root!.root.findAllByType('section').find((node) => node.props['aria-label'] === 'Work nodes: check and save')!;
       await act(async () => { section.findByType('input').props.onChange({ target: { value: 'tasks' } }); });
       await act(async () => { section.findAllByType('button')[1]!.props.onClick(); });
       expect(requests.filter((request) => request.path === '/v1/graphs/validate')).toHaveLength(0);
-      expect(section.findByProps({ role: 'status' }).children.join('')).toContain('참조 워크플로');
-      await act(async () => { root!.root.findByProps({ 'aria-label': 'workflow-subworkflow-1 참조 워크플로' }).props.onChange({ target: { value: 'real-target' } }); });
+      expect(section.findByProps({ role: 'status' }).children.join('')).toContain('Say which workflow');
+      await act(async () => { root!.root.findByProps({ 'aria-label': 'workflow-subworkflow-1 stands for workflow' }).props.onChange({ target: { value: 'real-target' } }); });
       await act(async () => { section.findAllByType('button')[0]!.props.onClick(); });
       await act(async () => { section.findAllByType('button')[1]!.props.onClick(); });
       const validated = requests.filter((request) => request.path === '/v1/graphs/validate');
@@ -361,9 +396,9 @@ describe('GraphEditorPalette', () => {
     try {
       await act(async () => { root = create(<NexusProvider client={client} queryClient={new QueryClient({ defaultOptions: { queries: { retry: false } } })}><GraphEditor /></NexusProvider>); });
       expect(holdsEdit()).toBe(false);
-      const wide = root!.root.findAllByProps({ 'aria-label': '노드 팔레트' }).find((node) => node.type === 'div')!;
+      const wide = root!.root.findAllByProps({ 'aria-label': 'Node palette' }).find((node) => node.type === 'div')!;
       const sections = wide.findAllByType('section');
-      expect(sections.map((section) => section.props['aria-label'])).toEqual(['작업 노드', '실행 단계 노드']);
+      expect(sections.map((section) => section.props['aria-label'])).toEqual(['Work nodes', 'Run step nodes']);
       await act(async () => { sections[0]!.findAllByType('button')[0]!.props.onClick(); sections[1]!.findAllByType('button')[0]!.props.onClick(); });
       expect(holdsEdit()).toBe(true);
       const flow = root!.root.findByType(ReactFlow);
@@ -373,7 +408,7 @@ describe('GraphEditorPalette', () => {
         names[0]!.props.onChange({ target: { value: 'tasks' } });
         names[1]!.props.onChange({ target: { value: 'steps' } });
       });
-      for (const section of root!.root.findAllByType('section').filter((node) => String(node.props['aria-label']).endsWith('검증과 저장'))) {
+      for (const section of root!.root.findAllByType('section').filter((node) => String(node.props['aria-label']).endsWith(': check and save'))) {
         await act(async () => { section.findAllByType('button')[0]!.props.onClick(); });
         await act(async () => { section.findAllByType('button')[1]!.props.onClick(); });
       }

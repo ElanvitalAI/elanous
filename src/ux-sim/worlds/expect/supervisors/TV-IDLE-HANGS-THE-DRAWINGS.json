@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TV-IDLE-HANGS-THE-DRAWINGS": {
+      "expect": "green",
+      "greenSince": "TV-IDLE-HANGS-THE-DRAWINGS",
+      "reason": "The real door, runner, store and page with a made-up model and clock."
+    }
+  }
+}

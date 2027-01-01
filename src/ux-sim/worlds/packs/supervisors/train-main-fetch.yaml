@@ -7,3 +7,5 @@ scenarios:
     module: src/ux-sim/sim-world/supervisors/train-main-fetch.ts
   - id: TRAIN-MAIN-FETCH-FREE
     module: src/ux-sim/sim-world/supervisors/train-main-fetch.ts
+  - id: TRAIN-MAIN-FETCH-ASKED-TOGETHER
+    module: src/ux-sim/sim-world/supervisors/train-main-fetch.ts

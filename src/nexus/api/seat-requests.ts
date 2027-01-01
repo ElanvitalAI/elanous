@@ -1,8 +1,11 @@
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
+import { openForFlush } from '../../platform/durable-dir.js';
 import { debug } from '../../debug/log.js';
 import { resolveAttachmentPath } from '../../boot/attachment-store.js';
+import { handedOn, keptShelf } from '../../boot/attachment-keep.js';
+import { sessionRoot } from '../../session/index.js';
 import { runGh } from '../../decisions/decision-cards.js';
 import { openMsgStore, canonicalSeatId } from '../../msg/msg-store.js';
 import { dispatchCeoTask, type CeoCommandDeps } from '../../seat-dispatch/ceo-commands.js';
@@ -155,7 +158,7 @@ function persistOutcome(path: string, entry: RecordEntry, write: typeof append):
       const temp = `${target}.${randomUUID()}.tmp`;
       try {
         writeFileSync(temp, JSON.stringify(entry));
-        const fd = openSync(temp, 'r');
+        const fd = openForFlush(temp);
         try { fsyncSync(fd); } finally { closeSync(fd); }
         renameSync(temp, target);
       } catch (error) {
@@ -327,6 +330,7 @@ export async function handleSeatRequests(req: Request, deps: SeatRequestsDeps = 
         debug.log('seat.dispatch', 'refused', { seat: seat.id, reason: 'unknown-attachment' });
         return jsonResponse({ error: 'unknown-attachment', id }, 400);
       }
+      handedOn(keptShelf(sessionRoot()), id); // the seat reads it when it comes to it
       const metadata = (input.attachments as Array<{ name?: unknown }>)[attachments.length];
       attachments.push({ name: typeof metadata?.name === 'string' && metadata.name.trim() ? metadata.name : basename(resolved), path: resolved });
     }

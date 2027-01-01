@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-FIRST-RUN-NO-SCARY-MODAL": {
+      "expect": "green",
+      "reason": "Setup suppresses the first-launch sheet, clears the stale daemon diagnostic, and real failures are presented in plain words.",
+      "greenSince": "STALE-SCENES-DESKTOP-1"
+    }
+  }
+}

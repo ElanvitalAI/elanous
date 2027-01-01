@@ -1,0 +1,5 @@
+name: pc.about
+description: Windows version, architecture, PowerShell version and free disk space
+kind: read
+run:
+  ps: scripts/win-actions/pc.about.ps1

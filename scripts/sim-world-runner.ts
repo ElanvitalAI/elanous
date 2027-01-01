@@ -2,10 +2,15 @@ import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { setTestStateRoot } from '../src/nexus/paths.js';
-import { executeWorldScenario, loadWorld } from '../src/ux-sim/world.js';
 import { applyConfigDirFlagFromArgv } from '../src/cli/config-dir-flag.js';
+import { followSceneStateRoot } from '../src/ux-sim/sim-world/state-root.js';
 
+if (process.env.ELANOUS_CONFIG_DIR !== undefined) {
+  console.error('ELANOUS_CONFIG_DIR is not supported by sim-world-runner; use --config-dir instead');
+  process.exit(2);
+}
 applyConfigDirFlagFromArgv();
+followSceneStateRoot();
 
 const root = process.env.ELANOUS_SIM_WORLD_STATE_ROOT;
 const worldId = process.env.ELANOUS_SIM_WORLD_ID;
@@ -88,6 +93,7 @@ try {
     }
   } else {
     // The guard above exits unless both are set when there is no kernel request.
+    const { executeWorldScenario, loadWorld } = await import('../src/ux-sim/world.js');
     const world = loadWorld(worldId!);
     const result = await executeWorldScenario(world, scenarioFile!);
     console.log(JSON.stringify(result));

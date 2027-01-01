@@ -6,7 +6,7 @@ import type { CoreTurnContext } from '../../core-turn/types.js';
 import type { GoalLoopResult } from '../../core-turn/run-goal-loop.js';
 import { runGoalLoop } from '../../core-turn/run-goal-loop.js';
 import { debug } from '../../debug/log.js';
-import { withFakeFetchDevice } from '../../ux-sim/fake-fetch.js';
+import { withRealProviderFakeFetchDevice } from '../../ux-sim/fake-fetch.js';
 import { resetElanousConfigDir, setElanousConfigDir } from '../../elanous-config-dir.js';
 import { findNativeTool } from '../../native-tool-catalog.js';
 import {
@@ -655,7 +655,7 @@ describe('persistent grounding', () => {
     const originalXdg = process.env.XDG_CONFIG_HOME;
     const requests: Record<string, unknown>[] = [];
     const finished: Record<string, unknown>[] = [];
-    await withFakeFetchDevice([{ url: '/api/v1/chat/completions', method: 'POST', response: request => {
+    await withRealProviderFakeFetchDevice([{ url: '/api/v1/chat/completions', method: 'POST', response: request => {
       requests.push(JSON.parse(String(request.body)) as Record<string, unknown>);
       return new Response('data: {"choices":[{"delta":{"content":"done"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
         { status: 200, headers: { 'content-type': 'text/event-stream' } });
@@ -671,7 +671,7 @@ describe('persistent grounding', () => {
       expect(requests.length).toBeGreaterThan(0);
       expect(finished).toHaveLength(1);
       expect(requests[0]?.model).toBe('z-ai/glm-5.3');
-      expect(finished[0]).toMatchObject({ provider: 'openrouter', model: `openrouter/${requests[0]?.model}` });
+      expect(finished[0]).toMatchObject({ provider: 'openrouter', model: 'openrouter/z-ai/glm-5.3' });
       expect(device.calls().length).toBeGreaterThan(0);
     } finally {
       debug.log = originalLog;

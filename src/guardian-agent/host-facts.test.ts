@@ -41,6 +41,14 @@ describe('임대관 host facts', () => {
     expect(factsChanged(prev, hostFacts(up('minim5', 4, 16), 2, '2026-11-27T10:03:00.000Z'))).toBe(true);
   });
 
+  test('guardian preserves the reason of an open-ended maintenance hold', () => {
+    const now = new Date('2026-11-27T10:00:00.000Z');
+    const ev = hostFactsEvents([up('elangram', 1, 18)], [{ id: 'host:elangram', meta: {
+      health: 'reserved', healthNote: 'Waiting for repair', maintenance: { phase: 'maintenance', note: 'Waiting for repair' },
+    } }], {}, now);
+    expect(ev[0]!.actor.meta?.healthNote).toBe('Waiting for repair');
+  });
+
   test('a row in a maintenance window stays reserved even while its probe is healthy', () => {
     const now = new Date('2026-11-27T10:00:00.000Z');
     const ev = hostFactsEvents([up('mbp', 1, 18)], [{ id: 'host:mbp', meta: { maintenance: { phase: 'draining', defers: 0 } } }], {}, now);

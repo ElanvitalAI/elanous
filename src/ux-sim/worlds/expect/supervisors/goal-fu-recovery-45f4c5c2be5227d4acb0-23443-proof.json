@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-45F4C5C2BE5227D4ACB0-23443-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31 FU-RECOVERY-45F4C5C2BE5227D4ACB0-23443",
+      "reason": "A legacy board runs its forced chair closing turn and preserves the resulting decision."
+    }
+  }
+}

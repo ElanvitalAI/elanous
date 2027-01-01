@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "rooms/ROOMS-BROWSER-BESIDE": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "On the real page, program, bridge and browser pane the person's own browser gets its place beside the talk; a bot reads the page in front once for a line that asks about it, for all the bots of that line, and never from a phone or for another question; nothing is pressed; the room, the notes and the logs keep nothing of the page; and a question before a tool is one plain sentence with the exact command folded below it."
+    }
+  }
+}

@@ -85,6 +85,50 @@ test('retries once when first length sum is wrong, then accepts valid board and 
   }
 });
 
+test('accepts higgsfield shot blocks through skill-bridge and marks malformed blocks for human review', async () => {
+  const block = (index: number, valid = true) => `### Shot ${index}
+## 장르 식별
+Product launch
+
+## 5축 분석 (한국어)
+**① 톤·감정**: 집중 / 기대
+**③ 구조**: ${index === 1 ? 'hook' : index === 4 ? 'climax' : 'buildup'}
+**④ 후킹 포인트**: The product catches the light
+**⑤ 시네마틱 디테일**:
+  - 카메라: push-in / close-up
+  - 렌즈: 50mm
+  - 조명: soft daylight
+  - 색감: clean neutral
+  - 텍스처: fine grain
+
+## English Prompt (Higgsfield-ready)
+A product launch shot ${index}
+
+## Higgsfield 설정
+${valid ? `- **모델**: model-${index}\n` : ''}- **Aspect ratio**: 9:16
+- **Duration**: 5s
+- **Audio**: No
+`;
+  const brain: BrainPort = async () => ({
+    status: 'ready',
+    text: [block(1), block(2), block(3), block(4, false)].join('\n'),
+  });
+  const outcome = await createDirector({ brain, policy: directorPolicy }).direct(
+    brief,
+    providers,
+    new AbortController().signal,
+  );
+
+  expect(outcome.status).toBe('directed');
+  if (outcome.status !== 'directed') throw new Error('expected directed');
+  expect(outcome.board.shotlist).toBe(1);
+  expect(shots(outcome.board)).toHaveLength(3);
+  expect(shots(outcome.board).every((shot) => shot.capture?.kind === 'generated')).toBe(true);
+  expect(outcome.excludedShots).toEqual([{ index: 4, reason: '모델' }]);
+  expect(outcome.humanConfirmationRequired).toBe(true);
+  expect(parseShotlist(outcome.board).ok).toBe(true);
+});
+
 test('falls back to template with named reason when both attempts fail or provider is unknown', async () => {
   let calls = 0;
   const badProviderBrain: BrainPort = async () => {

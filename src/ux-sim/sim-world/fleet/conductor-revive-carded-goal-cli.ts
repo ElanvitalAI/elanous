@@ -1,8 +1,11 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { spawnElanousSync } from '../../../instance/spawn-elanous.js';
-import { ledgerPath, liveDeps, nodeVerify, nodeWrite, readLedger, type GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { ledgerPath, liveDeps, nodeVerify, nodeWrite, readLedger, reviveCardedGoal, reviveCardedGoalInTurn, saveLedger, type GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { kindOf } from '../../../kit/fleet-conductor/index.js';
+import { endTurn, tryTurn, turnHolder } from '../../../kit/fleet-conductor/turn.js';
+import { TEXT_REFUSED } from '../../../worker/launch-door.js';
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -46,6 +49,8 @@ printf '{"state":"%s","isDraft":true,"headRefOid":"${head}"}\\n' "$state"
       stateDir: root, encoding: 'utf8',
       env: { NODE_ENV: process.env.NODE_ENV ?? 'test', PATH: `${fakeBin}:${process.env.PATH}`, HOME: root, ELANOUS_SEAT_STATE: seatState, ELANOUS_TRACK: seat, REVIVE_REPLY: reply },
     });
+    // The text of a card is kept in a file of its own and comes back as the last field: the order of the fields does not count.
+    const plain = (row: unknown) => JSON.parse(JSON.stringify(row)) as unknown;
     const snapshot = () => [ledger, events, lock].map(path => existsSync(path) ? readFileSync(path, 'utf8') : null);
     const seed = (rows: Record<string, GoalRow>) => writeFileSync(ledger, JSON.stringify({ goals: rows, batches: {}, pregates: {} }));
     const refused = (cell: string, seat: string, reply: string, reason: string) => {
@@ -80,15 +85,56 @@ printf '{"state":"%s","isDraft":true,"headRefOid":"${head}"}\\n' "$state"
     if (ok.status !== 0 || !String(ok.stdout).includes(`${id} → routed`)) return { ok: false, diff: `revive exit=${ok.status}\n${ok.stdout}${ok.stderr}` };
     if (after[id]?.status !== 'routed' || after[id].attempts !== 0 || after[id].revived?.attempts !== deps.policy.placement.retryMax
       || after[id].reauthors !== 2 || after[id].goal !== undefined || after[id].repairHead !== head
-      || ids.slice(1).some(cell => JSON.stringify(after[cell]) !== JSON.stringify(goals[cell]))) {
+      || ids.slice(1).some(cell => !isDeepStrictEqual(plain(after[cell]), plain(goals[cell])))) {
       return { ok: false, diff: 'The targeted row did not reenter routing with a fresh attempt and its original authoring budget.' };
     }
     const audit = snapshot()[1]?.trim().split('\n').map(line => JSON.parse(line));
     if (audit?.length !== 1 || audit[0]?.kind !== 'goal-revived' || audit[0]?.cell !== id || audit[0]?.by !== 'OP')
       return { ok: false, diff: 'The successful retry must emit one attributable audit event.' };
+    // A goal that is no repair of a pull request goes out again when the launch door misread its text, with that text and the saved work, and only then.
+    const door = `${TEXT_REFUSED} (recursive rm): > it tried and this failed: rm -r x`, saved = { branch: 'park/PART/1', host: 'a', head, ref: 'refs/x', at: '2026-12-29T00:00:00Z' } as never;
+    const part = (cell: string, more: Partial<GoalRow>): GoalRow => ({ ...goals[id]!, id: cell, kind: 'implement', goal: 'Task: finish the part', summary: door, why: 'infra failures 7×', infraRequeues: 7, resumedFrom: saved, ...more });
+    const parts = { PART: part('PART', {}), OWN: part('OWN', { goal: 'Task: finish the part\nRun `rm -rf build && bun test`.' }), OTHER: part('OTHER', { summary: 'no space left on device' }) };
+    seed({ ...parts, [id]: after[id]! });
+    // The command was run above; these go through the same function, which asks GitHub nothing for them.
+    const revive = (cell: string) => { const was = snapshot(); try { reviveCardedGoal(deps, cell, 'OP', () => { throw new Error('GitHub was asked'); }); return 'out'; } catch (e) { return `${String(e)} · unchanged=${JSON.stringify(snapshot()) === JSON.stringify(was)}`; } };
+    const said = { OWN: revive('OWN'), OTHER: revive('OTHER'), PART: revive('PART') }, back = readLedger(deps).goals.PART;
+    ctx.recorder.event('revive-door', { said, row: back });
+    if (!/would be refused again.*unchanged=true$/u.test(said.OWN) || !/did not end it for its text.*unchanged=true$/u.test(said.OTHER) || said.PART !== 'out' || back?.status !== 'verified' || back.goal !== parts.PART.goal
+      || back.infraRequeues !== 0 || JSON.stringify(back.resumedFrom) !== JSON.stringify(saved) || back.triedHosts.length || back.reauthors !== 1)
+      return { ok: false, diff: JSON.stringify({ said, back }) };
+    // A round is at work and gives turns between its steps: the card goes out without waiting for the end of the round, after the step that holds the ledger.
+    const round = JSON.stringify({ run: 'live-round', at: new Date().toISOString(), turns: true }), step = { dir: deps.dir, runId: 'live-round' };
+    seed({ ...parts, [id]: after[id]! }); writeFileSync(lock, round);
+    const between = cmd('PART', 'OP', 'silent'), sent = readLedger(deps).goals.PART?.status;
+    seed({ ...parts, [id]: after[id]! });
+    if (!tryTurn(step)) return { ok: false, diff: 'the round could not take its step' };
+    const late = () => reviveCardedGoalInTurn(deps, 'PART', 'OP', () => { throw new Error('GitHub was asked'); }, 400).then(() => 'out', e => String(e));
+    const kept = snapshot(), shut = await late(), same = JSON.stringify(snapshot()) === JSON.stringify(kept);
+    const waits = reviveCardedGoalInTurn(deps, 'PART', 'OP', () => { throw new Error('GitHub was asked'); }, 20_000);
+    await Bun.sleep(400); const during = readLedger(deps).goals.PART?.status;
+    endTurn(step); await waits;
+    const turns = { exit: between.status, sent, shut, same, during, then: readLedger(deps).goals.PART?.status, round: readFileSync(lock, 'utf8') === round, free: tryTurn(step) };
+    endTurn(step); rmSync(lock);
+    // No round at all: it writes with the turn, so nobody who takes only the turn (a start result, a loan of a seat) can write beside it.
+    seed({ ...parts, [id]: after[id]! });
+    let writer: string | undefined; const watched = { ...deps, policy: Object.defineProperty({ ...deps.policy }, 'ledger', { get: () => { writer = turnHolder(deps)?.run; return deps.policy.ledger; } }) };
+    await reviveCardedGoalInTurn(watched, 'PART', 'OP', () => { throw new Error('GitHub was asked'); }, 400);
+    if (writer !== deps.runId || turnHolder(deps) || existsSync(lock)) return { ok: false, diff: `the revival wrote while ${writer ?? 'nobody'} had the turn` };
+    // Somebody wrote between a read and its write: a step of a round says so, and a single write is refused with nothing written.
+    const mine = readLedger(deps), said2 = () => readFileSync(events, 'utf8').split('\n').filter(x => x.includes('ledger-newer-on-disk')).map(x => (JSON.parse(x) as { refused: boolean }).refused);
+    saveLedger(deps, mine); const quiet = said2();   // its own write is no other one's
+    seed({ ...parts, [id]: after[id]!, LATER: { ...after[id]!, id: 'LATER' } });
+    let no = ''; try { saveLedger({ ...deps, refuseNewer: true }, mine); } catch (e) { no = String(e); }
+    const later = !!readLedger(deps).goals.LATER; saveLedger(deps, mine);
+    if (quiet.length || !/changed since it was read/u.test(no) || !later || !isDeepStrictEqual(said2(), [true, false])) return { ok: false, diff: JSON.stringify({ quiet, no, later, said: said2() }) };
+    ctx.recorder.event('revive-between-steps', turns);
+    if (!isDeepStrictEqual(turns, { exit: 0, sent: 'verified', shut: 'Error: conductor ledger is busy (live-round)', same: true, during: 'carded', then: 'verified', round: true, free: true }))
+      return { ok: false, diff: `${JSON.stringify(turns)}\n${between.stdout}${between.stderr}`.slice(0, 2000) };
+    seed({ ...parts, [id]: after[id]! });
     const repeat = refused(id, 'OP', 'open', 'is not a carded fleet goal');
     if (repeat) return { ok: false, diff: repeat };
-    const written = await nodeWrite({ ...deps, ports: { ...deps.ports, brain: async () => null } });
+    const written = await nodeWrite({ ...deps, ports: { ...deps.ports, brain: async () => null, openPrs: () => [] } });
     const verified = nodeVerify(deps);
     const row = readLedger(deps).goals[id];
     ctx.recorder.event('revive-verified', { written, verified, status: row?.status });

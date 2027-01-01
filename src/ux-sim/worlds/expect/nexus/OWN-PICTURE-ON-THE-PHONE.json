@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/OWN-PICTURE-ON-THE-PHONE": {
+      "expect": "green",
+      "greenSince": "OWN-PICTURE-ON-THE-PHONE",
+      "reason": "The real listener with a phone key, the store and the pictures of the page; made up: the browser."
+    }
+  }
+}

@@ -74,7 +74,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (diagnostics.length !== 0) return simWorldFailure(`recovery status comparisons have ${diagnostics.length} TS2367 diagnostics`);
     const recovery = await recoveryScenes[0]!.run(ctx);
     if (!recovery.ok) return simWorldFailure(`recovery scene failed: ${recovery.diff}`);
-    const result = patrolScenes[0]!.run(ctx);
+    // This scene is also invoked by the delivered proof after COREFIX-52038 has run once.
+    // Keep its own patrol assertion isolated so repeated proof composition does not reuse incidents.
+    const result = patrolScenes[0]!.run({ ...ctx, universeRoot: join(ctx.universeRoot, 'f987-patrol') });
     if (!(result instanceof Promise)) return simWorldFailure('COREFIX-52038 run must return a Promise');
     const outcome = await result;
     if (!outcome.ok) return simWorldFailure(`COREFIX-52038 patrol failed: ${outcome.diff}`);

@@ -7,6 +7,7 @@
 import { join } from 'node:path';
 import type { ExecutionBatch } from '../kit/fleet-conductor/execution-yield.js';
 import { mainCommits } from './main-landings.js';
+import { withEnded } from '../kit/fleet-conductor/ended-batches.js';
 import { readLargeJson } from '../kit/large-json.js';
 
 const HOUR = 3_600_000;
@@ -71,13 +72,15 @@ export function fleetLandingKpi(commits: readonly Landing[], now: number,
   return { source: 'git:first-parent+harvest-outcomes', provenance: batches === null ? 'unavailable' : 'available', hourly: windows[0]!, daily: windows[1]! };
 }
 
+/** A pull request that lands today may come from a body of last week. */
+const ENDED_DAYS = 30; // not-policy: only how far back a landing looks for its body
 export function readFleetLandingKpi(root: string, now: number): FleetLandingKpi | null {
   const commits = mainCommits(new Date(now - HOURS_PER_DAY * HOUR), new Date(now));
   if (commits === null) return null;
   let batches: HarvestBatch[] | null = null;
   try {
     const ledger = readLargeJson(join(root, 'loop-agents/fleet-conductor/ledger.json'));
-    if (ledger?.batches && typeof ledger.batches === 'object' && !Array.isArray(ledger.batches)) batches = Object.values(ledger.batches);
+    if (ledger?.batches && typeof ledger.batches === 'object' && !Array.isArray(ledger.batches)) batches = Object.values(withEnded(join(root, 'loop-agents/fleet-conductor'), ledger.batches as Record<string, HarvestBatch>, { since: now - ENDED_DAYS * HOURS_PER_DAY * HOUR }));
   } catch { /* Missing/corrupt provenance leaves Git landings unattributed. */ }
   return fleetLandingKpi(commits, now, batches);
 }

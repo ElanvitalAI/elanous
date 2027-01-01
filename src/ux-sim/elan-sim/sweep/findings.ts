@@ -128,7 +128,7 @@ export function planCells(rows: readonly FindingRow[], p: SweepPolicy, ownerOf: 
       key: r.key, id, owner,
       input: {
         id, title: directive ? `지시 위반 — ${r.subject} · ${r.elan} (${r.seen}회 · 순찰)` : `엘란 시뮬 순찰 — ${r.elan}: ${r.shape} (${r.seen}회 · ${r.source})`, owner, dispatchKind: 'code', priority: (directive ? p.directives.priority : p.cells.priority) as ChecklistAddInput['priority'],
-        refs: directive ? ['docs/conductor/ELAN-SIM.md', 'graphs/policies/directive-conformance.yaml'] : ['docs/conductor/ELAN-SIM.md'],
+        refs: directive ? ['graphs/policies/directive-conformance.yaml'] : [],
         body: `순찰(ELAN-SIM-FED-SWEEP)이 ${r.firstSeen.slice(0, 16)}Z 부터 ${r.seen}회 본 꼴. 근거: ${r.evidence}\n대상: ${r.elan} 의 선언(agent.yaml · 정책 YAML) 또는 공용 실행기 — 엘란별 TS 금지.\n장면: src/ux-sim/elan-sim/scenes/<agent>/ 에 이 꼴을 재현하는 장면(고치기 전 known_defect) 하나.`,
         doneCriterion: `장면 elan/${id} 가 고친 행동을 단언하고, 착지 뒤 순찰 원장에 ${r.key} 행이 더 생기지 않는다.`,
         source: `elan-sim sweep · ${r.key} · ${r.seen}× · ${r.evidence}`.slice(0, 600),

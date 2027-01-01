@@ -10,6 +10,9 @@
 import { preRebasePlan, bundleReady, type OverlapNode } from './pre-rebase.js';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { reserveRepair } from '../kit/work-pull/repair-reservation.js';
+import { loadRepairLanePatrolPolicy } from '../kit/immune/repair-stall.js';
+import { readRepairCellClaims } from '../worker/assign.js';
 import { appendRepairRow, boardOf, excludedHeads, inParallel, readRepairRows, readRepairWake, repairedWaiting, selectTargets, writeRepairBoard, type RepairBoard, type RepairOutcome, type RepairPolicy, type RepairRow, type Target, type TargetClass, type TriageRow } from '../kit/smart-merge/repair-lane.js';
 import type { PrRefResolveResult } from '../kit/smart-merge/pr-ref-resolve.js';
 import { raise as raiseIncident, readIncidents, resolve as resolveIncident } from '../kit/incident/index.js';
@@ -174,6 +177,20 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
   const preRebase = preRebasePlan(d.stateRoot, enrichedOpen, rows, since, d.synthetic, d.overlap);
   const qPath = landTrainQueuePath(d.stateRoot);
   const queue = d.queue ?? (!d.synthetic && existsSync(qPath) ? fileQueueStore(qPath) : null);
+  const transientWaitMin = loadRepairLanePatrolPolicy()?.stallAfterMin;
+  // Restore a deadline if the process stopped between writing the outcome and updating the queue.
+  if (queue && transientWaitMin) {
+    const latest = new Map<string, RepairRow>();
+    for (const row of rows) latest.set(`${row.pr}@${row.head}`, row);
+    const exclusions = excludedHeads(rows, d.policy);
+    for (const p of open) {
+      const key = `${p.number}@${p.head}`, row = latest.get(key);
+      const at = row ? Date.parse(row.at) : NaN;
+      if (row?.result !== 'transient' || !Number.isFinite(at) || exclusions.has(key)) continue;
+      try { reconcileRepairQueue(queue, [{ pr: p.number, kind: 'retry-after', head: p.head, at: new Date(at + transientWaitMin * 60_000).toISOString() }]); }
+      catch { /* retry on the next tick */ }
+    }
+  }
   if (preRebase.pending.size) for (const line of queue?.read() ?? []) {
     if (line.note.startsWith('pre-rebase bundle after #') && line.note.endsWith('head=' + byNo.get(line.pr)?.head))
       preRebase.pending.delete(line.pr);
@@ -195,14 +212,28 @@ export async function repairRun(d: RepairRunDeps): Promise<RepairRunResult> {
   const targets = bundleReady(queue, preRebase.groups, sel.targets);
   // ② up to policy.parallel repairs at once (each its own worktree · its focused tests on a remote host)
   const outcomes = await inParallel(targets, d.policy.parallel, async (t, i) => {
+    // Selection is advisory. A hand may have claimed while this target waited for a slot.
+    using reservation = reserveRepair(d.stateRoot, t.pr);
+    const held = readRepairCellClaims({ stateRoot: d.stateRoot, nowMs: d.now.getTime() }).claims.get(t.pr);
     let o: RepairOutcome;
-    try { o = await d.repair(t, i); } catch (e) { o = { pr: t.pr, head: t.head, result: 'failed', why: `repair threw: ${String(e).slice(0, 300)}` }; }
+    if (!reservation || held) o = { pr: t.pr, head: t.head, result: 'transient', why: held ? 'lease-held ' + held.seat : 'repair reserved' };
+    else try { o = await d.repair(t, i); } catch (e) { o = { pr: t.pr, head: t.head, result: 'failed', why: `repair threw: ${String(e).slice(0, 300)}` }; }
     const pre = preRebase.pending.get(t.pr);
     if (pre && o.result === 'rework' && d.capsule) {
       try { o = await d.capsule(t); }
       catch (e) { o = { ...o, why: 'Smart merge failed: ' + String(e) }; }
     }
-    record({ ...(pre ? { preRebase: { ...pre, through: d.now.toISOString() } } : {}), at: (d.completedAt?.() ?? d.now).toISOString(), pr: o.pr, head: o.head, result: o.result, why: `${t.why}${t.cls ? ` · ${t.cls}` : ''} · ${o.why}`.slice(0, 2000), ...(o.newHead ? { newHead: o.newHead } : {}), ...tag });
+    const completed = d.completedAt?.() ?? d.now;
+    record({ ...(pre ? { preRebase: { ...pre, through: d.now.toISOString() } } : {}), at: completed.toISOString(), pr: o.pr, head: o.head, result: o.result, why: `${t.why}${t.cls ? ` · ${t.cls}` : ''} · ${o.why}`.slice(0, 2000), ...(o.newHead ? { newHead: o.newHead } : {}), ...tag });
+    if (queue && o.result === 'transient' && transientWaitMin) {
+      try { reconcileRepairQueue(queue, [{ pr: o.pr, kind: 'retry-after', head: o.head, at: new Date(completed.getTime() + transientWaitMin * 60_000).toISOString() }]); }
+      catch { /* the ledger stands; a later tick can retry the queue update */ }
+    }
+    // Do not hold a repaired car behind the other, potentially slow, repairs in this batch.
+    if (queue && o.result === 'repaired' && o.newHead) {
+      try { reconcileRepairQueue(queue, [{ pr: o.pr, kind: 'repaired', oldHead: o.head, newHead: o.newHead, why: o.why }]); }
+      catch { /* the ledger stands; the batch reconciliation will retry */ }
+    }
     return o;
   });
   for (const o of outcomes) {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PLAYBOOK-RECIPE-ASK-A-BOT-AND-DRAW-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The selected bot is passed to the real turn runtime and its name appears above its answer; the previous recipe scene remains green."
+    }
+  }
+}

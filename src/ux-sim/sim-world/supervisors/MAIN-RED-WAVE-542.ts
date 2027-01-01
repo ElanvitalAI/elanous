@@ -74,7 +74,8 @@ export async function proveHealTickObservationFence(root: string, round = 1) {
         stdout: [
           'tailnet=ok', 'bun=1.3.4', 'node=v25.8.2', 'git=git version 2.43.0',
           'repo=/synthetic', 'modules=/synthetic', 'native=ok',
-          'disk_free_kb=209715200', 'mem_total_kb=33554432', 'brain_auth=ok',
+          // source: #61925 — Linux readiness measures the root disk separately from the work disk.
+          'disk_free_kb=209715200', 'root_free_kb=209715200', 'mem_total_kb=33554432', 'brain_auth=ok',
           'work_tree=true', 'origin_url=https://example.invalid/sim.git', 'pty_spawn=ok', 'git_name=sim', 'git_email=sim@example.invalid',
           'epoch=' + (nowMs / 1000),
           'gate_runtime=' + (repaired ? 'ok' : 'missing'),

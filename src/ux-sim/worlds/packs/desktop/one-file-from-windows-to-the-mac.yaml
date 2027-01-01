@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: ONE-FILE-FROM-WINDOWS-TO-THE-MAC
+    module: src/ux-sim/sim-world/desktop/ONE-FILE-FROM-WINDOWS-TO-THE-MAC.ts

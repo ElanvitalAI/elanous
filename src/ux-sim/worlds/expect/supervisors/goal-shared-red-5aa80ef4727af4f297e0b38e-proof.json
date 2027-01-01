@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-5AA80EF4727AF4F297E0B38E-PROOF": {
+      "expect": "green",
+      "reason": "An add interrupted after cloning fails closed on retry and preserves existing and unrelated PCs.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

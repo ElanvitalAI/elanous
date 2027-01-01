@@ -14,6 +14,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join as joinPath, dirname, posix, relative, resolve as resolvePath } from 'node:path';
 import { debug } from '../debug/log.js';
+import { withTscSlotAsync } from '../kit/tsc-radius/live.js';
 
 export interface PwaBuildOpts {
   /** Override the apps/pwa cwd (tests + first-boot wizard). Defaults to
@@ -299,8 +300,13 @@ async function runPwaBuildInPlace(
   out.log(`elanous nexus build: ${cwd}`);
   out.log('  bun run build  (Next.js static export · ~30s typical)');
   let exitCode: number;
-  try { exitCode = await spawnFn('bun', ['run', 'build'], cwd); }
-  catch { exitCode = 1; }
+  try {
+    const result = await withTscSlotAsync('pwa-env', `web-build:${cwd}`, () => spawnFn('bun', ['run', 'build'], cwd), out.error, 'bun', 'required', { lane: 'web-build', server: process.env.ELANOUS_HEAVY_WORK_SERVER });
+    if (typeof result === 'object') {
+      exitCode = 75;
+      out.error(`✗ web build refused by host heavy-work lock: ${result.refused}`);
+    } else exitCode = result;
+  } catch { exitCode = 1; }
   const durationMs = Date.now() - t0;
   const secs = (durationMs / 1000).toFixed(1);
   if (exitCode === 0) {

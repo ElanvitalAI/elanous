@@ -1,6 +1,6 @@
 // U1: the real CellShell controls and layout run against a fake daemon and a fake shell view.
 import { createRequire } from 'node:module';
-import { renderPwa } from './overview-render.js';
+import { renderPwa, desktopButton } from './overview-render.js';
 
 const requirePwa = createRequire(new URL('../../../../apps/pwa/package.json', import.meta.url));
 const { createElement } = requirePwa('react') as { createElement: (type: string, props: Record<string, unknown>, ...children: unknown[]) => unknown };
@@ -20,12 +20,18 @@ export async function runSplitScene(ctx: Parameters<SimWorldScenario['run']>[0],
       }, { url: 'http://device/app/chat/', sessionId: options?.sessionId ?? `split-scene-${ctx.seed}`, acpSend: () => ({}), ...(options ? { terminalClient: options.client, terminalBaseUrl: options.baseUrl } : {}) });
       try {
         const click = async (text: string) => {
-          const button = [...page.doc.querySelectorAll('button')].find((b) => b.textContent === text);
+          const button = desktopButton(page.doc as never, text);
           if (!button) throw new Error(`Missing button ${text}`);
           await page.act(() => button.click());
         };
         await click('Terminal');
         await click('Split right'); // first terminal
+        const pickShell = async () => {
+          const button = page.doc.querySelector<HTMLButtonElement>('[data-terminal-launcher-option="shell"]');
+          if (!button) throw new Error('Missing Shell launcher');
+          await page.act(() => button.click());
+        };
+        await pickShell();
         const area = page.doc.querySelector<HTMLElement>('[data-cells]');
         if (!area) return simWorldFailure('missing cell area');
         Object.defineProperty(area, 'clientWidth', { configurable: true, value: 1201 });
@@ -38,6 +44,7 @@ export async function runSplitScene(ctx: Parameters<SimWorldScenario['run']>[0],
           const keys = mac ? { key: 'd', metaKey: true, shiftKey: direction === 'down' } : { key: direction === 'right' ? '=' : '-', altKey: true, shiftKey: true };
           await page.act(() => { page.window.dispatchEvent(new page.window.KeyboardEvent('keydown', { ...keys, bubbles: true })); });
         }
+        await pickShell();
         const cells = [...area.querySelectorAll<HTMLElement>('[data-cell-kind="terminal"]')];
         const actual = cells.map((node) => [node.style.left, node.style.top, node.style.width, node.style.height]);
         const expected = direction === 'right' ? [['0px','0px','601px','801px'],['601px','0px','600px','801px']] : [['0px','0px','1201px','401px'],['0px','401px','1201px','400px']];

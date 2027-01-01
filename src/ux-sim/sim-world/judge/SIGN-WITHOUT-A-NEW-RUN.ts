@@ -3,7 +3,7 @@ import { lend, readLoans, settleLoans } from '../../../kit/cell-proof/unmeasured
 import type { SimWorldScenario } from '../types.js';
 import { KEEPER, withSceneProofs } from './GREEN-BY-SCENE-PROOF.js';
 
-const run = withSceneProofs(async ({ green, yellow, example, want, ran, at: { main, elsewhere, otherFunction, sameFunction, textGone, helper, shared, sceneMoved, noFunction, born } }) => {
+export const run = withSceneProofs(async ({ green, yellow, example, want, ran, at: { main, elsewhere, otherFunction, sameFunction, textGone, helper, shared, sceneMoved, noFunction, born } }) => {
   const hour = (n: number): string => new Date(born + n * 3_600_000).toISOString(), proof = { reverted: [KEEPER] }, near = { proof, now: hour(1) };
   const roots = new Map<string, string>(), keep = (name: string) => (root: string): void => { roots.set(name, root); };
   const loans = (name: string) => readLoans(roots.get(name)!);
@@ -21,6 +21,10 @@ const run = withSceneProofs(async ({ green, yellow, example, want, ran, at: { ma
   await yellow('a-helper-of-its-scene', /the scene changed after the scene proof/u, { ...near, at: helper });
   await yellow('older-than-three-hours', /the product changed after the scene proof/u, { ...near, now: hour(3.1), at: otherFunction });
   await yellow('customer', /measure it again/u, { ...near, at: otherFunction, claim: 'The approval of a customer keeps the evidence', person: true });
+  await yellow('money', /measure it again/u, { ...near, at: otherFunction, claim: 'The payment keeps the evidence' });
+  await yellow('secrets', /measure it again/u, { ...near, at: otherFunction, claim: 'The secret keeps the evidence' });
+  await yellow('deletion', /measure it again/u, { ...near, at: otherFunction, claim: 'The deletion keeps the evidence' });
+  await yellow('permissions', /measure it again/u, { ...near, at: otherFunction, claim: 'The permission keeps the evidence' });
 
   const measured = await example('measured-green', { ...near, at: otherFunction, prepare: keep('measured-green'), later: [{ now: hour(2), then: { ...proof, main: otherFunction } }, { now: hour(5) }] });
   want('a new green run settles the loan', measured.rounds.join() === 'green,green,green' && loans('measured-green').open.length === 0 && loans('measured-green').checked === 1, { ...measured, loans: loans('measured-green') });

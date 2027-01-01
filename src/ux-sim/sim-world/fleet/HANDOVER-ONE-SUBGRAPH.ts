@@ -43,7 +43,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     /** One cut, as the parent graph walks it. */
     const cut = async (more: Partial<HandoverPorts<string>> = {}, given: { saved?: SavedWork | null; leaving?: Partial<Leaving> } = {}): Promise<HandoverResult & { exit: string }> => {
       const saved = given.saved === undefined ? savedFor(store, { work, base }, after) : given.saved;
-      const run = await runGraph(join(graphs, 'sim-bodies.yaml'), { quiet: true, deps: { root: join(ctx.universeRoot, 'runs'), inProcessHandlers: { ...handoverHandlers(ports(more)),
+      const run = await runGraph(join(graphs, 'sim-bodies.yaml'), { madeByUs: true, quiet: true, deps: { root: join(ctx.universeRoot, 'runs'), inProcessHandlers: { ...handoverHandlers(ports(more)),
         'sim-body': async () => ({ ok: true, outcome: 'cut', result: { work, saved, leaving: { why: 'its server is taken back', since: T0, secondsLeft: 30, ...given.leaving }, turn: 1 }, evidence: {} }) } } });
       const call = run.unitCalls?.at(-1), end = run.nodes.find(n => n.nodeId === call?.node); assert.ok(end?.ok, `the unit did not end: ${end?.error ?? run.status}`);
       const said = JSON.parse(String(end.output)) as { outcome: string; result: HandoverResult }; return { exit: said.outcome, ...said.result };
@@ -77,7 +77,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const key = ['ghp', '_', 'a'.repeat(36)].join(''); saveWork(store, { work: 'piece-3', base, head, turn: 1, at: 1, note: { plan: `use ${key}` } }); assert.ok(!readFileSync(join(dir, 'piece-3.json'), 'utf8').includes(key));
     assert.ok('no' in saveWork(store, { work: '../out', base, head, turn: 1, at: 1 }));
     // U1 a graph that includes the unit and says nothing about its bodies: it waits, and says why
-    const bare = await runGraph(join(graphs, 'sim-bodies.yaml'), { quiet: true, deps: { root: join(ctx.universeRoot, 'bare'), inProcessHandlers: { ...(await import('../../../kit/handover/index.js')).unboundHandover, 'sim-body': async () => ({ ok: true, outcome: 'cut', result: { work, saved: null, leaving: { why: 'x', since: Date.now() }, turn: 1 }, evidence: {} }) } } });
+    const bare = await runGraph(join(graphs, 'sim-bodies.yaml'), { madeByUs: true, quiet: true, deps: { root: join(ctx.universeRoot, 'bare'), inProcessHandlers: { ...(await import('../../../kit/handover/index.js')).unboundHandover, 'sim-body': async () => ({ ok: true, outcome: 'cut', result: { work, saved: null, leaving: { why: 'x', since: Date.now() }, turn: 1 }, evidence: {} }) } } });
     assert.equal(bare.unitCalls?.at(-1)?.exit, 'waits'); assert.equal(rows.length, 11); ctx.recorder.event('handed over', { rows: rows.map(x => x.exit) });
     return { ok: true };
   },

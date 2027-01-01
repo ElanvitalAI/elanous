@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/EVERY-QUESTION-RINGS-THE-PHONE": {
+      "expect": "green",
+      "reason": "EVERY-QUESTION-RINGS-THE-PHONE: programs ask through the common door of a server started by the shipped entry; the owner's phone rings, reads and answers with its own key and finger. Played: Apple's answer, tailscale whois, the programs, the phone as a client.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

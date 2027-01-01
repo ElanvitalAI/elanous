@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: OUT-OF-TRAIN-MERGE-SAYS-WHO
+    module: src/ux-sim/sim-world/land/OUT-OF-TRAIN-MERGE-SAYS-WHO.ts

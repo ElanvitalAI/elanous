@@ -8,13 +8,13 @@
 //          수복과 인계 = a step that did not help is taken back and the next way is tried · no way left → one repair for the cause ·
 //          two repairs and still there → RUN-DOCTOR, once.
 
-export interface Held { readonly id: string; readonly code: string; /** when it began to wait */ readonly since: string; readonly why: string }
+export interface Held { readonly id: string; readonly code: string; /** when it began to wait */ readonly since: string; readonly why: string; readonly laneCap?: import('../gate-desk/index.js').LaneCapDiagnostic }
 export interface Act { readonly at: string; readonly code: string; readonly way: string; readonly ids: readonly string[]; /** how many this cause held at the step, and at the first look after `settleMs` */ readonly before: number; readonly after?: number; readonly helped?: boolean }
 export interface FlowRow {
   readonly at: string; /** the organ's number; null = not measured */ readonly value: number | null; /** null = what waits was not read */ readonly held: Readonly<Record<string, number>> | null;
   readonly acts: readonly Act[]; /** repairs opened for a cause that has not gone since */ readonly repairs?: Readonly<Record<string, number>>;
 }
-export interface FlowStep { readonly code: string; readonly way: string; readonly ids: readonly string[]; readonly count: number; readonly oldestMin: number; readonly why: string }
+export interface FlowStep { readonly code: string; readonly way: string; readonly ids: readonly string[]; /** Evidence only, separate from action ids. */ readonly heldIds?: readonly string[]; readonly count: number; readonly oldestMin: number; readonly why: string }
 export interface FlowPolicy {
   /** a thing that waited this long is held */ readonly lateMs: number;
   /** a step is judged after this long; until then its cause gets no other */ readonly settleMs: number;
@@ -60,7 +60,9 @@ export function nextFlowSteps(held: readonly Held[] | null, value: number | null
     if (way === REPAIR && made === p.repairsMax) way = DOCTOR;
     if (busy.has(touch(code, way))) continue;
     busy.add(touch(code, way));
-    steps.push({ code, way, ids: LAST.includes(way) ? [] : next.slice(0, p.idsMax).map(h => h.id), count: hs.length,
+    const heldIds = [...hs].sort((a, b) => a.since.localeCompare(b.since)).slice(0, p.idsMax).map(h => h.id);
+    steps.push({ code, way, ids: LAST.includes(way) ? heldIds : next.slice(0, p.idsMax).map(h => h.id),
+      ...(LAST.includes(way) ? { heldIds } : {}), count: hs.length,
       oldestMin: Math.round(Math.max(...hs.map(h => age(h.since))) / 60_000), // not-policy: milliseconds to minutes
       why: hs[0]!.why });
   }

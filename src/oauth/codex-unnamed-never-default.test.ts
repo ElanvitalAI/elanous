@@ -36,6 +36,10 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+/** A desk worker is started only from a home that holds a login. */
+function signedIn(home: string): void {
+  mkdirSync(join(dir, home), { recursive: true }); writeFileSync(join(dir, home, 'auth.json'), JSON.stringify({ tokens: { access_token: 'synthetic' } }));
+}
 const HOUR = 3_600_000;
 const jwt = (o: object): string => `h.${Buffer.from(JSON.stringify(o)).toString('base64url')}.s`;
 /** the login snapshot a fleet host borrows */
@@ -233,6 +237,7 @@ test('a codex started for a desk answer or a plugin gets the chosen account\'s f
   mirror({ default: HOUR, team: HOUR });
   await codexWrite(dir, 'write', cli);
   expect(readFileSync(seen, 'utf8').trim()).toBe(join(dir, 'home-team'));
+  signedIn('home-team');
   expect(desk()).toContain(`export CODEX_HOME='${join(dir, 'home-team')}'`);
   mirror({ default: HOUR, team: -HOUR }); // only default is left: nobody named it
   await expect(codexWrite(dir, 'write', cli)).rejects.toThrow('nobody named an account');
@@ -250,5 +255,6 @@ test('an ordinary computer (no fleet, no account in Elanous, only the CLI\'s own
   await codexWrite(dir, 'write', cli);
   expect(readFileSync(seen, 'utf8')).toBe(`home=${own}\nhome=${join(dir, 'moved')}\n`);
   const job = { id: 'w', prompt: 'question', worker: { id: 'w', kind: 'codex', role: 'desk' } } as unknown as Parameters<typeof workerScript>[0];
+  signedIn('moved');
   expect(readFileSync(workerScript(job, join(dir, 'desk'), process.env).script, 'utf8')).toContain(`export CODEX_HOME='${join(dir, 'moved')}'`);
 });

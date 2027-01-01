@@ -291,15 +291,16 @@ export interface DistributeStandbyHostKeyResult {
   readonly ok: boolean;
   readonly bundle?: SignedStandbyHostKeyBundle;
   readonly installed: readonly string[];
-  /** Servers that did not get the key, each with its reason. They never stop the move. */
+  /** Servers that did not get the key, each with its reason. Only a refused signature stops the move. */
   readonly left: readonly LeftServer[];
   readonly measurement: string;
 }
 
 /**
  * Read the prepared standby HQ host key, sign it, and send it to the servers before promotion.
- * It fails only when the new HQ's own key cannot be read. A server that is off or late is named in `left` and the move goes on:
- * a spot can vanish at any time, and one missing server must not keep the HQ where it is.
+ * It fails when the new HQ's own key cannot be read, and when a server read the key and refused its signature: then the key or the signer
+ * is wrong, and the same is waiting on every other server. A server that is off or late is named in `left` and the move goes on: a spot can
+ * vanish at any time, and one missing server must not keep the HQ where it is.
  */
 export function distributeStandbyHostKey(input: DistributeStandbyHostKeyInput): DistributeStandbyHostKeyResult {
   if (!isValidHostName(input.standbyHost)) {
@@ -347,12 +348,13 @@ export function distributeStandbyHostKey(input: DistributeStandbyHostKeyInput): 
     else left.push({ server, why: answer?.detail ?? broke });
   }
 
+  const refused = left.filter((l) => l.why.split('\n').at(-1) === SIGNATURE_REFUSED).map((l) => l.server);
   return {
-    ok: true,
+    ok: refused.length === 0,
     bundle,
     installed,
     left,
-    measurement: `standby=${input.standbyHost} keyId=${bundle.keyId.slice(0, 12)} servers=${installed.length}/${named.length}`,
+    measurement: `standby=${input.standbyHost} keyId=${bundle.keyId.slice(0, 12)} servers=${installed.length}/${named.length}${refused.length ? ` · signature refused by ${refused.join(', ')}` : ''}`,
   };
 }
 
@@ -362,6 +364,9 @@ for f in "$HOME/.ssh/ssh_host_ed25519_key.pub" /etc/ssh/ssh_host_ed25519_key.pub
 done
 echo "no readable ssh host public key" >&2
 exit 1`;
+
+/** What a server answers when the key it got is not signed by the headquarters it trusts. */
+const SIGNATURE_REFUSED = 'untrusted signature';
 
 const remoteInstallScript = `set -eu
 payload=$(cat)
@@ -383,7 +388,7 @@ for (const pem of trustedSigners || []) {
     if (id === bundle.keyId && crypto.verify(null, bytes, pem, sig)) { ok = true; break; }
   } catch {}
 }
-if (!ok) { console.error("untrusted signature"); process.exit(4); }
+if (!ok) { console.error("${SIGNATURE_REFUSED}"); process.exit(4); }
 const home = process.env.HOME;
 if (!home) { console.error("HOME missing"); process.exit(5); }
 const sshDir = path.join(home, ".ssh");

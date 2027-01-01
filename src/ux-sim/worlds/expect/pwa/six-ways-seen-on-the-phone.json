@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/SIX-WAYS-SEEN-ON-THE-PHONE": {
+      "expect": "green",
+      "reason": "The phone presents the debate and catches up from stored history on return.",
+      "greenSince": "SIX-WAYS-SEEN-ON-THE-PHONE"
+    }
+  }
+}

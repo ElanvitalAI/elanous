@@ -72,7 +72,7 @@ describe('explicit OpenRouter Pod child', () => {
     expect(podChildLlmArgs({ provider: 'openai-codex' })).toEqual([]);
   });
 
-  test('Pod Jobs reference the OpenRouter fallback key through a Secret; cache and env are both usable', async () => {
+  test('only OpenRouter Job references its Secret key; cache and env are both usable', async () => {
     const openrouter = capture();
     const appliedLogs: unknown[] = [];
     const log = spyOn(debug, 'log').mockImplementation(((category: string, event: string, data: unknown) => {
@@ -98,22 +98,16 @@ describe('explicit OpenRouter Pod child', () => {
     await podSelfImplementSpawn({ env: { OPENROUTER_API_KEY: key }, credentials: creds, kubectl: codex.kubectl, sleep: async () => {} })({ feature: 'implement', spaceId: 'codex-child' }).done;
     const codexJob = codex.applied.find((entry) => entry.kind === 'Job')!;
     const codexSecret = codex.applied.find((entry) => entry.kind === 'Secret')!;
-    expect(codexJob.spec.template.spec.containers[0].env).toContainEqual({ name: 'OPENROUTER_API_KEY', valueFrom: { secretKeyRef: { name: `${codexJob.metadata.name}-creds`, key: 'env-OPENROUTER_API_KEY' } } });
-    expect(codexSecret.stringData['env-OPENROUTER_API_KEY']).toBe('test-openrouter-secret-not-in-job');
+    expect(JSON.stringify(codexJob)).not.toContain('OPENROUTER_API_KEY');
+    expect(JSON.stringify(codexSecret)).not.toContain('OPENROUTER_API_KEY');
     expect(JSON.stringify(codexJob)).not.toContain(key);
-    expect(codexSecret.stringData['env-OPENROUTER_API_KEY']).toBe('test-openrouter-secret-not-in-job');
-    expect(codexJob.spec.template.spec.containers[0].env).toContainEqual({ name: 'OPENROUTER_API_KEY', valueFrom: { secretKeyRef: { name: codexSecret.metadata.name, key: 'env-OPENROUTER_API_KEY' } } });
-    expect(JSON.stringify(codexJob)).not.toContain('test-openrouter-secret-not-in-job');
     const grok = capture();
     await podSelfImplementSpawn({ provider: 'grok', env: { OPENROUTER_API_KEY: key }, grokCredentials: () => ({ grokApiKey: 'test-grok-key', ghToken: 'gh-test' }), grokApiKeyOptIn: true, kubectl: grok.kubectl, sleep: async () => {} })({ feature: 'implement', spaceId: 'grok-child' }).done;
     const grokJob = grok.applied.find((entry) => entry.kind === 'Job')!;
     const grokSecret = grok.applied.find((entry) => entry.kind === 'Secret')!;
-    expect(grokJob.spec.template.spec.containers[0].env).toContainEqual({ name: 'OPENROUTER_API_KEY', valueFrom: { secretKeyRef: { name: `${grokJob.metadata.name}-creds`, key: 'env-OPENROUTER_API_KEY' } } });
-    expect(grokSecret.stringData['env-OPENROUTER_API_KEY']).toBe('test-openrouter-secret-not-in-job');
+    expect(JSON.stringify(grokJob)).not.toContain('OPENROUTER_API_KEY');
+    expect(JSON.stringify(grokSecret)).not.toContain('OPENROUTER_API_KEY');
     expect(JSON.stringify(grokJob)).not.toContain(key);
-    expect(grokSecret.stringData['env-OPENROUTER_API_KEY']).toBe('test-openrouter-secret-not-in-job');
-    expect(grokJob.spec.template.spec.containers[0].env).toContainEqual({ name: 'OPENROUTER_API_KEY', valueFrom: { secretKeyRef: { name: grokSecret.metadata.name, key: 'env-OPENROUTER_API_KEY' } } });
-    expect(JSON.stringify(grokJob)).not.toContain('test-openrouter-secret-not-in-job');
     const envChild = capture();
     await podSelfImplementSpawn({ provider: 'openrouter', childModel: model, env: { OPENROUTER_API_KEY: key }, readKeyCache: () => undefined, openrouterGhToken: () => 'gh-test', kubectl: envChild.kubectl, sleep: async () => {} })({ feature: 'implement', spaceId: 'or-env' }).done;
     expect(envChild.applied.find((entry) => entry.kind === 'Secret')?.stringData['env-OPENROUTER_API_KEY']).toBe(key);
@@ -173,7 +167,7 @@ describe('explicit OpenRouter Pod child', () => {
     }
     const podConfig = { llm: { provider: 'openrouter' } } as unknown as UserConfig;
 
-    test('default: OpenRouter Job leaves reviewer selection to the Pod role chain when no lease is available', async () => {
+    test('default: OpenRouter Job needs no new credential for the reviewer', async () => {
       const { result, events, job, secret } = await spawnOr({}, 'or-review-glm');
       expect(result.exitCode).toBe(0);
       expect(resolvePodOpenRouterReviewer(undefined, {})).toEqual({ choice: 'glm', source: 'default' });

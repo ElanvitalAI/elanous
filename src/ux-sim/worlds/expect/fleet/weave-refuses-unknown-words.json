@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-REFUSES-UNKNOWN-WORDS": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Unknown node words and ignored input are refused; owned extensions pass."
+    }
+  }
+}

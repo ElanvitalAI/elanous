@@ -1,0 +1,6 @@
+version: action@1
+id: decisions
+title: { ko: 결정, en: Decisions }
+icon: checkmark.circle
+kind: look
+run: { open: /app/home/ }

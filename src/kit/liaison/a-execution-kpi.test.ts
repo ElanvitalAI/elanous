@@ -9,7 +9,7 @@
 //   5. Renders ratio, counts, and non-execution reasons on BOTH the situation board (`situationBlock`, `agentSituationTail`)
 //      and hourly retro (`formatAExecutionRetroSection`, `eln rnr execution-kpi --retro|--json`).
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
@@ -132,6 +132,18 @@ describe('RNR-A-EXECUTION-KPI — E4 synthetic 1h window correlation, classifica
 
     const root = scratch('rnr-exec-kpi-sit-');
     const snapDir = join(root, 'snaps');
+    const state = join(root, 'state');
+    mkdirSync(join(state, 'loop-agents', 'dsp'), { recursive: true });
+    mkdirSync(join(state, 'loop-agents', 'heal'), { recursive: true });
+    writeFileSync(join(state, 'loop-agents', 'dsp', 'fleet-seats.json'), '{"kpi":{"seat_and_goal_min":0}}');
+    writeFileSync(join(state, 'loop-agents', 'heal', 'last-tick.json'), '{"cap_gap_resolve_ratio":0.75}');
+    mkdirSync(join(state, 'loop-agents', 'guardian'), { recursive: true });
+    mkdirSync(join(state, 'supply-refill'), { recursive: true });
+    const primaries = (at: string) => {
+      writeFileSync(join(state, 'loop-agents', 'guardian', 'room-flow.json'), JSON.stringify({ at, kpi: { goal_room_wait_min: 700 } }));
+      writeFileSync(join(state, 'supply-refill', 'tick.json'), JSON.stringify({ at, placeable: 53 }));
+    };
+    primaries(NOW_ISO);
     const written = writeSituation(
       join(root, 'state'),
       {
@@ -149,6 +161,21 @@ describe('RNR-A-EXECUTION-KPI — E4 synthetic 1h window correlation, classifica
       { aExecutionKpi: () => kpi },
     );
     expect(written?.aExecutionKpi?.executionRatePct).toBe(50.0);
+    expect(written?.seatAndGoalMin).toBe(0);
+    expect(written?.capGapResolveRatio).toBe(0.75);
+    // BRD's and GUARDIAN's primary KPI, from the files their writers keep.
+    expect([written?.placeableRosterDepth, written?.goalRoomWaitMin]).toEqual([53, 700]);
+    primaries(new Date(Date.parse(NOW_ISO) - 24 * 3_600_000).toISOString());
+    writeFileSync(join(state, 'loop-agents', 'dsp', 'fleet-seats.json'), '{broken');
+    rmSync(join(state, 'loop-agents', 'heal', 'last-tick.json'));
+    const unread = writeSituation(state, {
+      now: NOW_ISO, targets: { landsPerH: 20, greensPerH: 10 }, landsLastHour: 12, greensLastHour: 6,
+      land: { readyToLand: 3, slots: 2 }, hands: { free: ['HAND-01'], holdingIdle: [] },
+      frozen: [], readyCells: 10, awaitingPregate: [],
+    }, snapDir, { aExecutionKpi: () => kpi });
+    expect(unread?.seatAndGoalMin).toBeNull();
+    expect(unread?.capGapResolveRatio).toBeNull();
+    expect([unread?.placeableRosterDepth, unread?.goalRoomWaitMin]).toEqual([null, null]);
 
     const map = loadLiaisonMap();
     const block = situationBlock(snapDir, map, { recipe: false });

@@ -1,0 +1,5 @@
+schema: 1
+world: rooms
+scenarios:
+  - id: ROOMS-ONE-PERSON-AND-BOTS
+    module: src/ux-sim/sim-world/rooms/ROOMS-ONE-PERSON-AND-BOTS.ts

@@ -6,6 +6,7 @@ const program = `
   try {
   const { setOpsValue } = await import('./src/kit/ops-values/live.ts');
   const stateRoot = process.env.ELANOUS_STATE_DIR;
+  (await import('./src/kit/ops-values/live.ts')).syncSnapshot({stateRoot});
   const daily = 'llm/accounts.yaml#providers.openrouter.accounts.default.daily_credit_budget';
   const cap = 'llm/accounts.yaml#providers.grok.weekly_cap_percent';
   const write = (key, value, by, why) => setOpsValue({key, value, by, why}, {stateRoot});
@@ -43,6 +44,20 @@ const program = `
   const reread = readLlmPackRaw().raw;
   const observed = reread.uses.uses.review.blocked.grok.weekly_cap_percent;
   if (observed !== 70) throw Error('expected review cap 70 after account raised to 90; observed ' + observed);
+  const reviewKey = 'llm/review.yaml#review.blocked.grok.weekly_cap_percent';
+  const reviewChanged = await write(reviewKey, 73, 'GUARDIAN', 'Synthetic review cap');
+  if (!reviewChanged.ok) throw Error('write refused: ' + JSON.stringify(reviewChanged));
+  const checkReviewCaps = (expectedCap, context) => {
+    const reviewRawCap = readLlmPackRaw().raw.uses.uses.review.blocked.grok.weekly_cap_percent;
+    const reviewCap = loadReviewMixPolicy().grokCapPercent;
+    if (reviewRawCap !== expectedCap || reviewCap !== expectedCap) {
+      throw Error(context + ': expected raw and review-mix caps ' + expectedCap + '; observed raw ' + reviewRawCap + ', review-mix ' + reviewCap);
+    }
+  };
+  checkReviewCaps(73, 'review cap changed with account cap 90');
+  const lowered = await write(cap, 61, 'GUARDIAN', 'Synthetic lower account cap');
+  if (!lowered.ok) throw Error('write refused: ' + JSON.stringify(lowered));
+  checkReviewCaps(61, 'account cap below changed review cap 73');
   console.log(JSON.stringify(values));
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 `;

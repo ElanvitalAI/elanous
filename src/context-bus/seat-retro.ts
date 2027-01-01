@@ -32,7 +32,7 @@ import type { CoordEvent } from './coord-events.js';
 import type { MemoryItem } from './long-term-memory.js';
 import type { DecisionEntry } from '../decisions/decision-ledger.js';
 import { retroDayFile, type DraftCell } from '../retro/daily.js';
-import { prodInstanceRoot } from '../instance/resolve.js';
+import { prodInstanceRoot, sameInstanceRoot } from '../instance/resolve.js';
 import { acquireLockAsync } from '../storage/file-lock.js';
 import { debug } from '../debug/log.js';
 
@@ -110,7 +110,7 @@ export const roleProposalName = (day: string): string => `ROLE.proposal-${day}.m
 
 /** 런 우주의 자리 상태 뿌리 — msg-wake `resolveSeatStateRoot` 와 같은 규칙을 «런 원장 우주»로 적용한다. */
 export function seatStateRootFor(root: string): string {
-  return resolve(root) === resolve(prodInstanceRoot()) ? join(homedir(), 'elanous-hq', 'seat-state') : join(root, 'seat-state');
+  return sameInstanceRoot(root, prodInstanceRoot()) ? join(homedir(), 'elanous-hq', 'seat-state') : join(root, 'seat-state');
 }
 
 /** 자리 목록 = ROLE.md 가 이미 있는 자리 폴더(주소 꼴만 · 심볼릭 링크 제외). */

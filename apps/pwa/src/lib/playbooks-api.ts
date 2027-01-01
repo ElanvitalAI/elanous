@@ -37,6 +37,7 @@ export interface StepRow {
   seconds: number;
   expected?: unknown;
   seen?: unknown;
+  says?: string;
   shot: string | null;
 }
 export interface RunDetail { run: RunRow; steps: StepRow[]; log: { from: number; lines: string[] }; next: number }
@@ -101,4 +102,29 @@ export function playbookShotPath(runId: string, name: string): string {
 export async function stopPlaybookRun(client: Pick<DaemonClient, 'fetchResponse'>, id: string): Promise<void> {
   const response = await client.fetchResponse(`/v1/playbooks/runs/${encodeURIComponent(id)}/stop`, { method: 'POST' });
   if (!response.ok) throw new Error(`playbook stop failed: ${response.status}`);
+}
+
+export type NightlySummary = { night: string; state: 'measured'; changes: { recipe: string; system: 'windows' | 'mac'; before: string; after: string }[]; notMeasured: { recipe: string; system: 'windows' | 'mac'; reason: string }[] } | { night: string; state: 'not-measured'; reason: string } | { night: string; state: 'pending' };
+export async function readNightlySummary(client: Pick<DaemonClient, 'fetchResponse'>): Promise<NightlySummary | null> {
+  const response = await client.fetchResponse('/v1/playbooks/nightly');
+  if (!response.ok) throw new Error(`nightly results failed: ${response.status}`);
+  const body = await response.json() as { night: NightlySummary | null };
+  return body.night;
+}
+
+export interface PlaybookPair { id: string; playbook: string; windows: string; mac: string }
+export async function listPlaybookPairs(client: Pick<DaemonClient, 'fetchResponse'>): Promise<PlaybookPair[]> {
+  const response = await client.fetchResponse('/v1/playbooks/pairs');
+  if (!response.ok) throw new Error(`playbook pairs failed: ${response.status}`);
+  return (await response.json() as { pairs: PlaybookPair[] }).pairs;
+}
+export async function readPlaybookPair(client: Pick<DaemonClient, 'fetchResponse'>, id: string): Promise<PlaybookPair> {
+  const response = await client.fetchResponse(`/v1/playbooks/pairs/${encodeURIComponent(id)}`);
+  if (!response.ok) throw new Error(`playbook pair failed: ${response.status}`);
+  return (await response.json() as { pair: PlaybookPair }).pair;
+}
+export async function createPlaybookPair(client: Pick<DaemonClient, 'fetchResponse'>, windows: string, mac: string): Promise<PlaybookPair> {
+  const response = await client.fetchResponse('/v1/playbooks/pairs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ windows, mac }) });
+  if (!response.ok) throw new Error(`playbook pair creation failed: ${response.status}`);
+  return (await response.json() as { pair: PlaybookPair }).pair;
 }

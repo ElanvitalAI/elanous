@@ -79,7 +79,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{ id: ID, title: 
     for (const sec of ['secret', 'authz', 'exec-approval', 'data-loss'] as const) {
       const f = fixture(`GRADE-${sec.toUpperCase()}`, sec); const result = await f.tick();
       want(`${sec} waits`, [f.cell.status, f.debts.size], ['yellow', 0]);
-      want(`${sec} reaches live proof gate`, result.liveProof?.some(row => row.cell === f.cell.id && row.wait === 'live-proof'), true);
+      want(`${sec} waits for a held proof and DIRECTOR's reading`, result.signRefused.some(row => row.cell === f.cell.id && row.why.includes('is signed only by a held scene proof')), true);
     }
     const failed = fixture('GRADE-FAILED'); failed.append(failed.receipt('server', false)); const failedResult = await failed.tick();
     want('failed real proof waits', [failed.cell.status, failed.debts.size], ['yellow', 0]);
@@ -90,7 +90,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{ id: ID, title: 
     want('untagged receipts leave live debt', [signatureGrade(allUntagged.cell.evidence ?? ''), allUntagged.debts.size], ['sim', 1]);
     const sensitiveUntagged = fixture('GRADE-SECRET-UNTAGGED', 'secret'); sensitiveUntagged.append(sensitiveUntagged.receipt('server', true, false)); sensitiveUntagged.append(sensitiveUntagged.receipt('windows', true, false));
     const noProvenance = await sensitiveUntagged.tick();
-    want('sensitive untagged receipts wait for provenance', [sensitiveUntagged.cell.status, noProvenance.liveProof?.length], ['yellow', 1]);
+    want('real receipts alone do not sign a sensitive cell', [sensitiveUntagged.cell.status, noProvenance.signed.length, noProvenance.signRefused.some(row => row.why.includes('is signed only by a held scene proof'))], ['yellow', 0, true]);
     const refused = fixture('GRADE-REJECTED', 'none', true), refusal = await refused.tick();
     want('registration failure keeps yellow', refused.cell.status, 'yellow');
     want('registration failure is explained', [...refusal.signRefused, ...refusal.notSigned].some(r => /등록 실패/u.test(r.why)), true);

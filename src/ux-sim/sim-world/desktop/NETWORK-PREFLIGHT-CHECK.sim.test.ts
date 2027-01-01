@@ -16,7 +16,17 @@ test('NETWORK-PREFLIGHT-CHECK: registry + our domain blocked → named · altern
       device: () => { throw new Error('no device'); }, readProduct: () => { throw new Error('Unexpected product read'); }, recorder });
     expect(res).toEqual({ ok: true });
   }
-  expect(events).toEqual(['desktop.network-preflight.blocked-two', 'desktop.network-preflight.mutation', 'desktop.network-preflight.windows-direct']);
+  expect(events).toEqual(['desktop.network-preflight.blocked-two', 'desktop.network-preflight.doctor', 'desktop.network-preflight.mutation', 'desktop.network-preflight.windows-direct']);
+}, TIMEOUT_MS);
+
+test('NETWORK-PREFLIGHT-CHECK: doctor observation is recorded exactly once per scenario run', async () => {
+  const events: string[] = [];
+  const recorder = { event(name: string) { events.push(name); } } as unknown as SimWorldScenarioContext['recorder'];
+  const scenario = simWorldScenarios[0]!;
+  const result = await scenario.run({ world: 'desktop', scenarioId: scenario.id, engine: 'legacy', seed: 1, universeRoot: '', random: () => 0,
+    device: () => { throw new Error('no device'); }, readProduct: () => { throw new Error('Unexpected product read'); }, recorder });
+  expect(result).toEqual({ ok: true });
+  expect(events.filter((event) => event === 'desktop.network-preflight.doctor')).toEqual(['desktop.network-preflight.doctor']);
 }, TIMEOUT_MS);
 
 // This exercises the real preflight and CLI formatter with a fake network. HEAD probes are

@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: GATE-DESK-ROOM-PHASE-SLOW-READ-PROOF
+    module: src/ux-sim/sim-world/ops/GATE-DESK-ROOM-PHASE-SLOW-PROOF.ts

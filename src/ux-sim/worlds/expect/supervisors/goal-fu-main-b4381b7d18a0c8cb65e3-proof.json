@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-B4381B7D18A0C8CB65E3-PROOF": {
+      "expect": "green",
+      "greenSince": "e8e065c446b7506c85667b8e4a6d7bcdb92d852d",
+      "reason": "HQ override expiry follows the injected clock and credit alert retry succeeds."
+    }
+  }
+}

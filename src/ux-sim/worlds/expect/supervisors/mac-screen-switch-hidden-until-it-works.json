@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAC-SCREEN-SWITCH-HIDDEN-UNTIL-IT-WORKS": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Unsupported Macs have no screen-control settings and are not told to enable them in Settings."
+    }
+  }
+}

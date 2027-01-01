@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LIVE-EYES-MEMBER-CREDITS-1-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Existing HTTP-boundary scene checks minute reservations, ten-second refund and concurrent starts."
+    },
+    "supervisors/LIVE-EYES-MEMBER-CREDITS-1-C2": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Existing HTTP-boundary scene checks minute reservations, ten-second refund and concurrent starts."
+    },
+    "supervisors/LIVE-EYES-MEMBER-CREDITS-1-C3": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Existing HTTP-boundary scene checks minute reservations, ten-second refund and concurrent starts."
+    }
+  }
+}

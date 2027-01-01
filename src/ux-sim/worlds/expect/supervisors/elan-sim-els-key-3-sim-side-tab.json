@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-SIM-ELS-KEY-3-SIM-SIDE-TAB": {
+      "expect": "green",
+      "reason": "Focused attach-app integration tests exercise the sim door, missing scene and remote fallback without sending keys.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

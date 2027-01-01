@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-VALUES-NEVER-SHOWN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The kept log and real commit build mask known app values, and a key-shaped source file is not uploaded. Settings and repair messages are not measured by this scene."
+    }
+  }
+}

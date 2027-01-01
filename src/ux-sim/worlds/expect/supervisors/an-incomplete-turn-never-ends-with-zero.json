@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/AN-INCOMPLETE-TURN-NEVER-ENDS-WITH-ZERO": {
+      "expect": "green",
+      "greenSince": "AN-INCOMPLETE-TURN-NEVER-ENDS-WITH-ZERO (this PR)",
+      "reason": "Real agent command preserves incomplete and complete exit statuses when an open handle forces the safety timer."
+    },
+    "supervisors/GOAL-LAND-REPAIR-64702-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-64702",
+      "reason": "The real agent command preserves exit statuses with an explicitly sourced child state root."
+    }
+  }
+}

@@ -171,7 +171,7 @@ export async function liveFleetDecomposePorts(o: LiveDecomposeOptions): Promise<
       const cell = { id: sub.id, title: sub.title, done: sub.doneWhen, source, body, predecessors: sub.dependsOn, contract };
       if (o.hqTakesSplit) return { ok: false, detail: HQ_TAKES_SPLIT, cell };
       let r: { ok: boolean; out: string };
-      try { r = await ledger(['release', 'checklist', 'add', sub.id, sub.title, '--kind', 'code', '--done', sub.doneWhen,
+      try { r = await ledger(['release', 'checklist', 'add', sub.id, sub.title, '--made-by', 'fleet-split', '--kind', 'code', '--done', sub.doneWhen,
         '--source', source,
         '--body', body,
         ...(sub.dependsOn.length ? ['--predecessor', ...sub.dependsOn] : []), '--contract', '-'], JSON.stringify(contract)); }

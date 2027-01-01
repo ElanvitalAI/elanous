@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: A-LEASE-SPEAKS-BEFORE-IT-ENDS, module: src/ux-sim/sim-world/supervisors/A-LEASE-SPEAKS-BEFORE-IT-ENDS.ts }

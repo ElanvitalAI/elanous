@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/RULE-READS-VALUES-INSIDE": {
+      "expect": "green",
+      "greenSince": "RULE-READS-VALUES-INSIDE",
+      "reason": "The owner and event routes read a nested shop message, with the outside world and work played."
+    }
+  }
+}

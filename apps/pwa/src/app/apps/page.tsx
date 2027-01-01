@@ -4,27 +4,33 @@
 // The App studio (simulation and live status of hosted apps) stays one button away: on the web, and on the desktop with
 // Settings → Advanced.
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AppsView } from '@/components/apps/AppsView';
+import { useDaemon } from '@/components/providers/DaemonProvider';
+import { InstantApps } from '@/components/apps/InstantApps'; import { MyAppsRow } from '@/components/my-apps/MyAppsRow';
+import { InstantAppView } from '@/components/apps/InstantAppView';
+import { useWords } from '@/lib/screen-words';
 import { useDesktopShell } from '@/lib/desktop-menu-tree';
 import { AppStudio } from './AppStudio';
 
 export default function AppsPage() {
+  const t = useWords();
   const shell = useDesktopShell();
   const [studio, setStudio] = useState(false);
+  const { client } = useDaemon();
+  const [running, setRunning] = useState<string | null>(null);
+  // ?run=translator opens it: a shortcut on a phone's home screen, or the chat beside it.
+  useEffect(() => { setRunning(new URLSearchParams(window.location.search).get('run')); }, []);
   const studioShown = !shell.desktop || shell.advanced;
   if (studio && studioShown) {
     return <>
-      <div className="mx-auto w-full max-w-5xl px-5 pt-6">
-        <button type="button" onClick={() => setStudio(false)} className="text-sm font-medium text-primary hover:underline">← Apps</button>
+      <div className="mx-auto w-full max-w-5xl px-6 pt-6">
+        <button type="button" onClick={() => setStudio(false)} className="text-sm font-medium text-link hover:underline">{`← ${t('Apps')}`}</button>
       </div>
       <AppStudio />
     </>;
   }
-  return <>
-    <AppsView />
-    {studioShown && <div className="mx-auto w-full max-w-5xl px-5 pb-8">
-      <button type="button" onClick={() => setStudio(true)} className="text-sm text-muted-foreground hover:text-foreground hover:underline">App studio →</button>
-    </div>}
-  </>;
+  if (running) return <div data-elanous-app-page className="h-[100dvh] min-h-0"><InstantAppView client={client} slug={running} newestOnOpen onClose={() => setRunning(null)} /></div>;
+  return <AppsView first={<><MyAppsRow /><InstantApps onOpen={setRunning} /></>}
+    actions={studioShown && <button type="button" onClick={() => setStudio(true)} className="min-h-11 px-3">{t('App studio')}</button>} />;
 }

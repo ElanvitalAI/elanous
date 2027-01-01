@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-7AB179C93C8D37F39469-7660-PROOF": {
+      "expect": "green",
+      "reason": "Recorded capacity hold requests room and a real desk tick notifies without opening a repair.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

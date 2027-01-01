@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GRAPH-RUNNER-DELETED-ORIGIN-APPROVAL":{"expect":"green","greenSince":"2026-12-28","reason":"Shipped CLI approves and resumes deleted-origin non-remember snapshots while retaining remember-unit and owner checks."}}}

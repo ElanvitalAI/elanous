@@ -70,6 +70,8 @@ export interface WorkerListRow {
 
 export interface UnifiedWorkerRegistry {
   register(worker: UnifiedWorker): void;
+  /** Attach a process-local stop handle to an existing shared-store row. */
+  attachExisting?(worker: UnifiedWorker): void;
   list(): readonly WorkerListRow[];
   /** 한 문 — 4종 모두 이 문 하나로 중지. 모르는 id 는 false(사건 없음). */
   stop(id: string, reason?: string): boolean;
@@ -249,6 +251,17 @@ export function createUnifiedWorkerRegistry(opts: UnifiedWorkerRegistryOpts = {}
       completionDisposers.set(worker.id, () => sub.dispose());
     },
 
+    attachExisting(worker) {
+      if (!store.getWorker(worker.id)) throw new Error(`worker ${worker.id} is not registered`);
+      if (stopHandles.has(worker.id)) return;
+      stopHandles.set(worker.id, (reason) => worker.stop(reason));
+      const sub = worker.onCompletion(() => {
+        stopHandles.delete(worker.id);
+        completionDisposers.delete(worker.id);
+      });
+      completionDisposers.set(worker.id, () => sub.dispose());
+    },
+
     list() {
       // Read 100% from Nexus WorkerRegistryStore (zero shadow state; throws on read failure).
       return store.listWorkers().map(projectRow);
@@ -262,6 +275,7 @@ export function createUnifiedWorkerRegistry(opts: UnifiedWorkerRegistryOpts = {}
       const row = store.getWorker(id);
       if (!row) return false;
       const stopFn = stopHandles.get(id);
+      if (!stopFn || row.actualState === 'done' || row.actualState === 'failed') return false;
       suppressed.add(id);
       try {
         if (stopFn) stopFn(reason);

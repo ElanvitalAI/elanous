@@ -1,9 +1,10 @@
 import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { releaseLoopConfig } from '../../../scripts/release-loop/unattended-release.js';
+import { releaseLoopConfig } from '../../release-loop/release-settings.js';
 import { excludeGatePoolMembers } from './gate-pod-pool-policy.js';
 
 const repo = resolve(import.meta.dir, '../../..');
@@ -103,12 +104,18 @@ test('isolated harness ask keeps local goal input off the Pod pool', async () =>
   const { root, state, env, config } = fixture();
   const goal = join(root, 'goal.md');
   writeFileSync(goal, 'First distinct goal');
+  // The real launch gate requires a fresh, target-bound preflight receipt (#38266).
+  const receipt = JSON.stringify({ kind: 'ta-preflight', createdAt: new Date().toISOString(), target: { cell: 'pod-pool-cli-test' }, report: { overall: 'READY' } });
+  const receiptPath = join(root, 'preflight.json');
+  writeFileSync(receiptPath, receipt);
+  const launchEnv = { ...env, ELANOUS_POD_SLOT_ID: 'pod-pool-cli-test', ELANOUS_LAUNCH_HOLD_FILE: join(root, 'no-hold'),
+    ELANOUS_TA_PREFLIGHT_RECEIPT: receiptPath, ELANOUS_TA_PREFLIGHT_SHA256: createHash('sha256').update(receipt).digest('hex') };
   // Keep child diagnostics on disk so early gate-environment exits are actionable.
   const childStdout = join(root, 'child.stdout.log');
   const childStderr = join(root, 'child.stderr.log');
   const child = Bun.spawn(['bun', entry, '--config-dir', config, '--test=' + config, 'harness', 'ask', goal,
     '--substrate', 'pod', '--pod-pool', 'fake@127.0.0.1:3'], {
-    cwd: repo, env, stdout: Bun.file(childStdout), stderr: Bun.file(childStderr),
+    cwd: repo, env: launchEnv, stdout: Bun.file(childStdout), stderr: Bun.file(childStderr),
   });
   const runs = join(config, 'self-dev-runs');
   try {

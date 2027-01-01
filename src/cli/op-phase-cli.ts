@@ -19,7 +19,7 @@ export function registerPhaseCommands(program: Command): void {
 
   ph.command('set <phase>').description('Open a phase or set STANDING hourly targets · a budget over a human cap → refusal row + card, phase NOT set')
     .option('--land <n>', 'lands per hour').option('--green <n>', 'greens per hour')
-    .option('--budget-or <usd>', 'OpenRouter USD/day').option('--budget-vm <krw>', 'VM KRW/month').option('--budget-hands <usd>', 'hand pool USD/day')
+    .option('--budget-or <usd>', 'OpenRouter USD/day').option('--budget-vm <krw>', 'VM KRW/month').option('--budget-hands <usd>', 'hand pool USD/day (signed with the world writer key until phase expiry)')
     .option('--shorten', 'Interactive decider only. Shorten the active phase with --until and --why')
     .option('--until <t>', '22:00 · 2h · 90m · ISO (default = the phase default · capped at its max)')
     .option('--why <text>', 'CEO 원문 or the reason', '').option('--by <seat>', 'who sets it', 'OP').option('--json')
@@ -49,7 +49,18 @@ export function registerPhaseCommands(program: Command): void {
           if (o.json) console.log(JSON.stringify({ ok: false, error: r.error, row: r.row }));
           fail(r.error, r.row ? 3 : 2); return;
         }
-        const committed = l.appendRow(root, r.row, o.shorten ? 'shorten' : 'renew');
+        let committed = r.row;
+        if (r.row.budgets.hands_usd_day !== undefined) {
+          const { setPhaseHandBudget } = await import('../kit/ops-values/live.js');
+          const result = await setPhaseHandBudget(r.row, root, o.shorten ? 'shorten' : 'renew');
+          if (!result.ok) {
+            if (o.json) console.log(JSON.stringify(result));
+            fail(result.error, 3); return;
+          }
+          if (result.committed) committed = result.committed;
+        } else {
+          committed = l.appendRow(root, r.row, o.shorten ? 'shorten' : 'renew');
+        }
         const kept = committed.until !== r.row.until;
         const line = `${kept ? 'Shortening refused. ' : ''}Phase ${committed.phase} · lands ${committed.targets.landsPerHour}/h · greens ${committed.targets.greensPerHour}/h${committed.until ? ` · ~${committed.until}` : ' · indefinite'}${r.clamped ? ' · clamped to phase limit' : ''} · ${committed.id} · supervisors update on the next tick (eln phase show)`;
         console.log(o.json ? JSON.stringify({ ok: true, kept, row: committed, line }) : line);

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63272-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The existing app log scene runs as the designated repair proof.",
+      "productFiles": [
+        "apps/pwa/src/components/my-apps/AppPage.tsx",
+        "apps/pwa/src/components/my-apps/tabs/logs.tsx",
+        "src/app-card/routes.ts"
+      ]
+    }
+  }
+}

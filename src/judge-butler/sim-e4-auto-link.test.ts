@@ -7,7 +7,7 @@ import { collect, dispatchOnce, fileDeskStore, finish, submit } from '../kit/gat
 import { loadJobKinds } from '../kit/gate-desk/live.js';
 import { currentSimE4Receipts, loadSimEvidencePolicy, parseSimE4Receipt, passingSimSeed, simE4Receipt } from '../kit/requirement-judge/sim-evidence.js';
 import { runTick, type ButlerPorts } from './body.js';
-import { linkedSimEvidence } from '../kit/requirement-judge/sim-link.js';
+import { linkedSimEvidence, passedSceneRuns } from '../kit/requirement-judge/sim-link.js';
 import { simEvidenceLine, type CellIn, type PrFacts } from './done-when.js';
 import { fileMemory } from './memory.js';
 
@@ -174,7 +174,7 @@ test('green re-run skips only on a receipt verified for the CURRENT cell — cha
   expect(await tick(`PR #40700\n${forged}`)).toEqual(rerun);
 });
 
-test('desk gc keeps only the newest passing sim receipt per cell · version · world · scene (bounded growth)', () => {
+test('a passed scene run counts for its cell after the desk has archived it', () => {
   const store = fileDeskStore(root());
   const kinds = loadJobKinds();
   const run = (h: string, at: number) => {
@@ -189,7 +189,14 @@ test('desk gc keeps only the newest passing sim receipt per cell · version · w
   finish(store, other.key, other.attempt, { rc: 0, simHead: head }, 3_000);
   collect(store, 'JUDGE-BUTLER');
   dispatchOnce(store, kinds, { nowMs: 10 * 24 * 3_600_000, runnerHost: 'hq', alive: () => true, kill: () => {}, launch: () => 7, room: () => [], registryHosts: () => new Set<string>() });
-  const left = store.list().map(j => j.key).sort();
-  expect(left).toEqual([cur.key, other.key].sort());
-  expect(left).not.toContain(old.key);
+  expect(store.list()).toEqual([]);
+  const runs = passedSceneRuns(store, store.list(), 'JUDGE-BUTLER', version);
+  expect(runs.get('OTHER')!.map(j => j.key)).toEqual([other.key]);
+  // The run at the landed head is the proof; the one at an older head is not.
+  expect(linkedSimEvidence(cell, version, factMap(), runs.get(cell.id)!).map(line => parseSimE4Receipt(line)!.key)).toEqual([cur.key]);
+  expect(runs.get(cell.id)!.map(j => j.key)).toContain(old.key);
+  // Another version, another requester: nothing. A run that was asked for again counts as it stands now.
+  expect(passedSceneRuns(store, [], 'JUDGE-BUTLER', '0.4.6').size).toBe(0);
+  expect(passedSceneRuns(store, [], 'OP', version).size).toBe(0);
+  expect(passedSceneRuns(store, [{ ...cur, status: 'queued' }], 'JUDGE-BUTLER', version).get(cell.id)!.map(j => j.key)).toEqual([old.key]);
 });

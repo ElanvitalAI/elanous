@@ -2,7 +2,7 @@
 // So the daily pass deletes such a branch only when git proves that main has the work, and keeps a pack that brings it back.
 import { strict as assert } from 'node:assert';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cleanForgeBranches, type ForgePorts } from '../../../kit/git-ref-hygiene/forge-branches.js';
 import { proveInRepo, saveInPack } from '../../../kit/git-ref-hygiene/forge-proven.js';
@@ -68,7 +68,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       };
       return { home, forge, hq, ports, state, landed, names: () => git(forge, ['for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads/']).split('\n'), run: () => cleanForgeBranches('sample/project', rule, home, ports) };
     };
-    const PROVEN = ['seat/landed', 'seat/no-change', 'seat/old-main', 'seat/one-line-more'];
+    const PROVEN = ['seat/draft-of-landed', 'seat/no-change', 'seat/old-main', 'seat/one-line-more'];
 
     const a = build('daily'), all = a.names();
     // Seen for the first time today: old dates inside the commits do not count.
@@ -79,27 +79,35 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.equal(row.incident, undefined);
     assert.deepEqual(all.filter(n => !a.names().includes(n)).sort(), PROVEN);
     // stays: puts an old version back · a draft inside a branch that goes today · other root · a sensitive name · the newest of the two notes, which holds the older one
-    assert.deepEqual(a.names(), ['main', 'seat/draft-of-landed', 'seat/more-goes-on', 'seat/other-root', 'seat/puts-old-back', 'seat/token-door']);
-    assert.deepEqual(row.no_pull, { judged: 9, proven: 5, deleted: 4, sensitive: 1, missing: 0 });
+    assert.deepEqual(a.names(), ['main', 'seat/landed', 'seat/more-goes-on', 'seat/other-root', 'seat/puts-old-back', 'seat/token-door']);
+    assert.deepEqual(row.no_pull, { judged: 9, proven: 4, deleted: 4, sensitive: 1, missing: 0 });
     assert.equal(Object.values(row.states).reduce((s, n) => s + n, 0), row.branches);
     // The way back: from the pack alone, onto a forge that has only main, with every file.
     const gone = readFileSync(join(a.home, 'forge-branches-deleted.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as { name: string; oid: string; why: string; pack: string });
-    assert.deepEqual(Object.fromEntries(gone.map(g => [g.name, g.why])), { 'seat/landed': 'landed', 'seat/no-change': 'no-change', 'seat/old-main': 'in-main', 'seat/one-line-more': 'inside' });
+    assert.deepEqual(Object.fromEntries(gone.map(g => [g.name, g.why])), { 'seat/draft-of-landed': 'inside', 'seat/no-change': 'no-change', 'seat/old-main': 'in-main', 'seat/one-line-more': 'inside' });
     const back = join(a.home, 'back.git');
     git(a.home, ['clone', '-q', '--bare', '--no-local', '--single-branch', '--branch', 'main', a.forge, back]);
     git(back, ['index-pack', '--stdin'], readFileSync(gone[0]!.pack));
     for (const g of gone) git(back, ['update-ref', `refs/heads/${g.name}`, g.oid]);
     git(back, ['fsck', '--full', '--connectivity-only']);
     assert.equal(git(back, ['show', 'seat/one-line-more:docs/goals/defect.md']), 'the answer shows twice');
-    git(back, ['push', '-q', a.forge, 'seat/landed']);
-    assert.equal(git(a.forge, ['rev-parse', 'refs/heads/seat/landed']), a.landed);
+    git(back, ['push', '-q', a.forge, 'seat/draft-of-landed']);
+    assert.equal(git(a.forge, ['rev-parse', 'refs/heads/seat/draft-of-landed']), gone.find(g => g.name === 'seat/draft-of-landed')!.oid);
 
-    // No pack, no deletion.
-    const b = build('no-pack');
+    // The pack is not whole: git writes a sound pack without one of the objects it was asked for. The product reads it back, and nothing is deleted.
+    const b = build('no-pack'), tools = join(b.home, 'tools'), path = process.env.PATH, real = Bun.which('git')!;
+    mkdirSync(tools);
+    writeFileSync(join(tools, 'git'), `#!/bin/sh\ncase " $* " in *" pack-objects "*) sed '$d' | ${real} "$@";; *) exec ${real} "$@";; esac\n`, { mode: 0o755 });
     await b.run(); b.state.now = NOW + 6 * DAY;
-    b.ports.save = async () => { throw new Error('the pack lacks 1 objects'); };
-    const refused = await b.run();
+    const save = b.ports.save;
+    b.ports.save = async (...args) => { process.env.PATH = `${tools}:${path}`; try { return await save(...args); } finally { process.env.PATH = path; } };
+    const refused = await b.run(), wayBack = join(b.home, 'forge-branches-way-back');
     assert.deepEqual([refused.incident, refused.states.deleted, b.names()], ['the pack lacks 1 objects', 0, all]);
+    assert.deepEqual([readdirSync(wayBack).filter(f => f.endsWith('.pack')), existsSync(join(b.home, 'forge-branches-deleted.jsonl'))], [[], false]); // no half pack is left to trust, and none is written down as gone
+    // The next day the pack is whole, and the same four go.
+    b.ports.save = save; b.state.now += DAY;
+    const next = await b.run();
+    assert.deepEqual([next.incident, all.filter(n => !b.names().includes(n)).sort()], [undefined, PROVEN]);
 
     // A pull request is opened from one of them after the reading, and another one moves right before the deletion.
     const c = build('used-again'), prove = c.ports.prove;
@@ -107,7 +115,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     c.ports.prove = async (...args) => { const said = await prove(...args); c.state.opened = ['seat/landed']; return said; };
     c.state.before = () => { git(c.forge, ['update-ref', 'refs/heads/seat/no-change', git(c.forge, ['rev-parse', 'refs/heads/main'])]); };
     const raced = await c.run();
-    assert.deepEqual([raced.states.deleted, raced.refused, c.names()], [0, 3, all]);
+    assert.deepEqual([raced.states.deleted, raced.refused, c.names()], [0, 4, all]);
 
     ctx.recorder.event('forge-branches-proven', { ...row.no_pull });
     return { ok: true };

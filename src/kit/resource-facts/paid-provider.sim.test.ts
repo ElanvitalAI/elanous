@@ -11,7 +11,7 @@ import { liveBrainDoor } from '../brain-door/live.js';
 import { overlayPath } from './llm-accounts.js';
 import { paidFallbackAllowed, paysCredits } from './paid-provider.js';
 
-const ENV = ['LLM_ACCOUNT_POLICY_PACK', 'ELANOUS_LLM_MODE', 'OPENROUTER_API_KEY', 'ZAI_API_KEY', 'XAI_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'CODEX_HOME', 'HOME'] as const;
+const ENV = ['LLM_ACCOUNT_POLICY_PACK', 'ELANOUS_LLM_MODE', 'OPENROUTER_API_KEY', 'ZAI_API_KEY', 'XAI_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'CODEX_HOME', 'HOME', 'ELANOUS_PAID_FALLBACK'] as const;
 const CHAIN = ['codex-credits', 'openrouter'];
 let saved: Record<string, string | undefined> = {};
 let home = '';
@@ -28,7 +28,7 @@ beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'paid-fallback-'));
   delete process.env.LLM_ACCOUNT_POLICY_PACK;
   for (const k of ENV.filter(name => name.endsWith('_API_KEY'))) delete process.env[k];
-  Object.assign(process.env, { ELANOUS_LLM_MODE: 'real', OPENROUTER_API_KEY: 'fixture', CODEX_HOME: join(home, '.codex'), HOME: home });
+  Object.assign(process.env, { ELANOUS_LLM_MODE: 'real', OPENROUTER_API_KEY: 'fixture', CODEX_HOME: join(home, '.codex'), HOME: home, ELANOUS_PAID_FALLBACK: '1' });
   setElanousConfigDir(join(home, 'state'));
   _setAcpLlmInnerProviderForTest('agy', acp(false));
   _setAcpLlmInnerProviderForTest('claude', acp(false));
@@ -44,15 +44,15 @@ afterEach(() => {
 
 test('a codex hand tab moves to a signed-in subscription before OpenRouter credits', () => {
   _setAcpLlmInnerProviderForTest('agy', acp(true));
-  expect(_explainAndLogFallbackCandidatesForTest(['openai-codex'], CHAIN)).toEqual(['acp:agy', 'openrouter']);
+  expect(_explainAndLogFallbackCandidatesForTest(['openai-codex'], CHAIN, { use: 'implement' })).toEqual(['acp:agy', 'openrouter']);
 });
 
 test('no subscription left: credits go on by default, and one switch turns that into a stop', () => {
   expect(paidFallbackAllowed()).toBe(true);
-  expect(_explainAndLogFallbackCandidatesForTest(['openai-codex'], CHAIN)).toEqual(['openrouter']);
+  expect(_explainAndLogFallbackCandidatesForTest(['openai-codex'], CHAIN, { use: 'implement' })).toEqual(['openrouter']);
   credits(false);
   expect(paidFallbackAllowed()).toBe(false);
-  expect(_explainAndLogFallbackCandidatesForTest(['openai-codex'], CHAIN)).toEqual([]);
+  expect(_explainAndLogFallbackCandidatesForTest(['openai-codex'], CHAIN, { use: 'implement' })).toEqual([]);
 });
 
 test('Claude is a step only when the whole door says yes: past its stop line, a forbidden account or an unmeasured login is walked past', () => {
@@ -60,10 +60,10 @@ test('Claude is a step only when the whole door says yes: past its stop line, a 
   const door = liveBrainDoor();
   const ask = spyOn(door, 'ask').mockImplementation(i => ({ ok: false, role: i.role, host: 'h', refused: 'claude:all models 81% used ≥ cap 80%', skipped: [], allOut: false }));
   try {
-    expect(_explainAndLogFallbackCandidatesForTest(['openai-codex'], CHAIN)).toEqual(['openrouter']);
+    expect(_explainAndLogFallbackCandidatesForTest(['openai-codex'], CHAIN, { use: 'implement' })).toEqual(['openrouter']);
     expect(ask.mock.calls[0]![0].candidates!.every(c => c.provider === 'claude')).toBe(true);
     ask.mockImplementation(() => ({ ok: true } as never));
-    expect(_explainAndLogFallbackCandidatesForTest(['openai-codex'], CHAIN)).toEqual(['acp:claude', 'openrouter']);
+    expect(_explainAndLogFallbackCandidatesForTest(['openai-codex'], CHAIN, { use: 'implement' })).toEqual(['acp:claude', 'openrouter']);
   } finally { ask.mockRestore(); }
 });
 

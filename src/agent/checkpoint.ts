@@ -2,9 +2,10 @@
 // transfer the checkpoint directory only after the old host has been fenced.
 import { Database } from 'bun:sqlite';
 import { execFileSync } from 'node:child_process';
-import { closeSync, fsyncSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { closeSync, fsyncSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { openForFlush, syncDirectory } from '../platform/durable-dir.js';
 import { parse } from 'yaml';
 import { nexusRootDir } from '../nexus/paths.js';
 import { debug } from '../debug/log.js';
@@ -100,11 +101,10 @@ export class AgentCheckpoint {
     const temp = join(this.dir, 'checkpoint.tmp');
     try {
       writeFileSync(temp, bytes, { mode: 0o600 });
-      const fd = openSync(temp, 'r');
+      const fd = openForFlush(temp);
       try { fsyncSync(fd); } finally { closeSync(fd); }
       renameSync(temp, this.file);
-      const dir = openSync(this.dir, 'r');
-      try { fsyncSync(dir); } finally { closeSync(dir); }
+      syncDirectory(this.dir);
     } finally { rmSync(temp, { force: true }); }
   }
   get result(): string | undefined { return this.state.result; }

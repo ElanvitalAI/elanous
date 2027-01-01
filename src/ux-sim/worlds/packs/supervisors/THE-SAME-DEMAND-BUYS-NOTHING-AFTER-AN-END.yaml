@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: THE-SAME-DEMAND-BUYS-NOTHING-AFTER-AN-END
+    module: src/ux-sim/sim-world/supervisors/THE-SAME-DEMAND-BUYS-NOTHING-AFTER-AN-END.ts
+    packages: [src/res-graphs]

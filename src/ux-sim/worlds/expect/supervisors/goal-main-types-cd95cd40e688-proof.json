@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-CD95CD40E688-PROOF": {
+      "expect": "green",
+      "greenSince": "0.4.31",
+      "reason": "MAIN-TYPES-CD95CD40E688: all 4 target files type-check cleanly under repo tsconfig without any/as unknown as/@ts-ignore/compiler changes."
+    }
+  }
+}

@@ -119,3 +119,10 @@ describe('splitDeferredToolSpecs unhydratable capabilities', () => {
     expect(deferredNames).not.toContain('RunDevHarness');
   });
 });
+
+test('a tool the host holds for one turn is there from the first call; the others stay deferred', () => {
+  const tools = ['desktop_browser_snapshot', 'desktop_browser_click'].map((name) => ({ name, description: '', parameters: { type: 'object', properties: {} }, alwaysLoad: false, shouldDefer: true }) as LLMToolSpec);
+  const active = (list: LLMToolSpec[]) => splitDeferredToolSpecs(list).active.map((t) => t.name).filter((name) => name !== 'ToolSearch');
+  expect(active(tools)).toEqual([]);
+  expect(active([{ ...tools[0]!, alwaysLoad: true, shouldDefer: false } as LLMToolSpec, tools[1]!])).toEqual(['desktop_browser_snapshot']);
+});

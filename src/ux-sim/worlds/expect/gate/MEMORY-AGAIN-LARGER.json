@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate/MEMORY-AGAIN-LARGER": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "A check that went over its memory box starts again in a larger one, on a server with that much free."
+    }
+  }
+}

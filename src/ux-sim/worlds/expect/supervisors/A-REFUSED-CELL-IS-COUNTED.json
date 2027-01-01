@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-REFUSED-CELL-IS-COUNTED": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Whatever the door has against a machine's cell, the refusal is counted under its writer with the reason; a cell that stands already is none."
+    }
+  }
+}

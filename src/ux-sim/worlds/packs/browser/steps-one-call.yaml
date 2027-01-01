@@ -1,0 +1,5 @@
+schema: 1
+world: browser
+scenarios:
+  - id: BROWSER-STEPS-ONE-CALL
+    module: src/ux-sim/sim-world/browser/steps-one-call.ts

@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WINMAC-DESIGN-FILLED-FROM-WINDOWS-REST-E2
+    module: src/ux-sim/sim-world/desktop/winmac-design-filled-from-windows-rest-e2.ts

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LOCKED-TICK-KEEPS-ITS-WAIT
+    module: src/ux-sim/sim-world/supervisors/locked-tick-keeps-its-wait.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-C1F02D16-11145-1-PROOF": {
+      "expect": "green",
+      "reason": "Deadline failures preserve available diagnostics; uncertain cancellation and shipping stay placed.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

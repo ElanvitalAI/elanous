@@ -1,0 +1,13 @@
+# OUTSIDE-TERMINAL — a person's own terminals in a browser on a computer that is not theirs (내부 문서 `outside-terminal`).
+schema: 1
+# The page. This is the only place where its address stands; the relay, the computer and the page read it here.
+page_origin: https://terminal.elanous.ai
+# At the relay, before anybody is known.
+lines:
+  waiting_a_visitor: 4      # lines of one address that still wait for a finger; one address can be a whole café
+  new_a_minute: 30          # new lines of one address in a minute that no finger opened; a page that lost its line tries about 15 times in the first minute
+  waiting_a_computer: 8     # lines of one computer that still wait for a finger
+  open_a_computer: 3        # lines after the finger
+  visitors_counted: 20000   # addresses remembered at a time; with more, nobody new comes in until the minute is over
+  not_open_ms: 400          # an unknown name, a sleeping computer and a closed door are answered after the same wait
+  finger_ms: 180000         # a line that nobody opened with a finger by then is cut by the relay too

@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SIX-WAYS-BOTH-TIMES-BEFORE-IT-STARTS
+    module: src/ux-sim/sim-world/fleet/six-ways-both-times-before-it-starts.ts

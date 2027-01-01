@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/CHATS-RUNNING-MARK-FROM-SERVER-REST-OPEN-C3-RESTART-CLEANUP": {
+      "expect": "green",
+      "greenSince": "CHATS-RUNNING-MARK-FROM-SERVER-REST-OPEN-3",
+      "reason": "The session route projects running and waiting states and an empty server snapshot overrides a stale local turn."
+    }
+  }
+}

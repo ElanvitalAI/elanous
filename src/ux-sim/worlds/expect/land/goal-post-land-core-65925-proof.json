@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-65925-PROOF": {
+      "expect": "green",
+      "greenSince": "POST-LAND-CORE-65925",
+      "reason": "A completed prior-session local turn releases only its own ownership, preserving foreign replies and the current session's Stop target."
+    }
+  }
+}

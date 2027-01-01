@@ -19,7 +19,7 @@ const F = 'f'.repeat(40), G = 'g'.repeat(40), K = 'k'.repeat(40), P = 'p'.repeat
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'PR-SCREEN-PROOF',
-  title: 'A pull request that changes a screen carries a picture of the changed screen',
+  title: 'Rules for the picture of a changed screen: from the pull request\'s own commit, without a login, a key or a person',
   async run(ctx) {
     // Fake capture devices: one picture file per commit in the universe, with what the
     // capture classifier saw in it. The stale device answers a commit it has no picture for

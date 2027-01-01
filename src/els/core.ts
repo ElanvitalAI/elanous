@@ -1264,6 +1264,7 @@ export function createElsCore(deps: ElsCoreDeps) {
           ...(pane.place ? { place: pane.place } : {}),
           ...(pane.state === 'exited' && pane.exitReason !== undefined ? { exit: { code: pane.exitCode ?? null, reason: pane.exitReason, tail: pane.exitTail ?? [] } } : {}),
           ...(pane.parentPane ? { parentPane: pane.parentPane, turnsDone: reported?.turnsDone ?? 0 } : {}),
+          ...(!pane.parentPane && pane.ownerSeat ? { ownerSeat: pane.ownerSeat } : {}),
           ...(pane.capsuleWorkerId ? { capsuleWorkerId: pane.capsuleWorkerId } : {}),
           ...(pane.inbox?.length ? { inbox: pane.inbox } : {}) }];
       });

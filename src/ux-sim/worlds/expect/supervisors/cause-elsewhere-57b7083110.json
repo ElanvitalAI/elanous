@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-57B7083110": {
+      "expect": "green",
+      "greenSince": "CAUSE-ELSEWHERE-57B7083110",
+      "reason": "An unspecified Agent waits for its answer and explicit background overflow remains covered."
+    }
+  }
+}

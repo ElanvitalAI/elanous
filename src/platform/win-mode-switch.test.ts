@@ -18,6 +18,7 @@ import { Command } from 'commander';
 import { registerDoctorCommand } from '../cli/doctor-cli.js';
 import { windowsModeRequest } from '../cli/doctor-onboarding.js';
 import { parseSetupAction } from '../../apps/desktop/src/first-run-setup.js';
+import { appendMessage, createSession, deleteSession, listSessions, loadSession } from '../session/index.js';
 
 test('doctor registers --native and distinguishes a WSL switch from an onboarding probe', () => {
   const program = new Command();
@@ -29,6 +30,62 @@ test('doctor registers --native and distinguishes a WSL switch from an onboardin
   expect(windowsModeRequest({ wsl: true })).toBe('wsl');
   expect(windowsModeRequest({ wsl: true, onboarding: true })).toBeUndefined();
   expect(windowsModeRequest({ wsl: true, native: true })).toBe('invalid');
+});
+
+test('the switch brings the conversations along and leaves the originals where they are', async () => {
+  const universeRoot = mkdtempSync(join(tmpdir(), 'wsl-chats-'));
+  try {
+    await runUpgrade({ universeRoot } as SimWorldScenarioContext, undefined, async ({ execute, selectSide }) => {
+      const native = createSession({ title: 'Windows chat' });
+      appendMessage(native.id, { role: 'user', content: 'Windows words', ts: '2026-12-02T00:00:00Z' });
+      selectSide('wsl');
+      const local = createSession({ title: 'WSL chat' });
+      appendMessage(local.id, { role: 'user', content: 'WSL words', ts: '2026-12-02T00:00:00Z' });
+      selectSide('windows');
+      expect(await execute('--wsl')).toBe(0);
+      expect(loadSession(native.id)?.messages[0]?.content).toBe('Windows words');
+      selectSide('wsl');
+      expect(listSessions().map(meta => meta.id).sort()).toEqual([native.id, local.id].sort());
+      expect(loadSession(native.id)?.messages[0]?.content).toBe('Windows words');
+      expect(loadSession(local.id)?.messages[0]?.content).toBe('WSL words');
+      selectSide('windows');
+      expect(await execute('--native')).toBe(0);
+      expect(loadSession(native.id)?.messages[0]?.content).toBe('Windows words');
+      expect(loadSession(local.id)?.messages[0]?.content).toBe('WSL words');
+      selectSide('wsl');
+      expect(listSessions().map(meta => meta.id).sort()).toEqual([native.id, local.id].sort());
+      expect(loadSession(local.id)?.messages[0]?.content).toBe('WSL words');
+      selectSide('windows');
+    });
+  } finally { rmSync(universeRoot, { recursive: true, force: true }); }
+});
+
+test('a second WSL switch doubles no conversation and brings no deleted one back', async () => {
+  const universeRoot = mkdtempSync(join(tmpdir(), 'wsl-chat-again-'));
+  try {
+    await runUpgrade({ universeRoot } as SimWorldScenarioContext, undefined, async ({ execute, selectSide }) => {
+      const words = () => listSessions().map(meta => loadSession(meta.id)?.messages.map(m => m.content)).sort();
+      const native = createSession({ title: 'Windows chat' });
+      appendMessage(native.id, { role: 'user', content: 'Windows words', ts: '2026-12-02T00:00:00Z' });
+      expect(await execute('--wsl')).toBe(0);
+      selectSide('wsl');
+      const [kept, gone] = ['Kept', 'Deleted'].map(title => createSession({ title }));
+      for (const chat of [kept!, gone!]) appendMessage(chat.id, { role: 'user', content: 'WSL words', ts: '2026-12-02T00:00:00Z' });
+      selectSide('windows');
+      expect(await execute('--native')).toBe(0);
+      appendMessage(native.id, { role: 'user', content: 'More on Windows', ts: '2026-12-03T00:00:00Z' });
+      selectSide('wsl');
+      appendMessage(kept!.id, { role: 'user', content: 'More in WSL', ts: '2026-12-03T00:00:00Z' });
+      deleteSession(gone!.id);
+      selectSide('windows');
+      expect(await execute('--wsl', true)).toBe(0);
+      expect(words()).toEqual([['WSL words'], ['WSL words'], ['Windows words', 'More on Windows']]);
+      selectSide('wsl');
+      expect(words()).toEqual([['WSL words', 'More in WSL'], ['Windows words', 'More on Windows']]);
+      selectSide('windows');
+      expect(await execute('--native')).toBe(0);
+    });
+  } finally { rmSync(universeRoot, { recursive: true, force: true }); }
 });
 
 test('Settings accepts the return action', () => {
@@ -46,7 +103,7 @@ for (const flag of ['--native', '--wsl']) {
       setExitCode: code => { events.push(String(code)); },
     });
     await program.parseAsync(['doctor', flag], { from: 'user' });
-    expect(events[0]).toMatch(flag === '--wsl' ? /settings, seats, vault and projects/ : /Windows originals/);
+    expect(events[0]).toMatch(flag === '--wsl' ? /settings, seats, vault and projects/ : /chats you had in Ubuntu come along, and the originals stay there/);
     if (flag === '--wsl') expect(events[0]).toContain('WSL values will be updated to match Windows.');
     expect(events.slice(1)).toEqual(['Continue? [y/N] ', 'Switch cancelled. Use --yes to confirm non-interactively.', '1']);
   });

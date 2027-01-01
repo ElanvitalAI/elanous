@@ -1,0 +1,12 @@
+# IOS-BUILD-CHECK — does the iPhone app still compile, with its share sheet, its notice part and its sentences for Siri?
+# Run by graphs/triggers/ios-build-check.yaml. It needs a Mac with Xcode; no key is used and nothing is signed.
+# 12-30: main did not compile from 12:51, and Apple's tool had dropped every sentence of the app without failing the build. Nobody saw either.
+version: 1
+host: mba                 # ssh name of the Mac with Xcode; empty = the check is off. Moved with `eln ops-value set ios-build-check.yaml#host <name>`
+folder: ios-build-check   # in the home of that Mac: source, build products (about 3 GB) and log of this check alone
+min_free_gb: 15           # less room there: not measured
+max_run_min: 25           # one build; a first one takes some minutes, a later one under a minute
+tries: 3                  # a run without an answer about the code is tried so many times for one content
+retry_min: 30
+main_again_min: 60        # a main that stays red is reported to its repair door again after so long: a goal that ended without a repair is then sent anew
+list_max_age_min: 30      # an older list of open pull requests is not used

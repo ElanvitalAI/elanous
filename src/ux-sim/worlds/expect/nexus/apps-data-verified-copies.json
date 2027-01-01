@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-DATA-VERIFIED-COPIES": {
+      "expect": "green",
+      "reason": "The backup service verifies uploaded snapshots and preserves existing objects on disk-full and read failures.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

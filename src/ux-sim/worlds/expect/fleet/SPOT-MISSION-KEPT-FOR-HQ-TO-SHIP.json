@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SPOT-MISSION-KEPT-FOR-HQ-TO-SHIP": {
+      "expect": "green",
+      "greenSince": "SPOT-MISSION-KEPT-FOR-HQ-TO-SHIP",
+      "reason": "A launch that answers with the refused-shipment line puts the goal on HQ's shipping road and it is not placed again while it waits; a kept commit HQ cannot fetch is said at every try and placed again only after the last."
+    }
+  }
+}

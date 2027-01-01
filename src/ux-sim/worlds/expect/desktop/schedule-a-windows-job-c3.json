@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SCHEDULE-A-WINDOWS-JOB-C3": {
+      "expect": "green",
+      "greenSince": "SCHEDULE-A-WINDOWS-JOB-STEP-1",
+      "reason": "The real action runner labels a listed job whose action is absent as action no longer exists."
+    }
+  }
+}

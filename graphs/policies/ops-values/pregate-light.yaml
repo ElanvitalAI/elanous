@@ -1,0 +1,4 @@
+keys:
+  pregate-light.yaml#own_test_max_sec: { type: int, min: 30, max: 840, owner: LAND, reach: headquarters }   # OWN-TEST-HAS-A-LIMIT
+  pregate-light.yaml#red_ends_sec: { type: int, min: 0, max: 900, owner: LAND, reach: headquarters }   # MEASURED-RED-IS-TOLD
+  pregate-light.yaml#ratchet.at_once: { type: int, min: 1, max: 8, owner: LAND, reach: headquarters }   # CHECKS-SIDE-BY-SIDE: each process may take 5 GB of the 24 GB box

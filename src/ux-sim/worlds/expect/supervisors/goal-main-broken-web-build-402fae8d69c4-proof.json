@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-BROKEN-WEB-BUILD-402FAE8D69C4-PROOF": {
+      "expect": "green",
+      "greenSince": "MAIN-BROKEN-WEB-BUILD-402FAE8D69C4",
+      "reason": "The web type graph excludes server implementations and the PWA declares its simulation dependencies."
+    }
+  }
+}

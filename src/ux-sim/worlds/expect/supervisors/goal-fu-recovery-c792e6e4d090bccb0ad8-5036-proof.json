@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-C792E6E4D090BCCB0AD8-5036-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-FU-RECOVERY-C792E6E4D090BCCB0AD8-5036-PROOF",
+      "reason": "Two occupied publication branches are preserved while each kept commit is published under a fresh name."
+    }
+  }
+}

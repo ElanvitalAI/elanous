@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63328-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Nexus starts app jobs, persists their results, retries failures and serves manual runs before releasing resources."
+    }
+  }
+}

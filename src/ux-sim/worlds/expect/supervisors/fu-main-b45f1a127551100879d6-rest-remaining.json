@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-B45F1A127551100879D6-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-30 (CLI regression passes on main)",
+      "reason": "The CLI assembles one schedule management tool and dispatches a missing schedule inspection twice."
+    }
+  }
+}

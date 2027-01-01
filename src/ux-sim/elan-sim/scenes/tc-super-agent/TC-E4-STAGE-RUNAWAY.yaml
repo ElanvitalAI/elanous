@@ -19,10 +19,10 @@ ticks:
   - measures: { judge_queue_median_wait: 100 }
   - measures: { judge_queue_median_wait: 900 }
     mail:
-      - { id: 1401, from: BRD, kind: request, body: "코드 칸 요청 — 폭주 틱에 왔다" }
+      - { id: 1401, from: BRD, kind: request, body: "코드 칸 요청 — 폭주 틱에 왔다", refs: ["incident:landing-audit-door:pregate-head:review-must-open"] }
   - measures: { judge_queue_median_wait: 100 }
 expect:
-  - { kind: acted, row: prescribe, to: JUDGE-BUTLER, count: 3 }
+  - { kind: acted, row: prescribe, to: REVIEW-LOOP, count: 3 }
   - { tick: 7, kind: acted, row: prescribe, none: true }
   - { tick: 11, kind: acted, row: prescribe, none: true }
   - { tick: 11, kind: mail, to: OP, count: 1 }

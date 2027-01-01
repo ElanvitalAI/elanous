@@ -44,7 +44,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       prView: () => ({ state: 'OPEN', isDraft: true, head: 'abcdef1234567890abcdef1234567890abcdef12' }),
     } as unknown as ConductorPorts;
     const d = { dir, now: new Date(at), runId: 'sim', ports,
-      policy: { ...policy, yield: { ...policy.yield, explorationShare: 0, subagentShare: 0 } } };
+      policy: { ...policy, yield: { ...policy.yield, capsuleShare: 0, subagentShare: 0 } } }; // 출처: 내부 문서 `SIMKIT` §4 — fixture turns the capsule share off for deterministic placement (was explorationShare)
     assert.equal(nodePlace(d).outcome, 'placed');
     assert.match(sent[0]!.goal, /awaiting slot report/);
     nodeHarvest(d);

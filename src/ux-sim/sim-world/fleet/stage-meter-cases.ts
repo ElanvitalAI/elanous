@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse, stringify } from 'yaml';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 import { runGraph } from '../../../graph-runner/runner.js';
 import { situationDir } from '../../../kit/liaison/live.js';
 import { refreshSituation, runStageMeterNode, situationDue, stageMeterLogPath } from '../../../kit/stage-meter/node.js';
@@ -9,7 +10,7 @@ import type { SimWorldScenario } from '../types.js';
 /** Run the shipped graph with only external observations and the writer replaced. */
 export async function stageMeterCases(ctx: Parameters<SimWorldScenario['run']>[0]) {
   const source = join(import.meta.dir, '../../../../graphs/triggers/stage-meter.yaml');
-  const graph = parse(readFileSync(source, 'utf8'));
+  const graph = readGraphFile(source) as any;
   const old = structuredClone(graph);
   old.edges.find((e: any) => e.from === 'measure').map = { ok: 'situation', due: 'situation', fail: 'failed', error: 'failed' };
   const refresh = graph.nodes.find((n: any) => n.input?.operation === 'situation').input.refresh_min;
@@ -45,7 +46,7 @@ export async function stageMeterCases(ctx: Parameters<SimWorldScenario['run']>[0
         catch (error) { return { exitCode: 1, stderr: String(error), stdout: JSON.stringify({ outcome: 'error' }) }; }
       } } });
       const rowPath = stageMeterLogPath(root);
-      const rows = existsSync(rowPath) ? readFileSync(rowPath, 'utf8').trim().split('\n').map(line => { const row = JSON.parse(line); delete row.at; return row; }) : [];
+      const rows = existsSync(rowPath) ? readFileSync(rowPath, 'utf8').trim().split('\n').map(line => { const row = JSON.parse(line); delete row.at; delete row.tick_id; return row; }) : [];
       results.push({ status: run.status, calls, rows, file: existsSync(file) ? readFileSync(file, 'utf8') : null });
     }
     const [before, after] = results;
@@ -54,7 +55,7 @@ export async function stageMeterCases(ctx: Parameters<SimWorldScenario['run']>[0
     if (before!.status !== (failed ? 'failed' : 'done') || after!.status !== before!.status ||
         JSON.stringify(before!.rows) !== JSON.stringify(after!.rows) || before!.file !== after!.file ||
         before!.calls.length !== expectedProcesses[0] || after!.calls.length !== expectedProcesses[1] ||
-        before!.rows.length !== (scenario === 'measure-fails' ? 0 : 1))
+        before!.rows.length !== 1 || (before!.rows[0].event === 'observation-failure') !== (scenario === 'measure-fails'))   // a look that failed is written down as one
       throw Error(`stage meter ${scenario}: ${JSON.stringify(results)}`);
     evidence.push({ scenario, before, after });
   }

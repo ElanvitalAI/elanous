@@ -4,9 +4,10 @@
 // Observation: `asked-goal-ended` and the run row. Decision: ask-terms.ts. Recovery: the copy of an ended body, named on the goal.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { askedRow, askedState, askStopFile, askTerms, readAskStop, stopAsked, type AskStopIo } from '../../../kit/fleet-conductor/ask-terms.js';
+import { askedRow, askedState, askStopFile, askTerms, readAskStop, stopAsked, tellStop, type AskStop, type AskStopIo } from '../../../kit/fleet-conductor/ask-terms.js';
 import { conductorOverflowFleet, withConductorLock } from '../../../kit/fleet-conductor/external-goal.js';
-import { nodeHarvest, nodePlace, readLedger, sendShipHere, takeShipTicketsFromLedger, writeShipResultToLedger, loadFleetConductorPolicy, type ConductorDeps, type ConductorPorts, type GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { nodeHarvest, nodePlace, readLedger, sendShipHere, takeQueuedGoals, takeShipTicketsFromLedger, writeShipResultToLedger, loadFleetConductorPolicy, type ConductorDeps, type ConductorPorts, type GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { queuedGoalWrites, queueGoalWrite } from '../../../kit/fleet-conductor/goal-queue.js';
 import { measuresOn } from '../../../kit/fleet-conductor/measures.js';
 import { contractDocumentBlock } from '../../../kit/goal-contract/index.js';
 import { submitAskFleet } from '../../../self-dev/harness-ask-fleet.js';
@@ -38,7 +39,7 @@ export async function world(root: string) {
   };
   const told: string[] = [];
   /** the shipped script in the home folder of that server */
-  const io: AskStopIo = { work: policy.placement.remoteWork, knows: run => !!askedRow(readLedger({ dir } as ConductorDeps).goals, run), write: fn => withConductorLock(dir, 'stop', at(5), policy.lock.staleMin, fn as never), now: () => at(5), tell: (host, script, input) => {
+  const io: AskStopIo = { work: policy.placement.remoteWork, look: run => askedRow(readLedger({ dir } as ConductorDeps).goals, run), leave: w => queueGoalWrite(dir, w), write: fn => withConductorLock(dir, 'stop', at(5), policy.lock.staleMin, fn as never), now: () => at(5), tell: (host, script, input) => {
     const home = join(root, 'home', host); mkdirSync(home, { recursive: true }); told.push(host);
     return Bun.spawnSync(['bash', '-c', script], { env: { ...process.env, HOME: home }, stdin: new TextEncoder().encode(input) }).exitCode === 0;
   } };
@@ -75,6 +76,21 @@ const CASES: Record<string, { title: string; run(root: string): Promise<unknown>
       const end = w.goal(a);
       return { hosts: ga.host !== gb.host, other, mute, before, deaf, yes, none, file: existsSync(askStopFile(ga.id, w.home(ga.host!))), heard, end: [end.status, end.why, end.commit?.head], goes: w.goal(b).status, again: w.launched.length - launches };
     }, want: { hosts: true, other: false, mute: false, before: 0, deaf: 'false,false', yes: true, none: null, file: true, heard: ['stop', null], end: ['failed', 'stopped by OP: written twice', HEAD], goes: 'placed', again: 0 } },
+  'STOP-WAITS-ITS-TURN': { title: 'A stop asked while a round holds the ledger waits in its line: no body starts, a running one hears it at once, and one that started meanwhile is told',
+    async run(root) {
+      const w = await world(root), runs = await w.ask('RUNS'); nodePlace(w.deps(1)); const waits = await w.ask('WAITS'), races = await w.ask('RACES'), says: unknown[] = [];
+      const ports = (min: number, deaf = false): ConductorDeps => { const d = w.deps(min); return { ...d, ports: { ...d.ports, tellStop: (host: string, goal: string, stop: AskStop) => !deaf && tellStop(w.io, host, goal, stop) } }; };
+      withConductorLock(w.dir, 'a-round', at(5), w.deps(0).policy.lock.staleMin, () => {
+        for (const run of [runs, waits, races]) says.push(stopAsked(w.io, run, 'OP', 'no longer needed')?.ok);
+        says.push(stopAsked(w.io, waits, 'MK', 'not mine')?.ok, stopAsked(w.io, 'run-nobody', 'OP', 'x'));
+      });
+      const heardAtOnce = readAskStop(w.goal(runs).id, w.home(w.goal(runs).host!))?.action ?? null, unchanged = [runs, waits, races].map(r => w.goal(r).status);
+      // the round that held the ledger had already chosen RACES: its body is on a server when the stop is read
+      const ledger = join(w.dir, 'ledger.json'), l = JSON.parse(readFileSync(ledger, 'utf8')); Object.assign(l.goals[w.goal(races).id], { status: 'placed', host: 'two' }); writeFileSync(ledger, JSON.stringify(l));
+      const d1 = ports(6, true); takeQueuedGoals(d1, readLedger(d1)); const deaf = [!!w.goal(races).stopAsked, queuedGoalWrites(w.dir).length, w.goal(waits).status, w.goal(waits).why];
+      const d2 = ports(7); takeQueuedGoals(d2, readLedger(d2)); takeQueuedGoals(d2, readLedger(d2));
+      return { says, heardAtOnce, unchanged, deaf, told: [!!w.goal(races).stopAsked, readAskStop(w.goal(races).id, w.home('two'))?.action ?? null, queuedGoalWrites(w.dir).length], runs: w.goal(runs).stopAsked?.why };
+    }, want: { says: [true, true, true, false, null], heardAtOnce: 'stop', unchanged: ['placed', 'verified', 'verified'], deaf: [false, 1, 'failed', 'stopped by OP: no longer needed'], told: [true, 'stop', 0], runs: 'no longer needed' } },
   'ONE-BODY-ONLY': { title: 'A commit-only goal whose body did not finish ends with the copy it left, and no next body starts',
     async run(root) {
       const w = await world(root), a = await w.ask('HALF', { commitOnly: true }); nodePlace(w.deps(1)); w.ended.add(w.goal(a).host!); nodeHarvest(w.deps(3)); nodePlace(w.deps(4));

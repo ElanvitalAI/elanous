@@ -7,7 +7,10 @@ import { useDaemon } from '@/components/providers/DaemonProvider';
 import { useDesktopShell } from '@/lib/desktop-menu-tree';
 import { DESKTOP_UTILITIES, pickFolderFromShell, useUtilityFolders, writeUtilityFolder } from '@/lib/desktop-utilities';
 import { shownUtilities, utilityState, type DesktopUtilities, type UtilityManifest } from '../../../../../src/maturity/desktop-utilities';
-import { UTILITY_ICON } from './UtilityIcon';
+import { PageFrame } from '@/components/shell/PageFrame';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { useWords } from '@/lib/screen-words';
 import { AbsorbUtility } from './AbsorbUtility';
 import { NotesUtility } from './NotesUtility';
 import { FleetUtility } from './FleetUtility';
@@ -16,6 +19,7 @@ import { StockViewLauncher } from '@/components/views/GraphRunView';
 type Probe = { daemonUp: boolean; checkOk: boolean } | null;
 
 export function UtilityScreen({ id, registry = DESKTOP_UTILITIES }: { id: string; registry?: DesktopUtilities }) {
+  const t = useWords();
   const { client } = useDaemon();
   const shell = useDesktopShell();
   const folders = useUtilityFolders(registry);
@@ -41,33 +45,36 @@ export function UtilityScreen({ id, registry = DESKTOP_UTILITIES }: { id: string
 
   if (!item) {
     return (
-      <main className="mx-auto max-w-2xl p-6" data-elanous-utility-missing={id}>
-        <h1 className="text-lg font-semibold">Utility not found</h1>
-        <p className="mt-2 text-sm text-muted-foreground">Pick one from Utilities in the sidebar.</p>
+      <main data-elanous-utility-missing={id}>
+        <PageFrame title={t('This tool is not here')} lead={t('Pick one from Utilities in the sidebar.')}>{null}</PageFrame>
       </main>
     );
   }
-  const Icon = UTILITY_ICON[item.icon];
   // The folder a folder-backed view works on = the manifest's (first) folder need.
   const folderKey = item.needs.flatMap((n) => (n.kind === 'folder' ? [n.key] : []))[0] ?? null;
   const state = probe ? utilityState(item, { ...probe, folders }) : null;
-  return (
-    <main className="mx-auto flex h-full max-w-5xl flex-col gap-4 p-6" data-elanous-utility={item.id}>
-      <header className="flex items-start gap-3">
-        <Icon className="mt-1 h-5 w-5 text-primary" aria-hidden />
-        <div className="min-w-0">
-          <h1 className="text-xl font-semibold">{item.title}</h1>
-          <p className="text-sm text-muted-foreground">{item.summary}</p>
-        </div>
-      </header>
-      {!state && <p className="text-sm text-muted-foreground" role="status">Checking…</p>}
-      {state?.kind === 'setup' && <SetupStep item={item} state={state} desktop={shell.desktop} onDone={recheck} />}
-      {state?.kind === 'ready' && 'view' in item.entry && item.entry.view === 'absorb' && <AbsorbUtility />}
-      {state?.kind === 'ready' && 'view' in item.entry && item.entry.view === 'fleet' && <FleetUtility />}
-      {state?.kind === 'ready' && 'view' in item.entry && item.entry.view === 'stock' && <StockViewLauncher />}
-      {state?.kind === 'ready' && 'view' in item.entry && item.entry.view === 'notes' && (
+  const wait = !state && <p className="text-sm text-muted-foreground" role="status">{t('Checking…')}</p>;
+  // Notes fills the window: its list and its note scroll on their own. The others are read from top to bottom.
+  if (state?.kind === 'ready' && 'view' in item.entry && item.entry.view === 'notes') {
+    return (
+      <main className="mx-auto flex h-full max-w-5xl flex-col gap-4 px-6 py-6" data-elanous-utility={item.id}>
+        <header>
+          <h1 className="text-xl font-semibold">{t(item.title)}</h1>
+          <p className="mt-0.5 text-sm text-muted-foreground">{t(item.summary)}</p>
+        </header>
         <NotesUtility folder={folders[folderKey ?? ''] ?? ''} onChangeFolder={() => { if (folderKey) writeUtilityFolder(folderKey, null); recheck(); }} />
-      )}
+      </main>
+    );
+  }
+  return (
+    <main data-elanous-utility={item.id}>
+      <PageFrame title={t(item.title)} lead={t(item.summary)} width={'view' in item.entry && item.entry.view === 'fleet' ? 'wide' : 'reading'}>
+        {wait}
+        {state?.kind === 'setup' && <SetupStep item={item} state={state} desktop={shell.desktop} onDone={recheck} />}
+        {state?.kind === 'ready' && 'view' in item.entry && item.entry.view === 'absorb' && <AbsorbUtility />}
+        {state?.kind === 'ready' && 'view' in item.entry && item.entry.view === 'fleet' && <FleetUtility />}
+        {state?.kind === 'ready' && 'view' in item.entry && item.entry.view === 'stock' && <StockViewLauncher />}
+      </PageFrame>
     </main>
   );
 }
@@ -78,6 +85,7 @@ function SetupStep({ item, state, desktop, onDone }: {
   desktop: boolean;
   onDone: () => void;
 }) {
+  const t = useWords();
   const [path, setPath] = useState('');
   const [note, setNote] = useState('');
   const need = state.need;
@@ -85,20 +93,25 @@ function SetupStep({ item, state, desktop, onDone }: {
     if (need.kind !== 'folder') { onDone(); return; }
     setNote('');
     const picked = await pickFolderFromShell(need.key);
-    if (picked) { writeUtilityFolder(need.key, picked); onDone(); } else setNote('No folder chosen.');
+    if (picked) { writeUtilityFolder(need.key, picked); onDone(); } else setNote(t('No folder chosen.'));
   };
+  // The registry writes these sentences with the tool's name inside; the name is translated on its own.
+  const name = t(item.title);
+  const title = state.title === `${item.title} is not available yet` ? t('{name} is not available yet', { name }) : t(state.title);
+  const body = state.body === `${item.title} needs Elanous running on this computer.` ? t('{name} needs Elanous running on this computer.', { name })
+    : state.body === `This Elanous does not offer ${item.title} yet. Update Elanous, then check again.` ? t('This Elanous does not offer {name} yet. Update Elanous, then check again.', { name })
+      : t(state.body);
   return (
-    <section className="rounded-lg border border-border bg-muted/20 p-5" data-elanous-utility-setup={item.id} aria-label="Setup step">
-      <h2 className="font-medium">{state.title}</h2>
-      <p className="mt-1 text-sm text-muted-foreground">{state.body}</p>
+    <section className="rounded-lg border border-border bg-card p-4" data-elanous-utility-setup={item.id} aria-label={t('Setup step')}>
+      <h2 className="text-sm font-semibold">{title}</h2>
+      <p className="mt-1 text-sm text-muted-foreground">{body}</p>
       {need.kind === 'folder' && !desktop ? (
         <form className="mt-3 flex gap-2" onSubmit={(e) => { e.preventDefault(); if (path.trim()) { writeUtilityFolder(need.key, path.trim()); onDone(); } }}>
-          <input aria-label={`${need.label} path`} value={path} onChange={(e) => setPath(e.target.value)} placeholder="/Users/you/Notes"
-            className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1.5 text-sm" />
-          <button type="submit" className="rounded bg-primary px-3 py-1.5 text-sm text-primary-foreground">Use this folder</button>
+          <Input aria-label={t('{name} path', { name: t(need.label) })} value={path} onChange={(e) => setPath(e.target.value)} placeholder="/Users/you/Notes" className="flex-1" />
+          <Button type="submit">{t('Use this folder')}</Button>
         </form>
       ) : (
-        <button type="button" onClick={() => void choose()} className="mt-3 rounded bg-primary px-3 py-1.5 text-sm text-primary-foreground">{state.action}</button>
+        <Button type="button" onClick={() => void choose()} className="mt-3">{t(state.action)}</Button>
       )}
       {note && <p className="mt-2 text-xs text-muted-foreground" role="status">{note}</p>}
     </section>

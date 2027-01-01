@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-52742-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "The supervised Excel scene runs before a simulated landing tick checks missing, stale, conflict, red and matching green receipts. Live pregate is separate."
+    }
+  }
+}

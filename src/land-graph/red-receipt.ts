@@ -69,8 +69,10 @@ export function contentRed(r: Pick<Receipt, 'red' | 'focusedBaseline'>): boolean
       || (name === 'focused' && (!r.focusedBaseline || r.focusedBaseline.newFailures.length > 0))));
 }
 
-/** A RED that ended before any check of the PR: no step was recorded at all, whatever the failure is called, or only a setup step failed. */
+/** A RED that ended before any check of the PR: no step was recorded at all, whatever the failure is called, or only a setup step failed.
+ *  A check whose step was killed, had no memory or ran out of time on a loaded server (HOST_LOAD_…) measured nothing either. */
 function neverMeasured(red: NonNullable<Receipt['red']>): boolean {
+  if (red.failure?.startsWith('HOST_LOAD_')) return true;
   return red.failed.length ? red.failed.every(s => SETUP_STEPS.has(s.name)) : !!red.noStep || isTransientPregateInfraFailure(red.failure);
 }
 
@@ -88,11 +90,11 @@ export function markStoppedTwice<T extends Receipt>(reds: readonly T[]): T[] {
 }
 
 /** RED receipt → which red it is. Fail closed: an unknown RED that ran steps is `other`. */
-export function redVerdict(r: Pick<Receipt, 'red'>): RedVerdict | null {
+export function redVerdict(r: Pick<Receipt, 'red'> & Partial<Pick<Receipt, 'host'>>): RedVerdict | null {
   if (!r.red) return null;
   const failed = r.red.failed;
   if (neverMeasured(r.red)) {
-    if (r.red.alsoOn) return { kind: 'other', tscTimeout: false, focusedRed: false, other: [`could not start on two servers, also ${r.red.alsoOn} (${startCause(r.red)})`] };
+    if (r.red.alsoOn) return { kind: 'other', tscTimeout: false, focusedRed: false, other: [`could not start on two servers${r.host ? `, ${r.host}` : ''}, also ${r.red.alsoOn} (${startCause(r.red)})`] };
     return { kind: 'launcher-infra', tscTimeout: false, focusedRed: false, other: [] };
   }
   const measuredFailures = failed.filter(s => s.name !== 'infra-error');

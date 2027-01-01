@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-949325F66660A8A91DB9-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-949325F66660A8A91DB9-REST-REMAINING",
+      "reason": "Four deliveries of one W11 completion yield one W24 run and one organ formation, while a new event forms another."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINGRID-WALL-OF-SCREENS": {
+      "expect": "green",
+      "reason": "Office look captures running journaled members sequentially with per-member timeout, renders grey tiles for sleeping or unresponsive members, and never captures non-journal VMs.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

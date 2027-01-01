@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-LITERAL-COUNT-METRIC-REST-C1-REST-REMAINING-REST-REMAINING-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-29 HOST-LITERAL-COUNT-METRIC-REST-C1-REST-REMAINING-REST-REMAINING-REST-C1",
+      "reason": "The explicit ledger path counts a registered cloud alias in policy, code and script."
+    }
+  }
+}

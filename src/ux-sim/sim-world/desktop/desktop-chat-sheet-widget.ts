@@ -1,4 +1,4 @@
-// Done when: a KD (고객사) booth quote the turn returns as a table shows as a sheet in the chat whose totals cross-check
+// Done when: a demo (고객사) booth quote the turn returns as a table shows as a sheet in the chat whose totals cross-check
 //            catches the vendor's wrong total; the person fixes it by editing the cell and the check turns green; the
 //            Amount column becomes a bar chart in one pick; a search narrows the rows; «Expand» opens the same sheet (same
 //            edits) in the side panel; and the event schedule shows as a plain table (no Sum row, no chart picker).
@@ -32,7 +32,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://device/app/chat/', pretendToBeVisual: true });
     const win = dom.window;
     // The side panel (a dialog portal) also reads the DOM classes and frame timing from the global scope.
-    const DOM_GLOBALS = ['window', 'document', 'Node', 'Element', 'HTMLElement', 'ShadowRoot', 'getComputedStyle',
+    const DOM_GLOBALS = ['window', 'document', 'Node', 'Element', 'HTMLElement', 'HTMLInputElement', 'ShadowRoot', 'getComputedStyle',
       'requestAnimationFrame', 'cancelAnimationFrame', 'MutationObserver'] as const;
     const g = globalThis as Record<string, unknown>;
     const w = win as unknown as Record<string, unknown>;
@@ -172,6 +172,34 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         text(shown().querySelector('[data-elanous-sheet-edited]')) === '· 1 edit'
           && text(shown().querySelector('[data-elanous-sheet-check]')) === 'The totals row matches the rows.',
         { edited: text(shown().querySelector('[data-elanous-sheet-edited]')), line: text(shown().querySelector('[data-elanous-sheet-check]')) });
+
+      // Copying by hand: «Amount» holds the number 1234 (shown 1,234) and a cell where someone wrote 1,234 himself. Each is copied as it was written.
+      // A subtotal's count and price are a written 0 that the table shows as nothing: the copy keeps it. A pick that ends before it does not take it.
+      const both = await mount('Item,Amount,Note\nA,1234,"1,234"\nB,"1,234",x\nC,2996455,y\n', 'csv', 'both.csv');
+      let sheetNow = both;
+      const cellAt = (at: string) => sheetNow.querySelector(`[data-elanous-sheet-cell="${at}"]`)!;
+      const copy = async (from: Element, to: Element, end?: number): Promise<string | null> => {
+        const pick = win.document.createRange(), last = win.document.createTreeWalker(to, win.NodeFilter.SHOW_TEXT);
+        let node = last.nextNode(); for (let next = node; next; next = last.nextNode()) node = next;
+        pick.setStart(from, 0); if (node) pick.setEnd(node, end ?? node.textContent!.length); else pick.setEnd(to, 0);
+        const selection = win.getSelection()!; selection.removeAllRanges(); selection.addRange(pick);
+        let put: string | null = null;
+        const event = Object.assign(new win.Event('copy', { bubbles: true, cancelable: true }), { clipboardData: { setData: (_kind: string, value: string) => { put = value; } } });
+        await act(async () => { cellAt('0:0').dispatchEvent(event); });
+        return put;
+      };
+      const table = await copy(cellAt('0:0'), cellAt('2:2')), number = await copy(cellAt('0:1'), cellAt('0:1'));
+      const typed = await copy(cellAt('1:1'), cellAt('1:1')), note = await copy(cellAt('0:2'), cellAt('0:2')), piece = await copy(cellAt('2:1'), cellAt('2:1'), 5);
+      check('copied as written', 'shown alike, copied apart: 1234 and 1,234; null = the browser copies what is seen (nothing was changed for reading, or only a piece is picked)',
+        text(cellAt('0:1')) === '1,234' && text(cellAt('1:1')) === '1,234' && table === 'A\t1234\t1,234\nB\t1,234\tx\nC\t2996455\ty'
+          && number === '1234' && typed === null && note === null && piece === null,
+        { seen: [text(cellAt('0:1')), text(cellAt('1:1'))], table, number, typed, note, piece });
+      sheetNow = await mount('품목,수량,단가,금액\n망고,473,6335,2996455\n감,189,5877,1110753\n소계,0,0,4107208\n부가세 10%,0,0,410721\n총액,0,0,9517929\n', 'csv', 'bill.csv');
+      const subtotal = await copy(cellAt('2:0'), cellAt('2:3')), total = await copy(cellAt('-1:0'), cellAt('-1:3')), before = await copy(cellAt('1:3'), sheetNow.querySelector('tbody tr:nth-child(3) td')!, 0);
+      const toZero = await copy(cellAt('2:0'), cellAt('2:1').closest('td')!, 0);
+      check('a hidden 0 is copied', 'the subtotal line shows nothing for its count and price and is copied with both zeros; the wrong total is copied without the note beside it',
+        text(cellAt('2:1')) === '' && text(cellAt('2:2')) === '' && subtotal === '소계\t0\t0\t4107208' && total === '총액\t0\t0\t9517929' && before === '1110753' && toZero === null,
+        { seen: text(cellAt('2:0').closest('tr')), total: text(cellAt('-1:3')), subtotal, copiedTotal: total, before, toZero });
 
       for (const entry of checks) ctx.recorder.event('desktop.sheet.check', entry);
       const failed = checks.find((entry) => !entry.ok);

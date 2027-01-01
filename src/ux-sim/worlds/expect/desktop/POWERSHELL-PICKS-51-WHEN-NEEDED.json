@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/POWERSHELL-PICKS-51-WHEN-NEEDED": {
+      "expect": "green",
+      "greenSince": "POWERSHELL-PICKS-51-WHEN-NEEDED",
+      "reason": "A script or module that says it needs Windows PowerShell 5.1 runs there, others in 7, a wish in the call wins; a missing 5.1 is said by name."
+    }
+  }
+}

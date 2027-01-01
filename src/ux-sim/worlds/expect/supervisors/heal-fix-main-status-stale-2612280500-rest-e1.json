@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-MAIN-STATUS-STALE-2612280500-REST-E1": {
+      "expect": "green",
+      "reason": "Without the deadline callback a stale main verification remains pinned while an unrelated train lands; the previous stale-main scene still passes.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

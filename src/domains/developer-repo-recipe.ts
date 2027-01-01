@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
@@ -260,6 +260,34 @@ function openRecipeDb(root: string): Database {
     PRIMARY KEY (repo_id, pr_number, recipe_sha256)
   )`);
   return db;
+}
+
+/** Resolve a train checkout to its connected recipe without guessing a repoId.
+ * Multiple connections to the same directory are ambiguous and must not be silently selected.
+ * An absent database is not created by this read.
+ */
+export function findConnectedRecipeForCheckout(root: string, checkout: string): { repoId: string; recipePath: string } | null {
+  const dbPath = join(root, 'developer', 'repo-recipes.sqlite');
+  if (!existsSync(dbPath)) return null;
+  const target = realpathSync(checkout);
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    const rows = db.query('SELECT repo_id, repo_path, recipe_path FROM repo_recipes').all() as Array<{
+      repo_id: string; repo_path: string; recipe_path: string;
+    }>;
+    const matches = rows.filter(row => {
+      try { return realpathSync(row.repo_path) === target; }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+        throw error;
+      }
+    });
+    if (matches.length > 1) throw new Error(`Multiple recipe connections for checkout: ${checkout}`);
+    const row = matches[0];
+    return row ? { repoId: row.repo_id, recipePath: row.recipe_path } : null;
+  } finally {
+    db.close();
+  }
 }
 
 interface RepoRecipeRow {

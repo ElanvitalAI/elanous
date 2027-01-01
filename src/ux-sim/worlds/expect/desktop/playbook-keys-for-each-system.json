@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PLAYBOOK-KEYS-FOR-EACH-SYSTEM": {
+      "expect": "green",
+      "reason": "Synthetic machines exercise shared shortcuts and rejection.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

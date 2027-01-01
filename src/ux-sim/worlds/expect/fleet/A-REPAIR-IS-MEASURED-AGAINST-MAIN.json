@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-REPAIR-IS-MEASURED-AGAINST-MAIN": {
+      "expect": "green",
+      "greenSince": "A-REPAIR-IS-MEASURED-AGAINST-MAIN",
+      "reason": "A finished repair that merged main is measured against main itself. Over the cap it is refused as oversized, unread it is refused as unmeasured, and one refused by a wrong count goes to its check without a new body."
+    }
+  }
+}

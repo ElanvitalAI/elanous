@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-49984-PROOF": {
+      "expect": "green",
+      "reason": "Captain carries child member slices and receipts; host loss, cancellation and ladder boundaries remain fenced.",
+      "greenSince": "ELAN-ASK-RUN-1296E32D-CD2B-47FA-A074-6DAD39BD6424"
+    }
+  }
+}

@@ -1790,7 +1790,7 @@ export function buildSessionSurfaceManualSections(
   return sections;
 }
 const ESSENTIAL_NATIVE_RULE_IDS = [
-  'code-read', 'code-grep', 'code-glob', 'code-list-dir', 'code-edit', 'code-write',
+  'code-glob', 'code-grep', 'code-read', 'code-list-dir', 'code-edit', 'code-write',
   // Keep dev-harness in the assembly candidate set so the catalog policy below is the single model-exposure authority.
   'agent', 'agent-output', 'agent-reply', 'agent-stop', 'agent-send', 'agent-list', 'self-implement', 'self-orchestrate', 'dev-harness',
 ] as const;
@@ -2170,7 +2170,7 @@ export async function dispatchSessionRuntimeTool(
     else if (name === 'Glob') debug.log('agent.source', 'glob', { pattern: a.pattern });
     else if (name === 'WebSearch') debug.log('agent.source', 'web', { query: a.query });
     else if (name === 'WebFetch') debug.log('agent.source', 'web', { url: a.url });
-    else if (name === 'Bash' || name === 'RunShell') {
+    else if (name === 'Bash' || name === 'RunShell' || name === 'PowerShell') {
       const cmd = Array.isArray(a.command) ? (a.command as string[]).join(' ') : String(a.command ?? '');
       debug.log('agent.source', /\b(curl|wget)\b|https?:\/\//i.test(cmd) ? 'web' : 'shell', { command: cmd.slice(0, 300) });
     }
@@ -2215,6 +2215,8 @@ export async function dispatchSessionRuntimeTool(
     const result = await dispatch(name, normalizedArgs, {
       cwd: getSessionCwd(),
       signal: deps.signal ?? new AbortController().signal,
+      ...(deps.sessionId !== undefined ? { sessionId: deps.sessionId } : {}),
+      ...(deps.toolCallId !== undefined ? { toolCallId: deps.toolCallId } : {}),
       // ⛔⭐ 「안 넘김」(undefined)과 「말했는데 어휘가 없음」('')은 «다른 값»이다 —
       //   harnessMentionState 가 `undefined → 'absent'` · `'' → 'not-matched'` 로 가른다.
       //   truthiness 로 접으면 그 둘이 같아진다. ⚠️ 이 줄은 이 PR 이 낸 회귀가 «아니고»

@@ -74,8 +74,8 @@ describe('M3-1 · BudgetThresholdModal · mount surface', () => {
         onDismiss={() => {}}
       />,
     );
-    expect(html).toContain('Balanced tier');
-    expect(html).not.toContain('Budget tier');
+    expect(html).toContain('Switch to «Balanced»');
+    expect(html).not.toContain('«Budget»');
   });
 
   test('switch radio pre-selected by default', () => {
@@ -111,7 +111,7 @@ describe('M3-1 · BudgetThresholdModal · mount surface', () => {
         onDismiss={() => {}}
       />,
     );
-    expect(html).toContain('50% threshold');
+    expect(html).toContain('past 50%');
   });
 
   test('formats cap + month-so-far via shared formatter', () => {
@@ -130,6 +130,6 @@ describe('M3-1 · BudgetThresholdModal · mount surface', () => {
     );
     // formatMonthlyUsd renders 1-decimal between $10–$100; we strip the
     // "/mo" suffix in the header so the user reads "of $50.0 monthly cap".
-    expect(html).toContain('$40.0 of $50.0 monthly cap');
+    expect(html).toContain('$40.0 of $50.0 this month');
   });
 });

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-E0884C48D88F7E3FD25576AB-PROOF": {
+      "expect": "green",
+      "reason": "Concurrent real CLI adds preserve the office and unrelated VM.",
+      "greenSince": "2026-12-30"
+    },
+    "supervisors/GOAL-LAND-REPAIR-64124-PROOF": {
+      "expect": "green",
+      "reason": "Concurrent real CLI adds preserve the office and unrelated VM.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

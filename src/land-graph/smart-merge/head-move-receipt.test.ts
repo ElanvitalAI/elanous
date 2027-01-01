@@ -54,5 +54,13 @@ test('a check-server receipt cannot push a tree that drops a main export exclusi
       status: 'merged', state: 'conflict', resolutions: [], verify: { markers: 'ok', revertGuard: 'ok', staleBase: 'ok', moved: 0, checks: 'green', detail: '' }, at: new Date().toISOString(), mainPatch, resultTree };
     expect(() => pushHeadMoveReceipt(w.landRun, w.root, 'origin', expected, receipt)).toThrow('The lines that block publication would shrink. DIRECTOR reads it.');
     expect(w.remoteHead('export-pr')).toBe(head);
+    w.write({ [path]: 'include:\n  - src/**\nexclude:\n  - private/base/** # resolved\n  - private/pr/**\n  - private/main/**\n' });
+    const good = w.commit('preserve both sides');
+    const goodReceipt = { ...receipt, resultTree: w.a(['rev-parse', `${good}^{tree}`]),
+      mainPatch: w.a(['diff', '--binary', '--full-index', '--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', main, good]) + '\n' };
+    const after = pushHeadMoveReceipt(w.landRun, w.root, 'origin', expected, goodReceipt);
+    expect(w.remoteHead('export-pr')).toBe(after);
+    expect(w.show(after, path)).toBe('include:\n  - src/**\nexclude:\n  - private/base/** # resolved\n  - private/pr/**\n  - private/main/**');
+    expect(w.l(['rev-list', '--parents', '-n', '1', after]).split(' ').slice(1)).toEqual([head, main]); // not-policy: one commit and its parents
   } finally { w.dispose(); }
 });

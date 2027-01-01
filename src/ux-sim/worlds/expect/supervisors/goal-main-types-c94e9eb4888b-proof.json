@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-C94E9EB4888B-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "MAIN-TYPES-C94E9EB4888B: TerminalChatDock.tsx exports TerminalChatDockProps without type escapes, and TerminalChatDock.lazy.tsx emits declarations with 0 TS4023 diagnostics."
+    }
+  }
+}

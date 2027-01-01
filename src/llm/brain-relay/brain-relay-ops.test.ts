@@ -186,7 +186,7 @@ describe('relay usage', () => {
       row({ outcome: 'refused', code: 'saturated' }), row({ backend: null, ref: null, outcome: 'refused', code: 'unauthorized', capsule: '-' }),
       row({ backend: null, ref: null, outcome: 'closed', code: 'idle' }), row({ at: '2026-12-05T00:00:00.000Z' }),
     ], since);
-    expect(u.rows).toEqual([{ backend: 'claude', turns: 3, ok: 2, errors: 1, refused: 1, toolCalls: 1, inputTokens: 10, outputTokens: 5, usageMissing: 2, capsules: 2, p50Ms: 1000 }]);
+    expect(u.rows).toEqual([{ backend: 'claude', turns: 3, ok: 2, errors: 1, refused: 1, toolCalls: 1, inputTokens: 10, outputTokens: 5, usageMissing: 2, capsules: 2, p50Ms: 1000, accounts: { '?': 3 } }]);
     expect(u.refusals).toEqual({ saturated: 1, unauthorized: 1 });
     expect(u.closed).toBe(1);
     const lines = relayUsageLines(u, '24h');
@@ -202,6 +202,8 @@ describe('relay usage', () => {
     expect(full.rows[0]!.usageMissing).toBe(0);
     expect(relayUsageLines(full, '24h').join('\n')).not.toContain('+?');
     expect(relayUsageLines(summarizeRelayAudit([], since), '24h')).toEqual([]);   // no relay here → no lines under `eln usage`
+    const who = summarizeRelayAudit([row({ backend: 'codex', account: 'third' }), row({ backend: 'codex', account: 'third' }), row({ backend: 'codex' })], since);
+    expect(relayUsageLines(who, '24h').join('\n')).toContain('accounts: codex third 2, ? 1');
     // a window with only closes still says so
     expect(relayUsageLines(summarizeRelayAudit([row({ backend: null, ref: null, outcome: 'closed', code: 'idle' })], since), '24h').join('\n')).toContain('sessions closed (idle · close): 1');
   });

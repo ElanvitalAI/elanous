@@ -21,7 +21,8 @@ export interface SmartMergeGraphPolicy {
   headMoveCooldownMin: number;
   headMoveBackoffMaxMin: number;
   /** refusals of one head before its turn ends (a new head starts over) */
-  headMoveTriesMax: number;
+  /** answers one head gets before its turn ends */ headMoveTriesMax: number;
+  /** turns in all, with those in which nobody judged the clash; also the turns a repair that cannot be started is tried */ headMoveTurnsMax: number;
   /** the same refusal this many times in a row → one signal to the landing owner */
   headMoveSameRefusalSignal: number;
   /** words of a hold that says the work itself is not wanted: such a pull request is not solved */
@@ -97,7 +98,8 @@ export function parseSmartMergeGraphPolicy(text: string): SmartMergeGraphPolicy 
   return {
     headMoveCooldownMin: Math.max(1, Math.min(60, num(y.head_move_cooldown_min, "head_move_cooldown_min"))),
     headMoveBackoffMaxMin: Math.max(60, Math.min(1440, num(y.head_move_backoff_max_min, "head_move_backoff_max_min"))),
-    headMoveTriesMax: Math.max(1, Math.min(20, y.head_move_tries_max === undefined ? 3 : num(y.head_move_tries_max, 'head_move_tries_max'))),
+    headMoveTriesMax: Math.max(1, Math.min(20, y.head_move_tries_max === undefined ? 2 : num(y.head_move_tries_max, 'head_move_tries_max'))),
+    headMoveTurnsMax: Math.max(1, Math.min(20, y.head_move_turns_max === undefined ? 3 : num(y.head_move_turns_max, 'head_move_turns_max'))),
     headMoveSameRefusalSignal: Math.max(2, Math.min(20, y.head_move_same_refusal_signal === undefined ? 3 : num(y.head_move_same_refusal_signal, 'head_move_same_refusal_signal'))),
     headMoveHeldNever: names(y.head_move_held_never, 'head_move_held_never'),
     headMoveHeldQuietMin: Math.max(30, Math.min(1440, num(y.head_move_held_quiet_min, 'head_move_held_quiet_min'))),

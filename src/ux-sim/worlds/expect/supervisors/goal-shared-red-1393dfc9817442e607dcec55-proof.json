@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-1393DFC9817442E607DCEC55-PROOF": {
+      "expect": "green",
+      "reason": "Both land train registry parts declare headquarters reach, the shared rule passes, and an unrelated row survives.",
+      "greenSince": "GOAL-SHARED-RED-1393DFC9817442E607DCEC55-PROOF"
+    }
+  }
+}

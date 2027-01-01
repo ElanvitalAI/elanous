@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-716936950448004C0B7F-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-716936950448004C0B7F",
+      "reason": "recoverWorkers passes the readiness contract role context (mirrorMaxMainAgeS) to sweepHostSync so synthetic recovery probes pass gate_mirror, open pregate slot capacity, and pass GOAL-READINESS-RECOVERY-CHAIN-SLOW-PROOF.test.ts."
+    }
+  }
+}

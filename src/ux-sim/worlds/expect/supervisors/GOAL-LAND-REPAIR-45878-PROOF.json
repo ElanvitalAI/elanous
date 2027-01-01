@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-45878-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A repaired PR lands only on same-head green evidence and a clearing review; stale, red or unreviewed evidence waits."
+    }
+  }
+}

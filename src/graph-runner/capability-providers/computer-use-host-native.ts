@@ -18,6 +18,8 @@ import { mkdirSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
 import { getElanousConfigDir } from '../../elanous-config-dir.js';
+import { HAND_HELD, handHold } from '../../browser-shared/hand-hold.js';
+import { holdHandStop } from '../../rtcu/hand-stop.js';
 import { acquireLockAsync } from '../../storage/file-lock.js';
 import { desktopOnly } from '../../platform/desktop-only.js';
 import type { ScreenFrame, ScreenLedgerWriter as DesktopLedger } from '../../../apps/desktop/src/computer-use-ledger.js';
@@ -144,6 +146,7 @@ export function createNativeComputerUseHost(options: NativeHostOptions): Compute
     if (mode !== 'drive' && mode !== 'background') return host.bind(request, signal, execution);
     signal.throwIfAborted();
     const root = options.leaseRoot ?? getElanousConfigDir();
+    if (handHold(root).held) throw new NativeHostUnavailable(HAND_HELD);
     mkdirSync(root, { recursive: true });
     // One desktop, even across target apps, host instances and processes. Never steal a live holder on age.
     const lease = await acquireLockAsync(join(root, 'rtcu-hand-session.lock'), {
@@ -234,6 +237,7 @@ function createUnleasedHost(options: NativeHostOptions): ComputerUseHost {
       const unregisterStop = registerNativeHandStop(async () => {
         unregisterStop();
         humanStop.abort(new Error('Human stop hotkey'));
+        try { holdHandStop(options.leaseRoot ?? getElanousConfigDir(), 'hotkey'); } catch { /* this session has ended all the same */ }
         // Abort first, persist the handoff next, release without waiting for the brain or pending commands.
         try { screen?.ledger.stop('Human stop hotkey'); }
         finally { await backend.release?.(); }

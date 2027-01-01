@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { loadFleetBatchPolicy } from '../../../worker/fleet-batch.js';
 import { preflightBatchGoal, preflightBatchPlacement } from '../../../worker/fleet-batch-preflight.js';
 import { loadFleetConductorPolicy, nodePlace, nodeHarvest, nodeAutopsy, nodeCards, readLedger, type ConductorPorts, type BatchGoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { GREEN_EVIDENCE_PERMISSION } from '../../../kit/failure-inbox/green-permission.js';
 import { executionYield } from '../../../kit/fleet-conductor/execution-yield.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -52,6 +53,13 @@ const placement: SimWorldScenario = {
       } as unknown as ConductorPorts;
       const d = { dir, now, policy, ports, runId: id };
       nodePlace(d);
+      const rewritten = id === 'LINT' && readLedger(d).goals[id]?.status === 'routed';
+      if (rewritten) {   // a refused text is written anew once; the same refusal of the new text is a card
+        const l = readLedger(d);
+        l.goals[id] = { ...l.goals[id]!, goal, status: 'verified' };
+        writeFileSync(join(dir, 'ledger.json'), JSON.stringify(l));
+        nodePlace({ ...d, now: new Date(+now + 60_000) });
+      }
       nodeCards(d);
       if (id === 'VALID') { nodeHarvest(d); nodeAutopsy(d); }
       const ledger = readLedger(d);
@@ -59,6 +67,7 @@ const placement: SimWorldScenario = {
       const batches = Object.values(ledger.batches);
       results.push({ launches, batches: batches.length, status: g.status, attempts: g.attempts,
         lint: cards.some(body => body.includes('goal lint (test-file): code goal declares no *.test.* file') && body.includes('src/foo.ts')),
+        ...(id === 'LINT' ? { rewritten } : {}),
         ...(id === 'VALID' ? { outcome: batches[0]?.outcomes?.[0]?.class,
           goals: executionYield(batches, '').local.implement?.capsule.goals ?? 0 } : {}) });
     }
@@ -69,7 +78,7 @@ const placement: SimWorldScenario = {
     const row = (id: string, batch: string | undefined, status: 'placed' | 'verified' = 'placed',
       files = ['src/foo.ts', 'src/foo.test.ts'], priority = 'P0') => ({
       id, goal, files, version: '0.4.24', kind: 'implement', world: 'ops', priority, title: id,
-      done: 'Close without opening a PR', route: 'goal', why: '', status, attempts: 1, at: now.toISOString(), triedHosts: [],
+      done: GREEN_EVIDENCE_PERMISSION, route: 'goal', why: '', status, attempts: 1, at: now.toISOString(), triedHosts: [],
       ...(batch ? { batch } : {}),
     });
     const batch = (id: string, goals: string[], host = 'hand-a') => ({ id, host, goals, at: now.toISOString(), state: 'placed', account: null,
@@ -111,7 +120,7 @@ const placement: SimWorldScenario = {
     ctx.recorder.event('capsule-preflight', { results, observed });
     const expected = [
       { launches: [], batches: 0, status: 'verified', attempts: 1, lint: false },
-      { launches: [], batches: 0, status: 'carded', attempts: 1, lint: true },
+      { launches: [], batches: 0, status: 'carded', attempts: 1, lint: true, rewritten: true },
       { launches: ['VALID'], batches: 1, status: 'verified', attempts: 1, lint: false, outcome: 'preflight', goals: 0 },
     ];
     return JSON.stringify(results) === JSON.stringify(expected) ? { ok: true }

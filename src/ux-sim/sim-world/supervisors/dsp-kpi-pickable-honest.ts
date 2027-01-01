@@ -31,7 +31,7 @@ const phaseLedger = (root: string, landsPerHour: number | null) => {
   writeFileSync(join(dir, 'ledger.jsonl'), `${JSON.stringify({ v: 1, type: 'desired', id: 'sim-phase', at: new Date(NOW.getTime() - 60_000).toISOString(), until: null, expiresAt: null, phase: 'SURGE', targets: { landsPerHour, greensPerHour: landsPerHour }, budgets: {}, by: 'OP', why: 'DSP KPI scene', decision: 'approved' })}\n`);
 };
 
-async function dspKpi(root: string, phaseTarget: number | null, unread = false) {
+export async function dspKpi(root: string, phaseTarget: number | null, unread = false) {
   const worldRoot = join(root, 'world'); mkdirSync(worldRoot, { recursive: true });
   if (!unread) phaseLedger(worldRoot, phaseTarget);
   const card = loadCard('dsp');
@@ -43,9 +43,6 @@ async function dspKpi(root: string, phaseTarget: number | null, unread = false) 
       { seat: 'HAND-B', state: 'idle', since: NOW.getTime() - 60 * 60_000 },
     ], cells: board, mainPaths: [],
   }, rec);
-  const report = await tickAgent(card, bound.body, {
-    memory: fileAgentMemory(worldRoot, card.id, card.supervisor), post: () => 1, beat: () => {}, llm: null,
-  }, NOW, { nodeRunners: bound.nodeRunners });
   const conductorDir = join(worldRoot, 'loop-agents', 'fleet-conductor'); mkdirSync(conductorDir, { recursive: true });
   const goals = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`DONE-${i}`, row(`DONE-${i}`, 'done', null)]));
   writeFileSync(join(conductorDir, 'ledger.json'), JSON.stringify({ goals, batches: {}, pregates: {} }));
@@ -59,14 +56,18 @@ async function dspKpi(root: string, phaseTarget: number | null, unread = false) 
       brain: async () => null, launch: () => ({ ok: true, detail: 'ok' }), readBatch: () => null, pregateStart: () => ({ ok: true, detail: 'sim' }), pregatePoll: () => null, prReady: () => false, mail: () => false,
       prView: () => null, openPrsStrict: () => ({ prs: [], fetchedAt: NOW.getTime() + 30_000 }), mergedPrs: () => new Set<number>(),
     } as unknown as ConductorPorts;
+    // The DSP tick reads the shipped conductor result; nodeRead is the producer, never a shadow answer.
     await nodeRead({ dir: conductorDir, now: NOW, policy: loadFleetConductorPolicy(), ports, runId: 'sim-dsp-kpi' });
   }
   mkdirSync(join(worldRoot, 'idle-hands'), { recursive: true });
   writeFileSync(join(worldRoot, 'idle-hands', 'last.json'), JSON.stringify({ at: NOW.toISOString(), measures: { idleHands: 2 } }));
+  const report = await tickAgent(card, bound.body, {
+    memory: fileAgentMemory(worldRoot, card.id, card.supervisor), post: () => 1, beat: () => {}, llm: null,
+  }, NOW, { nodeRunners: bound.nodeRunners });
   const saved = unread ? null : liveSupplyPickable(worldRoot, NOW.getTime(), { floor: 1, freshMin: 60 });
   const target = unread ? null : liveActive(worldRoot, NOW.getTime(), { write: false }).active.targets.landsPerHour;
   const placementSuccess = saved?.pickablePerIdle ?? null;
-  const verdict = target === null ? 'UNMEASURED' : placementSuccess !== null && placementSuccess < target ? 'red' : 'green';
+  const verdict = /placement_success_per_idle (UNMEASURED|green|red)\b/u.exec(report.kpiLine)?.[1] ?? 'missing';
   return { report: { kpi: report.kpi, kpiOk: report.kpiOk, kpiLine: report.kpiLine }, observed: { pickable: saved?.pickableGoals ?? null, idleHands: saved?.idleBodies?.idle ?? null, placementSuccess, phaseTarget: target, verdict }, events: rec.events };
 }
 const row = (id: string, status: string, pr: number | null) => ({ summary: `${id} ended`, attempts: 2, id, version: '0.4.18', kind: 'implement', world: 'ops', priority: 'P0', title: id, done: `${id} works`, route: 'goal', why: 'sim', status, at: '2026-12-16T00:00:00.000Z', triedHosts: [], ...(pr ? { pr } : {}) });
@@ -206,7 +207,14 @@ export async function runDspHonest(root: string) {
   const dspResult = await dspKpi(join(root, 'dsp-kpi'), 7);
   const dspTargetVaried = await dspKpi(join(root, 'dsp-kpi-varied'), 3);
   const dspLedgerUnread = await dspKpi(join(root, 'dsp-kpi-unread'), null, true);
-  if (dspResult.observed.verdict !== 'red' || dspResult.observed.placementSuccess !== 1.5 || dspResult.observed.phaseTarget !== 7 || !dspResult.events.some(e => e.row?.startsWith('wake'))) throw new Error(`DSP KPI expected red with placement and routing, observed ${JSON.stringify(dspResult.observed)}`);
+  // Check the tick's own report as well as the independent supply observations below.
+  for (const [label, result, target] of [['base', dspResult, 7], ['varied', dspTargetVaried, 3]] as const) {
+    const expectedLine = `placement_success_per_idle red · 1.5 goals/hand (target ≥ ${target}) · pickable 3 · idle 2`;
+    if (result.report.kpi !== 2 || result.report.kpiOk !== false || !result.report.kpiLine.includes(expectedLine)) {
+      throw new Error(`DSP ${label} report expected kpi=2 kpiOk=false and line containing ${expectedLine}; observed ${JSON.stringify(result.report)}`);
+    }
+  }
+  if (dspResult.observed.verdict !== 'red' || dspResult.observed.placementSuccess !== 1.5 || dspResult.observed.phaseTarget !== 7 || !dspResult.events.some(e => e.row?.startsWith('wake'))) throw new Error(`DSP KPI expected red with placement and routing, report=${JSON.stringify(dspResult.report)} observed ${JSON.stringify(dspResult.observed)}`);
   if (dspTargetVaried.observed.phaseTarget !== 3 || dspTargetVaried.observed.verdict !== 'red') throw new Error(`DSP KPI expected varied phase target 3, observed ${JSON.stringify(dspTargetVaried.observed)}`);
   if (dspLedgerUnread.observed.verdict !== 'UNMEASURED' || dspLedgerUnread.observed.phaseTarget !== null) throw new Error(`DSP KPI expected UNMEASURED on unread phase ledger, observed ${JSON.stringify(dspLedgerUnread.observed)}`);
   return { known, unread, stale, second, failed, rejudged, rejudgedMerged, openReleased, dspResult: dspResult.observed, dspTargetVaried: dspTargetVaried.observed, dspLedgerUnread: dspLedgerUnread.observed };

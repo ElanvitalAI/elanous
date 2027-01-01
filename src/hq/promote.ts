@@ -15,7 +15,7 @@ import { appendSeatRequestRows, listSeatRequests, withSeatRequestLedgerLock } fr
 import { parseLease, sshLeaseStore, defaultSshRunner, localShellRunner } from './lease.js';
 import { holdEventsPath } from '../hold-ledger/hold-ledger.js';
 import { DEVICES_RECONCILE_NODE, parseTemporaryHoldEvents, reconcileTemporaryDevices, type TemporaryDeviceSnapshot } from './temporary-devices.js';
-import { checkStandbyServicePlists, ensureStandbyServicePlists } from './standby-services.js';
+import { checkStandbyServicePlists, ensureStandbyServicePlists, hqNexusPort } from './standby-services.js';
 import type { SshRunner } from './lease.js';
 import { parse } from 'yaml';
 import { hqStandbyPolicyPath, loadHqStandbyPolicy } from './standby-policy.js';
@@ -35,13 +35,14 @@ const install = '"$HOME/.local/share/elanous/current/node_modules/elanous"';
 // HOST-LAYOUT-YAML: the standby HQ state dir is elan-workdir.yaml host_layout's (kind hq · id state).
 export const state = hostPathShell(hostPath('hq', { id: 'state' }));
 const cli = 'elanous';
+const promoteNexusPort = hqNexusPort();
 // A bind to the same address as nexus distinguishes an available socket from an
 // occupied or uninspectable one; lsof's exit 1 alone cannot make that distinction.
 const portProbe = `command -v lsof >/dev/null || { echo 'lsof unavailable' >&2; exit 1; }
 python3 -c 'import os,socket,subprocess,sys; s=socket.socket(); s.bind(("127.0.0.1",0)); s.listen(); r=subprocess.run(["lsof","-nP","-t","-iTCP:"+str(s.getsockname()[1]),"-sTCP:LISTEN"],capture_output=True,text=True); s.close(); sys.exit(0 if r.returncode == 0 and r.stdout.strip() == str(os.getpid()) else "lsof control listener unreadable: "+r.stderr.strip())' || exit 1
-port_detail=$(lsof -nP -t -iTCP:31416 -sTCP:LISTEN 2>&1); port_rc=$?
-if [ "$port_rc" -ne 1 ] || [ -n "$port_detail" ]; then echo "port=31416 occupied or unreadable: $port_detail (lsof=$port_rc)" >&2; exit 1; fi
-python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", 31416)); s.close(); print("port=31416 available")'`;
+port_detail=$(lsof -nP -t -iTCP:${promoteNexusPort} -sTCP:LISTEN 2>&1); port_rc=$?
+if [ "$port_rc" -ne 1 ] || [ -n "$port_detail" ]; then echo "port=${promoteNexusPort} occupied or unreadable: $port_detail (lsof=$port_rc)" >&2; exit 1; fi
+python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1", ${promoteNexusPort})); s.close(); print("port=${promoteNexusPort} available")'`;
 // The drill uses short SSH aliases; host-local hq.hostName may use either the short or full name (leaf: ./host-names.ts).
 import { hostNamesFor } from './host-names.js';
 export { hostNamesFor };
@@ -76,17 +77,20 @@ const missingConfigMeasurement = 'telegram off until vault restore';
 const missingConfigWarning = `${missingConfigStep} — ${missingConfigMeasurement}`;
 
 export const FINAL_SYNC_COMMAND = 'hq-survival-backup.sh t1 --event promote (seat-state OP tools · on the HQ)';
+const mirrorRel = () => hostPath('hq', { id: 'mirror' }).slice(2);
+const targetRel = () => hostPath('hq', { id: 'state' }).slice(2);
 const stages: Array<[string, string]> = [
   ['mirror freshness', `python3 - <<'PY'
 import json, os, pathlib, sqlite3, subprocess, time
 home = pathlib.Path.home()
-mirror = home / '.elanous-hqstate-mirror'
+mirror_rel = os.environ.get('HQ_PROMOTE_MIRROR_REL', '${mirrorRel()}')
+mirror = home / mirror_rel
 out = {'ok': False}
 try:
     max_age = int(os.environ['HQ_PROMOTE_MAX_AGE_SECONDS'])
     out['maxAgeSeconds'] = max_age
     if mirror.is_symlink() or not mirror.is_dir():
-        raise ValueError('mirror missing: ~/.elanous-hqstate-mirror')
+        raise ValueError(f'mirror missing: ~/{mirror_rel}')
     stamp = (mirror / '.mirror-applied').read_text().split()
     if len(stamp) != 2 or not stamp[0].isdigit():
         raise ValueError('mirror stamp unreadable')
@@ -142,22 +146,25 @@ PY`],
   ['copy to promotion universe', `python3 - <<'PY'
 import base64, hashlib, json, os, pathlib, re, shutil, sqlite3, tempfile
 home = pathlib.Path.home()
-mirror = home / '.elanous-hqstate-mirror'
-target = home / '.elanous-hqstate'
+mirror_rel = os.environ.get('HQ_PROMOTE_MIRROR_REL', '${mirrorRel()}')
+target_rel = os.environ.get('HQ_PROMOTE_TARGET_REL', '${targetRel()}')
+mirror = home / mirror_rel
+target = home / target_rel
 parent = target.parent
+parent.mkdir(parents=True, exist_ok=True)
 tag = os.environ['HQ_PROMOTE_MIRROR_TAG']
 transient_symlinks = json.loads(base64.b64decode(os.environ['HQ_PROMOTE_TRANSIENT_SYMLINKS']))
 def mirror_tag():
     parts = (mirror / '.mirror-applied').read_text().split()
     return parts[1] if len(parts) == 2 else None
-stage = pathlib.Path(tempfile.mkdtemp(prefix='.elanous-hqstate-promote-', dir=parent))
+stage = pathlib.Path(tempfile.mkdtemp(prefix=target.name + '-promote-', dir=parent))
 backup = None
 secret_lock = target / 'secrets.json.lock'
 lock_stat = None
 protected = {'secrets.json', 'secrets.json.bak', 'secrets.json.lock', 'vault', 'secret-sync.generation', 'app-secret-ledger.json'}
 try:
     if mirror.is_symlink() or not mirror.is_dir():
-        raise ValueError('mirror missing: ~/.elanous-hqstate-mirror')
+        raise ValueError(f'mirror missing: ~/{mirror_rel}')
     if mirror_tag() != tag:
         raise ValueError('mirror changed after freshness check: expected ' + tag)
     copied = 0
@@ -166,8 +173,8 @@ try:
         here = pathlib.Path(root)
         rel = here.relative_to(mirror)
         if here == mirror:
-            dirs[:] = [name for name in dirs if name not in protected and name != 'config.json']
-            files = [name for name in files if name not in protected and name != 'config.json']
+            dirs[:] = [name for name in dirs if name not in protected and name != 'config.json' and not name.startswith(('config.json.kept', 'config.json.unreadable-'))]
+            files = [name for name in files if name not in protected and name != 'config.json' and not name.startswith(('config.json.kept', 'config.json.unreadable-'))]
         for entries in (dirs, files):
             for name in entries[:]:
                 if not (here / name).is_symlink():
@@ -414,8 +421,22 @@ try:
                 continue
             host_local += 1
         shutil.copy2(keep_list, stage / 'host-local.list')
+    # Federation promotion scope is host-local safety state, not mirrored HQ data.
+    # Carry it across the atomic universe swap before nexus or rescue can start.
+    for name in ('partial-promotion.json', 'op-full-promotion.approved'):
+        dest = stage / 'federation' / name
+        src = target / 'federation' / name
+        if dest.exists() or dest.is_symlink():
+            dest.unlink()
+        if src.is_symlink():
+            raise ValueError('symlinked federation promotion scope: ' + name)
+        if src.exists():
+            if not src.is_file():
+                raise ValueError('invalid federation promotion scope: ' + name)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dest)
     if target.exists():
-        backup = pathlib.Path(tempfile.mkdtemp(prefix='.elanous-hqstate-old-', dir=parent))
+        backup = pathlib.Path(tempfile.mkdtemp(prefix=target.name + '-old-', dir=parent))
         backup.rmdir()
         target.rename(backup)
     try:
@@ -446,7 +467,7 @@ PY`],
   ['target hq config', `python3 - <<'PY'
 import json, os, pathlib, tempfile
 source = pathlib.Path.home() / '.elanous-hqcfg/config.json'
-target = pathlib.Path.home() / '.elanous-hqstate/config.json'
+target = pathlib.Path.home() / os.environ.get('HQ_PROMOTE_TARGET_REL', '${targetRel()}') / 'config.json'
 with source.open() as f: hq = json.load(f)['hq']
 try:
     with target.open() as f: config = json.load(f)
@@ -468,8 +489,8 @@ finally:
 print('hq.hostName=' + hq['hostName'])
 PY`],
   ['nexus health', `command -v lsof >/dev/null || { echo 'lsof unavailable: cannot identify nexus listener' >&2; exit 1; }
-${portProbe} || { echo 'port=31416 already occupied or unreadable' >&2; exit 1; }
-ELANOUS_STATE_DIR=${state} ${cli} --config-dir ${state} nexus run --port 31416 --http-host 127.0.0.1 --tool-cwd ${state} --no-mcp --no-auto-build --no-auto-install --no-auto-restart --no-watch > "$HOME/.elanous-hqstate/nexus-promote.log" 2>&1 & pid=$!
+${portProbe} || { echo 'port=${promoteNexusPort} already occupied or unreadable' >&2; exit 1; }
+ELANOUS_STATE_DIR=${state} ${cli} --config-dir ${state} nexus run --port ${promoteNexusPort} --http-host 127.0.0.1 --tool-cwd ${state} --no-mcp --no-auto-build --no-auto-install --no-auto-restart --no-watch > "$HOME/${targetRel()}/nexus-promote.log" 2>&1 & pid=$!
 descendants() {
   for child in $(pgrep -P "$1" 2>/dev/null); do descendants "$child"; echo "$child"; done
 }
@@ -480,10 +501,10 @@ cleanup() {
   wait "$pid" 2>/dev/null || true
   n=0
   until ${portProbe} >/dev/null 2>&1; do
-    if [ "$n" -ge 10 ]; then echo 'port=31416 still occupied after cleanup' >&2; return 1; fi
+    if [ "$n" -ge 10 ]; then echo 'port=${promoteNexusPort} still occupied after cleanup' >&2; return 1; fi
     n=$((n+1)); sleep 1
   done
-  echo 'nexus stopped port=31416 released' >&2
+  echo 'nexus stopped port=${promoteNexusPort} released' >&2
 }
 trap 'cleanup' EXIT
 n=0
@@ -491,8 +512,8 @@ code=000
 owner=''
 owned=0
 while [ "$n" -lt 15 ]; do
-  code=$(curl -s --max-time 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:31416/v1/health) || code=000
-  listeners=$(lsof -nP -t -iTCP:31416 -sTCP:LISTEN 2> /dev/null) || listeners=''
+  code=$(curl -s --max-time 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:${promoteNexusPort}/v1/health) || code=000
+  listeners=$(lsof -nP -t -iTCP:${promoteNexusPort} -sTCP:LISTEN 2> /dev/null) || listeners=''
   owner=$(printf '%s\\n' "$listeners" | head -n 1)
   ancestor=$owner
   owned=0
@@ -502,13 +523,13 @@ while [ "$n" -lt 15 ]; do
   done
   if [ "$code" = 200 ] && [ "$owned" = 1 ] && [ "$listeners" = "$owner" ] && kill -0 "$pid" 2>/dev/null; then
     trap - EXIT
-    printf '%s\\n' "$pid" > "$HOME/.elanous-hqstate/nexus-promote.pid"
-    echo "health=$code port=31416 pid=$pid listener_pid=$owner"; exit 0
+    printf '%s\\n' "$pid" > "$HOME/${targetRel()}/nexus-promote.pid"
+    echo "health=$code port=${promoteNexusPort} pid=$pid listener_pid=$owner"; exit 0
   fi
   if ! kill -0 "$pid" 2>/dev/null; then break; fi
   n=$((n+1)); sleep 2
 done
-echo "health=$code port=31416 nexus_pid=$pid listener_pid=$owner owned=$owned" >&2; exit 1`],
+echo "health=$code port=${promoteNexusPort} nexus_pid=$pid listener_pid=$owner owned=$owned" >&2; exit 1`],
   ['steward rescue', `ELANOUS_STATE_DIR=${state} ${cli} --config-dir ${state} steward mode rescue && ELANOUS_STATE_DIR=${state} ${cli} --config-dir ${state} steward mode --json`],
 ];
 
@@ -841,8 +862,8 @@ export function promoteHq(host: string, apply = false, runner: PromoteRunner = d
         result('③ copy to promotion universe', lockedProbe, 'failed', probe.stderr.trim());
         return { ok: false, apply, host, lines };
       }
-      if (probe.status !== 0 || probe.stdout.trim() !== 'port=31416 available') {
-        result('③ copy to promotion universe', portProbe, 'failed', `port=31416 occupied or unreadable before copy: ${probe.stderr.trim() || probe.stdout.trim() || `exit=${probe.status}`}`);
+      if (probe.status !== 0 || probe.stdout.trim() !== `port=${promoteNexusPort} available`) {
+        result('③ copy to promotion universe', portProbe, 'failed', `port=${promoteNexusPort} occupied or unreadable before copy: ${probe.stderr.trim() || probe.stdout.trim() || `exit=${probe.status}`}`);
         return { ok: false, apply, host, lines };
       }
     }
@@ -856,7 +877,7 @@ export function promoteHq(host: string, apply = false, runner: PromoteRunner = d
       measurement = measurement.slice(missingConfigWarning.length + 1);
     }
     if (i === 2 && ok) ok = r.stdout.trim() === `hq.hostName=${targetHostName}`;
-    if (i === 3 && ok) ok = /health=200 port=31416 pid=\d+ listener_pid=\d+\b/.test(r.stdout);
+    if (i === 3 && ok) ok = new RegExp(`health=200 port=${promoteNexusPort} pid=\\d+ listener_pid=\\d+\\b`).test(r.stdout);
     if (i === 4 && ok) ok = /"mode"\s*:\s*"rescue"/.test(r.stdout);
     if (i === 0) {
       const mirror = evaluateMirror(r, maxMirrorAge, host, options.onLintWarning);

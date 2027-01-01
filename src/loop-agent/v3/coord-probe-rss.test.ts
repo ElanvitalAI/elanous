@@ -16,7 +16,7 @@ test('loop dump and probe produce their reports with measured peak RSS', async (
   for (const verb of verbs) {
     const root = mkdtempSync(join(tmpdir(), 'coord-probe-rss-'));
     try {
-      const result = await simCli(['loop', verb, '--state-root', root, '--json'], {
+      const result = await simCli(['loop', verb, ...(verb === 'probe' ? ['--fresh'] : []), '--state-root', root, '--json'], {
         mode: 'spawn', allowPaths: [['loop', verb]], stateRoot: root, injectTestFlag: false,
         env: { HOME: root, XDG_CONFIG_HOME: undefined, NODE_ENV: undefined },
         measurePeakRss: true, timeoutMs: childTimeoutMs,

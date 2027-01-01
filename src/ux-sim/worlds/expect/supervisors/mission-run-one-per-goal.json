@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-61358-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Identical live goal text is refused; a different goal and a completed goal can run."
+    },
+    "supervisors/GOAL-LAND-REPAIR-62323-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The real mission admission door refuses duplicate goal content and accepts distinct and completed goals."
+    },
+    "supervisors/REBUILD-PR-61685-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The real mission run door refuses a duplicate live goal and names the existing mission."
+    },
+    "supervisors/MISSION-RUN-ONE-PER-GOAL": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "The local mission run refuses a duplicate file goal, names the first mission, and allows completed and unrelated goals; cross-server and branch coverage remain."
+    }
+  }
+}

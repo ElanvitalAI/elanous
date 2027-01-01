@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/QUALITY-BOARD-IN-WEAVE": {
+      "expect": "green",
+      "greenSince": "2026-12-28 QUALITY-BOARD-IN-WEAVE partial",
+      "reason": "The quality board shows four trends and canvas step errors; historical runs show recorded diagnostics and disclose missing ones."
+    }
+  }
+}

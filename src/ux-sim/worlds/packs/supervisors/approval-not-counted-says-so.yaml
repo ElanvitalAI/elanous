@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: APPROVAL-NOT-COUNTED-SAYS-SO
+    module: src/ux-sim/sim-world/supervisors/APPROVAL-NOT-COUNTED-SAYS-SO.ts

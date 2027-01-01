@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "project/STATE-NOTE-KEEPS-ADDED-NOTES": {
+      "expect": "green",
+      "reason": "Two chat steps renew generated state while preserving a person's long Markdown additions exactly.",
+      "greenSince": "2026-07-01"
+    }
+  }
+}

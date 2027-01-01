@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ASKED-BROKEN-AND-HURT": {
+      "expect": "green",
+      "greenSince": "SIX-WAYS-ASKED-BROKEN-AND-HURT",
+      "reason": "The simulated complaint crosses the shipped comparison entry; an unavailable live subscription is retained as unavailable, not a verdict."
+    }
+  }
+}

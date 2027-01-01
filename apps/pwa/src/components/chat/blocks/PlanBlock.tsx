@@ -33,7 +33,7 @@ export function PlanBlock({ block }: { block: Block }) {
       data-elanous-plan-ref={block.ref}
       className="rounded border border-border bg-muted/20 px-2 py-1.5 text-xs font-mono"
     >
-      <div className="mb-1 flex items-center justify-between text-[10px] uppercase tracking-wide text-muted-foreground">
+      <div className="mb-1 flex items-center justify-between text-[11px] uppercase tracking-wide text-muted-foreground">
         <span>Plan · {block.ref}</span>
         {typeof block.activeIndex === 'number' && block.steps.length > 0 && (
           <span>

@@ -1,3 +1,4 @@
+import { reviewWordsFor } from '../kit/requirement-judge/scene-reading.js';
 import { judgeEvidenceDemand } from '../kit/stage-slots/judge-evidence.js';
 import { scopeFactsForCell } from '../kit/requirement-judge/contract-review.js';
 import { judgeCostLastHour } from '../kit/judge-queue/stage-owner.js';
@@ -7,20 +8,20 @@ import { landTrainQueuePath, parseQueue } from '../land-graph/train/queue.js';
 import { TickBudgetExpired, tickTimeoutMs } from '../kit/tick-clock/index.js';
 import { simSceneIndex } from '../kit/requirement-judge/sim-evidence-scenes.js';
 import { classifyBoardRequirements, decomposeDoneCriterion, judgeLlmRoute } from '../kit/requirement-judge/index.js';
-import { gitSceneSourceAt, SIM_E4_PREFIX, simSummariesInText, type MainRedScene, type SimSummaryIn } from '../kit/requirement-judge/sim-evidence.js';
-import type { Job } from '../kit/gate-desk/index.js';
+import { gitSceneSourceAt, SIM_E4_PREFIX, type MainRedScene, type SimSummaryIn } from '../kit/requirement-judge/sim-evidence.js';
 import { roundSimSummaries } from '../kit/requirement-judge/sim-evidence-receipts.js';
 // 판정 집사 — live I/O: the view from the real ledgers, the ports onto the real doors, the mail voice inbox, the configured LLM.
 // Every reader fails open into «unknown» (never «0»): an unknown PR fact keeps the cell unsigned, it never signs it.
 import { spawnElanous, spawnElanousSync } from '../instance/spawn-elanous.js';
+import { memoStats } from '../kit/hq-git-offload/index.js';
 import { debug } from '../debug/log.js';
 import { homedir } from 'node:os';
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { loadRestrictionSnapshot, type RestrictionSnapshot } from '../kit/restriction-policy/restrictions.js';
 import { join } from 'node:path';
 import { gitAt } from '../git-fs/smart-run.js';
 import { runGhCliWithResult } from '../git-fs/gh-cli.js';
-import { landedIn, prDelta } from '../kit/smart-merge/delta.js'; import { carryProofKept } from '../kit/smart-merge/carry-kept.js';
+import { sceneRunOnMain, sceneRunsMoreThan, type SceneOnMain } from '../kit/requirement-judge/scene-on-main.js'; import { landedIn, prDelta } from '../kit/smart-merge/delta.js'; import { carryProofKept } from '../kit/smart-merge/carry-kept.js';
 import { peekOpenPrHeads } from '../kit/gh-governor/open-pr-snapshot.js';
 import { handleGoalFloorMissRefusal } from '../kit/gate-desk/index.js';
 import { liveRepairConductorFleet } from '../kit/elan-implement/live.js';
@@ -30,27 +31,32 @@ import { liveFactsSources } from '../kit/pr-facts/live-sources.js';
 import { readReleaseGraphVersion, resolveCurrentVersion } from '../ops-dashboard/current-version.js';
 import { liveCutEvidence, liveWorkingVersion } from '../release-loop/working-version.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
-import { addHold, expireDue, isSecurityHold, liftHold, readHolds } from '../hold-ledger/hold-ledger.js';
+import { addHold, expireDue, isSecurityHold, liftHold, readHolds, signStopNow } from '../hold-ledger/hold-ledger.js';
 import { appendOnce, loadFederationLadder, openHands } from '../msg/hand-raise-ladder.js';
 import { canonicalMessageAddress, defaultMsgStorePath, openMsgStore, type MsgStore } from '../msg/msg-store.js';
 import { tickChecklist } from '../kit/judge-queue/checklist.js';
 import { roundBoardIndex, roundConductorReader } from '../kit/judge-queue/round-readers.js';
 import { ensureLiveDebt } from '../release-loop/sim-forward-hole.js';
-import { addItem, checklistHistory, judgeCellInput, listChecklist, setItemIfSnapshot, type ChecklistItem } from '../release-loop/checklist.js';
+import { registeredCellIds } from '../release-loop/feature-store.js';
+import { mainRedCell } from '../kit/cell-proof/main-red-list.js';
+import { addItem, appendEvidenceLine, checklistHistory, judgeCellInput, judgeHistoryMarks, listChecklist, setItemIfSnapshot, type ChecklistItem } from '../release-loop/checklist.js';
 import { evidencePrRefs, HQ_REPO_DIR, readGreenTriageSources } from '../release-loop/green-triage.js';
 import { installedBuildSha, readLiveBlocks } from '../fed-observe/sources-live.js';
 import type { ButlerPorts, ButlerView, HandIn } from './body.js';
 import { inJudgeDomain } from './body.js';
+import { policiesDir } from '../kit/ops-values/reader.js';
 import { fleetFacts } from '../kit/pr-facts/fleet.js';
 import { liveOrderedFactsRead, memoReceipt, stampedCells } from '../kit/pr-facts/read-order.js';
 import { undoStoreRoot } from '../kit/undo-records/store.js';
 import { liveUndoReviewContext } from '../kit/requirement-judge/undo-row-review.js';
-import { factsQueueRevision, handOffFacts } from '../kit/pr-facts/facts-reader.js';
+import { factsQueueRevision, handOffFacts, readFirst, triedFacts } from '../kit/pr-facts/facts-reader.js';
 import { handOffRemeasure } from '../kit/undo-records/remeasure-live.js';
+import { enqueueUndoMeasurement } from '../kit/undo-records/measurement-goal.js';
 import { liveFactsBatch } from '../kit/pr-facts/live-reader.js';
 import { livePostLandReviews } from '../kit/review-loop/postland-supply.js';
-import { linkedSimEvidence } from '../kit/requirement-judge/sim-link.js';
+import { linkedSimEvidence, passedSceneRuns } from '../kit/requirement-judge/sim-link.js';
 import { readRoundRoad, roundReadMemo } from '../kit/judge-round/sign-road.js';
+import { simNotes } from '../kit/pr-facts/sim-notes.js';
 import { BUTLER_SEAT, butlerHome, fileMemory } from './memory.js';
 import { fileLeaseStore, indexActiveLeases } from '../nexus/cell-writer-lease.js';
 import type { VoiceInbox, VoiceLlm, VoiceMessage } from './voice.js';
@@ -126,8 +132,10 @@ function prepareFacts(now: Date, opts: LiveContextOpts, startedMs: number) {
   opts.mark?.('collect.prep', { step: 'writer-leases', cells: items.length });
   refreshLeases();
   const leaseSeatFor = (cellId: string): string | undefined => activeLeases?.(version, cellId)?.seat;
-  const cellInput = (i: ChecklistItem) => judgeCellInput(i, leaseSeatFor(i.id) ?? i.writer?.seat);
-  const cells = (opts.eventCell ? items.filter(i => i.id === opts.eventCell && i.status === 'yellow') : items).map(cellInput);
+  const targetItems = opts.eventCell ? items.filter(i => i.id === opts.eventCell && i.status === 'yellow') : items;
+  const historyMarks = (() => { try { return judgeHistoryMarks(targetItems.map(i => i.id), stateRoot); } catch { return null; } })();
+  const cellInput = (i: ChecklistItem) => judgeCellInput(i, leaseSeatFor(i.id) ?? i.writer?.seat, historyMarks ? historyMarks.get(i.id) : 'unread');
+  const cells = targetItems.map(cellInput);
   const triage = readGreenTriageSources({ binding: () => undefined }); // merged only (the butler builds its own binding below)
   const codeRoot = join(import.meta.dir, '..', '..');
   const build = installedBuildSha(codeRoot);
@@ -137,17 +145,10 @@ function prepareFacts(now: Date, opts: LiveContextOpts, startedMs: number) {
   let kinds: ReturnType<typeof deskLive.loadJobKinds> | undefined;
   const deskKinds = () => kinds ??= deskLive.loadJobKinds();
   const pending = new Set<number>(), due = new Set<number>();
-  const simJobs = new Map<string, Job[]>();
   let factsLaneIdle = true;
   const deskJobs = deskStore.list();
-  for (const job of deskJobs) {
-    if (job.kind === 'pr-facts' && (job.status === 'queued' || job.status === 'running')) factsLaneIdle = false;
-    const cell = job.params.cell;
-    if (job.kind !== 'sim-scene' || job.by !== BUTLER_SEAT || job.params.version !== version || !cell || !job.result?.simHead || job.result.rc !== 0 || job.status !== 'done') continue;
-    const jobs = simJobs.get(cell) ?? [];
-    jobs.push(job);
-    simJobs.set(cell, jobs);
-  }
+  for (const job of deskJobs) if (job.kind === 'pr-facts' && (job.status === 'queued' || job.status === 'running')) factsLaneIdle = false;
+  const simJobs = passedSceneRuns(deskStore, deskJobs, BUTLER_SEAT, version);
   const landingPrs = new Set<number>();
   try { for (const row of parseQueue(readFileSync(landTrainQueuePath(stateRoot), 'utf8'))) landingPrs.add(row.pr); }
   catch { /* the old queue may be absent */ }
@@ -188,6 +189,13 @@ function prepareFacts(now: Date, opts: LiveContextOpts, startedMs: number) {
     const head = openHeads?.get(row.pr);
     if (head && !deferred.has(row.pr) && !prFacts.has(row.pr)) prFacts.set(row.pr, { pr: row.pr, merged: false, landedHead: head, receipt: null, files: null, securityFindings: [], binding: null });
   }
+  const startReader = (prs: readonly number[], partial = false) => handOffFacts(butlerHome(stateRoot), { version, prs, at: new Date().toISOString() },
+    () => { spawnElanous(['loop', 'butler', 'facts'], { stateDir: stateRoot, detached: true, stdio: 'ignore' })
+      .on('error', e => debug.log('judge-butler', 'facts-reader-start-failed', { error: String(e) })).unref(); },
+    { partial, since: queueRevision });
+  // A round that is cut before its last step has started the reader too. One that is refused here is started by that step.
+  if (opts.collect && !opts.eventCell && deferred.size) try { startReader(readFirst(cells, deferred, evidencePrRefs, triedFacts(butlerHome(stateRoot)))); }
+  catch (e) { debug.log('judge-butler', 'facts-reader-start-failed', { error: String(e) }); }
   opts.observe?.('cacheWalk', cache.walkStats());
   opts.observe?.('collect', { prs: prs.length, cached: prFacts.size, fresh: 0, deferred: deferred.size, ...sweepCounts });
   enter('collect.msg-open');
@@ -200,7 +208,7 @@ function prepareFacts(now: Date, opts: LiveContextOpts, startedMs: number) {
     refs: h.refs ?? [], createdAtMs: h.createdAtMs, body: h.body,
   })).filter(inJudgeDomain);
   let restrictionSnapshot: RestrictionSnapshot | null = null;
-  try { restrictionSnapshot = loadRestrictionSnapshot(join(import.meta.dir, '../../graphs/policies/judging.yaml')); } catch { /* unknown is fail-closed for signing */ }
+  try { restrictionSnapshot = loadRestrictionSnapshot(join(policiesDir(), 'judging.yaml'), { stateRoot }); } catch { /* unknown is fail-closed for signing */ }
   const cachedFacts = (cell: ButlerView['cells'][number], lookup = signingRead) => {
     const rows = lookup(evidencePrRefs(cell.evidence ?? '').filter(pr => triage.merged.has(pr)), false, 'cache-only');
     for (const pr of rows.keys()) pending.delete(pr);
@@ -249,6 +257,7 @@ function prepareFacts(now: Date, opts: LiveContextOpts, startedMs: number) {
   const summaryMemo = roundReadMemo<readonly SimSummaryIn[]>();
   const carryMemo = roundReadMemo<ReturnType<NonNullable<ButlerPorts['simCarries']>>>();
   const mainMemo = roundReadMemo<boolean>();
+  const onMainMemo = roundReadMemo<SceneOnMain>();
   const goalFloorRead = (cell: string, fact: import('./done-when.js').PrFacts): GoalFloorRead => goalFloorMemo.read(`${cell}:${fact.pr}:${fact.landedHead ?? ''}`, () => timePart('git', () => {
     const row = conductor().goals[cell];
     if (!row?.goal || row.pr !== fact.pr) return null;
@@ -260,7 +269,9 @@ function prepareFacts(now: Date, opts: LiveContextOpts, startedMs: number) {
     if (added.status !== 0) throw new Error(`PR #${fact.pr} added files unavailable`);
     return { goal: row.goal, diff: { files: delta.files, addedFiles: added.stdout.split('\0').filter(Boolean), diffText: delta.diff } };
   }));
-  const summaryRead = (pr: number): readonly SimSummaryIn[] => summaryMemo.read(String(pr), () => timePart('gh', () => prSimSummariesLive(pr, butlerHome(stateRoot), now)));
+  // the one gh door (governor)
+  const notes = simNotes(butlerHome(stateRoot), now, (args, timeoutMs) => { const r = runGhCliWithResult(args, { cwd: HQ_REPO_DIR, timeoutMs }); return { exitCode: r.exitCode, stdout: r.stdout.toString('utf8') }; }, tickTimeoutMs);
+  const summaryRead = (pr: number): readonly SimSummaryIn[] => summaryMemo.read(String(pr), () => timePart('gh', () => notes.read(pr)));
   const carryRead = (oldHead: string, pr: number, head: string): ReturnType<NonNullable<ButlerPorts['simCarries']>> => carryMemo.read(`${oldHead}:${pr}:${head}`, () => timePart('git', () => {
     const g = gitAt(HQ_REPO_DIR, { timeoutMs: 60_000 });
     if (g(['cat-file', '-e', `${head}^{commit}`]).status !== 0) g(['fetch', '-q', 'origin', `pull/${pr}/head`]);
@@ -271,12 +282,12 @@ function prepareFacts(now: Date, opts: LiveContextOpts, startedMs: number) {
   const mainRead = (main12: string, pr: number, head: string): boolean => mainMemo.read(`${main12}:${pr}:${head}`, () => timePart('git', () => mainIndependentLive(main12, pr, head)));
   const prepareSignRoad = async (next: readonly ButlerView['cells'][number][], facts: ReadonlyMap<number, import('./done-when.js').PrFacts>): Promise<void> => {
     await readRoundRoad(function* () {
+      for (const ask of notes.ahead(next.flatMap(cell => evidencePrRefs(cell.evidence ?? '')).filter(pr => facts.has(pr)))) yield () => timePart('gh', ask);
       for (const cell of next) for (const pr of evidencePrRefs(cell.evidence ?? '')) {
         const fact = facts.get(pr); if (!fact) continue;
         yield () => goalFloorRead(cell.id, fact);
         yield () => summaryRead(pr);
         if (fact.receipt?.head && fact.landedHead && fact.receipt.head !== fact.landedHead) yield () => carryRead(fact.receipt!.head!, pr, fact.landedHead!);
-        if (main && fact.landedHead) yield () => mainRead(main, pr, fact.landedHead!);
       }
     }(), SIGN_ROAD_MS);
   };
@@ -294,6 +305,9 @@ function prepareFacts(now: Date, opts: LiveContextOpts, startedMs: number) {
     memory, merged: new Set(triage.merged.keys()),
     cellReviewContext: liveUndoReviewContext(stateRoot, HQ_REPO_DIR, main),
     sign: checklist.sign,
+    signStop: cell => signStopNow(stateRoot, join(policiesDir(), 'judging.yaml'), cell, BUTLER_SEAT),
+    // An earlier release may already hold it: the boards refuse the same number twice.
+    ensureFollowUp(input) { if (!registeredCellIds([input.id])?.has(input.id)) checklist.refresh(input.id, ensureLiveDebt(version, input)); },
     ensureLiveDebt(input) { checklist.refresh(input.id, ensureLiveDebt(version, input)); },
     appendGrade(cell, line) {
       checklist.refresh(cell.id, setItemIfSnapshot(version, cell.id,
@@ -304,13 +318,16 @@ function prepareFacts(now: Date, opts: LiveContextOpts, startedMs: number) {
     setBack: checklist.setBack, statusOn: checklist.statusOn,
     recoverCell(id) {
       const item = listChecklist(version).items.find(row => row.id === id);
-      return item ? judgeCellInput(item) : null;
+      if (!item) return null;
+      const mark = (() => { try { return judgeHistoryMarks([id], stateRoot).get(id); } catch { return 'unread' as const; } })();
+      return judgeCellInput(item, undefined, mark);
     },
     // fresh receipt / focused / security read right before signing (head ⊕ files come from the merged-PR cache — immutable)
     freshFacts,
     goalFloorInput: goalFloorRead,
     prepareSignRoad,
     signRoadTimings: () => Object.fromEntries(['git', 'gh'].map(name => [name, readCellParts[name] ?? { count: 0, seconds: 0 }])) as Partial<Record<'git' | 'gh', { count: number; seconds: number }>>,
+    undoMeasurementRefusal: input => enqueueUndoMeasurement(stateRoot, input),
     goalFloorRefusal(input) {
       handleGoalFloorMissRefusal(deskStore, input, now.getTime(), req => {
         const result = liveRepairConductorFleet(stateRoot).enqueue({ target: 'conductor', owner: 'judge-butler', cellId: req.cellId, goal: req.goalWithFloor, params: { elan: `goal-floor-${req.cellId}-${req.pr}` } });
@@ -325,10 +342,7 @@ function prepareFacts(now: Date, opts: LiveContextOpts, startedMs: number) {
     enqueueFacts: liveOrderedFactsRead({ cells, pending, due, stateRoot, sources: turnSources, timed: timePart, orderMs: FACTS_ORDER_MS,
       batch: () => liveFactsBatch(stateRoot, version, items, triage.merged),
       handOff: prs => {
-        const factsReader = handOffFacts(butlerHome(stateRoot), { version, prs, at: new Date().toISOString() },
-          () => { spawnElanous(['loop', 'butler', 'facts'], { stateDir: stateRoot, detached: true, stdio: 'ignore' })
-            .on('error', e => debug.log('judge-butler', 'facts-reader-start-failed', { error: String(e) })).unref(); },
-          { partial: !!opts.eventCell, since: queueRevision });
+        const factsReader = startReader(prs, !!opts.eventCell);
         if (!main) return factsReader;
         const selected = cells.filter(cell => cell.status === 'yellow').flatMap(cell => {
           const refs = evidencePrRefs(cell.evidence ?? '');
@@ -413,8 +427,11 @@ function prepareFacts(now: Date, opts: LiveContextOpts, startedMs: number) {
     // JUDGE-RULE-NO-INJECTED-RESULT r1: the scene module as committed at the receipt's PR head (HQ repo · the PR head is fetched once
     // when absent, as simCarries does · bounded memo) · unreadable = the gate refuses (fail closed)
     simSourceAt: gitSceneSourceAt(HQ_REPO_DIR),
+    reviewWords: words => reviewWordsFor(stateRoot, words),
     // JUDGE-MAIN-RED-NOT-BLOCKING: a main baseline run counts only on a commit of origin/main that does not carry the PR
     simMainIndependent: mainRead,
+    sceneRunsMoreThan: (main, module, max) => timePart('git', () => sceneRunsMoreThan(gitAt(HQ_REPO_DIR, { timeoutMs: 60_000 }), main, module, max)),
+    sceneRunOnMain: run => onMainMemo.read(JSON.stringify(run), () => timePart('git', () => sceneRunOnMain(gitAt(HQ_REPO_DIR, { timeoutMs: 60_000 }), run))),
     // JUDGE-MAIN-RED-NOT-BLOCKING ③: the PR's comments ⊕ body (sim world summary JSON blocks) — one gh call per PR per 30 min
     prSimSummaries: summaryRead,
     adoptionObserved: graphId => { try { const { loadGraphAdoptionPolicy, latestAdoption } = require('../kit/ops-work/adoption.js') as typeof import('../kit/ops-work/adoption.js'); return latestAdoption(loadGraphAdoptionPolicy().detect.ledger.replaceAll('{stateRoot}', stateRoot), graphId); } catch { return null; } },
@@ -422,9 +439,10 @@ function prepareFacts(now: Date, opts: LiveContextOpts, startedMs: number) {
     machineRequirements(cell, facts) {
       const { collectMachines } = require('../land-graph/machine-bundles.js') as typeof import('../land-graph/machine-bundles.js');
       const requirement = [cell.doneCriterion, ...cell.contract?.core.map(r => r.claim) ?? [], ...cell.contract?.edges.map(r => r.case) ?? []].join(' ');
-      if (!facts.length) collectMachines(stateRoot, { number: 0, head: cell.id, title: cell.title ?? cell.id, files: [] }, false, requirement);
-      for (const f of facts) if (f.landedHead) collectMachines(stateRoot, { number: f.pr, head: f.landedHead,
-        files: f.files ?? [], title: cell.id }, false, requirement);
+      const waits = facts.length ? facts.flatMap(f => f.landedHead ? collectMachines(stateRoot, { number: f.pr, head: f.landedHead,
+        files: f.files ?? [], title: cell.id }, false, requirement) : [])
+        : collectMachines(stateRoot, { number: 0, head: cell.id, title: cell.title ?? cell.id, files: [] }, false, requirement);
+      return [...new Set(waits)];
     },
     openMainRed: (red, fromCell) => openMainRedLive(version, red, fromCell, checklist),
     // GATE-DESK (LOOP-AGENT-V4-FANOUT 2a · 대표 12-01 19:5x «의뢰만 하고 fire & forget»): the butler runs NO evidence in its tick —
@@ -445,8 +463,10 @@ function prepareFacts(now: Date, opts: LiveContextOpts, startedMs: number) {
         },
         submit: (kind: 'e4-evidence' | 'sim-scene' | 'pregate-light', params: Readonly<Record<string, string>>) => {
           const r = gd.submit(deskStore, deskKinds(), { kind, by: BUTLER_SEAT, params }, Date.now());
-          return { key: r.job.key, status: r.job.status, reused: r.reused, requeued: r.requeued, attempt: r.job.attempt };
+          return { key: r.job.key, status: r.job.status, reused: r.reused, requeued: r.requeued, attempt: r.job.attempt, ...(r.reason ? { reason: r.reason } : {}) };
         },
+        redWaits: () => (require('../kit/gate-desk/red-wait.js') as typeof import('../kit/gate-desk/red-wait.js')).redWaits(deskStore.list('sim-scene-'), deskKinds(), Date.now()),
+        noteCell: (cell: string, line: string) => appendEvidenceLine(version, cell, line, BUTLER_SEAT),
         collect: () => gd.collect(deskStore, BUTLER_SEAT).filter(job => job.kind !== 'pr-facts'),
       };
     })(),
@@ -465,7 +485,11 @@ function prepareFacts(now: Date, opts: LiveContextOpts, startedMs: number) {
       return w.fresh ? w.mail.id : null;
     },
   };
-  return { view, ports, checklist, readCellParts, inbox: mailVoiceInbox(store), store, stateRoot, close: () => store.close() };
+  return { view, ports, checklist, readCellParts, inbox: mailVoiceInbox(store), store, stateRoot, close: () => {
+    // JUDGE-GIT-FALLS-THROUGH-THE-STORE: once a tick, how many git questions the store answered (hit), asked git and kept (miss), or let through unkept (pass)
+    debug.log('judge-butler', 'git.store', { ...memoStats });
+    store.close();
+  } };
   } catch (e) { store.close(); throw e; }
   }
 }
@@ -480,27 +504,6 @@ function mainIndependentLive(main12: string, pr: number, head: string): boolean 
   if (g(['cat-file', '-e', `${head}^{commit}`]).status !== 0) return false;
   const c = landedIn(g, pr, head, main12);
   return !c.ok && !/unreadable/u.test(c.reason);
-}
-
-/** JUDGE-MAIN-RED-NOT-BLOCKING ③: sim world summaries in the PR's body ⊕ comments (gh pr view · cached 30 min per PR). */
-function prSimSummariesLive(pr: number, home: string, now: Date): SimSummaryIn[] {
-  const path = join(home, 'pr-sim-comments.json');
-  let cache: Record<string, { at: string; summaries: SimSummaryIn[] }> = {};
-  try { cache = JSON.parse(readFileSync(path, 'utf8')) as typeof cache; } catch { cache = {}; }
-  const row = cache[String(pr)];
-  if (row && now.getTime() - Date.parse(row.at) < 30 * 60_000) return row.summaries;
-  const timeoutMs = tickTimeoutMs(30_000);
-  if (!timeoutMs) return row?.summaries ?? [];
-  const r = runGhCliWithResult(['pr', 'view', String(pr), '--json', 'body,comments'], { cwd: HQ_REPO_DIR, timeoutMs }); // the one gh door (governor)
-  if (r.exitCode !== 0) return row?.summaries ?? [];
-  let summaries: SimSummaryIn[] = [];
-  try {
-    const j = JSON.parse(r.stdout.toString('utf8')) as { body?: string | null; comments?: Array<{ body?: string | null }> };
-    summaries = [j.body ?? '', ...(j.comments ?? []).map(c => c.body ?? '')].flatMap(t => simSummariesInText(t));
-  } catch { summaries = []; }
-  cache[String(pr)] = { at: now.toISOString(), summaries };
-  try { mkdirSync(home, { recursive: true }); writeFileSync(path, JSON.stringify(cache)); } catch { /* cache only */ }
-  return summaries;
 }
 
 /** JUDGE-MAIN-RED-NOT-BLOCKING ②: «MAIN-RED-<scene>» on the release — merged (one evidence line) when it exists, else added with
@@ -523,14 +526,9 @@ function openMainRedLive(version: string, red: MainRedScene, fromCell: string, c
   const subject = g(['log', '-1', '--format=%s', 'origin/main', '-G', red.scene, '--', 'src/ux-sim']).stdout.trim();
   const lastPr = Number(/\(#(\d+)\)\s*$/u.exec(subject)?.[1] ?? 0);
   const owner = (lastPr ? items.find(i => evidencePrRefs(i.evidence ?? '').includes(lastPr))?.owner : undefined) ?? 'OP';
-  try {
-    checklist.refresh(id, addItem(version, { id, title: `main 빨강: 장면 ${red.scene} ${red.verdicts.join('·')} — main 에서도 같은 꼴`, owner, dispatchKind: 'code', priority: 'P1',
-      body: `판정 집사가 ${fromCell} 를 서명하며 분리한 main 기존 빨강 — 최근 수정 ${lastPr ? `PR ${lastPr}` : '(찾지 못함)'}${subject ? ` «${subject.slice(0, 100)}»` : ''}`,
-      doneCriterion: `origin/main 에서 장면 ${red.scene} 이 seed 1~5 × legacy/graph 초록(또는 expect red 등록 + redReason 일치 = xfail)`,
-      doneProof: { universe: 'sim', command: `eln --test sim world run ${red.world ?? '<world>'} --seed 1 --engine both --only ${red.scene}` },
-      source: `judge-butler JUDGE-MAIN-RED-NOT-BLOCKING · ${fromCell}`, origin: { by: 'generator', generator: 'judge-butler', purpose: 'work' } }));
-    return append();
-  } catch { return null; }
+  const from = `판정 집사가 ${fromCell} 를 서명하며 분리한 main 기존 빨강 — 최근 수정 ${lastPr ? `PR ${lastPr}` : '(찾지 못함)'}${subject ? ` «${subject.slice(0, 100)}»` : ''}`; // not-policy: length of a quoted subject
+  checklist.refresh(id, addItem(version, mainRedCell(id, red, owner, from, fromCell)));
+  return append();
 }
 
 /** Voice input adapter — mail. Messages to JUDGE-BUTLER (alias loop:judge-butler) that are not ✋ and not yet answered. */

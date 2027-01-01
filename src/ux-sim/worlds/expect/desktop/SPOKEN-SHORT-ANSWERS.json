@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SPOKEN-SHORT-ANSWERS": {
+      "expect": "green",
+      "reason": "A spoken question is answered aloud in one or two sentences; what it started says when it ended.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

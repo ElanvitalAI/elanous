@@ -39,7 +39,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     for (const n of [1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14, 15]) receipt('PREGATE-GREEN', n, 90 + n * 6);
     receipt('PREGATE-GREEN', 1, 10, sha(1), 'host-b');   // measured again later: it waits since the first pass
     receipt('PREGATE-GREEN', 7, 30); receipt('PREGATE-RED', 9, 5);
-    writeFileSync(join(land, 'holds.json'), JSON.stringify({ '5': { why: 'the owner asked', by: 'OP', at: new Date(NOW).toISOString() } }));
+    writeFileSync(join(land, 'holds.json'), JSON.stringify({ '5': { reason: 'the owner asked', by: 'OP', at: new Date(NOW).toISOString() } }));
     const train = (event: string, n: number, more: object, minAgo = 40, head = sha(n)) => JSON.stringify({ at: new Date(NOW - minAgo * MIN).toISOString(), event, pr: n, head, ...more });
     writeFileSync(join(land, 'train.jsonl'), [
       train('train.parked', 4, { why: 'needs-merge: tsc@host-a rc=2' }), train('train.parked', 1, { why: 'tsc: on an older head' }, 50, sha(1, 'c')),

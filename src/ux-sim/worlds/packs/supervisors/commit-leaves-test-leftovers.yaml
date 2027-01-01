@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: COMMIT-LEAVES-TEST-LEFTOVERS
+    module: src/ux-sim/sim-world/supervisors/commit-leaves-test-leftovers.ts

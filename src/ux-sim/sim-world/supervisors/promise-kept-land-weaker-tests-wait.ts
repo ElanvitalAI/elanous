@@ -48,7 +48,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         git('commit', '-qm', 'base python test');
         git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD'));
 
-        const policy = loadReviewHoldPolicy();
+        // The weaker-test mark is measured here, not review supply: the scene states its own delegation window (the shipped one ended 2026-12-30).
+        const policy = { ...loadReviewHoldPolicy(), absenceDelegation: { id: 'scene-window', grantedAt: new Date(Date.now() - 3_600_000).toISOString(), expiresAt: new Date(Date.now() + 3_600_000).toISOString() } }; // not-policy: a window around the scene's own run
         const pr = 56999;
         const gate = (withRepo = true) =>
           createLiveReviewHold({

@@ -3,130 +3,136 @@
 # Loader migration binds version/cut/host overrides per run; this file retains current launch semantics until then.
 # Inputs gateRemote (SSH host, e.g. msb1) and gateRemoteMirror (bare mirror path, default ~/mirror/elanous-agent.git): run gate sweeps in temporary remote clones without a matching caller checkout; omit gateRemote for local execution.
 # Optional opsHosts: ['local', '<ssh-host>']; omit for no operational upgrades. Optional internalDist publishes the release checkout to the internal feed first; opsRestart: true explicitly allows daemon restarts.
-graph_id: release-loop
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: release-loop
+  version: 1.0.0
+  layer: flow
+  purpose: 릴리스
+cap: L3
 supervisors:
   # Source: RLA ARG RFC §2d — these extra verbs authorize proposals; execution still requires the verb-specific validator and approval receipt.
-  - { ref: 'loop:rla@1', role: primary, scope: run, authority: [reroute, add-node, repair, hitl, skip-node, gate-waiver, regression-response, emergency-release], requires: [elanous.dev/arg] }
-  - { ref: 'loop:macrophage@1', role: healer, scope: run, authority: [cleanup] }
+  - { ref: 'loop:rla@1', role: primary, scope: run, authority: [ reroute, add-node, repair, hitl, skip-node, gate-waiver, regression-response, emergency-release ], requires: [ elanous.dev/arg ] }
+  - { ref: 'loop:macrophage@1', role: healer, scope: run, authority: [ cleanup ] }
 loop:
   title: 릴리스
   description: 승인된 판을 빌드·검증·게시한다
   trigger:
-    events: [manual, release.cut.due]
+    events: [ manual, release.cut.due ]
 triggers:
   schedule: { type: cron, cron: '* * * * *' }
-version: 1
 # The runner's real node-arrival hook reads OP commands addressed to RLA before each release node.
 max_parallel_nodes: 3
-entry_node: traffic-prep
+entry: traffic-prep
 dry_run_await_approval: true
-terminal_nodes: [done, failed]
+terminal: [ done, failed ]
 nodes:
   # RELEASE-TRAFFIC-PREP-T1H: traffic control lives in the graph. The entry applies the T-1h traffic control under this run
   # (holds before cutAt−1h, applies late runs with late: true) so cut-branch's guard and the countdown read its receipt.
-  - { node_id: traffic-prep, kind: gate, recipe: 'cmd:traffic-prep', max_visits: 1 }
-  - { node_id: cut-branch, kind: git, recipe: 'cmd:cut-branch', max_visits: 1 }
-  - { node_id: gate-image-prebuild, kind: git, recipe: 'cmd:gate-image-prebuild', max_visits: 1 }
-  - { node_id: readiness-countdown, kind: gate, recipe: 'cmd:readiness-countdown', max_visits: 1 }
-  - { node_id: traffic-cut-start, kind: gate, recipe: 'cmd:traffic-cut-start', max_visits: 1 }
-  - { node_id: cutoff, kind: judge, recipe: 'cmd:cutoff', max_visits: 1 }
-  - { node_id: checklist-gate, kind: gate, recipe: 'cmd:checklist-gate', max_visits: 1, needs: [cutoff] }
-  - { node_id: regression-suite, kind: gate, recipe: 'cmd:regression-suite', max_visits: 1, needs: [cutoff] }
+  - { id: traffic-prep, type: gate, recipe: 'cmd:traffic-prep', max_visits: 1 }
+  - { id: cut-branch, type: git, recipe: 'cmd:cut-branch', max_visits: 1 }
+  - { id: gate-image-prebuild, type: git, recipe: 'cmd:gate-image-prebuild', max_visits: 1 }
+  - { id: readiness-countdown, type: gate, recipe: 'cmd:readiness-countdown', max_visits: 1 }
+  - { id: traffic-cut-start, type: gate, recipe: 'cmd:traffic-cut-start', max_visits: 1 }
+  - { id: cutoff, type: judge, recipe: 'cmd:cutoff', max_visits: 1 }
+  - { id: checklist-gate, type: gate, recipe: 'cmd:checklist-gate', max_visits: 1, needs: [ cutoff ] }
+  - { id: regression-suite, type: gate, recipe: 'cmd:regression-suite', max_visits: 1, needs: [ cutoff ] }
   # cmd:docs dispatches by graph node ID: bounded prefetch before gate, TUI join after upgrade, docs write after both.
   # Public export is checked alongside post-gate preparation work and gates the prepare/publish path.
-  - { node_id: export-check, kind: gate, recipe: 'cmd:export-check', max_visits: 1, needs: [traffic-gate-passed] }
-  - { node_id: prefetch, kind: agent, recipe: 'cmd:docs', max_visits: 1, needs: [cutoff] }
-  - { node_id: pre-gate-join, kind: gate, recipe: none, max_visits: 1, needs: [checklist-gate, regression-suite, prefetch] }
-  - { node_id: cloud-approval-check, kind: gate, recipe: 'cmd:cloud-approval-check', max_visits: 1 }
-  - { node_id: approve-cloud-elastic, kind: hitl, recipe: 'approval:cloud-elastic', max_visits: 1 }
-  - { node_id: cloud-join, kind: gate, recipe: 'cmd:cloud-join', max_visits: 1 }
+  - { id: export-check, type: gate, recipe: 'cmd:export-check', max_visits: 1, needs: [ traffic-gate-passed ] }
+  - { id: prefetch, type: agent, recipe: 'cmd:docs', max_visits: 1, needs: [ cutoff ] }
+  - { id: pre-gate-join, type: gate, max_visits: 1, needs: [ checklist-gate, regression-suite, prefetch ] }
+  - { id: cloud-approval-check, type: gate, recipe: 'cmd:cloud-approval-check', max_visits: 1 }
+  - { id: approve-cloud-elastic, type: hitl, recipe: 'approval:cloud-elastic', max_visits: 1 }
+  - { id: cloud-join, type: gate, recipe: 'cmd:cloud-join', max_visits: 1 }
   # Reuse preparation is advisory: every result rejoins the existing gate, which falls back to its legacy pool.
-  - node_id: pod-reuse-prep
-    kind: subgraph
-    recipe: none
+  - id: pod-reuse-prep
+    type: subgraph
     max_visits: 1
     call: pod-reuse-prep@1
     budget: { inner_steps: 8 }
-    input: { cutSha: '$cutoff.cutoff.sha', candidatePath: '$cutoff.candidatePath?' }
-    contract: { inputs: [cutSha, candidatePath], tools: read-and-run-tests, outputs: [verdict, reason, receiptPath] }
-  - { node_id: gate, kind: gate, recipe: 'cmd:gate', max_visits: 4, notify: { on: [fail] } }
+    with: { cutSha: '$cutoff.cutoff.sha', candidatePath: '$cutoff.candidatePath?' }
+    contract: { inputs: [ cutSha, candidatePath ], tools: read-and-run-tests, outputs: [ verdict, reason, receiptPath ] }
+  - { id: gate, type: gate, recipe: 'cmd:gate', max_visits: 4, notify: { on: [ fail ] } }
   # Source: mirror gate's four-visit retry budget so every gate outcome can drain on each attempt.
-  - { node_id: cloud-leave-ok, kind: gate, recipe: 'cmd:cloud-leave', max_visits: 4 }
+  - { id: cloud-leave-ok, type: gate, recipe: 'cmd:cloud-leave', max_visits: 4 }
   # Source: mirror gate's four-visit retry budget so every gate outcome can drain on each attempt.
-  - { node_id: cloud-leave-fail, kind: gate, recipe: 'cmd:cloud-leave', max_visits: 4 }
+  - { id: cloud-leave-fail, type: gate, recipe: 'cmd:cloud-leave', max_visits: 4 }
   # Source: mirror gate's four-visit retry budget so every gate outcome can drain on each attempt.
-  - { node_id: cloud-leave-error, kind: gate, recipe: 'cmd:cloud-leave', max_visits: 4 }
+  - { id: cloud-leave-error, type: gate, recipe: 'cmd:cloud-leave', max_visits: 4 }
   # Source: mirror gate's four-visit retry budget so every gate outcome can drain on each attempt.
-  - { node_id: cloud-leave-join-fail, kind: gate, recipe: 'cmd:cloud-leave', max_visits: 4 }
-  - { node_id: gate-cutover-switch, kind: judge, recipe: 'cmd:gate-cutover-switch', max_visits: 4 }
+  - { id: cloud-leave-join-fail, type: gate, recipe: 'cmd:cloud-leave', max_visits: 4 }
+  - { id: gate-cutover-switch, type: judge, recipe: 'cmd:gate-cutover-switch', max_visits: 4 }
   # Source: mirror the normal gate's four-visit retry budget so each failed gate attempt evaluates the disabled switch once.
-  - { node_id: emergency-switch, kind: judge, recipe: 'cmd:emergency-switch', max_visits: 4 }
+  - { id: emergency-switch, type: judge, recipe: 'cmd:emergency-switch', max_visits: 4 }
   # Source: this fail-closed stub needs one visit; the measured emergency gate is deferred.
-  - { node_id: emergency-gate, kind: gate, recipe: 'cmd:emergency-gate', max_visits: 1 }
-  - { node_id: receipt-audit, kind: gate, recipe: 'cmd:receipt-audit', max_visits: 3 }
+  - { id: emergency-gate, type: gate, recipe: 'cmd:emergency-gate', max_visits: 1 }
+  - { id: receipt-audit, type: gate, recipe: 'cmd:receipt-audit', max_visits: 3 }
   # A failed file audit reruns the same pinned gate recipe, which reuses complete shards and fills receipt gaps.
-  - { node_id: residual-run, kind: gate, recipe: 'cmd:gate', max_visits: 3 }
-  - { node_id: receipt-audit-recheck, kind: gate, recipe: 'cmd:receipt-audit', max_visits: 3 }
+  - { id: residual-run, type: gate, recipe: 'cmd:gate', max_visits: 3 }
+  - { id: receipt-audit-recheck, type: gate, recipe: 'cmd:receipt-audit', max_visits: 3 }
   # Deterministic, best-effort traffic transition; it never changes the release verdict.
-  - { node_id: traffic-gate-passed, kind: gate, recipe: 'cmd:traffic-gate-passed', max_visits: 1 }
+  - { id: traffic-gate-passed, type: gate, recipe: 'cmd:traffic-gate-passed', max_visits: 1 }
   # Live ARG planning records a bounded repair/append/resume plan; this release remains fail-closed until a later graph run executes it.
-  - node_id: gate-triage
-    kind: judge
+  - id: gate-triage
+    type: judge
     recipe: 'cmd:gate-triage'
     max_visits: 3
     subscribes:
       - { event: release.incident.generated-artifact-stale, match: { nodeId: gate }, action: reroute }
       - { event: release.incident.host-lost, match: { nodeId: gate }, action: reroute }
       - { event: release.incident.receipt-fragment-damaged, match: { nodeId: gate }, action: reroute }
-  - { node_id: mac-smoke, kind: gate, recipe: 'cmd:mac-smoke', max_visits: 1, needs: [traffic-gate-passed] }
-  - { node_id: pwa, kind: gate, recipe: 'cmd:pwa', max_visits: 1, notify: { on: [fail] }, needs: [traffic-gate-passed] }
-  - { node_id: pre-prepare-join, kind: gate, recipe: none, max_visits: 1, needs: [mac-smoke, pwa, export-check] }
-  - { node_id: prepare, kind: agent, recipe: 'cmd:prepare', max_visits: 1, notify: { on: [fail] } }
-  - { node_id: upgrade, kind: gate, recipe: 'cmd:upgrade', max_visits: 1 }
-  - { node_id: tui, kind: gate, recipe: 'cmd:docs', max_visits: 1 }
-  - { node_id: docs, kind: agent, recipe: 'cmd:docs', max_visits: 1 }
-  - { node_id: known-issues, kind: agent, recipe: 'cmd:known-issues', max_visits: 1 }
-  - { node_id: notes-check, kind: gate, recipe: 'cmd:notes-check', max_visits: 1 }
+  - { id: mac-smoke, type: gate, recipe: 'cmd:mac-smoke', max_visits: 1, needs: [ traffic-gate-passed ] }
+  - { id: pwa, type: gate, recipe: 'cmd:pwa', max_visits: 1, notify: { on: [ fail ] }, needs: [ traffic-gate-passed ] }
+  - { id: pre-prepare-join, type: gate, max_visits: 1, needs: [ mac-smoke, pwa, export-check ] }
+  - { id: prepare, type: agent, recipe: 'cmd:prepare', max_visits: 1, notify: { on: [ fail ] } }
+  - { id: packed-service, type: gate, recipe: 'cmd:packed-service', max_visits: 1 }
+  - { id: upgrade, type: gate, recipe: 'cmd:upgrade', max_visits: 1 }
+  - { id: tui, type: gate, recipe: 'cmd:docs', max_visits: 1 }
+  - { id: docs, type: agent, recipe: 'cmd:docs', max_visits: 1 }
+  - { id: known-issues, type: agent, recipe: 'cmd:known-issues', max_visits: 1 }
+  - { id: notes-check, type: gate, recipe: 'cmd:notes-check', max_visits: 1 }
   # RELEASE-GRAPH-SELFHEAL: a failed notes check re-enters through the docs repair node before one recheck.
   # Repair is observation-only: it introduces no approval, budget, or loop-cap policy of its own.
-  - { node_id: notes-repair, kind: agent, recipe: 'cmd:docs', max_visits: 1 }
-  - { node_id: notes-recheck, kind: gate, recipe: 'cmd:notes-check', max_visits: 1 }
-  - { node_id: auto-approve, kind: gate, recipe: 'cmd:auto-approve', max_visits: 1 }
-  - { node_id: approve-publish, kind: hitl, recipe: 'approval:publish', max_visits: 1 }
-  - { node_id: approve-continue, kind: hitl, recipe: 'approval:continue-publish', max_visits: 1 }
-  - { node_id: gate-repair-recovery, kind: hitl, recipe: 'approval:repair-recovery', max_visits: 1 }
-  - { node_id: gate-heal-decision, kind: hitl, recipe: 'approval:gate-heal-decision', max_visits: 1 }
+  - { id: notes-repair, type: agent, recipe: 'cmd:docs', max_visits: 1 }
+  - { id: notes-recheck, type: gate, recipe: 'cmd:notes-check', max_visits: 1 }
+  - { id: auto-approve, type: gate, recipe: 'cmd:auto-approve', max_visits: 1 }
+  - { id: approve-publish, type: hitl, recipe: 'approval:publish', max_visits: 1 }
+  - { id: approve-continue, type: hitl, recipe: 'approval:continue-publish', max_visits: 1 }
+  - { id: gate-repair-recovery, type: hitl, recipe: 'approval:repair-recovery', max_visits: 1 }
+  - { id: gate-heal-decision, type: hitl, recipe: 'approval:gate-heal-decision', max_visits: 1 }
   # An approved retry first consumes verified same-run shard receipts; only incomplete shards are remeasured.
-  - { node_id: gate-same-run-recheck, kind: gate, recipe: 'cmd:gate-same-run-recheck', max_visits: 1 }
-  - { node_id: publish, kind: git, recipe: 'cmd:publish-command', max_visits: 1, notify: { on: [ok, fail] } }
-  - { node_id: npm-publish, kind: git, recipe: 'cmd:npm-publish', max_visits: 1 }
+  - { id: gate-same-run-recheck, type: gate, recipe: 'cmd:gate-same-run-recheck', max_visits: 1 }
+  - { id: publish, type: git, recipe: 'cmd:publish-command', max_visits: 1, notify: { on: [ ok, fail ] } }
+  - { id: npm-publish, type: git, recipe: 'cmd:npm-publish', max_visits: 1 }
   # The event is durable and emitted only after npm publication succeeded.
-  - { node_id: release-published-event, kind: gate, recipe: 'handler:release-published', max_visits: 1, emits: [release.published] }
-  - { node_id: traffic-npm-published, kind: gate, recipe: 'cmd:traffic-npm-published', max_visits: 1 }
-  - { node_id: docs-land, kind: git, recipe: 'cmd:docs-land', max_visits: 1, needs: [traffic-npm-published], resource_locks: [main-write] }
-  - { node_id: release-post-publish-join, kind: gate, recipe: none, max_visits: 1, needs: [docs-land, version-dev-bump] }
-  - { node_id: verify, kind: gate, recipe: 'cmd:verify', max_visits: 1, notify: { on: [ok, fail] } }
+  - { id: release-published-event, type: gate, recipe: 'handler:release-published', max_visits: 1, emits: [ release.published ] }
+  - { id: traffic-npm-published, type: gate, recipe: 'cmd:traffic-npm-published', max_visits: 1 }
+  - { id: docs-land, type: git, recipe: 'cmd:docs-land', max_visits: 1, needs: [ traffic-npm-published ], resource_locks: [ main-write ] }
+  - { id: release-post-publish-join, type: gate, max_visits: 1, needs: [ docs-land, version-dev-bump ] }
+  - { id: verify, type: gate, recipe: 'cmd:verify', max_visits: 1, notify: { on: [ ok, fail ] } }
   # Desktop artifacts come from the prepared release cut. Failures retain receipts and restore traffic.
-  - { node_id: desktop-build, kind: gate, recipe: 'cmd:desktop-build', max_visits: 1 }
-  - { node_id: desktop-win-sign, kind: gate, recipe: 'cmd:desktop-win-sign', max_visits: 1 }
-  - { node_id: desktop-win-feed-stage, kind: gate, recipe: 'cmd:desktop-win-feed-stage', max_visits: 1 }
-  - { node_id: desktop-feed-publish, kind: gate, recipe: 'cmd:desktop-feed-publish', max_visits: 1 }
-  - { node_id: approve-win-signed-upload, kind: hitl, recipe: 'approval:win-signed-upload', max_visits: 1 }
-  - { node_id: desktop-assets-upload, kind: gate, recipe: 'cmd:desktop-assets-upload', max_visits: 1 }
-  - { node_id: desktop-feed-release, kind: gate, recipe: 'cmd:desktop-feed-release', max_visits: 1 }
+  - { id: desktop-build, type: gate, recipe: 'cmd:desktop-build', max_visits: 1 }
+  - { id: desktop-win-sign, type: gate, recipe: 'cmd:desktop-win-sign', max_visits: 1 }
+  - { id: desktop-win-feed-stage, type: gate, recipe: 'cmd:desktop-win-feed-stage', max_visits: 1 }
+  - { id: desktop-feed-publish, type: gate, recipe: 'cmd:desktop-feed-publish', max_visits: 1 }
+  - { id: approve-win-signed-upload, type: hitl, recipe: 'approval:win-signed-upload', max_visits: 1 }
+  - { id: desktop-assets-upload, type: gate, recipe: 'cmd:desktop-assets-upload', max_visits: 1 }
+  - { id: desktop-feed-release, type: gate, recipe: 'cmd:desktop-feed-release', max_visits: 1 }
   # RELEASE-OUTSIDE-UPDATE-CHECK: publication ends with an independent HTTPS-only observer, without release credentials.
-  - { node_id: release-outside-update-check, kind: gate, recipe: 'cmd:release-outside-update-check', max_visits: 1 }
-  - { node_id: traffic-verify-complete, kind: gate, recipe: 'cmd:traffic-verify-complete', max_visits: 1 }
-  - { node_id: pwa-formal-update, kind: gate, recipe: 'cmd:pwa-formal-update', max_visits: 1, notify: { on: [fail] } }
-  - { node_id: vault-note, kind: gate, recipe: 'cmd:vault-note', max_visits: 1 }
-  - { node_id: release-story, kind: gate, recipe: 'cmd:release-story', max_visits: 1 }
-  - { node_id: ops-upgrade, kind: agent, recipe: 'cmd:ops-upgrade', max_visits: 1 }
-  - { node_id: release-showcase, kind: agent, recipe: 'cmd:release-showcase', max_visits: 1 }
-  - { node_id: desktop-win-verdict, kind: gate, recipe: 'cmd:desktop-win-verdict', max_visits: 1, notify: { on: [fail] } }
-  - { node_id: version-dev-bump, kind: git, recipe: 'cmd:version-dev-bump', max_visits: 1, needs: [traffic-npm-published], resource_locks: [main-write] }
-  - { node_id: traffic-failed-restore, kind: gate, recipe: 'cmd:traffic-failed-restore', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: release-outside-update-check, type: gate, recipe: 'cmd:release-outside-update-check', max_visits: 1 }
+  - { id: traffic-verify-complete, type: gate, recipe: 'cmd:traffic-verify-complete', max_visits: 1 }
+  - { id: pwa-formal-update, type: gate, recipe: 'cmd:pwa-formal-update', max_visits: 1, notify: { on: [ fail ] } }
+  - { id: vault-note, type: gate, recipe: 'cmd:vault-note', max_visits: 1 }
+  - { id: release-story, type: gate, recipe: 'cmd:release-story', max_visits: 1 }
+  - { id: ops-upgrade, type: agent, recipe: 'cmd:ops-upgrade', max_visits: 1 }
+  - { id: release-showcase, type: agent, recipe: 'cmd:release-showcase', max_visits: 1 }
+  - { id: desktop-win-verdict, type: gate, recipe: 'cmd:desktop-win-verdict', max_visits: 1, notify: { on: [ fail ] } }
+  - { id: version-dev-bump, type: git, recipe: 'cmd:version-dev-bump', max_visits: 1, needs: [ traffic-npm-published ], resource_locks: [ main-write ] }
+  - { id: traffic-failed-restore, type: gate, recipe: 'cmd:traffic-failed-restore', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   # A failed prep applied nothing for this run; resume re-enters at traffic-prep.
   - { from: traffic-prep, on: outcome, map: { ok: cut-branch, fail: failed, error: failed } }
@@ -139,7 +145,7 @@ edges:
     on: outcome
     map: { fail: traffic-failed-restore, error: traffic-failed-restore }
     # Prefetch is advisory; checklist remains a gate before the release sweep.
-    warning_branches: [prefetch]
+    warning_branches: [ prefetch ]
   # The cutoff fans checklist-gate and prefetch out together; export-check is deliberately not their prerequisite.
   - { from: pre-gate-join, on: outcome, map: { ok: cloud-approval-check, fail: traffic-failed-restore, error: traffic-failed-restore } }
   - { from: cloud-approval-check, on: outcome, map: { ok: cloud-join, partial: approve-cloud-elastic, fail: traffic-failed-restore, error: traffic-failed-restore } }
@@ -162,16 +168,17 @@ edges:
   # Export, mac-smoke, and PWA run after the gate in parallel. Export only gates the pre-prepare join; mac-smoke stays warning-only.
   - from: traffic-gate-passed
     on: outcome
-    branches: { ok: [export-check, pwa, mac-smoke] }
+    branches: { ok: [ export-check, pwa, mac-smoke ] }
     join: pre-prepare-join
-    warning_branches: [mac-smoke]
+    warning_branches: [ mac-smoke ]
   - { from: gate-triage, on: outcome, map: { ok: traffic-failed-restore, fail: gate-heal-decision, error: gate-heal-decision } }
   - { from: gate-repair-recovery, on: outcome, map: { ok: gate, fail: traffic-failed-restore, error: traffic-failed-restore } }
   - { from: gate-heal-decision, on: outcome, map: { ok: gate-same-run-recheck, waived-known-issue: traffic-gate-passed, fail: traffic-failed-restore, error: traffic-failed-restore } }
   - { from: gate-same-run-recheck, on: outcome, map: { ok: gate, fail: traffic-failed-restore, error: traffic-failed-restore } }
   # Warning-only: a macOS failure or unmeasured run never blocks publishing — auto-approve shows it as a warning row.
   - { from: pre-prepare-join, on: outcome, map: { ok: prepare, fail: traffic-failed-restore, error: traffic-failed-restore } }
-  - { from: prepare, on: outcome, map: { ok: upgrade, fail: traffic-failed-restore, error: traffic-failed-restore } }
+  - { from: prepare, on: outcome, map: { ok: packed-service, fail: traffic-failed-restore, error: traffic-failed-restore } }
+  - { from: packed-service, on: outcome, map: { ok: upgrade, fail: traffic-failed-restore, error: traffic-failed-restore } }
   - { from: upgrade, on: outcome, map: { ok: tui, fail: traffic-failed-restore, error: traffic-failed-restore } }
   - { from: tui, on: outcome, map: { ok: docs, fail: traffic-failed-restore, error: traffic-failed-restore } }
   - { from: docs, on: outcome, map: { ok: known-issues, fail: traffic-failed-restore, error: traffic-failed-restore } }
@@ -203,7 +210,7 @@ edges:
   - { from: approve-win-signed-upload, on: outcome, map: { ok: desktop-assets-upload, fail: desktop-assets-upload, error: desktop-assets-upload } }
   - { from: desktop-assets-upload, on: outcome, map: { ok: desktop-feed-release, partial: desktop-win-verdict, fail: traffic-failed-restore, error: traffic-failed-restore } }
   - { from: desktop-feed-release, on: outcome, map: { ok: release-outside-update-check, fail: traffic-failed-restore, error: traffic-failed-restore } }
-  - { from: release-outside-update-check, on: outcome, map: { ok: traffic-verify-complete, fail: traffic-failed-restore, error: traffic-failed-restore } }
+  - { from: release-outside-update-check, on: outcome, map: { ok: traffic-verify-complete, partial: traffic-verify-complete, fail: traffic-failed-restore, error: traffic-failed-restore } }
   - { from: traffic-verify-complete, on: outcome, map: { ok: pwa-formal-update, fail: pwa-formal-update, error: pwa-formal-update } }
   - { from: pwa-formal-update, on: outcome, map: { ok: vault-note, fail: traffic-failed-restore, error: traffic-failed-restore } }
   # Warning-only: vault note and release story failures after publication never block operational upgrades.

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-CE9729E315E1D5F47D1EF379-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "GOAL-SHARED-RED-CE9729E315E1D5F47D1EF379-PROOF: release graph CLI dry-run previews automatic route including packed-service without executing commands."
+    }
+  }
+}

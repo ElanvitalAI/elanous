@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64264-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-64264",
+      "reason": "The real teammate captain accepts report receipts, handles host loss, and preserves the run receipt when stage recording fails."
+    }
+  }
+}

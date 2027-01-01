@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WINMAC-ONE-TRAY-FOR-THE-JOB-REST-OPEN
+    module: src/ux-sim/sim-world/desktop/winmac-one-tray-for-the-job-rest-open.ts

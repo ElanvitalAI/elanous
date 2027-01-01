@@ -1,0 +1,18 @@
+{
+  "type": "document",
+  "id": "web-pages",
+  "vendor": "gcp",
+  "title": "화면 파일과 빠른 전달",
+  "source": "https://firebase.google.com/docs/hosting",
+  "sources": [
+    {
+      "url": "https://firebase.google.com/docs/hosting",
+      "read": "2026-12-29T19:00:43Z"
+    },
+    {
+      "url": "https://docs.cloud.google.com/storage/docs/hosting-static-website",
+      "read": "2026-12-29T18:59:26Z"
+    }
+  ],
+  "body": "필요: 내용이 사람마다 다르지 않은 화면 파일을 밖에 빠르게 보여 준다.\n내 컴퓨터: 앱이 화면 파일도 함께 내보낸다.\nGoogle Cloud: Firebase Hosting이 간단한 첫 후보다: 인증서와 세계 곳곳의 전달 지점이 함께 온다. 버킷에 두고 내 주소를 HTTPS로 쓰려면 부하 분산기를 앞에 더해야 한다.\n고르는 기준: 화면만 있으면 Hosting, 이미 부하 분산기를 쓰는 큰 구성이면 버킷과 함께.\n비용을 움직이는 것: 나가는 데이터와 저장. 부하 분산기를 두면 그 고정 값.\n자주 틀리는 것: 화면 파일 안에 비밀 값을 넣는다. 새 판을 올렸는데 옛 파일이 남아 보인다: 파일 이름에 내용 표식을 넣고 첫 화면은 오래 저장하지 않게 한다.\n되돌아오기: 같은 파일을 내 컴퓨터에서 그대로 내보낸다.\n결정과 반증: 보는 사람이 적으면 앱과 함께 두는 편이 단순하다."
+}

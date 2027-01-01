@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: CHAT-STATE-IN-FOLDER
+    module: src/ux-sim/sim-world/desktop/chat-state-in-folder.ts

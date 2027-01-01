@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "entries": {
-    "ops/SPACE-AS-CANVAS-SCOPE": {
+    "ops/SPACE-AS-CANVAS-SCOPE-OPS": {
       "expect": "green",
       "reason": "SPACE-AS-CANVAS-SCOPE: the scene drives the real space lock, template publish, graph publish and canvas apply checks against fake spaces — every done-when line passed.",
       "greenSince": "2026-12-12"

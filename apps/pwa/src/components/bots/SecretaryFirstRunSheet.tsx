@@ -1,6 +1,8 @@
 'use client';
 
 import { useState } from 'react';
+import { buttonVariants } from '@/components/ui/button';
+import { ProblemLine } from '@/components/shell/ProblemLine';
 import { useWords } from '@/lib/screen-words';
 import type { SecretaryCard as SecretaryCardData } from '../../../../../src/secretary/first-run-types';
 
@@ -66,20 +68,20 @@ export function SecretaryFirstRunSheet({
   return (
     <section
       aria-label={step === 1 ? words('Which calendar?') : words('When in the morning?')}
-      className="rounded-lg border border-border bg-background p-4 shadow-sm"
+      className="rounded-lg border border-border bg-card p-4"
       data-bot-id={botId}
       data-el="secretary.firstRunSheet"
     >
       <div className="mb-3 flex items-center justify-between text-xs text-muted-foreground">
         <span data-el="secretary.step">{step}/2</span>
-        <button type="button" onClick={onCloseHalfway} data-el="secretary.closeHalfway">
+        <button type="button" aria-label={words('Close')} onClick={onCloseHalfway} className="size-6 rounded-md hover:bg-muted" data-el="secretary.closeHalfway">
           ×
         </button>
       </div>
 
       {step === 1 ? (
         <div className="space-y-3">
-          <h2 className="text-base font-semibold">{words('Which calendar?')}</h2>
+          <h2 className="text-sm font-semibold">{words('Which calendar?')}</h2>
           <div className="space-y-2">
             <label className="flex items-center gap-2 text-sm">
               <input type="radio" name="calendarChoice" checked={choice === 'address'} onChange={() => setChoice('address')} />
@@ -91,7 +93,8 @@ export function SecretaryFirstRunSheet({
                 value={address}
                 onChange={(e) => setAddress(e.target.value)}
                 placeholder="https://..."
-                className="w-full rounded border border-border px-2 py-1 text-sm"
+                aria-label={words('Calendar address')}
+                className="h-8 w-full rounded-md border border-input bg-card px-3 text-sm"
                 data-el="secretary.calendarAddress"
               />
             )}
@@ -103,7 +106,8 @@ export function SecretaryFirstRunSheet({
               <textarea
                 value={fileContent}
                 onChange={(e) => setFileContent(e.target.value)}
-                className="w-full rounded border border-border px-2 py-1 text-sm"
+                aria-label={words('Calendar file text')}
+                className="w-full rounded-md border border-input bg-card px-3 py-2 text-sm"
                 data-el="secretary.calendarFile"
               />
             )}
@@ -115,12 +119,12 @@ export function SecretaryFirstRunSheet({
           <p className="text-xs text-muted-foreground">
             {words('The secretary only reads your schedule. The address is kept in the vault.')}
           </p>
-          {error && <p className="text-xs text-destructive" role="alert">{error}</p>}
+          {error && <ProblemLine said="It did not work. Check it and try again." raw={error} />}
           <button
             type="button"
             disabled={busy}
             onClick={() => void submitStep1()}
-            className="rounded bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:opacity-50"
+            className={buttonVariants()}
             data-el="secretary.connect"
           >
             {busy ? words('Reading calendar…') : words('Connect')}
@@ -128,13 +132,12 @@ export function SecretaryFirstRunSheet({
         </div>
       ) : (
         <div className="space-y-3">
-          <h2 className="text-base font-semibold">{words('When in the morning?')}</h2>
+          <h2 className="text-sm font-semibold">{words('When in the morning?')}</h2>
           <div className="flex items-center gap-3">
             <input
               type="time"
               value={time}
               onChange={(e) => setTime(e.target.value)}
-              className="rounded border border-border px-2 py-1 text-sm"
               data-el="secretary.morningTime"
             />
             <label className="flex items-center gap-1.5 text-sm">
@@ -142,13 +145,13 @@ export function SecretaryFirstRunSheet({
               <span>{words('Include weekends')}</span>
             </label>
           </div>
-          {error && <p className="text-xs text-destructive" role="alert">{error}</p>}
+          {error && <ProblemLine said="It did not work. Check it and try again." raw={error} />}
           <div className="flex items-center gap-2">
             <button
               type="button"
               disabled={busy}
               onClick={() => void submitStep2(time)}
-              className="rounded bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:opacity-50"
+              className={buttonVariants()}
               data-el="secretary.start"
             >
               {words('Start as is')}
@@ -157,7 +160,6 @@ export function SecretaryFirstRunSheet({
               type="button"
               disabled={busy}
               onClick={() => void submitStep2(null)}
-              className="rounded border border-border px-3 py-1.5 text-sm disabled:opacity-50"
               data-el="secretary.startSilent"
             >
               {words('Start without notifications')}

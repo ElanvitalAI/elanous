@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BUSY-SPOTS-DO-NOT-COUNT-AS-NEW-SEATS": {
+      "expect": "green",
+      "reason": "Busy spots add to relay-served waiting work; free hosts are reused and budget limits still apply.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

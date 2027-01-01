@@ -3,6 +3,7 @@ import { strict as assert } from 'node:assert';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadFleetConductorPolicy, nodePlace, readLedger, type ConductorPorts, type GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { repairStage } from '../../../kit/fleet-conductor/repair-stage.js';
 import { RELAY_OFF } from '../../../llm/brain-relay/policy.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -32,15 +33,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       mail: () => true,
     } as unknown as ConductorPorts;
     const d = { now, dir, runId: 'sim', ports, policy: { ...p, yield: { ...p.yield, explorationShare: 0, forcedCapsule: false } } };
+    // One round draws at most this many goals for a server (ONE-WAITING-GOAL-KEEPS-NO-SERVER); the rest keep their place in line, unasked.
+    const drawn = repairStage(JSON.parse(initial), d.policy, +now, ctx.universeRoot).row.kMax;
+    assert(drawn > 3 && drawn < goals.length, `the draws of a round: ${drawn}`);
     nodePlace(d);
     const ledger = readLedger(d);
     const rows = readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map(s => JSON.parse(s)).filter(e => e.kind === 'mission-brain-wait');
     ctx.recorder.event('brain-asked-once', { asks: asks.length, unique: new Set(asks).size, rows: rows.length, waited: Object.values(ledger.goals).filter(g => g.brainWait).length });
     // One ordinary, one named, one resumed, and two draws for the goal that tried Claude.
     assert(asks.length <= hosts.length * 5, `too many asks: ${asks.length}`);
-    assert.equal(Object.values(ledger.goals).filter(g => g.brainWait?.why.includes('relay seats codex 0/0')).length, 400);
+    assert.equal(Object.values(ledger.goals).filter(g => g.brainWait?.why.includes('relay seats codex 0/0')).length, drawn);
     assert(rows.every(e => e.goals >= 1 && e.cells.length === Math.min(3, e.goals) && e.cell === e.cells[0]));
-    assert.equal(rows.reduce((n, e) => n + e.goals, 0), hosts.length * goals.length);
+    assert.equal(rows.reduce((n, e) => n + e.goals, 0), hosts.length * drawn);
     assert(asks.some(a => a.includes('claude')) && asks.some(a => a.includes('"codex",true')) && asks.some(a => a.includes('"codex",false')));
     full = false; asks.length = 0; nodePlace(d);
     assert(launched.length > 0, 'a free seat on the next tick starts work');

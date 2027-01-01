@@ -1,4 +1,7 @@
 import { test, expect, describe } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { openDeliveryDb, recordDelivery, recentDeliveryCount, recentlyDelivered, successfulDeliveryId } from './delivery-ledger.js';
 
 function seed() {
@@ -41,6 +44,16 @@ describe('recentDeliveryCount (ISO 임계 비교)', () => {
       expect(successfulDeliveryId(db, 'd0', 5, now)).toBe('r0');     // now 시점 발송 → 5초 창에도 잡힘
       expect(recentlyDelivered(db, 'e0', 60, now)).toBe(false);   // 10분 전 발송 → 1분 창 밖
     } finally { db.close(); }
+  });
+
+  test('a book in which another program is writing is waited for', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'delivery-lock-')), path = join(dir, 'book.db');
+    try {
+      openDeliveryDb(path).close();
+      const code = `const { Database } = require('bun:sqlite'); const db = new Database(${JSON.stringify(path)}); db.run('BEGIN EXCLUSIVE'); console.log('held'); setTimeout(() => { db.run('COMMIT'); }, 700);`;
+      const other = Bun.spawn([process.execPath, '-e', code], { stdout: 'pipe' }); await other.stdout.getReader().read();
+      const db = openDeliveryDb(path); expect(recentDeliveryCount(db, 30)).toBe(0); db.close(); await other.exited;
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 
   test('실패한 채널만 있는 최근 기록은 억제 근거가 아니며 성공 기록의 id 를 돌려준다', () => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OPS-VALUE-REACH-CHECK-REST-REMAINING-REST-C1": {
+      "expect": "green",
+      "reason": "Partial evidence: unclassified legacy remote reads are refused; full registry audit remains.",
+      "greenSince": "OPS-VALUE-REACH-CHECK-REST-REMAINING-REST-C1 partial"
+    }
+  }
+}

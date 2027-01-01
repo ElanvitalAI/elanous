@@ -42,6 +42,7 @@ export interface PregatePullEnvelope {
   readonly claimedAt?: string;
   readonly leaseUntilMs?: number;
   readonly receiptGraceMs?: number;
+  readonly boxGb?: number;
 }
 
 export interface PregatePullReceiptUpload {
@@ -326,7 +327,8 @@ export function acceptPullReceipt(
     }
 
     const store = fileDeskStore(deskRoot(stateRoot));
-    return store.withLock(upload.jobKey, () => {
+    // Serialize acceptance with interruption: a persisted result wins, while a requeued attempt fences a late upload.
+    return store.withLock(upload.jobKey, (): AcceptPullReceiptResult => {
       const job = store.read(upload.jobKey);
       if (!job) return { ok: false, code: 'job-not-found', status: 404 };
       if (job.host !== upload.host) return { ok: false, code: 'receipt-host-mismatch', status: 403 };
@@ -382,7 +384,7 @@ export async function executeDetachedEnvelopeLocally(
 ): Promise<{ rc: number; ms: number; stdout: string; stderr: string; runDir: string; markCollectedLocal: () => void }> {
   const runsRoot = join(opts.stateDir ?? elanousStateDir(), 'gate-runs');
   const launch = launchScript(envelope.id, envelope.script, {
-    keepDays: envelope.keepDays,
+    keepDays: envelope.keepDays, boxGb: envelope.boxGb,
     deadlineMs: envelope.leaseUntilMs ?? (Date.parse(envelope.claimedAt ?? envelope.issuedAt) + envelope.timeoutMs),
   });
   const launched = spawnSync('sh', ['-s'], {

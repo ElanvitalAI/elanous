@@ -5,6 +5,9 @@ import { runGraph } from '../../../graph-runner/runner.js';
 import { lowerGraphV2 } from '../../../graph-v2/lower.js';
 import { operationsGraphFiles, weaveFromOldForm } from '../../../graph-v2/from-old-form.js';
 import { parseAllDocuments, stringify } from 'yaml';
+import { defaultProductionInProcessHandlers, requireInProcessHandler } from '../../../graph-runner/in-process-registry.js';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -51,9 +54,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         }
       }
     }
-    assert.ok(checked >= 263, 'all 263 existing old-form handler nodes must be covered');
-    assert.ok(names.size >= 173, 'all 173 existing handler names must be covered');
-    assert.ok(withInput >= 57, 'all 57 nodes with values must be covered');
+    // Every old-form handler node of the shipped graphs is walked above. Their number falls as graphs move to weave, so a
+    // fixed count (263 nodes, 173 names in mid-December) turned this scene red on main; only «some were walked» is asked.
+    assert.ok(checked > 0 && names.size > 0, 'the shipped graphs hold old-form handler nodes to walk');
+    assert.ok(withInput > 0, 'some of those nodes carry values');
     // A recipe must not be silently ignored by a capability dispatch.
     const conflict = readFileSync(file, 'utf8').replace('type: agent', 'type: store\n    requires: store.read@1');
     assert.ok(lowerGraphV2(conflict, { trustedRecipes: true }).errors.some(e => e.message === 'recipe cannot be combined with a capability or memory action'));
@@ -62,6 +66,28 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     let calls = 0;
     await assert.rejects(runGraph(bad, { madeByUs: true, deps: { root: ctx.universeRoot, inProcessHandlers: { first: () => { calls++; return { ok: true, outcome: 'done' }; } } } }), /unknown in-process handler for second: not-registered/);
     assert.equal(calls, 0);
+    const run = await runGraph(resolve('graphs/weave-words-and-our-recipes/graph.yaml'), { deps: { root: ctx.universeRoot } });
+    const output = JSON.parse(String(run.nodes.find(n => n.nodeId === run.path[0])?.output ?? '{}'));
+    const handlerNames = [...Object.keys(defaultProductionInProcessHandlers()), 'release-published', 'kit-mail-route', 'kit-host-pick', 'kit-reap-simulation', 'kit-trigger-lock-simulation', 'kit-secret-lease-simulation', 'organ-html-report'];
+    const values = { marker: 'literal', count: 0, enabled: false, nested: { items: ['one', 'two'] } };
+    for (const name of handlerNames) {
+      requireInProcessHandler(`handler:${name}`, 'work', undefined);
+      const source = stringify({ apiVersion: 'elanous.dev/graph/v2', graph: { id: 'sample', version: '1.0.0', layer: 'flow', purpose: 'test' }, entry: 'work', nodes: [{ id: 'work', type: 'agent', handler: name, with: values }], edges: [{ from: 'work', to: 'done' }], terminal: ['done'] });
+      const lowered = lowerGraphV2(source, { trustedRecipes: true });
+      const node = lowered.template?.nodes.find(n => n.nodeId === lowered.template?.entryNode);
+      if (lowered.errors.length || node?.recipe !== `handler:${name}` || JSON.stringify(node.input) !== '{"marker":"literal","count":0,"enabled":false,"nested":{"items":["one","two"]}}') return { ok: false, diff: `handler name or values lost: ${name} ${JSON.stringify(lowered.errors)}` };
+    }
+    const missing = join(ctx.universeRoot, 'missing-handler.yaml');
+    writeFileSync(missing, `graph_id: missing-handler\nversion: 1\nentry_node: first\nterminal_nodes: [done]\nnodes:\n  - { node_id: first, kind: agent, recipe: 'handler:kit-trigger-lock-simulation', max_visits: 1 }\n  - { node_id: later, kind: agent, recipe: 'handler:not-registered', max_visits: 1 }\n  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }\nedges:\n  - { from: first, to: later }\n  - { from: later, to: done }\n`);
+    writeFileSync(join(ctx.universeRoot, 'recipes.yaml'), '{}\n');
+    let invoked = false;
+    let refusal = '';
+    try {
+      await runGraph(missing, { deps: { root: ctx.universeRoot, inProcessHandlers: { 'kit-trigger-lock-simulation': () => { invoked = true; return { ok: true, outcome: 'done' }; } } } });
+    } catch (error) { refusal = String(error); }
+    ctx.recorder.event('handler.result', { status: run.status, output, rosterCount: handlerNames.length, invoked, refusal });
+    if (run.status !== 'done' || output.result?.available !== true) return { ok: false, diff: `node values not passed: ${JSON.stringify(output)}` };
+    if (invoked || !refusal.includes('unknown in-process handler for later: not-registered')) return { ok: false, diff: `unknown handler not refused before execution: ${refusal}` };
     ctx.recorder.event('weave-handlers', { invoked: true, preserved: true, refusedBeforeStart: true });
     return { ok: true };
   },

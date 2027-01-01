@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-66545-C2": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The repaired head is admitted while the newer result and earlier repair scene remain intact."
+    }
+  }
+}

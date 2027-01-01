@@ -2,8 +2,11 @@
 // Runs on every land through the ratchet preflight (scripts/ratchets/*.test.ts).
 import { describe, expect, test, setDefaultTimeout } from 'bun:test';
 // 출처: PREGATE-RED 44577·44564·44576 (12-09) — repo 전체 스캔 래칫이 부하 호스트에서 5.7~11s · bun 기본 5s 거짓 RED · 동작 무변경 · 상한만
-setDefaultTimeout(60_000);
+setDefaultTimeout(120_000);
 import { BASELINE_PATH, countSource, EXEMPT_FILES, growth, readBaseline, scanRepo, shrink, total } from './llm-catalog-literals';
+
+let treeScan: Record<string, number> | undefined;
+const scanTreeOnce = (): Record<string, number> => treeScan ??= scanRepo();
 
 describe('llm-catalog-literals scanner', () => {
   test('counts a model id, one per line', () => {
@@ -38,23 +41,29 @@ describe('llm-catalog-literals scanner', () => {
 });
 
 describe('llm-catalog-literals tree', () => {
+  test('tree checks reuse one immutable scan', () => {
+    const first = scanTreeOnce();
+    const second = scanTreeOnce();
+    expect(second).toBe(first);
+  });
+
   test('no file carries more model-id lines than the frozen baseline', () => {
-    const now = scanRepo();
+    const now = scanTreeOnce();
     const base = readBaseline(BASELINE_PATH);
     expect(base.schema).toBe(1);
     expect(growth(now, base.counts)).toEqual([]);
     expect(total(now)).toBeLessThanOrEqual(total(base.counts));
-  });
+  }, 120_000);
 
   test('the baseline itself never grows past the LLM-CATALOG-ONE snapshot (223 lines ⊕ 1 for #42144 sol-default)', () => {
     expect(total(readBaseline(BASELINE_PATH).counts)).toBeLessThanOrEqual(224); // 출처: #42147 LLM-CATALOG-ONE scan 12-03 (origin/main 257 → 223) + 1 for #42144 sol-default
   });
 
   test('the files this PR moved onto the catalog stay at zero', () => {
-    const now = scanRepo();
+    const now = scanTreeOnce();
     for (const f of ['graphs/policies/llm/hands.yaml', 'src/anthropic/models.ts', 'src/autopilot/mission-engine.ts', 'src/autopilot/mission-se-bridge.ts',
       'src/llm/mission-router.ts', 'src/llm/model-defaults.ts', 'src/seat/model-by-difficulty.ts', 'src/self-dev/role-provider-chain.ts']) {
       expect([f, now[f] ?? 0]).toEqual([f, 0]);
     }
-  });
+  }, 120_000);
 });

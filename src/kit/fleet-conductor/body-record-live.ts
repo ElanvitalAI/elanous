@@ -2,6 +2,7 @@
 import { join } from 'node:path';
 import { bodyRuns, measured, type BodyRow, type BodyRun, type InstallMark } from './body-record.js';
 import { loadFleetConductorPolicy, readLedger } from './graph-nodes.js';
+import { withEnded } from './ended-batches.js';
 import { goalFactReader, liveGoalFactPorts } from './goal-facts.js';
 import { kindOf } from './index.js';
 import { givesNoPr } from './no-pr-goals.js';
@@ -48,7 +49,8 @@ export function liveBodyRuns(hours?: number, reach?: string, stateRoot = elanous
   const tasks = goalFactReader(liveGoalFactPorts(stateRoot));
   const git = gitAt(process.cwd()); const onMain = mergedOnMain(stateRoot, git); const files = mergedFiles(stateRoot, git);
   const firstReviews = firstReviewCoreCounts(stateRoot);
-  return { since, runs: bodyRuns(Object.values(readLedger({ dir: join(stateRoot, 'loop-agents', 'fleet-conductor') }).batches), reach && reach < since ? reach : since, {
+  const dir = join(stateRoot, 'loop-agents', 'fleet-conductor'), from = reach && reach < since ? reach : since;
+  return { since, runs: bodyRuns(Object.values(withEnded(dir, readLedger({ dir }).batches, { since: Date.parse(from) })), from, {
     kindOf: goal => kindOf(goal, policy),
     environment: reason => policy.environment.patterns.some(p => p.test(reason)),
     emptyTask: goal => givesNoPr(goal) || !tasks.detail(goal),

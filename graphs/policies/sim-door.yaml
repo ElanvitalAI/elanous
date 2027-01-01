@@ -1,0 +1,35 @@
+# ELAN-SIM-TRIAD-DOOR (0.4.13 P0 · 주인 OP · 대표 12-13 07:5x «지금 만드는 시뮬 엘란 장치를 3인방(COS·GUARDIAN·OP)이 정식으로 써서 진단과 수정에»)
+# 인터페이스 정본 = ~/elanous-hq/seat-state/OP/fed-health/SIM-DOOR.md (HOURLY-HEAL 회의 노드와 맞춘 초안) · 읽는 곳 = src/ux-sim/elan-sim/door.ts (하나).
+# S: `eln sim elan <agent> --scene <file>` 은 있다 — 그러나 장면은 손으로만 쓰고, 영수는 연방 건강 원장에 안 가고, 처방 verified 는 실행 없이 찍혔다.
+# C: 라이브 사건·처방에서 장면을 만드는 길 · 같은 장면으로 수리를 검증하는 길 · 그 결과를 원장 행으로 남기는 길이 없었다.
+# A: 사건 키 / 연방 건강 행 → elan-sim-scene@1 합성(읽기만) → 실제 틱 문 → 영수 ⊕ door 블록(끊긴 고리) → diagnose/verify 행(append-only).
+# 세 얼굴: 관측 = 영수 door 블록 ⊕ joint.jsonl 행 / 판단 근거 = 이 파일 ⊕ liaison-map(주인) / 수복과 인계 = brokenAt → 처방 주인(SIM-DOOR §7).
+# 파일이 깨지거나 없으면 큰 오류(없음 ≠ 기본값).
+schema: 1
+callers: [COS, GUARDIAN, OP, CLAUDE-OP, FED-HEALTH-HOURLY-HEAL]   # --by 에 올 수 있는 행위자(원장 행 from) · 대표 3인방 ⊕ 회의 노드 ⊕ Claude OP
+incident:
+  domain: incident                 # kit/incident 사건 원장 cases/<domain>.jsonl
+  rotated_files: 3                 # 회전 파일 .1 ~ .N 까지 읽는다(12-13: flood note 88% 로 약 8h 마다 회전 — 현재 파일만 읽으면 열린 사건이 사라진다)
+scene:
+  tick_min: 10                     # 합성 장면의 틱 간격(분) — 루프 에이전트 기본 깨움 10분
+  min_ticks: 2                     # 사건 SLA ÷ tick_min 이 이보다 작아도 이만큼(한 틱으로는 «다음 틱에도 안 함» 을 못 본다)
+  max_ticks: 6                     # 위로는 이만큼(진단은 짧은 이야기 · elan-sim.yaml run.max_ticks 안)
+  mail_max: 20                     # 장면에 싣는 그 창의 우편 앞 N통
+  mail_body_max: 200               # 우편 본문 앞 N자
+  dir: elan/organs/fed-health-sweep/sim-scenes   # <stateRoot> 아래 · 합성 장면 고정물(원장 아님 · 같은 장면으로 검증)
+ledger:
+  path: elan/organs/fed-health-sweep/joint.jsonl # 연방 건강 공동 원장(SCHEMA v1 · append-only · 멱등 id) — <stateRoot> 아래
+  body_max: 400                    # SCHEMA v1 body ≤ 400자
+  default_severity: P1             # 사건 meta.severity 가 없을 때
+  lock_retry_ms: 50                # 원장 쓰기 잠금(<ledger>.lock) 재시도 간격 — 확인 ⊕ append 를 한 잠금 안에서(같은 분 동시 게시 = 한 행)
+  lock_max_tries: 100              # 재시도 횟수(≈ 5초) — 넘으면 오류(쓰기 0 · 다음 호출이 다시)
+# 사건 키 머리 → 건강 꼴(SCHEMA v1 classes 와 같은 말) · 없으면 other
+classes:
+  kpi-unacted: ['absent:outcome-kpi-breach-unacted', 'kpi-drop', 'op.bottleneck']
+  coordinator-contract: ['elan-contradiction:', 'elan-contract-defect:', 'blocked-hands:']
+  resource-saturation: ['host-overload', 'slot-pressure', 'hq-cpu', 'guardian-ladder-exhausted', 'flood:']
+  release-mismatch: ['release-mismatch', 'board-mismatch', 'pan-mismatch']
+  diagnosis-misjudge: ['diagnosis-misjudge', 'doctor-misjudge', 'bottleneck-unmeasured']
+# 사건 꼴별 «고쳐졌다» 의 뜻(장면 expect 에 더하는 줄 · elan-sim-scene@1 expect 꼴) — 진단 때 장면에 박혀 검증이 같은 줄을 만족해야 GREEN.
+# 비어 있으면 공통 세 줄(acted · seen · silence 없음)뿐이다 → 호출자(회의 노드·처방)가 --expect <file> 로 그 처방의 줄을 준다.
+expect_by_class: {}

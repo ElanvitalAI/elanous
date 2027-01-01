@@ -3,12 +3,19 @@ import { join } from 'node:path';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { openPrivateDatabase } from './app-kill-switch.js';
 import type { RelayTrafficStore, RelayTrafficUsage } from './relay-server.js';
-import type { RelayUsageReceipt, RelayUsageReport } from './relay-usage-report-contract.js';
+import type { RelayUsageReceipt, RelayUsageReport, RelayUsageSnapshot } from './relay-usage-report-contract.js';
 
 export interface RelayTrafficLedger extends RelayTrafficStore {
   monthUsage(memberId: string, year: number, month: number): RelayTrafficUsage;
   connectionUsage(memberId: string, connectionId: string, minute: number): RelayTrafficUsage;
   slowDayUsage(memberId: string, minute: number): number;
+  slowDayLeaseRemaining(memberId: string, minute: number): number | undefined;
+  setSlowDayReachable(reachable: boolean, memberId?: string): void;
+  slowDayLocalOnly(memberId?: string): boolean;
+  relayReportingId(): string | undefined;
+  setUsageSynchronizer(sync: ((memberId: string, minute: number, slowDayLimit?: number, neededBytes?: number) => boolean) | undefined): void;
+  prepareUsage(memberId: string, minute: number, slowDayLimit?: number, neededBytes?: number): boolean;
+  recordUsageSnapshot(memberId: string, snapshot: RelayUsageSnapshot): void;
   claimNear(memberId: string, month: string): boolean;
   stageNear(memberId: string, month: string): boolean;
   markNearDelivered(memberId: string, month: string): boolean;
@@ -32,6 +39,12 @@ export function createRelayTrafficLedger(
   }
   const opened = openPrivateDatabase(databasePath, stateRoot);
   const { db } = opened;
+  let slowDayReachable = true;
+  let synchronizer: ((memberId: string, minute: number, slowDayLimit?: number, neededBytes?: number) => boolean) | undefined;
+  const snapshots = new Map<string, RelayUsageSnapshot>();
+  // A successful refresh of one member must not validate another member's stale snapshot.
+  const staleMembers = new Set<string>();
+  const reachableFor = (memberId: string) => slowDayReachable && !staleMembers.has(memberId);
   try {
     db.exec('PRAGMA busy_timeout = 3000');
     // Every relayed piece is counted here, on the thread that forwards it. Without the log a disk sync for each
@@ -53,6 +66,10 @@ export function createRelayTrafficLedger(
       bytes INTEGER NOT NULL CHECK (bytes >= 0),
       PRIMARY KEY (member_id, month)
     )`);
+    db.exec(`CREATE TABLE IF NOT EXISTS relay_usage_remote_slow_day (
+      member_id TEXT NOT NULL, day TEXT NOT NULL,
+      bytes INTEGER NOT NULL CHECK (bytes >= 0), PRIMARY KEY (member_id, day)
+    )`);
     db.exec(`CREATE TABLE IF NOT EXISTS relay_usage_outbox (
       sequence INTEGER PRIMARY KEY AUTOINCREMENT,
       relay_id TEXT NOT NULL,
@@ -66,6 +83,10 @@ export function createRelayTrafficLedger(
       db.exec("ALTER TABLE relay_usage_outbox ADD COLUMN state TEXT NOT NULL DEFAULT 'sealed'");
     if (!columns.some(column => column.name === 'near_requested'))
       db.exec('ALTER TABLE relay_usage_outbox ADD COLUMN near_requested INTEGER NOT NULL DEFAULT 0');
+    if (!columns.some(column => column.name === 'slow_day'))
+      db.exec('ALTER TABLE relay_usage_outbox ADD COLUMN slow_day TEXT');
+    if (!columns.some(column => column.name === 'slow_bytes'))
+      db.exec('ALTER TABLE relay_usage_outbox ADD COLUMN slow_bytes INTEGER NOT NULL DEFAULT 0');
     db.exec(`CREATE TABLE IF NOT EXISTS relay_usage_send_clock (
       member_id TEXT PRIMARY KEY,
       sent_ms INTEGER NOT NULL
@@ -109,10 +130,10 @@ export function createRelayTrafficLedger(
   } catch (error) {
     db.close(); closeSync(opened.descriptor); closeSync(opened.parentDescriptor); throw error;
   }
-  const addReport = db.query("INSERT INTO relay_usage_outbox (relay_id, member_id, month, bytes, state) VALUES (?, ?, ?, ?, 'open')");
-  const addOpenReport = db.query(`UPDATE relay_usage_outbox SET bytes = bytes + ? WHERE sequence = (
-    SELECT sequence FROM relay_usage_outbox WHERE relay_id = ? AND member_id = ? AND month = ? AND state = 'open' ORDER BY sequence LIMIT 1)`);
-  const pendingReports = db.query(`SELECT o.relay_id AS relayId, o.member_id AS memberId, o.month, o.sequence, o.bytes, o.near_requested AS nearRequested
+  const addReport = db.query("INSERT INTO relay_usage_outbox (relay_id, member_id, month, bytes, slow_day, slow_bytes, state) VALUES (?, ?, ?, ?, ?, ?, 'open')");
+  const addOpenReport = db.query(`UPDATE relay_usage_outbox SET bytes = bytes + ?, slow_bytes = slow_bytes + ? WHERE sequence = (
+    SELECT sequence FROM relay_usage_outbox WHERE relay_id = ? AND member_id = ? AND month = ? AND slow_day IS ? AND state = 'open' ORDER BY sequence LIMIT 1)`);
+  const pendingReports = db.query(`SELECT o.relay_id AS relayId, o.member_id AS memberId, o.month, o.sequence, o.bytes, o.slow_day AS slowDay, o.slow_bytes AS slowBytes, o.near_requested AS nearRequested
     FROM relay_usage_outbox o LEFT JOIN relay_usage_send_clock c ON c.member_id = o.member_id
     WHERE o.state IN ('open', 'sealed') AND (c.sent_ms IS NULL OR c.sent_ms <= ?)
       AND NOT EXISTS (SELECT 1 FROM relay_usage_outbox prior WHERE prior.member_id = o.member_id
@@ -123,7 +144,11 @@ export function createRelayTrafficLedger(
     ON CONFLICT (member_id) DO UPDATE SET sent_ms = excluded.sent_ms`);
   const quarantineReport = db.query("UPDATE relay_usage_outbox SET state = 'quarantined' WHERE sequence = ? AND state = 'sealed'");
   const deleteReport = db.query('DELETE FROM relay_usage_outbox WHERE sequence = ?');
-  const findReport = db.query('SELECT member_id AS memberId, month, bytes FROM relay_usage_outbox WHERE sequence = ?');
+  const findReport = db.query('SELECT member_id AS memberId, month, bytes, slow_day AS slowDay, slow_bytes AS slowBytes FROM relay_usage_outbox WHERE sequence = ?');
+  const readRemoteSlowDay = db.query('SELECT bytes FROM relay_usage_remote_slow_day WHERE member_id = ? AND day = ?');
+  const saveRemoteSlowDay = db.query(`INSERT INTO relay_usage_remote_slow_day (member_id, day, bytes) VALUES (?, ?, ?)
+    ON CONFLICT (member_id, day) DO UPDATE SET bytes = MAX(bytes, excluded.bytes)`);
+  const readPendingSlowDay = db.query('SELECT COALESCE(SUM(slow_bytes), 0) AS bytes FROM relay_usage_outbox WHERE member_id = ? AND slow_day = ?');
   const readRemoteTotal = db.query('SELECT bytes FROM relay_usage_remote_total WHERE member_id = ? AND month = ?');
   const saveRemoteTotal = db.query(`INSERT INTO relay_usage_remote_total (member_id, month, bytes) VALUES (?, ?, ?)
     ON CONFLICT (member_id, month) DO UPDATE SET bytes = MAX(bytes, excluded.bytes)`);
@@ -205,8 +230,10 @@ export function createRelayTrafficLedger(
         if (event.monthlySlow) addSlowDay.run(event.memberId, koreanDay(event.minute), event.bytes);
         if (reportingRelayId && event.bytes) {
           const monthKey = monthOfMinute(event.minute);
-          if (addOpenReport.run(event.bytes, reportingRelayId, event.memberId, monthKey).changes === 0)
-            addReport.run(reportingRelayId, event.memberId, monthKey, event.bytes);
+          const slowDay = event.monthlySlow ? new Date((event.minute + 9 * 60) * 60_000).toISOString().slice(0, 10) : null;
+          const slowBytes = event.monthlySlow ? event.bytes : 0;
+          if (addOpenReport.run(event.bytes, slowBytes, reportingRelayId, event.memberId, monthKey, slowDay).changes === 0)
+            addReport.run(reportingRelayId, event.memberId, monthKey, event.bytes, slowDay, slowBytes);
         }
         if (event.direction === 'ingress') recordIngress.run(event.memberId, event.minute, event.bytes);
         else recordEgress.run(event.memberId, event.minute, event.bytes);
@@ -243,9 +270,11 @@ export function createRelayTrafficLedger(
       if (!Number.isSafeInteger(now)) throw new Error('invalid report clock');
       db.exec('BEGIN IMMEDIATE');
       try {
-        const rows = pendingReports.all(now - 60_000, limit) as Array<Omit<RelayUsageReport, 'nearRequested'> & { nearRequested: number }>;
+        const rows = pendingReports.all(now - 60_000, limit) as Array<Omit<RelayUsageReport, 'nearRequested' | 'slowDay' | 'slowBytes'> & { nearRequested: number; slowDay: string | null; slowBytes: number }>;
         const reports: RelayUsageReport[] = rows.map(row => ({ relayId: row.relayId, memberId: row.memberId,
-          month: row.month, sequence: row.sequence, bytes: row.bytes, ...(row.nearRequested === 1 ? { nearRequested: true } : {}) }));
+          month: row.month, sequence: row.sequence, bytes: row.bytes,
+          ...(row.slowDay === null ? {} : { slowDay: row.slowDay, slowBytes: row.slowBytes }),
+          ...(row.nearRequested === 1 ? { nearRequested: true } : {}) }));
         for (const report of reports) { sealReport.run(report.sequence); sendClock.run(report.memberId, now); }
         db.exec('COMMIT');
         return reports;
@@ -265,9 +294,12 @@ export function createRelayTrafficLedger(
         throw new Error('invalid report receipt');
       db.exec('BEGIN IMMEDIATE');
       try {
-        const report = findReport.get(sequence) as { memberId: string; month: string; bytes: number } | null;
-        if (!report || receipt.month !== report.month || receipt.totalBytes < report.bytes) throw new Error('report receipt does not match');
+        const report = findReport.get(sequence) as { memberId: string; month: string; bytes: number; slowDay: string | null; slowBytes: number } | null;
+        if (!report || receipt.month !== report.month || receipt.totalBytes < report.bytes ||
+            (report.slowDay !== null && (receipt.slowDay !== report.slowDay || !Number.isSafeInteger(receipt.slowTotalBytes) || receipt.slowTotalBytes! < report.slowBytes)))
+          throw new Error('report receipt does not match');
         saveRemoteTotal.run(report.memberId, report.month, receipt.totalBytes);
+        if (report.slowDay !== null) saveRemoteSlowDay.run(report.memberId, report.slowDay, receipt.slowTotalBytes!);
         deleteReport.run(sequence);
         db.exec('COMMIT');
       } catch (error) {
@@ -296,16 +328,62 @@ export function createRelayTrafficLedger(
       const pending = readPendingTotal.get(memberId, monthKey) as { bytes: number };
       if (![local.ingressBytes, local.egressBytes, remote?.bytes ?? 0, pending.bytes]
         .every(value => Number.isSafeInteger(value) && value >= 0)) throw new Error('invalid relay combined total');
-      const total = Math.max(local.ingressBytes + local.egressBytes, (remote?.bytes ?? 0) + pending.bytes);
+      const localBytes = local.ingressBytes + local.egressBytes;
+      const snapshot = snapshots.get(memberId);
+      const total = reachableFor(memberId) && snapshot?.month === monthKey
+        ? Math.max(snapshot.totalBytes, localBytes + snapshot.totalBytes - snapshot.relayTotalBytes, (remote?.bytes ?? 0) + pending.bytes)
+        : Math.max(localBytes, (remote?.bytes ?? 0) + pending.bytes);
       if (!Number.isSafeInteger(total) || total < 0) throw new Error('invalid relay combined total');
       return total;
+    },
+    setSlowDayReachable(reachable, memberId) {
+      if (closed) throw new Error('relay traffic ledger closed');
+      if (memberId !== undefined) {
+        if (reachable) { staleMembers.delete(memberId); slowDayReachable = true; }
+        else staleMembers.add(memberId);
+      } else {
+        slowDayReachable = reachable;
+        if (!reachable) for (const id of snapshots.keys()) staleMembers.add(id);
+      }
+    },
+    slowDayLocalOnly(memberId) { return !slowDayReachable || (memberId !== undefined && staleMembers.has(memberId)); },
+    relayReportingId() { return reportingRelayId; },
+    setUsageSynchronizer(sync) { synchronizer = sync; },
+    prepareUsage(memberId, minute, slowDayLimit, neededBytes) { return synchronizer?.(memberId, minute, slowDayLimit, neededBytes) ?? true; },
+    recordUsageSnapshot(memberId, snapshot) {
+      if (closed) throw new Error('relay traffic ledger closed');
+      const values = [snapshot.totalBytes, snapshot.slowTotalBytes, snapshot.relayTotalBytes, snapshot.relaySlowBytes];
+      if (!values.every(value => Number.isSafeInteger(value) && value >= 0) || snapshot.relayTotalBytes > snapshot.totalBytes || snapshot.relaySlowBytes > snapshot.slowTotalBytes ||
+          (snapshot.slowDayLeaseBytes !== undefined && (!Number.isSafeInteger(snapshot.slowDayLeaseBytes) || snapshot.slowDayLeaseBytes < 0)))
+        throw new Error('invalid relay usage snapshot');
+      snapshots.set(memberId, snapshot);
+    },
+    slowDayLeaseRemaining(memberId, minute) {
+      if (closed) throw new Error('relay traffic ledger closed');
+      if (!Number.isSafeInteger(minute)) throw new Error('invalid relay traffic day');
+      if (!reachableFor(memberId) || synchronizer === undefined) return undefined;
+      const day = new Date((minute + 9 * 60) * 60_000).toISOString().slice(0, 10);
+      const snapshot = snapshots.get(memberId);
+      if (!snapshot || snapshot.slowDay !== day || snapshot.slowDayLeaseBytes === undefined) return undefined;
+      const row = readSlowDay.get(memberId, koreanDay(minute)) as { bytes: number } | null;
+      const unreported = Math.max(0, (row?.bytes ?? 0) - snapshot.relaySlowBytes);
+      return Math.max(0, snapshot.slowDayLeaseBytes - unreported);
     },
     slowDayUsage(memberId, minute) {
       if (closed) throw new Error('relay traffic ledger closed');
       if (!Number.isSafeInteger(minute)) throw new Error('invalid relay traffic day');
       const row = readSlowDay.get(memberId, koreanDay(minute)) as { bytes: number } | null;
-      if (row && (!Number.isSafeInteger(row.bytes) || row.bytes < 0)) throw new Error('invalid relay slow day total');
-      return row?.bytes ?? 0;
+      const day = new Date((minute + 9 * 60) * 60_000).toISOString().slice(0, 10);
+      const remote = readRemoteSlowDay.get(memberId, day) as { bytes: number } | null;
+      const pending = readPendingSlowDay.get(memberId, day) as { bytes: number };
+      if (![row?.bytes ?? 0, remote?.bytes ?? 0, pending.bytes].every(value => Number.isSafeInteger(value) && value >= 0))
+        throw new Error('invalid relay slow day total');
+      const snapshot = snapshots.get(memberId);
+      const total = !reachableFor(memberId) ? (row?.bytes ?? 0) : snapshot?.slowDay === day
+        ? Math.max(snapshot.slowTotalBytes, (row?.bytes ?? 0) + snapshot.slowTotalBytes - snapshot.relaySlowBytes, (remote?.bytes ?? 0) + pending.bytes)
+        : Math.max(row?.bytes ?? 0, (remote?.bytes ?? 0) + pending.bytes);
+      if (!Number.isSafeInteger(total)) throw new Error('invalid relay slow day total');
+      return total;
     },
     claimNear(memberId, monthKey) {
       if (closed) throw new Error('relay traffic ledger closed');

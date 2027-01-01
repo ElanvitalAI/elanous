@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/FIRST-ROUND-CLOSED-COUNTS": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "A review whose first core findings are all recorded as closed at the landed head frees an ordinary cell; an open, unrecorded, unfinished, weak or guarded one holds."
+    }
+  }
+}

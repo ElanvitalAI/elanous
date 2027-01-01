@@ -17,6 +17,8 @@ scenarios:
     module: src/ux-sim/sim-world/fleet/host-memory-ledger-bodies.ts
   - id: HOST-MEMORY-LEDGER-BODIES-STOP-REFUSED
     module: src/ux-sim/sim-world/fleet/host-memory-ledger-bodies.ts
+  - id: HOST-MEMORY-LEDGER-BODIES-FORCED-STOP
+    module: src/ux-sim/sim-world/fleet/host-memory-ledger-bodies.ts
   - id: HOST-MEMORY-LEDGER-BODIES-NEXT-SERVER
     module: src/ux-sim/sim-world/fleet/host-memory-ledger-bodies.ts
   - id: HOST-MEMORY-LEDGER-BODIES-MEASURED

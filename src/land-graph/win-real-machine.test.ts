@@ -5,7 +5,8 @@ import { mergeFixture } from '../ux-sim/sim-world/land/smart-receipt-common.js';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createLiveReviewHold } from './review-hold.js';
+import { SCENE_ABSENCE_WINDOW } from '../ux-sim/sim-world/scene-absence-window.js';
+import { createLiveReviewHold, loadReviewHoldPolicy } from './review-hold.js';
 import { appendLedger } from './land-graph.js';
 import { failureIds, matchesRunnerBaseline, runOnce, runnerJournal, runnerPolicy } from './win-receipt-runner.js';
 import { landTrainPolicyPath } from './train/live.js';
@@ -30,16 +31,27 @@ test('legacy policy export shares the extracted cached policy', () => {
   expect(winPolicy()).toBe(directWinPolicy());
 });
 
+test('win-real-machine facade drives the extracted receipt store', () => {
+  const root = mkdtempSync(join(tmpdir(), 'win-split-'));
+  try {
+    const store = winStore(root, () => 'b'.repeat(40));
+    store.write({ pr: 7, head: 'a'.repeat(40), result: 'pass', host: 'lab', summary: '1 pass · 0 fail' });
+    expect(store.decide({ number: 7, head: 'a'.repeat(40), files: ['scripts/win/install.ps1'] })).toBe('receipt-pass');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 const head = 'a'.repeat(40);
 const pr = { number: 123, head, title: 'native', files: ['scripts/win/install.ps1'] };
 // LAND-REVIEW-FIRST-PATHS (5bf80314879b): `scripts/win/install.ps1` matches `review_first` (`install`), so it requires a clearing review
 // even in the absence window; use a Windows product path outside `review_first` when testing Windows admission during absence.
 const winAdmissionPr = { number: 123, head, title: 'native', files: ['src/platform/default-shell.ts'] };
+/** The shipped rule with a window of these tests: the row in the file is renewed and moves. */
+const ownWindow = () => ({ ...loadReviewHoldPolicy(), absenceDelegation: SCENE_ABSENCE_WINDOW });
 
 test('live admission queues Windows checks without a receipt', () => {
   const root = mkdtempSync(join(tmpdir(), 'win-gate-'));
   try {
-    const gate = createLiveReviewHold({ stateRoot: root, configRoot: root, accept: () => true,
+    const gate = createLiveReviewHold({ stateRoot: root, configRoot: root, accept: () => true, policy: ownWindow,
       postLand: () => true, nowIso: () => '2026-12-15T13:25:00Z', carries: () => ({ same: false, unmeasured: false, reason: 'changed' }) });
     expect(gate.admission(winAdmissionPr, null, null)).toMatchObject({ admit: true });
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -162,7 +174,7 @@ test('Windows product paths outside platform and desktop adapters', () => fixtur
 
 test('same head orders explicit hold, pending review, then admission', () => fixture((_, root) => {
   let now = '2027-01-01T00:00:00Z';
-  const gate = createLiveReviewHold({ stateRoot: root, configRoot: root, accept: () => true, postLand: () => true,
+  const gate = createLiveReviewHold({ stateRoot: root, configRoot: root, accept: () => true, postLand: () => true, policy: ownWindow,
     nowIso: () => now, carries: () => ({ same: false, unmeasured: false, reason: 'changed' }) });
   expect(gate.admission(winAdmissionPr, null, 'stop')).toMatchObject({ cls: 'held', why: expect.stringContaining('stop') });
   expect(gate.admission(winAdmissionPr, null, null)).toMatchObject({ cls: 'review-required' });
@@ -201,7 +213,16 @@ test('review request throws: Windows PR stays queued and the next unrelated PR b
   try {
     const { holds, queued, boarded, events, first } = await reviewIsolation(root);
     expect({ holds, queued, boarded }).toEqual({ holds: [46741], queued: true, boarded: [46742] });
-    expect(events).toEqual([{ event: 'train.review-ask-ahead', pr: 46741, head: first, state: 'failed', why: 'review-request-failed' }]);
+    expect(events).toEqual([
+      { event: 'train.stack-read', open: 1, ms: expect.any(Number) },
+      { event: 'train.review-ask-ahead', pr: 46741, head: first, state: 'failed', why: 'review-request-failed' },
+      { event: 'train.stack-read', open: 1, ms: expect.any(Number) },
+    ]);
+    for (const index of [0, 2]) {
+      expect(Number.isInteger(events[index]!.ms)).toBe(true);
+      expect(Number(events[index]!.ms) >= 0).toBe(true);
+    }
+    for (const event of [events[0]!, events[2]!]) expect(Number.isFinite(event.ms) && (event.ms as number) >= 0).toBe(true);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

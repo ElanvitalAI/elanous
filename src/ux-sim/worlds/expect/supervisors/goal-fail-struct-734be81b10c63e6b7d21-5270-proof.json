@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-734BE81B10C63E6B7D21-5270-PROOF": {
+      "expect": "green",
+      "reason": "Repeated body-time-limit outcomes escalate once with batch and actual reason for investigation, including an empty-reason case.",
+      "greenSince": "3865b7e3536f68c9a598a7945ab7540776642203"
+    }
+  }
+}

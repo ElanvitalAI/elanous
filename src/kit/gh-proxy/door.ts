@@ -28,6 +28,7 @@ import {
 import { ifChanged, issueThatTells, sampledAsker, splitAnswer, type Asked } from './changed-only.js';
 import { landTrainStampDecision, landTrainStampLine } from '../gh-governor/land-train-stamp.js';
 import { liveGhProxyPolicy, type GhProxyPolicy } from './policy.js';
+import { liveJq, prRestAnswer, prRestPlan, prVerbsGoRest, type RestRun } from './pr-verbs-rest.js';
 import { localGhAnswer, snapshotFileOpenPrs, type LocalAnswerDeps } from './local-answer.js';
 import { snapshotViewPrs } from './view-prs.js';
 import { runGhCliWithResult } from '../../git-fs/gh-cli.js';
@@ -209,6 +210,8 @@ export interface DoorOptions {
   readonly commonDir?: (cwd: string) => string | null;
   /** GH-QUOTA-BURN-1204: local answers (git · snapshot file) · undefined = live when the governor is live · null = off. */
   readonly local?: LocalAnswerDeps | null;
+  /** One REST call of a turned `gh pr …`: its stdout belongs to this process, not to the caller. */
+  readonly keepStdout?: boolean;
   /** The program that asked · undefined = read from the table of processes, for a sample, when the governor is live. */
   readonly asker?: () => Asked | undefined;
 }
@@ -248,6 +251,27 @@ export async function runGhDoor(args: readonly string[], o: DoorOptions = {}): P
       if (gov) safe(() => appendLedger(gov, { ...ledgerWho(gov), k: 'rest', w: 0, l: local.label, o: 'cache' }));
       return local.status;
     }
+    const policy = o.policy === undefined ? liveGhProxyPolicy() : o.policy;
+    // GH-PR-VERBS-REST: the same door again, once per REST call — limits, budget, cache and ledger see a REST call, never a GraphQL one.
+    const plan = prVerbsGoRest(policy?.shim.prVerbsOverRest, gov) && !io.stdoutIsTTY ? prRestPlan(args, { jq: liveJq, read: f => readFileSync(resolve(o.cwd ?? process.cwd(), f), 'utf8') }) : null;
+    if (plan) {
+      const done: RestRun[] = [];
+      try {
+        for (let argv = plan.next(done); argv; argv = plan.next(done)) {
+          const out: Buffer[] = []; const err: Buffer[] = [];
+          if (plan.write) spawned = true; // from here a failure is reported, never sent again as `gh pr …`
+          const status = await runGhDoor(argv, { ...o, keepStdout: true, io: { stdoutIsTTY: false, out: b => { out.push(b); }, err: b => { err.push(b); } } });
+          done.push({ status, stdout: Buffer.concat(out), stderr: Buffer.concat(err) });
+          if (status !== 0) break;
+        }
+      } finally { plan.cleanup(); }
+      const answer = prRestAnswer(plan, done);
+      if (answer) {
+        if (answer.stdout.length) io.out(answer.stdout);
+        if (answer.stderr.length) io.err(answer.stderr);
+        return answer.status;
+      }
+    }
     if (gov) {
       const pre = checkGhLimits(gov, c);
       if (!pre.allow) { io.err(Buffer.from(`${pre.message}\n`)); return GOVERNOR_EXIT; }
@@ -260,7 +284,6 @@ export async function runGhDoor(args: readonly string[], o: DoorOptions = {}): P
       const sr = await runChild(real, stamp.args, childEnv, 'capture', io);
       io.err(Buffer.from(landTrainStampLine(stamp, sr.status === 0, sr.status === 0 ? '' : sr.stderr.toString('utf8'))));
     }
-    const policy = o.policy === undefined ? liveGhProxyPolicy() : o.policy;
     const now = gov?.now ?? Date.now;
     if (gov && policy && policy.shim.readCacheSec > 0 && env.ELN_GH_FRESH !== '1' && isCacheableRead(c, args, io.stdoutIsTTY)) {
       const dir = readCacheDir(gov.stateRoot);
@@ -329,7 +352,8 @@ export async function runGhDoor(args: readonly string[], o: DoorOptions = {}): P
       if (!admission.allow) { io.err(Buffer.from(admission.message + '\n')); return GOVERNOR_EXIT; }
     }
     spawned = true;
-    const r = await runChild(real, args, childEnv, 'tee-stderr', io);
+    const r = await runChild(real, args, childEnv, o.keepStdout ? 'capture' : 'tee-stderr', io);
+    if (o.keepStdout) { io.out(r.stdout); io.err(r.stderr); }
     if (gov) safe(() => observeGhCall(who(gov), c, { exitCode: r.status, output: r.stderr.toString('utf8') }));
     return r.status;
   } catch (e) {

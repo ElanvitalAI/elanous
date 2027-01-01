@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/FLEET-GRAPH-CLEANUP-UNSAVED": {
+      "expect": "green",
+      "greenSince": "FLEET-GRAPH-CLEANUP-UNSAVED",
+      "reason": "Active work and uncollected commits are retained with literal reasons at the real cleanup entry point."
+    }
+  }
+}

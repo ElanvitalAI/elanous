@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/OPS-SPOT-FIXED-READINESS-DIFF": {
+      "expect": "green",
+      "greenSince": "2026-12-21 SPOT-FIXED-READINESS-DIFF",
+      "reason": "Real eligibility reports spot readiness stale and void with resource context; fresh spot and same-aged fixed VM remain eligible, fixed verdicts eventually expire, and reclaim selects spot replacement while fixed VMs request repair."
+    }
+  }
+}

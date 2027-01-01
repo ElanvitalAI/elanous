@@ -1,4 +1,6 @@
 import type { DaemonToolSurface } from '../boot/daemon-tools/types.js';
+import { DESIGN_DOCUMENT_SPEC, readDesignDocument } from '../design/docs/doc-tool.js';
+import { getProject } from './project-store.js';
 import { getProjectContextReceptor } from './project-context.js';
 import { getProjectKnowledge } from './project-knowledge.js';
 import { maxRelationDepth } from './project-relations.js';
@@ -12,7 +14,7 @@ export function withProjectRelations<T extends DaemonToolSurface | undefined>(su
     kind: surface.kind,
     get specs() {
       // PROJECT-CHAT-READ — project_read first: the read tool a project question reaches for at step one.
-      return [...surface.specs, { ...PROJECT_READ_SPEC, parameters: { ...PROJECT_READ_SPEC.parameters } }, {
+      return [...surface.specs, { ...PROJECT_READ_SPEC, parameters: { ...PROJECT_READ_SPEC.parameters } }, DESIGN_DOCUMENT_SPEC, {
         name: PROJECT_RELATIONS_NAME,
         description: 'Trace project task or milestone dependencies and cite the source rows. Use downstream for delay impact.',
         parameters: {
@@ -27,6 +29,11 @@ export function withProjectRelations<T extends DaemonToolSurface | undefined>(su
       }];
     },
     async dispatch(name, args, ctx) {
+      if (name === DESIGN_DOCUMENT_SPEC.name) {
+        const folder = getProject(projectId)?.primaryFolder;
+        if (!folder) throw new Error('The conversation project has no folder.');
+        return readDesignDocument(folder, args);
+      }
       if (name === PROJECT_READ_NAME) {
         getProjectContextReceptor().ensureRegistered(projectId);
         return dispatchProjectRead(projectId, args);

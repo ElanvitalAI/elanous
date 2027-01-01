@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SAY-NEVER-ASKS-FOR-AN-UNNAMED-MODEL": {
+      "expect": "green",
+      "reason": "The real say authoring path sends all five questions to the customer model and uses its answers.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

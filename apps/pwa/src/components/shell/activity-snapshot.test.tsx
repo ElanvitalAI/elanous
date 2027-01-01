@@ -320,8 +320,8 @@ describe('TopBar h-9 strip + activity insertion', () => {
     const html = renderTopBar({ kind: 'quiet' });
     expect(html).toContain('flex h-9 shrink-0 items-center');
     expect(html).toContain('aria-label="open menu"');
-    expect(html).toContain('aria-label="voice"');
-    expect(html).toContain('aria-label="settings"');
+    expect(html).not.toContain('aria-label="voice"');
+    expect(html).toContain('aria-label="Quick settings"');
     expect(activitySurface(html)).toBeNull();
     expect(html).not.toContain('활동 정보를 못 불러옴 · 다시 시도 중');
     expect(html).not.toContain('data-activity-kind');
@@ -365,8 +365,8 @@ describe('AppShell wiring on a non-observatory room', () => {
     expect(html).toContain('term room');
     expect(html).toContain('flex h-9 shrink-0 items-center');
     expect(html).toContain('aria-label="open menu"');
-    expect(html).toContain('aria-label="voice"');
-    expect(html).toContain('aria-label="settings"');
+    expect(html).not.toContain('aria-label="voice"');
+    expect(html).toContain('aria-label="Quick settings"');
     expect(activitySurface(html)).toBeNull();
     expect(html).not.toContain('활동 정보를 못 불러옴 · 다시 시도 중');
   });

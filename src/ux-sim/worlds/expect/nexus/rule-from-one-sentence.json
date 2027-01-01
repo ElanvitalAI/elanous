@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/RULE-FROM-ONE-SENTENCE": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Twelve sentence proposals are validated and remain unsaved and off."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-AE6EE6B584C7E4D2B2CB-18284-PROOF": {
+      "expect": "green",
+      "reason": "The real repair mission retains the pinned main and owner ancestry; a head that dropped the owner is refused, and one that is only behind main passes.",
+      "greenSince": "FU-RECOVERY-AE6EE6B584C7E4D2B2CB-18284"
+    }
+  }
+}

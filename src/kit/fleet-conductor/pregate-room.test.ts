@@ -43,6 +43,25 @@ describe('pregate pool room', () => {
       expect(ledger.pregates['2'].why).toContain('missing resource facts · progress fallback one at a time');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+  test('a look asks only for the pull request a repair waits for, and does not walk the goals once for every settled row', () => {
+    const dir = conductorTestDir('pregate-settled-');
+    const values = Object.values;
+    try {
+      const at = '2026-01-01T00:00:00Z', head = 'a'.repeat(40);
+      const pregates = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [String(i + 1), { pr: i + 1, head, cell: null, world: null, version: null, state: i % 2 ? 'merged' : 'handled', tried: [], requeues: 0, at }]));
+      const goals = { REPAIR: { id: 'REPAIR', status: 'autopsy', at, triedHosts: [], repairCheck: { pr: 7, head } }, OTHER: { id: 'OTHER', status: 'done', at, triedHosts: [] } };
+      writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches: {}, pregates }));
+      const asked: number[] = [];
+      const ports = { hosts: () => [], pregatePoll: () => null, prView: (pr: number) => { asked.push(pr); return { state: 'MERGED', head }; } } as unknown as ConductorPorts;
+      let walks = 0;
+      Object.values = ((x: object) => { if ('REPAIR' in x) walks++; return values(x); }) as typeof Object.values;
+      nodePregate({ dir, now: new Date('2026-01-01T00:01:00Z'), runId: 'test', policy: loadFleetConductorPolicy(), ports });
+      Object.values = values;
+      expect(asked).toEqual([7]);
+      expect(JSON.parse(readFileSync(join(dir, 'ledger.json'), 'utf8')).goals.REPAIR.status).toBe('done');
+      expect(walks).toBeLessThan(values(pregates).length);
+    } finally { Object.values = values; rmSync(dir, { recursive: true, force: true }); }
+  });
   test('synthetic light receipt is accepted only at the same PR head', async () => {
     const dir = conductorTestDir('pregate-head-');
     const head = '0123456789abcdef0123456789abcdef01234567';
@@ -121,9 +140,9 @@ describe('pregate pool room', () => {
         1: { pr: 1, cell: null, world: null, version: null, state: 'running', host: 'faulty', tried: ['faulty'], requeues: 0, at: '2026-01-01T00:00:00Z', startedAt: '2026-01-01T00:00:00Z', head: 'c'.repeat(40) },
       };
       writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: {}, batches: {}, pregates: rows }));
-      const started: Array<[number, string]> = [];
+      const started: Array<[number, string]> = [], mails: string[] = [];
       const ports = { hosts: () => ['faulty', 'good'], pregateFacts: () => roomy, pregatePoll: () => ({ rc: 1, lastLine: '{"status":"RED","head":"' + 'c'.repeat(40) + '","reason":"release-worker-failed"}' }),
-        pregateStart: (pr: number, h: string) => { started.push([pr, h]); return { ok: true, detail: 'ok' }; } } as unknown as ConductorPorts;
+        pregateStart: (pr: number, h: string) => { started.push([pr, h]); return { ok: true, detail: 'ok' }; }, mail: (key: string) => { mails.push(key); return true; } } as unknown as ConductorPorts;
       const d: ConductorDeps = { dir, now: new Date('2026-01-01T00:01:00Z'), runId: 'test', policy: loadFleetConductorPolicy(), ports };
       nodePregate(d);
       const r1 = JSON.parse(readFileSync(join(dir, 'ledger.json'), 'utf8')).pregates['1'];
@@ -144,6 +163,7 @@ describe('pregate pool room', () => {
         expect(r.state).toBe('error');
         break;
       }
+      expect(mails).toEqual([`pregate-unmeasured:1:${'c'.repeat(12)}`]);   // a person hears it, once
     } finally { rmSync(dir, { recursive: true, force: true }) }
   });
   test('one cycle reserves all starts and records wait and placement reasons', () => {

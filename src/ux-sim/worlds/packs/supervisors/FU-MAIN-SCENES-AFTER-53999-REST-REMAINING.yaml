@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: FU-MAIN-SCENES-AFTER-53999-REST-REMAINING
+    module: src/ux-sim/sim-world/supervisors/FU-MAIN-SCENES-AFTER-53999-REST-REMAINING.ts

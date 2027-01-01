@@ -40,7 +40,7 @@ export function openUnreviewedWaits(prs: readonly OpenPrRecord[], cells: readonl
 
 /** A PR the land graph holds at `review-required` (security-4 path · no clear review on this head) — or (JUD-KINGDOM-LOOP-TAKEOVER)
  *  a landed head the judge butler asked a security-only judgment for (`scope: security-4` · `cell` = the cell it judges). */
-export interface ReviewWait { readonly proactive?: boolean; /** proactive without a GREEN receipt */ readonly noReceipt?: true; readonly pr: number; readonly head: string; readonly since: string; readonly scope?: string; readonly cell?: string; readonly trainRepo?: string; readonly trainAskedAt?: string
+export interface ReviewWait { readonly proactive?: boolean; /** proactive without a GREEN receipt */ readonly noReceipt?: true; readonly pr: number; readonly head: string; readonly since: string; readonly scope?: string; readonly cell?: string; readonly trainRepo?: string; readonly trainAskedAt?: string; readonly unknownReread?: boolean
   /** REVIEW-LOOP-HOL-ROUND-CAP: a judge-butler request on a landed head (no open PR to rework) · absent = an open PR's wait. */
   readonly postLand?: true }
 
@@ -70,7 +70,7 @@ export function trainRequestWaits(proj: Pick<ReviewLedgerProjection, 'list'>, no
     .filter(e => e.state === 'requested' || (e.state === 'result' && !e.reviewed))
     .filter(e => lastAsked.get(e.pr)?.head === e.head)
     .filter(e => { const t = Date.parse(e.trainAskedAt!); return Number.isFinite(t) && nowMs - t <= maxAgeMin * 60_000; })
-    .map(e => ({ pr: e.pr, head: e.head, since: e.requestedAt, trainAskedAt: e.trainAskedAt!, ...(e.trainRepo ? { trainRepo: e.trainRepo } : {}) }))
+    .map(e => ({ pr: e.pr, head: e.head, since: e.requestedAt, trainAskedAt: e.trainAskedAt!, ...(e.unknownReread ? { unknownReread: true } : {}), ...(e.trainRepo ? { trainRepo: e.trainRepo } : {}) }))
     .sort((a, b) => a.since.localeCompare(b.since) || a.pr - b.pr);
 }
 
@@ -88,22 +88,54 @@ export function mergeWaits(land: readonly ReviewWait[], judge: readonly ReviewWa
       // back) — merged into a land wait of an equal-identity OLDER head it keeps the train's head, never the land row's stale one.
       ...(j?.trainAskedAt ? { trainAskedAt: j.trainAskedAt, ...(j.head !== w.head ? { head: j.head } : {}) } : {}),
       ...(j?.trainRepo ? { trainRepo: j.trainRepo } : {}),
+      ...(j?.unknownReread ? { unknownReread: true } : {}),
     };
   });
   return [...merged, ...judge.filter(w => !land.some(candidate => same(w, candidate)))];
 }
 
-/** Raise queued P0s, then exact heads requested by the train. Plain waits keep their merge order. */
+/** Every explicit wait fires before a proactive candidate. Inside each group, P0, then must-today, then a train head.
+ *  Raise queued P0s, must-today PRs and exact heads requested by the train. The rest: a GREEN head that only waits for its second
+ *  reading, then the other GREEN heads, then the other waits in their merge order. Readings after the landing get their places from `withLandedShare`. */
 export function prioritizeWaits(waits: readonly ReviewWait[], priority: {
   p0: ReadonlySet<number> | null;
   trainAsked: ReadonlySet<string>;
   mustToday?: ReadonlySet<number>;
+  green?: ReadonlySet<string>;
+  secondReading?: ReadonlySet<string>;
 }): ReviewWait[] {
-  const rank = (w: ReviewWait) => priority.p0?.has(w.pr) ? 0 : priority.mustToday?.has(w.pr) ? 1 : priority.trainAsked.has(`${w.pr}@${w.head}`) ? 2 : 3;
+  const band = (w: ReviewWait) => isAskedFirst(w, priority) ? priority.p0?.has(w.pr) ? 0 : priority.mustToday?.has(w.pr) ? 1 : 2
+    : priority.secondReading?.has(`${w.pr}@${w.head}`) ? 3 : priority.green?.has(`${w.pr}@${w.head}`) ? 4 : 5;
   return [...waits].sort((a, b) => {
-    const aRank = rank(a);
-    return aRank - rank(b) || (aRank < 3 ? a.since.localeCompare(b.since) : 0);
+    const group = (a.proactive ? 1 : 0) - (b.proactive ? 1 : 0);
+    const aBand = band(a);
+    return group || aBand - band(b) || (aBand < 3 ? a.since.localeCompare(b.since) : 0);
   });
+}
+
+const isAskedFirst = (w: ReviewWait, p: Pick<Parameters<typeof prioritizeWaits>[1], 'p0' | 'mustToday' | 'trainAsked'>): boolean =>
+  !!p.p0?.has(w.pr) || !!p.mustToday?.has(w.pr) || p.trainAsked.has(`${w.pr}@${w.head}`);
+
+/** Of `oneIn` starts, one reads a PR that has already landed; the others go to open PRs. P0, must-today and train asks come before
+ *  both and count as starts. A side with nothing left gives its places to the other. `startsSince` = starts since the last landed one,
+ *  also those of earlier ticks. `started` says whether the wait just given really took a place (absent = it did), so a held wait
+ *  spends no share. `oneIn` null = no share is set: the waits keep the order they came in. */
+export function* withLandedShare(waits: readonly ReviewWait[], priority: Parameters<typeof prioritizeWaits>[1] & {
+  landed: ReadonlySet<number>; oneIn: number | null; startsSince: number;
+}, started: (w: ReviewWait) => boolean = () => true): Generator<ReviewWait> {
+  const isLanded = (w: ReviewWait) => priority.landed.has(w.pr);
+  const ordered = prioritizeWaits(waits, priority);
+  if (priority.oneIn === null) { yield* ordered; return; }
+  const first = ordered.filter(w => isAskedFirst(w, priority));
+  const rest = ordered.filter(w => !isAskedFirst(w, priority));
+  const landed = rest.filter(isLanded); const open = rest.filter(w => !isLanded(w));
+  let since = priority.startsSince; let l = 0; let o = 0; let f = 0;
+  while (f < first.length || l < landed.length || o < open.length) {
+    const w = f < first.length ? first[f++]!
+      : l < landed.length && (since >= priority.oneIn - 1 || o >= open.length) ? landed[l++]! : open[o++]!;
+    yield w;
+    if (started(w)) since = isLanded(w) ? 0 : since + 1;
+  }
 }
 
 /** The land graph ledger rows → the PRs whose LATEST decision is review-required (same head), oldest wait first. */

@@ -1,4 +1,4 @@
-// KD-PRACTICE-10MIN — the sim bodies' answers for the three Practice tracks (graphs/policies/copilot-practice.yaml). The folder
+// demo-PRACTICE-10MIN — the sim bodies' answers for the three Practice tracks (graphs/policies/copilot-practice.yaml). The folder
 // starts EMPTY: the daemon door seeds it. The brain's clarify answer here is a decoy — a practice run must keep the track's own
 // checks (the scene asserts the `clarified` event is the preset, not this). The judge reads the artifact for the named words.
 import type { CopilotPracticeTrack } from '../../../copilot/practice.js';

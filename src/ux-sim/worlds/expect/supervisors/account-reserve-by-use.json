@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ACCOUNT-RESERVE-BY-USE": {
+      "expect": "green",
+      "reason": "ACCOUNT-RESERVE-BY-USE: reserve follows actual release subscription usage, not 03:00-06:30 clock.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

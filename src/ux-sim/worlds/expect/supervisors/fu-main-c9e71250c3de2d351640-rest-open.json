@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-C9E71250C3DE2D351640-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "GOAL-SPOT-REVIEW-BODY-CAPS-PROOF sign-failed outbox retention and pinned main suite pass through placeSelfReview."
+    }
+  }
+}

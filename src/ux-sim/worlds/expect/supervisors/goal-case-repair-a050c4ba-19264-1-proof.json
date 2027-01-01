@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-A050C4BA-19264-1-PROOF": {
+      "expect": "green",
+      "reason": "Budget abort diagnostics survive the no-change receipt, redacted and bounded.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

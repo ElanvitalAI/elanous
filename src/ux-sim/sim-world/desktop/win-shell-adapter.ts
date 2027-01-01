@@ -1,5 +1,5 @@
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { spawnSync } from 'node:child_process';
+import { spawnSync as spawnShellSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import assert from 'node:assert/strict';
@@ -110,7 +110,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       for (const kind of ['bash', 'sh', 'zsh', 'dash', 'ksh', 'pwsh', 'powershell'] as const) {
         const prefix = kind === 'pwsh' || kind === 'powershell' ? '& ' : '';
         const command = `${prefix}${quoteFor(kind, process.execPath)} -e ${quoteFor(kind, 'process.stdout.write(JSON.stringify(process.argv.slice(1)))')} ${quoteFor(kind, argument)}`;
-        const result = spawnSync(kind, shellArgsFor(kind, command), { encoding: 'utf8' });
+        const result = spawnShellSync(kind, shellArgsFor(kind, command), { encoding: 'utf8', timeout: 10_000 });
         if (result.error && (result.error as NodeJS.ErrnoException).code === 'ENOENT') { unavailable.push(kind); continue; }
         assert.equal(result.status, 0, `${kind}: ${result.stderr}`);
         assert.deepEqual(JSON.parse(result.stdout), [argument], `${kind} argv`);
@@ -136,6 +136,42 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         assert.deepEqual(userShell(deps), { path: '/bin/zsh', kind: 'zsh', args: ['-i'] });
         assert.deepEqual(scriptShell(deps), { found: true, path: '/bin/sh', args: ['-c'] });
       }
+      // C1: the second Windows script candidate is MinGit; Git Bash wins when both exist.
+      const mingit = 'D:\\MinGit\\usr\\bin\\sh.exe';
+      const mingitDeps = { ...windows([mingit, gitBash]), env: { PATH: '', ProgramFiles: 'C:\\Program Files', ELANOUS_BUNDLED_GIT_DIR: 'D:\\MinGit' } };
+      const preferredGit = scriptShell(mingitDeps);
+      assert.deepEqual(preferredGit, { found: true, path: gitBash, args: ['-c'] },
+        `C1 Windows expected Git Bash before MinGit, observed ${JSON.stringify(preferredGit)}`);
+      const fallbackMinGit = scriptShell({ ...mingitDeps, existsSync: p => p === mingit });
+      assert.deepEqual(fallbackMinGit, { found: true, path: mingit, args: ['-c'] },
+        `C1 Windows expected MinGit fallback, observed ${JSON.stringify(fallbackMinGit)}`);
+      // C1: remove each earlier POSIX candidate to measure both policy fallbacks.
+      for (const platform of ['linux', 'darwin'] as const) {
+        for (const [path, kind] of [['/bin/bash', 'bash'], ['/bin/sh', 'sh']] as const) {
+          const deps = { platform, env: { PATH: '/bin' }, existsSync: (p: string) => p === path };
+          const actual = userShell(deps);
+          assert.deepEqual(actual, { path, kind, args: ['-i'] },
+            `C1 ${platform} interactive expected ${kind} at ${path}, observed ${JSON.stringify(actual)}`);
+          const script = scriptShell(deps);
+          assert.deepEqual(script, { found: true, path, args: ['-c'] },
+            `C1 ${platform} script expected ${path}, observed ${JSON.stringify(script)}`);
+        }
+      }
+      // C2: preserve the old consumers' fallback, SHELL and Windows failure behavior.
+      const posix = { platform: 'linux' as const, env: {} };
+      const resolved = resolvePosixShell(posix);
+      assert.deepEqual(resolved, { found: true, path: '/bin/sh' },
+        `C2 resolvePosixShell expected /bin/sh, observed ${JSON.stringify(resolved)}`);
+      const fallback = requirePosixShell('/bin/bash', posix);
+      assert.equal(fallback, '/bin/bash', `C2 requirePosixShell expected /bin/bash, observed ${fallback}`);
+      const selected = requirePosixShell('/bin/bash', { ...posix, env: { SHELL: '/bin/zsh' } });
+      assert.equal(selected, '/bin/zsh', `C2 requirePosixShell expected /bin/zsh, observed ${selected}`);
+      const missing = resolvePosixShell(pwshOnly);
+      assert.deepEqual(missing, { found: false, reason: 'Git Bash not found: set ELANOUS_GIT_BASH_PATH or install Git for Windows.' },
+        `C2 resolvePosixShell expected Git Bash failure, observed ${JSON.stringify(missing)}`);
+      assert.throws(() => requirePosixShell('/bin/sh', pwshOnly),
+        { message: 'Git Bash not found: set ELANOUS_GIT_BASH_PATH or install Git for Windows.' },
+        'C2 requirePosixShell expected Git Bash failure, observed no matching error');
       const portableDeps = {
         ...windows([systemBash, aliasBash, portableBash]),
         env: { PATH: 'C:\\Windows\\System32;C:\\Users\\test\\AppData\\Local\\Microsoft\\WindowsApps;"D:\\PortableGit\\bin"' },

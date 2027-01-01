@@ -96,7 +96,7 @@ export function relaySubagentPort(port: SubagentPort, io: RelayPorts): SubagentP
           // Fail closed: never launch after an uncertain park / write / restore.
           // freeze already waited for the old runner: a tool that never returns must not keep the body open for good.
           try { port.abort(current.id); await Promise.race([current.done, new Promise(r => { setTimeout(r, 5_000).unref?.(); })]); } catch { /* preserve original failure */ }
-          finish({ ok: false, text: `Relay requires checkpoint recovery: ${String(e)}` });
+          finish({ ok: false, text: cancelled ? 'Relay cancelled' : `Relay requires checkpoint recovery: ${String(e)}` });
         }
       };
       const attach = (watch: boolean) => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-PR-INVENTORY-BELOW-TARGET-2612301934": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Replaying 31 cycles of the observed PR inventory readings caps pr-triage wakeups without progress, preserves the diagnostic signal, lets unrelated train and placement work continue with auto-expiring scoped holds, and auto-expires the wake hold after cause_window_h."
+    }
+  }
+}

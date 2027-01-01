@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/PROMISE-KEPT-M5-SAME-FAILURE-LESSON-APPLY": {
+      "expect": "green",
+      "reason": "The shipped entries keep the promise: the ops immune scene injects the same disk fault twice — one actual failure, a persisted owner-confirm lesson, the second treatment refused (memory-not-auto), zero repeat failures, and the no-lesson control still fails; the organ scene re-elects the captain on host loss, borrows another body on the survivor host, and escalates the same failure twice to one lesson.",
+      "greenSince": "2026-12-29 PROMISE-KEPT-M5-SAME-FAILURE-LESSON-APPLY"
+    }
+  }
+}

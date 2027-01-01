@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/RULE-RUNS-AN-ACTION": {
+      "expect": "green",
+      "greenSince": "RULE-RUNS-AN-ACTION",
+      "reason": "The real rule and approval routes exercise one event, raised action kind, fresh approval, and a removed action."
+    }
+  }
+}

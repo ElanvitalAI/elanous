@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/REAL-ROAD-UPDATE-ALL-RETIRED-OP-SEAT-BATON": {
+      "expect": "green",
+      "reason": "Real PR-head sim runs feed the judge's next wake.",
+      "greenSince": "REAL-ROAD-UPDATE-ALL-RETIRED-OP-SEAT-BATON"
+    }
+  }
+}

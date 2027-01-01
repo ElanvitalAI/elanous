@@ -1,5 +1,7 @@
 // Shared process bootstrap for RunShell tests: the gateway captures this key once.
 // Import this module before any RunShell runtime/gateway module so the captured key matches.
+// Another test file of the same process may have loaded them already: scripts/test-deterministic.ts gives every
+// test that imports this module a process of its own. A plain `bun test <folder>` does not.
 import { createRunShellApprovalIssuer, RUNSHELL_APPROVAL_CALL, RUNSHELL_APPROVAL_RESULT, RUNSHELL_PUBLIC_KEY_ENV,
   type RunShellApprovalCall, type RunShellApprovalRequest } from '../tui-client/next-runshell-approval.js';
 export const testRunShellIssuer = createRunShellApprovalIssuer();
@@ -35,12 +37,15 @@ export function installTestRunShellHost(options: {
     else reply(call, decision);
     return true;
   };
-  return {
-    cards, held,
-    restore() {
-      (process as { send?: unknown }).send = oldSend;
-      if (connected) Object.defineProperty(process, 'connected', connected); else delete (process as { connected?: boolean }).connected;
-      if (oldSeat === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = oldSeat;
-    },
+  const restore = (): void => {
+    (process as { send?: unknown }).send = oldSend;
+    if (connected) Object.defineProperty(process, 'connected', connected); else delete (process as { connected?: boolean }).connected;
+    if (oldSeat === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = oldSeat;
   };
+  // Required here, not imported above: an import would load the gateway before the key is set.
+  if (!(require('./spawn-gateway.js') as typeof import('./spawn-gateway.js')).runShellGrantRouteAvailable()) {
+    restore();
+    throw new Error('No RunShell card can appear: another test loaded the RunShell code before this one set its key. Run this file alone, or through scripts/test-deterministic.ts.');
+  }
+  return { cards, held, restore };
 }

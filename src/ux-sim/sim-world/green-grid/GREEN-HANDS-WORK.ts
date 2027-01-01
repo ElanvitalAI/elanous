@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { commandHands } from '../../../kit/grid/green-command-live.js';
+import { cardsPath } from '../../../kit/grid/green-triage.js';
 import { conductorOverflowFleet } from '../../../kit/fleet-conductor/external-goal.js';
 import { liveDeps } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { closeEndedNeeds } from '../../../kit/grid/green-command-live.js';
@@ -62,7 +64,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{ id: 'GREEN-HAND
     // One scene, one goal. The goal holds the promise, the lines, the next step and the function around the line; the fleet takes it with its contract.
     const a = office('one'); a.cell('WALL'); a.card('WALL', 'scene'); await a.round(); await a.round(); const g = a.book().goals[0]!, text = a.goalText(g.id);
     assert.deepEqual([a.book().goals.map(x => [x.kind, x.cells]), a.w.calls.map(c => [c[0], c.at(-1)])], [[['scene', ['WALL']]], [['harness', 'WALL']]]);
-    for (const part of ['the wall of WALL is painted', 'nobody looks at the wall of WALL', `Where: ${FILE}:5`, 'compare the text of paint for WALL', '3: export function paint(color: string): string {', '5:   return `painted ${shade}`;', 'Not one old check line is taken out']) assert.ok(text.includes(part), `the goal has no «${part}»`);
+    for (const part of ['the wall of WALL is painted', 'nobody looks at the wall of WALL', `Where: ${FILE}:5`, 'compare the text of paint for WALL', '3: export function paint(color: string): string {', `5:   return 'painted \${shade}';`, 'Not one old check line is taken out']) assert.ok(text.includes(part), `the goal has no «${part}»`);
     assert.ok(!text.includes('1: export const other'), 'only the function around the line stands in the goal'); const parsed = contractFromDocument(text); assert.ok('value' in parsed && !parsed.incomplete && parsed.value.core[0]!.claim === 'the wall of WALL is painted');
     // A reader that points at much code: the text is cut, and the contract below it is still found.
     const wide = office('wide'), long = 'src/kit/long.ts'; wide.w.main = wide.commit({ [long]: Array.from({ length: 600 }, (_, i) => `  // line ${i} ${'x'.repeat(400)}`).join('\n') });
@@ -132,6 +134,48 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{ id: 'GREEN-HAND
       const observed = faults.book().told[id]?.no ?? ''; assert.ok(observed.includes(expected), `${id}: expected refusal quoting ${expected}; observed ${observed}`);
     }
     assert.equal(handsOn(faults.book(), 'policy'), 'lives', 'expected a policy-pinned changed number to be taken; observed refusal');
+    {
+    const ended = office('landed-words'); ended.cell('LAND-REPAIR-41-REST'); ended.card('LAND-REPAIR-41-REST', 'words'); ended.w.landed.add(41); await ended.round();
+    assert.deepEqual([ended.w.calls.length, ended.book().told['LAND-REPAIR-41-REST']?.no], [0, 'its pull request #41 already landed: it ends, it is not written again'], 'expected no goal and an ended notice; observed calls and notice');
+
+    // Run the command itself with live conductor ports: only GitHub's PR state is faked.
+    for (const [name, id, evidence, state] of [
+      ['closed-id', 'LAND-REPAIR-42-REST', '', 'CLOSED'],
+      ['closed-evidence', 'EVIDENCE-ONLY', 'Pull request #42 was closed without landing', 'CLOSED'],
+      ['merged-evidence', 'MERGED-ONLY', 'Pull request #42 was merged', 'MERGED'],
+    ] as const) {
+      const x = liveHq(ctx.universeRoot, name, { [id]: 'red' }, []);
+      x.board[0] = { ...x.board[0]!, evidence, contract: contractOf(id) };
+      const policy = x.facts.fresh().policy, at = x.q.w.now, calls: string[][] = [];
+      const sceneGh: NonNullable<Parameters<typeof liveDeps>[1]>['sceneGh'] = args => {
+        calls.push(args); assert.deepEqual(args, ['api', 'repos/{owner}/{repo}/pulls/42']);
+        return { ok: true, exitCode: 0, stdout: Buffer.from(JSON.stringify({ state: 'closed', merged: state === 'MERGED', draft: false, labels: [], changed_files: 1, head: { sha: 'a'.repeat(40), ref: 'work', repo: { full_name: 'a/b' } }, base: { ref: 'main', repo: { full_name: 'a/b' } } })), stderr: Buffer.alloc(0), maybeTruncated: false };
+      };
+      const fresh = () => liveDeps({ input: { vars: { stateRoot: x.home, seatState: x.home } } }, { policy: { ...policy, ship: { ...policy.ship, cwd: x.h.repo } }, sceneGh });
+      x.put(join(x.home, 'loop-agents/fleet-conductor/ledger.json'), JSON.stringify({ goals: {}, batches: {}, pregates: {} }));
+      x.put(join(x.home, 'loop-agents/grid/green-prepare.json'), JSON.stringify({ count: 0, bundles: [], cells: { [id]: { need: 'implement', why: 'waiting', mark: 'old', turns: 0, card: { verdict: 'words', body: 'green-hands', at: at - 1 } } }, people: {}, ready: [], stock: 0, needs: {}, cards: {}, idle: {} }));
+      x.put(cardsPath(x.home), JSON.stringify({ cell: id, verdict: 'words', depth: 'D3', at: [], why: 'rewrite', next: 'rewrite', body: 'green-hands', back: 0, sensitive: false, brain: 'scene', at_ms: at - 1, took_ms: 1, mark: 'old' }) + '\n');
+      const result = await x.round({ fresh, hands: o => commandHands(o, { root: x.home, repo: x.h.repo, stampRoot: x.h.stampRoot, now: () => x.q.w.now, spawn: () => { throw new Error('a words goal must not start'); } }) });
+      assert.equal(result.outcome, 'ok'); assert.equal(calls.length, 1, JSON.stringify(result));
+      assert.equal(readHandsBook(x.home).goals.length, 0);
+      assert.equal(readPrepareBook(x.home).cells[id]?.need, 'close', JSON.stringify(result));
+    }
+
+    // Number boundaries and citations tied to the clause they qualify.
+    const quant = contractOf('QUANT', 'The wall lasts 30 minutes');
+    const qc = { id: 'QUANT', status: 'yellow', contract: quant };
+    const qnext = { ...quant, core: quant.core.map(r => r.id === 'C1' ? { ...r, claim: 'The wall lasts 130 minutes' } : r) };
+    assert.match(newTextNo(qc, [{ id: 'QUANT', contract: qnext }], [], [qc]) ?? '', /30 minutes/u);
+    const multi = contractOf('MULTI'), oldMulti = { ...multi, edges: multi.edges.map(e => ({ ...e, case: 'It waits 30 minutes. It lasts 4 hours.' })) };
+    const newMulti = { ...multi, edges: multi.edges.map(e => ({ ...e, case: 'It waits 40 minutes per graphs/policies/wall.yaml#wait. It lasts longer.' })) };
+    const mc = { id: 'MULTI', status: 'yellow', contract: oldMulti };
+    assert.match(newTextNo(mc, [{ id: 'MULTI', contract: newMulti }], [], [mc]) ?? '', /4 hours/u);
+    const endedSensitive = office('ended-sensitive'); endedSensitive.cell('LAND-REPAIR-41'); endedSensitive.card('LAND-REPAIR-41', 'words', { sensitive: true }); endedSensitive.w.landed.add(41); await endedSensitive.round();
+    assert.equal(endedSensitive.book().goals.length, 0); assert.match(endedSensitive.book().told['LAND-REPAIR-41']?.no ?? '', /DIRECTOR/u);
+    const island = office('island'); island.cell('ISLAND'); island.w.board = island.w.board.map(c => ({ ...c, title: 'The island displays #41', evidence: '' })); island.card('ISLAND', 'words'); island.w.landed.add(41); await island.round();
+    assert.ok(island.book().goals.some(g => g.kind === 'text'));
+    }
+    {
     const tokenOld = contractOf('token', 'the worker waits 30 minutes');
     const tokenCell = { id: 'token', status: 'yellow', contract: tokenOld } as NamedCell;
     assert.match(newTextNo(tokenCell, [{ id: 'token', contract: contractOf('token', 'the worker waits 130 minutes') }], [], [tokenCell]) ?? '', /30 minutes/u);
@@ -147,7 +191,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{ id: 'GREEN-HAND
     const moved = { ...rewritten, core: [{ ...rewritten.core[0]!, claim: 'the worker starts; put back the repair and it fails; the wait is registered in the ledger' }, rewritten.core[1]!] };
     assert.match(newTextNo(splitCell, [{ id: 'rewrite', contract: moved }, { id: 'rewrite-part', contract: contractOf('rewrite-part', 'the extra brush waits 30 minutes') }], [], [splitCell]) ?? '', /30 minutes/u);
     const sensitive = office('sensitive-ended'); sensitive.cell('LAND-REPAIR-41-SENSITIVE'); sensitive.card('LAND-REPAIR-41-SENSITIVE', 'words', { sensitive: true }); sensitive.w.landed.add(41); await sensitive.round();
-    assert.deepEqual([sensitive.book().goals.length, sensitive.book().told['LAND-REPAIR-41-SENSITIVE']?.no], [0, 'DIRECTOR writes the text of a sensitive cell']);
+    assert.deepEqual([sensitive.book().goals.length, sensitive.book().told['LAND-REPAIR-41-SENSITIVE']?.no], [0, 'its pull request #41 already landed: it ends, it is not written again']);
     const island = office('island'); island.cell('island'); island.w.board = island.w.board.map(c => ({ ...c, title: 'The island displays #41' })); island.card('island', 'words'); island.w.landed.add(41); await island.round();
     assert.equal(island.book().goals.length, 1);
     const ended = office('landed-words'); ended.cell('LAND-REPAIR-41-REST'); ended.card('LAND-REPAIR-41-REST', 'words'); ended.w.landed.add(41); await ended.round();
@@ -184,6 +228,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{ id: 'GREEN-HAND
     assert.equal(Object.keys(readHandsBook(road.home).told).length, 2, JSON.stringify([roadLine, readHandsBook(road.home), readPrepareBook(road.home)]));
     assert.deepEqual(readHandsBook(road.home).goals, [], JSON.stringify(roadLine));
     assert.deepEqual(road.board.map(c => [c.id, readPrepareBook(road.home).cells[c.id]?.need]), [['LAND-REPAIR-42-REST', 'close'], ['evidence-only', 'close']], JSON.stringify([roadLine, readHandsBook(road.home), readPrepareBook(road.home), sent]));
+    }
 
     // A split: the parts that are not done get their own cells first, then the old one gives them away.
     const d = office('split'), whole = contractOf('big'), part = (n: number, title: string): string => `# title: ${title}\n${JSON.stringify({ ...contractOf('big'), core: [whole.core[n]!], edges: [{ ...whole.edges[0]!, case: `edge of part ${n}` }], universe: [{ ...whole.universe![0]!, event: `event of part ${n}` }] })}`; d.cell('big'); d.card('big', 'split'); await d.round(); await d.round();

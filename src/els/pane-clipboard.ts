@@ -48,10 +48,12 @@ export function createOsc52Scanner(): { feed: (chunk: string) => string[] } {
         const data = semi < 0 ? '' : payload.slice(semi + 1);
         if (!data || !BASE64.test(data)) continue;              // a read (?), an empty clear or not base64: nothing to copy
         // Canonical base64 only (padded, or unpadded): a lenient decode of a bad padding (`YQ=`) would copy the wrong text.
-        const bytes = Buffer.from(data, 'base64');
-        const canonical = bytes.toString('base64');
-        if (canonical !== data && canonical.replace(/=+$/, '') !== data) continue;
-        const decoded = bytes.toString('utf8');
+        let decoded: string;                                      // atob, not Buffer: the terminal of the app reads the same writes in a page
+        try {
+          const bytes = atob(data);
+          if (btoa(bytes).replace(/=+$/, '') !== data.replace(/=+$/, '')) continue;
+          decoded = new TextDecoder('utf-8', { ignoreBOM: true }).decode(Uint8Array.from(bytes, (letter) => letter.charCodeAt(0)));
+        } catch { continue; }
         if (decoded) out.push(decoded);
       }
     },

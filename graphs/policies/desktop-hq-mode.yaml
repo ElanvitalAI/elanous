@@ -2,23 +2,39 @@ schema: 1
 # HQ-MODE-BY-COMPANY-ACCOUNT — the desktop app's «Headquarters» view. No address, company or person is written here: the member
 # server names the address, and the headquarters itself decides who gets in.
 door: { path: /hq/operator/session, client_header: x-elanous-desktop, client: hq }
-timeouts: { door_ms: 15000, lookup_ms: 4000, leave_ms: 2500 }
+# `press_ms`: a press on one of its chats asks first whether that computer answers at all, and says after this long that it is off.
+timeouts: { door_ms: 15000, lookup_ms: 4000, leave_ms: 2500, press_ms: 4000 }
 # Ask for a new token this long before the old one ends.
 renew_before_ms: 300000
 max_session_ms: 43200000
 role_recheck_ms: 60000
+# The headquarters named this computer one of the owner's own. Every check costs a ticket of the member server and a token that is given back at
+# once, and each way in asks anew anyhow: once a minute was 1,440 of them a day (measured on 1 January 2027).
+own_recheck_ms: 900000
 bar_height_px: 38
+# A sentence about a press that is for the computer in front stays this long.
+note_ms: 9000
+# CHATS-HQ-CHATS-IN-MAC-LIST — the headquarters' chats in the list of this computer, asked for only while the window is in front.
+# The token is the one of the check above: kept until the next check instead of being given back at once.
+list: { path: /v1/sessions/store, rows: 30, every_ms: 15000, timeout_ms: 8000 }
 words:
   en:
-    enter: Switch to headquarters
-    leave: Back to my computer
+    leave: Back to this computer
     here_hq: Headquarters
-    here_mine: My computer
     connecting: Connecting to headquarters…
-    lost: "Headquarters does not answer. Check that Tailscale is on, then try again."
+    lost: "Headquarters does not answer. Work there goes on, and this window connects again by itself. If it takes long, see whether Tailscale is on."
     ended: "The headquarters session has ended. Open it again to go on."
     again: Try again
+    stays_here: "The browser, screen control and vault stay on this computer. They do not work from the headquarters page."
+    folder_here: "The folder window shows only the folders of this computer, so it was not opened. A new project at headquarters starts with a name."
+    off_title: That computer is off
+    off_seen: "It answered last at {when}."
+    off_next: "This chat opens by itself when the computer is back."
+    net_title: Headquarters cannot be reached from here
     close: Close
+    time_up_title: Headquarters was closed
+    time_up: "One sign-in lasts 12 hours, and they are over. What runs at headquarters goes on. Open it again to see it."
+    open_again: Open again
     refused_title: Headquarters did not open
     signed-out: "Sign in with your company account first (File › Sign in to Elanous)."
     not-operator: "This account does not run the headquarters. Ask your company's administrator."
@@ -31,15 +47,22 @@ words:
     busy: "Too many tries. Wait a minute, then try again."
     member: "The Elanous account server does not answer. Try again in a moment."
   ko:
-    enter: 본부로 전환
-    leave: 내 컴퓨터로
+    leave: 이 컴퓨터로
     here_hq: 본부
-    here_mine: 내 컴퓨터
     connecting: 본부에 연결하는 중…
-    lost: "본부가 대답하지 않아요. Tailscale 이 켜져 있는지 보고 다시 해 주세요."
+    lost: "본부가 대답하지 않아요. 일은 본부에서 계속 돌고, 이 창은 스스로 다시 연결합니다. 오래 걸리면 Tailscale 이 켜져 있는지 봐 주세요."
     ended: "본부 연결이 끝났어요. 다시 열어 주세요."
     again: 다시 하기
+    stays_here: "브라우저, 화면 조작, 금고는 이 컴퓨터에 있어요. 본부 화면에서는 쓸 수 없어요."
+    folder_here: "폴더 창에는 이 컴퓨터의 폴더만 나와서 열지 않았어요. 본부에서 새 프로젝트는 이름을 적어 시작할 수 있어요."
+    off_title: 그 컴퓨터는 꺼져 있어요
+    off_seen: "마지막으로 켜져 있던 때는 {when}이에요."
+    off_next: "컴퓨터가 켜지면 이 대화가 저절로 열려요."
+    net_title: 여기서는 본부에 닿지 않아요
     close: 닫기
+    time_up_title: 본부 화면을 닫았어요
+    time_up: "한 번 로그인하면 12시간 동안 열려 있어요. 본부에서 도는 일은 그대로 이어지고 있어요. 다시 열면 보여요."
+    open_again: 다시 열기
     refused_title: 본부를 열지 못했어요
     signed-out: "먼저 회사 계정으로 로그인해 주세요 (파일 › 엘라누스 로그인)."
     not-operator: "이 계정은 본부 운영자가 아니에요. 회사 관리자에게 물어봐 주세요."

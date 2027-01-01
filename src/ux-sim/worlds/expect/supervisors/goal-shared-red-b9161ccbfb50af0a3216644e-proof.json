@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-B9161CCBFB50AF0A3216644E-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Rehearsals cut the named usable commit or the tip and retain unrelated changes."
+    }
+  }
+}

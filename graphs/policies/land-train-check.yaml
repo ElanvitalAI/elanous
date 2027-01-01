@@ -19,6 +19,8 @@ check:
   # TRAIN-BUNDLE-FIRST: a red shard whose output matches one of these is a host / infra fact → unmeasured (re-hosted · the bundle
   # stays), never a red that splits the train (12-07: «host fails most shards» 8 · SIGTERM «Polite quit» kills · ssh drops).
   infra_red:
+    # These refusals describe the checking server, not a PR's content.
+    - '[Nn]o GitHub login|[Nn]o room for a type check'
     - '(?:[Pp]reflight|PREFLIGHT).*(?:died|crash|aborted|segmentation fault)|Segmentation fault|SIGSEGV|reason=(?:process-terminated|no-result)'
     - 'node-pty|pty\.node|ERR_DLOPEN_FAILED|NODE_MODULE_VERSION|native (?:module|binding)|Cannot find module .*\.node'
     - '\brc=(?:124|128)\b|(?<!test )[Tt]imed out|\b[Tt]imeout(?=$|[\s:,])|[Dd]isk (?:full|quota exceeded)'

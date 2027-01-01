@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-AUDITOR-ORGAN-PR-LEAD-INEFFECTIVE-KPI-2612292317": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Replays the three supplied pr-lead audit observations and proves serveQueue isolates a held PR, lets unrelated PRs land, expires the hold after holdBackoffSec, and preserves the failure signal."
+    }
+  }
+}

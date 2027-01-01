@@ -1,0 +1,4 @@
+schema: 1
+world: ops
+scenarios:
+  - { id: STANDBY-COPY-CARRIES-THE-BOARD, module: src/ux-sim/sim-world/ops/standby-copy-carries-the-board.ts, tools: [bash, rsync, python3] }

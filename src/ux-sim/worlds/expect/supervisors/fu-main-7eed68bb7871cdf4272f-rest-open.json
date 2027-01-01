@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-7EED68BB7871CDF4272F-REST-OPEN": {
+      "expect": "green",
+      "reason": "Run the named bridge failure and all existing auth recovery tests through the shipped readiness entry.",
+      "greenSince": "FU-MAIN-7EED68BB7871CDF4272F-REST-OPEN"
+    }
+  }
+}

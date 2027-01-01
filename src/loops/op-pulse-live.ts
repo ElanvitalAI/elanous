@@ -13,8 +13,9 @@ import { dirname, join } from 'node:path';
 import { elanousCliArgv, installedBin } from '../instance/cli-bin.js';
 import { median, type PulseMeasure, type SpaceMeasure } from './op-pulse.js';
 import type { PulseExtra, PulseProbes } from './op-pulse-run.js';
-import type { BurstLaunch } from './op-pulse-burst.js';
+import type { BurstLaunch, BurstLane } from './op-pulse-burst.js';
 import type { BurstActuatorPolicy, BurstActuators, BurstUnit } from './op-pulse-burst-actuate.js';
+import { appendSpotLaunchRequest, coalesceSpotLaunchRequests, readSpotLaunchRequests, spotLaunchRequestId } from '../kit/res-organs/world-rows-live.js';
 import { UNBOUNDED, type StepBudget } from './step-budget.js';
 
 const short = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 80);
@@ -315,21 +316,22 @@ export function liveBurstActuators(policy: BurstActuatorPolicy, options?: (Burst
     };
   }
   const vm = policy.lanes.vm;
-  if (vm.door === 'hosts-start') {
-    up.vm = async ({ count, state }) => {
-      const started = new Set(state.launches.filter(l => l.lane === 'vm' && !l.closedAt).map(l => l.id));
-      const units: BurstUnit[] = []; const failed: string[] = [];
-      const { paidHostsFor, newWorkHold } = ports ?? await import('../kit/resource-facts/route.js');
-      for (const host of paidHostsFor('burst').filter(h => !started.has(h))) {
-        if (units.length >= count) break;
-        const hold = newWorkHold(host);
-        if (hold) { failed.push(`${host} (newWorkHold: ${hold})`); continue; }
-        const [bin, ...pre] = elanousCliArgv();
-        const r = ports ? ports.start(host, vm.timeoutSec! * 1000) : spawnSync(bin!, [...pre, 'hosts', 'start', host], { encoding: 'utf8', timeout: vm.timeoutSec! * 1000 }); // Source: the cost-ledger VM door · timeout from the policy
-        if (r.status === 0) units.push({ id: host, host }); else failed.push(`${host} exit ${r.status}`);
-      }
-      return { units, ...(failed.length ? { note: `hosts start failed: ${failed.join(', ')}` } : {}) };
-    };
+  // The pulse and fleet conductor are demand doors only. They append a request
+  // row; guardian-spot-workers is the only graph allowed to consume it and
+  // launch a spot VM. This also coalesces simultaneous asks into one decision.
+  const requestSpot = async (lane: BurstLane, count: number, now: Date, why: string): Promise<{ units: BurstUnit[]; note?: string }> => {
+    const { resRoot } = await import('../res-graphs/burst.js');
+    const root = resRoot(input?.seatState ?? process.env.ELANOUS_SEAT_STATE ?? '');
+    const at = now.toISOString();
+    const until = new Date(now.getTime() + 30 * 60_000).toISOString();
+    const source = lane === 'vm' ? 'op-pulse' : `op-pulse:${lane}`;
+    appendSpotLaunchRequest(root, { id: spotLaunchRequestId(source, at), at, source, extra: count, why, until });
+    const chosen = coalesceSpotLaunchRequests(readSpotLaunchRequests(root, now));
+    return { units: chosen ? [{ id: chosen.id }] : [], note: 'spot request row written; guardian-spot-workers owns launch' };
+  };
+  if (policy.lanes.vm.door === 'hosts-start') {
+    // A VM lane never starts a host here. The spot graph is the sole spot VM door.
+    up.vm = ({ count, now }) => requestSpot('vm', count, now, 'OP burst VM capacity request');
   }
   if (policy.lanes.pregate.door === 'pregate-submit' && input) {
     up.pregate = async ({ count, now }) => {

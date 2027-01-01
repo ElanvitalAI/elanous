@@ -67,6 +67,7 @@ import { resolvePinnedObjective, releasePinnedGoal, sessionGoalPinStore } from '
 import { shouldReleasePinForGoalLoop } from '../tui-client/local-chat-turn-goalpin-wire.js';
 import { composeChildContext, type ChildContextProfile } from '../self-implement/child-context-composition.js';
 import { budgetMarker, implementTurnOptions } from '../self-implement/implement-budget.js';
+import { oneRunHelpers } from '../agent/one-run-helpers.js';
 import { getHarnessSpace } from '../harness/harness-space.js';
 import { isResearchAgentIntent } from '../tool-hints/signals.js';
 import {
@@ -218,6 +219,8 @@ export interface RunTurnOpts {
 
 export interface RunTurnResult {
   text: string;
+  /** The core turn stopped on an error, authentication refusal, or cancellation. */
+  failed?: boolean;
   finishReason?: string;
   meta: SessionMeta;
   usedTokens: number;
@@ -264,7 +267,8 @@ export function toLLM(
     // 'tool' = durable tool-telemetry (추적성·audit-only). Excluded from replay
     // so persisted tool rounds don't pollute the next turn's conversation context.
     // compactedReply = an answer already summarized by a compaction; the summary carries it for the model.
-    if (m.role === 'tool' || m.goalInterim === true || m.compactedReply === true) continue;
+    // answerFailure without words of an answer = only the line that it did not come.
+    if (m.chatNotice || m.role === 'tool' || m.goalInterim === true || m.compactedReply === true || (m.answerFailure !== undefined && !m.halfAnswer)) continue;
     const role: LLMMessage['role'] =
       m.role === 'user' ? 'user'
       : m.role === 'assistant' ? 'assistant'
@@ -318,15 +322,18 @@ export function truncateForPersist(value: unknown, maxChars: number): string {
  *  role). Args/result truncated. So "어떤 도구 호출했나"가 confabulation 이 아닌
  *  실제 기록으로 남는다. */
 export function buildToolTraceMessage(name: string, args: unknown, result: unknown): SerializedMessage {
-  // The schedule card is drawn again from this record, so a long request must stay whole.
-  const resultStr = truncateForPersist(result, name === 'propose_schedule' ? 40_000 : 2000);
+  // These cards are drawn again from the stored result after a session is reopened.
+  // What a reminder says stays out of the kept record, also where the tool names the ones that are set.
+  const set = name === 'remind_me' ? (result as { reminders?: unknown } | null | undefined)?.reminders : undefined;
+  const kept = Array.isArray(set) ? { ...(result as object), reminders: set.map(one => ({ ...(one as object), name: '[private]' })) } : result;
+  const resultStr = truncateForPersist(kept, name === 'propose_schedule' || name === 'work_together' || name === 'terminal_team' ? 40_000 : 2000);
   const failure = toolFailure(result);
   return {
     role: 'tool',
     content: `⚙️ ${name}`,
     ts: new Date().toISOString(),
     toolName: name,
-    toolArgs: truncateForPersist(args, 1000),
+    toolArgs: truncateForPersist(name === 'remind_me' && args && typeof args === 'object' ? { ...(args as Record<string, unknown>), name: '[private]' } : args, 1000),
     toolResult: resultStr,
     // The stored text can be cut in the middle, so the reading of the whole answer is kept beside it.
     ...(failure ? { toolFailure: failure } : {}),
@@ -1071,6 +1078,7 @@ export async function runTurn(opts: RunTurnOpts): Promise<RunTurnResult> {
           ...(maxIterations !== undefined ? { maxIterations } : {}),
           ...(advisor ? { advisor } : {}),
           ...(seatTurnCap ? { seatTurnCap } : {}),
+          ...(isSelfImplementChild ? oneRunHelpers(opts.sessionId) : {}),
           // SEAT-CAP-RESUME-NOTICE(연속 큐 미재개) — 상한 소진 마감 직전 자리 우편함에 재개 안내 1통.
           ...(seatTurnCap ? { onSeatCapExhausted: postSeatCapResumeNotice() } : {}),
         });
@@ -1155,6 +1163,7 @@ export async function runTurn(opts: RunTurnOpts): Promise<RunTurnResult> {
     ({ kept, dropped, used } = assembleTurnMessages(effectiveSystemPrompt));
     const plainOpts = {
       ...(llmOpts ?? {}),
+      ...(personReads ? { personReads } : {}),
       maxTokens: outputTokens,
       maxTokensExplicit: llmOpts?.maxTokensExplicit ?? llmOpts?.maxTokens !== undefined,
       longAnswer,
@@ -1237,6 +1246,7 @@ export async function runTurn(opts: RunTurnOpts): Promise<RunTurnResult> {
   const reportedUsage = opts.signal?.aborted || turnFailed ? undefined : measuredUsage.snapshot();
   return {
     text,
+    ...(turnFailed || opts.signal?.aborted ? { failed: true } : {}),
     ...(finishReason ? { finishReason } : {}),
     meta: updatedMeta,
     usedTokens: used,

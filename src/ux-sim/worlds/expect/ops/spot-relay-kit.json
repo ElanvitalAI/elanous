@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-RELAY-KIT": {
+      "expect": "green",
+      "reason": "The mission uses the onboarded URL for tool and final turns.",
+      "greenSince": "2026-12-21 SPOT-RELAY-KIT"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-67183-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01 GOAL-LAND-REPAIR-67183-PROOF",
+      "reason": "Release boards open as the drawing on the shipped entry."
+    }
+  }
+}

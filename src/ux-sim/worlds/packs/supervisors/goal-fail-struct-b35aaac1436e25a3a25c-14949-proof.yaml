@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-FAIL-STRUCT-B35AAAC1436E25A3A25C-14949-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-fail-struct-b35aaac1436e25a3a25c-14949-proof.ts

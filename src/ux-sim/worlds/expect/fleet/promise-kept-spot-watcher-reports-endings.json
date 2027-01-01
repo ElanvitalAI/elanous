@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PROMISE-KEPT-SPOT-WATCHER-REPORTS-ENDINGS": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The shipped conductor pull records watcher endings with the last checkpoint, repeats by deterministic event id, and the shipped park entry remains guarded."
+    }
+  }
+}

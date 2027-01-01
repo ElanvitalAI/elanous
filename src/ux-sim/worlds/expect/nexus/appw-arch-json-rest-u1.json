@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"nexus/APPW-ARCH-JSON-REST-U1":{"expect":"green","greenSince":"2026-12-30","reason":"The real planning graph retains its architecture requirements and the documented default booking plan specifies flows, screens, data and APIs."}}}

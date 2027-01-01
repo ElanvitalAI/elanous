@@ -309,7 +309,10 @@ actions:
 
     expect(errors).toEqual([]);
     expect(process.exitCode).toBe(0);
-    expect(JSON.parse(output.pop()!)).toMatchObject({ runCount: 0, coverageBasis: 'assembled-device-source-modules' });
+    const report = JSON.parse(output.pop()!);
+    expect(report).toMatchObject({ runCount: 0, coverageBasis: 'assembled-device-source-modules' });
+    expect(report.missingDevices.length).toBeGreaterThan(0);
+    expect(report.missingDevices.every((row: { state: string; boundary: string }) => row.state === 'missing' && row.boundary.startsWith('Uncovered simulation code path: '))).toBe(true);
     expect(listMockDeviceRequests().length).toBeGreaterThan(0);
   });
 

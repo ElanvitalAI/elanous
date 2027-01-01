@@ -26,15 +26,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{ id: 'OPS-VALUE-
   const table = async (nowMs: number) => { let said = ''; const land = new Command('land').exitOverride(); registerLandTrainCommand(land, {
     paths: () => livePaths(env), env, github: { listPrs: async () => [], prNow: async () => null, heads: () => new Map(), head: () => null, view: () => ({ ok: false, stdout: Buffer.from('') }) }, now: () => nowMs, print: l => { said += l; } }); await land.parseAsync(['train', 'status'], { from: 'user' }); return said; };
   try {
-    await put('28', end); const early = audit(end - 7 * HOUR);
-    shut = true; const closed = audit(end - 6 * HOUR); shut = false;
-    const told = audit(end - 5 * HOUR), again = audit(end - 4 * HOUR), before = await table(end - HOUR), after = await table(end + 2 * HOUR), old = await table(end + 30 * HOUR);
+    await put('28', end); const early = audit(end - 25 * HOUR);
+    shut = true; const closed = audit(end - 24 * HOUR); shut = false;
+    const told = audit(end - 23 * HOUR), again = audit(end - 22 * HOUR), before = await table(end - HOUR), after = await table(end + 2 * HOUR), old = await table(end + 30 * HOUR);
     const row = showRows({ stateRoot, now: new Date(end + 2 * HOUR) }).rows.find(r => r.key === KEY)!, first = letters()[0] ?? '';
     await put('8', end); const same = audit(end - 2 * HOUR);           // the default itself: nothing goes back
     await put('16', end); const missed = audit(end + HOUR / 2);         // the hour before was missed: it is told that it went back
-    const got = { early, closed, told, again, same, missed, first: first.slice(0, 200), went: letters().some(l => l.includes('went back from 16 to its default 8')), before: before.includes(KEY), after: after.includes(`${KEY} went back to its default 8 at 2099-01-01T20:00:00.000Z (was 28)`), old: old.includes(KEY), source: row.source, effective: row.effective };
+    const got = { early, closed, told, again, same, missed, first: first.slice(0, 400), went: letters().some(l => l.includes(`${KEY} = 16 · ended 2099-01-01T20:00:00.000Z · it went to 8 by itself`)), before: before.includes(KEY), after: after.includes(`${KEY} went back to its default 8 at 2099-01-01T20:00:00.000Z (was 28)`), old: old.includes(KEY), source: row.source, effective: row.effective };
     recorder.event('ops-value.last-call', got);
-    return early === 0 && closed === 0 && told === 1 && again === 1 && same === 1 && missed === 2 && got.went && /goes back from 28 to its default 8 at 2099-01-01T20:00/.test(first) && !got.before && got.after && !got.old && row.source === 'expired' && row.effective === 8
+    return early === 0 && closed === 0 && told === 1 && again === 1 && same === 1 && missed === 2 && got.went && /= 28 · ends 2099-01-01T20:00:00.000Z · it goes to 8 by itself/.test(first) && !got.before && got.after && !got.old && row.source === 'expired' && row.effective === 8
       ? { ok: true } : { ok: false, reason: 'a value fell back to its default without a word', diff: JSON.stringify(got) };
   } finally { store.close(); if (previous === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = previous;
     if (source === undefined) delete process.env.ELANOUS_STATE_DIR_SOURCE; else process.env.ELANOUS_STATE_DIR_SOURCE = source; resetOpsValuesMemo(); }

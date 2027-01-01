@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-C14898A4-24200-1-PROOF": {
+      "expect": "green",
+      "reason": "Worktree completion reports its selected delivery path without asserting that HQ shipped it.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

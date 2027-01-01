@@ -16,9 +16,13 @@ export const SHARED_BY_ALL_SCENES: ReadonlySet<string> = new Set(['src/ux-sim/si
 type Row = { readonly v: 1; readonly at: string } & (
   | { readonly kind: 'signed'; readonly cell: string; readonly version: string; /** the main it was signed on, and the main its proof ran on */ readonly main: string; readonly proven: string }
   | { readonly kind: 'settled'; readonly cell: string; readonly signedAt: string; readonly outcome: 'green' | 'red' | 'late' | 'not-signed' }
-  | { readonly kind: 'closed'; readonly mark: string; readonly red: number; readonly of: number });
+  | { readonly kind: 'closed'; readonly mark: string; readonly red: number; readonly of: number }
+  /** signed by the pull request's own receipt: one run on main is ordered behind it. It blocks nothing and takes nothing back */
+  | { readonly kind: 'behind'; readonly cell: string; readonly version: string; readonly main: string }
+  | { readonly kind: 'behind-said'; readonly cell: string; readonly signedAt: string; readonly outcome: 'green' | 'red' | 'not-measured' | 'not-signed' });
 export type Loan = Extract<Row, { kind: 'signed' }>;
-export interface Loans { readonly open: readonly Loan[]; /** the mark of the row that closed this road */ readonly closed?: string; readonly red: number; readonly checked: number }
+export type Behind = Extract<Row, { kind: 'behind' }>;
+export interface Loans { readonly open: readonly Loan[]; /** the mark of the row that closed this road */ readonly closed?: string; readonly red: number; readonly checked: number; /** runs on main ordered behind a signature, not answered yet */ readonly behind: readonly Behind[] }
 
 const file = (root: string): string => join(root, 'undo-records', 'signed-without-a-run.jsonl');
 const write = (root: string, row: Row): void => { mkdirSync(join(root, 'undo-records'), { recursive: true, mode: 0o700 }); appendFileSync(file(root), JSON.stringify(sealRecord(root, row)) + '\n', { mode: 0o600 }); };
@@ -29,12 +33,33 @@ export function readLoans(root: string): Loans {
   const lines = text.split('\n').filter(Boolean).map(line => JSON.parse(line) as Row), rows = sealedOnly(root, lines);
   if (rows.unsealed) throw new Error(`${rows.unsealed} line(s) without a seal`);
   const key = (cell: string, at: string): string => `${cell} ${at}`, settled = new Map<string, Extract<Row, { kind: 'settled' }>>();
+  const answered = new Set<string>();
   let closed: string | undefined, from = '';
-  for (const row of rows.records) if (row.kind === 'settled') settled.set(key(row.cell, row.signedAt), row); else if (row.kind === 'closed') { closed = row.mark; from = row.at; }
+  for (const row of rows.records) if (row.kind === 'behind-said') answered.add(key(row.cell, row.signedAt)); else if (row.kind === 'settled') settled.set(key(row.cell, row.signedAt), row); else if (row.kind === 'closed') { closed = row.mark; from = row.at; }
   const checked = [...settled.values()].filter(row => row.at > from && (row.outcome === 'green' || row.outcome === 'red')).slice(-OF);
-  return { open: rows.records.filter((row): row is Loan & { seal: string } => row.kind === 'signed' && !settled.has(key(row.cell, row.at))), ...(closed ? { closed } : {}), red: checked.filter(row => row.outcome === 'red').length, checked: checked.length };
+  return { open: rows.records.filter((row): row is Loan & { seal: string } => row.kind === 'signed' && !settled.has(key(row.cell, row.at))), ...(closed ? { closed } : {}), red: checked.filter(row => row.outcome === 'red').length, checked: checked.length,
+    behind: rows.records.filter((row): row is Behind & { seal: string } => row.kind === 'behind' && !answered.has(key(row.cell, row.at))) };
 }
 export const lend = (root: string, loan: Omit<Loan, 'v' | 'kind'>): void => write(root, { v: 1, kind: 'signed', ...loan });
+
+export const orderBehind = (root: string, row: Omit<Behind, 'v' | 'kind'>): void => write(root, { v: 1, kind: 'behind', ...row });
+export const BEHIND_MS = 24 * 60 * 60_000; // not-policy: an answer about a day-old signature says nothing the nightly run of main does not say
+
+/** One pass over the runs behind signatures. The green stays in every case: a red opens a repair, and no answer in a day is written down as «not measured». */
+export function settleBehind(p: { readonly root: string; readonly now: Date; readonly status: (cell: string, version: string) => string | undefined;
+  readonly ran: (cell: string, since: string, main: string) => 'green' | 'red' | undefined; /** opens the repair; throws when it could not */ readonly repair: (cell: string) => void }): { red: string[]; green: string[]; unmeasured: string[]; errors: string[] } {
+  const out = { red: [] as string[], green: [] as string[], unmeasured: [] as string[], errors: [] as string[] };
+  for (const row of readLoans(p.root).behind) try {
+    const said = p.ran(row.cell, row.at, row.main), age = +p.now - Date.parse(row.at);
+    if (!said && age < SIGNING_MS) continue;
+    const outcome = p.status(row.cell, row.version) !== 'green' ? 'not-signed' : said ?? (age >= BEHIND_MS ? 'not-measured' : undefined);
+    if (!outcome) continue;
+    if (outcome === 'red') p.repair(row.cell);
+    write(p.root, { v: 1, kind: 'behind-said', at: p.now.toISOString(), cell: row.cell, signedAt: row.at, outcome });
+    if (outcome !== 'not-signed') out[outcome === 'not-measured' ? 'unmeasured' : outcome].push(row.cell);
+  } catch (e) { out.errors.push(`${row.cell}: ${e instanceof Error ? e.message : String(e)}`); } // stays open, the next pass tries again
+  return out;
+}
 
 export interface Settling {
   readonly root: string; readonly now: Date; readonly version: string;

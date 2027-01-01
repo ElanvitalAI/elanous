@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LEASE-REVOKE-PENDING-STOPS-RENEW
+    module: src/ux-sim/sim-world/supervisors/lease-revoke-pending-stops-renew.ts

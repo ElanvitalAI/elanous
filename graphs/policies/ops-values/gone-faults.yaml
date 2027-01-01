@@ -1,0 +1,4 @@
+keys:
+  # The loop that reads old red tests of main on two servers. The desk starts its runs only in free room, behind the landing checks.
+  gone-faults.yaml#files_per_round: { type: int, min: 1, max: 60, owner: DSP, reach: headquarters }
+  gone-faults.yaml#runs_per_day: { type: int, min: 2, max: 4000, owner: DSP, reach: headquarters }

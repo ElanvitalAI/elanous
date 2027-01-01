@@ -1,0 +1,22 @@
+{
+  "type": "document",
+  "id": "sign-in",
+  "vendor": "gcp",
+  "title": "로그인과 사람 구별",
+  "source": "https://docs.cloud.google.com/identity-platform/docs/product-comparison",
+  "sources": [
+    {
+      "url": "https://docs.cloud.google.com/identity-platform/docs/product-comparison",
+      "read": "2026-12-29T19:00:48Z"
+    },
+    {
+      "url": "https://docs.cloud.google.com/iap/docs/concepts-overview",
+      "read": "2026-12-29T18:54:33Z"
+    },
+    {
+      "url": "https://cloud.google.com/identity-platform/pricing",
+      "read": "2026-12-29T19:02:57Z"
+    }
+  ],
+  "body": "필요: 누가 쓰는지 알고, 남의 것을 보지 못하게 한다.\n내 컴퓨터: 나 혼자나 가족이면 연결 주소의 로그인으로 충분하다. 여러 사람이면 검증된 로그인 부품을 앱에 넣는다.\nGoogle Cloud: 손님용 앱은 Identity Platform(Firebase 로그인의 확장판: 두 단계 확인과 가동 약속이 더해짐). 직원만 쓰는 화면은 앞에 Identity-Aware Proxy.\n고르는 기준: 손님인가 직원인가. 두 단계 확인이나 가동 약속이 요구되는가.\n비용을 움직이는 것: 한 달에 실제 로그인한 사람 수, 문자 확인 횟수.\n자주 틀리는 것: 로그인했다는 것과 볼 권한이 있다는 것을 같게 본다: 줄마다 주인을 확인한다. 비밀번호를 직접 만들어 저장한다. 앞의 문만 믿고 뒤에서 바로 들어오는 길을 열어 둔다.\n되돌아오기: 사람 목록과 고유 번호를 내보낼 수 있는지 먼저 본다. 비밀번호는 다시 정하게 될 수 있다.\n결정과 반증: 쓰는 사람이 정해져 있고 적으면 따로 두지 않는다."
+}

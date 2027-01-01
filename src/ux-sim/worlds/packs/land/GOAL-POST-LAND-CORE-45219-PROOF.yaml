@@ -1,0 +1,23 @@
+schema: 1
+world: land
+scenarios:
+  - id: GOAL-POST-LAND-CORE-45219-PROOF
+    module: src/ux-sim/sim-world/land/GOAL-POST-LAND-CORE-45219-PROOF.ts
+fixture:
+  apps/pwa/src/entry.ts: |
+    import '../../../src/direct.js';
+    import './test-devices/reached';
+    import '../../../src/allowed';
+    import type { Unused } from '../../../src/type-only.js';
+    import './local.js';
+  apps/pwa/src/test-devices/reached.ts: |
+    import '../../../../src/reached.js';
+  apps/pwa/src/test-devices/unreached.ts: |
+    import '../../../../src/unreached.js';
+  apps/pwa/src/local.ts: 'export {};'
+  src/direct.ts: 'export {};'
+  src/reached.ts: "import './transitive.js';"
+  src/transitive.ts: 'export {};'
+  src/allowed.ts: 'export {};'
+  src/type-only.ts: 'export interface Unused {}'
+  src/unreached.ts: 'export {};'

@@ -1,0 +1,16 @@
+{
+  "about": "Made-up keys. The device is the crypto_kx client. deviceSeed is the crypto_kx seed; deviceSk is the X25519 secret key made from it (BLAKE2b-256 of the seed). A frame = 8 bytes counter, big-endian, from 0 for each direction, then XChaCha20-Poly1305 (IETF); the nonce is 16 zero bytes and the counter; the counter is also the additional data. rx || tx of the device = BLAKE2b-512(shared point || device pk || Elanous pk): the device receives with the first 32 bytes and sends with the last 32.",
+  "deviceSeed": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
+  "deviceSk": "RB7cVs68jihdAiZ6plCBnxWt17Bu+bQbJpASjc5lWSQ=",
+  "devicePk": "V/VqXxmCx2LDcpGk7IhQ+5TYOhcaZ8nTJv9TxpmOSCU=",
+  "elanousSk": "Ygk82Szv0by1l8gq06jxT5kF0wspgQio2j7LxnLPuNw=",
+  "elanousPk": "ICQ8L6ck70DN0KUY3VRuBbkUytBltOijlYB5CAqsZgc=",
+  "nd": "oKGio6SlpqeoqaqrrK2urw==",
+  "ns": "yMnKy8zNzs/Q0dLT1NXW1w==",
+  "commit": "gVGN6fZCsU+ZumCKwmmHxoRuGy37NviRdYZhPEIOFfk=",
+  "digits": "569782",
+  "firstUp": "{\"k\":\"hello\",\"kind\":\"appletv\",\"name\":\"거실\",\"n\":\"oKGio6SlpqeoqaqrrK2urw==\"}",
+  "firstUpSealed": "AAAAAAAAAAAiByr3y29d5zYWgkMy2EaUvNIxFfB53q5NU6vti40iRESoadS40kfiHO1sicwNtTYWZhQA4D3JQy1ILFZi07WYY2fvvVLqBqxnsh2lu8nT8YjPngwGPEC42I3jVTM=",
+  "firstDown": "{\"k\":\"wait\",\"until\":1798000000000}",
+  "firstDownSealed": "AAAAAAAAAAAN/nO5YKC4BLnjGwVYmECvKmTWR6VyfWJF0e20ICX7yD2u/yOsHedeBsUty3y7lNYg/g=="
+}

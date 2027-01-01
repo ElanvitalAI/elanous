@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: QUALITY-BOARD-IN-WEAVE
+    module: src/ux-sim/sim-world/fleet/quality-board-in-weave.ts

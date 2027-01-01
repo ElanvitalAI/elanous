@@ -2,11 +2,15 @@
 import { useEffect, useState } from 'react';
 import { messagesEn as text } from '../../../../../src/expression/i18n/messages.en';
 import { useDaemon } from '@/components/providers/DaemonProvider';
+import { Button } from '@/components/ui/button';
+import { useKorean, useWords } from '@/lib/screen-words';
 import { chatCardLabel } from '../../../../../src/domains/chat-card';
 import type { FleetViewModel } from '../../../../../src/domains/fleet-view';
 import { GraphRunTabPanel } from '../views/GraphRunView';
 
 export function FleetUtility() {
+  const t = useWords();
+  const language = useKorean() ? 'ko' : 'en';
   const { client } = useDaemon();
   const [model, setModel] = useState<FleetViewModel | null>(null);
   const [error, setError] = useState(false);
@@ -27,9 +31,9 @@ export function FleetUtility() {
     void load();
     return () => { active = false; clearTimeout(timer); };
   }, [client, retry]);
-  return <div>
-    <button type="button" onClick={() => setRetry(n => n + 1)}>{chatCardLabel('view.fleet.refresh')}</button>
-    {error ? <p role="alert">{chatCardLabel('view.fleet.unavailable')}</p> : model ?
+  return <div className="space-y-4">
+    <Button type="button" variant="outline" onClick={() => setRetry(n => n + 1)}>{chatCardLabel('view.fleet.refresh', language)}</Button>
+    {error ? <p role="alert" className="text-sm">{chatCardLabel('view.fleet.unavailable', language)}</p> : model ?
       <GraphRunTabPanel
         requests={[{ view: 'fleet', params: {} }]}
         resolveRun={() => null}
@@ -37,9 +41,9 @@ export function FleetUtility() {
         fleetClient={client}
         onFleetCapsuleStopped={id => { setStopped(rows => rows.includes(id) ? rows : [...rows, id]); setRetry(n => n + 1); }}
       /> :
-      <p role="status">{chatCardLabel('view.fleet.loading')}</p>}
-    {stopped.length > 0 && <table aria-label="Stopped capsules"><tbody>
-      {stopped.map(id => <tr key={id} data-fleet-stopped={id}><td>{id}</td><td>{text.capsuleStopped}</td></tr>)}
+      <p role="status" className="text-sm text-muted-foreground">{chatCardLabel('view.fleet.loading', language)}</p>}
+    {stopped.length > 0 && <table aria-label={t('Stopped capsules')} className="text-sm"><tbody>
+      {stopped.map(id => <tr key={id} data-fleet-stopped={id}><td className="pr-4">{id}</td><td>{t(text.capsuleStopped)}</td></tr>)}
     </tbody></table>}
   </div>;
 }

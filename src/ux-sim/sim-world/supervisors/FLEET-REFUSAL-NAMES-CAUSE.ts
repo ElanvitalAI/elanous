@@ -2,6 +2,7 @@ import { AgentRegistry } from '../../../agent/registry.js';
 import { createSubagentCapsuleFleetDriver } from '../../../worker/fleet-subagent-capsule.js';
 import type { RunCapsuleBody } from '../../../worker/residence-hands.js';
 import { captainCodeStart, type CaptainCodePorts } from '../../../kit/elan-organ/captain-code.js';
+import type { LiveElanRequest } from '../../../kit/elan-organ/live.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 async function bodyEnd(ctx: SimWorldScenarioContext, input: { text?: string; error?: string; aborted?: boolean }) {
@@ -21,7 +22,12 @@ async function completed(mask: number, receipt: 'valid' | 'invalid' | 'wrong-bra
   const base = 'a'.repeat(40), head = 'b'.repeat(40), calls: string[] = [];
   const git: NonNullable<CaptainCodePorts['git']> = args => { calls.push(args[0]); if (args[0] === 'ls-remote') return `${head}\t${args[4]}`; if (args[0] === 'rev-list') return '1'; if (args[0] === 'diff') return 'changed.ts\0'; return ''; };
   const ports: CaptainCodePorts = { code: () => true, source: () => ({ branch: 'member', base }), room: () => ({ slots: { worker: 1 }, skipped: [] }), localHost: 'captain', sleep: async () => {}, ...(mask & 1 ? {} : { git }), remote: { leaseMs: 1, ready: async () => true, run: async (_host, goal) => ({ state: 'finished', envelope: { state: 'done', summary: 'finished', pid: mask & 2 ? undefined : 123, selectedBrain: mask & 4 ? undefined : { model: 'codex:test', provider: 'codex', billing: 'subscription' }, answeredBy: [{ provider: 'codex', model: 'test' }], code: receipt === 'invalid' ? undefined : { kind: 'CODE', branch: receipt === 'wrong-branch' ? 'other' : goal.branch!, base, head, files: ['changed.ts'], tests: { head, command: 'test', exitCode: 0, receipt: 'passed' } } } } as any) } };
-  const result = await captainCodeStart(async () => { throw new Error('local must not run'); }, ports)({ template: 'code', goal: 'make it', units: [{ id: 'unit', verb: 'make' }], brain: { model: 'codex:test' } } as any);
+  const request: LiveElanRequest = {
+    organ: 'captain', lease: 'lease', role: 'code', lane: null, template: 'code', goal: 'make it',
+    units: [{ id: 'unit', verb: 'make', goal: 'make it' }],
+    brain: { declared: 'codex:test', grade: null, route: 'codex:test', family: 'codex', channel: 'native', model: 'codex:test', skipped: [] },
+  };
+  const result = await captainCodeStart(async () => { throw new Error('local must not run'); }, ports)(request);
   if ('refused' in result) throw new Error(result.refused);
   return { end: await result.done, calls };
 }
@@ -44,7 +50,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
       check(result.end.verdict === 'failed' && result.end.reason === `Missing remote CODE prerequisites: ${missing}` && result.calls.length === 0, `missing prerequisites ${mask}`);
     }
     const good = await completed(0);
-    check(good.end.verdict === 'done' && good.end.reason === 'finished' && good.calls.join(',') === 'check-ref-format,ls-remote,fetch,merge-base,rev-list,diff', 'valid receipt rejected');
+    check(good.end.verdict === 'done' && good.end.reason === 'finished' && good.calls.join(',') === 'check-ref-format,remote,ls-remote,fetch,merge-base,rev-list,diff', 'valid receipt rejected');
     for (const [receipt, reason] of [['invalid', 'Invalid CODE range, files or test receipt'], ['wrong-branch', 'CODE branch does not match the assigned member branch']] as const) {
       const result = await completed(0, receipt);
       check(result.end.verdict === 'failed' && result.end.reason === reason, `receipt gate changed: ${receipt}`);

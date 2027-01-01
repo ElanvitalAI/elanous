@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-9174DAE606B84B703AC25F43-PROOF": {
+      "expect": "green",
+      "reason": "The real reach scenario verifies child state-root provenance while an unrelated pull request change remains intact.",
+      "greenSince": "GOAL-SHARED-RED-9174DAE606B84B703AC25F43-PROOF"
+    }
+  }
+}

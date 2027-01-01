@@ -10,9 +10,11 @@ export interface AppPromoteInput {
 
 export interface AppPromoteDeps {
   readonly simulations: Pick<AppSimulationStore, 'snapshot'>;
-  readonly lifecycle: Pick<AppLifecycleStore, 'appendEvent' | 'ensureCreated'>;
+  readonly lifecycle: Pick<AppLifecycleStore, 'appendEvent' | 'ensureCreated' | 'snapshot'>;
   /** Must return the current app-source-snapshot fingerprint for appId. */
   readonly currentFingerprint: (appId: string) => string | null;
+  /** When supplied, only a receipt for the identical built artifact is eligible. */
+  readonly currentArtifactFingerprint?: (appId: string) => string | null;
   /** The source publication path must use the same cross-process lock. */
   readonly withSourceLock: <T>(appId: string, run: (assertHeld: () => void) => T | Promise<T>) => Promise<T>;
   readonly config?: { readonly appPromoteReceiptTtlMs?: number };
@@ -49,9 +51,16 @@ export async function promoteAppToLive(input: AppPromoteInput, deps: AppPromoteD
       }
       const receipt = snapshot.receipts.find(row => row.id === input.receiptId && row.appId === input.appId);
       if (!receipt) return { outcome: 'rejected', reason: 'receipt-missing' } as const;
-      if (receipt.outcome !== 'passed') return { outcome: 'rejected', reason: 'simulation-failed' } as const;
+      // A passing step within a failed run is not a passing simulation.
+      if (snapshot.status !== 'passed' || receipt.outcome !== 'passed') return { outcome: 'rejected', reason: 'simulation-failed' } as const;
       if (!receipt.appFingerprint || receipt.appFingerprint !== input.fingerprint || receipt.appFingerprint !== current) {
         return { outcome: 'rejected', reason: 'receipt-stale' } as const;
+      }
+      if (deps.currentArtifactFingerprint) {
+        const artifact = deps.currentArtifactFingerprint(input.appId);
+        if (!artifact || !FINGERPRINT.test(artifact) || receipt.artifactFingerprint !== artifact) {
+          return { outcome: 'rejected', reason: 'receipt-stale' } as const;
+        }
       }
       const createdAt = Date.parse(receipt.createdAt);
       const now = (deps.now ?? (() => new Date()))().getTime();
@@ -63,11 +72,19 @@ export async function promoteAppToLive(input: AppPromoteInput, deps: AppPromoteD
       // There is no await between this ownership check and the synchronous lifecycle append; live lock holders
       // cannot be displaced by stale-age recovery, so source writers remain excluded through this write.
       assertLockHeld();
+      // Repeated requests for the live revision are idempotent while the source lock is held.
+      // Validate the receipt first: an invalid request must never be reported as a promotion.
+      const live = deps.lifecycle.snapshot(input.appId);
+      if (live?.status === 'trashed' || live?.status === 'purged') return { outcome: 'rejected', reason: 'operation-failed' } as const;
+      if (live?.status === 'live' && live.currentVersion === input.fingerprint) {
+        return { outcome: 'promoted', appId: input.appId, fingerprint: input.fingerprint, receiptId: receipt.id, runId: receipt.runId } as const;
+      }
       // The shared writers first ensure the app has its single `created` row (a no-op when it exists), so an
       // app hot-added after the boot backfill is not promoted into a ledger whose projection would ignore it.
       const writers = createAppLifecycleMutationWriters(deps.lifecycle);
       writers.recordCreated({ appId: input.appId });
-      writers.recordPromoted({ appId: input.appId, actor: 'user', appFingerprint: input.fingerprint, runId: receipt.runId, receiptId: receipt.id });
+      const promoted = writers.recordPromoted({ appId: input.appId, actor: 'user', appVersion: input.fingerprint, appFingerprint: input.fingerprint, runId: receipt.runId, receiptId: receipt.id });
+      if (promoted?.status !== 'live' || promoted.currentVersion !== input.fingerprint) return { outcome: 'rejected', reason: 'operation-failed' } as const;
       return { outcome: 'promoted', appId: input.appId, fingerprint: input.fingerprint, receiptId: receipt.id, runId: receipt.runId } as const;
     });
   } catch {
@@ -77,10 +94,11 @@ export async function promoteAppToLive(input: AppPromoteInput, deps: AppPromoteD
 
 export interface AppPromoteRouteDeps {
   readonly simulations?: Pick<AppSimulationStore, 'snapshot'>;
-  readonly lifecycle?: Pick<AppLifecycleStore, 'appendEvent' | 'ensureCreated'>;
+  readonly lifecycle?: Pick<AppLifecycleStore, 'appendEvent' | 'ensureCreated' | 'snapshot'>;
   readonly hasApp: (appId: string) => boolean;
   readonly authorizeOwner: (request: Request, appId: string) => boolean | Promise<boolean>;
   readonly currentFingerprint: (appId: string) => string;
+  readonly currentArtifactFingerprint?: (appId: string) => string;
   readonly withSourceLock: AppPromoteDeps['withSourceLock'];
   readonly config: () => { readonly appPromoteReceiptTtlMs?: number };
 }
@@ -109,7 +127,7 @@ export function createAppPromoteRoute(deps: AppPromoteRouteDeps): (request: Requ
     }
     const result = await promoteAppToLive({ appId, fingerprint: input.fingerprint, receiptId: input.receiptId }, {
       simulations: deps.simulations, lifecycle: deps.lifecycle, currentFingerprint: deps.currentFingerprint,
-      withSourceLock: deps.withSourceLock, config: deps.config(),
+      currentArtifactFingerprint: deps.currentArtifactFingerprint, withSourceLock: deps.withSourceLock, config: deps.config(),
     });
     return result.outcome === 'promoted'
       ? Response.json({ ok: true, promotion: result }, { headers: { 'cache-control': 'no-store' } })

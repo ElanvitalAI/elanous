@@ -1,4 +1,4 @@
-// KD-3D-TOOLS-DEMO — Customer C 1-4 single-prop 3D tools comparison & Blender headless inspection runner.
+// demo-3D-TOOLS-DEMO — Customer C 1-4 single-prop 3D tools comparison & Blender headless inspection runner.
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -486,7 +486,7 @@ function parseBlenderReport(stdout: string, renderOutDir: string): BlenderInspec
 }
 
 /**
- * Runs the KD-3D-TOOLS-DEMO workflow:
+ * Runs the demo-3D-TOOLS-DEMO workflow:
  *  - Enforces single-prop scope & free/phone account policy (no unapproved paid plans)
  *  - Audits Korean script, comparison table, and prepared per-tool fallback artifacts
  *  - Inspects GLB and runs Blender headless script (`blender -b --python ... -- <glb> <dims>`)

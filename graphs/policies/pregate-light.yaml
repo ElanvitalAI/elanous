@@ -27,6 +27,13 @@ max_affected_tests: 12 # shared automatic focused-test ceiling for the manual an
 # TESTS-BESIDE-END-IN-TIME (12-26: one scene in sim-world/supervisors stood for 1,911 test files, and 30 to 67 checks an hour ran out of their 15 min):
 # seconds for the tests that import a changed file. What is left out is named on the receipt and in wide-check-due.jsonl for the check after landing.
 beside_budget_sec: 300
+# OWN-TEST-HAS-A-LIMIT (12-29): seconds one file of the PR's own tests or required scenes may take. One that stands still is named «not measured» and the
+# others go on; the same file on two servers is the PR's answer. Over 143 checks all own tests together took 12 s in the middle case, 267 s at most.
+own_test_max_sec: 300
+# MEASURED-RED-IS-TOLD (12-29): a check measured a new red in the PR's own tests at 8 to 9 min, went on to types and rules, was stopped at 15 min and
+# answered nothing; the desk asked again twice, 45 minutes for a red it had known. After this many seconds such a check starts no further step,
+# names the ones left out as not measured, and tells the red. Before it, every step runs, so a quick check still names everything at once.
+red_ends_sec: 300
 # JUDGE-RECEIPT-SKIPS-RATCHET (12-23): a landed PR's receipt only proves its cell's tests. 171 of them waited up to 76 minutes while each
 # spent 76-108 s on the ratchet list that main's regular check (land-rail/main-status.json) runs on every new main. The receipt says
 # «notMeasured: [ratchet, changed-tsc]», never a pass. The types joined once main's own check of them (land-rail/main-types.jsonl) had run
@@ -66,6 +73,10 @@ ratchet:
   # wide-check-due.jsonl for the tests after landing. The PR's own tests and the fixed rules are never cut. Both numbers count
   # the time the failures so far need for their second run on main, so that run still fits in the desk's 15 min.
   affected_end_sec: 600
+  # CHECKS-SIDE-BY-SIDE (12-29): the cheap check's fixed files (rules and own tests), each in its own process, this many at a time. One by one these
+  # files (68 rule files and the PR's own) took 11 to 12.5 of the 15 minutes on five checks that ended without an answer. A file that fails beside others runs again alone, and only that run counts.
+  # The whole check stays in its box of 24 GB (land-checks-remote.yaml slots.box_gb); after one that went over it, the next try runs one at a time.
+  at_once: 3
   on_missing: fail              # a listed test absent from the PR head (an older base) = PREGATE-RED ratchet-missing — the train would run it · record = run the rest
   # PREGATE-TRAIN-RATCHET-PARITY (OP 12-09): no list here — the ratchet set is graphs/policies/always-ratchets.yaml, the one the
   # RES pregate (pregate.py) and the train's RATCHET_PREFLIGHT read. This file's own copy had drifted (no ci-isolation-hardcode-gate).

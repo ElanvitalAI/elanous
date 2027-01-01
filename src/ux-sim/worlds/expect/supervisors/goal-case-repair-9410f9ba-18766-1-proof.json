@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-9410F9BA-18766-1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Main typecheck lock records owner identity and reclaims dead-owner locks while preserving mutual exclusion and fail-closed I/O."
+    }
+  }
+}

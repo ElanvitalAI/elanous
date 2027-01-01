@@ -6,6 +6,18 @@ import { dispatchOnce, fileDeskStore, finish, parseJobKinds, submit } from './in
 
 const kinds = parseJobKinds(readFileSync(resolve(import.meta.dir, '../../../graphs/policies/job-kinds.yaml'), 'utf8'));
 
+test('queued after ordinary dispatch has an unknown cause, not an inline reservation', () => {
+  const root = mkdtempSync(join(tmpdir(), 'desk-queue-reason-'));
+  try {
+    const store = fileDeskStore(root), at = Date.parse('2026-12-23T01:00:00Z');
+    const job = submit(store, kinds, { kind: 'pregate-light', by: 'JUDGE', params: { pr: '44', head: 'a'.repeat(40), merged: 'true' } }, at).job;
+    const report = dispatchOnce(store, kinds, { nowMs: at + 1000, runnerHost: 'hq', alive: () => true, kill: () => {},
+      room: () => [{ host: 'vm1', free: 1, tags: [] }], registryHosts: () => new Set(['vm1']),
+      launch: () => { store.write({ ...store.read(job.key)!, status: 'queued' }); return 7; } });
+    expect(report.waiting?.map(w => w.why)).toEqual(['queue cause unknown']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('ASK-AGAIN-MOVES-THE-QUEUE: a waiting receipt asked again with p0 starts first; a running one and a plain re-ask change nothing', () => {
   const root = mkdtempSync(join(tmpdir(), 'desk-ask-again-'));
   try {

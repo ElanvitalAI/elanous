@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUPERVISORS-GRAPH-RUN-FOUND-BY-NAME": {
+      "expect": "green",
+      "reason": "Tick reads the named graph run instead of every ledger.",
+      "greenSince": "2026-12-24"
+    },
+    "supervisors/GRAPH-RUN-FOUND-BY-NAME-AMBIGUOUS": {
+      "expect": "green",
+      "reason": "A run ID shared by two graphs is refused as ambiguous.",
+      "greenSince": "2026-12-24"
+    },
+    "supervisors/GRAPH-RUN-FOUND-BY-NAME-BROKEN": {
+      "expect": "green",
+      "reason": "Missing, malformed and identity-mismatched run ledgers are refused.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

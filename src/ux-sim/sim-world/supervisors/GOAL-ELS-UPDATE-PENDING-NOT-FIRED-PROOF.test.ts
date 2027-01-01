@@ -88,7 +88,7 @@ test('pending requests fire after cooldown and follow the current build instead 
         deps: {
           root,
           runBash: async (body) => {
-            const step = /update-all-graph-node\.ts" (\w+)/.exec(body)?.[1] as UpdateAllStep;
+            const step = /update-all-graph-node\.ts (\w+)/.exec(body)?.[1] as UpdateAllStep;
             return { stdout: `${JSON.stringify({ step, ...(await runUpdateAllStep(step, ports)) })}\n`, stderr: '', exitCode: 0 };
           },
         },
@@ -201,7 +201,7 @@ test('held pending request leaves a one-line wait reason, does not touch human t
       deps: {
         root,
         runBash: async (body) => {
-          const step = /update-all-graph-node\.ts" (\w+)/.exec(body)?.[1] as UpdateAllStep;
+          const step = /update-all-graph-node\.ts (\w+)/.exec(body)?.[1] as UpdateAllStep;
           return { stdout: `${JSON.stringify({ step, ...(await runUpdateAllStep(step, ports)) })}\n`, stderr: '', exitCode: 0 };
         },
       },
@@ -261,7 +261,7 @@ test('self-check 3: failed wave result is preserved when remote or install fails
     deps: {
       root,
       runBash: async (body) => {
-        const step = /update-all-graph-node\.ts" (\w+)/.exec(body)?.[1] as UpdateAllStep;
+        const step = /update-all-graph-node\.ts (\w+)/.exec(body)?.[1] as UpdateAllStep;
         return { stdout: `${JSON.stringify({ step, ...(await runUpdateAllStep(step, ports)) })}\n`, stderr: '', exitCode: 0 };
       },
     },

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-58553-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26 POST-LAND-CORE-58553",
+      "reason": "Explicit outside requests are refused before the brain, and the native maker process is confined to the workdir."
+    }
+  }
+}

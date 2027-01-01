@@ -65,15 +65,10 @@ describe('merge approvals PWA client', () => {
 });
 
 describe('approval error text says the cause and the next step', () => {
-  test('401 → missing owner token, with a link to settings', async () => {
+  test('401 → the device is not connected, and what to press', async () => {
     const { approvalErrorText, MergeApprovalsApiError } = await import('./merge-approvals-api');
-    const out = approvalErrorText(new MergeApprovalsApiError(401, 'unauthorized'), 'x');
-    expect(out.text).toContain('소유자 토큰');
-    // Where to get it, not just that it is missing (대표 16:1x — the terminal banner said «붙이면» but not «어디서»).
-    expect(out.text).toContain('연결 토큰 만들기');
-    expect(out.text).toContain('연결 토큰 칸');
-    // Plain full-page link to the Bearer token field (the settings panel focuses it on this hash).
-    expect(out.href).toBe('/app/settings/#bearer-token');
+    expect(approvalErrorText(new MergeApprovalsApiError(401, 'unauthorized'), 'x').text)
+      .toBe('이 기기는 아직 연결되지 않았어요. 컴퓨터의 엘라누스에서 설정 → 휴대폰을 열고 QR을 비추거나 링크를 눌러 주세요.');
   });
   test('gh-failed names the daemon side and keeps the first reason line', async () => {
     const { approvalErrorText, MergeApprovalsApiError } = await import('./merge-approvals-api');

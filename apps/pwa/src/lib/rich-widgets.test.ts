@@ -40,6 +40,28 @@ describe('sheet reader', () => {
     expect(s.sums[1]).toBe(30);
   });
 
+  test('one row and a total that is not its sum is flagged, made and edited; a right bill with tax is not', () => {
+    const one = sheetFromText('품목,금액\n사과,100\n합계,900\n', 'csv')!;
+    expect(one.totalsMismatch).toEqual([false, true]);
+    expect(editSheet(one, 0, 1, '900').totalsMismatch).toEqual([false, false]);
+    expect(editSheet(one, 0, 1, '800').totalsMismatch).toEqual([false, true]);
+    const bill = sheetFromText('품목,수량,단가,금액\n사과,2,100,200\n배,3,100,300\n소계,0,0,500\n부가세 10%,0,0,50\n합계,0,0,550\n', 'csv')!;
+    expect(bill.totalsMismatch).toEqual([false, false, false, false]);
+    expect(sheetFromText('품목,수량,단가,금액\n사과,2,100,200\n배,3,100,300\n소계,0,0,500\n부가세 10%,0,0,50\n합계,0,0,560\n', 'csv')!.totalsMismatch[3]).toBe(true);
+  });
+
+  test('«총액» is the total line, and lines that say a sum again are not added a second time', () => {
+    const text = '품목,수량,단가,금액\n망고,2,100,200\n감,3,100,300\n소계,0,0,500\n부가세 10%,0,0,50\n총액,0,0,550\n';
+    const right = sheetFromText(text, 'csv')!;
+    expect(right.totals).toEqual(['총액', '0', '0', '550']);
+    expect(right.totalsMismatch).toEqual([false, false, false, false]);
+    const wrong = sheetFromText(text.replace('550', '560'), 'csv')!;
+    expect([wrong.totalsMismatch[3], wrong.sums[3]]).toEqual([true, 550]);
+    // No total line: the card adds the rows itself, the subtotal in the middle only once.
+    expect(sheetFromText('품목,금액\n사과,100\n소계,100\n배,200\n', 'csv')!.sums).toEqual([null, 300]);
+    expect(sheetFromText('품목,금액\n평균대,100\n배,200\n', 'csv')!.sums).toEqual([null, 300]);
+  });
+
   test('no totals row → sums only; dates are dates', () => {
     const s = sheetFromText('Day\tVisits\n2026-12-01\t3\n2026-12-02\t0.1\n2026-12-03\t0.2\n', 'tsv')!;
     expect(s.totals).toBe(undefined);

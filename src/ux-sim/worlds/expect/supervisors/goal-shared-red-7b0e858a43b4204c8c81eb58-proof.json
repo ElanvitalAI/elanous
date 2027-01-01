@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-7B0E858A43B4204C8C81EB58-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Existing bench PR is refused before upsert and both PRs remain unchanged."
+    }
+  }
+}

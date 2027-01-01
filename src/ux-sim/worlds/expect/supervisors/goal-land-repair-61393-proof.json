@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61393-PROOF": {
+      "expect": "green",
+      "reason": "OP-owned action requests and ownerless informational response deadlines both retain their behavior.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

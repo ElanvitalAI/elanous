@@ -69,6 +69,8 @@ function freezePackageName(line: string): { kind: 'pkg'; name: string } | { kind
   return { kind: 'unknown' };
 }
 const STAGING_PREFIX = '.venv-staging-';
+const STAGING_OWNER = '.elanous-staging-owner';
+const STAGING_OWNER_CONTENT = 'elanous-windows-python-staging-v1';
 // Windows Defender / the search indexer hold a fresh folder for a moment (EPERM · EBUSY): a few short retries, then give up and
 // name it in the warning. Node retries only EBUSY/EMFILE/ENFILE/ENOTEMPTY/EPERM; total wait ≤ (1+2+3)·100 ms.
 // Windows on ARM keeps python.exe held for a moment after it ran (x64 emulation), so moving the folder right after the check is
@@ -197,6 +199,7 @@ export function windowsPython(host: Host, readPolicy?: (file: string) => string)
   const path = venv.startsWith('/') ? posix : win32;
   const python = windowsVenvPython(venv);
   const marker = (dir: string) => path.join(dir, '.elanous-managed');
+  const stagingOwner = (dir: string) => path.join(path.dirname(dir), `${STAGING_OWNER}-${path.basename(dir)}`);
   const incomplete = 'cleanup-pending';
   const conflict = () => exists(venv) && !exists(marker(venv));
   const manual = { ok: false, manual: true, value: `${venv} · ${msg.conflict} — ${pythonFixLine}` };
@@ -250,8 +253,12 @@ export function windowsPython(host: Host, readPolicy?: (file: string) => string)
     try { removeStaging(dir, { recursive: true, force: true, ...CLEANUP_RETRY }); return undefined; }
     catch (e) { return `${dir} (${(e as NodeJS.ErrnoException)?.code ?? 'error'})`; }
   }
-  function finishStage(stage: string, release: () => void, warnings: string[]) {
+  function finishStage(stage: string, release: () => void, warnings: string[], hasOwner = true) {
     const kept = cleanup(stage);
+    if (!kept && hasOwner) {
+      try { unlinkSync(stagingOwner(stage)); }
+      catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') warnings.push(stagingOwner(stage) + ' (' + (e as NodeJS.ErrnoException).code + ')'); }
+    }
     release();
     if (kept) warnings.push(kept);
     else {
@@ -270,6 +277,12 @@ export function windowsPython(host: Host, readPolicy?: (file: string) => string)
           if (!lstatSync(stage + '.lock').isFile()) continue;
           const release = lockStage(stage, false);
           if (release) {
+            let owned = false;
+            try {
+              const owner = stagingOwner(stage);
+              owned = lstatSync(owner).isFile() && readFileSync(owner, 'utf8') === STAGING_OWNER_CONTENT;
+            } catch { /* Unknown ownership is not authority to delete. */ }
+            if (!owned) { release(); notes.push(`Skipped staging with unverified ownership: ${stage}`); continue; }
             const kept: string[] = [];
             finishStage(stage, release, kept);
             if (kept.length) notes.push('Could not remove previous staging residue: ' + kept.join(', '));
@@ -348,7 +361,10 @@ export function windowsPython(host: Host, readPolicy?: (file: string) => string)
       return failed('uv staging lock');
     }
     const backup = path.join(parent, '.venv-backup-' + randomUUID());
+    let hasOwner = false;
     try {
+      try { writeFileSync(stagingOwner(stage), STAGING_OWNER_CONTENT, { flag: 'wx' }); hasOwner = true; }
+      catch { return failed('uv staging ownership'); }
       if (!invoke('venv', '--relocatable', '--no-project', '--managed-python', '--python', pin, stage)) return failed('uv venv');
       if (!inspect(stage).managed) return failed('uv venv');
       writeFileSync(marker(stage), pin, { flag: 'wx' });
@@ -389,7 +405,7 @@ export function windowsPython(host: Host, readPolicy?: (file: string) => string)
       return replace ? note({ ok: false, value: `${step} · ${msg.restored} — ${pythonFixLine}` }) : result;
     } finally {
       // A locked staging folder must not hide the result above (12-18 arm64: the EPERM thrown here stopped every later doctor line).
-      finishStage(stage, release, left);
+      finishStage(stage, release, left, hasOwner);
     }
   }
   return { inspect, repair, venv, pin, uvVersion: asset.version };

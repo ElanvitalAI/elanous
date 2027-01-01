@@ -186,7 +186,8 @@ export async function runTriageShards(o: {
       return result(merge ? 'merge-regate' : 'repair', 'wait', v.reason);
     }
     if (f.queued || f.ridingTrain) return keep('Already queued or landing');
-    if (row.cls === 'keep') return keep(row.why);
+    if (row.cls === 'keep' && !(git.cls === 'in-main' &&
+      row.why.endsWith(' — completion alone does not prove this PR is done'))) return keep(row.why);
     const hold = readyHoldOf(p, policy);
     if (hold) return keep(hold);
     if (p.landRefusals.some(c => c === 'security-finding' || c === 'review-fail' || c === 'review-required') ||
@@ -243,6 +244,16 @@ export async function runTriageShards(o: {
       }), `Decision #${p.pr}`, o.expired, o.jobTimeoutMs ?? o.fleetPolicy.decisionTimeoutMs).catch(() => null);
       return decision?.ok && decision.outcome === 'hand-back' ? back(row.why, 'review-required') : keep('Unconfirmed duplicate');
     }
+    // An abandoned head is auto-closed only when its completed cell supplies independent evidence;
+    // keep every existing protection, including a known-good review and fresh PR activity.
+    const abandonedHours = policy.harvest?.abandonedHours;
+    const updatedAt = p.updatedAt ? Date.parse(p.updatedAt) : NaN;
+    const protection = fleetProtections(f, o.fleetPolicy, policy.closeCellStatuses);
+    if (abandonedHours !== undefined && p.cell?.status === 'green' && p.headAt && Number.isFinite(updatedAt) &&
+        now.getTime() - Math.max(p.headAt.at, updatedAt) > abandonedHours * 3_600_000 &&
+        p.reviewFail === false && !p.redSteps.length && !p.landRefusals.length && !f.landRepairOpen &&
+        !protection.hard.length && !protection.soft.length)
+      return result('stale-close', 'close', `abandoned: head and PR idle over ${abandonedHours}h · cell ${p.cell.id} green`);
     if (row.cls === 'close') {
       if (p.cell?.status !== 'green') return keep('No green cell or landed evidence for closure');
       return result('stale-close', 'close', `${row.why} · cell ${p.cell.id} green`);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-65444-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The real ChatLayout sends in a new conversation while the preceding classification remains unresolved, and retains same-session ordering."
+    }
+  }
+}

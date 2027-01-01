@@ -1,5 +1,5 @@
-import { existsSync, readFileSync } from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { jsonObject, readKept } from '../storage/kept-file.js';
 import type { UserConfig, TelegramConfig } from './types.js';
 
 /**
@@ -92,14 +92,11 @@ export function rememberSavedUserConfig(config: UserConfig, path: string, mtimeM
   cachedMtimeMs = mtimeMs;
 }
 
-/** Read the on-disk config envelope. Shape validation and normalization stay in user-config.ts. */
-export function readUserConfigObject(path: string): Record<string, unknown> | undefined {
-  if (!existsSync(path)) return undefined;
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(path, 'utf-8'));
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
-    return parsed as Record<string, unknown>;
-  } catch {
-    return undefined;
-  }
+/** Read the on-disk config envelope. Shape validation and normalization stay in user-config.ts.
+ *  A file that is there and cannot be read is answered from the last saved text, never as «no settings». */
+export function readUserConfigObject(path: string, notItself?: (instead: 'kept' | 'nothing') => void): Record<string, unknown> | undefined {
+  const read = readKept(path, jsonObject);
+  if (read === 'unreadable') notItself?.('nothing');
+  else if (typeof read === 'object' && read.from === 'kept') notItself?.('kept');
+  return typeof read === 'object' ? read.value : undefined;
 }

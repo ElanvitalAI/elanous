@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64708-PROOF": {
+      "expect": "green",
+      "reason": "Planning and authoring select the configured local model while an explicit choice takes precedence.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

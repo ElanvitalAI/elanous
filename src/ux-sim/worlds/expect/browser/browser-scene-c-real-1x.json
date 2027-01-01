@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-SCENE-C-REAL-1X": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "Scene C real browser run on mba: exactly one receipt and zero secret frames; host failover and fail-closed recording are proven by the SimKit scene."
+    }
+  }
+}

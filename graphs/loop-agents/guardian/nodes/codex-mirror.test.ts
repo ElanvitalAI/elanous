@@ -33,7 +33,7 @@ test('targets = role:codex-mirror active · ready hosts (never the HQ) → push 
     other: { roles: ['gate'], health: 'healthy', tags: ['role:review'] },
     hq: { roles: ['gate'], health: 'healthy', tags: ['role:codex-mirror'] },
   }, [], 'hq');
-  expect(runNode('targets', d)).toMatchObject({ outcome: 'ok', selector: 'role:codex-mirror | role:hand', targets: ['m1', 'm2'] });
+  expect(runNode('targets', d)).toMatchObject({ outcome: 'ok', selector: 'role:codex-mirror | role:hand | role:codex-only-mirror', targets: ['m1', 'm2'] });
   expect(runNode('push', d)).toMatchObject({ outcome: 'ok', pushed: 2, failed: [] });
   expect(d.pushed).toEqual(['m1', 'm2']);
   expect(runNode('verify', d)).toMatchObject({ outcome: 'ok', mirrored: ['m1', 'm2'] });

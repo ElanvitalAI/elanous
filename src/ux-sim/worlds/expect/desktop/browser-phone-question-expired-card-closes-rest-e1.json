@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BROWSER-PHONE-QUESTION-EXPIRED-CARD-CLOSES-REST-E1": {
+      "expect": "green",
+      "reason": "A tap racing expiry cannot grant a browser question and closes the phone card.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

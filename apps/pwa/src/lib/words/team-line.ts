@@ -1,0 +1,23 @@
+/** The one line of a chat about its team (components/chat/TeamLine.tsx). */
+export const TEAM_LINE_KO: Readonly<Record<string, string>> = {
+  'Team': '팀',
+  '{count} at work': '일하는 중 {count}',
+  '{count} asking': '물어봄 {count}',
+  '{count} waiting': '기다림 {count}',
+  '{count} finished': '끝남 {count}',
+  '{count} stopped': '멈춤 {count}',
+  '{count} not finished': '못 끝냄 {count}',
+  '{name} is asking you': '{name}: 물어볼 것이 있어요',
+  'no news for a while': '한동안 소식이 없어요',
+  '{done} of {all} finished': '{all}명 중 {done}명이 끝냈어요',
+  'Stopped. {count} finished before': '멈췄어요. 그전에 {count}명이 끝냈어요',
+  'left as it is, because you are using it: {names}': '쓰고 계셔서 그대로 둔 터미널: {names}',
+  'Stopped, but {names} still work': '멈췄지만 아직 일하는 중: {names}',
+  'The connection to the team is gone': '팀과 연결이 끊겼어요',
+  'It could not be done. Try again.': '되지 않았어요. 다시 눌러 주세요.',
+  'Stopping': '멈추는 중',
+  'Stop the answer': '답 멈추기',
+  'Put this away': '치우기',
+  'putting the answer together': '답을 정리하는 중',
+  'an answer is being written': '답을 쓰는 중',
+};

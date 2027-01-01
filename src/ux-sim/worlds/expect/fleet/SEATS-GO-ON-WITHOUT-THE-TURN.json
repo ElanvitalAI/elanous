@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SEATS-GO-ON-WITHOUT-THE-TURN": {
+      "expect": "green",
+      "greenSince": "2026-12-29 SEATS-GO-ON-WITHOUT-THE-TURN",
+      "reason": "A captain keeps and gives back its seats while another process holds the ledger, and what that process writes afterwards has it."
+    }
+  }
+}

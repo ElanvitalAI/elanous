@@ -1698,7 +1698,7 @@ const GITHUB_MERGEABLE = new Set(['MERGEABLE', 'CONFLICTING', 'UNKNOWN']);
 const GITHUB_MERGE_STATE = new Set(['BEHIND', 'BLOCKED', 'CLEAN', 'DIRTY', 'DRAFT', 'HAS_HOOKS', 'UNKNOWN', 'UNSTABLE']);
 
 /** Read-only identity check shared by pinned landing and its dry-run. Later landing gates still run only on a real landing. */
-function inspectPinnedPr(run: CmdRunner, cwd: string, pr: number, expectedHead: string, requireMainBase = false) {
+function inspectPinnedPr(run: CmdRunner, cwd: string, pr: number, expectedHead: string, expectedBase?: string) {
   const viewed = run('gh', ['pr', 'view', String(pr), '--json', 'headRefOid,headRefName,baseRefName,state,isDraft,url'], { cwd });
   let value: { headRefOid?: string; headRefName?: string; baseRefName?: string; state?: string; isDraft?: boolean; url?: string } = {};
   try {
@@ -1714,8 +1714,8 @@ function inspectPinnedPr(run: CmdRunner, cwd: string, pr: number, expectedHead: 
   if (value.isDraft !== false) reasons.push(value.isDraft === true ? 'PR is draft' : 'PR ready status is unavailable');
   if (value.headRefOid?.toLowerCase() !== expectedHead.toLowerCase()) reasons.push('PR head differs from --expected-head or is unavailable');
   if (!value.url?.endsWith(`/pull/${pr}`) || !value.headRefName) reasons.push('PR identity or head branch is unavailable');
-  // Heavy-remote evidence is an exact head/main pair. A retarget, or an unreadable base, is not that pair.
-  if (requireMainBase && value.baseRefName !== 'main') reasons.push(value.baseRefName ? `PR base is ${value.baseRefName}, not main` : 'PR base is unavailable');
+  // Heavy-remote evidence belongs to the confirmed head/base pair, not a retarget.
+  if (expectedBase && value.baseRefName !== expectedBase) reasons.push(value.baseRefName ? `PR base is ${value.baseRefName}, not ${expectedBase}` : 'PR base is unavailable');
   if (!local.ok || local.out.trim().toLowerCase() !== expectedHead.toLowerCase()) reasons.push('local HEAD differs from --expected-head or is unavailable');
   if (!dirty.ok || dirty.out.trim()) reasons.push(dirty.ok ? 'local worktree is dirty' : 'local worktree status is unavailable');
   return { ok: reasons.length === 0, reasons, branch: value.headRefName, url: value.url, baseRefName: value.baseRefName };
@@ -2039,13 +2039,18 @@ export async function runPrLand(opts: PrLandOpts = {}, deps: PrLandDeps = {}): P
   }
   let pinnedBranch: string | undefined;
   let pinnedUrl: string | undefined;
+  const expectedHeavyBase = opts.heavyRemote ? resolveRemoteBranchRef(run, cwd, opts.base?.trim() || 'main').branch : undefined;
+  if (opts.heavyRemote && !expectedHeavyBase) {
+    out.error('✗ heavy-remote: PR base is unavailable. Landing is refused.');
+    return 1;
+  }
   if (pinned) {
     const pr = Number(opts.pr);
     if (!/^[1-9]\d*$/.test(opts.pr ?? '') || !Number.isSafeInteger(pr) || !/^[a-f0-9]{40}$/i.test(opts.expectedHead ?? '') || opts.hold) {
       out.error('✗ expected-head: --pr and --expected-head (full SHA) are required together without --hold');
       return 1;
     }
-    const inspected = inspectPinnedPr(run, cwd, pr, opts.expectedHead!, opts.heavyRemote === true);
+    const inspected = inspectPinnedPr(run, cwd, pr, opts.expectedHead!, expectedHeavyBase);
     if (!inspected.ok) {
       const baseReason = inspected.reasons.find((reason) => reason.startsWith('PR base'));
       refuse(baseReason
@@ -2364,12 +2369,12 @@ export async function runPrLand(opts: PrLandOpts = {}, deps: PrLandDeps = {}): P
     } catch { return undefined; }
   };
   const currentMain = (): string | undefined => {
-    // Pin the target repository's main. HQ origin may be the PR author's fork and
-    // must not decide whether a base-repository release is current.
+    // Pin the target repository branch. HQ origin may be the PR author's fork and
+    // must not decide whether the base-repository branch is current.
     if (opts.heavyRemote) {
       const baseRepository = readPrBaseRepository();
       if (!baseRepository) return undefined;
-      const remote = run('gh', ['api', `repos/${baseRepository}/git/ref/heads/main`, '--jq', '.object.sha'], { cwd });
+      const remote = run('gh', ['api', `repos/${baseRepository}/git/ref/heads/${expectedHeavyBase!.split('/').map(encodeURIComponent).join('/')}`, '--jq', '.object.sha'], { cwd });
       const sha = remote.ok ? remote.out.trim() : '';
       return /^[a-f0-9]{40}$/iu.test(sha) ? sha : undefined;
     }
@@ -2512,7 +2517,7 @@ export async function runPrLand(opts: PrLandOpts = {}, deps: PrLandDeps = {}): P
         return 1;
       }
       const input: PrLandRemoteGitInput = { pr: Number(opts.pr), repository: repo, baseRepository,
-        headRef: `refs/heads/${pinnedBranch}`, head: opts.expectedHead!, main,
+        headRef: `refs/heads/${pinnedBranch}`, baseRef: expectedHeavyBase, head: opts.expectedHead!, main,
         host: verdict.host, cwd };
       const result = (deps.runRemoteGit ?? ((value) => runPrLandRemoteGit(value, {
         run, observe: (event, data) => debug.log('pr.land', event, data),
@@ -2571,9 +2576,9 @@ export async function runPrLand(opts: PrLandOpts = {}, deps: PrLandDeps = {}): P
       refuseDirect(`✗ heavy-remote: PR base 조회 불가 (${baseRead.attempts}회) — 통과한 head/main 쌍을 확인하지 못했다. 병합하지 않는다.`);
       return 1;
     }
-    if (baseName !== 'main') {
+    if (baseName !== expectedHeavyBase) {
       record('heavy-remote-pr-base', false, { pr: Number(opts.pr), baseRefName: baseName, attempts: baseRead.attempts, reason: 'non-main' });
-      refuseDirect(`✗ heavy-remote: PR base=${baseName} ≠ main — 재타기팅된 PR은 통과한 head/main 쌍이 아니다. 병합하지 않는다.`);
+      refuseDirect(`✗ heavy-remote: PR base=${baseName} ≠ ${expectedHeavyBase} — 재타기팅된 PR은 통과한 head/main 쌍이 아니다. 병합하지 않는다.`);
       return 1;
     }
     return undefined;
@@ -2879,6 +2884,12 @@ export async function runPrLand(opts: PrLandOpts = {}, deps: PrLandDeps = {}): P
     ? `✓ find: ${existing.url} (${existing.status})`
     : `${lookupOk ? '✓' : '✗'} find: ${existing.status}`);
 
+  if (!lookupOk) {
+    record('plan', false, { reason: 'repository-read-failed', status: existing.status });
+    out.error(`✗ plan: repository read failed (${existing.status}). PR creation/merge planning cannot continue.`);
+    return 1;
+  }
+
   const excludePaths = activeRunConflicts.map(({ path }) => path);
   const excludingActiveRunFiles = opts.excludeActiveRunFiles && excludePaths.length > 0;
   const otherFiles = excludingActiveRunFiles
@@ -2917,11 +2928,6 @@ export async function runPrLand(opts: PrLandOpts = {}, deps: PrLandDeps = {}): P
     }
     if (commitMessage !== undefined) {
       out.log(`[dry-run] commit-message: ${commitMessage}`);
-    }
-    if (!lookupOk) {
-      record('plan', false, { reason: 'find-failed', status: existing.status });
-      out.log(`[dry-run] 기존 PR 조회가 실패했습니다 (${existing.status}). PR 생성·병합 계획을 진행할 수 없습니다.`);
-      return 1;
     }
     record('plan', true);
     if (opts.hold) {
@@ -3075,7 +3081,7 @@ export async function runPrLand(opts: PrLandOpts = {}, deps: PrLandDeps = {}): P
     try { if (view.ok) current = JSON.parse(view.out) as typeof current; } catch { /* fail closed */ }
     const finalHead = run('git', ['rev-parse', 'HEAD'], { cwd });
     if (current.headRefOid?.toLowerCase() !== opts.expectedHead!.toLowerCase() || current.state !== 'OPEN' || current.isDraft !== false
-      || (opts.heavyRemote && current.baseRefName !== 'main')
+      || (opts.heavyRemote && current.baseRefName !== expectedHeavyBase)
       || !finalHead.ok || finalHead.out.trim().toLowerCase() !== opts.expectedHead!.toLowerCase()) {
       landing.end(false);
       out.error('✗ expected-head: PR head/state changed before merge');
@@ -3373,8 +3379,8 @@ export async function runPrLand(opts: PrLandOpts = {}, deps: PrLandDeps = {}): P
     : baseRef
       ? (baseRef.ok && baseRef.out.trim() ? baseRef.out.trim() : '<base unavailable>')
       : base;
-  if (finalBaseRead?.baseRefName && finalBaseRead.baseRefName !== 'main') {
-    out.error(`✗ heavy-remote: PR base=${finalBaseRead.baseRefName} ≠ main — 병합된 base를 확인했습니다.`);
+  if (finalBaseRead?.baseRefName && finalBaseRead.baseRefName !== expectedHeavyBase) {
+    out.error(`✗ heavy-remote: PR base=${finalBaseRead.baseRefName} ≠ ${expectedHeavyBase} — 병합된 base를 확인했습니다.`);
     return 1;
   }
   if (finalBaseRead?.baseRefName === null) {

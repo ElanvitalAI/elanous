@@ -1,0 +1,11 @@
+schema: 1
+# A device of the owner's own (src/auth/own-devices.ts), told from others once. Not used for this long = no longer trusted: thirty days.
+unused_ms: 2592000000
+used_note_ms: 3600000
+lock_wait_ms: 3000
+# Browsers of one device that are remembered; the oldest goes.
+most_per_device: 5
+# A new device shows a QR this long; how many may ask at once (one question a device), and how long a shown name may be.
+ask_ms: 600000
+asking_most: 10
+name_characters: 40

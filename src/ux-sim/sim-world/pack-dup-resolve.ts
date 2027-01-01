@@ -38,7 +38,13 @@ export function shardCell(packRoot: string, world: string, id: string): string |
   if (!existsSync(path)) return null;
   try {
     const doc = JSON.parse(readFileSync(path, 'utf8')) as { entries?: Record<string, { greenSince?: unknown }> };
-    return cellOfGreenSince(doc.entries?.[`${world}/${id}`]?.greenSince);
+    const key = `${world}/${id}`;
+    const engineCells = [`${key}@legacy`, `${key}@graph`]
+      .map(entryKey => cellOfGreenSince(doc.entries?.[entryKey]?.greenSince))
+      .filter((cell): cell is string => cell !== null);
+    if (engineCells.length && engineCells.every(cell => cell === engineCells[0])) return engineCells[0];
+    if (engineCells.length) return null;
+    return cellOfGreenSince(doc.entries?.[key]?.greenSince);
   } catch { return null; }
 }
 

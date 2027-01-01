@@ -1,0 +1,11 @@
+id: excel.check
+title: Check a workbook for possible mistakes
+kind: read
+input:
+  type: object
+  required: [file]
+  additionalProperties: false
+  properties:
+    file: { type: string }
+run:
+  ts: src/win-actions/excel-check.ts

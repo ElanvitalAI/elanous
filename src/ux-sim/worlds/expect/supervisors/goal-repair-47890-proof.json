@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-47890-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-20",
+      "reason": "A hand blocks dispatch. A dispatched repair survives loss of the lock, and a confirmed refusal releases the PR."
+    }
+  }
+}

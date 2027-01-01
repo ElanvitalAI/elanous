@@ -6,6 +6,31 @@ wait_seconds: 30
 tail_bytes: 8192
 release_window_minutes: 120
 stall_minutes: 5
+# A running step is late against its own time in earlier releases, not against its silence (12-30: a Mac build that always takes 23 minutes
+# without a word was called stopped after 11). The middle of the last `releases`; fewer than `least` measured ones = judged by stall_minutes.
+usual_time: { releases: 5, least: 3, late_percent: 150 }
+# Where a step makes its files, by the start of the folder name in the prepared folder: growing files = still at work.
+work_dirs:
+  desktop-build: [desktop-]
+  desktop-win-sign: [win-release-]
+# The words the CEO reads. A step without a name here is called by its id.
+step_names:
+  cut: 발행할 코드 정하기
+  pregate: 발행 전 검사
+  prepare: 설치 파일 만들기
+  rehearsal: 마지막 연습
+  go: 발행 승인
+  publish: 발행
+  npm: 명령줄 도구 올리기
+  verify: 발행 뒤 확인
+  desktop-build: 맥용 앱 만들기
+  desktop-win-sign: 윈도우용 앱 서명
+  desktop-win-feed-stage: 윈도우용 앱 업데이트 준비
+  desktop-feed-publish: 윈도우용 앱 업데이트 올리기
+  desktop-mac-feed: 맥용 앱 업데이트 올리기
+  install-parts-build: 새 윈도우 PC용 설치 묶음 만들기
+  install-parts: 새 윈도우 PC용 설치 묶음 올리기
+  rail: 우리 서버에 설치
 recipes:
   - { cause: gh-budget, recipe: wait-reserved-release-lane-resume, action: retry, patterns: ['gh-budget', 'GraphQL budget'] }
   - { cause: remote-dirty-tree, recipe: commit-owned-bump-before-remote-gate, action: handoff, patterns: ['dirty-tree'] }

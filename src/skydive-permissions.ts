@@ -135,10 +135,13 @@ export function createSkydivePermissionFlow(deps: SkydivePermissionFlowDeps) {
     if (outcome === 'allowed' && !missing(ids).length) { await run(); return 'ran' as const; }
     return 'not-run' as const;
   };
+  /** What the trial found not working. The system may still call it allowed (a grant that went stale), and the way there must open all the same. */
+  let found: readonly SkydivePermissionId[] = [];
+  const trialFound = (ids: readonly SkydivePermissionId[]) => { found = [...ids]; };
   const allowOne = async (id: SkydivePermissionId): Promise<SkydivePermissionWalkResult> => {
     await refresh();
     const row = rows.find(item => item.id === id);
-    if (!row || row.status === 'allowed' || row.status === 'ready') return { complete: missing().length === 0, skipped: [], rows };
+    if (!row || (!found.includes(id) && (row.status === 'allowed' || row.status === 'ready'))) return { complete: missing().length === 0, skipped: [], rows };
     let outcome: SkydivePermissionOpenResult;
     try { outcome = await deps.open(id); } catch { outcome = 'error'; }
     await refresh();
@@ -146,5 +149,5 @@ export function createSkydivePermissionFlow(deps: SkydivePermissionFlowDeps) {
     const skipped = current && current.status !== 'allowed' && current.status !== 'ready' ? [id] : [];
     return { complete: missing().length === 0, skipped, rows };
   };
-  return { refresh, allowAll, allowOne, waitForMissing, rows: () => rows.slice(), missing: (ids?: readonly SkydivePermissionId[]) => missing(ids) };
+  return { refresh, allowAll, allowOne, trialFound, waitForMissing, rows: () => rows.slice(), missing: (ids?: readonly SkydivePermissionId[]) => missing(ids) };
 }

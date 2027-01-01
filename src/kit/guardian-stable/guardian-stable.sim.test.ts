@@ -101,4 +101,16 @@ describe('GUARDIAN-STABLE — E4 dual-engine (legacy · graph) × 5 seeds', () =
       }
     }
   }, 60_000);
+
+  test('three cut pulses for the cost fault leave exactly one hand-raised request per independent run', () => {
+    for (const engine of ENGINES) {
+      const receipt = runGuardianSixFaults({ root: scratch(`grd-cost-cut-${engine}-`), seed: 1, engine });
+      const costFault = receipt.faults.find((f) => f.fault === 'cost');
+      expect(costFault).toBeDefined();
+      expect(costFault?.repaired).toBe(0);
+      expect(costFault?.escalated).toBe(1);
+      expect(costFault?.outcome).toBe('hand-raised');
+      expect(receipt.autoPaidVmLaunched).toBe(0);
+    }
+  }, 60_000);
 });

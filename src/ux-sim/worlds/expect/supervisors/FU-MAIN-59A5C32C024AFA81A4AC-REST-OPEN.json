@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-59A5C32C024AFA81A4AC-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31 FU-MAIN-59A5C32C024AFA81A4AC-REST-OPEN",
+      "reason": "fleet/ASK-AGAIN-AFTER-NO-START passes its focused test and shipped simkit entry on main and remains registered green."
+    }
+  }
+}

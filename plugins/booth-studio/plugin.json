@@ -10,6 +10,14 @@
     { "kind": "preview:glb" }
   ],
   "contributes": {
+    "roles": [
+      {
+        "id": "photo-editor",
+        "graph": "graphs/apps/booth-photo-editor.yaml",
+        "brains": { "judgment": "openai-codex:terra", "short": "openai-codex:luna" },
+        "providers_allowed": ["codex"]
+      }
+    ],
     "commands": [
       { "name": "booth-studio.open", "description": "Open the studio in its own Elanous Desktop window" }
     ]

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/SCENE-AUTHOR-2569F0F4175C76503F5E0BB7-REST-OPEN": {
+      "expect": "red",
+      "reason": "The sender topic and synthetic mission turn events are checked, but lifecycle restart recovery remains unproved.",
+      "redReason": "lifecycle restart recovery is not proved"
+    }
+  }
+}

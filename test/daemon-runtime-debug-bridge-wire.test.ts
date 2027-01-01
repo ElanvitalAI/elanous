@@ -28,12 +28,11 @@ describe('daemon-runtime ACP-path debug-bridge wire (M5 · 2026-05-14)', () => {
   const src = readSource('src/boot/daemon-runtime.ts');
 
   test('createDaemonRunTurn wraps bridgeCoreTurnToAcp return with per-turn wrapper', () => {
-    // The wrapper assigns the inner to a local, then returns an async
-    // (turnCtx) closure that owns the debug-bridge lifecycle. Without
-    // this assignment the wrap is collapsed back to `return
-    // bridgeCoreTurnToAcp(deps)` and the bridge dies.
-    expect(src).toMatch(/const\s+inner\s*=\s*bridgeCoreTurnToAcp\s*\(\s*deps\s*\)\s*;/);
+    // The ACP bridge passes through the response wrappers before the
+    // per-turn closure invokes it under the debug-bridge lifecycle.
+    expect(src).toMatch(/const\s+inner\s*=\s*withNoAiNotice\(withClassCreditNotice\(withMadeNotice\(withWorkShown\(withAnswerSums\(bridgeCoreTurnToAcp\(deps\)\)/);
     expect(src).toMatch(/return\s+async\s*\(\s*turnCtx[^)]*\)\s*:\s*Promise<void>/);
+    expect(src).toMatch(/\(\)\s*=>\s*inner\(projectTurnCtx\)/);
   });
 
   test('instantiates createDebugBridge inside the wrapper', () => {

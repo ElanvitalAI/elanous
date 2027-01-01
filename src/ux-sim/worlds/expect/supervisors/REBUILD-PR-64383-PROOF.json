@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-64383-PROOF": {
+      "expect": "green",
+      "greenSince": "REBUILD-PR-64383-PROOF",
+      "reason": "Six examples are present; the original owner API scene checks the five connected examples through add, try and enable."
+    }
+  }
+}

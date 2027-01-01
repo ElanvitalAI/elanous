@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useWords } from '@/lib/screen-words';
 import { Button } from '@/components/ui/button';
+import { PlainError } from '@/components/shell/PlainError';
+import { SELECT_CLASS, SettingsCard } from './SettingsCard';
 import { Input } from '@/components/ui/input';
 import { useOptionalNexusClient } from '@/nexus/hooks/use-nexus-context';
 import {
@@ -127,10 +129,10 @@ export function ChildLlmPreferenceCard(props: { client?: ChildLlmCardClient; ini
 
   if (!mounted || !client || !draft) {
     return (
-      <section className="space-y-2 rounded border border-border bg-card p-4" data-testid="child-llm-preference-card">
-        {error && <p role="alert" className="text-xs text-destructive" data-testid="child-llm-error">{error}</p>}
+      <SettingsCard title={t('Child LLM preferences')} data-testid="child-llm-preference-card">
+        {error && <PlainError raw={error} data-testid="child-llm-error">{t('Could not read or save this choice. Try again in a moment.')}</PlainError>}
         {loading && <p className="text-xs text-muted-foreground">{t('Loading…')}</p>}
-      </section>
+      </SettingsCard>
     );
   }
 
@@ -138,20 +140,20 @@ export function ChildLlmPreferenceCard(props: { client?: ChildLlmCardClient; ini
   const providerChoices = providers.length > 0 ? providers : ['grok'];
 
   return (
-    <section className="space-y-4 rounded border border-border bg-card p-4" data-testid="child-llm-preference-card">
-      <header>
-        <h2 className="text-sm font-semibold">{t('Child LLM preferences')}</h2>
-        <p className="text-xs text-muted-foreground">{t('Model order for implementation and what to do when budget is low.')}</p>
-      </header>
+    <SettingsCard
+      data-testid="child-llm-preference-card"
+      title={t('Child LLM preferences')}
+      lead={t('Model order for implementation and what to do when budget is low.')}
+    >
 
       <div className="space-y-1">
-        <label htmlFor="child-llm-mode" className="text-sm font-medium">{t('Mode')}</label>
+        <label htmlFor="child-llm-mode" className="text-xs font-medium">{t('Mode')}</label>
         <select
           id="child-llm-mode"
           data-testid="child-llm-mode"
           value={draft.mode}
           onChange={(event) => setDraft({ ...draft, mode: event.target.value as ChildLlmMode })}
-          className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+          className={SELECT_CLASS}
         >
           <option value="pinned">{t('Pinned')}</option>
           <option value="auto">{t('Automatic')}</option>
@@ -160,7 +162,7 @@ export function ChildLlmPreferenceCard(props: { client?: ChildLlmCardClient; ini
 
       {draft.mode === 'auto' && (
         <div className="space-y-2" data-testid="child-llm-chain">
-          <p className="text-sm font-medium">{t('Order')}</p>
+          <p className="text-xs font-medium">{t('Order')}</p>
           {draft.chain.map((entry, index) => (
             <div key={`${entry.provider}-${index}`} className="flex items-center gap-2" data-testid="child-llm-chain-row">
               <select
@@ -171,22 +173,21 @@ export function ChildLlmPreferenceCard(props: { client?: ChildLlmCardClient; ini
                   chain[index] = { ...entry, provider: event.target.value };
                   setDraft({ ...draft, chain });
                 }}
-                className="flex h-9 flex-1 rounded-md border border-input bg-background px-3 text-sm"
+                className={SELECT_CLASS}
               >
                 {providerChoices.map((name) => <option key={name} value={name}>{name}</option>)}
               </select>
               {orderVisible && (
                 <span className="flex gap-1" data-testid="child-llm-order">
-                  <Button type="button" size="sm" variant="outline" aria-label={t('Move {number} up', { number: index + 1 })} disabled={index === 0} onClick={() => setDraft({ ...draft, chain: move(draft.chain, index, -1) })}>{t('Up')}</Button>
-                  <Button type="button" size="sm" variant="outline" aria-label={t('Move {number} down', { number: index + 1 })} disabled={index === draft.chain.length - 1} onClick={() => setDraft({ ...draft, chain: move(draft.chain, index, 1) })}>{t('Down')}</Button>
+                  <Button type="button" variant="outline" aria-label={t('Move {number} up', { number: index + 1 })} disabled={index === 0} onClick={() => setDraft({ ...draft, chain: move(draft.chain, index, -1) })}>{t('Up')}</Button>
+                  <Button type="button" variant="outline" aria-label={t('Move {number} down', { number: index + 1 })} disabled={index === draft.chain.length - 1} onClick={() => setDraft({ ...draft, chain: move(draft.chain, index, 1) })}>{t('Down')}</Button>
                 </span>
               )}
-              <Button type="button" size="sm" variant="outline" aria-label={t('Remove {number}', { number: index + 1 })} onClick={() => setDraft({ ...draft, chain: draft.chain.filter((_, i) => i !== index) })}>{t('Remove')}</Button>
+              <Button type="button" variant="outline" aria-label={t('Remove {number}', { number: index + 1 })} onClick={() => setDraft({ ...draft, chain: draft.chain.filter((_, i) => i !== index) })}>{t('Remove')}</Button>
             </div>
           ))}
           <Button
             type="button"
-            size="sm"
             variant="outline"
             data-testid="child-llm-add"
             onClick={() => setDraft({ ...draft, chain: [...draft.chain, { provider: providerChoices[0] ?? 'grok' }] })}
@@ -195,7 +196,7 @@ export function ChildLlmPreferenceCard(props: { client?: ChildLlmCardClient; ini
       )}
 
       <div className="space-y-1">
-        <label htmlFor="child-llm-headroom" className="text-sm font-medium">{t('Budget headroom %')}</label>
+        <label htmlFor="child-llm-headroom" className="text-xs font-medium">{t('Budget headroom %')}</label>
         <Input
           id="child-llm-headroom"
           data-testid="child-llm-headroom"
@@ -206,21 +207,21 @@ export function ChildLlmPreferenceCard(props: { client?: ChildLlmCardClient; ini
       </div>
 
       <div className="space-y-1">
-        <label htmlFor="child-llm-shortfall" className="text-sm font-medium">{t('When budget is low')}</label>
+        <label htmlFor="child-llm-shortfall" className="text-xs font-medium">{t('When budget is low')}</label>
         <select
           id="child-llm-shortfall"
           data-testid="child-llm-shortfall"
           value={draft.onShortfall}
           onChange={(event) => setDraft({ ...draft, onShortfall: event.target.value as ChildLlmOnShortfall })}
-          className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+          className={SELECT_CLASS}
         >
           {ON_SHORTFALL.map((item) => <option key={item.value} value={item.value}>{t(item.label)}</option>)}
         </select>
       </div>
 
-      <Button type="button" size="sm" data-testid="child-llm-save" onClick={() => void save()} disabled={saving}>{t('Save')}</Button>
+      <Button type="button" variant="outline" data-testid="child-llm-save" onClick={() => void save()} disabled={saving}>{t('Save')}</Button>
       {message && <p role="status" className="text-xs" data-testid="child-llm-saved">{t(message)}</p>}
-      {error && <p role="alert" className="text-xs text-destructive" data-testid="child-llm-error">{error}</p>}
-    </section>
+      {error && <PlainError raw={error} data-testid="child-llm-error">{t('Could not read or save this choice. Try again in a moment.')}</PlainError>}
+    </SettingsCard>
   );
 }

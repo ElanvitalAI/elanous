@@ -57,7 +57,7 @@ export const MEMBER_FILE_LEDGER_NAME = 'member-file-publish.jsonl';
 
 /** JUD-B #39393 mustFix ① — put 전 내용에서 찾는 자격(credential) 형태. 하나라도_hit 하면 거부(fail-closed). */
 const MEMBER_FILE_CREDENTIAL_PATTERN =
-  /AKIA[0-9A-Z]{16}|-----BEGIN[A-Z ]*PRIVATE KEY-----|"type"\s*:\s*"service_account"|\bya29\.[0-9A-Za-z_-]{10,}|\bAIza[0-9A-Za-z_-]{30,}/;
+  /AKIA[0-9A-Z]{16}|-----BEGIN[A-Z ]*PRIVATE KEY-----|"type"\s*:\s*"service_account"|\bya29\.[0-9A-Za-z_-]{10,}|\bAIza[0-9A-Za-z_-]{30,}|\bAQ\.[0-9A-Za-z_-]{20,}/;
 
 /** JUD-B #39393 hold(11:52) mustFix ② — elanous 내부 경로·식별자(내부데이터). 하나라도 있으면 거부(fail-closed).
  *  txt/md 는 물론 지원 바이너리(pdf/png/jpg)도 전 바이트를 latin1 로 펴서 같이 스캔한다(아래 검사 정의 참조). */

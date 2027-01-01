@@ -20,8 +20,8 @@ test('ageHandTui ages from last seat-control-relaunch event even when ps etime i
     pid: 4242,
     etime: '4-19:00:00',
     relaunchEvents: [
-      { seat: 'HAND-02', pid: 4242, atMs: T0 - min(180) },
-      { seat: 'HAND-02', pid: 4242, atMs: T0 - min(10) },
+      { seat: 'HAND-02', pid: 4242, outcome: 'success', atMs: T0 - min(180) },
+      { seat: 'HAND-02', pid: 4242, outcome: 'success', atMs: T0 - min(10) },
     ],
     nowMs: T0,
     policyMaxAgeMin: 30,
@@ -55,4 +55,21 @@ test('checkMigrateMinInterval enforces min-interval boundary and allows once exp
     reason: 'min-interval',
   });
   expect(checkMigrateMinInterval({ lastMigrateAtMs: T0 - min(60), nowMs: T0, minIntervalMin: intervalMin }).allowed).toBe(true);
+});
+
+test('only a successful restart of the identified hand resets its age', () => {
+  const input = { seat: 'HAND-02', sessionId: 'current', pid: 42, etimeMs: min(180), nowMs: T0, policyMaxAgeMin: 30 };
+  for (const event of [
+    { seat: 'HAND-02', sessionId: 'current', outcome: 'failed' },
+    { seat: 'HAND-02', sessionId: 'other', pid: 42, outcome: 'success' },
+    { seat: 'HAND-02' },
+    { seat: 'HAND-02', sessionId: 'current', outcome: 'starting' },
+  ]) {
+    const result = ageHandTui({ ...input, relaunchEvents: [{ ...event, atMs: T0 - min(1) }] });
+    expect(result.ageSource).toBe('ps-etime');
+    expect(result.effectiveAgeMs).toBe(min(180));
+    expect(result.staleByAge).toBe(true);
+  }
+  const success = ageHandTui({ ...input, relaunchEvents: [{ seat: 'HAND-02', sessionId: 'current', outcome: 'success', atMs: T0 - min(1) }] });
+  expect(success.freshRelaunch).toBe(true);
 });

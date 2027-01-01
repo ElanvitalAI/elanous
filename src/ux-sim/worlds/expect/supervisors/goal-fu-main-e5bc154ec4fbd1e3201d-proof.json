@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-E5BC154EC4FBD1E3201D-PROOF": {
+      "expect": "green",
+      "greenSince": "SCENE-AUTHOR-C7D72E763D75E7EB6218879A",
+      "reason": "Synthetic capsule exits cover push and handoff under cleared dispatched-universe env overrides, and TOOLCAP failed-push-handoff records endState=budget."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-64676-PROOF": {
+      "expect": "green",
+      "reason": "Rebuild proof for PR 64676 exercises production serving and window boundaries.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

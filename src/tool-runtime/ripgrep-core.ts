@@ -16,6 +16,7 @@ import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { parse } from 'yaml';
 import { debug } from '../debug/log.js';
 import { expandHome } from '../harness/protected-zones.js';
+import { atHeadquarters } from '../shell-primitive/wide-search-trap.js';
 
 let patterns: string[] | undefined;
 function forbiddenRoots(): string[] {
@@ -46,7 +47,9 @@ export function searchRootRefusal(roots: readonly string[], cwd = process.cwd())
     for (const boundary of forbidden) {
       const rel = relative(root, boundary);
       if (rel === '..' || rel.startsWith('..' + sep) || isAbsolute(rel)) continue;
-      const message = 'search root too wide: narrow to a subdirectory (see seat-state/INDEX.md)';
+      const message = atHeadquarters()
+        ? 'search root too wide: narrow to a subdirectory (see seat-state/INDEX.md)'
+        : 'This folder is too broad to search. Please choose a smaller folder.';
       debug.log('tools.search', 'search-root-refused', { root, boundary, message },
         { level: 'warn', registeredSinks: true });
       return message;

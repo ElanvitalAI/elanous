@@ -29,7 +29,7 @@ describe('M1-3 · TierChangeConfirmModal · mount surface', () => {
     expect(html).toContain('tier-confirm-cancel');
   });
 
-  test('upgrade shows ⚠️ + amber color · "Confirm switch" CTA', () => {
+  test('upgrade shows amber color (no emoji) · "Confirm switch" CTA', () => {
     const html = renderToStaticMarkup(
       <TierChangeConfirmModal
         currentTier="balanced"
@@ -41,7 +41,7 @@ describe('M1-3 · TierChangeConfirmModal · mount surface', () => {
         onCancel={() => {}}
       />,
     );
-    expect(html).toContain('⚠️');
+    expect(html).not.toContain('⚠️');
     expect(html).toContain('Confirm switch');
     expect(html).toContain('amber');
     expect(html).toContain('Best');

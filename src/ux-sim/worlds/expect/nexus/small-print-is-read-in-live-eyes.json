@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/SMALL-PRINT-IS-READ-IN-LIVE-EYES": {
+      "expect": "green",
+      "reason": "Live talk reads one covered sharp picture and reports unreadable text without guessing.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

@@ -15,7 +15,7 @@ import {
 } from '../../../../src/maturity/desktop-terminal-launchers';
 
 export type { DesktopTerminalLauncher, DesktopTerminalLauncherStatus, DesktopTerminalLaunchers };
-import { isLauncherId, sshCommand, sshLauncher } from '../../../../src/maturity/ssh-launchers';
+import { isKeptSsh, isLauncherId, sshCommand, sshLauncher, sshLetInCommand } from '../../../../src/maturity/ssh-launchers';
 export { launcherFixLine };
 
 /** The pack as the bundler hands it over: webpack gives the YAML text (asset/source), bun test the parsed object. */
@@ -279,6 +279,12 @@ export function launcherForKey(launchers: readonly DesktopTerminalLauncherStatus
   return launchers.find((launcher) => launcher.key === key && launcher.installed)?.id ?? null;
 }
 
+/** The numbers a person sees and presses: 1, 2, 3 … over what is installed here, with no gap for what is not. */
+export function numberedLaunchers(launchers: readonly DesktopTerminalLauncherStatus[]): DesktopTerminalLauncherStatus[] {
+  let next = 1;
+  return launchers.map((launcher) => ({ ...launcher, key: launcher.installed && next <= 9 ? String(next++) : '' }));
+}
+
 /** Antigravity needs a probed path before it can start. Other launchers can start before the daemon answers. */
 export function unknownLauncherStatuses(policy: DesktopTerminalLaunchers): DesktopTerminalLauncherStatus[] {
   return policy.launchers.map((launcher) => ({ ...launcher, installed: launcher.id !== 'agy' }));
@@ -295,7 +301,10 @@ export function launcherStartLine(
     return path ? `${shellQuote(path)}\r` : null;
   }
   const remote = sshLauncher(launcherId);
-  if (remote) return `${sshCommand(remote.kind, remote.host)}\r`;
+  // The els screen of another computer comes back by itself after a lost line: this computer's own elanous holds the terminal meanwhile.
+  const own = remote?.kind === 'els' && !remote.letIn ? statuses?.find((status) => status.id === 'eln')?.resolvedPath : null;
+  if (own) return `${shellQuote(own)} side --on ${remote!.host}\r`;
+  if (remote) return `${remote.letIn ? sshLetInCommand(remote.host, remote.letIn) : sshCommand(remote.kind, remote.host)}\r`;
   const launcher = policy.launchers.find((candidate) => candidate.id === launcherId);
   return launcher && launcher.command !== '' ? `${launcher.command}\r` : null;
 }
@@ -367,10 +376,10 @@ const RECENT_SSH_KEPT = 8; // not-policy: more than the picker shows at once
 export function readRecentSsh(text: string | null): string[] {
   try {
     const raw: unknown = JSON.parse(text ?? '[]');
-    return Array.isArray(raw) ? raw.filter((id): id is string => typeof id === 'string' && sshLauncher(id) !== null).slice(0, RECENT_SSH_KEPT) : [];
+    return Array.isArray(raw) ? raw.filter((id): id is string => typeof id === 'string' && isKeptSsh(id)).slice(0, RECENT_SSH_KEPT) : [];
   } catch { return []; }
 }
-export const withRecentSsh = (recent: readonly string[], id: string): string[] => (sshLauncher(id) ? [id, ...recent.filter((one) => one !== id)].slice(0, RECENT_SSH_KEPT) : [...recent]);
+export const withRecentSsh = (recent: readonly string[], id: string): string[] => (isKeptSsh(id) ? [id, ...recent.filter((one) => one !== id)].slice(0, RECENT_SSH_KEPT) : [...recent]);
 
 /** Enter in the picker: the last pick when it is still installed, else the first installed (Claude Code in the policy order). */
 export function defaultLauncher(launchers: readonly DesktopTerminalLauncherStatus[], last: string | null): string | null {
@@ -439,7 +448,7 @@ export function projectTerminalRows(
 // ── page events (the sidebar ⇄ the terminal area of the same page) ────────────────────────────────────────────────────
 
 /** Sidebar → terminal area: `{ action: 'new' }` opens a new pane (the picker) · `{ action: 'focus', paneId }` shows that pane. */
-export const TERMINAL_PANES_EVENT = 'elanous:terminal-panes';
+export { TERMINAL_PANES_EVENT } from '../../../../src/maturity/working-place';
 /** Terminal area → sidebar: a project's pane layout changed (re-read it). */
 export const TERMINAL_PANES_CHANGED_EVENT = 'elanous:terminal-panes-changed';
 
@@ -449,15 +458,15 @@ export type TerminalPanesCommand = { readonly action: 'new'; readonly launcher?:
 export function parseTerminalPanesCommand(detail: unknown): TerminalPanesCommand | null {
   if (!detail || typeof detail !== 'object') return null;
   const d = detail as { action?: unknown; paneId?: unknown; launcher?: unknown };
-  if (d.action === 'new') return isLauncherId(d.launcher) ? { action: 'new', launcher: d.launcher } : { action: 'new' };
+  if (d.action === 'new') return typeof d.launcher === 'string' && (isLauncherId(d.launcher) || sshLauncher(d.launcher)) ? { action: 'new', launcher: d.launcher } : { action: 'new' };
   if (d.action === 'focus' && typeof d.paneId === 'string' && ID_RE.test(d.paneId)) return { action: 'focus', paneId: d.paneId };
   return null;
 }
 
 /** DESKTOP-AGENT-DROPDOWN — the agent picked on the menu starts in the new cell at once only when it is installed; else the
- *  cell waits on its icon tiles (null). */
+ *  cell waits on its icon tiles (null). An ssh launcher needs nothing installed: a server written by hand is in no list. */
 export function pickedLauncherToStart(picked: string | undefined, statuses: readonly DesktopTerminalLauncherStatus[]): string | null {
-  return picked && statuses.some((s) => s.id === picked && s.installed) ? picked : null;
+  return picked && (sshLauncher(picked) !== null || statuses.some((s) => s.id === picked && s.installed)) ? picked : null;
 }
 
 /** The menu's keys: 1–5 pick that launcher (installed only) · Enter = the default (the last pick) · anything else = nothing. */

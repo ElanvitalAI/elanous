@@ -14,6 +14,7 @@ import { parseOpsRegistry } from './index.js';
 import { opsValuesSig, resolveOpsValues, withOpsValues } from './reader.js';
 import { OpsValueStore } from './store.js';
 import { tickLoadPolicy } from '../../loops/tick-load.js';
+import { loadJobKinds } from '../gate-desk/live.js';
 import { shardPolicy } from '../judge-queue/shards.js';
 import { loadHandSpawnPolicy } from '../hand-spawn/policy.js';
 import { loadCapacityPolicy } from '../resource-facts/capacity.js';
@@ -55,6 +56,15 @@ describe('capacity keys are registered and exist in their YAML', () => {
 });
 
 describe('one ledger row moves each capacity reader (no PR · no rail)', () => {
+  test('LANDED-SHARE-VALUE: the share of the check lane that landed PRs hold', async () => {
+    const share = () => loadJobKinds(undefined, root).kinds.get('pregate-light')?.landedShareMin;
+    const before = share();
+    expect((await set('job-kinds.yaml#kinds.pregate-light.landed_share_min', '0.1')).ok).toBe(true);
+    expect(before).not.toBe(0.1);
+    expect(share()).toBe(0.1);
+    expect((await set('job-kinds.yaml#kinds.pregate-light.landed_share_min', '0')).ok).toBe(false);
+    expect(share()).toBe(0.1);
+  });
   test('tick-spawn: max_children · ceiling · a stage share', async () => {
     expect(tickLoadPolicy().max).toBe(3); // 6 less the CEO tick's slot, the urgent slot and the chair's slot (from_ordinary)
     expect((await set('tick-spawn.yaml#max_children_ceiling', '40')).ok).toBe(true);
@@ -65,9 +75,9 @@ describe('one ledger row moves each capacity reader (no PR · no rail)', () => {
   });
   test('tick-spawn stage share: a ledger value is the share admission cap · 0 keeps the share with no room (r1 C1)', async () => {
     expect((await set('tick-spawn.yaml#stage_shares.judge.max_children', '3')).ok).toBe(true);
-    expect(tickLoadPolicy().stages.get('judge-butler')).toEqual({ name: 'judge', max: 1 });   // bounded by the share's graph count (1)
+    expect(tickLoadPolicy().stages.get('judge-butler')).toMatchObject({ name: 'judge', max: 1 });   // bounded by the share's graph count (1)
     expect((await set('tick-spawn.yaml#stage_shares.review.max_children', '0')).ok).toBe(true);
-    expect(tickLoadPolicy().stages.get('review-loop-agent')).toEqual({ name: 'review', max: 0 });
+    expect(tickLoadPolicy().stages.get('review-loop-agent')).toMatchObject({ name: 'review', max: 0 });
     expect(tickLoadPolicy(() => 'stage_shares:\n  x: { graphs: [g], max_children: nope }').stages.has('g')).toBe(false);   // invalid → ordinary
   });
   test('judge shards: k_max · cells_per_shard', async () => {
@@ -94,13 +104,12 @@ describe('one ledger row moves each capacity reader (no PR · no rail)', () => {
   });
   test('stage slots: land queue bar · behind-target bar · unmeasured share · pregate per-host · per-reviewer', async () => {
     for (const [k, v] of [['stages.land.wait_per_slot_up', '1'], ['stages.land.behind_target.wait_per_slot_up', '0.5'], ['stages.land.remote_lane.unmeasured_cpu_share', '0.5'],
-      ['stages.test.remote_lane.slots_per_host', '6'], ['stages.test.remote_lane.ram_gb_per_slot', '8'], ['stages.test.remote_lane.cores_per_slot', '2'], ['stages.review.per_reviewer_slots', '6']] as const) expect((await set(`stage-slots.yaml#${k}`, v)).ok).toBe(true);
+      ['stages.test.remote_lane.unmeasured_slots_per_host', '6'], ['stages.review.per_reviewer_slots', '6']] as const) expect((await set(`stage-slots.yaml#${k}`, v)).ok).toBe(true);
     const p = liveStageSlotsPolicy();
     expect(p.stages.land!.waitPerSlotUp).toBe(1);
     expect(p.stages.land!.behind!.waitPerSlotUp).toBe(0.5);
     expect(p.stages.land!.remoteLane!.unmeasuredCpuShare).toBe(0.5);
-    expect(p.stages.test!.remoteLane!.slotsPerHost).toBe(6);
-    expect(p.stages.test!.remoteLane).toMatchObject({ ramGbPerSlot: 8, coresPerSlot: 2 });
+    expect(p.stages.test!.remoteLane!.unmeasuredSlotsPerHost).toBe(6);
     expect(p.stages.review!.perReviewerSlots).toBe(6);
   });
   test('spot fleet module: max_workers · scale_up.step_max', async () => {

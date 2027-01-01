@@ -22,11 +22,27 @@
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { graphRunEventLedgerPath, readRequiredGraphRunEvents } from '../../graph-runner/graph-run-event-ledger.js';
 import type { GraphEvent } from '../../graph-runner/graph-events.js';
-import { findGraphRuns, readGraphRun, type GraphRunState } from '../../graph-runner/runner.js';
+import { lookupGraphRuns, readGraphRun, type GraphRunState } from '../../graph-runner/runner.js';
 import { lastJsonObject } from '../../graph-runner/runner-primitives.js';
 import type { RunStep } from '../../self-implement/run-step-types.js';
 import { debug } from '../../debug/log.js';
 import { jsonResponse } from './json-response.js';
+import type { QualityResult, QualityStep } from '../../kit/quality/index.js';
+
+const QUALITY_NAMES: readonly QualityStep[] = ['findings', 'tested', 'breaks', 'unsteady'];
+
+/** Read only a result actually returned by a quality@1 unit, never a similar-looking node. */
+function qualityResult(state: GraphRunState): { node: string; result: QualityResult | null } | null {
+  const call = state.unitCalls?.slice().reverse().find(c => c.unit === 'quality' && c.version === 1);
+  if (!call) return null;
+  const rec = state.nodes.slice().reverse().find(n => n.nodeId === call.node);
+  const output = rec && outputOf(rec);
+  const result = output?.result as Partial<QualityResult> | undefined;
+  if (!result || !['good', 'repair', 'unmeasured'].includes(String(result.verdict)) || typeof result.why !== 'string'
+    || !Array.isArray(result.unmeasured) || !result.unmeasured.every(s => QUALITY_NAMES.includes(s)) || !result.steps
+    || !QUALITY_NAMES.every(s => { const r = result.steps?.[s]; return r && ['good', 'bad', 'unmeasured'].includes(r.status) && typeof r.why === 'string' && (r.n === undefined || Number.isSafeInteger(r.n) && r.n >= 0); })) return { node: call.node, result: null };
+  return { node: call.node, result: result as QualityResult };
+}
 
 export interface GraphRunFeedSummary {
   readonly runId: string;
@@ -34,6 +50,7 @@ export interface GraphRunFeedSummary {
   readonly startedAt: string | null;
   readonly finishedAt: string | null;
   readonly graphVersion: string | null;
+  readonly quality?: { node: string; result: QualityResult | null };
 }
 
 /** The overlay's ledger (apps/pwa run-overlay.ts `RunOverlayLedger`) minus the folded stages — the PWA adds those. */
@@ -51,6 +68,7 @@ export interface GraphRunFeedLedger {
   readonly eventsMissing?: boolean;
   readonly stageLines: Record<string, Array<Record<string, unknown>>>;
   readonly graphWarnings?: GraphRunState['graphWarnings'];
+  readonly quality: Array<{ node: string; result: unknown }>;
 }
 
 export interface GraphRunFeedDeps {
@@ -84,7 +102,7 @@ export function graphRunFeedList(runs: readonly GraphRunState[], graphId: string
     .sort((a, b) => (b.startedAt ?? '').localeCompare(a.startedAt ?? '') || b.runId.localeCompare(a.runId))
     .slice(0, limit === undefined ? undefined : Math.max(1, limit))
     .map((r) => ({ runId: r.runId, status: r.status, startedAt: r.startedAt ?? null, finishedAt: r.finishedAt ?? null,
-      graphVersion: r.graphExtensionLedger?.graphHash ?? null }));
+      graphVersion: r.graphExtensionLedger?.graphHash ?? null, ...(qualityResult(r) ? { quality: qualityResult(r)! } : {}) }));
 }
 
 /** Pure: (run state, run event ledger) → the overlay ledger. Seqs are the ledger's own; state facts sit at their event seq. */
@@ -168,9 +186,15 @@ export function graphRunFeedLedger(state: GraphRunState, events: readonly GraphE
     const m = ORGAN_RUN_RE.exec(call.childRunId);
     if (m) organRefs[call.node] = { organ: m[1]!, gen: Number(m[2]) };
   }
+  // Only recorded quality@1 calls qualify; a failed/missing node output stays unavailable.
+  const qualityNodes = [...new Set((state.unitCalls ?? []).filter(call => call.unit === 'quality' && call.version === 1).map(call => call.node))];
+  const quality = qualityNodes.map(node => {
+    const record = [...state.nodes].reverse().find(rec => rec.nodeId === node);
+    return { node, result: record ? outputOf(record)?.result ?? null : null };
+  });
   return {
     runId: state.runId, graphId: state.graphId, graphVersion: state.graphExtensionLedger?.graphHash ?? null, status: state.status,
-    startedAt: state.startedAt ?? null, steps, maps, roads, organRefs, eventsUnreadable, stageLines,
+    startedAt: state.startedAt ?? null, steps, maps, roads, organRefs, eventsUnreadable, stageLines, quality,
     ...(state.graphWarnings?.length ? { graphWarnings: state.graphWarnings } : {}),
   };
 }
@@ -183,7 +207,7 @@ export function handleGraphRunFeed(method: string, pathname: string, deps: Graph
   if (method !== 'GET') return jsonResponse({ error: 'method-not-allowed' }, 405);
   const root = deps.root ?? effectiveInstanceRoot();
   if (list) {
-    const { runs, unreadable } = findGraphRuns({ graphId: list[1]! }, root);
+    const { runs, unreadable } = lookupGraphRuns(root, { graphId: list[1]! });
     const asked = Number(new URLSearchParams(search).get('limit'));
     const out = graphRunFeedList(runs, list[1]!, deps.limit ?? (Number.isSafeInteger(asked) && asked > 0 ? asked : undefined));
     debug.log('nexus.run-feed', 'list', { graphId: list[1], runs: out.length, unreadable });

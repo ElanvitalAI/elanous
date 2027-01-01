@@ -9,7 +9,7 @@ import { pageGuide } from '../design/page-guide.js';
 import { readMadePage } from '../kit/made-check/index.js';
 import type { OpenListAnswer } from '../works/open-list-check.js';
 import {
-  COPILOT_GOAL_GRAPH_PATH, assignParts, checkOwner, clarifyPrompt, parseCheck, diffSnapshots, ignoredPath, mimeOf, parseClarified, parsePlan, planPrompt, planProblems,
+  COPILOT_GOAL_GRAPH_PATH, assignParts, checkOwner, clarifyPrompt, parseCheck, diffSnapshots, ignoredPath, mimeOf, parseClarified, parsePlan, planPrompt, planProblems, unsafePath,
   type Assignment, type Clarified, type CopilotPolicy, type FolderSnapshot, type OutcomeRow, type WorldFacts,
 } from './goal.js';
 import {
@@ -141,6 +141,95 @@ function inputOf(ctx: InProcessHandlerContext): CopilotGoalInput {
   return { ...base, preset: { doneWhen: checks as CopilotCheck[], deliverable: typeof p.deliverable === 'string' ? p.deliverable : '' } };
 }
 
+const JUDGE_BUILT_OR_LOCK_IGNORE: readonly string[] = [
+  'dist/', 'build/', 'out/', '.next/', '.nuxt/', '.svelte-kit/', '.vite/', '.turbo/', '.cache/', 'coverage/', 'target/', '.output/',
+  'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb',
+  'Cargo.lock', 'Gemfile.lock', 'poetry.lock', 'composer.lock', 'Pipfile.lock', 'uv.lock', 'go.sum', 'flake.lock',
+];
+const JUDGE_BINARY_EXT = /\.(?:png|jpe?g|gif|webp|avif|ico|bmp|tiff?|heic|heif|mp[34]|wav|ogg|webm|mov|avi|mkv|flac|aac|m4a|woff2?|ttf|otf|eot|pdf|docx?|xlsx?|pptx?|zip|tar|gz|tgz|bz2|xz|7z|rar|exe|dll|so|dylib|a|o|obj|bin|wasm|class|pyc|pyo|pyd|sqlite3?|db|lockb?|min\.js|min\.css|map)$/i;
+/** A key or a password file is not read into a question; only its own name in the check can ask for it. */
+const JUDGE_KEEPS_SECRETS = /(?:^|\/)(?:\.env(?:\.[^/]*)?|\.npmrc|\.netrc|id_[^/]+|[^/]*\.(?:pem|key|p12|pfx))$/i;
+const JUDGE_MIN_BYTES_PER_FILE = 200; // not-policy: a shorter piece of a file says nothing
+
+const isJudgeTextFile = (path: string): boolean =>
+  !ignoredPath(path, JUDGE_BUILT_OR_LOCK_IGNORE) && !JUDGE_BINARY_EXT.test(path) && !JUDGE_KEEPS_SECRETS.test(path);
+
+const judgeFolderPrefix = (rawPath: string): string => {
+  const stripped = rawPath.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
+  return rawPath === '.' || rawPath === './' || stripped === '' || stripped === '.' ? '' : `${stripped}/`;
+};
+
+function readJudgeFiles(paths: readonly string[], workdir: string, ports: CopilotPorts, maxPerPath: number): {
+  readonly missing: string[];
+  readonly sections: readonly (readonly [string, string])[];
+  readonly cut: readonly string[];
+  readonly leftOut: readonly string[];
+  readonly perFileLimit: number | null;
+} {
+  const totalLimit = maxPerPath * paths.length;
+  let snapCache: FolderSnapshot | null = null;
+  const getSnap = (): FolderSnapshot => (snapCache ??= ports.snapshot(workdir));
+
+  const missing: string[] = [];
+  const entries: { path: string; bytes?: number; text?: string }[] = [];
+  const seen = new Set<string>();
+  const addEntry = (path: string, bytes?: number, text?: string): void => {
+    if (seen.has(path)) return;
+    seen.add(path);
+    entries.push({ path, bytes, text });
+  };
+
+  for (const rawPath of paths) {
+    if (unsafePath(rawPath)) { missing.push(rawPath); continue; }
+    const isExplicitFolder = rawPath === '.' || rawPath === './' || rawPath.endsWith('/');
+    if (!isExplicitFolder) {
+      const direct = ports.readText(workdir, rawPath, maxPerPath);
+      if (direct !== null) {
+        addEntry(rawPath, Buffer.byteLength(direct, 'utf8'), direct);
+        continue;
+      }
+    }
+    const prefix = judgeFolderPrefix(rawPath);
+    const snap = getSnap();
+    const folderFiles = Object.keys(snap)
+      .filter((k) => (prefix === '' ? true : k.startsWith(prefix)) && isJudgeTextFile(k))
+      .sort();
+    if (folderFiles.length === 0) { missing.push(rawPath); continue; }
+    for (const f of folderFiles) addEntry(f, snap[f]!.bytes);
+  }
+
+  if (missing.length) return { missing, sections: [], cut: [], leftOut: [], perFileLimit: null };
+
+  const totalBytes = entries.reduce((sum, e) => sum + (e.bytes ?? 0), 0);
+  if (totalBytes <= totalLimit) {
+    const sections: [string, string][] = [];
+    for (const e of entries) {
+      const t = e.text ?? ports.readText(workdir, e.path, totalLimit);
+      if (t === null || t.includes('\0')) continue;
+      sections.push([e.path, t]);
+    }
+    return { missing: [], sections, cut: [], leftOut: [], perFileLimit: null };
+  }
+
+  const maxIncluded = Math.max(1, Math.floor(totalLimit / JUDGE_MIN_BYTES_PER_FILE));
+  const included = entries.length <= maxIncluded ? entries : entries.slice(0, maxIncluded);
+  const leftOut = entries.length <= maxIncluded ? [] : entries.slice(maxIncluded).map((e) => e.path);
+  const perFile = Math.max(1, Math.floor(totalLimit / included.length));
+  const sections: [string, string][] = [];
+  const cut: string[] = [];
+
+  for (const e of included) {
+    const t = e.text !== undefined
+      ? (Buffer.byteLength(e.text, 'utf8') > perFile ? Buffer.from(e.text, 'utf8').subarray(0, perFile).toString('utf8') : e.text)
+      : ports.readText(workdir, e.path, perFile);
+    if (t === null || t.includes('\0')) continue;
+    const actualBytes = e.bytes ?? Buffer.byteLength(t, 'utf8');
+    if (actualBytes > perFile || Buffer.byteLength(t, 'utf8') < actualBytes) cut.push(e.path);
+    sections.push([e.path, t]);
+  }
+  return { missing: [], sections, cut, leftOut, perFileLimit: perFile };
+}
+
 /** Runs one check against the folder (the judge reads the artifact text — the body's words are never an input). */
 export async function runCheck(check: CopilotCheck, workdir: string, ports: CopilotPorts, goal = ''): Promise<CopilotCheckResult> {
   const p = ports.policy;
@@ -167,12 +256,20 @@ export async function runCheck(check: CopilotCheck, workdir: string, ports: Copi
       const want = check.expectExit ?? 0;
       return { check: check.id, ok: r.exit === want, detail: `exit ${r.exit} (want ${want}) ${r.out.split('\n').filter((l) => l.trim()).at(-1)?.slice(0, 200) ?? ''}`.trim() };
     }
-    const texts = check.paths.map((path) => [path, ports.readText(workdir, path, p.verify.judgeMaxBytes)] as const);
-    const missing = texts.filter(([, t]) => t === null).map(([path]) => path);
-    if (missing.length) return { check: check.id, ok: false, detail: `missing ${missing.join(', ')}` };
+    const files = readJudgeFiles(check.paths, workdir, ports, p.verify.judgeMaxBytes);
+    if (files.missing.length) return { check: check.id, ok: false, detail: `missing ${files.missing.join(', ')}` };
+    if (files.sections.length === 0 && files.leftOut.length === 0) return { check: check.id, ok: false, detail: `missing ${check.paths.join(', ')}` };
+    const notices: string[] = [];
+    if (files.cut.length) notices.push(`Cut files (only the first ${files.perFileLimit} B of each is shown): ${files.cut.join(', ')}`);
+    if (files.leftOut.length) notices.push(`Left-out files (not shown): ${files.leftOut.join(', ')}`);
+    const userPrompt = [
+      `Question: ${check.question}`,
+      notices.length ? notices.join('\n') : '',
+      files.sections.map(([path, t]) => `--- ${path}\n${t}`).join('\n'),
+    ].filter(Boolean).join('\n\n');
     const answer = await ports.llm(
       'You check an artifact against one question. Read ONLY the files given. Answer with one JSON object {"yes": true|false, "why": "<one line>"}.',
-      `Question: ${check.question}\n\n${texts.map(([path, t]) => `--- ${path}\n${t}`).join('\n')}`,
+      userPrompt,
     );
     const m = /\{[\s\S]*\}/.exec(answer)?.[0];
     const j = m ? (() => { try { return JSON.parse(m) as { yes?: unknown; why?: unknown }; } catch { return null; } })() : null;
@@ -249,6 +346,10 @@ export function createCopilotHandlers(ports: CopilotPorts, log: CopilotEventLog,
       log.emit({ type: 'needs-you', card: null, questions: [], why: `the goal could not be turned into a checkable done-when: ${c.error}` });
       return { ok: true, outcome: 'invalid', result: { error: c.error, open_questions: 0 }, evidence: { handler: 'copilot-clarify' } };
     }
+    if (second && Object.values(st.answers).includes('Use your best judgment') && c.questions.length) {
+      log.emit({ type: 'needs-you', card: null, questions: c.questions, why: 'A required fact could not be decided from the folder.' });
+      return { ok: true, outcome: 'invalid', result: { open_questions: c.questions.length }, evidence: { handler: 'copilot-clarify' } };
+    }
     // asked ONCE: a second clarify never asks again (the person already answered every question at once)
     st.clarified = second ? { ...c, questions: [] } : c;
     if (st.clarified.doneWhen.length < policy.clarify.minChecks) {
@@ -265,7 +366,7 @@ export function createCopilotHandlers(ports: CopilotPorts, log: CopilotEventLog,
     let r: { answered: boolean; card: string | null; answers: Readonly<Record<string, string>> };
     const why = 'the folder does not answer these';
     let raised = false;
-    const onRaised = (id: string | null): void => { if (!raised) { raised = true; log.emit({ type: 'needs-you', card: id, questions, why }); } };
+    const onRaised = (id: string | null): void => { if (!raised) { raised = true; log.emit({ type: 'needs-you', card: id, questions, why, ...(st.clarified?.choices ? { choices: st.clarified.choices } : {}) }); } };
     try { r = await ports.askHuman({ title: `Before I start: ${st.input!.goal}`.slice(0, 200), questions, why, aboutTheWork: true }, onRaised); }
     catch (e) { log.emit({ type: 'needs-you', card: null, questions, why: `card could not be raised: ${errText(e)}` }); return { ok: false, outcome: 'fail', error: errText(e) }; }
     onRaised(r.card);
@@ -276,7 +377,7 @@ export function createCopilotHandlers(ports: CopilotPorts, log: CopilotEventLog,
   };
 
   const plan: InProcessHandler = async () => {
-    const { system, user } = planPrompt(st.input!.goal, st.clarified!, st.world!, policy, st.planRejected);
+    const { system, user } = planPrompt(st.input!.goal, st.clarified!, st.world!, policy, st.planRejected, st.answers);
     let text: string;
     try { text = await ports.llm(system, user); } catch (e) { return { ok: false, outcome: 'fail', error: `brain: ${errText(e)}`, evidence: { handler: 'copilot-plan' } }; }
     const parts = parsePlan(text);

@@ -1,13 +1,15 @@
 import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { HandView } from '../../../kit/hand-stall/index.js';
 import { readHandStallPolicy } from '../../../kit/hand-stall/index.js';
 import { readScreenSignatures } from '../../../kit/tab-health/index.js';
 import { loadCard } from '../../../loop-agent/card.js';
 import { fileAgentMemory } from '../../../loop-agent/memory.js';
-import type { AgentPorts } from '../../../loop-agent/runtime.js';
+import type { AgentBody, AgentPorts } from '../../../loop-agent/runtime.js';
 import { supervisorTick } from '../../../loop-agent/v3/supervisor.js';
+import type { WorkerWatchDeps } from '../../../loop-agent/v3/worker-watch-kind.js';
+import { buildWorkerCensus, loadCensusPolicy } from '../../../worker/census.js';
+import { loadWorkerProfilePolicy } from '../../../worker/profile.js';
 import { createBody, type HandStallRow, type RunDoctorDeps } from '../../../loop-agent/bodies/run-doctor.js';
 import { createSeatStopDriver } from '../../../tui/seat-stop-port.js';
 import { planGuardian, type GuardianView } from '../../../guardian-agent/body.js';
@@ -19,8 +21,15 @@ const atMin = (m: number): number => T0 + m * 60_000;
 async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const fail = (reason: string, data: unknown): SimWorldScenarioOutcome => ({ ok: false, reason, diff: JSON.stringify(data) });
 
-  const root = mkdtempSync(join(tmpdir(), 'rd-relaunch-proof-'));
+  const root = mkdtempSync(join(ctx.universeRoot, 'rd-relaunch-proof-'));
   const card = loadCard('run-doctor');
+  // The worker registry is an external input; this scene has no registered workers.
+  const unexpectedWorkerAction = async () => { throw new Error('unexpected worker action'); };
+  const workerWatch: WorkerWatchDeps = {
+    census: async now => buildWorkerCensus({ hands: [], registry: [], discovery: null, policy: loadWorkerProfilePolicy(), census: loadCensusPolicy(), now }),
+    doors: { restart: unexpectedWorkerAction, stop: unexpectedWorkerAction, card: unexpectedWorkerAction },
+  };
+  const tick = (body: AgentBody, ports: AgentPorts, now: Date) => supervisorTick(card, body, ports, now, undefined, undefined, undefined, workerWatch);
   const memory = fileAgentMemory(root, card.id, card.supervisor);
 
   const w = {
@@ -92,14 +101,14 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     screen: '⟳ 재기동 필요\n› ',
   }));
   w.relaunchEvents = [
-    { seat: 'HAND-02', sessionId: 'sess-HAND-02', pid: 4000, atMs: atMin(-161), eventId: 'ev-1', outcome: 'starting' },
-    { seat: 'HAND-02', sessionId: 'sess-HAND-02', pid: 4000, atMs: atMin(50), eventId: 'ev-2', outcome: 'starting' },
-    { seat: 'HAND-04', sessionId: 'sess-HAND-04', pid: 4001, atMs: atMin(50), eventId: 'ev-3', outcome: 'starting' },
-    { seat: 'HAND-05', sessionId: 'sess-HAND-05', pid: 4002, atMs: atMin(50), eventId: 'ev-4', outcome: 'starting' },
-    { seat: 'HAND-06', sessionId: 'sess-HAND-06', pid: 4003, atMs: atMin(50), eventId: 'ev-5', outcome: 'starting' },
+    { seat: 'HAND-02', sessionId: 'sess-HAND-02', pid: 4000, atMs: atMin(-161), eventId: 'ev-1', outcome: 'success' },
+    { seat: 'HAND-02', sessionId: 'sess-HAND-02', pid: 4000, atMs: atMin(50), eventId: 'ev-2', outcome: 'success' },
+    { seat: 'HAND-04', sessionId: 'sess-HAND-04', pid: 4001, atMs: atMin(50), eventId: 'ev-3', outcome: 'success' },
+    { seat: 'HAND-05', sessionId: 'sess-HAND-05', pid: 4002, atMs: atMin(50), eventId: 'ev-4', outcome: 'success' },
+    { seat: 'HAND-06', sessionId: 'sess-HAND-06', pid: 4003, atMs: atMin(50), eventId: 'ev-5', outcome: 'success' },
   ];
 
-  const rFresh = (await supervisorTick(card, body, ports, new Date(atMin(60)))).report;
+  const rFresh = (await tick(body, ports, new Date(atMin(60)))).report;
   if (w.restarts.length !== 0 || rFresh.acted.some(a => a.startsWith('restart-hand:'))) {
     return fail('C1-E1-fresh-relaunch-restarted', { restarts: w.restarts, acted: rFresh.acted });
   }
@@ -121,7 +130,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   }
 
   // C2 + U1: desired sha changes twice within 1h (10:04 and 10:36) on hands outside fresh relaunch window -> at most 1 migrate per hand + ledger rows for skipped migrates
-  const root2 = mkdtempSync(join(tmpdir(), 'rd-batch-proof-'));
+  const root2 = mkdtempSync(join(ctx.universeRoot, 'rd-batch-proof-'));
   const memory2 = fileAgentMemory(root2, card.id, card.supervisor);
   const ports2: AgentPorts = { memory: memory2, post: () => 1, beat: () => {}, speak: () => {}, llm: null };
   w.restarts = [];
@@ -142,11 +151,20 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     screen: '⟳ 재기동 필요\n› ',
   }));
   const body2 = createBody({ stateRoot: root2, card }, deps);
-  await supervisorTick(card, body2, ports2, new Date(atMin(4))); // 10:04
+  // Changes: tests only — verify existing per-seat migration and skipped-ledger behavior without changing product code.
+  const countsBySeat = (values: readonly string[]) => Object.fromEntries(seats.map(seat => [seat, values.filter(value => value === seat).length]));
+  const exactlyOnePerSeat = (values: readonly string[]) => values.length === seats.length && seats.every(seat => values.filter(value => value === seat).length === 1);
+  const initialBatch = await tick(body2, ports2, new Date(atMin(4))); // 10:04
+  if (!exactlyOnePerSeat(w.restarts)) {
+    return fail('C2-U1-1004-migrates-per-seat', { expected: 'one migrate per seat', observed: countsBySeat(w.restarts), restarts: w.restarts, report: initialBatch.report });
+  }
   const restartsAfterFirst = w.restarts.length;
   w.desiredSha = 'sha-1036';
-  await supervisorTick(card, body2, ports2, new Date(atMin(36))); // 10:36 (32m later < 60m policy)
+  await tick(body2, ports2, new Date(atMin(36))); // 10:36 (32m later < 60m policy)
   const skippedRows = w.ledger.filter(r => r.action === 'migrate-skipped');
+  if (!exactlyOnePerSeat(w.restarts) || !exactlyOnePerSeat(skippedRows.map(r => r.seat))) {
+    return fail('C2-U1-1036-per-seat', { expected: 'one migrate and one new skip per seat', observed: { migrates: countsBySeat(w.restarts), skips: countsBySeat(skippedRows.map(r => r.seat)) }, restarts: w.restarts, skippedRows });
+  }
   if (restartsAfterFirst !== 4 || w.restarts.length !== 4 || skippedRows.length !== 4) {
     return fail('C2-U1-batched-migrate', { restartsAfterFirst, totalRestarts: w.restarts.length, skippedRows });
   }
@@ -155,8 +173,12 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     return fail('C2-policy-value-in-ledger', { policyMinInterval, skippedRows });
   }
   // Repeated interval-blocked observation with the same hand, desiredSha, and lastMigrateAt must also write its own migrate-skipped row.
-  await supervisorTick(card, body2, ports2, new Date(atMin(45))); // 10:45 (same desiredSha='sha-1036', 41m < 60m policy)
+  await tick(body2, ports2, new Date(atMin(45))); // 10:45 (same desiredSha='sha-1036', 41m < 60m policy)
   const skippedRowsAfterRepeat = w.ledger.filter(r => r.action === 'migrate-skipped');
+  const repeatSkippedRows = skippedRowsAfterRepeat.slice(skippedRows.length);
+  if (!exactlyOnePerSeat(w.restarts) || !exactlyOnePerSeat(repeatSkippedRows.map(r => r.seat))) {
+    return fail('C2-U1-1045-per-seat', { expected: 'one migrate and one new skip per seat', observed: { migrates: countsBySeat(w.restarts), newSkips: countsBySeat(repeatSkippedRows.map(r => r.seat)) }, restarts: w.restarts, repeatSkippedRows });
+  }
   if (w.restarts.length !== 4 || skippedRowsAfterRepeat.length !== 8) {
     return fail('C2-U1-repeated-migrate-skipped', { totalRestarts: w.restarts.length, skippedRowsAfterRepeat });
   }
@@ -188,8 +210,8 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     turnHeldSource: 'queue',
     turnHeldSinceMs: atMin(10),
   }];
-  await supervisorTick(card, body2, ports2, new Date(atMin(10 + deadlineMin + 2)));
-  await supervisorTick(card, body2, ports2, new Date(atMin(10 + deadlineMin + 5)));
+  await tick(body2, ports2, new Date(atMin(10 + deadlineMin + 2)));
+  await tick(body2, ports2, new Date(atMin(10 + deadlineMin + 5)));
   const rdDeadlineCards = w.cards.filter(c => c.to === 'RUN-DOCTOR' && c.key.includes('turn-boundary'));
   if (rdDeadlineCards.length !== 1 || w.forceAborts !== 0) {
     return fail('E2-run-doctor-deadline-card', { rdDeadlineCards, forceAborts: w.forceAborts });

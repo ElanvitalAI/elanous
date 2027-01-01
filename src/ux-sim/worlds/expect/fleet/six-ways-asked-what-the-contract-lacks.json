@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ASKED-WHAT-THE-CONTRACT-LACKS": {
+      "expect": "red",
+      "reason": "The real subscription comparison has not been recorded.",
+      "redReason": "The isolated CLI refuses to start without a live capsule credential."
+    }
+  }
+}

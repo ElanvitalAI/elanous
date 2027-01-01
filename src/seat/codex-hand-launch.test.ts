@@ -398,7 +398,7 @@ describe('HAND-SPAWN-CODEX-PERMISSION · SIM-WORLD supervisors/HAND-SPAWN-CODEX-
       for (const seed of [1, 2, 3, 4, 5]) {
         const res = await runSimWorlds({
           worldId: 'supervisors',
-          only: 'HAND-SPAWN-CODEX-PERMISSION',
+          only: 'HAND-SPAWN-CODEX-PERMISSION-SUPERVISORS',
           engine: 'both',
           seed,
           stateRoot,
@@ -408,8 +408,8 @@ describe('HAND-SPAWN-CODEX-PERMISSION · SIM-WORLD supervisors/HAND-SPAWN-CODEX-
         });
         expect(res.ok).toBe(true);
         expect(res.scenarios.map((row) => [row.scenario, row.engine, row.verdict])).toEqual([
-          ['HAND-SPAWN-CODEX-PERMISSION', 'legacy', 'pass'],
-          ['HAND-SPAWN-CODEX-PERMISSION', 'graph', 'pass'],
+          ['HAND-SPAWN-CODEX-PERMISSION-SUPERVISORS', 'legacy', 'pass'],
+          ['HAND-SPAWN-CODEX-PERMISSION-SUPERVISORS', 'graph', 'pass'],
         ]);
         for (const row of res.scenarios) {
           const logPath = join(row.dir, 'events.jsonl');

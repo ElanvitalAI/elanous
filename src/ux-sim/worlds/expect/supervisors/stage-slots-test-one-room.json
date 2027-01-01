@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/STAGE-SLOTS-TEST-ONE-ROOM": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "Pregate host room follows guardian capacity, with an unmeasured fallback; pregate host capacity follows the guardian overload line."
+    }
+  }
+}

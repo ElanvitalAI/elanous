@@ -36,7 +36,7 @@ describe('DESKTOP-SIMPLE-MODE browser widget', () => {
     expect(html).toContain('data-elanous-action="browser-widget-open"');
   });
 
-  it('after the turn the line clears to the last step, Stop goes, and the capsule reads «Worked for Ns»', () => {
+  it('after the turn the line clears to the last step, Stop goes, and the opened work says «Worked for Ns»', () => {
     const blocks = [
       tool('o', 'desktop_browser_open', 'done', 1000, 3000, { url: 'https://shop.example/' }, { url: 'https://shop.example/', title: 'Shop' }),
       tool('s', 'desktop_browser_screenshot', 'done', 3000, 58_000, {}, { capture: 'data:image/png;base64,AAAA' }),
@@ -47,7 +47,8 @@ describe('DESKTOP-SIMPLE-MODE browser widget', () => {
     expect(html).toContain('Used browser · Capture the page');
     expect(html).not.toContain('browser-widget-stop');
     expect(html).toContain('data-elanous-browser-capture');
-    expect(summaryText(html)).toBe('▸Worked for 57s · 2 steps');
+    expect(summaryText(html)).toBe('What was done');
+    expect(html).toContain('Worked for 57s');
     expect(workedForMs(blocks)).toBe(57_000);
   });
 

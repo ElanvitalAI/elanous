@@ -16,6 +16,7 @@ import {
   lookupPreviewTerminal,
   getRegisteredPreviewTerminalCount,
   __resetPreviewTapRegistry,
+  attachPreviewTerminal,
 } from './preview-tap-registry.js';
 import type { PreviewTerminal } from '../preview/terminal.js';
 import type { AcpServerHandle } from '../acp/server.js';
@@ -164,5 +165,34 @@ describe('listPreviewTerminals — lastOutputAt (P4)', () => {
     registerPreviewTerminalForWebTap(pt, 'sid-1', 'term-1', fakeHandle);
     unregisterPreviewTerminalForWebTap(pt);
     expect(listAllPreviewTerminals()).toEqual([]);
+  });
+});
+
+describe('attachPreviewTerminal — an els that takes pictures (TERMINAL-PICTURE-ROAD)', () => {
+  it('a page that comes later hears the offer, only while it is the last thing the terminal wrote', async () => {
+    const { pt, emit } = makeFakePt();
+    (pt as unknown as { renderNow: () => Promise<string> }).renderNow = async () => 'screen';
+    (pt as unknown as { paintNow: () => Promise<string> }).paintNow = async () => 'painted';
+    registerPreviewTerminalForWebTap(pt, 'sid-1', 'term-1', fakeHandle);
+    const offer = '\u001b]7717;here;0123456789abcdef;1\u0007';
+    emit(`frame${offer}`);
+    expect((await attachPreviewTerminal(pt, null)).offer).toBe(offer);
+    const { shell } = await attachPreviewTerminal(pt, null);
+    emit('x'.repeat(3_000_000)); emit(offer);                      // more than is kept: the page gets a painted screen
+    const late = await attachPreviewTerminal(pt, { shell: shell!, at: 1 });
+    expect(late.missed).toEndWith(`painted${offer}`);
+    emit('$ ');
+    expect((await attachPreviewTerminal(pt, null)).offer).toBeUndefined();
+  });
+
+  it('the word that a part of a picture arrived does not wait with the output of a stream', async () => {
+    const { pt, emit } = makeFakePt();
+    const sent: string[] = [];
+    registerPreviewTerminalForWebTap(pt, 'sid-1', 'term-1', { terminalOutput: async (_s: string, _t: string, data: string) => { sent.push(data); } } as unknown as AcpServerHandle);
+    emit('a'); emit('b');
+    expect(sent).toEqual(['a']);                                   // «b» travels with what follows
+    emit('\u001b]7717;got;0123456789abcdef;1;12288\u0007');
+    expect(sent.join('')).toEndWith('12288\u0007');
+    expect(sent.join('')).toStartWith('ab');
   });
 });

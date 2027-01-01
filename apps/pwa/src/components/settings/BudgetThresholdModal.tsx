@@ -16,6 +16,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { useWords } from '@/lib/screen-words';
 import {
   MODEL_TIER_LABELS,
   formatMonthlyUsd,
@@ -60,8 +61,9 @@ export function BudgetThresholdModal(props: BudgetThresholdModalProps): React.Re
     applyRef.current?.focus();
   }, []);
 
+  const t = useWords();
   const isExceeded = status === 'cap-exceeded';
-  const fallbackLabel = MODEL_TIER_LABELS[recommendedFallback];
+  const fallbackLabel = t(MODEL_TIER_LABELS[recommendedFallback]);
   const monthSoFarLabel = formatMonthlyUsd(monthSoFarUsd).replace('/mo', '');
   const capLabel = formatMonthlyUsd(monthlyUsdCap).replace('/mo', '');
 
@@ -82,7 +84,7 @@ export function BudgetThresholdModal(props: BudgetThresholdModalProps): React.Re
       }}
     >
       <div
-        className={`w-full max-w-md rounded-lg border bg-white p-4 shadow-xl dark:bg-zinc-900 ${
+        className={`w-full max-w-md rounded-lg border bg-card p-4 shadow-xl ${
           isExceeded
             ? 'border-rose-300 dark:border-rose-700'
             : 'border-amber-300 dark:border-amber-700'
@@ -90,39 +92,39 @@ export function BudgetThresholdModal(props: BudgetThresholdModalProps): React.Re
       >
         <h2
           id="budget-threshold-title"
-          className={`mb-2 text-sm font-medium ${
+          className={`mb-2 text-base font-semibold ${
             isExceeded
               ? 'text-rose-700 dark:text-rose-300'
               : 'text-amber-700 dark:text-amber-300'
           }`}
         >
-          💰 You've used {monthSoFarLabel} of {capLabel} monthly cap ({Math.round(percent)}%)
+          {t('You used {used} of {cap} this month ({percent}%)', { used: monthSoFarLabel, cap: capLabel, percent: Math.round(percent) })}
         </h2>
 
         <p
           id="budget-threshold-summary"
-          className="mb-3 text-xs text-zinc-600 dark:text-zinc-400"
+          className="mb-3 text-xs text-muted-foreground"
           data-testid="budget-threshold-summary"
         >
           {isExceeded
-            ? `You've passed the cap. elanous recommends falling back to ${fallbackLabel} tier for the rest of this month.`
-            : `You're past the ${notifyAtPct}% threshold. elanous can switch to ${fallbackLabel} tier to slow the burn.`}
+            ? t('You passed the cap. Elanous recommends «{name}» for the rest of this month.', { name: fallbackLabel })
+            : t('You are past {percent}% of it. Elanous can switch to «{name}» to spend less.', { percent: notifyAtPct, name: fallbackLabel })}
         </p>
 
         <fieldset
           className="mb-4 space-y-1.5 text-xs"
           data-testid="budget-threshold-choices"
         >
-          <legend className="sr-only">Auto-fallback options</legend>
+          <legend className="sr-only">{t('What to do')}</legend>
           <RadioRow
             id="switch"
-            label={`Switch to ${fallbackLabel} tier for the rest of this month`}
+            label={t('Switch to «{name}» for the rest of this month', { name: fallbackLabel })}
             checked={choice === 'switch'}
             onSelect={() => setChoice('switch')}
           />
           <RadioRow
             id="continue"
-            label="Continue at current tier (may exceed cap)"
+            label={t('Go on as now (may cost more than the cap)')}
             checked={choice === 'continue'}
             onSelect={() => setChoice('continue')}
           />
@@ -132,16 +134,14 @@ export function BudgetThresholdModal(props: BudgetThresholdModalProps): React.Re
           <Button
             type="button"
             variant="ghost"
-            size="sm"
             onClick={onAdjustCap}
             data-testid="budget-threshold-adjust-cap"
           >
-            Adjust cap
+            {t('Change the cap')}
           </Button>
           <Button
             ref={applyRef}
             type="button"
-            size="sm"
             onClick={() => onApply(choice, recommendedFallback)}
             data-testid="budget-threshold-apply"
             className={
@@ -150,7 +150,7 @@ export function BudgetThresholdModal(props: BudgetThresholdModalProps): React.Re
                 : 'bg-amber-600 text-white hover:bg-amber-700'
             }
           >
-            Apply
+            {t('Apply')}
           </Button>
         </div>
       </div>
@@ -169,8 +169,8 @@ function RadioRow(props: {
     <label
       className={`flex cursor-pointer items-center gap-2 rounded px-2 py-1 ${
         checked
-          ? 'bg-zinc-100 dark:bg-zinc-800'
-          : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/50'
+          ? 'bg-muted'
+          : 'hover:bg-muted'
       }`}
       data-testid={`budget-threshold-choice-${id}`}
     >
@@ -180,9 +180,8 @@ function RadioRow(props: {
         value={id}
         checked={checked}
         onChange={onSelect}
-        className="h-3 w-3"
       />
-      <span className="text-zinc-700 dark:text-zinc-200">{label}</span>
+      <span>{label}</span>
     </label>
   );
 }

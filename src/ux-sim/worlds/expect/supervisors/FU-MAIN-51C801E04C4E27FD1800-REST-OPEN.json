@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-51C801E04C4E27FD1800-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Budget trimming and microcompaction preserve recoverable archived tool results and recent messages."
+    }
+  }
+}

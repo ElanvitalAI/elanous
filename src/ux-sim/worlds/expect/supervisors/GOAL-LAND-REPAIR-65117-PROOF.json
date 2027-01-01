@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65117-PROOF": {
+      "expect": "green",
+      "reason": "PR #65117 worktree/archive fallback and main landing import checks must both pass together.",
+      "greenSince": "2026-12-31T00:00:00.000Z"
+    }
+  }
+}

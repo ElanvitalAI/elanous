@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { createMissionOutStore, createProcessAgentRunner, runMissionOutWorker, type MissionAgent, type MissionOutRecord } from '../../../agent-mission/mission-out.js';
+import { getUserConfig, runWithUserConfigSnapshot } from '../../../user-config.js';
 
 export async function compareMissionContracts(root: string, grok: MissionOutRecord): Promise<string | undefined> {
   const store = createMissionOutStore(root);
@@ -58,7 +59,7 @@ export async function compareMissionContracts(root: string, grok: MissionOutReco
       const bin = join(cwd, 'bin');
       mkdirSync(bin);
       const marker = join(cwd, 'peer-called');
-      writeFileSync(join(bin, 'agy'), `#!/usr/bin/env node
+      writeFileSync(join(bin, 'agy'), `#!${process.execPath}
 const fs = require('fs'), readline = require('readline');
 const send = x => process.stdout.write(JSON.stringify(x) + '\\n');
 readline.createInterface({input: process.stdin}).on('line', line => {
@@ -74,7 +75,11 @@ readline.createInterface({input: process.stdin}).on('line', line => {
   } else if (m.id !== undefined) reply({});
 });
 `, { mode: 0o755 });
-      await runMissionOutWorker(root, record.missionId, createProcessAgentRunner(root, undefined, { ...env, PATH: `${bin}:${env.PATH}` }), { bodyOrder: () => [agent] });
+      // ACP resolves installed adapters before PATH. Pin this scene's fake so an
+      // installed host agy cannot escape the simulated boundary.
+      const config = getUserConfig();
+      await runWithUserConfigSnapshot({ ...config, acp: { ...config.acp, binaryPaths: { ...config.acp.binaryPaths, agy: join(bin, 'agy') } } },
+        () => runMissionOutWorker(root, record.missionId, createProcessAgentRunner(root, undefined, { ...env, PATH: `${bin}:${env.PATH}` }), { bodyOrder: () => [agent] }));
       externalCalls = existsSync(marker) ? 1 : 0;
     } else {
       const git = (...args: string[]) => {

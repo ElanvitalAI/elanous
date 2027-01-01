@@ -41,7 +41,7 @@ export function WorkflowSynthPreview({ result, onApply, onRefine, onCancel }: Wo
       >
         <header className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <span className="rounded bg-surface px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-text-tertiary">
+            <span className="rounded bg-surface px-1.5 py-0.5 text-[11px] uppercase tracking-wide text-text-tertiary">
               Synth preview
             </span>
             {result.workflowName && (
@@ -50,7 +50,7 @@ export function WorkflowSynthPreview({ result, onApply, onRefine, onCancel }: Wo
               </span>
             )}
             {result.repaired && (
-              <span className="rounded-full border border-warning/30 bg-warning/10 px-2 py-0.5 text-[10px] text-warning">
+              <span className="rounded-full border border-warning/30 bg-warning/10 px-2 py-0.5 text-[11px] text-warning">
                 self-repaired
               </span>
             )}

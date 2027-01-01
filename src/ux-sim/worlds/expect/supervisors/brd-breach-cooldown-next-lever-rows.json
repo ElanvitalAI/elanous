@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BRD-BREACH-COOLDOWN-NEXT-LEVER-ROWS": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The existing BRD runtime scene checks a breached cooldown tick plans and executes one alternative, and measures the synthetic breach-with-zero-actions rate. Operational rate is not measured."
+    }
+  }
+}

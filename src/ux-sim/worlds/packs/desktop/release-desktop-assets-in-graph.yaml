@@ -3,3 +3,5 @@ world: desktop
 scenarios:
   - id: RELEASE-DESKTOP-ASSETS-IN-GRAPH
     module: src/ux-sim/sim-world/desktop/release-desktop-assets-in-graph.ts
+  - id: RELEASE-LOOP-GOES-ON-WITHOUT-ONE-DESKTOP
+    module: src/ux-sim/sim-world/desktop/release-desktop-assets-in-graph.ts

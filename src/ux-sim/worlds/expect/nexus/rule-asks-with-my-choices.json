@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/RULE-ASKS-WITH-MY-CHOICES": {
+      "expect": "green",
+      "reason": "Rule question notices keep user words private; work and removed choices are checked through the event-rule approval path.",
+      "greenSince": "2027-01-01"
+    },
+    "nexus/RULE-ASKS-WITH-MY-CHOICES-C1": { "expect": "green", "reason": "The selected action executes once.", "greenSince": "2027-01-01" },
+    "nexus/RULE-ASKS-WITH-MY-CHOICES-C2": { "expect": "green", "reason": "A destructive choice requires the finger.", "greenSince": "2027-01-01" },
+    "nexus/RULE-ASKS-WITH-MY-CHOICES-C3": { "expect": "green", "reason": "A removed choice is refused without execution.", "greenSince": "2027-01-01" }
+  }
+}

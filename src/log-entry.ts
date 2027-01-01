@@ -230,6 +230,7 @@ export function foldKindHint(kind: string, count: number): string {
 /** Tool names already classified by summarizeToolCall — reuse, do not invent kinds. */
 const CLASSIFIED_TOOL_OPERATION_KINDS = [
   'Bash',
+  'PowerShell',
   'Read',
   'Edit',
   'Grep',
@@ -287,7 +288,8 @@ export function summarizeToolCall(
   args: Record<string, unknown>,
 ): string {
   switch (toolName) {
-    case 'Bash': {
+    case 'Bash':
+    case 'PowerShell': {
       const cmd = String(args.command ?? '').trim();
       return cmd || '(empty command)';
     }

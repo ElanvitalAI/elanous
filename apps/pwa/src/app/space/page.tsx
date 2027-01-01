@@ -6,7 +6,11 @@ import { useDesktopShell } from '@/lib/desktop-menu-tree';
 import { CompanySpaceJoinForm } from './CompanySpaceJoinForm';
 import { SpaceDesignLock } from '@/components/space/SpaceDesignLock';
 import { useDaemon } from '@/components/providers/DaemonProvider';
-import { useKorean } from '@/lib/screen-words';
+import { useWords, type Words } from '@/lib/screen-words';
+import { PageFrame } from '@/components/shell/PageFrame';
+import { PlainError } from '@/components/shell/PlainError';
+import { Button, buttonVariants } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import {
   computeStorageMeter,
   computeTrialBadge,
@@ -46,8 +50,17 @@ function appStatusLabel(status: 'live' | 'simulation' | 'draft' | undefined): st
   return 'Draft';
 }
 
+/** A sentence of lib/space-home with a number or a date inside («Free Trial · 3 days left», «Ends 2027-01-04»), in the person's language. */
+function trialWords(text: string, t: Words): string {
+  const days = /^Free Trial · (\d+) days left$/u.exec(text);
+  if (days) return t('Free Trial · {count} days left', { count: days[1]! });
+  const date = /^(Ended|Ends) (.+)$/u.exec(text);
+  if (date) return t(`${date[1]} {date}`, { date: date[2]! });
+  return t(text);
+}
+
 export default function SpaceHomePage() {
-  const korean = useKorean();
+  const t = useWords();
   const { client } = useDaemon();
   const { desktop } = useDesktopShell();
   const [confirmedSpaces, setConfirmedSpaces] = useState<readonly SpaceEntry[]>([]);
@@ -192,69 +205,54 @@ export default function SpaceHomePage() {
     }
   };
 
+  // Only the program's own name for the personal space is a word of ours; a company's name stays as it was typed.
+  const spaceName = (space: { readonly kind: string; readonly displayName: string }) => (space.kind === 'personal' ? t(space.displayName) : space.displayName);
   return (
-    <main data-testid="space-home" className="mx-auto w-full max-w-5xl space-y-6 px-5 py-10 sm:py-16">
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <p className="text-xs font-medium uppercase tracking-[0.18em] text-primary">Elanous · Space Home</p>
-          <h1 className="mt-2 text-2xl font-semibold tracking-tight">
-            {activeSpace ? activeSpace.displayName : 'Space Home'}
-          </h1>
-          <p className="mt-2 text-sm text-muted-foreground">
-            Switch between your personal workspace and organization spaces, review shared apps, and monitor storage and trial status.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {activeSpace?.role && (
-            <span
-              data-testid="space-role-badge"
-              className="rounded-full border border-border bg-muted px-3 py-1 text-xs font-medium text-foreground"
-            >
-              {activeSpace.role === 'org-admin' ? 'Org Admin' : 'Member'}
-            </span>
-          )}
-          {trialBadge && (
-            <span
-              data-testid="space-trial-badge"
-              className={`rounded-full border px-3 py-1 text-xs font-medium ${badgeToneClass[trialBadge.tone]}`}
-            >
-              {trialBadge.label}
-            </span>
-          )}
-        </div>
-      </header>
+    <main data-testid="space-home">
+      <PageFrame
+        width="wide"
+        title={activeSpace ? spaceName(activeSpace) : t('Space Home')}
+        lead={t('The apps, files and goals of this space.')}
+        actions={(
+          <>
+            {activeSpace?.role && (
+              <span data-testid="space-role-badge" className="text-xs text-muted-foreground">
+                {activeSpace.role === 'org-admin' ? t('Org Admin') : t('Member')}
+              </span>
+            )}
+            {trialBadge && (
+              <span
+                data-testid="space-trial-badge"
+                className={`rounded-full border px-2.5 py-0.5 text-xs font-medium ${badgeToneClass[trialBadge.tone]}`}
+              >
+                {trialWords(trialBadge.label, t)}
+              </span>
+            )}
+          </>
+        )}
+      >
 
-      {snapshot?.companySignInRequired && <p role="status" className="rounded-xl border border-border bg-card p-4 text-sm">
-        {korean ? '회사 공간을 열려면 Google로 로그인해 주세요.' : 'Sign in with Google to open company spaces.'}
+      {snapshot?.companySignInRequired && <p role="status" className="rounded-lg border border-border bg-card p-4 text-sm">
+        {t('Sign in with Google to open company spaces.')}
       </p>}
 
-      {desktop && (
-        <CompanySpaceJoinForm client={client} onConfirmed={space => {
-          setConfirmedSpaces(current => [...current.filter(org => org.id !== space.id), space]);
-          setSelectedId(space.id);
-          setActiveViewTab('overview');
-        }} />
-      )}
-
       {loadState === 'loading' && !activeSpace && (
-        <p role="status" className="text-sm text-muted-foreground">Loading space…</p>
+        <p role="status" className="text-sm text-muted-foreground">{t('Loading…')}</p>
       )}
 
       {loadState === 'offline' && !activeSpace && (
-        <section role="status" className="rounded-xl border border-border bg-card p-5 text-sm text-muted-foreground">
-          <h2 className="font-semibold text-foreground">Daemon not connected</h2>
-          <p className="mt-1">Connect your local daemon to load personal and organization spaces, apps, and storage usage.</p>
-          <div className="mt-4">
-            <Link href="/settings" className="text-sm font-medium text-primary underline-offset-4 hover:underline">
-              Open Settings
-            </Link>
-          </div>
+        <section role="status" className="rounded-lg border border-border bg-card p-4 text-sm text-muted-foreground">
+          <h2 className="font-semibold text-foreground">{t('Daemon not connected')}</h2>
+          <p className="mt-1">{t('Elanous is not answering, so your spaces cannot be shown. Start Elanous, or check the connection in Settings.')}</p>
+          <Link href="/settings#bearer-token" className="mt-2 inline-block text-sm text-link underline underline-offset-4">
+            {t('Open Settings')}
+          </Link>
         </section>
       )}
 
       {activeSpace && (
         <>
-          <section aria-label="Space switcher" className="flex flex-wrap gap-2" role="tablist">
+          <section aria-label={t('Space switcher')} className="flex flex-wrap gap-2" role="tablist">
             {spaces.map((space) => {
               const selected = space.id === activeSpace.id;
               return (
@@ -265,15 +263,15 @@ export default function SpaceHomePage() {
                   aria-selected={selected}
                   data-testid={`space-tab-${space.id}`}
                   onClick={() => setSelectedId(space.id)}
-                  className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-medium transition-colors ${
+                  className={`inline-flex h-8 items-center gap-2 rounded-lg border px-2.5 text-[13px] font-medium transition-colors ${
                     selected
                       ? 'border-primary bg-primary text-primary-foreground'
                       : 'border-border bg-card text-foreground hover:bg-muted'
                   }`}
                 >
-                  <span>{space.displayName}</span>
+                  <span>{spaceName(space)}</span>
                   <span className={`text-xs ${selected ? 'text-primary-foreground/80' : 'text-muted-foreground'}`}>
-                    {space.kind === 'org' ? 'Org' : 'Personal'}
+                    {space.kind === 'org' ? t('Company') : t('Personal')}
                   </span>
                 </button>
               );
@@ -282,10 +280,10 @@ export default function SpaceHomePage() {
 
           {activeSpace.kind === 'org' && <SpaceDesignLock key={activeSpace.id} client={client} spaceId={activeSpace.id} />}
           {membershipOnly ? (
-            <p className="text-sm text-muted-foreground">Company membership confirmed. Space details are unavailable.</p>
+            <p className="text-sm text-muted-foreground">{t('You are a member of this company space. What is in it cannot be shown yet.')}</p>
           ) : (
             <>
-          <nav aria-label="Space view tabs" className="flex flex-wrap gap-2 border-b border-border pb-2" role="tablist">
+          <nav aria-label={t('Parts of this space')} className="flex flex-wrap gap-2 border-b border-border pb-2" role="tablist">
             <button
               type="button"
               role="tab"
@@ -298,7 +296,7 @@ export default function SpaceHomePage() {
                   : 'text-muted-foreground hover:bg-muted hover:text-foreground'
               }`}
             >
-              Overview
+              {t('Overview')}
             </button>
             <button
               type="button"
@@ -312,7 +310,7 @@ export default function SpaceHomePage() {
                   : 'text-muted-foreground hover:bg-muted hover:text-foreground'
               }`}
             >
-              Goal
+              {t('Goal')}
             </button>
           </nav>
 
@@ -320,65 +318,56 @@ export default function SpaceHomePage() {
             <section
               role="alert"
               data-testid="space-status-banner"
-              className={`rounded-xl border p-4 text-sm ${badgeToneClass[trialBadge.tone]}`}
+              className={`rounded-lg border p-4 text-sm ${badgeToneClass[trialBadge.tone]}`}
             >
-              <p className="font-semibold">{trialBadge.label}</p>
-              <p className="mt-1">{trialBadge.detail}</p>
+              <p className="font-semibold">{trialWords(trialBadge.label, t)}</p>
+              <p className="mt-1">{trialWords(trialBadge.detail, t)}</p>
             </section>
           )}
 
           {activeViewTab === 'goal' ? (
-            <section data-testid="space-goal-tab" className="space-y-5">
-              <div className="rounded-xl border border-border bg-card p-5 shadow-sm">
+            <section data-testid="space-goal-tab" className="space-y-4">
+              <div className="rounded-lg border border-border bg-card p-4">
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
-                    <h2 className="text-base font-semibold">Goal · One-line TA Execution</h2>
+                    <h2 className="text-sm font-semibold">{t('Give this space a goal')}</h2>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      One-line goal → TA graph → verified deliverable across 5 completion types (Code PR, Doc, Research, Ops Action, Content).
+                      {t('One sentence is enough. Elanous plans it, does it and shows the proof.')}
                     </p>
                   </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {GOAL_DELIVERABLE_KINDS.map((kind) => (
-                      <span
-                        key={kind}
-                        className="rounded-full border border-border bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground"
-                      >
-                        {DELIVERABLE_LABELS[kind]}
-                      </span>
-                    ))}
-                  </div>
+                  <p className="text-xs text-muted-foreground">{GOAL_DELIVERABLE_KINDS.map((kind) => t(DELIVERABLE_LABELS[kind])).join(' · ')}</p>
                 </div>
 
                 <form data-testid="goal-composer-form" onSubmit={handleGoalSubmit} className="mt-4 space-y-3">
                   <div className="flex flex-col gap-2 sm:flex-row">
-                    <input
+                    <Input
                       data-testid="goal-line-input"
                       type="text"
                       value={goalLineInput}
                       onChange={(e) => setGoalLineInput(e.target.value)}
-                      placeholder="Enter a one-line goal (e.g. Fix flaky retry test, Draft launch post, Restart staging cache)"
-                      className="flex-1 rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-primary"
+                      aria-label={t('Goal')}
+                      placeholder={t('For example: write the launch post')}
+                      className="flex-1"
                     />
                     <select
                       data-testid="goal-deliverable-select"
-                      aria-label="Deliverable type"
+                      aria-label={t('What should come out')}
                       value={goalDeliverable}
                       onChange={(e) => setGoalDeliverable(e.target.value as 'auto' | GoalDeliverableKind)}
-                      className="rounded-lg border border-border bg-background px-3 py-2 text-sm text-foreground"
+                      className="h-8 rounded-lg border border-input bg-card px-2.5 text-sm"
                     >
-                      <option value="auto">Auto deliverable</option>
+                      <option value="auto">{t('Let Elanous choose')}</option>
                       {GOAL_DELIVERABLE_KINDS.map((kind) => (
-                        <option key={kind} value={kind}>{DELIVERABLE_LABELS[kind]}</option>
+                        <option key={kind} value={kind}>{t(DELIVERABLE_LABELS[kind])}</option>
                       ))}
                     </select>
-                    <button
+                    <Button
                       data-testid="goal-submit-button"
                       type="submit"
                       disabled={goalSubmitting || !goalLineInput.trim()}
-                      className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:opacity-90 disabled:opacity-50"
                     >
-                      {goalSubmitting ? 'Running…' : 'Run Goal'}
-                    </button>
+                      {goalSubmitting ? t('Running…') : t('Start')}
+                    </Button>
                   </div>
                   <label className="inline-flex items-center gap-2 text-xs text-muted-foreground">
                     <input
@@ -390,53 +379,51 @@ export default function SpaceHomePage() {
                     />
                     <span>
                       {isReadOnlySpace
-                        ? 'Pilot dry-run enforced while space is in read-only grace or suspended state (0 external writes).'
-                        : 'Pilot dry-run mode (simulates TA graph & evidence with 0 external effects)'}
+                        ? t('Only a rehearsal is possible now, because this space is read-only. Nothing outside is changed.')
+                        : t('Rehearsal only: nothing outside is changed')}
                     </span>
                   </label>
                 </form>
 
                 {goalError && (
-                  <p role="alert" data-testid="goal-error" className="mt-3 text-xs text-destructive">
-                    {goalError}
-                  </p>
+                  <PlainError data-testid="goal-error" className="mt-3" raw={goalError}>{t('That did not work. Your goal is still in the box; try again in a moment.')}</PlainError>
                 )}
                 {goalView && (
                   <p data-testid="goal-summary-line" className="mt-3 text-xs font-medium text-muted-foreground">
-                    {goalView.summaryLine}
+                    {t(goalView.summaryLine)}
                   </p>
                 )}
               </div>
 
               {goalLoading && !goalView && (
-                <p role="status" className="text-sm text-muted-foreground">Loading goal runs…</p>
+                <p role="status" className="text-sm text-muted-foreground">{t('Loading…')}</p>
               )}
 
               {goalView && goalView.runs.length === 0 && (
-                <p className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
-                  No goal runs yet for {activeSpace.displayName}. Enter a one-line goal above to plan and verify a TA graph run.
+                <p className="text-sm text-muted-foreground">
+                  {t('No goal yet. Write one above to start.')}
                 </p>
               )}
 
               {goalView && goalView.runs.length > 0 && (
-                <ul aria-label="Goal runs" className="space-y-4">
+                <ul aria-label={t('Goals so far')} className="space-y-3">
                   {[...goalView.runs].reverse().map((run) => (
                     <li
                       key={run.runId}
                       data-testid={`goal-run-${run.runId}`}
-                      className="space-y-3 rounded-xl border border-border bg-card p-5 shadow-sm"
+                      className="space-y-3 rounded-lg border border-border bg-card p-4"
                     >
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div>
                           <p className="text-sm font-semibold text-foreground">{run.graph.goalLine}</p>
                           <p className="mt-0.5 text-xs text-muted-foreground">
-                            {run.runId} · {DELIVERABLE_LABELS[run.graph.deliverable]} · external effects: {run.externalEffectsExecuted}
+                            {run.runId} · {t(DELIVERABLE_LABELS[run.graph.deliverable])} · {t('external effects: {count}', { count: run.externalEffectsExecuted })}
                           </p>
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5">
                           {run.graph.pilot && (
                             <span className="rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 text-xs font-medium text-primary">
-                              Pilot
+                              {t('Rehearsal')}
                             </span>
                           )}
                           <span
@@ -449,12 +436,12 @@ export default function SpaceHomePage() {
                                   : 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
                             }`}
                           >
-                            {run.status}
+                            {t(run.status)}
                           </span>
                         </div>
                       </div>
 
-                      <div aria-label="TA graph" className="flex flex-wrap items-center gap-1.5 text-xs">
+                      <div aria-label={t('Steps')} className="flex flex-wrap items-center gap-1.5 text-xs">
                         {run.graph.nodes.map((node, index) => {
                           const done = run.completedNodes.includes(node.id);
                           return (
@@ -478,52 +465,51 @@ export default function SpaceHomePage() {
 
                       <div
                         data-testid={`goal-evidence-card-${run.runId}`}
-                        className="rounded-lg border border-border bg-muted/40 p-3 text-xs"
+                        className="rounded-lg bg-muted/40 p-3 text-xs"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="font-semibold text-foreground">{run.evidenceCard.title}</span>
                           <span className="font-medium text-primary">
-                            {run.evidenceCard.verified ? 'Verified Evidence' : 'Unverified'}
+                            {run.evidenceCard.verified ? t('Verified Evidence') : t('Not checked yet')}
                           </span>
                         </div>
                         <p className="mt-1 text-muted-foreground">{run.evidenceCard.summary}</p>
                         <p className="mt-1 text-muted-foreground">
-                          Artifacts: {run.evidenceCard.artifacts.join(', ')}
+                          {t('Results:')} {run.evidenceCard.artifacts.join(', ')}
                         </p>
                       </div>
 
                       {run.approvalCard && (
                         <div
                           data-testid={`goal-approval-card-${run.runId}`}
-                          className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs"
+                          className="rounded-lg bg-amber-500/10 p-3 text-xs"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <p className="font-medium text-foreground">{run.approvalCard.summary}</p>
                             <span className="font-semibold text-foreground">
-                              {run.approvalCard.decision}
+                              {t(run.approvalCard.decision)}
                               {run.approvalCard.decidedBy ? ` (${run.approvalCard.decidedBy})` : ''}
                             </span>
                           </div>
                           {run.status === 'awaiting-approval' && (
                             <div className="mt-2.5 flex flex-wrap gap-2">
-                              <button
+                              <Button
                                 type="button"
                                 data-testid={`goal-approve-${run.runId}`}
                                 disabled={goalBusyRunId === run.runId || isReadOnlySpace}
                                 onClick={() => void handleApprovalDecision(run.runId, 'approved')}
-                                className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50"
                               >
-                                Approve
-                              </button>
-                              <button
+                                {t('Approve')}
+                              </Button>
+                              <Button
                                 type="button"
                                 data-testid={`goal-reject-${run.runId}`}
                                 disabled={goalBusyRunId === run.runId}
                                 onClick={() => void handleApprovalDecision(run.runId, 'rejected')}
-                                className="rounded-md border border-border bg-card px-3 py-1 text-xs font-medium text-foreground hover:bg-muted disabled:opacity-50"
+                                variant="outline"
                               >
-                                Reject
-                              </button>
+                                {t('Reject')}
+                              </Button>
                             </div>
                           )}
                         </div>
@@ -535,119 +521,75 @@ export default function SpaceHomePage() {
             </section>
           ) : (
             <>
-              <section data-testid="space-storage-card" className="rounded-xl border border-border bg-card p-5 shadow-sm">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <div>
-                <h2 className="text-base font-semibold">Storage Usage</h2>
-                <p className="text-xs text-muted-foreground">
-                  {activeSpace.kind === 'org' ? 'Shared organization bucket usage' : 'Personal space storage usage'}
-                </p>
-              </div>
-              <p data-testid="space-storage-summary" className="text-sm font-medium text-foreground">
-                {storageMeter.limitLabel
-                  ? `${storageMeter.usedLabel} / ${storageMeter.limitLabel} (${storageMeter.percent}%)`
-                  : `${storageMeter.usedLabel} · Quota managed by plan`}
-              </p>
-            </div>
-            <div
-              role="progressbar"
-              aria-label="Storage usage"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={storageMeter.percent ?? 0}
-              className="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-muted"
-            >
-              <div
-                className={`h-full rounded-full transition-all ${barToneClass[storageMeter.level]}`}
-                style={{ width: `${storageMeter.percent ?? 0}%` }}
-              />
-            </div>
-            {storageMeter.level === 'warning' && (
-              <p data-testid="space-storage-warning" className="mt-2 text-xs text-amber-700 dark:text-amber-300">
-                Storage usage is at or above 90%. Review files or contact your organization admin.
-              </p>
-            )}
-            {storageMeter.level === 'full' && (
-              <p data-testid="space-storage-full" className="mt-2 text-xs text-destructive">
-                Storage limit reached. Existing files stay readable, but new uploads are paused until space is freed.
-              </p>
-            )}
-            {trialBadge?.detail && activeSpace.status !== 'grace' && activeSpace.status !== 'suspended' && (
-              <p className="mt-2 text-xs text-muted-foreground">
-                {trialBadge.label} · {trialBadge.detail}
-              </p>
-            )}
-          </section>
-
-          <section data-testid="space-apps-section" className="space-y-4">
+<section data-testid="space-apps-section" className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h2 className="text-lg font-semibold">
-                  {activeSpace.kind === 'org' ? 'Shared Organization Apps' : 'My Apps'}
+                <h2 className="text-sm font-semibold">
+                  {activeSpace.kind === 'org' ? t('Shared Organization Apps') : t('My Apps')}
                 </h2>
                 <p className="text-xs text-muted-foreground">
                   {activeSpace.kind === 'org'
-                    ? 'Web apps open directly without installation; local plugins install once on desktop.'
-                    : 'Apps deployed to your personal space under elanous.app.'}
+                    ? t('Web apps open right away. Plugins are installed once on this computer.')
+                    : t('Apps you made and put on elanous.app.')}
                 </p>
               </div>
               <Link
                 href="/apps"
-                className="rounded-lg border border-border bg-card px-3.5 py-2 text-sm font-medium hover:bg-muted"
+                className={buttonVariants({ variant: 'outline' })}
               >
-                Open App Studio
+                {t('Open App Studio')}
               </Link>
             </div>
 
             {activeSpace.apps.length === 0 ? (
-              <p className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">
+              <p className="text-sm text-muted-foreground">
                 {activeSpace.kind === 'org'
-                  ? 'No apps have been shared with this organization yet.'
-                  : 'No personal apps yet. Create and deploy one from App Studio.'}
+                  ? t('No apps have been shared with this organization yet.')
+                  : t('No apps yet. Make one in App Studio.')}
               </p>
             ) : (
-              <ul aria-label="Space apps" className="grid gap-4 md:grid-cols-2">
+              <ul aria-label={t('Apps of this space')} className="grid gap-3 md:grid-cols-2">
                 {activeSpace.apps.map((app) => (
                   <li key={app.slug}>
-                    <article className="flex h-full flex-col justify-between gap-4 rounded-xl border border-border bg-card p-5 shadow-sm">
+                    <article className="flex h-full flex-col justify-between gap-3 rounded-lg border border-border bg-card p-4">
                       <div>
                         <div className="flex items-start justify-between gap-2">
-                          <h3 className="text-base font-semibold">{app.name}</h3>
-                          <span className="rounded-full border border-border bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
-                            {app.kind === 'plugin' ? 'Plugin' : 'Web App'}
+                          <h3 className="text-sm font-semibold">{app.name}</h3>
+                          <span className="shrink-0 text-xs text-muted-foreground">
+                            {app.kind === 'plugin' ? t('Plugin') : t('Web App')}
                           </span>
                         </div>
                         <p className="mt-1 text-sm text-muted-foreground">{app.description || `/${app.slug}`}</p>
                         {app.author && (
-                          <p className="mt-2 text-xs text-muted-foreground">By {app.author}</p>
+                          <p className="mt-2 text-xs text-muted-foreground">{t('By {name}', { name: app.author })}</p>
                         )}
                       </div>
-                      <div className="flex items-center justify-between gap-2 border-t border-border pt-3 text-xs">
-                        <span className="font-medium text-muted-foreground">{appStatusLabel(app.status)}</span>
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="text-muted-foreground">{t(appStatusLabel(app.status))}</span>
                         {app.href ? (
                           app.kind === 'plugin' ? (
                             <a
                               href={app.href}
-                              className="font-medium text-primary underline-offset-4 hover:underline"
+                              className="text-link underline-offset-4 hover:underline"
                             >
-                              Install on Desktop
+                              {t('Install on this computer')}
                             </a>
                           ) : (
                             <div className="flex flex-col items-end gap-1">
-                              <button
+                              <Button
                                 type="button"
+                                variant="outline"
                                 data-testid={`app-run-${app.slug}`}
                                 onClick={() => handleRunApp(app.slug, app.href!)}
-                                className="font-medium text-primary underline-offset-4 hover:underline"
                               >
-                                Run
-                              </button>
+                                {t('Run')}
+                              </Button>
                               {appLaunchStatus[app.slug] === 'success' && (
                                 <span
                                   data-testid={`app-run-status-${app.slug}`}
                                   className="text-xs text-emerald-600 dark:text-emerald-400"
                                 >
-                                  Opened
+                                  {t('Opened')}
                                 </span>
                               )}
                               {appLaunchStatus[app.slug] === 'error' && (
@@ -655,14 +597,14 @@ export default function SpaceHomePage() {
                                   data-testid={`app-run-status-${app.slug}`}
                                   className="text-xs text-destructive"
                                 >
-                                  Couldn&apos;t open —{' '}
+                                  {t('Couldn\'t open.')}{' '}
                                   <button
                                     type="button"
                                     data-testid={`app-run-retry-${app.slug}`}
                                     onClick={() => handleRunApp(app.slug, app.href!)}
                                     className="underline"
                                   >
-                                    Retry
+                                    {t('Retry')}
                                   </button>
                                 </span>
                               )}
@@ -671,9 +613,9 @@ export default function SpaceHomePage() {
                         ) : (
                           <Link
                             href="/apps"
-                            className="font-medium text-primary underline-offset-4 hover:underline"
+                            className="text-link underline-offset-4 hover:underline"
                           >
-                            View in Studio
+                            {t('View in Studio')}
                           </Link>
                         )}
                       </div>
@@ -684,35 +626,72 @@ export default function SpaceHomePage() {
             )}
           </section>
 
-          <section aria-label="Space sections" className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <article className="rounded-xl border border-border bg-card p-4">
-              <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Space Market</p>
-              <p className="mt-1 text-sm text-foreground">
-                {activeSpace.kind === 'org' ? 'Browse public & internal plugins' : 'Browse public plugins'}
+          <section data-testid="space-storage-card" className="rounded-lg border border-border bg-card p-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-semibold">{t('Storage Usage')}</h2>
+                <p className="text-xs text-muted-foreground">
+                  {activeSpace.kind === 'org' ? t('What this company keeps together') : t('What you keep here')}
+                </p>
+              </div>
+              <p data-testid="space-storage-summary" className="text-sm">
+                {storageMeter.limitLabel
+                  ? `${storageMeter.usedLabel} / ${storageMeter.limitLabel} (${storageMeter.percent}%)`
+                  : `${storageMeter.usedLabel} · ${t('Quota managed by plan')}`}
               </p>
-              <p className="mt-2 text-xs text-muted-foreground">/space/market</p>
-            </article>
-            <article className="rounded-xl border border-border bg-card p-4">
-              <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Publish</p>
-              <p className="mt-1 text-sm text-foreground">
-                {activeSpace.kind === 'org' ? 'List to org or submit publicly' : 'Submit to public market'}
+            </div>
+            <div
+              role="progressbar"
+              aria-label={t('Storage Usage')}
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={storageMeter.percent ?? 0}
+              className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-muted"
+            >
+              <div
+                className={`h-full rounded-full transition-all ${barToneClass[storageMeter.level]}`}
+                style={{ width: `${storageMeter.percent ?? 0}%` }}
+              />
+            </div>
+            {storageMeter.level === 'warning' && (
+              <p data-testid="space-storage-warning" className="mt-2 text-xs text-amber-700 dark:text-amber-300">
+                {t('More than 90% is used. Remove files, or ask your company admin for more.')}
               </p>
-              <p className="mt-2 text-xs text-muted-foreground">/space/publish</p>
-            </article>
-            <article className="rounded-xl border border-border bg-card p-4">
-              <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Shared Files</p>
-              <p className="mt-1 text-sm text-foreground">
-                {activeSpace.kind === 'org' ? 'Organization shared bucket' : 'Personal storage folder'}
-              </p>
-              <p className="mt-2 text-xs text-muted-foreground">/space/files</p>
-            </article>
-            {activeSpace.role === 'org-admin' && (
-              <article data-testid="space-admin-card" className="rounded-xl border border-border bg-card p-4">
-                <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Org Admin</p>
-                <p className="mt-1 text-sm text-foreground">Members, signup codes, quota & trial</p>
-                <p className="mt-2 text-xs text-muted-foreground">/space/admin</p>
-              </article>
             )}
+            {storageMeter.level === 'full' && (
+              <p data-testid="space-storage-full" className="mt-2 text-xs text-destructive">
+                {t('Storage limit reached. Files can still be read, but nothing new can be added until you free some space.')}
+              </p>
+            )}
+            {trialBadge?.detail && activeSpace.status !== 'grace' && activeSpace.status !== 'suspended' && (
+              <p className="mt-2 text-xs text-muted-foreground">
+                {trialWords(trialBadge.label, t)} · {trialWords(trialBadge.detail, t)}
+              </p>
+            )}
+          </section>
+
+          <section aria-label={t('Also in this space')} className="space-y-2">
+            <h2 className="text-sm font-semibold">{t('Also in this space')}</h2>
+            <ul className="divide-y divide-border rounded-lg border border-border bg-card text-sm">
+              <li className="flex flex-wrap items-baseline gap-x-3 px-4 py-2.5">
+                <span className="w-28 shrink-0 font-medium">{t('Market')}</span>
+                <span className="text-muted-foreground">{activeSpace.kind === 'org' ? t('Public add-ons and the ones of your company') : t('Public add-ons')}</span>
+              </li>
+              <li className="flex flex-wrap items-baseline gap-x-3 px-4 py-2.5">
+                <span className="w-28 shrink-0 font-medium">{t('Publish')}</span>
+                <span className="text-muted-foreground">{activeSpace.kind === 'org' ? t('Share with your company, or with everyone') : t('Share with everyone')}</span>
+              </li>
+              <li className="flex flex-wrap items-baseline gap-x-3 px-4 py-2.5">
+                <span className="w-28 shrink-0 font-medium">{t('Shared Files')}</span>
+                <span className="text-muted-foreground">{activeSpace.kind === 'org' ? t('Files your company shares') : t('Files you keep here')}</span>
+              </li>
+              {activeSpace.role === 'org-admin' && (
+                <li data-testid="space-admin-card" className="flex flex-wrap items-baseline gap-x-3 px-4 py-2.5">
+                  <span className="w-28 shrink-0 font-medium">{t('Org Admin')}</span>
+                  <span className="text-muted-foreground">{t('Members, sign-up codes, storage and trial')}</span>
+                </li>
+              )}
+            </ul>
           </section>
             </>
           )}
@@ -720,6 +699,14 @@ export default function SpaceHomePage() {
           )}
         </>
       )}
+      {desktop && (
+        <CompanySpaceJoinForm client={client} onConfirmed={space => {
+          setConfirmedSpaces(current => [...current.filter(org => org.id !== space.id), space]);
+          setSelectedId(space.id);
+          setActiveViewTab('overview');
+        }} />
+      )}
+      </PageFrame>
     </main>
   );
 }

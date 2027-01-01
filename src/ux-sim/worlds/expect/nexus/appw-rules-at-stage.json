@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPW-RULES-AT-STAGE": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Planning stages receive bounded shipped architecture cards."
+    }
+  }
+}

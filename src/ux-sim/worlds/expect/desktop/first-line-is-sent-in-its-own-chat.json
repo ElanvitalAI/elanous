@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/FIRST-LINE-IS-SENT-IN-ITS-OWN-CHAT": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Partial: simulated session switch sends once to the original session and retains a goal card; browser navigation and persisted answers remain unmeasured."
+    }
+  }
+}

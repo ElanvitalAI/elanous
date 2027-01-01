@@ -16,7 +16,10 @@ export async function driveForm(markup: string, act: 'type' | 'click', target: s
   }
   let inserted = 0;
   const cdp: Cdp = async (method, params) => {
-    if (method === 'Input.insertText') inserted++;
+    if (method === 'Input.insertText') {
+      inserted++;
+      (window.document.activeElement as HTMLInputElement).value += String(params?.text); // a real page keeps what is typed
+    }
     if (method !== 'Runtime.evaluate') return {};
     const value: unknown = window.eval(String(params?.expression));
     return { result: { value: value === undefined ? undefined : JSON.parse(JSON.stringify(value, (_key, v: unknown) => v instanceof window.Node ? {} : v)) } };

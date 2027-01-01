@@ -11,6 +11,7 @@
 import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { bring } from '../git-bring/index.js';
 import { debug } from '../../debug/log.js';
 import { readRemoteUrl } from '../../git-fs/origin-url.js';
 import { GhGovernorRefusal, activeCooldown, governorHome, type GhGovernorPolicy } from './index.js';
@@ -357,7 +358,7 @@ function refresh(d: SnapshotDeps, t: SnapshotTarget): { prs: OpenPrRecord[]; ski
       // local diff is unavailable. Unreadable, or pushed with > 100 files: that PR is left out of this snapshot
       // (no partial file set) and its files are read again on the next refresh (not cached).
       const paged = sameHead && node!.files?.pageInfo?.hasNextPage === true
-        ? (longFiles(m.number, m.head, m.base) ?? restFiles(d, m.number, opts))
+        ? (longFiles(m.number, m.head, m.base) ?? restFiles(d, m.number, node!.changedFiles, opts))
         : null;
       if (!paged) { skipped.push({ number: m.number, head: m.head, why: node && !sameHead ? 'head-moved' : 'files-unreadable' }); continue; }
       files.set(keyOf(m.number, m.head), paged);
@@ -472,7 +473,9 @@ export function localMarks(d: { readonly repo: string; readonly git?: LocalGitRu
   const hints = new Map<number, Pick<OpenPrRecord, 'mergeable'>>(), absent: number[] = [], unread: number[] = [], started = Date.now();
   const git = d.git ?? defaultLocalGitRunner, prefix = prRefPrefix.replace(/\/+$/, '');
   if (!batch.length) return { hints, absent, unread };
-  const refs = git(d.repo, ['for-each-ref', '--format=%(objectname) %(refname)', batch.length === 1 ? `${prefix}/${batch[0]!.number}` : prefix], opts.timeoutMs), here = new Set(refs.status === 0 ? refs.stdout.split('\n') : []);
+  const one = batch.length === 1 ? `${prefix}/${batch[0]!.number}` : null;   // one ref is read from its file, without a process
+  const refs = git(d.repo, one ? ['rev-parse', '--verify', one] : ['for-each-ref', '--format=%(objectname) %(refname)', prefix], opts.timeoutMs);
+  const here = new Set(refs.status !== 0 ? [] : one ? [`${refs.stdout.trim()} ${one}`] : refs.stdout.split('\n'));
   for (const p of batch) {
     if (!here.has(`${p.headRefOid} ${prefix}/${p.number}`)) { absent.push(p.number); continue; }
     if (Date.now() > until) continue;
@@ -485,10 +488,17 @@ export function localMarks(d: { readonly repo: string; readonly git?: LocalGitRu
   return { hints, absent, unread };
 }
 
-/** > 100 files: REST pages for that one PR. null = unreadable. */
-function restFiles(d: SnapshotDeps, n: number, opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs: number }): string[] | null {
-  const r = d.run(['api', `repos/{owner}/{repo}/pulls/${n}/files?per_page=100`, '--paginate', '--jq', '.[].filename'], opts);
-  return r.ok ? text(r.stdout).split('\n').map(s => s.trim()).filter(Boolean) : null;
+/** > 100 files: REST pages for that one PR. null = not known: the call failed, the answer cannot be read, a page is no list, an entry has no file name,
+ *  or there are fewer names than the PR has files. Whoever reads this list decides by it whether a guarded file is among them, so a part of it is no answer. */
+function restFiles(d: SnapshotDeps, n: number, count: number | undefined, opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs: number }): string[] | null {
+  const r = d.run(['api', `repos/{owner}/{repo}/pulls/${n}/files?per_page=100`, '--paginate', '--slurp'], opts);
+  if (!r.ok) return null;
+  let pages: unknown;
+  try { pages = JSON.parse(text(r.stdout)); } catch { return null; }
+  if (!Array.isArray(pages) || !pages.every(page => Array.isArray(page))) return null;
+  const names = (pages as unknown[][]).flat().map(file => (file as { filename?: unknown } | null)?.filename);
+  if (!names.length || names.length < (count ?? 0) || !names.every((name): name is string => typeof name === 'string' && name !== '')) return null;
+  return names;
 }
 
 /** What git says of a commit that is not in this repository, when it may not download it itself. */
@@ -611,6 +621,11 @@ function readSnapshotWithinDeadline(t: SnapshotTarget, d: SnapshotDeps, totalDea
       const fetchedAt = d.now();
       // ONE-ROW-CHANGES: the answer of GitHub is as old as the question. What was done to a PR after it is put in.
       const { prs, skipped = [] } = withChanges(got, readChanges(d.stateRoot, t).filter(c => c.at >= askedAt));
+      if (skipped.length) {
+        const preserved = [again, first, readSnapshotFile(d.stateRoot, t, droppedPath(d.stateRoot, t))]
+          .find((candidate): candidate is SnapshotFile => !!candidate && !candidate.skipped?.length);
+        if (preserved) return fromFile(preserved, 'stale');
+      }
       writeAtomic(snapshotPath(d.stateRoot, t), JSON.stringify({ v: 1, slug: t.slug, fetchedAt, askedAt, prs, by: d.pid ?? process.pid, ...(skipped.length ? { skipped } : {}) } satisfies SnapshotFile));
       return { prs, fetchedAt, source: 'fresh', ...(skipped.length ? { skipped } : {}) };
     } finally { release(); }
@@ -942,6 +957,8 @@ function refreshLocalGitLatestLocked(
     }
   };
   const batchDeadline = d.now() + timeoutMs;
+  // GIT-WALK-OF-OWN-COMMITS: what is absent comes by itself and the refs are set first; the fetch below then finds every name current and still judges the refs that are gone.
+  if (!d.git) bring(d.repo, remote, [mainSpec, ...prSpecs], timeoutMs);
   const batch = fetch([mainSpec, ...prSpecs], batchDeadline);
   if (batch.status !== 0 && gone.size > 0 && d.now() >= batchDeadline) return recordFail(batch.stderr);
   if (batch.status !== 0 && prSpecs.length > 0 && /\bETIMEDOUT\b/.test(batch.stderr)) {
@@ -1161,8 +1178,10 @@ export function detectLocalPrLanded(t: SnapshotTarget, pr: number, d: LocalGitQu
     candidateHead = refRev.status === 0 && isSha(refRev.stdout.trim()) ? refRev.stdout.trim() : null;
   }
 
+  // Every question below is asked about one commit of main: the answers stay true and are kept while a head and main stand still.
+  const at = git(d.repo, ['rev-parse', '--verify', `${mainRef}^{commit}`], timeoutMs), tip = at.status === 0 && isSha(at.stdout.trim()) ? at.stdout.trim() : mainRef;
   if (candidateHead) {
-    const anc = git(d.repo, ['merge-base', '--is-ancestor', candidateHead, mainRef], timeoutMs);
+    const anc = git(d.repo, ['merge-base', '--is-ancestor', candidateHead, tip], timeoutMs);
     if (anc.status === 0) return { ok: true, landed: true, basis: 'ancestor', mainSha };
   }
 
@@ -1170,7 +1189,7 @@ export function detectLocalPrLanded(t: SnapshotTarget, pr: number, d: LocalGitQu
   // and the land train resolves 24 PRs per pick synchronously). Unknown head = the full walk.
   const headAt = candidateHead ? git(d.repo, ['show', '-s', '--format=%ct', candidateHead], timeoutMs).stdout.trim() : '';
   const since = /^\d+$/.test(headAt) ? [`--since=${Number(headAt) - 86_400}`] : [];
-  const grep = git(d.repo, ['log', mainRef, `--grep=(#${pr})`, ...since, '-n', '20', '--format=%H\t%s'], timeoutMs);
+  const grep = git(d.repo, ['log', tip, `--grep=(#${pr})`, ...since, '--max-count=20', '--format=%H%x09%s'], timeoutMs);
   if (grep.status === 0 && grep.stdout.trim()) {
     const exact = new RegExp(`\\(#${pr}\\)(?!\\d)`);
     for (const line of grep.stdout.split('\n')) {
@@ -1182,10 +1201,10 @@ export function detectLocalPrLanded(t: SnapshotTarget, pr: number, d: LocalGitQu
   }
 
   if (candidateHead && git(d.repo, ['cat-file', '-e', `${candidateHead}^{commit}`], timeoutMs).status === 0) {
-    const mt = git(d.repo, ['merge-tree', '--write-tree', mainRef, candidateHead], timeoutMs);
+    const mt = git(d.repo, ['merge-tree', '--write-tree', '--name-only', '--no-messages', tip, candidateHead], timeoutMs);
     if (mt.status === 0) {
       const mergedTree = mt.stdout.split('\n')[0]?.trim() ?? '';
-      const mainTree = git(d.repo, ['rev-parse', `${mainRef}^{tree}`], timeoutMs).stdout.trim();
+      const mainTree = git(d.repo, ['rev-parse', `${tip}^{tree}`], timeoutMs).stdout.trim();
       if (mergedTree && mainTree && mergedTree === mainTree) {
         return { ok: true, landed: true, basis: 'tree-contained', mainSha };
       }

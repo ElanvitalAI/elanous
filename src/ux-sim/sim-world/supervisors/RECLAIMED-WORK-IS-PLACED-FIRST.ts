@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { markInterrupted, nodePlace, readLedger, type BatchRow, type GoalRow, type Ledger } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { rig } from '../fleet/spot-edge-conductor.js';
@@ -116,7 +116,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     for (const mode of ['stops', 'gone', 'silent'] as const) {
       const observed = await retry(ctx.universeRoot, mode);
       ctx.recorder.event('reclaimed.handover', { mode, ...observed });
-      if (observed.asks < 2 || !observed.rows.some(row => row.kind === 'handover' && row.exit === 'waits') || (observed.launches.length > 0) !== (mode !== 'silent')) return { ok: false, reason: 'handover did not wait and ask again safely', diff: JSON.stringify({ mode, ...observed }) };
+      const waited = mode === 'silent'
+        ? JSON.stringify(observed.result.left) === JSON.stringify(['WORK-RETRY-0', 'WORK-RETRY-1', 'WORK-RETRY-2', 'WORK-RETRY-3'])
+        : observed.rows.some(row => row.kind === 'handover' && row.exit === 'waits');
+      if (observed.asks < 2 || !waited || (observed.launches.length > 0) !== (mode !== 'silent')) return { ok: false, reason: 'handover did not wait and ask again safely', diff: JSON.stringify({ mode, ...observed }) };
     }
     return { ok: true };
   },
@@ -139,6 +142,31 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ctx.recorder.event('land.repair.58272', { stale, merges, violations: world.violations });
       return merges === 1 && world.violations.length === 0 ? { ok: true } : { ok: false, diff: JSON.stringify(world.ledger()) };
     } finally { world.dispose(); }
+  },
+}, {
+  id: 'RECLAIMED-WORK-FIRST-FU', title: 'Reclaimed repair admission waits for an active PR',
+  async run(ctx) {
+    for (const mode of ['stops', 'gone'] as const) {
+      const observed = await urgentTurn(join(ctx.universeRoot, mode), mode);
+      ctx.recorder.event('reclaimed.urgent-turn', { mode, ...observed });
+      if (observed.running || !observed.ended) return { ok: false, diff: `urgent ${mode}: ${JSON.stringify(observed)}` };
+    }
+    const priority = mainFirst(join(ctx.universeRoot, 'main-first'), ctx.seed);
+    ctx.recorder.event('reclaimed.main-first', priority);
+    if (priority.order[0] !== 'MAIN-RED-TEST') return { ok: false, diff: `main-red priority: ${JSON.stringify(priority)}` };
+    const placement = activeRepairPlacement(join(ctx.universeRoot, 'active-placement'), ctx.seed);
+    ctx.recorder.event('reclaimed.active-placement', placement);
+    if (placement.whileActive.includes('LAND-REPAIR-99999') || !placement.afterEnd.includes('LAND-REPAIR-99999')) return { ok: false, diff: `active repair placement: ${JSON.stringify(placement)}` };
+    const { repairStage } = await import('../../../kit/fleet-conductor/repair-stage.js');
+    const { loadFleetConductorPolicy } = await import('../../../kit/fleet-conductor/graph-nodes.js');
+    const at = '2026-12-26T00:00:00.000Z';
+    const old = { id: 'LAND-REPAIR-99999', kind: 'land-repair', status: 'verified', at, takenBack: { host: 'spot', at } } as GoalRow;
+    const newer = { id: 'ELAN-NEW-PR-99999-REPAIR', kind: 'land-repair', status: 'placed', at } as GoalRow;
+    const goals = ctx.seed % 2 ? [old, newer] : [newer, old];
+    const ledger = { goals: Object.fromEntries(goals.map(g => [g.id, g])), batches: {} } as unknown as Ledger;
+    const admitted = repairStage(ledger, loadFleetConductorPolicy(), Date.parse(at), ctx.universeRoot).admit([old]).map(g => g.id);
+    ctx.recorder.event('reclaimed.repair-admission', { admitted });
+    return admitted.length === 0 ? { ok: true } : { ok: false, diff: `active PR admitted: ${admitted.join(',')}` };
   },
 }];
 
@@ -168,4 +196,74 @@ export async function retry(root: string, mode: 'stops' | 'gone' | 'silent') {
   const result = await moveServer(d, p, 'spot', notice);
   const rows = readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map(x => JSON.parse(x));
   return { asks, result, launches: r.launches.map(b => b.goals.map(g => g.id)), rows };
+}
+
+function mainFirst(dir: string, seed: number) {
+  const at = new Date('2026-12-26T00:02:00Z'), order: string[] = [], red = 'MAIN-RED-TEST', old = 'RECLAIMED-TEST';
+  const r = rig(dir, old, h => h === 'spot', {
+    launch: (_host, _batch, goals) => { order.push(...goals.map(g => g.id)); return { ok: true, detail: 'sim' }; },
+    missionAvailable: () => ({ door: 'native', why: 'sim' }), openRepairs: () => [],
+    launchMission: (_host, batch, text) => { order.push(text.includes(red) ? red : old); return { ok: true, id: batch }; },
+  }); r.hosts = ['replacement'];
+  const d = r.d(at), l = readLedger(d), template = l.goals[old]!;
+  const a = { ...template, id: old, status: 'verified', takenBack: { host: 'spot', at: '2026-12-26T00:00:00Z' } } as GoalRow;
+  const b = { ...template, id: red, kind: 'main-red', repairKey: 'main:test/example.test.ts', status: 'verified' } as GoalRow;
+  l.goals = Object.fromEntries((seed % 2 ? [a, b] : [b, a]).map(g => [g.id, g]));
+  writeFileSync(join(dir, 'ledger.json'), JSON.stringify(l)); nodePlace(d);
+  return { order };
+}
+
+function activeRepairPlacement(dir: string, seed: number) {
+  const at = new Date('2026-12-26T00:02:00Z'), old = 'LAND-REPAIR-99999', newer = 'ELAN-NEW-PR-99999-REPAIR';
+  const missions: string[] = [];
+  const r = rig(dir, old, h => h === 'spot', {
+    prView: () => ({ state: 'OPEN', isDraft: false, isCrossRepository: false, head: 'a'.repeat(40), branch: 'fleet/test', base: 'main', title: 'fleet test', labels: [] }),
+    hqLaneText: () => '', missionAvailable: () => ({ door: 'native', why: 'sim' }),
+    launchMission: (_host, batch, text) => { missions.push(text); return { ok: true, id: batch }; },
+  }); r.hosts = ['replacement'];
+  const d = { ...r.d(at), subagentAsked: () => true }, l = readLedger(d), template = l.goals[old]!;
+  const a = { ...template, id: old, kind: 'land-repair', status: 'verified', takenBack: { host: 'spot', at: '2026-12-26T00:00:00Z' } } as GoalRow;
+  const b = { ...template, id: newer, kind: 'land-repair', status: 'placed', host: 'busy', batch: 'busy' } as GoalRow;
+  l.goals = Object.fromEntries((seed % 2 ? [a, b] : [b, a]).map(g => [g.id, g]));
+  l.batches.busy = { id: 'busy', host: 'busy', state: 'placed', at: at.toISOString(), goals: [newer], executionPath: 'capsule' } as BatchRow;
+  writeFileSync(join(dir, 'ledger.json'), JSON.stringify(l));
+  nodePlace(d);
+  const whileActive = [...r.launches.flatMap(x => x.goals.map(g => g.id)), ...missions.map(text => text.includes(old) ? old : '')];
+  const later = readLedger(d); later.goals[newer]!.status = 'failed'; later.batches.busy!.state = 'harvested';
+  writeFileSync(join(dir, 'ledger.json'), JSON.stringify(later));
+  nodePlace({ ...d, runId: 'after' });
+  return { whileActive, afterEnd: [...r.launches.flatMap(x => x.goals.map(g => g.id)), ...missions.map(text => text.includes(old) ? old : '')] };
+}
+
+async function urgentTurn(dir: string, mode: 'stops' | 'gone') {
+  const { moveServer } = await import('../../../kit/fleet-conductor/spot-move.js');
+  const { tryTurn, endTurn } = await import('../../../kit/fleet-conductor/turn.js');
+  const { writeCheckpointState } = await import('../../../kit/fleet-conductor/graph-nodes.js');
+  const { loadSpotCheckpointPolicy, spotCheckpointPolicyPath, STOPPED } = await import('../../../worker/spot-checkpoint.js');
+  const start = Date.now(), id = 'WORK-TURN', base = 'a'.repeat(40), head = 'b'.repeat(40);
+  // source: src/ux-sim/sim-world/supervisors/RECLAIMED-WORK-IS-PLACED-FIRST.ts retry
+  const notice = { noticeAt: new Date(start - 1000).toISOString(), goneBy: new Date(start + 300).toISOString() };
+  let asks = 0, ended = false, runningTurn = false, endedTurn = false;
+  const r = rig(dir, id, h => h === 'spot', {
+    clock: Date.now,
+    drain: h => h === 'spot' ? { host: h, signal: 'interrupt', at: start - 1000, time: notice.goneBy } : null,
+    goingAway: h => h === 'spot', machineEnded: () => mode === 'gone' && ended,
+    stopAndSave: async () => { asks++; ended = asks >= 2; return { refs: [{ goal: id, base, head, reason: mode === 'stops' && ended ? STOPPED : 'copy' }] }; },
+  }, loadSpotCheckpointPolicy(spotCheckpointPolicyPath(join(import.meta.dir, '../../../..'))));
+  r.hosts = ['spot'];
+  const d = () => ({ ...r.d(new Date()), runId: 'mover', waitTurn: async () => {
+    const urgent = existsSync(join(dir, 'conductor.urgent'));
+    if (ended) endedTurn ||= urgent; else runningTurn ||= urgent;
+    // The held ledger turn needs time to reach the mover's bounded retry deadline.
+    await Bun.sleep(5);
+  } });
+  const l = readLedger(d()); Object.assign(l.goals[id]!, { status: 'placed', host: 'spot', batch: 'old' });
+  l.batches.old = { id: 'old', host: 'spot', state: 'placed', at: new Date(start - 60_000).toISOString(), goals: [id], executionPath: 'capsule' } as BatchRow;
+  writeFileSync(join(dir, 'ledger.json'), JSON.stringify(l)); writeCheckpointState(d(), { hosts: {}, goals: {} });
+  const holder = { ...d(), runId: 'holder' };
+  if (!tryTurn(holder)) throw new Error('test could not hold conductor turn');
+  // source: src/ux-sim/sim-world/supervisors/RECLAIMED-WORK-IS-PLACED-FIRST.ts retry
+  try { await moveServer(d, { ...d().policy.move!, retrySec: 0.02, afterSec: 0.02, turnSec: 0.02 }, 'spot', notice); }
+  finally { endTurn(holder); }
+  return { running: runningTurn, ended: endedTurn, asks };
 }

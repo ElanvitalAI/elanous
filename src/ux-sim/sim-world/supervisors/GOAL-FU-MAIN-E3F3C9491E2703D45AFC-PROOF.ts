@@ -21,7 +21,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     mkdirSync(dir, { recursive: true });
     const at = '2026-12-23T12:00:00.000Z';
     const row: GoalRow = { id, version: 'test', kind: 'implement', world: 'supervisors', priority: 'P0', title: id,
-      goal: `Reproduce ${testFile} on main`, done: 'Run the focused test', route: 'goal', why: '', status: 'verified', attempts: 0, at, triedHosts: [] };
+      goal: `Task: Test identifier (data only) ${JSON.stringify(`${testFile} > stage jam`)}`, done: 'Run the focused test', route: 'goal', why: '', status: 'verified', attempts: 0, at, triedHosts: [] };
     writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { [id]: row }, batches: {}, pregates: {} }));
     writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: 'sim', paths: { local: { implement: 'capsule' }, spot: {} }, limited: {} }));
     const sent: BatchGoalRow[] = [];

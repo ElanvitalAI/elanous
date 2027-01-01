@@ -5,6 +5,9 @@
 //    channel when its pointer names the app's version → only then the latest public release, said honestly.
 //    An installed CLI older than the app is raised to the app's release; a newer one is left alone (never lowered).
 // No Electron import: every side effect is a dependency, so the choice runs under `bun test`.
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import firstRunPolicyPack from '../../../graphs/policies/desktop-first-run.yaml';
 import feedPolicyPack from '../../../graphs/policies/desktop-update-feed.yaml';
 import { checksumFor, sha256Hex, type HttpGet } from './first-run-setup.js';
@@ -168,4 +171,46 @@ export function latestInstalledLine(tag: string, appVersion: string | null): str
     return `Elanous ${tag} installed — older than this app (${appVersion}); some features may be missing until it updates`;
   }
   return `Elanous ${tag} installed`;
+}
+
+export const nodeHttpGet: HttpGet = async (url, { manualRedirect, timeoutMs }) => {
+  const r = await fetch(url, { redirect: manualRedirect ? 'manual' : 'follow', signal: AbortSignal.timeout(timeoutMs) });
+  const body = manualRedirect ? new Uint8Array() : new Uint8Array(await r.arrayBuffer());
+  return { status: r.status, location: r.headers.get('location'), body };
+};
+
+export function saveInstallerScript(dir: string, script: Uint8Array): string {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const folder = mkdtempSync(join(dir, 'installer-'));
+  const path = join(folder, 'install.sh');
+  writeFileSync(path, script, { mode: 0o700 });
+  chmodSync(path, 0o700);
+  return path;
+}
+
+/** The CLI package shipped inside the app (resources/<bundled_dir>/), with the version read from the package itself. */
+export function bundledCli(resourcesDir: string, policy: CliReleasePolicy, exec: typeof execFileSync = execFileSync): BundledCli | null {
+  const dir = join(resourcesDir, policy.bundledDir);
+  const tarball = join(dir, policy.packageName);
+  const installer = join(dir, policy.installerName);
+  if (!existsSync(tarball) || !existsSync(installer)) return null;
+  let version: string | null = null;
+  try {
+    // Windows: the system bsdtar (a GNU tar from Git/MSYS2 earlier on PATH reads «C:\…» as a remote host) · no console flash.
+    // The folder goes in as cwd, never as an argument: tar.exe cannot open a Korean path on an English Windows (tar-place.ts).
+    const tar = process.platform === 'win32' ? join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe') : 'tar';
+    const raw = exec(tar, ['-xzOf', policy.packageName, 'package/package.json'], { cwd: dir, encoding: 'utf8', timeout: 30_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
+    const v = (JSON.parse(raw) as { version?: unknown }).version;
+    version = typeof v === 'string' && v.trim() ? v.trim() : null;
+  } catch { version = null; }
+  return { installer, tarball, version };
+}
+
+/** A verified feed package, written somewhere private for `install.sh --source`. */
+export function savePackageFile(dir: string, tarball: Uint8Array, name: string): string {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const folder = mkdtempSync(join(dir, 'package-'));
+  const path = join(folder, name);
+  writeFileSync(path, tarball, { mode: 0o600 });
+  return path;
 }

@@ -1,12 +1,18 @@
 import { spawnSync } from 'node:child_process';
 import ts from 'typescript';
 import { SPAWN_SYNC_MAX_BUFFER } from '../../src/util/spawn-sync-output.js';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, posix, resolve } from 'node:path';
 import { debug } from '../../src/debug/log.js';
 import { gitPushTimeoutMs } from '../../src/git-fs/push-policy.js';
 import { runGitCommand } from '../../src/git-fs/runner.js';
+import {
+  DEFAULT_EXPORT_CONFIG,
+  inspectPublicExportCandidates,
+  readPreviousReleaseMarker,
+  type NewPublicExportCandidate,
+} from '../public-export.js';
 import { isReleaseVersion } from './release-version.js';
 
 export interface CutBranchOptions {
@@ -293,7 +299,18 @@ function ledgerCut(repo: string, recorded: { commit?: unknown; base?: unknown; b
   return undefined;
 }
 
-export function cutReleaseBranch(opts: CutBranchOptions, runPush = runGitCommand): { branch: string; commit: string | null; dryRun: boolean; dependencyPicks?: CutBranchDependencyPick[] } {
+function inspectCutNewPublicFiles(tree: string, log: (line: string) => void): NewPublicExportCandidate[] | undefined {
+  const previous = readPreviousReleaseMarker(tree);
+  if (!previous) return undefined;
+  if (!existsSync(join(tree, DEFAULT_EXPORT_CONFIG))) return [];
+  const { newCandidates } = inspectPublicExportCandidates(tree);
+  for (const entry of newCandidates) {
+    log(`new-public-file: ${entry.path} (${entry.exported ? 'exported' : 'unreviewed-excluded'})`);
+  }
+  return newCandidates;
+}
+
+export function cutReleaseBranch(opts: CutBranchOptions, runPush = runGitCommand): { branch: string; commit: string | null; dryRun: boolean; dependencyPicks?: CutBranchDependencyPick[]; newPublicFiles?: NewPublicExportCandidate[] } {
   const repo = resolve(opts.repoRoot ?? process.cwd());
   const branch = `release/${opts.version}`;
   const log = opts.log ?? console.log;
@@ -356,7 +373,10 @@ export function cutReleaseBranch(opts: CutBranchOptions, runPush = runGitCommand
     const start = remoteTip ?? base;
     log(`${branch}: ${start} + ${picks.join(' + ')}${opts.append ? ' (append)' : ''}${opts.dryRun ? ' (dry-run)' : ''}${base !== start ? ` · base ${base}` : ''}`);
     if (opts.dryRun) {
-      if (!opts.append) return { branch, commit: null, dryRun: true };
+      if (!opts.append) {
+        const newPublicFiles = inspectCutNewPublicFiles(repo, log);
+        return { branch, commit: null, dryRun: true, ...(newPublicFiles !== undefined ? { newPublicFiles } : {}) };
+      }
       const dependencyPicks = simulateAppendDependencies(repo, base, start, picks);
       for (const dependency of dependencyPicks) log(`의존 pick 제안 · ${dependency.sha} · ${dependency.path} · ${dependency.symbols.join(', ')}`);
       return { branch, commit: null, dryRun: true, ...(dependencyPicks.length ? { dependencyPicks } : {}) };
@@ -365,6 +385,7 @@ export function cutReleaseBranch(opts: CutBranchOptions, runPush = runGitCommand
     const tree = join(temp, 'tree');
     let added = false;
     let commit: string | undefined;
+    let newPublicFiles: NewPublicExportCandidate[] | undefined;
     try {
       git(repo, ['worktree', 'add', '--detach', tree, start]);
       added = true;
@@ -380,6 +401,7 @@ export function cutReleaseBranch(opts: CutBranchOptions, runPush = runGitCommand
       commit = git(tree, ['rev-parse', 'HEAD']);
       const finalPackage = JSON.parse(git(tree, ['show', 'HEAD:package.json'])) as { version?: unknown };
       if (finalPackage.version !== opts.version) throw new Error(`picked branch package.json version ${finalPackage.version} is not ${opts.version}`);
+      newPublicFiles = inspectCutNewPublicFiles(tree, log);
     } finally {
       try {
         if (added) git(repo, ['worktree', 'remove', '--force', tree]);
@@ -411,7 +433,7 @@ export function cutReleaseBranch(opts: CutBranchOptions, runPush = runGitCommand
     if (opts.append) report('appended', undefined, commit, { from: remoteTip!, to: commit, picks });
     else report('created', undefined, commit);
     log(`${branch} → ${commit}`);
-    return { branch, commit, dryRun: false };
+    return { branch, commit, dryRun: false, ...(newPublicFiles !== undefined ? { newPublicFiles } : {}) };
   } catch (error) {
     if (!(error instanceof Error && error.message.includes('충돌'))) report('refused', error instanceof Error ? error.message : String(error));
     throw error;

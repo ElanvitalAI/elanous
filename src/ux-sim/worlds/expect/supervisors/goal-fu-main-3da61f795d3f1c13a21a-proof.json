@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-3DA61F795D3F1C13A21A-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "Remote shareable Codex mirror fake 401 marks only the selected store health file (FU-MAIN-3DA61F795D3F1C13A21A)"
+    }
+  }
+}

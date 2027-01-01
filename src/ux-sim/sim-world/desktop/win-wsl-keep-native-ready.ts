@@ -88,7 +88,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     events.length = 0;
     assert.equal(await execute('--native'), 0);
     assert.deepEqual(approvals, []);
-    assert.deepEqual(events, ['wsl.stop', 'native.start', 'health.win32', 'health.win32']);
+    assert.deepEqual(events, ['wsl.stop', 'wsl.chats', 'native.start', 'health.win32', 'health.win32']);
     assert.equal(mode(), 'native');
     assert.deepEqual(snapshot(), before);
     assert.equal((await doctor()).env.some(row => row.id === 'native-ready'), false);

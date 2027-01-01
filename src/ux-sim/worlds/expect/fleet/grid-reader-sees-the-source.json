@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-READER-SEES-THE-SOURCE": {
+      "expect": "green",
+      "reason": "A fact quoted word for word is taken though its line number is off, and the reader of a change gets the message, the named source lines and the whole function.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

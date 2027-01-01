@@ -21,6 +21,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       mkdirSync(dir, { recursive: true });
       const argv: string[][] = [], mail: string[] = [], cards: string[] = [], prompts: string[] = [];
       const grades: (string | undefined)[] = [];
+      const mailBodies: Array<[string, string]> = [];
+      const kpis: Array<number | null> = [];
+      const mailHistory: Array<Array<[string, string]>> = [];
       const deps: RightsTurnDeps = {
         spec: () => rightsTurnSpecOf('brd'), table: ref => loadRights(ref),
         measure: key => key === 'readyCells' ? 1 : 60, tabLive: () => false,
@@ -38,7 +41,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         },
         ports: {
           eln(args) { argv.push([...args]); return { ok: true, out: '' }; },
-          record: () => 'case:1', receipt: () => true, mail(to) { mail.push(to); return 1; },
+          record: () => 'case:1', receipt: () => true, mail(to, body) { mail.push(to); mailBodies.push([to, body]); return 1; },
         },
         post(_key, to) { cards.push(to); return 1; },
       };
@@ -50,11 +53,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           capacity: { freeHosts: 5, room: 0 }, 'needs-contract': ['COUNT-A@0.4.18', 'COUNT-B@0.4.18', 'COUNT-C@0.4.18'] }));
         const body = createRightsTurnBody({ stateRoot: root, card }, deps);
         const r = await tickAgent(card, body, { memory: fileAgentMemory(root, 'brd', 'OP'), post: () => 1, beat() {}, llm: null }, now);
-        ctx.recorder.event(name, { min, kpi: r.kpi, acted: r.acted, argv: [...argv], mail: [...mail], cards: [...cards] });
+        kpis.push(r.kpi);
+        mailHistory.push([...mailBodies]);
+        ctx.recorder.event(name, { min, kpi: r.kpi, acted: r.acted, argv: [...argv], mail: [...mail], mailBodies: [...mailBodies], cards: [...cards] });
         assert.deepEqual(r.failed, []);
         return r;
       }
-      return { tick, argv, mail, cards, prompts, grades, missing: () => readMissingOrgans(root),
+      return { tick, argv, mail, mailBodies, mailHistory, kpis, cards, prompts, grades, missing: () => readMissingOrgans(root),
         effect: () => JSON.parse(readFileSync(join(root, 'loop-agents/brd/rights-turn.json'), 'utf8')).effect };
     }
     try {
@@ -82,10 +87,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(w.prompts.length, 2);
       const stuck = world('stuck', [{ cmd: 'ask-dsp', cell: 'HERE', why: 'refill' }]);
       await stuck.tick(0); await stuck.tick(5);
+      assert.deepEqual(stuck.kpis, [0.2, 0.2]);
+      // The initial policy pull also mails DSP; identify the selected row by its cell and reason.
+      const prescriptions = stuck.mailBodies.filter(([, body]) => body.includes('HERE') && body.includes('refill'));
+      assert.equal(stuck.mailHistory[0]!.filter(([, body]) => body.includes('HERE') && body.includes('refill')).length, 1,
+        'expected the first prescription execution on tick 0');
+      assert.equal(prescriptions.length, 2, 'expected the prescription to execute on both ticks');
+      assert.deepEqual(prescriptions[0], prescriptions[1], 'expected the same prescription on both ticks');
+      assert.equal(prescriptions[0]![0], 'DSP');
       assert.equal(stuck.effect().misses, 1);
       assert.equal(stuck.missing().length, 0);
       await stuck.tick(10);
+      assert.deepEqual(stuck.kpis, [0.2, 0.2, 0.2]);
       assert.equal(stuck.missing().length, 1);
+      assert.match(stuck.missing()[0]!.why, /no-effect/);
       await stuck.tick(15);
       assert.deepEqual(stuck.missing().map(r => [r.agent, r.kpi, r.source]), [['brd','pickable_per_idle','outcome']]);
       assert.match(stuck.missing()[0]!.why, /no-effect/);

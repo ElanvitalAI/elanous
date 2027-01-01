@@ -41,7 +41,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = cases.map(({ id, t
       const unknown: DrIn = { id: 'backup-rpo', at: null, status: 'unreachable', ok: null };
       const alerts = tick(id.endsWith('-STALE') ? [unknown, config(limit + 1)]
         : id.endsWith('-VERSION') ? [failed, image] : [failed]);
-      assert.deepEqual(alerts, ['Immune alert ledger:dr.readiness:blocked — ' + target]);
+      assert.deepEqual(alerts, ['Immune alert ledger:dr.readiness:blocked — ' + target + ' · ' + at]);
       assert.deepEqual(tick([unknown, config(limit), { ...failed, ok: true }, { ...image, version: '2.0.0' }]), []);
       ctx.recorder.event('dr-readiness', { alerts });
       return { ok: true };

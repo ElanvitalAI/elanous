@@ -1,10 +1,14 @@
 import { bindBotConversation } from './bot-conversation.js';
 import { botTurnStop } from '../bots/turn-stop.js';
 import { awaitGlobalPersonaLoad, getGlobalPersonaRegistry } from '../persona/global-registry.js';
+import { readsFromOutside } from './daemon-tools/outside-reads.js';
+import { nobodyToAskDispatch, type NobodyToAsk } from '../acp/nobody-to-ask.js';
 import { rememberConversationAttachments } from '../browser-shared/browser-file-authority.js';
 import { withoutPerson } from '../mcp/call-approval.js';
 import type { LLMToolSpec } from '../llm/tool-spec.js';
 import { toolFailure } from '../acp/tool-outcome.js';
+import { persistAcpToolTrace } from '../acp/tool-trace.js';
+import { PICTURE_EDIT } from '../works/made-picture.js';
 import type { ResearchSourceAttribution, ResearchSourceUsage } from '../core-turn/types.js';
 import { classifyShortQuestion } from '../chat/short-question.js';
 import { RESEARCH_ROUTE_WEB_TOOLS } from '../core-turn/research-route.js';
@@ -19,10 +23,16 @@ import {
   appendUserPromptBlocksAndBuildMessages,
 } from './daemon-history-helper.js';
 import type { ContentBlock as AcpContentBlock } from '@agentclientprotocol/sdk';
-import { personaPromptForChat } from './daemon-runtime.js';
-import { CHAT_SHOWS_PROMPT } from '../acp/chat-shows.js';
+import { personaForChat } from './daemon-runtime.js';
+import { withSharedPictures } from './shared-attachments.js';
+import { typedFacts, withTypedFacts } from '../domains/automation-facts.js';
+import { findSessionMeta } from '../nexus/api/webchat-session-owner.js';
+import { isAnothersChat } from '../session/chat-owner.js';
+import { botTurnHistory } from './bot-turn-history.js';
+import { chatOnThisComputerPrompt, CHAT_SHOWS_PROMPT, CHAT_STEPS_ON_PHONE } from '../acp/chat-shows.js';
 import { pageDraftsGuide, pageGuide } from '../design/page-guide.js';
 import { pageTurnNote, withPageTurn } from '../design/picked-draft-turn.js';
+import { newDrawingGuide } from '../design/new-drawing-guide.js';
 import { pageOfChat } from '../works/chat-part.js';
 import type { DaemonHistoryMessages } from './daemon-runtime-contract.js';
 import type { DaemonPromptRequest } from './daemon-prompt-request.js';
@@ -39,6 +49,8 @@ import { appendWebtermContext } from './daemon-tools/webterm-context.js';
 import { buildTerminalCapableTurn } from '../agent/terminal-surface.js';
 import { PTY_SHELL_TOOL_NAMES } from './daemon-tools/pty-shell.js';
 import { createToolCwdResolver } from './tool-cwd.js';
+import { askSameModel, holdsSums, settleMessages, sumsOnText } from '../acp/answer-sums.js';
+import { checkAnswer } from '../widget-sums/check-answer.js';
 import { preserveFinalSupplement, type FinalSupplement } from '../core-turn/final-supplement.js';
 
 export interface DaemonPromptTurnResult {
@@ -229,8 +241,16 @@ export async function runDaemonPromptTurn(opts: {
    *  passes its `dualEmitFeedback` closure here; legacy callers omit. */
   onFeedback?: (env: import('../feedback/envelope.js').FeedbackEnvelope) => void;
   dispatchToolErrorMessage: string;
+  /** Only the given tools look something up: no research of the turn's own, which has its own (also paid) search services. */
+  noOwnResearch?: boolean;
+  /** Can somebody be asked before a tool runs? See acp/nobody-to-ask.ts. Every road says it; one that does not is taken as a road where nobody can. */
+  nobodyToAsk: NobodyToAsk;
+  /** The folder of the project this chat belongs to. From outside it is the only folder that is read; without it, only attached files are. */
+  projectFolder?: string;
+  /** This turn is a shared thing: a page is fetched only from an address it names or a search found. */
+  sharedThing?: boolean;
 }): Promise<DaemonPromptTurnResult> {
-  const { history, request, toolSurface, dispatchToolErrorMessage } = opts;
+  const { request, toolSurface, dispatchToolErrorMessage } = opts;
   let botTurn: ReturnType<typeof botTurnStop.begin> | undefined;
   if (typeof request.personaId === 'string' && request.personaId.trim()) {
     await awaitGlobalPersonaLoad();
@@ -242,6 +262,8 @@ export async function runDaemonPromptTurn(opts: {
     }
   }
   try {
+  const selectedPersona = await personaForChat(request.personaId, { memoryless: request.pwaMemoryless === true });
+  const history = botTurnHistory(opts.history, selectedPersona.botId);
   const sourceResolution = resolveSurfaceKindFromInputSource(request.source);
   const surface = opts.surface ?? sourceResolution.surface;
   const surfaceResolutionReason = opts.surfaceResolutionReason ?? sourceResolution.reason;
@@ -268,7 +290,8 @@ export async function runDaemonPromptTurn(opts: {
   const activeToolSurface = fast ? undefined : withPageTurn(toolSurface, request.userText, drawingMeta, hasPage);
   const toolsBefore = toolSurface && toolSurface.kind !== 'none' ? toolSurface.specs.length : 0;
   const tools: LLMToolSpec[] = activeToolSurface && activeToolSurface.kind !== 'none'
-    ? activeToolSurface.specs
+    ? (coreTurnOriginOfInputSource(request.source?.kind) === 'machine' || (request.source?.kind === 'daemon-api' && request.source.route === '/a2a') || !!findSessionMeta(request.sessionId)?.ownerMemberId || opts.appDeploymentSession === 'member' || opts.appDeploymentSession === 'anonymous'
+      ? activeToolSurface.specs.filter(spec => spec.name !== 'work_together') : activeToolSurface.specs)
     : [];
   debug.log('chat.fast-path', 'decided', { fast, reason, toolsBefore, toolsAfter: tools.length });
   // Image-pipeline followup #4 (2026-05-05) — when the webterm surface
@@ -276,7 +299,7 @@ export async function runDaemonPromptTurn(opts: {
   // …" + active terminals) to the system prompt so the LLM has the
   // session id + terminal ids without an extra discovery call. Helper
   // returns the original prompt unchanged when there's nothing to add.
-  const personaPrompt = await personaPromptForChat(request.personaId);
+  const personaPrompt = selectedPersona.prompt;
   const augmentedSystemPrompt = appendWebtermContext(
     personaPrompt ? [personaPrompt, request.effectiveSystemPrompt].filter(Boolean).join('\n\n') : request.effectiveSystemPrompt,
     request.sessionId,
@@ -297,7 +320,8 @@ export async function runDaemonPromptTurn(opts: {
     ? async (name: string, args: Record<string, unknown>, perCallCtx?: { callId: string }): Promise<unknown> => {
         const dispatchCtrl = new AbortController();
         const onAbort = (): void => dispatchCtrl.abort();
-        ctrl.signal.addEventListener('abort', onAbort);
+        if (ctrl.signal.aborted) dispatchCtrl.abort();
+        else ctrl.signal.addEventListener('abort', onAbort);
         try {
           // Image-pipeline followup #1 (2026-05-05) — pass the current
           // request.sessionId through so WebTerminal* tools can auto-
@@ -307,14 +331,14 @@ export async function runDaemonPromptTurn(opts: {
             resolveWriteCwd: toolCwdResolver.resolveWriteCwd,
             signal: dispatchCtrl.signal,
             sessionId: request.sessionId,
-            ...(request.source?.kind === 'daemon-api' && request.source.route === '/a2a'
+            ...(coreTurnOriginOfInputSource(request.source?.kind) === 'machine' || (request.source?.kind === 'daemon-api' && request.source.route === '/a2a')
               ? { requestOrigin: 'external-agent' as const } : {}),
             ...(request.userText ? { userText: request.userText } : {}),
             ...(opts.verifiedOwner ? { verifiedOwner: opts.verifiedOwner } : {}),
             ...(opts.appDeploymentOwner ? { appDeploymentOwner: opts.appDeploymentOwner } : {}),
             ...(opts.appDeployPublishHook ? { appDeployPublishHook: opts.appDeployPublishHook } : {}),
             ...(opts.dynamicAppDeployHook ? { dynamicAppDeployHook: opts.dynamicAppDeployHook } : {}),
-            ...(opts.appDeploymentSession ? { appDeploymentSession: opts.appDeploymentSession } : {}),
+            ...(findSessionMeta(request.sessionId)?.ownerMemberId ? { appDeploymentSession: 'member' as const } : opts.appDeploymentSession ? { appDeploymentSession: opts.appDeploymentSession } : {}),
             ...(opts.surface !== undefined || sourceResolution.surface !== 'unknown' ? { surface } : {}),
             ...(opts.surfaceHitlChannels ? { surfaceHitlChannels: opts.surfaceHitlChannels } : {}),
             ...(opts.surfaceQuestionChannels ? { surfaceQuestionChannels: opts.surfaceQuestionChannels } : {}),
@@ -335,6 +359,9 @@ export async function runDaemonPromptTurn(opts: {
     : async (): Promise<unknown> => {
         throw new Error(dispatchToolErrorMessage);
       };
+  const guardedDispatch = opts.nobodyToAsk !== false
+    ? nobodyToAskDispatch({ sessionId: request.sessionId, userText: request.userText, signal: ctrl.signal, ...(opts.sharedThing ? { shared: true } : {}), ...(opts.nobodyToAsk === 'outside' ? { outside: true, reads: readsFromOutside(request.sessionId, opts.projectFolder) } : {}) }, rawDispatchTool)
+    : rawDispatchTool;
   // PLAN-multi-surface-pty-shell M3 — when the surface exposes the
   // PtyShell family, fold the shared terminal adapters onto this turn:
   // budgetGrant (loop rounds while driving a terminal), abort→PTY kill,
@@ -343,13 +370,13 @@ export async function runDaemonPromptTurn(opts: {
   const terminal = tools.some((t) => (PTY_SHELL_TOOL_NAMES as readonly string[]).includes(t.name))
     ? buildTerminalCapableTurn({
         specs: tools,
-        dispatch: rawDispatchTool,
+        dispatch: guardedDispatch,
         systemPromptParts: augmentedSystemPrompt ? [augmentedSystemPrompt] : [],
         signal: ctrl.signal,
         inlineImages: true,
       })
     : null;
-  const dispatchTool = terminal ? terminal.dispatch : rawDispatchTool;
+  const dispatchTool = terminal ? terminal.dispatch : guardedDispatch;
   const fastPathGuidance = '확인이 필요하면 "확인해 볼까요?" 한 줄로 끝낸다';
   const effectiveSystemPrompt = fast
     ? [augmentedSystemPrompt, fastPathGuidance].filter(Boolean).join('\n')
@@ -360,7 +387,7 @@ export async function runDaemonPromptTurn(opts: {
   // Stop before the first history write; appendFileSync would recreate its file.
   ctrl.signal.throwIfAborted();
   const isFirstTurn = history.get(request.sessionId).length === 0;
-  const messages = opts.promptBlocks && opts.promptBlocks.length > 0
+  const asked = opts.promptBlocks && opts.promptBlocks.length > 0
     ? appendUserPromptBlocksAndBuildMessages(
         history,
         request.sessionId,
@@ -373,15 +400,22 @@ export async function runDaemonPromptTurn(opts: {
         request.userText,
         effectiveSystemPrompt,
       );
+  // SHARED-PICTURE-IS-SEEN — only for the person of this computer: not a member, not a scheduled or started turn.
+  const ownTurn = coreTurnOriginOfInputSource(request.source?.kind) !== 'machine' && !(request.source?.kind === 'daemon-api' && request.source.route === '/a2a')
+    && !isAnothersChat(findSessionMeta(request.sessionId)) && opts.appDeploymentSession !== 'member' && opts.appDeploymentSession !== 'anonymous';
+  const facts = ownTurn ? typedFacts(request.userText) : undefined;
+  const messages = ownTurn ? withTypedFacts(await withSharedPictures(asked, request.sessionId), facts) : asked;
   if (!isFirstTurn && request.chatWidgets) {
-    const drawingGuide = pageDraftsGuide(request.userText, request.sessionId)
+    const drawingGuide = newDrawingGuide(request.userText) ?? pageDraftsGuide(request.userText, request.sessionId)
       ?? pageGuide(request.userText, { chat: request.sessionId });
     const drawingNote = pageTurnNote(request.userText, hasPage);
     messages.unshift({
       role: 'system',
-      content: [CHAT_SHOWS_PROMPT, drawingGuide, drawingNote].filter((part): part is string => !!part).join('\n\n'),
+      content: [CHAT_SHOWS_PROMPT, request.chatPhone ? CHAT_STEPS_ON_PHONE : null, drawingGuide, drawingNote].filter((part): part is string => !!part).join('\n\n'),
     });
   }
+  // Only where the asker owns the computer: a visitor or a scheduled turn is told nothing of its files.
+  if (ownTurn && request.chatWidgets && tools.some((spec) => spec.name === 'Bash')) messages.unshift({ role: 'system', content: chatOnThisComputerPrompt() });
   if (fast && !isFirstTurn) {
     messages.unshift({ role: 'system', content: fastPathGuidance });
   }
@@ -399,6 +433,9 @@ export async function runDaemonPromptTurn(opts: {
     rememberConversationAttachments(request.sessionId, opts.promptBlocks ?? []);
   }
   let finalSupplement: FinalSupplement | null = null;
+  let sumAnswers: ReadonlyMap<string, string> = new Map();
+  let saving: Promise<void> | undefined;
+  const shownText = opts.onTextDelta && request.chatWidgets ? sumsOnText(opts.onTextDelta) : null;
   const finished = await runCoreTurn({
     sessionId: request.sessionId,
     userText: request.userText,
@@ -408,13 +445,18 @@ export async function runDaemonPromptTurn(opts: {
     tools,
     dispatchTool,
     signal: ctrl.signal,
-    ...(opts.researchEntry ? { researchEntry: opts.researchEntry } : {}),
+    ...(facts ? { researchEntry: 'on-request' as const } : opts.researchEntry ? { researchEntry: opts.researchEntry } : {}),
     ...(terminal?.llmOpts.budgetGrant ? { budgetGrant: terminal.llmOpts.budgetGrant } : {}),
     callbacks: {
       onFinalAnswerSupplement: (info): void => { finalSupplement = info; },
       onTurnComplete: (newMessages: LLMMessage[]): void => {
         if (ctrl.signal.aborted) return;
-        appendAssistantMessages(history, request.sessionId, preserveFinalSupplement(newMessages, finalSupplement));
+        const written = preserveFinalSupplement(newMessages, finalSupplement);
+        if (!request.chatWidgets || !holdsSums(written)) { appendAssistantMessages(history, request.sessionId, written); return; }
+        saving = settleMessages(written, { sessionId: request.sessionId, ask: askSameModel, stopped: () => ctrl.signal.aborted }).then((settled) => {
+          sumAnswers = settled.answers;
+          appendAssistantMessages(history, request.sessionId, settled.messages);
+        });
       },
       onResearchSourceUsage: (usage, attribution): void => {
         researchSourceUsage = usage;
@@ -424,7 +466,8 @@ export async function runDaemonPromptTurn(opts: {
         ? {
             onText: (delta: string, full: string): void => {
               if (delta === '' && finalSupplement !== null && full === finalSupplement.finalText) full = finalSupplement.answer;
-              opts.onTextDelta!(delta, full);
+              if (shownText) shownText.onText(delta, full);
+              else opts.onTextDelta!(delta, full);
             },
           }
         : {}),
@@ -443,9 +486,11 @@ export async function runDaemonPromptTurn(opts: {
             },
           }
         : {}),
-      ...(opts.onImageBlock || opts.onToolResultMeta
+      ...(opts.onImageBlock || opts.onToolResultMeta || toolSurface?.specs.some((tool) => tool.name === PICTURE_EDIT)
         ? {
             onToolResult: (call): void => {
+              // CHAT-EDITS-A-PICTURE — a wish from the share sheet is answered before anybody looks: the chat shows the picture when it is opened.
+              if (call.name === PICTURE_EDIT) persistAcpToolTrace(request.sessionId, call, {});
               // Phase B-2.5 — image-bearing convention forwards via
               // `maybeImageBearingResult` (the same detector
               // `streamLLMWithTools` uses to repackage results for
@@ -483,9 +528,13 @@ export async function runDaemonPromptTurn(opts: {
           }
         : {}),
     },
-  });
+  }, opts.noOwnResearch ? { researchRouteOverride: { decision: 'skipped', by: 'prefilter', reason: 'given-tools-only' } } : {});
   const added = finalSupplement as FinalSupplement | null;
-  const result = added !== null && finished.finalText === added.finalText ? { ...finished, finalText: added.answer } : finished;
+  await saving;
+  const answered = added !== null && finished.finalText === added.finalText ? { ...finished, finalText: added.answer } : finished;
+  // WIDGET-SUMS — the answer the page keeps is the one the history keeps.
+  const result = request.chatWidgets ? { ...answered, finalText: checkAnswer(answered.finalText, { ended: true, answers: sumAnswers }).text } : answered;
+  shownText?.end(answered.finalText, sumAnswers);
   if (researchSourceAttribution) researchSourceUsage = citedResearchSourceUsage(result.finalText, researchSourceAttribution);
   if (researchSourceUsage) opts.onResearchSourceUsage?.(researchSourceUsage);
   // Cleanup PR — fire Web Push to subscribed PWA clients ("agent done").

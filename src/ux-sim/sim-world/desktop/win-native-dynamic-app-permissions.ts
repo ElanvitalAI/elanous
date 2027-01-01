@@ -3,7 +3,8 @@ import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { readRelayMemberKeyFile } from '../../../relay/member-token-provider.js';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { chmodSync, statSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
   realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -12,6 +13,7 @@ import { dirname, join } from 'node:path';
 import { createAppBuildRunAuthority, loadAppBuildRunAuthorityKey } from '../../../nexus/apps/app-build-run-authority.js';
 import { createDpapi, type Dpapi } from '../../../platform/dpapi.js';
 import { openToOthers } from '../../../platform/private-mode.js';
+import { winNativeCaps } from '../../../platform/win-native-caps.js';
 import { readTuiMemberSession } from '../../../tui/member-session-contract.js';
 import { writeSourceFileRaw } from '../../../graph-runner/app-build/source-file-json.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
@@ -59,11 +61,11 @@ const grant = { ownerId: 'member', userSlug: 'owner', runId: 'run-1', appSlug: '
   sourceHead: 'a'.repeat(40), issuerExpiresAt: '2099-01-01T00:00:00Z' };
 
 // Keep every fixture off SimKit's deep universe path, including the sibling used for escape checks.
-function withFixtures(run: (ctx: SimWorldScenarioContext, base: string) => void | SimWorldScenarioOutcome): SimWorldScenario['run'] {
+function withFixtures(run: (ctx: SimWorldScenarioContext, base: string) => void | SimWorldScenarioOutcome | Promise<void | SimWorldScenarioOutcome>): SimWorldScenario['run'] {
   return async ctx => {
     const base = mkdtempSync(join(tmpdir(), 'da-'));
     try {
-      return run(ctx, realpathSync(base)) ?? { ok: true };
+      return await run(ctx, realpathSync(base)) ?? { ok: true };
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
@@ -84,11 +86,35 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'WIN-NATIVE-DYNAMIC-APP-PERMISSIONS',
     title: 'Reload a CurrentUser key, issue a build seal and resolve its owner after restart',
-    run: withFixtures((ctx, base) => {
+    run: withFixtures(async (ctx, base) => {
       const { root, path, warnings, boot } = fixture(base);
+      const rows = winNativeCaps().filter(row => row.id === 'dynamic-app-permissions');
+      assert.equal(rows.length, 1, `expected one dynamic-app-permissions ledger row; observed ${rows.length}`);
       ctx.recorder.event('issuer.fixture', { length: root.length });
-      const first = boot();
-      assert.ok(!!first);
+      const write = fs.writeFileSync;
+      let competingKey: string | undefined;
+      let raced = false;
+      let first: string | undefined;
+      try {
+        fs.writeFileSync = ((...args: Parameters<typeof fs.writeFileSync>) => {
+          if (!raced && args[0] === path && typeof args[2] === 'object' && args[2]?.flag === 'wx') {
+            raced = true;
+            competingKey = boot();
+            const error = new Error('concurrent key creator won') as NodeJS.ErrnoException;
+            error.code = 'EEXIST';
+            throw error;
+          }
+          return write(...args);
+        }) as typeof fs.writeFileSync;
+        syncBuiltinESMExports();
+        first = boot();
+      } finally {
+        fs.writeFileSync = write;
+        syncBuiltinESMExports();
+      }
+      assert.ok(raced && competingKey, 'expected the competing native boot to store a DPAPI key');
+      assert.equal(first, competingKey, 'expected native boot to load the competing DPAPI key and issue permissions without WSL');
+      assert.ok(first, 'expected a usable run authority key');
       const stored = readFileSync(path);
       assert.ok(stored.toString('ascii', 0, 'NEXUS-DPAPI-v1'.length) === 'NEXUS-DPAPI-v1');
       assert.ok(!stored.includes(Buffer.from(first, 'hex')));
@@ -107,6 +133,32 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       chmodSync(seal + '.sessions', 0o666);
       assert.deepEqual(authority().resolve('run-1', 'sample', grant.sourceHead), { memberId: 'member', userSlug: 'owner' });
       assert.deepEqual(warnings, []);
+      // An ok ledger row is justified only after native issuance and reload work.
+      assert.equal(rows[0]?.status, 'ok', `expected dynamic-app-permissions ledger status ok after issuance; observed ${rows[0]?.status}`);
+      const daemonScript = fileURLToPath(new URL('./win-native-dynamic-app-permissions-daemon.ts', import.meta.url));
+      const daemonKeyPath = join(root, 'nexus', filename);
+      const daemonEnv = { ...process.env, ELANOUS_WINDOWS_LIMITED_REASONS: 'policy', WSL_DISTRO_NAME: undefined, ELANOUS_NEXUS_NO_AUTH: undefined };
+      const startDaemon = () => {
+        const child = spawn(process.execPath, [daemonScript, root], { env: daemonEnv, cwd: fileURLToPath(new URL('../../../../', import.meta.url)), stdio: ['pipe', 'pipe', 'pipe'] });
+        const ready = new Promise<void>((resolve, reject) => {
+          child.stderr.on('data', chunk => process.stderr.write(chunk));
+          const lines = createInterface({ input: child.stdout });
+          lines.on('line', line => { if (!line.includes('{"ready":true}')) return; lines.close(); resolve(); });
+          child.once('error', reject);
+          child.once('exit', code => { if (code !== null && code !== 0) reject(new Error(`native daemon exited ${code}`)); });
+        });
+        return { child, ready };
+      };
+      const firstDaemon = startDaemon();
+      await firstDaemon.ready;
+      assert.ok(existsSync(daemonKeyPath), `expected the booted native daemon to persist its authority envelope at ${daemonKeyPath}`);
+      firstDaemon.child.stdin.write('restart\n'); firstDaemon.child.stdin.end();
+      await new Promise<void>((resolve, reject) => firstDaemon.child.once('exit', code => code === 0 ? resolve() : reject(new Error(`native daemon restart exit ${code}`))));
+      const restartedDaemon = startDaemon();
+      await restartedDaemon.ready;
+      assert.ok(existsSync(daemonKeyPath), 'expected the restarted native daemon to reload its authority envelope');
+      restartedDaemon.child.stdin.write('stop\n'); restartedDaemon.child.stdin.end();
+      await new Promise<void>((resolve, reject) => restartedDaemon.child.once('exit', code => code === 0 ? resolve() : reject(new Error(`native daemon stop exit ${code}`))));
       ctx.recorder.event('issuer.restart', { issued: true, resolved: true });
     }),
   },
@@ -127,6 +179,28 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       for (const file of [sessionInside, sessionOutside]) writeFileSync(file, validSession, { mode: 0o600 });
       const roots = { platform: 'win32' as const, profile: credentials, configDir: credentials };
       assert.equal(readRelayMemberKeyFile(keyInside, roots), 'emk_fixture', 'expected inside relay key accepted; observed refusal');
+      const noFollowRoots = { ...roots, constants: { O_RDONLY: fs.constants.O_RDONLY } };
+      assert.equal(readRelayMemberKeyFile(keyInside, noFollowRoots), 'emk_fixture', 'no O_NOFOLLOW: expected ordinary relay key accepted; observed refusal');
+      const relayLink = join(credentials, 'linked.key');
+      symlinkSync(keyInside, relayLink, 'file');
+      let linkOpens = 0;
+      const relayOpen = fs.openSync;
+      try {
+        fs.openSync = ((...args: Parameters<typeof fs.openSync>) => { if (args[0] === relayLink) linkOpens++; return relayOpen(...args); }) as typeof fs.openSync;
+        syncBuiltinESMExports();
+        assert.throws(() => readRelayMemberKeyFile(relayLink, noFollowRoots), /relay member key unavailable/, 'no O_NOFOLLOW: expected linked relay key refused; observed acceptance');
+        assert.equal(linkOpens, 0, `no O_NOFOLLOW: expected linked relay key rejected before opening; observed ${linkOpens} opens`);
+      } finally { fs.openSync = relayOpen; syncBuiltinESMExports(); }
+      const largeRelay = join(credentials, 'large.key');
+      writeFileSync(largeRelay, 'emk_fixture' + ' '.repeat(4097 - 'emk_fixture'.length), { mode: 0o600 });
+      let relayReads = 0;
+      const relayRead = fs.readSync;
+      try {
+        fs.readSync = ((...args: Parameters<typeof fs.readSync>) => { relayReads++; return relayRead(...args); }) as typeof fs.readSync;
+        syncBuiltinESMExports();
+        assert.throws(() => readRelayMemberKeyFile(largeRelay, noFollowRoots), /relay member key unavailable/, 'no O_NOFOLLOW: expected oversized relay key refused; observed acceptance');
+        assert.equal(relayReads, 0, `no O_NOFOLLOW: expected oversized relay key rejected before reading; observed ${relayReads} reads`);
+      } finally { fs.readSync = relayRead; syncBuiltinESMExports(); }
       assert.equal(readTuiMemberSession(sessionInside, 0, roots)?.sessionToken, 'aps_fixture', 'expected inside session accepted; observed refusal');
       assert.throws(() => readRelayMemberKeyFile(keyOutside, roots), /relay member key unavailable/, 'expected outside relay key refused; observed acceptance');
       assert.equal(readTuiMemberSession(sessionOutside, 0, roots), undefined, 'expected outside session refused; observed acceptance');
@@ -148,6 +222,37 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           assert.throws(() => readRelayMemberKeyFile(keyInside, mapped), /relay member key unavailable/, `${label}: expected relay refused; observed acceptance`);
           assert.equal(readTuiMemberSession(sessionInside, 0, mapped), undefined, `${label}: expected session refused; observed acceptance`);
         }
+      }
+      // A competing boot creates the actual path between the missing-file check and wx.
+      for (const unsafeWinner of [false, true]) {
+        const race = fixture(base);
+        const originalWrite = fs.writeFileSync;
+        let winner: string | undefined;
+        let injected = false;
+        try {
+          fs.writeFileSync = ((file: fs.PathOrFileDescriptor, data: string | NodeJS.ArrayBufferView, options?: fs.WriteFileOptions) => {
+            if (file === race.path && !injected) {
+              injected = true;
+              winner = race.boot();
+              assert.ok(winner, 'EEXIST: expected competing boot to create a key; observed refusal');
+              if (unsafeWinner) linkSync(race.path, join(race.root, 'extra-link'));
+              const error = new Error('concurrent creator') as NodeJS.ErrnoException;
+              error.code = 'EEXIST';
+              throw error;
+            }
+            return originalWrite(file, data, options);
+          }) as typeof fs.writeFileSync;
+          syncBuiltinESMExports();
+          const result = race.boot();
+          assert.ok(injected, 'EEXIST: expected creation race injection; observed no injection');
+          if (unsafeWinner) {
+            assert.equal(result, undefined, 'EEXIST: expected linked winner rejected after validation; observed key');
+            assert.equal(race.warnings.at(-1), '[nexus] build run authority disabled: unsafe key file');
+          } else {
+            assert.equal(result, winner, 'EEXIST: expected winner key reread; observed different key or refusal');
+            assert.deepEqual(race.warnings, []);
+          }
+        } finally { fs.writeFileSync = originalWrite; syncBuiltinESMExports(); }
       }
       const oversizedRoot = mkdtempSync(join(base, 'oversized-'));
       const oversizedPath = join(oversizedRoot, filename);
@@ -190,6 +295,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         rmSync(rawRoot, { recursive: true });
       }
       ctx.recorder.event('issuer.fixture', { length: root.length });
+      if (process.platform !== 'win32') {
+        const keyDir = mkdtempSync(join(base, 'posix-key-'));
+        const keyPath = join(keyDir, filename);
+        const key = randomBytes(32);
+        writeFileSync(keyPath, key, { mode: 0o600 });
+        assert.equal(loadAppBuildRunAuthorityKey(keyPath, { root: keyDir, platform: 'linux' }), key.toString('hex'),
+          'expected private POSIX key accepted; observed refusal or different key');
+        chmodSync(keyPath, 0o644);
+        assert.throws(() => loadAppBuildRunAuthorityKey(keyPath, { root: keyDir, platform: 'linux' }),
+          /BUILD_RUN_AUTHORITY_REFUSED/, 'expected exposed POSIX key refused; observed acceptance');
+      }
       const runs = openRuns(mkdtempSync(join(base, 'posix-')), ctx);
       ctx.recorder.event('issuer.fixture', { length: dirname(runs).length });
       const posix = createAppBuildRunAuthority({ root: runs, hostKey: randomBytes(32).toString('hex'), platform: 'linux',

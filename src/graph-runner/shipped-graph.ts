@@ -35,7 +35,8 @@ export interface ReleaseCheckout { readonly root: string; readonly commit: strin
 
 /** What git in that checkout answers, as bytes, or undefined when it cannot. Never the repository of the calling process, never the network. */
 function gitAnswer(root: string, args: readonly string[]): Buffer | undefined {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('GIT_')));
+  const env = { ...process.env };
+  for (const name of Object.keys(env)) if (name.startsWith('GIT_')) delete env[name];
   // git-spawn-allow: read-only identity of the release checkout before its graph may use our recipes.
   const result = spawnSync('git', ['-C', root, ...args], { env: { ...env, GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0' }, maxBuffer: 64 * 1024 * 1024 });
   return result.status === 0 && !result.error ? result.stdout : undefined;

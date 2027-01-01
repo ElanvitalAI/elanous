@@ -1,0 +1,67 @@
+[
+  {
+    "file": "graphs/policies/body-wrap.yaml",
+    "kind": "disabled",
+    "where": "live: 0"
+  },
+  {
+    "file": "graphs/policies/compute-grant.yaml",
+    "kind": "disabled",
+    "where": "office_door.enabled: false"
+  },
+  {
+    "file": "graphs/policies/decision-cli-confirm.yaml",
+    "kind": "disabled",
+    "where": "touch_id.enabled: false"
+  },
+  {
+    "file": "graphs/policies/hq-dr-ladder.yaml",
+    "kind": "disabled",
+    "where": "promotion.dry_run: true"
+  },
+  {
+    "file": "graphs/policies/hq-standby.yaml",
+    "kind": "disabled",
+    "where": "auto_promote.enabled: false"
+  },
+  {
+    "file": "graphs/policies/llm/mix.yaml",
+    "kind": "disabled",
+    "where": "hq_relay.backends.paid.enabled: false"
+  },
+  {
+    "file": "graphs/policies/llm/mix.yaml",
+    "kind": "disabled",
+    "where": "hq_relay.backends.paid-luna.enabled: false"
+  },
+  {
+    "file": "graphs/policies/llm/mix.yaml",
+    "kind": "disabled",
+    "where": "hq_relay.backends.paid-glm.enabled: false"
+  },
+  {
+    "file": "graphs/policies/llm/mix.yaml",
+    "kind": "disabled",
+    "where": "hq_relay.backends.paid-terra.enabled: false"
+  },
+  {
+    "file": "graphs/policies/llm/mix.yaml",
+    "kind": "disabled",
+    "where": "hq_relay.backends.paid-sonnet.enabled: false"
+  },
+  {
+    "file": "graphs/policies/llm/mix.yaml",
+    "kind": "disabled",
+    "where": "hq_relay.spot_key.enabled: false"
+  },
+  {
+    "file": "graphs/policies/mission-push-scope.yaml",
+    "kind": "disabled",
+    "where": "enabled: false"
+  },
+  {
+    "file": "graphs/policies/warm-pool-keeper.yaml",
+    "kind": "disabled",
+    "where": "enabled: false"
+  }
+]

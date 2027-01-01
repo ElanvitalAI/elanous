@@ -48,22 +48,29 @@ export function readMainReceiptProof(git: import('../git-fs/smart-run.js').GitRu
     };
     const readMs = limit('read_sec', 3600) * 1000, maxCalls = limit('calls', 5000), wholeLogMs = limit('whole_log_sec', 3600) * 1000;
     const clock = options.clock ?? (() => performance.now());
-    let calls = 0, elapsedMs = 0, lastCommand: string | undefined;
-    const tooLong = () => { options.onFailure?.((options.remainingMs?.() ?? Infinity) <= 0 ? 'main-receipt-budget' : 'main-receipt-read-too-long', calls <= 1 && (options.remainingMs?.() ?? Infinity) > 0 ? lastCommand : undefined); throw new Error('main receipt reading was too long'); };
+    let calls = 0, elapsedMs = 0;
+    const tooLong = (command?: string) => {
+      const budget = (options.remainingMs?.() ?? Infinity) <= 0;
+      options.onFailure?.(budget ? 'main-receipt-budget' : 'main-receipt-read-too-long', budget ? undefined : command);
+      throw new Error('main receipt reading was too long');
+    };
     const read = (args: string[], capMs = Infinity, timeoutAllowed = false) => {
       const cached = options.cachedRead?.(args);
       if (cached) return cached;
-      lastCommand = `git ${args.join(' ')}`;
+      const command = `git ${args.join(' ')}`;
       const remaining = Math.min(readMs - elapsedMs, options.remainingMs?.() ?? Infinity);
       if (calls >= maxCalls || remaining <= 0) return tooLong();
       calls++;
       const started = clock();
       const r = git(args, { timeoutMs: Math.max(1, Math.floor(Math.min(remaining, capMs))) });
-      elapsedMs += clock() - started;
+      const durationMs = clock() - started;
+      elapsedMs += durationMs;
       options.saveRead?.(args, r, timeoutAllowed && remaining >= capMs);
-      if (elapsedMs >= readMs || (options.remainingMs?.() ?? Infinity) <= 0) return tooLong();
+      // Name the command only when this single command used up the limit (not many short commands).
+      const singleSlow = durationMs >= readMs / 2 || (r.timedOut && !timeoutAllowed && remaining > readMs / 2);
+      if (elapsedMs >= readMs || (options.remainingMs?.() ?? Infinity) <= 0) return tooLong(singleSlow ? command : undefined);
       if (r.timedOut && timeoutAllowed) return r;
-      if (r.timedOut) return tooLong();
+      if (r.timedOut) return tooLong(singleSlow ? command : undefined);
       if (r.status === null) throw new Error('main receipt read failed or was cut');
       return r;
     };
@@ -151,30 +158,42 @@ export function readMainReceiptProof(git: import('../git-fs/smart-run.js').GitRu
       }
       return hunks;
     };
-    const sources = new Map<string, string>();
-    const blamed = new Map<string, Map<number, { token: string; text: string }>>();
+    // One line as git names it: its origin and its text. A line stays the same in most commits of a file, so all of them share one row,
+    // and it is copied out of git's answer, because a piece of a string keeps the whole string in memory (12-29: 0.5 to 12.7 GB for one PR).
+    interface Line { readonly token: string; readonly text: string; readonly raw: string }
+    const known = new Map<string, Line>();
+    const lineOf = (token: string, raw: string): Line => {
+      const seen = known.get(token);
+      if (seen?.raw === raw) return seen;
+      const own = Buffer.from(raw).toString(), row = { token: Buffer.from(token).toString(), text: own.trim(), raw: own };
+      known.set(row.token, row);
+      return row;
+    };
+    const blamed = new Map<string, Map<number, Line>>();
     const blame = (commit: string, path: string) => {
       const key = `${commit}:${path}`;
       const cached = blamed.get(key); if (cached) return cached;
-      const rows = new Map<number, { token: string; text: string }>();
+      const rows = new Map<number, Line>();
       let at = 0, token = '';
-      const source: string[] = [];
-      for (const line of run(['blame', '-M1', '--line-porcelain', commit, '--', path]).split('\n')) {
+      // `--porcelain` describes each commit once, not at every line: the same lines and origins in a quarter of the text.
+      for (const line of run(['blame', '-M1', '--porcelain', commit, '--', path]).split('\n')) {
         const m = /^([0-9a-f]{40}) (\d+) (\d+)(?: \d+)?$/u.exec(line);
         if (m) { token = `${m[1]}:${m[2]}`; at = Number(m[3]); }
-        else if (line.startsWith('\t')) { source.push(line.slice(1)); rows.set(at, { token, text: line.slice(1).trim() }); }
+        else if (line.startsWith('\t')) rows.set(at, lineOf(token, line.slice(1)));
       }
-      sources.set(key, source.join('\n'));
       blamed.set(key, rows);
       return rows;
     };
-    const sourceAt = (commit: string, path: string) => { blame(commit, path); return sources.get(`${commit}:${path}`)!; };
+    const sourceAt = (commit: string, path: string) => [...blame(commit, path).values()].map(l => l.raw).join('\n'); // git answers in line order
     const protects = (s: string) => /\b(?:(?:test|it|describe)(?:\.[\w]+)*|expect)\s*\(/u.test(s);
     const testNameLines = (rows: ReadonlyMap<number, { text: string }>): Set<number> => {
       const source = [...rows.values()].map(r => r.text).join('\n');
       const lines = new Set<number>();
+      let line = 1, counted = 0; // counted on from the match before: a copy of all text above each name took 12 GB for one long test file (12-29)
       for (const m of source.matchAll(/\b(?:test|it|describe)(?:\.(?:only|skip|todo|serial|concurrent))*\(\s*(['"`])/gu)) {
-        lines.add(source.slice(0, m.index! + m[0].length - 1).split('\n').length);
+        const end = m.index! + m[0].length - 1;
+        for (let at = source.indexOf('\n', counted); at !== -1 && at < end; at = source.indexOf('\n', at + 1)) { line++; counted = at + 1; }
+        lines.add(line);
       }
       return lines;
     };

@@ -8,7 +8,7 @@ import { readNexusRuntime, type NexusRuntimeMeta } from './runtime.js';
 
 /** The base URL of the local Nexus, or undefined when there is none to talk to. */
 export function localNexusBaseUrl(
-  env: NodeJS.ProcessEnv = process.env,
+  env: Readonly<Partial<NodeJS.ProcessEnv>> = process.env,
   runtime: Pick<NexusRuntimeMeta, 'httpHost' | 'httpPort'> | null = readNexusRuntime(),
 ): string | undefined {
   const explicit = env.ELANOUS_NEXUS_URL?.trim();

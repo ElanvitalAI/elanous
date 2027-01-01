@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/BROWSER-PHONE-QUESTION-EXPIRED-CARD-CLOSES-REST-U1": {
+      "expect": "green",
+      "reason": "After the deadline or app closure, the phone card explains it is closed, has no buttons, and repeated reads stay terminal.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

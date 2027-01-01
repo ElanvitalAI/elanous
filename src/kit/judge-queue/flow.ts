@@ -7,6 +7,9 @@ import { shardCount, shardPolicy } from './shards.js';
 export type Wake = { kind: 'opened' | 'head' | 'ledger' | 'facts' | 'evidence'; pr?: number; cell?: string };
 export type Request = { cell: string; demand: number; event: Wake };
 
+/** One receipt is written per run, one for each scene of the contract. */
+const LINES_MAX = 8; // not-policy: a guard against a row that somebody else keeps changing
+
 const readByScene = (cell: string, ports: ButlerPorts): boolean => {
   try { return readProofRecords((ports.cellReviewContext?.undoRoot ?? undoStoreRoot)()).some(r => r.kind === 'reading' && r.cell === cell); } catch { return false; }
 };
@@ -25,7 +28,17 @@ export async function decideReady({ cell, demand }: Request, view: ButlerView, p
   if (!refs.every(receipt) && !readByScene(cell, ports)) return;
   // Only the backfill owns the global desk acknowledgement cursor and reports.
   const desk = ports.desk && { ...ports.desk, collect: () => [] };
-  return runTick({ ...view, cells: [row] }, { ...ports, desk }, { signOnly: cell, eventDemand: demand });
+  // PROOF-IN-HAND-FIRST (12-28): a run that found the receipt of a finished scene wrote it on the cell and left the signature to «the next tick». A run for
+  // one cell has no next tick: 44 cells in eight hours lost their turn that way. The changed row is judged at once, by a run of its own on fresh reads.
+  let current = row, result = await runTick({ ...view, cells: [current] }, { ...ports, desk }, { signOnly: cell, eventDemand: demand });
+  for (let i = 0; i < LINES_MAX; i++) {
+    if ([result.signed, result.signRefused, result.notSigned].some(rows => rows.length)) break; // it was judged
+    const now = ports.readCell(cell);
+    if (now?.status !== 'yellow' || now.evidence === current.evidence) break;
+    current = now;
+    result = await runTick({ ...view, cells: [current] }, { ...ports, desk }, { signOnly: cell, eventDemand: demand });
+  }
+  return result;
 }
 
 // One dirty bit per cell even during assessment. Completion immediately pulls the

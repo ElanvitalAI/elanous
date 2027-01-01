@@ -11,9 +11,11 @@
 // ⛔ 이음이 끊긴 칸은 0 으로 채우지 않고 `null`(못 이음)로 둔다.
 // ⛔ 기본 표로 팔을 «비교»하지 않는다 — 팔 밖 모델 행(leak)이 0이고 팔마다 표본이 쌓인 뒤에만(A/B 매뉴얼 · 결론 금지). BN1도 네 팔 동일 골 측정 전 결론 금지.
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { dirname, join } from 'node:path';
-import { renderReactionComparison, type ReactionReceipt } from '../src/bench/bench.js';
+import { renderReactionComparison, runReactionBench, validateReactionReceipts } from '../src/bench/bench.js';
 import { dedupePodRollupRows } from './usage-rollup.js';
 
 export interface LogRow { category?: string; event?: string; data?: Record<string, unknown> | null }
@@ -254,12 +256,33 @@ export function renderBenchReport(rep: ReturnType<typeof buildBenchReport>): str
 
 if (import.meta.main) {
   const arg = (name: string): string | undefined => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
+  // Scenario module exports arms and measure(arm, round). It is executable code: use trusted modules only.
+  const scenario = arg('--reaction-run');
+  if (scenario && !scenario.startsWith('--')) {
+    try {
+      const output = arg('--out');
+      const count = arg('--rounds');
+      if (!output || output.startsWith('--') || !count || !/^[1-9]\d*$/.test(count) || !Number.isSafeInteger(Number(count)))
+        throw new Error('usage: --reaction-run <scenario module> --rounds <N> --out <new receipts.json>');
+      const { arms, measure } = await import(pathToFileURL(resolve(scenario)).href);
+      if (!Array.isArray(arms) || !arms.length || typeof measure !== 'function' || arms.some(a => !a || !['provider', 'os', 'speedTier'].every(k => typeof a[k] === 'string' && a[k].length > 0)))
+        throw new Error('scenario must export nonempty arms and a measure function');
+      // Reserve the output before running so existing receipts can never be silently overwritten.
+      writeFileSync(output, '', { flag: 'wx' });
+      const rows = await runReactionBench(arms, Number(count), measure);
+      validateReactionReceipts(rows);
+      writeFileSync(output, JSON.stringify(rows, null, 2) + '\n');
+      console.log(renderReactionComparison(JSON.parse(readFileSync(output, 'utf8'))));
+    } catch (error) { console.error(`reaction 실행 실패: ${error instanceof Error ? error.message : String(error)}`); process.exit(2); }
+    process.exit(0);
+  }
+  if (process.argv.includes('--reaction-run')) { console.error('reaction 실행 실패: scenario module required'); process.exit(2); }
   const reactionPath = arg('--reaction');
   if (reactionPath) {
     try {
       const rows: unknown = JSON.parse(readFileSync(reactionPath, 'utf8'));
-      if (!Array.isArray(rows)) throw new Error('expected receipt array');
-      console.log(renderReactionComparison(rows as ReactionReceipt[]));
+      validateReactionReceipts(rows);
+      console.log(renderReactionComparison(rows));
     } catch (error) { console.error(`reaction 입력 실패: ${error instanceof Error ? error.message : String(error)}`); process.exit(2); }
     process.exit(0);
   }

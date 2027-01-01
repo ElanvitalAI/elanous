@@ -38,10 +38,12 @@ describe('MAT1a CLI root maturity', () => {
     for (const command of commands) expect(cliRootMaturity(command.name())).toBeDefined();
     expect(cliRootMaturity('mission')).toBe('beta');
     expect(cliRootMaturity('resource')).toBe('beta');
+    expect(cliRootMaturity('guests')).toBe('beta');
     // CROWN-GOAL-APPLY (#40053) brought back a root `autopilot` (goal set) — it must carry a grade or every install's bootstrap throws.
     expect(cliRootMaturity('autopilot')).toBe('beta');
     // #40136 added root `watch` ungraded → bare `els`/`--help` crashed on main; pin it.
     expect(cliRootMaturity('watch')).toBe('beta');
+    expect(cliRootMaturity('guests')).toBe('beta');
     expect(cliRootMaturity('workers-board')).toBe('beta');
     expect(cliRootMaturity('case')).toBe('beta');
     expect(commands.find(command => command.name() === 'ops')?.commands.map(command => command.name())).not.toContain('mission');

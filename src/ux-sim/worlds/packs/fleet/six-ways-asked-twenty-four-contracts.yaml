@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SIX-WAYS-ASKED-TWENTY-FOUR-CONTRACTS
+    module: src/ux-sim/sim-world/fleet/six-ways-asked-twenty-four-contracts.ts

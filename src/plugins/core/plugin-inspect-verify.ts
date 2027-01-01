@@ -367,7 +367,7 @@ function publisherOf(extra: RawManifestExtra): string {
 /** Builds a human- and machine-readable Plugin Card for a local or installed plugin directory. */
 export function buildPluginCard(dir: string, opts: PluginInspectOptions = {}): PluginCard {
   const resolvedDir = resolve(dir);
-  const loaded = loadPluginManifestFromDir(resolvedDir, { allowClaudeManifest: true, knownPacks: knownPackIds() });
+  const loaded = loadPluginManifestFromDir(resolvedDir, { allowClaudeManifest: true });
   const manifest = loaded.manifest;
   const extra = readRawManifestExtra(resolvedDir);
   const security = inspectPluginSecurity(resolvedDir);
@@ -429,7 +429,7 @@ export function buildPluginCard(dir: string, opts: PluginInspectOptions = {}): P
 /** Builds a verifiable Proof Bundle (SHA-256 digests, Ed25519 signature, provenance, SBOM, static scan). */
 export function buildPluginProofBundle(dir: string, opts: PluginInspectOptions = {}): PluginProofBundle {
   const resolvedDir = resolve(dir);
-  const manifest = loadPluginManifestFromDir(resolvedDir, { allowClaudeManifest: true, knownPacks: knownPackIds() }).manifest;
+  const manifest = loadPluginManifestFromDir(resolvedDir, { allowClaudeManifest: true }).manifest;
   const extra = readRawManifestExtra(resolvedDir);
   const provenanceSidecar = readRawJson(join(resolvedDir, 'provenance.json'));
   const security = inspectPluginSecurity(resolvedDir);
@@ -531,7 +531,7 @@ export function detectCodePermissionUses(dir: string): DetectedPermissionUse[] {
 /** Verifies a plugin package: declared permissions vs code usage, static scan, signature check, and sandbox policy dry-run. */
 export function verifyPluginPackage(dir: string, opts: PluginInspectOptions = {}): PluginVerifyResult {
   const resolvedDir = resolve(dir);
-  const loaded = loadPluginManifestFromDir(resolvedDir, { allowClaudeManifest: true, knownPacks: knownPackIds() });
+  const loaded = loadPluginManifestFromDir(resolvedDir, { allowClaudeManifest: true });
   const manifest = loaded.manifest;
   const card = buildPluginCard(resolvedDir, opts);
   const proof = buildPluginProofBundle(resolvedDir, opts);

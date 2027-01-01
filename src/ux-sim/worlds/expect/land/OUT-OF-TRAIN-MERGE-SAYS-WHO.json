@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/OUT-OF-TRAIN-MERGE-SAYS-WHO": {
+      "expect": "green",
+      "reason": "Out-of-train merge alerts name who merged (PR login or committer) and the landing server from the receipt (or not known / server not known when absent or unreadable), and version commits changing version files only are exempt while version-named commits touching source files are still alerted.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

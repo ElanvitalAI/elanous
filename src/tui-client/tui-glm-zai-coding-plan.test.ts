@@ -2,6 +2,7 @@
 // 원인: REPL 턴(session/chat.ts runTurn)은 getProviderForConfigAsync 를 타는데, 그 앞단 finalize 가 glm 을
 //   «unknown provider» 로 던져 Z.ai Coding Plan 해석(키 캐시 → ZAI_API_KEY)에 닿지도 못했다.
 // ⛔ 실 네트워크 0 · 실 자격 0 — 임시 키 캐시 디렉토리에 합성 키 · 요청은 fake fetch 가 받는다 · 키 값은 출력하지 않는다.
+import { GLM_MODEL } from '../kit/resource-facts/glm-model.js';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -52,7 +53,7 @@ function glmConfig(model?: string) {
 }
 
 describe('glm 턴은 Coding Plan 키 캐시로 코딩 엔드포인트를 탄다', () => {
-  test('키 캐시만 있고 ZHIPU_API_KEY 없음 → api.z.ai coding/paas · 합성 키 · 모델 미지정이면 glm-5.3', async () => {
+  test('키 캐시만 있고 ZHIPU_API_KEY 없음 → api.z.ai coding/paas · 합성 키 · 모델 미지정이면 default GLM', async () => {
     withCacheKey();
     const seen: Array<{ host: string; path: string; authHasKey: boolean; model?: string }> = [];
     await withRealProviderFakeFetchDevice([{
@@ -70,15 +71,15 @@ describe('glm 턴은 Coding Plan 키 캐시로 코딩 엔드포인트를 탄다'
       // The REPL turn path: session/chat.ts runTurn → getProviderForConfigAsync(userConfig, model).
       const provider = await getProviderForConfigAsync(glmConfig(undefined));
       expect(provider.name).toBe('glm');
-      expect(provider.defaultModel).toBe('glm-5.3');
+      expect(provider.defaultModel).toBe(GLM_MODEL);
       const text = await streamLLMWithTools([{ role: 'user', content: 'hi' }], { onText: () => {}, dispatchTool: async () => ({}) }, { provider, tools: [] });
       expect(text).toBe('ok');
     });
-    expect(seen).toEqual([{ host: 'api.z.ai', path: '/api/coding/paas/v4/chat/completions', authHasKey: true, model: 'glm-5.3' }]);
+    expect(seen).toEqual([{ host: 'api.z.ai', path: '/api/coding/paas/v4/chat/completions', authHasKey: true, model: GLM_MODEL }]);
   });
 
   test('키 없음 → 사람에게 보이는 이유(턴 실패 문면 · 해석기 오류 둘 다) · 0초 무언 실패가 아니다', async () => {
-    await expect(getProviderForConfigAsync(glmConfig('glm-5.3'))).rejects.toThrow(ZAI_CREDENTIAL_MISSING_REASON);
+    await expect(getProviderForConfigAsync(glmConfig(GLM_MODEL))).rejects.toThrow(ZAI_CREDENTIAL_MISSING_REASON);
 
     let thrown: unknown;
     try { preflightNextTuiGlmAuth('glm', () => false); } catch (error) { thrown = error; }
@@ -94,9 +95,9 @@ describe('glm 턴은 Coding Plan 키 캐시로 코딩 엔드포인트를 탄다'
     expect(() => preflightNextTuiGlmAuth('openai-codex', () => false)).not.toThrow();
   });
 
-  test('모델 기본값 = 사다리 glm balanced(glm-5.3) — 세션 선택·설정 둘 다', () => {
-    expect(lookupLlmTierSpec('glm', 'balanced').model).toBe('glm-5.3');
-    expect(PROVIDER_DEFAULT_MODEL.glm).toBe('glm-5.3');
-    expect(sessionProviderChildEnv({ provider: 'glm' }).env.ELANOUS_LLM_MODEL).toBe('glm-5.3');
+  test('모델 기본값 = 사다리 glm balanced(default GLM) — 세션 선택·설정 둘 다', () => {
+    expect(lookupLlmTierSpec('glm', 'balanced').model).toBe(GLM_MODEL);
+    expect(PROVIDER_DEFAULT_MODEL.glm).toBe(GLM_MODEL);
+    expect(sessionProviderChildEnv({ provider: 'glm' }).env.ELANOUS_LLM_MODEL).toBe(GLM_MODEL);
   });
 });

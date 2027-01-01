@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/HAND-DRAG-BY-POINTS-WINDOWS": {
+      "expect": "green",
+      "reason": "Skydive draws in Paint on Windows by way of points; a half line ends the run and is never tried again.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

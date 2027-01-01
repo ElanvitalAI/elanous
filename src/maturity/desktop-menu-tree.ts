@@ -62,7 +62,7 @@ export interface DesktopMenuTree {
     readonly groupBy: 'project';
     readonly noProjectLabel: string;
     readonly appsSlot: DesktopMenuEntry & { readonly route: `/${string}` };
-    readonly operational: DesktopMenuEntry & { readonly patterns: readonly RegExp[] };
+    readonly operational: DesktopMenuEntry & { readonly patterns: readonly RegExp[]; readonly programBriefs: readonly RegExp[] };
   };
 }
 
@@ -157,9 +157,9 @@ export function parseDesktopMenuTree(raw: unknown): DesktopMenuTree {
   if (chats.group_by !== 'project') fail('chats.group_by', 'must be project');
   const slot = record(chats.apps_slot, 'chats.apps_slot');
   const operational = record(chats.operational, 'chats.operational');
-  const patterns = list(operational.patterns, 'chats.operational.patterns').map((pattern, index) => {
-    const source = text(pattern, `chats.operational.patterns[${index}]`);
-    try { return new RegExp(source); } catch { return fail(`chats.operational.patterns[${index}]`, 'is not a valid pattern'); }
+  const expressions = (value: unknown, at: string): RegExp[] => list(value, at).map((pattern, index) => {
+    const source = text(pattern, `${at}[${index}]`);
+    try { return new RegExp(source); } catch { return fail(`${at}[${index}]`, 'is not a valid pattern'); }
   });
   const home = record(doc.home === 'bundled' ? bundledHome : doc.home, 'home');
   const count = (key: string): number => {
@@ -184,7 +184,7 @@ export function parseDesktopMenuTree(raw: unknown): DesktopMenuTree {
       groupBy: 'project',
       noProjectLabel: text(chats.no_project_label, 'chats.no_project_label'),
       appsSlot: { ...entry(slot, 'chats.apps_slot'), route: route(slot.route, 'chats.apps_slot.route') },
-      operational: { ...entry(operational, 'chats.operational'), patterns },
+      operational: { ...entry(operational, 'chats.operational'), patterns: expressions(operational.patterns, 'chats.operational.patterns'), programBriefs: expressions(operational.program_briefs, 'chats.operational.program_briefs') },
     },
   };
 }
@@ -272,6 +272,11 @@ export function isOperationalSession(tree: DesktopMenuTree, session: DesktopSess
   const firstLine = session.preview?.trim().split(/\r?\n/, 1)[0]?.trim() ?? '';
   const fields = [session.id, session.title?.trim() ?? '', firstLine].filter((value) => value !== '');
   return tree.chats.operational.patterns.some((pattern) => fields.some((value) => pattern.test(value)));
+}
+
+/** Work a program gave to the terminal agent: only the title and only a conversation of the terminal. */
+export function isProgramBrief(tree: DesktopMenuTree, session: { readonly source: string; readonly title: string }): boolean {
+  return (session.source === 'cli' || session.source === 'tui') && tree.chats.operational.programBriefs.some((pattern) => pattern.test(session.title.trim()));
 }
 
 export interface DesktopProjectFacts {

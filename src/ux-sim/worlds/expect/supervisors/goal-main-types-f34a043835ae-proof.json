@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-F34A043835AE-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "MAIN-TYPES-F34A043835AE: apps/pwa/src/lib/look-at-this.ts compiles cleanly under root tsconfig.json (target ES2022) without findLastIndex/ES2023 lib or type escapes, and preserves answerAfter behaviour."
+    }
+  }
+}

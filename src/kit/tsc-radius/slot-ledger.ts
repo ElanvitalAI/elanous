@@ -1,8 +1,26 @@
 import { SLOT_KINDS, type SlotKind, type TscRadiusPolicy } from './index.js';
 
-export interface SlotEntry { id: string; pid: number; kind: string; gb: number; startedAt: number; owner: string; processIdentity?: string; retainOnOwnerDeath?: true;
+export interface SlotEntry {
+  id: string;
+  pid: number;
+  kind: string;
+  gb: number;
+  startedAt: number;
+  owner: string;
+  processIdentity?: string;
+  retainOnOwnerDeath?: true;
+  session?: string;
+  /** Host identity is repeated in each row so a copied execution ledger remains attributable. */
+  server?: string;
+  /** The lane that owns this heavy reservation; the opposite lane can see it while queued. */
+  lane?: 'gate-desk' | 'manual-tool' | 'web-build';
+  oppositeLane?: 'gate-desk' | 'manual-tool' | 'web-build';
+  oppositeLaneVisible?: true;
   /** A body's own process group. The seat stays while either it or the batch lives; `left` = the batch stopped watching, so only the group counts. */
-  group?: number; groupIdentity?: string; left?: true }
+  group?: number;
+  groupIdentity?: string;
+  left?: true;
+}
 export interface HostMemory { totalGb: number; availableGb: number }
 /** A fleet body's seat: `body:<kind>`. Its owner is the batch that runs it, and the seat goes when the batch and the body's processes are gone. */
 export const BODY_SEAT = 'body:';
@@ -14,7 +32,7 @@ const held = (kind: string) => [BODY_SEAT, HAND_SEAT, CHECK_SEAT].some(p => kind
 export type SlotVerdict = { ok: true; why: string; capGb: number; usedGb: number } | { ok: false; why: string; capGb: number; usedGb: number; never?: true };
 
 /** Legacy ports use lease expiry; identity-aware ports retain uncertain holders and reclaim only a proven reused PID. */
-export function liveEntries(entries: readonly SlotEntry[], now: number, alive: (pid: number) => boolean, policy: TscRadiusPolicy['slots'], identity?: (pid: number) => string | undefined): SlotEntry[] {
+export function liveEntries(entries: readonly SlotEntry[], now: number, alive: (pid: number) => boolean, policy: TscRadiusPolicy['slots'], identity?: (pid: number) => string | undefined, survivors?: (entry: SlotEntry) => boolean | undefined): SlotEntry[] {
   return entries.filter((e) => {
     // This build cannot infer the lease or identity rules of a future kind.
     if (!SLOT_KINDS.includes(e.kind as SlotKind)) {
@@ -28,7 +46,11 @@ export function liveEntries(entries: readonly SlotEntry[], now: number, alive: (
     // launcher's slot (macOS has no /proc identity): minim5 held 41 of 48 GB for pids dead since before its boot · msb1 167 GB ·
     // every train tsc shard waited the full wait_sec → no-free-slot → re-host (≈18 min per train · 2 merges/h). A compiler
     // descendant is bounded by its runner's timeout (≤ lease), so past the lease a protected entry is the plain rule below.
-    if (e.retainOnOwnerDeath && now - e.startedAt < policy.leaseSec[kind] * 1000) return true;
+    if (e.retainOnOwnerDeath && now - e.startedAt < policy.leaseSec[kind] * 1000) {
+      const current = e.processIdentity ? identity?.(e.pid) : undefined;
+      const gone = !alive(e.pid) || !!(current && e.processIdentity && current !== e.processIdentity);
+      return !gone || survivors?.(e) !== false;
+    }
     if (!alive(e.pid)) return false;
     if (now - e.startedAt < policy.leaseSec[kind] * 1000) return true;
     if (!identity) return e.retainOnOwnerDeath === true;
@@ -82,18 +104,37 @@ export function besideGb(sizeGb: number, leastGb: number, live: readonly SlotEnt
 /** Pure. What a kind of check really takes: the size nine of its last twenty runs stayed under. */
 export const seenSizeGb = (sizes: readonly number[]): number => [...sizes].sort((a, b) => a - b)[Math.ceil(sizes.length * 0.9) - 1] ?? 0;   // not-policy: the 90th percentile DIRECTOR named (12-23)
 
+export type HeavyWorkLane = 'gate-desk' | 'manual-tool' | 'web-build';
+
+export interface HeavyWorkReceipt {
+  server: string;
+  timestamp: number;
+  jobType: 'full-type-check' | 'web-build';
+  lockOwner: HeavyWorkLane;
+  oppositeLane: HeavyWorkLane;
+  oppositeLaneVisible: boolean;
+  state: 'acquired' | 'queued' | 'refused' | 'released';
+  reason?: string;
+}
+
 export interface SlotPorts {
   now(): number;
   alive(pid: number): boolean;
   identity?(pid: number): string | undefined;
+  session?(pid: number): string | undefined;
+  survivors?(entry: SlotEntry): boolean | undefined;
   /** Real compiler launchers can outlive their parent; retain their reservation after parent death. */
   retainOnOwnerDeath?: true;
   memory(): HostMemory;
+  /** Physical host cores, when known. */
+  cores?(): number;
   /** Exclusive ledger lock: true = held. Live ports move a dead holder's lock aside; a live holder's is never broken. */
   lock(): boolean;
   unlock(): void;
   /** Who holds the lock now. `id` changes with every new holder. */
   lockHolder?(): { id: string; shown: string } | null;
+  /** Durable execution ledger for heavy work; a missing writer is fail-closed for callers that require evidence. */
+  heavyReceipt?(receipt: HeavyWorkReceipt): void;
   read(): SlotEntry[];
   write(entries: SlotEntry[]): void;
   sleep(ms: number): void;
@@ -106,12 +147,20 @@ let slotSeq = 0;
 export type AcquireResult = { ok: true; entry: SlotEntry; waitedMs: number } | { ok: false; why: string; waitedMs: number };
 
 /** Wait in the host queue until `kind` fits, then record it — or give up after `wait_sec` («no-free-slot»). A kind that can never fit
- *  this host (`never-fits`) is refused at once: 12-07 a 30 GB spot waited 600 s for a 14 GB .d.ts emit on every pregate. */
+ * this host (`never-fits`) is refused at once: 12-07 a 30 GB spot waited 600 s for a 14 GB .d.ts emit on every pregate. */
 export function acquireSlot(kind: SlotKind | `${typeof BODY_SEAT | typeof HAND_SEAT | typeof CHECK_SEAT}${string}`, holder: { pid: number; owner: string; gb?: number; /** what the kind asks when no other type check runs here; `gb` is then its measured size */ leastGb?: number; /** left free on top of the reserve */ keepGb?: number;
+  /** Heavy-work provenance. Full checks from either lane share the same host lock. */ lane?: HeavyWorkLane; server?: string; oppositeLane?: HeavyWorkLane;
   /** taken even when full, if no live seat has this prefix */ firstOf?: string }, ports: SlotPorts, policy: TscRadiusPolicy['slots'], waitSec = policy.waitSec): AcquireResult {
+  const full = (value: string) => value === 'gate-full' || value === 'land-full';
+  const webBuild = holder.lane === 'web-build';
+  const heavy = (full(kind) || webBuild) && !!holder.lane && !!holder.server;
+  const receipt = (state: HeavyWorkReceipt['state'], reason?: string): void => {
+    if (!heavy || !ports.heavyReceipt) return;
+    ports.heavyReceipt({ server: holder.server!, timestamp: ports.now(), jobType: webBuild ? 'web-build' : 'full-type-check', lockOwner: holder.lane!, oppositeLane: holder.oppositeLane ?? (holder.lane === 'gate-desk' ? 'manual-tool' : 'gate-desk'), oppositeLaneVisible: true, state, ...(reason ? { reason } : {}) });
+  };
   const known = SLOT_KINDS.includes(kind as SlotKind);
   if (!known && !(held(kind) && holder.gb)) throw new Error(`unknown slot kind: ${kind}`);
-  const asked = holder.gb ?? policy.gb[kind as SlotKind];
+  const asked = holder.gb ?? (holder.lane === 'web-build' ? policy.gb['pwa-env'] : policy.gb[kind as SlotKind]);
   const started = ports.now();
   let lastWhy = 'ledger lock busy';
   let announced = false;
@@ -121,18 +170,27 @@ export function acquireSlot(kind: SlotKind | `${typeof BODY_SEAT | typeof HAND_S
       blocked = null;
       try {
         const now = ports.now();
-        const live = liveEntries(ports.read(), now, (pid) => ports.alive(pid), policy, ports.identity);
+        const live = liveEntries(ports.read(), now, (pid) => ports.alive(pid), policy, ports.identity, ports.survivors);
         const mem = ports.memory(), need = holder.leastGb ? besideGb(asked, holder.leastGb, live, mem, policy) : asked;
-        const verdict = admitSlot(kind, live, mem, policy, need, holder.keepGb);
-        if (verdict.ok || (holder.firstOf && !live.some(e => e.kind.startsWith(holder.firstOf!)))) {
-          const entry: SlotEntry = { id: `${holder.pid}-${now}-${++slotSeq}`, pid: holder.pid, kind, gb: need, startedAt: now, owner: holder.owner, processIdentity: ports.identity?.(holder.pid), retainOnOwnerDeath: known ? ports.retainOnOwnerDeath : undefined };
+        const fullBusy = ports.cores?.() === 8 && full(kind) && live.some(entry => full(entry.kind));
+        const webBuildBusy = ports.cores?.() === 8 && ((webBuild && live.some(entry => full(entry.kind))) || (full(kind) && live.some(entry => entry.lane === 'web-build')));
+        const heavyBusy = fullBusy || webBuildBusy;
+        const capacity = admitSlot(kind, live, mem, policy, need, holder.keepGb);
+        const verdict: SlotVerdict = heavyBusy
+          ? { ok: false, why: webBuildBusy ? 'web build holds heavy-work lock on 8-core host' : 'full type check already running on 8-core host', capGb: capacity.capGb, usedGb: capacity.usedGb }
+          : capacity;
+        if (!heavyBusy && (verdict.ok || (holder.firstOf && !live.some(e => e.kind.startsWith(holder.firstOf!))))) {
+          const entry: SlotEntry = { id: `${holder.pid}-${now}-${++slotSeq}`, pid: holder.pid, kind, gb: need, startedAt: now, owner: holder.owner, ...(holder.server ? { server: holder.server } : {}), ...(holder.lane ? { lane: holder.lane } : {}), ...(holder.oppositeLane ? { oppositeLane: holder.oppositeLane, oppositeLaneVisible: true } : {}), processIdentity: ports.identity?.(holder.pid), retainOnOwnerDeath: known ? ports.retainOnOwnerDeath : undefined, session: ports.session?.(holder.pid) };
           ports.write([...live, entry]);
+          receipt('acquired');
           ports.log(`TSC_SLOT acquired kind=${kind} owner=${holder.owner} ${verdict.why} waited=${Math.round((now - started) / 1000)}s`);
           return { ok: true, entry, waitedMs: now - started };
         }
         if (live.length !== ports.read().length) ports.write(live);
         lastWhy = verdict.why;
-        if (verdict.never) {
+        if (!verdict.ok && heavy) receipt('queued', verdict.why);
+        if (!verdict.ok && verdict.never) {
+          if (heavy) receipt('refused', verdict.why);
           const waited = now - started;
           ports.log(`TSC_SLOT refused kind=${kind} owner=${holder.owner} reason=never-fits why="${verdict.why}" waited=${Math.round(waited / 1000)}s`);
           return { ok: false, why: verdict.why, waitedMs: waited };
@@ -167,6 +225,9 @@ export function changeSlot(entry: SlotEntry, change: Partial<SlotEntry> | null, 
     if (ports.now() >= deadline) { ports.log(`TSC_SLOT release-skipped id=${entry.id} (lock busy · ${entry.retainOnOwnerDeath ? 'operator recovery required' : 'retained until holder exits'})`); return; }
     ports.sleep(200);
   }
-  try { ports.write(ports.read().flatMap((e) => e.id !== entry.id ? [e] : change ? [{ ...e, ...change }] : [])); }
+  try {
+    ports.write(ports.read().flatMap((e) => e.id !== entry.id ? [e] : change ? [{ ...e, ...change }] : []));
+    if (!change && entry.lane && entry.server && ports.heavyReceipt) ports.heavyReceipt({ server: entry.server, timestamp: ports.now(), jobType: entry.lane === 'web-build' ? 'web-build' : 'full-type-check', lockOwner: entry.lane, oppositeLane: entry.oppositeLane ?? (entry.lane === 'gate-desk' ? 'manual-tool' : 'gate-desk'), oppositeLaneVisible: entry.oppositeLaneVisible === true, state: 'released' });
+  }
   finally { ports.unlock(); }
 }

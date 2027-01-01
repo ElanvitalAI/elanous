@@ -1,4 +1,5 @@
 import type { DaemonClient } from './daemon-client';
+import { fingerNeeded, whereAsked } from './finger-needed';
 
 export interface BoardNotice { id: number; from: string; to: string; body: string; kind?: string; createdAt: string }
 
@@ -29,7 +30,9 @@ export type DecisionPrecedent = {
   title: string;
   choice: string;
   decidedAt?: string;
-  decidedBy?: 'human' | 'auto';
+  decidedBy?: 'human' | 'auto' | 'imported';
+  /** Recorded channel; it does not identify a particular device. */
+  via?: string;
 };
 
 export interface OpenDecision {
@@ -76,6 +79,28 @@ export async function listOpenDecisions(client: Pick<DaemonClient, 'fetchRespons
   return (await readOpenDecisions(client)).decisions;
 }
 
+export interface OwnerAnswer {
+  id: string;
+  kind: 'decision' | 'approval' | 'rule';
+  title: string;
+  outcome: string;
+  response?: string;
+  at: string | null;
+  device: string | null;
+  via?: string;
+  decidedBy?: 'human' | 'auto' | 'imported';
+}
+
+/** One owner history. Older daemons have only the past-decisions response. */
+export async function listOwnerAnswers(client: Pick<DaemonClient, 'fetchResponse'>): Promise<OwnerAnswer[]> {
+  const response = await client.fetchResponse('/v1/decisions?status=decided');
+  if (!response.ok) throw new Error(`answers list failed: ${response.status}`);
+  const body = await response.json() as { decisions: DecisionPrecedent[]; answers?: OwnerAnswer[] };
+  if (body.answers) return body.answers;
+  return body.decisions.map(item => ({ id: item.id, kind: 'decision', title: item.title, outcome: item.choice,
+    at: item.decidedAt ?? null, device: null, via: item.via, decidedBy: item.decidedBy }));
+}
+
 /** The decided cards, newest first (headquarters owner only). */
 export async function listDecidedDecisions(client: Pick<DaemonClient, 'fetchResponse'>): Promise<DecisionPrecedent[]> {
   const response = await client.fetchResponse('/v1/decisions?status=decided');
@@ -92,7 +117,7 @@ export async function decide(client: Pick<DaemonClient, 'fetchResponse'>, id: st
   const post = (confirmToken?: string) => client.fetchResponse(`/v1/decisions/${encodeURIComponent(id)}/decide`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ choice, ...(note === undefined ? {} : { note }), ...(confirmToken ? { confirmToken } : {}) }),
+    body: JSON.stringify({ choice, ...whereAsked(), ...(note === undefined ? {} : { note }), ...(confirmToken ? { confirmToken } : {}) }),
   });
   let response = await post();
   if (response.status === 428) {
@@ -100,6 +125,8 @@ export async function decide(client: Pick<DaemonClient, 'fetchResponse'>, id: st
     if (!asked.confirmToken || !(await confirm(asked.message ?? 'This cannot be undone. Decide?'))) throw new Error('decision cancelled');
     response = await post(asked.confirmToken);
   }
+  // The person has read why, so the card that asked goes back as if they had stepped away.
+  if (response.status === 403 && fingerNeeded((await response.clone().json().catch(() => null) as { error?: string } | null)?.error)) throw new Error('decision cancelled');
   if (!response.ok) throw new Error(`decision failed: ${response.status}`);
   return response.json() as Promise<{ decidedAt?: string }>;
 }

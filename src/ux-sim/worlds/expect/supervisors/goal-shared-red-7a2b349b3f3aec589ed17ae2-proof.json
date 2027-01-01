@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-7A2B349B3F3AEC589ED17AE2-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Real heavy-remote landing retries two unreadable base reads and merges after the third."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+version: action@1
+id: new-chat
+title: { ko: 새 대화, en: New chat }
+icon: bubble.left
+kind: own-device
+run: { open: /app/chat/ }

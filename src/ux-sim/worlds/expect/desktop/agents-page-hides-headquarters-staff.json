@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/AGENTS-PAGE-HIDES-HEADQUARTERS-STAFF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Non-operators receive no HQ staff cards from /v1/desktop/elan-cards or /app/agents, unreadable operator signals fail closed, confirmed HQ operators still see staff cards, and /app/agents and /app/vault show plain words without commands or file paths."
+    }
+  }
+}

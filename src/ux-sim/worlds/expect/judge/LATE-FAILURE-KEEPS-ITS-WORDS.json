@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/LATE-FAILURE-KEEPS-ITS-WORDS": {
+      "expect": "green",
+      "greenSince": "LATE-FAILURE-KEEPS-ITS-WORDS",
+      "reason": "A ledger touched during the read is read again, one that never holds still is refused, and a failed late run leaves its last words without secrets."
+    }
+  }
+}

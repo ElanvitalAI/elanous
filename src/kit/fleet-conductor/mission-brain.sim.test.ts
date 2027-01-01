@@ -43,6 +43,8 @@ const rig = (root: string, u: Use): BrainDoor => {
   const io: DoorIo = { ledgerPath: ledger, now: () => NOW, buildFacts: () => ({ ...facts(u), routerUses: {}, routerRoutes: {} }), gradeSteps: () => [], append: f => { recordBrainObservation(f, ledger); } };
   const door = new BrainDoor(io);
   for (const p of ['agy', 'claude']) door.signin('hq', p, true, 'sim');
+  // A codex account counts only where its own sign-in was read (CODEX-BRAIN-NEEDS-HOST-LOGIN).
+  for (const h of ['hq', 'hand-a', 'cheap', 'paid']) for (const account of ['default', 'team', 'third']) door.signin(h, 'codex', true, 'sim', account);
   if (u.first) { // the ops value that names it, after the servers have the build
     const shipped = door.policy(), p = shipped.policy!, implement = p.roles.implement!;
     door.policy = () => ({ ...shipped, policy: { ...p, roles: { ...p.roles, implement: { ...implement, order: implement.order!.flatMap(id => id === 'terra-team' ? ['terra-default', id] : [id]) } } } });
@@ -95,7 +97,7 @@ function place(o: O = {}) {
       readMission: () => mission,
       launchMission: (h, _b, _g, launch) => { launched.push(launch); on.push(h); return { ok: true, id: 'sim-mission' }; },
     };
-    const d = { now, dir, policy: { ...policy, yield: { ...policy.yield, explorationShare: 0, forcedCapsule: !!o.capsule } }, ports, runId: 'sim-run' };
+    const d = { now, dir, policy: { ...policy, yield: { ...policy.yield, explorationShare: 0, capsuleShare: 0, forcedCapsule: !!o.capsule } }, ports, runId: 'sim-run' }; // fixture disables capsule allocation for deterministic placement
     const result = nodePlace(d);
     const ledger = readLedger(d);
     const events = readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l));
@@ -188,6 +190,10 @@ test('a goal that names its agent is launched on it even while the others wait �
   const spent = place({ use: { codex: [100, 100] }, goals: [{ missionAgent: 'codex' }] });
   expect(spent.launched).toEqual([]);
   expect(spent.ledger.goals['G-0']!.brainWait!.why).toContain('named codex');
+  // On a repair the name is an Elan's wish: when that brain cannot start, another allowed one takes it.
+  const wish = place({ use: { codex: [100, 100] }, goals: [{ missionAgent: 'codex', kind: 'land-repair' }] });
+  expect(wish.launched).toEqual([{ agent: 'agy' }]);
+  expect(place({ use: ALL_OUT, goals: [{ missionAgent: 'codex', kind: 'land-repair' }] }).launched).toEqual([]);
 });
 
 test('a resumed mission keeps its brain · waits when that brain has no room · others behind it still go', () => {
@@ -338,7 +344,7 @@ test('live ports: the door is wired · the relay command carries the backend · 
   const root = mkdtempSync(join(tmpdir(), 'mission-brain-live-'));
   try {
     const log = join(root, 'remote.log');
-    for (const f of ['ssh', 'scp']) { writeFileSync(join(root, f), `#!/bin/sh\necho "$*" >> '${log}'\n`); chmodSync(join(root, f), 0o755); }
+    for (const f of ['ssh', 'scp']) { writeFileSync(join(root, f), `#!/bin/sh\necho "$*" >> '${log}'\ncat >> '${log}'\n`); chmodSync(join(root, f), 0o755); }   // the start script comes on stdin
     const { ports } = liveDeps({ input: { vars: { seatState: root, stateRoot: root } } } as never,
       { policy: { ...policy, placement: { ...policy.placement, sshArgv: [join(root, 'ssh')], scpArgv: [join(root, 'scp')] } } });
     expect(ports.missionBrain).toBeFunction();

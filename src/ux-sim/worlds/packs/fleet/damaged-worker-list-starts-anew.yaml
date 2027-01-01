@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: DAMAGED-WORKER-LIST-STARTS-ANEW
+    module: src/ux-sim/sim-world/fleet/damaged-worker-list-starts-anew.ts

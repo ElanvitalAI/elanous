@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-61FB5B05-20080-1-PROOF": {
+      "expect": "green",
+      "reason": "Interrupted clone creation is recoverable without deleting unrelated VMs; ambiguous identities fail closed; successful run returns artifact and digest with original census restored.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

@@ -6,6 +6,15 @@ version: 1
 # (state/incidents/t2-no-success). A t2 blocked by the copy lock records state/t2.waiting
 # and every t1 skips until that t2 takes the lock. A running copy is never stopped and a live lock is never removed.
 t2_success_limit_sec: 21600
+# The standby these copies go to: a slot of `hq.standby` in federation.yaml. Without it the promotion order of hq-standby.yaml decides, and
+# that names a cloud machine first, which is usually off. The slots of that order still follow when this one is empty.
+standby_slot: warm
+# A large copy steps back while the machine is busy (load per core over `ratio`), but only while the last good one is younger than this.
+t2_yields_to_load: { ratio: 1.5, while_fresh_sec: 39600 } # 01-01: a day before; since 28 December every run read 2.4 to 4.9, so one copy a day was all
+# Notes of the assistant that travel with the large copy: work folders below the HQ root whose notes are kept.
+assistant_notes_of: [repo.git, seats/OP]
+# The folders of the current and the previous release board (named by release/current-board.json, never written here) travel with this tier.
+board_dirs: t1
 prune_segments:
   - critpath-prepared
   - land-graph/smart-merge/wt  # detached checkouts of PRs being merged · rebuilt by git worktree add
@@ -29,6 +38,12 @@ entries:
   - { host: standby, path: commitments, tags: [backup, t1, path] }
   - { host: standby, path: msg/inbox, tags: [backup, t1, path] }
   - { host: standby, path: msg/diverted, tags: [backup, t1, path] }
+  # Which board is current, its verdict and what it is trusted by: a promoted standby without them takes an old board for the current one.
+  - { host: standby, path: release/current-board.json, tags: [backup, t1, path] }
+  - { host: standby, path: release/current-board.jsonl, tags: [backup, t1, path] }
+  - { host: standby, path: release/gate-verdict.json, tags: [backup, t1, path] }
+  - { host: standby, path: release/trust-root.json, tags: [backup, t1, path] }
+  - { host: standby, path: release/preauth, tags: [backup, t1, path] }
 
   # Tier-2 warm standby SQLite databases
   - { host: standby, path: schedules.db, tags: [backup, t2, sqlite] }
@@ -41,6 +56,7 @@ entries:
   - { host: standby, path: memory/surface_events.db, tags: [backup, t2, sqlite] }
 
   # Tier-2 warm standby directories and state files
+  - { host: standby, path: release/landed-but-yellow-cache.json, tags: [backup, t2, path] }
   - { host: standby, path: loop-agents, tags: [backup, t2, path] }
   - { host: standby, path: loops, tags: [backup, t2, path] }
   - { host: standby, path: land-graph, tags: [backup, t2, path] }

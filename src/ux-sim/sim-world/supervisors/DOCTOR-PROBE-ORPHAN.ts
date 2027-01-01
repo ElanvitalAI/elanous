@@ -23,7 +23,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     const config = loadDoctor();
     const timeout = 1000; // Fixture budget: enough time for the real child to enter the blocked read.
     const bounded = { ...config, policy: { ...config.policy, probe_limits: { job_kind_zero_success: { timeout_ms: timeout, ttl_min: 1 } } } };
-    const io = { idle: async () => ({ idleWithWork: [], stalledHolders: [] }), env: { LAND_TRAIN_QUEUE: '' } };
+    const io = { idle: async () => ({ idleWithWork: [], stalledHolders: [] }), env: { NODE_ENV: 'test' as const, LAND_TRAIN_QUEUE: '' } };
     const now = Date.parse('2026-12-14T00:16:00Z');
     // E1: instrument only the actual probe subprocess, keeping the shipped observe/spawn path.
     // The preload installs a TERM handler before the product enters the blocked FIFO open.

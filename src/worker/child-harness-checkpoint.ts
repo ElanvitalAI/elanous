@@ -2,6 +2,7 @@
 // The graph ledger owns effects, approvals and resume fencing; this receipt owns workspace/context evidence.
 import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { syncParentDirectory } from '../platform/durable-dir.js';
 import { execFileSync } from 'node:child_process';
 import { parse } from 'yaml';
 import { policiesDir } from '../kit/ops-values/reader.js';
@@ -37,8 +38,7 @@ function durableWrite(file: string, value: ChildCheckpoint) {
   const fd = openSync(tmp, 'w', 0o600);
   try { writeFileSync(fd, JSON.stringify(value)); fsyncSync(fd); } finally { closeSync(fd); }
   renameSync(tmp, file);
-  const dir = openSync(dirname(file), 'r');
-  try { fsyncSync(dir); } finally { closeSync(dir); }
+  syncParentDirectory(file);
 }
 /** Same-workspace recovery: never roll back live files or bypass graph effect/approval prechecks.
  * workspacePatch is a handoff aid (tracked binary diff); plain bodies retain their artifact directory.

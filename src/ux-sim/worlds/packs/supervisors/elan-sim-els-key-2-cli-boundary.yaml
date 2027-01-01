@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: ELAN-SIM-ELS-KEY-2-CLI-BOUNDARY
+    module: src/ux-sim/sim-world/supervisors/elan-sim-els-key-2-cli-boundary.ts

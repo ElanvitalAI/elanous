@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65356-PROOF": {
+      "expect": "green",
+      "greenSince": "65356-repair",
+      "reason": "The comparison runs independent reading and retains group debate statements."
+    }
+  }
+}

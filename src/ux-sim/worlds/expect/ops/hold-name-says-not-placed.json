@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HOLD-NAME-SAYS-NOT-PLACED": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The host list shows an indefinite hold and a person-opened timed window before and after guardian facts."
+    }
+  }
+}

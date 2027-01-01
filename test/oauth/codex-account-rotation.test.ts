@@ -1235,7 +1235,8 @@ describe('배선 — ACP 자식이 «실제로» 회전된 홈을 받는다', ()
   test('⛔ 호출자가 env 로 계정을 «명시»하면 회전이 그 자식에 안 실린다 — 의도가 이긴다', async () => {
     const env = await captureSpawnEnv({ ELANOUS_CODEX_ACCOUNT: 'default' });
     expect(env?.CODEX_HOME).toMatch(/home-A$/);
-    expect(env?.ELANOUS_CODEX_ACCOUNT).toBe('default');
+    // The home says it. The name is a value of Elanous, and the child of a customer gets none of those (#61862).
+    expect(env?.ELANOUS_CODEX_ACCOUNT).toBeUndefined();
   });
 
   test('✅ 회전이 «안 서면» 자식은 유지 계정의 홈을 받는다', async () => {
@@ -1428,6 +1429,9 @@ describe('Codex 계정 이벤트 outbound', () => {
         return (originalDebugLog as (...args: unknown[]) => unknown).call(debug, category, event, ...rest);
       }) as typeof debug.log;
       try {
+        // One notice per change of account (#61849): the first account is in use again, and leaving it is a new change.
+        writeQuotaSignal(undefined, 10, homeA); store2._resetCodexRotationPinForTesting();
+        expect(store2.resolveCodexAccountForRun({} as NodeJS.ProcessEnv, { storePath: store }).name).toBe('default');
         store2._setCodexAccountUsageSnapshotReaderForTesting(() => {
           throw new Error('usage snapshot unavailable');
         });
@@ -1506,6 +1510,10 @@ describe('Codex 계정 이벤트 outbound', () => {
 
         // ⓒ 기본값은 ON — 칸을 안 주면 종전대로 나간다.
         store2._setRotationConfigReaderForTesting(() => ({}));
+        // One notice per change of account (#61849): the first account is in use again, and leaving it is a new change.
+        writeQuotaSignal(undefined, 10, homeA); store2._resetCodexRotationPinForTesting();
+        expect(store2.resolveCodexAccountForRun({} as NodeJS.ProcessEnv, { storePath: store }).name).toBe('default');
+        writeQuotaSignal('rate_limit_reached', 100, homeA);
         store2._resetCodexRotationPinForTesting();
         const stillRotated = store2.resolveCodexAccountForRun({} as NodeJS.ProcessEnv, { storePath: store });
         expect(stillRotated.name).toBe('team');

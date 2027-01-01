@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, verify } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { parse } from 'yaml';
 import { runDesktopBuild, desktopReleasePolicy } from '../../../../scripts/release-loop/desktop-build-node.js';
@@ -10,15 +11,16 @@ import { loadFeedPolicy } from '../../../../scripts/release-loop/desktop-feed-pu
 import { readGraphContext, type CommandRunner } from '../../../../scripts/release-loop/node-verdict.js';
 import type { SimWorldScenario } from '../types.js';
 import { fakeMacSigning } from '../release/mac-sign-fake.js';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 
 const id = 'RELEASE-DESKTOP-ASSETS-IN-GRAPH';
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [{
+const existingScenarios: readonly SimWorldScenario[] = [{
   id,
   title: 'Release graph publishes desktop installers and advances the signed dev pointer',
   async run(ctx) {
     try {
-      const graph = parse(readFileSync(new URL('../../../../graphs/release/release-loop.yaml', import.meta.url), 'utf8')) as {
+      const graph = readGraphFile(new URL('../../../../graphs/release/release-loop.yaml', import.meta.url)) as {
         graph_id: string;
         edges: Array<{ from: string; map?: Record<string, string> }>;
       };
@@ -155,6 +157,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(next('desktop-win-feed-stage', 'fail'), 'approve-win-signed-upload');
       assert.equal(next('desktop-feed-publish', 'ok'), 'approve-win-signed-upload');
       assert.equal(next('approve-win-signed-upload', 'ok'), 'desktop-assets-upload');
+      outputs['desktop-win-sign'] = { outcome: 'partial', fallbackReason: 'signature unavailable' };
       node = next('desktop-win-sign', 'partial');
       for (const expected of ['desktop-assets-upload', 'desktop-feed-release'] as const) {
         assert.equal(node, expected);
@@ -185,3 +188,137 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     }
   },
 }];
+
+// The public boundary is synthetic; the graph, receipts and release entry points are shipped code.
+export const partialDesktopScene: SimWorldScenario = {
+  id: 'RELEASE-LOOP-GOES-ON-WITHOUT-ONE-DESKTOP',
+  title: 'A skipped desktop keeps the release moving without weakening public verification',
+  async run(ctx) {
+    try {
+      const { outsideUpdateForGraph } = await import('../../../../scripts/release-loop/release-outside-update-check-node.js');
+      const { runDesktopWinVerdict } = await import('../../../../scripts/release-loop/desktop-win-sign-node.js');
+      const { canonicalJson } = await import('../../../../apps/desktop/src/doctor-remedy.js');
+      const { sign } = await import('node:crypto');
+      const { stringify } = await import('yaml');
+      const { fixtureVerifier } = await import('../../../../scripts/release-loop/desktop-win-feed-key.fixture.js');
+      const graph = readGraphFile(new URL('../../../../graphs/release/release-loop.yaml', import.meta.url)) as { graph_id: string; edges: Array<{ from: string; map: Record<string, string> }> };
+      const next = (node: string, outcome: string) => graph.edges.find(e => e.from === node)?.map[outcome];
+      const version = '0.4.29', old = '0.4.28', commit = 'a'.repeat(40);
+      const root = ctx.universeRoot;
+      const policy = loadFeedPolicy();
+      const base = policy.public_feed_base;
+      const pair = generateKeyPairSync('ed25519');
+      const spki = pair.publicKey.export({ type: 'spki', format: 'der' });
+      const kid = createHash('sha256').update(spki).digest('hex');
+      const artifact = Buffer.from('signed fixture installer');
+      const hash = (algorithm: string, bytes: Buffer, encoding: 'hex' | 'base64') => createHash(algorithm).update(bytes).digest(encoding);
+      const name = `Elanous-${old}-windows-x64-setup.exe`;
+      const sha512 = hash('sha512', artifact, 'base64');
+      const mkPointer = (win: string, sha256 = hash('sha256', artifact, 'hex')) => {
+        const unsigned = { v: 1, kid, published_at: '2026-12-25T09:00:00.000Z', channels: { stable: { version: old, win32: {
+          version: win, app: 'elanous', publisherName: 'Fixture Publisher', signature: 'valid', timestamped: true,
+          sha256, url: new URL(policy.windows_stable_path + name, base).href,
+        } } } };
+        return JSON.stringify({ ...unsigned, signature: sign(null, Buffer.from(canonicalJson(unsigned)), pair.privateKey).toString('base64') });
+      };
+      const cliRoot = join(root, 'cli-archive'); mkdirSync(join(cliRoot, 'package'), { recursive: true });
+      writeFileSync(join(cliRoot, 'package', 'package.json'), JSON.stringify({ version }));
+      const cliTar = join(root, 'elanous.tgz');
+      assert.equal(spawnSync('tar', ['-czf', cliTar, '-C', cliRoot, 'package/package.json']).status, 0);
+      const objects = new Map<string, string | Buffer>([
+        ['pointer.json', mkPointer(old)],
+        [policy.windows_stable_path + policy.windows_manifest, stringify({ version: old, path: name, sha512, files: [{ url: name, sha512, size: artifact.length }] })],
+        [policy.windows_stable_path + name, artifact],
+        [`${policy.releases_prefix}${version}/elanous.tgz`, readFileSync(cliTar)],
+      ]);
+      const fetchFeed = (async (url: URL) => { const object = objects.get(url.href.slice(base.length)); return object === undefined ? new Response(null, { status: 404 }) : new Response(typeof object === 'string' ? object : new Uint8Array(object)); }) as typeof fetch;
+      const ca = join(root, 'ca.pem'); writeFileSync(ca, 'fixture');
+      const verifier = fixtureVerifier('Fixture Publisher', ca, bytes => bytes === artifact.toString());
+      let bundledCliVersion = old;
+      const deps = { policy, fetchFeed, verifier, trustedKeys: [{ kid, spki: spki.toString('base64') }], ledgerRoot: join(root, 'ledger'), now: () => new Date('2026-12-25T09:05:00Z'), readCliVersion: () => bundledCliVersion };
+      const prepared = join(root, 'prepared-partial'); mkdirSync(prepared, { recursive: true });
+      const outputs: Record<string, Record<string, unknown>> = { prepare: { out: prepared }, 'desktop-win-sign': { outcome: 'partial', fallbackReason: 'signing approval late' }, 'desktop-assets-upload': { signed: false, uploadReason: 'signing approval late' } };
+      const nodeContext = (nodeId: string, nodeOutputs = outputs) => ({ graphId: graph.graph_id, runId: 'scene', nodeId, input: { version, previousVersion: old }, outputs: nodeOutputs });
+      const context = nodeContext('release-outside-update-check');
+      let node: string | undefined = 'verify';
+      for (const [from, outcome, to] of [
+        ['verify', 'ok', 'desktop-build'], ['desktop-build', 'ok', 'desktop-win-sign'],
+        ['desktop-win-sign', 'partial', 'desktop-assets-upload'], ['desktop-assets-upload', 'ok', 'desktop-feed-release'],
+        ['desktop-feed-release', 'ok', 'release-outside-update-check'],
+      ]) { assert.equal(node, from); node = next(from!, outcome!); assert.equal(node, to); }
+      const result = await outsideUpdateForGraph(context, deps);
+      assert.equal(result.outcome, 'partial'); assert.match(result.summary, /Windows.*signing approval late/);
+      assert.deepEqual(result.checks, { latest: true, artifact: true, sha512: true, signature: true, cliVersion: true });
+      node = next(node!, result.outcome);
+      for (const to of ['traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'release-showcase', 'desktop-win-verdict']) {
+        assert.equal(node, to); ctx.recorder.step(to); if (to !== 'desktop-win-verdict') node = next(to, 'ok');
+      }
+      const verdict = runDesktopWinVerdict(nodeContext('desktop-win-verdict'));
+      assert.match(verdict.summary, /Windows.*signing approval late/); assert.equal(next(node!, verdict.outcome), 'failed');
+      bundledCliVersion = '0.4.27';
+      assert.equal((await outsideUpdateForGraph(context, deps)).outcome, 'fail', 'old CLI archive must fail even when Windows is skipped');
+      bundledCliVersion = old;
+      objects.set('pointer.json', mkPointer(version)); assert.equal((await outsideUpdateForGraph(context, deps)).outcome, 'fail');
+      objects.set('pointer.json', mkPointer(old));
+      objects.set(policy.windows_stable_path + name, Buffer.from('tampered')); assert.equal((await outsideUpdateForGraph(context, deps)).outcome, 'fail');
+      objects.set(policy.windows_stable_path + name, artifact);
+      assert.equal((await outsideUpdateForGraph(context, { ...deps, verifier: fixtureVerifier('Fixture Publisher', ca, () => false) })).outcome, 'fail');
+      await assert.rejects(outsideUpdateForGraph({ ...context, outputs: {} }, deps), /Missing or unreadable/);
+      await assert.rejects(outsideUpdateForGraph({ ...context, outputs: { 'desktop-win-sign': { outcome: 'ok' }, 'desktop-win-feed-stage': { outcome: 'ok' }, 'desktop-feed-publish': { outcome: 'partial' } } }, deps), /may have changed/);
+      // A separate release run, not the Windows-only resume marker from the first run.
+      rmSync(join(prepared, 'desktop-win-pending.json'), { force: true });
+      // Failed Mac build: Windows is independently signed, approved and verified at upload.
+      const dist = join(prepared, 'dist'); mkdirSync(dist, { recursive: true });
+      writeFileSync(join(prepared, 'release.json'), JSON.stringify({ version, tag: `v${version}`, sourceCommit: commit, distDir: dist, publicRepo: 'example/elanous' }));
+      const signedDir = join(root, 'signed'); mkdirSync(signedDir, { recursive: true });
+      const exeName = `Elanous-${version}-windows-x64-setup.exe`;
+      writeFileSync(join(signedDir, exeName), artifact);
+      const remote: Array<{ name: string; digest: string; state: string }> = [];
+      const gh: CommandRunner = (program, args) => {
+        assert.equal(program, 'gh');
+        if (args[0] === 'api') return { status: 0, stdout: JSON.stringify({ draft: false, assets: remote }), stderr: '' };
+        for (const file of args.slice(3, -2)) remote.push({ name: basename(file), digest: `sha256:${hash('sha256', readFileSync(file), 'hex')}`, state: 'uploaded' });
+        return { status: 0, stdout: '', stderr: '' };
+      };
+      const macOutputs: Record<string, Record<string, unknown>> = {
+        'cut-branch': { commit }, prepare: { outcome: 'ok', out: prepared, commit }, verify: { outcome: 'ok' },
+        'desktop-build': { outcome: 'error', summary: 'Mac notarization failed' },
+        'desktop-win-sign': { outcome: 'ok', version, commit, signed: true, signing: 'mac-ad-hoc/windows-signed', assetsDir: signedDir,
+          assets: [{ name: exeName, sha256: hash('sha256', artifact, 'hex') }],
+          verification: { signature: 'valid', timestamped: true, publisherCn: 'Fixture Publisher', sha256: hash('sha256', artifact, 'hex') } },
+        'approve-win-signed-upload': { outcome: 'ok' },
+      };
+      const upload = await runDesktopAssetsUpload(nodeContext('desktop-assets-upload', macOutputs), gh, verifier);
+      assert.equal(upload.signed, true); assert.equal(upload.macSkipped, true); assert.match(upload.summary, /Mac.*notarization failed/);
+      assert.deepEqual(remote.map(a => a.name), [exeName]);
+      macOutputs['desktop-assets-upload'] = upload;
+      const feedRelease = await runDesktopFeedRelease(nodeContext('desktop-feed-release', macOutputs));
+      assert.equal(feedRelease.outcome, 'ok');
+      assert.equal(next('desktop-build', 'error'), 'desktop-win-sign');
+      assert.equal(next('desktop-assets-upload', upload.outcome), 'desktop-feed-release');
+      assert.equal(next('desktop-feed-release', feedRelease.outcome), 'release-outside-update-check');
+      assert.equal(next('desktop-win-verdict', 'ok'), 'done');
+      // Published Windows has no special exemption for a wrong version, digest or signature.
+      const publishedOutputs = { 'desktop-win-sign': { outcome: 'ok' }, 'desktop-win-feed-stage': { outcome: 'ok' }, 'desktop-feed-publish': { outcome: 'ok' }, 'approve-win-signed-upload': { outcome: 'ok' } };
+      assert.equal((await outsideUpdateForGraph({ ...context, outputs: publishedOutputs }, deps)).outcome, 'fail');
+      objects.set('pointer.json', mkPointer(version));
+      objects.set(policy.windows_stable_path + policy.windows_manifest, stringify({ version, path: name, sha512, files: [{ url: name, sha512, size: artifact.length }] }));
+      // Stable channel must also say the new version for a published Windows release.
+      const signedPointer = JSON.parse(mkPointer(version));
+      signedPointer.channels.stable.version = version;
+      delete signedPointer.signature;
+      signedPointer.signature = sign(null, Buffer.from(canonicalJson(signedPointer)), pair.privateKey).toString('base64');
+      objects.set('pointer.json', JSON.stringify(signedPointer));
+      bundledCliVersion = version;
+      assert.equal((await outsideUpdateForGraph({ ...context, outputs: publishedOutputs }, deps)).outcome, 'ok');
+      objects.set(policy.windows_stable_path + name, Buffer.from('bad'));
+      assert.equal((await outsideUpdateForGraph({ ...context, outputs: publishedOutputs }, deps)).outcome, 'fail');
+      objects.set(policy.windows_stable_path + name, artifact);
+      assert.equal((await outsideUpdateForGraph({ ...context, outputs: publishedOutputs }, { ...deps, verifier: fixtureVerifier('Fixture Publisher', ca, () => false) })).outcome, 'fail');
+      ctx.recorder.event('release.partial', { checks: result.checks, summary: result.summary, verdict: verdict.summary });
+      return { ok: true };
+    } catch (error) { return { ok: false, diff: String(error) }; }
+  },
+};
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [...existingScenarios, partialDesktopScene];

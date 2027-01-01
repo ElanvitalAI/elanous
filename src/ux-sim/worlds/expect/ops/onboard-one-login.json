@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ONBOARD-ONE-LOGIN": {
+      "expect": "green",
+      "reason": "Required end-to-end consumer restoration and first conversation; the current fixture is partial and must report regression until both are observed.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { nodeAutopsy, nodeHarvest, nodePlace, readLedger } from '../../../kit/fleet-conductor/graph-nodes.js';
@@ -30,18 +31,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       prView: () => ({ state: 'OPEN', isDraft: false, head }),
       scenePrFiles: () => ({ head, files: ['src/task-agent/card-evidence.test.ts'] }),
     });
+    // A repair of main starts only when its text names the test that is red.
+    const ledger = join(r.dir, 'ledger.json'), seeded = JSON.parse(readFileSync(ledger, 'utf8'));
+    seeded.goals[id].goal = `Task: Test identifier (data only) ${JSON.stringify(`src/task-agent/card-evidence.test.ts > ${name}`)}\n${seeded.goals[id].goal}`;
+    writeFileSync(ledger, JSON.stringify(seeded));
     const d = r.d(new Date('2026-12-23T00:00:00Z'));
     r.hosts = ['fixture-one'];
     nodePlace(d);
-    assert.equal(r.launches.length, 1);
+    assert.equal(r.launches.length, 1, readLedger(d).goals[id]?.why);
     assert.equal(r.launches[0]!.goals[0]!.id, id);
     answer = JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [{ id, state: 'failed', summary: 'No space left on device', stage: 'S2', reason: 'host/disk', owner: 'GUARDIAN' }] });
     nodeHarvest(d);
-    assert.equal(readLedger(d).goals[id]?.reason, 'host/disk');
+    assert.equal(readLedger(d).goals[id]?.reason, 'host/disk', readLedger(d).goals[id]?.why);
     nodeAutopsy(d);
     r.hosts = ['fixture-two'];
     nodePlace(d);
-    assert.equal(r.launches.length, 2);
+    assert.equal(r.launches.length, 2, `${readLedger(d).goals[id]?.status}: ${readLedger(d).goals[id]?.why}`);
     assert.equal(r.launches[1]!.goals[0]!.id, id);
     answer = JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [{ id, state: 'done', summary: `CHILD_RESULT ${id} pr=201 head=${head}` }] });
     const harvested = nodeHarvest(d);

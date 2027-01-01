@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-AUDITOR-ORGAN-DSP-INEFFECTIVE-KPI-2612300010-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Partial: replay delivered DSP failure, synthetic auditor readings and simulated worker ticks; production line and scheduler remain unmeasured."
+    }
+  }
+}

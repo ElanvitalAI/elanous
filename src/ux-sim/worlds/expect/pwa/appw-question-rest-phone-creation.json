@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/APPW-QUESTION-REST-PHONE-CREATION": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "APPW-QUESTION-CARD-IN-CHAT-REST-U1-3: phone chat answers the app-build interview and planning continues."
+    }
+  }
+}

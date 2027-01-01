@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { buildImporterTestIndex, isSourceLikeSpecifier, isTestPath, measureRuntimeEdgeImpact } from './importer-test-index.js';
@@ -16,6 +16,25 @@ function fixture(files: Record<string, string>): { cwd: string; dispose: () => v
   }
   return { cwd, dispose: () => rmSync(cwd, { recursive: true, force: true }) };
 }
+
+test('literal filesystem reads associate changed scene assets with the test that actually runs', () => {
+  const testPath = 'test/assets.test.ts';
+  const json = 'src/ux-sim/worlds/expect/desktop/mail.json';
+  const yaml = 'src/ux-sim/worlds/packs/desktop/mail.yaml';
+  const untouched = 'src/ux-sim/worlds/expect/desktop/other.json';
+  const repo = fixture({
+    [testPath]: `import { readFileSync, writeFileSync } from 'node:fs';\nreadFileSync('${json}', 'utf8');\nreadFileSync('${yaml}', 'utf8');\nwriteFileSync('${untouched}', 'x');\n`,
+    [json]: '{}', [yaml]: 'schema: 1', [untouched]: '{}',
+  });
+  try {
+    const index = buildImporterTestIndex(repo.cwd, [testPath], [json, yaml, untouched]);
+    expect(index?.testsBySource.get(json)).toEqual([testPath]);
+    expect(index?.testsBySource.get(yaml)).toEqual([testPath]);
+    expect(index?.testsBySource.has(untouched)).toBe(false);
+    const scope = resolveGateScope([json, yaml, untouched, testPath], (path) => existsSync(join(repo.cwd, path)), index ?? undefined);
+    expect(scope.unverified).toEqual([untouched]);
+  } finally { repo.dispose(); }
+});
 
 describe('buildImporterTestIndex — ordered TypeScript extension resolution', () => {
   test('a tracked scripts/ source is indexed from a relative test import without changing src/ resolution', () => {

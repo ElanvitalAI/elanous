@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-62173-PROOF": {
+      "expect": "green",
+      "reason": "The real launch entry point preserves explicit limits and the reach scene requires all 49 green-command rows.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

@@ -53,9 +53,28 @@ export interface BoothEditProxyResponse {
   readonly format: 'image/png' | 'model/gltf-binary';
 }
 
+export interface BoothEditCostEstimate {
+  readonly currency: 'USD';
+  readonly maximumUsd: number | null;
+  /** Never present an unknown price as free. */
+  readonly label: string;
+}
+
+export function estimateBoothEditCost(generateGlb: boolean): BoothEditCostEstimate {
+  const maximumUsd = generateGlb ? 0.75 : 0.25;
+  return {
+    currency: 'USD',
+    maximumUsd,
+    label: `Brush edit · Estimated maximum $${maximumUsd.toFixed(2)} before running`,
+  };
+}
+
 export interface BoothDesktopBridge {
+  readonly showEditCost?: (estimate: BoothEditCostEstimate) => void | boolean | Promise<void | boolean>;
   readonly readProjectFile: (relativePath: string) => Promise<BoothImageAsset>;
   readonly writeProjectFile: (relativePath: string, bytesBase64: string) => Promise<{ savedPath: string; bytes: number }>;
+  readonly snapshotProjectFile?: (relativePath: string) => Promise<string | null>;
+  readonly deleteProjectFile?: (relativePath: string) => Promise<void>;
   readonly uploadToOrgBucket: (orgId: string, key: string, bytesBase64: string, contentType: string) => Promise<{ key: string; status: 201 }>;
   readonly invokeAiProxy: (provider: 'higgsfield', request: BoothEditProxyRequest) => Promise<BoothEditProxyResponse>;
 }
@@ -147,6 +166,16 @@ export async function runBoothEditWorkflow(input: {
     };
   }
 
+  // The cost is shown before any read, proxy call, or write starts. An unknown price stays explicit.
+  const approved = await input.bridge.showEditCost?.(estimateBoothEditCost(input.generateGlb));
+  if (approved === false) {
+    return {
+      mode: 'desktop-bridge', notice: 'Edit declined.', loadedFile: input.sourceRelativePath,
+      maskStrokeCount: input.strokes.length, editedImage: null, glbModel: null,
+      savedProjectPath: null, uploadedBucketKey: null,
+    };
+  }
+
   // 1. Load booth photo from user-selected project folder
   const asset = await input.bridge.readProjectFile(input.sourceRelativePath);
 
@@ -175,25 +204,41 @@ export async function runBoothEditWorkflow(input: {
     if (!glbModel.ok) throw new Error('proxied GLB generation failed');
   }
 
-  // 5. Save edited output to project folder & upload to enterprise shared bucket
-  const saved = await input.bridge.writeProjectFile(input.outputRelativePath, editedImage.outputBase64);
-  const uploaded = await input.bridge.uploadToOrgBucket(
-    input.orgId,
-    input.bucketKey,
-    editedImage.outputBase64,
-    editedImage.format,
-  );
+  // 5. Save edited output to project folder & upload to enterprise shared bucket.
+  const canRestore = Boolean(input.bridge.snapshotProjectFile && input.bridge.deleteProjectFile);
+  const previousOutput = canRestore ? await input.bridge.snapshotProjectFile!(input.outputRelativePath) : undefined;
+  let writeStarted = false;
+  try {
+    writeStarted = true;
+    const saved = await input.bridge.writeProjectFile(input.outputRelativePath, editedImage.outputBase64);
+    const uploaded = await input.bridge.uploadToOrgBucket(
+      input.orgId,
+      input.bucketKey,
+      editedImage.outputBase64,
+      editedImage.format,
+    );
 
-  return {
-    mode: 'desktop-bridge',
-    notice: null,
-    loadedFile: asset.fileName,
-    maskStrokeCount: mask.strokeCount,
-    editedImage,
-    glbModel,
-    savedProjectPath: saved.savedPath,
-    uploadedBucketKey: uploaded.key,
-  };
+    return {
+      mode: 'desktop-bridge',
+      notice: null,
+      loadedFile: asset.fileName,
+      maskStrokeCount: mask.strokeCount,
+      editedImage,
+      glbModel,
+      savedProjectPath: saved.savedPath,
+      uploadedBucketKey: uploaded.key,
+    };
+  } catch (error) {
+    if (writeStarted && previousOutput !== undefined) {
+      try {
+        if (previousOutput === null) await input.bridge.deleteProjectFile!(input.outputRelativePath);
+        else await input.bridge.writeProjectFile(input.outputRelativePath, previousOutput);
+      } catch (restoreError) {
+        throw new AggregateError([error, restoreError], 'project output restoration failed');
+      }
+    }
+    throw error;
+  }
 }
 
 /** Builds an enterprise catalog listing record from a loaded plugin manifest (zero hardcoded plugin IDs in core). */

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: A-CLEAN-UP-THAT-CANNOT-RUN-SAYS-SO
+    module: src/ux-sim/sim-world/supervisors/a-clean-up-that-cannot-run-says-so.ts

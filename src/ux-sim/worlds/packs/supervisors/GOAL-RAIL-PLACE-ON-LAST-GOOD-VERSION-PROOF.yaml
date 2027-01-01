@@ -19,3 +19,5 @@ scenarios:
     module: src/ux-sim/sim-world/supervisors/GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-PROOF.ts
   - id: GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-GRAPH-GOAL-FLOOR
     module: src/ux-sim/sim-world/supervisors/GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-PROOF.ts
+  - id: GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-REVIVED-GOAL
+    module: src/ux-sim/sim-world/supervisors/GOAL-RAIL-PLACE-ON-LAST-GOOD-VERSION-PROOF.ts

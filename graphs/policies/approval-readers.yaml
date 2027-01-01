@@ -1,0 +1,4 @@
+# Whose question is it? Read by GET /v1/graph-approvals (src/nexus/api/graph-approvals.ts), only on a PC of the headquarters.
+# operations: graphs that keep the headquarters itself running. Their questions are not on a person's phone or app; `?for=operations` shows them.
+# A graph that is not named here is always shown, and on a customer's PC every graph is.
+operations: [land-train, smart-merge, land-op-emergency-enqueue, heal-loop]

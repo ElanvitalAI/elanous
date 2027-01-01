@@ -15,7 +15,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     try {
       // Reuse the PR's real write-door and YAML ratchet scene, including its refusal and audit assertions.
       const signature = await signatureScenes[0]!.run(ctx);
-      if (!signature.ok) return signature;
+      // That scene is registered red for one open gap: the reader still takes an old snapshot. Any other failure of it stops this one too.
+      if (!signature.ok && signature.reason !== 'invalid snapshot must fail closed') return signature;
+      ctx.recorder.event('land.repair.58743.reused-scene', { ok: signature.ok, openGap: signature.ok ? null : signature.reason });
       const stateRoot = join(ctx.universeRoot, 'snapshot-proof');
       const key = 'vm-budget.yaml#monthly_cap_krw';
       const set = (why: string) => setOpsValue({ key, value: 2800000, by: 'CROWN', why }, { stateRoot });

@@ -26,6 +26,9 @@ capsule:
   never_copy: ['**/.env', '**/.env.*', '**/*.pem', '**/*.key', '**/id_rsa*', '**/id_ed25519*', '**/.netrc', '**/.npmrc', '**/.pypirc', '**/auth.json', '**/.credentials.json', '**/credentials.json', '**/*.token', '**/*.secret', '**/.ssh/**', '**/.aws/**', '**/id_ecdsa*', '**/*.p12', '**/*.pfx', '**/*.jks', '**/*.p8', '**/.gnupg/**', '**/.codex/**', '**/.claude/**', '**/.config/gh/**']
   every_min: 3                           # snapshot cadence while the capsule runs (only when the work moved since the last one)
   every_min_spot: 1                      # … on a server that a cloud can take back (it has the folder of notice_file): GCP and Azure say it only 30 s before
+  # WHAT-A-BODY-LEAVES-GETS-A-NAME (src/worker/left-work.ts): at the end of a body every commit that neither origin nor a saved name holds gets
+  # <ref_prefix>left-<commit>. 12-29: 414 such commits on five servers that were leaving. The end of a body waits this long at most
+  left_work: { budget_sec: 45 }
   interruption:
     # EC2 instance metadata (IMDSv2): token PUT, then GET instance-action — 404 = no notice · {"action","time"} = ~2 min left
     token_url: http://169.254.169.254/latest/api/token
@@ -66,6 +69,11 @@ hq:
   budget_sec: 30                               # no new host fetch past this much of the tick (the rest next minute)
   after_lost_min: 30                           # a host whose batch the conductor lost is still pulled this long (it may answer again)
   tell_after_failures: 3                       # so many failed pulls of one server in a row: one letter to GUARDIAN and one line in `eln fleet runs`, until a pull works. Placement goes on
+  slow_max_min: 360                            # a server that holds only the last commit of a finished body and does not answer is asked half as often after each failure, and never less than once in so long. One whose machine has ended is asked no more
+  # NAMES-IN-ONE-FILE (checkpoint-roll-up.ts): from so many names of the store with a file of their own, its roll-up puts them into one file. The list of all
+  # names is written first and compared after. 0 = never: off until a round on a copy at headquarters was seen
+  pack_names_from: 0
+  tell_no_intake_min: 30                       # no saved work from ANY server for so long while bodies run: one letter to GUARDIAN, again each time the time has doubled
   resume_wait_min: 3                           # its goal waits this long for that first pull after the loss before it is placed again
   resume_ref_prefix: refs/elanous-resume/      # <goal id> · pushed by HQ into the next host's fleet checkout
   resume_preface: >-

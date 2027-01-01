@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPW-QUESTION-CARD-FOUR": {
+      "expect": "green",
+      "reason": "The planning card validates its policy and the shipped graph seals recommended answers.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

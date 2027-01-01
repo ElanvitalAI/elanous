@@ -1,4 +1,6 @@
 import { strict as assert } from 'node:assert';
+import { Command } from 'commander';
+import { registerDesignCommands } from '../../../cli/design-cli.js';
 import { captureLayoutView } from '../../../desktop-overview/rendered-layout-contract.js';
 import { createDesignBoard } from '../../../design/design-model.js';
 import { createDesignStore } from '../../../design/design-store.js';
@@ -81,6 +83,25 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.deepEqual(await verifyMockScreen(recipe, runId, store, { mode: 'external-design' }), { mode: 'guide' });
       assert.equal(opens, 0);
       const ledger = [];
+      // Exercise the same command a person invokes, with only the browser outside the product played.
+      const lines: string[] = [], errors: string[] = [];
+      const program = new Command().exitOverride();
+      registerDesignCommands(program, {
+        stdin: () => JSON.stringify(recipe), out: line => lines.push(line), fail: line => errors.push(line),
+        call: async (method, path, body) => {
+          const response = await handleDesignBoards(new Request(`https://nexus.test.invalid${path}`, {
+            method, body: JSON.stringify(body),
+          }), path, deps);
+          return { status: response.status, body: await response.json() as Record<string, unknown> };
+        },
+      });
+      await program.parseAsync(['node', 'eln', 'design', 'verify-screen', 'board', 'summary', runId]);
+      assert.deepEqual(errors, []);
+      const commandResult = JSON.parse(lines[0]!);
+      assert.deepEqual(commandResult.verification, store.loadBoard('board')!.frames[0]!.verification);
+      assert.equal(commandResult.verification.cards.length, 2);
+      // The remaining pre-existing checks continue to exercise the route directly.
+      opens = 0; shots = 0;
       for (scale of [1, 1.5]) {
         for (fixed of [false, true]) {
           const result = await verify();

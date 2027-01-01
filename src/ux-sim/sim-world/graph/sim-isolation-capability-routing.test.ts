@@ -71,7 +71,9 @@ test('an infrastructure failure on a capable host retains the existing retry beh
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('shipped policies route live jobs using registry facts without consuming waiting attempts', () => {
+for (const kind of ['sim-scene', 'e4-evidence', 'pr-facts']) test(
+  kind === 'sim-scene' ? 'shipped policies route live jobs using registry facts without consuming waiting attempts'
+    : `shipped policies route live jobs using registry facts without consuming waiting attempts (${kind})`, () => {
   const root = mkdtempSync(join(tmpdir(), 'sim-routing-live-'));
   const keys = ['RESOURCE_FACTS_POLICY', 'RESOURCE_FACTS_LEDGER', 'ELANOUS_PHASE_OFF', 'ELANOUS_STATE_DIR'] as const;
   const saved = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
@@ -91,7 +93,7 @@ test('shipped policies route live jobs using registry facts without consuming wa
       meta: { roles: ['test'], health: 'healthy', registryHealth: 'ready', ...usernsEvidence(host === supported) },
     } })), process.env.RESOURCE_FACTS_LEDGER);
     resetResourceFactsCache();
-    for (const kind of ['sim-scene', 'e4-evidence', 'pr-facts']) {
+    {
       const state = join(root, kind);
       const store = liveDeskStore(state);
       const params: Record<string, string> = kind === 'sim-scene' ? { world: 'graph', scene: 'SIM-ISOLATION-CAPABILITY-ROUTING', pr: '1', head }
@@ -111,7 +113,7 @@ test('shipped policies route live jobs using registry facts without consuming wa
         expect(empty.launched).toEqual([]);
         if (kind === 'e4-evidence') {
           expect(empty.capabilityWaiting).toBeUndefined();
-          expect(empty.waiting).toEqual([{ key: job.key, kind, why: 'no room hosts, minim5 seats unread, msb1 seats unread' }]);
+          expect(empty.waiting).toEqual([{ key: job.key, kind, lane: 'test-run', why: 'no room hosts, minim5 seats unread, msb1 seats unread' }]);
         } else expect(empty.capabilityWaiting?.[0]?.why).toContain('capability:userns');
         const missing = dispatch([DEFAULT_HOSTS.find((host) => host.host !== unsupported && host.host !== supported)!.host]);
         expect(missing.launched).toEqual([]);
@@ -132,10 +134,10 @@ test('shipped policies route live jobs using registry facts without consuming wa
   }
 });
 
-test('registered scene runs through both engines', async () => {
+for (const seed of [1, 2, 3]) test(seed === 1 ? 'registered scene runs through both engines' : `registered scene runs through both engines (seed ${seed})`, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'sim-routing-scene-'));
   try {
-    for (const seed of [1, 2, 3]) {
+    {
       const output = await runSimWorldPackInProcess({ world: 'graph', packRoot: SIM_WORLD_PACK_ROOT,
         only: 'SIM-ISOLATION-CAPABILITY-ROUTING', seed, engine: 'both',
         expectFile: join(SIM_WORLD_PACK_ROOT, 'expect/graph/sim-isolation-capability-routing.json'), expectBaseFile: null, runDir: join(dir, String(seed)) });

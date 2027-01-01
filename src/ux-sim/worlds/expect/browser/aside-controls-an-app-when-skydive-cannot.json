@@ -4,7 +4,7 @@
     "browser/ASIDE-CONTROLS-AN-APP-WHEN-SKYDIVE-CANNOT": {
       "expect": "green",
       "greenSince": "2026-12-27",
-      "reason": "Partial: the Aside graph provider refuses empty answers; app handoff, prerequisites, sensitive stops and stop key remain unproved."
+      "reason": "App continuation must satisfy the scene, including consent and safety stops."
     }
   }
 }

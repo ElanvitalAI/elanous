@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: FAIL-NEVER-HIDDEN-BY-RECEIPT
+    module: src/ux-sim/sim-world/land/FAIL-NEVER-HIDDEN-BY-RECEIPT.ts

@@ -41,12 +41,16 @@ import {
   type SplitModeStorage,
 } from '../../../../../src/design/browser-split';
 
+import { X } from 'lucide-react';
+import { browserShelf, useKeptDrawing, type DrawingShelf } from '../../lib/design/kept-drawing';
+import { placeOf } from '../../../../../src/design/drawing-notes';
 import { changeLayerNote, exportDesignFrame, requestDesignEdit, rereadDesignLayer, undoDesignBoard, type DesignApplyClient, type DesignNoteRequest } from '../../lib/design/design-boards-client';
 
 import { applyProposedEdits, parseProposal, type ProposedEdit } from '../../../../../src/design/propose-edit';
 import { screenWords, useKorean, useWords } from '../../lib/screen-words';
 import { DesignApplyCard } from './DesignApplyCard';
 import { DesignPictureBrush } from './DesignPictureBrush';
+import { RemovedTargetNotes } from './RemovedTargetNotes';
 import {
   designBrowserTarget, designBrowserTargets, designLayerForBrowserPick, readDesignBrowserLayout,
 } from '../../../../desktop/src/design/live-preview';
@@ -64,6 +68,8 @@ export interface DesignCanvasEditorProps {
   now?: () => string;
   /** ED5: where the view (canvas only · side by side · browser only) is remembered. Default: the page's localStorage. */
   storage?: SplitModeStorage | null;
+  /** Where a drawing that is not saved yet is kept. Default: the store of this browser. */
+  shelf?: DrawingShelf | null;
   /** ED5: the Elanous browser beside the canvas. Absent = the browser views say it is not connected. */
   browser?: DesignBrowserBridge;
 }
@@ -127,7 +133,7 @@ function firstLayerId(layers: readonly DesignLayer[]): string | null {
   return layers[0]?.id ?? null;
 }
 
-export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, applyClient, storage, browser }: DesignCanvasEditorProps) {
+export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, applyClient, storage, browser, shelf }: DesignCanvasEditorProps) {
   const [board, setBoard] = useState<DesignBoard>(initialBoard);
   const modeStorage = storage === undefined ? pageStorage() : storage;
   const { id: boardId, projectId } = initialBoard;
@@ -216,6 +222,12 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
     return () => { imageRead.current++; };
   }, [initialBoard]);
 
+  const [ownShelf] = useState(() => (shelf === undefined ? browserShelf() : shelf));
+  const kept = useKeptDrawing({
+    saved: initialBoard, board, unsaved: saveState === 'dirty' || saveState === 'saving' || saveState === 'error', stored: saveState === 'saved', shelf: ownShelf,
+    show: (next, edited) => { saverRef.current!.noteEdit(); boardRef.current = next; setBoard(next); setRefusal(null); setProposal(null); setSaveState(edited ? 'dirty' : 'clean'); },
+  });
+
   // Another frame (or a selection that no longer exists in it) → select that frame's first layer.
   const selectedInFrame = frame && selectedId ? findDesignLayer(frame.layers, selectedId) : null;
   useEffect(() => {
@@ -280,6 +292,7 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
     return (
       <div data-el="design.canvas.missing" role="status" className="p-6 text-sm text-muted-foreground">
         {t('Frame not found ({id})', { id: frameId })}
+        <RemovedTargetNotes board={board} />
       </div>
     );
   }
@@ -310,7 +323,7 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
     setImageError('');
     if (!file || !layer || layer.kind !== 'image') return;
     if (file.type !== 'image/png' || file.size === 0 || file.size > DESIGN_IMAGE_MAX_BYTES) {
-      setImageError('Choose a PNG image no larger than 4 MiB.');
+      setImageError('Choose a PNG image no larger than 8 MB.');
       return;
     }
     const targetBoard = board.id, targetFrame = frame.id, targetLayer = layer.id;
@@ -429,6 +442,11 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
   return (
     <div className="flex h-full min-h-[480px] flex-col"
       data-design-browser-selectors={shows.browser ? JSON.stringify(browserSelectors) : undefined}>
+    {kept.state && <div role="status" data-el="design.canvas.kept" data-state={kept.state} className="flex flex-wrap items-center gap-2 border-t border-border bg-accent px-4 py-1.5 text-sm">
+      <span className="min-w-0 flex-1">{t(kept.state === 'back' ? 'Your unsaved drawing is back.' : kept.state === 'aside' ? 'This is the last saved drawing.' : 'There is an unsaved drawing. The saved one changed after it.')}</span>
+      <button type="button" data-el="design.canvas.kept.swap" onClick={kept.swap} className="rounded-md border border-border bg-background px-2 py-0.5 text-xs hover:bg-muted">{t(kept.state === 'back' ? 'Back to the last saved one' : 'Show the unsaved one')}</button>
+      <button type="button" data-el="design.canvas.kept.close" title={t('Close')} aria-label={t('Close')} onClick={kept.dismiss} className="rounded-md p-1 hover:bg-muted"><X className="h-4 w-4" aria-hidden /></button>
+    </div>}
     <div role="group" aria-label={t('View')} data-el="design.canvas.view" className="flex flex-wrap items-center gap-2 border-t border-border px-4 py-2">
       {DESIGN_SPLIT_MODES.map((m) => (
         <button key={m} type="button" data-el={`design.canvas.view.${m}`} aria-pressed={mode === m} onClick={() => setMode(m)}
@@ -480,8 +498,8 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
           <button type="button" data-el="design.note.add" disabled={chatBusy || !layer || (saveState !== 'clean' && saveState !== 'saved')} onClick={() => { if (layer) void changeNote({ action: 'add-layer-note', frameId, layerId: layer.id, text: chatInput.current?.value ?? '' }); }} className="rounded border border-border px-2 py-1">Save note on selected layer</button>
           <div className="flex items-center gap-2"><label htmlFor="design-note-moment">Moment (seconds)</label><input id="design-note-moment" data-el="design.note.moment" ref={momentInput} type="number" min="0" step="0.1" className="w-20 border border-border bg-background p-1" /><button type="button" data-el="design.note.add-moment" disabled={chatBusy || (saveState !== 'clean' && saveState !== 'saved')} onClick={() => void changeNote({ action: 'add-moment-note', momentSeconds: Number(momentInput.current?.value), text: chatInput.current?.value ?? '' })} className="rounded border border-border px-2 py-1">Save note at moment</button></div>
           <button type="button" data-el="design.note.all" disabled={chatBusy || (saveState !== 'clean' && saveState !== 'saved') || ![...(board.layerNotes ?? []), ...(board.momentNotes ?? [])].some(note => note.status === 'open')} onClick={() => void changeNote({ action: 'execute-all-notes' })} className="rounded border border-border px-2 py-1">Do all notes</button>
-          {(board.layerNotes ?? []).filter(note => note.frameId === frameId && note.status === 'open').map(note => <div key={note.id} data-el="design.note.open"><span>{note.text}</span> <span>({note.layerId})</span> {note.failureReason && <span role="alert">Failed: {note.failureReason}</span>} <button type="button" disabled={chatBusy || (saveState !== 'clean' && saveState !== 'saved')} onClick={() => void changeNote({ action: 'execute-layer-note', noteId: note.id })} className="rounded border border-border px-2 py-1">Do note</button></div>)}
-          {(board.momentNotes ?? []).map(note => <div key={note.id} data-el="design.note.open"><span>{note.text}</span> <span>(moment {note.momentSeconds}s · {note.status})</span> {note.failureReason && <span role="alert">Failed: {note.failureReason}</span>} <button type="button" disabled={chatBusy || (saveState !== 'clean' && saveState !== 'saved')} onClick={() => void changeNote({ action: 'change-moment-note', noteId: note.id, text: chatInput.current?.value ?? '' })} className="rounded border border-border px-2 py-1">Replace note with text above</button> {note.status === 'open' && <button type="button" disabled={chatBusy || (saveState !== 'clean' && saveState !== 'saved')} onClick={() => void changeNote({ action: 'execute-moment-note', noteId: note.id })} className="rounded border border-border px-2 py-1">Do note</button>}</div>)}
+          {(board.layerNotes ?? []).filter(note => (note.frameId === frameId || !placeOf(board.frames, note)) && note.status === 'open').map(note => <div key={note.id} data-el="design.note.open"><span>{note.text}</span> <span>({note.layerId})</span> {!placeOf(board.frames, note) && <span>{t('Layer was removed.')}</span>} {note.failureReason && <span role="alert">Failed: {note.failureReason}</span>} <button type="button" disabled={chatBusy || (saveState !== 'clean' && saveState !== 'saved')} onClick={() => void changeNote({ action: 'execute-layer-note', noteId: note.id })} className="rounded border border-border px-2 py-1">Do note</button></div>)}
+          {(board.momentNotes ?? []).map(note => <div key={note.id} data-el="design.note.open"><span>{note.text}</span> <span>(moment {note.momentSeconds}s · {note.status})</span> {!board.timeline?.cuts.some(cut => cut.id === note.cutId) && note.status === 'open' && <span>{t('Cut was removed.')}</span>} {note.failureReason && <span role="alert">Failed: {note.failureReason}</span>} <button type="button" disabled={chatBusy || (saveState !== 'clean' && saveState !== 'saved')} onClick={() => void changeNote({ action: 'change-moment-note', noteId: note.id, text: chatInput.current?.value ?? '' })} className="rounded border border-border px-2 py-1">Replace note with text above</button> {note.status === 'open' && <button type="button" disabled={chatBusy || (saveState !== 'clean' && saveState !== 'saved')} onClick={() => void changeNote({ action: 'execute-moment-note', noteId: note.id })} className="rounded border border-border px-2 py-1">Do note</button>}</div>)}
           {noteResult.length > 0 && <div data-el="design.note.result" role="status">{noteResult.map((line, index) => <p key={`${index}:${line}`}>Before → after: {line}</p>)}</div>}
           {chatNote && <p role="alert">{editTroubleWords(chatNote, korean)}</p>}
           <button type="button" data-el="design.chat.undo" disabled={saveState === 'dirty' || saveState === 'saving'} onClick={() => void undoSaved()} className="rounded border border-border px-2 py-1 disabled:opacity-50">{t('Undo the last change')}</button>
@@ -498,7 +516,7 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
         {layer ? (
           <>
             {layer.kind === 'image' && <div className="space-y-1">
-              <label htmlFor="design-canvas-image">Picture (PNG, up to 4 MiB)</label>
+              <label htmlFor="design-canvas-image">Picture (PNG, up to 8 MB)</label>
               <input id="design-canvas-image" data-el="design.canvas.image" type="file" accept="image/png" onChange={(event) => { chooseImage(event.currentTarget.files?.[0]); event.currentTarget.value = ''; }} />
               {imageError && <p role="alert">{imageError}</p>}
               {layer.imageSrc && <DesignPictureBrush key={`${board.id}:${frame.id}:${layer.id}:${layer.imageSrc}`} source={layer.imageSrc} client={applyClient} onEdited={(image, original) => {
@@ -522,6 +540,15 @@ export function DesignCanvasEditor({ board: initialBoard, frameId, onSave, now, 
                   : 'Buttons are not images and cannot be painted. Use Text content, Fill, Text color and Corners below to change them.'}
               </p>
             )}
+            {layer.kind === 'image' && <DesignPictureBrush key={layer.id} image={layer.imageData} client={applyClient} onChange={(before, after) => {
+              const current = boardRef.current;
+              const currentFrame = current.frames.find(f => f.id === frameId);
+              const currentLayer = currentFrame && findDesignLayer(currentFrame.layers, layer.id);
+              if (!currentLayer || currentLayer.imageData !== before) return;
+              const replace = (layers: readonly DesignLayer[]): readonly DesignLayer[] => layers.map(item => item.id === layer.id ? { ...item, imageData: after } : item.children ? { ...item, children: replace(item.children) } : item);
+              const next = { ...current, updatedAt: now?.() ?? new Date().toISOString(), frames: current.frames.map(f => f.id === frameId ? { ...f, layers: replace(f.layers) } : f) };
+              saverRef.current!.noteEdit(); boardRef.current = next; setBoard(next); setSaveState('dirty');
+            }} />}
             {FIELDS.map(({ prop, label, placeholder }) => {
               const text = layerStyleFieldText(board, layer, prop);
               return (
@@ -770,9 +797,11 @@ function PreviewLayer({ board, layer, selectedId, onSelect, pins }: {
   const paint = layerPaint(board, layer);
   let body: ReactNode = null;
   if (layer.kind === 'image' && layer.imageSrc) {
-    body = <img src={layer.imageSrc} alt={layer.name} style={{ display: 'block', maxWidth: '100%', height: 'auto' }} />;
+    body = <img src={layer.imageSrc} alt={layer.name} style={{ display: 'block', maxWidth: '100%', height: 'auto', opacity: layer.style?.opacity, mixBlendMode: layer.style?.blend }} />;
   } else if (layer.children?.length) {
     body = layer.children.map((c) => <PreviewLayer key={c.id} board={board} layer={c} selectedId={selectedId} onSelect={onSelect} pins={pins} />);
+  } else if (layer.kind === 'image' && layer.imageData) {
+    body = <img src={layer.imageData} alt={layer.name} style={{ maxWidth: '100%', height: 'auto', opacity: layer.style?.opacity, mixBlendMode: layer.style?.blend }} />;
   } else if (paint.text !== null) {
     body = paint.text;
   }

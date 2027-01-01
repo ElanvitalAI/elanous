@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-55703-PROOF": {
+      "expect": "green",
+      "reason": "The real refusal scenario and landing tick reject missing, stale, conflicting and red receipts and admit a synthetic green receipt for the matching head once.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

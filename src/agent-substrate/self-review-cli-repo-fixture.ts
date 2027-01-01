@@ -108,6 +108,7 @@ export function harness(o: {
     print: (t) => out.push(t),
     now: () => (clock += 25),
     envModel: () => REVIEW_FIXTURE_MODEL,
+    cpuMs: () => 0,
     lookupPrGoalAcceptance: () => ({ goalLoaded: false, acceptanceChars: 0 }),
   };
   return { deps, emitted, sinks, out, errs, phaseIntents, reviewInputs, reviewLlms, apiLlm, apiModels, apiOptions, acpLlms, acpLlmOpts, made: () => ({ api: apiLlmMade, acp: acpLlmMade }) };

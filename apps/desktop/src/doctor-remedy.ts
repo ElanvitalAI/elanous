@@ -11,8 +11,9 @@
 import { createHash, createPublicKey, verify } from 'node:crypto';
 import { closeSync, copyFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { Readable, Transform } from 'node:stream';
+import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { clearPartials, downloadPart, noRoom, PartMismatch, type PartialPolicy } from './part-download.js';
 import repairPolicyPack from '../../../graphs/policies/doctor-remedy.yaml';
 
 export interface RepairMirror { id: string; base: string }
@@ -23,6 +24,10 @@ export interface RepairPolicy {
   connectTimeoutMs: number;
   manifestTimeoutMs: number;
   partTimeoutMs: number;
+  /** A download that brings nothing for this long is over. Absent = only the whole time counts. */
+  partStallMs?: number;
+  /** A cut download goes on from what it has (part-download.ts). */
+  partial: PartialPolicy;
   manifestMaxBytes: number;
   trustedKeys: { kid: string; spki: string }[];
   symptoms: Record<string, string>;
@@ -58,6 +63,7 @@ export function parseRepairPolicy(pack: unknown): RepairPolicy {
   const keys = p.trusted_keys as { kid: string; spki: string }[];
   if (!Array.isArray(keys) || !keys.length || keys.some((k) => !/^[0-9a-f]{64}$/.test(k?.kid ?? '') || !k.spki)) throw new Error('doctor_remedy.trusted_keys');
   const kit = p.kit as { extension: string; magic: string };
+  const partial = (k: string) => { const v = (p.partial as Record<string, unknown> | undefined)?.[k]; if (typeof v !== 'number' || !(v > 0)) throw new Error(`doctor_remedy.partial.${k}`); return v; };
   const catalog: Record<string, RemedyEntry> = {};
   for (const [symptom, raw] of Object.entries((p.catalog ?? {}) as Record<string, { title?: unknown; remedies?: unknown }>)) {
     if (!/^[A-Z][A-Z0-9_]{2,63}$/.test(symptom) || typeof raw?.title !== 'string' || !Array.isArray(raw.remedies)
@@ -66,7 +72,8 @@ export function parseRepairPolicy(pack: unknown): RepairPolicy {
   }
   return {
     mirrors: [...mirrors, ...replicas], manifestName: str('manifest_name'), partName: str('part_name'),
-    connectTimeoutMs: num('connect_timeout_ms'), manifestTimeoutMs: num('manifest_timeout_ms'), partTimeoutMs: num('part_timeout_ms'),
+    connectTimeoutMs: num('connect_timeout_ms'), manifestTimeoutMs: num('manifest_timeout_ms'), partTimeoutMs: num('part_timeout_ms'), ...(p.part_stall_ms === undefined ? {} : { partStallMs: num('part_stall_ms') }),
+    partial: { flushBytes: partial('flush_bytes'), flushMs: partial('flush_ms'), staleMs: partial('stale_ms'), keepMs: partial('keep_ms'), leftoverMs: partial('leftover_ms') },
     manifestMaxBytes: num('manifest_max_bytes'), trustedKeys: keys, symptoms: (p.symptoms ?? {}) as Record<string, string>,
     kit: { extension: kit?.extension ?? '.elanous-kit', magic: kit?.magic ?? 'ELANOUS-KIT 1' },
     storeDir: str('store_dir'), keepGenerations: Math.max(1, num('keep_generations')),
@@ -101,7 +108,7 @@ export interface RepairManifest { v: 1; kid: string; sequence: number; published
 export type RepairCode =
   | 'REPAIR_MANIFEST_UNREACHABLE' | 'REPAIR_MANIFEST_INVALID' | 'REPAIR_MANIFEST_UNTRUSTED'
   | 'REPAIR_PART_NOT_LISTED' | 'REPAIR_PART_UNREACHABLE' | 'REPAIR_PART_HASH_MISMATCH'
-  | 'REPAIR_KIT_INVALID' | 'REPAIR_KIT_UNTRUSTED' | 'REPAIR_KIT_HASH_MISMATCH' | 'REPAIR_MANIFEST_ROLLBACK';
+  | 'REPAIR_KIT_INVALID' | 'REPAIR_KIT_UNTRUSTED' | 'REPAIR_KIT_HASH_MISMATCH' | 'REPAIR_MANIFEST_ROLLBACK' | 'REPAIR_DISK_FULL';
 
 export class RepairError extends Error {
   constructor(readonly code: RepairCode, message: string) { super(`${code}: ${message}`); }
@@ -348,17 +355,17 @@ export function storeKeepSet(store: string, found: string, keepGenerations: numb
 
 // ── mirrors ─────────────────────────────────────────────────────────────────────
 
-export type FetchLike = (url: string, init?: { signal?: AbortSignal; redirect?: 'follow' }) => Promise<Response>;
+export type FetchLike = (url: string, init?: { signal?: AbortSignal; redirect?: 'follow'; headers?: Record<string, string> }) => Promise<Response>;
 
 /** Response headers within the connect timeout (a black-holing proxy fails fast), the body within `bodyMs`. */
-async function open(fetchImpl: FetchLike, url: string, connectMs: number, bodyMs: number): Promise<{ res: Response; done: () => void }> {
+async function open(fetchImpl: FetchLike, url: string, connectMs: number, bodyMs: number, headers?: Record<string, string>): Promise<{ res: Response; done: () => void }> {
   const ac = new AbortController();
   const connect = setTimeout(() => ac.abort(), connectMs);
   const body = setTimeout(() => ac.abort(), bodyMs);
   try {
-    const res = await fetchImpl(url, { signal: ac.signal, redirect: 'follow' });
+    const res = await fetchImpl(url, { signal: ac.signal, redirect: 'follow', ...(headers ? { headers } : {}) });
     clearTimeout(connect);
-    if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok || !res.body) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
     return { res, done: () => clearTimeout(body) };
   } catch (error) {
     clearTimeout(connect); clearTimeout(body);
@@ -366,22 +373,15 @@ async function open(fetchImpl: FetchLike, url: string, connectMs: number, bodyMs
   }
 }
 
-/** Stream a part to the store, hashing on the way; a wrong size or hash leaves nothing behind. */
-async function download(res: Response, dest: string, part: RepairPart): Promise<void> {
-  mkdirSync(join(dest, '..'), { recursive: true });
-  const tmp = tmpBeside(dest);
-  const h = createHash('sha256');
-  let size = 0;
-  const tap = new Transform({ transform(chunk: Buffer, _e, cb) {
-    size += chunk.length;
-    if (size > part.size) { cb(new RepairError('REPAIR_PART_HASH_MISMATCH', 'larger than listed')); return; }
-    h.update(chunk); cb(null, chunk);
-  } });
-  try {
-    await pipeline(Readable.fromWeb(res.body as never), tap, createWriteStream(tmp));
-    if (size !== part.size || h.digest('hex') !== part.sha256) throw new RepairError('REPAIR_PART_HASH_MISMATCH', `${part.name} from mirror`);
-    renameSync(tmp, dest);
-  } catch (error) { rmSync(tmp, { force: true }); throw error; }
+/** Does any place the parts come from answer? Any answer counts: a refused file is not a missing internet. */
+export async function anyMirrorAnswers(fetchImpl: FetchLike, policy: RepairPolicy = repairPolicy()): Promise<boolean> {
+  const asked = orderMirrors(policy).map(async (m) => {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), policy.connectTimeoutMs); // wait-reason: a blocked place never answers
+    try { const res = await fetchImpl(m.base + policy.manifestName, { signal: ac.signal, redirect: 'follow' }); void res.body?.cancel().catch(() => undefined); }
+    finally { clearTimeout(timer); }
+  });
+  return Promise.any(asked).then(() => true, () => false);
 }
 
 export interface FindDeps { store: string; fetchImpl?: FetchLike; policy?: RepairPolicy; onLine?: (line: string) => void; openMirrors?: readonly string[] }
@@ -393,6 +393,7 @@ export type FindResult =
 export async function findPart(q: PartQuery, deps: FindDeps): Promise<FindResult> {
   const policy = deps.policy ?? repairPolicy();
   const line = deps.onLine ?? (() => undefined);
+  clearPartials(deps.store, policy.partial);
   const have = await storedPart(deps.store, q, policy);
   if (have && !q.match?.input_sha256) { line(`[repair] ${q.symptom}: ${have.part.name} from the PC's verified store`); return { ok: true, ...have, from: 'store' }; }
   const fetchImpl = deps.fetchImpl ?? (globalThis.fetch as unknown as FetchLike);
@@ -430,16 +431,17 @@ export async function findPart(q: PartQuery, deps: FindDeps): Promise<FindResult
     const dest = partPath(deps.store, part);
     try {
       line(`[repair] ${q.symptom}: downloading ${part.name} (${Math.round(part.size / 1048576)} MB) from ${mirror.id}`);
-      const { res, done } = await open(fetchImpl, mirror.base + policy.partName.replace('{sha256}', part.sha256).replace('{name}', part.name),
-        policy.connectTimeoutMs, policy.partTimeoutMs);
-      try { await download(res, dest, part); } finally { done(); }
+      const url = mirror.base + policy.partName.replace('{sha256}', part.sha256).replace('{name}', part.name);
+      await downloadPart({ dest, size: part.size, sha256: part.sha256, mirror: mirror.id, policy: policy.partial, stallMs: policy.partStallMs,
+        get: (headers) => open(fetchImpl, url, policy.connectTimeoutMs, policy.partTimeoutMs, headers), onLine: (l) => line(`[repair] ${q.symptom}: ${l}`) });
       commitManifest(deps.store, manifest);
       line(`[repair] ${q.symptom}: ${part.name} verified (sha256 ${part.sha256.slice(0, 12)}…) from ${mirror.id}`);
       return { ok: true, path: dest, part, from: mirror.id };
     } catch (error) {
-      const code = error instanceof RepairError ? error.code : 'REPAIR_PART_UNREACHABLE';
+      const code = error instanceof RepairError ? error.code : noRoom(error) ? 'REPAIR_DISK_FULL' : error instanceof PartMismatch ? 'REPAIR_PART_HASH_MISMATCH' : 'REPAIR_PART_UNREACHABLE';
       tried.push({ mirror: mirror.id, code, detail: String((error as Error)?.message ?? error).slice(0, 160) });
       line(`[repair] ${mirror.id}: ${code}`);
+      if (code === 'REPAIR_DISK_FULL') return { ok: false, code, tried }; // no other mirror helps
     }
   }
   if (have && !checkedManifest) { line(`[repair] ${q.symptom}: ${have.part.name} from the PC's verified store`); return { ok: true, ...have, from: 'store' }; }

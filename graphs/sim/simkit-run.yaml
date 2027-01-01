@@ -31,6 +31,6 @@ nodes:
 edges:
   - { from: setup, on: outcome, map: { ok: run, fail: failed } }
   - { from: run, on: outcome, map: { ok: verify, fail: release-after-fail } }
-  - { from: verify, on: outcome, map: { green: release, expected-red: release, red: release-after-fail } }
+  - { from: verify, on: outcome, map: { green: release, expected-red: release, red: release-after-fail, not-measured: release-after-fail } }
   - { from: release, on: outcome, map: { ok: done, fail: failed } }
   - { from: release-after-fail, on: outcome, map: { ok: failed, fail: failed } }

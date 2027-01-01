@@ -13,7 +13,7 @@ import * as placement from './placement.js';
 import { resetResourceFactsCache } from '../resource-facts/index.js';
 import { liveWriteRows } from '../host-readiness/live.js';
 import { submit } from './index.js';
-import { capacityLedgerPath, deskRoot, liveDeskStore, liveDispatch, loadJobKinds } from './live.js';
+import { capacityLedgerPath, deskRoot, liveDeskStore, liveDispatch, liveDispatchRoom, loadJobKinds } from './live.js';
 
 test('live dispatch narrows host_registry jobs using the world registry', () => {
   const root = mkdtempSync(join(tmpdir(), 'desk-world-registry-'));
@@ -89,6 +89,18 @@ test('live dispatch narrows host_registry jobs using the world registry', () => 
     else process.env.ELANOUS_STATE_DIR = previousState;
     if (previousLedger === undefined) delete process.env.RESOURCE_FACTS_LEDGER;
     else process.env.RESOURCE_FACTS_LEDGER = previousLedger;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('live dispatch passes its own state root to the placement gate', () => {
+  const root = mkdtempSync(join(tmpdir(), 'desk-placement-root-'));
+  const place = spyOn(placement, 'gatePlacement').mockImplementation(() => () => []);
+  try {
+    liveDispatchRoom(root, Date.now());
+    expect(place.mock.calls[0]?.[2]).toBe(root);
+  } finally {
+    place.mockRestore();
     rmSync(root, { recursive: true, force: true });
   }
 });

@@ -6,6 +6,9 @@ import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { act } from 'react';
 import { parseHTML } from 'linkedom';
 import type { DesignDirectionView } from '@/nexus/client';
+import { DESIGN_SYSTEM_NAMES_KO } from '@/lib/words/design-system-names';
+import { DESIGN_SYSTEMS_KO } from '@/lib/words/design-systems';
+import { listAllDesignDirections } from '../../../../../src/design/design-directions';
 
 const originalWindow = globalThis.window;
 const originalDocument = globalThis.document;
@@ -137,4 +140,11 @@ test('while one pick is in flight every Select waits', async () => {
   const buttons = [...host.querySelectorAll('button')] as HTMLButtonElement[];
   expect(buttons.every((b) => b.disabled)).toBe(true);
   expect(host.querySelector('[data-direction="paper"] button')!.textContent).toBe('Selecting…');
+});
+
+test('every ready design system has its name and its line in Korean', async () => {
+  const systems = listAllDesignDirections({ librarySystemsDir: '/nowhere' }).filter((d) => d.source === 'design-system');
+  expect(systems.length).not.toBe(0);
+  expect(systems.filter((d) => !DESIGN_SYSTEM_NAMES_KO[d.label]).map((d) => d.label)).toEqual(['Shadcn', 'Tom Modern Design']); // names of a product and of a person
+  expect(systems.filter((d) => !DESIGN_SYSTEMS_KO[d.mood]).map((d) => d.mood)).toEqual([]);
 });

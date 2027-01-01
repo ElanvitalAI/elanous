@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CHEAP-CHECK-STAGE": {
+      "expect": "green",
+      "reason": "The installed stage table measures cheap-check waiting and its oldest age.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

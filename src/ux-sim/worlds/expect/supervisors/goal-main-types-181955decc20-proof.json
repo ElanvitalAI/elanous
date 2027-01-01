@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-181955DECC20-PROOF": {
+      "expect": "green",
+      "reason": "MAIN-TYPES-181955DECC20: apps-cost-on-card-rest-e1.ts typechecks cleanly and its scenario passes.",
+      "greenSince": "2027-01-01 MAIN-TYPES-181955DECC20"
+    }
+  }
+}

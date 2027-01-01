@@ -15,6 +15,7 @@ import { probeTickHosts } from '../kit/resource-facts/availability-pulse.js';
 import type { HostProbe } from './hosts.js';
 import { tickHasTime } from '../kit/tick-clock/index.js';
 import { resourceFacts, sanitizeHosts } from '../kit/resource-facts/index.js';
+import { recordHostDispatch } from '../kit/resource-facts/host-spread.js';
 import { liveHandScaleHosts } from '../kit/hand-pool-scale/live.js';
 import { reachableForSweep } from '../kit/resource-facts/route.js';
 import { runShell, reapHostGitLocks, auditReap, killExact, recentReaps, withReapLock, listProcs, readLocalRegistry, remoteRegistry, type Proc, type Registration } from '../kit/reap/index.js';
@@ -103,7 +104,14 @@ export function guardianLive(now: Date = new Date(), pulseProbes?: readonly Host
     browserShell: runShell,
     reapGitLocks: host => reapHostGitLocks(host, stateRoot, GUARDIAN_SEAT, true),
     kill: (host, cands) => killExact(host, cands),
-    writeRoute: (route) => { try { mkdirSync(dirname(routePath(stateRoot)), { recursive: true }); writeFileSync(routePath(stateRoot), JSON.stringify(route)); } catch { /* fail-open */ } },
+    writeRoute: (route) => {
+      const nowMs = Date.parse(route.at);
+      if (route.host && (!Number.isFinite(nowMs) || !recordHostDispatch(route.host, 'guardian-route', { stateRoot, nowMs }))) {
+        throw new Error('host selection could not be recorded');
+      }
+      mkdirSync(dirname(routePath(stateRoot)), { recursive: true });
+      writeFileSync(routePath(stateRoot), JSON.stringify(route));
+    },
     // CONTEXT-BUS-FEDERATION ③ — graphs/loop-agents/guardian/agent.yaml declares `bus-post` (notices: status): the 30-min
     // status digest goes to the L0's bus space as one status item (kit/bus-post); proposals and escalations stay mail.
     post: (require('../kit/bus-post/index.js') as typeof import('../kit/bus-post/index.js')).liveBusNoticePort(GUARDIAN_ID, GUARDIAN_SEAT, (key: string, to: string, body: string, kind = 'request'): number | null => {

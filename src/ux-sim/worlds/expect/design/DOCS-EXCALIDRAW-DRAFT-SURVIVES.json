@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-EXCALIDRAW-DRAFT-SURVIVES": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The shipped page with the real drawing package over the real route: three strokes that were not saved when the app went away are offered again and «go on» puts all three into the file; over a file that was changed meanwhile they become a file of their own; after a saving nothing is offered. The wire, the storage of the browser and the canvas are played."
+    }
+  }
+}

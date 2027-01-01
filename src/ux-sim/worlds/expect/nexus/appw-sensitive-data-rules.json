@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPW-SENSITIVE-DATA-RULES": {
+      "expect": "green",
+      "reason": "Public sensitive local planning is refused with a reason in provider evidence; personal data duties remain incomplete.",
+      "greenSince": "APPW-SENSITIVE-DATA-RULES"
+    }
+  }
+}

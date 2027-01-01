@@ -152,8 +152,17 @@ export function winNativeCaps(source: PolicySource = {}): WinNativeCap[] {
   }
 }
 
-export function capsRows(caps: readonly WinNativeCap[]) {
+export type WinNativeCapRow = Pick<WinNativeCap, 'id' | 'status' | 'evidence' | 'unlock'>;
+
+export function capsRows(caps: readonly WinNativeCap[]): WinNativeCapRow[] {
   return caps.map(({ id, status, evidence, unlock }) => ({ id, status, evidence, unlock }));
+}
+
+/** A limited native capability is still a successful native result when WSL is not required. */
+export function nativeSuccessRows(caps: readonly WinNativeCap[]): WinNativeCapRow[] {
+  return caps.map(({ id, status, evidence, unlock }) => ({
+    id, status: status === 'limited' ? 'ok' : status, evidence, unlock,
+  }));
 }
 
 export function needsWslRoutes(caps: readonly WinNativeCap[]): string[] {

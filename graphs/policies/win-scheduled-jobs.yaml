@@ -1,0 +1,3 @@
+# A scheduled Windows job keeps the answer of its last run for schedule.list. A longer answer is left out and told as such.
+version: 1
+answer_bytes: 262144

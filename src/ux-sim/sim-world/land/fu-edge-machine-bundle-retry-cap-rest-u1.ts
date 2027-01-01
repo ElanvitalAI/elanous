@@ -26,6 +26,7 @@ const cli = async (root: string) => {
 const age = (path: string) => {
   const rows = readFileSync(path, 'utf8').trim().split('\n').map(line => JSON.parse(line));
   for (const row of rows) row.at = '2020-01-01T00:00:00.000Z';
+  // ps1-encoding: not-ps1 fixture attempt journal JSONL
   writeFileSync(path, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
 };
 
@@ -40,6 +41,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const db = new Database(join(root, 'land-graph', 'machine-bundles.sqlite'));
     db.run('UPDATE items SET dirty=0'); db.close();
     const adapter = join(root, 'machine-bundle-run'), calls = join(root, 'calls');
+    // ps1-encoding: not-ps1 fixture POSIX adapter executable
     writeFileSync(adapter, `#!/bin/sh\necho attempt >> '${calls}'\necho '{}'\n`); chmodSync(adapter, 0o755);
     const journal = join(root, 'land-graph', 'machine-adapter-attempts.jsonl');
     const outputs: string[] = [];
@@ -82,6 +84,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const raceDb = new Database(join(raceRoot, 'land-graph', 'machine-bundles.sqlite'));
     raceDb.run('UPDATE items SET dirty=0'); raceDb.close();
     const raceCalls = join(raceRoot, 'calls');
+    // ps1-encoding: not-ps1 fixture POSIX adapter executable
     writeFileSync(join(raceRoot, 'machine-bundle-run'), `#!/bin/sh\nsleep 1\necho attempt >> '${raceCalls}'\necho '{}'\n`);
     chmodSync(join(raceRoot, 'machine-bundle-run'), 0o755);
     const [raceA, raceB] = await Promise.all([cli(raceRoot), cli(raceRoot)]);
@@ -95,6 +98,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     unreadDb.run('UPDATE items SET dirty=0'); unreadDb.close();
     mkdirSync(adapterJournal(unreadRoot), { recursive: true });
     const unreadAdapterCalls = join(unreadRoot, 'adapter-started');
+    // ps1-encoding: not-ps1 fixture POSIX adapter executable
     writeFileSync(join(unreadRoot, 'machine-bundle-run'), `#!/bin/sh\necho started >> '${unreadAdapterCalls}'\necho '{}'\n`);
     chmodSync(join(unreadRoot, 'machine-bundle-run'), 0o755);
     assert.equal(await cli(unreadRoot), 'failed', 'unreadable journal must fail closed, never become done');

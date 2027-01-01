@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "rooms/SIX-WAYS-BOTS-IN-A-ROOM-TAKE-SIDES-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The existing debate scene checks alternating turns, a decision and its change condition, Stop preserving the card, and refusal of four bots."
+    }
+  }
+}

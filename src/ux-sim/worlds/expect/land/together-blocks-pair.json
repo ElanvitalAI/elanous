@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TOGETHER-BLOCKS-PAIR": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Two PRs passing alone fail together on combined type check; only the culprit PR is ejected."
+    }
+  }
+}

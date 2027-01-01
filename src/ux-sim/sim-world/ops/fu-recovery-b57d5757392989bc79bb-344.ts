@@ -4,7 +4,7 @@
 // - FAIL-STRUCT-67CD20316B0A2508C7EA-717 (#50696): respect goal_deadline_min in organ staleness period (stage-meter 30m)
 // - SHORT-RUNS-OWN-LANE (#52493) / load brake (#52174) / AUDIT-ACTS-ONE-PROCESS (#52469): prevent organ starvation & write audit rows
 // This scene drives catchTick + watchHeal + meterOnce against the reported 2026-12-21T23:48:33.524Z evidence across all three organs.
-import { readFileSync, utimesSync } from 'node:fs';
+import { utimesSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { openTriggerRegistry, readTriggerDecl, registerTrigger } from '../../../loops/trigger-registry.js';
 import { catchTick } from '../../../kit/director-catch/live.js';
@@ -48,6 +48,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         utimesSync(join(root, rel), at, at);
       };
 
+      const woken: string[] = [], repairs: string[] = [];
       const runCatch = (atMs: number) => {
         const iso = new Date(atMs).toISOString();
         touch('land-rail/main-status.json', { head: HEAD, status: 'green', checkedAt: iso }, atMs);
@@ -59,6 +60,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           hosts: () => ['left', 'right'],
           git: args => ({ status: 0, stderr: '', stdout: args[0] === 'rev-parse' ? HEAD : '25' }),
           door: () => ({ rc: 0, out: '' }),
+          surgery: { wake: graph => { woken.push(graph); return true; }, value: () => 'no value is changed here', repair: cell => { repairs.push(cell.id); return cell.id; } },
         });
       };
 
@@ -76,7 +78,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         }
       }
 
-      // 2. At +25m: steward-mail (>24m) fires with exact historical evidence and opens a GUARDIAN restart-tick prescription.
+      // 2. At +25m: steward-mail (>24m) fires with exact historical evidence and WATCH wakes its writer itself.
       const r25 = runCatch(LAST_TICK_MS + 25 * MINUTE);
       ctx.recorder.event('check-25m', { active: r25.result.active });
       if (!r25.result.active.includes(`Organ tick stale:${STEWARD_REF}`)) {
@@ -92,10 +94,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       if (!stewardEp || stewardEp.status !== 'open' || stewardEp.owner !== 'GUARDIAN' || stewardEp.evidence !== `last=${LAST_TICK_ISO}`) {
         return simWorldFailure(JSON.stringify(stewardEp), 'Expected open GUARDIAN episode for steward-mail with historical evidence');
       }
-      const rxRows25 = readFileSync(join(root, 'coord-homeostasis/prescriptions.jsonl'), 'utf8')
-        .trim().split('\n').filter(Boolean).map(l => JSON.parse(l) as { agent?: string; action?: string; state?: string });
-      if (!rxRows25.some(r => r.agent === 'steward-mail' && r.action === 'restart-tick' && r.state === 'open')) {
-        return simWorldFailure(JSON.stringify(rxRows25), 'Expected open restart-tick prescription for steward-mail');
+      if (JSON.stringify(woken) !== '["steward-mail"]' || repairs.length !== 1) {
+        return simWorldFailure(JSON.stringify({ woken, repairs }), 'Expected WATCH to wake steward-mail once and to open one lasting repair');
       }
 
       // 3. steward-mail ticks at +26m; at +31m steward-mail closes as verified, stage-meter (>30m) fires, op-landing-auditor stays silent.
@@ -112,10 +112,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       if (heal31?.episodes[`Organ tick stale:${STEWARD_REF}`]?.status !== 'closed') {
         return simWorldFailure(JSON.stringify(heal31?.episodes[`Organ tick stale:${STEWARD_REF}`]), 'Expected steward-mail episode to close after recovery');
       }
-      const rxRows31 = readFileSync(join(root, 'coord-homeostasis/prescriptions.jsonl'), 'utf8')
-        .trim().split('\n').filter(Boolean).map(l => JSON.parse(l) as { agent?: string; state?: string });
-      if (!rxRows31.some(r => r.agent === 'steward-mail' && r.state === 'verified')) {
-        return simWorldFailure(JSON.stringify(rxRows31), 'Expected verified prescription row for steward-mail after recovery');
+      if (woken.filter(graph => graph === 'steward-mail').length !== 1) {
+        return simWorldFailure(JSON.stringify(woken), 'steward-mail was woken again after it had recovered');
       }
       if (!r31.result.active.includes(`Organ tick stale:${STAGE_METER_REF}`)) {
         return simWorldFailure(JSON.stringify(r31.result.active), 'Expected stage-meter Organ tick stale at 31m');

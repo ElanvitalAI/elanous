@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"release/INSTALL-PART-READY-BEFORE-PUBLISH":{"expect":"green","greenSince":"2026-12-30","reason":"The ready folder for a new Windows PC is made while the release waits for its hour and goes out right after publication; without it the release goes on and says so."}}}

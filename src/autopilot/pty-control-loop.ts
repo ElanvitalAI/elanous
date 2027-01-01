@@ -382,13 +382,14 @@ export async function runPtyControlLoop(
   //   *"재개한 스텝은 재관측·재결정한다"* 의 뜻이다). 그러면 소유권이 `lost ↔ owned` 로
   //   플래핑할 때 루프가 `maxSteps` 를 영구 우회해 **무한**이 된다 — 대기 자체는 유한한데
   //   대기의 **횟수**가 무한인 구멍이다. 그래서 재개에 별도 예산을 둔다(같은 크기).
+  const maxResumes = Number.isFinite(maxSteps) ? maxSteps : stuckLimit;
   let ownershipResumes = 0;
   /** 재개를 한 번 소비한다. 예산 초과면 종료 결과를, 아니면 null(계속). */
   const chargeResume = (): PtyControlResult | null => {
     ownershipResumes += 1;
-    if (ownershipResumes <= maxSteps) return null;
-    debug.log('autopilot.control', 'ownership-resume-budget', { step, observed: ownershipResumes, limit: maxSteps });
-    return finish({ kind: 'budget', budget: 'iterations', observed: ownershipResumes, limit: maxSteps }, step);
+    if (ownershipResumes <= maxResumes) return null;
+    debug.log('autopilot.control', 'ownership-resume-budget', { step, observed: ownershipResumes, limit: maxResumes });
+    return finish({ kind: 'budget', budget: 'iterations', observed: ownershipResumes, limit: maxResumes }, step);
   };
   for (; step < maxSteps;) {
     // 전 스텝을 하나의 try 로 — observe/classify/decide/onStep/inject/hasControl/sleep 어느

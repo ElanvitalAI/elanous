@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-27186135BEA3-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29 MAIN-TYPES-27186135BEA3",
+      "reason": "The actual reviewer scene has no compiler diagnostics and the review loop raises one alert at the deadline."
+    }
+  }
+}

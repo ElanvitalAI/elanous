@@ -13,7 +13,9 @@ interface RulingRow { readonly at: string; readonly kind: string; readonly mark:
 type ParsedDecisionLine =
   | { readonly kind: 'ruling'; readonly pr: number; readonly row: RulingRow }
   | { readonly kind: 'scene-proof'; readonly key: string }
-  | { readonly kind: 'no-edge'; readonly cell: string };
+  | { readonly kind: 'refusal'; readonly cell: string; readonly stands: boolean }
+  | { readonly kind: 'no-edge'; readonly cell: string }
+  | { readonly kind: 'again'; readonly cell: string; readonly at: string };
 
 interface DecisionIndex {
   cursor: JsonlTailState<ParsedDecisionLine> | null;
@@ -21,6 +23,8 @@ interface DecisionIndex {
   rows: Map<number, RulingRow[]>;
   sceneProofs: Set<string>;
   noEdges: Set<string>;
+  refused: Set<string>;
+  again: Map<string, string>;
 }
 const read = new Map<string, DecisionIndex>();
 const decisionsFile = () => join(dirname(seatStateRoot()), 'seats', 'OP', 'DECISIONS-OP.tsv');
@@ -32,6 +36,12 @@ function decodeDecisionLine(line: string): ParsedDecisionLine | null {
   // Explicit approval to remove a named boundary, scoped to one exact cell.
   if (name.startsWith('NO-EDGE-') && name.length > 8 && trimmedBy === 'DIRECTOR' && trimmedWriter === 'DIRECTOR' && Number.isFinite(Date.parse(at)))
     return { kind: 'no-edge', cell: name.slice(8) };
+  // DIRECTOR read a sensitive cell and lets exactly this one go again after a start that failed.
+  const [, againCell] = /^GREEN-AGAIN-(.+)-OK$/u.exec(name) ?? [];
+  if (againCell && trimmedBy === 'DIRECTOR' && trimmedWriter === 'DIRECTOR' && Number.isFinite(Date.parse(at))) return { kind: 'again', cell: againCell, at };
+  // DIRECTOR read the proof of a cell and refused it by name, or took that back.
+  const [, refusedCell, said] = /^SCENE-PROOF-(.+)-(NO|NO-LIFTED)$/u.exec(name) ?? [];
+  if (refusedCell && trimmedBy === 'DIRECTOR' && trimmedWriter === 'DIRECTOR' && Number.isFinite(Date.parse(at))) return { kind: 'refusal', cell: refusedCell, stands: said === 'NO' };
   if (name.startsWith('SCENE-PROOF-') && name.endsWith('-OK') && trimmedBy === 'DIRECTOR' && trimmedWriter === 'DIRECTOR') {
     const proofMark = /^@([0-9a-f]{12})(?![0-9a-f])/u.exec(body)?.[1];
     if (proofMark) return { kind: 'scene-proof', key: `${name}\0${proofMark}` };
@@ -50,10 +60,12 @@ function decisionIndex(file: string): DecisionIndex | null {
     const reset = !!(st && hit?.cursor && st.size === priorBytes && hit.changed !== st.ctimeMs);
     const tail = readJsonlTail(file, reset ? null : hit?.cursor, { decode: decodeDecisionLine, decodeTrailing: decodeDecisionLine });
     if (!tail.state) { read.delete(file); return null; }
-    if (!hit || tail.kind === 'full') hit = { cursor: null, rows: new Map(), sceneProofs: new Set(), noEdges: new Set() };
+    if (!hit || tail.kind === 'full') hit = { cursor: null, rows: new Map(), sceneProofs: new Set(), noEdges: new Set(), refused: new Set(), again: new Map() };
     for (let i = tail.rows.length - tail.added; i < tail.rows.length; i++) {
       const item = tail.rows[i]!;
       if (item.kind === 'scene-proof') { hit.sceneProofs.add(item.key); continue; }
+      if (item.kind === 'refusal') { if (item.stands) hit.refused.add(item.cell); else hit.refused.delete(item.cell); continue; }
+      if (item.kind === 'again') { if (Date.parse(item.at) > Date.parse(hit.again.get(item.cell) ?? '1970-01-01')) hit.again.set(item.cell, item.at); continue; }
       if (item.kind === 'no-edge') { hit.noEdges.add(item.cell); continue; }
       const rows = hit.rows.get(item.pr) ?? [];
       rows.push(item.row);
@@ -82,6 +94,16 @@ export function rulingStamp(pr: number, file = decisionsFile()): string {
  *  customer cells are signed by a scene proof only with that row. A changed reading has another mark and waits again. */
 export function directorReadProof(cell: string, mark: string, file = decisionsFile()): boolean {
   return decisionIndex(file)?.sceneProofs.has(`SCENE-PROOF-${cell}-OK\0${mark}`) ?? false;
+}
+
+/** DIRECTOR refused this cell by name: «SCENE-PROOF-<CELL>-NO», until «SCENE-PROOF-<CELL>-NO-LIFTED». A later «-OK» signs one reading and lifts nothing. */
+export function directorRefused(cell: string, file = decisionsFile()): boolean {
+  return decisionIndex(file)?.refused.has(cell) ?? false;
+}
+
+/** When DIRECTOR last wrote «GREEN-AGAIN-<CELL>-OK»: a sensitive cell whose start failed may go again. The door counts each row once. */
+export function directorAgain(cell: string, file = decisionsFile()): string | undefined {
+  return decisionIndex(file)?.again.get(cell);
 }
 
 /** DIRECTOR read exactly this head and wrote «REVIEW-<pr>-EDGE»: the newest row DIRECTOR wrote about it is that one (a later PROOF row only sorts it). */

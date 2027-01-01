@@ -1,6 +1,30 @@
 // ripgrep-core 단위테스트 — 공유 discovery 프리미티브(spawn 주입·에러 분류·인자 조립).
 import { describe, test, expect } from 'bun:test';
-import { rgListFiles, rgFilesWithMatches } from './ripgrep-core.js';
+import { rgListFiles, rgFilesWithMatches, searchRootRefusal } from './ripgrep-core.js';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+test('wide search gives customers plain words and headquarters its index', () => {
+  const originalHome = process.env.HOME;
+  const originalRole = process.env.ELANOUS_HOST_ROLE;
+  const root = mkdtempSync(join(tmpdir(), 'search-refusal-'));
+  try {
+    const customer = join(root, 'customer');
+    const hq = join(root, 'hq');
+    mkdirSync(customer);
+    mkdirSync(join(hq, 'elanous-hq'), { recursive: true });
+    delete process.env.ELANOUS_HOST_ROLE;
+    process.env.HOME = customer;
+    expect(searchRootRefusal([customer])).toBe('This folder is too broad to search. Please choose a smaller folder.');
+    process.env.HOME = hq;
+    expect(searchRootRefusal([hq])).toBe('search root too wide: narrow to a subdirectory (see seat-state/INDEX.md)');
+  } finally {
+    if (originalHome === undefined) delete process.env.HOME; else process.env.HOME = originalHome;
+    if (originalRole === undefined) delete process.env.ELANOUS_HOST_ROLE; else process.env.ELANOUS_HOST_ROLE = originalRole;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 /** spawn seam mock — 넘어온 args 를 캡처하고 지정 결과 반환. */
 function mockSpawn(result: Partial<{ status: number | null; signal: string | null; stdout: string; stderr: string; enoent: boolean; threw: string }> = {}) {

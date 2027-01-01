@@ -161,7 +161,12 @@ async function runPoolWatchCase(runRoot: string, mode: 'happy' | 'overreach') {
     const bodyId = bodyIds[0]!;
     const artifactsDir = join(bodiesDir, bodyId, 'artifacts');
     const artifactFiles = readdirSync(artifactsDir).sort();
-    assert.deepEqual(artifactFiles, ['verb.watch.artifact.json', 'verb.watch.json']);
+    assert.deepEqual(artifactFiles, ['subagent-outcome.json', 'verb.watch.artifact.json', 'verb.watch.json']);
+    const outcome = JSON.parse(readFileSync(join(artifactsDir, 'subagent-outcome.json'), 'utf8')) as Record<string, unknown>;
+    assert.equal(outcome.level, 'L0');
+    assert.equal(outcome.ok, true);
+    assert.equal(typeof outcome.text, 'string');
+    assert.notEqual(outcome.text, '');
 
     const receipt = JSON.parse(readFileSync(join(artifactsDir, 'verb.watch.json'), 'utf8')) as Record<string, unknown>;
     const envelope = JSON.parse(readFileSync(join(artifactsDir, 'verb.watch.artifact.json'), 'utf8')) as Record<string, unknown>;

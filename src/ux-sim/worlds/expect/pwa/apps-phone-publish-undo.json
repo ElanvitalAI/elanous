@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/APPS-PHONE-PUBLISH-UNDO": {
+      "expect": "green",
+      "reason": "A paired phone publishes and undoes version 4; a browser and expired or replayed proofs are refused.",
+      "greenSince": "2026-12-30",
+      "productFiles": ["src/app-card/routes.ts", "src/instant-apps/store.ts", "src/auth/finger-proof.ts"]
+    }
+  }
+}

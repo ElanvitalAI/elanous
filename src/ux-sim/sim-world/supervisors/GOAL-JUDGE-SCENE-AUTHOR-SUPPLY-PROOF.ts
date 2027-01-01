@@ -1,23 +1,24 @@
-import { deepStrictEqual, equal, match, ok } from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { deepStrictEqual, equal, match, ok, throws } from 'node:assert/strict';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runTick, type ButlerPorts } from '../../../judge-butler/body.js';
 import type { CellIn, PrFacts } from '../../../judge-butler/done-when.js';
-import { butlerHome, fileMemory } from '../../../judge-butler/memory.js';
-import { judgeSceneAuthorLever } from '../../../kit/elan-organ/judge-scene-author.js';
-import { liveSelfLevers, selfBreachTick } from '../../../kit/elan-organ/self-breach-act.js';
-import { pickCandidates, routeCandidate, verifyGoal, writeGoal } from '../../../kit/fleet-conductor/index.js';
+import { fileMemory } from '../../../judge-butler/memory.js';
+import { sceneAuthorId } from '../../../kit/elan-organ/scene-author-id.js';
+import { liveSelfLevers, loadSelfBreachPolicy } from '../../../kit/elan-organ/self-breach-act.js';
+import { needOf } from '../../../kit/grid/green-needs.js';
+import { pickCandidates, routeCandidate, writeGoal } from '../../../kit/fleet-conductor/index.js';
 import { ledgerPath, loadFleetConductorPolicy, nodeHarvest, nodePregate, nodePass, readLedger, type ConductorPorts, type Ledger } from '../../../kit/fleet-conductor/graph-nodes.js';
 import type { GoalContract } from '../../../kit/goal-contract/index.js';
 import { prCellBinding } from '../../../land-graph/cell-link.js';
 import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
 import { evidencePrRefs } from '../../../release-loop/green-triage.js';
-import { addItem, appendEvidenceLine, listChecklist, setItem, cellDoor, type ChecklistAddInput } from '../../../release-loop/checklist.js';
+import { addItem, appendEvidenceLine, listChecklist, setItem, type ChecklistAddInput } from '../../../release-loop/checklist.js';
 import { simWorldFailure, type SimWorldScenario, type SimWorldScenarioContext } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-JUDGE-SCENE-AUTHOR-SUPPLY-PROOF',
-  title: 'Supply a missing contract scene and judge its landed receipt',
+  title: 'The judge makes no cell of a missing scene, says so at the cell, and an old order still ends well',
   async run(ctx) {
     try { await exercise(ctx); return { ok: true }; }
     catch (error) {
@@ -41,7 +42,7 @@ async function exercise(ctx: SimWorldScenarioContext) {
     universe: [{ id: 'U1', universe: 'test', event: 'Inject a refusal', proof }] };
   const original = 'ab'.repeat(20);
   const landed = 'cd'.repeat(20);
-  const source = 'src/kit/elan-organ/judge-scene-author.ts';
+  const source = 'src/kit/elan-organ/judge-caps.ts';
   const fact = (pr: number, head: string, file: string, body: string): PrFacts => ({
     pr, merged: true, landedHead: head, files: [file], securityFindings: [], reviewCoreClear: true, securityClear: true,
     binding: prCellBinding({ title: '', body }, [{ id }]),
@@ -52,13 +53,15 @@ async function exercise(ctx: SimWorldScenarioContext) {
   let cell: CellIn = { id, title: id, status: 'yellow', owner: 'SIM-H', contract, evidence: 'pull/44562 merged' };
   const jobs: string[] = [];
   const judge = async (step: 'missing' | 'landed' | 'red' | 'green') => {
+    const desk: NonNullable<ButlerPorts['desk']> = { collect: () => [], submit(kind, p) {
+      jobs.push([kind, p.pr, p.head, p.world, p.scene].join('/'));
+      return { key: 'job', status: 'queued', reused: false, requeued: false, attempt: 1 };
+    } };
     const ports: ButlerPorts = {
       memory: fileMemory(join(root, step)), merged: new Set(facts.keys()), readCell: () => cell, freshFacts: () => facts,
       ...(step === 'missing' ? { sceneWorlds: () => new Set<string>() } : {}),
-      desk: { collect: () => [], submit(kind, p) {
-        jobs.push([kind, p.pr, p.head, p.world, p.scene].join('/'));
-        return { key: 'job', status: 'queued', reused: false, requeued: false, attempt: 1 };
-      } },
+      // Once receipts arrive, judge them without enqueuing a fresh run in the same round.
+      ...(step === 'missing' || step === 'landed' ? { desk } : {}),
       simSourceAt: (sha, file) => sha === landed && file === path ? readFileSync(import.meta.path, 'utf8') : null,
       simMainIndependent: () => true,
       simSummaries: () => step === 'missing' || step === 'landed' ? [] : [1, 2, 3, 4, 5].flatMap(seed => (step === 'red' ? ['main-eeeeeeeeeeee', '44563-cdcdcdcdcdcd'] : ['44563-cdcdcdcdcdcd']).map(base => ({
@@ -84,29 +87,19 @@ async function exercise(ctx: SimWorldScenarioContext) {
   };
   const refusal = await judge('missing');
   match(refusal.signRefused[0]?.why ?? '', /계약 장면 미등록/);
-  const home = butlerHome(root);
-  mkdirSync(home, { recursive: true });
-  const file = join(home, 'last-tick.json');
-  writeFileSync(file, JSON.stringify(refusal));
-  const actor = 'JUDGE-BUTLER';
-  const lever = 'judge-scene-author';
-  ok(liveSelfLevers(actor, root)[lever]);
-  const added: ChecklistAddInput[] = [];
-  const originals: Array<{ id: string; status: string; evidence: string; contract?: GoalContract }> = [{ id, status: 'yellow', evidence: 'pull/44562 merged', contract }];
-  let present = false;
-  const supply = (min: number) => selfBreachTick({ actor, stateRoot: root, now: new Date(+now + min * 60_000),
-    flow: { kpi: 'greens_per_hour', dir: 'at_least', value: 0, target: 10 },
-    levers: { [lever]: judgeSceneAuthorLever(root, {
-      board: () => ({ version: '9.9.9', cells: [...originals, ...added.map(a => ({ ...a, status: 'yellow' }))],
-        add: item => { cellDoor(item); added.push(item); } }),
-      diff: pr => pr === 44562 ? '5\t0\tsrc/kit/elan-organ/judge-scene-author.ts' : null,
-      worlds: () => new Set(present ? [scene] : []),
-    }) },
-  });
-  const first = supply(0);
-  equal(first.pulled[0]?.lever, lever, JSON.stringify(first.failed));
-  equal(added.length, 1, 'Expected one board implementation for the refused scene');
-  const item = added[0]!;
+  // The fact stays where it was: the judge names the cell and the reason, and the grid counts the cell under «write-scene» with the name of the scene.
+  deepStrictEqual(refusal.scaleQueue?.map(r => [r.cell, r.pr]), [[id, 44562]]);
+  deepStrictEqual(needOf({ id, prs: [44562], landed: [44562], unbound: [], own: true, scenes: [ref], missing: [ref], state: { state: 'none' }, product: true, live: false }),
+    ['write-scene', `not on main: ${ref}`]);
+  // No lever of the judge writes a cell: its table names none that does, and each it names has a body.
+  const actor = 'JUDGE-BUTLER', levers = loadSelfBreachPolicy().actors[actor]!.levers.map(l => l.lever);
+  deepStrictEqual(levers, ['landed-review-core-request', 'judge-scene-request', 'judge-evidence-rerequest', 'judge-defect-bundle'], 'The judge has a lever that makes cells');
+  deepStrictEqual(Object.keys(liveSelfLevers(actor, root)), levers);
+  // An order of the days before, as it still stands on the board.
+  const item: ChecklistAddInput = { id: sceneAuthorId(id, ref), title: `Author ${ref} for ${id}`, dispatchKind: 'code', priority: 'P0', source: `judge-scene-author ${id} ${ref}`,
+    origin: { by: 'hand', via: 'cli' }, body: `The contract of ${id} names a scene that main does not have`,
+    doneCriterion: [`Prove ${id} with synthetic events at the real entry point in ${path}`, `칸: ${id} · ${sceneAuthorId(id, ref)}`].join('\n'),
+    contract: { ...contract, goal: sceneAuthorId(id, ref), core: [{ id: 'C1', claim: `Prove ${id} at its entry`, security4: 'none', proof }], edges: [{ id: 'E1', case: 'The order of an earlier day', expect: 'pinned', proof }] } };
   const policy = loadFleetConductorPolicy();
   const candidate = pickCandidates('9.9.9', [{ ...item, status: 'yellow' }], new Set(), policy, 1)[0]!;
   equal(candidate.kind, 'sim-scene'); // fleet-conductor.yaml: scene authoring shares the evidence stage
@@ -114,25 +107,8 @@ async function exercise(ctx: SimWorldScenarioContext) {
   equal(route.route, 'goal', route.why);
   const summary = `CHILD_RESULT ${item.id} pr=44563 head=cdcdcdcdcdcd evidence=eln sim run ${ref} --cell ${item.id}`;
   const goal = writeGoal(candidate, item.title, policy);
-  deepStrictEqual(verifyGoal(item.id, goal, policy), []);
-  for (const text of [path, source, 'Dispatch a missing proof for an umbrella', 'Do not dispatch twice for an RFC', 'sim new ' + ref]) ok(goal.includes(text), text);
   const line = goal.split('\n').find(l => l.startsWith('칸: SYNTHETIC-CELL'))!;
   ok(line.includes(item.id));
-  equal(supply(6).pulled.length, 0);
-  const row = refusal.scaleQueue![0]!;
-  for (let n = 1; n <= 4; n++) {
-    const other = { ...originals[0]!, id: 'OTHER-' + n };
-    originals.push(other);
-    writeFileSync(file, JSON.stringify({ scaleQueue: [{ ...row, cell: other.id }] }));
-    const tick = supply(6 + n * 6);
-    if (n === 4) ok(tick.skipped.some(x => x.lever === lever && x.why.includes('cap 4/h')));
-  }
-  equal(added.length, 4);
-  writeFileSync(file, JSON.stringify({ scaleQueue: [{ ...row, cell: 'NO-CONTRACT' }] }));
-  originals.push({ ...originals[0]!, id: 'NO-CONTRACT', contract: undefined });
-  match(supply(70).failed[0]?.why ?? '', /contract intake/);
-  present = true;
-  writeFileSync(file, JSON.stringify(refusal));
   facts.set(44563, fact(44563, landed, path, line));
   const previous = getElanousConfigDirOverride();
   const previousSource = getElanousConfigDirOverrideSource();
@@ -141,8 +117,11 @@ async function exercise(ctx: SimWorldScenarioContext) {
   try {
     const { version } = candidate;
     addItem(version, { id, title: id, contract, doneCriterion: 'Dispatch a missing proof', dispatchKind: 'code' });
-    setItem(version, id, { evidence: originals[0]!.evidence }, actor);
+    setItem(version, id, { evidence: 'pull/44562 merged' }, actor);
     addItem(version, item);
+    // Whoever still tries to write one under the old maker is turned away at the board.
+    throws(() => addItem(version, { ...item, id: sceneAuthorId(id, ref + '-2'), origin: { by: 'generator', generator: 'judge-scene-author', purpose: 'work' } }), /makes no cells any more/u);
+    deepStrictEqual(listChecklist(version).items.map(x => x.id).sort(), [item.id, id].sort());
     const host = ctx.scenarioId;
     const ports = {
       readBatch: () => JSON.stringify({ envelopes: [{ id: item.id, state: 'done', summary }] }),
@@ -179,12 +158,8 @@ async function exercise(ctx: SimWorldScenarioContext) {
   await judge('landed');
   deepStrictEqual(jobs, ['sim-scene/44563/' + landed + '/' + ref]);
   const red = await judge('red');
-  match(red.signRefused[0]?.why ?? '', /scene-red/);
+  match(red.signRefused[0]?.why ?? '', /scene-red/, JSON.stringify({ signed: red.signed, notSigned: red.notSigned, doorBlocked: red.doorBlocked, doorHeld: red.doorHeld }));
   equal(cell.status, 'yellow');
-  // Remove the id from the board snapshot: the registry alone must suppress a stale request.
-  added.shift();
-  equal(supply(80).pulled.length, 0);
-  equal(added.length, 3);
   deepStrictEqual((await judge('green')).signed, [id]);
   equal(cell.status, 'green');
 }

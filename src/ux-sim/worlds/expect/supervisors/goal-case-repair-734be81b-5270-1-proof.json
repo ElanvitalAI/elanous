@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-734BE81B-5270-1-PROOF": {
+      "expect": "green",
+      "reason": "Repeated outcomes retain the investigation details in the opened repair",
+      "greenSince": "CASE-REPAIR-734BE81B-5270-1"
+    }
+  }
+}

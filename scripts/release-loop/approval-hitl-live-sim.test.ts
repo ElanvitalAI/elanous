@@ -102,7 +102,7 @@ test('release HITL approval waits inside the live orchestration and continues th
     expect(done.runId).toBe(pending.runId);
     expect(done.path.slice(done.path.indexOf('approve-publish'))).toEqual([
       'approve-publish', 'publish', 'npm-publish', 'release-published-event', 'traffic-npm-published', 'release-post-publish-join',
-      'verify', 'desktop-build', 'desktop-win-sign', 'desktop-assets-upload', 'desktop-feed-release', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'release-showcase', 'desktop-win-verdict', 'done',
+      'verify', 'desktop-build', 'desktop-win-sign', 'desktop-assets-upload', 'desktop-feed-release', 'release-outside-update-check', 'traffic-verify-complete', 'pwa-formal-update', 'vault-note', 'release-story', 'ops-upgrade', 'release-showcase', 'desktop-win-verdict', 'done',
     ]);
     expect(events.filter((event) => event === `publish:${pending.runId}`)).toHaveLength(1);
     expect(events.indexOf('approval-pending')).toBeLessThan(events.findIndex((event) => event.startsWith(`answer:${pending.runId}:`)));
@@ -125,13 +125,13 @@ test('release HITL approval waits inside the live orchestration and continues th
     };
     console.info(`[release-cut-measurement] ${JSON.stringify(cutMeasurement)}`);
     // The declared release graph now includes traffic-prep, readiness, cloud lifecycle, reuse prep, and cutover.
-    expect(cutMeasurement.reused).toBe(21);
-    expect(skippedNodeIds).toHaveLength(21);
+    expect(cutMeasurement.reused).toBe(22);
+    expect(skippedNodeIds).toHaveLength(22);
     expect(cutMeasurement.rerun).toBe(0);
     expect(skippedNodeIds).toEqual([
       'traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown', 'traffic-cut-start', 'cutoff', 'pre-gate-join',
       'cloud-approval-check', 'cloud-join', 'pod-reuse-prep', 'gate', 'cloud-leave-ok', 'gate-cutover-switch',
-      'traffic-gate-passed', 'pre-prepare-join', 'prepare', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check',
+      'traffic-gate-passed', 'pre-prepare-join', 'prepare', 'packed-service', 'upgrade', 'tui', 'docs', 'known-issues', 'notes-check',
     ]);
     expect(rerunNodeIds).toEqual([]);
   } finally {

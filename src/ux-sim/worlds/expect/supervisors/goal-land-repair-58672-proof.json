@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58672-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28 GOAL-LAND-REPAIR-58672-PROOF",
+      "reason": "PR #58672 dry-run 3-option HITL default exit and same-head landing both pass on the repaired head."
+    }
+  }
+}

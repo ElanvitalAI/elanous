@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-CD87657E6DAC9A43823BCA5D-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real alphabetical word-file check passes without changing its inputs."
+    }
+  }
+}

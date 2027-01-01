@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-53702-PROOF": {
+      "expect": "green",
+      "reason": "The IME regression passes in an isolated universe and the repaired head clears review.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

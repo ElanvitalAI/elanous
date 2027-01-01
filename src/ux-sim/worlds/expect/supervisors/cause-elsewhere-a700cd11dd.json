@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-A700CD11DD": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "src/kit/union-spec/run.ts loads ./blackboard.js dynamically when pattern === 'blackboard' instead of statically importing it, keeping src/kit/grid/ out of the static shared workflow import graph while preserving sequential and blackboard execution."
+    }
+  }
+}

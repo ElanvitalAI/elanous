@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CHAT-SAYS-WHAT-THE-TOOL-SAID": {
+      "expect": "green",
+      "reason": "Partial: real tool dispatch gives the brain open and close outcomes and preserves device failure; real model responses are not measured.",
+      "greenSince": "2026-12-31"
+    },
+    "supervisors/CHAT-SAYS-WHAT-THE-TOOL-SAID-C1": {
+      "expect": "green",
+      "reason": "Partial: device dispatch preserves failures and avoids claims on incomplete outcomes; model replies and entry-point correction are not measured.",
+      "greenSince": "2026-12-31"
+    },
+    "supervisors/CHAT-SAYS-WHAT-THE-TOOL-SAID-C2": {
+      "expect": "green",
+      "reason": "Partial: real tool dispatch corrects incomplete device results to failure; chat response correction is not measured.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-E2E0B050-4762-1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28 CASE-REPAIR-E2E0B050-4762-1",
+      "reason": "Real gate-desk dispatchOnce and dispatchClaim paths distinguish normal queue changes from virtual inline reservations, retain concrete hold reasons, and refuse failed room reads as successful empty snapshots."
+    }
+  }
+}

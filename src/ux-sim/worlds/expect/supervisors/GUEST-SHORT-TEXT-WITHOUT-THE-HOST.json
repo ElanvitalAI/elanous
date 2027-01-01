@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-SHORT-TEXT-WITHOUT-THE-HOST": {
+      "expect": "green",
+      "greenSince": "GUEST-SHORT-TEXT-WITHOUT-THE-HOST",
+      "reason": "A short greeting stands on the wall at once; a doubtful one only after the host has read it."
+    }
+  }
+}

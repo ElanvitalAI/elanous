@@ -1,6 +1,7 @@
 import type { ChatBlock, ChatMessage } from './chat-runtime';
+import type { ChatPersonaIdentity } from './chat-message-types';
 // ⛔⭐ 라이브와 «같은» 이미지 추출기를 쓴다 — 새로 쓰면 두 자리가 갈린다(위 `toolTraceBlocks` 머리말).
-import { mcpResultImages, pushScheduleBlock, pushToolCards } from './chat-runtime';
+import { mcpResultImages, pushDrawingBlock, pushScheduleBlock, pushToolCards } from './chat-runtime';
 import { TOOL_FAILURE_WORDS, toolFailure, type ToolFailure } from '../../../../src/acp/tool-outcome';
 
 /** ⛔⭐⭐⭐ **저장된 세션을 «화면에 그릴» 메시지로 옮긴다.**
@@ -32,10 +33,14 @@ import { TOOL_FAILURE_WORDS, toolFailure, type ToolFailure } from '../../../../s
  *  (리뷰 must-fix: 쓰이지 않는 공개 표면). */
 interface StoredSessionMessage {
   readonly finalAnswerCheckText?: unknown;
+  /** The bot this answer is from (src/boot/bot-turn-history.ts); «» and none = Elanous itself. */
+  readonly botTurnOwner?: unknown;
   readonly role: string;
   readonly content?: unknown;
   readonly ts?: unknown;
   readonly halfAnswer?: { turnId: string; tools: Array<{ id: string; name: string; state: string }> };
+  /** The answer did not come, and why (src/acp/half-answer.ts keepFailed). Without a half answer the row's words are only for other readers. */
+  readonly answerFailure?: unknown;
   /** ⭐ `role:'tool'` 일 때 `session/chat.ts` 의 `buildToolTraceMessage` 가 싣는 칸들.
    *  ⛔📏 1차판 타입에는 이 셋이 «없었다» — 그래서 시험이 실제 저장 모양을 넘기자
    *  타입 자가 잡았다(`toolName does not exist`). ***타입이 실제보다 좁았던 것이다.*** */
@@ -122,9 +127,10 @@ function toolTraceBlocks(trace: StoredSessionMessage, id: string): ChatBlock[] {
   const images: ChatBlock[] = mcpResultImages(parsed).map((img) => ({ kind: 'image', ...img }));
   // REL9p — the same card extraction as the live paths (`pushToolCards`); a truncated record just yields no card.
   const cards: ChatBlock[] = [];
-  pushToolCards(cards, parsed ?? trace.toolResult);
+  pushToolCards(cards, parsed ?? trace.toolResult, String(trace.toolName ?? ''));
   // The schedule card comes back too: its Stop and «Start again» are the only way to that automation from the chat.
   pushScheduleBlock(cards, String(trace.toolName ?? ''), parsed ?? trace.toolResult);
+  pushDrawingBlock(cards, id, String(trace.toolName ?? ''), parsed ?? trace.toolResult);
   return [...images, primary, ...cards];
 }
 
@@ -189,6 +195,10 @@ function restoredTimestamp(ts: unknown, fallback: number): number {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+/** A picture the person sent, from the computer's own store: the same block at once after sending and when the chat is opened again. */
+export const sentPicture = (id: string, name: string, baseUrl: string, token?: string): ChatBlock =>
+  ({ kind: 'image', src: `${baseUrl.replace(/\/$/, '')}/v1/attachments/${id}${token ? `?auth=${encodeURIComponent(token)}` : ''}`, mediaType: 'image/*', alt: name, attachment: true });
+
 /** Restore only the exact image/path pair written by the daemon, never ordinary user text. */
 function savedPicture(content: string, baseUrl: string, token?: string): { text: string; blocks: ChatBlock[] } | null {
   const lines = content.split('\n');
@@ -198,14 +208,25 @@ function savedPicture(content: string, baseUrl: string, token?: string): { text:
     const path = lines[i + 1]?.match(/^\[attached image path: (.*)\]$/)?.[1];
     const match = path?.match(/(?:^|[\\/])(att-[a-z0-9]+-[a-z0-9]+)[\\/]([^\\/]+)$/);
     if (lines[i] === '[image]' && match) {
-      const url = `${baseUrl.replace(/\/$/, '')}/v1/attachments/${match[1]}${token ? `?auth=${encodeURIComponent(token)}` : ''}`;
-      blocks.push({ kind: 'image', src: url, mediaType: 'image/*', alt: match[2], attachment: true });
+      blocks.push(sentPicture(match[1]!, match[2]!, baseUrl, token));
       i++;
     } else text.push(lines[i]!);
   }
   if (!blocks.length) return null;
   const remaining = text.join('\n');
   return { text: remaining, blocks: [...(remaining ? [{ kind: 'text' as const, text: remaining }] : []), ...blocks] };
+}
+
+/** SENT-FILE-BY-ITS-NAME — the lines that name a sent file («[attached] …/attachments/att-…/list.csv») leave the words and
+ *  become files, below them. Only a place in the store of attachments counts; anything else is the person's own text. */
+function withSentFiles(blocks: readonly ChatBlock[]): ChatBlock[] | null {
+  const files: ChatBlock[] = [];
+  const rest = blocks.flatMap((block): ChatBlock[] => {
+    if (block.kind !== 'text') return [block];
+    const text = block.text.replace(/^\[attached\] (.+[\\/]att-[a-z0-9]+-[a-z0-9]{4}[\\/][^\\/\r\n]+)$(?:\r?\n)*/gm, (_line, place: string) => { files.push({ kind: 'file', place }); return ''; }).trim();
+    return text ? [{ kind: 'text', text }] : [];
+  });
+  return files.length ? [...rest, ...files] : null;
 }
 
 /** 화면에 그릴 메시지만 남긴다. ⛔ 저장소는 그대로 둔다(위 머리말 참조).
@@ -229,7 +250,13 @@ export function restorableChatMessages(
   stored: readonly StoredSessionMessage[],
   baseTimestamp: number,
   attachmentSource?: { baseUrl: string; token?: string },
+  /** The bots by id, and what to say for one that is gone. Without it an answer is shown without a name, as before. */
+  bots?: { byId: ReadonlyMap<string, ChatPersonaIdentity> | null; gone: string },
 ): ChatMessage[] {
+  const from = (m: StoredSessionMessage): { persona?: ChatPersonaIdentity } => {
+    const id = m.role === 'assistant' && typeof m.botTurnOwner === 'string' ? m.botTurnOwner : '';
+    return id && bots?.byId ? { persona: bots.byId.get(id) ?? { personaId: id, displayName: bots.gone } } : {};
+  };
   const out: ChatMessage[] = [];
   /** ⛔⭐⭐ 직전 «입력 후보» — 출력이 아니라 «입력»을 들고 다녀야 한다.
    *
@@ -267,12 +294,13 @@ export function restorableChatMessages(
       //   ⇒ 그 위젯은 «세션 끝에서 사라지거나» 훨씬 뒤의 «무관한 답변»에 붙는다.
       //   ⇒ 텍스트가 없어도 툴 블록이 있으면 «그것만으로» 말풍선을 세운다.
       if (pendingToolBlocks.length > 0 && role === 'assistant') {
-        out.push({ id: `restore-${out.length}`, role, text: '', blocks: pendingToolBlocks, timestamp: restoredTimestamp(pendingToolTimestamp, baseTimestamp + out.length) });
+        out.push({ id: `restore-${out.length}`, role, text: '', blocks: pendingToolBlocks, ...from(m), timestamp: restoredTimestamp(pendingToolTimestamp, baseTimestamp + out.length) });
         pendingToolBlocks = [];
         pendingToolTimestamp = undefined;
       }
       continue;
     }
+    const failure = role === 'assistant' && typeof m.answerFailure === 'string' ? m.answerFailure : null;
     const wasStripped = stripLlmReplayPlaceholders(original) !== original;
     // ⭐ 위 주석의 규칙 — 「내가 만든 중복」만 접는다.
     //   ⛔📏 1차판은 «지금» 것의 `wasStripped` 만 봤다(시험이 잡았다) — 중복을 만든 것은 «앞» 메시지다.
@@ -289,20 +317,24 @@ export function restorableChatMessages(
     if (foldsIntoPrevious) continue;
     // ⛔⭐ `blocks` 가 있으면 렌더러가 `text` 를 «무시»한다(`ChatMessage.blocks` 주석).
     //   ⇒ 그래서 텍스트도 블록으로 넣는다. 안 그러면 툴 줄만 뜨고 «답변이 사라진다».
-    const blocks: ChatBlock[] | undefined = pendingToolBlocks.length > 0 && role === 'assistant'
+    const withTools = pendingToolBlocks.length > 0 && role === 'assistant';
+    // The text itself keeps the lines of the files: «start again from here» compares it with what is stored.
+    const blocks: ChatBlock[] | undefined = withTools
       ? [...pendingToolBlocks, { kind: 'text', text }]
-      : picture?.blocks;
-    const timestamp = restoredTimestamp(blocks !== undefined ? pendingToolTimestamp : m.ts, baseTimestamp + out.length);
-    if (blocks !== undefined) {
+      : role === 'user' ? withSentFiles(picture?.blocks ?? [{ kind: 'text', text }]) ?? picture?.blocks : undefined;
+    const timestamp = restoredTimestamp(withTools ? pendingToolTimestamp : m.ts, baseTimestamp + out.length);
+    if (withTools) {
       pendingToolBlocks = [];
       pendingToolTimestamp = undefined;
     }
     out.push({
       id: `restore-${out.length}`,
       role,
-      text,
+      text: failure && !m.halfAnswer ? '' : text,
+      ...(failure ? { incomplete: true, meta: { failure } } : {}),
       ...(role === 'assistant' && typeof m.finalAnswerCheckText === 'string' && m.finalAnswerCheckText ? { finalAnswerCheckText: m.finalAnswerCheckText } : {}),
       ...(m.halfAnswer ? { incomplete: true, halfAnswer: m.halfAnswer } : {}),
+      ...from(m),
       ...(blocks !== undefined ? { blocks } : {}),
       timestamp,
     });

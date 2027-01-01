@@ -468,6 +468,15 @@ export function opaqueWriteTargets(
       }
       continue;
     }
+    if (head === 'find' && argv.some((arg) => ['-delete', '-exec', '-execdir', '-ok', '-okdir'].includes(arg))) {
+      const paths: string[] = [];
+      for (const arg of argv.slice(1)) {
+        if (arg.startsWith('-') || arg === '(' || arg === '!') break;
+        paths.push(arg);
+      }
+      for (const path of paths.length ? paths : ['.']) add(path, segCwd);
+      continue;
+    }
     if (head === 'git') {
       let repo = segCwd;
       let i = 1;

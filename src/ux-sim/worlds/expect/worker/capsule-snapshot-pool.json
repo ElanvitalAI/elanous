@@ -13,7 +13,7 @@
     },
     "worker/GOAL-CAPSULE-SNAPSHOT-POOL-V2-PROOF-STALE": {
       "expect": "green",
-      "reason": "Moving head retains held snapshot, warms head/cut/top-N, evicts only after releases.",
+      "reason": "Moving head retains held snapshot, warms head/cut, evicts only after releases.",
       "greenSince": "2026-12-21"
     },
     "worker/GOAL-CAPSULE-SNAPSHOT-POOL-V2-PROOF-BUDGET": {

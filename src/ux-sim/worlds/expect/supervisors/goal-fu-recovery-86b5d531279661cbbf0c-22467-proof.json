@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-86B5D531279661CBBF0C-22467-PROOF": {
+      "expect": "green",
+      "reason": "Deadline cancellation derives cause from active reply, last reply text, or never-started state instead of hardcoding cause=unknown.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

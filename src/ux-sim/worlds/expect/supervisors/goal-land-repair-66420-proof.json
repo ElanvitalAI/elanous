@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66420-PROOF": {
+      "expect": "green",
+      "reason": "Recovery re-placement retains pinned files alongside safe undo shipment.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

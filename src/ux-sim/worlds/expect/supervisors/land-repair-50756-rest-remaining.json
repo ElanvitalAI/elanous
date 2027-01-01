@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-50756-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The repair selector retains spot and data-disk behavior, and synthetic receipts exercise the landing door; the live PR and pregate are not measured.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

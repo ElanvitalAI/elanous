@@ -50,7 +50,7 @@ describe('per-conversation PWA persona commands', () => {
       values.set('elanous:chat:persona:one', 'mira');
       await runChatTurnAcp(acp, '안녕', ctx('one'));
       await runChatTurnAcp(acp, '안녕', ctx('two'));
-      expect(sent.map(({ params }) => params._meta)).toEqual([{ elanous: { chatWidgets: true, messageId: expect.any(String), pwaPersonaId: 'mira' } }, { elanous: { chatWidgets: true, messageId: expect.any(String) } }]);
+      expect(sent.map(({ params }) => params._meta)).toEqual([{ elanous: { chatWidgets: true, heldList: true, messageId: expect.any(String), pwaPersonaId: 'mira' } }, { elanous: { chatWidgets: true, heldList: true, messageId: expect.any(String) } }]);
       const identities = sent.map(({ params }) => (params._meta as { elanous: { messageId: string } }).elanous.messageId);
       expect(identities[0]).not.toBe(identities[1]);
       await runChatTurnStreaming('안녕', ctx('one'));

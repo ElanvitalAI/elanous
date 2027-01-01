@@ -1,3 +1,4 @@
+import { atOnce } from '../fleet/guardian-spot-workers.js';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { emptyFleet, loadFleet, loadSpotPolicy, runSpotNode, saveFleet, type SpotCandidate, type SpotDeps, type SpotFacts, type SpotWorker } from '../../../res-graphs/spot-workers.js';
@@ -13,7 +14,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     for (const part of ['C1', 'E1', 'U1']) {
       for (const completed of [true, false]) {
         const root = join(ctx.universeRoot, part, completed ? 'batch' : 'ordinary');
-        const policy = loadSpotPolicy();
+        const policy = atOnce(loadSpotPolicy());
         policy.fleet = { ...policy.fleet, minWorkers: 0, joinGraceMin: 20, idleMin: 10, retireStepMax: 1, firstWork: null, unusedTtlMin: 0 };
         policy.phases.hq_on_cloud = { ...policy.phases.hq_on_cloud, minWorkers: 0 };
         const worker: SpotWorker = { host: 'spot-a', offerId: 'offer', provider: 'aws', market: 'spot', region: 'r', zone: 'z', type: 'r8g.2xlarge', instanceId: null, publicIp: null, tailnetIp: null, hourlyUsd: 0, state: 'ready', launchedAt: start.toISOString(), stateAt: start.toISOString() };

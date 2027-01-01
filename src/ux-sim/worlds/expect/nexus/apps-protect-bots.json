@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-PROTECT-BOTS": {
+      "expect": "green",
+      "reason": "A busy visitor is refused without stopping another visitor or app, and refusals are counted.",
+      "greenSince": "APPS-PROTECT-BOTS"
+    }
+  }
+}

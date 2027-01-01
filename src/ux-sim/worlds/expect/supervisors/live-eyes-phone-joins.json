@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LIVE-EYES-PHONE-JOINS": {
+      "expect": "green",
+      "reason": "Partial evidence: ending the computer talk stops the hand; phone joining is not implemented.",
+      "greenSince": "LIVE-EYES-PHONE-JOINS partial: computer talk end stops hand"
+    }
+  }
+}

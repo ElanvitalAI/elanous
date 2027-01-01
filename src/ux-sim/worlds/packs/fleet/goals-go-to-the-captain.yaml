@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOALS-GO-TO-THE-CAPTAIN
+    module: src/ux-sim/sim-world/fleet/goals-go-to-the-captain.ts

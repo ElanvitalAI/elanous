@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-A1A7A5ED4E74205E231A-5488-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The held check stays visible without repair while actionable waits advance."
+    }
+  }
+}

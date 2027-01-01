@@ -121,7 +121,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     }
     const capPass = (now: Date) => {
       const list = openDeletionList(join(capState, 'list.json'), now, policy.listedForMin);
-      const deps = { ...liveHandWtAgeDeps, now: () => now, freeMb: () => 111, busyPaths: () => [],
+      const deps = { ...liveHandWtAgeDeps, now: () => now, freeMb: () => 111, busyPaths: () => [], heldAtHq: (_: string, id: string) => id === sha,
         git: (args: readonly string[], cwd: string, timeout?: number, env?: Readonly<Record<string, string>>) =>
           args[0] === 'remote' && args[1] === 'get-url' ? { status: 0, stdout: 'https://github.com/sim/repo.git' }
             : args[0] === 'ls-remote' ? { status: 0, stdout: `${sha}\trefs/heads/main\n` }
@@ -129,11 +129,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const receipt = runHandWtAge({ root: capRoot, homeDir: capHome, stateRoot: capState, apply: true, policy, list }, deps);
       list.save(); return receipt;
     };
-    capPass(new Date('2030-01-01T00:00:00Z'));
+    capPass(new Date('2030-01-01T22:00:00Z'));
     const capped = capPass(new Date('2030-01-02T00:00:00Z'));
     assert.equal(capped.removed.filter(path => capTrees.includes(path)).length, 40);
     assert.equal(capTrees.filter(existsSync).length, 1);
-    const remainder = capPass(new Date('2030-01-03T00:00:00Z'));
+    const remainder = capPass(new Date('2030-01-02T02:00:00Z'));
+    assert.equal(remainder.kept['not-listed-before'] ?? 0, 0);
     assert.equal(remainder.removed.filter(path => capTrees.includes(path)).length, 1);
     assert.equal(capTrees.filter(existsSync).length, 0);
     const ledger = join(home, 'disk-events.jsonl'); writeFileSync(ledger, '');

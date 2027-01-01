@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-PREPARED-LINES-WHEN-NO-AI": {
+      "expect": "green",
+      "greenSince": "GUEST-PREPARED-LINES-WHEN-NO-AI",
+      "reason": "With every AI silent a toast written beforehand is shown as such, and a line for the guest book waits for the host."
+    }
+  }
+}

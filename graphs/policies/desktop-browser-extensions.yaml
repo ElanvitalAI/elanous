@@ -41,7 +41,7 @@ extensions:
     sidePanel: its panel opens as one of your tabs
   store_hosts: [chromewebstore.google.com, chrome.google.com]
   store_crx_url: "https://clients2.google.com/service/update2/crx?response=redirect&prodversion={version}&acceptformat=crx2,crx3&x=id%3D{id}%26uc"
-  # The Chrome version the store is asked for (Electron 45 ≈ Chromium 142).
+  # Fallback only when the running Electron process cannot report its Chrome version; the fallback is logged.
   chrome_version: "142.0.0.0"
   # A downloaded / chosen .crx bigger than this is refused.
   max_bytes: 52428800

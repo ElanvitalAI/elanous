@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-64612-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Panel deletion preserves independently authored terminal instructions."
+    }
+  }
+}

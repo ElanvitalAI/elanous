@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "mail/MAIL-BUILD-SIM-DEVICE": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Mail device exercises isolated delivery, recipient separation and persisted receipts."
+    }
+  }
+}

@@ -496,7 +496,7 @@ describe('harness worktrees CLI wiring', () => {
     let server: Awaited<ReturnType<typeof startOutOfProcessWorktreeServer>> | undefined;
     try {
       server = await startOutOfProcessWorktreeServer(home, { worktrees: [{ path: '/should-not-appear' }] });
-      const cfg = join(home, '.elanous');
+      const cfg = join(home, 'test-settings');
       writeBookmark(cfg, 'home', server.port, 'tok');
       const res = spawnSync(process.execPath, [BIN, '--test', '--config-dir', cfg, 'harness', 'worktrees', '--json'], {
         cwd: repo,
@@ -532,7 +532,7 @@ describe('bin/elanous.mjs harness worktrees -r', () => {
         worktrees: [{ path: '/remote/repo/live-wt', branch: 'feat/live', sha: 'deadbeef', isMain: false, isLocked: false, isDetached: false, session: null, orphan: false }],
         orphanedSessions: [],
       });
-      const cfg = join(home, '.elanous');
+      const cfg = join(home, 'test-settings');
       writeBookmark(cfg, 'box', server.port, 'remote-token');
       const proc = Bun.spawn({
         cmd: ['bun', BIN, '--test', '--config-dir', cfg, 'harness', 'worktrees', '--remote', 'box'],
@@ -566,7 +566,7 @@ describe('bin/elanous.mjs harness worktrees -r', () => {
     let server: Awaited<ReturnType<typeof startOutOfProcessWorktreeServer>> | undefined;
     try {
       server = await startOutOfProcessWorktreeServer(home, { error: 'unauthorized' }, 401);
-      const cfg = join(home, '.elanous');
+      const cfg = join(home, 'test-settings');
       writeBookmark(cfg, 'box', server.port, 'remote-token');
       const res = spawnSync(process.execPath, [BIN, '--test', '--config-dir', cfg, 'harness', 'worktrees', '--remote', 'box'], {
         cwd: REPO_ROOT,
@@ -587,7 +587,7 @@ describe('bin/elanous.mjs harness worktrees -r', () => {
   test('LIVE CLI: -r --remove names --remove, -r, and the default bookmark', () => {
     const home = mkdtempSync(join(tmpdir(), 'harness-worktrees-remove-'));
     dirs.push(home);
-    const cfg = join(home, '.elanous');
+    const cfg = join(home, 'test-settings');
     writeBookmark(cfg, 'home-box', '1', 'tok');
     const res = spawnSync(process.execPath, [BIN, '--test', '--config-dir', cfg, 'harness', 'worktrees', '-r', '--remove'], {
       cwd: REPO_ROOT,
@@ -624,7 +624,7 @@ describe('bin/elanous.mjs harness worktrees -r', () => {
         worktrees,
         orphanedSessions: [],
       });
-      const cfg = join(home, '.elanous');
+      const cfg = join(home, 'test-settings');
       writeBookmark(cfg, 'box', server.port, 'remote-token');
       const proc = Bun.spawn({
         cmd: ['bun', BIN, '--test', '--config-dir', cfg, 'harness', 'worktrees', '--remote', 'box', '--json'],
@@ -680,7 +680,7 @@ describe('bin/elanous.mjs harness worktrees -r', () => {
     while (!existsSync(portFile) && Date.now() < deadline) await Bun.sleep(50);
     if (!existsSync(portFile)) { child.kill('SIGKILL'); throw new Error('hang server never reported a port'); }
     try {
-      const cfg = join(home, '.elanous');
+      const cfg = join(home, 'test-settings');
       writeBookmark(cfg, 'slow', readFileSync(portFile, 'utf8').trim(), 'tok');
       const started = Date.now();
       const res = spawnSync(process.execPath, [BIN, '--test', '--config-dir', cfg, 'harness', 'worktrees', '--remote', 'slow'], {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SHIPPED-PACKAGE-FLEET-BATCH-TAKES-A-GOAL": {
+      "expect": "green",
+      "reason": "The installed fleet CLI accepts a goal and refuses an unavailable scene without unrelated reasons.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

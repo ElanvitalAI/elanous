@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-ROLES-ONE-SOURCE-REST-REMAINING-REST-REMAINING-REST-U1": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Ledger roles win once with a single disagreement containing both values, and a removed eln world host role disappears on the next fresh read."
+    }
+  }
+}

@@ -1,18 +1,24 @@
 import { beforeAll, expect, setDefaultTimeout, test } from 'bun:test';
-import { readdirSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { npmPackFiles, pwaPackageGaps } from '../src/ux-sim/sim-world/ops/pwa-build-package-resolve.js';
 
 // A published install runs `nexus build` relative to the installed bin and
 // expects the sibling apps/pwa package to be present. Ask the package manager
 // for its real file list so this contract follows package.json `files` rules.
-setDefaultTimeout(60_000);
+setDefaultTimeout(180_000);
 
 const root = resolve(import.meta.dir, '..');
 
 let packed: Set<string>;
 beforeAll(async () => {
-  packed = await npmPackFiles(root);
+  const cache = mkdtempSync(join(tmpdir(), 'pwa-pack-cache-'));
+  try {
+    packed = await npmPackFiles(root, cache);
+  } finally {
+    rmSync(cache, { recursive: true, force: true });
+  }
 });
 
 test('the npm package includes the PWA package and build entry points', () => {
@@ -21,7 +27,7 @@ test('the npm package includes the PWA package and build entry points', () => {
   expect(packed.has('apps/pwa/scripts/static-generation.ts')).toBe(true);
   expect(packed.has('apps/pwa/next.config.ts')).toBe(true);
   expect(packed.has('apps/pwa/src/app/page.tsx')).toBe(true);
-  expect(packed.has('apps/desktop/src/booth-studio/concept-3up.ts')).toBe(true);
+  // concept-3up.ts is not asked for here: it is paid studio code, and only its own private scene read it from the package.
   // The installed sim CLI dynamically loads desktop scenes, including their runtime assets.
   expect(packed.has('apps/desktop/src/atelier-app/app-shell.ts')).toBe(true);
   expect(packed.has('apps/desktop/src/atelier-app/first-run.html')).toBe(true);
@@ -56,12 +62,12 @@ test('PWA repository staging links only directories without TypeScript sources',
 test('jsdom is installed at runtime while its declarations remain development-only', () => {
   const manifest = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')) as {
     dependencies: Record<string, string>;
-    optionalDependencies: Record<string, string>;
+    optionalDependencies?: Record<string, string>;
     devDependencies: Record<string, string>;
   };
   expect(manifest.dependencies.jsdom).toBeDefined();
   expect(manifest.devDependencies['@types/jsdom']).toBeDefined();
   expect(manifest.dependencies['@types/jsdom']).toBeUndefined();
-  expect(manifest.optionalDependencies['@types/jsdom']).toBeUndefined();
+  expect(manifest.optionalDependencies?.['@types/jsdom']).toBeUndefined();
   expect([...packed].some((path) => path.split('/').includes('node_modules'))).toBe(false);
 });

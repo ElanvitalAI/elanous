@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CLEAR-FU-48777-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28 CLEAR-FU-48777",
+      "reason": "The real fleet-conductor entry point keeps CLEAR-FU-48777 pinned with its open PR after the first capsule fails, and harvest reports the failure without erasing the PR."
+    }
+  }
+}

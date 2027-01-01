@@ -1,0 +1,15 @@
+schema: 1
+world: land
+scenarios:
+  - id: SHARE-ANSWERS-FIRST-DESK-STANDS
+    module: src/ux-sim/sim-world/land/share-answers-first.ts
+  - id: SHARE-ANSWERS-FIRST-ORDERED-AFTERWARDS
+    module: src/ux-sim/sim-world/land/share-answers-first.ts
+  - id: SHARE-ANSWERS-FIRST-DESK-UNREADABLE
+    module: src/ux-sim/sim-world/land/share-answers-first.ts
+  - id: SHARE-ANSWERS-FIRST-MERGE-UNDER-WAY
+    module: src/ux-sim/sim-world/land/share-answers-first.ts
+  - id: SHARE-ANSWERS-FIRST-PROTECTED
+    module: src/ux-sim/sim-world/land/share-answers-first.ts
+  - id: SHARE-ANSWERS-FIRST-NOTHING-TO-LAND
+    module: src/ux-sim/sim-world/land/share-answers-first.ts

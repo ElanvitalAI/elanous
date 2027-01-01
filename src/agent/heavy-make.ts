@@ -3,15 +3,17 @@ import { resolve, relative, isAbsolute } from 'node:path';
 import { spawn } from 'node:child_process';
 import { parse } from 'yaml';
 import { debug } from '../debug/log.js';
+import { atLeast } from '../worker/work-limits.js';
+import { failureMark } from './failure-mark.js';
 
 export interface HeavyMakeRequest { testFiles: string[] }
 export interface HeavyMakePolicy {
-  wall_ms: number; tool_ms: number; test_ms: number; tool_calls: number;
-  tokens: number; repairs: number; output_chars: number;
+  wall_ms: number; tool_ms: number; test_ms: number;
+  tokens: number; same_failures: number; output_chars: number;
 }
 export function loadHeavyMakePolicy(): HeavyMakePolicy {
   const raw = parse(readFileSync(new URL('../../graphs/policies/subagent-heavy-make.yaml', import.meta.url), 'utf8'));
-  const keys = ['wall_ms', 'tool_ms', 'test_ms', 'tool_calls', 'tokens', 'repairs', 'output_chars'] as const;
+  const keys = ['wall_ms', 'tool_ms', 'test_ms', 'tokens', 'same_failures', 'output_chars'] as const;
   for (const key of keys) {
     const ceiling = raw.limits?.[key];
     if (!Number.isSafeInteger(ceiling) || ceiling < 1 || !Number.isFinite(raw[key]) || raw[key] < 1)
@@ -19,6 +21,9 @@ export function loadHeavyMakePolicy(): HeavyMakePolicy {
     // Node timers cannot represent a delay above signed int32 milliseconds.
     raw[key] = Math.min(ceiling, key.endsWith('_ms') ? 2 ** 31 - 1 : Number.MAX_SAFE_INTEGER, Math.floor(raw[key]));
   }
+  // A fleet launch may give a body more time than this file does (graphs/policies/work-limits.yaml).
+  raw.wall_ms = atLeast(raw.wall_ms / 60_000, 'body_wall_min') * 60_000;
+  for (const key of ['tool_ms', 'test_ms']) raw[key] = atLeast(raw[key] / 1000, 'command_max_sec') * 1000;
   return raw;
 }
 export function heavyTestFiles(request: HeavyMakeRequest): string[] {
@@ -65,14 +70,15 @@ export class HeavyMake {
   }
   async tool<T>(run: (signal: AbortSignal) => Promise<T>): Promise<T> {
     this.check();
-    if (++this.tools > this.policy.tool_calls) { this.stop('tool-call budget exhausted'); this.check(); }
+    this.tools++;
     const timer = setTimeout(() => this.stop('tool timeout; preserve patch for recovery'), this.policy.tool_ms);
     try { return await this.wait(run(this.signal)); } finally { clearTimeout(timer); }
   }
   wait<T>(pending: Promise<T>): Promise<T> { return untilStopped(pending, this.signal); }
   async run(work: () => Promise<string>, feedback: (text: string) => void): Promise<string> {
     try {
-      for (let repair = 0; repair <= this.policy.repairs; repair++) {
+      let failure = '', same = 0; // a repair that changes what fails is progress; the same failure again and again is not
+      for (let repair = 0; ; repair++) {
         this.check();
         const text = await this.wait(work());
         this.check();
@@ -80,10 +86,12 @@ export class HeavyMake {
         debug.log('agent.heavy-make', 'verified', { cwd: this.cwd, repair, green: checked.code === 0,
           files: this.files, tools: this.tools, tokens: this.tokens });
         if (checked.code === 0) return `${text}\n[heavy-make GREEN; patch ready for harvest; tests: ${this.files.join(', ')}]`;
-        if (repair === this.policy.repairs) throw new Error('repair budget exhausted; patch is not GREEN');
+        const now = failureMark(checked.output);
+        same = now === failure ? same + 1 : 1;
+        failure = now;
+        if (same >= this.policy.same_failures) throw new Error(`the same tests failed the same way ${same} times; patch is not GREEN`);
         feedback(`Tests failed. Fix the implementation and rerun to completion. Explicit files: ${this.files.join(', ')}\n${checked.output}`);
       }
-      throw new Error('Heavy make did not verify');
     } catch (error) {
       debug.log('agent.heavy-make', 'stopped', { cwd: this.cwd, tools: this.tools, tokens: this.tokens, reason: String(error) }, { level: 'warn' });
       throw error;
@@ -107,15 +115,16 @@ export class HeavyMake {
     const timer = setTimeout(() => this.stop('test timeout; patch is not GREEN'), this.policy.test_ms);
     this.signal.addEventListener('abort', kill, { once: true });
     if (this.signal.aborted) kill();
-    let output = '';
-    const append = (chunk: Buffer) => { output = (output + chunk.toString()).slice(-this.policy.output_chars); };
-    child.stdout.on('data', append); child.stderr.on('data', append);
+    // Kept apart: the two streams arrive in another order on every run, and the same failure would read as a new one.
+    const said = { out: '', err: '' };
+    const append = (to: keyof typeof said) => (chunk: Buffer) => { said[to] = (said[to] + chunk.toString()).slice(-this.policy.output_chars); };
+    child.stdout.on('data', append('out')); child.stderr.on('data', append('err'));
     try {
       const code = await new Promise<number | null>((accept, reject) => {
         child.on('error', reject); child.on('close', accept);
       });
       this.check();
-      return { code, output };
+      return { code, output: (said.out + said.err).slice(-this.policy.output_chars) };
     } finally {
       clearTimeout(timer); this.signal.removeEventListener('abort', kill); kill();
     }

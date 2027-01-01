@@ -6,6 +6,7 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { getTestStateRoot } from '../nexus/paths.js';
 import { debug } from '../debug/log.js';
+import { logWhenChanged } from '../debug/log-change.js';
 import { getUserConfig } from '../user-config/reader.js';
 import { readUserConfigObject } from '../user-config/read.js';
 import { CODEX_CREDENTIAL_SLOT, credentialOwnerLedgerPath, normalizeCredentialHost, readCredentialOwner, recordCredentialMirror, resolveCodexCredentialOwnerHost, type CredentialOwnerRecord } from '../nexus/config/secrets/cred-owner.js';
@@ -129,7 +130,7 @@ export function codexOwnerMirrorAuthPath(): string {
     : undefined;
   const path = codexHomePath ?? (configuredPath && isAbsolute(configuredPath) ? configuredPath : derivedPath);
   try {
-    debug.log('llm.codex', 'owner-mirror-path-compared', {
+    logWhenChanged('llm.codex', 'owner-mirror-path-compared', stateRoot, {
       source: path === codexHomePath ? 'codex-home' : path === derivedPath
         ? mirrorRoot === stateRoot ? 'state-root' : 'host-root' : 'remote-explicit',
       stateRootSha256: rootFingerprint(stateRoot),
@@ -265,7 +266,7 @@ export function codexAccountReadStorePath(ownerStorePath: string): string {
         })) continue;
       }
       const root = source === 'owner-mirror' ? dirname(dirname(dirname(path))) : dirname(path);
-      try { debug.log('llm.auth', 'path-found', { source, rootSha256: rootFingerprint(root) }); } catch { /* fail-soft */ }
+      try { logWhenChanged('llm.auth', 'path-found', ownerStorePath, { source, rootSha256: rootFingerprint(root) }); } catch { /* fail-soft */ }
       return path;
     } catch { continue; }
   }

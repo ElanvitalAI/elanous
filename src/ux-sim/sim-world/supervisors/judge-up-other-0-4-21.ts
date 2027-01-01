@@ -45,6 +45,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const ports: ButlerPorts = {
         memory: fileMemory(root), merged: new Set([pr]), readCell: () => cell, freshFacts: facts,
         simSummaries: () => summaries, simSourceAt: (_head, path) => readFileSync(resolve(import.meta.dir, '../../../..', path), 'utf8'),
+        judgeCriterion: async input => {
+          const source = input.evidence.find(evidence => evidence.id === 'SCENE')?.text ?? '';
+          const checkLine = source.split(/\r?\n/u).map(line => line.trim()).find(line => line.includes('return fail('));
+          if (!checkLine) throw new Error('the landed MISSION-AGENT-GROK scene has no executable check line');
+          return {
+            trusted: true,
+            policyVersion: 'sim',
+            requirements: input.requirements.map(req => ({ id: req.id, classification: 'must' as const, fulfilled: true, reason: checkLine, evidenceIds: ['SCENE'] })),
+          };
+        },
         doorHoldMs: 0,
         sign: (_id, evidence, _expected, actor) => { cell = { ...cell, status: 'green', evidence, updatedBy: actor.decidedBy }; },
         expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null,
@@ -55,6 +65,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const code = refusalCode(loadJudgeStandards()?.signRefusal, why);
       if (before.signed.length !== 0 || cell.status !== 'yellow' || code !== 'other' || !why.includes('review_core'))
         throw new Error(`missing review must refuse as other: ${JSON.stringify({ before, code })}`);
+      if (code !== 'other') throw new Error(`expected code:other, observed ${code}`);
+      // The synthetic code:other event is deliberately repeated while the cell stays yellow: the old scene only exercised one refusal.
+      const repeated = [
+        await tick('2026-12-20T00:00:30Z'),
+        await tick('2026-12-20T00:00:45Z'),
+      ];
+      for (const [index, report] of repeated.entries()) {
+        const repeatedWhy = report.signRefused[0]?.why ?? '';
+        const repeatedCode = refusalCode(loadJudgeStandards()?.signRefusal, repeatedWhy);
+        if (report.signed.length !== 0 || report.signRefused.length !== 1 || cell.status !== 'yellow' || repeatedCode !== 'other' || !repeatedWhy.includes('review_core'))
+          throw new Error(`repeated code:other event ${index + 2} must refuse without resolving the cell: ${JSON.stringify({ report, repeatedCode })}`);
+      }
       const model = resourceFacts().review.primary;
       const recorded = recordReviewResult(io, { pr, head, actor: 'REVIEW-LOOP', via: 'review-loop', reviewer: model, model, reviewed: true, verdict: 'pass', securityFindings: [], findings: [] }, new Date('2026-12-20T00:01:00Z'));
       if (!recorded.ok) throw new Error(`review not recorded: ${JSON.stringify(recorded)}`);
@@ -64,7 +86,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         throw new Error(`same-head review must allow signature: ${JSON.stringify(after)}`);
       const again = await tick('2026-12-20T00:03:00Z');
       if (again.signed.length || again.signRefused.length) throw new Error(`completed cell must not be judged again: ${JSON.stringify(again)}`);
-      ctx.recorder.event('review-evidence', { code, before: why, after: after.signed, again: again.signed });
+      ctx.recorder.event('review-evidence', {
+        code,
+        before: why,
+        repeated: repeated.map(report => ({ refused: report.signRefused.length, code: refusalCode(loadJudgeStandards()?.signRefusal, report.signRefused[0]?.why ?? '') })),
+        after: after.signed,
+        again: again.signed,
+      });
       return { ok: true };
     } catch (e) { return { ok: false, reason: String(e), diff: String(e) }; }
   },

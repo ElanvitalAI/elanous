@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DESIGN-DOCS-OF-A-PROJECT": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Through the page's client and the real route over a real folder: only the documents are listed, text and PDF come as they are, a save lands in one step and keeps the file's rights, a change by another program is never written over, and nothing outside the folder is read or written."
+    }
+  }
+}

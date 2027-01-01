@@ -14,15 +14,15 @@ afterEach(() => {
   while (temps.length) rmSync(temps.pop()!, { recursive: true, force: true });
 });
 
-describe('HAND-PLUGIN-AUTOINSTALL sim-world conformance', () => {
-  for (const seed of [1, 2, 3, 4, 5]) { // 출처: HAND-PLUGIN-AUTOINSTALL 5-seed sim requirement
+describe('HAND-PLUGIN-AUTOINSTALL-SUPERVISORS sim-world conformance', () => {
+  for (const seed of [1, 2, 3, 4, 5]) { // 출처: HAND-PLUGIN-AUTOINSTALL-SUPERVISORS 5-seed sim requirement
     test(`seed ${seed} passes on legacy and graph engines`, async () => {
       const runDir = mkdtempSync(join(tmpdir(), `sim-hand-plugin-s${seed}-`));
       temps.push(runDir);
       const out = await runSimWorldPackInProcess({
         world: 'supervisors',
         packRoot: PACK_ROOT,
-        only: 'HAND-PLUGIN-AUTOINSTALL',
+        only: 'HAND-PLUGIN-AUTOINSTALL-SUPERVISORS',
         seed,
         engine: 'both',
         expectFile: SHARD_EXPECT,
@@ -36,9 +36,9 @@ describe('HAND-PLUGIN-AUTOINSTALL sim-world conformance', () => {
     });
   }
 
-  test('HAND-PLUGIN-AUTOINSTALL is registered green in standalone pack & expect shard', () => {
-    expect(readFileSync(SHARD_YAML, 'utf8')).toContain('HAND-PLUGIN-AUTOINSTALL');
+  test('HAND-PLUGIN-AUTOINSTALL-SUPERVISORS is registered green in standalone pack & expect shard', () => {
+    expect(readFileSync(SHARD_YAML, 'utf8')).toContain('HAND-PLUGIN-AUTOINSTALL-SUPERVISORS');
     const exp = JSON.parse(readFileSync(SHARD_EXPECT, 'utf8')) as { entries: Record<string, { expect: string }> };
-    expect(exp.entries['supervisors/HAND-PLUGIN-AUTOINSTALL']?.expect).toBe('green');
+    expect(exp.entries['supervisors/HAND-PLUGIN-AUTOINSTALL-SUPERVISORS']?.expect).toBe('green');
   });
 });

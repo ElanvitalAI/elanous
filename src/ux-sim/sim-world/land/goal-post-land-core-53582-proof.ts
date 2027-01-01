@@ -24,7 +24,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const config = loadExportConfig(root);
     const tracked = [browser, browserTest, repair, repairTest, clean];
-    const sources = spawnSync('git', ['ls-files', '--error-unmatch', '--', ...tracked.slice(0, 4)], { cwd: root, encoding: 'utf8' });
+    const sources = spawnSync('git', ['ls-files', '--error-unmatch', '--', ...tracked.slice(0, 4)], { maxBuffer: 256 * 1024 * 1024, cwd: root, encoding: 'utf8' });
     if (sources.status !== 0) return simWorldFailure(sources.error?.message ?? sources.stderr, 'Reported scene and test paths must be tracked');
     // The checkout's actual manifest and selector must exclude both reported paths.
     const actual = selectExportFiles(tracked.slice(0, 4), config, root);

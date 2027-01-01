@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CORE-FINDINGS-GRAPH-RUNNER-2
+    module: src/ux-sim/sim-world/supervisors/core-findings-graph-runner-2.ts

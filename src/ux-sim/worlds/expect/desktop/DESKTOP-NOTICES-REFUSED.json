@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-NOTICES-REFUSED": {
+      "expect": "green",
+      "reason": "Settings says when the Mac itself holds notices back, the phone is called instead, and the Mac asks only right after the press.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

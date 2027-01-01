@@ -1,0 +1,3 @@
+keys:
+  # 16 = review_tick_actions.max of the review loop (graphs/loop-agents/review-loop/agent.yaml).
+  review-starts.yaml#per_round: { type: int, min: 0, max: 16, owner: REVIEW-LOOP, reach: headquarters }

@@ -14,6 +14,9 @@ registry = os.path.join(root, "res/reaper/registry.jsonl")
 try:
     with open(registry) as stream:
         owners = [json.loads(line) for line in stream if line.strip()]
+except FileNotFoundError:
+    # A server where nothing has registered yet, as every pull-road server (12-29): it is measured, and nothing is ended there.
+    owners = None
 except (OSError, ValueError, KeyError) as error:
     sys.exit("Owner registry unknown: " + str(error))
 
@@ -53,7 +56,7 @@ for line in rows.splitlines():
     runner = re.match(r"^(?:/[^ ]*/)?bun(?:-[\d.]+)? test(?: |$)", cmd)
     if not (runner or (browser and re.search(r" --(?:type=renderer|headless(?:=\S+)?)(?: |$)", cmd))):
         continue
-    matches = [r for r in owners if r["pid"] == pid or r["pgid"] == group]
+    matches = [r for r in owners or [] if r["pid"] == pid or r["pgid"] == group]
     if parent != 1:
         continue
     if matches:
@@ -67,7 +70,7 @@ for line in rows.splitlines():
     identity = hashlib.sha256(str(fields[5:]).encode()).hexdigest()
     key = str(pid) + "/" + identity
     sent = False
-    if key in policy["reap"] and not matches:
+    if owners is not None and key in policy["reap"] and not matches:
         # Check again at delivery. Never escalate to a group or an unverified replacement.
         current = subprocess.check_output(["ps", "-ww", "-p", str(pid), "-o", "ppid=,lstart=,command="],
                                           env=dict(os.environ, LC_ALL="C"), text=True, errors="replace").strip().split(None, 6)

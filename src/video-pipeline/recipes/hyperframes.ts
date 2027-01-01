@@ -40,6 +40,7 @@ export interface StoryboardEdl {
     readonly duration: number;
     readonly caption: string;
     readonly color?: ColorAdjustment;
+    readonly colour?: string;
   }[];
   readonly outputDir: string;
   readonly width: number;
@@ -84,7 +85,8 @@ export async function renderStoryboard(project: HyperframesProject): Promise<Ren
   for (const shot of project.timeline) {
     if (!['capture', 'terminal', 'generated', 'still'].includes(shot.kind) || !Number.isFinite(shot.duration) || shot.duration <= 0 ||
         typeof shot.caption !== 'string' || typeof shot.file !== 'string' || !shot.file ||
-        (shot.color !== undefined && !validColorAdjustment(shot.color)))
+        (shot.color !== undefined && !validColorAdjustment(shot.color)) ||
+        (shot.colour !== undefined && !/^#[0-9a-f]{6}$/i.test(shot.colour)))
       return blocked('Invalid storyboard shot');
     try { if (!statSync(shot.file).isFile()) return blocked(`Missing shot: ${shot.file}`); }
     catch { return blocked(`Missing shot: ${shot.file}`); }
@@ -105,7 +107,9 @@ export async function renderStoryboard(project: HyperframesProject): Promise<Ren
       cpSync(shot.file, join(staging!, name));
       const color = shot.color ? `;filter:brightness(${shot.color.brightness}) contrast(${shot.color.contrast}) saturate(${shot.color.saturation})` : '';
       const attrs = `id="clip-${i}" class="clip" src="${htmlEscape(name)}" data-source-kind="${shot.kind}" data-start="${shot.start}" data-duration="${shot.duration}" data-track-index="1" style="position:absolute;inset:0;width:100%;height:100%;object-fit:contain${color}"`;
-      return shot.kind === 'still' ? `<img ${attrs}>` : `<video ${attrs} playsinline></video>`;
+      const clip = shot.kind === 'still' ? `<img ${attrs}>` : `<video ${attrs} playsinline></video>`;
+      const tint = shot.colour ? `<div id="tint-${i}" class="clip" data-start="${shot.start}" data-duration="${shot.duration}" data-track-index="2" style="position:absolute;inset:0;background-color:${shot.colour};opacity:0.25;pointer-events:none"></div>` : '';
+      return clip + tint;
     });
     const html = `<!doctype html><html><body style="margin:0"><div data-composition-id="root" data-width="${project.width}" data-height="${project.height}" data-duration="${project.duration}">${clips.join('')}</div></body></html>`;
     writeFileSync(join(staging, 'index.html'), html);

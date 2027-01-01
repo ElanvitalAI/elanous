@@ -9,6 +9,11 @@ test('CLI root selection keeps root help and local options on the full registrar
   expect(selectedIndexFastRoot(['where'], true)).toBeUndefined();
   expect(selectedIndexFastRoot(['watch', 'add', 'https://example.com', '--when=changed', '--every', '5'], false)).toBe('watch');
   expect(selectedIndexFastRoot(['watch', 'status', '--json'], false)).toBeUndefined();
+  expect(selectedIndexFastRoot(['--test=/tmp/state', 'graph', 'variant', 'template.yaml', '--plan', '{}', '--run', '--json'], false)).toBe('graph');
+  expect(selectedIndexFastRoot(['graph', 'runs', 'status', 'run-id', '--json'], false)).toBe('graph');
+  expect(selectedIndexFastRoot(['graph', 'variant', 'template.yaml', '--unknown'], false)).toBeUndefined();
+  expect(selectedIndexFastRoot(['graph', 'run', 'template.yaml', '--json'], false)).toBeUndefined();
+  expect(selectedIndexFastRoot(['graph', 'variant', 'template.yaml', '--plan', '{}'], true)).toBeUndefined();
 });
 
 test('subtree selection honors Commander argv offsets and required root options', () => {

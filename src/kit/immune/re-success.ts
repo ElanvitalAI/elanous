@@ -13,13 +13,13 @@ export interface ReSuccessKpi {
   readonly line: string;
 }
 
-const unmeasured = (target: number | null = null): ReSuccessKpi => ({
+const unmeasured = (target: number | null = null, reason = 'policy or evidence unavailable'): ReSuccessKpi => ({
   re_success_ratio: null,
   recovered: 0,
   settled: 0,
   target,
   state: 'unmeasured',
-  line: 're_success_ratio · unmeasured',
+  line: `re_success_ratio · unmeasured (${reason})`,
 });
 
 function readOpenRedMarks(stateRoot: string, now: number): Map<number, number> | null {
@@ -29,8 +29,11 @@ function readOpenRedMarks(stateRoot: string, now: number): Map<number, number> |
     return (error as NodeJS.ErrnoException).code === 'ENOENT' ? new Map() : null;
   }
   try {
-    const state = JSON.parse(raw) as { marks?: Record<string, unknown> };
-    const mark = state?.marks?.['doctor:open-red'];
+    const state: unknown = JSON.parse(raw);
+    if (!state || typeof state !== 'object' || Array.isArray(state)) return null;
+    const marks = (state as { marks?: unknown }).marks;
+    if (marks !== undefined && (!marks || typeof marks !== 'object' || Array.isArray(marks))) return null;
+    const mark = (marks as Record<string, unknown> | undefined)?.['doctor:open-red'];
     if (mark === undefined) return new Map();
     if (typeof mark !== 'string') return null;
     const entries = JSON.parse(mark) as unknown;
@@ -75,10 +78,10 @@ export function reSuccessRatioKpi(
     const settleMs = settleMin * 60_000; // not-policy: unit conversion
 
     const first = readOpenRedMarks(stateRoot, now);
-    if (!first) return unmeasured(target);
-    const reds = scanPregateLaneSummaries(pregateLaneDir('PREGATE-RED', seatState), now - windowMs);
-    const greens = scanPregateLaneSummaries(pregateLaneDir('PREGATE-GREEN', seatState), now - 2 * windowMs);
-    if (!reds || !greens) return unmeasured(target);
+    if (!first) return unmeasured(target, 'run-doctor state unreadable or damaged');
+    const reds = scanPregateLaneSummaries(pregateLaneDir('PREGATE-RED', seatState), now - windowMs, { strict: true });
+    const greens = scanPregateLaneSummaries(pregateLaneDir('PREGATE-GREEN', seatState), now - 2 * windowMs, { strict: true });
+    if (!reds || !greens) return unmeasured(target, 'seat-state pregate lanes missing, unreadable or damaged');
 
     for (const g of reds) {
       if (g.pr === null || !Number.isSafeInteger(g.pr) || g.pr <= 0 || !Number.isFinite(g.at) || g.at > now) continue;
@@ -91,7 +94,7 @@ export function reSuccessRatioKpi(
     }
 
     const settled = [...first].filter(([, at]) => now - at >= settleMs);
-    if (!settled.length) return unmeasured(target);
+    if (!settled.length) return unmeasured(target, 'no settled RED PRs');
     const recovered = settled.filter(([pr, at]) => (newestGreen.get(pr) ?? -Infinity) > at).length;
     const ratio = recovered / settled.length;
     const state = ratio >= target ? 'met' : 'breached';
@@ -101,7 +104,7 @@ export function reSuccessRatioKpi(
       settled: settled.length,
       target,
       state,
-      line: `re_success_ratio · ${ratio.toFixed(3)} · ${recovered}/${settled.length} settled RED PRs recovered in ${windowH}h (target >= ${target} · ${state})`,
+      line: `re_success_ratio · ${ratio.toFixed(3)} · ${recovered}/${settled.length} settled RED PRs recovered (open RED marks of any age plus RED receipts in last ${windowH}h; GREEN receipts in last ${2 * windowH}h; settled >= ${settleMin}min) (target >= ${target} · ${state})`,
     };
   } catch { return unmeasured(); }
 }

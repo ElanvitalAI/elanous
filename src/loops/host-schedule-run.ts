@@ -29,6 +29,8 @@ import { expandTemplate, type TriggerRunInput } from './trigger-registry.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { stateDirSourceForChild } from '../instance/state-dir-source.js';
 import { DEFAULT_SEAT_STATE_SEGMENTS } from '../kit/resource-facts/defaults.js';
+import { childFailureWhy } from '../graph-runner/failure-reason.js';
+import { triggerDeclDefaults } from './trigger-declaration-policy.js';
 
 export interface HostScheduleRunInput {
   command: string;
@@ -87,8 +89,14 @@ export function runCommandLine(input: HostScheduleRunInput, deps: { shellDeps?: 
     const finish = (r: Omit<HostScheduleRunResult, 'durationMs' | 'stdoutTail' | 'stderrTail' | 'timedOut'>) => {
       if (settled) return; settled = true;
       clearTimeout(deadline);
-      done({ ...r, timedOut, durationMs: now() - started,
-        stdoutTail: Buffer.concat(out).toString('utf8').slice(-TAIL), stderrTail: Buffer.concat(err).toString('utf8').slice(-TAIL) });
+      const stdoutTail = Buffer.concat(out).toString('utf8').slice(-TAIL);
+      const stderrTail = Buffer.concat(err).toString('utf8').slice(-TAIL);
+      // source: graphs/policies/trigger-registry.yaml failure_why.max_chars
+      const maxWhy = triggerDeclDefaults().failureWhyMaxChars ?? 300;
+      const reason = r.reason ?? (r.outcome === 'fail'
+        ? childFailureWhy({ rc: r.exitCode, signal: r.signal, timedOut, stdout: stdoutTail, stderr: stderrTail, max: maxWhy })
+        : undefined);
+      done({ ...r, ...(reason ? { reason } : {}), timedOut, durationMs: now() - started, stdoutTail, stderrTail });
     };
     const shell = runnerShell('sh', deps.shellDeps);
     if (!shell.found) {
@@ -146,6 +154,7 @@ export async function hostScheduleRun(ctx: NodeContext, o: { shellDeps?: Process
   if (input.log) appendText(input.log, `--- ${new Date().toISOString()} ${base.graphId ?? '?'} window ${window} run ${base.runId ?? '?'}\n`);
   const childEnv: NodeJS.ProcessEnv = {
     ...baseEnv,
+    ELANOUS_RUNTIME_ROOT: t.runtimeRoot,
     ...(o.home ? { HOME: o.home } : {}),
     ...(runInput.vars?.stateRoot || !baseEnv.ELANOUS_STATE_DIR
       ? {

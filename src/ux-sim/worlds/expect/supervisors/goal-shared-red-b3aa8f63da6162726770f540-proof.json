@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-B3AA8F63DA6162726770F540-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-SHARED-RED-B3AA8F63DA6162726770F540-PROOF",
+      "reason": "The operating value gate detects a moved default and passes after restoration, without changing unrelated work."
+    }
+  }
+}

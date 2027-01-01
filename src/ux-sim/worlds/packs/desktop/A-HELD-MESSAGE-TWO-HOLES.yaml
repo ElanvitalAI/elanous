@@ -1,0 +1,9 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: A-HELD-MESSAGE-WAITS-WITH-ITS-COPY
+    module: src/ux-sim/sim-world/desktop/A-HELD-MESSAGE-TWO-HOLES.ts
+  - id: A-HELD-MESSAGE-RUNS-ONCE-WITHOUT-A-LINE
+    module: src/ux-sim/sim-world/desktop/A-HELD-MESSAGE-TWO-HOLES.ts
+  - id: A-HELD-MESSAGE-WAITS-FOR-THE-PERSON-AFTER-A-RESTART
+    module: src/ux-sim/sim-world/desktop/A-HELD-MESSAGE-TWO-HOLES.ts

@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { parse } from 'yaml';
+import { parse, parseDocument, LineCounter } from 'yaml';
 import { runtimeRoot } from '../../instance/cli-bin.js';
+import { isPerSystemText } from './per-system.js';
 import type { CheckIssue, CheckResult, PlaybookAction, PlaybookStep, TestPlaybook, RunRow, RunState } from './types.js';
 
 export const ACTIONS = new Set<PlaybookAction>(['app.open', 'app.close', 'type', 'press', 'menu', 'click', 'wait', 'look', 'shot']);
@@ -32,7 +33,8 @@ export function checkPlaybookSource(source: string, file = '<playbook>'): CheckR
   else for (const machine of p.machines as string[]) if (!KNOWN_MACHINE_KINDS.has(machine)) issues.push(issue(source, `unknown machine: ${machine}`, machine));
   if (!Array.isArray(p.steps) || p.steps.length === 0) issues.push(issue(source, 'steps must be a non-empty list', 'steps'));
   const seen = new Set<string>();
-  if (Array.isArray(p.steps)) for (const raw of p.steps) {
+  const lines = new LineCounter(); const document = parseDocument(source, { lineCounter: lines });
+  if (Array.isArray(p.steps)) for (const [stepIndex, raw] of p.steps.entries()) {
     if (!record(raw)) { issues.push(issue(source, 'each step must be a mapping', 'steps')); continue; }
     const step = raw; const id = String(step.id ?? '');
     if (!nonempty(step.id) || !ID.test(id) || seen.has(id)) issues.push(issue(source, `step id is missing or duplicated: ${id || '<empty>'}`, id || 'steps')); seen.add(id);
@@ -40,7 +42,19 @@ export function checkPlaybookSource(source: string, file = '<playbook>'): CheckR
     if (step.do === 'type' && !record(step.target)) issues.push(issue(source, `step ${id} type requires target`, id));
     if (step.do === 'click' && !record(step.target)) issues.push(issue(source, `step ${id} click requires target`, id));
     if (step.do === 'type' && !nonempty(step.text)) issues.push(issue(source, `step ${id} type requires text`, id));
-    if (step.do === 'press' && !(nonempty(step.keys) || (Array.isArray(step.keys) && step.keys.length))) issues.push(issue(source, `step ${id} press requires keys`, id));
+    if (step.do === 'press' && !(nonempty(step.keys) || (Array.isArray(step.keys) && step.keys.length > 0 && step.keys.every(nonempty)) || isPerSystemText(step.keys))) issues.push(issue(source, `step ${id} press requires keys`, id));
+    if (step.do === 'press' && Array.isArray(p.machines) && p.machines.includes('mac') && p.machines.includes('windows')) {
+      const keys = typeof step.keys === 'string' ? [step.keys] : Array.isArray(step.keys) ? step.keys : [];
+      const index = keys.findIndex(key => typeof key === 'string' && /(^|\+)\s*(Cmd|Command|Meta|Ctrl|Control|Option|Win|Windows|Super)\s*(\+|$)/i.test(key));
+      if (index >= 0) {
+        const match = /(^|\+)\s*(Cmd|Command|Meta|Ctrl|Control|Option|Win|Windows|Super)\s*(\+|$)/i.exec(keys[index] as string)!;
+        const nodePath: (string | number)[] = ['steps', stepIndex, 'keys'];
+        if (Array.isArray(step.keys)) nodePath.push(index);
+        const node = document.getIn(nodePath, true) as { range?: [number, number, number] } | undefined;
+        const message = /^(Cmd|Command|Meta)$/i.test(match[2]!) ? `step ${id} uses Cmd on both systems; use Mod instead` : `step ${id} uses ${match[2]} on both systems; use an explicit mac/windows pair instead`;
+        issues.push({ line: node?.range ? lines.linePos(node.range[0]).line : lineOf(source, id), message });
+      }
+    }
     if (step.do === 'menu' && !nonempty(step.menu)) issues.push(issue(source, `step ${id} menu requires menu id`, id));
     if (step.do === 'wait' && !record(step.expect)) issues.push(issue(source, `step ${id} wait requires expect`, id));
     if (step.do === 'look' && !record(step.expect)) issues.push(issue(source, `step ${id} look requires expect`, id));
@@ -48,7 +62,9 @@ export function checkPlaybookSource(source: string, file = '<playbook>'): CheckR
     if (!record(step.expect)) issues.push(issue(source, `step ${id} must declare expect`, id));
     const allowed: Record<string, Set<string>> = { 'app.open': new Set(['id', 'do', 'expect', 'within_s', 'shot']), 'app.close': new Set(['id', 'do', 'expect', 'within_s', 'shot']), type: new Set(['id', 'do', 'target', 'text', 'expect', 'within_s', 'shot']), press: new Set(['id', 'do', 'keys', 'expect', 'within_s', 'shot']), menu: new Set(['id', 'do', 'menu', 'expect', 'within_s', 'shot']), click: new Set(['id', 'do', 'target', 'expect', 'within_s', 'shot']), wait: new Set(['id', 'do', 'expect', 'within_s', 'shot']), look: new Set(['id', 'do', 'target', 'expect', 'within_s', 'shot']), shot: new Set(['id', 'do', 'target', 'expect', 'within_s']) };
     if (allowed[String(step.do)]) for (const key of Object.keys(step)) if (!allowed[String(step.do)]!.has(key)) issues.push(issue(source, `unknown key ${key} on step ${id}`, key));
-    if (record(step.expect)) { const expect = step.expect; const expectKeys = new Set(['visible', 'contains', 'not_empty', 'before']); for (const key of Object.keys(expect)) if (!expectKeys.has(key)) issues.push(issue(source, `unknown expect key ${key} on step ${id}`, key)); if (expect.visible !== undefined && !record(expect.visible)) issues.push(issue(source, `step ${id} expect.visible must be a mapping`, 'visible')); if (expect.contains !== undefined && !nonempty(expect.contains)) issues.push(issue(source, `step ${id} expect.contains must be text`, 'contains')); if (expect.not_empty !== undefined && typeof expect.not_empty !== 'boolean') issues.push(issue(source, `step ${id} expect.not_empty must be boolean`, 'not_empty')); if (expect.before !== undefined && (!record(expect.before) || Object.keys(expect.before).some(key => key !== 'absent' || !record((expect.before as Record<string, unknown>)[key])))) issues.push(issue(source, `step ${id} expect.before only supports absent`, 'before')); }
+    if (record(step.expect) && step.expect.text !== undefined && !(nonempty(step.expect.text) || isPerSystemText(step.expect.text))) issues.push(issue(source, `step ${id} expect.text must be text or a complete mac/windows pair`, id));
+    if (record(step.expect) && record(step.expect.visible) && record(step.expect.visible.text) && !isPerSystemText(step.expect.visible.text)) issues.push(issue(source, `step ${id} expect.visible.text must have both mac and windows`, id));
+    if (record(step.expect)) { const expect = step.expect; const expectKeys = new Set(['visible', 'contains', 'text', 'not_empty', 'before']); for (const key of Object.keys(expect)) if (!expectKeys.has(key)) issues.push(issue(source, `unknown expect key ${key} on step ${id}`, key)); if (expect.visible !== undefined && !record(expect.visible)) issues.push(issue(source, `step ${id} expect.visible must be a mapping`, 'visible')); if (expect.contains !== undefined && !(nonempty(expect.contains) || isPerSystemText(expect.contains))) issues.push(issue(source, `step ${id} expect.contains must be text`, 'contains')); if (expect.not_empty !== undefined && typeof expect.not_empty !== 'boolean') issues.push(issue(source, `step ${id} expect.not_empty must be boolean`, 'not_empty')); if (expect.before !== undefined && (!record(expect.before) || Object.keys(expect.before).some(key => key !== 'absent' || !record((expect.before as Record<string, unknown>)[key])))) issues.push(issue(source, `step ${id} expect.before only supports absent`, 'before')); }
   }
   if (p.always !== undefined && (!Array.isArray(p.always) || (p.always as unknown[]).some(item => !record(item) || item.do !== 'app.close'))) issues.push(issue(source, 'always may only contain app.close', 'always'));
   const secret = walkSecrets(parsed); if (secret) issues.push(issue(source, `secret value refused at ${secret}`, secret));

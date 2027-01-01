@@ -28,6 +28,7 @@ type ToolRenderKind = ToolRenderName | 'MsgPost';
 
 const SUPPORTED_TOOLS = new Set<ToolRenderKind>([
   'Bash',
+  'PowerShell',
   'Read',
   'Grep',
   'Glob',
@@ -216,6 +217,7 @@ function summarizeCollapsedToolResult(
       return plural('result');
     // 출력형 — 몇 줄이 나왔나.
     case 'Bash':
+    case 'PowerShell':
     case 'RunShell':
       return `${plural('line')} output`;
     case 'WebFetch':

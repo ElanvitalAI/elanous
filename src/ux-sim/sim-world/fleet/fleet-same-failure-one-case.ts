@@ -53,6 +53,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const byShare = mkdtempSync(join(ctx.universeRoot, 'share-'));
     feed(byShare, 5, 10, 0, reason, 'share');
     assert.equal(failures(byShare)[0]?.mass, 'share');
+    const few = mkdtempSync(join(ctx.universeRoot, 'few-'));
+    feed(few, 1, 1, 0, reason, 'few');
+    assert.equal(failures(few)[0]?.mass, undefined, 'one failed goal of one must be tried again, not held as a mass failure');
     const byHours = mkdtempSync(join(ctx.universeRoot, 'hours-'));
     feed(byHours, 1, 10, 24, reason, 'hours');
     assert.equal(failures(byHours)[0]?.mass, 'hours-lost');

@@ -1,7 +1,9 @@
-// Partial TEMPLATE-PROMOTE evidence: failed measurements cannot win the shared A/B comparator.
+// Partial TEMPLATE-PROMOTE evidence: reject failed measurements and exercise the promotion helper.
+// The production supervisor entry is not yet covered by this scene.
 import assert from 'node:assert/strict';
 import { compareArgVariantRuns, type ArgVariantTrialResult } from '../../../graph-runner/arg-variant-ab.js';
 import type { SimWorldScenario } from '../types.js';
+import { simWorldScenarios as promotionScenarios } from './promise-kept-template-promote.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'TEMPLATE-PROMOTE-WINNER',
@@ -13,6 +15,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.equal(result.verdict, 'invalid');
     assert.equal(result.promote, false);
     ctx.recorder.event('failed-measurement-rejected', { verdict: result.verdict });
-    return { ok: true };
+    return await promotionScenarios[0]!.run(ctx);
   },
 }];

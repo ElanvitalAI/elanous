@@ -9,14 +9,15 @@ import { readWorldView } from '../../resource-ledger/room-view.js';
 import { resourceLedgerPath } from '../../resource-ledger/resource-ledger.js';
 import { ledgerReadState, loadFleetConductorPolicy, readLedger } from '../fleet-conductor/graph-nodes.js';
 import { coverLine } from './detail.js';
+import { plainTest } from './test-name.js';
 import { loadPipelineCheckPolicy } from '../pipeline-check/index.js';
 import { seatStateRoot } from '../../seat/seat-identity.js';
 import type { TestReading } from '../../release-loop/fault-gone.js';
 
-export const cleanupEvidence = /^(pr-closed|superseded-by|merged-into|subject-gone|test-gone|test green|obsolete-backfill)(?:\s|$)/i;
+export const cleanupEvidence = /^(pr-closed|superseded-by|merged-into|subject-gone|test-gone|test-never|test green|obsolete-backfill)(?:\s|$)/i;
 /** The test file a test failure names (`file > suite > case`) · null = not a test failure. */
 export const failingFile = (row: Pick<Failure, 'kind' | 'ref'>): string | null =>
-  ['test', 'main-red'].includes(row.kind) ? /^(\S+\.test\.[cm]?[jt]sx?) > /.exec(row.ref ?? '')?.[1] ?? null : null;
+  ['test', 'main-red'].includes(row.kind) ? /^(\S+\.test\.[cm]?[jt]sx?) > /.exec(plainTest(row.ref ?? ''))?.[1] ?? null : null;
 /** What one repair fixes: the failing test file, or for a loop or other failure the message without its numbers and commit ids
  *  (12-22: 22 waiting repairs said «Body hand-tab: stalled», one per tab). Host failures go to HEAL and PR failures belong to their head. */
 export const repairScope = (row: Pick<Failure, 'kind' | 'ref' | 'line'>): string | null => {
@@ -36,7 +37,20 @@ export function closePolicy() {
   const n = (key: string) => { if (!Number.isFinite(p?.[key])) throw Error('Invalid failure close policy'); return Math.floor(Math.max(1, Math.min(Number.MAX_SAFE_INTEGER / 86_400_000, p[key]))); };
   return { ageMs: n('backfill_age_days') * 86_400_000, bulkMax: n('bulk_max') };
 }
-export type CloseDeps = { pr?: (n: number) => { number: number; state: string; mergedAt: string | null; body: string }; /** Override the conductor repository git runner. */ git?: GitRun };
+export type CloseDeps = { pr?: (n: number) => { number: number; state: string; mergedAt: string | null; body: string }; /** Why an unrelated merged PR ended this failure. */ reason?: string; /** Override the conductor repository git runner. */ git?: GitRun };
+
+/** Verify the receipt separately from its relationship to the incident. */
+export function verifyMergedPr(n: number, deps: CloseDeps = {}): void {
+  if (!Number.isSafeInteger(n) || n <= 0) throw Error('Invalid PR number');
+  let p: { number: number; state: string; mergedAt: string | null };
+  if (deps.pr) p = deps.pr(n);
+  else {
+    const r = runGhCliWithResult(['pr', 'view', String(n), '--json', 'number,state,mergedAt,body']);
+    if (!r.ok) throw Error('PR evidence unavailable');
+    p = JSON.parse(r.stdout.toString('utf8'));
+  }
+  if (p.number !== n || p.state !== 'MERGED' || !p.mergedAt) throw Error('PR evidence is not merged');
+}
 export class CloseEvidenceUnknown extends Error {}
 const mainGit = () => gitAt(loadFleetConductorPolicy().ship.cwd.replace('{seatState}', process.env.ELANOUS_SEAT_STATE ?? seatStateRoot()));
 function ancestor(git: GitRun, a: string, b: string): boolean {
@@ -44,6 +58,14 @@ function ancestor(git: GitRun, a: string, b: string): boolean {
   if (result.status === 0) return true;
   if (result.status === 1) return false;
   throw new CloseEvidenceUnknown(`Cannot verify ${a.slice(0, 12)} on ${b}: git exit ${result.status ?? 'unknown'}${result.stderr ? `: ${result.stderr.trim()}` : ''}`);
+}
+/** No commit of main ever held this file. A path outside the repository is never on main. A history that is cut short or cannot be read proves nothing. */
+export function neverOnMain(git: GitRun, file: string): boolean {
+  if (file.startsWith('/')) return true;
+  const shallow = git(['rev-parse', '--is-shallow-repository']), history = git(['log', '-1', '--format=%H', 'origin/main', '--', file]);
+  if (shallow.status !== 0 || shallow.stdout.trim() !== 'false' || history.status !== 0)
+    throw new CloseEvidenceUnknown(`Cannot read the history of main: ${history.stderr.trim() || shallow.stderr.trim() || 'it is cut short'}`);
+  return !history.stdout.trim();
 }
 export function verifyCleanup(row: Failure, proof: string, rows: Failure[], root: string, now: number, deps: CloseDeps = {}): void {
   const deny = () => { throw Error('Unverified closure evidence: ' + proof); };
@@ -103,11 +125,23 @@ export function verifyCleanup(row: Failure, proof: string, rows: Failure[], root
     const file = failingFile(row), git = deps.git ?? mainGit();
     if (!file) deny();
     if (!ancestor(git, gone[1]!, 'origin/main')) deny();
+    // An arbitrary later commit with the file absent is not the commit that removed it.
+    // Detect renames across the whole tree: a rename must not be treated as a deletion.
+    const changes = git(['diff-tree', '--root', '--no-commit-id', '--name-status', '-r', '-M', gone[1]!]);
+    if (changes.status !== 0 || !changes.stdout.split('\n').includes('D\t' + file)) deny();
     for (const at of [gone[1]!, 'origin/main']) {
       const has = git(['ls-tree', '-r', '--name-only', at, '--', file!]);
       if (has.status !== 0) throw new CloseEvidenceUnknown(`Cannot read ${at}: ${has.stderr.trim() || `git exit ${has.status}`}`);
       if (has.stdout.trim()) deny();
     }
+    return;
+  }
+  // TEST-NEVER: a helper wrote the test on its own branch and reported it red (12-29: 34 waiting main repairs, 28 files). Main never had it, so main cannot be repaired.
+  const never = /^test-never ([0-9a-f]{40})$/.exec(proof);
+  if (never) {
+    const file = failingFile(row), git = deps.git ?? mainGit();
+    if (!file || !ancestor(git, never[1]!, 'origin/main')) deny();
+    if (!neverOnMain(git, file!)) deny();
     return;
   }
   if (proof === 'subject-gone') {
@@ -197,6 +231,13 @@ function parseTestReadings(raw: string, receiptPath: string): TestReading[] {
 }
 
 /** Verify a `test green <receipt>` proof against the test reading file, test name, main commit, and server. */
+const SERVERS = 2; // not-policy: one server can pass a test that another one fails
+function wholeFileGreen(readings: readonly TestReading[]): boolean {
+  return new Set(readings.map(r => r.host)).size >= SERVERS && new Set(readings.map(r => r.main)).size === 1 && readings.every(r => {
+    const ends = Object.values(r.cases);
+    return r.rc === 0 && ends.includes('pass') && ends.every(end => end === 'pass' || end === 'skip' || end === 'todo');
+  });
+}
 export function verifyTestGreen(row: Pick<Failure, 'id' | 'kind' | 'ref' | 'head'>, proof: string, deps: CloseDeps = {}): void {
   const receiptPath = /^test green(?:\s+(.*))?$/is.exec(proof.trim())?.[1]?.trim() ?? '';
   if (!receiptPath) throw Error('Unreadable test receipt: missing receipt path');
@@ -208,7 +249,7 @@ export function verifyTestGreen(row: Pick<Failure, 'id' | 'kind' | 'ref' | 'head
   }
   const readings = parseTestReadings(raw, receiptPath);
   const file = failingFile(row);
-  const testName = file && row.ref ? row.ref.slice(file.length + 3).trim() : '';
+  const test = plainTest(row.ref ?? ''), testName = file ? test.slice(file.length + 3).trim() : '';
   if (!file || !row.ref || !testName) {
     throw Error(`Missing test name on failure ${row.id}`);
   }
@@ -217,16 +258,18 @@ export function verifyTestGreen(row: Pick<Failure, 'id' | 'kind' | 'ref' | 'head
     throw Error(`Receipt has no test reading for file ${file}`);
   }
   const matches = fileReadings.flatMap(r => {
-    if (Object.hasOwn(r.cases, row.ref!)) return [{ reading: r, status: r.cases[row.ref!] }];
+    if (Object.hasOwn(r.cases, test)) return [{ reading: r, status: r.cases[test] }];
     if (Object.hasOwn(r.cases, testName)) return [{ reading: r, status: r.cases[testName] }];
     return [];
   });
-  if (!matches.length) {
+  // NAME-IS-GONE (12-29: 107 waiting main repairs named a test that its file no longer has, and the file was green on two servers): the whole file ran
+  // green on two servers on one main and none of its cases has that name, so nothing is left to repair.
+  if (!matches.length && !wholeFileGreen(fileReadings)) {
     throw Error(`Missing test name in receipt: ${row.ref}`);
   }
   const git = deps.git ?? mainGit();
   const checkedCommits = new Set<string>();
-  for (const { reading, status } of matches) {
+  for (const { reading, status } of matches.length ? matches : fileReadings.map(reading => ({ reading, status: 'pass' as const }))) {
     if (status === 'fail') {
       throw Error(`Test failed on ${reading.host} at ${reading.main.slice(0, 12)}: ${row.ref}`);
     }

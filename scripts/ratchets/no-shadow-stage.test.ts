@@ -37,7 +37,7 @@ describe('NO-SHADOW-STAGE — synthetic PRs', () => {
   test('a new graph with `loop.stage: shadow` is refused with the literal guidance', () => {
     const r = checkNoShadow(tree({ 'graphs/ops/new.yaml': 'graph_id: n\nloop:\n  title: new patrol\n  stage: shadow\n' }), NOW);
     expect(r.ok).toBe(false);
-    expect(r.refused).toEqual([`graphs/ops/new.yaml · stage-shadow · loop.stage: shadow — ${GUIDE}`]);
+    expect(r.refused).toEqual(['graphs/ops/new.yaml · stage-shadow · loop.stage: shadow — needs reason, activate_at (ISO 8601 with timezone), and canary']);
   });
 
   test('a declared `cutover_after: 2` on a trigger is refused · `cutover_after: 0` passes', () => {
@@ -63,10 +63,10 @@ describe('NO-SHADOW-STAGE — synthetic PRs', () => {
     ]);
   });
 
-  test('an exception with a reason and a future expiry allows its file · expired · malformed rows are refused · a stale row is reported only', () => {
+  test('an exception with a reason and a future expiry allows its file · expired rows are reported · malformed rows are refused · a stale row is reported only', () => {
     const files = {
-      'graphs/ops/a.yaml': 'graph_id: a\nloop:\n  title: a\n  stage: shadow\n',
-      'graphs/ops/b.yaml': 'graph_id: b\nloop:\n  title: b\n  stage: shadow\n',
+      'graphs/ops/a.yaml': 'graph_id: a\nloop:\n  title: a\n  stage: shadow\n  reason: test\n  activate_at: "2026-12-13T12:00:00Z"\n  canary: test-canary\n',
+      'graphs/ops/b.yaml': 'graph_id: b\nloop:\n  title: b\n  stage: shadow\n  reason: test\n  activate_at: "2026-12-13T12:00:00Z"\n  canary: test-canary\n',
     };
     const ok = checkNoShadow(tree({ ...files, 'graphs/policies/no-shadow-stage.yaml':
       'exceptions:\n  - { path: graphs/ops/a.yaml, reason: 돈 — VM start, expires: 2026-12-13 }\n  - { path: graphs/ops/b.yaml, reason: 발행, expires: 2026-12-13 }\n' }), NOW);
@@ -78,15 +78,31 @@ describe('NO-SHADOW-STAGE — synthetic PRs', () => {
       'exceptions:\n  - { path: graphs/ops/a.yaml, reason: 돈, expires: 2026-11-28 }\n  - { path: graphs/ops/b.yaml }\n  - { path: graphs/ops/gone.yaml, reason: 삭제, expires: 2026-12-13 }\n' }), NOW);
     expect(bad.refused).toEqual([
       'exceptions[1] needs path · reason · expires (YYYY-MM-DD)',
-      'graphs/ops/a.yaml · stage-shadow · exception expired 2026-11-28 (돈) — go live or renew with a reason',
-      `graphs/ops/b.yaml · stage-shadow · loop.stage: shadow — ${GUIDE}`,
+
     ]);
-    expect(bad.stale).toEqual(['graphs/ops/gone.yaml · stale exception (no shadow finding left) — delete the row']);
+    expect(bad.stale).toEqual(['graphs/ops/gone.yaml · stale exception (no shadow finding left) — delete the row', 'graphs/ops/a.yaml · exception expired 2026-11-28 (돈) — go live or renew with a reason']);
+    const expired = checkNoShadow(tree({ 'graphs/ops/a.yaml': files['graphs/ops/a.yaml'], 'graphs/policies/no-shadow-stage.yaml': 'exceptions:\n  - { path: graphs/ops/a.yaml, reason: rollout, expires: 2026-11-28 }\n' }), NOW);
+    expect(expired.ok).toBe(true);
+    expect(expired.stale).toEqual(['graphs/ops/a.yaml · exception expired 2026-11-28 (rollout) — go live or renew with a reason']);
     // a stale row alone never refuses (the PR that turned the unit live is not blocked by its own obsolete row)
     const onlyStale = checkNoShadow(tree({ 'graphs/policies/no-shadow-stage.yaml': 'exceptions:\n  - { path: graphs/ops/gone.yaml, reason: 삭제, expires: 2026-12-13 }\n' }), NOW);
     expect([onlyStale.ok, onlyStale.refused, onlyStale.stale.length]).toEqual([true, [], 1]);
   });
 });
+
+
+  test('disabled switches and shadow need complete plans at their exact mapping or exact listed location', () => {
+    for (const value of ['live: 0', 'enabled: false', 'share: 0', 'only: none', 'dry_run: true', 'mode: shadow']) {
+      const file = 'graphs/policies/new.yaml';
+      const check = (text: string, policy = '') => checkNoShadow(tree({ [file]: text, ...(policy ? { 'graphs/policies/no-shadow-stage.yaml': policy } : {}) }), NOW);
+      expect(check(`${value}\n`).ok).toBe(false);
+      expect(check(`${value}\nreason: rollout\nactivate_at: "2026-12-01T12:00:00Z"\n`).ok).toBe(false);
+      expect(check(`${value}\nreason: rollout\nactivate_at: "nonsense"\ncanary: alpha\n`).ok).toBe(false);
+      expect(check(`${value}\nreason: rollout\nactivate_at: "2026-12-01T12:00:00Z"\ncanary: alpha\n`).ok).toBe(true);
+      expect(check(`${value}\n`, `exceptions:\n  - { path: ${file}, where: "${value}", reason: rollout, activate_at: "2026-12-01T12:00:00Z", canary: alpha, }\n`).ok).toBe(true);
+      expect(check(`first: { ${value}, reason: rollout, activate_at: "2026-12-01T12:00:00Z", canary: alpha }\nsecond: { ${value} }\n`).ok).toBe(false);
+    }
+  });
 
 describe('NO-SHADOW-STAGE — pure scanners', () => {
   test('namesShadow ignores «no shadow»', () => {

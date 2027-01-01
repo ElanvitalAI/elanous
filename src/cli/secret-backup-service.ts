@@ -1,4 +1,5 @@
 /** Member-scoped, client-encrypted static-secret backup. The Nexus API only sees signed ciphertext. */
+import { isMemberSyncId, signInOf } from './secret-sync-names.js';
 import { syncParentDirectory } from '../platform/durable-dir.js';
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { closeSync, existsSync, fstatSync, fsyncSync, openSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -74,6 +75,8 @@ export interface SecretBackupOptions {
   recoveryKey?: string;
   /** The person's answer to «whose keys are these?», needed only while nothing is recorded. */
   claim?: VaultClaim;
+  /** The person asked for a vault although nothing is saved here yet. Without it a push of nothing is refused, so that nothing makes a vault by itself. */
+  empty?: boolean;
 }
 
 const idPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -224,7 +227,7 @@ function requestContext(options: SecretBackupOptions, deps: SecretBackupDeps, ce
   };
   // A company vault is opened and filled only by a computer the company approved; a cloud bucket has its own rule.
   const device = createBackupDevice({ call: send, stateDir: deps.stateDir ?? elanousStateRoot(), ...(deps.now ? { now: deps.now } : {}) });
-  return { call: organization ? send : device.call, organization, device };
+  return { call: organization ? send : device.call, plain: send, organization, device };
 }
 function keys(identity: BackupIdentity) {
   return { recovery: { publicKey: decode(identity.recoveryPublicKey, 32), secretKey: decode(identity.recoverySecretKey, 32) },
@@ -257,6 +260,16 @@ async function readAccount(call: BackupCall): Promise<VaultAccount> {
   const response = await call(accountEndpoint);
   if (!response.ok) throw new Error(`BACKUP_ACCOUNT_UNKNOWN${safeFailureSuffix(response.status, response.value)}`);
   return vaultAccount(response.value);
+}
+
+/** Website sign-ins and slots travel only key by key. How many this computer has, as a person counts them; 0 while that way is closed for this member.
+ *  Only the open door asks an unsigned request for a known computer; a closed one and a server without it say «not found». A look, so nothing is registered. */
+async function signInsThatCanGo(plain: BackupCall, names: readonly string[]): Promise<number> {
+  const count = new Set(names.filter(name => isMemberSyncId(name) && !isExportableMigrationStaticId(name)).map(signInOf)).size;
+  if (!count) return 0;
+  const answer = await plain(`/v1/members/vault/${randomUUID()}/pull`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-elanous-vault-kind': 'personal' },
+    body: JSON.stringify({ epoch: null, after: 0, limit: 1 }) }).catch(() => null);
+  return answer?.status === 403 && (answer.value as { error?: unknown } | null)?.error === 'device-required' ? count : 0;
 }
 
 async function readCurrent(call: BackupCall, identity: BackupIdentity, from: BackupKey['from'] = 'own-backup'): Promise<{
@@ -343,7 +356,7 @@ export async function pushSecretBackup(options: SecretBackupOptions, deps: Secre
   return withIdentityLock(options.identityFile, deps, assertHeld => pushSecretBackupLocked(options, deps, assertHeld));
 }
 async function pushSecretBackupLocked(options: SecretBackupOptions, deps: SecretBackupDeps, assertHeld: () => void): Promise<{ id: string; generation: number }> {
-  const { call, organization } = requestContext(options, deps);
+  const { call, plain, organization } = requestContext(options, deps);
   const newIdentity = () => identityForPush(options.identityFile, assertHeld, organization?.ref, deps.fsyncIdentity);
   const ownerFile = vaultOwnerPath(deps.stateDir);
   // Before a key is read: whose vault is this, and is that the account that is signed in?
@@ -357,7 +370,9 @@ async function pushSecretBackupLocked(options: SecretBackupOptions, deps: Secret
   const ids = organization?.names ?? (snapshot ? Object.keys(snapshot.entries)
     : (await (deps.listSecrets ?? listSecretIdsAsync)()).filter(isExportableMigrationStaticId)).sort();
   if (ids.some(id => !isExportableMigrationStaticId(id))) throw new Error('BACKUP_CONTENT_INVALID');
-  if (!ids.length) throw new Error('BACKUP_EMPTY');
+  // No key of the backup's own list, but sign-ins that go key by key: an empty backup is what the other computers join by.
+  const joinOnly = !ids.length && !organization && (options.empty === true || await signInsThatCanGo(plain, await (deps.listSecrets ?? listSecretIdsAsync)()) > 0);
+  if (!ids.length && !joinOnly) throw new Error('BACKUP_EMPTY');
   assertDistinctMigrationStaticIds(ids);
   const entries: Record<string, string> = {};
   for (const id of ids) {
@@ -366,7 +381,7 @@ async function pushSecretBackupLocked(options: SecretBackupOptions, deps: Secret
     if (!value) throw new Error('BACKUP_CONTENT_INVALID');
     entries[id] = value;
   }
-  if (!Object.keys(entries).length) throw new Error('BACKUP_EMPTY');
+  if (!Object.keys(entries).length && !joinOnly) throw new Error('BACKUP_EMPTY');
   // Created only once there is something to upload: an identity left by an empty push would hide a backup made on another machine.
   identity ??= await newIdentity();
   const pack = () => new TextEncoder().encode(JSON.stringify({ version: 1, entries,
@@ -386,6 +401,8 @@ async function pushSecretBackupLocked(options: SecretBackupOptions, deps: Secret
       plaintext.fill(0);
       plaintext = pack();
     }
+    // Never over a backup that has keys: this computer not having them is no reason to empty it.
+    if (joinOnly && current && Object.keys((JSON.parse(new TextDecoder().decode(current.plaintext)) as { entries?: object }).entries ?? {}).length) throw new Error('BACKUP_EMPTY');
     const observedHigher = !!current && current.backup.generation > identity.generation;
     if (current && (observedHigher || identity.restoreRequired)) {
       // Advancing the rollback floor must not authorize a stale retry to overwrite the winner.
@@ -401,6 +418,7 @@ async function pushSecretBackupLocked(options: SecretBackupOptions, deps: Secret
         return { id: identity.id, generation: current.backup.generation };
       }
     }
+    if (joinOnly && current) return { id: identity.id, generation: current.backup.generation }; // it is there already
     const generation = (current?.backup.generation ?? 0) + 1;
     const envelope = await encryptMemberBackup(plaintext, keys(identity).recovery.publicKey, keys(identity).sender,
       { id: identity.id, generation, dataKind: 'secrets' });
@@ -480,7 +498,7 @@ async function restoreSecretBackupLocked(options: SecretBackupOptions & { overwr
     if (payload.version !== 1 || !payload.entries || typeof payload.entries !== 'object' || Array.isArray(payload.entries))
       throw new Error('BACKUP_CONTENT_INVALID');
     entries = payload.entries as Record<string, string>;
-    if (!Object.entries(entries).length || Object.entries(entries).some(([id, value]) =>
+    if (!Object.entries(entries).length && organization || Object.entries(entries).some(([id, value]) =>
       !isExportableMigrationStaticId(id) || typeof value !== 'string' || !value)) throw new Error('BACKUP_CONTENT_INVALID');
     assertDistinctMigrationStaticIds(Object.keys(entries));
     if (organization && JSON.stringify(Object.keys(entries).sort()) !== JSON.stringify(organization.names))
@@ -497,7 +515,7 @@ async function restoreSecretBackupLocked(options: SecretBackupOptions & { overwr
   else if (advanced) writeIdentity(options.identityFile, pending, deps.fsyncIdentity);
   assertHeld();
   const bring = deps.importSecrets ?? importSecretBatchAsync;
-  let result = await bring(entries, options.overwrite ?? false);
+  let result = Object.keys(entries).length ? await bring(entries, options.overwrite ?? false) : { imported: true, conflicts: [], changedSinceConfirmation: false };
   const kept: Record<string, string> = {};
   let missing = entries;
   // Names that are already here never stop a member's computer from joining its backup: what is here stays, only the rest comes in.
@@ -536,11 +554,11 @@ async function restoreSecretBackupLocked(options: SecretBackupOptions & { overwr
   return { count, generation: backup.generation, same: Object.keys(entries).length - count - names.length, kept: names };
 }
 
-export async function statusSecretBackup(options: SecretBackupOptions, deps: SecretBackupDeps = {}): Promise<{ remote: string; generation: number | null; localGeneration: number | null; vault?: VaultStatus; device?: BackupDeviceStatus; backupKeys: { count: number; localOnly: string[] } }> {
-  const { call, organization, device } = requestContext(options, deps);
+export async function statusSecretBackup(options: SecretBackupOptions, deps: SecretBackupDeps = {}): Promise<{ remote: string; generation: number | null; localGeneration: number | null; vault?: VaultStatus; device?: BackupDeviceStatus; backupKeys: { count: number; signIns: number; localOnly: string[] } }> {
+  const { call, plain, organization, device } = requestContext(options, deps);
   const identity = existsSync(options.identityFile) ? readIdentity(options.identityFile, organization?.ref) : null;
   const names = await (deps.listSecrets ?? listSecretIdsAsync)();
-  const backupKeys = { count: names.filter(isExportableMigrationStaticId).length, localOnly: names.filter(id => !isExportableMigrationStaticId(id)).sort() };
+  const backupKeys = { count: names.filter(isExportableMigrationStaticId).length, signIns: organization ? 0 : await signInsThatCanGo(plain, names), localOnly: names.filter(id => !isExportableMigrationStaticId(id)).sort() };
   if (organization) {
     const current = identity && await readCurrent(call, identity);
     current && current.plaintext.fill(0);

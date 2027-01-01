@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createGateRunner } from './gate-node';
+import { retryFiles } from './gate-runtime';
 import { parseFailures } from './gate-diff';
 import { debug } from '../../src/debug/log.js';
 import { PodPoolScheduler } from '../../src/task-orchestrator/surfaces/pod-pool.js';
@@ -61,34 +62,47 @@ test('F1: a shard failing only with baseline-known ids starts no retry and keeps
   const { runner, calls, events, restore } = setup(true);
   try {
     const result = await runner.sweep('/unused', undefined, { pool: 'pool-test', shards: 1, knownFailures: ['src/a.test.ts > A', 'src/b.test.ts > B', 'src/x.test.ts > X'] });
-    expect(calls).toHaveLength(1);
+    expect(calls).toEqual([['src/a.test.ts', 'src/b.test.ts', 'src/c.test.ts', 'src/d.test.ts']]);
     expect(result.rc).toBe(1);
-    expect(parseFailures(result.output).sort()).toEqual(['src/a.test.ts > A', 'src/b.test.ts > B']);
+    expect(result.validatedFailureIds).toEqual(['src/a.test.ts > A', 'src/b.test.ts > B']);
+    expect(result.passedIds).toEqual(['src/c.test.ts > C', 'src/d.test.ts > D']);
     expect(result.output).toContain('2 fail');
-    expect(events).toEqual([['retry-skipped-known', { shard: 0, failures: 2 }]]);
+    expect(events).toEqual([]);
   } finally { restore(); }
 });
 
-test('F1: a shard with one new failure still retries', async () => {
+test('F1: complete junit preserves a new failure without an unnecessary retry', async () => {
   const { runner, calls, events, restore } = setup(true);
   try {
     const result = await runner.sweep('/unused', undefined, { pool: 'pool-test', shards: 1, knownFailures: ['src/a.test.ts > A'] });
-    expect(calls.length).toBeGreaterThan(1);
-    expect(events.map(([event]) => event)).not.toContain('retry-skipped-known');
-    expect(parseFailures(result.output).sort()).toEqual(['src/a.test.ts > A', 'src/b.test.ts > B']);
+    expect(calls).toEqual([['src/a.test.ts', 'src/b.test.ts', 'src/c.test.ts', 'src/d.test.ts']]);
+    expect(result.rc).toBe(1);
+    expect(events).toEqual([]);
+    expect(result.validatedFailureIds).toEqual(['src/a.test.ts > A', 'src/b.test.ts > B']);
+    expect(result.output).toContain('2 fail');
   } finally { restore(); }
 });
 
-test('F2: with junit the retry re-runs only the files that failed, and the passed files keep their result', async () => {
+test('F2: complete junit attributes failures and preserves passed files without retry', async () => {
   const { runner, calls, events, restore } = setup(true);
   try {
     const result = await runner.sweep('/unused', undefined, { pool: 'pool-test', shards: 1 });
-    expect(calls).toEqual([files, [files[0], files[1]]]);
-    expect(events).toEqual([['retry-narrowed', { shard: 0, before: 4, after: 2 }]]);
-    expect(parseFailures(result.output).sort()).toEqual(['src/a.test.ts > A', 'src/b.test.ts > B']);
+    expect(calls).toEqual([['src/a.test.ts', 'src/b.test.ts', 'src/c.test.ts', 'src/d.test.ts']]);
+    expect(events).toEqual([]);
+    expect(result.rc).toBe(1);
+    expect(result.validatedFailureIds).toEqual(['src/a.test.ts > A', 'src/b.test.ts > B']);
     expect(result.passedIds).toEqual(['src/c.test.ts > C', 'src/d.test.ts > D']);
     expect(result.output).toContain('Ran 4 tests across 4 files.');
   } finally { restore(); }
+});
+
+test('F2: retry selection keeps passed files and includes failures and files without results', () => {
+  expect(retryFiles(files, rootLog, rootJunit, 2, 0)).toEqual([files[0], files[1]]);
+  const empty = rootJunit.replace(suite(files[2]!, 'C', false), `<testsuite name="${files[2]}" file="${files[2]}" tests="0" failures="0"></testsuite>`);
+  expect(retryFiles(files, rootLog, empty, 2, 0)).toEqual([files[0], files[1], files[2]]);
+  expect(retryFiles(files, rootLog, undefined, 2, 0)).toBeUndefined();
+  expect(retryFiles(files, rootLog, rootJunit, 3, 0)).toBeUndefined();
+  expect(retryFiles(files.slice(1), rootLog, rootJunit, 2, 0)).toBeUndefined();
 });
 
 test('F2: without junit the shard falls back to the old split', async () => {
@@ -101,14 +115,18 @@ test('F2: without junit the shard falls back to the old split', async () => {
   } finally { restore(); }
 });
 
-test('F2: a file whose junit suite is empty (no testcase) counts as no result and is re-run', async () => {
-  const { runner, calls, restore } = setup(true);
+test('F2: an empty junit suite is not reported as a passed test', async () => {
+  const { runner, calls, events, restore } = setup(true);
   const empty = rootJunit.replace(suite(files[2]!, 'C', false), `<testsuite name="${files[2]}" file="${files[2]}" tests="0" failures="0"></testsuite>`);
   const write = (globalThis as { __emptyJunit?: string });
   write.__emptyJunit = empty;
   try {
     const result = await runner.sweep('/unused', undefined, { pool: 'pool-test', shards: 1 });
-    expect(calls[1]).toEqual([files[0], files[1], files[2]]);
-    expect(parseFailures(result.output).sort()).toEqual(['src/a.test.ts > A', 'src/b.test.ts > B']);
+    expect(calls).toEqual([['src/a.test.ts', 'src/b.test.ts', 'src/c.test.ts', 'src/d.test.ts']]);
+    expect(events).toEqual([]);
+    expect(result.rc).toBe(1);
+    expect(result.validatedFailureIds).toEqual(['src/a.test.ts > A', 'src/b.test.ts > B']);
+    expect(result.passedIds).toEqual(['src/d.test.ts > D']);
+    expect(result.output).toContain('2 fail');
   } finally { delete write.__emptyJunit; restore(); }
 });

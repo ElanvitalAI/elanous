@@ -122,6 +122,7 @@ test('real verb-make-doc unit executes its headless goal-loop with AIMock and re
           HOME: homeRoot,
           ELANOUS_STATE_DIR: stateRoot,
           XDG_DATA_HOME: dataRoot,
+          ELANOUS_LLM_MODE: 'real', // Route to the isolated AIMock endpoint, not the test-default fake provider.
           ...(opts.env?.ELANOUS_GRAPH_CONTEXT ? { ELANOUS_GRAPH_CONTEXT: opts.env.ELANOUS_GRAPH_CONTEXT } : {}),
           ...(opts.env?.ELANOUS_GRAPH_DRY_RUN ? { ELANOUS_GRAPH_DRY_RUN: opts.env.ELANOUS_GRAPH_DRY_RUN } : {}),
           ...(opts.env?.ELANOUS_GRAPH_DIR ? { ELANOUS_GRAPH_DIR: opts.env.ELANOUS_GRAPH_DIR } : {}),

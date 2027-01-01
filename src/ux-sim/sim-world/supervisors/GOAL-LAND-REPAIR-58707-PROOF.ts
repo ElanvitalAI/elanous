@@ -11,8 +11,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-LAND-REPAIR-58707-PROOF',
   title: 'Both pulse timeout scenes survive the landing repair',
   async run(ctx) {
-    execFileSync('git', ['merge-base', '--is-ancestor', 'origin/main', 'HEAD']);
-    execFileSync('git', ['merge-base', '--is-ancestor', '07e072437583', 'HEAD']);
+    // The history of the old pull request is not asked for: a landing squashes it, so main never holds that commit.
     const source = readFileSync(resolve('src/ux-sim/sim-world/supervisors/pulse-cut-by-trigger-says-step-rest-u1.ts'), 'utf8');
     for (const assertion of [
       "assert.equal(state.path.at(-1), 'failed', 'trigger must report timeout as failure');",

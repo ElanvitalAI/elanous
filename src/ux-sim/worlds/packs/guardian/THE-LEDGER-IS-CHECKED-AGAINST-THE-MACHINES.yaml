@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: THE-LEDGER-IS-CHECKED-AGAINST-THE-MACHINES
+    module: src/ux-sim/sim-world/guardian/THE-LEDGER-IS-CHECKED-AGAINST-THE-MACHINES.ts

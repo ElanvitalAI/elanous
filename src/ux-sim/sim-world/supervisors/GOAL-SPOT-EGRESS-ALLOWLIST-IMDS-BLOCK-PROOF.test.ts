@@ -45,7 +45,7 @@ test('GUARDIAN launches isolated AWS demand with no tailnet and refuses widened 
     }
     // Package mirrors are closed once the firewall is up: what the worker setup needs from them is installed before it.
     const beforeFirewall = boot.slice(0, boot.indexOf('/usr/local/sbin/spot-egress'));
-    expect(beforeFirewall).toMatch(/apt-get .*install -y -qq \$PK /);
+    expect(beforeFirewall).toMatch(/apt-get .*install -y --allow-downgrades -qq \$PK /);
     const install = beforeFirewall.match(/^PK=(.*)$/m)![1]!.replaceAll('\\ ', ' ').split(' ');
     for (const packageSpec of [
       'build-essential=12.10ubuntu1',

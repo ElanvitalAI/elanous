@@ -4,6 +4,10 @@
 // another has room (CROWDED-ACCOUNT-HANDS-OVER, 12-26 14:20-15:00: the turns of 52 bodies waited for one account, half of them over 18 minutes,
 // with three others almost idle; it answered in 58 s where the others took 8, so it held half of all running turns). No account = another
 // brain with room takes the turn, or it waits; nothing here pays.
+// SLOW-ACCOUNT-GETS-FEWER. S: a conversation stays where it starts. C: 12-29 one of the four accounts answered in 12-25 s on average where the
+// others took 7, in waves; two pieces of a big job that ran mostly there took 5 and 8 minutes instead of one. Q: who gets a new conversation?
+// A: an account that answered slowly in the last minutes gets fewer, in proportion, and never under half of its even share, so its week is used.
+// Observation: the relay's record says why. Recovery: old answers drop out of the window, so an account that is quick again is normal again.
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -28,10 +32,16 @@ export interface RelayCodexAccount {
 export const accountMark = (name: string): string => `acct-${createHash('sha256').update(name).digest('hex').slice(0, 8)}`;
 const conversationMark = (key: string): string => createHash('sha256').update(key).digest('hex').slice(0, 24);
 
+/** How long one answer took, without its wait for a seat, and how long it was. */
+export interface CodexAnswer { readonly ms: number; readonly outputTokens: number | null | undefined }
+const SHORT_ANSWER_TOKENS = 600;  // not-policy: only answers of a like size are compared; a long one says nothing about the account
+const FEWEST_ANSWERS = 8;         // not-policy: under this an average is chance, and the account counts as normal
+const LEAST_OF_EVEN_SHARE = 0.5;  // not-policy: the order of 12-29 — a slow account keeps half of its even share
+
 interface Pin { account: string; at: number; /** it began on another account */ moved?: true }
 
 /** `moved`: the conversation began on another account, and what that one sealed for itself (its reasoning items) cannot be read by this one. */
-export type CodexAccountPick = { readonly account: string; readonly moved?: true } | { readonly wait: string };
+export type CodexAccountPick = { readonly account: string; readonly moved?: true; /** set when it was chosen now; short ids only */ readonly chosen?: string } | { readonly wait: string };
 
 export class RelayCodexAccounts {
   private pins: Map<string, Pin> | null = null;
@@ -40,6 +50,8 @@ export class RelayCodexAccounts {
   /** turns that run on an account now, and how many it takes at once after it said «too many at once» · by mark, for this process only */
   private readonly running = new Map<string, number>();
   private readonly atOnce = new Map<string, { most: number; restUntil: number; until: number }>();
+  /** short answers of the last minutes · by mark, for this process only */
+  private readonly answers = new Map<string, { at: number; ms: number }[]>();
   constructor(private readonly deps: {
     accounts: () => readonly RelayCodexAccount[];
     /** a conversation goes on past its account's line up to here, then it waits; not on one that may pay (mix.yaml hq_relay.codex_hold_percent) */
@@ -48,6 +60,8 @@ export class RelayCodexAccounts {
     liveMs: () => number;
     /** how long a silent conversation's pin is kept (mix.yaml hq_relay.codex_pin_keep_hours) */
     keepMs?: () => number;
+    /** how far back an account's answers count for its speed · 0 or absent = speed is not looked at (mix.yaml hq_relay.codex_speed_window_min) */
+    speedWindowMs?: () => number;
     /** where the choices are kept, so an install of the relay does not change a conversation's account */
     file?: string;
     now?: () => number;
@@ -91,11 +105,28 @@ export class RelayCodexAccounts {
     this.save(pins, now);
   }
 
-  /** One turn starts on this account · call the answer when it has ended. */
-  begin(account: string): () => void {
+  /** Each measured account's average short answer in ms. */
+  private speeds(now: number): Map<string, number> {
+    const windowMs = this.deps.speedWindowMs?.() ?? 0, out = new Map<string, number>();
+    for (const [mark, all] of this.answers) {
+      const late = all.filter(a => now - a.at <= windowMs);
+      this.answers.set(mark, late);
+      if (windowMs > 0 && late.length >= FEWEST_ANSWERS) out.set(mark, late.reduce((sum, a) => sum + a.ms, 0) / late.length);
+    }
+    return out;
+  }
+
+  /** One turn starts on this account · call the answer when it has ended, with what it took if it was answered. */
+  begin(account: string): (answer?: CodexAnswer) => void {
     const mark = accountMark(account); let open = true;
     this.running.set(mark, (this.running.get(mark) ?? 0) + 1);
-    return () => { if (open) { open = false; this.running.set(mark, Math.max(0, (this.running.get(mark) ?? 1) - 1)); } };
+    return (answer) => {
+      if (!open) return;
+      open = false; this.running.set(mark, Math.max(0, (this.running.get(mark) ?? 1) - 1));
+      if (!answer || answer.outputTokens == null || answer.outputTokens > SHORT_ANSWER_TOKENS || !(this.deps.speedWindowMs?.() ?? 0)) return;
+      const list = this.answers.get(mark) ?? [];
+      list.push({ at: (this.deps.now ?? Date.now)(), ms: Math.max(1, answer.ms) }); this.answers.set(mark, list);
+    };
   }
 
   /** SHORT-LIMIT-SHUTS-NO-ACCOUNT. S: a 429 shut its account for five minutes. C: 12-25 11:01-11:23 the fourth account, at 2 % of its week,
@@ -137,14 +168,24 @@ export class RelayCodexAccounts {
     const live = (name: string) => [...pins.values()].filter(p => p.account === accountMark(name) && now - p.at <= this.deps.liveMs()).length;
     if (open.length && !free.length) return { wait: 'every open codex account takes no more turns at once right now' };
     const measured = free.filter(a => a.usedPercent !== undefined);
-    const best = (measured.length ? measured : free)
-      .map(a => ({ name: a.name, share: (100 - (a.usedPercent ?? 0)) / (1 + live(a.name) + (this.running.get(accountMark(a.name)) ?? 0)) }))   // a slow account has more turns running, so it gets fewer new ones
+    const from = measured.length ? measured : free, speeds = this.speeds(now), quickest = Math.min(...from.map(a => speeds.get(accountMark(a.name)) ?? Infinity));
+    const known = from.flatMap(a => { const ms = speeds.get(accountMark(a.name)); return ms ? [quickest / ms] : []; }).sort((a, b) => b - a);
+    const normal = known[Math.floor((known.length - 1) / 2)] ?? 1;   // an account without numbers counts as the middle one
+    const talks = new Map(from.map(a => [a.name, live(a.name)])), even = ([...talks.values()].reduce((a, b) => a + b, 0) + 1) / from.length;
+    const best = from
+      .map(a => {
+        const mark = accountMark(a.name), ms = speeds.get(mark), has = talks.get(a.name)!, left = 100 - (a.usedPercent ?? 0), speed = ms ? quickest / ms : normal;
+        const least = ms !== undefined && speed < normal && has < even * LEAST_OF_EVEN_SHARE;   // under its least share its slowness is not held against it
+        const pace = ms ? `answers in ${Math.round(ms / 100) / 10} s, the quickest in ${Math.round(quickest / 100) / 10} s` : 'speed not measured';
+        return { name: a.name, chosen: `${mark}: ${left}% left, ${has} conversations, ${pace}${least ? ', gets its least share' : ''}`,
+          share: least ? left * normal / (1 + has) : left * speed / (1 + has + (this.running.get(mark) ?? 0)) };   // a slow account has more turns running, so it gets fewer new ones
+      })
       .sort((a, b) => b.share - a.share || (a.name < b.name ? -1 : 1))[0];
     if (!best) return { wait: 'every codex account is at its line, or its login or its use is not known now' };
     const moved = held ? { moved: true as const } : {};   // the asker sends the whole conversation each turn, so only the prompt cache stays behind
     pins.set(key, { account: accountMark(best.name), at: now, ...moved });
     this.save(pins, now);
-    return { account: best.name, ...moved };
+    return { account: best.name, ...moved, chosen: best.chosen };
   }
 }
 

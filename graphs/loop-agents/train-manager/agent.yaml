@@ -199,7 +199,6 @@ soul:   # 영혼 (LOOP-AGENT-V3-SMART-2 · lint requires it) — plan and voice 
 # loop-agents/land-steward) and is fired ONLY by the land-graph trigger; this agent's own tick (train-manager-agent) observes and
 # pins — it never runs the land body (one land tick at a time · the tick lock). Old address LAND-STEWARD → TRAIN-MANAGER.
 supervises:
-  - { graph: four-hour-clear-sweep, kpis: [main_red_minutes_per_day] }
   - { graph: land-graph, kpis: [lands_per_hour, landable_ratio, needs_finisher_wait_p50, refusals_without_next] }   # KPI-OWNERS: land-steward's four KPIs — one owner
   # REVIEW-WAIVER-OWN-TICK (대표 12-06): the review waiver's own tick and its stale watch — one KPI: the last waiver decision's age.
   - { graph: review-waiver, kpis: [review_waiver_decision_age_min] }

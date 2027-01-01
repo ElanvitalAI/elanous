@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64036-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Source-sized masked image edits skip padded-canvas resampling while padded-sized answers still extract the source window."
+    }
+  }
+}

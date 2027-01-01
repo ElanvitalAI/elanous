@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/A-SENSITIVE-CELL-IS-NOT-SIGNED-BY-ONE-READER": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "A sensitive cell without a held proof was signed by one reader; now it waits for its proof and its reading."
+    }
+  }
+}

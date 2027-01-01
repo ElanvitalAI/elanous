@@ -1,0 +1,12 @@
+id: server-sick
+title: Tell me when a server is sick
+description: Name this rule; the sender can add a short message later.
+blank: name
+rule:
+  name: ''
+  trigger: server
+  action: work
+  sentence: Look at my server and tell me what needs attention
+  fields: [message]
+  target: here
+  lang: en

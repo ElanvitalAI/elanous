@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { withMadeNotice } from './made-notice.js';
@@ -120,4 +120,27 @@ test('an app whose names anybody can read is not finished: the chat says so, wit
   // somebody's own repository is not copied and started
   expect(await say('open', true)).toBe('');
   expect(asked).toHaveLength(4);
+});
+
+test('a picture, model, script, or executable is not claimed when it is absent or cannot open', async () => {
+  const out = await chat(async (turn, root) => {
+    const write = async (name: string, contents: string | Buffer, mode?: number) => {
+      const path = join(root, name);
+      await turn.pushToolCall({ id: name, name: 'Write', args: { file_path: name } });
+      writeFileSync(path, contents); if (mode) chmodSync(path, mode);
+      await turn.pushToolResult({ id: name, name: 'Write', result: 'ok' });
+    };
+    await write('picture.png', 'not an image');
+    await write('model.gltf', JSON.stringify({ broken: true }));
+    await write('script.js', 'const = broken');
+    await write('tool', '#!/bin/sh\\nprintf ok', 0o755);
+    await write('missing.py', '');
+    await turn.push('I made all five files.');
+  }, { userText: 'Make an image, a model, a script, and an executable' });
+  expect(out.said).toContain('I could not open these files');
+  expect(out.said).toContain('picture.png');
+  expect(out.said).toContain('model.gltf');
+  expect(out.said).toContain('script.js');
+  expect(out.said).toContain('missing.py');
+  expect(out.kept).toHaveLength(1);
 });

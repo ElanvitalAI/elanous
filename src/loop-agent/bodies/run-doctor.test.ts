@@ -71,6 +71,13 @@ describe('run-doctor card · knowhow · diagnosis table', () => {
     const compiled = lintAgentDir(resolve(import.meta.dir, '../../../graphs/loop-agents/run-doctor')).compiled!;
     expect(compiled.kpis.map(k => [k.name, k.dir, k.fromFile, k.from])).toEqual([
       ['block_resolve_p50_min', 'at_most', undefined, undefined],
+      ['failure_route_p50_min', 'at_most', undefined, undefined],
+      ['failure_quick_min', 'at_most', undefined, undefined],
+      ['failure_structural_min', 'at_most', undefined, undefined],
+      ['failure_close_p50_min', 'at_most', undefined, undefined],
+      ['failure_open_over_4h', 'at_most', undefined, undefined],
+      ['failure_duplicate_merge_rate', 'at_least', undefined, undefined],
+      ['passed_waiting_1h', 'at_most', undefined, undefined],
       ['re_success_ratio', 'at_least', undefined, undefined],
       ['hand_stall_p50_min', 'at_most', 'hand-stall-kpi.json', 'p50Min'],
       ['stalled_hands_over_10m', 'at_most', 'hand-stall-kpi.json', 'over10'],

@@ -40,7 +40,7 @@ function handRoot(): { root: string; repo: string; tree(seat: string, name: stri
 
 const deps = (o: { freeMb: number[]; busy?: string[]; busyThrows?: boolean }): HandWtAgeDeps => {
   let i = 0;
-  return { ...liveHandWtAgeDeps, now: () => NOW, freeMb: () => o.freeMb[Math.min(i++, o.freeMb.length - 1)]!,
+  return { ...liveHandWtAgeDeps, now: () => NOW, freeMb: () => o.freeMb[Math.min(Math.floor(i++ / 7), o.freeMb.length - 1)]!,
     busyPaths: () => { if (o.busyThrows) throw new Error('cannot inspect /proc/77/cwd'); return o.busy ?? []; } };
 };
 
@@ -137,6 +137,82 @@ describe('HAND-WORKTREE-AGE-HYGIENE — scenes on a real hand root (real git)', 
     expect(git(h.repo, 'branch', '--list', 'b-old-dirty').trim()).toBe('b-old-dirty');
   });
 
+  test('a new file the patch cannot hold keeps its tree: git add fails · a repository sits inside · the patch comes out without the file', () => {
+    const h = handRoot();
+    const wip = h.tree('HAND-1', 'new-work'); writeFileSync(join(wip, 'new-file.ts'), 'export const x = 1;\n');
+    const nested = h.tree('HAND-1', 'nested'); git(nested, 'init', '-q', 'inner'); writeFileSync(join(nested, 'inner', 'lost.ts'), 'lost\n');
+    for (const t of [wip, nested]) age(t, new Date('2026-12-01T00:00:00.000Z'));
+    const base = deps({ freeMb: [50000] });
+    const failAdd: HandWtAgeDeps = { ...base, git: (a, cwd, ms, env) => a.includes('add') ? { status: 128, stdout: '' } : base.git(a, cwd, ms, env) };
+    const r = runHandWtAge({ root: h.root, apply: true, policy: P }, failAdd);
+    expect(r.removed).toEqual([]);
+    expect(r.kept).toEqual({ 'salvage-new-files-failed': 1, 'salvage-nested-repository': 1 });
+    // git said yes and added nothing: the old code removed the tree here
+    const silentAdd: HandWtAgeDeps = { ...base, git: (a, cwd, ms, env) => a.includes('add') ? { status: 0, stdout: '' } : base.git(a, cwd, ms, env) };
+    expect(runHandWtAge({ root: h.root, apply: true, policy: P }, silentAdd).kept).toEqual({ 'salvage-files-missing': 1, 'salvage-nested-repository': 1 });
+    expect(readFileSync(join(wip, 'new-file.ts'), 'utf8')).toBe('export const x = 1;\n');
+    expect(readFileSync(join(nested, 'inner', 'lost.ts'), 'utf8')).toBe('lost\n');
+  });
+
+  test('a repository recorded inside a tree keeps it, whether git calls the outside clean or changed; an empty one does not', () => {
+    const h = handRoot();
+    const link = (t: string) => { git(t, 'init', '-q', 'inner'); const inner = join(t, 'inner'); writeFileSync(join(inner, 'a'), 'a\n'); git(inner, 'add', 'a');
+      git(inner, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'inner'); git(t, 'add', 'inner'); git(t, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'link'); return inner; };
+    // clean outside: the only copy of the work is on another branch of the inner repository
+    const clean = h.tree('HAND-1', 'clean'); const a = link(clean);
+    git(a, 'checkout', '-q', '-b', 'side'); writeFileSync(join(a, 'only'), 'here\n'); git(a, 'add', 'only');
+    git(a, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'only'); git(a, 'checkout', '-q', '-');
+    expect(git(clean, 'status', '--porcelain')).toBe('');
+    // changed outside, and a new file inside
+    const changed = h.tree('HAND-1', 'changed'); const b = link(changed); writeFileSync(join(b, 'lost.ts'), 'lost\n'); writeFileSync(join(changed, 'a.txt'), 'changed\n');
+    const empty = h.tree('HAND-1', 'empty'); const c = link(empty); rmSync(c, { recursive: true }); mkdirSync(c);
+    for (const t of [clean, changed, empty]) age(t, new Date('2026-12-01T00:00:00.000Z'));
+    const r = runHandWtAge({ root: h.root, apply: true, policy: P }, deps({ freeMb: [50000] }));
+    expect(r.kept['nested-repository']).toBe(2);
+    expect(r.removed).not.toContain(clean); expect(r.removed).not.toContain(changed);
+    expect(readFileSync(join(b, 'lost.ts'), 'utf8')).toBe('lost\n');
+    expect(git(a, 'rev-parse', '--verify', 'side').trim()).not.toBe('');
+  });
+
+  test('the saved patch is git’s own even with an external diff set, and a patch without the content keeps the tree', () => {
+    const h = handRoot();
+    const wip = h.tree('HAND-1', 'ext'); writeFileSync(join(wip, 'new-file.ts'), 'export const x = 1;\n'); writeFileSync(join(wip, 'blob.bin'), Buffer.from([0, 1, 2, 255]));
+    git(wip, 'config', 'diff.external', 'true');   // prints nothing for any file
+    age(wip, new Date('2026-12-01T00:00:00.000Z'));
+    const base = deps({ freeMb: [50000] });
+    const cut: HandWtAgeDeps = { ...base, git: (a, cwd, ms, env) => { const r = base.git(a, cwd, ms, env); const out = a.find(x => x.startsWith('--output='))?.slice(9); if (a[0] === 'diff' && a.includes('--binary') && out) writeFileSync(out, readFileSync(out, 'utf8').replace('+export const x = 1;', '+export const x = 2;')); return r; } };
+    expect(runHandWtAge({ root: h.root, apply: true, policy: P }, cut).kept).toEqual({ 'salvage-patch-unproven': 1 });
+    expect(existsSync(join(wip, 'new-file.ts'))).toBe(true);
+    const r = runHandWtAge({ root: h.root, apply: true, policy: P }, deps({ freeMb: [50000] }));
+    expect(r.salvaged).toEqual([wip]);
+    // the patch alone brings the files back
+    const back = tmp('hand-wt-back-'); git(back, 'clone', '-q', h.repo, 'r'); const clone = join(back, 'r');
+    git(clone, 'apply', join(h.root, '_salvage', '20261205', 'HAND-1__worktrees__ext.patch'));
+    expect(readFileSync(join(clone, 'new-file.ts'), 'utf8')).toBe('export const x = 1;\n');
+    expect([...readFileSync(join(clone, 'blob.bin'))]).toEqual([0, 1, 2, 255]);
+  });
+
+  test('an archive already saved under the same name and day is never replaced or removed, whether the new patch is proved or not', () => {
+    const h = handRoot();
+    const wip = h.tree('HAND-1', 'again'); writeFileSync(join(wip, 'new-file.ts'), 'export const x = 1;\n');
+    age(wip, new Date('2026-12-01T00:00:00.000Z'));
+    const sv = join(h.root, '_salvage', '20261205'), name = 'HAND-1__worktrees__again'; mkdirSync(sv, { recursive: true });
+    const earlier = ['patch', 'status', 'head'].map(x => [join(sv, `${name}.${x}`), `earlier ${x}\n`] as const);
+    for (const [f, text] of earlier) writeFileSync(f, text);
+    const kept = () => earlier.map(([f]) => readFileSync(f, 'utf8'));
+    const base = deps({ freeMb: [50000] });
+    // the proof fails: the folder stays, and so does the earlier archive, with nothing half-written beside it
+    const cut: HandWtAgeDeps = { ...base, git: (a, cwd, ms, env) => a[0] === 'apply' && a.includes('--check') ? { status: 1, stdout: '' } : base.git(a, cwd, ms, env) };
+    expect(runHandWtAge({ root: h.root, apply: true, policy: P }, cut).kept).toEqual({ 'salvage-patch-unproven': 1 });
+    expect(existsSync(join(wip, 'new-file.ts'))).toBe(true);
+    expect(kept()).toEqual(earlier.map(([, text]) => text)); expect(readdirSync(sv)).toHaveLength(3);
+    // the proof holds: the new archive takes the next free name
+    expect(runHandWtAge({ root: h.root, apply: true, policy: P }, deps({ freeMb: [50000] })).salvaged).toEqual([wip]);
+    expect(kept()).toEqual(earlier.map(([, text]) => text));
+    expect(readFileSync(join(sv, `${name}.2.patch`), 'utf8')).toContain('+export const x = 1;');
+    expect(readdirSync(sv).sort()).toEqual([`${name}.2.head`, `${name}.2.patch`, `${name}.2.status`, `${name}.head`, `${name}.patch`, `${name}.status`]);
+  });
+
   test('disk pressure (116MB free): a 13-hour-old tree goes too and the build caches are pruned — a personal app cache stays', () => {
     const h = handRoot();
     const t = h.tree('HAND-3', 'half-day'); age(t, new Date('2026-12-04T19:30:00.000Z'));
@@ -162,7 +238,7 @@ describe('HAND-WORKTREE-AGE-HYGIENE — scenes on a real hand root (real git)', 
       if (name !== 'fc-running') writeFileSync(join(fleet, name, 'batch.rc'), '0\n');
       age(join(fleet, name), name === 'fc-recent' ? new Date('2026-12-05T08:20:00.000Z') : new Date('2026-12-01T00:00:00.000Z'));
     }
-    const r = runHandWtAge({ root: h.root, apply: true, policy: P, homeDir: home }, deps({ freeMb: [705, 24000] }));
+    const r = runHandWtAge({ root: h.root, apply: true, policy: P, homeDir: home }, deps({ freeMb: [705, 705, 705, 24000] }));
     expect([...r.removed].sort()).toEqual([join(fleet, 'fc-finished'), join(fleet, 'fc-recent')].sort());
     expect(existsSync(join(fleet, 'fc-finished'))).toBe(false);
     for (const name of ['fc-running', 'not-fleet']) expect(existsSync(join(fleet, name))).toBe(true);
@@ -182,7 +258,7 @@ describe('HAND-WORKTREE-AGE-HYGIENE — scenes on a real hand root (real git)', 
     }
     writeFileSync(join(fleet, 'fc-done', 'batch.rc'), '0\n');
     age(join(fleet, 'fc-done'), new Date('2026-12-05T08:20:00.000Z'));
-    const r = runHandWtAge({ root: h.root, apply: true, policy: P, homeDir: home }, deps({ freeMb: [705, 24000] }));
+    const r = runHandWtAge({ root: h.root, apply: true, policy: P, homeDir: home }, deps({ freeMb: [705, 705, 705, 24000] }));
     expect(r.removed).toContain(join(fleet, 'fc-done'));
     expect(existsSync(join(fleet, 'fc-live'))).toBe(true);
   });
@@ -210,6 +286,11 @@ describe('HAND-WORKTREE-AGE-HYGIENE — the guardian row of one host', () => {
   const last = (freeMbAfter: number): HandWtAgeReceipt => ({ schema: 'hand-wt-age-receipt/1', at: '2026-12-05T08:31:00.000Z', root: '/h', apply: true, mode: 'pressure', cutoff: 'x', freeMbBefore: 116,
     freeMbAfter, freedBytes: (freeMbAfter - 116) * 1024 * 1024, trees: 30, removed: ['a', 'b', 'c'], salvaged: ['b'], kept: {}, caches: [] });
   const ans = (freeMbNow: number | null, l: HandWtAgeReceipt | null): HandWtAgeAnswer => ({ schema: 'hand-wt-age-answer/1', root: '/h', freeMbNow, last: l, running: false, started: true });
+
+  test('a pass that could not run is named beside the free space', () => {
+    const row = handDiskRow('hq', ans(90000, { ...last(90000), removed: [], refused: 'busy paths unverified (no lsof)' }), null, P, at);
+    expect(row.facts.why).toBe('the last clean-up could not run: busy paths unverified (no lsof) · free 90000MB');
+  });
 
   test('still 9000MB after the pass → held · later 31000MB → released · an unreachable held host stays held', () => {
     const r1 = handDiskRow('minih', ans(9000, last(9000)), null, P, at);

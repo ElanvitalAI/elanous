@@ -31,7 +31,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // 6: the red is of the head this goal was made for, and a light body could not finish it there.
     for (const n of [1, 5]) Object.assign(l.goals[id(n)]!, { status: 'done', pr: n, repairHead: OLD, isolationLevel: 'L3', attempts: 1, ownPrRefused: 'its pregate is red' });
     Object.assign(l.goals[id(2)]!, { isolationLevel: 'L3', repairHead: head(2) });
-    Object.assign(l.goals[id(6)]!, { isolationLevel: 'L3', repairHead: head(6), ownPrRefused: 'its pregate is red' });
+    Object.assign(l.goals[id(6)]!, { isolationLevel: 'L3', attempts: 1, repairHead: head(6), ownPrRefused: 'its pregate is red' });
     for (const n of [1, 2, 3, 4, 5, 6]) l.pregates[n] = { pr: n, head: head(n), state: 'red', cell: null, world: null, version: '0.4.25', host: 'gate-a', tried: ['gate-a'], requeues: 0, at: d.now.toISOString() };
     writeFileSync(path, JSON.stringify(l));
 
@@ -42,9 +42,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     await runConductorNode('place', { ...d, deferLaunch: false });
     const light = w.launches.filter(x => x.kind === 'subagent').flatMap(x => x.goals.map(g => g.id)).sort(), after = readLedger(d).goals;
     // C1 the new head, the goal without a reason and the handed-over branch start light. E1 the new head still changes a sign-in file: it was read
-    // again and needs a heavier body. E2 the same head keeps what was found in it, and nothing is read for it.
+    // again and needs a heavier body. E2 the same head keeps what was found in it (stays L3, not in light; #60842's childFit reads heavy repairs for non-login child harnesses).
     assert.deepEqual(light, [1, 2, 3].map(id), w.log().slice(-2500));
-    assert.deepEqual([read.includes(5), after[id(5)]?.isolationLevel, read.includes(6), after[id(6)]?.isolationLevel], [true, 'L3', false, 'L3'], w.log().slice(-1500));
+    assert.deepEqual([read.includes(5), after[id(5)]?.isolationLevel, read.includes(6), after[id(6)]?.isolationLevel], [true, 'L3', true, 'L3'], w.log().slice(-1500));
     // E3 a handed-over branch keeps the rule of the fleet's own: a repair that takes a test away is not pushed.
     const mine = w.launches.find(x => x.goals[0]!.id === id(3))!, was = w.tip('OP/p3');
     w.answer(mine, dir => { rmSync(join(dir, 'src/both.test.ts')); execFileSync('git', ['-C', dir, 'add', '-A']); git(dir, ['commit', '-qm', 'repair']); }); await w.harvest();

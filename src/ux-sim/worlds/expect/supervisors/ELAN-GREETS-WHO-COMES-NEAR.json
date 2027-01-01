@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-GREETS-WHO-COMES-NEAR": {
+      "expect": "green",
+      "greenSince": "ELAN-GREETS-WHO-COMES-NEAR",
+      "reason": "The real door delivers a transient proximity event to the named Apple TV."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-245A0989-6370-1-PROOF": {
+      "expect": "green",
+      "greenSince": "CASE-REPAIR-245A0989-6370-1",
+      "reason": "Fleet canary mismatch errors report the failing check and comparison values while preserving redacted non-done worker summaries."
+    }
+  }
+}

@@ -2,12 +2,11 @@
 // The build takes minutes, so it runs beside the landings and never in one: the first look starts it, a later look reads what it said.
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { webScreenBroken } from './main-web-build.js';
 import { screenReachChanged } from './screen-reach.js';
 import { readJson, writeJsonAtomic } from '../../kit/homeostasis/ledger.js';
 
 export type ScreenBuild = (commit: string) => Promise<{ rc: number; out: string } | undefined>;
-/** `wait` = the build runs · `red` = it failed, with its words · `go` = built, no screen change, or not measured (`note`): the screen build of main sees that one. */
+/** `wait` = the build runs · `red` = it failed or could not be measured · `go` = the merged screen tree built or has no screen change. */
 export type ScreenVerdict = { go: true; note?: string } | { go: false; wait: string } | { go: false; red: string };
 interface Row { head: string; main: string; at: string; pid: number; state: 'running' | 'green' | 'red' | 'unmeasured'; out?: string }
 export const screenBuildsPath = (root: string) => join(root, 'land-rail', 'screen-builds.json');
@@ -43,19 +42,18 @@ const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catc
 
 export function screenBeforeLand(root: string, repo: string, main: string, car: { pr: number; head: string }, build: ScreenBuild): ScreenVerdict {
   const changes = screenChanged(repo, main, car.head);
-  if (changes === null) return { go: true, note: 'the changed screen files cannot be read' };
+  if (changes === null) return { go: false, red: 'Changed screen files could not be read' };
   if (!changes) return { go: true };
   const file = screenBuildsPath(root), rows = () => readJson<Record<string, Row>>(file) ?? {}, row = rows()[car.pr];
-  // Landings beside the screen leave a build good. Another screen change makes it old: two PRs that are fine alone can break it together.
-  if (row?.head === car.head && screenChanged(repo, row.main, main) === false) {
+  // Only the same base and head produce the tree whose build result was recorded.
+  if (row?.head === car.head && row.main === main) {
     if (row.state === 'green') return { go: true };
-    if (row.state === 'red' && webScreenBroken(root, main, (a, b) => spawnSync('git', ['merge-base', '--is-ancestor', a, b], { cwd: repo }).status === 0)) return { go: true, note: 'main itself cannot build its screen' };
     if (row.state === 'red') return { go: false, red: `Merged screen build failed:\n${row.out ?? ''}` };
-    if (row.state === 'unmeasured') return { go: true, note: 'the screen build was not measured' };
+    if (row.state === 'unmeasured') return { go: false, red: 'Merged screen build was not measured' };
     if (alive(row.pid)) return { go: false, wait: 'the screen of the merged tree is being built' };
   }
   const commit = mergedCommit(repo, main, car.head);
-  if (!commit) return { go: true, note: 'the merged screen tree cannot be made' };
+  if (!commit) return { go: false, red: 'Merged screen tree could not be made' };
   const write = (state: Row['state'], out?: string) => {
     const all = Object.entries(rows()).filter(([pr]) => Number(pr) !== car.pr).slice(-KEEP);
     writeJsonAtomic(file, { ...Object.fromEntries(all), [car.pr]: { head: car.head, main, at: new Date().toISOString(), pid: process.pid, state, ...(out ? { out } : {}) } satisfies Row });

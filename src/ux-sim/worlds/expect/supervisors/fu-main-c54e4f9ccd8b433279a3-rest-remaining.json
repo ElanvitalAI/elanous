@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63774-PROOF": {
+      "expect": "green",
+      "reason": "Both graph outcomes have an explained wait and missing reasons are detected",
+      "greenSince": "0.4.28"
+    },
+    "supervisors/FU-MAIN-C54E4F9CCD8B433279A3-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The real source-tree guard finds each synthetic bypass once and retains shared payload behavior",
+      "greenSince": "0.4.28"
+    }
+  }
+}

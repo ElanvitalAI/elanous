@@ -1,0 +1,5 @@
+keys:
+  guardian-spot-workers/gateway.yaml#gateway.store: { type: string, allowed: [gcs, s3], owner: GUARDIAN, reach: headquarters }
+  guardian-spot-workers/gateway.yaml#gateway.boot: { type: string, allowed: [baked, fetched], owner: GUARDIAN, reach: headquarters }
+  guardian-spot-workers/gateway.yaml#gateway.share.percent: { type: int, min: 0, max: 100, owner: GUARDIAN, reach: headquarters }
+  guardian-spot-workers/gateway.yaml#gateway.share.max_live: { type: int, min: 0, max: 64, owner: GUARDIAN, reach: headquarters }

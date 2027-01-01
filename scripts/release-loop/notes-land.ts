@@ -53,7 +53,7 @@ export function notesCommitMessage(version: string, env: NodeJS.ProcessEnv = pro
 }
 
 type Run = (cmd: string, args: string[], cwd: string) => { status: number | null; stdout: string; stderr: string };
-const sh: Run = (cmd, args, cwd) => { const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout: 120_000 }); return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }; };
+const sh: Run = (cmd, args, cwd) => { const r = spawnSync(cmd, args, { maxBuffer: 16 * 1024 * 1024, cwd, encoding: 'utf8', timeout: 120_000 }); return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' }; };
 
 export interface LandResult { state: 'on-main' | 'landed' | 'pr-open'; pr?: string; detail: string }
 

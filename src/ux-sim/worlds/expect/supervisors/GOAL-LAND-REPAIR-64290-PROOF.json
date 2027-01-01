@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64290-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-64290",
+      "reason": "The document planning graph runs while the plugin-only ratchet remains green."
+    }
+  }
+}

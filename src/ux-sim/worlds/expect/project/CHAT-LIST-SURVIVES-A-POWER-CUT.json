@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "project/CHAT-LIST-SURVIVES-A-POWER-CUT": {
+      "expect": "green",
+      "reason": "A list of zeros, half a list, an empty and a missing one are built again from the chat files; a new chat takes none away.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

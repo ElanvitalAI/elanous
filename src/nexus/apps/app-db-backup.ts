@@ -200,15 +200,17 @@ export function createAppDbBackupService(options: AppDbBackupOptions): AppDbBack
     if (!options.store.head(path).exists) throw new Error('backup object not confirmed after upload');
   }
   function keys(): string[] { return options.store.list(prefix).filter(path => path.startsWith(prefix) && path !== headPath); }
-  function load(path: string): Envelope {
+  function load(path: string, expectedObjectRef = path): Envelope {
     const dir = mkdtempSync(join(tmpdir(), 'nexus-db-backup-read-')), file = join(dir, 'artifact.json');
     try {
       options.store.get(path, file);
       const value: unknown = JSON.parse(readFileSync(file, 'utf8'));
-      if (!validEnvelope(value) || value.databaseId !== databaseId || value.keyRef !== APP_DB_BACKUP_KEY_REF || value.objectRef !== path) throw new Error();
+      if (!validEnvelope(value) || value.databaseId !== databaseId || value.keyRef !== APP_DB_BACKUP_KEY_REF || value.objectRef !== expectedObjectRef) throw new Error();
       return value;
-    } catch { throw new Error('backup artifact unavailable or invalid'); }
-    finally { rmSync(dir, { recursive: true, force: true }); }
+    } catch (error) {
+      if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOSPC') throw error;
+      throw new Error('backup artifact unavailable or invalid');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   }
   interface BackupHead {
     schema: 'nexus.app-db-backup-head/v1';
@@ -294,7 +296,36 @@ export function createAppDbBackupService(options: AppDbBackupOptions): AppDbBack
       const checkpoint = options.database.query('PRAGMA wal_checkpoint(TRUNCATE)').get() as { busy?: number } | null;
       if (checkpoint && Number(checkpoint.busy) !== 0) throw new Error('database WAL checkpoint busy');
       const bytes = Buffer.from(options.database.serialize()), snapshotId = randomBytes(16).toString('hex');
-      put(encrypt('snapshot', bytes, { snapshotId }));
+      const artifact = encrypt('snapshot', bytes, { snapshotId });
+      const stagingPath = appObjectKey(options.appSlug, `db-backups-staging/snapshot/${artifact.eventId}.json`);
+      try {
+        options.store.put(stagingPath, JSON.stringify(artifact), { contentType: 'application/json' });
+        const uploaded = load(stagingPath, artifact.objectRef);
+        if (uploaded.kind !== 'snapshot' || uploaded.snapshotId !== snapshotId) throw new Error('uploaded snapshot identity mismatch');
+        const verified = Database.deserialize(decrypt(uploaded));
+        try {
+          const check = verified.query('PRAGMA quick_check').get() as { quick_check?: string } | null;
+          if (check?.quick_check !== 'ok') throw new Error('backup snapshot quick_check failed');
+          const tables = verified.query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'").all() as Array<{ name: string }>;
+          for (const table of tables) {
+            const identifier = '"' + table.name.replaceAll('"', '""') + '"';
+            const count = verified.query('SELECT COUNT(*) AS count FROM ' + identifier).get() as { count?: number } | null;
+            if (!count || !safeInteger(count.count)) throw new Error('backup snapshot row count unavailable');
+          }
+        } finally { verified.close(); }
+      } finally {
+        try { options.store.delete(stagingPath); } catch { /* Staging is outside the published backup prefix. */ }
+      }
+      try {
+        put(artifact);
+        const published = load(artifact.objectRef);
+        if (published.kind !== 'snapshot' || published.snapshotId !== snapshotId || !decrypt(published).equals(bytes)) {
+          throw new Error('published snapshot does not match verified data');
+        }
+      } catch (error) {
+        try { options.store.delete(artifact.objectRef); } catch { /* Keep the original publication failure. */ }
+        throw error;
+      }
       writeHead({ snapshotId, walEndOffset: 32 });
       activeSnapshotId = snapshotId;
       lastWalEventId = undefined;
@@ -332,7 +363,11 @@ export function createAppDbBackupService(options: AppDbBackupOptions): AppDbBack
       if (!frames.length) return true;
       const envelope = encrypt('wal', Buffer.concat([wal.header, frames]), {
         snapshotId: activeSnapshotId, previousEventId: lastWalEventId, walStartOffset: start, walEndOffset: wal.completeLength });
-      put(envelope);
+      try { put(envelope); }
+      catch (error) {
+        try { options.store.delete(envelope.objectRef); } catch { /* Keep the original upload failure. */ }
+        throw error;
+      }
       writeHead({ snapshotId: activeSnapshotId, walEndOffset: wal.completeLength, lastWalEventId: envelope.eventId });
       lastWalEventId = envelope.eventId;
       walOffset = wal.completeLength;
@@ -436,7 +471,9 @@ export function createAppDbBackupService(options: AppDbBackupOptions): AppDbBack
       } else {
         restoreRequired = false;
         options.initializeDatabase?.();
-        if (snapshot(true, true) && markerExists) rmSync(recoveryMarker, { force: true });
+        // Once the remote head is known absent, snapshot failure must not block the initialized local database.
+        if (markerExists) rmSync(recoveryMarker, { force: true });
+        snapshot(true, true);
       }
     } catch (error) {
       if (existsSync(recoveryMarker)) restoreRequired = true;
@@ -451,9 +488,11 @@ export function createAppDbBackupService(options: AppDbBackupOptions): AppDbBack
             if (options.store.head(headPath).exists) { restoreRequired = true; return; }
             restoreRequired = false;
             options.initializeDatabase?.();
+            // The head was checked and initialization completed; backup health is independent of availability.
+            rmSync(recoveryMarker, { force: true });
             if (latestSnapshotAt === undefined || now() - latestSnapshotAt >= snapshotEveryMs) {
-              if (snapshot(true, true)) rmSync(recoveryMarker, { force: true });
-            } else rmSync(recoveryMarker, { force: true });
+              snapshot(true, true);
+            }
             return;
           }
           if (latestSnapshotAt === undefined || now() - latestSnapshotAt >= snapshotEveryMs) snapshot();

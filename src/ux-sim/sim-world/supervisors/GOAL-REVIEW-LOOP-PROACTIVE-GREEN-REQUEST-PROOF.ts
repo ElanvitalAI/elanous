@@ -122,7 +122,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             diff: `Expected planned=1 requests=0 started=[]; observed ${JSON.stringify(changed)}` };
         const fresh = await raceTick(false);
         if (fresh.planned !== 1 || fresh.requests !== 1 || fresh.started.join() !== '501')
-          return { ok: false, reason: 'fresh eligible GREEN must request and start review',
+          return { ok: false, reason: 'GOAL-REVIEW-LOOP-PROACTIVE-GREEN-REQUEST-PROOF still checks that a fresh eligible GREEN requests and starts review',
             diff: `Expected planned=1 requests=1 started=[501]; observed ${JSON.stringify(fresh)}` };
       } finally { rmSync(raceRoot, { recursive: true, force: true }); }
       return { ok: true };

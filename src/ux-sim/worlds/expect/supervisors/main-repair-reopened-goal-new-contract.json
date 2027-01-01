@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-REPAIR-REOPENED-GOAL-NEW-CONTRACT": {
+      "expect": "green",
+      "reason": "Open repairs stay pinned; reopened repairs get the current contract.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

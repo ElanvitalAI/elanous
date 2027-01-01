@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LANDED-SCENE-WRITE": {
+      "expect": "green",
+      "greenSince": "0.4.31",
+      "reason": "Registered #52963 land scenes pass in both engines, BROWSER-SOTA-UMBRELLA-0424-MAP has a verified documentary acceptance contract, and unmet completion conditions are held."
+    }
+  }
+}

@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'bun:test';
 import { act, create } from 'react-test-renderer';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { FEATURE_MATURITY } from '../../../../../src/maturity/feature-maturity';
 import { NON_MENU_SIDEBAR_ROUTES } from '../../components/shell/sidebar-non-menu-routes';
 
@@ -11,10 +11,10 @@ mock.module('@/lib/showroom/use-personas', () => ({ usePersonas: () => ({ person
 const { default: AgentsPage } = await import('./page');
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-test('bot template does not introduce a bots page', () => {
-  for (const extension of ['ts', 'tsx', 'js', 'jsx']) {
-    expect(existsSync(new URL(`../bots/page.${extension}`, import.meta.url))).toBe(false);
-  }
+// «/bots» is a page of its own again since #59939 (the person's bots). The template maker is not on it.
+test('the bots page does not hold the bot template', () => {
+  const page = readFileSync(new URL('../bots/page.tsx', import.meta.url), 'utf8');
+  expect(page).not.toMatch(/bot-template|BotTemplate/);
 });
 
 test('template entry opens in place instead of linking to the removed bots route', async () => {
@@ -57,9 +57,9 @@ test('agents opens and closes the real bot template without a new route', async 
   await act(async () => { tree.unmount(); });
 });
 
-test('bot template stays embedded in agents with no /bots route registered', () => {
-  expect('/bots' in FEATURE_MATURITY.pwaRoute).toBe(false);
-  expect(NON_MENU_SIDEBAR_ROUTES.some(route => route.href === '/bots')).toBe(false);
+test('bot template stays embedded in agents: no route of its own is registered', () => {
+  const routes = [...Object.keys(FEATURE_MATURITY.pwaRoute), ...NON_MENU_SIDEBAR_ROUTES.map(route => route.href)];
+  expect(routes.filter(route => /template/.test(route))).toEqual([]);
 });
 
 test('bot template implementation stays beside agents instead of becoming a route', () => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-D645E5076AF1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Both affected fixture files have no TS2740 diagnostics under the repository compiler settings."
+    }
+  }
+}

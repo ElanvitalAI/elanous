@@ -1,6 +1,8 @@
 import policy from '../../../../graphs/policies/atelier-canvas.yaml';
 import studio from '../../../../graphs/policies/studio-mcp.yaml';
-import { isStyleKitUse, styleTokensForUse, type StyleKitUse } from '../../../../src/design/style-kit-by-use.js';
+import { approveAtelierReference, revokeAtelierReference, type AtelierReference } from '../../../../src/design/approved-references.js';
+import { isStyleKitUse, type StyleKitUse } from '../../../../src/design/style-kit-by-use.js';
+import { resolveUseKit } from '../booth-studio/brand-kit.js';
 
 export const canvasPanelKinds: readonly string[] = studio.app_bridge.panels;
 
@@ -34,6 +36,7 @@ export type Output = {
   url?: string;
   title?: string;
   styleRows?: readonly ReferenceStyleRow[];
+  references?: readonly AtelierReference[];
 };
 export interface Card extends Template {
   state: 'empty' | 'queued' | 'running' | 'done' | 'failed' | 'recoverable' | 'recovering' | 'expired' | 'exhausted' | 'unsupported' | 'stopped' | 'pending';
@@ -52,6 +55,8 @@ export interface Canvas {
   panelKind: string;
   styleKitUse?: StyleKitUse;
   styleTokens?: Readonly<Record<string, string>>;
+  spaceId?: string;
+  projectRoot?: string;
   photo?: Output;
   busy: boolean;
 }
@@ -150,7 +155,35 @@ export function input(model: Canvas, prompt: string, photo?: Output) {
 export function styleKitInput(model: Canvas, use: string): boolean {
   if (model.busy || !isStyleKitUse(use)) return false;
   model.styleKitUse = use;
-  model.styleTokens = styleTokensForUse(use);
+  model.styleTokens = resolveUseKit({ use }).tokens;
+  return true;
+}
+
+export function workspaceScope(model: Canvas, spaceId: string, projectRoot: string): void {
+  if (model.busy) return;
+  model.spaceId = spaceId;
+  model.projectRoot = projectRoot;
+}
+
+export function approveTakeReference(model: Canvas, cardId: string, at = new Date().toISOString()): boolean {
+  if (!model.spaceId || !model.projectRoot || !model.styleKitUse) return false;
+  const card = model.cards.find(c => c.id === cardId);
+  if (!card || card.state !== 'done' || !card.output) return false;
+  const preview = card.output.preview ?? card.output.prompt ?? card.id;
+  approveAtelierReference(
+    { spaceId: model.spaceId, projectRoot: model.projectRoot },
+    card.id,
+    model.styleKitUse,
+    preview,
+    at,
+    card.output.path,
+  );
+  return true;
+}
+
+export function revokeTakeReference(model: Canvas, cardId: string): boolean {
+  if (!model.spaceId || !model.projectRoot || !model.styleKitUse) return false;
+  revokeAtelierReference({ spaceId: model.spaceId, projectRoot: model.projectRoot }, cardId, model.styleKitUse);
   return true;
 }
 

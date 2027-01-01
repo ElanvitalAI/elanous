@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-F6A4366896": {
+      "expect": "green",
+      "reason": "The protected host scene has no case-only alias and still runs.",
+      "greenSince": "2026-12-30",
+      "productFiles": [
+        "apps/stage-devices/tv/home/gallery.js",
+        "apps/stage-devices/tv/home/home.js",
+        "apps/stage-devices/tv/home/near.js"
+      ]
+    }
+  }
+}

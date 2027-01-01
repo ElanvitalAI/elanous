@@ -109,7 +109,7 @@ export function SchemaForm({ schema, value, onChange }: { schema: unknown; value
           <div key={f.path} className="flex flex-col gap-0.5" data-schema-field={f.path}>
             <label htmlFor={id} className="text-[11px] text-text-secondary">{label}</label>
             {input}
-            {f.description && <span className="text-[10px] text-text-tertiary">{f.description}</span>}
+            {f.description && <span className="text-[11px] text-text-tertiary">{f.description}</span>}
             {err && <span className="text-[11px] text-error" role="alert" data-schema-error={f.path}>{err}</span>}
           </div>
         );

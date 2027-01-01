@@ -63,8 +63,11 @@ describe.serial('SIM-CHAIN-IMPL production orchestrator path', () => {
     process.env.ELANOUS_TEST_FAKE_LLM_AS_PROVIDER = '1';
     process.env[TEST_FAKE_LLM_RESPONSE_ENV] = 'GOAL-COMPLETE';
     process.env[TEST_FAKE_LLM_TOOL_CALL_ENV] = JSON.stringify({
-      when: 'SIM-CHAIN-IMPL', name: 'Write',
-      args: { file_path: join(root, 'fake-child-result.md'), content: 'SIM-CHAIN-IMPL fake child changed a fixture.' },
+      when: 'SIM-CHAIN-IMPL',
+      calls: [
+        { name: 'Write', args: { file_path: join(root, 'fake-child-result.md'), content: 'SIM-CHAIN-IMPL fake child changed a fixture.' } },
+        { name: 'update_goal', args: { status: 'complete', evidence: 'SIM-CHAIN-IMPL fake child changed a fixture.' } },
+      ],
     });
     process.env[TEST_FAKE_LLM_CAPTURE_ENV] = capturePath;
 

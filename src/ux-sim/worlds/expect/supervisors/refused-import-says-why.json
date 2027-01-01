@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REFUSED-IMPORT-SAYS-WHY": {
+      "expect": "green",
+      "greenSince": "2027-01-01 REFUSED-IMPORT-SAYS-WHY",
+      "reason": "A refused VM result import names the fault (target changed, destination folder not writable, or target is a link) and only suggests making the diff again when a new diff helps."
+    }
+  }
+}

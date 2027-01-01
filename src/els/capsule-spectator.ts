@@ -1,3 +1,4 @@
+import { isLoopTabTitle } from './loop-agents.js';
 // CAPSULE-VISIBLE-IN-ELS-TAB (대표 12-02 «자식 하니스도 화면에 붙으면 보이지 않나요? els 탭으로 보이게끔 설계 필요»):
 // Capsules (child harness · sub-agent · elan organ) run headless by default (minimum memory — no PTY tab created on spawn),
 // appear in the els left list (indented under parent · state · tier/체급 · elapsed/경과) for every worker-registry row, and
@@ -157,6 +158,8 @@ export interface CapsuleSidebarRow {
   readonly kindLabel: string;
   /** ELS-SIDE-WORKER-GROUPS: set when the parent is not a pane of this server — the side list folds rows by this (parent id · owner · '' = none). */
   readonly group?: string;
+  /** Unresolved owner/parent hints preserved so the attach view can validate them against the federated seat roster. */
+  readonly groupCandidates?: readonly string[];
   /** ELS-SIDEBAR-HUMAN-FIRST: display name of that group — the parent's goal (or its owner seat) instead of a raw hex id. */
   readonly groupLabel?: string;
   /** The registry fanout word (a scale-out lease's work kind: e4-run · security-review …). */
@@ -300,6 +303,8 @@ interface ListedCapsulePane {
   state?: string;
   pid?: number;
   seat?: string | null;
+  ownerSeat?: string;
+  title?: string;
   address?: string;
   workspace?: string;
   cwd?: string;
@@ -389,17 +394,44 @@ export function projectCapsuleSidebarRows(input: {
   readonly nowMs: number;
   /** ELS-SIDE-WORKER-GROUPS: drop done/failed rows this long after they finished (side list only); absent = keep every row. */
   readonly finishedGraceMs?: number;
+  readonly staleAfterMs?: number;
   readonly loopAgentBodies?: LoopAgentBodies;
 }): CapsuleSidebarRow[] {
-  /** ELS-SIDEBAR-HUMAN-FIRST helpers: is this group word a seat id (OP · HAND-01 …)? and a short id for a hex worker id. */
-  const isSeatWord = (word: string): boolean => /^[A-Z][A-Z0-9]*(-[A-Z0-9]+)*$/.test(word.trim()) && !/[0-9a-f]{8,}/.test(word.trim());
-  const shortWorkerId = (id: string): string => {
-    const bare = id.startsWith('worker-') ? id.slice(7) : id;
-    return /^[0-9a-f-]{12,}$/i.test(bare) ? bare.slice(0, 8) : bare;
-  };
   const ptyPanes = new Set(input.listed.panes.filter((p) => p.kind !== 'harness-child').map((p) => p.pane));
   const livePanes = new Set(input.listed.panes.filter(liveParentPane).map((p) => p.pane));
   const parents = workerParentAliases(input.storeRows ?? []);
+  const paneById = new Map(input.listed.panes.map(pane => [pane.pane, pane]));
+  const knownOwners = new Set(input.listed.panes.flatMap(pane =>
+    [pane.seat, pane.ownerSeat, isLoopTabTitle(pane.title ?? '')].flatMap(owner => owner ? [owner.toUpperCase()] : [])));
+  const resolveOwner = (parent: string | null | undefined, owner: string | null | undefined): { readonly group?: string; readonly groupCandidates?: readonly string[] } => {
+    const pending = [owner, parent];
+    const seen = new Set<string>();
+    const remoteHints: string[] = [];
+    while (pending.length) {
+      const id = pending.pop()?.trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const bare = parentPaneId(id);
+      const pane = paneById.get(bare);
+      const paneOwner = pane?.seat ?? pane?.ownerSeat ?? isLoopTabTitle(pane?.title ?? '');
+      if (paneOwner) return { group: paneOwner.toUpperCase() };
+      const name = id.toUpperCase();
+      if (knownOwners.has(name) || input.loopAgentBodies?.has(name)) return { group: name };
+      const row = parents.get(id) ?? parents.get(bare) ?? parents.get(`worker-${bare}`);
+      if (row) {
+        pending.push(row.goal && input.loopAgentBodies?.has(row.goal.toUpperCase()) ? row.goal : undefined, row.owner, row.parent);
+      } else if (!pane) {
+        // Only the attach view has the federated seat roster and can validate these hints.
+        remoteHints.push(name);
+      }
+    }
+    const candidates = [...new Set(remoteHints)];
+    return {
+      ...(candidates[0] ? { group: candidates[0] } : {}),
+      ...(candidates.length > 1 ? { groupCandidates: candidates } : {}),
+    };
+  };
+
   const spectatorByWorker = new Map<string, string>();
   for (const p of input.listed.panes) {
     if (p.capsuleWorkerId) spectatorByWorker.set(p.capsuleWorkerId, p.pane);
@@ -430,7 +462,7 @@ export function projectCapsuleSidebarRows(input: {
       state: live?.state ?? row.actualState,
       tier: live?.tier ?? extractWorkerTier(row),
       startedAt: live?.startedAt ?? (Date.parse(row.createdAt) || input.nowMs),
-      lastActivityMs: Math.max(Date.parse(row.updatedAt), live?.events.at(-1)?.at ?? -Infinity),
+      lastActivityMs: Math.max(Date.parse(row.updatedAt) || Date.parse(row.createdAt) || input.nowMs, live?.events.at(-1)?.at ?? -Infinity),
       endedAt: live?.completion?.endedAt,
       rawParent: live?.parentPane ?? live?.parentWorkerId ?? row.parent,
       owner: live?.owner ?? row.owner,
@@ -469,7 +501,14 @@ export function projectCapsuleSidebarRows(input: {
   }
 
   const grace = input.finishedGraceMs;
-  const shown = grace === undefined ? rawList : rawList.filter((item) => !finishedPastGrace(item.state, item.finishedAt, input.nowMs, grace));
+  const shown = rawList.flatMap(item => {
+    const expiresAt = item.lastActivityMs + (input.staleAfterMs ?? Infinity);
+    if (item.state === 'working' && input.nowMs >= expiresAt) {
+      return grace !== undefined && input.nowMs - expiresAt >= grace ? []
+        : [{ ...item, state: 'stalled' as const, endedAt: expiresAt }];
+    }
+    return grace !== undefined && finishedPastGrace(item.state, item.finishedAt, input.nowMs, grace) ? [] : [item];
+  });
   return shown.map((item) => {
     const spectatorPane = spectatorByWorker.get(item.workerId);
     const parentRef = resolveParentPaneRef(item.rawParent, ptyPanes, spectatorByWorker);
@@ -491,14 +530,9 @@ export function projectCapsuleSidebarRows(input: {
           policy: elsGhostPolicy(),
         })
       : undefined;
-    // ELS-SIDEBAR-HUMAN-FIRST: a group's display name — the parent's goal first (the goal it launched its capsules with), then
-    // its owner seat («OP 서브에이전트» when a seat spawned them), else a short id. The raw hex parent id never reaches the person.
-    const grouped = !(parentRef.parentPane && (ptyPanes.has(parentRef.parentPane) || [...spectatorByWorker.values()].includes(parentRef.parentPane)));
-    const groupOf = grouped ? item.rawParent ?? item.owner ?? '' : undefined;
-    const groupLabel = groupOf === undefined ? undefined
-      : item.rawParent && parent?.goal ? parent.goal
-        : item.rawParent && !isSeatWord(item.rawParent) && item.owner ? `${item.owner} 서브에이전트`
-          : groupOf ? shortWorkerId(groupOf) : undefined;
+    const resolved = resolveOwner(item.rawParent, item.owner);
+    const groupOf = resolved.group;
+    const groupLabel = groupOf && input.loopAgentBodies?.has(groupOf) ? groupOf : 'Background';
     return {
       workerId: item.workerId,
       kind: item.kind,
@@ -519,10 +553,9 @@ export function projectCapsuleSidebarRows(input: {
       headless: !spectatorPane,
       hasResult: item.hasResult,
       kindLabel: item.kindLabel,
-      // ELS-SIDE-WORKER-GROUPS: a parent that is a pane here (or its spectator) keeps the row nested under it; any other parent
-      // (a loop agent leasing capsules · an Elan · a row of another host) becomes the row's group — no parent: its owner.
-      ...(groupOf !== undefined ? { group: groupOf } : {}),
-      ...(groupLabel !== undefined ? { groupLabel } : {}),
+      group: groupOf ?? '',
+      ...(resolved.groupCandidates ? { groupCandidates: resolved.groupCandidates } : {}),
+      groupLabel,
       ...(item.fanout ? { fanout: item.fanout } : {}),
     };
   });
@@ -762,6 +795,7 @@ export function createCapsuleSpectatorManager(opts: CapsuleSpectatorOpts): Capsu
         listed: parseListedPanes(opts.core),
         nowMs,
         finishedGraceMs: sidePolicy.finishedGraceMs,
+        staleAfterMs: elsGhostPolicy().ghost_after_min * 60_000,
         loopAgentBodies,
       });
     },

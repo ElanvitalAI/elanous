@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/MAP-OPENS-IN-THE-MAP-APP": {
+      "expect": "green",
+      "greenSince": "2026-01-06",
+      "reason": "A played chat card hands a place to the chosen map, including an address search and Android browser fallback."
+    }
+  }
+}

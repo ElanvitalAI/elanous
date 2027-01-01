@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CANARY-HOST-TAKES-NO-TESTS-1-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "CANARY-HOST-TAKES-NO-TESTS-1-REST-REMAINING",
+      "reason": "A real canary verdict releases the host held from gate-desk placement; an expired hold also permits it."
+    }
+  }
+}

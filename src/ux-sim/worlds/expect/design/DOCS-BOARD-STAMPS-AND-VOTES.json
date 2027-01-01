@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-BOARD-STAMPS-AND-VOTES": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Two participants receive three dots each; running counts stay hidden, four dots remain after a departure, a round ends idempotently, and stamps remain available."
+    }
+  }
+}

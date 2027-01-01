@@ -58,6 +58,21 @@ baseline:
     # cell-add = a new cell written by a declared writer (CLI · agent tool · generator) · cell-set = a change of an existing cell
     stages: { cell-add: refuse, cell-set: refuse }
     fix: "--proof-universe test|ops-synthetic|sim --proof-command '<완료를 재는 한 줄>' (add-bulk 열 proof-universe·proof-command · 생성기·도구는 addItem 의 doneProof)"
+  machine-cell-says-its-fault:
+    principle: "A cell made by a machine says what was seen, what is true when it is good again and how that is shown (CEO 12-31 «자동 생성원인을 확인하고 품질을 높이거나 제거»)"
+    check: machine-cell
+    # a new cell only · persons are not asked · refusals are counted per machine: eln release checklist makers · a refused cell about money, secrets,
+    # permissions, deletion or customers becomes a card for a person (src/release-loop/machine-cells.ts)
+    stages: { cell-add: refuse }
+    # machines whose cells were taken off the board: name them here in the change that ends the writer
+    ended: [judge-follow-up, judge-scene-author, judge-sign-orders, remeasure, feature-overlap.hot-split]
+    # makers that a person starts by hand and that report no failure: `release checklist seed --from <roadmap>` takes the titles of a plan over
+    started_by_person: [checklist-seed]
+    # sentences of our own writers that say nothing about the fault
+    no_fault: ["missing failure evidence: no test identifier found", "remaining piece of "]
+    # sentences that name no end: add one when its writer has learned to say more
+    no_good_end: []
+    fix: "Give the cell a body with the fault (what was seen, where, its output), a done criterion and the scene or command that shows it"
   core-edge-proof:
     principle: "Declare core claims, edge cases and runnable proof before launch"
     check: core-edge-proof
@@ -87,3 +102,6 @@ exceptions:
   # 기존 칸 doneProof 이관 (OP 11-30 06:3x) — a set on a cell that has no proof warns until the date, then refuses.
   # BOARD moves the existing cells (PRINCIPLES-LINT-ONE-MIGRATE · 0.4.2).
   - { rule: done-proof-required, subject: "*", stage: cell-set, effect: warn, expires: 2026-12-07, reason: "기존 칸 doneProof 이관 — BOARD 가 PRINCIPLES-LINT-ONE-MIGRATE 로 옮긴다" }
+  # HQ writes the pieces of a split as steps into the first cell. A split that a batch without HQ writes by hand still makes cells (OP 12-31).
+  - { rule: machine-cell-says-its-fault, subject: fleet-split, expires: 2027-01-03, reason: "the piece becomes a line at the first cell (OP 12-31)" }
+  - { rule: machine-cell-says-its-fault, subject: fleet-edge, expires: 2027-01-03, reason: "the edge becomes a line at the first cell (OP 12-31)" }

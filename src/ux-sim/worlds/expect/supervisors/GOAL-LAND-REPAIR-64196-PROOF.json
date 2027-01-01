@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64196-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-64196",
+      "reason": "The real union captain accepts the simulated members' report receipts and completes its teammates contract."
+    }
+  }
+}

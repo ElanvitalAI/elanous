@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PROMISE-KEPT-ELAN-ASK-RUN-A8430942-C385-40A4-9601-8BBE0E3F28EC-2": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Pins the original side-stop scene and checks completed file consumption, unavailable dependencies and independent work."
+    }
+  }
+}

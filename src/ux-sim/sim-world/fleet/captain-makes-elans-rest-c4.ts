@@ -17,6 +17,18 @@ import { simWorldFailure, type SimWorldScenario } from '../types.js';
 const BASE = 'a'.repeat(40);
 const HEAD = 'b'.repeat(40);
 
+export type CaptainRestCleanupReceipt = Readonly<{
+  remainingPrograms: number;
+  unreadableRecords: number;
+}>;
+
+export function captainRestCleanupReceipt(remaining: ReturnType<typeof workingHosts>): CaptainRestCleanupReceipt {
+  return {
+    remainingPrograms: Object.keys(remaining.hosts).length,
+    unreadableRecords: remaining.unreadable.length,
+  };
+}
+
 function envelope(id: string, goal: { readonly branch?: string }): BatchEnvelope {
   return {
     id,
@@ -74,7 +86,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     const start = captainCodeStart(async () => { throw new Error('CODE must use the remote door'); }, ports);
     const request = (id: string) => start({
-      template: 'code', goal: 'rest C4', brain: { model: 'codex:sim' },
+      organ: 'captain', lease: id, template: 'code', goal: 'rest C4', brain: { model: 'codex:sim' },
       units: [{ id, verb: 'make', files: ['changed.ts'] }],
     } as never);
     const [first, second] = await Promise.all([request('elan-a'), request('elan-b')]);
@@ -85,10 +97,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     await Promise.all([first.done, second.done]);
 
     const remaining = workingHosts(ctx.universeRoot, () => true);
+    const cleanupReceipt = captainRestCleanupReceipt(remaining);
     assert.deepEqual(remaining.hosts, {}, 'no program remains on any host for a resting Elan');
     assert.deepEqual(remaining.unreadable, [], 'the cleanup record is readable or absent');
     assert.deepEqual(readdirSync(workingDir), [], 'the resting Elans have no captain-working program record');
-    ctx.recorder.event('captain.rest.cleanup', { elans: 2, remainingPrograms: 0 });
+    ctx.recorder.event('captain.rest.cleanup', { elans: 2, ...cleanupReceipt });
 
     try {
       for (const refuseStop of [false, true]) {

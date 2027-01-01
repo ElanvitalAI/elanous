@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: TWO-WISHES-ARE-BOTH-PLANNED
+    module: src/ux-sim/sim-world/supervisors/TWO-WISHES-ARE-BOTH-PLANNED.ts

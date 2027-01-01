@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINGRID-THREE-CLONES-IN-THE-MEMORY": {
+      "expect": "green",
+      "greenSince": "WINGRID-THREE-CLONES-IN-THE-MEMORY",
+      "reason": "Simultaneous office requests share a memory book and wait for stopped PCs, including pressure, measured partial usage, and owner death."
+    }
+  }
+}

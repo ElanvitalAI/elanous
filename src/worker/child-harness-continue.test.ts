@@ -65,6 +65,17 @@ test('asynchronous done check is awaited before continuing the same session', as
   expect(calls[1]).toContain('s');
 });
 
+test('the done check is told whether one more continuation is left: with none it must not ask', async () => {
+  const told: boolean[] = [];
+  const result = await continueChildHarness({ goal: 'cell', policy: { ...POLICY, continueCap: 1 },
+    rejectDone: async (_reply, more) => { told.push(more?.open === true); return more?.open ? 'one thing is open' : null; },
+    run: async () => ({ exitCode: 0, out: JSON.stringify({ sessionId: 's', reply: 'CHILD_HARNESS_END done' }) }),
+  });
+  expect(told).toEqual([true, false]);
+  expect(result.state).toBe('done');
+  expect(result.turns).toBe(2);
+});
+
 test('an implicit done is checked for open rows before accepting it', async () => {
   const calls: string[][] = [];
   let checks = 0;

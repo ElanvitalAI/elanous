@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { BrowserActionError, type Cdp } from './browser-agent-actions.js';
+import { REMEMBER_SECRETS } from './browser-secret-fields.js';
 
 export interface SiteCredential { username?: string; password?: string }
 
@@ -27,12 +28,16 @@ export interface SiteVault {
   read(host: string, account?: string): Promise<SiteCredential>;
   /** Account labels only; values never leave the vault process. */
   listAccounts?(host: string): Promise<string[]>;
+  /** Accounts whose sign-up nobody saw succeed. Never used without the person. */
+  unconfirmed?(host: string): Promise<string[]>;
+  /** A page showed that the account exists: the mark goes, the sign-in stays. */
+  confirmSignUp?(host: string, account: string): Promise<void>;
   /** Whose vault this is, as recorded; nothing while no owner is recorded. */
   vaultKind?(host: string): Promise<'personal' | 'company' | undefined>;
   /** Metadata only; pending values remain in the vault. */
   listPendingRotations?(): Promise<Array<{ site: string; since: string; account?: string }>>;
   /** Hands a generated password to `inject`. The saved sign-in keeps the old password until `settleRotation` says the site took it. */
-  rotate?(host: string, inject: (previous: string, next: string) => Promise<void>, account?: string): Promise<string>;
+  rotate?(host: string, inject: (previous: string, next: string) => Promise<void>, account?: string, most?: number | null): Promise<string>;
   /** The person's answer for the pending change. `kept-other` = the saved password was changed elsewhere meanwhile and stays. */
   settleRotation?(host: string, accepted: boolean, account?: string): Promise<{ revision: string; outcome: 'accepted' | 'rejected' | 'kept-other' }>;
 }
@@ -56,6 +61,12 @@ export function credentialIds(host: string, rules: CredentialRules, account?: st
   if (tag && (username.length > 128 || password.length > 128)) throw new Error('saved sign-in name is too long');
   return { username, password };
 }
+
+/** Beside an account's sign-in: it was made for a sign-up, and nobody saw yet that the site took it. The entry itself is the mark. */
+export const signUpMarkId = (usernameId: string): string | undefined => /:username-[0-9a-f]{16}$/.test(usernameId) ? usernameId.replace(/:username(-[0-9a-f]{16})$/, ':signup$1') : undefined;
+const SIGN_UP_MARK = /^(site:[a-z0-9][a-z0-9.-]{0,252}):signup(-[0-9a-f]{16})$/;
+/** The username id that a mark belongs to; nothing for any other id. */
+export const signUpMarkOf = (id: string): string | undefined => { const mark = SIGN_UP_MARK.exec(id); return mark ? `${mark[1]}:username${mark[2]}` : undefined; };
 
 export interface SiteCredentialIdSelection { primary: { username: string; password: string }; secondary?: { username: string; password: string } }
 export async function selectSiteCredentialIds(
@@ -172,6 +183,32 @@ export function passwordFieldExpression(selector: string | undefined): string {
   })()`;
 }
 
+/** Expression → the name field of a sign-in that asks for the password on the next page (or null). Only on a page without a
+ *  password field that says it is a sign-in, and never the mail field of a newsletter, a search or a sign-up. */
+export function nameFirstFieldExpression(rules: { readonly words: readonly string[]; readonly otherButtons: readonly string[] }, selector?: string): string {
+  return `(() => {
+    const words = ${JSON.stringify(rules.words)}, others = ${JSON.stringify(rules.otherButtons)};
+    const says = (text, list) => { const t = String(text || '').toLowerCase().replace(/\\s+/g, ' '); return list.some((word) => t.includes(word)); };
+    const visible = (el) => { const r = el.getBoundingClientRect(); if (r.width <= 0 || r.height <= 0) return false; const s = getComputedStyle(el); return s.visibility !== 'hidden' && s.display !== 'none' && s.opacity !== '0'; };
+    const shown = Array.from(document.querySelectorAll('input')).filter(visible);
+    if (shown.some((el) => el.type === 'password')) return null;
+    if (shown.some((el) => /one-time-code/i.test(el.autocomplete || ''))) return null;
+    const page = says(location.pathname, words) || says(document.title, words) || Array.from(document.querySelectorAll('h1, h2, [role=heading]')).filter(visible).some((el) => says(el.textContent, words));
+    const buttonOf = (form) => { const b = form && Array.from(form.querySelectorAll('button:not([type=button]):not([type=reset]), input[type=submit]')).find(visible); return b ? [b.innerText || b.textContent, b.value, b.getAttribute('aria-label')].filter(Boolean).join(' ') : ''; };
+    const known = (el) => /(?:^|\\s)(?:username|email)(?:\\s|$)/i.test(el.autocomplete || '') || el.type === 'email' || /^(?:user(?:name|id|_id)?|login(?:id|name|fmt|_id)?|id|email|identifier|account)$/i.test(el.name || el.id || '');
+    const fits = (el) => {
+      if (el.disabled || el.readOnly || !['text', 'email', 'tel'].includes(el.type) || !known(el)) return false;
+      const button = buttonOf(el.form);
+      if (says(button, others) && !says(button, words)) return false;
+      if (el.form && shown.filter((other) => other.form === el.form && ['text', 'email', 'tel', 'date', 'number'].includes(other.type)).length > 1) return false;
+      return page || says(button, words) || (!!el.form && says(el.form.getAttribute('aria-label') || el.form.id || el.form.getAttribute('name'), words));
+    };
+    ${selector ? `const named = document.querySelector(${JSON.stringify(selector)}); return named && shown.includes(named) && fits(named) ? named : null;`
+    : `const found = shown.filter(fits), own = found.filter((el) => /username/i.test(el.autocomplete || ''));
+    return found.length === 1 ? found[0] : own.length === 1 ? own[0] : null;`}
+  })()`;
+}
+
 /** Function on the password field → the username field: the given selector (same document), else the closest visible
  *  text/email/tel input before it in its form (or document). */
 export function usernameFieldFunction(selector: string | undefined): string {
@@ -193,7 +230,13 @@ export const SAFE_FORM = `(field => {
   const form = field.form;
   if (!form) return true;
   const w = field.ownerDocument.defaultView;
+  if (!w) return false;
   const action = Object.getOwnPropertyDescriptor(w.HTMLFormElement.prototype, 'action').get.call(form);
+  // Explicit GET/dialog puts credentials into the URL or non-POST flow; omitted method is allowed
+  // only for SPA handlers that preventDefault() and submit via JS (enforced on fill/submit).
+  const hasMethod = w.Element.prototype.hasAttribute.call(form, 'method');
+  const method = Object.getOwnPropertyDescriptor(w.HTMLFormElement.prototype, 'method').get.call(form).toLowerCase();
+  if (hasMethod && method !== 'post') return false;
   try {
     const url = new URL(action, field.ownerDocument.baseURI);
     return /^https?:$/.test(url.protocol) && url.origin === location.origin && !url.username && !url.password;
@@ -214,6 +257,18 @@ export const FILL_FIELD_FUNCTION = `function (value, password) {
   const proto = this instanceof W.HTMLTextAreaElement ? W.HTMLTextAreaElement.prototype : W.HTMLInputElement.prototype;
   this.setAttribute('data-elanous-credential', '');
   this.style.setProperty('-webkit-text-security', 'disc', 'important');
+  if (password && this.form && !W.__elanousGetFormGuard) {
+    W.__elanousGetFormGuard = true;
+    W.addEventListener('submit', (e) => {
+      if (W.__elanousSubmitting) return;
+      const targetForm = e.target;
+      if (!(targetForm instanceof W.HTMLFormElement)) return;
+      if (!targetForm.querySelector('[data-elanous-credential]')) return;
+      const formMethod = Object.getOwnPropertyDescriptor(W.HTMLFormElement.prototype, 'method').get.call(targetForm).toLowerCase();
+      const submitterMethod = e.submitter && typeof e.submitter.getAttribute === 'function' ? e.submitter.getAttribute('formmethod') : null;
+      if ((submitterMethod || formMethod).toLowerCase() !== 'post' && !e.defaultPrevented) e.preventDefault();
+    });
+  }
   Object.getOwnPropertyDescriptor(proto, 'value').set.call(this, value);
   this.dispatchEvent(new Event('input', { bubbles: true }));
   this.dispatchEvent(new Event('change', { bubbles: true }));
@@ -224,14 +279,37 @@ export const FILL_FIELD_FUNCTION = `function (value, password) {
 export const SUBMIT_FORM_FUNCTION = `function () {
   const form = this.form;
   if (!form || !${SAFE_FORM}(this)) return false;
-  if (typeof form.requestSubmit === 'function') form.requestSubmit(); else form.submit();
-  return true;
+  const w = this.ownerDocument.defaultView || window;
+  const method = Object.getOwnPropertyDescriptor(w.HTMLFormElement.prototype, 'method').get.call(form).toLowerCase();
+  if (method === 'post') {
+    if (typeof form.requestSubmit === 'function') form.requestSubmit(); else form.submit();
+    return true;
+  }
+  // Omitted method defaults to GET: only allow SPA submit handlers that preventDefault()
+  // and send the request via JS; block native GET submission so secrets never enter the URL.
+  if (typeof form.requestSubmit !== 'function') return false;
+  let prevented = false;
+  const guard = (e) => {
+    if (e.target !== form) return;
+    prevented = e.defaultPrevented;
+    if (!prevented) e.preventDefault();
+  };
+  const target = form.isConnected ? w : form;
+  target.addEventListener('submit', guard);
+  w.__elanousSubmitting = true;
+  try {
+    form.requestSubmit();
+  } finally {
+    w.__elanousSubmitting = false;
+    target.removeEventListener('submit', guard);
+  }
+  return prevented;
 }`;
 
 /** Run before every agent evaluate in its isolated world: password inputs read as empty there — in the page and in every
  *  same-origin frame (each frame is its own realm with its own prototypes). The page's own world is untouched.
  *  ELANOUS-BROWSER-OTP-AUTOFILL — a verification code the app filled for the agent (marked data-elanous-otp) reads as empty too. */
-export const MASK_PASSWORD_VALUES = `(() => {
+export const MASK_PASSWORD_VALUES = `(() => { ${REMEMBER_SECRETS}
   const mask = (w) => {
     if (!w || w.__elanousMasked) return;
     w.__elanousMasked = true;
@@ -239,7 +317,7 @@ export const MASK_PASSWORD_VALUES = `(() => {
     Object.defineProperty(w.HTMLInputElement.prototype, 'value', {
       configurable: false,
       enumerable: d.enumerable,
-      get() { return this.hasAttribute('data-elanous-credential') || this.type === 'password' || this.hasAttribute('data-elanous-otp') ? '' : d.get.call(this); },
+      get() { return seen.has(this) || this.hasAttribute('data-elanous-credential') || this.type === 'password' || this.hasAttribute('data-elanous-otp') ? '' : d.get.call(this); },
       set(v) { d.set.call(this, v); },
     });
   };

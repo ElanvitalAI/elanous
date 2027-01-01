@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: LEASE-MATCHES-THE-MACHINE-ITSELF
+    module: src/ux-sim/sim-world/guardian/lease-matches-the-machine-itself.ts

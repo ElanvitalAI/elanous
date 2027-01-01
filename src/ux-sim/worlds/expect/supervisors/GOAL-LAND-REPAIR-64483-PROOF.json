@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64483-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-64483-PROOF",
+      "reason": "The real event rules API exercises both condition formats and their recorded outcomes."
+    }
+  }
+}

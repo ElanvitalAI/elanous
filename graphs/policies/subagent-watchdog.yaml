@@ -1,9 +1,12 @@
 # Tool-boundary supervision; timeouts include long implementation/test calls.
+# the same call with the same answer, this many times in a row
 repeat_calls: 5
+# no call and no answer for this long; a command that is still running does not count
 no_progress_ms: 900000
 poll_ms: 5000
 cancel_grace_ms: 10000
 output_bytes: 1048576
 heap_growth_bytes: 268435456
+# restarts in a row that brought nothing new
 max_restarts: 1
 checkpoint_chars: 2048

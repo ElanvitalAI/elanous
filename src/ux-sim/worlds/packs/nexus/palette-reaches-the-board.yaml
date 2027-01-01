@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: PALETTE-REACHES-THE-BOARD
+    module: src/ux-sim/sim-world/nexus/palette-reaches-the-board.ts

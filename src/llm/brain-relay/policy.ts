@@ -26,6 +26,8 @@ export interface RelayBackend {
   readonly payer: string;
   /** relayed turns at once on this backend (HQ's own seats never pass through the relay — this cap is the spot share) */
   readonly maxSessions: number;
+  /** optional cap per host group (e.g. { spot: 3 }) on concurrent sessions for this backend */
+  readonly maxSessionsByHostGroup?: Readonly<Record<string, number>>;
   readonly enabled: boolean;
 }
 
@@ -65,6 +67,8 @@ export interface RelayPolicy {
   /** RELAY-CODEX-PER-MEMBER: how long a silent conversation's codex account pin is kept */
   readonly accountBanCacheMs: number;
   readonly codexPinKeepMs: number;
+  /** SLOW-ACCOUNT-GETS-FEWER: how far back an account's answers count for its speed · 0 = speed is not looked at */
+  readonly codexSpeedWindowMs: number;
   readonly listenPort: number;
   /** one relayed request body's upper bound (the whole conversation travels each turn) */
   readonly maxRequestBytes: number;
@@ -100,7 +104,7 @@ export const RELAY_BODY_MODES: readonly RelayBodyMode[] = ['off', 'remote', 'all
 export const RELAY_OFF: RelayPolicy = Object.freeze({
   enabled: false, order: [], backends: {}, queueWaitSec: 60, fullRetrySec: 10, bodyFullWaitSec: 0, bodyCutRetries: 3, turnTimeoutSec: 900, toolResultWaitSec: 300, brainStartSec: 45, toolSeatKeepSec: 60, toolSeatLentMax: 16, cooldownSec: 300,
   accountBanCacheMs: 0,
-  perCapsuleMax: 1, codexHoldPercent: 97, codexPinKeepMs: 24 * 3_600_000, listenPort: 7841, maxRequestBytes: 8 * 1024 * 1024, contextTokens: 200_000, paidAnswerHoldTokens: 0, fallbackProvider: 'openrouter', bodies: {}, bodySpill: {},
+  perCapsuleMax: 1, codexHoldPercent: 97, codexPinKeepMs: 24 * 3_600_000, codexSpeedWindowMs: 0, listenPort: 7841, maxRequestBytes: 8 * 1024 * 1024, contextTokens: 200_000, paidAnswerHoldTokens: 0, fallbackProvider: 'openrouter', bodies: {}, bodySpill: {},
 });
 
 type Obj = Record<string, unknown>;
@@ -130,12 +134,23 @@ export function parseRelayPolicy(doc: unknown, file = 'mix.yaml', catalog?: LlmC
     if (!payer) errors.push(`${file} hq_relay.backends.${id}.payer: a mix.yaml payer`);
     if (max === null) errors.push(`${file} hq_relay.backends.${id}.max_sessions: an integer ≥ 0`);
     if (b.autoscale !== undefined && typeof b.autoscale !== 'boolean') errors.push(`${file} hq_relay.backends.${id}.autoscale: true | false`);
+    let maxSessionsByHostGroup: Record<string, number> | undefined;
+    if (b.max_sessions_by_host_group !== undefined) {
+      if (!isObj(b.max_sessions_by_host_group)) errors.push(`${file} hq_relay.backends.${id}.max_sessions_by_host_group: expected mapping`);
+      else {
+        maxSessionsByHostGroup = {};
+        for (const [group, cap] of Object.entries(b.max_sessions_by_host_group)) {
+          if (!ID.test(group) || typeof cap !== 'number' || !Number.isInteger(cap) || cap < 0) errors.push(`${file} hq_relay.backends.${id}.max_sessions_by_host_group.${group}: an integer ≥ 0`);
+          else maxSessionsByHostGroup[group] = cap;
+        }
+      }
+    }
     let billing: RelayBackend['billing'];
     if (route && catalog) {
       try { const r = catalogRoute(route, catalog); billing = r.billing; if (r.pool) payer = routePayerKey(r); }
       catch (e) { errors.push(`${file} hq_relay.backends.${id}.pool: ${String(e)}`); continue; }
     }
-    if (route && payer && max !== null) backends[id] = { id, route, payer, maxSessions: max, enabled: b.enabled !== false && max > 0, ...(billing ? { billing } : {}), ...(b.autoscale === false ? { autoscale: false } : {}) };
+    if (route && payer && max !== null) backends[id] = { id, route, payer, maxSessions: max, enabled: b.enabled !== false && max > 0, ...(billing ? { billing } : {}), ...(maxSessionsByHostGroup ? { maxSessionsByHostGroup } : {}), ...(b.autoscale === false ? { autoscale: false } : {}) };
   }
   const order = Array.isArray(raw.order) ? raw.order.filter((x): x is string => typeof x === 'string') : Object.keys(backends);
   for (const id of order) {
@@ -202,6 +217,7 @@ export function parseRelayPolicy(doc: unknown, file = 'mix.yaml', catalog?: LlmC
     codexHoldPercent: Math.min(100, n('codex_hold_percent', RELAY_OFF.codexHoldPercent, 1)),
     accountBanCacheMs: Math.min(30, n('account_ban_cache_sec', 0, 0)) * 1000,
     codexPinKeepMs: n('codex_pin_keep_hours', RELAY_OFF.codexPinKeepMs / 3_600_000, 1) * 3_600_000,
+    codexSpeedWindowMs: n('codex_speed_window_min', RELAY_OFF.codexSpeedWindowMs / 60_000, 0) * 60_000,
     listenPort: n('listen_port', RELAY_OFF.listenPort, 1),
     maxRequestBytes: Math.round(n('max_request_mb', RELAY_OFF.maxRequestBytes / (1024 * 1024), 0.1) * 1024 * 1024),
     contextTokens: Math.floor(n('context_tokens', RELAY_OFF.contextTokens, 1)),

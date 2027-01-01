@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-10FF7A1F2A4D6B89ECD6-1250": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FU-RECOVERY-10FF7A1F2A4D6B89ECD6-1250",
+      "reason": "Failed hand tabs reach RUN-DOCTOR once without opening generic repair cells."
+    }
+  }
+}

@@ -118,6 +118,7 @@ export function screen(w: World): Screen {
           case 'vault': w.setup.answerVault(); break;
           case 'backup': w.setup.answerBackup(action.answer); break;
           case 'member-issue': w.setup.answerMemberIssue(action.retry); break;
+          case 'policy-consent': if (action.answer === 'read') w.opened.push('privacy'); else w.setup.answerPolicyConsent(action.answer === 'agree'); break;
           case 'recovery-key': w.setup.answerRecoveryKey(action.key); break;
           case 'vault-owner': w.setup.answerVaultOwner(action.answer); break;
           case 'recovery-check': w.setup.answerRecoveryCheck(action.choices); break;

@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, expect, test } from 'bun:test';
 import { act } from 'react';
 import { parseHTML } from 'linkedom';
 import { choicesOf, choicesSoFar, pickedLine } from '@/lib/choices';
-import { ChatChoices, SayInChat } from './ChatChoices';
+import { ChatChoices, SayInChat, TakeToDesign } from './ChatChoices';
 import { AnswerArriving } from './ChatDiagram';
 
 const names = ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'MutationObserver'] as const;
@@ -108,4 +108,17 @@ test('a picture from the internet is not called, and a page draft becomes the li
   const list = choicesOf(JSON.stringify({ about: '미용실 홈페이지', choices: [{ name: '나무결', page: { theme: 'sand', first: 'nook', picture: 'salon', title: 't' } }, { name: '«b»' }] }))!;
   expect(pickedLine(list, [0], true)).toBe('미용실 홈페이지 만들어 줘. 고른 시안: «나무결» (모래, 나란히, 미용실)');
   expect(pickedLine(list, [0, 1], true)).toBe('고른 것: «나무결», «b»');
+});
+
+test('a colour set is changed on the card; the changed colours are said and go to Design with the rest', async () => {
+  const taken: unknown[] = [];
+  await act(async () => { root.render(<SayInChat.Provider value={(line) => { said.push(line); }}><TakeToDesign.Provider value={async (list, picked) => { taken.push([list.choices[1]!.picture, picked]); }}><ChatChoices text={block()} code={null} /></TakeToDesign.Provider></SayInChat.Provider>); });
+  await press('choice="2"');
+  await press('choices-tune');
+  const dot = [...host.querySelectorAll('[data-el="design.colour.palette"] [data-colour]')][5]!, hex = dot.getAttribute('data-colour')!;
+  await act(async () => { dot.dispatchEvent(new window.Event('click', { bubbles: true })); });
+  await press('choices-design');
+  expect(taken).toEqual([[{ kind: 'colors', colors: [hex, '#f2f5ee'] }, [1]]]);
+  await press('choices-say');
+  expect(said[0]).toContain(`«바다» (${hex.toUpperCase()}, #F2F5EE)`);
 });

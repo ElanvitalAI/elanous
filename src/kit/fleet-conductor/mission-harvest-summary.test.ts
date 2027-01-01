@@ -23,7 +23,7 @@ test('supervisor mission first line survives summary truncation and a ship retry
     let calls = 0;
     const ports = {
       hosts: () => ['worker-a'], readMission: () => ({ status: 'done', summary: `${notice}\n${secondNotice}\n${'x'.repeat(800)}\nfinal evidence` }),
-      missionBranch: () => ({ ahead: 1, head }), mainSubjects: () => [], missionInMain: () => ({ landed: false, missing: 1 }),
+      missionBranch: () => ({ ahead: 1, head }), missionPushCheck: () => ({ ok: true }), mainSubjects: () => [], missionInMain: () => ({ landed: false, missing: 1 }),
       shipToHq: (input: { body: string }) => { body = input.body; return ++calls === 1 ? { ok: false, detail: 'temporary failure' } : { ok: true, pr: 46915, head, created: true }; },
     } as unknown as ConductorPorts;
     const d = { dir, ports, missionHarvest, policy: loadFleetConductorPolicy(), now: new Date('2026-12-16T01:00:00Z'), runId: 'summary' };

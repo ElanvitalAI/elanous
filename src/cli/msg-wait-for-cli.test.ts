@@ -1,6 +1,6 @@
 // ── `msg wait-for`·`wait-tick`·`wait-list` CLI 시험 — 가짜 시계·탐침·notice (ELN-SELF-TIMER-WATCH · I3) ──
 import { afterEach, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
@@ -20,7 +20,7 @@ function fixture(merged: () => boolean = () => false) {
   const entry = ledger.add({ seat: 'TC', sessionId: 's1', text: '리뷰 반영', evidence: '#38050 리뷰 결과 오면 반영하겠습니다.' }).entry;
   const notices: string[] = [];
   const timer: SelfTimerDeps = {
-    root: join(dir, 'wakers'), ledger, now, emit: () => {},
+    root: join(dir, 'wakers'), jobRoot: join(dir, 'desk'), ledger, now, emit: () => {},
     sleep: async (ms) => { nowMs += ms; },
     probes: { prMerged: async () => merged(), reviewArrived: async () => false, mailReplied: async () => false, fileExists: async () => false },
     postNotice: async (_seat, body) => { notices.push(body); return notices.length; },
@@ -32,7 +32,7 @@ function fixture(merged: () => boolean = () => false) {
   const program = new Command().exitOverride();
   registerMsgWaitForCommands(program.command('msg'), { timer, out: { log: l => stdout.push(l), error: l => stderr.push(l) }, setExitCode: c => exits.push(c), cwd: () => dir });
   const run = (...args: string[]) => program.parseAsync(['node', 'elanous', 'msg', ...args]);
-  return { entry, notices, stdout, stderr, exits, run };
+  return { dir, entry, notices, stdout, stderr, exits, run };
 }
 
 test('원장 항목 없이 걸면 거부(rc 2) · 아무것도 안 걸림', async () => {
@@ -66,6 +66,40 @@ test('지켜보기 — 지평 안에 안 차면 expired notice · rc 3', async (
   expect(JSON.parse(f.stdout.at(-1)!).outcome).toBe('expired');
   expect(f.notices[0]).toContain('expired');
   expect(f.exits).toEqual([WAIT_FOR_EXIT_EXPIRED]);
+});
+
+test('job condition follows ledger events and reports failed jobs as failure', async () => {
+  const f = fixture();
+  const dir = join(f.dir, 'desk', 'jobs'); mkdirSync(dir, { recursive: true });
+  const path = join(dir, 'build.json');
+  writeFileSync(path, JSON.stringify({ key: 'build', status: 'running' }));
+  const waiting = f.run('wait-for', 'job:build', '--notify', 'TC', '--commitment', f.entry.id, '--json');
+  setTimeout(() => {
+    const next = join(dir, 'next');
+    writeFileSync(next, JSON.stringify({ key: 'build', status: 'failed', result: { rc: 2 } }));
+    renameSync(next, path);
+  }, 30);
+  await waiting;
+  expect(JSON.parse(f.stdout.at(-1)!).outcome).toBe('fired');
+  expect(f.stderr.join('\n')).toContain('job build: failed (rc=2)');
+  expect(f.exits).toEqual([1]);
+}, 5000);
+
+test('missing job is refused before registering a waker', async () => {
+  const f = fixture();
+  await f.run('wait-for', 'job:missing', '--notify', 'TC', '--commitment', f.entry.id);
+  expect(f.stderr.join('\n')).toContain('ENOENT');
+  expect(f.exits).toEqual([1]);
+  await f.run('wait-list', '--seat', 'TC', '--json');
+  expect(JSON.parse(f.stdout.at(-1)!)).toEqual([]);
+});
+
+test('job arm-only refuses before registering a waker', async () => {
+  const f = fixture();
+  await f.run('wait-for', 'job:build', '--notify', 'TC', '--commitment', f.entry.id, '--arm-only');
+  expect(f.stderr.join('\n')).toContain('blocking event watch');
+  await f.run('wait-list', '--seat', 'TC', '--json');
+  expect(JSON.parse(f.stdout.at(-1)!)).toEqual([]);
 });
 
 test('wait-tick = 한 번 재고 끝남', async () => {

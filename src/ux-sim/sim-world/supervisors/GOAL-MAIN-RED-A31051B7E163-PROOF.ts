@@ -1,11 +1,11 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { applyGoalWrite } from '../../../kit/fleet-conductor/goal-queue.js';
 import type { Row } from '../../../kit/fleet-conductor/external-goal.js';
 import { loadFleetConductorPolicy, nodeAutopsy, nodeHarvest, nodePlace, readLedger, type BatchGoalRow, type ConductorPorts, type GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { runIsolationHardcodeGate } from '../../../../scripts/ci-isolation-hardcode-gate.js';
 import { simWorldFailure, type SimWorldScenario, type SimWorldScenarioContext } from '../types.js';
 
-// This scene exercises retry and harvest only; it does not establish that a repair PR exists.
 async function proof(ctx: SimWorldScenarioContext) {
   // E1 & U1: placed again after first capsule failed, then harvested with PR open.
   const at = '2026-12-23T11:48:35.000Z';
@@ -34,6 +34,35 @@ async function proof(ctx: SimWorldScenarioContext) {
   ctx.recorder.event('conductor.retry', retryFacts);
   if (JSON.stringify(retryFacts) !== JSON.stringify({ status: 'verified', attempts: 1, previous: ['failed'] })) {
     return simWorldFailure(`retry facts differ: ${JSON.stringify(retryFacts)}`);
+  }
+
+  const gateRoot = resolve(import.meta.dir, '../../../..');
+  const captureGate = (cwd: string) => {
+    const output: string[] = [];
+    const code = runIsolationHardcodeGate({ args: [], cwd, log: line => output.push(line), error: line => output.push(line) });
+    return { code, output };
+  };
+  const restoredGate = captureGate(gateRoot);
+  const restoredFacts = { args: [], code: restoredGate.code, output: restoredGate.output };
+  ctx.recorder.event('ratchet.restored', restoredFacts);
+  if (restoredGate.code !== 0 || !restoredGate.output.some(line => line.includes('[isolation-gate] PASS'))) {
+    return simWorldFailure(`ratchet expected whole-tree PASS with no args, observed ${JSON.stringify(restoredFacts)}`);
+  }
+
+  const regressionRoot = join(ctx.universeRoot, 'ratchet-regression');
+  mkdirSync(join(regressionRoot, 'src'), { recursive: true });
+  mkdirSync(join(regressionRoot, 'scripts'), { recursive: true });
+  const regressionSource = ['const leaked = ', 'homedir', '() + \'/.', 'elanous', '\';\\n'].join('');
+  writeFileSync(join(regressionRoot, 'src', 'introduced-hardcode.ts'), regressionSource);
+  writeFileSync(join(regressionRoot, 'scripts', 'isolation-hardcode-baseline.txt'), '0\\tsrc/introduced-hardcode.ts\\n');
+  const regressionGate = captureGate(regressionRoot);
+  const regressionFacts = {
+    expected: { code: 1, line: '[isolation-gate] FAIL (whole-tree)' },
+    observed: { code: regressionGate.code, output: regressionGate.output },
+  };
+  ctx.recorder.event('ratchet.regression', regressionFacts);
+  if (regressionGate.code !== 1 || !regressionGate.output.some(line => line.includes('[isolation-gate] FAIL (whole-tree)')) || !regressionGate.output.some(line => line.includes('0 → 1'))) {
+    return simWorldFailure(`ratchet regression expected ${JSON.stringify(regressionFacts.expected)} but observed ${JSON.stringify(regressionFacts.observed)}`);
   }
 
   const dir = join(ctx.universeRoot, 'conductor');
@@ -74,6 +103,37 @@ async function proof(ctx: SimWorldScenarioContext) {
   ctx.recorder.event('conductor.retry.placement', placement);
   if (JSON.stringify(placement) !== JSON.stringify({ first: 'placed', second: 'placed', hosts: ['first', 'second'], status: 'placed' })) {
     return simWorldFailure(`placement facts differ: ${JSON.stringify(placement)}`);
+  }
+
+  const childResult = (conductorPorts as ConductorPorts).readBatch('second', 'sim');
+  const repairPrMatch = typeof childResult === 'string' ? childResult.match(new RegExp(`CHILD_RESULT ${id} pr=(\\d+) head=[0-9a-f]+`)) : null;
+  const repairPr = repairPrMatch ? Number(repairPrMatch[1]) : null;
+  const queriedPrs: number[] = [];
+  const githubPrView = (pr: number) => {
+    queriedPrs.push(pr);
+    return pr === repairPr ? {
+      number: pr,
+      state: 'OPEN',
+      title: `MAIN-RED-A31051B7E163 restore main ratchet`,
+      body: ['칸: MAIN-RED-A31051B7E163', '', 'op-waiver:main-red', '', 'Target: a31051b7e1630873f11cd3a06dccf74d1556992b'].join(String.fromCharCode(10)),
+      merged: false,
+    } : null;
+  };
+  const repairView = repairPr === null ? null : githubPrView(repairPr);
+  const prFacts = {
+    expected: { state: 'OPEN', titleIncludes: id, standaloneWaiver: 'op-waiver:main-red', merged: false },
+    observed: {
+      pr: repairPr,
+      queriedPrs,
+      state: repairView?.state ?? null,
+      title: repairView?.title ?? null,
+      waiverLines: repairView?.body?.split(String.fromCharCode(10)).filter(line => line.trim() === 'op-waiver:main-red') ?? [],
+      merged: repairView?.merged ?? null,
+    },
+  };
+  ctx.recorder.event('ratchet.repair-pr', prFacts);
+  if (repairView === null || repairView.state !== 'OPEN' || !repairView.title.includes(id) || repairView.body.split(String.fromCharCode(10)).filter(line => line.trim() === 'op-waiver:main-red').length !== 1 || repairView.merged) {
+    return simWorldFailure(`repair PR expected ${JSON.stringify(prFacts.expected)} but observed ${JSON.stringify(prFacts.observed)}`);
   }
 
   const openState = conductorPorts.prView(50915)?.state;

@@ -1,0 +1,5 @@
+schema: 1
+world: release
+scenarios:
+  - id: RELEASE-DRY-RUN-REACHES-THE-FEEDS
+    module: src/ux-sim/sim-world/release/release-dry-run-reaches-the-feeds.ts

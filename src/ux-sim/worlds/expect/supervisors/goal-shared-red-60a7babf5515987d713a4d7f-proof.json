@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-60A7BABF5515987D713A4D7F-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The named frozen baseline check passes and an isolated unrelated change stays intact."
+    }
+  }
+}

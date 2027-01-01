@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-21880ABC51E1A29618067077-PROOF": {
+      "expect": "green",
+      "reason": "Real office CLI retries a before-work interruption while existing and unrelated PCs remain unchanged.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/POD-OPENROUTER-KEY-ONLY-WHEN-CHOSEN": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Only a Pod choosing OpenRouter receives OPENROUTER_API_KEY; Codex, Grok, and missing/expired lease paths never receive it, and keyless role chains exclude OpenRouter."
+    }
+  }
+}

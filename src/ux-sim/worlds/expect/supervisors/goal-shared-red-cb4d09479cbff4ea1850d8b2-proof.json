@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-CB4D09479CBFF4EA1850D8B2-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "An add prepares exactly one new member without touching existing members and refuses at the cap."
+    }
+  }
+}

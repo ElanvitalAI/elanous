@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65791-PROOF": {
+      "expect": "green",
+      "reason": "Foreground dispatch returns streamed text after its observer callback throws.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

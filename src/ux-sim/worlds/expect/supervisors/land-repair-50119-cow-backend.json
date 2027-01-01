@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-50119-COW-BACKEND": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Unprivileged sealed-lower edits select fuse-overlayfs, fall back safely, and retain privileged overlayfs selection."
+    }
+  }
+}

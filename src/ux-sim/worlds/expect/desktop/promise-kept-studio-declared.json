@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PROMISE-KEPT-STUDIO-DECLARED": {
+      "expect": "green",
+      "reason": "Discovery lists a studio with a missing pack and refuses an unknown access mode; activation refuses the missing pack with its indexed field and name.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -1333,7 +1333,10 @@ def build(book_dir: Path, book: dict, outline: dict, style_dir: Path, skill: Pat
         tpl = Template(tpl_text)
         html = tpl.substitute(
             title=book.get("title", ""), subtitle=book.get("subtitle") or "",
-            author=book.get("author", "bookforge"), date=book.get("date", ""),
+            author=book.get("author", ""), date=book.get("date", ""),
+            # no author: no empty line on the cover and no stray separator in the imprint
+            author_line=(book["author"] + "<br>") if book.get("author") else "",
+            author_date=" · ".join(part for part in (book.get("author", ""), book.get("date", "")) if part),
             bookforge_credit=book.get("bookforge_credit", " · bookforge로 조판"),
             brand=key,
             cover_art=f"background-image:url('{cover_img.as_uri()}')" if cover_img.exists() else "",

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-ASK-RUN-8F6549AC-BF00-4FAC-B910-D39C512CBA16-2-C4": {
+      "expect": "green",
+      "greenSince": "2027-01-01 daemon warning request",
+      "reason": "An unfinished sentence precedes a one-minute warning request and the daemon closes the talk at the cap; actual service speech delivery is not measured."
+    }
+  }
+}

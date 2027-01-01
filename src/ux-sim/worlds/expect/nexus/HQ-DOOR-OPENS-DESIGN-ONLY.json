@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/HQ-DOOR-OPENS-DESIGN-ONLY": {
+      "expect": "green",
+      "greenSince": "HQ-DOOR-OPENS-DESIGN-ONLY",
+      "reason": "Account and finger open the drawing boards of one folder; a wrong account, a missing, old, repeated or foreign finger, another site with the owner's cookie, every other path and every guessed name get nothing."
+    }
+  }
+}

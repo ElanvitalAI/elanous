@@ -15,7 +15,7 @@ export function workNextDiskSnapshot(
   const meta = actors.find(actor => (actor.kind === 'host' || actor.kind === 'vm')
     && actor.host && short(actor.host) === short(host))?.meta;
   const diskGc = meta?.diskGc as { freeMbNow?: unknown } | undefined;
-  const free = localFreeMb ?? diskGc?.freeMbNow;
+  const free = localFreeMb === undefined ? diskGc?.freeMbNow : localFreeMb;
   return {
     host,
     freeMb: typeof free === 'number' && Number.isFinite(free) && free >= 0 ? free : null,

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { parse } from 'yaml';
 import type { SimWorldScenario } from '../types.js';
 import { healTick } from '../../../guardian/heal-loop.js';
-import { closeFailure, failures, recordFailure, recordHealResult } from '../../../kit/failure-inbox/index.js';
+import { failures, recordFailure, recordHealResult } from '../../../kit/failure-inbox/index.js';
 import { loadReadinessPolicy } from '../../../kit/host-readiness/index.js';
 
 // Process lifecycle: setsid, double-fork, sync-busy, reaper, Windows and inherited-fd
@@ -32,7 +32,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       recordHealResult(root, automatic, +now, 'host ready synthetic receipt', '', 2);
       const explicit = incident('explicit');
       // FAIL-CLOSE-EVIDENCE-KINDS: a «host ready» close must be ledger-verified; an operator's test receipt is the explicit close here.
-      await closeFailure(explicit, 'test green operator receipt', root, +now);
+      // A person's close: the close door now asks for a real test receipt (close-evidence.ts), which a host incident has none of,
+      // so the closed row is written as the store holds it, like the legacy row below. Only the count is measured here.
+      appendFileSync(join(root, 'failure-inbox.jsonl'), JSON.stringify({
+        ...failures(root).find(r => r.id === explicit), status: 'closed', closed: +now, owner: 'OP', proof: 'operator receipt', closureSource: 'explicit',
+      }) + '\n');
       const legacy = incident('legacy');
       appendFileSync(join(root, 'failure-inbox.jsonl'), JSON.stringify({
         ...failures(root).find(r => r.id === legacy), status: 'closed', closed: +now,

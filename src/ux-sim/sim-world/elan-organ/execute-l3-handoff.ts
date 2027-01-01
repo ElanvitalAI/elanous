@@ -12,9 +12,12 @@ const cases = [
   ['SUBAGENT-EXECUTE-L3-UNAVAILABLE', 'unavailable'],
   ['SUBAGENT-EXECUTE-L1-REPAIR', 'repair'],
   ['SUBAGENT-EXECUTE-REPAIR-EXHAUSTED', 'exhausted'],
+  ['SUBAGENT-EXECUTE-ADMISSION-REPAIR', 'admission'],
+  ['SUBAGENT-EXECUTE-MISSING-RECEIPT-REPAIR', 'missing'],
+  ['SUBAGENT-EXECUTE-CORRUPT-RECEIPT-REPAIR', 'corrupt'],
 ] as const;
 
-export const simWorldScenarios: readonly SimWorldScenario[] = cases.map(([id, mode]) => ({
+const individualScenarios: readonly SimWorldScenario[] = cases.map(([id, mode]) => ({
   id, title: `${mode === 'happy' ? 'L1' : 'L2 edge'}: execute handoff ${mode}`,
   async run(ctx) {
     try {
@@ -35,8 +38,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = cases.map(([id, mo
     const bodies: BodyFact[] = [
       { id: 'fixture-subagent', host: 'fixture-host', kind: 'in-process', universe: 'test', online: true,
         ramFreeMb: 60000, ramTotalMb: 64000, cpus: 16 },
-      { id: 'fixture-l3', host: 'fixture-host', kind: 'child-harness', universe: 'test', online: mode !== 'unavailable',
+      { id: 'fixture-l3', host: 'fixture-host', kind: 'child-harness', universe: 'test', online: mode !== 'unavailable' && mode !== 'admission',
         ramFreeMb: 60000, ramTotalMb: 64000, cpus: 16 },
+      ...(mode === 'admission' ? [{ id: 'fixture-pod', host: 'fixture-host', kind: 'pod' as const, universe: 'test', online: true,
+        ramFreeMb: 60000, ramTotalMb: 64000, cpus: 16 }] : []),
     ];
     let clock = 1000, reads = 0;
     let queued!: () => void;
@@ -44,7 +49,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = cases.map(([id, mo
     const start = unionMemberStart({
       world: { bodies: () => bodies, account: () => ({ concurrency: null, factor: 1 }), now: () => clock, store: key => key },
       // Even a planner requesting an in-process light body must be promoted for execute.
-      admit: () => ({ universe: 'test', payer: null, shape: 'light', bodies: ['in-process', 'child-harness'] }),
+      admit: () => ({ universe: 'test', payer: null, shape: 'light', bodies: mode === 'admission' ? ['child-harness'] : ['in-process', 'child-harness'] }),
       execute: { plan: async () => plan, async verify(snapshot) {
         assert.equal(snapshot.level, 'L1');
         assert.deepEqual(Object.keys(snapshot).sort(), ['files', 'level', 'read']);
@@ -54,19 +59,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = cases.map(([id, mo
       } },
       async open(req, body) {
         opened.push(body.kind);
+        if (mode === 'admission') return { elan: 'forbidden-pod', done: Promise.resolve({ verdict: 'failed', reason: 'unexpected pod', artifacts: [] }) };
         assert.equal(body.kind, 'child-harness');
         assert.ok(req.executeHandoff);
         const received = req.executeHandoff;
         const checked = verifyHandoffManifest(contract, received.plan.artifactsDir, received.plan.manifestPath, received.plan.manifestSha256);
         assert.ok(checked.ok && checked.outcome === 'ready');
         assert.equal(received.attempt, opened.length - 1);
-        if (received.attempt) {
+        if (received.attempt && mode !== 'missing' && mode !== 'corrupt') {
           assert.equal(received.repair, 'Synthetic action postcondition');
           assert.ok(received.prior);
         }
         const bad = mode === 'exhausted' || mode === 'repair' && received.attempt === 0;
         const handoff = publish(`result-${received.attempt}`, 'child-harness', bad ? 'not-applied' : 'applied');
-        return { elan: `fixture-${opened.length}`, done: Promise.resolve({ verdict: 'done', reason: 'L3 receipt', artifacts: [], handoff }) };
+        const resultHandoff = mode === 'missing' ? undefined : mode === 'corrupt' ? { ...handoff, manifestSha256: '0'.repeat(64) } : handoff;
+        return { elan: `fixture-${opened.length}`, done: Promise.resolve({ verdict: 'done', reason: 'L3 receipt', artifacts: [], handoff: resultHandoff }) };
       },
       record(row) {
         rows.push(row); ctx.recorder.event(String(row.kind), row);
@@ -77,6 +84,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = cases.map(([id, mo
       units: [{ id: 'action', verb: 'execute', goal: 'Synthetic action' }], goal: 'Synthetic execute goal', lane: null,
       brain: { route: 'fixture', family: 'fixture', channel: 'fixture', model: 'fixture', why: 'sim', skipped: [] } } as unknown as LiveElanRequest;
     const opening = start(request);
+    if (mode === 'admission') {
+      await Promise.race([waiting, opening]);
+      const observed = opened.length;
+      clock = Number.MAX_SAFE_INTEGER;
+      await opening;
+      assert.equal(observed, 0, `Only child-harness was admitted: expected 0 opens, observed ${observed} opens`);
+      assert.ok(rows.some(row => row.kind === 'union.member.wait' && typeof row.reason === 'string' && row.reason.length));
+      return { ok: true };
+    }
     if (mode === 'unavailable') {
       await waiting;
       assert.equal(opened.length, 0);
@@ -90,6 +106,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = cases.map(([id, mo
     }
     const handle = await opening; assert.ok(!('refused' in handle));
     const end = await handle.done;
+    if (mode === 'missing' || mode === 'corrupt') {
+      assert.equal(opened.length, 1, `${mode} result receipt must not reopen L3: expected 1 open, observed ${opened.length} opens`);
+      assert.equal(end.verdict, 'failed');
+      assert.equal(reads, 0);
+      assert.equal(rows.filter(r => r.kind === 'execute.repair').length, 0);
+      return { ok: true };
+    }
     assert.equal(end.verdict, mode === 'exhausted' ? 'failed' : 'done');
     const attempts = mode === 'happy' ? 1 : 2;
     assert.equal(opened.length, attempts);
@@ -105,3 +128,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = cases.map(([id, mo
     }
   },
 }));
+
+// Contract scene combines the actual union-path cases; each child asserts its own named outcome.
+export const simWorldScenarios: readonly SimWorldScenario[] = [...individualScenarios, {
+  id: 'SUBAGENT-VERB-EXECUTE-L3-HANDOFF-REPAIR',
+  title: 'L1: execute admission and receipt repair',
+  async run(ctx) {
+    for (const scene of individualScenarios) {
+      const result = await scene.run(ctx);
+      if (!result.ok) return result;
+    }
+    return { ok: true };
+  },
+}];

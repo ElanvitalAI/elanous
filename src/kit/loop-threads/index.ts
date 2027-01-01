@@ -154,7 +154,9 @@ export function stalledLoopAgents(stateRoot: string, defsRoot: string, nowMs: nu
     const watch = parseStallWatch(doc);
     const decl = watch ?? parseLoopThreads(doc).decl;
     if (!decl) continue;
-    const at = watch ? tickTime(stateRoot, agent, watch.file, 'at') : Number.NaN;
+    // a cut round renews `at` too; its report names the last full round in `fullAt`
+    const full = watch ? tickTime(stateRoot, agent, watch.file, 'fullAt') : Number.NaN;
+    const at = watch && !Number.isFinite(full) ? tickTime(stateRoot, agent, watch.file, 'at') : full;
     const ms = watch ? (Number.isFinite(at) ? Math.max(0, nowMs - at) : null) : ageOf(agent);
     // A missing heartbeat can also mean the agent has never been deployed here.
     if (ms === null || ms < decl.stallAfterMin * 60_000) continue;

@@ -13,7 +13,6 @@
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { parse } from 'yaml';
-import { readGraphFile } from '../../graph-v2/graph-document.js';
 
 export const OPS_WORK_REPO = join(import.meta.dir, '../../..');
 export const OPS_WORK_POLICY_PATH = join(OPS_WORK_REPO, 'graphs', 'policies', 'ops-work.yaml');
@@ -202,6 +201,7 @@ export function listOpsWork(repo = OPS_WORK_REPO, extraRoots: readonly string[] 
     if (!existsSync(dir)) continue;
     for (const f of readdirSync(dir).filter(x => /\.ya?ml$/u.test(x) && x !== 'recipes.yaml').sort()) {
       try {
+        const { readGraphFile } = require('../../graph-v2/graph-document.js') as typeof import('../../graph-v2/graph-document.js');
         const doc = rec(readGraphFile(join(dir, f)));
         const { header } = readOpsHeader(doc);
         if (header && typeof doc.graph_id === 'string') out.push({ graphId: doc.graph_id, file: dir.startsWith(repo) ? relative(repo, join(dir, f)) : join(dir, f), header, uses: graphUses(doc) });

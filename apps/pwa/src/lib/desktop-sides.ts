@@ -55,6 +55,24 @@ export function saveDesktopSides(storage: StorageLike | null, mode: DesktopSpace
   try { storage?.setItem(storageKey(mode), JSON.stringify(sides)); } catch { /* the sides still apply this session */ }
 }
 
+/**
+ * BROWSER-BESIDE-COMES-BACK — what the person opened beside the work since the app started: in Simple view each mode's right side, and the
+ * right side a narrow window folds. It lives as long as the window (sessionStorage), so a new start of the app begins without it.
+ */
+export interface OpenBeside { readonly simple: Readonly<Record<DesktopSpace, boolean>>; readonly narrow: boolean }
+const OPEN_BESIDE_KEY = `${DESKTOP_SIDES_STORAGE_KEY}:beside`;
+
+export function loadOpenBeside(storage: StorageLike | null | undefined): OpenBeside {
+  try {
+    const value = JSON.parse(storage?.getItem(OPEN_BESIDE_KEY) ?? 'null') as { simple?: { chat?: unknown; terminal?: unknown }; narrow?: unknown } | null;
+    return { simple: { chat: value?.simple?.chat === true, terminal: value?.simple?.terminal === true }, narrow: value?.narrow === true };
+  } catch { return { simple: { chat: false, terminal: false }, narrow: false }; }
+}
+
+export function saveOpenBeside(storage: StorageLike | null | undefined, change: Partial<OpenBeside>): void {
+  try { storage?.setItem(OPEN_BESIDE_KEY, JSON.stringify({ ...loadOpenBeside(storage), ...change })); } catch { /* it still stands until the page goes away */ }
+}
+
 export function toggleDesktopSide(sides: DesktopSides, side: DesktopSide): DesktopSides {
   return side === 'left' ? { ...sides, left: !sides.left } : { ...sides, right: !sides.right };
 }
@@ -75,14 +93,14 @@ export function applyDesktopSide(sides: DesktopSides, entry: { readonly side: De
 
 /**
  * What the desktop main's side panel should do: `hidden` (off screen) · `dock` (at the page's right-bottom box, Terminal
- * mode) · `reset` (its own place beside the app, Chat mode or the browser filling the window).
+ * mode) · `reset` (its own place beside the app, Chat mode).
  */
 export type SidePanelWire = 'hidden' | 'dock' | 'reset';
 
 export function sidePanelWire(mode: DesktopSpace, sides: DesktopSides, browserFull = false): SidePanelWire {
-  if (!sides.right) return 'hidden';
-  // DESKTOP-BROWSER-FULL — the browser fills the window: the side panel keeps its own place (as before this change).
-  return mode === 'terminal' && !browserFull ? 'dock' : 'reset';
+  // DESKTOP-BROWSER-FULL — the browser is a whole page: nothing stands beside it. Going back to the mode brings its side window back.
+  if (browserFull || !sides.right) return 'hidden';
+  return mode === 'terminal' ? 'dock' : 'reset';
 }
 
 /** Terminal mode in a window with no room for the conversation beside the cells (0 = not measured yet). */
@@ -104,11 +122,13 @@ export function sidesInWindow(mode: DesktopSpace, saved: DesktopSides, windowPx:
  * The window's columns for a mode and its sides (the ratios are graphs/policies/desktop-layout.yaml `modes.*`): Terminal
  * mode = centre cells | right column (conversation over the side panel) — the right column hidden gives the centre 100%;
  * Chat mode = the conversation alone (its right side is the native panel, laid out by the desktop main).
+ * `panelEmpty` = nothing is open in the side panel: it keeps its tab line, and the conversation takes the rest of the column.
  */
-export function desktopSidesGrid(mode: DesktopSpace, sides: DesktopSides, ratios: { readonly rightWidthRatio: number; readonly rightMinWidthPx: number; readonly chatHeightRatio: number; readonly chatMinHeightPx: number; readonly chatMaxHeightRatio: number }) {
+export function desktopSidesGrid(mode: DesktopSpace, sides: DesktopSides, ratios: { readonly rightWidthRatio: number; readonly rightMinWidthPx: number; readonly chatHeightRatio: number; readonly chatMinHeightPx: number; readonly chatMaxHeightRatio: number; readonly panelTabLinePx: number }, panelEmpty = false) {
   const right = `max(${ratios.rightWidthRatio * 100}%, ${ratios.rightMinWidthPx}px)`;
   const chat = `clamp(${ratios.chatHeightRatio * 100}%, ${ratios.chatMinHeightPx}px, ${ratios.chatMaxHeightRatio * 100}%)`;
   if (mode === 'chat') return { columns: '0% 100%', rows: '100% 0%', rightColumn: false } as const;
   if (!sides.right) return { columns: '100% 0%', rows: '100% 0%', rightColumn: false } as const;
+  if (panelEmpty) return { columns: `calc(100% - ${right}) ${right}`, rows: `calc(100% - ${ratios.panelTabLinePx}px) ${ratios.panelTabLinePx}px`, rightColumn: true } as const;
   return { columns: `calc(100% - ${right}) ${right}`, rows: `${chat} calc(100% - ${chat})`, rightColumn: true } as const;
 }

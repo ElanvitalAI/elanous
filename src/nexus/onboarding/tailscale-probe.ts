@@ -11,10 +11,12 @@
 // Binary candidates probed in order:
 //   1. macOS app:  /Applications/Tailscale.app/Contents/MacOS/Tailscale
 //   2. Homebrew:   /opt/homebrew/bin/tailscale
-//   3. PATH:       'tailscale' (whatever shells out resolves)
+//   3. Windows:    %ProgramFiles%\Tailscale\tailscale.exe (a service that runs since before the install has an old PATH)
+//   4. PATH:       'tailscale' (whatever shells out resolves)
 
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { win32 } from 'node:path';
 
 export interface TailscaleProbe {
   /** True when the binary was located + ran (regardless of daemon state). */
@@ -48,6 +50,7 @@ export interface TailscaleProbeOpts {
 const DEFAULT_CANDIDATES = [
   '/Applications/Tailscale.app/Contents/MacOS/Tailscale',
   '/opt/homebrew/bin/tailscale',
+  ...(process.platform === 'win32' ? [win32.join(process.env.ProgramFiles || 'C:\\Program Files', 'Tailscale', 'tailscale.exe')] : []),
   'tailscale',
 ];
 
@@ -69,7 +72,8 @@ function defaultExec(timeoutMs: number) {
           return;
         }
         if (err) {
-          resolve({ stdout: stdout ?? '', code: 1 });
+          // No such program: not installed. Any other failure is a program that is there and did not answer.
+          resolve({ stdout: stdout ?? '', code: err.code === 'ENOENT' ? 127 : 1 });
           return;
         }
         resolve({ stdout: stdout ?? '', code: 0 });
@@ -78,7 +82,7 @@ function defaultExec(timeoutMs: number) {
 }
 
 function isPathLike(candidate: string): boolean {
-  return candidate.startsWith('/') || candidate.startsWith('.');
+  return candidate.startsWith('/') || candidate.startsWith('.') || win32.isAbsolute(candidate);
 }
 
 export async function probeTailscale(opts: TailscaleProbeOpts = {}): Promise<TailscaleProbe> {

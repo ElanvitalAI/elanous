@@ -21,7 +21,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const pack = resolveSimKitPackRef('desktop/design-live-preview-overlay');
     const expectedScenes = ['DESIGN-LIVE-PREVIEW-EVENT', 'DESIGN-LIVE-PREVIEW-TOGGLE'];
-    if (JSON.stringify(pack.scenes) !== JSON.stringify(expectedScenes) || pack.kind !== 'shard') {
+    // The shard holds these two (it may hold more scenes, as DESIGN-LIVE-PREVIEW-UNMATCHED since it was added).
+    if (!expectedScenes.every(scene => pack.scenes.includes(scene)) || pack.kind !== 'shard') {
       return { ok: false, diff: `Expected the desktop overlay shard with ${expectedScenes.join(', ')}, got ${pack.kind}: ${pack.scenes.join(', ')}` };
     }
     for (const scene of pack.scenes) {

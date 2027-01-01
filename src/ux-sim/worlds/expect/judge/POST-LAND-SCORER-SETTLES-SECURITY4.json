@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/POST-LAND-SCORER-SETTLES-SECURITY4": {
+      "expect": "green",
+      "greenSince": "POST-LAND-SCORER-SETTLES-SECURITY4",
+      "reason": "The scorer settles bound unknown contracts only from classified security evidence or an exact-head diff-read receipt, through the board door and under the tick limit."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-D13388C231C3D11B077C-24662-PROOF": {
+      "expect": "green",
+      "reason": "The recorded land regression exercises the receipt reader and land tick, including both host names in the refusal.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: release
+scenarios:
+  - id: CUT-COMMAND-RUN-FOR-REAL-FU
+    module: src/ux-sim/sim-world/release/cut-command-run-for-real-fu.ts

@@ -3,7 +3,7 @@ import { isOperationalEnv } from './operational-env.js';
 
 // Keep operational paths private to each simulation turn without hiding them
 // from unrelated asynchronous work in the same process.
-const scopes = new AsyncLocalStorage<NodeJS.ProcessEnv>();
+const scopes = new AsyncLocalStorage<Record<string, string | undefined>>();
 const parent = process.env;
 // Load the policy before intercepting process.env reads made by the YAML parser.
 isOperationalEnv('LAND_TRAIN_QUEUE');
@@ -26,7 +26,7 @@ process.env = new Proxy({} as NodeJS.ProcessEnv, {
 });
 
 export function withIsolatedOperationalEnv<T>(run: () => T): T {
-  const local: NodeJS.ProcessEnv = {};
+  const local: Record<string, string | undefined> = {};
   for (const [key, value] of Object.entries(process.env)) if (isOperationalEnv(key)) local[key] = value;
   return scopes.run(local, run);
 }

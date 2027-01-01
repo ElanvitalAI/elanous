@@ -1,0 +1,5 @@
+schema: 1
+world: mail
+scenarios:
+  - id: COREFIX-49427
+    module: src/ux-sim/sim-world/mail/COREFIX-49427.ts

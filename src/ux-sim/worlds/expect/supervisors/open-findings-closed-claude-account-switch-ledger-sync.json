@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OPEN-FINDINGS-CLOSED-CLAUDE-ACCOUNT-SWITCH-LEDGER-SYNC": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Identity-free quota cannot revive a deleted or missing measurement."
+    }
+  }
+}

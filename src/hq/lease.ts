@@ -102,7 +102,7 @@ export function decideArbiterCheck(record: LeaseRecord, input: { arbiter: string
 /** What this host remembers between runs: its last confirmed generation and when quorum last confirmed it. */
 export interface LocalHqState { holder?: string; generation?: number; confirmedAt?: number; ttlSeconds?: number }
 
-export type FenceReason = 'write-freeze' | 'holder' | 'quorum-standby' | 'within-ttl' | 'not-holder' | 'stale-generation' | 'no-quorum-expired' | 'no-lease' | 'no-lease-after-seen' | 'fail-open';
+export type FenceReason = 'write-freeze' | 'holder' | 'quorum-standby' | 'within-ttl' | 'not-holder' | 'stale-generation' | 'no-quorum-expired' | 'no-lease' | 'no-lease-after-seen' | 'fail-open' | 'no-answer';
 /**
  * Fence (rules ① · ③). Arbiter reachable → run only as the current holder at the current generation.
  * Arbiter unreachable → the holder keeps running while it reaches the standby or its own confirmation is within TTL;
@@ -170,10 +170,11 @@ export function fileLeaseStore(path: string, clock: () => number = () => Math.fl
 }
 
 export type SshRunner = (host: string, script: string, input?: string) => { status: number | null; stdout: string; stderr: string };
+/** ssh joins its arguments into one remote shell line — hand bash a single-quoted script. */
+export const bashLine = (script: string): string => `bash -c '${script.replaceAll("'", "'\\''")}'`;
+export const SSH_ARGS = ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=8'] as const;
 export const defaultSshRunner: SshRunner = (host, script, input) => {
-  // ssh joins its arguments into one remote shell line — hand bash a single-quoted script.
-  const quoted = `'${script.replaceAll("'", "'\\''")}'`;
-  const r = spawnSync('ssh', ['-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ConnectTimeout=8', host, `bash -c ${quoted}`],
+  const r = spawnSync('ssh', [...SSH_ARGS, host, bashLine(script)],
     { input: input ?? '', encoding: 'utf8', timeout: 30_000 });
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 };
@@ -185,20 +186,23 @@ export const localShellRunner: SshRunner = (_host, script, input) => {
 };
 
 const REMOTE_DIR = '$HOME/.elanous-hq';
+/** The clock of the arbiter and its lease record, in one question. */
+export const leaseReadScript = (prefix = ''): string => `${prefix}date +%s && echo ---- && { cat ${REMOTE_DIR}/lease.json 2>/dev/null || true; }`;
+export function parseLeaseSnapshot(host: string, stdout: string): { now: number; raw: string | null } {
+  const [head, ...rest] = stdout.split('----\n');
+  const now = Number.parseInt((head ?? '').trim(), 10);
+  if (!Number.isFinite(now)) throw new Error(`arbiter ${host} gave no clock`);
+  const raw = rest.join('----\n');
+  return { now, raw: raw.length ? raw : null };
+}
 /** Remote store over ssh: the remote side only compares a sha and renames under a mkdir lock — all decisions stay here. */
 export function sshLeaseStore(host: string, run: SshRunner = defaultSshRunner) {
   const read = (prefix = '') => {
-    const result = run(host, `${prefix}date +%s && echo ---- && { cat ${REMOTE_DIR}/lease.json 2>/dev/null || true; }`);
+    const result = run(host, leaseReadScript(prefix));
     if (result.status !== 0) throw new Error(`arbiter ${host} unreachable: ${result.stderr.trim().split('\n')[0] ?? result.status}`);
     return result.stdout;
   };
-  const parseSnapshot = (stdout: string) => {
-    const [head, ...rest] = stdout.split('----\n');
-    const now = Number.parseInt((head ?? '').trim(), 10);
-    if (!Number.isFinite(now)) throw new Error(`arbiter ${host} gave no clock`);
-    const raw = rest.join('----\n');
-    return { now, raw: raw.length ? raw : null };
-  };
+  const parseSnapshot = (stdout: string) => parseLeaseSnapshot(host, stdout);
   return {
     read: () => parseSnapshot(read()),
     readWithFile(path: string) {

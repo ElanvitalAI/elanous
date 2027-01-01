@@ -1,6 +1,8 @@
 // CHAT-PICKS-A-BOT-REST-C1-REST-REMAINING — selected bot identity on the real PWA turn path.
 import { mkdirSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
+import { JSDOM } from 'jsdom';
 import { clonePreset } from '../../../persona/presets.js';
 import { parsePersonaYaml } from '../../../persona/loader.js';
 import { personaPromptForChat } from '../../../boot/daemon-runtime.js';
@@ -8,6 +10,12 @@ import { handleChatPersona, selectedChatPersona } from '../../../../apps/pwa/src
 import { runChatTurnStreaming } from '../../../../apps/pwa/src/lib/chat-runtime.js';
 import type { DaemonClient } from '../../../../apps/pwa/src/lib/daemon-client.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
+
+const requirePwa = createRequire(new URL('../../../../apps/pwa/package.json', import.meta.url));
+const { createElement } = requirePwa('react');
+const { renderToStaticMarkup } = requirePwa('react-dom/server');
+const chatMessageViewModule = '../../../../apps/pwa/src/components/chat/ChatMessage.tsx';
+const { ChatMessageView } = await import(chatMessageViewModule);
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'CHAT-PICKS-A-BOT-REST-C1-REST-REMAINING',
@@ -42,15 +50,26 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     await handleChatPersona([profile.displayName], 'scene-session', client, storage);
     const previousStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-    Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
-    const prompt = await personaPromptForChat(profile.personaId, { load: async () => {}, registry });
-    const result = await runChatTurnStreaming('Plan my day', {
-      client, sessionId: 'scene-session', provider: 'anthropic', setSessionId: () => {},
-    });
+    let prompt: string | undefined;
+    let result: Awaited<ReturnType<typeof runChatTurnStreaming>>;
+    try {
+      Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: storage });
+      prompt = await personaPromptForChat(profile.personaId, { load: async () => {}, registry });
+      result = await runChatTurnStreaming('Plan my day', {
+        client, sessionId: 'scene-session', provider: 'anthropic', setSessionId: () => {},
+      });
+    } finally {
+      if (previousStorage) Object.defineProperty(globalThis, 'localStorage', previousStorage);
+      else Reflect.deleteProperty(globalThis, 'localStorage');
+    }
     const request = requests[0] as { personaId?: string };
     const identity = result.message.persona;
-    if (previousStorage) Object.defineProperty(globalThis, 'localStorage', previousStorage);
-    else Reflect.deleteProperty(globalThis, 'localStorage');
+    const renderedFragment = JSDOM.fragment(
+      renderToStaticMarkup(createElement(ChatMessageView, { message: result.message })),
+    );
+    const renderedPersona = renderedFragment.querySelector(`[data-elanous-persona="${profile.personaId}"]`);
+    const renderedFace = renderedPersona?.querySelector('img')?.getAttribute('src') === 'https://example.test/scene-secretary.png';
+    const renderedName = renderedPersona?.textContent?.includes('Scene Secretary') === true;
     const checks = [
       prompt === profile.systemPrompt,
       request.personaId === profile.personaId,
@@ -59,9 +78,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       identity?.avatarUrl === 'https://example.test/scene-secretary.png',
       identity?.brandColor === '#2457d6',
       selectedChatPersona('scene-session', storage) === profile.personaId,
+      renderedFace,
+      renderedName,
     ];
     ctx.recorder.event('selected-bot-identity', {
-      promptCharacter: checks[0], face: checks[4], name: checks[3], selected: checks[6],
+      promptCharacter: checks[0],
+      face: checks[4],
+      name: checks[3],
+      selected: checks[6],
+      renderedFace: checks[7],
+      renderedName: checks[8],
     });
     if (checks.some((check) => !check)) return simWorldFailure(`identity checks failed: ${checks.join(',')}`, 'selected bot identity mismatch');
     return { ok: true };

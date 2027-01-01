@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/POST-LAND-CORE-59707-REST-REMAINING-REST-E1": {
+      "expect": "green",
+      "reason": "Original selected-peer evidence and delivered standby remainder remain intact through their real entry points.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

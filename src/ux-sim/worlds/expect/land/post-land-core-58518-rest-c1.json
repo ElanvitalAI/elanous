@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/POST-LAND-CORE-58518-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real train tick holds missing PR counts without opening repair, while the landed land-front behavior remains green."
+    }
+  }
+}

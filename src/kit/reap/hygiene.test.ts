@@ -512,7 +512,8 @@ describe('MACROPHAGE-HYGIENE-MERGE — unified YAML policy, trigger retirement &
 });
 
 test('source clone reaps an old producer checkout after preserving its detached commit', () => {
-  const root = mkdtempSync(join(tmpdir(), 'source-reap-red-'));
+  // The rule takes no checkout that is reached through a link, and on a Mac the temporary folder is behind one: the real path is named.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'source-reap-red-')));
   temps.push(root);
   const repo = join(root, 'repo');
   const tree = join(root, 'tmp-op-old');
@@ -532,7 +533,7 @@ test('source clone reaps an old producer checkout after preserving its detached 
     cwds: () => [],
     source: { home: root, pathPatterns: ['tmp-op-*'], openHeads: new Set(), salvageDir: 'salvage', gitTimeoutMs: 10_000 },
   });
-  expect(run.removed).toEqual([realpathSync(root) + '/tmp-op-old']);
+  expect(run.removed).toEqual([root + '/tmp-op-old']);
   expect(existsSync(tree)).toBe(false);
   expect(run.salvaged?.[0]?.head).toBe(head);
   expect(git(repo, 'bundle', 'list-heads', run.salvaged![0]!.bundle)).toBe(head + ' HEAD');

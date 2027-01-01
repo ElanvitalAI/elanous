@@ -1,7 +1,7 @@
 // GRID-EXECUTES-WITH-UNDO — A captain carries out many small operating steps, each through an allowed door and with its undo.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { captainHere } from '../../../kit/grid/captain-live.js';
 import { envelopeId, parseEnvelope, type WorkEnvelope } from '../../../kit/grid/envelope.js';
@@ -252,8 +252,10 @@ async function runScene(root: string): Promise<Record<string, unknown>> {
   assert.equal(executedActions.length, countBeforeResume, 'resume must not re-run settled/stopped steps');
 
   // The shipped captain makes its own undo port. Only the external device is faked.
-  for (const failUndo of [false, true]) {
-    const dir = join(root, failUndo ? 'caller-undo-fails' : 'caller-undo-works');
+  // With both ports as they are shipped, and with the step runner alone: then the captain itself has to build the way back.
+  // (The rehearsal that it asks for first has a device of its own, which always works.)
+  for (const [failUndo, alone] of [[false, false], [true, false], [false, true], [true, true]] as const) {
+    const dir = join(root, `${failUndo ? 'caller-undo-fails' : 'caller-undo-works'}${alone ? '-alone' : ''}`);
     mkdirSync(dir, { recursive: true });
     const failed = makeStepEnvelope({ do: 'Change caller device', kind: 'caller', action: 'device.change', params: { failUndo }, undo: { action: 'device.restore', params: { failUndo } }, undoTried: true });
     const later = makeStepEnvelope({ do: 'Later caller device', kind: 'later', action: 'device.later', undo: { action: 'device.restore' }, undoTried: true });
@@ -266,7 +268,8 @@ async function runScene(root: string): Promise<Record<string, unknown>> {
       'device.restore': () => { calls.push('restore'); if (failUndo) return { ok: false, outcome: 'failed', result: {}, error: 'restore broke' }; value = 'clean'; return { ok: true, result: {} }; },
       'device.later': () => { calls.push('later'); return { ok: true, result: {} }; },
     } });
-    await captainHere(dir, repo, { now: () => NOW, see: async () => new Map(), batch: async () => [], ...live });
+    const go = () => captainHere(dir, repo, { now: () => NOW, see: async () => new Map(), batch: async () => [], ...(alone ? { executeStep: live.executeStep, rehearsalExecuteStep: async () => ({ ok: true, result: {} }) } : live) });
+    await go();
     const rows = readFileSync(join(dir, 'receipts.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>);
     const row = rows.find(r => r.envelope === envelopeId(failed) && r.settled !== 'unread');
     assert.equal(row?.settled, 'stuck', `caller: expected stuck, observed ${row?.settled}`);
@@ -275,8 +278,14 @@ async function runScene(root: string): Promise<Record<string, unknown>> {
     if (failUndo) {
       assert.match(String(row?.why), /restore broke/u, `caller: expected undo reason, observed ${row?.why}`);
       assert.deepEqual(calls, ['change', 'restore'], `caller: expected no later step, observed ${calls}`);
+      assert.match(String(row?.why), /undo failed/u, `caller: expected the outcome to say that the undo failed, observed ${row?.why}`);
+      await go(); // the captain comes back: the step is not run again and the owner is not told again
+      assert.deepEqual(calls, ['change', 'restore'], `caller: expected nothing new after the captain came back, observed ${calls}`);
+      const told = readFileSync(join(dir, 'owner-notifications.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>);
+      assert.deepEqual(told.map(l => [l.message, l.reason]), [['undo failed', 'restore broke']], `caller: expected one line to the owner, observed ${JSON.stringify(told)}`);
     } else {
       assert.equal(value, 'clean', `caller: expected clean, observed ${value}`);
+      assert.equal(existsSync(join(dir, 'owner-notifications.jsonl')), false, 'caller: an undone step is no notice to the owner');
       assert.deepEqual(calls, ['change', 'restore', 'later'], `caller: expected restore and later, observed ${calls}`);
     }
   }

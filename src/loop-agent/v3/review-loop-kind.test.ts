@@ -14,7 +14,7 @@ import type { AgentBody, BodyCtx, Observation } from '../runtime.js';
 import { createReviewLoopBody, liveReviewLoopDeps, readReviewResultView, triagePath, writeTriageFile, type ReviewLoopDeps } from './review-loop-kind.js';
 import { loadTickBudgetPolicy } from '../../kit/loop-tick-budget/index.js';
 import { ReviewSlotLedger } from '../../agent-substrate/review-runner-guard.js';
-import { emptyReviewLoopState, readReviewLoopState, withReviewLoopStateLock, writeReviewLoopState } from '../../kit/review-loop/index.js';
+import { emptyReviewLoopState, planReviewTick, readReviewLoopState, runKey, withReviewLoopStateLock, writeReviewLoopState, type ReviewLoopPolicy } from '../../kit/review-loop/index.js';
 import { fileReviewLedgerStore } from '../../kit/stage-ledger/review.js';
 import { decideReviewer, loadReviewMixPolicy, reviewerModel, type ReviewDecision } from '../../kit/review-mix/index.js';
 import { livePrHeadRetrySpent, liveReviewFailureBlocks } from '../../kit/review-mix/live.js';
@@ -73,6 +73,35 @@ function world(waits: Array<{ pr: number; head: string }>, o: { throwFor?: numbe
   });
   return { tick, save, results, home, started, triaged, body, card, stateRoot, deps, state: () => readReviewLoopState(home) };
 }
+
+test('repeated host placement refusals become a durable terminal failure', async () => {
+  const w = world([]);
+  const pr = 66560; const head = headOf(pr);
+  w.deps.logTail = () => JSON.stringify({ refusal: 'review-placement-unavailable', failureReason: 'mshq: review cap 0' });
+  // source: 내부 문서 `SIMKIT` — this replay uses the shipped same_head_run_max of 3
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const at = new Date(now.getTime() + attempt * 31 * 60_000);
+    const state = w.state();
+    state.runs.push({ pr, head, reviewer: 'terra', token: `token-${attempt}`, pid: 9000 + attempt, startedAt: at.toISOString(), attempt, log: `refusal-${attempt}`, fleet: true, fleetHost: 'mshq' });
+    expect(writeReviewLoopState(w.home, state)).toBe(true);
+    await w.tick(at);
+  }
+  const rows = w.state().fleetRefusals ?? [];
+  expect(rows).toHaveLength(1);
+  expect(rows[0]).toMatchObject({ pr, head, host: 'mshq', attempts: 3, terminal: true, reason: 'mshq: review cap 0' });
+  expect(w.state().runs).toEqual([]);
+});
+
+test('a thrown land ledger read does not prevent an independent judge review', async () => {
+  const w = world([]);
+  const pr = 50814; const head = headOf(pr);
+  w.deps.landRows = () => { throw new Error('land ledger unavailable'); };
+  w.deps.judgeRequests = () => [{ pr, head, since: now.toISOString(), scope: 'core' }];
+  const { obs } = await w.tick();
+  expect(w.started).toEqual([50814]);
+  expect(obs.kpi).toBeNull();
+  expect(obs.facts.join(' ')).toContain('land-graph ledger unreadable');
+});
 
 test('an older observation cannot overwrite a newer review KPI', async () => {
   const w = world([]);
@@ -135,6 +164,21 @@ describe('REVIEW-DISPATCH-SINGLE-DOOR', () => {
     expect(choices.some(c => c.action === 'review')).toBe(false);
     expect(w.started).toEqual([]);
   });
+});
+
+test('legacy stall hold starts a bounded timer without erasing the failure', async () => {
+  const pr = 51419; const head = headOf(pr); const key = k(pr, head);
+  const other = 51418; const otherHead = headOf(other);
+  const w = world([{ pr, head }, { pr: other, head: otherHead }]);
+  const seed = w.state(); seed.stalls = { [key]: 3 }; seed.incidents = [`review-loop:stalled:${key}`];
+  expect(writeReviewLoopState(w.home, seed)).toBe(true);
+  await w.tick();
+  expect(w.state().stallAt?.[key]).toBe(now.toISOString());
+  expect(w.started).toEqual([other]);
+  await w.tick(new Date(now.getTime() + 24 * 60 * 60_000));
+  expect(w.started).toContain(pr);
+  expect(w.state().stalls?.[key]).toBe(3);
+  expect(w.state().incidents).toContain(`review-loop:stalled:${key}`);
 });
 
 describe('stalled review ownership and dispatch', () => {
@@ -1040,5 +1084,27 @@ describe('a train ask on a head whose equal-identity older head is settled', () 
     const { planned } = await w.tick();
     expect(planned).toEqual([]);
     expect(w.started).toEqual([]);
+  });
+
+  test('a round-cap hold holds only its PR and does not expire by itself; the failure signal stays', () => {
+    const policy: ReviewLoopPolicy = { overloadStreakMax: 2, overloadCoolMin: 30, noResultMin: 15, retryMax: 1, retryExpireMin: 10, sameHeadRunMax: 2, reviewWaitingMax: 0, trainRequestMaxAgeMin: 720 };
+    const failed = { pr: 191, head: '191-head-ineffective-kpi' };
+    const other = { pr: 192, head: '192-head-continues' };
+    const failedKey = runKey(failed.pr, failed.head);
+    const at = new Date('2026-12-29T22:00:00Z');
+    const state = emptyReviewLoopState();
+    state.incidents.push(failedKey);
+    state.capHeld = { [failedKey]: { ...failed, at: at.toISOString(), why: 'ineffective KPI' } };
+    const waits = [{ ...failed, since: at.toISOString() }, { ...other, since: at.toISOString() }];
+    const decide = (pr: number) => ({ reviewer: 'terra' as const, line: `#${pr} reviewer` });
+    const before = planReviewTick({ now: new Date('2026-12-29T22:05:00Z'), state, waits, runStates: new Map(), hasResult: () => false, free: 2, decide, policy });
+    expect(before.steps.filter(step => step.action === 'review').map(step => step.pr)).toEqual([192]);
+    expect(before.steps.some(step => step.action === 'over-cap-note' && step.pr === 191)).toBe(true);
+    expect(state.incidents).toContain(failedKey);
+    const after = planReviewTick({ now: new Date('2026-12-29T22:11:00Z'), state, waits, runStates: new Map(), hasResult: () => false, free: 2, decide, policy });
+    // REVIEW-BUDGET-STOPS-ONE-PR: the cap does not expire with retry_expire_min — only a new PR-own diff or a ruling moves it.
+    expect(after.steps.filter(step => step.action === 'review').map(step => step.pr)).toEqual([192]);
+    expect(state.capHeld?.[failedKey]).toBeDefined();
+    expect(state.incidents).toContain(failedKey);
   });
 });

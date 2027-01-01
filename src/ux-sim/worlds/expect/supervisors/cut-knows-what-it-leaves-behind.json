@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CUT-KNOWS-WHAT-IT-LEAVES-BEHIND": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Desktop build tries next server in pool in the same round, OP alerted once after 30m unmeasured, and cut names left-behind green landings before cutting."
+    }
+  }
+}

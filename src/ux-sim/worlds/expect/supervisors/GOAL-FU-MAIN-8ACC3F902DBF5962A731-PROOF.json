@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-8ACC3F902DBF5962A731-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Both graph forms select eligible fallbacks and refuse an exhausted route."
+    }
+  }
+}

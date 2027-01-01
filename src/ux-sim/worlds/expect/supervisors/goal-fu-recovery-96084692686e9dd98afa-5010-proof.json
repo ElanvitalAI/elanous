@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-96084692686E9DD98AFA-5010-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real refill refreshes full-host room for the run table and DSP."
+    }
+  }
+}

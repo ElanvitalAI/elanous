@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-417930C922": {
+      "expect": "green",
+      "greenSince": "CAUSE-ELSEWHERE-417930C922",
+      "reason": "The real repair push excludes pinned main files while refusing four outside files."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-TC-MAIL-452104": {
+      "expect": "green",
+      "reason": "msg:452104 intake preserves the four unavailable items as unknown, carries the fleet investigation guidance and authority boundaries, and prevents duplicate processing.",
+      "greenSince": "2026-12-31 PROMISE-KEPT-TC-MAIL-452104"
+    }
+  }
+}

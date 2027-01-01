@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-OUT-FOR-DEVELOPERS": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A developer receives a lane-ordered Markdown set and a self-contained HTML page without changing the source documents."
+    }
+  }
+}

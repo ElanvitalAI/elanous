@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65663-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01 LAND-REPAIR-65663",
+      "reason": "PR #65663 original ACP session delivery on unmount works alongside main's waiting-goal cards and FIRST-LINE-NOT-DROPPED switch-session behavior."
+    }
+  }
+}

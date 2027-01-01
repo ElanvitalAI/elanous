@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: STUDIO-SWITCHER
+    module: src/ux-sim/sim-world/desktop/STUDIO-SWITCHER.ts
+    packages: [apps/pwa]

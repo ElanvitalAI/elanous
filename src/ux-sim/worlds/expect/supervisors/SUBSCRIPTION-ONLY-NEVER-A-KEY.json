@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SUBSCRIPTION-ONLY-NEVER-A-KEY": {
+      "expect": "green",
+      "greenSince": "SUBSCRIPTION-ONLY-NEVER-A-KEY",
+      "reason": "With a key and no login, a question for a login only sends nothing and does not look at the key."
+    }
+  }
+}

@@ -1,11 +1,14 @@
+import { COMMON_NAME, createOutsideCounter, NOT_OPEN, OUTSIDE_LINE_CAPABILITY, OUTSIDE_LINE_PATH, OUTSIDE_PAGE_ORIGIN, outsideHandle, outsideLimits, outsidePageFor, readOutsideSaid, roomForOutside, TOO_MANY, type OutsideLine } from "./outside-line.js";
+import { DEVICE_LINES_MOST, DEVICE_TICKETS_CAPABILITY, offeredDeviceTicket, readDeviceTickets, useDeviceTicket, type DeviceTicket } from "./device-tickets.js";
 import { visitorAddress } from "./published-sites.js";
 import { enrollmentPolicy } from './enrollment-policy.js';
 import capacityPolicy from '../../graphs/policies/relay-capacity.yaml';
 import { handleVisitorPage } from './handle-visitor-page.js';
+import { ARRIVAL_OUTDATED, ARRIVAL_PATH, arrivalAnswer, arrivalForComputer, arrivalInAddress, arrivalRefused, arrivalTicket } from './ticket-arrival.js';
 import { OTP_RELAY_PATH } from "../browser-shared/otp-relay.js";
 import { createBrowserOtpFeed } from "./browser-otp-feed.js";
 import { isBareForwardedApiPath } from "./bare-surface.js";
-import { createPublicKey, randomBytes, randomUUID, verify } from "node:crypto";
+import { createHmac, createPublicKey, randomBytes, randomUUID, verify } from "node:crypto";
 import { constantTimeTokenEqual } from "./member-service-token.js"; // (출처: #39104) 상수시간 대조
 import {
   closeSync,
@@ -85,11 +88,11 @@ const MAX_PUBLIC_REQUESTS_PER_SERVER = 64;
 // 128 global and 8 per member bound these allowances to 160 MiB and 10 MiB respectively.
 const relayCapacity = capacityPolicy as unknown as { version: number; publicStreams: number; publicStreamsPerMember: number; publicFrameBytes: number;
   pausedIngressBytes: number; pausedIngressPerMember: number; legacyOutboundBytes: number; legacyOutboundPerMember: number;
-  socketBufferBytes: number; sockets: number; socketsPerMember: number; hostBufferBytes: number; hostSlots: number; hostsPerMember: number; hostControlHeadroomBytes: number };
+  socketBufferBytes: number; sockets: number; socketsPerMember: number; hostBufferBytes: number; hostSlots: number; hostsPerMember: number; hostControlHeadroomBytes: number; wholeHostTimes: number };
 if (relayCapacity.version !== 1 || ![relayCapacity.publicStreams, relayCapacity.publicStreamsPerMember, relayCapacity.publicFrameBytes,
   relayCapacity.pausedIngressBytes, relayCapacity.pausedIngressPerMember, relayCapacity.legacyOutboundBytes, relayCapacity.legacyOutboundPerMember,
   relayCapacity.socketBufferBytes, relayCapacity.sockets, relayCapacity.socketsPerMember, relayCapacity.hostBufferBytes,
-  relayCapacity.hostSlots, relayCapacity.hostsPerMember, relayCapacity.hostControlHeadroomBytes].every(value => Number.isSafeInteger(value) && value > 0)
+  relayCapacity.hostSlots, relayCapacity.hostsPerMember, relayCapacity.hostControlHeadroomBytes, relayCapacity.wholeHostTimes].every(value => Number.isSafeInteger(value) && value > 0)
   || relayCapacity.socketBufferBytes < MAX_FRAME_BYTES || relayCapacity.hostControlHeadroomBytes >= relayCapacity.hostBufferBytes)
   throw new Error('invalid relay capacity policy');
 const MAX_PACED_PUBLIC_STREAMS = relayCapacity.publicStreams;
@@ -154,6 +157,9 @@ export interface RelayTrafficUsage {
 export interface RelayTrafficStore {
   combinedMonthUsage?(memberId: string, month: string): number;
   slowDayUsage?(memberId: string, minute: number): number;
+  slowDayLeaseRemaining?(memberId: string, minute: number): number | undefined;
+  slowDayLocalOnly?(memberId?: string): boolean;
+  prepareUsage?(memberId: string, minute: number, slowDayLimit?: number, neededBytes?: number): boolean;
   claimNear?(memberId: string, month: string): boolean;
   stageNear?(memberId: string, month: string): boolean;
   useNonblockingWrites?(): void;
@@ -533,6 +539,7 @@ export function createRelayTrafficMeter(
         throw new Error("invalid relay traffic measurement");
       }
       rollWindow();
+      if (monthEnabled && bytes > 0 && monthTiers.get(memberId) !== "unlimited" && store?.prepareUsage?.(memberId, minute) === false) return "limited";
       const current = now();
       const shifted = new Date(current + 9 * 60 * 60_000);
       const monthKey = shifted.toISOString().slice(0, 7);
@@ -549,6 +556,18 @@ export function createRelayTrafficMeter(
         if (state.day !== day) {
           try { state.dayBytes = store!.slowDayUsage!(memberId, minute); state.day = day; state.at = current; state.tokens = Math.min(state.tokens, limits!.slowBurstBytes!); }
           catch { /* Retain the last known daily total until the ledger recovers. */ }
+        } else {
+          try {
+            const storedDayBytes = store!.slowDayUsage!(memberId, minute);
+            if (store!.slowDayLocalOnly?.(memberId)) {
+              let deferredDayBytes = 0;
+              for (const event of deferredCharges.values()) {
+                if (event.memberId === memberId && event.monthlySlow && Math.floor((event.minute + 9 * 60) / 1440) === day)
+                  deferredDayBytes += event.bytes;
+              }
+              state.dayBytes = storedDayBytes + deferredDayBytes;
+            } else state.dayBytes = Math.max(state.dayBytes, storedDayBytes);
+          } catch { /* Retain the last known daily total until the ledger recovers. */ }
         }
         if (current - state.refreshed >= 1000) {
           try { state.total = Math.max(state.total, store!.combinedMonthUsage!(memberId, monthKey)); state.refreshed = current; }
@@ -568,7 +587,15 @@ export function createRelayTrafficMeter(
         reservation = undefined;
       }
       if (monthlySlow && state) {
-        const rate = state.dayBytes > limits!.slowDayBytes! ? limits!.slowestBytesPerSecond! : limits!.slowBytesPerSecond!;
+        if (bytes > 0 && monthTiers.get(memberId) !== "unlimited" && state.dayBytes < limits!.slowDayBytes! &&
+            store?.prepareUsage?.(memberId, minute, limits!.slowDayBytes!, bytes) === false) {
+          return "limited";
+        }
+        const leaseRemaining = store?.slowDayLeaseRemaining?.(memberId, minute);
+        const effectiveDayBytes = leaseRemaining !== undefined && leaseRemaining < bytes
+          ? Math.max(state.dayBytes, limits!.slowDayBytes!)
+          : state.dayBytes;
+        const rate = effectiveDayBytes >= limits!.slowDayBytes! ? limits!.slowestBytesPerSecond! : limits!.slowBytesPerSecond!;
         state.tokens = Math.min(limits!.slowBurstBytes!, state.tokens + Math.max(0, current - state.at) * rate / 1000);
         state.at = current;
         if (bytes > limits!.slowBurstBytes!) {
@@ -687,6 +714,10 @@ export type SocketData = {
   memberService?: boolean;
   /** (출처: #106092) ⓑ — 정책 member-service 결속 키로 온 연결(ems_ 서비스 자격 필수). */
   memberServiceBound?: boolean;
+  /** Came with a ticket: one of the person's small devices, never the person. */
+  device?: "admitted" | "refused";
+  /** A browser that wants to see its owner's terminals: never a member, never the request road (outside-line.ts). */
+  outside?: OutsideLine;
   connectionId: string;
   authTimer?: ReturnType<typeof setTimeout>;
 };
@@ -809,6 +840,10 @@ type Room = {
    */
   services: Set<Socket>;
   clients: Map<number, Socket>;
+  /** Named by this room's connected host, gone with it. In memory only. */
+  deviceTickets?: Map<string, DeviceTicket>;
+  /** The connected computer said that its owner switched the door for terminals on. Gone with it. */
+  outsideDoor?: boolean;
   publicRequests: Map<number, PublicRequest>;
   /** At most one charged frame per live client; no ciphertext is buffered here. */
   hostFrameCredits: Map<number, { bytes: number; minute: number; trafficClass: "text" | "bulk"; requestId: string }>;
@@ -825,6 +860,13 @@ export interface RelayServerOptions {
   trustedHostKeys?: ReadonlyMap<string, string>;
   /** Rollout switch. Existing relay behavior remains active until enabled. */
   memberRequired?: boolean;
+  /** Admit a person's small devices by tickets their own computer names (device-tickets.ts). Off unless asked for. */
+  deviceTickets?: boolean;
+  /** Carry lines of browsers to computers whose owner opened their terminals to the outside (outside-line.ts). Off unless asked for. */
+  outsideLines?: boolean;
+  /** This relay serves one company's own address and nobody's member: every request of `<publicUserId>.<publicDomain>` goes to that one computer as it is.
+   * `terminals`: the computer that answers the lines of outside-line.ts there, when it is another one. */
+  wholeHost?: { readonly terminals?: string };
   /** Server IDs are pinned to the owning Nexus member, independent of caller claims. */
   hostOwnerMemberIds?: ReadonlyMap<string, string>;
   /** (출처: #106092) ⓑ — 정책 member-service 결속 키 집합(선택). 등재
@@ -1238,7 +1280,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       (!options.publicServerId ||
         !trustedHostKeys.has(options.publicServerId) ||
         !options.publicUserId ||
-        options.publicUserId.length < 3 ||
+        options.publicUserId.length < (options.wholeHost ? 2 : 3) ||
         options.publicUserId.length > 20 ||
         options.publicUserId.includes("--") ||
         !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(options.publicUserId))
@@ -1262,6 +1304,10 @@ export function startRelayServer(options: RelayServerOptions = {}) {
   ) {
     throw new Error("publicServerId and publicUserId require publicDomain");
   }
+  if (options.wholeHost && (options.memberRequired || managedEnrollment || !options.publicServerId || !options.publicUserId || options.publicReadableApps?.size
+    || (options.wholeHost.terminals !== undefined && !trustedHostKeys.has(options.wholeHost.terminals))))
+    throw new Error("a relay for one whole address serves no members and names its one computer");
+  const outsideCounter = createOutsideCounter();
   let publicReadableApps = new Set(options.publicReadableApps ?? []);
   let publicReadExpiresAt = new Map(options.publicReadExpiresAt ?? []);
   for (const key of publicReadableApps) {
@@ -2041,6 +2087,10 @@ export function startRelayServer(options: RelayServerOptions = {}) {
     }
     forgetTrafficConnection(data.connectionId);
     if (data.authTimer) clearTimeout(data.authTimer);
+    if (data.outside) {
+      if (data.outside.timer) clearTimeout(data.outside.timer);
+      if (data.outside.waits) { data.outside.waits = false; outsideCounter.done(data.outside.visitor); }
+    }
     sockets.delete(ws);
     const room = rooms.get(data.serverId);
     if (!room) return;
@@ -2063,6 +2113,8 @@ export function startRelayServer(options: RelayServerOptions = {}) {
     if (data.role === "host" && room.host === ws) {
       room.host = undefined;
       room.hostPublicKey = undefined;
+      room.deviceTickets = undefined;
+      room.outsideDoor = undefined;
       room.hostFrameCredits.clear();
       for (const request of room.publicRequests.values()) {
         clearTimeout(request.timer);
@@ -2103,29 +2155,38 @@ export function startRelayServer(options: RelayServerOptions = {}) {
   };
   const capacity = (ws: Socket, length: number): boolean => {
     const data = ws.data;
-    const now = Date.now();
+    const now = Date.now(), times = options.wholeHost && data.role === "host" ? relayCapacity.wholeHostTimes : 1;
     data.tokens = Math.min(
-      BURST_BYTES,
-      data.tokens + ((now - data.refillAt) * BYTES_PER_SECOND) / 1000,
+      BURST_BYTES * times,
+      data.tokens + ((now - data.refillAt) * BYTES_PER_SECOND * times) / 1000,
     );
     data.refillAt = now;
     if (length > data.tokens) return false;
     data.tokens -= length;
     return true;
   };
-  const publicFetch = async (req: Request, socket?: string): Promise<Response> => {
+  // Relay channel carries only a daily, app-scoped pseudonym, never the address.
+  let visitorDay = -1;
+  let visitorSalt = randomBytes(32);
+  const publicFetch = async (req: Request, socket?: string, arrived = false): Promise<Response> => {
     const hostHeader = req.headers.get("host") ?? "";
     const normalizedHost = hostHeader
       .trim()
       .toLowerCase()
       .replace(/:\d+$/, "")
       .replace(/\.$/, "");
+    const outsideName = options.outsideLines && req.method === "GET" && new URL(req.url).pathname === "/terminal" ? outsideHandle(normalizedHost, options.publicDomain) : undefined;
+    if (outsideName) return outsidePageFor(outsideName);
+    // Before any handle: whoever holds this name by mistake serves nothing at it.
+    if (options.outsideLines && options.publicDomain && normalizedHost === `${COMMON_NAME}.${options.publicDomain}`) return req.method === "GET" ? outsidePageFor(COMMON_NAME) : publicNotFound();
+    const whole = options.wholeHost !== undefined;
+    if (whole && normalizedHost !== `${options.publicUserId}.${options.publicDomain}`) return publicNotFound();
     // A browser gets a fixed relay-owned page whenever its bare host is not connected.
     // Check the live room immediately before deciding; do not consult member services.
     const visitorSuffix = `.elanous.app`;
     const visitorHandle = options.publicDomain === "elanous.app" && normalizedHost.endsWith(visitorSuffix)
       ? normalizedHost.slice(0, -visitorSuffix.length) : "";
-    if (req.method === "GET" && /(?:^|,)\s*text\/html(?:\s*;|\s*,|\s*$)/i.test(req.headers.get("accept") ?? "")
+    if (!whole && req.method === "GET" && /(?:^|,)\s*text\/html(?:\s*;|\s*,|\s*$)/i.test(req.headers.get("accept") ?? "")
       && /^[a-z][a-z0-9]{2,19}$/.test(visitorHandle)
       && !["www", "docs", "api", "admin", "relay", "mail"].includes(visitorHandle)) {
       const route = resolvePublicRoute(visitorHandle);
@@ -2133,10 +2194,20 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       // Under /app/ is the owner's own door: the one-time hand-over arrives without a cookie, and an ended session needs the sign-in page.
       const ownerDoor = /^\/app(?:\/|$)/.test(new URL(req.url).pathname);
       if (!live?.host || !live.hostPublicKey || (!ownerDoor && !memberCredentials(req).length && !WEBCHAT_SESSION_COOKIE.test(req.headers.get("cookie") ?? "")))
-        return handleVisitorPage(visitorHandle, req.headers.get("accept-language"));
+        return handleVisitorPage(visitorHandle, req.headers.get("accept-language"), new URL(req.url).search === ARRIVAL_OUTDATED, req.headers.get("user-agent"));
+    }
+    if (!arrived && arrivalInAddress(req)) return arrivalRefused();
+    // The sign-in page brings a member home with a ticket in a form. Only at a bare handle; an app's own address keeps its POST.
+    const arrivalHandle = !whole && req.method === "POST" && new URL(req.url).pathname === ARRIVAL_PATH && options.publicDomain
+      && normalizedHost.endsWith(`.${options.publicDomain}`) ? normalizedHost.slice(0, -options.publicDomain.length - 1) : "";
+    if (/^[a-z][a-z0-9]{2,19}$/.test(arrivalHandle)) {
+      if (activeVisitorChecks >= MAX_MEMBER_CHECKS) return arrivalRefused();
+      activeVisitorChecks += 1;
+      const ticket = await arrivalTicket(req).finally(() => { activeVisitorChecks -= 1; });
+      return ticket ? arrivalAnswer(await publicFetch(arrivalForComputer(req, ticket), socket, true), ticket, arrivalHandle) : arrivalRefused();
     }
     const customRoute = customDomainRoutes.get(normalizedHost);
-    let publicApp =
+    let publicApp = whole ? { app: "", user: options.publicUserId! } :
       parsePublicAppHost(hostHeader, options.publicDomain) ??
       (customRoute
         ? { app: customRoute.app, user: customRoute.user }
@@ -2148,7 +2219,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       return options.publishedSites(req, publicApp, visitorAddress(req, socket));
     // HANDLE-BARE-HOST-WEBCCHAT-PROXY: marks a bare-handle hit so forwarding keeps
     // the member's own public host instead of a synthesized app origin.
-    let bareHit = false;
+    let bareHit = whole;
     // 출처: #39024 — bare 고정 핸들 웹채팅 경로(진입 3종 + 회원 채팅 API 2종)는
     // publicReadableApps "정확히 1개" 게이트보다 앞에서 판정한다. 공개 앱이
     // 0개여도 bare 요청은 회원 Nexus 로 흘러야 하기 때문이다.
@@ -2233,7 +2304,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       return publicNotFound();
     }
     const room = rooms.get(serverId);
-    if (new URL(req.url).pathname === "/.well-known/elanous/apps") {
+    if (!whole && new URL(req.url).pathname === "/.well-known/elanous/apps") {
       if (req.method !== "GET")
         return new Response("Method not allowed", { status: 405 });
       // Source: 내부 문서 `nexus-backend-in-a-box` APP-PUBLIC-LISTING; owner opt-in defaults off.
@@ -2252,7 +2323,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
         },
       });
     }
-    const reportPath =
+    const reportPath = !whole &&
       new URL(req.url).pathname === "/.well-known/elanous/report";
     if (reportPath) {
       const origin = req.headers.get("origin");
@@ -2406,7 +2477,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
         bareSessionStoreRead ||
         bareSessionStoreWrite ||
         (req.method === "GET" &&
-          (bareEntryPath === "/app/chat" || bareEntryPath === "/app/chat/" || bareEntryPath === "/app/chat/relay-status"))) &&
+          (bareEntryPath === "/app/chat" || bareEntryPath === "/app/chat/" || bareEntryPath === "/app/chat/relay-status" || bareEntryPath === "/app/chat/outside-terminal"))) &&
       !memberCredentials(req).length &&
       WEBCHAT_SESSION_COOKIE.test(req.headers.get("cookie") ?? "");
     // MK #109530: wcs_ 쿠키는 Path=/app/chat 라 /app/_next/* 에 실리지 않는다 →
@@ -2465,6 +2536,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
     }
     const anonymousVisitorWrite = visitorBody !== undefined;
     const memberGate =
+      whole ||
       anonymousPublicRead ||
       anonymousVisitorWrite ||
       bareWebChatSession ||
@@ -2521,7 +2593,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
     // 출처: #39024 — 회원 채팅 API 2종(/v1/chat/events, /v1/prompt/stream)도
     // bare 오리진에서 회원 Nexus 가 직접 받는다(SSE). 경로 집합은 위
     // bareWebChatNexusPath 분기와 같은 5종으로 유지한다.
-    const bareNexusRoute = bareHit && bareWebChatNexusPath;
+    const bareNexusRoute = whole || (bareHit && bareWebChatNexusPath);
     const internalHost = bareNexusRoute
       ? publicHost
       : `${publicApp.app}.app.localhost`;
@@ -2718,6 +2790,13 @@ export function startRelayServer(options: RelayServerOptions = {}) {
             await new Promise<void>(done => setTimeout(done, 250));
             continue;
           }
+          if (monthlyPacing && memberId && meterFor(memberId) === trafficMeter &&
+              options.trafficStore?.prepareUsage?.(memberId, Math.floor((options.trafficNowForTesting?.() ?? Date.now()) / 60_000)) === false) {
+            pending.touchTimeout?.();
+            // Let the first member-server snapshot finish without refusing a legacy public request.
+            await new Promise<void>(done => setTimeout(done, 250));
+            continue;
+          }
           const result = meterFor(memberId)?.charge(memberId, connectionId, bytes.byteLength, "ingress", trafficClass) ?? "allowed";
           if (result === "allowed") {
             finishSlowWait(memberId, `${serverId}:${clientId}:in`);
@@ -2737,6 +2816,14 @@ export function startRelayServer(options: RelayServerOptions = {}) {
         }
       };
       const forwardedHeaders = new Headers(req.headers);
+      forwardedHeaders.delete("x-elanous-visitor-hash");
+      forwardedHeaders.delete("x-forwarded-for");
+      forwardedHeaders.delete("x-real-ip");
+      const currentDay = Math.floor(Date.now() / 86_400_000);
+      if (currentDay !== visitorDay) { visitorDay = currentDay; visitorSalt = randomBytes(32); }
+      const address = visitorAddress(req, socket) || 'unknown';
+      forwardedHeaders.set('x-elanous-visitor-hash', createHmac('sha256', visitorSalt)
+        .update(JSON.stringify([normalizedHost, address])).digest('hex'));
       forwardedHeaders.delete("x-elanous-pacing-stream");
       const connectionTokens = (forwardedHeaders.get("connection") ?? "")
         .split(",")
@@ -2795,7 +2882,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       // An anonymous read consumes no member credential, so the consumed-only
       // stripping above cannot protect it. Never deliver audience credentials
       // (including cookies or protocol tokens) to a public application's host.
-      if (anonymousPublicRead || anonymousVisitorWrite || bareStaticAsset) {
+      if (!whole && (anonymousPublicRead || anonymousVisitorWrite || bareStaticAsset)) {
         for (const name of [
           "authorization",
           "cookie",
@@ -3041,6 +3128,25 @@ export function startRelayServer(options: RelayServerOptions = {}) {
         );
       }
       if (options.publicDomain && !isWebSocket) return publicFetch(req, server.requestIP(req)?.address);
+      if (options.outsideLines && isWebSocket && url.pathname === OUTSIDE_LINE_PATH) {
+        const handle = outsideHandle(reqHost, options.publicDomain);
+        // The page of the terminals and no other: another site cannot use a person's browser to get here.
+        if (!handle || req.headers.get("origin") !== OUTSIDE_PAGE_ORIGIN) return new Response("forbidden", { status: 403 });
+        const now = Date.now(), visitor = visitorAddress(req, server.requestIP(req)?.address) || "unknown";
+        const serverId = options.wholeHost ? (handle === options.publicUserId ? options.wholeHost.terminals ?? options.publicServerId : undefined) : resolvePublicRoute(handle)?.serverId;
+        const room = serverId ? rooms.get(serverId) : undefined;
+        if (handle === COMMON_NAME) return publicNotFound();
+        const verdict = !outsideCounter.come(visitor, now) ? "too-many"
+          : !room?.host || !room.outsideDoor ? "not-open"
+          : roomForOutside([...room.clients.values()].map((peer) => peer.data.outside)) ? "open" : "too-many";
+        if (server.upgrade(req, { data: {
+          role: "client", serverId: serverId ?? "", authenticated: false, lastSeen: now, tokens: BURST_BYTES, refillAt: now, connectionId: randomUUID(),
+          // The bytes count for the owner of the computer, as every other line to it.
+          memberId: options.memberRequired && serverId ? resolveHostOwnerMemberId(serverId) : undefined,
+          outside: { visitor, handle, verdict, known: false },
+        } })) return undefined;
+        return new Response("upgrade required", { status: 426 });
+      }
       if (url.pathname !== "/host" && url.pathname !== "/client") {
         return new Response("not found", { status: 404 });
       }
@@ -3049,7 +3155,10 @@ export function startRelayServer(options: RelayServerOptions = {}) {
         return new Response("invalid serverId", { status: 400 });
       if (!resolveTrustedHostKey(serverId))
         return new Response("unknown serverId", { status: 403 });
-      const memberGate = await memberAuthorized(req, serverId);
+      // A ticket is looked at only here, for one line to the computer that named it. A ticket nobody named is refused, never read as «no gate».
+      const deviceTicket = options.deviceTickets && isWebSocket && url.pathname === "/client" ? offeredDeviceTicket(req) : undefined;
+      const memberGate: MemberGate = deviceTicket === undefined ? await memberAuthorized(req, serverId)
+        : useDeviceTicket(rooms.get(serverId)?.deviceTickets, deviceTicket, Date.now()) ? { status: "allowed", consumed: [] } : { status: "denied", consumed: [] };
       // (출처: #39104) 회원 서버 역할 서비스 토큰(ems_) — host 연결 심사용
       // 단일 시크릿을 상수시간 대조로만 인정한다. 이 자격은 회원 신원
       // (data.memberId)을 주지 않는다: «아무 회원의 핸들 핀 불리언 읽기»만
@@ -3101,7 +3210,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
             serverId,
             authenticated: false,
             lastSeen: now,
-            tokens: BURST_BYTES,
+            tokens: BURST_BYTES * (options.wholeHost && role === "host" ? relayCapacity.wholeHostTimes : 1),
             refillAt: now,
             memberId:
               options.memberRequired && memberGate.status === "allowed"
@@ -3113,6 +3222,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
             memberService: memberServiceAuthorized || undefined,
             // (출처: #106092) ⓑ — 결속 키로 온 연결 표식(ems_ 없으면 open() 4401).
             memberServiceBound: memberServiceBound || undefined,
+            ...(deviceTicket === undefined ? {} : { device: memberGate.status === "allowed" ? "admitted" as const : "refused" as const }),
             connectionId: randomUUID(),
             preferKorean: /^\s*ko(?:-|;|,|$)/i.test(req.headers.get("accept-language") ?? ""),
           },
@@ -3127,6 +3237,11 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       open(ws) {
         sockets.add(ws);
         const data = ws.data;
+        if (data.outside && data.outside.verdict !== "open") {
+          const busy = data.outside.verdict === "too-many";
+          data.outside.timer = setTimeout(() => ws.close(busy ? TOO_MANY : NOT_OPEN, busy ? "too many" : "not open"), outsideLimits.not_open_ms); // wait-reason: the same wait for an unknown name, a sleeping computer and a closed door
+          return;
+        }
         // (출처: #39104) ⓑ1 수리 — 회원 게이트가 거부한 WS 연결(emt_·ems_
         // 모두 없음)은 업그레이드 완료 후 닫힘 코드 4401 로 끊는다(시험③
         // fail-closed 관측 · OP 마지막 1줄 401→4401). 게이트를 통과한 연결만
@@ -3134,6 +3249,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
         // 연결»과 정확히 일치한다(busy 포함 → 401).
         // (출처: #106092) ⓑ — 결속 키는 ems_ 없으면 memberRequired 무관 4401.
         if (
+          data.device === "refused" ||
           (options.memberRequired &&
             data.memberId === undefined &&
             data.memberService !== true) ||
@@ -3156,12 +3272,19 @@ export function startRelayServer(options: RelayServerOptions = {}) {
           data.challenge = randomBytes(32).toString("base64url");
           sendControl(ws, { type: "challenge", nonce: data.challenge });
         } else {
-          if (!room.host || room.clients.size >= MAX_CLIENTS_PER_SERVER) {
+          // Lines from outside have room of their own: strangers never take the owner's.
+          const lines = data.outside ? 0 : [...room.clients.values()].filter((peer) => !peer.data.outside).length;
+          if (!room.host || lines >= MAX_CLIENTS_PER_SERVER) {
             fail(room, !room.host ? "host-offline" : "client-limit");
             ws.close(
               1008,
               !room.host ? "host offline" : "client limit reached",
             );
+            return;
+          }
+          if (data.device === "admitted" && [...room.clients.values()].filter((peer) => peer.data.device === "admitted").length >= DEVICE_LINES_MOST) {
+            fail(room, "device-limit");
+            ws.close(1008, "device limit reached");
             return;
           }
           const paced = legacyMinutePacing || (options.trafficCap && "free" in options.trafficCap && options.trafficCap.pacedHostFrames === true);
@@ -3178,8 +3301,15 @@ export function startRelayServer(options: RelayServerOptions = {}) {
           data.clientId = id;
           data.authenticated = true;
           room.clients.set(id, ws);
+          if (data.outside) {
+            const line = data.outside;
+            line.waits = true; outsideCounter.wait(line.visitor);
+            line.timer = setTimeout(() => { if (!line.known) ws.close(4401, "closed"); }, outsideLimits.finger_ms); // wait-reason: nobody holds a place without a finger
+            sendControl(room.host, { type: "client-connected", clientId: id, outside: line.handle });
+            return;
+          }
           sendControl(ws, paced && !legacyMinutePacing ? { type: "connected", clientId: id, capabilities: ["client-frame-credit-v1"] } : { type: "connected", clientId: id });
-          sendControl(room.host, { type: "client-connected", clientId: id });
+          sendControl(room.host, data.device === "admitted" ? { type: "client-connected", clientId: id, device: true } : { type: "client-connected", clientId: id });
         }
         if (!data.authenticated)
           data.authTimer = setTimeout(
@@ -3189,6 +3319,7 @@ export function startRelayServer(options: RelayServerOptions = {}) {
       },
       message(ws, message) {
         const data = ws.data;
+        if (data.outside && data.outside.verdict !== "open") return;
         const room = rooms.get(data.serverId);
         if (!room) {
           ws.close(1008, "room missing");
@@ -3281,6 +3412,8 @@ export function startRelayServer(options: RelayServerOptions = {}) {
             ...(options.publicDomain ? ["public-http-v1"] : []),
             ...(hostFramePacing && !data.memberService ? ["host-frame-credit-v1"] : []),
             ...(monthlyPacing && !data.memberService ? ["monthly-pacing-v1"] : []),
+            ...(options.deviceTickets && !data.memberService ? [DEVICE_TICKETS_CAPABILITY] : []),
+            ...(options.outsideLines && !data.memberService ? [OUTSIDE_LINE_CAPABILITY] : []),
           ];
           sendControl(ws, capabilities.length ? { type: "authenticated", capabilities } : { type: "authenticated" });
           if (monthlyPacing && !data.memberService && data.memberId && !listedOwnerIds.has(data.memberId)) {
@@ -3378,6 +3511,43 @@ export function startRelayServer(options: RelayServerOptions = {}) {
                 bytes: length, trafficClass, requestId, minute: Math.floor((options.trafficNowForTesting?.() ?? Date.now()) / 60_000),
               });
               sendControl(ws, { type: "host-frame-credit-result", requestId, status });
+              return;
+            }
+          }
+          if (options.outsideLines && room.host === ws && message.length <= 256 && message.includes('"outside-')) {
+            let value: Parameters<typeof readOutsideSaid>[0] = {};
+            try { value = JSON.parse(message) ?? {}; } catch { /* the existing control path handles malformed input */ }
+            const said = readOutsideSaid(value);
+            if (said) {
+              if (!capacity(ws, Buffer.byteLength(message))) { ws.close(1008, "rate limit exceeded"); return; }
+              if (said.kind === "door") {
+                room.outsideDoor = said.on;
+                if (!said.on) for (const peer of [...room.clients.values()]) if (peer.data.outside) peer.close(1000, "closed");
+                return;
+              }
+              // A computer speaks here about the lines from outside only, not about its owner's.
+              const peer = room.clients.get(said.clientId), line = peer?.data.outside;
+              if (!peer || !line) return;
+              if (said.kind === "close") { peer.close(said.code, "closed"); return; }
+              if (line.waits) { line.waits = false; line.known = true; clearTimeout(line.timer); line.timer = undefined; outsideCounter.done(line.visitor); outsideCounter.opened(line.visitor); }
+              return;
+            }
+          }
+          if (options.deviceTickets && room.host === ws && message.length <= 4_096) {
+            let value: { type?: unknown; tickets?: unknown; clientId?: unknown } = {};
+            try { value = JSON.parse(message) ?? {}; } catch { /* the existing control path handles malformed input */ }
+            if (value.type === "device-tickets" || value.type === "device-line-close") {
+              if (!capacity(ws, Buffer.byteLength(message))) { ws.close(1008, "rate limit exceeded"); return; }
+              if (value.type === "device-tickets") {
+                const tickets = readDeviceTickets(value.tickets, Date.now());
+                if (!tickets) { fail(room, "device-tickets"); return; }
+                room.deviceTickets = tickets;
+                sendControl(ws, { type: "device-tickets-accepted", count: tickets.size });
+                return;
+              }
+              // A computer may close the lines of its devices, not those of its owner.
+              const line = typeof value.clientId === "number" ? room.clients.get(value.clientId) : undefined;
+              if (line?.data.device === "admitted") line.close(1000, "closed by the computer");
               return;
             }
           }

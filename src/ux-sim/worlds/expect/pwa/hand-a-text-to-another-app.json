@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/HAND-A-TEXT-TO-ANOTHER-APP": {
+      "expect": "green",
+      "reason": "The answer shares plain text, respects cancellation, and copies when sharing is unavailable.",
+      "greenSince": "2026-12-30",
+      "productFiles": ["apps/pwa/src/components/chat/ChatMessage.tsx", "apps/pwa/src/components/chat/ChatInput.tsx", "apps/pwa/src/components/quick/QuickPage.tsx", "apps/pwa/src/components/saved/SavedReader.tsx", "apps/pwa/src/components/saved/HandOutButton.tsx", "apps/pwa/src/lib/hand-out.ts"]
+    }
+  }
+}

@@ -44,7 +44,7 @@ function world() {
 }
 
 test('shipped pack: row_isolate reads budget 10 s · 2 strikes · 3 fast runs · child cap 300 s; zero refused', () => {
-  expect(rowIsolatePolicy()).toEqual({ budgetMs: 10_000, quarantineAfter: 2, releaseAfter: 3, childTimeoutMs: 300_000 });
+  expect(rowIsolatePolicy()).toEqual({ budgetMs: 10_000, quarantineAfter: 2, releaseAfter: 3, childTimeoutMs: 300_000, noTurnMs: 300_000, noTurnPeriods: 3, extraSeatFor: ['train-manager', 'release-rocket'] });
   expect(() => parseRowIsolatePolicy('row_isolate: { row_budget_sec: 0, quarantine_after: 1, release_after: 1, child_timeout_sec: 1 }'))
     .toThrow('row_isolate.row_budget_sec must be a positive number');
   expect(() => parseRowIsolatePolicy('row_isolate: { row_budget_sec: 1, quarantine_after: 0.1, release_after: 1, child_timeout_sec: 1 }'))

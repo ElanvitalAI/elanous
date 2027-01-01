@@ -3,3 +3,5 @@ world: desktop
 scenarios:
   - id: DOCTOR-CONTRACT-CLI-TRIGGER
     module: src/ux-sim/sim-world/desktop/doctor-contract-cli-trigger.ts
+  - id: FU-EDGE-DOCTOR-CONTRACT-CLI-TRIGGER-E1
+    module: src/ux-sim/sim-world/desktop/fu-edge-doctor-contract-cli-trigger-e1.ts

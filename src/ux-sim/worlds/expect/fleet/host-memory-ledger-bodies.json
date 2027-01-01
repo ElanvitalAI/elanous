@@ -41,6 +41,11 @@
       "reason": "RED before: a refused stop gave the seat back while the body still held the memory, so it was lent twice.",
       "greenSince": "2026-12-23 HOST-MEMORY-LEDGER-BODIES"
     },
+    "fleet/HOST-MEMORY-LEDGER-BODIES-FORCED-STOP": {
+      "expect": "green",
+      "reason": "A stopped body is killed before its ledger seat is returned; the next body can take it.",
+      "greenSince": "2026-12-30 HOST-MEMORY-LEDGER-BODIES-FORCED-STOP"
+    },
     "fleet/HOST-MEMORY-LEDGER-BODIES-NEXT-SERVER": {
       "expect": "green",
       "reason": "RED before: slot-timeout of the first server was the final answer.",

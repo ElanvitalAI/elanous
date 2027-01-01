@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50570-REST-FU": {
+      "expect": "green",
+      "reason": "Measured fleet room, blocked growth and isolated backend meters are exercised through live paths.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

@@ -17,6 +17,7 @@
 // confirm channels. No channel ⇒ the decision is «unavailable» ⇒ the route fails closed exactly as in the TUI.
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { randomUUID } from 'node:crypto';
 import type { LLMToolSpec } from '../../llm/tool-spec.js';
 import type { DaemonToolDispatchCtx } from './types.js';
 import { debug } from '../../debug/log.js';
@@ -80,12 +81,13 @@ export function clearAppBuildDeclineGuard(sessionId: string): void {
   declineGuards.delete(`session:${sessionId}`);
 }
 
-/** Owner authority comes only from the server-verified ctx. The member app slot is attached only when the
- *  Nexus receipt names the same member; an external-agent turn never carries owner authority. */
+/** Owner authority comes only from the server-verified ctx. Prefer the member store slot over a deployment target.
+ *  Older callers may supply only a matching Nexus receipt. External agents carry no owner authority. */
 function verifiedOwnerOf(ctx: DaemonToolDispatchCtx | undefined): { id: string; appSlug?: string } | undefined {
   if (!ctx) return undefined;
   const owner = ctx.verifiedOwner;
   if (!owner?.id || ctx.requestOrigin === 'external-agent') return undefined;
+  if (owner.appSlug !== undefined) return { id: owner.id, appSlug: owner.appSlug };
   const receipt = ctx.appDeploymentOwner;
   return receipt && receipt.memberId === owner.id ? { id: owner.id, appSlug: receipt.appSlug } : { id: owner.id };
 }
@@ -120,11 +122,36 @@ async function askSurface(prompt: string, signal: AbortSignal | undefined,
   return result.answer ? { approved: true } : { approved: false, reason: 'declined' };
 }
 
+async function askPlanningOnSurface(request: import('../../ask-user-question/types.js').AskUserQuestionRequest, signal?: AbortSignal): Promise<import('../../ask-user-question/types.js').AskUserQuestionResult> {
+  const ctx = dispatchScope.getStore()?.ctx;
+  if (!ctx?.sessionId || !verifiedOwnerOf(ctx) || !ctx.surfaceQuestionChannels?.length) return { answers: {}, cancelled: true };
+  if (signal?.aborted) return { answers: {}, cancelled: true };
+  const { requestQuestion } = await import('../../hitl/question.js');
+  const requestId = request.requestId ?? `question-${randomUUID()}`;
+  const asked = requestQuestion({ request, requestId, channels: ctx.surfaceQuestionChannels });
+  if (!signal) {
+    const { result } = await asked;
+    return result.answeredBy === 'agent' ? { answers: {}, cancelled: true } : result;
+  }
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<null>(resolve => { onAbort = () => resolve(null); signal.addEventListener('abort', onAbort, { once: true }); if (signal.aborted) onAbort(); });
+  try {
+    const answer = await Promise.race([asked, aborted]);
+    if (answer === null) {
+      await Promise.allSettled(ctx.surfaceQuestionChannels.map(channel => channel.cancel(requestId)));
+      return { answers: {}, cancelled: true };
+    }
+    return answer.result.answeredBy === 'agent' ? { answers: {}, cancelled: true } : answer.result;
+  } finally { if (onAbort) signal.removeEventListener('abort', onAbort); }
+}
+
 function daemonRouteOptions(): ChildPluginRuntimeOptions {
   return {
     resolveVerifiedOwner: async () => verifiedOwnerOf(dispatchScope.getStore()?.ctx),
     resolveSignal: () => dispatchScope.getStore()?.ctx.signal,
+    resolveSessionId: () => dispatchScope.getStore()?.ctx.sessionId,
     requestDecision: decideOnSurface,
+    requestPlanningQuestion: askPlanningOnSurface,
   };
 }
 

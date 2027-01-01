@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/PHONE-PAGES-ASK-THE-FINGER": {
+      "expect": "green",
+      "greenSince": "PHONE-PAGES-ASK-THE-FINGER",
+      "reason": "The real page clients and the real doors of agents, rooms, decisions, runs and workflows, with a phone's key; made up: the app around the page with its secure chip, and the list of agents."
+    }
+  }
+}

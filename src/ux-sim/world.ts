@@ -32,15 +32,14 @@ import { createFakeFleetDevice } from './fake-fleet.js';
 import { createFakeCloudVm } from './fake-cloud-vm.js';
 import { createFakePsDevice, type FakePsDevice } from './fake-ps.js';
 import { createSimWorldLlm, parseSimWorldLlmConfig, testFakeLlmEnabled, type SimLlmRouter, type SimWorldLlmConfig } from './fake-llm.js';
-import { getProvider, type LLMMessage } from '../llm.js';
+import type { LLMMessage } from '../llm.js';
 import { withSimClock, type SimClock } from './fake-clock.js';
 import { loadMockScenarioCatalog } from './mock-scenario-catalog.js';
 import { getTestStateRoot } from '../nexus/paths.js';
-import { injectAnyEvent, type EventMonkeyDebugRow } from './event-monkey.js';
+import type { injectAnyEvent, EventMonkeyDebugRow } from './event-monkey.js';
 import { loadRunLedger, runLedgerDir, type RunLedgerEntry } from '../self-implement/run-ledger.js';
 import { releaseReadiness } from '../../scripts/release-loop/release-readiness.js';
 import type { HqMoveFault } from './hq-move-sim.js';
-import { isTrustedPromotionPythonBody } from '../hq/promote.js';
 import { createAppDatabase } from '../nexus/apps/app-db.js';
 import { Database } from 'bun:sqlite';
 import type { AppManifest } from '../nexus/apps/app-contract.js';
@@ -55,7 +54,7 @@ import { fakeElevenLabsAudioBytes } from './fake-elevenlabs.js';
 import { createFakeHiggsfieldRunner } from './fake-higgsfield.js';
 import { createFakeAppStorage } from './fake-app-storage.js';
 import { createRelayTrafficMeter, type RelayTrafficCapConfig } from '../relay/relay-server.js';
-import { createAppActions, handleAppActionRequest } from '../nexus/apps/app-actions.js';
+import { createAppApiCallRecorder, type RecordedAppApiCall } from '../nexus/apps/app-api-contract-check.js';
 import { loadNexusAppHost } from '../nexus/apps/app-host.js';
 import { runWorldChaosSchedule, type WorldChaosAction, type WorldChaosRun, type WorldChaosScheduledEvent } from './world-chaos-runtime.js';
 import { createWorldHostChaosController } from './world-host-chaos.js';
@@ -66,11 +65,11 @@ import { createPodReuseResidueFaultFixture } from './fault-pod-reuse-residue.js'
 import { appendSimWorldWatchEvents } from './world-watch.js';
 import type { GateRosterScenario } from './gate-roster-second-pool.js';
 import { runWarmSiReuseSimulation } from './warm-si-reuse-sim.js';
-import { podSelfImplementSpawn, type SiWarmChildAttempt } from '../task-orchestrator/surfaces/self-implement-pod.js';
+import type { SiWarmChildAttempt } from '../task-orchestrator/surfaces/self-implement-pod.js';
 import { siWarmSha256, type SiWarmCommand, type SiWarmReply, type SiWarmReturnedBytes } from '../task-orchestrator/surfaces/pod-si-warm-protocol.js';
 import type { ChildPodReuseOperations } from '../task-orchestrator/surfaces/pod-child-reuse.js';
 import type { AppSimulationResult } from '../nexus/apps/app-simulation.js';
-import { runMultiActorSimulation } from './multi-actor-world.js';
+import type { runMultiActorSimulation } from './multi-actor-world.js';
 import type { SuiteCase, SuiteReceipt, SuiteTarget } from './world-contract.js';
 
 /** Catalog world-event IDs map to the concrete simulation input handled by this runner. */
@@ -148,7 +147,7 @@ export interface WorldScenarioResult {
   publicShare?: { status: number; version: string; body: string };
   /** App-scoped projection consumed by the operator AppSimLiveView. */
   appSimulation?: AppSimulationResult;
-  appSimulationEvidence?: { events: string[]; tableRows: Record<string, number>; screenText: string; screenStatus?: 'unmeasured' };
+  appSimulationEvidence?: { events: string[]; tableRows: Record<string, number>; screenText: string; screenStatus?: 'unmeasured'; apiCalls?: RecordedAppApiCall[] };
   noviceVersioning?: { tasks: NoviceTaskEvidence[]; elapsedBasis: 'screen-and-action estimate' };
   externalNetworkEvents?: SimNetworkEvent[];
   target?: ScenarioTarget;
@@ -842,7 +841,8 @@ function worldInjectionEvents(world: SimWorld, runId: string, injectedRows: RunL
   return (world.spec.injections ?? []).map((injection, index) => ({
     atMs: worldOffsetMs(injection.at),
     run: (now) => {
-      const result = injectAnyEvent({
+      const { injectAnyEvent: inject } = require('./event-monkey.js') as typeof import('./event-monkey.js');
+      const result = inject({
         runId,
         stateRoot: world.root,
         injectionId: `inj-sim-${runId.slice(4, 16)}-${index}`,
@@ -871,7 +871,10 @@ export function assembleWorld(world: Pick<SimWorld, 'spec'> & Partial<Pick<SimWo
     || Object.values(llmConfig?.nodeModes ?? {}).some((mode) => mode === 'real' || mode === 'auto');
   let sharedCredentialProvider = world.llmRuntime?.sharedCredentialProvider;
   if (!sharedCredentialProvider && needsSharedProvider) {
-    try { sharedCredentialProvider = getProvider(); }
+    try {
+      const { getProvider } = require('../llm.js') as typeof import('../llm.js');
+      sharedCredentialProvider = getProvider();
+    }
     catch { /* Fail closed on a call when the shared credential slot is unavailable. */ }
   }
   const llm = llmConfig ? createSimWorldLlm(llmConfig, {
@@ -951,9 +954,11 @@ export function assembleWorld(world: Pick<SimWorld, 'spec'> & Partial<Pick<SimWo
       case 'fake-cloud-vm':
         devices.set(requestedName, createFakeCloudVm());
         break;
-      case 'world-runtime':
-        devices.set(requestedName, { inject: injectAnyEvent });
+      case 'world-runtime': {
+        const { injectAnyEvent: inject } = require('./event-monkey.js') as typeof import('./event-monkey.js');
+        devices.set(requestedName, { inject });
         break;
+      }
       case 'fake-app-failures':
         devices.set(requestedName, createFakeAppFailures(world.spec.apps ?? []));
         break;
@@ -963,9 +968,11 @@ export function assembleWorld(world: Pick<SimWorld, 'spec'> & Partial<Pick<SimWo
       case 'warm-pool-reuse-sim':
         devices.set(requestedName, { run: runWarmSiReuseSimulation });
         break;
-      case 'multi-actor-world':
+      case 'multi-actor-world': {
+        const { runMultiActorSimulation } = require('./multi-actor-world.js') as typeof import('./multi-actor-world.js');
         devices.set(requestedName, { run: runMultiActorSimulation });
         break;
+      }
       case 'sim-mailbox':
         devices.set(requestedName, createSimMailbox());
         break;
@@ -1089,6 +1096,7 @@ export async function runWarmPoolUncertainExecution(
     quarantineUnknown: async () => { providerQuarantines++; },
     adopt: async () => { adoptions++; },
   };
+  const { podSelfImplementSpawn } = await import('../task-orchestrator/surfaces/self-implement-pod.js');
   const result = await podSelfImplementSpawn({
     env: { NODE_ENV: 'test', ELANOUS_STATE_DIR: stateRoot, ELANOUS_STATE_DIR_SOURCE: 'derived', ELANOUS_RUN_ID: runId },
     kubectl: () => { coldJobStarts++; return { status: 1, stdout: '', stderr: 'cold Job must not be dispatched after uncertain exec' }; },
@@ -1481,6 +1489,7 @@ export async function runInWorld<T>(world: SimWorld, run: (runtime: WorldExecuti
       const requestedHome = resolve(home);
       const rel = relative(physicalRoot, requestedHome);
       if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new Error('promotion script home escaped its simulated world');
+      const { isTrustedPromotionPythonBody } = require('../hq/promote.js') as typeof import('../hq/promote.js');
       if (!isTrustedPromotionPythonBody(source)) throw new Error('world runner refused untrusted promotion Python body');
       const guardedBunSpawnSync = bunRuntime?.spawnSync;
       if (bunRuntime && originalBunSpawnSync) bunRuntime.spawnSync = originalBunSpawnSync;
@@ -1599,11 +1608,13 @@ export async function executeWorldScenario(world: SimWorld, scenarioFile: string
       const roles = object(manifest.roles ?? {}, 'app.roles');
       const tableRows: Record<string, number> = Object.fromEntries(Object.keys(tables).map((table) => [table, [].length]));
       const evidenceEvents: string[] = [];
+      const recorder = createAppApiCallRecorder(appSlug);
       const resultEvents: NonNullable<AppSimulationResult['events']>[number][] = [];
       const runId = `app-${randomUUID()}`;
       const receiptId = `receipt-${randomUUID()}`;
       const databaseDirectory = join(world.root, 'app-simulation-db', runId);
       const appDatabase = createAppDatabase([manifest as unknown as AppManifest], { directory: databaseDirectory });
+      const { createAppActions, handleAppActionRequest } = await import('../nexus/apps/app-actions.js');
       const actions = createAppActions({ secrets: { async resolve() { return 'simulated-app-credential'; } },
         async summarize({ text }) { return text; },
         // Test-world app actions use the same isolated fake LLM as graph simulations.
@@ -1653,9 +1664,10 @@ export async function executeWorldScenario(world: SimWorld, scenarioFile: string
               eventName = `rpc.${step.rpc}.completed`;
             } else if (typeof step.action === 'string') {
               activeRole = typeof step.as === 'string' ? step.as : 'owner';
-              const response = await handleAppActionRequest(new Request(`http://app-simulation.invalid/v1/apps/${appSlug}/actions/${step.action}`, {
+              const captureAction = recorder.capture((request) => handleAppActionRequest(request, actionRuntime), activeRole);
+              const response = await captureAction(new Request(`http://app-simulation.invalid/v1/apps/${appSlug}/actions/${step.action}`, {
                 method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(object(step.input ?? {}, `scenario step ${stepIndex} input`)),
-              }), actionRuntime);
+              }));
               if (!response?.ok) {
                 const body = await response?.json().catch(() => undefined) as { error?: unknown } | undefined;
                 throw new Error(`app action failed: ${typeof body?.error === 'string' ? body.error : response?.status ?? 'no response'}`);
@@ -1700,7 +1712,7 @@ export async function executeWorldScenario(world: SimWorld, scenarioFile: string
       return { pass: runtimePassed && networkClean, observations: [{ event: `app-scenario-${appScenario.name}`,
         verdict: runtimePassed && networkClean ? 'executed' : `failed: ${failureSummary ?? 'runtime failure'}` }],
         devices: [...assembled.devices.keys()], appSimulation,
-        appSimulationEvidence: { events: evidenceEvents, tableRows, screenText: '', screenStatus: 'unmeasured' }, externalNetworkEvents: [...world.networkEvents] };
+        appSimulationEvidence: { events: evidenceEvents, tableRows, screenText: '', screenStatus: 'unmeasured', apiCalls: recorder.calls() }, externalNetworkEvents: [...world.networkEvents] };
     }
     if (steps.length === 1 && stepKeys[0] === 'observe' && steps[0]?.observe === 'pwa-formal-update') {
       if (!assembled.devices.has('fake-clock')) throw new Error('pwa-formal-update requires fake-clock isolation');
@@ -1910,6 +1922,7 @@ export async function executeWorldScenario(world: SimWorld, scenarioFile: string
         const recordingHash = createHash('sha256').update(recording).digest('hex');
         const stt = createFakeStt({ transcripts: { [recordingHash]: { text: demo.transcript, language: 'ko' } } });
         let higgsfield: ReturnType<typeof createFakeHiggsfieldRunner> | undefined;
+        const { createAppActions } = await import('../nexus/apps/app-actions.js');
         const actions = createAppActions({
           secrets: { async resolve({ appSlug, reference }) { return appSlug === 'voice-notes' || appSlug === 'shop-studio' ? fakeSecrets.get(reference) : undefined; } },
           async readImageObject({ appSlug, reference }) {
@@ -2326,12 +2339,19 @@ export function shortSocketDir(universeRoot: string, label: string, procRoot = '
 }
 
 /** The darwin sandbox-exec profile: network-zero except unix sockets under simWorldUnixSocketDir() dirs. */
+/** The one setuid program a scene may start inside the Mac wall. */
+export const DARWIN_PS = '/bin/ps';
 export function darwinNetworkZeroProfile(osTmpdir: string = tmpdir()): string {
   let root = osTmpdir;
   try { root = realpathSync(osTmpdir); } catch { /* keep the given path; the allowance then simply matches nothing */ }
   const escaped = root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/"/g, '\\"');
   const dirs = `(regex #"^${escaped}/${SIM_WORLD_UNIX_SOCKET_DIR_PREFIX}[^/]+/")`;
-  return `(version 1)(allow default)(deny network*)(allow network-bind network-inbound (local unix-socket ${dirs}))(allow network-outbound (remote unix-socket ${dirs}))(allow network-bind)(allow network-inbound (local ip "localhost:*"))(allow network-outbound (remote ip "localhost:*"))`;
+  // THE-SCENE-WALL-LETS-PS-ANSWER (1 January): macOS starts no setuid program inside a sandbox, and /bin/ps is setuid there. So on
+  // a Mac every scene whose code asks ps (the check supervisor's «is this my process group», HEAL ending a stubborn step) was red,
+  // and green on Linux. Exactly this one program, by its full path, starts outside the wall; it reads the process table, as it can
+  // on Linux inside our wall today, and starts nothing. No folder, no second program: every other setuid program stays refused.
+  const ps = `(allow process-exec (with no-sandbox) (literal "` + DARWIN_PS + `"))`;
+  return `(version 1)(allow default)(deny network*)(allow network-bind network-inbound (local unix-socket ${dirs}))(allow network-outbound (remote unix-socket ${dirs}))(allow network-bind)(allow network-inbound (local ip "localhost:*"))(allow network-outbound (remote ip "localhost:*"))` + ps;
 }
 
 /** OS network-zero wrapper for scripts/sim-world-runner.ts; the caller appends the runner path. Shared with the sim-world kernel. */
@@ -2374,7 +2394,7 @@ function invokeSandboxedWorldRunner(
     : undefined;
   const child = childProcess.spawnSync(command, args, {
     cwd, encoding: 'utf8', timeout: killMs, killSignal: 'SIGKILL',
-    env: { ...process.env, ...(sandbox.env ?? {}), ...brain?.childEnvironment(), ELANOUS_SIM_WORLD_PARENT_PID: String(process.pid),
+    env: { ...process.env, ...(sandbox.env ?? {}), ...brain?.childEnvironment(), ELANOUS_CONFIG_DIR: undefined, ELANOUS_SIM_WORLD_PARENT_PID: String(process.pid),
       ELANOUS_SIM_WORLD_STATE_ROOT: testRoot, ELANOUS_SIM_WORLD_ID: world.id,
       ELANOUS_SIM_WORLD_SCENARIO: resolve(scenarioFile), ELANOUS_SIM_WORLD_OS_SANDBOXED: '1',
       ELANOUS_SIM_WORLD_NETWORK_PROBE: networkProbe ? '1' : '0',

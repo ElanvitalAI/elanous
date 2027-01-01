@@ -1,0 +1,6 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: APPW-BUILD-CHANGE-BY-SENTENCE-REST-C1
+    module: src/ux-sim/sim-world/nexus/appw-build-change-by-sentence-rest-c1.ts
+    packages: [apps/pwa]

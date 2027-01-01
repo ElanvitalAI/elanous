@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-WIN-REAL-MACHINE-E1A645": {
+      "expect": "green",
+      "reason": "The real receipt entrypoint persists a pass while policy and storage responsibilities are split.",
+      "greenSince": "2027-01-01 HOT-FILE-SPLIT-WIN-REAL-MACHINE-E1A645",
+      "productFiles": [
+        "src/land-graph/win-real-machine-store.ts",
+        "src/land-graph/win-real-machine.ts"
+      ]
+    }
+  }
+}

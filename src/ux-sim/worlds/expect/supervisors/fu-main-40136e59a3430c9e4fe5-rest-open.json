@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-40136E59A3430C9E4FE5-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Confirmed landings survive cleanup errors and retain existing inflight and fragment behavior"
+    }
+  }
+}

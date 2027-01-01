@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64711-PROOF": {
+      "expect": "green",
+      "reason": "PR #64711 text transforms and main's chosen-buttons phone widget both pass together.",
+      "greenSince": "2026-12-31T00:00:00.000Z"
+    }
+  }
+}

@@ -2,8 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { addLinkedStepAndFrame, createDesignBoard, DESIGN_DEVICE_SPECS, DESIGN_LAYER_TEXT_MAX, validateDesignBoard, type DesignBoard, type DesignDevice, type DesignLayerKind } from './design-model.js';
 import { answerJson } from './propose-edit.js';
 import { themeRefsFor } from './theme-refs.js';
-import { styleTokensForUse, type StyleKitUse } from './style-kit-by-use.js';
+import { checkStyleKitPaidRun, CostApprovalRequiredError, styleTokensForUse, type StyleKitCostEstimate, type StyleKitUse } from './style-kit-by-use.js';
 import { confirmedStyleGuide } from './style-guide-store.js';
+import { resolveUseKit } from '../../apps/desktop/src/booth-studio/brand-kit.js';
 
 export class StyleGuideUnavailableError extends Error {
   constructor() { super('Style guide unavailable'); this.name = 'StyleGuideUnavailableError'; }
@@ -59,12 +60,34 @@ export function boardFromPlan(plan: Extract<PromptPlan, { steps: unknown }>, inp
   return checked.board;
 }
 
-export async function boardFromPrompt(input: { prompt: string; device: DesignDevice; now: string; use?: StyleKitUse; styleGuide?: { root: string; use: string; hash: string } }, ask: (system: string, user: string) => Promise<string>): Promise<{ board: DesignBoard } | { question: string }> {
+export async function boardFromPrompt(input: {
+  prompt: string;
+  device: DesignDevice;
+  now: string;
+  use?: StyleKitUse;
+  styleGuide?: { root: string; use: string; hash: string };
+  costLimitUsd?: number;
+  costApproved?: boolean;
+  unitCostUsd?: number;
+  variants?: number;
+  onCostEstimate?: (estimate: StyleKitCostEstimate) => void;
+}, ask: (system: string, user: string) => Promise<string>): Promise<{ board: DesignBoard } | { question: string }> {
+  const sharedKit = input.use ? resolveUseKit({ use: input.use, repoRoot: input.styleGuide?.root }) : null;
   let guide: string | null = null;
   if (input.styleGuide) {
     try { guide = confirmedStyleGuide(input.styleGuide.root, input.styleGuide.use, input.styleGuide.hash); }
     catch { throw new StyleGuideUnavailableError(); }
   }
+  const gate = checkStyleKitPaidRun({
+    use: input.use,
+    kind: 'board',
+    variants: input.variants,
+    unitCostUsd: input.unitCostUsd,
+    limitUsd: input.costLimitUsd,
+    approved: input.costApproved,
+  });
+  if (gate.estimate) input.onCostEstimate?.(gate.estimate);
+  if (!gate.allowed) throw new CostApprovalRequiredError(gate);
   let raw: string;
   // A call that failed is «no AI», never a question: the person would answer a question nobody asked.
   try {
@@ -74,5 +97,8 @@ export async function boardFromPrompt(input: { prompt: string; device: DesignDev
   const ownQuestion = /[\uac00-\ud7a3]/u.test(input.prompt) ? questionKo : question;
   const plan = parsePlan(raw);
   if ('question' in plan) return plan.question === question ? { question: ownQuestion } : plan;
-  try { return { board: boardFromPlan(plan, { title: input.prompt, device: input.device, now: input.now, ...(input.use ? { use: input.use } : {}) }) }; } catch { return { question: ownQuestion }; }
+  try {
+    const board = boardFromPlan(plan, { title: input.prompt, device: input.device, now: input.now, ...(input.use ? { use: input.use } : {}) });
+    return { board: sharedKit ? { ...board, themeTokens: sharedKit.tokens } : board };
+  } catch { return { question: ownQuestion }; }
 }

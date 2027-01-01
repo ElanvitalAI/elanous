@@ -4,17 +4,19 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { nodeHarvest, nodePlace, readLedger } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { nodeHarvest, nodePlace, readLedger, reviveCardedGoal, type GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { fleetBatchCommand } from '../../../kit/fleet-conductor/remote-fleet-batch.js';
 import { canaryPolicy } from '../../../kit/pr-steward/fleet-canary.js';
 import { canaryLedger } from '../../../worker/fleet-canary-ledger.js';
+import { buildForFix } from '../../../cli/pr-land-conductor-map.js';
+import { TEXT_REFUSED } from '../../../worker/launch-door.js';
 import { installedVersions, versionState, type PlacementVersion } from '../../../worker/fleet-placement-version.js';
 import { setOpsValue } from '../../../kit/ops-values/door.js';
 import { rig } from '../fleet/spot-edge-conductor.js';
 import type { SimWorldScenario } from '../types.js';
 
 const [A, B, C] = ['a', 'b', 'c'].map(c => c.repeat(40)) as [string, string, string];
-type Edge = 'proof' | 'nothing-proven' | 'broken-version' | 'gateway' | 'no-small-goal' | 'not-its-fault' | 'one-slow-brain' | 'graph-goal' | 'graph-goal-floor';
+type Edge = 'proof' | 'nothing-proven' | 'broken-version' | 'gateway' | 'no-small-goal' | 'not-its-fault' | 'one-slow-brain' | 'graph-goal' | 'graph-goal-floor' | 'revived-goal';
 
 export async function lastGoodScene(root: string, edge: Edge) {
   mkdirSync(root, { recursive: true });
@@ -42,10 +44,10 @@ export async function lastGoodScene(root: string, edge: Edge) {
     symlinkSync(dir, join(prefix, 'current'));
   };
   /** Queue goals (small = touches only simulation files), place once, and name what each batch ran on. */
-  const place = (...goals: { small?: boolean; id?: string }[]) => {
+  const place = (...goals: { small?: boolean; id?: string; row?: GoalRow }[]) => {
     const d = r.d(at(++tick)), l = readLedger(d), before = sent.length;
     for (const g of Object.keys(l.goals)) if (l.goals[g]!.status === 'verified') delete l.goals[g];
-    goals.forEach((g, i) => { const id = g.id ?? `SIM-${tick}-${i}`; l.goals[id] = { ...original, id, files: [g.small ? `src/ux-sim/${id}.ts` : `src/kit/${id}.ts`] }; });
+    goals.forEach((g, i) => { const id = g.id ?? `SIM-${tick}-${i}`; l.goals[id] = { ...original, ...g.row, id, files: [g.small ? `src/ux-sim/${id}.ts` : `src/kit/${id}.ts`] }; });
     writeFileSync(join(d.dir, 'ledger.json'), JSON.stringify(l));
     r.hosts = ['sim-worker-' + tick];   // every host has the same installations
     const out = nodePlace(d);
@@ -100,11 +102,12 @@ export async function lastGoodScene(root: string, edge: Edge) {
       const name = async (value: string) => assert.equal((await setOpsValue({ key: 'body-wrap.yaml#only_goal', value, by: 'DIRECTOR', why: 'scene' }, { stateRoot: root })).ok, true);
       assert.equal((await setOpsValue({ key: 'body-wrap.yaml#live', value: '1', by: 'DIRECTOR', why: 'scene' }, { stateRoot: root })).ok, true);
       const point = (sha: string) => { rmSync(join(prefix, 'current'), { force: true }); symlinkSync(join(prefix, 'versions', sha), join(prefix, 'current')); };
-      const walk = async () => { const p = place({ id: 'WALKS-THE-GRAPH' }, {}); const on = p.batch.goals.includes('WALKS-THE-GRAPH') ? p.sent[0]![0] : 'waits'; if (p.sent.length) await finish(true); return on; };
+      // Another goal each round: one that started three times in a day waits for its cause.
+      let id = ''; const walk = async () => { const p = place({ id }, {}); const on = p.batch.goals.includes(id) ? p.sent[0]![0] : 'waits'; if (p.sent.length) await finish(true); return on; };
       // HQ installed A, then B, then C; the hosts still differ. The fix the goal needs came with B.
       install(C); const c = join(prefix, 'versions', C), away = c + '.gone', seen: string[] = [];
-      for (const names of [`WALKS-THE-GRAPH@${B.slice(0, 12)}`, 'WALKS-THE-GRAPH', `WALKS-THE-GRAPH@${'d'.repeat(12)}`]) {
-        await name(names); renameSync(c, away);
+      for (const floor of [`@${B.slice(0, 12)}`, '', `@${'d'.repeat(12)}`]) {
+        id = `WALKS-THE-GRAPH-${seen.length}`; await name(id + floor); renameSync(c, away);
         point(A); seen.push(await walk()); point(B); seen.push(await walk());
         renameSync(away, c); point(C); seen.push(await walk());
       }
@@ -114,6 +117,35 @@ export async function lastGoodScene(root: string, edge: Edge) {
       rmSync(prefix, { recursive: true });
       const p = place({ id: 'WALKS-THE-GRAPH' }, {});
       assert.deepEqual([p.sent, p.batch.goals.includes('WALKS-THE-GRAPH')], [['-1'], false]);   // unreadable: the goal behind it is placed, it waits
+      return { seen };
+    }
+    if (edge === 'revived-goal') {
+      const seen: string[] = [], outs: unknown[] = [];
+      const point = (sha: string) => { rmSync(join(prefix, 'current'), { force: true }); symlinkSync(join(prefix, 'versions', sha), join(prefix, 'current')); };
+      const revive = (needs?: string): GoalRow => {
+        const d = r.d(at(++tick)), l = readLedger(d);
+        l.goals['FAILED-ON-A'] = { ...original, id: 'FAILED-ON-A', status: 'carded', goal: 'Task: finish the part', summary: `${TEXT_REFUSED} (recursive rm): > it tried` } as GoalRow;
+        writeFileSync(join(d.dir, 'ledger.json'), JSON.stringify(l));
+        reviveCardedGoal(d, 'FAILED-ON-A', 'OP', () => { throw new Error('GitHub was asked'); }, needs);
+        return readLedger(d).goals['FAILED-ON-A']!;
+      };
+      const walk = async (row: GoalRow) => { const id = `FAILED-ON-A-${seen.length}`; const p = place({ id, row }, {}); outs.push(p.out); const on = p.batch.goals.includes(id) ? p.sent.find(x => x)![0] : 'waits'; if (p.sent.length) await finish(true); return on; };
+      const prove = async () => { place({ small: true }); await finish(true); };
+      // HQ installed A, B, C. The goal failed on A; the fix came with B. This server is behind, then catches up.
+      const c = join(prefix, 'versions', C), b = join(prefix, 'versions', B), gone = (dir: string) => renameSync(dir, dir + '.gone'), back = (dir: string) => renameSync(dir + '.gone', dir);
+      install(C);
+      const inBuild = (fix: string) => (_: string, build: string) => fix === 'b' ? build !== A : false;
+      const named = revive(buildForFix('f'.repeat(40), root, inBuild('b'))), plain = revive();
+      assert.deepEqual([named.needsBuild, plain.needsBuild, named.status], [B, C, 'verified']);   // the oldest build with the fix · without a name the last one
+      assert.throws(() => buildForFix('f'.repeat(40), root, inBuild('none')), /no installed build holds ffffffffffff yet/u);
+      assert.throws(() => buildForFix('b'.repeat(12), root, inBuild('b')), /full 40-character commit/u);
+      for (const row of [named, plain]) {
+        gone(c); gone(b); point(A); seen.push(await walk(row));
+        // A build that is new there is proven by a small goal first; until then the other work runs on the build before it, and the goal waits.
+        back(b); point(B); if (row === named) { seen.push(await walk(row)); await prove(); } seen.push(await walk(row));
+        back(c); point(C); if (row === named) await prove(); seen.push(await walk(row));
+      }
+      assert.deepEqual(seen, ['waits', 'waits', 'b', 'c', 'waits', 'waits', 'c'], JSON.stringify(outs));   // the goal behind it is placed every time
       return { seen };
     }
     const { goalsMax, failMax, waitMin, tell } = canaryPolicy().trial;
@@ -193,6 +225,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = ([['proof', 'A new
   ['one-slow-brain', 'One brain failing twice does not block the new version, a second brain failing too does'],
   ['graph-goal', 'A goal named for the graph waits for the version HQ installed last, and is its first work'],
   ['graph-goal-floor', 'A named goal runs on any version from the one it needs, while hosts are on different versions'],
+  ['revived-goal', 'A revived goal goes only to a server whose build holds the fix it was revived for'],
   ['gateway', 'A gateway host is placed without a version choice']] as [Edge, string][]).map(([edge, title]) => ({
   id: `${ID}-${edge.toUpperCase()}`, title,
   async run(ctx) { ctx.recorder.event('placement-version', await lastGoodScene(ctx.universeRoot, edge)); return { ok: true }; },

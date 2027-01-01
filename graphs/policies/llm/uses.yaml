@@ -173,6 +173,15 @@ subscription_fallback:
   # CLAUDE-OFF-PAID-CREDITS (대표 12-13 14:0x «agy · codex 로»): claude-acp last (was second) · revert = Claude weekly reset (12-18) AND 대표 approval.
   order: [terra-default, gemini-acp, grok, glm-plan, claude-acp]
 
+# PAID-ROAD-BY-USE (CEO rule «no silent money», DIRECTOR 12-29): which use a call serves, so that its row above (`pays`) says whether it may go on
+# with a paid brain by itself once every subscription is out. First hit wins: the use the caller names → its process → its role → the seat, for
+# the turn of a terminal (roles main · research). `terminal` = a person's own window: only the person's own config `llm.fallbackChain` with a
+# paid step says yes. No hit = the call never pays by itself. A paid model somebody picked is not touched. ONE reader: src/llm/paid-use.ts.
+paid_road:
+  processes: { harness: implement, dev-pipeline: implement, agent-mission: implement, fleet-batch: implement, autopilot: implement, self-review: review }
+  roles: { implement: implement, review: review, audit: judge, coordinator: loop-voice, guardian: loop-voice }
+  seats: { OP: op-seat, default: implement }
+
 # Where terra may run — a policy value, not a code rule (대표 12-02 17:1x «codex 테라 모델로 손탭들 세트 + luna 섞기» lifts the 12-01 11:3x
 # TERRA-OP-ONLY of the codex-out days). allowed_uses = uses that may always name terra · hands_when = when terra may sit in a hand
 # tier / the active hand pool: subscription = only while the codex subscription phase is open (roles.yaml phase · never in the

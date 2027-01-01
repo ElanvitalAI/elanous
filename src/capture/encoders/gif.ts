@@ -21,7 +21,7 @@
 // during the join — fine for the typical 80×24 × 100 frame range
 // (~3 MB). Phase V·b explores ffmpeg for larger workloads.
 
-import sharp from 'sharp';
+import { loadSharp } from '../../image/load-sharp.js';
 import { encodeSvg, DEFAULT_SVG_THEME, type SvgThemeTokens } from './svg.js';
 import { writeAnimatedGif } from './gif-writer.js';
 import type { CaptureDimensions } from '../types.js';
@@ -85,6 +85,8 @@ export async function encodeGif(opts: EncodeGifOpts): Promise<Buffer> {
     }
     throw new GifEncodeError(`encodeGif: frame ${idx} has neither svg nor ansi`);
   });
+
+  const sharp = await loadSharp();
 
   // ── Step 2: render each SVG → raw RGBA pixels ──────────────────
   let raws: Array<{ data: Buffer; info: { width: number; height: number; channels: number } }>;

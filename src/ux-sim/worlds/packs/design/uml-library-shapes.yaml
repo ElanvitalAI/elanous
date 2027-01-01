@@ -1,0 +1,5 @@
+schema: 1
+world: design
+scenarios:
+  - id: UML-LIBRARY-SHAPES
+    module: src/ux-sim/sim-world/design/uml-library-shapes.ts

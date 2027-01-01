@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SWEEP-WATCHERS-CHECK-TICK-NO-ACTION": {
+      "expect": "green",
+      "greenSince": "ELAN-SWEEP-WATCHERS-CHECK-TICK-NO-ACTION",
+      "reason": "Healthy historical ticks are not breaches, genuine unacted breaches remain findings, and the real WATCHERS-CHECK graph records healthy monitoring work."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: A-BODY-READS-ITS-OWN-VALUES
+    module: src/ux-sim/sim-world/supervisors/a-body-reads-its-own-values.ts

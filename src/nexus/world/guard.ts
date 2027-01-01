@@ -81,6 +81,11 @@ export function verifyDesiredWriter(
   payload: Record<string, unknown>,
 ): void {
   const expected = signDesiredWrite(stateRoot, writer.by, payload);
+  // Treat a missing or non-string signature as an authentication failure, not a
+  // TypeError. Callers can then audit every malformed writer consistently.
+  if (typeof writer.signature !== 'string') {
+    throw new WorldWriteRejected('bad-signature', writer.by, 'signature is missing or malformed');
+  }
   const given = Buffer.from(writer.signature, 'utf8');
   if (given.length !== expected.length || !timingSafeEqual(given, Buffer.from(expected, 'utf8'))) {
     throw new WorldWriteRejected('bad-signature', writer.by, 'signature does not match canonical payload');

@@ -19,12 +19,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const rows: HotSplitRow[] = [];
     let edges: OverlapEdge[] = [];
     let landed = false;
-    let registered: string | undefined;
     const io: HotSplitIo = {
       readMap: () => ({ nodes: [], edges }),
       readRows: () => [...rows],
       append: row => { rows.push(row); },
-      addCell: cell => { registered = cell.id; },
       cellDone: cell => landed && cell === CELL,
       log: (event, data) => ctx.recorder.event(`${HOT_SPLIT_LOG}.${event}`, data),
     };
@@ -38,7 +36,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const days = [pairs.slice(0, 5), pairs.slice(5, 10), pairs.slice(10)];
     days.forEach((group, day) => { edges = group; tick(day); });
     const registration = rows.find(row => row.kind === 'registered');
-    if (registered !== CELL || registration?.weight !== 13.19 || registration.days !== 3 || registration.pairs.length !== 16) {
+    if (registration?.cell !== CELL || registration.weight !== 13.19 || registration.days !== 3 || registration.pairs.length !== 16) {
       return { ok: false, reason: 'Starting overlap differs from the cell', diff: JSON.stringify(registration) };
     }
 

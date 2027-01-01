@@ -4,7 +4,7 @@
     "mail/GREEN-JUDGE-SIGN-ORDER-REASON-CODE": {
       "expect": "green",
       "greenSince": "2026-12-24",
-      "reason": "Judge sign orders return coded refusals and register ownerless upstream cells by code."
+      "reason": "Judge sign orders return coded refusals; the judge's round tells the repeated codes and no cell is made of them."
     }
   }
 }

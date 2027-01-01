@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-FD00E126453365ACF73AEA81-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Peer grants change actual graph API responses without changing graph YAML."
+    }
+  }
+}

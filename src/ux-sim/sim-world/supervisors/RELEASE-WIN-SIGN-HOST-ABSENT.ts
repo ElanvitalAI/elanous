@@ -16,6 +16,7 @@ import type { SimWorldScenario } from '../types.js';
 
 import { leasePolicy } from '../../../../scripts/release-loop/desktop-sign-lease.js';
 import { fixtureFeedKey } from '../../../../scripts/release-loop/desktop-win-feed-key.fixture.js';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'RELEASE-WIN-SIGN-HOST-ABSENT',
@@ -34,7 +35,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     writeFileSync(cut, commit);
     const steps = parse(readFileSync(join(import.meta.dir, '../../../../graphs/policies/release-desktop-steps.yaml'), 'utf8')).steps;
     const [mac, sign, stage, publish] = steps.map((step: { id: string }) => step.id);
-    const graph = parse(readFileSync(join(import.meta.dir, '../../../../graphs/release/release-loop.yaml'), 'utf8'));
+    const graph = readGraphFile(join(import.meta.dir, '../../../../graphs/release/release-loop.yaml'));
     const edge = (id: string) => graph.edges.find((e: { from: string }) => e.from === id)?.map;
     assert.equal(edge('verify')?.ok, mac, `expected verify.ok to reach ${mac}; observed ${edge('verify')?.ok}`);
     assert.equal(edge(mac)?.ok, sign, `expected ${mac}.ok to reach ${sign}; observed ${edge(mac)?.ok}`);

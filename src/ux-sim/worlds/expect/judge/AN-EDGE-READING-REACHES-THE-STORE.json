@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/AN-EDGE-READING-REACHES-THE-STORE": {
+      "expect": "green",
+      "greenSince": "AN-EDGE-READING-REACHES-THE-STORE",
+      "reason": "A reading with small gaps only is stored, its follow-up cell passes the real board, and the judge signs the cell."
+    }
+  }
+}

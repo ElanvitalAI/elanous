@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63083-PROOF": {
+      "expect": "green",
+      "reason": "Late transcript words update the real card while microphone activity holds subsequent work.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

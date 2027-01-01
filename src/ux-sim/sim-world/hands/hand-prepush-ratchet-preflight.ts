@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runGitCli } from '../../../git-fs/git-cli.js';
+import { DEFAULT_HOSTS } from '../../../kit/resource-facts/defaults.js';
 import type { SimWorldScenario } from '../types.js';
 
 interface CliResult {
@@ -98,8 +99,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     title: 'Hand push path runs ratchet-preflight on working tree and blocks push on hardcoded host, model, or resource literals',
     async run(ctx) {
       // Construct literals dynamically so SimWorld source itself stays ratchet-clean.
-      const badHostLiteral = ['m', 'b', 'a'].join('');
-      const badHostWorkingTreeLiteral = ['ms', 'b1'].join('');
+      // The refusal knows the machines the registry knows (#48018), and this universe has no ledger, so the names come from the registry's seed.
+      const [badHostLiteral, badHostWorkingTreeLiteral] = DEFAULT_HOSTS.map(h => h.host);
       const badModelLiteral = ['claude', 'opus', '4', '6'].join('-');
       const badResourceLiteral = ['/elanous', 'hq/runs'].join('-');
 

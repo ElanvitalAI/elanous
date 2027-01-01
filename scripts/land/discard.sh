@@ -17,7 +17,7 @@ discard() {
       rm -rf -- "$discard_path" 2>/dev/null || { [ -L "$discard_path" ] || find -P "$discard_path" -type d -exec chmod u+rwx {} \; 2>/dev/null; rm -rf -- "$discard_path"; }
     fi
   done
-  ELN_DISCARD_HOME="$discard_home" nohup nice -n 19 sh -c '
+  discard_work='
     H=$ELN_DISCARD_HOME tries=0 waited=0
     # A check that is unpacking a repository or installing parts goes first. Five minutes in all, so old folders never pile up for long.
     after_unpacking() {
@@ -48,5 +48,13 @@ discard() {
         done
       done
     done
-    rm -rf "$H/lock"' eln-discard-worker </dev/null >/dev/null 2>&1 &
+    rm -rf "$H/lock"'
+  # THE-DELETER-OUTLIVES-THE-CHECK: a check runs in a scope of its own, and its box stops that scope with everything in it (check-box.sh). The deleter
+  # was in there: 01-01 on 12 of 25 servers its lock named a dead process and up to 11 GB waited. So the user's service manager starts it, outside the check.
+  # The text goes as a value: systemd reads `$$` and `${…}` in a command itself. Where there is no such manager it starts as before.
+  if [ -e "${ELN_BOX_ROOT:-}/var/lib/systemd/linger/$(id -un)" ] && XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" systemd-run --user --quiet --collect \
+    --unit="eln-discard-$$-$(date +%s)" -p Nice=19 --setenv=PATH="$PATH" --setenv=HOME="$HOME" --setenv=ELN_DISCARD_HOME="$discard_home" \
+    --setenv=ELN_DISCARD_WORK="$discard_work" -- sh -c 'exec sh -c "$ELN_DISCARD_WORK" eln-discard-worker' </dev/null >/dev/null 2>&1; then :
+  else ELN_DISCARD_HOME="$discard_home" nohup nice -n 19 sh -c "$discard_work" eln-discard-worker </dev/null >/dev/null 2>&1 &
+  fi
 }

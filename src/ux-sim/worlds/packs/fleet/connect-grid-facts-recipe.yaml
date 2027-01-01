@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: CONNECT-GRID-FACTS-RECIPE
+    module: src/ux-sim/sim-world/fleet/connect-grid-facts-recipe.ts

@@ -40,6 +40,7 @@ describe('daemon prompt tool result forwarding', () => {
     });
     const seen: Record<string, unknown>[] = [];
     await runDaemonPromptTurn({
+      nobodyToAsk: false,
       history: new DaemonSessionHistory(),
       request: request('present'),
       onToolResultMeta: (info) => seen.push(info),
@@ -58,6 +59,7 @@ describe('daemon prompt tool result forwarding', () => {
     });
     const seen: Record<string, unknown>[] = [];
     await runDaemonPromptTurn({
+      nobodyToAsk: false,
       history: new DaemonSessionHistory(),
       request: request('absent'),
       onToolResultMeta: (info) => seen.push(info),

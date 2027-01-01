@@ -97,3 +97,17 @@ test.each([
 ])('brain selection respects command and argument boundaries: $args', ({ args, named }) => {
   expect(harnessAskNamesABrain(['bun', 'elanous', ...args])).toBe(named);
 });
+
+test('explicit --real-llm on ask/chat/agent keeps real mode when allowExplicitRealCli is set', () => {
+  for (const cmd of ['ask', 'chat', 'agent']) {
+    process.argv = ['bun', 'elanous', cmd, '--real-llm', 'say ok'];
+    Reflect.deleteProperty(process.env, 'ELANOUS_LLM_MODE');
+    expect(applyLlmModeFlagFromArgv(true, true)).toBe('real');
+    expect(process.env.ELANOUS_LLM_MODE).toBe('real');
+    expect(process.argv).toEqual(['bun', 'elanous', cmd, 'say ok']);
+  }
+  process.argv = ['bun', 'elanous', 'dev', '--real-llm'];
+  expect(applyLlmModeFlagFromArgv(true, true)).toBe('fake');
+  process.argv = ['bun', 'elanous', 'harness', 'ask', 'GOAL.md', '--real-llm'];
+  expect(applyLlmModeFlagFromArgv(true, true)).toBe('fake');
+});

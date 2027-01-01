@@ -52,6 +52,8 @@ export interface HostFact {
   readonly memAvailGb?: number | null;
   /** Why the health is what it is (ledger reason / policy note). */
   readonly note: string | null;
+  /** Active maintenance from the registry owner, including indefinite exclusions. */
+  readonly maintenance?: { readonly phase: 'draining' | 'maintenance'; readonly reason: string | null; readonly windowEnd: string | null };
   /** SPOT-IMPLEMENT-ROLE: a disposable worker the cloud may take back (the guardian's spot row) · absent = permanent. Callers that
    *  place work with credentials read this fact — never a host-name pattern (a spot host gets no copied codex login). */
   readonly preemptible?: boolean;

@@ -97,11 +97,11 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     screen: '⟳ 재기동 필요\n› ',
   }));
   w.relaunchEvents = [
-    { seat: 'HAND-02', sessionId: 'sess-HAND-02', pid: 4000, atMs: atMin(-161), eventId: 'ev-1', outcome: 'starting' },
-    { seat: 'HAND-02', sessionId: 'sess-HAND-02', pid: 4000, atMs: atMin(50), eventId: 'ev-2', outcome: 'starting' },
-    { seat: 'HAND-04', sessionId: 'sess-HAND-04', pid: 4001, atMs: atMin(50), eventId: 'ev-3', outcome: 'starting' },
-    { seat: 'HAND-05', sessionId: 'sess-HAND-05', pid: 4002, atMs: atMin(50), eventId: 'ev-4', outcome: 'starting' },
-    { seat: 'HAND-06', sessionId: 'sess-HAND-06', pid: 4003, atMs: atMin(50), eventId: 'ev-5', outcome: 'starting' },
+    { seat: 'HAND-02', sessionId: 'sess-HAND-02', pid: 4000, atMs: atMin(-161), eventId: 'ev-1', outcome: 'success' },
+    { seat: 'HAND-02', sessionId: 'sess-HAND-02', pid: 4000, atMs: atMin(50), eventId: 'ev-2', outcome: 'success' },
+    { seat: 'HAND-04', sessionId: 'sess-HAND-04', pid: 4001, atMs: atMin(50), eventId: 'ev-3', outcome: 'success' },
+    { seat: 'HAND-05', sessionId: 'sess-HAND-05', pid: 4002, atMs: atMin(50), eventId: 'ev-4', outcome: 'success' },
+    { seat: 'HAND-06', sessionId: 'sess-HAND-06', pid: 4003, atMs: atMin(50), eventId: 'ev-5', outcome: 'success' },
   ];
 
   const rFresh = (await supervisorTick(card, body, ports, new Date(atMin(60)))).report;

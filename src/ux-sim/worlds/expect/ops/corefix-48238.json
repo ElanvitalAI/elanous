@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/COREFIX-48238": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Build failures retry on the next host, recover, and retain install output."
+    }
+  }
+}

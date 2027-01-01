@@ -16,6 +16,7 @@ export function matchesExpectation(expect: Expectation | undefined, seen: unknow
     if (!record(observation)) return false;
     if (!Object.entries(expect.visible).every(([key, value]) => observation[key] === value)) return false;
   }
+  if (expect.text !== undefined && (observation.text ?? raw.text) !== expect.text) return false;
   // Words asked for without naming an element are looked for on the whole page, not in the thing that was just pressed.
   if (expect.contains !== undefined && !String((expect.visible ? observation.text : undefined) ?? raw.text ?? '').includes(String(expect.contains))) return false;
   if (expect.not_empty === true) {

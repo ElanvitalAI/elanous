@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65565-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The release CLI and graph runner retain the packed service route alongside main's fail notices.",
+      "productFiles": ["graphs/release/release-loop.yaml"]
+    }
+  }
+}

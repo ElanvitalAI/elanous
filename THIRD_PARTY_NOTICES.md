@@ -152,4 +152,5 @@ Development-only dependencies are not included in this direct-runtime measuremen
 - **License:** SIL Open Font License 1.1 (OFL-1.1). Unmodified font and complete
   license are bundled beside each other in `apps/pwa/src/app/fonts/` as
   `PretendardVariable.woff2` and `Pretendard-LICENSE.txt`.
-- Korean-only CSS ranges select this local asset; no runtime dependency or CDN request.
+- The app loads the same font in the author's own 92 pieces (`dist/web/variable/woff2-dynamic-subset/`, unmodified), in `pieces/` beside it;
+  `pretendard-pieces.css` holds the author's ranges. No runtime dependency or CDN request.

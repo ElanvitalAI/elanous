@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-8D2607E41B9534E5C966-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The original snapshot proof remains green and duplicate condition answers remain unmeasured.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

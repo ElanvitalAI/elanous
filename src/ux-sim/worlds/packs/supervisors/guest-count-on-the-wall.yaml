@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GUEST-COUNT-ON-THE-WALL
+    module: src/ux-sim/sim-world/supervisors/guest-count-on-the-wall.ts

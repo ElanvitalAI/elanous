@@ -147,7 +147,7 @@ describe('scripts/install.ps1', () => {
     expect(source).not.toContain("SetEnvironmentVariable('Path'");
     expect(source).toContain('ELANOUS_INSTALL_PREFIX');
     expect(source).toContain('Push-Location $repoRoot');
-    expect(source).toContain(".Replace(\"'\", \"''\")");
+    expect(source).toContain(`(Join-Path $Prefix 'bin') -replace "['\\u2018-\\u201b]", '$0$0'`);
     expect(source).toContain("node_modules\\elanous\\bin\\elanous.mjs");
     expect(source).not.toContain('node_modules\\.bin\\elanous.cmd');
     expect(source).toContain('installed elanous entrypoint missing');

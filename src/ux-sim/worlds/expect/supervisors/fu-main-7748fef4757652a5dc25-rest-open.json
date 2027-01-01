@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-7748FEF4757652A5DC25-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Historical simulation data is distinct from executable legacy self-implement paths."
+    }
+  }
+}

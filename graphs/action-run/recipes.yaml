@@ -1,0 +1,3 @@
+# No `irreversible: false` here: such an action is always asked as one that cannot be taken back, so the phone wants its person's finger.
+ask:
+  approval: '{{input.question}}'

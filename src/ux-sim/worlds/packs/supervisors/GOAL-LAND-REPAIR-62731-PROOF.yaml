@@ -1,0 +1,15 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-LAND-REPAIR-62731-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-LAND-REPAIR-62731-PROOF.ts
+name: Room preview and automatic cleanup repair
+claims:
+  - id: C1
+    text: Preview lists rotate without blocking measurement and short servers clean concurrently when authorized.
+edges:
+  - id: E1
+    text: Interrupted previews preserve readings and do not repeatedly choose the same server.
+universe:
+  - id: U1
+    text: Run real room and cleanup functions against synthetic hosts and transport.

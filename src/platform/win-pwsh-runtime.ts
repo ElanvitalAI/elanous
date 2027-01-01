@@ -20,6 +20,7 @@ import { join, win32 } from 'node:path';
 import profiles from '../../graphs/policies/shell-profiles.yaml';
 import lockYaml from '../../graphs/policies/win-pwsh-runtime.lock.yaml';
 import { legacyPowerShell, refuseBundledPowerShell, spawnWindowsPowerShell } from './win-powershell-child.cjs';
+import { psQuote } from './ps-quote.js';
 import { tarPlace } from './tar-place.js';
 
 export const PWSH_RUNTIME_LOCK_PATH = 'graphs/policies/win-pwsh-runtime.lock.yaml';
@@ -354,7 +355,6 @@ export function installPwshRuntime(deps: PwshRuntimeDeps): PwshRuntimeInstallRes
 type Run = (file: string, args: string[], opts: import('node:child_process').SpawnSyncOptionsWithStringEncoding) =>
   { status: number | null; stdout?: string; stderr?: string; error?: Error };
 
-const psQuote = (s: string) => `'${s.replace(/['‘’‚‛]/g, '$&$&')}'`;
 const encoded = (script: string) => Buffer.from(script, 'utf16le').toString('base64');
 
 /** One Windows PowerShell 5.1 bootstrap child through the shared door (full path · -NoProfile · PSModulePath cleared). */

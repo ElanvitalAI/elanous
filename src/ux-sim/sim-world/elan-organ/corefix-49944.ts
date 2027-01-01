@@ -36,7 +36,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       throw new Error(`Unexpected request: ${path}`);
     });
     try {
-      await page.act(() => (page.doc.querySelector('[aria-label="subagents"] button') as HTMLButtonElement).click());
+      await page.act(() => (page.doc.querySelector('[aria-label="Helpers"] button') as HTMLButtonElement).click());
       await page.settle();
       const panel = page.doc.querySelector('[data-capsule-detail]');
       const shown = panel?.textContent ?? '';

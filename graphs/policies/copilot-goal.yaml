@@ -50,7 +50,7 @@ clarify:
   # `work_words` holds for both: the result has to be kept, sent, changed or repeated, so it is work. The two lists after it name what is
   # work for the one kind only. An English word is matched whole (also with -s), a Korean one anywhere in the line.
   work_words: [저장, 파일로, 문서로, 문서에, 폴더, 보내, 전송, 메일로, 올려, 업로드, 게시해, 게시하, 공유해, 공유하, 고쳐, 수정해, 수정하, 지워, 삭제해, 삭제하, 자동으로, 자동화, 매일, 매주, 매월, 매달, 아침마다, save, send, upload, publish, delete, folder, every, daily, weekly, monthly]
-  drawn_nouns: [표, 시트, 그래프, 차트, 도표, 매출표, 시간표, 일정표, 가격표, 비교표, 계획표, 예산표, 성적표, 재고표, table, sheet, chart, graph]
+  drawn_nouns: [표, 계산기, 시트, 그래프, 차트, 도표, 매출표, 시간표, 일정표, 가격표, 비교표, 계획표, 예산표, 성적표, 재고표, table, sheet, chart, graph, calculator]
   drawn_work_nouns: [파일, 문서, 엑셀, 텔레그램, 슬랙, 카톡, 홈페이지, 사이트, 웹페이지, 앱, 프로그램, 게임, 코드, 대시보드, file, document, excel, xlsx, email, mail, post, share, telegram, slack, fix, update, site, website, app, program, code, dashboard]
   told_verbs: [요약, 설명, 비교, summarize, summarise, explain, compare]
   told_work_words: [만들, 만든, 작성, create, write, make, build]
@@ -63,6 +63,14 @@ clarify:
   # `web_work_words`: the page is a program that the person builds, or the order is repeated, so it stays work.
   web_words: [브라우저에서, 브라우저로, 웹사이트에서, 사이트에서, 사이트에 들어가, 사이트에 가서, in the browser, in a browser, on the website, on the web site]
   web_work_words: [고쳐, 수정해, 버그, 코드, 구현, 배포, 테스트, 자동으로, 자동화, 매일, 매주, 매월, 매달, 아침마다, 게임, 프로그램, fix, bug, code, implement, deploy, test, localhost, game, program, every, daily, weekly, monthly]
+  # A line that names or carries a drawing of Elanous Design and says to change it is done by the chat at once. A repeated order stays work.
+  drawing_words: [바꿔, 바꾸, 고쳐, 수정, 키워, 키우, 줄여, 줄이, 크게, 작게, 옮겨, 넣어, 빼, 지워, 굵게, 밝게, 어둡게, 다르게, change, make, move, add, remove, replace, bigger, smaller, larger, brighter, darker, bolder, resize, recolor, edit, fix, update]
+  # A line that asks for a new drawing of a screen is drawn in Elanous Design by the chat: a place or a kind of drawing, with a verb. A line
+  # that names one of `work` wants the product itself, a file or a repeated job, so it goes on as before.
+  new_drawing:
+    kinds: [디자인으로, 디자인에서, 디자인에, 시안, 목업, 와이어프레임, 화면 디자인, 앱 디자인, 화면 그려, 화면을 그려, 화면 좀 그려, 화면 하나 그려, 화면 하나만 그려, 화면도 그려, in design, mockup, mock-up, wireframe, screen design, app design, draft screen]
+    verbs: [그려, 그리, 만들, 디자인해, 짜, 뽑아, draw, sketch, make, create, design]
+    work: [pr, commit, github, repo, repository, branch, 커밋, 깃허브, 깃헙, 저장소, 브랜치, 코드, 구현, 배포, 개발, 파일, 보고서, 엑셀, 발표, 피그마, 매일, 매주, 매월, html, react, code, implement, deploy, build, file, report, figma, daily, weekly]
   # BOOTH-ASK-IS-A-CHAT-LINE: a line about a booth or a 3D thing is done in Pavilion by the chat; these other makings stay work.
   booth_words: [부스, 파빌리온, 아뜰리에, 3d 소품, 3d 모델, booth, pavilion, atelier]
   booth_work_words: [홈페이지, 웹사이트, 사이트, 보고서, 문서, 엑셀, 신청서, 계약서, 메일, 일정, 발표, 회의록, 안내문, 기획서, website, homepage, report, document, spreadsheet, email, schedule, presentation]

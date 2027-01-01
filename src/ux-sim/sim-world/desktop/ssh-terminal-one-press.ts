@@ -9,7 +9,7 @@ import type { SimWorldScenario } from '../types.js';
 import { simWorldFailure } from '../types.js';
 import { handleDesktopTerminalLaunchers, loadDesktopTerminalLaunchers, type DesktopTerminalLaunchersBody } from '../../../nexus/api/desktop-terminal-launchers-route.js';
 import { readSshHosts } from '../../../nexus/api/ssh-hosts.js';
-import { sshLauncher, sshLauncherStatuses, sshPickerHosts } from '../../../maturity/ssh-launchers.js';
+import { mergeSshHosts, sshLauncher, sshLauncherStatuses, sshPickerHosts, tailnetHosts } from '../../../maturity/ssh-launchers.js';
 import { launcherStartLine } from '../../../../apps/pwa/src/lib/terminal-pane-tree.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -22,8 +22,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       writeFileSync(join(home, '.ssh', 'config'), 'Include conf.d/*\nHost studio mini\n  HostName 10.0.0.9\n  User secret-user\n  IdentityFile ~/.ssh/private-key\nHost *\n  ServerAliveInterval 30\nHost github.com\n  User git\nHost -oProxyCommand=evil "a;b"\n');
       writeFileSync(join(home, '.ssh', 'conf.d', 'work'), 'Host build-box\n  HostName build.example\n');
       const tailnet = { Peer: { a: { DNSName: 'studio.tail.ts.net.', OS: 'macOS', Online: true }, b: { DNSName: 'mini.tail.ts.net.', OS: 'linux', Online: false }, c: { DNSName: 'phone.tail.ts.net.', OS: 'iOS', Online: true }, d: { DNSName: 'lab.tail.ts.net.', OS: 'linux', Online: true }, e: { DNSName: 'off.tail.ts.net.', OS: 'linux', Online: false } } };
+      const own = join(home, 'an install', 'stand-in');
       const ask = async (allowed: boolean, tailscale: () => Promise<unknown>) => handleDesktopTerminalLaunchers(new Request('http://x/v1/desktop/terminal-launchers'), {
-        authorize: () => allowed, policy: () => loadDesktopTerminalLaunchers(), which: (command) => command, agyOptions: { env: { PATH: '' }, homedir: home }, sshHosts: () => readSshHosts(home, tailscale),
+        elanous: () => own, authorize: () => allowed, policy: () => loadDesktopTerminalLaunchers(), which: (command) => command, agyOptions: { env: { PATH: '' }, homedir: home }, sshHosts: () => readSshHosts(home, tailscale),
       });
       const text = await (await ask(true, async () => tailnet)).text();
       const body = JSON.parse(text) as DesktopTerminalLaunchersBody;
@@ -32,6 +33,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const broken = JSON.parse(await (await ask(true, async () => { throw new Error('no tailscale'); })).text()) as DesktopTerminalLaunchersBody;
       const checks: [string, boolean][] = [
         ['config order, the tailnet word on each, then the tailnet computers that are on', names === 'studio:config:true mini:config:false build-box:config:null lab:tailnet:true'],
+        ['the computers people sit at stand first, servers a program named stand last', mergeSshHosts(['spot-12301054-e8ca', 'build-box', 'office'], tailnetHosts({ Peer: {
+          a: { DNSName: 'office.tail.ts.net.', OS: 'macOS', Online: false }, b: { DNSName: 'spot-12301055-aa.tail.ts.net.', OS: 'linux', Online: true }, c: { DNSName: 'desk.tail.ts.net.', OS: 'windows', Online: true } } })).map((host) => host.name).join() === 'office,desk,build-box,spot-12301054-e8ca,spot-12301055-aa'],
         ['no address, user or key file leaves', !/10\.0\.0\.9|secret-user|private-key|build\.example/.test(text)],
         ['without a tailnet the config still shows', bare.sshHosts.length === 3],
         ['a failing list never takes the agents away', broken.launchers.length > 0 && broken.sshHosts.length === 0],
@@ -49,13 +52,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         return line.endsWith('\r') ? readFileSync(log, 'utf8') : 'the line was not sent';
       };
       const els = typed('els:studio'), shell = typed('ssh:studio');
+      // The service says where its own elanous is: that one holds the terminal, and opens the screen again after a lost line.
+      const ownLog = join(home, 'own-argv');
+      mkdirSync(join(home, 'an install')); writeFileSync(own, `#!/bin/sh\nprintf '%s ' "$@" > '${ownLog}'\n`); chmodSync(own, 0o755);
+      const held = launcherStartLine(loadDesktopTerminalLaunchers(), 'els:studio', body.launchers) ?? '';
+      spawnSync('/bin/sh', ['-c', held.replace(/\r$/, '')], { env: { PATH: '/usr/bin:/bin', NODE_ENV: 'test' } });
+      checks.push(['els on another computer is held by the elanous of this one', readFileSync(ownLog, 'utf8') === 'side --on studio ']);
       // What the far computer does with that line: a home with els in its folder and a shell whose interactive start asks a question.
       const far = join(home, 'far');
       mkdirSync(join(far, '.local/share/elanous/bin'), { recursive: true });
       writeFileSync(join(far, '.local/share/elanous/bin/els'), '#!/bin/sh\nprintf "els came"\n');
       chmodSync(join(far, '.local/share/elanous/bin/els'), 0o755);
       writeFileSync(join(far, '.bashrc'), 'printf "Would you like to update? "; read answer\n');
-      const reached = spawnSync('/bin/sh', ['-c', els.split('\n')[2] ?? ''], { env: { HOME: far, SHELL: '/bin/bash', PATH: '/usr/bin:/bin' }, encoding: 'utf8' }).stdout;
+      const reached = spawnSync('/bin/sh', ['-c', els.split('\n')[2] ?? ''], { env: { HOME: far, SHELL: '/bin/bash', PATH: '/usr/bin:/bin', NODE_ENV: 'test' }, encoding: 'utf8' }).stdout;
       checks.push(['els really starts there, from its own folder, and no start-up question stands before it', reached === 'els came'], ['els runs in the login shell there, on a terminal', els === '-t\nstudio\nexec $SHELL -lc PATH=\\$HOME/.local/share/elanous/bin:\\$PATH\\;els\n'], ['the shell is a plain ssh', shell === 'studio\n']);
       for (const [name, ok] of checks) ctx.recorder.event('desktop.ssh-terminal.check', { name, ok });
       const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);

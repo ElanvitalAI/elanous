@@ -5,6 +5,7 @@ import { parse } from 'yaml';
 import { Database } from 'bun:sqlite';
 import { simCli } from '../../in-process-cli.js';
 import { runFinanceRulesOnPaperChecks } from './finance-rules-on-paper.js';
+import { createKisVtsFixtureTransport, executeKisVtsOrder, loadKisVtsOrderPolicy } from '../../../domains/kis-vts-order-contract.js';
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -67,6 +68,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     expectEqual('daily-limit reopened flag', reopen1Out.result.reopened, true);
     expectEqual('daily-limit stopped flag after reopen', reopen1Out.result.stopped, false);
 
+    // Recheck the legacy complete hypothetical decision after the daily stop and reopen.
+    const postDay = await runCli({ rule, event: { id: `post-day-${ctx.seed}`, symbol: 'ABC', price: 90, day: day2 } });
+    const postDayResult = JSON.parse(postDay.nodes.find(n => n.nodeId === entry)?.output ?? '{}').result;
+    const expectedDay = { matched: true, order: { eventId: `post-day-${ctx.seed}`, symbol: 'ABC', side: 'buy', quantity: 2, assumedPrice: 90, hypotheticalNotional: 180, status: 'hypothetical' }, replayed: false };
+    assert.deepEqual(postDayResult, expectedDay, `post-day decision: expected ${JSON.stringify(expectedDay)}, observed ${JSON.stringify(postDayResult)}`);
+
     // 2. Loss limit stops rules on cap and keeps them stopped until explicitly reopened.
     const l1 = await runCli({ rule, event: { id: `l1-${ctx.seed}`, symbol: 'ABC', price: 90, day: day2, loss: 100 }, limits: { lossLimit: 100 } });
     expectEqual('loss-limit first event status', l1.status, 'done');
@@ -79,9 +86,75 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const l3 = await runCli({ rule, event: { id: `l3-${ctx.seed}`, symbol: 'ABC', price: 90, day: '2026-12-27', loss: 10 }, limits: { lossLimit: 100 } });
     expectEqual('loss-limit post-reopen status', l3.status, 'done');
 
+    const postLossResult = JSON.parse(l3.nodes.find(n => n.nodeId === entry)?.output ?? '{}').result;
+    const expectedLoss = { matched: true, order: { eventId: `l3-${ctx.seed}`, symbol: 'ABC', side: 'buy', quantity: 2, assumedPrice: 90, hypotheticalNotional: 180, status: 'hypothetical' }, replayed: false };
+    assert.deepEqual(postLossResult, expectedLoss, `post-loss decision: expected ${JSON.stringify(expectedLoss)}, observed ${JSON.stringify(postLossResult)}`);
+    const skipped = await runCli({ rule, event: { id: `post-loss-skip-${ctx.seed}`, symbol: 'ABC', price: 101, day: '2026-12-27' } });
+    const skippedResult = JSON.parse(skipped.nodes.find(n => n.nodeId === entry)?.output ?? '{}').result;
+    const expectedSkipped = { matched: false, order: null, replayed: false };
+    assert.deepEqual(skippedResult, expectedSkipped, `post-loss skipped decision: expected ${JSON.stringify(expectedSkipped)}, observed ${JSON.stringify(skippedResult)}`);
+    const replay = await runCli({ rule, event: { id: `l3-${ctx.seed}`, symbol: 'ABC', price: 90, day: '2026-12-27', loss: 10 }, limits: { lossLimit: 100 } });
+    const replayResult = JSON.parse(replay.nodes.find(n => n.nodeId === entry)?.output ?? '{}').result;
+    expectEqual('post-loss duplicate event replay', replayResult.replayed, true);
+
     const ledger = new Database(join(ctx.universeRoot, 'finance/paper-rules.sqlite'), { readonly: true });
-    expectEqual('old plus E1 distinct decision count', (ledger.query('SELECT count(*) AS n FROM decisions').get() as { n: number }).n, 8);
+    expectEqual('old plus E1 distinct decision count', (ledger.query('SELECT count(*) AS n FROM decisions').get() as { n: number }).n, 10);
     ledger.close();
+
+    // Run each legacy promise again after each independently induced stop and reopen.
+    // New event IDs keep the old ledger intact and make the count independent of earlier runs.
+    const legacyAfter = async (phase: 'day' | 'loss', date: string, nextDate: string) => {
+      const id = (name: string) => `legacy-after-${phase}-${name}-${ctx.seed}`;
+      const input = (name: string, price: number, day = date) => ({ rule, event: { id: id(name), symbol: 'ABC', price, day } });
+      const result = (state: Awaited<ReturnType<typeof runCli>>) => JSON.parse(state.nodes.find(n => n.nodeId === entry)?.output ?? '{}').result;
+      const deep = (name: string, observed: unknown, expected: unknown) =>
+        assert.deepEqual(observed, expected, `${phase} ${name}: expected ${JSON.stringify(expected)}, observed ${JSON.stringify(observed)}`);
+      const cli = await runCli(input('cli', 90));
+      expectEqual(`${phase} legacy CLI status`, cli.status, 'done');
+      expectMatch(`${phase} legacy CLI hypothetical notional`, cli.nodes.find(n => n.nodeId === entry)?.output ?? '', /hypotheticalNotional.*180/);
+      const matched = await runCli(input('matched', 90));
+      expectEqual(`${phase} legacy matched status`, matched.status, 'done');
+      deep('legacy matched decision', result(matched), { matched: true, order: { eventId: id('matched'), symbol: 'ABC', side: 'buy', quantity: 2, assumedPrice: 90, hypotheticalNotional: 180, status: 'hypothetical' }, replayed: false });
+      const skipped = await runCli(input('skipped', 101));
+      deep('legacy skipped decision', result(skipped), { matched: false, order: null, replayed: false });
+      const replay = await runCli(input('matched', 90));
+      expectEqual(`${phase} legacy duplicate event replay`, result(replay).replayed, true);
+      const db = new Database(join(ctx.universeRoot, 'finance/paper-rules.sqlite'), { readonly: true });
+      try {
+        const row = db.query('SELECT count(*) AS n FROM decisions WHERE event_id IN (?, ?, ?)').get(id('cli'), id('matched'), id('skipped')) as { n: number };
+        expectEqual(`${phase} legacy distinct decision count`, row.n, 3);
+      } finally { db.close(); }
+      const policy = { ...loadKisVtsOrderPolicy(), openDecisionId: 'DEC-KIS-VTS-Q4-OPEN' };
+      const transport = createKisVtsFixtureTransport();
+      const order = { clientOrderId: 'event-1', symbol: '005930', side: 'buy' as const, quantity: 1, price: 100,
+        credentialRefs: ['cred:kis-vts.app_key', 'cred:kis-vts.app_secret', 'cred:kis-vts.account_no'] };
+      const invalidId = await executeKisVtsOrder({ ...order, clientOrderId: ' ' }, policy, transport);
+      const invalidSide = await executeKisVtsOrder({ ...order, side: 'unknown' as 'buy' }, policy, transport);
+      expectEqual(`${phase} legacy empty event identity refused`, invalidId.ok, false);
+      expectEqual(`${phase} legacy unknown side refused`, invalidSide.ok, false);
+      expectEqual(`${phase} legacy invalid paper submissions`, transport.submitted.length, 0);
+      // Use a fresh date for the one-order cap; previous matched orders must not affect it.
+      const dayLimit = await runCli({ ...input('limit', 90, nextDate), limits: { dailyOrderLimit: 1 } });
+      expectEqual(`${phase} legacy daily-limit first status`, dayLimit.status, 'done');
+      const dayBlocked = await runCli({ ...input('day-blocked', 90, nextDate), limits: { dailyOrderLimit: 1 } }, false);
+      expectEqual(`${phase} legacy daily-limit blocked status`, dayBlocked.status, 'failed');
+      const opened = await runCli({ action: 'reopen' });
+      expectEqual(`${phase} legacy explicit reopen status`, opened.status, 'done');
+      const lossLimit = await runCli({ rule, event: { id: id('loss'), symbol: 'ABC', price: 90, day: nextDate, loss: 100 }, limits: { lossLimit: 100 } });
+      expectEqual(`${phase} legacy post-reopen status`, lossLimit.status, 'done');
+      const lossBlocked = await runCli({ rule, event: { id: id('loss-blocked'), symbol: 'ABC', price: 90, day: nextDate, loss: 0 }, limits: { lossLimit: 100 } }, false);
+      expectEqual(`${phase} legacy loss-limit blocked status`, lossBlocked.status, 'failed');
+    };
+    // l3 already follows a loss limit and reopening; independently create a daily stop too.
+    const setupDay = await runCli({ rule, event: { id: `legacy-day-setup-${ctx.seed}`, symbol: 'ABC', price: 90, day: '2031-01-01' }, limits: { dailyOrderLimit: 1 } });
+    expectEqual('legacy day setup status', setupDay.status, 'done');
+    const setupDayBlocked = await runCli({ rule, event: { id: `legacy-day-blocked-${ctx.seed}`, symbol: 'ABC', price: 90, day: '2031-01-01' }, limits: { dailyOrderLimit: 1 } }, false);
+    expectEqual('legacy day setup blocked status', setupDayBlocked.status, 'failed');
+    expectEqual('legacy day setup reopen status', (await runCli({ action: 'reopen' })).status, 'done');
+    await legacyAfter('day', '2031-01-02', '2031-01-03');
+    // legacyAfter ends at a loss stop: reopen it and repeat every legacy promise.
+    expectEqual('legacy loss setup reopen status', (await runCli({ action: 'reopen' })).status, 'done');
+    await legacyAfter('loss', '2031-01-04', '2031-01-05');
 
     ctx.recorder.event('finance.paper-limits', { seed: ctx.seed, ok: true });
     return { ok: true };

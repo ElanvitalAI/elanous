@@ -11,25 +11,50 @@ import { buildMakeDocOutput, buildVerifyEnvelope, buildVerifyOutput, unpackMakeD
 const dir = new URL('../../graphs/units/verbs/', import.meta.url);
 
 test('verb unit YAML declares versioned contracts and all exits without invoking a runner', () => {
-  for (const file of ['make-doc.yaml', 'verify.yaml']) {
-    const source = readFileSync(new URL(file, dir), 'utf8');
-    expect(parseGraphTemplateYaml(source, file, fileURLToPath(new URL(file, dir))).errors).toEqual([]);
-  }
-  const makeDoc = parseGraphTemplateYaml(readFileSync(new URL('make-doc.yaml', dir), 'utf8'), 'make-doc.yaml', fileURLToPath(new URL('make-doc.yaml', dir))).template!;
+  for (const form of ['weave', 'old'] as const) {
+    const readForm = (file: string) => {
+      const url = new URL(file, dir);
+      const path = fileURLToPath(url);
+      const raw = readFileSync(url, 'utf8');
+      return { path, source: form === 'old' ? oldFormText(raw, path) : raw };
+    };
+    const sourceFor = (file: string) => readForm(file).source;
+    for (const file of ['make-doc.yaml', 'verify.yaml']) {
+    expect(parseGraphTemplateYaml(sourceFor(file), file, fileURLToPath(new URL(file, dir))).errors).toEqual([]);
+      const { path, source } = readForm(file);
+      expect(parseGraphTemplateYaml(source, file, path).errors).toEqual([]);
+    }
+    const makeDocFile = readForm('make-doc.yaml');
+    const makeDoc = parseGraphTemplateYaml(makeDocFile.source, 'make-doc.yaml', makeDocFile.path).template!;
   expect(makeDoc.graphId).toBe('verb-make-doc');
+    expect(makeDoc.graphId).toBe('verb-make-doc');
   expect(makeDoc.version).toBe(1);
+    expect(makeDoc.version).toBe(1);
   expect(makeDoc.unit?.inputs).toEqual(['ask', 'context', 'prior']);
+    expect(makeDoc.unit?.inputs).toEqual(['ask', 'context', 'prior']);
   expect(makeDoc.unit?.outputs).toEqual(['result', 'evidence']);
+    expect(makeDoc.unit?.outputs).toEqual(['result', 'evidence']);
   expect(makeDoc.unit?.exits).toEqual(['done', 'rework', 'needs-human', 'failed']);
+    expect(makeDoc.unit?.exits).toEqual(['done', 'rework', 'needs-human', 'failed']);
   expect(makeDoc.nodes.find(node => node.nodeId === 'failed')).toMatchObject({ kind: 'observe', recipe: 'cmd:make-doc-output' });
-  const verify = parseGraphTemplateYaml(readFileSync(new URL('verify.yaml', dir), 'utf8'), 'verify.yaml', fileURLToPath(new URL('verify.yaml', dir))).template!;
+    expect(makeDoc.nodes.find(node => node.nodeId === 'failed')).toMatchObject({ kind: 'observe', recipe: 'cmd:make-doc-output' });
+    const verifyFile = readForm('verify.yaml');
+    const verify = parseGraphTemplateYaml(verifyFile.source, 'verify.yaml', verifyFile.path).template!;
   expect(verify.graphId).toBe('verb-verify');
+    expect(verify.graphId).toBe('verb-verify');
   expect(verify.version).toBe(1);
+    expect(verify.version).toBe(1);
   expect(verify.unit?.inputs).toEqual(['ask', 'context', 'prior']);
+    expect(verify.unit?.inputs).toEqual(['ask', 'context', 'prior']);
   expect(verify.unit?.outputs).toEqual(['result', 'evidence']);
+    expect(verify.unit?.outputs).toEqual(['result', 'evidence']);
   expect(verify.unit?.exits).toEqual(['done', 'rework', 'needs-human', 'failed']);
+    expect(verify.unit?.exits).toEqual(['done', 'rework', 'needs-human', 'failed']);
   expect(verify.edges.find(edge => edge.from === 'review')?.map).toEqual({ pass: 'done', fail: 'rework-loop', rework: 'rework', 'needs-human': 'needs-human', failed: 'failed' });
+    expect(verify.edges.find(edge => edge.from === 'review')?.map).toEqual({ pass: 'done', fail: 'rework-loop', rework: 'rework', 'needs-human': 'needs-human', failed: 'failed' });
   expect(verify.nodes.find(node => node.nodeId === 'failed')).toMatchObject({ kind: 'observe', recipe: 'cmd:verify-output-failed' });
+    expect(verify.nodes.find(node => node.nodeId === 'failed')).toMatchObject({ kind: 'observe', recipe: 'cmd:verify-output-failed' });
+  }
 });
 
 test('make-doc envelope adapts context metadata and uses ask for a missing or blank goal', () => {
@@ -92,6 +117,7 @@ test('verify exit emits the shared result/evidence envelope and carries findings
 });
 
 test('MAKE-DOC-UNIT-EXIT-MISSING: research-report preserves the complete make-doc envelope and every terminal output', async () => {
+  for (const form of ['original', 'old'] as const) {
   const root = mkdtempSync(join(tmpdir(), 'research-report-envelope-'));
   const graph = join(root, 'research-report.yaml');
   const units = join(root, 'units');
@@ -102,13 +128,20 @@ test('MAKE-DOC-UNIT-EXIT-MISSING: research-report preserves the complete make-do
   const exits = ['done', 'rework', 'needs-human', 'failed'] as const;
 
   try {
+    const oldTextForRunner = (path: string) => {
+      const url = new URL(path, sourceRoot);
+      const file = fileURLToPath(url);
+      const original = readFileSync(file, 'utf8');
+      const source = form === 'old' ? oldFormText(original, file) : original;
+      return oldFormText(source, file);
+    };
     mkdirSync(units, { recursive: true });
     for (const unit of ['research', 'make-doc', 'verify']) {
-      writeFileSync(join(units, `verb-${unit}.yaml`), oldFormText(readFileSync(new URL(`graphs/units/verbs/${unit}.yaml`, sourceRoot), 'utf8'), fileURLToPath(new URL(`graphs/units/verbs/${unit}.yaml`, sourceRoot))));
+      writeFileSync(join(units, `verb-${unit}.yaml`), oldTextForRunner(`graphs/units/verbs/${unit}.yaml`));
     }
     writeFileSync(join(units, 'recipes.yaml'), readFileSync(new URL('graphs/units/verbs/recipes.yaml', sourceRoot), 'utf8'));
     writeFileSync(join(root, 'recipes.yaml'), '{}\n');
-    writeFileSync(graph, oldFormText(readFileSync(new URL('graphs/work/research-report.yaml', sourceRoot), 'utf8'), fileURLToPath(new URL('graphs/work/research-report.yaml', sourceRoot))));
+    writeFileSync(graph, oldTextForRunner('graphs/work/research-report.yaml'));
 
     const template = parseGraphTemplateYaml(readFileSync(graph, 'utf8'), graph).template!;
     for (const terminal of ['done', 'failed']) {
@@ -174,5 +207,6 @@ test('MAKE-DOC-UNIT-EXIT-MISSING: research-report preserves the complete make-do
     expect(exitMissing).toBe(0);
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
   }
 });

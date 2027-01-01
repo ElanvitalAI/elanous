@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINMAC-SIDE-STOP-OUTCOMES": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Checks side stop, completed outcomes, dependent work and independent Mac work through runBothHands."
+    }
+  }
+}

@@ -20,15 +20,19 @@ import { debug } from '../debug/log.js';
 import { keyFromCacheOrEnv } from '../config.js';
 import { StaticLeaseExpiredError } from '../secret/static-lease-consumer.js';
 import { quotaSignalDir } from '../budget/codex-reset-credit-state.js';
+import { GLM_MODEL, GLM_OPENROUTER_MODEL, GLM_PLAN_MODELS, glmOpenRouterId, glmPlanCredits } from '../kit/resource-facts/glm-model.js';
+import { glmVisionFact } from '../llm-vision-capability.js';
+import { repairBodyEffort } from '../kit/brain-door/body-effort.js';
 
 /** 코딩 엔드포인트(OpenAI 호환). FAQ: "API endpoint for other tools is `https://api.z.ai/api/coding/paas/v4`". */
 export const ZAI_CODING_PLAN_URL = 'https://api.z.ai/api/coding/paas/v4/chat/completions';
 /** 공식 사용량 조회(문서엔 없다 · 2026-10-11 실측 200 — ⓒ). 응답 `data.limits[]` = 5h·주 창. */
 export const ZAI_QUOTA_URL = 'https://api.z.ai/api/monitor/usage/quota/limit';
-export const ZAI_CODING_DEFAULT_MODEL = 'glm-5.3';
-export const ZAI_CODING_MODELS = ['glm-5.3', 'glm-5.3-flash'] as const;
+/** The plan's models are the catalog's (graphs/policies/llm/catalog.yaml): the route `glm` names the default. */
+export const ZAI_CODING_DEFAULT_MODEL = GLM_MODEL;
+export const ZAI_CODING_MODELS = GLM_PLAN_MODELS;
 /** 폴백 대상(사다리 `openrouter` balanced 와 같은 id). */
-export const ZAI_OPENROUTER_FALLBACK_MODEL = 'openrouter/z-ai/glm-5.3';
+export const ZAI_OPENROUTER_FALLBACK_MODEL = GLM_OPENROUTER_MODEL;
 export const ZAI_DEFAULT_MAX_CONCURRENT = 3;
 /** Max 한도(공식 조회가 되면 그 값이 이긴다). */
 export const ZAI_MAX_PLAN_LIMITS = { fiveHour: 28_000, weekly: 140_000 } as const;
@@ -95,21 +99,12 @@ export function zaiStandsBy(deps: ZaiKeyDeps = {}): boolean {
 
 // ── 크레딧 ──────────────────────────────────────────────
 
-const CREDIT_RATES: Record<'glm-5.3' | 'glm-5.3-flash', { input: number; cached: number; output: number }> = {
-  'glm-5.3': { input: 6.9, cached: 1.7, output: 24 },
-  'glm-5.3-flash': { input: 2.3, cached: 0.56, output: 8 },
-};
-
 /** 첨두 = 월–금 14:00–18:00 싱가포르 시각(UTC+8). 그 밖(주말 포함)은 비첨두 50%. */
 export function isZaiPeak(nowMs: number): boolean {
   const sg = new Date(nowMs + 8 * 60 * 60 * 1000);
   const day = sg.getUTCDay();
   const hour = sg.getUTCHours();
   return day >= 1 && day <= 5 && hour >= 14 && hour < 18;
-}
-
-export function zaiRateFamily(model: string): 'glm-5.3' | 'glm-5.3-flash' {
-  return /flash/i.test(model) ? 'glm-5.3-flash' : 'glm-5.3';
 }
 
 /** 크레딧 = (입력×in + 캐시입력×cached + 출력×out)/10,000 × (첨두 1 · 비첨두 0.5).
@@ -119,7 +114,7 @@ export function zaiCredits(
   usage: { input: number; cached: number; output: number },
   nowMs: number,
 ): number {
-  const r = CREDIT_RATES[zaiRateFamily(model)];
+  const r = glmPlanCredits(model);
   const base = (usage.input * r.input + usage.cached * r.cached + usage.output * r.output) / 10_000;
   // ⛔ 반올림하지 않는다 — 작은 호출이 0 으로 접혀 적산이 실제보다 낮아진다(반올림은 표시 때만).
   return base * (isZaiPeak(nowMs) ? 1 : 0.5);
@@ -226,10 +221,12 @@ export function isZaiCodingPlanUrl(url: string): boolean {
   try { return new URL(url).hostname === 'api.z.ai'; } catch { return false; }
 }
 
-/** VISION-CATALOG-BUILTIN (11-25) — 코딩 엔드포인트의 비전 모델. glm-5.3 은 text-only(OpenRouter input_modalities 실측 11-25),
- *  glm-5.3-flash 는 text+image+video. 이미지가 든 요청이 text-only 모델로 가면 비전 형제로 돌린다. */
+/** VISION-CATALOG-BUILTIN (11-25) — glm-5.4 와 glm-5.3-flash 는 이미지를 본다. 큰 모델 5.3 은 text-only 라, 그 모델로 온 이미지 요청만
+ *  비전 형제(flash)로 돌린다. 어느 모델이 보는지는 llm-vision-capability.ts 의 glmVisionFact 하나가 정한다. */
 export const ZAI_VISION_MODEL = 'glm-5.3-flash';
 export const ZAI_OPENROUTER_VISION_FALLBACK_MODEL = 'openrouter/z-ai/glm-5.3-flash';
+
+const seesPictures = (model: string): boolean => glmVisionFact(model.replace(/^openrouter\//, '')) === true;
 
 function zaiMessagesCarryImages(messages: readonly LLMMessage[]): boolean {
   for (const m of messages) {
@@ -522,18 +519,18 @@ export interface ZaiProviderDeps extends ZaiKeyDeps, ZaiLedgerDeps {
   readonly quotaSnapshot?: () => Extract<ZaiQuotaResult, { status: 'ok' }> | null;
 }
 
-/** 모델 id 정리 — `glm-5.3`·`glm-5.3-flash` 외에는 기본 모델로(코딩 엔드포인트가 모르는 id 를 보내 1211 을 맞지 않는다). */
+/** 모델 id 정리 — 플랜의 모델(ZAI_CODING_MODELS) 외에는 기본 모델로(코딩 엔드포인트가 모르는 id 를 보내 1211 을 맞지 않는다). */
 export function zaiWireModel(model: string | undefined): string {
   const m = (model ?? '').trim().toLowerCase().replace(/^z-ai\//, '').replace(/^openrouter\/z-ai\//, '');
-  return (ZAI_CODING_MODELS as readonly string[]).includes(m) ? m : ZAI_CODING_DEFAULT_MODEL;
+  return ZAI_CODING_MODELS.includes(m) ? m : ZAI_CODING_DEFAULT_MODEL;
 }
 
-/** 폴백 대상은 사양대로 «하나»(`openrouter/z-ai/glm-5.3`) — flash 호출도 같다. */
-function openRouterModelFor(_wireModel: string): string {
-  return ZAI_OPENROUTER_FALLBACK_MODEL;
+/** 폴백 대상 — 큰 GLM 은 «같은 모델»로(5.3 을 고른 사람은 5.3 · 값이 다르다) · 그 밖(flash)은 사양대로 기본 GLM. */
+function openRouterModelFor(wireModel: string): string {
+  return glmOpenRouterId(wireModel) ?? ZAI_OPENROUTER_FALLBACK_MODEL;
 }
 
-/** reasoningLevel → `reasoning_effort`(GLM-5.3 는 low·high·max 만). 설정이 없으면 싣지 않는다(서버 기본). */
+/** reasoningLevel → `reasoning_effort`(GLM 5.3·5.4 는 low·high·max 만). 설정이 없으면 싣지 않는다(서버 기본). */
 function zaiReasoningEffort(requested: LLMOpts['reasoningEffort'], level: UCLLMConfig['reasoningLevel']): 'low' | 'high' | 'max' | undefined {
   const v = requested ?? level;
   if (!v) return undefined;
@@ -561,7 +558,7 @@ export function makeZaiCodingPlanProvider(cfg: UCLLMConfig, deps: ZaiProviderDep
     }).makeOpenAICompatProvider;
     // ⛔ cfg.baseUrl 은 넘기지 않는다 — 코딩 엔드포인트가 이 경로의 정체성이다. 키는 Z.ai 키만(남의 cfg.apiKey 금지).
     return make('glm', model, ZAI_CODING_PLAN_URL, { provider: 'glm', model, apiKey: key, reasoningLevel: cfg.reasoningLevel } as UCLLMConfig, {
-      // GLM-5.3 은 thinking 이 «항상» 켜진다 — 기본 max_tokens 2048 이면 본문 전에 잘린다(OpenRouter 와 같은 처리).
+      // GLM 5.3·5.4 는 thinking 이 «항상» 켜진다 — 기본 max_tokens 2048 이면 본문 전에 잘린다(OpenRouter 와 같은 처리).
       omitMaxTokens: true,
       omitDefaultTemperature: true,
       ...(effort ? { extraBody: { reasoning_effort: effort } } : {}),
@@ -582,8 +579,8 @@ export function makeZaiCodingPlanProvider(cfg: UCLLMConfig, deps: ZaiProviderDep
     info: { code: number; limitKind: ZaiLimitKind; resetAt: number | null; phase: 'pre' | 'post' },
   ): AsyncGenerator<LLMStreamEvent, void, unknown> {
     const or = await openRouter();
-    // 폴백 대상은 사양대로 하나(glm-5.3) — 단, 이미지가 든 요청만은 text-only 로 보내지 않고 비전 형제로(11-25).
-    const orModel = zaiMessagesCarryImages(messages) ? ZAI_OPENROUTER_VISION_FALLBACK_MODEL : openRouterModelFor(wireModel);
+    // 이미지가 든 요청은 그림을 보는 큰 GLM 이면 그 모델로, 아니면(text-only · flash) 비전 형제로(11-25).
+    const orModel = zaiMessagesCarryImages(messages) && !seesPictures(glmOpenRouterId(wireModel) ?? '') ? ZAI_OPENROUTER_VISION_FALLBACK_MODEL : openRouterModelFor(wireModel);
     debug.log('zai.coding-plan', 'fallback', {
       code: info.code, limitKind: info.limitKind, resetAt: info.resetAt, phase: info.phase,
       model: wireModel, to: orModel, policy: settings.overage, openRouterKey: or !== null,
@@ -600,8 +597,8 @@ export function makeZaiCodingPlanProvider(cfg: UCLLMConfig, deps: ZaiProviderDep
     available: () => zaiCodingPlanAvailable(deps),
     async *streamChat(messages, opts = {}) {
       const requestedModel = zaiWireModel(opts.model || defaultModel);
-      // 이미지가 든 요청은 비전 모델로(glm-5.3 은 이미지를 못 본다) — 관측에 남긴다.
-      const wireModel = requestedModel !== ZAI_VISION_MODEL && zaiMessagesCarryImages(messages) ? ZAI_VISION_MODEL : requestedModel;
+      // 이미지를 못 보는 모델(glm-5.3)로 온 이미지 요청은 비전 모델로 — 관측에 남긴다.
+      const wireModel = !seesPictures(requestedModel) && zaiMessagesCarryImages(messages) ? ZAI_VISION_MODEL : requestedModel;
       if (wireModel !== requestedModel) {
         debug.log('zai.coding-plan', 'vision-reroute', { from: requestedModel, to: wireModel });
       }
@@ -628,10 +625,12 @@ export function makeZaiCodingPlanProvider(cfg: UCLLMConfig, deps: ZaiProviderDep
       let emitted = false;
       let usage: { input: number; cached: number; output: number } | null = null;
       try {
-        const effort = zaiReasoningEffort(opts.reasoningEffort, cfg.reasoningLevel);
+        const chosen = opts.reasoningEffort ?? cfg.reasoningLevel;
+        const effort = zaiReasoningEffort(opts.reasoningEffort, chosen ? cfg.reasoningLevel : repairBodyEffort(wireModel) as UCLLMConfig['reasoningLevel']);
         const provider = await compat(wireModel, effort);
         debug.log('zai.coding-plan', 'request', {
           model: wireModel, inFlight: gate.inFlight, maxConcurrent: settings.maxConcurrent, reasoningEffort: effort ?? null,
+          effortFrom: chosen ? 'chosen' : effort ? 'repair-body' : null,
         });
         try {
           for await (const ev of provider.streamChat!(messages, { ...opts, model: wireModel })) {

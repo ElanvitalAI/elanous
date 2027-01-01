@@ -14,15 +14,15 @@ afterEach(() => {
   while (temps.length) rmSync(temps.pop()!, { recursive: true, force: true });
 });
 
-describe('HAND-PLUGIN-SCOUT sim-world conformance', () => {
-  for (const seed of [1, 2, 3, 4, 5]) { // 출처: HAND-PLUGIN-SCOUT 5-seed sim requirement
+describe('HAND-PLUGIN-SCOUT-SUPERVISORS sim-world conformance', () => {
+  for (const seed of [1, 2, 3, 4, 5]) { // 출처: HAND-PLUGIN-SCOUT-SUPERVISORS 5-seed sim requirement
     test(`seed ${seed} passes on legacy and graph engines`, async () => {
       const runDir = mkdtempSync(join(tmpdir(), `sim-plugin-scout-s${seed}-`));
       temps.push(runDir);
       const out = await runSimWorldPackInProcess({
         world: 'supervisors',
         packRoot: PACK_ROOT,
-        only: 'HAND-PLUGIN-SCOUT',
+        only: 'HAND-PLUGIN-SCOUT-SUPERVISORS',
         seed,
         engine: 'both',
         expectFile: SHARD_EXPECT,
@@ -36,9 +36,9 @@ describe('HAND-PLUGIN-SCOUT sim-world conformance', () => {
     });
   }
 
-  test('HAND-PLUGIN-SCOUT is registered green in standalone pack & expect shard', () => {
-    expect(readFileSync(SHARD_YAML, 'utf8')).toContain('HAND-PLUGIN-SCOUT');
+  test('HAND-PLUGIN-SCOUT-SUPERVISORS is registered green in standalone pack & expect shard', () => {
+    expect(readFileSync(SHARD_YAML, 'utf8')).toContain('HAND-PLUGIN-SCOUT-SUPERVISORS');
     const exp = JSON.parse(readFileSync(SHARD_EXPECT, 'utf8')) as { entries: Record<string, { expect: string }> };
-    expect(exp.entries['supervisors/HAND-PLUGIN-SCOUT']?.expect).toBe('green');
+    expect(exp.entries['supervisors/HAND-PLUGIN-SCOUT-SUPERVISORS']?.expect).toBe('green');
   });
 });

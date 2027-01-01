@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-SIM-ELS-KEY-2-CLI-BOUNDARY": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "ELAN-SIM-ELS-KEY-2: els-cli help screen and boundary directions 1 and 2 pass."
+    }
+  }
+}

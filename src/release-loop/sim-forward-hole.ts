@@ -209,12 +209,13 @@ export function buildLiveDebtChecklistInput(
     ...(spec.owner ? { owner: spec.owner } : {}),
     priority: spec.priority ?? 'P1',
     predecessors: [spec.cellId],
-    refs: ['docs/conductor/RFC-hybrid-sim-real.md'],
     doneCriterion: `${spec.cellId}의 실물 경계(${spec.boundary})를 실물 출처(source=real)로 재판정해 ${debtId} 근거에 기록한다.`,
     body: [
       `H6 sim-forward hole debt for ${spec.cellId}.`,
       `Missing real boundary: ${spec.boundary} (${spec.missingReason}).`,
       `Filled by simulator device: ${spec.device}.`,
+      // In words, not as a checked reference: the installed copy carries no docs/, and the cell was refused there.
+      'Rule: docs/conductor/RFC-hybrid-sim-real.md §4 H6.',
       mixVector,
       provLine,
     ].join('\n'),

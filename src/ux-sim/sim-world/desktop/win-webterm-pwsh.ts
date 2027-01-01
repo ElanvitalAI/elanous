@@ -58,7 +58,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     async run(ctx) {
       const windows = { platform: 'win32', env: { PATH: 'C:\\Tools' } } as const;
       const fallback = openTab(windows, ['C:\\Tools\\powershell.exe']);
-      assert.deepEqual(fallback.argv, ['C:\\Tools\\powershell.exe', ...psArgs]);
+      assert.deepEqual(fallback.argv.slice(0, -1), ['C:\\Tools\\powershell.exe', ...psArgs.slice(0, -1)]);
+      assert.ok(fallback.argv.at(-1)!.startsWith(`${psArgs.at(-1)}; if (-not $env:PSExecutionPolicyPreference`), fallback.argv.at(-1));
       const git = openTab({ ...windows, shellPath: 'C:\\Git\\bin\\bash.exe' },
         ['C:\\Tools\\pwsh.exe', 'C:\\Git\\bin\\bash.exe']);
       assert.deepEqual(git.argv, ['C:\\Git\\bin\\bash.exe', '-i']);

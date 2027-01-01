@@ -17,6 +17,7 @@ test('a pasted key is told by its longest prefix', () => {
   expect(classifyKey('sk-or-v1-x', policy)?.id).toBe('openrouter');
   expect(classifyKey('sk-proj-x', policy)?.id).toBe('codex');
   expect(classifyKey('AIzaSyX', policy)?.id).toBe('agy');
+  expect(classifyKey('AQ.Ab8x', policy)?.id).toBe('agy'); // Gemini keys since 2026-05
   expect(classifyKey('xai-x', policy)?.id).toBe('grok');
   expect(classifyKey('f00d.feed', policy)).toBeNull();
 });

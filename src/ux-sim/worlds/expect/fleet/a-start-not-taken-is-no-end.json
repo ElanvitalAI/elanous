@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-START-NOT-TAKEN-IS-NO-END": {
+      "expect": "green",
+      "reason": "The shipped conductor keeps an asked goal whose start no server took, and offers it a server that only refused its start.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

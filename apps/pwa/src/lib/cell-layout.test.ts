@@ -2,7 +2,7 @@
 // so running shells reattach), the sidebar still reads the terminal cells as panes, another project's sidebar click lands
 // on that cell.
 import { expect, test } from 'bun:test';
-import { adoptOpenedTerminal, applyCellAttention, cellPaneStatuses, cellStatusView, mergeCellPaneStatuses, serialPoll, cellLayoutPolicy, CHAT_CELL_ID, loadCellState, paneLayoutFromCells, requestOpenTerminal, saveCellState, cellStateStorageKey, takeOpenRequest, type CellKind } from './cell-layout';
+import { adoptOpenedTerminal, applyCellAttention, cellPaneStatuses, cellStatusView, mergeCellPaneStatuses, serialPoll, cellLayoutPolicy, CHAT_CELL_ID, loadCellState, paneLayoutFromCells, readCellState, writeCellState, requestOpenTerminal, saveCellState, cellStateStorageKey, takeOpenRequest, type CellKind } from './cell-layout';
 import { initialPaneLayout, splitPane, chooseLauncher, type IdMint } from './terminal-pane-tree';
 
 const policy = cellLayoutPolicy();
@@ -114,4 +114,10 @@ test('status reads: one at a time — a slow older answer never lands after a ne
   expect(partial.get('split-a')).toEqual({ state: 'needs-reply', reason: 'screen: Choice [2]:' });
   expect(partial.get('split-b')?.state).toBe('idle');
   expect(mergeCellPaneStatuses(partial, cellPaneStatuses([{ terminalId: 'split-b', state: 'idle', reason: '' }]))).toBe(partial);
+});
+
+test('a tile that joined a terminal of a team still knows it after a restart; the others do not', () => {
+  const s0 = readCellState(null, policy, (kind) => kind);
+  const back = readCellState(writeCellState({ ...s0, cells: [...s0.cells, { id: 'm', kind: 'terminal' as const, terminalId: 'split-m', launcher: 'codex', joined: true }, { id: 'n', kind: 'terminal' as const, terminalId: 'split-n', launcher: 'codex', joined: false }] }), policy, (kind) => kind);
+  expect(back.cells.filter((one) => one.kind === 'terminal').map((one) => one.joined)).toEqual([true, undefined]);
 });

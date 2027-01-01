@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: LIVE-EYES-HEARD-FIRST
+    module: src/ux-sim/sim-world/desktop/LIVE-EYES-HEARD-FIRST.ts

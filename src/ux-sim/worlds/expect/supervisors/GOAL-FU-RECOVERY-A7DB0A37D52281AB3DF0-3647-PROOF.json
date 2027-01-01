@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-A7DB0A37D52281AB3DF0-3647-PROOF": {
+      "expect": "green",
+      "greenSince": "CASE-REPAIR-A7DB0A37-3647-1",
+      "reason": "The landed canary diagnostic reaches the bash node while failed and unfinished samples remain failures."
+    }
+  }
+}

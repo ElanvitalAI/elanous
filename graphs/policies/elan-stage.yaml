@@ -26,7 +26,7 @@ bodies:
     pod: Pod
     resident: In process
   # No body on the event: the brain route's scheme decides (marked derived on the badge, like the board's kind ✱).
-  # The KD driver starts each department Elan as an ACP session it spawns (a child harness).
+  # The demo driver starts each department Elan as an ACP session it spawns (a child harness).
   fromRoute:
     acp: child-harness
     subagent: subagent

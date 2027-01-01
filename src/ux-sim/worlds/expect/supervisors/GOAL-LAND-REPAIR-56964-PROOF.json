@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56964-PROOF": {
+      "expect": "green",
+      "reason": "The merged type room and environment pass; missing, stale, red and conflicting cases are refused before a same-head green receipt lands once in simulation.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

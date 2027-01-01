@@ -64,6 +64,9 @@ export function profileSitesWorld(universeRoot: string): BrowserFixture {
     async visit(req) {
       if (aside.failNext) { aside.failNext = false; throw Object.assign(new Error('aside repl exited 1'), { code: 'provider-error' }); }
       asideBoxes.push(box!.profile);
+      const destination = new URL(req.url);
+      // A fake site's sign-out response deletes only the cookie presented by this browser box.
+      if (destination.pathname === '/logout') jar(`aside:${box!.profile}`).delete(destination.hostname);
       const page = load(`aside:${box!.profile}`, req.url);
       return {
         url: page.final,

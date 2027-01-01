@@ -52,7 +52,7 @@ export interface CopilotTimelineRow {
   readonly direction: 'to' | 'from'; readonly kind: 'brief' | 'handoff' | 'steer' | 'progress' | 'tool' | 'reply'; readonly text: string;
 }
 export interface CopilotShelfItem { readonly seq: number; readonly at: string; readonly part: string; readonly body: CopilotBodyId; readonly artifact: CopilotArtifact }
-export interface CopilotAsk { readonly seq: number; readonly card: string | null; readonly questions: readonly string[]; readonly why: string }
+export interface CopilotAsk { readonly seq: number; readonly card: string | null; readonly questions: readonly string[]; readonly choices?: readonly (readonly string[])[]; readonly why: string }
 export interface CopilotNote { readonly seq: number; readonly kind: 'verify' | 'autopsy'; readonly text: string; readonly ok: boolean }
 
 export interface CopilotView {
@@ -132,7 +132,7 @@ export function copilotView(lines: readonly unknown[]): CopilotView {
     switch (e.type) {
       case 'goal': goal = { goal: e.goal, workdir: e.workdir, git: e.git, mode: e.mode }; break;
       case 'clarified': deliverable = e.deliverable; checks = [...e.doneWhen]; break;
-      case 'needs-you': asks.set(askKey(e.card, e.seq), { seq: e.seq, card: e.card, questions: e.questions, why: e.why }); break;
+      case 'needs-you': asks.set(askKey(e.card, e.seq), { seq: e.seq, card: e.card, questions: e.questions, ...(e.choices ? { choices: e.choices } : {}), why: e.why }); break;
       case 'answered': if (e.card) asks.delete(e.card); break;
       case 'plan':
         for (const p of e.parts) {

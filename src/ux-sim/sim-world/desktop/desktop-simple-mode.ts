@@ -74,25 +74,25 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       // 1 · a simple request: the chat only.
       {
         const answer = message([], { text: 'Paris is the capital of France.', finalTextStart: 0 });
-        const page = await renderPwa(STAGE, 'ElanStage', stageAnswer([], []), { project: 'p-shop', children: createElement(ChatMessageView, { message: answer, minimal: true }) }, { url: 'http://device/app/chat/', userAgent: DESKTOP_UA });
+        const page = await renderPwa(STAGE, 'ElanStage', stageAnswer([], []), { children: createElement(ChatMessageView, { message: answer, minimal: true }) }, { url: 'http://device/app/chat/', userAgent: DESKTOP_UA });
         pages.push(page);
         check('simple request: chat only — stage DOM 0 · Work switch line 0 · browser widget 0', {
-          answer: textOf(page.doc, '[data-elanous-message]'),
+          answer: textOf(page.doc, '[data-elanous-message] [data-chat-answer]'),
           stage: page.doc.querySelectorAll('[data-elanous-elan-stage],[data-elanous-stage-tile],[data-elanous-stage-shelf]').length,
           workLines: stageLines(),
           widget: page.doc.querySelectorAll('[data-elanous-browser-widget]').length,
         }, { answer: 'Paris is the capital of France.', stage: 0, workLines: 0, widget: 0 });
       }
 
-      // 2 · only a real organ of this project unfolds the stage (contrast).
+      // 2 · an organ that works changes nothing in the chat; only the press on its line («Show») opens the stage.
       {
         const events = readFileSync(join(REPO_ROOT, 'test/fixtures/organ-events/kd-real4.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { seq: number }).filter((l) => l.seq <= 50);
         const organs = [{ organ: 'kd-event-prep', project: 'kd-event-prep', title: null, gen: 2, lastSeq: 50, lastAt: '2026-12-03T15:58:12.716Z', dissolved: false }];
-        const other = await renderPwa(STAGE, 'ElanStage', stageAnswer(organs, events), { project: 'p-shop', children: createElement('p', null, 'chat') }, { url: 'http://device/app/chat/', userAgent: DESKTOP_UA });
+        const other = await renderPwa(STAGE, 'ElanStage', stageAnswer(organs, events), { children: createElement('p', null, 'chat') }, { url: 'http://device/app/chat/', userAgent: DESKTOP_UA });
         pages.push(other);
-        const own = await renderPwa(STAGE, 'ElanStage', stageAnswer(organs, events), { project: 'kd-event-prep', children: createElement('p', null, 'chat') }, { url: 'http://device/app/chat/', userAgent: DESKTOP_UA });
+        const own = await renderPwa(STAGE, 'ElanStage', stageAnswer(organs, events), { organ: 'kd-event-prep', children: createElement('p', null, 'chat') }, { url: 'http://device/app/chat/', userAgent: DESKTOP_UA });
         pages.push(own);
-        check('another project\'s organ leaves this chat simple; this project\'s organ unfolds the stage (+ one Work line)', {
+        check('an organ at work leaves the chat simple; the one that was opened unfolds the stage (+ one Work line)', {
           otherStage: other.doc.querySelectorAll('[data-elanous-elan-stage]').length,
           ownStage: own.doc.querySelectorAll('[data-elanous-elan-stage]').length,
           workLines: stageLines(),
@@ -121,12 +121,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         tool('s', 'desktop_browser_snapshot', 'done', 20_000, 58_000, {}, { url: 'https://shop.example/item', title: 'Item — Shop' })];
       {
         const page = await chatPage(message(done, { text: 'The item costs $12 (Item — Shop).', finalTextStart: 0 }));
-        check('after the turn: «Used browser · last step» · no Stop · capsule «Worked for 57s · 3 steps»', {
+        check('after the turn: «Used browser · last step» · no Stop · one small «What was done», with «Worked for 57s» inside', {
           live: page.doc.querySelector('[data-elanous-browser-widget]')?.getAttribute('data-live'),
           line: textOf(page.doc, '[data-elanous-browser-step]'),
           stop: page.doc.querySelectorAll('[data-elanous-action="browser-widget-stop"]').length,
-          worked: textOf(page.doc, 'summary'),
-        }, { live: 'false', line: 'Used browser · Read the page', stop: 0, worked: '▸Worked for 57s · 3 steps' });
+          work: textOf(page.doc, 'summary'),
+          worked: textOf(page.doc, '[data-elanous-worked-for]'),
+        }, { live: 'false', line: 'Used browser · Read the page', stop: 0, work: 'What was done', worked: 'Worked for 57s' });
 
         // 6 · a click on the widget is the one way the side browser opens.
         await page.act(() => { (page.doc.querySelector('[data-elanous-action="browser-widget-open"]') as HTMLElement).click(); });

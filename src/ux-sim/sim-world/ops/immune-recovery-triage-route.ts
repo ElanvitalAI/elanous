@@ -105,7 +105,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         // Close all three routed incidents with evidence and verify handoff cards are cleared.
         for (const route of routes) {
           const row = failures(root).find(f => f.ref === route.ref)!;
-          await closeFailure(row.id, 'test green synthetic-triage-route', root, now + retryDelayMs + 10);
+          let evidence = 'PR merged #1';
+          if (route.kind === 'loop') {
+            const receiptPath = join(root, `receipt-${route.ref}.json`);
+            writeJsonAtomic(receiptPath, {
+              graphId: route.ref,
+              status: 'done',
+              dryRun: false,
+              runId: `synthetic-${route.ref}-${ctx.seed}`,
+              startedAt: new Date(now + retryDelayMs + 3).toISOString(),
+              finishedAt: new Date(now + retryDelayMs + 4).toISOString(),
+            });
+            evidence = `test green ${receiptPath}`;
+          }
+          await closeFailure(row.id, evidence, root, now + retryDelayMs + 10);
           const remaining = store.list(route.expectedTo).length;
           assert.equal(remaining, 0, `Failure ${row.id} cards: expected 0, observed ${remaining}`);
         }

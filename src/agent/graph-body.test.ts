@@ -94,8 +94,24 @@ describe('the body graph runs through runGraph', () => {
     expect(r.text).toBe('[subagent incomplete · reason: same reply twice — no progress · continued 2x]\nPROGRESS a');
   });
 
-  test('the continue cap stops the body and says so', async () => {
-    const f = fake(['PROGRESS 1', 'PROGRESS 2', 'PROGRESS 3', 'PROGRESS 4'], { cap: 2 }); // 출처: #42281 literal small cap for the test
+  test('answers with work between them do not use up the continue cap', async () => {
+    const f = fake(['PROGRESS 1', 'PROGRESS 2', 'PROGRESS 3', 'PROGRESS 4', 'All done.'], { cap: 2, toolsPerStep: 1 }); // 출처: this test, a cap below the number of answers
+    const r = await runSubagentGraphBody(STRUCTURED, chooseSubagentBody(STRUCTURED, policy), policy, f.deps);
+    expect(f.steps()).toBe(5);
+    expect(r.text).toContain('All done.');
+  });
+
+  test('the same incomplete reply with tool calls between steps continues to completion', async () => {
+    const f = fake(['PROGRESS', 'PROGRESS', 'PROGRESS', 'All done.'], { cap: 2, toolsPerStep: 1 });
+    const r = await runSubagentGraphBody(STRUCTURED, chooseSubagentBody(STRUCTURED, policy), policy, f.deps);
+    expect(f.steps()).toBe(4);
+    expect(r.status).toBe('done');
+    expect(r.terminal).toBe('done');
+    expect(r.text).toBe('All done.');
+  });
+
+  test('the continue cap stops a body that answers without working, and says so', async () => {
+    const f = fake(['PROGRESS 1', 'PROGRESS 2', 'PROGRESS 3', 'PROGRESS 4'], { cap: 2, toolsPerStep: 0 }); // 출처: #42281 literal small cap for the test
     const r = await runSubagentGraphBody(STRUCTURED, chooseSubagentBody(STRUCTURED, policy), policy, f.deps);
     expect(f.steps()).toBe(3);
     expect(r.terminal).toBe('stopped');

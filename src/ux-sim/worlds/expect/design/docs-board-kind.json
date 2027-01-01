@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-BOARD-KIND": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The document-kind registry distinguishes .board.excalidraw from plain .excalidraw, supports board creation, and places boards in the 생각 lane before requirements on the map."
+    }
+  }
+}

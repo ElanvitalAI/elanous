@@ -10,7 +10,13 @@
 
 import { GhosttyTerminalCore, loadGhosttyRuntime, type GhosttyColor, type GhosttyRuntime, type GhosttySnapshot } from './core';
 import { encodeMouse, encodePaste, GhosttyKeyEncoder, halfOfAStop, imeKeyDisposition, IME_RETAIN_MS, plainSpaces, typedDelta, type MouseReportKind } from './input';
-import { emptyBelowPx, renderGhosttyFrame, renderGhosttyPreedit, type GhosttyCellMetrics } from './renderer';
+import type { TerminalLook } from '../../../../../../src/ghostty-look/look';
+import { canShowThrough, subscribeTerminalLook } from '../../../lib/terminal-look';
+import { standOnGlass } from '../../../lib/terminal-through';
+import { adjusted, colourOf } from './look-paint';
+import { createOsc52Scanner } from '../../../../../../src/els/pane-clipboard';
+import { OWN_ACTION_MS, PROGRAM_MENU_MS, PROGRAM_WORD_MS, drewMenu, framesAround, isApple, isCopyKey, isPasteKey, placesOf, wordAt, writeClipboard, type TerminalWord } from './clipboard';
+import { forgetLetterWidths, letterBaseline, emptyBelowPx, renderGhosttyFrame, renderGhosttyPreedit, type GhosttyCellMetrics } from './renderer';
 
 export interface GhosttyTerminalOptions {
   fontFamily?: string;
@@ -22,6 +28,8 @@ export interface GhosttyTerminalOptions {
   disableStdin?: boolean;
   cursorBlink?: boolean;
   scrollback?: number;
+  /** This look and no other (a preview). Without it the terminal wears the look the person chose for all of them. */
+  look?: TerminalLook | null;
   /** Test seam: a ready runtime instead of fetching /app/libghostty/ghostty-vt.wasm. */
   runtime?: Promise<GhosttyRuntime>;
 }
@@ -71,6 +79,9 @@ function trackingMode(core: GhosttyTerminalCore): MouseTrackingMode {
 
 interface Cell { readonly col: number; readonly row: number }
 
+const HOLD_MS = 450; // not-policy: how long a finger stays before it marks; phones use about half a second
+const HOLD_MOVE_PX = 8; // not-policy: a finger that stays still trembles this much
+
 export class GhosttyTerminal {
   cols: number;
   rows: number;
@@ -85,8 +96,10 @@ export class GhosttyTerminal {
   private pending: Array<string | Uint8Array> = [];
   private readonly dataListeners = new Set<(data: string) => void>();
   private readonly resizeListeners = new Set<(size: { cols: number; rows: number }) => void>();
-  private readonly fg: GhosttyColor;
-  private readonly bg: GhosttyColor;
+  private fg: GhosttyColor;
+  private bg: GhosttyColor;
+  private look: TerminalLook | null = null;
+  private focused = false;
   private metrics: GhosttyCellMetrics;
   private frame = 0;
   private disposed = false;
@@ -97,8 +110,26 @@ export class GhosttyTerminal {
   private keySent = false;
   /** The IME preedit ("ㅎ → 하 → 한" while composing), drawn over the cursor cell until the text commits. */
   private preedit = '';
-  private selection: { anchor: Cell; head: Cell } | null = null;
+  private selection: { anchor: Cell; head: Cell; word?: true } | null = null;
   private selecting = false;
+  /** The selected text when the hand let go: it stays selected as long as the screen still shows it. */
+  private marked = '';
+  private pressReported = false;
+  /** The word under a double click, until the button is up. */
+  private word: TerminalWord | null = null;
+  /** A drag the program got. els takes its own mark away at the release, so what it copied is marked here (`seen`) until the next click, key or change. */
+  private dragged: { readonly from: Cell; to: Cell } | null = null;
+  private seen: readonly TerminalWord[] | null = null;
+  private wordTimer: ReturnType<typeof setTimeout> | undefined;
+  private copies = createOsc52Scanner();
+  private readonly bytes = new TextDecoder();
+  private ownActionAt = Number.NEGATIVE_INFINITY;
+  /** A copy of a program the browser refused; the next ⌘C brings it. */
+  private refused = '';
+  private readonly copyListeners = new Set<() => void>();
+  private readonly menuListeners = new Set<(at: { x: number; y: number } | null) => void>();
+  /** A right press the program got: it may draw a menu of its own. */
+  private rightPress: { readonly cell: Cell; readonly frames: number; until: number; timer?: ReturnType<typeof setTimeout> } | null = null;
   private lastSnapshot: GhosttySnapshot | null = null;
   private mouseButtonDown = -1;
   private replies: string[] = [];
@@ -121,16 +152,32 @@ export class GhosttyTerminal {
     this.rows = Math.max(1, Math.floor(options.rows ?? 24));
     this.fg = parseHex(options.theme?.foreground, { r: 233, g: 227, b: 212 });
     this.bg = parseHex(options.theme?.background, { r: 13, g: 12, b: 8 });
-    this.metrics = { cellWidth: Math.ceil(fontSize * 0.6), cellHeight: Math.ceil(fontSize * 1.2), fontFamily: this.options.fontFamily, fontSize };
+    this.metrics = { cellWidth: Math.ceil(fontSize * 0.6), cellHeight: Math.ceil(fontSize * 1.2), fontFamily: this.options.fontFamily, fontSize, baseline: letterBaseline(Math.ceil(fontSize * 1.2), fontSize) };
+    const plain = { fg: this.fg, bg: this.bg, font: this.options.fontFamily };
+    const wear = (look: TerminalLook | null): void => {
+      const before = this.look;
+      if (look === before) return;
+      this.look = look;
+      this.fg = look ? colourOf(look.foreground) : plain.fg;
+      this.bg = look ? colourOf(look.background) : plain.bg;
+      this.options.fontFamily = look?.fontFamily.length ? [...look.fontFamily.map((name) => `"${name}"`), plain.font].join(', ') : plain.font;
+      this.lookToCore(before !== null);
+      this.remeasure();
+    };
+    if (options.look !== undefined) wear(options.look); else this.cleanups.push(subscribeTerminalLook(wear));
     this.ready = (options.runtime ?? loadGhosttyRuntime()).then((runtime) => {
       if (this.disposed) return;
       const core = new GhosttyTerminalCore(runtime, this.cols, this.rows);
       core.setDefaultColors(this.fg, this.bg);
       if (options.scrollback) core.setScrollback(options.scrollback);
       this.core = core;
+      this.lookToCore();
       this.keys = new GhosttyKeyEncoder(core);
       // Buffered output is history: queries in it were asked before this viewer existed, so they get no answer.
-      for (const chunk of this.pending.splice(0)) core.write(chunk);
+      const [first, ...rest] = this.pending.splice(0);
+      if (first === '\x1bc') core.resetAndWrite(''); // a reset before the library was there: the letters keep their columns
+      else if (first !== undefined) core.write(first);
+      for (const chunk of rest) core.write(chunk);
       // The terminal's own answers to queries (cursor report, DA, mode reports) go back as input, like any
       // terminal emulator. Surfaces whose PTY already has an answerer filter them (isXtermCapabilityResponse).
       // libghostty calls this from inside vt_write, so replies are queued and sent after the write returns.
@@ -197,22 +244,84 @@ export class GhosttyTerminal {
     // The textarea is invisible, so the composing text needs its own visible box (xterm's composition-view).
     host.append(canvas, textarea);
     parent.append(host);
+    this.cleanups.push(standOnGlass(host));
     this.element = host;
     this.screenElement = canvas;
     this.textarea = textarea;
     this.bindInput(host, canvas, textarea);
     this.remeasure();
-    const fonts = (doc as Document & { fonts?: { ready?: Promise<unknown> } }).fonts;
-    void fonts?.ready?.then(() => { if (!this.disposed) this.remeasure(); });
+    const fonts = (doc as Document & { fonts?: Partial<EventTarget> & { ready?: Promise<unknown> } }).fonts;
+    const arrived = (): void => { if (!this.disposed) this.remeasure(); };
+    void fonts?.ready?.then(arrived);
+    fonts?.addEventListener?.('loadingdone', arrived); // the bold letters come only when the first bold text asks for them
+    this.cleanups.push(() => fonts?.removeEventListener?.('loadingdone', arrived));
   }
 
   write(data: string | Uint8Array): void {
     if (this.disposed) return;
     if (!this.core) { this.pending.push(data); return; }
     this.core.write(data);
-    this.selection = null;
+    this.takeCopies(data);
     this.schedule();
     this.drainReplies();
+  }
+
+  /** OSC 52: a program (els, Claude Code, vim over ssh) copies its own selection. Only a write, only from the terminal the
+   *  person works in and right after an action of theirs. A program that asks what is in the clipboard gets no answer. */
+  private takeCopies(data: string | Uint8Array): void {
+    const texts = this.copies.feed(typeof data === 'string' ? data : this.bytes.decode(data, { stream: true }));
+    const text = texts.at(-1), field = this.textarea;
+    if (!text?.trim() || !field || this.options.disableStdin || performance.now() - this.ownActionAt > OWN_ACTION_MS) return;
+    const doc = field.ownerDocument;
+    if (doc.activeElement !== field || doc.hasFocus?.() === false) return;
+    clearTimeout(this.wordTimer);
+    this.copy(text);
+    const drag = this.dragged, core = this.core;
+    this.dragged = null;
+    if (!drag || !core) return;
+    const [first, last] = drag.from.row <= drag.to.row ? [drag.from, drag.to] : [drag.to, drag.from];
+    this.seen = placesOf(core.snapshot(), text, first.row, first.row === last.row ? Math.min(first.col, last.col) : first.col);
+  }
+
+  /** What a program copied and is marked here. */
+  get seenCopy(): string { return (this.seen ?? []).map((one) => one.text).join('\n'); }
+
+  private copy(text: string): void {
+    const doc = this.element?.ownerDocument;
+    if (!doc || !text.trim()) return;
+    this.refused = '';
+    void writeClipboard(doc, text).then((done) => {
+      if (this.disposed) return;
+      if (done) for (const listener of [...this.copyListeners]) listener(); else this.refused = text;
+    });
+  }
+
+  /** Something was put into the clipboard from here. */
+  onCopied(listener: () => void): Disposable {
+    this.copyListeners.add(listener);
+    return { dispose: () => { this.copyListeners.delete(listener); } };
+  }
+
+  /** The right-click menu: a place to show it at, or null: the program drew one of its own after all. */
+  onMenu(listener: (at: { x: number; y: number } | null) => void): Disposable {
+    this.menuListeners.add(listener);
+    return { dispose: () => { this.menuListeners.delete(listener); } };
+  }
+
+  copyText(text: string): void { this.copy(text); }
+
+  private markWord(word: TerminalWord): void {
+    this.selection = { anchor: { col: word.from, row: word.row }, head: { col: word.to, row: word.row }, word: true };
+    this.marked = this.getSelection();
+    this.schedule();
+  }
+
+  /** Everything the screen shows now. Copied at once, as a drag is: a screen that moves takes the mark away again. */
+  selectScreen(): void {
+    this.selection = { anchor: { col: 0, row: 0 }, head: { col: this.cols - 1, row: this.rows - 1 } };
+    this.marked = this.getSelection();
+    this.copy(this.marked);
+    this.schedule();
   }
 
   private drainReplies(): void {
@@ -228,9 +337,30 @@ export class GhosttyTerminal {
     // A replayed screen is history too — its queries are not answered again.
     this.muteReplies = true;
     try { this.core.resetAndWrite(data); } finally { this.muteReplies = false; }
-    this.core.setDefaultColors(this.fg, this.bg);
+    this.lookToCore();
+    this.copies = createOsc52Scanner();
     this.selection = null;
     this.schedule();
+  }
+
+  /** Hands the colours to the core: at the start, after a reset, and when the look changes. */
+  private lookToCore(hadLook = false): void {
+    const { core, look } = this;
+    if (!core) return;
+    core.setDefaultColors(this.fg, this.bg);
+    if (!look && !hadLook) return;
+    core.setLook(look && {
+      palette: Object.fromEntries(Object.entries(look.palette).map(([index, hex]) => [index, colourOf(hex)])),
+      cursor: look.cursorColor?.startsWith('#') ? colourOf(look.cursorColor) : null,
+      cursorShape: look.cursorShape,
+      bold: look.boldColor === null || look.boldColor === 'bright' ? look.boldColor : colourOf(look.boldColor),
+    });
+  }
+
+  /** left, top, and what both sides take together. */
+  private get padding(): { left: number; top: number; across: number; down: number } {
+    const [left, right] = this.look?.paddingX ?? [0, 0], [top, bottom] = this.look?.paddingY ?? [0, 0];
+    return { left, top, across: left + right, down: top + bottom };
   }
 
   onData(listener: (data: string) => void): Disposable {
@@ -247,9 +377,9 @@ export class GhosttyTerminal {
   fit(): void {
     const parent = this.element?.parentElement;
     if (!parent) return;
-    const width = parent.clientWidth;
-    const height = parent.clientHeight;
-    if (!(width > 0 && height > 0)) return;
+    if (!(parent.clientWidth > 0 && parent.clientHeight > 0)) return;
+    const width = parent.clientWidth - this.padding.across;
+    const height = parent.clientHeight - this.padding.down;
     this.resize(Math.max(2, Math.floor(width / this.metrics.cellWidth)), Math.max(1, Math.floor(height / this.metrics.cellHeight)));
   }
 
@@ -322,15 +452,24 @@ export class GhosttyTerminal {
   }
 
   private remeasure(): void {
+    forgetLetterWidths(); // a font that arrived later is wider or narrower than the one it stood in for
     const fontSize = this.options.fontSize;
     let cellWidth = Math.ceil(fontSize * 0.6);
+    let box: TextMetrics | undefined;
     const ctx = this.screenElement?.getContext?.('2d');
     if (ctx) {
       ctx.font = `${fontSize}px ${this.options.fontFamily}`;
-      const measured = ctx.measureText('M').width;
+      box = ctx.measureText('M');
+      const measured = box.width;
       if (measured > 0) cellWidth = Math.max(1, Math.round(measured * 100) / 100);
     }
-    this.metrics = { cellWidth, cellHeight: Math.ceil(fontSize * 1.2), fontFamily: this.options.fontFamily, fontSize };
+    let cellHeight = Math.ceil(fontSize * 1.2);
+    if (this.look) { // Ghostty's row is as high as the font's own box
+      if (box?.fontBoundingBoxAscent) cellHeight = Math.round(box.fontBoundingBoxAscent + box.fontBoundingBoxDescent);
+      cellHeight = adjusted(cellHeight, this.look.cellHeight);
+      cellWidth = adjusted(cellWidth, this.look.cellWidth);
+    }
+    this.metrics = { cellWidth, cellHeight, fontFamily: this.options.fontFamily, fontSize, baseline: letterBaseline(cellHeight, fontSize, box) };
     if (this.element?.parentElement) this.fit();
     this.sizeCanvas();
     this.schedule();
@@ -344,6 +483,8 @@ export class GhosttyTerminal {
     const height = this.rows * this.metrics.cellHeight;
     canvas.width = Math.ceil(width * dpr);
     canvas.height = Math.ceil(height * dpr);
+    canvas.style.left = `${this.padding.left}px`;
+    canvas.style.top = `${this.padding.top}px`;
     canvas.style.width = `${width}px`;
     canvas.style.height = `${height}px`;
   }
@@ -358,27 +499,42 @@ export class GhosttyTerminal {
     const core = this.core;
     const canvas = this.screenElement;
     const ctx = canvas?.getContext?.('2d');
-    if (!core || !canvas || !ctx) return;
+    if (!core || !canvas) return;
     const snap = core.snapshot();
     this.lastSnapshot = snap;
+    if (this.selection && !this.selecting && this.getSelection() !== this.marked) this.selection = null;
+    if (this.seen?.some((one) => placesOf(snap, one.text, one.row, one.from)?.[0]?.from !== one.from)) this.seen = null;
+    this.watchForMenu(snap);
+    if (!ctx) return;
     const dpr = canvas.width / Math.max(1, this.cols * this.metrics.cellWidth);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    renderGhosttyFrame(ctx, snap, this.metrics);
+    const marked = this.orderedSelection(), look = this.look,
+      // a wide letter is marked as a whole, in the look's colours too
+      sel = marked && { start: { row: marked.start.row, col: this.span(snap, marked, marked.start.row).from }, end: { row: marked.end.row, col: this.span(snap, marked, marked.end.row).to } }, opacity = look && canShowThrough() ? look.backgroundOpacity : 1;
+    renderGhosttyFrame(ctx, snap, this.metrics, look ? { look, selection: sel, focused: this.focused, opacity } : undefined);
+    if (look && this.element) { // the edge around the letters: the box behind has the look's colour, a program can have asked for another
+      const { r, g, b } = snap.background, same = r === this.bg.r && g === this.bg.g && b === this.bg.b;
+      this.element.style.background = same ? '' : `rgb(${r},${g},${b})`;
+    } else if (this.element?.style.background) this.element.style.background = '';
     renderGhosttyPreedit(ctx, snap, this.metrics, this.preedit);
     canvas.style.setProperty?.('--term-empty-below', `${emptyBelowPx(snap, this.metrics.cellHeight)}px`);
-    const sel = this.orderedSelection();
-    if (sel) {
+    if (sel && !look) {
       ctx.fillStyle = 'rgba(233,227,212,0.28)';
       for (let row = sel.start.row; row <= sel.end.row; row += 1) {
-        const from = row === sel.start.row ? sel.start.col : 0;
-        const to = row === sel.end.row ? sel.end.col : this.cols - 1;
+        const { from, to } = this.span(snap, sel, row);
         ctx.fillRect(from * this.metrics.cellWidth, row * this.metrics.cellHeight, (to - from + 1) * this.metrics.cellWidth, this.metrics.cellHeight);
       }
     }
+    if (this.seen) {
+      const { r, g, b } = snap.foreground;
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = `rgba(${r},${g},${b},0.28)`;
+      for (const one of this.seen) ctx.fillRect(one.from * this.metrics.cellWidth, one.row * this.metrics.cellHeight, (one.to - one.from + 1) * this.metrics.cellWidth, this.metrics.cellHeight);
+    }
     // Keep the hidden textarea at the cursor so the IME candidate window opens there.
     if (this.textarea && snap.cursorX >= 0 && snap.cursorY >= 0) {
-      this.textarea.style.left = `${snap.cursorX * this.metrics.cellWidth}px`;
-      this.textarea.style.top = `${snap.cursorY * this.metrics.cellHeight}px`;
+      this.textarea.style.left = `${this.padding.left + snap.cursorX * this.metrics.cellWidth}px`;
+      this.textarea.style.top = `${this.padding.top + snap.cursorY * this.metrics.cellHeight}px`;
     }
   }
 
@@ -398,9 +554,16 @@ export class GhosttyTerminal {
 
   private orderedSelection(): { start: Cell; end: Cell } | null {
     const s = this.selection;
-    if (!s || (s.anchor.col === s.head.col && s.anchor.row === s.head.row)) return null;
+    if (!s || (!s.word && s.anchor.col === s.head.col && s.anchor.row === s.head.row)) return null;
     const before = s.anchor.row < s.head.row || (s.anchor.row === s.head.row && s.anchor.col <= s.head.col);
     return before ? { start: s.anchor, end: s.head } : { start: s.head, end: s.anchor };
+  }
+
+  /** The selected columns of one row. A Hangul letter is two columns wide and is taken as a whole. */
+  private span(snap: GhosttySnapshot, sel: { start: Cell; end: Cell }, row: number): { from: number; to: number } {
+    const cells = snap.rowData[row]?.cells ?? [];
+    const from = row === sel.start.row ? sel.start.col : 0, to = row === sel.end.row ? sel.end.col : this.cols - 1;
+    return { from: cells[from]?.wide === 2 ? Math.max(0, from - 1) : from, to: cells[to]?.wide === 1 ? Math.min(this.cols - 1, to + 1) : to };
   }
 
   /** The selected text (rows joined by newlines, trailing blanks trimmed). */
@@ -411,8 +574,7 @@ export class GhosttyTerminal {
     const lines: string[] = [];
     for (let row = sel.start.row; row <= sel.end.row; row += 1) {
       const cells = snap.rowData[row]?.cells ?? [];
-      const from = row === sel.start.row ? sel.start.col : 0;
-      const to = row === sel.end.row ? sel.end.col : cells.length - 1;
+      const { from, to } = this.span(snap, sel, row);
       lines.push(cells.slice(from, to + 1).map((c) => (c.wide === 2 ? '' : c.text || ' ')).join('').trimEnd());
     }
     return lines.join('\n');
@@ -423,7 +585,7 @@ export class GhosttyTerminal {
     this.cleanups.push(() => target.removeEventListener(type, fn as EventListener, options));
   }
 
-  private mouseReport(kind: MouseReportKind, button: number, e: MouseEvent): boolean {
+  private mouseReport(kind: MouseReportKind, button: number, e: MouseEvent, ctrl = e.ctrlKey): boolean {
     const core = this.core;
     if (!core || this.options.disableStdin) return false;
     const mode = trackingMode(core);
@@ -432,8 +594,21 @@ export class GhosttyTerminal {
     if (kind === 'release' && mode === 'x10') return true;
     const cell = this.cellAt(e);
     if (!cell) return true;
-    this.emit(encodeMouse(kind, button, cell.col, cell.row, { shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey }, core.mode(1006)));
+    this.emit(encodeMouse(kind, button, cell.col, cell.row, { shift: e.shiftKey, alt: e.altKey, ctrl }, core.mode(1006)));
     return true;
+  }
+
+  private showMenu(at: { x: number; y: number } | null): void { for (const listener of [...this.menuListeners]) listener(at); }
+
+  /** After a right-click the program got: is there a menu of its own now? Then ours is not shown, or goes again. */
+  private watchForMenu(snap: GhosttySnapshot): void {
+    const press = this.rightPress;
+    if (!press) return;
+    if (performance.now() > press.until) { this.rightPress = null; return; }
+    if (!drewMenu(press.frames, framesAround(snap, press.cell.col, press.cell.row))) return;
+    clearTimeout(press.timer);
+    this.rightPress = null;
+    this.showMenu(null);
   }
 
   private bindInput(host: HTMLDivElement, canvas: HTMLCanvasElement, textarea: HTMLTextAreaElement): void {
@@ -455,13 +630,31 @@ export class GhosttyTerminal {
       held = now;
       if (bytes) this.emit(bytes);
     };
+    this.listen(textarea, 'focus', () => { this.focused = true; if (this.look) this.schedule(); });
     this.listen(textarea, 'blur', () => {
+      this.focused = false;
+      if (this.look) this.schedule();
       if (this.composing) clearAfterComposition = true;
       else forget();
     });
-    this.listen(host.ownerDocument.body, 'pointerdown', forget, { capture: true }); // a key-row button or a click moves the cursor
+    // The browser document has a body; a recording DOM or an early mount may not. Keep input usable in both.
+    const body = host.ownerDocument.body;
+    if (body) this.listen(body, 'pointerdown', forget, { capture: true }); // a key-row button or a click moves the cursor
+    const apple = isApple(host.ownerDocument);
     this.listen(textarea, 'keydown', (e) => {
       this.keySent = false;
+      this.ownActionAt = performance.now();
+      clearTimeout(this.wordTimer);
+      if (this.seen && !['Shift', 'Meta', 'Control', 'Alt'].includes(e.key) && !e.metaKey) { this.seen = null; this.schedule(); }
+      const marked = this.getSelection();
+      if (isCopyKey(e, apple, marked !== '')) {
+        // With nothing selected the clipboard keeps what a program copied a moment ago, and no ^C goes to it.
+        const text = marked || this.refused;
+        if (text) this.copy(text);
+        if (marked && !e.metaKey && !e.shiftKey) { this.selection = null; this.schedule(); } // the next Ctrl+C interrupts
+        e.preventDefault();
+        return;
+      }
       if (this.options.disableStdin) return;
       const ime = imeKeyDisposition(e, this.composing);
       if (ime === 'ime') return;
@@ -477,11 +670,8 @@ export class GhosttyTerminal {
         }
         clearAfterComposition = true;
       }
-      // ⌘C with a selection copies; other ⌘ shortcuts (paste, browser keys) stay with the browser.
-      if (e.metaKey && !e.ctrlKey) {
-        if (e.key.toLowerCase() === 'c' && this.orderedSelection()) { void navigator.clipboard?.writeText(this.getSelection()).catch(() => {}); e.preventDefault(); }
-        return;
-      }
+      // ⌘ shortcuts (paste, browser keys) stay with the browser, and so does paste with Ctrl.
+      if ((e.metaKey && !e.ctrlKey) || isPasteKey(e, apple)) return;
       const bytes = this.keys?.encode(e) ?? null;
       if (bytes) {
         e.preventDefault();
@@ -497,9 +687,9 @@ export class GhosttyTerminal {
       cancelPause();
       this.composing = true;
       this.committedPrefix = '';
-      compositionStart = textarea.value;
-      compositionSelectionStart = textarea.selectionStart;
-      compositionSelectionEnd = textarea.selectionEnd;
+      compositionStart = textarea.value || held;
+      compositionSelectionStart = typeof textarea.selectionStart === 'number' ? textarea.selectionStart : compositionStart.length;
+      compositionSelectionEnd = typeof textarea.selectionEnd === 'number' ? textarea.selectionEnd : compositionStart.length;
       compositionInputSeen = false;
       clearAfterComposition = false;
       this.showPreedit('');
@@ -510,7 +700,10 @@ export class GhosttyTerminal {
       this.showPreedit('');
       const text = afterPrefix(e.data ?? '', this.committedPrefix);
       if (!this.committedPrefix) {
-        const now = compositionInputSeen ? plainSpaces(textarea.value) : compositionStart.slice(0, compositionSelectionStart) + text + compositionStart.slice(compositionSelectionEnd);
+        const value = plainSpaces(textarea.value);
+        const now = compositionInputSeen && (value || !text)
+          ? value
+          : compositionStart.slice(0, compositionSelectionStart) + text + compositionStart.slice(compositionSelectionEnd);
         sendValue(now);
       } else if (text) {
         this.emit(text);
@@ -524,7 +717,9 @@ export class GhosttyTerminal {
       if (this.keySent) { forget(); return; }
       if (input.inputType === 'insertLineBreak') { this.emit('\r'); forget(); return; }
       if (input.inputType === 'insertFromPaste') { forget(); return; }
-      const now = plainSpaces(textarea.value);
+      let now = plainSpaces(textarea.value);
+      // InputEvent.data is the only value available in a recording DOM that does not emulate textarea.value.
+      if (input.inputType === 'insertText' && now === held && input.data) now = plainSpaces(held + input.data);
       if (halfOfAStop(input.inputType, held, now)) return;
       const before = held;
       sendValue(now);
@@ -536,32 +731,81 @@ export class GhosttyTerminal {
       e.preventDefault();
       if (text) this.emit(encodePaste(text, this.core?.mode(2004) ?? false));
     });
+    const doc = host.ownerDocument;
+    const addDocumentListener = (type: 'mousemove' | 'mouseup', listener: (event: MouseEvent) => void): void => {
+      if (typeof doc.addEventListener === 'function') doc.addEventListener(type, listener, true);
+    };
+    const removeDocumentListener = (type: 'mousemove' | 'mouseup', listener: (event: MouseEvent) => void): void => {
+      if (typeof doc.removeEventListener === 'function') doc.removeEventListener(type, listener, true);
+    };
+    const drag = (e: MouseEvent): void => {
+      if (e.isTrusted && e.buttons === 0) { letGo(e); return; } // the button came up where the page could not see it
+      if (this.pressReported) { this.mouseReport('motion', this.mouseButtonDown, e); return; }
+      if (this.word) return;
+      const cell = this.selecting && this.selection ? this.cellAt(e) : null;
+      if (cell) { this.selection = { anchor: this.selection!.anchor, head: cell }; this.schedule(); }
+    };
+    const letGo = (e: MouseEvent): void => {
+      removeDocumentListener('mousemove', drag);
+      removeDocumentListener('mouseup', letGo);
+      const button = this.mouseButtonDown;
+      if (button < 0) return;
+      const word = this.word;
+      this.mouseButtonDown = -1;
+      this.word = null;
+      this.ownActionAt = performance.now();
+      if (this.pressReported) {
+        this.mouseReport('release', button, e, button === e.button && e.ctrlKey);
+        const to = button === 0 ? this.cellAt(e) : null;
+        if (this.dragged && to && (to.col !== this.dragged.from.col || to.row !== this.dragged.from.row)) this.dragged.to = to; else this.dragged = null;
+        // els marks no words. The word must still be there: a double click may have opened something.
+        if (word) this.wordTimer = setTimeout(() => { // wait-reason: the program that got the double click may copy the word itself
+          const now = this.core && wordAt(this.core.snapshot(), { col: word.from, row: word.row });
+          if (now?.text === word.text && !this.disposed) { this.markWord(word); this.copy(word.text); }
+        }, PROGRAM_WORD_MS);
+        return;
+      }
+      if (word) { this.copy(word.text); return; }
+      if (!this.selecting) return;
+      this.selecting = false;
+      this.marked = this.getSelection();
+      if (this.marked) this.copy(this.marked);
+    };
+    this.cleanups.push(() => { removeDocumentListener('mousemove', drag); removeDocumentListener('mouseup', letGo); clearTimeout(this.rightPress?.timer); clearTimeout(this.wordTimer); });
     this.listen(host, 'mousedown', (e) => {
       if (!this.options.disableStdin) e.preventDefault();
       this.focus();
-      this.mouseButtonDown = e.button;
-      if (this.mouseReport('press', e.button, e)) return;
-      if (e.button !== 0) return;
+      this.ownActionAt = performance.now();
+      const button = apple && e.ctrlKey && e.button === 0 ? 2 : e.button; // Control + click is the right-click of a Mac
+      this.mouseButtonDown = button;
+      clearTimeout(this.rightPress?.timer);
+      this.rightPress = null;
+      clearTimeout(this.wordTimer);
+      if (button === 0 && this.selection) { this.selection = null; this.schedule(); }
+      if (this.seen) { this.seen = null; this.schedule(); }
+      this.dragged = null;
+      // A drag goes on outside the terminal and outside the window: the whole page is listened to until the button is up.
+      addDocumentListener('mousemove', drag);
+      addDocumentListener('mouseup', letGo);
+      // Shift keeps the mouse here, whatever the program asked for (Ghostty, xterm and iTerm2 do the same).
+      this.pressReported = !e.shiftKey && this.mouseReport('press', button, e, button === e.button && e.ctrlKey);
       const cell = this.cellAt(e);
+      this.word = button === 0 && e.detail === 2 && cell && this.core ? wordAt(this.core.snapshot(), cell) : null;
+      if (this.pressReported) {
+        if (button === 0 && cell) this.dragged = { from: cell, to: cell };
+        const snap = button === 2 && cell ? this.core?.snapshot() : null;
+        if (snap && cell) this.rightPress = { cell, frames: framesAround(snap, cell.col, cell.row), until: Number.POSITIVE_INFINITY };
+        return;
+      }
+      if (button !== 0) return;
+      if (this.word) { this.markWord(this.word); return; }
       this.selection = cell ? { anchor: cell, head: cell } : null;
       this.selecting = cell !== null;
       this.schedule();
     });
-    this.listen(host, 'mousemove', (e) => {
-      if (this.mouseReport('motion', this.mouseButtonDown >= 0 ? this.mouseButtonDown : 3, e)) return;
-      if (!this.selecting || !this.selection) return;
-      const cell = this.cellAt(e);
-      if (cell) { this.selection = { anchor: this.selection.anchor, head: cell }; this.schedule(); }
-    });
-    this.listen(host, 'mouseup', (e) => {
-      const button = this.mouseButtonDown;
-      this.mouseButtonDown = -1;
-      if (this.mouseReport('release', button >= 0 ? button : e.button, e)) return;
-      if (!this.selecting) return;
-      this.selecting = false;
-      const text = this.getSelection();
-      if (text) void navigator.clipboard?.writeText(text).catch(() => {});
-    });
+    // A real document listener catches releases outside the terminal; the host fallback keeps a minimal recording DOM safe.
+    this.listen(host, 'mouseup', letGo);
+    this.listen(host, 'mousemove', (e) => { if (this.mouseButtonDown < 0) this.mouseReport('motion', 3, e); });
     this.listen(host, 'wheel', (e) => {
       if (e.defaultPrevented || e.deltaY === 0 || e.ctrlKey || e.metaKey) return;
       const core = this.core;
@@ -577,6 +821,58 @@ export class GhosttyTerminal {
       }
       this.scrollLines(up ? -steps : steps);
     }, { passive: false });
-    this.listen(canvas, 'contextmenu', (e) => { if (this.core && trackingMode(this.core) !== 'none') e.preventDefault(); });
+    // A finger that stays marks the word under it, moves on to mark more, and copies when it goes. One that moves at once scrolls (TerminalView), two zoom.
+    let finger: { readonly x: number; readonly y: number; readonly timer: ReturnType<typeof setTimeout>; word: TerminalWord | null; held: boolean } | null = null;
+    const letFingerGo = (): void => { clearTimeout(finger?.timer); finger = null; };
+    this.cleanups.push(letFingerGo);
+    this.listen(host, 'touchstart', (e) => {
+      const marked = finger?.held;
+      letFingerGo();
+      const at = e.touches[0];
+      if (marked || e.touches.length !== 1 || !at) return;
+      const { clientX: x, clientY: y } = at;
+      const timer = setTimeout(() => { // wait-reason: a finger that stays this long marks, as everywhere on a phone
+        const cell = this.cellAt({ clientX: x, clientY: y });
+        if (!finger || !cell || !this.core) return;
+        finger.held = true;
+        finger.word = wordAt(this.core.snapshot(), cell);
+        this.seen = null;
+        if (finger.word) this.markWord(finger.word); else { this.selection = null; this.schedule(); }
+      }, HOLD_MS);
+      finger = { x, y, timer, word: null, held: false };
+    }, { capture: true, passive: true });
+    this.listen(host, 'touchmove', (e) => {
+      const at = e.touches[0];
+      if (!finger || !at) return;
+      if (!finger.held) { if (Math.hypot(at.clientX - finger.x, at.clientY - finger.y) > HOLD_MOVE_PX) letFingerGo(); return; }
+      e.preventDefault();
+      e.stopImmediatePropagation(); // it marks: nothing scrolls under it
+      const cell = this.cellAt(at), word = finger.word;
+      if (!cell || !word) return;
+      const back = cell.row < word.row || (cell.row === word.row && cell.col < word.from), inside = cell.row === word.row && cell.col >= word.from && cell.col <= word.to;
+      this.selection = { anchor: { col: back ? word.to : word.from, row: word.row }, head: inside ? { col: word.to, row: word.row } : cell };
+      this.marked = this.getSelection();
+      this.schedule();
+    }, { capture: true, passive: false });
+    this.listen(host, 'touchend', (e) => {
+      const held = finger?.held, at = e.changedTouches[0];
+      letFingerGo();
+      if (!held || !at) return;
+      e.preventDefault(); // no click and no keyboard after it
+      this.ownActionAt = performance.now();
+      this.marked = this.getSelection();
+      if (this.marked) this.copy(this.marked);
+      this.showMenu({ x: at.clientX, y: at.clientY });
+    }, { capture: true, passive: false });
+    this.listen(host, 'touchcancel', letFingerGo, { capture: true });
+    this.listen(host, 'contextmenu', (e) => {
+      if (finger) { e.preventDefault(); return; } // Android sends it while the finger still marks
+      if (this.menuListeners.size === 0) { if (this.core && trackingMode(this.core) !== 'none') e.preventDefault(); return; }
+      e.preventDefault();
+      const at = { x: e.clientX, y: e.clientY }, press = this.rightPress;
+      if (!press) { this.showMenu(at); return; }
+      press.until = performance.now() + PROGRAM_MENU_MS * 4; // a slower one still takes ours away
+      press.timer = setTimeout(() => this.showMenu(at), PROGRAM_MENU_MS); // wait-reason: the program that got the click may draw its own menu
+    });
   }
 }

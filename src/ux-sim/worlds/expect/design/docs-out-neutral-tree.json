@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-OUT-NEUTRAL-TREE": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The export command reads a made-up requirements document, preserves its ordered content, reports losses, and keeps HTML table cell text."
+    }
+  }
+}

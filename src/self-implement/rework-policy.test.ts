@@ -1,3 +1,4 @@
+import { GLM_OPENROUTER_MODEL } from '../kit/resource-facts/glm-model.js';
 import { lookupLlmTierSpec } from '../model-tier/index.js';
 import { describe, it, expect } from 'bun:test';
 import {
@@ -449,15 +450,15 @@ describe('resolveEscalateTarget — 단일 중간 모델/provider/effort', () =>
   it('운영자의 SOL 환경 변수 덮어쓰기는 명시 자식에도 그대로 우선한다', () => {
     expect(resolveExplicitChildEscalateTarget('sol', {
       ELANOUS_SELFDEV_SOL_MODEL: 'configured-terra', ELANOUS_SELFDEV_SOL_PROVIDER: 'configured-codex', ELANOUS_SELFDEV_SOL_EFFORT: 'medium',
-    }, { provider: 'openrouter', model: 'openrouter/z-ai/glm-5.3' })).toEqual({ model: 'configured-terra', provider: 'configured-codex', effort: 'medium' });
+    }, { provider: 'openrouter', model: GLM_OPENROUTER_MODEL })).toEqual({ model: 'configured-terra', provider: 'configured-codex', effort: 'medium' });
   });
-  it('escalateChild maps glm-5.3 to the configured same-provider target', () => {
+  it('escalateChild maps default GLM to the configured same-provider target', () => {
     const observations: EscalateTargetObservation[] = [];
     const target = resolveExplicitChildEscalateTarget('sol', {}, {
-      provider: 'openrouter', model: 'openrouter/z-ai/glm-5.3',
+      provider: 'openrouter', model: GLM_OPENROUTER_MODEL,
     }, {
       // 골 문면의 예시 구문 그대로 — OpenRouter 경로 Sonnet 은 같은 provider(openrouter) 안이다.
-      escalateChild: { 'openrouter/z-ai/glm-5.3': 'openrouter/anthropic/claude-sonnet-5.5' },
+      escalateChild: { [GLM_OPENROUTER_MODEL]: 'openrouter/anthropic/claude-sonnet-5.5' },
       observe: (observation) => observations.push(observation),
     });
     // 매핑 타깃이 같은 provider(openrouter) 안 → 사다리(better 칸 qwen3.8-max)보다 먼저 적용된다.
@@ -465,7 +466,7 @@ describe('resolveEscalateTarget — 단일 중간 모델/provider/effort', () =>
     expect(observations).toEqual([{
       category: 'self-dev.rework',
       event: 'escalate-target',
-      data: { source: 'config', from: 'openrouter/z-ai/glm-5.3', to: 'openrouter/anthropic/claude-sonnet-5.5', applied: true },
+      data: { source: 'config', from: GLM_OPENROUTER_MODEL, to: 'openrouter/anthropic/claude-sonnet-5.5', applied: true },
     }]);
     // 같은 provider 매핑이 사다리보다 먼저다 — 사다리 칸(qwen3.8-max)으로 가지 않는다.
     expect(target!.model).not.toBe(lookupLlmTierSpec('openrouter', 'better').model);
@@ -473,43 +474,43 @@ describe('resolveEscalateTarget — 단일 중간 모델/provider/effort', () =>
   it('escalateChild env beats config (Pod 자식은 env 로만 받는다)', () => {
     const observations: EscalateTargetObservation[] = [];
     const target = resolveExplicitChildEscalateTarget('sol', {
-      ELANOUS_SELFDEV_ESCALATE_CHILD: 'openrouter/z-ai/glm-5.3=openrouter/moonshotai/kimi-k3',
+      ELANOUS_SELFDEV_ESCALATE_CHILD: `${GLM_OPENROUTER_MODEL}=openrouter/moonshotai/kimi-k3`,
     }, {
-      provider: 'openrouter', model: 'openrouter/z-ai/glm-5.3',
+      provider: 'openrouter', model: GLM_OPENROUTER_MODEL,
     }, {
-      escalateChild: { 'openrouter/z-ai/glm-5.3': 'openrouter/qwen/qwen3.8-max-0902' },
+      escalateChild: { [GLM_OPENROUTER_MODEL]: 'openrouter/qwen/qwen3.8-max-0902' },
       observe: (observation) => observations.push(observation),
     });
     expect(target).toEqual({ model: 'openrouter/moonshotai/kimi-k3', provider: 'openrouter', effort: '' });
     expect(observations).toEqual([{
       category: 'self-dev.rework',
       event: 'escalate-target',
-      data: { source: 'env', from: 'openrouter/z-ai/glm-5.3', to: 'openrouter/moonshotai/kimi-k3', applied: true },
+      data: { source: 'env', from: GLM_OPENROUTER_MODEL, to: 'openrouter/moonshotai/kimi-k3', applied: true },
     }]);
   });
   it('a cross-provider escalateChild target is ignored', () => {
     const observations: EscalateTargetObservation[] = [];
     // 매핑 타깃이 자식 provider(openrouter) 밖(anthropic Sonnet) → 무시 ⊕ 관측하고 사다리 한 칸 위로.
     const target = resolveExplicitChildEscalateTarget('sol', {}, {
-      provider: 'openrouter', model: 'openrouter/z-ai/glm-5.3',
+      provider: 'openrouter', model: GLM_OPENROUTER_MODEL,
     }, {
-      escalateChild: { 'openrouter/z-ai/glm-5.3': 'anthropic/claude-sonnet-5.5' },
+      escalateChild: { [GLM_OPENROUTER_MODEL]: 'anthropic/claude-sonnet-5.5' },
       observe: (observation) => observations.push(observation),
     });
     expect(target).toEqual({ model: lookupLlmTierSpec('openrouter', 'better').model, provider: 'openrouter', effort: '' });
     expect(observations).toEqual([{
       category: 'self-dev.rework',
       event: 'escalate-target',
-      data: { source: 'config', from: 'openrouter/z-ai/glm-5.3', to: 'anthropic/claude-sonnet-5.5', applied: false, reason: 'cross-provider' },
+      data: { source: 'config', from: GLM_OPENROUTER_MODEL, to: 'anthropic/claude-sonnet-5.5', applied: false, reason: 'cross-provider' },
     }, {
       category: 'self-dev.rework',
       event: 'escalate-target',
-      data: { source: 'ladder', from: 'openrouter/z-ai/glm-5.3', to: lookupLlmTierSpec('openrouter', 'better').model, applied: true },
+      data: { source: 'ladder', from: GLM_OPENROUTER_MODEL, to: lookupLlmTierSpec('openrouter', 'better').model, applied: true },
     }]);
   });
   it('an incomplete escalateChild target is observed and falls back to the ladder', () => {
     const observations: EscalateTargetObservation[] = [];
-    const child = { provider: 'openrouter', model: 'openrouter/z-ai/glm-5.3' };
+    const child = { provider: 'openrouter', model: GLM_OPENROUTER_MODEL };
     const target = resolveExplicitChildEscalateTarget('sol', {}, child, {
       escalateChild: { [child.model]: 'openrouter/' },
       observe: (observation) => observations.push(observation),
@@ -527,7 +528,7 @@ describe('resolveEscalateTarget — 단일 중간 모델/provider/effort', () =>
     const observations: EscalateTargetObservation[] = [];
     const child = { provider: 'openrouter', model: 'toString' };
     const target = resolveExplicitChildEscalateTarget('sol', {}, child, {
-      escalateChild: { 'openrouter/z-ai/glm-5.3': 'openrouter/moonshotai/kimi-k3' },
+      escalateChild: { [GLM_OPENROUTER_MODEL]: 'openrouter/moonshotai/kimi-k3' },
       observe: (observation) => observations.push(observation),
     });
     expect(target).toEqual({ model: lookupLlmTierSpec('openrouter', 'best').model, provider: 'openrouter', effort: '' });

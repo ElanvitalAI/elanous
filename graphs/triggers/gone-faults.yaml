@@ -1,0 +1,32 @@
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: gone-faults
+  version: 1.0.0
+  layer: flow
+  purpose: Read old main test failures and close those that are gone
+cap: L3
+supervisors:
+  - { ref: 'loop:dsp@1', role: primary, scope: run, authority: [ repair, hitl ] }
+loop:
+  title: Gone main failures
+  root: 조율자
+  managed_by: trigger-registry
+  description: Ask the gate desk for independent main test readings and close gone failures.
+  owner: OP
+  trigger:
+    cron: '7-59/10 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/gate-desk/gone-faults-tick.done'
+  failure:
+    goal_deadline_min: 15
+    max_attempts: 2
+    backoff_sec: [ 60 ]
+entry: tick
+terminal: [ done, failed ]
+nodes:
+  - { id: tick, type: agent, recipe: 'cmd:gone-faults-tick', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
+edges:
+  - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }

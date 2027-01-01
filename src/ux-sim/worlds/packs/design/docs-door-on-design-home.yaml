@@ -1,0 +1,5 @@
+schema: 1
+world: design
+scenarios:
+  - id: DOCS-DOOR-ON-DESIGN-HOME
+    module: src/ux-sim/sim-world/design/DOCS-DOOR-ON-DESIGN-HOME.ts

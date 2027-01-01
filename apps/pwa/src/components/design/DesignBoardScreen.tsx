@@ -9,12 +9,14 @@ import Link from 'next/link';
 import { useKorean, useWords } from '@/lib/screen-words';
 import type { DaemonClient } from '@/lib/daemon-client';
 import { DESIGN_BOARDS_API, applyDesignSystem, getDesignBoard, saveDesignBoard, type DesignBoard } from '@/lib/design/design-boards-client';
-import { withProject } from '@/lib/design/design-project';
+import { pageProjectId, withProject } from '@/lib/design/design-project';
+import { applyPaletteToBoard } from '@/lib/design/apply-palette';
 import { DesignComparison } from './DesignComparison';
 import { DesignCheckPanel } from './DesignCheckPanel';
 import { DesignBoardView } from './DesignBoardView';
 import { DesignPalette } from './DesignPalette';
 import { DesignOrders } from './DesignOrders';
+import { RemovedTargetNotes } from './RemovedTargetNotes';
 
 type LoadState =
   | { readonly kind: 'loading' }
@@ -93,6 +95,7 @@ export function DesignBoardScreen({ id, client, onOpenFrame, runId }: DesignBoar
         <h1 className="text-lg font-semibold">{board.title}</h1>
         <span className="text-xs text-muted-foreground">{t('Board')}</span>
       </div>
+      <RemovedTargetNotes board={board} />
       <div className="flex flex-wrap items-end gap-2">
         <button type="button" data-el="design.board.simulate-personas" disabled={applying || boardBusy}
           className="rounded border px-3 py-1 text-sm disabled:opacity-50"
@@ -169,7 +172,8 @@ export function DesignBoardScreen({ id, client, onOpenFrame, runId }: DesignBoar
         comparisonWrite.current = true;
         setApplying(true);
         try {
-          await onSave({ ...board, themeTokens: { ...board.themeTokens, ...roles }, updatedAt: new Date().toISOString() });
+          const saved = await applyPaletteToBoard(client, board.id, roles, pageProjectId());
+          setState({ kind: 'ready', board: saved });
         } finally {
           comparisonWrite.current = false;
           setApplying(false);

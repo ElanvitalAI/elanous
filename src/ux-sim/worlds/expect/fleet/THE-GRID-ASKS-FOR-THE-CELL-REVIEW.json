@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/THE-GRID-ASKS-FOR-THE-CELL-REVIEW": {
+      "expect": "green",
+      "greenSince": "THE-GRID-ASKS-FOR-THE-CELL-REVIEW",
+      "reason": "The grid asks for one review of the whole cell on main when a cell only misses a clear review; never for money, secrets, permissions, deletion or customers."
+    }
+  }
+}

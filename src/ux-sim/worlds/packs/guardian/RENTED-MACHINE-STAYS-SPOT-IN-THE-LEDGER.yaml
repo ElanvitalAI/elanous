@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: RENTED-MACHINE-STAYS-SPOT-IN-THE-LEDGER
+    module: src/ux-sim/sim-world/guardian/RENTED-MACHINE-STAYS-SPOT-IN-THE-LEDGER.ts

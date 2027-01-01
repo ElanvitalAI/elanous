@@ -1,3 +1,4 @@
+import { selectCommitFiles } from '../worker/commit-file-selector.js';
 // ── Mission PR Manager (대표 2026-07-12) ──────────────────────────────────
 //
 // 대표 지시: "새 PR 을 만들지 말고 기존 PR 을 재활용하라(복잡하더라도). 클래스/유틸/팩토리로
@@ -21,7 +22,7 @@ import { prepareHandPr } from '../git-fs/ratchet-preflight.js';
 import { gitPushTimeoutMs } from '../git-fs/push-policy.js';
 import { runGitWithRetry } from '../git-fs/retry.js';
 import { DEFAULT_BRANCH_WORKTREE_BASE } from '../git-fs/worktree.js';
-import { effectiveStateRoot, prodInstanceRoot } from '../instance/resolve.js';
+import { effectiveStateRoot, prodInstanceRoot, sameInstanceRoot } from '../instance/resolve.js';
 import { openMsgStore } from '../msg/msg-store.js';
 import { isElanousRuntimeArtifactPath } from '../self-implement/gate-scope.js';
 import { isTransientExecutionFailure } from '../self-dev/execution-transient.js';
@@ -995,7 +996,19 @@ export function makePrManager(
         .split('\0')
         .filter((path) => path.length > 0)
         .filter(isElanousRuntimeArtifactPath);
+      const select = () => selectCommitFiles(args => {
+        // Place -z before --name-only so callers/stubs matching `diff --name-only <base>..HEAD` are not tripped by worktree selection.
+        const mapped = args[0] === 'diff' ? ['diff', '-z', ...args.slice(1).filter(a => a !== '-z')] : args;
+        const r = run('git', ['-C', cwd, ...mapped], opts);
+        if (!r.ok) throw Error('git file selection failed');
+        return r.out;
+      });
+      let selected: ReturnType<typeof selectCommitFiles>;
+      try { selected = select(); } catch (error) { return { ok: false, reason: 'add', detail: String(error) }; }
+      const unstageExcluded = (paths: string[]) => paths.length === 0 || runGitWrite(['-C', cwd, '--literal-pathspecs', 'reset', '-q', 'HEAD', '--', ...paths]).ok;
+      if (!unstageExcluded(selected.resetPaths)) return { ok: false, reason: 'add', detail: 'Could not unstage excluded files' };
       const exclude = [
+        ...selected.pathspecs,
         ...nonIgnored.map((p) => `:(exclude)${p}`),
         ...untrackedRuntimeArtifacts.map((p) => `:(exclude,literal)${p}`),
       ];
@@ -1019,6 +1032,12 @@ export function makePrManager(
       } catch (error) {
         return { ok: false, reason: 'add', detail: sanitizeCredentialText(String(error)) };
       }
+      try {
+        const post = select();
+        if (!unstageExcluded(post.resetPaths)) throw Error('Could not unstage excluded files');
+        for (const item of post.excluded) if (!selected.excluded.includes(item)) selected.excluded.push(item);
+        if (selected.excluded.length) input.body += `\n\nExcluded from commit:\n${selected.excluded.map(item => `- ${item}`).join('\n')}`;
+      } catch (error) { return { ok: false, reason: 'add', detail: String(error) }; }
       const commitR = runGitWrite(['-C', cwd, 'commit', '-m', input.commitMessage]);
       if (!commitR.ok) {
         // ★ "nothing to commit" = 실패가 아니라 정직한 no-op(대표 2026-07-21·705308 근본). git commit 은
@@ -1281,7 +1300,7 @@ export function makePrManager(
               // until a measured guard passes), and OP hears the rate once.
               const from = seat ?? 'HARNESS';
               const body = `PR open guard could not measure inventory ${count.count} times in one hour. Retry failed, so the PR is held as a draft with pr-guard:unmeasured. ${count.reason ?? siblingVerdict.reasons[0].detail}`;
-              if (stateRoot === prodInstanceRoot()) {
+              if (sameInstanceRoot(stateRoot, prodInstanceRoot())) {
                 const alert = run('eln', ['msg', 'post', '--from', from, '--to', 'OP', '--kind', 'alert', '--body', body]);
                 if (!alert.ok) debug.log('pr-tool.open-guard', 'op-alert-failed', { seat, reason: alert.err || alert.out || 'eln msg post failed' });
               } else {

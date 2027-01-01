@@ -20,7 +20,7 @@ const policy = parseGrantPolicy(raw);
 const price = holdMicros(policy.jobs[job]!);
 const input = {
   image_b64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
-  prompt: 'Move slowly to the front.', seconds: api.video.defaultSeconds,
+  prompt: 'Move slowly to the front.', seconds: api.seatVideo.defaultSeconds,
 };
 
 // Give concurrency and budget room for two runs so only the job cap can refuse the second.
@@ -87,7 +87,7 @@ export async function runVideoSeat(refused: boolean, seconds = input.seconds, op
         return Response.json({ upload_url: 'https://media.test/upload', public_url: 'https://media.test/photo' });
       }
       if (path === '/upload') return new Response(null);
-      if (path === api.video.path) {
+      if (path === api.seatVideo.path) {
         submissions.push({ authorization: new Headers(init.headers).get('authorization') === 'Key ' + key, body: JSON.parse(String(init.body)) });
         providerCallsBySeat.set(seatId, (providerCallsBySeat.get(seatId) ?? 0) + 1);
         if (options.concurrent && providerCallsBySeat.get(seatId) === 1) {
@@ -188,8 +188,8 @@ function checkParts(parts: Part[]): string | undefined {
 }
 const settled = (r: Observation) => r.ledger.filter(x => x.kind === 'settle').map(x => -x.delta_micros);
 const heldRows = (r: Observation) => r.ledger.filter(x => x.kind === 'hold').map(x => -x.delta_micros);
-const videoResult = (r: Observation) => [r.video, r.copies, r.calls.filter(x => x === 'POST ' + api.video.path).length, r.submissions];
-const expectedVideo = [true, 1, 1, [{ authorization: true, body: { image_url: 'https://media.test/photo', prompt: input.prompt, duration: input.seconds, resolution: api.video.resolution } }]];
+const videoResult = (r: Observation) => [r.video, r.copies, r.calls.filter(x => x === 'POST ' + api.seatVideo.path).length, r.submissions];
+const expectedVideo = [true, 1, 1, [{ authorization: true, body: { image_url: 'https://media.test/photo', prompt: input.prompt, duration: input.seconds, resolution: api.seatVideo.resolution } }]];
 const admission = (r: Observation) => [r.video, r.second, r.secondCalls];
 const settlement = (r: Observation) => [heldRows(r), settled(r)];
 

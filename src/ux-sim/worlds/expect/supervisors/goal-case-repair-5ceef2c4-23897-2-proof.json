@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-5CEEF2C4-23897-2-PROOF": {
+      "expect": "green",
+      "greenSince": "CASE-REPAIR-5CEEF2C4-23897-2",
+      "reason": "L2b repair receipt pins its real start and HQ refuses missing or mismatched starts."
+    }
+  }
+}

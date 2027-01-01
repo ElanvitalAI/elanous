@@ -1,7 +1,8 @@
 // W95 (#49918) wire format: plan/definition/base/patch/done/conversation/receipt.
 // Structured relay metadata occupies conversation; ordinary W95 summaries also resume.
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { syncParentDirectory } from '../platform/durable-dir.js';
 export interface SubagentCheckpoint {
   schema: 'subagent-checkpoint@1'; cell: string; goal: string; acceptance: string[];
   definition: string; base: string; receipt?: AgentSnapshot['receipt'];
@@ -32,8 +33,7 @@ export function writeRelayState(file: string, state: unknown) {
   try {
     writeFileSync(tmp, JSON.stringify(state), { mode: 0o600, flush: true });
     renameSync(tmp, file);
-    const fd = openSync(dirname(file), 'r');
-    try { fsyncSync(fd); } finally { closeSync(fd); }
+    syncParentDirectory(file);
   } finally { rmSync(tmp, { force: true }); }
 }
 // Keep this wire shape compatible with AgentCheckpoint in W95; no separate relay checkpoint file format.

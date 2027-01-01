@@ -1,0 +1,17 @@
+export const MY_APPS_JOBS_KO: Readonly<Record<string, string>> = {
+  'Loading scheduled jobs…': '예약 작업을 불러오는 중…',
+  'Could not load scheduled jobs.': '예약 작업을 불러오지 못했습니다.',
+  'No scheduled jobs.': '등록된 예약 작업이 없습니다.',
+  'Every': '주기',
+  'Target': '대상',
+  'Next run': '다음 실행',
+  'Last result': '마지막 결과',
+  'Never run': '실행 기록 없음',
+  'Succeeded': '성공',
+  'Failed': '실패',
+  'Running': '실행 중',
+  'Late run': '늦게 실행',
+  'Run once': '지금 한 번 실행',
+  'Running once…': '실행하는 중…',
+  'Could not run job.': '작업을 실행하지 못했습니다.',
+};

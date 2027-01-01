@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SPOT-NO-PAID-KEY
+    module: src/ux-sim/sim-world/supervisors/SPOT-NO-PAID-KEY.ts

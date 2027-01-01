@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import { debug } from '../debug/log.js';
 import { classNoticeLocale } from '../kit/compute-grant/class-ended.js';
-import { readMadeFile } from '../kit/made-check/index.js';
+import { isMadeArtifactPath, readMadeFile } from '../kit/made-check/index.js';
 import { checkOpenListHere, servesPeople, type OpenListAnswer } from '../works/open-list-check.js';
 
 interface TurnLike {
@@ -72,8 +72,9 @@ export function withMadeNotice<T extends TurnLike>(run: (turn: T) => Promise<voi
     for (const path of made) {
       try {
         const page = readMadeFile(path);
-        if (page && page.state !== 'filled') bare.push(path);
-        else if (!page && /\.html?$/i.test(path)) unknown.push(path);
+        if (page?.state === 'empty' && isMadeArtifactPath(path)) unknown.push(path);
+        else if (page && page.state !== 'filled') bare.push(path);
+        else if (!page && (/\.html?$/i.test(path) || isMadeArtifactPath(path))) unknown.push(path);
       } catch { if (/\.html?$/i.test(path)) unknown.push(path); }
     }
     // The answer already told it: with one thing made «only a frame» is enough, with several each one must be named.
@@ -91,9 +92,12 @@ export function withMadeNotice<T extends TurnLike>(run: (turn: T) => Promise<voi
     if (bare.length) lines.push(korean
       ? `열어 보니 아직 틀만 있고 내용이 비어 있습니다: ${named(bare)}\n내용을 채울까요?`
       : `I opened it: so far it is only a frame, with no content yet: ${named(bare)}\nShall I fill it in?`);
-    if (unknown.length) lines.push(korean
-      ? `페이지를 열어 확인할 수 없습니다: ${named(unknown)}\n다시 해 보세요.`
-      : `I could not verify the page: ${named(unknown)}\nPlease try again.`);
+    if (unknown.length) {
+      const pageOnly = unknown.every((path) => path === 'app_build' || /\.html?$/i.test(path));
+      lines.push(korean
+        ? `${pageOnly ? '페이지를' : '파일을'} 열어 확인할 수 없습니다: ${named(unknown)}\n다시 해 보세요.`
+        : `${pageOnly ? 'I could not verify the page' : 'I could not open these files'}: ${named(unknown)}\nPlease try again.`);
+    }
     const text = lines.join('\n\n');
     await turn.push(`\n\n${text}`);
     opts.keep?.(turn.sessionId, text); // a reopened chat must not keep only the false «made»

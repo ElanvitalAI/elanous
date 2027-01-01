@@ -139,7 +139,7 @@ async function sceneHandPluginScout(ctx: SimWorldScenarioContext): Promise<SimWo
 
 export const simWorldScenarios: SimWorldScenario[] = [
   {
-    id: 'HAND-PLUGIN-SCOUT',
+    id: 'HAND-PLUGIN-SCOUT-SUPERVISORS',
     title: 'HAND-PLUGIN-SCOUT: 1 cycle produces >=5 inspected candidates per CLI (claude-code/codex/agy), auto-installs allowed picks with receipts, and logs rejection reasons',
     run: sceneHandPluginScout,
   },

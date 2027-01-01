@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-ONE-PATH-LOST-NOT-DOWN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Fresh cloud and gateway evidence prevent false down transitions; a confirmed dark host is downed."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/MADE-CHECK-ALL-KINDS": {
+      "expect": "green",
+      "reason": "The real made-notice turn checks four artifact kinds, refuses corrupt or missing files, and refuses an empty file.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

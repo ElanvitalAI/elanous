@@ -3,6 +3,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { SimWorldScenario } from '../types.js';
+import { waitWithScene } from '../wait-with-scene.js';
 
 const script = resolve(import.meta.dir, '../../../../scripts/hq-survival-backup.sh');
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -27,12 +28,14 @@ class Fixture {
     ]));
     const real = spawnSync('bash', ['-c', 'type -P rsync'], { encoding: 'utf8' }).stdout.trim();
     assert(real.startsWith('/'), 'real rsync is required');
-    writeFileSync(join(root, 'bin/rsync'), `#!/bin/bash\ncase "$*" in *"$SLOW_MATCH"*) if [ -n "$SLOW_MATCH" ]; then touch "$SLOW_MARK"; while [ ! -f "$SLOW_RELEASE" ]; do sleep .05; done; fi;; esac\nexec '${real}' "$@"\n`, { mode: 0o700 });
+    writeFileSync(join(root, 'bin/rsync'), `#!/bin/bash\ncase "$*" in *"$SLOW_MATCH"*) if [ -n "$SLOW_MATCH" ]; then touch "$SLOW_MARK"; ${waitWithScene('"$SLOW_RELEASE"', '"$SLOW_SCENE"')}; fi;; esac\nexec '${real}' "$@"\n`, { mode: 0o700 });
+    // The large copy may list facts of the machine. In a scene those programs answer at once.
+    for (const file of ['bin/eln', 'bin/tailscale']) writeFileSync(join(root, file), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
     this.env = { ...process.env, HOME: root, PATH: `${join(root, 'bin')}:${process.env.PATH}`, NODE_ENV: 'test',
       HQ_BACKUP_SUPERVISED: '1', HQ_FORCE_APPLY_MIRROR: '1', HQ_BACKUP_LOCAL_MODE: '1', HQ_BACKUP_PEER: 'fixture',
       HQ_BACKUP_SRC: join(root, 'source'), HQ_BACKUP_HQ: join(root, 'hq'), HQ_BACKUP_GRAPH_FILE: join(root, 'graph.json'),
       HQ_BACKUP_WORK: join(root, 'work'), HQ_BACKUP_STANDBY_ROOT: join(root, 'standby'), HQ_BACKUP_MIRROR: join(root, 'mirror'),
-      HQ_BACKUP_STANDBY_SEAT_STATE: '', HQ_BACKUP_LEDGER: join(root, 'work/LEDGER.tsv'), SLOW_MATCH: '' };
+      HQ_BACKUP_STANDBY_SEAT_STATE: '', HQ_BACKUP_LEDGER: join(root, 'work/LEDGER.tsv'), SLOW_MATCH: '', SLOW_SCENE: String(process.pid) };
   }
   start(cmd: 't1' | 't2' | 'full', extra: NodeJS.ProcessEnv = {}): Running {
     const tag = `snapshot-${++this.serial}`;
@@ -123,7 +126,7 @@ async function exercise(root: string) {
       const lock = f.lock('copy.lock', 99999999);
       const ready = join(f.root, 'legacy.ready'), release = join(f.root, 'legacy.release');
       const advisory = join(f.root, 'work/state/copy.advisory.lock');
-      const child = spawn('python3', ['-c', 'import fcntl,os,sys,time; f=open(sys.argv[1],"a+"); fcntl.flock(f,fcntl.LOCK_EX); open(sys.argv[2],"w").close(); exec("while not os.path.exists(sys.argv[3]):\\n time.sleep(.02)")', advisory, ready, release], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawn('python3', ['-c', 'import fcntl,os,sys,time; scene=os.getppid(); f=open(sys.argv[1],"a+"); fcntl.flock(f,fcntl.LOCK_EX); open(sys.argv[2],"w").close(); exec("while not os.path.exists(sys.argv[3]) and os.getppid()==scene:\\n time.sleep(.02)")', advisory, ready, release], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
       let output = '';
       child.stdout?.on('data', b => { output += b; }); child.stderr?.on('data', b => { output += b; });
       const done = new Promise<{ code: number | null; output: string }>((resolve, reject) => {
@@ -163,7 +166,8 @@ async function exercise(root: string) {
       const gate = f.slow('/t2/snapshot-1/elanous/', 'mirror');
       const small = f.start('t1', gate.env); await f.wait(gate.mark);
       writeFileSync(join(f.root, 'source/large-a'), 'new-a'); writeFileSync(join(f.root, 'source/large-b'), 'new-b');
-      await f.result(f.start('t2'), 0); f.unlock(gate.release); await f.result(small, 0);
+      // A t2 waits while a t1 holds the copy lock, so the mirror gets one whole generation and the new t2 comes after it.
+      const next = f.start('t2'); await f.stillRunning(next); f.unlock(gate.release); await f.result(small, 0); await f.result(next, 0);
       assert(readFileSync(join(f.root, 'mirror/large-a'), 'utf8') === 'old-a', 'first file mixed');
       assert(readFileSync(join(f.root, 'mirror/large-b'), 'utf8') === 'old-b', 'second file mixed');
       seen.pinned = 'one old generation throughout';
@@ -181,6 +185,17 @@ async function exercise(root: string) {
       assert(existsSync(join(f.root, 'standby/t2/.incoming')), 'missing interrupted incoming');
       assert(!readdirSync(join(f.root, 'standby/t2')).some(x => x.startsWith('snapshot-')), 'interrupted snapshot published');
       seen.cut = 'incoming only';
+    }
+    {
+      // A killed scene never writes the release file. The copy must end by itself, and must not go on as if it was released.
+      const f = make('scene-gone'), gate = f.slow('/t1/.incoming/', 't1');
+      const scene = spawn('sleep', ['60'], { stdio: 'ignore' }), gone = new Promise(resolve => scene.once('close', resolve));
+      const left = f.start('t1', { ...gate.env, SLOW_SCENE: String(scene.pid) });
+      try { await f.wait(gate.mark); await f.stillRunning(left); } finally { scene.kill('SIGKILL'); await gone; }
+      const code = await Promise.race([left.done.then(r => r.code), sleep(15000).then(() => 'still waiting')]);
+      assert(typeof code === 'number' && code !== 0, `the copy of a scene that is gone: ${code}`);
+      assert(!readdirSync(join(f.root, 'standby/t1')).some(x => x.startsWith('snapshot-')), 'the unreleased copy was published');
+      seen.sceneGone = 'the waiting copy ended';
     }
     return seen;
   } finally { await Promise.all(fixtures.map(f => f.stop())); }

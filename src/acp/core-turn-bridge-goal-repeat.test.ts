@@ -19,8 +19,11 @@ import { HARNESS_ROLE_ENV } from '../harness/harness-space.js';
 // CHAT-GOAL-LOOP-DEFAULT-OFF — the bridge goal loop runs only for the harness executor (explicit goal), so this file
 // drives that role instead of the deleted `llm.goalLoop.enabled` switch.
 const savedHarnessRole = process.env[HARNESS_ROLE_ENV];
+const savedLlmMode = process.env.ELANOUS_LLM_MODE;
 afterEach(() => {
   mock.restore();
+  if (savedLlmMode === undefined) delete process.env.ELANOUS_LLM_MODE;
+  else process.env.ELANOUS_LLM_MODE = savedLlmMode;
   if (savedHarnessRole === undefined) delete process.env[HARNESS_ROLE_ENV];
   else process.env[HARNESS_ROLE_ENV] = savedHarnessRole;
 });
@@ -48,6 +51,8 @@ function goalRepeatProvider(rounds: LLMStreamEvent[][]): LLMProvider {
 }
 
 function setup() {
+  // The test owns the scripted provider; do not let the test-universe default replace it.
+  process.env.ELANOUS_LLM_MODE = 'real';
   process.env[HARNESS_ROLE_ENV] = 'executor';
   const pushes: string[] = [];
   const persisted: LLMMessage[][] = [];

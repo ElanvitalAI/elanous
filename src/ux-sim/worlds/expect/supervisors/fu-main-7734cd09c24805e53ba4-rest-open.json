@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-7734CD09C24805E53BA4-REST-OPEN": {
+      "expect": "green",
+      "reason": "The merged PR evidence regression runs through the REPL without owner mail",
+      "greenSince": "0.4.28"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/NAMED-PIECE-ENDS-THE-BODY": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "01-01: a body with a green scene named what it left, as its goal asks, and each new name sent it on: 43 runs of one scene in 80 minutes, then the cut with nothing shipped. Now the name ends the body and goes on the board."
+    }
+  }
+}

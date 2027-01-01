@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { cameInByTicket, comeIn, leave, takeTicket } from './hq-entry';
+import { cameInByTicket, comeBack, comeIn, leave, takeTicket } from './hq-entry';
 
 const TICKET = `hqt_${'a'.repeat(43)}`;
 const originalWindow = globalThis.window, originalStorage = globalThis.localStorage;
@@ -32,6 +32,15 @@ test('a ticket becomes the token of this device; the ticket goes in the body, ne
   expect(asked[1]![1]).toMatchObject({ method: 'DELETE', headers: { authorization: 'Bearer elt_day' } });
   expect(kept.get('elanous.daemon.token')).toBe('');
   expect(cameInByTicket()).toBe(false);
+});
+
+test('one of the own devices comes back without a ticket, and its browser hands over what it was given', async () => {
+  const asked: RequestInit[] = [];
+  const door = (async (_url: string, init: RequestInit) => { asked.push(init); return Response.json({ token: 'elt_next', expiresAt: 'x', own: true }); }) as never;
+  expect(await comeBack(door)).toBe('in');
+  expect(asked[0]).toMatchObject({ body: '{}', credentials: 'same-origin' });
+  expect(kept.get('elanous.daemon.token')).toBe('elt_next');
+  expect(await comeBack((async () => Response.json({ error: 'no-ticket' }, { status: 400 })) as never)).toBe('not-operator');
 });
 
 test('a refusal keeps nothing and says its own reason', async () => {

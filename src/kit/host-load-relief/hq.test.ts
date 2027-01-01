@@ -28,7 +28,7 @@ test('reused pid with a different command counts the new process CPU and start',
 test('the shipped lists hold nothing that lands, places, reviews, releases or supervises', () => {
   const { steps, relief } = loadHqReliefPolicy(), all = [...steps.rest.graphs, ...steps.space.graphs];
   for (const id of ['land-graph', 'landing-repair', 'fleet-conductor', 'fleet-ship', 'fleet-refill', 'review-loop-agent', 'green-command', 'latest-refresh', 'release-rocket', 'rail-watch', 'guardian',
-    'guardian-spot-workers', 'op-ceo-tick', 'judge-butler', 'hq-backup-chain-full', 'cron-hq-survival-backup-t1-d017', 'steward-mail']) expect([id, maySpace(all, id)]).toEqual([id, false]);
+    'guardian-spot-workers', 'op-ceo-tick', 'judge-butler', 'vm-roster', 'hq-backup-chain-full', 'cron-hq-survival-backup-t1-d017', 'steward-mail']) expect([id, maySpace(all, id)]).toEqual([id, false]);
   expect(maySpace(all, 'cron-wt-hygiene-run-26f5')).toBe(true);
   expect(relief.recoverLoadPerCpu).toBeLessThan(relief.overLoadPerCpu);
   expect(() => parseHqReliefPolicy({ hq: { rest_graphs: ['*'] } })).toThrow();

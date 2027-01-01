@@ -135,7 +135,7 @@ export async function runUnionCli(args: string[], root: string, output: {
     ? await (await import('./union-impl-live.js')).liveUnionImplementation(root, values.cell,
       values.goal ? await Bun.file(values.goal).text() : undefined, process.cwd(),
       { dryRun: values['dry-run'], units: values.slices ? JSON.parse(await Bun.file(values.slices).text()) : undefined })
-    : await runUnionVerification(root, ports ?? await liveMapReducePorts(), undefined, values['verification-profile']);
+    : await runUnionVerification(root, ports ?? await liveMapReducePorts('ours'), undefined, values['verification-profile']);
   output.write(values.card || (output.tty && !values.json) ? unionCard(result) : JSON.stringify(result));
   return result.ok ? 0 : 1;
 }

@@ -1,13 +1,24 @@
 // `eln job` — GATE-DESK's first-class door (내부 문서 `GATE-INTAKE` §7): submit · status · collect · cancel for any
 // requester, dispatch (the gate-desk trigger graph's node) and run (the detached runner the desk launches).
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Command } from 'commander';
+import { debug } from '../../debug/log.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import type { Job } from './index.js';
+import { fileListLateLine } from './landed-files.js';
 import { deskRoot } from './paths.js';
 import { formatReclaimLosses, kstDay, readReclaimLosses } from './reclaim-loss.js';
 
 const openDeskStore = async (stateRoot: string) => (await import('./index.js')).fileDeskStore(deskRoot(stateRoot));
 const line = (j: Job): string => `${j.key} · ${j.kind} · ${j.status}${j.host ? ` @${j.host}` : ''} · try ${j.attempt} · by ${j.by}${j.result ? ` · rc ${j.result.rc ?? '-'}${j.result.why ? ` (${j.result.why})` : ''}` : ''}${j.kind === 'cheap-check' && j.result?.outTail?.includes('Changed executable lines tested:') ? ` · ${j.result.outTail.split('\n').find(s => s.startsWith('Changed executable lines tested:'))}` : ''}${j.result?.receiptPath ? ` · ${j.result.receiptPath}` : ''}`;
+/** What the last desk pass said about late file lists, as the closing line of the whole list. */
+const lastLate = (): string => {
+  try {
+    const late = fileListLateLine((JSON.parse(readFileSync(join(deskRoot(effectiveInstanceRoot()), 'last-dispatch.json'), 'utf8')) as { fileListLate?: { count: number; oldestMin: number; why: string } }).fileListLate);
+    return late && `\n${late.slice(3)}`;
+  } catch (error) { debug.log('gate-desk', 'the last pass could not be read', { error: String(error) }); return ''; }
+};
 const params = (pairs: readonly string[]): Record<string, string> => Object.fromEntries(pairs.map((p) => {
   const i = p.indexOf('=');
   if (i <= 0) throw new Error(`--param ${p}: expected name=value`);
@@ -44,7 +55,22 @@ export function registerJobCommands(program: Command): void {
     .action(async (key: string | undefined, o: { by?: string; json?: boolean }) => {
       const store = await openDeskStore(effectiveInstanceRoot());
       const rows = key ? [store.read(key)].filter((j): j is Job => !!j) : store.list().filter((j) => !o.by || j.by === o.by);
-      out(o.json, rows, () => rows.length ? rows.map(line).join('\n') : 'no jobs');
+      out(o.json, rows, () => `${rows.length ? rows.map(line).join('\n') : 'no jobs'}${key ? '' : lastLate()}`);
+    });
+  job.command('wait <keys...>').description('Wait for all named jobs to reach terminal states').option('--timeout <seconds>', 'maximum wait in seconds', '3600').option('--json')
+    .action(async (keys: string[], o: { timeout: string; json?: boolean }) => {
+      try {
+        if (!/^\d+(?:\.\d+)?$/.test(o.timeout)) throw new Error('invalid timeout in seconds');
+        const { waitForJobs } = await import('../../cli/job-wait.js');
+        const rows = await waitForJobs(deskRoot(effectiveInstanceRoot()), keys, Number(o.timeout) * 1000);
+        if (!rows) { process.stderr.write('job wait: timeout\n'); process.exitCode = 75; return; }
+        out(o.json, rows, () => rows.map(line).join('\n'));
+        if (rows.some(row => row.status !== 'done' || row.result?.rc !== 0)) process.exitCode = 1;
+      } catch (error) {
+        const reason = (error instanceof Error ? error.message : String(error)).replace(/[\r\n]+/g, ' ');
+        process.stderr.write(`job wait: ${reason}\n`);
+        process.exitCode = 1;
+      }
     });
   job.command('collect').description('Terminal jobs of this requester not collected yet (marks them · a second collector gets none)').requiredOption('--by <address>').option('--json')
     .action(async (o: { by: string; json?: boolean }) => {
@@ -69,7 +95,7 @@ export function registerJobCommands(program: Command): void {
     .action(async (o: { json?: boolean }) => {
       const { liveDispatch } = await import('./live.js');
       const r = liveDispatch(effectiveInstanceRoot());
-      out(o.json, { outcome: 'ok', ...r }, () => `launched ${r.launched.length} · reaped ${r.reaped.length} · running ${r.running} · queued ${Object.entries(r.queued).map(([k, v]) => `${k} ${v.count} (oldest ${v.oldestMin}m)`).join(' · ') || '0'} · room ${Object.entries(r.room).map(([k, v]) => `${k} ${v}`).join(' · ') || '-'}${r.waiting?.length ? `\n${r.waiting.map(w => `${w.key} · ${w.why}`).join('\n')}` : ''}`);
+      out(o.json, { outcome: 'ok', ...r }, () => `launched ${r.launched.length} · reaped ${r.reaped.length} · running ${r.running} · queued ${Object.entries(r.queued).map(([k, v]) => `${k} ${v.count} (oldest ${v.oldestMin}m)`).join(' · ') || '0'} · room ${Object.entries(r.room).map(([k, v]) => `${k} ${v}`).join(' · ') || '-'}${fileListLateLine(r.fileListLate)}${r.waiting?.length ? `\n${r.waiting.map(w => `${w.key} · ${w.why}`).join('\n')}` : ''}`);
     });
   // GATE-DESK 2b: the scale contract in one screen — the desk's last demand per lane ⊕ the newest capacity ledger rows
   job.command('capacity').description('Scale contract (GATE-INTAKE §6): demand per lane (last desk tick) ⊕ the newest request · response · supply (being made · ready by when) · room · cooldown rows')

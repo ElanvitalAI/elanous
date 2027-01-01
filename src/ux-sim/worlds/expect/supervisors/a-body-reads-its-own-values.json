@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-BODY-READS-ITS-OWN-VALUES": {
+      "expect": "green",
+      "reason": "A-BODY-READS-ITS-OWN-VALUES: a process with any mark of a body reads its two push values, the AI account file, the mix and the clean-up rules although their files also hold headquarters-only values; such a value asked for by name is refused.",
+      "greenSince": "2026-12-30T13:50:00.000Z"
+    }
+  }
+}

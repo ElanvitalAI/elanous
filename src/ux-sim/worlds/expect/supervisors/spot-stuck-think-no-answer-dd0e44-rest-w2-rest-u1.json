@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-STUCK-THINK-NO-ANSWER-DD0E44-REST-W2-REST-U1": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "Fresh spot retries missing brain, completes work and closes the prior recovery record. Preparation and recovery from a fresh machine complete without login files, keys, ports, or skipping think."
+    }
+  }
+}

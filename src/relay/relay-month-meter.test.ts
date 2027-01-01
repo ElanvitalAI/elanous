@@ -93,6 +93,31 @@ test('near notice is not sent again after the ledger is reopened', () => {
   } finally { store.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
+test('the slow-day allowance is exhausted at the exact boundary', () => {
+  let now = Date.UTC(2026, 11, 1);
+  let dayBytes = 0;
+  const store: RelayTrafficStore = {
+    combinedMonthUsage: () => 100,
+    slowDayUsage: () => dayBytes,
+    read: () => ({ ingressBytes: 0, egressBytes: 0 }),
+    charge: event => {
+      if (event.monthlySlow) dayBytes += event.bytes;
+      return { status: 'allowed', usage: { ingressBytes: 0, egressBytes: 0 } };
+    },
+  };
+  // source: 내부 문서 `nexus-backend-in-a-box` — fixture exercises the two pacing rates.
+  const meter = createRelayTrafficMeter({ pacedHostFrames: true, free: {
+    memberBytesPerMinute: 100000, connectionBytesPerMinute: 100000,
+    monthBytes: 100, slowBytesPerSecond: 10, slowBurstBytes: 20,
+    slowDayBytes: 20, slowestBytesPerSecond: 1,
+  } }, () => now, store);
+  expect(meter.charge('free', 'a', 20)).toBe('allowed');
+  expect(dayBytes).toBe(20);
+  now += 1000;
+  expect(meter.charge('free', 'a', 2)).toBe('limited');
+  expect(meter.charge('free', 'a', 1)).toBe('allowed');
+});
+
 test('slow-day rate persists and a temporary ledger failure does not refuse traffic', () => {
   let now = Date.UTC(2026, 11, 1);
   let dayBytes = 21;

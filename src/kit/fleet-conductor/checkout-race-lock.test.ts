@@ -2,12 +2,144 @@
 // drops in 3 h — «cannot lock ref refs/remotes/origin/main» · «invalid reference: FETCH_HEAD» on the one shared fleet checkout).
 import { expect, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadFleetConductorPolicy } from './graph-nodes.js';
-import { fleetMissionCheckoutScript } from './index.js';
+import { fleetCheckoutLockLines, fleetMissionCheckoutScript } from './index.js';
+
+test('failed stale lock removal stops with a useful error instead of spinning', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-lock-failed-'));
+  try {
+    const bin = join(root, 'bin'); mkdirSync(bin);
+    const lock = join(root, 'checkout.checkout-lock'); mkdirSync(lock);
+    const dead = spawnSync('sh', ['-c', 'echo $$'], { encoding: 'utf8' }).stdout.trim();
+    writeFileSync(join(lock, `owner.${dead}`), '');
+    // source: src/kit/fleet-conductor/index.ts — exceed the existing 15-minute expiry.
+    const old = new Date(Date.now() - 16 * 60_000); utimesSync(lock, old, old);
+    writeFileSync(join(bin, 'rmdir'), `#!/bin/sh\ncase "$1" in *.checkout-lock) exit 1;; esac\nexec /bin/rmdir "$@"\n`, { mode: 0o755 });
+    const policy = loadFleetConductorPolicy();
+    const p = { ...policy, placement: { ...policy.placement, remoteRepo: join(root, 'checkout') } };
+    const result = spawnSync('sh', ['-c', fleetCheckoutLockLines(p).join('\n')], {
+      // source: 내부 문서 `SIMKIT` — bound a failed operation so the test cannot hang.
+      encoding: 'utf8', timeout: 3000, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    });
+    expect(result.status).toBe(83);
+    expect(result.stderr).toContain('could not remove stale lock');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('an abandoned old lock recovers with BSD stat and without GNU find', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-lock-bsd-'));
+  try {
+    const bin = join(root, 'bin'); mkdirSync(bin);
+    const checkout = join(root, 'checkout'); const lock = `${checkout}.checkout-lock`; mkdirSync(lock);
+    const dead = spawnSync('sh', ['-c', 'echo $$'], { encoding: 'utf8' }).stdout.trim();
+    writeFileSync(join(lock, `owner.${dead}`), '');
+    // source: src/kit/fleet-conductor/index.ts — exceed the existing 15-minute expiry.
+    const old = new Date(Date.now() - 16 * 60_000); utimesSync(lock, old, old);
+    writeFileSync(join(bin, 'find'), '#!/bin/sh\nexit 64\n', { mode: 0o755 });
+    const nativeStat = process.platform === 'darwin' ? '-f %m' : '-c %Y';
+    writeFileSync(join(bin, 'stat'), `#!/bin/sh\n[ "$1" = -f ] || exit 64\nexec /usr/bin/stat ${nativeStat} "$3"\n`, { mode: 0o755 });
+    const policy = loadFleetConductorPolicy();
+    const p = { ...policy, placement: { ...policy.placement, remoteRepo: checkout } };
+    const r = spawnSync('sh', ['-c', `${fleetCheckoutLockLines(p).join('\n')}\necho acquired\nfleet_unlock`], {
+      // source: 내부 문서 `SIMKIT` — bound the test if recovery is broken.
+      timeout: 5000, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    });
+    expect(r.status).toBe(0);
+    expect(r.stdout.trim()).toBe('acquired');
+    expect(existsSync(lock)).toBe(false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('an old lock with no owner is refused rather than guessed dead', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-lock-unknown-'));
+  try {
+    const checkout = join(root, 'checkout'); const lock = `${checkout}.checkout-lock`; mkdirSync(lock);
+    // source: src/kit/fleet-conductor/index.ts — exceed the existing 15-minute expiry.
+    const old = new Date(Date.now() - 16 * 60_000); utimesSync(lock, old, old);
+    const policy = loadFleetConductorPolicy();
+    const p = { ...policy, placement: { ...policy.placement, remoteRepo: checkout } };
+    const r = spawnSync('sh', ['-c', fleetCheckoutLockLines(p).join('\n')], { encoding: 'utf8' });
+    expect(r.status).toBe(83);
+    expect(r.stderr).toContain('no identifiable owner');
+    expect(r.stderr).toContain('docs/manual/MANUAL-fleet-checkout-lock-recovery.md');
+    expect(existsSync(lock)).toBe(true);
+    // This isolated fixture has no launcher or holder; the operator's admission/drain barrier is established.
+    expect(spawnSync('rmdir', [lock]).status).toBe(0);
+    const retry = spawnSync('sh', ['-c', `${fleetCheckoutLockLines(p).join('\n')}\necho acquired\nfleet_unlock`], { encoding: 'utf8' });
+    expect(retry.status).toBe(0);
+    expect(retry.stdout.trim()).toBe('acquired');
+    expect(existsSync(lock)).toBe(false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('unreadable age or incomplete process list never authorizes recovery', () => {
+  for (const failure of ['stat', 'ps']) {
+    const root = mkdtempSync(join(tmpdir(), 'fleet-lock-unreadable-'));
+    try {
+      const bin = join(root, 'bin'); mkdirSync(bin);
+      const checkout = join(root, 'checkout'); const lock = `${checkout}.checkout-lock`; mkdirSync(lock);
+      const dead = spawnSync('sh', ['-c', 'echo $$'], { encoding: 'utf8' }).stdout.trim();
+      writeFileSync(join(lock, `owner.${dead}`), '');
+      // source: src/kit/fleet-conductor/index.ts — exceed the existing 15-minute expiry.
+      const old = new Date(Date.now() - 16 * 60_000); utimesSync(lock, old, old);
+      writeFileSync(join(bin, failure), failure === 'stat' ? '#!/bin/sh\nexit 1\n' : '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      const policy = loadFleetConductorPolicy();
+      const p = { ...policy, placement: { ...policy.placement, remoteRepo: checkout } };
+      const r = spawnSync('sh', ['-c', fleetCheckoutLockLines(p).join('\n')], {
+        // source: 내부 문서 `SIMKIT` — bound failures in the tested launcher.
+        timeout: 5000, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      });
+      expect(r.status).toBe(83);
+      expect(r.stderr).toContain(failure === 'stat' ? 'cannot read lock age' : 'incomplete process list');
+      expect(existsSync(join(lock, `owner.${dead}`))).toBe(true);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+});
+
+test('cleanup by an old holder does not remove a replacement lock', () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-lock-replace-'));
+  try {
+    const checkout = join(root, 'checkout'); const lock = `${checkout}.checkout-lock`;
+    const policy = loadFleetConductorPolicy();
+    const p = { ...policy, placement: { ...policy.placement, remoteRepo: checkout } };
+    const script = `${fleetCheckoutLockLines(p).join('\n')}\nrm "$fleet_lock/owner.$$" && rmdir "$fleet_lock" && mkdir "$fleet_lock" && : > "$fleet_lock/owner.123"\nfleet_unlock`;
+    const r = spawnSync('sh', ['-c', script], { encoding: 'utf8' });
+    expect(r.status).toBe(0);
+    expect(existsSync(join(lock, 'owner.123'))).toBe(true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a live old holder keeps its lock and concurrent contenders serialize', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-lock-live-'));
+  try {
+    const checkout = join(root, 'checkout'); const lock = `${checkout}.checkout-lock`; mkdirSync(lock);
+    writeFileSync(join(lock, `owner.${process.pid}`), '');
+    // source: src/kit/fleet-conductor/index.ts — exceed the existing 15-minute expiry.
+    const old = new Date(Date.now() - 16 * 60_000); utimesSync(lock, old, old);
+    const policy = loadFleetConductorPolicy();
+    const p = { ...policy, placement: { ...policy.placement, remoteRepo: checkout } };
+    const log = join(root, 'log');
+    const run = (name: string) => new Promise<number>((resolve) => {
+      // Wait inside the critical section so overlapping entrants would be visible in the log.
+      const script = `${fleetCheckoutLockLines(p).join('\n')}\necho ${name}-start >> "$LOG"\nsleep 1\necho ${name}-end >> "$LOG"\nfleet_unlock`;
+      const child = spawn('sh', ['-c', script], { env: { ...process.env, LOG: log }, stdio: 'ignore' });
+      child.on('exit', code => resolve(code ?? 1));
+    });
+    const pending = [run('a'), run('b')];
+    // source: 내부 문서 `SIMKIT` — allow contenders to attempt the held lock.
+    await Bun.sleep(1500); // Wait until both contenders have had an opportunity to observe the live holder.
+    expect(existsSync(log)).toBe(false);
+    expect(existsSync(join(lock, `owner.${process.pid}`))).toBe(true);
+    rmSync(lock, { recursive: true });
+    expect(await Promise.all(pending)).toEqual([0, 0]);
+    const lines = readFileSync(log, 'utf8').trim().split('\n');
+    expect([['a-start', 'a-end', 'b-start', 'b-end'], ['b-start', 'b-end', 'a-start', 'a-end']]).toContainEqual(lines);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 20_000); // source: 내부 문서 `SIMKIT` — bound the concurrent scene.
 
 const git = (cwd: string, ...args: string[]) => {
   const r = spawnSync('git', args, { cwd, encoding: 'utf8' });

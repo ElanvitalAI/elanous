@@ -1,0 +1,4 @@
+schema: 1
+world: judge
+scenarios:
+  - { id: FACTS-READER-FOLLOWS-THE-INSTALL, module: src/ux-sim/sim-world/judge/FACTS-READER-FOLLOWS-THE-INSTALL.ts }

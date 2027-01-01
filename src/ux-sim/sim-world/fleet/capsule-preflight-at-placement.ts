@@ -10,7 +10,7 @@ import { acceptBatchDispatch, batchDispatchEnv } from '../../../worker/fleet-bat
 import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
 
 const now = new Date('2026-12-21T20:20:00Z');
-const proof = { kind: 'sim' as const, ref: 'fleet/GOAL-CAPSULE-PREFLIGHT-AT-PLACEMENT-PROOF', status: 'new' as const };
+const proof = { kind: 'synthetic' as const, ref: 'bun test src/kit/fleet-conductor/graph-nodes.test.ts', status: 'exists' as const };
 const text = contractDocumentBlock({ contract: 'goal-contract@1', goal: 'A',
   core: [{ id: 'C1', claim: 'Admission runs before dispatch', security4: 'unknown', proof }],
   edges: [{ id: 'E1', case: 'Worker identity drift', expect: 'pinned', proof }],
@@ -50,8 +50,10 @@ export function runPreflightScene(dir: string, mode: Case): SimWorldScenarioOutc
   const fail = (why: string): SimWorldScenarioOutcome => ({ ok: false, reason: why, diff: why });
   if (mode === 'missing-test' || mode === 'missing-contract') {
     const expected = mode === 'missing-test' ? 'code goal declares no *.test.* file' : 'core-edge-proof';
-    return launches === 0 && !batch && ledger.goals.A?.status === 'card' && ledger.goals.A.attempts === 2 && ledger.goals.A.why.includes(expected)
-      ? { ok: true } : fail(`Placement failed to re-card ${mode}: ${ledger.goals.A?.status}: ${ledger.goals.A?.why}`);
+    return launches === 0 && !batch && ledger.goals.A?.status === 'routed' && ledger.goals.A.attempts === 2
+      && ledger.goals.A.why.includes(expected) && ledger.goals.A.textRefused?.rewritten === true
+      && ledger.goals.A.textRefused.why.includes(expected)
+      ? { ok: true } : fail(`Placement failed to route ${mode} for rewriting: ${ledger.goals.A?.status}: ${ledger.goals.A?.why}`);
   }
   if (mode === 'hq') return launches === 0 && !batch ? { ok: true } : fail('Verified HQ accepted a capsule');
   if (launches !== 1 || !batch) return fail(`Valid goal was not placed: ${ledger.goals.A?.status}: ${ledger.goals.A?.why}`);

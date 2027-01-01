@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-126D4E4D-14498-1-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "CASE-REPAIR-126D4E4D-14498-1-REST-OPEN: body-wrap failure reason identifies last specific self-check refusal, continuation limit, and attempt history, while preserving the existing proof."
+    }
+  }
+}

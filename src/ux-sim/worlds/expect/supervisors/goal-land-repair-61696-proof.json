@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61696-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28 host refusal combined replay",
+      "reason": "Both refusal replays preserve unrelated work and retry behavior."
+    }
+  }
+}

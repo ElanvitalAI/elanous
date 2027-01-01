@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-MAIN-REPAIR-THAT-TURNS-A-REFUSAL-WAITS": {
+      "expect": "green",
+      "reason": "Main repair reversal and unreadable test checks through the shipping entry",
+      "greenSince": "0.4.28"
+    }
+  }
+}

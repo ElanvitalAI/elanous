@@ -24,6 +24,8 @@ import { runRecall, CONTEXT_NOW_SPEC, type RecallSearch } from '../tool-runtime/
 import type { ToolRuntimeContext } from '../tool-runtime/types.js';
 import { SCHEDULE_MANAGE_SPEC, dispatchScheduleManage } from './schedule-manage-tool.js';
 import { PROPOSE_SCHEDULE_SPEC, proposeSchedule } from './chat-schedule.js';
+import { REMIND_ME_SPEC, remindMe } from './remind-me.js';
+import { FILM_TRIM_SPEC, filmTrim } from './film-trim-tool.js';
 import { WATCH_PROMISE_SPEC, dispatchChatWatch } from './chat-watch.js';
 import { AUTHOR_WEAVE_SPEC, authorWeaveFromChat } from '../graph-v2/author/chat-weave.js';
 import { SESSION_MANAGE_SPEC, dispatchSessionQuery } from './session-query-tool.js';
@@ -35,6 +37,8 @@ import { FACT_CHECK_SPEC, dispatchFactCheck } from './fact-check.js';
 import { OPS_STATUS_SPEC, dispatchOpsStatus } from './ops-status-tool.js';
 import { SE_BUILD_SPEC, dispatchSeBuild } from './se-build-tool.js';
 import { LOGS_QUERY_SPEC, dispatchLogsQuery } from './logs-tool.js';
+import { APP_CODE_SPEC, dispatchAppCode } from './app-code-tool.js';
+import { APP_FIX_SPEC, dispatchAppFix, fixesOf } from './app-fix-tool.js';
 import { MISSION_DECIDE_SPEC, dispatchMissionDecide } from '../autopilot/mission-decide-tool.js';
 import { COO_ADMIN_SPEC, dispatchCooAdmin } from './coo-admin-tool.js';
 import { RELEASE_STATUS_SPEC, RELEASE_CHANGE_SPEC, dispatchReleaseStatus, dispatchReleaseChange } from './release-tool.js';
@@ -177,6 +181,8 @@ const CORE_TOOL_HANDLERS: Record<string, (args: Record<string, unknown>, onParti
   firecrawl: (args) => runFirecrawl(args),
   schedule_manage: dispatchScheduleManage,
   propose_schedule: async (args) => proposeSchedule(args),
+  remind_me: async (args) => remindMe(args),
+  film_trim: async (args) => filmTrim(args, undefined), // without a chat nobody can say yes: it says so and cuts nothing
   watch_promise: async () => ({ error: 'A chat session is required.' }),
   author_weave: (args) => authorWeaveFromChat(args), // CANVAS-CHAT-TO-CANVAS — chat line → Weave draft card (never applies)
   session_manage: (args) => dispatchSessionQuery(args), // 대화 세션 검색·열람·목록·삭제(내용/ID/텔레그램)
@@ -188,6 +194,8 @@ const CORE_TOOL_HANDLERS: Record<string, (args: Record<string, unknown>, onParti
   autopilot_missions: dispatchAutopilotMissions, // 오토파일럿 계보 조회(AL3)·도메인 무관 코어
   ops_status: dispatchOpsStatus, // 운영 상태 관측(지금 뭐 도나·이상 없나)·도메인 무관 코어
   se_build: dispatchSeBuild, // SE 격리 빌드 관측(빌드 안 뭐 하나·로그 tail·worktree diff)·코어
+  app_code: (args) => dispatchAppCode(args), // PHONE-PICTURE-FINDS-ITS-CODE — reads our own source and the minute of a picture
+  app_fix: async () => ({ error: 'A repair is asked for from a chat.' }), // FIX-IT-FROM-THE-CHAT — asked about once (coding-agent-ask.ts)
   logs_query: dispatchLogsQuery, // 크로스서피스 디버그 로그 조회(logs.db·LF3)·READ-ONLY 코어
   mission_decide: dispatchMissionDecide, // 미션 결정 기록(re-ground·defer·boundary…)·3박자 주입·코어
   coo_admin: (args) => dispatchCooAdmin(args),
@@ -210,7 +218,7 @@ const SELF_RECALL_BUDGET_SPEC: LLMToolSpec = {
     },
   },
 };
-export const CORE_TOOL_SPECS: LLMToolSpec[] = [firecrawlPluginSpec(), SCHEDULE_MANAGE_SPEC, PROPOSE_SCHEDULE_SPEC, WATCH_PROMISE_SPEC, AUTHOR_WEAVE_SPEC, SESSION_MANAGE_SPEC, MEMORY_RECALL_SPEC, MEMORY_SAVE_SPEC, FACT_CHECK_SPEC, SELF_RECALL_BUDGET_SPEC, CONTEXT_NOW_SPEC, AUTOPILOT_MISSION_SPEC, OPS_STATUS_SPEC, SE_BUILD_SPEC, LOGS_QUERY_SPEC, MISSION_DECIDE_SPEC, COO_ADMIN_SPEC, RELEASE_STATUS_SPEC, RELEASE_CHANGE_SPEC, OPS_SEATS_SPEC, DECISIONS_PENDING_SPEC, PROACT_METER_SPEC];
+export const CORE_TOOL_SPECS: LLMToolSpec[] = [firecrawlPluginSpec(), SCHEDULE_MANAGE_SPEC, PROPOSE_SCHEDULE_SPEC, REMIND_ME_SPEC, FILM_TRIM_SPEC, WATCH_PROMISE_SPEC, AUTHOR_WEAVE_SPEC, SESSION_MANAGE_SPEC, MEMORY_RECALL_SPEC, MEMORY_SAVE_SPEC, FACT_CHECK_SPEC, SELF_RECALL_BUDGET_SPEC, CONTEXT_NOW_SPEC, AUTOPILOT_MISSION_SPEC, OPS_STATUS_SPEC, SE_BUILD_SPEC, LOGS_QUERY_SPEC, APP_CODE_SPEC, APP_FIX_SPEC, MISSION_DECIDE_SPEC, COO_ADMIN_SPEC, RELEASE_STATUS_SPEC, RELEASE_CHANGE_SPEC, OPS_SEATS_SPEC, DECISIONS_PENDING_SPEC, PROACT_METER_SPEC];
 
 export interface CoreTools {
   specs: LLMToolSpec[];
@@ -230,6 +238,10 @@ export function buildCoreTools(recallSearch?: RecallSearch): CoreTools {
       if (!h && name !== 'release_change' && name !== 'ops_seats' && name !== 'decisions_pending' && name !== 'proact_meter') return { error: `unknown core tool: ${name}` };
       if (name === 'watch_promise') return dispatchChatWatch(args, context?.sessionId);
       if (name === 'propose_schedule') return proposeSchedule({ ...args, conversation: context?.sessionId });
+      if (name === 'app_fix') return dispatchAppFix(args, context?.sessionId);
+      if (name === 'film_trim') return filmTrim(args, context);
+      if (name === 'app_code' && args.op === 'fixes') return fixesOf(context?.sessionId);
+      if (name === 'app_code') return dispatchAppCode(args, {}, context?.signal, context?.userText, context?.sessionId);
       if (name === 'firecrawl') return runFirecrawl(args, context);
       if (name === 'release_change') return dispatchReleaseChange(args, context);
       if (name === 'ops_seats') return dispatchOpsSeats(args, context);

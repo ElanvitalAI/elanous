@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/MAP-CARD-IN-THE-CHAT": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "MAP-CARD-IN-THE-CHAT: the shipped chat page asks the map source for the pictures of the map by itself, with numbered pins on their points and the same rows; without the pictures the list stays with one line why."
+    }
+  }
+}

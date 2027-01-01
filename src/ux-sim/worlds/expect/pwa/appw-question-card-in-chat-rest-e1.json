@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/APPW-QUESTION-CARD-IN-CHAT-REST-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Recommended answers are sent once, expiry is handled, and manual answers remain unchanged."
+    }
+  }
+}

@@ -1,3 +1,4 @@
+import { markOldFormLiteralInput } from './input-bindings.js';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -240,7 +241,7 @@ function isJsonData(value: unknown, depth = 0): boolean {
   if (depth > 32) return false;
   if (typeof value === 'number') return Number.isFinite(value);
   if (value === null || typeof value === 'boolean') return true;
-  if (typeof value === 'string') return !(/^(?:cmd|handler|approval):/.test(value) || value.startsWith('#!') || value.includes('<script') || value.includes('=>') || value.includes('function') || value.includes('import ') || value.includes('export ') || value.includes('require(') || value.includes('eval(') || value.includes('exec(') || value.includes('process.') || value.includes('console.') || value.includes('child_process') || value.includes('const ') || value.includes('let ') || value.includes('var ') || value.startsWith('echo ') || value.startsWith('curl ') || value.startsWith('wget ') || value.startsWith('rm ') || value.startsWith('bash ') || value.startsWith('sh ') || value.startsWith('node ') || value.startsWith('bun ') || value.startsWith('python') || value.includes('\\n'));
+  if (typeof value === 'string') return !(/^\s*(?:cmd|handler|approval):\s*/i.test(value) || value.startsWith('#!') || value.includes('<script') || value.includes('=>') || value.includes('function') || value.includes('import ') || value.includes('export ') || value.includes('require(') || value.includes('eval(') || value.includes('exec(') || value.includes('process.') || value.includes('console.') || value.includes('child_process') || value.includes('const ') || value.includes('let ') || value.includes('var ') || value.startsWith('echo ') || value.startsWith('curl ') || value.startsWith('wget ') || value.startsWith('rm ') || value.startsWith('bash ') || value.startsWith('sh ') || value.startsWith('node ') || value.startsWith('bun ') || value.startsWith('python') || value.includes('\\n'));
   if (Array.isArray(value)) return value.every(item => isJsonData(item, depth + 1));
   const object = record(value);
   if (!object || ![Object.prototype, null].includes(Object.getPrototypeOf(object))) return false;
@@ -274,6 +275,7 @@ function mergeContextExt(bundle: GraphExtensionMap | undefined, graph: GraphExte
     ...(edges ? { edges } : {}), ...(loop ? { loop } : {}), ...(policy ? { policy } : {}) };
 }
 function mergeProviderContext(value: unknown, extensions: Readonly<Record<string, GraphExtensionMap>>, path: string, errors: GraphV2Issue[]): unknown {
+  if (value !== undefined && !record(value) && Object.keys(extensions).length === 0) return value;
   const context = record(value) ?? (value === undefined ? {} : { value });
   const existingExt = record(context.ext);
   if (context.ext !== undefined && !existingExt) {
@@ -368,14 +370,17 @@ function lowerStaticMaps(template: GraphTemplateSpec, specs: readonly StaticMapS
 /** Find references anywhere in untrusted graph data, including mapping keys and YAML aliases. */
 export function graphInternalReferenceIssues(value: unknown, label: string): GraphV2Issue[] {
   const errors: GraphV2Issue[] = [];
+  const keyErrors: GraphV2Issue[] = [];
   const seen = new WeakSet<object>();
   const inspect = (item: unknown, path: string, depth: number): void => {
     if (typeof item === 'string') {
-      if (/(?:^|[^a-zA-Z0-9_-])(?:handler|cmd):[^\s]+/i.test(item))
+      if (/(?:^|[^a-zA-Z0-9_-])(?:handler|cmd):[ \t]*[^\s]+/i.test(item))
         errors.push({ path, message: 'handler and command references are only allowed in verified shipped graphs' });
     } else if (item && typeof item === 'object' && !seen.has(item)) {
       seen.add(item);
       for (const [key, child] of Object.entries(item)) {
+        if ((key.trim().toLowerCase() === 'handler' || key.trim().toLowerCase() === 'cmd') && child !== undefined && child !== null)
+          keyErrors.push({ path: `${path}/${key}`, message: 'handler and command references are only allowed in verified shipped graphs' });
         if (depth === 1 && key === 'recipes' && (path.endsWith('/allow') || path.endsWith('/forbid'))
           && Array.isArray(child) && child.every(entry => typeof entry === 'string')) continue;
         inspect(key, `${path}/${key}`, depth + 1);
@@ -384,7 +389,8 @@ export function graphInternalReferenceIssues(value: unknown, label: string): Gra
     }
   };
   inspect(value, label, 0);
-  return errors;
+  // Preserve established diagnostics when a literal reference already refuses the document.
+  return errors.length ? errors : keyErrors;
 }
 
 function collectUntrustedUnitReferenceIssues(
@@ -400,7 +406,7 @@ function collectUntrustedUnitReferenceIssues(
   const visit = (graph: GraphTemplateSpec, path: string): void => {
     for (const node of graph.nodes) {
       if (node.kind !== 'subgraph' || !node.call) continue;
-      if (node.call.startsWith('organ:') || node.call.startsWith('elan:')) continue;
+      if (node.call.startsWith('organ:') || node.call.startsWith('elan:') || node.call.startsWith('union:')) continue;
       let unit: ResolvedGraphUnit;
       try { unit = resolveLocalUnit ? resolveLocalUnit(node.call, path) : resolveShippedUnit(node.call); }
       catch { continue; }
@@ -445,7 +451,7 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
   const forRunner = ours ? loadGraphV2Schema().runnerFields : { ...NO_OWN_FIELDS, graph: ['unit'] }, forReaders = ours ? loadGraphV2Schema().readerFields : NO_OWN_FIELDS;
   const own = { graph: [...forRunner.graph, ...forReaders.graph], loop: [...forRunner.loop, ...forReaders.loop],
     node: [...forRunner.node, ...forReaders.node], edge: [...forRunner.edge, ...forReaders.edge] };
-  if (options.sourceNamespace === undefined) {
+  {
     const schema = loadGraphV2Schema();
     const notCarried = new Set(['when', 'branches', 'emits', 'skip_when', 'decision', 'goal', 'failure', 'owner']);
     const distance = (a: string, b: string): number => {
@@ -461,20 +467,40 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
       for (const key of Object.keys(record(value) ?? {})) {
         if (known.includes(key)) continue;
         const issuePath = `${path}/${key}`;
+        // Saved, untrusted graphs retain their compatibility diagnostics; our graphs are strict.
+        const compatibility = options.warnUnknownWords === true && !ours;
         if (notCarried.has(key)) {
-          (options.warnUnknownWords ? warnings : errors).push({ path: issuePath, message: options.warnUnknownWords ? `word ignored '${key}'; not carried yet` : `${key}: not carried yet` });
+          (compatibility ? warnings : errors).push({ path: issuePath, message: compatibility ? `word ignored '${key}'; not carried yet` : `${key}: not carried yet` });
           continue;
         }
         const nearest = [...known].sort((a, b) => distance(key, a) - distance(key, b) || a.localeCompare(b))[0];
-        const issue = { path: issuePath, message: `${options.warnUnknownWords ? 'word ignored' : 'unknown word'} '${key}'; nearest known word: '${nearest}'` };
-        (options.warnUnknownWords ? warnings : errors).push(issue);
+        const issue = { path: issuePath, message: `${compatibility ? 'word ignored' : 'unknown word'} '${key}'; nearest known word: '${nearest}'` };
+        (compatibility ? warnings : errors).push(issue);
       }
     };
-    check(doc, label, [...schema.topLevelFields.required, ...schema.topLevelFields.optional, ...own.graph]);
-    check(doc.graph, `${label}/graph`, [...schema.graphFields.required, ...schema.graphFields.optional]);
-    check(doc.loop, `${label}/loop`, [...schema.loopFields, ...own.loop]);
-    if (Array.isArray(doc.nodes)) doc.nodes.forEach((node, i) => check(node, `${label}/nodes/${i}`, [...schema.nodeFields.required, ...schema.nodeFields.optional, ...own.node]));
-    if (Array.isArray(doc.edges)) doc.edges.forEach((edge, i) => check(edge, `${label}/edges/${i}`, [...schema.edgeFields.required, ...schema.edgeFields.optional, ...own.edge]));
+    if (options.sourceNamespace === undefined) {
+      check(doc, label, [...schema.topLevelFields.required, ...schema.topLevelFields.optional, ...own.graph]);
+      check(doc.graph, `${label}/graph`, [...schema.graphFields.required, ...schema.graphFields.optional]);
+      check(doc.loop, `${label}/loop`, [...schema.loopFields, ...own.loop]);
+      if (Array.isArray(doc.nodes)) doc.nodes.forEach((node, i) => check(node, `${label}/nodes/${i}`, [...schema.nodeFields.required, ...schema.nodeFields.optional, ...own.node]));
+      if (Array.isArray(doc.edges)) doc.edges.forEach((edge, i) => check(edge, `${label}/edges/${i}`, [...schema.edgeFields.required, ...schema.edgeFields.optional, ...own.edge]));
+    }
+    check(record(doc.loop)?.budget, `${label}/loop/budget`, ['runs_per_day', 'llm_calls', 'wall']);
+    if (Array.isArray(doc.nodes)) doc.nodes.forEach((value, i) => {
+      const node = record(value);
+      if (!node) return;
+      const path = `${label}/nodes/${i}`;
+      check(node.budget, `${path}/budget`, ['inner_steps']);
+      check(node.map, `${path}/map`, ['over', 'as', 'max_parallel', 'partial', 'where', 'child_runs', 'fail_fast']);
+      check(record(node.map)?.where, `${path}/map/where`, ['left', 'op', 'right']);
+      if (options.sourceNamespace === undefined || record(node.input)?.memoryScope !== undefined) check(node.input, `${path}/input`, ['memoryScope']);
+      check(node.browser, `${path}/browser`, ['profile', 'session']);
+      if (record(node.computer)?.kind === 'managed-pod') check(node.computer, `${path}/computer`, ['kind', 'gpu', 'ttl_min', 'budget_usd']);
+      check(node.contract, `${path}/contract`, ['inputs', 'tools', 'outputs', 'input_schema', 'output_schema']);
+      check(node.hitl, `${path}/hitl`, ['options']);
+      const hitlOptions = record(node.hitl)?.options;
+      if (Array.isArray(hitlOptions)) hitlOptions.forEach((option, j) => check(option, `${path}/hitl/options/${j}`, ['key', 'exit', 'default']));
+    });
   }
   if (doc.apiVersion !== 'elanous.dev/graph/v2') errors.push({ path: `${label}/apiVersion`, message: 'apiVersion 은 elanous.dev/graph/v2 여야 한다' });
   const head = record(doc.graph);
@@ -550,8 +576,10 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     if (!node || typeof node.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(node.id)) {
       errors.push({ path: `${path}/id`, message: 'node.id 는 유효한 id 여야 한다' }); continue;
     }
+    if (node.legacy_literal_input !== undefined && (!ours || node.legacy_literal_input !== true || node.with === undefined || typeof node.recipe !== 'string' || node.call !== undefined || node.type === 'capability'))
+      errors.push({ path: `${path}/legacy_literal_input`, message: 'literal old-form input is only allowed on a trusted recipe node with input' });
     const ext = parseExt(combineExt(`${path}/ext`, errors, parseExt(node.ext, `${path}/ext`, errors),
-      namespaceUnmappedExtensions(node, sourceNamespace, ['id', 'type', 'recipe', 'call', 'call_entry', 'cap', 'requires', 'skill', 'uses', 'with', 'memory', 'packs', 'map', 'post', 'contract', 'budget', 'max_visits', 'hitl', 'secrets', 'connectors', 'browser', 'computer', 'ext', ...own.node,
+      namespaceUnmappedExtensions(node, sourceNamespace, ['id', 'type', 'recipe', 'handler', 'call', 'call_entry', 'cap', 'requires', 'skill', 'uses', 'with', 'memory', 'packs', 'map', 'post', 'contract', 'budget', 'max_visits', 'hitl', 'secrets', 'connectors', 'browser', 'computer', 'ext', ...own.node,
         ...(node.type === 'verify' && node.gate === 'same-head' ? ['gate'] : []),
         ...(record(node.input)?.memoryScope === undefined ? [] : ['input'])])), `${path}/ext`, errors);
     nodeExtById.set(node.id, ext);
@@ -616,9 +644,7 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
     }
     const executeAction = node.type === 'execute' && (node.action === 'order' || node.action === 'land');
     if (options.sourceNamespace === undefined) {
-      // On the node itself these words worked for nobody. Only our own graphs may use them there; a graph saved earlier must not begin
-      // to order or land after an update, so there they stay
-      // ignored, and the warning says where they work. `with.action` and `with.auto` work for everyone, as before.
+      // Saved untrusted execute words remain ignored and visible; trusted graphs alone carry them.
       const carried = executeAction && options.trustedRecipes === true;
       const asBefore = options.warnUnknownWords || (executeAction && !carried);
       const say = (word: string, why: string) => { (asBefore ? warnings : errors).push({ path: `${path}/${word}`,
@@ -626,7 +652,7 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
       if (node.action !== undefined && (!carried || withPayload?.action !== undefined))
         say('action', 'action: not carried yet on the node; write it in with.action');
       if (node.auto !== undefined && (!carried || typeof node.auto !== 'boolean' || withPayload?.auto !== undefined))
-        say('auto', 'auto: not carried yet on the node; write it in with.auto');
+        say('auto', 'auto: not carried yet; write it in with.auto');
     }
     const inputDeclaration = record(node.input);
     if (node.input !== undefined && inputDeclaration?.memoryScope === undefined && options.sourceNamespace === undefined) {
@@ -786,6 +812,12 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
       if (parsed.error) errors.push({ path: `${path}/computer`, message: parsed.error });
       else if (parsed.port) podPort = parsed.port;
     }
+    if (node.handler !== undefined) {
+      if (typeof node.handler !== 'string' || !/^[a-z][a-z0-9-]*$/.test(node.handler)) errors.push({ path: `${path}/handler`, message: 'handler must be a registered handler name' });
+      else if (!ours) errors.push({ path: `${path}/handler`, message: 'handlers are only allowed in verified shipped graphs' });
+      else if (node.recipe !== undefined || loweredCall || isCapability || requires || kind !== 'agent') errors.push({ path: `${path}/handler`, message: 'handler requires an agent node without recipe, call, or capability' });
+      else recipe = `handler:${node.handler}`;
+    }
     if (node.recipe !== undefined) {
       if (typeof node.recipe !== 'string') errors.push({ path: `${path}/recipe`, message: 'recipe must be a string' });
       else if (!/^(handler|cmd|approval):\S+$/.test(node.recipe) && !(ours && /^\S+$/.test(node.recipe))) errors.push({ path: `${path}/recipe`, message: 'recipe must name a handler or declared command' });
@@ -800,7 +832,7 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
       ...(withPayload ?? {}),
       ...(browserPort ? { browser: { ...browserPort } } : {}),
       ...(podPort ? { computer: { ...podPort } } : {}),
-      ...(type && !(ours && (kind === type || node.recipe !== undefined)) ? { type } : {}), ...(typeof node.skill === 'string' ? { skill: node.skill } : {}),
+      ...(type && !(ours && (kind === type || node.recipe !== undefined || node.handler !== undefined)) ? { type } : {}), ...(typeof node.skill === 'string' ? { skill: node.skill } : {}),
       ...(uses ? { uses } : {}), ...(packs ? { packs } : {}),
       ...(inputDeclaration?.memoryScope ? { memoryScope: inputDeclaration.memoryScope } : {}),
       ...(map ? { map: { over: map.over, as: map.as, ...(map.max_parallel === undefined ? {} : { max_parallel: map.max_parallel }), ...(map.partial === undefined ? {} : { partial: map.partial }), ...(map.child_runs === undefined ? {} : { child_runs: map.child_runs }), ...(map.fail_fast === undefined ? {} : { fail_fast: map.fail_fast }), ...(mapWhere ? { where: mapWhere } : {}) } } : {}),
@@ -833,7 +865,7 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
         tools: dynCap?.contract.tools ?? 'read-only',
         outputs: dynCap?.contract.outputs ? [...dynCap.contract.outputs] : ['result', 'evidence'],
       } } : {}),
-      ...(ours && !Object.keys(v1Input).length ? {} : { input: v1Input }) });
+      ...(ours && !Object.keys(v1Input).length && node.with === undefined ? {} : { input: v1Input }) });
     seenNodeIds.add(node.id);
   }
   const nodeIds = new Set(v1Nodes.map(node => node.node_id as string));
@@ -939,7 +971,7 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
   const legacySource = stringifyYaml(legacy);
   const oldLoop = { ...legacyLoop, ...carried(loopRaw, [...forReaders.loop, 'scope', 'authority', 'budget', 'stop_when']) };
   const oldForm = { ...legacy, ...carried(doc, forReaders.graph), ...(tabPolicy ? { policy: doc.policy } : {}), ...(Object.keys(oldLoop).length ? { loop: oldLoop } : {}),
-    nodes: v1Nodes.map((node, index) => ({ ...node, ...carried(record(nodesRaw?.[index]), [...forReaders.node, 'cap']) })),
+    nodes: v1Nodes.map((node, index) => ({ ...node, ...carried(record(nodesRaw?.[index]), [...forReaders.node.filter(key => key !== 'legacy_literal_input'), 'cap']) })),
     edges: v1Edges.map((edge, index) => ({ ...edge, ...carried(record((doc.edges as unknown[])[index]), forReaders.edge) })) };
   const parsed = parseGraphTemplateYaml(legacySource, label);
   errors.push(...parsed.errors); warnings.push(...parsed.warnings);
@@ -996,6 +1028,10 @@ export function lowerGraphV2(source: string, options: LowerGraphV2Options = {}):
   if (errors.length) return { errors, warnings, ...(bundleExt ? { bundleExt } : {}) };
   const template = lowerStaticMaps(sourceTemplate, staticMapSpecs, errors, label);
   if (errors.length) return { errors, warnings, ...(bundleExt ? { bundleExt } : {}) };
+  if (ours) for (const node of template.nodes) {
+    const original = (nodesRaw ?? []).map(record).find(item => item?.id === node.nodeId);
+    if (original?.legacy_literal_input === true) markOldFormLiteralInput(node.input);
+  }
   const ledgerExtensions: NonNullable<LowerGraphV2Result['ledgerExtensions']> = { graphHash: graphVersionHash(template), ext: {
     ...(bundleExt ? { bundle: bundleExt } : {}), ...(graphExt ? { graph: graphExt } : {}),
     nodes: Object.fromEntries([...nodeExtById].filter((entry): entry is [string, GraphExtensionMap] => entry[1] !== undefined).map(([id, ext]) => [id, ext])),

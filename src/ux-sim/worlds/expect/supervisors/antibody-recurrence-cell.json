@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ANTIBODY-RECURRENCE-CELL": {
+      "expect": "green",
+      "reason": "Recurring antigen detections drive the live detection-to-treatment path, create one ownerless GUARDIAN repair cell, and enforce Treg, OP escalation, and 2x false-positive demotion.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

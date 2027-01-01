@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-EACH-SIDE-HAS-ITS-STAND-REST-C1": {
+      "expect": "green",
+      "reason": "Both distinct arguments reach the chair before a decision.",
+      "greenSince": "0.4.33"
+    }
+  }
+}

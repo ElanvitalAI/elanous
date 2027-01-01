@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-PREVIEW-PER-CHANGE-REST-OPEN": {
+      "expect": "green",
+      "reason": "Retained historical builds open, pre-retention versions report unavailable, the real preview listener enforces expiry and isolation, and a page revision retired by the actual retention policy displays unavailable.",
+      "greenSince": "2026-12-30 APPS-PREVIEW-PER-CHANGE-REST-OPEN partial"
+    }
+  }
+}

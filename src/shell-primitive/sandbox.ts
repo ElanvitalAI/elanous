@@ -34,8 +34,10 @@
 // Callers who need tighter policies supply sandbox:'strict' and
 // accept the error surface when the platform can't enforce.
 
+import { realpathSync } from 'node:fs';
 import { getSessionCwd } from '../session/working-dir.js';
 import type { ShellRequest } from './types.js';
+import { handFileGuard, handFileRules, handFilesShut } from './hand-files.js';
 
 export type SandboxMode = 'off' | 'auto' | 'strict';
 export type NetworkMode = 'inherit' | 'off';
@@ -70,6 +72,8 @@ export function buildMacOsProfile(opts: {
   network: NetworkMode;
   extraWriteDirs?: readonly string[];
   denyWriteDirs?: readonly string[];
+  hidden?: readonly string[];
+  restrictTemp?: boolean;
 }): string {
   const networkClause = opts.network === 'off'
     ? '(deny network*)'
@@ -90,12 +94,18 @@ export function buildMacOsProfile(opts: {
     '(deny file-write*)',
     `(allow file-write* (subpath "${escapeSbpl(opts.cwd)}"))`,
     ...extraAllows,
-    '(allow file-write* (subpath "/tmp"))',
-    '(allow file-write* (subpath "/private/tmp"))',
-    '(allow file-write* (subpath "/private/var/folders"))',
+    ...(opts.restrictTemp ? [] : [
+      '(allow file-write* (subpath "/tmp"))',
+      '(allow file-write* (subpath "/private/tmp"))',
+      '(allow file-write* (subpath "/private/var/folders"))',
+    ]),
     ...denies,
     '(allow file-read*)',
     networkClause,
+    // The last matching rule wins. A keychain is also read through its service, not only as a file.
+    ...(opts.hidden ?? []).map(d => `(deny file-read* file-write* (subpath "${escapeSbpl(d)}"))`),
+    ...(opts.hidden?.length ? ['(deny mach-lookup (global-name "com.apple.SecurityServer") (global-name "com.apple.securityd.xpc"))'] : []),
+    ...handFileRules(),
     '(allow process-exec)',
     '(allow process-fork)',
   ].join('\n');
@@ -133,6 +143,9 @@ export function buildLinuxBwrapArgs(opts: {
   extraWriteDirs?: readonly string[];
   denyWriteDirs?: readonly string[];
   tempDir?: string;
+  hidden?: readonly { path: string; folder: boolean }[];
+  /** The command has a terminal of its own, so ^C must still reach it. */
+  terminal?: boolean;
 }): string[] {
   const argv: string[] = [opts.bwrapBinary];
   argv.push('--ro-bind', '/', '/');
@@ -148,8 +161,9 @@ export function buildLinuxBwrapArgs(opts: {
   for (const dir of opts.denyWriteDirs ?? []) {
     if (dir) argv.push('--ro-bind', dir, dir);
   }
+  for (const { path, folder } of opts.hidden ?? []) argv.push(...(folder ? ['--tmpfs', path] : ['--ro-bind', '/dev/null', path]));
   argv.push('--die-with-parent');
-  argv.push('--new-session');
+  if (!opts.terminal) argv.push('--new-session');
   if (opts.network === 'off') {
     argv.push('--unshare-net');
   }
@@ -192,6 +206,10 @@ export function applySandbox(
     denyWriteDirs?: readonly string[];
     /** A folder the command uses as /tmp (Linux). Without it each command has an empty /tmp of its own. */
     tempDir?: string;
+    /** Files and folders the command cannot read. */
+    hidden?: readonly string[];
+    terminal?: boolean;
+    restrictTemp?: boolean;
   },
   options: {
     platform?: NodeJS.Platform;
@@ -205,18 +223,24 @@ export function applySandbox(
   const cwd = req.cwd ?? getSessionCwd();
   const network: NetworkMode = req.network ?? 'inherit';
 
-  if (mode === 'off') {
-    return { sandboxed: false, command: req.command, tool: 'none' };
-  }
-
   const platform = options.platform ?? process.platform;
   const resolveBwrap = options.resolveBwrap ?? resolveBwrapPath;
+  // Also a command with no closed place cannot end the person's stop.
+  const guard = handFilesShut() ? handFileGuard(platform, resolveBwrap) : [];
+  if (mode === 'off') return { sandboxed: false, command: [...guard, ...req.command], tool: 'none' };
+
   if (platform === 'darwin') {
+    let canonicalTemp = req.tempDir;
+    if (canonicalTemp) {
+      try { canonicalTemp = realpathSync(canonicalTemp); } catch { /* Preserve a missing path for the sandbox to refuse. */ }
+    }
     const profile = buildMacOsProfile({
       cwd,
       network,
-      extraWriteDirs: req.extraWriteDirs,
+      extraWriteDirs: [...(req.extraWriteDirs ?? []), ...(req.restrictTemp && req.tempDir ? [req.tempDir, canonicalTemp!] : [])],
       denyWriteDirs: req.denyWriteDirs,
+      hidden: req.hidden,
+      restrictTemp: req.restrictTemp,
     });
     return {
       sandboxed: true,
@@ -253,8 +277,10 @@ export function applySandbox(
         extraWriteDirs: existing(req.extraWriteDirs),
         denyWriteDirs: existing(req.denyWriteDirs),
         tempDir: existing(req.tempDir ? [req.tempDir] : [])[0],
+        hidden: existing(req.hidden).map(path => ({ path, folder: fs.statSync(path).isDirectory() })),
+        terminal: req.terminal,
       });
-      return { sandboxed: true, tool: 'bwrap', command: argv };
+      return { sandboxed: true, tool: 'bwrap', command: [...guard, ...argv] };
     }
     if (mode === 'strict') {
       throw new SandboxUnavailableError(

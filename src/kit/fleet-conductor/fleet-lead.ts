@@ -244,7 +244,10 @@ export async function supervise(d: ConductorDeps, l: Ledger, board: Map<string, 
     db.query('INSERT INTO chain VALUES (?, ?, ?)').run(d.runId, now, JSON.stringify(row));
     mkdirSync(home, { recursive: true });
     if (journalRows.length) { try { appendJournal(home, journalRows); } catch { /* fail-soft */ } }
-    writeFileSync(join(home, 'health.tmp'), JSON.stringify({ ...health, at: now, kpiLine: 'fleet_goals_done_per_hour ' + health.fleet_goals_done_per_hour }));
+    writeFileSync(join(home, 'health.tmp'), JSON.stringify({ ...health, canary_install_sha: installed ? sha : null,
+      canary_failures: results.filter(r => r.stage !== probe.pass.stage || r.reason !== probe.pass.reason)
+        .map(({ goal, stage, reason }) => ({ goal, stage, reason })),
+      at: now, kpiLine: 'fleet_goals_done_per_hour ' + health.fleet_goals_done_per_hour }));
     renameSync(join(home, 'health.tmp'), join(home, 'last-tick.json'));
   } finally { db.close(); }
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-67FA90FB7F096CF40F5A-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31 FU-MAIN-67FA90FB7F096CF40F5A-REST-OPEN",
+      "reason": "The batch CLI reads pinned main and preserves the old checkout, including when the remote is unavailable."
+    }
+  }
+}

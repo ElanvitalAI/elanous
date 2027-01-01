@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64393-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real publishing scenes pass for ordinary publishing and page limits, and expose the known monthly limit gap. A database is required."
+    }
+  }
+}

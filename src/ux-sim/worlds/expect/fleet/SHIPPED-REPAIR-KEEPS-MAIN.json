@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SHIPPED-REPAIR-KEEPS-MAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "A finished repair keeps the main it took in as history, so its pull request holds its own files only."
+    }
+  }
+}

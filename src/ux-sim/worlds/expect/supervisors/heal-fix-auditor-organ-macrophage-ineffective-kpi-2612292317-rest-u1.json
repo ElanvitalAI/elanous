@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-AUDITOR-ORGAN-MACROPHAGE-INEFFECTIVE-KPI-2612292317-REST-U1": {
+      "expect": "green",
+      "reason": "An unmeasured macrophage KPI does not trigger ineffective repair, while a measured stalled KPI still does.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

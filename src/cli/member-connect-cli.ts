@@ -137,7 +137,8 @@ export function registerMemberConnectCommands(program: Command, deps: {
           exit(0);
         } catch (error) {
           const refused = error instanceof work.MemberSiteError ? { code: error.code, ...(error.file ? { file: error.file } : {}), ...(error.waiting === undefined ? {} : { waiting: error.waiting }) } : { code: 'failed' };
-          if (value.json) io.log(JSON.stringify({ ok: false, ...refused })); else io.error([refused.code, 'file' in refused ? refused.file : ''].filter(Boolean).join(' '));
+          const line = refused.code === work.PARTS_NEXT_VERSION ? work.PARTS_NEXT_VERSION_LINE : undefined;
+          if (value.json) io.log(JSON.stringify({ ok: false, ...refused, ...(line ? { message: line } : {}) })); else io.error(line ?? [refused.code, 'file' in refused ? refused.file : ''].filter(Boolean).join(' '));
           exit(1);
         }
       });

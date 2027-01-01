@@ -59,7 +59,9 @@ export type ResearchRouteReason =
   | 'route-missing' | 'local-only-missing' | 'plan-failed' | 'budget'
   | ObviousLocalCommand | 'route-pin-forced'
   /** Research found nothing to cite, and the person's line names the page to read. */
-  | 'named-page';
+  | 'named-page'
+  /** The turn answers a caller who has only the tools it was given. */
+  | 'given-tools-only';
 
 /** Keep only well-typed fields; anything else is treated as absent (→ ENTER). */
 export function parseResearchRouteFields(value: unknown): ResearchRouteFields | undefined {

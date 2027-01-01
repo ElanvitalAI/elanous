@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PAD-TELLS-ITS-CHARGE-AND-LOCK
+    module: src/ux-sim/sim-world/supervisors/PAD-TELLS-ITS-CHARGE-AND-LOCK.ts

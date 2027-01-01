@@ -98,7 +98,7 @@ type ScanRow = { kind: 'close-candidate' | 'owner-notified' | 'unmeasured'; pr: 
 const sha = /^[0-9a-f]{40,64}$/i;
 /** CONFLICTED-FLEET-PR-GETS-ONE-REPAIR: the cursor the scan persists in its summary so a rotation spans ticks. */
 export interface ConflictScanRotation { phase: 'own' | 'external'; after: number | null; wrappedAt?: string }
-export interface ConflictScanSummary { at: string; main: string; closeCandidates: ScanRow[]; unmeasured: Array<{ pr: number; head: string; why: string; since: string }>; rotation?: ConflictScanRotation }
+export interface ConflictScanSummary { at: string; main: string; closeCandidates: ScanRow[]; unmeasured: Array<{ pr: number; head: string; why: string; since: string }>; conflicts?: Array<{ pr: number; head: string; main: string; evidence: string }>; rotation?: ConflictScanRotation }
 
 /**
  * CONFLICTED-FLEET-PR-GETS-ONE-REPAIR (12-25 live reading): one pass pinned main and measured every open PR — at 1,279
@@ -124,6 +124,7 @@ export function readConflictScanSummary(root: string, allowPrevious = false): Co
     if (!value || !Number.isFinite(Date.parse(value.at)) || !sha.test(value.main) || !Array.isArray(value.closeCandidates) || !Array.isArray(value.unmeasured)) return null;
     if (value.closeCandidates.some(row => row.kind !== 'close-candidate' || !Number.isSafeInteger(row.pr) || !sha.test(row.head) || !sha.test(row.main) || typeof row.evidence !== 'string' || !row.evidence)) return null;
     if (value.unmeasured.some(row => !Number.isSafeInteger(row.pr) || !sha.test(row.head) || typeof row.why !== 'string' || !row.why || !Number.isFinite(Date.parse(row.since)))) return null;
+    if (value.conflicts !== undefined && (!Array.isArray(value.conflicts) || value.conflicts.some(row => !Number.isSafeInteger(row.pr) || row.pr <= 0 || !sha.test(row.head) || !sha.test(row.main) || typeof row.evidence !== 'string' || !row.evidence))) return null;
     const rotation = value.rotation;
     if (rotation !== undefined && (!rotation || typeof rotation !== 'object' || Array.isArray(rotation) || (rotation.phase !== 'own' && rotation.phase !== 'external')
       || !(rotation.after === null || (Number.isSafeInteger(rotation.after) && rotation.after > 0))
@@ -217,6 +218,10 @@ export async function scanConflictedPrs(root: string, now: number, io: ConflictS
     // moment a PR is measured again (or leaves the inventory), so a partial rotation never reads as a failed one.
     const closeCandidates = new Map<string, ScanRow>(); const unmeasured = new Map<string, { pr: number; head: string; why: string; since: string }>();
     const previous = readConflictScanSummary(root, true);
+    // Conflict observations are indexed with the scan summary, never by walking the conductor ledger.
+    // An observation against an older main is not a measurement of the present merge.
+    const conflicts = new Map<number, { pr: number; head: string; main: string; evidence: string }>();
+    for (const row of previous?.conflicts ?? []) if (row.main === main) conflicts.set(row.pr, row);
     for (const row of previous?.closeCandidates ?? []) closeCandidates.set(`${row.pr}#${row.head}`, row);
     for (const row of previous?.unmeasured ?? []) unmeasured.set(`${row.pr}#${row.head}`, row);
     // conflict-summary-head-change (CONFLICTED-FLEET-PR-GETS-ONE-REPAIR review r1): a carried row whose PR's live
@@ -226,7 +231,9 @@ export async function scanConflictedPrs(root: string, now: number, io: ConflictS
     const liveHeads = new Map(prs.map(pr => [pr.number, pr.head] as const));
     for (const [key, row] of closeCandidates) if (liveHeads.get(row.pr) !== row.head) closeCandidates.delete(key);
     for (const [key, row] of unmeasured) if (liveHeads.get(row.pr) !== row.head) unmeasured.delete(key);
+    for (const [pr, row] of conflicts) if (liveHeads.get(pr) !== row.head) conflicts.delete(pr);
     const unread = (pr: import('./land-graph.js').PrInfo, evidence: string) => {
+      conflicts.delete(pr.number);
       const key = `${pr.number}#${pr.head}`;
       closeCandidates.delete(key); // a PR this pass cannot measure is not a close candidate the scan stands behind
       const since = unmeasured.get(key)?.since ?? previous?.unmeasured.find(row => row.pr === pr.number && row.head === pr.head)?.since ?? new Date(now).toISOString();
@@ -262,12 +269,14 @@ export async function scanConflictedPrs(root: string, now: number, io: ConflictS
       try { verdict = inspectConflict(io, pr, main); } catch { unread(pr, 'Git read failed'); continue; }
       const entry = { pr: pr.number, head: pr.head, main, at: new Date(now).toISOString(), evidence: verdict.evidence };
       if (verdict.kind === 'unknown') { unread(pr, verdict.evidence); continue; }
-      if (verdict.kind === 'clean' || (verdict.kind === 'close' && !verdict.observedConflict && pr.headMove !== 'CONFLICTING')) { markMeasured(pr.number, pr.head); continue; }
+      if (verdict.kind === 'clean' || (verdict.kind === 'close' && !verdict.observedConflict && pr.headMove !== 'CONFLICTING')) { conflicts.delete(pr.number); markMeasured(pr.number, pr.head); continue; }
       let current: import('./land-graph.js').PrInfo | null;
       try { current = await io.prNow(pr.number); } catch { unread(pr, 'PR reread failed'); continue; }
       if (!current || current.state !== 'OPEN' || current.head !== pr.head || current.base !== pr.base || current.headRef !== pr.headRef || !!current.crossRepo !== !!pr.crossRepo || current.author !== pr.author) { unread(pr, 'PR changed or unreadable'); continue; }
       const latestMain = io.git(['ls-remote', '--exit-code', 'origin', 'refs/heads/main']);
       if (latestMain.status !== 0 || latestMain.stdout.trim() !== `${main}\trefs/heads/main`) { unread(pr, 'main moved or became unreadable'); continue; }
+      if (verdict.kind === 'conflict') conflicts.set(pr.number, { pr: pr.number, head: pr.head, main, evidence: verdict.evidence });
+      else conflicts.delete(pr.number);
       const own = ownOf(pr);
       if (!own) {
         if (!pr.author?.trim() || pr.author === '?' || pr.author.toLowerCase() === 'unknown') { unread(pr, 'owner unreadable'); continue; }
@@ -349,7 +358,7 @@ export async function scanConflictedPrs(root: string, now: number, io: ConflictS
     }
     const closeRows = [...closeCandidates.values()]; const unreadRows = [...unmeasured.values()];
     const summary = join(dir, 'conflicts.json'), temporary = `${summary}.${process.pid}.tmp`;
-    writeFileSync(temporary, JSON.stringify({ at: new Date(now).toISOString(), main, closeCandidates: closeRows, unmeasured: unreadRows, rotation }));
+    writeFileSync(temporary, JSON.stringify({ at: new Date(now).toISOString(), main, closeCandidates: closeRows, unmeasured: unreadRows, conflicts: [...conflicts.values()], rotation }));
     renameSync(temporary, summary);
     rmSync(join(dir, 'conflicts-error.json'), { force: true });
     return unreadRows.length ? { outcome: 'partial', error: `${unreadRows.length} PR(s) unmeasured` } : { outcome: 'ok' };

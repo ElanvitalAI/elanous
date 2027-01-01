@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-C1301493B75C87FAD71B-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30 SCENE-AUTHOR-18E94DAEF7CB714AC4CD07F0",
+      "reason": "A failed capsule is re-placed and its open pull request is harvested through real conductor nodes."
+    }
+  }
+}

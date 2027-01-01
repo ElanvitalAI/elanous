@@ -41,7 +41,7 @@ const ACTS: readonly string[] = ['body', 'retry', 'seat', 'prepare', 'continue',
 export interface WrapReason { readonly code: string; readonly act: WrapAct; readonly step?: readonly WrapStep[]; readonly maxSame?: number; readonly match: RegExp }
 /** One question of the `check` node (self-check.ts). `cut` = a line to remove · `callers` = the users of the edited functions. */
 export interface WrapAsk { readonly name: string; readonly by: 'cut' | 'callers'; readonly must?: boolean; readonly ask: string }
-export interface WrapPolicy { readonly maxSame: number; readonly maxRepairs: number; readonly repairWallMs: number; readonly wallMs: number; readonly maxTurns: number; readonly checkRunMs: number; readonly authorMs: number; readonly authorBigFiles: number; readonly asks: readonly WrapAsk[]; readonly callersMax: number; readonly reasons: readonly WrapReason[] }
+export interface WrapPolicy { readonly maxSame: number; readonly maxRepairs: number; readonly repairWallMs: number; readonly wallMs: number; readonly maxTurns: number; readonly checkRunMs: number; readonly authorMs: number; readonly authorBigFiles: number; readonly asks: readonly WrapAsk[]; readonly callersMax: number; readonly refusalSummaryMaxChars?: number; readonly historySummaryMaxChars?: number; readonly reasons: readonly WrapReason[] }
 export interface WrapRefusal { readonly step: WrapStep; readonly code: string; readonly act: WrapAct; readonly words: string; readonly maxSame?: number }
 /** Which limit ended the repairs. It says the value was reached, not that the repair cannot work: the numbers of the policy are set from it. */
 export type WrapLimit = 'same' | 'repairs' | 'minutes' | 'turns';
@@ -153,7 +153,10 @@ export function loadWrapPolicy(text = readFileSync(join(policiesDir(), 'body-wra
   if (!Array.isArray(p?.reasons) || !p.reasons.length) throw new Error('Invalid body-wrap reasons');
   const asks = p.asks as WrapAsk[];
   if (!Array.isArray(asks) || !asks.some(a => a?.must) || asks.some(a => !/^[a-z]+$/u.test(a?.name ?? '') || !['cut', 'callers'].includes(a.by) || !a.ask) || new Set(asks.map(a => a.name)).size !== asks.length) throw new Error('Invalid body-wrap asks');
+  const optCount = (key: string) => { const v = p?.[key]; if (v === undefined) return undefined; if (!Number.isInteger(v) || v < 1) throw new Error(`Invalid body-wrap ${key}`); return v as number; };
   return { maxSame: count('max_same'), maxRepairs: count('max_repairs'), repairWallMs: count('repair_wall_min') * 60_000, wallMs: count('repairs_wall_min') * 60_000, maxTurns: count('repairs_turns'), checkRunMs: count('check_run_min') * 60_000, authorMs: count('author_wall_min') * 60_000, authorBigFiles: count('author_big_files'), asks, callersMax: count('callers_max'),
+    ...(optCount('refusal_summary_max_chars') !== undefined ? { refusalSummaryMaxChars: optCount('refusal_summary_max_chars') } : {}),
+    ...(optCount('history_summary_max_chars') !== undefined ? { historySummaryMaxChars: optCount('history_summary_max_chars') } : {}),
     reasons: (p.reasons as { code: string; act: WrapAct; step?: WrapStep[]; max_same?: unknown; match: string }[]).map(r => {
       if (!r.code || !ACTS.includes(r.act) || r.step?.some(s => !WRAP_STEPS.includes(s))) throw new Error(`Invalid body-wrap reason ${r.code}`);
       if (r.max_same !== undefined && (!Number.isInteger(r.max_same) || (r.max_same as number) < 1)) throw new Error(`Invalid body-wrap max_same for ${r.code}`);
@@ -223,6 +226,34 @@ export function errorsOf(words: string): string[] {
   return [...new Set((named.length ? named : lines).map(l => l.replace(/\s*\[[\d.]+m?s\]$/u, '').replace(/\(\d+,\d+\)|:\d+(:\d+)?/gu, '').replace(/\b[0-9a-f]{12,40}\b/gu, '')))];
 }
 
+const refusalSummary = (words: string): string => words.split('\n').map(l => l.trim()).find(Boolean) ?? '';
+/** Compact the latest actionable refusal for limit/up reasons, stripping self-check boilerplate. */
+function summarizeRefusal(words: string, maxChars = 240 /* source: graphs/policies/body-wrap.yaml */): string {
+  const cleaned = words.replace(/\r?\nCommit your work; do not push it[\s\S]*$/u, '').replace(/\s+/gu, ' ').trim();
+  if (!cleaned) return '';
+  return cleaned.length > maxChars ? `${cleaned.slice(0, maxChars - 1)}…` : cleaned;
+}
+
+/** Bound attempt history to the most recent entries within `maxChars` so the latest refusal is never crowded out. */
+function summarizeHistory(history: readonly string[], maxChars = 320 /* source: graphs/policies/body-wrap.yaml */): string {
+  if (!history.length) return '';
+  const joined = history.join(' · ');
+  if (joined.length <= maxChars) return joined;
+  const kept: string[] = [];
+  let used = 0;
+  for (let i = history.length - 1; i >= 0; i--) {
+    const entry = history[i]!;
+    const sep = kept.length ? 3 : 0; // ' · '
+    if (used + sep + entry.length <= maxChars - 4) {
+      kept.unshift(entry);
+      used += sep + entry.length;
+    } else break;
+  }
+  if (kept.length) return `… · ${kept.join(' · ')}`;
+  const last = history.at(-1)!;
+  return `${last.slice(0, maxChars - 1)}…`;
+}
+
 export async function runBodyWrap(ports: WrapPorts, policy = loadWrapPolicy(), signal?: AbortSignal): Promise<WrapResult> {
   let refusal: WrapRefusal | undefined, tried: { refusal: WrapRefusal; outcome: string } | undefined, repairs = 0, back: WrapStep = 'push', why = '', limit: WrapLimit | undefined, unmet: WrapRefusal | null = null, way: Choice | undefined;
   const now = ports.now ?? Date.now;
@@ -250,7 +281,7 @@ export async function runBodyWrap(ports: WrapPorts, policy = loadWrapPolicy(), s
     }
     const last = tried?.refusal.step === name ? tried : undefined;
     if (name === 'check') unmet = null;
-    if (words === null) { if (last) { history.push(`${last.refusal.code}: repaired`); tried = undefined; }
+    if (words === null) { if (last) { const prior = refusalSummary(last.refusal.words); history.push(`${last.refusal.code}: repaired${prior ? ` (${prior})` : ''}`); tried = undefined; }
       const fact = ports.fact?.(name);
       ports.record({ step: name, outcome: fact?.before ? 'before' : 'ok', ...(fact ? { why: fact.why } : {}) });
       return { ok: true, outcome: 'ok', result: fact ?? null };
@@ -261,7 +292,8 @@ export async function runBodyWrap(ports: WrapPorts, policy = loadWrapPolicy(), s
       // An effect = at least one error the repair was asked about is gone. New errors next to it are the next repair's work.
       const now = new Set(errorsOf(words)), effect = errorsOf(last.refusal.words).some(e => !now.has(e));
       const undone = effect || !ports.undo ? null : await ports.undo().catch(() => false);
-      history.push(`${last.refusal.code}: ${last.outcome}${effect ? ', some errors gone' : `, no error gone${undone === null ? '' : undone ? ', undone' : ', and its changes are still in the folder'}`}`);
+      const prior = refusalSummary(last.refusal.words);
+      history.push(`${last.refusal.code}: ${last.outcome}${effect ? ', some errors gone' : `, no error gone${undone === null ? '' : undone ? ', undone' : ', and its changes are still in the folder'}`}${prior ? ` (${prior})` : ''}`);
       tried = undefined;
     }
     return say(name, 'refused', { code: refusal.code, why: words.slice(0, 600) });
@@ -283,7 +315,12 @@ export async function runBodyWrap(ports: WrapPorts, policy = loadWrapPolicy(), s
     },
     'wrap-decide': async ctx => {
       const { code, act, key, same, stop } = stopOf();
-      if (stop) { why = `${stop}${history.length ? ` · tried: ${history.join(' · ')}` : ''}`; return say('decide', limit ? 'limit' : 'up', { code, why, ...(limit ? { limit } : {}) }); }
+      if (stop) {
+        const lastWords = refusal ? summarizeRefusal(refusal.words, policy.refusalSummaryMaxChars) : '';
+        const triedText = summarizeHistory(history, policy.historySummaryMaxChars);
+        why = `${stop}${lastWords ? ` · last: ${lastWords}` : ''}${triedText ? ` · tried: ${triedText}` : ''}`;
+        return say('decide', limit ? 'limit' : 'up', { code, why, ...(limit ? { limit } : {}) });
+      }
       counts.set(key, same + 1); repairs++;
       await ctx.emitEvent!('body.refused', { code, repair: repairs });
       return say('decide', 'repair', { code, why: act });

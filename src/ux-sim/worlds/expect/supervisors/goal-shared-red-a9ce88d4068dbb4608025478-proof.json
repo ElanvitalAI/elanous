@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-A9CE88D4068DBB4608025478-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The real concurrent capsule ladder keeps two independent L2b worktrees, preserves an unrelated change, and completes all concurrent rows."
+    }
+  }
+}

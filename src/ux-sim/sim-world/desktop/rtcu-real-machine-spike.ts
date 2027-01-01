@@ -25,6 +25,7 @@ export function replay(root: string, pr: number, lines: string[], frame = 'frame
         },
         async *run() { yield* lines; },
         async stop() { return true; },
+        // ps1-encoding: not-ps1 preserve simulated screenshot artifact bytes
         async fetch(files) { for (const file of files) writeFileSync(join(dir, file), frame); },
       };
     },

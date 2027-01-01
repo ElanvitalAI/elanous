@@ -5,7 +5,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import type { ChildLlmSelection } from '../../../src/agent/run-context.js';
 import { defaultSeams } from '../../../src/self-implement/seams.js';
-import { nativeBrain, plainDraft, plainWorkdir } from './plain-dir.js';
+import { confinedNativeBrain, plainDraft, plainWorkdir } from './plain-dir.js';
 
 type Context = {
   graphId: string;
@@ -119,7 +119,7 @@ async function run(): Promise<void> {
   // snapshot · envelope · handoff@1 (scripts/graph-units/verbs/plain-dir.ts). A worktree keeps the code path below untouched.
   if (plainWorkdir(ctx)) {
     const { feature } = implementationRequestFromContext(ctx, {});
-    process.stdout.write(`${JSON.stringify(await plainDraft(ctx, feature, { brain: nativeBrain }))}\n`);
+    process.stdout.write(`${JSON.stringify(await plainDraft(ctx, feature, { brain: confinedNativeBrain }))}\n`);
     return;
   }
   const cwd = targetWorktree(ctx);

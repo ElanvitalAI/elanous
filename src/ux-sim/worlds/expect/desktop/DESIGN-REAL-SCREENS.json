@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-REAL-SCREENS": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "Pictures dropped or pasted are kept as project assets (at most 8 MB, shrunk when oversized) and survive reload and PNG export; shadow, ground blur, line height, letter spacing, italics, and image fit/corners render identically on the page and in PNG; Make it real adds a styled frame beside a wireframe with all its texts while leaving the wireframe unchanged; oversized or non-picture uploads are refused in words."
+    }
+  }
+}

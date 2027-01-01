@@ -108,7 +108,7 @@ describe('PR-ZOMBIE-AGING · land tick', () => {
     d.toDraft = p => { st.drafted.push(p.number); current = { ...p, draft: true, updatedAt: NOW.toISOString() }; return { ok: true }; };
     let fail = true;
     d.post = (to, body) => { if (!body.includes('PR 노화')) return; if (fail) { fail = false; throw new Error('mail unavailable'); } st.posts.push([to, body]); };
-    await expect(tickLand(d)).rejects.toThrow('mail unavailable');
+    expect((await tickLand(d)).error).toBe('body-error: mail unavailable');
     expect(st.drafted).toEqual([36105]);
     expect(readLedger(root).filter(r => r.event === 'aging')).toHaveLength(0);
     await tickLand(d);

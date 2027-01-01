@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/RULE-MORE-SETTINGS-ONE-PLACE": {
+      "expect": "green",
+      "greenSince": "RULE-MORE-SETTINGS-ONE-PLACE",
+      "reason": "The real event-rules API stores supported extra settings in more, refuses unknown keys, and keeps legacy lateMinutes rows readable."
+    }
+  }
+}

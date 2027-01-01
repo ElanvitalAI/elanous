@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/OUTSIDE-TERMINAL-SEAL": {
+      "expect": "green",
+      "greenSince": "OUTSIDE-TERMINAL-SEAL",
+      "reason": "Both ends run the shipped file with real WebCrypto; made up: the carrier between them, which changes, drops, repeats and swaps, and the finger."
+    }
+  }
+}

@@ -9,7 +9,8 @@ describe('subscription model context', () => {
     const session = 'land-repair-42190-context-test';
     try {
       const selected = parseNextTuiModelCommand('/model claude:claude-opus-5-5');
-      expect(selected).toEqual({ kind: 'provider', providerCommand: 'use auto claude:claude-opus-5-5' });
+      expect(selected).toMatchObject({ kind: 'provider', providerCommand: 'use auto claude:claude-opus-5-5',
+        model: { runtime: 'acp:claude', selection: { provider: 'auto', model: 'claude:claude-opus-5-5' } } });
       if (selected.kind !== 'provider') throw new Error('Expected provider command');
       await runLocalProviderCommand(selected.providerCommand, new AbortController().signal, () => {}, session);
       expect(getSessionProvider(session)).toEqual({ provider: 'auto', model: 'claude:claude-opus-5-5' });

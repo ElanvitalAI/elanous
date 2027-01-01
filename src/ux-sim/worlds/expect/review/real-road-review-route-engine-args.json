@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "review/REAL-ROAD-REVIEW-ROUTE-ENGINE-ARGS": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Exercises the shipped `bin/elanous.mjs review` -> `self review` routing end-to-end with stand-in CLI engines (`gh`, `agy`, `claude-agent-acp`, `claude`) on PATH, verifying policy engine/backend/model arguments and refusing mismatched/unreported responders without persisting a route verdict."
+    }
+  }
+}

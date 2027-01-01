@@ -3,6 +3,7 @@ import type { ChatRenderingToolDisplayMode } from '../../user-config/chat.js';
 
 export type ToolRenderName =
   | 'Bash'
+  | 'PowerShell'
   | 'Read'
   | 'Grep'
   | 'Glob'

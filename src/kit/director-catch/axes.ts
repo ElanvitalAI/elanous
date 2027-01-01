@@ -9,13 +9,15 @@ import { readTailRows } from '../pipeline-check/probes.js';
 import { throughput } from '../fleet-conductor/fleet-lead.js';
 import type { Ledger } from '../fleet-conductor/graph-nodes.js';
 import type { OpenPrRecord } from '../gh-governor/open-pr-snapshot.js';
+import { watchHealPolicy } from './heal.js';
 
 const minute = 60_000, hour = 60 * minute;
 const home = (root: string) => join(root, 'loop-agents/fed-auditor/catch');
 const policy = (root: string, key: string) => opsNumber('director-catch.yaml#' + key, root);
 type Numbers = Record<string, number | null>;
 export type Inventory = readonly Pick<OpenPrRecord, 'number' | 'headRefOid' | 'updatedAt'>[];
-type Reading = { at: number; fleetSince?: number; numbers: Numbers; waited_long: string[]; fired: Record<string, number> };
+type TriageHold = { count: number; until: number; open_prs: number | null; idle_2h_prs: number | null; new_untriaged_prs: number | null; inventory?: string[] };
+type Reading = { at: number; fleetSince?: number; numbers: Numbers; waited_long: string[]; fired: Record<string, number>; triageHold?: TriageHold };
 function latest(root: string, now: number) {
   const row = readJson<Reading>(join(home(root), 'numbers.json'));
   return row && now >= row.at && now - row.at <= policy(root,'period_min') * policy(root,'periods') * minute ? row : null;
@@ -74,11 +76,38 @@ export function observeAxes(root: string, now: number, snapshot: {count:number; 
     if (prs.every(r => Date.parse(r.updatedAt ?? '') <= now))
       numbers.idle_2h_prs = prs.filter(r => now - Date.parse(r.updatedAt!) >= 2 * hour).length;
   }
+  let triageHold = prior?.triageHold;
   if (snapshot?.count && ((decrease !== null && decrease < p('open_prs_decrease_per_h')) ||
       (numbers.idle_2h_prs ?? 0) > p('idle_2h_prs') || (numbers.new_untriaged_prs ?? 0) > p('new_untriaged_prs'))) {
     if (!(decrease !== null && -decrease > p('growth'))) active.push('PR inventory below target:open-prs');
-    if (now - (fired['pr-triage'] ?? -Infinity) >= hour) writeJsonAtomic(join(home(root),'triage.json'), { at: now });
-    wake('pr-triage', 'RECOVERY inventory breach', hour);
+    // Counts alone cannot distinguish stalled inventory from a replacement PR (or a new head).
+    // An unread inventory cannot safely establish that no new work has arrived.
+    const inventory = prs?.map(pr => `${pr.number}@${pr.headRefOid}`);
+    const known = triageHold?.inventory && new Set(triageHold.inventory);
+    const arrived = !inventory || !known || inventory.some(id => !known.has(id));
+    const progressed = triageHold ? (
+      arrived || (numbers.open_prs !== null && triageHold.open_prs !== null && numbers.open_prs < triageHold.open_prs) ||
+      (numbers.idle_2h_prs !== null && triageHold.idle_2h_prs !== null && numbers.idle_2h_prs < triageHold.idle_2h_prs) ||
+      (numbers.new_untriaged_prs !== null && triageHold.new_untriaged_prs !== null && numbers.new_untriaged_prs < triageHold.new_untriaged_prs)
+    ) : false;
+    if (triageHold && triageHold.until > 0 && now >= triageHold.until) triageHold = undefined;
+    const held = triageHold !== undefined && triageHold.until > 0 && now < triageHold.until && !progressed;
+    if (!held && now - (fired['pr-triage'] ?? -Infinity) >= hour) {
+      writeJsonAtomic(join(home(root),'triage.json'), { at: now });
+      wake('pr-triage', 'RECOVERY inventory breach', hour);
+      const hp = watchHealPolicy();
+      const count = triageHold && !progressed ? triageHold.count + 1 : 1;
+      triageHold = {
+        count,
+        until: count >= hp.urgent_after ? now + hp.cause_window_h * hour : 0,
+        open_prs: numbers.open_prs,
+        idle_2h_prs: numbers.idle_2h_prs,
+        new_untriaged_prs: numbers.new_untriaged_prs,
+        inventory,
+      };
+    }
+  } else {
+    triageHold = undefined;
   }
   const folded = foldedWindows(root, new Date(now - hour / 2).toISOString());
   if (folded === null) missing.push('loop windows');
@@ -128,10 +157,10 @@ export function observeAxes(root: string, now: number, snapshot: {count:number; 
       active.push('Stale cells awaiting dispatch:dispatch');
     }
   } else missing.push('fleet-ledger');
-  writeJsonAtomic(file, { at: now, fleetSince, numbers, waited_long, fired });
+  writeJsonAtomic(file, { at: now, fleetSince, numbers, waited_long, fired, ...(triageHold ? { triageHold } : {}) });
   if (waited_long.length && free && !wavePaused(root,ledger!,now)) {
     wake('fleet-conductor','DISPATCH stale cells',p('period_min') * minute);
-    writeJsonAtomic(file, { at: now, fleetSince, numbers, waited_long, fired });
+    writeJsonAtomic(file, { at: now, fleetSince, numbers, waited_long, fired, ...(triageHold ? { triageHold } : {}) });
   }
   return { numbers, pending, active };
 }

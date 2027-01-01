@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPW-CARDS-JSON": {
+      "expect": "green",
+      "greenSince": "2026-12-30 APPW-CARDS-JSON",
+      "reason": "APPW-CARDS-JSON: Design cards persist the answered questions, assumptions, private preview, live address, and undo state through repeated app build acts."
+    }
+  }
+}

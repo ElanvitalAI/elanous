@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64043-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The real plugin-only and plugin-first ratchet entrypoints both report no violations after main is merged into the repair head."
+    }
+  }
+}

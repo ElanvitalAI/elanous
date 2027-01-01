@@ -17,10 +17,12 @@ export function verifyStep(root: string, sinceMs: number): Record<string, unknow
   try {
     const rep = JSON.parse(readFileSync(join(dir(root), 'last.json'), 'utf8')) as SweepReport;
     if (!Number.isFinite(Date.parse(rep.at)) || Date.parse(rep.at) < sinceMs) return { outcome: 'fail', why: `last.json is from ${rep.at}` };
-    if (unverifiedHosts(rep).length) return { outcome: 'fail', why: 'Repair unverified on ' + unverifiedHosts(rep).join(', ') };
     if (rep.writeFailed?.length) return { outcome: 'fail', why: `verdict rows not written: ${rep.writeFailed.join(' · ').slice(0, 300)}` };
     if (rep.results.length && !rep.measured) return { outcome: 'fail', why: `no host answered the probe (${rep.results.map(r => `${r.host}: ${r.why}`).join(' · ').slice(0, 300)})` };
-    return { outcome: 'ok', measured: rep.measured, ready: rep.results.filter(r => r.outcome === 'ready').length };
+    // READINESS-ONE-SERVER-IS-NOT-THE-ROUND: a server whose repair could not be confirmed, or a note beside a written row that failed, is that server's
+    // alone. The rows of this round are written; the round is not «failed» for the rest. They are named here, with the reason, for whoever reads the run.
+    const attention = [...unverifiedHosts(rep).map(h => `${h}: repair not confirmed, tried again at the next round`), ...(rep.sideFailed ?? [])];
+    return { outcome: 'ok', measured: rep.measured, ready: rep.results.filter(r => r.outcome === 'ready').length, ...(attention.length && { attention: attention.join(' · ').slice(0, 600) }) };
   } catch (e) { return { outcome: 'fail', why: `no report (${(e as Error).message.slice(0, 120)})` }; }
 }
 

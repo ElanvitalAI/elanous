@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62923-PROOF": {
+      "expect": "green",
+      "reason": "The playbook runner resolves and records shortcuts on both systems.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

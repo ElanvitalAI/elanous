@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PANEL-FITS-SMALL-WINDOW": {
+      "expect": "red",
+      "reason": "Partial: side panel language names only; pixel layout and AI rows are not measured.",
+      "redReason": "layout and AI labels not measured"
+    }
+  }
+}

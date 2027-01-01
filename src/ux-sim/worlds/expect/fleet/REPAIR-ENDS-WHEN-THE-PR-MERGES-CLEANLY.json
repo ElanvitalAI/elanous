@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/REPAIR-ENDS-WHEN-THE-PR-MERGES-CLEANLY": {
+      "expect": "green",
+      "greenSince": "2026-12-27 REPAIR-ENDS-WHEN-THE-PR-MERGES-CLEANLY",
+      "reason": "An ended repair of a conflicting pull request is placed again with its conflicting files, once."
+    }
+  }
+}

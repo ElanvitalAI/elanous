@@ -42,7 +42,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const denied = picture.createTerminalPictureIntake({ canType: () => false, upload, type: (s: string) => typed.push(s), status: (s: string) => status.push(s) });
       await denied.picture(png);
       if (uploads !== before || typed.length !== 2) return fail('read-only caller uploaded or typed');
-      if (picture.pictureFromPaste({ types: ['text/plain', 'Files'], files: [png] }) !== null) return fail('text paste intercepted');
+      const read = (types: string[], files: File[], text = '') => picture.readPaste({ types, files, getData: (type: string) => type === 'text/plain' ? text : '<img>' });
+      const both = read(['text/plain', 'Files'], [png], 'two words');
+      if (both.pictures.length || !both.left) return fail('text paste intercepted, or the picture left out silently');
+      if (read(['text/html', 'Files'], [png]).pictures[0] !== png) return fail('a picture copied on a web page did nothing');
+      if (read(['text/plain', 'Files'], [png], png.name).pictures[0] !== png) return fail('a picture file copied in Finder typed only its name');
+      if (read(['text/plain', 'text/uri-list', 'Files'], [png], 'https://example.com/a.png').pictures[0] !== png) return fail('a picture copied in Safari typed only its address');
+      // ssh in front of the shell: a path of this computer is a dead one there.
+      const beforeSsh = uploads;
+      const ssh = picture.createTerminalPictureIntake({ canType: () => true, upload, type: (s: string) => typed.push(s), status: (s: string) => status.push(s), elsewhere: async () => true });
+      await ssh.picture(png);
+      if (uploads !== beforeSsh || typed.length !== 2) return fail('a dead path was typed into ssh');
+      if (status.at(-1) !== 'A picture cannot be sent here.') return fail('the refusal under ssh was not said');
       const broken = picture.createTerminalPictureIntake({ canType: () => true, upload: async () => { throw new Error('offline'); }, type: (s: string) => typed.push(s), status: (s: string) => status.push(s) });
       await broken.picture(png);
       if (typed.length !== 2 || !status.some((s) => s.includes('offline'))) return fail('upload failure was not shown or typed something');

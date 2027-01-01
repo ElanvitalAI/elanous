@@ -38,7 +38,7 @@ export function patrolStuckQueue(p: QueueImmunePorts, queueFile: string, ledgerF
   const waitMin = Math.max(1, wait), width = Math.max(1, Math.floor(window));
   let promoted: { pr: number; id: string } | undefined;
   // Observe, judge and rewrite inside the SAME lock as train.take and concurrent queue writers.
-  fileQueueStore(queueFile).transact(before => {
+  const written = (p.queueStore ?? fileQueueStore)(queueFile).transact(before => {
     const queue = parseQueue(before);
     const tail = trainTail(ledgerFile, Math.max(1, Math.floor(tailKb)) * 1024);
     const ledger = tail.rows;
@@ -91,8 +91,9 @@ export function patrolStuckQueue(p: QueueImmunePorts, queueFile: string, ledgerF
       moveCase(p.stateRoot, domain, c.id, 'resolved', { by: p.by, why: 'Queue line removed, changed or parked' }, p.now);
     }
   });
-  if (!promoted || !parseQueue(readFileSync(queueFile, 'utf8')).slice(0, width).some(q => q.pr === promoted!.pr)) return [];
-  moveCase(p.stateRoot, domain, promoted.id, 'resolved', { by: p.by, why: 'Promotion read back in intake window',
+  // The line stood inside the window when it was written under the lock. The file as it is now may already be another writer's, and says nothing about this treatment.
+  if (!promoted || !written) return [];
+  moveCase(p.stateRoot, domain, promoted.id, 'resolved', { by: p.by, why: 'Promoted into the intake window',
     meta: { promoted: true, treatment: 'promote-to-intake' },
   }, p.now);
   return [promoted.pr];

@@ -279,9 +279,11 @@ export function defaultDecision(principal: Principal, target: ControlTarget, act
   // A valid webhook signature authenticates the sender; it never grants pane permissions.
   // Webhooks must match an explicit allow rule, even if a seat is present.
   if (principal.kind === 'webhook') return null;
-  // CEO 11-23 15:3x 완화(ELS-ELN-SECURITY-RELAX): a seatless caller (e.g. an eln tool whose seat env did not reach it) may
+  // CEO 11-23 15:3x 완화(ELS-ELN-SECURITY-RELAX): a local seatless caller (cli/eln whose seat env did not reach it) may
   // read/list/status and act on panes like any operator; only close still needs a human confirmation. Audited by the caller.
+  // External principals (mcp-stdio, mcp-http, acp-session, http-token, webhook) must match an explicit allow rule.
   if (!principal.seat) {
+    if (principal.kind !== 'cli' && principal.kind !== 'eln') return null;
     if (CONFIRM_REQUIRED_ACTIONS.has(action) && !confirmed) return { allow: false, reason: `${action} needs confirm:true (human confirmation)` };
     return { allow: true, reason: 'default rules (11-23 relaxed): seatless caller allowed, audited' };
   }

@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: EVERY-QUESTION-RINGS-THE-PHONE
+    module: src/ux-sim/sim-world/nexus/every-question-rings-the-phone.ts

@@ -188,7 +188,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
               if (actual.status !== 'completed') return { status: 'failed' as const, summary: actual.error ?? actual.status, tried: actual.tried };
               return { status: 'done' as const, id, summary: actual.result ?? '', agent: actual.agent, tried: actual.tried };
             },
-            missionBranch: (_host: string, _checkout: string, branch: string, base: string) => ({ ahead: Number(gitCheckout('rev-list', '--count', `${base}..${branch}`)), head: gitCheckout('rev-parse', branch) }),
+            missionPushCheck: () => ({ ok: true }), missionBranch: (_host: string, _checkout: string, branch: string, base: string) => ({ ahead: Number(gitCheckout('rev-list', '--count', `${base}..${branch}`)), head: gitCheckout('rev-parse', branch) }),
             mainSubjects: () => [],
             missionInMain: () => ({ landed: false as const }),
             openPrForBranch: () => null,

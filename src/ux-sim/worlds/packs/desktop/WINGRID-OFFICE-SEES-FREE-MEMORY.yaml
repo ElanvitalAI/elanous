@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WINGRID-OFFICE-SEES-FREE-MEMORY
+    module: src/ux-sim/sim-world/desktop/WINGRID-OFFICE-SEES-FREE-MEMORY.ts

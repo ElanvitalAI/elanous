@@ -6,6 +6,7 @@ import { AGENT_MAIL_TURN_MAX_CHARS, AGENT_MAIL_TURN_MAX_MESSAGES, agentMailTurnT
 import { logViewLines } from '../tui/chat/log-view.js';
 import type { SerializedMessage } from '../session/index.js';
 import { MsgStore, readUnreadSource } from '../msg/msg-store.js';
+import { runSimWorlds } from '../ux-sim/sim-world/kernel.js';
 
 describe('next TUI seat mail → H2 gate', () => {
   test('does not read mail without a seat opt-in', () => {
@@ -279,11 +280,12 @@ describe('#38204 REVIEW ① — the opened mail-wake turn records delivered exac
       seat: 'R-TICKET', enabled: true, intervalMs: IDLE_MAIL_WATCH_MS, log: () => {},
       readUnread: () => ({ count: 1, maxId }),
       recordDelivered: (seat, id, turnId) => { calls.push([seat, id, turnId]); },
-      startTurnIfIdle: () => refuse ? { opened: false, reason: 'Disabled' } : { opened: true, turnId: `auto-${maxId}` },
+      startTurnIfIdle: () => refuse ? { opened: false, reason: 'Disabled' } : { opened: true, turnId: `auto-${maxId}`, queued: true },
     });
     wake.poll();
-    expect(calls).toEqual([['R-TICKET', 7, 'auto-7']]);
+    expect(calls).toEqual([]);
     wake.confirmDelivery();
+    expect(calls).toEqual([['R-TICKET', 7, 'auto-7']]);
     wake.poll(); // same batch: nothing new is opened or recorded
     expect(calls).toHaveLength(1);
     maxId += 1;
@@ -292,6 +294,7 @@ describe('#38204 REVIEW ① — the opened mail-wake turn records delivered exac
     expect(calls).toHaveLength(1);
     refuse = false;
     wake.poll();
+    wake.confirmDelivery();
     expect(calls).toEqual([['R-TICKET', 7, 'auto-7'], ['R-TICKET', 8, 'auto-8']]);
     wake.dispose();
   });
@@ -419,10 +422,22 @@ describe('ELN-SEAT-AUTOWAKE-BUDGET — synthetic: budget spent → held → +1 d
       wake.poll();
       expect(turns).toHaveLength(0);
       rows = null;
-      wake.poll(); wake.poll(); // delivery is never confirmed here, so each let-through poll opens a turn
-      expect(turns).toHaveLength(2);
+      wake.poll(); wake.poll(); // An unconfirmed delivery remains pending; polling must not open it twice.
+      expect(turns).toHaveLength(1);
       expect(warnings).toEqual(['budget-read-error']);
       wake.dispose();
     } finally { rmSync(home, { recursive: true, force: true }); }
   });
 });
+
+test('direct delivery and queued turn confirmation coexist on both engines', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'land-repair-65370-'));
+  try {
+    const result = await runSimWorlds({ stateRoot: root, runId: 'land-repair-65370', worldId: 'supervisors', only: 'GOAL-LAND-REPAIR-65370-PROOF', seed: 1, engine: 'both', isolate: 'inline', expectBaseFile: null });
+    expect(result.ok).toBe(true);
+    expect(result.scenarios.map(row => [row.engine, row.actual, row.verdict])).toEqual([
+      ['legacy', 'pass', 'pass'], ['graph', 'pass', 'pass'],
+    ]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+// source: #65370 proof runs both simulation engines.
+}, 120_000);

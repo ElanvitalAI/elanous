@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61502-PROOF": {
+      "expect": "green",
+      "reason": "The real host path gate rejects the old home fallback and accepts the repaired media binary source.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

@@ -21,7 +21,7 @@ test('policy: forge URL comes from git-hygiene.yaml · both features on · shape
   expect(POLICY.mirror_seed.enabled).toBe(true);
   expect(POLICY.mirror_seed.forge_url).toMatch(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\.git$/);
   expect(POLICY.git_memo.enabled).toBe(true);
-  expect(Object.keys(POLICY.git_memo.commands).sort()).toEqual(['diff', 'diff-tree', 'log', 'merge-base', 'rev-list', 'rev-parse']);
+  expect(Object.keys(POLICY.git_memo.commands).sort()).toEqual(['diff', 'diff-tree', 'log', 'ls-tree', 'merge-base', 'merge-tree', 'rev-list', 'rev-parse', 'show']);
 });
 
 test('spot bundle advisory preserves a valid policy and does not guess malformed values', () => {
@@ -49,15 +49,18 @@ test('pure shapes: SHA reads yes · working-tree diff, pathspecs, unknown flags,
 test('memo: the second identical read is served without running git · symbolic revs are pinned to SHAs first', () => {
   const dir = mk('hq-git-memo-');
   let runs = 0; let tip = A;
-  const run = (_cwd: string, args: readonly string[]) => { runs++; return { status: 0, stdout: `files of ${args.at(-1)} @${tip}\n`, stderr: '' }; };
+  // main and B part at A, wherever main goes · a diff against main is a diff from there (TRAIN-PICKS-IN-SECONDS)
+  const run = (_cwd: string, args: readonly string[]) => { if (args[0] === 'merge-base') return { status: 0, stdout: `${A}\n`, stderr: '' }; runs++; return { status: 0, stdout: `files of ${args.at(-1)} @${tip}\n`, stderr: '' }; };
   const resolveRevs = (_cwd: string, revs: string[]) => revs.map((r) => (r === 'origin/main' ? tip : /^[0-9a-f]{40}$/.test(r) ? r : C));
   const git = memoizeGit(run, { policy: POLICY, dir, resolve: resolveRevs, shallow: () => 'full' });
   const first = git('/repo', ['diff', '--name-only', `origin/main...${B}`]);
   const second = git('/repo', ['diff', '--name-only', `origin/main...${B}`]);
   expect(runs).toBe(1);
   expect(second.stdout).toBe(first.stdout);
-  tip = C; // main moved → another key → computed again
+  tip = C; // main moved and the two still part at A: the same diff
   git('/repo', ['diff', '--name-only', `origin/main...${B}`]);
+  expect(runs).toBe(1);
+  git('/repo', ['diff', '--name-only', `origin/main..${B}`]); // the two tips themselves: computed for the new main
   expect(runs).toBe(2);
   git('/other-repo', ['diff', '--name-only', `${A}...${B}`]); // another repo (maybe shallow) never shares an answer
   git('/repo', ['diff', '--name-only', `${A}...${B}`]); // = the first read once origin/main was pinned to A → served
@@ -287,13 +290,13 @@ test('free pin: the train read of a PR it has seen starts no git at all, and a m
   for (const pack of [false, true]) {
     const { repo, g, commit, head, git } = trainRepo();
     if (pack) { g('pack-refs', '--all'); g('gc', '-q'); }
-    expect(started(() => { expect(git(repo, TRAIN_DIFF(head)).stdout).toBe('b\0'); })).toEqual(['rev-parse', 'diff']);
+    expect(started(() => { expect(git(repo, TRAIN_DIFF(head)).stdout).toBe('b\0'); })).toEqual(['rev-parse', 'merge-base', 'diff']);
     expect(started(() => { expect(git(repo, TRAIN_DIFF(head)).stdout).toBe('b\0'); })).toEqual([]);
-    expect(started(() => { git(repo, ['merge-base', 'refs/remotes/origin/main', head]); })).toEqual(['merge-base']);
+    expect(started(() => { git(repo, ['merge-base', 'refs/remotes/origin/main', head]); })).toEqual([]);   // the diff has asked it
     const next = commit('c'); g('merge', '-q', '--no-edit', 'pr'); g('update-ref', 'refs/remotes/origin/main', 'HEAD');
     const now = direct(repo, TRAIN_DIFF(head)).stdout;
     expect(now).toBe('');   // the PR is in main now
-    expect(started(() => { expect(git(repo, TRAIN_DIFF(head)).stdout).toBe(now); })).toEqual(['rev-parse', 'diff']);
+    expect(started(() => { expect(git(repo, TRAIN_DIFF(head)).stdout).toBe(now); })).toEqual(['rev-parse', 'merge-base', 'diff']);
     expect(git(repo, ['merge-base', 'origin/main', head]).stdout.trim()).toBe(head);
     expect(next).not.toBe(head);
   }
@@ -481,7 +484,7 @@ test('new shapes: rev-parse, diff-tree, rev-list --no-merges, log --format=%(tra
     expect(first.stdout).toBe(plain.stdout);
   }
   const afterFirst = spawns;
-  expect(afterFirst).toBe(queries.length);
+  expect(afterFirst).toBe(queries.length - 1); // where two commits are is read from disk
   for (const q of queries) {
     const plain = g(q);
     const second = memo(repo, q);
@@ -613,4 +616,73 @@ test('cross-process: second OS process repeating 100 fixed-commit questions star
   const rPruned = JSON.parse(w2.stdout.trim()) as { status: number | null; stderr: string };
   expect(rPruned.status).toBe(plainPruned.status);
   expect(rPruned.stderr).toBe(plainPruned.stderr);
+});
+
+// 출처: TRAIN-PICKS-IN-SECONDS (12-28) — 14 git processes for each PR of a look whose head and main had not changed
+test('train looks: what one PR of the line asks is kept, survives a landing beside it, and equals plain git each time', () => {
+  const root = mk('hq-git-looks-'), work = join(root, 'work'), bare = join(root, 'repo.git'), dir = join(root, 'cache'); mkdirSync(work, { recursive: true });
+  const at = (cwd: string, ...a: string[]) => { const r = spawnSync('git', ['-C', cwd, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...a], { encoding: 'utf8' }); return { status: r.status, stdout: r.stdout, stderr: r.stderr }; };
+  const commit = (file: string, text: string, message: string): string => { writeFileSync(join(work, file), text); at(work, 'add', '.'); at(work, 'commit', '-qm', message); return at(work, 'rev-parse', 'HEAD').stdout.trim(); };
+  at(root, 'init', '-q', '-b', 'main', 'work'); at(root, 'init', '-q', '--bare', 'repo.git'); at(bare, 'remote', 'add', 'origin', 'https://example.invalid/x.git');
+  const base = commit('shared', 'one\n', 'base'); let main = commit('shared', 'main\n', 'landed (#7)');
+  const from = (file: string, text: string): string => { at(work, 'checkout', '-q', '--detach', base); return commit(file, text, 'a car'); };
+  const clean = from('mine', 'x\n'), clash = from('shared', 'other\n');
+  const push = () => at(work, 'push', '-q', '-f', bare, `${main}:refs/remotes/origin/main`, `${clean}:refs/remotes/origin/pr/1`, `${clash}:refs/remotes/origin/pr/2`);
+  push();
+  const runs: string[] = [], git = memoizeGit((cwd: string, a: readonly string[]) => { runs.push(a.join(' ')); return at(cwd, ...a); }, { policy: POLICY, dir });
+  const asks = (): string[][] => [clean, clash].flatMap((h, i) => [
+    ['rev-parse', '--verify', `refs/remotes/origin/pr/${i + 1}`], ['cat-file', '-e', `${h}^{commit}`], ['show', '-s', '--format=%ct', h], ['rev-parse', `${main}^{tree}`],
+    ['merge-base', '--is-ancestor', h, main], ['merge-base', '--is-ancestor', base, h], ['diff', '--name-only', '--no-renames', `refs/remotes/origin/main...${h}`],
+    ['merge-tree', '--write-tree', '--name-only', '--no-messages', main, h], ['log', main, '--grep=(#7)', '--max-count=20', '--format=%H%x09%s'], ['remote', 'get-url', 'origin']]);
+  const equal = () => { for (const a of asks()) { const got = git(bare, a), plain = at(bare, ...a); expect([a, got.status, got.stdout]).toEqual([a, plain.status, plain.stdout]); } };
+  equal(); runs.length = 0; equal();
+  expect(runs).toEqual([]);
+  at(work, 'checkout', '-q', '--detach', main); main = commit('beside', 'y\n', 'landed (#8)'); push();
+  equal();
+  expect(runs.filter(r => r.startsWith('diff') || r.startsWith('show'))).toEqual([]);   // these hang on the head and its base alone
+  // the merged tree of the clean one is cleaned away: the kept answer names a tree that nobody can read, so git makes it again
+  const ask = ['merge-tree', '--write-tree', '--name-only', '--no-messages', main, clean], tree = git(bare, ask).stdout.slice(0, 40), file = join(bare, 'objects', tree.slice(0, 2), tree.slice(2));
+  rmSync(file, { force: true }); runs.length = 0;
+  expect(git(bare, ask).stdout.slice(0, 40)).toBe(tree);
+  expect(runs.length).toBe(1); expect(at(bare, 'cat-file', '-t', tree).stdout.trim()).toBe('tree');
+  // another address of origin is seen at once
+  at(bare, 'remote', 'set-url', 'origin', 'https://example.invalid/yy.git');
+  expect(git(bare, ['remote', 'get-url', 'origin']).stdout.trim()).toBe('https://example.invalid/yy.git');
+  // a checkout merges by its own .gitattributes: the kept answer knows them, and a path with a merge program of its own is never kept
+  const here = ['merge-tree', '--write-tree', '--name-only', '--no-messages', main, clash], twice = (): number => {
+    const got = git(work, here), plain = at(work, ...here); expect([got.status, got.stdout]).toEqual([plain.status, plain.stdout]);
+    runs.length = 0; git(work, here); return runs.filter(r => r.startsWith('merge-tree')).length; };
+  expect(twice()).toBe(0); expect(git(work, here).status).toBe(1);
+  writeFileSync(join(work, '.gitattributes'), 'shared merge=union\n'); expect(twice()).toBe(0); expect(git(work, here).status).toBe(0);
+  at(work, 'config', 'merge.mine.driver', 'true'); writeFileSync(join(work, '.gitattributes'), 'shared merge=mine\n'); expect(twice()).toBe(1);
+  writeFileSync(join(work, '.gitattributes'), 'another merge=mine\n'); expect(twice()).toBe(0);
+  writeFileSync(join(work, '.gitattributes'), '*.x merge=mine\n'); expect(twice()).toBe(1);
+  writeFileSync(join(work, '.gitattributes'), 'another -text\n'); at(work, 'add', '.gitattributes'); expect(twice()).toBe(0); rmSync(join(work, '.gitattributes')); expect(twice()).toBe(1);
+});
+
+test('two commits and paths, from a checkout: kept, equal to plain git, and a changed .gitattributes anywhere above a path is seen', () => {
+  const { repo, g } = realRepo(), dir = mk('hq-git-paths-');
+  const commit = (text: string, message: string): string => { mkdirSync(join(repo, 'sub', 'deep'), { recursive: true }); writeFileSync(join(repo, 'sub', 'deep', 'f.dat'), text); writeFileSync(join(repo, 'sub', 'g.ts'), text); g('add', '.'); g('commit', '-qm', message); return g('rev-parse', 'HEAD').stdout.trim(); };
+  const a = commit('one\n', 'a'), b = commit('one\ntwo\n', 'b'); g('update-ref', 'refs/remotes/origin/main', a);
+  const runs: string[] = [], git = memoizeGit((cwd: string, args: readonly string[]) => { runs.push(args.join(' ')); return direct(cwd, args); }, { policy: POLICY, dir });
+  const long = ['--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--binary', '--full-index', '--unified=0'];
+  const asks = [['--literal-pathspecs', 'diff', ...long, a, b, '--', 'sub/deep/f.dat'], ['diff', '--no-ext-diff', '--no-renames', '--unified=0', a, b, '--', ':(literal)sub/g.ts'], ['diff', '--numstat', a, b],
+    ['diff', '-U0', '--no-color', `${a}...${b}`], ['ls-tree', '-r', '-z', '--full-tree', b, '--', 'sub/deep/f.dat', 'sub/g.ts'], ['rev-list', '--no-merges', b, '--not', 'origin/main'],
+    ['rev-parse', '--verify', 'origin/main'], ['rev-parse', 'origin/main^{commit}', `${b}^{commit}`]];
+  const equal = () => { for (const x of asks) { const got = git(repo, x), plain = direct(repo, x); expect([x, got.status, got.stdout]).toEqual([x, plain.status, plain.stdout]); } };
+  equal(); runs.length = 0; equal();
+  expect(runs).toEqual([]);
+  // an untracked one, a tracked one, then one that only the index still has
+  const plainBefore = direct(repo, ['diff', '--numstat', a, b]).stdout;
+  writeFileSync(join(repo, 'sub', '.gitattributes'), '*.dat binary\n'); equal();
+  expect(git(repo, ['diff', '--numstat', a, b]).stdout).not.toBe(plainBefore);
+  g('add', '.'); equal();
+  rmSync(join(repo, 'sub', '.gitattributes')); equal();
+  g('add', '-A'); equal();
+  expect(git(repo, ['diff', '--numstat', a, b]).stdout).toBe(plainBefore);
+  // main moves: the list of what a head has beyond it is another one
+  g('update-ref', 'refs/remotes/origin/main', b); equal();
+  expect(git(repo, ['rev-list', '--no-merges', b, '--not', 'origin/main']).stdout).toBe('');
+  // paths that ask more than their name, and a side that is no full commit, are not kept
+  for (const x of [['diff', '--numstat', a, b, '--', ':(attr:binary)sub'], ['diff', '--numstat', a, '--', 'sub'], ['ls-tree', '-r', 'HEAD', '--', 'sub']]) { runs.length = 0; git(repo, x); git(repo, x); expect([x, runs.length]).toEqual([x, 2]); }
 });

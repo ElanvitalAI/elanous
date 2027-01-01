@@ -116,8 +116,8 @@ export interface GitAnswer { status: number | null; stdout: string; stderr: stri
 type Resolve = (cwd: string, revs: string[]) => string[] | null;
 
 const REV_TOKEN = /^\^?[\w./@~^{}][\w./@~^{}-]*$/;
-const SHA_COMMIT_PART = /^([0-9a-f]{40})(?:\^\{commit\}|\^(?:[1-9]\d*)?)?$/;
-const SHA_REV_PARSE_PART = /^([0-9a-f]{40})(?:\^\{commit\}|\^(?:[1-9]\d*)?)$/;
+const SHA_COMMIT_PART = /^([0-9a-f]{40})(?:\^\{(?:commit|tree)\}|\^(?:[1-9]\d*)?)?$/;
+const SHA_REV_PARSE_PART = /^([0-9a-f]{40})(?:\^\{(?:commit|tree)\}|\^(?:[1-9]\d*)?)$/;
 const baseCommitOf = (part: string): string | null => SHA_COMMIT_PART.exec(part)?.[1] ?? null;
 const flagMatches = (allowed: string, actual: string): boolean =>
   allowed === '--format=%(trailers*)' ? /^--format=%\(trailers[^)]*\)$/.test(actual) : allowed === actual;
@@ -139,6 +139,7 @@ export function pureShape(args: readonly string[], commands: Record<string, Memo
   if (spec.require_any?.length && !spec.require_any.some((req) => flags.some((f) => flagMatches(req, f)))) return null;
   // `git diff <one rev>` compares the WORKING TREE — not a pure read. Only <a> <b> or <a>..<b> / <a>...<b>.
   if (cmd === 'diff' && !(positionals.length === 2 || (positionals.length === 1 && positionals[0]!.includes('..')))) return null;
+  if (cmd === 'merge-tree' && (positionals.length !== 2 || positionals.some((p) => p.startsWith('^') || p.includes('..')))) return null;
   if (cmd === 'diff-tree' && !(positionals.length === 1 || positionals.length === 2)) return null;
   if (cmd === 'rev-parse' && positionals.some((p) => !SHA_REV_PARSE_PART.test(p))) return null;
   const hasRange = positionals.some((p) => p.includes('..')) || (positionals.some((p) => !p.startsWith('^')) && positionals.some((p) => p.startsWith('^')));
@@ -341,6 +342,30 @@ const defaultResolveWithDir = (cwd: string, revs: string[], dir?: string): strin
 };
 const defaultResolve: Resolve = (cwd, revs) => defaultResolveWithDir(cwd, revs);
 
+/** JUDGE-GIT-FALLS-THROUGH-THE-STORE: «is this commit here», answered from what git has shown before and nothing else: no git is started.
+ *  `true` = remembered as here (and, for a loose object, its file still stands). `false` = not remembered: the caller asks git; a «not here» is never kept. */
+export function commitRememberedHere(cwd: string, sha: string, dir?: string): boolean {
+  if (!SHA40.test(sha) || repoEnvOverridden()) return false;
+  try {
+    const common = gitCommonDir(cwd), s = common ? shownIn(common, safeCacheDir(dir)) : null;
+    const c = s?.commits.get(sha);
+    const here = !!common && !!s && !!c && c.epoch === s.epoch && (!c.loose || existsSync(loosePath(common, sha)));
+    if (here) memoStats.hit++;
+    return here;
+  } catch { return false; }
+}
+/** Git itself just said that this commit is here (exit 0): written down for the next question, of this process and of the others. */
+export function rememberCommitHere(cwd: string, sha: string, dir?: string): void {
+  if (!SHA40.test(sha) || repoEnvOverridden()) return;
+  try {
+    const cacheDir = safeCacheDir(dir), common = gitCommonDir(cwd), s = common ? shownIn(common, cacheDir) : null;
+    if (!common || !s) return;
+    s.commits.set(sha, { epoch: s.epoch, loose: existsSync(loosePath(common, sha)) });
+    persistSeen(common, s, cacheDir);
+    noteShown(common, 1);
+  } catch { /* the next question asks git */ }
+}
+
 /** Everything besides the SHAs that can change a history / diff answer, as one token · null = do not cache:
  *  history boundary (`<common>/shallow` content) · replace refs present (they rewrite ancestry → never cached) · the repo,
  *  global and attributes config files (diff.renames · attributes — by size+mtime). GIT_CONFIG_* env = never cached. */
@@ -376,13 +401,99 @@ const REPO_ENV = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE'
 export const repoEnvOverridden = (env: NodeJS.ProcessEnv = process.env): boolean =>
   REPO_ENV.some((k) => env[k] !== undefined && env[k] !== '') || Object.keys(env).some((k) => k.startsWith('GIT_CONFIG') && env[k] !== undefined);
 
-/** `rev-parse [--verify] [-q] <rev>^{commit}`: the same look, asked by itself. null = another question; git is asked. */
+/** LANDED-BY-TITLE: `log <sha> --grep=(#N) [--since=<seconds>] --max-count=N --format=%H%x09%s` — which commits of this history name the PR. */
+const LANDED_FLAGS = [/^--grep=\(#\d+\)$/, /^--since=\d+$/, /^--max-count=\d+$/, /^--format=%H%x09%s$/];
+const asksLanded = (args: readonly string[]): boolean => args[0] === 'log' && SHA40.test(args[1] ?? '')
+  && LANDED_FLAGS[0]!.test(args[2] ?? '') && args.slice(3).every((a) => LANDED_FLAGS.slice(1).some((f) => f.test(a))) && args.some((a) => LANDED_FLAGS[3]!.test(a));
+const isOriginUrl = (args: readonly string[]): boolean => args.length === 3 && args[0] === 'remote' && args[1] === 'get-url' && args[2] === 'origin';
+/** The config files of one checkout (`extensions.worktreeConfig`). */
+const ownConfig = (cwd: string): string => { try { const m = /^gitdir:\s*(.+)\s*$/mu.exec(readFileSync(join(cwd, '.git'), 'utf8')); return m ? statSig(join(resolve(cwd, m[1]!), 'config.worktree')) : '-'; } catch { return '-'; } };
+
+/** Reads whose answer hangs on a commit or on the config alone, though a revision list cannot say so. */
+function fixedKey(cwd: string, args: readonly string[], resolveRevs: Resolve, contextOf: ContextToken): { key: string; args: string[] } | null {
+  const landed = asksLanded(args);
+  if (!landed && !isOriginUrl(args) || repoEnvOverridden()) return null;
+  if (landed && !resolveRevs(cwd, [args[1]!])) return null;
+  const context = contextOf(cwd);
+  if (context === null) return null;
+  const common = gitCommonDir(cwd) ?? cwd;
+  return { key: createHash('sha256').update(JSON.stringify([resolve(cwd), context, statSig(join(common, 'config.worktree')), ownConfig(cwd), args])).digest('hex'), args: [...args] };
+}
+
+/** `cat-file -e <sha>^{commit}` and `rev-parse --verify refs/remotes/<x>`: «is it here» and «where is it», asked by themselves · null = git is asked. */
+function lookOnDisk(cwd: string, args: readonly string[], resolveRevs: Resolve): string | null {
+  if (args.length !== 3 || repoEnvOverridden()) return null;
+  if (args[0] === 'cat-file' && args[1] === '-e' && /^[0-9a-f]{40}\^\{commit\}$/.test(args[2]!)) return resolveRevs(cwd, [args[2]!.slice(0, 40)]) ? '' : null;
+  if (args[0] === 'rev-parse' && args[1] === '--verify' && /^(?:refs\/remotes|origin)\/[\w][\w./-]*$/u.test(args[2]!)) { const sha = resolveRevs(cwd, [args[2]!])?.[0]; return sha ? `${sha}\n` : null; }
+  return null;
+}
+
+/** `rev-parse [--verify] [-q] <rev>^{commit}`, or several of them without `--verify`: the same look, asked by itself. null = another question; git is asked. */
 function commitOnDisk(cwd: string, args: readonly string[], resolveRevs: Resolve): string | null {
-  const rev = args.at(-1) ?? '';
-  if (args[0] !== 'rev-parse' || args.length < 2 || !args.slice(1, -1).every((a) => ['--verify', '-q', '--quiet'].includes(a)) || !rev.endsWith('^{commit}')) return null;
-  const name = rev.slice(0, -'^{commit}'.length);
-  if (!SHA40.test(name) && !/^(refs\/remotes\/)?origin\/[\w./-]+$/u.test(name) || repoEnvOverridden()) return null;
-  return resolveRevs(cwd, [name])?.[0] ?? null;
+  if (args[0] !== 'rev-parse') return null;
+  const revs = args.slice(1).filter((a) => !['--verify', '-q', '--quiet'].includes(a)), names = revs.map((r) => r.slice(0, -'^{commit}'.length));
+  if (!revs.length || (revs.length > 1 && revs.length !== args.length - 1) || !revs.every((r) => r.endsWith('^{commit}'))) return null;
+  if (!names.every((name) => SHA40.test(name) || /^(refs\/remotes\/)?origin\/[\w./-]+$/u.test(name)) || repoEnvOverridden()) return null;
+  return resolveRevs(cwd, names)?.join('\n') ?? null;
+}
+
+/** What a checkout says about the paths of a diff, for the key: git reads `.gitattributes` beside each path and above it from the working tree, and
+ *  from the index where the file is not there. null = it cannot be told, so nothing is kept. */
+const indexed = new Map<string, { sig: string; says: string }>();
+function attributesOf(cwd: string, names: readonly string[]): { key: string; lines: string[] } | null {
+  if (!existsSync(join(cwd, '.git'))) return null; // the paths of a diff start at the top of the checkout
+  const dirs = new Set(['.']);
+  for (const n of names) for (let d = dirname(n); d !== '.' && !dirs.has(d); d = dirname(d)) dirs.add(d);
+  const own = /^gitdir:\s*(.+?)\s*$/mu.exec(statSync(join(cwd, '.git')).isFile() ? readFileSync(join(cwd, '.git'), 'utf8') : '')?.[1];
+  const sig = statSig(join(own ? resolve(cwd, own) : join(cwd, '.git'), 'index'));
+  let kept = indexed.get(cwd);
+  if (kept?.sig !== sig) {
+    const r = spawnSync('git', ['-C', cwd, 'ls-files', '-s', '-z', '--', '.gitattributes', ':(glob)**/.gitattributes'], { maxBuffer: 256 * 1024 * 1024, encoding: 'utf8', timeout: 20_000 });
+    if (r.status !== 0) return null;
+    indexed.set(cwd, kept = { sig, says: r.stdout });
+  }
+  const here = [...dirs].sort().flatMap((d) => { try { return [[d, readFileSync(join(cwd, d, '.gitattributes'), 'utf8')]]; } catch (e) { if (['ENOENT', 'ENOTDIR'].includes((e as NodeJS.ErrnoException).code ?? '')) return []; throw e; } });
+  // one that only the index still has, and the ones of the machine: their text is not read, so for a merge they may say anything
+  const unread = kept.says.split('\0').some((x) => x && !existsSync(join(cwd, x.slice(x.indexOf('\t') + 1))))
+    || [join(gitCommonDir(cwd) ?? cwd, 'info', 'attributes'), join(process.env.XDG_CONFIG_HOME || join(process.env.HOME ?? '', '.config'), 'git', 'attributes')].some((f) => existsSync(f));
+  return { key: JSON.stringify([kept.says, here]), lines: unread ? ['* merge=unread'] : here.flatMap(([, text]) => text!.split('\n')) };
+}
+
+/** Whether a merge of these paths can start a program of the config (`merge=<name>` in the attributes, `merge.default`): what it writes hangs on more than the
+ *  key says. A pattern that is no plain path counts for every path. */
+function ownMerge(cwd: string, lines: readonly string[], both: readonly string[]): boolean {
+  try { if (/^\s*default\s*=/mu.test(readFileSync(join(gitCommonDir(cwd) ?? cwd, 'config'), 'utf8'))) return true; } catch { return true; }
+  return lines.some((line) => {
+    const [pattern = '', ...says] = line.trim().split(/\s+/u);
+    if (!pattern || pattern.startsWith('#') || (!pattern.startsWith('[attr]') && !says.some((x) => /^merge=(?!(?:text|binary|union)$)/u.test(x)))) return false;
+    return /[*?[\\"!]/u.test(pattern) || both.some((n) => n.split('/').at(-1) === pattern.split('/').at(-1));
+  });
+}
+
+/** `diff [flags] <sha> <sha> [-- paths]`, `ls-tree [flags] <sha> [-- paths]` and, in a checkout, `merge-tree [flags] <sha> <sha>`: two commits and a list of paths say all of it, once the key names what a
+ *  checkout adds. `pathsOf` lists what changed between the two. */
+function commitsAndPathsKey(cwd: string, asked: readonly string[], policy: HqGitOffloadPolicy, resolveRevs: Resolve, contextOf: ContextToken,
+  pathsOf: (from: string, to: string) => string[] | null, baseOf: (a: string, b: string) => string | null): { key: string; args: string[] } | null {
+  const literal = asked[0] === '--literal-pathspecs', args = literal ? asked.slice(1) : asked, cmd = args[0] ?? '', spec = policy.git_memo.commands[cmd];
+  if (!spec || !['diff', 'ls-tree', 'merge-tree'].includes(cmd) || repoEnvOverridden()) return null;
+  const cut = args.indexOf('--'), before = args.slice(1, cut < 0 ? undefined : cut), paths = cut < 0 ? [] : args.slice(cut + 1);
+  const flags = before.filter((a) => a.startsWith('-')), revs = before.filter((a) => !a.startsWith('-'));
+  if (!flags.every((f) => spec.flags.includes(f)) || !revs.every((r) => SHA40.test(r)) || revs.length !== (cmd === 'ls-tree' ? 1 : 2) || (spec.require ?? []).some((f) => !flags.includes(f))) return null;
+  if (cmd === 'merge-tree' && cut >= 0) return null;
+  if (!literal && paths.some((p) => p.startsWith(':') && !p.startsWith(':(literal)'))) return null; // other magic can ask the attributes
+  if (!resolveRevs(cwd, revs)) return null;
+  const context = contextOf(cwd);
+  if (context === null) return null;
+  let says: string | null = '';
+  if (cmd === 'diff' && !isBareRoot(cwd) && flags.some((f) => !PATH_LEVEL_DIFF.has(f))) { const names = pathsOf(revs[0]!, revs[1]!); says = names && (attributesOf(cwd, names)?.key ?? null); }
+  if (cmd === 'merge-tree') {
+    const base = baseOf(revs[0]!, revs[1]!), one = base && pathsOf(base, revs[0]!), two = base && pathsOf(base, revs[1]!);
+    if (!one || !two) return null;
+    const theirs = new Set(two), rules = attributesOf(cwd, [...one, ...two]);
+    says = rules && !ownMerge(cwd, rules.lines, one.filter((n) => theirs.has(n))) ? rules.key : null;
+  }
+  if (says === null) return null;
+  return { key: createHash('sha256').update(JSON.stringify(['paths', resolve(cwd), context, statSig(join(gitCommonDir(cwd) ?? cwd, 'config.worktree')), ownConfig(cwd), says, asked])).digest('hex'), args: [...asked] };
 }
 
 export const memoStats = { hit: 0, miss: 0, pass: 0 };
@@ -409,6 +520,7 @@ export function memoKey(cwd: string, args: readonly string[], policy: HqGitOfflo
   if (repoEnvOverridden()) return null;
   const boundary = contextOf(cwd);
   if (boundary === null) return null;
+  if (shape.cmd === 'merge-tree' && !isBareRoot(cwd)) return null; // a merge reads attributes as a diff of the content does
   // A checkout reads `.gitattributes` from its working tree (any directory): content-sensitive diff output (binary → `-`,
   // textconv, hunks) can change without any SHA changing. There only path-level diff output is cached; a bare repo reads
   // attributes from the committed trees (SHA-covered) and info/attributes (in the context token).
@@ -443,14 +555,39 @@ export function memoizeGit<A extends unknown[], R extends GitAnswer>(
   run: (cwd: string, args: readonly string[], ...rest: A) => R,
   opts: { policy?: HqGitOffloadPolicy | null; dir?: string; resolve?: Resolve; shallow?: ContextToken; now?: () => number } = {},
 ): (cwd: string, args: readonly string[], ...rest: A) => R {
-  return (cwd, args, ...rest) => {
+  const ask = (cwd: string, asked: readonly string[], ...rest: A): R => {
+    let args = asked;
     const policy = opts.policy === undefined ? loadHqGitOffloadPolicy() : opts.policy;
     if (!policy?.git_memo.enabled) return run(cwd, args, ...rest);
     let here: string | null = null;
     try { here = commitOnDisk(cwd, args, opts.resolve ?? defaultResolve); } catch { here = null; }
     if (here) { memoStats.hit++; return { status: 0, stdout: `${here}\n`, stderr: '' } as R; }
+    let look: string | null = null;
+    try { look = lookOnDisk(cwd, args, opts.resolve ?? defaultResolve); } catch { look = null; }
+    if (look !== null) { memoStats.hit++; return { status: 0, stdout: look, stderr: '' } as R; }
     let pinned: { key: string; args: string[] } | null = null;
-    try { pinned = memoKey(cwd, args, policy, opts.resolve, opts.shallow, opts.dir); } catch { pinned = null; }
+    // `rev-list <sha> --not origin/main` hangs on the two commits: main is named by its own
+    if (args[0] === 'rev-list' && args.length > 3 && args.at(-2) === '--not' && !repoEnvOverridden()) {
+      let not: string[] | null = null;
+      try { not = (opts.resolve ?? defaultResolve)(cwd, [args.at(-1)!]); } catch { not = null; }
+      if (not) args = [...args.slice(0, -2), `^${not[0]}`];
+    }
+    // A-MOVED-MAIN-KEEPS-THE-DIFF: `diff main...head` is the diff from their merge base, and that stands still while main moves.
+    // `merge-base --is-ancestor A B` is «their merge base is A». One question about the new main answers them all.
+    const [a, b, ...more] = args[0] === 'diff' ? args.filter((x) => x.includes('...')).flatMap((x) => x.split('...')) : args[0] === 'merge-base' && args.length === 4 && args[1] === '--is-ancestor' ? args.slice(2) : [];
+    if (a && b && !more.length && !repoEnvOverridden() && pureShape(args, policy.git_memo.commands)) {
+      let two: string[] | null = null;
+      try { two = (opts.resolve ?? defaultResolve)(cwd, [a, b]); } catch { two = null; }   // pinned once: a ref that moves between the two questions changes neither
+      const base = two && ask(cwd, ['merge-base', two[0]!, two[1]!], ...rest), sha = base?.stdout.trim() ?? '';
+      if (base?.status === 0 && SHA40.test(sha)) {
+        if (args[0] === 'diff') args = args.flatMap((x) => x.includes('...') ? [sha, two![1]!] : [x]);
+        else return { status: sha === two![0] ? 0 : 1, stdout: '', stderr: '' } as R;
+      }
+    }
+    try { pinned = memoKey(cwd, args, policy, opts.resolve, opts.shallow, opts.dir) ?? fixedKey(cwd, args, opts.resolve ?? defaultResolve, opts.shallow ?? defaultContext)
+      ?? commitsAndPathsKey(cwd, args, policy, opts.resolve ?? defaultResolve, opts.shallow ?? defaultContext, (from, to) => {
+        const r = ask(cwd, ['diff', '--name-only', '--no-renames', '-z', from, to], ...rest); return r.status === 0 ? r.stdout.split('\0').filter(Boolean) : null; },
+      (x, y) => { const r = ask(cwd, ['merge-base', x, y], ...rest), sha = r.stdout.trim(); return r.status === 0 && SHA40.test(sha) ? sha : null; }); } catch { pinned = null; }
     if (!pinned) { memoStats.pass++; return run(cwd, args, ...rest); }
     const { key } = pinned; const pinnedArgs = pinned.args;
     const ttlMs = gitReadTtlMs('pure_git');
@@ -460,9 +597,13 @@ export function memoizeGit<A extends unknown[], R extends GitAnswer>(
       const { value, source } = sharedReadWithSource(`pure-git:${key}`, { ttlMs, ...(opts.dir ? { dir: opts.dir } : {}), ...(opts.now ? { now: opts.now } : {}) }, () => {
         const r = run(cwd, pinnedArgs, ...rest); ran = r;
         const ancestorNo = args[0] === 'merge-base' && args.includes('--is-ancestor') && r.status === 1;
-        if (!(r.status === 0 || ancestorNo) || Buffer.byteLength(r.stdout) > policy.git_memo.max_output_bytes) throw new NotCacheable(r);
+        // a clash names its tree and at least one file; exit 1 without them is an error
+        const clash = args[0] === 'merge-tree' && r.status === 1 && /^[0-9a-f]{40}\n\S/.test(r.stdout);
+        if (!(r.status === 0 || ancestorNo || clash) || Buffer.byteLength(r.stdout) > policy.git_memo.max_output_bytes) throw new NotCacheable(r);
         return { status: r.status, stdout: r.stdout };
       });
+      // A caller may go on to read the merged tree: a kept answer whose tree was cleaned away is asked again.
+      if (!ran && args[0] === 'merge-tree' && !existsSync(loosePath(gitCommonDir(cwd) ?? cwd, value.stdout.slice(0, 40)))) { memoStats.pass++; return run(cwd, args, ...rest); }
       if (!ran) { memoStats.hit++; return { status: value.status, stdout: value.stdout, stderr: '' } as R; }
       memoStats.miss++;
       if (source === 'computed' && ++writes % policy.git_memo.sweep_every_writes === 0) {
@@ -475,4 +616,5 @@ export function memoizeGit<A extends unknown[], R extends GitAnswer>(
       return ran ?? run(cwd, args, ...rest);
     }
   };
+  return ask;
 }

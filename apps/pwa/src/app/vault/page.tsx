@@ -8,7 +8,7 @@ import { VaultPanel } from '@/components/vault/VaultPanel';
 import { NoteEditor } from '@/components/vault/NoteEditor';
 
 export default function VaultPage(): React.ReactNode {
-  const [editing, setEditing] = useState<string | null>(null);
-  if (editing) return <NoteEditor path={editing} onClose={() => setEditing(null)} />;
-  return <VaultPanel onEdit={(path) => setEditing(path)} />;
+  const [editing, setEditing] = useState<{ path: string; at?: string } | null>(null);
+  if (editing) return <NoteEditor key={`${editing.path}#${editing.at ?? ''}`} {...editing} onClose={() => setEditing(null)} onOpen={(path, at) => setEditing({ path, ...(at ? { at } : {}) })} />;
+  return <VaultPanel onEdit={(path) => setEditing({ path })} />;
 }

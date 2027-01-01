@@ -3,6 +3,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { failures } from '../../../kit/failure-inbox/index.js';
 import { capabilityView } from '../../../kit/host-readiness/capability.js';
+import { loadReadinessContract } from '../../../kit/host-readiness/contract.js';
 import { loadReadinessPolicy, type ReadinessRow } from '../../../kit/host-readiness/index.js';
 import { liveWriteRows, sweepReadiness, type SweepDeps } from '../../../kit/host-readiness/live.js';
 import { repairs, type Apply } from '../../../kit/host-readiness/normalize.js';
@@ -56,6 +57,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       },
     }], ledger);
     const trace: string[] = [];
+    const mirrorMaxMainAgeS = loadReadinessContract().mirrorMaxMainAgeS;
+    let staleMirror = false;
 
     const deps: SweepDeps = {
       hosts: [host],
@@ -63,7 +66,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       done: null,
       now,
       inboxRoot: root,
-      role: { hqVersion: '0.4.24', maxPatchLag: 0 },
+      role: { hqVersion: '0.4.24', maxPatchLag: 0, mirrorMaxMainAgeS },
       writeRows: rows => liveWriteRows(rows, ledger, now()),
       ssh: async () => {
         time += 1000;
@@ -88,6 +91,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           modules: repo,
           native: 'ok',
           gate_mirror: hasWorkDir ? 'ok' : 'failed',
+          gate_mirror_main: 'a'.repeat(40),
+          gate_mirror_main_epoch: String(time / 1000 - (staleMirror ? mirrorMaxMainAgeS + 1 : 0)),
+          gate_mirror_now: String(time / 1000),
           gate_runtime: 'ok',
           pty_spawn: 'ok',
           root_free_kb: '209715200',
@@ -153,6 +159,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       || fixedRepairs.includes('spot-kit')) {
       return simWorldFailure(JSON.stringify({ trace, actions: sweep.results[0]?.actions, written: sweep.written, writeFailed: sweep.writeFailed, ledger, events: readResourceLedger(ledger).length, actors: foldWorld(readResourceLedger(ledger), now()).actors.map(a => ({ id: a.id, kind: a.kind, host: a.host })), bundles: view.bundles, roles: view.roles, fixedRepairs }),
         'Expected verified B-SHARD restoration via spot-kit and durable closure');
+    }
+
+    staleMirror = true;
+    const stale = (await sweepReadiness(deps)).results[0]!;
+    const staleGap = stale.capabilityGaps?.after.find(g => g.bundle === 'B-SHARD');
+    if (stale.outcome !== 'ready' || stale.failed.length !== 0 || staleGap?.missing.join() !== 'gate_mirror') {
+      return simWorldFailure(JSON.stringify({ stale }), 'Expected only the stale mirror to block B-SHARD');
     }
 
     return { ok: true };

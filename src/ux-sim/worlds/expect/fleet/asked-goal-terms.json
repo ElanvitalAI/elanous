@@ -16,6 +16,11 @@
       "greenSince": "2026-12-24",
       "reason": "Its asker ends one body by number: that one leaves its copy, the other goes on, and nobody else may end it."
     },
+    "fleet/ASKED-GOAL-STOP-WAITS-ITS-TURN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A stop asked while a round holds the ledger waits in its line: no body starts, a running one hears it at once, and one that started meanwhile is told."
+    },
     "fleet/ASKED-GOAL-ONE-BODY-ONLY": {
       "expect": "green",
       "greenSince": "2026-12-24",

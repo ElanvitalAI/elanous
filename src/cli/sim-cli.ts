@@ -17,7 +17,7 @@ import { createSimWorld, destroySimWorld, listSimWorlds } from '../ux-sim/world-
 import { restoreSimWorld, snapshotSimWorld } from '../ux-sim/world-snapshot.js';
 import { listMockDeviceRequests, renderMockDeviceRequests, requestMockDevice } from '../ux-sim/mock-device-requests.js';
 import { compareDeviceRecording, deviceFidelityStatus } from '../ux-sim/device-fidelity.js';
-import { readSimCoverage } from '../ux-sim/sim-coverage.js';
+import { superviseSimDeviceShortages } from '../ux-sim/sim-coverage.js';
 import { readSimWorldWatchEvents, renderSimWorldWatchEvent } from '../ux-sim/world-watch.js';
 import { assertNetworkZeroSandboxAvailable } from '../ux-sim/network-sandbox.js';
 import { assertRealTargetGuards, assertScenarioTargetAllowed, resolveScenarioTarget, type ScenarioTarget, type ScenarioTargetDeclaration } from '../ux-sim/scenario-target.js';
@@ -164,10 +164,11 @@ export function registerSimCommands(program: Command, simAppRuntime: SimAppRunti
         const { listChecklist, addItem } = await import('../release-loop/checklist.js');
         const { boardVersion } = await import('../release-loop/board-version.js');
         const { undoStoreRoot } = await import('../kit/undo-records/store.js');
+        const { openFindingsAt } = await import('../kit/requirement-judge/contract-review.js');
         const version = opts.version ?? boardVersion(), items = new Map(listChecklist(version).items.map(item => [item.id, item]));
         const lines = readFileSync(resolve(opts.file), 'utf8').split('\n').filter(line => line.trim()).map(line => JSON.parse(line) as unknown);
         const results = recordCellProofs(lines, { repo: process.cwd(), root: undoStoreRoot(), now: () => new Date(),
-          cell: id => items.get(id), register: input => { addItem(version, input); }, onBoard: id => listChecklist(version).items.some(item => item.id === id), ...ports });
+          cell: id => items.get(id), register: input => { addItem(version, input); }, onBoard: id => listChecklist(version).items.some(item => item.id === id), openFindings: (pr, head) => openFindingsAt(undoStoreRoot(), pr, head), ...ports });
         for (const r of results) console.log(opts.json ? JSON.stringify(r) : `${r.cell}\t${r.kind}\t${r.stored ? `${r.outcome}${r.fu?.length ? ` ${r.fu.join(' ')}` : ''}` : `not stored: ${r.why}`}`);
         if (results.some(r => !r.stored)) process.exitCode = 2;
       } catch (error) {
@@ -207,12 +208,13 @@ export function registerSimCommands(program: Command, simAppRuntime: SimAppRunti
       try {
         const { onHq } = await import('../kit/heavy-offload/live.js'), ports = simAppRuntime.cellProof;
         if (!(ports?.onHq ?? onHq())) throw new Error('the board and the store of proofs are on headquarters; ask there');
-        const [{ verifyCell }, { listChecklist }, { boardVersion }, { measuringCheckout }] = await Promise.all([import('../kit/cell-proof/read.js'),
-          import('../release-loop/checklist.js'), import('../release-loop/board-version.js'), import('../kit/undo-records/measure.js')]);
+        const [{ verifyCell }, { listChecklist }, { boardVersion }, { measuringCheckout }, { readProofRecords }, { undoStoreRoot }] = await Promise.all([import('../kit/cell-proof/read.js'),
+          import('../release-loop/checklist.js'), import('../release-loop/board-version.js'), import('../kit/undo-records/measure.js'), import('../kit/cell-proof/index.js'), import('../kit/undo-records/store.js')]);
         const version = opts.version ?? boardVersion(), cell = ports?.cell ? ports.cell(id) : listChecklist(version).items.find(item => item.id === id);
         if (!cell) throw new Error(`${id} is not on the board of ${version}`);
         const proof = JSON.parse(readFileSync(resolve(opts.proof), 'utf8')) as import('../kit/cell-proof/index.js').CellProof;
-        console.log(JSON.stringify(await verifyCell(ports?.repo ?? measuringCheckout(process.cwd(), homedir(), []), cell, proof, ports?.ask ?? askCodex)));
+        const root = ports?.root ?? undoStoreRoot();
+        console.log(JSON.stringify(await verifyCell(ports?.repo ?? measuringCheckout(process.cwd(), homedir(), []), cell, proof, ports?.ask ?? askCodex, readProofRecords(root).filter((r): r is import('../kit/cell-proof/index.js').CellReading => r.kind === 'reading' && r.cell === id).at(-1), join(root, 'undo-records', 'unnamed-product-files.json'))));
       } catch (error) { console.error(`sim verify-cell: ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 2; }
     });
   sim.command('prove-cell')
@@ -641,11 +643,13 @@ export function registerSimCommands(program: Command, simAppRuntime: SimAppRunti
     .action((opts: { json?: boolean }, command) => {
       try {
         if (!getTestStateRoot()) throw new Error('sim coverage requires --test isolated mode');
-        const report = readSimCoverage();
-        if (opts.json === true || command.optsWithGlobals().json === true) console.log(JSON.stringify(report, null, 2));
+        const supervised = superviseSimDeviceShortages();
+        const report = supervised.coverage;
+        if (opts.json === true || command.optsWithGlobals().json === true) console.log(JSON.stringify({ ...report, missingDevices: supervised.missing }, null, 2));
         else {
           console.log(`runs ${report.runCount} · code paths ${report.codePathCoverage.covered}/${report.codePathCoverage.total} (${report.codePathCoverage.percent}%) · events ${report.eventCoverage.covered}/${report.eventCoverage.total} (${report.eventCoverage.percent}%) · devices ${report.deviceCoverage.fingerprinted}/${report.deviceCoverage.total} (${report.deviceCoverage.percent}%)`);
           for (const path of report.uncoveredPaths) console.log(`uncovered ${path.path} · devices ${path.deviceIds.join(',')} · runs ${path.coveredRuns}`);
+          for (const missing of supervised.missing) console.log(`missing device ${missing.cellId} · ${missing.boundary} · nearest ${missing.nearestDeviceId}`);
         }
       } catch (error) {
         console.error(`sim coverage: ${error instanceof Error ? error.message : String(error)}`);

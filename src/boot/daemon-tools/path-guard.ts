@@ -8,14 +8,13 @@
 //      well-known credential / key patterns. Defense in depth: a
 //      misconfigured cwd should not leak `~/.ssh/id_rsa`.
 //
-// Symlinks: `realpath` is consulted when the file exists so an
-// in-cwd symlink pointing OUTSIDE the cwd is rejected. Non-existent
-// targets fall back to the lexical resolution (path doesn't exist
-// yet → no symlink to follow).
+// Symlinks: every link on the way is followed (whereItLands), also for a
+// file that is not there yet, so a path that leads OUTSIDE the cwd is
+// rejected before anything is written.
 
-import { realpathSync } from 'node:fs';
 import { resolve as resolvePath, sep as pathSep } from 'node:path';
 
+import { whereItLands } from '../../shell-primitive/where-it-lands.js';
 import { ToolSafetyError } from './types.js';
 
 /** Patterns that match credential / key files we never want a daemon
@@ -27,7 +26,10 @@ export const SENSITIVE_PATTERNS: readonly RegExp[] = [
   /(^|\/)\.env(\.[^/]+)?$/,
   /(^|\/)id_(rsa|ed25519|ecdsa|dsa)(\.pub)?$/,
   /(^|\/)\.elanous\/acp-token$/,
-  /(^|\/)\.elanous\/auth\.json$/,
+  /(^|\/)\.elanous(?!-typecheck\/)[^/]*\/(auth|config|secrets)\.json[^/]*$/, // keys can stand in all three, and in the copies beside them; the type check's own folder is no state folder
+  /(^|\/)\.elanous(?!-typecheck\/)[^/]*\/relay\/([^/.]+|[^/]*-(key|identity)[^/]*)$/, // the keys and identities of the lines to the outside; in a state folder a file there without an ending is one too
+  /(^|\/)relay\/[^/]*-(key|identity)(\.json)?$/, // the same in a state folder of another name
+  /\.json\.(kept|unreadable-[0-9a-f]+)$/, // those copies in a state folder of another name
   /(^|\/)\.aws\/credentials$/,
   /(^|\/)\.aws\/config$/,
   /(^|\/)\.gnupg\//,
@@ -47,12 +49,12 @@ export const SENSITIVE_PATTERNS: readonly RegExp[] = [
 export const SENSITIVE_GLOBS: readonly string[] = [
   '.ssh', '.env', '.env.*',
   'id_rsa', 'id_rsa.pub', 'id_ed25519', 'id_ed25519.pub', 'id_ecdsa', 'id_dsa',
-  '.aws', '.gnupg', '.netrc', '.kube', '.npmrc', '.pypirc', 'acp-token', '.elanous/auth.json',
+  '.aws', '.gnupg', '.netrc', '.kube', '.npmrc', '.pypirc', 'acp-token', '**/.elanous*/auth.json*', '**/.elanous*/config.json*', '**/.elanous*/secrets.json*', '**/.elanous*/relay/**', '**/relay/*-key', '**/relay/*-key.json', '**/relay/*-identity', '**/relay/*-identity.json', '*.json.kept', '*.json.unreadable-*',
   '*.pem', '*.key', '*.p12', '*.pfx',
 ];
 
 /** Resolve `input` against `cwd` and ensure the result stays inside `cwd`
- *  (following symlinks when the target exists), but WITHOUT the credential
+ *  (following symlinks, also when the target is not there yet), but WITHOUT the credential
  *  deny-list. This is the cwd-anchor half of `resolveSafe` — the `anchored`
  *  PathPolicy (turn 조립기 통일 Phase 4b). Throws `ToolSafetyError` on escape.
  *
@@ -64,28 +66,18 @@ export function anchoredResolve(input: string, cwd: string): string {
     throw new ToolSafetyError('path-traversal', 'empty path');
   }
   const cwdLexical = resolvePath(cwd);
-  let cwdReal = cwdLexical;
-  try { cwdReal = realpathSync(cwdLexical); } catch { /* cwd may not exist yet */ }
+  const cwdReal = whereItLands(cwdLexical);
   // Lexical resolution against the lexical cwd first.
   const lexical = resolvePath(cwdLexical, input);
   if (!isWithin(lexical, cwdLexical) && !isWithin(lexical, cwdReal)) {
     throw new ToolSafetyError('path-traversal', `${input} escapes cwd`);
   }
-  // Try real-path (follows symlinks). If the file doesn't exist
-  // yet, fall back to the lexical path — callers' stat/read will
-  // surface ENOENT meaningfully.
-  let canonical = lexical;
-  try {
-    canonical = realpathSync(lexical);
-    if (!isWithin(canonical, cwdReal)) {
-      throw new ToolSafetyError(
-        'path-traversal',
-        `${input} resolves to ${canonical} (escapes cwd via symlink)`,
-      );
-    }
-  } catch (err) {
-    if (err instanceof ToolSafetyError) throw err;
-    // ENOENT or other fs error → leave canonical as the lexical path.
+  const canonical = whereItLands(lexical);
+  if (!isWithin(canonical, cwdReal)) {
+    throw new ToolSafetyError(
+      'path-traversal',
+      `${input} resolves to ${canonical} (escapes cwd via symlink)`,
+    );
   }
   return canonical;
 }

@@ -149,7 +149,10 @@ export function readObligationState(home: string): ObligationState {
     const j = JSON.parse(readFileSync(join(home, STATE_FILE), 'utf8')) as Partial<ObligationState>;
     return { carded: Array.isArray(j.carded) ? j.carded.filter((k): k is string => typeof k === 'string') : [], lastQuestionsAt: typeof j.lastQuestionsAt === 'string' ? j.lastQuestionsAt : null,
       ...(j.kpi ? { kpi: j.kpi } : {}), ...(j.lastRead ? { lastRead: j.lastRead } : {}) };
-  } catch { return { carded: [], lastQuestionsAt: null }; }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { carded: [], lastQuestionsAt: null };
+    throw error;
+  }
 }
 export function writeObligationState(home: string, st: ObligationState): void {
   if (!existsSync(home)) mkdirSync(home, { recursive: true });

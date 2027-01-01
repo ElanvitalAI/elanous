@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "project/SETTINGS-SURVIVE-A-POWER-CUT-REST-OPEN": {
+      "expect": "green",
+      "reason": "Settings and linked chat replacement sync before rename and retain complete data across injected interruptions.",
+      "greenSince": "2026-12-31",
+      "redReason": "scaffold: scene not implemented"
+    }
+  }
+}

@@ -23,7 +23,7 @@ import { withRunLedgerLock } from '../src/self-implement/run-ledger-compact.js';
 import type { RunLedgerEntry } from '../src/self-implement/run-ledger.js';
 
 const RETENTION_DAYS = 14;
-const APPROVED_BUCKET = 'elanvital-elanous-ops';
+const APPROVED_BUCKET = 'example-bucket';
 const APPROVED_PREFIX = 'archive/data-diet';
 const DAY_MS = 24 * 60 * 60 * 1000;
 

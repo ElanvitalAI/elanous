@@ -40,7 +40,7 @@ function verify(ctx: SimWorldScenarioContext, actual: Record<string, unknown>, e
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
-    id: 'DECISION-BUS-OP-CURSOR',
+    id: 'DECISION-BUS-OP-CURSOR-SUPERVISORS',
     title: 'A Director ack through the final HQ decision clears the OP unread card',
     async run(ctx) {
       const { root, policy, director, ids } = fixture(ctx);
@@ -51,7 +51,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     },
   },
   {
-    id: 'DECISION-BUS-OP-CURSOR-EDGES',
+    id: 'DECISION-BUS-OP-CURSOR-EDGES-SUPERVISORS',
     title: 'Partial and undeclared readers, legacy policy, and the Director write boundary',
     async run(ctx) {
       const { root, input, policy, director, ids } = fixture(ctx);
@@ -79,7 +79,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     },
   },
   {
-    id: 'DECISION-BUS-OP-CURSOR-EVENT',
+    id: 'DECISION-BUS-OP-CURSOR-EVENT-SUPERVISORS',
     title: 'The live decision-bus sweep reports zero overdue HQ decisions after Director ack',
     async run(ctx) {
       const { root, input, policy, director, ids } = fixture(ctx);

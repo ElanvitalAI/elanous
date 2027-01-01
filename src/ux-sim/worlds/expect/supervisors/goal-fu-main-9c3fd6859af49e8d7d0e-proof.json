@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-9C3FD6859AF49E8D7D0E-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The named recovery test runs; the conductor retries a failed capsule and harvests its open PR."
+    }
+  }
+}

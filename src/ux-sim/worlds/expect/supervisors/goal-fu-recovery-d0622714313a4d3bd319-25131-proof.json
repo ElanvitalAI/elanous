@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-D0622714313A4D3BD319-25131-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-RECOVERY-D0622714313A4D3BD319-25131 partial evidence",
+      "reason": "The launch lint refuses a synthetic uncovered target and stops reporting it uncovered after the scene imports it; this does not prove the original WSL failure is repaired."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate/ELAN-ASK-RUN-AF4205E5-1E3B-4246-AF78-FB06C508A845-2-REST-OPEN": {
+      "expect": "green",
+      "reason": "The fleet batch holds its memory in the host type-check ledger, bounds its wait, and returns the seat after a forced stop.",
+      "greenSince": "2026-12-30 HOST-MEMORY-LEDGER-BODIES-FORCED-STOP"
+    }
+  }
+}

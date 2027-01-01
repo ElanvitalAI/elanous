@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-D11945F840": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "A refused fleet push returns its diagnostic to the same subagent; a lost session remains failed."
+    }
+  }
+}

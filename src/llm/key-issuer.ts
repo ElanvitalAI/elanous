@@ -5,7 +5,7 @@ export function keyIssuer(key: string | undefined): 'anthropic' | 'openrouter' |
   if (value.startsWith('sk-ant')) return 'anthropic';
   if (value.startsWith('sk-or-')) return 'openrouter';
   if (value.startsWith('xai-')) return 'grok';
-  if (value.startsWith('AIza')) return 'gemini';
+  if (value.startsWith('AIza') || value.startsWith('AQ.')) return 'gemini';
   return value.startsWith('sk-') ? 'openai' : undefined;
 }
 

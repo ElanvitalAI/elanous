@@ -1,3 +1,4 @@
+import { browserKitTestName, missingBrowserKit } from '../../architecture-browser-kit.js';
 import { expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,7 +13,7 @@ const required = ['architecture.excalidraw', 'architecture.drawio', 'architectur
 const legacySampleRequired = ['architecture.excalidraw', 'architecture.png', 'architecture.html', 'architecture.pdf', 'verification.json'];
 const sections = ['배경', '요구사항', '구성도', '데이터 흐름', '보안 등급', '비용 예측', '절감안', '대안', '결정 기록'];
 
-test('plugin declares the four-stage output contract and installs', async () => {
+test('plugin declares the four-stage output contract', () => {
   const plugin = JSON.parse(readFileSync(join(dir, 'plugin.json'), 'utf8')) as Record<string, any>;
   const ext = plugin.extensions['ai.elanous'];
   expect(ext.outputContract.requiredFiles).toEqual(required);
@@ -22,14 +23,30 @@ test('plugin declares the four-stage output contract and installs', async () => 
   const graph = parseYaml(readFileSync(join(dir, 'graphs/architecture-deliverables.yaml'), 'utf8')) as { nodes: Array<{ id: string }>; edges: Array<{ from: string; map: Record<string, string> }> };
   expect(graph.nodes.map(n => n.id)).toEqual(['design', 'diagram', 'pdf', 'verify']);
   expect(graph.edges.map(e => e.map.ok)).toEqual(['diagram', 'pdf', 'verify', 'done']);
+});
+
+test('plugin installs', async () => {
   const root = mkdtempSync(join(tmpdir(), 'architecture-plugin-test-'));
   try {
-    const installed = await installPlugin(dir, { root, yes: true });
+    const installed = await installPlugin(dir, {
+      root, yes: true,
+      runRuntimeCommand: () => ({ status: 0 }),
+    });
     expect(installed.name).toBe('architecture-deliverables');
     expect(existsSync(join(installed.path, 'graphs/architecture-deliverables.yaml'))).toBe(true);
     const catalog = installedPluginGraphs(join(root, 'plugins'));
     expect(catalog.errors).toEqual([]);
     expect(catalog.graphs.find(graph => graph.id === 'architecture-deliverables')?.inputKeys).toEqual(['structuredDesignPath', 'outDir', 'resourceRoot']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 610_000);
+
+test('plugin install rejects failed declared runtime preparation', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'architecture-runtime-failure-'));
+  try {
+    await expect(installPlugin(dir, {
+      root, yes: true,
+      runRuntimeCommand: () => ({ status: 1 }),
+    })).rejects.toThrow('runtime preparation failed: architecture-deliverables');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -106,7 +123,7 @@ test('official icon provenance rejects a relabeled arbitrary image', () => {
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('installed plugin graph renders and verifies with explicit existing resource root', async () => {
+(missingBrowserKit ? test.skip : test)(browserKitTestName('installed plugin graph renders and verifies with explicit existing resource root'), async () => {
   const root = mkdtempSync(join(tmpdir(), 'architecture-installed-'));
   try {
     const installed = await installPlugin(dir, { root, yes: true });

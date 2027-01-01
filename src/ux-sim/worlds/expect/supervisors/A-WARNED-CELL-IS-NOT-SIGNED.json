@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-WARNED-CELL-IS-NOT-SIGNED": {
+      "expect": "green",
+      "reason": "C1 warned readings block signing until newer clean reading or OP reading; C2 OP runtime restrictions block signing without a PR and fail closed when unreadable; C3/E4 taken-back greens require a proof after the take-back across versions and restarts; E1-E3 & U1 verified (5 seeds · legacy+graph)",
+      "greenSince": "A-WARNED-CELL-IS-NOT-SIGNED"
+    }
+  }
+}

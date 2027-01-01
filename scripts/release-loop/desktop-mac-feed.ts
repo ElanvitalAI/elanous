@@ -5,7 +5,7 @@ import { lt, prerelease } from 'semver';
 import type { FeedFetch } from '../../apps/desktop/src/feed-pointer.js';
 import { canonicalJson } from '../../apps/desktop/src/doctor-remedy.js';
 import { desktopDigest, desktopReleaseManifest, desktopReleasePolicy, stageMacUpdate } from './desktop-build-node.js';
-import { executeFeedPublish, gcloudUpload, loadFeedPolicy, planFeedPublish, readLivePointer, resolveUploadIdentity, verifyUntilVisible } from './desktop-feed-publish.js';
+import { type BuiltFrom, dryRunFeedPolicy, executeFeedPublish, gcloudUpload, loadFeedPolicy, planFeedPublish, readLivePointer, reportUploadIdentity, resolveUploadIdentity, verifyUntilVisible } from './desktop-feed-publish.js';
 import { readWindowsFeedKey } from './desktop-win-feed-stage.js';
 import { verifyMacRelease } from './desktop-mac-sign.js';
 import { checkPlatformFeed } from './release-feed-check.js';
@@ -17,9 +17,11 @@ export async function publishMacFeed(context: GraphContext, build: Record<string
   run?: typeof runCommand; vault?: Parameters<typeof readWindowsFeedKey>[0];
   trusted?: Parameters<typeof readWindowsFeedKey>[1]; fetchFeed?: FeedFetch;
   upload?: Parameters<typeof executeFeedPublish>[1]; policy?: ReturnType<typeof loadFeedPolicy>;
+  from?: Omit<BuiltFrom, 'commit'>;
 } = {}) {
   const release = desktopReleasePolicy(), manifest = desktopReleaseManifest(context, release);
-  const policy = deps.policy ?? loadFeedPolicy(), mac = policy.mac;
+  const dryRun = (context.input as { dryRun?: unknown }).dryRun === true || process.env.ELANOUS_RELEASE_DRY_RUN === '1';
+  const policy = deps.policy ?? (dryRun ? dryRunFeedPolicy(loadFeedPolicy()) : loadFeedPolicy()), mac = policy.mac;
   if (build.outcome !== 'ok' || build.version !== manifest.version || build.commit !== manifest.sourceCommit ||
       !build.macSign?.ok || !build.macUpdate?.zip || prerelease(manifest.version) || lt(manifest.version, mac.first_stable))
     throw Error('Mac feed requires a verified stable release build');
@@ -61,7 +63,8 @@ export async function publishMacFeed(context: GraphContext, build: Record<string
     plan.uploads.unshift(...[policy.releases_prefix + manifest.version + '/' + dmg, policy.feed_prefix + mac.path + dmg]
       .map(object => ({ file: join(folder, dmg), object, immutable: true, cacheControl: policy.cache_control.artifact })));
     const identity = resolveUploadIdentity(policy);
-    await executeFeedPublish(plan, deps.upload ?? (object => gcloudUpload(policy, object, run, identity)));
+    reportUploadIdentity(identity);
+    await executeFeedPublish(plan, deps.upload ?? (object => gcloudUpload(policy, object, run, identity)), { ...deps.from, commit: manifest.sourceCommit });
     await verifyUntilVisible(policy, plan, fetchFeed);
     await checkPlatformFeed('darwin', manifest.version, policy, fetchFeed, deps.trusted);
     return { outcome: 'ok', version: manifest.version, commit: manifest.sourceCommit, macFeedVerified: true };

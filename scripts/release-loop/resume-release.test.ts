@@ -1959,7 +1959,7 @@ test("release recover refuses graph or run id mismatches before side effects", a
 });
 
 /** The repair seat: a bare origin carrying main ⊕ release/9.9.9, and one fix commit on main to pick. */
-function buildRecoverSeat(root: string, options: { partialTestChange?: boolean } = {}): { work: string; origin: string; cut: string; pick: string } {
+function buildRecoverSeat(root: string, options: { partialTestChange?: boolean; oldGraph?: boolean } = {}): { work: string; origin: string; cut: string; pick: string } {
   const origin = join(root, 'origin.git');
   mkdirSync(origin, { recursive: true });
   seatGit(origin, 'init', '--bare', '-q');
@@ -1985,6 +1985,7 @@ function buildRecoverSeat(root: string, options: { partialTestChange?: boolean }
   for (const file of ['release-loop.yaml', 'recipes.yaml', 'plugin.json', 'desktop-feed-publish.yaml', 'release-graph.schema.yaml',
     'release-edge-vocabulary.yaml', 'release-gate-domain-pack.yaml'])
     copyFileSync(join(import.meta.dir, '../../graphs/release', file), join(work, 'graphs', 'release', file));
+  if (options.oldGraph) copyFileSync(join(import.meta.dir, 'fixtures/release-loop-before-62749.yaml'), join(work, 'graphs/release/release-loop.yaml'));
   mkdirSync(join(work, 'node_modules'), { recursive: true });
   mkdirSync(join(work, 'apps', 'pwa', 'node_modules'), { recursive: true });
   writeFileSync(join(work, 'node_modules', '.fixture'), 'test fixture\n');
@@ -2059,11 +2060,11 @@ test('RELEASE-RESUME-LIFECYCLE-AUTO: Commander default allows partial planning a
   expect(normalized).toEqual([undefined, false]);
 });
 
-test('RELEASE-RECOVER-ONE-CMD: one recover appends the repair with the real cutReleaseBranch push and reaches the resume plan from its own tip checkout', async () => {
+for (const oldGraph of [false, true]) test(oldGraph ? 'RELEASE-RECOVER-ONE-CMD: real recovery on old graph' : 'RELEASE-RECOVER-ONE-CMD: one recover appends the repair with the real cutReleaseBranch push and reaches the resume plan from its own tip checkout', async () => {
   const root = mkdtempSync(join(tmpdir(), 'release-recover-one-cmd-'));
   setElanousConfigDir(root);
   const previousExit = process.exitCode;
-  const seat = buildRecoverSeat(root, { partialTestChange: true });
+  const seat = buildRecoverSeat(root, { partialTestChange: true, oldGraph });
   configureTraffic(root);
   const statePath = join(root, 'graph-runs', 'release-loop', 'r.json');
   const graphCalls: Array<{ graphId: string; runId: string; nodeId: string; commandHead?: string }> = [];
@@ -2084,8 +2085,12 @@ test('RELEASE-RECOVER-ONE-CMD: one recover appends the repair with the real cutR
   };
   try {
     // Start the saved failed release through the real graph runner so its graph/run identity and snapshot are real.
-    const initial = await runGraph(join(seat.work, 'graphs/release/release-loop.yaml'), { madeByUs: true,
+    // It is the graph this package ships, as `release run` of an installed Elanous starts it; the recovery then works in a checkout of the cut.
+    const oldCheckout = join(root, 'old-checkout');
+    if (oldGraph) seatGit(seat.work, 'worktree', 'add', '--detach', oldCheckout, seat.cut);
+    const initial = await runGraph(oldGraph ? join(oldCheckout, 'graphs/release/release-loop.yaml') : join(import.meta.dir, '../../graphs/release/release-loop.yaml'), {
       runId: 'r', input: { version: RECOVER_VERSION, branchCut: true }, pinChildUniverse: true, quiet: true,
+      ...(oldGraph ? { releaseCheckout: { root: oldCheckout, commit: seat.cut } } : {}),
       deps: { root, runBash },
     });
     expect(initial.status).toBe('failed');

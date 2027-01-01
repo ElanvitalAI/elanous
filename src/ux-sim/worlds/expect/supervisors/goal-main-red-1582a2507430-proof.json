@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-RED-1582A2507430-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The real policy constants ratchet detects a synthetic threshold against an empty baseline."
+    }
+  }
+}

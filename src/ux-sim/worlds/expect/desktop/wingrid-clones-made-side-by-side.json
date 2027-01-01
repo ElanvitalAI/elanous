@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINGRID-CLONES-MADE-SIDE-BY-SIDE": {
+      "expect": "green",
+      "reason": "Five Windows guest waits overlap and successful guests receive snapshots.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

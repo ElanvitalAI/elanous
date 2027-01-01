@@ -173,8 +173,8 @@ test('second video on one seat is refused seat-cap-reached and two concurrent ru
     if (!videoSeatRow.ok) throw new Error(videoSeatRow.refusal);
     const videoSeat = makeSeatEntry(videoGrant.id, videoSeatRow.seat.id, videoSeatRow.token, [JOB_VIDEO]);
 
-    const v1 = await runOnSeat(videoSeat, JOB_VIDEO, { image_b64: PNG_B64, prompt: 'pan', seconds: higgsfieldPolicy.video.defaultSeconds }, fetchRelay);
-    const v2 = await runOnSeat(videoSeat, JOB_VIDEO, { image_b64: PNG_B64, prompt: 'pan 2', seconds: higgsfieldPolicy.video.defaultSeconds }, fetchRelay);
+    const v1 = await runOnSeat(videoSeat, JOB_VIDEO, { image_b64: PNG_B64, prompt: 'pan', seconds: higgsfieldPolicy.seatVideo.defaultSeconds }, fetchRelay);
+    const v2 = await runOnSeat(videoSeat, JOB_VIDEO, { image_b64: PNG_B64, prompt: 'pan 2', seconds: higgsfieldPolicy.seatVideo.defaultSeconds }, fetchRelay);
     expect(v1.ok).toBe(true);
     expect(v2).toMatchObject({ ok: false, status: 402, code: 'seat-cap-reached' });
     expect(videoCalls).toBe(1);
@@ -227,7 +227,7 @@ test('provider 429 reaches the client as rate-limited and client retry succeeds 
           return Response.json({ upload_url: 'https://media.test/upload', public_url: 'https://media.test/photo' });
         }
         if (path === '/upload') return new Response(null, { status: 200 });
-        if (path === higgsfieldPolicy.video.path) {
+        if (path === higgsfieldPolicy.seatVideo.path) {
           submitAttempts++;
           if (submitAttempts === 1) return Response.json({ error: 'too many requests' }, { status: 429 });
           return Response.json({
@@ -256,7 +256,7 @@ test('provider 429 reaches the client as rate-limited and client retry succeeds 
     const redeemed = store.redeem(store.share(grant.id, 1, null).code, 'install-429-0001', 'Student 429');
     if (!redeemed.ok) throw new Error(redeemed.refusal);
     const seat = makeSeatEntry(grant.id, redeemed.seat.id, redeemed.token, [JOB_VIDEO]);
-    const input = { image_b64: PNG_B64, prompt: 'slow pan', seconds: higgsfieldPolicy.video.defaultSeconds };
+    const input = { image_b64: PNG_B64, prompt: 'slow pan', seconds: higgsfieldPolicy.seatVideo.defaultSeconds };
 
     const first = await runOnSeat(seat, JOB_VIDEO, input, fetchRelay);
     expect(first).toMatchObject({ ok: false, status: 429, code: 'rate-limited' });

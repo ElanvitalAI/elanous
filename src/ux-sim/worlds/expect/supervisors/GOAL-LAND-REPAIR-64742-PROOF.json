@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64742-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A short press preserves running work while valid holds and stop still work."
+    }
+  }
+}

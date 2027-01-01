@@ -44,5 +44,5 @@ for (const seed of [1, 2, 3]) {
       ]);
       expect(summary.ok).toBe(true);
     } finally { rmSync(stateRoot, { recursive: true, force: true }); }
-  }, 30_000);
+  }, 120_000); // 18 to 23 s a seed on a calm check server: under load it ran past 30 s and read as a failure of the PR
 }

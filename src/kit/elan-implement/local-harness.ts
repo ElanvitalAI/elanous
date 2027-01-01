@@ -15,17 +15,22 @@ function running(run: string, runs: string): number | null {
   return ps.stdout?.includes(join(runs, match[2]! + '.json')) ? Number(match[1]) : null;
 }
 
-export function localHarnessDoor(repo: string, runs: string, actor: string, legacy: ReturnType<typeof liveRepairConductorFleet> | null): BodyDoorPort {
+/** This machine may run one more local body now: it is not headquarters and the batch has a free slot. */
+function liveSlot(): boolean {
+  const host = liveBatchHost();
+  const policy = loadFleetBatchPolicy();
+  return !(policy.refuseLocalOnHq && liveFleetIdentity(host.hostname).hqIdentity !== 'other') && Boolean(batchSlots(host, policy).slots);
+}
+
+export function localHarnessDoor(repo: string, runs: string, actor: string, legacy: ReturnType<typeof liveRepairConductorFleet> | null,
+  hasSlot: () => boolean = liveSlot): BodyDoorPort {
   return {
     async start(t) {
-      const host = liveBatchHost();
-      const policy = loadFleetBatchPolicy();
-      if ((policy.refuseLocalOnHq && liveFleetIdentity(host.hostname).hqIdentity !== 'other') || !batchSlots(host, policy).slots)
-        return { refused: 'No eligible local harness slot' };
+      if (!hasSlot()) return { refused: 'No eligible local harness slot' };
       mkdirSync(runs, { recursive: true });
       const key = randomUUID();
       const goals = join(runs, key + '.json');
-      writeFileSync(goals, JSON.stringify([{ id: t.cell, cell: t.cell, ...(t.pr !== null ? { pr: t.pr } : {}), goal: t.brief, seat: actor, indivisible: true }]));
+      writeFileSync(goals, JSON.stringify([{ id: t.cell, cell: t.cell, ...(t.pr !== null ? { pr: t.pr } : {}), goal: t.brief, seat: actor, indivisible: true, ...(t.brain ? { brain: t.brain } : {}) }]));
       const fd = openSync(join(runs, key + '.log'), 'a');
       try {
         const child = spawnElanous(['fleet', 'batch', '--repo', repo, '--goals-file', goals, '--local-only', '--json'],

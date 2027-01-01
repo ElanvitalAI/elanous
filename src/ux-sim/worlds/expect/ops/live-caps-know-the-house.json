@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LIVE-CAPS-KNOW-THE-HOUSE": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The steward measures the same limits whichever path of the operating house a run was given."
+    }
+  }
+}

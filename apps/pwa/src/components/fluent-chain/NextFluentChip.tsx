@@ -75,7 +75,7 @@ export function NextFluentChip(props: NextFluentChipProps): ReactElement | null 
         >
           {s.kind}
           {s.endorsedBy !== 'none' && (
-            <span className="ml-1 text-[10px] opacity-60">· {s.endorsedBy}</span>
+            <span className="ml-1 text-[11px] opacity-60">· {s.endorsedBy}</span>
           )}
         </button>
       ))}

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PUSH-NAMES-ITS-BRANCH": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "A push whose branch Git does not tell is refused with a line that says how to name it; a named branch is judged and an own one goes"
+    },
+    "supervisors/PUSH-JUDGED-WITHOUT-ALL-ANSWERS": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Without a current branch, to another remote or without GitHub only another seat's branch is refused; taking it away and a tag under its name are refused with the owner's name"
+    }
+  }
+}

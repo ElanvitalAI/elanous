@@ -1,0 +1,22 @@
+{
+  "type": "document",
+  "id": "run-code",
+  "vendor": "gcp",
+  "title": "앱을 어디서 실행할까: 함수·컨테이너·가상 머신",
+  "source": "https://docs.cloud.google.com/run/docs/overview/what-is-cloud-run",
+  "sources": [
+    {
+      "url": "https://docs.cloud.google.com/run/docs/overview/what-is-cloud-run",
+      "read": "2026-12-29T18:53:31Z"
+    },
+    {
+      "url": "https://docs.cloud.google.com/kubernetes-engine/docs/concepts/gke-and-cloud-run",
+      "read": "2026-12-29T18:53:37Z"
+    },
+    {
+      "url": "https://docs.cloud.google.com/run/docs/configuring/billing-settings",
+      "read": "2026-12-29T18:54:12Z"
+    }
+  ],
+  "body": "필요: 요청을 받아 답하는 프로그램 하나를 밖에서 늘 열어 둔다.\n내 컴퓨터: 프로그램을 직접 실행하거나 컨테이너로 실행한다. 컨테이너로 만들어 두면 같은 것을 그대로 옮길 수 있다.\nGoogle Cloud: Cloud Run 서비스가 첫 후보다. 쿠버네티스 기능이 꼭 필요하면 GKE, 운영체제나 특별한 장치를 직접 다뤄야 하면 Compute Engine.\n고르는 기준: 상태를 밖(데이터베이스·파일 저장소)에 두고 요청에 답하기만 하면 Cloud Run. 요청이 띄엄띄엄이면 요청 단위 과금, 꾸준하면 인스턴스 단위 과금을 견준다.\n비용을 움직이는 것: 요청을 처리한 시간과 잡은 CPU·메모리, 요청 수, 항상 켜 두는 최소 인스턴스 수.\n자주 틀리는 것: 컨테이너 안 디스크에 자료를 저장한다(인스턴스가 사라지면 함께 사라진다). 답을 보낸 뒤 뒷일을 계속한다(요청 단위 과금에서는 멈출 수 있다). 작은 앱에 쿠버네티스를 고른다.\n되돌아오기: 표준 컨테이너라면 이미지를 내 컴퓨터에서 그대로 실행한다. 설정은 환경 변수로만 받게 한다.\n결정과 반증: 앱이 한 대에서 여유 있게 돌고 있으면 옮기지 않는다."
+}

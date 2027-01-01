@@ -62,7 +62,7 @@ export type ShellWatchdogStatus = 'timeout' | 'stalled';
 /** Structured result handed back to the model when the watchdog stops a shell call. */
 export interface ShellWatchdogResult {
   readonly status: ShellWatchdogStatus;
-  readonly tool: 'Bash' | 'RunShell';
+  readonly tool: 'Bash' | 'RunShell' | 'PowerShell';
   readonly elapsedMs: number;
   readonly lastOutputAgoMs: number;
   readonly limitMs: number;
@@ -116,7 +116,7 @@ export interface ShellWatchdog {
  * `onFire` runs once with the structured result; the caller kills its exact child.
  */
 export function createShellWatchdog(opts: {
-  readonly tool: 'Bash' | 'RunShell';
+  readonly tool: 'Bash' | 'RunShell' | 'PowerShell';
   readonly timeoutMs: number;
   readonly stallMs: number;
   readonly onFire: (result: ShellWatchdogResult) => void;

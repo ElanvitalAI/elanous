@@ -34,8 +34,8 @@ export interface DaemonWebSearchResult {
   numHits: number;
 }
 
-const DEFAULT_LIMIT = 5;
-const MAX_LIMIT = 20;
+export const DEFAULT_LIMIT = 5;
+export const MAX_LIMIT = 20;
 
 export function buildWebSearchTool(): LLMToolSpec {
   return {

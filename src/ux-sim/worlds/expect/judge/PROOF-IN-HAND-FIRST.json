@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/PROOF-IN-HAND-FIRST": {
+      "expect": "green",
+      "greenSince": "PROOF-IN-HAND-FIRST",
+      "reason": "A one-cell run signs on the receipt it just wrote, and a full round judges a cell with a new proof before the left-over ones."
+    }
+  }
+}

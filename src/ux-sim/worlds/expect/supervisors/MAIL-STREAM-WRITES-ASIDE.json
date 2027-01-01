@@ -1,0 +1,1 @@
+{ "schema": 1, "entries": { "supervisors/MAIL-STREAM-WRITES-ASIDE": { "expect": "green", "greenSince": "MAIL-STREAM-WRITES-ASIDE", "reason": "A slow disk under the mail stream holds nobody up; one write at a time, and the last state stands." } } }

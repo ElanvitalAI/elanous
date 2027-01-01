@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-64456-PROOF": {
+      "expect": "green",
+      "greenSince": "REBUILD-PR-64456-PROOF",
+      "reason": "The event-rules door accepts a changed order state and retains legacy duplicate handling."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/ONE-RULES-VERSION-FOR-BOTH-JUDGES": {
+      "expect": "green",
+      "greenSince": "ONE-RULES-VERSION-FOR-BOTH-JUDGES",
+      "reason": "The compiled judge and its source worker name the same version of the rules, so neither sends out again what the other has already asked."
+    }
+  }
+}

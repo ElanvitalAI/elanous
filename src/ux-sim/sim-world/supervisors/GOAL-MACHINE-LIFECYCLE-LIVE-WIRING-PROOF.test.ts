@@ -51,6 +51,10 @@ for (const [retain, yesTaken] of [[false, false], [true, false], [false, true]])
     expect(listTriggers(db)[0]?.cron).toBe('*/7 * * * *');
     const actions: string[] = [];
     // #50226: a verified 200 GB root and a growth already optimizing precede replacement.
+    // REPLACED-MACHINE-DELETE-ASKS (12-28): the replacement does one real unit of work before the old machine may leave.
+    // Its work folder ('store') is also tried once while it is prepared.
+    const work = (step: string) => async () => { actions.push(step); return null; };
+    d.tryWork = { think: work('think'), commit: work('commit'), store: work('store') };
     const growthActions = ['describe-instances', 'describe-volumes', 'send-command', 'wait', 'get-command-invocation', 'describe-volumes-modifications'];
     const devices = [{ hostname: String(host), id: 'old', name: host + '.test' }];
     const network = await tailnet('synthetic', (async (_url: string, init: RequestInit) => {
@@ -105,11 +109,11 @@ for (const [retain, yesTaken] of [[false, false], [true, false], [false, true]])
       return;
     }
     if (yesTaken) {
-      expect(actions).toEqual([...growthActions, 'describe-instance-attribute', 'describe-instances', 'verify']);
+      expect(actions).toEqual([...growthActions, 'describe-instance-attribute', 'describe-instances', 'store', 'verify', 'think', 'commit', 'store']);
       expect(readResourceLedger(worldLedgerPath).some(e => e.event === 'world-actor' && e.actor.host === host && e.actor.meta?.registryState === 'retired')).toBe(false);
       return;
     }
-    expect(actions).toEqual([...growthActions, 'describe-instance-attribute', 'describe-instances', 'verify', 'delete-device', 'terminate-instances', 'wait', 'reuse']);
+    expect(actions).toEqual([...growthActions, 'describe-instance-attribute', 'describe-instances', 'store', 'verify', 'think', 'commit', 'store', 'delete-device', 'terminate-instances', 'wait', 'reuse']);
     expect(listTriggers(db)[0]?.lastStatus).toBe('done');
     expect(existsSync(join(stateRoot, 'machine-lifecycle/sweep-last.jsonl'))).toBe(true);
     expect(w.fleet().workers).toMatchObject([{ market: 'spot', fixed: true, type: 'r8g.2xlarge', provider: 'aws', state: 'ready' }]);

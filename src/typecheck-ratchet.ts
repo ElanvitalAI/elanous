@@ -68,6 +68,8 @@ export interface TypecheckExecutionResult {
   signal: NodeJS.Signals | null;
   error?: unknown;
   durationMs: number;
+  /** We ended it at this limit of ours: it says nothing about the network and nothing about the types. */
+  limitMs?: number;
 }
 
 export interface TypecheckExecutionAssessment {
@@ -77,6 +79,8 @@ export interface TypecheckExecutionAssessment {
   signal: NodeJS.Signals | null;
   error?: unknown;
   durationMs: number;
+  /** See TypecheckExecutionResult. */
+  limitMs?: number;
   failureLog: string;
 }
 
@@ -204,6 +208,8 @@ export function assessTypecheckExecution(execution: TypecheckExecutionResult): T
   const errorText = rawError.replace(/\r?\n/g, ' ⏎ ');
   const failureLog = executed
     ? ''
+    : execution.limitMs
+    ? `[tsc: not finished — ended at our own limit of ${Math.round(execution.limitMs / 1000)} s; the types are not measured]`
     : `[tsc: 타입 검사 실행 실패 (status=${execution.status ?? 'null'}, signal=${execution.signal ?? 'none'}, error=${errorText}, durationMs=${execution.durationMs}) — tsc 설정·실행 파일·시간 제한을 확인한 뒤 다시 실행하라.]`;
   return { ...execution, executed, diagnostics, failureLog };
 }

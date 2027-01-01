@@ -37,15 +37,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     title: 'Scheduled loop status check accepts HQ home symlink target while rejecting isolated links',
     async run(ctx) {
       const root = mkdtempSync(join(ctx.universeRoot, 'loop-home-'));
-      const savedEnv = {
-        HOME: process.env.HOME,
-        ELANOUS_STATE_DIR: process.env.ELANOUS_STATE_DIR,
-        ELANOUS_STATE_DIR_SOURCE: process.env.ELANOUS_STATE_DIR_SOURCE,
-        ELANOUS_CONFIG_DIR: process.env.ELANOUS_CONFIG_DIR,
-        ELANOUS_RUNTIME_ROOT: process.env.ELANOUS_RUNTIME_ROOT,
-        NODE_ENV: process.env.NODE_ENV,
-        PATH: process.env.PATH,
-      };
+      const savedEnv = { ...process.env };
       try {
         const home = join(root, 'home');
         const hqState = join(home, '.elanous-hqstate');
@@ -62,6 +54,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         chmodSync(fakeCrontab, 0o755);
         const pathEnv = `${fakeBin}:${savedEnv.PATH ?? ''}`;
 
+        // The scheduled check starts from the crontab, without the names a test world gives its own programs.
+        for (const name of Object.keys(process.env)) if (name.startsWith('ELANOUS_')) delete process.env[name];
         process.env.HOME = home;
         process.env.ELANOUS_STATE_DIR = hqState;
         process.env.ELANOUS_STATE_DIR_SOURCE = 'explicit';
@@ -180,10 +174,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
 
         return { ok: true };
       } finally {
-        for (const [k, v] of Object.entries(savedEnv)) {
-          if (v === undefined) delete (process.env as Record<string, string | undefined>)[k];
-          else (process.env as Record<string, string | undefined>)[k] = v;
-        }
+        for (const k of Object.keys(process.env)) if (!(k in savedEnv)) delete process.env[k];
+        Object.assign(process.env, savedEnv);
         rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
       }
     },

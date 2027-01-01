@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62820-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-62820-PROOF",
+      "reason": "Real encrypted device lines retain guest-rule welcome and pause, refuse work while paused, and resume current work."
+    }
+  }
+}

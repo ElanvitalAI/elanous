@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-088F96CDC4": {
+      "expect": "green",
+      "greenSince": "2026-12-31 CAUSE-ELSEWHERE-088F96CDC4",
+      "reason": "The existing door scenario verifies the held cell skips fresh facts, the other cell signs, and read failures retain the cell subject."
+    }
+  }
+}

@@ -7,7 +7,7 @@ import SettingsPage from '../app/settings/page';
 import { DaemonProvider } from '../components/providers/DaemonProvider';
 import { ThemeProvider } from '../components/providers/ThemeProvider';
 import { NexusProvider } from '../nexus/hooks/use-nexus-context';
-import type { SimWorldScenario } from '../../../../src/ux-sim/sim-world/types.js';
+import type { SimWorldScenario } from '../../../../src/ux-sim/sim-world/types';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'EN-SCREENS-SETUP-REST-REMAINING',

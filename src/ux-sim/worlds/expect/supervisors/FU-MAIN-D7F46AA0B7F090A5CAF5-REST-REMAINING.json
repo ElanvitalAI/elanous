@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-D7F46AA0B7F090A5CAF5-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-D7F46AA0B7F090A5CAF5-REST-REMAINING",
+      "reason": "Scheduled HEAL measures duplicate refusals and retains the existing recovery boundaries."
+    }
+  }
+}

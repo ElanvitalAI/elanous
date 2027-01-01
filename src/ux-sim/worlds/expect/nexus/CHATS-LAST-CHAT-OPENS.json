@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/CHATS-LAST-CHAT-OPENS": {
+      "expect": "green",
+      "greenSince": "CHATS-LAST-CHAT-OPENS",
+      "reason": "The real store and doors that name the last chat; made up: the devices, the hours and the words."
+    }
+  }
+}

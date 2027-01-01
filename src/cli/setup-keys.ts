@@ -14,6 +14,7 @@ import { listCredentialSlotsAsync, selectBackendFromConfig, setCredentialSlotAsy
 import { scanCredentialImports, type CredentialImportScan } from '../setup/cred-import-scan.js';
 import { pickOpenRouterModel, SOLAR_DEMO_PRESET_ID } from './first-run/openrouter-picker.js';
 import { existingOpenRouterKey, openRouterHeadless, openRouterKeySuffix, openRouterPkce, registerOpenRouterByPhone, scanOpenRouterKeyCandidates } from './first-run/openrouter-key-supply.js';
+import { detectLocale } from '../expression/locale.js';
 import { saveTimelyRouterCredential } from '../llm/timelyrouter-credential.js';
 
 export interface SetupKeysIO {
@@ -281,6 +282,15 @@ export async function runSetupKeys(io: SetupKeysIO, options: SetupKeysOptions): 
 export const FIRST_RUN_PROVIDER_SETUP_MENU_HEADING = 'First run: set up an LLM';
 // SUB-ONBOARDING-ZERO-FRICTION: «which of these do you have?» — the four subscriptions, the GLM plan, then the paid key options (12-03 priority).
 export const FIRST_RUN_PROVIDER_SETUP_MENU_CHOICES = '1 ChatGPT Plus/Pro (Codex) · 2 Claude Pro/Max · 3 Google AI Pro/Ultra (Gemini) · 4 SuperGrok / X Premium+ (Grok) · 5 Z.ai GLM Coding Plan · 6 OpenRouter (pay-as-you-go key) · 7 Another API key · Enter to skip';
+/** The same list for a Korean person: one AI a line, by the name on the bill. The numbers are the ones above. */
+export const FIRST_RUN_PROVIDER_SETUP_MENU_KO = {
+  heading: '처음 시작: 쓸 AI 를 하나 골라 주세요',
+  choices: [
+    '  1  ChatGPT Plus / Pro', '  2  Claude Pro / Max', '  3  Google AI Pro / Ultra (Gemini)', '  4  SuperGrok / X Premium+ (Grok)',
+    '  5  Z.ai GLM Coding Plan', '  6  OpenRouter (쓴 만큼 내는 키)', '  7  다른 회사의 API 키', '  번호를 넣고 Enter · 나중에 하려면 그냥 Enter',
+  ].join('\n'),
+  prompt: '번호: ',
+} as const;
 export const FIRST_RUN_PROVIDER_SETUP_MENU_MAX_MISSES = 3;
 export const FIRST_RUN_PROVIDER_SETUP_MENU_PROMPT = 'Choice: ';
 export const OPENROUTER_KEY_SOURCE_PROMPT = 'Key source: ';
@@ -289,12 +299,14 @@ export const DEFAULT_PROVIDER_PROMPT = 'Default provider number (Enter to skip):
 /** First-run entry: offer Codex login, catalog-backed OpenRouter BYOK, or the existing key setup. */
 export async function runFirstRunProviderSetup(io: SetupKeysIO, options: FirstRunProviderSetupOptions): Promise<FirstRunProviderSetupResult> {
   const choices = ['codex-login', 'claude-sign-in', 'google-sign-in', 'grok-sign-in', 'glm-sign-in', 'openrouter-byok', 'api-key'] as const;
+  const menu = detectLocale(options.env ?? process.env) === 'ko' ? FIRST_RUN_PROVIDER_SETUP_MENU_KO
+    : { heading: FIRST_RUN_PROVIDER_SETUP_MENU_HEADING, choices: FIRST_RUN_PROVIDER_SETUP_MENU_CHOICES, prompt: FIRST_RUN_PROVIDER_SETUP_MENU_PROMPT };
   let misses = 0;
   let choice: typeof choices[number];
   for (;;) {
-    io.print(FIRST_RUN_PROVIDER_SETUP_MENU_HEADING);
-    io.print(FIRST_RUN_PROVIDER_SETUP_MENU_CHOICES);
-    const parsed = parseMenuAnswer(await io.ask(FIRST_RUN_PROVIDER_SETUP_MENU_PROMPT), choices);
+    io.print(menu.heading);
+    io.print(menu.choices);
+    const parsed = parseMenuAnswer(await io.ask(menu.prompt), choices);
     if (parsed.kind === 'cancel') return null;
     if (parsed.kind === 'miss') {
       misses += 1;

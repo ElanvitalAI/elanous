@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-BBCD2460-21791-1-PROOF": {
+      "expect": "green",
+      "reason": "The server body installs the hook with both carried configured values and refuses headquarters-only reads.",
+      "greenSince": "2026-12-31T00:00:00.000Z"
+    }
+  }
+}

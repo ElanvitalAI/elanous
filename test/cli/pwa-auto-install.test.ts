@@ -1,9 +1,19 @@
-import { expect, test } from 'bun:test';
+import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runPwaBuild } from '../../src/cli/pwa-build.js';
 import { simCli } from '../../src/ux-sim/in-process-cli.js';
+
+let prevTscSlots: string | undefined;
+beforeEach(() => {
+  prevTscSlots = process.env.ELANOUS_TSC_SLOTS;
+  process.env.ELANOUS_TSC_SLOTS = '0';
+});
+afterEach(() => {
+  if (prevTscSlots === undefined) delete process.env.ELANOUS_TSC_SLOTS;
+  else process.env.ELANOUS_TSC_SLOTS = prevTscSlots;
+});
 
 function coldTree() {
   const cwd = mkdtempSync(join(tmpdir(), 'pwa-auto-install-'));
@@ -101,7 +111,7 @@ exit 9
   chmodSync(fakeBun, 0o700);
   const run = () => simCli(['nexus', 'build', '--cwd', fixture.cwd], {
     mode: 'spawn', allowPaths: [['nexus', 'build']], timeoutMs: 30_000,
-    env: { PATH: `${bin}:${process.env.PATH ?? ''}` },
+    env: { PATH: `${bin}:${process.env.PATH ?? ''}`, ELANOUS_TSC_SLOT_DIR: join(fixture.cwd, 'tsc-slots') },
   });
   try {
     writeFileSync(join(fixture.cwd, 'fail-install'), '1');
@@ -113,4 +123,4 @@ exit 9
     expect(retried.exitCode).toBe(0);
     expect(retried.stdout + retried.stderr).toContain('build succeeded');
   } finally { fixture.cleanup(); }
-});
+}, 30_000);

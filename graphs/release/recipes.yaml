@@ -80,6 +80,9 @@ pwa:
 prepare:
   command: 'bun scripts/release-loop/prepare-node.ts'
   timeout_ms: 1800000
+packed-service:
+  command: 'bun scripts/release-loop/packed-service-node.ts'
+  timeout_ms: 3600000
 upgrade:
   command: 'bun scripts/release-loop/upgrade-node.ts'
   timeout_ms: 1800000

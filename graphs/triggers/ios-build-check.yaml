@@ -1,0 +1,45 @@
+# IOS-BUILD-CHECK — every four minutes: start or collect one compile of the iPhone app (graphs/policies/ios-build-check.yaml).
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: ios-build-check
+  version: 1.0.0
+  layer: flow
+  purpose: 아이폰 앱이 main 과 각 PR 에서 여전히 만들어지는지 본다
+cap: L3
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, hitl ] }
+loop:
+  title: "아이폰 앱 만들어지나 — main · apps/ios 를 고친 PR"
+  root: OP
+  managed_by: trigger-registry
+  lane: reflex # deterministic · LLM 0 · the build itself runs detached on the Mac
+  description: >-
+    한 번에 하나씩 맥에서 컴파일한다. 빨강이면 그 PR 에만 적고 그 PR 만 세운다. 재지 못하면 아무것도 세우지 않는다. src/kit/ios-build/index.ts.
+  owner: OP
+  scope: hq
+  trigger:
+    cron: '1-59/4 * * * *'
+    time_zone: Asia/Seoul
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/loops/ios-build-check/run.stamp'
+  failure:
+    goal_deadline_min: 10
+    max_attempts: 2
+entry: run
+terminal: [ done, failed ]
+nodes:
+  - id: run
+    type: agent
+    recipe: cmd:host-schedule-run
+    max_visits: 1
+    with:
+      command: "bun {runtimeRoot}/src/kit/ios-build/index.ts --state-dir {stateRoot}/loops/ios-build-check"
+      timeout_sec: 180
+      stamp: '{stateRoot}/loops/ios-build-check/run.stamp'
+      log: '{stateRoot}/loops/ios-build-check/run.log'
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
+edges:
+  - { from: run, on: outcome, map: { ok: done, fail: failed, error: failed } }

@@ -12,7 +12,12 @@ export const rememberUnit = join(dirname(defaultVerbCatalogPath()), 'remember.ya
 
 // Only the shipped unit may open member memory. A graph id or handler name is not authority.
 export function isRememberUnit(file: string): boolean {
-  return realpathSync(file) === rememberUnit;
+  try {
+    return realpathSync(file) === rememberUnit;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
 }
 
 export function rememberIdentity(memberId: string | undefined, root: string): GraphMemoryIdentity {

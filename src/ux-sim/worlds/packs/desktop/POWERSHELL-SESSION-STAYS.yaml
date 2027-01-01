@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: POWERSHELL-SESSION-STAYS
+    module: src/ux-sim/sim-world/desktop/POWERSHELL-SESSION-STAYS.ts

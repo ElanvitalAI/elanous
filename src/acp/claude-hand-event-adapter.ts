@@ -29,7 +29,7 @@ export const CLAUDE_1D_FRAME_MAP: Readonly<Record<string, Hand1dEventKind>> = {
 };
 
 const PLAN_TOOL_NAMES = new Set(['TodoWrite', 'TaskCreate', 'TaskUpdate']);
-const SHELL_TOOL_NAMES = new Set(['Bash', 'bash', 'Shell', 'shell']);
+const SHELL_TOOL_NAMES = new Set(['Bash', 'bash', 'Shell', 'shell', 'PowerShell']);
 // SDK ApiKeySource values; arbitrary frame strings must never be copied as credentials.
 const API_KEY_SOURCES = new Set(['ANTHROPIC_API_KEY', 'apiKeyHelper', '/login managed key', 'user', 'project', 'org', 'temporary']);
 

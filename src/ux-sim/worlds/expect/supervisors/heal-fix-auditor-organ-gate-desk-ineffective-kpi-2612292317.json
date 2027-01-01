@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-AUDITOR-ORGAN-GATE-DESK-INEFFECTIVE-KPI-2612292317": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The recorded audit rounds are replayed; a synthetic PR-scoped recovery lets another PR run, expires, and keeps its incident evidence."
+    }
+  }
+}

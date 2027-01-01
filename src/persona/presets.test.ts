@@ -70,6 +70,20 @@ describe('PS1 persona presets → my persona', () => {
     expect(readdirSync(dir).every((file) => file.endsWith('.yaml'))).toBe(true);
   });
 
+  test('an individual bot can be stopped and loaded without stopping another bot', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'persona-bot-enabled-')); dirs.push(dir);
+    for (const id of ['first', 'second']) writeFileSync(join(dir, `${id}.yaml`), presetToProfileYaml(presets[0]!, common, { personaId: id }));
+    const profile = { memory: true, connections: [], automations: [], callableBy: 'me' };
+    editPersona('second', { bot: { ...profile, enabled: false } }, { dir });
+    expect(() => editPersona('first', { bot: { ...profile, enabled: 'false' } }, { dir })).toThrow('bot.enabled must be a boolean');
+    const loaded = await new PersonaRegistry().loadDir(dir);
+    expect(loaded.profiles.get('first')?.bot?.enabled).toBeUndefined();
+    expect(loaded.profiles.get('second')?.bot?.enabled).toBe(false);
+    editPersona('second', { bot: { ...profile, enabled: true } }, { dir });
+    const reloaded = await new PersonaRegistry().loadDir(dir);
+    expect(reloaded.profiles.get('second')?.bot?.enabled).toBe(true);
+  });
+
   test('dry-run edit and clone validate without creating or changing files', () => {
     const dir = mkdtempSync(join(tmpdir(), 'persona-dry-')); dirs.push(dir);
     const path = join(dir, 'existing.yaml');

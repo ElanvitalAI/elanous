@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CONNECT-BOTH-HANDS-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Independent Windows and Mac parts overlap and retain explicit outcomes when either fails, while existing linked-work checks stay green."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FINDING-REPAIR-POOL-ASSIGN-PICKS-BUSY-HAND": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "POOL excludes both yellow holders and refuses when WIP cannot be checked."
+    }
+  }
+}

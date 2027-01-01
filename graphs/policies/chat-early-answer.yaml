@@ -1,0 +1,12 @@
+schema: 1
+policy: chat-early-answer
+# The ordinary answer begins together with the decision whether the question needs outside facts, and is held back until that decision is there
+# (src/core-turn/early-answer.ts). When the decision says «look outside», one begun answer is paid for and thrown away.
+# Source: DIRECTOR 12-30, on when it saves 2 s or more until the first sign of an answer. Measured 12-30 with a real AI, 10 questions that need
+# nothing from outside: median 8.9 s -> 4.5 s, slowest 11.1 s -> 6.3 s; a thrown-away one costs about 28,000 tokens read. false = the answer begins after the decision, as before.
+enabled: true
+# Only where a thrown-away answer costs the person nothing more: a subscription in use, or a model on an own machine. The road is looked at when the
+# request leaves. Everything not named here waits for the decision as before: own API keys, OpenRouter, member credits, class codes, the relay,
+# Codex when it goes on with credits, and any road nobody knows. The Claude and Antigravity programs are not named: two at once were not tried.
+# Source: DIRECTOR 12-30.
+flat_roads: [openai-codex, grok, local]

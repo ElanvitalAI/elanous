@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-060D8E27BF834202E99C-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29 #56163",
+      "reason": "칸: FU-MAIN-060D8E27BF834202E99C · SCENE-AUTHOR-AFEE8B8BA04AEE22F2DE8D41; runDevPipeline with synthetic gh pr list/view keeps single-pr base selection and does not emit lineage-threshold-needs-human when only one OPEN PR exists, while emitting it at threshold 2."
+    }
+  }
+}

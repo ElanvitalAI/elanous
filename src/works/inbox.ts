@@ -31,10 +31,22 @@ export class WorkInbox {
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeout = 4000;');
     this.db.exec(`CREATE TABLE IF NOT EXISTS entries (id TEXT PRIMARY KEY, part TEXT NOT NULL, slots TEXT NOT NULL, content TEXT NOT NULL, received_at TEXT NOT NULL,
       state TEXT NOT NULL DEFAULT 'new', origin TEXT NOT NULL, clash INTEGER NOT NULL DEFAULT 0);
-      CREATE TABLE IF NOT EXISTS slots (part TEXT NOT NULL, slot TEXT NOT NULL, entry TEXT NOT NULL, PRIMARY KEY (part, slot));`);
+      CREATE TABLE IF NOT EXISTS slots (part TEXT NOT NULL, slot TEXT NOT NULL, entry TEXT NOT NULL, PRIMARY KEY (part, slot));
+      CREATE TABLE IF NOT EXISTS page_state (id INTEGER PRIMARY KEY CHECK (id = 1), closed INTEGER NOT NULL DEFAULT 0);`);
   }
 
   close(): void { this.db.close(); }
+
+  isClosed(): boolean {
+    const row = this.db.query<{ closed: number }, []>('SELECT closed FROM page_state WHERE id = 1').get();
+    return row?.closed === 1;
+  }
+
+  setClosed(closed: boolean): void {
+    this.db.transaction(() => {
+      this.db.query('INSERT INTO page_state (id, closed) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET closed = excluded.closed').run(closed ? 1 : 0);
+    }).immediate();
+  }
 
   /** One send from the page in the app: all of its slots or none. The same id again gives the first answer and writes nothing. */
   send(part: Part, input: { readonly id: string; readonly content: unknown; readonly slots: readonly string[] }, now = Date.now()): { answer: SendAnswer; fields?: string[] } {
@@ -42,6 +54,7 @@ export class WorkInbox {
     const read = readContent(part, input.content);
     if (!read.ok) return { answer: 'closed', fields: read.fields };
     return this.db.transaction((): { answer: SendAnswer } => {
+      if (this.isClosed()) return { answer: 'closed' };
       if (this.row(input.id)) return { answer: 'done' };
       if (part.kind === 'request') {
         if (input.slots.length || (part.opensAt && now < Date.parse(part.opensAt)) || (part.closesAt && now >= Date.parse(part.closesAt))) return { answer: 'closed' };

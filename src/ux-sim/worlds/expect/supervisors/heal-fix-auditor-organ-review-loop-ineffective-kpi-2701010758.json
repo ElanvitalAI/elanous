@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-AUDITOR-ORGAN-REVIEW-LOOP-INEFFECTIVE-KPI-2701010758": {
+      "expect": "green",
+      "reason": "Selection failure is isolated; repeated host refusal terminates with evidence while independent review and judge work continue.",
+      "greenSince": "2027-01-01T07:26:40.310Z"
+    },
+    "supervisors/HEAL-FIX-AUDITOR-ORGAN-REVIEW-LOOP-INEFFECTIVE-KPI-2701010758-C1": {
+      "expect": "green",
+      "reason": "A synthetic backlog larger than the review slot cap advances in waves while the failed host remains held.",
+      "greenSince": "2027-01-01T07:26:40.310Z"
+    }
+  }
+}

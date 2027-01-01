@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-PRODUCT-PROMISE-FC5FB616-22542-1-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-product-promise-fc5fb616-22542-1-proof.ts

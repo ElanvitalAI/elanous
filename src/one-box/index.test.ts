@@ -47,6 +47,15 @@ test('native action decoder rejects malformed objects and non-web destinations',
   expect(readOneBoxAction({ type: 'tab', id: 't1', extra: 'ignored' })).toEqual({ type: 'tab', id: 't1' });
 });
 
+test('arithmetic gives finite results and never gives a row for division by zero', () => {
+  for (const text of ['4/0', '0/0', '1/(1/0)', '4/(2-2)', '4/(-0)']) expect(oneBox(text, [], 8).filter(row => row.kind === 'calculation')).toEqual([]);
+  expect(oneBox('4/2', [], 8)[0]?.title).toBe('2');
+  expect(oneBox('2+3*4', [], 8)[0]?.title).toBe('14');
+  expect(oneBox('0/4', [], 8)[0]?.title).toBe('0');
+  expect(oneBox('https://example.com', [], 8).filter(row => row.kind === 'calculation')).toEqual([]);
+  expect(oneBox('1+1', [], 1).map(row => row.title)).toEqual(['2']);
+});
+
 test('both IME signals consume Enter without swallowing a later ordinary Enter', () => {
   expect(composingEnter({ key: 'Enter', isComposing: true })).toBe(true);
   expect(composingEnter({ key: 'Enter', keyCode: 229 })).toBe(true);

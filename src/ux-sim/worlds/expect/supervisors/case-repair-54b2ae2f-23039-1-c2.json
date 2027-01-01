@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-54B2AE2F-23039-1-C2": {
+      "expect": "green",
+      "reason": "Done child retains body-end before proposal verification and preserves trailing refusal reason in bounded summary.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

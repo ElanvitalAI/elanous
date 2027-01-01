@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/QUALITY-ONE-SUBGRAPH": {
+      "expect": "green",
+      "reason": "The quality unit runs checks in parallel, joins them and reports missing measurements",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

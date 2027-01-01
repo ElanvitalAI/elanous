@@ -44,6 +44,17 @@ test('legacy promotion keeps the proof universe instead of flattening it to synt
   expect('value' in promoted && promoted.value.core[0]!.proof.kind).toBe('sim');
 });
 
+test('where no scenes are installed no device is asked for, edges and universe still are', () => {
+  const row = { kind: 'test', ref: 'a.test.ts', status: 'exists' };
+  const goal = { contract: 'goal-contract@1', core: [{ id: 'C1', claim: 'c', security4: 'none', proof: row }] };
+  expect(parseGoalContract(goal, false)).toMatchObject({ incomplete: ['edges', 'universe'] });
+  expect(parseGoalContract(goal, true)).toMatchObject({ incomplete: ['sim', 'edges', 'universe'] });
+  expect(parseGoalContract(goal)).toEqual(parseGoalContract(goal, true));
+  const named = { ...goal, sim: { device: 'no-such-device', status: 'exists' } };
+  expect(parseGoalContract(named, false)).not.toHaveProperty('error');
+  expect(parseGoalContract(named, true)).toEqual({ error: 'sim needs a registered device and status (exists or new)' });
+});
+
 test('an optional stable goal id is kept and an empty one is rejected', () => {
   expect(parseGoalContract({ ...contract, goal: 'GOAL-LINT-NODE' })).toEqual({ value: { ...contract, goal: 'GOAL-LINT-NODE' } });
   expect(parseGoalContract({ ...contract, goal: ' ' })).toHaveProperty('error');

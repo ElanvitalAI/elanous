@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-353F1D8333BD82573BAA-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-353F1D8333BD82573BAA-REST-OPEN",
+      "reason": "A clocked supply-hole incident is opened once, and a reinforced hand claims the cell and resolves it."
+    }
+  }
+}

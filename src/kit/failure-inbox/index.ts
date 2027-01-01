@@ -1,19 +1,28 @@
+import { GREEN_EVIDENCE_PERMISSION } from './green-permission.js';
+export { GREEN_EVIDENCE_PERMISSION } from './green-permission.js';
 import { reapRecoveryGoals, LedgerBusyError } from './recovery-goals.js';
 import { closeQueueFiles, queueCloseRequest, takeCloseQueue, type CloseRequest } from '../fleet-conductor/close-queue.js';
-import { CloseEvidenceUnknown, cleanupEvidence, closePolicy, verifyCleanup, verifyHostReady, type CloseDeps, coversOf, mergedInto, repairScope, failingFile } from './close-evidence.js';
+import { plainTest } from './test-name.js';
+import { CloseEvidenceUnknown, cleanupEvidence, closePolicy, verifyCleanup, verifyHostReady, verifyMergedPr, type CloseDeps, coversOf, mergedInto, repairScope, failingFile } from './close-evidence.js';
+import { withoutCause } from '../fleet-conductor/known-failure.js';
+import { gitAt as smartGitAt, type GitRun as SmartGitRun } from '../../git-fs/smart-run.js';
 import { debug } from '../../debug/log.js';
 import { runGhCliWithResult } from '../../git-fs/gh-cli.js';
 import { HQ_REPO_DIR } from '../../release-loop/green-triage.js';
 import { inboxSnapshot } from './snapshot.js';
+import { inboxFile as path, readInbox, trimInbox } from './working-file.js';
 import { readJson, writeJsonAtomic } from '../homeostasis/ledger.js';
 import { leadName, resolveOrganAlias } from '../../loop-agent/organ-id.js';
 import { patrolRepairHandoff } from '../immune/mission-handoff.js';
+import { accountableOf, loadLiaisonMap } from '../liaison/index.js';
 import { repairKey } from '../../land-graph/train/repair-pr.js';
 import { waitingWhy } from '../../land-graph/train/system-share.js';
 import { addItem, completeRecoveryRepair, listChecklist, type ChecklistAddInput } from '../../release-loop/checklist.js';
 import { prodInstanceRoot, sameInstanceRoot } from '../../instance/resolve.js';
 import { remedy } from './remedy.js';
-import { hasFailureDetail, NO_DETAIL } from './detail.js';
+import { hasFailureDetail, isWait, NO_DETAIL, opensNoRepair } from './detail.js';
+import { isReminder, remindOwners } from './reminders.js';
+import { repeatPromise } from './repeat-promise.js';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
@@ -25,6 +34,8 @@ import { tickHasTime } from '../tick-clock/index.js';
 import { appendOnce } from '../../msg/append-once.js';
 import { openMsgStore } from '../../msg/msg-store.js';
 import { opsNumber, policiesDir } from '../ops-values/reader.js';
+import { readOpenPrSnapshotFile } from '../gh-governor/open-pr-snapshot.js';
+import { liveGhTargetDeps, resolveGhTarget } from '../../steward/space/sources.js';
 import { loadPipelineCheckPolicy } from '../pipeline-check/index.js';
 import { ledgerReadState, liveMergedPrs, loadFleetConductorPolicy, readLedger } from '../fleet-conductor/graph-nodes.js';
 import { elanGoalContract, mainRedGoalContract, withConductorLock, type OwnRows } from '../fleet-conductor/external-goal.js';
@@ -36,6 +47,7 @@ import { gitAt, type GitRun } from '../../land-graph/landed-local.js';
 import { projectRail, readRailRows, shortTarget } from '../stage-ledger/rail.js';
 import { draftRows } from '../goal-contract/copied-rows.js';
 import { contractFromDocument } from '../goal-contract/index.js';
+import { withWord, wordOfRecords } from '../goal-contract/word-of-source.js';
 type Kind = 'test' | 'main-red' | 'pr' | 'host' | 'disk' | 'vm' | 'spot' | 'brain-login' | 'loop' | 'other';
 export interface Report {
   /** Stable fault key within a recovery kind and ref. Keep per-run details in evidence. */
@@ -54,6 +66,8 @@ export interface Report {
   fleetTotal?: number; fleetShare?: number; hoursLost?: number;
   fleetServer?: string; fleetHarvest?: string; fleetStage?: string; fleetBodyKind?: string;
   fleetBuild?: string;
+  /** Structured measurements, when a detector can say what command reads a number and its target. */
+  command?: string; answer?: string; goodAnswer?: string; actual?: number; target?: number; value?: number;
 }
 export interface Failure extends Report {
   id: string; kind: Kind; line: string; count: number; submitted: number;
@@ -79,8 +93,15 @@ export interface Failure extends Report {
   pendingClose?: { proof: string; requestedAt: number; fingerprint: string; reason: string };
   /** when its goal was left for the conductor to write (goal-queue.ts) */
   queued?: number;
+  /** The sweep that ended it because its matter was over, and when and how the pull request ended (SWEEP-ENDS-WHAT-IS-OVER). */
+  over?: { sweep: string; at?: string; commit?: string; takenBack?: boolean; /** reported again since it was taken back */ again?: boolean; /** the one try behind it ended with this landing: the same failure opens it again */ once?: number };
+  /** the pull request of its one try, asked for and found not landed after it */ askedPr?: number;
   /** Link ledger: repair PRs attributed to this failure, oldest first (a re-issued repair appends). */
   repairPrs?: number[];
+  /** Latest confirmed post-landing red, retained across retries to fence replay. */
+  stillRed?: { reading: string; at: string; main: string; hosts: string[]; test: string; line: string; pr: number; commit: string };
+  /** What RECOVERY's repair captain found out about this case (captain.ts). */
+  captain?: import('./captain.js').CaseRepair;
   routed?: number; closed?: number; proof?: string; pendingProof?: string; owner?: string; escalated?: number; error?: string;
 }
 const policy = 'failure-inbox.yaml';
@@ -120,33 +141,60 @@ const linkProof = (row: Failure, proof: string | undefined) => {
   if (n) linkRepairPr(row, Number(n));
   return row;
 };
-const path = (root: string) => join(root, 'failure-inbox.jsonl');
 const dirOf = (root: string) => loadPipelineCheckPolicy().sources.paths.conductor_dir!.replace('{stateRoot}', root);
-export function failures(root = elanousStateRoot()) {
-  const rows = new Map<string, Failure>();
-  if (existsSync(path(root))) for (const line of readFileSync(path(root), 'utf8').split('\n')) {
-    if (!line) continue;
-    const row: Failure = JSON.parse(line);
-    rows.set(row.id, row);
-  }
-  return [...rows.values()];
+export function failures(root = elanousStateRoot()): Failure[] { return readInbox(root).rows; }
+
+/** Reopen only the existing record and existing finished goal. The conductor lock fences an active body;
+ * the inbox lock fences a concurrent report. A repeated receipt cannot revive it twice. */
+export function reopenStillRed(root: string, cell: string, red: NonNullable<Failure['stillRed']>, now: Date): 'reopened' | 'busy' | 'unchanged' {
+  const dir = dirOf(root);
+  if (ledgerReadState({ dir }) === 'corrupt') return 'busy';
+  // Close and other inbox operations acquire the inbox before the conductor. Keep the same
+  // order and make both acquisitions non-blocking; otherwise a daily visit can deadlock a close.
+  try { return edit(root, (rows, save) => {
+    const turn = withConductorLock(dir, `still-red-${process.pid}`, now, loadFleetConductorPolicy().lock.staleMin, ledger => {
+      const goal = ledger.goals[cell];
+      if (!goal || goal.status !== 'done' || (goal.pr && goal.pr !== red.pr)) return 'unchanged' as const;
+      const matching = rows.filter(r => (r.goalId ?? r.cell ?? r.structCell ?? `FU-MAIN-${r.id}`) === cell);
+      if (matching.length !== 1) return 'unchanged' as const;
+      const row = matching[0]!;
+      if (row.stillRed?.reading === red.reading && row.closed !== undefined) return 'unchanged' as const;
+      // If a crash happened after the inbox append but before the ledger save, finish the same handoff.
+      const recovering = row.closed === undefined && row.stillRed?.reading === red.reading;
+      if (!recovering) {
+        if (row.closed === undefined || row.status !== 'closed' || row.pendingClose || row.pendingProof) return 'unchanged' as const;
+        const { closed: _closed, proof: _proof, closureSource: _closure, over: _over, captain: _captain, ...open } = row;
+        const evidence = `The landed repair #${red.pr} (${red.commit}) did not end ${red.test}. On main ${red.main}, ${red.hosts.join(' and ')} failed: ${red.line}`;
+        save({ ...open, status: 'new', lastSeen: now.getTime(), stillRed: red, evidence: [row.evidence, evidence].filter(Boolean).join('\n') });
+      }
+      goal.status = 'routed'; goal.why = 'the test still failed after the landed repair'; goal.at = now.toISOString();
+      goal.attempts = 0; goal.pr = null; goal.goal = undefined; goal.wait = undefined;
+      goal.host = undefined; goal.batch = undefined; goal.brain = undefined; goal.progressAt = undefined;
+      return 'reopened' as const;
+    });
+    return turn.ok ? turn.value : 'busy';
+  }, 1); } catch { return 'busy'; }
 }
 // Each append is a complete revision. Never hold the lock across runner awaits.
 function edit<T>(root: string, fn: (rows: Failure[], save: (row: Failure, alreadyRetired?: boolean) => void) => T, maxTries?: number) {
   mkdirSync(root, { recursive: true });
   const release = acquireLockSync(path(root) + '.lock', { breakDeadHolder: true, maxTries });
-  try { return fn(failures(root), (row, alreadyRetired = false) => {
-    // closeCleanup already holds the conductor lock and retires its goal in that transaction.
-    if (row.closed !== undefined && !alreadyRetired) try { reapRecoveryGoals(root, [row]); }
-    catch (error) {
-      if (!(error instanceof LedgerBusyError)) {
-        const latest = failures(root).find(r => r.id === row.id);
-        if (latest) appendFileSync(path(root), JSON.stringify({ ...latest, error: String(error) }) + '\n');
+  try {
+    const read = readInbox(root);
+    trimInbox(root, read);
+    return fn(read.rows, (row, alreadyRetired = false) => {
+      // closeCleanup already holds the conductor lock and retires its goal in that transaction.
+      if (row.closed !== undefined && !alreadyRetired) try { reapRecoveryGoals(root, [row]); }
+      catch (error) {
+        if (!(error instanceof LedgerBusyError)) {
+          const latest = failures(root).find(r => r.id === row.id);
+          if (latest) appendFileSync(path(root), JSON.stringify({ ...latest, error: String(error) }) + '\n');
+        }
+        throw error;
       }
-      throw error;
-    }
-    appendFileSync(path(root), JSON.stringify(row.closed === undefined ? row : linkProof(row, row.proof)) + '\n');
-  }); }
+      appendFileSync(path(root), JSON.stringify(row.closed === undefined ? row : linkProof(row, row.proof)) + '\n');
+    });
+  }
   finally { release(); }
 }
 // A binding canary measures hypothetical exclusion. Keep its HEAL handoff, including
@@ -177,6 +225,11 @@ function mergeFleetContext(prior: Pick<Failure, 'fleetServers' | 'fleetBuilds' |
     ...(fleetBuilds?.length ? { fleetBuilds } : {}),
     ...(fleetServerBuilds && Object.keys(fleetServerBuilds).length ? { fleetServerBuilds } : {}),
   };
+}
+
+/** The sources that a once-only report of this kind would find recorded already: one read for many of them. */
+export function recordedSources(root: string, by: string, signature: string): ReadonlySet<string> {
+  return new Set(failures(root).filter(r => r.by === by && r.signature === signature).flatMap(r => [...(r.source ? [r.source] : []), ...(r.sources ?? [])]));
 }
 
 export function recordFailure(message: string, report: Report, root: string, now: number, mode: 'occurrence' | 'observe' | 'once' = 'occurrence') {
@@ -220,11 +273,12 @@ function findLandingSuspect(row: Failure, deps: SuspectDeps): { suspect: string 
   if (rawNeedle.length < 4) return { suspect: null, timedOut: false, unread: false };
   const timeoutMs = deps.timeoutMs ?? Number(config.suspect_lookup_timeout_ms ?? 2000);
   const windowMs = deps.landingWindowMs ?? Number(config.suspect_landing_window_hours ?? 24) * 60 * 60 * 1000;
+  const since = Number.isFinite(row.submitted) && Number.isFinite(windowMs) ? [`--since=${new Date(row.submitted - windowMs).toISOString()}`, `--until=${new Date(row.submitted).toISOString()}`] : [];
   const repoDir = existsSync(join(HQ_REPO_DIR, '.git')) ? HQ_REPO_DIR : process.cwd();
   const git = deps.git ?? gitAt(repoDir, timeoutMs);
   let res: ReturnType<GitRun>;
   try {
-    res = git(['log', '-n', '20', '-S', rawNeedle, '--format=%x1e%H%x09%cI%x09%s', '-p']);
+    res = git(['log', '-n', '20', ...since, '-S', rawNeedle, '--format=%x1e%H%x09%cI%x09%s', '-p', '--', ':(exclude)*.test.ts']);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
     return { suspect: null, timedOut: code === 'ETIMEDOUT', unread: code !== 'ETIMEDOUT' };
@@ -313,7 +367,9 @@ function recordIncident(message: string, report: Report, root: string, now: numb
   // occurrence adds to count and evidence. Hosts, PRs, goals and plain refs keep their own identity.
   const identity = kind === 'pr' ? ref.replace('#', '') + (report.head ? '@' + report.head : '') : instanceRefKind(ref) ?? ref;
   // Never collapse PR heads, main repairs or explicitly targeted goals by a caller's label.
-  const signature = ['other', 'host', 'loop'].includes(kind) && !report.goalId
+  // Canary test reports name a cause, not a test file; fold across hosts and installs by that cause.
+  const signature = (['other', 'host', 'loop'].includes(kind) ||
+    (kind === 'test' && report.by === 'fleet-canary' && ref === 'fleet-canary')) && !report.goalId
     ? report.signature?.trim() || undefined : undefined;
   const key = signature ? [kind, identity, 'signature', signature] : [kind, identity, line];
   const hash = createHash('sha256').update(JSON.stringify(key)).digest('hex').slice(0, 20).toUpperCase();
@@ -344,12 +400,19 @@ function recordIncident(message: string, report: Report, root: string, now: numb
     }
     // One repair owns a PR head, even when independent reporters quote different diagnostics.
     // Compare stored fields too: incidents written before this rule keep their receipt IDs.
-    const prior = rows.find(r => r.closed === undefined && !r.summary && (fleetSource && r.kind === kind && r.ref === ref && r.signature === signature || r.id.startsWith(hash + '-') ||
+    const same = (r: Failure): boolean => !r.summary && !!(fleetSource && r.kind === kind && r.ref === ref && r.signature === signature || r.id.startsWith(hash + '-') ||
       (kind === 'pr' && !!report.head && r.kind === 'pr' && r.head === report.head &&
         r.ref?.replace('#', '') === ref.replace('#', '')) ||
       (ref && ref !== 'fleet-capacity' && !report.goalId && !r.goalId && r.kind === kind &&
         r.ref === ref && r.head === report.head && r.line === line && (r.signature ?? '') === (signature ?? '') && // a cause the reporter named is never folded into another
-        !!report.by && r.by === report.by && now - (r.lastSeen ?? r.submitted) < foldWindow)));
+        !!report.by && r.by === report.by && now - (r.lastSeen ?? r.submitted) < foldWindow));
+    // A failure seen once ended with its goal's landing. Seen a second time it is the same record again, with both sightings.
+    const reopened = (r: Failure | undefined): Failure | undefined => {
+      if (!r) return undefined;
+      const { closed: _closed, proof: _proof, over: _over, closureSource: _source, captain: _captain, askedPr: _asked, ...row } = r;
+      return { ...row, status: 'new' };
+    };
+    const prior = rows.find(r => r.closed === undefined && same(r)) ?? reopened(rows.filter(r => r.closed !== undefined && !!r.over?.once && same(r)).at(-1));
     // The guardian replays down snapshots, including old rows outside its cognition window.
     // Compare under the append lock. Only a newer acted down transition proves recurrence.
     // Legacy incidents predate transportDownAt, so their intake time fences earlier probes.
@@ -371,12 +434,17 @@ function recordIncident(message: string, report: Report, root: string, now: numb
       if (server) set.add(server);
       return set.size ? [...set] : undefined;
     };
+    // A share says nothing about a few goals: one failed goal of one is every goal there is, and it only needs its next try.
+    const massFor = (count: number, r: Report): Failure['mass'] =>
+      count >= Number(config.mass_count ?? 200) ? 'count' :
+      count >= Number(config.fleet_mass_share_min_count ?? 5)
+        && (r.fleetShare ?? (r.fleetTotal && r.fleetTotal > 0 ? count / r.fleetTotal : 0)) >= Number(config.mass_share ?? 0.5) ? 'share' :
+      (r.hoursLost ?? 0) >= Number(config.mass_hours_lost ?? 24) ? 'hours-lost' : undefined;
     const carrier = into ? rows.find(r => r.id === into && r.closed === undefined) : undefined;
     if (carrier) {
       const nextCount = carrier.count + 1;
       const nextHours = (carrier.hoursLost ?? 0) + (report.hoursLost ?? 0);
-      const share = report.fleetShare ?? (report.fleetTotal && report.fleetTotal > 0 ? nextCount / report.fleetTotal : 0);
-      const mass = carrier.mass ?? (nextCount >= Number(config.mass_count ?? 200) ? 'count' : share >= Number(config.mass_share ?? 0.5) ? 'share' : nextHours >= Number(config.mass_hours_lost ?? 24) ? 'hours-lost' : undefined);
+      const mass = carrier.mass ?? massFor(nextCount, { ...report, hoursLost: nextHours });
       const fleetServers = mergeServers(carrier.fleetServers, carrier.fleetServer);
       save({ ...carrier, ...mergeFleetContext(carrier, report), count: nextCount, source: report.source ?? carrier.source,
         submitted: Number.isFinite(report.observedAt) && report.observedAt! <= now ? Math.min(carrier.submitted, report.observedAt!) : carrier.submitted,
@@ -397,10 +465,13 @@ function recordIncident(message: string, report: Report, root: string, now: numb
     // A periodic observation refreshes the open incident atomically, even across concurrent sweeps.
     // Evidence that changes and then returns is still the same open gap: count stays 1 so a
     // readiness sweep cannot mint a structural cell from remeasurement alone (D3264A20 x4).
+    // A record that a person took back from a sweep rests until it is reported again. Then it is worked on like a new one (runInbox).
+    const back: Partial<Failure> = prior?.over?.takenBack && !prior.over.again ? { over: { ...prior.over, again: true }, status: 'new' } : {};
     if (prior && mode === 'observe') {
       save({
         ...prior,
         ...transition,
+        ...back,
         lastSeen: now,
         ...(report.evidence !== undefined ? { evidence: report.evidence } : {}),
         observationRevision: (prior.observationRevision ?? 0) + 1,
@@ -414,10 +485,6 @@ function recordIncident(message: string, report: Report, root: string, now: numb
     if (prior && prior.evidence === report.evidence && prior.bindingClearedAt === undefined
       && informationalBinding(report) && informationalBinding(prior)) return id;
     const sources = mode === 'once' ? [...(prior?.sources ?? (prior?.source ? [prior.source] : [])), report.source!] : undefined;
-    const massFor = (count: number, r: Report): Failure['mass'] =>
-      count >= Number(config.mass_count ?? 200) ? 'count' :
-      (r.fleetShare ?? (r.fleetTotal && r.fleetTotal > 0 ? count / r.fleetTotal : 0)) >= Number(config.mass_share ?? 0.5) ? 'share' :
-      (r.hoursLost ?? 0) >= Number(config.mass_hours_lost ?? 24) ? 'hours-lost' : undefined;
     const nextCount = prior ? prior.count + 1 : 1;
     const nextHours = (prior?.hoursLost ?? 0) + (report.hoursLost ?? 0);
     const nextReport = { ...prior, ...report, hoursLost: nextHours };
@@ -432,7 +499,7 @@ function recordIncident(message: string, report: Report, root: string, now: numb
       ...(!prior.goalId && !prior.cell && report.goalId ? { goalId: report.goalId, done: report.done, priority: report.priority } : {}),
       handoff: prior.handoff ?? report.handoff, count: nextCount, lastSeen: now, evidence: report.evidence ?? prior.evidence, by: report.by ?? prior.by, source: report.source ?? prior.source,
       ...(sources ? { sources } : {}),
-      status: nextMass ? 'mass' : prior.status }
+      ...back, status: nextMass ? 'mass' : back.status ?? prior.status }
       : { ...report, ...transition, ...mergeFleetContext(undefined, report), ...(fleetSource ? { fleetSources: [fleetSource] } : {}), ...(fleetServers ? { fleetServers } : {}), ...(sources ? { sources } : {}), signature, id, line, kind, ref, submitted: Number.isFinite(report.observedAt) && report.observedAt! <= now ? report.observedAt! : now, count: 1, status: massFor(1, report) ? 'mass' : 'new', ...(massFor(1, report) ? { mass: massFor(1, report), massAt: now } : {}) });
     return id;
   });
@@ -459,6 +526,18 @@ export function recordFailureBatch(source: string, candidates: FailureCandidate[
   });
   return { accepted, deferred };
 }
+interface GreenGoal { greenReceipt?: string; greenAt?: string; inboxLaunchedAt?: string }
+/** Until when the green of a repair speaks. A green kept before its time was written down came after its launch, so it speaks at least until then ·
+ *  null = no green, or one without a readable time: nothing is known, and nothing is closed by it. */
+export const greenSince = (goal: GreenGoal | undefined): number | null => {
+  const at = goal?.greenReceipt ? Date.parse(goal.greenAt ?? goal.inboxLaunchedAt ?? '') : NaN;
+  return Number.isFinite(at) ? at : null;
+};
+/** The green of a repair closes what was reported before it. A report after that green is a new red, and the old green says nothing about it. */
+const greenAnswers = (row: Pick<Failure, 'submitted' | 'lastSeen'>, goal: GreenGoal | undefined): boolean => {
+  const since = greenSince(goal);
+  return since !== null && Math.max(row.submitted, row.lastSeen ?? 0) <= since;
+};
 export async function submitFailure(message: string, report: Report = {}, root = elanousStateRoot(), now = Date.now(), retry = false) {
   const id = recordFailure(message, report, root, now);
   const kind = report.kind, ref = report.ref?.trim();
@@ -525,15 +604,17 @@ function mail(root: string, row: Failure, to: string, action: string) {
     body: action + ' failure ' + row.id + '.' + suspectNote + ' Inspect with eln fail show ' + row.id + '; close with ' + closeCommand(row.id) + '.' })); }
   finally { store.close(); }
 }
-function ackEscalations(root: string, row: Pick<Failure, 'id' | 'escalationStep'>) {
-  if (!row.escalationStep || !existsSync(join(root, 'msg', 'messages.db'))) return;
+function ackEscalations(root: string, ...rows: Pick<Failure, 'id' | 'escalationStep'>[]) {
+  if (!rows.length || !existsSync(join(root, 'msg', 'messages.db'))) return;
   const store = openMsgStore(join(root, 'msg', 'messages.db'));
-  try {
-    for (let step = 1; step <= row.escalationStep; step++) {
+  try { for (const row of rows) {
+    const ownerNotice = store.findByProvenanceKey('failure:' + row.id + ':SLA-OWNER');
+    if (ownerNotice) store.ackMessage(ownerNotice.to, ownerNotice.id, 'done');
+    for (let step = 1; step <= (row.escalationStep ?? 0); step++) {
       const previous = store.findByProvenanceKey('failure:' + row.id + ':Escalate-' + step);
       if (previous) store.ackMessage(previous.to, previous.id, 'done');
     }
-  } finally { store.close(); }
+  } } finally { store.close(); }
 }
 // The existing inbox revision is the escalation ledger: ownership and HEAL taxonomy stay intact.
 export function escalateUnresolved(root: string, id: string, now: number, revise: typeof edit = edit) {
@@ -547,6 +628,17 @@ export function escalateUnresolved(root: string, id: string, now: number, revise
     const route = config.escalation;
     const to = step === 0 ? (isHealFailure(row) ? route.infrastructure : route.coordinator)
       : step === 1 ? route.operations : route.irreversible;
+    // Notify the failure-inbox accountable organ once, independently of the existing escalation ladder.
+    // Both messages precede the ledger revision and use stable keys so a retry after a cut is safe.
+    const map = loadLiaisonMap();
+    const owner = map && accountableOf(map.rnr, 'failure-inbox');
+    if (!owner || !map?.actors.has(owner)) throw Error('Failure inbox accountable organ is unavailable in the liaison map');
+    mkdirSync(join(root, 'msg'), { recursive: true });
+    const store = openMsgStore(join(root, 'msg', 'messages.db'));
+    const key = 'failure:' + row.id + ':SLA-OWNER';
+    try { appendOnce(store, key, () => ({ from: 'FAILURE-INBOX', to: owner, intent: 'request', needsAck: true, refs: [key],
+      body: 'Failure SLA exceeded for ' + row.id + '. Inspect with eln fail show ' + row.id + '.' })); }
+    finally { store.close(); }
     // Stage-specific key makes retries crash-safe without suppressing the next rung.
     mail(root, row, to, 'Escalate-' + (step + 1));
     save({ ...row, escalated: now, escalationStep: step + 1, escalationTo: to });
@@ -569,6 +661,8 @@ export interface Helpers {
   brain?(id: string, prompt: string): Promise<string>;
   act?(row: Failure): Promise<string>;
   register?(version: string, cell: ChecklistAddInput): void;
+  /** Numbers of the pull requests that are open, and the end of those that are not: what `endWhatIsOver` asks. */
+  openPrs?(): ReadonlySet<number> | null; prStates?(numbers: readonly number[]): ReadonlyMap<number, PrEnd>;
   /** SWEEP-OPENS-FEW-GOALS: may this record open a repair goal now? A sweep says no to an old one without a place. */ mayOpen?(row: Failure): boolean;
   opened?(row: Failure): void;
   /** Is the PR of this record still open? Throws when it cannot be read. */ prState?(pr: number): { state: string; closedAt: string | null };
@@ -576,6 +670,24 @@ export interface Helpers {
   landings?(sinceMs: number, untilMs: number, signal?: AbortSignal): Promise<readonly LandingChange[]> | readonly LandingChange[];
   serverBuilds?(signal?: AbortSignal): Promise<readonly ServerBuild[]> | readonly ServerBuild[];
   suspectTimeoutMs?: number;
+  /** Repository containing origin/main, for test-removal evidence. */ mainGit?: SmartGitRun;
+}
+/** The state of many pull requests with one question; one that GitHub does not name is left out. */
+function livePrStates(numbers: readonly number[]): ReadonlyMap<number, PrEnd> {
+  const [owner, name] = (liveOpenPrs(prodInstanceRoot())?.slug ?? '').split('/');
+  if (!owner || !name) return new Map();
+  const query = `{repository(owner:${JSON.stringify(owner)},name:${JSON.stringify(name)}){${numbers.map(n => `p${n}:pullRequest(number:${n}){number state closedAt mergeCommit{oid}}`).join(' ')}}}`;
+  const r = runGhCliWithResult(['api', 'graphql', '-f', 'query=' + query], { cwd: HQ_REPO_DIR, timeoutMs: 10_000 }); // not-policy: a third of the sweep's time at most
+  if (!r.ok) throw Error('PR states unavailable');
+  const found = (JSON.parse(r.stdout.toString('utf8')) as { data?: { repository?: Record<string, (PrEnd & { number: number }) | null> } }).data?.repository ?? {};
+  return new Map(Object.values(found).filter(p => p !== null).map(p => [p.number, p]));
+}
+interface PrEnd { readonly state: string; readonly closedAt: string | null; readonly mergeCommit?: { readonly oid: string } | null }
+/** The last whole list of open pull requests that the machine keeps; null = none of the last hour. */
+function liveOpenPrs(root: string, now = Date.now()): { slug: string | null; at: number; prs: ReadonlySet<number> } | null {
+  const slug = resolveGhTarget(undefined, liveGhTargetDeps()).args[1] ?? null, f = readOpenPrSnapshotFile(root, { slug });
+  const prs = new Set([...f?.prs ?? [], ...f?.skipped ?? []].map(p => p.number));
+  return f && prs.size && now - f.fetchedAt < 60 * minute ? { slug, at: f.fetchedAt, prs } : null;
 }
 function livePrState(n: number) {
   const r = runGhCliWithResult(['pr', 'view', String(n), '--json', 'number,state,closedAt'], { cwd: HQ_REPO_DIR, timeoutMs: 20_000 });   // a tick stands in `/`, where gh knows no repository
@@ -631,11 +743,12 @@ export function cellBody(row: Failure): string {
 /** What a repair promises is the recorded failure itself. How to work on it stays in the goal; a cell that promised only that could not be measured. */
 export const failurePromise = (row: Pick<Failure, 'done' | 'line'>): string => row.done ?? `This recorded failure does not come back: ${row.line}`;
 const failureRows = (row: Failure): OwnRows => ({
+  red: `eln fail show ${row.id}`,
   edge: `The repair is taken out and this failure comes back: ${row.line}`,
   event: row.kind === 'host' || row.kind === 'loop' || row.kind === 'other' ? `The shipped path meets the state that ${row.by ?? 'the reporter'} saw${row.ref ? ` at ${row.ref}` : ''}: ${row.line}`
     : `The check that failed runs on main after the repair: ${row.line}`,
 });
-const workingBoard = (root: string): string => {
+export const workingBoard = (root: string): string => {
   const scoped = root.trim();
   return releaseLine(0, scoped && (existsSync(join(scoped, 'release', 'current-board.json')) || !sameInstanceRoot(scoped, elanousStateRoot()))
     ? { ledgerRoot: scoped } : {}).working;
@@ -648,17 +761,19 @@ function dispatch(root: string, row: Failure, now: Date, retry: boolean, helpers
   const mainBroken = rule?.kind === mainRepairPolicy().kind;   // a report of main itself, whatever kind of record it is
   const done = row.done ?? (['other', 'host', 'loop'].includes(row.kind) ? 'Investigate the reported failure, repair its cause and verify with a regression test.'
     : pr ? 'Repair the existing PR head and pass review and pregate.'
-    : 'Reproduce first. If already green, close with test evidence without opening a PR. Otherwise fix or justify deleting an obsolete test.');
+    : `Reproduce first. ${GREEN_EVIDENCE_PERMISSION} Otherwise fix or justify deleting an obsolete test.`);
   const base = { id, version: workingBoard(root), world: p.board.defaultWorld, priority: row.priority!,
     title: 'RECOVERY ' + row.kind + ' failure ' + row.id, done };
-  const old = readLedger({ dir }).goals[id];
+  const goals = readLedger({ dir }).goals, old = goals[id];
   const file = failingFile(row);
   const kind = ['other', 'host', 'loop'].includes(row.kind) && !mainBroken ? { kind: p.board.defaultKind } : mainRepairPolicy();
-  const previous = old?.goal ? contractFromDocument(old.goal) : null;
-  const contract = old?.contract ?? (previous && 'value' in previous ? previous.value : undefined) ?? (!old && kind.kind === 'main-red' && file && row.ref
-    ? mainRedGoalContract(id, failurePromise(row), failureRows(row), row.ref, file) : elanGoalContract(id, failurePromise(row), failureRows(row)));
-  const candidate = pr ? salvageRepairOf(base, pr, row.cls ?? 'review', p) : { ...base, ...kind, contract };
-  if (!candidate) throw Error('Repair kind unavailable');
+  const holder = old?.kind === 'main-red' && !['done', 'failed'].includes(old.status) ? old : undefined;
+  const previous = holder?.goal ? contractFromDocument(holder.goal) : null;
+  const contract = holder?.contract ?? (previous && 'value' in previous ? previous.value : undefined) ?? (kind.kind === 'main-red' && file && row.ref
+    ? mainRedGoalContract(id, failurePromise(row), failureRows(row), plainTest(row.ref), file) : elanGoalContract(id, failurePromise(row), failureRows(row)));
+  const made = pr ? salvageRepairOf(base, pr, row.cls ?? 'review', p) : { ...base, ...kind, contract };
+  if (!made) throw Error('Repair kind unavailable');
+  const candidate = { ...made, contract: withWord(made.contract, wordOfRecords([row], goals)) };
   if (candidate.kind === 'main-red') Object.assign(candidate, { repairKey: row.repairKey ?? repairKey(row.line) });
   const goal = writeGoal(candidate, recoveryBrief(row), p);
   const errors = verifyGoal(candidate.id, goal, p);
@@ -669,19 +784,24 @@ function dispatch(root: string, row: Failure, now: Date, retry: boolean, helpers
   const write: GoalWrite = { op: 'launch', at: now.toISOString(), id: candidate.id, pr, head: row.head, retry, retryMax: p.placement.retryMax, keepHosts: row.kind === 'loop',
     row: { ...candidate, goal, external: true, route: 'goal', status: 'verified', repairHead: row.head, cls: row.cls,
       why: 'failure-inbox ' + row.id, attempts: 0, triedHosts: [], at: now.toISOString() } };
-  if (!withConductorLock(dir, 'failure-' + process.pid, now, p.lock.staleMin, ledger => applyGoalWrite(ledger.goals, write)).ok) {
+  const locked = withConductorLock(dir, 'failure-' + process.pid, now, p.lock.staleMin, ledger => applyGoalWrite(ledger.goals, write));
+  if (!locked.ok) {
     // A write the ledger refuses as it stands now (another live repair, attempts spent) is refused here, not left to wait for the same answer.
     applyGoalWrite({ ...readLedger({ dir }).goals } as Parameters<typeof applyGoalWrite>[0], write);
     queueGoalWrite(dir, write);
     row.queued = now.getTime();
-  } else delete row.queued;
+    row.goalId = candidate.id;
+    row.error = locked.busy;
+    return;
+  }
+  delete row.queued;
   row.goalId = candidate.id;
   // The cell comes after its goal. Before, a busy ledger left a cell that nobody could take: owned by RECOVERY, which has no hands, and
   // unknown to the fleet (12-23 05:40: 238 of the 360 cells RECOVERY owned).
   if (row.structCell !== candidate.id) {
     if (helpers.register) helpers.register(base.version, cell);
     // A test that breaks again keeps its goal id. Its cell of last time may sit on a published or archive board, and that must not refuse the new one.
-    else if (sameInstanceRoot(root, elanousStateRoot()) && !listChecklist(base.version).items.some(i => i.id === cell.id)) addItem(base.version, cell, { allowDuplicateId: true });
+    else if (sameInstanceRoot(root, elanousStateRoot()) && !listChecklist(base.version).items.some(i => i.id === cell.id)) addItem(base.version, { ...cell, origin: { by: 'generator', generator: 'failure-inbox', purpose: 'work' } }, { allowDuplicateId: true });
   }
   row.cell = cell.id;
 }
@@ -906,7 +1026,7 @@ export function promoteRepeatFailures(root: string, now: number, register?: Help
     if (cause && !causeCell.has(cause)) causeCell.set(cause, row.structCell);
   }
   for (const row of all) {
-    if (row.closed !== undefined || row.structCell || row.count < min || row.ref === 'flow-council' || !hasFailureDetail(row) || informationalBinding(row)) continue;
+    if (row.closed !== undefined || row.structCell || row.count < min || row.ref === 'flow-council' || isWait(row) || opensNoRepair(row, now) !== null || isReminder(row) || !hasFailureDetail(row) || informationalBinding(row)) continue;
     const cause = structuralCauseKey(row);
     const existing = cause ? causeCell.get(cause) : undefined;
     if (existing) {
@@ -919,19 +1039,27 @@ export function promoteRepeatFailures(root: string, now: number, register?: Help
     }
     // a record that has its cell keeps that one: the repeat makes it structural, not a second cell
     const id = row.cell ?? 'FAIL-STRUCT-' + row.id, version = workingBoard(root);
-    const done = 'Remove the cause of the repeated failure «' + row.line.slice(0, 120) + '» so it cannot recur, and prove it with a regression scene.';
+    const promise = repeatPromise(row);
+    if (!promise) {
+      edit(root, (rows, save) => {
+        const latest = rows.find(r => r.id === row.id);
+        if (latest && latest.closed === undefined) save({ ...latest, decision: 'No repair cell: the record names a wait or state, not a fault.' });
+      });
+      continue;
+    }
+    const done = promise.promise;
     const own = draftRows(row.line);
     const proof = { kind: 'sim', ref: 'supervisors/GOAL-' + id + '-PROOF', status: 'new' } as const;
     const cell: ChecklistAddInput = { id, title: 'Structural fix for repeated failure ' + row.id + ' (x' + row.count + ')', owner: 'RECOVERY', priority: 'P0',
-      doneCriterion: done, body: JSON.stringify({ failure: row.id, record: 'eln fail show ' + row.id, kind: row.kind, ref: row.ref, count: row.count, ...(row.suspect ? { suspect: row.suspect } : {}), evidence: row.evidence ?? row.line }),
-      contract: { contract: 'goal-contract@1', sim: { device: 'supervisors', status: 'new' },
+      doneCriterion: done, body: promise.body + '\n' + JSON.stringify({ failure: row.id, record: 'eln fail show ' + row.id, kind: row.kind, ref: row.ref, count: row.count, ...(row.suspect ? { suspect: row.suspect } : {}), evidence: row.evidence ?? row.line }),
+      contract: { contract: 'goal-contract@1', repairs_red: `eln fail show ${row.id}`, sim: { device: 'supervisors', status: 'new' },
         core: [{ id: 'C1', claim: done, security4: 'unknown', proof }],
         edges: [{ id: 'E1', case: own.edge, expect: 'pinned', proof }],
         universe: [{ id: 'U1', universe: 'test', event: own.event, proof }] } };
     try {
       if (register) { if (!row.cell) register(version, cell); }
       else if (!sameInstanceRoot(root, elanousStateRoot())) continue; // no live board for this root — leave the row unmarked so a real sweep still raises the cell
-      else if (!listChecklist(version).items.some(i => i.id === id)) addItem(version, { ...cell, origin: { by: 'generator', generator: 'failure-inbox', purpose: 'work' } });
+      else if (!listChecklist(version).items.some(i => i.id === id)) addItem(version, { ...cell, origin: { by: 'generator', generator: 'failure-repeat', purpose: 'work' } });
     } catch (error) {
       edit(root, (rows, save) => { const latest = rows.find(r => r.id === row.id); if (latest) save({ ...latest, error: String(error) }); });
       continue;
@@ -972,7 +1100,10 @@ function settleGoalQueue(root: string, now: number): void {
 /** The repair a record follows: its goal, or the goal of the cell an older sweep wrote without a goalId. */
 const repairIdOf = (row: Failure): string => row.goalId ?? row.cell ?? '';
 const goalIdOf = (row: Failure): string => row.goalId ?? 'FU-RECOVERY-' + row.id;
-const ownGoal = (row: Failure, goal: { why: string }): boolean => goal.why === 'failure-inbox ' + row.id || goalIdOf(row) === 'FU-RECOVERY-' + row.id;
+/** Is this goal the repair of this record? `why` says so only until the first step writes its own reason there («hq-ship failed 3×»); the title that
+ *  `dispatch` gave it stays. */
+const ownGoal = (row: Failure, goal: { why: string; title?: string }): boolean => goal.why === 'failure-inbox ' + row.id || goalIdOf(row) === 'FU-RECOVERY-' + row.id
+  || !!goal.title && goal.title === `RECOVERY ${row.kind} failure ${row.id}`;
 /**
  * One repair per cause. Observe: open records whose waiting goals repair the same message (repairScope). Decide: the record that already
  * carries others stays, else the most repeated, else the oldest. Recover: the others close as `merged-into` it, and its launch names
@@ -1034,9 +1165,104 @@ export function sweepOrder(rows: readonly Failure[], seen: Readonly<Record<strin
   }
   return [...out];
 }
+/** Only the latest path change can prove removal. Renames and unreadable history stay open. */
+/** `never` = also end a record whose file main never had. Only the headquarters' records are about the real main; a simulated one names a made-up
+ *  file, and no history has it (12-30: a scene lost its records before their repair). */
+async function closeRemovedTest(root: string, row: Failure, now: number, git: SmartGitRun, never: boolean): Promise<boolean> {
+  const file = failingFile(row);
+  if (!file) return false;
+  const head = git(['rev-parse', '--verify', 'origin/main^{commit}']);
+  const sha = head.stdout.trim();
+  if (head.status !== 0 || !/^[0-9a-f]{40}$/.test(sha)) return false;
+  const shallow = git(['rev-parse', '--is-shallow-repository']);
+  if (shallow.status !== 0 || shallow.stdout.trim() !== 'false') return false;
+  const tree = git(['ls-tree', '-r', '--name-only', sha, '--', file]);
+  if (tree.status !== 0 || tree.stdout.trim()) return false;
+  const history = git(['log', '-1', '--format=%H', sha, '--', file]);
+  const removed = history.stdout.trim();
+  if (history.status !== 0 || (removed ? !/^[0-9a-f]{40}$/.test(removed) : !never)) return false;
+  try { await closeFailure(row.id, removed ? 'test-gone ' + removed : 'test-never ' + sha, root, now, { git }); return true; }
+  catch { return false; }
+}
+
+const PR_OVER = 'PR closed, no repair goal';
+/** The goal of a failure that was seen once, when that goal is done. Its next try did the work, so there may be nothing left to repair. */
+export function doneTry(row: Pick<Failure, 'count' | 'fleetSources'>, goals: Readonly<Record<string, { status: string; pr?: number | null } | undefined>>): { pr: number | null } | null {
+  if (row.count !== 1 || row.fleetSources?.length !== 1) return null;
+  let id: unknown;
+  try { id = (JSON.parse(row.fleetSources[0]!) as unknown[])[1]; } catch (error) { debug.log('failure-inbox', 'receipt-unreadable', { why: String(error).slice(0, 200) }); return null; } // not-policy: length of one reason
+  const goal = typeof id === 'string' ? goals[id] : undefined;
+  return goal?.status === 'done' ? { pr: goal.pr ?? null } : null;
+}
+/** Does the end of its pull request end this record? Not when the failure became structural, and not when it was reported after that end. */
+const endsWithPr = (row: Failure, pr: { closedAt: string | null }): boolean =>
+  !row.structCell && Math.max(row.submitted, row.lastSeen ?? 0) <= Date.parse(pr.closedAt ?? '');
+/**
+ * SWEEP-ENDS-WHAT-IS-OVER. Observe: a sweep walks about 15 of 10,000 open records, one graph run each, and 4,100 of them were about a pull request
+ * that has landed or closed, or a test whose repair already measured green (12-30). Decide: the rules of the walk, with one question for all pull
+ * requests. Only a record of kind `pr` is about the pull request itself (its reporter says so, it is never read out of the text); a failure of main
+ * or of a service that names one stays. Act: they end together, each with its proof and the sweep that ended it, so that `reopenSweep` can take all
+ * back. A failure seen once ends with the landing of the goal it stopped: the next try did the work (12-31: 40 of 73 such failures were still asked
+ * about). A repair still under way, a recovery cell or a recovery goal that began, a structural cell (a failure that keeps coming back) or a report after the end is left to the walk.
+ * Returns how many ended.
+ */
+export function endWhatIsOver(root: string, now: number, snapshot: ReturnType<typeof inboxSnapshot>, max: number, helpers: Pick<Helpers, 'openPrs' | 'prStates'>): number {
+  const goals = readLedger({ dir: dirOf(root) }).goals, waiting = waitingGoals(dirOf(root)), sweep = new Date(now).toISOString();
+  const seen = (r: Failure) => Math.max(r.submitted, r.lastSeen ?? 0), prOf = (r: Failure) => r.kind === 'pr' && /^#?\d+$/u.test(r.ref ?? '') ? Number(r.ref!.replace('#', '')) : 0;
+  const tryOf = (r: Failure): number => (r.over?.takenBack || ['repair', 'product'].includes(r.captain?.state ?? '') ? 0 : doneTry(r, goals)?.pr ?? 0);
+  // A failure seen once gets its own repair goal within the hour. While no body has begun it and it has no board cell, it does not keep the record open
+  // (1 January: 93 such records, whose goal had landed since, each held a place in the queue of the fleet).
+  const neverBegun = (r: Failure, goal: (typeof goals)[string] | undefined): boolean => !r.cell && goal?.status === 'verified' && !goal.attempts && !goal.batch && tryOf(r) > 0;
+  const quiet = [...snapshot.rows.values()].filter(r => {
+    const goal = goals[repairIdOf(r)];
+    return r.closed === undefined && !r.over && !r.structCell && !r.pendingClose && !r.pendingProof && !r.handoff && (!repairIdOf(r).startsWith('FU-RECOVERY-') || neverBegun(r, goal)) && !waiting.has(repairIdOf(r)) && (!goal || goal.status === 'done' || (goal.status === 'verified' && tryOf(r) > 0));
+  });
+  const ask = quiet.filter(r => prOf(r) > 0 && r.decision !== PR_OVER), tries = quiet.filter(r => tryOf(r) > 0 && r.askedPr !== tryOf(r));
+  const open = ask.length || tries.length ? helpers.openPrs?.() : null;
+  const numbers = open ? [...new Set([...ask.map(prOf), ...tries.map(tryOf)])].filter(n => !open.has(n)).slice(0, 200) : []; // not-policy: pull requests in one question
+  let ends: ReadonlyMap<number, PrEnd> = new Map();
+  try { if (numbers.length) ends = helpers.prStates?.(numbers) ?? ends; } catch (error) { console.error('RECOVERY pull request states', error); }
+  const found = new Map<string, Pick<Failure, 'proof' | 'over' | 'askedPr'> | null>(); let ended = 0;
+  for (const r of quiet) {
+    if (ended >= max) break;
+    const once = prOf(r) ? 0 : tryOf(r), pr = prOf(r) || once, end = ends.get(pr), goal = goals[repairIdOf(r)], closedAt = end?.closedAt ?? undefined;
+    const gone = end?.state === 'MERGED' ? 'PR merged #' : end?.state === 'CLOSED' ? 'pr-closed #' : null;
+    const byPr = once ? end?.state === 'MERGED' && endsWithPr(r, end) ? gone! + pr : null : r.kind === 'pr' && gone && endsWithPr(r, end!) ? gone + pr : null;
+    // The green of its own repair ends a failure whether or not the goal it stopped has landed.
+    const proof = byPr ?? (r.kind !== 'pr' && hasFailureDetail(r) && greenAnswers(r, goal) ? goal!.greenReceipt! : null);
+    if (proof) { found.set(r.id, { proof, over: { sweep, ...(byPr && closedAt ? { at: closedAt } : {}), ...(byPr && end?.mergeCommit?.oid ? { commit: end.mergeCommit.oid } : {}), ...(byPr && once ? { once } : {}) } }); ended++; }
+    else if (once) { if (gone) found.set(r.id, { askedPr: once }); }
+    else if (gone) found.set(r.id, null);   // reported after its end: a person or a cause, and not asked again
+  }
+  if (!found.size) return 0;
+  const closed: Failure[] = [], read = new Map(quiet.map(r => [r.id, seen(r)]));
+  snapshot.edit((rows, save) => {
+    for (const latest of rows) {
+      const end = found.get(latest.id);
+      if (end === undefined || latest.closed !== undefined || latest.structCell || seen(latest) !== read.get(latest.id) || latest.pendingClose || latest.pendingProof) continue;
+      if (!end) { save({ ...latest, decision: PR_OVER }); continue; }
+      if (!end.proof) { save({ ...latest, ...end }); continue; }
+      const over: Failure = { ...latest, ...end, status: 'closed', closed: now }, row = end.over?.once ? over : linkProof(over, end.proof), goal = goals[repairIdOf(latest)];
+      linkRepairPr(row, goal?.pr);   // the record of the repair stays, as in the walk
+      if (goal?.inboxLaunchedAt) row.launched ??= Date.parse(goal.inboxLaunchedAt);
+      delete row.error; save(row); closed.push(row);
+    }
+  });
+  snapshot.refresh();
+  ackEscalations(root, ...closed);
+  debug.log('failure-inbox.sweep', 'over', { sweep, ended: closed.length, asked: numbers.length, undo: 'eln fail reopen-sweep ' + sweep });
+  return closed.length;
+}
+/** Takes back what `endWhatIsOver` ended in one sweep. These records stay open for a person: no sweep ends them for the same reason again. A new report of the same failure is worked on. */
+export function reopenSweep(sweep: string, root = elanousStateRoot()): string[] {
+  return edit(root, (rows, save) => rows.filter(r => r.closed !== undefined && r.over?.sweep === sweep && !r.over.takenBack).map(r => {
+    const row: Failure = { ...r, status: 'routed', over: { ...r.over!, takenBack: true }, decision: 'taken back from the sweep of ' + sweep };
+    delete row.closed; delete row.proof; save(row);
+    return row.id;
+  }));
+}
+
 export async function sweepFailures(root = elanousStateRoot(), now = Date.now(), helpers: Helpers = {}) {
-  // FAIL-CLOSE-REAPS-FU-GOALS: recovery goals of failures already closed are retired before the budgeted pass.
-  try { reapRecoveryGoals(root, failures(root)); } catch (error) { if (!(error instanceof LedgerBusyError)) throw error; }
   const clock = helpers.clock ?? (() => performance.now()), start = clock(), policy = sweepPolicy(root);
   const signal = AbortSignal.timeout(policy.budgetSec * 1000);
   // a tick that calls this keeps its own reserve for acting (kit/tick-clock): the sweep stops there too, not only at its own budget
@@ -1045,34 +1271,57 @@ export async function sweepFailures(root = elanousStateRoot(), now = Date.now(),
   mkdirSync(root, { recursive: true });
   const unlock = acquireLockSync(path(root) + '.sweep', { maxTries: 1, breakDeadHolder: true, staleMs: Infinity });
   try {
-    const last = readJson<{ cursor: SweepCursor; opened?: number[] }>(file), cursor = last?.cursor ?? {}, hour = 60 * minute;
-    const opened = (last?.opened ?? []).filter(t => now - t < hour), old = (r: Failure) => now - r.submitted >= limit(root, 'failure_close_p50_min') * minute;
-    for (const row of failures(root).filter(r => r.pendingClose).slice(0, policy.maxRows)) {
+    const last = readJson<{ cursor: SweepCursor; opened?: number[]; openedNew?: number[] }>(file), cursor = last?.cursor ?? {}, hour = 60 * minute;
+    if (ledgerReadState({ dir: dirOf(root) }) === 'corrupt') {
+      const fold: FoldReport = { folded: [], refused: 0, left: 0, failed: true, why: 'Unreadable fleet ledger' };
+      const result = { status: 'failed' as const, processed: undefined, eligible: undefined, open: undefined, skipped: undefined, over: undefined,
+        elapsedMs: clock() - start, goalQueue: null, fold, line: 'sweep: unreadable fleet ledger' };
+      writeJsonAtomic(file, { at: new Date(now).toISOString(), cursor, opened: last?.opened ?? [], openedNew: last?.openedNew ?? [], ...result });
+      debug.log('failure-inbox.sweep', 'failed', result);
+      return result;
+    }
+    // FAIL-CLOSE-REAPS-FU-GOALS: retire closed recovery goals only after the ledger is known readable.
+    try { reapRecoveryGoals(root, failures(root)); } catch (error) { if (!(error instanceof LedgerBusyError)) throw error; }
+    // Read once, not for every record: an operating value is read from its files, and 12-30 that took 136 s of the sweep's 30 for 9,918 records.
+    const oldAfterMs = limit(root, 'failure_close_p50_min') * minute;
+    const opened = (last?.opened ?? []).filter(t => now - t < hour), openedNew = (last?.openedNew ?? []).filter(t => now - t < hour), old = (r: Failure) => now - r.submitted >= oldAfterMs;
+    // A record that ended another way keeps its old request for good: asking again is refused every time (12-30: 13 of them took 75 s).
+    for (const row of failures(root).filter(r => r.pendingClose && (r.closed === undefined || r.proof === r.pendingClose.proof)).slice(0, policy.maxRows)) {
+      if (expired()) break;
       const pending = row.pendingClose!;
       try { closeCleanup(row.id, pending.proof, root, now, false, {}, /^test green(?:\s|$)/i.test(pending.proof)); }
       catch (error) { console.error('RECOVERY close-wait', row.id, error); }
     }
     try { promoteRepeatFailures(root, now, helpers.register); } catch (error) { console.error('RECOVERY repeat-struct', error); }
     try { settleGoalQueue(root, now); } catch (error) { console.error('RECOVERY goal queue', error); }
-    const snapshot = inboxSnapshot(root);
+    const snapshot = inboxSnapshot(root), production = sameInstanceRoot(root, prodInstanceRoot());
+    let over = 0;
+    try { if (!expired()) over = endWhatIsOver(root, now, snapshot, limit(root, 'sweep_over_max'), { ...(production ? { openPrs: () => liveOpenPrs(root)?.prs ?? null, prStates: livePrStates } : {}), ...helpers }); }
+    catch (error) { console.error('RECOVERY over', error); }
     const goals = readLedger({ dir: dirOf(root) }).goals, merged = liveMergedPrs(root);
     const deadlines = ['failure_quick_min', 'failure_structural_min', 'failure_close_p50_min'].map(k => limit(root, k) * minute);
     const handoffMs = parse(readFileSync(join(policiesDir(), 'immune.yaml'), 'utf8')).repair_handoff.ack_after_min * minute;
     const escalationMs = limit(root, 'escalation_after_min') * minute;
-    const fingerprint = (row: Failure) => createHash('sha256').update(JSON.stringify([row, goals[repairIdOf(row)],
+    const mainGit = helpers.mainGit ?? smartGitAt(HQ_REPO_DIR);
+    const mainHead = mainGit(['rev-parse', '--verify', 'origin/main^{commit}']);
+    const mainRevision = mainHead.status === 0 && /^[0-9a-f]{40}$/.test(mainHead.stdout.trim()) ? mainHead.stdout.trim() : null;
+    const fingerprint = (row: Failure) => createHash('sha256').update(JSON.stringify([row, failingFile(row) ? mainRevision : null, goals[repairIdOf(row)],
       merged?.has(row.kind === 'pr' ? Number(row.ref?.replace('#', '')) : goals[repairIdOf(row)]?.pr ?? 0),
       deadlines.map(ms => now - row.submitted >= ms), row.routed !== undefined && now - row.routed >= handoffMs,
       row.routed !== undefined && (row.escalationStep ?? 0) < (row.irreversible ? 3 : 2) && now - (row.escalated ?? row.routed) >= escalationMs])).digest('hex');
-    const open = [...snapshot.rows.values()].filter(r => r.closed === undefined);
+    try { remindOwners(root, now, snapshot.rows.values()); } catch (error) { console.error('RECOVERY reminders', error); }
+    const open = [...snapshot.rows.values()].filter(r => r.closed === undefined && !isReminder(r));
     // A goal that left the queue is looked at once more, whatever else stood still: the conductor may have refused it.
     const waiting = waitingGoals(dirOf(root));
-    const eligible = open.filter(r => !r.pendingClose && (!r.routed || (r.queued && !waiting.has(r.goalId ?? '')) || r.status === 'new' || r.error || cursor[r.id]?.fingerprint !== fingerprint(r)));
+    const eligible = open.filter(r => !!failingFile(r) || (!r.pendingClose && (!r.routed || (r.queued && !waiting.has(r.goalId ?? '')) || r.status === 'new' || r.error || cursor[r.id]?.fingerprint !== fingerprint(r))));
     const needsGoal = (r: Failure) => r.routed !== undefined && (r.verdict === 'STRUCTURAL' || r.verdict === 'BOTH') &&
       !r.handoff && !r.pendingProof && !goals[goalNameOf(r)];
     // SWEEP-OPENS-FEW-GOALS: the few old records that may open a goal in this sweep. One looked at within the hour goes behind the others.
     const places = Math.max(0, Math.min(limit(root, 'sweep_goals_max'), limit(root, 'sweep_goals_per_hour') - opened.length));
+    // Taken back from a sweep and reported again since: it goes first, until it has been looked at once.
+    const cameBack = (r: Failure) => !!r.over?.again && (cursor[r.id]?.touched ?? -Infinity) < (r.lastSeen ?? 0);
     const chosen = open.filter(r => old(r) && (r.status === 'new' || r.status === 'mass' || (r.queued && !waiting.has(r.goalId ?? ''))))
-      .sort((a, b) => Number(now - (cursor[a.id]?.touched ?? -Infinity) < hour) - Number(now - (cursor[b.id]?.touched ?? -Infinity) < hour) || b.count - a.count || a.submitted - b.submitted || a.id.localeCompare(b.id)).slice(0, places), chosenIds = new Set(chosen.map(r => r.id));
+      .sort((a, b) => Number(cameBack(b)) - Number(cameBack(a)) || Number(now - (cursor[a.id]?.touched ?? -Infinity) < hour) - Number(now - (cursor[b.id]?.touched ?? -Infinity) < hour) || b.count - a.count || a.submitted - b.submitted || a.id.localeCompare(b.id)).slice(0, places), chosenIds = new Set(chosen.map(r => r.id));
     const priority = sweepOrder(eligible.filter(r => needsGoal(r) && (!old(r) || chosenIds.has(r.id))), cursor), priorityIds = new Set(priority.map(r => r.id));
     const queue = [...priority, ...sweepOrder(eligible.filter(r => !priorityIds.has(r.id)), cursor)];
     // NEW-FAILURE-KEEPS-ITS-TURN: 12-24, 9 of 66 new failures were begun as the time ran out, counted as looked at, and stood behind 1,500 old ones.
@@ -1080,32 +1329,34 @@ export async function sweepFailures(root = elanousStateRoot(), now = Date.now(),
     const cutOff = (r: Failure) => (cursor[r.id]?.cut ?? 0) > 0 && cursor[r.id]!.cut! < 3;
     const newest = queue.filter(r => !old(r) && (!cursor[r.id] || cutOff(r))).sort((a, b) => Number(cutOff(b)) - Number(cutOff(a)));
     queue.splice(0, queue.length, ...new Set([...priority, ...newest, ...chosen, ...queue]));
-    const goalRule: Helpers = { mayOpen: r => !old(r) || chosenIds.has(r.id), opened: r => { if (old(r)) { opened.push(now); checkpoint(); } },
+    const newPerHour = limit(root, 'sweep_new_goals_per_hour');
+    const goalRule: Helpers = { mayOpen: r => old(r) ? chosenIds.has(r.id) : openedNew.length < newPerHour, opened: r => { (old(r) ? opened : openedNew).push(now); checkpoint(); },
       ...(sameInstanceRoot(root, prodInstanceRoot()) ? { prState: livePrState } : {}) };
-    // One bound for rows and cells. Cells take at most a quarter of it, first: a full queue of rows would otherwise never leave them a turn.
-    let retired = 0;
-    try {
-      if (sameInstanceRoot(root, elanousStateRoot())) retired = (await import('./backlog.js')).retireClosedRecordCells(workingBoard(root), Math.floor(policy.maxRows / 4)).length;
-    } catch (error) { console.error('RECOVERY closed-record cells', error); }
+    // FAILURES-BEFORE-CELLS: rows and cells share one bound, and the rows go first. A cell's write goes over the whole board (12-29: 3 to 32 s of
+    // the 30 s) and cannot be stopped half way. It stood before the first row, so from 04:56 to 23:45 no sweep looked at one failure.
+    // The rows leave the last third of the time to the cells, so that a full queue of rows does not keep them waiting for good.
+    const rowsEnd = policy.budgetSec * 1000 * 2 / 3; // not-policy: the share of the sweep's own budget that belongs to the rows
+    const cellsMax = Math.floor(policy.maxRows / 4);
     let processed = 0, next = 0, fold: FoldReport | undefined;
     const checkpoint = () => {
       const status = processed < queue.length || expired() ? 'partial' : queue.length ? 'complete' : 'skipped';
       const goalQueue = goalQueueState(dirOf(root), now);
-      const result = { status, processed, eligible: queue.length, open: open.length, skipped: open.length - queue.length,
+      const result = { status, processed, eligible: queue.length, open: open.length, skipped: open.length - queue.length, over,
         elapsedMs: clock() - start, ...(fold && (fold.folded.length || fold.refused || fold.left || fold.failed) ? { fold } : {}),
         goalQueue: goalQueue as ReturnType<typeof goalQueueState> | null, line: `sweep: ${status} ${processed}/${queue.length}` +
-          (goalQueue.waiting ? ` · ${goalQueue.waiting} goals wait for the conductor, oldest ${goalQueue.oldestMin} min` : '') };
-      writeJsonAtomic(file, { at: new Date(now).toISOString(), cursor, opened, ...result });
+          (over ? ` · ${over} were over, undo: eln fail reopen-sweep ${new Date(now).toISOString()}` : '') + (goalQueue.waiting ? ` · ${goalQueue.waiting} goals wait for the conductor, oldest ${goalQueue.oldestMin} min` : '') };
+      writeJsonAtomic(file, { at: new Date(now).toISOString(), cursor, opened, openedNew, ...result });
       return result;
     };
     checkpoint();
     await Promise.all(Array.from({ length: Math.min(queue.length, limit(root, 'helpers')) }, async () => {
       while (next < queue.length) {
-        if (next >= policy.maxRows - retired || expired()) break;
+        if (next >= policy.maxRows - cellsMax || expired() || (next > 0 && clock() - start >= rowsEnd)) break;
         const row = queue[next++]!;
         const cut = (r: Failure | undefined) => expired() && r?.status === 'new' && !old(row) ? { cut: (cursor[row.id]?.cut ?? 0) + 1 } : {};
         try {
-          const ran = await runInbox(root, now, row.id, undefined, false, { ...goalRule, ...helpers, signal }, snapshot, expired);
+          const closed = await closeRemovedTest(root, row, now, mainGit, !!helpers.mainGit || sameInstanceRoot(root, prodInstanceRoot()));
+          const ran = closed || await runInbox(root, now, row.id, undefined, false, { ...goalRule, ...helpers, signal }, snapshot, expired);
           snapshot.refresh();
           const latest = snapshot.rows.get(row.id)!;
           cursor[row.id] = { touched: now + clock() - start, ...cut(latest),
@@ -1121,13 +1372,18 @@ export async function sweepFailures(root = elanousStateRoot(), now = Date.now(),
       console.error('RECOVERY fold', error);
       debug.log('failure-inbox.fold', 'failed', fold);
     }
+    // Last, one at a time: whatever ends this process in the middle of a write takes no row and no merge with it.
+    if (sameInstanceRoot(root, elanousStateRoot())) try {
+      const { retireClosedRecordCells } = await import('./backlog.js');
+      for (let n = 0; n < cellsMax && !expired(); n++) if (!retireClosedRecordCells(workingBoard(root), 1).length) break;
+    } catch (error) { console.error('RECOVERY closed-record cells', error); }
     for (const id of Object.keys(cursor)) if (!snapshot.rows.has(id) || snapshot.rows.get(id)!.closed !== undefined) delete cursor[id];
     const result = checkpoint();
     debug.log('failure-inbox.sweep', result.status, result);
     return result;
   } finally { unlock(); }
 }
-async function runInbox(root: string, now: number, only: string, proof?: string, retry = false, helpers: Helpers = {}, snapshot?: ReturnType<typeof inboxSnapshot>, expired = () => false) {
+async function runInbox(root: string, now: number, only: string, proof?: string, retry = false, helpers: Helpers = {}, snapshot?: ReturnType<typeof inboxSnapshot>, expired = () => false, closureSource: 'explicit' | 'automatic' = 'explicit') {
   const revise: typeof edit = (r, fn) => snapshot ? snapshot.edit(fn) : edit(r, fn);
   const { runGraph } = await import('../../graph-runner/runner.js');
   const start = Date.now(), clock = () => now + (sameInstanceRoot(root, prodInstanceRoot()) ? Date.now() - start : 0);
@@ -1139,6 +1395,8 @@ async function runInbox(root: string, now: number, only: string, proof?: string,
     let row = { ...(snapshot ? snapshot.rows.get(only)! : failures(root).find(r => r.id === only)!) };
     if (expired()) return;
     if (row.closed) return;
+    if (row.over?.takenBack && !row.over.again && !proof) { held = true; return true; }   // a person took it back: it waits for that person, or for a new report
+    if (!proof && isReminder(row)) return true;   // it stands on the list of its owner (reminders.ts): no classification, no goal
     // Even the early owner/handoff doors must leave a durable reason for an open instance-only report.
     if (!proof && !hasFailureDetail(row)) {
       revise(root, (rows, save) => {
@@ -1173,8 +1431,8 @@ async function runInbox(root: string, now: number, only: string, proof?: string,
     if (handoff || isHealFailure(row)) {
       if (handoff && !proof && row.goalId) {
         const goal = readLedger({ dir: dirOf(root) }).goals[row.goalId];
-        if (goal?.greenReceipt) proof = goal.greenReceipt;
-        else if (goal?.pr && liveMergedPrs(root)?.has(goal.pr)) proof = 'PR merged #' + goal.pr;
+        if (greenAnswers(row, goal)) proof = goal!.greenReceipt;
+        else if (goal?.pr && !withoutCause(goal) && liveMergedPrs(root)?.has(goal.pr)) proof = 'PR merged #' + goal.pr;
       }
       if (!handoff) {
         if (!proof && row.routed) {
@@ -1212,10 +1470,11 @@ async function runInbox(root: string, now: number, only: string, proof?: string,
       revise(root, (rows, save) => {
         const latest = rows.find(r => r.id === only)!;
         if (latest.closed !== undefined) return;
+        if (proof && closureSource === 'automatic' && Date.parse(proof.split(' ').at(-1) ?? '') <= (latest.lastSeen ?? latest.submitted)) return;
         save({ ...latest, handoffTo: row.handoffTo, handoffAt: row.handoffAt, handoffAttempt: row.handoffAttempt,
           owner: proof && row.handoffAttempt ? latest.owner : handoff && !isHealFailure(row) ? destination : 'HEAL', routed: latest.routed ?? clock(),
           decision: proof && row.handoffAttempt ? latest.decision : !proof && !hasFailureDetail(latest) ? NO_DETAIL : handoff ? `HEAL handoff ${handoff} -> ${destination}` : latest.decision,
-          status: proof ? 'closed' : 'routed', ...(proof ? { closed: clock(), proof, closureSource: 'explicit' as const } : {}) });
+          status: proof ? 'closed' : 'routed', ...(proof ? { closed: clock(), proof, closureSource } : {}) });
       });
       if (proof) ackEscalations(root, row);
       return true;
@@ -1300,6 +1559,8 @@ async function runInbox(root: string, now: number, only: string, proof?: string,
       act: stage(async () => {
         if (proof) { row.pendingProof = proof; linkProof(row, proof); }
         if (!proof && !hasFailureDetail(row)) { row.status = 'routed'; row.decision = NO_DETAIL; return; }
+        const no = !proof && !row.cell && !row.goalId ? opensNoRepair(row, clock()) : null;   // one that has its cell already goes on: it ends by a door
+        if (no) { row.status = 'routed'; row.decision = no; return; }
         if (held || row.pendingProof || !row.verdict) return;
         if (row.door && !row.receipt) try {
           row.receipt = await bounded(helpers.act?.(row) ?? remedy(root, row), helpers.signal);
@@ -1320,7 +1581,7 @@ async function runInbox(root: string, now: number, only: string, proof?: string,
         const refused = !waits && !!row.queued && (!goal || (!!row.head && goal.repairHead !== row.head));
         if (!waits && !refused) delete row.queued;   // a refused one stays marked until dispatch gets it in
         if (row.verdict !== 'QUICK' && !waits && (!row.cell || row.status === 'new' || refused || retry)) {
-          if (helpers.mayOpen && !helpers.mayOpen(row)) { held = true; return; }
+          if (helpers.mayOpen && !helpers.mayOpen(row)) { held = !(row.over?.again && row.decision === PR_OVER); return; }   // that one waits for a person, not for a place
           const pr = row.kind === 'pr' ? Number(row.ref!.replace('#', '')) : 0;
           if (pr && helpers.prState) {
             let p: { state: string; closedAt: string | null };
@@ -1328,11 +1589,10 @@ async function runInbox(root: string, now: number, only: string, proof?: string,
               if (clock() - row.submitted >= limit(root, 'failure_close_p50_min') * minute) { held = true; throw error; }
               p = { state: 'UNREAD', closedAt: null };
             }
-            const over = p.closedAt === null ? NaN : Date.parse(p.closedAt);
-            if (p.state === 'MERGED') { row.pendingProof = 'PR merged #' + pr; return; }
-            if (p.state === 'CLOSED') {   // nothing is left to repair in it; a report after its end keeps the record open for a person or a cause
-              held = true; row.decision = 'PR closed, no repair goal';
-              if ((row.lastSeen ?? row.submitted) <= over) row.pendingProof = 'pr-closed #' + pr;
+            if (p.state === 'MERGED' || p.state === 'CLOSED') {   // nothing is left to repair in it
+              const ends = endsWithPr(row, p);
+              if (ends) row.pendingProof = (p.state === 'MERGED' ? 'PR merged #' : 'pr-closed #') + pr;
+              if (!ends || p.state === 'CLOSED') { held = !row.over?.again; if (!row.structCell) row.decision = PR_OVER; }   // open for a person or a cause
               return;
             }
           }
@@ -1340,18 +1600,29 @@ async function runInbox(root: string, now: number, only: string, proof?: string,
           helpers.opened?.(row);
         }
         row.status = 'routed';
-        if (!row.door || row.receipt) delete row.error;
+        if (!row.queued && (!row.door || row.receipt)) delete row.error;
       }),
       watch: stage(() => {
         const goals = readLedger({ dir: dirOf(root) }).goals, merged = liveMergedPrs(root);
         const goal = goals[repairIdOf(row)];
         const pr = row.kind === 'pr' ? Number(row.ref!.replace('#', '')) : goal?.pr;
-        if (goal?.greenReceipt) row.pendingProof = goal.greenReceipt;
+        if (greenAnswers(row, goal)) row.pendingProof = goal!.greenReceipt;
         linkRepairPr(row, goal?.pr);
-        if (goal?.status === 'placed' || goal?.pr || row.pendingProof || (pr && merged?.has(pr))) row.status = 'fixing';
+        if (goal?.pr && !row.pendingProof && merged?.has(goal.pr) && withoutCause(goal)) throw Error(`Repair #${goal.pr} landed and never said what broke: this record stays open until its cause is written`);
+        let landed = !!pr && !!merged?.has(pr);
+        // The list of landed pull requests names no time: ask, unless a proof stands. A recovery cell has its own rule below.
+        if (landed && row.kind === 'pr' && !row.pendingProof && !repairIdOf(row).startsWith('FU-RECOVERY-') && !row.cell?.startsWith('FU-RECOVERY-')) {
+          if (row.structCell || row.decision === PR_OVER) landed = false;
+          else if (helpers.prState) {
+            try { landed = endsWithPr(row, helpers.prState(pr!)); if (!landed) row.decision = PR_OVER; }
+            catch (error) { landed = false; row.error = String(error); }   // unread: the next sweep asks again
+          }
+          if (!landed) held = !row.over?.again;   // taken back and reported again: no goal can repair an ended pull request, so somebody is called
+        }
+        if (goal?.status === 'placed' || goal?.pr || row.pendingProof || landed) row.status = 'fixing';
         if (goal?.inboxLaunchedAt) row.launched ??= Date.parse(goal.inboxLaunchedAt);
         if (goal && !goal.pr && !goal.greenReceipt && ['failed','carded'].includes(goal.status)) row.status = 'new';
-        if (pr && merged?.has(pr)) {
+        if (pr && landed) {
           // Commit the board first. A failed snapshot write leaves this incident open for the next sweep.
           if (goal && goal.pr === pr && goal.id === row.goalId && goal.id === row.cell && row.cell === 'FU-RECOVERY-' + row.id &&
               sameInstanceRoot(root, elanousStateRoot())) {
@@ -1473,7 +1744,7 @@ function closeCleanup(id: string, proof: string, root: string, now: number, dryR
       else if (row.pendingClose) save(closed, true);
     });
     if (!result.ok) {
-      if (dryRun) throw new LedgerBusy(result.busy);
+      if (dryRun || proof.startsWith('merged-into ')) throw new LedgerBusy(result.busy);
       queueCloseRequest(dir, {
         id: row.id, root, at: new Date(now).toISOString(), evidence: proof,
         expected: { count: row.count, observationRevision: row.observationRevision ?? 0, lastSeen: row.lastSeen, head: row.head },
@@ -1494,7 +1765,10 @@ export async function bulkCloseFailures(ids: string[], evidence: string, dryRun 
     catch (error) { return { id, status: 'refused', error: String(error) }; }
   });
 }
-function queuePendingClose(root: string, target: Failure, evidence: string, now: number): Failure {
+/** Leave a close for the conductor's next turn. */
+export function queuePendingClose(root: string, asked: Failure | string, evidence: string, now: number): Failure {
+  const target = typeof asked === 'string' ? failures(root).find(r => r.id === asked) : asked;
+  if (!target) throw Error('Unknown failure');
   const dir = dirOf(root);
   if (ledgerReadState({ dir }) === 'corrupt') throw Error('Unreadable fleet ledger');
   queueCloseRequest(dir, {
@@ -1511,12 +1785,16 @@ function queuePendingClose(root: string, target: Failure, evidence: string, now:
   });
 }
 
-function retireGoalsForClose(row: Failure, goals: Record<string, { id?: string; status: string; why?: string; host?: string; pr?: number | null; summary?: string; at?: string }>, evidence: string, nowMs: number): void {
+function retireGoalsForClose(row: Failure, rows: readonly Failure[], goals: Record<string, { id?: string; status: string; why?: string; host?: string; pr?: number | null; summary?: string; at?: string; wait?: { code: string } }>, evidence: string, nowMs: number): void {
   const at = new Date(nowMs).toISOString();
+  // Cases of one cause share a structural goal (promoteRepeatFailures): it stays until the last of them closes.
+  const shared = new Set(rows.flatMap(r => r.id !== row.id && r.closed === undefined && r.structCell ? [r.structCell] : []));
   for (const goal of Object.values(goals)) {
     const id = goal.id ?? '';
+    if (shared.has(id)) continue;
     if (!['verified', 'failed', 'carded'].includes(goal.status) || goal.host || goal.pr) continue;
-    const matches = goal.why === 'failure-inbox ' + row.id || id === row.goalId || id === row.cell || id === 'FU-RECOVERY-' + row.id;
+    const matches = goal.why === 'failure-inbox ' + row.id || id === row.goalId || id === row.cell || id === 'FU-RECOVERY-' + row.id
+      || (id === row.structCell && goal.wait?.code === 'cause-first'); // it waited for the cause that is gone now
     if (matches) { goal.status = 'done'; goal.summary = evidence; goal.at = at; }
   }
 }
@@ -1531,7 +1809,7 @@ export function applyPendingClose(
     if (!row) return { ok: false as const, why: 'Unknown failure' };
     if (row.closed !== undefined) {
       if (row.proof === req.evidence) {
-        retireGoalsForClose(row, goals, req.evidence, nowMs);
+        retireGoalsForClose(row, rows, goals, req.evidence, nowMs);
         return { ok: true as const };
       }
       return { ok: false as const, why: 'Failure already closed' };
@@ -1549,7 +1827,7 @@ export function applyPendingClose(
       save(refused, true);
       return { ok: false as const, why };
     }
-    retireGoalsForClose(row, goals, req.evidence, nowMs);
+    retireGoalsForClose(row, rows, goals, req.evidence, nowMs);
     const closed: Failure = { ...row, status: 'closed', closed: nowMs, proof: req.evidence };
     delete closed.pendingProof;
     delete closed.error;
@@ -1571,18 +1849,33 @@ export async function closeFailure(id: string, evidence: string, root = elanousS
     }
   }
   if (!/^(PR merged #?[1-9]\d*|host ready\s+\S.*)$/i.test(evidenceTrimmed))
-    throw Error('Provide PR merged #N, test green <receipt>, host ready <receipt>, pr-closed #N, superseded-by <row|#PR>, merged-into <row>, subject-gone, test-gone <main commit> or obsolete-backfill');
+    throw Error('Provide PR merged #N, test green <receipt>, host ready <receipt>, pr-closed #N, superseded-by <row|#PR>, merged-into <row>, subject-gone, test-gone <main commit>, test-never <main commit> or obsolete-backfill');
   const target = failures(root).find(r => r.id === id);
   if (!target) throw Error('Unknown failure');
   if (/^host ready/i.test(evidenceTrimmed)) verifyHostReady(target, evidenceTrimmed, root, now);
   if (/^host ready/i.test(evidenceTrimmed) && !isHealFailure(target) && target.kind !== 'loop' && target.kind !== 'other')
     throw Error('Host readiness cannot clear a test or PR failure');
-  if (target.kind === 'pr' && /^PR merged/i.test(evidenceTrimmed) &&
-      evidenceTrimmed.match(/\d+$/)?.[0] !== target.ref?.replace('#', '')) throw Error('Wrong PR receipt');
+  const merged = /^PR merged #?([1-9]\d*)$/i.exec(evidenceTrimmed);
+  let recordedProof = evidenceTrimmed;
+  if (merged) {
+    const n = Number(merged[1]);
+    if (target.kind === 'pr' && String(n) !== target.ref?.replace('#', '')) throw Error('Wrong PR receipt');
+    let linked = target.kind === 'pr' || !!target.repairPrs?.includes(n);
+    if (!linked && target.goalId) {
+      const dir = dirOf(root);
+      if (ledgerReadState({ dir }) === 'corrupt') throw Error('Unreadable fleet ledger');
+      linked = readLedger({ dir }).goals[target.goalId]?.pr === n;
+    }
+    const reason = deps.reason?.trim();
+    if (!linked && !/\p{L}/u.test(reason ?? '')) throw Error('Provide --reason explaining why this unrelated PR ended the failure');
+    verifyMergedPr(n, deps);
+    // Keep the explanation with the receipt, including on a queued close. An unrelated PR is not added to repairPrs.
+    if (reason) recordedProof += ` · reason: ${reason}`;
+  }
   try {
-    await runInbox(root, now, id, evidenceTrimmed);
+    await runInbox(root, now, id, recordedProof);
   } catch (error) {
-    if (error instanceof LedgerBusyError) return queuePendingClose(root, target, evidenceTrimmed, now);
+    if (error instanceof LedgerBusyError) return queuePendingClose(root, target, recordedProof, now);
     throw error;
   }
   const row = failures(root).find(r => r.id === id);
@@ -1590,6 +1883,26 @@ export async function closeFailure(id: string, evidence: string, root = elanousS
     try { reapRecoveryGoals(root, [row]); } catch (error) { if (!(error instanceof LedgerBusyError)) throw error; }
   }
   if (!row || (row.closed === undefined && !row.pendingProof)) throw Error('Failure closure unavailable');
+  return row;
+}
+
+// Only the host pass uses this door. Require the persisted measurement itself, not
+// the timestamp in a caller-supplied proof or an older still-fresh readiness row.
+export async function closeMeasuredHostGap(id: string, host: string, bundle: string, root: string, now: number) {
+  const target = failures(root).find(r => r.id === id);
+  if (!target || target.closed !== undefined || target.by !== 'HEAL' || target.ref !== 'fleet-capacity' ||
+      target.line !== `Capability gap ${host}/${bundle}: restore granted abilities and remeasure.`) throw Error('Not an open host gap');
+  const { resourceFacts } = await import('../resource-facts/index.js');
+  const { resourceLedgerPath } = await import('../../resource-ledger/resource-ledger.js');
+  const fact = resourceFacts({ ledgerPath: resourceLedgerPath(root), now: new Date(now), fresh: true }).hosts.find(h => h.host === host);
+  const at = Date.parse(fact?.readiness?.at ?? '');
+  if (!Number.isFinite(at) || at <= (target.lastSeen ?? target.submitted) || at > now) throw Error('New host measurement unavailable');
+  const proof = `host ready ${host}/${bundle} measured ${new Date(at).toISOString()}`;
+  verifyHostReady(target, proof, root, now);
+  await runInbox(root, now, id, proof, false, {}, undefined, undefined, 'automatic');
+  const row = failures(root).find(r => r.id === id);
+  if (!row || row.closed === undefined) throw Error('Failure closure unavailable');
+  try { reapRecoveryGoals(root, [row]); } catch (error) { if (!(error instanceof LedgerBusyError)) throw error; }
   return row;
 }
 
@@ -1629,7 +1942,7 @@ export async function closeMainTypesFixed(id: string, receipt: string, root = el
 
 export async function closeMainBuildFixed(id: string, receipt: string, root = elanousStateRoot(), now = Date.now()) {
   const target = failures(root).find(r => r.id === id);
-  if (!target || target.kind !== 'loop' || !['main-web-build', 'main-desktop-build', 'main-start-build'].includes(target.ref ?? '')) {
+  if (!target || target.kind !== 'loop' || !['main-web-build', 'main-desktop-build', 'main-start-build', 'main-ios-build', 'main-mac-helper-build'].includes(target.ref ?? '')) {
     throw Error('Not a main build failure');
   }
   await runInbox(root, now, id, 'test green ' + receipt);

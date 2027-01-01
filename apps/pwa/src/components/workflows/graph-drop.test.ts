@@ -1,3 +1,4 @@
+import { nodeKindName } from '../editor/node-kind-words';
 import { afterAll, expect, test } from 'bun:test';
 import { createElement } from 'react';
 import { act, create } from 'react-test-renderer';
@@ -69,7 +70,7 @@ test('palette chips are draggable and carry the palette MIME; click-to-add still
   let yaml = '';
   let renderer!: ReturnType<typeof create>;
   await act(async () => { renderer = create(createElement(WorkflowGraph, { yaml: 'name: example\nnodes: []\n', definition: definition(0), editable: true, palette: [core], onChangeYaml: (value: string) => { yaml = value; } })); });
-  const button = renderer.root.findAllByType('button').find((b) => b.children.includes('+ bash'))!;
+  const button = renderer.root.findAllByType('button').find((b) => b.children.includes('+ Run a command'))!;
   expect(button.props.draggable).toBe(true);
   const sent: Record<string, string> = {};
   button.props.onDragStart({ dataTransfer: { setData: (key: string, value: string) => { sent[key] = value; }, effectAllowed: '' } });
@@ -89,8 +90,9 @@ test('daemon vocabulary drives the floating list and the N picker, including kno
     onChangeYaml: (value: string) => { yaml = value; },
   })); });
   const buttons = () => renderer.root.findAllByType('button');
-  const chip = (kind: string) => buttons().find((b) => b.children.includes(`+ ${kind}`))!;
-  expect(entries.map((entry) => chip(entry.kind).children[0])).toEqual(entries.map((entry) => `+ ${entry.kind}`));
+  const shown = (kind: string) => nodeKindName(kind, (words) => words);
+  const chip = (kind: string) => buttons().find((b) => b.children.includes(`+ ${shown(kind)}`))!;
+  expect(entries.map((entry) => chip(entry.kind).children[0])).toEqual(entries.map((entry) => `+ ${shown(entry.kind)}`));
   chip('knowledge').props.onClick(); // don't commit ReactFlow with nodes under the test renderer
   expect(yaml).toContain('knowledge: {}');
   expect(yaml).not.toContain('bash: echo placeholder');
@@ -158,7 +160,7 @@ test('empty editable canvas takes a palette drop and places the first node at th
 test('read-only empty canvas has no palette and ignores drops', async () => {
   let renderer!: ReturnType<typeof create>;
   await act(async () => { renderer = create(createElement(WorkflowGraph, { yaml: 'name: example\nnodes: []\n', definition: definition(0), editable: false, palette: [core], onChangeYaml: () => { throw new Error('read-only mutation'); } })); });
-  expect(renderer.root.findAllByType('button').filter((b) => b.children.includes('+ bash'))).toHaveLength(0);
+  expect(renderer.root.findAllByType('button').filter((b) => b.children.includes('+ Run a command'))).toHaveLength(0);
   const panel = renderer.root.find((n) => typeof n.props.onDrop === 'function');
   let prevented = false;
   const event = { dataTransfer: { types: [DRAG_MIME], getData: () => encodeDrag(core), dropEffect: '' }, preventDefault: () => { prevented = true; } };

@@ -105,6 +105,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           now: () => new Date(clock),
           freeMb: () => policy.pressure.freeMbBelow + (diskIsLow ? -100 : 100),
           busyPaths: () => [],
+          // HQ said that it holds every commit here except the one that is only on this server.
+          heldAtHq: (_, commit) => commit !== git(onlyHere, 'rev-parse', 'HEAD'),
+          hqHost: () => null,
           git: (args, cwd, timeoutMs, env) => {
             if (args[0] === 'remote' && args[1] === 'get-url') {
               return { status: 0, stdout: 'https://github.com/scene/repo.git' };
@@ -114,7 +117,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
               if (args[2] === saved || cwd === saved) {
                 const rows = readRemovedFoldersLedger(ledgerPath);
                 sawLedgerBeforeSavedRemove = rows.some(
-                  r => r.folder === saved && r.commit === savedHead && r.where === 'origin:refs/heads/scene-saved',
+                  r => r.folder === saved && r.commit === savedHead && r.where === `hq:${savedHead}`,
                 );
               }
               if ((args[2] === missionCell || cwd === missionCell) && failMissionRemove) {
@@ -159,7 +162,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         assert.equal(existsSync(saved), false, 'C1: saved capsule tree must be removed');
         assert.equal(sawLedgerBeforeSavedRemove, true, 'C1: ledger line must exist BEFORE git worktree remove runs');
         assert.equal(existsSync(onlyHere), true, 'E1: unpushed capsule tree must stay');
-        assert.ok((pass2.kept['mission-unpublished'] ?? 0) >= 1, 'E1: unpushed reason recorded');
+        assert.ok((pass2.kept['hq-unavailable'] ?? 0) >= 1, 'E1: unpushed reason recorded');
         assert.equal(existsSync(missionCell), true, 'E2: failed removal leaves folder intact');
         assert.ok((pass2.kept['remove-failed'] ?? 0) >= 1, 'E2: remove-failed recorded');
 
@@ -168,7 +171,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         assert.equal(savedRows.length, 1);
         assert.equal(savedRows[0]!.commit, savedHead);
         assert.equal(savedRows[0]!.commit.length, 40);
-        assert.equal(savedRows[0]!.where, 'origin:refs/heads/scene-saved');
+        assert.equal(savedRows[0]!.where, `hq:${savedHead}`);
 
         const missionRowsPass2 = ledger.filter(r => r.folder === missionCell);
         assert.equal(missionRowsPass2.length, 1);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-FULL-SERVER-IS-NO-FAILURE": {
+      "expect": "green",
+      "reason": "Waiting in vain for a place on a server uses up no try, opens no case and holds no goal.",
+      "greenSince": "2026-12-31 A-FULL-SERVER-IS-NO-FAILURE"
+    }
+  }
+}

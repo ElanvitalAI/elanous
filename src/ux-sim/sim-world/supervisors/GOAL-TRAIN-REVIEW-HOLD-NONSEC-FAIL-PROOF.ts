@@ -1,5 +1,6 @@
 // No review of the new head exists when the old head's core failure must hold it.
 // Real Git, review ledger, receipt writer, policy and CLI wiring; only PR lookup/merge are external fakes.
+import { SCENE_ABSENCE_WINDOW } from '../scene-absence-window.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -30,7 +31,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const previousSeat = process.env.ELANOUS_SEAT_STATE;
     setElanousConfigDir(config); process.env.ELANOUS_SEAT_STATE = seat;
     try {
-      const policy = loadReviewHoldPolicy();
+      const policy = { ...loadReviewHoldPolicy(), absenceDelegation: SCENE_ABSENCE_WINDOW };
       // A docs-only change has no independent path-review hold: only the unresolved prior FAIL can stop it.
       const file = `${policy.docsOnlyExempt!.prefixes[0]}fixture${policy.docsOnlyExempt!.suffixes[0]}`;
       const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();

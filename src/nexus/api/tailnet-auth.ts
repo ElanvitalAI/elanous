@@ -3,6 +3,7 @@ import { dirname, isAbsolute } from 'node:path';
 import { parse } from 'yaml';
 import { debug } from '../../debug/log.js';
 import { jsonResponse } from './json-response.js';
+import { phoneAtGate } from './phone-claim.js';
 import { OPS_BOARD_PATH } from './ops-board-route.js';
 import { handleHqOperatorSession, isHqOperatorPath, type HqOperatorPorts } from './hq-operator-session.js';
 import { HQ_OPERATOR_SESSION_PATH, type TailnetAccessPolicy } from './tailnet-auth-contract.js';
@@ -99,7 +100,7 @@ function tailnetFetch(
   // undefined only from passThrough after a WebSocket upgrade — Bun takes the upgraded socket as the answer.
   return async (req: Request, server: GateServer): Promise<Response | undefined> => {
     const path = new URL(req.url).pathname;
-    if (passThrough && !isTailnetProtectedPath(path)) return passThrough(req, server);
+    if (passThrough && !isTailnetProtectedPath(path)) return (await phoneAtGate(req, path, policy, operatorPorts)) ?? passThrough(req, server);
     const login = req.headers.get('tailscale-user-login');
     const allowed = protectedRoutes.get(path)?.includes(req.method) &&
       isLogin(login) &&

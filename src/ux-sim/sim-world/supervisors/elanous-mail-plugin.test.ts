@@ -14,15 +14,15 @@ afterEach(() => {
   while (temps.length) rmSync(temps.pop()!, { recursive: true, force: true });
 });
 
-describe('ELANOUS-MAIL-PLUGIN sim-world conformance', () => {
-  for (const seed of [1, 2, 3, 4, 5]) { // 출처: ELANOUS-MAIL-PLUGIN 5-seed sim requirement
+describe('ELANOUS-MAIL-PLUGIN-SUPERVISORS sim-world conformance', () => {
+  for (const seed of [1, 2, 3, 4, 5]) { // 출처: ELANOUS-MAIL-PLUGIN-SUPERVISORS 5-seed sim requirement
     test(`seed ${seed} passes on legacy and graph engines`, async () => {
       const runDir = mkdtempSync(join(tmpdir(), `sim-mail-plugin-s${seed}-`));
       temps.push(runDir);
       const out = await runSimWorldPackInProcess({
         world: 'supervisors',
         packRoot: PACK_ROOT,
-        only: 'ELANOUS-MAIL-PLUGIN',
+        only: 'ELANOUS-MAIL-PLUGIN-SUPERVISORS',
         seed,
         engine: 'both',
         expectFile: SHARD_EXPECT,
@@ -36,9 +36,9 @@ describe('ELANOUS-MAIL-PLUGIN sim-world conformance', () => {
     });
   }
 
-  test('ELANOUS-MAIL-PLUGIN is registered green in standalone pack & expect shard', () => {
-    expect(readFileSync(SHARD_YAML, 'utf8')).toContain('ELANOUS-MAIL-PLUGIN');
+  test('ELANOUS-MAIL-PLUGIN-SUPERVISORS is registered green in standalone pack & expect shard', () => {
+    expect(readFileSync(SHARD_YAML, 'utf8')).toContain('ELANOUS-MAIL-PLUGIN-SUPERVISORS');
     const exp = JSON.parse(readFileSync(SHARD_EXPECT, 'utf8')) as { entries: Record<string, { expect: string }> };
-    expect(exp.entries['supervisors/ELANOUS-MAIL-PLUGIN']?.expect).toBe('green');
+    expect(exp.entries['supervisors/ELANOUS-MAIL-PLUGIN-SUPERVISORS']?.expect).toBe('green');
   });
 });

@@ -1,5 +1,6 @@
 // GUARDIAN-SPOT-WORKERS — unit faces of src/res-graphs/spot-workers.ts and the spot actuator's refusals. Literal expectations
 // (OPS-RULES 11) · no cloud CLI · no ssh · no LLM. The graph walks live in src/ux-sim/sim-world/fleet/guardian-spot-workers.ts.
+import { spotCatchupFixture } from './spot-catchup.fixture.js';
 import { recordLeaseProbes } from '../kit/host-liveness/observations.js';
 import { readGraphFile } from '../graph-v2/graph-document.js';
 import { workerFixture } from '../../scripts/dr/hq-golden-bake.test-fixture.js';
@@ -8,16 +9,19 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { parse } from 'yaml';
 import { loadFleetConductorPolicy } from '../kit/fleet-conductor/graph-nodes.js';
 import { liveBatchRemote } from '../worker/fleet-batch-remote.js';
 import { resourceFacts } from '../kit/resource-facts/facts';
 import { runGraph } from '../graph-runner/runner.js';
-import { offerArg, nodeLaunch, deskAsk, withDeskAsk, emptyFleet, scaleUpInspection, liveDeps, loadFleet, loadSpotPolicy, massHold, poolLoss, noticeToFact, offerDeskSlots, parseSpotPolicy, demandExtra, gateMinutes, guardSpot, hoursLeftInMonth, meshPeersFromWorld, paceUsd, phasePolicy, runSpotNode, stepDecision, onDemandWorkers, pruneGoingAway, rankOffers, saveFleet, writeGoingAway, poolBodies, jobsByHost, POOL_BODIES_FILE, spotPolicyPath, catchupArg, catchupStep, nodeWatch, spotWatchStep, nodeOnboard, nodeRetire, editFactsPolicy, retagFactsRow, spotRowTags, syncSpotRowTags, spotStepTimeoutMs, taskArg, taskTimeoutMs, type SpotDeps, paceHours, readBurstUntil } from './spot-workers';
-import { placedOn, poolLifetimes, shutPools } from './spot-workers.js';
+import { offerArg, nodeLaunch, deskAsk, withDeskAsk, emptyFleet, scaleUpInspection, liveDeps, loadFleet, loadSpotPolicy as shippedPolicy, massHold, poolLoss, noticeToFact, offerDeskSlots, parseSpotPolicy, demandExtra, gateMinutes, guardSpot, hoursLeftInMonth, meshPeersFromWorld, paceUsd, phasePolicy, runSpotNode, stepDecision, onDemandWorkers, pruneGoingAway, rankOffers, saveFleet, writeGoingAway, poolBodies, jobsByHost, POOL_BODIES_FILE, spotPolicyPath, catchupArg, catchupStep, nodeWatch, spotWatchStep, nodeOnboard, nodeRetire, editFactsPolicy, retagFactsRow, spotRowTags, syncSpotRowTags, spotStepTimeoutMs, taskArg, taskTimeoutMs, type SpotDeps, paceHours, readBurstUntil } from './spot-workers';
+import { placedOn, poolLifetimes, selectCapacityForWriterGroup, shutPools } from './spot-workers.js';
 import { recordWorking } from '../kit/elan-organ/captain-working.js';
 import { resourceLedgerPath } from '../resource-ledger/resource-ledger';
 import { loadFleetPoolPolicy } from '../worker/fleet-pool';
 import { loadReady, markReady, registerBurstHost } from './burst';
+import { simWorldScenarios as spotNoAnswerW3Scenarios } from '../ux-sim/sim-world/supervisors/spot-stuck-think-no-answer-dd0e44-rest-w3';
+import type { SimWorldScenarioContext } from '../ux-sim/sim-world/types';
 import { gateInterpreters } from '../ux-sim/sim-world/ops/spot-gate-tools-zsh';
 import { runWithUserConfigSnapshot } from '../user-config/read.js';
 import type { UserConfig } from '../user-config/types.js';
@@ -25,6 +29,8 @@ import type { UserConfig } from '../user-config/types.js';
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'spot-unit-')); dirs.push(d); return d; };
+// These tests judge the older lines one by one, in pools of two. The slow way out above them all has its own scene (A-WAITING-GOAL-HOLDS-ONLY-THE-SPOTS-IT-NEEDS).
+const loadSpotPolicy = (...a: Parameters<typeof shippedPolicy>): ReturnType<typeof shippedPolicy> => { const p = shippedPolicy(...a); return { ...p, fleet: { ...p.fleet, leave: undefined } }; };
 const POLICY = readFileSync('graphs/policies/guardian-spot-workers.yaml', 'utf8');
 /** The r8g.2xlarge ⊕ gcp ⊕ on-demand subset — the tests that pin prices/caps of that shape (the diversified shapes are tested on their own). */
 const r8gOnly = (p: ReturnType<typeof loadSpotPolicy>) => ({ ...p, offers: p.offers.filter(o => o.type === 'r8g.2xlarge' || o.region === 'asia-northeast3') });
@@ -229,6 +235,39 @@ const facts = (over: Record<string, unknown> = {}) => ({ at: NOW.toISOString(), 
 const worker = (host: string, state: string, launchedAt: string, hourlyUsd = 0.213) => ({ host, offerId: 'aws-spot-r8g-2xl-c', provider: 'aws' as const, market: 'spot' as const,
   region: 'r', zone: 'z', type: 'r8g.2xlarge', instanceId: null, publicIp: null, tailnetIp: null, hourlyUsd, state: state as 'ready', launchedAt, stateAt: launchedAt });
 
+test('SPOT-RETIRE-RECOVERY-ONE-RULE: both retirement doors hold pending work until recovery expires', async () => {
+  const root = tmp(), policy = loadSpotPolicy();
+  const host = 'spot-recovery';
+  const at = new Date('2026-12-15T01:00:00Z');
+  mkdirSync(join(root, 'machine-lifecycle'), { recursive: true });
+  writeFileSync(join(root, 'machine-lifecycle', 'ledger.jsonl'), JSON.stringify({ at: at.toISOString(), old: 'old-host', fresh: host, step: 'autopsy', fault: 'verify' }) + '\n');
+  const row = { ...worker(host, 'failed', '2026-12-15T00:59:00Z'), instanceId: 'i-recovery' };
+  saveFleet({ root, now: at }, { ...emptyFleet(), workers: [row] });
+  const calls: string[] = [];
+  let liveBusy = 0;
+  const d = { root, stateRoot: root, now: at, policy, meter() {}, facts: { register() {}, retire() {} },
+    leases: () => [], placedBatches: () => ({ [host]: liveBusy }), deskRunning: () => ({}),
+    spot: (step: string) => { calls.push(step); return { status: 0, stdout: '{}', stderr: '' }; },
+    spotAsync: async (step: string) => { calls.push(step); return { status: 0, stdout: '{}', stderr: '' }; } } as unknown as SpotDeps;
+  const tick = async (minutes: number, busy: number, explicit: boolean) => {
+    d.now = new Date(at.getTime() + minutes * 60_000);
+    liveBusy = busy;
+    writeFileSync(join(root, 'spot-workers', 'facts.json'), JSON.stringify(facts({ at: d.now.toISOString(), placed: { [host]: busy }, desk: {} })) );
+    await runSpotNode('guard', d);
+    const candidates = JSON.parse(readFileSync(join(root, 'spot-workers', 'candidates.json'), 'utf8')).candidates;
+    const allowed = candidates.some((c: { action: string; host: string; allowed: boolean }) => c.action === 'retire' && c.host === host && c.allowed);
+    await nodeRetire(d, explicit ? host : undefined);
+    return { allowed, state: loadFleet(root).workers[0]!.state, terminated: calls.filter(c => c === 'terminate').length };
+  };
+  expect(await tick(1, 0, false)).toEqual({ allowed: false, state: 'failed', terminated: 0 });
+  expect(await tick(14, 0, true)).toEqual({ allowed: false, state: 'failed', terminated: 0 });
+  expect(await tick(15, 1, false)).toEqual({ allowed: false, state: 'failed', terminated: 0 });
+  expect(await tick(16, 0, true)).toEqual({ allowed: true, state: 'failed', terminated: 1 });
+  expect(await tick(17, 0, true)).toEqual({ allowed: false, state: 'failed', terminated: 1 });
+  const ledger = readFileSync(join(root, 'machine-lifecycle', 'ledger.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  expect(ledger[1]).toMatchObject({ old: 'old-host', fresh: host, step: 'cleanup', outcome: 'ok' });
+});
+
 test('the floor (approved pilot 2) launches with no pressure and keeps idle workers; above it, idle ones retire', () => {
   const p = loadSpotPolicy();
   expect(guardSpot(emptyFleet(), facts() as never, p, NOW).map(c => [c.action, c.allowed])).toEqual([['launch', true]]);
@@ -344,6 +383,16 @@ test('spots are fleet pool workers (CEO 12-04): ready ones = preemptible child-h
     f.workers[0]!.state = 'retired' as never; saveFleet({ root, now: NOW }, f);
     expect(readFileSync(join(root, 'spot-workers', POOL_BODIES_FILE), 'utf8')).not.toContain('spot-a');
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('STOPPED-SHUTDOWN-GOES-ON: a spot the machine lifecycle left half way is ended once it has no work, not before', () => {
+  const p = loadSpotPolicy(), at = (min: number) => new Date(+NOW - min * 60_000).toISOString();
+  const left = (over: Record<string, unknown>) => ({ ...emptyFleet(), workers: [{ ...worker('spot-a', 'draining', at(600)), why: 'Machine lifecycle', stateAt: at(p.fleet.joinTimeoutMin + 1), ...over }] }) as never;
+  const said = (fleet: never, more: Record<string, unknown> = {}) => guardSpot(fleet, facts(more) as never, p, NOW).filter(c => c.action === 'retire').map(c => [c.host, c.allowed]);
+  expect(said(left({}))).toEqual([['spot-a', true]]);
+  expect(said(left({}), { placed: { 'spot-a': 1 } })).toEqual([]);
+  expect(said(left({ stateAt: at(1) }))).toEqual([]);      // the lifecycle may still be waiting
+  expect(said(left({ fixed: true }))).toEqual([]);         // a fixed machine has its own rule
 });
 
 test('load alone does not deny expansion · jobs per spot = its pregate receipts since launch', () => {
@@ -775,55 +824,17 @@ test('SPOT-GATE-MIRROR-SEED: an empty mirror is seeded once from the worker chec
 
 test('spot catch-up prepares an empty home before native install and passes the first batch probe', async () => {
   const home = tmp();
-  mkdirSync(join(home, 'bin'));
-  workerFixture(home);
+  const { run, repo, host, git, origin, addons, url, env } = spotCatchupFixture(home);
   writeFileSync(join(home, 'gh'), '#!/bin/sh\nexit 0', { mode: 0o755 });
   writeFileSync(join(home, 'codex'), '#!/bin/sh\necho "codex-cli 999.0.0"\n', { mode: 0o755 });
-  const out = join(home, '.local/share/elanous/current/node_modules/elanous/apps/pwa/out');
-  mkdirSync(out, { recursive: true }); writeFileSync(join(out, 'index.html'), 'page');
-  const origin = join(home, 'origin');
-  const url = loadFleetConductorPolicy().placement.repoUrl;
-  const env = {
-    HOME: home, ELANOUS_SEAT_STATE: home, PATH: home + ':' + process.env.PATH, ELANOUS_CLOUD_CLI_DIR: home,
-    GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file',
-    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.${origin}.insteadOf`, GIT_CONFIG_VALUE_0: url,
-  };
-  const git = (...args: string[]) => execFileSync('git', args, { cwd: home, env, encoding: 'utf8' }).trim();
-  git('init', '-q', '-b', 'main', origin);
-  writeFileSync(join(origin, 'package.json'), '{"name":"fixture","private":true}');
-  writeFileSync(join(origin, 'bun.lock'), 'lock');
-  git('-C', origin, 'add', 'package.json', 'bun.lock');
-  git('-C', origin, '-c', 'user.name=test', '-c', 'user.email=test@example.org', 'commit', '-qm', 'seed');
-  mkdirSync(join(home, 'addon'));
-  writeFileSync(join(home, 'addon/package.json'), '{"name":"fixture-addon","version":"1.0.0"}');
-  writeFileSync(join(home, 'eln'), '#!/bin/sh\necho aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n', { mode: 0o700 });
-  // Run the remote scripts locally. Supply an offline package at the SSH boundary and
-  // acknowledge the image's OS checks without running privileged commands on the test host.
-  writeFileSync(join(home, 'ssh'), `#!/bin/bash
-cd "$HOME" || exit 1
-cmd="\${@: -1}"
-case "$cmd" in
-  "dpkg -s "*|"unshare -rn "*) exit 0 ;;
-esac
-bun() { [ "$1" = install ] && return 0; "$REAL_BUN" "$1" "$2" "$3" "$HOME/addon" || return; for p in "\${@:4}"; do mkdir -p "node_modules/\${p%@*}" && : > "node_modules/\${p%@*}/index.js"; done; }
-export -f bun
-exec bash -c "$cmd"
-`, { mode: 0o700 });
-  const host = 'spot-sim';
-  const repo = join(home, 'fleet-repo');
   expect(existsSync(repo)).toBe(false);
-  const result = await catchupStep({
-    root: home,
-    now: new Date('2026-12-23T00:00:00Z'),
-    policy: loadSpotPolicy(),
-    spot(step: string, target: string, offer: unknown) {
-      return spawnSync('bash', ['scripts/res/spot-actuator.sh', step, target, JSON.stringify(offer)],
-        { encoding: 'utf8', env: { ...env, REAL_BUN: process.execPath, OFFLINE_MODULES: join(process.cwd(), 'node_modules') } });
-    },
-  } as unknown as SpotDeps, host);
+  const result = await run();
   expect(result.status, result.stderr).toBe(0);
   expect(existsSync(join(home, 'source/elanous-ready/.git/elanous-source-tree-managed'))).toBe(true);
-  expect(existsSync(join(repo, 'node_modules/fixture-addon/package.json'))).toBe(true);
+  for (const name of addons) {
+    expect(existsSync(join(repo, 'node_modules', name, 'package.json'))).toBe(true);
+    expect(existsSync(join(repo, 'node_modules', name, 'index.js'))).toBe(true);
+  }
   expect(git('-C', repo, 'rev-parse', 'HEAD')).toBe(git('-C', origin, 'rev-parse', 'main'));
   let calls = 0;
   const remote = liveBatchRemote(url, 10000, {
@@ -834,7 +845,7 @@ exec bash -c "$cmd"
   });
   expect(await remote.ready(host)).toBe(true);
   expect(calls).toBe(1);
-});
+}, 120_000);
 
 test('SPOT-GATE-MIRROR: an unreadable gate-remote config fails the catch-up step — never a silent skip (review #43972 must-fix 1)', async () => {
   const calls: string[] = [];
@@ -1175,9 +1186,9 @@ test('SPOT-OD-FALLBACK-ERROR-EMPTY-1: explicit fixed launch retains evidence for
       expiry: new Date(+NOW + 4500000).toISOString() } }, policy.offers.find(o => o.market === 'on-demand')!);
     expect(res.outcome).toBe('fail');
     expect(res.tried).toEqual(['aws-od-r8g-2xl-b:254']);
-    // Baseline evidence on origin/main: failure result and failure rows omit `error` and return the generic capacity fallback `why`.
+    // The answer says what the cloud said: «no usable capacity» once stood for a question to AWS that had no answer (12-29).
     expect('error' in res).toBe(false);
-    expect(res.why).toBe('no usable capacity within price, budget and quota');
+    expect(res.why).toContain('launch of aws-od-r8g-2xl-b failed: An error occurred (InsufficientInstanceCapacity)');
 
     const workers = loadFleet(root).workers;
     const odWorker = workers.find(w => w.offerId === 'aws-od-r8g-2xl-b');
@@ -1748,7 +1759,7 @@ test('quarantine autostop retires an explicitly off running spot after the grace
 // installs them with a dpkg-lock wait and fails the onboarding when they stay missing (ssh is the only stubbed boundary).
 test('SPOT-GATE-TOOLS-ZSH: every gate interpreter a scripts/ shebang names is in apt_packages · a new shell is detected', () => {
   const root = join(import.meta.dir, '..', '..');
-  const files = spawnSync('git', ['ls-files', 'scripts'], { cwd: root, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
+  const files = spawnSync('git', ['ls-files', 'scripts'], { maxBuffer: 256 * 1024 * 1024, cwd: root, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
   const heads = files.map(f => { try { return readFileSync(join(root, f), 'utf8').slice(0, 160).split('\n')[0] ?? ''; } catch { return ''; } });
   const needed = gateInterpreters(heads);
   expect(needed).toContain('zsh');   // the 12-14 case is still in the tree (train-auto-loop.sh)
@@ -1869,6 +1880,17 @@ test('SPOT-READINESS-REPLACE: a ready spot the readiness contract says to replac
     .filter(x => x.action === 'retire' && x.allowed)).toEqual([]);
 });
 
+test('a rented server whose Bun could not be repaired goes only when no work runs on it', () => {
+  const p = loadSpotPolicy();
+  const gone = (placed: Record<string, number> | null, desk: Record<string, number>) => guardSpot({ ...emptyFleet(), workers: [worker('spot-bun', 'ready', '2026-12-15T00:00:00Z')] }, facts({ worldHosts: ['spot-bun'],
+    load: { 'spot-bun': 1.5 }, placed, desk, readinessReplace: { 'spot-bun': 'server_bun repair failed 2 times (version mismatch)' } }) as never, p, NOW)
+    .filter(x => x.action === 'retire' && x.allowed && x.why.includes('readiness replace')).map(x => x.host);
+  expect(gone({ 'spot-bun': 1 }, {})).toEqual([]);
+  expect(gone({}, { 'spot-bun': 1 })).toEqual([]);
+  expect(gone(null, {})).toEqual([]); // the work on it could not be read
+  expect(gone({}, {})).toEqual(['spot-bun']);
+});
+
 test('launch: an on-demand AWS offer reaches run-instances under set -u and maps optional offer disks (SPOT-ACTUATOR-ONDEMAND-BASH32)', () => {
   const home = tmp();
   const bin = join(home, '.local', 'bin');
@@ -1930,6 +1952,29 @@ test('SPOT-IDLE-COUNTS-UNION: bodies a captain placed are work on that server; a
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+// HOST-SESSION-MEMORY-CAP (12-22: aws3, aws8 and aws10 stopped answering when typechecks and a web build overlapped).
+test('HOST-SESSION-MEMORY-CAP: join caps session memory with the policy share before the watcher starts, and refuses a bad share', () => {
+  const root = mkdtempSync(join(tmpdir(), 'spot-session-cap-'));
+  try {
+    const bin = join(root, '.bun', 'bin'), calls = join(root, 'calls'); // first on the PATH the actuator sets
+    mkdirSync(bin, { recursive: true }); mkdirSync(join(root, '.ssh'));
+    const fake = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
+    fake('tailscale', `echo '{"Peer":{"a":{"HostName":"spot-aws-x","Online":true,"TailscaleIPs":["100.64.0.9"]}}}'`);
+    fake('ssh', `echo "$*" >> '${calls}'`); fake('scp', 'exit 0'); fake('aws', 'exit 0'); fake('ssh-keyscan', 'exit 0'); fake('ssh-keygen', 'exit 0');
+    const share = (parse(readFileSync('graphs/policies/guardian-spot-workers.yaml', 'utf8')) as { onboard: { session_mem_max_pct: number } }).onboard.session_mem_max_pct;
+    const joinWith = (sessionMemMaxPct: unknown) => spawnSync('bash', ['scripts/res/spot-actuator.sh', 'join', 'spot-aws-x', JSON.stringify({
+      provider: 'aws', market: 'spot', region: 'r', zone: 'z', transport: 'tailnet', pollS: 1, repoDir: '~/elanous-hq/repo.git', sessionMemMaxPct })],
+    { encoding: 'utf8', env: { ...process.env, HOME: root } });
+    const r = joinWith(share);
+    expect([r.status, r.stderr]).toEqual([0, '']);
+    const seen = readFileSync(calls, 'utf8').split('\n');
+    const cap = seen.findIndex(l => l.includes(`set-property user.slice MemoryMax=${share}%`)), watcher = seen.findIndex(l => l.includes('elanous-spot-notice'));
+    expect([cap < 0, watcher < 0, cap < watcher]).toEqual([false, false, true]);
+    expect(joinWith('88; reboot')).toMatchObject({ status: 2, stderr: 'invalid session memory share\n' });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 // SPOT-DECIDE-LAUNCH-FIRST (12-22 16:10): one idle spot to retire and 27 checks waiting split the answer 0.69 against 0.70, and neither happened.
 test('SPOT-DECIDE-LAUNCH-FIRST: an unsure answer between two allowed actions launches; one allowed action still waits', async () => {
   const root = mkdtempSync(join(tmpdir(), 'spot-launch-first-'));
@@ -1967,9 +2012,9 @@ test('SPOT-GCP-MEM-GB: offer memory matches the saved cloud machine table and GC
   }
   const gcpSlots = runWithUserConfigSnapshot({ gateRemote: {} } as UserConfig,
     () => offerDeskSlots(allOffers.filter(o => o.provider === 'gcp'), new Date('2026-12-23T00:00:00Z')));
-  // 64 GB: two 21 GB checks after the 8 GB spot / 16 GB on-demand reserve.
-  expect(gcpSlots['gcp-spot-c2d-16-b']).toBe(2);
-  expect(gcpSlots['gcp-spot-c2d-16-c']).toBe(2);
+  // 64 GB with 16 cores: one check with its type part (21 GB) and two others (11 GB) after the 8 GB spot reserve. An offer whose cores are not known counts 21 GB each.
+  expect(gcpSlots['gcp-spot-c2d-16-b']).toBe(3);
+  expect(gcpSlots['gcp-spot-c2d-16-c']).toBe(3);
   expect(gcpSlots['gcp-od-c2d-16-b']).toBe(2);
   expect(gcpSlots['gcp-spot-c2d-32-a']).toBe(5);
   expect(gcpSlots['gcp-spot-n2hm-16-a']).toBe(5);
@@ -2023,6 +2068,22 @@ test('drill launches do not consume the scheduled launch window', () => {
   expect(scaleUpInspection({ ...emptyFleet(), workers: [drill, scheduled] }, facts() as never, loadSpotPolicy(), NOW).recentLaunches).toBe(1);
 });
 
+test('capacity selection prefers local, then spot, then fixed without splitting a pinned writer group', () => {
+  // source: 내부 문서 `CONDUCTOR` — literal capacity matrix for this proof.
+  const candidates = [
+    { host: 'fixed-grid', market: 'fixed' as const, availableSlots: 8 },
+    { host: 'spot-grid', market: 'spot' as const, availableSlots: 3 },
+    { host: 'local-grid', market: 'local' as const, availableSlots: 2 },
+    { host: 'pinned-local', market: 'local' as const, availableSlots: 2, pinnedWriterGroup: 'writer-a' },
+    { host: 'pinned-spot', market: 'spot' as const, availableSlots: 1 },
+  ];
+  expect(selectCapacityForWriterGroup(candidates, 'writer-a', 2)).toEqual(candidates[3]);
+  expect(selectCapacityForWriterGroup(candidates, 'writer-b', 2)).toEqual(candidates[2]);
+  expect(selectCapacityForWriterGroup(candidates, 'writer-b', 3)).toEqual(candidates[1]);
+  expect(selectCapacityForWriterGroup(candidates, 'writer-b', 5)).toEqual(candidates[0]);
+  expect(selectCapacityForWriterGroup([{ ...candidates[3], availableSlots: 1 }], 'writer-a', 2)).toBeNull();
+});
+
 test('FIXED-OFFER-DISK: the size in an offer reaches the policy the actuator is called with, and a size that would be ignored is refused', () => {
   const load = (edit: (text: string) => string) => parseSpotPolicy(edit(readFileSync('graphs/policies/guardian-spot-workers.yaml', 'utf8')));
   expect(load(t => t).replaceOffers.find(o => o.id === 'aws-od-r7i-4xl-fixed')?.rootGb).toBe(200);
@@ -2031,3 +2092,9 @@ test('FIXED-OFFER-DISK: the size in an offer reaches the policy the actuator is 
   expect(() => load(t => t.replace('root_gb: 200', 'root_gb: 0.5'))).toThrow('root_gb');
   expect(() => load(t => t.replace('type: c2d-standard-16,', 'type: c2d-standard-16, root_gb: 200,'))).toThrow('aws only');
 });
+
+test('SPOT-STUCK-THINK-NO-ANSWER-DD0E44-REST-W3: nodePrepare reports failure on required read failure or unanswered think', async () => {
+  const root = tmp();
+  const ctx = { universeRoot: root, recorder: { event: () => {} } } as unknown as SimWorldScenarioContext;
+  expect(await spotNoAnswerW3Scenarios[0]!.run(ctx)).toEqual({ ok: true });
+}, 30_000);

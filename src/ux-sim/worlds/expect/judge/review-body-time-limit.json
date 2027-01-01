@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-BODY-TIME-LIMIT": {
+      "expect": "green",
+      "greenSince": "REVIEW-BODY-TIME-LIMIT",
+      "reason": "Two synthetic remote watchdog expirations pass through the production dispatch door."
+    }
+  }
+}

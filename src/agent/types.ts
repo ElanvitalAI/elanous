@@ -194,6 +194,10 @@ export type AgentStage = 'queued' | 'thinking' | 'tool' | 'aborted' | 'done' | '
 /** Options accepted by registry.spawn(). Everything optional so tests
  *  can pass just `{ definition, prompt }` and rely on defaults. */
 export interface AgentSpawnOpts {
+  /** Host-owned subscription diversity preference. */
+  previousMakers?: readonly import('../kit/union-spec/another-maker.js').Maker[];
+  /** Trusted collaboration context; never supplied by the model. */
+  brainWorld?: import('./brain.js').SubagentBrainWorld;
   /** The host checks what this subagent delivers: its body walks the code graph (SUBAGENT-CODE-BODY-ARG). */
   delivery?: import('./graph-body.js').SubagentDelivery;
   /** Durable recovery key for an exclusively leased Git-root cwd. Reuse after fencing
@@ -203,6 +207,8 @@ export interface AgentSpawnOpts {
   recovery?: import('./recovery.js').RecoveryPorts;
   /** Trusted host activity observer; never a model-controlled argument. */
   onActivity?: () => void;
+  /** Trusted in-process observer for the child's accumulated visible text. */
+  onVisibleText?: (text: string) => void;
   /** Full edit/test/repair loop; GREEN is required before harvest. */
   heavyMake?: import('./heavy-make.js').HeavyMakeRequest;
   /** Reuse a pending queue ticket when admission starts its worker. */

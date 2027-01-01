@@ -1,7 +1,8 @@
-// BRD's real coordinator tick and TC watch, using synthetic devices and a private phase ledger.
+// BRD's real coordinator tick and TC watch, using synthetic devices and a private phase ledger. BRD's number (the cells that can be placed) goes the
+// real way: SUPPLY's own tick file → the situation board → BRD's tick. The phase target is a land target, so TRAIN-MANAGER shows it.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { situationDir } from '../../../kit/liaison/live.js';
+import { situationDir, writeSituation } from '../../../kit/liaison/live.js';
 import { decideSet } from '../../../kit/op-phase/index.js';
 import { appendRow, liveCaps, livePhasePolicy, standingTargets } from '../../../kit/op-phase/live.js';
 import { judgeSub, subWatchStep, type SubTick } from '../../../kit/elan-organ/subcoord-watch.js';
@@ -20,8 +21,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const root = join(ctx.universeRoot, 'brd'); const now = new Date();
     const dir = situationDir(root); mkdirSync(dir, { recursive: true });
-    const tick = async (value: number | null) => {
-      writeFileSync(join(dir, 'situation.json'), JSON.stringify({ readyToClaimPerH: value }));
+    mkdirSync(join(root, 'supply-refill'), { recursive: true });
+    const tick = async (value: number | null, id = 'brd', lands = 12) => {
+      writeFileSync(join(root, 'supply-refill/tick.json'), JSON.stringify(value === null ? {} : { at: now.toISOString(), placeable: value }));
+      writeSituation(root, { now: now.toISOString(), targets: { landsPerH: 50, greensPerH: 10 }, landsLastHour: lands, greensLastHour: 6, land: { readyToLand: 3, slots: 2 },
+        hands: { free: [], holdingIdle: [] }, frozen: [], readyCells: 10, awaitingPregate: [] }, dir);
       const w = world({ root, ready: 0, claims: value });
       const ports: Partial<CoordinatorTickPorts> = {
         stateRoot: root, now,
@@ -30,23 +34,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         flushSpeakers: async () => {}, staleSec: () => undefined, mail: () => {}, print: () => {}, setExitCode: () => {},
       };
       const prev = process.env.ELANOUS_STATE_DIR; process.env.ELANOUS_STATE_DIR = root;
-      try { await runCoordinatorTickCli({ id: 'brd' }, ports); }
+      try { await runCoordinatorTickCli({ id }, ports); }
       finally { if (prev === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = prev; }
-      return JSON.parse(readFileSync(join(root, 'loop-agents/brd/last-tick.json'), 'utf8')) as { kpiLine: string; kpiOk: boolean | null; acted: string[] };
+      return JSON.parse(readFileSync(join(root, `loop-agents/${id}/last-tick.json`), 'utf8')) as { kpiLine: string; kpiOk: boolean | null; acted: string[] };
     };
     const sub = (t: Awaited<ReturnType<typeof tick>>): SubTick => ({ ageMin: 0, kpiOk: t.kpiOk, kpiLine: t.kpiLine, acted: t.acted.length });
     const targets = () => liveStageTargets(root, now);
     const met = await tick(59); const metWatch = judgeSub('BRD', sub(met), targets(), 30, 0, 2);
     ctx.recorder.event('brd.met', { met, metWatch });
-    if (met.kpiLine !== 'ready_to_claim_per_hour 59 칸/h (target ≥ 50)' || met.kpiOk !== true || metWatch.facts['subcoord_kpi_misjudge:BRD'] !== 0 || metWatch.facts['subcoord_target_gap:BRD'] !== 0) return simWorldFailure('59 must satisfy target 50 and agree with watch', JSON.stringify({ met, metWatch }));
+    if (met.kpiLine !== 'placeable_roster_depth 59 칸 (target ≥ 40)' || met.kpiOk !== true || metWatch.facts['subcoord_kpi_misjudge:BRD'] !== 0 || metWatch.facts['subcoord_breached:BRD'] !== 0) return simWorldFailure('59 must satisfy target 40 and agree with watch', JSON.stringify({ met, metWatch }));
     const missed = await tick(0); const missedWatch = judgeSub('BRD', sub(missed), targets(), 30, 0, 2);
     ctx.recorder.event('brd.missed', { missed, missedWatch });
-    if (missed.kpiLine !== 'ready_to_claim_per_hour 0 칸/h (target ≥ 50)' || missed.kpiOk !== false || missedWatch.facts['subcoord_kpi_misjudge:BRD'] !== 0 || missedWatch.facts['subcoord_breached:BRD'] !== 1) return simWorldFailure('zero must breach and agree with watch', JSON.stringify({ missed, missedWatch }));
+    if (missed.kpiLine !== 'placeable_roster_depth 0 칸 (target ≥ 40)' || missed.kpiOk !== false || missedWatch.facts['subcoord_kpi_misjudge:BRD'] !== 0 || missedWatch.facts['subcoord_breached:BRD'] !== 1) return simWorldFailure('zero must breach and agree with watch', JSON.stringify({ missed, missedWatch }));
     const policy = livePhasePolicy(); const set = decideSet({ phase: 'ACCEL', land: 30, budgets: {}, by: 'OP', why: 'Synthetic phase' }, policy, standingTargets(), liveCaps(policy), new Date(now.getTime() - 60000));
     if (!set.ok) return simWorldFailure('phase refused', JSON.stringify(set));
     appendRow(root, set.row);
-    const phase = await tick(31); const phaseWatch = judgeSub('BRD', sub(phase), targets(), 30, 0, 2);
-    if (phase.kpiLine !== 'ready_to_claim_per_hour 31 칸/h (target ≥ 30)' || phase.kpiOk !== true || phaseWatch.facts['subcoord_target_gap:BRD'] !== 0 || phaseWatch.facts['subcoord_kpi_misjudge:BRD'] !== 0) return simWorldFailure('phase target must govern BRD and watch', JSON.stringify({ phase, phaseWatch }));
+    const phase = await tick(59, 'train-manager', 31); const phaseWatch = judgeSub('TRAIN-MANAGER', sub(phase), targets(), 30, 0, 2);
+    if (phase.kpiLine !== 'lands_per_hour 31 /h (target ≥ 30)' || phase.kpiOk !== true || phaseWatch.facts['subcoord_target_gap:TRAIN-MANAGER'] !== 0 || phaseWatch.facts['subcoord_kpi_misjudge:TRAIN-MANAGER'] !== 0) return simWorldFailure('phase target must govern the land KPI and the watch', JSON.stringify({ phase, phaseWatch }));
     const unknown = await tick(null); const unknownWatch = judgeSub('BRD', sub(unknown), targets(), 30, 0, 2);
     if (!unknown.kpiLine.includes('unknown') || unknownWatch.facts['subcoord_kpi_misjudge:BRD'] !== undefined) return simWorldFailure('unknown must not verify a judgement', JSON.stringify({ unknown, unknownWatch }));
     const filed: Array<{ id: string; source: string; body: string }> = [];

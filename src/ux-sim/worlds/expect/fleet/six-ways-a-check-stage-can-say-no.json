@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-A-CHECK-STAGE-CAN-SAY-NO": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "A sequential check returns its verdict and finding, or remains not checked."
+    }
+  }
+}

@@ -31,14 +31,25 @@ test('last matching receipt block overrides an earlier quoted block', () => {
 });
 test('an oversized data answer is not silently shortened into a result', () => {
   const e = envelope({ gives: 'data', write: [], done: [{ id: 'D1', text: 'Result is complete' }] });
-  const r = readReceipt(e, `GRID_RECEIPT ${envelopeId(e)}\nD1 proven answer is ready\nanswer ${'x'.repeat(2001)}\nlesson {"text":"Check first","evidence":"proof"}\nGRID_END`);
+  const r = readReceipt(e, `GRID_RECEIPT ${envelopeId(e)}\nD1 proven answer is ready\nanswer ${'x'.repeat(8001)}\nlesson {"text":"Check first","evidence":"proof"}\nGRID_END`);
   expect(r.lessons).toEqual([{ text: 'Check first', evidence: 'proof' }]);
   expect(r.answer).toBeUndefined();
   expect(r.complete).toBe(false);
-  expect(r.lines[0]).toEqual({ id: 'D1', state: 'not-measured', by: 'data answer exceeds the allowed length' });
-  const atCap = readReceipt(e, `GRID_RECEIPT ${envelopeId(e)}\nD1 proven ready\nanswer ${'x'.repeat(2000)}\nGRID_END`);
-  expect(atCap.answer?.length).toBe(2000);
+  expect(r.lines[0]).toEqual({ id: 'D1', state: 'not-measured', by: 'data answer exceeds the allowed length: 8001 of 8000 characters' });
+  const atCap = readReceipt(e, `GRID_RECEIPT ${envelopeId(e)}\nD1 proven ready\nanswer ${'x'.repeat(8000)}\nGRID_END`);
+  expect(atCap.answer?.length).toBe(8000);
   expect(atCap.complete).toBe(true);
+});
+test('an answer goes on over its lines, up to the next condition or lesson', () => {
+  const e = envelope({ gives: 'data', write: [], done: [{ id: 'D1', text: 'Result is complete' }] }), id = envelopeId(e);
+  const r = readReceipt(e, `GRID_RECEIPT ${id}\nD1 proven ready\nanswer the first line\n\n- old: a\n- new: b\nlesson {"text":"Check first","evidence":"proof"}\nGRID_END`);
+  expect(r.answer).toBe('the first line\n\n- old: a\n- new: b'); expect(r.lessons?.length).toBe(1);
+  expect(readReceipt(e, `GRID_RECEIPT ${id}\nanswer first\nsecond\nD1 proven ready\nGRID_END`).answer).toBe('first\nsecond');
+  expect(readReceipt(e, `GRID_RECEIPT ${id}\nD1 proven ready\nanswer <short free text>\nGRID_END`).answer).toBeUndefined();
+  const under = readReceipt(e, `GRID_RECEIPT ${id}\nD1 proven ready\nanswer\nfirst\n- second\nGRID_END`);
+  expect([under.answer, under.lines[0]!.by]).toEqual(['first\n- second', 'ready']);
+  expect(readReceipt(e, `GRID_RECEIPT ${id}\nD1 proven ready\nanswer\nGRID_END`).answer).toBeUndefined();
+  expect(readReceipt(e, `GRID_RECEIPT ${id}\nD1 proven ready\nanswer first\nanswer\nGRID_END`).answer).toBe('first\nanswer');
 });
 test('different verbs and result kinds never share a body', async () => {
   const base = envelope({ write: ['src/dir'] });

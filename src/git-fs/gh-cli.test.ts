@@ -304,8 +304,8 @@ describe('elanous gh', () => {
   }, 90_000);
 });
 
-const viewArgs = ['pr', 'view', '123', '--repo', 'example/repo', '--json', 'title'];
-const viewArgv = '<pr>\n<view>\n<123>\n<--repo>\n<example/repo>\n<--json>\n<title>\n';
+const viewArgs = ['pr', 'view', '123', '--repo', 'example/repo', '--json', 'reviewDecision']; // a field REST lacks: this read stays `gh pr view`
+const viewArgv = '<pr>\n<view>\n<123>\n<--repo>\n<example/repo>\n<--json>\n<reviewDecision>\n';
 
 test('fresh state pr view does not synchronously refresh the entire snapshot before asking gh', () => {
   const { result, argv } = invokeGh(viewArgs, { status: 7 });

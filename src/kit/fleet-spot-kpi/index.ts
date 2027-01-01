@@ -12,8 +12,9 @@ import { loadLiaisonMap } from '../liaison/index.js';
 import { acquireLockSync } from '../../storage/file-lock.js';
 import { writeJsonAtomic } from '../homeostasis/ledger.js';
 import { busPost } from '../../op-context-bus/bus.js';
+import { hostDispatchLedgerPath } from '../resource-facts/host-spread.js';
 import { parseResourceLedgerEvents, resourceLedgerPath, type ResourceLedgerEvent } from '../../resource-ledger/resource-ledger.js';
-import { foldWorld } from '../../resource-ledger/world-registry.js';
+import { emptyWorldFold, foldWorld, foldWorldInto, type WorldFold } from '../../resource-ledger/world-registry.js';
 import type { WorldLedgerEvent, WorldOnDemandReviewEvent } from '../../resource-ledger/world-ledger-events.js';
 
 const hour = 3_600_000;
@@ -22,6 +23,54 @@ const value = (root: string, key: string) => opsNumber('fleet-spot-kpi.yaml#' + 
 const ratio = (a: number, b: number) => b ? a / b : null;
 const terminal = new Set(['gone','failed','retired']);
 const isParking = (w: SpotWorker) => w.state === 'draining' || Boolean(w.notice);
+const RETIRED_REGISTRY_STATES = new Set(['retired', 'removed']);
+const NON_SELECTION_RES_ACTIONS = new Set(['status', 'vm-stop', 'retire']);
+
+function selectedHostFromDecision(e: ResourceLedgerEvent): string | null {
+  if (e.event === 'res-decision') {
+    if (e.row.decision !== 'allow' || NON_SELECTION_RES_ACTIONS.has(e.row.action)) return null;
+    return e.row.host;
+  }
+  if (e.event === 'alloc.grant') return e.resource.type === 'host' ? e.resource.host : null;
+  if (e.event === 'lease.granted') return e.host;
+  if (e.event === 'lease-created') return e.lease.host;
+  if (e.event === 'guardian-host-lease') return e.record.state === 'active' ? e.record.request.host : null;
+  if (e.event === 'guardian-host-lease-admitted') return e.host;
+  return null;
+}
+
+function isHostRetiredOrRemoved(fold: WorldFold, host: string): boolean {
+  const needle = host.trim();
+  if (!needle) return false;
+  const canonical = fold.m.get(`host:${needle}`) ?? fold.m.get(`vm:${needle}`);
+  if (canonical) return RETIRED_REGISTRY_STATES.has(String(canonical.meta.registryState ?? ''));
+  for (const actor of fold.m.values()) {
+    if (actor.kind !== 'host' && actor.kind !== 'vm') continue;
+    const actorHost = actor.host ?? actor.id.replace(/^(host|vm):/u, '');
+    if (actorHost !== needle) continue;
+    if (RETIRED_REGISTRY_STATES.has(String(actor.meta.registryState ?? ''))) return true;
+  }
+  return false;
+}
+
+/** Count host-selection decisions in the resource ledger that chose a host marked retired or removed at decision time. */
+export function countRetiredHostSelections(events: readonly (ResourceLedgerEvent | WorldLedgerEvent)[]): { count: number; hosts: string[] } {
+  const fold = emptyWorldFold();
+  let count = 0;
+  const hosts = new Set<string>();
+  for (const e of events) {
+    if (e.event === 'world-actor' || e.event === 'world-sweep' || e.event === 'world-control') {
+      foldWorldInto(fold, [e]);
+      continue;
+    }
+    const host = selectedHostFromDecision(e as ResourceLedgerEvent);
+    if (host && isHostRetiredOrRemoved(fold, host)) {
+      count++;
+      hosts.add(host);
+    }
+  }
+  return { count, hosts: [...hosts].sort() };
+}
 
 export interface AlwaysOnDemandFinding {
   readonly host: string;
@@ -212,11 +261,72 @@ export function jointKpi(root = elanousStateRoot(), now = Date.now(), res = resR
       : activeUtilization)
     : null;
 
+  const retiredHostSelectionTarget = value(root, 'retired_host_selections_max');
+  let retiredHostSelectionCount: number | null = null;
+  let retiredHostSelectionHosts: string[] = [];
   let unjustifiedOnDemandHours: number | null = null;
   let unjustifiedOnDemandHosts: string[] = [];
   const worldFile = resourceLedgerPath(root);
   const rosterFile = join(res, 'vm-roster', 'snapshot.json');
   const worldExists = existsSync(worldFile);
+  // Count recorded fleet placements and host-routing dispatches against the registry at each decision.
+  // Incomplete inputs cannot establish a zero.
+  let retiredHostSelections: number | null = null;
+  try {
+    const worldRaw = readFileSync(worldFile, 'utf8');
+    const placementsRaw = readFileSync(join(dir, 'events.jsonl'), 'utf8');
+    const dispatchRaw = readFileSync(hostDispatchLedgerPath(root), 'utf8');
+    if ([worldRaw, placementsRaw, dispatchRaw].some(raw => raw && !raw.endsWith('\n'))) throw Error('incomplete ledger');
+    for (const line of worldRaw.split('\n')) if (line.trim()) JSON.parse(line);
+    const world = parseResourceLedgerEvents(worldRaw);
+    // The general ledger parser skips future event types. They may change host state, so this KPI cannot safely infer zero from an incomplete interpretation.
+    if (world.length !== worldRaw.split(/\r?\n/u).filter(line => line.length > 0).length) throw Error('unrecognized resource ledger event');
+    const hostKey = (host: string) => host.slice(host.lastIndexOf('@') + 1).toLowerCase();
+    const statesAt = (at: number): Map<string, boolean> => {
+      if (!Number.isFinite(at) || at > now) throw Error('invalid decision time');
+      const actors = foldWorld(world.filter(e => Number.isFinite(Date.parse(e.at)) && Date.parse(e.at) <= at), new Date(at)).actors;
+      const states = new Map<string, boolean>();
+      for (const actor of actors) {
+        if (actor.kind !== 'host' && actor.kind !== 'vm') continue;
+        const state = actor.meta.registryState;
+        if (state !== 'active' && state !== 'retired' && state !== 'removed') continue;
+        const host = hostKey(actor.host ?? actor.id.replace(/^(host|vm):/u, ''));
+        states.set(host, states.get(host) === true || state !== 'active');
+      }
+      return states;
+    };
+    if (!statesAt(now).size) throw Error('empty registry');
+    let count = 0;
+    const batches = new Map<string, { host: string; at: number }>();
+    const placements: Array<{ host: string; at: number }> = [];
+    for (const line of placementsRaw.split('\n')) {
+      if (!line.trim()) continue;
+      const row = JSON.parse(line);
+      if (!row || typeof row !== 'object') throw Error('invalid event');
+      if (row.kind !== 'placed') continue;
+      const at = typeof row.ts === 'string' ? Date.parse(row.ts) : NaN;
+      const states = statesAt(at);
+      if (typeof row.host !== 'string' || !row.host || !states.has(hostKey(row.host))) throw Error('unknown host');
+      if (row.batch === undefined) { placements.push({ host: row.host, at }); continue; }
+      if (typeof row.batch !== 'string' || !row.batch.trim()) throw Error('invalid batch');
+      const prior = batches.get(row.batch);
+      if (prior && hostKey(prior.host) !== hostKey(row.host)) throw Error('conflicting batch host');
+      if (!prior || at < prior.at) batches.set(row.batch, { host: row.host, at });
+    }
+    for (const row of [...placements, ...batches.values()]) {
+      if (statesAt(row.at).get(hostKey(row.host))) count++;
+    }
+    for (const line of dispatchRaw.split('\n')) {
+      if (!line.trim()) continue;
+      const row = JSON.parse(line);
+      if (!row || typeof row !== 'object' || !Number.isFinite(row.at) || typeof row.purpose !== 'string' || !row.purpose || typeof row.host !== 'string' || !row.host) throw Error('invalid dispatch');
+      const states = statesAt(row.at);
+      if (!states.has(hostKey(row.host))) throw Error('unknown host');
+      if (states.get(hostKey(row.host))) count++;
+    }
+    retiredHostSelections = count;
+  } catch { /* unknown is not zero */ }
+  const retiredHostSelectionsTarget = 0;
   const rosterRaw = read<{ ts?: string; vms?: OnDemandVm[] }>(rosterFile);
   const rosterFresh = !!rosterRaw && fresh(Date.parse(rosterRaw.ts ?? ''));
   if (worldExists || rosterFresh) {
@@ -233,6 +343,11 @@ export function jointKpi(root = elanousStateRoot(), now = Date.now(), res = resR
       }
     }
     if (worldEvents !== null) {
+      if (worldExists) {
+        const retiredSelections = countRetiredHostSelections(worldEvents);
+        retiredHostSelectionCount = retiredSelections.count;
+        retiredHostSelectionHosts = retiredSelections.hosts;
+      }
       const findings = inspectAlwaysOnDemand(worldEvents, rosterRaw, fleet, now, value(root, 'max_age_min'));
       const since = now - longHours * hour;
       let totalHours = 0;
@@ -256,7 +371,9 @@ export function jointKpi(root = elanousStateRoot(), now = Date.now(), res = resR
   return {
     at: now, backlog, ready: currentSpot ? ready : null, activeSpots, busySpots, parkingSpots,
     idleRatio, activeUtilization, spotDailyUtilization, idleOverLimitCount,
-    unjustifiedOnDemandHours, unjustifiedOnDemandHosts, advisedIdle, rows, checks,
+    unjustifiedOnDemandHours, unjustifiedOnDemandHosts,
+    retiredHostSelectionCount, retiredHostSelectionTarget, retiredHostSelectionHosts,
+    retiredHostSelections, retiredHostSelectionsTarget, advisedIdle, rows, checks,
   };
 }
 export type JointKpi = ReturnType<typeof jointKpi>;
@@ -264,7 +381,9 @@ export function formatJointKpi(k: JointKpi) {
   const n = (v: unknown): string => v == null ? '?' : typeof v === 'number' ? String(Math.round(v*1000)/1000) : typeof v === 'string' ? v : JSON.stringify(v);
   return ['Fleet + spot', 'window | placed | harvested goals | usable PR/ended goals | canary pass ratio | work kinds | provider/state | ready ratio | jobs/spot | fleet-idle spot-h | evictions/lost jobs | cold p50 sec | $/h | $/harvest',
     ...k.rows.map(r => [r.hours+'h',r.placed,r.harvested,r.endedGoals === null ? 'unmeasured' : `${n(r.usablePrGoals)}/${r.endedGoals} (${r.endedGoals ? n(r.usablePrRatio) : 'none ended'})`,r.canary,r.workKinds,r.spots,r.readyRatio,r.busyRatio,r.idleSpotHours,`${n(r.evictions)}/${n(r.lostJobs)}`,r.coldStartP50Sec,r.usdPerHour,r.costPerHarvestedGoal].map(n).join(' | ')),
+    `recorded host selections on retired or removed hosts: ${n(k.retiredHostSelections)} (target ${k.retiredHostSelectionsTarget})`,
     `idle after the cloud's advice: ${k.advisedIdle === null ? '?' : [k.advisedIdle.length,...k.advisedIdle].join(' ')}`,
+    `retired host selections: ${k.retiredHostSelectionCount === null ? '?' : `${k.retiredHostSelectionCount} (target ${k.retiredHostSelectionTarget})`}`,
     ...k.checks.map(c => `${c.key}: ${c.active === null ? 'UNKNOWN' : c.active ? 'ALARM' : 'clear'} owner=${c.owner ?? '?'} backlog=${k.backlog ?? '?'} ready=${k.ready ?? '?'} idle=${n(k.idleRatio)}`)].join('\n');
 }
 /** Guardian owns transitions; durable owner inbox keys make retries idempotent across a crash. */

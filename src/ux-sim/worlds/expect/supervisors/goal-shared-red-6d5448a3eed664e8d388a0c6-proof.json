@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-6D5448A3EED664E8D388A0C6-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30 SHARED-RED-6D5448A3EED664E8D388A0C6",
+      "reason": "Rail landing fixture passes its focused TypeScript diagnostics and exercises green and red landing paths in an isolated universe."
+    }
+  }
+}

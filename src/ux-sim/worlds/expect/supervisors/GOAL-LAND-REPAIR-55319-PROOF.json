@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-55319-PROOF": {
+      "expect": "green",
+      "reason": "Adopted cancelled missions retain their cancelled outcome, and PR #55319 admits with a clearing review and green same-head receipt.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

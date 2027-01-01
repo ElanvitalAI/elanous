@@ -38,7 +38,7 @@ export interface AppKillSwitchOptions {
 const APP_ID = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 const USER_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const INCIDENTS = new Set<AppKillSwitchIncidentType>(['abuse-report', 'cost-spike']);
-const SECRET_LIKE_ID = /(?:sk-|xai-|ghp_|gho_|github_pat_|AKIA|AIza|xoxb-)/i;
+const SECRET_LIKE_ID = /(?:sk-|xai-|ghp_|gho_|github_pat_|AKIA|AIza|\bAQ\.[A-Za-z0-9_-]{16,}|xoxb-)/i;
 
 function validateUserId(value: unknown): string {
   if (typeof value !== 'string' || !USER_ID.test(value) || SECRET_LIKE_ID.test(value)) throw new Error('invalid app kill switch user id');

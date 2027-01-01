@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DESIGN-EXPORT-ANY-LANGUAGE": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "A frame named in Korean, with a space, an emoji, a path or a Windows device name is saved as a picture under a safe name of its own inside the outputs folder."
+    }
+  }
+}

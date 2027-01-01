@@ -34,7 +34,7 @@ export function workflowToGraph(workflow: WorkflowDefinition): WorkflowGraphResu
   for (const id of order) {
     const node = byId.get(id)!;
     const kind = typeof node.kind === 'string' ? node.kind
-      : WORKFLOW_CORE_KINDS.find(key => key !== 'subworkflow' && key in node);
+      : 'call' in node ? 'subgraph' : WORKFLOW_CORE_KINDS.find(key => key !== 'subworkflow' && key in node);
     if (!kind) {
       return { ok: false, reason: `unknown node variant: ${id}` };
     }
@@ -64,7 +64,7 @@ export function walkWorkflowGraph(graph: WorkflowGraph): string[] {
       || !Object.hasOwn(graph.recipes, current)) throw new Error(`invalid workflow graph cursor: ${current}`);
     const recipe = graph.recipes[current]!;
     const kind = typeof recipe.kind === 'string' ? recipe.kind
-      : WORKFLOW_CORE_KINDS.find(key => key !== 'subworkflow' && key in recipe);
+      : 'call' in recipe ? 'subgraph' : WORKFLOW_CORE_KINDS.find(key => key !== 'subworkflow' && key in recipe);
     if (recipe.id !== current || kind !== spec.kind) throw new Error(`invalid workflow graph recipe: ${current}`);
     visited.add(current);
     order.push(current);

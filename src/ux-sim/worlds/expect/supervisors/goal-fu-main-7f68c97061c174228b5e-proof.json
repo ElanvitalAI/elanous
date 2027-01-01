@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-7F68C97061C174228B5E-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The landed KPI scene and independent synthetic inbox closures reach the real council median; unverified host readiness is refused."
+    }
+  }
+}

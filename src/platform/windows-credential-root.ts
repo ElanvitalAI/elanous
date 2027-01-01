@@ -60,25 +60,32 @@ function hasReparsePoint(path: string): boolean {
   return (attributes & 0x400) !== 0;
 }
 
-type PolicyPathOptions = Pick<CredentialFileOptions, 'platform' | 'realpath'>;
+type PolicyPathOptions = Pick<CredentialFileOptions, 'platform' | 'realpath' | 'configDir'>;
 
 export function isCanonicalPolicyPath(path: string, options: PolicyPathOptions = {}): boolean {
   if ((options.platform ?? process.platform) !== 'win32') return realpathSync(path) === path;
   return win32.relative((options.realpath ?? realpathSync.native)(path), path) === '';
 }
 
-/** Relay policy cannot opt into an arbitrary config root outside the user's profile. */
+/** Relay policy must remain under the user's profile or selected config root. */
 export function privateWindowsPolicyParent(parent: string, profile = process.env.USERPROFILE, options: PolicyPathOptions = {}): boolean {
-  if (!profile || !isAbsolute(profile) || !isAbsolute(parent)) return false;
-  const root = resolve(profile);
-  if (dirname(root) === root || !isCanonicalPolicyPath(parent, options) ||
-      !inWindowsCredentialRoot(parent, { profile: root, configDir: root, realpath: options.realpath })) return false;
-  for (let dir = parent; ; dir = dirname(dir)) {
-    const stat = lstatSync(dir);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || hasReparsePoint(dir)) return false;
-    if (dir === root || (platform() === 'win32' && !win32.relative(root, dir))) return true;
-    if (dirname(dir) === dir) return false;
+  if (!isAbsolute(parent) || !isCanonicalPolicyPath(parent, options)) return false;
+  const config = options.configDir ?? getElanousConfigDir();
+  for (const candidate of [profile, config]) {
+    if (!candidate || !isAbsolute(candidate)) continue;
+    const root = resolve(candidate);
+    if (dirname(root) === root) continue;
+    const same = !win32.relative(root, parent);
+    if (!(candidate === config && same) &&
+        !inWindowsCredentialRoot(parent, { profile: root, configDir: root, realpath: options.realpath })) continue;
+    for (let dir = parent; ; dir = dirname(dir)) {
+      const stat = lstatSync(dir);
+      if (!stat.isDirectory() || stat.isSymbolicLink() || hasReparsePoint(dir)) return false;
+      if (!win32.relative(root, dir)) return true;
+      if (dirname(dir) === dir) return false;
+    }
   }
+  return false;
 }
 
 export function windowsPolicyFile(path: string) {

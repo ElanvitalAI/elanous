@@ -19,7 +19,7 @@ export async function partWorld(root: string, mode: 'missing' | 'start' | 'go' |
 
 async function runPartWorld(root: string, mode: 'missing' | 'start' | 'go' | 'grow') {
   const cells = Array.from({ length: mode === 'missing' || mode === 'grow' ? 1 : mode === 'go' ? 40 : 3 }, (_, i) => ({ cell: `SC-${i + 1}`, rows: [['C1', 'The door opens and closes'], ['U1', 'A person presses the button']] as [string, string][] }));
-  const file = join(root, 'locked.jsonl'), before: number[] = []; let writes = 0, reads = 0;
+  const file = join(root, 'locked.jsonl'), before: number[] = []; let writes = 0, reads = 0, readerSessions = 0;
   const locked = (): LockedCell[] => existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as LockedCell) : [];
   const part = (row: string, text: string): LockedPart => ({ row, part: text, kind: 'promise', event: 'button', expect: text });
   const all = [part('C1', 'opens'), part('C1', 'closes'), part('U1', 'opens when pressed')];
@@ -45,7 +45,7 @@ async function runPartWorld(root: string, mode: 'missing' | 'start' | 'go' | 'gr
     reader: q => async () => { assert.ok(q.text.includes(partCheckText)); assert.doesNotMatch(q.text, /JSON array/u); const no = mode === 'missing' && reads++ === 0;
       // A line about the waiting comes between the work and the yes: it names no writer and takes none away.
       if (mode === 'start') appendFileSync(join(world.book.dir, 'receipts.jsonl'), `${JSON.stringify({ settled: 'said', envelope: q.envelope, head: q.head, why: 'waits for its reader' })}\n`);
-      return { state: 'done', summary: '', reply: `GRID_READ ${q.envelope}\n${q.open.map(l => `${l.id} ${no ? 'no C1 missing: the close promise' : 'yes every row is whole'}`).join('\n')}\nGRID_END`, answeredBy: [{ provider: 'agy', model: 'fixture' }] }; },
+      return { state: 'done', sessionId: `reader-${q.envelope}-${++readerSessions}`, summary: '', reply: `GRID_READ ${q.envelope}\n${q.open.map(l => `${l.id} ${no ? 'no C1 missing: the close promise' : 'yes every row is whole'}`).join('\n')}\nGRID_END`, answeredBy: [{ provider: 'agy', model: 'fixture' }] }; },
     savePartLists: (id, head, writtenBy, secondReader) => {
       const e = world.book.chunk.envelopes.find(x => envelopeId(x) === id)!;
       const asked = JSON.parse(e.do.split('\nCELLS\n')[1]!.split('\n')[0]!) as Parameters<typeof partListErrors>[0];

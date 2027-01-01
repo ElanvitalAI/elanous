@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-928B95B457BA812B788D-3521-PROOF": {
+      "expect": "green",
+      "reason": "Device evidence remains visible without a false device fleet incident; a real judge shortage is still reported.",
+      "greenSince": "2026-12-30T00:00:00.000Z"
+    }
+  }
+}

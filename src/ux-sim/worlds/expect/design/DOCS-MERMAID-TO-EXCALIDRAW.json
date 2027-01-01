@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-MERMAID-TO-EXCALIDRAW": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The shipped button with the real drawing package over the real route: four nodes and three arrows become four boxes that carry their names and three arrows bound at both ends, Korean labels read the same, a kind without shapes says before that it comes as one picture, and no file that was there is changed."
+    }
+  }
+}

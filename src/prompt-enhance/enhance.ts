@@ -161,7 +161,7 @@ export function selectEnhanceLlm(
     : env.ELANOUS_PROMPT_ENHANCE_MODEL
       ? forwardedModelSource === 'config-role' || forwardedModelSource === 'child' || forwardedModelSource === 'fallback-child' || forwardedModelSource === 'default' ? forwardedModelSource : 'env'
     : configuredModel !== undefined ? 'config-role' : 'default';
-  const model = opts.model ?? (env.ELANOUS_PROMPT_ENHANCE_MODEL || configuredModel || env.ELANOUS_PR_REVIEW_MODEL || tierModel('better'));
+  const model = opts.model ?? (env.ELANOUS_PROMPT_ENHANCE_MODEL || configuredModel || env.ELANOUS_PR_REVIEW_MODEL || (config.llm.provider === 'local' && config.llm.model?.trim() ? resolveRoleLlm('planning', { config, overrides: {} }).model : tierModel('better')));
   const envEffort = env.ELANOUS_PROMPT_ENHANCE_EFFORT;
   const validEnvEffort = envEffort === 'low' || envEffort === 'medium' || envEffort === 'high' ? envEffort : undefined;
   const effortSource: EnhanceSelectionSource = opts.reasoningEffort !== undefined ? 'opts'

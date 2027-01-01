@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62518-PROOF": {
+      "expect": "green",
+      "reason": "Ledger roles and tags retain authority alongside policy migration and lifecycle",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

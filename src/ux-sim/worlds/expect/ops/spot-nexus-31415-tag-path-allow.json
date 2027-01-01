@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-NEXUS-TAG-PATH-ALLOW": {
+      "expect": "green",
+      "reason": "WhoIs-tagged spot peers reach only HQ queries, mail, receipts and remember.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

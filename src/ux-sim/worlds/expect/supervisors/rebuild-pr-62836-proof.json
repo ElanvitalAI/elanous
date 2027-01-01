@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-62836-PROOF": {
+      "expect": "green",
+      "reason": "The real document path returns an answer and an unmade check, and the existing six-way boundary scene passes.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

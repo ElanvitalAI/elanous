@@ -2,3 +2,9 @@ keys:
   guardian-spot-workers.yaml#force.save_min: { type: int, min: 1, max: 120, owner: GUARDIAN, reach: headquarters }
   guardian-spot-workers.yaml#force.rebuy_pause_min: { type: int, min: 1, max: 1440, owner: GUARDIAN, reach: headquarters }
   guardian-spot-workers.yaml#force.concurrency: { type: int, min: 1, max: 32, owner: GUARDIAN, reach: headquarters }
+  guardian-spot-workers.yaml#providers.gcp.spot_account: { type: string, allowed: [none, default], owner: GUARDIAN, reach: headquarters }
+  guardian-spot-workers.yaml#providers.gcp.regions.asia-northeast1.disk_gb: { type: int, min: 150, max: 300, owner: GUARDIAN, reach: headquarters }
+  guardian-spot-workers.yaml#retire_check.leftover_h: { type: int, min: 12, max: 240, owner: GUARDIAN, reach: headquarters }
+  guardian-spot-workers.yaml#retire_check.test_leftover_h: { type: int, min: 1, max: 240, owner: GUARDIAN, reach: headquarters }
+  guardian-spot-workers.yaml#onboard.session_mem_max_pct: { type: int, min: 50, max: 95, owner: GUARDIAN, reach: headquarters }
+  guardian-spot-workers.yaml#failed_hold.host: { type: string, owner: GUARDIAN, reach: headquarters }

@@ -48,8 +48,8 @@ import type { InProcessHandler, InProcessHandlerResult } from '../graph-runner/i
 import type { GoalContract } from '../kit/goal-contract/index.js';
 import type { PrInfo } from './land-graph.js';
 import { withOpsValuesText } from '../kit/ops-values/reader.js';
-import { repairCellContract } from './repair-cell.js';
-import { recordLaunchOutcome, verifyRepairLaunch, failedLaunch } from './repair-launch-verification.js';
+import { goalRowsText, repairCellContract } from './repair-cell.js';
+import { recordLaunchOutcome, verifyRepairLaunch, failedLaunch, launchGroupGone } from './repair-launch-verification.js';
 import { ROUND_FREE, readRepairAttempt, type RepairAttempt } from './repair-attempt.js';
 
 export const REVIEW_REJECT_OWNER_POLICY_FILE = resolve(import.meta.dir, '../../graphs/policies/review-reject-repair-owner.yaml');
@@ -266,7 +266,7 @@ export function decideOwner(f: OwnerFacts, p: RepairOwnerPolicy, now: Date): Own
   // REPAIR-PLACEMENT-NEEDS-PR-READ: … unless its newest launch ended refused (nothing ran) or stranded (its fix commit never reached the
   // PR branch) — that launch is answered below (after the landed check) and the card's held stage no longer stops it
   const last = f.request?.launched ? f.request.last ?? null : null;
-  const again = last && ROUND_FREE.has(last.kind) ? last : null;
+  const again = last && (ROUND_FREE.has(last.kind) || last.kind === 'dead-launch') ? last : null;
   // C2 · E1: handed once — by the dir mark, or by the card when the mark could not be written
   if (again && (f.request?.handed || f.card?.s === (f.request?.reopened ? 'exhausted' : 'handed'))) return d('assigned', `${again.kind} repair of this head already handed to ${p.handoff.to}`, { cls: cls.name });
   if (!again) {
@@ -309,6 +309,11 @@ function carryRelaunchState(dec: OwnerDecision, f: OwnerFacts): OwnerDecision {
 function againDecision(a: RepairAttempt, f: OwnerFacts, p: RepairOwnerPolicy, now: Date, cls: string,
   d: (kind: OwnerKind, why: string, extra?: Partial<OwnerDecision>) => OwnerDecision): OwnerDecision {
   if (!f.gateOpen) return d('assigned', `${a.batch} ended ${a.kind} · the next launch waits on ${p.launch.gateCell}`, { cls });
+  if (a.kind === 'dead-launch') {
+    const age = (now.getTime() - Date.parse(a.at ?? '')) / 60_000;
+    if (!Number.isFinite(age) || age < p.relaunch.refusedAfterMin) return d('assigned', `${a.batch} exited without a result · waiting before retry`, { cls });
+    return d('assign', `${a.batch} exited without a result · retry once`, { cls, attempt: a });
+  }
   if (a.kind === 'refused') {
     // E1: nothing ran (no host with room that can read and push the PR · a refused spawn) — wait, then run again; never a round ·
     // relaunch.max_refusals refusals of this head → handed on once (a refusal that never clears is not relaunched forever)
@@ -373,7 +378,7 @@ export function focusedTests(files: readonly string[]): string[] {
 /** C1 — this PR head's request on disk: the oldest `rro-<pr>-<head8>-<stamp>` dir under the launch dir (later duplicates fold into it)
  *  · a batch.log holds the head unless the matching spawn failed before any output. Never deletes a duplicate (they are read, not cleaned).
  *  REPAIR-PLACEMENT-NEEDS-PR-READ: ⊕ what the newest launch ended as · how many ended stranded · whether it was handed on. */
-export function existingRequest(stateRoot: string, p: RepairOwnerPolicy, pr: number, head: string, card?: RepairStage | null): HeadRequest | null {
+export function existingRequest(stateRoot: string, p: RepairOwnerPolicy, pr: number, head: string, card?: RepairStage | null, observedAt?: string): HeadRequest | null {
   const root = join(stateRoot, p.launch.dir);
   let names: string[];
   try { names = readdirSync(root); } catch { return null; }
@@ -388,6 +393,17 @@ export function existingRequest(stateRoot: string, p: RepairOwnerPolicy, pr: num
     const a = readRepairAttempt(root, n);
     return a ? [a] : [];
   });
+  // Renew every observed row, including earlier attempts after a retry or handoff.
+  if (observedAt) for (const a of attempts) verifyRepairLaunch(join(root, a.batch), observedAt);
+  const latest = attempts.at(-1);
+  // Only one extra launch for an otherwise silent successful spawn. Unknown liveness holds.
+  if (latest?.kind === 'running' && !mine.some(n => existsSync(join(root, n, 'dead-launch-retry'))) && launchGroupGone(join(root, latest.batch))) {
+    // The process may have written its result between our first read and the liveness check.
+    const reread = readRepairAttempt(root, latest.batch);
+    if (observedAt) verifyRepairLaunch(join(root, latest.batch), observedAt);
+    if (reread?.kind === 'running') attempts[attempts.length - 1] = { ...reread, kind: 'dead-launch', detail: 'launch process group exited without a batch result' };
+    else if (reread) attempts[attempts.length - 1] = reread;
+  }
   const marked = mine.filter(n => existsSync(join(root, n, HANDOFF_MARK)));
   // no host had room: the fleet was busy, nothing is wrong with this head, so it is asked again and never counted toward the handoff
   const noRoom = (a: RepairAttempt) => !!a.roomRefused || a.detail.includes('waiting for room');
@@ -441,14 +457,14 @@ export function repairWallclockMin(r: Pick<CoreRepair, 'reasons' | 'info'>, p: R
 }
 
 /** The core-only r2 goal of one PR in the fleet batch door's goals-file shape ({goal, pr, cell, files} ⊕ its goal-contract@1). */
-export function repairGoalRow(r: CoreRepair, p: RepairOwnerPolicy, stranded?: RepairAttempt, o: { readonly previous?: RepairAttempt; readonly timeoutStep?: number; readonly avoidHosts?: readonly string[] } = {}): RepairGoalRow {
+export function repairGoalRow(r: CoreRepair, p: RepairOwnerPolicy, stranded?: RepairAttempt, o: { readonly previous?: RepairAttempt; readonly timeoutStep?: number; readonly avoidHosts?: readonly string[]; readonly goalRows?: readonly string[] } = {}): RepairGoalRow {
   const cell = `${p.launch.cellPrefix}${r.pr}`;
   const tests = focusedTests(r.info.files);
   const files = [...new Set([...r.info.files, ...tests])];
   const findings = r.reasons.slice(1).map(x => `- ${x}`).join('\n') || `- ${r.reasons[0] ?? ''}`;
   const scene = `supervisors/GOAL-${cell}-PROOF`;
   const goal = `${fill(p.goal, { pr: String(r.pr), branch: r.info.headRef ?? '?', head12: r.head.slice(0, 12), title: r.info.title.replace(/\s+/gu, ' ').slice(0, 120),
-    findings, test: tests[0] ?? 'the PR\'s test file' })}\n\nCreate and run the planned scene ${scene} to prove the repair. It must turn green.`;
+    findings, test: tests[0] ?? 'the PR\'s test file' })}\n\n${goalRowsText(o.goalRows)}\n\nCreate and run the planned scene ${scene} to prove the repair. It must turn green.`;
   // C2: a retry after a stranded launch names the fix commit it left (on its host's checkout) and the gate that failed
   const s = stranded?.stranded;
   const note = s ? `\n\n${fill(p.stranded.retryNote, { host: s.host ?? '?', branch: s.branch, commit: s.commit, gate: s.gate, pr: String(r.pr) })}` : '';
@@ -474,6 +490,8 @@ export interface RepairOwnerPorts {
   /** A cell's status on its latest board · null = on no board read. */
   cellStatus(id: string): string | null;
   /** The live writer of any of these cells (an active lease whose holder is not a confirmed-gone fleet batch) · null = none. */
+  /** REPAIR-KEEPS-THE-GOAL-LINES: the completion rows of the PR's cell, word for word · empty = not readable. */
+  goalRows?(cells: readonly string[]): readonly string[];
   liveHolder(cells: readonly string[]): string | null;
   /** The PR card's repair stage when it is for `head` ⊕ distinct heads with a requested / launched repair row. */
   repairCard(pr: number, head: string): { stage: RepairStage | null; rounds: number };
@@ -534,10 +552,7 @@ export function repairOwnerHandlers(input: {
           const cells = [...ports.cellsOf(r.info)];
           const cellStatus = Object.fromEntries(cells.map(c => [c, ports.cellStatus(c)]));
           const card = ports.repairCard(r.pr, r.head);
-          const request = existingRequest(input.stateRoot, policy, r.pr, r.head, card.stage);
-          if (request?.last) {
-            verifyRepairLaunch(join(input.stateRoot, policy.launch.dir, request.last.batch), now.toISOString());
-          }
+          const request = existingRequest(input.stateRoot, policy, r.pr, r.head, card.stage, now.toISOString());
           const freeRounds = roundFreeHeads(input.stateRoot, policy, r.pr, r.head);
           const pushedAt = pushes?.get(r.pr) ?? null;
           dec = decideOwner({ repair: r, cells, cellStatus, liveHolder: ports.liveHolder([...cells, `${policy.launch.cellPrefix}${r.pr}`]), card: card.stage, rounds: card.rounds, gateOpen, request, freeRounds, pushedAt }, policy, now);
@@ -632,17 +647,27 @@ export function repairOwnerHandlers(input: {
             continue;
           }
         }
+        if (a?.kind === 'dead-launch') {
+          // Recheck immediately before allocating the retry: uncertainty or a late result holds it.
+          const previousDir = join(input.stateRoot, policy.launch.dir, a.batch);
+          const current = readRepairAttempt(join(input.stateRoot, policy.launch.dir), a.batch);
+          verifyRepairLaunch(previousDir, input.now().toISOString());
+          if (current?.kind !== 'running' || !launchGroupGone(previousDir) || ports.liveHolder([...ports.cellsOf(r.info), `${policy.launch.cellPrefix}${r.pr}`])) continue;
+        }
         // assign: the goals file (the fleet batch door's input) first — the card names it whether or not the gate lets it run now
         // REPAIR-PLACEMENT-NEEDS-PR-READ: a relaunch / retry is a new request dir of the same head (each launch keeps its own batch.log)
         const batch = !a && dec.batch && /^rro-\d+-[0-9a-f]{8}-\d{14}$/u.test(dec.batch) ? dec.batch : `rro-${dec.pr}-${dec.head.slice(0, 8)}-${stamp}`;
         const dir = join(input.stateRoot, policy.launch.dir, batch);
         const goalsFile = join(dir, 'goals.json');
+        let goalRows: readonly string[] = [];
+        try { goalRows = ports.goalRows?.(ports.cellsOf(r.info)) ?? []; } catch { /* not readable: the goal says so */ }
         try {
           mkdirSync(dir, { recursive: true });
+          if (a?.kind === 'dead-launch') writeFileSync(join(dir, 'dead-launch-retry'), `${a.batch}\n`);
           // C1: a reused request keeps its goal file (one goal file per head) · C2: a retry's goal names the stranded commit
           if (!existsSync(goalsFile)) writeFileSync(goalsFile, `${JSON.stringify([repairGoalRow(r, policy, dec.stranded, {
             // againDecision releases a refused request only after relaunch.refused_after_min.
-            previous: a, ...(dec.timeoutStep ? { timeoutStep: dec.timeoutStep } : {}), ...(dec.avoidHosts ? { avoidHosts: dec.avoidHosts } : {}) })], null, 2)}\n`);
+            previous: a, ...(dec.timeoutStep ? { timeoutStep: dec.timeoutStep } : {}), ...(dec.avoidHosts ? { avoidHosts: dec.avoidHosts } : {}), goalRows })], null, 2)}\n`);
         } catch (e) {
           input.owners.push({ pr: dec.pr, head: dec.head, kind: 'assign', why: dec.why, status: 'goal-write-failed', batch });
           try { input.event?.({ event: 'review-reject-owner.goal-write-failed', pr: dec.pr, why: String(e).slice(0, 200) }); } catch { /* observation only */ }
@@ -716,7 +741,7 @@ export type RepairLedgerRow = RepairAttemptRow | RepairRereviewRow;
 /** A finished launch's result · null = still running (no row yet). A done repair launch is a pushed one (endAfterRepair: done only when
  *  this run's commit is in the PR head). */
 export function repairResultOf(a: RepairAttempt): RepairResult | null {
-  if (a.kind === 'running') return null;
+  if (a.kind === 'running' || a.kind === 'dead-launch') return null;
   if (repairOwnerMutation.resultAlwaysPushed) return 'pushed';
   return a.kind === 'done' ? 'pushed' : a.kind;
 }

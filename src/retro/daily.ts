@@ -17,7 +17,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
+import { effectiveInstanceRoot, isOperatingHouse } from '../instance/resolve.js';
 import { spawnElanousSync } from '../instance/spawn-elanous.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
 import { debug } from '../debug/log.js';
@@ -253,7 +253,7 @@ export type RetroDeps = { now?: Date; readFacts?: (since: string, root: string) 
 const repoRoot = resolve(import.meta.dir, '..', '..');
 
 function readFactsViaCli(since: string, root: string, configDir: string, repo = repoRoot): unknown {
-  const args = [...(root === prodInstanceRoot() ? [] : [`--test=${root}`]), 'retro', 'facts', '--since', since, '--json', '--config-dir', resolve(configDir)];
+  const args = [...(isOperatingHouse(root) ? [] : [`--test=${root}`]), 'retro', 'facts', '--since', since, '--json', '--config-dir', resolve(configDir)];
   const result = spawnElanousSync(args, { bin: join(repo, 'bin/elanous.mjs'), stateDir: root, cwd: repo, encoding: 'utf8', timeout: 570_000, maxBuffer: 64 * 1024 * 1024 });
   if (result.error || result.status !== 0) throw new Error(`retro facts failed: ${result.error?.message || String(result.stderr ?? '').trim() || `exit ${result.status ?? 'unknown'}`}`);
   return JSON.parse(String(result.stdout));

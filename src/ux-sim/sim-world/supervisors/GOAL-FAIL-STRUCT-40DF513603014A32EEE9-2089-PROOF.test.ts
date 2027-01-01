@@ -23,6 +23,10 @@ test('supervisors/GOAL-FAIL-STRUCT-40DF513603014A32EEE9-2089-PROOF counts an ope
     } as unknown as SimWorldScenarioContext;
     const result = await simWorldScenarios[0]!.run(ctx);
     expect(result, JSON.stringify(events)).toEqual({ ok: true });
+    expect(events).toContainEqual({ kind: 'device-browser-once', data: {
+      topics: ['BROWSER-REAL-DEVICE-2026-01-03-A', 'BROWSER-REAL-DEVICE-2026-01-03-B', 'BROWSER-REAL-DEVICE-2026-01-03-C', 'BROWSER-REAL-DEVICE-2026-01-03-D'],
+      opened: [1], again: [1],
+    } });
   } finally {
     rmSync(universeRoot, { recursive: true, force: true });
   }

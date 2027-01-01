@@ -23,12 +23,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{ id: 'AGENT-PATT
   assert.equal(resumed.detail?.status, 'done');
   calls = 0;
   const loop = await runPattern(handoff, { ...base, async launch() { calls++; return { ok: true, output: JSON.stringify({ done: '', open: 'repair', to: calls === 1 ? 'b' : 'a', refusal: `no ${calls}` }) }; } });
-  assert.equal(loop.detail?.status, 'nobody fits'); assert.deepEqual(loop.detail?.refusals?.map(x => x.agent), ['a', 'b']);
+  assert.equal(loop.detail?.status, 'circle'); assert.equal(calls, 3); assert.deepEqual(loop.detail?.refusals, [{ agent: 'a', reason: 'no 1' }, { agent: 'b', reason: 'no 2' }, { agent: 'a', reason: 'no 3' }]);
   calls = 0; const ids: string[] = [];
   const ports: PatternPorts = { ...base, async check(_check, result) { return result === 'bad' ? { status: 'failed', evidence: 'exit 1' } : { status: 'passed', evidence: 'exit 0' }; }, async launch({ task }) { ids.push(task.taskId); calls++; if (calls === 1) return { ok: true, output: 'bad' }; if (calls === 2) { assert.equal(JSON.parse(task.prompt).failedChecks[0].evidence, 'exit 1'); return { ok: true, output: 'good' }; } return { ok: true, output: '{"pass":true}' }; } };
   const fixed = await runPattern(verify, ports); assert.equal(fixed.detail?.status, 'done'); assert.equal(new Set(ids).size, 3);
   calls = 0; const stuck = await runPattern(verify, { ...ports, async launch() { calls++; return { ok: true, output: 'bad' }; } }); assert.equal(stuck.detail?.status, 'unchanged failure'); assert.equal(calls, 2);
   const dead = await runPattern(verify, { ...ports, async launch({ task }) { return task.taskId === 'pattern-1' ? { ok: true, output: 'good' } : { ok: false, output: '' }; } }); assert.equal(dead.detail?.status, 'not checked');
+  // The verifier knows the goal. What the goal still lacks goes back to the maker, although every measured check holds.
+  const asked: Record<string, unknown>[] = []; const verdicts = ['{"pass":false,"check":"goal","evidence":"the third case is missing"}', 'I think it is fine.', '{"pass":true}'];
+  const gap = await runPattern(verify, { ...ports, async check() { return { status: 'passed', evidence: 'exit 0' }; }, async launch({ task }) { const p = JSON.parse(task.prompt); asked.push(p); return { ok: true, output: p.role ? verdicts.shift()! : `result ${asked.length}` }; } });
+  assert.equal(gap.detail?.status, 'done'); assert.equal(gap.detail?.result, 'result 3'); assert.equal(asked[1]!.goal, 'deliver'); assert.deepEqual(asked[2]!.failedChecks, [{ check: 'goal', evidence: 'the third case is missing' }]);
+  // Words instead of a verdict are asked for once more, and never read as a yes.
+  assert.equal(asked[4]!.noVerdict, 'I think it is fine.'); assert.equal(asked.length, 5);
+  let words = 0; const mute = await runPattern(verify, { ...ports, async check() { return { status: 'passed', evidence: 'exit 0' }; }, async launch({ task }) { const p = JSON.parse(task.prompt); if (p.role) words++; return { ok: true, output: 'Looks good to me' }; } });
+  assert.equal(mute.detail?.status, 'not checked'); assert.equal(words, 2); assert.equal(mute.detail?.openChecks?.[0]?.evidence, 'the verifier gave no verdict');
   const limitSpec = spec({ pattern: 'generator-verifier', make: { body: 'maker' }, verify: { body: 'checker', checks: ['tests'] }, maxRounds: 1 });
   const limit = await runPattern(limitSpec, { ...ports, async launch() { return { ok: true, output: 'bad' }; } }); assert.equal(limit.detail?.status, 'round limit'); assert.equal(limit.detail?.openChecks?.[0]?.check, 'tests');
   ctx.recorder.event('patterns', { seed: ctx.seed }); return { ok: true };

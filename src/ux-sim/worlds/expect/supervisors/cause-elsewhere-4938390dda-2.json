@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-4938390DDA-2": {
+      "expect": "green",
+      "reason": "Explicitly scoped test fixtures reach both streaming entries while real providers and the live-TUI stage remain fenced.",
+      "greenSince": "CAUSE-ELSEWHERE-4938390DDA-2"
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PAD-SPEAKS-THE-CHOSEN-LANGUAGE": {
+      "expect": "green",
+      "greenSince": "PAD-SPEAKS-THE-CHOSEN-LANGUAGE",
+      "reason": "The tablet language table and its local door.",
+      "productFiles": [
+        "apps/stage-devices/apple/Pad/Ear.swift",
+        "apps/stage-devices/apple/Sources/StageLight/Home.swift",
+        "apps/stage-devices/apple/Sources/StageLight/Tongue.swift"
+      ]
+    }
+  }
+}

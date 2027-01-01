@@ -3,7 +3,7 @@
   "name": "Staged App Planning",
   "version": "0.1.0",
   "description": "Plan a general application through fixed assumptions, architecture and file-contract graph stages using the configured model.",
-  "whenToUse": "앱을 만들고 프론트엔드 백엔드 데이터베이스 아키텍처와 파일 계획을 순서대로 생성할 때 사용한다. Build application frontend backend database architecture and validated source plan without stopping for product clarification. This planning slice does not yet execute code or publish.",
+  "whenToUse": "앱을 만들고 프론트엔드 백엔드 데이터베이스 아키텍처와 파일 계획을 순서대로 생성할 때 사용한다. Build application frontend backend database architecture and validated source plan with one optional product clarification card and recommended defaults. This planning slice does not yet execute code or publish.",
   "inputs": {
     "ask": "User application request. Missing product choices become labeled assumptions.",
     "seedRequested": "True only when the user explicitly requested synthetic data."
@@ -30,7 +30,7 @@
     "aiTools": [
       {
         "name": "app_build_plan",
-        "description": "Run fixed application planning stages with the configured model: assumptions, complete architecture, then file plan. No clarification-question terminal. Returns buildComplete:false until downstream code/test/publish steps execute.",
+        "description": "Run application planning stages with the configured model: assumptions, complete architecture, then file plan. In a connected chat, show the assumed defaults for acceptance or editing. Returns buildComplete:false until downstream code/test/publish steps execute.",
         "handler": "graph:app-build-plan",
         "parameters": {
           "type": "object",

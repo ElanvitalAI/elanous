@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WINGRID-LOST-PC-PART-TAKEN
+    module: src/ux-sim/sim-world/desktop/WINGRID-LOST-PC-PART-TAKEN.ts

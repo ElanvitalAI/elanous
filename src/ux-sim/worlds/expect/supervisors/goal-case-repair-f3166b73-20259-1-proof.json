@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-F3166B73-20259-1-PROOF": {
+      "expect": "green",
+      "reason": "Terminal gate failure distinguishes the limit and preserves or explicitly marks diagnostic evidence.",
+      "greenSince": "2026-12-26"
+    },
+    "supervisors/GOAL-LAND-REPAIR-64963-PROOF": {
+      "expect": "green",
+      "reason": "Baseline stop preserves its sentinel and the original gate evidence.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

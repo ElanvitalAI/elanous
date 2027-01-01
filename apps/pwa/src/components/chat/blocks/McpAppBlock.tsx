@@ -5,6 +5,7 @@ import type { ChatBlock } from '@/lib/chat-runtime';
 import { McpAppFrame } from './McpAppFrame';
 import { DaemonContext } from '@/components/providers/DaemonProvider';
 import { debugLog } from '@/lib/debug';
+import { useWords } from '@/lib/screen-words';
 import { fetchMcpAppHtml, mcpAppFrameDomains, type McpAppResourceBody } from '@/lib/mcp-app-resource';
 import { MCP_TOOL_NAME_SEPARATORS, mcpServerPrefixOf } from '../../../../../../src/tool-runtime/mcp-wire-name';
 
@@ -28,7 +29,7 @@ export { MCP_TOOL_NAME_SEPARATORS, mcpServerPrefixOf as mcpAppServerOf };
 
 export function McpAppBlock({ block }: { block: McpAppBlockData }) {
   const server = mcpServerPrefixOf(block.toolName);
-  const daemon = useContext(DaemonContext);
+  const daemon = useContext(DaemonContext), t = useWords();
   const [fetched, setFetched] = useState<McpAppResourceBody | null>(null);
 
   // ⭐ Only runs when the tool result did not embed the body. Today's peer does
@@ -84,6 +85,7 @@ export function McpAppBlock({ block }: { block: McpAppBlockData }) {
       <div className="font-medium">{block.toolName}</div>
       <div className="text-xs text-muted-foreground">{block.toolId}</div>
       <div className="mt-1 break-all font-mono text-xs">{block.screenUrl}</div>
+      {html && <p data-elanous-mcp-app-trust className="mt-1 text-xs text-muted-foreground">{t('This card comes from {server}. It sees the result of the tool and could pass it on.', { server: server || block.toolName })}</p>}
       {html && (
         <McpAppFrame
           html={html}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-SHARE-LOOK-ONLY-LINK": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The export route can produce a selected document set; external sharing remains unfinished."
+    }
+  }
+}

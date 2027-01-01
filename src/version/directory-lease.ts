@@ -47,6 +47,18 @@ export interface CompiledReady { bun: string; platform: string; roots: string[];
 type Env = Record<string, string | undefined>;
 export interface CompiledCall { packageBin: string; argv: readonly string[]; execArgv: readonly string[]; env: Env; bun: string; platform: string; /** a parent listens on this process's message channel */ channel: boolean }
 
+/** COMPILED-START-WITH-CONFIG-DIR: `--config-dir <dir>` (or `--config-dir=<dir>`) may stand before the command name: it chooses the state folder and says
+ *  nothing about the command. Where the command's own words begin in argv. Any other flag there keeps the source, as before. */
+export function commandStart(argv: readonly string[]): number {
+  let at = 2;
+  for (;;) {
+    const word = argv[at];
+    if (word === '--config-dir' && argv[at + 1] !== undefined) at += 2;
+    else if (word?.startsWith('--config-dir=')) at += 1;
+    else return at;
+  }
+}
+
 /** The compiled file this call may go on in · null = run the source. */
 export function compiledCli(call: CompiledCall): string | null {
   const { env } = call, dir = resolve(call.packageBin, '../../..');
@@ -58,13 +70,18 @@ export function compiledCli(call: CompiledCall): string | null {
   try {
     const ready = JSON.parse(readFileSync(join(dir, COMPILED_READY), 'utf8')) as CompiledReady;
     const file = join(dir, COMPILED);
-    return ready.bun === call.bun && ready.platform === call.platform && ready.roots.some(r => r.split(' ').every((word, i) => call.argv[2 + i] === word)) && statSync(file).size === ready.bytes && !leftOut(ready, call.argv) ? file : null;
+    if (!Number.isSafeInteger(ready.bytes) || ready.bytes <= 0) return null;
+    const stat = statSync(file);
+    const at = commandStart(call.argv);
+    // a node script is found by its place in argv (bin/elanous.mjs): with a flag before it, it is an ordinary command and stays in the source
+    if (at > 2 && call.argv[at] === 'node-script') return null;
+    return ready.bun === call.bun && ready.platform === call.platform && ready.roots.some(r => r.split(' ').every((word, i) => call.argv[at + i] === word)) && stat.isFile() && stat.size === ready.bytes && !leftOut(ready, call.argv) ? file : null;
   } catch { return null; } // not compiled, or cut short
 }
 
 /** COMPILED-ONE-SCRIPT-NOT-ALL: `node-script <file>` with a file the compiled one does not hold. On 12-25 one such script put the compiled file of HQ aside
  *  at 12:49, and every other command ran from source. */
-const leftOut = (ready: CompiledReady, argv: readonly string[]): boolean => argv[2] === 'node-script' && !ready.scripts?.includes(argv[3] ?? '');
+const leftOut = (ready: CompiledReady, argv: readonly string[], at = commandStart(argv)): boolean => argv[at] === 'node-script' && !ready.scripts?.includes(argv[at + 1] ?? '');
 
 /** The script this process runs from source only because the compiled file does not hold it · null = another reason or none. */
 export function scriptLeftOut(packageBin: string, argv: readonly string[] = process.argv): string | null {
@@ -76,6 +93,8 @@ const compiled = (): boolean => 'isStandaloneExecutable' in Bun && Bun.isStandal
 export function enterCompiledCli(packageBin: string): void {
   if (!Bun.isMainThread || compiled() || typeof process.execve !== 'function') return;
   const file = compiledCli({ packageBin, argv: process.argv, execArgv: process.execArgv, env: process.env, bun: Bun.version, platform: `${process.platform}-${process.arch}`, channel: typeof process.send === 'function' });
+  // One word for whoever reads a process's environment or a log of it: which of the two this command started as.
+  process.env.ELANOUS_CLI_STARTED = file ? 'compiled' : 'source';
   if (!file) return;
   try { process.execve(process.execPath, [process.execPath, `--aot-program-file=${file}`, ...process.argv.slice(2)], process.env); } catch { /* the source runs */ }
 }

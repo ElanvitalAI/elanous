@@ -9,7 +9,7 @@ assumptions: { seed: 1, clock: "2026-12-12T15:10:00+09:00", llm: stub }
 tick_min: 10
 ticks:
   - mail:
-      - { id: 21, from: BRD, kind: request, body: "CANVAS-CHAT-AUTHOR: 계약 장면 미등록 — 장면 공급" }
+      - { id: 21, from: BRD, kind: request, body: "CANVAS-CHAT-AUTHOR: 계약 장면 미등록 — 장면 공급", refs: ["incident:landing-audit-door:pregate-head:review-must-open"] }
       - { id: 24, from: JUDGE-BUTLER, kind: request, body: "[판정 집사 · 필수 반송] CANVAS-CHAT-AUTHOR: 계약 장면 미등록 — 장면 공급" }
       - { id: 22, from: UX, kind: reply, body: "[UX 기관 접수] #20 → 처방 원장 행 ux:mail#20" }
       - { id: 23, from: OP, kind: bulletin, body: "[연방 공보] KPI 착지 10/50h" }

@@ -4,7 +4,7 @@
     "supervisors/GOAL-FU-RECOVERY-0B2BFE6C993AC47D3E5B-200-PROOF": {
       "expect": "green",
       "greenSince": "2026-12-23 FU-RECOVERY-0B2BFE6C993AC47D3E5B-200",
-      "reason": "Repair diff refusals accept moved-main repairs, honestly refuse stale/outside-target diffs, and register one failure-inbox cell per cause."
+      "reason": "Repair diffs accept target-preserving repairs whose pinned main moved, refuse outside-target diffs, and register one failure-inbox cell per cause."
     }
   }
 }

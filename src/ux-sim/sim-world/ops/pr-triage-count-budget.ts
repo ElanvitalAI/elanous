@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } 
 import { dirname, join, resolve } from 'node:path';
 import { pickLandPregateReceipt, triageCountOnce, triageInputs, triageRunOnce } from '../../../cli/land-graph-cli.js';
 import { livePrTriagePolicy, prAgingPolicyPath } from '../../../kit/pr-aging/index.js';
-import { keptReview, parseTriageAnswersPolicy, rulesVersion, TriageAnswers } from '../../../kit/pr-aging/triage-answers.js';
+import { askingBudget, keptReview, parseTriageAnswersPolicy, rulesVersion, TriageAnswers } from '../../../kit/pr-aging/triage-answers.js';
 import { triageRows } from '../../../kit/pr-aging/index.js';
 import { pregateLaneDir } from '../../../kit/receipt/index.js';
 import type { PrInfo, Receipt } from '../../../land-graph/land-graph.js';
@@ -171,6 +171,54 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const wrote = JSON.parse(readFileSync(file, 'utf8')) as { phase: string; unanswered?: number; short_in_a_row?: number };
     ctx.recorder.event('triage-run:doors', { readied, wrote: { phase: wrote.phase, unanswered: wrote.unanswered, short: wrote.short_in_a_row } });
     if (readied.join() !== '39' || wrote.phase !== 'run' || wrote.unanswered !== 35 || wrote.short_in_a_row !== 1) return simWorldFailure(`doors ${readied.join()} · ${JSON.stringify(wrote).slice(0, 200)}`);
+    return { ok: true };
+  },
+}, {
+  id: 'READY-PRS-GET-THEIR-TURN',
+  title: '600 PRs, time for 40 answers a run and an install before every run: every ready PR is answered within eight runs and no unchanged draft is asked again first',
+  async run(ctx) {
+    const stateRoot = join(ctx.universeRoot, 'state'), seatRoot = join(ctx.universeRoot, 'seat'), file = join(stateRoot, 'land-graph', 'pr-triage-answers.json');
+    // #1 to #300 are drafts, #301 to #600 are ready. A higher ready number was answered longer ago.
+    const heads = new Map(Array.from({ length: 600 }, (_, i) => [i + 1, sha(i + 1, 'e')] as const));
+    const isDraft = (n: number) => n <= 300;
+    let asked: number[] = [];
+    const run = async (o: { rules: string; at: number; fits?: number }) => {
+      asked = [];
+      const answers = new TriageAnswers(file, { rules: o.rules, now: o.at, maxAgeHours: 6, acts: true, spent: () => asked.length >= (o.fits ?? Infinity) });
+      const review = keptReview<PrInfo>({ rests: p => [p.head], must: p => { asked.push(p.number); return `head ${p.head}`; }, fail: () => false }, answers);
+      const prs = [...heads].map(([number, head]): PrInfo => ({ number, head, base: 'main', draft: isDraft(number), state: 'OPEN', title: `PR ${number}`, author: 'HAND-1', files: [`src/f${number}.ts`], createdAt: new Date(NOW - 40 * H).toISOString() }));
+      const r = await triageInputs({ stateRoot, listPrs: async () => prs, headTimes: () => new Map(prs.map(p => [p.head, NOW - 3 * H] as const)) }, { seatRoot, cellOf: () => null, ...review, answers });
+      const wrong = r.inputs.filter(p => p.reviewMust !== `head ${heads.get(p.pr)!}`).map(p => p.pr);
+      return { left: r.unanswered, wrong, readyLeft: prs.filter(p => !p.draft && !r.inputs.some(i => i.pr === p.number)).length };
+    };
+    // every PR was answered once, the ready ones from #600 down to #301 a minute apart; then every ready head moved
+    await run({ rules: 'install-0', at: NOW - 6 * H });
+    const rows = JSON.parse(readFileSync(file, 'utf8')) as Record<string, { at: number }>;
+    for (let n = 301; n <= 600; n++) rows[`${n}:review`]!.at = NOW - 5 * H - n * 1000;
+    writeFileSync(file, JSON.stringify(rows));
+    for (let n = 301; n <= 600; n++) heads.set(n, sha(n, 'f'));
+    // two drafts are new as well: they and the ready ones take turns
+    heads.set(7, sha(7, 'f')); heads.set(9, sha(9, 'f'));
+    const seen: Array<{ left: number; readyLeft: number; drafts: number }> = [];
+    for (let i = 1; i <= 8; i++) {
+      const r = await run({ rules: `install-${i}`, at: NOW + i * 60_000, fits: 40 });
+      if (r.wrong.length) return simWorldFailure(`run ${i} used an answer of another head for ${r.wrong.slice(0, 5).join()}`);
+      if (i === 1 && JSON.stringify(asked.slice(0, 6)) !== JSON.stringify([7, 600, 9, 599, 598, 597])) return simWorldFailure(`first turns ${asked.slice(0, 6).join()}`);
+      seen.push({ left: r.left, readyLeft: r.readyLeft, drafts: asked.filter(isDraft).length });
+    }
+    ctx.recorder.event('triage:turns', { seen });
+    const want = [262, 222, 182, 142, 102, 62, 22, 0];
+    if (JSON.stringify(seen.map(s => s.readyLeft)) !== JSON.stringify(want)) return simWorldFailure(`ready PRs without an answer after each run ${JSON.stringify(seen)}`);
+    if (JSON.stringify(seen.map(s => s.left)) !== JSON.stringify(want)) return simWorldFailure(`PRs left out after each run ${JSON.stringify(seen)}`);
+    // the time left over in the last run went to answers given under older rules
+    if (JSON.stringify(seen.map(s => s.drafts)) !== JSON.stringify([2, 0, 0, 0, 0, 0, 0, 18])) return simWorldFailure(`drafts asked in each run ${JSON.stringify(seen)}`);
+    // reading what is kept costs no asking time: the clock starts with the first question
+    let clock = 0; const slow = askingBudget(100, () => clock);
+    clock = 5000; const first = slow(); clock = 5100; const within = slow(); clock = 5101;
+    if (first || within || !slow()) return simWorldFailure(`asking time ${JSON.stringify([first, within])}`);
+    // without a limit everything given under older rules is asked again
+    await run({ rules: 'install-9', at: NOW + 20 * 60_000 });
+    if (asked.length !== 600) return simWorldFailure(`a run with time asked ${asked.length} of 600`);
     return { ok: true };
   },
 }, {

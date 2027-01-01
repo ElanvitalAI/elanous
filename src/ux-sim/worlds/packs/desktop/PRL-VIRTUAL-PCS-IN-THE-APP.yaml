@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PRL-VIRTUAL-PCS-IN-THE-APP
+    module: src/ux-sim/sim-world/desktop/PRL-VIRTUAL-PCS-IN-THE-APP.ts

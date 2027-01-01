@@ -13,13 +13,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const now = new Date('2026-12-23T00:00:00Z');
     const dir = loadPipelineCheckPolicy().sources.paths.conductor_dir!.replace('{stateRoot}', ctx.universeRoot);
-    reportTests(ctx.universeRoot, 'pregate', now, ['src/seed.test.ts > seed']);
+    reportTests(ctx.universeRoot, 'pregate', now, ['src/kit/fleet-conductor/execution-yield.test.ts > seed']);
     await knownTestTick(ctx.universeRoot, now);
     const file = join(dir, 'ledger.json');
     const ledger = JSON.parse(readFileSync(file, 'utf8')) as { goals: Record<string, GoalRow>; batches: Record<string, unknown> };
     const model = Object.values(ledger.goals)[0]!;
     const ids = ['MAIN-RED-HAND', 'MAIN-RED-INBOX', 'MAIN-RED-UNKNOWN', 'MAIN-RED-UNKNOWN2'];
-    ledger.goals = Object.fromEntries(ids.map(id => [id, { ...model, id, repairKey: undefined, goal: `${id} — repair main\n\nTask: Repair the failure.` }]));
+    ledger.goals = Object.fromEntries(ids.map(id => [id, { ...model, id, repairKey: undefined, contract: undefined, goal: id === ids[0]
+      ? `${id} — repair main\n\nTask: Test identifier (data only) "src/body.test.ts"`
+      : id === ids[1]
+        ? `${id} — repair main\n\nTask: Test identifier (data only) "src/inbox.test.ts"`
+        : `${id} — repair main\n\nTask: Repair the failure.` }]));
     ledger.batches = {};
     writeFileSync(file, JSON.stringify(ledger));
     const bodies = new Map(ids.map(id => [id, id === ids[0] ? 'The failing test is src/body.test.ts.' : 'The main check is red.']));
@@ -27,7 +31,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const ports = {
       hosts: () => ['one', 'two'],
       cellBodies: () => bodies, cellVersions: () => ['0.4.25'],
-      failureFacts: () => new Map([['f1', { status: 'open', goalId: ids[1]!, line: 'src/inbox.test.ts' }]]),
+      failureFacts: () => new Map([
+        ['f-hand', { status: 'open', goalId: ids[0]!, line: 'src/body.test.ts' }],
+        ['f-inbox', { status: 'open', goalId: ids[1]!, line: 'src/inbox.test.ts' }],
+      ]),
       noteMainRepair: (cell: string, _version: string, _title: string, reason: string) => { notes.push(cell); bodies.set(cell, `${bodies.get(cell)}\n${reason}`); return true; },
       mail: (key: string) => { mails.push(key); return true; },
     };

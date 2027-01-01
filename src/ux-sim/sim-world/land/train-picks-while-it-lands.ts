@@ -13,9 +13,9 @@ import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 interface Given { files: string[]; bundle?: number; rides?: number; upgrade?: boolean; lostInMerge?: boolean; secondWaitsToo?: boolean }
 /** Car 1 boards alone. The others are in the queue from then on, and car 1 merges when the look has come round a few times. */
-async function serve(g: Given): Promise<{ whileFirst: number[]; landed: number[]; left: number[]; most: number; restarted: number; order: number[]; shared: number[] }> {
+export async function serve(g: Given, universeRoot: string = tmpdir()): Promise<{ whileFirst: number[]; landed: number[]; left: number[]; most: number; restarted: number; order: number[]; shared: number[] }> {
   let lines: QueueLine[] = [{ pr: 1, note: 'sim' }], waits = 0, restarted = 0, now = false, open = 0, most = 0, landing = true;
-  const begun: number[] = [], landed: number[] = [], whileFirst: number[] = [], shared: number[] = [], root = mkdtempSync(join(tmpdir(), 'rides-')), start = Date.UTC(2026, 11, 24);
+  const begun: number[] = [], landed: number[] = [], whileFirst: number[] = [], shared: number[] = [], root = mkdtempSync(join(universeRoot, 'rides-')), start = Date.UTC(2026, 11, 24);
   const files = (pr: number) => [g.files[pr - 1]!], head = (pr: number) => `${pr}`.padStart(40, 'a');
   const receipt = (pr: number) => { const dir = join(root, 'PREGATE-GREEN', `${pr}-${head(pr).slice(0, 12)}-sim`); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, 'receipt.json'), JSON.stringify({ pr, head: head(pr), status: 'GATES_PASS_REVIEW_REQUIRED' })); return dir; };
   let release!: () => void; const firstMerges = new Promise<void>(done => { release = done; });
@@ -56,6 +56,12 @@ const CASES: { name: string; given: Given; ok(r: Seen): boolean }[] = [
   { name: 'a car with the same file waits', given: { files: ['a.txt', 'a.txt'] }, ok: r => !r.whileFirst.length && all(r, 2) },
   { name: 'a car of the landing code lands: nothing leaves beside it', given: { files: ['src/land-graph/train/wheels.ts', 'b.txt'] }, ok: r => !r.whileFirst.length && r.most === 1 && all(r, 2) },
   { name: 'a car of the landing code waits in front: the one behind it does not pass', given: { files: ['a.txt', 'src/land-graph/train/wheels.ts', 'c.txt'] }, ok: r => !r.whileFirst.includes(2) && r.order.indexOf(2) >= 0 && all(r, 3) },
+  { name: 'the car behind the lone landing-code car stays behind it', given: { files: ['a.txt', 'src/land-graph/train/wheels.ts', 'c.txt'] }, ok: r => !r.whileFirst.includes(3) && r.order.indexOf(2) < r.order.indexOf(3) && all(r, 3) },
+  { name: 'a security car goes alone and keeps the car behind it back', given: { files: ['a.txt', 'src/land-graph/train/security.ts', 'c.txt'] }, ok: r => !r.whileFirst.includes(2) && !r.whileFirst.includes(3) && r.most === 1 && r.order.indexOf(2) < r.order.indexOf(3) && all(r, 3) },
+  { name: 'a money car goes alone and keeps the car behind it back', given: { files: ['a.txt', 'src/land-graph/train/money.ts', 'c.txt'] }, ok: r => !r.whileFirst.includes(2) && !r.whileFirst.includes(3) && r.most === 1 && r.order.indexOf(2) < r.order.indexOf(3) && all(r, 3) },
+  { name: 'a deletion car goes alone and keeps the car behind it back', given: { files: ['a.txt', 'src/land-graph/train/deletion.ts', 'c.txt'] }, ok: r => !r.whileFirst.includes(2) && !r.whileFirst.includes(3) && r.most === 1 && r.order.indexOf(2) < r.order.indexOf(3) && all(r, 3) },
+  { name: 'a billing car goes alone and keeps the car behind it back', given: { files: ['a.txt', 'src/billing.ts', 'c.txt'] }, ok: r => !r.whileFirst.includes(2) && !r.whileFirst.includes(3) && r.most === 1 && r.order.indexOf(2) < r.order.indexOf(3) && all(r, 3) },
+  { name: 'a cleanup car goes alone and keeps the car behind it back', given: { files: ['a.txt', 'src/cleanup.ts', 'c.txt'] }, ok: r => !r.whileFirst.includes(2) && !r.whileFirst.includes(3) && r.most === 1 && r.order.indexOf(2) < r.order.indexOf(3) && all(r, 3) },
   { name: 'a new version comes during two rides: what lands lands, no car is lost', given: { files: ['a.txt', 'b.txt', 'c.txt'], upgrade: true }, ok: r => r.restarted === 1 && [...r.landed, ...r.left].sort().join() === '1,2,3' },
   { name: 'the first merge is cut: the car beside it still lands', given: { files: ['a.txt', 'b.txt'], lostInMerge: true }, ok: r => r.landed.join() === '2' },
 ];

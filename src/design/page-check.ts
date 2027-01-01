@@ -42,7 +42,8 @@ export function checkPage(): PageFault[] {
   all.textContent = '*{pointer-events:auto!important;scroll-behavior:auto!important}';
   document.head.append(all);
   const back = [scrollX, scrollY] as const;
-
+  const texts: { node: Text; el: HTMLElement; rects: { x: number; y: number; w: number; h: number }[] }[] = [];
+  try {
   const wide = document.documentElement.scrollWidth - innerWidth;
   if (wide > 1) {
     const who = [...document.body.querySelectorAll<HTMLElement>('*')].filter((el) => el.getBoundingClientRect().right + scrollX > innerWidth + 1 && !el.closest('svg')).at(-1);
@@ -56,7 +57,6 @@ export function checkPage(): PageFault[] {
     if (css.backgroundImage === 'none' && getComputedStyle(el, '::before').content === 'none' && getComputedStyle(el, '::after').content === 'none' && css.visibility === 'visible' && css.position !== 'absolute' && css.position !== 'fixed') say('no-picture', short(el.className || el.tagName), `an empty box of ${Math.round(box.width)}×${Math.round(box.height)}`);
   }
 
-  const texts: { node: Text; el: HTMLElement; rects: { x: number; y: number; w: number; h: number }[] }[] = [];
   const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   const range = document.createRange();
   for (let node = walk.nextNode() as Text | null; node; node = walk.nextNode() as Text | null) {
@@ -120,8 +120,9 @@ export function checkPage(): PageFault[] {
       }
     }
   }
-  scrollTo(back[0], back[1]);
-  all.remove();
+  } finally {
+    try { scrollTo(back[0], back[1]); } finally { all.remove(); }
+  }
 
   // Two pieces of text on the same spot.
   const flat = texts.flatMap((t) => t.rects.map((r) => ({ ...r, y: r.y + r.h * 0.2, h: r.h * 0.6, el: t.el, text: t.node.data })));

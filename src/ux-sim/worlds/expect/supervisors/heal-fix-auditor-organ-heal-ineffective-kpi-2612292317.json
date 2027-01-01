@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-AUDITOR-ORGAN-HEAL-INEFFECTIVE-KPI-2612292317": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Replay the HEAL KPI audit and exercise isolated finite recovery through product paths."
+    },
+    "supervisors/GOAL-LAND-REPAIR-65611-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Run the HEAL audit and recovery scene against the current product paths."
+    }
+  }
+}

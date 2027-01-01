@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/OPEN-FINDINGS-CLOSED-REHEARSAL-MAC-SIGN-CHECK": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "A real rehearsal tick records the sanitized signing refusal; missing signing input is refused before keychain operations."
+    }
+  }
+}

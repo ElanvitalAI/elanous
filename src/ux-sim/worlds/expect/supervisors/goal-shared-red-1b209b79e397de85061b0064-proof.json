@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-1B209B79E397DE85061B0064-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real PR landing path merges a normally labelled PR and refuses the protected bench label."
+    }
+  }
+}

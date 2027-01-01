@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-8F82DC19-5343-1-REST-W4": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Each cut's specific reason reaches its repair report and earlier delivered work remains intact."
+    }
+  }
+}

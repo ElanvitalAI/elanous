@@ -16,6 +16,7 @@ import { baseSnapshot, guest, prlRun, prlVmLock, withSnapshot, type CarrierSh, t
 import { prlTransportOptions, runnerPolicy, type Policy } from './win-receipt-runner-policy.js';
 import { pickPrTarget, type Host } from './win-receipt-runner-target.js';
 import { machineRetryHandoff } from './machine-retry-handoff.js';
+import { cachedPlan, planOnce } from './win-plan-file.js';
 
 // HOT-FILE-SPLIT-WIN-RECEIPT-RUNNER — the policy and target sections live in their own modules; this file keeps the run.
 export { prlTransportOptions, runnerPolicy } from './win-receipt-runner-policy.js';
@@ -38,11 +39,14 @@ export function readBlobs(names: readonly string[], batch: (input: string) => Bu
 }
 type GitInput = (input: string, ...args: string[]) => Buffer;
 
-/** The text of many `commit:path` names from one git process (WIN-RECEIPT-PLAN-BATCH: one `git show` per scene file kept 0.3 cores busy). */
-function readAll(cat: GitInput, names: readonly string[], fileMax: number): Map<string, string> {
+/** The text of many `commit:path` names from one git process (WIN-RECEIPT-PLAN-BATCH: one `git show` per scene file kept 0.3 cores busy).
+ *  Git is asked by object id: for a name it walks the whole tree of the commit again, which costs more than the reading. */
+function readAll(cat: GitInput, names: readonly string[], idOf: (name: string) => string | undefined, fileMax: number): Map<string, string> {
   const texts = new Map<string, string>();
   if (!names.length) return texts;
-  const out = cat(names.map(n => n + '\n').join(''), 'cat-file', '--batch');
+  const ids = names.map(idOf);
+  if (ids.some(id => !id)) throw Error('source unreadable');
+  const out = cat(ids.map(id => id + '\n').join(''), 'cat-file', '--batch', '--buffer');
   let at = 0;
   for (const name of names) {
     const end = out.indexOf(10, at), size = Number(/^[0-9a-f]{40,64} blob (\d+)$/.exec(out.toString('utf8', at, end))?.[1]);
@@ -70,7 +74,7 @@ export function planWinReceipt(git: Git, cat: GitInput, pr: PrInfo, p: Policy): 
   const w = winPolicy();
   const matches = (patterns: string[], path: string) => patterns.some(s => new Glob(s).match(path));
   const changed = pr.files.filter(f => matches(w.windows_paths, f) && !matches(w.exclude, f));
-  const files = new Set(git('ls-tree', '-rz', '--name-only', pr.head).split('\0'));
+  const files = new Map(git('ls-tree', '-rz', pr.head).split('\0').filter(Boolean).map(l => [l.slice(l.indexOf('\t') + 1), l.slice(0, l.indexOf('\t')).split(' ')[2]!]));
   const safe = (s: string) => /^[\w./-]+$/.test(s) && !s.includes('..');
   const tests = new Set<string>();
   const uncovered = new Set(changed);
@@ -89,11 +93,12 @@ export function planWinReceipt(git: Git, cat: GitInput, pr: PrInfo, p: Policy): 
   // Read the selected commit, including its scene registrations, never the HQ checkout.
   const holding = (needles: Iterable<string>, dirs: string[]) => git('grep', '-l', '-F', ...[...new Set(needles)].flatMap(n => ['-e', n]), pr.head, '--', ...dirs).split('\n').filter(Boolean);
   const pathOf = (hit: string) => hit.slice(pr.head.length + 1);
+  const idOf = (hit: string) => files.get(pathOf(hit));
   const imports = new Map<string, string[]>();
   if (modules.size && p.scene_worlds.length) {
     const hits = holding([...modules.keys()].map(m => posix.basename(m)), p.scene_worlds.map(w => inWorld('sim-world', w)))
       .filter(hit => { const file = pathOf(hit); return safe(file) && file.endsWith('.ts') && !file.endsWith('.test.ts'); });
-    for (const [hit, text] of readAll(cat, hits, p.git_buffer_bytes)) {
+    for (const [hit, text] of readAll(cat, hits, idOf, p.git_buffer_bytes)) {
       const file = pathOf(hit);
       const covered = scanner.scanImports(text)
         .filter(i => i.path.startsWith('.'))
@@ -103,7 +108,7 @@ export function planWinReceipt(git: Git, cat: GitInput, pr: PrInfo, p: Policy): 
     }
   }
   if (imports.size) {
-    const shards = readAll(cat, holding(imports.keys(), p.scene_worlds.map(w => inWorld('worlds/packs', w))).filter(hit => hit.endsWith('.yaml')), p.git_buffer_bytes);
+    const shards = readAll(cat, holding(imports.keys(), p.scene_worlds.map(w => inWorld('worlds/packs', w))).filter(hit => hit.endsWith('.yaml')), idOf, p.git_buffer_bytes);
     for (const world of p.scene_worlds) for (const [shard, text] of shards) {
       if (!pathOf(shard).startsWith(inWorld('worlds/packs', world))) continue;
       for (const s of parse(text).scenarios ?? []) {
@@ -121,6 +126,145 @@ export function planWinReceipt(git: Git, cat: GitInput, pr: PrInfo, p: Policy): 
   if (total > p.tests_per_pr_max) return { reason: 'over-cap:' + total };
   return { tests: [...tests], scenes: [...scenes.values()] };
 }
+
+type BatchObject = { type: string; data?: Buffer };
+function batchObjects(cat: GitInput, names: readonly string[]): BatchObject[] {
+  if (!names.length) return [];
+  const out = cat(names.join('\n') + '\n', 'cat-file', '--batch', '--buffer');
+  const objects: BatchObject[] = [];
+  let at = 0;
+  for (const _ of names) {
+    const end = out.indexOf(10, at);
+    if (end < 0) throw Error('source unreadable');
+    const header = out.toString('utf8', at, end);
+    if (header.endsWith(' missing')) { objects.push({ type: 'missing' }); at = end + 1; continue; }
+    const match = /^[0-9a-f]+ (\w+) (\d+)$/.exec(header);
+    if (!match) throw Error('source unreadable');
+    const size = Number(match[2]);
+    const start = end + 1, finish = start + size;
+    if (!Number.isSafeInteger(size) || finish >= out.length || out[finish] !== 10) throw Error('source unreadable');
+    objects.push({ type: match[1]!, data: out.subarray(start, finish) });
+    at = finish + 1;
+  }
+  return objects;
+}
+
+type TreeEntry = { mode: string; name: string; oid: string };
+function treeEntries(data: Buffer): TreeEntry[] {
+  const entries: TreeEntry[] = [];
+  let at = 0;
+  while (at < data.length) {
+    const space = data.indexOf(32, at), nul = data.indexOf(0, space + 1);
+    if (space < 0 || nul < 0 || nul + 21 > data.length) throw Error('source unreadable');
+    entries.push({ mode: data.toString('utf8', at, space), name: data.toString('utf8', space + 1, nul), oid: data.subarray(nul + 1, nul + 21).toString('hex') });
+    at = nul + 21;
+  }
+  return entries;
+}
+
+/** Plan all merged PRs from one object stream. A bad commit is isolated to its PR; the other plans remain usable. */
+export function planWinReceiptBatch(cat: GitInput, prs: readonly PrInfo[], p: Policy): Map<number, Plan | { reason: string }> {
+  const results = new Map<number, Plan | { reason: string }>();
+  // A failed shared read must not hide the results of the other objects.
+  const read = (names: readonly string[]): BatchObject[] => {
+    try { return batchObjects(cat, names); }
+    catch {
+      return names.map(name => {
+        try { return batchObjects(cat, [name])[0]!; }
+        catch { return { type: 'missing' }; }
+      });
+    }
+  };
+  const commits = read(prs.map(pr => pr.head + '^{commit}'));
+  const roots = new Map<number, string>();
+  const bad = new Set<number>();
+  for (const [i, object] of commits.entries()) {
+    const pr = prs[i]!;
+    if (object.type !== 'commit' || !object.data) { bad.add(pr.number); continue; }
+    const tree = /^tree ([0-9a-f]+)$/m.exec(object.data.toString('utf8'))?.[1];
+    if (!tree) bad.add(pr.number); else roots.set(pr.number, tree);
+  }
+  const trees = new Map<string, TreeEntry[] | null>();
+  let pending = [...new Set(roots.values())];
+  while (pending.length) {
+    const objects = read(pending);
+    const children: string[] = [];
+    for (const [i, object] of objects.entries()) {
+      const oid = pending[i]!;
+      if (object.type !== 'tree' || !object.data) { trees.set(oid, null); continue; }
+      try {
+        const entries = treeEntries(object.data);
+        trees.set(oid, entries);
+        children.push(...entries.filter(entry => entry.mode === '040000' || entry.mode === '40000').map(entry => entry.oid));
+      } catch { trees.set(oid, null); }
+    }
+    pending = [...new Set(children.filter(oid => !trees.has(oid)))];
+  }
+  const snapshots = new Map<number, { files: Map<string, string>; blobs: Map<string, string> }>();
+  const blobIds = new Set<string>();
+  const walk = (oid: string, prefix: string, files: Map<string, string>, seen: Set<string>): boolean => {
+    if (seen.has(oid)) return true;
+    const entries = trees.get(oid);
+    if (!entries) return false;
+    seen.add(oid);
+    for (const entry of entries) {
+      const path = prefix + entry.name;
+      if (entry.mode === '040000' || entry.mode === '40000') { if (!walk(entry.oid, path + '/', files, seen)) return false; }
+      else files.set(path, entry.oid);
+    }
+    seen.delete(oid);
+    return true;
+  };
+  for (const pr of prs) {
+    const files = new Map<string, string>();
+    if (bad.has(pr.number) || !walk(roots.get(pr.number)!, '', files, new Set())) { bad.add(pr.number); continue; }
+    const selected = new Set<string>();
+    for (const world of p.scene_worlds) {
+      const sim = 'src/ux-sim/sim-world/' + world + '/', pack = 'src/ux-sim/worlds/packs/' + world + '/';
+      for (const path of files.keys()) if (path.startsWith(sim) || path.startsWith(pack)) selected.add(path);
+    }
+    const selectedBlobs = new Map<string, string>();
+    for (const path of selected) { const oid = files.get(path)!; selectedBlobs.set(path, oid); blobIds.add(oid); }
+    snapshots.set(pr.number, { files, blobs: selectedBlobs });
+  }
+  const blobData = new Map<string, string>();
+  const blobIdsArray = [...blobIds];
+  for (const [i, object] of read(blobIdsArray).entries()) if (object.type === 'blob' && object.data) blobData.set(blobIdsArray[i]!, object.data.toString('utf8'));
+  for (const pr of prs) {
+    if (bad.has(pr.number)) { results.set(pr.number, { reason: 'source' }); continue; }
+    const snapshot = snapshots.get(pr.number)!;
+    if ([...snapshot.blobs.values()].some(oid => !blobData.has(oid))) { results.set(pr.number, { reason: 'source' }); continue; }
+    const textByPath = new Map([...snapshot.blobs].map(([path, oid]) => [path, blobData.get(oid)!]));
+    const inMemoryGit: Git = (...args) => {
+      if (args[0] === 'ls-tree') return [...snapshot.files].map(([path, oid]) => `100644 blob ${oid}\t${path}`).join('\0') + (snapshot.files.size ? '\0' : '');
+      if (args[0] !== 'grep') throw Error('source unreadable');
+      const marker = args.indexOf('--');
+      const terms: string[] = [];
+      for (let i = 0; i < marker; i++) if (args[i] === '-e' && args[i + 1]) terms.push(args[i + 1]!);
+      const dirs = args.slice(marker + 1);
+      return [...textByPath].filter(([path, text]) => dirs.some(dir => path.startsWith(dir)) && terms.some(term => text.includes(term)))
+        .map(([path]) => `${args[marker - 1]}:${path}`).join('\n');
+    };
+    const inMemoryCat: GitInput = (input) => Buffer.concat(input.trim().split('\n').filter(Boolean).map(oid => {
+      const text = blobData.get(oid);
+      if (text === undefined) return Buffer.from(`${oid} missing\n`);
+      const data = Buffer.from(text);
+      return Buffer.concat([Buffer.from(`${oid} blob ${data.length}\n`), data, Buffer.from('\n')]);
+    }));
+    try {
+      const plan = planWinReceipt(inMemoryGit, inMemoryCat, pr, p);
+      results.set(pr.number, plan);
+    } catch { results.set(pr.number, { reason: 'source' }); }
+  }
+  return results;
+}
+
+const isPlan = (x: unknown): x is Plan | { reason: string } => {
+  const v = x as { reason?: unknown; tests?: unknown; scenes?: unknown } | undefined;
+  return typeof v?.reason === 'string' || Array.isArray(v?.tests) && v.tests.every(t => typeof t === 'string') && Array.isArray(v.scenes) && v.scenes.every((s: Partial<Scene> | null) => typeof s?.ref === 'string' && typeof s.module === 'string');
+};
+/** This file and its two policies as they are read now: another build or another policy plans anew. */
+const planner = () => createHash('sha256').update(readFileSync(new URL(import.meta.url))).digest('hex');
 
 export function parseEvidence(raw: string, tests: boolean, scenes: number) {
   try {
@@ -280,12 +424,14 @@ export function pendingWindows(root: string, pr?: number) {
   return pending;
 }
 
-function readRunnerJournal(journal: string) {
+/** The attempts so far. `waits` gets the pull requests whose last row says that no machine was there: that is no attempt. */
+function readRunnerJournal(journal: string, waits = new Set<string>()) {
   const previous = new Map<string, Row>();
   if (existsSync(journal)) for (const line of readFileSync(journal, 'utf8').split('\n').filter(Boolean)) {
     const row: Row = JSON.parse(line);
-    if (row.reason === 'no-host') continue;
     const key = row.pr + '/' + row.head;
+    if (row.reason === 'no-host') { waits.add(key); continue; }
+    waits.delete(key);
     row.attempt = (previous.get(key)?.attempt ?? 0) + 1;
     previous.set(key, row);
   }
@@ -295,6 +441,17 @@ function readRunnerJournal(journal: string) {
 function isJournalSettledOrWaiting(last: Row | undefined, nowMs: number, p: Policy) {
   return !!last && (Boolean(last.handoff) || last.reason === 'pass' || last.reason === 'fail' ||
     nowMs - Date.parse(last.at) < p.backoff_sec * 1000);
+}
+
+/** WAITING-IS-NO-ATTEMPT (12-29: 16,574 such rows for 468 pull requests, one for each at every run). One row when the waiting begins, with
+ *  the attempts made so far: it spends none and hands nothing over. The row of the next real attempt ends it. */
+function noteWaiting(journal: string, waits: Set<string>, previous: ReadonlyMap<string, Row>, pr: Pick<PrInfo, 'number' | 'head'>, atMs: number) {
+  const key = pr.number + '/' + pr.head;
+  if (waits.has(key)) return;
+  const row: Row = { at: new Date(atMs).toISOString(), pr: pr.number, head: pr.head, attempt: previous.get(key)?.attempt ?? 0, reason: 'no-host' };
+  // ps1-encoding: not-ps1 runner journal JSON lines
+  appendFileSync(journal, JSON.stringify(row) + '\n', { mode: 0o600 });
+  waits.add(key);
 }
 
 function deliverRunnerHandoff(root: string, row: Row, p: Policy) {
@@ -416,7 +573,7 @@ function isCarrierIncidentReason(reason: string) {
     reason !== 'vm-busy' && reason !== 'x64-wait' && !reason.startsWith('uncovered:') && !reason.startsWith('over-cap:');
 }
 
-async function execute(o: Input, pr: PrInfo, p: Policy, recheck = false): Promise<Outcome> {
+async function execute(o: Input, pr: PrInfo, p: Policy, recheck = false, prepared?: Plan | { reason: string }): Promise<Outcome> {
   let hostTarget: { kind: 'ssh' | 'prl'; host: string } | undefined;
   const runTarget = async (): Promise<Outcome> => {
   let reason = 'no-host';
@@ -432,12 +589,18 @@ async function execute(o: Input, pr: PrInfo, p: Policy, recheck = false): Promis
   };
   try {
     reason = 'source';
-    const { git, cat } = planGit(o.repo, p.git_buffer_bytes, remaining, () => { reason = 'timeout'; });
-    if (recheck) {
-      try { git('cat-file', '-e', pr.head + '^{commit}'); }
-      catch { git('fetch', '--no-tags', 'origin', 'refs/pull/' + pr.number + '/head'); }
-    }
-    const planned = planWinReceipt(git, cat, pr, p);
+    let git: Git = () => { throw Error('source'); };
+    let cat: GitInput = () => { throw Error('source'); };
+    const planned = prepared ?? (() => {
+      const source = planGit(o.repo, p.git_buffer_bytes, remaining, () => { reason = 'timeout'; });
+      git = source.git;
+      cat = source.cat;
+      if (recheck) {
+        try { git('cat-file', '-e', pr.head + '^{commit}'); }
+        catch { git('fetch', '--no-tags', 'origin', 'refs/pull/' + pr.number + '/head'); }
+      }
+      return planOnce(o.root, [planner(), winPolicy(), p, pr.head, pr.files], isPlan, () => planWinReceipt(git, cat, pr, p));
+    })();
     if ('reason' in planned) return { ...planned, handoff: p.handoff.ko };
     const work: Plan = planned;   // a plain Plan: the nested run() closure does not keep the narrowing
     if (!work.tests.length && !work.scenes.length) return { reason: 'no-tests' };
@@ -445,6 +608,11 @@ async function execute(o: Input, pr: PrInfo, p: Policy, recheck = false): Promis
     if ('reason' in target) return { reason: target.reason };
     hostTarget = target;
     const host = target.host;
+    if (prepared) {
+      const source = planGit(o.repo, p.git_buffer_bytes, remaining, () => { reason = 'timeout'; });
+      git = source.git;
+      cat = source.cat;
+    }
     const remote: Remote = o.remote ?? ((cmd, args, timeout) => spawnSync(cmd, args, { encoding: 'utf8', timeout }));
     function call(cmd: 'ssh' | 'scp', args: string[], ms = remaining()) {
       reason = cmd;
@@ -592,7 +760,7 @@ async function execute(o: Input, pr: PrInfo, p: Policy, recheck = false): Promis
                 Copy-Item -LiteralPath (Join-Path '${guestDir}' $f) -Destination '${dir}' }`);
             },
           });
-        });
+        }, undefined, undefined, sh);
         // E1: no restore = no receipt, whatever the guest said · OP gets the VM state.
         if (!out.restore.ok) return { reason: 'prl-restore', restore: out.restore.state, handoff: p.handoff.ko, arch: target.arch ?? undefined };
         if (!('value' in out)) throw Error(reason);
@@ -635,7 +803,38 @@ export async function measureWindows(o: Input, items: import('./machine-bundles.
   try {
     const p = runnerPolicy();
     const journal = runnerJournal(o.root);
-    const previous = readRunnerJournal(journal);
+    const waits = new Set<string>(), previous = readRunnerJournal(journal, waits);
+    const facts = (pr: PrInfo) => [planner(), winPolicy(), p, pr.head, pr.files];
+    let prepared: Map<number, Plan | { reason: string }> | undefined;
+    const prepare = () => {
+      const plans = new Map<number, Plan | { reason: string }>();
+      const missing: PrInfo[] = [];
+      for (const item of items) {
+        const pr: PrInfo = { ...item, files: [...item.files], state: 'MERGED', draft: false, base: '', author: '' };
+        if (o.store.inspect(pr) !== 'missing' || isJournalSettledOrWaiting(previous.get(pr.number + '/' + pr.head), now(), p)) continue;
+        const kept = cachedPlan(o.root, facts(pr), isPlan);
+        if (kept) plans.set(pr.number, kept); else missing.push(pr);
+      }
+      if (missing.length) {
+        let reason = 'source';
+        try {
+          const deadline = Date.now() + p.timeout_sec * 1000;
+          const source = planGit(o.repo, p.git_buffer_bytes, () => {
+            const ms = deadline - Date.now();
+            if (ms <= 0) { reason = 'timeout'; throw Error(reason); }
+            return ms;
+          }, () => { reason = 'timeout'; });
+          const batch = planWinReceiptBatch(source.cat, missing, p);
+          for (const pr of missing) {
+            const plan = batch.get(pr.number) ?? { reason: 'source' };
+            plans.set(pr.number, 'reason' in plan && plan.reason === 'source' ? plan : planOnce(o.root, facts(pr), isPlan, () => plan));
+          }
+        } catch {
+          for (const pr of missing) plans.set(pr.number, { reason });
+        }
+      }
+      return plans;
+    };
     for (const item of items) {
       const pr: PrInfo = { ...item, files: [...item.files], state: 'MERGED', draft: false, base: '', author: '' };
       const prior = o.store.inspect(pr);
@@ -644,13 +843,16 @@ export async function measureWindows(o: Input, items: import('./machine-bundles.
         const last = previous.get(pr.number + '/' + pr.head);
         if (last) deliverRunnerHandoff(o.root, last, p);
         if (isJournalSettledOrWaiting(last, now(), p)) continue;
-        const outcome = await execute(o, pr, p);
+        prepared ??= prepare();
+        const outcome = await execute(o, pr, p, false, prepared.get(pr.number) ?? { reason: 'source' });
         // Reservations suppressed by another receipt do not spend an attempt, just as in runOnce.
         if (outcome.reason === 'suppressed') continue;
         // Waits spend no attempt, no backoff and never hand off.
         if (outcome.reason === 'vm-busy') break;
         if (outcome.reason === 'x64-wait') continue;
+        if (outcome.reason === 'no-host') { noteWaiting(journal, waits, previous, pr, now()); continue; }
         appendJournalRow(o.root, journal, previous, pr, now(), outcome, p);
+        waits.delete(pr.number + '/' + pr.head);
         reason = outcome.reason;
       } else reason = prior.replace('receipt-', '');
       if (reason === 'pass' || reason === 'fail') results[item.key] = reason;
@@ -662,7 +864,11 @@ export async function measureWindows(o: Input, items: import('./machine-bundles.
 /** Explicit post-land entry: validate the whole request before measuring any PR. */
 export async function runMerged(o: Input, prs: PrInfo[]) {
   if (!prs.length || prs.some(pr => !Number.isSafeInteger(pr.number) || pr.number <= 0 || pr.state !== 'MERGED' || pr.crossRepo || !SHA40.test(pr.head))) throw Error('Expected merged same-repository PRs');
+  const policy = runnerPolicy();
+  const timeout = () => policy.timeout_sec * 1000;
+  const source = planGit(o.repo, policy.git_buffer_bytes, timeout, () => undefined);
+  const planned = planWinReceiptBatch(source.cat, prs, policy);
   const results = [];
-  for (const pr of prs) results.push({ pr: pr.number, head: pr.head, ...await execute(o, pr, runnerPolicy(), true) });
+  for (const pr of prs) results.push({ pr: pr.number, head: pr.head, ...await execute(o, pr, policy, true, planned.get(pr.number) ?? { reason: 'source' }) });
   return results;
 }

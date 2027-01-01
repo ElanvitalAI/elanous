@@ -7,7 +7,7 @@ test('ready start cards ask for a folder without starting work, including after 
   let starts = 0, picks = 0;
   let view!: ReturnType<typeof create>;
   await act(async () => { view = create(<DesignHomeView lang="en" boards={[]} reason="no-repository" onCard={() => starts++} onOpenFolder={() => picks++} />); });
-  for (const id of ['canvas', 'board', 'clone', 'copy']) {
+  for (const id of ['canvas', 'clone', 'copy']) {
     const button = view.root.findByProps({ 'data-el': `design.home.start.${id}` });
     expect(button.props.disabled).toBe(false);
     await act(async () => button.props.onClick());

@@ -14,6 +14,7 @@
 
 import { useEffect, useState } from 'react';
 import { CheckCircle2, AlertCircle, Loader2, X } from 'lucide-react';
+import { fingerNeeded } from '@/lib/finger-needed';
 import { useApproveRun, useRejectRun } from '@/nexus/hooks/use-workflows';
 
 export interface ApprovalModalProps {
@@ -47,7 +48,8 @@ export function ApprovalModal({ runId, message, onDismiss, onResolved }: Approva
     try {
       await approve.mutateAsync({ runId, response: response.trim() ? response : undefined });
       onResolved?.('approved');
-    } catch {
+    } catch (cause) {
+      fingerNeeded(cause);
       // mutation surfaces error inline via approve.error
     }
   };
@@ -93,12 +95,12 @@ export function ApprovalModal({ runId, message, onDismiss, onResolved }: Approva
         </header>
 
         <div className="space-y-2 px-4 py-3">
-          <div className="text-[10px] uppercase tracking-wide text-text-tertiary">
+          <div className="text-[11px] uppercase tracking-wide text-text-tertiary">
             run · <span className="font-mono">{runId.slice(0, 28)}</span>
           </div>
           <p className="whitespace-pre-wrap text-[13px] leading-snug">{message}</p>
 
-          <label className="block pt-2 text-[10px] uppercase tracking-wide text-text-tertiary">
+          <label className="block pt-2 text-[11px] uppercase tracking-wide text-text-tertiary">
             Response (optional · captured into <code className="font-mono">$node.output</code> when capture_response: true)
           </label>
           <textarea
@@ -110,7 +112,7 @@ export function ApprovalModal({ runId, message, onDismiss, onResolved }: Approva
             className="w-full resize-none rounded-md border border-border bg-surface-elevated px-2 py-1.5 font-mono text-[11px] focus:outline-none focus:ring-1 focus:ring-primary disabled:opacity-50"
           />
 
-          {(approve.error || reject.error) && (
+          {(approve.error || reject.error) && !approve.error?.message.includes('finger-needed') && (
             <p className="text-[11px] text-error">
               {(approve.error ?? reject.error) instanceof Error
                 ? (approve.error ?? reject.error)!.message

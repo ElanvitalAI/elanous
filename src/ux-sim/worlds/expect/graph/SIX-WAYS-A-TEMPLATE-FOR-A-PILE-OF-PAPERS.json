@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/SIX-WAYS-A-TEMPLATE-FOR-A-PILE-OF-PAPERS": {
+      "expect": "green",
+      "greenSince": "SIX-WAYS-A-TEMPLATE-FOR-A-PILE-OF-PAPERS",
+      "reason": "The shipped picker exposes 서류 더미를 한 표로 with call: union:map-reduce@^1, turns 12 made-up offers (one empty/unreadable) into 12 rows with 4 columns, source locations, 적혀 있지 않음 for missing values, and urgent rows sorted on top."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-C728BD950DEB23A9F710-6725-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Busy server holds are classified as capacity waits and notify the server owner without a false repair."
+    }
+  }
+}

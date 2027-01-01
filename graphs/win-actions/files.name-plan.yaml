@@ -1,0 +1,10 @@
+id: files.name-plan
+title: Ask before sending PDF text to the chosen model, then preview content-verified names
+kind: read
+input:
+  type: object
+  required: [path]
+  properties:
+    path: { type: string }
+run:
+  ts: src/win-actions/files-name.ts

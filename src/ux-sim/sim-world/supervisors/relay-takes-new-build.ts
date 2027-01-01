@@ -1,5 +1,5 @@
 import { strictEqual, ok } from 'node:assert';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { residentOps, writeCurrentGen } from '../../../llm/brain-relay/resident.js';
 import { makeHqRelayProvider } from '../../../llm/brain-relay/client.js';
@@ -27,7 +27,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ops.check(); strictEqual(alerts.length, 1, 'overdue build must alert at 30 minutes');
     ops.check(); strictEqual(alerts.length, 1, 'repeated observations must not duplicate alert');
     const pack = join(dir, 'pack'); makePack(pack, 4);
-    const script = writeChildScript(dir), port = await freePort(), env = makeEnv(dir, pack);
+    // A login of its own: with a ban in force somewhere, a login that nobody can name is refused, and the real one of this computer is not asked.
+    writeFileSync(join(dir, '.claude.json'), JSON.stringify({ oauthAccount: { accountUuid: `synthetic-${ctx.seed}` } }));
+    const script = writeChildScript(dir), port = await freePort(), env = { ...makeEnv(dir, pack), HOME: dir };
     try {
       writeCurrentGen(join(dir, 'brain-relay'), 1);
       const old = await spawnRelay(env, script, { port, gen: 1 });

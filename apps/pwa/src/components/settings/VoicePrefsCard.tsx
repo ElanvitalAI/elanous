@@ -25,6 +25,8 @@ import {
   type VoicePrefs,
 } from '@/lib/voice-prefs';
 import { debugLog } from '@/lib/debug';
+import { useWords } from '@/lib/screen-words';
+import { SettingsCard } from './SettingsCard';
 
 const SLIDER_STEP = 0.1;
 
@@ -35,14 +37,15 @@ function multiplierLabel(value: number): string {
 }
 
 function multiplierHint(value: number): string {
-  if (value <= 1.2) return '거의 ducking 없음 — 자기-에코 false-fire 가능';
-  if (value <= 1.7) return '약한 ducking — 강한 AEC 환경 + 빠른 cut-in';
-  if (value <= 2.5) return '기본값 — 대부분 환경에서 균형';
-  if (value <= 3.5) return '강한 ducking — 시끄러운 환경 / 민감한 마이크';
-  return '매우 강한 ducking — 자기-에코가 심한 환경';
+  if (value <= 1.2) return 'Listens almost all the time. It may hear its own voice.';
+  if (value <= 1.7) return 'Easy to interrupt. Best with headphones.';
+  if (value <= 2.5) return 'Right for most rooms.';
+  if (value <= 3.5) return 'Speak louder to interrupt. For noisy rooms or a sensitive microphone.';
+  return 'Speak loudly to interrupt. For rooms with a strong echo.';
 }
 
 export function VoicePrefsCard(): React.ReactNode {
+  const t = useWords();
   const [prefs, setPrefs] = useState<VoicePrefs>(loadVoicePrefs);
 
   useEffect(() => {
@@ -63,65 +66,38 @@ export function VoicePrefsCard(): React.ReactNode {
   const isDefault = prefs.speakingThresholdMultiplier === DEFAULT_VOICE_PREFS.speakingThresholdMultiplier;
 
   return (
-    <section
+    <SettingsCard
       data-testid="voice-prefs-card"
-      className="rounded border border-border/60 bg-card/40 p-4 shadow-sm"
-    >
-      <header className="mb-2">
-        <h3 className="text-sm font-semibold">🎙️ Voice barge-in 튜닝</h3>
-        <p className="text-xs text-muted-foreground">
-          BI-2 ducking 강도 — TTS 재생 중 자기-에코 false-fire 를 막는 RMS multiplier.
-          변경은 voice toggle off → on 또는 새로고침 시 적용.
-        </p>
-      </header>
-
-      <div className="space-y-3">
-        <div className="rounded-md border border-input bg-background px-3 py-2">
-          <div className="mb-1 flex items-center justify-between text-xs">
-            <span className="font-medium">speaking threshold multiplier</span>
-            <span
-              className="rounded bg-muted px-2 py-0.5 font-mono text-[11px]"
-              data-testid="voice-prefs-multiplier-value"
-            >
-              {multiplierLabel(prefs.speakingThresholdMultiplier)}
-            </span>
-          </div>
-          <input
-            type="range"
-            min={SPEAKING_MULTIPLIER_MIN}
-            max={SPEAKING_MULTIPLIER_MAX}
-            step={SLIDER_STEP}
-            value={prefs.speakingThresholdMultiplier}
-            onChange={(e) => update({ speakingThresholdMultiplier: Number(e.target.value) })}
-            data-testid="voice-prefs-multiplier-slider"
-            aria-label="Speaking threshold multiplier"
-            aria-valuemin={SPEAKING_MULTIPLIER_MIN}
-            aria-valuemax={SPEAKING_MULTIPLIER_MAX}
-            aria-valuenow={prefs.speakingThresholdMultiplier}
-            className="w-full"
-          />
-          <p
-            className="mt-1 text-[11px] text-muted-foreground"
-            data-testid="voice-prefs-hint"
-          >
-            {multiplierHint(prefs.speakingThresholdMultiplier)}
-          </p>
-        </div>
-      </div>
-
-      <div className="mt-3">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={onReset}
-          disabled={isDefault}
-          className="text-xs text-muted-foreground"
-          data-testid="voice-prefs-reset"
-        >
-          기본값으로 리셋 ({DEFAULT_VOICE_PREFS.speakingThresholdMultiplier.toFixed(1)}×)
+      title={t('Interrupting while it speaks')}
+      lead={t('How loud you must be to interrupt a spoken answer. Used the next time you switch voice on.')}
+      actions={(
+        <Button type="button" variant="ghost" onClick={onReset} disabled={isDefault} data-testid="voice-prefs-reset">
+          {t('Reset')}
         </Button>
+      )}
+    >
+      <div className="flex items-center gap-3">
+        <input
+          type="range"
+          min={SPEAKING_MULTIPLIER_MIN}
+          max={SPEAKING_MULTIPLIER_MAX}
+          step={SLIDER_STEP}
+          value={prefs.speakingThresholdMultiplier}
+          onChange={(e) => update({ speakingThresholdMultiplier: Number(e.target.value) })}
+          data-testid="voice-prefs-multiplier-slider"
+          aria-label={t('Interrupting while it speaks')}
+          aria-valuemin={SPEAKING_MULTIPLIER_MIN}
+          aria-valuemax={SPEAKING_MULTIPLIER_MAX}
+          aria-valuenow={prefs.speakingThresholdMultiplier}
+          className="min-w-0 flex-1"
+        />
+        <span className="w-12 shrink-0 text-right text-sm tabular-nums" data-testid="voice-prefs-multiplier-value">
+          {multiplierLabel(prefs.speakingThresholdMultiplier)}
+        </span>
       </div>
-    </section>
+      <p className="text-xs text-muted-foreground" data-testid="voice-prefs-hint">
+        {t(multiplierHint(prefs.speakingThresholdMultiplier))}
+      </p>
+    </SettingsCard>
   );
 }

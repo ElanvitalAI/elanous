@@ -217,7 +217,8 @@ export function routeWorkerRegistry(
     const worker = store.getWorker(workerParams.id!);
     return worker
       ? { status: 200, body: worker }
-      : { status: 404, body: { error: 'not found', id: workerParams.id } };
+      : store.settling() ? { status: 503, body: { error: 'cannot tell: the worker list was begun anew a short while ago', id: workerParams.id } }
+        : { status: 404, body: { error: 'not found', id: workerParams.id } };
   }
   if (method === 'POST' && path === WORKER_REGISTRY_ROUTES.registerWorker) {
     const body = objectBody(request.body);

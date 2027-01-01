@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-OWN-RETIRE-IS-NOT-A-RECLAIM": {
+      "expect": "green",
+      "greenSince": "SCENE-AUTHOR-AE2B137580A62F6D95CE4401",
+      "reason": "Our own retirements (including tailnetDeletePending and instance-terminated-by-user) write no spot-preempt notice and record no cloud preemption, while real cloud terminations still do."
+    }
+  }
+}

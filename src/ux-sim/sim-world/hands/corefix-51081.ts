@@ -23,7 +23,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         const before = failures(root).find(r => r.id === early.id)!;
         check('E1', 'duplicate failure id and merged count', [early.id, 2, 1], [duplicate.id, before.count, failures(root).filter(r => r.ref === 'supply-refill').length]);
         check('U1', 'initial real handoff recipient and owner', ['BRD', 'SUPPLY', 'SUPPLY'], [first?.to, before.handoffTo, before.owner]);
-        await closeFailure(early.id, 'test green early repair', root, now + 3);
+        await closeFailure(early.id, 'PR merged #42', root, now + 3);
         const closed = failures(root).find(r => r.id === early.id)!;
         for (const part of ['C1', 'E1', 'U1']) {
           check(part, 'closed handoff owner and decision', [before.handoffTo, before.owner, before.decision], [closed.handoffTo, closed.owner, closed.decision]);
@@ -38,7 +38,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         for (const part of ['C1', 'E1', 'U1']) {
           check(part, 'unanswered open handoff sends exactly one fallback', ['COS', 'COS', 'COS', 2, null], [fallback?.to, rerouted.handoffTo, rerouted.owner, rerouted.handoffAttempt, store.findByProvenanceKey(`failure:${later.id}:handoff:3`)]);
         }
-        await closeFailure(later.id, 'test green fallback repair', root, now + 30 * 60_000 + 20);
+        await closeFailure(later.id, 'PR merged #42', root, now + 30 * 60_000 + 20);
         check('E1', 'fallback repair closes same failure and completes mail', ['closed', 'done'], [failures(root).find(r => r.id === later.id)?.status, fallback && store.explicitAck('COS', fallback.id)]);
       } finally { store.close(); }
     } catch (error) {

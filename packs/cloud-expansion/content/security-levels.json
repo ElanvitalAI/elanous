@@ -1,0 +1,26 @@
+{
+  "type": "document",
+  "id": "security-levels",
+  "vendor": "gcp",
+  "title": "보안 단계 고르기",
+  "source": "https://docs.cloud.google.com/architecture/framework/security",
+  "sources": [
+    {
+      "url": "https://docs.cloud.google.com/architecture/framework/security",
+      "read": "2026-12-29T19:00:50Z"
+    },
+    {
+      "url": "https://docs.cloud.google.com/iam/docs/using-iam-securely",
+      "read": "2026-12-29T18:59:29Z"
+    },
+    {
+      "url": "https://docs.cloud.google.com/kms/docs/cmek",
+      "read": "2026-12-29T19:03:08Z"
+    },
+    {
+      "url": "https://docs.cloud.google.com/iap/docs/concepts-overview",
+      "read": "2026-12-29T18:54:33Z"
+    }
+  ],
+  "body": "필요: 앱이 다루는 자료에 맞는 만큼만 지킨다.\n내 컴퓨터: 컴퓨터 암호화, 연결 주소의 로그인, 금고, 백업. 대부분의 개인 앱은 여기서 끝난다.\nGoogle Cloud: 기본: 앱마다 자기 신분, 필요한 권한만, 비밀은 Secret Manager, 데이터베이스는 사설 주소. 높음: 앞의 막기 규칙, 관리 활동 기록 따로 보관, 직접 관리하는 암호 열쇠, 서비스 둘레 막기.\n고르는 기준: 자료의 종류로 고른다: 공개 자료, 개인 정보, 건강·돈·아이의 정보, 계약이나 법이 정한 자료. 요구 문서가 있으면 그 문서가 먼저다.\n비용을 움직이는 것: 막기 규칙과 부하 분산기의 고정 값, 기록 보관, 관리하는 사람의 시간.\n자주 틀리는 것: 클라우드에 두면 안전이 저절로 된다고 본다(맡는 몫이 나뉜다). 넓은 기본 역할을 준다. 필요 없는 높은 단계를 넣어 아무도 관리하지 않는다.\n되돌아오기: 권한과 신분을 끄고, 직접 관리한 암호 열쇠는 자료를 내보낸 뒤에 없앤다.\n결정과 반증: 인증을 받아야 하는 설계는 이 카드로 «통과»라고 말하지 않는다. 요구 항목을 확인하는 별도 검토가 필요하다."
+}

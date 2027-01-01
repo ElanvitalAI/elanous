@@ -1,0 +1,13 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: COORD-REQUEST-UNUSABLE-LIST-ASKS-AGAIN, module: src/ux-sim/sim-world/supervisors/COORD-REQUEST-UNUSABLE-LIST-ASKS-AGAIN.ts }
+fixture:
+  seed: 1
+  version: '9.9.9'
+  order: order.tsv
+  open: 48201
+  listed: 48202
+  merged: 48203
+  head: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  snapshotVersion: 1

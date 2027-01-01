@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-D0C91743-19908-1-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "The gate network deficit is named and the implementation remains harvestable."
+    },
+    "supervisors/GOAL-LAND-REPAIR-64990-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "The network deficit remains harvestable alongside the existing generic deficit classification."
+    }
+  }
+}

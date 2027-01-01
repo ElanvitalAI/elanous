@@ -11,7 +11,8 @@
  * is in the turn's live pool; otherwise nothing is forced and the ordinary pool is untouched.
  */
 import type { LLMToolSpec } from '../../llm/tool-spec.js';
-import { scheduleAskInChat, scheduleLineWords } from '../../domains/schedule-line.js';
+import { talkTrimPolicy, trimAsk } from '../../video-pipeline/recipes/talk-trim-plan.js';
+import { remindsAsk, scheduleAskInChat, scheduleLineWords } from '../../domains/schedule-line.js';
 import { APP_BUILD_PLUGIN_ID, APP_BUILD_TOOL_NAME, classifyAppBuildIntent } from './app-build-autofill.js';
 
 /** force = expose and make it the named first tool · expose = only put it in the pool (model still decides). */
@@ -74,11 +75,15 @@ export function appBuildRouteMode(line: string): TurnRoutePinMode | undefined {
 
 export const TURN_ROUTE_PINS: readonly TurnRoutePin[] = [
   { pluginId: APP_BUILD_PLUGIN_ID, toolName: APP_BUILD_TOOL_NAME, reason: 'app-build-intent', mode: appBuildRouteMode },
+  // «매주 월요일 아침에 쓰레기 버리라고 해 줘» is no work for an AI: it was asked «when?» for an Automation. Before the schedule pin, which takes the same words.
+  { toolName: 'remind_me', reason: 'remind-ask', staysOrdinary: true, personOnly: true, mode: (line) => (remindsAsk(line) ? 'expose' : undefined), note: () => scheduleLineWords().remind },
+  // MOTION-TRIMS-TALK-BY-WORDS — «이 영상에서 군더더기 말을 빼고 자막을 넣어 줘»: work on a file of the person, no research.
+  { toolName: 'film_trim', reason: 'film-trim-ask', staysOrdinary: true, personOnly: true, mode: (line) => (trimAsk(line) ? 'expose' : undefined), note: () => talkTrimPolicy.line.note.ko },
   // CHAT-SCHEDULE-LINE-ROAD — «매주 월요일 9시에 …» was answered as web research, without the schedule tool.
   {
     toolName: 'propose_schedule', reason: 'schedule-ask', staysOrdinary: true, personOnly: true,
     mode: (line, before) => { const ask = scheduleAskInChat(line, before); return ask === 'set' ? 'force' : ask === 'when' ? 'expose' : undefined; },
-    note: (mode) => (mode === 'force' ? scheduleLineWords().propose : scheduleLineWords().ask_when),
+    note: (mode) => (mode === 'force' ? `${scheduleLineWords().propose} Keep all requested work in the automation, including work that precedes a reminder.` : scheduleLineWords().ask_when),
   },
 ];
 

@@ -2,7 +2,7 @@ import { RELEASE_CUT_NODE_IDS } from '../../scripts/release-loop/release-node-id
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { prodInstanceRoot } from '../instance/resolve.js';
+import { isOperatingHouse } from '../instance/resolve.js';
 import { join } from 'node:path';
 import { lastJsonObject } from './runner-primitives.js';
 import type { GraphRunState } from './runner-types.js';
@@ -98,7 +98,7 @@ export function validateReleaseKnownIssueWaiverApproval(
 export function assertReleaseKnownIssueWaiverApproval(state: GraphRunState, root: string, allowRecordedDecision = false): void {
   // Isolated --test universes may carry fixture evidence under their own root.
   // The live instance reads the pinned JUD adjudication from the HQ seat state.
-  const evidenceRoot = root === prodInstanceRoot()
+  const evidenceRoot = isOperatingHouse(root)
     ? join(homedir(), 'elanous-hq', 'seat-state') : join(root, 'seat-state');
   const document = readFileSync(join(evidenceRoot, T6_WAIVER_DOCUMENT));
   const doc = JSON.parse(document.toString()) as { unmeasuredShards: string[] };

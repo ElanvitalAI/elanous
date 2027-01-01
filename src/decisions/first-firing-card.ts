@@ -28,7 +28,7 @@ export async function askFirstFiringByCard(root: string, card: FirstFiringCard, 
     category: 'scope',
     scqa: { s: card.situation.slice(0, 220), c: card.why.slice(0, 220) },
     options: [{ key: 'a', label: '허용', consequence: '이 짝(트리거·대상·위험 등급)을 허용 — 다음 발화부터 돈다' },
-      { key: 'b', label: '거절', consequence: '실행하지 않는다 — 대상이나 위험 등급이 바뀌면 다시 묻는다' }],
+      { key: 'b', label: '거절', consequence: '실행하지 않는다 — 대상이나 위험 등급이 바뀌면 다시 묻는다', refuses: true }],
     recommendation: { skipped: true, reason: '사람 판단' }, raisedBy: { agent: card.raisedBy }, refs: [card.ref],
   });
   debug.log('trigger.first-firing', 'card-raised', { ref: card.ref, decisionId: entry.id });

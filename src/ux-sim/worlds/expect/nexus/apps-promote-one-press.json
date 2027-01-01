@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-PROMOTE-ONE-PRESS": {
+      "expect": "green",
+      "reason": "Partial: promotion records the checked source revision, rejection preserves it, and simultaneous or repeated requests write one promotion under the real source lock; the card and visitor workflow remain unimplemented.",
+      "greenSince": "2026-12-29 APPS-PROMOTE-ONE-PRESS"
+    }
+  }
+}

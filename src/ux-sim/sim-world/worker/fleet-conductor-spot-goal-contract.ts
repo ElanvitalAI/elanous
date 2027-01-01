@@ -74,7 +74,7 @@ const EXPECTED: SpotGoalContractResult = {
 };
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT',
+  id: 'FLEET-CONDUCTOR-SPOT-GOAL-CONTRACT-WORKER',
   title: 'A contracted cell reaches a spot as a goal the launch lint accepts · a contractless cell is skipped',
   async run(ctx): Promise<SimWorldScenarioOutcome> {
     const got = await runSpotGoalContractScene(ctx.universeRoot);

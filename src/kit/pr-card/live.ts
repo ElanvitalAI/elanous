@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { parse } from 'yaml';
-import { effectiveInstanceRoot, prodInstanceRoot } from '../../instance/resolve.js';
+import { effectiveInstanceRoot, isOperatingHouse } from '../../instance/resolve.js';
 import { logDiagnostic } from '../../mss/logging/diagnostic-sink.js';
 import { receiptLedgerPath } from '../receipt/ledger-policy.js';
 import { foldCard, type CardPolicy, type CardRow, type Part } from './index.js';
@@ -47,7 +47,7 @@ export function readPrCard(pr: number, options: { root?: string; expand?: true |
   const root = resolve(options.root ?? effectiveInstanceRoot());
   const policy = parse(readFileSync(policyFile, 'utf8')) as CardPolicy & { sources: Sources; live_seat_root: string; metadata_chars: number };
   const bounded = (v: unknown) => string(v)?.slice(0, policy.metadata_chars);
-  const live = root === prodInstanceRoot();
+  const live = isOperatingHouse(root);
   const seat = live ? resolve(process.env.ELANOUS_SEAT_STATE || join(homedir(), policy.live_seat_root)) : root;
   const green = live && process.env.ELANOUS_PREGATE_GREEN_DIR ? resolve(process.env.ELANOUS_PREGATE_GREEN_DIR) : join(seat, policy.sources.green);
   const rows: CardRow[] = [];

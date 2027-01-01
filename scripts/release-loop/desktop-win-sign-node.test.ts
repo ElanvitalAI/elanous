@@ -17,6 +17,7 @@ import { fixtureFeedKey } from './desktop-win-feed-key.fixture.js';
 import type { GraphContext } from './node-verdict.js';
 import {
   buildRemoteCleanupCommand,
+  buildRemoteServiceStartCommand,
   buildRemoteResumeCommand,
   buildRemoteExtractCommand,
   buildRemotePreflightCommand,
@@ -34,6 +35,7 @@ import {
   parsePreflightReport,
   parseSecretEnvExports,
   resolveDesktopUploadPlan,
+  readServiceTrial,
   runDesktopWinSign,
   selectWindowsSigningHost,
   sshArgs,
@@ -41,6 +43,7 @@ import {
   windowsSignPolicy,
   type WinSignCommandRunner,
 } from './desktop-win-sign-node.js';
+import { readGraphFile } from '../../src/graph-v2/graph-document.js';
 
 test('win32 long TEMP keeps signing scratch below MAX_PATH outside the nested universe', () => {
   const temp = win32.join('C:/Users', 'u'.repeat(80), 'AppData/Local/Temp');
@@ -228,6 +231,21 @@ function collectAllTextUnder(dir: string): string {
 }
 
 describe('DESKTOP-WIN-SIGN-RAIL policy, graph schema, and helpers', () => {
+  test('service start builds and smokes the packaged Windows service', () => {
+    const command = buildRemoteServiceStartCommand('C:\\sign\\run', 'elanous.tgz');
+    expect(command).toContain('scripts/release-loop/win-service-trial.ts');
+    expect(command).not.toContain('buildTree'); // built for a Mac: its tar call is longer than Windows allows (1 January)
+    expect(command).toContain('elanous.tgz');
+    expect(command).not.toContain('first-window');
+  });
+  test('only «prepared, and it did not answer» is a word about the service; everything else names its error and holds nothing', () => {
+    const line = (row: object) => `680 packages installed\r\n${JSON.stringify({ event: 'windows.service.trial', ...row })}\r\n`;
+    expect(readServiceTrial({ status: 0, stdout: line({ prepared: true, ok: true }), stderr: '' })).toEqual({ prepared: true, ok: true, reason: '' });
+    expect(readServiceTrial({ status: 1, stdout: line({ prepared: true, ok: false, reason: 'ended' }), stderr: 'x' })).toEqual({ prepared: true, ok: false, reason: 'ended' });
+    expect(readServiceTrial({ status: 1, stdout: line({ prepared: false, ok: true, reason: 'no room' }), stderr: '' })).toEqual({ prepared: false, ok: false, reason: 'no room' });
+    const cut = readServiceTrial({ status: null, stdout: 'installed elanous with binaries\n'.repeat(60), stderr: 'error: packing failed (exit signal)' });
+    expect([cut.prepared, cut.ok, cut.reason.endsWith('error: packing failed (exit signal)')]).toEqual([false, false, true]);
+  });
   test('policy windows_sign defines host_role (no host literals), 7 secret names, and clamps timeouts', () => {
     const policy = windowsSignPolicy();
     expect(policy.host_role).toBe('role:win-sign');
@@ -304,7 +322,7 @@ describe('DESKTOP-WIN-SIGN-RAIL policy, graph schema, and helpers', () => {
     expect(check.ok).toBe(true);
     expect(check.errors).toEqual([]);
 
-    const graph = parseYaml(readFileSync(graphPath, 'utf8')) as {
+    const graph = readGraphFile(graphPath) as {
       nodes: Array<{ node_id: string; kind: string; recipe?: string }>;
       edges: Array<{ from: string; map?: Record<string, string> }>;
     };

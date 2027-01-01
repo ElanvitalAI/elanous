@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/APPS-CARD-IN-CHAT": {
+      "expect": "green",
+      "reason": "Partial evidence: an old instant-page preview keeps its version; a published build identity produces a current-state chat card.",
+      "greenSince": "2026-12-29",
+      "productFiles": ["apps/pwa/src/components/chat/blocks/InstantAppCard.tsx", "apps/pwa/src/components/apps/InstantAppView.tsx", "src/agent/app-build-plugin.ts", "apps/pwa/src/lib/chat-runtime.ts", "apps/pwa/src/components/chat/blocks/MyAppChatCard.tsx"]
+    }
+  }
+}

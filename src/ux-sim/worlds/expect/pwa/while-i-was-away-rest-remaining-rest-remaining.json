@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/WHILE-I-WAS-AWAY-REST-REMAINING-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Concurrent synthetic events flow through mobile chat routes to the card, and dismissal persists after reopening."
+    }
+  }
+}

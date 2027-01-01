@@ -23,6 +23,20 @@ test('the end of the event file holds every row asked for, whole, whatever the s
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('rows of a kind the reader never looks at are left out, a torn one is not', () => {
+  const root = mkdtempSync(join(tmpdir(), 'desk-events-')), file = join(root, 'events.jsonl');
+  try {
+    const row = (i: number, ev: string) => JSON.stringify({ schema: 1, at: new Date(1_797_000_000_000 + i * 1000).toISOString(), ev, i, why: 'says "ev":"placement", 막힘' });
+    const rows = Array.from({ length: 400 }, (_, i) => row(i, i % 4 ? 'placement' : i % 8 ? 'done' : 'failed'));
+    rows.splice(200, 0, row(1, 'placement').slice(0, 90) + row(2, 'done'), row(3, 'placement').slice(0, 90)); // two torn rows: neither may vanish
+    writeFileSync(file, rows.join('\n') + '\n');
+    const whole = eventsSince(file, 0).split('\n'), isWhole = (l: string) => { try { JSON.parse(l); return true; } catch { return false; } };
+    expect(whole).toEqual([...rows, '']);
+    for (const step of [64, 1000, 1 << 20]) expect(eventsSince(file, 0, step, 'placement').split('\n'))
+      .toEqual(whole.filter(l => !l || !isWhole(l) || JSON.parse(l).ev !== 'placement'));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('rows out of the order of their stamps give the same answer as the whole file', () => {
   const root = mkdtempSync(join(tmpdir(), 'desk-events-')), file = join(root, 'events.jsonl');
   try {

@@ -35,6 +35,8 @@ export function recoverWorkers(root: string, hosts: string[], now: Date, ledgerP
     const facts = resourceFacts({ ledgerPath, fresh: true });
     const tipEpoch = originTipEpoch(policy);
     const addresses = ledgerPath ? undefined : liveServerAddresses();
+    const gate = liveReadinessGate();
+    const role = gate.contract ? { hqVersion: null, maxPatchLag: gate.contract.maxPatchLag, mirrorMaxMainAgeS: gate.contract.mirrorMaxMainAgeS } : undefined;
     // A fresh reaper hold removes pregate room even if the previous recovery just succeeded.
     const held = unmeasuredHosts(root, now.getTime());
     for (const h of sweepTargets(facts.hosts.filter(f => hosts.includes(f.host)))) {
@@ -45,7 +47,7 @@ export function recoverWorkers(root: string, hosts: string[], now: Date, ledgerP
         continue;
       }
       const readiness = attempt(() => {
-        const result = sweepHostSync({ policy, tipEpoch, addresses, done: liveReadinessGate().done, now: () => new Date() }, h, ports?.ssh);
+        const result = sweepHostSync({ policy, tipEpoch, addresses, done: gate.done, role, now: () => new Date() }, h, ports?.ssh);
         const row = rowFor(result, h, policy);
         if (row) {
           const measured = h.registryHealthRevision === undefined ? row : { ...row, probeHealthRevision: h.registryHealthRevision };
@@ -55,7 +57,6 @@ export function recoverWorkers(root: string, hosts: string[], now: Date, ledgerP
       });
       const reaper = attempt(() => remeasureHost(root, host, ledgerPath, ports?.snapshot));
       // SPOT-FIXED-READINESS-DIFF: a host that stayed not-ready carries its kind's remedy (spot-vm replace · fixed-vm/host repair)
-      const gate = liveReadinessGate();
       const rem = readiness === 'ready' ? null : readinessRemedy(h, gate.done, gate.contract ?? null);
       lines.push(`${host} readiness=${readiness} reaper=${reaper}${rem ? ` remedy=${rem.remedy}(${rem.kind}${rem.via ? ` via ${rem.via}` : ''})` : ''}`);
       last[host] = now.getTime();

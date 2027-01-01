@@ -33,6 +33,7 @@ import {
   type MetaResult,
 } from '@/lib/chat-runtime';
 import { countDroppedAttachments } from '@/lib/dock-attachment-count';
+import type { SentAlong } from '@/lib/side-chat-pages';
 import { fetchDockHistory } from '@/lib/dock-history-hydrate';
 
 const QUICK_TERMINAL_COMMANDS = [
@@ -67,7 +68,7 @@ export interface TerminalChatDockVoiceProps {
   onToggle: () => void;
 }
 
-interface Props {
+export interface TerminalChatDockProps {
   terminalId: string;
   open: boolean;
   onTabIntent?: (intent: 'next' | 'prev' | number) => void;
@@ -86,7 +87,7 @@ function normalizeMetaOutput(raw: string | undefined): string {
   return plain.length > 0 ? plain : '(no output)';
 }
 
-export const TerminalChatDock = forwardRef<TerminalChatDockHandle, Props>(function TerminalChatDock(
+export const TerminalChatDock = forwardRef<TerminalChatDockHandle, TerminalChatDockProps>(function TerminalChatDock(
   { terminalId, open, onTabIntent, onVoiceTranscriptSubmitReady, height, voice },
   ref,
 ) {
@@ -347,7 +348,7 @@ export const TerminalChatDock = forwardRef<TerminalChatDockHandle, Props>(functi
     }
   }, [append, ensureAcp, pendingPrompt, terminalId]);
 
-  const handleSubmit = useCallback(async (text: string): Promise<void> => {
+  const handleSubmit = useCallback(async (text: string, _personaId?: string, along?: SentAlong): Promise<void> => {
     const attached = pendingAttachments;
     setPendingAttachments([]);
 
@@ -379,7 +380,7 @@ export const TerminalChatDock = forwardRef<TerminalChatDockHandle, Props>(functi
 
     setPending(true);
     try {
-      if (isMetaCommand(trimmed)) {
+      if (!along?.literal && isMetaCommand(trimmed)) {
         await executeMeta(trimmed);
         return;
       }

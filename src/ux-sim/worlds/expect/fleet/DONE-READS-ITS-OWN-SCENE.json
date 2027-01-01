@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/DONE-READS-ITS-OWN-SCENE": {
+      "expect": "green",
+      "greenSince": "DONE-READS-ITS-OWN-SCENE",
+      "reason": "When HQ opens a pull request, a head whose own scene names a gap or is red leaves one open cell, a head without a readable scene is not known, and a rest of a rest is a question for a person."
+    }
+  }
+}

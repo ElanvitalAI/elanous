@@ -1,5 +1,6 @@
 import { appendFileSync, mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { readFreshLandBody, readLandTickSnapshot, resolveLandPrNow } from '../../../cli/land-graph-cli.js';
 import { readLedger, tickLand, vetoFor, type PrInfo } from '../../../land-graph/land-graph.js';
 import { recordCapsuleOverride } from '../../../land-graph/capsule-refusal.js';
@@ -88,6 +89,44 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (!result.decisions.some(d => d.pr === 105 && d.action === 'land')) return { ok: false, diff: 'Late PR decision: expected land before body edit, observed no land decision.' };
       if (!lateChanged || w.merged.has(105) || !late) return { ok: false, diff: `Late refusal: expected changed=true merged=false reason=true, observed changed=${lateChanged} merged=${w.merged.has(105)} reason=${Boolean(late)}.` };
       if (w.tickLandCalls !== 3) return { ok: false, diff: `Live landing calls: expected 3, observed ${w.tickLandCalls}.` };
+      // Exercise the live tick with identical green receipts and completed reviews,
+      // varying only the author and whether the body contains the refusal.
+      const authors = new TrainWorld(() => ({ mins: 0, end: 'merge' }), 8);
+      try {
+        authors.addPr(301, { author: 'human', body: REFUSED });
+        authors.addPr(302, { author: 'automation', body: REFUSED });
+        authors.addPr(303, { author: 'human', body: 'Normal change' });
+        const authorTick = await tickLand(authors.deps({ desk: false }));
+        const authorRows = readLedger(authors.stateRoot);
+        for (const n of [301, 302]) {
+          const reason = authorRows.some(r => r.pr === n && (r.why ?? '').includes(REFUSED));
+          if (authors.merged.has(n) || !reason) return { ok: false, diff: `Refused PR ${n}: expected held with refusal reason, observed merged=${authors.merged.has(n)} reason=${reason}.` };
+        }
+        if (!authors.merged.has(303)) return { ok: false, diff: `Normal PR 303: expected merged, observed merged=${authors.merged.has(303)}.` };
+        ctx.recorder.event('land.capsule-authors', { decisions: authorTick.decisions, merged: [...authors.merged] });
+      } finally { authors.cleanup(); }
+      // Keep the PR open until both head-specific outcomes have been observed.
+      const release = new TrainWorld(() => ({ mins: 0, end: 'merge' }), 8);
+      try {
+        const original = release.addPr(401, { body: REFUSED });
+        const d = { ...release.deps({ desk: false }), reviewHold: () => ({ admit: true as const, via: 'clear' as const, why: 'Review complete' }) };
+        await tickLand(d);
+        if (release.merged.has(401)) return { ok: false, diff: 'Override setup: expected held, observed merged.' };
+        const cli = spawnSync(process.execPath, [join(import.meta.dir, 'capsule-refusal-cli-fixture.ts'), release.stateRoot, JSON.stringify(original), original.head], { encoding: 'utf8', timeout: 30000 });
+        if (cli.status !== 0 || !cli.stdout.includes('CAPSULE-OVERRIDE #401@')) return { ok: false, diff: `Capsule CLI: expected successful override, observed status=${cli.status} stdout=${cli.stdout} stderr=${cli.stderr} error=${cli.error?.message ?? ''}.` };
+        const newer = 'b'.repeat(40);
+        release.prs.set(401, { ...original, head: newer });
+        release.receipts.set(401, release.receipt(401, newer));
+        const before = readLedger(release.stateRoot).length;
+        await tickLand(d);
+        const newHold = readLedger(release.stateRoot).slice(before).some(r => r.pr === 401 && (r.why ?? '').includes(REFUSED));
+        if (release.merged.has(401) || !newHold) return { ok: false, diff: `New head: expected held with reason, observed merged=${release.merged.has(401)} reason=${newHold}.` };
+        release.prs.set(401, original);
+        release.receipts.set(401, release.receipt(401, original.head));
+        await tickLand(d);
+        if (!release.merged.has(401)) return { ok: false, diff: 'Authorized head: expected merged, observed not merged.' };
+        ctx.recorder.event('land.capsule-override-tick', { head: original.head, newer, merged: [...release.merged], newHold });
+      } finally { release.cleanup(); }
       return { ok: true };
     } finally { rmSync(w.dir, { recursive: true, force: true }); }
   },

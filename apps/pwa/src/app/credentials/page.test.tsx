@@ -44,6 +44,11 @@ test('fake Nexus slot inventory shows only shared names, presence and last check
   expect(html).toContain('Present · no expiry information');
   const absentRow = renderedRows(tree).find((row) => row.includes('cred:elevenlabs.api_key'));
   expect(absentRow).toContain('"Missing"');
+  // What exists comes first; the rest waits in the fold.
+  const more = tree.root.findByProps({ 'data-credentials-more': true }).findAllByType('code').map((code) => code.children.join(''));
+  expect(more).toContain('cred:elevenlabs.api_key');
+  expect(more).not.toContain('cred:openai.api_key');
+  expect(tree.root.findByProps({ 'data-credentials-more': true }).props.open).toBe(false);
   expect(html).not.toContain('fake-secret-must-not-render');
   await act(async () => tree.unmount());
 });

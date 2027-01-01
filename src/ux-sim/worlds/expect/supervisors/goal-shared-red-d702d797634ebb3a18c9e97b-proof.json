@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-D702D797634EBB3A18C9E97B-PROOF": {
+      "expect": "green",
+      "reason": "A remote crash past the local ceiling produces exactly one error task naming the host.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

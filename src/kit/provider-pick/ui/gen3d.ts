@@ -1,4 +1,4 @@
-export type MediaProvider = 'meshy' | 'runpod' | 'higgsfield' | 'elevenlabs';
+export type MediaProvider = 'meshy' | 'runpod' | 'higgsfield' | 'elevenlabs' | 'epidemic' | 'heygen';
 export type Masks = Readonly<Partial<Record<MediaProvider, string>>>;
 
 export interface MediaRow {

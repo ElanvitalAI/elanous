@@ -1,7 +1,7 @@
 // The first report is settled against a different HQ head; a later report must still be retried.
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { loadFleetConductorPolicy, nodeHarvest, readLedger, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { loadFleetConductorPolicy, nodePrBook, readLedger, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -13,6 +13,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const id = 'SIM-HEAD', a = 'a'.repeat(40), b = 'b'.repeat(40);
     const summary = (head: string) => `mission PR/head could not be verified: CHILD_RESULT ${id} pr=12345 head=${head}`;
     const now = new Date('2026-12-23T00:00:00Z');
+    // Since #56303 the reports are read beside the turn, in the PR book, no longer in the harvest.
     writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ pregates: {}, batches: {}, goals: {
       [id]: { id, title: id, version: '0.4.24', kind: 'implement', world: 'fleet', priority: 'P0', done: '', route: 'goal', why: '', status: 'failed', attempts: 1, at: now.toISOString(), triedHosts: [], summary: summary(a) },
     } }));
@@ -20,19 +21,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const reads: number[] = [];
     const ports = { prView: () => { reads.push(1); return view === 'unread' ? null : { state: 'OPEN', head: b }; } } as unknown as ConductorPorts;
     const deps = { dir, now, runId: 'first', policy: loadFleetConductorPolicy(), ports };
-    nodeHarvest(deps);
+    await nodePrBook(deps);
     const first = readLedger(deps);
-    nodeHarvest({ ...deps, runId: 'repeat' });
-    if (Number(reads.length) !== 1) return simWorldFailure('settled report was read twice');
+    await nodePrBook({ ...deps, runId: 'repeat' });
+    if (Number(reads.length) !== 1) return simWorldFailure(`settled report was asked ${reads.length} times, not once`);
     // A new failed attempt reports B; its HQ read fails, then recovers on the next harvest.
     first.goals[id]!.summary = summary(b);
     first.goals[id]!.attempts = 2;
     writeFileSync(join(dir, 'ledger.json'), JSON.stringify(first));
     view = 'unread';
-    nodeHarvest({ ...deps, runId: 'unread' });
+    await nodePrBook({ ...deps, runId: 'unread' });
     if (Number(reads.length) !== 2 || readLedger(deps).goals[id]?.pr !== undefined) return simWorldFailure('unread B was skipped or treated as success');
     view = 'open';
-    nodeHarvest({ ...deps, runId: 'recovery' });
+    await nodePrBook({ ...deps, runId: 'recovery' });
     const recovered = readLedger(deps).goals[id];
     if (Number(reads.length) !== 3 || recovered?.pr !== 12345) return simWorldFailure('head B was not recovered after HQ returned');
     const events = readFileSync(join(dir, 'events.jsonl'), 'utf8');

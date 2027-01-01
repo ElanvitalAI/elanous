@@ -1,7 +1,7 @@
 // ── bounded-interview — 앱 만들기 A 단계 앞 1라운드 짧은 인터뷰 (APP-BUILD-INTERVIEW-BOUNDED) ──
 //
 // 기본 계약 (대표 11-15 19:5x·20:0x):
-//   - 기본 = 1라운드 · 질문 ≤2개(RFC 를 가장 크게 바꾸는 갈림길만) · 객관식 2~4안 ⊕ 추천 기본값.
+//   - 기본 = 1라운드 · 정책에 따른 질문과 추천 기본값.
 //   - 같은 카드(TUI·웹 채팅 공통)에 «이렇게 가정했습니다» 가정 목록(assumed: 전부)을 함께 보여 주고
 //     [고치기]로 틀린 것만 수정. 답할 의무 없음 · 답 뒤 추가 질문 금지.
 //   - «전부 추천대로 진행» 한 번 수락 또는 건너뛰기 · 무응답 타임아웃 → 추천안 진행(무인 실행 유지).
@@ -9,6 +9,7 @@
 //   - 확정된 답·수정·가정은 정규 JSON SHA-256(`assumptionsSealSha256`)으로 봉인한다.
 
 import { createHash } from 'node:crypto';
+import { appQuestions, conditionalAppQuestions, loadAppQuestions } from '../../app-questions/questions.js';
 
 export type BoundedInterviewMode = 'bounded' | 'deep';
 
@@ -23,12 +24,15 @@ export interface BoundedInterviewQuestion {
   readonly prompt: string;
   readonly options: readonly BoundedInterviewOption[];
   readonly recommendedOptionId: string;
+  readonly when?: { readonly question: string; readonly option: string };
 }
 
 export interface BoundedInterviewAssumption {
   readonly id: string;
   readonly statement: string;
   readonly source: 'assumed' | 'user';
+  readonly why?: string;
+  readonly leaveWhen?: string;
 }
 
 /** TUI · 웹 채팅 공통 짧은 인터뷰 카드 계약. */
@@ -37,6 +41,7 @@ export interface BoundedInterviewCard {
   readonly mode: BoundedInterviewMode;
   readonly round: 1;
   readonly questions: readonly BoundedInterviewQuestion[];
+  readonly conditionalQuestions?: readonly { readonly question: BoundedInterviewQuestion; readonly when: Readonly<Record<string, string>> }[];
   readonly assumptionsTitle: string;
   readonly assumptions: readonly BoundedInterviewAssumption[];
   readonly actions: {
@@ -62,6 +67,8 @@ export interface BoundedInterviewResolution {
   readonly roundsRun: number;
   readonly outcome: 'accept-recommended' | 'skip' | 'answered' | 'timeout';
   readonly card: BoundedInterviewCard;
+  readonly selections: Readonly<Record<string, string>>;
+  readonly selectionSources: Readonly<Record<string, 'user' | 'assumed'>>;
   readonly resolvedAssumptions: readonly ResolvedPlanningAssumption[];
   readonly assumptionsSealSha256: string;
 }
@@ -94,10 +101,10 @@ function validateQuestion(q: BoundedInterviewQuestion): BoundedInterviewQuestion
 }
 
 /**
- * 한 줄 요청에 대해 RFC 구조를 가장 크게 가르는 기본 갈림길 2개(객관식 2~4안 + 추천안)를 생성한다.
+ * 한 줄 요청에 대해 RFC 구조를 가장 크게 가르는 기본 갈림길(객관식 2~4안 + 추천안)를 생성한다.
  * 호출자가 도메인 특화 질문을 이미 제공했다면 그것을 우선 사용한다.
  */
-export function defaultRfcForkQuestions(ask: string): readonly BoundedInterviewQuestion[] {
+function legacyRfcForkQuestions(ask: string): readonly BoundedInterviewQuestion[] {
   const isKorean = /[가-힣]/.test(ask);
   if (isKorean) {
     return [
@@ -145,30 +152,55 @@ export function defaultRfcForkQuestions(ask: string): readonly BoundedInterviewQ
   ];
 }
 
+export function defaultRfcForkQuestions(ask: string): readonly BoundedInterviewQuestion[] {
+  const all = appQuestions(ask);
+  return all.filter(q => q.id !== 'concurrency' || explicitAnswers(ask).audience === 'everyone');
+}
+
+function explicitAnswers(ask: string): Record<string, string> {
+  const answers: Record<string, string> = {};
+  if (/나만\s*(?:쓸|사용|쓰|을|이)|only\s+(?:for\s+)?(?:i|me)|just\s+me/i.test(ask)) answers.audience = 'self';
+  else if (/누구나|everyone|anyone/i.test(ask)) answers.audience = 'everyone';
+  else if (/링크\s*(?:받은|가진)|people with (?:the )?link/i.test(ask)) answers.audience = 'link';
+  if (/결제(?:는|를|가)?\s*(?:안\s*받|받지\s*않)|no\s+payments|do(?:es)? not (?:take|accept) payments/i.test(ask)) answers.payments = 'no';
+  else if (/결제(?:를|는)?\s*받|accept(?:s|ing)? payments/i.test(ask)) answers.payments = 'test';
+  return answers;
+}
+
 /**
  * TUI·웹 채팅 공통 1라운드 인터뷰 카드를 조립한다.
- * 기본(`bounded`) 모드에서는 질문을 2개 이하로 절단하고 추가 라운드를 금지한다.
+ * 기본(`bounded`) 모드에서는 정책 상한을 적용하고 추가 라운드를 금지한다.
  */
 export function buildBoundedInterviewCard(input: {
   readonly ask: string;
-  readonly assumptions: readonly { readonly statement: string; readonly source: 'assumed' | 'user' }[];
+  readonly assumptions: readonly { readonly statement: string; readonly source: 'assumed' | 'user'; readonly why?: string; readonly leaveWhen?: string }[];
   readonly questions?: readonly BoundedInterviewQuestion[];
   readonly mode?: BoundedInterviewMode;
 }): BoundedInterviewCard {
   const mode = input.mode ?? detectInterviewMode(input.ask);
-  const rawQuestions = input.questions && input.questions.length > 0
-    ? input.questions
+  const explicit = mode === 'bounded' ? explicitAnswers(input.ask) : {};
+  const rawQuestions = input.questions !== undefined ? input.questions : mode === 'deep'
+    ? legacyRfcForkQuestions(input.ask)
     : defaultRfcForkQuestions(input.ask);
-  // Source: APP-BUILD-INTERVIEW-BOUNDED (대표 11-15 19:5x) default bounded mode keeps at most two RFC fork questions.
+  const policy = mode === 'bounded' ? loadAppQuestions() : undefined;
   const boundedQuestions = (mode === 'bounded'
-    ? rawQuestions.slice(0, ['first-fork', 'second-fork'].length)
+    ? rawQuestions.filter(q => !(q.id in explicit)).slice(0, policy!.maxQuestions)
     : rawQuestions
   ).map(validateQuestion);
 
-  const assumptions: BoundedInterviewAssumption[] = input.assumptions.map((entry, idx) => ({
+  const given: ReadonlyArray<{ readonly statement: string; readonly source: 'assumed' | 'user'; readonly why?: string; readonly leaveWhen?: string }> = mode === 'bounded' ? appQuestions(input.ask).flatMap(q => {
+    const id = explicit[q.id];
+    const option = q.options.find(o => o.id === id);
+    if (!option) return [];
+    const label = q.id === 'audience' && id === 'self' && /[가-힣]/.test(input.ask) ? '나만 씀' : option.label;
+    return [{ statement: label, source: 'user' as const }];
+  }) : [];
+  const assumptions: BoundedInterviewAssumption[] = [...input.assumptions, ...given].map((entry, idx) => ({
     id: `a${idx + 1}`,
     statement: normalizeStatement(entry.statement, entry.source),
     source: entry.source,
+    ...(entry.why === undefined ? {} : { why: entry.why }),
+    ...(entry.leaveWhen === undefined ? {} : { leaveWhen: entry.leaveWhen }),
   }));
 
   const isKorean = /[가-힣]/.test(input.ask);
@@ -177,6 +209,7 @@ export function buildBoundedInterviewCard(input: {
     mode,
     round: 1,
     questions: boundedQuestions,
+    ...(mode === 'bounded' && input.questions === undefined ? { conditionalQuestions: conditionalAppQuestions(input.ask).filter(item => !boundedQuestions.some(q => q.id === item.question.id) && Object.keys(item.when).every(id => !(id in explicit))) } : {}),
     assumptionsTitle: isKorean ? '이렇게 가정했습니다' : 'Assumed defaults',
     assumptions,
     actions: {
@@ -205,6 +238,58 @@ export function sealPlanningAssumptions(input: {
   return createHash('sha256').update(canonical).digest('hex');
 }
 
+function visibleQuestions(card: BoundedInterviewCard, reply: BoundedInterviewReply | null): readonly BoundedInterviewQuestion[] {
+  const selected = reply?.kind === 'answered' ? reply.selectedOptions ?? {} : {};
+  const matches = (id: string, value: string) => {
+    const parent = card.questions.find(question => question.id === id);
+    if (!parent) return false;
+    const choice = parent.options.some(option => option.id === selected[id]) ? selected[id] : parent.recommendedOptionId;
+    return choice === value;
+  };
+  const questions = card.questions.filter(question => !question.when || matches(question.when.question, question.when.option));
+  const conditional = card.conditionalQuestions?.filter(item => Object.entries(item.when).every(([id, value]) => matches(id, value))).map(item => item.question) ?? [];
+  return [...questions, ...conditional];
+}
+
+function resolvedSelections(
+  card: BoundedInterviewCard,
+  reply: BoundedInterviewReply | null,
+  ask?: string,
+  selectionAliases: Readonly<Record<string, string>> = {},
+): Record<string, string> {
+  const prefilled = ask && card.mode === 'bounded' ? explicitAnswers(ask) : {};
+  const selections: Record<string, string> = {};
+  for (const [key, value] of Object.entries(prefilled)) {
+    if (typeof value === 'string') selections[key] = value;
+  }
+  for (const q of visibleQuestions(card, reply)) {
+    const candidate = reply?.kind === 'answered' ? reply.selectedOptions?.[q.id] : undefined;
+    selections[q.id] = candidate && q.options.some(option => option.id === candidate) ? candidate : q.recommendedOptionId;
+  }
+  for (const [id, value] of Object.entries(prefilled)) {
+    if (selections[id] === undefined) selections[id] = value;
+  }
+  for (const [from, to] of Object.entries(selectionAliases)) {
+    if (selections[from] !== undefined && selections[to] === undefined) selections[to] = selections[from]!;
+  }
+  return selections;
+}
+
+function selectionSources(card: BoundedInterviewCard, reply: BoundedInterviewReply | null, ask: string,
+  selectionAliases: Readonly<Record<string, string>> = {}): Record<string, 'user' | 'assumed'> {
+  const selections = resolvedSelections(card, reply, ask, selectionAliases);
+  const explicit = card.mode === 'bounded' ? explicitAnswers(ask) : {};
+  const visible = visibleQuestions(card, reply);
+  return Object.fromEntries(Object.keys(selections).map(id => {
+    const question = visible.find(q => q.id === id);
+    const chosen = reply?.kind === 'answered' ? reply.selectedOptions?.[id] : undefined;
+    const sourceId = Object.entries(selectionAliases).find(([, alias]) => alias === id)?.[0];
+    const user = question ? question.options.some(option => option.id === chosen)
+      : explicit[id] !== undefined || (sourceId !== undefined && explicit[sourceId] !== undefined);
+    return [id, user ? 'user' : 'assumed'];
+  }));
+}
+
 function applyReply(
   card: BoundedInterviewCard,
   reply: BoundedInterviewReply | null,
@@ -213,7 +298,7 @@ function applyReply(
   const selected = reply?.selectedOptions ?? {};
   const out: ResolvedPlanningAssumption[] = [];
 
-  for (const q of card.questions) {
+  for (const q of visibleQuestions(card, reply)) {
     const chosenId = reply?.kind === 'answered' ? selected[q.id] : undefined;
     const matched = chosenId ? q.options.find((opt) => opt.id === chosenId) : undefined;
     const option = matched ?? q.options.find((opt) => opt.id === q.recommendedOptionId)!;
@@ -251,22 +336,30 @@ function applyReply(
 export async function runBoundedInterview(input: {
   readonly ask: string;
   readonly card: BoundedInterviewCard;
+  readonly questions?: readonly BoundedInterviewQuestion[];
   readonly askUser?: (card: BoundedInterviewCard, signal?: AbortSignal) => Promise<BoundedInterviewReply>;
   readonly timeoutMs?: number;
   readonly skip?: boolean;
   readonly signal?: AbortSignal;
+  readonly selectionAliases?: Readonly<Record<string, string>>;
 }): Promise<BoundedInterviewResolution> {
+  const selectionCard = input.card;
+  const card = input.questions === undefined
+    ? input.card
+    : { ...input.card, questions: input.questions, conditionalQuestions: undefined };
   if (input.skip || !input.askUser) {
-    const resolvedAssumptions = applyReply(input.card, null);
+    const resolvedAssumptions = applyReply(card, null);
     return {
-      mode: input.card.mode,
+      mode: card.mode,
       roundsRun: 0,
       outcome: 'skip',
-      card: input.card,
+      card: card,
+      selections: resolvedSelections(selectionCard, null, input.ask, input.selectionAliases),
+      selectionSources: selectionSources(selectionCard, null, input.ask, input.selectionAliases),
       resolvedAssumptions,
       assumptionsSealSha256: sealPlanningAssumptions({
         ask: input.ask,
-        mode: input.card.mode,
+        mode: card.mode,
         outcome: 'skip',
         resolvedAssumptions,
       }),
@@ -281,7 +374,7 @@ export async function runBoundedInterview(input: {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const result = await Promise.race([
-        input.askUser(input.card, input.signal).then((r) => ({ timedOut: false as const, reply: r })),
+        input.askUser(card, input.signal).then((r) => ({ timedOut: false as const, reply: r })),
         new Promise<{ timedOut: true }>((resolve) => {
           timer = setTimeout(() => resolve({ timedOut: true }), waitMs);
         }),
@@ -295,23 +388,31 @@ export async function runBoundedInterview(input: {
       if (timer) clearTimeout(timer);
     }
   } else {
-    reply = await input.askUser(input.card, input.signal);
+    reply = await input.askUser(card, input.signal);
   }
 
+  if (!timedOut && (!reply || !['accept-recommended', 'skip', 'answered'].includes(reply.kind))) {
+    throw new Error('Invalid interview reply');
+  }
   const outcome: BoundedInterviewResolution['outcome'] = timedOut
     ? 'timeout'
-    : (reply?.kind ?? 'accept-recommended');
-  const resolvedAssumptions = applyReply(input.card, timedOut ? null : reply);
+    : reply!.kind;
+  const resolvedAssumptions = applyReply(card, timedOut ? null : reply);
 
   return {
-    mode: input.card.mode,
+    mode: card.mode,
     roundsRun: 1,
     outcome,
-    card: input.card,
+    card: { ...card, assumptions: card.assumptions.map(item => {
+      const edited = reply?.editedAssumptions?.[item.id]?.trim();
+      return edited ? { id: item.id, statement: normalizeStatement(edited, 'user'), source: 'user' as const } : item;
+    }) },
+    selections: resolvedSelections(selectionCard, timedOut ? null : reply, input.ask, input.selectionAliases),
+    selectionSources: selectionSources(selectionCard, timedOut ? null : reply, input.ask, input.selectionAliases),
     resolvedAssumptions,
     assumptionsSealSha256: sealPlanningAssumptions({
       ask: input.ask,
-      mode: input.card.mode,
+      mode: card.mode,
       outcome,
       resolvedAssumptions,
     }),

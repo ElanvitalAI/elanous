@@ -621,6 +621,17 @@ export function loadMix(dir?: string): { policy: MixPolicy | null; errors: strin
   return { policy: fileCache.policy, errors: fileCache.errors, present: true };
 }
 
+/** A required mix must never silently turn a routing failure into a fallback. */
+export class MixLoadError extends Error {}
+
+export function requireMix(dir?: string): MixPolicy {
+  const { policy } = loadMix(dir);
+  if (policy) return policy;
+  const detail = 'AI mix llm/mix.yaml is missing or broken.';
+  debug.log('llm-mix', detail, undefined, { level: 'warn' });
+  throw new MixLoadError(detail);
+}
+
 // HQ is the single writer. Keep provider resets separate from periodic usage
 // snapshots so a stale poll cannot reopen the pool or replace account data.
 function relayQuotas(path: string): Map<string, number> {
@@ -724,12 +735,13 @@ export function livePacing(nowMs = Date.now(), packDir?: string): LivePacing | n
     const usagePath = us.llmUsageCachePath();
     const quotaPath = usagePath + '.relay-quota';
     const quotaKey = relayQuotaKey(quotaPath);
+    // Check before using the memo: a mix can disappear while its pacing is cached.
+    const policy = requireMix(packDir);
     // A process can enter a different policy pack or isolated state during the memo window.
-    if (liveMemo?.mixPath === mixPath && liveMemo.usagePath === usagePath
+    if (liveMemo?.mixPath === mixPath && liveMemo.usagePath === usagePath && liveMemo.out?.policy === policy
       && liveMemo.quotaKey === quotaKey && nowMs < liveMemo.expires && nowMs >= liveMemo.at) return liveMemo.out;
     let expires = nowMs + LIVE_MEMO_MS;
     let out: LivePacing | null = null;
-    const { policy } = loadMix(packDir);
     if (policy) {
       /* eslint-disable @typescript-eslint/no-require-imports */
       let snap: { ts: number; accounts: readonly UsageRowLike[] } | null = null;
@@ -764,7 +776,8 @@ export function livePacing(nowMs = Date.now(), packDir?: string): LivePacing | n
     }
     liveMemo = { quotaKey, expires, at: nowMs, mixPath, usagePath, out };
     return out;
-  } catch {
+  } catch (e) {
+    if (e instanceof MixLoadError) throw e;
     return null;
   }
 }
@@ -891,10 +904,12 @@ export function evaluateWeeklySubscriptionPacing(
   const exceptions: WeeklyPacingException[] = [];
   const loadedMix = mixOverride ?? loadMix();
   if (!loadedMix.policy) {
+    const detail = 'AI mix llm/mix.yaml is missing or broken.';
+    debug.log('llm-mix', detail, undefined, { level: 'warn' });
     exceptions.push({
       kind: 'mix-invalid',
       target: 'llm/mix.yaml',
-      detail: loadedMix.errors.slice(0, 2).join('; ') || 'mix policy missing/invalid',
+      detail,
     });
     return { accounts: [], burnPriority: [], payerFactors: {}, exceptions };
   }

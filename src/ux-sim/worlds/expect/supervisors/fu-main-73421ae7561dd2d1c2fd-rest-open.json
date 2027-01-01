@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-73421AE7561DD2D1C2FD-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-73421AE7561DD2D1C2FD-REST-OPEN",
+      "reason": "The real conflict-scan regression exercises concurrent processes and the existing prelanding paths."
+    }
+  }
+}

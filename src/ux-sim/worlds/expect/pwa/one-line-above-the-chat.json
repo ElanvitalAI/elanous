@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/ONE-LINE-ABOVE-THE-CHAT": {
+      "expect": "green",
+      "reason": "The phone chat shows waiting and running counts, opens a question, removes the answered count and distinguishes an unreachable computer from zero.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

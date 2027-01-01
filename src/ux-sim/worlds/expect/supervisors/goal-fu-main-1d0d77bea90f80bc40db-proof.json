@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-1D0D77BEA90F80BC40DB-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Judge supplies the contract scene, refuses red and signs green through the fleet board."
+    }
+  }
+}

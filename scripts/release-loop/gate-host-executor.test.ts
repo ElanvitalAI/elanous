@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runGraph, type GraphRunState } from '../../src/graph-runner/runner.js';
+import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../src/elanous-config-dir.js';
 import { createGateRunner, gateExecutorOf, parseOptions, requestedGateExecutor } from './gate-node.js';
 import { resumeReleaseRun } from './resume-release.js';
 import './resume-test-traffic.js';
@@ -113,15 +114,15 @@ test('release run input: the policy-selected Pod needs a pool and rejects host o
   try {
     mkdirSync(join(root, 'release', '0.10.0'), { recursive: true });
     writeFileSync(join(root, 'release', '0.10.0', 'release.json'), JSON.stringify({ version: '0.10.0', publishedAt: 'now' }));
-    expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: {} })).toThrow('release.loop.gatePodPool is required by release ops policy');
-    expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: {} }, undefined, { executor: 'pod' })).toThrow('release.loop.gatePodPool is required by release ops policy');
+    expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: {} })).toThrow('release.loop.gatePodPool or --gate-pod-pool is required by release ops policy');
+    expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: {} }, undefined, { executor: 'pod' })).toThrow('release.loop.gatePodPool or --gate-pod-pool is required by release ops policy');
     // The release policy selects the measured Pod method and pins its image to the resolved cut.
-    expect(buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: { gatePodPool: 'pool' } })).toEqual({ version: '0.11.0', previousVersion: '0.10.0', gatePodPool: 'pool', graphCutover: 'legacy', gateExecutor: 'pod', gateImagePin: 'cut-commit' });
+    expect(buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: { gatePodPool: 'pool' } })).toEqual({ version: '0.11.0', previousVersion: '0.10.0', gatePodPool: 'pool', graphCutover: 'legacy', gateExecutor: 'pod', gateImagePin: 'cut-commit', opApprovalMarker: 'publish requires human approval' });
     expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: {} }, undefined, { executor: 'host', host: 'msb1' }))
       .toThrow('gate executor host conflicts with release policy pod');
     expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: { gatePodPool: 'pool', gateRemote: 'old' } }, undefined, { executor: 'host', host: 'msb1' }))
       .toThrow('gate executor host conflicts with release policy pod');
-    expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: { gateRemote: 'msb1' } })).toThrow('release.loop.gatePodPool is required by release ops policy');
+    expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: { gateRemote: 'msb1' } })).toThrow('release.loop.gatePodPool or --gate-pod-pool is required by release ops policy');
     expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: {} }, undefined, { executor: 'host' })).toThrow('requires a gate host');
     expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: { gatePodPool: 'pool' } }, undefined, { host: 'msb1' })).toThrow('--gate-host requires --gate-executor host');
     expect(() => buildReleaseRunInput('0.11.0', { ledgerRoot: root, config: { gatePodPool: 'pool' } }, undefined, { executor: 'pod', host: 'msb1' })).toThrow('only to --gate-executor host');
@@ -143,12 +144,17 @@ test('release run input reads an injected operations policy path', () => {
 
 test('(d) resume --gate-executor host --gate-host msb1 re-runs gate on the host executor and records the override; the gate stays unwaivable', async () => {
   const root = mkdtempSync(join(tmpdir(), 'gate-host-resume-'));
+  const previousStateDir = process.env.ELANOUS_STATE_DIR;
+  const previousConfigDir = getElanousConfigDirOverride();
+  const previousConfigSource = getElanousConfigDirOverrideSource();
+  process.env.ELANOUS_STATE_DIR = root;
+  setElanousConfigDir(root);
   const graphPath = join(import.meta.dir, '../../graphs/release/release-loop.yaml');
   const gateContexts: string[] = [];
   const runBash = async (_body: string, opts: { env?: NodeJS.ProcessEnv }) => {
     const raw = readFileSync(opts.env!.ELANOUS_GRAPH_CONTEXT!, 'utf8');
     const ctx = JSON.parse(raw) as { nodeId: string };
-    if (ctx.nodeId === 'version-release') return { exitCode: 0, stdout: JSON.stringify({ outcome: 'ok', version: VERSION, commit: SHA, branch: `release/${VERSION}` }) + '\n', stderr: '' };
+    if (ctx.nodeId === 'cut-branch') return { exitCode: 0, stdout: JSON.stringify({ outcome: 'ok', version: VERSION, commit: SHA, branch: `release/${VERSION}` }) + '\n', stderr: '' };
     // Pod infrastructure stalls: the gate cannot measure.
     if (ctx.nodeId === 'gate') { gateContexts.push(raw); return { exitCode: 2, stdout: '{"outcome":"error","verdict":"fail","summary":"pod sweep incomplete"}\n', stderr: '' }; }
     return { exitCode: 0, stdout: '{"outcome":"ok","verdict":"pass"}\n', stderr: '' };
@@ -157,8 +163,8 @@ test('(d) resume --gate-executor host --gate-host msb1 re-runs gate on the host 
   try {
     const first = await runGraph(graphPath, { input: { version: VERSION, branchCut: true, previousVersion: '0.2.18', gatePodPool: 'x' }, deps: { root, runBash } });
     expect(first.status).toBe('failed');
-    expect(first.path.slice(-4)).toEqual(['gate', 'gate-triage', 'traffic-failed-restore', 'failed']);
-    const deps = { root, graphPath, git, runBash };
+    expect(first.path.slice(-5)).toEqual(['gate', 'cloud-leave-error', 'gate-triage', 'traffic-failed-restore', 'failed']);
+    const deps = { root, graphPath, git, runBash, macrophageInventory: () => [] };
     // The safety policy is unchanged: gate is never waived.
     expect(() => releaseResumeWaiver(first, { from: 'gate', waive: 'gate', reason: 'Pod infrastructure stalled' })).toThrow('cannot waive a safety');
     await expect(resumeReleaseRun({ runId: first.runId, from: 'gate', gateHost: 'msb1' }, deps)).rejects.toThrow('--gate-host requires --gate-executor host');
@@ -191,7 +197,7 @@ test('(d) resume --gate-executor host --gate-host msb1 re-runs gate on the host 
     chmodSync(join(bin, 'kubectl'), 0o755);
     const node = spawnSync('bun', [join(import.meta.dir, 'gate-node.ts'), '--json'], {
       cwd: join(import.meta.dir, '../..'), encoding: 'utf8', timeout: 90_000,
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ELANOUS_GRAPH_CONTEXT: contextFile, ELANOUS_STATE_DIR: join(root, 'state') },
+      env: { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}`, ELANOUS_GRAPH_CONTEXT: contextFile, ELANOUS_STATE_DIR: join(root, 'state') },
     });
     const emitted = node.stdout.trim().split('\n').filter((line) => line.startsWith('{')).map((line) => JSON.parse(line) as Record<string, unknown>).at(-1);
     expect(emitted).toMatchObject({ executor: 'host', host: 'msb1', outcome: 'error' });
@@ -217,7 +223,13 @@ test('(d) resume --gate-executor host --gate-host msb1 re-runs gate on the host 
     const after = JSON.parse(readFileSync(stateFile, 'utf8')) as GraphRunState;
     expect(after.inputOverrides!.map((item) => 'gateExecutor' in item.set ? item.set.gateExecutor : undefined)).toEqual(['host', 'pod']);
     expect(after.inputOverrides![1]).toMatchObject({ unset: ['gateRemote'], previous: { gateExecutor: 'host', gateRemote: 'msb1' } });
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  } finally {
+    if (previousConfigDir === undefined) resetElanousConfigDir();
+    else setElanousConfigDir(previousConfigDir, previousConfigSource);
+    if (previousStateDir === undefined) delete process.env.ELANOUS_STATE_DIR;
+    else process.env.ELANOUS_STATE_DIR = previousStateDir;
+    rmSync(root, { recursive: true, force: true });
+  }
 }, 120_000);
 
 test('a gate executor switch needs a resume that re-runs gate', () => {

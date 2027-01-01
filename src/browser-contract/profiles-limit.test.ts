@@ -42,6 +42,33 @@ test('site box candidates require a sign-in, account name, or remembered choice'
   expect(boxCandidatesForSite([signed, account, empty], 'member', 'other.example', { 'member\u0000other.example': 'empty' })).toEqual(['empty']);
 });
 
+test('site box choices and candidates normalize owner the same way as ensure', () => {
+  let data: ReturnType<ProfileStore['read']> = null;
+  const store: ProfileStore = { read: () => data, write: (next) => { data = next; }, appendCard: () => {} };
+  const book = new ProfileBook(parseProfilesPolicy(), store);
+  expect(book.ensure({ name: 'work', owner: '' }).ok).toBe(true);
+  expect(book.ensure({ name: 'personal', owner: '  agent  ' }).ok).toBe(true);
+  book.markSignedIn('work', 'desktop', 'shop.example.com');
+  book.markSignedIn('personal', 'desktop', 'shop.example.com');
+
+  expect(book.candidatesForSite('', 'shop.example.com')).toEqual(['work', 'personal']);
+  expect(book.candidatesForSite('  agent  ', 'shop.example.com')).toEqual(['work', 'personal']);
+  expect(book.setBoxForSite('', 'shop.example.com', 'work')).toBe(true);
+  expect(book.boxForSite('agent', 'shop.example.com')).toBe('work');
+  expect(book.boxForSite('  agent  ', 'shop.example.com')).toBe('work');
+  expect(book.setBoxForSite('other-owner', 'shop.example.com', 'work')).toBe(false);
+  expect(book.setNoBoxForSite('', 'public.example.com')).toBe(true);
+  expect(book.noBoxForSite('agent', 'public.example.com')).toBe(true);
+  expect(book.noBoxForSite('other-owner', 'public.example.com')).toBe(false);
+});
+
+test('site box candidates ignore empty account names and inherited property keys', () => {
+  const blank: BrowserProfile = { name: 'blank', owner: 'member', partition: 'persist:elanous-browser-blank', aside: { profile: 'aside-blank', account: null }, createdAt: '', sites: {}, accounts: { 'site.example': '' } };
+  expect(boxCandidatesForSite([blank], 'member', 'site.example')).toEqual([]);
+  expect(boxCandidatesForSite([blank], 'member', 'toString')).toEqual([]);
+  expect(boxCandidatesForSite([blank], 'member', 'constructor')).toEqual([]);
+});
+
 test('a signed-out transient box can be removed without touching another owner', () => {
   let data: ReturnType<ProfileStore['read']> = null;
   const store: ProfileStore = { read: () => data, write: (next) => { data = next; }, appendCard: () => {} };

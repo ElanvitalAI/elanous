@@ -51,6 +51,10 @@ export interface MissionRegistration {
   /** MISSION-HARVEST-LANDED-BY-COMMIT E1: the goal the mission builds when it is not the cell (a launcher that fell back to another
    *  cell) — named on its PR and on every harvest event beside the cell */
   readonly goal?: string;
+  /** The actual authored goal text, when supplied by the launcher. */
+  readonly goalText?: string;
+  /** Reason explicitly supplied when another host already registered this branch. */
+  readonly duplicateOverrideReason?: string;
 }
 
 const MISSION_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
@@ -68,6 +72,8 @@ export function registrationRefusal(r: Partial<MissionRegistration>): string | n
   if (!r.checkout || !PATH.test(r.checkout) || r.checkout.includes('..')) return 'checkout must be a path on the host';
   if (!r.seat || !WORD.test(r.seat)) return 'seat must be one word';
   if (r.goal !== undefined && (typeof r.goal !== 'string' || !WORD.test(r.goal))) return 'goal must be a goal id';
+  if (r.goalText !== undefined && typeof r.goalText !== 'string') return 'goal text must be a string';
+  if (r.duplicateOverrideReason !== undefined && (typeof r.duplicateOverrideReason !== 'string' || !r.duplicateOverrideReason.trim())) return 'duplicate override requires a nonblank reason';
   if (typeof r.title !== 'string' || typeof r.priority !== 'string') return 'title and priority are the board cell fields';
   return null;
 }
@@ -86,7 +92,11 @@ export function registerSupervisorMission(dir: string, policy: MissionHarvestPol
 export function readMissionInbox(dir: string, policy: MissionHarvestPolicy, offset: number): { rows: MissionRegistration[]; refused: Array<{ line: string; why: string }>; offset: number } {
   const file = join(dir, policy.inbox);
   if (!existsSync(file)) return { rows: [], refused: [], offset: 0 };
-  const buf = readFileSync(file);
+  return parseMissionInbox(readFileSync(file), offset);
+}
+
+/** Parse one snapshot; callers that require a complete ledger can reject a partial final line. */
+export function parseMissionInbox(buf: Buffer, offset: number): { rows: MissionRegistration[]; refused: Array<{ line: string; why: string }>; offset: number } {
   const from = offset > buf.length ? 0 : offset;   // a rotated inbox starts again
   const text = buf.subarray(from).toString('utf8');
   const end = text.lastIndexOf('\n');

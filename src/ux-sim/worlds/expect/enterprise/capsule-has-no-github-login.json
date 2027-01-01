@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/CAPSULE-HAS-NO-GITHUB-LOGIN": {
+      "expect": "green",
+      "greenSince": "0.4.33",
+      "reason": "A script inside a helper's capsule finds no login of the host in five ways, in one command or in an open shell, and the process around it still pushes and opens the draft."
+    }
+  }
+}

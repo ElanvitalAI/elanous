@@ -8,7 +8,7 @@ test('writer WIP agrees across the hand pool, steward matching, and assignment g
   const root = mkdtempSync(join(tmpdir(), 'seat-pool-wip-'));
   try {
     const result = await runSimWorlds({
-      worldId: 'supervisors', only: 'SEAT-POOL-IDLE-IGNORES-WIP', engine: 'legacy', seed: 1,
+      worldId: 'supervisors', only: 'SEAT-POOL-IDLE-IGNORES-WIP-SUPERVISORS', engine: 'legacy', seed: 1,
       stateRoot: root, runId: 'seat-pool-wip-test', isolate: 'inline', expectBaseFile: null,
     });
     expect(result.scenarios).toHaveLength(1);

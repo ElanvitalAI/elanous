@@ -14,6 +14,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const calls: string[] = [];
     const requests: BoothEditProxyRequest[] = [];
     const bridge: BoothDesktopBridge = {
+      async snapshotProjectFile() { return null; },
+      async deleteProjectFile() {},
       async readProjectFile(path) {
         calls.push('read');
         return { fileName: path, mimeType: 'image/png', width: 10, height: 10, bytesBase64: (await readFile(join(root, path))).toString('base64') };

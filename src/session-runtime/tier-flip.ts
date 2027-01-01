@@ -170,6 +170,17 @@ function isDynamicallyDeferred(spec: LLMToolSpec): boolean {
   return policy.alwaysLoad === false && policy.shouldDefer === true;
 }
 
+/** The host marked this one tool for this one turn: the person's own line asks for what it does (the page beside the talk). It is there from the first call. */
+export function isHeldThisTurn(spec: LLMToolSpec): boolean {
+  const policy = spec as LLMToolSpec & { alwaysLoad?: boolean; shouldDefer?: boolean };
+  return policy.alwaysLoad === true && policy.shouldDefer === false;
+}
+
+/** Ready from the first call because this chat is using it now (an open browser tab). Unlike a held tool it says nothing about what the person asks. */
+function isReadyThisTurn(spec: LLMToolSpec): boolean {
+  return (spec as LLMToolSpec & { shouldDefer?: boolean }).shouldDefer === false;
+}
+
 /**
  * Split a list of `LLMToolSpec`s into the active set (full schema in
  * the provider tool list) and the deferred set (name + summary in the
@@ -214,7 +225,7 @@ function splitDeferredToolSpecsInternal(
       const name = entry?.displayName ?? spec.name;
       if (!seen.has(name)) deferred.push({ name, summary: entry?.promptSummary ?? synthesiseFallbackSummary(spec) });
       seen.add(name);
-    } else if (entry && isDeferred(entry)) {
+    } else if (entry && isDeferred(entry) && !isReadyThisTurn(spec)) {
       // P3 — turn intent 가 이 툴의 스코프를 활성화했으면 defer 하지 않고
       // active 로 선주입(왕복 0). 매칭 안 되면 deferred 유지(P4 폴백).
       if (entry.warmPreload !== false && entry.intentScope && warmPreloadScopes.has(entry.intentScope)) {

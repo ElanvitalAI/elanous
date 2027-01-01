@@ -167,3 +167,14 @@ describe('failureWhyIdentity (pure · table)', () => {
     expect(failureWhyIdentity(why)).toBe(identity);
   });
 });
+
+test('failed terminal retains its own first-line diagnostic and exit code', () => {
+  expect(failedRunReason([{ nodeId: 'failed', ok: false, exit: 7, error: 'locked file\nprivate detail' }], 'failed'))
+    .toBe('failed: locked file (exit 7)');
+});
+
+test('run diagnostic redacts before truncating', () => {
+  const reason = failedRunReason([{ nodeId: 'tick', ok: false, error: `token=ghp_abcdefghijklmnopqrstuvwxyz1234567890 ${'x'.repeat(700)}` }], 'failed');
+  expect(reason).not.toContain('ghp_abcdefghijklmnopqrstuvwxyz1234567890');
+  expect(reason.length).toBeLessThanOrEqual(506);
+});

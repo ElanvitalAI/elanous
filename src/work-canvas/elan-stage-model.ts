@@ -1,7 +1,7 @@
 import type { StageCheckItem } from './elan-stage-checks.js';
 
 export type BodyKind = string;
-export type TileStatus = 'joining' | 'idle' | 'running' | 'needs-you' | 'rework' | 'failed' | 'done' | 'down';
+export type TileStatus = 'joining' | 'idle' | 'running' | 'needs-you' | 'rework' | 'failed' | 'stopped' | 'done' | 'down';
 export type StagePhase = 'chat' | 'bloomed' | 'dissolved';
 export type EffectKind =
   | 'goal' | 'bloom' | 'join' | 'crown' | 'fly' | 'pulse' | 'flash' | 'ripple' | 'ask' | 'reply' | 'checks' | 'beam'

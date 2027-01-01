@@ -21,10 +21,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const graph = readGraphFile(join(import.meta.dir, '../../../../graphs/triggers/heal-agent.yaml'));
     const real = parse(readFileSync(join(import.meta.dir, '../../../../graphs/triggers/recipes.yaml'), 'utf8')) as Record<string, { command: string }>;
-    const steps = ['host-room', 'guardian-host-sanity', 'host-room-list'];
+    const steps = ['host-room', 'guardian-host-sanity', 'host-room-list', 'disk-grow', 'home-ledger'];
     if (!graph.nodes.some((n: { recipe: string }) => n.recipe === 'cmd:heal-servers') || !steps.every(s => real['heal-servers']!.command.includes(s))) return simWorldFailure('Missing server step');
     // 12-23: five runs ended at the room step (180 s) and the hosts were not looked at in any of them. The real graph and runner; only the
-    // commands are stand-ins. Each waits until all three have started, so they answer only when they run side by side. A step that runs out
+    // commands are stand-ins. Each waits until all have started, so they answer only when they run side by side. A step that runs out
     // of time leaves the others their result; the slow list never decides how a run ends.
     const runs: unknown[] = [];
     for (const late of ['none', 'host-room', 'host-room-list']) {
@@ -35,6 +35,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       writeFileSync(step, `cd '${dir}' && touch "$1.on"; until [ -e ${steps.map(s => `${s}.on`).join(' ] && [ -e ')} ]; do sleep 0.1; done; [ "$1" = '${late}' ] && { trap '' TERM; (trap '' TERM; sh -c 'echo $PPID' > child.pid; while :; do sleep 1; done) & while :; do sleep 1; done; }; echo '{"outcome":"ok"}'\n`);
       writeFileSync(join(dir, 'recipes.yaml'), JSON.stringify({ 'heal-tick': { command: `echo '{"outcome":"ok"}'`, timeout_ms: 20_000 }, // 출처: #52042 a loaded host's 20 s
         'heal-servers': { command: real['heal-servers']!.command.replace('$ELANOUS_GRAPH_DIR/../..', join(import.meta.dir, '../../../..')), timeout_ms: 60_000 }, // 출처: #52042 three times that
+        'home-ledger': { command: `echo '{"outcome":"ok"}'`, timeout_ms: 20_000 }, // 출처: #52042 a loaded host's 20 s
         ...Object.fromEntries(steps.map(name => [name, { command: `sh '${step}' ${name}`, timeout_ms: name === late ? 3_000 : 20_000 }])) })); // 출처: #52042 the late step is cut early, the others get a loaded host's 20 s
       const run = await runGraph(join(dir, 'heal-agent.yaml'), { deps: { root: join(dir, 'state') }, quiet: true });
       const told = run.nodes.map(n => JSON.parse(String(n.output ?? '{}')) as { why?: string; steps?: Record<string, { outcome: string }> }).find(o => o.steps) ?? {};
@@ -44,9 +45,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         ctx.recorder.event('heal.late-step-ended', { late, gone }); if (!gone) return simWorldFailure(`What ${late} started still runs`); }
     }
     ctx.recorder.event('heal.steps', { runs });
-    const want = [['none', 'done', ['restore', 'servers', 'done'], ['ok', 'ok', 'ok'], null],
-      ['host-room', 'failed', ['restore', 'servers', 'failed'], ['fail', 'ok', 'ok'], 'host-room: cut at 3000 ms'],
-      ['host-room-list', 'done', ['restore', 'servers', 'done'], ['ok', 'ok', 'fail'], null]];
+    const want = [['none', 'done', ['restore', 'servers', 'done'], ['ok', 'ok', 'ok', 'ok', 'ok'], null],
+      ['host-room', 'failed', ['restore', 'servers', 'failed'], ['fail', 'ok', 'ok', 'ok', 'ok'], 'host-room: cut at 3000 ms'],
+      ['host-room-list', 'done', ['restore', 'servers', 'done'], ['ok', 'ok', 'fail', 'ok', 'ok'], null]];
     if (JSON.stringify(runs) !== JSON.stringify(want)) return simWorldFailure('One late step decided the others: ' + JSON.stringify(runs));
     // A server the fleet list still uses, or knows under another id, is not removed (12-23: one working GCP server, named in every run).
     const fleet = [{ host: 'a', provider: 'gcp', market: 'spot', instanceId: 'elanous-spot-a', state: 'ready' }, { host: 'b', provider: 'gcp', market: 'spot', instanceId: 'elanous-spot-b', state: 'gone' }];

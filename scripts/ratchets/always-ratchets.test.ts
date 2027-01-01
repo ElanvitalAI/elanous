@@ -72,6 +72,7 @@ describe('PREGATE-LIGHT-RATCHET-PARITY — single always-ratchets definition', (
       'apps/pwa/src/components/shell/sidebar-nav-items.test.ts',
       'apps/desktop/test/electron-builder-studio-mcp.test.ts',
       'src/kit/union-spec/union-spec-ratchet.test.ts',
+      'src/cli-command-tree.test.ts',
     ]);
 
     const tsResolved = resolveAlwaysRatchetTests(REPO);

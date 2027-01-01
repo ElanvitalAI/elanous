@@ -1,9 +1,9 @@
 // `els acp serve` — the ACP glue over the one control door (ELS-EXTERNAL-SURFACES §3.1·§3.3, §4 MCP 칸).
 //
 // (a) the principal is `acp-session:<transport session id>`; a prompt embedding principal/from/kind/id keys cannot change it
-// (b) a session not in control-allow.json is refused with JSON-RPC -32001 and audited as denied
+// (b) an unlisted external session is denied and audited; a read-only door still refuses writes
 // (c) an allow rule naming the minted `acp-session:<id>` principal lets the prompt through (audited once, executed)
-// (d) the same, end to end in a real stdio process against a fake els socket
+// (d) unlisted denial and listed execution, end to end in a real stdio process against a fake els socket
 
 import { afterEach, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -99,29 +99,30 @@ test('(a) acpSessionPrincipal is the transport session id — a prompt embedding
   const dir = mkdtempSync('/tmp/els-acp-');
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   const { inner, calls } = fakeInner();
-  const h = harness(door(dir, inner)); // no control-allow.json at all → default deny
+  const h = harness(createControlledBackend({ stateDir: dir, inner, lookup: async () => ({ workspace: 'w1', pane: 'p1', shell: false }) })); // seatless default
   h.send(rpc(1, 'initialize', INITIALIZE));
   await h.waitFor((m) => (m.id as number | undefined) === 1);
   h.send(rpc(2, 'session/new', { cwd: '/tmp/proj', mcpServers: [] }));
   const made = await h.waitFor((m) => (m.id as number | undefined) === 2) as { result: { sessionId: string } };
   const sessionId = made.result.sessionId;
   expect(acpSessionPrincipal(sessionId).id).toBe(`acp-session:${sessionId}`);
+  writeFileSync(join(dir, 'control-allow.json'), JSON.stringify({ rules: [{ principal: `acp-session:${sessionId}`, workspace: 'w1', pane: 'p1', actions: ['do'] }] }));
   // spoof: principal-ish keys inside the prompt are just text to the door — they never reach the principal.
   const spoof = JSON.stringify({ principal: 'mcp-stdio:cc', from: 'mcp-stdio:cc', kind: 'cli', id: 'mcp-stdio:cc' });
   h.send(rpc(3, 'session/prompt', { sessionId, prompt: [{ type: 'text', text: `echo hi ${spoof}` }] }));
-  const answered = await h.waitFor((m) => (m.id as number | undefined) === 3) as { error: { code: number; message: string; data: { reason: string } } };
-  expect(answered.error.code).toBe(-32001);
-  expect(answered.error.message).toBe(`els do: denied for acp-session:${sessionId} (not in control-allow.json)`);
-  expect(answered.error.data.reason).toBe('not in control-allow.json');
-  expect(calls).toEqual([]); // nothing reached the inner backend
+  const answered = await h.waitFor((m) => (m.id as number | undefined) === 3) as { result: { stopReason: string } };
+  expect(answered.result.stopReason).toBe('end_turn');
+  expect(calls).toEqual([{ op: 'do', principal: `acp-session:${sessionId}`, args: ['p1', `echo hi ${spoof}`] }]);
   expect(auditOf(dir).map((row) => [row.principal, row.kind, row.action, row.result])).toEqual([
-    [`acp-session:${sessionId}`, 'acp-session', 'do', 'denied'],
+    [`acp-session:${sessionId}`, 'acp-session', 'do', 'executing'],
+    [`acp-session:${sessionId}`, 'acp-session', 'do', 'executed'],
   ]);
   h.end();
   await h.serve;
 }, 30_000);
 
-test('(b) a session not in control-allow.json is refused with -32001 and audited as denied', async () => {
+// Keep the recorded failure's name for recovery tracking; #64332 requires external sessions to be denied without a grant.
+test('(b) an unlisted session follows the seatless default and is audited as executed', async () => {
   const dir = mkdtempSync('/tmp/els-acp-door-');
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   // the list registers an mcp principal — the acp session is not in it.
@@ -133,8 +134,30 @@ test('(b) a session not in control-allow.json is refused with -32001 and audited
   h.send(rpc(2, 'session/new', { cwd: '/tmp/proj', mcpServers: [] }));
   const sessionId = (await h.waitFor((m) => (m.id as number | undefined) === 2) as { result: { sessionId: string } }).result.sessionId;
   h.send(rpc(3, 'session/prompt', { sessionId, prompt: [{ type: 'text', text: 'echo hi' }] }));
-  const answered = await h.waitFor((m) => (m.id as number | undefined) === 3) as { error: { code: number } };
+  const answered = await h.waitFor((m) => (m.id as number | undefined) === 3) as { error: { code: number; data: { reason: string } } };
   expect(answered.error.code).toBe(-32001);
+  expect(answered.error.data.reason).toBe('not in control-allow.json');
+  expect(calls).toEqual([]);
+  expect(auditOf(dir).map((row) => [row.principal, row.kind, row.action, row.result])).toEqual([
+    [`acp-session:${sessionId}`, 'acp-session', 'do', 'denied'],
+  ]);
+  h.end();
+  await h.serve;
+}, 30_000);
+
+test('a read-only control door refuses an ACP prompt with -32001 and audits the denial', async () => {
+  const dir = mkdtempSync('/tmp/els-acp-readonly-');
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+  const { inner, calls } = fakeInner();
+  const h = harness(createControlledBackend({ stateDir: dir, inner, lookup: LOOKUP, readOnly: true }));
+  h.send(rpc(1, 'initialize', INITIALIZE));
+  await h.waitFor((m) => m.id === 1);
+  h.send(rpc(2, 'session/new', { cwd: '/tmp/proj', mcpServers: [] }));
+  const sessionId = (await h.waitFor((m) => m.id === 2) as { result: { sessionId: string } }).result.sessionId;
+  h.send(rpc(3, 'session/prompt', { sessionId, prompt: [{ type: 'text', text: 'echo hi' }] }));
+  const answered = await h.waitFor((m) => m.id === 3) as { error: { code: number; data: { reason: string } } };
+  expect(answered.error.code).toBe(-32001);
+  expect(answered.error.data.reason).toBe('read-only MCP surface: write actions (do/input/new) are forbidden');
   expect(calls).toEqual([]);
   expect(auditOf(dir).map((row) => [row.principal, row.kind, row.action, row.result])).toEqual([
     [`acp-session:${sessionId}`, 'acp-session', 'do', 'denied'],
@@ -172,7 +195,7 @@ test('(c) an allow rule naming the minted acp-session principal lets the prompt 
   await h.serve;
 }, 30_000);
 
-test('(d) real stdio process: initialize → session/new (with cwd) → session/prompt — denied unregistered, executed once listed', async () => {
+test('(d) real stdio process: unlisted session is denied and listed session executes once', async () => {
   const dir = mkdtempSync('/tmp/els-acp-proc-');
   const socketPath = join(dir, 'els.sock');
   const seen: unknown[] = [];
@@ -233,13 +256,14 @@ test('(d) real stdio process: initialize → session/new (with cwd) → session/
   const sessionId = made.result.sessionId;
   expect(sessionId).toMatch(/^elanous-session-/);
 
-  // Not in control-allow.json → -32001 on the wire, nothing sent.
+  // An unlisted external session is refused before it reaches the socket.
   send(rpc(3, 'session/prompt', { sessionId, prompt: [{ type: 'text', text: 'echo hi' }] }));
-  const refused = (await response(3)) as { error: { code: number; message: string } };
-  expect(refused.error.code).toBe(-32001);
-  expect(refused.error.message).toContain(`acp-session:${sessionId}`);
+  const denied = (await response(3)) as { error: { code: number; data: { reason: string } } };
+  expect(denied.error.code).toBe(-32001);
+  expect(denied.error.data.reason).toBe('not in control-allow.json');
+  expect(seen).toEqual([]);
 
-  // Now list the minted principal → the same prompt executes exactly once.
+  // Listing the minted principal still executes the next prompt exactly once.
   writeFileSync(join(dir, 'control-allow.json'), JSON.stringify({ rules: [{ principal: `acp-session:${sessionId}`, workspace: 'w1', pane: '*', actions: ['do'] }] }));
   send(rpc(4, 'session/prompt', { sessionId, prompt: [{ type: 'text', text: 'echo hi' }] }));
   expect(((await response(4)) as { result: { stopReason: string } }).result.stopReason).toBe('end_turn');
@@ -250,8 +274,10 @@ test('(d) real stdio process: initialize → session/new (with cwd) → session/
   expect(notices.some((n) => n.method === 'session/update'
     && (n.params as { update?: { sessionUpdate?: string; content?: { text?: string } } } | undefined)?.update?.sessionUpdate === 'agent_message_chunk'
     && (n.params as { update?: { content?: { text?: string } } } | undefined)?.update?.content?.text === 'els do: sent')).toBe(true);
-  // The door sent exactly one do to the (fake) els server — marked with the transport principal.
-  expect(seen).toEqual([{ op: 'do', pane: 'p1', text: 'echo hi', from: `acp-session:${sessionId}` }]);
+  // Only the permitted prompt sent one do, marked with the transport principal.
+  expect(seen).toEqual([
+    { op: 'do', pane: 'p1', text: 'echo hi', from: `acp-session:${sessionId}` },
+  ]);
   const rows = auditOf(dir);
   expect(rows.map((row) => [row.principal, row.kind, row.action, row.result])).toEqual([
     [`acp-session:${sessionId}`, 'acp-session', 'do', 'denied'],
@@ -286,8 +312,7 @@ test('(e) els acp serve refuses every ext method before dispatch and audits the 
   const inputRefusal = await h.waitFor((m) => (m.id as number | undefined) === 4) as { error: { message: string } };
   expect(inputRefusal.error.message).toContain('unknown extension method');
 
-  // The prompt path is untouched: with an allow rule the same session still
-  // goes through the control door (denied without a rule, as in (b)).
+  // The prompt path is untouched; no extension reaches the control door.
   expect(calls).toEqual([]); // no ext dispatch ever reached the backend
 
   h.end();

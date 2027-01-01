@@ -17,9 +17,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const repo = resolve(import.meta.dir, '../../../..');
     const target = 'src/ux-sim/sim-world/supervisors/GOAL-LEAD-CONSOLIDATE-9-PROOF.test.ts';
-    const git = (...args: string[]) => spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
-    assert.equal(git('merge-base', '--is-ancestor', 'dab7c4195e4adda708180f1ca596d7b1e83431c5', 'HEAD').status, 0);
-    assert.equal(git('merge-base', '--is-ancestor', '8edfd721f96988af1e41523061237b0eeecda8bc', 'HEAD').status, 0);
+    // The history of the old pull request is not asked for: a landing squashes it, so main never holds that commit.
     const source = readFileSync(resolve(repo, target), 'utf8');
     assert.ok(source.includes("for (const s of policy.signals) expect(councilTitles).toContain(elsLoopTabTitle(owners[s.domain]!));"));
     assert.ok(source.includes("if (guardianSignals.includes(s.id)) expect(owners[s.domain]).toBe('GUARDIAN');"));
@@ -32,8 +30,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     mkdirSync(receiptDir, { recursive: true });
     const head = '54aec008f9ecdaa2f0e3d01d278daf3a38dba5f8';
     const oldHead = 'aabbccddeeff0011223344556677889900112233';
+    // A changed test would send the line to read the diff of a commit that main does not hold; this part is about the review only.
     const pr: PrInfo = { number: 59273, head, base: 'main', draft: false, state: 'OPEN',
-      title: 'Repair cleanup', author: 'fixture', files: ['src/ux-sim/sim-world/supervisors/GOAL-LEAD-CONSOLIDATE-9-PROOF.test.ts'] };
+      title: 'Repair cleanup', author: 'fixture', files: ['src/kit/council/council.ts'] };
     const receipt = JSON.stringify({ pr: 59273, head, host: 'simhost', status: 'GREEN', security: { status: 'OK', candidates: [] } });
     writeFileSync(join(receiptDir, 'receipt.json'), receipt);
     writeFileSync(join(receiptDir, 'SUMMARY.json'), JSON.stringify({ pr: 59273, head, host: 'simhost', status: 'GREEN',

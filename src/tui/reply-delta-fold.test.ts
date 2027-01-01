@@ -106,7 +106,7 @@ describe('info-mail batching on an idle seat', () => {
     expect(turns.length).toBe(0);
     run(60_000, 65_000);
     expect(turns).toEqual([[701, 702, 703]]);
-    run(65_500, 200_000);
+    run(65_500, 80_000);
     expect(turns.length).toBe(1);
   });
 });

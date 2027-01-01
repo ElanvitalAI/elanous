@@ -1,4 +1,4 @@
-// KD-PRACTICE-SIMPLE-TRACKS — the Copilot «Practice» preset (graphs/policies/copilot-practice.yaml): one 10-minute goal per track
+// demo-PRACTICE-SIMPLE-TRACKS — the Copilot «Practice» preset (graphs/policies/copilot-practice.yaml): one 10-minute goal per track
 // (MICE · Design · Management & site support with three choices) with its own done-when, runnable in any plain folder on Windows, macOS or Linux.
 // Starting one writes the track's seed files into the chosen folder (an existing file is kept, never overwritten) and runs the
 // conductor with the track's checks as done-when (CopilotGoalInput.preset — the brain plans, it does not rewrite the checks).

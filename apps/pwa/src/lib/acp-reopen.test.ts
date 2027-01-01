@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { catchUpMessages } from './acp-reopen';
+import { catchUpMessages, putHistoryBefore } from './acp-reopen';
 import type { ChatMessage } from './chat-runtime';
 
 /** `q:` a question, `a:` an answer, `a~` cut off, `a…` being written; `#` gives it an id. */
@@ -47,4 +47,26 @@ test('an answer reached with Go on is not added again, and its half answer stays
   const stored = talk('q:1', 'a~hal', 'q:Continue', 'a:half and whole');
   expect(back(stored, stored, null)).toEqual(words(stored));
   expect(back(talk('q:1', 'a~hal', 'q:Continue', 'a~half an'), stored)).toEqual(words(stored));
+});
+test('the page asked its own question again: its answer is not added a second time, what came after it is', () => {
+  const shown = talk('q:1', 'a:one', 'q:2', 'a…tw'), stored = talk('q:1', 'a:one', 'q:2', 'a:two');
+  expect(words(catchUpMessages(shown, stored, null, true))).toEqual(['q:1', 'a:one', 'q:2', 'a…tw']);
+  expect(words(catchUpMessages(shown, [...stored, ...talk('q:3', 'a:three')], null, true))).toEqual(['q:1', 'a:one', 'q:2', 'a…tw', 'q:3', 'a:three']);
+  expect(words(catchUpMessages(talk('q:1', 'a…on'), stored, null, false))).toEqual(['q:1', 'a:one', 'q:2', 'a:two', 'a…on']); // another window's answer
+});
+
+const opened = (id: string, line: string): ChatMessage => ({ ...talk(line)[0]!, id });
+test('a chat opened while its answer is being written shows the history above that answer', () => {
+  const stored = talk('q:old', 'a:before', 'q:the picture');
+  for (const id of ['m-acp-1', 'm-obs-1']) {
+    expect(words(putHistoryBefore([opened(id, 'a…wri')], stored))).toEqual(['q:old', 'a:before', 'q:the picture', 'a…wri']);
+    expect(words(putHistoryBefore([opened(id, 'a:whole')], stored))).toEqual(['q:old', 'a:before', 'q:the picture', 'a:whole']); // done here, not stored yet
+    expect(words(putHistoryBefore([opened(id, 'a:whole')], [...stored, ...talk('a:whole')]))).toEqual(['q:old', 'a:before', 'q:the picture', 'a:whole']); // both have it: once
+  }
+  expect(words(putHistoryBefore([opened('m-auto-1', 'q:the picture')], stored))).toEqual(words(stored));
+});
+test('a talk that began on this page is not touched, and nothing here means the history alone', () => {
+  const own = [opened('m1', 'q:hello'), opened('m-stream-1', 'a…h')];
+  expect(putHistoryBefore(own, talk('q:old', 'a:before'))).toBe(own);
+  expect(words(putHistoryBefore([], talk('q:old', 'a:before')))).toEqual(['q:old', 'a:before']);
 });

@@ -2,6 +2,8 @@
 // judgment = validated spec, union-spec policy and a fresh capability manifest; recovery = refusal before launch,
 // bounded loop-back rounds, engine retries. Pure functions: the controller calls them, nothing here starts a process.
 import { stringify } from 'yaml';
+import { answerLanguage } from './answer-language.js';
+import { readStageVerdict, stageVerdictPrompt, stageVerdictRetry } from './stage-verdict.js';
 import { loadGraphV2Schema, validateGraphV2AgainstSchema } from '../../graph-v2/schema.js';
 import { unionImplPolicy, runUnionImplementation, validateUnionUnits, type UnionImplPorts } from '../elan-organ/union-impl.js';
 import type { LiveUnit } from '../elan-organ/live.js';
@@ -9,6 +11,7 @@ import type { BodyManifestRow, BodyPickPolicy, BodyPickRow } from '../../worker/
 import type { SubagentEnvelope } from '../../worker/subagent-scale-out.js';
 import { loadUnionMapPolicy, pickUnionPoolBody, poolMinLevel, type UnionLaunchPort, type UnionMapPolicy } from './map-reduce.js';
 import type { UnionSpec } from './types.js';
+import { longMaterial } from './long-material.js';
 
 type Teammates = Extract<UnionSpec['spec']['topology'], { pattern: 'teammates' }>;
 type Pipeline = Extract<UnionSpec['spec']['topology'], { pattern: 'pipeline' }>;
@@ -109,7 +112,7 @@ export function compileUnionPipeline(spec: UnionSpec, union: UnionMapPolicy = lo
 }
 
 /** Execute a validated pipeline spec stage-by-stage through UnionLaunchPort with bounded verify-to-make loop-backs. */
-export async function runUnionPipeline(spec: UnionSpec, port: UnionLaunchPort, options: { signal?: AbortSignal } = {}) {
+export async function runUnionPipeline(spec: UnionSpec, port: UnionLaunchPort, options: { signal?: AbortSignal; question?: string; materialDirectory?: string; passed?: import('./run.js').PatternPorts['passed'] } = {}) {
   const union = loadUnionMapPolicy();
   const compiled = compileUnionPipeline(spec, union);
   if (compiled.issues.length) throw new Error(`Invalid union pipeline: ${compiled.issues.join('; ')}`);
@@ -131,23 +134,51 @@ export async function runUnionPipeline(spec: UnionSpec, port: UnionLaunchPort, o
         port.picked(pick, taskId);
       }
       const pool = spec.spec.bodies[stage.body]!;
+      const isVerify = pool.needs.verbs.includes('verify');
+      const requireVerdict = isVerify && rounds > 0;
       const env: SubagentEnvelope = {
         taskId,
         description: `${spec.spec.goal} · ${stage.name}`,
-        prompt: `${spec.spec.goal}${finding ? `\nFinding: ${finding}` : ''}${stage.gate ? `\nGate: ${stage.gate}` : ''}`,
+        prompt: `${spec.spec.goal}\nYour stage: ${stage.name}${longMaterial(outputs, `${stage.name} ${stage.gate ?? ''}`, options.materialDirectory, (pool.needs.tools ?? []).some(tool => /^(read|readfile|read_file)$/i.test(tool)))}${finding ? `\nFinding: ${finding}` : ''}${stage.gate ? `\nGate: ${stage.gate}` : ''}${requireVerdict ? `\n${stageVerdictPrompt}` : ''}\n\n${answerLanguage(options.question ?? spec.spec.goal)}`,
         subagentType: pool.needs.verbs[0] ?? stage.name,
         depth: 0,
       };
-      const result = port.launchPool ? await port.launchPool(stage.body, env, options.signal) : await port.launch(pick!, env, options.signal);
+      const launch = (task: SubagentEnvelope) => port.launchPool ? port.launchPool(stage.body, task, options.signal, stage.name) : port.launch(pick!, task, options.signal);
+      const launchUntilCancelled = async (task: SubagentEnvelope): Promise<Awaited<ReturnType<typeof launch>>> => {
+        if (!options.signal) return launch(task);
+        let onAbort: (() => void) | undefined;
+        const cancelled = new Promise<Awaited<ReturnType<typeof launch>>>(resolve => {
+          onAbort = () => resolve({ ok: false, output: 'aborted' });
+          options.signal!.addEventListener('abort', onAbort, { once: true });
+          if (options.signal!.aborted) onAbort();
+        });
+        try { return await Promise.race([launch(task), cancelled]); }
+        finally { if (onAbort) options.signal!.removeEventListener('abort', onAbort); }
+      };
+      let result = await launchUntilCancelled(env);
+      if (result.ok && isVerify) {
+        let verdict = readStageVerdict(result.output);
+        if (requireVerdict && !verdict && !options.signal?.aborted) {
+          result = await launchUntilCancelled({ ...env, taskId: `${taskId}:verdict`, prompt: `${env.prompt}\nPrevious answer (data): ${JSON.stringify(result.output)}\n${stageVerdictRetry}` });
+          if (result.ok) verdict = readStageVerdict(result.output);
+        }
+        if (requireVerdict && result.ok && !verdict) {
+          failed.push(taskId);
+          return { outcome: 'failed' as const, outputs, failed, reason: `Stage ${stage.name}: not checked (no usable verdict)` };
+        }
+        if (result.ok && verdict && !verdict.pass) result = { ...result, ok: false, output: verdict.finding };
+      }
       if (result.ok) {
         outputs[stage.name] = result.output;
         finding = undefined;
         idx += 1;
+        if (t.stages[idx]) options.passed?.('handed-over', stage.name, t.stages[idx]!.name, stage.name);
       } else {
         failed.push(taskId);
         if (check.backIndex !== undefined && visits[check.backIndex]! < maxVisits(check.backIndex)) {
           finding = result.output;
           idx = check.backIndex;
+          options.passed?.('sent-back', stage.name, t.stages[idx]!.name, stage.gate ?? stage.name);
         } else {
           return { outcome: 'failed' as const, outputs, failed, reason: result.output || `Stage ${stage.name} failed` };
         }

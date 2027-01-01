@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { Command } from 'commander';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { archiveRehearsal, registerReleaseGraphCommands } from './release-graph-cli.js';
@@ -172,6 +172,27 @@ test('tick --json reports a missing live schedule without a run', async () => {
   });
   await program.parseAsync(['release', 'graph', 'tick', '--json'], { from: 'user' });
   expect(lines.map(line => JSON.parse(line))).toEqual([{ outcome: 'red', ok: false, scheduleOutcome: 'red', runs: [] }]);
+});
+
+// RELEASE-AGENT-WOKEN-BY-CHANGE: the file the release agent wakes on moves only when the runs differ; last-tick.json moves at every tick.
+test('two ticks with the same runs write last-tick.json twice and runs-changed.json once', async () => {
+  const tick = async (now: Date) => {
+    const program = new Command().exitOverride();
+    registerReleaseGraphCommands(program.command('release'), {
+      stateRoot: root, graphConfig: () => ({ mode: 'live', version: '0.3.38' }), schedule: () => null, heartbeat: () => {},
+      exec: () => ({ now: () => now, mode: () => 'live', post: () => 'synthetic' }),
+    });
+    await program.parseAsync(['release', 'graph', 'tick', '--json'], { from: 'user' });
+    const read = (name: string) => readFileSync(join(root, 'release-graph', name), 'utf8');
+    return { last: read('last-tick.json'), changed: read('runs-changed.json') };
+  };
+  const first = await tick(new Date('2026-12-30T10:00:00.000Z')), second = await tick(new Date('2026-12-30T10:02:00.000Z'));
+  expect(second.last).not.toBe(first.last);          // the tick's own proof moves every time
+  expect(second.changed).toBe(first.changed);        // nothing changed: the agent's file stands still, time and all
+  expect(JSON.parse(first.changed)).toEqual({ at: '2026-12-30T10:00:00.000Z', runs: [] });
+  // runs that differ from what the file holds are written at once
+  writeFileSync(join(root, 'release-graph', 'runs-changed.json'), JSON.stringify({ at: 'earlier', runs: [{ version: '0.3.37' }] }));
+  expect(JSON.parse((await tick(new Date('2026-12-30T10:04:00.000Z'))).changed)).toEqual({ at: '2026-12-30T10:04:00.000Z', runs: [] });
 });
 
 // COREFIX-51885: the real tick with one release slot. 0.4.25 is cut but not finished; 0.4.26 waits to begin.

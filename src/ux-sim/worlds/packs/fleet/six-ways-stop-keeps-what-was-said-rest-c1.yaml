@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SIX-WAYS-STOP-KEEPS-WHAT-WAS-SAID-REST-C1
+    module: src/ux-sim/sim-world/fleet/six-ways-stop-keeps-what-was-said-rest-c1.ts

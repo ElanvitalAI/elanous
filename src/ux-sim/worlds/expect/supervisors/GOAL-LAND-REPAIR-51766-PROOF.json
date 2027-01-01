@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-51766-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-51766-PROOF",
+      "reason": "A completed role review survives an unavailable API constructor, and an unreadable excerpt remains a failure."
+    }
+  }
+}

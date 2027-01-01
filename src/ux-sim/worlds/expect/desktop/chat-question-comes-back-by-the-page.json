@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-QUESTION-COMES-BACK-BY-THE-PAGE": {
+      "expect": "green",
+      "greenSince": "CHAT-QUESTION-COMES-BACK-BY-THE-PAGE",
+      "reason": "The page restores timed and pinned questions after its own reconnect."
+    }
+  }
+}

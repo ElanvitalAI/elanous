@@ -47,6 +47,7 @@ const SECRET_SOURCES: readonly RegExp[] = [
   /\.ssh\/id_[\w.-]*/u,
   /(?:^|[\s/'"=@<])\.env(?:\.[\w.-]+)?(?=$|[\s'"|;&)])/u,
   /(?:^|[\s/'"=@<])auth\.json\b/u,
+  /\.elanous[\w-]*\/(?:config|secrets)\.json/u, // and the copies beside them
   /[\w.-]+\.pem\b/u,
   /\.aws\/(?:credentials|config)\b/u, /(?:^|[\s/'"=@<])\.(?:netrc|npmrc|pypirc|pgpass|git-credentials)\b/u,
   /\.docker\/config\.json\b/u, /\.kube\/config\b/u, /\.config\/gh\/hosts\.yml\b/u,

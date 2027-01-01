@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-SYNC-BOTH-VERSIONS-SHOWN": {
+      "expect": "green",
+      "reason": "C1 and E1 use the document route in temporary projects.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

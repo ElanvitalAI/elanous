@@ -49,7 +49,7 @@ function prng(seed: number): () => number { let s = seed >>> 0 || 1; return () =
 const hex = (r: () => number) => `#${Math.floor(r() * 0xffffff).toString(16).padStart(6, '0')}`;
 
 /** The synthetic generator behind the organ's canvas Elans (stands in for the brain · codex-only profile · no Claude path). */
-function syntheticDesignDeps(spec: OrganSpec, world: { seed: number; providerFails: boolean; emptyPackage: boolean; authorizeGenerator?: () => Promise<void> }, seen: Seen, generated: Map<string, Draft>, root: string): LiveOrganDeps {
+export function syntheticDesignDeps(spec: OrganSpec, world: { seed: number; providerFails: boolean; emptyPackage: boolean; authorizeGenerator?: () => Promise<void> }, seen: Seen, generated: Map<string, Draft>, root: string): LiveOrganDeps {
   let state: OrganState | null = null;
   let board = emptyBoard();
   let minutes = 0;

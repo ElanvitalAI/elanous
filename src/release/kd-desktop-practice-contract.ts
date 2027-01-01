@@ -1,4 +1,4 @@
-// Evidence contract for KD-DESKTOP-PRACTICE-GATE. References identify attached recordings or logs.
+// Evidence contract for demo-DESKTOP-PRACTICE-GATE. References identify attached recordings or logs.
 export interface Evidence {
   at: number; // UTC milliseconds
   attachment: string;

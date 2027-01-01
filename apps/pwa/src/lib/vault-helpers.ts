@@ -1,21 +1,12 @@
 // ── Vault 순수 헬퍼 (OP3 · 2026-07-09) ────────────────────────────────────
 // wikilink 자동완성 감지·outline 파싱·basename 추출. 순수 함수(테스트 용이).
 
-export interface Heading { level: number; text: string; line: number }
+import { readOutline, type Heading } from '@/components/markdown/markdown-rules';
+
+export type { Heading };
 
 /** markdown 본문 → heading outline(# 1-6). 코드펜스 안 heading 은 제외. */
-export function parseOutline(md: string): Heading[] {
-  const out: Heading[] = [];
-  let inFence = false;
-  md.split('\n').forEach((raw, i) => {
-    const line = raw.trimEnd();
-    if (/^```/.test(line.trim())) { inFence = !inFence; return; }
-    if (inFence) return;
-    const m = /^(#{1,6})\s+(.+)$/.exec(line);
-    if (m) out.push({ level: m[1]!.length, text: m[2]!.trim(), line: i });
-  });
-  return out;
-}
+export const parseOutline = (md: string): readonly Heading[] => readOutline(md.split('\n')).headings;
 
 /** 커서 위치 기준 미완성 wikilink(`[[partial`) 감지 → 부분 질의. 없으면 null.
  *  가장 가까운 여는 `[[` 가 닫는 `]]` 없이 커서 앞에 있으면 그 사이 텍스트. */

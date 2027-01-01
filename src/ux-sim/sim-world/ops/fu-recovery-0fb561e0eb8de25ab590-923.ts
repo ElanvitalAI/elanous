@@ -58,7 +58,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(store.list('RECOVERY').length, 0);
     } finally { store.close(); }
 
-    await closeFailure(row.id, 'test green synthetic-capsule-refused-recovery', root, now + 2);
+    // A pull request that is not this row's own repair closes it only with a reason, and the reason stays in the proof.
+    await assert.rejects(closeFailure(row.id, 'PR merged #42', root, now + 2), /--reason/);
+    await closeFailure(row.id, 'PR merged #42', root, now + 2, { reason: 'The repair landed there', pr: number => ({ number, state: 'MERGED', mergedAt: '2026-12-21T00:00:00Z', body: '' }) });
     // The same refused batch observed again after the first triage closed: no second row, no repair cell.
     runBodyCaptains({ stateRoot: root, now: new Date(now + 30_000), census: null });
     const registeredAfterClose: string[] = [];
@@ -72,7 +74,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const closed = rows[0]!;
     assert.equal(closed.status, 'closed');
     assert.equal(closed.owner, 'RUN-DOCTOR');
-    assert.equal(closed.proof, 'test green synthetic-capsule-refused-recovery');
+    assert.equal(closed.proof, 'PR merged #42 · reason: The repair landed there');
 
     ctx.recorder.event('body-capsule-refused-routed', { owner: row.owner, status: row.status, closed: closed.status });
     return { ok: true };

@@ -37,7 +37,7 @@ export function mainCommits(start: Date, end: Date, run: GitRead = mainGit()): C
 }
 
 export function readMainLandings(root: string, start: Date, end: Date, fallbackRepo?: string) {
-  const commits = mainCommits(start, end, mainGit(process.env.ELANOUS_FED_GIT_DIR || fallbackRepo || fedGitDir()));
+  const commits = mainCommits(start, end, mainGit(fallbackRepo || process.env.ELANOUS_FED_GIT_DIR || fedGitDir()));
   if (!commits) return null;
   const bySha = new Map<string, keyof LandingLanes>(), byPr = new Map<number, keyof LandingLanes>();
   const fast = new Set<string>();

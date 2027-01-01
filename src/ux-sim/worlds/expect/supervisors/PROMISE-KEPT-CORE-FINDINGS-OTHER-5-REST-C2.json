@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-CORE-FINDINGS-OTHER-5-REST-C2": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The shipped TC mail entry stays RED when repair is disabled and, for genuinely unrelated histories, repairs the checkout onto canonical origin/main before filing the landing goal."
+    }
+  }
+}

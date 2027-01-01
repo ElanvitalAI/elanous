@@ -3,7 +3,7 @@
 //              a second request for the same sha reuses it and concurrent requests build it once.
 // Done-when 2: Snapshot reference counts come from capsule-workspace ledger rows (no side counters);
 //              a snapshot with refcount 0 that is not the current main head or release cut sha is evictable,
-//              and pre-warm keeps head + cut + top-N queued heads within the disk budget.
+//              and pre-warm keeps head + cut within the disk budget.
 // Done-when 3: A half-built snapshot is never served: READY marker is written atomically last;
 //              a crash mid-build leaves a dir the next build replaces.
 import { createHash } from 'node:crypto';
@@ -24,7 +24,8 @@ import { join } from 'node:path';
 import { invalidateOpsValues } from '../../../kit/ops-values/reader.js';
 import { OpsValueStore } from '../../../kit/ops-values/store.js';
 import { acquireLiveSnapshot } from '../../../worker/capsule-snapshot-live.js';
-import { capsuleWorkspaceRows, createSnapshotPool, snapshotInventory } from '../../../worker/capsule-snapshot-pool.js';
+import { tryAdvisoryFileLock } from '../../../storage/advisory-file-lock.js';
+import { capsuleWorkspaceRows, createSnapshotPool, SNAPSHOT_LOCK, snapshotInventory } from '../../../worker/capsule-snapshot-pool.js';
 import { snapshotFs, type CapsuleSnapshotSource } from '../../../worker/capsule-snapshot-posix.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -180,9 +181,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const full = join(dir, name);
         return [rel, ...(lstatSync(full).isDirectory() ? paths(full, rel) : [])];
       });
-      const hash1 = createHash('sha256').update('lock-v1').digest('hex');
+      const hash1 = createHash('sha256').update('workspace-links-v2\0').update('lock-v1').digest('hex');
       const allowed = new Set([
-        'pool.lock', 'rows', 'snap', `snap/${SHA_A}`, `snap/${SHA_A}/READY`, `snap/${SHA_A}/tree`,
+        SNAPSHOT_LOCK, 'rows', 'snap', `snap/${SHA_A}`, `snap/${SHA_A}/READY`, `snap/${SHA_A}/tree`,
         `snap/${SHA_A}/tree/bun.lock`, `snap/${SHA_A}/tree/source.txt`, `snap/${SHA_A}/tree/node_modules`,
         'deps', `deps/${hash1}`, `deps/${hash1}/READY`, `deps/${hash1}/node_modules`,
         `deps/${hash1}/node_modules/fixture-pkg`, `deps/${hash1}/node_modules/fixture-pkg/index.js`,
@@ -201,8 +202,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assertTrue(invAfter9.rows.length === 9 && invAfter9.rows.every(r => r.kind === 'capsule-workspace' && r.state === 'active'), 'expected 9 active capsule-workspace ledger rows');
       assertTrue(invAfter9.snapshots.length === 1 && invAfter9.snapshots[0]!.refs === 9 && invAfter9.snapshots[0]!.ready, 'refs must equal 9 active rows');
 
-      // Different SHA with same lockfile reuses deps/<hash>
-      const leaseB = await pool1().acquireSnapshot(SHA_B);
+      // Different SHA with same lockfile reuses deps/<hash>. The cleanup of old work folders is at work meanwhile and holds its lock: a snapshot does not wait for it.
+      const cleaning = tryAdvisoryFileLock(join(state1, 'capsule-ws', 'pool.lock')); assertTrue(!!cleaning, 'the lock of the cleanup must be free here');
+      setOpsValue(state1, 'lock_wait_ms', 1000);
+      const leaseB = await pool1().acquireSnapshot(SHA_B); cleaning!();
       assertTrue(lineCount(join(state1, 'builds.log')) === 2, 'SHA_B must export its own tree');
       assertTrue(lineCount(join(state1, 'installs.log')) === 1, 'SHA_B with identical lockfile must reuse deps dir');
       assertTrue(readdirSync(join(state1, 'capsule-ws', 'deps')).length === 1, 'expected exactly 1 deps dir for identical lockfile');
@@ -219,13 +222,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const invReleased = snapshotInventory(state1, SHA_HEAD, SHA_CUT);
       assertTrue(invReleased.snapshots.every(s => s.refs === 0 && s.evictable === true), 'released non-head/non-cut snapshots must be evictable');
 
-      // 2. Evictability (refcount 0, head, cut) + pre-warm head + cut + top-N queued (Done-when 2)
+      // 2. Evictability (refcount 0, head, cut) + pre-warm head + cut (Done-when 2)
       ctx.recorder.step('ledger-refs-eviction-and-prewarm');
       const state2 = join(base, 'state-prewarm');
       mkdirSync(state2, { recursive: true });
       const pool2 = () => createSnapshotPool(fakeSource(state2), 'sim-prewarm', state2);
       const heldRefs = await Promise.all([pool2().acquireSnapshot(SHA_A), pool2().acquireSnapshot(SHA_A)]);
-      setOpsValue(state2, 'warm_count', 1);
       await pool2().reconcile(SHA_HEAD, SHA_CUT, [SHA_Q1, SHA_Q2]);
 
       const invPrewarm = snapshotInventory(state2, SHA_HEAD, SHA_CUT);
@@ -233,8 +235,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assertTrue(bySha.get(SHA_A)?.refs === 2 && bySha.get(SHA_A)?.evictable === false, 'held SHA_A must remain pinned with 2 ledger refs');
       assertTrue(bySha.get(SHA_HEAD)?.ready === true && bySha.get(SHA_HEAD)?.refs === 0 && bySha.get(SHA_HEAD)?.evictable === false, 'main head with 0 refs must not be evictable');
       assertTrue(bySha.get(SHA_CUT)?.ready === true && bySha.get(SHA_CUT)?.refs === 0 && bySha.get(SHA_CUT)?.evictable === false, 'release cut with 0 refs must not be evictable');
-      assertTrue(bySha.get(SHA_Q1)?.ready === true && bySha.get(SHA_Q1)?.refs === 0 && bySha.get(SHA_Q1)?.evictable === true, 'top-1 queued head must be pre-warmed and evictable when 0 refs');
-      assertTrue(!bySha.has(SHA_Q2), 'queued head beyond top-N (warm_count=1) must not be pre-warmed');
+      assertTrue(!bySha.has(SHA_Q1) && !bySha.has(SHA_Q2), 'queued heads must not be pre-warmed');
       assertTrue(lineCount(join(state2, 'installs.log')) === 1, 'pre-warmed heads sharing lockfile must share one deps dir');
 
       // Release held SHA_A -> now evictable and evicted on next reconcile
@@ -242,7 +243,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assertTrue(snapshotInventory(state2, SHA_HEAD, SHA_CUT).snapshots.find(s => s.sha === SHA_A)?.evictable === true, 'released SHA_A must become evictable');
       await pool2().reconcile(SHA_HEAD, SHA_CUT, [SHA_Q1]);
       assertTrue(!existsSync(join(state2, 'capsule-ws', 'snap', SHA_A)), 'evictable zero-ref snapshot directory must be removed');
-      assertTrue(lineCount(join(state2, 'builds.log')) === 4, 'reconcile must not rebuild surviving warm snapshots');
+      assertTrue(lineCount(join(state2, 'builds.log')) === 3, 'reconcile must not rebuild surviving warm snapshots');
 
       // E4: main moves from SHA_A to SHA_HEAD while three leases still hold the old head.
       const stateMove = join(base, 'state-moving-head');
@@ -264,9 +265,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const stateBudget = join(base, 'state-budget');
       mkdirSync(stateBudget, { recursive: true });
       setOpsValue(stateBudget, 'disk_budget_bytes', 0);
-      setOpsValue(stateBudget, 'warm_count', 1);
       const budgetRows = await createSnapshotPool(fakeSource(stateBudget), 'sim-budget', stateBudget).reconcile(SHA_HEAD, SHA_CUT, [SHA_Q1]);
-      assertTrue(budgetRows.length === 3 && budgetRows.every(r => r.state === 'skipped' && r.reason === 'disk-budget'), 'over-budget pre-warm must record skipped/disk-budget rows');
+      assertTrue(budgetRows.length === 2 && budgetRows.every(r => r.state === 'skipped' && r.reason === 'disk-budget'), 'over-budget pre-warm must record skipped/disk-budget rows');
       assertTrue(!existsSync(join(stateBudget, 'builds.log')), `E5: expected 0 builds at zero budget, observed ${lineCount(join(stateBudget, 'builds.log'))}`);
 
       // C1/E1/U1: drive the shipped pool's reconcile, not a shadow budget implementation.
@@ -289,7 +289,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const held = await oversizePool.acquireSnapshot(SHA_A);
       const ready = await oversizePool.acquireSnapshot(SHA_HEAD);
       await ready.release();
-      setOpsValue(stateOversize, 'warm_count', 0);
       setOpsValue(stateOversize, 'build_reserve_bytes', 0);
       const usedBefore = snapshotFs.bytes(poolDir);
       const budget = usedBefore + 65536;
@@ -326,7 +325,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assertTrue(snapshotInventory(stateCrash).snapshots.find(s => s.sha === SHA_A)?.ready === false, 'inventory must report crashed snapshot as not ready');
 
       // Inject an unready partial deps dir too and verify clean replacement
-      const lockHash = createHash('sha256').update('lock-shared-v1').digest('hex');
+      const lockHash = createHash('sha256').update('workspace-links-v2\0').update('lock-shared-v1').digest('hex');
       const partialDepsDir = join(stateCrash, 'capsule-ws', 'deps', lockHash);
       mkdirSync(join(partialDepsDir, 'node_modules'), { recursive: true });
       writeFileSync(join(partialDepsDir, 'crashed-dep'), 'half-built-deps');

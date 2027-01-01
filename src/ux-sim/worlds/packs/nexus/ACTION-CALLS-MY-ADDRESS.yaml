@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: ACTION-CALLS-MY-ADDRESS
+    module: src/ux-sim/sim-world/nexus/ACTION-CALLS-MY-ADDRESS.ts

@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62764-PROOF": {
+      "expect": "green",
+      "reason": "Sustained guardian demand raises one paid VM request without launching a paid VM.",
+      "greenSince": "2026-12-29",
+      "productFiles": ["src/kit/guardian-stable/index.ts"]
+    }
+  }
+}

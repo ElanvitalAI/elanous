@@ -13,7 +13,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run({ universeRoot: root }) {
     for (const ref of ['a', 'b', 'c']) {
       const row = await submitFailure('Recovered', { kind: 'host', ref }, root, now - 10);
-      await closeFailure(row.id, 'test green synthetic receipt', root, now - 5);
+      await closeFailure(row.id, 'PR merged #42', root, now - 5);
     }
     const first = await submitFailure('Still blocked', { kind: 'loop', ref: 'x' }, root, now);
     await submitFailure('Still blocked', { kind: 'loop', ref: 'y' }, root, now);
@@ -43,7 +43,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     await submitFailure('Attempt two', report, root, now - 3);
     await submitFailure('Attempt one', { ...report, ref: 'y' }, root, now - 2);
     assert.equal(read(root).retro.focus, null);
-    await closeFailure(row.id, 'test green synthetic receipt', root, now - 1);
+    await closeFailure(row.id, 'PR merged #42', root, now - 1);
     const again = await submitFailure('Attempt three', report, root, now);
     const result = read(root);
     assert.equal(result.retro.incidents, 3);

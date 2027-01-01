@@ -45,7 +45,7 @@ async function seed(root: string, n: number, ctx: Parameters<SimWorldScenario['r
   assert.equal(walked.green, true); assert.equal(repairs, 1); assert.match(body, /Changes: tests only —/); assert.equal(proof(), null);
   body = ''; cell = { title: 'Repair the product', doneCriterion: product };
   const brief = proofRepairBrief(refusal, ['test/example.test.ts'], () => cell);
-  assert.ok(brief.includes(product));
+  assert.ok(brief.includes(product) && brief.includes('Write no scene about this refusal'));
   const denied = runHarvest(quote(scene), `product-${n}`); assert.notEqual(denied.status, 'done'); assert.match(denied.summary ?? '', /quoted sentence is not in the cell text/); assert.ok(proof());
   cell = null; const unread = runHarvest(quote(scene), `unread-${n}`); assert.match(unread.summary ?? '', /cell text could not be read/); assert.ok(proof());
   cell = { title: 'The scene of EXAMPLE', doneCriterion: scene }; const absent = runHarvest(quote('invented sentence'), `absent-${n}`); assert.match(absent.summary ?? '', /quoted sentence is not in the cell text/); assert.ok(proof());

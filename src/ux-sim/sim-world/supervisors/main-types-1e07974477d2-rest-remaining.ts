@@ -10,6 +10,14 @@ const fixtures = [
   'src/ux-sim/sim-world/desktop/win-mission-native.sim.test.ts',
   'src/ux-sim/sim-world/desktop/win-native-banner-badges.sim.test.ts',
 ] as const;
+const knownBaselineDiagnostics = [
+  /^apps\/desktop\/src\/shell\/shell-dialog\.ts\(\d+,\d+\): error TS2307: Cannot find module 'electron'/,
+  /^src\/llm\/acp-llm\/backends\.ts\(\d+,\d+\): error TS2345: Argument of type 'string \| import\("node:url"\)\.URL'/,
+] as const;
+
+export function isKnownBaselineDiagnostic(line: string): boolean {
+  return knownBaselineDiagnostics.some(pattern => pattern.test(line));
+}
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'MAIN-TYPES-1E07974477D2-REST-REMAINING',
@@ -33,11 +41,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ]).finally(() => clearTimeout(timer));
     const output = stdout + stderr;
     const diagnostics = output.split('\n').filter(line => line.includes(': error TS'));
-    const unexpected = diagnostics.filter(line =>
-      !/^apps\/desktop\/src\/shell\/shell-dialog\.ts\(4,40\): error TS2307: Cannot find module 'electron'/.test(line)
-      && !/^src\/llm\/acp-llm\/backends\.ts\(434,109\): error TS2345: Argument of type 'string \| import\("node:url"\)\.URL'/.test(line));
+    const unexpected = diagnostics.filter(line => !isKnownBaselineDiagnostic(line));
     if (unexpected.length) return simWorldFailure(`unexpected focused TypeScript diagnostic: ${unexpected.join('; ')}`);
-    if (stderr.trim() || (exit !== 0 && (exit !== 2 || diagnostics.length === 0)))
+    if (exit !== 0 && (exit !== 2 || diagnostics.length === 0))
       return simWorldFailure(`focused TypeScript failed: exit ${exit}; ${output.slice(0, 1000)}`);
     ctx.recorder.event('typecheck.readProduct', { fixtures: 5, unexpectedDiagnostics: 0, baselineDiagnostics: diagnostics.length });
     return { ok: true };

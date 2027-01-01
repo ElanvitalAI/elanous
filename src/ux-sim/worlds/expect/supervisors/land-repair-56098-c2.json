@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-56098-C2": {
+      "expect": "green",
+      "reason": "Conflicting and red same-head receipts refuse landing; a green receipt admits it.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

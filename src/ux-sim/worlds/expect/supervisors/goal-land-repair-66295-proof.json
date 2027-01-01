@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66295-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The real readiness sweep and HQ fetch agree about the checkout, including missing and unreadable copies."
+    }
+  }
+}

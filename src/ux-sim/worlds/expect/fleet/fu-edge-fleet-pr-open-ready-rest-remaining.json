@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FU-EDGE-FLEET-PR-OPEN-READY-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "0.4.29",
+      "reason": "Real HQ shipping observes ready and draft requests from same-head GREEN and missing pregate evidence, and salvage remains draft without evidence.",
+      "productFiles": ["src/kit/fleet-conductor/graph-nodes.ts", "src/kit/fleet-conductor/ship-round.ts"]
+    }
+  }
+}

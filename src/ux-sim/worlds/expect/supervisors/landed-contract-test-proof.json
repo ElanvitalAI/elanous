@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LANDED-CONTRACT-TEST-PROOF": {
+      "expect": "green",
+      "reason": "Each of the 74 core proofs is independently required for settlement.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

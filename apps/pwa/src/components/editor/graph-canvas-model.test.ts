@@ -76,6 +76,23 @@ describe('operations weave metadata', () => {
   });
 });
 
+test('film shot edits preserve the other cards and original fields', () => {
+  const text = `apiVersion: elanous.dev/graph/v2\ngraph: { id: film }\nentry: a\nterminal: [done]\nnodes:\n  - id: a\n    type: capability\n    requires: atelier.storyboard-shot@1\n    with:\n      shot: { action: old, note: untouched }\n  - id: other\n    type: capability\n    requires: other.card@1\n    with: { words: other-words }\nedges: []\n`;
+  const graph = fromYaml(text);
+  expect(toYaml(graph)).toBe(text);
+  const node = graph.nodes[0];
+  const args = node.extra!.with as Record<string, unknown>;
+  const edited = updateNode(graph, node.id, { extra: { ...node.extra, with: { ...args, shot: { ...(args.shot as object), action: 'new words' } } } });
+  const result = parseYaml(toYaml(edited));
+  expect(result.nodes[0].with.shot).toEqual({ action: 'new words', note: 'untouched' });
+  expect(result.nodes[1].with.words).toBe('other-words');
+  const together = updateNode(edited, node.id, { extra: { ...edited.nodes[0].extra, with: { ...(edited.nodes[0].extra!.with as object), provider: 'new-provider' } } });
+  const both = parseYaml(toYaml(together));
+  expect(both.nodes[0].with.shot.action).toBe('new words');
+  expect(both.nodes[0].with.provider).toBe('new-provider');
+  expect(() => toYaml(updateNode(together, node.id, { extra: { ...together.nodes[0].extra, unexpected: true } }))).toThrow();
+});
+
 describe('provider selection in v2 YAML', () => {
   test('changes and clears only the provider, preserving other fields and refusing unrelated edits', () => {
     const source = `apiVersion: elanous.dev/graph/v2\ngraph: { id: demo }\nentry: image\nnodes:\n  - id: image\n    type: media/generate\n    with: { size: square, provider: alpha }\n  - id: other\n    type: gate\nedges: []\n`;

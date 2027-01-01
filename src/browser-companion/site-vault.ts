@@ -3,9 +3,9 @@
 // desktop app, which is Node, goes through `elanous secret site <host>` instead). `has` reads ids only; `read` runs after the
 // person allowed the fill, right before the values are set on the page. Values go nowhere else: no log line, no result.
 
-import { randomBytes, randomUUID } from 'node:crypto';
-import rotationPolicy from '../../graphs/policies/browser-password-rotation.yaml';
-import { credentialIds, selectSiteCredentialIds, siteAccountTag, type CredentialRules, type SiteVault } from '../browser-shared/site-credentials.js';
+import { randomUUID } from 'node:crypto';
+import { newPassword } from '../browser-shared/new-password.js';
+import { credentialIds, selectSiteCredentialIds, signUpMarkId, siteAccountTag, type CredentialRules, type SiteVault } from '../browser-shared/site-credentials.js';
 import { bitwardenSiteVault } from './bitwarden-vault.js';
 import { externalVaultPolicy, opSiteVault, type ExternalVaultPolicy } from './op-site-vault.js';
 
@@ -37,6 +37,7 @@ export function liveSiteVault(rules: CredentialRules, policy: ExternalVaultPolic
       for (const id of ids) {
         if (!id.startsWith(prefix) || !/^[0-9a-f]{16}$/.test(id.slice(prefix.length))) continue;
         if (!present.has(`${base.password}-${id.slice(prefix.length)}`)) continue;
+        if (present.has(signUpMarkId(id)!)) continue; // nobody saw this sign-up succeed; the shared tab has no way to say so
         const value = await secrets.getSecretAsync(id);
         if (typeof value === 'string' && value && siteAccountTag(host, value) === id.slice(prefix.length)) names.add(value);
       }
@@ -67,7 +68,7 @@ export function liveSiteVault(rules: CredentialRules, policy: ExternalVaultPolic
         })];
       }))).filter((row): row is { site: string; since: string; account?: string } => !!row);
     },
-    async rotate(host, inject, account) {
+    async rotate(host, inject, account, most) {
       const pair = await pairIds(host, account);
       const id = pair.primary.password;
       if (rotating.has(id)) throw new Error('Password rotation is already in progress.');
@@ -77,8 +78,8 @@ export function liveSiteVault(rules: CredentialRules, policy: ExternalVaultPolic
         const secrets = await backend();
         const previous = await secrets.getSecretAsync(id);
         if (!previous) throw new Error('missing password');
-        const bytes = Math.max(rotationPolicy.min_bytes, Math.min(rotationPolicy.max_bytes, Math.trunc(Number(rotationPolicy.random_bytes) || rotationPolicy.min_bytes)));
-        const next = randomBytes(bytes).toString('base64url') + 'aA1!';
+        const next = newPassword(most ?? null);
+        if (!next) throw new Error('password limit too short');
         if (await secrets.getSecretAsync(pendingId(id)) !== undefined) throw new Error('pending rotation');
         // Persist a recoverable version before any page mutation, including ambiguous submission failures.
         // The saved sign-in is not touched here: filling or submitting a form does not prove that the site took the password.
@@ -111,7 +112,8 @@ export function liveSiteVault(rules: CredentialRules, policy: ExternalVaultPolic
           const secondaryCurrent = await secrets.getSecretAsync(secondary);
           if (secondaryCurrent === secondaryPrevious) await secrets.setSecretAsync(secondary, answered);
         }
-        await secrets.deleteSecretAsync(pendingId(id)); // The revision slot stays, so neither password is lost.
+        // A conflicting saved password requires user recovery; keep the marker so restart asks again.
+        if (!other) await secrets.deleteSecretAsync(pendingId(id)); // The revision slot stays, so neither password is lost.
         return { revision, outcome: other ? 'kept-other' : accepted ? 'accepted' : 'rejected' };
       } catch {
         throw new Error('The password change could not be settled. No saved password was removed. Ask the person to check the vault, then retry.');

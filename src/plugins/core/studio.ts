@@ -11,7 +11,10 @@ export interface StudioDeclaration {
   access: { mode: 'free' | 'part' | 'paid' | 'company' | 'hidden'; plans?: string[]; features?: Record<string, string> };
   /** Keep published declarations with availability=unavailable when taking a studio down; the public URL is its tombstone. */
   web?: { pictures: string[]; availability: 'available' | 'unavailable' };
+  /** Starting works: fictional, editable JSON the studio opens with. Data only; nothing runs. */
+  samples?: StudioSample[];
 }
+export interface StudioSample { id: string; name: { en: string; ko?: string }; input: Record<string, unknown> }
 
 const modes = ['free', 'part', 'paid', 'company', 'hidden'] as const;
 function object(value: unknown, where: string, fields: readonly string[]): Record<string, unknown> {
@@ -47,8 +50,22 @@ function localized(value: unknown, where: string): { en: string; ko?: string } {
   const v = object(value, where, ['en', 'ko']);
   return { en: word(v.en, `${where}.en`), ...(v.ko === undefined ? {} : { ko: word(v.ko, `${where}.ko`) }) };
 }
+function samples(value: unknown, where: string): StudioSample[] {
+  if (!Array.isArray(value)) throw new Error(`${where}: ${JSON.stringify(value)} is not a list`);
+  const seen = new Set<string>();
+  return value.map((row, i) => {
+    const path = `${where}[${i}]`;
+    const r = object(row, path, ['id', 'name', 'input']);
+    const sampleId = id(r.id, `${path}.id`);
+    if (seen.has(sampleId)) throw new Error(`${path}.id: duplicate ${JSON.stringify(sampleId)}`);
+    seen.add(sampleId);
+    if (!r.input || typeof r.input !== 'object' || Array.isArray(r.input)) throw new Error(`${path}.input: ${JSON.stringify(r.input)} is not an object`);
+    // Copy so one work never shares state with another or with the manifest.
+    return { id: sampleId, name: localized(r.name, `${path}.name`), input: JSON.parse(JSON.stringify(r.input)) as Record<string, unknown> };
+  });
+}
 export function parseStudio(value: unknown, where = 'studio'): StudioDeclaration {
-  const v = object(value, where, ['id', 'name', 'packs', 'look', 'home', 'menu', 'elans', 'weaves', 'access', 'web']);
+  const v = object(value, where, ['id', 'name', 'packs', 'look', 'home', 'menu', 'elans', 'weaves', 'access', 'web', 'samples']);
   let web: StudioDeclaration['web'];
   if (v.web !== undefined) {
     const data = object(v.web, `${where}.web`, ['pictures', 'availability']);
@@ -82,7 +99,7 @@ export function parseStudio(value: unknown, where = 'studio'): StudioDeclaration
       return [id(key, path), typeof value === 'string' ? plan(value, path) : plan(object(value, path, ['plan']).plan, `${path}.plan`)];
     }));
   }
-  return { id: id(v.id, `${where}.id`), name: localized(v.name, `${where}.name`), packs: words(v.packs, `${where}.packs`), look: { theme: id(look.theme, `${where}.look.theme`), icon: id(look.icon, `${where}.look.icon`) }, home: id(v.home, `${where}.home`), menu, elans: words(v.elans, `${where}.elans`), weaves: words(v.weaves, `${where}.weaves`, weave), access: { mode: access.mode as StudioDeclaration['access']['mode'], ...(plans === undefined ? {} : { plans }), ...(features === undefined ? {} : { features }) }, ...(web === undefined ? {} : { web }) };
+  return { id: id(v.id, `${where}.id`), name: localized(v.name, `${where}.name`), packs: words(v.packs, `${where}.packs`), look: { theme: id(look.theme, `${where}.look.theme`), icon: id(look.icon, `${where}.look.icon`) }, home: id(v.home, `${where}.home`), menu, elans: words(v.elans, `${where}.elans`), weaves: words(v.weaves, `${where}.weaves`, weave), access: { mode: access.mode as StudioDeclaration['access']['mode'], ...(plans === undefined ? {} : { plans }), ...(features === undefined ? {} : { features }) }, ...(web === undefined ? {} : { web }), ...(v.samples === undefined ? {} : { samples: samples(v.samples, `${where}.samples`) }) };
 }
 
 /** A studio may be a declaration alone: no `main` was written and the default entry file is not there. */
@@ -123,7 +140,7 @@ export function validatePublicStudios(manifests: Array<{ studio?: StudioDeclarat
     if (ids.has(studio.id)) throw new Error(`duplicate studio: ${studio.id}`);
     ids.add(studio.id);
   }
-  const studios = listStudios(manifests).filter(s => s.access.mode !== 'hidden' || s.web?.availability === 'unavailable');
+  const studios = listStudios(manifests).filter(s => s.access.mode !== 'hidden' && s.access.mode !== 'company');
   for (const studio of studios) {
     if (!studio.web || (studio.web.availability === 'available' && studio.web.pictures.length === 0)) {
       throw new Error(`public studio ${studio.id} needs web availability and pictures`);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-SLOW-TYPE-CHECK-IS-NO-NETWORK-FAULT": {
+      "expect": "green",
+      "reason": "Finished work whose type check ended at our own limit is handed over once, says so, and waits for its own type answer before it lands.",
+      "greenSince": "2026-12-31 A-SLOW-TYPE-CHECK-IS-NO-NETWORK-FAULT"
+    }
+  }
+}

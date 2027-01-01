@@ -1,0 +1,4 @@
+{ "schema": 1, "entries": {
+  "supervisors/SLOW-ARBITER-HOLDS-NOBODY": { "expect": "green", "greenSince": "HQ-QUESTION-DOES-NOT-HOLD", "reason": "A silent arbiter holds up neither pages nor terminal keys, and one limit covers the whole question." },
+  "supervisors/ANOTHER-HEADQUARTERS-IS-HEARD-AT-ONCE": { "expect": "green", "greenSince": "HQ-QUESTION-DOES-NOT-HOLD", "reason": "Requests share one question; an answer is used for 60 seconds at most, and another holder refuses every later use." },
+  "supervisors/NO-ANSWER-IN-TIME-IS-NO": { "expect": "green", "greenSince": "HQ-QUESTION-DOES-NOT-HOLD", "reason": "Past the valid time, past the end of the lease or under a write freeze there is no use of the login." } } }

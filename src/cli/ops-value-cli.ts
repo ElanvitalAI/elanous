@@ -20,15 +20,15 @@ export function registerOpsValueCommands(program: Command, client = opsClient): 
 
   ov.command('set <key> <value>').description('Set a registered key (e.g. burst-actuators.yaml#hand_pool.max_hands 40) · out of range / deferred → refused (audit row)')
     .requiredOption('--by <seat>', 'who writes (ops-values.yaml writers)').requiredOption('--why <text>', 'Reason (money requires CROWN or DIRECTOR and CEO «quote»)')
-    .option('--until <t>', '22:00 · 2h · 90m · ISO — after it the YAML default applies again').option('--ref <id>', 'crown / decision id this write follows (else taken from --why)').option('--json')
-    .action(async (key: string, value: string, o: { by: string; why: string; until?: string; ref?: string; json?: boolean }) => {
+    .option('--until <t>', '22:00 · 2h · 90m · ISO — after it the YAML default applies again; a key marked keep_until_answered stays until a seat answers').option('--ends', 'it may end at --until: no letter before, no waiting for an answer').option('--ref <id>', 'crown / decision id this write follows (else taken from --why)').option('--json')
+    .action(async (key: string, value: string, o: { by: string; why: string; until?: string; ends?: boolean; ref?: string; json?: boolean }) => {
       try {
         let untilMs: number | null = null;
         if (o.until !== undefined) {
           untilMs = (await import('../kit/op-phase/index.js')).parseUntil(o.until, new Date());
           if (untilMs === null) { fail(`--until ${o.until} — 22:00 · 2h · 90m · ISO`, 2); return; }
         }
-        const r = await client().setOpsValue({ key, value, by: o.by, why: o.why, untilMs, ref: o.ref ?? null });
+        const r = await client().setOpsValue({ key, value, by: o.by, why: o.why, untilMs, ref: o.ref ?? null, ...(o.ends ? { ends: true } : {}) });
         if (o.json) console.log(JSON.stringify(r));
         else if (r.warning) console.error(r.warning);
         if (!r.ok) { if (!o.json) fail(r.error, 3); else process.exitCode = 3; return; }

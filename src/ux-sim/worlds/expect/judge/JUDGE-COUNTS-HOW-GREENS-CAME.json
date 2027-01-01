@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/JUDGE-COUNTS-HOW-GREENS-CAME": {
+      "expect": "green",
+      "greenSince": "JUDGE-COUNTS-HOW-GREENS-CAME",
+      "reason": "Every green of the judge says in its sign case and in the round's sums whether a recorded input moved, only the age of the refusal ran out, or the cell was never refused."
+    }
+  }
+}

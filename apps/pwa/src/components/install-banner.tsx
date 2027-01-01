@@ -17,6 +17,7 @@ import { usePathname, useSearchParams } from 'next/navigation';
 import { Download, Share, X } from 'lucide-react';
 import { debugLog } from '@/lib/debug';
 import { useCompactMode } from '@/lib/compact-mode';
+import { useInPhoneApp } from '@/lib/phone-look';
 import { useQuietSurfaceActive } from '@/lib/quiet-surface';
 import {
   detectPlatform,
@@ -46,6 +47,8 @@ function InstallBannerContent() {
   const { compact } = useCompactMode();
   // GRAPH-WIZARD — the editor's «말로 만들기» needs the whole screen; the banner comes back when it closes.
   const quietSurface = useQuietSurfaceActive();
+  // Inside the phone app there is nothing to install.
+  const inPhoneApp = useInPhoneApp();
   const searchParams = useSearchParams();
   const capture = searchParams?.get('capture');
   const demo = searchParams?.get('demo');
@@ -135,7 +138,7 @@ function InstallBannerContent() {
     }
   };
 
-  if (!visible || quietSurface || (isPwaRoute(pathname, '/chat') && compact)) return null;
+  if (!visible || inPhoneApp || quietSurface || (isPwaRoute(pathname, '/chat') && compact)) return null;
 
   // ⛔ 고정 층(`fixed bottom-0`)으로 띄우지 않는다 — AppShell 세로 띠(`h-screen flex-col`)의 마지막 칸으로
   //  자리를 차지해, 본문이 그만큼 줄고 채팅 입력칸이 띠 «위»에 남는다(10-02 0.2.9 릴리스 게이트 C2a·C2b 실측:
@@ -155,13 +158,13 @@ function InstallBannerContent() {
         <div className="min-w-0 flex-1">
           <p className="text-sm font-medium">elanous 를 홈 화면에 추가하세요</p>
           {platform === 'iosSafari' ? (
-            <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
+            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
               <Share className="inline-block h-3.5 w-3.5 align-text-bottom" /> 공유 버튼 →
-              <span className="mx-1 rounded bg-muted px-1 font-mono text-[11px]">홈 화면에 추가</span>
+              <span className="mx-1 rounded bg-muted px-1 font-medium">홈 화면에 추가</span>
               를 누르면 앱처럼 쓸 수 있습니다 · 알림·카메라를 쓰고 화면을 닫아도 대화가 이어집니다.
             </p>
           ) : (
-            <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
+            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
               한 번 눌러 설치하면 앱처럼 열리고, 알림을 받고, 화면을 닫아도 대화가 이어집니다.
             </p>
           )}

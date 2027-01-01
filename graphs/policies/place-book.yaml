@@ -1,0 +1,16 @@
+version: 1
+# MAP-PLACE-BOOK-BY-DISTRICT — policy for the Korean shop place book (data.go.kr 15083033).
+# Read by src/places/place-book.ts and scripts/places/make-place-book.ts.
+dataset:
+  id: "15083033"
+  name: "소상공인시장진흥공단_상가(상권)정보"
+  date: "2026-10-30"
+  district_count: 256
+  base_url: "https://places.elanous.local/place-book/2026-10-30"
+  manifest_file: "manifest.json"
+  district_file_ext: ".json.gz"
+limits:
+  max_manifest_bytes: 1048576
+  max_district_bytes: 16777216
+  fetch_timeout_ms: 15000
+  max_results: 20

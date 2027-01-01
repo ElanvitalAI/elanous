@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-D15D92B0BCEE92981754-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The real checklist entry persists both signed revisions and the pinned regression passes."
+    }
+  }
+}

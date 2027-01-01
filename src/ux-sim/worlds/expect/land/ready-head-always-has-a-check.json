@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/READY-HEAD-ALWAYS-HAS-A-CHECK": {
+      "expect": "green",
+      "reason": "Partial: a positively mergeable old ready head receives one check request across repeated ticks.",
+      "greenSince": "READY-HEAD-ALWAYS-HAS-A-CHECK"
+    }
+  }
+}

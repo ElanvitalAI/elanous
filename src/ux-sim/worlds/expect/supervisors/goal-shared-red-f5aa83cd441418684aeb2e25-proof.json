@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-F5AA83CD441418684AEB2E25-PROOF": {
+      "expect": "green",
+      "reason": "The shipped Windows command registration includes clone run and preserves office commands.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

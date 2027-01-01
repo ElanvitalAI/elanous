@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-LAND-REPAIR-66329-PROOF":{"expect":"green","reason":"Real relay accounting and recovery run with the private SQLite state required by main.","greenSince":"GOAL-LAND-REPAIR-66329"}}}

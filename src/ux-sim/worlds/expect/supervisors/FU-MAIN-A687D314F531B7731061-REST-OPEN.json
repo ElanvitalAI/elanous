@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-A687D314F531B7731061-REST-OPEN": {
+      "expect": "green",
+      "reason": "The update-all graph preserves the replaced approval cause and its failed path.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

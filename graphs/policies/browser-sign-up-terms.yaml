@@ -1,0 +1,19 @@
+# At «최대» the required terms of a sign-up are ticked for the person. Optional ones stay off, and one that costs money is the person's.
+# Words are looked for in small letters, in the text of one box and its row.
+all: [전체 동의, 전체동의, 모두 동의, 모두동의, 전부 동의, 일괄 동의, 약관 전체, agree to all, accept all, select all]
+required: [필수, required, mandatory]
+optional: [선택, optional, 광고, 마케팅, 수신, 혜택, 이벤트, 제3자, 제 3자, 소식, newsletter, marketing, promotion, promotional, offers, third party, third-party, third parties, partners, keep me posted, updates by]
+# The person states an age: ticked only when the saved date of birth says so. The number is read from the text.
+age: '(?:만\s*)?(\d{1,2})\s*세\s*(?:이상|가 넘)|(?:over|at least|older than)\s+(\d{1,2})|(\d{1,2})\s*(?:years|or older|\+)'
+age_not: [법정대리인, 보호자, parent, guardian, 미만, under]
+# In the text of one box these mean money. In a whole document only the second list does: nearly every terms text names a paid service.
+paid_box: [유료, 결제, 요금, 구독, 카드, paid, payment, subscription, billing, charge, card]
+paid_document: [자동결제, 자동 결제, 정기결제, 정기 결제, 자동갱신, 자동 갱신, 자동으로 갱신, 자동으로 결제, 유료로 전환, 유료 전환, auto-renew, automatically renew, automatic renewal, recurring payment, recurring charge, renews automatically]
+# How much is looked at: boxes on one page, letters of one text, linked documents of the same site, their size and the time for all of them.
+boxes: 20
+text_chars: 160
+documents: 4
+document_bytes: 1000000
+documents_ms: 6000
+# How many sign-ups are remembered for the list in Settings.
+kept: 100

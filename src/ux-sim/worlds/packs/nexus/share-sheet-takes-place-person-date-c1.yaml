@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: SHARE-SHEET-TAKES-PLACE-PERSON-DATE-C1
+    module: src/ux-sim/sim-world/nexus/share-sheet-takes-place-person-date-c1.ts

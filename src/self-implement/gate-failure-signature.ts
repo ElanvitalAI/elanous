@@ -42,3 +42,19 @@ export function gateFailureReceipt(gate: SelfImplementGateResult | undefined): G
 export function gateFailureReceiptLines(receipt: GateFailureReceipt): string[] {
   return [`GATE_FAILURE_SIGNATURE=${receipt.signature}`, `GATE_FAILURE_TESTS=${JSON.stringify(receipt.tests)}`];
 }
+
+const ERROR_LINE = /\b(?:error|Error|ENOENT|EACCES|Expected|Cannot|failed)\b/u, LINE_MAX = 200; // not-policy: length of one line
+const one = (text: string): string => text.replace(/\x1b\[[0-9;]*[A-Za-z]/gu, '').replace(/\s+/gu, ' ').trim().slice(0, LINE_MAX);
+/** A-FAILURE-SAYS-WHAT-FAILED: the failed check by name and its first error line, for whoever repairs it. null = this gate names none. */
+export function failedCheck(gate: Pick<SelfImplementGateResult, 'passed' | 'baselineFailures' | 'log'> | undefined): string | null {
+  if (!gate || gate.passed) return null;
+  const all = (gate.baselineFailures ?? []).filter(f => f.attribution !== 'preexisting');
+  const preexisting = !all.length && (gate.baselineFailures?.length ?? 0) > 0;
+  const candidates = preexisting ? gate.baselineFailures! : all;
+  const first = candidates.find(f => f.attribution === 'introduced') ?? candidates[0];
+  const errorOf = (text: string): string => one(text.split('\n').map(one).find(l => ERROR_LINE.test(l)) ?? '');
+  const error = errorOf(first ? first.diagnostic ?? '' : gate.log ?? '');
+  if (!first) return error ? `the gate — ${error}` : 'gate failure detail unavailable';
+  const name = one(first.file ? `${first.file} > ${first.name}` : first.name), more = candidates.length > 1 ? ` (and ${candidates.length - 1} more)` : '';
+  return `${preexisting ? 'preexisting: ' : ''}${name || 'gate failure detail unavailable'}${error ? ` — ${error}` : ''}${more}`;
+}

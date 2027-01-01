@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { cheapResult, cheapScript, cheapUnmeasured } from '../../../kit/gate-desk/cheap-check.js';
@@ -11,7 +11,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'LANDING-CHECK-FITS-ITS-MEMORY',
   title: 'Pre-landing check fits its memory, reuses red main baseline, and recovers on second try',
   async run(ctx) {
-    const root = join(ctx.universeRoot, `landing-${ctx.seed}`), repo = join(root, 'repo'), bin = join(root, 'bin'), log = join(root, 'calls');
+    const root = mkdtempSync(join(ctx.universeRoot, `landing-${ctx.seed}-`)), repo = join(root, 'repo'), bin = join(root, 'bin'), log = join(root, 'calls');
+    try {
     mkdirSync(repo, { recursive: true }); mkdirSync(bin, { recursive: true });
     const git = (...args: string[]) => {
       const r = spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
@@ -51,11 +52,30 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const coverageSizes = coverageCalls.map(line => (line.match(/\.\/ratchet-[^ ]+\.test\.ts/g) ?? []).length);
     let receipt: { failures?: string[]; changedLines?: unknown } = {};
     try { receipt = JSON.parse(r.stdout.trim().split('\n').at(-1) ?? ''); } catch {}
+    // Compare the split receipt with one independent, unsplit run of this fixture.
+    // This is fixture parity only; it does not measure today's ratchets or peak memory.
+    const singleCoverage = join(root, 'single-coverage');
+    try {
+      const single = spawnSync(bun, ['test', '--coverage', '--coverage-reporter=lcov', '--coverage-dir', singleCoverage,
+        ...Array.from({ length: 10 }, (_, i) => `./ratchet-${i}.test.ts`), './ratchet-new.test.ts'],
+      { cwd: repo, env, encoding: 'utf8', timeout: 60000 });
+      const lcov = readFileSync(join(singleCoverage, 'lcov.info'), 'utf8');
+      const valueRecord = lcov.split('end_of_record').find(record => /^SF:.*value\.ts$/m.test(record)) ?? '';
+      const line = /^DA:1,(\d+)/m.exec(valueRecord);
+      const singleTotals = { covered: line && Number(line[1]) > 0 ? 1 : 0, total: line ? 1 : 0, percent: line && Number(line[1]) > 0 ? 100 : 0 };
+      ctx.recorder.event('gate.single-fixture-parity', { singleRc: single.status, splitRc: r.status, singleTotals, splitTotals: receipt.changedLines });
+      if (single.status !== 0 || r.status !== 0 || JSON.stringify(receipt.failures) !== '[]'
+        || JSON.stringify(singleTotals) !== '{"covered":1,"total":1,"percent":100}'
+        || JSON.stringify(receipt.changedLines) !== JSON.stringify(singleTotals)
+        || files.length !== 11 || files.some(row => row.length !== 1)) {
+        return simWorldFailure('single fixture run and split run disagree', JSON.stringify({ singleRc: single.status, splitRc: r.status, singleTotals, splitTotals: receipt.changedLines, groups: files.map(row => row.length) }));
+      }
+    } finally { rmSync(singleCoverage, { recursive: true, force: true }); }
     ctx.recorder.event('gate.fixed-groups', { groups: files.map(row => row.length), newRatchetRuns: files.flat().filter(f => f === './ratchet-new.test.ts').length, rc: r.status });
     if (r.status !== 0 || JSON.stringify(receipt.failures) !== '[]') return simWorldFailure('fixed checks did not pass', `${r.status}: ${r.stderr.slice(-500)}`);
-    if (JSON.stringify(files.map(row => row.length)) !== '[8,3]') return simWorldFailure('fixed groups were not bounded', JSON.stringify(files.map(row => row.length)));
+    if (files.length !== 11 || files.some(row => row.length !== 1)) return simWorldFailure('fixed ratchets must each run in a fresh process', JSON.stringify(files.map(row => row.length)));
     if (files.flat().filter(f => f === './ratchet-new.test.ts').length !== 1) return simWorldFailure('new ratchet was not measured once', JSON.stringify(files));
-    if (JSON.stringify(coverageSizes) !== '[8,3]') return simWorldFailure('coverage groups were not bounded', JSON.stringify(coverageSizes));
+    if (coverageSizes.length !== 11 || coverageSizes.some(size => size !== 1)) return simWorldFailure('coverage ratchets must each run in a fresh process', JSON.stringify(coverageSizes));
     if (JSON.stringify(receipt.changedLines) !== '{"covered":1,"total":1,"percent":100}') return simWorldFailure('coverage totals changed', JSON.stringify(receipt.changedLines));
 
     // Coverage failure stays advisory
@@ -147,5 +167,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return simWorldFailure('red main was measured more than once', JSON.stringify({ mainRedRuns: mainRedRuns.length, mainIsoRuns: mainIsoRuns.length }));
     }
     return { ok: true };
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   },
 }];

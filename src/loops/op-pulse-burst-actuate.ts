@@ -206,7 +206,10 @@ export async function actuateBurst(input: {
       try {
         // A queued request is a handoff. Its downstream owner manages its lifecycle and concurrency.
         const kind = input.policy.lanes[d.lane].door;
-        const handedOff = kind === 'pregate-submit' || kind === 'land-wake';
+        // hosts-start is a demand handoff too: the spot graph owns the actual
+        // VM launch, so this burst records the request as closed rather than
+        // pretending the request row is a running VM.
+        const handedOff = kind === 'pregate-submit' || kind === 'land-wake' || kind === 'hosts-start';
         state = recordLaunch(state, { lane: d.lane, id: u.id, ...(u.host ? { host: u.host } : {}),
           ...(handedOff ? { closedAt: input.now.toISOString() } : {}) }, input.now, unitCost);
         ids.push(u.id);

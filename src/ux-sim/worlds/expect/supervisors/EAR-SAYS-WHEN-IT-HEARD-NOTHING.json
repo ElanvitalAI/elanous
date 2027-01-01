@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/EAR-SAYS-WHEN-IT-HEARD-NOTHING": {
+      "expect": "green",
+      "reason": "A real tablet on the real door shows one of the three sentences when it heard nothing, and sends found words unchanged.",
+      "greenSince": "2026-12-31 EAR-SAYS-WHEN-IT-HEARD-NOTHING"
+    }
+  }
+}

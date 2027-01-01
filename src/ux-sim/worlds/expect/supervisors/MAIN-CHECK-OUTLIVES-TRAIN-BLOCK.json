@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-CHECK-OUTLIVES-TRAIN-BLOCK": {
+      "expect": "green",
+      "greenSince": "2026-12-23 PRFIX-51553",
+      "reason": "The main-status child process outlives train serve blocks and sh() enforces timeoutMs without a 100ms grace extension for running children."
+    }
+  }
+}

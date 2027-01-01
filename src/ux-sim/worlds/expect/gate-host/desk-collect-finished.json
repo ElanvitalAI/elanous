@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "gate-host/DESK-TAKES-BACK-FROM-A-SILENT-SERVER": {
+      "expect": "green",
+      "reason": "A check whose server stopped answering is asked again elsewhere once, and its late result is not counted.",
+      "greenSince": "DESK-TAKES-BACK-FROM-A-SILENT-SERVER"
+    },
     "gate-host/DESK-COLLECT-FINISHED": {
       "expect": "green",
       "reason": "Ended rows whose pids other processes now have are not live runners; the finished check is collected.",

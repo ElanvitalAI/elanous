@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-RECOVERY-2545E3278DCBB9DC7ACD-20345-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31 SCENE-AUTHOR-A4DC16844A83281BB1E98A01",
+      "reason": "Exercises the shipped #64704 E1 undo-patch fixture, the pinned FU-RECOVERY-A4DD6FD9ADB8B540DCBF-5875 recovery path, the disabling mutation, and the missing-proof lookup failure."
+    }
+  }
+}

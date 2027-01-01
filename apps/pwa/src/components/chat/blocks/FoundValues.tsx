@@ -60,7 +60,7 @@ export function ValueChips({ chips }: { chips: readonly ValueChip[] }) {
             title={c.kind === 'table' ? 'Show the rows' : 'Copy'}
             aria-expanded={c.kind === 'table' ? table === i : undefined}
             className="inline-flex max-w-full items-baseline gap-1 rounded-full border border-border bg-muted/40 px-2 py-0.5 text-xs">
-            <span className="shrink-0 text-[10px] text-muted-foreground">{c.label ?? KIND_MARK[c.kind]}</span>
+            <span className="shrink-0 text-[11px] text-muted-foreground">{c.label ?? KIND_MARK[c.kind]}</span>
             <span className="truncate font-semibold tabular-nums text-foreground">{copied?.i === i ? (copied.ok ? 'Copied' : 'Copy failed') : c.value}</span>
           </button>
         ))}

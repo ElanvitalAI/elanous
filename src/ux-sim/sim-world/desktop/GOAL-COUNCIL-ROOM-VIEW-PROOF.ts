@@ -2,17 +2,30 @@
 // for the desktop/PWA 2D and 3D rooms (one view@1), replay and live, with redaction and an honest empty room.
 // Review of landed #47961 @3233317f (apps/pwa/src/lib/rooms-view.ts `councilRoomView`): the same rules — ledger order, redacted speech shared by
 // bubbles and minutes, empty status for an empty ledger or a speaker nobody can name — now live in src/council-room (ledger · view@1 · redact · adapters).
-// The scene writes synthetic ledger rows into the fake universe, reads them back through the real entry point (`readCouncilRows` →
-// `buildRoomView` → `writeMinutesFile`) and compares with literals. The disabling mutation (a room that ignores the ledger, a room that skips the
-// redactor, a room that re-sorts or invents a meeting) is run through the SAME checks and must fail them.
+// The scene writes the supplied 12-16 meeting rows into its isolated ledger, enters the shipped ledger-backed projection
+// (`readCouncilRows` → `buildRoomViewFromLedger` → `writeMinutesFile`) and compares the observed result with literals. The disabling
+// mutation (a room that ignores the ledger, a room that skips the redactor, a room that re-sorts or invents a meeting) is run through the SAME checks and must fail them.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkRoomAdapter } from '../../../council-room/adapter-contract.js';
 import { appendCouncilRow, readCouncilRows, type CouncilRow } from '../../../council-room/ledger.js';
-import { buildRoomView, writeMinutesFile, type RoomOptions, type RoomView } from '../../../council-room/view.js';
+import { buildRoomView, buildRoomViewFromLedger, writeMinutesFile, type RoomOptions, type RoomView } from '../../../council-room/view.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 type Build = (rows: readonly CouncilRow[], options: RoomOptions) => RoomView;
+
+/** The desktop/PWA scene enters through the shipped ledger projection, not a pre-shaped answer. */
+const shippedBuild = (ledgerPath: string): Build => {
+  let projection = 0;
+  return (rows, options) => {
+    // Each live prefix and mutation gets its own ledger file, then enters the same shipped reader.
+    // The first full projection deliberately reads the ledger written by the scenario above.
+    const path = projection++ === 0 && JSON.stringify(rows) === JSON.stringify(readCouncilRows(ledgerPath))
+      ? ledgerPath : `${ledgerPath}.projection-${projection}`;
+    if (path !== ledgerPath) for (const row of rows) appendCouncilRow(path, row);
+    return buildRoomViewFromLedger(path, options);
+  };
+};
 
 const NIGHT: readonly CouncilRow[] = [
   { speaker: 'DSP', at: '2026-12-16T21:10:00Z', metrics: [{ name: 'queue', value: 7 }], prescription: 'refill the supply pool', owner: 'SUP', stage: 'supply' },
@@ -77,9 +90,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     for (const row of NIGHT) appendCouncilRow(ledgerPath, row);
     ctx.recorder.event('council-room.ledger', { path: ledgerPath, rows: NIGHT.length });
 
-    const real = problems(buildRoomView, join(ctx.universeRoot, 'minutes-real'), ledgerPath);
-    ctx.recorder.event('council-room.real', { problems: real });
-    if (real.length) return simWorldFailure(real.join('; '), 'council room view broken');
+    // Keep the landed projection check; add the production ledger entry beside it rather than weakening it.
+    const landed = problems(buildRoomView, join(ctx.universeRoot, 'minutes-landed'), ledgerPath);
+    const real = problems(shippedBuild(ledgerPath), join(ctx.universeRoot, 'minutes-real'), ledgerPath);
+    ctx.recorder.event('council-room.real', { problems: real, landedProblems: landed });
+    if (landed.length || real.length) return simWorldFailure([...landed, ...real].join('; '), 'council room view broken');
 
     // adapters: license-checked, adapter/plugin only
     if (!checkRoomAdapter({ id: 'pixel-office', kind: 'adapter', license: 'MIT' }).ok

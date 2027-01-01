@@ -25,6 +25,7 @@ import { appendAuditLineSafe, appendAuditSafe, auditRow, readAuditTail } from '.
 import { CASE_SCHEMA, casePath, readCases, type Case, type CaseRow } from '../case-ledger/index.js';
 import { recipeHintLine } from '../recipe-book/index.js';
 import { loadLiaisonMap, operationsEventOf } from '../liaison/index.js';
+import { deliverableAddress } from '../mail-door/readers.js';
 import { autoResolvePlan, parseAutoResolve, type AutoResolveFacts, type AutoResolvePolicy, type AutoResolveStep, type OpenIncident } from './auto-resolve.js';
 export { autoResolvePlan, type AutoResolveFacts, type AutoResolvePolicy, type AutoResolveStep, type OpenIncident } from './auto-resolve.js';
 
@@ -37,6 +38,21 @@ export interface IncidentMailPolicy {
   readonly defaultKind: IncidentMailKind;
   readonly actionRequiredKind: IncidentMailKind;
   readonly threadRefPrefix: string;
+}
+export interface OpenPrNextStepRule {
+  readonly id: string;
+  readonly re: RegExp;
+  readonly step: string;
+  readonly stepOwner: string;
+  readonly stepClockMin: number;
+  readonly capableRole: string;
+}
+export interface RunningStep {
+  readonly kind: string;
+  readonly who: string;
+  readonly startedAt: string;
+  readonly deadlineAt: string;
+  readonly head?: string;
 }
 export interface IncidentPolicy {
   readonly domain: string;
@@ -66,6 +82,8 @@ export interface IncidentPolicy {
   readonly lockStaleEmptyMs?: number | null;
   /** Auto-resolve rules (auto-resolve.ts) — null = no sweep. */
   readonly autoResolve?: AutoResolvePolicy | null;
+  /** Open-PR next-step rules (e.g. baseline-failing-focused → repair or capable seat). */
+  readonly openPrNextSteps?: readonly OpenPrNextStepRule[];
   /** What the CEO rung takes (matched on the incident's key and detail) · absent = everything. */
   readonly crownNeeds?: RegExp;
   /** INCIDENT-MAIL-KIND-EVENT: mail kind split (event for informational alerts · request for action-required) and thread ref prefix. */
@@ -131,6 +149,18 @@ export function parseIncidentPolicy(text: string): { policy: IncidentPolicy | nu
   if (staleRaw !== undefined && lockStaleEmptyMs === null) return bad('lock.stale_empty_ms must be positive milliseconds');
   const ar = parseAutoResolve(y.auto_resolve);
   if (ar.error) return bad(ar.error);
+  const openPrNextSteps: OpenPrNextStepRule[] = [];
+  if (y.open_pr_next_step !== undefined) {
+    if (!Array.isArray(y.open_pr_next_step)) return bad('open_pr_next_step must be a list');
+    for (const r of y.open_pr_next_step as Record<string, unknown>[]) {
+      const id = word(r?.id); const m = word(r?.match); const step = word(r?.step);
+      const stepOwner = word(r?.step_owner); const stepClockMin = posNum(r?.step_clock_min);
+      const capableRole = word(r?.capable_role);
+      if (!id || !m || !step || !stepOwner || !stepClockMin || !capableRole) return bad('open_pr_next_step[] needs id · match · step · step_owner · step_clock_min · capable_role');
+      try { openPrNextSteps.push({ id, re: new RegExp(m, 'u'), step, stepOwner, stepClockMin, capableRole }); }
+      catch { return bad(`open_pr_next_step ${id}: match is not a regex`); }
+    }
+  }
   const mailDoc = (y.mail && typeof y.mail === 'object' ? y.mail : null) as Record<string, unknown> | null;
   const mailKindOf = (v: unknown, fallback: IncidentMailKind): IncidentMailKind | null => {
     if (v === undefined) return fallback;
@@ -143,7 +173,7 @@ export function parseIncidentPolicy(text: string): { policy: IncidentPolicy | nu
   let crownNeeds: RegExp | undefined;
   if (y.crown_needs !== undefined) try { crownNeeds = new RegExp(String(y.crown_needs), 'iu'); } catch { return bad('crown_needs is not a regex'); }
   return { policy: { domain, ...(backupSuffixes ? { ledgerBackupSuffixes: backupSuffixes as string[] } : {}), ladder, elnOp, crown, clockMin, defaultSeverity, coordinatorDefault, families, flood: { openPerDetectorMax, openKindsPerDetectorMax, mailPerTickMax, crownPerDetectorH, cardRetryPerTick }, merge: { episodeGapMin, checkpointGrowth, tallyKeepH },
-    readback: { retry, severity: rbSev, deadlineMin, repeatToCoordinator, repeatWindowH }, ownerless: { windowH, demoteAt }, lockWaitMs, lockPollMs, cardTimeoutMs, lockStaleEmptyMs, autoResolve: ar.policy, ...(crownNeeds ? { crownNeeds } : {}),
+    readback: { retry, severity: rbSev, deadlineMin, repeatToCoordinator, repeatWindowH }, ownerless: { windowH, demoteAt }, lockWaitMs, lockPollMs, cardTimeoutMs, lockStaleEmptyMs, autoResolve: ar.policy, ...(openPrNextSteps.length ? { openPrNextSteps } : {}), ...(crownNeeds ? { crownNeeds } : {}),
     mail: { defaultKind, actionRequiredKind, threadRefPrefix } }, error: null };
 }
 
@@ -156,7 +186,7 @@ export function loadIncidentPolicy(path = POLICY_PATH): { policy: IncidentPolicy
 
 /** One notification the kit asks the caller to send (it never sends mail itself). */
 export interface IncidentNotice {
-  readonly kind: 'mail' | 'card';
+  readonly kind: 'mail' | 'card' | 'bell';
   readonly to: string;
   readonly role: LadderRole;
   readonly key: string;
@@ -177,7 +207,7 @@ export interface IncidentIo {
   readonly policy: IncidentPolicy;
   /** Domain override (default policy.domain). */
   readonly domain?: string;
-  /** Send one notice (mail or 대표 card). Absent = the caller sends the returned notices itself. */
+  /** Send one notice (mail, 대표 card, or seat bell). Absent = the caller sends the returned notices itself. */
   notify?(n: IncidentNotice): void | false;
   /** LIAISON-MAP (B): an incident opened / resolved — the live io fans it out to the liaison-map subscribers (one bus line each).
    *  Never called for a merge (the same incident folds) · fail-soft (the case row and the owner mail are the fact). */
@@ -187,6 +217,9 @@ export interface IncidentIo {
   readonly facts?: AutoResolveFacts;
   /** Is this the CEO's to decide? Absent = every incident may take the CEO rung (the live io reads policy.crown_needs). */
   crownDecides?(i: Incident): boolean;
+  /** Optional hook when an open-PR incident reaches its deadline: return `{ who, deadlineAt?, kind? }` to start a running
+   *  next step (e.g. repair), or `null` to notify the seat that can do it / next ladder seat. */
+  startNextStep?(i: Incident, rule: OpenPrNextStepRule, now: Date): { who: string; deadlineAt?: string; kind?: string } | null;
 }
 /** What the subscribers hear: the key, the state, the owner, the detail and the episode start (the line pair's dedupe). */
 export interface IncidentFanout { readonly key: string; readonly state: 'opened' | 'resolved'; readonly owner: string; readonly detail: string; readonly since: string; readonly severity: string }
@@ -222,11 +255,27 @@ export interface IncidentMeta {
   readonly pendingNotices?: readonly IncidentNotice[];
   /** On a roll-up (`flood:<detector>`): what it folded so far, per kind, and the newest one. */
   readonly folded?: Folded;
+  /** PR head and author seat for PR-scoped incidents, plus running next step and attempted steps on that head. */
+  readonly head?: string;
+  readonly author?: string;
+  readonly runningStep?: RunningStep | null;
+  readonly attemptedSteps?: readonly string[];
+  readonly handedToAuthor?: boolean;
 }
 export interface Folded { readonly kinds: Readonly<Record<string, number>>; readonly newest: string; readonly at: string }
 export interface Incident { readonly key: string; readonly state: Case['state']; readonly owner: string; readonly detectedAt: string; readonly updatedAt: string; readonly meta: IncidentMeta; readonly history: Case['history'] }
 
-const asIncident = (c: Case): Incident | null => (c.meta?.kind === 'incident' ? { key: c.id, state: c.state, owner: c.owner, detectedAt: c.detectedAt, updatedAt: c.updatedAt, meta: c.meta as unknown as IncidentMeta, history: c.history } : null);
+const currentIncidentOwner = (owner: string): string => {
+  if (owner.toUpperCase() !== 'OPC') return owner;
+  try { return deliverableAddress(owner); } catch { return owner; }
+};
+const asIncident = (c: Case): Incident | null => {
+  if (c.meta?.kind !== 'incident') return null;
+  const owner = currentIncidentOwner(c.owner);
+  const meta = c.meta as unknown as IncidentMeta;
+  return { key: c.id, state: c.state, owner, detectedAt: c.detectedAt, updatedAt: c.updatedAt,
+    meta: { ...meta, holder: currentIncidentOwner(meta.holder), coordinator: currentIncidentOwner(meta.coordinator) }, history: c.history };
+};
 const domainOf = (io: IncidentIo): string => io.domain ?? io.policy.domain;
 const backupsOf = (io: Pick<IncidentIo, 'policy'>): readonly string[] => io.policy.ledgerBackupSuffixes?.length ? io.policy.ledgerBackupSuffixes : loadIncidentPolicy().policy?.ledgerBackupSuffixes ?? [];
 /** DSP-ACT-HOT-PATH: process-wide count ⊕ wall ms of incident-ledger reads (every raise · tick · readback failure folds the
@@ -489,6 +538,11 @@ function noticeKey(inc: Pick<Incident, 'key' | 'detectedAt'>, step: number): str
   return `incident:${inc.key}:${inc.detectedAt}:${step}`;
 }
 
+function isSelfOwnedIncident(inc: { owner: string; meta: { detectors: readonly string[] } }): boolean {
+  const opener = inc.meta.detectors[0];
+  return Boolean(opener && inc.owner.trim().toUpperCase() === opener.trim().toUpperCase());
+}
+
 function noticeFor(p: IncidentPolicy, inc: Incident, step: number, climbed: boolean, crownDecides?: (i: Incident) => boolean): IncidentNotice {
   const role = p.ladder[step]!;
   const to = addressAt(p, step, inc.owner, inc.meta.coordinator);
@@ -506,7 +560,10 @@ function noticeFor(p: IncidentPolicy, inc: Incident, step: number, climbed: bool
   const threadRef = `${p.mail.threadRefPrefix}${inc.key}`;
   if (role === 'crown') return { kind: 'card', to, role, key: inc.key, dedupeKey, mailKind, actionRequired, threadRef,
     body: `${head} ${inc.meta.detail} — ${[...new Set(p.ladder.slice(0, step).map((_, i) => addressAt(p, i, inc.owner, inc.meta.coordinator)))].join(' → ')} 모두 시계 안에 움직이지 않았다 · ${who} · ${seen} · CEO 결정 필요${rx}` };
-  return { kind: 'mail', to, role, key: inc.key, dedupeKey, deadlineAt: inc.meta.deadlineAt, mailKind, actionRequired, threadRef,
+  // INCIDENT-SELF-OWNER-ROUTE: when the detector is also the owner at step 0, ring its bell instead of writing self-mail.
+  const kind: IncidentNotice['kind'] = role === 'owner' && isSelfOwnedIncident(inc)
+    && !inc.key.startsWith('readback:') && !inc.key.startsWith('unmeasured:') ? 'bell' : 'mail';
+  return { kind, to, role, key: inc.key, dedupeKey, deadlineAt: inc.meta.deadlineAt, mailKind, actionRequired, threadRef,
     body: `${head} ${inc.meta.detail} — ${who}${climbed ? ` 가 시계 안에 움직이지 않아 ${to} 에게 넘어왔다` : ''} · ${seen} · 시계 ${clockFor(p, inc.meta)}분(${hhmm(inc.meta.deadlineAt)}Z)${nextTo ? ` 만료 → ${nextTo}` : ''} · 닫기 = 원인 정상화 후 resolve${rx}` };
 }
 
@@ -538,6 +595,9 @@ export interface RaiseResult {
   readonly error?: string;
 }
 
+// Keep notification routing independent from return-shape details: only a newly persisted incident gets a ledger bell.
+const newlyOpenedIncidents = new WeakSet<Incident>();
+
 /** Raise one detection. A repeated detection merges into the open incident. */
 export function raise(io: IncidentIo, input: RaiseInput, now: Date): RaiseResult {
   return raiseWithDelivery(io, input, now, send => send());
@@ -561,11 +621,9 @@ export function raiseAll(io: IncidentIo, inputs: readonly RaiseInput[], now: Dat
     });
     return written => finishes.map(finish => finish(written));
   }, inputs.map(() => ({ incident: null, outcome: 'refused', notices: [], error: 'ledger busy' })));
-  const news = results.filter(r => r.incident && r.notices.length);
-  if (news.length) {
-    sendNotices(io, news.flatMap(r => r.notices), now);
-    for (const { incident } of news) announce(io, incident!);
-  }
+  const notices = results.flatMap(r => r.notices);
+  if (notices.length) sendNotices(io, notices, now);
+  for (const { incident } of results) if (incident && newlyOpenedIncidents.has(incident)) announce(io, incident);
   return results;
 }
 
@@ -577,10 +635,8 @@ function raiseWithDelivery(io: IncidentIo, input: RaiseInput, now: Date, deliver
   const result = transact<RaiseResult>(io, (current, append, count, tally) => planRaise(io, input, now, current, append, count, tally),
     { incident: null, outcome: 'refused', notices: [], error: 'ledger busy' });
   const inc = result.incident;
-  if (inc && result.notices.length) deliver(() => {
-    sendNotices(io, result.notices, now);
-    announce(io, inc);
-  });
+  if (inc && result.notices.length) deliver(() => sendNotices(io, result.notices, now));
+  if (inc && newlyOpenedIncidents.has(inc)) announce(io, inc);
   return result;
 }
 
@@ -615,8 +671,8 @@ function planRaise(io: IncidentIo, input: RaiseInput, now: Date, all: readonly I
       mergeMeta: meta, step: cur.meta.step });
     return () => ({ incident: { ...cur, updatedAt: at, meta: { ...cur.meta, ...meta } }, outcome: 'merged', notices: [] });
   }
-  // flood guard: a detector with too many unresolved incidents folds a further key of a kind it already holds into one roll-up incident.
-  // A kind it does not hold yet opens under its own name: twelve old faults must not mute a new one (12-22: 15 of 17 detectors were muted).
+  // Flood guard: a noisy detector folds further keys of kinds it already holds into one roll-up incident.
+  // New kinds open under their own names until the open-kind limit is reached, even when the detector is noisy.
   const mine = input.key.startsWith('flood:') ? [] : all.filter(i => i.state !== 'resolved' && i.meta.detectors[0] === input.by && !i.key.startsWith('flood:'));
   // Only repeat observations within the quiet-episode window contribute to the flood threshold.
   // Kinds still come from all open incidents, independently of their recent activity.
@@ -624,8 +680,9 @@ function planRaise(io: IncidentIo, input: RaiseInput, now: Date, all: readonly I
     const seen = i.meta.lastSeenAt && Date.parse(i.meta.lastSeenAt);
     return typeof seen === 'number' && Number.isFinite(seen) && seen <= now.getTime() && seen >= now.getTime() - p.merge.episodeGapMin * 60_000;
   });
-  const kinds = recent.length >= p.flood.openPerDetectorMax ? new Set(mine.map(i => incidentKind(i.key))) : null;
-  if (kinds && (kinds.has(incidentKind(input.key)) || kinds.size >= p.flood.openKindsPerDetectorMax)) {
+  const kinds = new Set(mine.map(i => incidentKind(i.key)));
+  if (!input.key.startsWith('flood:') && (kinds.size >= p.flood.openKindsPerDetectorMax ||
+      (recent.length >= p.flood.openPerDetectorMax && kinds.has(incidentKind(input.key))))) {
     const key = `flood:${input.by}`;
     const open = all.find(i => i.key === key && i.state !== 'resolved');
     const folded = foldInto(open && tallyFor((tally ?? readTally(io))[key], open)?.folded, input.key, at, p.flood.openKindsPerDetectorMax);
@@ -638,15 +695,20 @@ function planRaise(io: IncidentIo, input: RaiseInput, now: Date, all: readonly I
   const map = input.key.startsWith('flood:') ? null : loadLiaisonMap();
   const mapped = map ? operationsEventOf(map, input.key)?.owner : undefined;
   const candidate = mapped ?? named ?? coordinatorOf(p, input.by, input.coordinator);
-  // Preserve the ownerless and explicitly requested coordinator paths, including readback escalation.
-  const replaceOp = !!named && !mapped && named.toUpperCase() === 'OP' && input.coordinator?.toUpperCase() !== 'OP';
-  const owner = replaceOp ? input.by : candidate;
-  if (replaceOp && owner.toUpperCase() === 'OP') return refused('no non-OP owner available');
+  // Resolve retired / reader-less owners through the shipped mail-reader registry before persisting the incident.
+  // OPC is a probe address, not a liaison-map actor; when it is not live, its registry owner is OP.
+  const owner = candidate.toUpperCase() === 'OPC' ? deliverableAddress(candidate) : candidate;
   const coordinator = coordinatorOf(p, owner, input.coordinator);
   const clock = input.clockMin ?? clockOf(p, severity);
   const deadlineAt = iso(now.getTime() + clock * 60_000);
+  const evHead = typeof input.evidence?.head === 'string' && input.evidence.head.trim() ? input.evidence.head.trim() : undefined;
+  const refHead = input.refs?.find(r => /^[0-9a-f]{12,40}$/iu.test(r));
+  const head = evHead ?? refHead;
+  const author = typeof input.evidence?.author === 'string' && SEAT_RE.test(input.evidence.author.trim()) ? input.evidence.author.trim() : undefined;
   const meta: IncidentMeta = { kind: 'incident', severity, coordinator, step: 0, holder: owner, deadlineAt, detectors: [input.by], ownerBasis: named || mapped ? 'named' : 'coordinator-fallback', count: 1, detail: input.detail.slice(0, 400),
     ...(input.evidence ? { evidence: input.evidence } : {}),
+    ...(head ? { head } : {}),
+    ...(author ? { author } : {}),
     ...(input.clockMin !== undefined ? { clockMin: input.clockMin } : {}),
     ...(input.actionRequired ? { actionRequired: true } : {}) };
   const why = input.why ?? (mapped ? `owner ${owner} (operations mapping) · coordinator ${coordinator}` : named ? `owner ${owner} (named) · coordinator ${coordinator}` : `no owner named by ${input.by} → coordinator ${owner}`);
@@ -654,10 +716,17 @@ function planRaise(io: IncidentIo, input: RaiseInput, now: Date, all: readonly I
   const inc: Incident = { key: input.key, state: 'detected', owner, detectedAt: at, updatedAt: at, meta,
     history: [...(prior?.history ?? []), { state: 'detected', at, by: input.by, why }] };
   const notice = noticeFor(p, inc, 0, false, io.crownDecides);
-  const pendingNotices = io.notify ? [notice] : [];
+  // OP is the ordinary self-notification sink; keep that suppression, while readback failures must still reach OP.
+  const ordinaryOpSelf = owner.toUpperCase() === 'OP' && input.by.toUpperCase() === 'OP'
+    && !input.key.startsWith('readback:') && !input.key.startsWith('unmeasured:');
+  // Flood roll-ups wait for their timed escalation so a noisy detector gets one request, not an opening notice plus a request.
+  const suppressOpeningNotice = ordinaryOpSelf || input.key.startsWith('flood:');
+  const notices = suppressOpeningNotice ? [] : [notice];
+  const pendingNotices = io.notify && !suppressOpeningNotice ? [notice] : [];
   const row = append({ domain, id: inc.key, state: inc.state, at, subject: input.detail.slice(0, 160), owner,
     slaMin: clock, by: input.by, why, refs: input.refs, meta: { ...meta, pendingNotices } });
-  return written => written[row] ? { incident: inc, outcome: 'opened', notices: [notice] } : refused('ledger write failed')();
+  newlyOpenedIncidents.add(inc);
+  return written => written[row] ? { incident: inc, outcome: 'opened', notices } : refused('ledger write failed')();
 }
 
 export interface TickResult {
@@ -717,7 +786,7 @@ function planTick(io: IncidentIo, now: Date, current: readonly Incident[], only:
     for (const i of selected) {
       if (i.state === 'resolved') continue;
       const keys = [noticeKey(i, i.meta.step), noticeKey(i, p.ladder.indexOf('crown'))];
-      const notices = i.meta.pendingNotices?.filter(n => n.key === i.key && keys.some(key => n.dedupeKey === key || n.dedupeKey.startsWith(`${key}:handoff:`)));
+      const notices = i.meta.pendingNotices?.filter(n => n.key === i.key && keys.some(key => n.dedupeKey === key || n.dedupeKey.startsWith(`${key}:handoff:`) || n.dedupeKey.startsWith(`${key}:step:`)));
       if (notices?.some(n => n.kind === 'card')) {
         if (awaitingClosure(i)) continue;
         if (io.crownDecides && !io.crownDecides(i)) { toOwner.push(i); continue; }
@@ -744,6 +813,59 @@ function planTick(io: IncidentIo, now: Date, current: readonly Incident[], only:
   for (const i of current) if (i.meta.cardedAt && Date.parse(i.meta.cardedAt) >= crownSince) crowned.set(i.meta.detectors[0]!, [...(crowned.get(i.meta.detectors[0]!) ?? []), i.key]);
   for (const i of due) {
     if (mailCount >= p.flood.mailPerTickMax || retries.has(i.key)) { deferred.push(i.key); continue; }
+    const nextStepRule = p.openPrNextSteps?.find(r => r.re.test(i.key)) ?? null;
+    if (nextStepRule) {
+      const attempted = i.meta.attemptedSteps ?? [];
+      if (i.state === 'detected' && !attempted.includes(nextStepRule.step) && io.startNextStep) {
+        const started = io.startNextStep(i, nextStepRule, now);
+        if (started) {
+          const who = started.who.trim() || nextStepRule.stepOwner;
+          const stepKind = started.kind?.trim() || nextStepRule.step;
+          const deadlineAt = started.deadlineAt ?? iso(nowMs + nextStepRule.stepClockMin * 60_000);
+          const runningStep: RunningStep = { kind: stepKind, who, startedAt: now.toISOString(), deadlineAt, ...(i.meta.head ? { head: i.meta.head } : {}) };
+          const nextAttempted = [...attempted, nextStepRule.step];
+          const baseNotice = noticeFor(p, { ...i, meta: { ...i.meta, holder: who, deadlineAt } }, i.meta.step, false, io.crownDecides);
+          const notice: IncidentNotice = {
+            ...baseNotice,
+            kind: 'mail',
+            to: who,
+            deadlineAt,
+            dedupeKey: `${noticeKey(i, i.meta.step)}:step:${stepKind}:${i.meta.head ?? 'nohead'}`,
+            body: `[사건 ${i.key} · ${i.meta.severity} · 다음 단계 ${stepKind}] ${i.meta.detail} — 담당 ${who} · 기한 ${hhmm(deadlineAt)}Z`,
+          };
+          const row = append({
+            id: i.key, domain, state: 'acting', at: now.toISOString(), by: 'incident:next-step',
+            why: `next step ${stepKind} started by ${who} until ${hhmm(deadlineAt)}Z`,
+            meta: { holder: who, deadlineAt, runningStep, attemptedSteps: nextAttempted, ...(io.notify ? { pendingNotices: [notice] } : {}) },
+          });
+          mailCount += 1;
+          moves.push({ row, card: false, label: `${i.key}→${stepKind}:${who}`, notice });
+          continue;
+        }
+      }
+      const author = i.meta.author;
+      if (author && author !== i.meta.holder && author !== i.owner && author !== 'OP' && !i.meta.handedToAuthor) {
+        const deadlineAt = iso(nowMs + clockFor(p, i.meta) * 60_000);
+        const nextAttempted = attempted.includes(nextStepRule.step) ? attempted : [...attempted, nextStepRule.step];
+        const baseNotice = noticeFor(p, { ...i, meta: { ...i.meta, holder: author, deadlineAt } }, i.meta.step, true, io.crownDecides);
+        const notice: IncidentNotice = {
+          ...baseNotice,
+          kind: 'mail',
+          to: author,
+          deadlineAt,
+          dedupeKey: `${noticeKey(i, i.meta.step)}:handoff:author:${i.meta.head ?? 'nohead'}`,
+          body: `[사건 ${i.key} · ${i.meta.severity} · ${nextStepRule.capableRole} 인계] ${i.meta.detail} — 담당 ${author} · 기한 ${hhmm(deadlineAt)}Z`,
+        };
+        const row = append({
+          id: i.key, domain, state: i.state, note: true, at: now.toISOString(), by: 'incident:clock',
+          why: `routed to capable seat ${author} (${nextStepRule.capableRole})`,
+          meta: { holder: author, deadlineAt, runningStep: null, attemptedSteps: nextAttempted, handedToAuthor: true, ...(io.notify ? { pendingNotices: [notice] } : {}) },
+        });
+        mailCount += 1;
+        moves.push({ row, card: false, label: `${i.key}→${author}`, notice });
+        continue;
+      }
+    }
     const step = nextStep(p, i.meta.step, i.owner, i.meta.coordinator);
     if (step === null) continue; // the ladder has no step above (a ladder without crown) — stays with the top holder
     const role = p.ladder[step]!;
@@ -754,7 +876,7 @@ function planTick(io: IncidentIo, now: Date, current: readonly Incident[], only:
     const why = `clock ${clockFor(p, i.meta)}m expired at ${hhmm(i.meta.deadlineAt)}Z · ${i.meta.holder} did not resolve → ${role} ${holder}`;
     const det = i.meta.detectors[0]!; const prior = crowned.get(det) ?? [];
     const fold = role === 'crown' && prior.length >= p.flood.crownPerDetectorH ? prior[prior.length - 1]! : null;
-    const meta = { step, holder, ...(role === 'crown' ? (fold ? { foldedInto: fold } : { cardedAt: now.toISOString() }) : { deadlineAt }) };
+    const meta = { step, holder, ...(i.meta.runningStep ? { runningStep: null } : {}), ...(role === 'crown' ? (fold ? { foldedInto: fold } : { cardedAt: now.toISOString() }) : { deadlineAt }) };
     // the top holder of the ladder (the CEO card · or eln OP on a ladder without crown) = escalated: no clock above it
     const top = nextStep(p, step, i.owner, i.meta.coordinator) === null;
     const state = role === 'crown' || top ? 'escalated' : i.state;
@@ -854,9 +976,68 @@ function planResolve(io: IncidentIo, cur: Incident | undefined, m: { by: string;
   if (noAction && !reason) return () => null;
   const at = now.toISOString();
   const move = { ...m, why, at, state: 'resolved' as const };
-  const meta: Partial<IncidentMeta> = { pendingNotices: [] };
+  const meta: Partial<IncidentMeta> = { pendingNotices: [], ...(cur.meta.runningStep ? { runningStep: null } : {}) };
   const row = append({ id: cur.key, domain: domainOf(io), ...move, meta });
   return written => written[row] ? { ...cur, state: move.state, updatedAt: at, meta: { ...cur.meta, ...meta }, history: [...cur.history, move] } : null;
+}
+
+export interface PrHeadResult {
+  readonly key: string;
+  readonly head: string;
+  readonly passed: boolean;
+  readonly author?: string;
+  readonly detail?: string;
+  readonly by: string;
+}
+
+/** Reconcile an open PR-scoped incident with a head's focused test result.
+ *  A new head ends any running step and its own result decides (passed → resolved; still failing → reset on the new head without ever writing resolved). */
+export function reconcilePrHead(
+  io: IncidentIo,
+  input: PrHeadResult,
+  now: Date,
+): { outcome: 'resolved' | 'reset' | 'unchanged' | 'none'; incident: Incident | null } {
+  const head = input.head.trim();
+  if (!head) return { outcome: 'none', incident: null };
+  const res = transact<{ outcome: 'resolved' | 'reset' | 'unchanged' | 'none'; incident: Incident | null }>(io, (current, append) => {
+    const cur = current.find(i => i.key === input.key && i.state !== 'resolved');
+    if (!cur) return () => ({ outcome: 'none', incident: null });
+    if (input.passed) {
+      const finish = planResolve(io, cur, { by: input.by, why: `${cur.meta.head && cur.meta.head !== head ? 'new ' : ''}head ${head.slice(0, 12)} passed focused tests` }, now, append);
+      return written => {
+        const inc = finish(written);
+        return inc ? { outcome: 'resolved', incident: inc } : { outcome: 'none', incident: null };
+      };
+    }
+    if (cur.meta.head === head) return () => ({ outcome: 'unchanged', incident: cur });
+    const at = now.toISOString();
+    const deadlineAt = iso(now.getTime() + clockFor(io.policy, cur.meta) * 60_000);
+    const author = input.author && SEAT_RE.test(input.author.trim()) ? input.author.trim() : cur.meta.author;
+    const detail = (input.detail ?? cur.meta.detail).slice(0, 400);
+    const meta: IncidentMeta = {
+      ...cur.meta,
+      step: 0,
+      holder: cur.owner,
+      deadlineAt,
+      head,
+      ...(author ? { author } : {}),
+      runningStep: null,
+      attemptedSteps: [],
+      handedToAuthor: false,
+      pendingNotices: [],
+      detail,
+    };
+    const why = `new head ${head.slice(0, 12)} still fails focused tests (previous step ended)`;
+    const row = append({ id: cur.key, domain: domainOf(io), state: 'detected', at, by: input.by, why, owner: cur.owner, subject: detail.slice(0, 160), meta: { ...meta } });
+    return written => written[row]
+      ? { outcome: 'reset', incident: { ...cur, state: 'detected', detectedAt: at, updatedAt: at, meta, history: [...cur.history, { state: 'detected', at, by: input.by, why }] } }
+      : { outcome: 'none', incident: null };
+  }, { outcome: 'none', incident: null });
+  if (res.outcome === 'resolved' && res.incident) {
+    withdrawResolvedCards(io, [res.incident]);
+    try { io.fanout?.({ key: input.key, state: 'resolved', owner: res.incident.owner, detail: res.incident.history.at(-1)?.why ?? 'passed', since: res.incident.detectedAt, severity: res.incident.meta.severity }); } catch { /* fail-soft */ }
+  }
+  return res;
 }
 
 // ── auto-resolve (INCIDENT-CASE-RESOLVE-VERB · 12-11) ─────────────────────────────────────────────────────────────────

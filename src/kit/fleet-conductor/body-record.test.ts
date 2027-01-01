@@ -2,9 +2,138 @@ import { expect, test } from 'bun:test';
 import { bodyRuns, bodyTable, runsOfInstall, type BodyRecordFacts, type RecordedBatch } from './body-record.js';
 import type { GoalOutcome } from './execution-yield.js';
 import { harvestOutcomes } from './harvest-outcomes.js';
-import { loadFleetConductorPolicy, type BatchRow } from './graph-nodes.js';
+import { loadFleetConductorPolicy, readCheckpointState, type BatchRow } from './graph-nodes.js';
 import { kindOf, parseBatchOut } from './index.js';
 import { renderBodyTable } from './body-record-live.js';
+import { world } from '../../ux-sim/sim-world/fleet/CONDUCTOR-LENDS-A-CHUNK.js';
+import { workerPublication } from '../../ux-sim/sim-world/supervisors/case-repair-c792e6e4-5036-1-rest-remaining.js';
+import { run as runCuts } from '../../ux-sim/sim-world/fleet/GOAL-CUT-BODY-GOES-ON-PROOF.js';
+import { failures } from '../failure-inbox/index.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+test('repeated saved cuts report each end reason with its category and checkpoint', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cut-reasons-'));
+  try {
+    const result = await runCuts(root, ['agent exited with code 1: max turns', 'stopped: goal timeout: wallclock-cap: 90 min', 'agent exited with code 1: max turns']);
+    const report = failures(root).find(r => r.ref === 'CUT-CELL');
+    expect(result.goal.cuts).toHaveLength(3);
+    expect(report).toBeDefined();
+    const parts = report!.line.split(' · ');
+    expect(parts).toEqual([
+      `CUT-CELL cut 3 times, needs a repair: turn or time limit: agent exited with code 1: max turns (agy on worker-a, saved ${result.goal.cuts![0]!.head.slice(0, 12)})`,
+      // 출처: .rules/30-harness/testing-gates.md R-TST37 — synthetic termination message above, not a configured limit.
+      `turn or time limit: stopped: goal timeout: wallclock-cap: 90 min (claude on worker-a, saved ${result.goal.cuts![1]!.head.slice(0, 12)})`,
+      `turn or time limit: agent exited with code 1: max turns (zai on worker-a, saved ${result.goal.cuts![2]!.head.slice(0, 12)})`,
+      expect.stringMatching(/^last work /),
+    ]);
+    expect(result.placed).toEqual([2, 3, 3]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60_000);
+
+test('repair report keeps the canonical cut category in the ledger while rendering turn limits together', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cut-report-label-'));
+  try {
+    const result = await runCuts(root, ['agent exited with code 1: max turns', 'stopped: goal timeout: wallclock-cap: 90 min', 'agent exited with code 1: max turns']);
+    const report = failures(root).find(r => r.ref === 'CUT-CELL');
+    expect(result.goal.cuts?.map(c => c.cut)).toEqual(['max turns', 'goal timeout', 'max turns']);
+    expect(report?.line).toContain('turn or time limit: agent exited with code 1: max turns');
+    expect(report?.line).toContain('turn or time limit: stopped: goal timeout: wallclock-cap: 90 min');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60_000);
+
+test('saved cut replay keeps concrete checkpoint rows', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cut-checkpoint-rows-'));
+  try {
+    const result = await runCuts(root, ['agent exited with code 1: max turns', 'stopped: goal timeout: wallclock-cap: 90 min', 'agent exited with code 1: max turns']);
+    const cuts = result.goal.cuts!;
+    expect(cuts).toHaveLength(3);
+    expect(cuts.every(cut => typeof cut.head === 'string' && cut.head.length === 40)).toBe(true);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60_000);
+
+test('repeated saved cuts report each specific end with its category and checkpoint', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cut-report-'));
+  try {
+    const result = await runCuts(root, ['agent exited with code 1: max turns', 'stopped: goal timeout: wallclock-cap: elapsed', 'agent exited with code 1: max turns']);
+    const report = failures(root).find(row => row.ref === 'CUT-CELL')?.line ?? '';
+    expect(result.repairs).toBe(1);
+    expect(report).toMatch(/turn or time limit \([^)]*saved [0-9a-f]{12}, reason: agent exited with code 1: max turns\)/);
+    expect(report).toMatch(/turn or time limit \([^)]*saved [0-9a-f]{12}, reason: stopped: goal timeout: wallclock-cap: elapsed\)/);
+    const entries = report.split('cut 3 times, needs a repair: ')[1]?.split(' · last work ')[0]?.split(' · ') ?? [];
+    expect(entries.map(entry => entry.match(/^(turn or time limit) \([^)]* on [^,]+, saved ([0-9a-f]{12}), reason: ([^)]+)\)$/)?.slice(1))).toEqual([
+      ['turn or time limit', result.goal.cuts![0]!.head.slice(0, 12), 'agent exited with code 1: max turns'],
+      ['turn or time limit', result.goal.cuts![1]!.head.slice(0, 12), 'stopped: goal timeout: wallclock-cap: elapsed'],
+      ['turn or time limit', result.goal.cuts![2]!.head.slice(0, 12), 'agent exited with code 1: max turns'],
+    ]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60_000);
+
+test('saved cut retains the full failure reason for the repair report', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cut-long-reason-'));
+  try {
+    const reason = `agent exited with code 1: max turns ${'detail '.repeat(30)}END-OF-REASON`;
+    const result = await runCuts(root, [reason, reason, reason]);
+    expect(result.goal.cuts?.[0]?.reason).toBe('agent exited with code 1: max turns detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail detail END-OF-REASON');
+    expect(failures(root).find(row => row.ref === 'CUT-CELL')?.line).toContain('END-OF-REASON');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60_000);
+
+test('saved cut report puts an unconfigured timeout reason after its checkpoint', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cut-unconfigured-reason-'));
+  try {
+    const result = await runCuts(root, ['stopped: goal timeout: wallclock-cap: unavailable', 'stopped: goal timeout: wallclock-cap: unavailable', 'stopped: goal timeout: wallclock-cap: unavailable']);
+    const report = failures(root).find(row => row.ref === 'CUT-CELL')?.line ?? '';
+    expect(report).toContain(`saved ${result.goal.cuts![0]!.head.slice(0, 12)}, reason: stopped: goal timeout: wallclock-cap: unavailable`);
+    expect(report).not.toContain('turn or time limit: stopped: goal timeout: wallclock-cap: unavailable');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60_000);
+
+test('bounded saved machine reasons redact credentials and omit the last answer', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cut-bounded-safe-'));
+  try {
+    const secret = 'sk-proj-' + 'a'.repeat(40);
+    const end = `agent exited with code 1: max turns ${'detail '.repeat(25)}${secret}\u001b[31m\n[last-answer] PRIVATE-ANSWER`;
+    const result = await runCuts(root, [end, end, end]);
+    const saved = JSON.stringify(result.goal.cuts);
+    const report = failures(root).find(row => row.ref === 'CUT-CELL')?.line ?? '';
+    expect(saved).toContain('detail detail');
+    expect(saved).not.toContain(secret);
+    expect(report).not.toContain(secret);
+    expect(saved).not.toContain('PRIVATE-ANSWER');
+    expect(report).not.toContain('PRIVATE-ANSWER');
+    expect(saved).not.toContain('\\u001b');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60_000);
+
+test('saved machine reasons normalize terminal controls before the real repair report keeps them', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cut-control-normalize-'));
+  try {
+    const end = `agent exited with code 1: max turns ${'detail '.repeat(18)}\u001b[31m\n[last-answer] PRIVATE-ANSWER`;
+    const result = await runCuts(root, [end, end, end]);
+    const saved = result.goal.cuts?.[0]?.reason ?? '';
+    const report = failures(root).find(row => row.ref === 'CUT-CELL')?.line ?? '';
+    expect(saved).toContain('agent exited with code 1: max turns');
+    expect(saved).toContain('detail detail');
+    expect(saved).not.toContain('PRIVATE-ANSWER');
+    expect(saved).not.toContain('\u001b');
+    expect(saved).not.toContain('\\n');
+    expect(report).toContain(saved);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60_000);
+
+test('a large checked blocker does not enter the saved-cut repair path', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'cut-large-blocker-'));
+  try {
+    const end = `incomplete blocked · blocked on decision: ${'detail '.repeat(150_000)}`;
+    const result = await runCuts(root, [end, end, end]);
+    expect(result.goal.cuts).toBeUndefined();
+    expect(result.goal.status).toBe('carded');
+    expect(result.repairs).toBe(0);
+    expect(result.placed).toEqual([1]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60_000);
 
 const policy = loadFleetConductorPolicy();
 const o = (goal: string, cls: string, extra: Partial<GoalOutcome> = {}) => ({ goal, class: cls, reason: cls, wallMin: 10, peakRssMb: null, body: 'child-harness', ...extra }) as GoalOutcome;
@@ -13,6 +142,57 @@ const facts: BodyRecordFacts = { kindOf: g => kindOf(g, policy), brainOf: ran =>
   merged: pr => pr < 100, files: pr => pr === 2 ? ['src/ux-sim/x.ts', 'src/a.test.ts'] : ['src/a.ts'] };
 const agy = { payer: 'agy', model: 'gemini-m' };
 const SINCE = '2026-12-22T00:00:00.000Z';
+
+test('both worker kinds execute publication and report the recovery branch', () => {
+  for (const kind of ['implement', 'sim-scene'] as const) {
+    const root = mkdtempSync(join(tmpdir(), 'worker-publication-'));
+    try {
+      const seen = workerPublication(root, kind);
+      expect(seen.status).toBe(0);
+      expect(seen.retryStatus).toBe(0);
+      expect(seen.retryBranch).toBe(seen.published);
+      expect(seen.published).toStartWith(`fleet/${kind}-cell-`);
+      expect(seen.original).toBe(seen.other);
+      expect(seen.target).toBe(seen.head);
+      expect(seen.hasResultBranch).toBe(true);
+      expect(seen.hasPrBranch).toBe(true);
+      expect(seen.hqSafe).toBe(true);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  }
+});
+
+test('worker publication refuses unrelated push failure without a branch', () => {
+  const root = mkdtempSync(join(tmpdir(), 'worker-reject-'));
+  try {
+    const seen = workerPublication(root, 'implement', true);
+    expect(seen.status).not.toBe(0);
+    expect(seen.published).toBe('');
+    expect(seen.original).toBe(seen.other);
+    expect(seen.stderr).toContain('push failed:');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('conductor waits without servers and carries the reserved chunk after an hour', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'conductor-outage-'));
+  try {
+    const a = world(root, 'outage', i => i < 2 ? { settled: 'taken', head: (100 + i).toString(16).padStart(40, '0') } : null);
+    a.w.hosts = [];
+    await a.loop();
+    expect(a.w.begun).toEqual([]);
+    const reserved = a.rows().map(r => r.batch);
+    expect(reserved).toHaveLength(1);
+    const resumed = world(root, 'outage', i => i < 2 ? { settled: 'taken', head: (100 + i).toString(16).padStart(40, '0') } : null, { resume: true });
+    resumed.w.now = a.w.now + 60 * 60_000;
+    expect(resumed.rows().map(r => r.batch)).toEqual(reserved);
+    const done = await resumed.whole();
+    expect(done.over).toMatchObject({ pieces: 2, results: 2 });
+    expect(resumed.w.begun).toHaveLength(1);
+    expect(resumed.w.told).toBe('CELL-0\t끝남\t0000000000000000000000000000000000000064\nCELL-1\t끝남\t0000000000000000000000000000000000000065\n');
+    expect(Object.keys(readCheckpointState(resumed.d()).goals)).toEqual(['CELL-0', 'CELL-1']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 60_000);
 
 test('a run that never got to work, or was turned away by our own check, is not a failure of its body', () => {
   const [row] = bodyTable(bodyRuns([b('one', 1, { brain: agy, brainRan: 'agy', produced: { A: 'pr:1' },

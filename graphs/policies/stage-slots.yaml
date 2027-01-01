@@ -118,9 +118,8 @@ stages:
     demand_ceiling: true
     remote_lane:
       route_purpose: pregate
-      slots_per_host: 4
-      ram_gb_per_slot: 16
-      cores_per_slot: 4
+      room_basis: capacity
+      unmeasured_slots_per_host: 4
       min_open_hosts: 1
       incident_severity: P2
     silence: { incident_after_min: 15, owner: GUARDIAN, severity: P2 }
@@ -238,6 +237,7 @@ stages:
   fleet-impl:
     wired: true
     ceiling: 40
+    cooldown_min: 20
     scaler_owner: FLEET-LEAD
     fleet: { job_kind: "*" }
     demand: { queue: fleet, wait_p50: at }
@@ -304,6 +304,10 @@ snapshot_max_age_min: 15
 kpi_window_min: 60
 # The signal ledger keeps at most this many rows (oldest dropped on append).
 signals_keep_rows: 2000
+# Keep a full hourly patrol's worst-case size delta below elan-sim-sweep's 5 MiB/day threshold.
+# Refuse a single oversized signal rather than silently truncating its measurements.
+signals_max_bytes: 131072
+signals_max_row_bytes: 8192
 
 # Pipeline reporting names and M4 completion baseline.
 table:

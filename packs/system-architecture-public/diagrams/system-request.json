@@ -1,0 +1,53 @@
+{
+  "title": "전체 시스템: 요청과 한 대의 고장",
+  "card": "system-design-failure-rollout-01",
+  "nodes": [
+    {
+      "id": "SVC-user",
+      "name": "사용자",
+      "runs": "external"
+    },
+    {
+      "id": "SVC-router",
+      "name": "요청 분배",
+      "runs": "native"
+    },
+    {
+      "id": "SVC-a",
+      "name": "서비스 한 대 꺼짐",
+      "runs": "native"
+    },
+    {
+      "id": "SVC-b",
+      "name": "남은 서비스",
+      "runs": "native"
+    },
+    {
+      "id": "SVC-db",
+      "name": "원본 저장소",
+      "runs": "native"
+    }
+  ],
+  "edges": [
+    {
+      "from": "SVC-user",
+      "to": "SVC-router",
+      "label": "요청"
+    },
+    {
+      "from": "SVC-router",
+      "to": "SVC-a",
+      "label": "실패"
+    },
+    {
+      "from": "SVC-router",
+      "to": "SVC-b",
+      "label": "다른 경로"
+    },
+    {
+      "from": "SVC-b",
+      "to": "SVC-db",
+      "label": "조회와 기록"
+    }
+  ]
+}

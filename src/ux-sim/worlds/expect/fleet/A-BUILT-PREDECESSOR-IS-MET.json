@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-BUILT-PREDECESSOR-IS-MET": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "A predecessor whose proof scenes all stand on main lets the next cell go; a missing scene or an unreadable main does not."
+    }
+  }
+}

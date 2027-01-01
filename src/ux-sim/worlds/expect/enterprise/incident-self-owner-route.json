@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "enterprise/INCIDENT-SELF-OWNER-ROUTE": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Self-owned incidents create ledger rows and bells without self-mail; distinct-owner mail, timeout escalation, and the Guardian HQ swap scene remain working."
+    }
+  }
+}

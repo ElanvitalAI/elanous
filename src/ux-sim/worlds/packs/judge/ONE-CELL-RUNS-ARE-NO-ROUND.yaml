@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: ONE-CELL-RUNS-ARE-NO-ROUND
+    module: src/ux-sim/sim-world/judge/ONE-CELL-RUNS-ARE-NO-ROUND.ts

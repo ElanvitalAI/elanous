@@ -32,8 +32,9 @@ async function hostLoss(ctx: SimWorldScenarioContext) {
     await w.finish(() => true, () => 'recovered result');
     const s = w.pool.snapshot();
     ctx.recorder.event('host-loss', { snapshot: s, notes: w.notes });
+    // Host loss does not spend an attempt (fleet-pool contract, #57111).
     check('recovery and dedupe', [s.redispatched, s.duplicatesDropped, s.delivered, s.failed, s.leases.length, s.queued,
-      w.notes.map(n => [n.summary, n.attempts, n.resumedFrom])], [1, 1, 1, 0, 0, 0, [['recovered result', 2, 'prepared']]]);
+      w.notes.map(n => [n.summary, n.attempts, n.resumedFrom])], [1, 1, 1, 0, 0, 0, [['recovered result', 1, 'prepared']]]);
   } finally { w.pool.cancel('scene cleanup'); }
 }
 

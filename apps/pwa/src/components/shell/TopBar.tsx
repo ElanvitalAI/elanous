@@ -17,12 +17,12 @@
 // quick-pass is parked (Tailscale magic-DNS WS handshake doesn't reach
 // daemon — re-enabled when HTTPS path is wired).
 
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { Copy, Menu, Mic, Settings as SettingsIcon, Sun, X } from 'lucide-react';
+import { Copy, Menu, Settings as SettingsIcon, Sun, X } from 'lucide-react';
 import { COMPACT_MAX_WIDTH } from '@/lib/compact-mode';
 import { useDaemon } from '@/components/providers/DaemonProvider';
-import { useTheme, PWA_THEMES, type ThemeName } from '@/components/providers/ThemeProvider';
+import { useTheme, PWA_THEMES, THEME_LABELS, type ThemeName } from '@/components/providers/ThemeProvider';
 import { toast } from 'sonner';
 import { debugLog } from '@/lib/debug';
 import { useWakeLock } from '@/lib/use-wake-lock';
@@ -32,6 +32,7 @@ import { useWords } from '@/lib/screen-words';
 // useWorkspaceOptional 은 provider 미mount 환경 (예: pre-AppShell 테스트)
 // 에서 null 반환 → 안전한 graceful no-op.
 import { TopBarActivityIndicator } from './TopBarActivityIndicator';
+import { NoticeBell } from '@/components/notices/NoticeBell';
 import { ShareCaptureButton } from './ShareCaptureButton';
 import type { ShellActivitySnapshot } from './activity-snapshot';
 import { DESKTOP_MENU_TREE, useDesktopShell } from '@/lib/desktop-menu-tree';
@@ -65,14 +66,18 @@ export function useTopBarWakeLock(enabled = true): TopBarWakeLock {
 
 interface Props {
   onToggleSidebar: () => void;
+  /** The app window's left menu has the one button that folds it: this row then has none. */
+  menuButton?: boolean;
   sidebarOpen: boolean;
   activity?: ShellActivitySnapshot;
   onCompactView?: () => void;
   sheetMode?: boolean;
   wakeControl?: TopBarWakeLock;
+  /** The word «Studios» after the menu; its list opens over the page. */
+  studios?: ReactNode;
 }
 
-export function TopBar({ onToggleSidebar, sidebarOpen, activity, onCompactView, sheetMode = false, wakeControl }: Props) {
+export function TopBar({ onToggleSidebar, menuButton = true, sidebarOpen, activity, onCompactView, sheetMode = false, wakeControl, studios }: Props) {
   const { sessionId, config } = useDaemon();
   const { theme, setTheme } = useTheme();
   const t = useWords();
@@ -109,10 +114,10 @@ export function TopBar({ onToggleSidebar, sidebarOpen, activity, onCompactView, 
     if (!sessionId) return;
     try {
       await navigator.clipboard.writeText(sessionId);
-      toast.success('Session id copied');
+      toast.success(t('Copied'));
       debugLog('pwa.topbar.session-copy', { sessionId });
     } catch (err) {
-      toast.error('Copy failed');
+      toast.error(t('Could not copy.'));
       debugLog('pwa.topbar.session-copy-error', { err: String(err) });
     }
   };
@@ -121,7 +126,7 @@ export function TopBar({ onToggleSidebar, sidebarOpen, activity, onCompactView, 
     <header className={sheetMode ? 'flex flex-col gap-2 text-xs' : 'flex h-9 shrink-0 items-center gap-1 border-b border-border bg-background px-2 text-xs'}>
       {/* ☰ sidebar toggle — discoverability: p-2 hit target + visible
           label so first-time users find it. Stays inside h-9 strip. */}
-      {!sheetMode && <button
+      {!sheetMode && menuButton && <button
         type="button"
         onClick={onToggleSidebar}
         aria-label={t(sidebarOpen ? 'close menu' : 'open menu')}
@@ -133,6 +138,7 @@ export function TopBar({ onToggleSidebar, sidebarOpen, activity, onCompactView, 
           {t(sidebarOpen ? 'Close' : 'Menu')}
         </span>
       </button>}
+      {studios}
 
       {/* 2026-05-07 dogfood feedback — workspace 탭 strip 을 TopBar
           안 inline 으로 mount. provider 가 AppShell 위에 있어 모든 route
@@ -143,57 +149,47 @@ export function TopBar({ onToggleSidebar, sidebarOpen, activity, onCompactView, 
       <div className={sheetMode ? 'flex flex-wrap items-center gap-2' : 'ml-auto flex items-center gap-1'}>
         {onCompactView && narrowViewport && (
           <button type="button" onClick={onCompactView} className="rounded-md px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground">
-            Compact view
+            {t('Compact view')}
           </button>
         )}
         {/* 📷 SC1 공유용 캡처(beta) — 가린 화면을 데몬에 저장 */}
+        {!sheetMode && menuButton && <NoticeBell />}
         {chromeShown('topbar.share-capture') && <ShareCaptureButton />}
-        {/* 🎙 voice — icon-only link to root voice page (essential) */}
-        {chromeShown('topbar.voice') && <Link
-          href="/"
-          aria-label="voice"
-          title="Voice (needs HTTPS Tailscale Serve)"
-          className="rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-          onClick={() => debugLog('pwa.topbar.voice-link')}
-        >
-          <Mic className="h-4 w-4" />
-        </Link>}
-
         {/* ⚙️ settings popover — absorbs theme + session + provider */}
         <div ref={popoverRef} className={sheetMode ? 'w-full' : 'relative'}>
           <button
             type="button"
             onClick={() => setSettingsOpen((v) => !v)}
             aria-expanded={sheetMode ? settingsOpen : undefined}
-            aria-label="settings"
-            title={`session ${sessionId ? sessionId.slice(0, 8) : '—'} · theme ${theme}`}
+            aria-label={t('Quick settings')}
+            title={t('Quick settings')}
             className={cn(
               'rounded-md p-1.5 hover:bg-accent', sheetMode && 'flex items-center',
               settingsOpen ? 'bg-accent text-foreground' : 'text-muted-foreground hover:text-foreground',
             )}
           >
             <SettingsIcon className="h-4 w-4" />
-            {sheetMode && <span className="ml-1">Settings</span>}
+            {sheetMode && <span className="ml-1">{t('Settings')}</span>}
           </button>
           {settingsOpen && (
             <div className={sheetMode ? 'w-full rounded-md border border-border bg-popover p-2' : 'absolute right-0 top-full z-50 mt-1 min-w-[240px] rounded-md border border-border bg-popover p-2 shadow-md'}>
               {/* Session row */}
               <div className="mb-2 border-b border-border pb-2">
-                <div className="mb-1 text-[10px] uppercase tracking-wide text-muted-foreground">
-                  session
+                <div className="mb-1 text-[11px] uppercase tracking-wide text-muted-foreground">
+                  {t('Conversation number (for support)')}
                 </div>
                 <button
                   type="button"
                   onClick={copySession}
                   className="flex w-full items-center justify-between rounded border border-border bg-card px-2 py-1 font-mono text-[11px] hover:bg-secondary"
-                  title="click to copy"
+                  title={t('Copy')}
                 >
-                  <span className="truncate">{sessionId || '— (not connected)'}</span>
+                  <span className="truncate">{sessionId || t('Not connected')}</span>
                   <Copy className="ml-2 h-3 w-3 shrink-0" />
                 </button>
                 {config.provider && (
                   <div className="mt-1 text-[11px] text-muted-foreground">
-                    provider: <span className="font-medium text-foreground">{config.provider}</span>
+                    {t('AI in use')}: <span className="font-medium text-foreground">{config.provider}</span>
                   </div>
                 )}
               </div>
@@ -203,8 +199,8 @@ export function TopBar({ onToggleSidebar, sidebarOpen, activity, onCompactView, 
                   browser doesn't expose the API or HTTP context blocks it. */}
               {wakeLock.supported && (
                 <div className="mb-2 border-b border-border pb-2">
-                  <div className="mb-1 text-[10px] uppercase tracking-wide text-muted-foreground">
-                    screen
+                  <div className="mb-1 text-[11px] uppercase tracking-wide text-muted-foreground">
+                    {t('Screen')}
                   </div>
                   <button
                     type="button"
@@ -213,18 +209,18 @@ export function TopBar({ onToggleSidebar, sidebarOpen, activity, onCompactView, 
                       'flex w-full items-center justify-between rounded-sm px-2 py-1 text-xs hover:bg-accent',
                       wakeLockOn && 'bg-accent text-accent-foreground',
                     )}
-                    title={wakeLockOn ? 'Let the screen sleep' : 'Keep the screen awake'}
+                    title={t(wakeLockOn ? 'Let the screen sleep' : 'Keep the screen awake')}
                   >
                     <span className="flex items-center gap-1.5">
                       <Sun className={cn('h-3.5 w-3.5', wakeLockOn && 'text-amber-500')} aria-hidden />
-                      Wake Lock
+                      {t('Keep the screen awake')}
                     </span>
-                    <span className="text-[10px] text-muted-foreground">
-                      {wakeLock.held ? 'held' : wakeLockOn ? 'requested' : 'off'}
+                    <span className="text-[11px] text-muted-foreground">
+                      {t(wakeLock.held ? 'On' : wakeLockOn ? 'Turning on…' : 'Off')}
                     </span>
                   </button>
                   {wakeLock.error && (
-                    <p className="mt-1 truncate text-[10px] text-rose-500" title={wakeLock.error}>
+                    <p className="mt-1 truncate text-[11px] text-rose-500" title={wakeLock.error}>
                       {wakeLock.error}
                     </p>
                   )}
@@ -233,25 +229,25 @@ export function TopBar({ onToggleSidebar, sidebarOpen, activity, onCompactView, 
 
               {/* Theme picker */}
               <div className="mb-1">
-                <div className="mb-1 text-[10px] uppercase tracking-wide text-muted-foreground">
-                  theme
+                <div className="mb-1 text-[11px] uppercase tracking-wide text-muted-foreground">
+                  {t('Appearance')}
                 </div>
                 <ul className="max-h-56 overflow-auto">
-                  {PWA_THEMES.map((t: ThemeName) => (
-                    <li key={t}>
+                  {PWA_THEMES.map((name: ThemeName) => (
+                    <li key={name}>
                       <button
                         type="button"
                         className={cn(
                           'flex w-full items-center justify-between rounded-sm px-2 py-1 text-xs hover:bg-accent',
-                          t === theme && 'bg-accent text-accent-foreground',
+                          name === theme && 'bg-accent text-accent-foreground',
                         )}
                         onClick={() => {
-                          setTheme(t);
-                          debugLog('pwa.topbar.theme', { theme: t });
+                          setTheme(name);
+                          debugLog('pwa.topbar.theme', { theme: name });
                         }}
                       >
-                        <span className="truncate">{t}</span>
-                        {t === theme && <span className="ml-2 text-[10px]">✓</span>}
+                        <span className="truncate">{t(THEME_LABELS[name])}</span>
+                        {name === theme && <span className="ml-2 text-[11px]">✓</span>}
                       </button>
                     </li>
                   ))}
@@ -265,7 +261,7 @@ export function TopBar({ onToggleSidebar, sidebarOpen, activity, onCompactView, 
                   className="block rounded px-2 py-1 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
                   onClick={() => setSettingsOpen(false)}
                 >
-                  full settings →
+                  {t('All settings')}
                 </Link>
               </div>
             </div>

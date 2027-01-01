@@ -2,18 +2,22 @@ import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { fanoutCard, type DeviceReceipt } from './fanout-receipts.js';
 import { runSideBySide } from './multi-os/side-by-side.js';
+import { gatherTables } from './multi-os/gather-tables.js';
 import { prlVmLock, type PrlRun, type CarrierSh } from '../land-graph/win-scenario-prlctl-transport.js';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
 import { policiesDir } from '../kit/ops-values/reader.js';
 import type { OutputCardStatus } from './output-card-types.js';
 import { openOfficeRun, type OfficeTarget } from '../office/stop-all.js';
+import { HAND_HELD_CARD, handHold } from '../browser-shared/hand-hold.js';
+import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { DEFAULT_CLONE_STORAGE } from '../kit/resource-facts/defaults.js';
 
 export const OFFICE_FANOUT_JOB = 'office-fanout' as const;
 export interface OfficePC { id: string; tags: readonly string[] }
 export interface OfficeStep { layer: 'ps' | 'com' | 'cim' | 'screen'; task: string; readOnly?: boolean }
-export interface OfficeJob { kind: typeof OFFICE_FANOUT_JOB; targetTags: string[]; task: string }
-export interface OfficeResult { status: OutputCardStatus; reason: string; screenshots?: readonly string[]; file?: string | null }
+export interface OfficeJob { kind: typeof OFFICE_FANOUT_JOB; targetTags: string[]; task: string; table?: { parts: readonly string[]; csv: string; xlsx: string } }
+export interface OfficeResult { status: OutputCardStatus; reason: string; screenshots?: readonly string[]; file?: string | null; part?: string }
 export interface OfficeReceipt {
   kind: typeof OFFICE_FANOUT_JOB;
   status: OutputCardStatus;
@@ -23,6 +27,8 @@ export interface OfficeReceipt {
   setupFailure?: { reason: string; retrySafe: boolean };
   screenshots: { pc: string; ref: string }[];
   deviceReceipts?: DeviceReceipt[];
+  /** Self-contained table page, when a table was gathered successfully. */
+  pageHtml?: string;
 }
 export interface OfficePolicy { throttleLimit: number; maxTargets: number; maxSteps: number; perPcTimeoutMs?: number; stopPollMs?: number }
 export function officePolicy(): Required<OfficePolicy> {
@@ -49,9 +55,31 @@ export interface OfficeHost {
   screenAdmission(pc: OfficePC, signal?: AbortSignal): Promise<'allow' | 'stopped' | 'needs-human'>;
   remoteAct(pc: OfficePC, step: OfficeStep, signal: AbortSignal): Promise<OfficeResult>;
   stopped(): boolean;
-  guests?: { fits(): number; owned(pc: OfficePC): boolean; lock: { run: PrlRun; sh: CarrierSh; dir: string; ttlSec: number }; wake(pc: OfficePC): Promise<boolean>; sleep(pc: OfficePC): Promise<boolean>; combine(files: readonly { pc: string; file: string }[]): Promise<string> };
+  /** Where the person's stop is kept; this computer's own folder when left out. */
+  readonly stateRoot?: string;
+  guests?: { fits(): number; owned(pc: OfficePC): boolean; lock: { run: PrlRun; sh: CarrierSh; dir: string; ttlSec: number }; wake(pc: OfficePC): Promise<boolean>; sleep(pc: OfficePC): Promise<boolean | { restoreFailed: true }>; combine(files: readonly { pc: string; file: string }[]): Promise<string> };
   /** Persist the sole summary receipt and deliver its summary card; never stream per-PC activity. */
   publish(receipt: OfficeReceipt, card: { title: string; result: string }): Promise<void>;
+}
+
+/** Use the existing carrier-wide clone-places location, rather than a login's home directory.
+ * A retained lock requires a person to verify restoration; it is never expired blindly. */
+function reserveOfficeCarrier(lock: NonNullable<OfficeHost['guests']>['lock']):
+  { ok: true; release(): boolean } | { ok: false; reason: string } {
+  const token = randomUUID();
+  try {
+    const quote = (value: string) => "'" + value.replace(/'/g, "'\\''") + "'";
+    const parent = quote(dirname(DEFAULT_CLONE_STORAGE.places));
+    const dir = quote(join(dirname(DEFAULT_CLONE_STORAGE.places), 'office-carrier'));
+    const answer = lock.sh(`mkdir -p ${parent} || exit 1\nif mkdir ${dir} 2>/dev/null; then printf %s ${token} > ${dir}/owner || exit 1; echo got; elif [ -d ${dir} ]; then echo busy; else exit 1; fi`);
+    const word = answer.stdout.trim();
+    if (answer.status !== 0 || (word !== 'got' && word !== 'busy')) return { ok: false, reason: 'Carrier reservation unavailable; not started' };
+    if (word === 'busy') return { ok: false, reason: 'Carrier busy; not started' };
+    return { ok: true, release: () => {
+      try { return lock.sh(`[ "$(cat ${dir}/owner 2>/dev/null)" = ${token} ] || exit 1; rm -rf ${dir} || exit 1; [ ! -e ${dir} ]`).status === 0; }
+      catch { return false; }
+    } };
+  } catch { return { ok: false, reason: 'Carrier reservation unavailable; not started' }; }
 }
 
 /** The deadline owns the wait, even when an adapter ignores cancellation. */
@@ -113,12 +141,14 @@ export async function runOfficeJob(job: OfficeJob, host: OfficeHost, signal = ne
   const tags = [...new Set(job.targetTags)];
   const task = job.task;
   let officeStopped = false;
-  const stopped = () => officeStopped || signal.aborted || host.stopped();
+  // The person's stop of this computer holds here too, also one made by another program.
+  const root = host.stateRoot ?? effectiveInstanceRoot(), held = () => handHold(root).held;
+  const stopped = () => officeStopped || signal.aborted || host.stopped() || held();
   const read = deadline(policy, signal, stopped);
   let ledger: readonly OfficePC[];
   try { ledger = structuredClone(await read.wait(() => host.ledger(read.signal))); }
   catch {
-    const reason = read.signal.aborted ? String(read.signal.reason) : 'Office ledger could not be read';
+    const reason = held() ? HAND_HELD_CARD : read.signal.aborted ? String(read.signal.reason) : 'Office ledger could not be read';
     const receipt: OfficeReceipt = { kind: OFFICE_FANOUT_JOB, status: stopped() ? 'needs-human' : 'failed', success: [], failures: [],
       screenshots: [], setupFailure: { reason, retrySafe: true } };
     await host.publish(receipt, { title: 'Office fan-out', result: reason });
@@ -201,13 +231,16 @@ export async function runOfficeJob(job: OfficeJob, host: OfficeHost, signal = ne
       return result;
   }
   let guestSummary: string | undefined;
+  let pageHtml: string | undefined;
   if (host.guests) {
     const guests = host.guests;
     const locks = new Map<string, () => void>();
     const failures = new Map<string, string>();
     const pcs = new Map(targets.map(pc => [pc.id, pc]));
+    const carrier = reserveOfficeCarrier(guests.lock);
+    if (!carrier.ok) for (const pc of targets) failures.set(pc.id, carrier.reason);
     const output = await runSideBySide(targets.map(pc => ({ guest: pc.id, label: pc.id })), {
-      fits: () => Math.min(policy.throttleLimit, limit ?? policy.throttleLimit, guests.fits()),
+      fits: () => !carrier.ok ? 0 : Math.min(policy.throttleLimit, limit ?? policy.throttleLimit, guests.fits()),
       stopped,
       async wake(id) {
         const pc = pcs.get(id)!;
@@ -227,17 +260,35 @@ export async function runOfficeJob(job: OfficeJob, host: OfficeHost, signal = ne
         if (!unlock) return true;
         // Not a wait: this puts the virtual PC back to sleep.
         const slept = await guests.sleep(pcs.get(id)!);
-        if (slept) { locks.delete(id); unlock(); }
-        return slept;
+        if (typeof slept === 'object' && slept.restoreFailed) failures.set(id, 'Could not restore guest snapshot');
+        if (slept === true) { locks.delete(id); unlock(); }
+        return slept === true;
       },
     });
     for (let i = 0; i < targets.length; i++) {
       const r = output.results[i]!;
       if (r.status !== 'done') rows[i] = { pc: r.guest, result: { status: r.status === 'stopped' ? 'needs-human' : r.status, reason: failures.get(r.guest) ?? r.why }, screenshots: rows[i]?.screenshots ?? [], retrySafe: false };
     }
+    if (carrier.ok && locks.size === 0 && !carrier.release())
+      rows.push({ pc: 'Summary', result: { status: 'needs-human', reason: 'Could not release carrier reservation' }, screenshots: [], retrySafe: false });
     const files = output.results.filter(r => r.status === 'done' && r.file !== null).map(r => ({ pc: r.guest, file: r.file! }));
-    if (stopped()) guestSummary = `${output.say}. Combining stopped`;
-    else try { guestSummary = `${output.say}. ${await guests.combine(files)}`; }
+    if (stopped() || !carrier.ok) guestSummary = `${output.say}. Combining stopped`;
+    else try {
+      const missing = output.results.filter(r => r.status !== 'done' || r.file === null).map(r => r.label);
+      if (job.table) {
+        const parts = output.results.filter(r => r.status === 'done' && r.file !== null).map(r => {
+          const result = rows.find(row => row.pc === r.guest)?.result;
+          if (!result?.part) throw Error(`Part identity missing for ${r.guest}`);
+          return { part: result.part, pc: r.guest, file: r.file! };
+        });
+        const gathered = gatherTables(job.table.parts, parts, job.table);
+        pageHtml = gathered.pageHtml;
+        guestSummary = `${output.say}. CSV: ${gathered.csv}; XLSX: ${gathered.xlsx}. ${gathered.summary}`;
+      } else {
+        guestSummary = `${output.say}. ${await guests.combine(files)}. Result files available: ${files.length} of ${targets.length} PCs` +
+          (missing.length ? `; incomplete; missing: ${missing.join(', ')}` : '');
+      }
+    }
     catch {
       guestSummary = `${output.say}. Could not combine the available files`;
       rows.push({ pc: 'Summary', result: { status: 'failed', reason: 'Could not combine the available files' }, screenshots: [], retrySafe: false });
@@ -258,6 +309,7 @@ export async function runOfficeJob(job: OfficeJob, host: OfficeHost, signal = ne
     success: rows.filter(r => r.result.status === 'done').map(r => r.pc), failures,
     screenshots: rows.flatMap(r => r.screenshots.map(ref => ({ pc: r.pc, ref }))),
     deviceReceipts: card.rows,
+    ...(pageHtml === undefined ? {} : { pageHtml }),
   };
   await host.publish(receipt, {
     title: 'Office fan-out',

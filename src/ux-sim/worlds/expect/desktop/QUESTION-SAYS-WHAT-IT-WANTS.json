@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/QUESTION-SAYS-WHAT-IT-WANTS": {
+      "expect": "green",
+      "reason": "What a stopped command wants reaches the card through the real chat server and connection, in Korean and in English; the command is read after one press.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

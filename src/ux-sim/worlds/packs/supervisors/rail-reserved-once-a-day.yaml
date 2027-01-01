@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RAIL-RESERVED-ONCE-A-DAY
+    module: src/ux-sim/sim-world/supervisors/rail-reserved-once-a-day.ts
+  - id: RAIL-RESERVED-ONCE-A-DAY-REST-OPEN
+    module: src/ux-sim/sim-world/supervisors/rail-reserved-once-a-day.ts

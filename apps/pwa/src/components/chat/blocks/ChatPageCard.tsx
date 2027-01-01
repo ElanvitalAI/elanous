@@ -9,6 +9,9 @@ import { useKorean, useWords } from '@/lib/screen-words';
 import { useMadePageTab } from '@/lib/made-page-tab';
 import { withPageFont } from '@/lib/page-font';
 import { finishPage, pageLookChoices } from '../../../../../../src/design/page-kit/finish';
+import { NO_PICTURE, withPagePictures } from '../../../../../../src/acp/page-pictures';
+import { useOptionalDaemon } from '@/components/providers/DaemonProvider';
+import { chatPicture } from '@/lib/chat-file';
 import { AnswerElapsed } from './ChatDiagram';
 
 /** A whole page in the answer, once all of it has arrived. `html-page` = a page to look at (drawn); `html` = code somebody asked for
@@ -42,9 +45,9 @@ export function pageName(html: string): string {
   return `${title || 'page'}.html`;
 }
 
-/** `version`: the same page drawn differently (another theme) is loaded again. `picture`: the card shows the page as a picture; pressing it opens the page.
+/** `version`: the same page drawn differently (another theme) is loaded again. Nothing lies over the page: it scrolls in the card.
  *  Beside the chat and over the window the same `data-elanous-chat-page-id` says which card the page belongs to. */
-export function ChatPageCard({ name, load, own, version = '', picture = false, children }: { name: string; version?: string; picture?: boolean; load: () => Promise<Response>; own?: { page: string; read: OwnFiles }; children?: React.ReactNode }) {
+export function ChatPageCard({ name, load, own, version = '', children }: { name: string; version?: string; load: () => Promise<Response>; own?: { page: string; read: OwnFiles }; children?: React.ReactNode }) {
   const t = useWords();
   const id = useId();
   const tab = useMadePageTab(load, own);
@@ -75,8 +78,7 @@ export function ChatPageCard({ name, load, own, version = '', picture = false, c
       </header>
       {where === 'side'
         ? <p className="px-3 py-2 text-muted-foreground">{t('It is open beside the chat.')}</p>
-        : <div className="relative h-96"><MadeFileFrame key={version} name={name} load={load} own={own} />
-          {picture && tab && <button type="button" data-elanous-chat-page-picture aria-label={t('Open in the browser')} title={t('Open in the browser')} onClick={() => void tab.open()} className="absolute inset-0 cursor-pointer rounded-none focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring" />}</div>}
+        : <div className="relative h-96"><MadeFileFrame key={version} name={name} load={load} own={own} waiting={t('Waking up…')} /></div>}
       {tab?.failed && <p role="status" className="border-t border-border px-3 py-1.5 text-destructive">{t('It could not be opened in the browser. «Save as a file» works.')}</p>}
       {children}
       {where === 'side' && typeof document !== 'undefined' && document.body && createPortal(
@@ -85,9 +87,9 @@ export function ChatPageCard({ name, load, own, version = '', picture = false, c
             <strong className="min-w-0 flex-1 truncate text-sm">{name}</strong>
             <button type="button" data-elanous-chat-page-side-close onClick={() => setWhere('card')} className={button}>{t('Close')}</button>
           </div>
-          <div className="min-h-0 flex-1"><MadeFileFrame key={version} name={name} load={load} own={own} /></div>
+          <div className="min-h-0 flex-1"><MadeFileFrame key={version} name={name} load={load} own={own} waiting={t('Waking up…')} /></div>
         </aside>, document.body)}
-      {where === 'full' && <MadeFileView name={name} pageId={id} load={load} own={own} onClose={() => setWhere('card')} />}
+      {where === 'full' && <MadeFileView name={name} pageId={id} load={load} own={own} waiting={t('Waking up…')} onClose={() => setWhere('card')} />}
     </article>
   );
 }
@@ -128,14 +130,21 @@ export function AnswerPage({ html, code, drawn: first, growing = false, stopped 
   const elapsed = useContext(AnswerElapsed);
   const [drawn, setDrawn] = useState(first);
   const [look, setLook] = useState<string | null>(null);
+  const [missing, setMissing] = useState(0);
+  const daemon = useOptionalDaemon();
   if (!drawn) return <div>{code}<button type="button" data-elanous-chat-page-draw onClick={() => setDrawn(true)}
     className="not-prose rounded border border-border px-2 py-0.5 text-xs font-medium hover:bg-muted">{t('See it as a page')}</button></div>;
   // What is shown is what is saved: the sheet, the pictures and the font are inside the file.
-  const load = async (): Promise<Response> => new Response(await withPageFont(finishPage(html, look ?? undefined)), { headers: { 'content-type': 'text/html; charset=utf-8' } });
+  const load = async (): Promise<Response> => {
+    const whole = await withPagePictures(html, async (address) => (growing && !stopped ? NO_PICTURE : daemon ? await chatPicture(daemon.client, daemon.sessionId, address) : null));
+    setMissing(whole.missing);
+    return new Response(await withPageFont(finishPage(whole.html, look ?? undefined)), { headers: { 'content-type': 'text/html; charset=utf-8' } });
+  };
   return (
-    <ChatPageCard picture name={pageName(html)} version={`${look ?? ''}:${growing ? html.length : 'whole'}`} load={load}>
+    <ChatPageCard name={pageName(html)} version={`${look ?? ''}:${growing ? html.length : 'whole'}:${daemon?.sessionId ?? ''}`} load={load}>
       {stopped && <p role="status" data-elanous-chat-page-stopped className="border-b border-border px-3 py-1.5 text-muted-foreground">{t('Stopped here. What was written stays.')}</p>}
       {growing && !stopped && <p role="status" data-elanous-chat-page-making className="border-b border-border px-3 py-1.5 text-muted-foreground">{t(pageMaking(html))} <span data-elanous-chat-page-waiting>{t(PAGE_WAITING[Math.floor(elapsed / 1000) % PAGE_WAITING.length]!)}</span></p>}
+      {missing > 0 && !growing && <p role="alert" data-elanous-chat-page-missing={missing} className="border-b border-border px-3 py-1.5 text-destructive">{t('A picture could not be put into this page. Ask for it again, or attach it.')}</p>}
       <PageThemes html={html} look={look} onLook={setLook} />
       <details data-elanous-chat-page-code className="border-t border-border px-3 py-1.5"><summary className="cursor-pointer text-muted-foreground">{t('See the code')}</summary>{code}</details>
     </ChatPageCard>

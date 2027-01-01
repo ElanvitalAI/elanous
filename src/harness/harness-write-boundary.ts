@@ -33,12 +33,14 @@
 //   자기인지: getHarnessSpace()/명시 마커 — 별도 감지 로직 최소화(스포너가 진실 전달).
 //   힐링 : boot 경계 자동 활성(b) + boundary 해제 회귀에도 정본 write 거부(c·방어심화).
 
-import { resolve, dirname, basename, join, isAbsolute, relative } from 'node:path';
-import { appendFileSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { resolve, basename, join, isAbsolute, relative } from 'node:path';
+import { appendFileSync, readFileSync, statSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { getHarnessSpace, getHarnessBoundaryPath, HARNESS_BOUNDARY_REQUESTS_ENV, HARNESS_BOUNDARY_RESPONSES_ENV, HARNESS_RUN_ID_ENV } from './harness-space.js';
 import { getSessionCwd, getSessionWorkingDir, setSessionCwd } from '../session/working-dir.js';
 import { findGitDir } from '../git-fs/locate.js';
+import { handFileCommandReject, handFileReject } from '../shell-primitive/hand-files.js';
+import { whereItLands } from '../shell-primitive/where-it-lands.js';
 import { debug } from '../debug/log.js';
 import { emitDecision } from '../live/detail-switch.js';
 import { observeRawShellMetacharacters } from '../self-implement/auto-intervene.js';
@@ -172,29 +174,14 @@ function observeHarnessBoundaryResponseMailbox(env: NodeJS.ProcessEnv): void {
 
 /**
  * ★ 심링크 우회 봉쇄(리뷰 should-fix) — 경로의 **존재하는 최장 조상**까지 realpath 로 정규화한 뒤 미존재
- *  접미(새로 만들 파일/디렉토리)를 붙여 돌려준다. worktree 내부 심링크가 정본 트리를 가리켜도 canonical
+ *  접미(새로 만들 파일/디렉토리)를 붙여 돌려준다. 아직 없는 곳을 가리키는 심링크도 따라간다(whereItLands). worktree 내부 심링크가 정본 트리를 가리켜도 canonical
  *  경로로 펼쳐져 lexical prefix 판정이 뚫리지 않는다. 존재 조상을 못 찾으면 lexical resolve 폴백.
  *
  *  ⚠️ 잔여 위험(리뷰 should-fix·명시) — 이 정규화는 **판정 시점**의 심링크 상태를 편다. 판정 후 실제
  *  fs.writeFile(원래 경로) 사이에 심링크를 정본으로 **교체**하는 TOCTOU 는 봉쇄하지 못한다(그 수준의
  *  로컬 실행권이 있으면 이미 격리 밖 위협). 정적 심링크 우회는 닫고, 동시-교체 TOCTOU 는 수용/문서화.
  */
-export function canonicalizeForBoundary(p: string): string {
-  let cur = resolve(p);
-  const tail: string[] = [];
-  for (let i = 0; i < 128; i++) {
-    try {
-      const real = realpathSync(cur);
-      return tail.length ? join(real, ...tail.reverse()) : real;
-    } catch {
-      const parent = dirname(cur);
-      if (parent === cur) break; // 루트 도달 — 존재 조상 없음
-      tail.push(basename(cur));
-      cur = parent;
-    }
-  }
-  return resolve(p);
-}
+export function canonicalizeForBoundary(p: string): string { return whereItLands(p); }
 
 /**
  * ★ 격리 경계 후보를 결정한다(순수-ish·git read only). 우선순위:
@@ -313,6 +300,8 @@ export function harnessMainTreeReject(
   cwd: string = process.cwd(),
   via = 'code-edit',
 ): string | null {
+  const hands = handFileReject(absPath); // the person's stop: everywhere, not only in a harness
+  if (hands) return hands;
   const space = getHarnessSpace(env);
   if (!space) return null; // 비-하니스 — 무회귀
   const boundary = resolveHarnessBoundary(env, cwd);
@@ -1280,6 +1269,8 @@ export function harnessCommandWriteReject(
   via: string,
   env: NodeJS.ProcessEnv = process.env,
 ): string | null {
+  const hands = handFileCommandReject(command);
+  if (hands) return hands;
   const space = getHarnessSpace(env);
   if (!space) return null;
   const boundary = resolveHarnessBoundary(env, cwd);

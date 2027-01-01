@@ -189,6 +189,44 @@ for (const scene of simWorldScenarios) test(scene.id, async () => {
   } finally { rmSync(universeRoot, { recursive: true, force: true }); }
 }, 30000);
 
+test('completed cell alone cannot bypass keep; only an unprotected current head in main may close', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'triage-absorbed-'));
+  try {
+    const cell = { id: 'TEST-CELL', status: 'green', movedHours: null };
+    const fleet = [1, 2, 3, 4].map(pr => mk({ pr, draft: false, cell, author: POL.agentAuthors[0]!, headRef: POL.agentBranchPrefixes[0] + pr }));
+    const inputs: TriagePr[] = fleet.map(f => ({ ...f, green: null, held: f.pr === 4,
+      headAt: { at: +NOW - 1000 * 3_600_000, source: 'commit' }, olderReceipt: false, redSteps: [], landRefusals: [], reviewFail: false }));
+    const facts = new Map([[1, fact(1, { inMain: true })], [2, fact(2)], [3, fact(3, { inMain: true, head: h(9) })], [4, fact(4, { inMain: true })]]);
+    const closed: number[] = [];
+    const out = await runTriageShards({ inputs, fleet, facts, policy: livePrTriagePolicy()!, fleetPolicy: POL, now: NOW, home,
+      effects: { ready: () => ({ ok: true }), close: n => { closed.push(n); return { ok: true }; },
+        launchPregate: () => ({ ok: true }), alive: () => false, incidents: () => null }, jobs: {}, expired: () => false });
+    expect(closed).toEqual([1]);
+    expect(out.ledger.filter(r => r.pr === 2 || r.pr === 3).map(r => r.state)).toEqual(['kept', 'kept']);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('absorbed completed-cell close failure is recorded and can be retried', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'triage-absorbed-retry-'));
+  const cell = { id: 'TEST-CELL', status: 'green', movedHours: null };
+  const f = mk({ pr: 1, draft: false, cell, author: POL.agentAuthors[0]!, headRef: POL.agentBranchPrefixes[0] + 'retry' });
+  const p: TriagePr = { ...f, green: null, held: false, headAt: { at: +NOW - 1000 * 3_600_000, source: 'commit' },
+    olderReceipt: false, redSteps: [], landRefusals: [], reviewFail: false };
+  const facts = new Map([[1, fact(1, { inMain: true })]]);
+  let calls = 0;
+  try {
+    const run = () => runTriageShards({ inputs: [p], fleet: [f], facts, policy: livePrTriagePolicy()!, fleetPolicy: POL, now: NOW, home,
+      effects: { ready: () => ({ ok: true }), close: () => ++calls === 1 ? { ok: false, why: 'close refused' } : { ok: true },
+        launchPregate: () => ({ ok: true }), alive: () => false, incidents: () => null }, jobs: {}, expired: () => false });
+    const first = await run();
+    expect(first.ledger[0]).toMatchObject({ cls: 'absorbed-close', state: 'failed' });
+    expect(first.ledger[0]?.why).toContain('close refused');
+    const second = await run();
+    expect(second.ledger[0]).toMatchObject({ cls: 'absorbed-close', state: 'closed' });
+    expect(calls).toBe(2);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
 test('landed cell siblings are classified before cleanup or action doors', async () => {
   const home = mkdtempSync(join(tmpdir(), 'triage-landed-unassessed-'));
   const cell = { id: 'TEST-CELL', status: 'green', movedHours: 0 };

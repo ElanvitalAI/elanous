@@ -491,10 +491,6 @@ function recordVersion(mineDir: string, id: string, text: string): string {
   let version = base;
   for (let n = 1; existsSync(join(dir, `${version}.yaml`)); n += 1) version = `${base}-${String(n).padStart(4, '0')}`;
   writeFileSync(join(dir, `${version}.yaml`), text);
-  const all = listGraphVersions(mineDir, id);
-  for (const old of all.slice(0, Math.max(0, all.length - GRAPH_VERSION_CAP))) {
-    rmSync(join(dir, `${old.version}.yaml`), { force: true });
-  }
   return version;
 }
 

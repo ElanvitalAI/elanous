@@ -57,6 +57,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     record(approved, base + '..' + approved, 'auto');
     const risky = land('src/auth/access.ts', 'risky landing');
     markGreen(risky);
+    assert.equal(await invoke(), 78, 'later green must not make an unmeasured approved prefix installable');
+    assert.deepEqual(installed, []);
+    writeFileSync(join(root, 'land-rail', 'installable-main.json'), JSON.stringify({ head: approved, passed: [approved] }));
     assert.equal(await invoke(), 0, 'approved prefix before risky landing must succeed with 0');
     assert.deepEqual(installed, [approved]);
     ctx.recorder.event('rail.landing.proved', { missing: 78, invalid: 78, rejected: 4, approved: 0, installs: installed.length });

@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: IMMUNE-ANTIBODY-PR-AUTO
+    module: src/ux-sim/sim-world/supervisors/immune-antibody-pr-auto.ts
+  - id: ANTIBODY-TREATMENT-GUARDS
+    module: src/ux-sim/sim-world/supervisors/antibody-treatment-guards.ts

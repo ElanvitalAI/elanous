@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-6E399770D0EC7D66440311BD-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The installed-source policy ratchet runs through its real focused test."
+    }
+  }
+}

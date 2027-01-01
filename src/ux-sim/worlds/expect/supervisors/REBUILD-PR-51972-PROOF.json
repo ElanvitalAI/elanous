@@ -4,7 +4,7 @@
     "supervisors/REBUILD-PR-51972-PROOF": {
       "expect": "green",
       "greenSince": "2026-12-22",
-      "reason": "A repeated repair refusal avoids the previous repair brain; different or unknown findings and unfinished repairs do not, and failed-goal boundaries still hold."
+      "reason": "Repeated repair refusal survives concurrent writes and queue replay, then the real writer and placement launch on another brain; different or unknown findings and unfinished repairs do not blame a brain, and failed-goal boundaries still hold."
     }
   }
 }

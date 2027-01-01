@@ -72,7 +72,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = cases.map(([id, ed
           assert(kpi.recovered === 0, 'False recovery');
         } else {
           assert(!error && resumed && attempts === 2 && kpi.recoveredRate === 1, `Checkpoint recovery failed: ${error}`);
-          if (edge === 'repeat') assert(effects === 5, 'Repeated effects were executed past the threshold');
+          // One write, then the same read until its answer was the same `repeats` times. The notice, the compaction and the restart each take one
+          // more read, because only its answer shows whether anything moved. Nothing runs after the restart.
+          if (edge === 'repeat') assert(effects === 1 + policy.repeats + 2, 'Repeated effects were executed past the threshold: ' + effects);
           if (edge === 'output') assert(readFileSync(join(root, 'watchdog-output.txt'), 'utf8').length > policy.output, 'Compaction lost output');
         }
       }

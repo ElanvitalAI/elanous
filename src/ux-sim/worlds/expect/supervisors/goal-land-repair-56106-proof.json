@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56106-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Saved execute words remain ignored and visible when read through the graph file entrypoint."
+    }
+  }
+}

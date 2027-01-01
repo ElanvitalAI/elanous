@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-WSL-FIRST-SWITCH": {
+      "expect": "green",
+      "greenSince": "2026-12-30 WIN-WSL-FIRST-SWITCH",
+      "reason": "Two signing keys the services made by themselves do not end the first switch to WSL. An Ubuntu a person used stays untouched and the refusal names its reason."
+    }
+  }
+}

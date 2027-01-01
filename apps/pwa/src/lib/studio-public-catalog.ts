@@ -1,6 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { parseStudio, validatePublicStudios, type StudioDeclaration } from './studio-public-bundled';
+import { parseStudio, validatePublicStudios, type StudioDeclaration } from '../../../../src/plugins/core/studio';
 
 /** Build the public catalog from the same bundled studio declarations as the in-app shelf. */
 export function publicStudios(root = resolve(process.cwd(), '../..')): StudioDeclaration[] {
@@ -14,7 +14,10 @@ export function publicStudios(root = resolve(process.cwd(), '../..')): StudioDec
     let manifest: { studio?: unknown };
     try { manifest = JSON.parse(text) as { studio?: unknown }; }
     catch (error) { throw new Error(`cannot read studio declaration: ${entry.name}`, { cause: error }); }
-    if (manifest.studio !== undefined) manifests.push({ studio: parseStudio(manifest.studio, `${entry.name}.studio`) });
+    if (manifest.studio !== undefined) {
+      const studio = parseStudio(manifest.studio, `${entry.name}.studio`);
+      if (studio.web) manifests.push({ studio });
+    }
   }
   return validatePublicStudios(manifests);
 }

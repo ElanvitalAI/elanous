@@ -1,8 +1,8 @@
 /**
  * SIM device — OP-TURN-KPI-FIRST (대표 12-02 21:4x · 21:5x). Scene: «작은 질문 20통 폭주 + 착지 하락(·초록 1/10)이 동시에».
  * Five seeds vary where the KPI incident lands among the 20 hand questions and the measured numbers. Every seed must show:
- *   ① OP's queue hands out the KPI incident FIRST (before the 20 first-class hand questions) · a person's line still leads;
- *   ② OP's turn-start inbox block opens with the incident and folds the 20 questions into ONE delegation line to COS;
+ *   ① COS receives the KPI incident; the priority queue ranks it before questions while a person's line still leads;
+ *   ② OP's turn-start inbox folds the 20 questions into ONE delegation line to COS without an incident mail;
  *   ③ the bulletin's FIRST line carries the KPI numbers · the largest cause · its owner;
  *   ④ the pulse fires on the incident (event-driven) and its brief's FIRST line is the throughput verdict;
  *   ⑤ recovery resolves the incident by itself.
@@ -49,6 +49,28 @@ const writeRows = (rows: TpRow[]) => {
 const hand = (i: number) => store.post({ from: `HAND-AGY-${i}`, to: 'OP', kind: 'question', intent: 'decision', body: `HAND-34 집계 창은 어디? (${i})` });
 
 describe('SIM «질문 20통 폭주 + KPI 하락» — OP 첫 턴이 KPI 사건부터', () => {
+  // The detector routes to the bottleneck owner (COS fallback), not OP. An incident
+  // addressed to OP still has to lead OP's inbox; test that real delivery separately.
+  test('an OP-bound KPI incident leads the inbox ahead of delegated questions', () => {
+    for (let i = 1; i <= 20; i++) hand(i);
+    const notice = postIncidentMail(store, {
+      from: 'THROUGHPUT', to: 'OP', key: 'incident:kpi-drop:op-test:1',
+      body: 'KPI 하락 — 착지 5/50 · 초록 1/10', meta: { priority: 1 },
+    });
+    const mail = store.list('OP', 0, 200).filter((m) => m.from === 'THROUGHPUT');
+    expect(notice.fresh).toBe(true);
+    expect(mail.length).toBe(1);
+    expect(mail[0]!.id).toBe(notice.id);
+    expect(mail[0]!.kind).toBe('event');
+    expect(mail[0]!.priority).toBe(1);
+    const block = seatInboxSnapshotText('OP', { openStore: () => store, now: () => new Date('2026-12-02T12:33:00Z') })!.split('\n');
+    expect(block[0]).toStartWith('## Inbox (unhandled) — 21 unread');
+    expect(block[1]).toBe('먼저 (대표 원문 · KPI·국면 사건 — 이 턴은 여기부터)');
+    expect(block[2]).toStartWith(`  #${notice.id} · THROUGHPUT · event · KPI 하락 — 착지 5/50`);
+    expect(block[3]).toStartWith('손 질문 20통 → 위임 COS (OP 가 직접 답하지 않는다');
+    expect(block.filter((line) => line.includes('HAND-AGY-')).length).toBe(0);
+  });
+
   for (const seed of [1, 2, 3, 4, 5]) {
     test(`seed ${seed}`, async () => {
       const r = rng(seed);
@@ -70,17 +92,18 @@ describe('SIM «질문 20통 폭주 + KPI 하락» — OP 첫 턴이 KPI 사건�
       for (let i = before + 1; i <= 20; i++) hand(i);
 
       const opMail = store.list('OP', 0, 200);
-      expect(opMail.length).toBe(21);
-      const incident = opMail.filter((m) => m.from === 'THROUGHPUT');
+      expect(opMail.length).toBe(20);
+      expect(opMail.filter((m) => m.from === 'THROUGHPUT').length).toBe(0);
+      const incident = store.list('COS', 0, 200).filter((m) => m.from === 'THROUGHPUT');
       expect(incident.length).toBe(1);
       expect(incident[0]!.priority).toBe(1);
       expect(incident[0]!.body).toContain('KPI 하락 — 착지');
       expect(incident[0]!.body).toContain('묶는 병목 hot-file-churn → L-HOT-LANE (주인 authors · land graph)');
       expect(incident[0]!.body).toContain('원인 후보: 거절 ratchet-preflight 41·merge-conflict 9 (2h) · 슬롯 3 · 유휴 손 32');
 
-      // ① the OP TUI queue (arrival order) — the incident leaves first though up to 20 first-class hand questions came before it
+      // ① A priority queue ranks the incident ahead of questions regardless of arrival order.
       const q = createNextTuiQueue({ log: () => {} });
-      for (const m of opMail.slice().sort((a, b) => a.id - b.id)) {
+      for (const m of [...opMail, ...incident].sort((a, b) => a.id - b.id)) {
         const fc = firstClassReason({ kind: m.kind ?? null, intent: m.intent ?? null, priority: m.priority ?? null, crownDirective: m.crownDirective ?? null, refs: m.refs ?? null });
         expect(fc).toBe(m.from === 'THROUGHPUT' ? 'incident' : 'card');
         q.enqueueNotice(m.body, 'seat-mail', { msgId: m.id, ...(fc ? { firstClass: fc } : {}), mailClass: 'P0', mailRank: 0 });
@@ -91,12 +114,11 @@ describe('SIM «질문 20통 폭주 + KPI 하락» — OP 첫 턴이 KPI 사건�
       const second = q.dequeue();
       expect(second.kind === 'submit' && second.msgId).toBe(incident[0]!.id);
 
-      // ② OP's turn-start block: the incident leads, the 20 questions fold into ONE delegation line to COS
+      // ② OP receives no incident mail; the 20 questions fold into ONE delegation line to COS.
       const block = seatInboxSnapshotText('OP', { openStore: () => store, now: () => now })!.split('\n');
-      expect(block[0]).toStartWith('## Inbox (unhandled) — 21 unread');
-      expect(block[1]).toBe('먼저 (대표 원문 · KPI·국면 사건 — 이 턴은 여기부터)');
-      expect(block[2]).toStartWith(`  #${incident[0]!.id} · THROUGHPUT · event · `);
-      expect(block[3]).toStartWith('손 질문 20통 → 위임 COS (OP 가 직접 답하지 않는다');
+      expect(block[0]).toStartWith('## Inbox (unhandled) — 20 unread');
+      expect(block.some((line) => line.startsWith('손 질문 20통 → 위임 COS (OP 가 직접 답하지 않는다'))).toBe(true);
+      expect(block.some((line) => line.includes('THROUGHPUT'))).toBe(false);
       expect(block.filter((l) => l.includes('HAND-AGY-')).length).toBe(0);
 
       // ③ the bulletin's first line (graph-written)
@@ -130,7 +152,8 @@ describe('SIM «질문 20통 폭주 + KPI 하락» — OP 첫 턴이 KPI 사건�
       const back: TpRow[] = [...rows, { ...rows[1]!, at: '2026-12-02T13:00:00Z', lands: 30, greens: 6 }, { ...rows[1]!, at: '2026-12-02T13:30:00Z', lands: 35, greens: 7 }];
       expect(syncKpiDrop(dir, { slots: 3, idleHands: 4 }, new Date(now.getTime() + 3_600_000), { io, refusals: [], rows: back.slice(-2) })).toBe('resolved');
       expect(kpiDropOpen(dir)?.open).toBe(false);
-      expect(store.list('OP', 0, 200, { includeAcked: true }).filter((m) => m.from === 'THROUGHPUT').length).toBe(1); // one mail per episode
+      expect(store.list('COS', 0, 200, { includeAcked: true }).filter((m) => m.from === 'THROUGHPUT').length).toBe(1); // one mail per episode
+      expect(store.list('OP', 0, 200, { includeAcked: true }).filter((m) => m.from === 'THROUGHPUT').length).toBe(0);
     });
   }
 });

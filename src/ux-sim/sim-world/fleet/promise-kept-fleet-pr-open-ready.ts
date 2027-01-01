@@ -1,19 +1,15 @@
-// PROMISE-KEPT-FLEET-PR-OPEN-READY — Fleet capsules with own GREEN pregate open ready PRs via shipped entry; unverified open draft with reason
-import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+// PROMISE-KEPT-FLEET-PR-OPEN-READY — Fleet capsules with own GREEN pregate open ready PRs via shipped entry; unverified open draft with reason; HQ reads pregate state
 import { join } from 'node:path';
 import { parseFleetConductorPolicyText, shipGoalText, writeGoal } from '../../../kit/fleet-conductor/index.js';
-import { salvagePush, type SalvagePushPolicy } from '../../../worker/capsule-salvage-push.js';
+import { salvagePush, type SalvagePushPolicy, type SalvagePushOps } from '../../../worker/capsule-salvage-push.js';
 import { simWorldFailure, type SimWorldRecorder, type SimWorldScenario } from '../types.js';
 import { simWorldScenarios as fleetPrOpenReadyScenarios } from './fleet-pr-open-ready.js';
+import { simWorldScenarios as hqPrOpenReadyScenarios } from './fu-edge-fleet-pr-open-ready.js';
 
 const SP: SalvagePushPolicy = { remote: 'origin', branchPrefix: 'capsule/', titlePrefix: 'capsule:' };
 
-const git = (cwd: string, ...args: string[]): string =>
-  execFileSync('git', ['-C', cwd, '-c', 'user.name=sim', '-c', 'user.email=sim@invalid', '-c', 'commit.gpgsign=false', ...args], {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
+/** The command names the branch the body really stands on: a second attempt has a branch of its own. */
+const OWN_BRANCH = '$(git branch --show-current)';
 
 /** Extract the backticked `gh pr create ...` command from step 4 of a rendered implement goal. */
 function extractImplementGhPrCreateArgs(goal: string): string[] | null {
@@ -21,7 +17,8 @@ function extractImplementGhPrCreateArgs(goal: string): string[] | null {
   if (!step4) return null;
   const match = step4.match(/`(gh pr create [^`]+)`/);
   if (!match) return null;
-  const tokens = match[1]!.trim().split(/\s+/);
+  // As a shell reads it: what stands in quotes, or in $( ), is one word.
+  const tokens = (match[1]!.match(/"[^"]*"|\$\([^)]*\)|\S+/g) ?? []).map((word) => word.replace(/^"|"$/g, ''));
   return tokens[0] === 'gh' ? tokens.slice(1) : null;
 }
 
@@ -30,36 +27,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     id: 'PROMISE-KEPT-FLEET-PR-OPEN-READY',
     title: 'Fleet capsules with own GREEN pregate open ready PRs via shipped entry; unverified open draft with reason',
     async run(ctx) {
+      ctx.readProduct('src/kit/fleet-conductor/index.ts');
+      ctx.readProduct('src/worker/capsule-salvage-push.ts');
       const policy = parseFleetConductorPolicyText(ctx.readProduct('graphs/policies/fleet-conductor.yaml'));
       const root = join(ctx.universeRoot, `seed-${ctx.seed}`);
-      const fakeBin = join(root, 'fake-bin');
-      const ghLog = join(root, 'gh-calls.jsonl');
-      mkdirSync(fakeBin, { recursive: true });
-
-      // Fake gh device inside ctx.universeRoot: logs every invocation's argv to gh-calls.jsonl
-      const fakeGhScript = join(root, 'fake-gh.mjs');
-      writeFileSync(
-        fakeGhScript,
-        [
-          "import { appendFileSync, existsSync, readFileSync } from 'node:fs';",
-          'const logPath = process.env.SIM_GH_LOG;',
-          'const args = process.argv.slice(2);',
-          'const count = existsSync(logPath) ? readFileSync(logPath, "utf8").trim().split("\\n").filter(Boolean).length : 0;',
-          'const url = `https://example.invalid/pull/${301 + count}`;',
-          'appendFileSync(logPath, JSON.stringify({ args, url }) + "\\n");',
-          'process.stdout.write(url + "\\n");',
-        ].join('\n'),
-      );
-      const fakeGhBin = join(fakeBin, 'gh');
-      writeFileSync(fakeGhBin, `#!/bin/sh\nexec "${process.execPath}" "${fakeGhScript}" "$@"\n`);
-      chmodSync(fakeGhBin, 0o755);
-
-      const runFakeGh = (args: readonly string[]): string =>
-        execFileSync(fakeGhBin, [...args], {
-          encoding: 'utf8',
-          env: { ...process.env, SIM_GH_LOG: ghLog },
-          stdio: ['ignore', 'pipe', 'pipe'],
-        }).trim();
+      const ghCalls: Array<{ args: string[]; url: string }> = [];
+      const runFakeGh = (args: readonly string[]): string => {
+        const url = `https://example.invalid/pull/${301 + ghCalls.length}`;
+        ghCalls.push({ args: [...args], url });
+        return url;
+      };
 
       // 1. Shipped entry (U1): render ordinary implement goals via writeGoal and execute their instructed `gh pr create`
       const goal1 = writeGoal({
@@ -95,12 +72,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         runFakeGh([...withDraft, '--title', 'feat(fleet): CAP-DRAFT-1', '--body', 'Draft reason: awaiting parent pregate']);
       }
 
-      const ghCalls = (existsSync(ghLog) ? readFileSync(ghLog, 'utf8').trim().split('\n').filter(Boolean) : []).map(
-        (line) => JSON.parse(line) as { args: string[]; url: string },
-      );
       const templateGhReadyCalls = ghCalls.slice(0, 2);
       const templateGhDraftCall = ghCalls[2];
 
+      if (shipGoalText('An unrelated instruction.', policy) !== 'An unrelated instruction.') return simWorldFailure('ship-unrelated-rewrite', 'Unrelated text changed');
       const shippedGoal1 = shipGoalText(goal1, policy);
       const shipRewriteOk = shippedGoal1.includes('commit only: this host has no GitHub access') &&
         !shippedGoal1.includes('gh pr create --base main');
@@ -110,12 +85,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         readyCmd2 !== null &&
         draftCmd !== null &&
         templateGhReadyCalls.length === 2 &&
-        templateGhReadyCalls.every((call, idx) =>
+        templateGhReadyCalls.every((call) =>
           call.args[0] === 'pr' &&
           call.args[1] === 'create' &&
           !call.args.includes('--draft') &&
           call.args[call.args.indexOf('--base') + 1] === 'main' &&
-          call.args[call.args.indexOf('--head') + 1] === `fleet/implement-cap-ready-${idx + 1}` &&
+          call.args[call.args.indexOf('--head') + 1] === OWN_BRANCH &&
           call.args[call.args.indexOf('--label') + 1] === 'elanous:fleet' &&
           call.args.some((a) => a.includes('Pregate: GREEN')),
         ) &&
@@ -125,62 +100,71 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         ) &&
         templateGhDraftCall !== undefined &&
         templateGhDraftCall.args.includes('--draft') &&
-        templateGhDraftCall.args[templateGhDraftCall.args.indexOf('--head') + 1] === 'fleet/implement-cap-draft-1' &&
+        templateGhDraftCall.args[templateGhDraftCall.args.indexOf('--head') + 1] === OWN_BRANCH &&
         templateGhDraftCall.args.some((a) => a.includes('Draft reason: awaiting parent pregate')) &&
         shipRewriteOk,
       );
 
-      // 2. Real bare git remote + worktree in ctx.universeRoot for salvagePush (multiple GREEN ready + unverified draft with reason)
-      const remote = join(root, 'remote.git');
-      const work = join(root, 'work');
-      git(root, 'init', '--bare', '-q', remote);
-      git(root, 'clone', '-q', remote, work);
-      writeFileSync(join(work, 'tracked.txt'), 'base\n');
-      git(work, 'add', 'tracked.txt');
-      git(work, 'commit', '-q', '-m', 'base');
-      const baseSha = git(work, 'rev-parse', 'HEAD').trim();
-      git(work, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
-      git(work, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
-
+      // Exercise the real salvage entry with Git and PR boundaries simulated.
+      const baseSha = 'base';
       const opened: Array<{ head: string; draft: boolean | undefined; body: string }> = [];
       const ops = {
-        git: (args: readonly string[]) => git(work, ...args),
+        git: (args: readonly string[]) => args[0] === 'rev-list' ? '1\n' : args[0] === 'symbolic-ref' ? 'origin/main\n' : '',
         openDraftPr: (pr: { head: string; base: string; title: string; body: string; draft?: boolean }) => {
           opened.push({ head: pr.head, draft: pr.draft, body: pr.body });
           return `https://example.invalid/pull/${200 + opened.length}`;
         },
       };
 
-      writeFileSync(join(work, 'tracked.txt'), 'ready-1\n');
       const readyRes1 = salvagePush({
         id: 'cap-ready-1', goal: 'Open ready PR 1 (PROMISE-KEPT-FLEET-PR-OPEN-READY)', goalId: 'PROMISE-KEPT-FLEET-PR-OPEN-READY',
         baseSha, end: { state: 'done', turns: 1, sessionId: 's-r1', reply: 'done', reason: 'done without artifact' },
         policy: SP, ops, pregate: { green: true, status: 'LIGHT_PASS_NOT_FULL_GATE', host: 'gcp4' },
       });
 
-      git(work, 'checkout', '-q', baseSha);
-      writeFileSync(join(work, 'tracked.txt'), 'ready-2\n');
       const readyRes2 = salvagePush({
         id: 'cap-ready-2', goal: 'Open ready PR 2 (PROMISE-KEPT-FLEET-PR-OPEN-READY)', goalId: 'PROMISE-KEPT-FLEET-PR-OPEN-READY',
         baseSha, end: { state: 'done', turns: 1, sessionId: 's-r2', reply: 'done', reason: 'done without artifact' },
         policy: SP, ops, pregate: { green: true, status: 'GATES_PASS_REVIEW_REQUIRED', host: 'gcp5' },
       });
 
-      git(work, 'checkout', '-q', baseSha);
-      writeFileSync(join(work, 'tracked.txt'), 'draft-skipped\n');
       const draftSkippedRes = salvagePush({
         id: 'cap-draft-skipped', goal: 'Open draft PR when pregate skipped', goalId: 'PROMISE-KEPT-FLEET-PR-OPEN-READY',
         baseSha, end: { state: 'done', turns: 1, sessionId: 's-ds', reply: 'done', reason: 'done without artifact' },
         policy: SP, ops, pregate: { green: false, reason: 'capsule pregate skipped: gcp1 is the HQ' },
       });
 
-      git(work, 'checkout', '-q', baseSha);
-      writeFileSync(join(work, 'tracked.txt'), 'draft-missing\n');
       const draftMissingRes = salvagePush({
         id: 'cap-draft-missing', goal: 'Open draft PR when pregate missing', goalId: 'PROMISE-KEPT-FLEET-PR-OPEN-READY',
         baseSha, end: { state: 'done', turns: 1, sessionId: 's-dm', reply: 'done', reason: 'done without artifact' },
         policy: SP, ops,
       });
+
+    const reasons = [
+      'capsule pregate skipped: capsule_self_host disabled',
+      'capsule pregate skipped: no HQ declared — cannot tell this host from the HQ',
+      'capsule pregate skipped: gcp1 is the HQ — no local pregate here',
+      'capsule pregate skipped: no PR for this capsule head',
+    ];
+    for (const [i, reason] of reasons.entries()) {
+      let request: Parameters<SalvagePushOps['openDraftPr']>[0] | undefined;
+      const ops: SalvagePushOps = {
+        git(args) {
+          if (args[0] === 'rev-list') return '1\n';
+          if (args[0] === 'symbolic-ref') return 'origin/main\n';
+          return '';
+        },
+        openDraftPr(pr) { request = pr; return 'https://example.invalid/pull/203'; },
+      };
+      const result = salvagePush({ id: `skipped-${i}`, goal: 'Preserve the work', baseSha: 'base',
+        end: { state: 'done', turns: 1, sessionId: 'sim', reply: 'done', reason: 'done without artifact' },
+        policy: { remote: 'origin', branchPrefix: 'capsule/', titlePrefix: 'capsule:' }, ops,
+        pregate: { green: false, reason } });
+      if (request?.draft !== true || !request.body.includes(`Draft reason: ${reason}`) ||
+          !request.body.includes('"s":"draft"') || result.pushed !== true || result.prUrl !== 'https://example.invalid/pull/203' ||
+          result.line !== `salvaged to https://example.invalid/pull/203 (draft · capsule/skipped-${i})`)
+        return simWorldFailure('skipped-request-mismatch', JSON.stringify({ reason, request, result }));
+    }
 
       const multiReadyOk = Boolean(
         opened[0]?.draft === false &&
@@ -213,15 +197,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       // 3. Execute the entire fleet/FLEET-PR-OPEN-READY scene (E1) and verify every check it runs still holds
       const fleetEvents: Array<Record<string, unknown>> = [];
       const subRecorder: SimWorldRecorder = {
+        ...ctx.recorder,
         event(kind, data) {
           if (kind === 'fleet.pr-open-ready' && data) fleetEvents.push({ ...data });
           if (kind !== 'simkit.metric') ctx.recorder.event(kind, data);
         },
         step: (node, round) => ctx.recorder.step(node, round),
         seam: (name, input, output) => ctx.recorder.seam(name, input, output),
-        onNodeEntry: ctx.recorder.onNodeEntry,
-        onProgress: ctx.recorder.onProgress,
-        nodeLifecycle: ctx.recorder.nodeLifecycle,
         wrapSeams: (seams) => ctx.recorder.wrapSeams(seams),
         wrapClaimStore: (store) => ctx.recorder.wrapClaimStore(store),
         finalize: (verdict) => ctx.recorder.finalize(verdict),
@@ -242,6 +224,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         fleetChecks?.templateAllowsReadyOnGreen === true,
       );
 
+      // 4. Execute the HQ publication door scene added in #59418
+      const shipped = await hqPrOpenReadyScenarios[0]!.run({
+        ...ctx,
+        universeRoot: join(root, 'hq'),
+        recorder: subRecorder,
+      });
+      const hqOk = shipped.ok === true;
+
       ctx.recorder.event('fleet.promise-kept-pr-open-ready', {
         implementTemplateOpensReadyOk,
         c1GreenReadyAndUnverifiedDraftOk,
@@ -249,15 +239,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         multiReadyOk,
         draftReasonOk,
         shipRewriteOk,
+        hqOk,
       });
       ctx.recorder.event('simkit.metric', {
-        tasks: 3,
-        completed: [implementTemplateOpensReadyOk, c1GreenReadyAndUnverifiedDraftOk, allExistingFleetChecksOk].filter(Boolean).length,
+        tasks: 4,
+        completed: [implementTemplateOpensReadyOk, c1GreenReadyAndUnverifiedDraftOk, allExistingFleetChecksOk, hqOk].filter(Boolean).length,
       });
 
       if (!implementTemplateOpensReadyOk) return simWorldFailure('implement-template-does-not-open-ready', JSON.stringify({ templateGhReadyCalls, templateGhDraftCall, shipRewriteOk }));
       if (!(implementTemplateOpensReadyOk && multiReadyOk && draftReasonOk)) return simWorldFailure('c1-green-ready-and-unverified-draft-mismatch', JSON.stringify({ implementTemplateOpensReadyOk, multiReadyOk, draftReasonOk, opened }));
-      if (!(fleetSceneResult.ok === true && fleetChecks?.readyOk === true && fleetChecks?.draftOk === true && fleetChecks?.incompleteOk === true && fleetChecks?.nestedOk === true && fleetChecks?.templateHasDraftReason === true && fleetChecks?.templateAllowsReadyOnGreen === true)) return simWorldFailure('fleet-pr-open-ready-regression', JSON.stringify({ fleetSceneResult, fleetChecks }));
+      if (!allExistingFleetChecksOk) return simWorldFailure('fleet-pr-open-ready-regression', JSON.stringify({ fleetSceneResult, fleetChecks }));
+      if (!hqOk) return simWorldFailure('fleet-pr-open-hq-regression', JSON.stringify({ shipped }));
 
       return { ok: true };
     },

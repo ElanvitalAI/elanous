@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-60460-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29 POST-LAND-CORE-60460",
+      "reason": "A moved held repair reseats without deleting the failure inbox and preserves both changes; ordinary and guarded work retain their results."
+    }
+  }
+}

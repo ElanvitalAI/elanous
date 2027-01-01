@@ -1,0 +1,6 @@
+# 칸: FU-MAIN-7C7B44633A9E2EF68C79 · SCENE-AUTHOR-4F9E90818841C3B06887119C
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-FU-MAIN-7C7B44633A9E2EF68C79-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-FU-MAIN-7C7B44633A9E2EF68C79-PROOF.ts

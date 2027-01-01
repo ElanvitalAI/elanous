@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PHONE-APP-NO-WEB-MENUS": {
+      "expect": "green",
+      "reason": "A page inside the phone app never draws the menus of the web.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

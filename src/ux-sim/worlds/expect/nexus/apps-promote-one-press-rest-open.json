@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-PROMOTE-ONE-PRESS-REST-OPEN": {
+      "expect": "green",
+      "reason": "Partial: a one-page preview publishes via the card after confirmation, updating the visitor page and card; hosted app promotion and cross-process recovery are not yet proven.",
+      "greenSince": "2026-12-30 APPS-PROMOTE-ONE-PRESS-REST-OPEN"
+    }
+  }
+}

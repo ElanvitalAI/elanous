@@ -3,7 +3,7 @@
   "entries": {
     "elan/CUSTOMER-NO-INTERNAL-DECISION-CARD": {
       "expect": "green",
-      "reason": "On a PC with no federation file an organ's own trouble makes no decision card; its question about the result still does, and in a federation nothing changes.",
+      "reason": "On a PC with no federation file an organ's own trouble makes no decision card; its question about the result still does, and in a federation the trouble of a part is one mail to the one who repairs runs.",
       "greenSince": "2026-12-24"
     }
   }

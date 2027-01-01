@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/MAP-PLACE-BOOK-KNOWS-BUILDINGS": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "A played building file resolves address points and main entrances through the lookup route, after shops."
+    }
+  }
+}

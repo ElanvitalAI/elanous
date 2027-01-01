@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GONE-FAULTS-CLOSE-BY-THEMSELVES": { "expect": "green", "reason": "Gone fault readings are asked for although a landing check waits, stand behind it in the queue, and retry later.", "greenSince": "GONE-FAULTS-CLOSE-BY-THEMSELVES" }
+  }
+}

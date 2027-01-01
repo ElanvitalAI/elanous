@@ -21,12 +21,27 @@ specialV6.addSubnet('2001:db8::', 32, 'ipv6');
 specialV6.addSubnet('2002::', 16, 'ipv6');
 specialV6.addSubnet('3fff::', 20, 'ipv6');
 
-function isPublicAddress(address: string): boolean {
+export function isPublicAddress(address: string): boolean {
   switch (isIP(address)) {
     case 4: return !privateV4.check(address);
     case 6: return globalV6.check(address, 'ipv6') && !specialV6.check(address, 'ipv6');
     default: return false;
   }
+}
+
+export async function resolvePublicAddress(hostname: string, signal: AbortSignal, resolveAll: typeof lookupAll = lookupAll): Promise<string> {
+  if (signal.aborted) throw signal.reason;
+  const addresses = isIP(hostname) ? [{ address: hostname }] : await new Promise<Awaited<ReturnType<typeof lookupAll>>>(
+    (resolve, reject) => {
+      const abort = () => reject(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+      resolveAll(hostname).then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+    },
+  );
+  if (!addresses.length || addresses.some(({ address }) => !isPublicAddress(address))) {
+    throw new Error('RFP download requires a public network address.');
+  }
+  return (addresses.find(({ address }) => isIP(address) === 4) ?? addresses[0]).address;
 }
 
 function decodeFilename(value: string): string | undefined {
@@ -62,19 +77,8 @@ export async function downloadRfp(
   }
   const hostname = url.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '');
   const signal = AbortSignal.timeout(policy.timeoutMs);
-  const addresses = isIP(hostname) ? [{ address: hostname }] : await new Promise<Awaited<ReturnType<typeof lookupAll>>>(
-    (resolve, reject) => {
-      const abort = () => reject(signal.reason);
-      signal.addEventListener('abort', abort, { once: true });
-      lookupAll(hostname).then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
-    },
-  );
-  if (!addresses.length || addresses.some(({ address }) => !isPublicAddress(address))) {
-    throw new Error('RFP download requires a public network address.');
-  }
-
   // Connect to the resolved IP. Preserve the original virtual host and TLS identity.
-  const address = (addresses.find(({ address }) => isIP(address) === 4) ?? addresses[0]).address;
+  const address = await resolvePublicAddress(hostname, signal);
   const request = url.protocol === 'https:' ? requestHttps : requestHttp;
   const response = await new Promise<IncomingMessage>((resolve, reject) => {
     const req = request({

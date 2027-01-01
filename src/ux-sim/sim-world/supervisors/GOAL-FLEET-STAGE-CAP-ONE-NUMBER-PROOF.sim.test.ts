@@ -56,7 +56,7 @@ function world(goals: number, cap: ConductorPorts['implementationCap'] | undefin
       // the live plan of 12-22: implement goals go out as missions
       const plan = join(c.dir, 'execution.json'), row = JSON.parse(readFileSync(plan, 'utf8'));
       row.paths.local.implement = 'mission'; writeFileSync(plan, JSON.stringify(row));
-      return nodePlace({ ...d, policy: { ...d.policy, yield: { ...d.policy.yield, explorationShare: 0 } } }); }, end: () => rmSync(root, { recursive: true, force: true }) };
+      return nodePlace({ ...d, policy: { ...d.policy, yield: { ...d.policy.yield, capsuleShare: 0 } } }); }, end: () => rmSync(root, { recursive: true, force: true }) }; // 출처: 내부 문서 `SIMKIT` §4 — fixture turns the capsule share off for deterministic placement (was explorationShare)
 }
 
 test('C1 · the stage cap and admission give one host the same number, idle and half full', () => {
@@ -151,8 +151,11 @@ test('E1 · a ceiling, a missing brain and a full lane are not demand for anothe
   try {
     for (const w of [ceiling, brain, lane]) w.place();
     expect(ceiling.tick()).toMatchObject({ placed: 1, placeable: 0, holds: [{ code: 'stage-cap', goals: 4 }] });
-    expect(brain.tick()).toMatchObject({ placed: 0, placeable: 0, holds: [{ code: 'brain-wait', servers: 1 }] });
-    expect(brain.tick().holds[0].goals).toBeUndefined();   // one server that takes none of the 5 is one, not 5
+    expect(brain.tick()).toMatchObject({ placed: 0, placeable: 0, holds: [
+      { code: 'host-room', servers: 1, hosts: ['pad-full'] },
+      { code: 'brain-wait', servers: 1, hosts: ['pad-16'], why: 'codex login missing' },
+    ] });
+    expect(brain.tick().holds[1].goals).toBeUndefined();   // one server that takes none of the 5 is one, not 5
     expect(lane.tick()).toMatchObject({ placed: 1, placeable: 0, holds: [{ code: 'file-lane', goals: 2 }] });
   } finally { for (const w of [ceiling, brain, lane]) w.end(); }
 });

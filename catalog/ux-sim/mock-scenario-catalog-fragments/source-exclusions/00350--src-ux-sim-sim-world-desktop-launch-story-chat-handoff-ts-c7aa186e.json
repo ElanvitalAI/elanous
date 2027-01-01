@@ -1,0 +1,4 @@
+{
+  "path": "src/ux-sim/sim-world/desktop/launch-story-chat-handoff.ts",
+  "reason": "Desktop launch-story proof helper exercises chat handoff using the existing fake-LLM device; it is a consumer of the existing fake-LLM device, not a reusable device."
+}

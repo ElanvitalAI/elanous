@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CHAT-SAYS-WHAT-THE-TOOL-SAID
+    module: src/ux-sim/sim-world/supervisors/chat-says-what-the-tool-said.ts
+  - id: CHAT-SAYS-WHAT-THE-TOOL-SAID-C1
+    module: src/ux-sim/sim-world/supervisors/chat-says-what-the-tool-said.ts
+  - id: CHAT-SAYS-WHAT-THE-TOOL-SAID-C2
+    module: src/ux-sim/sim-world/supervisors/chat-says-what-the-tool-said.ts

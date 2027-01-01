@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-757A3E466A2B3B9FB07E-23060-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "FU-RECOVERY-757A3E466A2B3B9FB07E-23060: line-open repair prompt includes artifactsDir/self-check.json so body-wrap recovers without hitting continue limit."
+    }
+  }
+}

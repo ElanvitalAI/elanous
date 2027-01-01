@@ -39,7 +39,7 @@ export async function runGreenCommand(request: GreenCommandRequest): Promise<{ s
     'green-plan': step('plan', () => {
       const { chunks: eligible, left } = chosen && request.taken && request.startFacts ? chunkCells(state, chosen, request.taken) : { chunks: [], left: [] }, held = new Map<string, number>(); for (const l of left) held.set(l.why, (held.get(l.why) ?? 0) + 1);
       const chunks = eligible.filter(c => { const no = mayStart(request.startFacts!(c.branch)); if (no) why ||= no; return !no; });
-      plan = { at: request.now(), main: state.main, step: chosen?.step ?? 0, chunks, why: why || decision.why, stepWhy: decision.why, held: [...held].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([said, cells]) => ({ why: said, cells })) };
+      plan = { at: request.now(), main: state.main, step: chosen?.step ?? 0, chunks, why: why || (chunks.length ? decision.why : `no cell is ready to be lent${left.length ? `; ${left.length} wait, most often: ${[...held].sort((a, b) => b[1] - a[1])[0]![0]}` : ''}`), stepWhy: decision.why, held: [...held].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([said, cells]) => ({ why: said, cells })) };
       if (!state.unavailable.length) { const branches: Partial<Record<Branch, number>> = {}; let parts = 0, proven = 0; for (const c of state.cells) { branches[c.branch] = (branches[c.branch] ?? 0) + 1; parts += c.parts; proven += c.proven; } plan = { ...plan, seen: { yellow: state.yellow, parts, proven, branches } }; }
       const dir = join(request.root, 'loop-agents', 'grid'); mkdirSync(dir, { recursive: true });
       const file = join(dir, 'green-command-plan.json'), temp = `${file}.${process.pid}.tmp`; writeFileSync(temp, JSON.stringify(plan)); renameSync(temp, file);

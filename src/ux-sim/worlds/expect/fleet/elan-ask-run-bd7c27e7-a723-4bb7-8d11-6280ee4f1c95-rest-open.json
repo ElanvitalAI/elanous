@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ELAN-ASK-RUN-BD7C27E7-A723-4BB7-8D11-6280EE4F1C95-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "All pieces of ELAN-ASK-RUN-BD7C27E7-A723-4BB7-8D11-6280EE4F1C95 (rubric isolation, single-trial measurement, refusal when unfinished or unavailable, and live subscription dispatch) are verified green through the shipped fleet union compare entry."
+    }
+  }
+}

@@ -75,14 +75,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const readings = readLatestTable(root, now, 1)!.readings!;
     const green = foldStageTable({ ...readings, claimable: 500, handsWorking: 100, handsLive: 100,
       submitsPerHour: 500, pregateWaiting: 0, pregateGreensPerHour: 500, reviewResultsPerHour: 500,
-      trainTakenPerHour: 500, flow: { pregate: { running: 0 }, judge: { throughput: 500 }, 'rail-install': { throughput: 500 } } }, 10, loadStageCapacity(), now);
-    if (green.stages.length !== 9 || green.stages.some(s => s.red !== false)) return { ok: false, diff: JSON.stringify(board.stages), reason: 'Expected nine green stages' };
+      trainTakenPerHour: 500,
+      window: { taken: 200, landed: 160, reviewResults: 240, reviewPassed: 120, pregateDone: 300, pregateGreen: 180, prsEnded: 100, prsLanded: 85, submits: 360, handsWorkingMean: 18 },
+      flow: { pregate: { running: 0 }, judge: { throughput: 500 }, 'rail-install': { throughput: 500 } } }, 10, loadStageCapacity(), now);
+    const measuredGreen = green.stages.filter(s => s.id !== 'cheap-check');
+    if (measuredGreen.length !== 9 || measuredGreen.some(s => s.red !== false) || green.stages.find(s => s.id === 'cheap-check')?.red !== null)
+      return { ok: false, diff: JSON.stringify(board.stages), reason: 'Expected nine green stages and an unmeasured cheap-check' };
     const quiet = join(root, 'quiet');
     writeTable(quiet, green);
     const meet = (operation: string, outputs = {}) => runCapacityCouncil({ ...step(operation, outputs), input: { vars: { stateRoot: quiet } } }, io);
     await meet('gather');
     await meet('minutes', { act: await meet('act') });
-    if (last(councilHomeOf(quiet)).decisions[0]?.reason !== 'All stages green') return { ok: false, diff: JSON.stringify(board.stages), reason: 'Green minutes missing reason' };
+    if (last(councilHomeOf(quiet)).decisions[0]?.reason !== 'No measured red stages. Some readings unavailable.') return { ok: false, diff: JSON.stringify(board.stages), reason: 'Green minutes missing unmeasured-reading reason' };
     return { ok: true };
   },
 }];

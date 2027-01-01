@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-CONTAINERS-CARD": {
+      "expect": "green",
+      "greenSince": "2026-12-30 APPS-CONTAINERS-CARD",
+      "reason": "A read-only WSL engine plan presents packages, sizes, warnings and choices."
+    }
+  }
+}

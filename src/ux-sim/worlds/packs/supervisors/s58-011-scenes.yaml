@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: retry-diagnosis-receipt
+    module: src/ux-sim/sim-world/supervisors/S58-011-SCENES.ts
+  - id: inflight-retry-resumes
+    module: src/ux-sim/sim-world/supervisors/S58-011-SCENES.ts
+  - id: loop-deputy-retry
+    module: src/ux-sim/sim-world/supervisors/S58-011-SCENES.ts
+  - id: S58-011-SCENES
+    module: src/ux-sim/sim-world/supervisors/S58-011-SCENES.ts

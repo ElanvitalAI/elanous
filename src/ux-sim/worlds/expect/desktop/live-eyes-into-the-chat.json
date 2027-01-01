@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-INTO-THE-CHAT": {
+      "expect": "green",
+      "reason": "Partial evidence: a live job does not send its captured frame to the agent chat.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

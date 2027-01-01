@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-48710-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27 LAND-REPAIR-48710",
+      "reason": "The real idle CPU scenario, state-root provenance and host maintenance behavior survive the merge; simulated landing refuses missing, stale, red and conflicting evidence and lands once with a same-head green receipt."
+    }
+  }
+}

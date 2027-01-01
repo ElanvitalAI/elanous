@@ -237,6 +237,7 @@ async function runHarvestedBatch(
     const wsRows = openWorkspaceStore(stateRoot).port.rows();
 
     return {
+      kind,
       goalId,
       originalBase,
       batch,
@@ -259,6 +260,272 @@ async function runHarvestedBatch(
   }
 }
 
+type HarvestBatchRun = Awaited<ReturnType<typeof runHarvestedBatch>>;
+
+function normalizeRunText(text: string, run: HarvestBatchRun): string {
+  let out = text.split(run.goalId).join('<goal>');
+  if (run.originalBase) out = out.split(run.originalBase).join('<base-sha>');
+  const req = run.requests[0];
+  if (req?.head) out = out.split(req.head).join('<head-sha>');
+  if (req?.branch) out = out.split(req.branch).join('<branch>');
+  return out;
+}
+
+export function normalizeHarvestOutcomeContract(run: HarvestBatchRun) {
+  const o = run.outcome;
+  if (!o) return null;
+  const req = run.requests[0];
+  const expectedBody = run.kind === 'subagent' ? 'subagent' : 'child-harness';
+  return {
+    goal: o.goal === run.goalId ? '<goal>' : o.goal,
+    class: o.class,
+    body: o.body,
+    bodyMatchesDriver: o.body === expectedBody,
+    reportedReason: o.reportedReason ?? null,
+    failureStage: o.failureStage ?? null,
+    failureClass: o.failureClass ?? null,
+    cause: o.cause ?? null,
+    action: o.action ?? null,
+    owner: o.owner ?? null,
+    told: o.told ?? null,
+    prNumber: run.goalRow?.pr ?? null,
+    goalStatus: run.goalRow?.status ?? null,
+    prBranch: req?.branch?.startsWith('capsule/') ? 'capsule/<id>' : (req?.branch ?? null),
+    prHeadValid: Boolean(req?.head && /^[a-f0-9]{40}$/.test(req.head) && req.head !== run.originalBase),
+    prIsDraft: req?.isDraft ?? null,
+    prBase: req?.base ?? null,
+    reasonHasPrUrl: o.reason.includes('https://github.com/sim/repo/pull/1'),
+    reasonHasChildResult: Boolean(req?.head && o.reason.includes(`CHILD_RESULT ${run.goalId} pr=1 head=${req.head}`)),
+    bodyLastLine: o.bodyLastLine !== undefined ? normalizeRunText(o.bodyLastLine, run) : null,
+    reason: normalizeRunText(o.reason, run),
+    wallMinValid: typeof o.wallMin === 'number' && Number.isFinite(o.wallMin) && o.wallMin >= 0,
+    peakRssMbValid: o.body === 'subagent'
+      ? typeof o.peakRssMb === 'number' && Number.isFinite(o.peakRssMb) && o.peakRssMb > 0
+      : o.peakRssMb === null,
+    residenceKind: o.residence?.kind ?? null,
+    residenceIdValid: o.residence
+      ? (o.residence.kind === 'batch'
+        ? /^batch:\d+$/.test(o.residence.id)
+        : /^capsule:[a-z0-9-]+$/.test(o.residence.id))
+      : false,
+  };
+}
+
+export function verifyHarvestOutcomeRowParity(l2aPr: HarvestBatchRun, l2bPr: HarvestBatchRun, childPr: HarvestBatchRun) {
+  const l2a = normalizeHarvestOutcomeContract(l2aPr);
+  const l2b = normalizeHarvestOutcomeContract(l2bPr);
+  const child = normalizeHarvestOutcomeContract(childPr);
+  if (!l2a || !l2b || !child) {
+    return { ok: false as const, reason: 'missing harvest outcome row', l2a, l2b, child };
+  }
+  const sharedEnvelope = (row: NonNullable<typeof l2a>) => ({
+    goal: row.goal,
+    class: row.class,
+    bodyMatchesDriver: row.bodyMatchesDriver,
+    reportedReason: row.reportedReason,
+    failureStage: row.failureStage,
+    failureClass: row.failureClass,
+    cause: row.cause,
+    action: row.action,
+    owner: row.owner,
+    told: row.told,
+    prNumber: row.prNumber,
+    goalStatus: row.goalStatus,
+    prBranch: row.prBranch,
+    prHeadValid: row.prHeadValid,
+    prIsDraft: row.prIsDraft,
+    prBase: row.prBase,
+    reasonHasPrUrl: row.reasonHasPrUrl,
+    reasonHasChildResult: row.reasonHasChildResult,
+    wallMinValid: row.wallMinValid,
+    peakRssMbValid: row.peakRssMbValid,
+    residenceIdValid: row.residenceIdValid,
+  });
+  const sharedValid = [l2a, l2b, child].every(row =>
+    row.goal === '<goal>'
+    && row.class === 'pr'
+    && row.bodyMatchesDriver
+    && row.reportedReason === 'ok'
+    && row.failureStage === 'S10'
+    && row.failureClass === null
+    && row.cause === null
+    && row.action === null
+    && row.owner === null
+    && row.told === null
+    && row.prNumber === 1
+    && row.goalStatus === 'done'
+    && row.prBranch === 'capsule/<id>'
+    && row.prHeadValid
+    && row.prIsDraft === true
+    && row.prBase === 'main'
+    && row.reasonHasPrUrl
+    && row.reasonHasChildResult
+    && row.wallMinValid
+    && row.peakRssMbValid
+    && row.residenceIdValid);
+  const sharedParity = JSON.stringify(sharedEnvelope(l2a)) === JSON.stringify(sharedEnvelope(child))
+    && JSON.stringify(sharedEnvelope(l2b)) === JSON.stringify(sharedEnvelope(child));
+  const driversValid = l2a.body === 'subagent'
+    && l2a.residenceKind === 'batch'
+    && l2a.bodyLastLine === 'salvaged to https://github.com/sim/repo/pull/1 (draft · <branch>)'
+    && l2a.reason === 'salvaged to https://github.com/sim/repo/pull/1 (draft · <branch>)\nCHILD_RESULT <goal> pr=1 head=<head-sha>'
+    && l2b.body === 'subagent'
+    && l2b.residenceKind === 'batch'
+    && l2b.bodyLastLine === 'CHILD_RESULT <goal> pr=1 head=<head-sha>'
+    && l2b.reason === 'started-from=<base-sha>\nThe requested change is complete and ready for handoff.\nCHILD_RESULT <goal> pr=1 head=<head-sha>\nhttps://github.com/sim/repo/pull/1\nCHILD_RESULT <goal> pr=1 head=<head-sha>'
+    && child.body === 'child-harness'
+    && child.residenceKind === 'child-harness'
+    && child.bodyLastLine === 'CHILD_RESULT <goal> pr=1 head=<head-sha>'
+    && child.reason === 'The requested change is complete.\nCHILD_RESULT <goal> pr=1 head=<head-sha>\nhttps://github.com/sim/repo/pull/1\nCHILD_RESULT <goal> pr=1 head=<head-sha>';
+  const ok = sharedValid && sharedParity && driversValid;
+  return ok
+    ? { ok: true as const, l2a, l2b, child }
+    : {
+      ok: false as const,
+      reason: !sharedValid
+        ? 'harvest outcome contract field invalid'
+        : !sharedParity
+          ? 'harvest outcome shared envelope parity mismatch'
+          : 'harvest outcome driver body/reason mismatch',
+      l2a,
+      l2b,
+      child,
+    };
+}
+
+export async function runPromiseKeptHarvestParity(ctx: SimWorldScenarioContext) {
+  // C1: L2a (snapshot-backed), L2b, and child-harness commits produce identical harvest outcome rows.
+  const l2aPr = await runHarvestedBatch(join(ctx.universeRoot, 'l2a-pr'), 'subagent', 'L2a', 'commit');
+  const l2bPr = await runHarvestedBatch(join(ctx.universeRoot, 'l2b-pr'), 'subagent', 'L2b', 'commit');
+  const childPr = await runHarvestedBatch(join(ctx.universeRoot, 'child-pr'), 'child-harness', 'L2b', 'commit');
+
+  // Every field of the answer is compared: the outcome, the goal's row and the pull request itself. Only what names this one run is made
+  // equal (its ids, its commit, its branch) and what was measured or follows from the kind of body is left out, by name. Of the free words of
+  // a body the line that names its pull request counts.
+  const ofTheRun = ['wallMin', 'peakRssMb', 'graphRunId', 'stageTimings', 'residence', 'walk', 'toolCalls', 'body', 'bodyPeakMb', 'checkPeakMb', 'expectedRamMb', 'bodyLastLine'];
+  const normalize = (r: typeof l2aPr) => {
+    const pr = r.requests[0];
+    const own: [string | undefined, string][] = [[r.goalId, 'GOAL'], [pr?.head, 'HEAD'], [pr?.head?.slice(0, 12), 'HEAD'], [pr?.branch, 'BRANCH'], [r.envelope.id, 'GOAL']];
+    const text = own.reduce((t, [id, name]) => id ? t.replaceAll(id, name) : t, JSON.stringify({ outcome: r.outcome, goal: r.goalRow, requests: r.requests }));
+    return JSON.stringify(JSON.parse(text, (key, value) => ofTheRun.includes(key) ? undefined
+      : key === 'reason' || key === 'summary' ? String(value).match(/^CHILD_RESULT .*$/gmu)?.at(-1) ?? value : value), null, 1);
+  };
+  const mainParityOk = !!l2aPr.outcome && !!l2bPr.outcome && !!childPr.outcome
+    && l2aPr.outcome.class === 'pr'
+    && l2aPr.outcome.body === 'subagent'
+    && l2bPr.outcome.class === 'pr'
+    && l2bPr.outcome.body === 'subagent'
+    && childPr.outcome.class === 'pr'
+    && childPr.outcome.body === 'child-harness'
+    && l2aPr.goalRow?.pr === 1
+    && l2bPr.goalRow?.pr === 1
+    && childPr.goalRow?.pr === 1
+    && normalize(l2aPr) === normalize(childPr)
+    && normalize(l2bPr) === normalize(childPr);
+
+  ctx.recorder.event('promise.main-commit-parity', {
+    mainParityOk,
+    l2a: l2aPr.outcome,
+    l2b: l2bPr.outcome,
+    child: childPr.outcome,
+  });
+
+  if (!mainParityOk) {
+    return simWorldFailure(
+      'C1 L2a/L2b/child-harness PR outcome parity mismatch',
+      [l2aPr, l2bPr, childPr].map(normalize).join('\n'),
+    );
+  }
+
+
+  const parity = verifyHarvestOutcomeRowParity(l2aPr, l2bPr, childPr);
+  const parityOk = parity.ok;
+
+  ctx.recorder.event('promise.full-row-parity', parity);
+  ctx.recorder.event('promise.commit-parity', {
+    parityOk,
+    l2a: parity.l2a,
+    l2b: parity.l2b,
+    child: parity.child,
+  });
+
+  if (!parityOk) {
+    return simWorldFailure(
+      `C1 L2a/L2b/child-harness PR outcome parity mismatch: ${parity.reason}`,
+      JSON.stringify({ l2a: parity.l2a, l2b: parity.l2b, child: parity.child }),
+    );
+  }
+
+  // E1/C1: No commit produces a no-change outcome row.
+  const l2aEmpty = await runHarvestedBatch(join(ctx.universeRoot, 'l2a-empty'), 'subagent', 'L2a', 'no-commit');
+  ctx.recorder.event('promise.no-commit', {
+    envelope: l2aEmpty.envelope.state,
+    outcome: l2aEmpty.outcome,
+    l2Outcome: l2aEmpty.l2Outcomes[0],
+  });
+  if (
+    l2aEmpty.envelope.state !== 'done'
+    || l2aEmpty.outcome?.class !== 'no-change'
+    || l2aEmpty.outcome?.body !== 'subagent'
+    || l2aEmpty.requests.length !== 0
+    || l2aEmpty.l2Outcomes[0]?.outcome !== 'no-change'
+  ) {
+    return simWorldFailure(
+      'L2a no-commit did not produce no-change outcome',
+      JSON.stringify({ envelope: l2aEmpty.envelope, outcome: l2aEmpty.outcome, l2Outcome: l2aEmpty.l2Outcomes[0] }),
+    );
+  }
+
+  // U1: Snapshot-backed L2a draft PR refusal preserves salvage patch and completes harvest outcome without throwing prematurely.
+  const l2aRefused = await runHarvestedBatch(join(ctx.universeRoot, 'l2a-refused'), 'subagent', 'L2a', 'pr-refused');
+  const refusedL2Outcome = l2aRefused.l2Outcomes[0];
+  ctx.recorder.event('promise.pr-refused', {
+    envelopeState: l2aRefused.envelope.state,
+    envelopeSummary: l2aRefused.envelope.summary,
+    outcome: l2aRefused.outcome,
+    l2Outcome: refusedL2Outcome,
+    released: l2aRefused.released,
+    wsState: l2aRefused.wsRows[0]?.state,
+    hasPatch: !!l2aRefused.patchContent,
+  });
+
+  if (
+    l2aRefused.envelope.state !== 'failed'
+    || !l2aRefused.envelope.summary.includes('draft PR failed: Synthetic PR door refusal')
+    || !refusedL2Outcome
+    || refusedL2Outcome.level !== 'L2a'
+    || refusedL2Outcome.outcome !== 'committed'
+    || !/^[a-f0-9]{40}$/.test(refusedL2Outcome.commit ?? '')
+    || !refusedL2Outcome.branch?.startsWith('capsule/')
+    || !(refusedL2Outcome.patchBytes > 0)
+    || !l2aRefused.patchContent?.includes('+updated-by-l2a')
+    || !l2aRefused.released
+    || l2aRefused.wsRows[0]?.state !== 'harvested'
+    || l2aRefused.outcome?.goal !== l2aRefused.goalId
+    || l2aRefused.outcome?.body !== 'subagent'
+    || l2aRefused.outcome?.class === 'pr'
+    || l2aRefused.outcome?.class === 'no-change'
+    || !l2aRefused.outcome?.failureStage
+    || l2aRefused.goalRow?.pr != null
+    || !l2aRefused.outcome?.reason.includes('draft PR failed: Synthetic PR door refusal')
+  ) {
+    return simWorldFailure(
+      'U1 snapshot-backed L2a PR refusal failed to preserve patch or complete harvest outcome',
+      JSON.stringify({
+        envelope: { state: l2aRefused.envelope.state, summary: l2aRefused.envelope.summary },
+        outcome: l2aRefused.outcome,
+        l2Outcome: refusedL2Outcome,
+        released: l2aRefused.released,
+        wsRows: l2aRefused.wsRows,
+        hasPatch: !!l2aRefused.patchContent,
+      }),
+    );
+  }
+
+  ctx.recorder.event('simkit.metric', { tasks: 4, completed: 4 });
+  return { ok: true as const, l2aPr, l2bPr, childPr };
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'PROMISE-KEPT-SUBAGENT-FLEET-HARVEST-PATCH-TO-PR',
@@ -270,107 +537,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       ctx.recorder.event('promise.existing-cell', existingResult);
       if (!existingResult.ok) return existingResult;
 
-      // C1: L2a (snapshot-backed), L2b, and child-harness commits produce identical harvest outcome rows.
-      const l2aPr = await runHarvestedBatch(join(ctx.universeRoot, 'l2a-pr'), 'subagent', 'L2a', 'commit');
-      const l2bPr = await runHarvestedBatch(join(ctx.universeRoot, 'l2b-pr'), 'subagent', 'L2b', 'commit');
-      const childPr = await runHarvestedBatch(join(ctx.universeRoot, 'child-pr'), 'child-harness', 'L2b', 'commit');
-
-      const normalize = (o: typeof l2aPr.outcome) => o ? {
-        class: o.class,
-        body: 'child-harness',
-        failureClass: o.failureClass ?? null,
-      } : null;
-
-      const parityOk = !!l2aPr.outcome && !!l2bPr.outcome && !!childPr.outcome
-        && l2aPr.outcome.class === 'pr'
-        && l2aPr.outcome.body === 'subagent'
-        && l2bPr.outcome.class === 'pr'
-        && l2bPr.outcome.body === 'subagent'
-        && l2aPr.goalRow?.pr === 1
-        && l2bPr.goalRow?.pr === 1
-        && childPr.goalRow?.pr === 1
-        && JSON.stringify(normalize(l2aPr.outcome)) === JSON.stringify(normalize(childPr.outcome))
-        && JSON.stringify(normalize(l2bPr.outcome)) === JSON.stringify(normalize(childPr.outcome));
-
-      ctx.recorder.event('promise.commit-parity', {
-        parityOk,
-        l2a: l2aPr.outcome,
-        l2b: l2bPr.outcome,
-        child: childPr.outcome,
-      });
-
-      if (!parityOk) {
-        return simWorldFailure(
-          'C1 L2a/L2b/child-harness PR outcome parity mismatch',
-          JSON.stringify({ l2a: l2aPr.outcome, l2b: l2bPr.outcome, child: childPr.outcome }),
-        );
-      }
-
-      // E1/C1: No commit produces a no-change outcome row.
-      const l2aEmpty = await runHarvestedBatch(join(ctx.universeRoot, 'l2a-empty'), 'subagent', 'L2a', 'no-commit');
-      ctx.recorder.event('promise.no-commit', {
-        envelope: l2aEmpty.envelope.state,
-        outcome: l2aEmpty.outcome,
-        l2Outcome: l2aEmpty.l2Outcomes[0],
-      });
-      if (
-        l2aEmpty.envelope.state !== 'done'
-        || l2aEmpty.outcome?.class !== 'no-change'
-        || l2aEmpty.outcome?.body !== 'subagent'
-        || l2aEmpty.requests.length !== 0
-        || l2aEmpty.l2Outcomes[0]?.outcome !== 'no-change'
-      ) {
-        return simWorldFailure(
-          'L2a no-commit did not produce no-change outcome',
-          JSON.stringify({ envelope: l2aEmpty.envelope, outcome: l2aEmpty.outcome, l2Outcome: l2aEmpty.l2Outcomes[0] }),
-        );
-      }
-
-      // U1: Snapshot-backed L2a draft PR refusal preserves salvage patch and completes harvest outcome without throwing prematurely.
-      const l2aRefused = await runHarvestedBatch(join(ctx.universeRoot, 'l2a-refused'), 'subagent', 'L2a', 'pr-refused');
-      const refusedL2Outcome = l2aRefused.l2Outcomes[0];
-      ctx.recorder.event('promise.pr-refused', {
-        envelopeState: l2aRefused.envelope.state,
-        envelopeSummary: l2aRefused.envelope.summary,
-        outcome: l2aRefused.outcome,
-        l2Outcome: refusedL2Outcome,
-        released: l2aRefused.released,
-        wsState: l2aRefused.wsRows[0]?.state,
-        hasPatch: !!l2aRefused.patchContent,
-      });
-
-      if (
-        l2aRefused.envelope.state !== 'failed'
-        || !l2aRefused.envelope.summary.includes('draft PR failed: Synthetic PR door refusal')
-        || !refusedL2Outcome
-        || refusedL2Outcome.level !== 'L2a'
-        || refusedL2Outcome.outcome !== 'committed'
-        || !/^[a-f0-9]{40}$/.test(refusedL2Outcome.commit ?? '')
-        || !refusedL2Outcome.branch?.startsWith('capsule/')
-        || !(refusedL2Outcome.patchBytes > 0)
-        || !l2aRefused.patchContent?.includes('+updated-by-l2a')
-        || !l2aRefused.released
-        || l2aRefused.wsRows[0]?.state !== 'harvested'
-        || l2aRefused.outcome?.body !== 'subagent'
-        || l2aRefused.outcome?.class === 'pr'
-        || l2aRefused.outcome?.class === 'no-change'
-        || !l2aRefused.outcome?.reason.includes('draft PR failed: Synthetic PR door refusal')
-      ) {
-        return simWorldFailure(
-          'U1 snapshot-backed L2a PR refusal failed to preserve patch or complete harvest outcome',
-          JSON.stringify({
-            envelope: { state: l2aRefused.envelope.state, summary: l2aRefused.envelope.summary },
-            outcome: l2aRefused.outcome,
-            l2Outcome: refusedL2Outcome,
-            released: l2aRefused.released,
-            wsRows: l2aRefused.wsRows,
-            hasPatch: !!l2aRefused.patchContent,
-          }),
-        );
-      }
-
-      ctx.recorder.event('simkit.metric', { tasks: 4, completed: 4 });
-      return { ok: true };
+      const parityResult = await runPromiseKeptHarvestParity(ctx);
+      return parityResult.ok ? { ok: true } : parityResult;
     },
   },
 ];

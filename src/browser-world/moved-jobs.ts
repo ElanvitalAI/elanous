@@ -1,9 +1,11 @@
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-export type MoveReason = 'sign-in-unavailable' | 'missing-verb';
+import computerUsePolicy from '../../graphs/policies/computer-use.yaml';
+
+export type MoveReason = 'sign-in-unavailable' | 'missing-verb' | 'permission-missing' | 'no-readable-parts';
 export interface MovedJob { jobId: string; reason: MoveReason; at: string }
-const reasons = new Set<MoveReason>(['sign-in-unavailable', 'missing-verb']);
+const reasons = new Set<string>(['sign-in-unavailable', ...computerUsePolicy.aside_app_continuation.reasons]);
 const movedPath = (root: string) => join(root, 'browser-workers', 'moved-jobs.jsonl');
 
 export function recordMovedJob(root: string, row: MovedJob): void {

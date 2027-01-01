@@ -213,7 +213,8 @@ export function subRxTick(o: { stateRoot: string; actor: string; now: Date; leve
     if (!pol.stop) return false;
     // A silent sub is a distinct failure domain: one broken loop (including its aliases) must not stop relaunches of other loops.
     const scope = cause === 'subcoord-stalled' ? stalledSubScope(row.id) : null;
-    const { n, lastAt } = leverFailsInRow(o.stateRoot, actor, lever, rx => rxCauseOf(rx)?.cause === cause && (!scope || stalledSubScope(rx) === scope));
+    const landTask = actor === 'TRAIN-MANAGER' && cause === 'stage-land';
+    const { n, lastAt } = leverFailsInRow(o.stateRoot, actor, lever, rx => rxCauseOf(rx)?.cause === cause && (!scope || stalledSubScope(rx) === scope) && (!landTask || rx === row.id));
     return n >= pol.stop.afterFails && o.now.getTime() - Date.parse(lastAt!) < pol.stop.restMin * MIN_MS;
   };
   const toRepair = (r: OwedRx, cause: string, why: string): void => {
@@ -250,6 +251,11 @@ export function subRxTick(o: { stateRoot: string; actor: string; now: Date; leve
     if (before === 'intent') { handUp(r, `lever ${rule.lever} began on an earlier tick with no result logged (died mid-pull) — not pulled twice`); continue; }
     // LEVER-STOPS-AFTER-THREE: the same lever is not pulled a fourth time for the same answer.
     if (o.repair && r.status !== 'escalated' && rests(rule.lever, c.cause, r)) {
+      // Rest only this land prescription and retry after the configured timeout; do not close it on a repair card.
+      if (actor === 'TRAIN-MANAGER' && c.cause === 'stage-land') {
+        held.push({ rx: r.id, why: `${rule.lever} failed ${pol.stop!.afterFails} times; this task rests until the timeout` });
+        continue;
+      }
       const next = rule.next;
       const owner = next && o.levers[next.lever] && auth(pol.organ, next.authority)?.owner;
       if (!next || !owner || organId(owner) !== actor || rests(next.lever, c.cause, r)) {

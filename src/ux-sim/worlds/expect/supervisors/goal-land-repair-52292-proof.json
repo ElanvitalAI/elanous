@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-52292-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31 LAND-REPAIR-52292",
+      "reason": "The original repair scene passes and the landing graph holds stale, red, and conflicting heads until a same-head green receipt."
+    }
+  }
+}

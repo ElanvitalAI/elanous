@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66743-PROOF": {
+      "expect": "green",
+      "reason": "Split repair admission preserves the existing parent and malformed ID behavior.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

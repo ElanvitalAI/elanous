@@ -129,6 +129,8 @@ drivers:
     # CHILD-HARNESS-CONTINUE (대표 12-02 22:4x «done-when 까지 이어가기» · engine agent only): one `eln agent --json` run ends on a tool-call cap or an
     # interim report — the capsule continues the SAME session while the reply is interim. cap = min(max_continues,
     # floor(spawn budget wallClockMs / per_turn_wall_min), budget turns − 1). Spent while still interim → incomplete «budget».
+    # LIMITS-NEED-A-REASON (12-23): the cap counts turns in a row that changed nothing in the folder. A turn that changed something starts
+    # the count again; the body's wall time ends a body that never finishes.
     pre_push_tsc:
       errors: 8
       ceiling: 32

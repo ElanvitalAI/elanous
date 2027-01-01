@@ -34,10 +34,13 @@ import { useDaemon } from '@/components/providers/DaemonProvider';
 import { debugLog } from '@/lib/debug';
 import { parseElanousTermEnvelope } from '@/lib/elanous-term-envelope';
 import { getPeerId } from '@/lib/peer-id';
+import { connectWords } from '@/lib/device-connect';
 import { classifyAcpFailure, reconnectDelayMs } from './acp-failure';
+import { TerminalMenu } from './TerminalMenu';
 import { dispatchTouchWheel, touchScrollAction, touchScrollLines, touchWheelLines } from './touch-scroll';
 import { createPaneTouches, createPinchZoom } from './pinch-zoom';
 import { createXtermResizeController } from '@/lib/xterm-resize-controller';
+import { createSettledGrid } from './terminal-grid';
 import { isXtermCapabilityResponse } from '@/lib/xterm-capability-filter';
 import { createTerminalInputSender } from './terminal-input-sender';
 import { newShellLine, TerminalCatchUp } from './terminal-catch-up';
@@ -46,11 +49,13 @@ import { TERMINAL_PANES_CHANGED_EVENT } from '@/lib/terminal-pane-tree';
 import { registerTerminalHistoryView, registerTerminalInput, takeStickyModifiers } from './terminal-input-registry';
 import { applyStickyModifiers, canApplyStickyModifiers } from '@/lib/key-sequences';
 import { shouldClear } from './terminal-clear';
-import { clampFontSize, fontStepKey, isFocusToggleKey, isPhoneScreen, publishTermFontSize, readTermFocusStartDisabled, readTermFontSize, subscribeTermFontSize, writeTermFocusStartDisabled, writeTermFontSize } from '@/lib/term-focus';
+import { TERMINAL_BIG_EVENT, TERMINAL_VIEW_EVENT, clampFontSize, fontStepKey, isFocusToggleKey, isPhoneScreen, publishTermFontSize, readTermFocusStartDisabled, readTermFontSize, subscribeTermFontSize, writeTermFocusStartDisabled, writeTermFontSize } from '@/lib/term-focus';
 import { useCompactMode } from '@/lib/compact-mode';
 import { uploadAttachment } from '@/lib/upload-attachment';
 import { sendToTerminal } from './terminal-input-registry';
-import { createTerminalPictureIntake, pictureFromPaste } from './terminal-picture';
+import { createTerminalPictureIntake, readPaste, type PictureLineVars } from './terminal-picture';
+import { createPictureRoad } from './terminal-picture-road';
+import { takeKeysWhenSeen } from './terminal-keys';
 
 /** Terminal control bytes must use the key route so shells receive them as input, not as split UI text. */
 export function isTerminalKeyInput(data: string): boolean {
@@ -64,9 +69,17 @@ interface Props {
   cwd?: string;
   /** DESKTOP-TERM-SPLIT — typed into a NEW shell once it is ready (e.g. `codex\r`): the pane's chosen agent. Never on attach. */
   startLine?: string;
+  /** Only show a shell that is there. When it is gone nothing starts: its last text stands here with «Open again». */
+  joinOnly?: boolean;
+  onOpenAgain?: () => void;
   /** One-shot focus request from an explicit launcher selection. */
   takeInitialFocus?: () => boolean;
+  /** Goes up each time the terminals come to the front: a shell that already stands here asks `takeInitialFocus` again. */
+  keyTurn?: number;
   clearRequest?: number;
+  /** A header stands above this terminal and holds its controls, so no row of its own is drawn. `top`: that much of the window's first line stays
+   *  when the terminal fills the window. `app`: the desktop app; its window is not made full screen, there Escape would leave it and never reach the program. */
+  header?: { readonly top: number; readonly app: boolean };
   sharedFontSize?: number | null;
   onFontSizeChange?: (size: number) => void;
   /** Default false at WT-A-2a — keyboard input flows back to PTY via
@@ -81,6 +94,10 @@ interface Props {
 
 /** 새 셸의 «첫 출력»을 기다리는 입력 관문의 상한(ms). */
 export const SHELL_READY_CAP_MS = 2_000;
+/** How long the line about a pasted picture stays. It lies over the screen: a row of its own would resize the program under it. */
+const PICTURE_LINE_MS = 8_000;
+/** The daemon reads one `ps` for the answer (2 s at most). */
+const ELSEWHERE_ANSWER_MS = 2_500;
 
 export type TerminalViewProps =
   | ({ mode: 'own' } & Props)
@@ -100,7 +117,7 @@ export function TerminalView(props: TerminalViewProps) {
   }
 }
 
-export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFocus, clearRequest = 0, readOnly = false, onForeignInputActivity, sharedFontSize, onFontSizeChange }: Props) {
+export function XtermView({ sessionId, terminalId, cwd, startLine, joinOnly = false, onOpenAgain, takeInitialFocus, keyTurn = 0, clearRequest = 0, readOnly = false, onForeignInputActivity, sharedFontSize, onFontSizeChange, header }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const termRef = useRef<GhosttyTerminal | null>(null);
   const setFontSizeRef = useRef<(size: number) => void>(() => {});
@@ -114,7 +131,17 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFo
   const controlledFontSize = sharedFontSize != null && onFontSizeChange != null;
   // TERM2 집중 모드 — 터미널 표면이 화면 전체를 덮는다(사이드바·머리 줄·독·칩을 하나씩 숨기지 않는다).
   const hostRef = useRef<HTMLDivElement>(null);
+  const takeKeysRef = useRef(takeInitialFocus);
+  takeKeysRef.current = takeInitialFocus;
+  // A shell that is still opening asks by itself once it stands (below), so the turn is not used up here.
+  useEffect(() => {
+    if (keyTurn <= 0 || readOnly || !termRef.current) return;
+    return takeKeysWhenSeen(hostRef.current, () => { if (takeKeysRef.current?.()) termRef.current?.focus(); });
+  }, [keyTurn, readOnly]);
   const { compact } = useCompactMode();
+  // On a phone the header is not in sight: the terminal keeps its own controls.
+  const headed = compact ? undefined : header;
+  const inApp = headed?.app === true;
   const [focusMode, setFocusMode] = useState(false);
   const focusModeRef = useRef(focusMode);
   focusModeRef.current = focusMode;
@@ -155,10 +182,20 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFo
   onForeignInputActivityRef.current = onForeignInputActivity;
 
   const { client, config, setSessionId } = useDaemon();
-  const [pictureStatus, setPictureStatus] = useState('');
+  const [pictureLine, setPictureLine] = useState<{ text: string; vars?: PictureLineVars }>({ text: '' });
+  const pictureStatus = pictureLine.text;
+  const setPictureStatus = (text: string, vars?: PictureLineVars) => setPictureLine({ text, ...(vars ? { vars } : {}) });
+  const [shownTerm, setShownTerm] = useState<GhosttyTerminal | null>(null);
+  const pictureRoadRef = useRef<ReturnType<typeof createPictureRoad> | null>(null);
   const pictureWritableRef = useRef(false);
   const pictureTerminalRef = useRef(terminalId);
   pictureTerminalRef.current = terminalId;
+  const worksElsewhereRef = useRef<() => Promise<boolean>>(async () => false);
+  useEffect(() => {
+    if (!pictureLine.text || pictureLine.text.includes('…')) return; // still on its way
+    const timer = setTimeout(() => setPictureLine({ text: '' }), PICTURE_LINE_MS);   // wait-reason: a notice stays 8 s, long enough to read, then the terminal is free again
+    return () => clearTimeout(timer);
+  }, [pictureLine]);
   const [acpStatus, setAcpStatus] = useState<{
     state: 'CONNECTING' | 'OPEN' | 'FAILED' | 'CLOSED';
     terminalId: string;
@@ -169,6 +206,8 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFo
   // 끊기면 다시 붙는다 — 데몬 재시작 뒤 FAILED/CLOSED 에 멈춰 있던 것(대표 2026-09-28). 값이 바뀌면 연결을 새로 연다.
   const [reconnectNonce, setReconnectNonce] = useState(0);
   const reconnectAttemptRef = useRef(0);
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
   /** Keys typed while the line was away, in memory only. They go to the same shell when it is back in time; for a new shell,
    *  or when it took longer, they are reported and not sent: an Enter must not run something long after it was typed. */
   const heldKeysRef = useRef<{ terminalId: string; text: string; chunks: string[]; since: number } | null>(null);
@@ -178,7 +217,11 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFo
   const t = useWords();
   const wordsRef = useRef(t);
   wordsRef.current = t;
+  const [goneIn, setGoneIn] = useState<string | null>(null);
+  const goneRef = useRef(false);
   const [newShellIn, setNewShellIn] = useState<string | null>(null);
+  /** A Windows computer without Git, and an AI starts in this terminal: a plain shell needs no word about it. */
+  const [gitMissingIn, setGitMissingIn] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
   const [inputError, setInputError] = useState<{ terminalId: string; dropped: number; newShell: boolean } | null>(null);
   const visibleInputError = inputError?.terminalId === terminalId ? inputError : null;
@@ -188,13 +231,18 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFo
   const pictureIntake = createTerminalPictureIntake({
     canType: () => pictureWritableRef.current && pictureTerminalRef.current === terminalId,
     upload: async (file) => {
-      const result = await uploadAttachment({ baseUrl: config.baseUrl, token: config.token, file });
+      const result = await uploadAttachment({ baseUrl: config.baseUrl, token: config.token, file, from: 'terminal' });
       if (!result.ok) throw new Error(result.reason);
       if (!result.meta.path) throw new Error('Missing attachment path');
       return result.meta.path;
     },
     type: (data) => { if (!sendToTerminal(terminalId, data)) throw new Error('Terminal is not connected'); },
     status: setPictureStatus,
+    elsewhere: () => worksElsewhereRef.current(),
+    road: {
+      open: () => pictureRoadRef.current?.open() ?? false,
+      send: async (file, progress) => pictureRoadRef.current?.send(file, progress) ?? { ok: false, why: 'no-answer' },
+    },
   });
   const connectingSince = acpStatus.terminalId === terminalId ? acpStatus.connectingSince : now;
 
@@ -229,7 +277,7 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFo
       cursorBlink: !readOnly,
       disableStdin: readOnly,
     });
-    const catchUp = before?.catchUp ?? new TerminalCatchUp((data) => term.write(data));
+    const catchUp = before?.catchUp ?? new TerminalCatchUp((data) => { pictureRoadRef.current?.seen(data); term.write(data); });
     const screen = { term, catchUp, attached: before?.attached ?? false };
     screenRef.current = screen;
     /** This view showed a shell before its line was lost. */
@@ -240,11 +288,26 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFo
       term.open(ref.current);
     }
     termRef.current = term;
-    if (!before && !readOnly && takeInitialFocus?.()) term.focus();
+    setShownTerm(term);
+    const stopKeys = before || readOnly ? undefined : takeKeysWhenSeen(hostRef.current, () => { if (takeKeysRef.current?.()) termRef.current?.focus(); });
     // Read-only CDP scenario hook: inspect the rendered xterm buffer, not daemon replay or DOM canvas text.
     const screenHost = hostRef.current as (HTMLDivElement & { __elanousTerm?: GhosttyTerminal }) | null;
     if (screenHost) screenHost.__elanousTerm = term;
-    term.fit();
+    // TERMINAL-KEEPS-ITS-TEXT — the grid follows its place only when that is seen and has stopped moving (terminal-grid.ts).
+    /** The size the shell has, as far as this view knows. null = it was not asked yet. */
+    let shellGrid: { cols: number; rows: number } | null = null;
+    const tellShellTheSize = () => {
+      if (readOnly || !shellGrid || !sessionIdRef.current || !grid.fitted) return;
+      const { cols, rows } = term;
+      if (shellGrid.cols === cols && shellGrid.rows === rows) return;
+      shellGrid = { cols, rows };
+      debugLog('webterm.xterm.size-sync', { terminalId, cols, rows });
+      void acp.send('terminal/resize', { sessionId: sessionIdRef.current, terminalId, cols, rows })
+        .catch((e) => debugLog('webterm.resize.send-error', { reason: String(e) }));
+    };
+    const grid = createSettledGrid(ref.current, () => {
+      try { term.fit(); } catch { /* dimensions not ready yet */ }
+    }, tellShellTheSize, comesBack);
     const applyFontSize = (size: number) => {
       const next = clampFontSize(size);
       lastFontSizeRef.current = next;
@@ -296,6 +359,16 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFo
       },
     });
     debugLog('webterm.acp.session.attach', { sessionId, terminalId });
+    const road = createPictureRoad(async (data) => {
+      const answer = await acp.send('terminal/input', { sessionId: sessionIdRef.current, terminalId, data, peerId: getPeerId() });
+      if ((answer as { delivered?: unknown } | null)?.delivered === false) throw new Error('not delivered');
+    });
+    pictureRoadRef.current = road;
+    // An older daemon does not know the question, and a silent one must not hold the picture back: then it goes as it always did.
+    worksElsewhereRef.current = () => Promise.race([
+      acp.send('terminal/elsewhere', { sessionId: sessionIdRef.current, terminalId }).then((r) => (r as { elsewhere?: unknown } | null)?.elsewhere === true, () => false),
+      new Promise<boolean>((resolve) => { setTimeout(() => resolve(false), ELSEWHERE_ANSWER_MS); }),   // wait-reason: a person waits for the paste; no answer in 2.5 s counts as unknown
+    ]);
     let lineLost = false; // may be told at once, before the sender below exists
     let keysWaitForNextLine: () => void = () => {};
     const offState = acp.onState((state, error) => {
@@ -308,6 +381,7 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFo
       }));
       if (state === 'OPEN') reconnectAttemptRef.current = 0;
       // Another try follows, but not on a refused token: there the keys are reported as before.
+      if (state === 'CLOSED' || state === 'FAILED') road.lost();
       if ((state === 'CLOSED' || state === 'FAILED') && classifyAcpFailure(error?.message) !== 'auth') { lineLost = true; keysWaitForNextLine(); }
       if (state === 'CONNECTING') setNow(observedAt);
       debugLog('webterm.xterm.acp-state', { terminalId, state, reason: error?.message });
@@ -340,26 +414,29 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFo
     let heldSince: number | null = null;
     /** The next connection has the screen now: a late answer to this one must not write on it. */
     let replaced = false;
-    // Bound each unanswered RPC and retire it before asking again. Closing the
-    // view cancels both the pending request and the next appointment.
+    // Bound each unanswered RPC and retire it before asking again. Only the first one stays open: it started the shell, so
+    // its late «spawned» is what sends the start line; every later one hears «attached». One answer ends them all, and
+    // closing the view cancels them and the next appointment.
     let spawnTimer: ReturnType<typeof setTimeout> | undefined;
-    let spawnAbort: AbortController | undefined;
+    const spawnAborts = new Set<AbortController>();
     const spawnWithRetry = (params: Record<string, unknown>): Promise<unknown> => new Promise((resolve) => {
       let failures = 0;
       const attempt = () => {
         if (replaced) return;
         const controller = new AbortController();
-        spawnAbort = controller;
+        const first = spawnAborts.size === 0;
+        spawnAborts.add(controller);
         // Limit an unanswered spawn request before retrying, with capped backoff to avoid flooding the daemon.
-        spawnTimer = setTimeout(() => { controller.abort(); attempt(); }, Math.min(30_000, 5_000 * 2 ** Math.min(failures++, 3)));
+        spawnTimer = setTimeout(() => { if (!first) controller.abort(); attempt(); }, Math.min(30_000, 5_000 * 2 ** Math.min(failures++, 3)));
         void acp.send('terminal/spawn', params, { signal: controller.signal }).then((result) => {
           if (replaced || controller.signal.aborted) return;
           const status = (result as { status?: unknown } | null)?.status;
-          if (status !== 'attached' && status !== 'spawned') {
+          if (status !== 'attached' && status !== 'spawned' && !(joinOnly && status === 'gone')) {
             debugLog('webterm.spawn.error', { reason: 'invalid spawn response' });
             return;
           }
           if (spawnTimer) clearTimeout(spawnTimer);
+          for (const other of spawnAborts) if (other !== controller) other.abort();
           resolve(result);
         }).catch((error) => {
           if (!controller.signal.aborted && !replaced) debugLog('webterm.spawn.error', { reason: String(error) });
@@ -367,7 +444,8 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFo
       };
       attempt();
     });
-    void acp.ready.then((daemonSid) => {
+    void acp.ready.then(async (daemonSid) => {
+      const seen = daemonSid ? await grid.ready : false;
       if (replaced) return;
       if (!daemonSid) { openShell('no-session'); return; } // handshake failed — silent
       // A shared ACP transport can already be ready before this view subscribes.
@@ -380,26 +458,40 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFo
         sessionId: sessionIdRef.current,
         terminalId,
         ...(cwd ? { cwd } : {}),
+        ...(joinOnly ? { joinOnly: true } : {}),
         cols: term.cols,
         rows: term.rows,
         // P4 — 재attach 시 데몬측 현재 뷰포트 스냅샷 요청. 끊김-중 출력이
         // 로컬 scrollback(localStorage) 에 없어도 현재 화면은 복원.
         replay: true,
+        // The shell takes this size before its screen is read: that comes in the right width, and one change is one redraw.
+        ...(readOnly ? {} : { fit: seen, screen: true }),
         readUpTo: catchUp.readUpTo,
       });
     }).then((res) => {
       if (res === undefined || replaced) return;
-      const r = res as { status?: string; snapshot?: string; missed?: string; shell?: string; at?: number; fixedRows?: boolean };
+      const r = res as { status?: string; snapshot?: string; missed?: string; shell?: string; at?: number; fixedRows?: boolean; offer?: string; afterUpdate?: boolean; gitMissing?: boolean; screen?: string; cols?: number; rows?: number };
       // Sizes only: the line is posted to the daemon's log, what the terminal shows does not belong there.
-      debugLog('webterm.spawn.result', { terminalId, status: r.status, at: r.at, snapshotChars: r.snapshot?.length, missedChars: r.missed?.length });
+      debugLog('webterm.spawn.result', { terminalId, status: r.status, at: r.at, snapshotChars: r.snapshot?.length, screenChars: r.screen?.length, cols: r.cols, rows: r.rows, missedChars: r.missed?.length });
       const readBefore = catchUp.readUpTo;
       screen.attached = true;
+      if (r.status === 'gone') {
+        // No shell, so no key goes anywhere; a lost line that comes back finds the text on the screen already.
+        heldKeysRef.current = null;
+        if (!goneRef.current && !comesBack && r.snapshot) term.write(`${r.snapshot.split('\n').join('\r\n')}\r\n`);
+        goneRef.current = true;
+        setGoneIn(terminalId);
+        return;
+      }
       const newShell = comesBack && (r.status === 'spawned' || (r.status === 'attached' && !!readBefore && !!r.shell && r.shell !== readBefore.shell));
       if (newShell) {
         heldKeysRef.current = null;
         discardWaitingKeys('new-shell');
         term.write(newShellLine(term, wordsRef.current('A new shell started here'), r.fixedRows === true));
         setNewShellIn(terminalId);
+      } else if (r.afterUpdate && !startLine) {
+        // The shell of this cell ended with the update. A cell with a launcher starts that again below and needs no line.
+        term.write(newShellLine(term, wordsRef.current('Elanous was updated: this is a new shell in the same folder'), r.fixedRows === true));
       }
       if (heldSince !== null && Date.now() - heldSince > HELD_KEYS_MAX_MS) discardWaitingKeys('typed-too-long-ago');
       heldSince = null;
@@ -407,24 +499,24 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFo
       // (프롬프트 전) 새 셸과 같이 첫 출력을 기다린다(09-28 격리 실측: 새 탭이 attached 로 84ms 에 관문을 열었다).
       const blank = typeof r.snapshot !== 'string' || r.snapshot.trim().length === 0;
       if (r.status === 'spawned' || (r.status === 'attached' && blank && r.missed === undefined)) { waitingFirstOutput = true; if (comesBack) capShellWait(); }
+      if (r.gitMissing && startLine && !startLine.startsWith('ssh ')) setGitMissingIn(terminalId);
       if (r.status === 'spawned' && startLine && pushStartLine) {
         debugLog('webterm.spawn.start-line', { terminalId, bytes: startLine.length });
         pushStartLine(startLine);
       }
       else openShell(r.status === 'attached' ? 'attached' : `status:${String(r.status)}`);
-      // 크기 동기 — 데몬의 attach 경로는 spawn 의 cols/rows 를 무시하고, fit() 은 onResize 구독 «전»에
-      // 돌았으므로 그 뒤 그리드가 안 바뀌면 resize 가 한 번도 안 간다. 그러면 PTY 는 80×24 로 남고
-      // 셸이 80칸에서 접어 넓은 xterm 위 프롬프트·긴 명령이 깨진다(2026-09-28 실측 stty 24 80 ↔ 139칸).
-      // ⇒ 붙은 직후 지금 격자를 명시로 한 번 보낸다(읽기 전용은 크기 주인이 아니다).
-      if (!readOnly && sessionIdRef.current) {
-        try { term.fit(); } catch { /* dimensions not ready yet */ }
-        debugLog('webterm.xterm.size-sync', { terminalId, cols: term.cols, rows: term.rows, status: r.status });
-        void acp
-          .send('terminal/resize', { sessionId: sessionIdRef.current, terminalId, cols: term.cols, rows: term.rows })
-          .catch((e) => debugLog('webterm.resize.send-error', { reason: String(e) }));
-      }
+      // The size: a shell that told its own has the one of this view already, or this view, which nobody sees, takes that one
+      // and changes nothing. An older daemon does not look at the size of an attach (2026-09-28: it stayed at 80x24): it is told.
+      const told = typeof r.cols === 'number' && typeof r.rows === 'number' ? { cols: r.cols, rows: r.rows } : null;
+      shellGrid = told ?? { cols: 0, rows: 0 };
+      if (told && !readOnly && !grid.fitted) term.resize(told.cols, told.rows);
+      tellShellTheSize();
+      road.seen(r.missed ?? r.offer ?? '');
       if (r.missed !== undefined) {
         term.write(r.missed);
+      } else if (r.status === 'attached' && r.screen && !newShell) {
+        debugLog('webterm.attach.replay', { terminalId, bytes: r.screen.length });
+        term.write(r.screen);
       } else if (r.status === 'attached' && typeof r.snapshot === 'string' && r.snapshot.length > 0) {
         // 화면만 지우고(ESC[2J — scrollback 보존) 데몬이 상주 보유한 현재
         // 뷰포트로 동기화. 로컬 복원 snapshot 보다 항상 최신이므로 우선.
@@ -435,6 +527,8 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFo
     }).catch((e) => { if (replaced) return; debugLog('webterm.spawn.error', { reason: String(e) }); if (comesBack) discardWaitingKeys('spawn-error'); catchUp.goOnFrom(catchUp.readUpTo); openShell('spawn-error'); });
 
     const offUpdate = acp.on('sessionUpdate', (frame) => {
+      // A transport can deliver one queued frame after the view was replaced. It no longer owns the screen.
+      if (replaced) return;
       const params = (frame.params ?? {}) as { sessionId?: string; update?: unknown };
       // sessionIdRef captures the post-handshake daemon-issued id —
       // envelopes with that sessionId are ours. Empty ref before
@@ -459,11 +553,6 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFo
         // WT-M-1 — skip self-echo. Our peerId tag is in the
         // `terminal/input` payload we sent; daemon broadcasts it back.
         if (env.payload.peerId !== getPeerId()) {
-          debugLog('webterm.peer.input', {
-            terminalId,
-            peerId: env.payload.peerId.slice(0, 4),
-            bytes: env.payload.bytes,
-          });
           onForeignInputActivityRef.current?.({
             peerId: env.payload.peerId,
             bytes: env.payload.bytes,
@@ -481,7 +570,7 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFo
       terminalId,
       getPeerId,
       hold: (data) => {
-        if (readOnly) return false;
+        if (readOnlyRef.current) return false;
         const held = heldKeysRef.current?.terminalId === terminalId ? heldKeysRef.current : { terminalId, text: '', chunks: [], since: heldSince ?? Date.now() };
         // Too much: nothing of it goes, a line cut in half is worse than none.
         if (held.text.length + data.length > HELD_KEYS_MAX_CHARS) { heldKeysRef.current = { terminalId, text: '', chunks: [], since: 0 }; return false; }
@@ -490,7 +579,7 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFo
         return true;
       },
       log: (event, details) => {
-        debugLog(event, details);
+        debugLog(event, { reason: details.reason });
         if (details.dropped > 0) setInputError({ terminalId, dropped: details.dropped, newShell: details.reason === 'new-shell' });
       },
     });
@@ -522,7 +611,7 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFo
           // input. Drop them here; the server answer is authoritative.
           if (isXtermCapabilityResponse(data)) {
             debugLog('webterm.xterm.onData.capability-swallow', {
-              terminalId, bytes: data.length,
+              terminalId,
             });
             return;
           }
@@ -530,8 +619,8 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFo
           // report or paste must leave Ctrl/Alt armed for the next key.
           const mods = canApplyStickyModifiers(data) ? takeStickyModifiers(terminalId) : null;
           const input = mods ? applyStickyModifiers(data, mods) : data;
-          if (mods) debugLog('webterm.modbar.sticky-applied', { ctrl: mods.ctrl, alt: mods.alt, bytes: new TextEncoder().encode(input).length });
-          debugLog('webterm.xterm.onData', { terminalId, bytes: data.length });
+          if (mods) debugLog('webterm.modbar.sticky-applied', { ctrl: mods.ctrl, alt: mods.alt});
+          // No log line per key: the lines would tell how long a password is (the server writes one per terminal and minute).
           setNewShellIn(null);
           inputSender.push(input);
         });
@@ -543,28 +632,9 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFo
       ? null
       : term.onResize(({ cols, rows }) => {
           debugLog('webterm.xterm.onResize', { terminalId, cols, rows });
-          void acp
-            .send('terminal/resize', { sessionId: sessionIdRef.current, terminalId, cols, rows })
-            .catch((e) => debugLog('webterm.resize.send-error', { reason: String(e) }));
+          tellShellTheSize();
         });
 
-    // R-1/R-2/R-4 — observe container size (split-pane drag · dock toggle ·
-    // sidebar collapse), keep fit() synchronous so the xterm redraw lands
-    // in the same frame as the event (matching ghostty/iTerm), and catch
-    // mobile rotation / virtual-keyboard show via visualViewport. The
-    // pre-existing `window.resize` only listener missed all three.
-    //
-    // ACP `terminal/resize` send is naturally debounced downstream:
-    // `term.onResize({cols, rows})` only fires when fit() changes the
-    // cell grid, so drag-resize at pixel granularity collapses into one
-    // frame at the cell boundary.
-    // Trailing fit() — drag-resize and dock toggle have a settle frame
-    // that the immediate ResizeObserver pass can miss (xterm cell grid
-    // computed mid-layout). The trailing pass runs after the
-    // resize-controller debounce window so the final cell-grid lines
-    // up with the final container box. Mirrors ghostty's pattern of
-    // mailing the resize to the IO thread regardless of whether the
-    // grid actually changed (Surface.zig:2466-2481).
     // 폰 터치: 일반 화면은 스크롤백, 대체 화면은 xterm 휠(마우스 추적 / alternate scroll)에 맡긴다.
     const touchHost = ref.current;
     let touchStart: { y: number; viewportY: number; wheelSent: number; bufferType: 'normal' | 'alternate' } | null = null;
@@ -683,16 +753,13 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFo
 
     const resizeController = createXtermResizeController({
       target: ref.current,
-      onImmediate: () => {
-        try { term.fit(); } catch { /* dimensions not ready yet */ }
-      },
-      onTrailing: () => {
-        try { term.fit(); } catch { /* dimensions not ready yet */ }
-      },
+      onImmediate: grid.changed,
     });
 
     return () => {
+      stopKeys?.();
       try { resizeController.dispose(); } catch { /* swallow */ }
+      grid.dispose();
       touchDocument?.removeEventListener('touchstart', onDocumentTouchStart, true);
       touchHost.removeEventListener?.('touchstart', onTouchStart);
       touchHost.removeEventListener?.('touchmove', onTouchMove);
@@ -704,9 +771,11 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFo
       unregisterHistoryView?.();
       unregisterInput?.();
       replaced = true;
+      road.lost();
       if (spawnTimer) clearTimeout(spawnTimer);
-      spawnAbort?.abort();
-      inputSender.handOver('connection-closed');
+      for (const asked of spawnAborts) asked.abort();
+      if (readOnlyRef.current) inputSender.discardWaiting('read-only');
+      else inputSender.handOver('connection-closed');
       inputSender.dispose();
       if (shellCap) clearTimeout(shellCap);
       offUpdate();
@@ -860,16 +929,33 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFo
     return () => document.removeEventListener('keydown', onKey, true);
   }, []);
 
+  // The header above this terminal asks for the large view or another text size.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onAsk = (event: Event) => {
+      const ask = (event as CustomEvent<{ terminalId?: string; what?: string }>).detail;
+      if (ask?.terminalId !== terminalId) return;
+      if (ask.what === 'big') toggleFocusMode();
+      else setFontSizeRef.current((termRef.current?.options.fontSize ?? 13) + (ask.what === 'larger' ? 1 : -1));
+    };
+    window.addEventListener?.(TERMINAL_VIEW_EVENT, onAsk);
+    return () => window.removeEventListener?.(TERMINAL_VIEW_EVENT, onAsk);
+  }, [terminalId]);
+
   useEffect(() => {
     debugLog('webterm.focus-mode', { event: focusMode ? 'on' : 'off', terminalId });
     if (typeof document === 'undefined') return;
     // 브라우저 전체 화면(폴드 크롬의 주소창까지) — 지원 안 하거나 거부돼도 화면 덮기는 그대로 된다.
     try {
-      if (focusMode && !document.fullscreenElement) void document.documentElement.requestFullscreen?.().catch(() => {});
+      if (focusMode && !inApp && !document.fullscreenElement) void document.documentElement.requestFullscreen?.().catch(() => {});
       if (!focusMode && document.fullscreenElement) void document.exitFullscreen?.().catch(() => {});
     } catch { /* fullscreen is optional */ }
-    if (focusMode) termRef.current?.focus();
-  }, [focusMode, terminalId]);
+    if (!focusMode) return;
+    termRef.current?.focus();
+    const say = (big: boolean) => { try { window.dispatchEvent?.(new CustomEvent(TERMINAL_BIG_EVENT, { detail: { terminalId, big } })); } catch { /* nobody listens */ } };
+    say(true);
+    return () => say(false);
+  }, [focusMode, inApp, terminalId]);
 
   return (
     <div
@@ -877,30 +963,30 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFo
       data-xterm-host
       data-terminal-mode="own"
       onPasteCapture={(event) => {
-        const file = pictureFromPaste(event.clipboardData);
-        if (file) { event.preventDefault(); event.stopPropagation(); void pictureIntake.picture(file); }
+        const { pictures, left } = readPaste(event.clipboardData);
+        if (pictures.length > 0) { event.preventDefault(); event.stopPropagation(); void pictureIntake.pictures(pictures); }
+        else if (left && !readOnly) setPictureStatus('Only the text was pasted. The picture copied with it was left out.');
       }}
       data-focus-mode={focusMode ? '1' : undefined}
-      className={focusMode ? 'fixed inset-0 z-[90] flex h-[100dvh] w-screen flex-col bg-[#0d0c08]' : 'relative flex h-full w-full flex-col bg-[#0d0c08]'}
+      {...(focusMode && headed?.top ? { style: { top: headed.top, height: `calc(100dvh - ${headed.top}px)` } } : {})}
+      className={focusMode ? 'fixed inset-0 z-[90] flex h-[100dvh] w-screen flex-col bg-[var(--term-bg,#0d0c08)]' : 'relative flex h-full w-full flex-col bg-[var(--term-bg,#0d0c08)]'}
     >
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-1">
         {acpState !== 'OPEN' && <span data-acp-status className={`rounded px-2 py-1 text-xs ${statusTone}`}>ACP: {statusLabel}</span>}
-        <details data-share-hide data-terminal-controls-menu className="relative ml-auto text-[#e9e3d4]">
+        {!(headed && (headed.top > 0 || !focusMode)) && <details data-share-hide data-terminal-controls-menu className="relative ml-auto text-[var(--term-fg,#e9e3d4)]">
           <summary aria-label={t('Terminal options')} className="cursor-pointer px-3 py-1">…</summary>
           <div data-zoom-controls className="flex flex-wrap gap-1 bg-black px-2">
             <button type="button" aria-label={t('Decrease terminal text size')} className="min-h-11 min-w-11 px-2" onClick={() => setFontSizeRef.current((termRef.current?.options.fontSize ?? 13) - 1)}>A−</button>
             <button type="button" aria-label={t('Increase terminal text size')} className="min-h-11 min-w-11 px-2" onClick={() => setFontSizeRef.current((termRef.current?.options.fontSize ?? 13) + 1)}>A+</button>
             <button type="button" onClick={toggleFocusMode} aria-pressed={focusMode}>{focusMode ? t('Exit focus mode') : t('Focus mode')}</button>
           </div>
-        </details>
+        </details>}
       </div>
-      {pictureStatus && <div role="status" className="shrink-0 px-2 text-xs text-white">{pictureStatus.startsWith('Picture upload failed: ') ? `${t('Picture upload failed: {reason}').replace('{reason}', pictureStatus.slice('Picture upload failed: '.length))}` : t(pictureStatus)}</div>}
+      {pictureStatus && <div role="status" data-terminal-picture-line className="pointer-events-none absolute right-2 top-1 z-10 max-w-[90%] rounded bg-black/80 px-2 py-0.5 text-xs text-white">{pictureStatus.startsWith('Picture upload failed: ') ? `${t('Picture upload failed: {reason}').replace('{reason}', pictureStatus.slice('Picture upload failed: '.length))}` : t(pictureStatus, pictureLine.vars)}</div>}
       {failureKind === 'auth' && (
         <div role="alert" className="shrink-0 space-y-1 rounded bg-amber-950/95 px-3 py-2 text-sm text-amber-100" data-webterm-auth-missing>
-          <p>{t('The owner token is missing. Add it in settings to connect the terminal.')}</p>
-          <p className="text-xs text-amber-200/90">{t('Create a connection token on a connected device, then paste it into settings on this device.')}</p>
-          {/* 일반 링크로 전체 페이지를 다시 읽는다. */}
-          <a href="/app/settings/#bearer-token" className="inline-block font-medium underline" data-webterm-auth-settings>{t('Open settings')} →</a>
+          <p>{t(connectWords()[0])}</p>
+          <p className="text-xs text-amber-200/90">{t(connectWords()[1])}</p>
         </div>
       )}
       {visibleInputError && (
@@ -911,16 +997,24 @@ export function XtermView({ sessionId, terminalId, cwd, startLine, takeInitialFo
         </div>
       )}
       {newShellIn === terminalId && (
-        <div role="status" className="shrink-0 rounded bg-black/70 px-3 py-1 text-xs text-[#e9e3d4]" data-terminal-new-shell>
+        <div role="status" className="shrink-0 rounded bg-black/70 px-3 py-1 text-xs text-[var(--term-fg,#e9e3d4)]" data-terminal-new-shell>
           {t('A new shell started. What the old one showed is above it.')}
         </div>
       )}
-      {newShellIn === terminalId && (
-        <div role="status" className="shrink-0 rounded bg-black/70 px-3 py-1 text-xs text-[#e9e3d4]" data-terminal-new-shell>
-          {t('A new shell started. What the old one showed is above it.')}
+      {goneIn === terminalId && (
+        <div role="status" className="flex shrink-0 items-center gap-2 rounded bg-black/70 px-3 py-1 text-xs text-[var(--term-fg,#e9e3d4)]" data-terminal-gone>
+          <span className="min-w-0 flex-1">{t('This terminal has ended. Its last text stands here.')}</span>
+          {onOpenAgain && <button type="button" className="shrink-0 underline" onClick={onOpenAgain}>{t('Open again')}</button>}
+        </div>
+      )}
+      {gitMissingIn === terminalId && (
+        <div role="status" className="flex shrink-0 items-center gap-2 rounded bg-black/70 px-3 py-1 text-xs text-[var(--term-fg,#e9e3d4)]" data-terminal-git-missing>
+          <span className="min-w-0 flex-1">{t('Some AI commands need Git. To install it: {command}', { command: 'elanous doctor --add git-bash' })}</span>
+          <button type="button" className="shrink-0 underline" onClick={() => setGitMissingIn(null)}>{t('Close')}</button>
         </div>
       )}
       <div ref={ref} className="min-h-0 w-full flex-1" />
+      <TerminalMenu term={shownTerm} />
       {acpState !== 'OPEN' && <span aria-live="polite" className="sr-only">ACP: {statusLabel}</span>}
     </div>
   );
@@ -944,6 +1038,7 @@ interface LiveSession {
 export function PtyLiveView({ terminal, client, onClose }: AttachProps) {
   const container = useRef<HTMLDivElement>(null);
   const screen = useRef<GhosttyTerminal | null>(null);
+  const [shownTerm, setShownTerm] = useState<GhosttyTerminal | null>(null);
   const setFontSizeRef = useRef<(size: number) => void>(() => {});
   const sessionRef = useRef<LiveSession | null>(null);
   const stoppedRef = useRef(false);
@@ -980,6 +1075,7 @@ export function PtyLiveView({ terminal, client, onClose }: AttachProps) {
     term.open(container.current);
     term.write('\x1b[?25l');
     screen.current = term;
+    setShownTerm(term);
     const pinch = createPinchZoom();
     const applyFontSize = (size: number) => {
       const next = clampFontSize(size);
@@ -1049,7 +1145,7 @@ export function PtyLiveView({ terminal, client, onClose }: AttachProps) {
     };
     const forwarding = () => session.accepting && !session.closed && term.modes.mouseTrackingMode === 'none';
     const onMouseDown = (e: MouseEvent) => {
-      if (!forwarding()) return;
+      if (!forwarding() || e.shiftKey || e.button === 2) return; // Shift + drag selects, the right button opens the menu
       const button = mouseButtonName(e.button);
       const cell = cellOf(e);
       if (!button || !cell) return;
@@ -1249,12 +1345,12 @@ export function PtyLiveView({ terminal, client, onClose }: AttachProps) {
   };
 
   return (
-    <section data-terminal-mode="attach" className="flex h-full min-h-0 flex-col bg-[#0d0c08]" aria-label="PTY 라이브 화면">
+    <section data-terminal-mode="attach" className="flex h-full min-h-0 flex-col bg-[var(--term-bg,#0d0c08)]" aria-label="PTY 라이브 화면">
       <header className="flex flex-wrap items-center gap-3 border-b border-zinc-700 px-3 py-2 text-sm text-zinc-100">
         <span className="font-mono">{terminal.id}</span>
         <span>{terminal.kind ?? 'PTY'}</span>
         <span>{writable ? '입력 가능' : '읽기 전용'}</span>
-        <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300" data-pty-feed={feed} title="화면을 받는 방식">
+        <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[11px] text-zinc-300" data-pty-feed={feed} title="화면을 받는 방식">
           {feed === 'stream-bytes' ? '● 실시간' : feed === 'stream-screen' ? '● 실시간(화면)' : feed === 'snapshot' ? 'Snapshot' : '연결 중'}
         </span>
         <button type="button" disabled={busy} onClick={() => { changeControl(writable ? 'release' : 'takeover'); }}>
@@ -1263,12 +1359,13 @@ export function PtyLiveView({ terminal, client, onClose }: AttachProps) {
         <button type="button" onClick={onClose} aria-label="PTY 라이브 닫기">닫기</button>
       </header>
       {message && <p role="status" className="px-3 py-1 text-amber-300">{message}</p>}
-      <div data-share-hide data-zoom-controls className="flex shrink-0 self-start gap-1 rounded bg-black/70 text-[#e9e3d4]">
+      <div data-share-hide data-zoom-controls className="flex shrink-0 self-start gap-1 rounded bg-black/70 text-[var(--term-fg,#e9e3d4)]">
         <button type="button" aria-label="터미널 글자 작게" className="min-h-11 min-w-11 px-2" onMouseDown={(event) => event.preventDefault()} onClick={(event) => { setFontSizeRef.current((screen.current?.options.fontSize ?? 13) - 1); if (event.detail > 0 && sessionRef.current?.accepting) screen.current?.focus(); }}>A−</button>
         <button type="button" aria-label="터미널 글자 크게" className="min-h-11 min-w-11 px-2" onMouseDown={(event) => event.preventDefault()} onClick={(event) => { setFontSizeRef.current((screen.current?.options.fontSize ?? 13) + 1); if (event.detail > 0 && sessionRef.current?.accepting) screen.current?.focus(); }}>A+</button>
       </div>
       <div className="relative min-h-0 flex-1">
         <div ref={container} className="h-full overflow-auto" aria-label={`${terminal.id} 화면`} />
+        <TerminalMenu term={shownTerm} />
       </div>
     </section>
   );
@@ -1329,9 +1426,7 @@ export function TuiMirrorView({ sessionId }: MirrorProps) {
       const text = u.content?.type === 'text' ? u.content.text : null;
       if (!text) return;
       setState((prev) => {
-        const next = applyTuiFrameEnvelope(prev, text);
-        if (next !== prev) debugLog('tui-mirror.frame', { bytes: text.length });
-        return next;
+        return applyTuiFrameEnvelope(prev, text);
       });
     });
     // Sweep dead surfaces (a closed TUI stops emitting; terminalFrame has
@@ -1363,7 +1458,7 @@ export function TuiMirrorView({ sessionId }: MirrorProps) {
   const current = selected ? state.get(selected) : undefined;
 
   return (
-    <div data-terminal-mode="mirror" className="flex h-full min-h-0 flex-col bg-zinc-950 text-zinc-100">
+    <div data-terminal-mode="mirror" className="flex h-full min-h-0 flex-col bg-[var(--term-bg,#09090b)] text-zinc-100">
       <div className="flex flex-wrap items-center gap-2 border-b border-zinc-800 px-3 py-2 text-xs text-zinc-400">
         <span className="font-semibold text-zinc-200">🖥 TUI 관측</span>
         <span aria-live="polite">

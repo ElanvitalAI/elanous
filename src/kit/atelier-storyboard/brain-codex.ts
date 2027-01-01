@@ -38,8 +38,10 @@ export interface DirectorPolicy {
   readonly forbidden_families: readonly string[];
   readonly scenes: number;
   readonly shots: number;
+  readonly seconds_per_shot: number;
   readonly duration_tolerance_s: number;
   readonly max_attempts: number;
+  readonly check_s: number;
   readonly timeout_s: number;
   readonly max_output_bytes: number;
   readonly max_error_lines: number;
@@ -49,15 +51,19 @@ export interface DirectorPolicy {
   readonly brand_none: string;
   readonly provider_format: string;
   readonly prompt_template: string;
+  readonly provider_any: string;
+  readonly pictures_format: string;
+  readonly clip_format: string;
+  readonly pictures_none: string;
   readonly retry_template: string;
 }
 
 export type BrainFailureStatus = 'login' | 'missing' | 'failed' | 'timeout' | 'cancelled';
-export type BrainResult = { status: 'ready'; text: string } | { status: BrainFailureStatus };
+export type BrainResult = { status: 'ready'; text: string } | { status: BrainFailureStatus; busy?: true; spent?: true };
 export type BrainPort = (
   prompt: string,
   schema: Record<string, unknown>,
-  image?: string | Uint8Array | null,
+  image?: string | Uint8Array | readonly Uint8Array[] | null,
   signal?: AbortSignal,
 ) => Promise<BrainResult>;
 
@@ -111,8 +117,10 @@ export function parseDirectorPolicy(raw: unknown): DirectorPolicy {
     forbidden_families: list('forbidden_families'),
     scenes: positiveInt('scenes'),
     shots: positiveInt('shots'),
+    seconds_per_shot: positiveInt('seconds_per_shot'),
     duration_tolerance_s: nonNegativeNum('duration_tolerance_s'),
     max_attempts: positiveInt('max_attempts'),
+    check_s: positiveInt('check_s'),
     timeout_s: positiveInt('timeout_s'),
     max_output_bytes: positiveInt('max_output_bytes'),
     max_error_lines: positiveInt('max_error_lines'),
@@ -127,6 +135,10 @@ export function parseDirectorPolicy(raw: unknown): DirectorPolicy {
     brand_none: str('brand_none'),
     provider_format: str('provider_format'),
     prompt_template: str('prompt_template'),
+    provider_any: str('provider_any'),
+    pictures_format: str('pictures_format'),
+    clip_format: str('clip_format'),
+    pictures_none: str('pictures_none'),
     retry_template: str('retry_template'),
   };
 }
@@ -187,12 +199,16 @@ export function createCodexBrain(options: CreateCodexBrainOptions = {}): BrainPo
       const outputPath = join(dir, 'last-message.json');
       await writeFile(schemaPath, JSON.stringify(schema), 'utf8');
 
-      let imagePath: string | undefined;
+      const imagePaths: string[] = [];
       if (typeof image === 'string' && image.trim()) {
-        imagePath = image.trim();
-      } else if (image instanceof Uint8Array && image.byteLength > 0) {
-        imagePath = join(dir, 'product.png');
-        await writeFile(imagePath, image);
+        imagePaths.push(image.trim());
+      } else if (image && typeof image !== 'string') {
+        for (const [i, bytes] of (image instanceof Uint8Array ? [image] : image).entries()) {
+          if (!bytes.byteLength) continue;
+          const path = join(dir, i ? `picture-${i + 1}.png` : 'product.png');
+          await writeFile(path, bytes);
+          imagePaths.push(path);
+        }
       }
 
       const args = [
@@ -201,7 +217,7 @@ export function createCodexBrain(options: CreateCodexBrainOptions = {}): BrainPo
         schemaPath,
         flags.output,
         outputPath,
-        ...(imagePath ? [flags.image, imagePath] : []),
+        ...imagePaths.flatMap(path => [flags.image, path]),
         flags.model,
         modelId,
         '--',
@@ -225,7 +241,10 @@ export function createCodexBrain(options: CreateCodexBrainOptions = {}): BrainPo
       }
     } catch (error) {
       if (signal?.aborted) return { status: classifyAbort(signal) };
-      return { status: isCodexMissingError(error, signal) ? 'missing' : 'failed' };
+      if (isCodexMissingError(error, signal)) return { status: 'missing' };
+      // The CLI gives up at the first «too many requests» and tells it in its last lines: the caller may ask again after a moment.
+      const said = isObj(error) && typeof error.stdout === 'string' ? error.stdout.slice(error.stdout.lastIndexOf('"turn.failed"')) : '';
+      return { status: 'failed', ...(/status:? (?:429|503)\b/u.test(said) ? { busy: true as const } : {}) };
     } finally {
       await rm(dir, { recursive: true, force: true }).catch(() => {});
     }
@@ -248,6 +267,14 @@ export interface PickBrainOptions {
   now?: () => number;
 }
 
+/** A Codex that never answers (blocked by the system, waiting for a key) counts as not signed in; its process is ended. */
+async function askInTime(ask: (signal: AbortSignal) => Promise<CodexLoginStatus>, ms: number): Promise<CodexLoginStatus> {
+  const stop = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<CodexLoginStatus>(resolve => { timer = setTimeout(() => { stop.abort(new DOMException('too late', 'TimeoutError')); resolve('cancelled'); }, ms); }); // wait-reason: the program has check_s to answer
+  try { return await Promise.race([ask(stop.signal), late]); } finally { clearTimeout(timer); }
+}
+
 /** Pick the first adapted director brain in policy order via provider-pick `llm`. */
 export async function pickBrain(options: PickBrainOptions): Promise<BrainPick> {
   const policy = options.policy ?? directorPolicy;
@@ -260,7 +287,7 @@ export async function pickBrain(options: PickBrainOptions): Promise<BrainPick> {
   let loginPromise: Promise<CodexLoginStatus> | undefined;
   const checkLogin = () =>
     (loginPromise ??= (
-      options.codexLogin ?? (() => checkCodexLogin({ env: options.env, exec: options.exec }))
+      options.codexLogin ?? (() => askInTime(signal => checkCodexLogin({ env: options.env, exec: options.exec, signal }), policy.check_s * 1000))
     )());
 
   const ctx: ResolveCtx = {

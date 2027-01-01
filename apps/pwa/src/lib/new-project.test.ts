@@ -1,6 +1,8 @@
 // DESKTOP-NEW-PROJECT — the page flow of «+ New project» / «Move to project» against a scripted daemon.
 import { expect, test } from 'bun:test';
-import { DESKTOP_NEW_PROJECT, createProjectByName, moveChatToProject, projectNameForLine, openFolderAsProject, openPickedFolder, startInProject } from './new-project';
+import { DESKTOP_NEW_PROJECT, createProjectByName, moveChatToProject, projectNameForLine, openFolderAsProject, openPickedFolder, sayNoProject, startInProject } from './new-project';
+import { ACTIVATE_FAILED_MESSAGE } from './design/open-design-folder';
+import { screenWords, type Words } from './screen-words';
 
 function scripted(answers: Record<string, { status: number; body: unknown }>) {
   const asked: string[] = [];
@@ -32,6 +34,20 @@ test('a name only asks the daemon to make the folder · 409 keeps the existing p
   const none = scripted({});
   expect((await createProjectByName(none.client, 'a/b')).ok).toBe(false);
   expect(none.asked).toEqual([]);
+});
+
+test('every reason for no project is said in the language of the screen', async () => {
+  const korean: Words = (text, values) => screenWords(text, true, values);
+  const said = async (body: unknown, name = '가게') => {
+    const made = await createProjectByName(scripted({ 'POST /v1/projects': { status: 409, body } }).client, name);
+    return made.ok ? 'made' : sayNoProject(korean, made);
+  };
+  expect(await said({ error: 'folder_exists', path: '/w/me/Elanous/가게' })).toBe('«가게» 폴더가 이미 있어요. 그 폴더를 열거나 다른 이름을 골라 주세요.');
+  for (const error of ['invalid_name', 'outside_allowed_roots', 'folder_unavailable', 'teapot']) expect(await said({ error }), error).toMatch(/^[^A-Za-z]*$/);
+  for (const name of ['', 'a/b', '.a', 'x'.repeat(DESKTOP_NEW_PROJECT.nameMax + 1)]) expect(await said({}, name), name).toMatch(/[가-힣]/);
+  expect(korean(ACTIVATE_FAILED_MESSAGE)).toMatch(/[가-힣]/);
+  const made = await createProjectByName(scripted({ 'POST /v1/projects': { status: 409, body: { error: 'folder_exists' } } }).client, 'Shop');
+  expect(made.ok ? '' : sayNoProject((text, values) => screenWords(text, false, values), made)).toBe('A folder named «Shop» already exists. Open it instead, or pick another name.');
 });
 
 test('an existing folder: reused when known, registered otherwise · cancel asks nothing', async () => {

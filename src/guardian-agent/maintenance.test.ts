@@ -2,7 +2,7 @@
 import { describe, expect, test } from 'bun:test';
 import { DEFAULT_MAINTENANCE_POLICY, digestLine, inMaintenance, maintStateOf, MAINT_STEPS, overlapsCut, planMaintenance, POOL, resolveMaintenancePolicy, runMaintenanceSteps, runMaintenanceTick, scheduleLines, type MaintHostIn, type MaintPorts, type MaintState } from './maintenance.js';
 import { maintStateEvent } from './maintenance.js';
-import { resolveFacts } from '../kit/resource-facts/facts.js';
+import { resolveFacts, type ActorLike } from '../kit/resource-facts/facts.js';
 import { hostsFor } from '../kit/resource-facts/route.js';
 
 const P = DEFAULT_MAINTENANCE_POLICY;
@@ -86,15 +86,20 @@ describe('planMaintenance', () => {
 describe('routing + world row', () => {
   test('a host in a window is out of kit/resource-facts routing (draining and maintenance) · pool rows are untouched', () => {
     const at = '2026-11-27T04:00:00.000Z';
-    const row = (host: string, phase: 'pool' | 'draining' | 'maintenance') => {
+    const row = (host: string, phase: 'pool' | 'draining' | 'maintenance'): ActorLike => {
       const e = maintStateEvent(host, { phase, defers: 0 }, at);
-      return { id: e.actor.id, kind: 'host', host, declaredState: 'live', state: 'live', reason: null, meta: e.actor.meta ?? {} };
+      return { id: e.actor.id, kind: 'host', host, declaredState: 'live', state: 'live', reason: null,
+        meta: { roles: ['gate'], registryHealth: 'ready', ...e.actor.meta } };
     };
-    const facts = resolveFacts({ actors: [row('msb1', 'draining'), row('minim5', 'pool'), row('mbp', 'maintenance')], policy: null });
-    expect(hostsFor('pregate', { facts, capacity: null,
-      probe: host => ({ host, reachable: true, load1: 0, ncpu: 1, diskFreeMb: Number.MAX_SAFE_INTEGER }),
-    })).toEqual(['minim5', 'minih']);
-    expect(row('minim5', 'pool').meta.health).toBeUndefined();
+    const route = (phases: ['pool' | 'draining' | 'maintenance', 'pool' | 'draining' | 'maintenance', 'pool' | 'draining' | 'maintenance']) => {
+      const facts = resolveFacts({ ledger: null, actors: [row('host-a', phases[0]), row('host-b', phases[1]), row('host-c', phases[2])], policy: null });
+      return hostsFor('pregate', { facts, capacity: null,
+        probe: host => ({ host, reachable: true, load1: 0, ncpu: 1, diskFreeMb: Number.MAX_SAFE_INTEGER }),
+      });
+    };
+    expect(route(['draining', 'pool', 'maintenance'])).toEqual(['host-b']);
+    expect(route(['pool', 'pool', 'pool'])).toEqual(['host-a', 'host-b', 'host-c']);
+    expect(row('host-b', 'pool').meta.health).toBeUndefined();
     expect(inMaintenance({ maintenance: { phase: 'pool' } })).toBe(false);
     expect(maintStateOf({ maintenance: 'junk' })).toEqual(POOL);
   });

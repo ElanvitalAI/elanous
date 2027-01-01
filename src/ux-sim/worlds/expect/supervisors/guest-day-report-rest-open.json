@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-DAY-REPORT-REST-OPEN": {
+      "expect": "green",
+      "reason": "Partial evidence: completed, failed and device-door refusal counts survive erasure; waiting and internet outage durations and exhaustive privacy proof remain open.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

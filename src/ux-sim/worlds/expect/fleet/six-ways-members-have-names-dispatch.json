@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-MEMBERS-HAVE-NAMES-DISPATCH": {
+      "expect": "green",
+      "greenSince": "2026-12-29 SIX-WAYS-MEMBERS-HAVE-NAMES",
+      "reason": "Each attempt identifies its document participant."
+    }
+  }
+}

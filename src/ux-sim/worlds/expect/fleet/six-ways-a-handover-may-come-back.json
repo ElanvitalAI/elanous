@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"fleet/SIX-WAYS-A-HANDOVER-MAY-COME-BACK":{"expect":"green","reason":"A handover can return when there is new work and stops on a repeated open part.","greenSince":"2026-12-29"}}}

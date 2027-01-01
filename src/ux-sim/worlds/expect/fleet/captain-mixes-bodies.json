@@ -3,8 +3,8 @@
   "entries": {
     "fleet/CAPTAIN-MIXES-BODIES": {
       "expect": "green",
-      "reason": "Mixed-body coordinator runs capable parts side by side, resumes saved work with a recorded tool handoff, and completes around a globally refused body kind.",
-      "greenSince": "2026-12-26"
+      "reason": "CAPTAIN-MIXES-BODIES: a piece whose light body ended without a result goes on with a heavier one from what was saved, and the reason stands in the book.",
+      "greenSince": "2026-12-28T13:10:00.000Z"
     }
   }
 }

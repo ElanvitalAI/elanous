@@ -1,10 +1,13 @@
 import { describe, expect, spyOn, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createAppDbBackupService } from './app-db-backup.js';
+import type { ObjectStore } from '../../storage/object-store.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseAppManifest } from './app-contract.js';
 import { createAppDatabase } from './app-db.js';
+import * as appRestore from './app-restore.js';
 import { NexusEventBus } from '../api/event-bus.js';
 
 const LEGACY_SQL_NOW = ['CURRENT', '_TIMESTAMP'].join('');
@@ -99,6 +102,109 @@ ${extended ? '      description: { type: text }\n' : ''}${timestamp ? '      cre
   if (!parsed.ok) throw new Error(JSON.stringify(parsed.errors));
   return parsed.manifest;
 }
+
+test('unreadable uploaded snapshot is not published and preserves the previous backup', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'app-db-verified-'));
+  const path = join(directory, 'data.sqlite');
+  const db = new Database(path);
+  db.exec('PRAGMA journal_mode=WAL; CREATE TABLE notes (id INTEGER); INSERT INTO notes VALUES (1)');
+  const objects = new Map<string, string>();
+  let corrupt = false;
+  let visibleDuringVerification: string[] = [];
+  let diskFull = false;
+  let diskFullOnRead = false;
+  let diskFullOnHead = false;
+  const store: ObjectStore = {
+    provider: 's3',
+    put(key, body) {
+      if (diskFull || (diskFullOnHead && key.endsWith('/current.json'))) {
+        throw new Error('ENOSPC: no space left on device');
+      }
+      objects.set(key, String(body));
+    },
+    get(key, destination) {
+      if (diskFullOnRead) throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
+      const body = objects.get(key);
+      if (body === undefined) throw new Error('missing object');
+      if (corrupt && key.includes('/snapshot/')) visibleDuringVerification = [...objects.keys()].filter(name => name.startsWith('apps/notes/db-backups/snapshot/')).sort();
+      writeFileSync(destination, corrupt && key.includes('/snapshot/') ? 'broken' : body);
+    },
+    head(key) { return { exists: objects.has(key) }; },
+    list(prefix) { return [...objects.keys()].filter(key => key.startsWith(prefix)); },
+    delete(key) { objects.delete(key); },
+    publicUrl() { return null; },
+  };
+  const backup = createAppDbBackupService({ appSlug: 'notes', databasePath: path, database: db, store, key: new Uint8Array(32).fill(1), schedule: false });
+  try {
+    backup.initialize();
+    expect(backup.status().state).toBe('healthy');
+    const head = objects.get('apps/notes/db-backups/current.json');
+    const before = [...objects.keys()].sort();
+    db.exec('INSERT INTO notes VALUES (2)');
+    diskFull = true;
+    expect(backup.createSnapshot()).toBe(false);
+    expect(backup.status().lastError).toContain('ENOSPC');
+    expect(objects.get('apps/notes/db-backups/current.json')).toBe(head);
+    expect([...objects.keys()].sort()).toEqual(before);
+    diskFull = false;
+    expect(backup.captureWal()).toBe(true);
+    const headAfterWal = objects.get('apps/notes/db-backups/current.json');
+    const beforeCorruption = [...objects.keys()].sort();
+    diskFullOnRead = true;
+    expect(backup.createSnapshot()).toBe(false);
+    expect(backup.status().lastError).toContain('ENOSPC');
+    expect([...objects.keys()].sort()).toEqual(beforeCorruption);
+    diskFullOnRead = false;
+    corrupt = true;
+    expect(backup.createSnapshot()).toBe(false);
+    expect(visibleDuringVerification).toEqual(beforeCorruption.filter(name => name.startsWith('apps/notes/db-backups/snapshot/')));
+    expect(objects.get('apps/notes/db-backups/current.json')).toBe(headAfterWal);
+    expect([...objects.keys()].sort()).toEqual(beforeCorruption);
+    corrupt = false;
+    diskFullOnHead = true;
+    expect(backup.createSnapshot()).toBe(false);
+    expect(objects.get('apps/notes/db-backups/current.json')).toBe(headAfterWal);
+    diskFullOnHead = false;
+    expect(backup.restoreTo(join(directory, 'restored.sqlite')).rowsVerified).toBe(2);
+  } finally {
+    backup.close(); db.close(); rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('new database stays available after snapshot verification fails before head publication', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'app-db-initial-verification-'));
+  const objects = new Map<string, string>();
+  let failRead = true;
+  const store: ObjectStore = {
+    provider: 's3',
+    put(key, body) { objects.set(key, String(body)); },
+    get(key, destination) {
+      if (failRead) throw new Error('verification read failed');
+      const body = objects.get(key);
+      if (body === undefined) throw new Error('missing object');
+      writeFileSync(destination, body);
+    },
+    head(key) { return { exists: objects.has(key) }; },
+    list(prefix) { return [...objects.keys()].filter(key => key.startsWith(prefix)); },
+    delete(key) { objects.delete(key); },
+    publicUrl() { return null; },
+  };
+  const options = { directory, backup: { store, key: new Uint8Array(32).fill(1), schedule: false } };
+  const first = createAppDatabase([manifest('initial-read')], options);
+  try {
+    expect(first.backupStatus?.('initial-read')?.state).toBe('unhealthy');
+    expect(objects.has('apps/initial-read/db-backups/current.json')).toBe(false);
+    first.rpc('initial-read', 'add', { id: '1', title: 'kept locally' }, 'owner');
+    expect(first.rpc('initial-read', 'list', {}, 'owner')).toEqual([{ id: '1', title: 'kept locally' }]);
+  } finally { first.close(); }
+  failRead = false;
+  const restarted = createAppDatabase([manifest('initial-read')], options);
+  try {
+    expect(restarted.rpc('initial-read', 'list', {}, 'owner')).toEqual([{ id: '1', title: 'kept locally' }]);
+    expect(restarted.backupStatus?.('initial-read')?.state).toBe('healthy');
+    expect(restarted.restoreBackup?.('initial-read', join(directory, 'restored.sqlite')).rowsVerified).toBe(1);
+  } finally { restarted.close(); rmSync(directory, { recursive: true, force: true }); }
+});
 
 describe('NEXUS-APP-DB-S1', () => {
   test('publishes committed CRUD rows, preserves SQLite FAIL partial writes, and observes BLOB and REPLACE changes', () => {
@@ -905,6 +1011,65 @@ rpc:
         finally { verify.close(); }
       } finally { rmSync(directory, { recursive: true, force: true }); }
     }
+  });
+
+  test('restores a selected app database and keeps the pre-restore rows as another copy', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'app-restore-'));
+    const currentPath = join(directory, 'current.sqlite');
+    const selectedPath = join(directory, 'copies', 'selected.sqlite');
+    const preservedPath = join(directory, 'copies', 'before-restore.sqlite');
+    const seed = new Database(currentPath);
+    try {
+      seed.exec('CREATE TABLE bookings (id TEXT PRIMARY KEY);');
+      for (const id of ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']) seed.query('INSERT INTO bookings (id) VALUES (?)').run(id);
+    } finally { seed.close(); }
+    try {
+      expect(typeof appRestore.createAppDatabaseCopy).toBe('function');
+      expect(typeof appRestore.restoreSelectedAppDatabase).toBe('function');
+      expect(appRestore.createAppDatabaseCopy(currentPath, selectedPath)).toEqual({ path: selectedPath, rowsVerified: 10 });
+      const changed = new Database(currentPath);
+      try {
+        for (const id of ['11', '12', '13', '14', '15']) changed.query('INSERT INTO bookings (id) VALUES (?)').run(id);
+      } finally { changed.close(); }
+      expect(appRestore.restoreSelectedAppDatabase(currentPath, selectedPath, preservedPath)).toEqual({
+        path: currentPath,
+        restoredPath: currentPath,
+        preservedPath,
+        rowsVerified: 10,
+      });
+      const restored = new Database(currentPath);
+      const preserved = new Database(preservedPath);
+      try {
+        expect(restored.query('SELECT id FROM bookings ORDER BY id').all()).toEqual([
+          { id: '1' }, { id: '10' }, { id: '2' }, { id: '3' }, { id: '4' },
+          { id: '5' }, { id: '6' }, { id: '7' }, { id: '8' }, { id: '9' },
+        ]);
+        expect(preserved.query('SELECT id FROM bookings ORDER BY id').all()).toEqual([
+          { id: '1' }, { id: '10' }, { id: '11' }, { id: '12' }, { id: '13' },
+          { id: '14' }, { id: '15' }, { id: '2' }, { id: '3' }, { id: '4' },
+          { id: '5' }, { id: '6' }, { id: '7' }, { id: '8' }, { id: '9' },
+        ]);
+      } finally { restored.close(); preserved.close(); }
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  });
+
+  test('does not restore when the preserve copy cannot be created', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'app-restore-fail-'));
+    const currentPath = join(directory, 'current.sqlite');
+    const selectedPath = join(directory, 'selected.sqlite');
+    const blockedParent = join(directory, 'blocked');
+    const blockedPath = join(blockedParent, 'before-restore.sqlite');
+    const current = new Database(currentPath);
+    try { current.exec("CREATE TABLE bookings (id TEXT PRIMARY KEY); INSERT INTO bookings VALUES ('current')"); }
+    finally { current.close(); }
+    try {
+      appRestore.createAppDatabaseCopy(currentPath, selectedPath);
+      writeFileSync(blockedParent, 'not a directory');
+      expect(() => appRestore.restoreSelectedAppDatabase(currentPath, selectedPath, blockedPath)).toThrow();
+      const unchanged = new Database(currentPath);
+      try { expect(unchanged.query('SELECT id FROM bookings').all()).toEqual([{ id: 'current' }]); }
+      finally { unchanged.close(); }
+    } finally { rmSync(directory, { recursive: true, force: true }); }
   });
 
   test('closes a database when SQLite PRAGMA setup fails', () => {

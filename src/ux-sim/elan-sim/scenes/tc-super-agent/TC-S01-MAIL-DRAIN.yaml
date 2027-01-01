@@ -12,12 +12,12 @@ ticks:
   - mail:
       - { id: 11, from: LAND-GRAPH, kind: request, body: "[land-graph incident] pr-46512-tsc #46512@3f1c2a9b0d11 changed-tsc=1 — finisher pregate 필요" }
       - { id: 12, from: GRAPH-TRIGGER, kind: request, body: "[graph-trigger exception] judge-butler window 2026-12-16T16:40:00.000Z (live) failed 2/2 attempts: graph run failed: no-reason" }
-      - { id: 13, from: BRD, kind: request, body: "ready→claim 경로의 기술적 차단 요인을 확인해 칸으로 고쳐 주세요" }
+      - { id: 13, from: BRD, kind: request, body: "ready→claim 경로의 기술적 차단 요인을 확인해 칸으로 고쳐 주세요", refs: ["incident:landing-audit-door:pregate-head:review-must-open"] }
   - mail:
       - { id: 14, from: JUDGE-BUTLER, kind: request, body: "SECRET-CLOUD-BACKUP: 조직 봉투 저장 증거 부족 — sim L2 ④ 미충족" }
       - { id: 15, from: RUN-DOCTOR, kind: request, body: "[run-doctor] HAND-07 stalled 42m · same signature x2 → 칸 판정 필요" }
       - { id: 16, from: GUARDIAN, kind: request, body: "[HQ CPU] other: 10706 CPU-s/h > 3600 CPU-s/h" }
-      - { id: 17, from: UX, kind: request, body: "데스크톱 채팅 위젯 렌더 계약이 TC 쪽 kit 에서 깨집니다 — 코드 칸 요청" }
+      - { id: 17, from: UX, kind: request, body: "데스크톱 채팅 위젯 렌더 계약이 TC 쪽 kit 에서 깨집니다 — 코드 칸 요청", refs: ["incident:landing-audit-door:pregate-head:review-must-open"] }
 expect:
   - { kind: acted, row: fleet-goal, to: DSP, count: 2 }   # 사람·조율자 요청(BRD · UX)만 — 기계 경보 5 는 사건 레인(칸 0)
   - { tick: 1, kind: mail, to: BRD, count: 1 }

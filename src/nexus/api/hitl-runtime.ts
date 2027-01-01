@@ -22,7 +22,7 @@
 // `RunNexusHandle.hitlPending` so future channel-bus consumers can
 // reach it without having to hunt for the singleton.
 
-import type { AskUserQuestionResult } from '../../ask-user-question/types.js';
+import { readTicked, type AskUserQuestionResult } from '../../ask-user-question/types.js';
 
 export type HitlPendingAnswer = boolean | AskUserQuestionResult;
 
@@ -41,6 +41,8 @@ export interface HitlPendingCallbacks {
    *  only settle boolean awaiters; structured answers only settle
    *  question awaiters. */
   resolveAnswer(requestId: string, answer: HitlPendingAnswer): boolean;
+  /** This question is over: its awaiter gets `null`, and a late answer finds nothing (404). */
+  forget(requestId: string): void;
   /** Drop every pending request (resolve with `null`). Called on
    *  NEXUS shutdown so awaiters unblock cleanly. */
   shutdown(): void;
@@ -82,6 +84,8 @@ export function coerceHitlCallbackAnswer(raw: unknown): HitlPendingAnswer | unde
   if (isStructuredHitlAnswer(raw)) {
     const result: AskUserQuestionResult = { answers: raw.answers };
     if (raw.otherText !== undefined) result.otherText = raw.otherText;
+    const ticked = readTicked(raw.ticked);
+    if (ticked) result.ticked = ticked;
     if (raw.cancelled === true) result.cancelled = true;
     if (raw.answeredBy === 'human' || raw.answeredBy === 'agent') result.answeredBy = raw.answeredBy;
     return result;
@@ -147,6 +151,7 @@ export function createHitlPendingCallbacks(
       }
       return fired;
     },
+    forget(requestId) { clear(requestId, null); },
     shutdown() {
       for (const id of [...pending.keys()]) clear(id, null);
     },

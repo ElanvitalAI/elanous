@@ -109,14 +109,27 @@ export function requireOpenConductorRepair(pr: number, view: (pr: number) => { s
   return target.head;
 }
 
-export function reviveConductorGoal(id: string, by: string): void {
-  const { liveDeps, reviveCardedGoal } = require('../kit/fleet-conductor/graph-nodes.js') as typeof import('../kit/fleet-conductor/graph-nodes.js');
+/** The build a revived goal waits for: the oldest installed one that holds the named commit. */
+export function buildForFix(fix: string, stateRoot: string, holds: (fix: string, build: string) => boolean): string {
+  if (!/^[0-9a-f]{40}$/iu.test(fix)) throw new Error('--needs takes the full 40-character commit that holds the fix');
+  const { oldestBuildWith, versionState } = require('../worker/fleet-placement-version.js') as typeof import('../worker/fleet-placement-version.js');
+  const installs = versionState(stateRoot).installs ?? [];
+  const build = oldestBuildWith(installs, sha => holds(fix, sha));
+  if (!build) throw new Error(installs.length ? `no installed build holds ${fix.slice(0, 12)} yet (the last one is ${installs[0]!.slice(0, 12)})` : 'HQ has no record of an installed build');
+  return build;
+}
+
+export function reviveConductorGoal(id: string, by: string, fix?: string): Promise<void> {
+  const { liveDeps, reviveCardedGoalInTurn } = require('../kit/fleet-conductor/graph-nodes.js') as typeof import('../kit/fleet-conductor/graph-nodes.js');
   const { effectiveStateRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
   const stateRoot = effectiveStateRoot();
   const { assertMsgPostLedgerWriteAllowed } = require('../msg/ledger-write-hq-guard.js') as typeof import('../msg/ledger-write-hq-guard.js');
   assertMsgPostLedgerWriteAllowed({ ledgerRoot: stateRoot });
   const deps = liveDeps({ input: { vars: { stateRoot } } });
-  reviveCardedGoal(deps, id, by, pr => requireOpenConductorRepair(pr, deps.ports.prView));
+  const { spawnSync } = require('node:child_process') as typeof import('node:child_process');
+  const needs = fix === undefined ? undefined : buildForFix(fix, stateRoot, (a, b) =>
+    spawnSync('git', ['merge-base', '--is-ancestor', a, b], { cwd: deps.policy.ship.cwd, stdio: 'ignore', timeout: 20_000 }).status === 0); // wait-reason: one local git read
+  return reviveCardedGoalInTurn(deps, id, by, pr => requireOpenConductorRepair(pr, deps.ports.prView), 90_000, needs); // not-policy: longer than any one step of a round held the ledger on 12-30 (67 s)
 }
 
 /** `eln autopilot goal repair` on the live conductor ledger. Waits for its turn between two nodes of a running conductor. */

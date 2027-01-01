@@ -28,7 +28,7 @@ test('host path <kind> --json · --absolute · unknown kind refused', async () =
   const p = new Command().exitOverride();
   registerHostDoor(p, { write: (s) => out.push(s), home: '/sim-home' });
   await p.parseAsync(['node', 'eln', 'host', 'path', 'evidence', '--owner', 'HAND-11', '--id', 'pr1', '--json']);
-  expect(JSON.parse(out[0]!)).toEqual({ kind: 'evidence', owner: 'HAND-11', id: 'pr1', path: '~/elanous/evidence/HAND-11/pr1', source: 'layout' });
+  expect(JSON.parse(out[0]!)).toEqual({ kind: 'evidence', owner: 'HAND-11', id: 'pr1', path: '~/elanous/work/HAND-11/out/pr1', source: 'layout' });
   await p.parseAsync(['node', 'eln', 'host', 'path', 'repo', '--absolute']);
   expect(out[1]).toBe('/sim-home/fleet-repo');
   const before = process.exitCode;

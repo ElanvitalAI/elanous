@@ -1,28 +1,32 @@
-graph_id: hand-reap
-version: 1
-entry_node: detect
-terminal_nodes: [done, failed]
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: hand-reap
+  version: 1.0.0
+  layer: flow
+  purpose: Migrated from old form
+cap: L3
+entry: detect
+terminal: [ done, failed ]
 nodes:
-  - { node_id: detect, kind: agent, recipe: 'handler:detect', max_visits: 1 }
-  - node_id: decide
-    kind: decision
-    recipe: none
+  - { id: detect, type: agent, recipe: 'handler:detect', max_visits: 1 }
+  - id: decide
+    type: decision
     max_visits: 1
     decision:
       mode: rule
-      choices: [probe, reap, wait]
+      choices: [ probe, reap, wait ]
       rules:
         - { when: 'outcome == probe', choice: probe, rationale: First observation }
         - { when: 'outcome == reap', choice: reap, rationale: Recovery expired }
       default_choice: wait
-  - { node_id: recover, kind: agent, recipe: 'handler:nudge', max_visits: 1 }
-  - { node_id: harvest, kind: subgraph, call: hand-harvest@1, input: { ask: "$input.seat", context: "$input", prior: "$input" }, recipe: none, max_visits: 1, budget: { inner_steps: 3 }, contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] } }
-  - { node_id: verify, kind: gate, recipe: 'handler:verify', max_visits: 1 }
-  - { node_id: release, kind: agent, recipe: 'handler:release', max_visits: 1 }
-  - { node_id: close, kind: agent, recipe: 'handler:close', max_visits: 1 }
-  - { node_id: autopsy, kind: agent, recipe: 'handler:autopsy', max_visits: 1 }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
-  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+  - { id: recover, type: agent, recipe: 'handler:nudge', max_visits: 1 }
+  - { id: harvest, type: subgraph, call: hand-harvest@1, with: { ask: "$input.seat", context: "$input", prior: "$input" }, max_visits: 1, budget: { inner_steps: 3 }, contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ result, evidence ] } }
+  - { id: verify, type: gate, recipe: 'handler:verify', max_visits: 1 }
+  - { id: release, type: agent, recipe: 'handler:release', max_visits: 1 }
+  - { id: close, type: agent, recipe: 'handler:close', max_visits: 1 }
+  - { id: autopsy, type: agent, recipe: 'handler:autopsy', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: detect, on: outcome, map: { probe: decide, reap: decide, wait: decide, resume: close } }
   - { from: decide, on: outcome, map: { probe: recover, reap: harvest, wait: done } }

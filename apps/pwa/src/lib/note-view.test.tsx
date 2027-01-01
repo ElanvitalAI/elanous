@@ -1,11 +1,11 @@
-// DESKTOP-NOTE-MARKDOWN-PREVIEW — an Obsidian-style note goes through the ONE renderer (VaultMarkdown) the way the
+// DESKTOP-NOTE-MARKDOWN-PREVIEW — an Obsidian-style note goes through the ONE renderer (MarkdownView) the way the
 // note view feeds it (noteBodyForView + noteImageSrc): headings and tables are elements, no literal «#», frontmatter is
 // hidden, ```mermaid is a diagram, [[links]] are links, ![[pictures]] load from the note's folder. Expected values are
 // literals (independent of the product code).
 
 import { describe, expect, test } from 'bun:test';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { VaultMarkdown } from '@/components/vault/VaultMarkdown';
+import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { isExternalSrc, noteBodyForView, noteImageSrc, noteViewTarget, obsidianEmbedsToMarkdown } from './note-view';
 
 const PICS = ['png', 'jpg', 'svg'];
@@ -72,7 +72,7 @@ describe('note view — Obsidian embeds made plain', () => {
 
 describe('note view — the scene: an Obsidian note renders as HTML, not raw text', () => {
   const html = renderToStaticMarkup(
-    <VaultMarkdown markdown={noteBodyForView(OBSIDIAN_NOTE, PICS)} imageSrc={(src) => noteImageSrc('/proj', 'Notes/Launch plan.md', src)} />,
+    <MarkdownView markdown={noteBodyForView(OBSIDIAN_NOTE, PICS)} imageSrc={(src) => noteImageSrc('/proj', 'Notes/Launch plan.md', src)} />,
   );
 
   test('headings and a table are elements; no literal «#» or table pipes; frontmatter hidden', () => {

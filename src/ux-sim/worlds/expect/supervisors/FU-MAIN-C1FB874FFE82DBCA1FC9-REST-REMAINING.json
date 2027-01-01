@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-C1FB874FFE82DBCA1FC9-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-C1FB874FFE82DBCA1FC9-REST-REMAINING",
+      "reason": "Loop launches preserve their environment without making workspace folders; duplicate condition answers are not proof."
+    }
+  }
+}

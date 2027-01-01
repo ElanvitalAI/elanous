@@ -4,7 +4,7 @@
 // go through writeUserConfigPatch (which round-trips: load → patch → write).
 // File is created lazily on first write — boot tolerates missing file.
 
-import fs, { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, mkdirSync, rmSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import {
   USER_CONFIG_VERSION,
@@ -12,25 +12,19 @@ import {
 } from './types.js';
 import { userConfigPath } from './paths.js';
 import { withFileLockSync } from '../../storage/file-lock.js';
+import { jsonObject, readKept, writeKept } from '../../storage/sync-file.js';
 import { guardConfigWrite } from '../../kit/config-overwrite-guard/index.js';
 
 function defaultUserConfig(): UserConfig {
   return { version: USER_CONFIG_VERSION, global: {}, tabs: {} };
 }
 
-function loadUserConfig(path: string, strict = false): UserConfig {
-  let raw: string;
-  try {
-    raw = readFileSync(path, 'utf-8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return defaultUserConfig();
-    throw error;
-  }
-
-  const parsed = JSON.parse(raw) as Partial<UserConfig> | null;
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('NEXUS user config must be a JSON object');
-  }
+function loadUserConfig(path: string, strict = false, itself = false): UserConfig {
+  const read = readKept(path, jsonObject);
+  if (read === 'missing') return defaultUserConfig();
+  // `itself`: a switch that stops something must not be answered from an earlier text.
+  if (read === 'unreadable' || (itself && read.from === 'kept')) throw new Error('NEXUS user config must be a JSON object');
+  const parsed = read.value as Partial<UserConfig>;
   if (parsed.version !== undefined && parsed.version !== USER_CONFIG_VERSION) {
     throw new Error('Unsupported NEXUS user config version');
   }
@@ -50,7 +44,7 @@ function loadUserConfig(path: string, strict = false): UserConfig {
 
 export function readUserConfig(options?: { strict?: boolean }): UserConfig {
   try {
-    return loadUserConfig(userConfigPath(), options?.strict);
+    return loadUserConfig(userConfigPath(), options?.strict, options?.strict);
   } catch (error) {
     if (options?.strict) throw error;
     return defaultUserConfig();
@@ -110,17 +104,9 @@ function persist(path: string, cfg: UserConfig, publish?: () => void): void {
   guardConfigWrite(path, text, { what: 'write the NEXUS user config' });
   // Atomic (tmp → rename): an in-place write let a concurrent reader see a truncated file, parse-fail to defaults,
   // and save those defaults back — the shape of the 253-byte wipe.
-  const tmp = `${path}.tmp-${process.pid}`;
-  // Stage the guarded config before publishing a seat or project. A rejected
+  // The guarded config is staged before a seat or project is published. A rejected
   // config must not leave a new record behind, nor a failed record advance it.
-  try {
-    writeFileSync(tmp, text, { mode: 0o600 });
-    publish?.();
-    fs.renameSync(tmp, path);
-  } catch (error) {
-    rmSync(tmp, { force: true });
-    throw error;
-  }
+  writeKept(path, text, jsonObject, { mode: 0o600, staged: publish });
   try { chmodSync(path, 0o600); } catch { /* best-effort */ }
 }
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MISSION-RUN-ONE-PER-GOAL-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A duplicate goal is refused with its active mission id; another goal starts and the first goal reopens after completion."
+    }
+  }
+}

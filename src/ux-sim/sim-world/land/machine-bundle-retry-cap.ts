@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { machineDoors } from '../../../land-graph/machine-live.js';
 import { adapterJournal } from '../../../land-graph/machine-adapter-retry.js';
 import { policy } from '../../../land-graph/machine-bundles.js';
-import { measureWindows, runnerJournal } from '../../../land-graph/win-receipt-runner.js';
+import { measureWindows, runnerJournal, runnerPolicy } from '../../../land-graph/win-receipt-runner.js';
 import type { SimWorldScenario } from '../types.js';
 import { exerciseBundleVm } from './machine-bundle-vm-evidence.js';
 
@@ -49,10 +49,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.deepEqual(mac.map(item => Boolean(adapterRows.find(r => r.key === item.key && r.attempt === 3 && r.reason === 'no-result')?.handoff)), [true, true, true]);
     assert(adapterRows.some(r => r.reason === 'cooldown') && adapterRows.some(r => r.reason === 'attempt-cap'));
     const windows = items.map(item => ({ ...item, key: `windows-adapter/${item.number}/${head}` }));
-    await measure('windows', windows);
-    await measure('windows', windows);
+    // A Windows check goes to the program only where a Windows machine is.
+    const measureWin = machineDoors({ ...options, hosts: () => [{ host: 'win-sim', tags: [runnerPolicy().host_tag, 'role:' + runnerPolicy().host_role], roles: [], hq: false, paid: false, paidApproved: false, health: 'healthy' }] } as unknown as typeof options).measure;
+    await measureWin('windows', windows);
+    await measureWin('windows', windows);
     assert.equal(readFileSync(count, 'utf8').trim().split('\n').length, 12);
-    for (let i = 0; i < 4; i++) { clock += 300_000; await measure('windows', windows); }
+    for (let i = 0; i < 4; i++) { clock += 300_000; await measureWin('windows', windows); }
     assert.equal(readFileSync(count, 'utf8').trim().split('\n').length, 18);
     const allRows = readFileSync(adapterJournal(ctx.universeRoot), 'utf8').trim().split('\n').map(line => JSON.parse(line));
     assert.deepEqual(windows.map(item => allRows.filter(r => r.key === item.key && r.reason === 'no-result').map(r => r.attempt)), [[1, 2, 3], [1, 2, 3], [1, 2, 3]]);

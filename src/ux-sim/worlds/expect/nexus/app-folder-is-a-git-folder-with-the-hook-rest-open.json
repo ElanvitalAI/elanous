@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APP-FOLDER-IS-A-GIT-FOLDER-WITH-THE-HOOK-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Nexus uses the real build execution and app_create path to run a simulator test, materialize a new app, and refuse an existing folder without changing its sentinel."
+    }
+  }
+}

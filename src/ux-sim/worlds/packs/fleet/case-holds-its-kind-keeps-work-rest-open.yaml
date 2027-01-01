@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: CASE-HOLDS-ITS-KIND-KEEPS-WORK-REST-OPEN
+    module: src/ux-sim/sim-world/fleet/case-holds-its-kind-keeps-work-rest-open.ts

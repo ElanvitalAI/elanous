@@ -66,7 +66,7 @@ test('expired runner holds its attempt until exit, then permits reassignment', a
   const { job } = submit(store, kinds, ask, T0);
   const child = Bun.spawn([process.execPath, '-e', 'setInterval(() => {}, 1000)']);
   try {
-    store.write({ ...job, status: 'running', runner: { host: hostname(), pid: child.pid } });
+    store.write({ ...job, status: 'running', host: hostname(), runner: { host: hostname(), pid: child.pid } });
     await tick(90);
     expect(submit(store, kinds, ask, at(90).getTime()).job.status).toBe('running');
   } finally { child.kill(); await child.exited; }

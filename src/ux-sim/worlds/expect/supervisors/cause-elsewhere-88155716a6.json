@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-88155716A6": {
+      "expect": "green",
+      "reason": "CAUSE-ELSEWHERE-88155716A6: ops-value-reach ratchet accepts 43 registered land-train values while still enforcing headquarters reach.",
+      "greenSince": "CAUSE-ELSEWHERE-88155716A6"
+    },
+    "supervisors/GOAL-LAND-REPAIR-64866-PROOF": {
+      "expect": "green",
+      "reason": "The real ratchet and the main proof-only rule accept the ratchet repair with an explained tests-only body.",
+      "greenSince": "LAND-REPAIR-64866"
+    }
+  }
+}

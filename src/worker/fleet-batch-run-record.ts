@@ -14,12 +14,15 @@
 //          판단 근거 = the dispatch answer (finished · lost) and the host that answered it ·
 //          수복과 인계 = the row's runId links the batch output (`[remote-batch-run]` line · --json runId) to the ledger.
 import { debug } from '../debug/log.js';
+import { randomUUID } from 'node:crypto';
 import { createRemoteBatchRunRecord, type RemoteBatchRunRecord } from '../harness/remote-batch-run-record.js';
 import { appendRunLedgerEntry, runLedgerDir } from '../self-implement/run-ledger.js';
 import type { BatchGoal, BatchRemoteDispatch } from './fleet-batch.js';
 import type { FleetHqIdentity } from './fleet-hq.js';
 
 export interface FleetBatchRemoteRunRecord extends RemoteBatchRunRecord {
+  /** Present on new attempt records; older ledger rows predate this field. */
+  readonly lease?: string;
   readonly goalId: string;
   readonly state: 'finished' | 'lost';
   readonly path: 'fleet-batch';
@@ -38,12 +41,12 @@ export interface FleetBatchRunRecordOptions {
 
 /** Wrap a remote dispatch so each finished or lost run leaves one remote-batch-run row. Recording never fails the batch. */
 export function withRemoteBatchRunRecord(remote: BatchRemoteDispatch, opts: FleetBatchRunRecordOptions): BatchRemoteDispatch {
-  const record = (host: string, goal: BatchGoal, state: FleetBatchRemoteRunRecord['state']): void => {
+  const record = (host: string, goal: BatchGoal, state: FleetBatchRemoteRunRecord['state'], lease: string): void => {
     const goalId = goal.id ?? '';
     try {
       const row: FleetBatchRemoteRunRecord = {
         ...createRemoteBatchRunRecord({ runId: opts.runId, originHost: opts.originHost, executionHost: host }),
-        goalId, state, path: 'fleet-batch',
+        goalId, state, lease, path: 'fleet-batch',
       };
       appendRunLedgerEntry({ runId: opts.runId, event: 'remote-batch-run', data: { ...row } }, opts.ledgerDir ?? runLedgerDir());
       opts.onRecord?.(row);
@@ -59,15 +62,16 @@ export function withRemoteBatchRunRecord(remote: BatchRemoteDispatch, opts: Flee
     shipsSpot: remote.shipsSpot,
     leaseMs: remote.leaseMs,
     ready: (host, signal) => remote.ready(host, signal),
-    async run(host, goal, signal, renewClaim) {
+    async run(host, goal, signal, renewClaim, onActivity, attemptLease) {
+      const lease = attemptLease?.trim() || randomUUID();
       let answer: Awaited<ReturnType<BatchRemoteDispatch['run']>>;
       try {
-        answer = await remote.run(host, goal, signal, renewClaim);
+        answer = await remote.run(host, goal, signal, renewClaim, onActivity, lease);
       } catch (error) {
-        record(host, goal, 'lost');
+        record(host, goal, 'lost', lease);
         throw error;
       }
-      record(host, goal, answer.state);
+      record(host, goal, answer.state, lease);
       return answer;
     },
   };

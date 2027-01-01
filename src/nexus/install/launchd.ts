@@ -27,6 +27,7 @@ import { dirname, join as joinPath } from 'node:path';
 import { nexusLogsDir } from '../paths.js';
 import { runCli as defaultRunCli, type RunCli } from '../config/secrets/cli-helper.js';
 import { debug } from '../../debug/log.js';
+import { refuseRealUserService } from '../../instance/real-user-service.js';
 import { PROVIDER_ENV_SPEC, summarizeAuxiliaryAiEnv, type AuxiliaryAiEnvVar } from '../../setup/llm-env-detect.js';
 import { elanousBinDir, elanousHomeDir, elanousStateDir } from '../../instance/cli-bin.js';
 import { stateDirSourceForChild } from '../../agent/identity-env.js';
@@ -35,6 +36,7 @@ import { startupBun } from './own-bun.js';
 import { launchdTimeoutArguments } from '../../auth/launchd.js';
 import { holdService } from '../../process/service-hold.js';
 import { getElanousConfigDir } from '../../elanous-config-dir.js';
+import { loadNexusPortPolicy, type NexusPortPolicy } from '../universe-ports.js';
 
 export const LAUNCHD_LABEL = 'com.elanous.nexus';
 export const LAUNCHD_DEFAULT_THROTTLE_SECONDS = 10;
@@ -159,6 +161,12 @@ export interface LaunchdOpts {
   askReplaceOtherHome?: (conflict: OtherHomeServiceConflict) => Promise<boolean>;
   /** Optional sink to record why a headless installation stopped. */
   recordReason?: (reason: string) => void;
+  /** Override the Nexus port in generated ProgramArguments (defaults to nexus-ports.yaml production.nexus). */
+  port?: number;
+  /** Override the nexus-ports.yaml path (tests / sim worlds). */
+  policyPath?: string;
+  /** Override the failure-inbox state root used when recording plist drift incidents. */
+  failureInboxRoot?: string;
 }
 
 export function resolveLaunchdEnvironment(opts: LaunchdOpts = {}): LaunchdEnvironment {
@@ -167,7 +175,8 @@ export function resolveLaunchdEnvironment(opts: LaunchdOpts = {}): LaunchdEnviro
   const label = opts.label ?? LAUNCHD_LABEL;
   const plistDir = opts.plistDir ?? joinPath(homedir(), 'Library', 'LaunchAgents');
   const plistPath = joinPath(plistDir, `${label}.plist`);
-  const command = opts.command ?? defaultCommand();
+  const port = opts.command ? undefined : (opts.port ?? loadNexusPortPolicy(opts.policyPath).production.nexus);
+  const command = opts.command ?? nexusRunCommand(undefined, undefined, undefined, port);
   const workingDirectory = opts.workingDirectory ?? defaultServiceWorkingDirectory();
   const stdoutPath = opts.stdoutPath ?? joinPath(nexusLogsDir(), 'nexus-stdout.log');
   const stderrPath = opts.stderrPath ?? joinPath(nexusLogsDir(), 'nexus-stderr.log');
@@ -219,9 +228,12 @@ export function nexusRunCommand(
   execPath: string = startupBun(),
   script: string | undefined = process.argv[1],
   exists: (p: string) => boolean = existsSync,
+  port: number = loadNexusPortPolicy().production.nexus,
 ): string[] {
-  if (execPath && script) return [execPath, stableInstalledScriptPath(script, exists), 'nexus', 'run'];
-  return ['elanous', 'nexus', 'run']; // fallback (테스트/비정상 argv)
+  const base = execPath && script
+    ? [execPath, stableInstalledScriptPath(script, exists), 'nexus', 'run']
+    : ['elanous', 'nexus', 'run']; // fallback (테스트/비정상 argv)
+  return [...base, '--port', String(port)];
 }
 
 /** `…/versions/<판>/node_modules/elanous/<rest>` → `…/current/node_modules/elanous/<rest>` (current 가 있을 때만). */
@@ -331,6 +343,8 @@ export interface RunningLaunchdServiceInfo {
   elanousHome?: string;
   stateDir?: string;
   workingDirectory?: string;
+  /** The settings file of the running service was read. */
+  settingsRead?: boolean;
 }
 
 export interface OtherHomeServiceConflict {
@@ -346,7 +360,7 @@ export interface OtherHomeServiceConflict {
 export type InstallOutcome =
   | { outcome: 'installed'; plistPath: string; bootstrapped: boolean; env: LaunchdEnvironment; auxiliaryAiEnvNotice?: AuxiliaryAiEnvNotice; keyCache?: KeyCachePersistResult }
   | { outcome: 'skipped-other-home'; reason: string; headless: boolean; running: RunningLaunchdServiceInfo; targetHome: string; plistPath: string }
-  | { outcome: 'not-supported'; reason: string }
+  | { outcome: 'not-supported' | 'refused'; reason: string }
   | { outcome: 'error'; reason: string; plistPath?: string };
 
 function normalizeDirPath(p: string): string {
@@ -432,16 +446,16 @@ export async function inspectRunningLaunchdService(
   }
   const info = parseLaunchctlPrint(printResult.stdout || '');
   const readPlist = opts.readPlist ?? defaultReadPlist;
-  const configPath = info.plistPath ?? (existsSync(env.plistPath) ? env.plistPath : undefined);
-  if (configPath) {
-    const xml = readPlist(configPath);
-    if (xml) {
-      const parsed = parsePlistConfig(xml);
-      if (parsed.home && !info.home) info.home = parsed.home;
-      if (parsed.elanousHome && !info.elanousHome) info.elanousHome = parsed.elanousHome;
-      if (parsed.stateDir && !info.stateDir) info.stateDir = parsed.stateDir;
-      if (parsed.workingDirectory && !info.workingDirectory) info.workingDirectory = parsed.workingDirectory;
-    }
+  // Let the reader decide whether the fallback exists, including injected readers.
+  const configPath = info.plistPath ?? env.plistPath;
+  const xml = readPlist(configPath);
+  if (xml) {
+    info.settingsRead = /<plist[\s>]/.test(xml);
+    const parsed = parsePlistConfig(xml);
+    if (parsed.home && !info.home) info.home = parsed.home;
+    if (parsed.elanousHome && !info.elanousHome) info.elanousHome = parsed.elanousHome;
+    if (parsed.stateDir && !info.stateDir) info.stateDir = parsed.stateDir;
+    if (parsed.workingDirectory && !info.workingDirectory) info.workingDirectory = parsed.workingDirectory;
   }
   return info;
 }
@@ -497,13 +511,36 @@ async function defaultAskReplaceOtherHome(conflict: OtherHomeServiceConflict): P
   }
 }
 
+/** A caller that gives its own folder for the settings file and its own launchctl (or starts nothing) reaches nothing real. */
+function refusal(opts: LaunchdOpts): string | null {
+  if ((opts.plistDir || opts.writePlist) && (opts.runCli || opts.noStart)) return null;
+  const reason = refuseRealUserService({ command: 'launchctl' });
+  if (reason) {
+    opts.recordReason?.(reason);
+    debug.log('nexus.install.launchd.refused', LAUNCHD_LABEL, { reason });
+  }
+  return reason;
+}
+
 export async function installLaunchd(opts: LaunchdOpts = {}): Promise<InstallOutcome> {
   const env = resolveLaunchdEnvironment(opts);
   if (env.platform !== 'darwin') {
     return { outcome: 'not-supported', reason: `launchd install is macOS-only (current: ${env.platform})` };
   }
+  const refused = refusal(opts);
+  if (refused) return { outcome: 'refused', reason: refused };
   const serviceEnv = opts.env ?? defaultEnv();
   const running = await inspectRunningLaunchdService(env, opts);
+  // Not known whose it is: replacing it could stop the Elanous of another home. The person gets the two commands that settle it.
+  if (running.loaded && !running.home) {
+    const problem = running.settingsRead ? 'does not identify its home' : 'could not be read';
+    const reason = `Elanous is already running in the background on this Mac, but its settings file (${running.plistPath ?? env.plistPath}) ${problem}, so it is not clear whose it is. Nothing was changed.\n`
+      + `See what is running: launchctl print ${env.serviceTarget}\n`
+      + `If it is yours, stop it and install again: launchctl bootout ${env.serviceTarget} && elanous nexus install --launchd`;
+    opts.recordReason?.(reason);
+    if (debug.enabled) debug.log('nexus.install.launchd.owner-unread', env.plistPath, { running });
+    return { outcome: 'error', reason, plistPath: env.plistPath };
+  }
   const conflict = detectOtherHomeConflict(env.label, running, env.plistPath, serviceEnv);
   if (conflict) {
     const interactive = opts.isInteractive ?? (process.stdin.isTTY === true && process.stdout.isTTY === true);
@@ -599,7 +636,7 @@ export async function installLaunchd(opts: LaunchdOpts = {}): Promise<InstallOut
 
 export type UninstallOutcome =
   | { outcome: 'uninstalled'; plistPath: string; removedFile: boolean; bootedOut: boolean }
-  | { outcome: 'not-supported'; reason: string }
+  | { outcome: 'not-supported' | 'refused'; reason: string }
   | { outcome: 'not-installed'; plistPath: string }
   | { outcome: 'error'; reason: string; plistPath?: string };
 
@@ -608,6 +645,8 @@ export async function uninstallLaunchd(opts: LaunchdOpts = {}): Promise<Uninstal
   if (env.platform !== 'darwin') {
     return { outcome: 'not-supported', reason: `launchd install is macOS-only (current: ${env.platform})` };
   }
+  const refused = refusal(opts);
+  if (refused) return { outcome: 'refused', reason: refused };
 
   const cli = opts.runCli ?? defaultRunCli;
   const bootoutResult = await cli(['launchctl', 'bootout', env.serviceTarget]).catch((err) => ({
@@ -636,10 +675,150 @@ export async function uninstallLaunchd(opts: LaunchdOpts = {}): Promise<Uninstal
   return { outcome: 'uninstalled', plistPath: env.plistPath, removedFile, bootedOut };
 }
 
+export type LaunchdPlistPortDriftResult =
+  | { status: 'missing'; plistPath: string; expectedPort: number }
+  | { status: 'unreadable'; plistPath: string; expectedPort: number; error: string }
+  | { status: 'ok'; plistPath: string; port: number; expectedPort: number }
+  | {
+      status: 'drift';
+      plistPath: string;
+      installedPort: number | null;
+      rawPort?: string;
+      expectedPort: number;
+      action: 'warn' | 'refuse';
+      incidentId?: string;
+    };
+
+export function parsePlistProgramArguments(xml: string): string[] {
+  const arrMatch = /<key>ProgramArguments<\/key>\s*<array>([\s\S]*?)<\/array>/.exec(xml);
+  if (!arrMatch?.[1]) return [];
+  const args: string[] = [];
+  const itemRe = /<string>([^<]*)<\/string>/g;
+  let m: RegExpExecArray | null;
+  while ((m = itemRe.exec(arrMatch[1])) !== null) {
+    args.push(unescapeXml(m[1]!));
+  }
+  return args;
+}
+
+export function parsePlistNexusPort(xml: string): { present: boolean; port: number | null; raw?: string } {
+  const args = parsePlistProgramArguments(xml);
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === '--port') {
+      const raw = args[i + 1];
+      const n = raw !== undefined && /^\d+$/.test(raw) ? Number(raw) : NaN;
+      return {
+        present: true,
+        port: Number.isInteger(n) && n > 0 && n < 65536 ? n : null,
+        ...(raw !== undefined ? { raw } : {}),
+      };
+    }
+    if (arg.startsWith('--port=')) {
+      const raw = arg.slice('--port='.length);
+      const n = /^\d+$/.test(raw) ? Number(raw) : NaN;
+      return {
+        present: true,
+        port: Number.isInteger(n) && n > 0 && n < 65536 ? n : null,
+        raw,
+      };
+    }
+  }
+  return { present: false, port: null };
+}
+
+/**
+ * Inspect an installed `com.elanous.nexus` launchd plist against `nexus-ports.yaml`.
+ * When the installed plist's `--port` differs from `production.nexus` (or is missing),
+ * logs `nexus.port-policy` `plist-drift` and records an incident in `failure-inbox`.
+ */
+export function checkInstalledLaunchdPlistDrift(opts: {
+  plistPath?: string;
+  label?: string;
+  policy?: NexusPortPolicy;
+  policyPath?: string;
+  failureInboxRoot?: string;
+  now?: number;
+  readPlist?: (path: string) => string | null;
+} = {}): LaunchdPlistPortDriftResult {
+  const label = opts.label ?? LAUNCHD_LABEL;
+  const plistPath = opts.plistPath ?? joinPath(homedir(), 'Library', 'LaunchAgents', `${label}.plist`);
+  const policy = opts.policy ?? loadNexusPortPolicy(opts.policyPath);
+  const expectedPort = policy.production.nexus;
+
+  let xml: string | null;
+  if (opts.readPlist) {
+    try {
+      xml = opts.readPlist(plistPath);
+    } catch (err) {
+      return { status: 'unreadable', plistPath, expectedPort, error: (err as Error).message };
+    }
+    if (xml === null) return { status: 'missing', plistPath, expectedPort };
+  } else {
+    if (!existsSync(plistPath)) return { status: 'missing', plistPath, expectedPort };
+    try {
+      xml = readFileSync(plistPath, 'utf8');
+    } catch (err) {
+      return { status: 'unreadable', plistPath, expectedPort, error: (err as Error).message };
+    }
+  }
+
+  const parsed = parsePlistNexusPort(xml);
+  if (parsed.present && parsed.port === expectedPort) {
+    return { status: 'ok', plistPath, port: parsed.port, expectedPort };
+  }
+
+  const retired = parsed.port !== null && policy.production.retired.includes(parsed.port);
+  if (debug.enabled) {
+    debug.log('nexus.port-policy', 'plist-drift', {
+      plistPath,
+      installedPort: parsed.port,
+      rawPort: parsed.raw ?? null,
+      expectedPort,
+      retired,
+      action: policy.on_mismatch,
+    });
+  }
+
+  const inboxRoot = opts.failureInboxRoot ?? elanousStateDir();
+  // The failure inbox pulls in the fleet conductor; load it only when a drift needs recording.
+  const { recordFailure } = require('../../kit/failure-inbox/index.js') as typeof import('../../kit/failure-inbox/index.js');
+  const incidentId = recordFailure(
+    `Installed launchd plist ${label} port drifted (${parsed.raw ?? parsed.port ?? 'missing'} != policy ${expectedPort})`,
+    {
+      kind: 'host',
+      ref: `launchd-plist-port:${label}`,
+      signature: `launchd-plist-port-drift:${label}:${expectedPort}`,
+      by: 'NEXUS-PORT-POLICY',
+      evidence: JSON.stringify({
+        plistPath,
+        installedPort: parsed.port,
+        rawPort: parsed.raw ?? null,
+        expectedPort,
+        retired,
+        action: policy.on_mismatch,
+      }),
+    },
+    inboxRoot,
+    opts.now ?? Date.now(),
+    'observe',
+  );
+
+  return {
+    status: 'drift',
+    plistPath,
+    installedPort: parsed.port,
+    ...(parsed.raw !== undefined ? { rawPort: parsed.raw } : {}),
+    expectedPort,
+    action: policy.on_mismatch,
+    incidentId,
+  };
+}
+
 export type StatusOutcome =
-  | { outcome: 'running'; plistPath: string; loaded: true; pid?: number; raw: string }
-  | { outcome: 'loaded'; plistPath: string; loaded: true; raw: string }
-  | { outcome: 'not-loaded'; plistPath: string }
+  | { outcome: 'running'; plistPath: string; loaded: true; pid?: number; raw: string; plistDrift?: LaunchdPlistPortDriftResult }
+  | { outcome: 'loaded'; plistPath: string; loaded: true; raw: string; plistDrift?: LaunchdPlistPortDriftResult }
+  | { outcome: 'not-loaded'; plistPath: string; plistDrift?: LaunchdPlistPortDriftResult }
   | { outcome: 'not-supported'; reason: string }
   | { outcome: 'error'; reason: string };
 
@@ -649,10 +828,22 @@ export async function statusLaunchd(opts: LaunchdOpts = {}): Promise<StatusOutco
     return { outcome: 'not-supported', reason: `launchd install is macOS-only (current: ${env.platform})` };
   }
 
+  let plistDrift: LaunchdPlistPortDriftResult | undefined;
+  try {
+    const checked = checkInstalledLaunchdPlistDrift({
+      plistPath: env.plistPath,
+      label: env.label,
+      ...(opts.policyPath ? { policyPath: opts.policyPath } : {}),
+      ...(opts.readPlist ? { readPlist: opts.readPlist } : {}),
+      ...(opts.failureInboxRoot ? { failureInboxRoot: opts.failureInboxRoot } : {}),
+    });
+    if (checked.status === 'drift' || checked.status === 'unreadable') plistDrift = checked;
+  } catch { /* fail-soft when policy or inbox is unavailable */ }
+
   const cli = opts.runCli ?? defaultRunCli;
   const result = await cli(['launchctl', 'print', env.serviceTarget]);
   if (result.exitCode !== 0) {
-    return { outcome: 'not-loaded', plistPath: env.plistPath };
+    return { outcome: 'not-loaded', plistPath: env.plistPath, ...(plistDrift ? { plistDrift } : {}) };
   }
   const text = result.stdout || '';
   // launchctl print emits 'state = running' or 'state = not running'.
@@ -660,11 +851,11 @@ export async function statusLaunchd(opts: LaunchdOpts = {}): Promise<StatusOutco
   const pidMatch = text.match(/pid\s*=\s*(\d+)/);
   const state = stateMatch?.[1] ?? '';
   if (state === 'running') {
-    const out: StatusOutcome = { outcome: 'running', plistPath: env.plistPath, loaded: true, raw: text };
+    const out: StatusOutcome = { outcome: 'running', plistPath: env.plistPath, loaded: true, raw: text, ...(plistDrift ? { plistDrift } : {}) };
     if (pidMatch) out.pid = parseInt(pidMatch[1]!, 10);
     return out;
   }
-  return { outcome: 'loaded', plistPath: env.plistPath, loaded: true, raw: text };
+  return { outcome: 'loaded', plistPath: env.plistPath, loaded: true, raw: text, ...(plistDrift ? { plistDrift } : {}) };
 }
 
 function defaultWritePlist(path: string, body: string): void {

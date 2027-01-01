@@ -1,11 +1,12 @@
 // STAGE-SLOTS-BY-PRESSURE — the policy reader, the shared sustained fold, the lane and the cap plan (literal expectations).
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { CONFLICT_SIGNAL_CLASSES, LAND_LOSS_CLASS, activeTickBridges, carriedSignalOf, hostRoom, implSignalOf, implSlotsFrom, isBehind, landSignalOf, landSmartMergeSignalOf, landSlotsFrom, parseStageSlotsPolicy, planRemoteLane, planStageCap, ratchetOrder, releaseSignalOf, releaseSlotsFrom, reviewSignalOf, reviewSlotsFrom, stageSignals, stageSlotsTick, stageWaitP50Map, sustainedOver, testSignalOf, testSlotsFrom, waitP50, type LaneHost, type StageSlotsSnapshotLand, type StageSlotsSnapshotReview, type StageSlotsSnapshotStage } from './index.js';
-import { landCarryIntervalMs, landTickInfo, recordLandCarriedSignal, recordStageSignal, reviewRoomReviewers, stageSignalsPath } from './live.js';
+import { fleetInflight, landCarryIntervalMs, landTickInfo, recordLandCarriedSignal, recordStageSignal, reviewRoomReviewers, stageSignalsPath } from './live.js';
+import { queueSignals } from './queues.js';
 
 const root = join(import.meta.dir, '../../..');
 const doc = () => parse(readFileSync(join(root, 'graphs/policies/stage-slots.yaml'), 'utf8')) as Record<string, Record<string, Record<string, unknown>>>;
@@ -542,5 +543,89 @@ describe('CHECK-PLACES-FOLLOW-THE-WINDOW (12-25 01:06 · 17 checks waited, 8 ran
   });
   test('a lane that is not on the desk follows the moment as before', () => {
     expect(plan([at(0, 15, 26), at(20, 0, 5)], { policy: { ...desk, demand: { ...desk.demand!, queue: 'fleet' } } }).cap).toBe(5);
+  });
+});
+
+test('fleet queue counts unfinished adopted goals across reads and refuses a broken ledger', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-queue-'));
+  try {
+    const folder = join(dir, 'loop-agents', 'fleet-conductor');
+    mkdirSync(folder, { recursive: true });
+    const ledger = join(folder, 'ledger.json');
+    writeFileSync(ledger, JSON.stringify({ goals: {}, batches: {
+      active: { state: 'placed', goals: ['a', 'b'], adopted: { at: new Date(T).toISOString() } },
+      ended: { state: 'placed', goals: ['c'], adopted: { endedAt: new Date(T).toISOString() } },
+    } }));
+    const policy = parseStageSlotsPolicy(doc());
+    const running = () => queueSignals(dir, T, policy, null).find(s => s.stage === 'fleet-impl')?.running;
+    expect([running(), running()]).toEqual([2, 2]);
+    writeFileSync(ledger, '{');
+    expect(() => running()).toThrow('could not read fleet ledger');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('fleet occupancy readers ignore ended, unread, shipping, and split-pending batches consistently', () => {
+  const running = fleetInflight({ batches: {
+    open: { state: 'placed', host: 'h', goals: ['a'], adopted: { at: new Date(T).toISOString() } },
+    ended: { state: 'placed', host: 'h', goals: ['b'], adopted: { endedAt: new Date(T).toISOString() } },
+    unread: { state: 'placed', host: 'h', goals: ['c'], unread: true },
+    shipping: { state: 'placed', host: 'h', goals: ['d'], shipping: true },
+    split: { state: 'placed', host: 'h', goals: ['e'], splitPending: true },
+  }, lent: {} } as never);
+  expect(running.get('h')?.length).toBe(1);
+});
+
+test('fleet queue excludes real unread and split-pending ledger records', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fleet-queue-records-'));
+  try {
+    const folder = join(dir, 'loop-agents', 'fleet-conductor');
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'ledger.json'), JSON.stringify({ goals: {}, batches: {
+      open: { state: 'placed', goals: ['a'], adopted: { at: new Date(T).toISOString() } },
+      unread: { state: 'placed', goals: ['b'], unread: { since: new Date(T).toISOString(), times: 1, why: 'unavailable' } },
+      split: { state: 'placed', goals: ['c'], splitPending: 'answer' },
+      shipping: { state: 'placed', goals: ['d'], shipping: true },
+    } }));
+    const running = queueSignals(dir, T, parseStageSlotsPolicy(doc()), null).find(s => s.stage === 'fleet-impl')?.running;
+    expect(running).toBe(1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('DEMAND-COOLDOWN-BEFORE-DEMAND (fleet-impl policy · continuous ticks)', () => {
+  const policy = parseStageSlotsPolicy(doc());
+  const fleet = policy.stages['fleet-impl']!;
+  const cheap = policy.stages['cheap-check']!;
+  const row = (stage: 'fleet-impl' | 'cheap-check', at: number, waiting: number, running = 0) => ({
+    at: new Date(at).toISOString(), stage, waiting, running, cap: 8, done: 0, refused: {},
+  });
+  const plan = (stage: 'fleet-impl' | 'cheap-check', at: number, current: number | null, changedAt: number | null, waiting: number, running = 0) => planStageCap({
+    now: at, stage, policy: stage === 'fleet-impl' ? fleet : cheap, signals: stageSignals([row(stage, at, waiting, running)], stage),
+    current, lastChangeAt: changedAt, laneRoom: 20, ghShareLeft: null,
+  });
+
+  test('reads fleet-impl cooldown_min 20 and holds then resizes on consecutive ticks', () => {
+    expect(fleet.cooldownMin).toBe(20);
+    const first = plan('fleet-impl', T, null, null, 3, 5);
+    const held = plan('fleet-impl', T + 5 * M, first.cap, T, 0);
+    const moved = plan('fleet-impl', T + 20 * M, first.cap, T, 0);
+    expect([first.cap, first.blocked, held.cap, held.blocked, moved.cap, moved.blocked]).toEqual([8, undefined, 8, 'cooldown', 1, undefined]);
+  });
+
+  test('every demand lane checks cooldown before applying a new demand cap', () => {
+    const first = plan('cheap-check', T, null, null, 4);
+    const held = plan('cheap-check', T + 5 * M, first.cap, T, 0);
+    expect([first.cap, held.cap, held.blocked]).toEqual([4, 4, 'cooldown']);
+  });
+
+  test('demand above the ceiling does not falsely report a cooldown at the ceiling', () => {
+    const at = T + 5 * M;
+    const result = planStageCap({ now: at, stage: 'fleet-impl', policy: { ...fleet, ceiling: 8 },
+      signals: stageSignals([row('fleet-impl', at, 20)], 'fleet-impl'), current: 8, lastChangeAt: T,
+      laneRoom: 20, ghShareLeft: null });
+    expect([result.cap, result.delta, result.blocked]).toEqual([8, 0, undefined]);
   });
 });

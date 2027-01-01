@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66369-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-66369-PROOF",
+      "reason": "The scene runs the app-card detail and recovery proposal-refusal paths; undo measurements are not established by this scene.",
+      "productFiles": [
+        "apps/pwa/src/app/apps/AppStudio.tsx",
+        "apps/pwa/src/components/my-apps/AppPage.tsx"
+      ]
+    }
+  }
+}

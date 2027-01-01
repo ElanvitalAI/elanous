@@ -13,6 +13,7 @@ export interface Image {
 export type ImageResult =
   | { status: 'ready'; image: Image }
   | { status: 'unavailable'; need: 'login' | 'connect' }
+  | { status: 'not-open' }
   | { status: 'failed' };
 
 export interface ImageEngine {
@@ -28,6 +29,7 @@ export interface ProviderPick {
 export type ImageReply =
   | { status: 'ready'; engine: ImageEngineId; image: Image }
   | { status: 'connect' }
+  | { status: 'not-open' }
   | { status: 'failed'; engine?: ImageEngineId };
 
 export interface PanelImageBridge {
@@ -42,6 +44,7 @@ export async function generatePanelImage(
   try {
     const reply = await request();
     if (reply.status === 'connect') return { key: 'status.panelImageConnect' };
+    if (reply.status === 'not-open') return { key: 'status.panelImageNotOpen' };
     if (reply.status === 'ready' && await replace(reply.image)) {
       return { key: 'status.panelImageReady', engine: reply.engine };
     }

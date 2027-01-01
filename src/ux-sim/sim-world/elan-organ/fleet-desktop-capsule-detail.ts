@@ -53,7 +53,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = cases.map(([id, mo
     try {
       assert.equal(page.doc.querySelector('[data-capsule-detail]'), null);
       if (mode === 'gone') store.deleteWorker(workerId); // deletion between list and click
-      await page.act(() => (page.doc.querySelector('[aria-label="subagents"] button') as HTMLButtonElement).click());
+      await page.act(() => (page.doc.querySelector('[aria-label="Helpers"] button') as HTMLButtonElement).click());
       await page.settle();
       const panel = page.doc.querySelector('[data-capsule-detail]');
       assert.ok(panel, 'click did not open capsule details');

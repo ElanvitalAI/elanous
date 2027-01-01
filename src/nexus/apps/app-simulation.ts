@@ -21,6 +21,8 @@ export interface AppSimulationReceipt {
   readonly summary: string;
   /** Source tree identity at simulation time; absent on legacy receipts, which cannot be promoted. */
   readonly appFingerprint?: string;
+  /** Identity of the built output checked alongside the source revision. */
+  readonly artifactFingerprint?: string;
   readonly conceptProof?: SimReceipt;
 }
 
@@ -90,10 +92,12 @@ export function validateAppSimulationResult(value: unknown): AppSimulationResult
     if (typeof receipt.id !== 'string' || !OPAQUE_ID.test(receipt.id) || typeof receipt.appId !== 'string' || !APP_ID.test(receipt.appId)
       || receipt.runId !== runId || (receipt.outcome !== 'passed' && receipt.outcome !== 'failed')
       || typeof receipt.summary !== 'string' || receipt.summary.length > 240
-      || (receipt.appFingerprint !== undefined && (typeof receipt.appFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(receipt.appFingerprint)))) throw new Error('invalid app simulation receipt');
+      || (receipt.appFingerprint !== undefined && (typeof receipt.appFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(receipt.appFingerprint)))
+      || (receipt.artifactFingerprint !== undefined && (typeof receipt.artifactFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(receipt.artifactFingerprint)))) throw new Error('invalid app simulation receipt');
     const outcome = receipt.outcome as 'passed' | 'failed';
     return { id: receipt.id, appId: receipt.appId, runId, outcome, summary: receipt.summary as string,
-      ...(receipt.appFingerprint === undefined ? {} : { appFingerprint: receipt.appFingerprint as string }) };
+      ...(receipt.appFingerprint === undefined ? {} : { appFingerprint: receipt.appFingerprint as string }),
+      ...(receipt.artifactFingerprint === undefined ? {} : { artifactFingerprint: receipt.artifactFingerprint as string }) };
   });
   const receiptIds = new Set(receipts.map((receipt) => receipt.id));
   if (events.some((event) => !receiptIds.has(event.data.receiptId) || !receipts.some((receipt) => receipt.id === event.data.receiptId && receipt.appId === event.appId))) {

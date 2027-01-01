@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-57481-PROOF": {
+      "expect": "green",
+      "reason": "The existing fleet canvas scenario exercises summary, byte-preserving save and readable large-graph layout; metadata absence, precedence and deduplication are also pinned.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

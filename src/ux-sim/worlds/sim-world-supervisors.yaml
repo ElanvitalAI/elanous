@@ -7,6 +7,7 @@
 schema: 1
 world: supervisors
 scenarios:
+  - { id: FU-MAIN-28959ACF8857FD29C7AF-REST-OPEN, module: src/ux-sim/sim-world/supervisors/fu-main-28959acf8857fd29c7af-rest-open.ts }
   # REL-LOOP-STABLE (0.4.2 P0) — unmanned release loop (cut -> rehearsal-hard -> preauth-go -> publish -> board-flip -> update-all) + auto surgery + fault recovery
   - { id: SUP-REL-LOOP-STABLE, module: src/ux-sim/sim-world/supervisors/rel-loop-stable.ts }
   - { id: SUP-REL-LOOP-FAULTS, module: src/ux-sim/sim-world/supervisors/rel-loop-stable.ts }

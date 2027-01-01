@@ -21,8 +21,9 @@ import { loadWorkerCapabilityPolicy, parseWorkerCapabilityPolicy } from './capab
 describe('worker-capability.yaml — the limits are policy values', () => {
   test('shipped values', () => {
     expect(loadWorkerCapabilityPolicy()).toEqual({
-      subagent: { defaultMaxTurns: 200, maxTurnsCeiling: 400, continueInsideCap: 8, budgetMinutesCeiling: 180 }, // 출처: 내부 문서 `WORKER-UNIFY` §19-3 rule 3 — the shipped graphs/policies/worker-capability.yaml
-      mission: { headlessMaxTurns: 200, headlessContinueCap: 4, defaultMaxRounds: 48 },
+      subagent: { defaultMaxTurns: Infinity, maxTurnsCeiling: Infinity, continueInsideCap: 8, budgetMinutesCeiling: 180 }, // 출처: 내부 문서 `WORKER-UNIFY` §19-3 rule 3 — the shipped graphs/policies/worker-capability.yaml
+      mission: { headlessMaxTurns: Infinity, headlessContinueCap: 4, defaultMaxRounds: Infinity, stuckRounds: 49 },
+      noProgress: { calls: 40, minutes: 20, waitingMinutes: 130, slowCallSec: 3, refusals: 5, lookEvery: 3 }, // 출처: #50862 follow-up — worker-capability.yaml no_progress as shipped
     });
   });
   test('a broken file throws instead of falling back to a hidden constant', () => {
@@ -56,7 +57,7 @@ describe('① eln subagent — a 40-tool-call cell finishes on the default budge
       maxTurns: resolveAgentToolMaxTurns(undefined),
     });
     for await (const _ of events) { /* drain */ }
-    expect(resolveAgentToolMaxTurns(undefined)).toBe(200);
+    expect(resolveAgentToolMaxTurns(undefined)).toBe(Infinity);
     expect([task.state, task.toolCallCount, edited.length, task.result]).toEqual(['done', 40, 40, 'PR draft ready · 40 files edited · tests 12 pass']);
   });
 });
@@ -108,8 +109,8 @@ describe('③ eln mission (headless claude) — the turn cap resumes the same se
   test('cap hit once → resumed with the continue prompt → evidence passes → ok', async () => {
     const { result, runs } = await runHeadlessMission([capHit(200), headless({ numTurns: 40 })]);
     expect(runs).toEqual([
-      { prompt: 'medium cell — 40 tool calls', maxTurns: 200 },
-      { prompt: HEADLESS_CONTINUE_PROMPT, resumeSessionId: 'sess-40', maxTurns: 200 },
+      { prompt: 'medium cell — 40 tool calls' },
+      { prompt: HEADLESS_CONTINUE_PROMPT, resumeSessionId: 'sess-40' },
     ]);
     expect(result).toMatchObject({ ok: true, rounds: 240 });
   });
@@ -118,6 +119,6 @@ describe('③ eln mission (headless claude) — the turn cap resumes the same se
     const { result, runs } = await runHeadlessMission([capHit(200)]);
     expect(runs.length).toBe(5);
     expect(result.ok).toBe(false);
-    expect(result.detail).toContain('incomplete · turn cap 200 spent after 4 same-session continues');
+    expect(result.detail).toContain('incomplete · turn cap of the CLI spent after 4 same-session continues');
   });
 });

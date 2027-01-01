@@ -42,6 +42,8 @@ export interface AcpLlmBackendProfile {
   systemPrompt: { path: readonly string[]; mode: 'replace' | 'append' };
   /** Extra `_meta` merged into every `session/new` (tools off, no user MCP, no persistence). */
   sessionMeta: Record<string, unknown>;
+  /** Arguments that make the program keep its conversations in a folder of its own beside the usual one. Absent = it has one store. */
+  storeArgs?: (name: string) => readonly string[];
   /** How the vendor's own tools are kept out of a call. `native` = removed by `sessionMeta`; `deny` = refused at permission time (+ preamble). */
   toolsOff: 'native' | 'deny';
   /** A model version the session does not list still runs when `session/new` names it in `_meta` at `path`. `id` = the names this is done for. */
@@ -180,6 +182,8 @@ export const ACP_LLM_BACKENDS: Readonly<Record<AcpLlmBackendId, AcpLlmBackendPro
     mcp: { transports: ['http', 'stdio'], httpUnadvertised: true, toolLabel: { from: 'title', template: 'Run mcp_{server}_{tool}' }, sessionMeta: {}, listsOnSessionOpen: true },
     session: { forkNeedsResume: false },
     usage: { command: 'agy', args: ['-p', '/usage'], parse: (text) => parseAgyUsage(text) },
+    // Tried 12-29 (agy 1.5.25, HQ): a new empty folder answers a question under the same sign-in, and nothing is written to the usual one.
+    storeArgs: (name) => [`--app_data_dir=${name}`],
   },
   claude: {
     id: 'claude',

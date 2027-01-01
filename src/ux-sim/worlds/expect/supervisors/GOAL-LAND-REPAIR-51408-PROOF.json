@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-51408-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27 LAND-REPAIR-51408",
+      "reason": "Pending revocation is reported and the landing tick rejects stale, conflicting and failing receipts before accepting a simulated green same-head receipt."
+    }
+  }
+}

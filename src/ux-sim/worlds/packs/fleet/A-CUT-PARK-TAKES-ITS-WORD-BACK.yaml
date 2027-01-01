@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: A-CUT-PARK-TAKES-ITS-WORD-BACK
+    module: src/ux-sim/sim-world/fleet/A-CUT-PARK-TAKES-ITS-WORD-BACK.ts

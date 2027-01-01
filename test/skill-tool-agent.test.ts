@@ -533,13 +533,13 @@ describe('dispatchAgent — tool_filter (Wave 5 E1 · 사람이 좁히기를 켠
 // ── Budget ──
 
 describe('dispatchAgent — max_turns budget', () => {
-  test('default budget is the policy default (200)', async () => {
+  test('without max_turns no count ends the work (SUBAGENT-NO-LIMITS)', async () => {
     const provider = fakeProvider([[{ type: 'text', delta: 'k' }]]);
     const r = await dispatchAgent(
       { description: 'd', prompt: 'p' },
       { provider, resolveAgentDef: () => stubDef },
     );
-    expect(r.maxTurns).toBe(200);
+    expect(r.maxTurns).toBe(Infinity);
   });
 
   test('caller-supplied max_turns honoured', async () => {
@@ -551,13 +551,13 @@ describe('dispatchAgent — max_turns budget', () => {
     expect(r.maxTurns).toBe(7);
   });
 
-  test('max_turns clamped to the policy ceiling (400)', async () => {
+  test('a large max_turns is kept: the policy has no ceiling', async () => {
     const provider = fakeProvider([[{ type: 'text', delta: 'k' }]]);
     const r = await dispatchAgent(
       { description: 'd', prompt: 'p', max_turns: 9999 },
       { provider, resolveAgentDef: () => stubDef },
     );
-    expect(r.maxTurns).toBe(400);
+    expect(r.maxTurns).toBe(9999);
   });
 
   test('max_turns clamped to floor (1)', async () => {
@@ -610,7 +610,7 @@ describe('dispatchAgent — result shape', () => {
     );
     expect(r.output).toBe('hello world');
     expect(r.agent).toBe('value-investor');
-    expect(r.maxTurns).toBe(200);
+    expect(r.maxTurns).toBe(Infinity);
     expect(typeof r.taskId).toBe('string');
     expect(r.taskId.length).toBeGreaterThan(0);
     expect(r.durationMs).toBeGreaterThanOrEqual(0);

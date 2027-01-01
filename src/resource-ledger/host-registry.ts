@@ -18,9 +18,10 @@
 // 세 얼굴: 관측 = `eln world host ls|show|proposals` ⊕ `eln world host reconcile --json` · 판단 근거 = graphs/policies/host-registry.yaml ⊕
 //          the folded row ⊕ the provider census · 수복과 인계 = retire moves every consumer (tag selectors drop the host); drift →
 //          proposal or safe self-heal; a failed act → escalate_to (OP door → 대표 Telegram).
+import { billingTier } from '../kit/resource-facts/spot-fact.js';
 import { effectiveTags, loadHostTagSchema, tagError, type HostTagSchema } from '../kit/resource-facts/host-tags.js';
 import { checkKnobWrite } from '../kit/resource-facts/cap-knobs.js';
-import type { HostFact } from '../kit/resource-facts/types.js';
+import { HOST_ROLES, type HostFact, type HostRole } from '../kit/resource-facts/types.js';
 import type { WorldActorFields, WorldHostProposalEvent, WorldLedgerEvent } from './world-ledger-events.js';
 import type { WorldActor } from './world-types.js';
 
@@ -122,9 +123,9 @@ export function readRetiredPlacementHosts(stateRoot: string, now: Date): Readonl
     for (const host of active) retired.delete(host);
   } catch { /* unreadable registry supplies no retirement evidence */ }
   try {
-    const { prodInstanceRoot } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
+    const { isOperatingHouse } = require('../instance/resolve.js') as typeof import('../instance/resolve.js');
     const { seatStateRoot } = require('../seat/seat-identity.js') as typeof import('../seat/seat-identity.js');
-    const seatState = process.env.ELANOUS_SEAT_STATE ?? (stateRoot === prodInstanceRoot() ? seatStateRoot() : null);
+    const seatState = process.env.ELANOUS_SEAT_STATE ?? (isOperatingHouse(stateRoot) ? seatStateRoot() : null);
     if (seatState) {
       const { resRoot } = require('../res-graphs/burst.js') as typeof import('../res-graphs/burst.js');
       const { loadFleet } = require('../res-graphs/spot-workers.js') as typeof import('../res-graphs/spot-workers.js');
@@ -196,7 +197,7 @@ function routePurposes(): readonly string[] {
 /** `healthReason` = the reason of the write that last set the current health (healthReasonOf) — a write that names the health with a
  *  different reason is applied even when the row is otherwise unchanged (HOST-HEALTH-REASON-OPERATOR-HOLD r1). */
 /** `confirmed` = GUARDIAN-DIRECTOR-PRIORITY's seat check, computed only inside writeHostConfirmed (never read from the write itself). */
-export function planHostWrite(current: HostRow | null, w: HostWrite, schema: HostTagSchema, at: string, healthReason: string | null = null, confirmed?: boolean): HostWritePlan {
+export function planHostWrite(current: HostRow | null, w: HostWrite, schema: HostTagSchema, at: string, healthReason: string | null = null, confirmed?: boolean, preserveLegacyHealth = false, preserveRetiredHealth = false): HostWritePlan {
   const by = norm(w.by);
   const change: Record<string, unknown> = {};
   for (const k of ['addTags', 'removeTags', 'kind', ...GUARDIAN_FIELDS] as const) if (w[k] !== undefined) change[k] = w[k];
@@ -228,12 +229,12 @@ export function planHostWrite(current: HostRow | null, w: HostWrite, schema: Hos
   for (const t of w.addTags ?? []) tags.add(t);
   for (const t of w.removeTags ?? []) tags.delete(t);
   let state = current?.state ?? 'active';
-  if (w.op === 'add' || w.op === 'restore') state = 'active';
+  if ((w.op === 'add' && !(preserveLegacyHealth && current?.registered)) || w.op === 'restore') state = 'active';
   if (w.op === 'retire') state = 'retired';
   if (w.op === 'rm') state = 'removed';
   let health = w.health ?? current?.health ?? null;
-  if ((w.op === 'retire' || w.op === 'rm') && isWriter(by, schema.guardianWriters)) health = 'retired';
-  if (w.op === 'add' && !current?.registered && health === null && isWriter(by, schema.guardianWriters)) health = 'onboarding';
+  if ((w.op === 'retire' || w.op === 'rm') && isWriter(by, schema.guardianWriters) && !preserveRetiredHealth) health = 'retired';
+  if (w.op === 'add' && !current?.registered && health === null && isWriter(by, schema.guardianWriters) && !preserveLegacyHealth) health = 'onboarding';
   // A restored row is no longer retired: it comes back onboarding until GUARDIAN says ready (never straight into consumers).
   if (w.op === 'restore' && (health === 'retired' || health === null)) health = 'onboarding';
   const guardian: Record<string, unknown> = { ...(current?.guardian ?? {}) };
@@ -243,6 +244,9 @@ export function planHostWrite(current: HostRow | null, w: HostWrite, schema: Hos
   const changedHealth = health !== null && health !== (current?.health ?? null);
   const revision = changedHealth ? (current?.registryHealthRevision ?? 0) + 1 : current?.registryHealthRevision;
   let roles = current?.roles ? [...current.roles] : undefined;
+  // Even removing a role that was never tagged is a decision: retain an explicit
+  // empty role list so a later legacy-policy migration cannot restore it.
+  if (roles === undefined && w.removeTags?.some(t => t.startsWith('role:'))) roles = [];
   if (w.roles !== undefined) roles = [...w.roles];
   else if (roles) {
     const roleSet = new Set(roles);
@@ -280,11 +284,19 @@ export function planHostWrite(current: HostRow | null, w: HostWrite, schema: Hos
 // ── live write ──
 export interface WriteDeps {
   /** Asked under the ledger lock with the row as it is now and the reason of its newest write. */
-  readonly guard?: (row: HostRow | null, reason: string | null) => boolean; readonly ledgerPath?: string; readonly now?: Date; readonly schema?: HostTagSchema; readonly proposalSafety?: boolean; readonly proposalKey?: string; readonly leaseDeps?: import('../secret/static-lease.js').StaticLeaseDeps }
+  readonly guard?: (row: HostRow | null, reason: string | null) => boolean; readonly ledgerPath?: string; readonly policyFile?: string; readonly now?: Date; readonly schema?: HostTagSchema; readonly proposalSafety?: boolean; readonly proposalKey?: string; readonly leaseDeps?: import('../secret/static-lease.js').StaticLeaseDeps }
 
 /** Apply one write to the live ledger (one lock · one append, or none on noop). Never throws on refusal — returns the plan. */
 export function writeHost(w: HostWrite, deps: WriteDeps = {}): HostWritePlan {
   return applyHostWrite(w, deps);
+}
+
+/** Import legacy role declarations without inventing a new health observation. */
+export function migratePolicyHostRoles(host: string, roles: readonly string[], deps: WriteDeps): HostWritePlan {
+  return applyHostWrite({ op: 'add', host, by: 'GUARDIAN', reason: 'migrate policy-only host roles', roles }, {
+    ...deps, guard: current => current === null ||
+      (current.roles === undefined && !current.tags.some(t => t.startsWith('role:'))),
+  }, undefined, undefined, true);
 }
 
 /** GUARDIAN-DIRECTOR-PRIORITY: the proposal door that may carry a priority claim. A writer that names a priority seat
@@ -306,6 +318,21 @@ export async function writeHostConfirmed(w: HostWrite, deps: WriteDeps = {}): Pr
   return applyHostWrite(w, deps, undefined, confirmed);
 }
 
+/** Temporarily remove an office clone from placement without changing its measured health.
+ * Both transitions are conditional under the ledger lock; another writer's retirement or
+ * registration must never be undone by this operation. */
+export function setOfficeResetHold(host: string, by: string, reason: string, held: boolean, deps: WriteDeps = {}): void {
+  let matched = false;
+  const plan = applyHostWrite({ op: held ? 'retire' : 'add', host, by, reason }, {
+    ...deps,
+    guard: (row, lastReason) => (matched = !!row?.registered && row.kind === 'vm' &&
+      (held ? row.state === 'active' || (row.state === 'retired' && lastReason === reason) : row.state === 'retired' && lastReason === reason) &&
+      (deps.guard?.(row, lastReason) ?? true)),
+  }, undefined, undefined, false, true);
+  if (plan.result !== 'applied' && !(matched && held && plan.result === 'noop' && plan.after?.state === 'retired'))
+    throw Error(`Office reset hold refused: ${plan.why}`);
+}
+
 /** Mirror the service lease into the registry under the same lock as ordinary host writes. */
 export function writeServiceHost(host: string, provider: string, active: boolean, leaseId: string, deps: WriteDeps): void {
   const plan = applyHostWrite({
@@ -316,7 +343,7 @@ export function writeServiceHost(host: string, provider: string, active: boolean
   if (plan.result === 'refused' || plan.result === 'proposed') throw new Error(plan.why);
 }
 
-function applyHostWrite(w: HostWrite, deps: WriteDeps, serviceProvider?: string, confirmed?: boolean): HostWritePlan {
+function applyHostWrite(w: HostWrite, deps: WriteDeps, serviceProvider?: string, confirmed?: boolean, preserveLegacyHealth = false, preserveRetiredHealth = false): HostWritePlan {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const r = require('./resource-ledger.js') as typeof import('./resource-ledger.js');
   // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -325,7 +352,7 @@ function applyHostWrite(w: HostWrite, deps: WriteDeps, serviceProvider?: string,
   const path = deps.ledgerPath ?? r.resourceLedgerPath();
   const schema = deps.schema ?? loadHostTagSchema();
   // The lease lock spans the registry commit: an issuer cannot pass the old policy during retirement.
-  const leases = (w.op === 'retire' || w.op === 'rm') ? require('../secret/static-lease.js') as typeof import('../secret/static-lease.js') : undefined;
+  const leases = !preserveRetiredHealth && (w.op === 'retire' || w.op === 'rm') ? require('../secret/static-lease.js') as typeof import('../secret/static-lease.js') : undefined;
   const releaseLeases = leases?.lockStaticLeases(deps.leaseDeps);
   try {
   // Fold the large prefix outside the lock; only concurrent tail rows are folded under it.
@@ -371,7 +398,25 @@ function applyHostWrite(w: HostWrite, deps: WriteDeps, serviceProvider?: string,
     const write = serviceProvider && w.op === 'add' && current?.registered && current.state !== 'active'
       ? { ...w, op: 'restore' as const }
       : w;
-    plan = planHostWrite(current, write, schema, now.toISOString(), write.health !== undefined ? healthReasonOf(events, w.host) : null, confirmed);
+    // A first role tag change must fold file-only roles into the same locked write.
+    // An explicit ledger list, even [], is an earlier decision and must never be restored.
+    let roleBase = current;
+    if (current?.registered && current.roles === undefined && !current.tags.some(t => t.startsWith('role:')) &&
+        write.roles === undefined && [...(write.removeTags ?? []), ...(write.addTags ?? [])].some(t => t.startsWith('role:'))) {
+      const facts = require('../kit/resource-facts/facts.js') as typeof import('../kit/resource-facts/facts.js');
+      const policy = facts.readPolicyFile(deps.policyFile);
+      if (policy.warning) throw new Error(`host role policy unreadable: ${policy.warning}`);
+      const fileRoles = policy.policy?.hosts?.[w.host]?.roles;
+      if (fileRoles !== undefined) {
+        if (!Array.isArray(fileRoles) || fileRoles.some(role => typeof role !== 'string' || !(HOST_ROLES as readonly string[]).includes(role)))
+          throw new Error(`host role policy invalid for ${w.host}`);
+        roleBase = { ...current, roles: fileRoles };
+      }
+    }
+    plan = planHostWrite(roleBase, write, schema, now.toISOString(), write.health !== undefined ? healthReasonOf(events, w.host) : null, confirmed, preserveLegacyHealth, preserveRetiredHealth);
+    if (roleBase !== current && plan.result === 'noop' && plan.after?.roles) {
+      plan = planHostWrite(current, { ...write, roles: plan.after.roles }, schema, now.toISOString(), null, confirmed, preserveLegacyHealth);
+    }
     if (deps.proposalSafety && current && plan.result === 'applied' && plan.after) {
       const after = plan.after;
       const beforeTags = effectiveTags(current.tags, [], schema);
@@ -454,8 +499,8 @@ export function hostProposals(events: readonly { event: string }[], host?: strin
 }
 
 // ── reconcile (GUARDIAN · cloud reality) ──
-export interface CloudInstance { readonly provider: string; readonly id: string; readonly name: string; readonly state: string }
-export type DriftKind = 'cloud-unregistered' | 'registry-missing' | 'retired-still-running' | 'cloud-tag-missing';
+export interface CloudInstance { readonly provider: string; readonly id: string; readonly name: string; readonly state: string; readonly spot?: boolean }
+export type DriftKind = 'cloud-unregistered' | 'registry-missing' | 'retired-still-running' | 'cloud-tag-missing' | 'billing-tag-missing';
 export interface Drift {
   readonly kind: DriftKind;
   readonly host: string;
@@ -493,7 +538,8 @@ export function detectDrift(input: {
   const present = input.instances.filter(i => isPresent(i) && !schema.reconcile.ignoreNames.includes(i.name));
   const out: Drift[] = [];
   const matched = new Set<string>();
-  const untaggedHits = new Map<string, CloudInstance[]>();
+  const untaggedHits = new Map<string, CloudInstance[]>(), spotHits = new Map<string, CloudInstance[]>();
+  const billing = (i: CloudInstance): string[] => i.spot ? ['billing:spot'] : [];
   for (const inst of present) {
     const host = registryHostFor(inst, all, schema);
     if (host) {
@@ -504,6 +550,9 @@ export function detectDrift(input: {
       const a = input.active.find(h => h.host === host);
       const prefixed = Object.keys(schema.reconcile.providerHostPrefixes ?? {}).some(pre => host.startsWith(pre)); // provider already named
       if (a && !cloudTagOf(a) && !a.hq && !prefixed) { const l = untaggedHits.get(host) ?? []; l.push(inst); untaggedHits.set(host, l); }
+      // How a spot is billed stood only in the launcher's own list, and that entry goes when the machine is told to leave. While its work was
+      // being saved (12-28: six machines, up to 13 hours) the ledger's row said nothing, and every reader took it for a fixed server.
+      if (a && cloudTagOf(a) && !a.hq && inst.spot && !billingTier(a.tags)) spotHits.set(host, [...(spotHits.get(host) ?? []), inst]);
       const r = input.retired.find(h => h.host === host);
       if (r) out.push({ kind: 'retired-still-running', host, provider: inst.provider, detail: `${inst.name} (${inst.id}) is ${inst.state} in ${inst.provider} but the registry says ${r.state ?? 'retired'} — it still bills`,
         heal: { op: 'restore', host, reason: `reconcile: ${inst.name} ${inst.state} in ${inst.provider}` }, safe: false,
@@ -515,12 +564,12 @@ export function detectDrift(input: {
     const clash = all.find(h => h.host === name);
     if (clash) {
       out.push({ kind: 'cloud-unregistered', host: name, provider: inst.provider, detail: `${inst.name} (${inst.id}) is ${inst.state} in ${inst.provider} but registry row ${name} is ${cloudTagOf(clash) ? `cloud:${cloudTagOf(clash)}` : 'another machine'} — name clash, register it under its own name`,
-        heal: { op: 'add', host: `${name}-${inst.provider}`, kind: 'vm', addTags: [`cloud:${inst.provider}`, `cloud-name:${inst.name}`], reason: `reconcile: ${inst.provider} ${inst.name} (${inst.id}) clashes with ${name}` },
+        heal: { op: 'add', host: `${name}-${inst.provider}`, kind: 'vm', addTags: [`cloud:${inst.provider}`, `cloud-name:${inst.name}`, ...billing(inst)], reason: `reconcile: ${inst.provider} ${inst.name} (${inst.id}) clashes with ${name}` },
         safe: false });
       continue;
     }
     out.push({ kind: 'cloud-unregistered', host: name, provider: inst.provider, detail: `${inst.name} (${inst.id}) is ${inst.state} in ${inst.provider} and not in the registry`,
-      heal: { op: 'add', host: name, kind: 'vm', addTags: [`cloud:${inst.provider}`, ...(name !== inst.name ? [`cloud-name:${inst.name}`] : [])], reason: `reconcile: ${inst.provider} ${inst.name} (${inst.id}) ${inst.state}` },
+      heal: { op: 'add', host: name, kind: 'vm', addTags: [`cloud:${inst.provider}`, ...(name !== inst.name ? [`cloud-name:${inst.name}`] : []), ...billing(inst)], reason: `reconcile: ${inst.provider} ${inst.name} (${inst.id}) ${inst.state}` },
       safe: true });
   }
   // the tag heal is safe only when exactly one instance of one provider names the row and the row is not declared owned hardware —
@@ -533,6 +582,11 @@ export function detectDrift(input: {
     out.push({ kind: 'cloud-tag-missing', host, provider: providers.join('+'),
       detail: `registry row ${host} has no cloud tag but ${hits.map(i => `${i.provider} ${i.name} (${i.id}) ${i.state}`).join(' · ')} — its power and presence were never judged${safe ? '' : owned ? ' — billing:owned row: not tagged automatically' : ` — ${hits.length} instances name it: not tagged automatically`}`,
       heal: { op: 'tag', host, addTags: [`cloud:${inst.provider}`], reason: `reconcile: ${inst.name} ${inst.state} in ${inst.provider} — cloud tag restored` }, safe });
+  }
+  for (const [host, hits] of spotHits) {
+    const inst = hits[0]!;
+    out.push({ kind: 'billing-tag-missing', host, provider: inst.provider, detail: `registry row ${host} does not say how it is billed; ${hits.map(i => `${i.provider} ${i.name} (${i.id})`).join(' · ')} is a spot`,
+      heal: { op: 'tag', host, addTags: ['billing:spot'], reason: `reconcile: ${inst.name} is a spot in ${inst.provider}` }, safe: hits.length === 1 });
   }
   const complete = schema.reconcile.providers.length > 0 && schema.reconcile.providers.every(p => input.measured.includes(p));
   for (const h of input.active) {
@@ -595,7 +649,7 @@ export async function liveCloudCensus(schema: HostTagSchema): Promise<CloudCensu
   const snap = await cloudHostInventory();
   const want = new Set(schema.reconcile.providers);
   return {
-    instances: snap.hosts.filter(h => want.has(h.provider)).map(h => ({ provider: h.provider, id: h.id, name: h.name, state: h.state })),
+    instances: snap.hosts.filter(h => want.has(h.provider)).map(h => ({ provider: h.provider, id: h.id, name: h.name, state: h.state, ...(h.spot ? { spot: true } : {}) })),
     measured: snap.providers.filter(p => p.status === 'measured' && want.has(p.provider)).map(p => p.provider),
     unavailable: snap.providers.filter(p => p.status !== 'measured' && want.has(p.provider)).map(p => p.provider),
   };

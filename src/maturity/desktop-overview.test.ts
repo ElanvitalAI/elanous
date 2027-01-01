@@ -21,7 +21,7 @@ const pane = (over: Partial<OverviewPane> & Pick<OverviewPane, 'terminalId'>): O
 
 test('the policy parses; Elanous must lead the chooser and strip words must be known', () => {
   expect(policy.picker.launchers.map((l) => l.label)).toEqual(['Elanous', 'Claude Code', 'Codex', 'Antigravity', 'Shell']);
-  expect(policy.strip.order).toEqual(['needs-approval', 'error-loop', 'needs-reply']);
+  expect(policy.strip.order).toEqual(['needs-approval', 'error-loop', 'needs-reply', 'asks-update']);
   const doc = structuredClone(policyPack) as Record<string, any>;
   doc.picker.launchers = [...doc.picker.launchers].reverse();
   expect(() => parseDesktopOverviewPolicy(doc)).toThrow(/must be Elanous/);

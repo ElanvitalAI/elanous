@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SPOT-GOODBYE-BUDGET-IN-OLD-BASH-C2
+    module: src/ux-sim/sim-world/ops/spot-goodbye-budget-in-old-bash-c2.ts

@@ -4,7 +4,7 @@
     "graph/STANDBY-DRILL-ASKS-THE-ONE-WITH-THE-MIRROR": {
       "expect": "green",
       "reason": "STANDBY-DRILL-ASKS-THE-ONE-WITH-THE-MIRROR: readiness and drill select the first standby that answers with an applied mirror, name both skipped and selected standbys, and fail with per-candidate reasons when none is usable",
-      "greenSince": "2026-12-26"
+      "greenSince": "2026-12-26T00:00:00.000Z"
     }
   }
 }

@@ -4,7 +4,7 @@
     "land/GOAL-POST-LAND-CORE-60153-PROOF": {
       "expect": "green",
       "greenSince": "2026-12-28 POST-LAND-CORE-60153",
-      "reason": "Company PostgreSQL test fails as unmeasured when MEMBER_DB_TEST_URL is missing and enters DB initialization when configured."
+      "reason": "The real company test entrance says «not measured here» without PostgreSQL, is red when a given one does not answer, and refuses one on another machine."
     }
   }
 }

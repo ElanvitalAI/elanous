@@ -52,14 +52,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           assert.equal(failures(root).find(r => r.id === answering.id)!.handoffTo, 'DISPATCH');
 
           // The fallback body lands the repair: the same failure id closes and its handoff mail is done.
-          await closeFailure(silent.id, 'test green synthetic-fallback-repair', root, now + STRUCTURAL_MIN * MINUTE + 20);
+          await closeFailure(silent.id, 'PR merged #42', root, now + STRUCTURAL_MIN * MINUTE + 20);
           const closed = failures(root).find(r => r.id === silent.id)!;
           assert.equal(closed.status, 'closed');
-          assert.equal(closed.proof, 'test green synthetic-fallback-repair');
+          assert.equal(closed.proof, 'PR merged #42');
           assert.equal(store.explicitAck('COS', fallback.id), 'done');
           assert.equal(store.list('BRD').length, 0);
           ctx.recorder.event('handoff.fallback-1', { failure: silent.id, primary: first.to, fallback: fallback.to, closed: closed.status });
-          await closeFailure(answering.id, 'test green synthetic-assignment-repair', root, now + STRUCTURAL_MIN * MINUTE + 30);
+          await closeFailure(answering.id, 'PR merged #42', root, now + STRUCTURAL_MIN * MINUTE + 30);
         } finally { store.close(); }
         return { ok: true };
       } catch (error) {

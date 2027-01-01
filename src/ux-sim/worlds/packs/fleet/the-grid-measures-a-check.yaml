@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: THE-GRID-MEASURES-A-CHECK
+    module: src/ux-sim/sim-world/fleet/the-grid-measures-a-check.ts

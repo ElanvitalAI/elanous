@@ -1,4 +1,4 @@
-import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readdirSync } from 'node:fs';
+import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dlopen, FFIType } from 'bun:ffi';
 import { join } from 'node:path';
 import { debug } from '../debug/log.js';
@@ -99,6 +99,26 @@ export function recordOutput(output: NewOutput, root?: string, lockPlatform: Nod
     } finally { release(); }
   } catch (error) {
     debug.log('outputs.ledger', 'write-failed', { source: output.source, kind: output.kind, error: String(error) });
+  }
+}
+
+/** The person deleted what these rows lead to. Every other line stays as it is, also one that cannot be read. */
+export function forgetOutputs(source: OutputEntry['source'], sourceId: string, root = effectiveInstanceRoot()): void {
+  const dir = join(root, 'outputs');
+  let names: string[];
+  try { names = readdirSync(dir).filter(name => /^outputs(-\d{4}-\d{2})?\.jsonl$/.test(name)); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error; }
+  const its = (line: string): boolean => {
+    try { const entry = JSON.parse(line) as Partial<OutputEntry> | null; return entry?.source === source && entry.sourceId === sourceId; } catch { return false; }
+  };
+  for (const name of names) {
+    const file = join(dir, name), release = acquireLock(file, process.platform);
+    try {
+      const lines = readFileSync(file, 'utf8').split('\n'), kept = lines.filter(line => !its(line));
+      if (kept.length === lines.length) continue;
+      writeFileSync(`${file}.tmp`, kept.join('\n'), { mode: 0o600 });
+      renameSync(`${file}.tmp`, file);
+    } finally { release(); }
   }
 }
 

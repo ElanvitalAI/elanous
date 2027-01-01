@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-61810-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Exercises PR #61810's 503 read recovery and edge boundaries through the generated remote hand wrapper."
+    }
+  }
+}

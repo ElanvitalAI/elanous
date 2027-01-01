@@ -1,7 +1,7 @@
 // ── 셀프 타이머·감시 시험 — 가짜 시계·가짜 gh·가짜 우편 (ELN-SELF-TIMER-WATCH · I3) ──
 // 발화·만료(시끄럽게)·중복 합침·원장 묶임 필수·지평·백오프·틱·탐침 오류. 벽시계 단언 0 · 숫자는 모듈 상수로(NUMGUARD).
 import { afterEach, describe, expect, setSystemTime, test } from 'bun:test';
-import { mkdtempSync, rmSync, utimesSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, utimesSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CommitmentLedger } from '../commitment/ledger.js';
@@ -65,6 +65,44 @@ describe('조건 문법', () => {
     for (const bad of ['30m', 'time:', 'time:0m', 'time:soon', 'pr-merged:abc', 'nope:1', 'file:']) expect(() => parseWaitCondition(bad)).toThrow();
     expect(() => parseDuration('-5m')).toThrow();
   });
+});
+
+describe('event-driven job conditions', () => {
+  test('an atomic terminal update wakes the real watcher and closes only a successful commitment', async () => {
+    for (const status of ['done', 'failed'] as const) {
+      const h = harness();
+      const jobRoot = join(h.root, 'desk');
+      const dir = join(jobRoot, 'jobs'); mkdirSync(dir, { recursive: true });
+      const path = join(dir, 'j.json');
+      writeFileSync(path, JSON.stringify({ key: 'j', status: 'running' }));
+      expect(formatWaitCondition(parseWaitCondition('job:j'))).toBe('job:j');
+      expect(() => parseWaitCondition('job:../bad')).toThrow();
+      const { waker } = armWaker({ seat: 'TC', commitmentId: h.entry.id, condition: 'job:j', autoClose: true }, h.deps);
+      const waiting = watchWaker('TC', waker.id, { ...h.deps, jobRoot });
+      setTimeout(() => {
+        const temp = join(dir, 'next');
+        writeFileSync(temp, JSON.stringify({ key: 'j', status, result: { rc: status === 'done' ? 0 : 1 } }));
+        renameSync(temp, path);
+      }, 30);
+      const result = await waiting;
+      expect(result.outcome).toBe('fired');
+      expect(h.notices.at(-1)?.body).toContain(`job j: ${status}`);
+      expect(h.ledger.get('TC', h.entry.id)?.status === 'done').toBe(status === 'done');
+    }
+  }, 5000);
+
+  test('job timeout expires rather than extending or reporting success', async () => {
+    const h = harness();
+    const jobRoot = join(h.root, 'desk');
+    const dir = join(jobRoot, 'jobs'); mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'j.json'), JSON.stringify({ key: 'j', status: 'running' }));
+    const deps = { ...h.deps, jobRoot, now: () => new Date() };
+    const { waker } = armWaker({ seat: 'TC', commitmentId: h.entry.id, condition: 'job:j', withinMs: 100, autoClose: true }, deps);
+    const result = await watchWaker('TC', waker.id, deps);
+    expect(result.outcome).toBe('expired');
+    expect(h.ledger.get('TC', h.entry.id)?.status).not.toBe('done');
+    expect(h.notices.at(-1)?.body).toContain('expired');
+  }, 5000);
 });
 
 describe('원장 묶임 필수', () => {

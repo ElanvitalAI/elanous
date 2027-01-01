@@ -19,11 +19,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const ids = ['A', 'B', 'C', 'D', 'E'].map(fail);
     write({ batches: {}, pregates: {}, goals: Object.fromEntries(ids.map((id, i) => [goal('ABCDE'[i]!), { id: goal('ABCDE'[i]!), status: 'verified', why: `failure-inbox ${id}` }])) });
     await closeFailure(ids[1]!, `merged-into ${ids[0]}`, root, now);
-    let retryRejected = false;
-    try { await closeFailure(ids[1]!, `merged-into ${ids[0]}`, root, now); } catch (error) { retryRejected = error instanceof Error && error.message.includes('already closed'); }
+    let retryRejected = false; // the same proof again finishes a close that stopped half way; another proof is refused
+    try { await closeFailure(ids[1]!, `merged-into ${ids[2]}`, root, now); } catch (error) { retryRejected = error instanceof Error && error.message.includes('already closed'); }
     const closed = failures(root).find(row => row.id === ids[1]);
     const closeOk = closed?.status === 'closed' && read().goals[goal('B')].status === 'done';
-    for (const id of [ids[0]!, ids[2]!, ids[3]!, ids[4]!]) await closeFailure(id, 'test green pregate receipt', root, now);
+    for (const id of [ids[0]!, ids[2]!, ids[3]!, ids[4]!]) await closeFailure(id, 'PR merged #42', root, now);
     const data = read();
     Object.assign(data.goals[goal('A')], { status: 'verified' });
     Object.assign(data.goals[goal('C')], { status: 'placed' });

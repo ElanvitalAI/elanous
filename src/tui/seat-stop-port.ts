@@ -96,6 +96,7 @@ export function createSeatStopDriver(deps: { control: SeatControlLike; busy: () 
   let stopping = false;
   let waitingSinceMs: number | null = null;
   let deadlineCardSent = false;
+  let queueHeldSinceMs: number | null = null;
   // CTL requestId (JUD-B #38765 ⓜ): the requestId of the stop that owns the door. It is pinned at registration and
   // a refused request (already-requested · missing-session · a failed attempt) restores the in-flight one — a
   // rejected duplicate never rewrites the restart metadata of the request that was actually taken on. A request
@@ -153,6 +154,13 @@ export function createSeatStopDriver(deps: { control: SeatControlLike; busy: () 
         return { deadlineExceeded: true, emitDeadlineCard: true, forceAbort: false };
       }
       return { deadlineExceeded, emitDeadlineCard: false, forceAbort: false };
+    },
+    /** Sample the actual queue while the graceful request remains blocked. */
+    queueHold(nowMs: number, queued: number): { sinceMs: number; observedMs: number } | null {
+      if (!waiting || !deps.busy() || queued <= 0) { queueHeldSinceMs = null; return null; }
+      queueHeldSinceMs ??= nowMs;
+      this.recordTurnHeld('queue', nowMs, queueHeldSinceMs);
+      return { sinceMs: queueHeldSinceMs, observedMs: nowMs };
     },
     allowsNewTurn: (): boolean => !stopping,
   };

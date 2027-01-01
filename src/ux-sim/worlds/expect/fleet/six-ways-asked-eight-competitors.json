@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ASKED-EIGHT-COMPETITORS": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The shipped comparison entry joins eight simulated company findings; this does not establish a live subscription result."
+    }
+  }
+}

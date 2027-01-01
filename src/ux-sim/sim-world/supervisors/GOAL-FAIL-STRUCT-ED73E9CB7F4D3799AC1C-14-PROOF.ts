@@ -134,7 +134,31 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       cwds: () => [],
       start: () => ({ pid: 4242, exited: Promise.resolve(0), unref: () => {}, tail: () => '' }),
     });
-    await runCeoTick({
+    // Watch only registry-operated organs. Seed a genuinely stale existing tick file,
+    // then let the production tick be the only operation that can refresh it.
+    const staleFile = ticksPath(liveRoot, loadMandate());
+    mkdirSync(join(liveRoot, 'elan/organs/op'), { recursive: true });
+    writeFileSync(staleFile, '');
+    const oldTime = new Date(Date.now() - 30 * 24 * 60 * 60_000);
+    utimesSync(staleFile, oldTime, oldTime);
+    const liveDb = openTriggerRegistry(liveRoot);
+    try {
+      registerTrigger(liveDb, readTriggerDecl('graphs/triggers/op-ceo-tick.yaml', REPO), { now: new Date(nowMs), packageRoot: REPO });
+      setTriggerStage(liveDb, 'op-ceo-tick', 'live', new Date(nowMs));
+    } finally { liveDb.close(); }
+    const staleKey = 'Organ tick stale:elan/organs/op/ceo-ticks.jsonl';
+    const watchIo = {
+      decisions: [],
+      snapshot: { at: Date.now(), count: 0 },
+      hosts: () => ['hq'],
+      git: () => ({ status: 0, stderr: '', stdout: '0' }),
+      door: () => ({ rc: 0, out: '' }),
+    };
+    const before = catchTick(liveRoot, Date.now(), watchIo);
+    if (!before.result.active.includes(staleKey)) {
+      return simWorldFailure(JSON.stringify(before.result.active), `expected ${staleKey} before the tick; it was missing`);
+    }
+    const ticked = await runCeoTick({
       root: liveRoot,
       nowMs,
       version: '0.4.19',
@@ -147,6 +171,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     });
     const ceoTicksFile = ticksPath(liveRoot, loadMandate());
     if (!existsSync(ceoTicksFile)) return simWorldFailure('ceo-ticks.jsonl was not written');
+    // A new date on the file proves nothing by itself: the tick has to have written its own row.
+    const written = readFileSync(ceoTicksFile, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>);
+    if (written.length !== 1 || JSON.stringify(written[0]) !== JSON.stringify(ticked) || Date.parse(String(written[0]!.at)) !== nowMs) {
+      return simWorldFailure(JSON.stringify(written).slice(0, 400), 'expected exactly the row of this tick in the empty file');
+    }
+    // Allow for fractional filesystem mtimes within the current millisecond.
+    const after = catchTick(liveRoot, Date.now() + 1000, watchIo);
+    if (after.result.active.includes(staleKey)) {
+      return simWorldFailure(JSON.stringify(after.result.active), `expected ${staleKey} cleared by the tick; it is still there`);
+    }
     utimesSync(ceoTicksFile, new Date(nowMs), new Date(nowMs));
     const watch = catchTick(liveRoot, nowMs, {
       decisions: [],

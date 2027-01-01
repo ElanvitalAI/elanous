@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-AUDITOR-ORGAN-JUDGE-BUTLER-INEFFECTIVE-KPI-2612292317": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Partial: one unavailable judgment does not serialize unrelated work; 628-to-628 replay and hold expiry are not covered."
+    }
+  }
+}

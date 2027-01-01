@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { lsofBin } from './lsof.js';
 import { reclaimWorktrees, type ReclaimRun } from './worktree-reclaim.js';
 import { markFolderCommitOutcome, recordFolderCommitBeforeRemove, removedFoldersLedgerPath } from './removed-commit-ledger.js';
 import { readAllOpenPrs } from '../work-pull/open-pr-pages.js';
@@ -680,7 +681,7 @@ export function defaultResolveBusyPaths(guardian = false): readonly string[] {
   if (process.platform === 'linux') {
     entries.push(...(guardian ? guardianProcPaths() : collectLinuxProcCwdPaths()));
   } else {
-    const lsofStdout = execFileSync('lsof', guardian ? ['-w', '-nP', '-Fn0'] : ['-w', '-d', 'cwd', '-Fn'], { maxBuffer: 64 * 1024 * 1024, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const lsofStdout = execFileSync(lsofBin(), guardian ? ['-w', '-nP', '-Fn0'] : ['-w', '-d', 'cwd', '-Fn'], { maxBuffer: 64 * 1024 * 1024, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     for (const line of lsofStdout.split(guardian ? /\0\n?/ : /\r?\n/)) {
       if (line.startsWith('n/')) entries.push(line.slice(1));
     }
@@ -999,6 +1000,7 @@ function sourceOpenHeads(repo: string, timeoutMs: number): ReadonlySet<string> {
 /** The detached guardian host pass. Unknown HQ identity or per-repo protection keeps checkouts untouched. */
 export function runSourceWorktreePass(i: {
   home: string; stateRoot: string; host: string; hqHost: string | null; apply: boolean; nowMs: number; policy: SourceWorktreePolicy; list?: import('./listed-first.js').DeletionList;
+  heldAtHq?: (commit: string) => boolean; onLacks?: (commit: string) => void;
 }, deps: {
   openHeads?: typeof sourceOpenHeads;
   cwds?: () => readonly string[] | null;
@@ -1016,7 +1018,7 @@ export function runSourceWorktreePass(i: {
         policy: { minAgeH: i.policy.minAgeHours, maxPerRun: i.policy.maxRemovePerRepo, keepPrefixes: [], countMax: i.policy.maxRemovePerRepo },
         source: {
           home: i.home, pathPatterns: i.policy.producerPatterns, openHeads,
-          salvageDir: i.policy.salvageDir, gitTimeoutMs: i.policy.gitTimeoutMs,
+          salvageDir: i.policy.salvageDir, gitTimeoutMs: i.policy.gitTimeoutMs, ...(i.heldAtHq ? { heldAtHq: i.heldAtHq, onLacks: i.onLacks } : {}),
         },
         ...(deps.cwds ? { cwds: deps.cwds } : process.platform === 'linux' ? { cwds: () => {
           try { return collectLinuxProcCwdPaths(); } catch { return null; }

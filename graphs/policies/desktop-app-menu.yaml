@@ -23,22 +23,32 @@ version: 1
 capture:
   filename_attempts: 1000
   status_duration_ms: 10000
+# LOOK-AT-THIS — one picture for the chat: its long side, its size, and how it is packed when it is still too large.
+look:
+  max_edge_px: 2560
+  max_bytes: 8000000
+  photo_quality: 85
 menus:
   - id: elanous
     reason: Application-wide commands and routes.
     label: Elanous
     items:
-      # HQ-MODE-BY-COMPANY-ACCOUNT — «Switch to headquarters» / «Back to my computer», only for a headquarters operator.
-      - { slot: hq-mode, reason: "Headquarters operators switch computer context." }
       # graphs/policies/desktop-menu-tree.yaml `menu:` (shown routes · their fixed shortcuts).
       - { slot: routes, plan: menu-tree }
       - { separator: true, reason: "Separate adjacent menu groups." }
       # DESKTOP-UTILITIES-MENU — graphs/policies/desktop-utilities.yaml.
       - { slot: utilities, reason: "Utilities are supplied by the desktop utilities policy." }
+      - { action: own-scripts.approve, label: "Review a Local Script…", label_ko: "내 스크립트 검토…", reason: "Review exact local script content before making it available on the phone." }
       - { slot: installed-apps, reason: "Installed apps need a launch entry." }
       # BOOTH-STUDIO-M1 — Booth Studio (내부 문서 `BOOTH-STUDIO`): its own window, one at a time.
       - { action: booth-studio.open, label: "{atelier.display}", reason: "Open the booth studio window." }
+      - { action: atelier-film.open, label: "Atelier · Film", label_ko: "아뜰리에 · 영상", reason: "Make a film from a sentence and pictures." }
+      # STUDIO-SAMPLE-WORKS — the starting works of every studio (apps/desktop/src/features/studio-samples).
+      - { action: studio-samples.open, label: "Studio Samples…", label_ko: "스튜디오 견본…", reason: "Open the starting works declared by each studio." }
       - { action: settings.my-info, label: "Settings › Browser › My details…", label_ko: "설정 › 브라우저 › 내 정보…", reason: "Browser details are edited in settings." }
+      - { action: settings.phone, label: "Connect a Phone…", label_ko: "휴대폰 연결…", reason: "A phone is connected by a QR in settings." }
+      # ADD-A-SERVER-OVER-SSH — one line while the person has no other computer, then «Working place» with the names (features/remote-server).
+      - { slot: working-place, reason: "Work on another computer (a server reached with ssh, or the headquarters), and come back." }
       - { action: credits.redeem, label: "Settings › Connections & codes…", reason: "Connect subscriptions and codes." }
       # DESKTOP-UPDATE-CHECK-BEFORE-SETUP — always there, also while the setup screen is up; it always answers (features/updates).
       - { action: updates.check, label: "Check for Updates…", label_ko: "업데이트 확인…", platforms: [win32, darwin], reason: "Updates must be available before setup completes." }
@@ -60,6 +70,8 @@ menus:
     items:
       - { action: project.open-folder, cap: open-project-folder, label: "Open Folder as Project…", accelerator: CmdOrCtrl+O, reason: "Open a project folder." }
       - { action: design.project-link, label: "Link Folder to Design…", reason: "Link a project to its design." }
+      # SAVED-THINGS — 갈무리 from any screen; the page owns the key (while the browser has the keys it keeps the shown page instead).
+      - { action: saved.capture, label: "Save a Thought…", label_ko: "갈무리하기…", accelerator: CmdOrCtrl+Shift+K, register_accelerator: false, reason: "Keep a thought, an address or a picture from any screen." }
       - { separator: true, reason: "Separate adjacent menu groups." }
       # DESKTOP-ZERO-SETUP-DAEMON — add a subscription or sign in again later, in the same pane-based sign-in.
       - { action: first-run.connect-subscription, label: "Connect AI Subscription…", reason: "Connect an AI subscription from the menu." }
@@ -75,6 +87,7 @@ menus:
         items:
           - { action: doctor.add.rust, label: "Add Rust development environment…", label_ko: "Rust 개발 환경 추가…", platforms: [win32], reason: "Install the Rust development environment." }
           - { action: first-run.wsl, label: "Linux side (WSL)…", platforms: [win32], reason: "Offer the optional Linux environment." }
+          - { action: settings.docker, label: "Docker for apps with a database…", label_ko: "Docker (데이터베이스가 있는 앱)…", platforms: [win32], reason: "Put in what container apps need, by one press in settings." }
   - id: edit
     role: editMenu
     reason: Native editing commands.
@@ -97,8 +110,14 @@ menus:
       - { action: desktop-view.toggle, label: Switch Simple or Full View, label_ko: 심플 또는 전체 보기 전환, accelerator: CmdOrCtrl+Alt+S, register_accelerator: false, reason: "Switch the desktop view without closing the workspace." }
       - { action: capture.app, label: Capture App, label_ko: 앱 화면 찍기, accelerator: CmdOrCtrl+Shift+1, reason: "Capture the app window." }
       - { action: capture.part, label: Capture Part of App, label_ko: 일부 찍기, accelerator: CmdOrCtrl+Shift+2, reason: "Capture a part of the app window." }
+      # LOOK-AT-THIS — one picture of the window the person is in, and a spoken sentence about it. Again = finished speaking.
+      - { action: look.start, label: Look at This, label_ko: 이거 봐, accelerator: CmdOrCtrl+Shift+Space, reason: "Say a sentence about what is on the screen; nothing is sent before Send." }
+      - { action: colour.pick, label: Pick a Colour from the Screen, label_ko: 화면에서 색 찍기, accelerator: CmdOrCtrl+Alt+C, reason: "Read one colour anywhere on the screen and copy its code." }
       - { separator: true, reason: "Separate capture and panel commands." }
       - { slot: capture-hq, reason: "Send a clipboard picture to headquarters." }
+      - { slot: remote-window, reason: "Let headquarters take a picture of this window." }
+      # MAC-FINGER-DRAWS — only on a Mac with a touch screen (features/mac-touch).
+      - { slot: finger-draw, reason: "A finger draws on a drawing instead of scrolling it." }
       - { action: panels.toggle-files, label: Show or Hide Files, accelerator: CmdOrCtrl+Shift+E, reason: "Show or hide the files panel." }
       # DESKTOP-WORK-RIGHT-TAB — the Work canvas (board · canvas · artifacts) as the right panel's third tab.
       - { action: panels.toggle-work, label: Show or Hide Work, accelerator: CmdOrCtrl+Shift+W, reason: "Show or hide the work panel." }
@@ -107,8 +126,8 @@ menus:
       - { separator: true, reason: "Separate adjacent menu groups." }
       # The page owns Ctrl+` (it has the keys while the chat is focused); the menu item only shows the shortcut.
       - { action: panels.switch-mode, cap: terminal-workbench, label: Switch Chat or Terminal mode, accelerator: "Ctrl+`", register_accelerator: false, reason: "Switch between chat and terminal." }
-      # DESKTOP-SIDE-HIDE — each mode (Chat · Terminal) hides / shows its own left list and right side; nothing closes.
-      - { action: sides.toggle-left, label: Show or Hide the Left Side, reason: "Show or hide the left side." }
+      # ONE-LEFT-MENU — the left menu is one on every page: this folds it or opens it everywhere. The right side is each mode's own.
+      - { action: sides.toggle-left, label: Fold or Open the Left Menu, accelerator: CmdOrCtrl+Shift+J, reason: "Fold or open the left menu." }
       - { action: sides.toggle-right, label: Show or Hide the Right Side, reason: "Show or hide the right side." }
 
 # DESKTOP-CHAT-MENU-KOREAN — the menu on a Korean computer: English label → Korean. Also used for what features put in a
@@ -125,8 +144,14 @@ ko:
   "Copied to clipboard; could not save the file": "클립보드에 복사했지만 파일을 저장하지 못했습니다"
   Show in folder: 폴더에서 보기
   Put into chat: 채팅에 넣기
+  Send to a chat or room…: 대화나 룸으로 보내기…
+  "{colour} copied": "{colour} 복사했습니다"
   Shortcuts…: 단축키…
+  This page cannot look at the screen yet. Open the chat and press again.: 이 화면에서는 아직 쓸 수 없습니다. 채팅을 열고 다시 눌러 주세요.
   This part could not be captured: 이 부분을 캡처하지 못했습니다
+  Let Headquarters See This Window: 본부가 이 창을 볼 수 있게 하기
+  Draw with a Finger: 손가락으로 그리기
+  Headquarters took a picture of this window: 본부가 이 창을 찍어 갔습니다
   Overview: 한눈에 보기
   Chat: 대화
   Space: 스페이스
@@ -172,10 +197,12 @@ ko:
   Split or Tab the Right Panel: 오른쪽 패널 나누기 또는 탭으로 보기
   Close the Right Panel: 오른쪽 패널 닫기
   Switch Chat or Terminal mode: 대화와 터미널 바꾸기
-  Show or Hide the Left Side: 왼쪽 보이기 또는 숨기기
+  Fold or Open the Left Menu: 왼쪽 메뉴 접기 또는 펼치기
   Show or Hide the Right Side: 오른쪽 보이기 또는 숨기기
   # DESKTOP-POPUP-MENUS-KOREAN — the menus outside the menu bar (menu-words.ts). «{x}» = a changing part.
   Home: 홈
+  Saved things: 갈무리
+  Keep This Page in Saved: 이 페이지 갈무리하기
   Work: 작업
   Search: 검색
   Runs: 실행 기록
@@ -201,6 +228,7 @@ ko:
   Hide Elanous: 엘라누스 숨기기
   New Tab: 새 탭
   New Window: 새 창
+  New Private Window: 새 비공개 창
   Reopen Closed Tab: 닫은 탭 다시 열기
   Close Tab: 탭 닫기
   Close Other Tabs: 다른 탭 닫기
@@ -243,9 +271,17 @@ ko:
   Compare First Three Web Tabs: 앞의 웹 탭 세 개 비교
   Extensions…: 확장 프로그램…
   Pop Out into Its Own Window: 따로 창으로 열기
+  Put Beside the Chat: 대화 옆에 두기
   Dock Back: 다시 붙이기
   Dock Back into Elanous: 엘라누스에 다시 붙이기
   Play the Browser Tour: 브라우저 둘러보기
+  Let the Agent Take Over: AI 에게 맡기기
+  What the AI Did Here: AI 가 한 일 보기
+  Page Tools: 이 페이지 도구
+  Use My Sign-in: 내 로그인 가져오기
+  "★ Bookmarked": ★ 북마크됨
+  Pick an Element for the Chat: 요소를 골라 대화에 붙이기
+  Stop Picking: 고르기 멈추기
   Picked Element: 고른 요소
   "Picked Element ({selector})": "고른 요소 ({selector})"
   Send to Canvas: 캔버스로 보내기
@@ -267,6 +303,8 @@ ko:
   Allowed: 허용됨
   Blocked: 차단됨
   Stay Signed In: 로그인 유지
+  AI Sign-In Access: AI 로그인 사용
+  "{host} — Stop AI sign-in": "{host} — AI 로그인 중지"
   Account boxes: 계정 상자
   No account boxes: 계정 상자가 없습니다
   "New box…": "새 상자…"
@@ -315,6 +353,7 @@ ko:
   Copy Image: 이미지 복사
   Save Image As…: 이미지를 다른 이름으로 저장…
   Ask Elanous about This: 이것을 엘라누스에게 묻기
+  Send to a Chat or Room…: 대화나 룸으로 보내기…
   Inspect Element: 요소 검사
   "Screen run {id}": "화면 실행 {id}"
   Make Weave: 위브로 만들기

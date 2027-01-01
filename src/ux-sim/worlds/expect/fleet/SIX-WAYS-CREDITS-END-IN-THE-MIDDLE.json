@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-CREDITS-END-IN-THE-MIDDLE": {
+      "expect": "green",
+      "greenSince": "SIX-WAYS-CREDITS-END-IN-THE-MIDDLE",
+      "reason": "A refused member stops the way and preserves the answers already received; a web tool's 403 does not stop it."
+    }
+  }
+}

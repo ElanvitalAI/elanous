@@ -17,6 +17,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     };
     manifest.setPtyManifestDbPathForTesting(join(ctx.universeRoot, 'pty', 'manifest.db'));
     const spy = spyOn(manifest, 'readPtyManifestScreens');
+    const fullScan = spyOn(manifest, 'listPtyManifestRowsWithoutScreens');
     try {
       for (let i = 0; i < 10; i++) manifest.upsertPtyManifest({
         id: `pty:${i}`, kind: 'shell', cmd: `shell-${i}`, startedAt: 1000 + i, now: 1000 + i,
@@ -24,6 +25,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       });
       const rows = loadSidetabRows(false, undefined, { mode: 'workspaces' });
       check('workspace rows loaded without screen reads', [rows.length, spy.mock.calls.length], [11, 0]);
+      fullScan.mockClear();
       for (const [start, expected] of [
         [0, ['pty:0', 'pty:1', 'pty:2']],
         [3, ['pty:2', 'pty:3', 'pty:4', 'pty:5']],
@@ -51,7 +53,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const missing = readVisibleSidetabRows(rows, 0, 28, 7, DEFAULT_SIDETAB_SECTION_ORDER, 3);
       check('empty read does not invent a preview', (missing[1] as { previewSource?: string }).previewSource, '');
       check('zero-height viewport makes no PTY reads', (() => { spy.mockClear(); readVisibleSidetabRows(rows, 0, 28, 0, DEFAULT_SIDETAB_SECTION_ORDER, 0); return spy.mock.calls.flatMap(([ids]) => [...ids]); })(), []);
+      check('painting never rescans the full manifest', fullScan.mock.calls.length, 0);
     } finally {
+      fullScan.mockRestore();
       spy.mockRestore();
       manifest.setPtyManifestDbPathForTesting(null);
     }

@@ -37,7 +37,8 @@ test('real mission worker gives its shell the mission committer', async () => {
     const fakeBrain = ((_command: string, _args: readonly string[], options: SpawnOptionsWithoutStdio) => spawn('/bin/sh', ['-c',
       'cat >/dev/null; git commit --allow-empty -qm work && printf "finished\\n" > "$1"', 'fake-brain', record.outputPath], options)) as unknown as typeof spawn;
     const runner = createProcessAgentRunner(join(root, 'state'), fakeBrain, { PATH: process.env.PATH, HOME: root });
-    await runMissionOutWorker(join(root, 'state'), record.missionId, runner, { bodyOrder: () => ['claude'] });
+    await runMissionOutWorker(join(root, 'state'), record.missionId, runner, { bodyOrder: () => ['claude'],
+      relay: { relay: { url: () => 'http://hq.invalid', token: () => 'synthetic', fetch: (async () => Response.json({ ok: true })) as unknown as typeof fetch } } });
     expect(store.read(record.missionId)?.error).toBeUndefined();
     expect(store.read(record.missionId)?.status).toBe('completed');
     expect(git('show', '-s', '--format=%cn|%an')).toBe(`CELL-EXAMPLE · mission ${record.missionId.slice(0, 8)}|Original Author`);

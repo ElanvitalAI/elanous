@@ -1,0 +1,17 @@
+# At «최대» the sign-up button is pressed without a question, once for each time the person asked for it in their own chat
+# (apps/desktop/src/browser-sign-up-press.ts). Everything that does not fit these lists is asked, as at «보통».
+# One line of the person that names the site and has one of these asks for the sign-up.
+ask: [가입해, 가입 해, 가입시켜, 가입 시켜, 가입 부탁, 가입하고, 가입까지, 가입 좀, 계정 만들어, 계정을 만들어, 계정 하나 만들어, 계정 좀 만들어, sign me up, sign up, signup, create an account, create account, make an account, register me, register at]
+# In that line, or in a later one, these mean: not now, or only a question.
+not: [가입하지, 가입해도, 가입했, 가입해야, 가입해 본, 가입 전, 방법, 어떻게, 말고, 하지 마, 하지마, 하지 말, 만들지, 누르지, 기다려, 멈춰, 멈추, 잠깐, 그만, 취소, 전까지, 까지만, 만 채워, 채우기만, don't, do not, without, how, should i, before, stop, wait, cancel, only fill, '?']
+# A button that joins with an account of another company sends no password from the vault.
+other_way: [google, 구글, naver, 네이버, kakao, 카카오, apple, 애플, facebook, 페이스북, github, microsoft]
+# In the form, the headings, the button or the address of the page these speak of money or of a trial that may turn into a paid plan.
+money: [유료, 결제, 요금, 구독, 카드, 체험, 플랜, 프리미엄, paid, payment, subscription, subscribe, billing, charge, card, trial, premium, pricing, checkout, upgrade]
+address_money: [plan, trial, checkout, subscribe, subscription, billing, pricing, premium]
+amount: '[₩$€£¥]\s?\d|\d[\d,.]*\s?(?:원|달러|usd|krw|eur)'
+# The sentence «by signing up you agree to …» without a box.
+documents: [약관, 처리방침, 개인정보, terms, privacy, conditions, policy]
+agrees: [agree, accept, 동의]
+# Requests that were used up, kept for one run of the app.
+kept_requests: 200

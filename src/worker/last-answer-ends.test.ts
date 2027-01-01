@@ -6,6 +6,15 @@ import { conductorTestDir } from '../kit/fleet-conductor/conductor-test-dir.js';
 import { loadFleetConductorPolicy, nodeAutopsy, readLedger, type ConductorPorts } from '../kit/fleet-conductor/graph-nodes.js';
 import { failureHead, keepBothEnds } from './last-answer.js';
 
+test('cut causes preserve distinct limits without inventing an unreadable cause', () => {
+  expect(cutOf('agent exited with code 1: max turns')).toBe('max turns');
+  expect(cutOf('continue cap 3 spent')).toBe('continuation cap');
+  expect(cutOf('wallclock-cap: 90 min')).toBe('wallclock cap');
+  expect(cutOf('goal timeout')).toBe('goal timeout');
+  expect(cutOf('batch finished without an envelope for this goal')).toBe('unknown');
+  expect(cutOf('blocked on access: permission denied')).toBeNull();
+});
+
 test('a long end of a body keeps the cause in front, so its work goes on', () => {
   const summary = `Error: agent exited with code 1: gave up with work left: C1: the button walks through all rows\n${'x '.repeat(900)}\nRED desktop/SCENE`;
   expect(cutOf(summary.slice(-600))).toBeNull();

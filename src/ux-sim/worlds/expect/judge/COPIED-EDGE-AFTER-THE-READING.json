@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/COPIED-EDGE-AFTER-THE-READING": {
+      "expect": "green",
+      "greenSince": "COPIED-EDGE-AFTER-THE-READING",
+      "reason": "After the reading of its scene is signed, a guarded cell leaves a shared edge to one follow-up per sentence; a shared promise still stops it."
+    }
+  }
+}

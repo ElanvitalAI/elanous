@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: WEAVE-CAPTAIN-FLEET-TEMPLATE
+    module: src/ux-sim/sim-world/fleet/weave-captain-fleet.ts

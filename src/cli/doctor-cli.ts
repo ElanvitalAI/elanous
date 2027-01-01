@@ -32,6 +32,7 @@ import {
   type KubernetesProbe,
   type MemoryProbe,
   type ReadinessDeps,
+  type ReadinessItem,
   type ReadinessReport,
   type SubstrateSignals,
 } from './doctor-readiness.js';
@@ -47,7 +48,7 @@ import { gitInstallPlan } from './git-install-plan.js';
 import { detectDistroFamily, parseOsRelease } from './doctor-distro.js';
 import { checkPythonEnv } from './python-cli.js';
 import { describeModes, formatModeLine, type DoctorMode } from './doctor-modes.js';
-import { formatDoctorLocalLlm, probeDoctorLocalLlm, type DoctorLocalLlm } from './doctor-local-llm.js';
+import { formatDoctorLocalLlm, probeDoctorLocalLlm, recommendDoctorLocalLlm, type DoctorLocalLlm } from './doctor-local-llm.js';
 import { formatSubscriptionBrains, probeSubscriptionBrains, type SubscriptionBrain } from './doctor-subscription-brains.js';
 import { checkNodeLts, formatNodeLts, nodeInstallResultLine, runNodeInstall, type NodeLtsCheck } from './doctor-node-lts.js';
 import type { LlmInventory } from '../llm/local-manager/types.js';
@@ -233,6 +234,7 @@ export interface DoctorCliDeps extends DoctorOptions, Pick<DoctorFixDeps, 'arch'
   networkPreflight?: () => Promise<import('./network-preflight.js').PreflightReport>;
   confirmWindowsMode?: (question: string) => Promise<boolean>;
   windowsHost?: import('../../apps/desktop/src/first-run-win-native.js').WindowsFallbackHost;
+  wslProcess?: import('../platform/win-mode-switch.js').WindowsModeDeps['wslProcess'];
   /** WIN-ONBOARD-DOCTOR-NATIVE-WSL seams — tests inject the probe and the fix runner. */
   loadOnboarding?: () => Promise<typeof import('./doctor-onboarding.js')>;
   onboardingDeps?: import('./doctor-onboarding.js').OnboardingDeps;
@@ -265,6 +267,8 @@ export interface DoctorCliDeps extends DoctorOptions, Pick<DoctorFixDeps, 'arch'
   adviceInteractive?: boolean;
   /** Local-manager inventory seam; default calls getInventory(). */
   localLlmInventory?: () => Promise<LlmInventory>;
+  localLlmHardware?: () => { chip: string; availableBytes: number; platform?: string };
+  localLlmBenchmark?: { chat?: (baseUrl: string, model: string) => Promise<string>; now?: () => number };
   /** Subscription-brain probe seam; default runs the vendor CLIs' status commands (never in the test runtime). */
   probeSubscriptionBrains?: () => Promise<SubscriptionBrain[]>;
   /** Node LTS probe seam; default reads nodejs.org/dist/index.json and `node --version` (never in the test runtime). */
@@ -446,6 +450,8 @@ interface ReadinessLookup {
   ghAuthStatus: () => number | null;
   ghVersion?: () => string | null;
   codexVersion?: () => string | null;
+  /** Measured PATH command availability from the external-command catalog, when available. */
+  commandAvailability?: (name: string) => boolean | null | undefined;
   tmpdirSameFsAsBunCache: () => boolean | null;
   /** 경로가 git 작업 트리 안인가(시험 seam) — 기본은 위로 올라가며 `.git` 을 찾는다. */
   isInsideGitTree?: (path: string) => boolean;
@@ -508,20 +514,21 @@ function resolveReadinessDeps(lookup: ReadinessLookup): ReadinessDeps {
     provider = null;
   }
   const pathEntries = (lookup.env.PATH ?? '').split(lookup.pathDelimiter).filter((entry) => entry.length > 0);
+  const commandOnPath = (name: string): boolean | null => {
+    try {
+      const catalogStatus = lookup.commandAvailability?.(name);
+      if (catalogStatus !== undefined) return catalogStatus;
+      return lookup.commandExists(name);
+    } catch { return null; }
+  };
   let ghOnPath: boolean | null = null;
   let ghAuthStatus: number | null = null;
   let ghVersion: string | null = null;
-  try {
-    ghOnPath = lookup.commandExists('gh');
-    ghAuthStatus = ghOnPath ? lookup.ghAuthStatus() : null;
-    ghVersion = ghOnPath && lookup.ghVersion ? lookup.ghVersion() : null;
-  } catch {
-    ghOnPath = null;
-    ghAuthStatus = null;
+  ghOnPath = commandOnPath('gh');
+  if (ghOnPath) {
+    try { ghAuthStatus = lookup.ghAuthStatus(); } catch { ghAuthStatus = null; }
+    try { ghVersion = lookup.ghVersion ? lookup.ghVersion() : null; } catch { ghVersion = null; }
   }
-  const commandOnPath = (name: string): boolean | null => {
-    try { return lookup.commandExists(name); } catch { return null; }
-  };
   const rgOnPath = commandOnPath('rg');
   const codexOnPath = commandOnPath('codex');
   let codexVersion: string | null = null;
@@ -823,7 +830,12 @@ export function manualCommandFixes(report: DoctorReport): string[] {
 export const BOOTSTRAP_PENDING_PREFIX = 'Remaining fixable:';
 
 /** First-run, non-sudo setup used by npm and the release installer. */
-export function runBootstrap(deps: DoctorCliDeps = {}): { ok: boolean; marker: string; manual: string[]; pending: string[] } {
+// Injected environments are partial OS maps; Next.js globally makes NODE_ENV required.
+// The doctor and its downstream OS probes already support absent variables at runtime.
+type PartialDoctorEnv<T> = Omit<T, 'env'> & { env?: Partial<NodeJS.ProcessEnv> };
+
+export function runBootstrap(input: PartialDoctorEnv<DoctorCliDeps> = {}): { ok: boolean; marker: string; manual: string[]; pending: string[] } {
+  const deps = input as DoctorCliDeps;
   const env = deps.env ?? process.env;
   const home = deps.home ?? homedir();
   const prefix = env.ELANOUS_INSTALL_PREFIX?.trim() || join(env.XDG_DATA_HOME?.trim() || join(home, '.local', 'share'), 'elanous');
@@ -1181,7 +1193,8 @@ function gitPlanFor(options: DoctorOptions) {
   return gitInstallPlan({ platform, distro, has, isRoot: options.isRoot ?? (typeof process.getuid === 'function' && process.getuid() === 0) });
 }
 
-export function runDoctor(options: DoctorOptions = {}): DoctorReport {
+export function runDoctor(input: PartialDoctorEnv<DoctorOptions> = {}): DoctorReport {
+  const options = input as DoctorOptions;
   const root = options.repositoryRoot ?? repositoryRoot;
   const env = options.env ?? process.env;
   const readFile = options.readFile ?? ((path: string) => readFileSync(path, 'utf8'));
@@ -1246,6 +1259,14 @@ export function runDoctor(options: DoctorOptions = {}): DoctorReport {
     const missingGit = externalCommands.commands.find((command) => command.name === 'git' && command.status === 'missing');
     if (missingGit) missingGit.fix = gitPlanFor(options).display;
     const evaluateReadiness = options.checkReadiness ?? checkReadiness;
+    // Keep the catalog's measured PATH results stable while readiness is assembled. Unknown
+    // or skipped probes remain unmeasured and deliberately fall back to the live seam.
+    const commandAvailability = new Map<string, boolean>();
+    for (const command of externalCommands.commands) {
+      if (commandAvailability.has(command.name)) continue;
+      if (command.status === 'found') commandAvailability.set(command.name, true);
+      if (command.status === 'missing') commandAvailability.set(command.name, false);
+    }
     const readiness = options.readiness !== undefined
       ? windowsReadiness(options.readiness, externalCommands.commands)
       : resolveReadinessDeps({
@@ -1261,6 +1282,7 @@ export function runDoctor(options: DoctorOptions = {}): DoctorReport {
         ghAuthStatus: options.ghAuthStatus ?? (() => defaultGhAuthStatus(commandExists)),
         ghVersion: options.ghVersion ?? (() => defaultGhVersion(commandExists)),
         codexVersion: options.codexVersion,
+        commandAvailability: (name) => commandAvailability.get(name),
         tmpdirSameFsAsBunCache: options.tmpdirSameFsAsBunCache ?? (() => defaultTmpdirSameFsAsBunCache(env)),
         nodePty: nodePtyStatus(externalCommands.commands),
         ...(options.probeBuildToolchain ? { probeBuildToolchain: options.probeBuildToolchain } : {}),
@@ -1309,9 +1331,13 @@ export function runDoctor(options: DoctorOptions = {}): DoctorReport {
   }
 }
 
+function isOptionalFoldable(entry: ReadinessItem): boolean {
+  return entry.tier === 'optional' && entry.status !== 'fixable' && entry.status !== 'unknown';
+}
+
 function formatReadiness(readiness: ReadinessReport | undefined, warnings: DoctorFixItem[] = []): string[] {
   if (readiness === undefined) return [];
-  const todo = [...readiness.items.filter((entry) => entry.status === 'manual' || entry.status === 'fixable'), ...warnings];
+  const todo = [...readiness.items.filter((entry) => !isOptionalFoldable(entry) && (entry.status === 'manual' || entry.status === 'fixable')), ...warnings];
   return [
     'Readiness:',
     ...readiness.items.map((entry) => {
@@ -1514,7 +1540,8 @@ async function confirmDoctorAdvice(message: string, json: boolean): Promise<bool
   finally { prompt.close(); }
 }
 
-export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}): void {
+export function registerDoctorCommand(program: Command, input: PartialDoctorEnv<DoctorCliDeps> = {}): void {
+  const deps = input as DoctorCliDeps;
   const out = deps.out ?? { log: (value: string) => writeStdoutJson(`${value}\n`) };
   const err = deps.err ?? { error: (value: string) => console.error(value) };
   const setExitCode = deps.setExitCode ?? ((code: number) => { process.exitCode = code; });
@@ -1768,12 +1795,12 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
       ].join('\n'));
     });
   const preview = {
-    ko: { wsl: '설정·좌석·금고·프로젝트를 WSL로 복사하고 Windows 원본은 유지합니다. 설치 시 관리자 승인과 재시작이 필요할 수 있습니다.',
-      native: 'Windows 원본으로 돌아갑니다. WSL에서 변경한 내용은 복사하지 않습니다.', ask: '계속할까요? [y/N] ', cancel: '전환을 취소했습니다. 자동 실행 시 --yes로 확인하세요.' },
-    en: { wsl: 'Copy settings, seats, vault and projects to WSL. Windows originals stay intact. Installation may need administrator approval and a restart.',
-      native: 'Return to the Windows originals without copying changes from WSL.', ask: 'Continue? [y/N] ', cancel: 'Switch cancelled. Use --yes to confirm non-interactively.' },
+    ko: { wsl: '설정·좌석·금고·프로젝트를 WSL로 복사하고 Windows 원본은 유지합니다. 설치 시 관리자 승인과 재시작이 필요할 수 있습니다. 쓰시던 Ubuntu 가 있으면 한 번 껐다 켭니다(WSL 1 이면 WSL 2 로 바뀝니다). 그 안에서 하던 일은 먼저 저장해 주세요.',
+      native: words.back_question, ask: '계속할까요? [y/N] ', cancel: '전환을 취소했습니다. 자동 실행 시 --yes로 확인하세요.' },
+    en: { wsl: 'Copy settings, seats, vault and projects to WSL. Windows originals stay intact. Installation may need administrator approval and a restart. If you already use Ubuntu, it is stopped and started once (WSL 1 becomes WSL 2): save your work in it first.',
+      native: words.back_question, ask: 'Continue? [y/N] ', cancel: 'Switch cancelled. Use --yes to confirm non-interactively.' },
   }[locale];
-  preview.wsl += '\n' + words.sync_preview;
+  preview.wsl += '\n' + words.comes_along + '\n' + words.sync_preview;
   const modeAction = async (mode: import('../platform/win-mode-switch.js').WindowsModeAction, opts: { yes?: boolean; json?: boolean } = {}) => {
     const confirm = deps.confirmWindowsMode ?? (process.stdin.isTTY && !opts.json ? (q: string) => confirmDoctorAdvice(q, false) : undefined);
     if (mode === 'wsl' || mode === 'native') {
@@ -1787,10 +1814,11 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
     const { applyWindowsMode } = await import('./doctor-fix.js');
     const result = await applyWindowsMode(mode, { ...deps, yes: opts.yes, continueNative: doctor.opts().continueNative, confirmWindowsMode: confirm });
     await out.log(opts.json ? JSON.stringify({ ok: result.ok, reason: 'reason' in result ? result.reason : undefined,
+      step: 'step' in result ? result.step : undefined, names: 'names' in result && result.names?.length ? result.names : undefined, reopens: 'reopens' in result && result.reopens ? true : undefined,
       backupPath: result.ok && 'backupPath' in result ? result.backupPath : undefined, status: 'status' in result ? result.status : result.ok ? mode : 'failed' }) : result.line);
     if (!result.ok) setExitCode(1);
   };
-  for (const action of ['wsl-transfer', 'wsl-receive', 'wsl-resume', 'wsl-state'] as const) {
+  for (const action of ['wsl-transfer', 'wsl-receive', 'wsl-resume', 'wsl-state', 'wsl-chats', 'wsl-work'] as const) {
     doctor.command(action, { hidden: true }).action(() => modeAction(action, { yes: doctor.opts().yes, json: doctor.opts().json }));
   }
   doctor
@@ -1960,7 +1988,7 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
         try {
           // Same report as `doctor --json`, local LLM section included, so support sees what the user saw.
           const doctorReport = runDoctor(deps);
-          if (doctorReport.ok) doctorReport.localLlm = await probeDoctorLocalLlm(deps.localLlmInventory);
+          if (doctorReport.ok) doctorReport.localLlm = await recommendDoctorLocalLlm(await probeDoctorLocalLlm(deps.localLlmInventory, 3000, deps.localLlmHardware), deps.localLlmBenchmark);
           if (doctorReport.ok) doctorReport.subscriptionBrains = await doctorSubscriptionBrains(deps);
           if (doctorReport.ok) doctorReport.nodeLts = await doctorNodeLts(deps);
           const { buildDoctorBundle } = await (deps.loadDoctorBundle ?? (() => import('./doctor-bundle.js')))();
@@ -2032,11 +2060,15 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
         setExitCode(1);
         return;
       }
-      report.localLlm = await probeDoctorLocalLlm(deps.localLlmInventory);
+      report.localLlm = await recommendDoctorLocalLlm(await probeDoctorLocalLlm(deps.localLlmInventory, 3000, deps.localLlmHardware), deps.localLlmBenchmark);
       report.subscriptionBrains = await doctorSubscriptionBrains(deps);
       report.nodeLts = await doctorNodeLts(deps);
       if (!opts.fix && !opts.advise) {
         const nativeCaps = doctorWinNativeCaps(deps);
+        const optional = report.readiness?.items.filter(isOptionalFoldable) ?? [];
+        const visibleReport = report.readiness && optional.length
+          ? { ...report, readiness: { items: report.readiness.items.filter((row) => !isOptionalFoldable(row)) } }
+          : report;
         const platform = deps.onboardingDeps?.platform ?? deps.platform ?? process.platform;
         const rust = platform === 'win32' ? (() => {
           const onboarding = deps.onboardingDeps ?? liveOnboardingDeps();
@@ -2044,7 +2076,12 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
         })() : undefined;
         const output = { ...report, ...(nativeCaps?.error !== undefined ? { ok: false, winNativeCapsError: nativeCaps.error }
           : nativeCaps ? { winNativeCaps: nativeCaps.rows } : {}), ...(rust ? { rust } : {}) };
-        const human = () => [formatDoctorReport(report, { credentials: opts.credentials }), nativeCaps?.line, rust?.summary].filter(Boolean).join('\n');
+        const human = () => [
+          formatDoctorReport(visibleReport, { credentials: opts.credentials }),
+          ...(optional.length ? [optionalToolsLine(optional.length, 'elanous doctor --json')] : []),
+          nativeCaps?.line,
+          rust?.summary,
+        ].filter(Boolean).join('\n');
         await out.log(opts.json ? JSON.stringify(output, null, 2) : human());
         if (nativeCaps?.error !== undefined || report.requiredMissing?.length) setExitCode(1);
         return;
@@ -2202,25 +2239,26 @@ export function registerDoctorCommand(program: Command, deps: DoctorCliDeps = {}
       }
       // Reconcile the fresh probes with the plan. Some probes (e.g. Docker) run only in the report.
       const readiness = currentReport.readiness;
-      if (readiness && fixes.readiness?.platform === 'win32') {
-        readiness.items = readiness.items.map(row => {
-          const guidance = plan.guidance?.find(entry => entry.id === row.id);
-          if (row.id === 'rg' && guidance) return guidance;
-          if (row.id === 'rg' && results?.items.some(item => item.id === 'rg' && item.recheckInNewShell)) {
-            return { ...row, status: 'info', evidence: windowsDoctorText().rg_recheck, remedy: undefined };
+      if (readiness) {
+        readiness.items = readiness.items.map((row): ReadinessItem => {
+          if (fixes.readiness?.platform === 'win32') {
+            const guidance = plan.guidance?.find(entry => entry.id === row.id);
+            if (row.id === 'rg' && guidance) return guidance;
+            if (row.id === 'rg' && results?.items.some(item => item.id === 'rg' && item.recheckInNewShell)) {
+              return { ...row, status: 'info', evidence: windowsDoctorText().rg_recheck, remedy: undefined };
+            }
+            if (row.id === 'node-pty' && row.status === 'fixable' && !plan.items.some(item => item.id === 'node-pty-rebuild')) {
+              return { ...row, remedy: windowsDoctorText().pty_reinstall };
+            }
+            if (row.status === 'manual' && row.id === 'provider-decision' && guidance) return guidance;
           }
-          if (row.id === 'node-pty' && row.status === 'fixable' && !plan.items.some(item => item.id === 'node-pty-rebuild')) {
-            return { ...row, remedy: windowsDoctorText().pty_reinstall };
-          }
-          if (row.status !== 'manual') return row;
-          if (row.id === 'provider-decision' && guidance) return guidance;
-          if (row.tier !== 'optional') return row;
+          if (fixes.readiness?.platform !== 'win32' || row.status !== 'manual' || row.tier !== 'optional') return row;
           return { ...row, status: 'info' };
         });
       }
-      const optional = readiness?.items.filter(row => row.tier === 'optional') ?? [];
+      const optional = readiness?.items.filter(isOptionalFoldable) ?? [];
       const visibleReport = readiness && optional.length
-        ? { ...currentReport, readiness: { items: readiness.items.filter(row => row.tier !== 'optional') } }
+        ? { ...currentReport, readiness: { items: readiness.items.filter(row => !isOptionalFoldable(row)) } }
         : currentReport;
       if (opts.json) await out.log(JSON.stringify({ report: currentReport, plan, manualCommands: manualCommandFixes(currentReport), ...(gitPlan ? { gitPlan, gitInstall } : {}), ...(sudoResult ? { sudo: sudoResult } : {}), ...(results ? { results } : {}), ...(restartResult ? { restart: restartResult } : {}), ...(advice ? { advise: advice } : {}) }, null, 2));
       else await out.log([

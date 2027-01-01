@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-700C8FBF0FD1-PROOF": {
+      "expect": "green",
+      "reason": "The five fixtures provide readProduct, typecheck, and product read failures remain visible.",
+      "greenSince": "2026-12-25",
+      "productFiles": [
+        "apps/desktop/src/first-run-win-native.ts"
+      ]
+    }
+  }
+}

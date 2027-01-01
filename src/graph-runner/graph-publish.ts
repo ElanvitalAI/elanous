@@ -1,10 +1,13 @@
 import { createHash } from 'node:crypto';
 import {
   appendFileSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
   renameSync,
+  rmSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -463,4 +466,109 @@ export function readGraphPublishLedger(
     }
   }
   return rows.slice(-policy.maxHistoryEntries);
+}
+
+export interface WeaveFleetFile {
+  readonly oldFile: string;
+  readonly weaveFile: string;
+  readonly backupFile: string;
+}
+
+export interface WeaveFleetGateRow {
+  readonly file: string;
+  readonly status: string;
+  readonly [key: string]: unknown;
+}
+
+export interface WeaveFleetSwitchResult {
+  readonly ok: boolean;
+  readonly error?: string;
+  readonly detail?: string;
+  readonly rows: readonly WeaveFleetGateRow[];
+  readonly files: readonly WeaveFleetFile[];
+}
+
+function weaveFleetManifestPath(root: string | undefined, policy: GraphPublishPolicy): string {
+  return join(storeRoot(root, policy), 'weave-switch', 'active.json');
+}
+
+/** Gate and atomically switch an operations inventory to sibling Weave files. Runs already in progress keep their runner snapshot. */
+export function switchOperationsGraphsToWeave(opts: {
+  readonly files: readonly string[];
+  readonly check: (files: readonly string[]) => readonly WeaveFleetGateRow[];
+  readonly convert: (file: string) => string;
+  readonly root?: string;
+  readonly policy?: GraphPublishPolicy;
+}): WeaveFleetSwitchResult {
+  const policy = opts.policy ?? loadGraphPublishPolicy();
+  return withSpacePolicyLockMutex(storeRoot(opts.root, policy), () => {
+    const files = opts.files.filter(file => !/\.weave\.ya?ml$/i.test(file));
+    const rows = [...opts.check(files)];
+    if (!files.length) return { ok: false, error: 'no_graphs', detail: 'no operations graph files found', rows, files: [] };
+    const refused = rows.filter(row => row.status !== 'same');
+    if (refused.length) return { ok: false, error: 'weave_gate_failed', detail: JSON.stringify(refused), rows, files: [] };
+    const manifestPath = weaveFleetManifestPath(opts.root, policy);
+    if (existsSync(manifestPath)) return { ok: false, error: 'switch_already_active', detail: manifestPath, rows, files: [] };
+    const switchDir = join(dirname(manifestPath), `staging-${process.pid}-${Date.now()}`);
+    const backupDir = join(dirname(manifestPath), 'backups');
+    mkdirSync(switchDir, { recursive: true });
+    mkdirSync(backupDir, { recursive: true });
+    const switched: WeaveFleetFile[] = [];
+    try {
+      for (const [index, file] of files.entries()) {
+        const weaveFile = file.replace(/\.ya?ml$/i, '.weave.yaml');
+        if (existsSync(weaveFile)) throw new Error(`weave file already exists: ${weaveFile}`);
+        const backupFile = join(backupDir, `${index}.yaml`);
+        copyFileSync(file, backupFile);
+        writeFileSync(join(switchDir, `${index}.weave.yaml`), opts.convert(file), 'utf8');
+        switched.push({ oldFile: file, weaveFile, backupFile });
+      }
+      for (const [index, item] of switched.entries()) {
+        renameSync(join(switchDir, `${index}.weave.yaml`), item.weaveFile);
+        unlinkSync(item.oldFile);
+      }
+      mkdirSync(dirname(manifestPath), { recursive: true });
+      const tmpManifest = `${manifestPath}.tmp-${process.pid}-${Date.now()}`;
+      writeFileSync(tmpManifest, `${JSON.stringify(switched, null, 2)}\n`, 'utf8');
+      renameSync(tmpManifest, manifestPath);
+      rmSync(switchDir, { recursive: true, force: true });
+      return { ok: true, rows, files: switched };
+    } catch (error) {
+      rmSync(switchDir, { recursive: true, force: true });
+      return { ok: false, error: 'switch_failed', detail: error instanceof Error ? error.message : String(error), rows, files: switched };
+    }
+  });
+}
+
+/** Restore the exact old paths recorded by switchOperationsGraphsToWeave. */
+export function rollbackOperationsGraphsFromWeave(opts: {
+  readonly root?: string;
+  readonly policy?: GraphPublishPolicy;
+}): WeaveFleetSwitchResult {
+  const policy = opts.policy ?? loadGraphPublishPolicy();
+  return withSpacePolicyLockMutex(storeRoot(opts.root, policy), () => {
+    const manifestPath = weaveFleetManifestPath(opts.root, policy);
+    if (!existsSync(manifestPath)) return { ok: false, error: 'no_switch', detail: manifestPath, rows: [], files: [] };
+    let files: WeaveFleetFile[];
+    try { files = JSON.parse(readFileSync(manifestPath, 'utf8')) as WeaveFleetFile[]; }
+    catch (error) { return { ok: false, error: 'invalid_switch_manifest', detail: String(error), rows: [], files: [] }; }
+    if (!Array.isArray(files) || files.some(item => !item?.oldFile || !item?.weaveFile || !item?.backupFile)) {
+      return { ok: false, error: 'invalid_switch_manifest', detail: manifestPath, rows: [], files: [] };
+    }
+    try {
+      for (const item of files) {
+        if (existsSync(item.oldFile)) throw new Error(`old file already exists: ${item.oldFile}`);
+        if (!existsSync(item.backupFile) || !existsSync(item.weaveFile)) throw new Error(`switch file missing: ${item.oldFile}`);
+      }
+      for (const item of files) {
+        copyFileSync(item.backupFile, `${item.oldFile}.restore-${process.pid}`);
+        renameSync(`${item.oldFile}.restore-${process.pid}`, item.oldFile);
+        unlinkSync(item.weaveFile);
+      }
+      unlinkSync(manifestPath);
+      return { ok: true, rows: [], files };
+    } catch (error) {
+      return { ok: false, error: 'rollback_failed', detail: error instanceof Error ? error.message : String(error), rows: [], files };
+    }
+  });
 }

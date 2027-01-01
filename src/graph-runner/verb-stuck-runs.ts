@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import type { GraphRunOptions, GraphRunState } from './runner-types.js';
 import { graphRunAlive } from './runner/state-store.js';
-import { findGraphRuns, manageGraphRun, runGraph } from './runner.js';
+import { lookupGraphRuns, manageGraphRun, runGraph } from './runner.js';
 
 export const VERB_RESEARCH_GRAPH_ID = 'verb-research';
 
@@ -68,7 +68,7 @@ export async function recoverStuckVerbRuns(deps: StuckRunDeps): Promise<StuckRun
   const resume = deps.resume ?? ((run, base) => resumeStoppedRun(run, base));
   const failures: StuckRunFailure[] = [];
 
-  const read = (): GraphRunState[] => findGraphRuns({ graphId }, root).runs;
+  const read = (): GraphRunState[] => lookupGraphRuns(root, { graphId }).runs;
   // `unknown` owner (no pid in the ledger) cannot be proven alive, so it counts as stuck and stop refuses it loudly.
   const stuck = (): GraphRunState[] => read().filter((run) => run.status === 'running' && graphRunAlive(run, deps.processStartMs) !== true)
     .sort((a, b) => a.runId.localeCompare(b.runId));
@@ -83,7 +83,11 @@ export async function recoverStuckVerbRuns(deps: StuckRunDeps): Promise<StuckRun
       let stoppedRun: GraphRunState;
       try { stoppedRun = stop(run, root); stopped.push(run.runId); }
       catch (error) { failures.push({ runId: run.runId, phase: 'stop', error: message(error) }); continue; }
-      try { await resume(stoppedRun, root); resumed.push(run.runId); }
+      try {
+        const result = await resume(stoppedRun, root);
+        if (result.status === 'failed') throw new Error(`resume returned failed for ${run.runId}`);
+        resumed.push(run.runId);
+      }
       catch (error) { failures.push({ runId: run.runId, phase: 'resume', error: message(error) }); }
     }
   }

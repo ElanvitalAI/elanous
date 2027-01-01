@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REFUSED-THREE-TIMES-STOPS": {
+      "expect": "green",
+      "greenSince": "2026-12-23 REFUSED-THREE-TIMES-STOPS #51916",
+      "reason": "Three identical refusals stop the TC mail drain and record the reason, count, and handoff owner."
+    }
+  }
+}

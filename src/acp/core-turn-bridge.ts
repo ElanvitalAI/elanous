@@ -1,4 +1,25 @@
+import { openToolAsk, withTold } from './open-tool-ask.js';
+import { CODING_AGENT_NEVER, codingAgentQuestion, codingAgentRefusal, isAgreed, rememberAgreed, saidYesTo, startsCodingAgent, typesIntoTerminal, typingAsksAnew, typingQuestion } from './coding-agent-ask.js';
+import { pagePictureTool, pictureQuestion, pictureToAskAbout, withPictureYes } from '../works/chat-picture.js';
+import { getSessionCwd } from '../session/working-dir.js';
 import { rememberConversationAttachments } from '../browser-shared/browser-file-authority.js';
+import { filesOf, keepAttachments } from '../boot/attachment-keep.js';
+import { defaultAttachmentBaseDir, madeFor } from '../boot/attachment-store.js';
+import { askAtOnce, CLOSED_PLACE_ELSEWHERE, closedPlaceAvailable, closedPlaceNote, closedPlaceRefusal, inClosedPlace, OUTSIDE_CLOSED_PLACE, passedOver, passedOverNote, type AskWords } from '../shell-primitive/closed-place.js';
+import { detachExplicitBackground, hasBackgroundJob } from '../skills/tools/index.js';
+import { deleteAfterYes } from './folder-delete-ask.js';
+import { deletesFolders, withAgreedDelete } from '../shell-primitive/folder-delete.js';
+import { resolve } from 'node:path';
+import { overwrites } from './overwrites.js';
+import { terminalPowerShellLine } from '../platform/windows-line-shell.js';
+import { isLookOnlyCall, plainShellCommand } from './look-only-command.js';
+import { roomTurnMaterial } from '../rooms/room-turn-material.js';
+import { handTurn, personSaid, saidAt, type HandTurn } from '../browser-shared/hand-hold.js';
+import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { handFileCallReject } from '../shell-primitive/hand-files.js';
+import { madeFiles, mayBeMade, namedByPerson, takeAway } from '../shell-primitive/new-files.js';
+const TERMINAL_POWERSHELL: AskWords = { en: 'It opens a terminal with PowerShell and runs this line there. What the line changes or deletes stays so.', ko: '터미널을 PowerShell 로 열고 이 줄을 실행합니다. 이 줄이 바꾸거나 지운 것은 그대로 남습니다.' };
+const PS_ALONE = /^\s*ps(\s+[\w=,-]+)*\s*$/;
 import { preserveFinalSupplement } from '../core-turn/final-supplement.js';
 import type { LLMToolSpec } from '../llm/tool-spec.js';
 // UI-Core arc Phase U3b Step 2 — ACP server ↔ runCoreTurn bridge.
@@ -56,6 +77,8 @@ import { getUserConfig } from '../user-config/reader.js';
 import { getModelFamily } from '../models/prompts.js';
 import { resolveModelContextWindow } from '../models/context-window.js';
 import type { AcpServerOptions, AcpTurnContext } from './server.js';
+import { asksAboutFrontPage, typedWords } from '../browser-shared/front-page.js';
+import { keepOwnWords, ownMessages } from '../browser-shared/person-named-site.js';
 import { acpToolDenialResult, type AcpToolApprovalResult } from './tool-approval.js';
 import { isPaidStudioTool } from '../kit/studio-mcp/paid-policy.js';
 import { mcpToolAsk } from '../mcp/tool-asks.js';
@@ -67,6 +90,7 @@ import { classifyTuiChatIntent, type TuiChatRoute } from '../core-turn/short-que
 import { HARNESS_ROLE_ENV } from '../harness/harness-space.js';
 import { RESEARCH_TOOL_ALLOWLIST, RESEARCH_TURN_MAX_TOOL_TURNS } from '../core-turn/research-policy.js';
 import { decideTurnBudget, seatFromEnv } from './turn-budget.js';
+import { noteTurnModel } from './answer-sums.js';
 import { isResearchAgentIntent } from '../tool-hints/signals.js';
 import { createReasoningThoughtBuffer } from './reasoning-thought-buffer.js';
 import { scanTurnSignalsAsync, type TurnObservation } from '../lessons/lesson-turn-signals.js';
@@ -148,6 +172,11 @@ export interface CoreTurnBridgeDeps {
   /** Optional: per-turn model override. Omit to defer to the
    *  provider's default resolution (same as `streamLLMWithTools`). */
   resolveModel?: (ctx: { sessionId: string; userText: string }) => string | undefined;
+  /** HANBIT-PROJECT-ACP-RESEARCH (예행 4 · 12-08) — how this prompt enters web research. A project-bound desktop chat answers
+   *  from its project first ('on-request': the web tools stay with the model, no question-plan route) — the HTTP prompt path
+   *  already did this (session-context.ts promptResearchEntry); the ACP path the desktop app uses did not, so
+   *  «로봇사업부 과제 몇 개야?» sometimes went to web search («미확인» · 신문 출처). Omit = the structured route. */
+  resolveResearchEntry?: (ctx: { sessionId: string; userText?: string; promptMeta?: Readonly<Record<string, unknown>> }) => 'on-request' | undefined;
   /** Optional: per-turn max tool-loop turns. */
   resolveMaxToolTurns?: (ctx: { sessionId: string }) => number | undefined;
   /** Optional: conditional tool-loop budget extension, forwarded to
@@ -195,6 +224,25 @@ export interface CoreTurnBridgeDeps {
  *  pegging the event loop. */
 export const DEFAULT_BRIDGE_ABORT_POLL_MS = 50;
 
+/** The owner's own chat (web, phone, desktop): not a member's, not a room's (a bot answers there for other people too), not a scheduled
+ *  or started turn. A coding AI may be asked about only here, and a saved sign-in is used without a question only here. */
+function ownersOwnChat(turnCtx: AcpTurnContext): boolean {
+  return !!turnCtx.approveTool && ownersMessage(turnCtx);
+}
+function ownersMessage(turnCtx: AcpTurnContext): boolean {
+  return coreTurnOriginOfInputSource(readInputSourceMeta(turnCtx.promptMeta as Record<string, unknown> | undefined)?.kind) !== 'machine'
+    && turnCtx.audience === 'operator' && !!turnCtx.webClient && !roomTurnMaterial(turnCtx.sessionId);
+}
+
+/** Whose turn this is, for the hands of this computer (hand-hold.ts): a message the owner wrote after the stop lets them go on. */
+function handTurnOf(turnCtx: AcpTurnContext): HandTurn {
+  const arrivedAt = turnCtx.arrivedAt ?? Date.now();
+  const said = ownersMessage(turnCtx) ? saidAt(arrivedAt, (turnCtx.promptMeta?.elanous as { typed?: unknown } | undefined)?.typed) : undefined;
+  if (said === undefined) return { begunAt: arrivedAt, said: false };
+  personSaid(effectiveInstanceRoot(), said);
+  return { begunAt: said, said: true };
+}
+
 /** PCH-2b — ask the ACP client before a write/shell tool runs. A denied,
  *  cancelled or timed-out tool is not run; the LLM gets a «not run» result. */
 export function acpApprovalGatedDispatch(
@@ -206,25 +254,177 @@ export function acpApprovalGatedDispatch(
   // The desktop chat sends no input source: a turn is a person's unless it says it was scheduled or started by a tool.
   const interactive = coreTurnOriginOfInputSource(readInputSourceMeta(turnCtx.promptMeta as Record<string, unknown> | undefined)?.kind) !== 'machine';
   if (interactive) rememberConversationAttachments(turnCtx.sessionId, turnCtx.promptBlocks ?? []);
+  // HARMLESS-COMMANDS-DO-NOT-ASK — the person's own chat only: a member, a scheduled or a started turn is as before.
+  // A room's turn is as before too: what a command reads there would be said to the other people of the room.
+  const closedFirst = interactive && turnCtx.audience === 'operator' && !roomTurnMaterial(turnCtx.sessionId) && !!turnCtx.approveTool && closedPlaceAvailable();
+  // What each command of this turn met in the closed place: the words of the question, or null when it ran to its end there.
+  const triedClosed = new Map<string, AskWords | null>();
+  const notWritten = new Map<string, string>(); // the file the closed place did not let a command write
+  // NEW-FILES-DO-NOT-ASK — the folders the person named in this line, and the one line the answer says for each new file.
+  const named = namedByPerson(closedFirst ? turnCtx.userText : '');
+  const folders = [...named.folders];
+  const sayNew = async (paths: readonly string[]): Promise<void> => {
+    for (const path of paths) {
+      debug.log('acp.approval', 'new-file', { sessionId: turnCtx.sessionId });
+      await turnCtx.push(`\n${/[가-힣]/.test(turnCtx.userText) ? '새 파일' : 'New file'}: ${path}\n`);
+    }
+  };
+  const typedInto = new Set<string>(); // terminals the person let this turn type into
+  // ATTACHMENTS-LEAVE-TMP — the chat's own files are noted as its own: what the person names in this turn and what a tool makes in
+  // it. Only those open in the closed place (see closed-place.ts).
+  const shelf = defaultAttachmentBaseDir(), owner = `chat:${turnCtx.sessionId}`;
+  if (closedFirst) {
+    keepAttachments(shelf, owner, turnCtx.userText ?? '');
+    const plainDispatch = dispatchTool;
+    dispatchTool = async (name, args, dispatchCtx) => {
+      const made = new Set<string>();
+      try { return await madeFor.run(made, () => plainDispatch(name, args, dispatchCtx)); } finally { if (made.size) keepAttachments(shelf, owner, [...made].join(' ')); }
+    };
+  }
   return async (name, args, dispatchCtx) => {
     const paid = isPaidStudioTool(name);
     // A tool nobody allowed yet is asked about here instead of being refused without a word. Work nobody sits in front of keeps the refusal.
     const mcpAsk = interactive && !paid ? mcpToolAsk(name) : undefined;
     const approveTool = turnCtx.approveTool ?? (paid || mcpAsk ? turnCtx.approvePaidTool : undefined);
     if (signal.aborted || turnCtx.isAborted()) return acpToolDenialResult(name, 'cancelled');
+    // The files of the person's stop: refused, and no question is made of it.
+    const hands = handFileCallReject(args, turnCtx.cwd || getSessionCwd());
+    if (hands) return { error: hands, code: 'refused' };
     const callId = dispatchCtx?.callId ?? crypto.randomUUID();
+    // CODING-AGENT-ASKS — see coding-agent-ask.ts. `webClient` is the person's web, phone or desktop chat.
+    const typing = typesIntoTerminal(name, args);
+    if (startsCodingAgent(name) || typing) {
+      const never = !interactive || turnCtx.audience === 'member' || !!roomTurnMaterial(turnCtx.sessionId) || (!!turnCtx.webClient && turnCtx.audience !== 'operator');
+      const owner = ownersOwnChat(turnCtx);
+      const refusal = never ? CODING_AGENT_NEVER : owner && !typing ? codingAgentRefusal(name, args) : null;
+      if (refusal) {
+        debug.log('acp.approval', 'coding-agent', { sessionId: turnCtx.sessionId, tool: name, refused: true });
+        return { error: refusal, code: 'coding-agent-refused' };
+      }
+      if (owner) {
+        const id = String((typing ? args.ptyId : args.sessionId) ?? '');
+        const before = isAgreed(turnCtx.sessionId, id) || typedInto.has(id);
+        // A password prompt on the screen asks anew: looked at only when the terminal was agreed to.
+        const screen = typing && before ? JSON.stringify(await dispatchTool('PtyControl', { ptyId: id, action: 'snapshot' }, dispatchCtx)) : '';
+        if (before && !(typing && typingAsksAnew(args, screen))) return dispatchTool(name, args, dispatchCtx);
+        // FIX-IT-FROM-THE-CHAT — what cannot be handed on is said before the person is asked, not after.
+        const unfit = name === 'app_fix' ? await (await import('../domains/app-fix-tool.js')).checkFix(args, turnCtx.sessionId) : null;
+        if (unfit && !('files' in unfit)) return unfit;
+        const asked = typing || args.cwd ? args : { ...args, cwd: turnCtx.cwd || getSessionCwd() };
+        const answer = await turnCtx.approveTool!({ toolCallId: callId, toolName: name, toolArgs: asked, plain: typing ? typingQuestion(asked) : codingAgentQuestion(asked, turnCtx.userText, name) });
+        debug.log('acp.approval', 'coding-agent', { sessionId: turnCtx.sessionId, tool: name, allowed: answer.allowed });
+        if (!answer.allowed) return acpToolDenialResult(name, answer.reason);
+        if (signal.aborted || turnCtx.isAborted()) return acpToolDenialResult(name, 'cancelled');
+        const done = await saidYesTo.run(name, () => dispatchTool(name, typing ? args : asked, dispatchCtx));
+        if (typing) typedInto.add(id); else rememberAgreed(turnCtx.sessionId, done);
+        return done;
+      }
+    }
+    // PAGE-PICTURE-IS-WHOLE — a picture file that was not given in this chat: asked about in the owner's own chat, refused by the tool elsewhere.
+    if (name === pagePictureTool.name && interactive && turnCtx.webClient && turnCtx.audience === 'operator' && turnCtx.approveTool && !roomTurnMaterial(turnCtx.sessionId)) {
+      const file = pictureToAskAbout(args, { chat: turnCtx.sessionId });
+      if (file) {
+        const answer = await turnCtx.approveTool({ toolCallId: callId, toolName: name, toolArgs: args, plain: pictureQuestion(file) });
+        debug.log('acp.approval', 'page-picture', { sessionId: turnCtx.sessionId, allowed: answer.allowed });
+        if (!answer.allowed) return acpToolDenialResult(name, answer.reason);
+        if (signal.aborted || turnCtx.isAborted()) return acpToolDenialResult(name, 'cancelled');
+        return withPictureYes(file, () => dispatchTool(name, args, dispatchCtx));
+      }
+    }
+    // Typing into a coding AI the person said yes to is not asked about a second time.
+    if (name === 'PtyShellSend' && turnCtx.webClient && turnCtx.audience === 'operator' && isAgreed(turnCtx.sessionId, args.process_id)) return dispatchTool(name, args, dispatchCtx);
+    // OPEN-TOOLS-ASK — see open-tool-ask.ts: the person's web, phone or desktop chat only.
+    const asksHere = interactive && !!turnCtx.webClient && turnCtx.audience === 'operator' && !!turnCtx.approveTool;
+    let plain: AskWords | undefined = asksHere ? openToolAsk(name, args) ?? undefined : undefined;
+    // CHAT-DELETES-A-FOLDER — the guard of the shell refuses it where nobody can be asked; in the owner's own chat somebody can.
+    const erase = ownersOwnChat(turnCtx) ? plainShellCommand(name, args) : null;
+    if (erase && deletesFolders(erase)) {
+      let asked = 0;
+      return deleteAfterYes({ command: erase, cwd: turnCtx.cwd || getSessionCwd(),
+        ask: (one, words) => turnCtx.approveTool!({ toolCallId: (asked += 1) === 1 ? callId : `${callId}-${asked}`, toolName: name, toolArgs: { ...args, command: one }, plain: words }),
+        run: (one) => dispatchTool(name, { ...args, command: one }, dispatchCtx),
+        denied: (reason) => acpToolDenialResult(name, reason), stopped: () => signal.aborted || turnCtx.isAborted() });
+    }
+    // WIN-POWERSHELL-TOOL-ASKS-LIKE-BASH — more than looking is asked about in the owner's own chat only; elsewhere the tool itself says that it did not run.
+    // A line that the terminal opens in PowerShell is the same question, asked each time: the terminal runs it as it stands, with the person's own profile.
+    const inTerminal = terminalPowerShellLine(name, args);
+    const powerShell = inTerminal ?? (name.replace(/^functions\./, '') === 'PowerShell' && typeof args.command === 'string' && !isLookOnlyCall(name, args) ? args.command : null);
+    const { cmd: _line, ...others } = args;
+    const asked = inTerminal === null ? { toolName: name, toolArgs: args } : { toolName: 'PowerShell', toolArgs: { ...others, command: inTerminal } };
+    if (inTerminal !== null) plain ??= TERMINAL_POWERSHELL;
+    // Until a safe isolated preview is available, never imply that the effects were measured.
+    if (inTerminal === null && powerShell !== null && asksHere) plain = {
+      en: 'This script can change or delete things. What it would affect cannot be shown before it runs. Nothing runs until you agree.',
+      ko: '이 스크립트는 이 컴퓨터의 것을 바꾸거나 지울 수 있어요. 무엇이 바뀌는지는 미리 보여 드릴 수 없어요. 허락하시기 전에는 아무것도 실행하지 않아요.',
+    };
+    if (powerShell !== null && !ownersOwnChat(turnCtx)) return dispatchTool(name, args, dispatchCtx);
+    const command = closedFirst ? plainShellCommand(name, args) : null;
+    // The same command again gets the same question (the person's no stands for this turn); one that ran to its end and is asked
+    // for again is asked about, as it may have to change something for real. What only looks goes to the closed place each time.
+    if (command) {
+      const lookOnly = isLookOnlyCall(name, args);
+      const before = triedClosed.get(command);
+      plain = askAtOnce(command, hasBackgroundJob(command) || detachExplicitBackground(command) !== command)
+        ?? before ?? (before === null && !lookOnly ? OUTSIDE_CLOSED_PLACE : undefined);
+      if (!plain) {
+        const open = filesOf(shelf, owner);
+        const tried = await inClosedPlace(() => dispatchTool(name, args, dispatchCtx), folders, named, open);
+        // A call that never reached the shell was refused by a guard before it: that answer stands.
+        const result = tried.result as { exitCode?: number; stdout?: string; stderr?: string };
+        const passed = tried.entered ? passedOver(command, result) : null;
+        const files = madeFiles(tried.newFiles);
+        const refusal: ReturnType<typeof closedPlaceRefusal> = (tried.entered && !passed ? closedPlaceRefusal(command, result, open) : null) ?? (files.strange ? OUTSIDE_CLOSED_PLACE : null);
+        // `ps` alone is refused there by the computer itself and runs as it always did; nothing else does.
+        if (refusal && !(lookOnly && !refusal.keys && PS_ALONE.test(command))) {
+          plain = lookOnly && !refusal.keys ? OUTSIDE_CLOSED_PLACE : { en: refusal.en, ko: refusal.ko };
+        }
+        if (!passed) triedClosed.set(command, plain ?? null);
+        if (refusal?.path) notWritten.set(command, refusal.path);
+        debug.log('acp.approval', plain ? 'closed-blocked' : 'closed-ran', { sessionId: turnCtx.sessionId, tool: name, entered: tried.entered });
+        // Nothing stays of a run that did not do all it wanted: the person is asked now, or the AI tries another way.
+        if (plain) takeAway(files.made); else await sayNew(files.made);
+        // A write nobody can name: the AI is told and finds another way; the person is asked only if it comes again.
+        if (plain && refusal?.retry) return { ...result, note: CLOSED_PLACE_ELSEWHERE };
+        if (!refusal) return tried.entered ? { ...result, note: `${passed ? passedOverNote(passed) : ''}${closedPlaceNote(files.made, lookOnly ? '' : command)}` } : tried.result;
+      }
+    }
+    // The file tool writing a file that is not there yet, in a folder of this chat, loses nothing either.
+    const fresh = closedFirst && name === 'Write' && typeof args.file_path === 'string' && /^(\/|~\/)/.test(args.file_path)
+      ? mayBeMade(args.file_path, [turnCtx.cwd, ...folders], false, new Set(), named) : null;
+    if (fresh) {
+      const written = await dispatchTool(name, args, dispatchCtx);
+      await sayNew(madeFiles([fresh]).made);
+      return written;
+    }
+    // Looked up now: what stands in the file at the moment of the question decides.
+    const finger = !!approveTool && overwrites(asked.toolName, asked.toolArgs, resolve(turnCtx.cwd || getSessionCwd(), inTerminal !== null && typeof others.workdir === 'string' ? others.workdir : '.'), command ? notWritten.get(command) : undefined);
     const approval: AcpToolApprovalResult = approveTool
-      ? await approveTool({ toolCallId: callId, toolName: name, toolArgs: args, ...(mcpAsk ? { mcpAsk } : {}) })
+      ? await approveTool({ toolCallId: callId, ...asked, ...(mcpAsk ? { mcpAsk } : {}), ...(plain ? { plain } : {}), ...(finger ? { finger } : {}) })
       : { allowed: true };
     if (!approval.allowed) return acpToolDenialResult(name, approval.reason);
     if (signal.aborted || turnCtx.isAborted()) return acpToolDenialResult(name, 'cancelled');
-    const dispatch = () => (paid || mcpAsk) && approveTool
+    const run = () => powerShell !== null ? withAgreedDelete(powerShell, async () => dispatchTool(name, args, dispatchCtx)) : (paid || mcpAsk) && approveTool
       ? withMcpCallApproval(name, callId, () => dispatchTool(name, args, dispatchCtx))
       : interactive ? dispatchTool(name, args, dispatchCtx) : withoutPerson(() => dispatchTool(name, args, dispatchCtx));
+    const dispatch = async () => asksHere && !plain ? withTold(name, args, await run()) : run();
     if (typeof turnCtx.requestApproval !== 'function') return dispatch();
     const { browserChatApproval } = await import('../browser-shared/browser-chat-approval.js');
+    const ownChat = ownersOwnChat(turnCtx);
     return browserChatApproval.run({ request: turnCtx.requestApproval, signal, stopped: () => turnCtx.isAborted(),
-      session: turnCtx.sessionId, interactive, userText: turnCtx.userText }, dispatch);
+      session: turnCtx.sessionId, interactive, ...(ownChat ? { ownChat, ownWords: keepOwnWords(turnCtx.sessionId, typedWords(turnCtx.promptMeta, turnCtx.userText), turnCtx), ownMessages: ownMessages(turnCtx.sessionId) } : {}), userText: turnCtx.userText, frontPage: interactive && asksAboutFrontPage(turnCtx.promptMeta, turnCtx.userText) }, dispatch);
+  };
+}
+
+/** The field names of the form in front, for a person's own turn only: the same door as the tool. A failure is no news, the tool then says it. */
+function formInFrontOf(turnCtx: AcpTurnContext, signal: AbortSignal): CoreTurnContext['formInFront'] {
+  const request = turnCtx.requestApproval;
+  if (typeof request !== 'function' || coreTurnOriginOfInputSource(readInputSourceMeta(turnCtx.promptMeta as Record<string, unknown> | undefined)?.kind) === 'machine') return undefined;
+  return async () => {
+    try {
+      const { browserChatApproval } = await import('../browser-shared/browser-chat-approval.js');
+      const { formInFrontAhead } = await import('../tool-runtime/desktop-browser-runtimes.js');
+      return await browserChatApproval.run({ request, signal, stopped: () => turnCtx.isAborted(), session: turnCtx.sessionId, interactive: true, userText: turnCtx.userText }, formInFrontAhead);
+    } catch { return []; }
   };
 }
 
@@ -333,7 +533,7 @@ export function bridgeCoreTurnToAcp(
   // TUI-400-AUTOHEAL-FALLBACK ② — 앞 턴이 «실제로» 마지막에 부른 공급자(턴 안 폴백이 넘겼으면 넘어간 쪽).
   //   ② 의 제외 목록에 기본 공급자와 함께 넣는다 — 방금 400 을 낸 쪽을 다시 고르지 않게(r2 리뷰).
   let lastResolvedProvider: string | null = null;
-  return async (turnCtx: AcpTurnContext): Promise<void> => {
+  return (turnCtx: AcpTurnContext): Promise<void> => handTurn.run(handTurnOf(turnCtx), async () => {
     const ctrl = new AbortController();
     const poll = setInterval(() => {
       if (turnCtx.isAborted() && !ctrl.signal.aborted) ctrl.abort();
@@ -403,6 +603,7 @@ export function bridgeCoreTurnToAcp(
         debug.log('core-turn.route', 'decided', { route: route.route, reason: route.reason, goalLoop: route.goalLoop, seat, seatKnown });
       }
       const modelOverride = deps.resolveModel?.({ sessionId: turnCtx.sessionId, userText: turnCtx.userText });
+      noteTurnModel(modelOverride);
       // TUI-400-AUTOHEAL-FALLBACK ② — TUI 가 «이 턴은 다음 공급자로» 를 실어 보냈다(같은 턴이 400 을 두 번 받은 뒤).
       //   ⛔ 고르는 것은 서버다 — 클라이언트는 표지만 싣고, 공급자는 이 프로세스의 `llm.fallbackChain` 해석으로 정한다.
       //   ⛔ in-process TUI(tuiRouting) 만 — 데몬 ACP 는 종전 그대로.
@@ -660,14 +861,18 @@ export function bridgeCoreTurnToAcp(
           { reasoning: true },
         );
       });
+      const researchEntry = deps.resolveResearchEntry?.({ sessionId: turnCtx.sessionId, ...(turnCtx.userText ? { userText: turnCtx.userText } : {}), ...(turnCtx.promptMeta ? { promptMeta: turnCtx.promptMeta } : {}) });
+      const formInFront = formInFrontOf(turnCtx, ctrl.signal);
       const buildCoreTurnContext = (): CoreTurnContext => ({
         sessionId: turnCtx.sessionId,
+        ...(researchEntry ? { researchEntry } : {}),
         ...(originSessionId ? { originSessionId } : {}),
         ...(turnCtx.userText ? { userText: turnCtx.userText } : {}),
         ...((origin) => origin ? { turnOrigin: origin } : {})(coreTurnOriginOfInputSource(readInputSourceMeta(turnCtx.promptMeta as Record<string, unknown> | undefined)?.kind)),
         ...(harness ? {} : { personReads: true }), // a turn that says it was scheduled is left out by its origin
         surfaceProfile,
         messages: turnMessages,
+        ...(formInFront ? { formInFront } : {}),
         tools,
         dispatchTool,
         signal: ctrl.signal,
@@ -966,7 +1171,7 @@ export function bridgeCoreTurnToAcp(
     } finally {
       clearInterval(poll);
     }
-  };
+  });
 }
 
 /** Default message seed: single-shot `user` block with no history

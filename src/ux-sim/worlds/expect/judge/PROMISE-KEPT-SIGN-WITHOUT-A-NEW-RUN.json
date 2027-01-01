@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/PROMISE-KEPT-SIGN-WITHOUT-A-NEW-RUN": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The shipped judge keeps money, secrets, deletion, permissions, and customer cells yellow until they are measured again."
+    }
+  }
+}

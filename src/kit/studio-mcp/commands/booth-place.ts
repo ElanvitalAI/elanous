@@ -1,4 +1,5 @@
 import { appPolicy, defineAppCommand } from '../app-bridge.js';
+import shelf from '../../../../graphs/policies/booth-studio-shelf.yaml';
 import forms from '../../../../graphs/policies/booth-studio-forms.yaml';
 
 const dimensions = {
@@ -11,7 +12,7 @@ export const boothPlace = defineAppCommand({
   input: {
     type: 'object', required: ['asset'],
     properties: {
-      asset: { type: 'string' },
+      asset: { type: 'string', description: `Furniture of Pavilion: ${shelf.items.map((item: { id: string }) => `shelf:${item.id}`).join(', ')}. Or the path of a GLB file, or the id of a thing in booth.state to move it.` },
       wall: { type: 'string', enum: appPolicy.walls },
       height_m: { type: 'number' },
       booth: { type: 'object', properties: dimensions, required: ['width_m', 'depth_m', 'height_m'] },

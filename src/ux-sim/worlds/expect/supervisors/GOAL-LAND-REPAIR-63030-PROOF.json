@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63030-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Adding one member preserves existing PCs and both add and up refuse insufficient memory."
+    }
+  }
+}

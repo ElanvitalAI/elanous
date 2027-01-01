@@ -13,7 +13,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const now = new Date('2026-12-23T00:00:00Z');
     const dir = loadPipelineCheckPolicy().sources.paths.conductor_dir!.replace('{stateRoot}', ctx.universeRoot);
-    reportTests(ctx.universeRoot, 'pregate', now, ['src/seed.test.ts > seed']);
+    reportTests(ctx.universeRoot, 'pregate', now, ['src/kit/fleet-conductor/execution-yield.test.ts > seed']   /* a file that main has: a name main never had belongs to a branch */);
     await knownTestTick(ctx.universeRoot, now);
     const file = join(dir, 'ledger.json');
     const ledger = JSON.parse(readFileSync(file, 'utf8')) as { goals: Record<string, GoalRow>; batches: Record<string, unknown> };

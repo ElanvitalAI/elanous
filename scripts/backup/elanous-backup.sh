@@ -132,7 +132,7 @@ for c in "$(command -v crontab 2>/dev/null || true)" /usr/bin/crontab /bin/cront
   [ -n "$c" ] && [ -x "$c" ] && { CRONTAB="$c"; break; }
 done
 
-BUCKET="${ELANOUS_BACKUP_BUCKET:-gs://monad-backup-pearlplaygroud}"
+BUCKET="${ELANOUS_BACKUP_BUCKET:-gs://monad-backup-example-project}"
 # 🔐 자격 묶음은 «다른» 곳으로 간다 — age 로 암호화한 파일 «하나»만, 비공개 S3 버킷으로(2026-09-26 · 대표).
 SECRETS_BUCKET="${ELANOUS_BACKUP_SECRETS_BUCKET:-s3://elanvital-ops-backup}"
 RECIPIENT_FILE="${ELANOUS_BACKUP_RECIPIENT_FILE:-$HOME/.elanous/backup-key/recipient.txt}"
@@ -381,7 +381,7 @@ if [ "$DATA_ONLY" = "1" ]; then
 else
 SECRET_ITEMS=()   # $HOME 기준 상대 경로
 add_secret() { [ -e "$HOME/$1" ] && SECRET_ITEMS+=("$1"); return 0; }
-for f in auth.json acp-token export-redactions.tsv config.json ssh-hosts.json; do add_secret ".elanous/$f"; done
+for f in auth.json acp-token export-redactions.tsv config.json ssh-hosts.json; do add_secret ".elanous/$f"; done   # config.json.kept · config.json.unreadable-* hold the same keys: in no archive, the file itself is here
 for d in "$HOME"/.codex "$HOME"/.codex-*; do
   [ -d "$d" ] || continue; b="$(basename "$d")"
   add_secret "$b/auth.json"; add_secret "$b/config.toml"

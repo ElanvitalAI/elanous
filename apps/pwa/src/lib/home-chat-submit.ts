@@ -7,12 +7,13 @@ interface HomeChatSubmission {
   id: string;
   text: string;
   projectId: string | null;
+  typedAt?: number;
 }
 
 /** Stage the text before navigation. The address contains only the handoff ID. */
 export function stageHomeChatSubmit(text: string, projectId: string | null): string {
   const id = generateSessionId();
-  const submission: HomeChatSubmission = { id, text, projectId };
+  const submission: HomeChatSubmission = { id, text, projectId, typedAt: Date.now() };
   const params = new URLSearchParams({ [HOME_CHAT_SUBMIT_PARAM]: id });
   if (projectId) params.set('project', projectId);
   window.sessionStorage.setItem(STORAGE_KEY, JSON.stringify(submission));
@@ -32,4 +33,12 @@ export function takeHomeChatSubmit(id: string, projectId: string | null): string
   } catch {
     return;
   }
+}
+
+/** When Home sent it; read before it is taken. */
+export function homeChatSentAt(id: string): number | undefined {
+  try {
+    const submission = JSON.parse(window.sessionStorage.getItem(STORAGE_KEY) ?? 'null') as Partial<HomeChatSubmission> | null;
+    return submission?.id === id && typeof submission.typedAt === 'number' ? submission.typedAt : undefined;
+  } catch { return undefined; }
 }

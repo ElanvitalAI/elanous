@@ -1,0 +1,21 @@
+/** Korean words of the chats of the person's other computers (CHATS-HQ-CHATS-IN-MAC-LIST). */
+export const OTHER_COMPUTERS_KO: Readonly<Record<string, string>> = {
+  'Chats of the headquarters': '본부의 대화',
+  'Off now': '꺼져 있음',
+  'Off now · {when}': '꺼져 있음 · {when}',
+  'The headquarters is off. This chat opens when it is back.': '본부가 꺼져 있어요. 본부가 켜지면 열 수 있어요.',
+  '{count} more chats': '대화 {count}개 더',
+  'Fewer chats': '대화 접기',
+  'Looking for its chats…': '대화를 찾고 있어요…',
+  'Sign in again to see its chats here.': '다시 로그인하면 본부의 대화가 보여요.',
+  'Sign in': '로그인',
+  'Your company has not set its address yet.': '회사가 본부 주소를 아직 정하지 않았어요.',
+  'Its address is not inside your company network, so it was not asked.': '본부 주소가 회사 안쪽 망의 주소가 아니어서 묻지 않았어요.',
+  'This computer is not on your company network. Turn on Tailscale, then try again.': '이 컴퓨터가 회사 안쪽 망에 없어요. Tailscale 을 켜고 다시 해 주세요.',
+  'It does not answer. Its computer or its Elanous is off.': '답이 없어요. 그 컴퓨터나 엘라누스가 꺼져 있어요.',
+  'It does not give its chats yet. It needs a newer Elanous.': '아직 대화를 주지 못해요. 그쪽 엘라누스를 업데이트해야 해요.',
+  'This computer is not approved there yet. Ask your administrator to add it.': '이 컴퓨터는 본부에서 아직 허락되지 않았어요. 관리자에게 넣어 달라고 해 주세요.',
+  'Too many tries. Wait a minute, then try again.': '너무 여러 번 물었어요. 1분 뒤에 다시 해 주세요.',
+  'The Elanous account server does not answer.': '엘라누스 계정 서버가 답하지 않아요.',
+  'My other computer': '내 다른 컴퓨터',
+};

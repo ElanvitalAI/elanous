@@ -218,7 +218,7 @@ test('periodic disk duty releases only its recovered disk or load hold with a le
       const p = kitPorts(root); const host = 'test-host'; const note = `homeostasis:${duty} 99% (by GUARDIAN)`;
       expect(p.setHealth(host, 'unhealthy', note)).toBe(true);
       const rows: Record<string, unknown>[] = [];
-      const ports = { ...p, hosts: () => [{ host, hq: false, health: 'reserved', note, holdNote: note }], diskSpace: () => ({ totalGb: 1000, freeGb: disk === 85 ? 210 : 300 }), loadRatio: () => load, row: (row: Record<string, unknown>) => rows.push(row), readState: () => ({ unreachable: {}, excluded: [] }), writeState: () => {} };
+      const ports = { ...p, hosts: () => [{ host, hq: false, health: 'reserved', note, holdNote: note }], diskSpace: () => ({ totalGb: 1000, freeGb: disk === 85 ? 105 : 300 }), loadRatio: () => load, row: (row: Record<string, unknown>) => rows.push(row), readState: () => ({ unreachable: {}, excluded: [] }), writeState: () => {} };
       runPlaybook('graphs/loop-agents/guardian/homeostasis/disk-pressure.yaml', null, ports, { owner: 'guardian', duty: 'disk-pressure', by: 'GUARDIAN', degraded: false, forbidArgv: [] });
       const worldRows = readResourceLedger(resourceLedgerPath(root));
       const last = worldRows.filter(r => r.event === 'world-actor').at(-1) as any;

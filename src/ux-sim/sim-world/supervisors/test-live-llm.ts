@@ -71,18 +71,56 @@ async function launch(scene: string) {
   assert.equal(dispatched, calls);
 }
 
-if (import.meta.main) await launch(process.argv.pop()!);
+/** The host's own ledger, the choice of the login and its refusal are the real ones; only the ban and the brain's answer are made up. */
+async function ban(scene: string) {
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const { dirname } = await import('node:path');
+  const { buildOverrideSet } = await import('../../../kit/resource-facts/llm-override.js');
+  const { loadLlmAccountPack } = await import('../../../kit/resource-facts/llm-accounts.js');
+  const { resourceLedgerPath } = await import('../../../resource-ledger/resource-ledger.js');
+  const { resolveCodexAccountForRun } = await import('../../../oauth/codex-account-store.js');
+  if (scene === 'banned') {
+    const made = buildOverrideSet({ by: 'OP', scope: 'openai-codex:default', action: 'skip', why: 'made-up ban' }, loadLlmAccountPack().pack!.overrides.defaultHours, []);
+    assert.ok('event' in made);
+    const file = resourceLedgerPath(join(process.env.HOME!, '.elanous'));
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify(made.event) + '\n');
+  }
+  let answered = 0;
+  process.argv.push('--test=' + join(process.env.HOME!, 'isolated'), testLiveOption.flag);
+  applyCliUniverseFlags({ resolve: step => ({
+    name: step.provider, defaultModel: step.model, available: () => true,
+    async *chat() { throw new Error('expected metered stream'); },
+    async *streamChat() {
+      assert.equal(resolveCodexAccountForRun().name, 'default');
+      answered++;
+      yield { type: 'text', delta: 'subscription reply' };
+    },
+  }) });
+  const { streamLLM } = await import('../../../llm.js');
+  const turn = streamLLM([{ role: 'user', content: 'hello' }], () => {});
+  if (scene === 'banned') await assert.rejects(turn, /Codex account refused: default — this host's ban: .*made-up ban/);
+  else assert.equal(await turn, 'subscription reply');
+  assert.equal(answered, scene === 'banned' ? 0 : 1);
+}
+
+if (import.meta.main) {
+  const scene = process.argv.pop()!;
+  await (scene.endsWith('banned') ? ban(scene) : launch(scene));
+}
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   ['GOAL-TEST-UNIVERSE-LLM-LIVE-SWITCH-PROOF', 'off calls prod'],
   ['TEST-LIVE-LLM-TOKEN-BOUNDARY', 'tokens'],
   ['TEST-LIVE-LLM-STALLED-STREAM', 'wall'],
+  ['TEST-LIVE-LLM-KEEPS-THE-HOST-BAN', 'unbanned banned'],
 ].map(([id, cases]) => ({
   id: id!, title: 'Test subscription routing and budget: ' + cases,
   async run(ctx) {
     for (const scene of cases!.split(' ')) {
       const child = Bun.spawnSync([process.execPath, import.meta.path, scene], {
-        env: { HOME: join(ctx.universeRoot, scene), NODE_ENV: 'test', ELANOUS_TEST_FAKE_LLM_RESPONSE: 'offline' },
+        // Under the test runner no host ledger is read, so the two scenes of the ban run without its mark, in a home of their own.
+        env: { HOME: join(ctx.universeRoot, scene), ...(scene.endsWith('banned') ? {} : { NODE_ENV: 'test' }), ELANOUS_TEST_FAKE_LLM_RESPONSE: 'offline' },
         timeout: 20000, stdout: 'pipe', stderr: 'pipe',
       });
       ctx.recorder.event('subscription-turn', { scene, receipt: child.stdout.toString().trim() });

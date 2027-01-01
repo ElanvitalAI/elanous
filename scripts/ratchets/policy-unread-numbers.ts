@@ -57,8 +57,8 @@ export function extractNumericPolicyKeys(yamlText: string): NumericPolicyEntry[]
 }
 
 export function tokenizeCorpus(corpus: string, into: Set<string> = new Set()): Set<string> {
-  for (const m of corpus.matchAll(/[a-zA-Z0-9_-]+/gu)) {
-    into.add(m[0]);
+  for (const token of corpus.match(/[a-zA-Z0-9_-]+/gu) ?? []) {
+    into.add(token);
   }
   return into;
 }

@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { simWorldScenarios } from './desktop-shell-1';
@@ -48,7 +48,13 @@ test('daemon identity and route survive a down and recovery cycle', async () => 
 test('the actual libghostty grid is checked, while unmeasured scenarios cannot pass', async () => {
   const universeRoot = mkdtempSync(join(tmpdir(), 'desktop-shell-scene-'));
   const events: Array<{ name: string; data: unknown }> = [];
+  const priorTmp = process.env.TMPDIR;
   try {
+    if (process.platform === 'linux') {
+      const deepTmp = join(universeRoot, 'a'.repeat(120));
+      mkdirSync(deepTmp);
+      process.env.TMPDIR = deepTmp;
+    }
     const result = await simWorldScenarios[0]!.run({ universeRoot, recorder: { event: (name: string, data: unknown) => events.push({ name, data }) } } as never);
     expect(result).toEqual({ ok: false, reason: 'two viewers do not retain the smaller terminal size', diff: 'expected 20x4 after larger viewer input' });
     const actual = classifySimWorldOutcome(result);
@@ -61,5 +67,8 @@ test('the actual libghostty grid is checked, while unmeasured scenarios cannot p
     expect(events[4]).toEqual({ name: 'desktop-shell.dependencies', data: { directXterm: [], lockXterm: [], bunLockXterm: false, ok: true } });
     expect(events[5]).toEqual({ name: 'desktop-shell.abi-version', data: { abi: '1.0.2', versionFile: '1.0.2', ok: true } });
     expect(events[6]).toEqual({ name: 'desktop-shell.unmeasured', data: { scenarios: ['reproducible-build', 'electron-grid', 'daemon-window-and-export', 'no-new-process-or-toggle', 's-scale-window'] } });
-  } finally { rmSync(universeRoot, { recursive: true, force: true }); }
+  } finally {
+    if (priorTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = priorTmp;
+    rmSync(universeRoot, { recursive: true, force: true });
+  }
 }, 15000);

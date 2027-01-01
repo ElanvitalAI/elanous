@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-59615-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "PR #59615 conductor close scene passes and landing requires a same-head green receipt."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: pwa
+scenarios:
+  - id: COPIED-ON-THE-PHONE-TO-MY-COMPUTER
+    module: src/ux-sim/sim-world/pwa/copied-on-the-phone-to-my-computer.ts

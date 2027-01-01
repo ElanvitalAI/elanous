@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-60592-PROOF": {
+      "expect": "green",
+      "reason": "The real tick scene runs; simulated conflicts, red and stale receipts hold and a same-head green receipt lands once. A live pregate must be measured separately.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

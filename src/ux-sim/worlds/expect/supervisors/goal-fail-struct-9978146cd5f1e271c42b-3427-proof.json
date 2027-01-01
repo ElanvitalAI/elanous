@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-9978146CD5F1E271C42B-3427-PROOF": {
+      "expect": "green",
+      "reason": "The lock-owned sanity skip preserves its failure detail while allowing the heal graph to finish.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

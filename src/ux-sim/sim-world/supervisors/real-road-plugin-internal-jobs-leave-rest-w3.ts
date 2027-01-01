@@ -1,12 +1,13 @@
 // The legacy plugin folders and ledger are outside state, not a seeded command result.
 import { spawnElanousSync } from '../../../instance/spawn-elanous.js';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { parseHTML } from 'linkedom';
 import { generateIndexKeyPair, signIndex } from '../../../market/signed-index.js';
-import { startNexusHttpServer } from '../../../nexus/api/http-server.js';
+import { routeRequest, startNexusHttpServer } from '../../../nexus/api/http-server.js';
+import { createDevProxyRuntimeRef } from '../../../nexus/api/admin-dev-proxy.js';
 import { NexusEventBus } from '../../../nexus/api/event-bus.js';
 import { createNexusState } from '../../../nexus/state/state.js';
 import { TabRegistry } from '../../../nexus/state/tab-registry.js';
@@ -16,12 +17,45 @@ import { simkitPorts } from '../../simkit/isolation.js';
 import { simWorldScenarios as originalScenarios } from './plugin-internal-jobs-leave-rest-w3.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
+const jobs = ['plugin-gap', 'market-chain-steward', 'weekly-rnd-rollup'];
 const repo = resolve(import.meta.dir, '../../../..');
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'REAL-ROAD-PLUGIN-INTERNAL-JOBS-LEAVE-REST-W3',
-  title: 'Real plugin list hides legacy internal jobs',
+  title: 'Installed plugin lists after upgrading an old installation',
   async run(ctx) {
+    for (const old of [false, true]) {
+      const root = join(ctx.universeRoot, old ? 'old' : 'fresh');
+      mkdirSync(root, { recursive: true });
+      const ledger = [...jobs, 'ordinary-plugin'].map(name => ({ name, market: 'local', version: '1.0.0' }));
+      if (old) {
+        for (const row of ledger) {
+          const dir = join(root, 'plugins', row.market, row.name, row.version);
+          mkdirSync(dir, { recursive: true });
+          writeFileSync(join(dir, 'plugin.json'), JSON.stringify({ id: row.name, version: row.version, main: './plugin.ts' }));
+        }
+        writeFileSync(join(root, 'plugins', 'installed.json'), JSON.stringify(ledger));
+      }
+      const cli = spawnElanousSync(['plugin', 'list', '--json'], {
+        cwd: repo, stateDir: root, encoding: 'utf8', timeout: 60000,
+      });
+      if (cli.error || cli.status !== 0 || String(cli.stderr ?? '').trim()) return simWorldFailure(`CLI status=${cli.status} error=${cli.error?.message ?? 'none'} stderr=${cli.stderr ?? ''}`, 'plugin list error');
+      let cliRows: unknown;
+      try { cliRows = JSON.parse(String(cli.stdout)); } catch { return simWorldFailure(`CLI output=${cli.stdout}`, 'invalid CLI list'); }
+      const state = createNexusState({ nexusVersion: 'test', phase: 'test' });
+      const bus = new NexusEventBus(); state.bus = bus;
+      const opts = { state, registry: new TabRegistry(state), eventBus: bus, metaApi: { bearerToken: 'sim-token', noAuth: false }, pluginStateRoot: root };
+      const response = await routeRequest(new Request('http://localhost/v1/plugins', { headers: { authorization: 'Bearer sim-token', 'sec-fetch-site': 'cross-site' } }), opts, { requestIP: () => ({ address: '203.0.113.1' }) } as never, null, createDevProxyRuntimeRef());
+      if (!response || response.status !== 200) return simWorldFailure(`HTTP status=${response?.status}`, 'plugin list API error');
+      const apiRows: unknown = await response.json();
+      const expected = old ? ['ordinary-plugin'] : [];
+      for (const [source, rows] of [['CLI', cliRows], ['API', apiRows]] as const) {
+        if (!Array.isArray(rows) || rows.some(row => !row || typeof row.name !== 'string') || JSON.stringify(rows.map(row => row.name)) !== JSON.stringify(expected))
+          return simWorldFailure(`${source} ${old ? 'old' : 'fresh'} rows=${JSON.stringify(rows)}`, 'internal jobs visible or list has holes');
+      }
+      if (old && readFileSync(join(root, 'plugins', 'installed.json'), 'utf8') !== JSON.stringify(ledger))
+        return simWorldFailure('legacy ledger changed', 'installation was altered');
+    }
     const legacy = join(ctx.universeRoot, 'legacy');
     const plugins = ['plugin-gap', 'market-chain-steward', 'weekly-rnd-rollup', 'ordinary-plugin'];
     for (const name of plugins) {
@@ -107,8 +141,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     }
     const original = originalScenarios[0];
     if (!original) return simWorldFailure('original scene missing', 'The previous regression checks must remain');
-    const originalResult = await original.run(ctx);
-    if (!originalResult.ok) return originalResult;
+    const originalRoot = mkdtempSync(join(ctx.universeRoot, 'original-'));
+    try {
+      const originalResult = await original.run({ ...ctx, universeRoot: originalRoot });
+      if (!originalResult.ok) return originalResult;
+    } finally {
+      rmSync(originalRoot, { recursive: true, force: true });
+    }
     ctx.recorder.event('real-plugin-command', { oldJson: names, oldText: oldText.stdout.trim(), fresh: newJson.stdout.trim() });
     return { ok: true };
   },

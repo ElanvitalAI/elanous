@@ -259,7 +259,10 @@ test('public URL → real encrypted relay/host → booking; explicit write opt-i
   const signing = generateKeyPairSync('ed25519'); const daemonKeys = await generateDaemonKeyPair();
   const serverId = serverIdFromPublicKey(daemonKeys.publicKey);
   const policy = { ...f.policy, serverId, requestsPerMinute: 3 };
-  const credentials: Array<Array<string | null>> = []; let stopped = false;
+  const credentials: Array<Array<string | null>> = [];
+  const visitorHashes: Array<string | null> = [];
+  const forwardedAddresses: Array<string | null> = [];
+  let stopped = false;
   const bookingDb = new Database(':memory:');
   bookingDb.exec('CREATE TABLE booking (seat TEXT PRIMARY KEY, intent TEXT NOT NULL UNIQUE, booking_id TEXT NOT NULL UNIQUE)');
   const bookingCount = () => (bookingDb.query('SELECT COUNT(*) AS n FROM booking').get() as { n: number }).n;
@@ -276,6 +279,8 @@ test('public URL → real encrypted relay/host → booking; explicit write opt-i
       hostSigningKey: signing.privateKey, getMemberToken: () => 'emt_synthetic',
       handleRequest: async req => {
         credentials.push(['authorization', 'cookie', 'sec-websocket-protocol'].map(name => req.headers.get(name)));
+        visitorHashes.push(req.headers.get('x-elanous-visitor-hash'));
+        forwardedAddresses.push(req.headers.get('x-forwarded-for'));
         if (req.method === 'GET') return new Response('Ticket application');
         if (new URL(req.url).pathname === '/api/owner-check') return Response.json({ ownerRoute: true });
         const body = await req.json() as { seat?: unknown };
@@ -292,7 +297,10 @@ test('public URL → real encrypted relay/host → booking; explicit write opt-i
         host: `${app}--alice.elanous.app`, origin, 'sec-fetch-site': 'same-origin',
         'content-type': 'application/json', 'idempotency-key': key,
         authorization: 'Bearer audience-not-owner', cookie: 'audience=synthetic', ...extra } });
-    expect((await fetch(local + '/', { headers: { host: 'tickets--alice.elanous.app' } })).status).toBe(200);
+    expect((await fetch(local + '/', { headers: { host: 'tickets--alice.elanous.app', 'x-elanous-visitor-hash': 'untrusted' } })).status).toBe(200);
+    expect(visitorHashes[0]).toMatch(/^[a-f0-9]{64}$/);
+    expect(visitorHashes[0]).not.toBe('untrusted');
+    expect(forwardedAddresses[0]).toBeNull();
     const booked = await write('intent-000000000001'); expect(booked.status).toBe(201);
     const booking = await booked.json() as { status: string; bookingId: string };
     expect(booking.status).toBe('reserved'); expect(bookingCount()).toBe(1);

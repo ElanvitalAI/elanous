@@ -35,6 +35,7 @@ function ubuntu(home: string, fault: string) {
     symlinkSync(existsSync('/bin/' + tool) ? '/bin/' + tool : '/usr/bin/' + tool, join(bin, tool));
   }
   function fake(name: string, body: string) {
+    // ps1-encoding: not-ps1 fixture POSIX command executable
     writeFileSync(join(bin, name), '#!/bin/sh\nset -eu\n' + body + '\n', { mode: 0o755 });
   }
   fake('id', 'if [ "$WSL_USER" = root ]; then echo 0; else echo 1000; fi');
@@ -170,6 +171,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           if (fault === 'old') {
             assert.equal(bash('node -v'), 'v25.0.0');
             bash('cp "$BIN/node" .local/share/elanous/node/usr/bin/node; cp "$BIN/python3" .local/share/elanous/python/venv/bin/python');
+            // ps1-encoding: not-ps1 fixture rustc POSIX executable
             writeFileSync(join(home, '.cargo/bin/rustc'), '#!/bin/sh\necho rustc 1.80.0\n');
             assert.deepEqual(doctor().tools.map(t => t.status), ['fixable', 'fixable', 'fixable']);
           }

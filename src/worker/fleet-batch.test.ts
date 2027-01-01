@@ -80,6 +80,28 @@ test('batch receipts name a pinned starting commit', async () => {
   expect(r.envelopes[0]).toMatchObject({ startCommit: sha });
 });
 
+test('spawn keeps PR passport with normalized target and isolation metadata', async () => {
+  const requests: Array<Parameters<RunFleetBatchInput['fleet']['spawn']>[0]> = [];
+  const fleet: RunFleetBatchInput['fleet'] = {
+    async spawn(request) {
+      requests.push(request);
+      return { ok: true, workerId: 'capsule:passport', driver: 'child-harness', selection: null };
+    },
+    async collect(workerId) {
+      return { workerId, state: 'done', final: true, result: { ok: true, summary: 'done' }, tail: null, cleanup: { salvaged: [], removed: [], left: [] } };
+    },
+    async stop() { return { ok: true, detail: 'stopped' }; },
+  };
+  await runFleetBatch({
+    goals: [{ id: 'repair', goal: 'repair the PR', pr: 59646, isolationTags: ['repair'] }],
+    kind: 'child-harness', fleet, host: host(16), policy: POLICY, sleep: async () => {},
+  });
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toMatchObject({ target: 'child-harness', goal: 'repair the PR', params: {
+    prPassport: expect.anything(), repairPr: 59646, goalId: 'repair', isolationTags: ['repair'],
+  } });
+});
+
 test('three capsules record measured cost and report cleanup leak red', async () => {
   const f = fakeFleet({ leave: ['b'] });
   const r = await run([{ goal: 'a' }, { goal: 'b' }, { goal: 'c' }], f);

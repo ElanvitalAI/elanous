@@ -16,7 +16,7 @@ import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome
 
 const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: false, reason, diff: typeof diff === 'string' ? diff : JSON.stringify(diff) });
 const FULL = { os: 'Linux', arch: 'aarch64', bun: '1.3.4', node: 'v25.8.2', git: 'git version 2.43.0', tailnet: 'ok', disk_free_kb: String(200 * 1048576),
-  mem_total_kb: String(32 * 1048576), epoch: '1797627893' };
+  mem_total_kb: String(32 * 1048576), epoch: '1797627893', pty_spawn: 'ok' };
 
 async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const P = loadReadinessPolicy();
@@ -31,9 +31,17 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
   const probeHost = (seed: number, tag: string, present: readonly string[]) => {
     const home = mkdtempSync(join(ctx.universeRoot, `seed-${seed}-${tag}-`));
     const repo = join(home, P.repoPaths[0]!);
+    // The unrelated CLI probes must not contact real services from this synthetic host.
+    const bin = join(home, '.bun', 'bin');
+    mkdirSync(bin, { recursive: true });
+    for (const name of ['gh', 'eln', 'elanous']) writeFileSync(join(bin, name), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
     mkdirSync(join(repo, '.git'), { recursive: true });
-    for (const mod of present) { const d = join(repo, 'node_modules', mod); mkdirSync(d, { recursive: true }); writeFileSync(join(d, 'index.js'), 'module.exports = {};\n'); }
-    if (!present.length) mkdirSync(join(repo, 'node_modules'), { recursive: true });
+    // Node searches parent directories too. A missing image module must fail to load even when an ancestor has it installed.
+    for (const mod of P.native) {
+      const d = join(repo, 'node_modules', mod);
+      mkdirSync(d, { recursive: true });
+      writeFileSync(join(d, 'index.js'), present.includes(mod) ? 'module.exports = {};\n' : 'throw new Error("module missing from image");\n');
+    }
     const r = spawnSync('sh', ['-c', probeScript(P)], { encoding: 'utf8', env: { NODE_ENV: 'test' as const, PATH: process.env.PATH ?? '', HOME: home }, timeout: 30_000 });
     const probe = parseProbe(r.stdout ?? '');
     return { probe, judged: judgeReadiness({ ...FULL, repo: probe.repo ?? '', modules: probe.modules ?? '', native: probe.native ?? '' }, P, 0) };

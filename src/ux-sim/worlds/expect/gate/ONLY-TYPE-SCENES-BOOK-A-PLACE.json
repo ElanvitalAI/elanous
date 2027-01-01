@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate/ONLY-TYPE-SCENES-BOOK-A-PLACE": {
+      "expect": "green",
+      "reason": "A scene that checks no types runs while every type-check place of its server is taken; only a pack row with typeCheck: true books a place.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

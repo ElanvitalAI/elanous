@@ -29,7 +29,7 @@ async function launch(maxPrice?: string, outage = false, rates = true, interrupt
     const attempts: Record<string, unknown>[] = [];
     const deps: SpotDeps = {
       ...liveDeps({ input: { vars: { seatState: root, stateRoot: root } } }),
-      root, now, policy, newHost: () => 'spot-sim-' + ++seq, newWorkHold: () => null, meter() {}, meshPeers: () => [],
+      root, now, policy, machineScale: { stateRoot: root, world: () => ({ hosts: [] }) }, newHost: () => 'spot-sim-' + ++seq, newWorkHold: () => null, meter() {}, meshPeers: () => [],
       ratesTsv: () => rates ? policy.offers.map(o => ['vm', o.type, o.region, 'linux', 0.4].join('\t')).join('\n') : '',
       spotAsync: async (step, host, args) => {
         if (step === 'launch') {

@@ -26,6 +26,22 @@ export function useDesktopView(): readonly [DesktopView, (view: DesktopView) => 
   return [view, choose] as const;
 }
 
+/** ⌥⌘S (Ctrl+Alt+S) and the menu line «Switch Simple or Full View». Option turns the letter into another one on a Mac, so the key itself is asked. */
+export const isDesktopViewKey = (event: Pick<KeyboardEvent, 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'code' | 'key'>): boolean =>
+  (event.metaKey || event.ctrlKey) && event.altKey && !event.shiftKey && (event.code === 'KeyS' || event.key.toLowerCase() === 's');
+
+export function useDesktopViewKey(on: boolean): void {
+  const [view, choose] = useDesktopView();
+  useEffect(() => {
+    if (!on) return;
+    const toggle = () => choose(view === 'simple' ? 'full' : 'simple');
+    const key = (event: KeyboardEvent) => { if (isDesktopViewKey(event)) { event.preventDefault(); toggle(); } };
+    window.addEventListener('keydown', key);
+    window.addEventListener('elanous:desktop-view-toggle', toggle);
+    return () => { window.removeEventListener('keydown', key); window.removeEventListener('elanous:desktop-view-toggle', toggle); };
+  }, [on, view, choose]);
+}
+
 export function useDesktopViewParts(): readonly [DesktopViewParts, (part: DesktopViewPart, shown: boolean) => void] {
   const [parts, setParts] = useState<DesktopViewParts>(() => loadDesktopViewParts(null));
   useEffect(() => {

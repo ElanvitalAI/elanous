@@ -338,7 +338,7 @@ export function HtmlArtifactCard({ href, title, read, canFrame, preferSnapshotOn
       className="my-2 w-full max-w-none self-stretch overflow-hidden rounded-lg border border-border bg-card text-xs not-prose"
     >
       <header className="flex items-center gap-2 border-b border-border px-3 py-2">
-        <span aria-hidden className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-muted-foreground">HTML</span>
+        <span aria-hidden className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[11px] font-semibold tracking-wide text-muted-foreground">HTML</span>
         <strong data-elanous-html-name="" className="min-w-0 flex-1 truncate text-[13px] text-foreground">{name}</strong>
         <button type="button" data-elanous-html-beside="" onClick={beside} title="Open the report beside the chat"
           className="shrink-0 rounded border border-border px-2 py-0.5 font-medium hover:bg-muted">Open beside chat</button>

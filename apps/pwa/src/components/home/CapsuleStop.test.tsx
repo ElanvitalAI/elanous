@@ -31,3 +31,13 @@ for (const status of ['stopped', 'finished', 'pending', 'refused', 'failed'] as 
     } finally { await act(async () => tree.unmount()); }
   });
 }
+
+test('the refusal of a door only the computer opens is said in one sentence', async () => {
+  const client = { fetchJson: async () => { throw new Error('not-owner'); } } as unknown as DaemonClient;
+  let tree!: ReactTestRenderer;
+  await act(async () => { tree = create(<CapsuleStop id="fixture-capsule" client={client} onStopped={() => {}} />); });
+  try {
+    await act(async () => { tree.root.findByType('button').props.onClick(); });
+    expect(tree.root.findByProps({ role: 'status' }).children).toEqual(['You can do this only on the computer.']);
+  } finally { await act(async () => tree.unmount()); }
+});

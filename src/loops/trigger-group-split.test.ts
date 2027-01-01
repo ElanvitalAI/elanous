@@ -22,8 +22,8 @@ const ROSTER = `
   cron-weekly-alpha-1a2a cron-wt-hygiene-run-26f5 cron-x-breaking-alert-1373 decision-bus fed-analyst-agent federation-health-sweep gh-mirror
   guardian-machine-lifecycle guardian-pod-pool-gate guardian-spot-status guardian-spot-stepdown guardian-spot-watch guardian-spot-workers
   guardian-survival guardian-vm-autoscale guardian-vm-lease hand-converge hand-model-enforce hand-pool homeostasis-outer-guardian host-readiness
-  host-registry-reconcile hq-backup-chain-full hq-backup-chain-incr hq-backup-chain-status hq-backup-chain-tail hq-standby hq-standby-drill
-  knowhow-harvest kpi-capacity-autoscale latest-refresh member-signup-digest ops-dash-snapshot-1209 ops-script-census plugin-scout
+  host-registry-reconcile ios-build-check hq-backup-chain-full hq-backup-chain-incr hq-backup-chain-status hq-backup-chain-tail hq-restore-trial hq-standby hq-standby-drill
+  knowhow-harvest kpi-capacity-autoscale latest-refresh mac-helper-check member-signup-digest members-watch ops-dash-snapshot-1209 ops-script-census plugin-scout
   pregate-receipt-collect rail-watch receipt-ledger-rollup repo-pack-maint res-patrol res-planner resource-ledger-compact signal-judge signal-tick
   spot-checkpoint stage-slots vm-roster world-guide-refresh world-sweep`.trim().split(/\s+/);
 const REFUSED = ['auth-capability-restore', 'browser-device-daily'];

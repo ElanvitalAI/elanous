@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MEMBER-DB-TESTS-NEED-A-DATABASE
+    module: src/ux-sim/sim-world/supervisors/member-db-tests-need-a-database.ts

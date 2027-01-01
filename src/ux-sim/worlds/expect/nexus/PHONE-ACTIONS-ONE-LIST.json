@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/PHONE-ACTIONS-ONE-LIST": {
+      "expect": "green",
+      "greenSince": "PHONE-ACTIONS-ONE-LIST",
+      "reason": "The real listener, gate, phone key, list, one door, share door, Saved, approval door, graph run and notice door; made up: tailscale whois, Apple, the brain, the conversation in which work is done and the plain client that stands for the phone."
+    },
+    "nexus/PHONE-ACTION-ASKS-IN-A-NEW-CHAT": {
+      "expect": "green",
+      "greenSince": "PHONE-ACTIONS-ONE-LIST",
+      "reason": "The real listener, gate, phone key, list, one door, share door, Saved, approval door, graph run and notice door; made up: tailscale whois, Apple, the brain, the conversation in which work is done and the plain client that stands for the phone."
+    },
+    "nexus/PHONE-ACTION-KEEPS-ONCE": {
+      "expect": "green",
+      "greenSince": "PHONE-ACTIONS-ONE-LIST",
+      "reason": "The real listener, gate, phone key, list, one door, share door, Saved, approval door, graph run and notice door; made up: tailscale whois, Apple, the brain, the conversation in which work is done and the plain client that stands for the phone."
+    },
+    "nexus/PHONE-ACTION-SAYS-THE-STATE": {
+      "expect": "green",
+      "greenSince": "PHONE-ACTIONS-ONE-LIST",
+      "reason": "The real listener, gate, phone key, list, one door, share door, Saved, approval door, graph run and notice door; made up: tailscale whois, Apple, the brain, the conversation in which work is done and the plain client that stands for the phone."
+    },
+    "nexus/PHONE-ACTION-NEEDS-THE-FINGER": {
+      "expect": "green",
+      "greenSince": "PHONE-ACTIONS-ONE-LIST",
+      "reason": "The real listener, gate, phone key, list, one door, share door, Saved, approval door, graph run and notice door; made up: tailscale whois, Apple, the brain, the conversation in which work is done and the plain client that stands for the phone."
+    }
+  }
+}

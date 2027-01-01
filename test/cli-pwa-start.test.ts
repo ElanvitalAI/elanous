@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { runPwaStart } from '../src/cli/pwa-start.js';
 import { releaseTestPort } from '../src/cli/port-lease-local.js';
+import { resetElanousConfigDir, setElanousConfigDir } from '../src/elanous-config-dir.js';
+import { setTestStateRoot } from '../src/nexus/paths.js';
 import type { TailscaleProbe } from '../src/nexus/onboarding/tailscale-probe.js';
 import type { InstanceResolution } from '../src/instance/resolve.js';
 
@@ -40,6 +42,7 @@ const NO_SHARE = {
   readShareSwitchFn: () => 'disabled' as const,
   shareProbeFn: async () => TS_MISSING,
   shareServeFn: async () => ({ exitCode: 0 }),
+  resolveDefaultHttpHostFn: () => '127.0.0.1',
 };
 
 interface CapturedOut {
@@ -190,16 +193,35 @@ describe('runPwaStart — static mode (default)', () => {
       },
     });
     expect(result.exitCode).toBe(0);
-    // Default bind = 0.0.0.0 so Tailscale / LAN peers can reach.
+    // Default bind is local to this machine.
     // P3 (2026-05-10): forward args always carry resolved `--http-port`
     // (CLI flag > UserConfig > 31415). Previously this was absent when
     // opts.httpPort was undefined, but P3 promotes the resolved port to
     // a stable contract so daemon side never falls back implicitly.
-    expect(forwardArgs).toEqual(['--tools', 'webterm', '--http-host', '0.0.0.0', '--http-port', '31415']);
+    expect(forwardArgs).toEqual(['--tools', 'webterm', '--http-host', '127.0.0.1', '--http-port', '31415']);
     expect(devLaunchCalls).toBe(0);
   });
 
-  test('explicit --http-host wins over the 0.0.0.0 default', async () => {
+  test('environment host is forwarded by pwa start and an explicit host wins', async () => {
+    const previous = process.env.ELANOUS_NEXUS_HTTP_HOST;
+    process.env.ELANOUS_NEXUS_HTTP_HOST = '0.0.0.0';
+    try {
+      const hosts: string[] = [];
+      const bgLaunchFn = async (opts: { forwardArgs?: string[] }) => {
+        const args = opts.forwardArgs ?? [];
+        hosts.push(args[args.indexOf('--http-host') + 1]!);
+        return { exitCode: 0 };
+      };
+      await runPwaStart({ ...NO_SHARE, bgLaunchFn });
+      await runPwaStart({ ...NO_SHARE, httpHost: '127.0.0.1', bgLaunchFn });
+      expect(hosts).toEqual(['0.0.0.0', '127.0.0.1']);
+    } finally {
+      if (previous === undefined) delete process.env.ELANOUS_NEXUS_HTTP_HOST;
+      else process.env.ELANOUS_NEXUS_HTTP_HOST = previous;
+    }
+  });
+
+  test('explicit --http-host wins over the loopback default', async () => {
     let forwardArgs: string[] = [];
     await runPwaStart({
       ...NO_SHARE,
@@ -1053,6 +1075,124 @@ describe('runPwaStart — P2 --https flag (force-enable for this run)', () => {
     });
     expect(r.exitCode).toBe(0);
     expect(serveCalls).toBe(0);
+  });
+});
+
+describe('runPwaStart — existing vs new installation default httpHost', () => {
+  const isoDirs: string[] = [];
+  let prevConfigDir: string | undefined;
+  let prevStateDir: string | undefined;
+  const makeIsoDir = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pwa-start-host-'));
+    isoDirs.push(dir);
+    prevConfigDir = process.env.ELANOUS_CONFIG_DIR;
+    prevStateDir = process.env.ELANOUS_STATE_DIR;
+    process.env.ELANOUS_CONFIG_DIR = dir;
+    process.env.ELANOUS_STATE_DIR = dir;
+    setElanousConfigDir(dir);
+    setTestStateRoot(dir);
+    return dir;
+  };
+  afterEach(() => {
+    if (prevConfigDir === undefined) delete process.env.ELANOUS_CONFIG_DIR;
+    else process.env.ELANOUS_CONFIG_DIR = prevConfigDir;
+    if (prevStateDir === undefined) delete process.env.ELANOUS_STATE_DIR;
+    else process.env.ELANOUS_STATE_DIR = prevStateDir;
+    resetElanousConfigDir();
+    setTestStateRoot(null);
+    for (const dir of isoDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function captureHost(hosts: string[]) {
+    return async (opts: { forwardArgs?: string[] }) => {
+      const args = opts.forwardArgs ?? [];
+      hosts.push(args[args.indexOf('--http-host') + 1]!);
+      return { exitCode: 0 };
+    };
+  }
+
+  test('new installation defaults to 127.0.0.1 and stays 127.0.0.1 on restart', async () => {
+    const dir = makeIsoDir();
+    setElanousConfigDir(dir);
+    setTestStateRoot(dir);
+    const hosts: string[] = [];
+    const bgLaunchFn = captureHost(hosts);
+
+    await runPwaStart({ ...NO_SHARE, resolveDefaultHttpHostFn: undefined, bgLaunchFn });
+    await runPwaStart({ ...NO_SHARE, resolveDefaultHttpHostFn: undefined, bgLaunchFn });
+
+    expect(hosts).toEqual(['127.0.0.1', '127.0.0.1']);
+    const saved = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'));
+    expect(saved.global?.nexus?.pwa?.httpHost).toBe('127.0.0.1');
+  });
+
+  test('existing installation with config.json retains 0.0.0.0 across restarts', async () => {
+    const dir = makeIsoDir();
+    setElanousConfigDir(dir);
+    setTestStateRoot(dir);
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({
+      version: 1,
+      global: { nexus: { pwa: { shareTailnet: 'disabled' } } },
+      tabs: {},
+    }));
+    const hosts: string[] = [];
+    const bgLaunchFn = captureHost(hosts);
+
+    await runPwaStart({ ...NO_SHARE, resolveDefaultHttpHostFn: undefined, bgLaunchFn });
+    await runPwaStart({ ...NO_SHARE, resolveDefaultHttpHostFn: undefined, bgLaunchFn });
+
+    expect(hosts).toEqual(['0.0.0.0', '0.0.0.0']);
+    const saved = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'));
+    expect(saved.global?.nexus?.pwa?.httpHost).toBe('0.0.0.0');
+  });
+
+  test('existing installation with runtime.json httpHost preserves that specific binding', async () => {
+    const dir = makeIsoDir();
+    setElanousConfigDir(dir);
+    setTestStateRoot(dir);
+    mkdirSync(join(dir, 'nexus'), { recursive: true });
+    writeFileSync(join(dir, 'nexus', 'runtime.json'), JSON.stringify({
+      pid: 99999,
+      startedAt: '2026-12-28T00:00:00.000Z',
+      nexusVersion: '0.4.32',
+      phase: 'ready',
+      httpHost: '100.64.0.2',
+      httpPort: 31415,
+    }));
+    const hosts: string[] = [];
+
+    await runPwaStart({ ...NO_SHARE, resolveDefaultHttpHostFn: undefined, bgLaunchFn: captureHost(hosts) });
+
+    expect(hosts).toEqual(['100.64.0.2']);
+    const saved = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8'));
+    expect(saved.global?.nexus?.pwa?.httpHost).toBe('100.64.0.2');
+  });
+
+  test('explicit --http-host, --loopback, and env override without overwriting stored default', async () => {
+    const dir = makeIsoDir();
+    setElanousConfigDir(dir);
+    setTestStateRoot(dir);
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({
+      version: 1,
+      global: { nexus: { pwa: { shareTailnet: 'disabled' } } },
+      tabs: {},
+    }));
+    const hosts: string[] = [];
+    const bgLaunchFn = captureHost(hosts);
+
+    await runPwaStart({ ...NO_SHARE, resolveDefaultHttpHostFn: undefined, loopback: true, bgLaunchFn });
+    await runPwaStart({ ...NO_SHARE, resolveDefaultHttpHostFn: undefined, httpHost: '10.0.0.5', bgLaunchFn });
+    const prev = process.env.ELANOUS_NEXUS_HTTP_HOST;
+    process.env.ELANOUS_NEXUS_HTTP_HOST = '192.168.1.10';
+    try {
+      await runPwaStart({ ...NO_SHARE, resolveDefaultHttpHostFn: undefined, bgLaunchFn });
+    } finally {
+      if (prev === undefined) delete process.env.ELANOUS_NEXUS_HTTP_HOST;
+      else process.env.ELANOUS_NEXUS_HTTP_HOST = prev;
+    }
+    await runPwaStart({ ...NO_SHARE, resolveDefaultHttpHostFn: undefined, bgLaunchFn });
+
+    expect(hosts).toEqual(['127.0.0.1', '10.0.0.5', '192.168.1.10', '0.0.0.0']);
   });
 });
 

@@ -28,10 +28,10 @@ async function runOpRhythmOnePulse(ctx: SimWorldScenarioContext): Promise<SimWor
     const hourlyPath = 'graphs/triggers/op-hourly-retro.yaml';
     const hourlyDecl = readTriggerDecl(hourlyPath, REPO_ROOT);
     const retroInput = (path: string): Record<string, unknown> => {
-      const graph = parseYaml(readFileSync(join(REPO_ROOT, path), 'utf8')) as { nodes: Array<{ node_id: string; recipe?: string; input?: Record<string, unknown> }> };
+      const graph = parseYaml(readFileSync(join(REPO_ROOT, path), 'utf8')) as { nodes: Array<{ id: string; recipe?: string; with?: Record<string, unknown> }> };
       const nodes = graph.nodes.filter((n) => n.recipe === 'cmd:trigger-retro-draft');
-      if (nodes.length !== 1 || !nodes[0]?.input) throw new Error(`expected one retro node with input in ${path}`);
-      return nodes[0].input;
+      if (nodes.length !== 1 || !nodes[0]?.with) throw new Error(`expected one retro node with input in ${path}`);
+      return nodes[0].with;
     };
     const hourlyRetroInput = retroInput(hourlyPath);
     const seatState = join(root, 'seat-state');

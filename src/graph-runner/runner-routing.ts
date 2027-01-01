@@ -76,16 +76,36 @@ export interface GraphEdgeChoice {
   readonly via: 'edge' | 'when' | 'default' | 'no-route' | 'unevaluable';
   readonly condition?: string;
   readonly checked: readonly GraphEdgeConditionCheck[];
+  readonly fallbackExhausted?: boolean;
 }
 
-/** A `map`/`to` edge routed by the node exit (the pre-`when` rule). */
-function routeEdge(edge: GraphEdgeSpec, exitOutcome: 'ok' | 'fail', namedOutcome?: string): string | undefined {
-  // A static edge is the success continuation. A failed node must not run
-  // downstream side effects and later turn the whole graph into a false done.
-  if (edge.to !== undefined) return exitOutcome === 'ok' ? edge.to : undefined;
-  if (edge.on !== 'outcome') throw new Error(`unsupported edge condition: ${edge.on}`);
-  if (namedOutcome !== undefined && edge.map && Object.hasOwn(edge.map, namedOutcome)) return edge.map[namedOutcome];
-  return edge.map?.[exitOutcome] ?? edge.fallback?.[0]?.node;
+export type CapabilityAvailability = ReadonlySet<string> | readonly string[] | Readonly<Record<string, boolean>> | ((capability: string) => boolean);
+
+export function toCapabilityChecker(available?: CapabilityAvailability): (capability: string) => boolean {
+  if (!available) return () => false;
+  if (typeof available === 'function') return available;
+  if (available instanceof Set) return (capability) => available.has(capability);
+  if (Array.isArray(available)) {
+    const set = new Set(available);
+    return (capability) => set.has(capability);
+  }
+  return (capability) => Object.hasOwn(available, capability) && (available as Readonly<Record<string, boolean>>)[capability] === true;
+}
+
+/** Resolve the declared destination, then try eligible fallbacks in declaration order. */
+function routeEdge(edge: GraphEdgeSpec, exitOutcome: 'ok' | 'fail', namedOutcome: string | undefined,
+  hasCapability: (capability: string) => boolean): { to: string | undefined; fallbackExhausted?: boolean } {
+  // A static edge is only a success continuation, including its fallbacks.
+  if (edge.to !== undefined && exitOutcome !== 'ok') return { to: undefined };
+  if (edge.to === undefined && edge.on !== 'outcome') throw new Error(`unsupported edge condition: ${edge.on}`);
+  const target = edge.to ?? (namedOutcome !== undefined && edge.map && Object.hasOwn(edge.map, namedOutcome)
+    ? edge.map[namedOutcome] : edge.map?.[exitOutcome]);
+  const eligible = (candidate: { requires: readonly string[] }) => candidate.requires.every(name => hasCapability(name));
+  const targetRequirements = edge.fallback?.find(candidate => candidate.node === target);
+  if (target !== undefined && (!targetRequirements || eligible(targetRequirements))) return { to: target };
+  const candidate = edge.fallback?.find(item => eligible(item));
+  if (candidate) return { to: candidate.node };
+  return edge.fallback?.length ? { to: undefined, fallbackExhausted: true } : { to: undefined };
 }
 
 /** The state a `when` condition may read: scalar run input keys plus the previous node's **declared**
@@ -111,12 +131,13 @@ export function graphWhenConditionState(input: unknown, node: Pick<GraphNodeSpec
  *  the unchanged `to`/`on: outcome` rules. `when` edges are success continuations — a failed node goes
  *  straight to its unconditional edge. A node without `when` edges keeps the legacy first-edge rule. */
 export function selectNextEdge(edges: readonly GraphEdgeSpec[], nodeId: string, exitOutcome: 'ok' | 'fail', namedOutcome?: string,
-  conditionState: Readonly<Record<string, unknown>> = {}): GraphEdgeChoice {
+  conditionState: Readonly<Record<string, unknown>> = {}, availableCapabilities?: CapabilityAvailability): GraphEdgeChoice {
+  const capabilities = toCapabilityChecker(availableCapabilities);
   const outgoing = edges.filter((item) => item.from === nodeId);
   const conditional = outgoing.filter((item) => item.when !== undefined && item.to !== undefined);
   if (conditional.length === 0) {
     const edge = outgoing[0];
-    return { to: edge ? routeEdge(edge, exitOutcome, namedOutcome) : undefined, via: 'edge', checked: [] };
+    return { ...(edge ? routeEdge(edge, exitOutcome, namedOutcome, capabilities) : { to: undefined }), via: 'edge', checked: [] };
   }
   const checked: GraphEdgeConditionCheck[] = [];
   if (exitOutcome === 'ok') {
@@ -130,12 +151,12 @@ export function selectNextEdge(edges: readonly GraphEdgeSpec[], nodeId: string, 
   const fallback = outgoing.find((item) => item.when === undefined);
   // Only a success with no matching condition and no unconditional edge is a routing hole; a failed node just stops.
   if (!fallback) return { to: undefined, via: exitOutcome === 'ok' ? 'no-route' : 'edge', checked };
-  return { to: routeEdge(fallback, exitOutcome, namedOutcome), via: 'default', checked };
+  return { ...routeEdge(fallback, exitOutcome, namedOutcome, capabilities), via: 'default', checked };
 }
 
 export function nextNode(edges: readonly GraphEdgeSpec[], nodeId: string, exitOutcome: 'ok' | 'fail', namedOutcome?: string,
-  conditionState?: Readonly<Record<string, unknown>>): string | undefined {
-  return selectNextEdge(edges, nodeId, exitOutcome, namedOutcome, conditionState).to;
+  conditionState?: Readonly<Record<string, unknown>>, capabilities?: CapabilityAvailability): string | undefined {
+  return selectNextEdge(edges, nodeId, exitOutcome, namedOutcome, conditionState, capabilities).to;
 }
 
 /** Route a first-class decision node evaluation onto outgoing outcome/when edges (GRAPH-DECISION-NODE). */

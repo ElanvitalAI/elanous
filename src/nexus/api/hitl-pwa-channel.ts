@@ -23,6 +23,7 @@
 //
 // Tests: `test/nexus-hitl-pwa-channel.test.ts`.
 
+import { randomUUID } from 'node:crypto';
 import type {
   ConfirmChannel,
   ConfirmRequest,
@@ -45,6 +46,8 @@ export interface PwaConfirmDeps {
    *  Pushcut channel's wire. Returning null/undefined → channel opted
    *  out (other channels race). */
   awaitCallback: (requestId: string) => Promise<HitlAnswer | null>;
+  /** The question is over: a late press on a card finds nothing. */
+  forget?: (requestId: string) => void;
   /** Optional override for requestId minting. Production lets the
    *  caller (`requestConfirmation`) pass requestId; this only fires
    *  when no requestId is supplied. Tests stub for determinism. */
@@ -57,6 +60,7 @@ export interface PwaQuestionDeps {
    *  path as binary confirm. Surfaces that cannot draw options still
    *  receive the enclosed `questions` payload (degrade, not declare). */
   awaitCallback: (requestId: string) => Promise<AskUserQuestionResult | null>;
+  forget?: (requestId: string) => void;
   mintRequestId?: () => string;
 }
 
@@ -71,7 +75,7 @@ function publishBannerCancel(bus: NexusEventBus, requestId: string): void {
 }
 
 export function createPwaConfirmChannel(deps: PwaConfirmDeps): ConfirmChannel {
-  let activeRequestId: string | null = null;
+  const active = new Set<string>(); // several programs may ask at the same time
 
   function publishShow(req: ConfirmRequest, requestId: string): void {
     try {
@@ -101,27 +105,26 @@ export function createPwaConfirmChannel(deps: PwaConfirmDeps): ConfirmChannel {
       const requestId = req.requestId
         ?? deps.mintRequestId?.()
         ?? `hitl-pwa-${Date.now()}`;
-      activeRequestId = requestId;
+      active.add(requestId);
       publishShow(req, requestId);
       // The awaitCallback delegate is single-awaiter per the
       // hitlPending contract — when Pushcut (or another channel)
       // already holds the pending entry for this requestId, our
-      // awaitCallback resolves to null immediately. We DON'T clear
-      // activeRequestId on null so the surrounding race / sibling
+      // awaitCallback resolves to null immediately. We DON'T drop
+      // it from `active` on null so the surrounding race / sibling
       // resolution still triggers a banner-cancel via cancel(). On a
       // real answer (true/false) the http-server's resolveAnswer
       // arrives here and the banner has already been dismissed by
       // the user's click — clearing is purely housekeeping.
       const answer = await deps.awaitCallback(requestId);
-      if (answer !== null && activeRequestId === requestId) {
-        activeRequestId = null;
-      }
+      if (answer !== null) active.delete(requestId);
       return answer;
     },
-    cancel(): void {
-      if (activeRequestId) {
-        publishBannerCancel(deps.bus, activeRequestId);
-        activeRequestId = null;
+    cancel(_resolution, only): void {
+      for (const requestId of only === undefined ? [...active] : [only]) {
+        if (!active.delete(requestId)) continue;
+        publishBannerCancel(deps.bus, requestId);
+        deps.forget?.(requestId);
       }
     },
   };
@@ -133,7 +136,7 @@ export function createPwaConfirmChannel(deps: PwaConfirmDeps): ConfirmChannel {
  *  it. Binary confirm stays on `createPwaConfirmChannel` — this path
  *  never folds options into yes/no. */
 export function createPwaQuestionChannel(deps: PwaQuestionDeps): QuestionChannel {
-  const activeRequestIds = new Set<string>();
+  const active = new Map<string, string | undefined>(); // the name of the card, and the name its question has in the race
 
   function publishShow(req: AskUserQuestionRequest, requestId: string): void {
     try {
@@ -156,18 +159,20 @@ export function createPwaQuestionChannel(deps: PwaQuestionDeps): QuestionChannel
   return {
     name: 'pwa',
     async ask(req: AskUserQuestionRequest): Promise<AskUserQuestionResult | null> {
-      const requestId = deps.mintRequestId?.() ?? `hitl-pwa-q-${Date.now()}`;
-      activeRequestIds.add(requestId);
+      const requestId = deps.mintRequestId?.() ?? `hitl-pwa-q-${randomUUID()}`;
+      active.set(requestId, req.requestId);
       publishShow(req, requestId);
       const answer = await deps.awaitCallback(requestId);
-      if (answer !== null) activeRequestIds.delete(requestId);
+      if (answer !== null) active.delete(requestId);
       return answer;
     },
-    cancel(): void {
-      for (const requestId of activeRequestIds) {
+    cancel(only): void {
+      for (const [requestId, question] of [...active]) {
+        if (only !== undefined && question !== only) continue;
+        active.delete(requestId);
         publishBannerCancel(deps.bus, requestId);
+        deps.forget?.(requestId);
       }
-      activeRequestIds.clear();
     },
   };
 }

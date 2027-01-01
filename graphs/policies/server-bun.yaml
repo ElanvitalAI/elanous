@@ -9,6 +9,8 @@
 #    start of the new build with that file · heal = a file that is missing, altered or does not start is never used, and a failed service
 #    start puts the old file back before the old build starts.
 version: 1.5.0
+# Failed repair rounds in a row before the guardian replaces a rented server. It also waits until no work runs on it.
+repair_failures_before_replace: 2
 # The type checker of main and of PRs (`bun check`). A machine without this file uses the earlier checker. `none` = always the earlier one.
 check: 1.5.0
 sha256:                    # of the executable in the official zip

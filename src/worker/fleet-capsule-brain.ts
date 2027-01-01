@@ -53,13 +53,13 @@ export function hasLiveCapsuleBrain(env: Record<string, string | undefined>, hom
       return Boolean(keyFromCacheOrEnv(key) || (env.ELANOUS_LLM_PROVIDER === 'glm' && keyFromCacheOrEnv('ZAI_API_KEY')));
     }
   }
+  const { requireMix } = require('../kit/resource-facts/llm-mix.js') as typeof import('../kit/resource-facts/llm-mix.js');
+  const mix = requireMix();
   try {
-    const { loadMix } = require('../kit/resource-facts/llm-mix.js') as typeof import('../kit/resource-facts/llm-mix.js');
     const { resolveBrain } = require('../kit/brain-supply/live.js') as typeof import('../kit/brain-supply/live.js');
     const { getUserConfig } = require('../user-config.js') as typeof import('../user-config.js');
     const { getProviderForConfig } = require('../llm.js') as typeof import('../llm.js');
-    const mix = loadMix().policy;
-    const names = new Set(Object.values(mix?.mix ?? {}).flatMap(row =>
+    const names = new Set(Object.values(mix.mix).flatMap(row =>
       Object.values(row).flatMap(weights => Object.keys(weights ?? {}))));
     const { loadLlmAccountPack } = require('../kit/resource-facts/llm-accounts.js') as typeof import('../kit/resource-facts/llm-accounts.js');
     const accounts = Object.values(loadLlmAccountPack().pack?.handModels?.models ?? {});

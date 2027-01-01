@@ -1,3 +1,4 @@
+import { selectCommitFiles } from './commit-file-selector.js';
 // SPOT-WORK-CHECKPOINT-TO-HQ (0.4.12 P0 · owner GUARDIAN · 12-11: 11 spot workers vanished mid-work — AWS
 // Server.SpotInstanceTermination, some unreachable over ssh — and the goals and branches running on them were lost) — the SPOT half.
 //
@@ -12,9 +13,10 @@
 // 세 얼굴: 관측 = «child harness CHECKPOINT <goal> …» output lines ⊕ the ref (its commit message carries reason ⊕ base) /
 //          판단 근거 = the work moved since the last snapshot (tree compare) ⊕ the notice body / 수복과 인계 = a snapshot that fails is
 //          named on one line and tried again on the next interval · the end of the capsule keeps the SPOT-SHIP-VIA-HQ ship as before.
+import { LEFTOVER_AWK } from './leftover-processes.js';
 import { withOpsValues, clampOpsNumber } from '../kit/ops-values/reader.js';
 import { execFile, execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -30,6 +32,8 @@ export interface SpotCheckpointPolicy {
     readonly everyMin: number;
     /** the cadence on a server that a cloud can take back */
     readonly everyMinSpot: number;
+    /** left-work.ts · how long the end of a body may take to name what earlier ones left */
+    readonly leftWork: { readonly budgetSec: number };
     readonly interruption: { readonly noticeFile: string; readonly staleMin: number; readonly quietSec: number; readonly tokenUrl: string; readonly tokenTtlS: number; readonly actionUrl: string; readonly pollS: number; readonly timeoutMs: number };
   };
   readonly hq: {
@@ -53,6 +57,11 @@ export interface SpotCheckpointPolicy {
     readonly afterLostMin: number;
     /** failed pulls in a row on one server before the guardian and the page of runs are told */
     readonly tellAfterFailures: number;
+    /** a server that only holds the last commit of a finished body and does not answer is still asked once in so many minutes */
+    readonly slowMaxMin: number;
+    /** from so many names with a file of their own the roll-up of the store puts them into one · 0 = never */ readonly packNamesFrom: number;
+    /** minutes without saved work from any server, while bodies run, before the guardian is told */
+    readonly tellNoIntakeMin: number;
     readonly resumeWaitMin: number;
     readonly resumeRefPrefix: string;
     readonly resumePreface: string;
@@ -89,6 +98,7 @@ export function parseSpotCheckpointPolicy(doc: unknown, layout?: HostLayout): { 
     capsule: {
       neverCopy: globs(c.never_copy, 'capsule.never_copy'),
       refPrefix: prefix(c, 'ref_prefix', 'capsule'), everyMin: num(c, 'every_min', 'capsule', 1), everyMinSpot: num(c, 'every_min_spot', 'capsule', 1),
+      leftWork: { budgetSec: num(sec(c.left_work, 'capsule.left_work'), 'budget_sec', 'capsule.left_work', 1) },
       interruption: { noticeFile: str(i, 'notice_file', 'capsule.interruption').replace(/^~(?=\/)/, homedir()), staleMin: num(i, 'stale_min', 'capsule.interruption', 1), quietSec: num(i, 'quiet_sec', 'capsule.interruption', 1), tokenUrl: str(i, 'token_url', 'capsule.interruption'), tokenTtlS: num(i, 'token_ttl_s', 'capsule.interruption', 1),
         actionUrl: str(i, 'action_url', 'capsule.interruption'), pollS: clampOpsNumber('spot-checkpoint.yaml#capsule.interruption.poll_s', num(i, 'poll_s', 'capsule.interruption', 1)), timeoutMs: num(i, 'timeout_ms', 'capsule.interruption', 100) },
     },
@@ -104,7 +114,7 @@ export function parseSpotCheckpointPolicy(doc: unknown, layout?: HostLayout): { 
           widenCopies: num(widen, 'copies', `${at}.widen`, 1), widen: { copySec: num(widen, 'copy_sec', `${at}.widen`, 1), copyMb: num(widen, 'copy_mb', `${at}.widen`, 1), hqSec: num(widen, 'hq_sec', `${at}.widen`, 1) } };
       })(sec(h.mission_copy, 'hq.mission_copy')),
       noticeEveryMin: num(h, 'notice_every_min', 'hq'), gitSsh: str(h, 'git_ssh', 'hq'), timeoutSec: num(h, 'timeout_sec', 'hq', 1),
-      budgetSec: num(h, 'budget_sec', 'hq', 1), afterLostMin: num(h, 'after_lost_min', 'hq'), tellAfterFailures: num(h, 'tell_after_failures', 'hq', 1), resumeWaitMin: num(h, 'resume_wait_min', 'hq'), resumeRefPrefix: prefix(h, 'resume_ref_prefix', 'hq'), resumePreface: str(h, 'resume_preface', 'hq'),
+      budgetSec: num(h, 'budget_sec', 'hq', 1), afterLostMin: num(h, 'after_lost_min', 'hq'), tellAfterFailures: num(h, 'tell_after_failures', 'hq', 1), slowMaxMin: num(h, 'slow_max_min', 'hq', 1), packNamesFrom: h.pack_names_from === undefined ? 0 : num(h, 'pack_names_from', 'hq'), tellNoIntakeMin: num(h, 'tell_no_intake_min', 'hq', 1), resumeWaitMin: num(h, 'resume_wait_min', 'hq'), resumeRefPrefix: prefix(h, 'resume_ref_prefix', 'hq'), resumePreface: str(h, 'resume_preface', 'hq'),
     },
   };
   if (policy.capsule.refPrefix && policy.capsule.refPrefix === policy.hq.resumeRefPrefix) errors.push('capsule.ref_prefix and hq.resume_ref_prefix must differ');
@@ -124,7 +134,7 @@ export function loadSpotCheckpointPolicy(path: string, layout?: HostLayout): Spo
 export type CheckpointGit = (args: readonly string[], env?: Readonly<Record<string, string>>) => string;
 export interface SnapshotResult { readonly ref: string | null; readonly head: string | null; readonly line: string }
 const SAFE_ID = /^[A-Za-z0-9._-]+$/;
-const IDENT = { GIT_AUTHOR_NAME: 'elanous-capsule', GIT_AUTHOR_EMAIL: 'capsule@elanous.invalid', GIT_COMMITTER_NAME: 'elanous-capsule', GIT_COMMITTER_EMAIL: 'capsule@elanous.invalid' };
+export const CHECKPOINT_IDENT = { GIT_AUTHOR_NAME: 'elanous-capsule', GIT_AUTHOR_EMAIL: 'capsule@elanous.invalid', GIT_COMMITTER_NAME: 'elanous-capsule', GIT_COMMITTER_EMAIL: 'capsule@elanous.invalid' };
 
 /** What a key looks like inside a file (grep -E) — the list the golden image is checked with, scripts/dr/golden-secret-scan.sh. An empty list throws: a copy
  *  that was not checked does not leave. */
@@ -139,6 +149,24 @@ export function checkpointTokenPatterns(file = join(import.meta.dir, '..', '..',
 export const tokenPattern = (): string => checkpointTokenPatterns().map(x => `(${x})`).join('|');
 /** The files the commits of a range changed, side branches too; of a merge only what neither side had. */
 export const OWN_COMMITS = 'log --cc --full-history --format= --name-only';
+
+/** Where the key search looks: the files that differ from main, in groups that fit one command. An empty group means the whole tree: git handed over a name that is
+ *  not UTF-8, and a path made from it would find nothing. 12-31: a search of every file for each copy took more than half of the processors the bodies used. */
+const PATHS_PER_SEARCH = 500; // not-policy: how many paths one command line takes
+export function keySearchPaths(changed: Iterable<string>): string[][] {
+  const files = [...changed].filter(Boolean), groups: string[][] = [];
+  if (files.some(f => f.includes('\uFFFD'))) return [[]];
+  for (let i = 0; i < files.length; i += PATHS_PER_SEARCH) groups.push(files.slice(i, i + PATHS_PER_SEARCH).map(f => `:(literal)${f}`));
+  return groups;
+}
+
+/** Do these matching lines of one file (`git grep -h`) hold one the repository does not hold in that file already? A line it holds is no news, so it keeps no
+ *  file on the server (12-29: a made-up key in a test kept changed files of ended bodies out of the store). The first line of a key block is always news:
+ *  the key itself stands below it. No line at all means that it was not read, and that keeps the file as well. */
+export function newKeyLine(now: string, known: readonly string[]): boolean {
+  const lines = (text: string) => text.split('\n').map(l => l.trim()).filter(Boolean), there = new Set(known.flatMap(lines));
+  return !lines(now).length || lines(now).some(l => !there.has(l) || /PRIVATE KEY|private_key/.test(l));
+}
 
 /** The commit message HQ reads back: `checkpoint <goal>` ⊕ `reason=` ⊕ `base=`. */
 export const checkpointMessage = (goalId: string, reason: string, baseSha: string): string =>
@@ -169,7 +197,7 @@ export function snapshotCheckpoint(input: {
       if (!text || new RegExp(tokenPattern().replaceAll('[[:space:]]', '\\s')).test(text)) return '';
       let had = '';
       try { had = git(['log', '-1', '--format=%P %B', noteRef]).trim(); } catch { /* the first note */ }
-      if (had !== `${saved} ${text}`) git(['update-ref', noteRef, git(['commit-tree', `${saved}^{tree}`, '-p', saved, '-m', text], IDENT).trim()]);
+      if (had !== `${saved} ${text}`) git(['update-ref', noteRef, git(['commit-tree', `${saved}^{tree}`, '-p', saved, '-m', text], CHECKPOINT_IDENT).trim()]);
       return ' noted';
     } catch { return ''; }   // the saved work goes without it
   };
@@ -177,29 +205,39 @@ export function snapshotCheckpoint(input: {
     const head = git(['rev-parse', 'HEAD']).trim();
     const env = { GIT_INDEX_FILE: input.tmpIndex };
     // From a copy of the checkout's own index git reads only the changed files (12-23: 2–4 s in a full checkout, 33–56 s from HEAD).
-    try { copyFileSync(git(['rev-parse', '--path-format=absolute', '--git-path', 'index']).trim(), input.tmpIndex); }
+    // The copy keeps the index's time: git reads again a file as new as its index, and one changed in that same second to the same length looks unchanged to it otherwise.
+    try {
+      const own = git(['rev-parse', '--path-format=absolute', '--git-path', 'index']).trim(), at = statSync(own).mtime;
+      copyFileSync(own, input.tmpIndex); utimesSync(input.tmpIndex, at, at);
+    }
     catch { git(['read-tree', 'HEAD'], env); }
     let downloads: string[] = [];
     try { downloads = (input.downloads ?? downloadPaths)(); } catch { /* without the list everything is saved */ }
-    // Avoid hashing untracked runtimes. Refresh tracked paths, including edits under matching names.
-    git(['add', '-A', '--', '.', ...downloads.map(p => p.replace('top,', 'top,exclude,'))], env);
+    // Exclude leftovers before staging or any content scan.
+    const selected = selectCommitFiles(args => git(args, env));
+    git(['add', '-A', '--', '.', ...downloads.map(p => p.replace('top,', 'top,exclude,')), ...selected.pathspecs], env);
     if (downloads.length) {
-      git(['add', '-u'], env);
+      git(['add', '-u', '--', '.', ...selected.pathspecs], env);
       const added = git(['diff', '--cached', '--no-renames', '--name-only', '-z', '--diff-filter=A', 'HEAD', '--', ...downloads], env).split('\0').filter(Boolean);
       while (added.length) git(['update-index', '--force-remove', '--', ...added.splice(0, 100)], env);
     }
+    const post = selectCommitFiles(args => git(args, env));
+    if (post.resetPaths.length) git(['--literal-pathspecs', 'reset', '-q', 'HEAD', '--', ...post.resetPaths], env);
+    const exclusionNote = post.excluded.length ? ` · excluded ${post.excluded.join('; ')}` : '';
     const never = (input.neverCopy ?? []).map(x => `:(glob)${x}`);
     // Hang the copy on the base and not on the capsule's commits when one of them holds what never leaves a server: the rest of the work still goes.
     let parent = head;
     if (never.length) {
       const token = checkpointTokenPatterns().flatMap(x => ['-e', x]);
       // What main has itself is not this capsule's work: a made-up key in one of its tests stays as main has it.
-      let from = input.baseSha;
-      try { const main = git(['merge-base', 'HEAD', 'refs/remotes/origin/main']).trim(); git(['merge-base', '--is-ancestor', from, main]); from = main; } catch { /* main was not merged in */ }
+      let from = input.baseSha, main = '';
+      try { main = git(['merge-base', 'HEAD', 'refs/remotes/origin/main']).trim(); git(['merge-base', '--is-ancestor', from, main]); from = main; } catch { /* main was not merged in */ }
       const found = (args: readonly string[]): string[] => { try { return git(args, env).split('\0').filter(Boolean); } catch (e) { if ((e as { status?: number }).status === 1) return []; throw e; } };
       const mine = new Set(git(['diff', '--cached', '--name-only', '-z', '--diff-filter=d', from], env).split('\0'));
-      const hits = found(['grep', '--cached', '-lzE', ...token]).filter(f => mine.has(f)).map(f => `:(literal)${f}`);
-      const own = [...OWN_COMMITS.split(' '), `${from}..HEAD`];
+      const said = (rev: string | null, f: string): string => { try { return git(['grep', ...(rev ? [] : ['--cached']), '-hE', ...token, ...(rev ? [rev] : []), '--', `:(literal)${f}`], env); } catch { return ''; } };
+      const hits = keySearchPaths(mine).flatMap(p => found(['grep', '--cached', '-lzE', ...token, '--', ...p])).filter(f => mine.has(f) && newKeyLine(said(null, f), [said(from, f), said('refs/remotes/origin/main', f)])).map(f => `:(literal)${f}`);
+      // A body that goes on from another's commit has no base on main. After a merge of main the range held main's hundreds of commits too: GitHub has those already.
+      const own = [...OWN_COMMITS.split(' '), `${from}..HEAD`, ...(main ? [`^${main}`] : [])];
       if (git([...own, '--', ...never]).trim() || git([...own, '-G', tokenPattern()]).trim() || (hits.length && found(['grep', '-lzE', ...token, 'HEAD', '--', ...hits]).length)) parent = from;
       git(['reset', '-q', parent, '--', ...never, ...hits], env);
     }
@@ -211,16 +249,16 @@ export function snapshotCheckpoint(input: {
     if (!input.force && ahead === 0 && tree === headTree) {
       // the work went back to the base: an older checkpoint would bring back what the capsule undid — drop it
       if (prevTree) { git(['update-ref', '-d', ref]); git(['update-ref', '-d', noteRef]); return { ref: null, head: null, line: `CHECKPOINT ${input.goalId} ref=${ref} dropped (back at base)` }; }
-      return { ref: null, head: null, line: 'nothing to checkpoint' };
+      return { ref: null, head: null, line: `nothing to checkpoint${exclusionNote}` };
     }
     // unchanged = the same tree on the same HEAD (a new commit or an amend with the same content is a new checkpoint)
-    if (!input.force && prevTree === tree && prevParent === parent) { leaveNote(git(['rev-parse', ref]).trim()); return { ref, head: null, line: 'checkpoint unchanged' }; }
+    if (!input.force && prevTree === tree && prevParent === parent) { leaveNote(git(['rev-parse', ref]).trim()); return { ref, head: null, line: `checkpoint unchanged${exclusionNote}` }; }
     // always one checkpoint commit on top of its parent (an empty diff when the work is all committed) — it carries reason ⊕ base to HQ
-    const named = git(['commit-tree', tree, '-p', parent, '-m', checkpointMessage(input.goalId, input.reason, input.baseSha)], IDENT).trim();
+    const named = git(['commit-tree', tree, '-p', parent, '-m', checkpointMessage(input.goalId, input.reason, input.baseSha)], CHECKPOINT_IDENT).trim();
     git(['update-ref', ref, named]);
     if (input.force) git(['update-ref', `refs/heads/park/${input.goalId}/${named.slice(0, 12)}`, named]);
     const noted = leaveNote(named);
-    return { ref, head: named, line: `CHECKPOINT ${input.goalId} ref=${ref} head=${named.slice(0, 12)}${noted} reason=${input.reason}` };
+    return { ref, head: named, line: `CHECKPOINT ${input.goalId} ref=${ref} head=${named.slice(0, 12)}${noted} reason=${input.reason}${exclusionNote}` };
   } catch (error) {
     return { ref: null, head: null, line: `checkpoint failed: ${(error instanceof Error ? error.message : String(error)).split('\n')[0]!.slice(0, 200)}` };
   }
@@ -273,6 +311,7 @@ export const QUIET = `quiet() { d=$(cd "$1" 2>/dev/null && pwd -P) || return 1; 
       ours=$(grep -sE '^(Name|State|Uid|Gid):' /proc/[0-9]*/status | awk -v u="$(id -u)" -v g="$(id -g)" '{ split($1, a, "/"); p = a[3] } $1 ~ /Name:$/ { name[p] = $2 } $1 ~ /State:$/ { state[p] = $2 } $1 ~ /Uid:$/ && $2 == u && $3 == u { own[p] = 1 } $1 ~ /Gid:$/ && $2 != g { delete own[p] } END { for (p in own) if (state[p] != "Z" && name[p] !~ /^(sshd.*|systemd|[(]sd-pam[)]|sftp-server|ssh-agent)$/) print p }')
       seen=$(ls -l /proc/[0-9]*/cwd 2>/dev/null); me="/proc/$$/cwd -> /"
       case " $(echo $ours) " in *" $$ "*) ;; *) me=unread;; esac
+      if [ -n "\${LEFT:-}" ]; then seen=$(printf '%s\\n' "$seen" | grep -vE "/proc/($LEFT)/cwd "); ours=$(printf '%s\\n' $ours | grep -vxE "$LEFT"); fi   # see quietCheckouts
       for p in $ours; do case "$seen" in *"/proc/$p/cwd -> "*) continue;; esac   # one that is just ending shows no folder: it is asked again by itself
         if l=$(readlink "/proc/$p/cwd"); then case "$l" in "$d"*) me=busy;; esac
         else case "$(grep -s '^State:' "/proc/$p/status")" in ''|*Z*|*X*) ;; *) me=unread;; esac; fi; done
@@ -282,8 +321,10 @@ n/"; fi
     case "$seen" in *"$d"*) ;; *"$me"*) return 0;; esac
     [ "$n" -gt 0 ] || return 1; n=$((n-1)); sleep 1
   done; }`;
-/** Shell: true when nothing works in any checkout of the repository at `repo` (a batch's bodies each have one). */
-export const quietCheckouts = (repo: string): string => `(${QUIET}
+/** Shell: true when nothing works in any checkout of the repository at `repo` (a batch's bodies each have one). What a cut-off test left there
+ *  `leftoverSec` ago or longer is not work (leftover-processes.ts); 0 = everything is. */
+export const quietCheckouts = (repo: string, leftoverSec = 0): string => `(${QUIET}
+  LEFT=$(ps -eo pid=,ppid=,etimes=,comm= 2>/dev/null | awk -v old=${Math.round(leftoverSec)} '${LEFTOVER_AWK}' | paste -sd '|' -)
   all=$(git -C ${repo} worktree list --porcelain) && [ -n "$all" ] || exit 1
   printf '%s\\n' "$all" | sed -n 's/^worktree //p' | while IFS= read -r w; do [ ! -d "$w" ] || quiet "$w" 2 || exit 1; done)`;
 export const folderQuiet = (folder: string, sec: number): Promise<boolean> =>

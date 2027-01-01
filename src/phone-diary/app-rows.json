@@ -1,0 +1,303 @@
+[
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "build" : "12",
+    "n" : 1,
+    "what" : "app.start"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "during" : "draw",
+    "front" : true,
+    "ms" : 21000,
+    "n" : 2,
+    "of" : "app",
+    "what" : "app.cut"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "during" : "capture",
+    "front" : true,
+    "ms" : 3000,
+    "n" : 3,
+    "of" : "app",
+    "what" : "app.cut"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "front" : true,
+    "ms" : 4000,
+    "n" : 4,
+    "of" : "app",
+    "what" : "app.cut"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "code" : -1004,
+    "kind" : "NetworkError",
+    "n" : 5,
+    "of" : "load",
+    "what" : "error"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "code" : 6,
+    "kind" : "Crash",
+    "n" : 6,
+    "of" : "app",
+    "what" : "error"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "kind" : "Hang",
+    "n" : 7,
+    "of" : "app",
+    "what" : "error"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "kind" : "Memory",
+    "n" : 8,
+    "of" : "app",
+    "what" : "error"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "kind" : "PageEnded",
+    "n" : 9,
+    "of" : "page",
+    "what" : "error"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "kind" : "question",
+    "n" : 10,
+    "what" : "notice.got"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "kind" : "news",
+    "n" : 11,
+    "what" : "notice.got"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "kind" : "question",
+    "n" : 12,
+    "what" : "notice.opened"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "kind" : "question",
+    "n" : 13,
+    "what" : "notice.answered"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "kind" : "other",
+    "n" : 14,
+    "what" : "notice.opened"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "n" : 15,
+    "net" : "cell",
+    "step" : "begin",
+    "tries" : 1,
+    "what" : "share"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "ms" : 1250,
+    "n" : 16,
+    "net" : "wifi",
+    "step" : "done",
+    "tries" : 2,
+    "what" : "share"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "ms" : 8000,
+    "n" : 17,
+    "net" : "none",
+    "step" : "failed",
+    "tries" : 1,
+    "what" : "share"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "ms" : 1000,
+    "n" : 18,
+    "net" : "unknown",
+    "step" : "stopped",
+    "tries" : 1,
+    "what" : "share"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "n" : 19,
+    "step" : "begin",
+    "what" : "capture"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "ms" : 2000,
+    "n" : 20,
+    "step" : "done",
+    "what" : "capture"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "ms" : 8000,
+    "n" : 21,
+    "step" : "failed",
+    "what" : "capture"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "n" : 22,
+    "of" : "notices",
+    "on" : true,
+    "what" : "permission"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "n" : 23,
+    "of" : "camera",
+    "on" : false,
+    "what" : "permission"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "n" : 24,
+    "of" : "microphone",
+    "on" : true,
+    "what" : "permission"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "n" : 25,
+    "of" : "place",
+    "on" : true,
+    "what" : "permission"
+  },
+  {
+    "at" : 1798000000000,
+    "battery" : 71,
+    "book" : "0123456789ab",
+    "n" : 26,
+    "net" : "wire",
+    "saving" : false,
+    "what" : "device"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "n" : 27,
+    "net" : "wifi",
+    "saving" : true,
+    "what" : "device"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "build" : "12",
+    "front" : true,
+    "line" : false,
+    "n" : 28,
+    "net" : "cell",
+    "what" : "state"
+  },
+  {
+    "act" : "state",
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "end" : "done",
+    "id" : "0123456789ab",
+    "n" : 29,
+    "what" : "order"
+  },
+  {
+    "act" : "send",
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "end" : "done",
+    "id" : "0123456789ab",
+    "n" : 30,
+    "what" : "order"
+  },
+  {
+    "act" : "reload",
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "end" : "failed",
+    "id" : "0123456789ab",
+    "n" : 31,
+    "what" : "order"
+  },
+  {
+    "act" : "reconnect",
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "end" : "failed",
+    "id" : "0123456789ab",
+    "n" : 32,
+    "what" : "order"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "count" : 200,
+    "n" : 33,
+    "what" : "left-out"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "n" : 34,
+    "net" : "wifi",
+    "what" : "line.lost",
+    "why" : "no-answer"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "n" : 35,
+    "net" : "none",
+    "what" : "line.lost",
+    "why" : "no-network"
+  },
+  {
+    "at" : 1798000000000,
+    "book" : "0123456789ab",
+    "ms" : 65000,
+    "n" : 36,
+    "net" : "cell",
+    "what" : "line.back"
+  }
+]

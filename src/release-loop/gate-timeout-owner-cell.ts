@@ -194,6 +194,7 @@ function ensureChecklistCell(input: { version: string; id: string; title: string
   try {
     addItem(input.version, {
       id: input.id, title: input.title, owner: input.owner, priority: 'P1', dispatchKind: 'code', doneProof,
+      body: `A gate stopped waiting for ${input.testId ?? input.id}: it ran past the gate's own time limit on main.`, doneCriterion: `${input.testId ?? input.id} is measured within the gate timeout again`,
       // a new code cell carries a complete goal-contract@1 (cell door core-edge-proof · sim ⊕ edges ⊕ universe): the core proof is the
       // synthetic `bun test` run (policy prefix — the generator runs from the installed tree, so no file lookup); the edge and the
       // synthetic event name the owner's planned scene (status new — the owner writes it with the repair). Always present.

@@ -104,7 +104,7 @@ spyOn(brain, 'brainReceiptFor').mockImplementation(async req => ({ ok: true, rec
           if (actual.status !== 'completed') return { status: 'failed', summary: actual.error ?? actual.status, tried: actual.tried };
           return { status: 'done', id: actual.missionId, summary: actual.result ?? '', agent: actual.agent, tried: actual.tried };
         },
-        missionBranch: (_host: string, checkout: string, branch: string, base: string) => ({ ahead: Number(gitAt(checkout, 'rev-list', '--count', `${base}..${branch}`)), head: gitAt(checkout, 'rev-parse', branch) }),
+        missionPushCheck: () => ({ ok: true }), missionBranch: (_host: string, checkout: string, branch: string, base: string) => ({ ahead: Number(gitAt(checkout, 'rev-list', '--count', `${base}..${branch}`)), head: gitAt(checkout, 'rev-parse', branch) }),
         missionInMain: (input: { checkout: string; head: string }) => {
           const read = spawnSync('git', ['-C', input.checkout, 'merge-base', '--is-ancestor', input.head, 'origin/main']);
           if (read.status === 0) return { landed: true as const, via: 'ancestor' as const, main: input.head, pr: null };

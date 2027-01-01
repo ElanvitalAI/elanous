@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: PHONE-YES-IS-SIGNED
+    module: src/ux-sim/sim-world/nexus/PHONE-YES-IS-SIGNED.ts

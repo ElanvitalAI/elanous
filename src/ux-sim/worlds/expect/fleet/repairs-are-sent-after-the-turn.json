@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/REPAIRS-ARE-SENT-AFTER-THE-TURN": {
+      "expect": "green",
+      "reason": "REPAIRS-ARE-SENT-AFTER-THE-TURN: a pull request goes to its server after the ledger is given back, once, and not when it moved on the way.",
+      "greenSince": "2026-12-28T20:30:00.000Z"
+    }
+  }
+}

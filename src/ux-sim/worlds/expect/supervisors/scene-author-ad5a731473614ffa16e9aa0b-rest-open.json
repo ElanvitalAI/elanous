@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-AUTHOR-AD5A731473614FFA16E9AA0B-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The recovery proof drives multi-host dispatch through the live desk tick, retries a failed notification and checks one delivery with no repair."
+    }
+  }
+}

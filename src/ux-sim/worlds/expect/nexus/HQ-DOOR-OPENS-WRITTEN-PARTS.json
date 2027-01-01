@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/HQ-DOOR-OPENS-WRITTEN-PARTS": {
+      "expect": "green",
+      "greenSince": "HQ-DOOR-OPENS-WRITTEN-PARTS",
+      "reason": "Only an opened part of the written list passes, both at the door and at the service's own gate; the door's key alone opens nothing beside it; deleting needs the finger for exactly that request; a running line ends with the session."
+    }
+  }
+}

@@ -6,10 +6,12 @@ import { join } from 'node:path';
 import { acceptSpotSignal, drainSpotJobs, spotDrain } from '../../../worker/spot-park.js';
 import { snapshotCheckpoint, STOPPED, loadSpotCheckpointPolicy, spotCheckpointPolicyPath } from '../../../worker/spot-checkpoint.js';
 import { nodePlace, readCheckpointState, readLedger } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { endTurn, tryTurn, turnHolder } from '../../../kit/fleet-conductor/turn.js';
 import { missionParkScript } from '../../../kit/fleet-conductor/mission-copy-script.js';
 import { liveFetchCheckpoints } from '../../../kit/fleet-conductor/spot-checkpoint-hq.js';
 import { liveDeskStore } from '../../../kit/gate-desk/live.js';
 import { finish } from '../../../kit/gate-desk/index.js';
+import { GREEN_EVIDENCE_PERMISSION } from '../../../kit/failure-inbox/green-permission.js';
 import { resolveFacts } from '../../../kit/resource-facts/facts.js';
 import { loadHostTagSchema } from '../../../kit/resource-facts/host-tags.js';
 import { parseLandTrainPolicy } from '../../../land-graph/train/plan.js';
@@ -43,7 +45,7 @@ test('two minute notice hands off mission, pregate, shard and judge and harvests
     const l = readLedger(d);
     const mission = Object.values(l.batches)[0]!;
     l.batches.batch = { ...mission, id: 'batch', goals: ['DONE', 'PART'], ship: true, executionPath: undefined };
-    l.goals.DONE = { ...l.goals.WIP!, id: 'DONE', batch: 'batch', kind: 'main-red', external: true, why: 'failure-inbox test' };
+    l.goals.DONE = { ...l.goals.WIP!, id: 'DONE', batch: 'batch', kind: 'main-red', external: true, why: 'failure-inbox test', done: GREEN_EVIDENCE_PERMISSION }; // what the inbox writes into such a goal
     l.goals.PART = { ...l.goals.WIP!, id: 'PART', batch: 'batch' };
     mission.executionPath = 'mission';
     mission.missionId = 'sim';
@@ -70,7 +72,17 @@ test('two minute notice hands off mission, pregate, shard and judge and harvests
     expect(running).toBe(true);
     acceptSpotSignal(root, host, 'interrupt', end, +d.now, () => {}, () => {});
     const drain = () => drainSpotJobs(root, host, +d.now, d);
-    expect(await drain()).toBe(false);
+    // A refill has the turn: the last harvest waits for it, and gives up only when its own time is over.
+    const refill = { dir: d.dir, runId: 'refill' }, done = () => readLedger(d).goals.DONE?.status;
+    expect(tryTurn(refill)).toBe(true);
+    expect(await drainSpotJobs(root, host, +d.now, d, 300)).toBe(false);
+    expect(done()).toBe('placed');
+    const last = drain();
+    await Bun.sleep(500);
+    expect(done()).toBe('placed');
+    endTurn(refill);
+    expect(await last).toBe(false);   // PART is not copied yet
+    expect(turnHolder(refill)).toBeNull();
     expect(cancelled).toBe(true);   // stopped before its last copy
     expect(readLedger(d).goals.DONE?.status).toBe('done');
     const shard = await pending;

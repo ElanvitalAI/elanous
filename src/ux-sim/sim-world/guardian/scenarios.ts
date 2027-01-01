@@ -11,6 +11,7 @@ import { join, resolve } from 'node:path';
 import { fileMemory, type ButlerMemory } from '../../../judge-butler/memory.js';
 import { openCase, readCases, moveCase } from '../../../kit/case-ledger/index.js';
 import { resetLlmAccountPackCache } from '../../../kit/resource-facts/llm-accounts.js';
+import { catalogRouteModelId } from '../../../kit/resource-facts/llm-catalog.js';
 import { llmAccountDecision, resetAppliedBeats, resetLlmDecisionCache } from '../../../kit/resource-facts/llm-decide.js';
 import { GUARDIAN_DEMOTERS, GUARDIAN_ID, GUARDIAN_SUPERVISOR, type GuardianPorts, type GuardianView } from '../../../guardian-agent/body.js';
 import { resetGuardianDef } from '../../../guardian-agent/def.js';
@@ -34,6 +35,8 @@ import { vmRosterScenarios } from './vm-roster-scenes.js';
 import { resLoopStableScenarios } from './res-loop-stable-scenes.js';
 import { remoteCredScenarios } from './remote-cred-scenes.js';
 import { llmAccountsViewYaml } from '../../../kit/resource-facts/llm-pack.js';
+import { forgetCodexPhase, stateCodexSubscription } from '../codex-phase.js';
+import { GLM_MODEL, GLM_OPENROUTER_MODEL } from '../../../kit/resource-facts/glm-model.js';
 import { guardianStableScenarios } from './guardian-stable-scenes.js';
 import { envHandSlaScenarios } from './env-hand-sla-scenes.js';
 import { requeueFloodScenario } from './requeue-flood.js';
@@ -132,15 +135,16 @@ export const simWorldDevices: readonly (SimWorldDeviceDef<GuardianWorld> | SimWo
       },
       pulse(now, o = {}) { return runResidentPulse(w.deps(now, o)); },
       packEnv() {
-        const keys = ['LLM_ACCOUNT_POLICY_PACK', 'LLM_ACCOUNT_POLICY_OVERLAY', 'RESOURCE_FACTS_LEDGER', 'ELANOUS_STATE_DIR'] as const;
+        const keys = ['LLM_ACCOUNT_POLICY_PACK', 'LLM_ACCOUNT_POLICY_OVERLAY', 'RESOURCE_FACTS_LEDGER', 'ELANOUS_STATE_DIR', 'ELANOUS_STATE_DIR_SOURCE'] as const;
         const saved = Object.fromEntries(keys.map(k => [k, process.env[k]] as const));
         const dir = join(ctx.universeRoot, 'policy'); mkdirSync(dir, { recursive: true });
+        process.env.ELANOUS_STATE_DIR = join(ctx.universeRoot, 'elanous-state'); process.env.ELANOUS_STATE_DIR_SOURCE = 'explicit'; stateCodexSubscription(process.env.ELANOUS_STATE_DIR); // before the view: it is written for one column
         writeFileSync(join(dir, 'pack.yaml'), llmAccountsViewYaml());
         writeFileSync(join(dir, 'overlay.yaml'), OPS_OVERLAY);
         process.env.LLM_ACCOUNT_POLICY_PACK = join(dir, 'pack.yaml'); process.env.LLM_ACCOUNT_POLICY_OVERLAY = join(dir, 'overlay.yaml');
-        process.env.RESOURCE_FACTS_LEDGER = join(dir, 'events.jsonl'); process.env.ELANOUS_STATE_DIR = join(ctx.universeRoot, 'elanous-state');
+        process.env.RESOURCE_FACTS_LEDGER = join(dir, 'events.jsonl');
         resetLlmAccountPackCache(); resetLlmDecisionCache(); resetAppliedBeats();
-        return () => { for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } resetLlmAccountPackCache(); resetLlmDecisionCache(); };
+        return () => { for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } forgetCodexPhase(); resetLlmAccountPackCache(); resetLlmDecisionCache(); };
       },
       fuelPorts(now) {
         return { now, day: now.toISOString().slice(0, 10), sent: { ...fuelSent }, mark: (k, v) => { fuelSent[k] = v; },
@@ -493,40 +497,79 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   // ── 연료관 · FALLBACK-SUBSCRIPTION-FIRST (0.3.39 P0 · 대표 11-28 12:3x «구독 여유 → 유료 크레딧») ─────────────────────────────
   {
     id: 'GRD-FUEL-SUB-FIRST',
-    title: '연료관 · hand model: zai week full while codex team/third have headroom → codex (subscription) — never OpenRouter credits · every subscription full → OpenRouter credits · a review seat never runs GLM',
+    title: '연료관 · hand model: a fast-burning codex goes after the other subscriptions (GLM first) · GLM and grok full while codex has headroom → codex (subscription), never OpenRouter credits · every subscription full → OpenRouter credits · a review seat never runs GLM',
     devices: [DEVICE],
     async run(ctx) {
       const w = ctx.device<GuardianWorld>(DEVICE);
       const restore = w.packEnv();
       try {
         const team = between(ctx.random, 5, 60); const third = between(ctx.random, 1, 40); const full = between(ctx.random, 95, 100);
-        const snap = (zai: number, t: number, th: number, orLeft: number) => ({ accounts: [
+        {
+        const snap = (zai: number, t: number, th: number, orLeft: number, grok: number) => ({ accounts: [
           { provider: 'codex', account: 'team', usedPercent: t, status: 'ok' }, { provider: 'codex', account: 'third', usedPercent: th, status: 'ok' },
           { provider: 'codex', account: 'default', usedPercent: 100, status: 'ok' },
           { provider: 'zai', account: '5h', usedPercent: 0, status: 'ok' }, { provider: 'zai', account: 'week', usedPercent: zai, status: 'ok' },
+          { provider: 'grok', account: 'default', usedPercent: grok, status: 'ok' },
+          { provider: 'openrouter', account: 'credits', usedPercent: null, leftUsd: orLeft, status: 'ok' },
+        ] });
+        // Freeze a synthetic tier with both subscription and paid routes: live tier membership changes independently of this contract.
+        const allUses = { implementation: true, review: true, judge: true, chat: true };
+        const noReview = { ...allUses, review: false };
+        const glm = { provider: 'glm', model: catalogRouteModelId('glm'), accounts: 'zai', uses: noReview };
+        const paid = { provider: 'openrouter', model: catalogRouteModelId('or-glm'), accounts: 'openrouter', uses: noReview };
+        const luna = { provider: 'openai-codex', model: catalogRouteModelId('luna'), accounts: 'openai-codex', uses: allUses };
+        const plan = { tiers: { hard: [luna, glm, paid], medium: [glm, paid, luna], easy: [glm, paid] }, fallback: ['subscription-headroom', 'credits-by-balance'] as const, source: 'code' as const, protect: { payers: ['openai-codex'], tiers: ['medium' as const, 'easy' as const] } };
+        const noCodexCredits = { plan, creditsAllowed: (payer: string) => payer === 'openrouter' };
+        const a = snap(full, team, third, 877, 100);
+        // The synthetic medium tier puts Codex last but a usable subscription must still beat paid credits.
+        // With OpenRouter balance gone, the same walk selects Luna by subscription, never Codex credits.
+        const a0 = snap(full, team, third, 0, 100);
+        const easy = pickHandModel('medium', p => usedShareFromSnapshot(a0, p), noCodexCredits);
+        const guarded = pickHandModel('medium', p => usedShareFromSnapshot(a, p), noCodexCredits);
+        const b = snap(full, full, full, 877, 100);
+        const dry = pickHandModel('medium', p => usedShareFromSnapshot(b, p), noCodexCredits);
+        const hard = pickHandModel('hard', p => usedShareFromSnapshot(b, p), noCodexCredits);
+        const review = (['hard', 'medium', 'easy'] as const).map(t => pickHandModel(t, p => usedShareFromSnapshot(b, p), { use: 'review', ...noCodexCredits }));
+        const livePlan = handPlan();
+        if (livePlan.source !== 'pack' || livePlan.fallback.join(',') !== 'subscription-headroom,credits-by-balance') return fail('plan-not-yaml', `${livePlan.source} ${livePlan.fallback.join(',')}`);
+        if (`${easy.provider}/${easy.model}` !== `openai-codex/${catalogRouteModelId('luna')}` || easy.via !== 'subscription-headroom') return fail('paid-before-subscription', `${easy.provider}/${easy.model} via ${easy.via ?? '-'} · ${easy.note ?? ''}`);
+        if (easy.note !== `budget: glm at ${full}% (cap 95%) → openai-codex/${catalogRouteModelId('luna')} (subscription headroom)`) return fail('note', easy.note ?? '-');
+        if (`${guarded.provider}/${guarded.model}` !== `openai-codex/${catalogRouteModelId('luna')}` || guarded.via !== 'subscription-headroom' || guarded.note !== `budget: glm at ${full}% (cap 95%) → openai-codex/${catalogRouteModelId('luna')} (subscription headroom)`) return fail('paid-before-protected-subscription', `${guarded.provider}/${guarded.model} · ${guarded.note ?? ''}`);
+        if (`${dry.provider}/${dry.model}` !== `openrouter/${catalogRouteModelId('or-glm')}` || dry.via !== 'credits-by-balance') return fail('no-credits-when-dry', `${dry.provider}/${dry.model} via ${dry.via ?? '-'}`);
+        if (`${hard.provider}/${hard.model}` !== `openrouter/${catalogRouteModelId('or-glm')}`) return fail('hard-dry', `${hard.provider}/${hard.model}`);
+        if (review.some(m => (m.model ?? '').includes('glm'))) return fail('review-glm', review.map(m => `${m.provider}/${m.model}`).join(','));
+        }
+        {
+        const snap = (zai: number, t: number, th: number, orLeft: number, grok: number) => ({ accounts: [
+          { provider: 'codex', account: 'team', usedPercent: t, status: 'ok' }, { provider: 'codex', account: 'third', usedPercent: th, status: 'ok' },
+          { provider: 'codex', account: 'default', usedPercent: 100, status: 'ok' },
+          { provider: 'zai', account: '5h', usedPercent: 0, status: 'ok' }, { provider: 'zai', account: 'week', usedPercent: zai, status: 'ok' },
+          { provider: 'grok', account: 'default', usedPercent: grok, status: 'ok' },
           { provider: 'openrouter', account: 'credits', usedPercent: null, leftUsd: orLeft, status: 'ok' },
         ] });
         // the pack's credit route decides codex credits; the scene pins «no codex credits» so OpenRouter is the only paid path
         const noCodexCredits = { creditsAllowed: (payer: string) => payer === 'openrouter' };
-        const a = snap(full, team, third, 877);
-        // HAND-MODEL-MIX (대표 11-30 · codex 보호): easy lists no codex and medium walks codex last — the subscription-first walk is
-        // medium with the OpenRouter balance gone (glm full → luna by its subscription, never codex credits)
-        const a0 = snap(full, team, third, 0);
-        const easy = pickHandModel('medium', p => usedShareFromSnapshot(a0, p), noCodexCredits);
-        const guarded = pickHandModel('medium', p => usedShareFromSnapshot(a, p), noCodexCredits);
-        const b = snap(full, full, full, 877);
+        // codex 보호 (대표 12-02 · HAND-BRAIN-KEEP-SUB 12-03): a codex that burns faster than its window goes after the other subscriptions
+        // of the tier, and still before paid credits
+        const fast = { ...noCodexCredits, paceOf: () => 2 };
+        const a0 = snap(between(ctx.random, 5, 60), team, third, 877, 20);
+        const guarded = pickHandModel('medium', p => usedShareFromSnapshot(a0, p), fast);
+        const a = snap(full, team, third, 877, 100);
+        const kept = pickHandModel('medium', p => usedShareFromSnapshot(a, p), fast);
+        const b = snap(full, full, full, 877, 100);
         const dry = pickHandModel('medium', p => usedShareFromSnapshot(b, p), noCodexCredits);
         const hard = pickHandModel('hard', p => usedShareFromSnapshot(b, p), noCodexCredits);
         const review = (['hard', 'medium', 'easy'] as const).map(t => pickHandModel(t, p => usedShareFromSnapshot(b, p), { use: 'review', ...noCodexCredits }));
         const plan = handPlan();
-        ctx.recorder.event('guardian:fuel-sub-first', { team, third, full, easy: `${easy.provider}/${easy.model}`, dry: `${dry.provider}/${dry.model}`, hard: `${hard.provider}/${hard.model}`, review: review.map(m => m.model) });
+        ctx.recorder.event('guardian:fuel-sub-first', { team, third, full, guarded: `${guarded.provider}/${guarded.model}`, kept: `${kept.provider}/${kept.model}`, dry: `${dry.provider}/${dry.model}`, hard: `${hard.provider}/${hard.model}`, review: review.map(m => m.model) });
         if (plan.source !== 'pack' || plan.fallback.join(',') !== 'subscription-headroom,credits-by-balance') return fail('plan-not-yaml', `${plan.source} ${plan.fallback.join(',')}`);
-        if (`${easy.provider}/${easy.model}` !== 'openai-codex/gpt-6-luna' || easy.via !== 'subscription-headroom') return fail('paid-before-subscription', `${easy.provider}/${easy.model} via ${easy.via ?? '-'} · ${easy.note ?? ''}`);
-        if (!(easy.note ?? '').startsWith(`budget: glm at ${full}% (cap 95%) · openrouter at 100% (cap 95%) → openai-codex/gpt-6-luna (subscription headroom)`)) return fail('note', easy.note ?? '-');
-        if (`${guarded.provider}/${guarded.model}` !== 'openrouter/z-ai/glm-5.3' || guarded.note !== `budget: glm at ${full}% (cap 95%) → openrouter/z-ai/glm-5.3 (paid credits — openai-codex protected)`) return fail('codex-not-protected', `${guarded.provider}/${guarded.model} · ${guarded.note ?? ''}`);
-        if (`${dry.provider}/${dry.model}` !== 'openrouter/z-ai/glm-5.3' || dry.via !== 'credits-by-balance') return fail('no-credits-when-dry', `${dry.provider}/${dry.model} via ${dry.via ?? '-'}`);
-        if (`${hard.provider}/${hard.model}` !== 'openrouter/z-ai/glm-5.3') return fail('hard-dry', `${hard.provider}/${hard.model}`);
+        if (`${guarded.provider}/${guarded.model}` !== `glm/${GLM_MODEL}` || guarded.via !== 'subscription-headroom') return fail('codex-not-protected', `${guarded.provider}/${guarded.model} via ${guarded.via ?? '-'} · ${guarded.note ?? ''}`);
+        if (kept.provider !== 'openai-codex' || kept.via !== 'subscription-headroom') return fail('paid-before-subscription', `${kept.provider}/${kept.model} via ${kept.via ?? '-'} · ${kept.note ?? ''}`);
+        if (!(kept.note ?? '').includes(`glm at ${full}% (cap 95%)`) || !(kept.note ?? '').endsWith(`→ ${kept.provider}/${kept.model} (subscription headroom)`)) return fail('note', kept.note ?? '-');
+        if (`${dry.provider}/${dry.model}` !== GLM_OPENROUTER_MODEL || dry.via !== 'credits-by-balance') return fail('no-credits-when-dry', `${dry.provider}/${dry.model} via ${dry.via ?? '-'}`);
+        if (`${hard.provider}/${hard.model}` !== GLM_OPENROUTER_MODEL) return fail('hard-dry', `${hard.provider}/${hard.model}`);
         if (review.some(m => (m.model ?? '').includes('glm'))) return fail('review-glm', review.map(m => `${m.provider}/${m.model}`).join(','));
+        }
         return { ok: true };
       } finally { restore(); }
     },
@@ -545,6 +588,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           { provider: 'codex', account: 'team', usedPercent: full, status: 'ok' }, { provider: 'codex', account: 'third', usedPercent: full, status: 'ok' },
           { provider: 'codex', account: 'default', usedPercent: 100, status: 'ok' },
           { provider: 'zai', account: 'week', usedPercent: full, status: 'ok' },
+          { provider: 'grok', account: 'default', usedPercent: 100, status: 'ok' },
           { provider: 'openrouter', account: 'credits', usedPercent: null, leftUsd: 0, status: 'ok' },
         ] };
         const opts = { creditsAllowed: (payer: string) => payer === 'openrouter' };
@@ -604,15 +648,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       try {
         const used = between(ctx.random, 0, 50) / 100;
         const base = handPlan();
-        const glmOnly = base.tiers.medium.filter(m => m.model.includes('glm'));
+        const glmOnly = base.tiers.medium.filter(m => m.model === catalogRouteModelId('glm') || m.model === catalogRouteModelId('or-glm'));
         const plan = { tiers: { hard: glmOnly, medium: glmOnly, easy: glmOnly }, fallback: base.fallback, source: base.source };
         const picks = (['hard', 'medium', 'easy'] as const).map(t => pickHandModel(t, () => used, { use: 'review', plan, creditsAllowed: () => true }));
         const impl = pickHandModel('easy', () => used, { plan, creditsAllowed: () => true });
         ctx.recorder.event('guardian:fuel-review-forbidden', { used, glmOnly: glmOnly.map(m => `${m.provider}/${m.model}`), picks: picks.map(m => (m.none ? 'none' : m.model)), impl: impl.model ?? 'none' });
-        if (glmOnly.map(m => `${m.provider}/${m.model}`).join(',') !== 'glm/glm-5.3,openrouter/z-ai/glm-5.3') return fail('plan', glmOnly.map(m => m.model).join(','));
+        // the tier may list the small GLM too: whatever GLM it lists, both payers of the big one are there
+        const names = glmOnly.map(m => `${m.provider}/${m.model}`);
+        if (!names.includes(`glm/${GLM_MODEL}`) || !names.includes(GLM_OPENROUTER_MODEL)) return fail('plan', glmOnly.map(m => m.model).join(','));
         if (picks.some(m => !m.none)) return fail('forbidden-returned', picks.map(m => `${m.provider}/${m.model}`).join(','));
-        if (picks[2]!.note !== 'budget: no model of easy may serve review (glm/glm-5.3 never for review · openrouter/z-ai/glm-5.3 never for review) — no directive') return fail('note', picks[2]!.note ?? '-');
-        if (impl.model !== 'glm-5.3') return fail('implementation-still-glm', impl.model ?? 'none');
+        if (picks[2]!.note !== `budget: no model of easy may serve review (${names.map(n => `${n} never for review`).join(' · ')}) — no directive`) return fail('note', picks[2]!.note ?? '-');
+        if (impl.model !== GLM_MODEL) return fail('implementation-still-glm', impl.model ?? 'none');
         return { ok: true };
       } finally { restore(); }
     },

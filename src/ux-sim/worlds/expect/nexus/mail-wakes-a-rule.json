@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/MAIL-WAKES-A-RULE": {
+      "expect": "green",
+      "greenSince": "MAIL-WAKES-A-RULE",
+      "reason": "The event-rule API, mailbox polling and graph run against a played read-only mailbox."
+    }
+  }
+}

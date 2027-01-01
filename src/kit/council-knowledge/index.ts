@@ -90,7 +90,7 @@ export function waitingFor(events: readonly WaitEvent[], at: string, hours: numb
     const t = Date.parse(e.at);
     if (e.pr === undefined || !(t < now && t >= now - hours * HOUR)) continue;
     if (['train.parked', 'train.park-renew'].includes(e.event)) last.set(e.pr, name(e.why ?? ''));
-    else if (['train.unpark', 'train.landed', 'train.take'].includes(e.event)) last.delete(e.pr);
+    else if (['train.unpark', 'train.unpark-drop', 'train.queue-drop', 'train.stale-evict', 'train.landed', 'train.take'].includes(e.event)) last.delete(e.pr);
   }
   for (const why of last.values()) out[why] = (out[why] ?? 0) + 1;
   return out;

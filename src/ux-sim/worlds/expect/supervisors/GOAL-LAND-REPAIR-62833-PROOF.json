@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62833-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-62833-PROOF",
+      "reason": "Real device door exercises screen loss and motion on the same implementation."
+    }
+  }
+}

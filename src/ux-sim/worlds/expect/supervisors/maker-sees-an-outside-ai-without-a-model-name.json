@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAKER-SEES-AN-OUTSIDE-AI-WITHOUT-A-MODEL-NAME": {
+      "expect": "green",
+      "reason": "MAKER-SEES-AN-OUTSIDE-AI-WITHOUT-A-MODEL-NAME delegates to A-DOCUMENT-MAKER-CAN-START, whose provider-only acp:claude case checks the maker result and ran without the write wall.",
+      "greenSince": "2026-12-31T00:00:00.000Z",
+      "productFiles": [
+        "graphs/units/verbs/make-doc.yaml"
+      ]
+    }
+  }
+}

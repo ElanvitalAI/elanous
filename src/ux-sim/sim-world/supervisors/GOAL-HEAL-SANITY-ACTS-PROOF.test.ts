@@ -43,10 +43,32 @@ import { hygiene } from '../../../guardian/heal-body.js';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 
+test('a server without an owner list is measured, and nothing is ended there', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'heal-no-owners-'));
+  try {
+    mkdirSync(join(root, 'host-registry'));
+    const policy = { pinned_cpu: 90, pinned_hours: 1, interval_min: 30, pane_timeout_ms: 5000 }, ended: string[] = [];
+    const run = (now: number, last?: Awaited<ReturnType<typeof hygiene>>) => hygiene('synthetic', root, now, policy, last, () => false, async (_, script) => {
+      const fake = `import os, subprocess
+os.kill=lambda pid,sig: print(pid, sig, file=__import__('sys').stderr)
+subprocess.check_output=lambda *a,**kw: '1 Mon Dec 21 10:00:00 2026 /bin/bun test' if '-p' in a[0] else f"{os.getuid()} 123 1 123 99 Mon Dec 21 10:00:00 2026 /bin/bun test"
+`;
+      const r = spawnSync('sh', ['-c', script.replace("<<'PY'\n", "<<'PY'\n" + fake)], { encoding: 'utf8', env: { ...process.env, ELANOUS_STATE_DIR: root } });
+      ended.push(r.stderr.trim());
+      return { status: r.status, stdout: r.stdout, stderr: r.stderr, startMs: now, endMs: now };
+    });
+    const later = await run(3600000, await run(0));
+    expect([Object.values(later.pins), ended.join('')]).toEqual([[0], '']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test('HEAL rechecks the orphan identity and lease before exact PID TERM', async () => {
   const root = mkdtempSync(join(tmpdir(), 'heal-body-'));
   try {
     mkdirSync(join(root, 'host-registry'));
+    mkdirSync(join(root, 'res/reaper'), { recursive: true });
+    // Since #53221 a worker without an owner registry is «unknown» and nothing is ended there. This one has a registry, and nobody owns PID 123.
+    writeFileSync(join(root, 'res/reaper/registry.jsonl'), '');
     const policy = { pinned_cpu: 90, pinned_hours: 1, interval_min: 30, pane_timeout_ms: 5000 };
     let pinned = '10:00:00', busy = false;
     const run = (now: number, last?: Awaited<ReturnType<typeof hygiene>>) =>
@@ -82,7 +104,7 @@ import { loadIncidentPolicy, readIncidents } from '../../../kit/incident/index.j
 import { loadHostTagSchema } from '../../../kit/resource-facts/host-tags.js';
 import { readDeclaration } from '../../../cli/federation-command-inputs.js';
 
-test('scheduled HEAL closes only an idle duplicate, reconciles cloud declarations, and WATCH sees persistent findings', async () => {
+test('scheduled HEAL protects duplicates with unknown activity and leaves every duplicate open whose work is not known, reconciles cloud declarations, and WATCH sees persistent findings', async () => {
   const root = mkdtempSync(join(tmpdir(), 'heal-sanity-'));
   try {
     const ledger = resourceLedgerPath(root), host = 'synthetic-peer', cwd = '/seats/HAND-X';
@@ -102,6 +124,8 @@ test('scheduled HEAL closes only an idle duplicate, reconciles cloud declaration
       actor: { id: kind + ':' + host, kind, host, registered: true, mode: 'owner', declaredState: 'live',
         meta: kind === 'vm' ? { tags: ['cloud:' + provider], instanceId: 'gone' } : { tags: ['billing:owned'], registryState: 'active' } } }], ledger);
     let blind = true, running = false;
+    const attempted: string[] = [];
+    const answers: { status: number }[] = [];
     const tick = () => sanityTick({ root, ledger, now: new Date(ms), io, apply: true, scheduled: true,
       federation: () => ({ path, hosts: Object.keys(readDeclaration(path).config!.hosts), seats: {} }),
       panes: () => [keep, idle, attached, recent].filter(p => core.paneExists(p.pane)).map(p => ({ host, cwd, address: host + ':' + p.address, state: 'idle' })),
@@ -109,17 +133,23 @@ test('scheduled HEAL closes only an idle duplicate, reconciles cloud declaration
         instances: [{ provider, name: 'newvm', id: 'live', state: 'running' },
           ...(running ? [{ provider, name: host, id: 'gone', state: 'running' }] : [])] }),
         close: async (_, guard) => {
+          attempted.push(guard.target);
           if (guard.target === attached.pane) core.trackView(guard.target, {});
           const result = await routeElsHttp(core, host, 'POST', '/els/close-idle-duplicate', {
             source: 'sim', policy: { allows: () => true, audit() {} }, body: JSON.stringify({ ...guard, from: 'HEAL', address: guard.target }) });
+          answers.push(result);
           return result.status === 200;
         } } });
     ms += 3600000;
     core.personInput(recent.pane, 'x');
     const first = await tick();
     expect(first.errors).toEqual([]);
-    expect(core.paneExists(idle.pane)).toBeFalsy();
-    for (const p of [keep, attached, recent]) expect(core.paneExists(p.pane)).toBeTruthy();
+    // Since #53221 a quiet screen does not prove that no work runs: the tab server refuses every such close, and HEAL writes «protected».
+    expect(attempted).toContain(idle.pane);
+    expect(answers.length).toBeGreaterThan(0);
+    for (const a of answers) expect(a.status).toBe(409);
+    expect(core.closeDuplicate(idle.pane, { keep: keep.pane, seat: 'HAND-X', idleMs: 1 }).message).toContain('automatic close deferred');
+    for (const p of [keep, idle, attached, recent]) expect(core.paneExists(p.pane)).toBeTruthy();
     const actors = () => foldWorld(readResourceLedger(ledger), new Date(ms)).actors.map(a => a.id);
     expect(actors()).toContain('vm:' + host);
     expect(actors()).not.toContain('vm:newvm');
@@ -139,7 +169,8 @@ test('scheduled HEAL closes only an idle duplicate, reconciles cloud declaration
     ms += 1200000;
     await tick();
     expect(readIncidents(io).some(i => i.key === 'heal:sanity-overdue' && i.owner === 'HEAL')).toBe(true);
-    expect(readFileSync(join(root, 'host-registry/heal.jsonl'), 'utf8')).toContain('closed ' + idle.pane);
+    const healLog = readFileSync(join(root, 'host-registry/heal.jsonl'), 'utf8'); expect(healLog).toContain('"action":"protected"');
+    expect(readFileSync(join(root, 'host-registry/heal.jsonl'), 'utf8')).not.toContain('closed ' + idle.pane);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

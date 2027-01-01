@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-54332-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27 LAND-REPAIR-54332",
+      "reason": "The repaired cassette scene runs and a simulated landing tick requires a green same-head receipt."
+    }
+  }
+}

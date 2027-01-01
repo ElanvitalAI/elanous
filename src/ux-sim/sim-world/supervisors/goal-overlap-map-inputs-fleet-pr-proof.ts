@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, copyFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { liveDeps } from '../../../loop-agent/bodies/train-manager.js';
+import { trainOverlapTick } from '../../../kit/feature-overlap/train-overlap.js';
 import { hotRecords, readHotRows } from '../../../kit/feature-overlap/hot-record.js';
 import { runningFleet } from '../../../kit/feature-overlap/inventory.js';
-import { overlapPeersOf } from '../../../kit/feature-overlap/index.js';
+import { loadOverlapPolicy, overlapPeersOf } from '../../../kit/feature-overlap/index.js';
 import { nodePlace, readLedger } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { runFleetBatch } from '../../../worker/fleet-batch.js';
 import { host, POLICY } from '../../../worker/fixtures/fleet-batch-policy.js';
@@ -23,22 +23,19 @@ export async function replay(root: string) {
   const now = w.d.now.getTime();
   const prs = [1, 2, 3].map(number => ({ number, headRefOid: String(number).repeat(40), files: [{ path }],
     updatedAt: new Date(0).toISOString(), isDraft: number === 2, author: { login: 'actor-' + number } }));
-  const train = liveDeps(root, undefined, {
-    snapshot: () => ({ repo: root, prs: [], openPrs: prs, complete: true, gitSnapshot: null }),
-    git: () => ({ status: 1, out: '' }), now: () => now,
-  });
+  // The map is made by a worker of its own since 24 December. This is the call that worker makes.
   async function tick() {
-    await train.listPrs();
-    const result = await train.overlap!(now, () => {});
+    const result = await trainOverlapTick({ stateRoot: root, nowMs: now, policy: loadOverlapPolicy(), openPrs: prs, complete: true, gitSnapshot: null, repo: root,
+      git: () => ({ status: 1, out: '' }) }, () => {});
     assert(result);
     return result.map;
   }
   const map = await tick();
-  assert.equal(map.edges.filter(e => e.level === 'strong' && e.next === 'record-only' && e.files.includes(path)).length, 3);
-  assert.deepEqual(overlapPeersOf(map, 1), [2, 3]);
+  assert.equal(map.edges.filter(e => e.level === 'strong' && e.next === 'record-only' && e.files.includes(path)).length, 3, JSON.stringify(map.edges));
+  assert.deepEqual(overlapPeersOf(map, 1), [2, 3], JSON.stringify(map.edges));
   assert(map.suspects.some(s => s.node.pr === 2), 'idle draft remains eligible for triage');
   const rows = readHotRows(root);
-  assert.equal(rows.filter(r => r.kind === 'alert' && r.lead === 1).length, 2);
+  assert.equal(rows.filter(r => r.kind === 'alert' && r.lead === 1).length, 2, JSON.stringify(rows));
   const prompts: string[] = [];
   const placement = nodePlace({ ...w.d, dir, ports: { ...w.d.ports, hosts: purpose => w.d.ports.hosts(purpose), launchMission: (_h, id, prompt) => {
     prompts.push(prompt); return { ok: true, id };
@@ -55,7 +52,7 @@ export async function replay(root: string) {
   assert.deepEqual(overlapPeersOf(await tick(), 1), [2]);
   prs.pop();
   await tick();
-  assert.equal(hotRecords(readHotRows(root)).get('pr:3')?.closed, true);
+  assert.equal(hotRecords(readHotRows(root)).get('pr:3')?.closed, true, JSON.stringify(readHotRows(root)));
 
   const starts: string[] = [];
   const batch = await runFleetBatch({ overlapRoot: root, host: host(16), policy: POLICY, kind: 'child-harness',
@@ -66,8 +63,9 @@ export async function replay(root: string) {
       },
       async collect() { throw Error('unexpected collect'); }, async stop() { throw Error('unexpected stop'); },
     } });
-  assert.equal(batch.plan.lanes.length, 1);
-  assert.equal(starts.length, 2);
+  // A repair of an open pull request does not inherit the wait of a new goal: each has its own lane, and both are told of the shared file.
+  assert.deepEqual(batch.plan.lanes.map(l => [l.goals.length, l.sharedFiles]), [[1, [path]], [1, [path]]], JSON.stringify(batch.plan));
+  assert.equal(starts.length, 2, JSON.stringify(batch));
   assert.match(starts[0]!, /"pr":2/);
   assert(!runningFleet(root, now).some(n => n.id.startsWith('batch:')));
   return { prompts, starts };

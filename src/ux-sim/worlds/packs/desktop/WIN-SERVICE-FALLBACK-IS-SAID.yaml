@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-SERVICE-FALLBACK-IS-SAID
+    module: src/ux-sim/sim-world/desktop/WIN-SERVICE-FALLBACK-IS-SAID.ts

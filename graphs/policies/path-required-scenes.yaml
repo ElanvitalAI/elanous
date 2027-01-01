@@ -1,4 +1,7 @@
 schema: 1
+policy_scenes:
+  max_scenes: 12
+  timeout_sec: 120
 rules:
   # Train receipt intake scans production-sized GREEN directories on every sweep.
   - id: train-receipt-intake-scale

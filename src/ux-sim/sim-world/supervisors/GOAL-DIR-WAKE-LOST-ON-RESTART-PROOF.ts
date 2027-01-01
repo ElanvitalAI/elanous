@@ -19,6 +19,7 @@ import { createSeatMailArrivalWatcher } from '../../../tui/seat-mail-arrival.js'
 import { seatMailOnArrived } from '../../../tui/seat-mail-on-arrived.js';
 import { createEntryTurnDoor } from '../../../tui/turn-events/door-wire.js';
 import { simWorldFailure, type SimWorldScenario, type SimWorldScenarioOutcome } from '../types.js';
+import { simWorldScenarios as shippedEntryScenes } from './DIR-WAKE-REAL-TUI-ENTRY.js';
 
 type Clock = { now: number };
 type Timers = Map<number, { at: number; fn: () => void }>;
@@ -164,6 +165,16 @@ const scenario: SimWorldScenario = {
     if (!fixed.ok) return simWorldFailure(fixed.diff ?? JSON.stringify(fixed.evidence), fixed.reason);
     // E1 — the pinned mutation (fix disabled) must turn the same scene RED.
     if (disabled.ok || disabled.reason !== 'fix-disabled') return simWorldFailure(`whole result: expected ${JSON.stringify({ ok: false, reason: 'fix-disabled' })}, observed ${JSON.stringify({ ok: disabled.ok, reason: disabled.reason })}.`, 'disabling mutation did not fail the scene');
+    // U1 — the same case is measured through the shipped TUI entry (real boot, real PTY, no shadow wiring):
+    // the scheduled wake survives a real session restart and fires once at its due time, and idle mail starts
+    // a real turn with no key input. The check line below is the quoted U1 measurement for the reader.
+    const shipped = await shippedEntryScenes[0]!.run(ctx);
+    ctx.recorder.event('dir-wake-lost-on-restart-u1', {
+      check: 'U1 the synthetic wake and idle mail are injected through the shipped entry (bin/elanous.mjs --tui next, real PTY) and the promise is seen kept',
+      expected: { early: 0, wakes: 1, mail: 1, keyInputs: 0 },
+      observed: shipped.ok ? 'kept through the shipped entry' : shipped,
+    });
+    if (!shipped.ok) return simWorldFailure(`U1 shipped-entry: expected the wake restored once (early=0, wakes=1) and idle mail to open 1 turn with 0 key inputs through the shipped entry, observed ${JSON.stringify(shipped)}.`, 'u1 not measured through the shipped entry');
     return { ok: true } satisfies SimWorldScenarioOutcome;
   },
 };

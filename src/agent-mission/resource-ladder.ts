@@ -57,7 +57,7 @@ export interface ResourceLadderDeps extends MissionResources {
 function safeMissionText(mission: string): string {
   return mission
     .replace(/\b(?:api[_-]?key|token|password|secret|authorization)\s*[:=]\s*(?:"[^"]*"|'[^']*'|\S+)/gi, '[redacted]')
-    .replace(/\b(?:bearer\s+)?(?:sk-[\w-]+|gh[pousr]_[\w-]+|github_pat_[\w-]+|AIza[\w-]+|xox[baprs]-[\w-]+)/gi, '[redacted]')
+    .replace(/\b(?:bearer\s+)?(?:sk-[\w-]+|gh[pousr]_[\w-]+|github_pat_[\w-]+|AIza[\w-]+|AQ\.[\w-]{16,}|xox[baprs]-[\w-]+)/gi, '[redacted]')
     .replace(/https?:\/\/\S+/gi, '[url]');
 }
 

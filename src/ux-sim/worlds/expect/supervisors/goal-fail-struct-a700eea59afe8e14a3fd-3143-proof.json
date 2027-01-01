@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-A700EEA59AFE8E14A3FD-3143-PROOF": {
+      "expect": "green",
+      "greenSince": "FAIL-STRUCT-A700EEA59AFE8E14A3FD-3143",
+      "reason": "The real freshness ratchets pass, reject the missing north-star candidate link and an over-budget entry, then pass after restoration."
+    }
+  }
+}

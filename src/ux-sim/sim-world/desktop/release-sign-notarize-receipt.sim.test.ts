@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { productReader } from '../product-files.js';
 import type { SimWorldScenarioContext } from '../types.js';
 import { simWorldScenarios } from './release-sign-notarize-receipt.js';
 
@@ -26,7 +27,7 @@ test('desktop/RELEASE-SIGN-NOTARIZE-RECEIPT records verified spctl + stapler rec
     universeRoot: root,
     random: () => 0,
     device: () => { throw new Error('Unexpected device access'); },
-    readProduct: () => { throw new Error('Unexpected product read'); },
+    readProduct: productReader(join(import.meta.dir, '../../../..'), recorder, new Set()),
     recorder,
   });
   expect(result).toEqual({ ok: true });

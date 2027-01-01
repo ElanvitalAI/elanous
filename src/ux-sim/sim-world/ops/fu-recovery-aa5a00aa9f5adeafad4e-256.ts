@@ -77,7 +77,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       launch: (_h: string, _b: string, goals: BatchGoalRow[]) => { launches.push(goals); return { ok: true, detail: 'started' }; },
       readBatch: () => reply, prView: () => ({ state: 'OPEN', head: 'abcdef1234567890', isDraft: true }),
       shipToHq: () => ({ ok: true, pr: 123, head: 'abcdef1234567890' }), mail: () => false } as unknown as ConductorPorts;
-    const d = { dir, now: new Date('2026-12-21T10:00:00Z'), runId: 'sim', policy: { ...conductor, yield: { ...conductor.yield, explorationShare: 0 } }, ports };
+    const d = { dir, now: new Date('2026-12-21T10:00:00Z'), runId: 'sim', policy: { ...conductor, yield: { ...conductor.yield, capsuleShare: 0 } }, ports };
     nodeAutopsy(d);
     nodePlace(d);
     if (launches.length !== 1 || JSON.stringify(launches[0]?.[0]?.files) !== JSON.stringify(['src/land-graph/train/check.ts'])) return simWorldFailure(`Retry pin is wrong: expected one launch with src/land-graph/train/check.ts, observed ${launches.length} launches with ${JSON.stringify(launches[0]?.[0]?.files)}.`, JSON.stringify({ launches, goal: readLedger(d).goals[id] }));

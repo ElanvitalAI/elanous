@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-ANSWERED-IN-THE-LANGUAGE-SPOKEN": {
+      "expect": "green",
+      "greenSince": "GUEST-ANSWERED-IN-THE-LANGUAGE-SPOKEN",
+      "reason": "English and Korean toast requests run through the real door, runner, and store; English uses English prompts and length limits with no Korean letters, and Korean retains today's wording."
+    }
+  }
+}

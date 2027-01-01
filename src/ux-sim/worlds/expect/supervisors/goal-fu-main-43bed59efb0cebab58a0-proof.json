@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-43BED59EFB0CEBAB58A0-PROOF": {
+      "expect": "green",
+      "reason": "The synthetic TC board routes bodyless organs through the listed tick, with an unbound-organ and no-ladder control.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

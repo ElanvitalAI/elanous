@@ -1,0 +1,9 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SPLIT-PIECE-GETS-ITS-TEST
+    module: src/ux-sim/sim-world/fleet/split-piece-gets-its-test.ts
+  - id: STOPPED-PIECE-IS-TOLD
+    module: src/ux-sim/sim-world/fleet/split-piece-gets-its-test.ts
+  - id: PIECE-OF-A-GOAL-WITHOUT-EDGE
+    module: src/ux-sim/sim-world/fleet/split-piece-gets-its-test.ts

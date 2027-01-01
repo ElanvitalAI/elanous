@@ -28,6 +28,8 @@
 //   - skill / cft / approval handlers return 'not wired in this
 //     runtime' until a follow-up PR lands the bridge
 
+import { wordsNeedFinger } from '../../graph-runner/needs-finger.js';
+import { fingerGap, gapWords } from './finger-of-request.js';
 import { requirePosixShellCommand } from '../../platform/default-shell.js';
 import { spawn } from 'child_process';
 import { existsSync, readFileSync, readdirSync, statSync } from 'fs';
@@ -610,7 +612,12 @@ export async function handleWorkflowApprovalApprove(
     body && typeof body === 'object' && typeof (body as { response?: unknown }).response === 'string'
       ? ((body as { response: string }).response)
       : undefined;
-  const ok = resolveApproval(runId, response);
+  const asked = listPendingApprovals().find((one) => one.runId === runId)?.message;
+  const { gap } = wordsNeedFinger(asked) ? fingerGap(req, body, { kind: 'workflow', id: runId, answer: response ?? 'approved', text: asked ?? '' }) : { gap: null };
+  if (gap) return jsonResponse(gapWords(gap), 403);
+  let ok: boolean;
+  try { ok = resolveApproval(runId, response, true); }
+  catch { return jsonResponse({ error: 'approval_audit_unavailable' }, 503); }
   if (!ok) return jsonResponse({ error: 'not_pending', runId }, 404);
   return jsonResponse({ ok: true, runId, decision: 'approved' }, 200);
 }
@@ -629,7 +636,9 @@ export async function handleWorkflowApprovalReject(
     body && typeof body === 'object' && typeof (body as { reason?: unknown }).reason === 'string'
       ? ((body as { reason: string }).reason)
       : undefined;
-  const ok = rejectApproval(runId, reason);
+  let ok: boolean;
+  try { ok = rejectApproval(runId, reason, true); }
+  catch { return jsonResponse({ error: 'approval_audit_unavailable' }, 503); }
   if (!ok) return jsonResponse({ error: 'not_pending', runId }, 404);
   return jsonResponse({ ok: true, runId, decision: 'rejected' }, 200);
 }

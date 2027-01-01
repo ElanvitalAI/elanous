@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: GUARDIAN-PREGATE-WAITS-FOR-TSC-MEM
+    module: src/ux-sim/sim-world/guardian/pregate-host-pick-ignores-tsc-mem.ts

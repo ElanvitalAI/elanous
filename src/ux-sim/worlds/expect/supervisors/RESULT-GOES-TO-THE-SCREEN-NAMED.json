@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RESULT-GOES-TO-THE-SCREEN-NAMED": {
+      "expect": "green",
+      "greenSince": "RESULT-GOES-TO-THE-SCREEN-NAMED",
+      "reason": "A real device on the real door, the real planner rule, the shipped graph and the kept picture, with a made-up model."
+    }
+  }
+}

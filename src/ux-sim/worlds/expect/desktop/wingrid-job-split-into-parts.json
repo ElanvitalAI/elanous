@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINGRID-JOB-SPLIT-INTO-PARTS": {
+      "expect": "green",
+      "reason": "Workbook items stay together, are balanced and owned once, and produce repeatable content-derived parts.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

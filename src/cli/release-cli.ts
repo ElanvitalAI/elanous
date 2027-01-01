@@ -689,7 +689,7 @@ export function checkReleaseNotesPage(
 }
 
 export async function verifyRelease(
-  opts: { version?: string; publicRepo?: string; docsResultPath?: string; docsResult?: VerifyDocsResult | null; requireNpmPublished?: boolean; log?: (l: string) => void;
+  opts: { version?: string; publicRepo?: string; docsResultPath?: string; docsResult?: VerifyDocsResult | null; requireNpmPublished?: boolean; deferNotesCheck?: boolean; log?: (l: string) => void;
     /** The installed version as soon as it is read — kept by the caller even if a later probe throws. */
     onInstalledVersion?: (version: string | null) => void },
   run: Runner = defaultRunner,
@@ -738,7 +738,9 @@ export async function verifyRelease(
       ? run('bash', [join(prefix, 'current', 'node_modules', 'elanous', 'scripts', 'uninstall.sh')], home, { env })
       : { status: null, stdout: '', stderr: 'uninstall.sh 없음' };
     const docsResult = opts.docsResult !== undefined ? opts.docsResult : readVerifyDocsResult(opts.docsResultPath);
-    const notes = checkReleaseNotesPage(opts.version, run, home, docsResult);
+    const notes = opts.deferNotesCheck
+      ? { notesPage: 'deferred' as const, url: opts.version ? releaseNotesPageUrl(opts.version) : null, detail: '별도 docs 배포 후 검증 예정' }
+      : checkReleaseNotesPage(opts.version, run, home, docsResult);
     const ok = install.status === 0 && nexusFirstRun.ok && (versionProbe.status === 0 && installed !== null && (!opts.version || installed.version === opts.version)) && update.status === 0 && daemonStopped && state.memory && state.logs !== 'fail' && notes.notesPage !== 'missing';
     const notesSummary = notes.notesPage === 'ok'
       ? 'ok'
@@ -904,7 +906,8 @@ export async function stageReleaseNotes(
   const { scanSecretCanaries } = await import('../ux-sim/secret-canary.js');
   const { redactSecretText } = await import('../debug/secret-redaction.js');
   const { parse: parseYaml } = await import('yaml');
-  const { latestPublishedPreviousVersion } = await import('../../scripts/release-loop/unattended-release.js');
+  const { latestPublishedPreviousVersion } = await import('../release-loop/release-settings.js');
+  const { customerCutsBefore } = await import('../release-loop/last-customer-cut.js');
   const cwd = deps.cwd ?? process.cwd();
   const git = (args: string[]) => defaultRunner('git', args, cwd);
   const version = options.version;
@@ -912,6 +915,9 @@ export async function stageReleaseNotes(
   if (!options.to) throw new Error('release notes: cut SHA is required');
   const ledgerRoot = deps.ledgerRoot ?? (process.env.ELANOUS_RELEASE_LIVE_READ_ROOT?.trim() || releaseLedgerRoot());
   const previousSource = () => {
+    const reached = customerCutsBefore(version, ledgerRoot).find(cut => git(['cat-file', '-e', `${cut.commit}^{commit}`]).status === 0);
+    if (reached) { console.error(`release notes: they start at ${reached.version}, the newest version that reached customers`); return reached.commit; }
+    console.error('release notes: no version is recorded as received by customers; the last publication record is asked');
     const previous = latestPublishedPreviousVersion(version, ledgerRoot);
     const record = JSON.parse(readFileSync(join(ledgerRoot, 'release', previous, 'release.json'), 'utf8')) as { sourceCommit?: unknown };
     if (typeof record.sourceCommit !== 'string' || !record.sourceCommit) throw new Error('release notes: previous release has no source SHA');
@@ -922,7 +928,10 @@ export async function stageReleaseNotes(
     if (result.status !== 0) throw new Error('release notes: cannot resolve a cut SHA');
     return result.stdout.trim();
   };
-  const from = resolveCommit(options.from ?? previousSource());
+  // Without a start the notes say only the neutral sentence: a missing record never stops a release. A start given by hand must exist.
+  let noStart = '';
+  const start = () => { try { return resolveCommit(previousSource()); } catch (error) { noStart = error instanceof Error ? error.message : String(error); return resolveCommit(options.to); } };
+  const from = options.from ? resolveCommit(options.from) : start();
   const to = resolveCommit(options.to);
   if (git(['merge-base', from, to]).status !== 0) throw new Error('release notes: cuts do not share Git history');
   // The release graph creates one version-only commit on top of the landed changes.
@@ -934,7 +943,7 @@ export async function stageReleaseNotes(
   const draftPath = `release/${version}-draft.md`;
   const versionDraft = git(['show', `${to}:${draftPath}`]);
   const fallback = versionDraft.status === 0 ? versionDraft : git(['show', `${to}:release/next.md`]);
-  if (fallback.status !== 0 && !changes.length) throw new Error('release notes: no draft at the fixed cut');
+  if (fallback.status !== 0 && !changes.length && !noStart) throw new Error('release notes: no draft at the fixed cut');
   const draft = fallback.status === 0 ? fallback.stdout : `# Elanous ${version}\n`;
   const redactions = loadPrivateRedactions(deps.redactionsPath);
   if (!redactions) throw new Error('release notes: private identifier list unavailable');
@@ -949,11 +958,12 @@ export async function stageReleaseNotes(
   let candidate = draft;
   let graphRunId: string | undefined;
   let notesWarning: string | undefined;
+  const repoSource = resolve(import.meta.dir, '../..');
+  const readPolicy = () => (parseYaml(readFileSync(join(repoSource, 'graphs/policies/release-proof.yaml'), 'utf8')) as {
+    notes?: { what_you_get?: unknown; timeout_ms?: unknown; fallback?: unknown; not_yet?: unknown };
+  }).notes;
   if (changes.length) {
-    const repoSource = resolve(import.meta.dir, '../..');
-    const policy = (parseYaml(readFileSync(join(repoSource, 'graphs/policies/release-proof.yaml'), 'utf8')) as {
-      notes?: { what_you_get?: unknown; timeout_ms?: unknown; fallback?: unknown; not_yet?: unknown };
-    }).notes;
+    const policy = readPolicy();
     const mode = policy?.what_you_get ?? 'hard';
     if (mode !== 'hard' && mode !== 'advisory') throw new Error('release notes: invalid what_you_get policy');
     const timeoutMs = policy?.timeout_ms;
@@ -1004,6 +1014,14 @@ export async function stageReleaseNotes(
       if (mode === 'hard') throw new Error(notesWarning);
     }
   }
+  if (noStart) {
+    const heading = `## What you get\n\n- ${String(readPolicy()?.fallback ?? '').trim()}\n\n`;
+    candidate = section.test(draft) ? draft.replace(section, () => heading) : `${draft.trimEnd()}\n\n${heading}`;
+    notesWarning = `A person must edit the release notes before publish (${options.out}): no earlier version was found to start from, so What you get has only a neutral sentence — ${redactSecretText(noStart)}`;
+    console.error(`release notes: ${notesWarning}`);
+  }
+  // A heading with nothing under it tells the reader nothing. A committed draft that was not written anew stays as it is.
+  if (candidate !== draft) candidate = candidate.replace(/^## (?!What you get)[^\n]*\n\s*(?=^## |(?![\s\S]))/gm, '').trimEnd() + '\n';
   candidate = candidate.replace(/ \(#[0-9]+\)/g, '');
   if (!candidate.trim() || leaks(candidate)) throw new Error('release notes: public draft failed leak or content check');
   mkdirSync(dirname(options.out), { recursive: true });
@@ -1464,12 +1482,13 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
     .option('--reserve', '예비 칸 — `eln work next` 는 로스터 칸이 하나도 집을 수 없을 때만 준다(CHECKLIST-RESERVE-MARKER · 근거 «[예비 …]» 대신). 생략하면 로스터 칸')
     .option('--allow-duplicate-id', '다른 판에 같은 id 가 있어도 경고 후 추가')
     .option('--strict', '대상 경로·완료 경계 경고가 있으면 저장 전 거부')
+    .option('--made-by <machine>', 'The name of the machine that makes this cell. A person leaves it out')
     .option('--ref <path...>', '근거 문서 — 저장소 상대 경로[#절] (반복 가능)')
     .option('--body <text>', '내용 — 무엇·왜(제목 한 줄 밖의 본문)').option('--done <criterion>', '완료 판정식 — 무엇이 관측되면 끝인가').option('--source <quote>', '출처 — 요청 원문 또는 원 우편 id')
     .option('--contract <file>', 'Read a goal-contract@1 YAML file')
     .option('--security4 <class>', 'GOAL-CONTRACT-AT-REGISTRATION: --contract 없이 칸 문이 초안을 쓸 때의 security4 선언 — none|secret|authz|exec-approval|data-loss (추론하지 않는다 · 없으면 unknown = 착지 뒤 사후 보안 점수기 입력)')
     .option('--proof-universe <universe>', '완료 증명 우주(합성 E4) — test|ops-synthetic|sim · live 는 principles-lint 예외 줄이 있어야 한다').option('--proof-command <command>', '완료 증명 명령 — 그 우주에서 완료를 재는 한 줄')
-    .action(async (id: string, title: string, opts: { body?: string; done?: string; source?: string; contract?: string; security4?: string; proofUniverse?: string; proofCommand?: string; ref?: string[]; owner?: string; kind?: string; priority?: string; deadlineVersion?: string; predecessor?: string[]; ceoMinutes?: string; ceoDate?: string; accelerator?: boolean; reserve?: boolean; allowDuplicateId?: boolean; strict?: boolean }, cmd: Command) => {
+    .action(async (id: string, title: string, opts: { madeBy?: string; body?: string; done?: string; source?: string; contract?: string; security4?: string; proofUniverse?: string; proofCommand?: string; ref?: string[]; owner?: string; kind?: string; priority?: string; deadlineVersion?: string; predecessor?: string[]; ceoMinutes?: string; ceoDate?: string; accelerator?: boolean; reserve?: boolean; allowDuplicateId?: boolean; strict?: boolean }, cmd: Command) => {
     const { version, json } = context(cmd);
     if (!mayWrite(cmd)) return;
     const { normalizeEvidenceCommandLines } = await import('../task-agent/evidence-command-normalize.js');
@@ -1479,24 +1498,25 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
     for (const warning of normalized.warnings) console.error(`⚠ ${warning}`);
     const dispatchKind = opts.kind && !['screen', 'postpub'].includes(opts.kind) ? opts.kind as ChecklistDispatchKind : undefined;
     warnChecklistTargetPaths({ title, refs: opts.ref, dispatchKind }, opts.strict);
-    const data = addItem(version, { origin: { by: 'hand', via: 'cli' }, id, title, ...(opts.ref !== undefined ? { refs: opts.ref } : {}), ...(opts.owner !== undefined ? { owner: opts.owner } : {}), ...(opts.kind !== undefined && !dispatchKind ? { kind: opts.kind as ChecklistKind } : {}), ...(dispatchKind ? { dispatchKind } : {}), ...(opts.priority !== undefined ? { priority: opts.priority as PlacementPriority } : {}), ...(opts.deadlineVersion !== undefined ? { deadlineVersion: opts.deadlineVersion } : {}), ...(opts.predecessor !== undefined ? { predecessors: opts.predecessor } : {}), ...(opts.ceoMinutes !== undefined ? { ceoMinutes: ceoMinutes(opts.ceoMinutes) } : {}), ...(opts.ceoDate !== undefined ? { ceoDate: opts.ceoDate } : {}), ...(opts.accelerator ? { accelerator: true } : {}), ...(opts.reserve ? { reserve: true } : {}), ...(opts.body !== undefined ? { body: opts.body } : {}), ...(opts.done !== undefined ? { doneCriterion: opts.done } : {}), ...checklistContractOpt(opts), ...(doneProofOpt(opts) ? { doneProof: doneProofOpt(opts)! } : {}), ...(opts.source !== undefined ? { source: opts.source } : {}), ...(opts.security4 !== undefined ? { security4: security4Opt(opts.security4) } : {}) }, { allowDuplicateId: opts.allowDuplicateId });
+    const data = addItem(version, { origin: opts.madeBy?.trim() ? { by: 'generator', generator: opts.madeBy.trim(), purpose: 'work' } : { by: 'hand', via: 'cli' }, id, title, ...(opts.ref !== undefined ? { refs: opts.ref } : {}), ...(opts.owner !== undefined ? { owner: opts.owner } : {}), ...(opts.kind !== undefined && !dispatchKind ? { kind: opts.kind as ChecklistKind } : {}), ...(dispatchKind ? { dispatchKind } : {}), ...(opts.priority !== undefined ? { priority: opts.priority as PlacementPriority } : {}), ...(opts.deadlineVersion !== undefined ? { deadlineVersion: opts.deadlineVersion } : {}), ...(opts.predecessor !== undefined ? { predecessors: opts.predecessor } : {}), ...(opts.ceoMinutes !== undefined ? { ceoMinutes: ceoMinutes(opts.ceoMinutes) } : {}), ...(opts.ceoDate !== undefined ? { ceoDate: opts.ceoDate } : {}), ...(opts.accelerator ? { accelerator: true } : {}), ...(opts.reserve ? { reserve: true } : {}), ...(opts.body !== undefined ? { body: opts.body } : {}), ...(opts.done !== undefined ? { doneCriterion: opts.done } : {}), ...checklistContractOpt(opts), ...(doneProofOpt(opts) ? { doneProof: doneProofOpt(opts)! } : {}), ...(opts.source !== undefined ? { source: opts.source } : {}), ...(opts.security4 !== undefined ? { security4: security4Opt(opts.security4) } : {}) }, { allowDuplicateId: opts.allowDuplicateId });
     if (json) console.log(JSON.stringify(data)); else console.log(`✅ ${id} 추가`);
   });
   withContext(checklist.command('add-bulk').description('칸 여럿을 파일(JSONL 또는 마크다운 표)에서 한 트랜잭션으로 추가 · 모든 행을 먼저 검사하고 하나라도 틀리면 아무것도 안 쓴다'))
     .option('--contract <file>', 'Default goal-contract@1 YAML for rows without a contract')
+    .option('--made-by <machine>', 'The name of the machine that makes these cells. A person leaves it out')
     .requiredOption('--file <path>', 'JSONL(한 줄에 객체 하나) 또는 | id | title | priority | owner | body | done | source | refs | deadline-version | accelerator | 마크다운 표')
     .option('--format <format>', 'jsonl|md (생략하면 첫 줄로 판별)').option('--dry-run', '계획만 출력하고 쓰지 않는다')
     .option('--allow-duplicate-id', '다른 판에 같은 id 가 있어도 추가')
-    .action(async (opts: { file: string; format?: string; contract?: string; dryRun?: boolean; allowDuplicateId?: boolean }, cmd: Command) => {
+    .action(async (opts: { madeBy?: string; file: string; format?: string; contract?: string; dryRun?: boolean; allowDuplicateId?: boolean }, cmd: Command) => {
       const { version, json } = context(cmd);
       if (opts.format !== undefined && opts.format !== 'jsonl' && opts.format !== 'md') throw new CliUserError(`잘못된 형식: ${opts.format}`, 'jsonl|md');
       let text: string;
       try { text = readFileSync(opts.file, 'utf8'); } catch (error) { throw new CliUserError(`파일을 읽지 못했다: ${opts.file} (${error instanceof Error ? error.message : String(error)})`); }
       const defaults = checklistContractOpt(opts);
-      const rows = parseChecklistBulkFile(text, opts.format as 'jsonl' | 'md' | undefined).map((row) => ({ ...defaults, ...row, origin: { by: 'hand' as const, via: 'cli' } }));
+      const rows = parseChecklistBulkFile(text, opts.format as 'jsonl' | 'md' | undefined).map((row) => ({ ...defaults, ...row, origin: opts.madeBy?.trim() ? { by: 'generator' as const, generator: opts.madeBy.trim(), purpose: 'work' as const } : { by: 'hand' as const, via: 'cli' } }));
       if (!opts.dryRun && !mayWrite(cmd)) return;
       const result = addItems(version, rows, { allowDuplicateId: opts.allowDuplicateId, dryRun: opts.dryRun });
-      if (json) console.log(JSON.stringify({ version: result.version, dryRun: result.dryRun, ok: result.errors.length === 0, added: result.added, errors: result.errors, copied: result.copied }));
+      if (json) console.log(JSON.stringify({ version: result.version, dryRun: result.dryRun, ok: result.errors.length === 0, added: result.added, joined: result.joined, errors: result.errors, copied: result.copied }));
       else if (result.errors.length) {
         for (const row of result.errors) console.error(`⛔ 행 ${row.row}${row.id ? ` ${row.id}` : ''}: ${row.errors.join(' · ')}`);
         console.error(`⛔ ${result.errors.length}행 오류 — 아무것도 쓰지 않았다 (${rows.length}행 중)`);
@@ -1611,8 +1631,8 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
         if (ids.length > 1) console.log(`✅ 합계 ${ids.length}칸 ${from} → ${to}`);
       }
     });
-  withContext(checklist.command('rows <id>').description('Rewrite the edge and the event of one cell after a model of another company checked them'))
-    .option('--file <file>', 'JSON: expected (the contract that was read), edge (or noEdge: why the text before the work names no boundary; an ordinary cell also needs boundary: "none" from the checker), event, leaving, author, checker, verdict, why').option('--undo', 'Put back the contract from before the last rewrite')
+  withContext(checklist.command('rows <id>').description('Rewrite the edge and the event of one cell after a model of another company checked them, or decide the word «unknown» of a core row by its changed lines, or raise the word of a cell to a stricter one, or say which real run a cell that asks for one waits for'))
+    .option('--file <file>', 'JSON: expected (the contract that was read), edge (or noEdge: why the text before the work names no boundary; an ordinary cell also needs boundary: "none" from the checker), event, leaving, author, checker, verdict, why · or for the word «unknown»: expected, row, read (pull requests), writer and checker, each {brain, conversation, word, lines: [{pr, line}], why} · or for the real run a cell asks for: expected, live [{kind, event, seen}], writer {brain, conversation, why}, checker {brain, conversation, why, verdict, promise} · or for a stricter word: expected, raise (secret, authz, exec-approval, data-loss), why').option('--undo', 'Put back the contract from before the last rewrite')
     .action(async (id: string, opts: { file?: string; undo?: boolean }, cmd: Command) => {
       const { version, json } = context(cmd);
       if (Boolean(opts.file) === Boolean(opts.undo)) throw new CliUserError('Give --file or --undo', 'eln release checklist rows <id> --file <file>');
@@ -1620,31 +1640,78 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
       let input: Record<string, unknown> = {};
       if (opts.file) try { input = JSON.parse(readFileSync(opts.file, 'utf8')) as Record<string, unknown>; }
         catch (error) { throw new CliUserError(`${opts.file} cannot be read: ${error instanceof Error ? error.message : String(error)}`); }
-      const absent = opts.file ? ['expected', input.noEdge ? 'noEdge' : 'edge', 'event', 'leaving', 'author', 'checker', 'verdict'].filter(k => !input[k]) : [];
+      const deciding = 'row' in input, real = 'live' in input, raising = 'raise' in input;
+      const absent = opts.file ? raising ? ['expected', 'raise', 'why'].filter(k => !input[k]) : deciding || real ? ['expected', ...(real ? ['live'] : ['row', 'read']), 'writer', 'checker'].filter(k => !input[k]) : ['expected', input.noEdge ? 'noEdge' : 'edge', 'event', 'leaving', 'author', 'checker', 'verdict'].filter(k => !input[k]) : [];
       if (absent.length) throw new CliUserError(`${opts.file} has no ${absent.join(', ')}`);
       if (!mayWrite(cmd)) return;
       const by = process.env.ELANOUS_TRACK || 'cli';
       const contract = opts.undo ? undoRows(version, id, by)
+        : raising ? await import('../release-loop/amend-word.js').then(m => m.raiseWord({ ...input, version, id } as unknown as Parameters<typeof m.raiseWord>[0], by))
+        : deciding ? await import('../release-loop/amend-word.js').then(m => m.amendWord({ ...input, version, id } as unknown as Parameters<typeof m.amendWord>[0], by, m.changedLinesIn(process.cwd())))
+        : real ? await import('../release-loop/amend-live.js').then(m => m.amendLive({ ...input, version, id } as unknown as Parameters<typeof m.amendLive>[0], by))
         : amendRows({ why: '', ...input, version, id } as unknown as Parameters<typeof amendRows>[0], by);
       if (json) console.log(JSON.stringify({ version, id, undone: Boolean(opts.undo), contract }));
-      else console.log(`✅ ${id} · ${opts.undo ? 'old rows are back' : 'new rows written'}\n  edge: ${contract.edges[0]?.case ?? contract.fault_without_edge ?? '-'}\n  event: ${contract.universe?.[0]?.event ?? '-'}`);
+      else console.log(`✅ ${id} · ${opts.undo ? 'old rows are back' : 'new rows written'}\n  edge: ${contract.edges[0]?.case ?? contract.fault_without_edge ?? '-'}\n  event: ${contract.universe?.[0]?.event ?? '-'}${deciding ? `\n  word of ${String(input.row)}: ${contract.core.find(r => r.id === input.row)?.security4 ?? '-'}` : ''}${Array.isArray(contract.live_proof) ? contract.live_proof.map(p => `\n  real run: ${p.kind}: ${p.what}`).join('') : ''}`);
+    });
+  withContext(checklist.command('red-before').description('Take «it was red before the change» out of the contracts of cells that repair no recorded red; every other word stays'))
+    .requiredOption('--file <file>', 'JSON lines, one cell each: v, cell, contract (mark of the contract that was read), rows [{row, before, after}]')
+    .option('--reason <reason>', 'who decided it; it stands in the history of each cell').option('--dry-run', 'Say what would change, write nothing').option('--undo', 'Put back the contracts this command changed')
+    .option('--portion <n>', 'cells in one write of the board', '200').option('--limit <n>', 'stop after so many cells of the file')
+    .action(async (opts: { file: string; reason?: string; dryRun?: boolean; undo?: boolean; portion: string; limit?: string }, cmd: Command) => {
+      const { json } = context(cmd);
+      const { takeOutRedBefore } = await import('../release-loop/checklist.js');
+      const portion = Number(opts.portion), limit = opts.limit === undefined ? Infinity : Number(opts.limit);
+      if (!Number.isInteger(portion) || portion < 1 || !(limit >= 1)) throw new CliUserError('--portion and --limit are whole numbers from 1');
+      type Line = Parameters<typeof takeOutRedBefore>[1][number] & { v: string };
+      let lines: Line[];
+      try { lines = readFileSync(opts.file, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as Line).slice(0, limit); }
+        catch (error) { throw new CliUserError(`${opts.file} cannot be read: ${error instanceof Error ? error.message : String(error)}`); }
+      if (!opts.dryRun && !mayWrite(cmd)) return;
+      const total = { cells: 0, rows: 0, skipped: [] as { cell: string; why: string }[] };
+      for (const board of new Set(lines.map(line => line.v))) {
+        const mine = lines.filter(line => line.v === board);
+        for (let at = 0; at < mine.length; at += portion) {
+          const part = takeOutRedBefore(board, mine.slice(at, at + portion), process.env.ELANOUS_TRACK || 'cli', { reason: opts.reason ?? '', dryRun: !!opts.dryRun || undefined, undo: !!opts.undo || undefined });
+          total.cells += part.changed.length; total.rows += part.rows; total.skipped.push(...part.skipped);
+          if (!json) console.log(`${board} ${at + 1}-${Math.min(at + portion, mine.length)}: ${part.changed.length} cells, ${part.rows} rows${part.skipped.length ? `, ${part.skipped.length} left as they are` : ''}`);
+        }
+      }
+      if (json) console.log(JSON.stringify({ dryRun: Boolean(opts.dryRun), undo: Boolean(opts.undo), ...total }));
+      else {
+        for (const skip of total.skipped.slice(0, 20)) console.log(`  ${skip.cell}: ${skip.why}`);
+        console.log(`${opts.dryRun ? 'would change' : opts.undo ? 'put back' : 'changed'} ${total.cells} cells, ${total.rows} rows · left ${total.skipped.length}`);
+      }
     });
   withContext(checklist.command('fault-gone').description('Close cells of a failing test that passes on main again without a repair: done, never green'))
     .requiredOption('--file <file>', 'JSON lines, one test file each: file, main, cases {case: pass|fail}, host; two servers are needed for a cell')
     .option('--read <cell...>', 'Confirm you read changed expected values for these cells')
+    .option('--read-note <text>', 'Only for OP and DIRECTOR: what the sensitive word in the --read cells means; goes into their evidence with the name of the seat')
     .option('--dry-run', 'Say what would be closed')
-    .action(async (opts: { file: string; read?: string[]; dryRun?: boolean }, cmd: Command) => {
+    .action(async (opts: { file: string; read?: string[]; readNote?: string; dryRun?: boolean }, cmd: Command) => {
       const { version, json } = context(cmd);
+      if (opts.readNote !== undefined && (!opts.readNote.trim() || !opts.read?.length)) throw new CliUserError('--read-note says what the word in the cells of --read means: give both');
+      const reader = opts.readNote === undefined ? undefined : (await (await import('./release-checklist-set-cli.js')).resolveChecklistWriter('green')).by;
+      if (reader !== undefined && !isOpFaceSeat(reader)) throw new CliUserError(`--read-note refused for ${reader}: only OP or DIRECTOR reads a cell about a secret, money, a login or a deletion`);
       const { closeGoneFaults, readTestReadings } = await import('../release-loop/fault-gone.js');
       const readings = readTestReadings(readFileSync(opts.file, 'utf8'));
       if (!opts.dryRun && !mayWrite(cmd)) return;
       const { readLedger } = await import('../kit/fleet-conductor/graph-nodes.js'), { elanousStateRoot } = await import('../autopilot/state-paths.js');
       const goals = readLedger({ dir: join(elanousStateRoot(), 'loop-agents', 'fleet-conductor') }).goals;
-      const said = closeGoneFaults(version, readings, { repo: process.cwd(), repairOf: id => goals[id]?.pr ?? undefined, dryRun: !!opts.dryRun, now: () => new Date(), read: opts.read });
+      const said = closeGoneFaults(version, readings, { repo: process.cwd(), repairOf: id => goals[id]?.pr ?? undefined, dryRun: !!opts.dryRun, now: () => new Date(), read: opts.read, ...(reader === undefined ? {} : { readNote: { seat: reader, text: opts.readNote! } }) });
       for (const row of said) console.log(json ? JSON.stringify(row) : `${row.cell} ${row.closed ? 'done' : 'open'}: ${row.why}`);
     });
-  withContext(checklist.command('fold-mail').description('End cells that were made of one letter each: done, never green · into the cell the letter is about, or as past'))
-    .requiredOption('--file <file>', 'JSON lines: {cell, into, why} or {cell, past: true, why}')
+  withContext(checklist.command('test-renamed').description('Close cells of a failing test that a landing gave a new name or replaced by another test: done, never green'))
+    .requiredOption('--file <file>', 'JSON lines: {cell, pr, readers: two of {brain, conversation, word: renamed|replaced, successor, line}}')
+    .option('--dry-run', 'Say what would be closed')
+    .action(async (opts: { file: string; dryRun?: boolean }, cmd: Command) => {
+      const { version, json } = context(cmd);
+      const { closeRenamedTests, readNewNames } = await import('../release-loop/renamed-tests.js');
+      const names = readNewNames(readFileSync(opts.file, 'utf8'));
+      if (!opts.dryRun && !mayWrite(cmd)) return;
+      for (const row of closeRenamedTests(version, names, { repo: process.cwd(), dryRun: !!opts.dryRun, now: () => new Date() })) console.log(json ? JSON.stringify(row) : `${row.cell} ${row.closed ? 'done' : 'open'}: ${row.why}`);
+    });
+  withContext(checklist.command('fold-mail').description('End cells that were made of one letter each, of a failure record that only says «this waits», of the order to write a scene that passes on main, of the repair of a pull request that has landed or was closed, of a review finding that a passed scene shows gone on main, of a cause in a file that the last nightly run of main ran green, that a writer made which has ended, or whose place another open cell has taken: done, never green · into the cell it is about, or as past'))
+    .requiredOption('--file <file>', 'JSON lines: {cell, into, why}, {cell, past: true, why} or, for the order of a scene, {cell, into, why, run: {scene, main, host, passed}} or, for a cell written anew, {cell, into, replaced: true, why, on?: <a later version that holds into>}')
     .option('--limit <n>', 'At most this many cells')
     .option('--dry-run', 'Say what would be ended')
     .action(async (opts: { file: string; limit?: string; dryRun?: boolean }, cmd: Command) => {
@@ -1653,7 +1720,26 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
       const folds = readFolds(readFileSync(opts.file, 'utf8')), limit = opts.limit === undefined ? folds.length : Number(opts.limit);
       if (!Number.isSafeInteger(limit) || limit < 1) throw new CliUserError('--limit is a whole number of cells');
       if (!opts.dryRun && !mayWrite(cmd)) return;
-      const said = foldMailCells(version, folds, { by: process.env.ELANOUS_TRACK || 'cli', limit, dryRun: !!opts.dryRun, now: () => new Date() });
+      const { failures } = await import('../kit/failure-inbox/index.js');
+      const { sceneModule } = await import('../kit/requirement-judge/sim-evidence-scenes.js'), { gitAt } = await import('../git-fs/smart-run.js'), { hostname } = await import('node:os');
+      const git = gitAt(process.cwd());
+      const { readMainNight } = await import('../kit/gate-desk/main-says.js'), night = readMainNight(effectiveInstanceRoot(), process.cwd(), Date.now(), 48);
+      const onMain = (scene: string, commit: string) => {
+        const path = sceneModule(scene.split('/')[0], scene.split('/').slice(1).join('/')), blob = (at: string) => git(['rev-parse', '--verify', `${at}:${path}`]);
+        if (!path || git(['merge-base', '--is-ancestor', commit, 'origin/main']).status !== 0) return 'not on main' as const;
+        const now = blob('origin/main'), then = blob(commit);
+        return now.status !== 0 || then.status !== 0 ? 'not on main' as const : now.stdout.trim() === then.stdout.trim() ? 'same' as const : 'changed' as const;
+      };
+      const { resolveGhTarget, liveGhTargetDeps, ghJson } = await import('../steward/space/sources.js');
+      const prs = new Map<number, 'OPEN' | 'CLOSED' | 'MERGED' | null>();
+      const prNow = (pr: number) => {
+        if (!prs.has(pr)) try { prs.set(pr, (ghJson(['pr', 'view', String(pr), '--json', 'state'], resolveGhTarget(undefined, liveGhTargetDeps()), 15_000) as { state?: 'OPEN' | 'CLOSED' | 'MERGED' }).state ?? null); } catch { prs.set(pr, null); }
+        return prs.get(pr)!;
+      };
+      const { listOpenCellPullRequests } = await import('./release-manual-seat-claim.js'), { bodiesAtWork } = await import('../kit/fleet-conductor/at-work.js');
+      const openPrs = (cell: string) => { try { return listOpenCellPullRequests(cell).map(pr => pr.number); } catch { return null; } };
+      const working = folds.some(f => f.replaced) ? bodiesAtWork(effectiveInstanceRoot()) : null, atWork = (cell: string) => working && (working.get(cell) ?? '');
+      const said = foldMailCells(version, folds, { by: process.env.ELANOUS_TRACK || 'cli', limit, dryRun: !!opts.dryRun, now: () => new Date(), records: () => failures(), onMain, prNow, here: hostname(), mainNight: () => night, openPrs, atWork });
       for (const row of said) console.log(json ? JSON.stringify(row) : `${row.cell} ${row.folded ? 'done' : 'open'}: ${row.why}`);
     });
   withContext(checklist.command('retitle <id> <title>').description('칸 제목 수정')).option('--strict', '대상 경로·완료 경계 경고가 있으면 저장 전 거부').action(async (id: string, title: string, opts: { strict?: boolean }, cmd: Command) => {
@@ -1750,6 +1836,29 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
       features.evidenceAdd(id, version, ref, actor(), snapshot.released, snapshot.dev);
     if (json) console.log(JSON.stringify(features.history(id).map(decodeClaimHistoryEntry))); else console.log(`✅ ${id} 근거 ${ref}`);
   });
+  checklist.command('makers').description('Who made the cells of the last hours, and what became of them').option('--hours <n>', 'how far back', '24').option('--refused', 'the cells that the door turned away, one by one').option('--json', '결과 JSON')
+    .action((opts: { hours: string; refused?: boolean }, cmd: Command) => {
+      const { json } = cmd.optsWithGlobals<{ json?: boolean }>(), hours = Number(opts.hours);
+      if (!(hours > 0)) throw new CliUserError(`--hours is no number of hours: ${opts.hours}`);
+      if (opts.refused) {
+        const away = features.machineRefusals(new Date(Date.now() - hours * 3_600_000).toISOString());
+        console.log(json ? JSON.stringify({ hours, rows: away }) : away.map(r => `${r.maker}\t${r.id}\t×${r.times}\t${r.why.split('\n')[0]}`).join('\n') || 'no cell was refused');
+        return;
+      }
+      const now = Date.now(), rows = features.makerCounts(new Date(now - hours * 3_600_000).toISOString(), new Date(now).toISOString());
+      if (json) { console.log(JSON.stringify({ hours, rows })); return; }
+      console.log('made\tgreen\tdone\topen\trefused\tmaker');
+      for (const r of rows) console.log(`${r.made}\t${r.green}\t${r.done}\t${r.open}\t${r.refused}\t${r.maker}`);
+    });
+  withContext(checklist.command('holes [cell]')).description('What the scenes of the cells do not look at yet, word for word')
+    .action(async (cell: string | undefined, _opts: unknown, cmd: Command) => {
+      const { version, json } = context(cmd), { openHoles, readProofRecords } = await import('../kit/cell-proof/index.js'), { undoStoreRoot } = await import('../kit/undo-records/store.js');
+      const status = new Map(listChecklist(version).items.map(i => [i.id, i.status]));
+      const rows = openHoles(readProofRecords(undoStoreRoot())).filter(r => !cell || r.cell === cell).map(r => ({ ...r, status: status.get(r.cell) ?? 'not on this board' }));
+      if (json) { console.log(JSON.stringify(rows)); return; }
+      for (const r of rows) for (const h of r.holes) console.log(`${r.cell}\t${r.status}\t${h.row}: ${h.text.replace(/\s+/gu, ' ')}`);
+      console.log(`${rows.reduce((n, r) => n + r.holes.length, 0)} open in ${rows.length} cells`);
+    });
   withContext(checklist.command('history <id>').description('칸의 판 이동·변경 이력')).action((id: string, _opts: unknown, cmd: Command) => {
     const { json } = context(cmd);
     const rows = features.history(id).map(decodeClaimHistoryEntry);
@@ -1828,8 +1937,9 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
     .option('--version <x.y.z>', 'Verify a specific version on npm and GitHub. Defaults to the latest GitHub release.')
     .option('--public-repo <owner/name>', '공개 저장소', DEFAULT_PUBLIC_REPO)
     .option('--docs-result <path>', 'release graph docs 단계 결과 JSON 경로')
+    .option('--defer-notes-check', '노트 페이지 확인을 docs 배포 후 별도 단계로 미룸')
     .option('--json', '결과 한 줄 JSON(stdout) · 사람 줄은 stderr')
-    .action(async (o: { version?: string; publicRepo: string; docsResult?: string; json?: boolean }) => {
+    .action(async (o: { version?: string; publicRepo: string; docsResult?: string; deferNotesCheck?: boolean; json?: boolean }) => {
       // DESKTOP-GATE-RESPECT-VERIFY-SOFTFAIL — in the release graph, leave the failure causes in the step receipt so the
       // desktop tail can tell a verify flake (advisory) from a broken public CLI release (blocks the installers).
       const receipt = process.env.ELANOUS_RELEASE_STEP_RECEIPT; // = RELEASE_STEP_RECEIPT_ENV (release-graph-exec · set per step)
@@ -1840,7 +1950,7 @@ export function registerReleaseCommands(program: Command, releaseRunDeps: Unatte
       let installedVersion: string | null = null;
       await jsonAction(o.json, async (log) => {
         try {
-          const r = await verifyRelease({ version: o.version, publicRepo: o.publicRepo, docsResultPath: o.docsResult, log,
+          const r = await verifyRelease({ version: o.version, publicRepo: o.publicRepo, docsResultPath: o.docsResult, deferNotesCheck: o.deferNotesCheck, log,
             requireNpmPublished: o.version !== undefined && !isReleaseGraphNode('verify'),
             onInstalledVersion: (v) => { installedVersion = v; },
           });

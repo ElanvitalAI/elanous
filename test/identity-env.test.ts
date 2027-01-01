@@ -589,6 +589,14 @@ describe('ratchet — getCapturedEnv() 직접 호출은 SSOT 밖에서 금지', 
     'src/shell-env-bootstrap.test.ts', // 정의부 시험 — 주석에서 첫 캡처 경로(getCapturedEnv → runPrintenvCapture)를 설명할 뿐 호출 0(#25038)
     'src/agent/identity-env.ts',    // SSOT 합성자 — 유일한 정당 소비자
     'src/preview/terminal.ts',      // 기본값(CLAUDE_CODE_NO_FLICKER) 조회 전용 · 합성 아님
+    'src/els/holder-fail-closed.test.ts', // ELS fail-closed contract documents the fallback path
+    'src/els/holder-main.ts',        // ELS holder captures when no server handoff arrives
+    'src/els/holder.ts',              // ELS holder spawn path consumes the captured env
+    'src/els/login-env-handoff.test.ts', // ELS login-env handoff contract
+    'src/els/login-env-handoff.ts',   // ELS server capture and holder handoff
+    'src/nexus/api/desktop-terminal-launchers-route.ts', // desktop launcher PATH probe
+    'src/nexus/api/http-server.ts',   // desktop provider detection PATH probe
+    'src/ux-sim/sim-world/supervisors/GOAL-FLEET-REPAIR-NO-COMMIT-PROOF.ts', // supervisor simulation
   ]);
 
   test('허용 목록 밖에서 getCapturedEnv 를 직접 쓰지 않는다', async () => {

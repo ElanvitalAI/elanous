@@ -1,3 +1,4 @@
+import { browserKitMissing, missingRenderBrowser, renderBrowserTestName } from './architecture-browser-kit.js';
 import { expect, test } from 'bun:test';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -21,7 +22,7 @@ const required = ['architecture.excalidraw', 'architecture.drawio', 'architectur
 const legacySampleRequired = ['architecture.excalidraw', 'architecture.png', 'architecture.html', 'architecture.pdf', 'verification.json'];
 const sections = ['배경', '요구사항', '구성도', '데이터 흐름', '보안 등급', '비용 예측', '절감안', '대안', '결정 기록'];
 
-test('plugin declares the four-stage output contract and installs', async () => {
+test('plugin declares the four-stage output contract', () => {
   const plugin = JSON.parse(readFileSync(join(dir, 'plugin.json'), 'utf8')) as Record<string, any>;
   const ext = plugin.extensions['ai.elanous'];
   expect(ext.outputContract.requiredFiles).toEqual(required);
@@ -33,16 +34,56 @@ test('plugin declares the four-stage output contract and installs', async () => 
   expect(graph.nodes.map(n => n.id)).toEqual(['design', 'diagram', 'pdf', 'verify']);
   expect(graph.nodes.map(n => n.requires)).toEqual(['architecture.design@1', 'architecture.diagram@1', 'architecture.pdf@1', 'architecture.verify@1']);
   expect(graph.edges.map(e => e.map.ok)).toEqual(['diagram', 'pdf', 'verify', 'done']);
+});
+
+test('plugin installs', async () => {
   const root = mkdtempSync(join(tmpdir(), 'architecture-plugin-test-'));
   try {
-    const installed = await installPlugin(dir, { root, yes: true });
+    const installed = await installPlugin(dir, {
+      root, yes: true,
+      runRuntimeCommand: () => ({ status: 0 }),
+    });
     expect(installed.name).toBe('architecture-deliverables');
     expect(existsSync(join(installed.path, 'graphs/architecture-deliverables.yaml'))).toBe(true);
     const catalog = installedPluginGraphs(join(root, 'plugins'));
     expect(catalog.errors).toEqual([]);
     expect(catalog.graphs.find(graph => graph.id === 'architecture-deliverables')?.inputKeys).toEqual(['structuredDesignPath', 'outDir', 'resourceRoot']);
   } finally { rmSync(root, { recursive: true, force: true }); }
-}, 60_000);
+}, 610_000);
+
+test('plugin install rejects failed declared runtime preparation', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'architecture-runtime-failure-'));
+  try {
+    await expect(installPlugin(dir, {
+      root, yes: true,
+      runRuntimeCommand: () => ({ status: 1 }),
+    })).rejects.toThrow('runtime preparation failed: architecture-deliverables');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('browser kit detection distinguishes missing tools from an available kit', () => {
+  const root = mkdtempSync(join(tmpdir(), 'architecture-kit-probe-'));
+  try {
+    const python = join(root, 'python');
+    const localChromium = join(root, 'chromium');
+    expect(browserKitMissing(null, python, () => true)).toContain('uv not found');
+    expect(browserKitMissing(null, python, () => false, localChromium)).toContain('uv not found');
+    expect(browserKitMissing('/uv', python, () => true)).toContain('Python environment not prepared');
+    writeFileSync(python, '');
+    expect(browserKitMissing('/uv', python, () => false)).toContain('Playwright Chromium not available');
+    expect(browserKitMissing('/uv', python, () => true)).toBeUndefined();
+    writeFileSync(localChromium, '');
+    expect(browserKitMissing(null, python, () => false, localChromium)).toBeUndefined();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('a runtime preparation failure remains an install failure', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'architecture-broken-install-'));
+  try {
+    await expect(installPlugin(dir, { root, yes: true,
+      runRuntimeCommand: () => ({ status: 1 }) })).rejects.toThrow('runtime preparation failed');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
 
 test('architecture graph is discoverable as an executable plugin tool', () => {
   const adapter = createPluginRouteAdapter({ pluginRoot: join(dir, '..'), dispatchCore: async () => undefined });
@@ -449,7 +490,7 @@ test('failed diagram releases owned staging so the same output can be retried', 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test('installed plugin graph renders and verifies with explicit existing resource root', async () => {
+(missingRenderBrowser ? test.skip : test)(renderBrowserTestName('installed plugin graph renders and verifies with explicit existing resource root'), async () => {
   const root = mkdtempSync(join(tmpdir(), 'architecture-installed-'));
   try {
     const installed = await installPlugin(dir, { root, yes: true, deferRuntimePreparation: true });
@@ -463,7 +504,7 @@ test('installed plugin graph renders and verifies with explicit existing resourc
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 30000);
 
-test('CLI selects the installed graph provider from its plugin declaration', async () => {
+(missingRenderBrowser ? test.skip : test)(renderBrowserTestName('CLI selects the installed graph provider from its plugin declaration'), async () => {
   const root = mkdtempSync(join(tmpdir(), 'architecture-declared-provider-'));
   try {
     const installed = await installPlugin(dir, { root, yes: true, deferRuntimePreparation: true });
@@ -478,7 +519,7 @@ test('CLI selects the installed graph provider from its plugin declaration', asy
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 65_000);
 
-test('structured JSON input generates editable diagram, HTML, PNG and PDF in an installed graph', async () => {
+(missingRenderBrowser ? test.skip : test)(renderBrowserTestName('structured JSON input generates editable diagram, HTML, PNG and PDF in an installed graph'), async () => {
   const root = mkdtempSync(join(tmpdir(), 'architecture-structured-'));
   try {
     const installed = await installPlugin(dir, { root, yes: true, deferRuntimePreparation: true });
@@ -560,7 +601,7 @@ test('general system design uses the shared template without GCP branding or ico
   expect(generated.html).not.toContain('Google Cloud official icons');
 });
 
-test('general profile completes the same v2 output graph', async () => {
+(missingRenderBrowser ? test.skip : test)(renderBrowserTestName('general profile completes the same v2 output graph'), async () => {
   const root = mkdtempSync(join(tmpdir(), 'architecture-general-'));
   try {
     const installed = await installPlugin(dir, { root, yes: true, deferRuntimePreparation: true });

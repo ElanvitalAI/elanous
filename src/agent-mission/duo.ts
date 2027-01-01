@@ -70,7 +70,7 @@ export async function runAgentMissionDuo(textParts: string[], opts: DuoOptions, 
   if (!mission.trim()) throw new Error('미션 텍스트가 비었다 — <text...> 또는 --mission-file 필요');
   const evidence = evidenceFor(opts);
   const rounds = opts.maxRounds === undefined ? loadWorkerCapabilityPolicy().mission.defaultMaxRounds : Number(opts.maxRounds);
-  if (!Number.isSafeInteger(rounds) || rounds <= 0) throw new Error('--max-rounds 는 양의 정수여야 합니다');
+  if (opts.maxRounds !== undefined && (!Number.isSafeInteger(rounds) || rounds <= 0)) throw new Error('--max-rounds 는 양의 정수여야 합니다');
   const resolve = deps.resolveBackend ?? resolveBackend;
   const backends: [AgentBackend, AgentBackend] = [resolve(opts.left), resolve(opts.right)];
   if (backends[0].name !== opts.left || backends[1].name !== opts.right) throw new Error('backend 선택이 요청과 다릅니다');

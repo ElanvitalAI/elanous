@@ -9,7 +9,7 @@ const fact = (host: string, tags: string[], load1: number, ncpu = 10) => ({
 
 test('invalid negative load is not capacity for pool borrowing', () => {
   const plan = planHostPools([
-    fact('gate', ['role:gate'], 10),
+    fact('gate', ['role:gate'], 15),
     fact('negative', ['role:hand'], -1),
     fact('measured', ['role:hand'], 1),
   ], schema);
@@ -18,16 +18,16 @@ test('invalid negative load is not capacity for pool borrowing', () => {
 
 test('zero and exact load_max measurements remain available for borrowing', () => {
   const zero = planHostPools([
-    fact('gate-zero', ['role:gate'], 10),
+    fact('gate-zero', ['role:gate'], 15),
     fact('zero', ['role:hand'], 0),
-    fact('busy-zero', ['role:hand'], 10),
+    fact('busy-zero', ['role:hand'], 15),
   ], schema);
   expect(zero.moves.map(move => `${move.kind}:${move.host}`)).toEqual(['borrow:zero']);
 
   const cap = planHostPools([
-    fact('gate-cap', ['role:gate'], 10),
-    fact('at-cap', ['role:hand'], 9),
-    fact('busy-cap', ['role:hand'], 10),
+    fact('gate-cap', ['role:gate'], 15),
+    fact('at-cap', ['role:hand'], 14),
+    fact('busy-cap', ['role:hand'], 15),
   ], schema);
   expect(cap.moves.map(move => `${move.kind}:${move.host}`)).toEqual(['borrow:at-cap']);
 });

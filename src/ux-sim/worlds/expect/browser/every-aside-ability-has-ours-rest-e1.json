@@ -5,7 +5,7 @@
       "expect": "green",
       "greenSince": "2026-12-27",
       "cell": "EVERY-ASIDE-ABILITY-HAS-OURS-REST-E1",
-      "reason": "Real registerDesktopVerbs entry point accepts valid aside ability rows and refuses any row naming a command the application does not provide, identifying the offending row by name."
+      "reason": "Every Aside row is checked against the project's real browser, Aside MCP, and selection commands; an unavailable command is refused with the offending row name, while the delivered browser row remains green. The real registerDesktopVerbs entry point accepts valid aside ability rows and refuses any row naming a command the application does not provide, identifying the offending row by name."
     }
   }
 }

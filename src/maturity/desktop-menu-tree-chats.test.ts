@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { groupChatsByProject, isOperationalSession } from './desktop-menu-tree';
+import { groupChatsByProject, isOperationalSession, isProgramBrief } from './desktop-menu-tree';
 import { tree } from './desktop-menu-tree.fixture';
 
 // DESKTOP-MENU-TREE-V1 chats: operational sessions and project grouping.
@@ -17,6 +17,9 @@ test('hand, seat and pinned-worker sessions are operational; a person\'s convers
     '[archive] [notice · seat-mail · 9 msg · from OP',
     '너는 손 자리 HAND-34 이다(mbp · 12-02 새 손).',
     '[우편 깨움] DSP → HAND-10 #284773',
+    '[archive] [retro] OP — scheduled self-retro',
+    '[archive] ⇢ RUN-DOCTOR · run',
+    '[retro] DIRECTOR — scheduled self-retro (every 120 minutes).',
     '[retro] HAND-T1 — scheduled self-retro (every 120 minutes).',
     'Goal: 동네 빵집 홈페이지 만들어 줘 Your part (p1 · code): 동네 빵집 홈페이지 제작', // a class PC, 12-24
   ]) expect(isOperationalSession(tree, { id: 'a1b2', title })).toBe(true);
@@ -24,8 +27,17 @@ test('hand, seat and pinned-worker sessions are operational; a person\'s convers
   expect(isOperationalSession(tree, { id: 'a1b2', title: 'Plan the Busan trip', preview: 'seat-numbers for the train?' })).toBe(false);
   expect(isOperationalSession(tree, { id: 'a1b2', title: '안녕하세요. 너는 누구인가요?' })).toBe(false);
   expect(isOperationalSession(tree, { id: 'a1b2', title: 'notice board ideas [notice · draft]' })).toBe(false);
+  expect(isOperationalSession(tree, { id: 'a1b2', title: '[archive]s of the city' })).toBe(false);
   // Only the first line of a preview counts.
   expect(isOperationalSession(tree, { id: 'a1b2', preview: 'hello\nYou are seat-TC' })).toBe(false);
+});
+
+test('the brief of a program is known only in a conversation of the terminal', () => {
+  const title = 'You are the verifier. Read the folder.';
+  expect(isProgramBrief(tree, { source: 'cli', title })).toBe(true);
+  for (const other of ['You are the verifier. Read-only: check it.', 'Repository task. Work only in this folder.', 'big1-again-9eef — Read a card', 'Reply with exactly: ok']) expect(isProgramBrief(tree, { source: 'cli', title: other })).toBe(true);
+  expect(isProgramBrief(tree, { source: 'pwa', title })).toBe(false);
+  expect(isProgramBrief(tree, { source: 'cli', title: 'Summarize the sales of May' })).toBe(false);
 });
 
 test('Chat groups by project (newest first), then No project; Apps only under a project that deploys an app', () => {

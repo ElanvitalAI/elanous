@@ -2,7 +2,7 @@
 
 // CHAT-PICTURE-CHOICES — things to choose from by eye: pages, colors, diagrams, pictures. Pressing a card marks it, the button below says
 // it in the chat. A choice is a word in the conversation, never an approval.
-import { createContext, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { MADE_PAGE_SANDBOX, madePageDoc } from '@/lib/made-page';
 import { choicesOf, choicesSoFar, pickedLine, type Choice, type Choices } from '@/lib/choices';
@@ -11,10 +11,19 @@ import { useKorean, useWords } from '@/lib/screen-words';
 import { renderMermaidSvg } from '@/components/vault/MermaidDiagram';
 import { readMermaidThemePreference, selectMermaidTheme } from '@/components/vault/mermaid-theme';
 import { pageDraftHtml, type PageDraft } from '../../../../../../src/design/page-drafts';
+import { readColour } from '../../../../../../src/design/colour-kit';
+import { ColourPanel } from '@/components/design/ColourPanel';
+import { usePhoneLook } from '@/lib/phone-look';
 import { AnswerArriving, AnswerElapsed, asksForOutside, diagramFile, diagramUrl, type DrawnDiagram } from './ChatDiagram';
 
 /** Says a line in this conversation, as if the person had typed it. null: there is nowhere to say it (a shared or saved chat). */
 export const SayInChat = createContext<((line: string) => void) | null>(null);
+
+/** Put words in the composer without sending them. */
+export const DraftInChat = createContext<((line: string) => void) | null>(null);
+
+/** Takes these choices to the drawing board of Elanous Design as drafts side by side. null: there is no Design here. */
+export const TakeToDesign = createContext<((list: Choices, picked: readonly number[]) => Promise<void>) | null>(null);
 
 /** The window a draft is drawn in, so that a small card shows the page of a computer and not the one of a phone. */
 const SCREEN = { width: 1280, height: 860 };
@@ -76,8 +85,16 @@ function waitingLine(elapsed: number, quiet: boolean): string {
   return WAITING[Math.floor(elapsed / 1000) % WAITING.length]!;
 }
 
-function Cards({ list }: { list: Choices }) {
+function Cards({ list: given }: { list: Choices }) {
   const t = useWords();
+  const phone = usePhoneLook();
+  const design = useContext(TakeToDesign);
+  // Colours the person changed on the card: they go into the next line and to the drawing board.
+  const [changed, setChanged] = useState<Readonly<Record<number, readonly string[]>>>({});
+  const [tuning, setTuning] = useState<number | null>(null);
+  const [trouble, setTrouble] = useState('');
+  const [going, setGoing] = useState(false);
+  const list = useMemo<Choices>(() => ({ ...given, choices: given.choices.map((one, at) => (changed[at] && one.picture.kind === 'colors' ? { ...one, picture: { kind: 'colors', colors: changed[at]! } } : one)) }), [given, changed]);
   const elapsed = useContext(AnswerElapsed);
   const korean = useKorean();
   const say = useContext(SayInChat);
@@ -100,8 +117,22 @@ function Cards({ list }: { list: Choices }) {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [open, last]);
+  const only = picked.length === 1 ? choices[picked[0]!]!.picture : null;
+  const drawable = design !== null && choices.some((one) => one.picture.kind === 'colors' || one.picture.kind === 'page');
+  const go = async (): Promise<void> => { setGoing(true); setTrouble(''); try { await design!(list, picked); } catch (error) { setTrouble(error instanceof Error ? error.message : String(error)); } finally { setGoing(false); } };
   const names = (rows: readonly number[]): string => rows.map((at) => choices[at]!.name).join(', ');
   const shown = large === null ? null : choices[large]!;
+  // On the phone, answers without a picture are buttons one under the other: a press says it.
+  if (phone && say && !many && !list.making && choices.length > 0 && choices.every((one) => one.picture.kind === 'none')) {
+    const main = said ? said[0] : 0;
+    return <section data-elanous-choices data-elanous-choices-buttons aria-labelledby={list.question ? id : undefined} className="not-prose my-3 w-full">
+      {list.question && <p id={id} className="mb-2.5">{list.question}</p>}
+      <div className="space-y-2">{choices.map((choice, at) => <button key={choice.name} type="button" data-elanous-choice={at + 1} disabled={said !== null} aria-pressed={said !== null && at === main}
+        onClick={() => { say(pickedLine(list, [at], korean, changed)); setSaid([at]); }}
+        className={`block min-h-12 w-full rounded-xl px-4 py-2 text-center text-base font-semibold ${at === main ? 'bg-primary text-primary-foreground' : 'border border-border bg-card text-foreground'} ${said && at !== main ? 'opacity-50' : ''}`}>
+        {choice.name}{choice.why && <span className="block font-normal opacity-80">{choice.why}</span>}</button>)}</div>
+    </section>;
+  }
   return (
     <section data-elanous-choices aria-labelledby={id} className="not-prose my-2 w-full rounded-lg border border-border bg-card text-xs">
       <p id={id} className="border-b border-border px-3 py-2 text-[13px] font-semibold">{list.question || t('Which one?')}{many && <span className="ml-2 text-xs font-normal text-muted-foreground">{t('You can pick several.')}</span>}</p>
@@ -120,9 +151,17 @@ function Cards({ list }: { list: Choices }) {
       </ul>
       <div className="flex flex-wrap items-center gap-2 border-t border-border px-3 py-2">
         <span role="status" data-elanous-choices-said className="min-w-0 flex-1 text-muted-foreground">{said ? `${t('Said in the chat:')} ${names(said)}` : picked.length ? `${t('Picked:')} ${names(picked)}` : t('Press a card to pick it.')}</span>
-        {say && <button type="button" data-elanous-choices-say disabled={!picked.length} onClick={() => { say(pickedLine(list, picked, korean)); setSaid(picked); setPicked([]); }}
+        {only?.kind === 'colors' && <button type="button" data-elanous-choices-tune aria-expanded={tuning !== null} onClick={() => setTuning(tuning === null ? 0 : null)} className={button}>{t('Change the colours')}</button>}
+        {drawable && !list.making && <button type="button" data-elanous-choices-design disabled={going} onClick={() => void go()} className={button}>{going ? t('Opening Design…') : t('In detail, in Design')}</button>}
+        {say && <button type="button" data-elanous-choices-say disabled={!picked.length} onClick={() => { say(pickedLine(list, picked, korean, changed)); setTuning(null); setSaid(picked); setPicked([]); }}
           className="shrink-0 rounded bg-primary px-3 py-1 font-medium text-primary-foreground disabled:opacity-50">{t('Go with this')}</button>}
       </div>
+      {trouble && <p role="alert" className="border-t border-border px-3 py-2 text-destructive">{t('Design could not be opened: {why}', { why: trouble })}</p>}
+      {tuning !== null && only?.kind === 'colors' && <div data-elanous-choices-tuning className="space-y-2 border-t border-border p-3">
+        <div className="flex flex-wrap gap-1.5">{only.colors.map((color, i) => <button key={i} type="button" aria-label={`${i + 1}. ${color}`} aria-pressed={i === tuning} onClick={() => setTuning(i)} className={`h-8 w-12 rounded border ${i === tuning ? 'border-foreground ring-2 ring-foreground/40' : 'border-border'}`} style={{ background: color }} />)}</div>
+        <div className="max-w-sm"><ColourPanel value={only.colors[Math.min(tuning, only.colors.length - 1)]} used={only.colors.map((hex) => ({ hex: readColour(hex) ?? hex, times: 1 }))}
+          onPick={(hex) => { const at = picked[0]!; setChanged((was) => ({ ...was, [at]: only.colors.map((old, i) => (i === tuning ? hex : old)) })); }} /></div>
+      </div>}
       {shown && typeof document !== 'undefined' && createPortal(
         <div role="dialog" aria-modal="true" aria-label={shown.name} data-elanous-choice-full className="fixed inset-0 z-50 flex flex-col bg-background text-xs">
           <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">

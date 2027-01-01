@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-52125-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The spot parity scene exercises the merged gate desk; simulated landing holds missing, stale, conflicting and changed-tsc red receipts and admits same-head green."
+    }
+  }
+}

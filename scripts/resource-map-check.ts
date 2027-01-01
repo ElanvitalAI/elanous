@@ -66,7 +66,7 @@ function isEmptyFreeFallback(value: unknown, mode?: unknown): boolean {
 }
 
 /** Retired personal GCP project. Existing names may stay; a new operating resource may not. */
-export const RETIRED_OPERATING_PROJECT = 'pearlplaygroud';
+export const RETIRED_OPERATING_PROJECT = 'example-project';
 
 export type OperatingResource = {
   id?: unknown;

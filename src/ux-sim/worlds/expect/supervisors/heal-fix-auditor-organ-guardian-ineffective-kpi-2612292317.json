@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-AUDITOR-ORGAN-GUARDIAN-INEFFECTIVE-KPI-2612292317": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The supplied Guardian audit is replayed; real HEAL intake yields failed host cases, retries after one minute, and retains their errors. PR recovery is tested separately."
+    }
+  }
+}

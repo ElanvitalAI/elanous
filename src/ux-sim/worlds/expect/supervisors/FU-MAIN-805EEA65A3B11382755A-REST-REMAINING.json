@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-805EEA65A3B11382755A-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The three core verb calls resolve to distinct units with their complete envelopes and individual recipe shape points."
+    }
+  }
+}

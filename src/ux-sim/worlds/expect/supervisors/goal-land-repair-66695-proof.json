@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66695-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01 GOAL-LAND-REPAIR-66695-PROOF",
+      "reason": "The repaired land-hold proof initializes a fresh origin parent and keeps the held line parked until the same head is released."
+    }
+  }
+}

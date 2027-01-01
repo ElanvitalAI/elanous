@@ -21,7 +21,7 @@ import { gitAt, SMART_MERGE_IDENTITY, type GitRun } from '../../git-fs/smart-run
 import { droppedOwnHunks } from '../../kit/receipt-identity/index.js';
 import { ownLines } from './block-check.js';
 import { hasLadderConflictMarkers } from '../../kit/smart-merge/conflict-markers.js';
-import { ledgerMaps } from '../../kit/smart-merge/registry-merge.js';
+import { ledgerMaps, mergeRegistry } from '../../kit/smart-merge/registry-merge.js';
 import { expectMainLines, NO_RERERE_ARGS, RERERE_ARGS, runLadderSync, unmergedPaths, type LlmResolve } from '../../kit/smart-merge/conflict-ladder.js';
 import ts from 'typescript';
 import { revertGuard } from '../../kit/smart-merge/revert-guard.js';
@@ -50,6 +50,13 @@ import {
 
 export const SMART_MERGE_GRAPH = resolve(import.meta.dir, '../../../graphs/land/smart-merge.yaml');
 
+/** Only the exact structural answer can account for a reformatted expect record. */
+export function expectMergeAccounted(path: string, base: string, own: string, main: string, result: string): boolean {
+  if (!/^src\/ux-sim\/worlds\/expect\/.+\.json$/u.test(path)) return false;
+  const merged = mergeRegistry(path, base, own, main);
+  return merged.ok && merged.text === result;
+}
+
 export interface PrTarget { ok: true; pr: number; head: string; branch: string; body: string }
 export interface PrGone { ok: false; pr: number; why: string }
 
@@ -69,6 +76,8 @@ export interface SmartMergeBoundaries {
   turn?(t: { path: string; brain: string; shown: string; answer: string; refused?: string; noted?: string }): void;
   /** Changed-file typecheck ⊕ focused tests of `files` on `commit` (main = `main`) · unmeasured = no host measured it. */
   checks(o: { worktree: string; pr: number; commit: string; main: string; files: readonly string[] }): Promise<{ verdict: 'green' | 'red' | 'unmeasured'; detail: string }>;
+  /** A previously checked identical synthetic commit, if a refresh recreated it with different timestamps. */
+  resumeFocusedCommit?(o: { worktree: string; pr: number; commit: string; main: string }): string | null;
   /** The branch's own tests and scenes on the solved head, on this very host · absent = this host runs none, so main's line never stands in for one of the branch. */
   /** another brain reads a solved product file: does each side's change still take effect? null = yes, else what does not. Absent = nobody reads. */
   secondRead?(o: ReadAsk): Promise<string | null>;
@@ -845,7 +854,14 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
 
     'smart-merge-verify': async () => {
       const t = st.target!; const wt = st.worktree!;
-      const head = rev('HEAD');
+      let head = rev('HEAD');
+      const resume = b.resumeFocusedCommit?.({ worktree: wt, pr, commit: head, main: env.deltaChecks ? t.head : st.main! });
+      if (resume && resume !== head) {
+        // The live boundary verifies exact commit content apart from timestamps; check and push the actual earlier commit.
+        if (git()(['reset', '--soft', resume]).status !== 0) return fail('checks-unmeasured', 'Cannot restore the previously checked commit');
+        head = rev('HEAD');
+        if (head !== resume) return fail('checks-unmeasured', 'Restored commit could not be verified');
+      }
       const errors: string[] = [];
       if (st.importCollisions?.length && b.typesHere) {
         const types = b.typesHere({ worktree: wt, main: st.main! });
@@ -890,7 +906,12 @@ export function smartMergeHandlers(pr: number, env: SmartMergeEnv, b: SmartMerge
         }
         return true;
       }).map(r => r.path);
-      const g = revertGuard(git(), { mainRef: st.main!, result: head, restored, ownBase: st.ownBase!, ownHead: t.head, minLines: policy.verify.revertGuardMinLines, ownGone: [...st.resolutions.filter(r => r.ok && r.gone && r.type !== 'known:registry-structural').map(r => r.path), ...addAddAccounted],
+      const expectAccounted = st.resolutions.filter(r => r.ok && r.type === 'known:registry-structural').filter(r => {
+        if (lost.some(l => l.startsWith(`${r.path}: `))) return false;
+        const values = [st.ownBase!, t.head, st.main!, head].map(ref => git()(['show', `${ref}:${r.path}`]));
+        return values.every(v => v.status === 0) && expectMergeAccounted(r.path, values[0]!.stdout, values[1]!.stdout, values[2]!.stdout, values[3]!.stdout);
+      }).map(r => r.path);
+      const g = revertGuard(git(), { mainRef: st.main!, result: head, restored, ownBase: st.ownBase!, ownHead: t.head, minLines: policy.verify.revertGuardMinLines, ownGone: [...st.resolutions.filter(r => r.ok && r.gone && r.type !== 'known:registry-structural').map(r => r.path), ...addAddAccounted, ...expectAccounted],
         carried: file => { const main = git()(['diff', '-U0', '--no-color', '--no-renames', '--no-ext-diff', '--no-textconv', st.ownBase!, st.main!, '--', file]), text = git()(['show', `${head}:${file}`]); return main.status === 0 && text.status === 0 ? carriedAdditions(main.stdout, text.stdout) : new Set(); } }); // line by line these files were read by revertSuspect above
       // restored files are main's own lines — the guard compares against the PR's own change, which never removed them
       if (!g.ok) errors.push(g.card ?? 'revert guard refused');

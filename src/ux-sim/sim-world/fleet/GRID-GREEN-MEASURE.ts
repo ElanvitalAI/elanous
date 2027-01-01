@@ -9,9 +9,10 @@ import type { SimWorldScenario } from '../types.js';
 export const patch = `diff --git a/src/kit/grid/evidence.ts b/src/kit/grid/evidence.ts
 --- a/src/kit/grid/evidence.ts
 +++ b/src/kit/grid/evidence.ts
-@@ -22,6 +22,6 @@
+@@ -48,6 +48,6 @@
+       const actual = r.stdout.split(/\\r?\\n/u)[Number(m[2]) - 1]?.trim();
        const after = by.slice(m.index! + m[0].length, places[i + 1]?.index ?? by.length);
-       if (!actual || actual.length < policy().min_line_chars || !after.includes(actual)) return \`quote does not match \${place}; there: \${JSON.stringify(actual ?? '(no line)')}\`;
+       if (!actual || actual.length < policy().min_line_chars || !holds(after, actual)) return \`quote does not match \${place}; there: \${JSON.stringify(actual ?? '(no line)')}\`;
      }
 -    return null;
 +    return 'no evidence';

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-SERVER-WITHOUT-A-LOGIN-CAN-REVIEW": {
+      "expect": "green",
+      "greenSince": "A-SERVER-WITHOUT-A-LOGIN-CAN-REVIEW",
+      "reason": "The reviewer that `self review` builds answers over the relay on a server without any sign-in, as hard as the review role says; any other error keeps its words; a refusal of the relay keeps its own name, so the review waits and is not counted against the reviewer; `eln green status` counts the finished reviews that name a rented server."
+    }
+  }
+}

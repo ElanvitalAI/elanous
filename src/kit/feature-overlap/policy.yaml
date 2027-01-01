@@ -79,7 +79,7 @@ ops:
   semantic_card_kpi_window_min: 60
 
 # HOT-FILE-SPLIT-FROM-OVERLAP (src/kit/feature-overlap/hot-split.ts): the same file hot on the map day after day = a coupling
-# smell → ONE file-split refactor cell (owner below · evidence = the window's overlap weight ⊕ the overlapping feature pairs).
+# smell, written down once in the heat ledger (the window's overlap weight ⊕ the overlapping feature pairs). It makes no cell.
 # A file's day weight = the largest per-tick sum of its medium/strong edge weights that day (ticks never inflate it); the
 # window weight = the sum of its day weights over window_days (heat before the file's last split event does not count).
 #   min_weight_sum 1.5 ≈ three days of a strong pair (2.43 each) is far over it · three days of one medium pr-opened pair
@@ -95,8 +95,6 @@ hot_file_split:
   min_weight_sum: 1.5
   min_days: 3
   min_pairs: 2
-  owner: TC
-  priority: P2
   max_cells_per_tick: 2
   max_pairs: 40        # pairs one heat row keeps. Without a bound one file carried 13,425 of them and one day (12-22) wrote 379 MB.
   fold_bytes: 67108864 # compact the heat ledger above 64 MiB

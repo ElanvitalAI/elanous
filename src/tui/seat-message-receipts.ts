@@ -76,8 +76,14 @@ export interface SeatReceiptWrite {
 
 export interface SeatReceiptWriter {
   record(input: SeatReceiptWrite): void;
+  /** Batch variant — records a poll's delivered receipts in one ledger transaction instead of opening per message. */
+  recordBatch?(inputs: readonly SeatReceiptWrite[]): void;
+  /** Batch variant of `noteTurnFinished` — records seen, done clock, and id-scoped ack in one ledger transaction. */
+  recordTurnSettledBatch?(inputs: readonly SeatReceiptWrite[]): void;
   /** [seat-mail #14 wiring] started 계기 — 큐 항목이 턴에 인계된 순간(onTransition delivered). 옵셔널: 구형 writer 무시. */
   recordStarted?(input: SeatReceiptStartedWrite): void;
+  /** Batch variant of `recordStarted` — records a drain's started clocks in one ledger transaction. */
+  recordStartedBatch?(inputs: readonly SeatReceiptStartedWrite[]): void;
   /** [seat-mail #16 wiring · S7 트리거] done 계기 — 턴이 우편에 답을 마친 순간(noteTurnFinished seen 정착). 옵셔널: 구형 writer 무시. */
   recordDone?(input: SeatReceiptDoneWrite): void;
   /** SEAT-MAIL-COALESCE-NOTICE — ack exactly one info mail after the digest turn that listed it (per id · never a cursor). */
@@ -228,6 +234,47 @@ export function createLedgerReceiptWriter(msgPath: string = join(elanousStateRoo
         } catch { /* observability is fail-open */ }
       }
     },
+    recordBatch(inputs) {
+      if (inputs.length === 0) return;
+      try {
+        const mod = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js');
+        const store = new mod.MsgStore(msgPath);
+        try {
+          store.db.transaction(() => {
+            for (const input of inputs) {
+              store.recordReceipt({ messageId: input.messageId, recipient: input.recipient, state: input.state, source: 'tui-queue', queueItemId: input.queueItemId });
+            }
+          }).immediate();
+        } finally { store.close(); }
+      } catch (error) {
+        try {
+          debug.log('msg.receipt-writer', 'record-failed', { count: inputs.length,
+            error: error instanceof Error ? error.message : String(error) }, { level: 'warn' });
+        } catch { /* observability is fail-open */ }
+      }
+    },
+    recordTurnSettledBatch(inputs) {
+      if (inputs.length === 0) return;
+      try {
+        const mod = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js');
+        const sink = require('../hq/msg-receipt-clock-sink.js') as typeof import('../hq/msg-receipt-clock-sink.js');
+        const store = new mod.MsgStore(msgPath);
+        try {
+          store.db.transaction(() => {
+            for (const input of inputs) {
+              store.recordReceipt({ messageId: input.messageId, recipient: input.recipient, state: input.state, source: 'tui-queue', queueItemId: input.queueItemId });
+              sink.recordReceiptClock(store.db, { messageId: input.messageId, recipient: input.recipient, event: 'done' });
+              if (store.messageStatus(input.recipient, input.messageId) === 'delivered') store.ackMessage(input.recipient, input.messageId, 'acked');
+            }
+          }).immediate();
+        } finally { store.close(); }
+      } catch (error) {
+        try {
+          debug.log('msg.receipt-writer', 'record-turn-settled-batch-failed', { count: inputs.length,
+            error: error instanceof Error ? error.message : String(error) }, { level: 'warn' });
+        } catch { /* observability is fail-open */ }
+      }
+    },
     // [seat-mail #14 wiring] started 계기 — 원장을 열어 clock sink 로 직접 기록(state 기계와 무관한 clock 전용 이벤트).
     // [seat-mail #16 wiring · S7 트리거] done 계기 — started와 같은 깔때기(sink 직접, clock 전용 이벤트).
     recordDone(input: SeatReceiptDoneWrite) {
@@ -268,6 +315,26 @@ export function createLedgerReceiptWriter(msgPath: string = join(elanousStateRoo
       } catch (error) {
         try {
           debug.log('msg.receipt-writer', 'record-started-failed', { msgId: input.messageId, recipient: input.recipient,
+            error: error instanceof Error ? error.message : String(error) }, { level: 'warn' });
+        } catch { /* observability is fail-open */ }
+      }
+    },
+    recordStartedBatch(inputs: readonly SeatReceiptStartedWrite[]) {
+      if (inputs.length === 0) return;
+      try {
+        const mod = require('../msg/msg-store.js') as typeof import('../msg/msg-store.js');
+        const sink = require('../hq/msg-receipt-clock-sink.js') as typeof import('../hq/msg-receipt-clock-sink.js');
+        const store = new mod.MsgStore(msgPath);
+        try {
+          store.db.transaction(() => {
+            for (const input of inputs) {
+              sink.recordReceiptClock(store.db, { messageId: input.messageId, recipient: input.recipient, event: 'started', eventId: input.eventId ?? null });
+            }
+          }).immediate();
+        } finally { store.close(); }
+      } catch (error) {
+        try {
+          debug.log('msg.receipt-writer', 'record-started-batch-failed', { count: inputs.length,
             error: error instanceof Error ? error.message : String(error) }, { level: 'warn' });
         } catch { /* observability is fail-open */ }
       }

@@ -248,8 +248,8 @@ describe('dispatchAgent — run_in_background', () => {
     expect(['aborted', 'error', 'done']).toContain(task.state);
   });
 
-  // #38772: an Agent call without run_in_background runs in the background.
-  test('default (no run_in_background) returns a background ticket', async () => {
+  // #65414: background execution must be requested explicitly.
+  test('default (no run_in_background) waits for completion', async () => {
     const def = stubDef('explore');
     const provider = fakeProvider([[
       { type: 'text', delta: 'background done' },
@@ -258,8 +258,9 @@ describe('dispatchAgent — run_in_background', () => {
       { description: 'default-bg', prompt: 'hello', subagent_type: 'explore' },
       { resolveAgentDef: (n) => (n === 'explore' ? def : undefined), provider },
     );
-    expect(result.background).toBe(true);
-    expect(result.output).toBe(`(running in background — taskId=${result.taskId})`);
+    expect(result.background).toBeUndefined();
+    expect(result.output).toBe('background done');
+    expect(globalAgentRegistry.get(result.taskId)?.state).toBe('done');
   });
 
   test('foreground (run_in_background: false) waits for completion', async () => {
@@ -317,7 +318,7 @@ describe('resolveAgentLayered', () => {
     });
 
     expect(def?.name).toBe('general-purpose');
-    expect(def?.tools).toEqual(['Bash', 'Read', 'Edit', 'Grep', 'WebFetch']);
+    expect(def?.tools).toEqual(['Bash', 'Read', 'Edit', 'Grep', 'WebFetch', 'Glob', 'ListDir', 'AstGrep', 'DirectiveSearch', 'DocsSearch']);
   });
 
   test('project layer overrides builtin', async () => {

@@ -77,6 +77,43 @@ export function isParked(state: AgentState, key: string, now: Date): boolean {
   return !!at && now.getTime() - Date.parse(at) < PARK_RETRY_H * 3_600_000;
 }
 
+function parkedOrPendingReason(state: AgentState, key: string, now: Date): string | null {
+  if (isParked(state, key, now)) {
+    const streak = state.failStreak![key]!;
+    return `${key}: ${streak.n}번 연속 실패로 멈춤(${streak.parkedAt!.slice(5, 16)}Z · ${PARK_RETRY_H}h 뒤 한 번 다시)`;
+  }
+  const unchecked = state.uncheckedActions?.[key];
+  if (unchecked?.parkedAt && now.getTime() - Date.parse(unchecked.parkedAt) < PARK_RETRY_H * 3_600_000) {
+    return `${key}: unchanged after ${unchecked.times.length} successes`;
+  }
+  if (unchecked?.pendingAt) return `${key}: awaiting readable subject observation`;
+  return null;
+}
+
+// Subject summaries are the body's observable state; age is deliberately excluded as it advances on its own.
+function subjectSnapshot(obs: Observation, target: string): string | null {
+  if (obs.partial || obs.unreadable) return null;
+  const subject = obs.subjects.find(s => s.id === target);
+  return subject ? JSON.stringify([subject.kind, subject.summary]) : null;
+}
+
+function settleUnchecked(card: AgentCard, ports: AgentPorts, state: AgentState, obs: Observation, at: string): void {
+  for (const [key, entry] of Object.entries(state.uncheckedActions ?? {})) {
+    if (!entry.pendingAt || entry.pendingAt === at) continue;
+    const snapshot = subjectSnapshot(obs, entry.target);
+    if (snapshot === null) continue;
+    if (snapshot !== entry.snapshot) { delete state.uncheckedActions![key]; continue; }
+    entry.times.push(entry.pendingAt);
+    delete entry.pendingAt;
+    if (entry.times.length >= PARK_AFTER_FAILS) {
+      entry.parkedAt = at;
+      ports.post(`act-unchanged:${card.id}:${key}:${entry.times[0]}`, card.supervisor,
+        `[${card.name}] ${entry.action} · ${entry.target}: ok but unchanged after ${entry.times.join(', ')}; paused for ${PARK_RETRY_H}h.`, 'request');
+      ports.memory.appendCase({ at, kind: 'act-parked', subject: key, why: `ok but unchanged: ${entry.times.join(', ')}`, decidedBy: card.address, supervisedBy: card.supervisor });
+    }
+  }
+}
+
 /** Run one action through the rights gate (closed set ⊕ policy-narrowed ⊕ cooldown) and record it. */
 export async function runAction(card: AgentCard, body: AgentBody, ports: AgentPorts, ctx: BodyCtx, obs: Observation, pa: PlannedAction, by: string, opts: { ignoreCooldown?: boolean } = {}): Promise<{ status: 'acted' | 'refused' | 'failed' | 'cooldown' | 'parked' | 'held' | 'deferred'; line: string; ref?: string; readback?: ActionResult['readback']; journal?: JournalRow }> {
   const mem = ports.memory; const at = ctx.now.toISOString();
@@ -106,7 +143,15 @@ export async function runAction(card: AgentCard, body: AgentBody, ports: AgentPo
   const streaks = (ctx.state.failStreak ??= {});
   // Readback retries may bypass cooldown, but must never bypass the failure circuit breaker.
   if (isParked(ctx.state, key, ctx.now))
-    return { status: 'parked', line: `${key}: ${streaks[key]!.n}번 연속 실패로 멈춤(${streaks[key]!.parkedAt!.slice(5, 16)}Z · ${PARK_RETRY_H}h 뒤 한 번 다시)` };
+    return { status: 'parked', line: parkedOrPendingReason(ctx.state, key, ctx.now)! };
+  const unchecked = ctx.state.uncheckedActions?.[key];
+  if (unchecked?.parkedAt) {
+    const reason = parkedOrPendingReason(ctx.state, key, ctx.now);
+    if (reason) return { status: 'parked', line: reason };
+    delete ctx.state.uncheckedActions![key];
+  } else if (unchecked?.pendingAt) {
+    return { status: 'deferred', line: parkedOrPendingReason(ctx.state, key, ctx.now)! };
+  }
   let r: ActionResult;
   try { r = await def.run(pa.target, { ...ctx, obs, by }); }
   catch (e) {
@@ -119,8 +164,20 @@ export async function runAction(card: AgentCard, body: AgentBody, ports: AgentPo
   }
   ctx.state.acted[key] = at;
   const awaitingVerify = r.ok && Boolean(ports.incidents && (r.readback || hasContract(pa.action)));
-  if (r.ok && !awaitingVerify) delete streaks[key];
+  if (r.ok && !awaitingVerify) {
+    delete streaks[key];
+    // Actions with an independent check retain their existing verification path, even if the port is absent.
+    if (!r.readback && !hasContract(pa.action)) {
+      const snapshot = subjectSnapshot(obs, pa.target);
+      if (snapshot !== null) {
+        const entries = (ctx.state.uncheckedActions ??= {});
+        const previous = entries[key];
+        entries[key] = { action: pa.action, target: pa.target, snapshot, pendingAt: at, times: previous?.times ?? [] };
+      }
+    }
+  }
   else if (!r.ok) {
+    if (ctx.state.uncheckedActions) delete ctx.state.uncheckedActions[key];
     const cur = streaks[key]; const n = (cur?.n ?? 0) + 1; const since = cur?.since ?? at;
     streaks[key] = { n, since, last: r.line.slice(0, 200), ...(n >= PARK_AFTER_FAILS ? { parkedAt: at } : {}) };
     if (n >= PARK_AFTER_FAILS && !cur?.parkedAt) {
@@ -175,6 +232,7 @@ interface TickRun {
   /** tick_act_reserve_sec: the time promised to the planned actions, whatever observe or the ledger pass spent. */
   readonly actReserveMs: number;
   judged: boolean;
+  planHadWork: boolean;
   obs: Observation | null; ok: boolean | null; err: string | null; subjectLost: boolean;
   /** ORGAN-TARGET-FROM-PHASE-LEDGER r1e: the flow KPI line when it missed its target in force (ports.flowKpi) · null = met / unmeasured / no port. */
   flowMiss: string | null;
@@ -261,6 +319,7 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
       r.budgetDeferred.add('observe');
       return 'unknown';
     }
+    settleUnchecked(card, ports, state, r.obs, at);
     r.ok = r.obs.kpiBreach ? false : kpiOk(card.kpi, r.obs.kpi);
     // ORGAN-TARGET-FROM-PHASE-LEDGER r1e: the flow verdict is read BEFORE act ⊕ judge, so a missed flow KPI (lands 8 /h against 30)
     // keeps the breach open and cards the L0 in this tick — never a «recovered» because the control KPI held. Fail-open.
@@ -275,12 +334,15 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
     // DSP-ACT-HOT-PATH (12-15 20:14 · act 294.5 s · every planned action budget-deferred): each section of the act step is timed
     // so last-tick names WHERE the act went (closed loop · raised incidents · plan · actions) instead of one number.
     const steps = startActSteps(r);
-    if (ports.incidents && r.lvl !== 'shadow' && tickHasTime()) await steps.time('closedLoop', () => closedLoop(r, obs, ctx));
+    // Refresh observed incident details before the closed-loop clock can send a reminder.
     if (ports.incidents && r.lvl !== 'shadow') steps.timeSync('raiseObserved', () => raiseObserved(r, obs));
+    if (ports.incidents && r.lvl !== 'shadow' && tickHasTime()) await steps.time('closedLoop', () => closedLoop(r, obs, ctx));
     // A planned action outside the card's rights (not granted yet · narrowed by policy) is recorded as «planned», not refused —
     // once per target per cooldown — so a body can carry an action its L0 has not switched on.
     const planned = steps.timeSync('plan', () => r.lvl === 'shadow' ? [] : r.smart ? smartPlan(r, r.body.plan(obs, ctx)) : r.body.plan(obs, ctx));
+    if (planned.length) r.planHadWork = true;
     const handoff = r.lvl !== 'shadow' && !planned.length ? r.body.planHandoff?.(ctx) : null;
+    if (handoff) r.planHadWork = true;
     if (handoff) {
       try {
         const id = ports.post(`${card.id}:${handoff.key}:${at.slice(0, 10)}`, card.supervisor, handoff.detail, 'request');
@@ -303,7 +365,10 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
     const keyOf = (p: PlannedAction) => JSON.stringify([p.action, p.target]);
     const queue = carried.size ? [...planned.filter(p => carried.has(keyOf(p))), ...planned.filter(p => !carried.has(keyOf(p)))] : planned;
     r.plan = queue.filter(p => {
-      if (!card.rights.actions.includes(p.action) || isParked(state, `${p.action}:${p.target}`, now)) return false;
+      if (!card.rights.actions.includes(p.action)) return false;
+      const key = `${p.action}:${p.target}`;
+      const gateReason = parkedOrPendingReason(state, key, now);
+      if (gateReason) { r.deferred.push(gateReason); return false; }
       // Cooldowns are waits, not attempts: scan past them before reserving the limited action window.
       const def = r.body.actions[p.action];
       const last = state.acted[`${p.action}:${p.target}`];
@@ -492,9 +557,24 @@ const STEP: Readonly<Record<TickStep, (r: TickRun) => Promise<StepOutcome>>> = {
     // SUPERVISOR-CORRECTION-JOURNAL — one line per correction ⊕ the rollup of windows that ended (OP digest ⊕ ws:supervisors)
     try { appendJournal(mem.root, r.journal); } catch { /* fail-soft: the cases row keeps it */ }
     if (ports.rollup) { try { emitWindowRollups(mem.root, card.id, r.now, ports.rollup); } catch { /* fail-soft */ } }
-    mem.appendCase({ at, kind: 'tick', subject: card.kpi.name, why: `${tickKpiLine(r, obs.kpi)} · 대상 ${obs.subjects.length} · 행동 ${r.acted.length}/${r.plan.length}${r.refused.length ? ` · 거절 ${r.refused.length}` : ''}${r.failed.length ? ` · 실패 ${r.failed.length}` : ''}${deferredLine(r.deferred)}`,
-      decidedBy: card.address, supervisedBy: card.supervisor, extra: { level: r.lvl, ...(r.budgetDeferred.size ? { partial: true, deferred: [...r.budgetDeferred] } : {}), ...(r.walked.join('>') !== 'observe>act>learn>judge>finish' ? { walked: r.walked } : {}) } });
+    // A measured breach without an eligible action must preserve what was observed, not silently look like an idle tick.
+    // Failed/refused attempts and partial ticks stay visible as failures, not as explained inactivity.
+    const reasonLimit = r.card.policies?.no_action_reason_max_chars;
+    if (reasonLimit !== undefined && (!Number.isSafeInteger(reasonLimit) || reasonLimit < 1)) throw new Error('no_action_reason_max_chars must be a positive integer');
+    const fullReason = r.judged && ladderOk(r) === false && r.lvl !== 'shadow' && !r.budgetDeferred.size && !r.acted.length && !r.failed.length && !r.refused.length && (!r.plan.length || r.deferred.length > 0)
+      ? `${r.plan.length ? 'All planned actions deferred' : 'No eligible action planned'}; ${[...r.deferred, ...obs.subjects.map(s => s.summary), ...obs.facts].filter(Boolean).join(' · ') || 'no actionable subject observed'}` : null;
+    const noActionReason = fullReason && reasonLimit !== undefined && fullReason.length > reasonLimit
+      ? `${fullReason.slice(0, reasonLimit)}… [truncated]` : fullReason;
+    mem.appendCase({ at, kind: 'tick', subject: card.kpi.name, why: `${tickKpiLine(r, obs.kpi)} · 대상 ${obs.subjects.length} · 행동 ${r.acted.length}/${r.plan.length}${r.refused.length ? ` · 거절 ${r.refused.length}` : ''}${r.failed.length ? ` · 실패 ${r.failed.length}` : ''}${deferredLine(r.deferred)}${noActionReason ? ` · no action: ${noActionReason}` : ''}`,
+      decidedBy: card.address, supervisedBy: card.supervisor, extra: { level: r.lvl, ...(noActionReason ? { noActionReason } : {}), ...(r.budgetDeferred.size ? { partial: true, deferred: [...r.budgetDeferred] } : {}), ...(r.walked.join('>') !== 'observe>act>learn>judge>finish' ? { walked: r.walked } : {}) } });
     ports.beat({ name: beatName(card.id), saw: obs.subjects.length, everyMin: card.heartbeatEveryMin, last: at });
+    // A completed healthy monitoring pass is work even when no repair is needed. Never certify unknown,
+    // partial, shadow, failed, refused or deferred work as a successful monitoring pass.
+    if (r.judged && ladderOk(r) === true && obs.kpi !== null && Number.isFinite(obs.kpi) && !obs.partial && !obs.unreadable && !r.late?.length && r.lvl !== 'shadow'
+      && !r.budgetDeferred.size && !r.planHadWork && !r.plan.length && !r.acted.length && !r.failed.length && !r.refused.length && !r.deferred.length) {
+      mem.appendCase({ at, kind: 'monitor', subject: card.kpi.name, why: `Healthy monitoring pass: ${tickKpiLine(r, obs.kpi)} · ${obs.facts.join(' · ')}`,
+        decidedBy: card.address, supervisedBy: card.supervisor });
+    }
     if (r.smart?.cfg.retro && tickHasTime()) smartRetro(r);
     return 'ok';
   },
@@ -673,7 +753,7 @@ export async function tickAgent(baseCard: AgentCard, body: AgentBody, ports: Age
     const finishReserveMs = (policies.tick_finish_reserve_sec ?? 0) * 1000; // not-policy: unit conversion
     const actReserveMs = (policies.tick_act_reserve_sec ?? 0) * 1000; // not-policy: unit conversion
     const maintenanceReserveMs = (policies.tick_maintenance_reserve_sec ?? 0) * 1000; // not-policy: unit conversion
-    const r: TickRun = { card, body, ports, now, at, lvl: levelOf(card, mem).level, state, budget: wall, budgetDeferred: new Set(), actReserveMs, judged: false, ctx: null, obs: null, ok: null, flowMiss: null, flowUnmeasured: false, err: null, subjectLost: false,
+    const r: TickRun = { card, body, ports, now, at, lvl: levelOf(card, mem).level, state, budget: wall, budgetDeferred: new Set(), actReserveMs, judged: false, planHadWork: false, ctx: null, obs: null, ok: null, flowMiss: null, flowUnmeasured: false, err: null, subjectLost: false,
       plan: [], actionSlotsUsed: 0, acted: [], refused: [], failed: [], candidates: [], promoted: [], journal: [], breach: null, escalated: false, walked: [], deferred: [],
       smart: opts.smart ?? null, planOut: null, smartRows: [], learned: null, retro: null, readback: null, clock, actSteps: null, v2: opts.v2 ?? null, v2MemoryWrite: null };
     const g = opts.graph ?? DEFAULT_TICK_GRAPH;

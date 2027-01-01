@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-F1B8E1E8780F6D74336D-12952-PROOF": {
+      "expect": "green",
+      "reason": "Non-diagnostic ok reasons split by failure detail; meaningful reasons still group.",
+      "greenSince": "0.4.33"
+    }
+  }
+}

@@ -29,7 +29,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'LAND-SINGLE-RESPECTS-HOLDS',
   title: 'The single-PR land lane honors the holds the train reads (draft · queue drop of this head · open-core review FAIL)',
   async run(ctx) {
-    const policy = loadReviewHoldPolicy();
+    // The scene's day lies inside an absence delegation, and it states that window itself (a scene reads no wall-clock window).
+    const policy = { ...loadReviewHoldPolicy(), absenceDelegation: { id: 'scene-window', grantedAt: '2026-12-15T00:00:00Z', expiresAt: '2026-12-31T00:00:00Z' } }; // not-policy: the scene's own window
     const rows: Row[] = [];
     let n = 46700;
 

@@ -20,6 +20,7 @@ export function exerciseRemoteBackup(root: string, mode: 'default' | 'absolute' 
   writeFileSync(join(src, 'federation.yaml'), 'version: 1\n');
   writeFileSync(join(hq, 'seat-state', 'OP', 'tools', 'safe.sh'), 'remote tool\n');
   writeFileSync(join(bin, 'ssh'), `#!/bin/bash\nshift 5\nexport HOME="$FAKE_REMOTE_HOME"\ncd "$HOME" || exit 1\nexec bash -c "$*"\n`, { mode: 0o755 });
+  writeFileSync(join(bin, 'eln'), '#!/bin/sh\necho "[]"\n', { mode: 0o755 }); // an eln installed on this machine must not judge the made-up declaration
   const promote = (tag: string) => spawnSync('bash', [resolve(import.meta.dir, '../../../../scripts/hq-survival-backup.sh'), 'full', '--event', 'promote'], {
     cwd: hqHome,
     env: { ...process.env, HOME: hqHome, PATH: `${bin}:${process.env.PATH}`, FAKE_REMOTE_HOME: remoteHome,

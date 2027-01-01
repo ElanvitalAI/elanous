@@ -15,7 +15,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     const host = 'msb1';
     const loaded = loadFleetConductorPolicy();
-    const policy = { ...loaded, yield: { ...loaded.yield, explorationShare: 0 } };
+    const policy = { ...loaded, yield: { ...loaded.yield, capsuleShare: 0 } }; // 출처: 내부 문서 `SIMKIT` §4 — fixture turns the capsule share off for deterministic placement (was explorationShare)
     const now = new Date('2026-12-17T00:00:00Z');
     const goals: Record<string, GoalRow> = {};
     for (let i = 0; i < 7; i++) {

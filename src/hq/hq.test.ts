@@ -43,7 +43,7 @@ const log = ((category: string, event: string) => { logs.push([category, event])
 function deps(me: string, store: LeaseStore, ssh: FakeSsh) {
   return { config: { hostName: me, arbiter: 'gcp-dream', standby: 'msb1', ttlSeconds: 1500 }, store, ssh, probe: fakeProbe(ssh.reachable), hostPath: join(dir, 'host'), localPath: join(dir, `${me}.json`), now: () => clock, log,
     opRequest: (request: { key: string; text: string }) => { const created = !opRequests.some((row) => row.key === request.key); if (created) opRequests.push(request); return { key: request.key, created }; },
-    promote: (host: string, apply: boolean) => { promotions.push([host, apply]); return promoteImpl(host, apply); }, promotionMarkerDir: join(dir, `${me}-markers`) };
+    promote: (host: string, apply: boolean) => { promotions.push([host, apply]); return promoteImpl(host, apply); }, promotionMarkerDir: join(dir, `${me}-markers`), stateRoot: join(dir, `${me}-state`) };
 }
 
 describe('HQ host-local identity', () => {

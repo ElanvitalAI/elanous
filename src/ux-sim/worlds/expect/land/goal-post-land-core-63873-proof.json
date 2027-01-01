@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-63873-PROOF": {
+      "expect": "green",
+      "greenSince": "0.4.34",
+      "reason": "A missing tool leaves the server available for other cells; an outdated server still rests."
+    }
+  }
+}

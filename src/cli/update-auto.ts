@@ -15,6 +15,7 @@ import { spawnSync } from 'node:child_process';
 import { nexusRunCommand } from '../nexus/install/launchd.js';
 import { runCli as defaultRunCli, type RunCli } from '../nexus/config/secrets/cli-helper.js';
 import { debug } from '../debug/log.js';
+import { refuseRealUserService } from '../instance/real-user-service.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 
 export const UPDATE_LAUNCHD_LABEL = 'com.elanous.update';
@@ -175,6 +176,10 @@ export async function runAutoUpdate(action: AutoAction, deps: AutoUpdateDeps = {
     else for (const s of schedulers) log(`자동 갱신: ${s}`);
     return { exitCode: 0, schedulers };
   }
+
+  // A test or work folder never sets or clears the daily update of the person's own Elanous.
+  const refused = deps.runCli && (deps.write || deps.home) ? null : refuseRealUserService({ command: platform === 'darwin' ? 'launchctl' : 'systemctl' });
+  if (refused) { log(`elanous update --auto: ${refused}`); return { exitCode: 1, schedulers }; }
 
   if (action === 'on') {
     if (cronLines.length > 0) {

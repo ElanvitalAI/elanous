@@ -85,6 +85,23 @@ describe('INCIDENT-MAIL-KIND-EVENT: event vs request split + same-incident threa
     }
   });
 
+  test('failed readbacks notify their detector-owner without changing ordinary self-notification suppression', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'incident-readback-mail-'));
+    try {
+      const sent: { key: string; to: string }[] = [];
+      const io = liveIncidentIo(dir, (key, to) => { sent.push({ key, to }); })!;
+      for (const prefix of ['readback', 'unmeasured']) {
+        const key = `${prefix}:wake:TEST:msg:1`;
+        expect(raise(io, { key, owner: 'OP', severity: 'P1', detail: 'missing readback', by: 'OP' }, atMin(0)).outcome).toBe('opened');
+        expect(sent.at(-1)?.to).toBe('OP');
+        expect(sent.at(-1)?.key).toStartWith(`incident:${key}:`);
+      }
+      const count = sent.length;
+      expect(raise(io, { key: 'ordinary-self', owner: 'OP', severity: 'P1', detail: 'ordinary fault', by: 'OP' }, atMin(0)).notices).toEqual([]);
+      expect(sent).toHaveLength(count);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test('merged action requirement persists and escalation remains a timed request', () => {
     const dir = mkdtempSync(join(tmpdir(), 'incident-merge-action-'));
     const store = new MsgStore(join(dir, 'messages.db'));
@@ -124,15 +141,25 @@ describe('INCIDENT-MAIL-KIND-EVENT: event vs request split + same-incident threa
       const base = { owner: 'WORK-01', severity: 'P0', detail: 'fault' };
       const action = raise(io, { ...base, key: 'DETECT-A-90', by: 'DETECT-A', actionRequired: true }, atMin(1));
       expect(action.outcome).toBe('flooded');
-      expect(action.notices[0]?.mailKind).toBe('request');
+      expect(action.notices).toEqual([]);
+      expect(action.incident?.owner).toBe('DETECT-A');
       expect(action.incident?.meta.actionRequired).toBe(true);
-      expect(action.notices[0]?.actionRequired).toBe(true);
-      expect(action.notices[0]?.deadlineAt).toBe(atMin(16).toISOString());
+      expect(action.incident?.meta.deadlineAt).toBe('2026-12-01T10:16:00.000Z');
       const info = raise(io, { ...base, key: 'DETECT-B-91', by: 'DETECT-B' }, atMin(1));
-      expect(info.notices[0]?.mailKind).toBe('event');
+      expect(info.outcome).toBe('flooded');
+      expect(info.notices).toEqual([]);
+      expect(info.incident?.meta.actionRequired).toBeUndefined();
       const merged = raise(io, { ...base, key: 'DETECT-B-92', by: 'DETECT-B', actionRequired: true }, atMin(2));
       expect(merged.outcome).toBe('flooded');
+      expect(merged.notices).toEqual([]);
       expect(merged.incident?.meta.actionRequired).toBe(true);
+      const notices = Array.from({ length: 10 }, () => tick(io, atMin(16))).flatMap(result => result.notices);
+      for (const key of ['flood:DETECT-A', 'flood:DETECT-B']) {
+        const notice = notices.find(item => item.key === key);
+        expect(notice?.mailKind).toBe('request');
+        expect(notice?.actionRequired).toBe(true);
+        expect(notice?.deadlineAt).toBe('2026-12-01T10:31:00.000Z');
+      }
     } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 

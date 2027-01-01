@@ -3,9 +3,16 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { combineOpsRegistry, readOpsRegistry } from './registry.js';
+import { checkOpsValueReach } from './reach-check.js';
+import { parseOpsRegistry } from './index.js';
 import { loadOpsRegistry, resetOpsValuesMemo } from './reader.js';
 import { noticeExpiries, noticeNarrowingExpiries } from './expiry-notice.js';
 import { workLimits } from '../../worker/work-limits.js';
+
+test('remote bodies cannot read an unclassified baseline value', () => {
+  const registry = parseOpsRegistry({ version: 1, writers: ['OP'], keys: { 'legacy.yaml#limit': { type: 'int' } } });
+  expect(() => checkOpsValueReach(registry, ['legacy.yaml#limit'], [], ['legacy.yaml#limit'])).toThrow(/legacy\.yaml#limit/);
+});
 
 const base = 'version: 1\nwriters: [OP]\nkeys:\n  a.yaml#old: { type: int }\n';
 const piece = (name: string, text: string) => ({ name, text });

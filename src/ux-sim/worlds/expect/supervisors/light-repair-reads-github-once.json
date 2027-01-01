@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LIGHT-REPAIR-READS-GITHUB-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Four waiting repairs cost exactly one read of main and one list of branches, preserve prior answers, detect a moved head, and the disabling mutation fails through the real repair reader."
+    }
+  }
+}

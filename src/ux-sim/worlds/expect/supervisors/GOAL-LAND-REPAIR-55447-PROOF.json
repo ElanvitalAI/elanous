@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-55447-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28 LAND-REPAIR-55447",
+      "reason": "A sealed red or conflicting receipt refuses PR #55447, while a repaired same-head green receipt is read and lands."
+    }
+  }
+}

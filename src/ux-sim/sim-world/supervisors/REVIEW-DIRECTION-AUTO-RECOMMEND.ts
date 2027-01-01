@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { simWorldScenarios as body } from './REVIEW-LOOP-ELAN-BODY-DOORS.js';
 import { proveDirections } from './GOAL-REVIEW-LOOP-ELAN-BODY-DOORS-PROOF.js';
 import type { SimWorldScenario } from '../types.js';
@@ -9,7 +10,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const result = await body[0]!.run(ctx);
     if (!result.ok) return result;
-    await proveDirections(ctx.universeRoot);
+    await proveDirections(join(ctx.universeRoot, 'direction-proof'));
     return { ok: true };
   },
 }];

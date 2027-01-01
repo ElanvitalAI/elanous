@@ -1,6 +1,7 @@
 import { readPregateReceipt } from '../kit/receipt/index.js';
 import { decideCachePath, readDecideCache } from './incremental-decide.js';
 import { loadIncidentPolicy } from './lane-order.js';
+import { loadIncidentPolicy as loadKitIncidentPolicy, readIncidents } from '../kit/incident/index.js';
 import { loadRepairCellPolicy } from './repair-cell.js';
 import { describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -9,6 +10,7 @@ import { join } from 'node:path';
 import { appendLedger, attributedTestInterference, classifyLandExit, fixFor, isTestInterferencePreflight, tscCause, declaredAfter, decide, orderedAfter, planPostLandReviews, readLedger, refusalContext, replayAttempt, security4Hits, tickLand, type Facts, type LandDeps, setHold } from './land-graph.js';
 
 import { DEFAULT_SECURITY_FU_POLICY } from './post-land-security-fu.js';
+import { simWorldScenarios } from '../ux-sim/sim-world/supervisors/GOAL-BD-SEES-LAND-DECIDE-DEFERRAL-PROOF.js';
 
 const pr = { number: 40001, head: 'a'.repeat(40), base: 'main', draft: false, state: 'OPEN' as const, title: 't', author: 'TC', files: ['src/x.ts'] };
 const receipt = { dir: '/r/40001-aaaaaaaaaaaa-minim5', head: 'a'.repeat(40), host: 'minim5', focused: ['src/x.test.ts'], rawDir: '/raw' };
@@ -305,11 +307,11 @@ describe('tickLand', () => {
   test('incident card names the single notified writer or repair owner across retries', async () => {
     const incident = loadIncidentPolicy()!;
     const policy = loadRepairCellPolicy();
-    // OP remains the card ledger owner; #54864 replaces an unmapped OP incident owner with the detector (land-graph).
+    // OP remains the card ledger owner; the incident coordinator receives the unmapped refusal.
     for (const [body, author, owner, recipient] of [
       ['작성: UX', 'MK', 'UX', 'UX'],
       ['', 'MK', 'MK', 'MK'],
-      ['', 'DSP', 'OP', 'land-graph'],
+      ['', 'DSP', 'OP', 'TRAIN-MANAGER'],
     ] as const) {
       const root = mkdtempSync(join(tmpdir(), 'lg-recipient-'));
       try {
@@ -321,7 +323,9 @@ describe('tickLand', () => {
         await tickLand(d);
         await tickLand(d);
         expect(readLedger(root).filter(r => r.event === 'card').map(r => r.to)).toEqual([[owner]]);
-        expect(posts).toEqual([recipient]);
+        expect(posts).toEqual(recipient ? [recipient] : []);
+        const opened = readIncidents({ stateRoot: root, policy: loadKitIncidentPolicy().policy!, domain: 'land-refusal' }).filter(r => r.state !== 'resolved');
+        expect(opened.map(r => r.owner)).toEqual([owner]);
       } finally { rmSync(root, { recursive: true, force: true }); }
     }
   });
@@ -693,4 +697,12 @@ test('post-land readback scores findings at the threshold and continues reading 
     });
     expect(plan.verdicts[0]?.kind).toBe(kind);
   }
+});
+
+test('BD-SEES-LAND-DECIDE-DEFERRAL · C1 E1 U1', async () => {
+  const universeRoot = mkdtempSync(join(tmpdir(), 'land-decide-doctor-'));
+  try {
+    const context = { universeRoot, recorder: { event() {} } } as unknown as import('../ux-sim/sim-world/types.js').SimWorldScenarioContext;
+    expect(await simWorldScenarios[0]!.run(context)).toEqual({ ok: true });
+  } finally { rmSync(universeRoot, { recursive: true, force: true }); }
 });

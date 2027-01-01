@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: CODEX-PIN-FOLLOWS-THE-FLEET
+    module: src/ux-sim/sim-world/ops/CODEX-PIN-FOLLOWS-THE-FLEET.ts

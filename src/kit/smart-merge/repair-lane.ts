@@ -1,4 +1,5 @@
 import { standsAcrossMain } from '../receipt-carry/across-main.js';
+import { refusalEvents } from '../../land-graph/refusal-reader.js';
 /**
  * REPAIR-LANE — landing-heal's repair nodes (대표 12-01 08:5x «기존에 수리 레인을 뒀었다 · 새너타이징하고(헤드나 기타 최신으로 맞추고)
  * 그 내용 고민해 달라» · 09:0x «그림자 없이 시뮬에서 충분한 검증을 하고 바로 실가동»).
@@ -49,6 +50,7 @@ import { receiptDeltaFacts } from './delta.js';
 import { mergeValue } from './registry-merge.js';
 import { handBusy, refreshSync, type SmartMergeRequest } from './api.js';
 import { clashesUnderWay, fleetRepairs, readRepairCellClaims, type FleetBatchLiveness, type RepairCellClaim } from '../../worker/assign.js';
+import { loadRepairYieldPolicy, repairLeaseWhy } from '../work-pull/repair-cells.js';
 
 // ── policy (policy.yaml `repair_lane:`) ─────────────────────────────────────────────────────────────────────────────
 
@@ -222,13 +224,13 @@ export type Focused = (worktree: string, files: readonly string[], head: string)
  *  the land graph re-pregates the new head anyway. `host` = where the focused tests ran (never the HQ host). */
 export interface Receipt { kept: boolean; focused: string[]; generated: string[]; fixed: number; fast?: boolean; host?: string }
 
-/** The focused tests of changed own files: a test file itself · `<x>.test.ts` next to a changed `<x>.ts` when it exists. */
-export function focusedTests(worktree: string, files: readonly string[]): string[] {
+/** The focused tests of changed own files: a test file itself · `<x>.test.ts` next to a changed `<x>.ts` when it exists (`has` = in the tree). */
+export function focusedTests(worktree: string, files: readonly string[], has = (path: string): boolean => existsSync(join(worktree, path))): string[] {
   const out = new Set<string>();
   for (const f of files) {
-    if (/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(f)) { if (existsSync(join(worktree, f))) out.add(f); continue; }
+    if (/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(f)) { if (has(f)) out.add(f); continue; }
     const m = /^(.*)\.([cm]?[jt]sx?)$/.exec(f);
-    if (m && existsSync(join(worktree, `${m[1]}.test.${m[2]}`))) out.add(`${m[1]}.test.${m[2]}`);
+    if (m && has(`${m[1]}.test.${m[2]}`)) out.add(`${m[1]}.test.${m[2]}`);
   }
   return [...out].sort();
 }
@@ -256,8 +258,9 @@ export const FOCUSED_TEST_MS = 60_000; // not-policy: the same allowance as the 
 
 /** `touched` = the paths the policy resolutions settled · a generator runs only when one of them is among its `when` sources. */
 export function beforePush(policy: RepairPolicy, d: { exec: Exec; focused: Focused }, out: { receipt?: Receipt; red?: string; transient?: string }, touched: readonly string[] = [], fast = false) {
-  return (git: GitRun, worktree: string, o: { head: string; main: string; newHead: string }): { ok: true; newHead: string } | { ok: false; why: string } => {
+  return (git: GitRun, worktree: string, o: { head: string; main: string; newHead: string; fill?: () => boolean }): { ok: true; newHead: string } | { ok: false; why: string } => {
     const receipt: Receipt = { kept: false, focused: [], generated: [], fixed: 0 };
+    const unfilled = () => o.fill && !o.fill() ? { ok: false as const, why: 'the whole tree could not be written' } : null;
     // 'none' = nothing changed · 'fail' = the amend itself failed (the repair stops — nothing pushed)
     const amend = (): 'ok' | 'none' | 'fail' => {
       if (git(['add', '-A']).status !== 0) return 'fail';
@@ -268,6 +271,7 @@ export function beforePush(policy: RepairPolicy, d: { exec: Exec; focused: Focus
     };
     for (const g of policy.generators) {
       if (!touched.some(p => matchesAny(p, g.when))) continue;
+      const no = unfilled(); if (no) return no;
       const r = d.exec(g.run, worktree);
       if (!r.ok) return { ok: false, why: `generator ${g.name} failed: ${r.out.slice(-200)}` };
       const a = amend();
@@ -275,6 +279,7 @@ export function beforePush(policy: RepairPolicy, d: { exec: Exec; focused: Focus
       if (a === 'ok') receipt.generated.push(g.name);
     }
     for (const f of policy.fix) {
+      const no = unfilled(); if (no) return no;
       const r = d.exec(f, worktree);
       if (!r.ok) return { ok: false, why: `fix ${f.join(' ')} failed: ${r.out.slice(-200)}` };
       const a = amend();
@@ -288,9 +293,11 @@ export function beforePush(policy: RepairPolicy, d: { exec: Exec; focused: Focus
     if (impact.answer === 'unread') return { ok: false, why: 'Main delta unreadable during repair' };
     if (facts.ownDiffEqual && impact.stands) receipt.kept = true;
     else {
-      receipt.focused = focusedTests(worktree, facts.ownDiffEqual ? [...impact.ownFiles] : facts.ownFilesChanged);
+      receipt.focused = focusedTests(worktree, facts.ownDiffEqual ? [...impact.ownFiles] : facts.ownFilesChanged,
+        path => git(['cat-file', '-e', `${head}:${path}`]).status === 0);
       if (fast) receipt.fast = true;
       else if (receipt.focused.length) {
+        const no = unfilled(); if (no) return no;
         const r = d.focused(worktree, receipt.focused, head);
         if (r.host) receipt.host = r.host;
         if (!r.ok && r.transient) { out.transient = `focused not run: ${r.why.slice(-300)}`; out.receipt = receipt; return { ok: false, why: out.transient }; }
@@ -462,8 +469,10 @@ export function landExcludedDetail(stateRoot: string, prs: readonly { number: nu
   return out;
 }
 
+import { isLedgerRefusal } from '../../land-graph/refusal-events.js';
+
 export interface TargetPr { number: number; head: string; branch: string | null; draft?: boolean; crossRepo?: boolean; base?: string; createdAt?: string }
-export interface LandRow { at: string; pr: number; head: string; event: string; action?: string; cls?: string; why?: string; result?: string; synthetic?: boolean; engineHash?: string }
+export interface LandRow { at: string; pr: number; head: string; event: string; action?: string; cls?: string; why?: string; result?: string; synthetic?: boolean; persist?: boolean; engineHash?: string }
 export interface TriageRow { pr: number; head: string; cls: string; why: string }
 /** ③ pre-sort class (cheap · `git merge-tree` without a worktree): a vanished · b mechanical (fast lane, no focused run) ·
  *  c semantic (straight to the writer's rework case — no repair slot) · d normal repair. */
@@ -487,7 +496,8 @@ export interface FleetClaimedPr {
 const CHURN = ['stale-base-revert', 'merge-conflict', 'main-moved-overlap'];
 /** ① who the lane repairs this tick (in order) and how many wait. ③ every waiting PR is pre-sorted first (`classify` · absent =
  *  all normal): vanished / semantic never take a repair slot · order = roster P0 → woken (event) → mechanical (fast) → the oldest
- *  wait → PR no. Active fleet `LAND-REPAIR-<PR>` cell claims are skipped with `fleet-claimed <seat>`. */
+ *  wait → PR no. Active `LAND-REPAIR-<PR>` cell leases are skipped: `fleet-claimed <seat>` (the fleet's batch) · `hand-lease <seat>`
+ *  (a hand holds the repair cell · LAND-REPAIR-HAND-POOL). */
 export function selectTargets(o: {
   prs: readonly TargetPr[]; landRows: readonly LandRow[]; triage: readonly TriageRow[]; repairRows: readonly RepairRow[];
   behind: (head: string) => number | null; policy: RepairPolicy; nowMs: number;
@@ -530,7 +540,7 @@ export function selectTargets(o: {
   // a repaired head was replaced by the push · an up-to-date head may fall behind again later (not remembered)
   const done = new Set(o.repairRows.filter(r => r.result === 'repaired').map(r => `${r.pr}@${r.head}`));
   // A main merge cannot fix a ratchet refusal on this exact head. A new head may be considered again.
-  const ratchetRefused = new Set(o.landRows.filter(r => !r.synthetic && r.event === 'refused' && r.cls === 'ratchet-preflight' && !/STOP preflight rc=2\b/.test(r.why ?? '')).map(r => `${r.pr}@${r.head}`));
+  const ratchetRefused = new Set(o.landRows.filter(r => !r.synthetic && isLedgerRefusal(r) && r.cls === 'ratchet-preflight' && !/STOP preflight rc=2\b/.test(r.why ?? '')).map(r => `${r.pr}@${r.head}`));
   // A main merge cannot change the author's diff. Leave the head with the land incident
   // until the guard is re-judged (including a body-only correction) or a new head arrives.
   // Do not write a rework row: it would block that same-head re-judgment.
@@ -547,11 +557,13 @@ export function selectTargets(o: {
     if (p.draft) continue;
     const k = `${p.number}@${p.head}`;
     if (ownReverts.has(k) || ex.has(k) || done.has(k) || ratchetRefused.has(k)) continue; // ratchetRefused: a main merge cannot fix a ratchet refusal on this exact head (supersedes-side fix, #41423)
-    const churnRows = o.landRows.filter(r => !r.synthetic && r.pr === p.number && r.head === p.head && Date.parse(r.at) >= since &&
-      ((r.event === 'refused' && !!r.cls && CHURN.includes(r.cls)) || (r.event === 'smart-merge' && r.result === 'semantic-conflict')));
+    const churnRows = [
+      ...refusalEvents(o.landRows, [], since, o.nowMs + 1).filter(r => r.pr === p.number && r.head === p.head && !!r.cls && CHURN.includes(r.cls)),
+      ...o.landRows.filter(r => !r.synthetic && !r.persist && r.pr === p.number && r.head === p.head && Date.parse(r.at) >= since && Date.parse(r.at) <= o.nowMs && r.event === 'smart-merge' && r.result === 'semantic-conflict'),
+    ];
     const refusals = churnRows.length;
     // a class with its own threshold (refusals_min_by_class) is met on its own rows · else the total against refusals_min
-    const byCls = churnRows.reduce<Record<string, number>>((m, r) => { const c = r.event === 'refused' ? r.cls! : 'semantic-conflict'; m[c] = (m[c] ?? 0) + 1; return m; }, {});
+    const byCls = churnRows.reduce<Record<string, number>>((m, r) => { const c = r.event === 'smart-merge' ? 'semantic-conflict' : r.cls!; m[c] = (m[c] ?? 0) + 1; return m; }, {});
     const clsMet = Object.entries(byCls).find(([c, n]) => o.policy.refusalsMinByClass[c] !== undefined && n >= o.policy.refusalsMinByClass[c]!);
     const refusedEnough = refusals >= o.policy.refusalsMin || !!clsMet;
     const triage = o.triage.some(t => t.pr === p.number && t.head === p.head && t.cls === 'incident' && /merge-conflict|stale-base|conflict/i.test(t.why));
@@ -564,12 +576,16 @@ export function selectTargets(o: {
     selectedPrs.add(p.number);
     const activeClaim = claimed?.get(p.number);
     if (activeClaim) {
-      fleetClaimed.push({ pr: p.number, head: p.head, seat: activeClaim.seat, why: `fleet-claimed ${activeClaim.seat}` });
+      // LAND-REPAIR-HAND-POOL — a hand holding LAND-REPAIR-<pr> writes the PR: the lane yields with `hand-lease <seat>`.
+      fleetClaimed.push({ pr: p.number, head: p.head, seat: activeClaim.seat, why: repairLeaseWhy(activeClaim.seat, loadRepairYieldPolicy()) });
       continue;
     }
     const why = [pre ? `Merge origin/main after #${pre.source} (${pre.file})` : '', o.requested?.has(k) ? 'landing audit request' : '', freshness ? 'train freshness diversion' : '', refusals >= o.policy.refusalsMin ? `refused ${refusals}× in ${o.policy.windowH}h` : clsMet ? `${clsMet[0]} ${clsMet[1]}× in ${o.policy.windowH}h` : '', triage ? 'triage class c' : '', stale ? `${behind} behind main` : ''].filter(Boolean).join(' · ');
-    const first = o.landRows.filter(r => !r.synthetic && r.pr === p.number && r.head === p.head && ((r.event === 'refused' && !!r.cls && CHURN.includes(r.cls)) || (r.event === 'smart-merge' && r.result === 'semantic-conflict')))
-      .map(r => r.at).sort()[0];
+    const historical = o.landRows.filter(r => r.pr === p.number && r.head === p.head).slice().sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    const first = [
+      ...refusalEvents(historical, [], Number.NEGATIVE_INFINITY, o.nowMs + 1).filter(r => !!r.cls && CHURN.includes(r.cls)),
+      ...historical.filter(r => !r.synthetic && !r.persist && Date.parse(r.at) <= o.nowMs && r.event === 'smart-merge' && r.result === 'semantic-conflict'),
+    ].map(r => r.at).sort()[0];
     const waitedSince = first ?? p.createdAt;
     all.push({ pr: p.number, head: p.head, branch: p.branch, refusals, behind, triage, why, ...(o.p0?.has(p.number) ? { p0: true } : {}), ...(waitedSince ? { since: waitedSince } : {}) });
   }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/MACHINE-LIST-WAITS-FOR-ITS-MACHINE": {
+      "expect": "green",
+      "reason": "A check without its machine stays on the list, is not started and asks nobody",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

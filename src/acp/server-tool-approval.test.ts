@@ -10,6 +10,8 @@ import { createInProcessAcpBridge } from '../tui-client/acp-transport-local.js';
 import type { AcpTransportServer } from './transport/index.js';
 import { acpApprovalGatedDispatch } from './core-turn-bridge.js';
 import { createCodexApprovalAdapter } from './codex-approval-adapter.js';
+import { toolPermissionOptions } from './approval-options.js';
+import { canLose } from './ask-in-words.js';
 import { answerCodexApprovalQuestion } from './turn-runner.js';
 import { createAcpSessionApprovalPolicy, acpToolDenialResult, requiresAcpToolApproval } from './tool-approval.js';
 import {
@@ -193,14 +195,32 @@ describe('ACP session tool approval policy', () => {
       prompts.push(toolName);
       return 'allow-always';
     };
-    expect(await policy.resolve('session-a', request('Write'), approver)).toEqual({ allowed: true });
-    expect(await policy.resolve('session-a', request('Write'), approver)).toEqual({ allowed: true });
-    expect(await policy.resolve('session-a', request('Edit'), approver)).toEqual({ allowed: true });
-    expect(await policy.resolve('session-b', request('Write'), approver)).toEqual({ allowed: true });
-    expect(prompts).toEqual(['Write', 'Edit', 'Write']);
+    expect(await policy.resolve('session-a', request('PtyShellSend'), approver)).toEqual({ allowed: true });
+    expect(await policy.resolve('session-a', request('PtyShellSend'), approver)).toEqual({ allowed: true });
+    expect(await policy.resolve('session-a', request('WebTerminalInput'), approver)).toEqual({ allowed: true });
+    expect(await policy.resolve('session-b', request('PtyShellSend'), approver)).toEqual({ allowed: true });
+    expect(prompts).toEqual(['PtyShellSend', 'WebTerminalInput', 'PtyShellSend']);
     policy.clearSession('session-a');
-    expect(await policy.resolve('session-a', request('Write'), approver)).toEqual({ allowed: true });
-    expect(prompts).toEqual(['Write', 'Edit', 'Write', 'Write']);
+    expect(await policy.resolve('session-a', request('PtyShellSend'), approver)).toEqual({ allowed: true });
+    expect(prompts).toEqual(['PtyShellSend', 'WebTerminalInput', 'PtyShellSend', 'PtyShellSend']);
+  });
+
+  test('one file, several, a folder, a move over a file: never offered «always», asked each time even when it was answered', async () => {
+    const policy = createAcpSessionApprovalPolicy();
+    let asked = 0;
+    const always: AcpTurnContext['requestApproval'] = async () => { asked++; return 'allow-always'; };
+    const bash = (command: string) => ({ toolCallId: 'call-1', toolName: 'Bash', toolArgs: { command } });
+    // A harmless write was allowed «always» before; that opens no delete.
+    expect(await policy.resolve('s', bash('mkdir a'), always)).toEqual({ allowed: true });
+    expect(await policy.resolve('s', bash('mkdir b'), always)).toEqual({ allowed: true });
+    expect(asked).toBe(1);
+    for (const command of ['rm old.txt', 'rm a.txt b.txt', 'rm -rf build', 'mv new.txt old.txt']) {
+      const before = asked;
+      for (let i = 0; i < 2; i++) await policy.resolve('s', bash(command), always);
+      expect([command, asked - before]).toEqual([command, 2]);
+      const offered = toolPermissionOptions('call-1', 'Bash', 'en', canLose('Bash', { command }), { command }).map((o) => o.kind);
+      expect([command, offered]).toEqual([command, ['allow_once', 'reject_once']]);
+    }
   });
 
   test('a pending allow-always cannot reinstate a cleared session grant', async () => {
@@ -477,7 +497,7 @@ describe('ACP session tool approval policy', () => {
         return { kind: 'in-process', address: 'test://approval', close: async () => {} };
       },
       runTurn: async (turn) => {
-        for (const name of ['Write', 'Write', 'Read', 'Bash']) {
+        for (const name of ['PtyShellSend', 'PtyShellSend', 'Read', 'Bash']) {
           const gate = await turn.approveTool!(request(name));
           if (gate.allowed) executed.push(name);
         }
@@ -487,7 +507,7 @@ describe('ACP session tool approval policy', () => {
       .onNotification(acp.methods.client.session.update, () => {})
       .onRequest(acp.methods.client.session.requestPermission, async ({ params: req }) => {
         permissionRequests++;
-        const kind = req.toolCall.title === 'Write' ? 'allow-always' : 'reject-once';
+        const kind = req.toolCall.title === 'PtyShellSend' ? 'allow-always' : 'reject-once';
         return { outcome: { outcome: 'selected' as const, optionId: req.options.find((opt) => opt.optionId.endsWith(kind))!.optionId } };
       })
       .connect(acp.ndJsonStream(bridge.b.writable, bridge.b.readable)));
@@ -495,7 +515,7 @@ describe('ACP session tool approval policy', () => {
       for (const client of clients) await client.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} });
       const { sessionId } = await clients[0]!.agent.request(acp.methods.agent.session.new, { cwd: '/tmp', mcpServers: [] });
       await clients[0]!.agent.request(acp.methods.agent.session.prompt, { sessionId, prompt: [{ type: 'text', text: 'run' }] });
-      expect(executed).toEqual(['Write', 'Write', 'Read']);
+      expect(executed).toEqual(['PtyShellSend', 'PtyShellSend', 'Read']);
       expect(permissionRequests).toBe(2);
       await bridges[0]!.b.writable.close();
       // The server clears allow-always when it observes the disconnect; SDK 2.x reads the closed stream
@@ -503,7 +523,7 @@ describe('ACP session tool approval policy', () => {
       await new Promise((resolve) => setTimeout(resolve, 10));
       await clients[1]!.agent.request(acp.methods.agent.session.load, { sessionId, cwd: '/tmp', mcpServers: [] });
       await clients[1]!.agent.request(acp.methods.agent.session.prompt, { sessionId, prompt: [{ type: 'text', text: 'again' }] });
-      expect(executed).toEqual(['Write', 'Write', 'Read', 'Write', 'Write', 'Read']);
+      expect(executed).toEqual(['PtyShellSend', 'PtyShellSend', 'Read', 'PtyShellSend', 'PtyShellSend', 'Read']);
       expect(permissionRequests).toBe(4);
     } finally {
       abort.abort();

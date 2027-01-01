@@ -48,10 +48,10 @@ const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: 
 const headOf = (pr: number) => `${pr.toString(16).padStart(8, '0')}${'ab'.repeat(16)}`; // 40 hex
 const SEC_PATH = 'src/auth/session.ts';
 
-type Outcome = { kind: 'result'; verdict: string; mustFix?: string[]; shouldFix?: string[]; security?: string[] } | { kind: 'overload' } | { kind: 'stall' } | { kind: 'cap' };
+type Outcome = { kind: 'result'; verdict: string; mustFix?: string[]; shouldFix?: string[]; security?: string[] } | { kind: 'overload' } | { kind: 'log'; text: string } | { kind: 'stall' } | { kind: 'cap' };
 interface Mail { key: string; to: string; body: string; kind: string }
 
-export function world(ctx: Pick<SimWorldScenarioContext, 'universeRoot'>, o: { prs: number[]; cap: number; codex: CodexLevel; claude: boolean; grok: boolean; gemini?: boolean; failing?: Reviewer; outcome: (pr: number, reviewer: Reviewer, attempt: number) => Outcome }) {
+export function world(ctx: Pick<SimWorldScenarioContext, 'universeRoot'>, o: { prs: number[]; cap: number; codex: CodexLevel; claude: boolean; grok: boolean; gemini?: boolean; failing?: Reviewer; outcome: (pr: number, reviewer: Reviewer, attempt: number) => Outcome; trainRequests?: ReviewLoopDeps['trainRequests'] }) {
   const stateRoot = join(ctx.universeRoot, 'state'); mkdirSync(stateRoot, { recursive: true });
   const results = join(ctx.universeRoot, 'review-results'); mkdirSync(results, { recursive: true });
   let clock = T0;
@@ -71,6 +71,7 @@ export function world(ctx: Pick<SimWorldScenarioContext, 'universeRoot'>, o: { p
       if (out.kind === 'stall') continue;
       alive.delete(p);
       if (out.kind === 'overload') { logs.set(p, `review failed: 529 overloaded_error (${r.reviewer})`); continue; }
+      if (out.kind === 'log') { logs.set(p, out.text); continue; }
       // the review door's own r5-cap refusal line (self review --json · no result file)
       if (out.kind === 'cap') { const h = heads.get(r.pr)!; logs.set(p, JSON.stringify({ pr: String(r.pr), reviewed: false, refusal: 'waiver-needed', failureReason: 'waiver-needed', loopBreaker: { state: 'waiver-needed', reason: 'review-cap-exceeded', incidentId: `review-cap:pr-${r.pr}:head-${h}` }, previousRoundCount: 5, headCommit: h })); continue; }
       const head = heads.get(r.pr)!;
@@ -82,6 +83,7 @@ export function world(ctx: Pick<SimWorldScenarioContext, 'universeRoot'>, o: { p
   };
   const deps: ReviewLoopDeps = {
     landRows: () => rows,
+    ...(o.trainRequests ? { trainRequests: o.trainRequests } : {}),
     decide: pr => decideReviewer({ pr, policy, signals: { codexLevel: o.codex, grokUsable: o.grok, weeklyUsableAt: () => o.grok,
       failing: o.failing ? { [o.failing]: 'simulated failure streak' } : {},
       geminiBlocked: o.gemini === false ? 'agy usage limit until 2026-11-30T05:00:00.000Z' : null,
@@ -128,7 +130,7 @@ export function world(ctx: Pick<SimWorldScenarioContext, 'universeRoot'>, o: { p
     }
     return (await supervisorTick(card, body, ports, new Date(clock))).report;
   };
-  return { tick, incidents, spawned, stopped, mails, results, state: () => readReviewLoopState(home), held, repairs, push, get peakHeld() { return peakHeld; } };
+  return { tick, incidents, spawned, stopped, mails, results, stateRoot, state: () => readReviewLoopState(home), held, repairs, push, get peakHeld() { return peakHeld; } };
 }
 
 const glmPicks = (spawned: readonly { reviewer: string; args: string[] }[]) => spawned.filter(s => /glm|z-?ai|zhipu/iu.test(`${s.reviewer} ${s.args.join(' ')}`)).length;

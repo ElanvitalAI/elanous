@@ -392,7 +392,7 @@ export async function runWindowsFeedNode(context: GraphContext, deps: {
         if ((app !== 'elanous' && app !== 'atelier') || (requested && app !== requested) ||
             typeof stagedDir !== 'string' || !isAbsolute(stagedDir)) throw new Error('Invalid staged feed');
         const child = await runGraph(join(import.meta.dir, '../../graphs/release/desktop-feed-publish.yaml'), {
-          input: { stagedDir, app }, quiet: true, ...(deps.publishGraphDeps ? { deps: deps.publishGraphDeps } : {}),
+          input: { stagedDir, app, commit: manifest.sourceCommit }, quiet: true, ...(deps.publishGraphDeps ? { deps: deps.publishGraphDeps } : {}),
         });
         runs.push({ app, feedRunId: child.runId, feedStatus: child.status });
       }

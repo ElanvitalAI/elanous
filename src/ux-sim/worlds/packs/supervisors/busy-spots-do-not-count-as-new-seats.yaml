@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: BUSY-SPOTS-DO-NOT-COUNT-AS-NEW-SEATS
+    module: src/ux-sim/sim-world/supervisors/busy-spots-do-not-count-as-new-seats.ts

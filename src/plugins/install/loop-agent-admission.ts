@@ -171,7 +171,7 @@ function jaccard(a: readonly string[], b: readonly string[]): number {
 }
 
 function hashEmbed(text: string): Float64Array {
-  const dim = 128; // not-policy: fixed vector hash dimension for cosine similarity
+  const dim = 16384; // not-policy: fixed vector hash dimension for cosine similarity
   const v = new Float64Array(dim);
   const s = text.toLowerCase();
   for (let i = 0; i + 2 < s.length; i++) {

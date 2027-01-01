@@ -41,7 +41,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (requests.some(request => !request.startsWith('GET '))) return { ok: false, diff: JSON.stringify(requests), reason: 'Start cards must not start work without a folder' };
       const before = requests.length;
       await renderer.act(async () => view.root.findByProps({ 'data-el': 'design.home.folder-question' }).findByType('button').props.onClick());
-      if (opened.length !== 1 || opened[0] !== 'elanous://pick-folder?key=design-project') return { ok: false, diff: JSON.stringify(opened), reason: 'Folder question must open the desktop picker' };
+      if (opened.length !== 1 || opened[0] !== 'elanous://pick-folder?key=design-project&list=1') return { ok: false, diff: JSON.stringify(opened), reason: 'Folder question must open the desktop picker' };
       await renderer.act(async () => {
         const event = new Event('elanous-desktop-folder');
         Object.defineProperty(event, 'detail', { value: { key: 'design-project', path: null } });

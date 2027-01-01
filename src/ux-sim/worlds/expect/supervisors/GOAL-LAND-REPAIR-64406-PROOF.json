@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64406-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-64406-PROOF",
+      "reason": "Guest hours entry has no case collision, unscheduled status reports no closing time, and the full guest-day scene passes."
+    }
+  }
+}

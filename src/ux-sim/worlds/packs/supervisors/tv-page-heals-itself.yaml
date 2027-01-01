@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: TV-PAGE-HEALS-ITSELF
+    module: src/ux-sim/sim-world/supervisors/tv-page-heals-itself.ts

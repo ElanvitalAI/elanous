@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readinessCurrent } from '../kit/host-readiness/index.js';
 import { opsNumber } from '../kit/ops-values/reader.js';
@@ -8,22 +8,7 @@ import { tryAdvisoryFileLock } from '../storage/advisory-file-lock.js';
 import { executeMachine } from './machine-lifecycle.js';
 import { expansionDoors, machineBusy } from './machine-live.js';
 import { loadFleet, nodeRetire, retryMachineOnboarding, type SpotDeps } from './spot-workers.js';
-
-// An autopsy before live owns the new instance, even when onboarding removed its facts.
-// A fault draining the old host must never reclaim the replacement.
-function outstanding(file: string) {
-  const runs = new Map<string, { old: string; at: string; role?: string; tries: number; triedAt?: string }>();
-  if (!existsSync(file)) return runs;
-  for (const line of readFileSync(file, 'utf8').split('\n')) {
-    if (!line) continue;
-    const { old, fresh, at, reason, step, outcome, fault } = JSON.parse(line);
-    if (step === 'autopsy' && fresh && ['join', 'verify', 'live'].includes(fault))
-      runs.set(fresh, { old, at, role: reason?.role, tries: 0 });
-    if (step === 'retry' && runs.has(fresh)) { const run = runs.get(fresh)!; run.tries += 1; run.triedAt = at; }
-    if ((step === 'live' && !fault) || (step === 'cleanup' && outcome === 'ok')) runs.delete(fresh || old);
-  }
-  return runs;
-}
+import { outstandingRecovery, recoveryRetirementHold } from './recovery-pending.js';
 
 /** RECOVERY-SKIP-LIVE-HOST (12-21 05:28Z): a host whose enrollment once failed but that is now in service (active · registry
  *  ready · readiness ready) is enrolled — never a cleanup target. Three r7i spot bodies serving ta-launch as role:hand since 01:10Z
@@ -37,11 +22,27 @@ export async function recoverMachines(root: string, d: SpotDeps, hosts: () => re
   const dir = join(root, 'machine-lifecycle');
   const pending = new Set<string>();
   const file = join(dir, 'ledger.jsonl');
-  for (const [host, run] of outstanding(file)) {
-    const worker = loadFleet(d.root).workers.find(w => w.host === host && !w.endedAt);
-    if (!worker || Date.parse(worker.launchedAt) > Date.parse(run.at)) continue;
+  const runs = outstandingRecovery(root);
+  for (const [host, run] of runs) {
+    const row = loadFleet(d.root).workers.find(w => w.host === host);
+    // The machine of this row has ended: nothing is left to recover. Its end may be older than the row, because the lifecycle writes the failure after
+    // the clean-up (12-21: ended 07:18, written 07:32). An older row of the same name whose launch came later is another machine.
+    if (row?.endedAt && row.instanceId && Date.parse(row.launchedAt) <= Date.parse(run.at)) {
+      if (row.tailnetDeletePending) pending.add(host).add(run.old);   // its name in the network still goes; the retirement does that by itself
+      else if (!dry) appendFileSync(file, JSON.stringify({ at: d.now.toISOString(), actor: 'GUARDIAN', old: run.old, fresh: host, step: 'cleanup', outcome: 'ok', fault: '', error: '' }) + '\n');
+      continue;
+    }
+    const worker = row?.endedAt ? undefined : row;
+    if (!worker || !Number.isFinite(Date.parse(worker.launchedAt)) || !Number.isFinite(Date.parse(run.at)) || Date.parse(worker.launchedAt) > Date.parse(run.at)) {
+      pending.add(host);
+      pending.add(run.old);
+      if (!dry) d.askOp?.('machine:' + host, 'Cannot match failed enrollment for ' + host + ' to its fleet row; check the instance and lifecycle ledger.');
+      continue;
+    }
     if (worker.transport === 'gateway' ? worker.state === 'ready' && !!worker.lastHeartbeat
-      : enrolledLive(hosts().find(f => f.host === host))) {
+      // It served after this row was written: it is enrolled, whatever it is short of today (12-31: a full disk made a server that worked for eight
+      // days a «failed enrollment» again, to be set up anew over the folders its work uses).
+      : enrolledLive(hosts().find(f => f.host === host)) || worker.state === 'ready' && Date.parse(worker.readyAt ?? '') > Date.parse(run.at)) {
       // Close the record (outstanding() drops a fault-free live row) so no later pass reads it as a failed enrollment.
       if (!dry) appendFileSync(file, JSON.stringify({ at: d.now.toISOString(), actor: 'GUARDIAN', old: run.old, fresh: host,
         reason: 'failed enrollment', step: 'live', outcome: 'enrolled', fault: '', error: '' }) + '\n');
@@ -54,6 +55,7 @@ export async function recoverMachines(root: string, d: SpotDeps, hosts: () => re
     // ENROLLMENT-TRIED-AGAIN: a fixed machine that joined is bought and reachable, and work may already be sent to it by hand. It is checked
     // again, at growing intervals, until it serves (12-23: one missed ledger lock left one «onboarding» for hours). Never deleted from here.
     const joined = worker.market !== 'spot' && !!worker.tailnetIp;
+    if (!joined && recoveryRetirementHold(root, runs, worker, d.now, true)) continue;
     // Work is running on it: checking it again now would reset the folders that work uses.
     if (joined && machineBusy(d, host)) continue;
     const wait = Math.min(minutes('recovery_wait_max_min'), minutes('recovery_min') * 2 ** Math.max(0, run.tries - 1));
@@ -69,7 +71,7 @@ export async function recoverMachines(root: string, d: SpotDeps, hosts: () => re
           worker.quarantineRetiring || machineBusy(d, host)) throw Error('Recovery held');
       release = tryAdvisoryFileLock(join(dir, host + '.json.pending.lock'));
       if (!release) continue;
-      const latest = outstanding(file).get(host);
+      const latest = outstandingRecovery(root).get(host);
       if (!latest || latest.at !== run.at || latest.tries !== run.tries) continue;
       if (joined) appendFileSync(file, JSON.stringify({ at: d.now.toISOString(), actor: 'GUARDIAN', old: run.old, fresh: host,
         reason: 'failed enrollment', step: 'retry', outcome: 'started', fault: '', error: '' }) + '\n');

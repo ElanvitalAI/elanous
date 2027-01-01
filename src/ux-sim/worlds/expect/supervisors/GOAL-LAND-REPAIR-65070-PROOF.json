@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65070-PROOF": {
+      "expect": "green",
+      "reason": "Legacy repair goals and scoped recovery must both retain their behavior.",
+      "greenSince": "2026-12-30T00:00:00.000Z"
+    }
+  }
+}

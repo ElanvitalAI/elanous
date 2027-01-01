@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65008-PROOF": {
+      "expect": "green",
+      "reason": "Replay the legacy observations and independent scoped dispatch, then exercise main's measured-target recovery through the auditor.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

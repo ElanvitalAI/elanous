@@ -1,0 +1,5 @@
+schema: 1
+world: gate
+scenarios:
+  - id: ONLY-TYPE-SCENES-BOOK-A-PLACE
+    module: src/ux-sim/sim-world/gate/ONLY-TYPE-SCENES-BOOK-A-PLACE.ts

@@ -15,6 +15,8 @@ export interface SyncState {
   readonly version: 1; readonly round: string | null; readonly cursor: number;
   /** Something is not settled, so the next run asks for everything again. */
   readonly pending: boolean; readonly fullAt: string | null; readonly items: Readonly<Record<string, SyncEntry>>;
+  /** A sign-in the server already has as a whole, while its parts are still being written here: the next run finishes it. `was` is the mark of the value that stood here before. */
+  readonly bringing?: readonly { readonly name: string; readonly number: number; readonly round: string; readonly was: string }[];
 }
 const MARK = /^[0-9a-f]{64}$/u, whole = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0;
 
@@ -40,6 +42,7 @@ export function readState(path: string): SyncState {
     || !raw.items || typeof raw.items !== 'object' || !Object.entries(raw.items).every(([mark, row]) => MARK.test(mark) && row && whole(row.number) && typeof row.round === 'string' && MARK.test(row.value) && typeof row.name === 'string' && (row.gone === undefined || row.gone === true)
     && (row.offered === undefined || MARK.test(row.offered.value) && whole(row.offered.number) && typeof row.offered.round === 'string')))
     throw new Error('VAULT_SYNC_STATE_INVALID');
+  if (raw.bringing !== undefined && !(Array.isArray(raw.bringing) && raw.bringing.every(row => row && typeof row.name === 'string' && whole(row.number) && typeof row.round === 'string' && MARK.test(row.was)))) throw new Error('VAULT_SYNC_STATE_INVALID');
   return raw;
 }
 export const writeState = (path: string, state: SyncState, fsync?: (fd: number) => void): void => writeBackupPrivate(path, JSON.stringify(state), fsync);

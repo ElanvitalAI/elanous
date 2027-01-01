@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: DECISION-NO-IS-FREE
+    module: src/ux-sim/sim-world/nexus/DECISION-NO-IS-FREE.ts

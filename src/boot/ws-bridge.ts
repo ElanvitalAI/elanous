@@ -15,6 +15,7 @@
 // at construction keeps the per-message hot path branch-free.
 
 import terminalOutput from '../../graphs/policies/terminal-output.yaml';
+import { requestDevice } from '../nexus/api/request-device.js';
 import { debug } from '../debug/log.js';
 import type {
   AcpAuthVerifier,
@@ -29,7 +30,7 @@ import type {
   PwaVoiceSession,
 } from '../voice/channel-adapters/pwa-voice-adapter.js';
 import { PWA_VOICE_FRAME_KIND } from '../voice/channel-adapters/pwa-voice-adapter.js';
-import { hasProxyMarker, isSameOriginRequest, isTrustedSameOriginPeer } from './check-same-origin.js';
+import { fromAnotherComputer, hasProxyMarker, isSameOriginRequest, isTrustedSameOriginPeer } from './check-same-origin.js';
 import { verifyDesktopSecretHeader } from './desktop-secret.js';
 import {
   buildDevProxyWsUrl,
@@ -49,6 +50,8 @@ export type WsLike = {
   close: (code?: number, reason?: string) => void;
   /** Bytes sent but not yet taken by the network. */
   getBufferedAmount?: () => number;
+  ping?: () => unknown;
+  terminate?: () => void;
   data?: unknown;
 };
 
@@ -56,6 +59,10 @@ export type BunServerLike = {
   upgrade: (req: Request, opts?: { data?: unknown; headers?: HeadersInit }) => boolean;
   /** Bun's transport peer — used only for the same-origin exemption (HTTP 과 같은 규칙). */
   requestIP?: (req: Request) => { address: string } | null;
+  /** Seconds a request may stay silent; 0 = as long as it takes. */
+  timeout?: (req: Request, seconds: number) => void;
+  /** The door of Tailscale sharing (visitor-door.ts): everybody who comes in there needs the key. */
+  visitors?: boolean;
 };
 
 export type WsHandlers = {
@@ -64,20 +71,34 @@ export type WsHandlers = {
   /** The network took some of what waited. */
   drain?: (ws: WsLike) => void;
   close?: (ws: WsLike, code: number, reason: string) => void;
+  /** Bun's own limit is one for all sockets; SilentSockets has one for each kind. */
+  idleTimeout?: number;
+  pong?: (ws: WsLike) => void;
 };
+
+/** A key that can be ended by itself takes its open connections with it. */
+interface KeyHold { device?: string; phone?: AcpTransportConnection['phone']; until?: (close: () => void) => () => void; stop?: () => void }
+function holdWithKey(ws: WsLike, state: { hold?: KeyHold }): void {
+  if (state.hold?.until) state.hold.stop = state.hold.until(() => ws.close(1008, 'auth_failed'));
+}
 
 interface AcpPerSocketState {
   kind: 'acp';
   authed: boolean;
   audience: AcpAudience;
   localDesktop: boolean;
+  elsewhere?: boolean;
+  hold?: KeyHold;
   controller?: ReadableStreamDefaultController<Uint8Array>;
   outbox?: Outbox;
+  conn?: AcpTransportConnection;
+  silent?: boolean;
 }
 
 interface VoicePerSocketState {
   kind: 'voice';
   authed: boolean;
+  hold?: KeyHold;
   session?: PwaVoiceSession;
   unsubDownstream?: () => void;
 }
@@ -102,6 +123,8 @@ export interface WsBridgeOpts {
   /** PWA voice adapter. When omitted or `available=false`, /v1/voice/ws
    *  returns 404. */
   voiceAdapter?: PwaVoiceAdapter;
+  /** How long a socket may be silent, in ms. Default: the policy. Tests give less. */
+  silent?: { page: number; phone: number };
   /** Hostname for peerId (informational). */
   hostname: string;
   /** Port for peerId (informational). */
@@ -135,7 +158,41 @@ export interface WsBridge {
   tryUpgrade(req: Request, server: BunServerLike): Response | undefined;
 }
 
-const { behind_kb: BEHIND_KB, owed_mb: OWED_MB } = terminalOutput as { behind_kb: number; owed_mb: number };
+const { behind_kb: BEHIND_KB, owed_mb: OWED_MB, silent_s, phone_silent_s } = terminalOutput as { behind_kb: number; owed_mb: number; silent_s: number; phone_silent_s: number };
+
+/** Closes a socket whose other side is gone without a word. A page is asked and must answer; a phone sleeps, so it is not asked and gets
+ *  much longer. Its key still ends it at once (holdWithKey). */
+class SilentSockets {
+  private readonly heard = new Map<WsLike, number>();
+  private timer?: ReturnType<typeof setInterval>;
+  constructor(private readonly ofPhone: (ws: WsLike) => boolean, private readonly limit: { page: number; phone: number }, private readonly givenUp: (ws: WsLike) => void) {}
+
+  hear(ws: WsLike): void { if (this.heard.has(ws)) this.heard.set(ws, performance.now()); }
+  add(ws: WsLike): void {
+    this.heard.set(ws, performance.now());
+    if (this.timer) return;
+    this.timer = setInterval(() => this.look(), Math.min(this.limit.page, this.limit.phone) / 4); // wait-reason: the next look at who is silent
+    this.timer.unref?.();
+  }
+  remove(ws: WsLike): void {
+    this.heard.delete(ws);
+    if (this.heard.size === 0) { clearInterval(this.timer); this.timer = undefined; }
+  }
+  private look(): void {
+    const now = performance.now();
+    for (const [ws, at] of [...this.heard]) {
+      const silent = now - at, phone = this.ofPhone(ws);
+      if (silent > (phone ? this.limit.phone : this.limit.page)) {
+        debug.log('acp.ws', 'silent', { phone, seconds: Math.round(silent / 1000) });
+        this.remove(ws);
+        this.givenUp(ws);
+        if (ws.terminate) ws.terminate(); else ws.close(1001, 'silent');
+      } else if (!phone && silent > this.limit.page / 3) {
+        try { ws.ping?.(); } catch { /* gone */ }
+      }
+    }
+  }
+}
 
 /** Bun throws messages away once too much waits on a socket. Here they wait instead, in order: chat answers, approval cards and
  *  stop notices are never dropped, and the sender never waits. A page that owes too much loses its connection, not a message. */
@@ -242,14 +299,16 @@ export function createWsBridge(opts: WsBridgeOpts): WsBridge {
       close() { ws.close(1000); },
       abort() { ws.close(1011); },
     });
-    const conn: AcpTransportConnection = {
+    const conn: AcpTransportConnection = state.conn = {
       readable,
       writable,
       peerId: `ws:${opts.hostname}:${opts.port}#${Math.random().toString(36).slice(2, 10)}`,
       audience: state.audience,
       localDesktop: state.localDesktop,
+      elsewhere: state.elsewhere === true,
       webClient: true,
       caughtUp: () => outbox.caughtUp(),
+      ...(state.hold?.phone ? { phone: state.hold.phone } : {}),
       async close() { ws.close(1000); },
     };
     Promise.resolve(opts.acpOnConnection!(conn)).catch(() => { /* swallow */ });
@@ -303,17 +362,21 @@ export function createWsBridge(opts: WsBridgeOpts): WsBridge {
           headers: { 'content-type': 'application/json' },
         });
       }
-      let authed = !opts.wsAuthVerifier;
+      let authed = !opts.wsAuthVerifier && !server.visitors;
+      if (!authed && !opts.wsAuthVerifier) return Response.json({ ok: false, reason: 'auth_failed' }, { status: 401 });
+      const hold: KeyHold = { device: requestDevice(req) };
       if (opts.wsAuthVerifier) {
         const offered = offeredAcpTokenFromUpgrade(req);
         if (offered !== undefined) {
-          const result = opts.wsAuthVerifier.verify({ kind: 'auth', token: offered });
+          const result = opts.wsAuthVerifier.verify({ kind: 'auth', token: offered }, hold.device);
           if (!result.ok) {
             return new Response(JSON.stringify(result), {
               status: 401,
               headers: { 'content-type': 'application/json' },
             });
           }
+          hold.until = result.until;
+          hold.phone = result.phone;
           authed = true;
         } else if (isSameOriginRequest(req, server.requestIP?.(req)?.address)) {
           // ⭐ HTTP 의 same-origin 면제(`meta-api.ts` decideAuth)와 «같은» 규칙 — 루프백 직결 ⊕ 프록시 표지 없음 ⊕
@@ -335,6 +398,8 @@ export function createWsBridge(opts: WsBridgeOpts): WsBridge {
         authed,
         audience,
         localDesktop,
+        elsewhere: !localDesktop && fromAnotherComputer(req, server.requestIP?.(req)?.address, opts.port),
+        hold,
       };
       // ⚠️ 실측(2026-09-01 · 격리 데몬 raw 101):
       //     요청  Sec-WebSocket-Protocol: bearer.<token>
@@ -351,7 +416,7 @@ export function createWsBridge(opts: WsBridgeOpts): WsBridge {
       if (!upgraded) return new Response('upgrade required', { status: 426 });
       return undefined;
     }
-    if (pathMatchesDevProxyWs(url.pathname)) {
+    if (pathMatchesDevProxyWs(url.pathname) && !server.visitors) {
       const upstreamHost = opts.devProxyUpstreamFn
         ? opts.devProxyUpstreamFn()
         : opts.devProxyUpstream;
@@ -421,8 +486,10 @@ export function createWsBridge(opts: WsBridgeOpts): WsBridge {
         //        그리고 오늘의 대안은 「/v1/acp 도 무인증」이며 그쪽이 «훨씬» 나쁘다.
         //      · 닫는 길: verify() 에 HELLO 봉투를 가르치거나 PWA 가 {kind:'auth'} 를 보내게 한 뒤
         //        이 줄을 `!opts.wsAuthVerifier` 로 되돌린다. 그때 이 주석도 같이 지운다.
-        authed: true,
+        authed: !server.visitors,
+        hold: { device: requestDevice(req) },
       };
+      if (server.visitors && !opts.wsAuthVerifier) return Response.json({ ok: false, reason: 'auth_failed' }, { status: 401 });
       const upgraded = server.upgrade(req, { data: { state: voiceState } });
       trace('[voice-ws-trace] upgrade-result', { upgraded });
       if (!upgraded) return new Response('upgrade required', { status: 426 });
@@ -431,14 +498,22 @@ export function createWsBridge(opts: WsBridgeOpts): WsBridge {
     return undefined;
   }
 
+  const silent = new SilentSockets((ws) => {
+    const state = states.get(ws);
+    return state !== undefined && state.kind !== 'dev-proxy' && state.authed && state.hold?.until !== undefined;
+  }, opts.silent ?? { page: silent_s * 1000, phone: phone_silent_s * 1000 }, (ws) => { const state = states.get(ws); if (state?.kind === 'acp') state.silent = true; });
+
   const websocket: WsHandlers = {
+    idleTimeout: 0,
+    pong(ws) { silent.hear(ws); },
     open(ws) {
+      silent.add(ws);
       const data = (ws as unknown as { data?: { state?: PerSocketState } }).data;
       const state: PerSocketState = data?.state ?? { kind: 'acp', authed: !opts.wsAuthVerifier, audience: 'unknown', localDesktop: false };
       states.set(ws, state);
       if (state.kind === 'voice') {
         trace('[voice-ws-trace] socket-open', { authed: state.authed });
-        void wireVoiceForSocket(ws, state);
+        if (state.authed) void wireVoiceForSocket(ws, state); // a visitor's session starts after his hello brought the key
         return;
       }
       if (state.kind === 'dev-proxy') {
@@ -452,11 +527,13 @@ export function createWsBridge(opts: WsBridgeOpts): WsBridge {
         );
         return;
       }
+      if (state.authed) holdWithKey(ws, state);
       if (state.authed && opts.acpOnConnection) {
         wireAcpForSocket(ws, state);
       }
     },
     message(ws, raw) {
+      silent.hear(ws);
       const state = states.get(ws);
       if (!state) return;
       if (state.kind === 'dev-proxy') {
@@ -474,7 +551,8 @@ export function createWsBridge(opts: WsBridgeOpts): WsBridge {
           if (!state.authed && opts.wsAuthVerifier) {
             try {
               const json = JSON.parse(new TextDecoder().decode(payload));
-              const result = opts.wsAuthVerifier.verify(json);
+              // The hello of the web and the phone carries only `{token}`.
+              const result = opts.wsAuthVerifier.verify({ ...json, kind: 'auth' }, state.hold?.device);
               if (!result.ok) {
                 try {
                   ws.send(encodeVoiceFrame(
@@ -486,6 +564,9 @@ export function createWsBridge(opts: WsBridgeOpts): WsBridge {
                 return;
               }
               state.authed = true;
+              state.hold = { ...state.hold, until: result.until, phone: result.phone };
+              holdWithKey(ws, state);
+              void wireVoiceForSocket(ws, state);
             } catch {
               ws.close(1008, 'malformed hello');
               return;
@@ -522,13 +603,15 @@ export function createWsBridge(opts: WsBridgeOpts): WsBridge {
           ws.close(1008, 'malformed_handshake');
           return;
         }
-        const result = opts.wsAuthVerifier!.verify(handshake);
+        const result = opts.wsAuthVerifier!.verify(handshake, state.hold?.device);
         if (!result.ok) {
           ws.send(JSON.stringify(result));
           ws.close(1008, 'auth_failed');
           return;
         }
         state.authed = true;
+        state.hold = { ...state.hold, until: result.until, phone: result.phone };
+        holdWithKey(ws, state);
         ws.send(JSON.stringify({ ok: true }));
         if (opts.acpOnConnection) wireAcpForSocket(ws, state);
         return;
@@ -541,9 +624,14 @@ export function createWsBridge(opts: WsBridgeOpts): WsBridge {
       if (state?.kind === 'acp') state.outbox?.drain();
     },
     close(ws, code, reason) {
+      silent.remove(ws);
       const state = states.get(ws);
       if (!state) return;
-      if (state.kind === 'acp') state.outbox?.end();
+      if (state.kind !== 'dev-proxy') state.hold?.stop?.();
+      if (state.kind === 'acp') {
+        state.outbox?.end();
+        if (state.conn) state.conn.ended = { code, ...(state.silent ? { silent: true } : {}) };
+      }
       if (state.kind === 'dev-proxy') {
         closeDevProxyUpstream(state);
         return;

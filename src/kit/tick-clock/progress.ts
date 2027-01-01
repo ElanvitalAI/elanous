@@ -23,19 +23,27 @@ export function writeTickRecord(file: string, row: unknown, writer = 'main', bef
   renameSync(tmp, file);
 }
 
+/** FULL-ROUND-IS-WATCHED: a round that was cut also writes its report, so its `at` is not the end of a full round. The cut report carries this time
+ *  instead: the end of the last full round, or the start of the cut one when no full round is known. */
+export function lastFullRoundAt(report: string, startedAt: number): string {
+  const last = readTickRecord<{ at?: string; fullAt?: string }>(report);
+  return last?.fullAt ?? last?.at ?? new Date(startedAt).toISOString();
+}
+
 export function trackTick(home: string, startedAt: number, intervalMs: number, clock: () => number) {
   const file = join(home, 'tick-progress.json');
   const report = join(home, 'last-tick.json');
   const old = readTickRecord<TickProgress>(file);
   const last = readTickRecord<{ at: string; watchdogStartedAt?: number }>(report);
-  let prevKilled: { phase: string; sub?: unknown; sec: number } | undefined;
+  let prevKilled: { phase: string; sub?: unknown; sec: number; collectedAt?: string } | undefined;
+  const collectedAt = old?.observations?.collectedAt;
   if (old && Number.isSafeInteger(old.pid) && old.pid > 0 && typeof old.phase === 'string' && Number.isFinite(old.enteredAt)) {
     try { process.kill(old.pid, 0); }
     catch (err) {
       const lastAt = Date.parse(last?.at ?? '');
       if ((err as NodeJS.ErrnoException).code === 'ESRCH' &&
           (!Number.isFinite(lastAt) || old.enteredAt >= lastAt || last?.watchdogStartedAt === old.startedAt)) {
-        prevKilled = { phase: old.phase, sub: old.sub, sec: Math.max(0, ((last?.watchdogStartedAt === old.startedAt ? lastAt : clock()) - old.enteredAt) / 1000) };
+        prevKilled = { phase: old.phase, sub: old.sub, sec: Math.max(0, ((last?.watchdogStartedAt === old.startedAt ? lastAt : clock()) - old.enteredAt) / 1000), ...(typeof collectedAt === 'string' ? { collectedAt } : {}) };
       }
     }
   }

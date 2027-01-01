@@ -6,7 +6,6 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { closeFailure, failures, submitFailure } from '../kit/failure-inbox/index.js';
 import type { ReadyExit, ReadyResult, StopCode } from '../kit/spot-ready/index.js';
 import { writeJsonAtomic } from '../kit/homeostasis/ledger.js';
 
@@ -42,6 +41,8 @@ export function stuckKinds(rows: readonly Preparation[]): Stuck[] {
 const refOf = (s: Pick<Stuck, 'kind' | 'step' | 'code'>) => `spot-prepare:${s.kind}:${s.step}:${s.code}`;
 /** Same fault, same goal, however often it is met. Times, hosts and the words of the machine are evidence. */
 export async function askForRepairs(dir: string, root: string, now: number): Promise<{ asked: string[]; answered: string[] }> {
+  // The failure inbox is needed only when the preparation round asks for repairs.
+  const { closeFailure, failures, submitFailure } = await import('../kit/failure-inbox/index.js');
   const rows = preparations(dir), stuck = stuckKinds(rows), open = failures(root).filter(f => f.closed === undefined && f.ref?.startsWith('spot-prepare:'));
   const asked: string[] = [], answered: string[] = [];
   for (const s of stuck) {

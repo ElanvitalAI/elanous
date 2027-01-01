@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RAIL-INSTALL-REMOVES-OLD-COPIES": { "expect": "green", "greenSince": "2026-12-26", "reason": "Release install prunes only unused old versions" }
+  }
+}

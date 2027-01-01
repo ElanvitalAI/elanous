@@ -2350,7 +2350,8 @@ test('TA-REJUDGE-ON-HEAD — tasks regate-run runs the host regate without merge
 
 test('TA-LAND-AFTER-REVIEW phase ① — actual regate-run completion logs a shadow decision and executes zero live moves', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'tasks-cli-regate-shadow-'));
-  mkdirSync(join(dir, 'apps/pwa/node_modules'), { recursive: true });
+  mkdirSync(join(dir, 'apps/pwa/node_modules/next'), { recursive: true });
+  writeFileSync(join(dir, 'apps/pwa/node_modules/next/package.json'), '{}');
   const statePath = join(dir, 'task-agent-actions.json');
   const head = 'b'.repeat(40);
   const outPath = join(dir, 'regate-results', 'ta-x-30-bbbbbbbbbbbb.json');
@@ -2459,7 +2460,8 @@ test('tasks rejudge --all requests at most one review across remote cards in one
   const root = mkdtempSync(join(tmpdir(), 'tasks-cli-review-tick-'));
   const statePath = join(root, 'task-agent-actions.json');
   const head = 'a'.repeat(40);
-  const cards: TaskCard[] = [30, 31].map((pr) => ({ id: `ta-review-${pr}`, text: 'review', createdAt: new Date().toISOString(),
+  const createdAt = new Date().toISOString(); // one time for both: a millisecond between them turned the order round (#65766)
+  const cards: TaskCard[] = [30, 31].map((pr) => ({ id: `ta-review-${pr}`, text: 'review', createdAt,
     status: 'launched', taLand: true, runId: `run-${pr}`, runChildId: `child-${pr}`,
     parentHost: { host: 'msb1' }, pr: { number: pr, url: `https://github.com/o/r/pull/${pr}` }, history: [] }));
   writeTaskCards(statePath, cards);

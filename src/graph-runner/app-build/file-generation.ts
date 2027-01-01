@@ -3,6 +3,11 @@ import { debug } from '../../debug/log.js';
 import { APP_BUILD_MAX_FILES, APP_BUILD_MAX_REPAIRS, parsePlanningStage } from './contracts.js';
 import { checkArchitectureDocument } from './architecture-check.js';
 import { renderArchitectureDocument } from './architecture-render.js';
+import { safeText } from '../../app-run/redact.js';
+import { extractMermaidBlocks } from './mermaid-parse.js';
+import { diagramTemplateFiles } from '../../app-build-docs/templates.js';
+import { planDocuments } from '../../app-build-docs/write-set.js';
+import { DISCLOSURE_FILE, personalDataDisclosure, personalDataLink, personalDataNav, personalFieldDocumentation, type DutyLang } from '../../app-rules/data-duties.js';
 
 type PlanFile = { path: string; purpose: string; role: string; dependsOn: string[] };
 type Architecture = { markdown: string; sections: Record<string, string> };
@@ -11,8 +16,8 @@ type File = { path: string; content: string; sha256: string };
 type Receipt = { path: string; attempt: number; status: 'provided' | 'generated' | 'reused' | 'rejected'; sha256?: string; reason?: string };
 type Resume = { planDigest: string; files: File[] };
 type Input = {
-  assumptions: Assumption[]; architecture: Architecture; plan: PlanFile[]; seedRequested: boolean;
-  maxFiles?: number; maxRepairAttempts?: number;
+  assumptions: Assumption[]; architecture: Architecture; plan: PlanFile[]; seedRequested: boolean; personalData?: boolean; frontendRoot?: string; lang?: DutyLang;
+  maxFiles?: number; maxRepairAttempts?: number; knownValues?: readonly string[];
   budget?: { maxContextBytes?: number; maxTotalBytes?: number };
   resume?: Resume; signal?: AbortSignal;
 };
@@ -28,8 +33,11 @@ const digest = (value: string): string => createHash('sha256').update(value).dig
 
 /** Reject representative non-source replies equally for generated and resumed files.
  * This lexical check is not a syntax, test or whole-language correctness proof. */
-function validSourceContent(content: unknown): content is string {
+function validSourceContent(content: unknown, path: string): content is string {
   if (typeof content !== 'string' || !content.trim() || content.includes('\0')) return false;
+  if (path.endsWith('.json')) {
+    try { JSON.parse(content); return true; } catch { return false; }
+  }
   const visible = content.replace(/\/\*[\s\S]*?\*\//gu, '').replace(/<!--[\s\S]*?-->/gu, '')
     .replace(/^[ \t]*(?:\/\/|#|--)[^\r\n]*$/gmu, '').trim();
   if (!visible) return false;
@@ -84,6 +92,7 @@ export async function generatePlannedFiles(input: Input, deps: Deps): Promise<Re
     .some(([value, cap]) => !Number.isSafeInteger(value) || value! < 0 || value! > cap!) || !maxFiles || !maxContext || !maxBytes) return fail('INVALID_BUDGET');
   let assumptions: Assumption[];
   let architecture: Architecture;
+  let personalPage = false;
   let plan: PlanFile[];
   try {
     const a = parsePlanningStage('assumptions', { assumptions: input.assumptions }) as { assumptions: Assumption[] };
@@ -93,8 +102,20 @@ export async function generatePlannedFiles(input: Input, deps: Deps): Promise<Re
     assumptions = a.assumptions.map(item => ({ statement: item.statement, source: item.source }));
     architecture = { markdown: d.markdown, sections: { ...d.sections } };
     plan = p.plan.map(item => ({ path: item.path, purpose: item.purpose, role: item.role, dependsOn: [...item.dependsOn] }));
-    if (plan.length > maxFiles || !checkArchitectureDocument({ ...architecture, files: plan.map(file => file.path) }).ok) return fail('INVALID_PLAN');
-    const context = JSON.stringify({ assumptions, architecture, plan, seedRequested });
+    const architectureCheck = checkArchitectureDocument({ ...architecture, files: plan.map(file => file.path) });
+    if (plan.length > maxFiles || !architectureCheck.ok) {
+      return fail('INVALID_PLAN:' + JSON.stringify({ plan, architecture, issues: architectureCheck.issues }));
+    }
+    architecture = {
+      markdown: safeText(architecture.markdown, input.knownValues),
+      sections: Object.fromEntries(Object.entries(architecture.sections).map(([key, value]) => [key, safeText(value, input.knownValues)])),
+    };
+    // A missing table of fields is no refusal (A-PERSONAL-ANSWER-BUILDS-LIKE-ANY-APP): the app is built without the page, and the person is told.
+    personalPage = !!input.personalData && input.frontendRoot !== undefined && personalFieldDocumentation(architecture.markdown) !== null;
+    if (input.personalData && input.frontendRoot !== undefined && (!/^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/u.test(input.frontendRoot)
+      || !plan.some(file => file.path === input.frontendRoot + '/index.html' && file.role === 'frontend'))) return fail('PERSONAL_FRONTEND_INVALID');
+    const context = JSON.stringify({ assumptions, architecture, plan, seedRequested,
+      ...(input.personalData ? { personalData: true, ...(input.frontendRoot ? { frontendRoot: input.frontendRoot } : {}), ...(input.lang && input.lang !== 'en' ? { lang: input.lang } : {}) } : {}) });
     if (bytes(context) > maxContext) return fail('CONTEXT_BUDGET');
     planDigest = digest(context);
   } catch { return fail('INVALID_PLAN'); }
@@ -103,6 +124,7 @@ export async function generatePlannedFiles(input: Input, deps: Deps): Promise<Re
     debug.log('app-build.files', receipt.status, { ...receipt, planDigest, completed: files.length, total: plan.length });
   };
   let totalBytes = 0;
+  const hasKnownValue = (content: string): boolean => (input.knownValues ?? []).some(value => value.length > 0 && content.includes(value));
   const accept = (file: File): void => { files.push(file); totalBytes += bytes(file.path) + bytes(file.content); };
   if (input.resume) {
     const resume = input.resume;
@@ -119,7 +141,8 @@ export async function generatePlannedFiles(input: Input, deps: Deps): Promise<Re
     const checked: File[] = [];
     let size = 0;
     for (const [index, file] of checkpointFiles.entries()) {
-      if (!file || file.path !== plan[index]?.path || !validSourceContent(file.content) || file.sha256 !== digest(file.content)
+      if (!file || file.path !== plan[index]?.path || !validSourceContent(file.content, file.path) || hasKnownValue(file.content) || file.sha256 !== digest(file.content)
+        || (personalPage && file.path === input.frontendRoot + '/index.html' && !file.content.includes(personalDataLink(input.lang)))
         || (file.path === 'ARCHITECTURE.md' && file.content !== architecture.markdown)) return fail('INVALID_RESUME');
       size += bytes(file.path) + bytes(file.content);
       if (size > maxBytes) return fail('INVALID_RESUME');
@@ -178,9 +201,16 @@ export async function generatePlannedFiles(input: Input, deps: Deps): Promise<Re
         if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('response');
         const file = value as Record<string, unknown>;
         if (Object.keys(file).sort().join(',') !== 'content,path' || file.path !== item.path
-          || !validSourceContent(file.content)) throw new Error('response');
-        if (bytes(item.path) + bytes(file.content) > maxBytes) return rejected('ARTIFACT_BUDGET', attempt);
-        const generated = { path: item.path, content: file.content, sha256: digest(file.content) };
+          || !validSourceContent(file.content, item.path) || hasKnownValue(file.content)) throw new Error('response');
+        let content = file.content as string;
+        if (personalPage && item.path === input.frontendRoot + '/index.html') {
+          const anchor = personalDataLink(input.lang);
+          const body = /<body(?:\s[^>]*)?>/iu.exec(content);
+          if (!body || /<base(?:\s|>)/iu.test(content)) throw new Error('response');
+          if (!content.includes(anchor)) content = content.slice(0, body.index + body[0].length) + `\n${personalDataNav(input.lang)}\n` + content.slice(body.index + body[0].length);
+        }
+        if (bytes(item.path) + bytes(content) > maxBytes) return rejected('ARTIFACT_BUDGET', attempt);
+        const generated = { path: item.path, content, sha256: digest(content) };
         events.push({ path: item.path, attempt, status: 'generated', sha256: generated.sha256 });
         return { ok: true, file: generated, receipts: events };
       } catch { lastError = 'FILE_OUTPUT_INVALID'; emit({ path: item.path, attempt, status: 'rejected', reason: lastError }); }
@@ -233,6 +263,47 @@ export async function generatePlannedFiles(input: Input, deps: Deps): Promise<Re
     if (totalBytes + bytes(html.path) + bytes(html.content) > maxBytes) return fail('ARTIFACT_BUDGET', html.path);
     accept(html);
     for (const receipt of pendingReceipts.get(html.path) ?? []) emit(receipt);
+  }
+  // A single explicitly declared, unconnected context node is unambiguous. Do
+  // not guess a graph for richer diagrams; that requires structured planning.
+  let context: ReturnType<typeof extractMermaidBlocks> = [];
+  try { context = extractMermaidBlocks(architecture.markdown).filter(block => /^(?:graph|flowchart)$/iu.test(block.kind)); }
+  catch { /* Unsupported fences cannot safely establish a graph. */ }
+  const single = context.length === 1 ? /^(?:graph|flowchart)\s+(?:TB|TD|BT|RL|LR)\s*\n\s*([A-Za-z][A-Za-z0-9_-]*)\["([^"\n]+)"\]\s*$/u.exec(context[0]!.code.trim()) : null;
+  const graphPath = 'docs/architecture.json';
+  if (single && !files.some(file => file.path === graphPath || file.path === 'docs' || file.path.startsWith(graphPath + '/'))) {
+    const content = JSON.stringify({ nodes: [{ id: 'SVC-' + single[1], name: single[2], runs: 'native' }], edges: [],
+      ladder: { step: 'native', reason: 'A standalone page runs on this computer.' } }, null, 2) + '\n';
+    if (totalBytes + bytes(graphPath) + bytes(content) > maxBytes) return fail('ARTIFACT_BUDGET', graphPath);
+    const graph = { path: graphPath, content, sha256: digest(content) };
+    accept(graph);
+    emit({ path: graphPath, attempt: 0, status: 'provided', sha256: graph.sha256 });
+  }
+  if (input.personalData) {
+    const path = 'docs/05-data.md';
+    const content = planDocuments({ ask: '', assumptions, markdown: architecture.markdown })['05-data.md']!;
+    if (files.some(file => file.path === path || file.path === 'docs' || file.path.startsWith(path + '/'))) return fail('PERSONAL_DOCUMENT_PATH_CONFLICT', path);
+    if (totalBytes + bytes(path) + bytes(content) > maxBytes) return fail('ARTIFACT_BUDGET', path);
+    const file = { path, content, sha256: digest(content) };
+    accept(file);
+    emit({ path, attempt: 0, status: 'provided', sha256: file.sha256 });
+    if (personalPage) {
+      const disclosurePath = `${input.frontendRoot}/${DISCLOSURE_FILE}`;
+      if (files.some(item => item.path === disclosurePath || disclosurePath.startsWith(item.path + '/') || item.path.startsWith(disclosurePath + '/'))) return fail('PERSONAL_DISCLOSURE_PATH_CONFLICT', disclosurePath);
+      const disclosure = personalDataDisclosure(personalFieldDocumentation(architecture.markdown)!, input.lang);
+      if (totalBytes + bytes(disclosurePath) + bytes(disclosure) > maxBytes) return fail('ARTIFACT_BUDGET', disclosurePath);
+      const disclosureFile = { path: disclosurePath, content: disclosure, sha256: digest(disclosure) };
+      accept(disclosureFile);
+      emit({ path: disclosurePath, attempt: 0, status: 'provided', sha256: disclosureFile.sha256 });
+    }
+  }
+  // Templates are derived documents, not model-authored plan files. Never replace a planned file.
+  for (const template of diagramTemplateFiles(architecture.markdown)) {
+    if (files.some(file => file.path === template.path || file.path === 'docs' || template.path.startsWith(file.path + '/') || file.path.startsWith(template.path + '/'))) continue;
+    if (totalBytes + bytes(template.path) + bytes(template.content) > maxBytes) return fail('ARTIFACT_BUDGET', template.path);
+    const file = { ...template, sha256: digest(template.content) };
+    accept(file);
+    emit({ path: file.path, attempt: 0, status: 'provided', sha256: file.sha256 });
   }
   return { ok: true, files, receipts, resume: { planDigest: planDigest!, files: planned.map(file => ({ ...file })) }, buildComplete: false };
 }

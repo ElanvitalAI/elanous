@@ -1,6 +1,8 @@
 import { strict as assert } from 'node:assert';
 import { join } from 'node:path';
-import { readFileSync, unlinkSync } from 'node:fs';
+import { readFileSync, rmSync, unlinkSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { routeRequest } from '../../../nexus/api/http-server.js';
 import { saveAttachmentBlob, resolveAttachmentPath } from '../../../boot/attachment-store.js';
 import { observeDeletedPicture } from '../../../../apps/pwa/src/lib/attachment-picture-sim.js';
 import { SessionStore } from '../../../session/session-store.js';
@@ -18,6 +20,31 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const saved = await saveAttachmentBlob({ blob: new Blob(['picture bytes'], { type: 'image/png' }), filename: 'photo.png', baseDir: dir });
     assert.equal(saved.ok, true);
     if (!saved.ok) throw new Error('attachment save failed');
+    // The handler resolves the production attachment directory, not the isolated
+    // directory used by the older persistence checks. Exercise it with its own input.
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a9sAAAAASUVORK5CYII=', 'base64');
+    const routed = await saveAttachmentBlob({ blob: new Blob([png], { type: 'image/png' }), filename: 'route-photo.png' });
+    assert.equal(routed.ok, true);
+    if (!routed.ok) throw new Error('route attachment save failed');
+    try {
+      const token = 'scene-attachment-token';
+      const get = async () => {
+        const req = new Request(`http://127.0.0.1/v1/attachments/${routed.entry.id}`, { headers: { authorization: `Bearer ${token}` } });
+        const response = await routeRequest(req, { metaApi: { bearerToken: token } } as never, {} as never, null, { get: () => undefined } as never);
+        assert.ok(response, 'attachment route returns a response');
+        return response;
+      };
+      const present = await get();
+      assert.equal(present.status, 200, `attachment route: expected 200 before deletion, observed ${present.status}`);
+      assert.equal(present.headers.get('content-type'), 'image/png', 'attachment route serves a PNG');
+      assert.deepEqual(Buffer.from(await present.arrayBuffer()), png, 'attachment route returns the saved bytes');
+      unlinkSync(routed.entry.path);
+      const missing = await get();
+      assert.equal(missing.status, 404, 'attachment route reports deletion');
+      assert.deepEqual(await missing.json(), { error: 'not_found' }, 'attachment route identifies the missing file');
+    } finally {
+      rmSync(dirname(routed.entry.path), { recursive: true, force: true });
+    }
     const store = new SessionStore(join(ctx.universeRoot, 'sessions'));
     const history = new DaemonSessionHistory();
     const off = wireDaemonHistoryToStore(history, store);

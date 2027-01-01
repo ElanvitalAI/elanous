@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-98F7731B2FC7D707F353-5120-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29 FAIL-STRUCT-98F7731B2FC7D707F353-5120",
+      "reason": "The real review body records actionable placement refusal and the supervisor suppresses same-host retries."
+    }
+  }
+}

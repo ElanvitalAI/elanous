@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: LIVE-EYES-TO-SKYDIVE
+    module: src/ux-sim/sim-world/desktop/live-eyes-to-skydive.ts

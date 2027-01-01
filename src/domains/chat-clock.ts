@@ -49,16 +49,16 @@ export function chatAutomationTitle(automationId: string): string | null {
   } catch { return null; }
 }
 
-export function setChatClockJob(db: Database, job: Omit<ChatClockJob, 'id' | 'since' | 'last_due' | 'organ'> & { automationId: string; organ?: boolean }, now = new Date()): string {
+export function setChatClockJob(db: Database, job: Omit<ChatClockJob, 'id' | 'since' | 'last_due' | 'organ'> & { automationId: string; organ?: boolean; /** The card it was set on: a changed time gives another id, and the card finds it again from any device. */ card?: string }, now = new Date()): string {
   const id = `chat-${job.automationId}`;
   const at = now.toISOString();
   db.transaction(() => {
     table(db);
     roomForOne(db, id);
     db.run(`INSERT INTO schedule_registry (id, name, source, cron, command, category, domain, enabled, last_seen, managed_by, raw, run_via)
-      VALUES (?, ?, 'chat', ?, ?, 'report', 'chat', 1, ?, 'chat', NULL, ?)
-      ON CONFLICT(id) DO UPDATE SET name = excluded.name, cron = excluded.cron, enabled = 1, disabled_reason = NULL, last_seen = excluded.last_seen`,
-    [id, job.title, job.rule, `workflow run chat-schedule-${job.automationId}`, at, CHAT_CLOCK]);
+      VALUES (?, ?, 'chat', ?, ?, 'report', 'chat', 1, ?, 'chat', ?, ?)
+      ON CONFLICT(id) DO UPDATE SET name = excluded.name, cron = excluded.cron, enabled = 1, disabled_reason = NULL, last_seen = excluded.last_seen, raw = COALESCE(excluded.raw, schedule_registry.raw)`,
+    [id, job.title, job.rule, `workflow run chat-schedule-${job.automationId}`, at, job.card ? `card ${job.card}` : null, CHAT_CLOCK]);
     db.run(`INSERT INTO chat_clock (id, title, prompt, rule, timezone, session_id, organ, since) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET title = excluded.title, prompt = excluded.prompt, rule = excluded.rule, timezone = excluded.timezone,
         session_id = COALESCE(excluded.session_id, chat_clock.session_id), organ = excluded.organ, since = excluded.since`,
@@ -170,6 +170,8 @@ export interface ChatClockDeps {
   policy?: ChatClockPolicy; openDb?: () => Database; /** Leaves a line in the conversation: a run that failed says so there, once. */ note?: (sessionId: string, text: string) => void; now?: () => Date;
   watch?: (job: ChatClockJob, due: string) => Promise<void>;
   secretary?: (job: ChatClockJob, due: string) => Promise<void>;
+  /** ONE-DOOR-FOR-NOTICES: a run of this conversation ended. */
+  notice?: (sessionId: string, title: string, failed: boolean) => void;
 }
 
 /** What the conversation says when a run failed: why, and when it is tried again. It is not tried before that. */
@@ -279,6 +281,7 @@ export class ChatClock {
     if (error && error !== 'cancelled' && sessionId) {
       try { this.deps.note?.(sessionId, failedText(d.job, kind, this.now())); } catch (cause) { debug.log('chat.clock', 'note-failed', { id: d.job.id, error: redactSecretText(String(cause)) }, { level: 'error' }); }
     }
+    if (error !== 'cancelled' && sessionId) this.deps.notice?.(sessionId, d.job.title, error !== null);
     debug.log('chat.clock', error ? 'run-failed' : 'run-done', { id: d.job.id, due: d.due, ...(error ? { error } : {}) }, ...(error ? [{ level: 'error' as const }] : []));
   }
 }

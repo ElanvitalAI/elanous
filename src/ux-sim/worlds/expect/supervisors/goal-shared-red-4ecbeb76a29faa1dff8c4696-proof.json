@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-4ECBEB76A29FAA1DFF8C4696-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The database scene typechecks with the required PWA environment and retains its behavior without changing unrelated work."
+    }
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/ELAN-ASK-RUN-B5BA0F4E-7A2F-43BA-BF5A-627D45826BCB-2-C1": {
+      "expect": "green",
+      "reason": "C1/C2: the watch receives and renders the phone's four actions, guards each tap to one run, and explicitly says when the phone is away; E1/U1 pin the existing phone link and shipped watch entry.",
+      "greenSince": "2026-12-30 SCENE-WRITE-ELAN-ASK-RUN-B5BA0F4E-7A2F-43BA-BF5A-627D45826BCB-2-C1",
+      "productFiles": [
+        "apps/ios/ElanousiOS/WatchShared/WatchLink.swift",
+        "apps/ios/ElanousiOS/ElanousiOS/Watch/WatchBridge.swift",
+        "apps/ios/ElanousiOS/ElanousWatch/WatchModel.swift",
+        "apps/ios/ElanousiOS/ElanousWatch/ElanousWatchApp.swift"
+      ]
+    }
+  }
+}

@@ -22,7 +22,7 @@ import { useUnsavedEdit } from '@/lib/unsaved-edit';
 import { emptySession } from '../editor/weave-play-model';
 import { afterFreezeApplied, applyV2Draft, canSaveDraft, checkV2Draft, createLayoutSaver, importDroppedFile, listV2, openChatDraft, openV2, plainV2Issue, saveRefusal, saveV2Layout, v2GraphIdOf, type V2Session } from './graph-v2-session';
 import { workflowBrand, workflowText } from '../../../../../src/ui/workflow-brand';
-import { useKorean } from '@/lib/screen-words';
+import { useKorean, useWords } from '@/lib/screen-words';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   GitBranch,
@@ -100,9 +100,9 @@ function useMedia(query: string): boolean {
 }
 
 const SOURCE_LABEL: Record<WorkflowSummary['source'], string> = {
-  project: 'Project',
-  global: 'Global',
-  builtin: 'Built-in',
+  project: 'In this project',
+  global: 'For every project',
+  builtin: 'Came with Elanous',
 };
 
 export function WorkflowsPanel({ palette, GraphComponent, weaveDraftId }: {
@@ -123,18 +123,20 @@ export function WorkflowsPanel({ palette, GraphComponent, weaveDraftId }: {
 }
 
 function WorkflowsUnconfigured() {
+  const locale = useKorean() ? 'ko' : 'en';
+  const t = useWords();
   return (
     <div className="flex h-full flex-col items-center justify-center gap-3 px-6 py-10 text-center">
       <GitBranch className="h-8 w-8 text-text-tertiary" />
-      <h2 className="text-base font-semibold">{workflowBrand()}</h2>
+      <h2 className="text-base font-semibold">{workflowBrand(locale)}</h2>
       <p className="max-w-md text-sm text-text-tertiary">
-        {workflowText('workflow.unconfigured')}
+        {workflowText('workflow.unconfigured', locale)}
       </p>
       <a
         href="/app/settings/"
         className="rounded-md border border-border px-3 py-1 text-sm text-text-primary hover:bg-surface-elevated"
       >
-        Settings
+        {t('Settings')}
       </a>
     </div>
   );
@@ -149,6 +151,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
   const operator = useOperator();
   const nexusClientForCredentials = useNexusClient();
   const locale = useKorean() ? 'ko' : 'en';
+  const t = useWords();
   const list = useWorkflows();
   const [selectedName, setSelectedName] = useState<string | null>(null);
   const isPhone = useMedia(PHONE_QUERY);
@@ -164,12 +167,14 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
     setScreenPlaying(true);
     try {
       const defaults = emptySession(id);
-      const result = await playWeave(nexusClientForCredentials, id, { yaml: draftYaml, weaveDraftId, universe: 'sim', edges: { count: defaults.edgeCount, seed: defaults.edgeSeed } });
+      const result = await playWeave(nexusClientForCredentials, id, { yaml: draftYaml, weaveDraftId, universe: 'sim', edges: { count: 5, seed: defaults.edgeSeed } });
       setScreenPlay(result.ok ? (result.edges?.repairs?.find(row => row.suggestion.includes(' · Step '))?.suggestion ?? `Play: ${result.play.status}`) : result.error);
     } finally { setScreenPlaying(false); }
   };
   const [draftForName, setDraftForName] = useState<string | null>(null);
   const [args, setArgs] = useState<string>('');
+  const [manualValues, setManualValues] = useState<Record<string, string>>({});
+  const [manualError, setManualError] = useState<string | null>(null);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [creatingNew, setCreatingNew] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -358,6 +363,11 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
     () => (draftYaml.trim() ? safeParseWorkflowYaml(draftYaml) : null),
     [draftYaml],
   );
+  const manualFields = useMemo(() => {
+    const node = parsedForGraph?.nodes.find((item) => item.manualTrigger && typeof item.manualTrigger === 'object');
+    const trigger = node?.manualTrigger as { fields?: Record<string, { label: string; required: boolean }> } | undefined;
+    return trigger?.fields && typeof trigger.fields === 'object' ? Object.entries(trigger.fields).filter(([, field]) => field && typeof field.label === 'string' && typeof field.required === 'boolean') : [];
+  }, [parsedForGraph]);
   const hasChatTrigger = !!parsedForGraph?.nodes.some((node) =>
     node.chatTrigger !== null && typeof node.chatTrigger === 'object' && !Array.isArray(node.chatTrigger),
   );
@@ -372,6 +382,8 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
   }, [parsedForGraph]);
 
   const handleSelect = (name: string) => {
+    setManualValues({});
+    setManualError(null);
     setShowHistory(false);
     setShowPublish(false);
     setPreviewWorkflow(null);
@@ -385,6 +397,8 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
   };
 
   const handleNew = (yaml: string, suggestedName?: string) => {
+    setManualValues({});
+    setManualError(null);
     setShowHistory(false);
     setShowPublish(false);
     setPreviewWorkflow(null);
@@ -496,7 +510,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
       const session = await openV2(nexusClientForCredentials, id);
       if (!session) { refreshStoredV2(); return; }
       if (onlyIfDraft !== undefined && draftRef.current !== onlyIfDraft) {
-        setSaveError('정본이 새 판으로 바뀌었습니다 — 그사이 편집한 초안은 그대로 두었습니다. 목록에서 다시 열면 새 판입니다.');
+        setSaveError(t('The saved graph has a new version. Your draft is kept as it is. Open the graph from the list to see the new version.'));
         return;
       }
       setSelectedName(null);
@@ -571,8 +585,12 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
 
   const handleRun = async () => {
     if (!selectedName) return;
+    const missing = manualFields.filter(([name, field]) => field.required && !manualValues[name]?.trim());
+    if (missing.length) { setManualError(`Please provide: ${missing.map(([, field]) => field.label).join(', ')}`); return; }
+    setManualError(null);
+    const runArgs = manualFields.length ? JSON.stringify(Object.fromEntries(manualFields.map(([name]) => [name, manualValues[name] ?? '']))) : args;
     try {
-      const result = await startRun.mutateAsync({ name: selectedName, args });
+      const result = await startRun.mutateAsync({ name: selectedName, args: runArgs });
       setActiveRunId(result.runId);
     } catch {
       // surfaces in badge
@@ -676,9 +694,9 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
       <header className="flex items-center justify-between border-b border-border px-4 py-3">
         <div className="flex items-center gap-2">
           <GitBranch className="h-4 w-4 text-text-tertiary" />
-          <h1 className="text-sm font-semibold">{workflowBrand()}</h1>
+          <h1 className="text-sm font-semibold">{workflowBrand(locale)}</h1>
           <span className="text-xs text-text-tertiary">
-            {list.data?.workflows.length ?? 0} declared
+            {t('{count} in the list', { count: list.data?.workflows.length ?? 0 })}
           </span>
         </div>
         <div className="flex items-center gap-2">
@@ -687,7 +705,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
               <button
                 type="button"
                 onClick={layout.toggleLeft}
-                title={layout.leftCollapsed ? 'Show workflow list' : 'Collapse workflow list'}
+                title={layout.leftCollapsed ? t('Show the list') : t('Hide the list')}
                 className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] text-text-tertiary hover:bg-surface-elevated"
               >
                 {layout.leftCollapsed ? <PanelLeftOpen className="h-3 w-3" /> : <PanelLeftClose className="h-3 w-3" />}
@@ -695,7 +713,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
               <button
                 type="button"
                 onClick={layout.toggleCanvasOnly}
-                title={layout.canvasOnly ? 'Exit canvas-only (Cmd+\\)' : 'Canvas-only mode (Cmd+\\)'}
+                title={layout.canvasOnly ? t('Show everything again (⌘\\)') : t('Only the canvas (⌘\\)')}
                 className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors ${
                   layout.canvasOnly
                     ? 'border-accent/50 bg-accent/15 text-accent'
@@ -707,7 +725,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
               <button
                 type="button"
                 onClick={layout.toggleRight}
-                title={layout.rightCollapsed ? 'Show run panel' : 'Collapse run panel'}
+                title={layout.rightCollapsed ? t('Show the run panel') : t('Hide the run panel')}
                 className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] text-text-tertiary hover:bg-surface-elevated"
               >
                 {layout.rightCollapsed ? <PanelRightOpen className="h-3 w-3" /> : <PanelRightClose className="h-3 w-3" />}
@@ -720,8 +738,8 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
               onClick={handleBellClick}
               title={
                 activeApproval && approvalDismissed.has(activeApproval.runId)
-                  ? 'Re-open approval modal for this run'
-                  : `${pendingCount} run(s) waiting on approval — click to view`
+                  ? t('Open the question again')
+                  : t('Runs waiting for your answer: {count}', { count: pendingCount })
               }
               className="relative flex items-center gap-1 rounded-md border border-warning/40 bg-warning/10 px-2 py-1 text-[11px] text-warning hover:bg-warning/20"
             >
@@ -740,12 +758,12 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
             }`}
           >
             <History className="h-3 w-3" />
-            {showRunsList ? 'Editor' : 'All runs'}
+            {showRunsList ? t('Editor') : t('All runs')}
           </button>
           <button
             type="button"
             onClick={() => setShowNLPrompt((v) => !v)}
-            title={showNLPrompt ? 'Hide AI prompt' : 'Describe a workflow in plain text'}
+            title={showNLPrompt ? t('Hide the AI box') : t('Say in words what it should do')}
             className={`flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors ${
               showNLPrompt
                 ? 'border-accent/50 bg-accent/15 text-accent'
@@ -760,14 +778,14 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
             onClick={() => setShowCreateModal(true)}
             className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground hover:bg-accent-hover transition-colors"
           >
-            + New
+            {t('+ New')}
           </button>
         </div>
       </header>
 
       {isPhone && (
-        <nav aria-label="편집기 칸" role="tablist" className="flex border-b border-border">
-          {([['list', '목록'], ['canvas', 'Graph'], ['run', '실행']] as const).map(([pane, label]) => (
+        <nav aria-label={t('Parts of the editor')} role="tablist" className="flex border-b border-border">
+          {([['list', t('List')], ['canvas', t('Graph')], ['run', t('Run')]] as const).map(([pane, label]) => (
             <button
               key={pane}
               type="button"
@@ -793,7 +811,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
               <button
                 type="button"
                 onClick={layout.toggleLeft}
-                title="Expand workflow list"
+                title={t('Show the list')}
                 className="flex h-full w-full items-center justify-center text-text-tertiary hover:bg-surface-elevated"
               >
                 <PanelLeftOpen className="h-4 w-4" />
@@ -802,14 +820,14 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
               <>
                 {storedV2.length > 0 && (
                   <div aria-label="graph.yaml v2" className="border-b border-border">
-                    <h2 className="px-3 py-1.5 text-[10px] font-medium uppercase tracking-wide text-text-tertiary">{workflowText('workflow.v2Group')}</h2>
+                    <h2 className="px-3 py-1.5 text-[11px] font-medium uppercase tracking-wide text-text-tertiary">{workflowText('workflow.v2Group', locale)}</h2>
                     <ul>{storedV2.map((graph) => (
                       <li key={graph.id}>
                         <button type="button" title={`${graph.id}@${graph.hash.slice(0, 12)}`} onClick={() => { void handleOpenStoredV2(graph.id); }}
                           className={['block w-full px-3 py-1.5 text-left text-xs transition-colors',
                             v2Session?.id === graph.id ? 'bg-accent/15 text-text-primary' : 'text-text-secondary hover:bg-surface-elevated'].join(' ')}>
                           <div className="font-medium">{graph.id}</div>
-                          <div className="truncate text-[10px] text-text-tertiary">v2 · {graph.hash.slice(0, 12)}</div>
+                          <div className="truncate text-[11px] text-text-tertiary">v2 · {graph.hash.slice(0, 12)}</div>
                         </button>
                       </li>
                     ))}</ul>
@@ -818,7 +836,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
                 {(['project', 'global', 'builtin'] as const).map(scope => (
                   <WorkflowGroup
                     key={scope}
-                    label={SOURCE_LABEL[scope]}
+                    label={t(SOURCE_LABEL[scope])}
                     entries={lists[scope]}
                     selected={selectedName}
                     onSelect={handleSelect}
@@ -834,7 +852,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
           <div
             role="separator"
             aria-orientation="vertical"
-            aria-label="Resize workflow list"
+            aria-label={t('Width of the list')}
             onPointerDown={(e) =>
               startResize('left', { clientX: e.clientX, pointerId: e.pointerId, target: e.currentTarget })
             }
@@ -910,8 +928,8 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
           )}
           {creatingNew && (
             <div className="border-b border-border px-3 py-2">
-              <label className="block text-[10px] uppercase tracking-wide text-text-tertiary">
-                {workflowText('workflow.nameField')}
+              <label className="block text-[11px] uppercase tracking-wide text-text-tertiary">
+                {workflowText('workflow.nameField', locale)}
               </label>
               <input
                 type="text"
@@ -924,14 +942,14 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
             </div>
           )}
           {!creatingNew && !selectedName && v2GraphIdOf(draftYaml) && (
-            <div aria-label="graph.yaml v2 초안" className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-3 py-2">
+            <div aria-label={t('Draft of graph.yaml v2')} className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-3 py-2">
               <span className="text-sm font-medium">{v2GraphIdOf(draftYaml)}</span>
-              <span className="rounded bg-surface-elevated px-1.5 py-0.5 text-[10px] text-text-tertiary">
-                {v2Session?.hash ? `v2 · ${v2Session.hash.slice(0, 12)}` : 'v2 · 아직 적용 전'}
+              <span className="rounded bg-surface-elevated px-1.5 py-0.5 text-[11px] text-text-tertiary">
+                {v2Session?.hash ? `v2 · ${v2Session.hash.slice(0, 12)}` : t('v2 · not applied yet')}
               </span>
               {chatDraftNote?.yaml === draftYaml && !(v2Session?.hash && v2Session.baseYaml === draftYaml) && (
-                <span data-weave-chat-draft title={chatDraftNote.request} className="max-w-[40%] truncate rounded bg-surface-elevated px-1.5 py-0.5 text-[10px] text-text-tertiary">
-                  {workflowText('workflow.chatCard.loaded')} · {chatDraftNote.request}
+                <span data-weave-chat-draft title={chatDraftNote.request} className="max-w-[40%] truncate rounded bg-surface-elevated px-1.5 py-0.5 text-[11px] text-text-tertiary">
+                  {workflowText('workflow.chatCard.loaded', locale)} · {chatDraftNote.request}
                 </span>
               )}
               <EditorModeToggle mode={editorMode} onChange={setEditorMode} />
@@ -939,9 +957,9 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
               {operator && screenPlay && <span role="status">{screenPlay}</span>}
               {v2Session?.hash && (
                 <form className="ml-auto flex items-center gap-1" onSubmit={(event) => { event.preventDefault(); setFreezeRunId(freezeRunInput.trim() || null); }}>
-                  <input aria-label="런 ID" value={freezeRunInput} onChange={(event) => setFreezeRunInput(event.target.value)} placeholder="런 ID"
+                  <input aria-label={t('Run ID')} value={freezeRunInput} onChange={(event) => setFreezeRunInput(event.target.value)} placeholder={t('Run ID')}
                     className="w-40 rounded border border-border bg-surface px-1 py-0.5 text-[11px]" />
-                  <button type="submit" className="rounded-md border border-border px-2 py-0.5 text-[11px]">런 끝 변경</button>
+                  <button type="submit" className="rounded-md border border-border px-2 py-0.5 text-[11px]">{t('Changes after a run')}</button>
                 </form>
               )}
             </div>
@@ -954,7 +972,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
               client={nexusClientForCredentials}
               onApplied={(hash) => {
                 if (afterFreezeApplied({ draftYaml, session: v2Session }) === 'reopen') { void handleOpenStoredV2(v2Session.id, draftYaml); return; }
-                setSaveError(`정본이 판 ${hash.slice(0, 12)} 로 굳혀졌습니다 — 적용하지 않은 초안은 그대로 두었습니다. 목록에서 다시 열면 새 판입니다.`);
+                setSaveError(t('The saved graph is now version {version}. Your draft is kept as it is. Open the graph from the list to see the new version.', { version: hash.slice(0, 12) }));
               }}
             />
           )}
@@ -963,14 +981,14 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
               <div className="flex items-center gap-3">
                 <span className="text-sm font-medium">{selectedName}</span>
                 {isReadonly && (
-                  <span className="rounded bg-surface-elevated px-1.5 py-0.5 text-[10px] text-text-tertiary">
-                    {detail.data?.source === 'builtin' ? 'read-only (built-in)' : '읽기 전용'}
+                  <span className="rounded bg-surface-elevated px-1.5 py-0.5 text-[11px] text-text-tertiary">
+                    {detail.data?.source === 'builtin' ? t('Read-only (built in)') : t('Read-only')}
                   </span>
                 )}
                 {isReadonly && (
                   <button type="button" onClick={handleCopy}
                     className="rounded-md border border-border px-2 py-1 text-[11px] text-text-primary hover:bg-surface-elevated">
-                    읽기 전용 — 사본으로 열기
+                    {t('Read-only: open a copy')}
                   </button>
                 )}
                 <EditorModeToggle mode={editorMode} onChange={setEditorMode} />
@@ -982,7 +1000,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
                     onClick={() => { setPreviewWorkflow(selectedName); if (isPhone) setRequestedPhonePane('run'); else if (layout.rightCollapsed) layout.toggleRight(); }}
                     className="rounded-md border border-border px-2 py-1 text-xs text-text-primary hover:bg-surface-elevated"
                   >
-                    대화 미리보기
+                    {t('Try the chat')}
                   </button>
                 )}
                 <ValidationBadge status={validationStatus} />
@@ -1045,7 +1063,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
               value={draftYaml}
               onChange={(e) => setDraftYaml(e.target.value)}
               readOnly={isReadonly}
-              placeholder="Select a workflow on the left or click + New to start"
+              placeholder={t('Pick a workflow on the left, or press + New')}
               spellCheck={false}
               className="flex-1 resize-none border-0 bg-surface px-3 py-2 font-mono text-xs leading-snug focus:outline-none"
             />
@@ -1081,7 +1099,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
                           tabIndex: 0,
                         }
                       : {})}
-                    title={clickable ? `Jump to node "${nodeId}"` : undefined}
+                    title={clickable ? t('Go to node {id}', { id: nodeId! }) : undefined}
                   >
                     <AlertCircle className="mt-0.5 h-3 w-3 shrink-0" />
                     <span>
@@ -1096,10 +1114,10 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
             </ul>
           )}
           <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border px-3 py-2">
-            {isReadonly && <span className="mr-auto rounded bg-surface-elevated px-2 py-0.5 text-[11px] text-text-tertiary">읽기 전용</span>}
+            {isReadonly && <span className="mr-auto rounded bg-surface-elevated px-2 py-0.5 text-[11px] text-text-tertiary">{t('Read-only')}</span>}
             {saveError && <p role="alert" className="mr-auto whitespace-pre-line text-[11px] text-error">{saveError}</p>}
             {importBadges.length > 0 && (
-              <ul aria-label="가져오기 수동 항목" className="mr-auto text-[11px] text-amber-600">
+              <ul aria-label={t('Left for you after the import')} className="mr-auto text-[11px] text-amber-600">
                 {importBadges.map((badge, index) => <li key={`${badge.nodeId ?? 'graph'}-${index}`}>{badge.text}</li>)}
               </ul>
             )}
@@ -1110,7 +1128,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
                 className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] text-text-primary hover:bg-surface-elevated"
               >
                 <History className="h-3 w-3" />
-                적용 이력
+                {t('Applied versions')}
               </button>
             )}
             {selectedName && !creatingNew && (
@@ -1120,7 +1138,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
                 className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] text-text-primary hover:bg-surface-elevated"
               >
                 <History className="h-3 w-3" />
-                이전 판
+                {t('Earlier versions')}
               </button>
             )}
             {selectedName && !creatingNew && (
@@ -1129,7 +1147,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
                 onClick={() => { setShowHistory(false); setShowPublish(true); }}
                 className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] text-text-primary hover:bg-surface-elevated"
               >
-                게시
+                {t('Publish this')}
               </button>
             )}
             {selectedName && !isReadonly && !creatingNew && (
@@ -1140,7 +1158,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
                 className="flex items-center gap-1 rounded-md border border-error/40 px-2 py-1 text-[11px] text-error hover:bg-error/10 disabled:opacity-50"
               >
                 <Trash2 className="h-3 w-3" />
-                Delete
+                {t('Delete')}
               </button>
             )}
             <button
@@ -1150,17 +1168,17 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
               className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] text-text-primary hover:bg-surface-elevated disabled:opacity-50"
             >
               <Download className="h-3 w-3" />
-              내보내기
+              {t('Save as a file')}
             </button>
             <button
               type="button"
               onClick={handleReadonlyExport}
               disabled={!draftYaml.trim()}
-              title="현재 초안에 읽기 전용 표시를 붙인 사본을 파일로 내보냅니다"
+              title={t('Saves a copy of this draft as a file, marked read-only')}
               className="flex items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] text-text-primary hover:bg-surface-elevated disabled:opacity-50"
             >
               <Download className="h-3 w-3" />
-              읽기 전용 사본 내보내기
+              {t('Save a read-only copy as a file')}
             </button>
             <button
               type="button"
@@ -1169,7 +1187,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
               className="flex items-center gap-1 rounded-md bg-primary px-3 py-1 text-[11px] font-medium text-primary-foreground hover:bg-accent-hover disabled:opacity-50"
             >
               {save.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Save className="h-3 w-3" />}
-              Save
+              {t('Save')}
             </button>
           </footer>
           </>
@@ -1182,7 +1200,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
           <div
             role="separator"
             aria-orientation="vertical"
-            aria-label="Resize run panel"
+            aria-label={t('Width of the run panel')}
             onPointerDown={(e) =>
               startResize('right', { clientX: e.clientX, pointerId: e.pointerId, target: e.currentTarget })
             }
@@ -1200,7 +1218,7 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
               <button
                 type="button"
                 onClick={layout.toggleRight}
-                title="Expand run panel"
+                title={t('Show the run panel')}
                 className="flex h-full w-full items-center justify-center text-text-tertiary hover:bg-surface-elevated"
               >
                 <PanelRightOpen className="h-4 w-4" />
@@ -1210,29 +1228,41 @@ function WorkflowsPanelInner({ palette, GraphComponent, weaveDraftId }: {
             ) : (
               <>
                 <div className="border-b border-border px-3 py-2">
-                  <label className="block text-[10px] uppercase tracking-wide text-text-tertiary">
-                    Arguments
-                  </label>
-                  <input
-                    type="text"
-                    value={args}
-                    onChange={(e) => setArgs(e.target.value)}
-                    placeholder="passed as $ARGUMENTS"
-                    className="w-full rounded-md border border-border bg-surface px-2 py-1 text-xs"
-                  />
+                  {manualFields.length ? manualFields.map(([name, field]) => (
+                    <label key={name} className="mb-2 block text-[11px] text-text-tertiary">
+                      {field.label}{field.required ? ' *' : ''}
+                      <textarea
+                        value={manualValues[name] ?? ''}
+                        onChange={(e) => { setManualValues((values) => ({ ...values, [name]: e.target.value })); setManualError(null); }}
+                        className="mt-1 w-full rounded-md border border-border bg-surface px-2 py-1 text-xs"
+                      />
+                    </label>
+                  )) : <>
+                    <label className="block text-[11px] uppercase tracking-wide text-text-tertiary">
+                      {t('What to give it')}
+                    </label>
+                    <input
+                      type="text"
+                      value={args}
+                      onChange={(e) => setArgs(e.target.value)}
+                      placeholder={t('Reaches the steps as $ARGUMENTS')}
+                      className="w-full rounded-md border border-border bg-surface px-2 py-1 text-xs"
+                    />
+                  </>}
+                  {manualError && <p role="alert" className="text-xs text-error">{manualError}</p>}
                   <button
                     type="button"
                     onClick={handleRun}
                     disabled={!selectedName || creatingNew || startRun.isPending}
-                    className="mt-2 flex w-full items-center justify-center gap-1 rounded-md bg-accent px-2 py-1.5 text-[11px] font-medium text-primary-foreground hover:bg-accent-hover disabled:opacity-50"
+                    className="mt-2 flex w-full items-center justify-center gap-1 rounded-md bg-primary px-2 py-1.5 text-[11px] font-medium text-primary-foreground hover:bg-accent-hover disabled:opacity-50"
                   >
                     {startRun.isPending ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
-                    Run
+                    {t('Run')}
                   </button>
                 </div>
                 <div className="flex-1 overflow-y-auto px-3 py-2 text-[11px]">
                   {!activeRunId && (
-                    <p className="text-text-tertiary">No active run. Press Run to start.</p>
+                    <p className="text-text-tertiary">{t('Nothing is running. Press Run to start.')}</p>
                   )}
                   {activeRunId && runDetail.data && (
                     <RunEventList
@@ -1283,10 +1313,11 @@ function WorkflowGroup({
   selected: string | null;
   onSelect: (name: string) => void;
 }) {
+  const t = useWords();
   if (entries.length === 0) return null;
   return (
     <div className="border-b border-border">
-      <h2 className="px-3 py-1.5 text-[10px] font-medium uppercase tracking-wide text-text-tertiary">
+      <h2 className="px-3 py-1.5 text-[11px] font-medium uppercase tracking-wide text-text-tertiary">
         {label}
       </h2>
       <ul>
@@ -1304,8 +1335,8 @@ function WorkflowGroup({
               title={entry.path}
             >
               <div className="font-medium">{entry.name}</div>
-              <div className="truncate text-[10px] text-text-tertiary">
-                {entry.nodeCount} node{entry.nodeCount === 1 ? '' : 's'}
+              <div className="truncate text-[11px] text-text-tertiary">
+                {t('Nodes: {count}', { count: entry.nodeCount })}
               </div>
             </button>
           </li>
@@ -1322,8 +1353,9 @@ function EditorModeToggle({
   mode: 'yaml' | 'graph';
   onChange: (m: 'yaml' | 'graph') => void;
 }) {
+  const t = useWords();
   return (
-    <div className="flex items-center rounded-md border border-border text-[10px]">
+    <div className="flex items-center rounded-md border border-border text-[11px]">
       <button
         type="button"
         onClick={() => onChange('yaml')}
@@ -1342,34 +1374,35 @@ function EditorModeToggle({
         }`}
       >
         <GitGraph className="h-3 w-3" />
-        Graph
+        {t('Graph')}
       </button>
     </div>
   );
 }
 
 function ValidationBadge({ status }: { status: 'ok' | 'error' | 'pending' | 'idle' }) {
+  const t = useWords();
   if (status === 'pending') {
     return (
-      <span className="flex items-center gap-1 text-[10px] text-text-tertiary">
+      <span className="flex items-center gap-1 text-[11px] text-text-tertiary">
         <Loader2 className="h-3 w-3 animate-spin" />
-        validating
+        {t('Checking')}
       </span>
     );
   }
   if (status === 'ok') {
     return (
-      <span className="flex items-center gap-1 text-[10px] text-success">
+      <span className="flex items-center gap-1 text-[11px] text-success">
         <CheckCircle2 className="h-3 w-3" />
-        valid
+        {t('No problems')}
       </span>
     );
   }
   if (status === 'error') {
     return (
-      <span className="flex items-center gap-1 text-[10px] text-error">
+      <span className="flex items-center gap-1 text-[11px] text-error">
         <AlertCircle className="h-3 w-3" />
-        invalid
+        {t('Has problems')}
       </span>
     );
   }
@@ -1387,9 +1420,10 @@ function RunEventList({
   ok: boolean | undefined;
   outputs: Record<string, unknown>;
 }) {
+  const t = useWords();
   return (
     <div className="space-y-2 font-mono">
-      <div className="text-[10px] text-text-tertiary">runId: {runId}</div>
+      <div className="text-[11px] text-text-tertiary">runId: {runId}</div>
       <ul className="space-y-1">
         {events.map((ev, i) => (
           <li key={i} className="flex items-start gap-1.5">
@@ -1400,20 +1434,20 @@ function RunEventList({
               {ev.reason && <span className="ml-1 text-text-tertiary">— {ev.reason}</span>}
               {ev.error && <span className="ml-1 text-error">— {ev.error}</span>}
               {ev.result?.ok === false && (
-                <span className="ml-1 text-error">— {ev.result.error ?? 'failed'}</span>
+                <span className="ml-1 text-error">— {ev.result.error ?? t('It failed')}</span>
               )}
             </span>
           </li>
         ))}
       </ul>
       {ok === true && (
-        <div className="rounded-md bg-success/10 px-2 py-1 text-[10px] text-success">
-          completed · {Object.keys(outputs).length} node output{Object.keys(outputs).length === 1 ? '' : 's'}
+        <div className="rounded-md bg-success/10 px-2 py-1 text-[11px] text-success">
+          {t('Done · results from {count} nodes', { count: Object.keys(outputs).length })}
         </div>
       )}
       {ok === false && (
-        <div className="rounded-md bg-error/10 px-2 py-1 text-[10px] text-error">
-          failed
+        <div className="rounded-md bg-error/10 px-2 py-1 text-[11px] text-error">
+          {t('It failed')}
         </div>
       )}
       {Object.keys(outputs).length > 0 && (
@@ -1430,15 +1464,16 @@ function RunEventList({
  *  This collapsed accordion exposes the per-node output (truncated to
  *  4 KB so a verbose LLM response doesn't blow out the layout). */
 function RunOutputs({ outputs }: { outputs: Record<string, unknown> }) {
+  const t = useWords();
   return (
     <details className="mt-2 rounded-md border border-border bg-surface-elevated">
-      <summary className="cursor-pointer select-none px-2 py-1 text-[10px] font-semibold text-text-tertiary">
-        Outputs ({Object.keys(outputs).length})
+      <summary className="cursor-pointer select-none px-2 py-1 text-[11px] font-semibold text-text-tertiary">
+        {t('Results ({count})', { count: Object.keys(outputs).length })}
       </summary>
-      <ul className="space-y-1 px-2 pb-2 pt-1 font-mono text-[10px]">
+      <ul className="space-y-1 px-2 pb-2 pt-1 font-mono text-[11px]">
         {Object.entries(outputs).map(([nodeId, value]) => (
           <li key={nodeId} className="rounded bg-surface px-2 py-1">
-            <div className="text-[9px] uppercase tracking-wide text-text-tertiary">
+            <div className="text-[11px] uppercase tracking-wide text-text-tertiary">
               {nodeId}
             </div>
             <pre className="mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap break-all">

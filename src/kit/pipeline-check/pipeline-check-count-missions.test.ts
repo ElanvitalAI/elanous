@@ -56,7 +56,7 @@ test('counts relay and native missions persisted by conductor placement', async 
   mkdirSync(dir, { recursive: true });
   const now = new Date('2026-12-12T02:14:00Z');
   const loaded = loadFleetConductorPolicy();
-  const fleetPolicy = { ...loaded, yield: { ...loaded.yield, explorationShare: 0, relayMissionsMax: 1 } };
+  const fleetPolicy = { ...loaded, yield: { ...loaded.yield, capsuleShare: 0, relayMissionsMax: 1 } }; // 출처: 내부 문서 `SIMKIT` §4 — fixture turns the capsule share off for deterministic placement (was explorationShare)
   const runId = 'pipeline-placement';
   const unexpected = () => { throw new Error('Unexpected conductor port during placement'); };
   const ports: ConductorPorts = {

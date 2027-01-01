@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-59161-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "The merged relay and registry remain valid, and a simulated land tick pins conflicts and red or stale receipts while accepting a green same-head receipt once."
+    }
+  }
+}

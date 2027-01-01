@@ -1,0 +1,10 @@
+id: files.name-undo
+title: Undo the last scan naming operation and list any files that could not be restored
+kind: change
+input:
+  type: object
+  required: [path]
+  properties:
+    path: { type: string }
+run:
+  ts: src/win-actions/files-name.ts

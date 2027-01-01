@@ -28,8 +28,23 @@ export function elanousBinDir(env: NodeJS.ProcessEnv = process.env, home: string
   return join(elanousHomeDir(env, home), 'bin');
 }
 
+const SHIPPED_CODE_ROOT = resolve(import.meta.dir, '../..');
+
+export interface RuntimeRootFn {
+  (opts?: { readonly shipped?: boolean }): string;
+  readonly shipped: () => string;
+  readonly shippedCodeRoot: string;
+}
+
 /** The code root of the running elanous (the graph runner stamps ELANOUS_RUNTIME_ROOT on every cmd: child). */
-export const runtimeRoot = (): string => process.env.ELANOUS_RUNTIME_ROOT?.trim() || resolve(import.meta.dir, '../..');
+export const runtimeRoot: RuntimeRootFn = Object.assign(
+  (opts?: { readonly shipped?: boolean }): string =>
+    opts?.shipped ? SHIPPED_CODE_ROOT : process.env.ELANOUS_RUNTIME_ROOT?.trim() || SHIPPED_CODE_ROOT,
+  {
+    shipped: (): string => SHIPPED_CODE_ROOT,
+    shippedCodeRoot: SHIPPED_CODE_ROOT,
+  },
+);
 
 /** An installed launcher by absolute path (`$ELANOUS_HOME/bin/<name>`) · the bare name when not installed. */
 export function installedBin(name: string, env: NodeJS.ProcessEnv = process.env, home: string = homedir()): string {
@@ -220,10 +235,36 @@ export function cleanupWindowsOldUpdateFiles(
   return { removed, skipped };
 }
 
+const UNIX_SYSTEM_PATH_DIRS = new Set([
+  '/usr/local/sbin',
+  '/usr/local/bin',
+  '/usr/sbin',
+  '/usr/bin',
+  '/sbin',
+  '/bin',
+  '/opt/homebrew/bin',
+  '/opt/homebrew/sbin',
+  '/usr/games',
+  '/usr/local/games',
+  '/snap/bin',
+]);
+
+function isSystemPathDir(dir: string, windows: boolean, env: NodeJS.ProcessEnv): boolean {
+  const normalized = (windows ? dir.replaceAll('\\', '/') : dir).replace(/\/+$/u, '');
+  if (!normalized) return false;
+  if (UNIX_SYSTEM_PATH_DIRS.has(normalized)) return true;
+  if (!windows) return false;
+  const lower = normalized.toLowerCase();
+  const sysRoot = (env.SystemRoot ?? env.WINDIR ?? 'C:\\Windows').replaceAll('\\', '/').replace(/\/+$/u, '').toLowerCase();
+  return lower === sysRoot || lower.startsWith(`${sysRoot}/system32`);
+}
+
 /**
- * Prepend the running eln's own bin directory (`$ELANOUS_HOME/bin`, plus the running executable's sibling bin when it
- * holds `eln`/`els`) to `env.PATH` so child processes spawned under `PATH=/usr/bin:/bin` find `eln` and `els`.
- * Idempotent: preserves existing PATH order and never duplicates an entry already at the front.
+ * Insert the running eln's own bin directory (`$ELANOUS_HOME/bin`, plus the running executable's sibling bin when it
+ * holds `eln`/`els`) into `env.PATH` ahead of standard system directories so child processes spawned under
+ * `PATH=/usr/bin:/bin` find `eln` and `els` without shadowing caller-prepended tool directories (e.g. `gh` shims or
+ * test fake-bin directories).
+ * Idempotent: preserves existing PATH order and never duplicates an entry already present.
  */
 export function prependElanousBinToPath(
   env: NodeJS.ProcessEnv = process.env,
@@ -257,6 +298,12 @@ export function prependElanousBinToPath(
 
   const currentParts = (env.PATH ?? '').split(delimiter).filter(Boolean);
   const toPrepend = candidates.filter((dir) => !currentParts.includes(dir));
+  const insertIdx = currentParts.findIndex((dir) => isSystemPathDir(dir, windows, env));
+  const merged = toPrepend.length === 0
+    ? [...currentParts]
+    : insertIdx === -1
+      ? [...currentParts, ...toPrepend]
+      : [...currentParts.slice(0, insertIdx), ...toPrepend, ...currentParts.slice(insertIdx)];
   // ELAN-WORKDIR-CONTRACT: an Elan body's parent put its own eln shim dir first (ELANOUS_ELN_BIN_DIR) — it stays first, so a
   // test-universe body never reaches the installed eln through the install bin prepended here (12-03 gcp4 universe leak).
   const pinned = env.ELANOUS_ELN_BIN_DIR?.trim();
@@ -264,18 +311,19 @@ export function prependElanousBinToPath(
     ? currentParts.find((dir) => exists(join(dir, 'shim-rules.sh')) && exists(join(dir, 'bun')))
     : undefined;
   if (offloadShim) {
-    const pin = pinned && exists(join(pinned, 'eln')) ? [pinned] : [];
-    const next = [...pin, offloadShim, ...candidates, ...currentParts];
-    const nextPath = next.filter((dir, index) => next.indexOf(dir) === index).join(delimiter);
-    env.PATH = nextPath;
-    return nextPath;
+    const firstCandidateIdx = merged.findIndex((dir) => candidates.includes(dir));
+    const shimIdx = merged.indexOf(offloadShim);
+    if (firstCandidateIdx !== -1 && shimIdx > firstCandidateIdx) {
+      merged.splice(shimIdx, 1);
+      merged.splice(firstCandidateIdx, 0, offloadShim);
+    }
   }
   if (pinned && exists(join(pinned, 'eln'))) {
-    const nextPinned = [pinned, ...toPrepend, ...currentParts].filter((d, i) => i === 0 || d !== pinned).join(delimiter);
+    const nextPinned = [pinned, ...merged.filter((d) => d !== pinned)].join(delimiter);
     env.PATH = nextPinned;
     return nextPinned;
   }
-  const nextPath = [...toPrepend, ...currentParts].join(delimiter);
+  const nextPath = merged.join(delimiter);
   env.PATH = nextPath;
   return nextPath;
 }

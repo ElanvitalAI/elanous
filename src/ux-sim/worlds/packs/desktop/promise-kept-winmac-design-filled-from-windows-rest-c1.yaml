@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PROMISE-KEPT-WINMAC-DESIGN-FILLED-FROM-WINDOWS-REST-C1
+    module: src/ux-sim/sim-world/desktop/PROMISE-KEPT-WINMAC-DESIGN-FILLED-FROM-WINDOWS-REST-C1.ts

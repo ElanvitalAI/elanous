@@ -397,3 +397,66 @@ test('RELEASE-APPEND-BASE-AUTO: --append uses the run ledger version-release rec
   expect(f.git(f.repo, 'show', `${appended.commit}:repair-four.txt`)).toBe('fifth');
   expect(f.git(f.repo, 'worktree', 'list', '--porcelain')).not.toContain('release-cut-branch-');
 }, 120_000);
+
+test('PUBLIC-NEW-FILES-SEEN-BEFORE-CUT: cut preparation lists new apps/desktop file, excludes it unreviewed without blocking, and exports after review', () => {
+  const f = fixture();
+  const manifest = (reviewed: string[] = []) => [
+    'include:',
+    '  - src/**',
+    '  - apps/desktop/**',
+    'exclude: []',
+    ...(reviewed.length ? ['reviewed:', ...reviewed.map((file) => `  - ${file}`)] : []),
+    'replace: {}',
+    '',
+  ].join('\n');
+  mkdirSync(join(f.repo, 'release'), { recursive: true });
+  mkdirSync(join(f.repo, 'apps/desktop/src'), { recursive: true });
+  const markerCommit = f.commit('release/public-export-previous.json', JSON.stringify({ version: '0.2.3', files: ['package.json'] }));
+  const manifestCommit = f.commit('release/public-export.yaml', manifest());
+  const addDesktop = f.commit('apps/desktop/src/new-panel.ts', 'export const panel = 1;\n');
+  f.git(f.repo, 'push', '-q', 'origin', 'main');
+
+  const lines: string[] = [];
+  const cutUnreviewed = cutReleaseBranch({ version: '0.2.4', base: f.base, pick: [f.pick, markerCommit, manifestCommit, addDesktop], repoRoot: f.repo, log: (line) => lines.push(line) });
+  expect(cutUnreviewed.commit).toMatch(/^[0-9a-f]{40}$/);
+  expect(cutUnreviewed.newPublicFiles).toContainEqual({
+    path: 'apps/desktop/src/new-panel.ts',
+    requiresReview: true,
+    reviewed: false,
+    exported: false,
+  });
+  expect(lines.some((line) => line.includes('apps/desktop/src/new-panel.ts'))).toBe(true);
+
+  const reviewCommit = f.commit('release/public-export.yaml', manifest(['apps/desktop/src/new-panel.ts']));
+  f.git(f.repo, 'push', '-q', 'origin', 'main');
+  const cutReviewed = cutReleaseBranch({
+    version: '0.2.4',
+    base: f.base,
+    pick: [reviewCommit],
+    append: true,
+    repoRoot: f.repo,
+    log: () => {},
+  });
+  expect(cutReviewed.newPublicFiles).toContainEqual({
+    path: 'apps/desktop/src/new-panel.ts',
+    requiresReview: true,
+    reviewed: true,
+    exported: true,
+  });
+}, 120_000);
+
+test('PUBLIC-NEW-FILES-SEEN-BEFORE-CUT: unreadable or corrupt previous release marker fails cut preparation instead of returning empty', () => {
+  const f = fixture();
+  mkdirSync(join(f.repo, 'release'), { recursive: true });
+  const badMarker = f.commit('release/public-export-previous.json', '{not-valid-json');
+  f.git(f.repo, 'push', '-q', 'origin', 'main');
+  expect(() => cutReleaseBranch({ version: '0.2.4', base: f.base, pick: [f.pick, badMarker], repoRoot: f.repo, log: () => {} }))
+    .toThrow(/invalid previous release marker release\/public-export-previous\.json/);
+
+  f.git(f.repo, 'rm', '-q', 'release/public-export-previous.json');
+  mkdirSync(join(f.repo, 'release/public-export-previous.json'), { recursive: true });
+  const unreadableMarker = f.commit('release/public-export-previous.json/unreadable.txt', 'dir\n');
+  f.git(f.repo, 'push', '-q', 'origin', 'main');
+  expect(() => cutReleaseBranch({ version: '0.2.4', base: f.base, pick: [f.pick, unreadableMarker], repoRoot: f.repo, log: () => {} }))
+    .toThrow(/failed to read previous release marker release\/public-export-previous\.json:.*EISDIR/);
+}, 120_000);

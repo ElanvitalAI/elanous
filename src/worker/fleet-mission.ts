@@ -78,7 +78,7 @@ export function createMissionFleetDriver(host: ChildHarnessHost = realChildHarne
     let gap: string | null = null;
     for (;;) {
       if (!ended(last) || body.signal.aborted || childHarnessEndLine(said())?.state === 'blocked') break;
-      gap = await body.unfinished?.(said()) ?? null;
+      gap = await body.unfinished?.(said(), { open: turns <= (body.continues ?? 0) }) ?? null;
       if (!gap || turns > (body.continues ?? 0)) break;
       last = await ask(goOn(`The work is not delivered yet: ${gap}\nYour changes are still in ${body.cwd}. Finish what is missing, then end your turn.`));
     }

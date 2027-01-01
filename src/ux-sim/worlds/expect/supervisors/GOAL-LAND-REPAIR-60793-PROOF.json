@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-60793-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "PR #60793 fleet refusal scenario passes and landing admits only a same-head green receipt."
+    }
+  }
+}

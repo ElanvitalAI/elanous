@@ -81,7 +81,7 @@ export function ChainForwardGateModal({
             <h2 className="text-base font-semibold text-zinc-900 dark:text-zinc-50">
               Confirm chain forward
             </h2>
-            <span className="ml-auto text-[10px] text-zinc-500">
+            <span className="ml-auto text-[11px] text-zinc-500">
               §6.7 HITL gate
             </span>
           </header>
@@ -103,7 +103,7 @@ export function ChainForwardGateModal({
             >
               {pending.to.label}
             </span>
-            <span className="ml-auto text-[10px] text-zinc-500">
+            <span className="ml-auto text-[11px] text-zinc-500">
               {pending.forwardText.length} chars
             </span>
           </div>
@@ -119,7 +119,7 @@ export function ChainForwardGateModal({
               {preview}
             </pre>
             {truncated && (
-              <p className="mt-1 text-[10px] text-zinc-500">
+              <p className="mt-1 text-[11px] text-zinc-500">
                 Truncated for preview · the full text will be forwarded.
               </p>
             )}
@@ -147,7 +147,7 @@ export function ChainForwardGateModal({
             </button>
             {morePending > 0 && (
               <span
-                className="text-[10px] text-zinc-500"
+                className="text-[11px] text-zinc-500"
                 data-testid="chain-forward-gate-queue-hint"
               >
                 +{morePending} queued

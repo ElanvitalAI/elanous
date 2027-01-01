@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-B044D247-4867-1-PROOF": {
+      "expect": "green",
+      "reason": "GOAL-CASE-REPAIR-B044D247-4867-1-PROOF: baseline compiler format-mismatch output survives into pre-push unmeasured refusal.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

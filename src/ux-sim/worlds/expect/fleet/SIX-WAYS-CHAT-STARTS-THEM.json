@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"fleet/SIX-WAYS-CHAT-STARTS-THEM":{"expect":"green","reason":"Chat starts a read-only debate, returns its decision and stops its members.","greenSince":"2026-12-30"}}}

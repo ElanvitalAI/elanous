@@ -171,5 +171,5 @@ async function streamTreeArchive(
     yield* add(source, '');
     yield Buffer.alloc(1024);
   }
-  await pipeline(Readable.from(transform()), createGzip(), createWriteStream(packed, { flags: 'wx' }));
+  await pipeline(Readable.from(transform()), createGzip({ level: 1 }), createWriteStream(packed, { flags: 'wx' }));
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-KEEPS-THE-FACTS": {
+      "expect": "green",
+      "reason": "The shipped talk retains explicitly confirmed agent work and sends it on a later question; actual service memory reset remains unmeasured.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

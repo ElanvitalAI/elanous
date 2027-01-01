@@ -123,7 +123,7 @@ export function gateShardRecipeIdentityAtCommit(repo: string, commit: string): {
   };
   const graph = show('graphs/release/release-loop.yaml');
   const recipes = show('graphs/release/recipes.yaml');
-  const graphEntry = graph?.split(/\r?\n/).find((line) => /node_id:\s*gate(?:,|\s|})/.test(line))?.trim();
+  const graphEntry = graph?.split(/\r?\n/).find((line) => /\b(?:node_)?id:\s*gate(?:,|\s|})/.test(line))?.trim();
   if (!graphEntry || !recipes) return null;
   let inGate = false;
   let recipeCommand: string | undefined;

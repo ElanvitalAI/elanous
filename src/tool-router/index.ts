@@ -192,7 +192,12 @@ export function routeToolIntent(
     return { pluginId: entry.pluginId, name: entry.name, ...(entry.handler ? { handler: entry.handler } : {}),
       route: entry.route, bm25, ontology, ontologyTerms, score };
   }).filter((candidate) => candidate.score > 0)
-    .sort((left, right) => right.score - left.score || right.bm25 - left.bm25
+    // Prefer a longer explicit trigger over a generic trigger that happens to
+    // occur later in the request (for example, "create an app ... deploy app").
+    // This keeps creation intents on app_build while preserving standalone
+    // "deploy app" for app_deploy.
+    .sort((left, right) => triggerEvidenceLength(right.route, queryTokens) - triggerEvidenceLength(left.route, queryTokens)
+      || right.score - left.score || right.bm25 - left.bm25
       || `${left.pluginId}:${left.name}`.localeCompare(`${right.pluginId}:${right.name}`))
     .slice(0, Math.max(0, opts.limit ?? DEFAULT_ROUTE_LIMIT));
   return { query, matches: candidates, miss: candidates.length === 0 };
@@ -283,11 +288,16 @@ function rankBy<T extends { entry: IndexedToolRoute }>(items: readonly T[], scor
 }
 
 function hasTriggerEvidence(candidate: ToolRouteMatch, queryTokens: readonly string[]): boolean {
+  return triggerEvidenceLength(candidate.route, queryTokens) > 0;
+}
+
+function triggerEvidenceLength(route: PluginAIToolRoute, queryTokens: readonly string[]): number {
   const query = queryTokens.join(' ');
-  return candidate.route.triggers.some((trigger) => {
-    const phrase = tokenize(trigger).join(' ');
-    return phrase.length > 0 && (` ${query} `).includes(` ${phrase} `);
-  });
+  return route.triggers.reduce((longest, trigger) => {
+    const phrase = tokenize(trigger);
+    return phrase.length > longest && (` ${query} `).includes(` ${phrase.join(' ')} `)
+      ? phrase.length : longest;
+  }, 0);
 }
 
 function bm25Score(index: ToolRouteIndex, entry: IndexedToolRoute, terms: readonly string[]): number {

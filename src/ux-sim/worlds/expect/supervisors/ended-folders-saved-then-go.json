@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ENDED-FOLDERS-SAVED-THEN-GO": {
+      "expect": "green",
+      "reason": "Partial: unclear commit counts retain the folder and row.",
+      "greenSince": "2026-12-30 ENDED-FOLDERS-SAVED-THEN-GO"
+    }
+  }
+}

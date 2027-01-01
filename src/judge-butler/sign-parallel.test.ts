@@ -6,7 +6,7 @@ import { runTick, type ButlerPorts, type ButlerView } from './body.js';
 import type { CellIn, PrFacts } from './done-when.js';
 import { fileMemory } from './memory.js';
 
-async function exercise(mode: 'normal' | 'outage' | 'stale') {
+async function exercise(mode: 'normal' | 'outage' | 'stale' | 'single-outage') {
   const root = mkdtempSync(join(tmpdir(), 'judge-parallel-'));
   try {
     const cells = new Map<string, CellIn>();
@@ -38,7 +38,7 @@ async function exercise(mode: 'normal' | 'outage' | 'stale') {
           facts.set(43001, { ...fact, receipt: { ...fact.receipt!, head: 'f'.repeat(40) } });
         }
         active--;
-        if (mode === 'outage') throw new Error('judge unavailable');
+        if (mode === 'outage' || (mode === 'single-outage' && index === 0)) throw new Error('judge unavailable');
         return { trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({ id: q.id, classification: 'must' as const, fulfilled: true, evidenceIds: [input.evidence[0]!.id], reason: 'fixture' })) };
       },
       expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null,
@@ -63,8 +63,16 @@ test('unavailable judgments above the policy threshold degrade to serial', async
   expect(w.max).toBe(4);
   expect(w.activeAtStart).toEqual([1, 2, 3, 4, 1, 1, 1, 1]);
   expect(w.supervisors).toEqual(['JUD', 'JUD', 'JUD', 'JUD', 'JUD', 'JUD', 'JUD', 'JUD']);
-  expect(w.cases.filter(c => c.kind === 'sign-degraded').map(c => c.subject)).toEqual(['PAR-1']);
+  expect(w.cases.filter(c => c.kind === 'sign-degraded').map(c => c.subject)).toEqual(['PAR-4']);
   expect(w.writes).toEqual(w.ids);
+});
+
+test('one unavailable judgment does not serialize unrelated judgments', async () => {
+  const w = await exercise('single-outage');
+  expect(w.activeAtStart).toEqual([1, 2, 3, 4, 1, 2, 3, 4]);
+  expect(w.cases.filter(c => c.kind === 'sign-degraded')).toEqual([]);
+  expect(w.result.signed).toEqual(w.ids);
+  expect(w.cases.filter(c => c.kind === 'sign').find(c => c.subject === 'PAR-1')?.why).toContain('judge');
 });
 
 test('a receipt that changes during overlapping assessments cannot be signed', async () => {

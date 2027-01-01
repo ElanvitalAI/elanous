@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: PAPER-RULES-HAVE-LIMITS-AND-ONE-WHO-REOPENS
+    module: src/ux-sim/sim-world/fleet/paper-rules-have-limits-and-one-who-reopens.ts

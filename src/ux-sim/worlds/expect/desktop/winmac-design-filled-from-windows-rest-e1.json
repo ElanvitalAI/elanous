@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINMAC-DESIGN-FILLED-FROM-WINDOWS-REST-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Two independently created boards of the same name appear as distinct rows through the design boards API."
+    }
+  }
+}

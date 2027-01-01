@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEWER-ZERO-RESULTS-CONTRACT": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The real review loop records one reasoned alert, normal stops for blocked reviewers, retains open status on unreviewed results, and closes after a reviewed result."
+    }
+  }
+}

@@ -2,7 +2,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { acquireLockSync } from '../../storage/file-lock.js';
-import { convergeEvents, readMemory, readQueueTreatmentEvents, recordMemory } from '../immune/memory-ledger.js';
+import { convergeEvents, readMemory, readQueueTreatmentEvents, readWithdrawnMemory, recordMemory } from '../immune/memory-ledger.js';
 import { runQueueImmunePatrol, type QueueImmunePorts, type QueueImmuneResult } from '../immune/queue-patrol.js';
 import { planBodyLifecycle, type BodyKind, type BodyObservation, type BodyPolicy, type Demand } from './bodies.js';
 
@@ -233,7 +233,7 @@ export function runBodyLineageCycle(input: BodyLineageCycleInput): BodyLineageCy
               return input.alert?.(to, bodyText, key);
             },
           });
-          for (const row of convergeEvents(readQueueTreatmentEvents(stateRoot), readMemory(stateRoot))) {
+          for (const row of convergeEvents(readQueueTreatmentEvents(stateRoot), readMemory(stateRoot), readWithdrawnMemory(stateRoot))) {
             recordMemory(row, stateRoot);
           }
           tregStops = immuneResult.refused.filter(r => TREG_STOP_REASONS.has(r.reason)).length;

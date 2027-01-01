@@ -42,13 +42,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       ];
       writeFileSync(join(landDir, 'ledger.jsonl'), rows.map(r => JSON.stringify(r)).join('\n') + '\n');
       const state = emptyReviewLoopState();
-      state.headRuns = { [stuckKey]: { n: 3, at: '2026-12-16T05:34:11.042Z' } };
+      // Within retry_expire_min (60m) of NOW so the same-head hold is active (#63388).
+      state.headRuns = { [stuckKey]: { n: 3, at: '2026-12-16T08:00:00.000Z' } };
       const home = agentHome(ctx.universeRoot, card.id);
       ok(writeReviewLoopState(home, state));
       const judge: ReviewWait[] = [{ pr: STUCK_PR, head: stuckHead, since: '2026-12-16T05:02:34.670Z', scope: 'security-4', postLand: true }];
-      const live = liveReviewLoopDeps({ stateRoot: ctx.universeRoot, card });
+      const live = liveReviewLoopDeps({ stateRoot: ctx.universeRoot, card }, {
+        resolveRepo: () => ({ root: null, slug: null }),
+      });
       const body = createReviewLoopBody({ stateRoot: ctx.universeRoot, card }, {
         ...live, hostRoom: () => null, currentHeads: () => null,
+        fleetRoom: undefined, repairLanded: undefined,
         freeSlots: () => 0,
         result: () => null,
         authorFamilies: () => [],

@@ -1,10 +1,13 @@
 import { strict as assert } from 'node:assert';
+import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitAt } from '../../../git-fs/smart-run.js';
+import type { ChecklistItem } from '../../../release-loop/checklist.js';
+import type { GoalContract } from '../../../kit/goal-contract/index.js';
 import type { GoneAnswer } from '../../../kit/requirement-judge/finding-gone.js';
-import { liveFindingProof, type FindingProofRequest } from '../../../kit/requirement-judge/finding-proof-live.js';
-import { checkUndo } from '../../../kit/requirement-judge/finding-proof.js';
+import { findingProofEligible, liveFindingProof, type FindingProofRequest } from '../../../kit/requirement-judge/finding-proof-live.js';
+import { checkUndo, findingProven } from '../../../kit/requirement-judge/finding-proof.js';
 import { contractReviewAtLanded } from '../../../kit/requirement-judge/contract-review.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -52,7 +55,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       open(); answered(); review(other, otherHead, { verdict: 'PASS' });
       const clear = () => contractReviewAtLanded(state, pr, head, { repo, sceneRegistered: () => true }).reviewCoreClear;
 
-      let runs = 0, asked: string[] = [], brain = 'acp:claude/opus', said: Partial<GoneAnswer> = {}, restricted = false;
+      let runs = 0, asked: string[] = [], brain = 'acp:claude/opus', answeredBrain: string | undefined, missingBrain = false, said: Partial<GoneAnswer> = {}, restricted = false, row: ChecklistItem | undefined, securityPath = false, conversation = 'reader-session', branch: string | null = 'fix/names';
       const answers = (id: string, question: string): GoneAnswer => {
         const guard = question.includes(EMPTY) ? refuse : tell, line = question.includes(EMPTY) ? 1 : 2;
         const at = sh('show', `${fixed}:src/names.ts`).split('\n').indexOf(guard) + 1;
@@ -60,11 +63,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           scene_line: { file: module, line, text: pack[module]!.split('\n')[line - 1]! }, red_says: 'expected refused, observed saved', missing: '', why: 'the guard stands', ...said };
       };
       const prove = (change: Partial<FindingProofRequest>, watch = refuse, scenes = ['supervisors/cell'], bad = '\0') => liveFindingProof(state, { version: '0.9.1', cell: 'SIM-CELL', pr, landed, finding: 1, scene: 'supervisors/names-repair',
-        undo: undo(...file(trim, note, tell)), repair: { pr: fixer, landed: fixed, makers: ['gpt-maker'] }, ...change }, { repo, scenesOf: () => scenes, restricted: () => restricted, hosts: () => ({ local: 'sim-hq', test: ['sim-test'] }),
+        undo: undo(...file(trim, note, tell)), repair: { pr: fixer, landed: fixed, makers: ['gpt-maker'] }, ...change }, { repo, scenesOf: () => scenes, restricted: () => restricted, eligible: (_version, _cell, cellPr, cellLanded, repair) => findingProofEligible(row, (args) => { const result = git(args); return securityPath && args[0] === 'diff' && args.includes('--name-only') ? { ...result, stdout: 'src/auth/login.ts\n' } : result; }, cellPr, cellLanded, repair), hosts: () => ({ local: 'sim-hq', test: ['sim-test'] }),
+        branchOf: () => branch ? { repo: 'sim/repo', branch } : null,
         reviewer: async (makers) => { assert.ok(makers.has('gpt') || makers.has('claude')); return { brain, ask: async (question) => {
           asked.push(question);
           const id = /=== FINDING ([0-9a-f]{12}) /u.exec(question)![1]!;
-          return { text: JSON.stringify({ schema: 'finding-gone@1', answers: [answers(id, question)] }) };
+          return { text: JSON.stringify({ schema: 'finding-gone@1', answers: [answers(id, question)] }), conversation, ...(missingBrain ? {} : { brain: answeredBrain ?? brain }) };
         } }; },
         dispatch: (request) => {
           runs++;
@@ -78,6 +82,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert.equal(runs - before, ran, `${why} test runs`);
       };
 
+      const unreviewed = join(state, 'finding-proofs', `pr-${pr}-${head}.jsonl`);
+      mkdirSync(join(state, 'finding-proofs'), { recursive: true });
+      writeFileSync(unreviewed, `${JSON.stringify({ schema: 'finding-proof@1', pr, head, finding: createHash('sha256').update(EMPTY).digest('hex'), green: { rc: 0 }, red: { rc: 1 }, fixLines: [{}], repairedBy: { pr: fixer, landed: fixed } })}\n`);
+      assert.equal(findingProven(state, pr, head)({ text: EMPTY, class: 'core' }), false, 'expected an unreviewed repair not to prove a finding; observed proof accepted');
+      rmSync(unreviewed);
       assert.equal(clear(), false, 'both findings are open');
       await refused(/No such fixed core finding/, 0, { repair: undefined });
       await refused(/not on main after/, 0, { repair: { pr, landed, makers: ['gpt'] } });
@@ -127,8 +136,57 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       said = { scene_shows: 'no' };
       await refused(/does not see supervisors\/names-repair drive/, 2, {});
       said = {}; asked = []; brain = 'acp:codex/gpt-reviewer';
+      const makerBrain = brain;
+      const contract = (kind: GoalContract['core'][number]['security4'], claim = 'Save a name'): GoalContract => ({ contract: 'goal-contract@1', core: [{ id: 'C1', claim, security4: kind, proof: { kind: 'sim', ref: 'supervisors/names-repair', status: 'exists' } }], edges: [] });
+      const cell = (kind: GoalContract['core'][number]['security4'], claim = 'Save a name'): ChecklistItem => ({ id: 'SIM-CELL', title: 'Names', status: 'yellow', updatedAt: '', updatedBy: '', evidence: `#${pr}`, contract: contract(kind, claim) });
+      row = { ...cell('none'), evidence: '' }; await refused(/gpt made the repair/, 2, {});
+      const request = { repair: { pr: fixer, landed: fixed, makers: ['gpt-maker'] } };
+      const mission = (name: string, record: object | string) => { mkdirSync(join(state, 'agent-missions'), { recursive: true }); writeFileSync(join(state, 'agent-missions', `${name}.json`), typeof record === 'string' ? record : JSON.stringify(record)); };
+      const made = { missionId: 'm1', agent: 'codex', answeredModel: 'gpt-maker', session: { id: 'maker-session' }, pushScope: { repo: 'sim/repo', branch: 'fix/names', base: 'main' } };
+      mission('m0', { missionId: 'm0', agent: 'claude', session: { id: 'other-session' }, pushScope: { repo: 'sim/repo', branch: 'fix/other', base: 'main' } });
+      mission('m1', made);
+      const check = async (label: string, expected: 'closed' | 'refused') => {
+        const result = await prove(request), observed = 'row' in result ? 'closed' : 'refused';
+        console.log(`${label}: expected ${expected}, observed ${observed}`);
+        assert.equal(observed, expected, `${label}: expected ${expected}, observed ${observed}`);
+        if ('row' in result) { assert.equal(result.row.check?.sameCompany, brain.includes('codex')); if (brain.includes('codex')) assert.deepEqual(result.row.check?.conversation, { reader: 'reader-session', makers: ['maker-session'] }); rmSync(join(state, 'finding-proofs'), { recursive: true, force: true }); }
+      };
+      row = cell('none'); await check('ordinary cell, new conversation', 'closed');
+      conversation = 'maker-session'; await check('same conversation', 'refused');
+      conversation = ''; await check('missing reader conversation', 'refused');
+      conversation = 'reader-session';
+      mission('m1', { ...made, session: undefined }); await check('the mission kept no conversation', 'refused');
+      mission('m1', '{ broken'); await check('a mission record is unreadable', 'refused');
+      rmSync(join(state, 'agent-missions', 'm1.json')); await check('no mission was given this branch', 'refused');
+      mission('m1', { ...made, pushScope: { ...made.pushScope, repo: 'fork/repo' } }); await check('the same branch of another repository', 'refused');
+      mission('m1', made); branch = null; await check('the branch is not known', 'refused');
+      branch = 'fix/names';
+      branch = null;
+      const noMaker = await prove({ repair: { ...request.repair, conversations: [] } });
+      const noMakerObserved = 'row' in noMaker ? 'closed' : 'refused';
+      console.log(`missing maker conversation: expected refused, observed ${noMakerObserved}`);
+      assert.equal(noMakerObserved, 'refused', `missing maker conversation: expected refused, observed ${noMakerObserved}`);
+      branch = 'fix/names';
+      for (const [kind, claim] of ([['secret', 'Save a name'], ['authz', 'Save a name'], ['exec-approval', 'Save a name'], ['data-loss', 'Save a name'], ['unknown', 'Save a name'], ['none', 'money'], ['none', 'deletion'], ['none', 'customer']] as const)) {
+        row = cell(kind, claim); brain = makerBrain; await check(`${kind} ${claim}, same company`, 'refused');
+        brain = 'acp:claude/opus'; await check(`${kind} ${claim}, other company`, 'closed');
+      }
+      row = cell('none'); securityPath = true; brain = makerBrain; await check('security-4 file, same company', 'refused');
+      brain = 'acp:claude/opus'; await check('security-4 file, other company', 'closed');
+      securityPath = false; restricted = true; brain = makerBrain; await refused(/gpt made the repair/, 2, request); restricted = false;
+      row = undefined; brain = makerBrain; await check('unreadable row, same company', 'refused');
+      brain = 'acp:claude/opus'; await check('unreadable row, other company', 'closed');
+      brain = makerBrain; rmSync(join(state, 'agent-missions'), { recursive: true });
       await refused(/gpt made the repair/, 2, {});
       brain = 'acp:claude/opus';
+      answeredBrain = 'acp:codex/gpt-reviewer';
+      await refused(/gpt made the repair/, 2, {});
+      answeredBrain = 'unrecognized-actual-model';
+      await refused(/its family is unknown/, 2, {});
+      answeredBrain = undefined;
+      missingBrain = true;
+      await refused(/actual reviewer is unknown/, 2, {});
+      missingBrain = false;
       await refused(/is unknown/, 2, { repair: { pr: fixer, landed: fixed, makers: ['agy'] } });
       await refused(/not named/, 2, { repair: { pr: fixer, landed: fixed, makers: [] } });
       assert.equal(clear(), false, 'no other answer closes a finding');
@@ -154,9 +212,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       rmSync(proofs, { recursive: true });
       assert.equal(clear(), false, 'nothing is left of it');
 
+      answeredBrain = 'acp:gemini/gemini-reviewer';
       const first = await prove({});
       assert.ok('row' in first, JSON.stringify(first));
-      assert.deepEqual([first.row.check?.brain, first.row.check?.makers, first.row.check?.commit], ['acp:claude/opus', ['gpt'], fixed]);
+      assert.deepEqual([first.row.check?.brain, first.row.check?.makers, first.row.check?.commit], ['acp:gemini/gemini-reviewer', ['gpt'], fixed], 'expected actual reviewer, makers and main; observed recorded values differ');
+      const beforeRepeat = runs;
+      const repeated = await prove({});
+      assert.deepEqual(repeated, first, `expected the recorded proof on a repeated main and repair; observed ${JSON.stringify(repeated)}`);
+      assert.equal(runs, beforeRepeat, `expected ${beforeRepeat} scene runs after a repeat; observed ${runs}`);
+      answeredBrain = undefined;
       assert.ok(asked.at(-1)!.includes(EMPTY) && asked.at(-1)!.includes(`put in: ${refuse}`) && !asked.at(-1)!.includes(LONG), 'the question carries the words and the repair lines');
       assert.deepEqual([first.row.repairedBy, first.row.fixLines], [{ pr: fixer, landed: fixed }, [{ file: 'src/names.ts', line: 4, text: refuse }]]);
       assert.equal(clear(), false, 'the other finding is still open');

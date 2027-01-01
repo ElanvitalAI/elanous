@@ -12,12 +12,14 @@
 //        summary) signs then · the tick KPI line carries «refusals carried N (oldest M min)»;
 //   U1 · 200 unchanged refused cells ⊕ 5 cells with a new scene receipt · budget for 20 → the 5 signed, the 200 carried with reasons.
 // No shadow mode.
+import { spyOn } from 'bun:test';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { runTick, type ButlerPorts, type ButlerView, type TickReport } from '../../../judge-butler/body.js';
 import type { CellIn, PrFacts } from '../../../judge-butler/done-when.js';
 import { fileMemory } from '../../../judge-butler/memory.js';
 import { refusalCarryLine } from '../../../kit/judge-refusal-cache/index.js';
+import * as sceneReads from '../../../kit/principles-lint/core-edge-proof.js';
 import type { GoalContract } from '../../../kit/goal-contract/index.js';
 import type { SimSummaryIn } from '../../../kit/requirement-judge/sim-evidence.js';
 import { lintAgentDir } from '../../../loop-agent/v3/agent-yaml.js';
@@ -36,6 +38,8 @@ const JUDGE_ROOM = 20;                              // the sign window: 20 judgm
 const REFUSED = 200; const NEW = 5;
 const head = (pr: number): string => (pr.toString(16).padStart(8, '0') + 'c0ffee').repeat(4).slice(0, 40);
 const proof = { kind: 'sim', ref: REF, status: 'exists' } as const;
+/** The comparison this scene's own answer hangs on, as it stands below. */
+const READ_LINE = "if (rCarried.length !== REFUSED) fails.push(`U1/C1: ${rCarried.length}/${REFUSED} R cells carried`);";
 /** One contract per cell: a row three cells share is not signed. */
 const contractFor = (pr: number): GoalContract => ({
   contract: 'goal-contract@1', sim: { device: 'supervisors', status: 'exists' },
@@ -84,7 +88,8 @@ function world(root: string, seed: number, override: Readonly<Record<string, num
     readCell: id => cells.get(id) ?? null,
     freshFacts: c => { read(); return new Map([...facts].filter(([pr]) => (c.evidence ?? '').includes(`#${pr}`))); },
     decomposeCriterion: async (_id, text) => ({ trusted: true, requirements: [{ id: 'R1', text, classification: 'must' }] }),
-    judgeCriterion: async input => ({ trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({ id: q.id, classification: 'must' as const, fulfilled: true, evidenceIds: [input.evidence[0]!.id], reason: 'seeded' })) }),
+    // The reader of a scene answers with a line of it that measures; the reader of a promise with its evidence.
+    judgeCriterion: async input => input.sceneReview ? { trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({ id: q.id, classification: 'must' as const, fulfilled: true, evidenceIds: ['SCENE'], reason: READ_LINE })) } : ({ trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({ id: q.id, classification: 'must' as const, fulfilled: true, evidenceIds: [input.evidence[0]!.id], reason: 'seeded' })) }),
     simSummaries: () => disk,
     prSimSummaries: pr => comments.get(pr) ?? [],
     // the scene module as committed at the receipt head = this checkout's file (the fixture heads carry this tree)
@@ -117,6 +122,14 @@ export const simWorldScenarios: SimWorldScenario[] = [{
   id: SCENE,
   title: 'Judge butler: unchanged refusals carried with reasons · new receipts judged first and signed inside the budget',
   async run(ctx) {
+    // The scene files of this checkout do not change while the scene runs. An installed version is checked once for a round; here one check holds
+    // for the scene. Without it every cell checks about 20,000 files again, and the run is ended at its limit.
+    const kept = sceneReads.sceneReadCache(() => true), once = spyOn(sceneReads, 'sceneReadCache').mockImplementation(() => kept);
+    try { return await scene(ctx); } finally { once.mockRestore(); }
+  },
+}];
+
+async function scene(ctx: Parameters<SimWorldScenario['run']>[0]): ReturnType<SimWorldScenario['run']> {
     const fails: string[] = [];
     const seed = ctx.seed;
     const maxAgeMin = shippedPolicies().refusal_cache_max_age_min;
@@ -190,5 +203,4 @@ export const simWorldScenarios: SimWorldScenario[] = [{
       tick3: { signed: t3.signed, aged: t3.refusalCache?.aged ?? null, written: t3.refusalCache?.written ?? null },
     });
     return fails.length ? { ok: false, diff: fails.join('\n') } : { ok: true };
-  },
-}];
+}

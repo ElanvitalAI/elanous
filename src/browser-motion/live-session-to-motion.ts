@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import sharp from 'sharp';
+import { loadSharp } from '../image/load-sharp.js';
 import { parse } from 'yaml';
 import type { CdpClient } from '../browser-cdp/client.js';
 
@@ -45,6 +45,7 @@ export async function liveSessionToMotion(input: {
   if (!input.canaries.length || input.canaries.some(c => c.replace(/[^a-z0-9]/gi, '').length < 8)) {
     throw new Error('Supply nonempty OCR canaries of at least eight alphanumeric characters');
   }
+  const sharp = await loadSharp();
   const runId = randomUUID();
   const scratch = mkdtempSync(join(tmpdir(), 'browser-motion-'));
   const run = async (binary: string, args: string[]) => {

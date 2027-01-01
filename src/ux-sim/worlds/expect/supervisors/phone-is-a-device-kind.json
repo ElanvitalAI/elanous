@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PHONE-IS-A-DEVICE-KIND": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A phone enters the real device door with personal-device defaults."
+    }
+  }
+}

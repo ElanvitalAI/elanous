@@ -246,6 +246,7 @@ describe('MsgPost --watch', () => {
     const once = withWatchFooter('do it', c);
     expect(withWatchFooter(once, c)).toBe(once);
     expect(once).toBe('do it\n\n— no reply needed — produce UX idle (work finished); the sender is watching for it (watch seat-idle:UX)');
+    expect(withWatchFooter('do it', parseWatch('job:build-1'))).toContain('produce job build-1 completed successfully');
   });
 });
 
@@ -259,6 +260,7 @@ test('board line counts open watches, satisfied in the last hour, and reply-wait
     { ...base, id: '4', condition: 'pr-merged:3', status: 'fired', autoClose: true, closedAt: at(70) },
     { ...base, id: '5', condition: 'mail-reply:44', status: 'armed' },
     { ...base, id: '6', condition: 'pr-merged:4', status: 'armed' },
+    { ...base, id: '7', condition: 'job:build-1', status: 'fired', autoClose: true, closedAt: at(10), failureReason: 'job failed' },
   ], T0);
   expect(counts).toEqual({ watchesOpen: 2, satisfiedLastHour: 1, replyWaits: 1 });
   expect(watchBoardLine(counts)).toBe('👁 Watches open 2 · satisfied/h 1 · reply-waits 1');

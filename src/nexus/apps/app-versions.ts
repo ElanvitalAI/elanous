@@ -1,5 +1,7 @@
+import { diffVersionFiles, makeVersionNote, type VersionFileChange, type VersionNote } from '../../app-card/version-note.js';
 import { Database } from 'bun:sqlite';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createObjectStore, resolveStorageConfig, type ObjectStore } from '../../storage/object-store.js';
 import { getUserConfig } from '../../user-config/reader.js';
@@ -7,6 +9,7 @@ import { debug } from '../../debug/log.js';
 import { nexusRootDir } from '../paths.js';
 import { createAppLifecycleStore, type AppLifecycleStore } from './app-db.js';
 import { createAppSimulationStore, type AppSimulationStore } from './app-simulation-db.js';
+import { versionPreviewFileDigests } from './app-version-preview.js';
 import { validateAppLifecycleEvent, type AppLifecycleEnvironment, type AppLifecycleAction } from './app-lifecycle-ledger.js';
 
 export type AppVersionTrigger = 'agent-turn' | 'deploy' | 'edit' | 'restore';
@@ -23,6 +26,8 @@ export const APP_VERSION_ACTIONS: Readonly<Record<AppVersionTrigger, readonly Ap
  * Every accepted eventId is durably bound to its normalized input and original return value,
  * including unchanged edits coalesced into an older checkpoint. APP_VERSION_ACTIONS defines the allowed actions.
  */
+export type AppVersionStage = 'one-page' | 'hosted';
+
 export interface AppVersionCheckpoint {
   readonly appId: string;
   readonly versionId: string;
@@ -33,7 +38,10 @@ export interface AppVersionCheckpoint {
   readonly receiptId: string;
   readonly trigger: AppVersionTrigger;
   readonly summary: string;
+  readonly note?: VersionNote;
   readonly thumbnailObjectKey: string;
+  readonly stage?: AppVersionStage;
+  readonly stageLabel?: string;
 }
 
 export interface AppVersionCheckpointInput {
@@ -41,14 +49,18 @@ export interface AppVersionCheckpointInput {
   readonly trigger: AppVersionTrigger;
   /** One line supplied by the agent that summarized the change. */
   readonly summary: string;
+  readonly noteInput?: { readonly sentence: string; readonly files: readonly VersionFileChange[] };
   /** Immutable simulation image: apps/<app>/versions/<version>/<fingerprint>/<receipt>.png */
   readonly thumbnailObjectKey: string;
+  readonly stage?: AppVersionStage;
+  readonly stageLabel?: string;
 }
 
 export interface AppVersionStore {
   checkpoint(appId: string, input: AppVersionCheckpointInput): AppVersionCheckpoint;
   list(appId: string, environment?: AppLifecycleEnvironment): AppVersionCheckpoint[];
   get(appId: string, versionId: string, environment: AppLifecycleEnvironment): AppVersionCheckpoint | null;
+  preview?(appId: string, versionId: string, environment: AppLifecycleEnvironment): string | null;
   close(): void;
 }
 
@@ -65,7 +77,8 @@ export function createAppVersionStore(options: {
   databasePath: string;
   lifecycle: Pick<AppLifecycleStore, 'events'>;
   simulations: Pick<AppSimulationStore, 'snapshot'>;
-  thumbnails: Pick<ObjectStore, 'head'>;
+  thumbnails: Pick<ObjectStore, 'head'> & Partial<Pick<ObjectStore, 'get'>>;
+  previewFileDigests?: (appId: string, fingerprint: string) => Readonly<Record<string, string>>;
 }): AppVersionStore {
   mkdirSync(dirname(options.databasePath), { recursive: true, mode: 0o700 });
   const db = new Database(options.databasePath);
@@ -95,8 +108,16 @@ export function createAppVersionStore(options: {
       if (!input || !['agent-turn', 'deploy', 'edit', 'restore'].includes(input.trigger)
         || typeof input.eventId !== 'string' || typeof input.summary !== 'string'
         || !input.summary.trim() || input.summary.length > 240 || /[\r\n\x00-\x1f\x7f]/.test(input.summary)) throw new Error('invalid checkpoint');
+      if (input.stage !== undefined && input.stage !== 'one-page' && input.stage !== 'hosted') throw new Error('invalid checkpoint');
+      if (input.stageLabel !== undefined && (typeof input.stageLabel !== 'string' || !input.stageLabel.trim() || input.stageLabel.length > 80)) {
+        throw new Error('invalid checkpoint');
+      }
+      const note = input.noteInput ? makeVersionNote(input.noteInput.sentence, input.noteInput.files) : undefined;
+      const stageLabel = input.stageLabel?.trim();
       const requestJson = JSON.stringify({ appId, eventId: input.eventId, trigger: input.trigger,
-        summary: input.summary.trim(), thumbnailObjectKey: input.thumbnailObjectKey });
+        summary: input.summary.trim(), ...(note ? { note } : {}), thumbnailObjectKey: input.thumbnailObjectKey,
+        ...(input.stage ? { stage: input.stage } : {}),
+        ...(stageLabel ? { stageLabel } : {}) });
       const readRequest = (): AppVersionCheckpoint | null => {
         const prior = db.query('SELECT app_id, request_json, checkpoint_json FROM app_version_checkpoint_requests WHERE event_id = ?')
           .get(input.eventId) as { app_id: string; request_json: string; checkpoint_json: string } | null;
@@ -123,10 +144,21 @@ export function createAppVersionStore(options: {
       if (input.thumbnailObjectKey !== thumbnailObjectKey) throw new AppVersionConflict('thumbnail does not match version');
       const thumbnail = options.thumbnails.head(thumbnailObjectKey);
       if (!thumbnail.exists || !thumbnail.bytes) throw new AppVersionConflict('simulation thumbnail unavailable');
+      const previousForNote = list(appId, event.environment)[0];
+      let effectiveNote = note;
+      if (!effectiveNote && options.previewFileDigests) {
+        try {
+          const before = previousForNote ? options.previewFileDigests(appId, previousForNote.fingerprint) : {};
+          const after = options.previewFileDigests(appId, event.appFingerprint);
+          effectiveNote = makeVersionNote(input.summary, diffVersionFiles(before, after));
+        } catch { /* Older versions may not have retained snapshots; never invent counts. */ }
+      }
       const checkpoint: AppVersionCheckpoint = {
         appId, versionId: event.appVersion, eventId: event.id, occurredAt: event.occurredAt,
         environment: event.environment, fingerprint: event.appFingerprint, receiptId: receipt.id,
-        trigger: input.trigger, summary: input.summary.trim(), thumbnailObjectKey,
+        trigger: input.trigger, summary: input.summary.trim(), ...(effectiveNote ? { note: effectiveNote } : {}), thumbnailObjectKey,
+        ...(input.stage ? { stage: input.stage } : {}),
+        ...(stageLabel ? { stageLabel } : {}),
       };
       const serialized = JSON.stringify(checkpoint);
       const remember = (saved: AppVersionCheckpoint): AppVersionCheckpoint => {
@@ -171,6 +203,21 @@ export function createAppVersionStore(options: {
     },
     list,
     get(appId, versionId, environment) { return list(appId, environment).find(value => value.versionId === versionId) ?? null; },
+    preview(appId, versionId, environment) {
+      const checkpoint = list(appId, environment).find(value => value.versionId === versionId);
+      if (!checkpoint || !options.thumbnails.get) return null;
+      const head = options.thumbnails.head(checkpoint.thumbnailObjectKey);
+      if (!head.exists || !head.bytes || head.bytes > 5 * 1024 * 1024) return null;
+      const dir = mkdtempSync(join(tmpdir(), 'app-preview-'));
+      try {
+        const file = join(dir, 'preview.png');
+        options.thumbnails.get(checkpoint.thumbnailObjectKey, file);
+        if (statSync(file).size > 5 * 1024 * 1024) return null;
+        const bytes = readFileSync(file);
+        if (!bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return null;
+        return bytes.toString('base64');
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    },
     close() { db.close(); },
   };
 }
@@ -193,6 +240,7 @@ export interface AppVersionAutoSaveInput {
   readonly thumbnailObjectKey?: string;
   /** Optional installed versionId cross-check; mismatches fail closed with AppVersionConflict. */
   readonly installedVersionId?: string;
+  readonly noteInput?: AppVersionCheckpointInput['noteInput'];
 }
 
 export interface AppVersionAutoSaver {
@@ -227,7 +275,7 @@ export function recordAutoAppVersionCheckpoint(options: {
   }
   const thumbnailObjectKey = options.input.thumbnailObjectKey
     ?? formatVersionThumbnailKey(appId, event.appVersion, event.appFingerprint, event.receiptId);
-  return options.store.checkpoint(appId, { eventId, trigger, summary, thumbnailObjectKey });
+  return options.store.checkpoint(appId, { eventId, trigger, summary, thumbnailObjectKey, ...(options.input.noteInput ? { noteInput: options.input.noteInput } : {}) });
 }
 
 /** Bind the four automatic checkpoint triggers (agent-turn, deploy, edit, restore) to a store. */
@@ -258,7 +306,7 @@ export function reconcileInstalledVersion(
 }
 
 /** Request-scoped production adapter: always closes its three SQLite handles. */
-export function openAppVersionStore(root = nexusRootDir(), thumbnails: Pick<ObjectStore, 'head'> = createObjectStore(
+export function openAppVersionStore(root = nexusRootDir(), thumbnails: Pick<ObjectStore, 'head'> & Partial<Pick<ObjectStore, 'get'>> = createObjectStore(
   resolveStorageConfig(getUserConfig() as Parameters<typeof resolveStorageConfig>[0]),
 )): AppVersionStore {
   const lifecycle = createAppLifecycleStore(join(root, 'app-lifecycle.sqlite'));
@@ -266,7 +314,7 @@ export function openAppVersionStore(root = nexusRootDir(), thumbnails: Pick<Obje
   let store: AppVersionStore;
   try {
     simulations = createAppSimulationStore(join(root, 'app-simulation.sqlite'));
-    store = createAppVersionStore({ databasePath: join(root, 'app-versions.sqlite'), lifecycle, simulations, thumbnails });
+    store = createAppVersionStore({ databasePath: join(root, 'app-versions.sqlite'), lifecycle, simulations, thumbnails, previewFileDigests: (appId, fingerprint) => versionPreviewFileDigests(appId, fingerprint, root) });
   } catch (error) { simulations?.close(); lifecycle.close(); throw error; }
   return { ...store, close() { try { store.close(); } finally { try { simulations!.close(); } finally { lifecycle.close(); } } } };
 }

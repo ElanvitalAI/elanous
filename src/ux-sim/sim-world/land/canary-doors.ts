@@ -27,7 +27,7 @@ import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 /** Two tests; the PR that takes one away checks less (a lost line alone is no longer enough). */
 export const CHECKS = "import { expect, test } from 'bun:test';\ntest('one', () => { expect(1).toBe(1); });\ntest('two', () => { expect(2).toBe(2); });\n";
-const DOC = 50504, TEST = 50505, CODE = 50506, FEWER = 50507, HAND = 50510; // 04..07 are inside the 10 % share, 10 is not
+const DOC = 50504, TEST = 50505, CODE = 50506, FEWER = 50507, HAND = 50510; // any share above 0 reaches every number; kinds and the count still decide
 const PRS: Record<number, string> = { [DOC]: 'docs/notes/one.md', [TEST]: 'src/sim/two.test.ts', [CODE]: 'src/sim/three.ts', [FEWER]: 'src/sim/old.test.ts', [HAND]: 'docs/notes/four.md' };
 const GREEN: CheckResult = { verdict: 'green', detail: 'ok' };
 const NONE: CheckResult = { verdict: 'unmeasured', detail: 'tsc: no capable host', signature: 'tsc:no-capable-host' };
@@ -124,8 +124,8 @@ const CASES: Record<string, (root: string) => Promise<unknown>> = {
   // the graph itself stops on an error: nothing is merged, no PR leaves the queue, someone is told, it does not spin, and with the share at 0 the hand line has them again
   'GRAPH-STOPS': async root => { const w = await world(root), r = await serve(w, [DOC, TEST], { broken: true }); await w.set('system_share_pct', '0'); const share = trainPolicyReader(w.paths.stateRoot)().systemSharePct;
     return (r.merged === '' && r.left === both && r.has('card') && r.events.filter(e => e.event === 'train.serve-error' || e.event === 'train.serve-start').length < 60 && !systemOwns(DOC, share)) || r; },
-  // docs and a test land; code, a PR that takes lines out of a test, and a PR outside the share do not
-  'LANDS-WHAT-IS-NAMED': async root => { const w = await world(root), r = await serve(w, [DOC, TEST, CODE, FEWER, HAND]); return (r.merged === both && r.has('train.needs-person', CODE) && r.has('train.needs-person', FEWER) && r.has('train.shadow-verdict', HAND)) || r; },
+  // docs and a test land, and so does a docs PR whose number used to fall outside the share; code and a PR that takes lines out of a test do not
+  'LANDS-WHAT-IS-NAMED': async root => { const w = await world(root), r = await serve(w, [DOC, TEST, CODE, FEWER, HAND]); return (r.merged === `${both},${HAND}` && r.has('train.needs-person', CODE) && r.has('train.needs-person', FEWER) && !r.has('train.shadow-verdict', HAND)) || r; },
   // the check has no result on either host
   'NO-RESULT': async root => { const w = await world(root), r = await serve(w, [DOC, TEST], { check: () => NONE }); return (r.merged === both && r.has('train.unmeasured-lands')) || r; },
   // the author pushes while the check runs: that head is not merged, its train-mate is
@@ -181,11 +181,12 @@ const CASES: Record<string, (root: string) => Promise<unknown>> = {
   // above holds the other half: a car whose own check is red is not merged
   'MAIN-RED-LANDS': async root => { const w = await world(root); w.mainIs('red', TEST); const r = await serve(w, [DOC, TEST]), a = await world(root), late = await serve(a, [DOC], { atLock: () => a.mainIs('red') });
     return (r.merged === both && late.merged === String(DOC)) || { r, late }; },
-  // share 25, docs and tests, one landing left (12-23 10:01): the hand line asks the same door per PR. Code, a PR that takes test lines out and a PR
-  // outside the share are the hand line's; when the count is used up every PR is. No PR is left without a line
+  // share 25, docs and tests, one landing left (12-23 10:01): the hand line asks the same door per PR. Code and a PR that takes test lines out are the
+  // hand line's; a number that used to fall outside the share is not. When the count is used up every PR is. No PR is left without a line
   'EVERY-PR-HAS-A-LINE': async root => { const w = await world(root, '1'); await w.set('system_share_pct', '25'); const said: string[] = [], cli = new Command(); registerLandTrainCommand(cli, { paths: () => w.paths, print: x => { said.push(x); } });
     const ask = async () => { said.length = 0; await cli.parseAsync(['train', 'share', ...[...w.heads].map(([pr, head]) => `${pr}@${head}`)], { from: 'user' }); return said.map(x => x.split(' ').slice(0, 2).join(' ')).sort().join(); };
     const all = (system: number[]) => [...w.heads.keys()].map(pr => `${pr} ${system.includes(pr) ? 'system' : 'hand'}`).sort().join();
+    // The landing that was taken is still the system's; every other PR the count can no longer cover is the hand line's.
     const before = await ask(), r = await serve(w, [CODE, FEWER, DOC]), after = await ask(); return (before === all([DOC, TEST, HAND]) && r.merged === `${DOC}` && after === all([DOC])) || { before, after, r }; },
   // 12-24 17:06: the 100 opened landings were used up, the system stood 38 minutes and nobody was told. The owner of landing hears it below the warn line and at none,
   // each once a count; a new count starts silent, 0 percent is silent, and a message store that fails costs no landing

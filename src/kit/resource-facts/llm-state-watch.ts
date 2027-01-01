@@ -44,8 +44,9 @@ export function judgeStateAge(stateAt: string | null, maxMin: number, nowMs: num
 
 /** The incident body — what froze, since when, and where to look first. */
 export function staleDetail(v: StateAgeVerdict, cause: string | null): string {
-  return `수호자 연료관 llm-state 가 ${v.ageMin ?? '?'}분째 갱신되지 않음 (마지막 ${v.at ?? '?'} · 한도 levels.state_max_age_min ${v.maxMin}분). `
+  return `수호자 연료관 llm-state 가 ${v.ageMin ?? '?'}분째 갱신되지 않음 (마지막 ${v.at ?? '못 읽음'}${v.maxMin ? ` · 한도 levels.state_max_age_min ${v.maxMin}분` : ''}). `
     + '소비자는 지금 이 상태를 «모름»으로 읽는다(구독 우선 · 낡은 국면 미적용). '
+    + '유료 호출의 한도는 그동안 지출 기록으로 직접 재고, 그 기록도 못 읽으면 새 유료 실행을 시작하지 않는다(구독은 그대로 간다). '
     + `${cause ? `원인 단서: ${cause.slice(0, 200)}. ` : ''}`
     + '먼저 볼 것: `eln loop agent lint guardian` · `elanous logs --category guardian.fuel --since 2h` · `eln policy explain llm-accounts`.';
 }
@@ -82,13 +83,16 @@ export function liveStateWatchIo(stateRoot: string, from: string): IncidentIo | 
 
 /** Live consumer-side detector (llm-decide): at most one pass per process per `everyMs` · debug row ⊕ incident (merge). */
 let consumerLast = 0;
+let ioOverride: IncidentIo | null = null;
+/** Simulations: where the consumer's notice goes (a test runner has no live port). */
+export function setConsumerWatchIo(io: IncidentIo | null): void { ioOverride = io; }
 export function reportStaleFromConsumer(v: StateAgeVerdict, now = new Date(), everyMs = 10 * 60_000): void {
   if (!v.stale || now.getTime() - consumerLast < everyMs) return;
   consumerLast = now.getTime();
   try { (require('../../debug/log.js') as typeof import('../../debug/log.js')).debug.log('guardian.fuel', 'state-stale', { at: v.at, ageMin: v.ageMin, maxMin: v.maxMin, by: 'consumer' }, { level: 'warn' }); } catch { /* observation only */ }
   try {
     const { elanousStateRoot } = require('../../autopilot/state-paths.js') as typeof import('../../autopilot/state-paths.js');
-    watchStateAge(liveStateWatchIo(elanousStateRoot(), 'LLM-DECIDE'), v, { by: 'LLM-DECIDE', resolveOnFresh: false, now });
+    watchStateAge(ioOverride ?? liveStateWatchIo(elanousStateRoot(), 'LLM-DECIDE'), v, { by: 'LLM-DECIDE', resolveOnFresh: false, now });
   } catch { /* the debug row stays */ }
 }
 /** Tests: forget the per-process memo. */

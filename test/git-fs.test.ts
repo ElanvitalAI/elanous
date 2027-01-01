@@ -3,7 +3,7 @@
 import { describe, test, expect, beforeEach, afterEach, spyOn } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync, mkdirSync, readFileSync, existsSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -75,6 +75,24 @@ describe('git-fs: findGitDir', () => {
     const loc = findGitDir(sub);
     expect(loc).not.toBeNull();
     expect(loc!.root).toBe(resolve(repo));
+  });
+
+  test('honors Git discovery ceilings without hiding the starting repository', () => {
+    const sub = join(repo, 'child');
+    mkdirSync(sub);
+    const previous = process.env.GIT_CEILING_DIRECTORIES;
+    try {
+      process.env.GIT_CEILING_DIRECTORIES = ['relative-path', repo].join(delimiter);
+      expect(findGitDir(sub)).toBeNull();
+      expect(findGitDir(repo)?.root).toBe(resolve(repo));
+      runGit(sub, ['init', '-q', '-b', 'main']);
+      expect(findGitDir(sub)?.root).toBe(resolve(sub));
+      process.env.GIT_CEILING_DIRECTORIES = 'relative-path';
+      expect(findGitDir(join(sub, 'missing'))?.root).toBe(resolve(sub));
+    } finally {
+      if (previous === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
+      else process.env.GIT_CEILING_DIRECTORIES = previous;
+    }
   });
 
   test('returns null outside any repo', () => {

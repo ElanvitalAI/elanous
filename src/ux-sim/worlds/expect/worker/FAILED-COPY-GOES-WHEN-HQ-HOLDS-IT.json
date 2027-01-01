@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/FAILED-COPY-GOES-WHEN-HQ-HOLDS-IT": {
+      "expect": "green",
+      "reason": "The copy of a failed body goes after a day once HQ holds all of it, and stays by name when it does not.",
+      "greenSince": "2026-12-31 FAILED-COPY-GOES-WHEN-HQ-HOLDS-IT"
+    }
+  }
+}

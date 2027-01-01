@@ -34,7 +34,7 @@ afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 /** Use an empty PATH and home; Node is invoked by absolute path. */
 function noBunEnv(): Record<string, string> {
   const home = mkdtempSync(join(scratch, 'home-'));
-  return { PATH: home, HOME: home, BUN_INSTALL: join(home, '.bun'), CI: '1' };
+  return { PATH: home, HOME: home, BUN_INSTALL: join(home, '.bun'), CI: '1', ELANOUS_STATE_DIR: join(home, 'state') };
 }
 
 /** Keep the real launcher away from the repository's installed npm Bun. */

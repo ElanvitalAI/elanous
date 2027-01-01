@@ -1,11 +1,16 @@
-// TERMINALS-SPLIT-SIMPLY-REST-U1-REST-C1-REST-REMAINING — Split right and down by key and button fill the area with working shells on a real server.
-// Drives the real CellShell, CellArea, XtermView (Ghostty WASM), DaemonClient, and runAcpServer over loopback HTTP + WebSocket.
+// TERMINALS-SPLIT-SIMPLY-REST-U1-REST-C1-REST-REMAINING — Real server (runAcpServer + createWsBridge + Bun.serve)
+// + real CellShell + real XtermView (Ghostty WASM) + real PreviewTerminal shells across two seeds.
+import { desktopButton } from './overview-render.js';
 import { readFileSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { join } from 'node:path';
 import { JSDOM } from 'jsdom';
+import { createWsBridge } from '../../../boot/ws-bridge.js';
 import { runAcpServer } from '../../../acp/server.js';
 import type { AcpConnectionHandler } from '../../../acp/transport/index.js';
 import { createSession } from '../../../session/index.js';
+import { __resetPreviewTapRegistry, findPreviewTerminalsById } from '../../../web-terminal/preview-tap-registry.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 const requirePwa = createRequire(new URL('../../../../apps/pwa/package.json', import.meta.url));
@@ -23,20 +28,64 @@ type TermHandle = {
   };
 };
 
-function readTerminalText(term: TermHandle): string {
-  const lines: string[] = [];
-  for (let i = 0; i < term.buffer.active.length; i++) {
-    const line = term.buffer.active.getLine(i)?.translateToString(true);
-    if (line) lines.push(line);
-  }
-  return lines.join('\n');
+function parsePx(value: string): number {
+  return Number.parseInt(value.replace(/px$/, ''), 10);
 }
+
+function coversAreaExactly(
+  rects: readonly { left: number; top: number; width: number; height: number }[],
+  areaW: number,
+  areaH: number,
+): boolean {
+  if (rects.length !== 2) return false;
+  if (rects.some((r) => r.left < 0 || r.top < 0 || r.width <= 0 || r.height <= 0 || r.left + r.width > areaW || r.top + r.height > areaH)) {
+    return false;
+  }
+  const [a, b] = rects as [typeof rects[0], typeof rects[0]];
+  const overlaps = Math.max(a.left, b.left) < Math.min(a.left + a.width, b.left + b.width)
+    && Math.max(a.top, b.top) < Math.min(a.top + a.height, b.top + b.height);
+  if (overlaps) return false;
+  return a.width * a.height + b.width * b.height === areaW * areaH;
+}
+
+const EXPECTED_RECTS = {
+  mac: {
+    right: [
+      { left: 0, top: 0, width: 601, height: 801 },
+      { left: 601, top: 0, width: 600, height: 801 },
+    ],
+    down: [
+      { left: 0, top: 0, width: 1201, height: 401 },
+      { left: 0, top: 401, width: 1201, height: 400 },
+    ],
+  },
+  linux: {
+    right: [
+      { left: 0, top: 0, width: 471, height: 601 },
+      { left: 471, top: 0, width: 470, height: 601 },
+    ],
+    down: [
+      { left: 0, top: 0, width: 941, height: 301 },
+      { left: 0, top: 301, width: 941, height: 300 },
+    ],
+  },
+} as const;
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'TERMINALS-SPLIT-SIMPLY-REST-U1-REST-C1-REST-REMAINING',
-    title: 'Split right and down by key and button fill the area with working shells on a real server',
+    title: 'Split right and down by key and button on a real server give exact panes with working shell I/O',
     async run(ctx) {
+      const mac = ctx.seed % 2 === 1;
+      const areaW = mac ? 1201 : 941;
+      const areaH = mac ? 801 : 601;
+      const userAgent = mac
+        ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)'
+        : 'Mozilla/5.0 (X11; Linux x86_64)';
+      const deviceDir = join(ctx.universeRoot, `device-seed-${ctx.seed}`);
+      await mkdir(deviceDir, { recursive: true });
+      await writeFile(join(deviceDir, 'seed.json'), JSON.stringify({ seed: ctx.seed, mac, areaW, areaH }), 'utf8');
+
       const wasmBytes = readFileSync(new URL('../../../../apps/pwa/public/libghostty/ghostty-vt.wasm', import.meta.url));
       const sessionId = createSession().id;
       const stop = new AbortController();
@@ -47,65 +96,52 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         hasSession: (id) => id === sessionId,
         transportFactory: async (handler) => {
           accept(handler);
-          return { kind: 'websocket', address: 'loopback', close: async () => {} };
+          return { kind: 'in-process', address: `split-sim-${ctx.seed}://`, close: async () => {} };
         },
       });
       const currentHandler = await accepted;
 
-      type Peer = { feed: WritableStreamDefaultWriter<Uint8Array> };
-      const activeSockets = new Set<{ close(): void }>();
-      let peerCount = 0;
-      const server = Bun.serve<Peer | undefined>({
+      const bridge = createWsBridge({ acpOnConnection: currentHandler, hostname: '127.0.0.1', port: 0, trace: () => {} });
+      const shellLauncher = { id: 'shell', label: 'Shell', command: '', key: 's', installed: true, signedIn: null, install: '' };
+      const server = Bun.serve({
         port: 0,
         hostname: '127.0.0.1',
         fetch(req, srv) {
           const url = new URL(req.url);
           if (url.pathname === '/v1/acp') {
-            return srv.upgrade(req, { data: undefined }) ? undefined : new Response('upgrade failed', { status: 400 });
+            return bridge.tryUpgrade(req, srv as never) ?? new Response('upgrade failed', { status: 400 });
           }
           if (url.pathname === '/v1/desktop/terminal-launchers') {
-            return Response.json({
-              launchers: [{ id: 'shell', label: 'Shell', command: '', key: 's', installed: true, signedIn: null, install: '' }],
-            });
+            return Response.json({ launchers: [shellLauncher] });
           }
-          if (url.pathname === '/v1/projects') return Response.json({ projects: [] });
-          if (url.pathname === '/v1/desktop/overview') return Response.json({ panes: [] });
+          if (url.pathname === '/v1/projects') {
+            return Response.json({ projects: [{ id: 'default', primaryFolder: deviceDir }] });
+          }
+          if (url.pathname === '/v1/desktop/overview') {
+            return Response.json({ panes: [] });
+          }
           if (url.pathname.endsWith('/ghostty-vt.wasm')) {
             return new Response(wasmBytes, { status: 200, headers: { 'content-type': 'application/wasm' } });
           }
           return Response.json({ items: [], decisions: [], messages: [], projects: [], organs: [] });
         },
-        websocket: {
-          open(ws) {
-            peerCount += 1;
-            activeSockets.add(ws);
-            const inbound = new TransformStream<Uint8Array, Uint8Array>();
-            ws.data = { feed: inbound.writable.getWriter() };
-            void currentHandler({
-              readable: inbound.readable,
-              writable: new WritableStream<Uint8Array>({ write: (chunk) => { ws.send(chunk); } }),
-              peerId: `peer-${peerCount}`,
-              close: async () => ws.close(),
-            });
-          },
-          message(ws, frame) {
-            void ws.data?.feed.write(typeof frame === 'string' ? new TextEncoder().encode(frame) : new Uint8Array(frame)).catch(() => undefined);
-          },
-          close(ws) {
-            activeSockets.delete(ws);
-            void ws.data?.feed.close().catch(() => undefined);
-          },
-        },
+        websocket: bridge.websocket as never,
       });
 
       const baseUrl = `http://127.0.0.1:${server.port}`;
+      let completed = 0;
+      const total = 4;
+
       try {
         for (const how of ['button', 'key'] as const) {
           for (const direction of ['right', 'down'] as const) {
-            const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+            const dom = new JSDOM('<!doctype html><html><head></head><body><div id="root"></div></body></html>', {
               url: `${baseUrl}/app/chat/`,
               pretendToBeVisual: true,
             });
+            Object.defineProperty(dom.window.navigator, 'platform', { configurable: true, value: mac ? 'MacIntel' : 'Linux x86_64' });
+            Object.defineProperty(dom.window.navigator, 'userAgent', { configurable: true, value: userAgent });
+
             const saved = new Map<string, PropertyDescriptor | undefined>();
             const install = (key: string, value: unknown) => {
               saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
@@ -118,16 +154,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
             install('IS_REACT_ACT_ENVIRONMENT', true);
             install('requestAnimationFrame', (fn: () => void) => setTimeout(fn, 16));
             install('cancelAnimationFrame', (id: ReturnType<typeof setTimeout>) => clearTimeout(id));
-            install('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
-              const raw = String(input);
+            install('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+              const raw = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+              if (raw.includes('ghostty-vt.wasm')) {
+                return new Response(wasmBytes, { status: 200, headers: { 'content-type': 'application/wasm' } });
+              }
               if (raw.startsWith('/')) return originalFetch(`${baseUrl}${raw}`, init);
               return originalFetch(input, init);
             });
+
             dom.window.HTMLCanvasElement.prototype.getContext = (() => null) as typeof dom.window.HTMLCanvasElement.prototype.getContext;
             Object.defineProperty(dom.window, 'matchMedia', {
               configurable: true,
               value: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
             });
+            Object.defineProperty(dom.window.HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => areaW });
+            Object.defineProperty(dom.window.HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => areaH });
+            Object.defineProperty(dom.window, 'innerWidth', { configurable: true, value: 1440 });
             dom.window.localStorage.setItem('elanous.pwa.debug.forward', 'off');
             if (!dom.window.HTMLElement.prototype.scrollTo) {
               dom.window.HTMLElement.prototype.scrollTo = function (options?: ScrollToOptions | number, y?: number) {
@@ -160,6 +203,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
                 root.render(React.createElement(DaemonContext.Provider, {
                   value: { client, config: { baseUrl, token: '', provider: 'anthropic' }, setConfig: () => {}, sessionId, setSessionId: () => {} } as never,
                 }, React.createElement(CellShell, {
+                  key: `${ctx.seed}-${how}-${direction}`,
                   desktopSpaces: true,
                   navigation: () => 'Sessions',
                   Terminal: RealTerminal,
@@ -168,7 +212,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
               await settle();
 
               const clickButton = async (text: string) => {
-                const button = [...dom.window.document.querySelectorAll('button')].find((b) => b.textContent === text);
+                const button = desktopButton(dom.window.document as never, text);
                 if (!button) throw new Error(`Missing button ${text}`);
                 await act(() => button.click());
               };
@@ -178,16 +222,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
 
               const area = dom.window.document.querySelector<HTMLElement>('[data-cells]');
               if (!area) return simWorldFailure('missing cell area');
-              Object.defineProperty(area, 'clientWidth', { configurable: true, value: 1201 });
-              Object.defineProperty(area, 'clientHeight', { configurable: true, value: 801 });
+              Object.defineProperty(area, 'clientWidth', { configurable: true, value: areaW });
+              Object.defineProperty(area, 'clientHeight', { configurable: true, value: areaH });
               Object.defineProperty(dom.window, 'innerWidth', { configurable: true, value: 1440 });
               await act(() => { dom.window.dispatchEvent(new dom.window.Event('resize')); });
               await settle();
 
-              const triggerSplit = async (dir: 'right' | 'down') => {
-                if (how === 'button') {
-                  const summary = dom.window.document.querySelector<HTMLElement>('summary[aria-label="Split terminal"]');
-                  if (summary) await act(() => summary.click());
+              const triggerSplit = async (dir: 'right' | 'down', kind: 'button' | 'key' = how) => {
+                if (kind === 'button') {
                   await clickButton(dir === 'right' ? 'Split right' : 'Split down');
                 } else {
                   const mac = /Mac/i.test(dom.window.navigator.platform || dom.window.navigator.userAgent);
@@ -197,26 +239,70 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
                   await act(() => { dom.window.dispatchEvent(new dom.window.KeyboardEvent('keydown', { ...keys, bubbles: true })); });
                 }
                 await settle();
+                // The new place asks what to open; this scene opens a shell in it.
+                const shellOption = dom.window.document.querySelector<HTMLButtonElement>('[data-terminal-launcher-option="shell"]');
+                if (!shellOption) throw new Error('the new place does not ask what to open');
+                await act(() => shellOption.click());
+                await settle();
               };
 
-              // First split opens the initial terminal cell; second split divides it in `direction`.
+              // First split opens the initial terminal cell; preserve its id & host across the second split.
               await triggerSplit('right');
+              const originalSession = area.querySelector<HTMLElement>('[data-cell-kind="terminal"]')?.dataset.cellSession ?? '';
+              const original = dom.window.document.querySelector<HTMLElement>('[data-cell-kind="terminal"]')?.dataset.cellSession ?? '';
+              const originalHost = dom.window.document.querySelector('[data-cell-kind="terminal"] [data-xterm-host]');
               await triggerSplit(direction);
 
               const cells = [...area.querySelectorAll<HTMLElement>('[data-cell-kind="terminal"]')];
+              const ids = cells.map((cell) => cell.dataset.cellSession ?? '');
+              const rects = cells.map((node) => ({
+                left: parsePx(node.style.left),
+                top: parsePx(node.style.top),
+                width: parsePx(node.style.width),
+                height: parsePx(node.style.height),
+              }));
+              const expectedRects = EXPECTED_RECTS[mac ? 'mac' : 'linux'][direction];
               const actual = cells.map((node) => [node.style.left, node.style.top, node.style.width, node.style.height]);
               const expected = direction === 'right'
-                ? [['0px', '0px', '601px', '801px'], ['601px', '0px', '600px', '801px']]
-                : [['0px', '0px', '1201px', '401px'], ['0px', '401px', '1201px', '400px']];
+                ? (mac
+                  ? [['0px', '0px', '601px', '801px'], ['601px', '0px', '600px', '801px']]
+                  : [['0px', '0px', '471px', '601px'], ['471px', '0px', '470px', '601px']])
+                : (mac
+                  ? [['0px', '0px', '1201px', '401px'], ['0px', '401px', '1201px', '400px']]
+                  : [['0px', '0px', '941px', '301px'], ['0px', '301px', '941px', '300px']]);
               if (JSON.stringify(actual) !== JSON.stringify(expected)) {
                 return simWorldFailure(`${how} ${direction} geometry: ${JSON.stringify(actual)} expected ${JSON.stringify(expected)}`);
+              }
+              const preserved = !!original && ids[0] === original && !!originalHost && cells[0]?.querySelector('[data-xterm-host]') === originalHost;
+              const areaExact = coversAreaExactly(rects, areaW, areaH) && JSON.stringify(rects) === JSON.stringify(expectedRects);
+
+              if (!preserved) {
+                return simWorldFailure(`${how} ${direction} (seed ${ctx.seed}): original pane not preserved (${original} -> ${ids[0]})`);
+              }
+              if (ids.length !== 2 || new Set(ids).size !== 2) {
+                return simWorldFailure(`${how} ${direction} (seed ${ctx.seed}): expected 2 distinct terminal ids, got ${JSON.stringify(ids)}`);
+              }
+              if (!areaExact) {
+                return simWorldFailure(`${how} ${direction} (seed ${ctx.seed}) geometry: ${JSON.stringify(rects)} expected ${JSON.stringify(expectedRects)}`);
+              }
+
+              const sessions = cells.map((cell) => cell.dataset.cellSession ?? '');
+              if (!originalSession || sessions.length !== 2 || sessions[0] !== originalSession || !sessions[1] || sessions[1] === originalSession) {
+                return simWorldFailure(`${how} ${direction} expected original session and a distinct new session: original=${originalSession}, observed=${JSON.stringify(sessions)}`);
+              }
+              const states = Object.values({ ...dom.window.localStorage }).flatMap((value) => {
+                try { const parsed = JSON.parse(String(value)); return Array.isArray(parsed?.cells) ? parsed.cells : []; } catch { return []; }
+              }).filter((cell: { kind?: string }) => cell.kind === 'terminal');
+              const launchers = states.map((cell: { launcher?: string | null }) => cell.launcher ?? null);
+              if (JSON.stringify(launchers) !== '["shell","shell"]') {
+                return simWorldFailure(`${how} ${direction} expected shell launchers in both panes, observed ${JSON.stringify(launchers)}`);
               }
 
               // Wait for every pane's real XtermView + PTY shell on the real server, then verify I/O in each pane.
               const paneOutputs: Array<{ terminalId: string; marker: string; matched: boolean; isolated: boolean }> = [];
               const markers = cells.map((_, i) => `PANE_OK_${ctx.seed}_${how}_${direction}_${i}`);
-
               const handles: Array<{ terminalId: string; term: TermHandle }> = [];
+              const readTerminalText = (term: TermHandle) => Array.from({ length: term.buffer.active.length }, (_, y) => term.buffer.active.getLine(y)?.translateToString(true) ?? '').join('\n');
               for (const cell of cells) {
                 const terminalId = cell.dataset.cellSession ?? '';
                 if (!terminalId) return simWorldFailure(`${how} ${direction}: missing terminalId on cell`);
@@ -235,7 +321,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
               for (let i = 0; i < handles.length; i++) {
                 const { terminalId, term } = handles[i]!;
                 const marker = markers[i]!;
-                const cmd = `printf '${marker}\\n'\r`;
+                const cut = Math.floor(marker.length / 2);
+                const cmd = `printf '%s%s\\n' '${marker.slice(0, cut)}' '${marker.slice(cut)}'\r`;
                 const sentDeadline = Date.now() + 5000;
                 let sent = false;
                 while (Date.now() < sentDeadline) {
@@ -263,6 +350,66 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
                 }
               }
 
+              const tick = async (ms = 120) => act(() => wait(ms));
+              const readScreens = () => cells.map((cell) => {
+                const host = cell.querySelector('[data-xterm-host]') as (HTMLDivElement & {
+                  __elanousTerm?: { buffer: { active: { length: number; getLine(y: number): { translateToString(trim: boolean): string } | undefined } } };
+                }) | null;
+                const term = host?.__elanousTerm;
+                return term
+                  ? Array.from({ length: term.buffer.active.length }, (_, y) => term.buffer.active.getLine(y)?.translateToString(true) ?? '').join('\n')
+                  : '';
+              });
+
+              const markerA = `PANE-A-${ctx.seed}-${how}-${direction}-42`;
+              const markerB = `PANE-B-${ctx.seed}-${how}-${direction}-63`;
+              const commands = [`printf '${markerA}\\n'\r`, `printf '${markerB}\\n'\r`];
+              const expectedOutput = [markerA, markerB];
+              const accepted = ids.map((id, i) => sendToTerminal(id, commands[i] ?? ''));
+              let screens = readScreens();
+              for (let attempt = 0; attempt < 40 && !expectedOutput.every((text, i) => screens[i]?.includes(text)); attempt++) {
+                await tick(100);
+                screens = readScreens();
+              }
+
+              for (let i = 0; i < handles.length; i++) {
+                const text = readTerminalText(handles[i]!.term);
+                const leaked = markers.filter((marker, j) => j !== i && text.includes(marker));
+                if (leaked.length) return simWorldFailure(`${how} ${direction} pane ${i}: expected only its own output, observed leaked ${JSON.stringify(leaked)}`);
+              }
+
+              const livePtys = ids.map((id) => findPreviewTerminalsById(id).filter(({ pt }) => pt.isAlive).length);
+              const ioOk = ids.every((id, i) =>
+                Boolean(id)
+                && accepted[i]
+                && livePtys[i] === 1
+                && screens[i]?.includes(expectedOutput[i]!)
+                && !screens[i]?.includes(expectedOutput[1 - i]!),
+              );
+              const ok = preserved && ids.length === 2 && new Set(ids).size === 2 && areaExact && ioOk;
+              const mainPaneOutputs = ids.map((terminalId, i) => ({
+                terminalId,
+                marker: expectedOutput[i]!,
+                matched: Boolean(screens[i]?.includes(expectedOutput[i]!)),
+                isolated: !screens[i]?.includes(expectedOutput[1 - i]!),
+              }));
+
+              ctx.recorder.event('desktop.split.real-server', {
+                seed: ctx.seed,
+                mac,
+                how,
+                direction,
+                ids,
+                rects,
+                expectedRects,
+                areaExact,
+                preserved,
+                accepted,
+                livePtys,
+                ioOk,
+                ok,
+                paneOutputs: mainPaneOutputs,
+              });
               ctx.recorder.event('desktop.terminals.split.real-server', {
                 seed: ctx.seed,
                 how,
@@ -270,6 +417,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
                 actual,
                 paneOutputs,
               });
+
+              if (!ok) {
+                return simWorldFailure(
+                  `${how} ${direction} (seed ${ctx.seed}): ${JSON.stringify({ preserved, areaExact, ioOk, ids, rects, expectedRects, accepted, livePtys, screens })}`,
+                );
+              }
+              completed += 1;
             } finally {
               await act(() => root.unmount());
               for (const [key, descriptor] of saved) {
@@ -280,13 +434,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
             }
           }
         }
+        ctx.recorder.event('simkit.metric', { tasks: total, completed, hints: 0, calls: total });
         return { ok: true };
       } finally {
-        for (const ws of [...activeSockets]) ws.close();
-        activeSockets.clear();
-        server.stop(true);
+        await server.stop(true);
         stop.abort();
-        await acpDone;
+        await acpDone.catch(() => {});
+        __resetPreviewTapRegistry();
       }
     },
   },

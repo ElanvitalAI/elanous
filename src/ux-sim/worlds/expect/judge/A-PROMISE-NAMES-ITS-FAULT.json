@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/A-PROMISE-NAMES-ITS-FAULT": {
+      "expect": "green",
+      "greenSince": "A-PROMISE-NAMES-ITS-FAULT",
+      "reason": "A promise that names no fault, no file and no behaviour is refused before a run or a reader is asked; a real promise beside it is signed."
+    }
+  }
+}

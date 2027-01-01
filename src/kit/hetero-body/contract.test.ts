@@ -65,6 +65,15 @@ describe('hetero-body@1 contract', () => {
     expect(existsSync(join(m.artifacts, 'handoff', 'make2'))).toBe(false);
   });
 
+  test('refuses Windows drive, stream and backslash handoff names on every host', () => {
+    const m = maker();
+    for (const name of ['C:report.md', 'report.md:stream', 'out\\report.md']) {
+      if (process.platform !== 'win32') writeFileSync(join(m.src, name), 'unsafe');
+      const result = writeHandoffManifest(c, { artifactsDir: m.artifacts, node: 'make', body: 'codex', sourceDir: m.src, files: [name], partial: true });
+      expect(result.ok).toBe(false);
+    }
+  });
+
   test('refuses symlinked sources, destinations, and delivered files', () => {
     const m = maker();
     const input = { artifactsDir: m.artifacts, node: 'make', body: 'codex', sourceDir: m.src, files: ['out/report.md'] };

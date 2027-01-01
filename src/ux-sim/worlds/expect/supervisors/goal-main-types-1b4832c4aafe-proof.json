@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-1B4832C4AAFE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "TerminalChatDock lazy declaration emits without diagnostics using the existing dock compiler proof."
+    }
+  }
+}

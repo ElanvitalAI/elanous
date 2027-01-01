@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/TESTS-NEVER-CALL-GITHUB": {
+      "expect": "red",
+      "reason": "Main still names more than twelve known GitHub-calling test files.",
+      "redReason": "known GitHub callers do not total twelve"
+    }
+  }
+}

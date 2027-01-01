@@ -34,7 +34,7 @@ export const simWorldScenarios: readonly (SimWorldScenario & MainSimWorldScenari
         'spot-idle': ['role:hand', 'billing:spot'], 'spot-works': ['role:hand', 'billing:spot'], 'fixed-idle': ['role:hand', 'billing:ondemand'],
       };
       const names = Object.keys(tags);
-      const load: Record<string, number> = Object.fromEntries(names.map(n => [n, n === 'local-busy' ? 30 : 3]));
+      const load: Record<string, number> = Object.fromEntries(names.map(n => [n, n === 'local-busy' ? 40 : 3]));
       for (const host of names) {
         const r = writeHost({ op: 'add', host, by, reason: 'scene setup', addTags: tags[host], health: 'ready' }, { now, schema, ledgerPath });
         if (r.result !== 'applied') throw new Error(`${host}: ${r.why}`);
@@ -74,7 +74,7 @@ export const simWorldScenarios: readonly (SimWorldScenario & MainSimWorldScenari
         now = new Date(+now + minutes * 60_000);
         checkOn('local-slow', waitOnSlow); checkOn('local-lend', 1); batchOn('spot-works');
         return runMachineReview(root, now, names.filter(h => row(h)?.state === 'active').map(host => ({ host, reachable: true, load1: load[host]!, ncpu: 32, memAvailGb: 200 })), {
-          facts, schema, post: (_key, to, body) => { cards.push(`${to}: ${body}`); return 1; },
+          facts, schema, testMachines: () => [], post: (_key, to, body) => { cards.push(`${to}: ${body}`); return 1; },
           write: (w, guard) => {
             if (leaveOnWrite && w.host === leaveOnWrite) writeHost({ op: 'rm', host: leaveOnWrite, by, reason: 'scene: the machine disappears before the write' }, { now, schema, ledgerPath });
             const r = writeHost(w, { now, schema, ledgerPath, guard: current => guard(current) });
@@ -113,11 +113,11 @@ export const simWorldScenarios: readonly (SimWorldScenario & MainSimWorldScenari
       check(find(state, 'spot-idle').decision === 'give back' && find(state, 'spot-idle').result === 'left to the spot idle rule', `spot-idle ${JSON.stringify(find(state, 'spot-idle'))}`);
       check(find(state, 'spot-works').decision === 'keep' && (find(state, 'spot-works').work.finished ?? 0) > 0, `spot-works ${JSON.stringify(find(state, 'spot-works'))}`);
       check(find(state, 'fixed-idle').decision === 'replace' && find(state, 'fixed-idle').result === 'card sent' && row('fixed-idle')?.state === 'active', `fixed-idle ${JSON.stringify(find(state, 'fixed-idle'))}`);
-      check(find(state, 'local-test').decision === 'add role' && find(state, 'local-test').result === 'card sent' && !has('local-test', 'role:hand'), `local-test ${JSON.stringify(find(state, 'local-test'))}`);
+      check(find(state, 'local-test').decision === 'add role' && find(state, 'local-test').result === 'applied' && has('local-test', 'role:hand') && has('local-test', 'role:test'), `local-test ${JSON.stringify(find(state, 'local-test'))}`);
       check(find(state, 'laptop').decision === 'keep' && find(state, 'laptop').reason.includes('left alone') && (row('laptop')?.tags.length ?? 0) === 0, `laptop ${JSON.stringify(find(state, 'laptop'))}`);
-      check(cards.length === 2 && cards.every(c => c.startsWith('OP: ')) && cards.some(c => c.includes('fixed-idle')) && cards.some(c => c.includes('local-test')), `cards after review 1: ${cards.join(' | ')}`);
+      check(cards.length === 1 && cards[0]!.startsWith('OP: ') && cards[0]!.includes('fixed-idle'), `cards after review 1: ${cards.join(' | ')}`);
       check(state.waiting['fleet-impl']?.queueDepth === 40 && state.waiting['fleet-impl']?.room === 0, 'what waited for lack of room is not in the record');
-      check(state.pending.map(a => a.host).sort().join(',') === 'local-lend,local-slow', `pending ${JSON.stringify(state.pending)}`);
+      check(state.pending.map(a => a.host).sort().join(',') === 'local-lend,local-slow,local-test', `pending ${JSON.stringify(state.pending)}`);
 
       // Review 2 — checks on one machine now wait 9 min instead of 1: that role is taken back; the other one helped and stays.
       waitOnSlow = 9;
@@ -128,7 +128,7 @@ export const simWorldScenarios: readonly (SimWorldScenario & MainSimWorldScenari
       check(find(state, 'local-lend').reason.startsWith('kept: the role added at') && has('local-lend', 'role:hand'), `local-lend review 2 ${JSON.stringify(find(state, 'local-lend'))}`);
       check(state.pending.length === 0 && Object.keys(state.holds).join() === 'local-slow:role:hand', `after review 2 ${JSON.stringify([state.pending, state.holds])}`);
       check(find(state, 'spot-idle').result?.startsWith('still idle since') && cards.some(c => c.includes('spot-idle')) && row('spot-idle')?.state === 'active', `spot-idle review 2 ${JSON.stringify(find(state, 'spot-idle'))}`);
-      check(cards.length === 3 && find(state, 'fixed-idle').result?.startsWith('card already sent') && find(state, 'local-test').result?.startsWith('card already sent'), `a machine was carded twice in a day: ${cards.length}`);
+      check(cards.length === 2 && find(state, 'fixed-idle').result?.startsWith('card already sent'), `a machine was carded twice in a day: ${cards.length}`);
       const hold = (loans[0] as Record<string, { waitMin?: number; removedAt?: string }> | undefined)?.['role:hand'];
       check(loans.length === 1 && hold?.waitMin === policy.holdAfterUndoMin && hold?.removedAt === now.toISOString(), `the undo left no hold on the row: ${JSON.stringify(loans)}`);
       check(state.rows.length === names.length - 2, 'machines that left still have rows');

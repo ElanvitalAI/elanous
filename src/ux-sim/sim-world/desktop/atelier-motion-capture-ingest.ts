@@ -4,8 +4,8 @@ import { join } from 'node:path';
 import { readMotionCapture } from '../../../video-pipeline/onboarding-recording.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
-// These cases cover only the reader's rejection reasons. The product does not
-// yet expose storyboard ingestion; do not treat these as storyboard outcomes.
+// These cases pin the reader's rejection reasons. The promise scene covers
+// the separate storyboard ingestion outcome without changing these checks.
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'ATELIER-MOTION-CAPTURE-INGEST',
   title: 'Capture reader rejection reasons for missing and altered evidence',

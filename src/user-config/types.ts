@@ -726,7 +726,7 @@ export interface SelfImplementToolConfig {
   /** Explicit same-provider child escalation map. Absent preserves the existing model ladder. */
   escalateChild?: Readonly<Record<string, string>>;
   /** SUBSCRIPTION-EXHAUST-REROUTE (0.2.24) — `--child-llm-*` 없이 뜬 Pod 구현 자식의 기본 모델.
-   *  `{ provider, model? }` · `'off'`(종전 codex 기본). 없으면 `openrouter/z-ai/glm-5.3`. 원값 — `resolvePodChildDefault` 가 검사한다. */
+   *  `{ provider, model? }` · `'off'`(종전 codex 기본). 없으면 OpenRouter 의 기본 GLM(catalog.yaml 경로 or-glm). 원값 — `resolvePodChildDefault` 가 검사한다. */
   podChildDefault?: unknown;
   /** ⭐ PR-open 사전 승인 (2026-07-26 · 대표 결정 "오토 선호 · 기본 ON").
    *
@@ -1235,6 +1235,10 @@ export interface McpHttpServerSpec extends McpServerSpecBase {
   bearerTokenEnv?: string;
   /** Secret store reference, e.g. ref:secret:RUNPOD_API_KEY. */
   bearerToken?: string;
+  /** What the person calls it; `id` stays the stable prefix of its tools. */
+  name?: string;
+  /** The person added this address in the app: it is asked as it is written, never where it points on to. */
+  own?: true;
   /** Opposite-transport field is not representable. */
   command?: never;
 }
@@ -1759,7 +1763,7 @@ export interface RetiredConfigKey {
   readonly reason: string;
 }
 
-export const MAX_TURNS_BUDGET_KEYS = ['claude', 'codex', 'gemini', 'grok', 'openrouter', 'default'] as const;
+export const MAX_TURNS_BUDGET_KEYS = ['claude', 'codex', 'gemini', 'grok', 'openrouter', 'agy', 'default'] as const;
 
 type MaxTurnsBudgetKey = typeof MAX_TURNS_BUDGET_KEYS[number];
 

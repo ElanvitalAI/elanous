@@ -187,7 +187,7 @@ export function dispatchHarnessOnPod(input: HarnessPodDispatchInput, deps: PodDi
     let taskPool: string | undefined;
     try {
       // Keep the release config import out of ordinary harness launches.
-      const release = (require('../../scripts/release-loop/unattended-release.js') as typeof import('../../scripts/release-loop/unattended-release.js')).releaseLoopConfig();
+      const release = (require('../release-loop/release-settings.js') as typeof import('../release-loop/release-settings.js')).releaseLoopConfig();
       gatePool = release.gatePodPool;
       const userConfig = (require('../user-config.js') as typeof import('../user-config.js')).getUserConfig();
       taskPool = userConfig.harness?.podPool;

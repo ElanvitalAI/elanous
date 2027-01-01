@@ -58,6 +58,32 @@ beforeAll(() => {
 });
 afterAll(() => { if (root) rmSync(root, { recursive: true, force: true }); });
 
+test('unreadable PR preserves the last complete open-PR snapshot', async () => {
+  const { readOpenPrSnapshot } = await import('./open-pr-snapshot.js');
+  const stateRoot = mkdtempSync(join(root, 'state-preserve-'));
+  const target = { slug: 'sim/repo' };
+  let now = 0;
+  let unreadable = false;
+  const run = (args: string[]) => {
+    if (args[0] === 'pr') return unreadable
+      ? { ok: true, exitCode: 0, stdout: JSON.stringify([{ number: 7, headRefOid: 'b'.repeat(40), title: 'kept' }]), stderr: '' }
+      : { ok: true, exitCode: 0, stdout: JSON.stringify([{ number: 7, headRefOid: 'a'.repeat(40), title: 'kept', files: [{ path: 'src/kept.ts' }] }]), stderr: '' };
+    return { ok: true, exitCode: 0, stdout: JSON.stringify({ data: { repository: { p7: null } }, errors: [{ path: ['repository', 'p7'] }] }), stderr: '' };
+  };
+  const deps = { stateRoot, now: () => now, policy, run, sleep: () => {} };
+  try {
+    const complete = readOpenPrSnapshot(target, deps);
+    unreadable = true;
+    now = policy.snapshot.ttlSec * 1000 + 1;
+    const preserved = readOpenPrSnapshot(target, deps);
+    expect(complete.prs).toEqual([{ number: 7, headRefOid: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', title: 'kept', files: [{ path: 'src/kept.ts' }] }]);
+    expect(preserved.prs).toEqual([{ number: 7, headRefOid: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', title: 'kept', files: [{ path: 'src/kept.ts' }] }]);
+    expect(preserved.fetchedAt).toBe(0);
+    expect(preserved.source).toBe('stale');
+    expect(preserved.skipped).toBeUndefined();
+  } finally { rmSync(stateRoot, { recursive: true, force: true }); }
+});
+
 describe('GIT-PR-REFS-FOREACH refresh', () => {
   test(`600 open PRs: one refresh = ≤ 4 git calls and every head equals its ref sha`, () => {
     const stateRoot = mkdtempSync(join(root, 'state-'));

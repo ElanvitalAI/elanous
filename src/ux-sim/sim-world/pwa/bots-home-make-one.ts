@@ -1,58 +1,5 @@
-// BOTS-HOME-MAKE-ONE — SimKit evidence for the real bot-home state machine.
-import { simWorldFailure, type SimWorldScenario } from '../types.js';
-import { BOT_HOME_WORDS, BOT_STARTERS, BotHomeModel } from '../../../../apps/pwa/src/lib/bots-home.js';
-
-const modelScenarios: readonly SimWorldScenario[] = [{
-  id: 'BOTS-HOME-MODEL',
-  title: 'One home for creating and managing bots',
-  async run(ctx) {
-    try {
-      ctx.recorder.event('product', { file: 'apps/pwa/src/lib/bots-home.ts', bytes: ctx.readProduct('apps/pwa/src/lib/bots-home.ts').length });
-
-      // C1: four independent literal checks for the four design states.
-      if (BOT_HOME_WORDS.initial !== 'Create your first bot. It takes 30 seconds.') return simWorldFailure('C1 initial wording mismatch');
-      if (BOT_HOME_WORDS.loading !== 'Loading your bots…') return simWorldFailure('C1 loading wording mismatch');
-      if (BOT_HOME_WORDS.ready !== 'Your bots') return simWorldFailure('C1 ready wording mismatch');
-      if (BOT_HOME_WORDS.error !== 'Could not load your bots.') return simWorldFailure('C1 error wording mismatch');
-      ctx.recorder.event('check', { id: 'C1', states: 4 });
-
-      const model = new BotHomeModel();
-      let createCalls = 0;
-      model.chooseStarter(BOT_STARTERS[0]!); // press one: choose the starter card
-      const created = await model.createSelected({
-        createPersona: async body => {
-          createCalls += 1;
-          return { personaId: `assistant-${ctx.seed}`, displayName: body.name, description: 'Keeps your schedule and mail in order' };
-        },
-      }); // press two: confirm the creation sheet
-      if (createCalls !== 1 || created.displayName !== 'Assistant' || model.snapshot().bots.length !== 1) return simWorldFailure('C2 starter did not create exactly one listed bot');
-      ctx.recorder.event('check', { id: 'C2', presses: 2, listed: created.personaId });
-
-      model.addMemory(created.personaId, { id: 'keep', text: 'Keep this note', source: 'chat' });
-      model.addMemory(created.personaId, { id: 'remove', text: 'Remove this note', source: 'chat' });
-      model.removeMemory(created.personaId, 'remove');
-      const nextTurn = model.nextTurnMemory(created.personaId);
-      if (nextTurn.some(note => note.id === 'remove') || !nextTurn.some(note => note.id === 'keep')) return simWorldFailure('C3 removed note loaded in next turn');
-      ctx.recorder.event('check', { id: 'C3', nextTurnNoteIds: nextTurn.map(note => note.id) });
-
-      model.stopAll();
-      const blocked = model.runTurn(created.personaId);
-      if (blocked || model.snapshot().turnCount !== 0) return simWorldFailure('C4 bot ran after Stop all bots');
-      model.startAll();
-      if (!model.runTurn(created.personaId) || model.snapshot().turnCount !== 1) return simWorldFailure('C4 explicit restart did not resume one turn');
-      ctx.recorder.event('check', { id: 'C4', blocked, resumed: true });
-
-      // E1: removing a bot says what is removed while its conversations remain.
-      const conversation = model.addConversation(created.personaId, 'A conversation to keep');
-      const removal = model.removeBot(created.personaId);
-      if (!removal.includes('bot and its memory') || model.conversations(created.personaId).length !== 1 || conversation !== 'A conversation to keep') return simWorldFailure('E1 removal did not preserve conversations');
-      ctx.recorder.event('check', { id: 'E1', removal });
-      return { ok: true };
-    } catch (error) {
-      return simWorldFailure(error instanceof Error ? error.message : String(error), 'scene exception');
-    }
-  },
-}];
+// BOTS-HOME-MAKE-ONE — SimKit evidence for the real bot-home page.
+import { type SimWorldScenario } from '../types.js';
 
 import { createRequire } from 'node:module';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -65,8 +12,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'BOTS-HOME-MAKE-ONE',
   title: 'Make and look after a bot in one place',
   async run(ctx) {
-    const modelResult = await modelScenarios[0]!.run(ctx);
-    if (!modelResult.ok) return modelResult;
+    ctx.recorder.event('product', { file: 'apps/pwa/src/app/bots/page.tsx', bytes: ctx.readProduct('apps/pwa/src/app/bots/page.tsx').length });
     const root = join(ctx.universeRoot, `bots-home-${ctx.seed}`);
     const oldWindow = (globalThis as Record<string, unknown>).window;
     const globalAct = (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT;

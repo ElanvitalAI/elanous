@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-82C5BAF38DDC66A7B250-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Browser auto-open seed 1 and the handoff private-note regression both run through their browser scenarios."
+    }
+  }
+}

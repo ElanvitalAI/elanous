@@ -327,6 +327,8 @@ export interface HostInstallCall {
   readonly sha: string;
   readonly env: Readonly<Record<string, string>>;
   readonly screenPool?: BuiltScreenPool;
+  /** Install without restarting services on a reserved host. */
+  readonly preserveServices?: boolean;
 }
 
 export interface HostInstallOutcome {

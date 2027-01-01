@@ -104,8 +104,8 @@ const EXPECTED: ReauthorResult = {
   spentWhy: 'goal-timeout · re-authorings spent (autopsy.reauthor_max)',
   claims: {
     [REFILL]: `${REFILL} meets its done-when`,
-    [REWRITE]: '#91001 merges origin/main keeping both behaviours and is no longer refused for pregate-red',
-    [TEMPLATE]: '#91002 merges origin/main keeping both behaviours and is no longer refused for land-repair',
+    [REWRITE]: 'What #91001 changes works together with main\'s newer code, and #91001 is no longer refused for pregate-red · proved by running the repaired behaviour, never by a commit or a merge of the branch',
+    [TEMPLATE]: 'What #91002 changes works together with main\'s newer code, and #91002 is no longer refused for land-repair · proved by running the repaired behaviour, never by a commit or a merge of the branch',
     [DIFFERS]: `${DIFFERS} meets its done-when`,
   },
 };

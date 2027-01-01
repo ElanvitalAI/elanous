@@ -1,2 +1,2 @@
 keys:
-  rail-on-landing.yaml#no_start: { class: throughput, type: string, owner: RELEASE-ROCKET }   # «start/end» with full times, or none
+  rail-on-landing.yaml#no_start: { class: throughput, type: string, owner: RELEASE-ROCKET, reach: headquarters}   # «start/end» with full times, or none

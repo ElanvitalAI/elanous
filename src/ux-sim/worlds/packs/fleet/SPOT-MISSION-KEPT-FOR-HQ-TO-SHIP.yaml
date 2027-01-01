@@ -1,0 +1,7 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SPOT-MISSION-KEPT-FOR-HQ-TO-SHIP
+    module: src/ux-sim/sim-world/fleet/SPOT-MISSION-KEPT-FOR-HQ-TO-SHIP.ts
+fixture:
+  host: worker-a

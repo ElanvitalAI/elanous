@@ -5,3 +5,20 @@ rowHeight: 112
 viewportHeight: 560
 overscan: 2
 renderBudgetMs: 100
+# What a failed computer shows. Left: the sentence `office.failure.<name>` of office-ui-strings.yaml. Right: the words the rollout
+# programs write (src/office/elanous-rollout.ts, src/platform/office-rollout.ts, src/platform/win-install-verify.ts). A word that is not
+# here is never shown: the screen says «Unknown failure» and what to do next.
+failures:
+  download: [feed-pointer-http, feed-pointer-unreachable, windows-manifest-http, windows-manifest-unreachable, installer-download-http, installer-download-failed, feed-unavailable-or-refused]
+  installer-not-genuine: [untrusted-feed-pointer, publisher-mismatch, hash-mismatch, signature, signature-invalid, signature-not-verified, signature-refused, authenticode-invalid, authenticode-malformed, authenticode-check-failed, authenticode-parse-failed, authenticode-verifier-unavailable, summary-inconsistent]
+  installer-incomplete: [windows-feed-row-invalid, windows-manifest-invalid, installer-url-invalid, installer-url-mismatch, installer-size-invalid]
+  disk: [install-disk]
+  security-program: [av-blocked]
+  administrator: [uac-required]
+  installer-stopped: [install-failed]
+  health-check: [doctor-failed, doctor-unavailable]
+  clock: [clock-skew]
+  no-answer: [remoting-process-failed, missing-target-report, remote-outcome-unknown, doctor-outcome-unknown]
+  windows-only: [windows-required]
+  stopped: [rollout-aborted]
+  first-screen: [skydive-check-required, first-screen-mismatch, screen-outcome-unknown]

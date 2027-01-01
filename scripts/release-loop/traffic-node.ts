@@ -5,9 +5,9 @@ import { effectiveInstanceRoot } from '../../src/instance/resolve.js';
 import { trafficPrepReceiptPath } from './traffic-prep.js';
 import { debug } from '../../src/debug/log.js';
 import { SPAWN_SYNC_MAX_BUFFER } from '../../src/util/spawn-sync-output.js';
-import { releaseLoopConfig, resolveRunVersion } from './unattended-release.js';
+import { releaseLoopConfig } from '../../src/release-loop/release-settings.js';
 import { errorResult, finishNode, readGraphContext } from './node-verdict.js';
-import { isPrereleaseKind, type PrereleaseKind } from './release-version.js';
+import { isPrereleaseKind, resolveRunVersion, type PrereleaseKind } from './release-version.js';
 import { restoreTrafficPrep, runTrafficPrep, runTrafficPrepForRun, trafficPrepQuickpassHint, TRAFFIC_NOT_PREPPED, TRAFFIC_PREP_HOLD_POLL_MS,
   TRAFFIC_PREP_NODE_ID, type TrafficPrepDeps, type TrafficPrepResult } from './traffic-prep.js';
 import { COUNTDOWN_LONG_HOLD_NOTICE_MS } from './release-readiness.js';

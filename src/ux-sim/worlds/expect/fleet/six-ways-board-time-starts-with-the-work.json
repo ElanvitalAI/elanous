@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-BOARD-TIME-STARTS-WITH-THE-WORK": {
+      "expect": "green",
+      "reason": "A board reports the overall deadline separately from a longer lease.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

@@ -1,4 +1,5 @@
 // 정책 저장소 시험 — 한 벌 정본·원자 쓰기·버전·변경 원장 1줄·이전 정상 정책 유지(fail-closed)·출처.
+import { GLM_OPENROUTER_MODELS } from '../../kit/resource-facts/glm-model.js';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -192,7 +193,9 @@ describe('writeStoredSpendPolicy — 병합 쓰기(JUD #109425 must②)', () => 
     expect(acp?.kind === 'acp-device' && acp.maxSessions).toBe(2);
     const or = view.policy.providers.openrouter;
     expect(or?.kind === 'credit' && or.spendCap.dailyUsd).toBe(50); // 출처: #39171 정책 표 시험 픽스처
-    expect(or?.kind === 'credit' && or.models).toEqual(['openrouter/z-ai/glm-5.3']);
+    expect(or?.kind === 'credit' && or.models).toEqual([...GLM_OPENROUTER_MODELS]);
+    // the one before stays under the same cap for whoever saved it
+    expect(GLM_OPENROUTER_MODELS).toContain('openrouter/z-ai/glm-5.3');
     expect(view.policy.roles.review?.prefer).toEqual(['codex-default']);
   });
   test('부분 행도 kind 가 확정돼 적힌다(왕복) · last-good 도 최신 병합본이다', async () => {

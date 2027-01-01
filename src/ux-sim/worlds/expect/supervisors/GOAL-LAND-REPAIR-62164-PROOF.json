@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62164-PROOF": {
+      "expect": "green",
+      "reason": "The work disk probe obeys the host path ratchet and placement and cleanup use real disk measurements.",
+      "greenSince": "LAND-REPAIR-62164"
+    }
+  }
+}

@@ -11,6 +11,7 @@ import { orderedFactsRead } from '../../../kit/pr-facts/read-order.js';
 import { signingCache } from '../../../kit/pr-facts/sign-cache.js';
 import type { SimWorldScenario } from '../types.js';
 import { measureRows } from './JUDGE-FACTS-READY-FIRST-rows.js';
+import { measureLiveEntry } from './JUDGE-FACTS-READY-FIRST-live.js';
 
 /** 출처: 12-22 18:29 KST — 527 cells waited for PR facts, the newest PR numbers were read first, and cells that lacked only their
  *  facts were old. Here a real tick finds 34 unread PRs and its read stops after the first chunk of 15: the old cell that lacks only
@@ -67,6 +68,8 @@ export const simWorldScenarios: SimWorldScenario[] = [{
       const diff = await measureRows(join(root, `rows-${capacity}`), capacity);
       if (diff) return { ok: false, diff };
     }
+    const liveDiff = measureLiveEntry(join(root, 'live-entry'), ctx.seed);
+    if (liveDiff) return { ok: false, diff: liveDiff };
     return { ok: true };
   },
 }];

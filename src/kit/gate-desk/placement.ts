@@ -27,7 +27,9 @@ import type { HostFact } from '../resource-facts/types.js';
 import { opsNumber, withOpsValuesText } from '../ops-values/reader.js';
 import { fileDeskStore, judgeKind } from './index.js';
 import { deskRoot } from './paths.js';
-import { clearInformationalBinding, requestFleetHeal } from '../failure-inbox/index.js';
+// Most placement reads do not need the failure inbox and its graph-runner dependencies.
+const failureInbox = () => require('../failure-inbox/index.js') as typeof import('../failure-inbox/index.js');
+import { canaryProbeHeld } from '../../worker/canary-probe-hold.js';
 
 export type Candidate = { bodies?: readonly RunningBody[]; /** the asked body may start a type check on the host · absent = as its kind does */ checksTypes?: boolean; proof?: boolean; idleSpot?: boolean; tried?: boolean; host: string; tags?: readonly string[]; free?: number; spent?: number; inflight?: number; route?: RoutePurpose };
 const actions = {
@@ -43,6 +45,10 @@ export type PlacementBody = 'subagent' | 'child-harness' | 'codex-mission' | 'ta
 type Request = {
   body?: PlacementBody;
   rooms?: Record<string, PlacementRoom>;
+  /** Filled with why each candidate was refused. Unlike `rooms` it changes no decision. */
+  refused?: Record<string, string>;
+  /** The caller will record the host actually acquired, rather than this ranking's first host. */
+  deferSelectionRecord?: boolean;
   /** filled with how many starts each accepted host can take now (its free slots and RAM) · changes no answer */
   starts?: Record<string, number>;
   /** Observers only: name every refusal of a host, not just the first. The answer itself does not change. */
@@ -50,6 +56,8 @@ type Request = {
   action?: Action;
   key?: string;
   skipped?: Record<string, string>;
+  /** Per-call evidence, independent of the best-effort placement event. */
+  evidence?: { skipped?: Record<string, string>; unavailable?: string };
   expressHost?: string;
   /** Main verification: landing and installs wait for it, so it is seated before other work. Every fixed gate counts, and an
    *  overloaded gate is the last choice instead of a refusal. Role, readiness, holds, disk and RAM still refuse. */
@@ -172,8 +180,11 @@ export function unseenCores(now: number, stateRoot: string, bodyCores: number, o
 }
 const sameHost = (a: string, b: string) => a.slice(a.lastIndexOf('@') + 1).toLowerCase() === b.toLowerCase();
 
+/** A server kept for the landing checks. It is well: `not-ready` sent people to look for a fault there. */
+const MOVED = 'moved to cheap-check pool';
 export function routeSkipReason(why: string) {
-  return why.startsWith('no tag ') || why.startsWith('no role ') ? 'tag-mismatch' : 'not-ready';
+  return why.startsWith('no tag ') || why.startsWith('no role ') ? 'tag-mismatch'
+    : why === MOVED ? MOVED : why.startsWith('short of room') ? 'short of room' : 'not-ready';
 }
 
 export function placementPolicy() {
@@ -200,20 +211,20 @@ function snapshot(now: number, root: string, inputs?: Inputs) {
 }
 
 export function gatePlacement(now = Date.now(), store?: { event(row: Record<string, unknown>): void },
-  stateRoot = effectiveInstanceRoot(), inputs?: Inputs, jobs?: () => DeskJobs) {
+  stateRoot = effectiveInstanceRoot(), inputs?: Inputs, jobs?: () => DeskJobs, /** performance.now() at the moment `now` was read */ started = performance.now(), holdNow: () => number = () => now) {
   let view: ReturnType<typeof snapshot> | null | undefined;
   // The pass clock can precede the ledger read by minutes. Advance it by elapsed
   // monotonic time, while preserving injected clocks used by synthetic worlds.
-  const started = performance.now();
   let factsReadAt = now;
   let unseen: ReturnType<typeof unseenCores> | undefined, seenJobs: DeskJobs | undefined;
   // ROOM-ASKED-ONCE (12-23 12:38Z: 52 s of a pass of 174 s went to the room question; each one read the whole failure inbox and the last 4000
   // acts again, 40 ms or more). One caller of this function decides over one snapshot, so both are read once for it.
   let onboard: ReturnType<typeof readSpotOnboardFailures> | undefined;
   let fleetCosts: FleetCosts | undefined;
-  const readOnce = { get onboardFailures() { return onboard ??= readSpotOnboardFailures(onboardStateRoot()); } };
+  let canaryLimit: number | undefined;
+  const readOnce = { stateRoot, get onboardFailures() { return onboard ??= readSpotOnboardFailures(onboardStateRoot(stateRoot)); } };
   const clearedBindings = new Set<string>();
-  return ({ kind, key, purpose, action = (actions as Partial<Record<RoutePurpose, Action>>)[purpose], candidates, worldGates, allows, requiredTools, need = 1, body, rooms, starts, skipped: excluded, expressHost, first, explain }: Request): string[] => {
+  return ({ kind, key, purpose, action = (actions as Partial<Record<RoutePurpose, Action>>)[purpose], candidates, worldGates, allows, requiredTools, need = 1, body, rooms, starts, skipped: excluded, evidence, expressHost, first, explain, refused, deferSelectionRecord }: Request): string[] => {
     if (rooms) for (const host of Object.keys(rooms)) delete rooms[host];
     const top: Score[] = [];
     const bundleMisses = new Map<string, { action: string; bundle: string; owner_cell: string; reason: string }>();
@@ -278,7 +289,7 @@ export function gatePlacement(now = Date.now(), store?: { event(row: Record<stri
       // The fixed pads and the fixed gates, each up to the policy's count. A judge body lent by the hand lane counts as a pad (JUDGE-USES-HAND-PAD).
       const fixedOf = (pad: boolean, lane: RoutePurpose, fits: (f: HostFact) => boolean = () => true) => view!.hosts.filter(f => !f.hq && f.paidApproved && f.health === 'healthy'
         && workerMarket(f) === 'fixed' && f.roles.includes(view!.placement.fixed_fallback[pad ? 'pad' : 'gate']) && !newWorkHold(f.host, facts)
-        && eligibility(f, lane, undefined, readiness, now, readOnce).ok && fits(f))
+        && eligibility(f, lane, undefined, readiness, holdNow(), readOnce).ok && fits(f))
         .sort((a, b) => {
           const ready = (f: HostFact) => !profile?.bundle || capabilityView(f, now, readiness.contract).bundles.includes(profile.bundle);
           // An overloaded machine refuses the work anyway: as the one fallback it kept an idle peer out (12-22 aws9 load 14.7/8 · 828a 0.5/16).
@@ -309,6 +320,8 @@ export function gatePlacement(now = Date.now(), store?: { event(row: Record<stri
           refusals.push(detail);
           return !explain;
         };
+        // Re-read the canary hold for each decision at the requested placement time.
+        if (canaryProbeHeld(stateRoot, host, holdNow() ?? now) && refuse('canary probe hold')) continue;
         // Recheck the world inside the dispatch pass, including the ordinary test-run lane.
         const borrowed = f.tags?.includes('role:judge-body');
         if (borrowed && (!judgeKind(kind) || f.tags?.includes('role:judge-park') ||
@@ -321,7 +334,7 @@ export function gatePlacement(now = Date.now(), store?: { event(row: Record<stri
         const parityAction = purpose === 'test-run' && c.route ? 'review' : action;
         const binding = parityAction && view.placement.actions[parityAction];
         const isMovedCheckHost = movedCheckHosts.has(host.toLowerCase());
-        if (purpose === 'pregate' && isMovedCheckHost && refuse('moved to cheap-check pool')) continue;
+        if (purpose === 'pregate' && isMovedCheckHost && refuse(MOVED)) continue;
         if (!first && !borrowed && !(purpose === 'cheap-check' && isMovedCheckHost) && action !== 'release-prepare' && purpose !== 'burst' && workerMarket(f) === 'fixed'
           && !(c.route === 'hand-placement' ? lentPads : fallbacks).some(p => p.host === host)) {
           if (refuse('outside fixed fallback')) continue;
@@ -337,7 +350,7 @@ export function gatePlacement(now = Date.now(), store?: { event(row: Record<stri
         // The conductor's single proof capsule may demonstrate the hand role. All other checks still apply.
         const proof = action === 'fleet-goal' && route === 'ta-launch' && c.proof && f.preemptible;
         const movedToCheap = route === 'cheap-check' && isMovedCheckHost && !f.roles.includes(PURPOSE_ROLE[route]);
-        const admitted = eligibility(proof || movedToCheap ? { ...f, roles: [...f.roles, PURPOSE_ROLE[route]] } : f, route, undefined, readiness, now, readOnce);
+        const admitted = eligibility(proof || movedToCheap ? { ...f, roles: [...f.roles, PURPOSE_ROLE[route]] } : f, route, undefined, readiness, holdNow(), readOnce);
         if (!admitted.ok && refuse(routeSkipReason(admitted.why), admitted.why)) continue;
         // A hand doing a relayed review never consumes the native reviewer's GitHub/Codex login.
         const runtime = action === 'review' && workerMarket(f) === 'spot'
@@ -391,10 +404,18 @@ export function gatePlacement(now = Date.now(), store?: { event(row: Record<stri
         const valued = action === 'fleet-goal' || action === 'gate-pregate';
         const parsedFresh = Date.parse(row ? (row.at ?? '') : (f.loadAt ?? ''));
         const fresh = Number.isFinite(parsedFresh) ? (row ? Date.parse(row.at ?? '') : parsedFresh) : 0;
-        if (valued && (f.health !== 'healthy' || f.registryHealth && f.registryHealth !== 'ready' ||
-          (row && (row.verdict !== 'ready' || (row.passed !== undefined && !row.passed?.includes('base')) || !(parsedFresh <= now))) || readinessBlocks(f, route, view.gate.policy, view.gate.done, view.gate.contract, now) || (!first && load >= view.value.high))) {
-          skipped[host] = 'outside placement target or unready'; continue;
-        }
+        // Every condition has its own name: one text for all of them hid for days that the fourth one hit good servers.
+        // READY-WHILE-THE-PASS-RUNS: a server measured after the pass began (its rows are read later) counted as measured in the future and was
+        // refused to every check of that pass, in about 60 passes of 11 hours. The moment the facts were read decides, as it does for their age.
+        const off = !valued ? null
+          : f.health !== 'healthy' ? `health ${f.health}`
+          : f.registryHealth && f.registryHealth !== 'ready' ? `registry says ${f.registryHealth}`
+          : row && row.verdict !== 'ready' ? 'readiness check failed'
+          : row && row.passed !== undefined && !row.passed?.includes('base') ? 'base check missing'
+          : row && !(parsedFresh <= factsReadAt) ? 'readiness time lies ahead'
+          : readinessBlocks(f, route, view.gate.policy, view.gate.done, view.gate.contract, now)
+            || (!first && load >= view.value.high ? 'above the load target' : null);
+        if (off) { skipped[host] = off; continue; }
         const value = valued ? placementValue(view.value, f, load, free, ramSlots, !!c.tried) : undefined;
         if (rooms) rooms[host] = { cap: batchCap, left, slots: Math.max(0, free) };
         if (free < need) { if (rooms) delete rooms[host]; skipped[host] = 'room-0'; continue; }
@@ -419,12 +440,12 @@ export function gatePlacement(now = Date.now(), store?: { event(row: Record<stri
       // Measure the binding against hosts that passed every ordinary routing/capacity guard.
       // Local hosts cannot dilute a non-local outage; exactly the policy limit still enforces.
       const informational = new Set<string>();
-      const limit = opsNumber('resource-readiness.yaml#canary.max_drop_percent', stateRoot);
       for (const [boundAction, hosts] of bindingHosts) {
+        const limit = canaryLimit ??= opsNumber('resource-readiness.yaml#canary.max_drop_percent', stateRoot);
         const dropped = [...hosts].filter(host => bundleMisses.get(host)?.action === boundAction).sort();
         if (dropped.length * 100 <= hosts.size * limit) {
           // Bookkeeping only: an unreadable inbox or a held lock must never stop a placement that used to succeed (review 50632).
-          if (!clearedBindings.has(boundAction)) try { clearInformationalBinding(stateRoot, now, boundAction); clearedBindings.add(boundAction); }
+          if (!clearedBindings.has(boundAction)) try { failureInbox().clearInformationalBinding(stateRoot, now, boundAction); clearedBindings.add(boundAction); }
           catch (error) { console.error(`BINDING_CLEAR_SKIPPED ${boundAction}: ${String((error as Error)?.message ?? error).slice(0, 160)}`); }
           continue;
         }
@@ -435,7 +456,7 @@ export function gatePlacement(now = Date.now(), store?: { event(row: Record<stri
           before: hosts.size, after: hosts.size - dropped.length, max_drop_percent: limit, dropped,
           reasons: Object.fromEntries(dropped.map(host => [host, bundleMisses.get(host)!.reason])) };
         (store ?? fileDeskStore(deskRoot(stateRoot))).event(alarm);
-        requestFleetHeal(stateRoot, now,
+        failureInbox().requestFleetHeal(stateRoot, now,
           `Bundle binding informational: ${boundAction}/${binding.bundle}; repair ${binding.owner_cell} and remeasure`, JSON.stringify(alarm));
       }
       for (let i = top.length - 1; i >= 0; i--) {
@@ -460,12 +481,21 @@ export function gatePlacement(now = Date.now(), store?: { event(row: Record<stri
         || a.load - b.load || a.score - b.score);
     }
     const order = top.map(c => c.host);
+    if (refused) for (const c of candidates) if (skipped[c.host] && !order.includes(c.host)) refused[c.host] = details[c.host] ?? skipped[c.host]!;
     if (rooms) for (const c of candidates) if (!rooms[c.host] && skipped[c.host]) rooms[c.host] = { cap: 0, left: 0, slots: 0, why: skipped[c.host], ...(details[c.host] && { detail: details[c.host] }), ...(all[c.host] && { all: all[c.host] }) };
+    if (evidence) {
+      evidence.skipped = Object.fromEntries(Object.entries(skipped).map(([host, reason]) =>
+        [host, details[host] ? `${reason} (${details[host]})` : reason]));
+      evidence.unavailable = !view ? 'placement snapshot unavailable' : action && !profile ? 'placement policy unavailable' : undefined;
+    }
     const why = !view || (action && !profile) ? 'queued, placement policy unavailable'
       : expressHost && order[0] === expressHost ? 'express slot available'
       : order.length && action === 'fleet-goal' ? 'fleet capacity within share, local first, gate cores reserved'
       : order.length ? 'lowest load within share' : 'queued, no eligible capacity';
-    if (order[0] && action === 'test-shard') recordHostDispatch(order[0], action, { stateRoot, nowMs: now });
+    if (order[0] && action === 'test-shard' && !rooms && !deferSelectionRecord && !recordHostDispatch(order[0], action, { stateRoot, nowMs: now })) {
+      if (evidence) evidence.unavailable = 'host selection could not be recorded';
+      return [];
+    }
     const skipReasonCounts: Record<string, number> = {};
     for (const reason of Object.values(skipped)) skipReasonCounts[reason] = (skipReasonCounts[reason] ?? 0) + 1;
     try {
@@ -483,7 +513,10 @@ export function gatePlacement(now = Date.now(), store?: { event(row: Record<stri
 
 /** The fleet's room question over one admission snapshot, for a caller that asks about many hosts at once. */
 export function fleetRoomReader(now = Date.now(), stateRoot = effectiveInstanceRoot(), inputs?: Inputs, store?: { event(row: Record<string, unknown>): void }, explain = false, jobs?: () => DeskJobs) {
-  const place = gatePlacement(now, store, stateRoot, inputs, jobs);
+  // Keep an explicitly requested historical time anchored there, while a long-lived
+  // reader advances its lease clock with elapsed wall time between decisions.
+  const createdAt = Date.now();
+  const place = gatePlacement(now, store, stateRoot, inputs, jobs, performance.now(), () => now + Date.now() - createdAt);
   return (host: string, inflight: number, body: PlacementBody = 'child-harness', bodies?: readonly RunningBody[], checksTypes?: boolean, proof?: boolean): PlacementRoom => {
     const rooms: Record<string, PlacementRoom> = {};
     place({ purpose: 'ta-launch', kind: 'fleet-batch',

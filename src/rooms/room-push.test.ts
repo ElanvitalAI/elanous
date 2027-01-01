@@ -78,8 +78,37 @@ test('room notify posts a result as the resolved agent and fails closed on rejec
   expect((await dispatchGraphContract(ROOM_NOTIFY_CONTRACT, node, registry)).ok).toBe(true);
   expect(posts).toEqual([{ body: 'Review complete', replyTo: 'rmsg-1-abcdef', as: 'seat:TC' }]);
 
+  // The same step of the same run answers from its receipt (#45500): nothing is posted twice.
   status = 403;
-  expect((await dispatchGraphContract(ROOM_NOTIFY_CONTRACT, node, registry)).ok).toBe(false);
-  expect((await dispatchGraphContract(ROOM_NOTIFY_CONTRACT, { ...node, input: {} }, registry)).ok).toBe(false);
-  expect(posts).toHaveLength(2);
+  expect((await dispatchGraphContract(ROOM_NOTIFY_CONTRACT, node, registry)).ok).toBe(true);
+  expect(posts).toHaveLength(1);
+  // A new run is a new delivery: a refused one is a failure, and it leaves no receipt behind.
+  const next = { ...node, runId: 'test-2' };
+  expect((await dispatchGraphContract(ROOM_NOTIFY_CONTRACT, next, registry)).ok).toBe(false);
+  expect((await dispatchGraphContract(ROOM_NOTIFY_CONTRACT, next, registry)).ok).toBe(false);
+  expect(posts).toHaveLength(3);
+  expect((await dispatchGraphContract(ROOM_NOTIFY_CONTRACT, { ...node, input: {}, graphInput: {} }, registry)).ok).toBe(false);
+  expect(posts).toHaveLength(3);
+});
+
+test('the same question for another room is delivered there, not answered from the first room’s receipt', async () => {
+  const urls: string[] = [];
+  let status = 200;
+  const registry = createRoomNotifyRegistry({
+    baseUrl: () => 'http://rooms.invalid',
+    token: () => 'synthetic-owner',
+    fetch: async (url) => { urls.push(url); return new Response(null, { status }); },
+  });
+  const ask = (roomId: string) => {
+    const input = { reason: `condition: surface.room.message {"roomId":"${roomId}","messageId":"rmsg-1-abcdef","agent":"seat:TC"}` };
+    // A decision card carries refId, so its key holds no run id.
+    return dispatchGraphContract(ROOM_NOTIFY_CONTRACT, { graphId: 'test', runId: 'test', nodeId: 'reply', input, graphInput: input,
+      nodeInput: { text: 'Go on?', refId: 'd1', actions: [{ id: 'yes', label: 'Yes' }] }, outputs: {} }, registry);
+  };
+  expect((await ask('rm-123456789abc')).ok).toBe(true);
+  expect((await ask('rm-123456789abc')).ok).toBe(true);
+  expect(urls).toHaveLength(1);
+  status = 403;
+  expect((await ask('rm-abcdefabcdef')).ok).toBe(false);
+  expect(urls).toHaveLength(2);
 });

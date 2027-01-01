@@ -1,5 +1,5 @@
 // DESKTOP-WORK-CANVAS · ARTIFACTS-LEDGER — the organ event store, the board fold, the shelf fold and the HTTP surface on a
-// literal organ-event@1 run shaped like the KD event-prep run (real line shapes · trimmed). Every expectation is a literal
+// literal organ-event@1 run shaped like the demo event-prep run (real line shapes · trimmed). Every expectation is a literal
 // (rule 11: no product constant or render function builds an expected value).
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

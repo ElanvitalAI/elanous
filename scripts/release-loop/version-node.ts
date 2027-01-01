@@ -379,6 +379,25 @@ function strandedDevBumpHealed(repo: string, version: string, current: string, d
   return true;
 }
 
+/** The countdown owns this detached worktree. Only switch its base after a verified dev-bump repair. */
+function prepareGraphCut(repo: string, version: string): Output {
+  const base = git(repo, 'rev-parse', 'HEAD');
+  const current = versionAt(repo, base);
+  if (!strandedDevBumpHealed(repo, version, current, {})) {
+    return { outcome: 'ok', kind: 'release', version, commit: base, pr: null };
+  }
+  // Landing can queue a PR instead of merging it. Never cut from the stale base in that case.
+  fetchMain(repo);
+  const repaired = git(repo, 'rev-parse', 'origin/main');
+  const expected = `${baseVersion(version)}-dev.0`;
+  if (versionAt(repo, repaired) !== expected) {
+    throw new Error(`stranded dev bump has not landed: origin/main must carry ${expected}`);
+  }
+  git(repo, 'checkout', '--detach', repaired);
+  run('bun', ['install', '--frozen-lockfile'], repo);
+  return { outcome: 'ok', kind: 'release', version, commit: repaired, pr: null };
+}
+
 /**
  * RELEASE-BRANCH (대표 10-06 20:0x «0.2.18부터 브랜치 방식»): the release commit lives on `release/<v>`, never on main.
  * An existing branch is reused as is (a resumed run, or a branch a repair appended to) — its tip is the release commit.
@@ -558,7 +577,7 @@ export function queueDevBumpOnTrain(worktree: string, title: string, target: str
   const line = { pr: Number(number), note: `p0 · release dev-bump ${target}` };
   try {
     // The train's queue writers share its flock; a host without flock (a test host) prepends with an atomic rename instead.
-    if (spawnSync('flock', ['-V'], { encoding: 'utf8' }).error) {
+    if (spawnSync('flock', ['-V'], { maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' }).error) {
       const tmp = `${queue}.devbump-${process.pid}`;
       writeFileSync(tmp, `${line.pr}|${line.note}\n${readFileSync(queue, 'utf8')}`);
       renameSync(tmp, queue);
@@ -793,9 +812,9 @@ export function main(args: string[] = process.argv.slice(2), repo = process.cwd(
   let gateImagePin: string | undefined;
   let graphNodeId: string | undefined;
   try {
-    if (args[0] !== 'release' && args[0] !== 'dev-bump' && args[0] !== 'cut-branch' && args[0] !== 'gate-image-prebuild')
-      throw new Error('usage: version-node.ts <release|dev-bump|cut-branch|gate-image-prebuild> [--version <v>] [--cut <sha>] [--cut-commit <sha>] [--pick <sha>] [--base <sha>] [--append] [--dry-run] [--no-prebuild] --json');
-    kind = args[0] === 'cut-branch' || args[0] === 'gate-image-prebuild' ? 'release' : args[0];
+    if (args[0] !== 'release' && args[0] !== 'dev-bump' && args[0] !== 'cut-branch' && args[0] !== 'gate-image-prebuild' && args[0] !== 'prepare-graph-cut')
+      throw new Error('usage: version-node.ts <release|dev-bump|cut-branch|gate-image-prebuild|prepare-graph-cut> [--version <v>] [--cut <sha>] [--cut-commit <sha>] [--pick <sha>] [--base <sha>] [--append] [--dry-run] [--no-prebuild] --json');
+    kind = args[0] === 'dev-bump' ? 'dev-bump' : 'release';
     const picks: string[] = [];
     let base: string | undefined;
     let append = false;
@@ -864,6 +883,12 @@ export function main(args: string[] = process.argv.slice(2), repo = process.cwd(
     }
     if (!version) throw new Error('version required (--version or ELANOUS_GRAPH_CONTEXT.input.version)');
     nextDevVersion(version);
+    if (args[0] === 'prepare-graph-cut') {
+      if (picks.length || base !== undefined || append || cut !== undefined || cutCommit !== undefined || dryRun || noPrebuild) {
+        throw new Error('prepare-graph-cut accepts only --version and --json');
+      }
+      return prepareGraphCut(resolve(repo), version);
+    }
     // RELEASE-TRAFFIC-PREP-T1H: the release graph's cut entry holds TRAFFIC_NOT_PREPPED until the T-1h traffic-prep
     // receipt for this run version is valid; a bounded hold then fails with the reason codes and the QUICKPASS hint.
     if (args[0] === 'release' && !dryRun && graphNodeId === 'cut-branch') {

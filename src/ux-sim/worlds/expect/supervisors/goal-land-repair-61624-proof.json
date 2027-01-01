@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61624-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The real cleanup preview recognizes either name of the operating house and isolates a test house."
+    }
+  }
+}

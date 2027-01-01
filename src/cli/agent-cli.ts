@@ -1,4 +1,5 @@
 import { ensureCliChildProducer } from '../els/cli-child-producer.js';
+import { READS_ENV, copyTools } from '../worker/capsule-snapshot-tools.js';
 import type { AgentCliEventRow } from '../worker/agent-cli-events.js';
 import { Option, type Command } from 'commander';
 import { createHash } from 'node:crypto';
@@ -6,16 +7,18 @@ import { resolve } from 'node:path';
 import { getUserConfig, reloadUserConfig } from '../user-config.js';
 import { withConfiguredWebSearch as withConfiguredWebSearchForSurface } from '../core-turn/configured-web-search.js';
 import { handleOnboardingRefusal, needsOnboarding, runOnboarding } from '../onboarding.js';
+import { getNestDepth } from '../agent/nest-depth.js';
 import { runTurn, ensureCliSession, sessionBudget } from '../session/chat.js';
 import { suggestProjectForFolder } from '../project/project-store.js';
 import { NoLlmProviderAvailableError, noProviderAvailableMessage } from '../llm.js';
 import { resolveSessionId, getActiveSessionId, setActiveSessionId, loadSession, listSessions } from '../session/index.js';
+import { endProgramChats, programChat, takeOneCall } from '../session/program-chats.js';
 import { decideSessionStart, observeSessionStart, splitResumeArgument } from '../session/session-start.js';
 import { harnessBrowserGroup } from '../mcp/browser-group.js';
 import { getHarnessSpace } from '../harness/harness-space.js';
 import { encodeDetachedProgressFrame } from '../harness/dispatch-detached.js';
 import type { FeedbackEnvelope } from '../feedback/envelope.js';
-import { buildPlanTool, buildMarkStepDoneTool, dispatchPlan, dispatchMarkStepDone } from '../boot/daemon-tools/index.js';
+import { buildPlanTool, buildMarkStepDoneTool, dispatchPlan, dispatchMarkStepDone } from '../boot/daemon-tools/plan.js';
 import { applyDocumentReferences, applyHarnessPolicy, DOCUMENT_REFERENCES_ENV, HARNESS_POLICY_ENV } from '../self-implement/harness-policy.js';
 import { inspectActiveProvider, oneLineProvider } from '../provider-summary.js';
 import { writeStdoutJson } from './stdout-json.js';
@@ -101,7 +104,7 @@ function armAgentCliExitSafetyNet(): void {
       debug.log('agent.cli.exit', 'grace-expired', { handleTypes, requestTypes }, { level: 'warn' });
       debug.flush();
     } finally {
-      process.exit(0);
+      process.exit(process.exitCode ?? 0);
     }
   }, 1_000);
   timer.unref();
@@ -569,7 +572,7 @@ export async function runChatTurnCli(opts: {
   /** Test-only seam for observing the production CLI turn's final request without an LLM call. */
   runTurn?: typeof runTurn;
 }): Promise<void> {
-  const startedAt = Date.now();
+  const startedAt = Date.now(), oneCall = takeOneCall();
   let resolvedSessionIdHint: string | undefined;
   if (opts.explicitSessionId) {
     const id = resolveSessionId(opts.explicitSessionId);
@@ -591,8 +594,11 @@ export async function runChatTurnCli(opts: {
     latestSessionId: () => listSessions({ limit: 1 })[0]?.id ?? null,
   });
   resolvedSessionIdHint = startDecision.sessionIdHint;
-  const session = ensureCliSession(opts.cfg, resolvedSessionIdHint);
-  setActiveSessionId(session.id);
+  // Who asks for JSON, calls from inside another run or has no terminal on either side is a program: its work is no conversation of the person's list.
+  const called = opts.json || getNestDepth() > 0, unseen = !process.stdin.isTTY && !process.stdout.isTTY, byProgram = called || unseen;
+  // Only a call that is surely a program's may go by itself later: a person can pipe a question, or ask for JSON in a window.
+  const session = ensureCliSession(opts.cfg, resolvedSessionIdHint, called && unseen ? programChat : byProgram ? { begunBy: 'program' } : {});
+  if (!oneCall) setActiveSessionId(session.id);
   observeSessionStart({
     surface: opts.surface ?? 'chat',
     origin: resolvedSessionIdHint && session.id === resolvedSessionIdHint ? startDecision.origin : 'new',
@@ -643,7 +649,7 @@ export async function runChatTurnCli(opts: {
   // (research route · grounding-first) like the daemon. Harness children, goal-loop runs, `ask` and purpose-built
   // allowlisted surfaces keep their existing path.
   const routeThroughCoreTurn = opts.enableTools === true && !harnessSpace && opts.goalLoop !== true
-    && opts.surface !== 'ask' && opts.allowedToolNames === undefined;
+    && opts.surface !== 'ask' && opts.allowedToolNames === undefined && !process.env[READS_ENV];
   // Cost axis (rifle-not-tank): whether this tool turn paid a research question-plan model call, and how long it took.
   // Logged after the turn as `chat.tools core-turn-route`. No new sentence classifier decides anything here.
   const planCalls: Array<{ outcome: string; elapsedMs: number }> = [];
@@ -662,7 +668,8 @@ export async function runChatTurnCli(opts: {
       try { return await dispatch(); }
       finally { release(); }
     };
-    const cliTools = buildCliAgentTools(opts.cfg, harnessSpace ? {
+    // A body that only answers a question about the repository holds four file tools inside its copy, and nothing else.
+    const cliTools = process.env[READS_ENV] ? { ...copyTools(process.env[READS_ENV]), workingDirectory: process.env[READS_ENV] } : buildCliAgentTools(opts.cfg, harnessSpace ? {
       sessionId: session.id,
       emitFeedback: emitHarnessFeedbackProgress,
     } : undefined);   // ★ cfg 전달 → financeEnabled 시 finance 팩 노출(서피스 게이팅 정리)
@@ -817,11 +824,13 @@ export async function runChatTurnCli(opts: {
   }
   if (!sawToolCall && replyChunks.length === 0 && result.text) {
     replyChunks.push(result.text);
-    segmentChunks.push(result.text);
     if (!opts.json && !opts.enableTools) process.stdout.write(result.text);
   }
+  // The turn's settled text, not streamed presentation deltas, is authoritative.
+  // Citation filtering and tool-round boundaries can suppress or replace deltas.
+  segmentChunks = [result.text];
   closeSegment();
-  const incomplete = (sawToolCall && finalMessage.length === 0) || result.finishReason === 'length';
+  const incomplete = result.failed === true || finalMessage.length === 0 || result.finishReason === 'length';
   if (opts.json) {
     let logPath: string | null = null;
     try {
@@ -847,6 +856,7 @@ export async function runChatTurnCli(opts: {
     };
     await writeStdoutJson(JSON.stringify(out) + '\n');
     if (incomplete) process.exitCode = 1;
+    endProgramChats(oneCall && !incomplete ? session.id : null);
     return;
   }
   if (opts.enableTools) process.stdout.write(`${finalMessage}\n`);
@@ -856,6 +866,7 @@ export async function runChatTurnCli(opts: {
     process.exitCode = 1;
   }
   ui.info(`[session ${session.id.slice(0, 8)}  ${result.provider}${result.model ? '/' + result.model : ''}  ${sessionBudget(session.id)}]`);
+  if (byProgram) endProgramChats(oneCall && !incomplete ? session.id : null);
 }
 
 /** Shared guarded dispatch boundary used by `runChatTurnCli` and terminal-do simulations. */
@@ -973,7 +984,8 @@ export function buildCliAgentTools(
     return {
       sandbox: 'strict' as const,
       lockSandbox: true,
-      ...(capsule.committerName ? { env: { GIT_COMMITTER_NAME: capsule.committerName } } : {}),
+      env: { ...(capsule.committerName ? { GIT_COMMITTER_NAME: capsule.committerName } : {}), ...(capsule.scratchDir ? { TMPDIR: capsule.scratchDir, XDG_CACHE_HOME: capsule.scratchDir } : {}), ...capsule.login?.env },
+      hidden: capsule.login?.hidden,
       extraWriteDirs: extraWriteDirs.length ? extraWriteDirs : undefined,
       denyWriteDirs: capsule.hookDirs,
       tempDir: capsule.scratchDir,
@@ -1055,7 +1067,8 @@ export function buildCliAgentTools(
     ));
   }
   const childBridge = childPluginRuntime === undefined ? undefined
-    : childPluginRuntime.create(childPluginRuntime.options);
+    : childPluginRuntime.create({ ...childPluginRuntime.options,
+      ...(childPluginRuntime.options.appBuildProjectCwd ? { appBuildProjectCwd: dispatchWorkingDirectory } : {}) });
   if (childBridge) {
     const childCatalog = sr.buildSubagentSessionRuntimeToolSpecs({
       hostTools: childBridge.hostTools, runtimeTools: childBridge.runtimeTools, optionalTools: specs,

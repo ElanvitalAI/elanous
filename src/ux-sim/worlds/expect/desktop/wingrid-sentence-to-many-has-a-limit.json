@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINGRID-SENTENCE-TO-MANY-HAS-A-LIMIT": {
+      "expect": "green",
+      "reason": "Bounded guest execution stops, accounts for all PCs, and reports restoration failures.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

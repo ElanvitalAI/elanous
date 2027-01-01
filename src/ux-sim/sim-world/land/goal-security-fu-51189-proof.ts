@@ -15,6 +15,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const script = join(ctx.universeRoot, 'child.ts');
     writeFileSync(script, "console.log(process.env.ELANOUS_STATE_DIR, process.env.ELANOUS_STATE_DIR_SOURCE, process.env.ELANOUS_FEED_TOKEN ?? 'absent'); process.exit(7);\n");
+    const syntheticToken = 'scene-51189-token-7f42c9';
+    writeFileSync(script, `console.log('replay token:', process.env.ELANOUS_REPLAY_TOKEN ?? 'absent');\n` + readFileSync(script, 'utf8'));
     let plist = '', log = '', bootstraps = 0, domain = '';
     const ok = (stdout = ''): LaunchctlResult => ({ status: 0, stdout, stderr: '' });
     const launchctl = (args: string[]): LaunchctlResult => {
@@ -22,6 +24,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (args[0] === 'print' && /^gui\/\d+$/.test(args[1]!)) return ok('domain');
       if (args[0] === 'print') return { status: 113, stdout: '', stderr: 'not found' };
       if (args[0] === 'bootout') return ok();
+      if (args[0] === 'kickstart') return ok();
       if (args[0] === 'bootstrap') {
         bootstraps++;
         domain = args[1]!;
@@ -40,6 +43,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     };
     const job = { name: 'synthetic', script, args: [], timeoutMs: 5000 };
     const env = { NODE_ENV: 'test' as const, PATH: process.env.PATH, ELANOUS_STATE_DIR: '/synthetic/state', ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_FEED_TOKEN: 'synthetic-secret-value' };
+    Object.assign(env, { ELANOUS_REPLAY_TOKEN: syntheticToken });
     const code = await runInLoginSession(job, { platform: 'darwin', launchctl, env, pollMs: 1, write: text => { log += text; } });
     const other = await runInLoginSession(job, { platform: 'linux', launchctl, env });
     let childRefused = false;
@@ -50,6 +54,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     }
     ctx.recorder.event('login-session-replay', { code, other, bootstraps, childRefused });
     if (domain !== `gui/${userInfo().uid}` || !childRefused) return { ok: false, diff: 'handoff must target the current user and refuse a child outside Aqua' };
+    if (plist.includes(syntheticToken) || log.includes(syntheticToken)) {
+      return { ok: false, diff: `expected synthetic replay token absent; observed in plist=${plist.includes(syntheticToken)}, log=${log.includes(syntheticToken)}` };
+    }
     if (code !== 7 || bootstraps !== 1 || !log.includes('/synthetic/state explicit absent') || (plist + log).includes('synthetic-secret-value')) {
       return { ok: false, diff: 'synthetic login handoff did not preserve the exit and keep the named token behind' };
     }

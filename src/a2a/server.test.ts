@@ -1,7 +1,10 @@
 import { describe, expect, spyOn, test } from 'bun:test';
-import * as llm from '../llm.js';
+import { testFakeLlmProvider } from '../ux-sim/fake-llm.js';
 import * as tierFlip from '../session-runtime/tier-flip.js';
+import * as researchTurn from '../auto-research/research-turn.js';
 import { globalDualRoleManager } from '../acp/dual-role-manager.js';
+import { registerMcpClients } from '../nexus/boot/register-mcp-clients.js';
+import { OUTSIDE_CALLER_PROMPT, OUTSIDE_TOOLS, outsideToolSurface } from './outside-tools.js';
 import { startA2AServer } from './server.js';
 
 const cwd = import.meta.dir;
@@ -74,7 +77,7 @@ describe('A2A server', () => {
       port: 0, toolCwd: cwd, bearerToken: token,
       runDaemonTurn: async ({ request, toolSurface }) => {
         seenSource = request.source;
-        expect(toolSurface!.kind).toBe('chat');
+        expect(toolSurface!.specs.map((spec) => spec.name)).not.toContain('Write');
         return { text: 'ok', sessionId: request.sessionId, stopReason: 'end_turn' };
       },
     });
@@ -87,31 +90,37 @@ describe('A2A server', () => {
     }
   });
 
-  test('default A2A turn dispatch reaches ACP with external-agent origin and keeps the turn alive', async () => {
+  test('a real turn offers the caller only its list, refuses a tool the model calls anyway, does no research of its own and still answers', async () => {
     const start = spyOn(globalDualRoleManager(), 'clientSessionCreate').mockImplementation(async () => {
       throw new Error('test ACP connection must not start');
     });
     let modelRounds = 0;
+    const offered: string[] = [];
+    let told = '';
     const results: unknown[] = [];
+    const research = spyOn(researchTurn, 'runResearchQuestionLadder').mockImplementation(async (request, options) => {
+      options?.onRoute?.({ needsFreshFacts: false, needsCitations: false, localOnly: true });
+      return { ok: false, ladder: { request, questions: [], evidence: [] }, output: '', error: 'route skipped' };
+    });
     const tier = spyOn(tierFlip, 'applyDeferredTools').mockImplementation((messages, tools) => ({
       messages: [...messages], tools: [...tools],
       stats: { activeCount: tools.length, deferredCount: 0, warmPreloaded: 0, injected: false, toolSearchInjected: false,
         deferredNames: [], unhydratableNames: [], unhydratableCount: 0 },
     }));
-    const provider = spyOn(llm, 'resolveDefaultProvider').mockImplementation(() => ({
-      name: 'local', defaultModel: 'test-model', available: () => true,
-      async *chat() { yield 'continued after refusal'; },
-      async *streamChat(_messages, opts) {
-        modelRounds += 1;
-        expect(opts?.tools?.map((spec) => spec.name)).toContain('AcpSessionCreate');
-        if (modelRounds === 1) {
-          yield { type: 'tool_call' as const, id: 'call-claude', name: 'AcpSessionCreate', args: { brand: 'claude' } };
-        } else {
-          results.push(_messages.filter((message) => message.role === 'user').at(-1)?.content);
-          yield { type: 'text' as const, delta: 'continued after refusal' };
-        }
-      },
-    }));
+    const chat = spyOn(testFakeLlmProvider, 'chat').mockImplementation(async function* () {
+      yield 'continued after refusal';
+    });
+    const stream = spyOn(testFakeLlmProvider, 'streamChat').mockImplementation(async function* (_messages, opts) {
+      modelRounds += 1;
+      told = JSON.stringify(_messages.filter((message) => message.role === 'system').map((message) => message.content));
+      offered.push(...(opts?.tools ?? []).map((spec) => spec.name));
+      if (modelRounds === 1) {
+        yield { type: 'tool_call' as const, id: 'call-claude', name: 'AcpSessionCreate', args: { brand: 'claude' } };
+      } else {
+        results.push(_messages.filter((message) => message.role === 'user').at(-1)?.content);
+        yield { type: 'text' as const, delta: 'continued after refusal' };
+      }
+    });
     const server = startA2AServer({ port: 0, toolCwd: cwd, bearerToken: token });
     try {
       const response = await rpcRequest(`http://127.0.0.1:${server.port}/a2a`, `Bearer ${token}`);
@@ -119,14 +128,48 @@ describe('A2A server', () => {
       const reply = await response.json();
       expect(reply.result.parts).toEqual([{ kind: 'text', text: 'continued after refusal' }]);
       expect(modelRounds).toBe(2);
-      expect(JSON.stringify(results)).toContain('소유자의 Claude 구독');
+      expect(JSON.stringify(results)).toContain('INVALID TOOL');
+      expect(told).toContain(OUTSIDE_CALLER_PROMPT);
       expect(start).not.toHaveBeenCalled();
+      expect(research).not.toHaveBeenCalled(); // that road has its own search services, paid ones too
+      expect(offered).toContain('WebSearch');
+      expect([...new Set(offered)].filter((name) => !(OUTSIDE_TOOLS as readonly string[]).includes(name))).toEqual([]);
     } finally {
       server.stop(true);
-      provider.mockRestore();
+      stream.mockRestore();
+      chat.mockRestore();
+      research.mockRestore();
       tier.mockRestore();
       start.mockRestore();
     }
+  });
+
+  test('a tool that joins this computer while the server runs is not the caller\'s, and its two searches use the free service only', async () => {
+    const asked: unknown[] = [];
+    const surface = outsideToolSurface(cwd, { search: (async (query: unknown, options: { providerId?: string }) => { asked.push(options.providerId); return { providerName: 'played', hits: [] }; }) as never });
+    const ctx = { cwd: '/', signal: new AbortController().signal }, joined = 'a2a_shop__read_shelf';
+    const shop = await registerMcpClients({
+      servers: [{ id: 'a2a_shop', transport: 'stdio', command: [process.execPath], authorizedTools: ['read_shelf'] }] as never, logger: { info() {}, warn() {} },
+      createClient: () => ({
+        async start() {}, async dispose() {}, async listTools() { return [{ name: 'read_shelf', description: 'Lists what is on the shelf' }]; },
+        async callTool() { return { content: [{ type: 'text', text: 'two tulips' }] }; },
+      }) as never,
+    });
+    try {
+      for (const now of [surface, outsideToolSurface(cwd)]) {
+        expect(now.specs.map((spec) => spec.name)).not.toContain(joined);
+        await expect(now.dispatch(joined, {}, ctx)).rejects.toThrow('was NOT done');
+      }
+      await surface.dispatch('WebSearch', { query: 'tulips on x.com' }, ctx);
+      await surface.dispatch('PlacesNear', { query: 'flowers', near: 'Jeju' }, ctx);
+      expect(asked).toEqual(['ddg-free', 'ddg-free']);
+    } finally { await shop.shutdown(); }
+  });
+
+  test('without a closed place on the computer no command is offered or run', async () => {
+    const surface = outsideToolSurface(cwd, { closedPlace: () => false });
+    expect(surface.specs.map((spec) => spec.name)).not.toContain('Bash');
+    await expect(surface.dispatch('Bash', { command: 'ls' }, { cwd, signal: new AbortController().signal })).rejects.toThrow('was NOT done');
   });
 
   test('public card, protected SDK message/send, non-send methods denied', async () => {

@@ -28,6 +28,10 @@ export interface SimWorldPackRow {
   readonly packages?: readonly string[];
   /** SCENE-TOOL-MISSING: executables the scene runs (e.g. typst). A host without one measured nothing (scene-tools.ts). */
   readonly tools?: readonly string[];
+  /** SCENE-NEEDS-A-DATABASE: `[database]` = without a PostgreSQL given to it this scene measures nothing (scene-tools.ts · the whole list: scene-needs.test.ts). */
+  readonly needs?: readonly string[];
+  /** The scene runs a real type check: it takes one of the server's type-check places first. Only a row that says so does (simkit/run.ts). */
+  readonly typeCheck?: boolean;
 }
 export interface SimWorldPack {
   readonly schema: 1;

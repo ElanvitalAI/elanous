@@ -2,6 +2,7 @@
 // 손 탭 = seat-model 지시문 · 루프 = level.json off/live + voice-model 오버레이 · 원격 = 주입된 write/read.
 // 적용 뒤 observed 는 표면을 다시 읽은 값이다. 표면이 안 바뀌면 수렴이 아니다.
 
+import { GLM_MODEL } from '../../kit/resource-facts/glm-model.js';
 import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -25,7 +26,7 @@ function desired(store: WorldStore, root: string, id: string, fields: Parameters
 }
 
 describe('RuntimeApplier — ACTOR-DESIRED-STATE-CONTROL 런타임 표면', () => {
-  test('손 20탭 model=or-glm → seat-model 지시문(openrouter/z-ai/glm-5.3) + observed 일치', async () => {
+  test('손 20탭 model=or-glm → seat-model 지시문(default GLM) + observed 일치', async () => {
     const root = fresh();
     try {
       issueWriterKey(root, 'GUARDIAN');
@@ -37,7 +38,7 @@ describe('RuntimeApplier — ACTOR-DESIRED-STATE-CONTROL 런타임 표면', () =
       expect(results.every((r) => r.converged)).toBe(true);
       const directive = JSON.parse(readFileSync(join(root, 'seat-model', 'HAND-01.json'), 'utf8')) as { provider: string; model: string; by: string };
       expect(directive.provider).toBe('openrouter');
-      expect(directive.model).toBe('z-ai/glm-5.3');
+      expect(directive.model).toBe(`z-ai/${GLM_MODEL}`);
       expect(directive.by).toBe('world-desired');
       expect(store.getObserved('HAND-20')?.model).toBe('or-glm');
       store.close();
@@ -114,8 +115,8 @@ describe('RuntimeApplier — ACTOR-DESIRED-STATE-CONTROL 런타임 표면', () =
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-  test('resolveHandModel — or-glm 은 openrouter glm-5.3 · 모르는 별칭은 모델 그대로', () => {
-    expect(resolveHandModel('or-glm')).toEqual({ provider: 'openrouter', model: 'z-ai/glm-5.3' });
+  test('resolveHandModel — or-glm 은 openrouter default GLM · 모르는 별칭은 모델 그대로', () => {
+    expect(resolveHandModel('or-glm')).toEqual({ provider: 'openrouter', model: `z-ai/${GLM_MODEL}` });
     expect(resolveHandModel('terra').provider).toBe('openai-codex');
     expect(resolveHandModel('custom-x').model).toBe('custom-x');
   });

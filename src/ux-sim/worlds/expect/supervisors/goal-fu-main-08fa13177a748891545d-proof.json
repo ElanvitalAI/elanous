@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-08FA13177A748891545D-PROOF": {
+      "expect": "green",
+      "greenSince": "SCENE-AUTHOR-32AA0372063399230E05C46A",
+      "reason": "GOAL-SUBAGENT-TOOLS-PROOF.test.ts > Every level holds the reading tools, and none holds one that starts a body, needs a person or spends money passes on main (repair landed in ffc98cd6552a410dec4d17db42af49cd0f72995e)."
+    }
+  }
+}

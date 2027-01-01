@@ -26,18 +26,27 @@ export function holdService(configDir: string, reason: string, now: () => number
   return () => { try { rmSync(file, { force: true }); } catch { /* its process ends or its limit passes */ } };
 }
 
-export function serviceHeld(configDir: string, now: () => number = Date.now, isAlive: (pid: number) => boolean = alive): boolean {
+export function serviceHoldReason(configDir: string, now: () => number = Date.now, isAlive: (pid: number) => boolean = alive): string | null {
   const dir = join(configDir, SERVICE_HOLD_DIR);
   let names: string[];
-  try { names = readdirSync(dir); } catch { return false; }
-  return names.filter(name => name.endsWith('.json')).some(name => {
+  try { names = readdirSync(dir); } catch { return null; }
+  let reason: string | null = null;
+  for (const name of names.filter(name => name.endsWith('.json'))) {
     try {
-      const note = JSON.parse(readFileSync(join(dir, name), 'utf8')) as { pid?: unknown; until?: unknown };
+      const note = JSON.parse(readFileSync(join(dir, name), 'utf8')) as { pid?: unknown; until?: unknown; reason?: unknown };
       const left = typeof note.until === 'number' ? note.until - now() : 0;
       // A clock set back must not hold the service for longer than the limit either.
-      if (Number.isInteger(note.pid) && left > 0 && left <= serviceHoldMaxMs && isAlive(note.pid as number)) return true;
+      if (Number.isInteger(note.pid) && left > 0 && left <= serviceHoldMaxMs && isAlive(note.pid as number)) {
+        const current = typeof note.reason === 'string' ? note.reason : '';
+        if (reason === null || current === 'move-to-wsl' || current === 'return-to-windows') reason = current;
+        continue;
+      }
       rmSync(join(dir, name), { force: true });
     } catch { /* being written or removed right now: the next look decides */ }
-    return false;
-  });
+  }
+  return reason;
+}
+
+export function serviceHeld(configDir: string, now: () => number = Date.now, isAlive: (pid: number) => boolean = alive): boolean {
+  return serviceHoldReason(configDir, now, isAlive) !== null;
 }

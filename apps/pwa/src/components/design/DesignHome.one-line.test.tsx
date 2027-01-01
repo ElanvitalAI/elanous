@@ -16,6 +16,13 @@ describe('Design home one-line view', () => {
     expect(render({ onMakeTwoVersions, offline: true })).toContain('Connect to the app to make two versions.');
     expect(render({ onMakeTwoVersions, reason: 'no-repository' })).toContain('Open a project folder to make two versions.');
   });
+  test('a new design says which examples it followed and how many are gone; without examples nothing is said', () => {
+    const create = { state: 'done' as const, id: 'n', title: 'Shop', href: '/design/board?id=n' };
+    const html = render({ create: { ...create, examples: { titles: ['Bakery', 'Salon'], gone: 1 } } });
+    expect(html).toMatch(/created-examples"[^>]*>[^<]*Bakery · Salon</u);
+    expect(html).toMatch(/created-examples-gone"[^>]*>[^<]*1[^<]*</u);
+    expect(render({ create })).not.toContain('created-examples');
+  });
   test('shows progress, choices, link and a failure without inventing results', () => {
     expect(render({ oneLine: { at: 'working', step: 'Reviewing' } })).toContain('Reviewing');
     const compare = render({ oneLine: { at: 'compare', runId: 'r', options: [

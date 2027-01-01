@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: STOPPED-HANDS-ARE-HELPED-BY-THE-REAL-ROAD
+    module: src/ux-sim/sim-world/supervisors/STOPPED-HANDS-ARE-HELPED-BY-THE-REAL-ROAD.ts

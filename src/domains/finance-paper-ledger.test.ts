@@ -12,7 +12,7 @@ test('paper decisions survive retries, concurrent processes and a rolled-back in
   const root = mkdtempSync(join(tmpdir(), 'paper-ledger-'));
   try {
     const script = join(root, 'worker.ts');
-    writeFileSync(script, `import { recordPaperRule } from ${JSON.stringify(import.meta.dir + '/finance-paper-ledger.ts')};\nconsole.log(JSON.stringify(recordPaperRule(process.argv[2], ${JSON.stringify(rule)}, ${JSON.stringify(event)})));`);
+    writeFileSync(script, `import { recordPaperRule } from ${JSON.stringify(import.meta.dir + '/finance-paper-ledger.ts')};\nconsole.log(JSON.stringify(recordPaperRule(process.argv[2], ${JSON.stringify(rule)}, ${JSON.stringify(event)}, { dailyOrderLimit: 10 })));`);
     const workers = Array.from({ length: 2 }, () => Bun.spawn([process.execPath, script, root], { stdout: 'pipe', stderr: 'pipe' }));
     const results = await Promise.all(workers.map(async p => ({ code: await p.exited, out: await new Response(p.stdout).text(), err: await new Response(p.stderr).text() })));
     expect(results.map(r => [r.code, r.err])).toEqual([[0, ''], [0, '']]);
@@ -37,6 +37,16 @@ test('unreadable database does not become a successful decision', () => {
     writeFileSync(join(root, 'finance'), 'not a directory');
     expect(() => recordPaperRule(root, rule, event)).toThrow();
     expect(() => reopenPaperRules(root)).toThrow();
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('missing call limits fail closed and saved workspace limits apply to later calls', () => {
+  const root = mkdtempSync(join(tmpdir(), 'paper-saved-limits-'));
+  try {
+    expect(() => recordPaperRule(root, rule, { ...event, id: 'missing-limits' })).toThrow('Paper rule limits are missing');
+    const first = recordPaperRule(root, rule, { ...event, id: 'saved-first' }, { dailyOrderLimit: 1 });
+    expect(first.matched).toBe(true);
+    expect(() => recordPaperRule(root, rule, { ...event, id: 'saved-second' })).toThrow('Paper rules are stopped (daily_limit)');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

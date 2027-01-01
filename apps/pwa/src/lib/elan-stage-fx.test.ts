@@ -1,4 +1,4 @@
-// DESKTOP-ELAN-STAGE — the effects layer over the KD real4 run with a recording 2D context. Literal expectations (rule 11): the
+// DESKTOP-ELAN-STAGE — the effects layer over the demo real4 run with a recording 2D context. Literal expectations (rule 11): the
 // policy is the test's own literal; kinds and timings below are written out, not derived from product constants.
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';

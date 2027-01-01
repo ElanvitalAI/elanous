@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PROMISE-KEPT-TRIO-ONE-RUN": {
+      "expect": "green",
+      "greenSince": "2026-12-23 CASE-REPAIR-348464D5-21427-1",
+      "reason": "The original trio checks run under the promised scene ID."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CANARY-HOST-TAKES-NO-TESTS-REST-REMAINING-REST-REMAINING-REST-C1": {
+      "expect": "green",
+      "greenSince": "CANARY-HOST-TAKES-NO-TESTS-REST-REMAINING-REST-REMAINING-REST-C1",
+      "reason": "A real canary probe and synthetic hold exercise shared gate, remote room and hand candidates, including release and expiry."
+    }
+  }
+}

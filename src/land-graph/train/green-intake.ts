@@ -3,7 +3,7 @@ import { headTicket } from './desk-ticket.js';
 import { readFileSync, statSync, watch, watchFile, unwatchFile } from 'node:fs';
 import { customerNameRefusal } from '../../kit/receipt/customer-name.js';
 import { tryAdvisoryFileLock } from '../../storage/advisory-file-lock.js';
-import { retryHost } from './host-environment.js';
+import { retryDroppedGreen, retryHost } from './host-environment.js';
 import { focusedDisagreement, otherHeadWitness } from '../focused-disagreement.js';
 import { indexPregateReceiptDirs, readPregateReceipt, readPregateRedReceipts } from '../../kit/receipt/index.js';
 import { greenMark, fileQueueStore, isP0Line, parseQueue, type QueueLine, type ServeDeps } from './queue.js';
@@ -275,9 +275,9 @@ export async function greenOutsideQueue(d: Pick<GreenIntakeDeps, 'facts' | 'dir'
   const carried = carryMemo(d.carries);
   return new Set(outside.filter(r => {
     const pr = facts.get(r.pr);
-    return pr?.state === 'OPEN' && (r.at >= since
+    return pr?.state === 'OPEN' && !pr.draft && (r.at >= since
       ? pr.head === r.head || carried(r, pr.head)?.same === true
-      : !pr.draft && pr.head === r.head);
+      : pr.head === r.head);
   }).map(r => r.pr)).size;
 }
 
@@ -402,6 +402,13 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
         staleSeen.delete(name);
         if (seen.get(name) === cached.receipt.at) seen.delete(name);
       }
+    }
+    // A recorded first drop makes the previously admitted GREEN relevant again.
+    if (d.dropped) {
+      try {
+        const drops = d.dropped();
+        for (const [pr, drop] of drops) if (drop.retryEligible) for (const path of greenIndex.get(pr) ?? []) seen.delete(basename(path));
+      } catch { /* the locked read below fails closed */ }
     }
     const read = [...(d.op?.scan(lookback) ?? []).filter(r => seen.get(r.receipt) !== r.at),
       ...receipts(d.dir, seen, lookback, greenIndex)].filter(r => !busy.has(r.pr) && parked.get(r.pr) !== r.head)
@@ -541,6 +548,7 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
     }
     const decisions: { r: Receipt; h: History; why: ReturnType<typeof decideGreenIntake> | 'stale-overwrite' | 'stale-overwrite-unmeasured'; identity: IdentityMatch; repeats?: number; final: boolean }[] = [];
     const retries = new Map<number, import('../land-graph.js').Receipt>();
+    const droppedRetries = new Map<number, QueueDrop>();
     if (!d.queue.transact(before => {
       readDrops();
       const queue = new Map(parseQueue(before).map(q => [q.pr, q]));
@@ -555,6 +563,12 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
         const measured = identities.get(r.receipt)!;
         let identity = measured.snapshot;
         let why = gate(decideGreenIntake(r, pr, line, counted(h, r), policy.cap, identity.same, evictedFor(r.pr, pr), droppedFor(r, pr, identity.same)));
+        const drop = droppedBook.get(r.pr);
+        // Only a known same-head green, on an open non-draft PR, requests the drop's one independent check.
+        if (why === 'dropped' && drop?.retryEligible && drop.host && pr.state === 'OPEN' && !pr.draft && !pr.held &&
+            !pr.reviewFail && !pr.roundCap && r.head === pr.head && droppedHeadOf(droppedBook, r.pr, pr.head)) {
+          droppedRetries.set(r.pr, drop); heldReceipts.add(r.receipt);
+        }
         // held · review-fail: the receipt stays unseen — the first sweep after the unhold / the FAIL is lifted (waiver) admits it.
         if (why === 'held' || why === 'review-fail') heldReceipts.add(r.receipt);
         // A measured mismatch can be retired. A failed identity read or a live recheck race must be retried.
@@ -656,7 +670,10 @@ export function createGreenIntake(d: GreenIntakeDeps, policy: { cap: number; win
       for (const line of changes.values()) if (line) next.push(line);
       return next.join('\n') + '\n';
     })) return handled;
-    if (d.hostRetryRoot) for (const [pr, red] of retries) retryHost(d.hostRetryRoot, pr, red, now(), d.ledger);
+    if (d.hostRetryRoot) {
+      for (const [pr, red] of retries) retryHost(d.hostRetryRoot, pr, red, now(), d.ledger);
+      for (const drop of droppedRetries.values()) retryDroppedGreen(d.hostRetryRoot, drop, now(), d.ledger);
+    }
     for (const { r, h, why, identity, repeats, final } of decisions) {
       if (why === 'stale-head' && !logStale(r, facts.get(r.pr)!.head, identity, at)) continue;
       // GREEN-INTAKE-STALE-SEEN (12-10 18:2x KST: 66 «stale-head» skips in 1 h = 2 PRs × 33 sweeps, each sweep a GitHub facts read for

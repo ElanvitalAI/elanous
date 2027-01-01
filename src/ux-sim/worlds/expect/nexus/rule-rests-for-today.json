@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/RULE-RESTS-FOR-TODAY": {
+      "expect": "green",
+      "greenSince": "RULE-RESTS-FOR-TODAY",
+      "reason": "The owner entry rests a rule until midnight, records resting events without ringing, supports retry, resumes after midnight, and clears rest on off+on."
+    }
+  }
+}

@@ -12,13 +12,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const outage = await outageScenarios[0]!.run(ctx);
     assert.equal(outage.ok, true);
 
-    // Unaffected path: HQ accepts both children and the parent waits for them.
+    // Unaffected path: the cell takes both steps and the goal waits for them.
     const normal = await splitScene('no-hq', join(ctx.universeRoot, 'normal'), ctx.random);
     assert.deepEqual(normal.worker, [0, 0]);
-    assert.deepEqual(normal.written, ['ENT-LEDGER-UNIFY-1', 'ENT-LEDGER-UNIFY-2']);
+    assert.equal(normal.written.length, 1);
+    assert.deepEqual(normal.steps, [['ENT-LEDGER-UNIFY-1', []], ['ENT-LEDGER-UNIFY-2', ['ENT-LEDGER-UNIFY-1']]]);
     assert.deepEqual(normal.waits, ['ENT-LEDGER-UNIFY-1', 'ENT-LEDGER-UNIFY-2']);
     assert.equal(normal.status, 'failed');
-    assert.equal(normal.launchable, true);
     return { ok: true };
   },
 }];

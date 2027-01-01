@@ -12,7 +12,7 @@ import type { SimWorldScenario } from '../types.js';
 type Card = Awaited<ReturnType<typeof runDeviceFanout>>;
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'RTCU-FANOUT-N-DEVICES-5',
+  id: 'RTCU-FANOUT-N-DEVICES-5-OPS',
   title: 'Five selected devices produce one durable count card',
   async run(ctx) {
     const hosts = ['macos', 'windows', 'linux', 'macos', 'windows'].map(os => ({ os, name: `sim-${randomUUID()}` }));

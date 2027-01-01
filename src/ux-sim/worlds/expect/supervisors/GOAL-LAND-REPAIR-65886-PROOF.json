@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65886-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-65886-PROOF",
+      "reason": "Refused shipments retain their title and scene-generated goals retain their board title."
+    }
+  }
+}

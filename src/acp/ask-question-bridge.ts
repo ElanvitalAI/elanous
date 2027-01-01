@@ -166,7 +166,7 @@ export class AskQuestionBridge {
         return cancelled;
       }
       // ⛔ 답이 «0개»면 provenance 를 기록하지 않는다 — 「아무 답도 없음 ⇒ none」을 지킨다.
-      return Object.keys(winner.answers).length > 0 ? { ...winner, answeredBy: 'human' as const } : winner;
+      return Object.keys(winner.answers).length > 0 ? { ...winner, answeredBy: winner.answeredBy ?? 'human' as const } : winner;
     } finally {
       ctx?.signal?.removeEventListener('abort', onAbort);
       this.removeInflight(sessionId, askId);

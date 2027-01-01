@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-2ACAA1A7A1A749A6AE38E0B9-PROOF": {
+      "expect": "green",
+      "reason": "Explicit --base still refuses bench-labelled PRs; unrelated PR changes remain intact.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

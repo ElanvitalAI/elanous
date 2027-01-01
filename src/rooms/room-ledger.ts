@@ -8,11 +8,16 @@
 //   · a person sees a room only when the room's space is one of the spaces the server resolved for them (same org only);
 //   · an agent sees a room only while it is invited to that room — never by space.
 // The sender of every line is the authenticated principal the server passes in — never a request field.
+import type { DrawingChange } from '../design/drawing-change.js';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, truncateSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
+import { keepAttachments, releaseAttachments } from '../boot/attachment-keep.js';
+import { cleanSharedList, saidWith, type SharedThing } from '../share/shared-thing.js';
 import { DEFAULT_POLICY, judgePost, PING_PONG_WINDOW, type ChannelMessage, type ChannelMeta } from '../els/channel-log.js';
+import type { ScheduleProposal } from '../domains/chat-schedule-types.js';
 import type { RoomsPolicy } from './room-policy.js';
+import { serverLine } from './room-talk.js';
 
 export const ROOMS_EVENT_FILE = 'rooms.events.jsonl';
 
@@ -40,12 +45,21 @@ export interface RoomMessage {
   /** Structured addressees (the composer's @-autocomplete fills it; the CLI resolves `@name` against invited agents). */
   readonly to?: readonly string[];
   readonly replyTo?: string;
+  /** IDs of the bot answers combined in this server-authored answer. */
+  readonly joins?: readonly string[];
   /** Root message id of the thread (Slack-like). Absent = the room's main line. */
   readonly thread?: string;
+  /** ROOMS-SENTENCE-BECOMES-AUTOMATION: the Automation a bot prepared. Set, changed and stopped on its card, never by this line. */
+  readonly schedule?: ScheduleProposal;
+  readonly scheduleRefused?: string;
   /** ROOMS-CARD-APPROVAL: a decision card — a closed choice an agent asks the room's people to make. */
   readonly card?: RoomCard;
   /** ROOMS-SLACK-LIKE: @here / @channel — every person in the room is addressed. */
   readonly broadcast?: 'here' | 'channel';
+  /** ROOMS-BOT-TOOLS: drawings this answer changed. Written by the router alone; it says where to look, the drawing itself stays in Design. */
+  readonly drawings?: readonly DrawingChange[];
+  /** SHARE-INTO-CHAT-AND-ROOM: what the person shared. It stands beside `body`, so an @name inside it calls nobody. */
+  readonly shared?: readonly SharedThing[];
 }
 
 /** A message as people see it now: edits, deletion and reactions laid over the posted line. */
@@ -65,7 +79,7 @@ export interface RoomCard {
 /** DESKTOP-HITL-CARD — runs after the answer is valid and before it is written (the decisions ledger decides first):
  *  a refusal stops the answer (nothing is written); null lets it through. */
 export type RoomCardGate = (card: RoomCard, option: { readonly key: string; readonly label: string }, by: { readonly address: RoomMemberAddress; readonly name?: string }) =>
-  { readonly status: 400 | 409; readonly error: string; readonly message: string } | null;
+  { readonly status: 400 | 403 | 409; readonly error: string; readonly message: string } | null;
 export interface RoomCardAnswer { readonly choice: string; readonly by: RoomMemberAddress; readonly byName?: string; readonly at: number }
 
 export interface RoomTelegramOrigin {
@@ -186,10 +200,10 @@ export function mentionedAgents(body: string, invited: Iterable<RoomAgentAddress
 }
 
 /** The els channel judge sees a room line as a channel message (sender key = `seat:<address>`). */
-const asChannel = (m: Pick<RoomMessage, 'from' | 'fromKind' | 'kind' | 'body' | 'at'>, room: string, seq: number): ChannelMessage => ({
+const asChannel = (m: Pick<RoomMessage, 'from' | 'fromKind' | 'kind' | 'body' | 'at' | 'shared'>, room: string, seq: number): ChannelMessage => ({
   id: `cm-${seq}-000000`, seq, at: m.at, channel: room, type: m.kind === 'answer' ? 'answer' : m.kind === 'system' ? 'system' : 'say',
   from: m.fromKind === 'server' ? { role: 'server' } : { role: m.fromKind === 'human' ? 'operator' : 'hand', seat: m.from },
-  body: m.body, ...(m.fromKind === 'human' ? { human: true as const } : {}),
+  body: saidWith(m.body, m.shared), ...(m.fromKind === 'human' ? { human: true as const } : {}),
 });
 
 // ── the ledger ───────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -200,11 +214,20 @@ const accept = <T>(value: T): RoomResult<T> => ({ ok: true, value });
 
 export interface RoomPostInput {
   readonly body: string;
+  /** A person asks exactly the ones in `to` (one bot again): a name in the text calls nobody else. */
+  readonly only?: boolean;
+  /** Checked and bounded here (cleanSharedList); with it `body` may be empty. */
+  readonly shared?: unknown;
   readonly to?: readonly string[];
   readonly replyTo?: string;
   readonly thread?: string;
   readonly kind?: 'say' | 'answer';
+  /** Set by the router alone; the HTTP door does not pass it. */
+  readonly drawings?: readonly DrawingChange[];
   /** Agents only: ask the room's people a closed choice. */
+  /** Set by the router alone, for a bot in the owner's own room; the HTTP door does not pass it. */
+  readonly schedule?: ScheduleProposal;
+  readonly scheduleRefused?: string;
   readonly card?: { readonly options: readonly { readonly key: string; readonly label: string }[]; readonly decisionRef?: string };
 }
 
@@ -231,6 +254,8 @@ export interface RoomLedger {
   readonly post: (principal: RoomPrincipal, roomId: string, input: RoomPostInput, telegram?: RoomTelegramOrigin) => RoomResult<RoomPostOutcome>;
   /** Server lines (router notices) — no principal, never routed. */
   readonly system: (roomId: string, body: string, replyTo?: string) => RoomMessage | undefined;
+  /** Internal synthesis only; never routes mentions. */
+  readonly combinedAnswer: (roomId: string, body: string, replyTo: string, joins: readonly string[]) => RoomMessage | undefined;
   readonly read: (principal: RoomPrincipal, roomId: string, options?: { readonly after?: number; readonly limit?: number; readonly thread?: string }) => RoomResult<{ readonly lastSeq: number; readonly rev: number; readonly messages: RoomMessageViewModel[]; readonly cards: Readonly<Record<string, RoomCardAnswer>> }>;
   /** ROOMS-CARD-APPROVAL: a person in the room's space answers a card; the first answer closes it. */
   readonly answerCard: (principal: RoomPrincipal, roomId: string, cardId: string, choice: string, gate?: RoomCardGate) => RoomResult<{ readonly card: string; readonly answer: RoomCardAnswer; readonly line: RoomMessage }>;
@@ -239,6 +264,8 @@ export interface RoomLedger {
   /** Long-poll: the first message after `after`, or 'changed' once the room's rev passes `rev` (a reaction, an edit…). */
   readonly wait: (principal: RoomPrincipal, roomId: string, after: number, timeoutMs: number, rev?: number) => Promise<RoomResult<RoomMessage | 'changed' | undefined>>;
   readonly onChange: (listener: (event: RoomEvent) => void) => { readonly dispose: () => void };
+  /** ROOMS-ONE-PERSON-AND-BOTS — wake the room's long-polls without a line (a bot's answer is growing). Nothing is written. */
+  readonly nudge: (roomId: string) => void;
   /** ROOMS-SLACK-LIKE — reactions (toggle), edit/delete own line, topic, pins. */
   readonly react: (principal: RoomPrincipal, roomId: string, messageId: string, emoji: string) => RoomResult<{ readonly message: RoomMessageViewModel; readonly added: boolean }>;
   readonly edit: (principal: RoomPrincipal, roomId: string, messageId: string, body: string) => RoomResult<RoomMessageViewModel>;
@@ -257,6 +284,8 @@ export interface RoomLedgerOptions {
   readonly dir: string;
   readonly policy: RoomsPolicy;
   readonly now?: () => number;
+  /** SHARED-FILES-OUTLIVE-A-RESTART — where the files of shared things are kept while their line stands. */
+  readonly shelf?: string;
 }
 
 export function createRoomLedger(options: RoomLedgerOptions): RoomLedger {
@@ -374,7 +403,7 @@ export function createRoomLedger(options: RoomLedgerOptions): RoomLedger {
     const { card: _card, ...rest } = m;
     return {
       ...(deleted ? rest : m),
-      ...(deleted ? { body: '', deleted: true as const } : edit ? { body: edit.body, editedAt: edit.at } : {}),
+      ...(deleted ? { body: '', shared: undefined, deleted: true as const } : edit ? { body: edit.body, editedAt: edit.at } : {}),
       ...(reactions && reactions.size ? { reactions: Object.fromEntries(reactions) } : {}),
     };
   };
@@ -511,8 +540,12 @@ export function createRoomLedger(options: RoomLedgerOptions): RoomLedger {
       if (!found.ok) return found;
       const room = found.value;
       const body = typeof input.body === 'string' ? input.body : '';
-      if (!body.trim()) return refuse(400, 'body-empty', 'message is empty');
-      if (body.length > lim.bodyMaxChars) return refuse(400, 'body-too-long', `message is ${body.length} chars (max ${lim.bodyMaxChars})`);
+      const shared = input.shared === undefined ? undefined : cleanSharedList(input.shared);
+      if (input.shared !== undefined && (!shared || principal.kind !== 'human')) return refuse(400, 'bad-shared', 'this cannot be shared into a room');
+      if (!body.trim() && !shared) return refuse(400, 'body-empty', 'message is empty');
+      // An agent's answer may carry a whole page or a small app, so it has the answer's own bound.
+      const longest = principal.kind === 'agent' && input.kind === 'answer' ? Math.max(lim.bodyMaxChars, options.policy.router.replyMaxChars) : lim.bodyMaxChars;
+      if (body.length > longest) return refuse(400, 'body-too-long', `message is ${body.length} chars (max ${longest})`);
       const toRaw = Array.isArray(input.to) ? input.to : [];
       if (toRaw.length > lim.agentsMax || toRaw.some((t) => typeof t !== 'string')) return refuse(400, 'bad-to', `to must be at most ${lim.agentsMax} addresses`);
       let replyTo: RoomMessage | undefined;
@@ -550,11 +583,17 @@ export function createRoomLedger(options: RoomLedgerOptions): RoomLedger {
       const recent = room.recent.map((m) => asChannel(m, room.id, m.seq));
       const draftAt = now();
       const verdict = judgePost(recent, room.lastSeq, channelMeta, {
-        type: input.kind === 'answer' ? 'answer' : 'say', body,
+        type: input.kind === 'answer' ? 'answer' : 'say', body: saidWith(body, shared),
         from: human ? { role: 'operator', seat: principal.address } : { role: 'hand', seat: principal.address },
         ...(human ? { human: true } : {}),
       }, draftAt, { kind: 'ws', ws: room.id });
-      if (!verdict.ok) {
+      // ROOMS-ONE-PERSON-AND-BOTS — in a one-person room a person may say «go on» twice, and a bot may answer «done» twice: bots
+      // there speak only when the person called them and wake nobody, so the same-text and per-minute rules have no loop to stop.
+      // The same holds for a bot that answers its own Automation, which a person set and can stop.
+      const byClock = !human && replyTo?.fromKind === 'server' && serverLine(replyTo.body)?.kind === 'automation';
+      const answersThePerson = !human && principal.address.startsWith('bot:') && input.kind === 'answer' && (replyTo?.fromKind === 'human' || byClock);
+      const calm = room.space.startsWith('personal:') && (human || answersThePerson);
+      if (!verdict.ok && !(calm && (verdict.code === 'dup' || verdict.code === 'rate'))) {
         if (verdict.pause && !room.paused) {
           append({ type: 'room.paused', room: room.id, reason: verdict.pause, at: draftAt });
           appendMessage(room, { kind: 'system', from: 'server', fromKind: 'server', body: `paused: ${verdict.pause} — two agents answered each other with no person in between. Send a message to resume.` });
@@ -562,7 +601,8 @@ export function createRoomLedger(options: RoomLedgerOptions): RoomLedger {
         return refuse(verdict.code === 'rate' ? 429 : 409, `refused-${verdict.code}`, verdict.message);
       }
       // judgePost's isPingPong only catches strictly alternating 2-agent loops; stop 3+ agent rings or non-strict multi-agent turns too.
-      if (!human) {
+      // A bot in the owner's own room speaks only for a person's line, also when it asks first: nothing can go round.
+      if (!human && !byClock && !(answersThePerson && room.space.startsWith('personal:'))) {
         const tail = room.recent.filter((m) => m.kind !== 'system').slice(-(PING_PONG_WINDOW - 1));
         if (tail.length === PING_PONG_WINDOW - 1 && tail.every((m) => m.fromKind === 'agent')) {
           const senders = new Set(tail.map((m) => m.from));
@@ -587,7 +627,7 @@ export function createRoomLedger(options: RoomLedgerOptions): RoomLedger {
         else if (isHumanAddress(t) && room.members.has(t)) addressed.add(t);
         else notInvited.add(t);
       }
-      for (const a of mentionedAgents(body, room.agents.keys())) addressed.add(a);
+      if (!input.only) for (const a of mentionedAgents(body, room.agents.keys())) addressed.add(a);
       // ROOMS-DM: legacy agents receive each person line; bots still require an explicit name.
       if (room.dm && human) for (const a of room.agents.keys()) if (!a.startsWith('bot:') && room.dm.includes(a)) addressed.add(a);
       // @here / @channel: every person in the room (agents are woken only by name — ask-only).
@@ -598,10 +638,18 @@ export function createRoomLedger(options: RoomLedgerOptions): RoomLedger {
       const message = appendMessage(room, {
         kind: input.kind === 'answer' && !human ? 'answer' : 'say', from: principal.address, fromKind: human ? 'human' : 'agent',
         ...(human && principal.name ? { fromName: principal.name } : {}), body,
-        ...(to.length ? { to } : {}), ...(replyTo ? { replyTo: replyTo.id } : {}), ...(thread ? { thread } : {}), ...(card ? { card } : {}), ...(broadcast ? { broadcast } : {}),
+        ...(to.length ? { to } : {}), ...(replyTo ? { replyTo: replyTo.id } : {}), ...(thread ? { thread } : {}), ...(card ? { card } : {}), ...(!human && input.schedule ? { schedule: input.schedule } : {}), ...(!human && input.drawings?.length ? { drawings: input.drawings } : {}), ...(!human && input.scheduleRefused ? { scheduleRefused: input.scheduleRefused } : {}), ...(broadcast ? { broadcast } : {}), ...(shared ? { shared } : {}),
       }, telegram);
+      if (shared && options.shelf) keepAttachments(options.shelf, `room:${room.id}:${message.id}`, shared.map((thing) => thing.file?.id ?? '').join(' '));
       if (human) append({ type: 'read.marked', room: room.id, member: principal.address, seq: message.seq, at: message.at });
       return accept({ message, route: to.filter((a) => room.agents.has(a) && (human || (!principal.address.startsWith('bot:') && !a.startsWith('bot:')))), notInvited: [...notInvited] });
+    },
+    combinedAnswer(roomId, body, replyTo, joins) {
+      const room = rooms.get(roomId);
+      const parent = room?.recent.find((m) => m.id === replyTo && m.fromKind === 'human');
+      if (!room || !parent || parent.thread || joins.length < 2 || !body.trim()) return undefined;
+      if (new Set(joins).size !== joins.length || joins.some((id) => !room.recent.some((m) => m.id === id && m.replyTo === parent.id && m.kind === 'answer' && m.from.startsWith('bot:') && !room.deleted.has(id)))) return undefined;
+      return appendMessage(room, { kind: 'answer', from: 'server', fromKind: 'server', body: body.slice(0, lim.bodyMaxChars), replyTo: parent.id, thread: parent.id, joins: [...joins] });
     },
     system(roomId, body, replyTo) {
       const room = rooms.get(roomId);
@@ -708,6 +756,7 @@ export function createRoomLedger(options: RoomLedgerOptions): RoomLedger {
       if (!m || room.deleted.has(m.id)) return refuse(404, 'message-not-found', `no message ${String(messageId)}`);
       if (m.from !== principal.address) return refuse(403, 'own-messages-only', 'you can delete only your own messages');
       append({ type: 'message.deleted', room: room.id, message: m.id, by: principal.address, at: now() });
+      if (m.shared && options.shelf) releaseAttachments(options.shelf, [`room:${room.id}:${m.id}`]);
       return accept(viewOf(room, m));
     },
     setTopic(principal, roomId, topic) {
@@ -739,6 +788,12 @@ export function createRoomLedger(options: RoomLedgerOptions): RoomLedger {
       if (!found.ok) return found;
       const room = found.value;
       return accept({ rev: room.rev, messages: room.recent.filter((m) => (room.touched.get(m.id) ?? 0) > rev).map((m) => viewOf(room, m)) });
+    },
+    nudge(roomId) {
+      const room = rooms.get(roomId);
+      if (!room) return;
+      room.rev += 1;
+      for (const w of [...waiters]) if (w.room === roomId && w.rev !== undefined) { waiters.delete(w); clearTimeout(w.timer); w.resolve('changed'); }
     },
     roomState: (roomId) => rooms.get(roomId),
     dispose() { for (const w of waiters) { clearTimeout(w.timer); w.resolve(undefined); } waiters.clear(); listeners.clear(); },

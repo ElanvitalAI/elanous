@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: EDGE-FINDING-READ-BY-TWO
+    module: src/ux-sim/sim-world/judge/EDGE-FINDING-READ-BY-TWO.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-1C843ADF32": {
+      "expect": "green",
+      "greenSince": "2027-01-01 CAUSE-ELSEWHERE-1C843ADF32",
+      "reason": "The PowerShell writer guard passes while adoption still writes its JSON action descriptor."
+    }
+  }
+}

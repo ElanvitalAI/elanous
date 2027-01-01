@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { budget } from '../tick-clock/index.js';
+import { budget, tickTimeoutMs } from '../tick-clock/index.js';
 import { runPostSignSteps } from './post-sign.js';
 
 test('post-sign steps share the remaining wall and carry a step that no longer fits', async () => {
@@ -26,4 +26,21 @@ test('carried post-sign work is first in the next round and ordinary order remai
   order.length = 0;
   await runPostSignSteps([step('mail'), step('notes')], make(), { carry: ['notes'], now: () => now });
   expect(order).toEqual(['notes', 'mail']);
+});
+
+test('a step the last round owed runs even when signing took the whole round; other steps still wait', async () => {
+  const order: string[] = [];
+  let given = 0;
+  const steps = [
+    { name: 'mail', run: () => { order.push('mail'); } },
+    { name: 'facts', owedMs: 45_000, run: () => { order.push('facts'); given = tickTimeoutMs(Infinity); } },
+  ];
+  const over = () => budget('wall', { wall: 0 }, { clock: () => 0, startedMs: 0 });
+  const first = await runPostSignSteps(steps, over(), { now: () => 0 });
+  expect(order).toEqual([]);
+  expect(first.carried).toEqual(['mail', 'facts']);
+  const next = await runPostSignSteps(steps, over(), { carry: first.carried, now: () => 0 });
+  expect(order).toEqual(['facts']);
+  expect(given).toBe(45_000);
+  expect(next.carried).toEqual(['mail']);
 });

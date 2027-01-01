@@ -43,7 +43,6 @@ describe('Codex fresh-login token path messages', () => {
     const root = mkdtempSync(join(tmpdir(), 'cli-login-message-env-'));
     try {
       process.env.HOME = root;
-      delete process.env.ELANOUS_STATE_DIR;
       resetEffectiveInstanceRoot();
       if (xdgDir === undefined) delete process.env.XDG_CONFIG_HOME;
       else process.env.XDG_CONFIG_HOME = join(root, xdgDir);

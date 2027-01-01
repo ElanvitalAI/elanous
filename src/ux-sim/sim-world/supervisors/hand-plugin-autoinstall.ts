@@ -122,7 +122,7 @@ async function sceneHandPluginAutoinstall(ctx: SimWorldScenarioContext): Promise
 
 export const simWorldScenarios: SimWorldScenario[] = [
   {
-    id: 'HAND-PLUGIN-AUTOINSTALL',
+    id: 'HAND-PLUGIN-AUTOINSTALL-SUPERVISORS',
     title: 'HAND-PLUGIN-AUTOINSTALL: fresh boot installs builtin + enterprise market plugins across agy/claude-code/codex, upgrades cleanly, and fails closed on tampered sha256',
     run: sceneHandPluginAutoinstall,
   },

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCHEDULE-DEMAND-OVER-CAPACITY": {
+      "expect": "green",
+      "greenSince": "SCHEDULE-DEMAND-OVER-CAPACITY",
+      "reason": "Dedicated refill stage share and fleet-conductor refill pass fill freed seats between conductor runs, handle busy turns and refusing hosts cleanly, and drive synthetic ended-batch events through the real entry point."
+    }
+  }
+}

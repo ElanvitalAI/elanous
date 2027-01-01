@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-D237F2F1A9EC19DB57AB-23419-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "A carried-split step aligns its goal text, files, and contract universe event with the scene assigned by stepContract."
+    }
+  }
+}

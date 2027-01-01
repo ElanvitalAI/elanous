@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-09CE5412966EE06B2CAD-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The Windows setup, sign-in, first chat answer and retry run through the registered desktop scenes."
+    }
+  }
+}

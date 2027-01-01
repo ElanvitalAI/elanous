@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PAD-SHOWS-THAT-IT-HEARS": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The real Pad loudness rules classify independent quiet, speaking and too-loud rows within 500ms, rate-limit the ring, refuse microphone denial, stop the ring on release, and send only the released sentence through the real device door.",
+      "productFiles": [
+        "apps/stage-devices/apple/Pad/Ear.swift",
+        "apps/stage-devices/apple/Pad/EarRing.swift",
+        "apps/stage-devices/apple/Sources/StageLight/Loudness.swift"
+      ]
+    }
+  }
+}

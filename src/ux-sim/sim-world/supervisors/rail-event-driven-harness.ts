@@ -2,7 +2,6 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { mainCheck, scene } from './rail-landing-scene-fixture.js';
 import { setOpsValue } from '../../../kit/ops-values/door.js';
-import type { SimWorldScenario } from '../types.js';
 
 const ACTOR = 'graph:rail-on-landing/GUARDIAN';
 
@@ -26,9 +25,9 @@ function jsonl(path: string): Record<string, unknown>[] {
 }
 
 /**
- * Drives the production trigger registry, landing graph, and rail graph.  The
- * only synthetic input is a commit landing in the temporary git repository;
- * installation is routed through the real rail CLI by rail-landing-scene-fixture.
+ * Drives the production trigger registry, landing graph, rail graph and CLI
+ * using a temporary repository and simulated host installation. The run ID
+ * belongs to this simulation; it is not evidence of a production install.
  */
 export async function runRailEventDrivenInstallProof(universeRoot: string): Promise<RailEventDrivenProof> {
   mkdirSync(universeRoot, { recursive: true });
@@ -41,7 +40,8 @@ export async function runRailEventDrivenInstallProof(universeRoot: string): Prom
   const fire = green.fires().find(row => row.status === 'done');
   const call = green.calls[0];
   if (!fire?.runId || !call || call.actor !== ACTOR) throw new Error('live rail run evidence is incomplete');
-  if (green.calls.length !== 1 || green.results[0] !== 0) throw new Error('live rail did not install exactly once');
+  if (green.calls.length !== 1 || green.results[0] !== 0) throw new Error('simulated rail did not install exactly once');
+  if (call.sha !== green.main()) throw new Error('rail did not install the landed commit');
 
   const red = scene(0, false, universeRoot);
   red.land(0);
@@ -55,20 +55,3 @@ export async function runRailEventDrivenInstallProof(universeRoot: string): Prom
     red: { verdict: 'red', calls: red.calls.length, railEvents: redEvents.length },
   };
 }
-
-export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'RAIL-EVENT-DRIVEN-INSTALL',
-  title: 'one operational landing installs the live rail within 25 minutes; a red repair stays red',
-  async run(ctx) {
-    const proof = await runRailEventDrivenInstallProof(ctx.universeRoot);
-    ctx.recorder.event('rail-event-driven-install', {
-      liveRunId: proof.green.runId,
-      installedSha: proof.green.installedSha,
-      actor: proof.green.actor,
-      debounceMinutes: proof.green.atMinute,
-      repairOff: proof.red.verdict,
-      shadowMode: false,
-    });
-    return { ok: true };
-  },
-}];

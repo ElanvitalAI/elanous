@@ -1,6 +1,6 @@
 // FU-EDGE-PUBLIC-TREE-IMPORT-BEFORE-LAND-C1 — Landing ratchet compares --pre-cut and --changed-files against main and rejects new desktop imports
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { resolveAlwaysRatchetTests } from '../../../../scripts/ratchets/always-ratchets.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
@@ -39,13 +39,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const fakeBin = join(root, 'sandbox-bin');
       mkdirSync(fakeBin);
       const gitShim = join(fakeBin, 'git');
-      writeFileSync(gitShim, `#!/bin/sh\nif [ "$1" = worktree ] && [ "$2" = add ]; then echo 'read-only worktree registry' >&2; exit 1; fi\nexec ${JSON.stringify(realGit)} "$@"\n`);
+      const marker = join(root, 'sandbox-git-calls');
+      writeFileSync(gitShim, `#!/bin/sh\nif [ "$1" = worktree ] && [ "$2" = add ]; then\n  echo worktree-add >> "$SANDBOX_GIT_MARKER"\n  echo 'read-only worktree registry' >&2\n  exit 1\nfi\nif [ "$1" = archive ]; then\n  ${JSON.stringify(realGit)} "$@" || exit $?\n  echo archive-success >> "$SANDBOX_GIT_MARKER"\n  exit 0\nfi\nexec ${JSON.stringify(realGit)} "$@"\n`);
       chmodSync(gitShim, 0o755);
       const sandboxed = spawnSync(process.execPath, ['test', join(repo, testFile)], {
         cwd: root, encoding: 'utf8', timeout: 60_000,
-        env: { ...process.env, ELANOUS_GATE_BASE_SHA: 'main', PATH: `${fakeBin}:${process.env.PATH}` },
+        env: { ...process.env, ELANOUS_GATE_BASE_SHA: 'main', PATH: `${fakeBin}:${process.env.PATH}`, SANDBOX_GIT_MARKER: marker },
       });
-      if (sandboxed.status !== 0) return simWorldFailure(`expected unchanged imports to pass with an unwritable worktree registry; observed exit ${sandboxed.status}: ${sandboxed.stdout}${sandboxed.stderr}`, 'archive fallback');
+      const sandboxCalls = existsSync(marker) ? readFileSync(marker, 'utf8').trim().split('\n') : [];
+      ctx.recorder.event('public-import-archive-fallback', { status: sandboxed.status, calls: sandboxCalls });
+      if (sandboxed.status !== 0 || sandboxCalls.join(',') !== 'worktree-add,archive-success') return simWorldFailure(`expected unchanged imports to pass after failed worktree add and successful archive; observed exit ${sandboxed.status}, calls ${JSON.stringify(sandboxCalls)}: ${sandboxed.stdout}${sandboxed.stderr}`, 'archive fallback');
 
       put('apps/pwa/src/page.ts', "import { relay } from '../../../src/desktop/relay';\nexport const page = relay;\n");
       git('add', '-A'); git('commit', '-qm', 'introduce pwa import');

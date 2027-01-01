@@ -1,0 +1,11 @@
+id: order-arrives
+title: When an order arrives
+description: Name the rule; the sender can include its order number.
+blank: name
+rule:
+  name: ''
+  trigger: phone
+  action: notify
+  fields: [order_number]
+  target: here
+  lang: en

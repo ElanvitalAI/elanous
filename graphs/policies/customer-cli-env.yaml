@@ -1,0 +1,6 @@
+# Only non-secret Elanous process settings needed by these CLIs may be listed.
+elanous_allow:
+  - ELANOUS_REMOTE_CODEX_ACCESS_ONLY
+own_key:
+  codex: null
+  higgsfield: HIGGSFIELD_API_KEY

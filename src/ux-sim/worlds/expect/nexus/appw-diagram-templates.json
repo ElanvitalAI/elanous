@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPW-DIAGRAM-TEMPLATES": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Planning cards select editable starting diagrams and the pack rejects missing card references."
+    }
+  }
+}

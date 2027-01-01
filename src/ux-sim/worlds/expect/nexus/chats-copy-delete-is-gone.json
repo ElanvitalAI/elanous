@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/CHATS-COPY-DELETE-IS-GONE": {
+      "expect": "green",
+      "greenSince": "CHATS-COPY-DELETE-IS-GONE",
+      "reason": "A failed server listing remains unconfirmed. Other cell conditions are not yet covered."
+    }
+  }
+}

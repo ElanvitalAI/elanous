@@ -14,10 +14,14 @@ export interface SelfHealRateKpi {
   readonly line: string;
 }
 
+/** How the proof of a failure begins that ended because its server left the world ledger (HEAL writes it). Such an end is neither a
+ *  repair nor a failed one: it is in neither side of the rate. */
+export const SERVER_GONE = 'server gone:';
+
 /** Pure KPI calculation over closed infrastructure incidents in `[now - windowMs, now]`. */
 export function computeSelfHealRate(root: string, now: number, windowMs: number): SelfHealRateKpi {
   const completed = failures(root).filter(r => isHealFailure(r) && r.submitted <= now &&
-    r.closed !== undefined && r.closed >= now - windowMs && r.closed <= now);
+    r.closed !== undefined && r.closed >= now - windowMs && r.closed <= now && !r.proof?.startsWith(SERVER_GONE));
   const autonomous = completed.filter(r => r.closureSource === 'automatic' && r.proof?.startsWith('host ready '));
   const rate = completed.length ? autonomous.length / completed.length : null;
   const pct = rate === null ? null : Math.round(rate * 1000) / 10;

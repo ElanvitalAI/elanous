@@ -23,11 +23,11 @@ for (const s of simWorldScenarios) {
   }, 60_000);
 }
 
-test('pack yaml ⊕ expect fragment list the scene green', () => {
+test('pack yaml ⊕ expect fragment list the scenes green', () => {
   const pack = parse(readFileSync('src/ux-sim/worlds/packs/fleet/spot-ship-via-hq.yaml', 'utf8')) as { world: string; scenarios: { id: string; module: string }[] };
-  expect([pack.world, pack.scenarios.map(r => r.id)]).toEqual(['fleet', ['SPOT-SHIP-VIA-HQ']]);
+  expect([pack.world, pack.scenarios.map(r => r.id)]).toEqual(['fleet', ['SPOT-SHIP-VIA-HQ', 'RUN-RECORDS-STAY-WITH-THE-BODY']]);
   const exp = JSON.parse(readFileSync('src/ux-sim/worlds/expect/fleet/spot-ship-via-hq.json', 'utf8')) as { entries: Record<string, { expect: string }> };
-  expect(Object.entries(exp.entries).map(([k, v]) => `${k}=${v.expect}`)).toEqual(['fleet/SPOT-SHIP-VIA-HQ=green']);
+  expect(Object.entries(exp.entries).map(([k, v]) => `${k}=${v.expect}`)).toEqual(['fleet/SPOT-SHIP-VIA-HQ=green', 'fleet/RUN-RECORDS-STAY-WITH-THE-BODY=green']);
 });
 
 test('policies: the conductor ship env ⊕ the capsule ship mode name the same env · no-PR runtime', () => {
@@ -48,7 +48,11 @@ test('ship branch: own line · the open-pr «branch kept» line · nothing else 
   expect(shipBranchOf('kinds agent 1 · draft PR 생성 실패(worktree·branch 보존 · self-impl/x-r1 · /home/u/w)', p)).toBe('self-impl/x-r1');
   expect(shipBranchOf('blocked · CAPSULE_KEPT A branch=capsule/abc head=0123', p)).toBe(null);
   expect(shipBranchOf('중단 산출물의 draft PR 생성 실패(worktree·branch 보존 · 판정 본문 보존: /tmp/x)', p)).toBe(null);
-  expect(shipBranchOf('CAPSULE_SHIP A branch=../../etc head=0', p)).toBe(null);
+  expect(shipBranchOf('CAPSULE_SHIP A branch=../../etc head=0123456789ab', p)).toBe(null);
+  expect(shipBranchOf('CAPSULE_SHIP A branch=fleet/cut\nhead=0123456789ab', p)).toBe(null);
+  expect(shipBranchOf('CAPSULE_SHIP A branch=fleet/cut', p)).toBe(null);
+  expect(shipBranchOf('CAPSULE_SHIP A branch=fleet/cut head=unknown', p)).toBe(null);
+  expect(shipBranchOf('XCAPSULE_SHIP A branch=fleet/cut head=0123456789ab', p)).toBe(null);
 });
 
 test('goal rewrite: the push / gh step and «commit+push» become commit-only', () => {

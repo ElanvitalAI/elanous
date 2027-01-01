@@ -18,11 +18,16 @@ export interface DaemonHealthClientLike {
 
 export class DaemonHealthController {
   private seq = 0;
+  /** The last thing reported. */
+  available = false;
+  private readonly report: (available: boolean) => void;
 
   constructor(
     private readonly client: DaemonHealthClientLike,
-    private readonly report: (available: boolean) => void,
-  ) {}
+    report: (available: boolean) => void,
+  ) {
+    this.report = (available) => { this.available = available; report(available); };
+  }
 
   /** 현재 세대(시험·디버그용). */
   get generation(): number {

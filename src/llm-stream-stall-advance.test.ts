@@ -96,5 +96,7 @@ describe('LLM stream stall advance (O10)', () => {
       setUserConfigOverlay(null);
       PROVIDERS.grok = originalGrok;
     }
-  }, 1000);
+    // STANDS-ALONE: the first call loads the model runtime, 2.2 s on a calm server, so 1 s was red there. A turn that does not go on to the next provider
+    // never ends, so a longer limit finds it just as well.
+  }, 30_000);
 });

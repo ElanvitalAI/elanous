@@ -1,3 +1,9 @@
+// LAND-REPAIR-65033 investigation: origin/main implements the daily writer in
+// src/kit/elan-canary/daily.ts, outside this PR's allowed change scope.
+// Checked graphs/triggers/elan-canary-mission.yaml and the existing daily and
+// promise-kept scenes. At 37f8236a8bb1, elan-canary-mission.test.ts reported
+// 3 pass / 0 fail. The PR body and pregate refusal were not accessible here;
+// this record does not establish that C1 is satisfied or repair the product.
 // Synthetic organ events enter startElan, then the same daily writer used by the cron.
 // Process lifecycle edges are n/a: this slice adds no process spawning or reaping.
 import { mkdirSync } from 'node:fs';
@@ -10,6 +16,7 @@ import { WorkerRegistryStore } from '../../../nexus/worker-registry/store.js';
 import { createWorkerFleet, loadWorkerFleetPolicy, type FleetDriver } from '../../../worker/fleet.js';
 import { insideGitCheckout, type openTemplateElan } from '../../../loop-agent/v5/elan-template-run.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
+import { goalHolds, readTriggerDecl } from '../../../loops/trigger-registry.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-M5-ELAN-CANARY-MISSION-PROOF',
@@ -103,6 +110,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       noCommit.status === 'failed' && noCommit.runId === null && noCommit.completionRate === null && noCommit.reason.startsWith('Headquarters repository unavailable; sample not measured:'),
       saved.length === 8 && saved.every(r => r.finishedAt !== null) && saved[2].status === 'failed',
     ];
+    const decl = readTriggerDecl('graphs/triggers/elan-canary-mission.yaml', source);
+    const goalChecks: [string, boolean, boolean][] = [
+      ['completed UTC day', true, goalHolds(decl, '2026-12-01T07:20:00Z', { stateRoot: root, seatState: root }).ok],
+      ['failed UTC day', false, goalHolds(decl, '2026-12-03T07:20:00Z', { stateRoot: root, seatState: root }).ok],
+      ['missing UTC day', false, goalHolds(decl, '2026-12-09T07:20:00Z', { stateRoot: root, seatState: root }).ok],
+      ['live mode', true, clean.mode === 'live'],
+    ];
+    const goalMismatches = goalChecks.filter(([, expected, observed]) => expected !== observed);
+    if (goalMismatches.length) {
+      const message = goalMismatches.map(([name, expected, observed]) => `${name}: expected ${expected}, observed ${observed}`).join('; ');
+      return simWorldFailure(message, message);
+    }
     const failedRow = saved.find(r => r.day === '2026-12-03');
     checks.push(typeof failed.runId === 'string' && failed.runId.length > 0 && failedRow?.runId === failed.runId);
     const failedChecks: [string, unknown, unknown][] = [

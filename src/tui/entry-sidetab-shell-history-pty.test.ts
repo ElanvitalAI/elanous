@@ -8,8 +8,15 @@ import { mockSeatPtySequence } from '../ux-sim/mock-seat-pty-sequence.js';
 
 const BIN = join(import.meta.dir, '..', '..', 'bin', 'elanous.mjs');
 const quote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
-// The composer sits just above the bottom status line and its rule (#38392 · DESIGN §2b): the prompt is within the last three rows.
-const promptAtBottom = (screen: string): boolean => screen.split('\n').slice(-3).some((line) => line.includes('❯'));
+// #40004 puts the seat and work status rows below the rule on a tall screen; compact keeps one status row.
+const promptAtBottom = (screen: string): boolean => {
+  const lines = screen.split('\n');
+  if (lines.length >= 24) {
+    return lines.at(-4)?.includes('❯') === true && /─/.test(lines.at(-3) ?? '')
+      && /build/.test(lines.at(-2) ?? '') && /Queue/.test(lines.at(-1) ?? '');
+  }
+  return lines.slice(-3).some((line) => line.includes('❯'));
+};
 
 test('open side tab first PTY frame retains pre-TUI shell history across repaint and toggle', async () => {
   const root = mkdtempSync(join(tmpdir(), 'next-sidetab-shell-history-'));

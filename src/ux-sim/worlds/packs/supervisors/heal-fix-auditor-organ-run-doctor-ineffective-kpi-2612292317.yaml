@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HEAL-FIX-AUDITOR-ORGAN-RUN-DOCTOR-INEFFECTIVE-KPI-2612292317
+    module: src/ux-sim/sim-world/supervisors/heal-fix-auditor-organ-run-doctor-ineffective-kpi-2612292317.ts
+  - id: GOAL-LAND-REPAIR-63326-PROOF
+    module: src/ux-sim/sim-world/supervisors/heal-fix-auditor-organ-run-doctor-ineffective-kpi-2612292317.ts

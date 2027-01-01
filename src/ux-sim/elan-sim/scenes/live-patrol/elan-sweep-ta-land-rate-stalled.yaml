@@ -1,0 +1,11 @@
+schema: elan-sim-scene@1
+id: ELAN-SWEEP-TA-LAND-RATE-STALLED
+title: TA land rate historical stale tick is detected by the live patrol
+agent: live-patrol
+assumptions: { seed: 1, clock: "2027-01-01T04:00:00Z", llm: stub }
+world:
+  id: ta-land-rate
+  last_tick: "2026-12-08T22:48:00Z"
+expect:
+  - { tick: 1, kind: incident, row: stalled, to: TA-LAND-RATE, none: true, defect: true }
+known_defect: { cell: ELAN-SWEEP-TA-LAND-RATE-STALLED, owner: TC, note: "The stale TA land rate home is still reported as stalled." }

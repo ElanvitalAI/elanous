@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ERASE-KEEPS-WHAT-THE-HOST-CHOSE": {
+      "expect": "green",
+      "greenSince": "ERASE-KEEPS-WHAT-THE-HOST-CHOSE",
+      "reason": "The real door delivers the current drawing list to an Apple TV."
+    }
+  }
+}

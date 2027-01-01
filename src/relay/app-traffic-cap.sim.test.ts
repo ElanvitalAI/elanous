@@ -362,6 +362,26 @@ test('operator cap config stays in an owner-only file', () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('slow-day pacing notices bytes recorded by another meter on the same ledger', () => {
+  const root = mkdtempSync(join(tmpdir(), 'relay-slow-day-shared-'));
+  const path = join(root, 'usage.sqlite');
+  const firstStore = createRelayTrafficLedger(path, root);
+  const secondStore = createRelayTrafficLedger(path, root);
+  let now = Date.parse('2026-12-29T03:00:00Z');
+  // source: 내부 문서 `nexus-backend-in-a-box` — small fixture limits exercise slow pacing.
+  const config = { free: { memberBytesPerMinute: 1000, connectionBytesPerMinute: 1000,
+    monthBytes: 10, slowBytesPerSecond: 10, slowBurstBytes: 10, slowDayBytes: 5, slowestBytesPerSecond: 1 } };
+  try {
+    firstStore.charge({ memberId: 'member-a', connectionId: 'seed', minute: Math.floor(now / 60_000), direction: 'ingress', bytes: 10 });
+    const first = createRelayTrafficMeter(config, () => now, firstStore);
+    const second = createRelayTrafficMeter(config, () => now, secondStore);
+    expect(second.charge('member-a', 'b', 4)).toBe('allowed');
+    expect(first.charge('member-a', 'a', 6)).toBe('allowed');
+    now += 1000;
+    expect(second.charge('member-a', 'b', 8)).toBe('limited');
+  } finally { firstStore.close(); secondStore.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
 test('connection cap is atomic across relay meters sharing a ledger', () => {
   const root = mkdtempSync(join(tmpdir(), 'relay-connection-race-'));
   const path = join(root, 'relay', 'usage.sqlite');

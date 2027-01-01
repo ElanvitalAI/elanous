@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: A-SERVER-TAKEN-BACK-IS-NO-GOAL-FAULT
+    module: src/ux-sim/sim-world/fleet/a-server-taken-back-is-no-goal-fault.ts

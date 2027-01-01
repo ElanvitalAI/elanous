@@ -15,7 +15,7 @@ const HOLDER_PID = 4242;
 const HOLDER_STARTED_AT = '2026-12-09T13:00:00.000Z';
 const YOUNG_STARTED_AT = '2026-12-09T13:30:00.000Z';
 const NOW_MS = Date.parse('2026-12-09T13:40:00.000Z');
-const RUN_TIMEOUT_SEC = 1200;
+const RUN_TIMEOUT_SEC = 1800;   // the run timeout of train-manager-agent-tick today (graphs/triggers/recipes.yaml)
 const YOUNG_AGE_SEC = 600;
 const STALE_AGE_SEC = 2400;
 const GUARDIAN_BODY = `[train-manager] tick 잠금 주인 pid ${HOLDER_PID} 가 ${STALE_AGE_SEC / 60}분째(실행 한도 ${RUN_TIMEOUT_SEC / 60}분 초과) 틱을 끝내지 못함 — 그 사이 트리거 실행은 모두 건너뜀. 정확한 pid(시작 ${HOLDER_STARTED_AT}) 확인 후 처치`;
@@ -113,7 +113,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return fail('young-holder-not-a-plain-skip', { code: young.code, out: young.out });
     }
 
-    // Installed holder, now past the 1200 s run timeout (the 12-09 shape: 40 min). The trigger run must fail.
+    // Installed holder, now past the 1800 s run timeout (the 12-09 shape: 40 min). The trigger run must fail.
     writeFileSync(join(home, 'tick-holder.json'), JSON.stringify({ pid: HOLDER_PID, startedAt: HOLDER_STARTED_AT }));
     const stalled = await driveTick(root);
     let stalledParsed: { skipped?: string; stale?: boolean; holder?: { pid?: number; startedAt?: string; ageSec?: number } } = {};

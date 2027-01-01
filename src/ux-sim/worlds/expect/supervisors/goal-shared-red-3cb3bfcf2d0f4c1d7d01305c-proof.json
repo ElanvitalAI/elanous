@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-3CB3BFCF2D0F4C1D7D01305C-PROOF": {
+      "expect": "green",
+      "reason": "The real Windows handle probe uses a bounded current-process query and reports failures as unmeasured.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

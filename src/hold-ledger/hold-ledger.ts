@@ -24,6 +24,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { DIRECTIVE_TTL_MS, STANDING_TTL_MS } from '../msg/directive-expiry.js';
+import { loadRestrictionSnapshot, restrictionsFor } from '../kit/restriction-policy/restrictions.js';
 import { readJsonlTailCached, type TailCursor } from '../kit/incremental-tail/index.js';
 
 /** Pack path is resolved relative to the source module, not the caller's working directory. */
@@ -398,4 +399,17 @@ export function renderHold(h: Hold, now: Date): string {
   const left = Math.round((Date.parse(h.expiresAt) - now.getTime()) / 60_000);
   const life = h.state === 'active' ? `expires ${h.expiresAt} (${left}m)` : `${h.state} ${h.closedAt ?? ''} by ${h.closedBy ?? '?'} — ${h.closeReason ?? ''}`;
   return `${h.id}\t${h.owner}\t${h.cells.join(',')}\t${life}${h.stops ? '\tstops: signature only' : ''}\tunlock: ${h.unlock}\treason: ${h.reason}${h.sourceMsg ? `\tfrom #${h.sourceMsg}` : ''}`;
+}
+
+export const namedByHold = (holds: readonly Hold[], cell: string, now: Date): boolean =>
+  holds.some(h => h.state === 'active' && Date.parse(h.expiresAt) > now.getTime() && h.cells.includes(cell.toUpperCase()));
+
+/** What keeps `hand` from signing this cell now, a HOLD or a reservation · null = nothing. A round of the judge reads both lists once, at its start:
+ *  on 1 January 2027 two cells were signed by a round that had begun before their HOLD was placed, so they are read again at the moment of writing.
+ *  A list that cannot be read throws: nothing is signed on it. */
+export function signStopNow(stateRoot: string, policyPath: string, cell: string, hand: string, now = new Date()): string | null {
+  const hold = readHolds(stateRoot, now).find(h => namedByHold([h], cell, now));
+  if (hold) return `${hold.id} (${hold.reason})`;
+  const reserved = restrictionsFor(loadRestrictionSnapshot(policyPath, { stateRoot }).restrictions, { cell, hand }, now)[0];
+  return reserved ? `${reserved.id} (${reserved.reason})` : null;
 }

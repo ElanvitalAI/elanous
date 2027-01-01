@@ -1,0 +1,11 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-CHILD-HARNESS-UNION-MEMBER-PROOF
+    module: src/ux-sim/sim-world/supervisors/child-harness-union-member.ts
+  - id: GOAL-CHILD-HARNESS-UNION-MEMBER-HOST-LOSS
+    module: src/ux-sim/sim-world/supervisors/child-harness-union-member.ts
+  - id: GOAL-CHILD-HARNESS-UNION-MEMBER-CANCEL-LATE-RECEIPT
+    module: src/ux-sim/sim-world/supervisors/child-harness-union-member.ts
+  - id: GOAL-CHILD-HARNESS-UNION-MEMBER-INVALID-LADDER
+    module: src/ux-sim/sim-world/supervisors/child-harness-union-member.ts

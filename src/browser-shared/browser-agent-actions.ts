@@ -10,11 +10,13 @@ import { creditPrice } from './browser-credit-price.js';
 import { NOTICE_CONTAINER, noticeButtonPriority } from './browser-notices.js';
 import { browserApprovalWords } from './browser-approval-words.js';
 import interactionPolicy from '../../graphs/policies/browser-page-interaction.yaml';
-import { beginBrowserReferences, dropBrowserReferences, backendForReference, browserSnapshotText, rememberBrowserSnapshot, rememberBrowserPicture, pictureStamp, backendForPosition, prepareBrowserTarget, referenceCdp, FIND_BROWSER_TARGET } from './browser-references.js';
+import { createHash } from 'node:crypto';
+import { linesPart, PART_LINE } from './page-part.js';
+import { beginBrowserReferences, dropBrowserReferences, backendForReference, browserSnapshotText, rememberBrowserSnapshot, rememberBrowserPicture, pictureStamp, backendForPosition, prepareBrowserTarget, referenceCdp, FIND_BROWSER_TARGET, REFERENCE_SELECTOR } from './browser-references.js';
 import { estimateTokens } from '../tokens.js';
 import { pinBrowserClick, type BrowserPendingClick } from './browser-pending-click.js';
 import { formAnnotation } from './browser-form.js';
-import { permitsNavigation, handoffRequired } from './page-trust.js';
+import { permitsNavigation, handoffRequired, linkToAnotherSite } from './page-trust.js';
 import { CLICK_KIND_EXPRESSION, decideReversibility, type ClickKind } from '../harness/browser-act-reversibility.js';
 import type { CursorPreview, CursorStatus, CursorTarget } from './browser-agent-cursor.js';
 import { pickDesignLines, type PickSource, type PickStyles } from './browser-element-pick.js';
@@ -26,6 +28,10 @@ export type Cdp = (method: string, params?: Record<string, unknown>) => Promise<
 
 export { BrowserActionError } from './browser-action-error.js';
 import { BrowserActionError } from './browser-action-error.js';
+import { FORM_CHOICE, FORM_LINK, PAGE_CHOICE } from './browser-form-choice.js';
+import { SECRET_FIELD } from './browser-secret-fields.js';
+import { OWN_AGREEMENT } from './browser-sign-up-page.js';
+import { formFields, readBack, setWholeValue, takesWholeValue } from './browser-field-readback.js';
 
 /** Nobody answered the question in time. Nothing is allowed, as after a no, but nobody is said to have refused. */
 export const noAnswer = (question: string): BrowserActionError =>
@@ -60,6 +66,8 @@ interface TargetActions {
   confirm?: (action: 'click' | 'type', selector: string, target: CursorTarget) => Record<string, unknown>;
   /** Installed by the app, never read from tool arguments. */
   confirmPinned?: (action: 'click' | 'type', selector: string, target: CursorTarget, pending: BrowserPendingClick) => Record<string, unknown> | Promise<Record<string, unknown>>;
+  /** The person said yes to choosing on this site in this job (kept by the app). */
+  choicesAllowed?: () => boolean;
   approvalLocale?: string;
   creditPressWords?: readonly string[];
   /** App-owned isolated world: page scripts and model evaluate cannot replace the pinned references. */
@@ -99,7 +107,7 @@ async function locate(
   /** mark: remember this element under `key` · check: report whether the element is still the one remembered (and forget it). */
   identity?: { mark?: string; check?: string },
   beforeEvaluate?: () => void,
-): Promise<CursorTarget & { type: string; editable: boolean; kind?: ClickKind; page?: string; href?: string; download?: boolean; vw?: number; vh?: number; same?: boolean; groupText?: string; leavesPage?: boolean; noticeDismiss?: boolean; blockedFrame?: boolean; press?: { labels: string[]; action: string } }> {
+): Promise<CursorTarget & { type: string; editable: boolean; kind?: ClickKind; page?: string; href?: string; download?: boolean; vw?: number; vh?: number; same?: boolean; groupText?: string; leavesPage?: boolean; noticeDismiss?: boolean; choice?: boolean; pageChoice?: boolean; secret?: boolean; ownAgreement?: boolean; blockedFrame?: boolean; press?: { labels: string[]; action: string } }> {
   const expression = `(() => {
     const selector = ${JSON.stringify(selector)};
     const el = (${findTarget})(selector);
@@ -128,7 +136,7 @@ async function locate(
       view = frame.ownerDocument.defaultView;
     }
     const element = el;
-    const kind = ${CLICK_KIND_EXPRESSION};
+    const kind = (${FORM_LINK})(el) ? 'navigation' : ${CLICK_KIND_EXPRESSION};
     const notice = (${NOTICE_CONTAINER})(el);
     const normalize = value => String(value || '').replace(/\\s+/g, ' ').trim().toLowerCase();
     const words = ${JSON.stringify(interactionPolicy)};
@@ -149,7 +157,11 @@ async function locate(
       && !el.closest('a[href]') && !el.hasAttribute('formaction') && (!form || (el.type === 'button' && !filled(form)))
       && !Array.from(notice.querySelectorAll('form')).some(filled);
 
-    const label = (el.getAttribute('aria-label') || el.labels?.[0]?.innerText || el.innerText || (tag === 'a' || tag === 'button' ? el.textContent : '') || el.getAttribute('placeholder') || selector).replace(/\\s+/g, ' ').trim();
+    const choice = (${FORM_CHOICE})(el);
+    const pageChoice = (${PAGE_CHOICE})(el);
+    const secret = (${SECRET_FIELD})(el);
+    const ownAgreement = (${OWN_AGREEMENT})(el);
+    const label = (el.getAttribute('aria-label') || el.labels?.[0]?.innerText || el.innerText || (tag === 'a' || tag === 'button' ? el.textContent : '') || el.getAttribute('title') || el.getAttribute('placeholder') || ${selector === REFERENCE_SELECTOR ? "''" : 'selector'}).replace(/\\s+/g, ' ').trim();
     const link = el.closest('a[href],area[href]');
     // Native getter: a control named "action" shadows form.action and would never compare equal.
     const Form = el.ownerDocument.defaultView.HTMLFormElement;
@@ -158,7 +170,7 @@ async function locate(
     const groupText = (el.closest('[role=group],fieldset') || el.parentElement)?.innerText || '';
     const press = buttonLike || (tag === 'input' && ['submit', 'image', 'reset'].includes(inputType)) ? { labels: [el.innerText, el.textContent, el.getAttribute('aria-label'), el.value, el.getAttribute('alt')].filter(Boolean).map(String), action: el.getAttribute('formaction') || el.form?.getAttribute('action') || '' } : undefined;
     const leavesPage = !!link?.href && /^https?:/.test(link.href) && link.href.split('#')[0] !== location.href.split('#')[0];
-    return { groupText, leavesPage, href, download: link?.hasAttribute('download'), x, y, w: r.width, h: r.height, label, kind, noticeDismiss, press, page: location.href, vw: innerWidth, vh: innerHeight, same,
+    return { groupText, leavesPage, href, download: link?.hasAttribute('download'), x, y, w: r.width, h: r.height, label, kind, noticeDismiss, choice, pageChoice, secret, ownAgreement, press, page: location.href, vw: innerWidth, vh: innerHeight, same,
       type: (el.getAttribute('type') || '').toLowerCase(),
       editable: tag === 'input' || tag === 'textarea' || el.isContentEditable };
   })()`;
@@ -194,7 +206,7 @@ async function assertSameTarget(
 ): Promise<void> {
   const current = await locate(cdp, selector, 0, sleep, now, false, at.mark ? { check: at.mark } : undefined).catch(() => undefined);
   // Same element (not merely a look-alike re-rendered in its place), same page, same place.
-  if (!current || (at.mark && current.same !== true) || current.href !== at.href || current.download !== at.download || current.page !== at.page || current.kind !== at.kind || current.noticeDismiss !== at.noticeDismiss || current.label !== at.label || current.type !== at.type || current.editable !== at.editable || current.x !== at.x || current.y !== at.y) {
+  if (!current || (at.mark && current.same !== true) || current.href !== at.href || current.download !== at.download || current.page !== at.page || current.kind !== at.kind || current.noticeDismiss !== at.noticeDismiss || current.choice !== at.choice || current.pageChoice !== at.pageChoice || current.label !== at.label || current.type !== at.type || current.editable !== at.editable || current.x !== at.x || current.y !== at.y) {
     throw new BrowserActionError('refused', `The target changed before ${verb}. Take a new snapshot.`);
   }
 }
@@ -230,26 +242,27 @@ export async function clickAction(
   const mark = limits.preview ? targetMark() : undefined;
   const at = { ...(await locate(cdp, selector, limits.actionTimeoutMs, sleep, now, !prepared.point, mark ? { mark } : undefined)), mark };
   if (at.download || (at.href !== undefined && !permitsNavigation(at.page ?? '', at.href))) {
-    throw new BrowserActionError('refused', handoffRequired);
+    throw new BrowserActionError('refused', at.leavesPage && !at.download && at.href ? linkToAnotherSite(at.href) : handoffRequired);
   }
+  if (at.ownAgreement) throw new BrowserActionError('refused', 'On a sign-up page this box is not pressed one by one. Call desktop_browser_fill_form: when the person chose it in the settings, it ticks the required terms and says so. If it says nothing about terms, they are the person\'s: fill the other fields, then hand the tab over (desktop_browser_handoff).');
   // A link to another page spends nothing by itself, whatever amounts are written around it.
   const creditWords = at.leavesPage ? [] : limits.creditPressWords ?? [];
-  const paused = !!creditPrice(at.label ?? '', at.groupText ?? '', creditWords) || (!at.noticeDismiss && !decideReversibility({ kind: at.kind, policy: 'navigation-only' }).allowed);
+  const allowedChoice = at.pageChoice === true && limits.choicesAllowed?.() === true;
+  const paused = !!creditPrice(at.label ?? '', at.groupText ?? '', creditWords) || (!at.noticeDismiss && !at.choice && !allowedChoice && !decideReversibility({ kind: at.kind, policy: 'navigation-only' }).allowed);
   if (paused && !limits.confirm && !limits.confirmPinned) {
     throw new BrowserActionError('refused', 'This action requires a decision card. Hand the tab to the person to complete it.');
   }
   const cursor = await previewTarget(limits, 'click', prepared.point ? { ...at, ...prepared.point } : at, paused);
   if (limits.preview) await assertSameTarget(cdp, selector, at, 'clicking', sleep, now);
   await limits.beforeDispatch?.();
-  if (paused || at.noticeDismiss) await limits.beforeConfirm?.(at.press);
+  if (paused || at.noticeDismiss || at.choice || allowedChoice) await limits.beforeConfirm?.(at.press);
   limits.beforeInput?.();
   if (paused) return { ...cursor, confirmation: limits.confirmPinned
-    ? await limits.confirmPinned('click', selector, at, await pinBrowserClick(prepared.backendNodeId && limits.confirmationCdp ? referenceCdp(limits.confirmationCdp, prepared.backendNodeId) : limits.confirmationCdp ?? cdp, selector, false, async () => { await limits.beforeDispatch?.(); await limits.beforeConfirm?.(); limits.beforeInput?.(); }, limits.approvalLocale, creditWords, prepared.point ? async signal => {
+    ? await limits.confirmPinned('click', selector, at, await pinBrowserClick(prepared.backendNodeId && limits.confirmationCdp ? referenceCdp(limits.confirmationCdp, prepared.backendNodeId) : limits.confirmationCdp ?? cdp, selector, false, async () => { await limits.beforeDispatch?.(); await limits.beforeConfirm?.(); limits.beforeInput?.(); }, limits.approvalLocale, creditWords, prepared.point ? async (signal, press) => {
       signal?.throwIfAborted();
       const current = await backendForPosition(originalCdp, args.position);
       if (current.backendNodeId !== prepared.backendNodeId) return { ok: false, code: 'confirmation-changed' };
-      await dispatchBrowserClick(cdp, current.point);
-      return { ok: true, clicked: 'position', x: current.point.x, y: current.point.y };
+      return press(current.point);
     } : undefined))
     : limits.confirm?.('click', selector, at) };
   if (prepared.point) { await backendForPosition(originalCdp, args.position); at.x = prepared.point.x; at.y = prepared.point.y; }
@@ -263,7 +276,7 @@ export async function typeAction(
   limits: TargetActions,
   sleep = realSleep,
   now = Date.now,
-): Promise<{ typed: number; into: string; submitted: boolean; cursorPoint?: { x: number; y: number }; cursor?: CursorStatus; confirmation?: Record<string, unknown> }> {
+): Promise<{ typed: number; into: string; submitted: boolean; note?: string; cursorPoint?: { x: number; y: number }; cursor?: CursorStatus; confirmation?: Record<string, unknown> }> {
   const prepared = await prepareBrowserTarget(cdp, args);
   cdp = prepared.cdp;
   const selector = prepared.selector;
@@ -271,7 +284,7 @@ export async function typeAction(
   const mark = limits.preview ? targetMark() : undefined;
   const at = { ...(await locate(cdp, selector, limits.actionTimeoutMs, sleep, now, !prepared.point, mark ? { mark } : undefined)), mark };
   // Credentials never pass through an agent: a password field is for the person (or, later, the vault fill).
-  if (at.type === 'password') throw new BrowserActionError('refused', 'typing into a password field is not allowed; ask the person to sign in');
+  if (at.type === 'password' || at.secret) throw new BrowserActionError('refused', 'typing into a password field is not allowed; the person types it. On a sign-up page fill the other fields first, then hand the tab over (desktop_browser_handoff)');
   if (!at.editable) throw new BrowserActionError('bad-request', `${selector} is not a text field`);
   const submit = args.submit === true;
   if (submit && at.href !== undefined && !permitsNavigation(at.page ?? '', at.href)) {
@@ -289,7 +302,7 @@ export async function typeAction(
   const clear = args.clear === true;
   const focused = await evaluateValue(cdp, `(() => {
     const el = (${findTarget})(${JSON.stringify(selector)});
-    if (!el || el.type === 'password' || (!el.matches('input, textarea') && !el.isContentEditable)) return false;
+    if (!el || (${SECRET_FIELD})(el) || (!el.matches('input, textarea') && !el.isContentEditable)) return false;
     el.focus();
     if (${clear}) {
       if ('select' in el && typeof el.select === 'function') el.select();
@@ -301,15 +314,19 @@ export async function typeAction(
   })()`);
   if (focused !== true) throw new BrowserActionError('refused', 'The text field changed before typing. Take a new snapshot.');
   limits.beforeInput?.();
-  if (args.text.length > 0) await cdp('Input.insertText', { text: args.text });
-  if (paused) return { ...cursor, typed: args.text.length, into: selector, submitted: false, confirmation: limits.confirmPinned
+  const inPage = (expression: string) => evaluateValue(cdp, expression);
+  if (takesWholeValue(at.type)) await setWholeValue(inPage, findTarget, selector, at.type, args.text);
+  else if (args.text.length > 0) await cdp('Input.insertText', { text: args.text });
+  // Read the field, do not trust the key strokes. Before a submit: an unfilled field is never sent.
+  const kept = await readBack(inPage, findTarget, selector, args.text);
+  if (paused) return { ...cursor, ...kept, typed: args.text.length, into: selector, submitted: false, confirmation: limits.confirmPinned
     ? await limits.confirmPinned('type', selector, at, await pinBrowserClick(prepared.backendNodeId && limits.confirmationCdp ? referenceCdp(limits.confirmationCdp, prepared.backendNodeId) : limits.confirmationCdp ?? cdp, selector, true, async () => { await limits.beforeDispatch?.(); await limits.beforeConfirm?.(); limits.beforeInput?.(); }, limits.approvalLocale, limits.creditPressWords))
     : limits.confirm?.('type', selector, at) };
   if (submit) {
     await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
     await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
   }
-  return { typed: args.text.length, into: selector, submitted: submit, ...cursor };
+  return { typed: args.text.length, into: selector, submitted: submit, ...kept, ...cursor };
 }
 
 /** Additional input primitives. These are shared building blocks; callers must enforce their own
@@ -474,8 +491,11 @@ const FIELD_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
 export async function snapshotAction(
   cdp: Cdp,
   limits: Pick<ActionLimits, 'snapshotMaxLines' | 'snapshotLineChars'>,
-  args: { selector?: unknown; ref?: unknown; position?: unknown } = {},
-): Promise<{ trust: 'untrusted'; snapshot: string; lines: number; truncated: boolean; estimatedTokens: number; namedContentNodes: number }> {
+  args: { selector?: unknown; ref?: unknown; position?: unknown; from?: unknown } = {},
+): Promise<{ trust: 'untrusted'; snapshot: string; lines: number; from: number; total: number; truncated: boolean; estimatedTokens: number; namedContentNodes: number }> {
+  // The first line wanted, counted from 1: a long page is read on from where the last part ended.
+  const from = args.from === undefined ? 1 : args.from;
+  if (typeof from !== 'number' || !Number.isInteger(from) || from < 1) throw new BrowserActionError('bad-request', 'from is a line number, 1 or more.');
   let backendNodeId: number | undefined;
   if (args.ref !== undefined) {
     if (args.selector !== undefined) throw new BrowserActionError('bad-request', 'Pass exactly one of ref or selector.');
@@ -532,14 +552,13 @@ export async function snapshotAction(
     roots = [region];
   }
   const noticeButtons = backendNodeId === undefined ? await noticeButtonPriority(cdp, nodes, limits.snapshotMaxLines) : new Set<string>();
-  const out: Array<string | Promise<string>> = [];
-  let truncated = false;
+  // Every line of the page; only the ones asked for are written out.
+  const out: Array<() => string | Promise<string>> = [];
   let namedContentNodes = 0;
   const visited = new Set<string>();
   const visit = (node: AxNode, depth: number): void => {
     if (visited.has(node.nodeId)) return;
     visited.add(node.nodeId);
-    if (out.length >= limits.snapshotMaxLines) { truncated = true; return; }
     const role = typeof node.role?.value === 'string' ? node.role.value : '';
     const name = typeof node.name?.value === 'string' ? node.name.value.replace(/\s+/g, ' ').trim() : '';
     const keep = !node.ignored && role !== '' && !SKIP_ROLES.has(role) && !(role === 'StaticText' && name === '');
@@ -549,22 +568,24 @@ export async function snapshotAction(
       const flags = (node.properties ?? [])
         .filter((p) => ['focused', 'checked', 'disabled', 'expanded', 'selected'].includes(p.name) && p.value?.value === true)
         .map((p) => p.name);
-      const ref = node.backendDOMNodeId && references && !['StaticText', 'InlineTextBox'].includes(role) ? references.add(node.backendDOMNodeId) : undefined;
-      const row = role === 'row' ? (node.childIds ?? []).map(id => byId.get(id)).filter(Boolean).map(cell => {
-        const text = (n: AxNode): string => {
-          if (FIELD_ROLES.has(String(n.role?.value))) return String(n.name?.value ?? '');
-          const children = (n.childIds ?? []).map(id => byId.get(id)).filter(Boolean);
-          return children.length ? children.map(child => text(child!)).join(' ') : String(n.name?.value ?? '');
+      out.push(() => {
+        const ref = node.backendDOMNodeId && references && !['StaticText', 'InlineTextBox'].includes(role) ? references.add(node.backendDOMNodeId) : undefined;
+        const row = role === 'row' ? (node.childIds ?? []).map(id => byId.get(id)).filter(Boolean).map(cell => {
+          const text = (n: AxNode): string => {
+            if (FIELD_ROLES.has(String(n.role?.value))) return String(n.name?.value ?? '');
+            const children = (n.childIds ?? []).map(id => byId.get(id)).filter(Boolean);
+            return children.length ? children.map(child => text(child!)).join(' ') : String(n.name?.value ?? '');
+          };
+          return text(cell!);
+        }).join(' | ') : '';
+        const format = (prefix = '') => {
+          const line = `${'  '.repeat(depth)}${ref ? '[' + ref + '] ' : ''}${prefix}${role === 'StaticText' ? 'text' : role}${name ? ` "${name}"` : ''}${row ? ` "${row.replace(/\s+/g, ' ')}"` : ''}${flags.length ? ` [${flags.join(',')}]` : ''}`;
+          return line.length > limits.snapshotLineChars ? `${line.slice(0, limits.snapshotLineChars - 1)}…` : line;
         };
-        return text(cell!);
-      }).join(' | ') : '';
-      const format = (prefix = '') => {
-        const line = `${'  '.repeat(depth)}${ref ? '[' + ref + '] ' : ''}${prefix}${role === 'StaticText' ? 'text' : role}${name ? ` "${name}"` : ''}${row ? ` "${row.replace(/\s+/g, ' ')}"` : ''}${flags.length ? ` [${flags.join(',')}]` : ''}`;
-        return line.length > limits.snapshotLineChars ? `${line.slice(0, limits.snapshotLineChars - 1)}…` : line;
-      };
-      out.push(FIELD_ROLES.has(role) && node.backendDOMNodeId
-        ? formAnnotation(cdp, node.backendDOMNodeId, ref ?? node.nodeId, name).then(format)
-        : format());
+        return FIELD_ROLES.has(role) && node.backendDOMNodeId
+          ? formAnnotation(cdp, node.backendDOMNodeId, ref ?? node.nodeId, name).then(format)
+          : format();
+      });
       nextDepth = depth + 1;
     }
     if (role === 'row') {
@@ -586,17 +607,21 @@ export async function snapshotAction(
     for (const node of nodes) if (['dialog', 'alertdialog'].includes(String(node.role?.value)) || (String(node.role?.value) === 'region' && interactionPolicy.notice_labels.some((word: string) => String(node.name?.value).toLowerCase().includes(word)))) visit(node, 0);
   }
   if (backendNodeId === undefined && noticeButtons.size) {
-    if (!nodes.some(node => ['dialog', 'alertdialog'].includes(String(node.role?.value)))) out.unshift('Notice on the page; its buttons come first.');
+    if (!nodes.some(node => ['dialog', 'alertdialog'].includes(String(node.role?.value)))) out.unshift(() => 'Notice on the page; its buttons come first.');
     for (const node of nodes) if (noticeButtons.has(node.nodeId)) visit(node, 0);
   }
   for (const root of roots) visit(root, 0);
-  const lines = await Promise.all(out);
-  if (backendNodeId === undefined) lines.push(...foreignFrames.slice(0, Math.max(0, limits.snapshotMaxLines - lines.length)));
-  if (truncated) lines.push('… Truncated. Request desktop_browser_snapshot with a region ref to read more.');
+  if (backendNodeId === undefined) for (const frame of foreignFrames) out.push(() => frame);
+  const total = out.length;
+  if (from > Math.max(1, total)) throw new BrowserActionError('bad-request', `The page has ${total} lines.`);
+  const lines = await Promise.all(out.slice(from - 1, from - 1 + limits.snapshotMaxLines).map(line => line()));
+  const count = lines.length;
+  const truncated = from - 1 + count < total;
+  if (truncated || from > 1) lines.push(linesPart(from, count, total));
   references?.commit();
   const snapshot = lines.join('\n');
-  rememberBrowserSnapshot(cdp, snapshot);
-  return { trust: 'untrusted', snapshot, lines: out.length, truncated, estimatedTokens: estimateTokens(snapshot), namedContentNodes };
+  if (from === 1) rememberBrowserSnapshot(cdp, snapshot); // changes are told against the top of the page
+  return { trust: 'untrusted', snapshot, lines: count, from, total, truncated, estimatedTokens: estimateTokens(snapshot), namedContentNodes };
 }
 
 export async function screenshotAction(cdp: Cdp): Promise<{ mediaType: 'image/png'; dataB64: string }> {
@@ -648,7 +673,12 @@ export const PICK_DESCRIBE_FUNCTION = `function (maxHtml) {
     selector = part(node) + ' > ' + selector;
   }
   const r = el.getBoundingClientRect();
-  const html = el.outerHTML;
+  // The markup goes to the chat: what a password field holds is not in it.
+  const inputs = node => [node, ...node.querySelectorAll('*')].filter(part => part.tagName === 'INPUT');
+  const secret = inputs(el).map(field => (${SECRET_FIELD})(field) && field.hasAttribute('value'));
+  const copy = secret.includes(true) ? el.cloneNode(true) : el;
+  if (copy !== el) inputs(copy).forEach((field, at) => { if (secret[at]) field.removeAttribute('value'); });
+  const html = copy.outerHTML;
   return {
     selector,
     outerHTML: html.length > maxHtml ? html.slice(0, maxHtml) + '…' : html,
@@ -703,16 +733,49 @@ export function appendToChatInputScript(text: string): string {
   })()`;
 }
 
+/** A mark of everything a person could notice in words and controls, also below the lines that a snapshot writes out. Which control has the
+ *  focus is no change. '' = an empty page, on its way to the next one. Undefined: the page could not be read this way, so nothing is said about it. */
+export async function pageContentMark(cdp: Cdp): Promise<string | undefined> {
+  interface Tree { frame: { id: string; url?: string }; childFrames?: Tree[] }
+  const top = (await cdp('Page.getFrameTree')).frameTree as Tree | undefined;
+  const origin = (url: string | undefined) => { try { return new URL(url ?? '').origin; } catch { return 'null'; } };
+  const mark = createHash('sha256');
+  let lines = 0, content = 0;
+  const add = async (tree: Tree | undefined, main: boolean): Promise<void> => {
+    if (!main && ![origin(top?.frame.url), 'null'].includes(origin(tree?.frame.url))) return; // an advert in a frame of another site
+    mark.update(`\n${tree?.frame.url ?? ''}`);
+    const { nodes } = await cdp('Accessibility.getFullAXTree', main ? {} : { frameId: tree!.frame.id }) as { nodes?: AxNode[] };
+    for (const node of nodes ?? []) {
+      if (node.ignored || node.role?.value === 'InlineTextBox') continue;
+      const flags = (node.properties ?? []).filter(({ name }) => ['checked', 'disabled', 'expanded', 'selected', 'pressed'].includes(name)).map(({ name, value }) => `${name}=${String(value?.value)}`);
+      mark.update(`\n${[node.role?.value, node.name?.value, (node as { value?: { value?: unknown } }).value?.value, ...flags].map(String).join('\0')}`);
+      lines += 1;
+      if (node.role?.value !== 'RootWebArea') content += 1;
+    }
+    for (const child of tree?.childFrames ?? []) {
+      // A frame that goes away while it is read is left out alone; the rest of the page still counts.
+      await add(child, false).catch((err) => { if (err instanceof BrowserActionError && err.code === 'handed-off') throw err; });
+    }
+  };
+  await add(top, true);
+  if (lines === 0) return undefined;
+  return content ? mark.digest('hex') : '';
+}
+
 /** Bounded page-only changes. Field values stay suppressed by the snapshot reader. */
-export async function browserChangeReceipt(cdp: Cdp, limits: Pick<ActionLimits, 'snapshotMaxLines' | 'snapshotLineChars'>): Promise<{ trust: 'untrusted'; changes: string[]; changesTruncated: boolean }> {
+export async function browserChangeReceipt(cdp: Cdp, limits: Pick<ActionLimits, 'snapshotMaxLines' | 'snapshotLineChars'>): Promise<{ trust: 'untrusted'; changes: string[]; changesTruncated: boolean; form?: string[] }> {
   const before = browserSnapshotText(cdp);
   const after = await snapshotAction(cdp, limits);
-  const oldLines = (before ?? '').split('\n').filter(Boolean);
-  const newLines = after.snapshot.split('\n').filter(Boolean);
+  // The words «Lines 1–400 of 7,928» are ours: they are no change of the page.
+  const pageLines = (text: string) => text.split('\n').filter(line => line && !PART_LINE.test(line));
+  const oldLines = pageLines(before ?? '');
+  const newLines = pageLines(after.snapshot);
   const oldSet = new Set(oldLines); const newSet = new Set(newLines);
-  const changes = [...oldLines.filter(line => !newSet.has(line)).map(line => `removed: ${line}`), ...newLines.filter(line => !oldSet.has(line)).map(line => `added: ${line}`)];
+  const removed = oldLines.filter(line => !newSet.has(line)).map(line => `removed: ${line}`), added = newLines.filter(line => !oldSet.has(line)).map(line => `added: ${line}`);
   const max = interactionPolicy.delta_max_lines;
-  return { trust: 'untrusted', changes: changes.slice(0, max), changesTruncated: changes.length > max || after.truncated };
+  // When the list is cut, what came keeps its half: what went away alone says nothing about the new page.
+  const changes = [...removed.length + added.length > max ? removed.slice(0, max - Math.min(added.length, Math.ceil(max / 2))) : removed, ...added];
+  return { trust: 'untrusted', changes: changes.slice(0, max), changesTruncated: removed.length + added.length > max || after.truncated, ...await formFields(expression => evaluateValue(cdp, expression)) };
 }
 
 /** Unknown surfaces (including canvas) stay behind the same decision-card gate. */
@@ -724,7 +787,7 @@ export async function dragAction(cdp: Cdp, args: { position?: unknown; to?: unkn
   const target = referenceCdp(cdp, start.backendNodeId);
   const at = await locate(target, '__elanous_backend_ref__', 0, realSleep, Date.now, false);
   if (at.download || (at.href !== undefined && !permitsNavigation(at.page ?? '', at.href))) throw new BrowserActionError('refused', handoffRequired);
-  if (at.type === 'password') throw new BrowserActionError('refused', 'Hand the password field to the person.');
+  if (at.type === 'password' || at.secret) throw new BrowserActionError('refused', 'Hand the password field to the person.');
   if (!limits.confirmPinned) throw new BrowserActionError('refused', 'Dragging requires a decision card. Hand the tab to the person.');
   const cursor = await previewTarget(limits, 'click', { ...at, ...start.point }, true);
   await backendForPosition(cdp, args.position);

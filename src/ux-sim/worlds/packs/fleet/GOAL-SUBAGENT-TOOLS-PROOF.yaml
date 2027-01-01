@@ -5,3 +5,5 @@ scenarios:
     module: src/ux-sim/sim-world/fleet/GOAL-SUBAGENT-TOOLS-PROOF.ts
   - id: GOAL-SUBAGENT-TOOLS-PROOF-SHELL
     module: src/ux-sim/sim-world/fleet/GOAL-SUBAGENT-TOOLS-PROOF.ts
+  - id: GOAL-SUBAGENT-TOOLS-PROOF-SHELL-WAYS
+    module: src/ux-sim/sim-world/fleet/GOAL-SUBAGENT-TOOLS-PROOF.ts

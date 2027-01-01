@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-50119-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The repaired L2b entry point rejects missing, stale, conflicting, failed and empty receipts, then admits only the matching green head.",
+      "greenSince": "2026-12-26 LAND-REPAIR-50119-REST-REMAINING"
+    }
+  }
+}

@@ -7,10 +7,14 @@ import { strict as assert } from 'node:assert';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { prlTransportOptions } from '../../../land-graph/win-receipt-runner.js';
-import { carrierShare, guest, prlctlTransport, withSnapshot, type PrlRun } from '../../../land-graph/win-scenario-prlctl-transport.js';
+import { carrierShare, guest, prlctlTransport, withSnapshot as withCarrierSnapshot, type PrlRun, type PrlTarget } from '../../../land-graph/win-scenario-prlctl-transport.js';
 import { deploySettings } from '../../../land-graph/win-scenario-runner.js';
 import type { SimWorldScenario } from '../types.js';
-import { fakePrl } from './win-scenario-prlctl-transport.js';
+import { fakeCarrier, fakePrl } from './win-scenario-prlctl-transport.js';
+
+// The simulated carrier answers the adaptive-memory checks without contacting a host.
+const withSnapshot = <T>(target: PrlTarget, run: PrlRun, fn: () => Promise<T>) =>
+  withCarrierSnapshot(target, run, fn, undefined, undefined, fakeCarrier);
 
 const RUNNER = resolve(import.meta.dir, '../../../../scripts/win-scenario/uia_runner.py');
 const steps = [{ id: 'install' }, { id: 'first-window' }] as never;
@@ -48,6 +52,16 @@ export async function exerciseDeployRetry(root: string) {
     assert(fake.execs() <= 12, `share path uses a handful of execs (${fake.execs()})`);
     assert(sleeps.length > 0 && sleeps.every(ms => ms === po.retry.baseMs), 'one retry each, first back-off step');
     assert(![...fake.files.keys()].some(k => /\.b64\.\d+$/.test(k)), 'no base64 chunk loop on the share path');
+    const execCalls = fake.calls.filter(c => c[0] === 'exec');
+    const allCopies = execCalls.filter(c => c.at(-1)!.includes('Copy-Item'));
+    assert(allCopies.every(c => ['uia_runner.py', 'scenario.json'].some(name => c.at(-1)!.includes(`\\${name}' -Destination`))),
+      'share copies only the two deployed files');
+    for (const name of ['uia_runner.py', 'scenario.json']) {
+      const copies = execCalls.map((c, i) => ({ body: c.at(-1)!, number: i + 1 }))
+        .filter(c => c.body.includes('Copy-Item') && c.body.includes(`\\${name}' -Destination`));
+      assert.equal(copies.filter(c => c.number % 3 !== 0).length, 1, `${name}: one successful guest copy`);
+      assert.equal(copies.length, 1 + copies.filter(c => c.number % 3 === 0).length, `${name}: only transient copies retried`);
+    }
   }
 
   // B · no share (fallback): numbered parts are idempotent, so retries never double a chunk — bytes identical.
@@ -63,6 +77,36 @@ export async function exerciseDeployRetry(root: string) {
     }, false, sleeps);
     assert(fake.files.get('uia_runner.py')?.equals(runner), 'fallback bytes identical under retries');
     assert(sleeps.length > 0);
+  }
+
+  // Lost replies after a combine and a read: both operations must be retried, with unchanged bytes.
+  {
+    const fake = fakePrl();
+    fake.run(['resume', target.vm], 1);
+    const sleeps: number[] = [];
+    let combines = 0;
+    let reads = 0;
+    const run: PrlRun = (args, ms) => {
+      const result = fake.run(args, ms);
+      const body = args.at(-1)!;
+      if (body.includes('FromBase64String') && ++combines === 1) return transient;
+      if (body.includes('ToBase64String') && ++reads === 1) return transient;
+      return result;
+    };
+    const g = guest(run, 'vm', 1000, undefined, { retry: po.retry, sleep: ms => sleeps.push(ms) });
+    const bytes = Buffer.from('combine and read retry');
+    try { g.put('retry.bin', bytes, 8); } catch (e) {
+      assert.fail(`combine: expected successful retry, observed ${String(e)}`);
+    }
+    assert.equal(combines, 2, 'combine: expected two attempts after one lost reply');
+    assert.deepEqual(fake.files.get('retry.bin'), bytes, 'combine: expected exact guest bytes');
+    let read: Buffer;
+    try { read = g.get('retry.bin'); } catch (e) {
+      assert.fail(`read: expected successful retry, observed ${String(e)}`);
+    }
+    assert.equal(reads, 2, 'read: expected two attempts after one lost reply');
+    assert.deepEqual(read, bytes, 'read: expected exact returned bytes');
+    assert.deepEqual(sleeps, [po.retry.baseMs, po.retry.baseMs], 'combine and read: first back-off each');
   }
 
   // C · back-off is exponential and capped; a transient that never clears is exhausted and thrown (fail-closed).

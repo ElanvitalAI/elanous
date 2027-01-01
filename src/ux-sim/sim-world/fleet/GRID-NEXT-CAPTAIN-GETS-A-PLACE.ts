@@ -68,5 +68,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{ id: 'GRID-NEXT-
   ctx.recorder.event('row', { point: 5, result: 'the next round is named and the chunk waits' });
   state.blocked = false; await carryOnce(c.book, c.carry);
   assert.equal(began, 2); assert.notEqual(c.book.at, original); assert.equal(places, 1); assert.ok(c.book.own); assert.ok(c.book.running.body);
+  // ELANS-SIDE-BY-SIDE: three elans and a server with one place. The two other places are asked for elsewhere, and no longer once a server has all three.
+  const three = await chunkOf(ctx.universeRoot, 'three-elans', { pieces: 3, want: 0, hosts: 2 }), wide = join(ctx.universeRoot, 'wide-ledger'); mkdirSync(wide, { recursive: true }); writeFileSync(join(wide, 'ledger.json'), JSON.stringify({ goals: {}, batches: {}, pregates: {} }));
+  Object.assign(three.book, { chunk: { ...three.book.chunk, places: 3 } }); const w = (): ConductorDeps => ({ ...d(), dir: wide }), sent: (number | undefined)[][] = [];
+  const place = async () => { const got = await placeNextCaptain(three.book, { turn: 1, chunk: three.book.chunk, rows: [], jobs: [], seats: [], commits: [], questions: [] } as unknown as Parameters<typeof placeNextCaptain>[1], [], new Set(), { lend: ask => lendSeats(w(), 'three', ask), back: seats => returnSeats(w(), 'three', seats),
+    host: (seat, epoch) => seatHost(w(), seat, epoch), settle: (_at, _dir, estate, n) => { sent.push([n, estate.chunk.want]); return null; }, workDir: '~/work' }); assert.ok('seat' in got, JSON.stringify(got)); await returnSeats(w(), 'three', [got.seat!]); };
+  state.cap = 1; await place(); assert.deepEqual([sent.at(-1), three.book.want], [[1, 2], 2]); await place(); assert.deepEqual([sent.at(-1), three.book.want], [[1, 2], 2], 'a second placement asks for more');
+  state.cap = 4; await place(); assert.deepEqual([sent.at(-1), three.book.want, three.book.short], [[3, 0], 0, undefined]);
+  ctx.recorder.event('row', { point: 6, result: 'the places a server lacks are asked for elsewhere' });
   return { ok: true };
 } }];

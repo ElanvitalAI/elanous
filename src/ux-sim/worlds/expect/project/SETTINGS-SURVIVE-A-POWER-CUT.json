@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "project/SETTINGS-SURVIVE-A-POWER-CUT": {
+      "expect": "green",
+      "greenSince": "SETTINGS-SURVIVE-A-POWER-CUT",
+      "reason": "Settings and session links left as zeros by a hard switch-off come back from the last flushed text; the broken file stays beside and the next save loses nothing."
+    }
+  }
+}

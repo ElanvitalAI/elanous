@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-LITERAL-COUNT-METRIC-REST-C1-REST-PREFLIGHT-COMPATIBILITY": {
+      "expect": "green",
+      "greenSince": "2026-12-29 HOST-LITERAL-COUNT-METRIC-REST-C1-REST-PREFLIGHT-COMPATIBILITY",
+      "reason": "The real preflight reloads tree-local ratchet dependencies between calls while preserving the initial host-literal refusal."
+    }
+  }
+}

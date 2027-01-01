@@ -8,14 +8,14 @@ const REPO = resolve(import.meta.dir, '../../../..');
 const PACK_ROOT = join(REPO, 'src/ux-sim/worlds');
 const SHARD_YAML = join(PACK_ROOT, 'packs/supervisors/desktop-data-el-ids.yaml');
 const SHARD_EXPECT = join(PACK_ROOT, 'expect/supervisors/desktop-data-el-ids.json');
-const SCENES = ['DESKTOP-DATA-EL-IDS', 'DESKTOP-DATA-EL-IDS-EDGE', 'DESKTOP-DATA-EL-IDS-UNIVERSE'];
+const SCENES = ['DESKTOP-DATA-EL-IDS-SUPERVISORS', 'DESKTOP-DATA-EL-IDS-EDGE', 'DESKTOP-DATA-EL-IDS-UNIVERSE'];
 
 const temps: string[] = [];
 afterEach(() => {
   while (temps.length) rmSync(temps.pop()!, { recursive: true, force: true });
 });
 
-describe('supervisors/DESKTOP-DATA-EL-IDS sim-world conformance', () => {
+describe('supervisors/DESKTOP-DATA-EL-IDS-SUPERVISORS sim-world conformance', () => {
   for (const scene of SCENES) {
     for (const seed of [1, 2, 3]) {
       test(`${scene} seed ${seed} passes on legacy and graph engines`, async () => {

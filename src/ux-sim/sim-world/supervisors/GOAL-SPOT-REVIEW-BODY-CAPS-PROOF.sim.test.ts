@@ -13,7 +13,7 @@ import { loadReviewPlacementPolicy, parseReviewPlacementPolicy, placeSelfReview,
 import { placedReviewBrain, REVIEW_BRAIN_ENV, RELAY_REVIEW_ACCOUNT, type ReviewBrainRequest,
   type PlacedReviewBrain } from '../../../agent-substrate/review-brain-placement.js';
 import { loadRelayPolicy } from '../../../llm/brain-relay/policy.js';
-import { type Reviewer, reviewerModel, loadReviewMixPolicy } from '../../../kit/review-mix/index.js';
+import { type Reviewer, decideReviewer, reviewerModel, loadReviewMixPolicy } from '../../../kit/review-mix/index.js';
 import { readOpsRegistry } from '../../../kit/ops-values/registry.js';
 
 const state = isolateReviewState();
@@ -66,9 +66,11 @@ function scene(event: Event = 'complete', preemptible = true) {
     callId: () => 'synthetic-review', sleep: async () => false, now: () => 0,
     log: name => logs.push(name),
   };
+  const decision = { ...decideReviewer({ pr: 1, policy: loadReviewMixPolicy(), signals: null }),
+    reviewer, primary: reviewer, order: [reviewer], fallback: [] };
   const run = () => placeSelfReview({ localHost: 'controller.invalid', reviewArgv: ['1', '--json'], prArgs: ['1'],
-    policy: policy(), env: {}, brain: { reviewer } as ReviewBrainRequest,
-    takeStdout: data => delivered.push(JSON.parse(data.toString())) }, deps);
+    policy: policy(), env: {}, brain: { reviewer, decision } as ReviewBrainRequest,
+    takeResults: rows => delivered.push(...rows) }, deps);
   return { run, commands, lookups, brains, delivered, logs, hq, rel, row };
 }
 

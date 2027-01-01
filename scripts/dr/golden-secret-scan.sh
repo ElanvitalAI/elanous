@@ -13,6 +13,7 @@ pats=(
   'openai-like-key:sk-[A-Za-z0-9_-]{32,}'
   'slack-token:xox[abposr]-[A-Za-z0-9-]{10,}'
   'google-api-key:AIza[0-9A-Za-z_-]{35}'
+  'google-auth-key:(^|[^A-Za-z0-9_])AQ\.[0-9A-Za-z_-]{20,}'
   'telegram-bot-token:[0-9]{8,10}:AA[0-9A-Za-z_-]{33}'
   'age-identity:AGE-SECRET-KEY-1[0-9A-Z]{20,}'
 )

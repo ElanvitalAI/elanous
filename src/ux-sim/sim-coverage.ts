@@ -3,7 +3,7 @@ import { closeSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readFi
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { getTestStateRoot } from '../nexus/paths.js';
 import { loadMockScenarioCatalog, type MockScenarioCatalog } from './mock-scenario-catalog.js';
-import { requestMockDevice } from './mock-device-requests.js';
+import { listMockDeviceRequests, requestMockDevice, type MockDeviceRequestView } from './mock-device-requests.js';
 import { deviceFidelityStatus } from './device-fidelity.js';
 
 const COVERAGE_FORMAT = 1;
@@ -304,6 +304,16 @@ export function recordSimWorldCoverage(input: {
   const requested = enqueueUncoveredRequests(report, catalog);
   persistReceipt(dirs.directory, receipt);
   return { receipt, report, requested };
+}
+
+/** A coverage supervisor reports the durable missing-device requests it can observe. */
+export function superviseSimDeviceShortages(options: { catalog?: MockScenarioCatalog } = {}): {
+  coverage: SimCoverageReport;
+  missing: MockDeviceRequestView[];
+} {
+  const coverage = readSimCoverage(options);
+  const missing = listMockDeviceRequests(options).filter(row => row.state === 'missing');
+  return { coverage, missing };
 }
 
 export function readSimCoverage(options: {

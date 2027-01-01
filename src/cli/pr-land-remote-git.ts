@@ -8,7 +8,7 @@ import { prLandGitRemoteHosts, validatePrLandRemoteGitReceipt,
 const quote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
 const phases: readonly PrLandGitPhase[] = ['fetch', 'worktree', 'rebase', 'push'];
 export interface PrLandRemoteGitInput {
-  pr: number; repository: string; baseRepository: string; headRef: string; head: string; main: string; host: string; cwd: string;
+  pr: number; repository: string; baseRepository: string; headRef: string; baseRef?: string; head: string; main: string; host: string; cwd: string;
 }
 export interface PrLandRemoteGitDeps {
   ssh?: GateRemoteRunner['ssh']; run?: CmdRunner;
@@ -30,6 +30,7 @@ base_url=${quote(`https://github.com/${input.baseRepository}.git`)}
 ref=${quote(input.headRef)}
 head=${quote(input.head)}
 main=${quote(input.main)}
+base_ref=${quote(`refs/heads/${input.baseRef ?? 'main'}`)}
 emit() { printf '%s,"resultHead":"%s","mergeSha":"%s"}\\n' ${quote(prefix)} "$1" "$main"; }
 `;
   if (phase === 'fetch') return `${common}
@@ -37,7 +38,7 @@ mkdir -m 700 "$R"
 git init --bare "$R/repo" >/dev/null 2>&1
 git -C "$R/repo" remote add origin "$url"
 git -C "$R/repo" fetch --quiet --no-tags "$url" "$ref:refs/elanous/pr-head"
-git -C "$R/repo" -c 'credential.helper=!gh auth git-credential' fetch --quiet --no-tags "$base_url" refs/heads/main:refs/elanous/main
+git -C "$R/repo" -c 'credential.helper=!gh auth git-credential' fetch --quiet --no-tags "$base_url" "$base_ref:refs/elanous/main"
 test "$(git -C "$R/repo" rev-parse refs/elanous/pr-head)" = "$head"
 test "$(git -C "$R/repo" rev-parse refs/elanous/main)" = "$main"
 emit "$head"

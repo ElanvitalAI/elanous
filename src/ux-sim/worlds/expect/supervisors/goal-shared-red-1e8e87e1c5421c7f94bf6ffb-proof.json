@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-1E8E87E1C5421C7F94BF6FFB-PROOF": {
+      "expect": "green",
+      "reason": "Broken default registry rejects dispatch before provider execution or task creation.",
+      "greenSince": "0.4.33"
+    },
+    "supervisors/GOAL-LAND-REPAIR-63588-PROOF": {
+      "expect": "green",
+      "reason": "Broken default registry rejects heavy remote dispatch before host execution or task creation.",
+      "greenSince": "0.4.33"
+    }
+  }
+}

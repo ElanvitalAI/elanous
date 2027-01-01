@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-82D0181046CDCC66338A-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-82D0181046CDCC66338A-REST-REMAINING",
+      "reason": "SimKit design/DESIGN-COMPARE-ON-ALTERNATIVES stays green on 3 seeds."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: ELAN-ASK-RUN-620CB6A0-633E-4C62-8637-670E8F420480-C2
+    module: src/ux-sim/sim-world/land/elan-ask-run-620cb6a0-633e-4c62-8637-670e8f420480-c2.ts

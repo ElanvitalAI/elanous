@@ -1,3 +1,7 @@
 keys:
-  job-kinds.yaml#desk.checks_leave_out: { type: string, owner: LAND }
-  job-kinds.yaml#desk.standstill_min: { type: int, min: 1, max: 180, owner: GUARDIAN }
+  job-kinds.yaml#desk.checks_leave_out: { type: string, owner: LAND, reach: headquarters}
+  job-kinds.yaml#desk.standstill_min: { type: int, min: 1, max: 180, owner: GUARDIAN, reach: headquarters}
+  job-kinds.yaml#desk.archive_after_days: { type: int, min: 1, max: 30, owner: OP, reach: headquarters }
+  job-kinds.yaml#desk.memory_again_gb: { type: int, min: 24, max: 128, owner: GUARDIAN, reach: headquarters }   # MEMORY-AGAIN-LARGER
+  # LANDED-SHARE-VALUE (12-29): the part of the landing checks that receipts of landed PRs hold while open PRs wait.
+  job-kinds.yaml#kinds.pregate-light.landed_share_min: { type: number, min: 0.02, max: 1, owner: GUARDIAN, reach: headquarters }

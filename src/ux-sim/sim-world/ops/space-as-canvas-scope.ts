@@ -59,7 +59,7 @@ terminal: [done]
 `;
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'SPACE-AS-CANVAS-SCOPE',
+  id: 'SPACE-AS-CANVAS-SCOPE-OPS',
   title: 'Company space scopes template publication and locks graph policies',
   async run(ctx) {
     const root = join(ctx.universeRoot, 'company');

@@ -26,6 +26,7 @@ import { loadFleetPoolPolicy, type FleetPoolPolicy } from './fleet-pool.js';
 export type OverflowTarget = 'child-harness' | 'pod';
 
 export interface SubagentScaleOutPolicy {
+  readonly sessionFanoutCeiling: number;
   readonly overflow: {
     readonly targets: readonly OverflowTarget[];
     readonly heavyBudgetMinutes: number;
@@ -68,6 +69,7 @@ export function parseSubagentScaleOutPolicy(raw: unknown): SubagentScaleOutPolic
   const types = heavy.subagent_types === undefined ? [] : Array.isArray(heavy.subagent_types) ? heavy.subagent_types.map(String) : null;
   if (types === null) errors.push('overflow.heavy.subagent_types: a list is required');
   const p: SubagentScaleOutPolicy = {
+    sessionFanoutCeiling: posInt('session_fanout_ceiling', doc.session_fanout_ceiling),
     overflow: {
       targets: targets as OverflowTarget[],
       heavyBudgetMinutes: posInt('overflow.heavy.budget_minutes_at_least', heavy.budget_minutes_at_least),
@@ -214,7 +216,7 @@ export function placeSubagent(input: {
 
 // ---------- the scheduler (one per session) ----------
 
-export interface ChildResult { readonly ok: boolean; readonly output: string }
+export interface ChildResult { readonly maker?: import('../kit/union-spec/another-maker.js').Maker; readonly provider?: string; readonly ok: boolean; readonly output: string; /** Loss or recovery reported by the member door. */ readonly why?: string; /** tools the member had, and how often it used one; not said = not measured (./local-member.ts) */ readonly given?: number; readonly used?: number; /** where a member of a union worked, with which kinds of body, and why not on a server (../kit/grid/member.ts) */ readonly ran?: { readonly on: string; readonly body?: readonly string[]; readonly minutes?: number; readonly why?: string; /** a line the answer quotes that does not stand where it says */ readonly unconfirmed?: string } }
 
 /** A remote attempt that failed because its HOST went away (not the child) — re-dispatched elsewhere. */
 export class HostOfflineError extends Error {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-1ECEF1594251F2711494-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The listed agent uses the supplied clock for KPI freshness and preserves unknown on malformed input."
+    }
+  }
+}

@@ -77,7 +77,7 @@ export function createReplay(scenario: ReplayScenario, seed: number, root?: stri
   const procs = new Map<number, { step: StepDef; endMs: number; log: string; rc: string }>();
   const started: Array<{ id: string; at: string }> = [];
   let pid = 4000;
-  const planOptions: PlanOptions & { repo: string; instanceRoot: string } = { seatState, repo: join(base, 'repo'), instanceRoot: base, cli: 'elanous' };
+  const planOptions: PlanOptions & { repo: string; instanceRoot: string } = { seatState, repo: join(base, 'repo'), instanceRoot: base, cli: 'elanous', railHqHost: null, pregateHosts: ['fixture'] };
   const readText = (p: string) => { try { return readFileSync(p, 'utf8'); } catch { return null; } };
   const probes: ConditionProbes = {
     now: () => new Date(nowMs),

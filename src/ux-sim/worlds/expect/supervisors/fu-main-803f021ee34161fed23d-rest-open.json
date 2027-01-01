@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-803F021EE34161FED23D-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The real implementation emits a harvestable gate network deficit that both failure naming paths classify, without changing existing deficit handling."
+    }
+  }
+}

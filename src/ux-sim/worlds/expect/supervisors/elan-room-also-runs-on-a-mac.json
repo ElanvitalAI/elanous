@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-ROOM-ALSO-RUNS-ON-A-MAC": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Mac reserve television target joins the real door, receives the television list, and recovers its full-screen awake room"
+    }
+  }
+}

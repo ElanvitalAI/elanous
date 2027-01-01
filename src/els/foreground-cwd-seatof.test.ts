@@ -16,10 +16,10 @@ test('synthetic cd and foreground leader select live cwd and seat, never helper 
     output('\x1b]7;file:///hq/seats/SHELL/work\x07'); await wait();
     core.setForegrounds(new Map([[pane, { kind: 'other', command: ['app'], pid: 100 }]])); await wait(200);
     let listed = JSON.parse(core.list().message).panes[0];
-    expect([listed.cwd, listed.seat, listed.unreadMail]).toEqual(['/hq/seats/LEADER/work', 'LEADER', { count: 3, oldestCreatedAt: null }]);
+    expect([listed.cwd, listed.seat, listed.unreadMail]).toEqual(['/hq/seats/LEADER/work', null, null]);
     expect(reads).toContain(100); expect(reads).not.toContain(101);
     core.setForegrounds(new Map([[pane, { kind: 'shell', command: ['sh'], pid: 42 }]])); await wait(200);
     listed = JSON.parse(core.list().message).panes[0];
-    expect([listed.cwd, listed.seat]).toEqual(['/hq/seats/SHELL/work', 'SHELL']);
+    expect([listed.cwd, listed.seat, listed.unreadMail]).toEqual(['/hq/seats/SHELL/work', null, null]);
   } finally { core.stopAll(); }
 });

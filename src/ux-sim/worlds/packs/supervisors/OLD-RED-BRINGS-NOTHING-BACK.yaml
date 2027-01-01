@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: OLD-RED-BRINGS-NOTHING-BACK, module: src/ux-sim/sim-world/supervisors/OLD-RED-BRINGS-NOTHING-BACK.ts }

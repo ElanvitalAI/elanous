@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61390-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "Pregate capacity and host-local losses follow the desk."
+    }
+  }
+}

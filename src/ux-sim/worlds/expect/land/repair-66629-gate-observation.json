@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/REPAIR-66629-GATE-OBSERVATION": {
+      "expect": "red",
+      "reason": "Observation only; the executable proof is the supervisors scene.",
+      "redReason": "No land scene is defined for this observation."
+    }
+  },
+  "gate": "changed-typecheck",
+  "result": "passed",
+  "scope": "The two changed TypeScript proof scenes in LAND-REPAIR-66629-2 against local origin/main; this does not measure PR #66629's head.",
+  "requiredSourceOutsideCell": "src/session-runtime/index.ts",
+  "boundary": "The source repair is already on main in #66741 and is within the parent permitted list, but outside the files assigned to this cell."
+}

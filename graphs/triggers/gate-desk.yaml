@@ -15,6 +15,8 @@ loop:
   title: 수호자 · 게이트 접수처 — 의뢰(job) 줄을 수호자 room 안에서 원격 실행으로 디스패치
   root: 수호자
   managed_by: trigger-registry
+  # The nightly run of main (main-suite.yaml) took the place of the four-hour sweep on 12-30.
+  absorbs: [ four-hour-clear-sweep ]
   # GATE-DESK-UNDERFILL-1209 — a desk pass is deterministic (LLM 0) and seconds long: reflex lane (own cap, never behind hq_max
   # LLM turns · trigger-registry.yaml reflex_lane) at a 1-min floor, so a finished run's slot refills within a minute.
   lane: reflex

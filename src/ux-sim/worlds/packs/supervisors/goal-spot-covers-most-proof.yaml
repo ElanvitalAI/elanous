@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-SPOT-COVERS-MOST-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-SPOT-COVERS-MOST-PROOF.ts

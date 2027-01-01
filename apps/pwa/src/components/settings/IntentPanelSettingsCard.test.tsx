@@ -25,7 +25,7 @@ describe('IntentPanelSettingsCard — render contract', () => {
   test('renders the section testid + heading', () => {
     const html = renderToStaticMarkup(<IntentPanelSettingsCard />);
     expect(html).toContain('data-testid="intent-panel-settings"');
-    expect(html).toContain('Intent Panel');
+    expect(html).toContain('Suggested next steps');
   });
 
   test('renders 3 mode options (fixed · popup · off)', () => {
@@ -37,15 +37,15 @@ describe('IntentPanelSettingsCard — render contract', () => {
 
   test('blurbs explain each option', () => {
     const html = renderToStaticMarkup(<IntentPanelSettingsCard />);
-    expect(html).toContain('항상 표시');
-    expect(html).toContain('자동 dismiss');
-    expect(html).toContain('완전 숨김');
+    expect(html).toContain('Stays above the message box.');
+    expect(html).toContain('Comes up for about 6 seconds');
+    expect(html).toContain('Hidden. You only type.');
   });
 
   test('radio group has accessible label + name', () => {
     const html = renderToStaticMarkup(<IntentPanelSettingsCard />);
     expect(html).toContain('role="radiogroup"');
-    expect(html).toContain('aria-label="intent panel display mode"');
+    expect(html).toContain('aria-label="Suggested next steps"');
     // All radios share the same `name` so the browser groups them.
     expect(html.match(/name="intent-panel-display-mode"/g)?.length).toBe(3);
   });

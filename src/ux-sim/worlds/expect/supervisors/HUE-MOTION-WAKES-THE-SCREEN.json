@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HUE-MOTION-WAKES-THE-SCREEN": {
+      "expect": "green",
+      "greenSince": "HUE-MOTION-WAKES-THE-SCREEN",
+      "reason": "The local bridge motion wakes only the named idle screen and reconnects quietly."
+    }
+  }
+}

@@ -39,6 +39,9 @@ import type { LLMToolSpec } from '../../llm/tool-spec.js';
 //     tree-kill — skills that background-spawn their own children are
 //     responsible for cleanup.
 
+import { takeAgreedDelete } from '../../shell-primitive/folder-delete.js';
+import { closedPlace, closedPlaceArgv } from '../../shell-primitive/closed-place.js';
+import { newFilesNamed } from '../../shell-primitive/new-files.js';
 import { spawn } from 'node:child_process';
 
 import { debug } from '../../debug/log.js';
@@ -121,6 +124,8 @@ export interface BashToolOpts {
   /** Subpaths denied for writes inside the workspace/repo (e.g. git hooks). */
   denyWriteDirs?: readonly string[];
   tempDir?: string;
+  /** Files and folders the closed place hides from the command. */
+  hidden?: readonly string[];
   /** Optional pre-exec guard for capsule shell confinement. */
   capsuleGuard?: (command: string, cwd: string) => string | null;
 }
@@ -173,12 +178,14 @@ export interface BashResult {
  *  request-response, and background processes complicate cleanup).
  *  No `description` field — the model's natural language around the
  *  call serves that purpose. */
-export function buildBashTool(): LLMToolSpec {
+export function buildBashTool(besidePowerShell = process.platform === 'win32'): LLMToolSpec {
   return {
     name: 'Bash',
     description:
       'Execute a ONE-SHOT shell command inside the skill directory (runs, captures output, exits — no session state persists between calls, no live screen). ' +
       'Use for scripts (python3, node, tsx, bun), file inspection (cat, ls, head), and quick fire-and-forget shell work. ' +
+      (besidePowerShell ? 'Work on Windows itself (its files by C:\\ paths, programs, settings, services) is for the PowerShell tool when you have one. ' : '') +
+      'To read a web page use a page-reading tool when you have one (BrowserRead with url, or firecrawl; load it with ToolSearch), not curl or wget. ' +
       'DO NOT use Bash when the user EXPLICITLY names a shell/terminal — any of: ' +
       '"PtyShell", "헤드리스 쉘", "쉘로", "셸로", "쉘에서", "터미널로", "터미널에서", "터미널 세션", "shell", "terminal", ' +
       '"interactive/persistent shell" — or when the task needs a live REPL, a dev-server/watch process, mid-run input, ' +
@@ -276,8 +283,14 @@ export async function dispatchBash(
   const gate = await gateShellCommand({
     command: [shell, '-c', command], cwd: opts.cwd,
     approval: 'none', signal: opts.signal, network: networkMode,
-  }, opts.priorHumanApproval === true);
-  if (gate) return rejectedResult(gate.outcome === 'aborted' ? 'shell command aborted before execution' : `shell command denied by approval${gate.guardian ? ` (${gate.guardian.reason})` : ''}`);
+  }, opts.priorHumanApproval === true || takeAgreedDelete(command));
+  if (gate) {
+    if (gate.outcome === 'aborted') {
+      return { stdout: '', stderr: '', output: '[aborted] shell command aborted before execution', exitCode: null,
+        timedOut: false, aborted: true, durationMs: 0, sandboxed: false, sandboxTool: 'none' };
+    }
+    return rejectedResult(`shell command denied by approval${gate.guardian ? ` (${gate.guardian.reason})` : ''}`);
+  }
 
   // Sandbox wrapping (Track G). Reuses the same applySandbox the
   // shell-primitive uses — keeps one canonical SBPL profile across
@@ -311,6 +324,8 @@ export async function dispatchBash(
       extraWriteDirs: opts.extraWriteDirs,
       denyWriteDirs: opts.denyWriteDirs,
       tempDir: opts.tempDir,
+      hidden: opts.hidden,
+      restrictTemp: opts.lockSandbox,
     });
     sandboxedArgv = d.command;
     sandboxed = d.sandboxed;
@@ -331,6 +346,11 @@ export async function dispatchBash(
     }
     // Any other error: leave sandboxedArgv unchanged; direct spawn below.
   }
+  // HARMLESS-COMMANDS-DO-NOT-ASK — a command tried without asking runs only in the closed place, whatever the call says.
+  const closed = closedPlace.getStore();
+  if (closed) {
+    closed.newFiles = closed.only ? [] : newFilesNamed(command, opts.cwd, closed.folders, closed.named);
+    sandboxedArgv = closedPlaceArgv([shell, '-c', command], closed.tmp, closed.newFiles); sandboxed = true; sandboxTool = 'sandbox-exec'; closed.used = true; }
 
   const spawnArgv = hostShellArgv(sandboxedArgv, opts.processDeps);
   if (!spawnArgv) return { ...rejectedResult(needsShellMessage()), exitCode: 127 };

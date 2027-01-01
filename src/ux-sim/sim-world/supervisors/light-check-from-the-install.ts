@@ -48,7 +48,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       put('graphs/policies/pregate-light.yaml', 'max_affected_tests: 5\n');
       put('scripts/ci-typecheck-changed.ts', 'process.exit(0);\n');
       put('src/product/value.ts', 'export const value = 0;\n');
-      put('src/product/beside.test.ts', "import { test, expect } from 'bun:test';\ntest('beside', () => expect(1).toBe(1));\n");
+      // A test beside a change is chosen when it imports the change (#57753), not for sharing its folder.
+      put('src/product/beside.test.ts', "import { test, expect } from 'bun:test';\nimport { value } from './value';\ntest('beside', () => expect(typeof value).toBe('number'));\n");
       put('src/ux-sim/sim-world/demo/scene.ts', "export { value } from '../../../product/value';\n");
       put('test/scene.test.ts', "import { test, expect } from 'bun:test';\nimport { value } from '../src/ux-sim/sim-world/demo/scene';\ntest('scene sees the value', () => expect(value).toBe(0));\n");
       git('add', '-A'); git('commit', '-qm', 'main'); git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD'));

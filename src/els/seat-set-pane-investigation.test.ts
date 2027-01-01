@@ -8,17 +8,17 @@ import { requestEls } from './client.js';
 import { serveConnection } from './server.js';
 import { PaneRegistry, authorizeRequest, isServerOwnerRole } from './server-auth.js';
 
-test('server-minted OP pane may attempt only runtime-backed OP registration', () => {
+test('server-minted OP pane may register OP with or without a runtime claim', () => {
   const registry = new PaneRegistry();
   const op = registry.registerSpawn({ ELANOUS_ELS_PANE: 'op', ELANOUS_ELS_WS: 'w' }, '/tmp', { kind: 'op' });
   const hand = registry.registerSpawn({ ELANOUS_ELS_PANE: 'hand', ELANOUS_ELS_WS: 'w' }, '/tmp', { kind: 'hand', seat: 'HAND-X', workspaces: ['w'] });
   const runtime = { pid: 123, start: '123:1' };
   expect(authorizeRequest(registry.classify({ token: op.ELANOUS_ELS_PANE_TOKEN }), { op: 'seat-set', seat: 'OP', runtime }, undefined, undefined).allow).toBe(true);
-  expect(authorizeRequest(registry.classify({ token: op.ELANOUS_ELS_PANE_TOKEN }), { op: 'seat-set', seat: 'OP' }, undefined, undefined).allow).toBe(false);
+  expect(authorizeRequest(registry.classify({ token: op.ELANOUS_ELS_PANE_TOKEN }), { op: 'seat-set', seat: 'OP' }, undefined, undefined).allow).toBe(true);
   expect(authorizeRequest(registry.classify({ token: hand.ELANOUS_ELS_PANE_TOKEN }), { op: 'seat-set', seat: 'OP', runtime }, undefined, undefined).allow).toBe(false);
 });
 
-test('pane credential wins over owner; owner-only seat registration stays fail-closed', async () => {
+test('local operator registers OP without issuing an unverifiable runtime credential', async () => {
   const root = mkdtempSync('/tmp/seat-probe-');
   const socket = join(root, 's');
   const registry = new PaneRegistry();
@@ -44,16 +44,16 @@ test('pane credential wins over owner; owner-only seat registration stays fail-c
     expect((await requestEls(socket, { op: 'seat-set', seat: 'OP' })).exitCode).toBe(0);
     expect(mutations).toBe(1);
     process.env.ELANOUS_ELS_PANE_TOKEN = op.ELANOUS_ELS_PANE_TOKEN;
-    const denied = await requestEls(socket, { op: 'seat-set', seat: 'OP', runtime: { pid: 123, start: '123:1' } });
-    expect(denied.exitCode).toBe(1);
-    // Passing the pane door is not registration: without a runtime registry it must fail closed.
-    expect(mutations).toBe(1);
-    process.env.ELANOUS_ELS_PANE_TOKEN = hand.ELANOUS_ELS_PANE_TOKEN;
-    expect((await requestEls(socket, { op: 'seat-set', seat: 'OP' })).exitCode).toBe(1);
+    const registered = await requestEls(socket, { op: 'seat-set', seat: 'OP', runtime: { pid: 123, start: '123:1' } });
+    expect(registered.exitCode).toBe(0);
+    expect(registered.message).toBe('els seat: OP registered (runtime credential not issued: els seat set: cannot verify the live OP runtime)');
+    expect(mutations).toBe(2);
     delete process.env.ELANOUS_ELS_OWNER_TOKEN;
     delete process.env.ELANOUS_ELS_PANE_TOKEN;
-    expect((await requestEls(socket, { op: 'seat-set', seat: 'OP' })).exitCode).toBe(1);
-    expect(mutations).toBe(1);
+    expect((await requestEls(socket, { op: 'seat-set', seat: 'OP' })).exitCode).toBe(0);
+    expect(mutations).toBe(3);
+    expect((await requestEls(socket, { op: 'seat-set', seat: 'TC' })).exitCode).toBe(1);
+    expect(mutations).toBe(3);
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
     keys.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; });

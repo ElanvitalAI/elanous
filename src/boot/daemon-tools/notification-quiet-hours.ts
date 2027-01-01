@@ -26,6 +26,8 @@ export function notificationQuietHours(args: Record<string, unknown>): { output:
     if (!valid(args.value)) return { output: 'Invalid quiet hours. Use off or HH:MM-HH:MM in Korean time; start and end must differ.' };
     const value = args.value;
     patchUserConfig(cfg => {
+      // Reject a damaged current file even when a kept copy makes this a no-op.
+      readUserConfig({ strict: true });
       if (cfg.outbound !== undefined && (!cfg.outbound || typeof cfg.outbound !== 'object' || Array.isArray(cfg.outbound))) throw new Error('Invalid outbound configuration');
       const outbound = (cfg.outbound ?? {}) as Record<string, unknown>;
       if (outbound.quietHours === value) return false;

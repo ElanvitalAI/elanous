@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: A-ROUND-DOES-NOT-WAIT-FOR-ITS-SEAT
+    module: src/ux-sim/sim-world/fleet/a-round-does-not-wait-for-its-seat.ts

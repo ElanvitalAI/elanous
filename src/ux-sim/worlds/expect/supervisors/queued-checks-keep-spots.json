@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/QUEUED-CHECKS-KEEP-SPOTS": {
+      "expect": "green",
+      "reason": "Waiting desk checks keep needed spots and bring parked spots back.",
+      "greenSince": "2026-12-23 QUEUED-CHECKS-KEEP-SPOTS"
+    }
+  }
+}

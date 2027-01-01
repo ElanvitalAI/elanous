@@ -15,8 +15,8 @@ import type { RelayDriveRequest } from '../browser-companion/relay-drive.js';
 import { debug } from '../debug/log.js';
 import { hostOf, type BrowserProfile, type ProfileBook, type SignInCard } from './profiles.js';
 
-export type ContractAction = 'state' | 'tabs' | 'open' | 'back' | 'forward' | 'reload' | 'visit' | 'snapshot' | 'screenshot' | 'click' | 'type' | 'upload' | 'downloads' | 'recipe' | 'handoff' | 'takeover';
-export const CONTRACT_ACTIONS: readonly ContractAction[] = ['state', 'tabs', 'open', 'back', 'forward', 'reload', 'visit', 'snapshot', 'screenshot', 'click', 'type', 'upload', 'downloads', 'recipe', 'handoff', 'takeover'];
+export type ContractAction = 'state' | 'tabs' | 'open' | 'back' | 'forward' | 'reload' | 'visit' | 'snapshot' | 'screenshot' | 'click' | 'type' | 'wait' | 'upload' | 'downloads' | 'recipe' | 'handoff' | 'takeover';
+export const CONTRACT_ACTIONS: readonly ContractAction[] = ['state', 'tabs', 'open', 'back', 'forward', 'reload', 'visit', 'snapshot', 'screenshot', 'click', 'type', 'wait', 'upload', 'downloads', 'recipe', 'handoff', 'takeover'];
 
 export interface ToolsBody { id: string; label: string; kind: 'tools'; session: string; actions: Record<string, string> }
 export interface VisitBody { id: string; label: string; kind: 'visit'; session: string; provider: string; actions: string[] }
@@ -30,6 +30,8 @@ export interface ContractPolicy {
   pageActions: string[];
   stickyIdleMs: number;
   demote: { failures: number; windowMs: number };
+  /** CHAT-BROWSER-STEPS-IN-ONE-CALL — how many steps one browser_steps call may carry. */
+  stepsMax: number;
   moveToDesktopImportsSession: boolean;
   visit: { timeoutMs: number; textMaxChars: number };
   ledger: { dir: string; friction: string };
@@ -74,6 +76,7 @@ export function parseContractPolicy(raw: unknown = policyPack): ContractPolicy {
     pageActions: Array.isArray(p.page_actions) ? p.page_actions.map(String) : [],
     stickyIdleMs: num(p.sticky_idle_ms, 'sticky_idle_ms'),
     demote: { failures: num(p.demote?.failures, 'demote.failures'), windowMs: num(p.demote?.window_ms, 'demote.window_ms') },
+    stepsMax: num(p.steps?.max_steps, 'steps.max_steps'),
     moveToDesktopImportsSession: p.move?.to_desktop_imports_session === true,
     visit: { timeoutMs: num(p.visit?.timeout_ms, 'visit.timeout_ms'), textMaxChars: num(p.visit?.text_max_chars, 'visit.text_max_chars') },
     ledger: { dir: str(p.ledger?.dir, 'ledger.dir'), friction: str(p.ledger?.friction, 'ledger.friction') },
@@ -94,6 +97,8 @@ export interface ContractPorts {
   runTool(tool: string, args: Out, context?: { verifiedMember?: string }): Promise<Out>;
   /** Is a tools body reachable at all (bridge file · hub discovery) — cheap, no network. */
   present(body: string): boolean;
+  /** The person stopped the hands of this computer: the words of the refusal. */
+  held?(): string | null;
   /** Visit-body drivers (browser-workers.yaml providers), built lazily; `box` = the Aside sub-profile of a named profile. */
   visitDriver(provider: string, box?: VisitBox): Promise<VisitDriverPort | null>;
   /** ELANOUS-BROWSER-PROFILES: the profile book (null = profiles unavailable here). */
@@ -143,6 +148,8 @@ export function groupJobMovements(rows: readonly Pick<FrictionRow, 'code' | 'det
 
 /** What a body answers when it works but the step may not go on: never a reason to try the step in another body. */
 const ANSWERED: ReadonlySet<string> = new Set(['no-page', 'refused', 'handed-off', 'bad-request', 'consent-required', 'consent-denied', 'consent-timeout', 'not-shared']);
+/** Actions that submit a form or mutate page state: once sent to a ready body, never retry on another body. */
+const MUTATING_ACTIONS: ReadonlySet<ContractAction> = new Set(['click', 'type']);
 
 /** The one browser contract. One instance per process (sticky page body + recent failures live here). */
 export class BrowserContract {
@@ -298,8 +305,9 @@ export class BrowserContract {
       }
       const code = String(out.code ?? 'failed');
       tried.push({ body: bodyId, code, detail: String(out.output ?? out.error ?? code) });
-      // A handed-off tab or a refused step is an answer, not a body fault: never retry it on another body.
-      if (ANSWERED.has(code)) {
+      // A handed-off tab, a refused step, or a mutating action already sent to a ready body: never retry on another body.
+      if (ANSWERED.has(code) || MUTATING_ACTIONS.has(action)) {
+        if (!ANSWERED.has(code)) this.noteFailure(bodyId, code);
         this.flush(tried, action);
         return { ...out, body: bodyId, why, tried };
       }
@@ -408,7 +416,7 @@ export class BrowserContract {
       const code = String(out.code ?? 'failed');
       tried.push({ body: bodyId, code, detail: String(out.output ?? out.error ?? code) });
       this.noteFailure(bodyId, code);
-      if (ANSWERED.has(code)) {
+      if (ANSWERED.has(code) || MUTATING_ACTIONS.has(action)) {
         this.flush(tried, action);
         return { ...out, body: bodyId, why, tried, ...facts };
       }
@@ -424,6 +432,8 @@ export class BrowserContract {
     if (b.kind === 'visit') {
       const url = typeof args.url === 'string' ? args.url : '';
       if (!/^https?:\/\//i.test(url)) return { ok: false, code: 'bad-request', output: `${action} needs an http(s) url` };
+      const held = this.ports.held?.();
+      if (held) return { ok: false, code: 'refused', output: held };
       const d = await this.ports.visitDriver(b.provider, box);
       if (!d) return { ok: false, code: 'no-driver', output: `${b.label} has no driver` };
       try {
@@ -454,11 +464,14 @@ export class BrowserContract {
       };
       return this.ports.runTool(tool, { ...args, ...relay }, { verifiedMember });
     }
+    const toolArgs = action === 'wait' && args.condition === undefined && args.selector === undefined && args.text === undefined && args.ref === undefined
+      ? { ...args, condition: 'stable' }
+      : args;
     return this.ports.runTool(tool, action === 'visit' ? {
       url: args.url,
       ...(typeof args.browserProfile === 'string' ? { browserProfile: args.browserProfile } : {}),
       ...(args.runId && args.actorId ? { runId: args.runId, actorId: args.actorId } : {}),
-    } : args, { verifiedMember });
+    } : toolArgs, { verifiedMember });
   }
 
   private noteFailure(body: string, code: string): void {

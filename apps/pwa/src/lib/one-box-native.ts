@@ -2,7 +2,7 @@ import type { BrowserSources, OneBoxAction } from '../../../../src/one-box';
 import { parse } from 'yaml';
 import policy from '../../../../graphs/policies/one-box.yaml';
 
-export const ONE_BOX_POLICY = (typeof policy === 'string' ? parse(policy) : policy) as { palette_max: number; bridge_timeout_ms: number };
+export const ONE_BOX_POLICY = (typeof policy === 'string' ? parse(policy) : policy) as { palette_max: number; bridge_timeout_ms: number; find_timeout_ms: number; find_max: number };
 export const EMPTY_BROWSER_SOURCES: BrowserSources = { history: [], bookmarks: [], tabs: [], commands: [], recipes: [] };
 let sequence = 0;
 /** The existing desktop URL bridge, requested once on open. Never called from input handlers. */

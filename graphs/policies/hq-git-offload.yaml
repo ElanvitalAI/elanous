@@ -37,5 +37,10 @@ git_memo:
     diff-tree: { flags: ['-r', '--no-commit-id', '--name-only', '--name-status', '--numstat', '--shortstat', '--raw', '--no-renames', '--no-abbrev', '--no-color', '--no-ext-diff', '-U0', '-z', '-M', '-p', '--binary', '--root'], full_sha_only: true }
     merge-base: { flags: ['--is-ancestor'] }
     rev-list: { flags: ['--count', '--no-merges', '--first-parent', '--reverse'], require_any: ['--count', '--no-merges'] }
-    diff: { flags: ['--name-only', '--numstat', '--name-status', '-U0', '--no-color', '--no-ext-diff', '--shortstat', '--no-renames', '-z'] }
+    # JUDGE-GIT-FALLS-THROUGH-THE-STORE (12-30): `--diff-filter=A` (the files a PR adds) was asked 19 times a minute under one judge tick and never kept.
+    diff: { flags: ['--diff-filter=A', '--name-only', '--numstat', '--name-status', '-U0', '--no-color', '--no-ext-diff', '--shortstat', '--no-renames', '-z', '--no-textconv', '--binary', '--full-index', '--unified=0'] }   # two full SHAs may be followed by `-- paths`
+    ls-tree: { flags: ['-r', '-z', '--full-tree'], full_sha_only: true }   # as above, with one
     log: { flags: ['--format=%(trailers*)'], require: ['--format=%(trailers*)'], full_sha_only: true }
+    # TRAIN-PICKS-IN-SECONDS (12-28: 14 git processes for each PR of a look whose head and main had not changed)
+    show: { flags: ['-s', '--format=%ct'], require: ['-s', '--format=%ct'], full_sha_only: true }
+    merge-tree: { flags: ['--write-tree', '--name-only', '--no-messages'], require: ['--write-tree', '--name-only', '--no-messages'] }   # a clash (exit 1) is an answer too; a checkout adds its .gitattributes to the key

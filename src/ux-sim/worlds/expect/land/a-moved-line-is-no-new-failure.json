@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/A-MOVED-LINE-IS-NO-NEW-FAILURE": { "expect": "green", "reason": "The pre-landing check compares a failing test with main without the time of day and without line numbers; another error on the same test, another count or another port stays new.", "greenSince": "A-MOVED-LINE-IS-NO-NEW-FAILURE" }
+  }
+}

@@ -5,6 +5,9 @@ production:
   poll_interval_seconds: 5
   term_grace_seconds: 2
   cleanup_margin_seconds: 1
+  # A «being taken away» notice on the server stops a run only until this long after its «gone by». source: 1 January, a real
+  # spot is gone within two minutes of that time; msb1 held a notice 20 hours past it and lost 510 checks.
+  notice_past_seconds: 3600
 test:
   wall_limit_seconds: 10
   timeout_seconds: 5

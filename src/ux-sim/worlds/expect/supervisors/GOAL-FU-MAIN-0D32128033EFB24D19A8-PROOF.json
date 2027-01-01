@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-0D32128033EFB24D19A8-PROOF": {
+      "expect": "green",
+      "greenSince": "913f9d571cb90a06fcfd0d62d8459b4742150edc",
+      "reason": "The named recovery test runs and passes on the current checkout after repair PR #50546 landed."
+    }
+  }
+}

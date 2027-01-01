@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REPAIR-PARK-ENDS-BY-ITSELF-FU": {
+      "expect": "green",
+      "greenSince": "2026-12-10",
+      "reason": "The repair and train doors verify immediate rejoin, a policy-bounded transient wait at its expiry, and continued parking of an unrepairable head."
+    }
+  }
+}

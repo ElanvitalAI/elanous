@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/ROOM-THINGS-ONE-LIST-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "ROOM-THINGS-ONE-LIST-REST-C1: lists each room's things with state and updates the list by reading back after pressing a thing or scene.",
+      "redReason": "scaffold: scene not implemented"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-WAIT-MAKES-NO-CELL": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "A record whose whole line says that a pull request or a host waits stays a record and never becomes a structural cell; a failure that comes back still becomes one."
+    }
+  }
+}

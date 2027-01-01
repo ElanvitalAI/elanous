@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-99B329310A13E173C812F91D-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31 SHARED-RED-99B329310A13E173C812F91D",
+      "reason": "Only successful npm publication can reach docs land; unrelated changes remain intact."
+    }
+  }
+}

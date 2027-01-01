@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-BF0781661E": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The test intentionally mutates the primary policy to info; the existing shipped scene and cleanup test pass with the current policy."
+    }
+  }
+}

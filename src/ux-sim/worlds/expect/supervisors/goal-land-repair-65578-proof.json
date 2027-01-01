@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65578-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-65578",
+      "reason": "V2 identifiers and legacy fallback both produce notifications."
+    }
+  }
+}

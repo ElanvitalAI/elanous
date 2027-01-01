@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-01AFFABCCCF3-PROOF": {
+      "expect": "green",
+      "greenSince": "0.4.32",
+      "reason": "The proof invokes the real recovery scenario and requires its typed SimWorldScenarioOutcome to be successful."
+    }
+  }
+}

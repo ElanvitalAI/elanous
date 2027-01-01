@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GUEST-PREPARED-LINES-WHEN-NO-AI
+    module: src/ux-sim/sim-world/supervisors/GUEST-PREPARED-LINES-WHEN-NO-AI.ts

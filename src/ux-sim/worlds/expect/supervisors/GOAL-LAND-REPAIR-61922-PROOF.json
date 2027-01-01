@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61922-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The nested post-land mail scenarios run with an event-only caller and retain their checks."
+    }
+  }
+}

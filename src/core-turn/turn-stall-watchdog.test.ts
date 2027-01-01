@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:
 import { debug } from '../debug/log.js';
 import * as surfaceModule from '../session-runtime/index.js';
 import * as deferredModule from '../session-runtime/tier-flip.js';
-import { PROVIDERS, type LLMProvider, type LLMStreamEvent } from '../llm.js';
+import { PROVIDERS, type LLMMessage, type LLMProvider, type LLMStreamEvent } from '../llm.js';
 import { setUserConfigOverlay } from '../user-config.js';
 import { TEST_FAKE_LLM_SCRIPT_ENV, resetTestFakeLlmScript, testFakeLlmProvider } from '../ux-sim/fake-llm.js';
 import { runCoreTurn } from './run-core-turn.js';
@@ -16,6 +16,8 @@ const PROBE_TOOL = { name: 'probe', description: 'a tool the turn may call', par
 
 let events: string[] = [];
 let mails: Array<{ from: string; to: readonly string[]; body: string }> = [];
+// Exercise ordinary injected-provider fallback without bypassing the test-fake-llm simulation fence.
+const scriptedStaller: LLMProvider = { ...testFakeLlmProvider, name: 'scripted-staller' };
 const originalGrok = PROVIDERS.grok!;
 const priorScript = process.env[TEST_FAKE_LLM_SCRIPT_ENV];
 
@@ -49,14 +51,16 @@ function useChain(chain: string[], limitMs: number): void {
   setUserConfigOverlay((config) => ({ ...config, llm: { ...config.llm, provider: 'auto', fallbackChain: chain, turnNoProgressMs: limitMs } }));
 }
 
-function answeringGrok(answer: string): { provider: LLMProvider; calls: () => number } {
+function answeringGrok(answer: string): { provider: LLMProvider; calls: () => number; requests: () => LLMMessage[][] } {
   let calls = 0;
+  const requests: LLMMessage[][] = [];
   return {
     calls: () => calls,
+    requests: () => requests,
     provider: {
       name: 'grok', defaultModel: 'grok-test-model', available: () => true,
       async *chat() { yield answer; },
-      async *streamChat() { calls += 1; yield { type: 'text', delta: answer }; },
+      async *streamChat(messages) { calls += 1; requests.push(structuredClone(messages)); yield { type: 'text', delta: answer }; },
     },
   };
 }
@@ -95,16 +99,18 @@ describe('ELN-TURN-STALL-WATCHDOG through runCoreTurn', () => {
     const grok = answeringGrok('다음 공급자의 답');
     PROVIDERS.grok = grok.provider;
     useChain(['grok'], 80);
-    const result = await runCoreTurn(ctx(testFakeLlmProvider), { stallSeat: 'QSEAT', stallMailer: async (mail) => { mails.push(mail); } });
+    const result = await runCoreTurn(ctx(scriptedStaller), { stallSeat: 'QSEAT', stallMailer: async (mail) => { mails.push(mail); } });
     expect(result.finalText).toBe('다음 공급자의 답');
     expect(grok.calls()).toBe(1);
+    expect(grok.requests()[0]).toContainEqual({ role: 'user', content: 'do the work' });
+    expect(grok.requests()[0]).not.toContainEqual({ role: 'assistant', content: '첫 조각만 나오고 멈춤' });
     expect(events).toContain('llm.stream:no-progress');
     expect(events).toContain('llm.router:provider-fallback');
     expect(events).toContain('core.turn:turn-stall');
     expect(mails).toHaveLength(1);
     expect(mails[0]!.from).toBe('QSEAT');
     expect(mails[0]!.to).toEqual(['OP']);
-    expect(mails[0]!.body).toContain('[turn-stall] QSEAT · no output for 1 min (limit 1 min) on test-fake-llm/');
+    expect(mails[0]!.body).toContain('[turn-stall] QSEAT · no output for 1 min (limit 1 min) on scripted-staller/');
     expect(mails[0]!.body).toContain('· recovered on grok · session stall-se');
   }, 5_000);
 
@@ -161,7 +167,7 @@ describe('ELN-TURN-STALL-WATCHDOG through runCoreTurn', () => {
     useChain([], 80);
     let caught: unknown = null;
     try {
-      await runCoreTurn(ctx(testFakeLlmProvider), { stallSeat: 'QSEAT', stallMailer: async (mail) => { mails.push(mail); } });
+      await runCoreTurn(ctx(scriptedStaller), { stallSeat: 'QSEAT', stallMailer: async (mail) => { mails.push(mail); } });
     } catch (error) { caught = error; }
     expect(caught).toBeInstanceOf(Error);
     expect(events).toContain('llm.stream:no-progress');

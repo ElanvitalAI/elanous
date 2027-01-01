@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-HOME-CARDS": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Through the Design home view over the real documents route and real files: each project with documents is a card, one press opens its overview, and project documents goes to the project used last or lists them."
+    }
+  }
+}

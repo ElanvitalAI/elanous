@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/A-CHANGED-POLICY-RUNS-ITS-SCENES": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The desk names and checks the scenes of a changed policy, reports the ones left out and the ones that gave no answer, and does not blame a change for a scene already red on its base."
+    }
+  }
+}

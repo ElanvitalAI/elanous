@@ -21,6 +21,7 @@ const TOKEN = 'sim-spot-pull-pregate-token';
 const WORKER_HOST = 'spot-pull-sim-1';
 const WORKER_IP = '100.64.0.42';
 const SPOOF_IP = '100.64.0.99';
+const OTHER_IP = '100.64.0.43';
 const PR_NUM = 48508;
 const HEAD_A = 'a'.repeat(40);
 const HEAD_B = 'b'.repeat(40);
@@ -56,7 +57,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const admission = new RelayAdmission(policy);
       const pullHandlers = makePregatePullHandlers({
         stateRoot: () => stateRoot,
-        peers: async () => [{ hostName: WORKER_HOST, dnsName: `${WORKER_HOST}.ts.net`, ips: [WORKER_IP], online: true }],
+        peers: async () => [
+          { hostName: WORKER_HOST, dnsName: `${WORKER_HOST}.ts.net`, ips: [WORKER_IP], online: true },
+          { hostName: 'other-worker', dnsName: 'other-worker.ts.net', ips: [OTHER_IP], online: true },
+        ],
         hosts: () => [{ host: WORKER_HOST, state: 'active', hq: false }],
         settle: (root, upload) => settlePullPregateJob(root, upload.jobKey, upload.attempt, {
           pregateBoundary: { runner, seatState, pull: true },
@@ -83,6 +87,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
 
       const workerFetch = makeFetch(WORKER_IP);
       const spoofFetch = makeFetch(SPOOF_IP);
+      const otherFetch = makeFetch(OTHER_IP);
 
       // 1. Submit pregate-light job assigned to WORKER_HOST.
       const store = liveDeskStore(stateRoot);
@@ -149,7 +154,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const tamperedJson = (await tamperedRes.json()) as { error?: { code?: string } };
 
       const spoofRes = await postReceipt(spoofFetch, validUpload as unknown as Record<string, unknown>);
-      const spoofJson = (await spoofRes.json()) as { error?: { code?: string } };
+      const spoofJson = (await spoofRes.json()) as { error?: { code?: string; detail?: string } };
+      const mismatchRes = await postReceipt(otherFetch, validUpload as unknown as Record<string, unknown>);
+      const mismatchJson = (await mismatchRes.json()) as { error?: { code?: string } };
 
       // Second job: test stale-attempt fencing and unclaimed envelope expiry -> infra requeue (zero SSH).
       const job2 = submit(store, kinds, { kind: 'pregate-light', by: 'SIM', params: { pr: String(PR_NUM + 1), head: HEAD_B } }, Date.now()).job;
@@ -196,6 +203,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         tamperedCode: tamperedJson.error?.code ?? null,
         spoofStatus: spoofRes.status,
         spoofCode: spoofJson.error?.code ?? null,
+        spoofDetail: spoofJson.error?.detail ?? null,
+        mismatchStatus: mismatchRes.status,
+        mismatchCode: mismatchJson.error?.code ?? null,
         staleStatus: staleRes.status,
         staleCode: staleJson.error?.code ?? null,
         expiredStatus: expired?.status ?? null,
@@ -230,8 +240,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         retryAlready: true,
         tamperedStatus: 400,
         tamperedCode: 'receipt-integrity-mismatch',
-        spoofStatus: 403,
-        spoofCode: 'pregate-peer-mismatch',
+        spoofStatus: 503,
+        spoofCode: 'pregate-peer-unverified',
+        spoofDetail: 'HQ has no peer row for the sender yet',
+        mismatchStatus: 403,
+        mismatchCode: 'pregate-peer-mismatch',
         staleStatus: 409,
         staleCode: 'stale-or-mismatched-run',
         expiredStatus: 'failed',

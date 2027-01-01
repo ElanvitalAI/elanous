@@ -15,6 +15,13 @@ const politeRequest = /(?:주시면 감사하겠습니다|부탁드립니다)[.!
 const koreanRequest = /(?:줘|주세요|줄래요?|해라|하라|열어|닫아|꺼|보여|만들어|옮겨|지워|부탁해요?|(?:실행|요약|정리|검색|시작|중지|추가|삭제|이동|확인)(?:해)?)[.!?]*$/;
 const speechControl = /^(?:(?:please\s+)?(?:stop|cancel|continue|keep going)(?:\s+(?:speaking|talking))?|(?:멈춰|멈춰줘|그만|취소|계속|계속해|계속해줘))[.!?]*$/i;
 const englishRequest = /^(?:please\s+)?(?:open|close|show|summarize|run|search|create|start|stop|change|revise)\b/i;
+// Clearly declarative, non-addressed Korean statements; requests and questions remain ambiguous.
+// They need another word before them: one word alone may be an answer to Elanous.
+const ambientStatement = /(?:\S\s+\S*(?:좋아|이야|었어)|비가\s*와요)[.!]*$/;
+// «좋아», «아니야» answer somebody, maybe Elanous: the person gets the question.
+// «응 좋아» is a common other-speaker conversational acknowledgement and is handled as context below.
+// Short answers may address Elanous; the known other-speaker phrase remains context.
+const shortAnswer = /^(?:(?:응|어|아|네|예|그래|아니|난|나는|정말|진짜|너무|아주|참)[\s,]+)*(?:좋아|아니야)[.!]*$/;
 
 // In an explicitly opened ELS command popup a complete workspace operation
 // already has a target. Never infer that from a substring in free speech.
@@ -27,7 +34,9 @@ export function createAddresseeGate(source: 'mic' | 'popup') {
     const text = input.trim();
     const prefix = addressed.exec(text);
     const body = prefix ? text.slice(prefix[0].length).trim() : text;
+    if (!prefix && shortAnswer.test(body) && !/^응\s+좋아[.!]*$/.test(body)) return { kind: 'unknown' };
     if (otherSpeaker.test(body) || reported.test(body) || multipleStatements.test(body)
+        || (!prefix && ambientStatement.test(body) && !koreanRequest.test(body) && !englishRequest.test(body))
         || (/습니다[.!?]*$/.test(body) && !(prefix && politeRequest.test(body)))) {
       previous = latest;
       latest = text;

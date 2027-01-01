@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-54743-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-54743",
+      "reason": "The real relay handler keeps near-full and cap behavior, while a simulated landing tick refuses conflicting, red, and stale receipts and lands a same-head green once."
+    }
+  }
+}

@@ -436,7 +436,8 @@ export function r1Status(rows: readonly LedgerRow[], p: R1EvalPolicy, now: Date,
     byPr.set(r.pr, cur);
     if (r.gated && typeof r.open === 'number') gatedOpen.set(`${r.pr}@${r.head.slice(0, 12)}`, r.open);
   }
-  const cleared = [...byPr.entries()].filter(([, v]) => v.last === 'pass');
+  // «warn» = no must left and an edge still open: that head goes through the land door too, so its rounds count (REVIEW-VERDICT-MATCHES-MUSTS).
+  const cleared = [...byPr.entries()].filter(([, v]) => v.last === 'pass' || v.last === 'warn');
   const fails = cleared.map(([, v]) => v.fails);
   const evals = win.filter((r): r is Extract<LedgerRow, { kind: 'r1-eval' }> => r.kind === 'r1-eval');
   const edges: Record<string, number> = {};

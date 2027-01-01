@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { kitPorts, runDutyPlaybook } from '../../../kit/homeostasis/live.js';
+import type { HostDisks } from '../../../kit/host-disk.js';
 import { runPlaybook } from '../../../kit/homeostasis/playbook.js';
 import type { KitState } from '../../../kit/homeostasis/playbook.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
@@ -19,7 +20,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const live = kitPorts(ctx.universeRoot);
       let state: KitState = { unreachable: {}, excluded: [] };
       let hold: string | undefined; let doors: string[] = []; let rows: Record<string, unknown>[] = []; let healthCalls = 0; const cards: string[] = [];
-      let disk = () => live.diskSpace('-'); let hq = false, paid = false;
+      let disk = (): HostDisks | null => live.diskSpace('-'); let hq = false, paid = false;
       const ports = { ...live, hosts: () => [{ host: '-', hq, paid, health: hold ? 'reserved' : 'healthy', note: hold ?? null, holdNote: hold }],
         diskSpace: () => disk(), runDoor: (_h: string, a: readonly string[]) => { doors.push(a.join(' ')); return { ok: true, line: 'simulated' }; },
         setHealth: (_h: string, health: string) => { healthCalls++; hold = health === 'healthy' ? undefined : 'homeostasis:disk-pressure 99%'; return true; },
@@ -50,14 +51,34 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (hold || state.excluded.length || !rows.some(r => r.kind === 'hold-release')) return fail('hold and exclusion removed with a hold-release row');
       paid = false; disk = () => ({ totalGb: 4000, freeGb: 20 }); doors = []; rows = []; pass();
       if (!hold || !rows.some(r => r.op === 'disk.after' && r.outcome === 'low')) return fail('a hold and a low disk-after row');
-      disk = () => ({ totalGb: 4000, freeGb: 210 }); doors = []; rows = []; pass();
-      if (!hold || doors.length) return fail('a hold and no doors');
-      disk = () => ({ totalGb: 4000, freeGb: 221 }); pass();
+      // The hold ends above the line where disk work is allowed again (local 100, with the margin 110), not above the act line of 200.
+      disk = () => ({ totalGb: 4000, freeGb: 109 }); rows = []; pass();
+      if (!hold || rows.some(r => r.kind === 'hold-release')) return fail('a hold just under the line where disk work is allowed again');
+      disk = () => ({ totalGb: 4000, freeGb: 111 }); doors = []; rows = []; pass();
+      if (hold || doors.length || !rows.some(r => r.kind === 'hold-release')) return fail('no hold, a hold-release row and no doors');
+      // 12-29: a paid server of 290 GB was ready with 50 GB free and waited two and a half days for 66.
+      paid = true; hold = 'homeostasis:disk-pressure 99%'; disk = () => ({ totalGb: 290, freeGb: 43 }); rows = []; pass();
+      if (!hold) return fail('a hold at 43 GB, inside the margin of the 40 GB line');
+      disk = () => ({ totalGb: 290, freeGb: 50 }); doors = []; rows = []; pass();
+      if (hold || !rows.some(r => r.kind === 'hold-release')) return fail('no hold at 50 GB');
+      rows = []; pass();
+      if (hold || !hasWorktreeDoor()) return fail('no hold and the cleaning door on the next round, under the act line');
       if (hold) return fail('no hold');
       paid = true; hold = 'homeostasis:disk-pressure 99%'; disk = () => ({ totalGb: 100, freeGb: 28 }); rows = []; pass();
       if (!hold || rows.some(r => r.kind === 'hold-release')) return fail('a hold and no hold-release row');
       disk = () => ({ totalGb: 100, freeGb: 34 }); pass();
       if (hold) return fail('no hold');
+      // Work on a disk of its own: the shorter of the two decides, and an unread one never ends a hold.
+      paid = false; const roomy = { totalGb: 4000, freeGb: 3000 };
+      disk = () => ({ ...roomy, work: { totalGb: 4000, freeGb: 20 } }); doors = []; rows = []; pass();
+      if (!hold || !hasWorktreeDoor()) return fail('a full work disk beside a roomy home disk: the cleaning door and a hold');
+      disk = () => ({ ...roomy, work: null }); rows = []; pass();
+      if (!hold || rows.some(r => r.kind === 'hold-release')) return fail('a hold kept while the work disk cannot be read');
+      disk = () => ({ ...roomy, work: { totalGb: 4000, freeGb: 3000 } }); rows = []; pass();
+      if (hold || !rows.some(r => r.kind === 'hold-release')) return fail('no hold once both disks have room');
+      disk = () => ({ totalGb: 4000, freeGb: 150, work: null }); doors = []; rows = []; pass();
+      if (!hasWorktreeDoor()) return fail('a short home disk is cleaned although the work disk cannot be read');
+      hold = undefined; state = { unreachable: {}, excluded: [] };
       paid = false; hq = true; disk = () => live.diskSpace('-'); doors = []; rows = []; pass();
       const hqList = rows.some(r => r.op === 'doors.run' && String(r.detail).includes('HQ shadow') && String(r.detail).includes('--worktrees'));
       if (doors.length) return simWorldFailure(`E1 doors run for HQ with the switch off: expected 0, observed ${doors.length} (${JSON.stringify(doors)})`);

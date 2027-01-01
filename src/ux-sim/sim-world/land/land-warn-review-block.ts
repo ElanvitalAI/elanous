@@ -11,7 +11,7 @@ const cases = [
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'LAND-WARN-REVIEW-BLOCK',
-  title: 'Replay both same-head cached proof refusals through the land tick',
+  title: 'Same-head WARN reviews through the land tick: a plain WARN follows the clear list, an advisory one lands, an open core holds',
   async run(ctx) {
     const root = ctx.universeRoot;
     const prs: PrInfo[] = cases.map(({ number, head }) => ({
@@ -57,12 +57,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const prior = before.decisions.find(d => d.pr === pr.number);
       const actual = after.decisions.find(d => d.pr === pr.number);
       ctx.recorder.event('land.review-admission', { pr: pr.number, prior, actual });
-      if (prior?.cls !== 'review-must-fix' || actual?.action !== 'land') {
-        return { ok: false, diff: `PR ${pr.number}: expected review refusal → land, got ${JSON.stringify({ prior, actual })}` };
+      // A WARN without a settled proof follows the clear list: refused while warn does not clear, landed once it does.
+      // SECURITY-PRE-LAND-GATE-REMOVE (#45932 · 대표 12-07 21:51 «보안 리뷰 = 전부 사후 · 착지 먼저»): a same-head WARN whose proof is settled
+      // as core-clear (only edge findings) clears whatever the clear list says, and a receipt without a candidate scan asks nothing before landing.
+      const advisory = cases.find(c => c.number === pr.number)?.coreClear === true;
+      const expected = advisory ? ['land', 'land'] : ['review-must-fix', 'land'];
+      if ((advisory ? prior?.action : prior?.cls) !== expected[0] || actual?.action !== expected[1]) {
+        return { ok: false, diff: `PR ${pr.number}: expected ${expected.join(' → ')}, got ${JSON.stringify({ prior, actual })}` };
       }
     }
-    if (after.incremental?.reasons?.['hold-changed'] !== prs.length || warm.incremental?.reused !== prs.length) {
-      return { ok: false, diff: `Expected refusal cache invalidation then reuse. Got ${JSON.stringify([after.incremental, warm.incremental])}` };
+    const flipped = cases.filter(c => c.coreClear !== true).length;
+    if (after.incremental?.reasons?.['hold-changed'] !== flipped || warm.incremental?.reused !== prs.length) {
+      return { ok: false, diff: `Expected the cached decisions to be reused. Got ${JSON.stringify([after.incremental, warm.incremental])}` };
     }
     const fixture = facts(prs[0]!);
     const row = fixture.reviews[0]!;

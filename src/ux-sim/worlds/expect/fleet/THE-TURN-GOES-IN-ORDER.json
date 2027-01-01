@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/THE-TURN-GOES-IN-ORDER": {
+      "expect": "green",
+      "greenSince": "2026-12-29 THE-TURN-GOES-IN-ORDER",
+      "reason": "Who waits longest for the fleet's ledger gets it next, and one that died, was stopped or does not look holds nobody."
+    }
+  }
+}

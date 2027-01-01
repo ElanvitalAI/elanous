@@ -425,7 +425,8 @@ async function runEncapsulated(task: AgentTask, runOnce: () => Promise<string>, 
   }
   const cap = subagentContinueInsideCap();
   const seen = new Set<string>([text.trim()]);
-  for (let attempt = 1; attempt <= cap; attempt++) {
+  let idle = 0, attempts = 0; // answers in a row without a tool call
+  for (let attempt = 1; idle < cap; attempt++) {
     const kind = classifySubagentExit(text);
     if (kind !== 'incomplete' || task.controller.signal.aborted) {
       // 첫 걸음에서 바로 끝나도 남긴다(should-fix) — 종료 건수를 이 이벤트 하나로 셀 수 있게.
@@ -435,17 +436,21 @@ async function runEncapsulated(task: AgentTask, runOnce: () => Promise<string>, 
     const droppedStreamChars = step.reset();
     debug.log('agent.encapsulation', 'continue-inside', { taskId: task.id, agent: task.definition.name, attempt, chars: text.length, droppedStreamChars });
     task.messages.push({ role: 'user', content: SUBAGENT_CONTINUE_INSIDE_PROMPT });
+    const tools = task.toolCallCount ?? 0;
     text = await runOnce();
+    attempts = attempt;
+    const worked = (task.toolCallCount ?? 0) > tools;
+    idle = worked ? 0 : idle + 1;
     const key = text.trim();
-    if (seen.has(key)) {
+    if (!worked && seen.has(key)) {
       debug.log('agent.encapsulation', 'surfaced', { taskId: task.id, agent: task.definition.name, reason: 'same-reply', attempts: attempt }, { level: 'warn' });
       return classifySubagentExit(text) === 'incomplete' ? `${subagentIncompleteLine('same reply twice — no progress', attempt)}\n${text}` : text;
     }
     seen.add(key);
   }
   const final = classifySubagentExit(text);
-  debug.log('agent.encapsulation', 'surfaced', { taskId: task.id, agent: task.definition.name, reason: final === 'incomplete' ? 'cap' : final, attempts: cap }, final === 'incomplete' ? { level: 'warn' } : undefined);
-  return final === 'incomplete' ? `${subagentIncompleteLine(`continue cap ${cap} spent`, cap)}\n${text}` : text;
+  debug.log('agent.encapsulation', 'surfaced', { taskId: task.id, agent: task.definition.name, reason: final === 'incomplete' ? 'cap' : final, attempts }, final === 'incomplete' ? { level: 'warn' } : undefined);
+  return final === 'incomplete' ? `${subagentIncompleteLine(`continue cap ${cap} spent`, attempts)}\n${text}` : text;
 }
 
 /** SUBAGENT-GRAPH-BODY (대표 12-04 00:23): a structured task (numbered steps · declared outputs — graphs/policies/subagent-graph-body.yaml)
@@ -510,6 +515,7 @@ export async function* runAgent(
     resume?: boolean;
     /** Synthetic world at the real runner entry; pinned providers otherwise retain caller ownership. */
     brainWorld?: SubagentBrainWorld;
+    previousMakers?: readonly import('../kit/union-spec/another-maker.js').Maker[];
   },
 ): AsyncGenerator<AgentEvent, void, unknown> {
   const queue = new AsyncEventQueue<AgentEvent>();
@@ -537,7 +543,7 @@ export async function* runAgent(
   let childProvider = opts.provider;
   let grokChild = opts.provider?.name === 'grok';
   try {
-    childProvider ??= opts.brainWorld
+    childProvider ??= opts.previousMakers ? undefined : opts.brainWorld
       ? opts.brainWorld.inheritedProvider?.()
       : resolveDefaultProvider(modelResolution.model);
     const child = childProvider;
@@ -596,6 +602,7 @@ export async function* runAgent(
   let brain: SubagentBrain | undefined;
   const runOnce: gb.SubagentGraphBodyDeps['runOnce'] = async (toolBatch, signal) => {
     const toolFailures = new Map<string, SubagentFailure>();
+    const recoveryDetailChars = recoveryPolicy?.receiptChars ?? 0; // the end of a test run holds its verdict
     const calls = new Map<string, { name: string; args: Record<string, unknown> }>();
     let receipts = '';
     const before = task.toolCallCount ?? 0;
@@ -628,6 +635,7 @@ export async function* runAgent(
         if (delta === '') return;
         answered(); moves++;
         try { opts.onActivity?.(); } catch { /* observer isolation */ }
+        try { opts.onVisibleText?.(accumulated); } catch { /* observer isolation */ }
         stepDeltas.push(delta);
         try { opts.onProgress?.({ type: 'text', accumulated }); } catch { /* observer isolation */ }
       },
@@ -653,7 +661,7 @@ export async function* runAgent(
           const r = result as { exitCode?: number; error?: unknown; isError?: boolean };
           const failed = (typeof r.exitCode === 'number' && r.exitCode !== 0) || r.error || r.isError;
           if (failed) toolFailures.set(key, new SubagentFailure(
-            !r.error && !r.isError && /\b(?:bun|npm|pnpm|yarn) (?:run )?test\b/.test(String(call?.args.command ?? '')) ? 'test-red' : 'tool-error', `${name} failed`));
+            !r.error && !r.isError && /\b(?:bun|npm|pnpm|yarn) (?:run )?test\b/.test(String(call?.args.command ?? '')) ? 'test-red' : 'tool-error', `${name} failed`, `${key}: ${JSON.stringify(result).slice(-recoveryDetailChars)}`));
           else toolFailures.delete(key);
         } else toolFailures.delete(key);
         moves++; open--;
@@ -687,7 +695,7 @@ export async function* runAgent(
       signal: heavy ? AbortSignal.any([heavy.signal, signal ? AbortSignal.any([signal, recoverySignal]) : recoverySignal])
         : signal ? AbortSignal.any([signal, recoverySignal]) : recoverySignal,
       provider: pick?.provider ?? activeBrain.provider,
-      maxTurns: opts.maxTurns ?? recoveryPolicy?.maxTurns,
+      maxTurns: opts.maxTurns,
       bodyLoop: true,
       // Match the seat turn: spill large tool results and guard serialized Codex requests.
       // OP 11-24 cache audit: a child sent >1.4M chars and consumed >600k uncached tokens.
@@ -701,14 +709,17 @@ export async function* runAgent(
       // A selected parent brain, or a brain chosen by recovery escalation, owns the child.
       // Otherwise the difficulty draw (SubagentBrain) picks and retries a bad exit inside the step.
       const text = childProvider || activeBrain !== initialBrain ? await execute()
-        : await (brain ??= new SubagentBrain(task.id, task.definition.effort, opts.brainWorld ?? liveSubagentBrainWorld())).run(execute,
+        : await (brain ??= new SubagentBrain(task.id, task.definition.effort, opts.brainWorld ?? liveSubagentBrainWorld(), undefined, opts.previousMakers)).run(execute,
           text => !text.trim() || classifySubagentExit(text) !== 'done' || ((task.toolCallCount ?? 0) === before && isPrefaceOnly(text)),
           () => !(signal ?? task.controller.signal).aborted && (task.toolCallCount ?? 0) === before,
           () => {
             if ((signal ?? task.controller.signal).aborted) throw new Error('Subagent cancelled');
             task.messages.push({ role: 'user', content: SUBAGENT_CONTINUE_INSIDE_PROMPT });
           });
-      if (recoveryPolicy && toolFailures.size) throw toolFailures.values().next().value;
+      if (recoveryPolicy && toolFailures.size) {
+        const [first, ...others] = toolFailures.values();
+        throw new SubagentFailure(first!.kind, first!.message, [first!, ...others].map(failure => failure.detail).join('\n'));
+      }
       if (recoveryPolicy && /^TEST(?:S)? RED\b/im.test(text)) throw new SubagentFailure('test-red', text);
       return text;
     } catch (error) {

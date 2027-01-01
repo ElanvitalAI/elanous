@@ -26,7 +26,7 @@ describe('full-request — the adder of --full is recorded', () => {
     expect(fullRequestOf({ [REVIEW_FULL_BY_ENV]: fullByValue('a|b\nc', 'x|y') })).toEqual({ by: 'a b c', why: 'x y' });
   });
 
-  function route(extra: string[]) {
+  function route(extra: string[], o: { deltaRefusal?: string; always?: boolean } = {}) {
     const HEAD = 'a'.repeat(40); const now = Date.parse('2026-12-17T00:00:00Z');
     let state: RouterState = { health: {}, alarms: {} };
     const usage = ['codex:default', 'codex:team', 'codex:third', 'claude:default', 'agy:default', 'grok:default']
@@ -34,21 +34,21 @@ describe('full-request — the adder of --full is recorded', () => {
     const ports: RouterPorts = { policy: DEFAULT_ROUTE_POLICY, now: () => now, readUsage: () => ({ ts: now, accounts: usage }), refreshUsage: () => ({ ts: now, accounts: usage }),
       readState: () => state, writeState: (x) => { state = x; }, post: () => {}, refreshCredential: () => false };
     const reviewers = loadReviewMixPolicy().reviewers;
-    const calls: Array<{ full: boolean; by: string | undefined }> = [];
+    const calls: Array<{ full: boolean; by: string | undefined }> = []; const faults: string[] = [];
     const code = runRoutedReview('47334', extra, {
       prHead: () => HEAD, ports, engines: reviewers,
       mix: { reviewer: 'terra', order: ['terra'], blocked: {}, line: 'sim mix' },
       spawn: (args, env) => {
         calls.push({ full: args.includes('--full'), by: env[REVIEW_FULL_BY_ENV] });
         const i = args.indexOf('--acp-model'); const model = i >= 0 ? args[i + 1] : args[args.indexOf('--model') + 1];
-        if (calls.length === 1 && !args.includes('--full')) {
-          return { stdout: JSON.stringify({ reviewed: false, refusal: 'delta-base-invalid', deltaRefusal: 'delta-diff-over-20562-chars', headCommit: HEAD }), stderr: '', status: 3 };
+        if (o.always || calls.length === 1 && !args.includes('--full')) {
+          return { stdout: JSON.stringify({ reviewed: false, refusal: 'delta-base-invalid', deltaRefusal: o.deltaRefusal ?? 'delta-diff-over-20562-chars', headCommit: HEAD }), stderr: '', status: 3 };
         }
         return { stdout: JSON.stringify({ reviewed: true, verdict: 'pass', headCommit: HEAD, respondedModel: model }), stderr: '', status: 0 };
       },
-      persist: () => {}, report: () => ({ class: 'ok', unhealthy: false }) as never, out: () => {}, err: () => {},
+      persist: () => {}, report: (_ports, id, r) => { if (!r.ok) faults.push(id); return { class: 'ok', unhealthy: false } as never; }, out: () => {}, err: () => {},
     });
-    return { code, calls };
+    return { code, calls, faults };
   }
 
   test('the router retries a delta over budget with --full and names itself (review-route:retry-full · the why)', () => {
@@ -56,6 +56,21 @@ describe('full-request — the adder of --full is recorded', () => {
     expect(calls[0]).toEqual({ full: false, by: undefined });
     expect(calls[1]!.full).toBe(true);
     expect(fullRequestOf({ [REVIEW_FULL_BY_ENV]: calls[1]!.by })).toMatchObject({ by: 'review-route:retry-full', why: expect.stringContaining('delta over budget') });
+  });
+
+  // 12-31: 5 of 9 reviews asked for by `eln review` ended here without a verdict, while the review loop went on with one full review.
+  test('any invalid delta base gets one full review, as in the review loop', () => {
+    const { code, calls, faults } = route([], { deltaRefusal: 'main-merge-review-head-not-first-parent' });
+    expect(calls.map(c => c.full)).toEqual([false, true]);
+    expect([code, faults]).toEqual([0, []]);
+    expect(fullRequestOf({ [REVIEW_FULL_BY_ENV]: calls[1]!.by }).why).toContain('main-merge-review-head-not-first-parent');
+  });
+
+  test('a full review that is refused too is the end: two runs, no verdict, and the route is not blamed', () => {
+    const { code, calls, faults } = route([], { deltaRefusal: 'main-merge-review-head-not-first-parent', always: true });
+    expect(calls.map(c => c.full)).toEqual([false, true]);
+    expect([code, faults]).toEqual([3, []]);
+    expect(route(['--full'], { always: true }).calls).toHaveLength(1);
   });
 
   test("a caller's own --full is not re-labelled by the router (the caller's env names it)", () => {

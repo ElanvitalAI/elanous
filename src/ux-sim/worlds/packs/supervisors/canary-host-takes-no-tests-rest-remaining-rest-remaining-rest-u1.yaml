@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CANARY-HOST-TAKES-NO-TESTS-REST-REMAINING-REST-REMAINING-REST-U1
+    module: src/ux-sim/sim-world/supervisors/canary-host-takes-no-tests-rest-remaining-rest-remaining-rest-u1.ts

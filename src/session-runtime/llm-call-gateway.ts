@@ -56,7 +56,7 @@ export function llmNetworkSend(
 
 /** Observe non-fetch transports (including SDKs) at their actual invocation, preserving their native result type. */
 export function llmObserveSend<T>(url: string | URL, fields: LlmCallContext, send: () => T): T {
-  const stop = paidSpendStop(url, () => llmCallerNow(fields));
+  const stop = paidSpendStop(url, () => ({ ...llmCallerNow(fields), run: fields.sessionId ?? context.getStore()?.sessionId ?? getAmbientSessionId() }));
   if (stop) throw stop;
   return observeSend(url, fields, () => {
     notifyRequest(fields.requestHooks, 'onRequestSent');

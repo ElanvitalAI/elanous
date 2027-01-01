@@ -24,7 +24,7 @@ function probeOutput(nowMs: number, ready: boolean, pty: string = ready ? 'ok' :
     'repo=/srv/w/source/elanous-agent',
     ready ? 'modules=/srv/w/source/elanous-agent' : 'modules=',
     ready ? 'native=ok' : 'native=skip', 'pty_spawn=' + pty,
-    'disk_free_kb=209715200', 'mem_total_kb=33554432',
+    'disk_free_kb=209715200', 'root_free_kb=314572800', 'mem_total_kb=33554432',
     'epoch=' + epoch, 'head_epoch=' + epoch,
   ].join('\n');
 }

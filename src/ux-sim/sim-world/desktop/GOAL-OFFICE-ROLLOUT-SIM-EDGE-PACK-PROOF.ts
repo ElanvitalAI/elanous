@@ -6,6 +6,9 @@ import { validateChatCard } from '../../../domains/chat-card.js';
 import { decodeInstallResult, runOfficeRollout, type RolloutPorts } from '../../../platform/office-rollout.js';
 import { rolloutFixture } from '../supervisors/GOAL-OFFICE-ELANOUS-ROLLOUT-PROOF.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
+import { simWorldScenarios as offlineScenarios } from './office-rollout-offline-midway.js';
+import { simWorldScenarios as halfInstallScenarios } from './office-rollout-half-install.js';
+import { simWorldScenarios as wrongClockScenarios } from './office-rollout-wrong-clock.js';
 const expectations: Record<string, { status: string; reason: string; card: boolean }> = {
   'DISK-FULL': { status: 'failed', reason: 'install-disk', card: false },
   'ANTIVIRUS': { status: 'needs-human', reason: 'av-blocked', card: true },
@@ -22,7 +25,7 @@ const facts = {
   'NO-SCREEN': { status: 'installed', reason: 'installed' },
 } as const;
 
-export const simWorldScenarios: SimWorldScenario[] = Object.entries(facts).map(([edge, event]) => {
+const edgeScenarios: SimWorldScenario[] = Object.entries(facts).map(([edge, event]) => {
   const id = 'OFFICE-ROLLOUT-EDGE-' + edge;
   return {
     id, title: `Windows rollout with a healthy peer and ${edge}`,
@@ -67,3 +70,11 @@ export const simWorldScenarios: SimWorldScenario[] = Object.entries(facts).map((
     },
   };
 });
+
+/** Named pack entry: the desktop world loader resolves this scene by its contract ref. */
+export const simWorldScenarios: SimWorldScenario[] = [...edgeScenarios, ...offlineScenarios, ...halfInstallScenarios, ...wrongClockScenarios];
+export const scene = {
+  id: 'OFFICE-ROLLOUT-SIM-EDGE-PACK',
+  ref: 'desktop/OFFICE-ROLLOUT-SIM-EDGE-PACK',
+  scenarios: simWorldScenarios,
+};

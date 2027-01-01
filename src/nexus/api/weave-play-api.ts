@@ -19,6 +19,7 @@ import { loadWeavePlayPolicy, type WeavePlayPolicy } from '../../graph-v2/play/p
 import { parseScreenRecordings, type ScreenRecording } from '../../graph-v2/play/screen-recording.js';
 import { getActiveGraphVersion, loadGraphPublishPolicy, type GraphPublishPolicy } from '../../graph-runner/graph-publish.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
+import { recordLedgerWeaveResult } from '../../rtcu/screen-ledger-weave.js';
 import { emptyAssumptions, mergeAssumptions, parseAssumptions, pickSet, stringifyAssumptions, validateAssumptions } from '../../ux-sim/simkit/assumptions.js';
 import { jsonResponse } from './json-response.js';
 import type { EdgeReport, PlayAssumptionsDoc, PlayRequest, PlayResponse } from './weave-play-wire.js';
@@ -209,23 +210,30 @@ export async function handleWeavePlay(method: string, pathname: string, req: Req
     catch (error) { return jsonResponse({ ok: false, error: 'stored-assumptions-invalid', lines: [error instanceof Error ? error.message : String(error)] } satisfies PlayResponse, 500); }
     const recipes = readStoredRecipes(id, { ...deps, root });
     let screenRecordings: ScreenRecording[] | undefined;
+    let screenPreview: ScreenRecording | undefined;
     try {
       if (ask.weaveDraftId !== undefined) {
         if (typeof ask.weaveDraftId !== 'string') return jsonResponse({ ok: false, error: 'invalid-draft' }, 400);
         const draft = readWeaveDraft(ask.weaveDraftId, root);
         const ref = draft?.screenRun;
-        if (!draft || !ref || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(ref.run) || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(ref.graph) || weavePlayGraphId(draft.draftYaml) !== id)
+        if (!draft || weavePlayGraphId(draft.draftYaml) !== id)
           return jsonResponse({ ok: false, error: 'screen-draft-unavailable' }, 404);
-        const file = join(root, 'rtcu', 'recordings', `${ref.run}.json`);
-        if (existsSync(file)) {
-          const raw = JSON.parse(readFileSync(file, 'utf8')) as unknown;
-          screenRecordings = parseScreenRecordings(JSON.stringify(Array.isArray(raw) ? raw : [raw])).filter(r => r.id === ref.run);
+        if (ref) {
+          if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(ref.run) || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(ref.graph))
+            return jsonResponse({ ok: false, error: 'screen-draft-unavailable' }, 404);
+          const file = join(root, 'rtcu', 'recordings', `${ref.run}.json`);
+          if (existsSync(file)) {
+            const raw = JSON.parse(readFileSync(file, 'utf8')) as unknown;
+            screenRecordings = parseScreenRecordings(JSON.stringify(Array.isArray(raw) ? raw : [raw])).filter(r => r.id === ref.run);
         } else screenRecordings = readStoredScreenRecordings(ref.graph, { ...deps, root })?.filter(r => r.id === ref.run);
         if (!screenRecordings?.length) return jsonResponse({ ok: false, error: 'There is no recording for this run. Record the screen task in the app browser, then open it as a weave again.' }, 404);
+        screenPreview = screenRecordings[0];
+        } else screenRecordings = readStoredScreenRecordings(id, { ...deps, root });
       } else screenRecordings = readStoredScreenRecordings(id, { ...deps, root });
-    } catch { return jsonResponse({ ok: false, error: 'screen-recordings-invalid' } satisfies PlayResponse, 500); }
-    const out = await playWeave({ yaml, root, policy, by: 'canvas', ...(recipes !== undefined ? { recipes } : {}),
-      ...(screenRecordings ? { screenRecordings } : {}),
+    } catch (error) { return jsonResponse({ ok: false, error: 'screen-recordings-invalid', lines: [error instanceof Error ? error.message : String(error)] } satisfies PlayResponse, 500); }
+    const cassettePath = join(dirname(assumptionsPath(id, { ...deps, root })), `${id}.llm.json`);
+    const out = await playWeave({ yaml, root, policy, by: 'canvas', cassettePath, ...(recipes !== undefined ? { recipes } : {}),
+      ...(screenRecordings ? { screenRecordings } : {}), ...(screenPreview ? { screenPreview } : {}),
       ...(ask.universe !== undefined ? { universe: ask.universe } : {}),
       ...(ask.chaosCards !== undefined ? { chaosCards: ask.chaosCards } : {}),
       ...(ask.set !== undefined ? { set: ask.set } : {}),
@@ -244,7 +252,7 @@ export async function handleWeavePlay(method: string, pathname: string, req: Req
         try { if (existsSync(stale)) unlinkSync(stale); }
         catch { return jsonResponse({ ok: false, error: 'edge-report-stale' } satisfies PlayResponse, 500); }
       }
-      return jsonResponse({ ok: true, play: out.play } satisfies PlayResponse);
+      return jsonResponse({ ok: true, play: out.play, liveFirstFiringWindow: policy.liveFirstFiringWindow } satisfies PlayResponse);
     }
     const set = pickSet(mergeAssumptions(stored, ask.assumptions), ask.set, policy.sim.defaultSet);
     const edges = await runEdgeScenarios({ yaml, root, set, count: ask.edges.count, seed: ask.edges.seed, policy, batch: out.play.playId.replace(/^play-/, ''),
@@ -252,7 +260,15 @@ export async function handleWeavePlay(method: string, pathname: string, req: Req
     writeFileSync(join(playDir(root, out.play.playId), 'edges.json'), JSON.stringify(edges));
     debug.log('nexus.weave-play', 'edge-report', { id, playId: out.play.playId,
       completed: edges.robustness?.completed, count: edges.count, repairs: edges.repairs?.length });
-    return jsonResponse({ ok: true, play: out.play, edges } satisfies PlayResponse);
+    if (typeof ask.weaveDraftId === 'string' && edges.robustness) {
+      const draft = readWeaveDraft(ask.weaveDraftId, root);
+      const ref = draft?.screenRun;
+      if (draft && ref?.graph === 'browser-recipe' && typeof ref.ledgerDir === 'string' && draft.draftYaml === yaml) {
+        recordLedgerWeaveResult(ref.ledgerDir, ref.run, yaml, { completed: edges.robustness.completed,
+          total: edges.robustness.total, playIds: edges.rows.map(row => row.playId) });
+      }
+    }
+    return jsonResponse({ ok: true, play: out.play, edges, liveFirstFiringWindow: policy.liveFirstFiringWindow } satisfies PlayResponse);
   }
 
   const past = PAST.exec(pathname);
@@ -264,7 +280,7 @@ export async function handleWeavePlay(method: string, pathname: string, req: Req
     if (!result || result.graphId !== past[1]) return jsonResponse({ ok: false, error: `play-not-found: ${past[2]}` } satisfies PlayResponse, 404);
     const edgeFile = join(playDir(root, result.playId), 'edges.json');
     const edges: EdgeReport | undefined = existsSync(edgeFile) ? JSON.parse(readFileSync(edgeFile, 'utf8')) : undefined;
-    return jsonResponse({ ok: true, play: result, ...(edges ? { edges } : {}) } satisfies PlayResponse);
+    return jsonResponse({ ok: true, play: result, ...(edges ? { edges } : {}), liveFirstFiringWindow: policy.liveFirstFiringWindow } satisfies PlayResponse);
   }
   return jsonResponse({ ok: false, error: 'not-found' }, 404);
 }

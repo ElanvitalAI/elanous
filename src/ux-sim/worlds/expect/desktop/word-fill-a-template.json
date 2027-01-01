@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WORD-FILL-A-TEMPLATE": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The shipped action rejects non-docx templates. Filling coverage remains incomplete."
+    }
+  }
+}

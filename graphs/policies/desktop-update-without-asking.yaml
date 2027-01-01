@@ -1,0 +1,39 @@
+# UPDATE-WITHOUT-ASKING — when the desktop app may finish an update without a press (apps/desktop/src/update-road.ts · update-work.ts).
+# 2026-12-28: a question stood on a laptop where nobody was; the old service went on serving the old pages behind it.
+schema: 1
+# «Ask first»: nobody touched the keyboard or the mouse for this long, and nothing works → the update goes on by itself.
+# 10 minutes: longer than a phone call or a coffee, shorter than a night with the old version.
+away_ms: 600000
+# How often a waiting update looks again. Each look costs one `ps` and one local request, and only when the person is away.
+check_ms: 30000
+# An unanswered question at the start stays over an empty window. After this the app opens under it, so the person can work.
+open_app_after_ms: 20000
+# «Right away» still lets a chat answer that is being written finish, at most this long. A longer answer ends: that is the choice.
+answer_wait_ms: 60000
+# Not between two key presses: this long without a key or a click. Whole seconds, because the system counts in seconds.
+typing_gap_ms: 5000
+# When answer_wait_ms is over a shorter pause is enough: fast typing has gaps under a second.
+last_typing_gap_ms: 1000
+# How often the short waits above look again.
+poll_ms: 500
+# `eln desktop update --now` and the restart it needs: that long the choice counts as «Right away», then the person's own again.
+# An app start with its update took up to two minutes on a slow Mac.
+once_ms: 600000
+# The folders of the open terminals, written down before the service restarts. Older notes are not used: the shell is another one.
+folders_kept_ms: 3600000
+# One local request to the background service. It answers in under 0.3 s; a busy one is «not known», which never counts as idle.
+service_wait_ms: 4000
+# An old service cannot say how many answers it is writing. A message younger than this counts as one being answered.
+recent_turn_ms: 180000
+# «업데이트를 마쳤습니다 · <version>» after an update without a press: it goes away this long after somebody is back at the window.
+# Six words are read in under 3 s; the rest is for looking up.
+done_line_ms: 8000
+work:
+  # Two looks at the CPU time, this far apart. `ps` counts hundredths of a second, so two seconds show 1 percent.
+  sample_ms: 2000
+  # Below this share of one core a client or a helper only waits. An idle `ssh … els` was 0.0–0.6 %, a build is 50 % and more.
+  busy_cpu_percent: 5
+  # Programs that only show another computer or another server. That work lives there and goes on when the client ends.
+  clients: [ssh, mosh-client, autossh, els, tmux]
+  # Small programs a prompt keeps in the background of an idle shell.
+  prompt_helpers: [gitstatusd, gitstatusd-darwin-arm64, gitstatusd-darwin-x86_64]

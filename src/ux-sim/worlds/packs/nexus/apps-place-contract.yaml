@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: APPS-PLACE-CONTRACT
+    module: src/ux-sim/sim-world/supervisors/GOAL-LAND-REPAIR-64572-PROOF.ts

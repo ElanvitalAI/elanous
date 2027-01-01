@@ -5,6 +5,11 @@
       "expect": "green",
       "greenSince": "2026-12-26",
       "reason": "Partial: unrecognized tarball cache entries are retained and named."
+    },
+    "guardian/PROMISE-KEPT-INSTALL-LEAVES-NO-OLD-COPIES": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Installer-owned entries in the prefix-private cache retain the current and previous archives."
     }
   }
 }

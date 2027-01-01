@@ -22,7 +22,7 @@ export interface PlacedReviewBrain {
   readonly decision?: Pick<ReviewDecision, 'primary' | 'fingerprint'>;
   /** REVIEW-ON-SPOT-VIA-RELAY: a body with no login of its own (a spot) thinks through the HQ relay — `hq:<backend>` at `url`.
    *  The account is then the relay's (RELAY_REVIEW_ACCOUNT), never a login on the body. */
-  readonly relay?: { readonly backend: string; readonly url: string };
+  readonly relay?: { readonly backend: string; readonly url: string; readonly permanent?: true };
 }
 
 // REVIEW-ON-SPOT-VIA-RELAY (0.4.12 P0 · 대표 12-11 21:5x «스팟 VM 은 다용도(리뷰·구현·착지) · 두뇌는 ACP 릴레이»). 🔗 WORKER-UNIFY §20.
@@ -56,13 +56,20 @@ export function relayReviewChoice(i: {
   backendEnabled: (backend: string) => boolean;
   /** the relay pin for a `review` body on that host (url ⊕ token lease ⊕ hq_relay.bodies.review) */
   pin: { url: string | null; why: string };
-}): { backend: string; url: string } | { refused: string } {
-  if (i.hostKind.kind !== 'relay') return { refused: `${i.host} is a permanent host (${i.hostKind.why}) — own login only` };
+  /** REVIEW-RELAY-ON-PERMANENT: how many reviews permanent hosts may send to this backend at once, and how many run now · absent = none. */
+  permanent?: (backend: string) => { max: number; running: number };
+}): { backend: string; url: string; permanent?: true } | { refused: string } {
+  const permanent = i.hostKind.kind !== 'relay';
   const backend = i.backends[i.reviewer];
+  if (permanent) {
+    const room = backend && i.permanent?.(backend);
+    if (!room || room.max <= 0) return { refused: `${i.host} is a permanent host (${i.hostKind.why}) — own login only` };
+    if (room.running >= room.max) return { refused: `${i.host} is a permanent host and hq:${backend} runs ${room.running} of ${room.max} reviews` };
+  }
   if (!backend) return { refused: `${i.reviewer} has no relay backend (review-host-caps placement.relay.backends)` };
   if (!i.backendEnabled(backend)) return { refused: `hq_relay backend ${backend} is off or undeclared` };
   if (!i.pin.url) return { refused: `relay: ${i.pin.why}` };
-  return { backend, url: i.pin.url };
+  return { backend, url: i.pin.url, ...(permanent ? { permanent } : {}) };
 }
 
 export function placedReviewBrain(env: NodeJS.ProcessEnv): PlacedReviewBrain | undefined {

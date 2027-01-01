@@ -80,9 +80,10 @@ export function choicesOf(text: string): Choices | null {
 }
 
 /** The person's next line. It names what was picked and approves nothing. */
-export function pickedLine({ about, choices }: Choices, picked: readonly number[], korean: boolean): string {
+export function pickedLine({ about, choices }: Choices, picked: readonly number[], korean: boolean, changed: Readonly<Record<number, readonly string[]>> = {}): string {
   const rows = picked.map((at) => choices[at]!);
   const only = rows.length === 1 ? rows[0]! : null;
   if (only?.picture.kind === 'page') return pickedDraftLine(only.name, only.picture.draft, about, korean);
-  return `${korean ? '고른 것' : 'My choice'}: ${rows.map((one) => `«${one.name}»`).join(', ')}`;
+  const colours = (at: number): string => (changed[at] ? ` (${changed[at]!.map((hex) => hex.toUpperCase()).join(', ')})` : '');
+  return `${korean ? '고른 것' : 'My choice'}: ${picked.map((at) => `«${choices[at]!.name}»${colours(at)}`).join(', ')}`;
 }

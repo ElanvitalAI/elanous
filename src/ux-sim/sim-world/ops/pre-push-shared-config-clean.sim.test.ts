@@ -6,6 +6,16 @@ import { join } from 'node:path';
 import { GIT_LOCATION_ENV_KEYS } from '../../../git-fs/location-env.js';
 import { loadReadinessContract, PROBES } from '../../../kit/host-readiness/contract.js';
 import { loadReadinessPolicy, parseProbe, probeScript } from '../../../kit/host-readiness/index.js';
+import type { SimWorldScenarioContext } from '../types.js';
+import { simWorldScenarios } from './pre-push-shared-config-clean.js';
+
+test('shared bare pollution is named in linked worktrees without flagging a bare hub', async () => {
+  const universeRoot = mkdtempSync(join(tmpdir(), 'shared-config-scene-'));
+  try {
+    const ctx = { universeRoot, recorder: { event() {} } } as unknown as SimWorldScenarioContext;
+    expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
+  } finally { rmSync(universeRoot, { recursive: true, force: true }); }
+}, 120_000);
 
 test('shared bare pollution is named in linked worktrees without flagging a bare hub', () => {
   const root = mkdtempSync(join(tmpdir(), 'shared-config-test-'));

@@ -87,7 +87,7 @@ export type StaticLeaseRefusalReason =
   | 'not-allowlisted' | 'spot-host' | 'not-tailnet' | 'tailnet-unmeasured'
   | 'config-dir-outside-roots' | 'config-dir-missing'
   | 'source-missing' | 'source-is-lease' | 'invalid-ttl' | 'transport-failed' | 'write-failed' | 'not-found'
-  | 'revoked' | 'expired';
+  | 'revoked' | 'expired' | 'revoke-pending';
 
 export type StaticLeaseResult =
   | { ok: true; action: 'issued' | 'renewed' | 'fresh'; record: StaticLeaseRecord }
@@ -234,7 +234,8 @@ export function parseTailnetIdentities(status: unknown): TailnetPeerIdentity[] |
 /** 이름이 같은 tailnet 피어 — HostName 또는 MagicDNS 첫 마디. ⛔ IP·ssh 별칭만으로는 신원이 아니다(check-same-origin.ts:33). */
 export function findTailnetPeer(host: string, peers: readonly TailnetPeerIdentity[]): TailnetPeerIdentity | undefined {
   const want = host.toLowerCase();
-  const same = peers.filter((p) => p.hostName.toLowerCase() === want || p.dnsName.toLowerCase().split('.')[0] === want);
+  const own = peers.filter((p) => p.hostName.toLowerCase() === want);
+  const same = own.length ? own : peers.filter((p) => p.dnsName.toLowerCase().split('.')[0] === want);
   // A replaced machine leaves its old node behind under the same name (aws3 · aws3-1): the one that is up is the host.
   return same.find((p) => p.online === true) ?? same[0];
 }
@@ -374,6 +375,8 @@ function defaultRetiredHost(host: string, ledgerPath: string | undefined, nowMs:
   const events = rl.readResourceLedgerShared(path);
   const actors = wr.foldWorld(events, new Date(nowMs)).actors;
   const want = host.toLowerCase();
+  const ownRows = actors.filter((a) => (a.kind === 'host' || a.kind === 'vm') && a.registered && a.host?.toLowerCase() === want);
+  if (ownRows.length > 1) throw new Error(`Ambiguous host registry rows: ${ownRows.map((a) => a.id).join(', ')}`);
   const candidates = new Set<string>([want]);
   const isRetiredName = (name: string): boolean => {
     const lower = name.toLowerCase();
@@ -381,6 +384,25 @@ function defaultRetiredHost(host: string, ledgerPath: string | undefined, nowMs:
     const row = match?.host ? hr.hostRowOf(actors, match.host) : hr.hostRowOf(actors, name);
     return row !== null && row.registered && row.state !== 'active';
   };
+  // A peer's HostName is the machine name; DNSName is an assignable network label, not its register identity.
+  // Rented servers run without Tailscale: with no row for this host, or none that could be read, the register alone decides, as below.
+  const peers = tailnetStatus ? parseTailnetIdentities(tailnetStatus()) : null;
+  if (peers) {
+    const exact = peers.filter(p => p.hostName.toLowerCase() === want);
+    const matching = exact.length ? exact : peers.filter(p => p.dnsName.toLowerCase() === want || p.dnsName.toLowerCase().split('.')[0] === want || p.ips.some(ip => ip.toLowerCase() === want));
+    // A replaced machine leaves its old node behind under the same HostName: the one that is up is the host (as findTailnetPeer reads it).
+    const up = matching.filter(p => p.online === true), named = up.length === 1 && matching.every(p => p.hostName === up[0]!.hostName) ? up : matching;
+    if (named.length > 1) throw new Error('Cannot uniquely resolve peer machine identity');
+    const peer = named[0];
+    if (peer && !peer.hostName.trim()) throw new Error('Cannot read peer machine identity');
+    if (peer) {
+      const machine = peer.hostName.toLowerCase();
+      const rows = actors.filter(a => (a.kind === 'host' || a.kind === 'vm') && a.registered && a.host?.toLowerCase() === machine);
+      if (rows.length > 1) throw new Error(`Ambiguous host registry rows: ${rows.map(a => a.id).join(', ')}`);
+      if (ownRows.length && machine !== want) throw new Error('Peer machine does not match the requested registry row');
+      if (rows.length === 1) return isRetiredName(machine);
+    }
+  }
   if (isRetiredName(want)) return true;
 
   // Resolve spot IPs / MagicDNS names via fleet.json (same matching as defaultSpotHost) and tailnetStatus.
@@ -639,8 +661,10 @@ async function checkBeforeWrite(r: Resolved, req: StaticLeaseRequest): Promise<{
   }
   // A retired or removed registry host never receives a new or renewed lease, even if fleet still lists it as spot.
   let retired: boolean;
-  try { retired = r.retiredHost(parsed.value); } catch {
-    return refuse(r, item.id, parsed.value, 'not-allowlisted', `${parsed.value} 의 호스트 레지스트리 상태를 읽지 못했다`);
+  try { retired = r.retiredHost(parsed.value); } catch (error) {
+    const detail = error instanceof Error && error.message.startsWith('Ambiguous host registry rows:')
+      ? error.message : `Could not read the host registry status for ${parsed.value}`;
+    return refuse(r, item.id, parsed.value, 'not-allowlisted', detail);
   }
   if (retired) return refuse(r, item.id, parsed.value, 'not-allowlisted', `${parsed.value} 는 호스트 레지스트리에서 폐기되었다`);
   // SPOT-NO-SHARED-HQ-KEY: every issue and renewal passes here, whichever command or loop asked.
@@ -825,7 +849,10 @@ export async function renewAllowedStaticLeases(req: { id: string }, deps: Static
     const result = await revokeStaticLeases({ leaseId: record.leaseId }, deps);
     if (Array.isArray(result) && result.length > 0 && result.every(x => x.result !== 'pending')) continue;
     const current = strictRetirementRecords(r.configDir).find(x => x.leaseId === record.leaseId);
-    if (!current?.revokedAt) out.push(refuse(r, isThisItem ? item.id : record.id, record.target, 'transport-failed', 'pending lease revocation could not be completed'));
+    if (!current?.revokedAt) {
+      const overdue = isThisItem && current?.revokePending && r.now() >= Date.parse(current.expiresAt);
+      out.push(refuse(r, isThisItem ? item.id : record.id, record.target, overdue ? 'revoke-pending' : 'transport-failed', overdue ? `Revocation is still pending after lease ${record.leaseId} expired` : 'pending lease revocation could not be completed'));
+    }
   }
   const clearedHosts: string[] = [];
   for (const pendingHost of pendingRetiredHosts) {

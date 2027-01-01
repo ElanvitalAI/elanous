@@ -113,6 +113,8 @@ export function rememberConversationAttachments(session: string, blocks: readonl
   }
   files.set(session, owned);
 }
+/** What this conversation was given since the service started, each file still as it was then. */
+export const conversationFiles = (session: string): string[] => [...(files.get(session)?.values() ?? [])].filter(sameFile).map((file) => file.path);
 export function conversationAttachment(session: string, path: string): ConversationFile | null {
   const file = files.get(session)?.get(path);
   return file && sameFile(file) ? { ...file } : historyAttachment(session, path);

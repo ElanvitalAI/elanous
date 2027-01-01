@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: FU-MAIN-D1B68BE01461BEF99BD8-REST-OPEN, module: src/ux-sim/sim-world/supervisors/FU-MAIN-D1B68BE01461BEF99BD8-REST-OPEN.ts }

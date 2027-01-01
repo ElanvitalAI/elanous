@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-A73971831C": {
+      "expect": "green",
+      "reason": "Repeated demands do not establish a substantive answer.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

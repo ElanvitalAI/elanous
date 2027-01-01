@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PASTED-PICTURE-REACHES-ELS-OVER-SSH": {
+      "expect": "green",
+      "greenSince": "PASTED-PICTURE-REACHES-ELS-OVER-SSH",
+      "reason": "A picture pasted into a terminal travels in its stream to the els behind ssh and lands in the pane in front; without an answering els nothing is typed."
+    }
+  }
+}

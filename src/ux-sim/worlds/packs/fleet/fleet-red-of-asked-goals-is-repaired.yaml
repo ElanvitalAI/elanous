@@ -9,5 +9,11 @@ scenarios:
     module: src/ux-sim/sim-world/fleet/FLEET-RED-OF-ASKED-GOALS-IS-REPAIRED.ts
   - id: FLEET-RED-OF-ASKED-GOALS-NEW-HEAD
     module: src/ux-sim/sim-world/fleet/FLEET-RED-OF-ASKED-GOALS-IS-REPAIRED.ts
+  - id: FLEET-RED-OF-ASKED-GOALS-REFUSED-GOAL
+    module: src/ux-sim/sim-world/fleet/FLEET-RED-OF-ASKED-GOALS-IS-REPAIRED.ts
   - id: FLEET-RED-OF-ASKED-GOALS-FEW
+    module: src/ux-sim/sim-world/fleet/FLEET-RED-OF-ASKED-GOALS-IS-REPAIRED.ts
+  - id: FLEET-UNMEASURED-ASKS-NEXT-SERVER
+    module: src/ux-sim/sim-world/fleet/FLEET-RED-OF-ASKED-GOALS-IS-REPAIRED.ts
+  - id: FLEET-UNMEASURED-OLD-ROWS
     module: src/ux-sim/sim-world/fleet/FLEET-RED-OF-ASKED-GOALS-IS-REPAIRED.ts

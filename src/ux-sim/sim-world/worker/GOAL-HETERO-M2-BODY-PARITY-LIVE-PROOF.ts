@@ -63,6 +63,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const report = check(ids);
     assert.ok(report.ok);
     assert.equal(parity(root, ids).rows.length, 0, 'simulation cannot count as live');
+    const liveReport = parity(root, ids);
+    assert.equal(liveReport.ok, false, 'expected synthetic runs to fail live parity');
+    assert.deepEqual([...liveReport.missing].sort(), [...bodies].sort(),
+      'expected every body to remain missing from the live ledger report');
+    assert.deepEqual(liveReport.hosts, [], 'expected no live remote hosts from synthetic runs');
+    for (const id of ids) {
+      assert.equal(parity(root, [id]).rows.length, 0,
+        `expected synthetic run ${id} to contribute no live ledger row`);
+    }
     for (const id of ids) {
       const five = ids.filter(other => other !== id);
       assert.equal(check([...five, five[0]!]).ok, false);

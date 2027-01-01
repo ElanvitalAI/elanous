@@ -81,7 +81,6 @@ function setupBrowser(hostname: string, blockPopup = false, search = '') {
 
 async function selectCodex() {
   await act(async () => { tree = mount(async () => snapshot); });
-  await act(async () => { tree!.root.findByProps({ 'data-testid': 'provider-card-openai-codex' }).props.onClick(); });
   return tree!.root.findAllByType('button').find(node => node.props.children === 'Sign in with ChatGPT')!;
 }
 
@@ -235,10 +234,10 @@ test('loading reserves three provider cards and updates elapsed seconds every se
     await act(async () => { tree = mount(() => new Promise(() => {})); });
     const status = tree!.root.findByProps({ role: 'status' });
     expect(status.findAllByProps({ className: 'h-24 animate-pulse rounded border border-border bg-card p-3' })).toHaveLength(3);
-    expect(String(status.findByType('p').props.children)).toContain('Checking providers · 0s');
+    expect(String(status.findByType('p').props.children)).toContain('Finding the AIs you can use · 0s');
     expect(callbacks.size).toBe(1);
     await act(async () => { callbacks.values().next().value!(); });
-    expect(String(status.findByType('p').props.children)).toContain('Checking providers · 1s');
+    expect(String(status.findByType('p').props.children)).toContain('Finding the AIs you can use · 1s');
     await act(async () => { tree!.unmount(); });
     tree = undefined;
     expect(callbacks.size).toBe(0);
@@ -249,19 +248,19 @@ test('loading reserves three provider cards and updates elapsed seconds every se
   }
 });
 
-test('subscription shortcut selects the catalog codex flow and child preferences stay collapsed', async () => {
+test('the ChatGPT sign-in is one press away, the list holds only keys, and everything else stays folded', async () => {
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: () => null, setItem: () => {}, removeItem: () => {} } });
   Object.defineProperty(globalThis, 'window', { configurable: true, value: { location: { protocol: 'http:', host: 'localhost', hostname: 'localhost' }, addEventListener: () => {}, removeEventListener: () => {}, setInterval, clearInterval, requestAnimationFrame: () => 0 } });
   Object.defineProperty(globalThis, 'document', { configurable: true, value: { getElementById: () => null } });
   await act(async () => { tree = mount(async () => snapshot); });
-  expect(tree!.root.findAllByType('details')).toHaveLength(2);
-  const shortcut = tree!.root.findAllByType('button').find((button) => String(button.props.children).includes('subscription sign-in'))!;
-  expect(shortcut).toBeDefined();
-  await act(async () => { shortcut.props.onClick(); });
-  expect(tree!.root.findByProps({ 'data-testid': 'provider-card-openai-codex' }).props['aria-pressed']).toBe(true);
-  const advanced = tree!.root.findAllByType('details').find((node) => node.findAllByType('summary').some((summary) => summary.props.children === 'Advanced · child LLM preferences'))!;
+  expect(tree!.root.findByProps({ 'data-testid': 'setup-chatgpt' }).findAllByType('button').some((button) => button.props.children === 'Sign in with ChatGPT')).toBe(true);
+  expect(tree!.root.findAllByProps({ 'data-testid': 'provider-card-openai-codex' })).toHaveLength(0);
+  expect(JSON.stringify(tree!.toJSON())).not.toMatch(/_API_KEY|OAuth|wizard/u);
+  await act(async () => { tree!.root.findByProps({ 'data-testid': 'provider-card-openai' }).props.onClick(); });
+  expect(tree!.root.findByProps({ 'data-testid': 'provider-card-openai' }).props['aria-pressed']).toBe(true);
+  const advanced = tree!.root.findAllByType('details').find((node) => node.findAllByType('summary').some((summary) => summary.props.children === 'More choices (you can skip these)'))!;
   expect(advanced.props.open).toBeUndefined();
-  expect(advanced.findAllByProps({ 'data-testid': 'child-llm-preference-card' })).toHaveLength(1);
+  expect(advanced.findAll((node) => node.type === 'section' && node.props['data-testid'] === 'child-llm-preference-card')).toHaveLength(0);
 });
 
 test('SSH setup offers masked browser paste-back and advances after Nexus saves the credential', async () => {
@@ -297,5 +296,5 @@ test.each(['en', 'ko'])('provider selection and timeout follow the screen langua
   await act(async () => { tree = mount(async () => snapshot); });
   const text = JSON.stringify(tree!.toJSON());
   expect(text).toContain(locale === 'ko' ? '5분 안에 로그인이 끝나지 않았습니다' : 'Sign-in did not finish within 5 minutes');
-  expect(text).toContain(locale === 'ko' ? '주요 provider' : 'Main providers');
+  expect(text).toContain(locale === 'ko' ? 'API 키로 연결하기' : 'Connect with an API key');
 });

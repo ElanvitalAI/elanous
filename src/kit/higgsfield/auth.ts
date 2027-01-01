@@ -22,12 +22,14 @@ export interface HiggsfieldPolicy {
   requestTimeoutMs: number;
   pollIntervalMs: number;
   maxPolls: number;
+  orders: { keep_hours: number; tries: number; clock_slack_s: number };
   maxMetadataBytes: number;
   maxInputBytes: number;
   maxResultBytes: number;
   maxReferences: number;
   image: { path: string; defaultSize: string; sizes: string[]; quality: string };
-  video: { path: string; resolution: string; defaultSeconds: number; durations: number[] };
+  video: { path: string; resolution: string; usd_per_second: number; defaultSeconds: number; durations: number[] };
+  seatVideo: { path: string; resolution: string; defaultSeconds: number; durations: number[] };
   glbPath: string | null;
   extensions: string[];
 }
@@ -135,6 +137,11 @@ export class HiggsfieldAuth {
     } catch { return null; }
   }
 
+  /** What a clip of this length costs on the subscription, in credits; nothing is made. */
+  async credits(seconds: number): Promise<number | null> {
+    return this.mode === 'subscription' ? this.#cli.credits(seconds) : null;
+  }
+
   #checkFailure(error: unknown): CheckResult {
     const reason = failureReason(error);
     if (reason === 'cli-install-required') return { ok: false, reason, installCommand: this.policy.cli.installCommand };
@@ -170,8 +177,10 @@ export class HiggsfieldAuth {
   }
 
   async session<T>(run: (session: {
+    /** The number of an order that was sent but never answered to us; undefined = the supplier does not know it, null = the supplier cannot be asked. */
+    find(input: Record<string, unknown>, asked: string): Promise<string | undefined | null>;
     submit(operation: Operation, path: string, input: Record<string, unknown>, cliRefs: (string | Blob)[]): Promise<unknown>;
-    status(id: string, url: unknown): Promise<unknown>;
+    status(id: string, url: unknown, operation?: Operation): Promise<unknown>;
     upload(data: Blob): Promise<string>;
     download(url: string): Promise<Response>;
     containsSecret(value: string | Buffer): boolean;
@@ -186,9 +195,10 @@ export class HiggsfieldAuth {
     return run({
       submit: (operation, path, input, cliRefs) => secret !== undefined
         ? this.#json(secret, path, input)
-        : this.#cli.generate(operation, input, cliRefs, external),
-      status: (id, url) => {
-        if (secret === undefined) throw new HiggsfieldFailure('invalid-response');
+        : this.#cli.order(operation, input, cliRefs, external),
+      find: async (input, asked) => secret === undefined ? this.#cli.find(String(input.prompt), asked) : null,
+      status: (id, url, operation = 'video') => {
+        if (secret === undefined) return this.#cli.result(operation, id);
         const path = `${this.policy.statusPrefix}${encodeURIComponent(id)}${this.policy.statusSuffix}`;
         if (url !== new URL(path, this.policy.apiBase).href || containsSecret(String(url))) {
           throw new HiggsfieldFailure('invalid-response');
@@ -242,7 +252,8 @@ export class HiggsfieldAuth {
       void response.body?.cancel().catch(() => {});
       if (response.status === 401 || response.status === 403) throw new HiggsfieldFailure('invalid-credentials');
       if (response.status === 429) throw new HiggsfieldFailure('rate-limited');
-      throw new HiggsfieldFailure('provider-rejected');
+      // A supplier in trouble may have taken the order all the same; a refusal is a clear no.
+      throw new HiggsfieldFailure(response.status >= 500 ? 'provider-unavailable' : 'provider-rejected'); // not-policy: HTTP server errors
     }
     return response;
   }

@@ -95,7 +95,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       let page: RenderedPage | undefined;
       try {
         page = await renderPwa('../../../../apps/pwa/src/components/chat/ElanStage.tsx', 'ElanStage',
-          () => ({}), { project: null, replay: { state, policy } });
+          () => ({}), { replay: { state, policy } });
         return {
           stages: page.doc.querySelectorAll('[data-elanous-elan-stage]').length,
           tiles: [...page.doc.querySelectorAll('[data-elanous-stage-tile]')].map(tile => ({

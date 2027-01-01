@@ -32,6 +32,7 @@ import { serviceFromScExit, wslPresenceFrom } from '../desktop/wsl-first-run.js'
 import { detectLocale } from '../expression/locale.js';
 import { verifyWinNodePaths, type WinNodeInstallDeps, detectWinNativeNode, loadWinNativeNodePolicy, ensureWinUserPathDir, parseWinUserPathFixLine } from '../platform/win-node-install.js';
 import { addLaterLine, wslPrecheck, type WslPrecheck } from './onboarding-wsl.js';
+import { psQuote } from '../platform/ps-quote.js';
 import { installPwshRuntime, livePwshRuntimeDeps, livePwshRuntimeDoctor, PWSH_RUNTIME_FIX_LINE,
   type PwshRuntimeDeps, type PwshRuntimeInspection } from '../platform/win-pwsh-runtime.js';
 
@@ -1119,8 +1120,8 @@ export function adminScriptText(lines: readonly string[], result: string): strin
     '[Environment]::SetEnvironmentVariable("PSModulePath", $null, "Process")',
     '$ErrorActionPreference = "Continue"', '$codes = @()',
     // Keep winget --override a single PowerShell argument through elevation.
-    ...lines.map((l) => l === buildTools ? `${buildTools} 2> '${errors.replace(/'/g, "''")}'; $codes += $LASTEXITCODE` : `cmd /d /s /c "${l.replace(/"/g, '""')}"; $codes += $LASTEXITCODE`),
-    `Set-Content -LiteralPath '${result.replace(/'/g, "''")}' -Value ($codes -join ',')`,
+    ...lines.map((l) => l === buildTools ? `${buildTools} 2> ${psQuote(errors)}; $codes += $LASTEXITCODE` : `cmd /d /s /c "${l.replace(/"/g, '""')}"; $codes += $LASTEXITCODE`),
+    `Set-Content -LiteralPath ${psQuote(result)} -Value ($codes -join ',')`,
   ].join('\r\n');
 }
 
@@ -1152,10 +1153,10 @@ export function liveAdminRunner(env: Readonly<Record<string, string | undefined>
     if (!env.ELANOUS_NO_GUIDE_PAGE && existsSync(guide)) {
       const lang = /^ko/i.test(Intl.DateTimeFormat().resolvedOptions().locale) ? 'ko' : 'en';
       const page = `${pathToFileURL(guide).href}#${lang}`;
-      spawnWindowsPowerShell((file, args, env) => host.spawnSync(file, args, { env, windowsHide: true, timeout: 15_000 }), ['-NoProfile', '-Command', `Start-Process '${page.replace(/'/g, "''")}'`], env);
+      spawnWindowsPowerShell((file, args, env) => host.spawnSync(file, args, { env, windowsHide: true, timeout: 15_000 }), ['-NoProfile', '-Command', `Start-Process ${psQuote(page)}`], env);
     }
     const r = spawnWindowsPowerShell((file, args, env) => host.spawnSync(file, args, { env, encoding: 'utf8', timeout: 1_800_000, windowsHide: true }), ['-NoProfile', '-Command',
-      `try { Start-Process '${legacy.replace(/'/g, "''")}' -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File','${script.replace(/'/g, "''")}'; exit 0 } catch { exit 5 }`], env, legacy);
+      `try { Start-Process ${psQuote(legacy)} -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',${psQuote(script)}; exit 0 } catch { exit 5 }`], env, legacy);
     let codes: number[] = [];
     try { codes = readFileSync(result, 'utf8').trim().split(',').filter(Boolean).map(Number); } catch { codes = []; }
     let stderr = r.stderr?.toString() ?? '';

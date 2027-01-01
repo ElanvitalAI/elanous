@@ -128,7 +128,7 @@ export const simWorldScenarios = [
       const empty = await drive(join(ctx.universeRoot, 'empty'), 'empty');
       ctx.recorder.event('release.notes-verdict', { commits: good.commits, published: good.started.includes('publish'), stop: empty.hardStop?.step });
       const ok = good.commits === 3 && good.prompts.length === 1 && good.started.includes('publish')
-        && good.publishedNotes === '# Elanous 0.4.16\n\n## What you get\n\n- The desktop reconnects after sleep.\n\n## Fix\n'
+        && good.publishedNotes === '# Elanous 0.4.16\n\n## What you get\n\n- The desktop reconnects after sleep.\n'
         && empty.hardStop?.step === 'notes' && empty.cards.filter(card => card.includes('notes')).length === 1
         && empty.failure.includes('What you get is empty or missing') && !empty.started.includes('publish');
       return ok ? { ok: true } : { ok: false, diff: JSON.stringify({ good, empty }) };
@@ -170,8 +170,8 @@ export const simWorldScenarios = [
       const only = await drive(join(ctx.universeRoot, 'only'), 'only-not-yet');
       ctx.recorder.event('release.notes-not-yet', { published: claimed.publishedNotes });
       const ok = (claimed.prompts[0] ?? '').includes('These do not work yet') && !claimed.failure && claimed.started.includes('publish')
-        && claimed.publishedNotes === '# Elanous 0.4.16\n\n## What you get\n\n- Page and destination checks help prevent actions on untrusted sites.\n- The desktop reconnects after sleep.\n\n## Fix\n'
-        && only.started.includes('publish') && only.publishedNotes === '# Elanous 0.4.16\n\n## What you get\n\n- This release includes stability and usability improvements.\n\n## Fix\n';
+        && claimed.publishedNotes === '# Elanous 0.4.16\n\n## What you get\n\n- Page and destination checks help prevent actions on untrusted sites.\n- The desktop reconnects after sleep.\n'
+        && only.started.includes('publish') && only.publishedNotes === '# Elanous 0.4.16\n\n## What you get\n\n- This release includes stability and usability improvements.\n';
       return ok ? { ok: true } : { ok: false, diff: JSON.stringify({ claimed, only }) };
     },
   },

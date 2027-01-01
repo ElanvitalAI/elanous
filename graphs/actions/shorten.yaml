@@ -1,0 +1,8 @@
+version: action@1
+id: shorten
+title: { ko: 짧게 정리해 줘, en: Summarize briefly }
+kind: ask
+run: { do: ask }
+takes: [page]
+order: 10
+sentence: { ko: 짧게 정리해 줘, en: Summarize this briefly. }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56663-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Proves LAND-REPAIR-56663-CLASH-1227 (#56663 + main): original supply-kpi-pickable-per-idle boundaries and nodeRead unread-supply handling on corrupt ledgers both pass."
+    }
+  }
+}

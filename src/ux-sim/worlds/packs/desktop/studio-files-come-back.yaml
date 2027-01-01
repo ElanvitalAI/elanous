@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: STUDIO-FILES-COME-BACK
+    module: src/ux-sim/sim-world/desktop/studio-files-come-back.ts
+    packages: [apps/pwa]

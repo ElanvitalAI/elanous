@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
 import * as llm from '../../../../src/llm';
+import * as terminalFront from '../../../../src/terminal-hand/front';
 import { composeDaemonSystemPrompt, createDaemonRunTurn, DaemonSessionHistory } from '../../../../src/boot/daemon-runtime';
 import { createSession } from '../../../../src/session';
 import { registerPreviewTerminalForWebTap, unregisterPreviewTerminalForWebTap } from '../../../../src/web-terminal/preview-tap-registry';
@@ -29,6 +30,7 @@ import {
   newMetaMessage,
   newUserMessage,
   parseMcpAppPayload,
+  pushToolCards,
   runAcpForeignTurnObserver,
   runChatTurnAcp,
   type ChatBlock,
@@ -794,7 +796,7 @@ describe('runChatTurnAcp — CV-1b chat self-turn ACP path', () => {
     expect(handle.sentRpcs).toHaveLength(1);
     expect(handle.sentRpcs[0]).toEqual({
       method: 'session/prompt',
-      params: { sessionId: 'sess-A', prompt: [{ type: 'text', text: 'hello' }], _meta: { elanous: { chatWidgets: true, messageId: expect.any(String) } } },
+      params: { sessionId: 'sess-A', prompt: [{ type: 'text', text: 'hello' }], _meta: { elanous: { chatWidgets: true, heldList: true, messageId: expect.any(String) } } },
     });
     expect(partials).toEqual(['Hello ', 'Hello world']);
     expect(result.message.text).toBe('Hello world');
@@ -919,7 +921,7 @@ describe('runChatTurnAcp — CV-1b chat self-turn ACP path', () => {
     expect(handle.sentRpcs[0]!.params).toEqual({
       sessionId: 'sess-E',
       prompt: userContent,
-      _meta: { elanous: { chatWidgets: true, messageId: expect.any(String) } },
+      _meta: { elanous: { chatWidgets: true, heldList: true, messageId: expect.any(String) } },
     });
   });
 
@@ -928,6 +930,52 @@ describe('runChatTurnAcp — CV-1b chat self-turn ACP path', () => {
     await expect(
       runChatTurnAcp(handle.acp, 'hi', makeAcpCtx('')),
     ).rejects.toThrow(/sessionId required/);
+  });
+
+  it('preserves received words across one stop and ignores a second stop and late words', async () => {
+    const handlers = new Set<AcpFrameHandler>();
+    const sentRpcs: { method: string; params: unknown }[] = [];
+    let promptStarted!: () => void;
+    const started = new Promise<void>((resolve) => { promptStarted = resolve; });
+    let finishPrompt!: (value: unknown) => void;
+    const prompt = new Promise<unknown>((resolve) => { finishPrompt = resolve; });
+    const acp: AcpConnection = {
+      send: async (method, params) => {
+        sentRpcs.push({ method, params });
+        if (method === 'session/prompt') {
+          handlers.forEach((handler) => handler(chunkUpdate('sess-stop', {
+            sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'already received' },
+          })));
+          promptStarted();
+          return prompt;
+        }
+        return null;
+      },
+      on: (kind, cb) => {
+        if (kind === 'sessionUpdate') { handlers.add(cb); return () => { handlers.delete(cb); }; }
+        return () => {};
+      },
+      onAny: () => () => {}, onRequest: () => () => {}, onState: () => () => {},
+      state: 'OPEN', close: () => {}, readyState: 1, ready: Promise.resolve(''),
+    };
+    const controller = new AbortController();
+    const partials: string[] = [];
+    const running = runChatTurnAcp(acp, 'stop this', makeAcpCtx('sess-stop'), {
+      signal: controller.signal,
+      onPartial: (full) => partials.push(full),
+    });
+    await started;
+    controller.abort();
+    controller.abort();
+    handlers.forEach((handler) => handler(chunkUpdate('sess-stop', {
+      sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ' words after stop' },
+    })));
+    finishPrompt({ stopReason: 'cancelled' });
+    const { message } = await running;
+    expect(sentRpcs.filter(({ method }) => method === 'session/cancel')).toHaveLength(1);
+    expect(partials).toEqual(['already received']);
+    expect(message.text).toBe('already received');
+    expect(message.meta?.stopReason).toBe('cancelled');
   });
 
   it('forwards stopReason from RPC response into ChatMessage.meta', async () => {
@@ -1279,6 +1327,19 @@ describe('runAcpForeignTurnObserver — CV-1 cross-surface mirror', () => {
     emit(chunkUpdate('sess-progress', { sessionUpdate: 'tool_call_update', toolCallId: 'a', status: 'in_progress', title: 'Working' }));
     expect(blocks[0]).toMatchObject({ id: 'a', status: 'running' });
     expect((blocks[0] as Extract<ChatBlock, { kind: 'tool_use' }>).endedAt).toBeUndefined();
+    dispose();
+  });
+
+  it('keeps one debate card as a group chat completes', () => {
+    const { acp, emit } = makeMockAcp();
+    let blocks: ChatBlock[] = [];
+    const dispose = runAcpForeignTurnObserver(acp, 'sess-debate', { onPlaceholder: () => 'p1', onPartialBlocks: (_id, next) => { blocks = next; } });
+    emit(chunkUpdate('sess-debate', { sessionUpdate: 'tool_call', toolCallId: 'debate-1', title: 'work_together', rawInput: { way: 'group-chat', question: 'Which?', sides: ['Mina', 'Joon'] } }));
+    expect(blocks.filter(block => block.kind === 'together')).toHaveLength(1);
+    expect(blocks.find(block => block.kind === 'together')).toMatchObject({ card: { running: true } });
+    emit(chunkUpdate('sess-debate', { sessionUpdate: 'tool_call_update', toolCallId: 'debate-1', status: 'completed', rawOutput: { together: { answer: 'Final answer', open: 'Open doubt', members: [{ name: 'Mina', role: 'Chair', status: 'done', words: 'Mina position' }] } } }));
+    expect(blocks.filter(block => block.kind === 'together')).toHaveLength(1);
+    expect(blocks.find(block => block.kind === 'together')).toMatchObject({ card: { running: false, answer: 'Final answer' } });
     dispose();
   });
 
@@ -2267,7 +2328,9 @@ test('conductor turn metadata reaches only its own model context', async () => {
 
 test('conductor tools restrict targets to the current conversation and require confirmation', async () => {
   const writes: string[] = [];
-  const terminal = { isAlive: true, addRawOutputTap: () => () => {}, write: (text: string) => writes.push(text) };
+  const front = spyOn(terminalFront, 'frontProgram').mockResolvedValue('unknown');
+  const waits = spyOn(terminalFront, 'shellWaits').mockResolvedValue('line');
+  const terminal = { isAlive: true, shellPid: process.pid, addRawOutputTap: () => () => {}, write: (text: string) => writes.push(text) };
   const off = registerPreviewTerminalForWebTap(terminal as never, 'conversation-a', 'terminal-left', { terminalOutput: async () => true });
   try {
     const cells = [
@@ -2290,10 +2353,13 @@ test('conductor tools restrict targets to the current conversation and require c
     expect(await surface.dispatch('cells_send', { cellId: 'left', line: 'test' }, { ...ctx, surfaceHitlChannels: [denied] })).toEqual({ error: 'not approved' });
     expect(writes).toEqual([]);
     const channel = { name: 'test', request: async () => true, cancel: () => {} };
+    expect(await surface.dispatch('cells_send', { cellId: 'left', line: 'test' }, { ...ctx, surfaceHitlChannels: [channel] })).toEqual({ sent: false, cell: 'left', error: 'Nothing was written: it cannot be told what the terminal waits for.' });
+    expect(writes).toEqual([]);
+    front.mockResolvedValue('shell');
     expect(await surface.dispatch('cells_send', { cellId: 'left', line: '테스트 돌려줘' }, { ...ctx, surfaceHitlChannels: [channel] })).toEqual({ sent: 'left' });
-    expect(writes).toEqual(['테스트 돌려줘\r']);
+    expect(writes).toEqual(['테스트 돌려줘', '\r']);
     expect(await surface.dispatch('unrelated', {}, ctx)).toBe('unchanged');
-  } finally { off(); unregisterPreviewTerminalForWebTap(terminal as never); }
+  } finally { waits.mockRestore(); front.mockRestore(); off(); unregisterPreviewTerminalForWebTap(terminal as never); }
 });
 
 test('synthetic conductor turn reaches the model and sends only after ACP approval', async () => {
@@ -2302,7 +2368,9 @@ test('synthetic conductor turn reaches the model and sends only after ACP approv
   setElanousConfigDir(join(root, 'config'));
   process.env.ELANOUS_SESSION_ROOT = join(root, 'sessions');
   const sent: string[] = [];
-  const terminal = { isAlive: true, addRawOutputTap: () => () => {}, write: (line: string) => sent.push(line) };
+  const front = spyOn(terminalFront, 'frontProgram').mockResolvedValue('shell');
+  const waits = spyOn(terminalFront, 'shellWaits').mockResolvedValue('line');
+  const terminal = { isAlive: true, shellPid: process.pid, addRawOutputTap: () => () => {}, write: (line: string) => sent.push(line) };
   const a = createSession();
   const b = createSession();
   const off = registerPreviewTerminalForWebTap(terminal as never, a.id, 'left-terminal', { terminalOutput: async () => true });
@@ -2332,9 +2400,9 @@ test('synthetic conductor turn reaches the model and sends only after ACP approv
     expect(observations[0]?.result).toEqual({ sent: 'left' });
     expect(observations[1]?.messages).not.toContain('left-terminal');
     expect(observations[1]?.tools).not.toContain('cells_send');
-    expect(sent).toEqual(['테스트 돌려줘\r']);
+    expect(sent).toEqual(['테스트 돌려줘', '\r']);
   } finally {
-    model.mockRestore(); off(); unregisterPreviewTerminalForWebTap(terminal as never); resetElanousConfigDir();
+    waits.mockRestore(); front.mockRestore(); model.mockRestore(); off(); unregisterPreviewTerminalForWebTap(terminal as never); resetElanousConfigDir();
     if (oldSession === undefined) delete process.env.ELANOUS_SESSION_ROOT; else process.env.ELANOUS_SESSION_ROOT = oldSession;
     rmSync(root, { recursive: true, force: true });
   }
@@ -2371,4 +2439,22 @@ test('ordinary daemon turn preserves model tools and output without conductor me
     if (oldSession === undefined) delete process.env.ELANOUS_SESSION_ROOT; else process.env.ELANOUS_SESSION_ROOT = oldSession;
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('app and together results both survive repeated tool results', () => {
+  const blocks: ChatBlock[] = [];
+  const result = { myApp: 'hosted:notes', together: { answer: 'One answer', open: 'One question', members: [{ name: 'Mina', role: 'researcher', words: 'Evidence', status: 'done' }] } };
+  expect(pushToolCards(blocks, result, 'work_together')).toBe(true);
+  expect(pushToolCards(blocks, result, 'work_together')).toBe(true);
+  expect(blocks.filter(block => block.kind === 'my_app')).toEqual([{ kind: 'my_app', id: 'hosted:notes' }]);
+  expect(blocks.filter(block => block.kind === 'together')).toHaveLength(1);
+  expect(pushToolCards([], { myApp: '../bad', together: { answer: 'broken' } }, 'work_together')).toBe(false);
+});
+
+test('a finished build identity becomes one saved chat app block', () => {
+  const blocks: ChatBlock[] = [];
+  expect(pushToolCards(blocks, { content: [{ type: 'text', text: JSON.stringify({ myApp: 'hosted:notes' }) }] })).toBe(true);
+  pushToolCards(blocks, { myApp: 'hosted:notes' });
+  expect(blocks.filter(block => block.kind === 'my_app')).toEqual([{ kind: 'my_app', id: 'hosted:notes' }]);
+  expect(pushToolCards([], { myApp: '../bad' })).toBe(false);
 });

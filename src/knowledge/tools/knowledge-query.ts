@@ -15,7 +15,7 @@ import { packIdString } from '../kgs/pack.js';
 import { validateKnowledgePack } from '../write.js';
 
 const BUNDLED_SYSTEM_ARCHITECTURE = fileURLToPath(new URL('../../../packs/system-architecture-public/', import.meta.url));
-const BUNDLED_SYSTEM_ARCHITECTURE_ID = 'pack:system-architecture-public@0.2.0';
+const BUNDLED_SYSTEM_ARCHITECTURE_ID = 'pack:system-architecture-public@0.2.1';
 
 function bundledSystemArchitectureEnabled(opts: KnowledgeQueryDispatchOpts): boolean {
   return opts.bundledSystemArchitecture ?? process.env.ELANOUS_SYSTEM_ARCH_PACK !== 'off';

@@ -47,6 +47,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     retry.release();
     const reopened = door.rows(request).find(row => row.event === 'reopened-no-start');
     if (!reopened || !String(reopened.reason).includes('no fleet rows')) return simWorldFailure('missing-row retry had no explicit one-line reason');
+    const secondRetry = openLaunchRequestDoor({ root: ctx.universeRoot, source: 'accepted-goal-sim', readFleetRows: () => [] }).claim!(request);
+    try {
+      assert.equal(secondRetry.status, 'refused', 'a missing-row receipt can reopen only once across door instances');
+      assert.equal(door.rows(request).filter(row => row.event === 'reopened-no-start').length, 1);
+      assert.equal(reopened.reason, 'no fleet rows for request; retrying the accepted request');
+    } finally {
+      if (secondRetry.status === 'claimed' || secondRetry.status === 'forced') secondRetry.release();
+    }
     ctx.recorder.event('accepted-goal-ledger', { accepted: accepted.length, durableRows: accepted.length, retry: 'reopened-no-start' });
     const dir = join(ctx.universeRoot, 'conductor');
     const fleet = conductorOverflowFleet({ dir, staleMin: 30, policy: {} as never, world: 'ops', version: 'ask' });
@@ -58,6 +66,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.deepEqual(events, ['fleet-refused']);
     assert.deepEqual(readLedger({ dir }).goals, {});
     ctx.recorder.event('fleet.contract-refused', { reason: result.refused });
+
+    // If a lifetime check throws, both locks must still be released for the next round.
+    const cut = new Error('synthetic lifetime check interruption');
+    assert.throws(() => withConductorLock(dir, 'interrupted-asker', new Date(), 30, () => {
+      const rival = { dir, runId: 'interrupted-ship' };
+      const gotTurn = tryTurn(rival);
+      try { assert.equal(gotTurn, false, 'accepted-goal lifetime check excludes a concurrent ship writer'); }
+      finally { if (gotTurn) endTurn(rival); }
+      throw cut;
+    }), error => error === cut);
+    const recovered = withConductorLock(dir, 'recovered-asker', new Date(), 30, () => true);
+    assert.deepEqual(recovered, { ok: true, value: true }, 'a throwing lifetime check releases both locks');
 
     // A second ship/refill writer must not obtain its turn during an external ledger write.
     const writer = withConductorLock(dir, 'ask-writer', new Date(), 30, () => {
@@ -71,14 +91,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const deps = { dir, runId: 'refill', now: new Date('2026-12-26T00:00:00Z'), policy: loadFleetConductorPolicy(), ports: {} } as ConductorDeps;
     const ship = { dir, runId: 'ship' };
     assert.equal(tryTurn(ship), true);
+    try {
     const stale = readLedger(deps);
+    const acceptedWhileHeld: string[] = [];
+    const stillPresent = (id: string): boolean => Object.values(readLedger(deps).goals).some(g => g.askRunId === id)
+      || queuedGoalWrites(dir).some(w => w.op === 'launch' && w.row.askRunId === id);
     for (const id of ['run-one', 'run-two', 'run-three', 'run-four']) {
       const submitted = await submitAskFleet({ fleet, runId: id, goal: `Goal ${id}`, host: 'worker', why: 'test', append: () => {} });
       assert.equal(submitted.ok, true);
+      acceptedWhileHeld.push(id);
+      for (const acceptedId of acceptedWhileHeld) assert.equal(stillPresent(acceptedId), true, `${acceptedId} remains present after intake`);
       assert.equal(queuedGoalWrites(dir).some(w => w.op === 'launch' && w.row.askRunId === id), true, `${id} waits while ship has a snapshot`);
     }
     saveLedger(deps, stale);
-    endTurn(ship);
+    for (const acceptedId of acceptedWhileHeld) assert.equal(stillPresent(acceptedId), true, `${acceptedId} survives stale save`);
+    } finally { endTurn(ship); }
     // Cut after reading the line but before its ledger save: the original entries still exist.
     const interrupted = readLedger(deps);
     const pending = takeGoalQueue(dir, interrupted.goals as never, 20);
@@ -89,6 +116,31 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.equal(taken.taken.length, 4);
     assert.deepEqual(Object.values(readLedger(deps).goals).map(g => g.askRunId).sort(), ['run-four', 'run-one', 'run-three', 'run-two']);
     assert.equal(queuedGoalWrites(dir).length, 0);
+
+    // Stopping while the conductor holds its turn removes the accepted queued goal.
+    const queueHolder = { dir, runId: 'stop-queue-holder' };
+    assert.equal(tryTurn(queueHolder), true);
+    try {
+      const queuedStop = await submitAskFleet({ fleet, runId: 'run-stop-queued', goal: 'Goal to stop while queued', host: 'worker', why: 'test', append: () => {} });
+      assert.equal(queuedStop.ok, true);
+      if (!queuedStop.ok) throw new Error('queued stop goal was not accepted');
+      assert.equal(queuedGoalWrites(dir).some(w => w.op === 'launch' && w.row.askRunId === 'run-stop-queued'), true);
+      const stopResult = await fleet.stop(queuedStop.workerId, 'synthetic requester stop');
+      assert.deepEqual(stopResult, { ok: true, detail: 'stopped (removed from goal queue)' });
+      assert.equal(queuedGoalWrites(dir).some(w => w.op === 'launch' && w.row.askRunId === 'run-stop-queued'), false);
+    } finally { endTurn(queueHolder); }
+
+    // The asker's own stop must terminate a goal that the intake accepted.
+    const toStop = await submitAskFleet({ fleet, runId: 'run-stop', goal: 'Goal to stop', host: 'worker', why: 'test', append: () => {} });
+    assert.equal(toStop.ok, true);
+    if (!toStop.ok) throw new Error('stop goal was not accepted');
+    assert.equal(Object.values(readLedger(deps).goals).some(g => g.askRunId === 'run-stop'), true);
+    const stopped = await fleet.stop(toStop.workerId, 'synthetic requester stop');
+    assert.equal(stopped.ok, true);
+    const stopRow = Object.values(readLedger(deps).goals).find(g => g.askRunId === 'run-stop');
+    assert.equal(stopRow?.status, 'failed');
+    const collected = await fleet.collect(toStop.workerId);
+    assert.equal('final' in collected && collected.final, true);
 
     // A failed read must not replace the existing ledger with an empty one.
     const broken = join(ctx.universeRoot, 'broken'); mkdirSync(broken, { recursive: true });

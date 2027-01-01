@@ -192,3 +192,29 @@ test('rehearsal steps accept PlanPaths and derive the rehearsal worktree from th
   const steps = rehearsalSteps(V, CLOCK, { notesFile: join(root, 'notes.md'), prepDir: join(root, 'prep') }, { repo, worktree, instanceRoot: root });
   expect(steps.find(step => step.id === 'cut')?.cmd).toContain(join(repo, '.claude', 'wt', `release-${V}-rehearsal`));
 });
+
+test('CUT-KNOWS-WHAT-IT-LEAVES-BEHIND: a cut older than the newest green main names the landings it leaves behind before it cuts', async () => {
+  const w = world();
+  // c[1] and c[3] are measured green, c[3] is the newest green main, but c[2]..c[3] has desktop broken so cut takes c[1]
+  w.green(w.c[1]!, w.c[3]!);
+  w.built('web', { ok: true, commit: w.c[4] });
+  w.built('desktop', { ok: false, commit: w.c[3], broken: { after: w.c[1] } });
+  const got = measuredCutCommit(w.root, w.repo, w.now, V);
+  expect('sha' in got).toBe(true);
+  if ('sha' in got) {
+    expect(got.sha).toBe(w.c[1]!);
+    expect(got.newestGreen).toBe(w.c[3]!);
+    expect(got.leftBehind?.map(l => l.sha)).toEqual([w.c[2]!, w.c[3]!]);
+  }
+  w.run(); await w.tick();
+  expect(w.cut()).toBe(w.c[1]!);
+  const cutCard = w.mail.find(m => m.includes('Leaves behind 2 green landing(s)'));
+  expect(cutCard).toBeDefined();
+  expect(cutCard).toContain(w.c[2]!.slice(0, 12));
+  expect(cutCard).toContain(w.c[3]!.slice(0, 12));
+  expect(readLedger(w.root, V).find(r => r.kind === 'cut-from')).toMatchObject({
+    sha: w.c[1]!,
+    newestGreen: w.c[3]!,
+    leftBehind: [{ sha: w.c[2]!, title: 'landing 2' }, { sha: w.c[3]!, title: 'landing 1' }],
+  });
+});

@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/HEAL-FIX-MAIN-RED-2612280452":{"expect":"green","greenSince":"2026-12-28","reason":"Main RED independent work and known-failure expiry preserve the failure signal."}}}

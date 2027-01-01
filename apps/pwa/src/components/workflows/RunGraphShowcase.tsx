@@ -50,7 +50,7 @@ function RunPanel({ index, title, runId, picks, selectionVersion, onSelect }: {
       <header className="flex items-center gap-2 border-b border-border p-2">
         <h3 className="shrink-0 text-xs font-semibold">{index + 1}. {title}</h3>
         <select aria-label={`${title} 실제 런 선택`} data-testid={`showcase-run-select-${index}`} value={runId ?? ''}
-          onChange={(event) => onSelect(event.target.value || null)} className="min-w-0 flex-1 rounded border border-border bg-surface px-2 py-1 text-[10px]">
+          onChange={(event) => onSelect(event.target.value || null)} className="min-w-0 flex-1 rounded border border-border bg-surface px-2 py-1 text-[11px]">
           <option value="">실제 런 선택</option>
           {picks.map((pick) => (
             <option key={pick.runId} value={pick.runId}>{pick.live ? '도는 중' : '완료'} · {pick.label} · {pick.runId}</option>
@@ -59,7 +59,7 @@ function RunPanel({ index, title, runId, picks, selectionVersion, onSelect }: {
       </header>
       {runId ? (
         <>
-          <div role="group" aria-label={`${title} 적응형 그래프 사건`} aria-live="polite" className="grid grid-cols-3 gap-1 p-2 text-[10px]">
+          <div role="group" aria-label={`${title} 적응형 그래프 사건`} aria-live="polite" className="grid grid-cols-3 gap-1 p-2 text-[11px]">
             <section data-testid={`arg-added-panel-${index}`} className={`min-w-0 rounded border border-border p-1 ${evidence.addedNodes.length > 0 ? 'animate-pulse ring-2 ring-primary/50 motion-reduce:animate-none' : ''}`}>
               <h4 className="font-semibold">노드 추가</h4>
               <p className="font-mono text-base" data-testid={`arg-added-count-${index}`}>{evidence.addedNodes.length}</p>
@@ -77,7 +77,7 @@ function RunPanel({ index, title, runId, picks, selectionVersion, onSelect }: {
             </section>
           </div>
           {evidence.orderedEvents.length > 0 && (
-            <ol aria-label={`${title} 적응 장면 순서`} data-testid={`arg-event-stream-${index}`} className="mx-2 mb-2 flex flex-wrap gap-1 text-[10px]">
+            <ol aria-label={`${title} 적응 장면 순서`} data-testid={`arg-event-stream-${index}`} className="mx-2 mb-2 flex flex-wrap gap-1 text-[11px]">
               {evidence.orderedEvents.map((event) => {
                 const label = event.type === 'node-added'
                   ? `${event.kind === 'hand' ? '손' : '노드 추가'} · ${event.node}`
@@ -91,7 +91,7 @@ function RunPanel({ index, title, runId, picks, selectionVersion, onSelect }: {
             </ol>
           )}
           {journeyEdges.length > 0 && (
-            <section aria-label={`${title} 선택 경로 근거`} data-testid={`arg-route-outcome-${index}`} className="mx-2 mb-2 rounded border border-primary/40 bg-primary/5 p-2 text-[10px]">
+            <section aria-label={`${title} 선택 경로 근거`} data-testid={`arg-route-outcome-${index}`} className="mx-2 mb-2 rounded border border-primary/40 bg-primary/5 p-2 text-[11px]">
               <h4 className="font-semibold">run ledger 선택 경로 · selector={journeyEdges.every((edge) => edge.source === 'graph') ? 'graph' : 'mixed'}</h4>
               <ol className="mt-1 space-y-0.5">
                 {journeyEdges.map((edge, edgeIndex) => <li key={`${edge.seq ?? edgeIndex}:${edge.from}:${edge.taken}`}>
@@ -101,14 +101,14 @@ function RunPanel({ index, title, runId, picks, selectionVersion, onSelect }: {
               </ol>
             </section>
           )}
-          <section aria-label={`${title} 손 노드 카드`} data-testid={`arg-hand-card-${index}`} className="mx-2 mb-2 rounded border border-border p-2 text-[10px]">
+          <section aria-label={`${title} 손 노드 카드`} data-testid={`arg-hand-card-${index}`} className="mx-2 mb-2 rounded border border-border p-2 text-[11px]">
             <h4 className="font-semibold">손 노드 · 누가 무엇을</h4>
             {evidence.handNodes.length > 0
               ? evidence.handNodes.map((event) => <p key={`${event.seq}:${event.node}`} className="truncate text-text-secondary" title={event.what ?? event.reason}>{event.who ?? event.decider} → {event.what ?? event.node}{event.missionId ? ` · ${event.missionId}` : ''}</p>)
               : <p className="text-text-tertiary">이 런 원장에 기록된 손 노드 없음</p>}
           </section>
           {selectedNode && (
-            <section aria-label={`${title} 노드 근거 미리보기`} data-testid={`node-evidence-${index}`} className="mx-2 mb-2 rounded border border-primary/40 bg-primary/5 p-2 text-[10px]">
+            <section aria-label={`${title} 노드 근거 미리보기`} data-testid={`node-evidence-${index}`} className="mx-2 mb-2 rounded border border-primary/40 bg-primary/5 p-2 text-[11px]">
               <header className="flex items-center gap-2">
                 <h4 className="font-semibold">근거 · <span className="font-mono">{selectedNode}</span></h4>
                 <button type="button" className="ml-auto rounded border border-border px-1.5" onClick={() => {
@@ -128,10 +128,10 @@ function RunPanel({ index, title, runId, picks, selectionVersion, onSelect }: {
           )}
           <section className="mx-2 mb-2 rounded border border-border">
             <button type="button" aria-expanded={reportOpen} aria-controls={`showcase-report-${index}`} data-testid={`showcase-report-toggle-${index}`}
-              onClick={() => setReportState({ version: selectionVersion, open: !reportOpen })} className="flex w-full items-center justify-between p-2 text-left text-[10px] font-semibold">
+              onClick={() => setReportState({ version: selectionVersion, open: !reportOpen })} className="flex w-full items-center justify-between p-2 text-left text-[11px] font-semibold">
               결과 리포트 {reportOpen ? '접기' : '펼치기'} <span aria-hidden="true">{reportOpen ? '−' : '+'}</span>
             </button>
-            {reportOpen && <div id={`showcase-report-${index}`} data-testid={`showcase-report-${index}`} className="space-y-1 border-t border-border p-2 text-[10px]">
+            {reportOpen && <div id={`showcase-report-${index}`} data-testid={`showcase-report-${index}`} className="space-y-1 border-t border-border p-2 text-[11px]">
               <p>{run?.title ?? run?.graphId ?? '이름 없는 런'} · 상태 {run?.status ?? '기록 없음'}{run?.stage ? ` · 단계 ${run.stage}` : ''}</p>
               <p>시작 {run?.startedAt ?? '기록 없음'} · 종료 {run?.endedAt ?? '진행 중/기록 없음'}{elapsed !== null ? ` · 경과 ${Math.round(elapsed / 1000)}초` : ''}</p>
               <p>원장 단계 {run?.steps.length ?? 0} · ledger events {run?.ledgerEvents ?? 0}{run?.prNumber !== null && run?.prNumber !== undefined ? ` · PR #${run.prNumber}` : ''}{run?.substrate ? ` · ${run.substrate}` : ''}</p>

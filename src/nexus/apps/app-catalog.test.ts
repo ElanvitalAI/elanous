@@ -113,7 +113,7 @@ test('a copied sharer name is not the same source: the share code decides, and a
   store.addShared({ via: { code: 'ELN-AAAA-BBBB', name: 'KD class' }, relay: 'https://r.test', manifest });
   const shownForA = `1.0.0|${manifest.entry}|camera|https://r.test|ELN-AAAA-BBBB`;
   expect(store.run('photo-booth', { accept: shownForA }).outcome).toBe('opened');
-  // Same name, same manifest, another code (someone copied «KD class»): asks, and A's agreement does not open it.
+  // Same name, same manifest, another code (someone copied «demo class»): asks, and A's agreement does not open it.
   store.addShared({ via: { code: 'ELN-EEEE-FFFF', name: 'KD class' }, relay: 'https://evil.test', manifest });
   expect(store.run('photo-booth', { accept: null }).outcome).toBe('consent-required');
   expect(store.run('photo-booth', { accept: shownForA }).outcome).toBe('consent-required');

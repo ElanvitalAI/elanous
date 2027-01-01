@@ -45,6 +45,7 @@ export function healShims(binDirectory: string, env: Readonly<Record<string, str
       const near = win32.relative(binDirectory, bun), under = win32.relative(home, bun);
       const plain = [`%~dp0${near}`, `%USERPROFILE%\\${under}`].find((path, i) => /^[\x20-\x7e]+$/.test(path) && !win32.isAbsolute(i ? under : near));
       if (!plain) continue;
+      // ps1-encoding: not-ps1 staged file is a Windows cmd shim
       writeFileSync(staged, shimText(plain));
       renameSync(staged, file);
       healed.push(name);

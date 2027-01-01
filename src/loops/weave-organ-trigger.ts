@@ -16,6 +16,7 @@
 // 세 얼굴: 관측 = the trigger registry rows (one per dedupeKey) ⊕ the routed runs ⊕ `<state>/elan-organ/weave-done/<id>.jsonl` /
 //          판단 근거 = the target weave's `loop.trigger.events` (YAML) / 수복과 인계 = a redelivery is `duplicate`, never a second run;
 //          a target that fails to start is reported per target (the other targets still run).
+import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
@@ -78,15 +79,49 @@ function yamlFiles(dir: string): string[] {
   });
 }
 
+interface CachedWeaveTarget {
+  readonly path: string;
+  readonly graphId: string;
+  readonly events: readonly string[];
+}
+
+// Re-parsing 1000+ YAML files under graphs/ on every weave-done or organ-signal dispatch pinned CPU
+// for ~1s per event and timed out multi-seed SimKit runs (ELAN-HSC-POOL-6-EVENT). Cache each directory's
+// parsed v2 trigger declarations by path+content sha256 fingerprint so edits, additions, and removals
+// are observed on the very next call while unchanged trees skip YAML parsing.
+const weaveTargetCache = new Map<string, { fingerprint: string; targets: readonly CachedWeaveTarget[] }>();
+
+function declaredWeaveTargetsInDir(dir: string): readonly CachedWeaveTarget[] {
+  const files = yamlFiles(dir).sort();
+  const contents = files.map((file) => {
+    const raw = readFileSync(file);
+    const digest = createHash('sha256').update(raw).digest('hex');
+    return { file, raw, digest };
+  });
+  const fingerprint = contents.map((entry) => `${entry.file}\0${entry.digest}`).join('\n');
+  const cached = weaveTargetCache.get(dir);
+  if (cached?.fingerprint === fingerprint) return cached.targets;
+  const targets: CachedWeaveTarget[] = [];
+  for (const { file, raw } of contents) {
+    let doc: unknown;
+    try { doc = parseYaml(raw.toString('utf8')); } catch { continue; }
+    if (!isMap(doc) || doc.apiVersion !== 'elanous.dev/graph/v2' || !isMap(doc.loop) || !isMap(doc.loop.trigger) || !isMap(doc.graph)) continue;
+    const events = doc.loop.trigger.events;
+    if (Array.isArray(events) && typeof doc.graph.id === 'string') {
+      targets.push({ path: file, graphId: doc.graph.id, events: events.filter((e): e is string => typeof e === 'string') });
+    }
+  }
+  weaveTargetCache.set(dir, { fingerprint, targets });
+  return targets;
+}
+
 /** v2 weaves under `dirs` that declare `type` in `loop.trigger.events` (a file that does not parse is skipped, never fatal). */
 export function declaredWeaveTargets(dirs: readonly string[], type: string): Array<{ readonly path: string; readonly graphId: string }> {
   const out: Array<{ path: string; graphId: string }> = [];
-  for (const file of dirs.flatMap(yamlFiles)) {
-    let doc: unknown;
-    try { doc = parseYaml(readFileSync(file, 'utf8')); } catch { continue; }
-    if (!isMap(doc) || doc.apiVersion !== 'elanous.dev/graph/v2' || !isMap(doc.loop) || !isMap(doc.loop.trigger) || !isMap(doc.graph)) continue;
-    const events = doc.loop.trigger.events;
-    if (Array.isArray(events) && events.includes(type) && typeof doc.graph.id === 'string') out.push({ path: file, graphId: doc.graph.id });
+  for (const dir of dirs) {
+    for (const target of declaredWeaveTargetsInDir(dir)) {
+      if (target.events.includes(type)) out.push({ path: target.path, graphId: target.graphId });
+    }
   }
   return out.sort((a, b) => a.path.localeCompare(b.path));
 }

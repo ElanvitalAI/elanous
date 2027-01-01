@@ -13,10 +13,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     let tip = base, now = new Date('2026-12-21T09:57:00Z');
     const clock = () => now;
     const wakes: string[] = [];
-    const wakeCount = () => wakes.length;
+    // This incident's own wakes: with time moving on, the same round may wake another loop for a stop of its own.
+    const wakeCount = () => wakes.filter(graph => graph === 'silence-watch-agent').length;
     const stale = () => {
       const { result } = catchTick(root, +now, {
-        git: args => ({ status: 0, stderr: '', stdout: args[0] === 'rev-parse' ? tip : '25' }),
+        git: args => ({ status: 0, stderr: '', // Landings are plenty here: the rate has a wake of its own, and its target moves.
+          stdout: args[0] === 'rev-parse' ? tip : '100000' }),
         hosts: () => ['left', 'right'], decisions: [], snapshot: { at: +now, count: 1 },
         door: () => ({ rc: 0, out: '' }),
         surgery: { wake: graph => { wakes.push(graph); return true; }, value: () => 'not expected', repair: cell => cell.id },
@@ -24,8 +26,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ctx.recorder.event('director.main', { tip, active: result.active, wakes: wakes.length });
       return result.active.includes('Main status stale:main');
     };
-    if (!stale() || wakes[0] !== 'four-hour-clear-sweep' || wakeCount() !== 1)
-      return simWorldFailure('Missing clear sweep wake for unverified main');
+    if (!stale() || wakes[0] !== 'silence-watch-agent' || wakeCount() !== 1)
+      return simWorldFailure('Missing wake of the watch that checks main again for unverified main');
     if (!stale() || wakeCount() !== 1)
       return simWorldFailure('Repeated observation dispatched another wake');
 
@@ -56,8 +58,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return simWorldFailure('A subsequent unverified landing was not stale during the alert grace period');
     now = new Date('2026-12-21T10:22:00Z');
     const overdueActive = stale();
-    if (!overdueActive || wakeCount() !== 2 || wakes[1] !== 'four-hour-clear-sweep')
-      return simWorldFailure(`An overdue unverified landing did not reopen the incident: active=${overdueActive} wakes=${wakeCount()} status=${JSON.stringify(mainStatus(root, now, tip))}`);
+    if (!overdueActive || wakeCount() !== 2)
+      return simWorldFailure(`An overdue unverified landing did not reopen the incident: active=${overdueActive} wakes=${wakes.join()} status=${JSON.stringify(mainStatus(root, now, tip))}`);
     return { ok: true };
   },
 }];

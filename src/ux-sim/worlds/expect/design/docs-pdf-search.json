@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-PDF-SEARCH": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A Korean word is found and walked in a temporary project's PDF; an image-only PDF says it has no text."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-DAC44523-24106-1-PROOF": {
+      "expect": "green",
+      "reason": "Discovery skips dangling and cyclic links while retaining ordinary tests and filesystem errors",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

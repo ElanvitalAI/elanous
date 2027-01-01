@@ -1,0 +1,5 @@
+schema: 1
+world: design
+scenarios:
+  - id: DOCS-SHARE-LOOK-ONLY-LINK-C1
+    module: src/ux-sim/sim-world/design/docs-share-look-only-link.ts

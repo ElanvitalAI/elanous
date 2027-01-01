@@ -143,12 +143,14 @@ const WINDOWS_SETUP = {
     install: 'Install Elanous on Windows', ready: 'Ready on Windows', optional: 'WSL is optional',
     message: 'This feature requires WSL.', detail: 'Installation is optional. Windows may ask for administrator approval and restart. Other features will keep working.',
     accept: 'Set up WSL', decline: 'Not now',
+    diskFull: 'There is not enough room on this PC\'s disk. Free a few gigabytes, then try again. Your chats and files are unchanged.',
   },
   ko: {
     incomplete: 'WSL 설치가 끝나지 않았습니다.', resume: 'WSL 설치 이어서',
     install: 'Windows에 엘라누스 설치', ready: 'Windows에서 사용 준비 완료', optional: 'WSL은 선택 사항입니다',
     message: '이 기능은 WSL이 필요합니다.', detail: '설치는 선택 사항입니다. 관리자 승인과 재부팅이 필요할 수 있습니다. 나머지 기능은 계속 사용할 수 있습니다.',
     accept: 'WSL 설치 설정', decline: '나중에',
+    diskFull: '이 PC의 디스크 공간이 부족합니다. 몇 GB를 비운 뒤 다시 시도하세요. 대화와 파일은 그대로 있습니다.',
   },
 };
 

@@ -1,7 +1,8 @@
 import { expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PluginHost } from './host.js';
 import { loadPluginManifestFromDir, parsePluginManifest } from './manifest.js';
 import { knownPackIds } from './known-packs.js';
 import { listStudios, parseStudio, studioProblems } from './studio.js';
@@ -15,6 +16,11 @@ test('manifest reads either declaration and keeps legacy shape', () => {
   expect(parsePluginManifest({ id: 'x', studio: declaration, extensions: { 'ai.elanous': { studio: declaration } } }).studio).toEqual(parsed);
   expect(() => parsePluginManifest({ id: 'x', studio: declaration, extensions: { 'ai.elanous': { studio: { ...declaration, id: 'other' } } } })).toThrow('conflicts');
   expect('studio' in parsePluginManifest({ id: 'legacy' })).toBe(false);
+});
+
+test('studio action declarations remain identifiable without blocking manifest reads', () => {
+  expect(parsePluginManifest({ id: 'x', studio: declaration, actions: [{ id: 'send', kind: 'look' }] }).studioActions).toEqual([{ id: 'send', kind: 'look' }]);
+  expect(parsePluginManifest({ id: 'x', studio: declaration }).studioActions).toBeUndefined();
 });
 
 test('web metadata remains on the shelf declaration', () => {
@@ -80,4 +86,34 @@ test('a directory without a pack file is not a pack', () => {
     expect(knownPackIds(dir)).toContain('real-pack');
     expect(knownPackIds(dir)).not.toContain('empty-pack');
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('studio samples parse as independent data and refuse bad rows', () => {
+  const row = { id: 'one', name: { en: 'One' }, input: { title: 'a' } };
+  const parsed = parseStudio({ ...declaration, samples: [row] });
+  expect(parsed.samples).toEqual([row]);
+  expect(parsed.samples![0]!.input).not.toBe(row.input);
+  expect(() => parseStudio({ ...declaration, samples: [row, row] })).toThrow('studio.samples[1].id: duplicate "one"');
+  expect(() => parseStudio({ ...declaration, samples: [{ ...row, input: [] }] })).toThrow('studio.samples[0].input');
+  expect(() => parseStudio({ ...declaration, samples: [{ ...row, run: 'x' }] })).toThrow('studio.samples[0].run');
+  expect('samples' in parseStudio(declaration)).toBe(false);
+});
+
+test('shipped atelier studio declares three samples', () => {
+  const manifest = loadPluginManifestFromDir(join(import.meta.dir, '../../../plugins/atelier-studio'), {}).manifest;
+  expect(manifest.studio?.samples?.map(s => s.id)).toEqual(['small-exhibition', 'neighborhood-bookshop', 'spring-walk']);
+});
+
+test('host hands out fresh copies of declared samples', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'studio-samples-'));
+  cpSync(join(import.meta.dir, '../../../plugins/atelier-studio'), join(root, 'atelier-studio'), { recursive: true });
+  const host = new PluginHost({ log: () => {}, hudSet: () => {}, requestRender: () => {}, focusPane: () => {} }, null, { userDir: root, packsDir: join(root, 'packs') });
+  await host.discover();
+  const first = host.studioSamples('atelier');
+  expect(first.length).toBe(3);
+  first[0]!.input.title = 'changed';
+  expect(host.studioSamples('atelier')[0]!.input.title).toBe('작은 전시 안내');
+  expect(host.studioSamples('basic')).toEqual([]);
+  expect(host.studioSamples('nope')).toEqual([]);
+  rmSync(root, { recursive: true, force: true });
 });

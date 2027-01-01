@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-CHOOSES-WHAT-A-SCREEN-SHOWS": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The device door applies each screen's saved place on the next look."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PROMISE-KEPT-CORE-FINDINGS-LAND-GRAPH-2": {
+      "expect": "green",
+      "greenSince": "PROMISE-KEPT-CORE-FINDINGS-LAND-GRAPH-2",
+      "reason": "The original contracts remain pinned and a carried current core label blocks despite an r1 edge decision."
+    }
+  }
+}

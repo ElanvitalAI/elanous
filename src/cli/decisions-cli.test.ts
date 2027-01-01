@@ -124,7 +124,7 @@ test('CLI cross-check, shadow warning, strict config and alternative validation'
   expect(program.commands.find(command => command.name() === 'decisions')!.commands.find(command => command.name() === 'raise')!
     .options.find(option => option.long === '--no-xcheck')!.negate).toBe(false);
   const flags = ['raise', '--agent', 'OP', '--title', '피치', '--category', 'scope', '--s', '상황', '--c', '문제', '--q', '질문', '--a', '제안', ...judgmentArgs,
-    '--option', 'a=승인:배포', '--option', 'b=보류:일정 지연', '--recommend', 'a', '--why', '근거', '--json'];
+    '--option', 'a=승인:배포', '--option', 'b=보류:일정 지연', '--recommend', 'a', '--why', '근거', '--tier', 'delegated', '--json'];
   const run = (...args: string[]) => { lines.length = 0; program.parse(['decisions', ...withJudgment(args)], { from: 'user' }); return lines[0]; };
   try {
     writeFileSync(join(stateDir, 'config.json'), JSON.stringify({ decisions: { requireCrossCheck: false } }));
@@ -160,6 +160,28 @@ test('CLI cross-check, shadow warning, strict config and alternative validation'
   // 출처: #45542 pregate aws2·msb1 — simCli 자식 spawn 이 부하에서 5초 기본을 넘어 시간초과 → finally 미실행으로 strict 설정이
   // 뒤 시험 7건에 번졌다(TEST-DECISIONS-CLI-HOST-FLAKY). 자식 spawn 한 번을 감당하는 한도.
 }, 30_000);
+
+test('a card without a tier says that the phone of the owner stays silent; first_class is written on the card', () => {
+  const stateDir = root(), lines: string[] = [], errors: string[] = [], oldError = console.error;
+  console.error = (line: string) => { errors.push(line); };
+  const program = () => { const it = new Command(); registerDecisionsCommands(it, { humanTerminal: () => true, stateDir, resolveVersion: () => ({ released: null, dev: null, codename: null }) }, { log: line => lines.push(line) }); return it; };
+  const raise = (...more: string[]) => { lines.length = 0; errors.length = 0; program().parse(['decisions', 'raise', '--agent', 'OP', '--title', '피치', '--category', 'scope', '--s', '상황', '--c', '문제', ...judgmentArgs,
+    '--option', 'a=승인:배포', '--option', 'b=보류:일정 지연', '--recommend', 'a', '--why', '근거', '--no-xcheck', '시험', '--json', ...more], { from: 'user' }); return JSON.parse(lines[0]!) as { refs?: string[] }; };
+  const silent = '대표 폰에는 울리지 않습니다 (울리려면 대표 몫의 카드에 --tier first_class)';
+  try {
+    expect(raise().refs).toBeUndefined();
+    expect(errors).toEqual([silent]);
+    expect(raise('--tier', 'first_class', '--ref', 'pr:1').refs).toEqual(['pr:1', 'tier:first_class', 'to:owner']);
+    expect(errors).toEqual([]);
+    expect(raise('--tier', 'first_class', '--kind', 'org').refs).toEqual(['tier:first_class']); // OP's own
+    expect(errors).toEqual([silent]);
+    expect(raise('--tier', 'first_class', '--kind', 'crown').refs).toEqual(['tier:first_class', 'to:owner']);
+    expect(raise('--ref', 'tier:delegated').refs).toEqual(['tier:delegated']);
+    expect(errors).toEqual([]);
+    expect(() => raise('--tier', 'first')).toThrow('--tier must be one of');
+    expect(() => raise('--tier', 'first_class', '--ref', 'tier:auto')).toThrow('not both');
+  } finally { console.error = oldError; rmSync(stateDir, { recursive: true, force: true }); }
+});
 
 test('isolated decisions CLI skips adjudication and records the write target', () => {
   const stateDir = root();

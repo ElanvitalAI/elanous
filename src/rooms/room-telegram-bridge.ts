@@ -56,7 +56,7 @@ export function createRoomTelegramBridge(options: RoomTelegramBridgeOptions): Ro
       const open = card && !room.answers.has(message.id) && !(card.decisionRef && decisions?.closed(card.decisionRef));
       const replyMarkup = open && card ? { inline_keyboard: card.options.map(({ label, key }) =>
         [{ text: label, callback_data: `room:${message.id}:${key}` }]) } : undefined;
-      const sent = await bot.sendMessage(binding.chatId, `[${name}] ${message.body}`, { threadId: binding.topicId, replyMarkup });
+      const sent = await bot.sendMessage(binding.chatId, `[${name}] ${[message.body, ...(message.shared ?? []).flatMap((thing) => [thing.title, thing.url])].filter(Boolean).join('\n')}`, { threadId: binding.topicId, replyMarkup });
       log(sent ? 'message-exported' : 'delivery-failed', { room: room.id, message: message.id });
     }).catch(() => log('delivery-failed', { room: room.id, message: message.id }));
   });

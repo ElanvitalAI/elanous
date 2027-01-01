@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-66309-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "MyAppChatCard compiles cleanly on main with narrowed instantAiUsage and fails TS2339 if the narrowing is removed."
+    }
+  }
+}

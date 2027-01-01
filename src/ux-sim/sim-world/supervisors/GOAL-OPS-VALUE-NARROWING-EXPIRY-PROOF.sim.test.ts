@@ -37,15 +37,15 @@ test('C1 · the owner of a value that goes back to less is asked once, and the h
   expect(hour(at('15:00'))).toBeUndefined();
   expect(asks()).toHaveLength(1);
   expect(asks()[0]).toMatchObject({ intent: 'request', needsAck: true, deadlineAt: new Date(until).toISOString() });
-  expect(asks()[0]!.body).toContain(`from 3 to 1`); expect(asks()[0]!.body).toContain(`eln ops-value set '${PADS}' '3'`);
+  expect(asks()[0]!.body).toContain(`${PADS} = 3 · ends ${new Date(until).toISOString()} · it goes to 1 by itself`); expect(asks()[0]!.body).toContain('--by GUARDIAN');
   const line = { key: PADS, value: 3, after: 1, owner: 'GUARDIAN', until: new Date(until).toISOString(), narrower: true };
   expect(hour(at('19:44'))).toEqual([{ ...line, ended: false }]);
   expect(hour(at('20:44'))).toEqual([{ ...line, ended: true }]);
   expect(hour(at('21:44'))).toBeUndefined();
-  expect(asks()).toHaveLength(1);
+  expect(asks()).toHaveLength(3);   // VALUE-END-IS-ASKED: a day before, shortly before, and when it ended
 });
 
-test('C2 · where smaller means more room, going back to a larger value is asked about, and going back to a smaller one is not', async () => {
+test('C2 · where smaller means more room, going back to a larger value and going back to a smaller one stand in one letter; the hour record says which gives less', async () => {
   await put(`${PLACE}body_gib.codex-mission`, '3');   // default 8: fewer missions fit after it
   await put(`${PLACE}body_gib.subagent`, '4');        // default 2: more fit after it
   const lines = hour(at('19:30'));
@@ -54,7 +54,7 @@ test('C2 · where smaller means more room, going back to a larger value is asked
   expect([...lines].map(l => [l.key, l.value, l.after, l.narrower]).sort())
     .toEqual([[`${PLACE}body_gib.codex-mission`, 3, 8, true], [`${PLACE}body_gib.subagent`, 4, 2, false]]);
   expect(asks()).toHaveLength(1);
-  expect(asks()[0]!.body).toContain(`${PLACE}body_gib.codex-mission goes back from 3 to 8`);
+  expect(asks()[0]!.body).toContain(`${PLACE}body_gib.codex-mission = 3`); expect(asks()[0]!.body).toContain(`${PLACE}body_gib.subagent = 4`);
 });
 
 test('C3 · a switch or a list that is on and goes back to off is asked about a day before; one that is off now is not', async () => {
@@ -63,21 +63,22 @@ test('C3 · a switch or a list that is on and goes back to off is asked about a 
   await put('fleet-conductor.yaml#mix.stage_share', '{"impl":0.5,"repair":0.5}', 'OP');
   hour(until - 23 * 3_600_000);
   const to = (who: string) => store.listByRecipient(who, 0, 50).filter(m => m.body.includes('[OPS-VALUES]')).map(m => m.body);
-  const tc = to('TC').sort();
-  expect(tc).toEqual([expect.stringContaining(`${cause} goes back from true to false`), expect.stringContaining('mix.stage_share goes back from {"impl":0.5,"repair":0.5} to {}')]);
-  expect(tc[0]).toContain('it is switched off'); expect(tc[0]).toContain(`set '${cause}' 'true' --by TC`);
-  expect(to('OP')).toEqual([expect.stringContaining(`${runs} goes back from 2 to 0`)]);
-  expect(asks().map(m => m.body)).toEqual([expect.stringContaining(`${folders} goes back from worker-one to none`)]);
+  const goes = (key: string, from: string, after: string) => `${key} = ${from} · ends ${new Date(until).toISOString()} · it goes to ${after} by itself`;
+  expect(to('TC')).toEqual([expect.stringContaining(goes(cause, 'true', 'false'))]);
+  expect(to('DSP')).toEqual([expect.stringContaining(goes('fleet-conductor.yaml#mix.stage_share', '{"impl":0.5,"repair":0.5}', '{}'))]);
+  const op = to('OP'); expect(op).toHaveLength(1);   // one letter, the writer's two values in it
+  expect(op[0]).toContain(goes(runs, '2', '0')); expect(op[0]).toContain('mix.stage_share');
+  expect(asks().map(m => m.body)).toEqual([expect.stringContaining(goes(folders, 'worker-one', 'none'))]);
 });
 
-test('E1 · an expiry that gives more is only written down; a value with no end is not even that', async () => {
+test('E1 · an expiry that gives more is asked about too, for it changes what runs; a value with no end is not', async () => {
   await put(`${PLACE}batches_max`, '2'); await put(`${PLACE}cores_per_batch`, '3', 'GUARDIAN', null);
   expect(hour(at('19:30'))).toEqual([expect.objectContaining({ key: `${PLACE}batches_max`, value: 2, narrower: false })]);
-  expect(asks()).toEqual([]);
+  expect(asks()).toHaveLength(1); expect(asks()[0]!.body).not.toContain('cores_per_batch');
 });
 
 test('E2 · a mail door that was shut is tried again, even just after the end; a value written again is a new question', async () => {
   await put(PADS, '3'); shut = true; hour(at('19:30')); expect(asks()).toEqual([]);
-  shut = false; hour(at('20:30')); expect(asks()[0]!.body).toContain('went back');
+  shut = false; hour(at('20:30')); expect(asks()[0]!.body).toContain('it went to 1 by itself');
   await put(PADS, '4'); hour(at('19:40')); expect(asks()).toHaveLength(2);
 });

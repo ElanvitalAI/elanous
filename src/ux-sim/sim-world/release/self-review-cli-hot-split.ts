@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import {
   HOT_SPLIT_LOG, appendHotSplitRow, hotSplitTick, readHotSplitRows,
-  type HotSplitCell, type HotSplitIo,
+  type HotSplitIo,
 } from '../../../kit/feature-overlap/hot-split.js';
 import { loadOverlapPolicy } from '../../../kit/feature-overlap/index.js';
 import type { SimWorldScenario } from '../types.js';
@@ -19,13 +19,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const root = join(ctx.universeRoot, 'self-review-cli-hot-split');
     const policy = loadOverlapPolicy().hotFileSplit;
-    const cells: HotSplitCell[] = [];
     let green = false;
     const io: HotSplitIo = {
       readMap: () => ({ nodes: [], edges: [] }),
       readRows: () => readHotSplitRows(root),
       append: (row) => appendHotSplitRow(root, row),
-      addCell: (cell) => { cells.push(cell); },
       cellDone: (id) => green && id === CELL,
       log: (event, data) =>
         ctx.recorder.event(`${HOT_SPLIT_LOG}.${event}`, data),
@@ -36,8 +34,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     io.append({ kind: 'heat', at: at(1).toISOString(), file: CLI, weight: 1.38, pairs: ['review context × delta review'] });
     io.append({ kind: 'heat', at: at(2).toISOString(), file: CLI, weight: 1.38, pairs: ['landing × delta review'] });
     const [registration] = hotSplitTick(io, policy, at(2));
-    if (cells[0]?.id !== CELL || registration?.weight !== 4.19 || registration.days !== 3 || registration.pairs?.length !== 3) {
-      return { ok: false, diff: 'Expected the named cell to register at 4.19 across three days and three feature pairs' };
+    if (registration?.cell !== CELL || registration.weight !== 4.19 || registration.days !== 3 || registration.pairs?.length !== 3) {
+      return { ok: false, diff: 'Expected the named split to be recorded at 4.19 across three days and three feature pairs' };
     }
 
     green = true;

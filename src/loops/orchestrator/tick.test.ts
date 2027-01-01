@@ -226,6 +226,13 @@ test('launch cycle counts same-seat waiting cells and refuses a saturated seat w
 const stages: Node[] = ['intake', 'split', 'place', 'delegate', 'launch', 'reconcile', 'report'];
 const fixture = async (run: (root: string, id: string, logged: Array<{ event: string; reason: string; targetLoopId?: string }>) => Promise<void>) => {
   const root = mkdtempSync(join(tmpdir(), 'orch-test-'));
+  const previousRepo = process.env.GH_REPO;
+  const previousPath = process.env.PATH;
+  process.env.GH_REPO = 'test/orchestrator';
+  const bin = join(root, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'gh'), '#!/bin/sh\ncase "$1 $2" in\n  "pr list"|"api repos/test/orchestrator/pulls") echo "[]" ;;\n  *) echo "unexpected gh invocation" >&2; exit 1 ;;\nesac\n', { mode: 0o755 });
+  process.env.PATH = `${bin}:${previousPath ?? ''}`;
   const store = new CardStore(root);
   const wanted = store.createCard({ goalId: 'wish:one', title: '새 카드' });
   const existing = store.createCard({ goalId: 'wish:two', title: '이미 분할' });
@@ -233,7 +240,11 @@ const fixture = async (run: (root: string, id: string, logged: Array<{ event: st
   store.close();
   const logged: Array<{ event: string; reason: string; targetLoopId?: string }> = [];
   try { await run(root, wanted.id, logged); }
-  finally { rmSync(root, { recursive: true, force: true }); }
+  finally {
+    if (previousRepo === undefined) delete process.env.GH_REPO; else process.env.GH_REPO = previousRepo;
+    if (previousPath === undefined) delete process.env.PATH; else process.env.PATH = previousPath;
+    rmSync(root, { recursive: true, force: true });
+  }
 };
 const invoke = async (root: string, runId: string, window: '08' | '12' | '18', deps: TickDeps, logged: Array<{ event: string; reason: string; targetLoopId?: string }>) => {
   let final;
@@ -780,7 +791,7 @@ describe('orchestrator graph command nodes', () => {
     setElanousConfigDir(root);
     try {
       addItem('0.2.14', { id: 'C1', title: '칸', owner: 'MK' });
-      setItem('0.2.14', 'C1', { status: 'green' }, 'MK');
+      setItem('0.2.14', 'C1', { status: 'green' }, 'OP');
       const requestPath = join(root, 'seat-requests', 'requests.jsonl');
       const placementPath = join(root, 'release', 'features.sqlite');
       mkdirSync(join(root, 'seat-requests'), { recursive: true });
@@ -1860,6 +1871,8 @@ describe('COORD-ENTRANCE-FOLD · 셸 디스패처 은퇴 결정 카드', () => {
     const path = await import('node:path');
     const mod = await shadow();
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'coord-shadow-tick-'));
+    // A temp directory can be inside the real checkout; make this fixture its own checkout.
+    fs.mkdirSync(path.join(root, '.git'));
     fs.mkdirSync(path.join(root, 'seat-state', 'OP'), { recursive: true });
     fs.writeFileSync(mod.coordinatorShadowJournalPath(root), rows.map(r => JSON.stringify(r)).join('\n') + '\n', 'utf8');
     return { fs, root, stateDir: path.join(root, '.elanous-state') };
@@ -1965,6 +1978,8 @@ describe('COORD-ENTRANCE-FOLD · 셸 디스패처 은퇴 결정 카드', () => {
     const previousGraphContext = process.env.ELANOUS_GRAPH_CONTEXT;
     const log = spyOn(debug, 'log').mockImplementation(() => {});
     try {
+      // Keep checkout discovery within this fixture even if TMPDIR is inside another checkout.
+      mkdirSync(join(cwd, '.git'));
       // 원장 경로를 디렉터리로 점유해 그림자 틱이 reject 하게 한다 — 판독 가드와 무관하게 배선 격리 자체를 잰다.
       mkdirSync(join(cwd, 'seat-state', 'OP', 'coordinator-shadow-dispatch.jsonl'), { recursive: true });
       process.env.ELANOUS_STATE_DIR = stateRoot;

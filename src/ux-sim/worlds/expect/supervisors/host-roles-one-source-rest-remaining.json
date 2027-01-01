@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-ROLES-ONE-SOURCE-REST-REMAINING": {
+      "expect": "green",
+      "reason": "Ledger role disagreements are reported with both values",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

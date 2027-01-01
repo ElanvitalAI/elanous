@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-389943CDE803A367C2FE-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30 FU-MAIN-389943CDE803A367C2FE-REST-OPEN",
+      "reason": "The named root disk regression and the existing readiness checks run through the production sweep and admission functions."
+    }
+  }
+}

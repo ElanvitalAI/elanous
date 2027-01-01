@@ -1,0 +1,9 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GUARDED-REPAIR-BY-THE-FLEET-PUSHED
+    module: src/ux-sim/sim-world/fleet/guarded-repair-by-the-fleet.ts
+  - id: GUARDED-REPAIR-BY-THE-FLEET-ONE-FILE-MORE
+    module: src/ux-sim/sim-world/fleet/guarded-repair-by-the-fleet.ts
+  - id: GUARDED-REPAIR-BY-THE-FLEET-NOTHING-OLD-COUNTS
+    module: src/ux-sim/sim-world/fleet/guarded-repair-by-the-fleet.ts

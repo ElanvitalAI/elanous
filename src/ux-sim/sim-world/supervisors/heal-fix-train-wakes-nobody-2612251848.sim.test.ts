@@ -45,7 +45,7 @@ test('the HQ body note clears the proof-only refusal without changing product co
     cells: [{ id: CELL, kind: 'code', owner: 'TC' }],
   };
   expect(proofOnly(PR_FILES, { ...facts, body: '' })?.reason).toBe(REFUSAL);
-  const note = readFileSync('artifacts/pr-body-note.txt', 'utf8');
+  const note = readFileSync('artifacts/pr-body-note-58135.txt', 'utf8');
   expect(note).toContain('PR #58135');
   expect(note).toContain('Changes: tests only — this PR registers and asserts the existing train hold-expiry progress proof without changing product behavior.');
   expect(proofOnly(PR_FILES, { ...facts, body: note })).toBeNull();

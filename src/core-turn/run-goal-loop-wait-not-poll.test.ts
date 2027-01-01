@@ -88,7 +88,7 @@ describe('ELN-WAIT-NOT-POLL — wait, don\'t poll (goal loop)', () => {
     const r = await drive([
       [
         { type: 'text', delta: '자식 에이전트 2개가 실행 중입니다 — 완료 이벤트를 기다립니다.' },
-        { type: 'tool_call', id: 'w1', name: 'update_goal', args: { status: 'waiting', evidence: '자식 agent t1·t2 실행 중 · 완료 노크가 다음 턴을 엶' } },
+        { type: 'tool_call', id: 'w1', name: 'update_goal', args: { status: 'waiting', evidence: '자식 agent t1·t2 실행 중 · 완료 노크가 다음 턴을 엶', attempts: 2, nextCheck: 'child completion event' } }, // 출처: #40690 — waiting requires at least two attempts
       ],
       [], [],
     ]);

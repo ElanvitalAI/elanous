@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-54695-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "The repaired #54695 head matches the work-item review fragment, merges cleanly with origin/main, and lands only on a green same-head receipt."
+    }
+  }
+}

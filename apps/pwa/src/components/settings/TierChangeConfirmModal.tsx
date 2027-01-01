@@ -27,6 +27,7 @@
 
 import { useEffect, useRef } from 'react';
 import { Button } from '@/components/ui/button';
+import { useWords } from '@/lib/screen-words';
 import {
   MODEL_TIER_LABELS,
   STT_TIER_MAP,
@@ -58,6 +59,7 @@ export function TierChangeConfirmModal(props: TierChangeConfirmModalProps): Reac
     onCancel,
   } = props;
 
+  const t = useWords();
   const confirmRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
@@ -67,10 +69,9 @@ export function TierChangeConfirmModal(props: TierChangeConfirmModalProps): Reac
   const currentSpec = STT_TIER_MAP[currentTier];
   const nextSpec = STT_TIER_MAP[nextTier];
   const isUpgrade = nextTierMonthlyUsd > currentTierMonthlyUsd;
-  const headerIcon = isUpgrade ? '⚠️' : '✓';
   const headerText = isUpgrade
-    ? `Switch to "${MODEL_TIER_LABELS[nextTier]}" tier?`
-    : `Switch to "${MODEL_TIER_LABELS[nextTier]}" tier (cheaper)`;
+    ? t('Switch to «{name}»?', { name: t(MODEL_TIER_LABELS[nextTier]) })
+    : t('Switch to «{name}» (cheaper)', { name: t(MODEL_TIER_LABELS[nextTier]) });
   const projectedDelta = nextTierMonthlyUsd - currentTierMonthlyUsd;
   const deltaLabel = projectedDelta >= 0
     ? `+${formatMonthlyUsd(Math.abs(projectedDelta))}`
@@ -92,7 +93,7 @@ export function TierChangeConfirmModal(props: TierChangeConfirmModalProps): Reac
       }}
     >
       <div
-        className={`w-full max-w-md rounded-lg border bg-white p-4 shadow-xl dark:bg-zinc-900 ${
+        className={`w-full max-w-md rounded-lg border bg-card p-4 shadow-xl ${
           isUpgrade
             ? 'border-amber-300 dark:border-amber-700'
             : 'border-emerald-300 dark:border-emerald-700'
@@ -100,38 +101,38 @@ export function TierChangeConfirmModal(props: TierChangeConfirmModalProps): Reac
       >
         <h2
           id="tier-confirm-title"
-          className={`mb-2 text-sm font-medium ${
+          className={`mb-2 text-base font-semibold ${
             isUpgrade
               ? 'text-amber-700 dark:text-amber-300'
               : 'text-emerald-700 dark:text-emerald-300'
           }`}
         >
-          {headerIcon} {headerText}
+          {headerText}
         </h2>
 
         <p
           id="tier-confirm-summary"
-          className="mb-3 text-xs text-zinc-700 dark:text-zinc-300"
+          className="mb-3 text-xs text-muted-foreground"
         >
-          {nextSpec.rationale}
+          {t(nextSpec.rationale)}
         </p>
 
         <dl className="mb-4 space-y-1.5 text-xs">
           <div className="flex items-center justify-between">
-            <dt className="text-zinc-500 dark:text-zinc-400">Month so far</dt>
+            <dt className="text-muted-foreground">{t('This month so far')}</dt>
             <dd
-              className="font-mono tabular-nums text-zinc-900 dark:text-zinc-100"
+              className="font-mono tabular-nums"
               data-testid="tier-confirm-month-so-far"
             >
               {formatMonthlyUsd(monthSoFarUsd).replace('/mo', '')}
             </dd>
           </div>
           <div className="flex items-center justify-between">
-            <dt className="text-zinc-500 dark:text-zinc-400">
-              At current tier ({MODEL_TIER_LABELS[currentTier]})
+            <dt className="text-muted-foreground">
+              {t('Now ({name})', { name: t(MODEL_TIER_LABELS[currentTier]) })}
             </dt>
             <dd
-              className="font-mono tabular-nums text-zinc-900 dark:text-zinc-100"
+              className="font-mono tabular-nums"
               data-testid="tier-confirm-current-projected"
             >
               {formatMonthlyUsd(currentTierMonthlyUsd)}
@@ -149,7 +150,7 @@ export function TierChangeConfirmModal(props: TierChangeConfirmModalProps): Reac
                   : 'text-emerald-700 dark:text-emerald-300'
               }
             >
-              At new tier ({MODEL_TIER_LABELS[nextTier]})
+              {t('After ({name})', { name: t(MODEL_TIER_LABELS[nextTier]) })}
             </dt>
             <dd
               className={`font-mono tabular-nums ${
@@ -161,7 +162,7 @@ export function TierChangeConfirmModal(props: TierChangeConfirmModalProps): Reac
             >
               {formatMonthlyUsd(nextTierMonthlyUsd)}
               <span
-                className="ml-1 text-[10px] opacity-70"
+                className="ml-1 text-[11px] opacity-70"
                 data-testid="tier-confirm-delta"
               >
                 ({deltaLabel})
@@ -171,26 +172,24 @@ export function TierChangeConfirmModal(props: TierChangeConfirmModalProps): Reac
         </dl>
 
         <p
-          className="mb-3 text-[11px] text-zinc-500 dark:text-zinc-400"
+          className="mb-3 text-[11px] text-muted-foreground"
           data-testid="tier-confirm-rate-line"
         >
-          Per-call: ${currentSpec.usdPerMinAudio.toFixed(3)}/min → ${(nextSpec.usdPerMinAudio + nextSpec.loadedExtraUsdPerMin).toFixed(3)}/min
+          {t('Per minute:')} ${currentSpec.usdPerMinAudio.toFixed(3)}/min → ${(nextSpec.usdPerMinAudio + nextSpec.loadedExtraUsdPerMin).toFixed(3)}/min
         </p>
 
         <div className="flex justify-end gap-2">
           <Button
             type="button"
             variant="ghost"
-            size="sm"
             onClick={onCancel}
             data-testid="tier-confirm-cancel"
           >
-            Cancel
+            {t('Cancel')}
           </Button>
           <Button
             ref={confirmRef}
             type="button"
-            size="sm"
             onClick={onConfirm}
             data-testid="tier-confirm-confirm"
             className={
@@ -199,7 +198,7 @@ export function TierChangeConfirmModal(props: TierChangeConfirmModalProps): Reac
                 : 'bg-emerald-600 text-white hover:bg-emerald-700'
             }
           >
-            {isUpgrade ? 'Confirm switch' : 'Switch'}
+            {isUpgrade ? t('Confirm switch') : t('Switch')}
           </Button>
         </div>
       </div>

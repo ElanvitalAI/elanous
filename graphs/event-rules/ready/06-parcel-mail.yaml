@@ -1,0 +1,10 @@
+id: parcel-mail
+title: When a parcel email arrives
+description: This example waits for the mail trigger, which is not connected here yet.
+blank: name
+rule:
+  name: ''
+  trigger: mail
+  action: notify
+  target: here
+  lang: en

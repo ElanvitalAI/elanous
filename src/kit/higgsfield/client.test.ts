@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { readFileSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { HiggsfieldAuth } from './auth.js';
+import { HiggsfieldAuth, loadHiggsfieldPolicy } from './auth.js';
 import { HiggsfieldClient } from './client.js';
 
 test('checks a saved key without forwarding the provider error', async () => {
@@ -83,5 +83,99 @@ test('video result saves playable MP4 and rejects fake or truncated media withou
     media.writeUInt32BE(0, 739);
     expect(await run()).toEqual({ ok: false, reason: 'invalid-result' });
     expect(readdirSync(dir)).toHaveLength(1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a paid clip is never lost and never paid twice', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'higgsfield-order-'));
+  const film = readFileSync(new URL('../../ux-sim/sim-world/desktop/fixtures/higgsfield.mp4', import.meta.url));
+  const policy = { ...loadHiggsfieldPolicy(), pollIntervalMs: 1 };
+  const asked: string[] = [];
+  let paid = 0, answers = true, status = 'in_progress', knows = true;
+  // The shapes the real program answers with: a list with the number, one job, a list of jobs.
+  const job = () => ({ id: 'job-1', status, created_at: new Date().toISOString(), params: { prompt: 'wood grows' },
+    ...(status === 'completed' ? { result_url: 'https://fixture.invalid/film' } : { result_url: null }) });
+  const press = () => new HiggsfieldClient(new HiggsfieldAuth({ mode: 'subscription', policy,
+    keyStore: { get: async () => undefined, set: async () => {} }, fetch: async () => new Response(film),
+    spawnCli: async ({ args }) => {
+      asked.push(args[1]!);
+      if (args[1] === 'create') { paid++; if (!answers) throw new Error('line broke'); return { code: 0, stdout: '["job-1"]' }; }
+      if (args[1] === 'list') return { code: 0, stdout: JSON.stringify(knows ? [job()] : []) };
+      if (args[1] === 'wait' && status === 'in_progress') return { code: 1, stdout: '' };
+      return { code: 0, stdout: JSON.stringify(job()) };
+    },
+  }), dir).imageToVideo({ image: new Blob(['picture']), prompt: 'wood grows', seconds: 4 });
+  try {
+    expect(await press()).toEqual({ ok: false, reason: 'still-making' });
+    expect([paid, asked]).toEqual([1, ['create', 'wait', 'get']]);
+    // Every press is a program of its own here: the number is read from the folder, as after a restart.
+    expect(await press()).toEqual({ ok: false, reason: 'still-making' });
+    status = 'completed';
+    expect((await press()).ok).toBe(true);
+    expect([paid, readdirSync(dir).length]).toEqual([1, 1]);
+
+    // The order was sent, but the line broke before its number came: the supplier's own list knows it.
+    answers = false;
+    expect(await press()).toEqual({ ok: false, reason: 'still-making' });
+    answers = true;
+    expect((await press()).ok).toBe(true);
+    expect(paid).toBe(2);
+
+    // Two wishes for the same clip at the same time are two orders.
+    expect((await Promise.all([press(), press()])).map(one => one.ok)).toEqual([true, true]);
+    expect(paid).toBe(4);
+
+    // The supplier says it failed: nothing is kept, the next press is a new order.
+    status = 'failed';
+    expect(await press()).toEqual({ ok: false, reason: 'job-failed' });
+    status = 'completed'; knows = false;
+    expect((await press()).ok).toBe(true);
+    expect(paid).toBe(6);
+    expect(readdirSync(dir).filter(name => name.startsWith('.order'))).toEqual([]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('an order nobody can look up is asked about, and an order nobody could fetch keeps its number', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'higgsfield-doubt-'));
+  const film = readFileSync(new URL('../../ux-sim/sim-world/desktop/fixtures/higgsfield.mp4', import.meta.url));
+  const policy = { ...loadHiggsfieldPolicy(), pollIntervalMs: 1 };
+  const statusUrl = new URL(`${policy.statusPrefix}r-1${policy.statusSuffix}`, policy.apiBase).href;
+  let paid = 0, order: () => Response = () => { throw new Error('line broke'); }, file: () => Response = () => new Response(film);
+  const own = () => new HiggsfieldClient(new HiggsfieldAuth({ mode: 'api-key', policy, keyStore: { get: async () => 'k-1', set: async () => {} },
+    fetch: async input => {
+      const url = String(input);
+      if (url.endsWith(policy.video.path)) { paid++; return order(); }
+      return url === statusUrl ? Response.json({ status: 'completed', video: { url: 'https://fixture.invalid/film' } }) : file();
+    } }), dir).imageToVideo({ image: 'https://fixture.invalid/a.png', prompt: 'wood grows', seconds: 4 });
+  const left = () => readdirSync(dir).filter(name => name.startsWith('.order')).length;
+  const list = () => readFileSync(join(dir, 'unfetched-orders.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line) as { order: string | null; why: string });
+  try {
+    expect(await own()).toEqual({ ok: false, reason: 'maybe-paid' });
+    expect([paid, left()]).toEqual([1, 1]);
+    // Now the person knows; the next press is a new order, and the doubtful one stays on the list.
+    order = () => Response.json({ status: 'queued', request_id: 'r-1', status_url: statusUrl });
+    expect((await own()).ok).toBe(true);
+    expect([paid, left(), list()]).toMatchObject([2, 0, [{ order: null, why: 'ordered-again' }]]);
+    // A clear no is not a doubt; a supplier in trouble is.
+    order = () => new Response('no', { status: 402 });
+    expect(await own()).toEqual({ ok: false, reason: 'provider-rejected' });
+    expect(left()).toBe(0);
+    order = () => new Response('later', { status: 503 });
+    expect(await own()).toEqual({ ok: false, reason: 'maybe-paid' });
+    order = () => Response.json({ status: 'queued', request_id: 'r-1', status_url: statusUrl });
+    file = () => new Response('gone', { status: 404 });
+    const said: unknown[] = [];
+    for (let i = 0; i < policy.orders.tries; i++) said.push((await own() as { reason: string }).reason);
+    expect(said).toEqual([...Array(policy.orders.tries - 1).fill('still-making'), 'not-fetched']);
+    expect([paid, left(), list().at(-1)]).toMatchObject([5, 0, { order: 'r-1', why: 'not-fetched' }]);
+
+    // The subscription's own list cannot be read: the same question, not a second order.
+    let orders = 0;
+    const plan = () => new HiggsfieldClient(new HiggsfieldAuth({ mode: 'subscription', policy, keyStore: { get: async () => undefined, set: async () => {} },
+      spawnCli: async ({ args }) => { if (args[1] === 'create') { orders++; throw new Error('line broke'); } return { code: 1, stdout: '' }; } }), dir)
+      .imageToVideo({ image: new Blob(['picture']), prompt: 'wood grows', seconds: 4 });
+    expect(await plan()).toEqual({ ok: false, reason: 'still-making' });
+    expect(await plan()).toEqual({ ok: false, reason: 'maybe-paid' });
+    expect(orders).toBe(1);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

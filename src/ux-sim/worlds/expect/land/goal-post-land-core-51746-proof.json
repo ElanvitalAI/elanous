@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-51746-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Concept undo preserves a later fit edit; delayed passkey walls stop input and hidden challenge text is ignored."
+    }
+  }
+}

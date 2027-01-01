@@ -704,10 +704,20 @@ describe('defaultTaskLauncher — 원격 부모', () => {
 
   test('점검 통과 → ssh 로 띄우고 영수증에 호스트 · 로컬 spawn 0', async () => {
     const ssh = stubSsh([{ match: /--version/, stdout: GOOD_FACTS }, { match: /nohup/, stdout: 'pid=4242\n' }]);
-    const receipt = await launchWithTestMirror(['harness', 'say', '--substrate', 'pod', '--merge-by-host', 'g'], undefined, context, { parentHost: TARGET, ssh, launchHoldActive: () => false, localVersion: '0.2.20-dev.0', spawn: noLocal });
+    const recorded: string[] = [];
+    const receipt = await launchWithTestMirror(['harness', 'say', '--substrate', 'pod', '--merge-by-host', 'g'], undefined, context, { parentHost: TARGET, ssh, launchHoldActive: () => false, localVersion: '0.2.20-dev.0', spawn: noLocal, ...{ recordHostSelection: (host: string) => { recorded.push(host); return true; } } });
     expect(receipt).toMatchObject({ runId: context.runId, parentHost: { host: 'msb1', pid: 4242 } });
+    expect(recorded).toEqual(['msb1']);
     expect(ssh.calls.some((call) => call.includes('--no-auto-merge') && !call.includes('--merge-by-host'))).toBe(true);
     expect(ssh.calls.find((call) => call.includes('nohup'))).toContain('ELANOUS_STATE_DIR="$HOME"/.elanous');
+  });
+
+  test('an unwritable selection ledger stops the remote parent before launch', async () => {
+    const ssh = stubSsh([{ match: /--version/, stdout: GOOD_FACTS }, { match: /nohup/, stdout: 'pid=4242\n' }]);
+    await expect(launchWithTestMirror(['harness', 'say', 'g'], undefined, context, {
+      parentHost: TARGET, ssh, launchHoldActive: () => false, localVersion: '0.2.20-dev.0', spawn: noLocal, recordHostSelection: () => false,
+    })).rejects.toThrow('parent host selection could not be recorded');
+    expect(ssh.calls.some(call => call.includes('nohup'))).toBe(false);
   });
 
   test('Grok mirror refreshes on HQ and returns only fresh access metadata', () => {

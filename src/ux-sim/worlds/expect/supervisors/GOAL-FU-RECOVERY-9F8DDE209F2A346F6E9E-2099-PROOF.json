@@ -1,0 +1,10 @@
+{
+ "schema": 1,
+ "entries": {
+ "supervisors/GOAL-FU-RECOVERY-9F8DDE209F2A346F6E9E-2099-PROOF": {
+ "expect": "green",
+ "greenSince": "2026-12-23",
+ "reason": "Real review-loop ticks keep device-stage evidence in deviceTopics and out of the fleet repair inbox, so the historical device-SKYDIVE row 9F8DDE209F2A346F6E9E-2099 can no longer be minted."
+ }
+ }
+}

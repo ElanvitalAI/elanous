@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-E0CCC2E814916F2C3397-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-E0CCC2E814916F2C3397-REST-REMAINING",
+      "reason": "Repeated live capability waiting reports contain one answer, preserve attempts, and route once when an eligible host appears; other job kinds retain their routing."
+    }
+  }
+}

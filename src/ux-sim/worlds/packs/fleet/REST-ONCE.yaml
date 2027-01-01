@@ -1,0 +1,19 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: REST-ONCE
+    module: src/ux-sim/sim-world/fleet/REST-ONCE.ts
+  - id: REST-ONCE-REAL-NAMES
+    module: src/ux-sim/sim-world/fleet/REST-ONCE.ts
+  - id: REST-ONCE-ONE-OPEN-CELL
+    module: src/ux-sim/sim-world/fleet/REST-ONCE.ts
+  - id: REST-ONCE-ON-MAIN
+    module: src/ux-sim/sim-world/fleet/REST-ONCE.ts
+  - id: REST-ONCE-OWN-PULL-REQUEST
+    module: src/ux-sim/sim-world/fleet/REST-ONCE.ts
+  - id: REST-ONCE-CELL-LEFT-THE-BOARD
+    module: src/ux-sim/sim-world/fleet/REST-ONCE.ts
+  - id: REST-ONCE-REST-C1
+    module: src/ux-sim/sim-world/fleet/REST-ONCE.ts
+  - id: REST-ONCE-REST-C1-C2
+    module: src/ux-sim/sim-world/fleet/REST-ONCE.ts

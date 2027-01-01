@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-CHECK-LINE-PRODUCT-FIRST-TYPE-EARLY-PROOF
+    module: src/ux-sim/sim-world/supervisors/check-line-product-first-type-early.ts
+  - id: GOAL-LAND-REPAIR-61567-PROOF
+    module: src/ux-sim/sim-world/supervisors/check-line-product-first-type-early.ts

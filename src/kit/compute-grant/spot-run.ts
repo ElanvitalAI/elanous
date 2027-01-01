@@ -7,7 +7,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { mkdirSync, rmSync } from 'node:fs';
 import { executeDetachedEnvelopeLocally, makePullReceiptUpload, type PregatePullEnvelope } from '../gate-desk/pull.js';
-import { gitText, bundleHash } from './spot-hq.js';
+import { gitText, bundleHash, lendSource } from './spot-hq.js';
 import type { WorkerHooks } from './spot-fleet.js';
 import { loadGrantPolicy } from './policy.js';
 import { pullPolicy, type SpotJob } from './spot-jobs.js';
@@ -21,6 +21,18 @@ export async function receiveBundle(url: string, path: string, hash: string, sig
   await Bun.write(path, download);
   if (bundleHash(path) !== hash) throw Error('Invalid bundle digest');
 }
+
+/** The commits a job needs, under the refs it asks for. git leaves a commit out of a bundle when this machine's own source holds it already
+ *  (12-29: main was the version the server came with, the fetch failed, and HQ waited 25 minutes): that one is taken from the source. */
+export function takeHeads(repo: string, file: string, id: string, heads: readonly string[], refOf: (head: string) => string) {
+  const given = new Set(gitText(repo, ['bundle', 'list-heads', file]).split('\n').map(line => line.split(' ')[0]));
+  const sent = heads.filter(h => given.has(h));
+  if (sent.length) gitText(repo, ['fetch', '--no-tags', file, ...sent.map(h => `refs/spot/${id}/${h}:${refOf(h)}`)]);
+  for (const h of heads.filter(h => !given.has(h))) gitText(repo, ['update-ref', refOf(h), h]);
+}
+
+/** Why a job did not start, in words HQ may keep: no address (it is signed) and one line. */
+export const whyNot = (error: unknown) => String(error instanceof Error ? error.message : error).replace(/https?:\/\/\S+/g, '(address)').replace(/\s+/g, ' ').slice(0, 200);
 
 export async function runAssignment(job: Assignment, signal: AbortSignal, post: (body: object) => Promise<void>, hooks?: WorkerHooks,
   get: BundleFetch = fetch, officeLocal?: import('./office-member.js').OfficeLocal) {
@@ -70,13 +82,19 @@ export async function runAssignment(job: Assignment, signal: AbortSignal, post: 
   const mirror = join(homedir(), '.cache/elanous/spot', job.id);
   const file = join(mirror, 'input.bundle');
   mkdirSync(mirror, { mode: 0o700, recursive: true });
+  const step = job.steps[0] as PregatePullEnvelope, started = Date.now();
   try {
-    await receiveBundle(job.bundle_url, file, job.sha256, signal);
-    gitText(mirror, ['init', '--bare']);
-    const refs = [...new Set([job.head, job.main])].map(h => 'refs/spot/' + job.id + '/' + h + ':refs/elanous/gate/' + h);
-    gitText(mirror, ['fetch', '--no-tags', file, ...refs]);
+    try {
+      await receiveBundle(job.bundle_url, file, job.sha256, signal, get);
+      gitText(mirror, ['init', '--bare']);
+      lendSource(mirror, job);
+      takeHeads(mirror, file, job.id, [...new Set([job.head, job.main])], h => 'refs/elanous/gate/' + h);
+    } catch (error) {
+      // HQ hears it now and sends the check elsewhere. Without an answer it would wait until the job's deadline.
+      signal.throwIfAborted();
+      return await post({ receipt: makePullReceiptUpload(step, { rc: 97, ms: Date.now() - started, stdout: '', stderr: `${whyNot(error)}\n__GATE_REMOTE_INFRA=spot-source\n` }) });
+    }
     signal.throwIfAborted();
-    const step = job.steps[0] as PregatePullEnvelope;
     const result = await executeDetachedEnvelopeLocally({ ...step, leaseUntilMs: job.deadline });
     signal.throwIfAborted();
     await post({ receipt: makePullReceiptUpload(step, result) });
@@ -96,8 +114,9 @@ export async function runSteps(job: Assignment, signal: AbortSignal, get: Bundle
     if (job.kind !== 'heal-recipe') {
       await receiveBundle(job.bundle_url, file, job.sha256, signal, get);
       gitText(dir, ['init', repo]);
-      gitText(repo, ['fetch', '--no-tags', file, 'refs/spot/' + job.id + '/' + job.head]);
-      if (gitText(repo, ['rev-parse', 'FETCH_HEAD']) !== job.head) throw Error('Unexpected spot head');
+      lendSource(repo, job);
+      takeHeads(repo, file, job.id, [job.head], () => 'refs/spot/head');
+      if (gitText(repo, ['rev-parse', 'refs/spot/head']) !== job.head) throw Error('Unexpected spot head');
       gitText(repo, ['checkout', '--detach', job.head]);
     } else mkdirSync(repo);
     const env: Record<string, string | undefined> = { HOME: homedir(), USERPROFILE: process.env.USERPROFILE, LOCALAPPDATA: process.env.LOCALAPPDATA, SystemRoot: process.env.SystemRoot, PATH: spotRuntimePath(), GIT_ALLOW_PROTOCOL: 'file', GIT_TERMINAL_PROMPT: '0', [PAID_FALLBACK_ENV]: '0' };

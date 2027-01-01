@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/EVERY-CELL-IS-MEASURED-AT-ITS-LANDING": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Every cell is measured at its landing"
+    }
+  }
+}

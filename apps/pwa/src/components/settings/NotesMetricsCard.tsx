@@ -21,7 +21,10 @@ import { useCallback, useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 
 import { useDaemon } from '@/components/providers/DaemonProvider';
+import { PlainError } from '@/components/shell/PlainError';
 import { Button } from '@/components/ui/button';
+import { useWords } from '@/lib/screen-words';
+import { SettingsCard } from './SettingsCard';
 import { debugLog } from '@/lib/debug';
 
 interface NotesSnapshot {
@@ -70,6 +73,7 @@ function renderBuckets(buckets: Record<string, number>): string {
 }
 
 export function NotesMetricsCard() {
+  const t = useWords();
   const { config } = useDaemon();
   const [snapshot, setSnapshot] = useState<NotesSnapshot>(emptySnapshot());
   const [wired, setWired] = useState(false);
@@ -113,80 +117,73 @@ export function NotesMetricsCard() {
   const saveSuccess = snapshot.save.total - snapshot.save.failures;
 
   return (
-    <section
+    <SettingsCard
       data-testid="notes-metrics-card"
-      className="rounded-lg border border-border bg-card p-4 shadow-sm"
-    >
-      <header className="mb-3 flex items-center justify-between gap-2">
-        <div>
-          <h3 className="font-heading text-sm font-medium">카메라 노트 metric</h3>
-          <p className="text-xs text-muted-foreground">
-            카메라 → markdown 노트 파이프라인 사용량 (daemon 재시작 시 0 으로 리셋).
-          </p>
-        </div>
+      title={t('Photo notes, counted')}
+      lead={t('How often a photo became a note since Elanous last started.')}
+      actions={(
         <Button
           type="button"
           variant="ghost"
-          size="sm"
+          size="icon"
           onClick={() => void fetchSnapshot()}
           disabled={loading}
-          aria-label="refresh notes metrics"
+          aria-label={t('Refresh')}
         >
-          <RefreshCw className={loading ? 'h-3.5 w-3.5 animate-spin' : 'h-3.5 w-3.5'} />
+          <RefreshCw className={loading ? 'animate-spin' : ''} />
         </Button>
-      </header>
+      )}
+    >
 
       {!wired && (
         <p
           data-testid="notes-metrics-not-wired"
-          className="mb-3 rounded bg-muted/50 px-2 py-1 text-xs text-muted-foreground"
+          className="text-xs text-muted-foreground"
         >
-          collector 미wire — runNexus 재기동 후 측정 시작.
+          {t('Not counting yet. It starts the next time Elanous starts.')}
         </p>
       )}
       {error && (
-        <p data-testid="notes-metrics-error" className="mb-3 text-xs text-destructive">
-          metric fetch 실패: {error}
-        </p>
+        <PlainError data-testid="notes-metrics-error" raw={error}>{t('Could not read the counts. Try again in a moment.')}</PlainError>
       )}
 
       <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
-        <dt className="text-muted-foreground">OCR 총 / 성공 / 실패</dt>
+        <dt className="text-muted-foreground">{t('Read: all / worked / failed')}</dt>
         <dd data-testid="notes-metrics-ocr">
           {snapshot.ocr.total} / {ocrSuccess} / {snapshot.ocr.failures}
         </dd>
 
-        <dt className="text-muted-foreground">OCR provider</dt>
+        <dt className="text-muted-foreground">{t('Read by')}</dt>
         <dd data-testid="notes-metrics-ocr-providers">
           {renderBuckets(snapshot.ocr.byProvider)}
         </dd>
 
-        <dt className="text-muted-foreground">OCR polishMode</dt>
+        <dt className="text-muted-foreground">{t('Tidied while reading')}</dt>
         <dd data-testid="notes-metrics-ocr-polish">
           {renderBuckets(snapshot.ocr.byPolishMode)}
         </dd>
 
-        <dt className="text-muted-foreground">Save 총 / 성공 / 실패</dt>
+        <dt className="text-muted-foreground">{t('Saved: all / worked / failed')}</dt>
         <dd data-testid="notes-metrics-save">
           {snapshot.save.total} / {saveSuccess} / {snapshot.save.failures}
         </dd>
 
-        <dt className="text-muted-foreground">Save polishMode</dt>
+        <dt className="text-muted-foreground">{t('Tidied while saving')}</dt>
         <dd data-testid="notes-metrics-save-polish">
           {renderBuckets(snapshot.save.byPolishMode)}
         </dd>
 
-        <dt className="text-muted-foreground">Client cancel · edit · discard</dt>
+        <dt className="text-muted-foreground">{t('Cancelled · edited · thrown away')}</dt>
         <dd data-testid="notes-metrics-client">
           {snapshot.client.cancel} · {snapshot.client.edit} · {snapshot.client.discard}
         </dd>
       </dl>
 
       {snapshot.startedAt && wired && (
-        <p className="mt-3 text-[10px] text-muted-foreground">
-          since {snapshot.startedAt}
+        <p className="text-xs text-muted-foreground">
+          {t('Since')} {snapshot.startedAt}
         </p>
       )}
-    </section>
+    </SettingsCard>
   );
 }

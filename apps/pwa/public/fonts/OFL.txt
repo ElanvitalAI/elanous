@@ -1,5 +1,5 @@
-Geist (geist-*.woff2)
-Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font.git)
+Pretendard (PretendardVariable-*.woff2)
+Copyright (c) 2021, Kil Hyung-jin (https://github.com/orioncactus/pretendard), with Reserved Font Name Pretendard
 
 JetBrains Mono (JetBrainsMonoNerdFontMono-*.ttf, with icons added by Nerd Fonts 3.4.0, https://github.com/ryanoasis/nerd-fonts)
 Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)

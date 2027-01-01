@@ -304,6 +304,20 @@ function localObjectPath(cfg: StorageConfig, bucket: string, key: string): strin
   return join(cfg.localDir, bucket, clean);
 }
 
+/** Strict local lookup: only absence is false; permission and I/O errors remain errors. */
+export function strictLocalObjectHead(cfg: StorageConfig, key: string): ObjectHead {
+  if (cfg.provider !== 'local') throw new Error('strict local object lookup requires local storage');
+  const { bucket } = resolveBucket(cfg, key);
+  try {
+    const stat = statSync(localObjectPath(cfg, bucket, key), { bigint: true });
+    if (!stat.isFile()) throw new Error('local object is not a file');
+    return { exists: true, bytes: Number(stat.size), generation: `${stat.dev}:${stat.ino}:${stat.mtimeNs}` };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { exists: false };
+    throw error;
+  }
+}
+
 function walkFiles(dir: string, prefixRel: string, out: string[]): void {
   let entries: string[];
   try { entries = readdirSync(dir); } catch { return; }

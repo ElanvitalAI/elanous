@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/APPS-CARD-IN-CHAT-REST-OPEN": {
+      "expect": "green",
+      "reason": "Partial: a put-away chat card offers restore only and reports a refused restore; hosted version preview and publish confirmation remain open.",
+      "greenSince": "2026-12-30",
+      "productFiles": ["apps/pwa/src/components/chat/blocks/InstantAppCard.tsx", "apps/pwa/src/components/apps/InstantAppView.tsx", "src/agent/app-build-plugin.ts", "apps/pwa/src/lib/chat-runtime.ts", "apps/pwa/src/components/chat/blocks/MyAppChatCard.tsx"]
+    }
+  }
+}

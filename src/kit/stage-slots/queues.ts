@@ -8,6 +8,7 @@ import { loadRailPolicy, projectRail, readRailRows } from '../stage-ledger/rail.
 import { previousStage, queueAgeMinutes } from './index.js';
 import { QUEUE_STAGES, type StageSlotsPolicy } from './policy.js';
 import { readLargeJson } from '../large-json.js';
+import { batchTakesFleetSlot } from './occupancy.js';
 
 type Item = Record<string, unknown>;
 
@@ -25,9 +26,11 @@ export function queueSignals(root: string, now: number, policy: StageSlotsPolicy
     sources.set('fleet', goals.filter(g => g.status === 'verified'));
     for (const b of Object.values<Item>(ledger.batches ?? {})) {
       const adopted = b.adopted as { endedAt?: string } | undefined;
-      if (b.state === 'placed' && !adopted?.endedAt && Array.isArray(b.goals)) fleetRunning += b.goals.length;
+      if (b.state === 'placed' && batchTakesFleetSlot({ adopted, unread: b.unread, shipping: b.shipping, splitPending: b.splitPending }) && Array.isArray(b.goals)) fleetRunning += b.goals.length;
     }
-  } catch { /* no fleet sample */ }
+  } catch (error) {
+    if (existsSync(join(agents, 'fleet-conductor/ledger.json'))) throw new Error(`could not read fleet ledger: ${error instanceof Error ? error.message : String(error)}`);
+  }
   try {
     const desk = fileDeskStore(deskRoot(root));
     if (existsSync(join(desk.root, 'jobs'))) {

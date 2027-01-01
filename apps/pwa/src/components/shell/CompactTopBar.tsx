@@ -1,10 +1,11 @@
 'use client';
 
-import { Suspense, useEffect, useRef, useState } from 'react';
+import { type ReactNode, Suspense, useEffect, useRef, useState } from 'react';
 import { usePathname } from 'next/navigation';
 import { Menu, MoreHorizontal, X } from 'lucide-react';
 import type { ShellActivitySnapshot } from './activity-snapshot';
 import { SIDEBAR_NAV_ITEMS, navItemActive } from './sidebar-nav-items';
+import { NoticeBell } from '@/components/notices/NoticeBell';
 import { NavSearchProbe } from './NavSearchProbe';
 import { onHeadquarters } from '@/components/hq/HeadquartersEntry';
 import { useWords } from '@/lib/screen-words';
@@ -16,9 +17,13 @@ interface Props {
   activity?: ShellActivitySnapshot;
   setWide: (wide: boolean) => void;
   wakeControl?: TopBarWakeLock;
+  /** The list of studios, in the sheet: the short bar has no room for it. */
+  studios?: ReactNode;
+  /** The app window has its own button and its bell in the one left menu. */
+  menuButton?: boolean;
 }
 
-export function CompactTopBar({ onToggleSidebar, sidebarOpen, activity, setWide, wakeControl }: Props) {
+export function CompactTopBar({ onToggleSidebar, sidebarOpen, activity, setWide, wakeControl, studios, menuButton = true }: Props) {
   const [open, setOpen] = useState(false);
   const localWakeControl = useTopBarWakeLock(!wakeControl);
   const moreRef = useRef<HTMLButtonElement>(null);
@@ -28,7 +33,7 @@ export function CompactTopBar({ onToggleSidebar, sidebarOpen, activity, setWide,
   const [search, setSearch] = useState('');
   const routeScreen = SIDEBAR_NAV_ITEMS.find((item) => navItemActive(item, path, search, SIDEBAR_NAV_ITEMS))?.label;
   const words = useWords();
-  const screen = routeScreen ?? (onHeadquarters(path) ? words('Headquarters') : 'elanous');
+  const screen = routeScreen ? words(routeScreen) : (onHeadquarters(path) ? words('Headquarters') : 'elanous');
 
   useEffect(() => {
     if (!open) return;
@@ -65,11 +70,12 @@ export function CompactTopBar({ onToggleSidebar, sidebarOpen, activity, setWide,
   return (
     <>
       <header className="flex h-10 max-h-11 shrink-0 items-center gap-2 border-b border-border bg-background px-2 text-sm">
-        <button type="button" onClick={onToggleSidebar} aria-label={sidebarOpen ? 'close menu' : 'open menu'} className="rounded-md p-2 text-muted-foreground hover:bg-accent hover:text-foreground">
+        {menuButton && <button type="button" onClick={onToggleSidebar} aria-label={words(sidebarOpen ? 'close menu' : 'open menu')} className="rounded-md p-2 text-muted-foreground hover:bg-accent hover:text-foreground">
           {sidebarOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
-        </button>
+        </button>}
         <span className="min-w-0 flex-1 truncate font-medium">{screen}</span>
-        <button ref={moreRef} type="button" onClick={() => setOpen(true)} aria-label="More" aria-expanded={open} aria-controls="compact-topbar-sheet" className="rounded-md p-2 text-muted-foreground hover:bg-accent hover:text-foreground">
+        {menuButton && <NoticeBell className="h-8 w-8" />}
+        <button ref={moreRef} type="button" onClick={() => setOpen(true)} aria-label={words('More')} aria-expanded={open} aria-controls="compact-topbar-sheet" className="rounded-md p-2 text-muted-foreground hover:bg-accent hover:text-foreground">
           <MoreHorizontal className="h-4 w-4" />
         </button>
       </header>
@@ -81,7 +87,8 @@ export function CompactTopBar({ onToggleSidebar, sidebarOpen, activity, setWide,
               <span className="font-medium">More</span>
               <button type="button" aria-label="Close sheet" onClick={() => setOpen(false)} className="rounded p-2"><X className="h-4 w-4" /></button>
             </div>
-            <TopBar sheetMode onToggleSidebar={onToggleSidebar} sidebarOpen={sidebarOpen} activity={activity} wakeControl={wakeControl ?? localWakeControl} />
+            {studios}
+            <TopBar sheetMode menuButton={menuButton} onToggleSidebar={onToggleSidebar} sidebarOpen={sidebarOpen} activity={activity} wakeControl={wakeControl ?? localWakeControl} />
             <button type="button" className="mt-3 w-full rounded-md border border-border px-3 py-2 text-left text-sm hover:bg-accent" onClick={() => { setOpen(false); setWide(true); }}>
               Wide view
             </button>

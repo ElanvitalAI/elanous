@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TWO-READINGS-SAY-NOT-SENSITIVE": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Two independent readings of actual landed lines distinguish sensitive wording from sensitive work."
+    }
+  }
+}

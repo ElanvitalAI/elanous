@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: APPW-RUBRIC-HAS-A-CALLER
+    module: src/ux-sim/sim-world/nexus/appw-rubric-has-a-caller.ts

@@ -88,7 +88,7 @@ function makeProgressRuntime(
 ): ToolRuntime {
   return {
     id,
-    spec: { name: id, description: `proxy ${id}`, parameters: { type: 'object' } },
+    spec: { name: id, description: `proxy ${id}`, parameters: { type: 'object', properties: {} } },
     surfaces: ['mcp'],
     async run(_req, ctx) {
       opts.onRun?.(ctx);

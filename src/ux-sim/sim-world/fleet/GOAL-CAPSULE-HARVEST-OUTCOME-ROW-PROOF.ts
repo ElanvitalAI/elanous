@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { GREEN_EVIDENCE_PERMISSION } from '../../../kit/failure-inbox/green-permission.js';
 import { executionYield } from '../../../kit/fleet-conductor/execution-yield.js';
 import { ledgerPath, loadFleetConductorPolicy, nodeHarvest, nodePlace, readLedger, type ConductorDeps, type ConductorPorts, type GoalRow, type Ledger } from '../../../kit/fleet-conductor/graph-nodes.js';
 import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
@@ -10,7 +11,7 @@ function world(ctx: SimWorldScenarioContext, ids: string[]) {
   const dir = join(ctx.universeRoot, 'loop-agents', 'fleet-conductor');
   mkdirSync(dir, { recursive: true });
   const goals = Object.fromEntries(ids.map(id => [id, { id, version: '0.4.24', priority: 'P0', title: id, kind: 'implement', world: 'fleet',
-    done: 'If already green, close with test evidence without opening a PR', route: 'goal', why: 'synthetic', at,
+    done: GREEN_EVIDENCE_PERMISSION, route: 'goal', why: 'synthetic', at,
     status: 'placed', batch: 'batch', attempts: 0, triedHosts: [] } satisfies GoalRow]));
   const ledger: Ledger = { goals, pregates: {}, batches: { batch: { id: 'batch', host: 'synthetic-worker', goals: ids, at, state: 'placed', account: null,
     executionPath: 'capsule', hostClass: 'local', goalKinds: Object.fromEntries(ids.map(id => [id, 'implement'])) } } };
@@ -58,12 +59,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     mission.save();
     nodeHarvest(mission.d);
     const missionBatch = readLedger(mission.d).batches.batch!;
+    // `inboxCase`, the number of the failure record, is put on the ledger's row after the event is written.
+    const differs = rows.flatMap((r, i) => { const e = event?.outcomes?.[i] ?? {}; return [...new Set([...Object.keys(r), ...Object.keys(e)])].filter(k => k !== 'inboxCase' && JSON.stringify((r as never)[k]) !== JSON.stringify(e[k])).map(k => `${r.goal}.${k}`); });
+    if (differs.length) return { ok: false, diff: `the event and the ledger differ: ${differs.join(', ')}` };
     return judge(ctx, {
       parity: missionBatch.outcomes?.[0]?.class === 'closed-with-evidence'
         && executionYield([missionBatch], at).local.implement?.mission.outputs === 1
         && Object.keys(missionBatch.outcomes[0]).sort().join() === Object.keys(rows[1] ?? {}).sort().join(),
       eachGoal: rows.length === 8 && new Set(rows.map(r => r.goal)).size === 8,
-      persistedEvent: JSON.stringify(event?.outcomes) === JSON.stringify(rows),
+      persistedEvent: event?.outcomes?.length === rows.length,
       pr: rows.find(r => r.goal === 'PR')?.class === 'pr',
       evidence: rows.find(r => r.goal === 'EVIDENCE')?.class === 'closed-with-evidence' && rates?.outputs === 2,
       telemetry: rows[1]?.wallMin === 3 && rows[1]?.peakRssMb === 128 && rows[1]?.body === 'subagent',

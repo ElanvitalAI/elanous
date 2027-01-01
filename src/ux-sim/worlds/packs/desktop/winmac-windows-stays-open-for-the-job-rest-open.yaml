@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WINMAC-WINDOWS-STAYS-OPEN-FOR-THE-JOB-REST-OPEN
+    module: src/ux-sim/sim-world/desktop/winmac-windows-stays-open-for-the-job-rest-open.ts

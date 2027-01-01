@@ -1,7 +1,7 @@
 // GOAL-REVIEW-VIA-BODY-DOOR-PROOF · POSIX fleet only (Windows does not run the SSH gate supervisor).
 import { writeHostFacts } from '../../../guardian-agent/hosts.js';
 import { writeHost } from '../../../resource-ledger/host-registry.js';
-import { resourceLedgerPath } from '../../../resource-ledger/resource-ledger.js';
+import { recordSlotCapacityPolicy, resourceLedgerPath } from '../../../resource-ledger/resource-ledger.js';
 import { afterAll, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -51,7 +51,8 @@ for (const mode of ['remote', 'relay', 'death', 'timeout', 'exhausted', 'local',
       const hosts = mode === 'local' || unknown ? [] : ['body-a', 'body-b', 'body-c'];
       for (const host of hosts) writeHost({ op: 'add', host, by: 'GUARDIAN', health: 'ready',
         reason: 'Synthetic review body', addTags: ['role:review'] }, { ledgerPath });
-      writeHostFacts(hosts.map((host, load1) => ({ host, reachable: true, load1, ncpu: 16, memAvailGb: 32, diskFreeMb: 60000 })), new Date(), ledgerPath);
+      for (const host of hosts) recordSlotCapacityPolicy({ kind: 'host', host, capacity: 3 }, new Date(), ledgerPath); // 출처: #41533 — synthetic host capacity row
+      writeHostFacts(hosts.map((host, load1) => ({ host, reachable: true, load1, ncpu: 16, memAvailGb: 256, diskFreeMb: 60000 })), new Date(), ledgerPath);
       const policy = { ...loadReviewPlacementPolicy(), remoteCwd: root, remoteEntry: entry, remoteConfigDir: root + '/remote',
         sshConnectTimeoutSec: 2, loopBodyLimitSec: stalled ? 10 : watchdog / 1000 };
       const row = { pr, headCommit: head, currentHeadCommit: head, reviewed: true, verdict: 'fail', mustFix: ['synthetic finding'] };

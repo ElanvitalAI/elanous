@@ -2,10 +2,12 @@
 // once, and the landing train left all three out for 45 minutes: 30 times «no capable host» in half an hour.
 // Real: runShard, the pool's eligibility, the bench in the world ledger, the shipped policies. Replaced: the remote runner's words, and
 // the clock (the ledger rows are moved back in time).
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setOpsValue } from '../../../kit/ops-values/live.js';
+import { hostDispatchLedgerPath } from '../../../kit/resource-facts/host-spread.js';
+import type { HostFact } from '../../../kit/resource-facts/types.js';
 import { resetResourceFactsCache } from '../../../kit/resource-facts/facts.js';
 import { createTrainCheck } from '../../../land-graph/train/check.js';
 import { benchedColdHosts, livePaths, repeatedUnmeasuredHosts, livePorts, loadLandTrainPolicyFile, runShard } from '../../../land-graph/train/live.js';
@@ -113,6 +115,47 @@ export async function redOf(name: string, _root: string): Promise<string | null>
   let x: W | undefined;
   try { x = await world(root); const r = await CASES[name]!(x); return r === true ? null : `${name} has the wrong result: expected ${EXPECTED[name]}, observed ${JSON.stringify(r)}.`; }
   finally { x?.end(); rmSync(root, { recursive: true, force: true }); }
+}
+export async function selectionCoverage(root: string): Promise<string | null> {
+  const x = await world(root);
+  try {
+    const at = new Date().toISOString();
+    const facts: HostFact[] = HOSTS.map((host, i) => ({ host, roles: ['gate'], preemptible: true, paid: false, paidApproved: true,
+      hq: false, health: 'healthy', priority: i, ncpu: 8, load1: i, loadAt: at, memAvailGb: 128,
+      readiness: { at, verdict: 'ready', failed: [], passed: ['base', 'gate_mirror', 'pty_spawn'] }, note: null, source: 'ledger', guardian: { capacity: { memGb: 128 } } }));
+    const slots = { memReserveGb: 16, memReserveGateSpotGb: 8, memGb: { tsc: 9, isolation: 3 } };
+    const paths = { ...livePaths(), stateRoot: root, ledgerFile: join(root, 'train') };
+    const seen: string[] = [];
+    const result = await runShard(paths, parseLandTrainPolicy(loadLandTrainPolicyFile()), 'tsc', { host: 'check-0', spot: false }, 'commit', 'main', [], undefined, undefined, {
+      fast: true, resources: { facts: [{ ...facts[0]!, host: 'aaa-main-gate', priority: -1 }, ...facts], ranked: HOSTS, slots, evidence: facts },
+      slotReserve: { acquire: async (hosts: readonly string[]) => ({ ok: true, host: hosts[0]!, id: 'slot', release: () => {}, confirmStarted: () => {} }) } as never,
+      execute: async (_cmd, args) => { seen.push(args[args.indexOf('--hosts') + 1]!); return { rc: 2, out: 'TSC_PREFLIGHT result=unmeasured reason=no-free-slot' }; },
+    });
+    const ledger = hostDispatchLedgerPath(root);
+    const rows = existsSync(ledger) ? readFileSync(ledger, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line).host as string).sort() : [];
+    if (result.verdict !== 'unmeasured' || JSON.stringify(seen.sort()) !== JSON.stringify(['check-0', 'check-1']) || JSON.stringify(rows) !== JSON.stringify(['check-0', 'check-1']))
+      return `slot selections: expected ["check-0","check-1"], observed ${JSON.stringify(rows)}; executed=${JSON.stringify(seen)} result=${JSON.stringify(result)}`;
+    writeFileSync(hostDispatchLedgerPath(root), '');
+    writeFileSync(paths.ledgerFile, '');
+    const other = await runShard(paths, parseLandTrainPolicy(loadLandTrainPolicyFile()), 'tsc', { host: 'check-0', spot: false }, 'commit', 'main', [], undefined, undefined, {
+      fast: true, resources: { facts: [{ ...facts[0]!, host: 'aaa-main-gate', priority: -1 }, ...facts], ranked: HOSTS, slots, evidence: facts },
+      slotReserve: { acquire: async (hosts: readonly string[]) => ({ ok: true, host: hosts[1]!, id: 'slot', release: () => {}, confirmStarted: () => {} }) } as never,
+      execute: async () => ({ rc: 0, out: 'TSC_PREFLIGHT result=passed' }),
+    });
+    const actual = readFileSync(hostDispatchLedgerPath(root), 'utf8').trim().split('\n').map(line => JSON.parse(line).host as string);
+    if (other.measuredHost !== 'check-1' || JSON.stringify(actual) !== JSON.stringify(['check-1']))
+      return `actual slot selection: expected ["check-1"], observed ${JSON.stringify(actual)}; result=${JSON.stringify(other)}`;
+    // A directory at the ledger path makes appending fail independently of OS permission rules.
+    rmSync(ledger); mkdirSync(ledger);
+    let released = 0; let executed = 0;
+    const refused = await runShard(paths, parseLandTrainPolicy(loadLandTrainPolicyFile()), 'tsc', { host: 'check-0', spot: false }, 'commit', 'main', [], undefined, undefined, {
+      fast: true, resources: { facts: [{ ...facts[0]!, host: 'aaa-main-gate', priority: -1 }, ...facts], ranked: HOSTS, slots, evidence: facts },
+      slotReserve: { acquire: async (hosts: readonly string[]) => ({ ok: true, host: hosts[0]!, id: 'slot', release: () => { released++; }, confirmStarted: () => {} }) } as never,
+      execute: async () => { executed++; return { rc: 0, out: 'TSC_PREFLIGHT result=passed' }; },
+    });
+    return refused.verdict === 'unmeasured' && refused.signature === 'tsc:selection-unmeasured' && released === 1 && executed === 0
+      ? null : `unwritable selection ledger: expected unmeasured, one release and no execution; observed ${JSON.stringify({ refused, released, executed })}`;
+  } finally { x.end(); }
 }
 // Separate worlds keep each wrong input independent and make the returned verdict part of the proof.
 export async function rowRed(row: 'E1-MEMORY' | 'E1-UNSAID' | 'U1'): Promise<string | null> {

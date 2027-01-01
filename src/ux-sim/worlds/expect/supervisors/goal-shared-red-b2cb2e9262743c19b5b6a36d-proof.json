@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-B2CB2E9262743C19B5B6A36D-PROOF": {
+      "expect": "green",
+      "reason": "Concurrent adds serialize and retain both members",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

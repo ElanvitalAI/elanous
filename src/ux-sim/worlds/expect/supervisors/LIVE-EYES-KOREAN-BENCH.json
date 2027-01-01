@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LIVE-EYES-KOREAN-BENCH": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A synthetic service exercises the benchmark entry, comparison, budget, refusal and absent-limit paths without paid calls."
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-800BF83174A0AEC448E5-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-800BF83174A0AEC448E5-REST-REMAINING",
+      "reason": "Both self-orchestrate launch checks pass the configured provider, effectiveFallbackChain preserves configured-only providers, and duplicate condition answers are rejected as proof.",
+      "productFiles": [
+        "src/index.ts"
+      ]
+    }
+  }
+}

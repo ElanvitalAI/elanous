@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TEST-WITHOUT-ITS-MARK": {
+      "expect": "green",
+      "reason": "A test child with a cleaned environment stops before touching the installed settings folder and names the missing folder; an ordinary command on a server that runs tests works.",
+      "greenSince": "2026-12-25",
+      "productFiles": [
+        "bin/elanous.mjs"
+      ]
+    }
+  }
+}

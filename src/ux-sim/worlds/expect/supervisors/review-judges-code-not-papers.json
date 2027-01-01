@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-JUDGES-CODE-NOT-PAPERS": {
+      "expect": "green",
+      "reason": "Paper-only blocking findings (body wording, missing body execution results, excluded files) drop to 0 while code defects and missing tests/scenes remain blockers.",
+      "greenSince": "0.4.31"
+    }
+  }
+}

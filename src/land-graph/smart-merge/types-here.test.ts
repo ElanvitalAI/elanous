@@ -61,8 +61,20 @@ test('only what main does not have counts, a second one of the same kind too; a 
 });
 
 test('test environment keeps NODE_ENV while excluding solver state', () => {
-  const env = testEnv();
-  expect('NODE_ENV' in env).toBe(true);
-  expect(env.NODE_ENV).toBe(process.env.NODE_ENV);
-  expect(Object.keys(env).some(key => /^ELANOUS_(?:STATE_DIR|CONFIG_DIR|BRAIN_RELAY)/u.test(key))).toBe(false);
+  const keys = ['NODE_ENV', 'ELANOUS_STATE_DIR', 'ELANOUS_CONFIG_DIR', 'ELANOUS_BRAIN_RELAY', 'ELANOUS_UNRELATED'] as const;
+  const before = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  try {
+    delete process.env.NODE_ENV;
+    process.env.ELANOUS_STATE_DIR = 'state'; process.env.ELANOUS_CONFIG_DIR = 'config';
+    process.env.ELANOUS_BRAIN_RELAY = 'relay'; process.env.ELANOUS_UNRELATED = 'kept';
+    const env = testEnv();
+    expect(Object.hasOwn(env, 'NODE_ENV')).toBe(true);
+    expect(env.NODE_ENV).toBeUndefined();
+    expect(env.ELANOUS_STATE_DIR).toBeUndefined(); expect(env.ELANOUS_CONFIG_DIR).toBeUndefined();
+    expect(env.ELANOUS_BRAIN_RELAY).toBeUndefined(); expect(env.ELANOUS_UNRELATED).toBe('kept');
+    process.env.NODE_ENV = 'test';
+    expect(testEnv().NODE_ENV).toBe('test');
+  } finally {
+    for (const key of keys) { if (before[key] === undefined) delete process.env[key]; else process.env[key] = before[key]; }
+  }
 });

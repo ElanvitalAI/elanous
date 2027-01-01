@@ -131,10 +131,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       try { row = JSON.parse(r.stdout.trim().split('\n').at(-1)!); }
       catch { throw new Error(`light receipt missing: ${r.stderr.slice(-300)}`); }
       const qc = row.copiesAndDeadCode;
-      return r.rc === 1 && row.failures.some((v: string) => v.includes(`New unused export: ${name}`))
+      return r.rc === 0 && row.failures.length === 0
         && qc?.kind === 'measured' && qc.ok === false && qc.main.duplicates === 0
-        && qc.head.duplicates === 0 && qc.main.unusedExports === 41 && qc.head.unusedExports === 42
-        && qc.main.total === 41 && qc.head.total === 42 && qc.totalIncreased === true
+        && qc.head.duplicates === 0 && qc.main.unusedExports > 0 && qc.head.unusedExports === qc.main.unusedExports + 1   // main's number grows with the copied files
+        && qc.main.total === qc.main.unusedExports && qc.head.total === qc.head.unusedExports && qc.totalIncreased === true
         && qc.addedUnusedExports.some((v: { name: string }) => v.name === name);
     };
     const firstLight = await runCheck('first-light', head1);

@@ -26,7 +26,10 @@ export async function handleGraphAuthorPost(req: Request, deps: GraphWizardDeps 
 export const GRAPH_AUTHOR_DRAFT_ROUTE = /^\/v1\/graphs\/author\/drafts\/([^/]+)$/;
 export function handleGraphAuthorDraftGet(draftId: string, root?: string): Response {
   const draft = readWeaveDraft(draftId, root);
-  return draft ? jsonResponse(draft) : jsonResponse({ error: 'not_found' }, 404);
+  if (!draft) return jsonResponse({ error: 'not_found' }, 404);
+  // The local ledger path is server-only metadata, not part of the canvas draft.
+  const screenRun = draft.screenRun && { run: draft.screenRun.run, graph: draft.screenRun.graph };
+  return jsonResponse({ ...draft, ...(screenRun ? { screenRun } : {}) });
 }
 
 /** CANVAS-CHAT-TO-CANVAS — POST /v1/graphs/author/chat { request, fix? }: the chat card's «고쳐 줘» (one retry) through the

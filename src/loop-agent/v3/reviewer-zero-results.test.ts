@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { agentHome } from '../memory.js';
 import { liveReviewIo } from '../../kit/stage-ledger/review-live.js';
-import { assignReview, recordReviewResult, requestReview } from '../../kit/stage-ledger/review.js';
+import { assignReview, recordReviewResult, requestReview, startReviewRun } from '../../kit/stage-ledger/review.js';
 import { observeReviewerZeroResults } from './reviewer-zero-results.js';
 
 const roots: string[] = [];
@@ -115,4 +115,30 @@ test('two processes observing the same drought record only one alert', async () 
   expect(await Promise.all([a.exited, b.exited])).toEqual([0, 0]);
   expect(readFileSync(output, 'utf8').trim().split('\n')).toHaveLength(1);
   expect(w.status()).toBe('open');
+});
+
+test('a reviewer with only a start event and no result alerts once at the deadline', () => {
+  const root = mkdtempSync(join(tmpdir(), 'review-zero-start-only-')); roots.push(root);
+  const home = agentHome(root, 'review-loop');
+  const io = liveReviewIo(root)!;
+  const t0 = new Date('2026-12-21T00:00:00Z');
+  const entry = { pr: 11, head: 'b'.repeat(40), actor: 'REVIEW', via: 'review-loop' as const };
+  expect(requestReview(io, entry, t0).ok).toBe(true);
+  expect(startReviewRun(io, { ...entry, reviewer: 'claude-acp', slotToken: 'slot-1', pid: 23456 }, t0).ok).toBe(true);
+  const messages: string[] = [];
+  const tick = (at: string) => observeReviewerZeroResults({
+    stateRoot: root, home, now: new Date(at), windowMin: 180, routing: { mix: { 'claude-acp': 1 }, blocked: {} },
+    runs: [], workSubjects: new Set([`${entry.pr}@${entry.head}`]), logTail: () => '',
+    post: (_key, message) => { messages.push(message); return 1; },
+  });
+  tick('2026-12-21T02:59:59Z');
+  expect(messages).toEqual([]);
+  tick('2026-12-21T03:00:00Z');
+  tick('2026-12-21T03:01:00Z');
+  expect(messages).toEqual(['Reviewer claude-acp: zero recorded review results for 3.0 hours; most frequent reason: no recorded review result']);
+  expect(JSON.parse(readFileSync(join(home, 'reviewer-zero-results.json'), 'utf8'))['claude-acp']?.status).toBe('open');
+  expect(recordReviewResult(io, { ...entry, reviewer: 'claude-acp', reviewed: true, verdict: 'PASS' }, new Date('2026-12-21T03:02:00Z')).ok).toBe(true);
+  tick('2026-12-21T03:03:00Z');
+  expect(JSON.parse(readFileSync(join(home, 'reviewer-zero-results.json'), 'utf8'))['claude-acp']?.status).toBe('closed');
+  expect(messages).toHaveLength(1);
 });

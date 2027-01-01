@@ -13,11 +13,11 @@ export interface PassWorkLedger {
   reserve(job: Job): boolean;
 }
 
-/** Normalize a guardian room before a pass uses it: no negative, fractional, NaN, or infinite capacity crosses the door. */
+/** Normalize a guardian room before a pass uses it: no negative, fractional, NaN, or infinite capacity crosses the door. A server measured
+ *  full stays in the list with 0: dispatch waits for it before it takes a server the job avoids, and a lane that is full says so (dropped, it read as a lane
+ *  whose servers nobody knows). An unread count is no room and no server here. */
 export function passRoom<T extends { readonly host: string; readonly free: number }>(room: readonly T[]): T[] {
-  return room.flatMap(row => Number.isFinite(row.free) && row.free > 0
-    ? [{ ...row, free: Math.floor(row.free) } as T].filter(r => r.free > 0)
-    : []);
+  return room.flatMap(row => Number.isFinite(row.free) ? [{ ...row, free: Math.max(0, Math.floor(row.free)) }] : []);
 }
 
 /** Create the per-lane debit ledger for one desk pass. */

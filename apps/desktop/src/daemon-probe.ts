@@ -36,7 +36,6 @@ export interface DesktopProbeBundle {
   mainLogs: DesktopMainLogEntry[];
 }
 
-
 function readSnapshotCapability(capabilityFile: string): { port: number; token: string } {
   const capability = JSON.parse(readFileSync(capabilityFile, 'utf8')) as { port?: unknown; token?: unknown };
   if (!Number.isInteger(capability.port) || (capability.port as number) < 1 || (capability.port as number) > 65535 ||
@@ -45,14 +44,30 @@ function readSnapshotCapability(capabilityFile: string): { port: number; token: 
 }
 
 /** Read a development shell's local snapshot capability and request its current page. */
-export async function probeDesktopSnapshot(capabilityFile: string, fetchImpl: typeof fetch = fetch): Promise<{ layout: unknown; screenshot: string }> {
+export async function probeDesktopSnapshot(capabilityFile: string, fetchImpl: typeof fetch = fetch): Promise<{ layout: unknown; screenshot: string; console?: string[]; ipc?: string[]; main?: string[]; eventIds?: { console: string[]; ipc: string[]; main: string[] } }> {
   const { port, token } = readSnapshotCapability(capabilityFile);
   const response = await fetchImpl(`http://127.0.0.1:${port}/snapshot`, {
     headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(5000),
   });
   if (!response.ok) throw new Error(`Desktop snapshot refused: ${response.status}`);
-  const result = await response.json() as { layout?: unknown; screenshot?: unknown };
-  if (!Array.isArray(result.layout) || typeof result.screenshot !== 'string' || !result.screenshot) throw new Error('Invalid desktop snapshot');
+  const result = await response.json() as { layout?: unknown; screenshot?: unknown; console?: unknown; ipc?: unknown; main?: unknown; eventIds?: unknown };
+  if (!Array.isArray(result.layout) || !result.layout.every((entry: unknown) => {
+    if (!entry || typeof entry !== 'object') return false;
+    const row = entry as Record<string, unknown>;
+    return typeof row.id === 'string' && row.id.length > 0 && typeof row.visible === 'boolean' &&
+      ['x', 'y', 'width', 'height'].every(key => typeof row[key] === 'number' && Number.isFinite(row[key]));
+  }) || typeof result.screenshot !== 'string' || !result.screenshot) throw new Error('Invalid desktop snapshot');
+  const keys = ['console', 'ipc', 'main'] as const;
+  if (keys.some(key => result[key] !== undefined) && !keys.every(key => Array.isArray(result[key]) && result[key].every((entry: unknown) => typeof entry === 'string'))) throw new Error('Invalid desktop snapshot events');
+  if (Array.isArray(result.console) && Array.isArray(result.ipc) && Array.isArray(result.main)) {
+    if (result.eventIds !== undefined) {
+      if (!result.eventIds || typeof result.eventIds !== 'object') throw new Error('Invalid desktop snapshot event IDs');
+      const ids = result.eventIds as Record<string, unknown>;
+      if (!keys.every(key => Array.isArray(ids[key]) && ids[key].length === (result[key] as unknown[]).length && ids[key].every((id: unknown) => typeof id === 'string' && id.length > 0))) throw new Error('Invalid desktop snapshot event IDs');
+      return { layout: result.layout, screenshot: result.screenshot, console: result.console, ipc: result.ipc, main: result.main, eventIds: ids as { console: string[]; ipc: string[]; main: string[] } };
+    }
+    return { layout: result.layout, screenshot: result.screenshot, console: result.console, ipc: result.ipc, main: result.main };
+  }
   return { layout: result.layout, screenshot: result.screenshot };
 }
 
@@ -89,7 +104,7 @@ export type DaemonConnection =
   /** `distro` is set on Windows: the WSL distro the daemon runs in (the shell keeps it awake, wsl-keepalive.ts). */
   | { kind: 'up'; baseUrl: string; version: string; distro?: string }
   /** `reason` says why, for the not-running page (no sidecar, no executable, health refused…). */
-  | { kind: 'down'; reason?: string }
+  | { kind: 'down'; reason?: string; /** it starts and ends again, so nothing is starting any more */ ended?: true }
   | { kind: 'wsl-missing' }
   | { kind: 'wsl-no-distro' }
   | { kind: 'wsl-no-eln'; distro: string }

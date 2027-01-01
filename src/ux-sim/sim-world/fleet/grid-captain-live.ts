@@ -77,9 +77,13 @@ async function onAServer(root: string): Promise<unknown> {
   const full = join(root, 'full'); mkdirSync(full); asked = 0;
   writeFileSync(join(full, 'chunk.json'), JSON.stringify({ batch: 'fc-13', captain: 'captain-a', base, places: 1, tries: 1, envelopes: work })); writeFileSync(join(full, 'lease.json'), JSON.stringify({ batch: 'fc-13', captain: 'captain-a', until: T0 + 60 * MIN }));
   const answers = (goal: string) => { const e = work.find(x => goal.includes(envelopeId(x)))!; return [`GRID_RECEIPT ${envelopeId(e)}`, ...e.done.map(d => `${d.id} proven seen`), 'GRID_END'].join('\n'); };
-  const dry = await captainHere(full, repo, { see: green, now: () => T0, batch: async g => ++asked === 1 ? [{ id: g.id, state: 'done', summary: answers(g.goal) }] : [{ id: g.id, state: 'failed', summary: 'brain relay saturated: codex stayed full' }] });
+  // A full brain is waited out until the lease ends, so time has to pass here.
+  let clock = T0;
+  const dry = await captainHere(full, repo, { see: green, now: () => clock, wait: async ms => { clock += ms; }, batch: async g => ++asked === 1 ? [{ id: g.id, state: 'done', summary: answers(g.goal) }] : [{ id: g.id, state: 'failed', summary: 'brain relay saturated: codex stayed full' }] });
   assert.deepEqual([dry.done, dry.left.length], [1, 3], JSON.stringify(dry));
-  const wet = await captainHere(full, repo, { see: green, now: () => T0, batch: async g => [{ id: g.id, state: 'done', summary: answers(g.goal) }] });
+  assert.ok(clock >= T0 + 60 * MIN && asked < 60, `the full brain was not waited out: ${asked} asks`);
+  writeFileSync(join(full, 'lease.json'), JSON.stringify({ batch: 'fc-13', captain: 'captain-a', until: clock + 60 * MIN }));
+  const wet = await captainHere(full, repo, { see: green, now: () => clock, batch: async g => [{ id: g.id, state: 'done', summary: answers(g.goal) }] });
   assert.deepEqual([wet.done, wet.stuck], [4, 0], 'one try each, and the full brain did not use it');
   // Three repairs of the same file in three open pull requests, and main has moved. The captain merges main itself: 1 conflicts and needs a body,
   // 2 is whole after the merge and needs none, 3 merges cleanly and is still red. None comes onto the common branch.

@@ -1,9 +1,10 @@
 // NETWORK-PREFLIGHT-CHECK — write graphs/policies/network-preflight.yaml into scripts/network-preflight.ps1 (the standalone
 // check carries its own copy: IT runs it with no repository). ASCII JSON (\u escapes) so PowerShell 5.1 parses it under any
 // code page. `bun scripts/network-preflight-embed.ts` rewrites · `--check` exits 1 when the copy differs (the test runs this).
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import { writePs1File } from '../src/platform/win-ps1-write.js';
 
 const ROOT = resolve(import.meta.dir, '..');
 export const PS1 = join(ROOT, 'scripts/network-preflight.ps1');
@@ -27,5 +28,5 @@ if (import.meta.main) {
   const after = embed(before, yamlText);
   if (process.argv.includes('--check')) {
     if (after !== before) { console.error('scripts/network-preflight.ps1 is stale: run bun scripts/network-preflight-embed.ts'); process.exit(1); }
-  } else if (after !== before) writeFileSync(PS1, after);
+  } else if (after !== before) writePs1File(PS1, after);
 }

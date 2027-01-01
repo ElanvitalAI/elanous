@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, realpathSync, symlinkSync } from 'node:fs';
 import { lstatSync } from 'node:fs';
-import { ensureLoopLogsDir, LoopLogTargetError } from '../../../loops/loop-log.js';
+import { appendLoopLog, ensureLoopLogsDir, LoopLogTargetError } from '../../../loops/loop-log.js';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { getElanousConfigDirOverride } from '../../../elanous-config-dir.js';
@@ -28,8 +28,14 @@ async function runDefaultTick(): Promise<void> {
   try { resolvedLogs = ensureLoopLogsDir(alias); }
   catch (e) { assert.fail(`expected owned in-home alias accepted; observed ${String(e)}`); }
   assert.equal(resolvedLogs, join(realpathSync(alias), 'loop-logs'), 'owned alias must resolve to the real log directory');
+  appendLoopLog('symlink-proof', 'first\n', alias);
+  appendLoopLog('symlink-proof', 'second\n', alias);
+  assert.equal(readFileSync(join(resolvedLogs, 'elanous-loop-symlink-proof.log'), 'utf8'), 'first\nsecond\n', 'repeated appends through the alias must preserve both records');
   const outside = join(process.env.HOME!, 'outside-alias');
   assert.throws(() => ensureLoopLogsDir(outside), (e: unknown) => e instanceof LoopLogTargetError && /outside the current user's home/.test(e.message), 'outside-home alias must be refused');
+  const dangling = join(process.env.HOME!, 'dangling-alias');
+  symlinkSync(join(process.env.HOME!, 'missing-state'), dangling);
+  assert.throws(() => ensureLoopLogsDir(dangling), (e: unknown) => (e as NodeJS.ErrnoException).code === 'ENOENT', 'a missing link target must not be accepted');
   const uid = lstatSync(alias).uid;
   const originalGeteuid = process.geteuid;
   try {
@@ -72,6 +78,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       try {
         for (const id of ['selected', 'other']) { registerTrigger(db, decl(id), { now }); setTriggerStage(db, id, 'live', now); assert.ok(requestFire(db, id, now)); }
       } finally { db.close(); }
+      const before = openTriggerRegistry(alias);
+      try {
+        const selected = listFires(before, 'selected');
+        assert.equal(selected.length, 1, 'expected one selected window before the tick');
+        assert.equal(selected[0]?.status, 'retry-wait', 'expected selected window awaiting retry');
+        assert.ok(selected[0]?.nextRetryAt && Date.parse(selected[0].nextRetryAt) <= now.getTime(), `expected selected retry due by ${now.toISOString()}, observed ${selected[0]?.nextRetryAt}`);
+      } finally { before.close(); }
       const env: NodeJS.ProcessEnv = { ...process.env, HOME: home };
       delete env.ELANOUS_STATE_DIR;
       delete env.ELANOUS_CONFIG_DIR;
@@ -95,6 +108,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         setTriggerStage(explicitDb, 'explicit', 'live', now);
         assert.ok(requestFire(explicitDb, 'explicit', now));
         assert.equal(listFires(explicitDb, 'explicit')[0]?.status, 'retry-wait', 'explicit input must be a due retry-wait row');
+        const explicitBefore = listFires(explicitDb, 'explicit');
+        assert.equal(explicitBefore.length, 1, 'expected one explicit retry window');
+        assert.ok(explicitBefore[0]?.nextRetryAt && Date.parse(explicitBefore[0].nextRetryAt) <= now.getTime(), `expected explicit retry due by ${now.toISOString()}, observed ${explicitBefore[0]?.nextRetryAt}`);
       } finally { explicitDb.close(); }
       const explicitChild = Bun.spawn([process.execPath, import.meta.path, 'explicit', explicitRoot], { env, stdout: 'pipe', stderr: 'pipe' });
       const [explicitCode, explicitOut, explicitErr] = await Promise.all([explicitChild.exited, new Response(explicitChild.stdout).text(), new Response(explicitChild.stderr).text()]);

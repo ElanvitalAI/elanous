@@ -479,23 +479,21 @@ describe('scripts/install.ps1 — real lock-safe replacement & transactional rol
     assertOldVersionRunnable(fx);
   }, 60_000);
 
-  test.skipIf(!powershell)('path-profile failure rolls back bun.exe, shims, current junction, and keeps install.json and profile at old state', () => {
+  // The profile is a convenience; the user PATH is what a new shell reads. A profile nobody can write used to take the whole install back.
+  for (const cause of ['injected', 'read-only'] as const) test.skipIf(!powershell)(`a profile that cannot be written (${cause}) is said with its reason, stays as it was and does not stop the install`, () => {
     const fx = createLockFixture();
     const tarball = createTarball(fx.home, { version: '0.4.18', includeEntrypoint: true });
+    if (cause === 'read-only') chmodSync(fx.profilePath, 0o444);
 
-    const res = runInstaller(fx, tarball, { failStep: 'path-profile', modifyPath: true });
-    expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(1);
-    expect(res.stdout).toContain('WIN-LOCK-STEP: junction-switch ok');
-    expect(res.stdout).toContain('WIN-LOCK-STEP: rollback rolled-back');
-    expect(stripBenignPowerShellWarnings(res.stderr)).toContain('injected path-profile failure');
-
-    expect(readFileSync(fx.bunExe, 'utf8')).toBe(fx.oldBunSentinel);
-    expect(readFileSync(fx.elanousShim, 'utf8')).toBe(fx.oldShimContent);
-    expect(readFileSync(fx.elnShim, 'utf8')).toBe(fx.oldShimContent);
+    const res = runInstaller(fx, tarball, { ...(cause === 'injected' ? { failStep: 'path-profile' } : {}), modifyPath: true });
+    expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+    expect(res.stdout).not.toContain('WIN-LOCK-STEP: rollback');
+    const said = res.stdout.split(/\r?\n/).find((line) => line.startsWith('WARN: PowerShell profile left as it was:'));
+    expect(said).toContain(fx.profilePath);
+    expect(said).toMatch(cause === 'injected' ? /injected path-profile failure/ : /denied/);
     expect(readFileSync(fx.profilePath, 'utf8')).toBe(fx.oldProfileContent);
-    expect((JSON.parse(readFileSync(fx.installJson, 'utf8')) as { version: string }).version).toBe('0.4.17');
-    expect(existsSync(join(fx.prefix, 'update-aside-cleanup.json'))).toBe(false);
-    assertOldVersionRunnable(fx);
+    expect(realpathSync(fx.currentLink)).toBe(realpathSync(join(fx.prefix, 'versions', '0.4.18')));
+    expect((JSON.parse(readFileSync(fx.installJson, 'utf8')) as { version: string }).version).toBe('0.4.18');
   }, 60_000);
 
   // The user-PATH step is Windows-registry only: on non-Windows pwsh, [Microsoft.Win32.Registry] is PlatformNotSupported.

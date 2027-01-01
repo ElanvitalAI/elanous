@@ -3,6 +3,7 @@ import { afterEach, setDefaultTimeout, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runSimWorldPackInProcess } from '../kernel.js';
 import { runResidentPulse } from '../../../guardian-agent/pulse.js';
 import { fileMemory } from '../../../judge-butler/memory.js';
 import { drFromTsv, loadBoardPolicy, tailReceipt } from '../../../kit/res-organs/situation-board-live.js';
@@ -86,8 +87,12 @@ test('backup RPO queues the tail and verifies a new SAME receipt', () => {
   expect(s.tick(3, recovered)).toContain('awaiting ledger');
   expect(s.tick(19, recovered)).toContain('awaiting ledger');
   expect(s.attempts()).toEqual(['pending']);
+
   expect(s.tick(20, recovered)).toContain('verified');
   expect(s.attempts()).toEqual(['verified']);
+  s.tick(21, recovered);
+  expect(s.attempts()).toEqual(['verified']);
+  expect(s.fires()).toHaveLength(1);
   expect(s.posts.size).toBe(0);
 });
 
@@ -126,3 +131,36 @@ test('child exits without a receipt twice, then one escalation', () => {
   expect(s.attempts()).toEqual(['failed', 'failed']);
   expect(s.posts.size).toBe(1);
 });
+
+test('ledger scene recorder satisfies the real TypeScript context', async () => {
+  const ts = (await import('typescript')).default;
+  const file = 'src/ux-sim/sim-world/supervisors/scene-author-ae67184b7587e2054fee8dea-rest-remaining.ts';
+  const config = ts.readConfigFile('tsconfig.json', ts.sys.readFile);
+  expect(config.error).toBeUndefined();
+  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, process.cwd());
+  const program = ts.createProgram([file], { ...parsed.options, incremental: false, noEmit: true });
+  const source = program.getSourceFile(file);
+  expect(source).toBeDefined();
+  const diagnostics = program.getSemanticDiagnostics(source!);
+  expect(diagnostics.map(d => ts.flattenDiagnosticMessageText(d.messageText, ' '))).toEqual([]);
+}, 90_000);
+
+test('registered ledger scene preserves its recorded events on both engines', async () => {
+  const { readFileSync } = await import('node:fs');
+  const root = mkdtempSync(join(tmpdir(), 'ledger-scene-'));
+  roots.push(root);
+  const packRoot = join(process.cwd(), 'src/ux-sim/worlds');
+  const id = 'SCENE-AUTHOR-AE67184B7587E2054FEE8DEA-REST-REMAINING';
+  const result = await runSimWorldPackInProcess({ world: 'supervisors', seed: 1, engine: 'both', only: id,
+    runDir: root, packRoot, expectFile: join(packRoot, 'expect/supervisors/scene-author-ae67184b7587e2054fee8dea-rest-remaining.json'), expectBaseFile: null });
+  expect(result.rows.map(row => row.verdict)).toEqual(['pass', 'pass']);
+  for (const engine of ['legacy', 'graph']) {
+    const events = readFileSync(join(root, `${id}@${engine}`, 'events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(events.find(event => event.kind === 'shared-rows')?.data).toEqual({ same: [true, true] });
+    expect(events.find(event => event.kind === 'cut-line')?.data).toEqual({ refused: true, unchanged: true });
+    expect(events.find(event => event.kind === 'zero-copies')?.data).toEqual({
+      writePaths: ['recordWorldEvents', 'recordWorldEventsWith', 'decideWorldEvents'], copyChecks: [true, true, true], copies: 0,
+    });
+    expect(events.find(event => event.kind === 'concurrent-writes')?.data.lines).toBe(40);
+  }
+}, 60_000);

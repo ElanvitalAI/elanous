@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PREPARED-AFTER-THE-PLACE-IS-TAKEN": {
+      "expect": "green",
+      "greenSince": "2026-12-29 PREPARED-AFTER-THE-PLACE-IS-TAKEN",
+      "reason": "Saved work is fetched and texts are checked after the place is written and the ledger is free; a refusal gives the server and the brain back, and a goal that keeps being refused waits longer each time."
+    }
+  }
+}

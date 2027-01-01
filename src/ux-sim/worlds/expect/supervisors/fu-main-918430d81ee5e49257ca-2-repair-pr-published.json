@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-918430D81EE5E49257CA-2-REPAIR-PR-PUBLISHED": {
+      "expect": "green",
+      "greenSince": "2027-01-01 FU-MAIN-918430D81EE5E49257CA-2",
+      "reason": "Publication calls the real repair function with fake git and GitHub boundaries, and checks the branch, marker, PR number and head."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RELEASE-ROAD-READS-THE-GRAPH-AS-IT-IS-REST-OPEN
+    module: src/ux-sim/sim-world/supervisors/release-road-reads-the-graph-as-it-is-rest-open.ts

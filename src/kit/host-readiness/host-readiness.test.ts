@@ -1,5 +1,6 @@
 // HOST-READINESS-GATE — the pure parts: policy · probe · judge · the admission check · the health-transition rule · row dedupe.
 import { describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -10,11 +11,29 @@ import {
   readinessPolicyPath, readinessReplaceOf, readinessRowOf, type ReadinessRow,
 } from './index.js';
 import { rowFor, sweepReadiness, sweepTargets } from './live.js';
+import { readinessPending } from './inflight.js';
 import { sweepStep, verifyStep } from '../../../graphs/loop-agents/guardian/nodes/host-readiness.js';
 import type { HostFact } from '../resource-facts/types.js';
 
+test('early and final sweep reports retain a failed gap handoff beside the written row', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'readiness-side-failure-'));
+  try {
+    const blocked = join(root, 'not-a-directory');
+    writeFileSync(blocked, 'blocked');
+    const now = new Date('2026-12-19T00:00:00.000Z');
+    const host: HostFact = { host: 'worker', roles: ['gate'], paid: true, paidApproved: true, hq: false, health: 'healthy', priority: 1, ncpu: 8, note: null, source: 'ledger' };
+    const early: import('./live.js').SweepReport[] = [];
+    const result = await sweepReadiness({ policy: loadReadinessPolicy(), done: null, hosts: [host], inboxRoot: blocked, now: () => now, writeRows: () => 1,
+      report: r => { early.push(r); }, ssh: async () => ({ status: 0, stdout: 'os=Linux\narch=aarch64\nbun=1.3.4\nnode=v26.0.0\ngit=git version 2.43.0\ntailnet=ok\nrepo=/work\nmodules=/work\nnative=ok\ndisk_free_kb=209715200\nmem_total_kb=33554432\nepoch=1797638400\n', stderr: '', startMs: 0, endMs: 1 }) });
+    expect(result.started).toBe(1);
+    expect(result.written).toBe(1);
+    expect(result.sideFailed?.[0]).toContain('worker: capability gap handoff unavailable');
+    expect(early[0]?.sideFailed?.[0]).toContain('worker: capability gap handoff unavailable');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 const P = loadReadinessPolicy();
-const GOOD = { os: 'Linux', arch: 'aarch64', bun: '1.3.4', node: 'v25.8.2', git: 'git version 2.43.0', tailnet: 'ok', repo: '/srv/w/source/elanous-agent',
+const GOOD = { os: 'Linux', arch: 'aarch64', bun: '1.3.4', server_bun: P.serverBunVersion, node: 'v25.8.2', git: 'git version 2.43.0', tailnet: 'ok', repo: '/srv/w/source/elanous-agent',
   modules: '/srv/w/source/elanous-agent', native: 'ok', disk_free_kb: String(200 * 1048576), mem_total_kb: String(32 * 1048576), epoch: '1797627893' };
 
 describe('HOST-READINESS-GATE policy', () => {
@@ -56,6 +75,21 @@ describe('HOST-READINESS-GATE policy', () => {
     expect(s).toContain('M=; if [ -n "$R" ] && [ -d "$R/node_modules" ]; then M="$R"; fi');
     expect(s).not.toMatch(/\binstall\b|tar |curl /u);   // the probe changes nothing on the host
   });
+  // The Macs run the probe with zsh, which ends a script at a pattern that matches no file (12-29: three Macs «not ready» at one sweep).
+  test('the probe reaches its last line in every shell a host has, also where a pattern matches no file', () => {
+    const home = mkdtempSync(join(tmpdir(), 'probe-shell-'));
+    try {
+      for (const tool of ['gh', 'codex', 'eln', 'elanous', 'docker', 'tailscale']) writeFileSync(join(home, tool), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      const script = probeScript({ ...P, sweep: { ...P.sweep, pathPrefix: home } });
+      const answered = ['bash', 'zsh'].filter(shell => Bun.which(shell)).map(shell => {
+        const r = spawnSync(shell, ['-c', script], { env: { PATH: '/usr/bin:/bin', HOME: home, LANG: 'C' }, encoding: 'utf8' });
+        const said = parseProbe(r.stdout);
+        return { shell, epoch: /^\d+$/.test(said.epoch ?? ''), memory: Number(said.mem_total_kb) > 0, stopped: /no matches found/.test(r.stderr) };
+      });
+      expect(answered.length).toBeGreaterThan(0);
+      for (const a of answered) expect(a).toEqual({ shell: a.shell, epoch: true, memory: true, stopped: false });
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  }, 60_000); // not-policy: test bound for two whole probes
 });
 
 describe('judge', () => {
@@ -98,6 +132,14 @@ describe('admission (resource-facts eligibility calls this)', () => {
   test('a new disposable host with no row is held · a permanent host keeps its admission until measured', () => {
     expect(readinessBlocks({ host: 'spot-aws-x', preemptible: true }, 'pregate', P, null)).toContain('readiness unmeasured');
     expect(readinessBlocks({ host: 'msb-like', preemptible: false }, 'pregate', P, null)).toBeNull();
+  });
+  test('only a measured other Bun closes a server: a ready row from before the check, or an unread version, does not', () => {
+    const beforeTheCheck = { verdict: 'ready' as const, at, failed: [], passed: ['base', 'bun'] };
+    for (const p of ['pregate', 'full-gate', 'tsc', 'test-run', 'ta-launch']) expect(readinessBlocks({ host: 'fixed', paid: true, readiness: beforeTheCheck }, p, P, null)).toBeNull();
+    const judged = (server_bun?: string) => { const { server_bun: _, ...rest } = GOOD; return judgeReadiness({ ...rest, native: 'ok', pty_spawn: 'ok', ...(server_bun ? { server_bun } : {}) }, P, 0); };
+    expect(judged('1.4.2').failed).toContain('server_bun');
+    expect([judged().failed.includes('server_bun'), judged().passed.includes('server_bun')]).toEqual([false, false]);
+    expect([judged(P.serverBunVersion).failed.includes('server_bun'), judged(P.serverBunVersion).passed.includes('server_bun')]).toEqual([false, true]);
   });
   test('a returning host (onboarding) is held in every lane even with a ready row from before it left', () => {
     const old = { verdict: 'ready' as const, at: '2026-12-10T00:00:00.000Z', failed: [] };
@@ -149,6 +191,9 @@ describe('sweep rows', () => {
   test('targets = active non-HQ workers the pulse does not call unhealthy', () => {
     const h = (over: Partial<HostFact>): HostFact => ({ host: 'x', roles: ['gate'], paid: false, paidApproved: false, hq: false, health: 'healthy', priority: 1, ncpu: 8, note: null, source: 'ledger', ...over });
     expect(sweepTargets([h({ host: 'a' }), h({ host: 'hq', hq: true }), h({ host: 'down', health: 'unhealthy' }), h({ host: 'svc', roles: [] })]).map(x => x.host)).toEqual(['a']);
+    // DOWN-SERVER-COMES-BACK: closed as «down» in the registry, and its load was read a minute ago.
+    const now = Date.parse('2026-12-29T06:00:00Z'), closed = (host: string, min: number) => h({ host, health: 'unhealthy', registryHealth: 'down', loadAt: new Date(now - min * 60_000).toISOString() });
+    expect(sweepTargets([closed('answers', 1), closed('silent', 600)], undefined, now).map(x => x.host)).toEqual(['answers']);
   });
   test('SPOT-NOT-READY-REPLACE-AGE: repeated not-ready sweeps preserve first not-ready time until replace_after_min, and ready clears it', () => {
     const gate = liveReadinessGate(Date.parse('2026-12-22T00:00:00.000Z'), []);
@@ -228,4 +273,107 @@ describe('checklist ⑥ ⑦ — read failure writes nothing · a failed write is
       expect(String(v.why)).toContain('verdict rows not written');
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
+  test('injected hosts do not read the live origin tip', async () => {
+    if (process.platform === 'win32') return;
+    const root = mkdtempSync(join(tmpdir(), 'hr-injected-tip-'));
+    const prior = process.env.PATH;
+    const marker = join(root, 'git-called');
+    try {
+      writeFileSync(join(root, 'git'), `#!/bin/sh\ncase "$*" in *'show -s --format=%ct refs/remotes/origin/main'*) echo called > '${marker}' ;; esac\nexit 1\n`, { mode: 0o755 });
+      process.env.PATH = `${root}:${prior ?? ''}`;
+      const out = await sweepStep(root, { hosts: [fact('a')], ssh, writeRows: rows => rows.length });
+      expect(out).toMatchObject({ outcome: 'ok', measured: 1, written: 1 });
+      expect(() => readFileSync(marker, 'utf8')).toThrow();
+    } finally {
+      if (prior === undefined) delete process.env.PATH; else process.env.PATH = prior;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+  test('a failed verdict write stays held after the early report and clears on the next sweep', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'hr-report-hold-'));
+    try {
+      let during = false;
+      const deps = { policy: P, done: null, hosts: [fact('a')], ssh, holds: true };
+      const first = await sweepStep(root, { ...deps, writeRows: () => { throw new Error('ledger lock busy'); },
+        afterReport: async () => { during = readinessPending('a', root); } });
+      expect(first.outcome).toBe('fail');
+      expect(during).toBe(true);
+      expect(readinessPending('a', root)).toBe(true);
+      expect(JSON.parse(readFileSync(join(root, 'host-readiness', 'pending.json'), 'utf8')).a.why).toBe('verdict-write-failed');
+      expect(readinessPending('b', root)).toBe(false);
+      const second = await sweepStep(root, { ...deps, writeRows: rows => rows.length });
+      expect(second.outcome).toBe('ok');
+      expect(readinessPending('a', root)).toBe(false);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  test('an injected sweep observes tabs only when the tab roots are provided', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'hr-injected-tabs-'));
+    try {
+      const scripts: string[] = [];
+      const probe = async (_host: string, script: string) => { scripts.push(script); return ssh(); };
+      const deps = { policy: P, done: null, hosts: [fact('a')], ssh: probe, writeRows: (rows: readonly unknown[]) => rows.length };
+      await sweepStep(root, deps);
+      await sweepStep(root, { ...deps, tabRoots: { root, seatRoot: root } });
+      expect(scripts).toHaveLength(2);
+      expect(scripts[0]).not.toContain('hand_tab=');
+      expect(scripts[1]).toContain('hand_tab=');
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  test('an injected sweep reports before its continuation runs', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'hr-report-hook-'));
+    try {
+      let observed: unknown;
+      const out = await sweepStep(root, {
+        policy: P, done: null, hosts: [fact('a')], ssh, now: () => new Date(), writeRows: rows => rows.length,
+        afterReport: async () => { observed = JSON.parse(readFileSync(join(root, 'host-readiness', 'last.json'), 'utf8')); },
+      });
+      expect(out).toMatchObject({ outcome: 'ok', measured: 1, written: 1 });
+      expect(observed).toMatchObject({ measured: 1, written: 1 });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
+test('a started sweep reserves the next wave before a probe can hang', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hr-cursor-cut-'));
+  const policy = { ...P, sweep: { ...P.sweep, concurrency: 1, startWithinS: 0.1, endsWithinS: 0.2 } };
+  const hosts: HostFact[] = ['a', 'b'].map(host => ({ host, roles: ['gate'], paid: true, paidApproved: true,
+    hq: false, health: 'healthy', priority: 1, ncpu: 8, note: null, source: 'ledger', preemptible: true }));
+  try {
+    const calls: string[] = [];
+    let entered!: () => void;
+    const started = new Promise<void>(resolve => { entered = resolve; });
+    const running = sweepStep(root, { policy, hosts, ssh: async host => {
+      calls.push(host); entered(); return new Promise(() => {});
+    }, writeRows: () => 1 });
+    await started;
+    expect(calls).toEqual(['a']);
+    expect(readFileSync(join(root, 'host-readiness', 'next-host'), 'utf8')).toBe('b');
+    await running;
+    const next: string[] = [];
+    const ssh = async () => ({ status: 0, stdout: `os=Linux\narch=aarch64\nbun=1.3.4\nnode=v25.8.2\ngit=git version 2.43.0\ntailnet=ok\nrepo=/srv/w/r\nmodules=/srv/w/r\nnative=ok\ndisk_free_kb=209715200\nmem_total_kb=33554432\nepoch=${Math.round(Date.now() / 1000)}`, stderr: '', startMs: Date.now(), endMs: Date.now() });
+    await sweepStep(root, { policy, hosts, ssh: async host => { next.push(host); return ssh(); }, writeRows: rows => rows.length });
+    expect(next[0]).toBe('a'); // the completed report explicitly owes the interrupted host first
+    const resumed = JSON.parse(readFileSync(join(root, 'host-readiness', 'last.json'), 'utf8'));
+    expect(resumed.measured).toBeGreaterThan(0);
+    expect(resumed.writeFailed).toEqual([]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('readiness deadline includes time before the sweep', async () => {
+  const policy = { ...P, sweep: { ...P.sweep, startWithinS: 1, endsWithinS: 2 } };
+  let asked = 0;
+  const report = await sweepReadiness({ policy, done: null, hosts: [{ host: 'late', roles: ['gate'], paid: true, paidApproved: true, hq: false, health: 'healthy', priority: 1, ncpu: 8, note: null, source: 'ledger', preemptible: true }],
+    began: Date.now() - 1500, now: () => new Date(), tipEpoch: null,
+    ssh: async () => { asked++; throw new Error('should not ask'); }, writeRows: () => 0 });
+  expect(asked).toBe(0);
+  expect(report.left).toEqual(['late']);
+});
+
+test('root safety is measured separately from work capacity and fails closed', () => {
+  const policy = { ...P, required: new Set([...P.required, 'root_disk' as const]) };
+  const check = (root: string) => judgeReadiness({ ...GOOD, pty_spawn: 'ok', disk_free_kb: '191889408', root_free_kb: root }, policy, 0);
+  expect(check('53477376').checks.find(c => c.id === 'root_disk')?.ok).toBe(true);
+  expect(check('4194304').failed).toContain('root_disk');
+  expect(check('').failed).toContain('root_disk');
+  expect(check('4194304').checks.find(c => c.id === 'disk')?.ok).toBe(true);
 });

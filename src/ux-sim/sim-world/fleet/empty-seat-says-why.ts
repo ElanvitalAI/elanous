@@ -26,9 +26,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: 'sim', paths: { local: { implement: 'mission' }, spot: {} }, limited: {} }));
     let unavailable = true, launched = 0;
     const ports = {
-      hosts: () => ['brain-host', 'full-host', 'disk-host', 'clean-host'],
+      hosts: () => ['brain-host', 'full-host', 'disk-host'],
       resourceRoom: (h: string) => h === 'full-host' ? { cap: 0, left: 0, slots: 0, why: 'no batch slot' } : h === 'disk-host' ? { cap: 0, left: 0, slots: 0, why: 'below disk floor' } : { cap: 4, left: 4, slots: 4 },
-      borrow: (h: string) => h === 'clean-host' ? 'cleanup not finished' : null,
       missionAvailable: () => ({ door: 'native', why: 'sim' }),
       missionBrain: () => unavailable ? { wait: 'no mission brain: unavailable' } : { door: 'native', agent: 'codex', route: 'codex', payer: 'codex', model: null, account: null, pace: null, why: 'sim' },
       launchMission: () => { launched++; return { ok: true, id: 'sim' }; }, mail: () => true,
@@ -36,9 +35,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const d = { now: atTime, dir, runId: 'sim', ports, policy: { ...p, yield: { ...p.yield, explorationShare: 0, forcedCapsule: false } } };
     nodePlace(d);
     const before = readRunTable(ctx.universeRoot, atTime);
-    assert.deepEqual(before.emptySeats.filter(s => ['brain-host', 'full-host', 'disk-host', 'clean-host'].includes(s.host)).sort((a, b) => a.host.localeCompare(b.host)), [
+    assert.deepEqual(before.emptySeats.filter(s => ['brain-host', 'full-host', 'disk-host'].includes(s.host)).sort((a, b) => a.host.localeCompare(b.host)), [
       { host: 'brain-host', seats: 2, why: 'no mission brain: unavailable' },
-      { host: 'clean-host', seats: 0, why: 'cleanup not finished' },
       { host: 'disk-host', seats: 0, why: 'below disk floor' },
       { host: 'full-host', seats: 0, why: 'no batch slot' },
     ]);

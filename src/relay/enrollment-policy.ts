@@ -7,6 +7,11 @@ const values = policy as unknown as {
     addressDoorAskMs: number;
     addressDoorTimeoutMs: number;
     defaultRelayUrl: string;
+    glassesPageUrl: string;
+    memberOrigin: string;
+    arrivalBodyBytes: number;
+    arrivalBodyMs: number;
+    signInPageUrl: string;
     attestationTtlMs: number;
     revokeTtlMs: number;
     revokeRetryMs: number;

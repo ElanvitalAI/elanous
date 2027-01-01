@@ -3,3 +3,5 @@ world: supervisors
 scenarios:
   - id: GLM-DEFAULT-MODEL-WHEN-UNSET
     module: src/ux-sim/sim-world/supervisors/glm-default-model-when-unset.ts
+  - id: GLM-CHOICE-KEPT-PICTURE-SEEN
+    module: src/ux-sim/sim-world/supervisors/glm-default-model-when-unset.ts

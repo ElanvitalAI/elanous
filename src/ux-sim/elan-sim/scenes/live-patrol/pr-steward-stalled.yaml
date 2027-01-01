@@ -1,0 +1,12 @@
+# Historical pre-fix world: the old loop home had no absorption declaration.
+schema: elan-sim-scene@1
+id: PR-STEWARD-STALLED-HISTORICAL
+title: Historical steward home produces a stalled patrol finding
+agent: live-patrol
+assumptions: { seed: 1, clock: "2027-01-01T01:18:00Z", llm: stub }
+world:
+  id: pr-steward
+  last_tick: "2026-12-19T08:30:00Z"
+expect:
+  - { tick: 1, kind: incident, row: stalled, to: PR-STEWARD, none: true, defect: true }
+known_defect: { cell: ELAN-SWEEP-PR-STEWARD-STALLED, owner: PR-LEAD, note: "The historical undeclared home was reported as stalled." }

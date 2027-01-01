@@ -51,15 +51,15 @@ describe('one reader of the snapshot rows', () => {
 });
 
 describe('the pack states the ACP caps from the stop lines it already has', () => {
-  test('shipped pack: claude = claude_code.fuel.stop_at · agy = strictest group stop_at (both 0.95 → 95)', () => {
+  test('shipped pack: claude = claude_code.fuel.stop_at (0.80 → 80) · agy = strictest group stop_at (0.95 → 95)', () => {
     const raw = readLlmPackRaw(join(resolve(import.meta.dir, '..'), 'graphs', 'policies', 'llm'));
     expect(raw.errors).toEqual([]);
     const view = composeLlmAccounts(raw.raw!);
-    expect(view.acp_windows).toEqual({ claude: { subscription_cap_percent: 95 }, agy: { subscription_cap_percent: 95 } });
+    expect(view.acp_windows).toEqual({ claude: { subscription_cap_percent: 80 }, agy: { subscription_cap_percent: 95 } });
     const r = lintPack(view);
     expect(r.errors).toEqual([]);
-    // 출처: 내부 문서 `ACP-PARITY` §2c rows 35·36 — the shipped stop lines (0.95) read as a used %.
-    expect(r.pack!.acpWindows).toEqual({ claude: { capPercent: 95 }, agy: { capPercent: 95 } });
+    // 출처: graphs/policies/llm/hands.yaml (Claude 0.80, #45970) and accounts.yaml (AGY 0.95), as used percentages.
+    expect(r.pack!.acpWindows).toEqual({ claude: { capPercent: 80 }, agy: { capPercent: 95 } }); // 출처: #45970 and graphs/policies/llm/accounts.yaml
   });
   test('lint refuses a brain that is also a provider and a cap out of range', () => {
     const bad = lintPack({ version: 1, providers: { grok: { accounts: { default: { subscription_cap_percent: 80 } } } },

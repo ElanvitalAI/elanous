@@ -1,0 +1,23 @@
+# A team that one chat started (work_together · convene_organ): how a stop ends it, and what is kept of a member's words.
+# Read by src/kit/team-run/policy.ts (checked at load).
+version: 1
+
+stop:
+  # A stop asks every member to end, then reads the run's own member list again until nobody is left, this long at most.
+  # Whoever is still there after it is named in the result and in the run's lines.
+  wait_ms: 5000
+  look_every_ms: 50
+  # The whole typed sentence that stops the team of a chat, compared without spaces, marks and capitals.
+  # «The bus has to stop there» is a sentence and stops nothing.
+  sentences: [멈춰, 멈춰줘, 멈춰요, 멈춰주세요, 그만, 그만해, 그만해줘, 그만하세요, 그만둬, 중지, 중지해, 중지해줘, 정지, 스톱, 스탑, stop, stopit, stopnow, stopplease, stoptheteam]
+
+line:
+  # The one line of the chat about its team. A team that is over sooner than this gets no line at all.
+  show_after_ms: 8000
+  # No news from anybody for this long is said as it is.
+  quiet_after_ms: 60000
+
+lines:
+  # Characters of a member's first words, a part, a question or a reason in one line. The chat's own list shows as many.
+  text_max: 80
+  name_max: 40

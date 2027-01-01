@@ -96,6 +96,7 @@ export interface JudgeButlerTickIo {
   beat(input: import('../../kit/heartbeat/index.js').BeatInput): void;
   liveWaitCells(ctx: import('../../judge-butler/live.js').LiveContext): Promise<number | null>;
   journalRollup(): Promise<unknown>;
+  checklistHistory?(version: string): readonly unknown[];
   l0(): string;
 }
 
@@ -164,7 +165,7 @@ export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
   const { budget, createPhaseClock, timedPorts, collectHardBudgetSec, signDeadlineMs, tickRead, TickBudgetExpired, withTickBudget } = await import('../../kit/tick-clock/index.js');
   const { runPostSignSteps } = await import('../../kit/judge-round/post-sign.js');
   const clock = () => io.nowMs();
-  const { trackTick, startTickWatchdog, writeTickRecord } = await import('../../kit/tick-clock/progress.js');
+  const { lastFullRoundAt, trackTick, startTickWatchdog, writeTickRecord } = await import('../../kit/tick-clock/progress.js');
   const progress = early.tick_progress_interval_sec === undefined ? undefined
     : trackTick(butlerHome(stateRoot), processStartMs, early.tick_progress_interval_sec * 1000, clock);
   const deferred = new Set<string>();
@@ -218,7 +219,13 @@ export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
     signMinSec: typeof early.tick_sign_min_sec === 'number' ? early.tick_sign_min_sec : 0 };
   // one voice turn ≈ brain_timeout_sec — also the room after collect before the body starts (setup · smart load)
   const turnSec = typeof early.brain_timeout_sec === 'number' && early.brain_timeout_sec > 0 ? early.brain_timeout_sec : 90;
-  const carryOnly = progress?.prevKilled?.phase.startsWith('collect') === true;
+  // CUT-ROUND-GOES-ON (12-28 21:28–22:18: two rounds in a row collected for 9 and 10 minutes, were cut while they planned, and asked for no scene run): the
+  // rows a cut round collected are saved, so the next one collects only for a moment and goes on with its plan. A full collecting is due again after
+  // collect_kept_min, however many rounds were cut.
+  const kept = progress?.prevKilled?.collectedAt, keptAt = Date.parse(kept ?? '');
+  const goesOn = !!kept && progress?.prevKilled?.phase.startsWith('collect') === false && io.nowMs() - keptAt < (early.collect_kept_min ?? 0) * 60_000; // not-policy: unit conversion
+  const carryOnly = goesOn || progress?.prevKilled?.phase.startsWith('collect') === true;
+  if (progress && early.collect_kept_min) collectEvidence.collectedAt = goesOn ? kept : new Date(io.nowMs()).toISOString();
   if (carryOnly) deferred.add('collect.fresh');
   const cutBudget = carryOnly ? (await import('../../kit/pr-facts/sign-cache.js')).loadPrFactsCachePolicy().cutCollectSec : 0;
   const collect = typeof early.collect_budget_sec === 'number' && typeof early.collect_hard_budget_sec === 'number' && typeof early.collect_carry_max_min === 'number'
@@ -239,7 +246,7 @@ export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
   const saveExpired = (phase: string) => {
     deferred.add(phase);
     const at = new Date(io.nowMs()).toISOString();
-    const summary = { at, ...diagnostics(), budget: { phases: pc.phases(), tickSec: Math.round((io.nowMs() - processStartMs) / 1000) } };
+    const summary = { at, fullAt: lastFullRoundAt(join(butlerHome(stateRoot), 'last-tick.json'), processStartMs), ...diagnostics(), budget: { phases: pc.phases(), tickSec: Math.round((io.nowMs() - processStartMs) / 1000) } };
     finish(summary);
     io.beat({ name: 'judge-butler', saw: 0, everyMin: 10, last: at });
     return { summary, acted: false, text: `judge-butler partial · ${phase} deferred` };
@@ -300,8 +307,12 @@ export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
     const inboxLimitMs = (early.tick_inbox_budget_sec ?? Infinity) * 1000;
     const earlyInboxStart = io.nowMs();
     const peekWork = progress ? work.slice(inboxLimitMs, reportReserveMs) : work;
+    const butlerAddr = canonicalMessageAddress(BUTLER_SEAT);
     const firstMail = ctx.store && requestPolicy && canEnter('inbox.peek', peekWork.remainingMs(), early.tick_inbox_min_sec) && peekWork.hasTime()
-      ? pc.time('inbox.peek', () => withTickBudget(peekWork, () => pendingOwnMail(ctx.store, canonicalMessageAddress(BUTLER_SEAT), ctx.view.now.getTime(), 1, progress ? { afterId: readInboxCursor(join(butlerHome(ctx.stateRoot), 'inbox-answer-after.cursor')) ?? 0 } : {})[0])) : undefined;
+      ? pc.time('inbox.peek', () => withTickBudget(peekWork, () => pendingOwnMail(ctx.store, butlerAddr, ctx.view.now.getTime(), 1, {
+        addresses: [...new Set([butlerAddr, BUTLER_SEAT])],
+        ...(progress ? { afterId: readInboxCursor(join(butlerHome(ctx.stateRoot), 'inbox-answer-after.cursor')) ?? 0 } : {}),
+      })[0])) : undefined;
     const urgent = firstMail && requestPolicy?.requestDuty.senders.includes(firstMail.from.trim().toUpperCase()) && firstMail.deadlineAt && (firstMail.kind === 'request' || firstMail.intent === 'request');
     const roomBeforeBody = work.hasTime(turnSec * 1000);
     const inboxOpts = { foldMax: early.tick_inbox_fold_max, dbBusyMs: early.tick_inbox_db_busy_ms, phases: pc, answerAfterId: !!progress };
@@ -377,7 +388,7 @@ export function judgeButlerTickWith(io: JudgeButlerTickIo): KindRunner {
     const primary = compiled?.kpis[0] && effectiveKpi(compiled.kpis[0], policies);
     // KPI-FLOW-NOT-STOCK-GREENS: greens_per_hour is ONE number on every surface — yellow→green transitions in the
     // checklist history (the flow `countGreenTransitions` reads via butlerGreensLastHour), not the signed-cell stock.
-    const kpi = { greensLastHour: butlerGreensLastHour(ctx.view.version, io.nowMs()), frozenHands: res.tick.frozenHands, liveWaitCells,
+    const kpi = { greensLastHour: butlerGreensLastHour(ctx.view.version, io.nowMs(), io.checklistHistory), frozenHands: res.tick.frozenHands, liveWaitCells,
       ...(q ? { judgeQueueMedianWaitMin: q.judgeQueueMedianWaitMin, humanWaitMaxMin: q.humanWaitMaxMin, queueButler: q.butler, queueJud: q.jud, queueEvidence: q.evidence } : {}),
       // JUDGE-SIGN-BUDGET-REFUSAL-CACHE E1: refusals carried on unchanged inputs ⊕ the oldest carried age (also on kpiLine)
       ...(res.tick.refusalCache ? { refusalCarried: res.tick.refusalCache.carried, refusalCarriedOldestMin: res.tick.refusalCache.oldestCarriedMin } : {}) };
@@ -636,6 +647,7 @@ export interface GateDeskScaleIo {
   readonly mailbox?: (stateRoot: string, address: string, nowMs: number) => unknown;
   readonly boundary?: { launch(job: import('../../kit/gate-desk/index.js').Job): number | null; room(lane: string): readonly import('../../kit/gate-desk/index.js').RoomHost[]; laneCap(lane: string): number | null; sameHead?: typeof import('../../kit/gate-desk/live.js').liveSameHeadGreen };
   readonly pregateKpi?: (nowMs: number, kinds: import('../../kit/gate-desk/index.js').JobKinds) => import('../../kit/gate-desk/index.js').PregateKpiRow;
+  /** who tells the owner of the servers that checks wait · true = posted */ readonly tellServers?: (body: string, key: string) => boolean;
   readonly verdictStep?: (step: import('../../kit/flow-step/index.js').FlowStep, now: Date) => { ok: boolean; why: string };
 }
 
@@ -682,7 +694,7 @@ export function gateDeskScaleWith(io: GateDeskScaleIo = {}): KindRunner {
       const dispatch = r.lanes.some(l => (l.lane === 'pregate' || l.lane === 'test-run') && l.queued > 0)
         ? liveDispatch(stateRoot, nowMs, io.boundary) : undefined;
       const { readVerdictJobs } = await import('../../kit/gate-desk/verdict-live.js');
-      const { lookAtVerdicts } = await import('../../kit/gate-desk/verdict-wait.js');
+      const { lookAtVerdicts, serverWait, NO_SERVER } = await import('../../kit/gate-desk/verdict-wait.js');
       const { withAct, DOCTOR } = await import('../../kit/flow-step/index.js');
       const kinds = loadJobKinds();
       const all = readVerdictJobs(stateRoot);
@@ -697,6 +709,8 @@ export function gateDeskScaleWith(io: GateDeskScaleIo = {}): KindRunner {
       // The next tick observes whether the held count changed. An accepted request is not a successful outcome.
       const results: Array<{ way: string; code: string; ok: boolean; why: string }> = [];
       let row = verdict.row;
+      const { REPAIR } = await import('../../kit/flow-step/index.js'), last = [REPAIR, DOCTOR], wait = serverWait(verdict.row, verdict.steps.filter(s => last.includes(s.way)), now);
+      let told: { ok: boolean; why: string } | null = null;
       for (const step of verdict.steps) {
         try {
           let result: { ok: boolean; why: string };
@@ -710,12 +724,20 @@ export function gateDeskScaleWith(io: GateDeskScaleIo = {}): KindRunner {
             const b = await import('../../kit/elan-organ/rx-levers-bodies.js');
             const lever = b.hostsRecheckLever(b.liveRelaunchPorts(stateRoot));
             result = lever({ id: `verdict:${step.code}` } as Parameters<typeof lever>[0], now);
+          } else if (NO_SERVER.includes(step.code)) {
+            if (wait && !told) {
+              const { liveOrganMail } = await import('../../kit/elan-organ/coordinator-mail.js');
+              const tell = io.tellServers ?? ((body: string, key: string) => liveOrganMail().notify?.('GUARDIAN', address, body, key) ?? false);
+              told = tell(wait.line, wait.key) ? { ok: true, why: wait.line } : { ok: false, why: 'the owner of the servers could not be told' };
+            }
+            result = told ?? { ok: true, why: 'the owner of the servers has it already' };
           } else {
             const { recordFailure } = await import('../../kit/failure-inbox/index.js');
             recordFailure(`Gate verdicts held: ${step.code}`, { kind: 'loop', by: step.way === DOCTOR ? 'RUN-DOCTOR' : address, ref: `gate-verdict:${step.code}${step.way === DOCTOR ? ':after-two-repairs' : ''}`, signature: step.code, evidence: `${step.count} checks held for up to ${step.oldestMin} minutes: ${step.why}` }, stateRoot, nowMs);
             result = { ok: true, why: 'failure inbox recorded' };
           }
           results.push({ way: step.way, code: step.code, ...result });
+          if (told?.ok === false && NO_SERVER.includes(step.code)) continue; // a line that did not go out is no attempt: the next tick tells it
           row = withAct(row, step); // the attempt was made; a refused lever is not reported as success
         } catch (e) { results.push({ way: step.way, code: step.code, ok: false, why: String(e) }); }
       }

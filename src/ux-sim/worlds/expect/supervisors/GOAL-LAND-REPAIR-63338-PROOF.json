@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63338-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-63338",
+      "reason": "The real version selector shows the preview while preserving the live version and responsive width. This does not cover log repair creation."
+    }
+  }
+}

@@ -762,10 +762,13 @@ export interface ThroughputActuators {
 
 export interface ThroughputDid { readonly key: string; readonly status: 'did' | 'would' | 'skip' | 'failed'; readonly evidence: string }
 
+/** Every card here is about work between hands and seats. The CEO is not asked about that: what waits for him goes to OP, who asks him if it is his. */
+const internalOnly = (to: readonly string[]): string[] => [...new Set(to.map(seat => /^(?:CEO|CROWN)$/iu.test(seat.trim()) ? 'OP' : seat))];
+
 /** Send the lever's machine actions and the safety cards (live only); shadow/manual → «would» lines. */
 export async function executeThroughput(v: ThroughputVerdict, act: ThroughputActuators | null, stage: string): Promise<ThroughputDid[]> {
   const out: ThroughputDid[] = [];
-  const all = [...v.safety, ...(v.lever.actor === 'machine' ? v.lever.actions : [])];
+  const all = [...v.safety, ...(v.lever.actor === 'machine' ? v.lever.actions : [])].map(a => ({ ...a, to: internalOnly(a.to) }));
   const cap = Number.isSafeInteger(v.throughputCards) && v.throughputCards! >= 0 ? v.throughputCards! : 0;
   let remaining = cap;
   const batches = new Map<string, PregateMailBatch>();
@@ -778,7 +781,7 @@ export async function executeThroughput(v: ThroughputVerdict, act: ThroughputAct
     if (stage === 'live' && act?.routeUnseated && a.do === 'pregate-route') {
       try {
         const routed = await act.routeUnseated(a);
-        if (routed && 'seat' in routed) recipients = [routed.seat];
+        if (routed && 'seat' in routed) recipients = internalOnly([routed.seat]);
         else if (routed !== null) {
           act.record({ at: v.at, key: a.key, do: a.do, desk: routed.evidence });
           out.push({ key: a.key, status: routed.launched ? 'did' : 'would', evidence: routed.evidence });

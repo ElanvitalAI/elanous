@@ -80,5 +80,6 @@ hq:
   rest_graphs: [repo-pack-maint, cron-wt-hygiene-*, els-update-all, world-sweep, memory-steward-agent, elan-sim-fed-sweep, knowhow-harvest, plugin-scout, qa-retro]
   # Reports, counts and checks of others.
   space_gap_min: 30         # Source: 12-27, they ran every 4 to 15 minutes. A report half an hour old still serves its reader.
-  space_graphs: [vm-roster, dev-review-post-impl, ops-dash-snapshot-*, res-patrol, org-change-notify, op-phase-calibrate, watchers-check-agent, risk-phase, op-bulletin,
+  # vm-roster is not here: the paid limit reads it and calls it unknown after 25 min (guardian-spot-workers.yaml max_fact_age_min). 12-29 22:40: spaced to 32 min, no start.
+  space_graphs: [dev-review-post-impl, ops-dash-snapshot-*, res-patrol, org-change-notify, op-phase-calibrate, watchers-check-agent, risk-phase, op-bulletin,
     world-guide-refresh, cron-loop-status-*, guardian-spot-status, hand-model-enforce, cos-capacity, silence-watch-agent]

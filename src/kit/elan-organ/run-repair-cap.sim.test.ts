@@ -8,6 +8,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { simWorldScenarios } from '../../ux-sim/sim-world/supervisors/heal-fix-auditor-organ-run-doctor-ineffective-kpi-2612292317.js';
 import { actDoorHourCap, actDoorRoom } from './act-door-cap.js';
 import { actsPath, loadActDoors, readActs, runActDoor } from './act-doors.js';
 import { repairQueue, type DoctorDesk } from './run-repair.js';
@@ -17,6 +18,17 @@ import { loadCard } from '../../loop-agent/card.js';
 import { fileAgentMemory } from '../../loop-agent/memory.js';
 import type { BodyCtx, Subject } from '../../loop-agent/runtime.js';
 import type { Diagnosis, RedGate, RetryRow, RunDoctorDeps } from '../../loop-agent/bodies/run-doctor.js';
+
+test('fair retry scene returns a promise and preserves the waiting failure', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fair-retry-scene-'));
+  try {
+    const result = simWorldScenarios[1].run({ universeRoot: root, recorder: { event() {} } } as never);
+    expect(result).toBeInstanceOf(Promise);
+    expect(await result).toEqual({ ok: true });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 const QUEUE = 872;
 const T0 = Date.parse('2026-12-20T19:10:00Z');
@@ -69,6 +81,20 @@ function build872Fixture(root: string, nowMs: number, authority?: string) {
 }
 
 describe('RUN-DOCTOR-ACTED-0-872-PLANS', () => {
+  test('an in-flight PR does not take a slot from another retry', () => {
+    const root = mkdtempSync(join(tmpdir(), 'rq-waiting-'));
+    try {
+      const fx = build872Fixture(root, T0);
+      const first = fx.reds.values().next().value!;
+      fx.deps.inflight = head => head === first.head.slice(0, 12);
+      const queue = repairQueue(root, fx.deps);
+      const ctx = fx.makeCtx(T0);
+      const selected = queue.select(ctx, fx.subjects, [], fx.reds, fx.diagnose, new Map(), new Map(), 24 * 3600_000, [], () => false);
+      expect(selected[0]?.target).toBe(fx.subjects[1]!.id);
+      expect(queue.run(selected[0]!.action, selected[0]!.target, ctx).ok).toBe(true);
+      expect(JSON.parse(ctx.state.marks!['doctor:queue'] as string).some((p: { target: string }) => p.target === fx.subjects[0]!.id)).toBe(true);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
   test('real repairQueue caps 872 plans on initial + same-hour calls and preserves missing-ceiling floor', () => {
     const ceiling = shippedCeiling();
     expect(ceiling).toBe(40);

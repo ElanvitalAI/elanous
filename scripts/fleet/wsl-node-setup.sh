@@ -112,10 +112,16 @@ PY
 fi
 
 remote() {
-  local phase=$1
-  ssh -o BatchMode=yes -o ConnectTimeout=10 "$HOST" "bash -s -- '$STAGE' '$phase' '$DISTRO' '$WIN_USER' '$MEM' '$POD_CAP' '$PIN' '$BUN_VER' '$CODEX_VER' '$HOST'" <<'REMOTE'
+  local phase=$1 docker_fleet_rel='' docker_fleet_arg
+  if [[ $STAGE == b2 && $phase == apply ]]; then
+    docker_fleet_rel=$(cd "$ROOT" && bun -e 'import {hostPath} from "./src/worker/host-layout.ts"; console.log(hostPath("cache", {id:"docker-fleet"}))') || return 1
+    [[ $docker_fleet_rel == '~/'* ]] || { echo 'Docker fleet path unreadable' >&2; return 1; }
+    docker_fleet_rel=${docker_fleet_rel#\~/}
+  fi
+  printf -v docker_fleet_arg '%q' "$docker_fleet_rel"
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "$HOST" "bash -s -- '$STAGE' '$phase' '$DISTRO' '$WIN_USER' '$MEM' '$POD_CAP' '$PIN' '$BUN_VER' '$CODEX_VER' '$HOST' $docker_fleet_arg" <<'REMOTE'
 set -euo pipefail
-stage=$1; phase=$2; distro=$3; win_user=$4; mem=$5; cap=$6; pin=$7; bun_ver=$8; codex_ver=$9; wsl_host=${10}
+stage=$1; phase=$2; distro=$3; win_user=$4; mem=$5; cap=$6; pin=$7; bun_ver=$8; codex_ver=$9; wsl_host=${10}; layout_docker_fleet=${11}
 need() { echo "MISSING $stage: $*"; exit 10; }
 if [[ $stage == a2 || $stage == a2b ]]; then
   [[ $(cmd.exe /c echo %USERNAME% | tr -d '\r') == "$win_user" ]] || { echo 'Windows profile differs from --win-user'; exit 1; }
@@ -240,8 +246,14 @@ PS
     sudo ln -sf "$HOME/.bun/bin/codex" /usr/local/bin/codex
     mkdir -p ~/mirror
     [[ -d ~/mirror/elanous-agent.git ]] || git init -q --bare -b main ~/mirror/elanous-agent.git
-    mkdir -p ~/.docker-fleet
-    [[ -f ~/.docker-fleet/config.json ]] || printf '{"currentContext":""}\n' > ~/.docker-fleet/config.json
+    docker_fleet_rel="${ELANOUS_DOCKER_FLEET_PATH:-$layout_docker_fleet}"
+    case "$docker_fleet_rel" in
+      '~/'*) docker_fleet="$HOME/${docker_fleet_rel#\~/}" ;;
+      /*) docker_fleet="$docker_fleet_rel" ;;
+      *) docker_fleet="$HOME/$docker_fleet_rel" ;;
+    esac
+    mkdir -p "$docker_fleet"
+    [[ -f "$docker_fleet/config.json" ]] || printf '{"currentContext":""}\n' > "$docker_fleet/config.json"
     docker inspect k3d-elanous-registry >/dev/null 2>&1 || k3d registry create elanous-registry --delete-enabled --port 127.0.0.1:5050
     if ! k3d cluster list elanous-pool | grep -q elanous-pool; then
       fqdn=$(tailscale status --self --json | python3 -c 'import json,sys;print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')

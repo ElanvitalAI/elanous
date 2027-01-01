@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-QUESTIONS-WITHOUT-CODE-GO-OUT": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Given facts and repository lines are checked by their respective grounds through the union command."
+    }
+  }
+}

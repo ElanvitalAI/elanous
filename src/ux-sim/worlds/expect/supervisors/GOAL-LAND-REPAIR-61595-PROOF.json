@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61595-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Closed host loss and unknown host pressure coexist through the desk and stage planner."
+    }
+  }
+}

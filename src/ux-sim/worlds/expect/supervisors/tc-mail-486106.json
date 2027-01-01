@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-486106": {
+      "expect": "green",
+      "reason": "Synthetic msg:486106 intake preserves both confirmation boundaries in an idempotent open fleet-goal row without duplicating replies or filing a cell.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

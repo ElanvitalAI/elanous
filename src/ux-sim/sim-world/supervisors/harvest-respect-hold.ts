@@ -36,7 +36,7 @@ export async function expiredHarvest(root: string, title: string, body: string, 
     let started = false;
     const ports = {
       hosts: () => ['worker-a'], readMission: () => ({ status: 'done', summary: 'committed' }),
-      missionBranch: () => ({ ahead: 1, head }), mainSubjects: () => [], missionInMain: () => ({ landed: false, missing: 1 }),
+      missionBranch: () => ({ ahead: 1, head }), missionPushCheck: () => ({ ok: true }), mainSubjects: () => [], missionInMain: () => ({ landed: false, missing: 1 }),
       openPrForBranch: () => 46914,
       shipToHq: (input: { draft: boolean }) => {
         if (input.draft !== stacked) throw new Error('wrong initial draft flag');

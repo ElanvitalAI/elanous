@@ -1,0 +1,22 @@
+id: excel.group
+title: Create a table with formulas
+kind: change
+response: envelope
+input:
+  type: object
+  required: [file, rows, columns, value, how]
+  properties:
+    file: { type: string }
+    rows: { type: string }
+    columns:
+      oneOf:
+        - { type: string }
+        - type: object
+          required: [field, group]
+          properties:
+            field: { type: string }
+            group: { enum: [month, quarter, year] }
+    value: { type: string }
+    how: { enum: [sum, count, average] }
+run:
+  ts: src/win-actions/excel-group.ts

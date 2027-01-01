@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-CBC14B571E33A710B4BD-20329-PROOF": {
+      "expect": "green",
+      "reason": "The registered nexus/ELAN-ASK-RUN-A825D0EB-A0F2-455F-BF1A-092D5E37E062-REST-OPEN scene exists and passes all checks.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

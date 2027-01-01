@@ -9,7 +9,7 @@ import { fileSshDownMemory } from '../../../land-graph/ssh-down-memory.js';
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'LAND-DECIDE-SLOW-PR',
+  id: 'LAND-DECIDE-SLOW-PR-SUPERVISORS',
   title: 'A gone receipt host costs one connect timeout, not one per land tick',
   async run(ctx) {
     const root = ctx.universeRoot;

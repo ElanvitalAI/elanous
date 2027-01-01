@@ -327,12 +327,12 @@ export function createHqGate(deps: HqGateDeps): { handle(req: Request): Promise<
       const argv = url.searchParams.getAll('a');
       const q = parseHqQuery(argv, url.searchParams.get('seat') ?? '', policy, url.searchParams.get('host') ?? '', url.searchParams.get('handModel') ?? undefined);
       if ('refuse' in q) { s.refused++; return text(['work claim', 'decisions raise', 'release checklist'].includes(argv.slice(0, 2).join(' ')) ? 409 : 400, `${q.refuse}\n`); }
+      const deadline = Number(req.headers.get('x-eln-deadline-ms'));
       const count = Number(url.searchParams.get('sshFallbacks'));
-      if (deps.stateRoot && Number.isSafeInteger(count) && count > 0) {
+      if (deps.stateRoot && url.searchParams.has('sshFallbacks') && Number.isSafeInteger(count) && count >= 0) {
         const seat = url.searchParams.get('seat') ?? '', host = url.searchParams.get('host') ?? '';
         if (SEAT.test(seat) && HOST.test(host)) reportHandReads(deps.stateRoot(), seat, host, count);
       }
-      const deadline = Number(req.headers.get('x-eln-deadline-ms'));
       // Leave the caller time to start its real CLI after a worker timeout.
       const remaining = Number.isFinite(deadline) && deadline > 0 ? Math.max(1, deadline - Date.now() - 2_000) : Infinity;
       const fresh = (q.query === 'side-ls' || q.query === 'checklist-status') && url.searchParams.get('fresh') === '1';

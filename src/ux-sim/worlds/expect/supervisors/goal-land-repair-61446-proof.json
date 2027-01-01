@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61446-PROOF": {
+      "expect": "green",
+      "reason": "Wake readbacks stay with OP while ownerless handling keeps its deadline.",
+      "greenSince": "2026-12-28",
+      "productFiles": ["src/kit/cos-capacity/index.ts", "src/kit/incident/live.ts", "src/kit/cos-capacity/supervisor.ts", "src/kit/cos-capacity/info-response-fixture.ts"]
+    }
+  }
+}

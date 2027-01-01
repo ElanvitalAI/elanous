@@ -169,7 +169,7 @@ test('editor only offers preview for parsed chatTrigger nodes and swaps the righ
   expect(source).toContain('safeParseWorkflowYaml(draftYaml)');
   expect(source).toContain('setDraftForName(null)');
   expect(source).toMatch(/parsedForGraph\?\.nodes\.some\(\(node\) =>\s*node\.chatTrigger/);
-  expect(source).toMatch(/\{draftForName === selectedName && detail\.data\?\.name === selectedName && hasChatTrigger && \([\s\S]*?대화 미리보기/);
+  expect(source).toMatch(/\{draftForName === selectedName && detail\.data\?\.name === selectedName && hasChatTrigger && \([\s\S]*?Try the chat/);
   expect(source).toMatch(/previewWorkflow === selectedName && draftForName === selectedName && detail\.data\?\.name === selectedName && hasChatTrigger && !creatingNew \? \([\s\S]*?<ChatPreviewPanel/);
   expect(source).toContain('onClose={() => setPreviewWorkflow(null)}');
 });

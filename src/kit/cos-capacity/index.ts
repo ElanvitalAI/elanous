@@ -57,8 +57,14 @@ export interface IntakeInput {
   sender: string;
   kind: string;
   body: string;
+  /** Explicit owner supplied by a producer that already owns the incident (for example, OP readback). */
+  owner?: string;
   msg_id?: string;
   incident_key?: string;
+  /** Explicit false means an informational incident notice, not a request to resolve. */
+  actionRequired?: boolean;
+  /** Owner explicitly known by the incident ledger, used only without a liaison mapping. */
+  incidentOwner?: string;
   family?: string;
   stage?: string;
   summary?: boolean;
@@ -66,7 +72,7 @@ export interface IntakeInput {
   prescription?: string;
 }
 
-export interface IntakeRow extends IntakeInput {
+export interface IntakeRow extends Omit<IntakeInput, 'owner'> {
   decidedAt: number;
   decision: 'op' | 'fold' | 'defer' | 'direct' | 'reject';
   grade: string;
@@ -86,6 +92,7 @@ type CapacityLiaisonMap = {
 };
 
 export function deriveOwner(map: CapacityLiaisonMap, row: IntakeInput): string | null {
+  if (row.owner === 'OP') return 'OP';
   const event = map.events.find(e => e.match.test(row.incident_key ?? row.kind)) ?? null;
   const stage = map.kpiTree.stages.find(stage => stage.stage === row.stage || stage.kpi === row.stage);
   const owner = stage?.owner || event?.owner;
@@ -167,6 +174,8 @@ function evaluateIntake(input: IntakeEvent, past: WindowState, policy: CapacityP
     && (!repeats || attempt < policy.inspector.narrowAt)) {
     Object.assign(row, { decision: 'op', owner: input.recipient, reason: 'within-budget',
       wake: grade.wake !== 'never' && wakeCount < policy.budget.op_wakes_per_hour_max });
+  } else if (owner === 'OP') {
+    Object.assign(row, { decision: 'op', owner: 'OP', reason: 'incident-owner', wake: false });
   } else if (!owner) {
     row.owner = 'ORG-SENSOR';
     row.reason = 'ownerless';
@@ -185,8 +194,8 @@ export function intakeLedgerRow(
   input: IntakeInput, history: readonly IntakeRow[], map: CapacityLiaisonMap,
   now: number, policy = loadCosCapacity(),
 ): IntakeRow {
-  const owner = deriveOwner(map, input);
-  const ownerSla = map.actors.get(owner ?? 'ORG-SENSOR')?.slaMin;
+  const owner = deriveOwner(map, input) ?? (input.source === 'incident' && input.incidentOwner === 'OP' ? 'OP' : null);
+  const ownerSla = owner === 'OP' ? undefined : map.actors.get(owner ?? 'ORG-SENSOR')?.slaMin;
   const evaluation = evaluateIntake({
     source: input.source === 'self-wake' ? 'wake' : input.source === 'detection' ? 'bus' : input.source,
     sender: input.sender,
@@ -196,12 +205,17 @@ export function intakeLedgerRow(
     at: now,
     ref: {
       owner,
-      ownerSlaMs: ownerSla === undefined ? undefined : ownerSla * MINUTE,
+      ownerSlaMs: ownerSla === undefined || (owner !== null && input.source === 'incident' && input.actionRequired === false) ? undefined : ownerSla * MINUTE,
       summary: input.summary,
       draft: input.draft,
       prescription: input.prescription,
     },
   }, history, policy);
+  // Preserve the existing explicit-owner routing contract while incident-ledger ownership
+  // uses the normal OP intake classification. Dedupe and inspector decisions still win.
+  if (input.owner === 'OP' && evaluation.reason === 'incident-owner') {
+    evaluation.decision = 'direct';
+  }
   return {
     ...input, ...evaluation, decidedAt: now, 'forwarded-from': 'OP',
     due: evaluation.reason === 'crown' ? input.at + policy.inspector.crownSlaMs : evaluation.due,
@@ -211,12 +225,15 @@ export function intakeLedgerRow(
 export interface IntakeReceipt {
   id: string;
   deliveredAt?: number;
+  respondedAt?: number;
   closedAt?: number;
+  handledAt?: number;
+  activeStepDue?: number;
 }
 
 export function inspectIntake(
   rows: readonly IntakeRow[], receipts: readonly IntakeReceipt[], now: number,
-): { id: string; reason: 'crown-late' | 'owner-sla' | 'runaway'; body: string }[] {
+): { id: string; reason: 'crown-late' | 'owner-sla' | 'sensor-response' | 'runaway'; body: string }[] {
   const byId = new Map(receipts.map(receipt => [receipt.id, receipt]));
   const cards: ReturnType<typeof inspectIntake> = [];
   for (const row of rows) {
@@ -225,8 +242,21 @@ export function inspectIntake(
       if (row.decision === 'op' && row.grade === 'crown' && !(receipt?.deliveredAt !== undefined && receipt.deliveredAt <= row.due)) {
         cards.push({ id: row.id, reason: 'crown-late', body: `Crown message ${row.id} missed its delivery deadline.` });
       }
-      if (row.decision === 'direct' && !(receipt?.closedAt !== undefined && receipt.closedAt <= row.due)) {
-        cards.push({ id: row.id, reason: 'owner-sla', body: `${row.owner} missed the resolution deadline for ${row.id}: ${row.body}` });
+      if (row.decision === 'direct' && row.reason === 'ownerless' && row.actionRequired === false && !((receipt?.respondedAt !== undefined && receipt.respondedAt <= row.due) || (receipt?.handledAt !== undefined && receipt.handledAt <= row.due))) {
+        cards.push({ id: row.id, reason: 'sensor-response', body: `${row.owner} missed the response deadline for ${row.id}: ${row.body}` });
+      }
+      const firstResponse = row.owner === 'ORG-SENSOR';
+      // Live callers include handledAt even if no valid response exists. Older callers
+      // provided deliveredAt as their first-response evidence.
+      const met = firstResponse
+        ? (receipt?.handledAt !== undefined && receipt.handledAt >= row.decidedAt && receipt.handledAt <= row.due)
+          || (receipt !== undefined && !('handledAt' in receipt) && receipt.deliveredAt !== undefined && receipt.deliveredAt >= row.decidedAt && receipt.deliveredAt <= row.due)
+        : receipt?.closedAt !== undefined && receipt.closedAt <= row.due;
+      const deferredByRunningStep = receipt?.activeStepDue !== undefined && now < receipt.activeStepDue;
+      if (row.decision === 'direct' && row.actionRequired !== false && !met && !deferredByRunningStep) {
+        cards.push({ id: row.id, reason: 'owner-sla', body: firstResponse
+          ? `${row.owner} missed the first-response deadline for ${row.id}: ${row.body}`
+          : `${row.owner} missed the resolution deadline for ${row.id}: ${row.body}` });
       }
     }
     if (row.intervention === 'stop') {

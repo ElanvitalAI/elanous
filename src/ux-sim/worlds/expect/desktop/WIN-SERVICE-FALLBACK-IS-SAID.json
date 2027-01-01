@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-SERVICE-FALLBACK-IS-SAID": {
+      "expect": "green",
+      "greenSince": "2026-12-31 WIN-SERVICE-FALLBACK-IS-SAID",
+      "reason": "Three early service-file ends make a privacy-safe consent-gated diagnostic and visible source fallback; power loss remains an unknown cause."
+    }
+  }
+}

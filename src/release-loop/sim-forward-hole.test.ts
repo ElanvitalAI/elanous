@@ -307,6 +307,9 @@ test('live debt is registered once through the checklist store', () => {
     addItem('9.9.9', { id: 'SOURCE', title: 'Source', dispatchKind: 'ops', disposition: 'block', origin: { by: 'generator', generator: 'test', purpose: 'work' } });
     const spec = { cellId: 'SOURCE', version: '9.9.9', boundary: 'server', missingReason: 'no receipt', device: 'judge', universe: 'sim' as const };
     const input = buildLiveDebtChecklistInput(spec, { universe: 'sim', source: 'sim', device: 'judge' }, 'mix: server=sim(judge)');
+    // The installed copy carries no docs/: a reference checked there refused the cell.
+    expect(input.refs).toBeUndefined();
+    expect(input.body).toContain('docs/conductor/RFC-hybrid-sim-real.md');
     ensureLiveDebt('9.9.9', input); ensureLiveDebt('9.9.9', input); ensureLiveDebt('9.9.9', input);
     const rows = listChecklist('9.9.9').items.filter(item => item.id === 'SOURCE-LIVE');
     expect(rows).toHaveLength(1);

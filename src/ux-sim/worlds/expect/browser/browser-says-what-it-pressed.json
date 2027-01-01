@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-SAYS-WHAT-IT-PRESSED": {
+      "expect": "green",
+      "reason": "The AI may open a link to another site itself, the person reads the page's own words for a box, and a press that was made is told as made.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

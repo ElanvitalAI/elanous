@@ -37,6 +37,9 @@ export interface ToolPolicy {
   deny?: readonly string[];
 }
 
+/** Who may not use Bash may not use PowerShell either: both run any command of the computer. */
+export const denyBothShells = (names: readonly string[]): readonly string[] => names.includes('Bash') && !names.includes('PowerShell') ? [...names, 'PowerShell'] : names;
+
 /** Internal: partition a pattern list into exact names + MCP server prefixes. */
 function compilePatterns(patterns: readonly string[]): {
   exact: Set<string>;
@@ -97,7 +100,7 @@ export function applyToolPolicy<T extends { name: string }>(
   if (allowDefined && policy.allow!.length === 0) return [];
 
   const allow = allowDefined ? compilePatterns(policy.allow!) : null;
-  const deny = denyDefined ? compilePatterns(policy.deny!) : null;
+  const deny = denyDefined ? compilePatterns(denyBothShells(policy.deny!)) : null;
 
   let changed = false;
   const filtered = tools.filter(t => {

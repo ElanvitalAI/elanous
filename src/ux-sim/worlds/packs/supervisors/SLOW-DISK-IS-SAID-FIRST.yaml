@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SLOW-DISK-IS-SAID-FIRST, module: src/ux-sim/sim-world/supervisors/SLOW-DISK-IS-SAID-FIRST.ts }

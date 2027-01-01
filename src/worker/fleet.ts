@@ -28,6 +28,7 @@ import {
 
 import { normalizeWorkerFleetPolicy, pickByCost, refusalLine, type FleetDriverPolicy, type WorkerFleetPolicy } from './fleet-policy.js';
 import { spawnModel } from './fleet-runtime.js';
+import { appendSupplyLedgerRow, issueSupplyReceipt, loadSupplyContracts, requisitionFromGoalContract, supplyLedgerPath } from '../kit/supply-requisition/index.js';
 
 export { loadWorkerFleetPolicy, normalizeWorkerFleetPolicy, parseWorkerFleetPolicy, pickByCost, refusalLine,
   workerFleetPolicyPath, type FleetDriverPolicy, type WorkerFleetPolicy } from './fleet-policy.js';
@@ -69,11 +70,18 @@ export interface FleetGraphCollect {
 
 type CapsulePhaseTimings = NonNullable<ReturnType<typeof import('./child-harness-graph.js').readCapsulePhaseTimings>>;
 
+export interface PromotionOutcome {
+  readonly from: import('./capsule-isolation.js').IsolationLevel;
+  readonly to: import('./capsule-isolation.js').IsolationLevel;
+  readonly reason: string;
+  readonly attemptBurned: boolean;
+}
+
 export interface FleetDriverCollect {
   readonly phaseTimings?: CapsulePhaseTimings;
   readonly graph?: FleetGraphCollect;
   readonly tail?: string;
-  readonly result?: { readonly ok: boolean; readonly summary: string; /** The body's whole last answer. */ readonly reply?: string; readonly sessionId?: string | null; readonly brains?: readonly import('../agent/types.js').AnsweredBrain[]; readonly outputPr?: string; readonly graphRunId?: string; readonly stageTimings?: readonly import('./child-harness-graph.js').CapsuleStageTiming[]; readonly code?: import('./code-deliverable.js').CodeDeliverable; readonly pid?: number };
+  readonly result?: { readonly ok: boolean; readonly summary: string; /** The body's whole last answer. */ readonly reply?: string; readonly sessionId?: string | null; readonly brains?: readonly import('../agent/types.js').AnsweredBrain[]; readonly outputPr?: string; readonly graphRunId?: string; readonly stageTimings?: readonly import('./child-harness-graph.js').CapsuleStageTiming[]; readonly code?: import('./code-deliverable.js').CodeDeliverable; readonly pid?: number; readonly promotion?: PromotionOutcome; readonly member?: import('./union-member.js').UnionMember; readonly memberReceipt?: import('./child-harness-graph.js').UnionMemberReceipt };
 }
 
 /** One worker family. Optional operations are the ones the policy may leave out; the fleet refuses before calling. */
@@ -97,6 +105,8 @@ export interface FleetDriver {
   /** `rss` with the part type checks hold; used instead of it when it answers. */
   rssParts?(ref: string): Promise<{ bytes: number; checkBytes: number } | null>;
   scratchGib?(ref: string): number | null;
+  /** The product-written handoff for a completed body, if its lifecycle provides one. */
+  handoff?(ref: string): import('../kit/hetero-body/contract.js').HandoffReference | null;
   /** The folder the body works in: how a shared process tells one body's commands from another's. */
   folder?(ref: string): string | undefined;
 }
@@ -155,7 +165,7 @@ export interface FleetCollect {
   readonly workerId: string;
   readonly state: WorkerState;
   readonly final: boolean;
-  readonly result: { readonly ok: boolean; readonly summary: string; readonly reply?: string; readonly sessionId?: string | null; readonly brains?: readonly import('../agent/types.js').AnsweredBrain[]; readonly outputPr?: string; readonly graphRunId?: string; readonly stageTimings?: readonly import('./child-harness-graph.js').CapsuleStageTiming[]; readonly code?: import('./code-deliverable.js').CodeDeliverable; readonly pid?: number } | null;
+  readonly result: { readonly ok: boolean; readonly summary: string; readonly reply?: string; readonly sessionId?: string | null; readonly brains?: readonly import('../agent/types.js').AnsweredBrain[]; readonly outputPr?: string; readonly graphRunId?: string; readonly stageTimings?: readonly import('./child-harness-graph.js').CapsuleStageTiming[]; readonly code?: import('./code-deliverable.js').CodeDeliverable; readonly pid?: number; readonly promotion?: PromotionOutcome; readonly member?: import('./union-member.js').UnionMember; readonly memberReceipt?: import('./child-harness-graph.js').UnionMemberReceipt } | null;
   readonly tail: string | null;
   /** Set once the capsule ended and its cleanup ran (null = still running or the driver has no workspace). */
   readonly cleanup: FleetCleanup | null;
@@ -191,6 +201,8 @@ export interface WorkerFleet {
   bodyMb?(workerId: string): Promise<number | null>;
   /** The process group this body leads now. Null = it has none of its own, or it is not known. */
   bodyGroup?(workerId: string): number | null;
+  /** The folder this body works in, when its kind has one of its own. */
+  bodyFolder?(workerId: string): string | null;
   /** Registry rows this fleet answers for — the supervisor's target list. */
   list(): readonly { readonly workerId: string; readonly driver: string; readonly state: WorkerState }[];
   /** Registry writes that failed (the worker still runs; the count is the observation). */
@@ -460,6 +472,29 @@ export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
         const claim = safeDoor(() => opts.door!.claim(request, brainId), { ok: true } as const);
         if (!claim.ok) return { ok: false, refused: `${target} spawn: ${claim.detail}`, selection };
       }
+      // The fleet is the common door, including launches which bypass fleet-batch. Only
+      // invent paperwork when the caller did not already bring it. A ledger outage
+      // must not prevent development; record the failure on the worker instead.
+      let supply: { requisitionId?: string; supplyReceiptId?: string; supplyReceiptMissing?: string } = {};
+      const suppliedReceipt = request.params?.supplyReceiptId;
+      const suppliedReq = request.params?.requisitionId;
+      if (typeof suppliedReceipt === 'string' || typeof suppliedReq === 'string') {
+        supply = { ...(typeof suppliedReq === 'string' ? { requisitionId: suppliedReq } : {}), ...(typeof suppliedReceipt === 'string' ? { supplyReceiptId: suppliedReceipt } : {}) };
+      } else {
+        try {
+          const contracts = loadSupplyContracts();
+          const goalId = typeof request.params?.goalId === 'string' ? request.params.goalId : `fleet-${crypto.randomUUID()}`;
+          const req = requisitionFromGoalContract({ goalId, requester: request.owner }, contracts);
+          const decision = issueSupplyReceipt(req, contracts);
+          if (decision.status !== 'issued') throw new Error(decision.reason);
+          const receipt = decision.receipt;
+          appendSupplyLedgerRow(supplyLedgerPath(), () => ({ kind: 'receipt', at: receipt.issuedAt, requisitionId: receipt.requisitionId, receiptId: receipt.receiptId, goalId: receipt.goalId, workKind: receipt.workKind, body: receipt.body, brain: receipt.brain, estimatedCalls: receipt.estimatedCalls, estimatedTokens: receipt.estimatedTokens, estimatedCostUsd: receipt.estimatedCostUsd }));
+          supply = { requisitionId: receipt.requisitionId, supplyReceiptId: receipt.receiptId };
+        } catch (error) {
+          supply = { supplyReceiptMissing: error instanceof Error ? error.message : String(error) };
+        }
+      }
+      request = { ...request, params: { ...request.params, ...supply } };
       // The first start can precede registration. Later turns must never update a reused id.
       let pid: number | undefined;
       let registered: WorkerRow | undefined;
@@ -503,6 +538,7 @@ export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
               ...(pid ? { pid } : {}),
               operations: dp.operations,
               fleet: { driver: dp.id, ref: spawned.ref },
+              ...supply,
               ...(request.cellId ? { cellId: request.cellId } : {}),
               ...(selection ? { selection } : {}),
               // the brain this worker was opened with — profile.ts registryProfile classifies it (an adopted els row carries
@@ -561,6 +597,7 @@ export function createWorkerFleet(opts: WorkerFleetOpts): WorkerFleet {
     },
 
     bodyGroup: workerId => bound(workerId)?.group?.() ?? null,
+    bodyFolder: workerId => { const b = bound(workerId); return b?.driver.folder?.(b.ref) ?? null; },
 
     async bodyMb(workerId) {
       const b = bound(workerId);

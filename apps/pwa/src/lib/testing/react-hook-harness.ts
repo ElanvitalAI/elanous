@@ -36,7 +36,7 @@ type Effect = { fn: () => void | (() => void); deps: unknown[] | undefined };
 
 /** The subset of the real `react` module this harness needs. */
 interface ReactModuleLike {
-  createElement: (type: unknown, props?: unknown, ...children: unknown[]) => unknown;
+  createElement: typeof import('react').createElement;
   __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE?: { H: unknown };
 }
 

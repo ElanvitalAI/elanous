@@ -52,6 +52,10 @@ kinds:
     # JUDGE-RECEIPT-LANE-SHARE (12-23 08:28 KST): a landed PR's receipt went behind every open PR, and the open ones never ran out — 171
     # receipts the judge had asked for stood queued up to 76 min, 4 were done, 340 landed cells waited. They now hold one slot in three.
     landed_share_min: 0.34
+    # LANDED-CHECKS-READ-THEIR-LANDING (01-01): 175 of them had waited since the morning. So many at once would fill the lane in one pass.
+    landed_starts_max: 4       # = desk.admission.new_per_tick, so the share above is still refilled in one pass
+    # FIRST-CHECKS-GET-HALF (12-29): of the places open PRs get, the part for the train's new checks while a first check waits too. 1 = the train's all go first.
+    train_share: 0.5
     # A pregate queued longer than this is expired by the desk (cancelled by gate-desk · the requester asks again if it still needs it) —
     # 12-15 an author pregate (#46070) had waited 1468 min behind the supply. A phase-held job never expires.
     queued_max_min: 360
@@ -78,7 +82,46 @@ kinds:
     dedupe: [pr, head, main]
     # LANDING-CHECKS-GO-FIRST (12-24 16:29): the checks of what has landed held 10 of 20 places, and a PR that waited to land stood 14 to 22 minutes.
     # While another check waits they take at most this share; alone they take every place.
-    requester_share_max: { land-graph-rehome: 0.5, landed-red: 0.35 }   # 7 of 20 places = 52 an hour at the median 8 minutes; 38 were asked for from 15:41 to 16:41
+    requester_share_max: { land-graph-rehome: 0.5, landed-red: 0.35, known-red: 0.05 }   # 7 of 20 places = 52 an hour at the median 8 minutes; 38 were asked for from 15:41 to 16:41
+  wide-check:                  # CUT-TESTS-RUN-AFTER-LANDING: low-priority wide check when a cut PR is still uncovered after 24h
+    <<: *pregate
+    lane: cheap-check
+    dedupe: [pr, head]
+    priority: 5
+    timeout_min: 30
+    overdue_min: 1440
+    roster_priority: false
+    requester_share_max: { wide-check-consumer: 0.25 }
+  main-suite:
+    # One piece of the nightly run of every test of main (graphs/policies/main-suite.yaml).
+    background_max: 8         # pieces at one time over all servers; none starts while a landing check waits
+    host_total_gb_min: 60     # of what the machine itself reports. source: 1 January, a server sold as 64 GB reports 62 to 63 (all 29 rented servers), a 32 GB Mac 31; the box of a piece is 24 GB (main-suite.yaml)
+    dedupe: [night, piece]
+    lane: cheap-check
+    slots: 1
+    timeout_min: 90          # the piece itself ends ten minutes earlier and names the files it had no time for
+    priority: 5
+    min_share: 0
+    retry_after_min: 60
+    max_attempts: 2
+    host_registry: true
+    install_pwa: true
+    infra_requeue: true
+    cancel_stale_head: false
+  main-hourly:
+    # The few tests and scenes of main that everything else hangs on (hourly in graphs/policies/main-suite.yaml). It waits for nobody: one job an hour.
+    dedupe: [hour]
+    lane: cheap-check
+    slots: 1
+    timeout_min: 40
+    priority: 1
+    min_share: 1
+    retry_after_min: 5
+    max_attempts: 2
+    host_registry: true
+    install_pwa: false
+    infra_requeue: true
+    cancel_stale_head: false
   pr-facts:
     supersede_queued_facts: true # same PR/version: keep only the latest queued generation
     dedupe: [pr, head, old, policy] # policy token includes the code build and the main ref used by prDelta
@@ -125,6 +168,7 @@ kinds:
     priority: 4
     min_share: 1
     retry_after_min: 60
+    red_wait: { max_min: 360, by: [ JUDGE-BUTLER ] }   # from the second red at the same head on the window doubles, up to this · anybody else asks by name and goes at once. Source: DIRECTOR 12-31, 1,044 of 1,775 runs in a day were the same red again
     max_attempts: 2
     infra_requeue: true        # GATE-DESK-INFRA-REQUEUE (measuring kind)
     required_host_tag: 'capability:userns'
@@ -191,14 +235,21 @@ desk:
   overrun_multiplier: 1.5      # a declared kind is overdue only past this multiple of its timeout
   lost_grace_min: 2            # fallback grace for a kind unknown to this desk
   keep_done_min: 1440          # collected terminal jobs and their receipts are removed after a day (no leak)
+  archive_after_days: 1        # ended jobs older than this (days) move from jobs/ to archive/ (receipts kept)
   submit_per_tick_max: 40      # a requester's submits in one tick (a flood is still bounded · the rest next tick)
   collect_sec_max: 30          # of a 120 s pass: asking remote runs for results stops here and goes on in the next pass (DESK-PASS-COUNTS-RUNNERS-ONCE)
   pass_sec_max: 75             # of the same 120 s, from its first read: after this a pass starts nothing more, writes its report, and the next one goes on
                                # (DESK-PASS-ENDS-IN-TIME). A second pass meanwhile ends at once.
   place_sec: 30                # kept for handing out checks: a pass whose reads used it all still gets it, once (75 + 30 of the 120 s). source: 12-23, 27 starts took 20 s (DESK-PLACES-EVERY-PASS)
+  host_silent_min: 10          # DESK-TAKES-BACK-FROM-A-SILENT-SERVER: a check whose server gives no answer this long goes to another server. source: 12-24 to 12-28,
+                               # 43 such waits, 33 ended within 10 minutes; none of the ten longer ones (up to 64 minutes) brought a passed check.
+  host_silent_looks: 2         # and at least this many unanswered looks: one lost connection is not a silent server
   launch_zero_ticks_max: 3     # GATE-DESK-LAUNCH-ZERO (12-03): a lane with room > 0 and launchable jobs queued that launches 0 this many
                                # passes in a row = one run-doctor incident (desk-launch-zero card) + one `launch-zero` desk event
   standstill_min: 30           # A kind with eligible work and no confirmed start for this long calls its owner.
+  nobody_took_min: 30          # A kind whose waiting work is free to go and that no machine really takes for this long (no job ended well, none outlived its start) is said once to its owner, background kinds too. source: 1 January, 74 night pieces waited nine hours and nobody was told
+  file_list_late_min: 60        # a light check that waits longer for its PR's file list is named in the status line
+  background_standstill_min: 1440 # … and a background kind (background_max) after a day: it is meant to wait while landing checks wait
   zero_success_window_min: 30  # JOB-KIND-ZERO-SUCCESS-ALARM: completed attempt outcomes, including infra retries
   zero_success_min_runs: 3     # this many failures with zero successes of the kind opens one incident
   zero_success_owner_domain: pregate  # liaison-map R&R accountable owner of the dispatch door
@@ -211,6 +262,7 @@ desk:
   runner_loss_window_min: 30   # runner-loss burst lookback and host hold duration
   runner_loss_hold_count: 3   # distinct runner deaths to quarantine a pregate host
   judge_body_retries: 1       # One replacement body per interrupted judge job.
+  dropped_green_infra_requeue_max: 0 # The dropped GREEN already spent its one independent check; never start a third.
   infra_requeue_max: 2         # GATE-DESK-INFRA-REQUEUE (12-07 11:35 KST · pregate-wait 15 PRs · median 135 min): a failed «infra …» / lost
                                # «runner pid … gone» job (nothing measured) goes back to the queue by the desk, another host first
                                # (params.avoid_hosts), this many times per job — it never counts against max_attempts. Source: 2 =
@@ -224,6 +276,10 @@ desk:
                                # avoid_hosts is a preference — a job queued this long runs on an avoided host with room.
                                # Source: 15 = the pregate-light timeout_min (one run's worth of waiting for a non-avoided slot).
   avoid_hard_strikes: 2        # …but a host this job failed on this many times (params.avoid_log) stays out (대표-less OP rule «연속 실패 2회»).
+  # MEMORY-AGAIN-LARGER (12-29): a check that went over its memory box is started again with a box of this many GB, only on a server that has
+  # them free at that moment, and never two such checks on one server. Without one it waits; the placement row says «less than … GB free».
+  # tsgo alone needs 23.5 to 25 GB for the whole tree (kernel records of three stopped checks; no setting of it lowers that), the box is 24.
+  memory_again_gb: 32
   pregate_kpi_windows_min: [60, 1440]  # PREGATE-DESK-KPI-CORE-PROOF: the pregate KPI row's lookback windows · the first (an hour) is the one the KPI tree reads.
                                # Source: 60 = the KPI table's hourly cadence (FEDERATION-ORG §9) · 1440 = one day (the tree's unmeasured-Rx due_min).
 # VM-ROLES 12-02 (대표 «VM 은 평소 잘 안 켬 · 로컬 서버 내에서 소화»): default rooms are local (gate = minim5·msb1 · evidence/sim =

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-C1B98E826BBBEFEAD8C1-21620-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The real repair hook handles a large unrelated merged main without overflowing its diff output."
+    }
+  }
+}

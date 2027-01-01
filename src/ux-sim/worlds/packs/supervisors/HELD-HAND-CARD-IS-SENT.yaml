@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: HELD-HAND-CARD-IS-SENT, module: src/ux-sim/sim-world/supervisors/HELD-HAND-CARD-IS-SENT.ts }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-171DE6BE506AD5128954-6642-PROOF": {
+      "expect": "green",
+      "greenSince": "CASE-REPAIR-171DE6BE-6642-1",
+      "reason": "A real push hook and gate refuse an unavailable baseline as unmeasured and a changed-file diagnostic as red."
+    }
+  }
+}

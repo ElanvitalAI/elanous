@@ -180,7 +180,7 @@ hq_relay:
   # claude is not on the list: a full brain never hands its turn to it. Only work that names `hq:claude` gets it (12-25 comparison).
   order: [agy, codex, grok]
   backends:
-    agy:    { route: relay.agy, payer: agy, max_sessions: 6, autoscale: false }  # agy acp · Ultra · first · one number for every host and spot (the ops-value ledger says how many now)
+    agy:    { route: relay.agy, payer: agy, max_sessions: 6, max_sessions_by_host_group: { spot: 3 }, autoscale: false }  # agy acp · Ultra · first · one number for every host and spot (the ops-value ledger says how many now)
     codex:  { route: terra, payer: openai-codex, max_sessions: 3 }         # HQ codex subscription · 3-account HQ rotation
     claude: { route: sonnet-acp, payer: claude, max_sessions: 2, autoscale: false }  # claude-agent-acp (ACP v2) · by name only · seats: the ops-value ledger (0 on 12-25)
     grok:   { route: grok, payer: grok, max_sessions: 1 }                  # native grok subscription (subscription-only)
@@ -212,6 +212,8 @@ hq_relay:
   codex_hold_percent: 97
   account_ban_cache_sec: 30  # maximum age of the override list at admission
   codex_pin_keep_hours: 24
+  # An account that answered slowly in these last minutes gets fewer new conversations, never under half of its even share. 0 = speed is not looked at.
+  codex_speed_window_min: 15
   listen_port: 7841
   max_request_mb: 8                # the whole conversation travels with each relayed turn
   # A body on the relay only knows `hq:<backend>`, and a full brain hands its turn to the next one, so its conversation must fit every

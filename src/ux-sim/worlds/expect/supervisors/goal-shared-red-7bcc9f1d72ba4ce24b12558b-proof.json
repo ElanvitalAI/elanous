@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-7BCC9F1D72BA4CE24B12558B-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The registered fleet ladder proof passes in both engines without changing unrelated work."
+    }
+  }
+}

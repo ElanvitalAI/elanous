@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: PROMISE-KEPT-SIGN-WITHOUT-A-NEW-RUN
+    module: src/ux-sim/sim-world/judge/PROMISE-KEPT-SIGN-WITHOUT-A-NEW-RUN.ts

@@ -9,6 +9,7 @@ import { parseHqRelayRef } from '../llm/brain-relay/policy.js';
 import { capsuleLaunchEnv, liveCapsulePin, batchHostFromFact, loadFleetConductorPolicy, readLedger } from '../kit/fleet-conductor/graph-nodes.js';
 import { hostsByTag, newWorkHold, resourceFacts, type ResourceFacts } from '../kit/resource-facts/index.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { canaryProbeHeld } from './canary-probe-hold.js';
 import { BatchCheckoutError, batchSlots, type BatchEnvelope, type BatchRemoteDispatch, type BatchRemoteRoom, type FleetBatchPolicy } from './fleet-batch.js';
 import type { HostProbe } from '../guardian-agent/hosts.js';
 import { liveFleetIdentity } from './fleet-hq.js';
@@ -19,7 +20,7 @@ import { resolveBatchGoalBody, type BatchBodyKinds, runFleetBatch, liveBatchHost
 import { collectChild, createLiveSubagentOverflow, type LiveOverflowOptions } from './subagent-overflow.js';
 import { createResultSpill, defaultArtifactRoot, spilledEnvelope } from './fleet-batch-remote-result.js';
 import { batchDispatchEnv } from './fleet-batch-run-record.js';
-import { hostPath } from './host-layout.js';
+import { hostPath, loadHostLayout } from './host-layout.js';
 import { readSpotBase, spotBase, spotForge, SPOT_DAILY_BUNDLE_BYTES, type SpotApp } from './spot-source.js';
 import { codeSliceBody, loadHeteroBodyContract } from '../kit/hetero-body/contract.js';
 import { isSpotHost } from '../kit/resource-facts/spot-host.js';
@@ -123,7 +124,8 @@ export function batchRemoteRoom(local: string, policy: FleetBatchPolicy, options
     if (isSpotFact(fact)) spots.add(host);
     if (options.prAccess && !options.repairViaHq && spots.has(host)) { skipped.push(`${host}: ${PR_ACCESS_GAP}`); continue; }
     const hold = holds[host];
-    const unavailable = hold && Date.parse(hold.until) > now.getTime() ? `quarantined (${hold.why})`
+    const unavailable = canaryProbeHeld(root, host, now.getTime()) ? 'canary probe hold'
+      : hold && Date.parse(hold.until) > now.getTime() ? `quarantined (${hold.why})`
       : newWorkHold(host, facts) ?? (fact.health !== 'healthy' ? `health ${fact.health}` : null);
     let capacity = batchHostFromFact(fact);
     if (!unavailable && capacity && options.measure && capacity.load1! / capacity.cpus >= cap) capacity = batchHostFromFact(freshLoad(fact, now.getTime(), remeasureAfterMin, options.measure));
@@ -341,13 +343,20 @@ export function liveBatchRemote(origin: string, timeoutMs: number, seams: LiveBa
       // Never run the generic clone/agent bootstrap on a spot. Use the detached golden.
       if (!spotForge(origin)) throw new BatchCheckoutError('fleet checkout: unexpected spot origin');
       const dest = remoteHomePath(policy.placement.remoteRepo);
+      const legacy = loadHostLayout().current.repo;
+      const linkLegacy = legacy && legacy !== policy.placement.remoteRepo
+        ? `if [ ! -e ${dest}/.git ] && [ -e ${remoteHomePath(legacy)}/.git ]; then mkdir -p "$(dirname ${dest})" && ln -s ${remoteHomePath(legacy)} ${dest}; fi\n`
+        : '';
       prepare = `set -e
 export GIT_ALLOW_PROTOCOL=file GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-git clone -q --local --no-checkout ${remoteHomePath(hostPath('cache', { id: 'spot-golden' }))} ${dest}
-cd ${dest}
-git remote set-url origin ${shellQuote(origin)}
-git config remote.origin.pushurl disabled://gateway
-git checkout -q --detach HEAD`;
+${linkLegacy}if [ ! -e ${dest}/.git ]; then
+  mkdir -p "$(dirname ${dest})"
+  git clone -q --local --no-checkout ${remoteHomePath(hostPath('cache', { id: 'spot-golden' }))} ${dest}
+  cd ${dest}
+  git remote set-url origin ${shellQuote(origin)}
+  git config remote.origin.pushurl disabled://gateway
+  git checkout -q --detach HEAD
+fi`;
     } else prepare = fleetCheckoutScript(policy);
     const prepared = await run(prepare, policy.placement.launchTimeoutSec * 1000);
     if (prepared.code !== 0) {
@@ -374,7 +383,7 @@ git checkout -q --detach HEAD`;
     leaseMs,
     notReadyReason: host => notReady.get(host),
     ready: checkOnce,
-    async run(host, goal, signal, renewClaim) {
+    async run(host, goal, signal, renewClaim, onActivity, attemptLease) {
       // HQ owns the cell claim. The worker gets the goal without a second cell claim.
       const { cellId: _cellId, body: asked, ...payload } = goal;
       let kind = '';
@@ -450,8 +459,8 @@ git checkout -q --detach HEAD`;
         return { state: 'finished', envelope: { id: goal.id!, goal: goal.goal, lane: '', workerId: null, state: 'refused',
           left: [], summary: `spot launch refused: ${String(error).split('\n')[0]}` } };
       }
-      const lease = randomUUID();
-      const dispatchEnv = [...Object.entries(env).map(([key, value]) => `${key}=${shellQuote(value)}`), `${batchDispatchEnv.dispatched}=1`, `${batchDispatchEnv.lease}=${lease}`,
+      const lease = attemptLease ?? randomUUID();
+      const dispatchEnv = [...Object.entries(env).map(([key, value]) => `${key}=${shellQuote(value)}`), `${batchDispatchEnv.dispatched}=1`, `${batchDispatchEnv.lease}=${shellQuote(lease)}`,
         ...(dispatch.runId ? [`${batchDispatchEnv.run}=${shellQuote(dispatch.runId)}`] : [])].join(' ');
       debug.log('fleet-batch', 'dispatch-attempt', { runId: dispatch.runId ?? null, lease, executionHost: host, goalId: goal.id ?? null });
       // Enable job control so the background CLI handles SIGINT for stop/cleanup.
@@ -499,7 +508,7 @@ main_forward "$own" refs/remotes/origin/main 2>/dev/null || true`] : []),
         artifactRoot: seams.artifactRoot ?? defaultArtifactRoot(batchResult.artifactDir) });
       const output = collectChild(child, null,
         { keepStdin: true,
-         timeoutMs: Math.max(timeoutMs, (goal.timeoutMin ?? 0) * 60_000) + leaseMs, capBytes: inlineMaxBytes, onStdout: (chunk) => spill.write(chunk) });
+         timeoutMs: Math.max(timeoutMs, (goal.timeoutMin ?? 0) * 60_000) + leaseMs, capBytes: inlineMaxBytes, onStdout: (chunk) => { spill.write(chunk); onActivity?.(); } });
       const beat = () => { if (!child.stdin.writableNeedDrain) child.stdin.write('\n'); };
       child.stdin.write(JSON.stringify([payload]) + '\n');
       let timer: ReturnType<typeof setTimeout>;

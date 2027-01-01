@@ -36,7 +36,7 @@ export function fixture(root: string, rule: 'green' | 'red') {
   // What the real check needs to give a verdict: a config, and the installed compiler where the checkout is a check host's or a person's.
   put('tsconfig.json', JSON.stringify({ compilerOptions: { noEmit: true, strict: true, skipLibCheck: true, module: 'ESNext', moduleResolution: 'bundler', target: 'ESNext', types: [] }, include: ['src'] }));
   put('.gitignore', 'node_modules\n');
-  put('src/part.test.ts', `import { test } from 'bun:test'; test('part', () => {});\n`);
+  put('src/part.test.ts', `import { expect, test } from 'bun:test'; test('part', () => { expect(1).toBe(1); });\n`);
   // The checkout's script is the real one, behind a line that notes who asked.
   put('scripts/ci-typecheck-changed.ts', `import { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(asked)}, 'x');\nprocess.exit(Bun.spawnSync(['bun', ${JSON.stringify(REAL)}, ...process.argv.slice(2)], { stdio: ['ignore', 'inherit', 'inherit'] }).exitCode ?? 1);\n`);
   put('scripts/ci-isolation-hardcode-gate.ts', `process.exit(${rule === 'red' ? 1 : 0});\n`);

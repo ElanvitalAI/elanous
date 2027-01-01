@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-LIGHT-BODY-HANDS-ON-ITS-WORK-ONLY": {
+      "expect": "green",
+      "greenSince": "SHIP-THE-WORK-ONLY",
+      "reason": "The hand-over of a light body and the salvage commit the work only; files named like a key, run folders and unnamed files at the top stay in the folder and are named."
+    }
+  }
+}

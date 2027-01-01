@@ -45,6 +45,9 @@ export interface VaultPullAnswer {
 }
 export interface VaultWriteRequest { readonly item: VaultItem; }
 export interface VaultWriteAnswer { readonly epoch: VaultEpoch; readonly number: number; }
+/** The parts of one website sign-in: all are saved, or none is. `close`: the waiting values a person decided about. */
+export interface VaultSetRequest { readonly entries: readonly { readonly item: VaultItem; readonly close: readonly string[] }[]; }
+export interface VaultSetAnswer { readonly epoch: VaultEpoch; readonly saved: readonly { readonly number?: number; readonly id?: string }[]; }
 export interface VaultOtherRequest { readonly item: VaultItem; }
 export interface VaultOtherAnswer { readonly epoch: VaultEpoch; readonly id: string; }
 export interface VaultChooseRequest { readonly item: VaultItem; readonly close: readonly string[]; }
@@ -77,7 +80,8 @@ export interface VaultDoorError {
 }
 
 export type SecretSyncState = 'synced' | 'closed' | 'off' | 'signed-out' | 'offline' | 'server-behind' | 'paused' | 'blocked' | 'update';
-export interface SecretSyncChoice { readonly id: string; readonly here: boolean; readonly deleted: boolean; readonly computer: VaultComputer; readonly at: string; readonly last4: string; }
+export interface SecretSyncChoice { readonly id: string; readonly here: boolean; readonly deleted: boolean; readonly computer: VaultComputer; readonly at: string; readonly last4: string;
+  /** A website sign-in: the account name on that side. For the screen of the person only; never for a log. */ readonly account?: string; }
 export interface SecretSyncAsk { readonly name: string; readonly why: 'both-changed' | 'deleted-there' | 'deleted-here' | 'gone-here' | 'not-on-server'; readonly choices: readonly SecretSyncChoice[]; }
 export interface SecretSyncChange { readonly name: string; readonly how: 'sent' | 'received' | 'removed' | 'returned'; }
 export interface SecretSyncAnswer {

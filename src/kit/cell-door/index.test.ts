@@ -15,6 +15,20 @@ import * as store from '../../release-loop/feature-store.js';
 const policy = loadCellDoorPolicy();
 const reg = (rows: Record<string, SceneRow>): ReadonlyMap<string, SceneRow> => new Map(Object.entries(rows));
 
+test('contract-scenes reports a not-measured SimKit verdict as unmeasured', async () => {
+  const logs: string[] = [];
+  const log = console.log; const previous = process.exitCode;
+  console.log = (...args: unknown[]) => { logs.push(args.join(' ')); };
+  process.exitCode = 0;
+  try {
+    const cli = new Command().exitOverride();
+    registerCellCommands(cli, { runSimKit: async () => ({ receipt: { verdict: 'not-measured', totals: { runs: 1 }, events: [] } }) });
+    await cli.parseAsync(['node', 'eln', 'cell', 'contract-scenes', '--run', 'TEST·supervisors/TEST', '--json']);
+    expect(process.exitCode).toBe(2);
+    expect(JSON.parse(logs.at(-1)!)).toMatchObject({ code: 2, red: [], green: [], unmeasured: ['TEST·supervisors/TEST'], lines: ['contract-scene-unmeasured: TEST·supervisors/TEST simkit: not-measured'] });
+  } finally { console.log = log; process.exitCode = previous ?? 0; }
+});
+
 describe('cell door policy', () => {
   test('the checked-in policy parses · synthetic counts green · security 4 is post-land', () => {
     expect(policy.syntheticCountsGreen).toBe(true);

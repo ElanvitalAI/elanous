@@ -7,6 +7,7 @@
 //    candidate with the lowest load/ncpu, local hosts before paid VMs (a paid VM is chosen only when no local host has
 //    headroom and the caller allows it — the guardian escalates paid starts to OP instead).
 import { cpuRow, loadCapacityPolicy, readTicks, validDiskFreeMb, type CapacityPolicy, type CpuTicks } from '../kit/resource-facts/capacity';
+import { tuiCpuFacts } from '../kit/resource-facts/tui-cpu.js';
 import type { HostProbe } from '../kit/resource-facts/host-probe.js';
 import { loadActorContractPolicy } from '../worker/actor-register.js';
 import { debug } from '../debug/log.js';
@@ -183,13 +184,20 @@ export function hostFactsEvents(probes: readonly HostProbe[], actors: readonly P
     const id = `${kind}:${p.host}`;
     const meta = current.get(id);
     const prev = prevFacts(meta);
+    const tui = policy.tuiCpu && p.tuiCpu !== undefined && (p.tuiCpu.length || Array.isArray(meta?.tuiCpu))
+      ? tuiCpuFacts(p.host, p.tuiCpu ?? [], recovered ? undefined : meta, now.getTime(), policy.tuiCpu) : undefined;
+    const tuiChanged = tui && (JSON.stringify(tui.tuiCpu) !== JSON.stringify(meta?.tuiCpu)
+      || JSON.stringify(tui.tuiCpuBreaches) !== JSON.stringify(meta?.tuiCpuBreaches));
     // HAND-WORKTREE-AGE-HYGIENE: a host whose disk stayed under hand_wt_age.hold after the hand tree pass is reserved (out of
     // hand placement and pregate) until the same pass releases it — the maintenance window's note wins when both hold.
     const disk = holdAfter(p, meta, room, at), held = JSON.stringify(disk) !== JSON.stringify(diskHoldOf(meta)) ? { diskHold: disk } : {};
     const base = hostFacts(p, leases[p.host] ?? 0, at, inWindow(meta) || disk !== null, recovered && prev ? { ...prev, unreachableSince: null } : prev, policy);
     const unready = base.health === 'healthy' ? notReadyNote(meta) : null;
+    const maintenance = meta?.maintenance as { note?: unknown } | undefined;
+    const reason = inWindow(meta) && typeof maintenance?.note === 'string' && maintenance.note.trim() ? maintenance.note : null;
     const next: HostFacts = disk && !inWindow(meta) ? { ...base, healthNote: `${DISK_NOTE} — ${disk.why}`.slice(0, 160) }
-      : unready ? { ...base, health: 'reserved', healthNote: unready } : base;
+      : unready ? { ...base, health: 'reserved', healthNote: unready }
+        : reason ? { ...base, healthNote: reason.slice(0, 160) } : base;
     // A probe without an answer clears the old reading: the row's stamp moves on, and a use from before would look fresh.
     const cpu = cpuRow(prev ?? { cpuUsed: num(meta?.cpuUsed), cpuTicks: readTicks(meta?.cpuTicks) }, p.reachable ? p.cpuTicks : null, p.ncpu, cpuPolicy);
     const observed = p.reachable && typeof p.ncpu === 'number' && Number.isFinite(p.ncpu) && p.ncpu > 0
@@ -219,19 +227,19 @@ export function hostFactsEvents(probes: readonly HostProbe[], actors: readonly P
       const word = !('diskHold' in held) || inWindow(meta) ? {}
         : disk ? meta?.health === 'reserved' && !ours && !note.startsWith(NOT_READY) ? {} : { health: 'reserved', healthNote: next.healthNote }
           : meta?.health === 'reserved' && ours ? unready ? { healthNote: unready } : { health: 'healthy', healthNote: null } : {};
-      if (!writeCapacity && !('diskHold' in held) && (cpu?.cpuUsed ?? null) === num(meta?.cpuUsed) && age >= 0 && age < FACTS_REFRESH_MS
+      if (!tuiChanged && !writeCapacity && !('diskHold' in held) && (cpu?.cpuUsed ?? null) === num(meta?.cpuUsed) && age >= 0 && age < FACTS_REFRESH_MS
         && Object.entries(measured).every(([key, value]) => value === undefined || meta?.[key] === value)) continue;
-      patch = { ...measured, factsAt, ...cpu, ...heartbeat, ...held, ...word };
+      patch = { ...measured, factsAt, ...cpu, ...tui, ...heartbeat, ...held, ...word };
     } else {
-      if (!factsChanged(prev, { ...next, ...cpu }) && !writeCapacity && !('diskHold' in held)) continue;
-      patch = { ...next, ...held, ...cpu, ...heartbeat, ...(meta && 'diskFreeMb' in meta ? { diskFreeMb: next.diskFreeMb ?? null } : {}),
+      if (!tuiChanged && !factsChanged(prev, { ...next, ...cpu }) && !writeCapacity && !('diskHold' in held)) continue;
+      patch = { ...next, ...held, ...cpu, ...tui, ...heartbeat, ...(meta && 'diskFreeMb' in meta ? { diskFreeMb: next.diskFreeMb ?? null } : {}),
         healthNote: next.healthNote ?? null, unreachableSince: next.unreachableSince ?? null };
     }
     current.set(id, { ...meta, ...patch });
     rows.push({ event: 'world-actor', at, by, actor: { id, kind, mode: 'owner', host: p.host,
       ...(p.factsOnly ? {} : { registered: true }), meta: patch } });
   }
-  return rows;
+     return rows;
 }
 
 /** Write the probes' facts. Recovery requires a confirmed ledger operation and propagates failures. */
@@ -254,6 +262,12 @@ export function writeHostFacts(probes: readonly HostProbe[], now = new Date(), p
       return rows;
     });
     if (!locked) throw new Error('host facts ledger write refused');
+    for (const row of rows) {
+      const breaches = row.event === 'world-actor' && row.actor.meta?.tuiCpuBreaches;
+      if (Array.isArray(breaches)) for (const breach of breaches) {
+        try { debug.log('guardian.lease', 'idle-hand-cpu-breach', breach, { level: 'warn' }); } catch { /* already recorded */ }
+      }
+    }
     if (rows.length) { try { debug.log('guardian.lease', 'host-facts-written', { rows: rows.length, unhealthy: rows.filter((r): r is WorldActorEvent => r.event === 'world-actor' && r.actor.meta?.health === 'unhealthy').map(r => r.actor.host).join(',') }); } catch { /* observe only */ } }
     return rows.filter(r => r.event === 'world-actor' && r.actor.meta?.factsAt !== undefined).length;
   } catch (e) {

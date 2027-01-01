@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-A-DEBATE-ENDS-IN-A-DECISION": {
+      "expect": "green",
+      "reason": "Partial: a quiet undecided debate is not marked done.",
+      "greenSince": "2026-12-29"
+    },
+    "fleet/SIX-WAYS-A-DEBATE-ENDS-IN-A-DECISION-REST-OPEN": {
+      "expect": "green",
+      "reason": "C1-C4 debate closure evidence",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

@@ -9,7 +9,7 @@
 //   GET  /v1/copilot/runs/<run>/preview?picture=<path>  a picture of the goal's own folder, for the page made there (never outside it)
 //   POST /v1/copilot/runs/<run>/cancel        stops a run this daemon started
 //   POST /v1/copilot/runs/<run>/answer        {card, note} or {card, later:true} — a question this daemon's run asks in the chat (ask-here.ts)
-//   GET  /v1/copilot/practice                 the Practice tracks (graphs/policies/copilot-practice.yaml · KD-PRACTICE-SIMPLE-TRACKS)
+//   GET  /v1/copilot/practice                 the Practice tracks (graphs/policies/copilot-practice.yaml · demo-PRACTICE-SIMPLE-TRACKS)
 //   POST /v1/copilot/runs {practice, dir}     seeds that track's files into the folder (never overwrites) and runs it with its checks
 //   POST /v1/copilot/draft {goal, projectId?|dir?}  COPILOT-ABSORB — the conductor's clarify once, no run: {kind:'goal', doneWhen,
 //                                             deliverable, questions} or {kind:'chat', why} (the entry line is a chat line)
@@ -138,10 +138,10 @@ export async function copilotOrganSink(stateRoot: string, input: Pick<CopilotSta
 /** The live draft: the conductor's own brain port and world receptors (copilot/live.ts), no run, no events. */
 export function liveCopilotDraft(stateRoot: string): NonNullable<CopilotRouteDeps['draft']> {
   return async (goal, workdir) => {
-    const [{ loadCopilotPolicy }, { liveCopilotPorts }] = await Promise.all([import('../../copilot/goal.js'), import('../../copilot/live.js')]);
+    const [{ loadCopilotPolicy }, { liveCopilotPorts }, { ownDrawings }] = await Promise.all([import('../../copilot/goal.js'), import('../../copilot/live.js'), import('../../design/design-change-tool.js')]);
     const policy = loadCopilotPolicy();
     const ports = liveCopilotPorts({ policy, stateRoot, signal: new AbortController().signal });
-    return draftDoneWhen(goal, { policy, llm: ports.llm, world: workdir ? ports.world(workdir) : noFolderWorld() });
+    return draftDoneWhen(goal, { policy, llm: ports.llm, world: workdir ? ports.world(workdir) : noFolderWorld(), drawings: ownDrawings });
   };
 }
 

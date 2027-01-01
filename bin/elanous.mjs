@@ -18,10 +18,13 @@ pinInstalledEntry(import.meta.dir);
 (await import('../src/platform/windows-child-hide.ts')).installWindowsChildHide();
 const { shouldRunCliEntry } = await import('../src/harness/progress-worker-runtime.ts');
 // SERVICE-IN-ONE-FILE: the Windows app's service starts in one file instead of thousands.
-const { runServiceFile, serviceFile } = await import('../src/version/service-file.ts');
+const { runServiceFile, serviceFile, serviceMayFallback, recordServiceFallback } = await import('../src/version/service-file.ts');
+const markServiceStarted = () => { if (globalThis.__elnService) globalThis.__elnServiceStarted = true; };
 const inOneFile = Bun.isMainThread ? serviceFile(import.meta.dir) : null;
-if (inOneFile) {
-  await runServiceFile(import.meta.dir, inOneFile);
+if (!inOneFile && Bun.isMainThread) await recordServiceFallback(import.meta.dir);
+const ranInOneFile = inOneFile ? await runServiceFile(import.meta.dir, inOneFile) : false;
+if (ranInOneFile) {
+  // The bundled entry completed the command.
 } else if (process.argv[2] === 'node-script' && Bun.isMainThread) {
   // A graph node's own script: no command line of ours, no watchdog, as when it was `bun <file>`.
   const { runNodeScript } = await import('../src/version/node-script.ts');
@@ -30,10 +33,13 @@ if (inOneFile) {
 } else if (!shouldRunCliEntry()) {
   // 워커 문맥: 이 스레드는 하위 조회만 한다 — 대시보드·provider 선택·명령 디스패치를 다시 걸면 관측이 멈춘다.
 } else {
+  // Other bundled commands retain their existing boundary; these three may retry registry loading.
+  if (!serviceMayFallback()) markServiceStarted();
   const { installCliShutdown, needsCliWatchdog, runCliWatchdog } = await import('../src/cli/cli-shutdown.ts');
   const { installTestParentWatch } = await import('../src/instance/test-parent-watch.ts');
   const args = process.argv.slice(2);
   if (needsCliWatchdog(args)) {
+    markServiceStarted();
     await runCliWatchdog();
   } else {
     installTestParentWatch({ argv: process.argv, env: process.env });
@@ -58,6 +64,7 @@ async function dispatch(setSpawnRoute) {
   };
   if (process.env.ELANOUS_TRACK?.trim().toUpperCase() === 'CLAUDE-OP' && !(await forwardedRootRestricted(process.argv.slice(2)))) {
     const { forwardClaudeOp } = await import('../src/proxy/ssh-forward.ts');
+    markServiceStarted();
     const status = forwardClaudeOp(process.argv.slice(2));
     if (status !== undefined) {
       process.exitCode = status;
@@ -88,6 +95,7 @@ async function dispatch(setSpawnRoute) {
   } else if (process.env.ELANOUS_HQ_ELN && (await import('../src/kit/remote-hand/cli-forward.ts')).remoteHandCliForward(process.argv.slice(2), process.env) && !(await forwardedRootRestricted(process.argv.slice(2)))) {
     // REMOTE-HAND-HQ-STATE: a remote hand's msg|work|release|checklist go to HQ through its wrapper (a nested zsh hid it on PATH).
     const forward = await import('../src/kit/remote-hand/cli-forward.ts');
+    markServiceStarted();
     process.exitCode = forward.runRemoteHandCliForward(forward.remoteHandCliForward(process.argv.slice(2), process.env));
   } else {
     // `els` is the argv0 alias of `elanous side` (same package, same entry).
@@ -123,6 +131,7 @@ async function dispatch(setSpawnRoute) {
       // served from the help cache — no registrar loaded
     } else if (route) {
       const { runLightCli } = await import('../src/light-cli.ts');
+      markServiceStarted();
       await runLightCli(route);
     } else {
       const { selectedIndexFastRoot, selectedIndexNextTuiRoot } = await import('../src/cli/index-root-selection.ts');
@@ -130,6 +139,7 @@ async function dispatch(setSpawnRoute) {
       const indexFast = selectedIndexFastRoot(argv, process.env.ELANOUS_TEST_FLAG_AUDIT === '1') || selectedIndexNextTuiRoot(argv);
       setSpawnRoute(indexFast ? 'index-fast' : 'full');
       const { runCli } = await import('../src/index.ts');
+      markServiceStarted();
       await runCli();
     }
   }

@@ -35,7 +35,7 @@ test('a submit supersedes through the open index without reading finished jobs, 
     expect(full).toBe(0);
     expect(readdirSync(join(root, 'open')).sort()).toEqual(['.ready', 'before-index', second.key].sort());
 
-    raw(old('older-build', 'running')); // written beside the index: seen at once, and still seen after a full list
+    raw({ ...old('older-build', 'running'), host: 'sim-host' }); // written beside the index: seen at once, and still seen after a full list
     expect(open()).toContain('older-build');
     store.list();
     expect(open()).toContain('older-build');

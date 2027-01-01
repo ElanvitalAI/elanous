@@ -46,8 +46,8 @@ lanes:
     local_max: 0
     remote_max: 8
   vm:
-    door: hosts-start          # eln hosts start <host> — only after planScale cleared it (local/LAN full · forecast misses · budget/card)
-    # hosts = the world registry's paid burst hosts in priority order (kit/resource-facts paidHostsFor('burst')) — no list here
+    door: hosts-start          # request row only — guardian-spot-workers is the sole spot-VM launch door
+    # The pulse writes spot-workers/requests.jsonl; the spot graph coalesces concurrent asks and owns the VM start.
     timeout_sec: 300
   ta: { door: none }           # eln harness ask needs a goal file per cell — not chosen by the burst (TA 신규 발사 = OP 결정)
   remote: { door: none }       # remote placement per RES caps — TODO
@@ -86,6 +86,7 @@ hand_pool:
   # shrink) plus the one hand being opened — an up that would pass the day budget stops (blocked budget · «페이스 경보»).
   # Source: 1200 = 대표 12-10 21:0x «예산 상향도 하시죠» (착지 30/h 압력 · 구독 손·함대 먼저, 남는 수요만 유료 손) · was 900 = 대표 12-10 08:0x
   # (12-15 출장 전 가속 · 월 VM 예산 안) · was 600 = 대표 11-29 16:2x «손 모두 늘려».
+  # Human cap and fallback. A signed phase set --budget-hands may lower it until the phase expires.
   budget_usd_per_day: 1200
   # HAND-BUDGET-PER-PROVIDER-COST (대표 12-10 23:0x «$1200 = 실제 과금 예산 · 구독 손 = $0»): $/hand-hour per provider. The day budget
   # counts each hand at its provider's rate — the provider the seat door launched it on (hand/opened row `provider` · eln

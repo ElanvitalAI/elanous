@@ -55,6 +55,9 @@ export interface ClipboardHistoryOpts {
    *  source file etc.) into history. Defaults to 8KB; bypass by
    *  setting to 0. */
   maxBytes?: number;
+  /** The first reading after the start only sets the starting point and makes no entry: what was
+   *  copied before this poller ran is not «newly copied». Defaults to false. */
+  firstReadingIsBaseline?: boolean;
 }
 
 /** Dependencies are injectable so tests can exercise the real poller without
@@ -62,6 +65,10 @@ export interface ClipboardHistoryOpts {
 export interface ClipboardHistoryDependencies {
   readClipboardText(): Promise<string | null>;
   isClipboardSupported(): boolean;
+  /** True when the current clipboard flavor is concealed or transient. */
+  isClipboardConcealed?(): boolean | Promise<boolean>;
+  /** Platform pasteboard change count; when unchanged, no content read is started. */
+  readClipboardChangeCount?(): Promise<number | null> | number | null;
   /** Observation sink for poll-state transitions. Defaults to
    *  `debug.log('clipboard.history', …)`; tests inject a recorder because
    *  the debug sink arms its own flush timer. */
@@ -110,6 +117,8 @@ export function startClipboardHistory(
   const subs = new Set<() => void>();
   let stopped = false;
   let lastSeenText: string | null = null;
+  let lastChangeCount: number | null = null;
+  let baselinePending = opts.firstReadingIsBaseline === true;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let inFlight: Promise<void> | null = null;
   let immediatePollAfterInFlight = false;
@@ -159,6 +168,12 @@ export function startClipboardHistory(
   }
 
   const ingest = (raw: string | null): void => {
+    if (baselinePending) {
+      // null too: «nothing readable at the start» is a starting point like any other
+      baselinePending = false;
+      if (raw != null) lastSeenText = raw.endsWith('\n') ? raw.slice(0, -1) : raw;
+      return;
+    }
     if (raw == null) return;
     // Normalise: strip a single trailing newline, drop empty + whitespace-only.
     const text = raw.endsWith('\n') ? raw.slice(0, -1) : raw;
@@ -180,7 +195,19 @@ export function startClipboardHistory(
     if (stopped) return Promise.resolve();
     if (inFlight) return inFlight;
     const run = Promise.resolve().then(async (): Promise<void> => {
-      try { ingest(await dependencies.readClipboardText()); } catch { /* swallow */ }
+      try {
+        if (dependencies.readClipboardChangeCount) {
+          const count = await dependencies.readClipboardChangeCount();
+          if (count !== null) {
+            if (lastChangeCount !== null && count === lastChangeCount) return;
+            lastChangeCount = count;
+          }
+        }
+        const concealed = dependencies.isClipboardConcealed?.();
+        if (concealed instanceof Promise ? await concealed : concealed) return;
+        const text = await dependencies.readClipboardText();
+        ingest(text);
+      } catch { /* swallow */ }
       finally {
         inFlight = null;
         if (immediatePollAfterInFlight && !stopped) {

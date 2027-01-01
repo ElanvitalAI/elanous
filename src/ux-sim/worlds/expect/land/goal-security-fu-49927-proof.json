@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-SECURITY-FU-49927-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Synthetic mirror replay checks expiry, refresh-token refusal and account-only observation"
+    }
+  }
+}

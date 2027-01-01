@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "worker/KEPT-COPIES-REALLY-GO": {
+      "expect": "green",
+      "reason": "The copy of a failed body goes when its time is over, and its work stays.",
+      "greenSince": "2026-12-29 KEPT-COPIES-REALLY-GO"
+    }
+  }
+}

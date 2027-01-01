@@ -52,10 +52,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // the deployed fonts and the licence rather than the source tree.
     assert.equal(status, 0, `U1: shipped app build failed: ${stdout}\n${stderr}`);
     assert.ok(existsSync(join(out, 'index.html')), 'U1: shipped build did not export the app');
-    const geist = fontFiles.filter(name => /^geist-.*\.woff2$/.test(basename(name)));
-    assert.ok(geist.some(name => readFileSync(join(media, name)).subarray(0, 4).toString() === 'wOF2'), 'U1: deployed Geist font missing or invalid');
+    const face = fontFiles.filter(name => /^PretendardVariable.*\.woff2$/.test(basename(name)));
+    assert.ok(face.some(name => readFileSync(join(media, name)).subarray(0, 4).toString() === 'wOF2'), 'U1: deployed Pretendard font missing or invalid');
     const licenceText = readFileSync(licence, 'utf8');
-    assert.ok(licenceText.includes('SIL Open Font License, Version 1.1') && licenceText.includes('The Geist Project Authors'), 'U1: deployed Geist licence missing');
+    assert.ok(licenceText.includes('SIL Open Font License, Version 1.1') && licenceText.includes('Kil Hyung-jin'), 'U1: deployed Pretendard licence missing');
     ctx.recorder.event('pwa-font-local.build', { status, fonts: fontFiles.length, exported: true, licence: true });
     // E1 requires two actual hosts. A second local copy is not a second server.
     return { ok: true };

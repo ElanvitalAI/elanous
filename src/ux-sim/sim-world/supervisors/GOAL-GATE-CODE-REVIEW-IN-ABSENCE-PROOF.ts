@@ -14,6 +14,7 @@
 //            old path → review-required · the review-hold fingerprint flips with the gate need (a cached decision is not reused).
 // 세 얼굴: 관측 = admission why «land gate code …» (decision cls review-required) · 판단 근거 = land-review-hold.yaml gate_code_paths ·
 //          수복과 인계 = review-required → the review loop reviews the head once. No shadow mode.
+import { SCENE_ABSENCE_WINDOW } from '../scene-absence-window.js';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -46,7 +47,7 @@ function renameFiles(): string[] {
 }
 
 export function gateCodeCase() {
-  const policy = loadReviewHoldPolicy(LAND_REVIEW_HOLD_POLICY_FILE);
+  const policy = { ...loadReviewHoldPolicy(LAND_REVIEW_HOLD_POLICY_FILE), absenceDelegation: SCENE_ABSENCE_WINDOW };
   const now = Date.parse(policy.absenceDelegation!.grantedAt) + 3_600_000;
   const show = (a: ReturnType<typeof reviewAdmission>) => (a.admit ? `admit:${a.via}` : a.cls);
   const guard = reviewAdmission(facts(['src/land-guard/stale-base-revert.ts', 'src/land-guard/stale-base-revert.test.ts'], [], now), policy);

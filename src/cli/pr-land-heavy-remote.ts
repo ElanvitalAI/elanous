@@ -10,6 +10,7 @@ import { decideWarmReuse, type WarmReuseEvidenceByConsumer, type WarmReuseSwitch
 import { buildLandWarmEvidence, type LandShadowSampleWindow } from './pr-land-pod-shadow-job.js';
 import { readWarmReuseEvidence, warmReuseEvidencePath, type WarmReuseEvidenceRow } from '../task-orchestrator/surfaces/warm-reuse-evidence.js';
 import { gatePlacement } from '../kit/gate-desk/placement.js';
+import { recordHostDispatch } from '../kit/resource-facts/host-spread.js';
 import { ledgerRemoteHosts } from '../self-implement/gate-remote.js';
 
 const SHA = /^[0-9a-f]{40}$/i;
@@ -85,6 +86,8 @@ export interface HeavyRemoteDeps {
   /** Test seam — same cadence as self gate (`dispatchHeavyCheck`): sleep at most 15s while a host stays busy. */
   sleep?: (ms: number) => void;
   observe?: (event: string, data: Record<string, unknown>) => void;
+  /** Persist each actual host attempt before starting the remote operation. */
+  recordSelection?: (host: string) => boolean;
   /** WARM-REUSE-LAND-CONSUMER-WIRE — land warm 재사용 config seam(기본은 `getUserConfig().pod?.warmReuse`). */
   warmReuseConfig?: () => WarmReuseSwitchConfig | undefined;
   /** WARM-REUSE-LAND-CONSUMER-WIRE — land shadow Job 결과 창 seam(기본 없음 = 증거 없음 = off). */
@@ -338,6 +341,9 @@ export function ensurePrLandHeavyRemote(input: HeavyRemoteInput, deps: HeavyRemo
     const hosts = gatePlacement(now())({ kind: 'heavy-remote', purpose: 'full-gate', candidates: fallback.map(host => ({ host })) });
     for (const host of hosts) {
       if (oomHosts.has(host)) continue;
+      if (!(deps.recordSelection ?? (selected => recordHostDispatch(selected, 'full-gate')))(host)) {
+        return { ok: false, source: 'unmeasured', reason: 'host selection could not be recorded', attemptedHost: host, elapsedMs: Math.max(0, now() - started), evidencePath: path };
+      }
       selectedHost = host;
       try {
         outcome = (deps.runRemote ?? runOnRemote)({

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-48769-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "PR #48769 merged with origin/main: settling refused train rows preserves concurrent pushes while keeping handoff drain and reboard boundaries."
+    }
+  }
+}

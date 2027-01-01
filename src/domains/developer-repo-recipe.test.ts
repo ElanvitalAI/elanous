@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { runDeveloperRepoRecipe } from './developer-repo-recipe.js';
+import { findConnectedRecipeForCheckout, runDeveloperRepoRecipe } from './developer-repo-recipe.js';
 
 const tempRoots: string[] = [];
 afterEach(() => {
@@ -32,6 +32,22 @@ function writeBunRepo(repoDir: string, passing = true): void {
 }
 
 describe('developer-repo-recipe', () => {
+  test('resolves the train checkout to exactly one connected recipe without creating state', () => {
+    const { stateRoot, repoDir } = makeWorkspace();
+    expect(findConnectedRecipeForCheckout(stateRoot, repoDir)).toBeNull();
+    expect(existsSync(join(stateRoot, 'developer'))).toBe(false);
+    writeBunRepo(repoDir);
+    runDeveloperRepoRecipe(stateRoot, { action: 'connect', repoId: 'connected', repoPath: repoDir, recipePath: 'custom/recipe.yaml' });
+    const alias = join(stateRoot, '..', 'alias');
+    symlinkSync(repoDir, alias);
+    expect(findConnectedRecipeForCheckout(stateRoot, alias)).toEqual({ repoId: 'connected', recipePath: 'custom/recipe.yaml' });
+    const other = join(stateRoot, '..', 'other');
+    mkdirSync(other);
+    expect(findConnectedRecipeForCheckout(stateRoot, other)).toBeNull();
+    runDeveloperRepoRecipe(stateRoot, { action: 'connect', repoId: 'duplicate', repoPath: repoDir });
+    expect(() => findConnectedRecipeForCheckout(stateRoot, repoDir)).toThrow('Multiple recipe connections');
+  });
+
   test('repeated connect and approve are idempotent and survive concurrent two-process calls', async () => {
     const { stateRoot, repoDir } = makeWorkspace();
     writeBunRepo(repoDir, true);

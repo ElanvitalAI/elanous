@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-50760A7A-12949-1-REST-C1": {
+      "expect": "green",
+      "reason": "Lost test refusal retains its identifying details on the heading.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

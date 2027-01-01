@@ -105,6 +105,9 @@ export function createAppDeploymentApprovalProvider(options: {
       if (response.status === 403 || response.status === 410) { await response.body?.cancel(); refuse(); }
       if (response.status !== 202 && response.status !== 200) { await response.body?.cancel(); refuse(); }
       const row = await read(response, deadline);
+      // A response may arrive after either deadline even if polling began in time.
+      checked(binding);
+      if (deadline.aborted || Date.parse(pending.pendingExpiresAt) <= now()) refuse();
       if (response.status === 202) {
         if (row.status !== 'pending' || row.pendingExpiresAt !== pending.pendingExpiresAt) refuse();
         return { status: 'pending' };

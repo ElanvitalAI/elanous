@@ -2,7 +2,8 @@
 // Exercise the actual remote entry point twice (duplicate cut) and the actual release CLI.
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { writePs1File } from '../../../platform/win-ps1-write.js';
 import { join } from 'node:path';
 import { prepareRelease, type Runner } from '../../../cli/release-cli.js';
 import { simWorldScenarios as remoteScenarios } from '../ops/prepare-remote-keep-fail-log.js';
@@ -15,6 +16,7 @@ const run: SimWorldScenario['run'] = async ctx => {
   const repoRoot = join(root, 'repo');
   const out = join(root, 'out');
   mkdirSync(join(repoRoot, 'node_modules'), { recursive: true });
+  // ps1-encoding: not-ps1 writes package.json
   writeFileSync(join(repoRoot, 'package.json'), JSON.stringify({ version: '0.1.1' }));
   for (const args of [['init', '-q'], ['config', 'user.name', 'Fixture'], ['config', 'user.email', 'fixture@example.invalid'], ['add', 'package.json'], ['commit', '-qm', 'fixture']]) {
     const r = spawnSync('git', args, { cwd: repoRoot, encoding: 'utf8' });
@@ -31,18 +33,24 @@ const run: SimWorldScenario['run'] = async ctx => {
       const dir = String(args[args.indexOf('--out') + 1]);
       mkdirSync(join(dir, 'scripts'), { recursive: true });
       mkdirSync(join(dir, 'apps', 'pwa'), { recursive: true });
+      // ps1-encoding: not-ps1 writes uninstall.sh
       writeFileSync(join(dir, 'scripts', 'uninstall.sh'), '#!/bin/bash\n');
     } else if (command === 'bun' && args[0] === 'bin/elanous.mjs') {
       mkdirSync(join(cwd, 'apps', 'pwa', 'out'), { recursive: true });
+      // ps1-encoding: not-ps1 writes index.html
       writeFileSync(join(cwd, 'apps', 'pwa', 'out', 'index.html'), '<html></html>');
     } else if (command === 'bun' && String(args[0]).endsWith('scripts/release-build.ts')) {
       const dir = String(args[args.indexOf('--out') + 1]);
       mkdirSync(dir, { recursive: true });
       const files = ['elanous.tgz', 'install.sh', 'install.ps1'].map(name => {
         const body = `fixture ${name}`;
-        writeFileSync(join(dir, name), body);
-        return { name, sha256: createHash('sha256').update(body).digest('hex'), bytes: body.length };
+        if (name.endsWith('.ps1')) writePs1File(join(dir, name), body);
+        // ps1-encoding: not-ps1 other artifacts are a shell script and tarball
+        else writeFileSync(join(dir, name), body);
+        const bytes = readFileSync(join(dir, name));
+        return { name, sha256: createHash('sha256').update(bytes).digest('hex'), bytes: bytes.length };
       });
+      // ps1-encoding: not-ps1 fixture SHA256SUMS text
       writeFileSync(join(dir, 'SHA256SUMS'), files.map(file => `${file.sha256}  ${file.name}`).join('\n') + '\n');
       return { status: 0, stdout: JSON.stringify({ files }), stderr: '' };
     } else if (command === 'bash' && args[0] === '-s') {

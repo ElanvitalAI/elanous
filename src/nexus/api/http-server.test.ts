@@ -1,4 +1,6 @@
 import { setDefaultTimeout, describe, expect, test, beforeEach, afterEach } from 'bun:test';
+import * as hostFacts from '../../kit/resource-facts/facts.js';
+import { writeHost } from '../../resource-ledger/host-registry.js';
 import { spawnSync } from 'node:child_process';
 import { debug } from '../../debug/log.js';
 import type { FeedbackEnvelope } from '../../feedback/envelope.js';
@@ -30,6 +32,34 @@ import { createDevProxyRuntimeRef } from './admin-dev-proxy.js';
 import { createFakeCred } from '../../ux-sim/fake-cred.js';
 import { getTestStateRoot, setTestStateRoot } from '../paths.js';
 import { writeCredentialSlotBatchValue } from '../config/secrets/registry.js';
+import { createLiveEyes, type LiveEyesPolicy, type Watch } from '../../live-eyes/session.js';
+import { trialDoor } from '../../notices/trial-door.js';
+import { createSession, appendMessage } from '../../session/index.js';
+import { beginRunningTurn } from '../../acp/running-turns.js';
+
+test('two clients read the same active turn snapshot and see it clear', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'turn-snapshot-http-'));
+  setElanousConfigDir(dir);
+  let end: (() => void) | undefined;
+  try {
+    const { id } = createSession({ source: 'pwa', origin: 'pwa' });
+    appendMessage(id, { role: 'user', content: 'Hello', ts: new Date().toISOString() });
+    const opts = { ...serverFixture(), metaApi: { bearerToken: 'auth', noAuth: false } } as never;
+    const read = async () => {
+      const response = await routeRequest(new Request('http://localhost/v1/sessions/store', { headers: { authorization: 'Bearer auth' } }), opts, {} as never, null, createDevProxyRuntimeRef());
+      expect(response?.status).toBe(200);
+      const body = await response!.json() as { sessions: Array<{ id: string; turn: string | null }> };
+      const row = body.sessions.find((session) => session.id === id);
+      expect(row).toBeDefined();
+      return row!.turn;
+    };
+    expect(await Promise.all([read(), read()])).toEqual([null, null]);
+    end = beginRunningTurn(id);
+    expect(await Promise.all([read(), read()])).toEqual(['running', 'running']);
+    end(); end = undefined;
+    expect(await Promise.all([read(), read()])).toEqual([null, null]);
+  } finally { end?.(); resetElanousConfigDir(); rmSync(dir, { recursive: true, force: true }); }
+});
 
 // Real Bun/CLI subprocesses can exceed Bun's 5 s test default under gate-pod load (spawn limit plus headroom).
 setDefaultTimeout(60_000);
@@ -52,6 +82,145 @@ function serverFixture() {
   state.bus = eventBus;
   return { state, eventBus, registry: new TabRegistry(state) };
 }
+
+function liveEyesFixture() {
+  let clock = 0;
+  let tick: (() => void) | undefined;
+  let closeCount = 0;
+  let sent: Array<Record<string, unknown>> = [];
+  const policy: LiveEyesPolicy = {
+    model: 'test-live-eyes', voice: { ko: 'alloy', other: 'alloy' }, sessions_url: 'https://service.test/sessions', watch_url: 'wss://service.test/{id}',
+    keys: ['LIVE_EYES_TEST_KEY'], usd_per_minute: { voice: 0, seeing: 0, standby: 0 }, day_limit_usd: 10, frame_every_ms: 1000,
+    quiet_end_s: 12, page_gone_s: 10, watch_must_open_s: 10, note_every_s: 15,
+  };
+  const watch: Watch = { send: (event) => { sent.push(event); }, close: () => { closeCount += 1; } };
+  const root = mkdtempSync(join(tmpdir(), 'live-eyes-http-'));
+  const eyes = createLiveEyes({
+    root, policy, now: () => clock,
+    keyOf: async () => 'test-key',
+    post: async () => new Response(JSON.stringify({ session: { id: 'service-1' }, transport: { sdp: 'v=0 answer' } }), { status: 200 }),
+    attach: (_url, _key, events) => { events.open(); return watch; },
+    everySecond: (run) => { tick = run; return () => { tick = undefined; }; },
+  });
+  return { eyes, policy, set(seconds: number) { clock = seconds * 1000; }, run() { tick?.(); }, sent: () => sent, closed: () => closeCount };
+}
+
+test('owner reads answered notice history through the shipped HTTP route', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'notice-history-http-'));
+  setElanousConfigDir(dir);
+  const trial = trialDoor(dir, { start: Date.now() });
+  try {
+    trial.door.happened({ key: 'approval:one', kind: 'approval', place: 'chat:one', url: '/app/chat/', name: 'Review', answer: () => {} });
+    const opts = { ...serverFixture(), metaApi: { bearerToken: 'auth', noAuth: false } } as never;
+    const request = (path: string, init: RequestInit = {}) => routeRequest(new Request(`http://127.0.0.1${path}`, { ...init, headers: { authorization: 'Bearer auth' } }), opts, {} as never, null, createDevProxyRuntimeRef());
+    expect((await request('/v1/notices/answer', { method: 'POST', body: JSON.stringify({ key: 'approval:one', yes: true }) }))?.status).toBe(200);
+    const response = await request('/v1/notices/answers');
+    expect(response?.status).toBe(200);
+    expect((await response!.json() as { answers: unknown[] }).answers).toMatchObject([{ title: 'Review', answer: 'yes', outcome: null }]);
+  } finally { trial.close(); resetElanousConfigDir(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('live eyes closes quiet, page-gone and daemon sessions without extending speech from agent work', async () => {
+  const quiet = liveEyesFixture();
+  const started = await quiet.eyes.start('v=0 offer', false);
+  expect(started.ok).toBe(true);
+  if (!started.ok) return;
+  quiet.eyes.working(started.id);
+  quiet.set(11); const quietPrompt = quiet.eyes.beat(started.id); quiet.run();
+  expect(quietPrompt).toMatchObject({ on: true, ask: true });
+  quiet.set(12); quiet.run();
+  expect(quiet.eyes.beat(started.id)).toMatchObject({ on: false, why: 'quiet' });
+  expect(quiet.sent()).toContainEqual({ type: 'session.close' });
+
+  const gone = liveEyesFixture();
+  const goneStart = await gone.eyes.start('v=0 offer', false);
+  expect(goneStart.ok).toBe(true);
+  if (!goneStart.ok) return;
+  gone.set(10); gone.run();
+  expect(gone.eyes.beat(goneStart.id)).toMatchObject({ on: false, why: 'page-gone' });
+
+  const restarted = liveEyesFixture();
+  const restartStart = await restarted.eyes.start('v=0 offer', false);
+  expect(restartStart.ok).toBe(true);
+  if (!restartStart.ok) return;
+  restarted.eyes.shutdown();
+  restarted.eyes.shutdown();
+  expect(restarted.eyes.beat(restartStart.id)).toMatchObject({ on: false, why: 'daemon-stopped' });
+  expect(restarted.closed()).toBe(1);
+});
+
+test('live eyes asks a mouse-only reader once before quiet end', async () => {
+  const fixture = liveEyesFixture();
+  const started = await fixture.eyes.start('v=0 offer', false);
+  expect(started.ok).toBe(true);
+  if (!started.ok) return;
+  fixture.set(2); const firstPrompt = fixture.eyes.beat(started.id); fixture.run();
+  expect(firstPrompt).toMatchObject({ on: true, ask: true });
+  fixture.set(3); fixture.eyes.beat(started.id); fixture.run();
+  expect(fixture.eyes.beat(started.id)).toMatchObject({ on: true });
+  expect(fixture.eyes.beat(started.id)).not.toHaveProperty('ask');
+});
+
+test('live eyes corner session stops at two-minute boundary, evening spending limit, and enforces button ownership', async () => {
+  const timed = liveEyesFixture();
+  const started = await timed.eyes.startCorner('v=0 offer', false, { holder: 'guest-a' });
+  expect(started.ok).toBe(true);
+  if (!started.ok) return;
+  for (const second of [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 119]) {
+    timed.set(second);
+    expect(timed.eyes.speak(started.id, 'guest-a')).toEqual({ accepted: true, holder: 'guest-a' });
+    expect(timed.eyes.cornerBeat(started.id)).toMatchObject({ on: true, listening: true, answering: true, holder: 'guest-a' });
+    timed.run();
+  }
+  timed.set(120);
+  timed.run();
+  expect(timed.eyes.cornerBeat(started.id)).toMatchObject({ on: false, why: 'time-limit', listening: false, answering: false, holder: null });
+  expect(timed.eyes.speak(started.id, 'guest-a')).toEqual({ accepted: false, reason: 'ended' });
+  expect(timed.sent()).toContainEqual({ type: 'session.close' });
+
+  let clock = 0;
+  let tick: (() => void) | undefined;
+  const budgetRoot = mkdtempSync(join(tmpdir(), 'live-eyes-budget-'));
+  const budgetEyes = createLiveEyes({
+    root: budgetRoot,
+    policy: { ...timed.policy, usd_per_minute: { voice: 0.05, seeing: 0.02, standby: 0 }, quiet_end_s: 90 },
+    now: () => clock,
+    keyOf: async () => 'test-key',
+    post: async () => new Response(JSON.stringify({ session: { id: 'service-budget' }, transport: { sdp: 'v=0 answer' } }), { status: 200 }),
+    attach: (_url, _key, events) => { events.open(); return { send: () => {}, close: () => {} }; },
+    everySecond: (run) => { tick = run; return () => { tick = undefined; }; },
+  });
+  const budgetStart = await budgetEyes.startCorner('v=0 offer', false, { holder: 'guest-a', eveningLimitUsd: 0.07 });
+  expect(budgetStart.ok).toBe(true);
+  if (!budgetStart.ok) return;
+  for (const second of [9, 18, 27, 36, 45, 54, 58]) {
+    clock = second * 1000;
+    budgetEyes.cornerBeat(budgetStart.id);
+    tick?.();
+  }
+  expect(budgetEyes.cornerBeat(budgetStart.id)).toMatchObject({ on: true, listening: true, answering: true });
+  clock = 59_000;
+  tick?.();
+  expect(budgetEyes.cornerBeat(budgetStart.id)).toMatchObject({ on: false, why: 'day-limit', listening: false, answering: false, holder: null });
+  expect(budgetEyes.speak(budgetStart.id, 'guest-a')).toEqual({ accepted: false, reason: 'ended' });
+  expect(await budgetEyes.startCorner('v=0 offer', false, { eveningLimitUsd: 0.07 })).toEqual({ ok: false, why: 'day-limit' });
+
+  const owned = liveEyesFixture();
+  const ownedStart = await owned.eyes.startCorner('v=0 offer', false);
+  expect(ownedStart.ok).toBe(true);
+  if (!ownedStart.ok) return;
+  expect(owned.eyes.speak(ownedStart.id, 'guest-a')).toEqual({ accepted: false, reason: 'no-holder' });
+  expect(owned.eyes.cornerBeat(ownedStart.id)).toMatchObject({ on: true, listening: false, answering: false, holder: null });
+  expect(owned.eyes.holdButton(ownedStart.id, 'guest-a')).toBe(true);
+  expect(owned.eyes.holdButton(ownedStart.id, 'guest-b')).toBe(false);
+  expect(owned.eyes.speak(ownedStart.id, 'guest-b')).toEqual({ accepted: false, reason: 'not-holder' });
+  expect(owned.eyes.speak(ownedStart.id, 'guest-a')).toEqual({ accepted: true, holder: 'guest-a' });
+  expect(owned.eyes.releaseButton(ownedStart.id, 'guest-b')).toBe(false);
+  expect(owned.eyes.releaseButton(ownedStart.id, 'guest-a')).toBe(true);
+  expect(owned.eyes.holdButton(ownedStart.id, 'guest-b')).toBe(true);
+  expect(owned.eyes.speak(ownedStart.id, 'guest-a')).toEqual({ accepted: false, reason: 'not-holder' });
+  expect(owned.eyes.speak(ownedStart.id, 'guest-b')).toEqual({ accepted: true, holder: 'guest-b' });
+});
 
 test('Nexus credential slots route forwards the observed fake grant health to the owner', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'credential-health-http-'));
@@ -1005,6 +1174,7 @@ test('GET /v1/apps returns the apps page contract using mounted manifests and ad
       receipts: [{ id: 'sim-receipt-1', appId: slug, runId: 'sim-run-1', createdAt: '2026-11-08T12:00:00.000Z', outcome: 'passed', summary: '완료' }] }
       : { status: 'not-created', events: [], receipts: [] },
     appPreviewUserSlug: '1234567890abcdef1234',
+    appRuntimeLocation: () => 'studio-node',
   });
   try {
     const denied = await fetch(`${server.url}/v1/apps`, { headers: { 'sec-fetch-site': 'cross-site' } });
@@ -1013,7 +1183,7 @@ test('GET /v1/apps returns the apps page contract using mounted manifests and ad
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ apps: [
       {
-        slug: 'voice-note', name: 'Voice Note', description: 'Capture notes',
+        slug: 'voice-note', runtimeLocation: 'studio-node', name: 'Voice Note', description: 'Capture notes',
         lifecycle,
         backup: { databaseId: 'app:voice-note', state: 'healthy', keyRef: 'NEXUS_BACKUP_KEY' },
         simulation: { status: 'passed', runId: 'sim-run-1', receipt: 'sim-receipt-1',
@@ -1024,7 +1194,7 @@ test('GET /v1/apps returns the apps page contract using mounted manifests and ad
         production: { status: 'not-created', href: new URL(server.url).origin },
       },
       {
-        slug: 'a'.repeat(21), name: 'Long Name', description: '',
+        slug: 'a'.repeat(21), runtimeLocation: 'studio-node', name: 'Long Name', description: '',
         lifecycle: null,
         backup: null,
         simulation: { status: 'not-created', events: [], receipts: [] },
@@ -1093,6 +1263,45 @@ test('GET /v1/apps keeps live apps available when simulation storage is unavaila
     expect(body.apps[0]?.lifecycle).toEqual(lifecycle);
     expect(body.apps[0]?.simulation).toMatchObject({ status: 'unavailable', events: [], receipts: [] });
   } finally { server.stop(); }
+});
+
+test('post-cutover host registry HTTP reflects a removed role immediately', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'host-cutover-'));
+  const ledger = join(root, 'ledger.jsonl');
+  const policy = join(root, 'policy.json');
+  const oldLedger = process.env.RESOURCE_FACTS_LEDGER;
+  const oldPolicy = process.env.RESOURCE_FACTS_POLICY;
+  const rf = hostFacts;
+  try {
+    process.env.RESOURCE_FACTS_LEDGER = ledger;
+    process.env.RESOURCE_FACTS_POLICY = policy;
+    writeFileSync(join(root, 'config.json'), JSON.stringify({ operator: { enabled: true } }));
+    setElanousConfigDir(root);
+    resetUserConfig();
+    writeFileSync(ledger, '');
+    writeFileSync(policy, JSON.stringify({ hosts: { 'role-box': { roles: ['test'] } } }));
+    rf.resetResourceFactsCache();
+    expect(writeHost({ op: 'add', host: 'role-box', by: 'GUARDIAN', reason: 'test', roles: ['hand'], addTags: ['role:hand'] }, { ledgerPath: ledger }).result).toBe('applied');
+    const get = () => routeRequest(new Request('http://127.0.0.1/v1/ops/world/hosts?all=1', { headers: { authorization: 'Bearer auth' } }),
+      { ...serverFixture(), metaApi: { bearerToken: 'auth', noAuth: false } } as never, {} as never, null, createDevProxyRuntimeRef());
+    const before = await get();
+    expect(before?.status).toBe(200);
+    const beforeBody = await before!.json() as { hosts: Array<{ host: string; tags: string[] }> };
+    expect(beforeBody.hosts.find(h => h.host === 'role-box')?.tags).toContain('role:hand');
+    expect(writeHost({ op: 'tag', host: 'role-box', by: 'GUARDIAN', reason: 'test removal', removeTags: ['role:hand'] }, { ledgerPath: ledger }).result).toBe('applied');
+    const after = await get();
+    expect(after?.status).toBe(200);
+    const body = await after!.json() as { hosts: Array<{ host: string; tags: string[] }> };
+    expect(body.hosts.find(h => h.host === 'role-box')?.tags).not.toContain('role:hand');
+    expect(body.hosts.find(h => h.host === 'role-box')?.tags).not.toContain('role:test');
+  } finally {
+    if (oldLedger === undefined) delete process.env.RESOURCE_FACTS_LEDGER; else process.env.RESOURCE_FACTS_LEDGER = oldLedger;
+    if (oldPolicy === undefined) delete process.env.RESOURCE_FACTS_POLICY; else process.env.RESOURCE_FACTS_POLICY = oldPolicy;
+    rf.resetResourceFactsCache();
+    resetElanousConfigDir();
+    resetUserConfig();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('GET /v1/apps fails closed when the durable lifecycle reader is unavailable', async () => {

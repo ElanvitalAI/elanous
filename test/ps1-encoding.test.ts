@@ -2,11 +2,11 @@ import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import ts from 'typescript';
 import { tmpdir } from 'node:os';
 import { applyDoctorFixes } from '../src/cli/doctor-fix.js';
 import { writeAdminScript } from '../src/cli/doctor-onboarding.js';
 import { isPs1EncodingSafe, writePs1File } from '../src/platform/win-ps1-write.js';
+import { findUnguardedPs1Writers, PS1_SCAN_ROOTS, unguardedLines } from './lib/ps1-encoding-scan.js';
 
 const root = join(import.meta.dir, '..');
 function gitFiles(...args: string[]) {
@@ -21,41 +21,6 @@ test('tracked non-ASCII PowerShell scripts carry a UTF-8 BOM', () => {
     return !isPs1EncodingSafe(bytes);
   })).toEqual([]);
 });
-
-// Paths may travel through aliases. Review every raw call in a file mentioning .ps1.
-function unguardedLines(source: string, file = 'input.ts'): number[] {
-  if (!/\.ps1/i.test(source) || !/\b(?:writeFileSync|appendFileSync|writeFile|Bun)\b/.test(source)) return [];
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
-  const lineAt = (pos: number) => tree.getLineAndCharacterOfPosition(pos).line + 1;
-  const allowed = new Set<number>();
-  const writes: number[] = [];
-
-  function visit(node: ts.Node): void {
-    if (ts.isCallExpression(node)) {
-      const callee = node.expression;
-      const name = ts.isPropertyAccessExpression(callee) ? callee.name.text
-        : ts.isIdentifier(callee) ? callee.text : '';
-      if (['writeFileSync', 'appendFileSync', 'writeFile'].includes(name)
-        || (name === 'write' && ts.isPropertyAccessExpression(callee) && callee.expression.getText(tree) === 'Bun')) {
-        writes.push(lineAt(callee.getStart(tree)));
-      }
-    }
-    // Inspect token trivia so a string containing the annotation cannot authorize a write.
-    if (ts.isToken(node)) {
-      const leading = ts.getLeadingCommentRanges(source, node.pos) ?? [];
-      const trailing = ts.getTrailingCommentRanges(source, node.pos) ?? [];
-      for (const range of [...leading, ...trailing]) {
-        if (/^\/\/ ps1-encoding: not-ps1\s+\S/.test(source.slice(range.pos, range.end))) {
-          allowed.add(lineAt(range.pos));
-        }
-      }
-    } else {
-      node.getChildren(tree).forEach(visit);
-    }
-  }
-  visit(tree);
-  return writes.filter(line => !allowed.has(line) && !allowed.has(line - 1));
-}
 
 function unguardedPs1Write(source: string): boolean {
   return unguardedLines(source).length > 0;
@@ -91,10 +56,28 @@ test('allow documented raw writes alongside a script', () => {
 
 test('runtime .ps1 writes go through writePs1File', () => {
   expect(unguardedPs1Write("fs.promises.writeFile('a.ps1', data)")).toBe(true);
-  const files = gitFiles('grep', '-ilz', '-F', '.ps1', '--', 'src', 'apps', 'scripts');
-  const unexpected = files.filter(file => /\.[cm]?[jt]sx?$/.test(file) && !file.includes('.test.'))
-    .flatMap(file => unguardedLines(readFileSync(join(root, file), 'utf8'), file).map(line => `${file}:${line}`));
-  expect(unexpected).toEqual([]);
+  const files = gitFiles('grep', '-ilz', '-F', '.ps1', '--', ...PS1_SCAN_ROOTS);
+  expect(findUnguardedPs1Writers(files, file => readFileSync(join(root, file), 'utf8'))).toEqual([]);
+});
+
+test('encoding scanner names unguarded writers in target dirs and ignores scenes and tests', () => {
+  const bypass = "writeFileSync('out.ps1', data);";
+  const samples: Record<string, string> = {
+    'src/new-writer.ts': bypass,
+    'apps/desktop/src/new-writer.ts': bypass,
+    'apps/desktop/scripts/new-writer.ts': bypass,
+    'scripts/new-writer.ts': bypass,
+    'src/ux-sim/sim-world/supervisors/SAMPLE-SCENE.ts': bypass,
+    'src/new-writer.scene.ts': bypass,
+    'src/new-writer.test.ts': bypass,
+    'apps/desktop/src/new-writer.sim.test.ts': bypass,
+  };
+  expect(findUnguardedPs1Writers(Object.keys(samples), file => samples[file]!)).toEqual([
+    'src/new-writer.ts:1',
+    'apps/desktop/src/new-writer.ts:1',
+    'apps/desktop/scripts/new-writer.ts:1',
+    'scripts/new-writer.ts:1',
+  ]);
 });
 
 test('elevated script preserves Korean paths, CRLF and one BOM', () => {

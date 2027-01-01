@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/CHATS-RUNNING-MARK-FROM-SERVER-REST-OPEN-C1-SERVER-AUTHORITY": {
+      "expect": "green",
+      "greenSince": "CHATS-RUNNING-MARK-FROM-SERVER-REST-OPEN-1",
+      "reason": "Two clients read active and ended turn snapshots through the Nexus HTTP route."
+    }
+  }
+}

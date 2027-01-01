@@ -60,7 +60,7 @@ checks:
   base: { probe: probeHostBase, pass: 'All required host-readiness.yaml checks', fail: 'readiness not-ready', owner: GUARDIAN, fix: 'Repair failed IDs and resweep' }
   work_tree: { probe: probeWorkTree, pass: 'Non-bare Git checkout', fail: 'checkout is not a work tree', owner: GUARDIAN, fix: 'Restore the source worktree' }
   git_identity: { probe: probeGitIdentity, pass: 'Both user.name and user.email set, no stray setting in the shared config', fail: 'git identity missing or shared git config polluted (value names the key) — commits fail', owner: GUARDIAN, fix: 'Configure both in the checkout, or remove the named key from the shared config' }
-  eln_version: { probe: probeElnVersion, pass: 'HQ major.minor and patch lag ≤ max_patch_lag', fail: 'installed elanous behind the HQ', owner: GUARDIAN, fix: 'Update the installed CLI' }
+  eln_version: { probe: probeElnVersion, pass: 'HQ version line (a declared jump of the line is one step) and lag ≤ max_patch_lag', fail: 'installed elanous behind the HQ', owner: GUARDIAN, fix: 'Update the installed CLI' }
   gate_runtime: { probe: probeGateRuntime, pass: 'All official gate_runtime.files present', fail: 'OFFICIAL_GUARD_MISSING — the pregate runtime binding refuses this host', owner: GUARDIAN, fix: 'Restore Bun and guard files' }
   gh_auth: { probe: probeGhAuth, pass: 'gh auth status exits 0', fail: 'gh not authenticated', owner: Account owner, fix: 'Renew GitHub login' }
   hq_harvest: { probe: probeHqHarvest, pass: 'HQ can fetch a branch from the fleet checkout', fail: 'No readable checkout or pack server', owner: HEAL, fix: 'Restore the fleet checkout' }
@@ -142,11 +142,13 @@ kinds:
   fleet-worker:  # 함대 일꾼(fleet-conductor placement purpose ta-launch) — work tree 안에서 커밋하고 HQ 가 전송한다(일꾼은 push 안 함 ·
                  # 두뇌 문은 발사 때 missionAvailable 가 고른다 — brain-account kind 가 켜지면 그 결과를 여기서 읽는다)
     enforced: true
-    requires: [base, work_tree, git_identity, impl_role, worker_identity]
+    requires: [base, work_tree, git_identity, impl_role, worker_identity, pty_spawn]
     lanes: [ta-launch]
   hand-tab:      # 손 탭(hand-spawn · hand-placement) — 새 판 설치본에서만
     enforced: true
-    requires: [base, work_tree, git_identity, eln_version]
+    # pty_spawn: a tab is a terminal. On our own machines a failed terminal check closes the lanes that name it, not the machine:
+    # 12-31 13:11 msb1 and minih took nothing for an hour, reviews included, because one helper file could not be executed.
+    requires: [base, work_tree, git_identity, eln_version, pty_spawn]
     lanes: [hand-placement, spot-hand]  # The relay supplies the brain, the HQ wrapper handles publishing.
   local-mac-gate: { enforced: true, requires: [base, gate_role, gate_mirror, pty_spawn], lanes: [pregate, full-gate] }
   # These remote gate paths push a commit to the host mirror before running.
@@ -212,7 +214,7 @@ capability_age_s:
 # SPOT-SINGLE-VOLUME-DATA-DISK: data_disk gates again with the single-volume measurement. repo_fresh and the B-FLEET
 # lag bound stay off until READINESS-REPO-FRESH-HQ-TIP lands (12-22 hotfix: an unknown lag excluded every spot).
 bundles:
-  B-FLEET: { requires: [base, work_tree, git_identity, worker_identity, relay_status, data_disk], alternative: [base, work_tree, git_identity, worker_identity, brain_login, data_disk], roles: [hand], pending: [repo_fresh] }
+  B-FLEET: { requires: [base, work_tree, git_identity, worker_identity, relay_status, pty_spawn, data_disk], alternative: [base, work_tree, git_identity, worker_identity, brain_login, pty_spawn, data_disk], roles: [hand], pending: [repo_fresh] }
   B-PREGATE: { requires: [base, gate_runtime, gate_mirror, pty_spawn, data_disk], roles: [gate], pending: [build_smoke] }
   B-SHARD: { requires: [base, gate_mirror, pty_spawn, data_disk], roles: [test, test-shard], pending: [userns] }
   B-PWA: { requires: [base], enforced: false, pending: [pwa_build, build_smoke] }
@@ -229,7 +231,7 @@ bundles:
   B-RELAY: { requires: [relay_status] }
   B-POD: { requires: [base, pod_capacity] }
   B-RELEASE: { requires: [base, work_tree, git_identity, eln_version], roles: [release-host, release-absorb], pending: [build_smoke] }
-  B-HAND: { requires: [base, work_tree, git_identity, eln_version], roles: [hand] }
+  B-HAND: { requires: [base, work_tree, git_identity, eln_version, pty_spawn], roles: [hand] }
   B-CHEAP-CHECK: { requires: [base, gate_mirror, pty_spawn, data_disk], roles: [hand] }
 
 # READY-BY-BODY (12-22): what one unit of each body needs to be FINISHED on a host. Spot and fixed hosts answer the same question.

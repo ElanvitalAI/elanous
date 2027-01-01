@@ -11,6 +11,9 @@
 //
 // 독자 상태 0 원칙: 작업자 행·상태·watch 원장의 유일한 진실원은 Nexus WorkerRegistryStore 다.
 
+export { continueAppJob } from './aside-app-continuation.js';
+export type { AppContinuationInput, AppContinuationResult } from './aside-app-continuation.js';
+
 import { createHash } from 'node:crypto';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import type { Dirent } from 'node:fs';

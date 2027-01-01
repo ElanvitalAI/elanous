@@ -11,12 +11,13 @@ const proof = { kind: 'test' as const, ref: 'test/scene', status: 'exists' as co
 const contract = { contract: 'goal-contract@1' as const, goal: id, sim: { device: 'supervisors', status: 'exists' as const },
   core: [{ id: 'D1', claim: 'the code works', security4: 'none' as const, proof }, { id: 'D2', claim: 'the scene works', security4: 'none' as const, proof }], edges: [], universe: [] };
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [{ id, title: 'An unfinished condition stays on its cell and becomes one next goal', async run(ctx) {
+export const simWorldScenarios: readonly SimWorldScenario[] = [{ id, title: 'An unfinished condition stays on its cell and becomes its one next step', async run(ctx) {
   let answer = '', criterion = 'the code and scene work';
   const added: string[] = [];
   const r = rig(join(ctx.universeRoot, 'conductor'), id, () => true, {
     readBatch: () => answer,
-    cellAdd: c => { if (added.includes(c.id)) return 'exists'; added.push(c.id); return 'added'; },
+    cellAdd: c => { throw new Error(`a cell of its own: ${c.id}`); },
+    pieceNote: (fits, line) => { if (!fits({ id })) return null; if (!added.includes(line)) added.push(line); return id; },
     boardList: () => [{ id, doneCriterion: criterion }],
     boardSet: (_id, _version, done) => { criterion = done; return true; },
     shipToHq: () => ({ ok: true, pr: 22, head }),
@@ -32,7 +33,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{ id, title: 'An 
   const job = takeShipTicketsFromLedger(d, harvested)[0]!;
   const built = buildShipInput(d, job); assert.ok(built.ok); assert.match(built.input.body, /part.*not all conditions/s);
   await harvestChores(d); await harvestChores(d);
-  assert.deepEqual(added, [`${id}-REST-REMAINING`]);
+  assert.deepEqual([added, readLedger(d).goals[id]!.steps?.map(s => s.pieces.map(p => p.claim))], [[`Open after ${id}, for the next body: the scene works (not-done: scene missing)`], [['the scene works']]]);
   const after = readLedger(d);
   after.pregates['22'] = { pr: 22, state: 'merged', tried: [], requeues: 0, head, at: d.now.toISOString(), cell: id, version: '0.4.12', world: 'supervisors' };
   writeFileSync(ledgerPath(d), JSON.stringify(after));

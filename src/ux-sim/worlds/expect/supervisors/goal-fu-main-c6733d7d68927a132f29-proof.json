@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-C6733D7D68927A132F29-PROOF": {
+      "expect": "green",
+      "reason": "Synthetic same-head absorption evidence lets real triage close only the absorbed PRs and retain measured inventory and prescription checks.",
+      "greenSince": "SCENE-AUTHOR-5BF0C44D32B436112C2647B3"
+    }
+  }
+}

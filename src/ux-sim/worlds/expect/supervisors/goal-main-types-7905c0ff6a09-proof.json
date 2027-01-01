@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-7905C0FF6A09-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The existing readonly recovery proof checks surgery.test.ts TypeScript diagnostics and dispatches canary recovery through watchHeal."
+    }
+  }
+}

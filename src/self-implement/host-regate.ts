@@ -609,14 +609,15 @@ export async function runHostRegate(input: HostRegateInput, deps: HostRegateDeps
       }
       // The checked checkout is shared with interference/exposure gates. Verify dependencies at the
       // typecheck boundary as well: a missing PWA link here made #27414 fail as an unmeasured host regate.
-      if ((buildPwa || typecheckTouchesPwa) && !existsSync(join(worktree, 'apps/pwa/node_modules'))) {
+      const pwaDependencyMarker = join(worktree, 'apps/pwa/node_modules/next/package.json');
+      if ((buildPwa || typecheckTouchesPwa) && !existsSync(pwaDependencyMarker)) {
         let failure: string | null = null;
         try {
           if (existsSync(join(worktree, 'apps/pwa'))) {
             provideCheckoutDependencies(worktree, input.repoRoot, 'apps/pwa', 'next', (cwd) => { run('bun', ['install', '--frozen-lockfile'], cwd); });
           } else failure = 'apps/pwa absent before typecheck';
         } catch (e) { failure = String(e); }
-        const ready = existsSync(join(worktree, 'apps/pwa/node_modules'));
+        const ready = existsSync(pwaDependencyMarker);
         if (!ready && !failure) failure = 'apps/pwa/node_modules absent after provision before typecheck';
         try { debug.log('harness.host-regate', 'pwa-dependencies-before-typecheck', { pr: input.prNumber, restored: ready, failure }); } catch { /* observation must not block regate */ }
         if (!ready) return result('unmeasured', 'dependencies', failure!);

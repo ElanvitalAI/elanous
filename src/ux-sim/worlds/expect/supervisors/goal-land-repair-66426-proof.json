@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66426-PROOF": {
+      "expect": "green",
+      "reason": "Named cloud planning preserves main's interview reasons and handles negation and outside access.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

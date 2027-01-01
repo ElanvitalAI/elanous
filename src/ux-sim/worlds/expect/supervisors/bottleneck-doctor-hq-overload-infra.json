@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BOTTLENECK-DOCTOR-HQ-OVERLOAD-INFRA": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "HQ overload and infrastructure refusals select GUARDIAN."
+    },
+    "supervisors/BOTTLENECK-DOCTOR-HQ-OVERLOAD-INFRA-REPAIR-OFF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "Disabling the policy restores the original landing diagnosis."
+    }
+  }
+}

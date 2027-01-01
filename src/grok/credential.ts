@@ -451,7 +451,12 @@ function acquireGrokRefreshFileLock(path: string, timeoutMs: number): (() => voi
       mkdirSync(lock, { mode: 0o700 });
       writeFileSync(join(lock, 'owner'), `${process.pid} ${Date.now()}`, { mode: 0o600, flag: 'wx' });
       return () => { try { rmSync(lock, { recursive: true, force: true }); } catch { /* best effort */ } };
-    } catch {
+    } catch (error) {
+      // A folder that may not be written stays so: no wait, and no renewal whose result could not be kept.
+      if (['EROFS', 'EPERM', 'EACCES'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+        observeGrokAuth('refresh-skipped-cannot-save', { code: (error as NodeJS.ErrnoException).code });
+        return null;
+      }
       try {
         const owner = readFileSync(join(lock, 'owner'), 'utf8').trim().split(/\s+/);
         const pid = Number(owner[0]);

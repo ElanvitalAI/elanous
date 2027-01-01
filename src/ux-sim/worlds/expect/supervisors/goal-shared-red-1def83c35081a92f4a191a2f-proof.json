@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-1DEF83C35081A92F4A191A2F-PROOF": {
+      "expect": "green",
+      "greenSince": "SHARED-RED-1DEF83C35081A92F4A191A2F",
+      "reason": "Runs the named policy constants test and checks an unrelated source file survives the scan."
+    }
+  }
+}

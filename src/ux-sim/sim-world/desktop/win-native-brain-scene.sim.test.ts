@@ -24,5 +24,5 @@ for (const scenario of simWorldScenarios) {
     } finally {
       rmSync(universeRoot, { recursive: true, force: true });
     }
-  });
+  }, 30_000); // Child bun process cold-boots daemon/setup/acp (~4.5-8s on loaded hosts).
 }

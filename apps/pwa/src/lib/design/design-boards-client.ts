@@ -28,7 +28,29 @@ export interface DesignBoardRow {
   readonly stepCount: number;
   readonly frameCount: number;
   readonly updatedAt: string;
+  /** The project it stands in, by its name. */
+  readonly project?: string;
+  /** The next designs of this space follow it. Left out when nobody is signed in to a space. */
+  readonly reference?: boolean;
+  /** Put away by the person; never deleted. */
+  readonly archivedAt?: string;
+  /** The first frame, drawn; left out when it is too big. */
+  readonly previewSvg?: string;
+  /** Where it lives. An older daemon says nothing. */
+  readonly cloud?: 'here' | 'cloud' | 'waiting';
 }
+
+/** What the last look at the member's space found. Mirrors `designCloudView` (src/design/design-sync.ts). */
+export interface DesignCloudState {
+  readonly state: string | null;
+  readonly use?: { readonly usedBytes: number; readonly limitBytes: number; readonly designBytes: number };
+  readonly needBytes?: number;
+  readonly kept: readonly { readonly title: string; readonly copy: string; readonly at: string }[];
+  /** Whose cloud it is, and what the person said. Missing: no sign-in, or a server that keeps no designs. */
+  readonly account?: { readonly id: string; readonly company: boolean; readonly limitBytes?: number; readonly choice: 'ask' | 'on' | 'off' };
+}
+
+export type DesignDocumentAction = { readonly action: 'rename'; readonly name: string } | { readonly action: 'copy-board'; readonly name: string } | { readonly action: 'move-project'; readonly project: string } | { readonly action: 'put-away' | 'take-back' | 'approve-reference' | 'revoke-reference' };
 
 /** One saved project component (the browser element menu's «Save Component»). Mirrors `ProjectComponentRow` in the nexus route. */
 export interface DesignComponentRow {
@@ -49,6 +71,7 @@ export interface DesignBoardsList {
   readonly repoRoot: string | null;
   readonly defaultSystemId?: string | null;
   readonly accessError?: string;
+  readonly cloud?: DesignCloudState;
 }
 
 /** Create input: id and projectId are optional (the daemon names them). */
@@ -68,6 +91,19 @@ async function readBody(res: Response): Promise<Record<string, unknown> | null> 
   } catch {
     return null;
   }
+}
+
+export async function readDesignCloud(client: Client): Promise<DesignCloudState | null> {
+  try {
+    const res = await client.fetchResponse(`${DESIGN_BOARDS_API}?cloud=1`, { credentials: 'include' }), body = await readBody(res);
+    return res.ok && body?.cloud && typeof body.cloud === 'object' ? body.cloud as DesignCloudState : null;
+  } catch { return null; }
+}
+
+export async function chooseDesignCloud(client: Client, account: string, on: boolean): Promise<boolean> {
+  try {
+    return (await client.fetchResponse(DESIGN_BOARDS_API, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'cloud-choice', account, on }) })).ok;
+  } catch { return false; }
 }
 
 export async function copyDesignProject(client: Client, boardId: string): Promise<{ ok: true; projectId: string } | { ok: false; reason: string }> {
@@ -119,7 +155,7 @@ export async function listDesignBoards(client: Client, project: string | null = 
   const components = Array.isArray(body.components) ? (body.components as DesignComponentRow[]) : [];
   const reason = (typeof body.reason === 'string' ? body.reason : null) as DesignBoardsListReason;
   const assets = Array.isArray(body.assets) ? body.assets.filter((name): name is string => typeof name === 'string') : [];
-  return { boards, components, assets, reason, repoRoot: typeof body.repoRoot === 'string' ? body.repoRoot : null, defaultSystemId: typeof body.defaultSystemId === 'string' ? body.defaultSystemId : null };
+  return { boards, components, assets, reason, repoRoot: typeof body.repoRoot === 'string' ? body.repoRoot : null, defaultSystemId: typeof body.defaultSystemId === 'string' ? body.defaultSystemId : null, ...(body.cloud && typeof body.cloud === 'object' ? { cloud: body.cloud as DesignCloudState } : {}) };
 }
 
 export async function getDesignAsset(client: Client, boardId: string, name: string): Promise<Blob> {
@@ -139,7 +175,15 @@ export function createDesignBoard(client: Client, input: NewDesignBoardInput): P
   });
 }
 
-export async function createDesignBoardFromPrompt(client: Client, prompt: string, device: DesignDevice = 'web', use?: StyleKitUse, styleGuide?: { use: string; hash: string } | null): Promise<DesignBoardResult | { ok: true; question: string }> {
+/** The approved designs a new one followed, by name, and how many of them are no longer there. */
+export interface DesignExamples { readonly titles: readonly string[]; readonly gone: number }
+function examplesOf(value: unknown): { examples?: DesignExamples } {
+  const { used, missing } = (value ?? {}) as { used?: unknown; missing?: unknown };
+  const titles = Array.isArray(used) ? used.flatMap((item) => (typeof item?.title === 'string' ? [item.title as string] : [])) : [], gone = Array.isArray(missing) ? missing.length : 0;
+  return titles.length || gone ? { examples: { titles, gone } } : {};
+}
+
+export async function createDesignBoardFromPrompt(client: Client, prompt: string, device: DesignDevice = 'web', use?: StyleKitUse, styleGuide?: { use: string; hash: string } | null): Promise<DesignBoardResult & { readonly examples?: DesignExamples } | { ok: true; question: string }> {
   let res: Response;
   try {
     res = await client.fetchResponse(withProject(DESIGN_BOARDS_API), {
@@ -151,13 +195,13 @@ export async function createDesignBoardFromPrompt(client: Client, prompt: string
   const body = await readBody(res);
   if (res.ok && body?.ok === true) {
     if (typeof body.question === 'string' && body.question.trim()) return { ok: true, question: body.question };
-    if (body.board && typeof body.board === 'object') return { ok: true, board: body.board as DesignBoard };
+    if (body.board && typeof body.board === 'object') return { ok: true, board: body.board as DesignBoard, ...(examplesOf(body.references)) };
   }
   return { ok: false, reason: typeof body?.reason === 'string' ? body.reason : 'invalid-response', status: res.status,
     ...(Array.isArray(body?.errors) ? { errors: body.errors.map(String) } : {}) };
 }
 
-export interface DesignTheme { readonly id: string; readonly name: string; readonly category: string; readonly swatch: { readonly bg: string; readonly fg: string; readonly accent: string }; readonly fonts: { readonly display: string; readonly body: string } }
+export interface DesignTheme { readonly id: string; readonly name: string; readonly category: string; readonly summary?: string; readonly swatch: { readonly bg: string; readonly fg: string; readonly accent: string }; readonly fonts: { readonly display: string; readonly body: string } }
 
 /** Every bundled system a board can take (null = the list could not be read). */
 export async function listDesignThemes(client: Client): Promise<readonly DesignTheme[] | null> {
@@ -207,7 +251,24 @@ export function designBoardHref(id: string): string {
   return withProject(`/design/board?id=${encodeURIComponent(id)}`);
 }
 
+/** `/design/studio?board=` — the drawing board: drafts side by side, layers, words (DESIGN-FREE-CANVAS). */
+export function designStudioHref(id: string): string {
+  return withProject(`/design/studio?board=${encodeURIComponent(id)}`);
+}
+
+/** The document a link of `designStudioHref` opens, or null for any other link. */
+export function designStudioAt(href: string | undefined): { readonly id: string; readonly project?: string } | null {
+  const [path, query = ''] = (href ?? '').split('?');
+  const params = new URLSearchParams(query), id = params.get('board'), project = params.get('project');
+  return path === '/design/studio' && id ? { id, ...(project ? { project } : {}) } : null;
+}
+
 /** Read the selected layer from its server-validated CSS mapping without writing. */
+/** What the menu of a document on the home does: a name, a copy, another project, put away, taken back. */
+export function changeDesignDocument(client: Client, id: string, action: DesignDocumentAction): Promise<DesignBoardResult> {
+  return boardCall(client, withProject(`${DESIGN_BOARDS_API}/${encodeURIComponent(id)}`), { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(action) });
+}
+
 export function rereadDesignLayer(client: Client, boardId: string, dataEl: string): Promise<DesignBoardResult> {
   return boardCall(client, withProject(`${DESIGN_BOARDS_API}/${encodeURIComponent(boardId)}/apply-to-code`), {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'reread', dataEl }),
@@ -253,8 +314,8 @@ export async function changeLayerNote(client: Client, boardId: string, request: 
 }
 
 /** Go back to the version before the last save. Throws the daemon's one-line reason. */
-export async function undoDesignBoard(client: Client, boardId: string, revision?: string): Promise<DesignBoard> {
-  const response = await client.fetchResponse(withProject(`${DESIGN_BOARDS_API}/${encodeURIComponent(boardId)}`), {
+export async function undoDesignBoard(client: Client, boardId: string, revision?: string, project?: string): Promise<DesignBoard> {
+  const response = await client.fetchResponse(withProject(`${DESIGN_BOARDS_API}/${encodeURIComponent(boardId)}`, project), {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'undo', ...(revision ? { revision } : {}) }),
   });
   const body = await readBody(response);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-EA09EB60516659DAADB06F42-PROOF": {
+      "expect": "green",
+      "reason": "Both release-loop graph tests pass and release-loop recipes carry fail notices and measured long-node timeouts.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

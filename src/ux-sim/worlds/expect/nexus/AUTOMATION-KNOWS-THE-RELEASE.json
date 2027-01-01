@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/AUTOMATION-KNOWS-THE-RELEASE": {
+      "expect": "green",
+      "greenSince": "AUTOMATION-KNOWS-THE-RELEASE",
+      "reason": "The real board, times and conversation server; the release and the listening AI are made up."
+    }
+  }
+}

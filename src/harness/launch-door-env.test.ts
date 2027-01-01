@@ -1,5 +1,6 @@
+import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Database } from 'bun:sqlite';
@@ -18,7 +19,35 @@ async function say(extraEnv: Record<string, string> = {}, flags: string[] = [], 
   const sayId = randomUUID();
   try {
     const state = join(root, 'state');
-    const sentence = `launch door ${sayId}\n대상 경로: src/harness/launch-door-env.test.ts`;
+    const testRepo = join(root, 'repo');
+    mkdirSync(join(testRepo, 'src/harness'), { recursive: true });
+    writeFileSync(join(testRepo, 'src/harness/launch-door-env.test.ts'), '');
+    for (const args of [
+      ['init', '-q', '-b', 'main'],
+      ['config', 'user.email', 'test@elanous.local'],
+      ['config', 'user.name', 'Test'],
+      ['add', '.'],
+      ['commit', '-q', '-m', 'init'],
+    ]) {
+      const r = spawnSync('git', args, { cwd: testRepo, encoding: 'utf8' });
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
+    }
+    const fakeBin = join(root, 'fake-bin');
+    mkdirSync(fakeBin, { recursive: true });
+    const fakeGh = join(fakeBin, 'gh');
+    writeFileSync(fakeGh, '#!/bin/sh\necho "[]"\n');
+    chmodSync(fakeGh, 0o755);
+    // Deliberate contract (PR #43818) & GitHub-block (PR #51001) gates require a valid ## CONTRACT and a fake gh on PATH.
+    const ref = 'src/harness/launch-door-env.test.ts';
+    const proof = { kind: 'test', ref, command: `bun test ${ref}`, status: 'exists' };
+    const contract = {
+      contract: 'goal-contract@1',
+      sim: { device: 'supervisors', status: 'exists' },
+      core: [{ id: 'C1', claim: 'launch door evaluates shadow and enforce modes before dispatch', security4: 'none', proof }],
+      edges: [{ id: 'E1', case: 'denied permission or red signal blocks before dispatch', expect: 'pinned', proof }],
+      universe: [{ id: 'U1', universe: 'test', event: 'spawned harness say under test env', proof: { kind: 'synthetic', ref: `bun test ${ref}`, command: `bun test ${ref}`, status: 'exists' } }],
+    };
+    const sentence = `launch door ${sayId}\n대상 경로: ${ref}\n\n## CONTRACT\n\`\`\`yaml\n${JSON.stringify(contract, null, 2)}\n\`\`\`\n`;
     let duplicateRunId: string | undefined;
     let activeDuplicateRuns: readonly string[] = [];
     if (activeDuplicate) {
@@ -42,13 +71,13 @@ async function say(extraEnv: Record<string, string> = {}, flags: string[] = [], 
       }) as readonly string[];
     }
     const result = await simCli([
-      `--test=${state}`, 'harness', 'say', sentence,
+      `--test=${state}`, '--real-llm', 'harness', 'say', sentence,
       '--child-llm-provider', 'anthropic', '--substrate', 'local', '--no-queue', ...flags,
     ], {
-      mode, allowPaths: [['harness', 'say']], stateRoot: state, cwd: repo,
+      mode, allowPaths: [['harness', 'say']], stateRoot: state, cwd: testRepo,
       ...(mode === 'spawn' ? { timeoutMs: 90_000 } : {}),
       env: {
-        PATH: process.env.PATH ?? '', HOME: join(root, 'home'), XDG_CONFIG_HOME: join(root, 'config'),
+        PATH: `${fakeBin}:${process.env.PATH ?? ''}`, HOME: join(root, 'home'), XDG_CONFIG_HOME: join(root, 'config'),
         NODE_ENV: 'test', ELANOUS_LAUNCH_GATE_LIVE: '1',
         ...extraEnv,
       },
@@ -57,15 +86,14 @@ async function say(extraEnv: Record<string, string> = {}, flags: string[] = [], 
     const runLedgers = existsSync(ledgerDir) ? readdirSync(ledgerDir).filter((name) => name.endsWith('.jsonl')) : [];
     const requestId = launchRequestId(sentence);
     const launchDoorDecisions = (() => {
-      const logDir = join(repo, 'log');
-      if (!existsSync(logDir)) return [];
-      return readdirSync(logDir).filter((name) => name.startsWith('debug-') && name.endsWith('.log'))
+      const dirs = [join(testRepo, '.elanous', 'debug'), join(testRepo, 'log'), join(repo, 'log')].filter((dir) => existsSync(dir));
+      return dirs.flatMap((logDir) => readdirSync(logDir).filter((name) => name.startsWith('debug-') && name.endsWith('.log'))
         .flatMap((name) => readFileSync(join(logDir, name), 'utf8').split('\n').flatMap((line) => {
           try {
             const row = JSON.parse(line) as { category?: string; event?: string; data?: Record<string, unknown> };
             return row.category === 'execution-loop.launch-door' && row.event === 'decision' && row.data?.goalId === requestId ? [row.data] : [];
           } catch { return []; }
-        }));
+        })));
     })();
     const launchStamps = runLedgers.flatMap((name) => readFileSync(join(ledgerDir, name), 'utf8').split('\n').flatMap((line) => {
       try {

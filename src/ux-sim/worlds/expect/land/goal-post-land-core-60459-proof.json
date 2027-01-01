@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-60459-PROOF": {
+      "expect": "green",
+      "reason": "The real vault test reports an unavailable database as not measured and rejects unusable addresses.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

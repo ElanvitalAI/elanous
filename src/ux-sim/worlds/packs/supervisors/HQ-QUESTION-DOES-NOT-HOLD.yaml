@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SLOW-ARBITER-HOLDS-NOBODY, module: src/ux-sim/sim-world/supervisors/HQ-QUESTION-DOES-NOT-HOLD.ts }
+  - { id: ANOTHER-HEADQUARTERS-IS-HEARD-AT-ONCE, module: src/ux-sim/sim-world/supervisors/HQ-QUESTION-DOES-NOT-HOLD.ts }
+  - { id: NO-ANSWER-IN-TIME-IS-NO, module: src/ux-sim/sim-world/supervisors/HQ-QUESTION-DOES-NOT-HOLD.ts }

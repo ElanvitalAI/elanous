@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SPARE-FILE-RESTORE-GUARDS
+    module: src/ux-sim/sim-world/supervisors/spare-file-restore-guards.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-B9F5AFF9BCFF2396CDBE-18464-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The registered scene exercises guest scheduling with fake devices."
+    }
+  }
+}

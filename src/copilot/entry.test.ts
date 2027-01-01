@@ -4,7 +4,9 @@
 import { describe, expect, test } from 'bun:test';
 import type { CopilotCheck } from './events.js';
 import { acceptedChecks, checkLabel, defaultEntryProject, entryAsks, unsafePath } from './entry.js';
-import { isQuestionLine } from './entry-draft.js';
+import { changesADrawing, draftDoneWhen, isQuestionLine, noFolderWorld } from './entry-draft.js';
+import { loadCopilotPolicy } from './goal.js';
+import { saidWith } from '../share/shared-thing.js';
 
 describe('entryAsks', () => {
   test('a conversation without a project asks one project question; one with a project asks none', () => {
@@ -80,4 +82,21 @@ describe('checkLabel', () => {
 test('isQuestionLine: questions yes · requests no', () => {
   for (const q of ['로봇사업부 과제 몇 개야?', '지연된 과제는 뭐야', '이번 주 예산 얼마야？', 'How many tasks are delayed?', 'what changed this week', '담당자가 누구지']) expect(isQuestionLine(q)).toBe(true);
   for (const r of ['주간 R&D 취합으로 이번 주 보고 패키지 만들어줘', '어떻게 하면 좋을지 계획 세워줘', '이 폴더 정리해줘', '매주 월요일 8시에 걸어줘', 'Build a landing page for the demo']) expect(isQuestionLine(r)).toBe(false);
+});
+
+describe('a change to a drawing', () => {
+  const policy = loadCopilotPolicy(), own = () => [{ id: 'b1', title: 'Spring cover' }], shared = [{ id: 'b1', title: 'Spring cover' }];
+  test('is a chat line when the drawing is named or shared in the line; no brain is asked', async () => {
+    for (const line of ['Spring cover 제목을 더 크게 해 줘', 'Make the title of Spring cover bigger']) expect(changesADrawing(line, policy, [], own)).toBe(true);
+    let asked = 0;
+    const line = saidWith('제목을 더 크게 바꿔 줘', [{ kind: 'design', title: 'Spring cover', href: '/design/studio?board=b1' }]);
+    const answer = await draftDoneWhen(line, { policy, world: noFolderWorld(), llm: async () => { asked += 1; return '{}'; } });
+    expect([answer, asked]).toEqual([{ kind: 'chat', why: 'a change to a drawing' }, 0]);
+  });
+  test('other work with it stays with the brain', () => {
+    expect(changesADrawing('Spring cover 로 홈페이지 만들어 줘', policy, [], own)).toBe(false);
+    expect(changesADrawing('매주 월요일 9시에 Spring cover 제목을 바꿔 줘', policy, [], own)).toBe(false);
+    expect(changesADrawing('제목을 더 크게 바꿔 줘', policy, [], own)).toBe(false);
+    expect(changesADrawing('제목을 더 크게 바꿔 줘', policy, shared, own)).toBe(true);
+  });
 });

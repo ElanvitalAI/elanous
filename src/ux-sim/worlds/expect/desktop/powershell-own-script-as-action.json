@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/POWERSHELL-OWN-SCRIPT-AS-ACTION": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The shipped action inspects script metadata without running the script; adoption and execution remain."
+    }
+  }
+}

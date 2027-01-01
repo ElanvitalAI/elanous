@@ -209,7 +209,10 @@ for (const fault of ['unreadable', 'malformed', 'landing policy', 'security poli
   expect(s.results).toEqual([78, 78]);
   expect(s.calls).toEqual([]);
   expect(liveRailProjection({}, s.dir).lastByKind.rail).toMatchObject({
-    outcome: 'refused', target: s.main(), detail: expect.stringContaining(measured ? 'LandingDecisionRefusal: unmeasured landing range' : 'LandingDecisionRefusal'),
+    outcome: 'refused', target: s.main(), detail: expect.stringContaining(
+      fault === 'security policy' || fault === 'git diff' ? 'LandingDecisionRefusal: unmeasured rejection hold'
+        : measured ? 'LandingDecisionRefusal: unmeasured landing range' : 'LandingDecisionRefusal',
+    ),
   });
   const store = openMsgStore(defaultMsgStorePath(s.dir));
   try {

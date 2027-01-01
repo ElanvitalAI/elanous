@@ -1,4 +1,5 @@
 import higgsfield from '../../../graphs/policies/higgsfield.yaml';
+import { parseSkillOutput, type SkillParseResult } from '../../ad-pipeline/skill-bridge.js';
 import {
   directorPolicy as defaultDirectorPolicy,
   type BrainFailureStatus,
@@ -6,12 +7,14 @@ import {
   type DirectorPolicy,
 } from './brain-codex.js';
 import {
+  craft,
   engineSeconds,
   estimate,
   parseShotlist,
   policy as storyboardPolicy,
   shots,
   splitDurations,
+  lightPasses,
   type Brief,
   type Camera,
   type Shot,
@@ -34,12 +37,19 @@ export type DirectorFallbackReason =
   | 'pending-brain';
 
 export type DirectorOutcome =
-  | { status: 'directed'; board: Shotlist; attempts: number }
+  | {
+      status: 'directed';
+      board: Shotlist;
+      attempts: number;
+      /** A malformed screenplay block was excluded and needs human review. */
+      excludedShots?: SkillParseResult['excludedShots'];
+      humanConfirmationRequired?: boolean;
+    }
   | { status: 'fallback'; board: Shotlist; reason: DirectorFallbackReason; attempts: number }
   | { status: 'cancelled' };
 
 export interface DirectOptions {
-  image?: string | Uint8Array | null;
+  image?: string | Uint8Array | readonly Uint8Array[] | null;
   onAttempt?: (attempt: number, maxAttempts: number) => void;
 }
 
@@ -49,6 +59,9 @@ export interface CreateDirectorOptions {
   fallback?: (brief: Brief, signal: AbortSignal) => Promise<Shotlist> | Shotlist;
 }
 
+/** A longer film gets more shots, never slower ones. */
+const shotCount = (brief: Brief, policy: DirectorPolicy): number => Math.max(policy.shots, Math.round(brief.seconds / policy.seconds_per_shot));
+
 /** Build a strict JSON Schema for the director's scenes/shots output from shotlist & policy bounds. */
 export function buildDirectorSchema(
   brief: Brief,
@@ -56,6 +69,10 @@ export function buildDirectorSchema(
   policy: DirectorPolicy = defaultDirectorPolicy,
 ): Record<string, unknown> {
   const allowedProviders = [...new Set(providers.map((p) => p.provider))];
+  const pictures = brief.pictures?.length ? brief.pictures : undefined;
+  const lit = !pictures && !brief.photo;
+  const share = { type: 'number', minimum: 0, maximum: 1 };
+  const point = { type: 'object', additionalProperties: false, required: ['x', 'y', 'size', 'power'], properties: { x: share, y: share, size: share, power: share } };
   return {
     type: 'object',
     additionalProperties: false,
@@ -74,11 +91,11 @@ export function buildDirectorSchema(
             shots: {
               type: 'array',
               minItems: 1,
-              maxItems: policy.shots,
+              maxItems: shotCount(brief, policy),
               items: {
                 type: 'object',
                 additionalProperties: false,
-                required: ['id', 'dur_s', 'camera', 'action', 'vo', 'prompt', 'pick'],
+                required: ['id', 'dur_s', 'camera', 'action', 'vo', 'prompt', ...(craft.guide ? ['craft'] : []), 'pick', ...(pictures ? ['picture', 'focus'] : []), ...(lit ? ['light'] : [])],
                 properties: {
                   id: { type: 'string' },
                   dur_s: { type: 'number', minimum: storyboardPolicy.step, maximum: brief.seconds },
@@ -95,6 +112,13 @@ export function buildDirectorSchema(
                   action: { type: 'string' },
                   vo: { type: 'string' },
                   prompt: { type: 'string' },
+                  ...(craft.guide ? { craft: { type: 'array', maxItems: 2, items: { type: 'string', enum: Object.keys(craft.techniques) } } } : {}), // not-policy: a shot that does three things does none
+                  ...(pictures ? {
+                    picture: { type: 'string', enum: [...pictures, 'none'] },
+                    focus: { type: 'object', additionalProperties: false, required: ['x', 'y'],
+                      properties: { x: { type: 'number', minimum: 0, maximum: 1 }, y: { type: 'number', minimum: 0, maximum: 1 } } },
+                  } : {}),
+                  ...(lit ? { light: { type: 'object', additionalProperties: false, required: ['from', 'to', 'passes'], properties: { from: point, to: point, passes: { type: 'string', enum: [...lightPasses] } } } } : {}),
                   pick: {
                     type: 'object',
                     additionalProperties: false,
@@ -136,6 +160,7 @@ export function renderDirectorPrompt(
     : policy.brand_none;
   const providerLines = providers
     .map((p) => {
+      if (p.source === 'free') return interpolate(policy.provider_any, { provider: p.provider });
       const durations = p.durations?.length ? p.durations : higgsfield.video.durations;
       return interpolate(policy.provider_format, {
         provider: p.provider,
@@ -146,7 +171,7 @@ export function renderDirectorPrompt(
 
   return interpolate(policy.prompt_template, {
     scenes: policy.scenes,
-    shots: policy.shots,
+    shots: shotCount(brief, policy),
     goal: brief.goal,
     seconds: brief.seconds,
     step: storyboardPolicy.step,
@@ -157,6 +182,10 @@ export function renderDirectorPrompt(
     lenses: storyboardPolicy.camera.lens.join(', '),
     framings: storyboardPolicy.camera.framing.join(', '),
     providers: providerLines,
+    craft: craft.guide?.() ?? '',
+    most_marked: craft.most_marked,
+    marked_window_s: craft.marked_window_s,
+    pictures: brief.pictures?.length ? interpolate(policy.pictures_format, { names: brief.pictures.map(name => brief.clips?.[name] ? interpolate(policy.clip_format, { name, seconds: brief.clips[name]!.toFixed(1) }) : name).join(', ') }).trim() : brief.photo ? '' : policy.pictures_none,
   }).trim();
 }
 
@@ -201,12 +230,51 @@ function defaultTemplateBoard(brief: Brief, providers: readonly DirectorProvider
   };
 }
 
+function skillBoard(scene: NonNullable<SkillParseResult['scene']>, brief: Brief, providers: readonly DirectorProvider[]): Shotlist {
+  const provider = providers[0] ?? { provider: Object.keys(storyboardPolicy.dialects)[0]!, source: storyboardPolicy.shot_sources[0]!, rate: null };
+  return {
+    shotlist: 1,
+    brief,
+    elements: [{ id: 'prod', kind: 'product', refs: brief.photo ? [brief.photo] : [] }],
+    scenes: [{
+      id: 's1',
+      shots: scene.beats.map((beat, index) => ({
+        id: `s1-${index + 1}`,
+        dur_s: beat.endSec - beat.startSec,
+        camera: {
+          move: beat.camera.move,
+          lens: beat.camera.shotSize === 'wide' ? '24mm' : beat.camera.shotSize === 'medium' ? '50mm' : '85mm',
+          framing: beat.camera.shotSize,
+        },
+        refs: ['prod'],
+        action: beat.promptCore,
+        vo: undefined,
+        prompt: beat.promptCore,
+        pick: { capability: 'video.shot', provider: provider.provider, source: provider.source, model: null, est_usd: null },
+        capture: { kind: 'generated', reasons: ['skill-bridge: PASS'] },
+        takes: [],
+      })),
+    }],
+  };
+}
+
 function validateCandidate(
   rawText: string,
   brief: Brief,
   providers: readonly DirectorProvider[],
   policy: DirectorPolicy,
-): { ok: true; board: Shotlist } | { ok: false; errors: string[] } {
+): { ok: true; board: Shotlist; skill?: SkillParseResult } | { ok: false; errors: string[] } {
+  // Director Elan may return the higgsfield-prompt-engineer markdown blocks. The
+  // bridge is the only authority for accepting that format; JSON remains supported
+  // for existing Codex clients and the strict schema path.
+  if (!rawText.trimStart().startsWith('{')) {
+    const parsedSkill = parseSkillOutput(rawText);
+    if (parsedSkill.scene && parsedSkill.scene.axes.totalSeconds === brief.seconds) {
+      return { ok: true, board: skillBoard(parsedSkill.scene, brief, providers), skill: parsedSkill };
+    }
+    return { ok: false, errors: parsedSkill.formatMismatch ? [parsedSkill.formatMismatch] : [...parsedSkill.missing, 'brief.seconds'] };
+  }
+
   let parsedJson: unknown;
   try {
     parsedJson = JSON.parse(rawText);
@@ -290,7 +358,7 @@ function validateCandidate(
       const validDur = typeof dur === 'number' && Number.isFinite(dur) && dur > 0 ? dur : 0;
       const computedEst =
         matched && validDur > 0
-          ? matched.source === 'subscription'
+          ? matched.source === 'subscription' || matched.source === 'free'
             ? 0
             : matched.source === 'own-key' &&
                 matched.rate != null &&
@@ -308,7 +376,10 @@ function validateCandidate(
         camera,
         action: typeof s.action === 'string' ? s.action.trim() : '',
         ...(vo !== undefined ? { vo } : {}),
+        ...(Array.isArray(s.craft) && s.craft.length ? { craft: [...new Set(s.craft as string[])] } : {}),
         prompt,
+        ...(brief.pictures?.includes(s.picture as string) ? { picture: s.picture as string, ...(s.focus ? { focus: s.focus as Shot['focus'] } : {}) } : {}),
+        ...(s.light && !brief.pictures?.length && !brief.photo ? { light: s.light as Shot['light'] } : {}),
         refs: ['prod'],
         pick: {
           capability: 'video.shot',
@@ -323,8 +394,8 @@ function validateCandidate(
     builtScenes.push({ id: typeof sceneObj.id === 'string' ? sceneObj.id.trim() : '', shots: builtShots });
   }
 
-  if (totalShots !== policy.shots) {
-    extraErrors.push(`shots.count: expected ${policy.shots}, got ${totalShots}`);
+  if (totalShots !== shotCount(brief, policy)) {
+    extraErrors.push(`shots.count: expected ${shotCount(brief, policy)}, got ${totalShots}`);
   }
   if (Math.abs(durationSum - brief.seconds) > policy.duration_tolerance_s) {
     extraErrors.push(`brief.seconds: expected ${brief.seconds}, got ${durationSum}`);
@@ -342,9 +413,10 @@ function validateCandidate(
   if (!checked.ok || allErrors.length > 0) {
     return { ok: false, errors: allErrors };
   }
-  if (checked.value.scenes.length !== policy.scenes || shots(checked.value).length !== policy.shots) {
+  if (checked.value.scenes.length !== policy.scenes || shots(checked.value).length !== shotCount(brief, policy)) {
     return { ok: false, errors: ['scenes.count'] };
   }
+  craft.keep?.(checked.value);
   return { ok: true, board: checked.value };
 }
 
@@ -399,7 +471,13 @@ export function createDirector({ brain, policy = defaultDirectorPolicy, fallback
 
       const validated = validateCandidate(reply.text, brief, providers, policy);
       if (validated.ok) {
-        return { status: 'directed', board: validated.board, attempts };
+        return {
+          status: 'directed',
+          board: validated.board,
+          attempts,
+          ...(validated.skill?.excludedShots ? { excludedShots: validated.skill.excludedShots } : {}),
+          ...(validated.skill?.humanConfirmationRequired ? { humanConfirmationRequired: true } : {}),
+        };
       }
 
       if (attempt < maxAttempts) {

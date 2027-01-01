@@ -14,7 +14,7 @@ import { capsule, type CapsuleDevice } from '../fleet/capsule-e2e-chain.js';
 import { git } from '../fleet/spot-edge-conductor.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
-function fakeRemoteProcess(opts: { waitMs?: number; workMs?: number; hang?: boolean; head?: string; branch?: string; goal?: string; original?: string }) {
+function fakeRemoteProcess(opts: { waitMs?: number; silentMs?: number; workMs?: number; hang?: boolean; head?: string; branch?: string; goal?: string; original?: string }) {
   const child = new EventEmitter() as EventEmitter & {
     stdin: PassThrough; stdout: PassThrough; stderr: PassThrough;
     pid: number; killed: boolean; kill: () => boolean;
@@ -46,6 +46,8 @@ function fakeRemoteProcess(opts: { waitMs?: number; workMs?: number; hang?: bool
   if (opts.waitMs) {
     child.stderr.write(`slot wait on sim-host: limited by cpu (ram 8 · cpu 0 · llm —)\n`);
     after(opts.waitMs, () => { if (!child.killed) startWork(); });
+  } else if (opts.silentMs) {
+    after(opts.silentMs, () => { if (!child.killed) startWork(); });
   } else {
     after(20, () => { if (!child.killed) startWork(); });
   }
@@ -144,13 +146,26 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   const waitPass = await observeCanary(root, sha, d.host, 2, makePorts((argv, signal) => {
     const cmd = argv.join(' ');
     if (cmd.includes('eln fleet batch')) {
-      const child = fakeRemoteProcess({ waitMs: 3500, workMs: 50, head: sha, branch, goal: goal2 });
+      const worker = d.seams.policy!.placement.remoteRepo;
+      const remoteBranch = 'sim/observe-wait-result';
+      git(worker, ['fetch', d.origin, 'refs/heads/' + branch]);
+      git(worker, ['checkout', '-B', remoteBranch, 'FETCH_HEAD']);
+      const original = git(worker, ['rev-parse', 'HEAD']).trim();
+      git(worker, ['config', 'user.name', 'SimKit']); git(worker, ['config', 'user.email', 'sim@example.invalid']);
+      writeFileSync(join(worker, '.fleet-canary/probe.txt'), sha.slice(0, 12) + '-2\n');
+      git(worker, ['add', '.fleet-canary/probe.txt']); git(worker, ['commit', '-m', 'Complete waiting simulated repair']);
+      const head = git(worker, ['rev-parse', 'HEAD']).trim();
+      const child = fakeRemoteProcess({ waitMs: 3500, workMs: 50, head, original, branch: remoteBranch, goal: goal2 });
       signal?.addEventListener('abort', () => child.kill(), { once: true });
       return child as unknown as ReturnType<NonNullable<NonNullable<CapsuleDevice['seams']>['exec']>>;
     }
     return d.seams.exec!(argv, signal);
   }), Promise.resolve());
-  if (waitPass.reason === 'observe/late') return fail('clock-ticked-during-slot-wait', waitPass);
+  if (waitPass.stage !== 'S10' || waitPass.reason !== 'ok') return fail('slot-wait-did-not-complete', waitPass);
+
+  // Start a fresh repair rather than resuming the completed waiting case.
+  git(d.origin, ['update-ref', '-d', 'refs/heads/' + branch]);
+  git(d.hq, ['update-ref', '-d', d.seams.policy!.ship.fetchRefPrefix + goal2]);
 
   // Preparation takes longer than the observation window before the remote slot is acquired.
   let prepFinished = false, workStarted = false, aborted = false;
@@ -183,6 +198,34 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   }), Promise.resolve());
   if (!prepFinished || !workStarted || aborted || prepResult.stage !== 'S10' || prepResult.reason !== 'ok')
     return fail('preparation-consumed-observe-window', { prepFinished, workStarted, aborted, prepResult });
+
+  // The batch itself can be silent before acquiring a slot, without a slot-wait line.
+  // Silence exceeds the 3s observation window; only the subsequent work is timed.
+  // Do not resume the completed repair from the preceding check.
+  git(d.origin, ['update-ref', '-d', 'refs/heads/' + branch]);
+  git(d.hq, ['update-ref', '-d', d.seams.policy!.ship.fetchRefPrefix + goal2]);
+  let silentBatchSpawned = false, silentAborted = false;
+  const silentGoal = goal2;
+  const silentResult = await observeCanary(root, sha, d.host, 2, makePorts((argv, signal) => {
+    if (argv.join(' ').includes('eln fleet batch')) {
+      silentBatchSpawned = true;
+      const worker = d.seams.policy!.placement.remoteRepo;
+      const remoteBranch = 'sim/observe-silent-result';
+      git(worker, ['fetch', d.origin, 'refs/heads/' + branch]);
+      git(worker, ['checkout', '-B', remoteBranch, 'FETCH_HEAD']);
+      const original = git(worker, ['rev-parse', 'HEAD']).trim();
+      git(worker, ['config', 'user.name', 'SimKit']); git(worker, ['config', 'user.email', 'sim@example.invalid']);
+      writeFileSync(join(worker, '.fleet-canary/probe.txt'), sha.slice(0, 12) + '-2\n');
+      git(worker, ['add', '.fleet-canary/probe.txt']); git(worker, ['commit', '-m', 'Complete silent simulated repair']);
+      const head = git(worker, ['rev-parse', 'HEAD']).trim();
+      const child = fakeRemoteProcess({ silentMs: 3500, workMs: 50, head, original, branch: remoteBranch, goal: silentGoal });
+      signal?.addEventListener('abort', () => { silentAborted = true; child.kill(); }, { once: true });
+      return child as unknown as ReturnType<NonNullable<NonNullable<CapsuleDevice['seams']>['exec']>>;
+    }
+    return d.seams.exec!(argv, signal);
+  }), Promise.resolve());
+  if (!silentBatchSpawned || silentAborted || silentResult.stage !== 'S10' || silentResult.reason !== 'ok')
+    return fail('silent-before-start', { expected: 'batch spawned, not aborted, S10 ok', observed: { silentBatchSpawned, silentAborted, result: silentResult } });
 
   // 3. When observe/late is recorded, immediately notify the owner (OP).
   cards.length = 0;

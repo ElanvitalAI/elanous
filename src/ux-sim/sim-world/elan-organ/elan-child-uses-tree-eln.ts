@@ -9,6 +9,7 @@ import { delimiter, join, resolve } from 'node:path';
 import { createChildHarnessFleetDriver, type ChildHarnessHost } from '../../../worker/fleet-child-harness.js';
 import type { FleetDriverPolicy } from '../../../worker/fleet.js';
 import { loadElanWorkdirPolicy, resolveElanWorkdirContract } from '../../../worker/workdir-contract.js';
+import { cliBuildIdentity } from '../../../version/build-stamp.js';
 import type { SimWorldScenario } from '../types.js';
 
 const policy: FleetDriverPolicy = {
@@ -18,7 +19,7 @@ const policy: FleetDriverPolicy = {
 };
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'ELAN-CHILD-USES-TREE-ELN',
+  id: 'ELAN-CHILD-USES-TREE-ELN-ELAN-ORGAN',
   title: 'Elan children use the parent tree eln before an installed eln',
   async run(ctx) {
     const root = ctx.universeRoot;
@@ -52,9 +53,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const result = observations[0];
     ctx.recorder.event('child.executed', { result });
     if (!result) return { ok: false, diff: 'child was not started' };
+    // The tree's own version line, read from the same source `eln --version` prints (the 12-09 scene pinned 0.4.8-dev.0).
+    const treeVersion = `${cliBuildIdentity().version} `;
     if (result.argv[0] !== process.execPath || result.argv[1] !== join(tree, 'bin', 'elanous.mjs') || result.argv[2] !== '--config-dir' || result.argv[3] !== state || result.argv[4] !== 'agent')
       return { ok: false, diff: 'child did not receive the parent tree entry and test config' };
-    if (result.directStatus !== 0 || result.nestedStatus !== 0 || !result.direct.startsWith('0.4.8-dev.0 ') || !result.nested.startsWith('0.4.8-dev.0 ') || result.direct.includes('INSTALLED_ELN') || result.nested.includes('INSTALLED_ELN'))
+    if (result.directStatus !== 0 || result.nestedStatus !== 0 || !result.direct.startsWith(treeVersion) || !result.nested.startsWith(treeVersion) || result.direct.includes('INSTALLED_ELN') || result.nested.includes('INSTALLED_ELN'))
       return { ok: false, diff: `wrong eln executed: ${JSON.stringify(result)}` };
     return { ok: true };
   },

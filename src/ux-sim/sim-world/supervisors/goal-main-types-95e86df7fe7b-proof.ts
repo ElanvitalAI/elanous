@@ -1,4 +1,41 @@
+// GOAL-MAIN-TYPES-95E86DF7FE7B-PROOF — Typed network isolation keeps the no-local-engine scene green.
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+
+const sourceFile = 'src/ux-sim/sim-world/desktop/VOICE-WITHOUT-A-LOCAL-ENGINE-SAYS-TYPE.ts';
+
+const typedScene: SimWorldScenario = {
+  id: 'GOAL-MAIN-TYPES-95E86DF7FE7B-TYPED-PROOF',
+  title: 'Typed network isolation keeps the no-local-engine scene green',
+  async run(ctx) {
+    const repo = resolve(import.meta.dir, '../../../..');
+    const source = await readFile(join(repo, sourceFile), 'utf8');
+    assert.equal(source.includes("as typeof fetch"), false);
+    assert.equal(source.includes('Object.assign('), true);
+    assert.equal(source.includes('Parameters<typeof fetch.preconnect>'), true);
+
+    const config = join(ctx.universeRoot, 'main-types.tsconfig.json');
+    await Bun.write(config, JSON.stringify({
+      extends: join(repo, 'tsconfig.json'),
+      compilerOptions: { noEmit: true, typeRoots: [join(repo, 'node_modules/@types'), join(repo, 'node_modules')] },
+      include: [join(repo, sourceFile)],
+    }));
+    const result = Bun.spawnSync([process.execPath, 'x', 'tsc', '-p', config, '--pretty', 'false'], {
+      cwd: repo,
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    const output = `${result.stdout.toString()}${result.stderr.toString()}`;
+    assert.equal(result.exitCode, 0, output);
+    assert.equal(output.includes('TS2352'), false);
+    ctx.recorder.event('main-types.fetch-contract', {
+      compilerExit: result.exitCode,
+      ts2352: false,
+      sourceFile,
+    });
+    return { ok: true };
+  },
+};
 import ts from 'typescript';
 import { simWorldScenarios as voiceScenes } from '../desktop/VOICE-WITHOUT-A-LOCAL-ENGINE-SAYS-TYPE.js';
 import { spawnSync } from 'node:child_process';
@@ -6,7 +43,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [{
+const mainScene: SimWorldScenario = {
   id: 'GOAL-MAIN-TYPES-95E86DF7FE7B-PROOF',
   title: 'Voice scene fetch mock satisfies the real fetch contract',
   async run(ctx) {
@@ -48,4 +85,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return simWorldFailure(`voice scene proof failed: ${String(error)}`);
     }
   },
-}];
+};
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [mainScene, typedScene];

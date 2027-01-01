@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-ACTIONS-ONE-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Folder discovery, execution and fail-closed change approval share the Windows CLI door."
+    }
+  }
+}

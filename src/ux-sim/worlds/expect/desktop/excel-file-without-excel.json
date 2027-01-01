@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/EXCEL-FILE-WITHOUT-EXCEL": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The shipped action writes and reopens typed workbooks."
+    }
+  }
+}

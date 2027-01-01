@@ -1,8 +1,66 @@
 // WORK-PART-SCREEN — runs the real screen script (standInSite + partScreen) in a small fake DOM against the real handleWorks.
+import { createRequire } from 'node:module';
+import { DaemonClient } from '../../../../apps/pwa/src/lib/daemon-client.js';
+import { JSDOM } from 'jsdom';
 import { withPartScreen } from '../../../../apps/pwa/src/lib/work-part-screen.js';
 import { handleWorks } from '../../../nexus/api/works-route.js';
 import type { BookingPart } from '../../../works/parts.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
+
+async function rejectMessageFromAnotherWindow(id: string, part: BookingPart, root: string): Promise<{ entries: number; frame: boolean }> {
+  const requirePwa = createRequire(new URL('../../../../apps/pwa/package.json', import.meta.url));
+  const React = requirePwa('react') as typeof import('../../../../apps/pwa/node_modules/@types/react');
+  const { act } = requirePwa('react-test-renderer') as { act: (fn: () => unknown) => Promise<void> };
+  const { createRoot } = requirePwa('react-dom/client') as typeof import('../../../../apps/pwa/node_modules/@types/react-dom/client');
+  const { WorkPageCard } = await import('../../../../apps/pwa/src/components/chat/blocks/WorkPageCard.js');
+  const { DaemonContext } = await import('../../../../apps/pwa/src/components/providers/DaemonProvider.js');
+  const dom = new JSDOM('<html><body><div id="root"></div></body></html>', { url: 'http://app/chat' });
+  const keys = ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'MessageEvent', 'IS_REACT_ACT_ENVIRONMENT'] as const;
+  const saved = new Map(keys.map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  for (const key of keys.slice(0, 7)) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: dom.window[key as keyof typeof dom.window] });
+  Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { configurable: true, writable: true, value: true });
+  const request = async (path: string, init?: RequestInit): Promise<any> => {
+    const res = await handleWorks(new Request(`http://app${path.startsWith('/v1/works') ? path : `/v1/works${path}`}`, init), { authorize: () => true, root });
+    const text = await res.text();
+    return { status: res.status, text, body: res.headers.get('content-type')?.includes('json') ? JSON.parse(text) : null };
+  };
+  const client = new DaemonClient({ baseUrl: '', token: '', provider: '' });
+  Object.assign(client, {
+    fetchJson: client.fetchJson = async <T,>(path: string, init?: RequestInit): Promise<T> => {
+      const res = await request(path, init);
+      if (res.status >= 400) throw new Error(String(res.status));
+      return res.body as T;
+    },
+    fetchResponse: client.fetchResponse = async (path: string, init?: RequestInit): Promise<Response> => {
+      const res = await request(path, init);
+      return new Response(res.text, { status: res.status, headers: res.body ? { 'content-type': 'application/json' } : {} });
+    },
+  });
+  let app: ReturnType<typeof createRoot> | undefined;
+  try {
+    app = createRoot(dom.window.document.getElementById('root')!);
+    await act(async () => {
+      app!.render(React.createElement(DaemonContext.Provider, { value: { client, config: { baseUrl: '', token: '', provider: '' }, sessionId: 'owner', setSessionId: () => {}, setConfig: () => {} } }, React.createElement(WorkPageCard, { id })));
+        await new Promise((resolve) => setTimeout(resolve, 100));
+    });
+    const card = dom.window.document.querySelector(`[data-elanous-work-card="${id}"]`);
+    const frame = card?.querySelector('iframe');
+    if (!card || !frame) return { entries: -1, frame: false };
+    // Deliberately use the parent window, not the iframe's contentWindow. isCardFrame must reject it.
+    const outsideSource = new MessageChannel().port1;
+    dom.window.dispatchEvent(new dom.window.MessageEvent('message', { source: outsideSource, data: { type: 'elanous-part', n: 1, call: 'send', part: part.id, id: 'outside-window', content: { service: part.services[0]!.id, fields: { name: '창밖' } }, slots: ['2027-01-01T14:00:00.000Z'] } }));
+    outsideSource.close();
+    const message = new dom.window.MessageEvent('message', { data: { type: 'elanous-part', n: 1, call: 'send', part: part.id, id: 'outside-window', content: { service: part.services[0]!.id, fields: { name: '창밖' } }, slots: ['2027-01-01T14:00:00.000Z'] } });
+    Object.defineProperty(message, 'source', { value: dom.window });
+    dom.window.dispatchEvent(message);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const entries = (await request(`/${id}/entries`)).body?.entries as unknown[];
+    return { entries: entries?.length ?? -1, frame: true };
+  } finally {
+    if (app) await act(async () => { app!.unmount(); await new Promise((resolve) => setTimeout(resolve, 20)); });
+    for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else Reflect.deleteProperty(globalThis, key); }
+  }
+}
 
 const PAGE = '<!doctype html><html lang="ko"><head><title>해온 헤어</title></head><body><main><h1>해온 헤어</h1></main><footer>끝</footer></body></html>';
 const EVERY = Object.fromEntries(['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].map((d) => [d, [['10:00', '20:00']]]));
@@ -95,7 +153,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     };
 
     const id = (await call('POST', '', { html: PAGE })).body!.id as string;
+    // E1: the model may hand the shipped part door a forbidden field. The 422 is the observed
+    // answer; no folder/page mutation is allowed to sneak through before the real screen opens.
+    const beforeWrong = (await call('GET', `/${id}/page`)).text;
+    const wrong = await call('PUT', `/${id}/part`, { ...WANTED, fields: [{ id: 'card', label: '카드 번호', type: 'text', required: true, max: 40 }] });
+    const afterWrong = (await call('GET', `/${id}/page`)).text;
+    const untouched = (await call('GET', `/${id}`)).body!.parts as unknown[];
+    ctx.recorder.event('work.part.invalid-model', { status: wrong.status, pageUnchanged: beforeWrong === afterWrong, parts: untouched.length });
+    if (wrong.status !== 422 || beforeWrong !== afterWrong || untouched.length !== 0) return simWorldFailure('invalid model values changed the page', `expected 422, unchanged page, 0 parts; observed status ${wrong.status}, pageUnchanged ${beforeWrong === afterWrong}, parts ${untouched.length}`);
     const part = (await call('PUT', `/${id}/part`, WANTED)).body!.parts[0] as BookingPart;
+    const outside = await rejectMessageFromAnotherWindow(id, part, ctx.universeRoot);
+    ctx.recorder.event('work.part.outside-window', outside);
+    if (outside.entries !== 0 || !outside.frame) return simWorldFailure('a message from another window changed the owner list', `expected iframe and 0 entries; observed iframe ${outside.frame}, entries ${outside.entries}`);
     const rawHtml = (await call('GET', `/${id}/page`)).text;
     const injected = withPartScreen(rawHtml, [part], { standIn: true });
 

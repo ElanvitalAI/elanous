@@ -18,6 +18,7 @@ anyOf:
 properties:
   contract: { const: goal-contract@1 }
   red_test: { $ref: '#/$defs/text' }
+  repairs_red: { $ref: '#/$defs/text' }   # the recorded red this cell ends · only with it may a row ask for a red without the change
   goal: { $ref: '#/$defs/text' }   # stable goal id (cell id · goal doc id · mission id) — the goal life ledger key · core/edge ids are unique inside it
   sim:
     type: object

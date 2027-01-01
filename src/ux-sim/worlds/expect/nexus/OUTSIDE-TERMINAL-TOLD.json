@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/OUTSIDE-TERMINAL-TOLD": {
+      "expect": "green",
+      "greenSince": "OUTSIDE-TERMINAL-TOLD",
+      "reason": "The real notice door, ledger and table; made up: the clock, the phone and the page at the computer."
+    }
+  }
+}

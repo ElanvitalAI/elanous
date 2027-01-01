@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TYPE-CHECK-BIG-HOST": {
+      "expect": "green",
+      "reason": "Type checks skip small and occupied hosts.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

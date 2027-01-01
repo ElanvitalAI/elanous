@@ -39,6 +39,7 @@ import { observeTestFlagOwnership, uncoveredTestFlagPaths, staleTestFlagPaths } 
 import { applyCliUniverseFlags } from './cli/universe-flags.js';
 
 import { recordImagePinFromConfigSet, registerImageCommands } from './cli/image-cli.js';
+import { registerHomeCommands } from './cli/home-cli.js';
 
 export { runSchedule, scheduleCreatePlan } from './cli/schedule-cli.js';
 export type { ScheduleDispatch } from './cli/schedule-cli.js';
@@ -124,6 +125,9 @@ const registerFleetCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'fleet'
 const registerReceiptCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== '__full__'
   ? (() => undefined)
   : (require('./cli/receipt-cli.js') as typeof import('./cli/receipt-cli.js')).registerReceiptCommands) as typeof import('./cli/receipt-cli.js').registerReceiptCommands;
+const registerGoalCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== '__full__'
+  ? (() => undefined)
+  : (require('./cli/goal-cli.js') as typeof import('./cli/goal-cli.js')).registerGoalCommands) as typeof import('./cli/goal-cli.js').registerGoalCommands;
 const registerPrivateLedgerCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== '__full__'
   ? (() => undefined)
   : (require('./cli/private-ledger-commands.js') as typeof import('./cli/private-ledger-commands.js')).registerPrivateLedgerCommands) as typeof import('./cli/private-ledger-commands.js').registerPrivateLedgerCommands;
@@ -140,6 +144,16 @@ const registerSeatRequestsCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'se
 const registerSeatBootCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'seat'
   ? (() => undefined)
   : (require('./cli/seat-cli.js') as typeof import('./cli/seat-cli.js')).registerSeatBootCommands) as typeof import('./cli/seat-cli.js').registerSeatBootCommands;
+const registerDesignCommands = (INDEX_FAST_ROOT ? (() => undefined)
+  : (require('./cli/design-cli.js') as typeof import('./cli/design-cli.js')).registerDesignCommands) as typeof import('./cli/design-cli.js').registerDesignCommands;
+const registerFilmTrimCommands = (INDEX_FAST_ROOT ? (() => undefined)
+  : (require('./cli/film-trim-cli.js') as typeof import('./cli/film-trim-cli.js')).registerFilmTrimCommands) as typeof import('./cli/film-trim-cli.js').registerFilmTrimCommands;
+const registerDeviceCommands = (INDEX_FAST_ROOT ? (() => undefined)
+  : (require('./cli/device-cli.js') as typeof import('./cli/device-cli.js')).registerDeviceCommands) as typeof import('./cli/device-cli.js').registerDeviceCommands;
+const registerGuestPauseCommands = (INDEX_FAST_ROOT ? (() => undefined)
+  : (require('./cli/guests-pause-cli.js') as typeof import('./cli/guests-pause-cli.js')).registerGuestPauseCommands) as typeof import('./cli/guests-pause-cli.js').registerGuestPauseCommands;
+const registerGuestsRehearseCommand = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'guests' ? (() => undefined)
+  : (require('./cli/guests-rehearse-cli.js') as typeof import('./cli/guests-rehearse-cli.js')).registerGuestsRehearseCommand) as typeof import('./cli/guests-rehearse-cli.js').registerGuestsRehearseCommand;
 const registerPaneCommands = (INDEX_FAST_ROOT ? (() => undefined)
   : (require('./cli/pane-cli.js') as typeof import('./cli/pane-cli.js')).registerPaneCommands) as typeof import('./cli/pane-cli.js').registerPaneCommands;
 const registerPtyTakeoverCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'pty'
@@ -363,6 +377,9 @@ const registerIngestTokenCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== '__f
 const registerMcpGatewayCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== '__full__'
   ? (() => undefined)
   : (require('./cli/mcp-gateway-cli.js') as typeof import('./cli/mcp-gateway-cli.js')).registerMcpGatewayCommands) as typeof import('./cli/mcp-gateway-cli.js').registerMcpGatewayCommands;
+const registerMcpServersCommands = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== '__full__'
+  ? (() => undefined)
+  : (require('./cli/mcp-servers-cli.js') as typeof import('./cli/mcp-servers-cli.js')).registerMcpServersCommands) as typeof import('./cli/mcp-servers-cli.js').registerMcpServersCommands;
 const registerRelayCommand = (INDEX_FAST_ROOT && INDEX_FAST_ROOT !== 'relay'
   ? (() => undefined)
   : (require('./relay/relay-cli.js') as typeof import('./relay/relay-cli.js')).registerRelayCommand) as typeof import('./relay/relay-cli.js').registerRelayCommand;
@@ -379,6 +396,7 @@ import { filterCliRootHelp } from './maturity/cli-maturity.js';
 import type { AdPipelinePlan, AdPipelineResult } from './ad-pipeline/run.js';
 import type { AcpPermissionApprover } from './acp/client.js';
 import { runGitCommand } from './git-fs/runner.js';
+import { fetchWithEnd } from './git-fs/fetch-with-end.js';
 import { loadWarmReuseEvidenceByConsumer } from './task-orchestrator/surfaces/warm-reuse-evidence.js';
 import { debug, redactSecretText, redactSecrets } from './debug/log.js';
 import { thawFrozenRestartRoot } from './tui/restart-chain.js';
@@ -400,13 +418,12 @@ import { selectedIndexFastRoot, selectedIndexNextTuiRoot, selectedRootArgs } fro
 import * as ui from './ui.js';
 import type { SyncMode } from './types.js';
 import type { OnboardingStepId } from './onboarding.js';
-import { getUserConfig, reloadUserConfig, userConfigPath, saveUserConfig, backupUserConfig, backupConfigPath, addRotationEntry, resolveRoleLlm } from './user-config.js';
+import { getUserConfig, reloadUserConfig, userConfigPath, saveUserConfig, backupUserConfig, backupConfigPath, addRotationEntry } from './user-config.js';
 import { registerReviewStats } from './cli/review-stats.js';
 import { registerReviewWatch } from './cli/review-watch.js';
 export { formatReviewStatsPercentage } from './cli/review-stats.js';
 export { runAutoInitialReview, type AutoInitialReviewerDeps } from './cli/review-watch.js';
 import type { RotationEntry } from './user-config/types.js';
-import { reviewReasoningEffort } from './model-tier/review-effort.js';
 import { configuredOpenGatewayKeys, isKeylessProvider, resolveProviderCredential } from './llm/provider-credentials.js';
 import {
   listSessions, loadSession, deleteSession, resolveSessionId,
@@ -1178,6 +1195,25 @@ async function runDevSayFromWords(
 
 registerPtyTakeoverCommands(program);
 registerPaneCommands(program);
+registerDesignCommands(program);
+registerFilmTrimCommands(program);
+if (!INDEX_FAST_ROOT) (require('./cli/chat-copy-cli.js') as typeof import('./cli/chat-copy-cli.js')).registerChatCopyCommands(program);
+if (!INDEX_FAST_ROOT) (require('./cli/hq-door-cli.js') as typeof import('./cli/hq-door-cli.js')).registerHqDoorCommands(program);
+registerDeviceCommands(program);
+registerGuestPauseCommands(program);
+if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'guests') (require('./cli/guests-report-cli.js') as typeof import('./cli/guests-report-cli.js')).registerGuestsReportCommand(program);
+if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'guests') (require('./cli/guests-keep-cli.js') as typeof import('./cli/guests-keep-cli.js')).registerGuestsKeepCommand(program);
+if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'guests') (require('./cli/guests-drill-cli.js') as typeof import('./cli/guests-drill-cli.js')).registerGuestsDrillCommands(program);
+if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'guests') (require('./cli/guests-alone-cli.js') as typeof import('./cli/guests-alone-cli.js')).registerGuestsAloneCommand(program);
+if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'guests') (require('./cli/guests-book-cli.js') as typeof import('./cli/guests-book-cli.js')).registerGuestsBookCommand(program);
+if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'guests') (require('./cli/guests-facts-cli.js') as typeof import('./cli/guests-facts-cli.js')).registerGuestsFactsCommand(program);
+(require('./cli/guests-say-cli.js') as typeof import('./cli/guests-say-cli.js')).registerGuestsSayCommand(program);
+(require('./cli/guests-count-cli.js') as typeof import('./cli/guests-count-cli.js')).registerGuestsCountCommands(program);
+(require('./cli/guests-cli.js') as typeof import('./cli/guests-cli.js')).registerGuestsCommands(program);
+registerGuestsRehearseCommand(program);
+if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'guests') (require('./cli/guests-hours-cli.js') as typeof import('./cli/guests-hours-cli.js')).registerGuestsHoursCommands(program);
+if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'guests') (require('./cli/guests-down-cli.js') as typeof import('./cli/guests-down-cli.js')).registerGuestsDownCommands(program);
+if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'guests') (require('./cli/guests-check-cli.js') as typeof import('./cli/guests-check-cli.js')).registerGuestsCheckCommands(program);
 registerPtyRecordCommand(program.commands.find((command) => command.name() === 'pty')!);
 registerElsCommands(program);
 program.command('tui')
@@ -1304,11 +1340,13 @@ registerRoleCommands(program);
 registerMachineCommands(program);
 registerPlaybookCommands(program);
 registerImageCommands(program);
+registerHomeCommands(program);
 registerAgentEnvCommands(program);
 // CLI entry: where action → resolveCurrentInstance → resolveInstance (instance universe).
 registerWhereCommand(program);
 registerBenchCommands(program);
 registerRtcuCommands(program);
+(require('./cli/live-eyes-cli.js') as typeof import('./cli/live-eyes-cli.js')).registerLiveEyesCommand(program);
 registerShadowCommand(program);
 registerLlmDetectCommand(program);
 // GOAL-ORCHESTRATION-NL: `eln orchestrate validate|plan|run|control|stop|layout|status` (orchestration/v1 specs).
@@ -1458,11 +1496,18 @@ hqCmd.command('promote').description('HQ 승격 런북 — 원천 = 대기 본�
   });
 hqCmd.command('handback').description('대기 본부 → 본부 복귀: 쓰기 멈춤 → 임대 반납 → 1등급 역동기 → 본부 임대 (기본 읽기 전용)')
   .option('--apply', '각 검사를 통과한 뒤 터미널 확인을 받고 이전 실행')
+  .option('--from <host>', '반납하는 쪽(지금 임대 보유자) — 선언 추론 대신 명시(DR-MOVE-AS-GRAPH: 임대가 대기 본부에 있으면 추론 방향이 뒤집힘)')
+  .option('--to <host>', '돌려받는 본부 — --from 과 함께')
+  .option('--no-service-control', '⑤b·⑧b 서비스 내리기/올리기를 건너뜀 — 그래프 수동 순서(서비스는 그래프 노드가 따로 다룸)')
   .option('--json', '단계별 결과·저널 경로 JSON 출력')
-  .action(async (opts: { apply?: boolean; json?: boolean }) => {
+  .action(async (opts: { apply?: boolean; json?: boolean; from?: string; to?: string; serviceControl?: boolean }) => {
     try {
-      const { transferHq, formatTransfer } = await import('./hq/transfer.js');
-      const result = transferHq('handback', opts.apply === true);
+      if (Boolean(opts.from) !== Boolean(opts.to)) throw new Error('--from and --to go together');
+      const { transferHq, formatTransfer, defaultTransferDeps } = await import('./hq/transfer.js');
+      if (opts.serviceControl === false && !(opts.from && opts.to)) throw new Error('--no-service-control needs --from/--to');
+      const deps = opts.from && opts.to ? { ...defaultTransferDeps(), standby: opts.from, home: opts.to } : undefined;
+      if (deps && opts.serviceControl === false) delete (deps as { services?: unknown }).services;
+      const result = deps ? transferHq('handback', opts.apply === true, deps) : transferHq('handback', opts.apply === true);
       if (opts.json) await writeStdoutJson(`${JSON.stringify(result)}\n`);
       else console.log(formatTransfer(result));
       if (!result.ok) process.exitCode = 1;
@@ -1793,6 +1838,9 @@ if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'def') {
 registerLandCommands(program);
 if (!INDEX_FAST_ROOT || INDEX_FAST_ROOT === 'win') {
   (require('./cli/win-office-cli.js') as typeof import('./cli/win-office-cli.js')).registerWinOfficeCommands(program);
+  (require('./cli/win-office-look-cli.js') as typeof import('./cli/win-office-look-cli.js')).registerWinOfficeLookCommands(program);
+  (require('./cli/win-do-cli.js') as typeof import('./cli/win-do-cli.js')).registerWinDoCommands(program);
+  (require('./cli/win-pcs-cli.js') as typeof import('./cli/win-pcs-cli.js')).registerWinPcsCommands(program);
 }
 registerResourceCommands(program);
 // RFC 실행·착지 루프 §3 — 태스크 컨텍스트 카드(`elanous card list|show` · ⛔ `task`/`tasks` 는 TOX 몫).
@@ -1892,8 +1940,14 @@ const capsuleWs = program.command('capsule').description('Capsule workspace life
 for (const action of ['ls', 'sweep']) capsuleWs.command(action).option('--json')
   .option('--root <dir>', 'Mission workspace root to scan', (v: string, a: string[]) => [...a, v], [] as string[])
   .action(async (o: { root?: string[] }) => {
-    await writeStdoutJson(JSON.stringify((await import('./worker/capsule-workspace-store.js')).workspaceCommand(action, undefined, { roots: o.root })) + '\n');
+    const failed = action === 'sweep' ? await (await import('./worker/failed-copy.js')).failedCopies() : undefined;
+    await writeStdoutJson(JSON.stringify((await import('./worker/capsule-workspace-store.js')).workspaceCommand(action, undefined, { roots: o.root, failed })) + '\n');
   });
+// KEPT-WORK-HQ-ANSWERS: HQ asks which commits keep finished folders here, and says which of them it holds.
+capsuleWs.command('unsaved').description('Commits that keep a finished work folder on this machine').option('--json')
+  .action(async () => { await writeStdoutJson(JSON.stringify((await import('./worker/capsule-workspace-store.js')).workspaceCommand('unsaved')) + '\n'); });
+capsuleWs.command('held <commit...>').description('HQ holds these commits: they keep no folder here any more').option('--json')
+  .action(async (ids: string[]) => { await writeStdoutJson(JSON.stringify((await import('./worker/capsule-workspace-store.js')).workspaceCommand('held', undefined, { ids })) + '\n'); });
 (await import('./cli/fail-cli.js')).registerFailureCommands(program);
 (await import('./cli/risk-phase-cli.js')).registerRiskCommands(program); // RISK-PHASE-PROTOCOL — `eln risk tick · status · snapshot · report`
 (await import('./cli/recipe-cli.js')).registerRecipeCommands(program);
@@ -2186,6 +2240,7 @@ const mcpCmd = program
   .command('mcp')
   .description('MCP (Model Context Protocol) server / client integration');
 registerMcpGatewayCommands(mcpCmd);
+registerMcpServersCommands(mcpCmd);
 
 registerRelayCommand(program);
 
@@ -2379,6 +2434,9 @@ telegramCmd
     const file = renderTelegramServiceFile({ platform: process.platform, command: telegramRunCommand(), uid: process.getuid?.() });
     if (!file) { ui.error(`telegram service: ${process.platform} 서비스 정의가 없다 (darwin·linux 만)`); process.exit(1); }
     if (opts.install) {
+      const { refuseRealUserService } = await import('./instance/real-user-service.js');
+      const refused = refuseRealUserService({ command: file.platform === 'darwin' ? 'launchctl' : 'systemctl' });
+      if (refused) { ui.error(`telegram service --install: ${refused}`); process.exit(1); }
       const fs = await import('node:fs');
       const { spawnSync } = await import('node:child_process');
       const result = installTelegramService(file, getUserConfig().telegram.poller, process.getuid?.() ?? 0, {
@@ -5486,7 +5544,7 @@ const selfOrchestrateCmd = selfCmd
             const policy = await import('./task-orchestrator/surfaces/gate-pod-pool-policy.js');
             const traffic = policy.readTrafficDispatchSnapshot(process.env);
             if (traffic !== null && !policy.releaseGateTrafficActive(traffic)) return { pool: explicitPodPool };
-            const release = await import('../scripts/release-loop/unattended-release.js');
+            const release = await import('./release-loop/release-settings.js');
             const result = policy.excludeGatePoolMembers(explicitPodPool, release.releaseLoopConfig().gatePodPool, traffic);
             const reason = 'reason' in result ? result.reason : undefined;
             return reason || !result.pool ? { reason: reason ?? 'task-pod-pool-filter-produced-empty-pool' } : { pool: result.pool };
@@ -5822,7 +5880,7 @@ const selfOrchestrateCmd = selfCmd
           pool = new poolMod.PodPoolScheduler(finalMembers);
           poolMembers = finalMembers;
           let cloudVmCommand: string | undefined;
-          try { cloudVmCommand = (await import('../scripts/release-loop/unattended-release.js')).releaseRehearsalConfig().cloudVmCommand; }
+          try { cloudVmCommand = (await import('./release-loop/release-settings.js')).releaseRehearsalConfig().cloudVmCommand; }
           catch (error) { debug.log('fleet.cloud-burst', 'vm-command-unavailable', { error: error instanceof Error ? error.message : String(error) }, { level: 'warn' }); }
           cloudBurstRuntime.installCloudBurstAuto({
             pool,
@@ -5872,7 +5930,7 @@ const selfOrchestrateCmd = selfCmd
         let grokApiKeyOptIn = false;
         {
           // SUBSCRIPTION-EXHAUST-REROUTE (0.2.24): a Pod launch with no child model gets the configured default
-          // (tools.selfImplement.podChildDefault · default openrouter/z-ai/glm-5.3) instead of falling to codex.
+          // (tools.selfImplement.podChildDefault · default: the GLM on OpenRouter) instead of falling to codex.
           // It fills the same flags a named launch carries, so every check below runs unchanged.
           const child = opts as { childLlmProvider?: string; childLlmModel?: string; childLlmEffort?: string };
           const { resolvePodChildDefault } = await import('./task-orchestrator/surfaces/pod-child-default.js');
@@ -5932,9 +5990,9 @@ const selfOrchestrateCmd = selfCmd
             && launchChain.includes('codex-credits')
             && (!launchChain.includes('grok') || launchChain.indexOf('codex-credits') > launchChain.indexOf('grok'));
           // POL1 — say which policy this launch uses and where it came from; warn when a test universe disagrees with production.
-          const { effectiveInstanceRoot, prodInstanceRoot } = await import('./instance/resolve.js');
+          const { effectiveInstanceRoot, isOperatingHouse, prodInstanceRoot } = await import('./instance/resolve.js');
           const root = effectiveInstanceRoot();
-          const kind = root === prodInstanceRoot() ? 'prod' as const : 'test' as const;
+          const kind = isOperatingHouse(root) ? 'prod' as const : 'test' as const;
           let production: ReturnType<typeof resolveCodexQuotaPolicy> | undefined;
           if (kind === 'test') {
             try {
@@ -6832,7 +6890,7 @@ selfCmd
     const { spawnSync } = await import('node:child_process');
     const { reviewPullRequest, renderReview } = await import('./agent-substrate/pr-reviewer.js');
     const { createRepositoryReferencedFileReader } = await import('./self-implement/goal-file-reader.js');
-    const { streamLLM, getProvider, getProviderForConfig } = await import('./llm.js');
+    const { makeReviewApiLlm } = await import('./agent-substrate/review-api-llm.js');
     const { registerStandaloneLogSink } = await import('./domains/standalone-log-sink.js');
     const { debug } = await import('./debug/log.js');
     const { apiReviewModelFromRoleSpec, runSelfReviewCliCommand, reviewerContextArgs, selfReviewJsonLine } = await import('./agent-substrate/self-review-cli.js');
@@ -6869,6 +6927,8 @@ selfCmd
       // ⭐ S2 — 리뷰 증거를 이 PR 이 저작한 변경으로 좁히기 위한 git seam. 배선이 빠지면
       //   이미 머지된 남의 작업이 이 PR 것으로 보여 거짓 scope-creep 판정이 되돌아온다.
       git: (args, timeoutMs, env) => {
+        const ended = fetchWithEnd(undefined, args, timeoutMs, env);
+        if (ended) return ended;
         // git-spawn-allow: This is the injected low-level runner consumed by self-review's direct runGitWithRetry path; routing it through runGitCommand would recurse through the retry seam.
         const r = spawnSync('git', args, { encoding: 'utf-8', timeout: timeoutMs, maxBuffer: 12 * 1024 * 1024, ...(env ? { env } : {}) });
         return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
@@ -6880,39 +6940,7 @@ selfCmd
       // ⛔⭐ 하드코딩 금지(🩸 2026-09-23 실측: 여기 'medium' 이 박혀 있었다) — 무인 리뷰와 «같은» 규칙.
       //   대표 결정: 리뷰는 high. 역할 티어의 effort 를 쓰고, 티어가 없으면 high.
       //   명시 `--model` 이면 provider 를 그 모델의 것으로 «고정»한다 — 라우터 폴백(grok 등)으로 조용히 넘어가지 않고 오류로 낸다.
-      makeApiLlm: (model, o) => {
-        const effort = reviewReasoningEffort(resolveRoleLlm('review'));
-        return async (prompt: string) => {
-          // REVIEW-NATIVE-ACP-CHANNELS — a native-channel review runs on the subscription or not at all (fail visible).
-          if (o?.subscriptionOnly) {
-            const { assertNativeReviewSubscription } = await import('./agent-substrate/review-channel.js');
-            assertNativeReviewSubscription(o.providerName ?? '');
-          }
-          let configuredProvider;
-          if (o?.providerName) {
-            try {
-              const config = getUserConfig();
-              configuredProvider = getProviderForConfig({ ...config, llm: { ...config.llm, provider: o.providerName } }, model);
-            } catch (error) {
-              debug.log('self-review', 'role-review-config-provider-error', {
-                provider: o.providerName, model, source: 'roleLlm.review',
-                reason: error instanceof Error ? error.message : String(error),
-              }, { level: 'error' });
-              throw error;
-            }
-          }
-          return streamLLM([{ role: 'user', content: prompt }], () => {}, {
-            model,
-            // ⛔ 어댑터 기본 2048 은 리뷰 응답을 자른다(VERDICT/MUST-FIX 줄이 잘리면 reviewed=false 로 접힌다).
-            maxTokens: 16_000,
-            ...(configuredProvider ? { provider: configuredProvider } : o?.pinProvider ? { provider: getProvider(model) } : {}),
-            ...(o?.onResolved ? { onResolvedProvider: o.onResolved } : {}),
-            ...(effort ? { reasoningEffort: effort } : {}),
-            // Text-only turn: no tools are offered, nothing is executed (read-only by construction · review-channel.ts).
-            ...(o?.subscriptionOnly ? { subscriptionOnly: true } : {}),
-          });
-        };
-      },
+      makeApiLlm: makeReviewApiLlm,
       makeAcpLlm: (o) => {
         // ⚠️ 동기 팩토리라 여기서 동적 import 를 쓸 수 없다 — 지연 로드해 첫 호출에 붙인다.
         // ⭐ 본문은 `makeLazyAcpReviewLLM` 이 갖는다 — 여기 익명 화살표로 두면 «인자 유실 회귀»를
@@ -7509,6 +7537,7 @@ registerDocsCommands(program);
 registerPrivateLedgerCommands(program);
 registerFleetCommands(program);
 registerReceiptCommands(program);
+registerGoalCommands(program);
 registerCopilotCommands(program);
 
 // ── ops (운영 관측 — 지금 뭐 도나·이상 없나·상태 전이) ──
@@ -7633,7 +7662,9 @@ codexMirrorCmd.command('push <host>')
         throw new Error('credential owner cannot be a mirror');
       const { chooseMirrorPush, collectProviderAccessMirrorsWithReport, formatProviderMirrorKept, formatProviderMirrorSummary, loadProviderAccessMirrorPolicy } = await import('./oauth/provider-access-mirror.js');
       const accounts = accountsStore.listCodexAccountsInStore();
-      const choice = chooseMirrorPush(accounts.map(account => account.name), asked, loadProviderAccessMirrorPolicy());
+      const { codexOnlyAsk, isCodexOnlyHost } = await import('./kit/resource-facts/codex-only-host.js');
+      const wanted = codexOnlyAsk(target.host, asked, isCodexOnlyHost(target.host));
+      const choice = chooseMirrorPush(accounts.map(account => account.name), wanted, loadProviderAccessMirrorPolicy());
       const providerReport = collectProviderAccessMirrorsWithReport({ autoRefreshGrok: true, only: choice.providers });
       const providerMirrors = providerReport.mirrors;
       if (accounts.length > 16) throw new Error('Codex 계정이 16개를 넘어 미러를 안전하게 교체할 수 없다');
@@ -7660,7 +7691,7 @@ codexMirrorCmd.command('push <host>')
         },
         deliver: mirrors => deliverCodexMirrorAndRecord(target.host, () => parentHost.installRemoteCodexCliMirror(target, mirrors, undefined, { partial: choice.partial })),
       });
-      if (choice.providers.length || (!asked.only && !asked.account)) parentHost.installRemoteProviderAccessMirrors(target, providerMirrors);
+      if (choice.providers.length || (!wanted.only && !wanted.account)) parentHost.installRemoteProviderAccessMirrors(target, providerMirrors);
       const keptText = formatProviderMirrorKept(providerReport);
       const skippedText = codex.skipped.length ? ` · 건너뜀=${codex.skipped.map((s) => `${s.account}(${s.reason})`).join(',')}` : '';
       const refreshText = providerReport.grokRefreshOutcome ? ` · grok갱신=${providerReport.grokRefreshOutcome}` : '';
@@ -7788,6 +7819,24 @@ browserBoxCmd.command('sign-out <name>').option('--json').action(async (name: st
   await boxWords(result, opts.json);
   if (result.ok !== true) process.exitCode = 1;
 });
+// CONNECT-ASIDE-ABILITY-LIST: connect src/aside/ability-ledger.ts to the browser door.
+program.commands.find(command => command.name() === 'browser')!.command('aside-list')
+  .description('Print the Aside ability list and which abilities are ours')
+  .action(async () => {
+    const { asideAbilityRows, assertYesBackedByGreen } = await import('./aside/ability-ledger.js');
+    const { readSceneExpectStatus } = await import('./browser-world/aside-ability-table.js');
+    const greenScenes = new Set<string>();
+    for (const row of asideAbilityRows()) {
+      if (row.oursScene && readSceneExpectStatus(`browser/${row.oursScene}`).green) {
+        greenScenes.add(row.oursScene);
+      }
+    }
+    const rows = asideAbilityRows(greenScenes);
+    assertYesBackedByGreen(rows);
+    for (const row of rows) {
+      console.log(`${row.ability}: ${row.shownAsYes ? 'yes' : 'no'} (${row.oursScene ?? 'none'})`);
+    }
+  });
 
 agentCmd.command('plan <mission>')
   .description('환경을 감지해 도구 사다리 시작 칸 표시 (설치·미션 실행 없음)')
@@ -12557,7 +12606,7 @@ nexusCmd
           process.exit(1);
         }
         console.log(`launchd: ${res.reason}`);
-      } else if (res.outcome === 'not-supported') {
+      } else if (res.outcome === 'not-supported' || res.outcome === 'refused') {
         console.error(`launchd: ${res.reason}`);
         process.exit(1);
       } else {
@@ -12579,7 +12628,7 @@ nexusCmd
       if (res.linger) console.log(res.linger.ok
         ? '         linger enabled — the service starts at boot without a login.'
         : `         ⚠ linger not enabled — after a reboot nexus starts only when you log in: ${res.linger.detail}`);
-    } else if (res.outcome === 'not-supported') {
+    } else if (res.outcome === 'not-supported' || res.outcome === 'refused') {
       console.error(`systemd: ${res.reason}`);
       process.exit(1);
     } else {
@@ -12607,7 +12656,7 @@ nexusCmd
         console.log(`launchd: ${res.bootedOut ? 'booted out' : 'not loaded'}, plist ${res.removedFile ? 'removed' : 'absent'}.`);
       } else if (res.outcome === 'not-installed') {
         console.log('launchd: not installed.');
-      } else if (res.outcome === 'not-supported') {
+      } else if (res.outcome === 'not-supported' || res.outcome === 'refused') {
         console.error(`launchd: ${res.reason}`);
         process.exit(1);
       } else {
@@ -12623,7 +12672,7 @@ nexusCmd
       console.log(`systemd: ${res.stopped ? 'stopped' : 'not running'}, ${res.disabled ? 'disabled' : 'not enabled'}, unit ${res.removedFile ? 'removed' : 'absent'}.`);
     } else if (res.outcome === 'not-installed') {
       console.log('systemd: not installed.');
-    } else if (res.outcome === 'not-supported') {
+    } else if (res.outcome === 'not-supported' || res.outcome === 'refused') {
       console.error(`systemd: ${res.reason}`);
       process.exit(1);
     } else {
@@ -12633,20 +12682,67 @@ nexusCmd
   });
 
 // 휴대폰 앱 온보딩 — 링크 하나(⊕ QR)로 이 Mac 의 넥서스에 붙인다(대표 2026-09-30 · 아이폰 첫 화면 단순화).
-program
-  .command('phone')
-  .description('Connect the phone app to this Mac')
+const phoneCmd = program.command('phone').description('Connect the phone app to this computer');
+phoneCmd
   .command('link')
-  .description('Print a one-tap connect link (and a QR code) for the Elanous phone app')
+  .description('Show a QR (one phone, once, ten minutes) for the Elanous phone app')
+  .option('--headquarters', 'On a headquarters: only a phone on its own list can use the QR')
   .option('--simulator', 'Use the loopback address (the simulator on this Mac) instead of the tailnet address — `--local` is taken by the global remote flag')
   .option('--relay', 'Use the end-to-end encrypted relay (nexus.relay) even when a tailnet address exists — no tailnet needed on the phone')
   .option('--android [serial]', 'Hand the link straight to a USB-connected Android phone (adb reverse + am start · the token is never printed)')
-  .option('--temp', 'Use a short-lived token instead of the owner token')
+  .option('--temp', 'Put a key into the link that ends within a day (older phone apps)')
   .option('--ttl <duration>', 'Lifetime for --temp (max 24h)', '24h')
   .option('--no-qr', 'Do not print a QR code')
-  .action(async (opts: { simulator?: boolean; relay?: boolean; android?: boolean | string; temp?: boolean; ttl: string; qr: boolean }) => {
+  .action(async (opts: { headquarters?: boolean; simulator?: boolean; relay?: boolean; android?: boolean | string; temp?: boolean; ttl: string; qr: boolean }) => {
     const { runPhoneLink } = await import('./cli/phone-link.js');
-    process.exitCode = await runPhoneLink({ local: opts.simulator, relay: opts.relay, android: opts.android, temp: opts.temp, ttl: opts.ttl, qr: opts.qr });
+    process.exitCode = await runPhoneLink({ headquarters: opts.headquarters, local: opts.simulator, relay: opts.relay, android: opts.android, temp: opts.temp, ttl: opts.ttl, qr: opts.qr });
+  });
+phoneCmd.command('list').description('Phones connected to this computer').action(async () => {
+  const { listPhones } = await import('./auth/phone-keys.js');
+  const phones = listPhones();
+  if (!phones.length) { console.log('연결된 휴대폰이 없어요.'); return; }
+  for (const phone of phones) console.log(`${phone.id}\t${phone.name}\t${phone.createdAt}\t${phone.lastUsedAt}`);
+});
+phoneCmd.command('end <id>').description('End one phone: its key and its open connections').action(async (id: string) => {
+  const { endPhone } = await import('./auth/phone-keys.js');
+  if (endPhone(id)) {
+    await (await import('./web-terminal/phone-shell.js')).endShellsWithoutPhone().catch(() => 0);
+    console.log('끊었어요. 그 휴대폰은 새 QR을 비춰야 다시 들어올 수 있어요.');
+  }
+  else { console.error('그 번호의 휴대폰이 없어요. `elanous phone list` 로 확인해 주세요.'); process.exitCode = 1; }
+});
+phoneCmd.command('share').description('Let your own devices reach this computer over Tailscale').action(async () => {
+  const { answerPhone, PHONE_ROAD_WORDS } = await import('./cli/phone.js');
+  const said = await answerPhone('share');
+  if (said.ok) console.log('켰어요. 이제 `elanous phone link` 로 QR을 띄우세요.');
+  else { console.error(said.road === 'headquarters' ? PHONE_ROAD_WORDS.headquarters : '켜지 못했어요. Tailscale이 켜져 있는지 보고 다시 해 주세요.'); process.exitCode = 1; }
+});
+// PHONE-DIARY — what the phone, the service and the chat did in the same minutes, and the few harmless things a computer may ask of a phone.
+const phoneTold = (told: { code: number; text: string }): void => { console.log(told.text); process.exitCode = told.code; };
+phoneCmd.command('logs').description('One timeline of the phone, the service and the chat')
+  .option('--since <time>', '30m, 2h, 3d (default 30m)').option('--what <groups>', '앱, 연결, 화면, 오류, 알림, 일, 채팅, 서비스 — separated by commas').option('--phone <id>', 'Only this phone').option('--json', 'As JSON')
+  .action(async (opts: { since?: string; what?: string; phone?: string; json?: boolean }) => phoneTold((await import('./cli/phone-diary.js')).phoneLogs(opts)));
+phoneCmd.command('status').description('Each phone: build, last seen, what is open, last problems').option('--json', 'As JSON')
+  .action(async (opts: { json?: boolean }) => phoneTold((await import('./cli/phone-diary.js')).phoneStatus(opts)));
+phoneCmd.command('do <what> [function]').description('state | send | reload | reconnect | off <function> | on <function> | update — nothing else').option('--phone <id>', 'Which phone')
+  .action(async (what: string, of: string | undefined, opts: { phone?: string }) => phoneTold((await import('./cli/phone-diary.js')).phoneDo(what, of, opts)));
+phoneCmd.command('ask <what> [id]', { hidden: true }).description('One question of the settings page, answered as JSON').action(async (what: string, id?: string) => {
+  const asks = ['status', 'invite', 'wait', 'drop', 'end', 'share'] as const;
+  const ask = asks.find((name) => name === what);
+  if (!ask) throw new Error('unknown question');
+  const { answerPhone } = await import('./cli/phone.js');
+  await writeStdoutJson(JSON.stringify(await answerPhone(ask, id)) + '\n');
+});
+
+const noticesCmd = program.command('notices').description('Inspect notification delivery and answer history');
+noticesCmd
+  .command('why <key>')
+  .description('Explain why a notification was silent, when Apple took or refused it, and which device answered')
+  .action(async (key: string) => {
+    const { explainNoticeKey } = await import('./cli/notices-cli.js');
+    const res = explainNoticeKey(key);
+    if (res.ok) console.log(res.text);
+    else { console.error(res.text); process.exitCode = 1; }
   });
 
 // ── ACP — Agent Client Protocol (claude-code, codex, ...) ──
@@ -12699,6 +12795,25 @@ tokenCmd
     const n = revokeTempTokens(opts.all ? { all: true } : opts.label ? { label: opts.label } : { id });
     console.log(`revoked ${n}`);
     if (n === 0 && id) process.exitCode = 1;
+  });
+
+tokenCmd
+  .command('devices')
+  .description('Browsers of your own devices that stay signed in at this headquarters')
+  .action(async () => {
+    const [{ listOwnDevices }, { listLetIn }] = await Promise.all([import('./auth/own-devices.js'), import('./auth/let-in.js')]);
+    const rows = listOwnDevices(), letIn = listLetIn();
+    if (rows.length + letIn.length === 0) { console.log('(none)'); return; }
+    for (const d of letIn) console.log(`${d.device}\t${d.name}\tlet in ${d.at.slice(0, 10)} by the finger of ${d.by}`);
+    for (const r of rows) console.log(`${r.id}\t${r.name}\tsince ${r.createdAt.slice(0, 10)}\tlast used ${r.lastUsedAt.slice(0, 10)}`);
+  });
+
+tokenCmd
+  .command('end-device <id>')
+  .description('End one of them at once: it needs the company sign-in again, or the finger when a finger let it in')
+  .action(async (id: string) => {
+    const { endOwnDeviceAndTokens } = await import('./nexus/api/hq-operator-session.js');
+    if (endOwnDeviceAndTokens(id)) console.log(`ended ${id}`); else { console.error(`no such device: ${id}`); process.exitCode = 1; }
   });
 
 tokenCmd
@@ -13964,6 +14079,10 @@ export async function runTuiSelfRestartOnStaleBuild(deps: TuiSelfRestartDeps = {
   for (const [key, value] of Object.entries(process.env)) if (typeof value === 'string') env[key] = value;
   env.ELANOUS_TUI_RESTART_GEN = String(generation + 1);
   env.ELANOUS_TUI_RESTART_AT = String(now());
+  if (deps.migrateRequestId && deps.migrateSessionId !== undefined) {
+    env.ELANOUS_MIGRATE_SUCCESS_REQUEST = deps.migrateRequestId;
+    env.ELANOUS_MIGRATE_SUCCESS_SESSION = decision.sessionId;
+  }
   report('relaunch', {
     sessionId: decision.sessionId,
     claimedAt: decision.claimedAt,

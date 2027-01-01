@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPW-BUILD-CHANGE-BY-SENTENCE-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The scene checks the app change route, preview version, live page, data overlay, and previous try-change flow."
+    }
+  }
+}

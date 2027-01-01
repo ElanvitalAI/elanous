@@ -1,3 +1,4 @@
+import { GLM_OPENROUTER_MODEL } from '../../src/kit/resource-facts/glm-model.js';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -80,10 +81,10 @@ describe('release notes Korean repair', () => {
       process.env.ELANOUS_KEY_CACHE_DIR = cacheDir;
       _resetKeyCacheForTests();
       setUserConfigOverlay((current) => ({ ...current, llm: { ...current.llm, provider: 'anthropic', apiKey: foreignKey, baseUrl: foreignBaseUrl } }));
-      const selected = notesRepairLlmConfig({ ...config, llm: { ...config.llm, provider: 'anthropic', apiKey: foreignKey, baseUrl: foreignBaseUrl } }, 'openrouter/z-ai/glm-5.3');
+      const selected = notesRepairLlmConfig({ ...config, llm: { ...config.llm, provider: 'anthropic', apiKey: foreignKey, baseUrl: foreignBaseUrl } }, GLM_OPENROUTER_MODEL);
       expect('apiKey' in selected.llm).toBe(false);
       expect('baseUrl' in selected.llm).toBe(false);
-      await expect(glmTranslator('Korean line', 'openrouter/z-ai/glm-5.3')).rejects.toThrow();
+      await expect(glmTranslator('Korean line', GLM_OPENROUTER_MODEL)).rejects.toThrow();
       expect(sent.length).toBeGreaterThan(0);
       expect(sent.every((request) => request.authorization === `Bearer ${envKey}`)).toBe(true);
       expect(sent.every((request) => request.url.startsWith('https://openrouter.ai/api/v1/chat/completions'))).toBe(true);
@@ -98,10 +99,10 @@ describe('release notes Korean repair', () => {
       sent.length = 0;
       _resetKeyCacheForTests();
       setUserConfigOverlay((current) => ({ ...current, llm: { ...current.llm, provider: 'openrouter', apiKey: configuredKey, baseUrl: configuredBaseUrl } }));
-      const configured = notesRepairLlmConfig({ ...config, llm: { ...config.llm, provider: 'openrouter', apiKey: configuredKey, baseUrl: configuredBaseUrl } }, 'openrouter/z-ai/glm-5.3');
+      const configured = notesRepairLlmConfig({ ...config, llm: { ...config.llm, provider: 'openrouter', apiKey: configuredKey, baseUrl: configuredBaseUrl } }, GLM_OPENROUTER_MODEL);
       expect(configured.llm.apiKey).toBe(configuredKey);
       expect(configured.llm.baseUrl).toBe(configuredBaseUrl);
-      await expect(glmTranslator('Korean line', 'openrouter/z-ai/glm-5.3')).rejects.toThrow();
+      await expect(glmTranslator('Korean line', GLM_OPENROUTER_MODEL)).rejects.toThrow();
       expect(sent.length).toBeGreaterThan(0);
       expect(sent.every((request) => request.authorization === `Bearer ${configuredKey}`)).toBe(true);
       expect(sent.every((request) => request.url.startsWith(`${configuredBaseUrl}/chat/completions`))).toBe(true);
@@ -214,7 +215,7 @@ describe('release notes Korean repair', () => {
       calls.push(`${model}:${line}`);
       return 'The updated item is ⟦CODE0⟧.';
     });
-    expect(calls).toEqual(['openrouter/z-ai/glm-5.3:수정된 항목은 ⟦CODE0⟧ 입니다.']);
+    expect(calls).toEqual([`${GLM_OPENROUTER_MODEL}:수정된 항목은 ⟦CODE0⟧ 입니다.`]);
     expect(result.text).toBe([
       '# Release notes',
       'This release improves speed.',

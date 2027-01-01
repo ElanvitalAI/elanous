@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-18DDB261-18826-1-PROOF": {
+      "expect": "green",
+      "reason": "The registered desktop fanout scene resolves and runs its bounded stop and restore checks.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

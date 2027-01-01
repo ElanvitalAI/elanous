@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: TV-BACK-KEY-STAYS-IN-THE-PAGE
+    module: src/ux-sim/sim-world/supervisors/tv-back-key-stays-in-the-page.ts

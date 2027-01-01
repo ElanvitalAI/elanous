@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-AUDITOR-ORGAN-MACROPHAGE-INEFFECTIVE-KPI-2612292317-REST-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "An unresolved failure stops the release and remains blocked after remeasurement."
+    }
+  }
+}

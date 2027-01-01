@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { isLlmReplayPlaceholderLine, restorableChatMessages, storedUserNumber, stripLlmReplayPlaceholders } from './session-restore';
 import { appendMessage, createSession, forkSessionById } from '../../../../src/session';
 import type { ChatBlock } from './chat-runtime';
+import { buildToolTraceMessage } from '../../../../src/session/chat';
 
 /** ⛔⭐⭐⭐ **복원된 화면이 「LLM 재현용 글자」로 덮이지 않는다.**
  *
@@ -15,6 +16,16 @@ import type { ChatBlock } from './chat-runtime';
  *  ⛔ 그 글자는 «버그»가 아니라 **LLM 대화 재현용 표식**이다 ⇒ 데이터는 그대로 두고 «화면에만» 안 그린다. */
 
 describe('LLM 재현용 자리표시자를 가린다 — 데이터는 그대로 두고 화면에만', () => {
+  it('restores one finished debate from a long stored tool result', () => {
+    const trace = buildToolTraceMessage('work_together', {}, {
+      ok: true, record: { details: 'x'.repeat(3000) },
+      together: { answer: 'Final answer', open: 'Open doubt', members: [{ name: 'Mina', role: 'Chair', status: 'done', words: 'Mina position' }] },
+    });
+    const restored = restorableChatMessages([trace, { role: 'assistant', content: 'Done.' }], 0);
+    const cards = restored.flatMap(message => message.blocks ?? []).filter(block => block.kind === 'together');
+    expect(cards).toHaveLength(1);
+    expect(cards[0]).toMatchObject({ card: { answer: 'Final answer', open: 'Open doubt' } });
+  });
   it('retains an interrupted answer and its ended tool identifiers', () => {
     const halfAnswer = { turnId: 'turn-1', tools: [{ id: 'cmd-1', name: 'command', state: 'completed' }] };
     expect(restorableChatMessages([{ role: 'assistant', content: 'half', halfAnswer }], 0)).toMatchObject([{ text: 'half', incomplete: true, halfAnswer }]);
@@ -422,6 +433,13 @@ describe('복원 — 툴 결과의 이미지', () => {
     const other = restorableChatMessages([{ ...trace, toolName: 'srv__other' }, { role: 'assistant', content: 'Done.' }], 0).at(-1)!.blocks!;
     expect(other.some((b) => b.kind === 'schedule')).toBe(false);
   });
+
+  it('shows a drawing the chat changed, with its way back, when the chat is reopened', () => {
+    const drawing = { board: 'b1', title: 'Cover', revision: 'r1', frame: 'f1' };
+    const trace = { role: 'tool', content: '⚙️ design_change', toolName: 'design_change', toolArgs: '{}', toolResult: JSON.stringify({ ok: true, drawing }) };
+    const blocks = restorableChatMessages([{ role: 'user', content: 'Bigger title' }, trace, { role: 'assistant', content: 'Done.' }], 0).at(-1)!.blocks!;
+    expect(blocks.filter((b) => b.kind === 'drawing').map((b) => b.kind === 'drawing' && b.change)).toEqual([drawing]);
+  });
 });
 
 test('restores a saved attached picture instead of its placeholder', () => {
@@ -435,6 +453,22 @@ test('restores a saved attached picture instead of its placeholder', () => {
   ]);
   expect(restorableChatMessages([{ role: 'user', content: '[image]\n[attached image path: /tmp/att-abc-123/photo.png]' }], 0, source)[0]!.blocks).toHaveLength(1);
   expect(restorableChatMessages([{ role: 'user', content: 'I wrote [image]' }], 0, source)[0]!.text).toBe('I wrote [image]');
+});
+
+test('SENT-FILE-BY-ITS-NAME: a sent file is a file again, not a line with its place; the text for «start again» stays whole', () => {
+  const place = '/tmp/elanous-attachments/att-abc-0001/예약 표 (2) [a].csv', windows = 'C:\\tmp\\elanous-attachments\\att-abc-0002\\b.zip';
+  const content = `[attached] ${place}\n\n[attached] ${windows}\n\nHow many?\n\nSay it.`;
+  const [row] = restorableChatMessages([{ role: 'user', content, ts: '2026-12-29T01:02:03.000Z' }], 0);
+  expect(row!.blocks).toEqual([{ kind: 'text', text: 'How many?\n\nSay it.' }, { kind: 'file', place }, { kind: 'file', place: windows }]);
+  expect([row!.text, row!.timestamp]).toEqual([content, Date.parse('2026-12-29T01:02:03.000Z')]);
+  expect(storedUserNumber([{ role: 'user', content }], [row!], 0)).toBe(1);
+  expect(restorableChatMessages([{ role: 'user', content: `[attached] ${place}` }], 0)[0]!.blocks).toEqual([{ kind: 'file', place }]);
+  // With a picture both stand there, and the message keeps its own time.
+  const both = restorableChatMessages([{ role: 'user', content: `[attached] ${place}\n\nLook\n[image]\n[attached image path: /tmp/elanous-attachments/att-abc-0003/p.png]`, ts: '2026-12-29T01:02:03.000Z' }], 0, { baseUrl: '' })[0]!;
+  expect([both.blocks!.map((block) => block.kind), both.timestamp]).toEqual([['text', 'image', 'file'], Date.parse('2026-12-29T01:02:03.000Z')]);
+  // Words of the person, and what an answer says, stay as they are.
+  for (const said of ['[attached] /etc/hosts', `see [attached] ${place}`]) expect(restorableChatMessages([{ role: 'user', content: said }], 0)[0]!.blocks).toBeUndefined();
+  expect(restorableChatMessages([{ role: 'assistant', content: `[attached] ${place}` }], 0)[0]!.blocks).toBeUndefined();
 });
 
 describe('storedUserNumber — «edit and start again from here» in a conversation where a tool was used', () => {
@@ -470,5 +504,23 @@ describe('storedUserNumber — «edit and start again from here» in a conversat
   it('is null when the conversation on screen is not the stored one', () => {
     expect(storedUserNumber([...stored, { role: 'user', content: 'from another window' }], shown, 0)).toBeNull();
     expect(storedUserNumber(stored, [{ role: 'user', text: 'first' }, { role: 'user', text: 'other' }], 1)).toBeNull();
+  });
+});
+
+describe('whose answer it is', () => {
+  const stored = [
+    { role: 'user', content: 'a table' }, { role: 'assistant', content: 'here', botTurnOwner: 'w' },
+    { role: 'user', content: 'and you?', botTurnOwner: 'w' }, { role: 'assistant', content: 'me', botTurnOwner: '' },
+    { role: 'user', content: 'x' }, { role: 'assistant', content: 'old', botTurnOwner: 'gone' },
+  ];
+  const names = (byId: Map<string, { personaId: string; displayName: string }> | null) =>
+    restorableChatMessages(stored, 0, undefined, { byId, gone: 'A bot you removed' }).map((m) => m.persona?.displayName);
+
+  it('a bot keeps its answer, a removed one is said, Elanous and the person have no name beside them', () => {
+    expect(names(new Map([['w', { personaId: 'w', displayName: '글벗' }]]))).toEqual([undefined, '글벗', undefined, undefined, undefined, 'A bot you removed']);
+  });
+  it('bots that could not be read are not called removed', () => {
+    expect(names(null)).toEqual(Array(6).fill(undefined));
+    expect(restorableChatMessages(stored, 0).every((m) => m.persona === undefined)).toBe(true);
   });
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-BROKEN-WEB-BUILD-54D71038EC28-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real static build stages synthetic repository data imports and preserves the prior web-build proof."
+    }
+  }
+}

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
   activeCooldown, classifyGhCall, cooldownPath, detectRateLimit, ghGovernorPolicyPath, governGhRun, GOVERNOR_EXIT, governorActor, governorSeat, graphqlUsedLastHour,
-  graphRunActor, observeGhCall, isActorKey, isGovernorRefusal, laneCapNow, laneOf, ledgerPath, noteRateLimit, parseGhGovernorPolicy, type GhGovernorPolicy, type GovernorDeps, type RawGhRun,
+  graphRunActor, observeGhCall, isActorKey, isGovernorRefusal, laneCapNow, laneOf, ledgerPath, noteRateLimit, parseGhGovernorPolicy, type GhGovernorPolicy, type GovernorDeps, type RawGhRun, governGhRunAsync,
 } from './index.js';
 import { readRateWindowFile, writeRateWindowFile } from './rate-window.js';
 import { invalidateOpenPrSnapshot, localGitLatestPath, readOpenPrSnapshot, readOpenPrSnapshotFile, snapshotPath, type SnapshotDeps, type SnapshotRun } from './open-pr-snapshot.js';
@@ -17,6 +17,15 @@ const policy = (): GhGovernorPolicy => parseGhGovernorPolicy(readFileSync(ghGove
 const T0 = Date.parse('2026-11-28T11:00:00.000Z');
 const ok = (stdout: string): RawGhRun => ({ status: 0, stdout: Buffer.from(stdout), stderr: Buffer.alloc(0) });
 const LIMIT = 'GraphQL: API rate limit already exceeded for user ID 19355785.';
+
+test('a dead cooldown probe is not held when the process lookup is permission-limited', () => {
+  const root = tmp();
+  mkdirSync(join(root, 'gh-governor'), { recursive: true });
+  writeFileSync(join(root, 'gh-governor', 'cooldown-graphql.json'), JSON.stringify({
+    until: T0 + 600_000, at: T0, durationSec: 900, reason: 'probe', firstHitBy: 'test', label: 'pr view', hits: 1, probe: 2 ** 30,
+  }));
+  expect(activeCooldown({ stateRoot: root, now: () => T0 }, 'graphql')).toBeNull();
+});
 
 describe('policy (graphs/policies/gh-governor.yaml)', () => {
   test('the shipped YAML parses with the incident numbers', () => {
@@ -165,6 +174,28 @@ describe('global cooldown', () => {
     const skipped = governGhRun(withRateWindow, ['api', list], () => ok('[]'));
     expect(skipped.status).toBe(GOVERNOR_EXIT);
     expect(skipped.stderr.toString('utf8')).toContain('모름 2건');
+  });
+  test('GH-FILES-PAGES-COUNTED: slurped file pages are recorded exactly and are not unknown', () => {
+    const root = tmp(); const d = gov(root, 'OP', () => T0);
+    const args = ['api', 'repos/o/r/pulls/7/files?per_page=100', '--paginate', '--slurp'];
+    governGhRun(d, args, () => ({
+      ...ok(JSON.stringify([[{ filename: 'a.ts' }], [{ filename: 'b.ts' }], [{ filename: 'c.ts' }]])),
+      stderr: Buffer.from('warning: scripted transport'),
+    }));
+    const row = JSON.parse(readFileSync(ledgerPath(root, T0), 'utf8').trim()) as { rt: string; n?: number; nu?: number };
+    expect(row).toMatchObject({ rt: 'pulls/:n/files', n: 3 });
+    expect(row.nu).toBeUndefined();
+  });
+  test('a paged file list that breaks off is a failure, also when a patch in it speaks of a rate limit', async () => {
+    const args = ['api', 'repos/o/r/pulls/7/files?per_page=100', '--paginate', '--slurp'];
+    const page = JSON.stringify([{ filename: 'a.ts', patch: `+ // You have exceeded a secondary rate limit\n${'+ x\n'.repeat(3000)}` }]);
+    const broken = { status: 1, stdout: Buffer.from(`[${page},`), stderr: Buffer.from('gh: HTTP 502\n') };
+    for (const run of [governGhRun, (d: GovernorDeps, a: string[], exec: () => typeof broken) => governGhRunAsync(d, a, async () => exec())]) {
+      const root = tmp(); const d = gov(root, 'OP', () => T0);
+      await run(d, args, () => broken);
+      expect(JSON.parse(readFileSync(ledgerPath(root, T0), 'utf8').trim())).toMatchObject({ rt: 'pulls/:n/files', o: 'fail' });
+      expect(governGhRun(d, args, () => ok('[]')).refused).toBeUndefined();
+    }
   });
   test('GH-GOVERNOR-UNKNOWN-PAGES-SAID: counts multiple unknown-page calls (failed or rate-limited) and omits 모름 when none', () => {
     const rootWithNu = tmp();
@@ -327,7 +358,7 @@ function fakeGitHub(rows: () => Array<{ number: number; headRefOid: string }>, f
     calls.push(args[0] === 'api' ? (args[1]?.startsWith('repos/') ? 'api paginate' : 'api graphql') : `${args[0]} ${args[1]}`);
     if (fail) return { ok: false, exitCode: 1, stdout: '', stderr: fail };
     if (args[0] === 'pr') return { ok: true, exitCode: 0, stdout: JSON.stringify(rows().map(r => listRow(r.number, r.headRefOid))), stderr: '' };
-    if (args[0] === 'api' && args[1]?.startsWith('repos/')) return { ok: true, exitCode: 0, stdout: filesOf(Number((args[1].match(/pulls\/(\d+)/) ?? [])[1] ?? 0)).join('\n'), stderr: '' };
+    if (args[0] === 'api' && args[1]?.startsWith('repos/')) return { ok: true, exitCode: 0, stdout: JSON.stringify([filesOf(Number((args[1].match(/pulls\/(\d+)/) ?? [])[1] ?? 0)).map(filename => ({ filename }))]), stderr: '' };
     const q = args.find(a => a.startsWith('query='))!;
     const repo: Record<string, unknown> = {};
     for (const m of q.matchAll(/p(\d+): pullRequest\(number: (\d+)\)/g)) {
@@ -391,6 +422,25 @@ describe('open-PR snapshot', () => {
     expect(r2.prs.find(p => p.number === 2)!.files).toEqual([{ path: 'src/big-2.ts' }]);
     expect(r2.prs.find(p => p.number === 1)!.files).toEqual([{ path: 'src/big-1.ts' }]);
     expect(r2.skipped).toBeUndefined();
+  });
+  test('>100-file PR: an answer of REST that cannot be read whole is «not known», never fewer names', () => {
+    const prs = [{ number: 2, headRefOid: 'b'.repeat(40) }], names = Array.from({ length: 150 }, (_, i) => ({ filename: `src/f${i}.ts` }));
+    const read = (stdout: string) => {
+      const gh = fakeGitHub(() => prs, () => ['src/f0.ts'], [2]);
+      return readOpenPrSnapshot(T, snapDeps(tmp(), () => T0, args => {
+        if (args[0] === 'api' && args[1]?.startsWith('repos/')) return { ok: true, exitCode: 0, stdout, stderr: '' };
+        const r = gh.run(args);
+        return args[0] === 'api' ? { ...r, stdout: String(r.stdout).replace('"files":', '"changedFiles":150,"files":') } : r;
+      }));
+    };
+    const whole = JSON.stringify([names.slice(0, 100), names.slice(100)]);
+    expect(read(whole).prs[0]!.files).toEqual(names.map(f => ({ path: f.filename })));
+    const bad = { cut: whole.slice(0, -40), flat: JSON.stringify(names), lines: names.map(f => f.filename).join('\n'), empty: '[]', onePage: JSON.stringify([names.slice(0, 100)]),
+      oddPage: JSON.stringify([names, { message: 'Server Error' }]), noName: JSON.stringify([[...names, { sha: 'x' }]]) };
+    for (const [what, stdout] of Object.entries(bad)) {
+      const r = read(stdout);
+      expect([what, r.prs.length, r.skipped?.map(s => s.why)]).toEqual([what, 0, ['files-unreadable']]);
+    }
   });
   test('a reader that lost the lock waits for the refresher\'s file — never a second GitHub read', () => {
     const root = tmp(); const now = T0;

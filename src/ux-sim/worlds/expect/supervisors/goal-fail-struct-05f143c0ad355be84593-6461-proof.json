@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-05F143C0AD355BE84593-6461-PROOF": {
+      "expect": "green",
+      "greenSince": "SCENE-AUTHOR-AC934CB04E8B615D48AF37F8",
+      "reason": "An unreadable repair PR is classified as a launch refusal without concealing genuine receipt failures."
+    }
+  }
+}

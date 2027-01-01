@@ -31,6 +31,17 @@ import { loadPrFactsCachePolicy } from './sign-cache.js';
 
 const CHUNK = 15; // not-policy: PRs per sign-cache lock (the desk breaks a lock held for 30 s)
 const REFS_PER_FETCH = 400; // not-policy: pull refs on one git command line
+const KEEP_MS = 30 * 86_400_000; // not-policy: a kept answer of git, made again when it is gone
+const AGAIN_MS = 3_600_000; // not-policy: a PR tried in vain keeps its place again after this time
+const WINDOW = 400; // not-policy: PRs one pass looks at, one fetch of pull refs
+
+/** The part of the list that this pass looks at: in the caller's order, the PRs that were tried in vain within the hour behind the others. On 12-29 every pass checked all
+ *  2,100 PRs again; that took the whole pass, and one packet of 15 went out. */
+function window(all: readonly number[], late: (pr: number) => boolean, size: number): { wanted: number[]; rest: number[] } {
+  if (all.length <= size) return { wanted: [...all], rest: [] };
+  const order = [...all.filter(pr => !late(pr)), ...all.filter(late)];
+  return { wanted: order.slice(0, size), rest: order.slice(size) };
+}
 
 type Rest = Omit<PrMeta, 'files'> & { readonly head: string; readonly base: string; readonly changedFiles: number };
 
@@ -75,6 +86,8 @@ export interface LocalFactsDeps {
   readonly perCall?: number;
   /** PRs per sign-cache lock. */
   readonly chunk?: number;
+  /** PRs one pass looks at. */
+  readonly window?: number;
   readonly now?: () => number;
   readonly undoRoot?: () => string;
 }
@@ -104,8 +117,8 @@ export function dueLandedText(d: LocalFactsDeps, sources: CollectorDeps, wanted?
 
 /** Collect in the caller's order until the budget ends. Unfinished PRs are simply asked again by the next tick.
  *  Slow answers never empty a pass: what GitHub said is saved and published after each call, its reads start only in the first half of
- *  the budget, and one chunk of the PRs already read goes out even when the budget is gone. A PR tried in vain goes behind the ones not
- *  tried since (`facts-tried.json`), so a caller that asks for the same list again still reaches the end of it. */
+ *  the budget, and one chunk of the PRs already read goes out even when the budget is gone. A PR tried in vain is put after others
+ *  for an hour (written to `facts-tried.json`) when the list is longer than one pass looks at; the callers put it behind the ones not tried since (read-order.ts, facts-reader.ts), so the end of the list is reached. */
 export function collectLocalFacts(d: LocalFactsDeps, asked: Iterable<number>) {
   const now = d.now ?? Date.now, start = now();
   const mainLimit = mainReceiptBudget(now);
@@ -124,45 +137,54 @@ export function collectLocalFacts(d: LocalFactsDeps, asked: Iterable<number>) {
   let tried: Record<string, number> = {};
   try { tried = JSON.parse(readFileSync(triedFile, 'utf8')) as Record<string, number>; } catch { /* the first pass has no record */ }
   const attempt = new Set<number>();
-  const wanted = [...new Set(asked)], wantedSet = new Set(wanted);
+  const all = [...new Set(asked)], late = (pr: number) => tried[pr] !== undefined && start - tried[pr]! < AGAIN_MS, { wanted, rest } = window(all, late, d.window ?? WINDOW);
+  const wantedSet = new Set(wanted);
   const refresh = dueLandedText(d, sources, wantedSet), refreshSet = new Set(refresh);
   const prs = wanted.filter(pr => sources.merged.has(pr) && (refreshSet.has(pr) || !(published.tier(pr, sources) === 'reuse' && published.cached(pr, sources)))); // keep caller's priority order
   published.flushSlice(); // the selection pass may have earned receipt marks even when there is no work
-  const stats = { asked: prs.length, published: 0, rest: 0, calls: 0, refused: false, unread: 0 };
+  const stats = { asked: prs.length + rest.length, published: 0, rest: 0, calls: 0, refused: false, unread: 0 };
 
-  const out = new Set<number>();
+  /** `again` = read and saved, and due once more in the next round: the text that replaces a lost check may change (sign-cache.ts `tier`).
+   *  They counted as unread, so every pass read them once more and the PRs behind them waited (12-28 23:58–00:28: 33 of 58). */
+  const out = new Set<number>(), again = new Set<number>();
+  const swept = new Set<string>();
+  /** What git said about a landed PR, kept on disk. Its head never changes, and `settled` says that a later main cannot change the answer either. */
+  const kept = <T>(kind: 'own-change' | 'receipt-delta', pr: number, key: string, mirror: ReturnType<typeof mirrorOf>, live: CollectorDeps, read: () => T | null, whole: (value: T) => boolean): T | null => {
+    const main = mainAt();
+    const same = (then: string | null) => !!then && (then === main || ownChangeSettled(then, live.merged.get(pr)));
+    if (!main || (mirror.main && mirror.main() !== main && !same(main))) return null;
+    const dir = join(dirname(d.metaFile), kind, createHash('sha256').update(d.repo).digest('hex')), file = join(dir, `${pr}-${key}.json`);
+    try {
+      const row = JSON.parse(readFileSync(file, 'utf8'));
+      if (Date.now() - statSync(file).mtimeMs <= KEEP_MS && row?.version === 2 && row.pr === pr && row.head === key && typeof row.main === 'string' && same(row.main) && whole(row.text)) return row.text as T;
+    } catch { /* missing or broken cache is retried */ }
+    const value = read();
+    if (value === null || ((mainAt() !== main || (mirror.main && mirror.main() !== main)) && !ownChangeSettled(main, live.merged.get(pr)))) return null;
+    if (whole(value)) try {
+      mkdirSync(dir, { recursive: true });
+      // A text nobody made again for 30 days is dropped, looked for once a pass; it is read from git when it is asked for.
+      if (!swept.has(dir)) { swept.add(dir); for (const old of readdirSync(dir)) if (Date.now() - statSync(join(dir, old)).mtimeMs > KEEP_MS) rmSync(join(dir, old), { force: true }); }
+      writeTickRecord(file, { version: 2, pr, head: key, main, text: value });
+    } catch { /* retry after a failed cache write */ }
+    return value;
+  };
   const publish = (batch: number[], mirror: ReturnType<typeof mirrorOf>) => {
     for (let i = 0; i < batch.length && (i === 0 || hasTime()); i += chunk) d.store.withLock('sign-cache', () => {
       const { cache, sources: live } = d.open();
       collectPrFacts(batch.slice(i, i + chunk), { ...live, ownChangeMain: mainAt, ownChangeSettled, mainReceiptBudget: mainLimit, signingCache: cache, deferMissingMeta: true, prMeta: () => null,
         ownChange: (pr, head) => {
           if (!Number.isSafeInteger(pr) || pr <= 0 || !SHA40.test(head)) return null;
-          const main = mainAt();
-          const same = (then: string | null) => !!then && (then === main || ownChangeSettled(then, live.merged.get(pr)));
-          if (!main || (mirror.main && mirror.main() !== main && !same(main))) return null;
-          const repoKey = createHash('sha256').update(d.repo).digest('hex');
-          const dir = join(dirname(d.metaFile), 'own-change', repoKey);
-          const file = join(dir, `${pr}-${head}.json`);
-          try {
-            const row = JSON.parse(readFileSync(file, 'utf8'));
-            if (Date.now() - statSync(file).mtimeMs <= 30 * 86_400_000 && row?.version === 2 && row.pr === pr && row.head === head && typeof row.main === 'string' && same(row.main) && typeof row.text === 'string') return row.text;
-          } catch { /* missing or broken cache is retried */ }
-          const text = mirror.ownChange(pr, head);
-          if (typeof text !== 'string' || ((mainAt() !== main || (mirror.main && mirror.main() !== main)) && !ownChangeSettled(main, live.merged.get(pr)))) return null;
-          try {
-            mkdirSync(dir, { recursive: true });
-            // A text nobody made again for 30 days is dropped; it is read from git when it is asked for.
-            for (const old of readdirSync(dir)) if (Date.now() - statSync(join(dir, old)).mtimeMs > 30 * 86_400_000) rmSync(join(dir, old), { force: true });
-            writeTickRecord(file, { version: 2, pr, head, main, text });
-          } catch { /* retry after a failed cache write */ }
-          return text;
+          return kept('own-change', pr, head, mirror, live, () => mirror.ownChange(pr, head), text => typeof text === 'string');
         },
         receiptDelta: (pr, old, head) => {
-          const delta = mirror.delta(pr, old, head);
+          const delta = kept('receipt-delta', pr, `${old}-${head}`, mirror, live, () => mirror.delta(pr, old, head),
+            facts => !!facts && typeof facts === 'object' && facts.ownDiffEqual !== null && facts.mainMergesOnly !== null && facts.ownFilesChanged !== null) ?? mirror.delta(pr, old, head);
           return delta && receiptDeltaVerdict({ receiptHead: old, head, ...delta });
         } });
-      cache.flush(true);
-      for (const pr of batch.slice(i, i + chunk)) if (cache.tier(pr, { ...live, ownChangeMain: mainAt, ownChangeSettled }) === 'reuse') out.add(pr);
+      cache.flushRows();
+      const seen = { ...live, ownChangeMain: mainAt, ownChangeSettled };
+      for (const pr of batch.slice(i, i + chunk)) if (cache.tier(pr, seen) === 'reuse') out.add(pr);
+        else if (cache.cached(pr, seen)?.mainReceiptProof) { out.add(pr); again.add(pr); }
         else attempt.add(pr);
     });
   };
@@ -211,10 +233,10 @@ export function collectLocalFacts(d: LocalFactsDeps, asked: Iterable<number>) {
   stats.published = out.size;
   const at = now();
   mkdirSync(dirname(triedFile), { recursive: true });
-  // Kept only for PRs still asked for: a published or gone PR starts fresh.
-  writeTickRecord(triedFile, Object.fromEntries(prs.filter(pr => !out.has(pr)).flatMap(pr => (attempt.has(pr) ? [[pr, at]] : tried[pr] ? [[pr, tried[pr]]] : []))));
+  // Kept only for PRs that will be asked for again: a published or gone PR starts fresh.
+  writeTickRecord(triedFile, Object.fromEntries([...prs.filter(pr => !out.has(pr) || again.has(pr)), ...rest].flatMap(pr => (attempt.has(pr) || again.has(pr) ? [[pr, at]] : tried[pr] ? [[pr, tried[pr]]] : []))));
   stats.unread = stats.asked - stats.published;
   d.store.event({ ev: 'facts-local', ...stats, ms: now() - start });
   const queued = new Set(prs);
-  return { ...stats, completed: [...out, ...wanted.filter(pr => sources.merged.has(pr) && !queued.has(pr))] };
+  return { ...stats, more: rest.some(pr => !late(pr)), completed: [...out, ...wanted.filter(pr => sources.merged.has(pr) && !queued.has(pr))] };
 }

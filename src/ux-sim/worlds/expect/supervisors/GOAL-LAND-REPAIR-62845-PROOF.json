@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62845-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Guest approval failures, reminders and taken-down visibility coexist through the device door."
+    }
+  }
+}

@@ -8,7 +8,7 @@ import { debug } from '../../../debug/log.js';
 import { gp } from '../../../guardian-agent/def.js';
 import { runFuelPhase, type FuelPhasePorts } from '../../../guardian-agent/fuel-phase-run.js';
 import { paidBackBy, SPEND_UNREAD_INCIDENT } from '../../../kit/resource-facts/key-spend.js';
-import { loadIncidentPolicy, readIncidents, type IncidentIo } from '../../../kit/incident/index.js';
+import { loadIncidentPolicy, readIncidents, tick, type IncidentIo } from '../../../kit/incident/index.js';
 import { loadLlmAccountPack, resetLlmAccountPackCache } from '../../../kit/resource-facts/llm-accounts.js';
 import { resetLlmDecisionCache } from '../../../kit/resource-facts/llm-decide.js';
 import { setOverride } from '../../../kit/resource-facts/llm-override.js';
@@ -25,6 +25,11 @@ const CLASS_RELAY = 'https://class-relay.sim/llm/openrouter/v1/chat/completions'
 const ID = 'openrouter:default';
 const TZ = 'Asia/Seoul';
 const hhmm = (at: number) => new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit' }).format(at);
+
+/** The days of this scene, moved by whole days so that they lie ahead of today. A guardian state that is older than `state_max_age_min` is read as
+ *  unknown and its phase is not applied, so a scene on fixed days turns red once they are over. */
+const DAY = 86_400_000, MOVED = Math.max(0, Math.ceil((Date.now() - Date.parse('2026-12-22T00:00:00Z')) / DAY)) * DAY;
+const ahead = (at: string): string => new Date(Date.parse(at) + MOVED).toISOString();
 
 async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const root = mkdtempSync(join(tmpdir(), 'paid-cap-'));
@@ -44,7 +49,7 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
   try {
     const budget = loadLlmAccountPack().pack!.providers.openrouter!.accounts.default!.dailyCreditBudget!;
     const sent: Record<string, string> = {}; const told: string[] = []; const said: string[] = [];
-    const incident: IncidentIo = { stateRoot: root, policy: loadIncidentPolicy().policy!, notify: n => { told.push(n.kind); } };
+    const incident: IncidentIo = { stateRoot: root, policy: loadIncidentPolicy().policy!, notify: n => { told.push(n.to); } };
     /** One fuel pass: what the key says it spent in its own day (null = the reading failed) · `leftUsd` = the balance, when it can be read. */
     const pass = (at: string, keyUsd: number | null, leftUsd?: number): readonly string[] => {
       const now = new Date(at);
@@ -58,33 +63,37 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     const send = (url: string, by: string, provider = 'openrouter') => withLlmCallContext({ requestedBy: by, selectionSource: 'explicit' },
       () => fetchApiWithRetry(url, { method: 'POST' }, { provider, errorPrefix: 'sim', maxAttempts: 3, callContext: { model: 'm-paid' } }).then(() => 'went', (e: Error) => e.message));
 
-    pass('2026-12-23T22:00:00Z', 1);                       // 07:00 in Seoul: a little spent
+    pass(ahead('2026-12-23T22:00:00Z'), 1);                       // 07:00 in Seoul: a little spent
     seen.under = [await send(PAID, 'loop-agent:sim'), hits[PAID]];
-    pass('2026-12-23T22:05:00Z', budget + 1);              // the key's own count passed the limit
+    pass(ahead('2026-12-23T22:05:00Z'), budget + 1);              // the key's own count passed the limit
     seen.over = [await send(PAID, 'loop-agent:sim'), hits[PAID]];
     seen.others = [await send(SUBSCRIPTION, 'loop-agent:sim', 'codex'), await send(CLASS_RELAY, 'class-seat')];
     seen.daySaid = said.map(s => /늦어도 (.+?) 쯤/u.exec(s)?.[1] ?? s);
-    pass('2026-12-24T00:05:00Z', 0.5);                     // 09:05: the key's day began again, ours did not
+    pass(ahead('2026-12-24T00:05:00Z'), 0.5);                     // 09:05: the key's day began again, ours did not
     seen.secondHalf = [await send(PAID, 'tab:sim'), hits[PAID]];
-    pass('2026-12-24T15:05:00Z', 0.6);                     // 00:05 of our next day: back by itself
+    pass(ahead('2026-12-24T15:05:00Z'), 0.6);                     // 00:05 of our next day: back by itself
     seen.nextDay = [await send(PAID, 'loop-agent:sim'), hits[PAID]];
-    const unread = ['15:10', '15:20', '15:30', '15:40', '15:50'].map(t => pass(`2026-12-24T${t}:00Z`, null));
+    const unread = ['15:10', '15:20', '15:30', '15:40', '15:50'].map(t => pass(ahead(`2026-12-24T${t}:00Z`), null));
     seen.unread = [unread.every(u => u.includes(`${ID}:credits`)), told.length, readIncidents(incident).filter(i => i.key === SPEND_UNREAD_INCIDENT && i.state !== 'resolved').length];
+    // The guardian found it and owns it, so it is a row with a clock and no letter to itself (#57835). Left alone, the clock tells the coordinator, once.
+    const row = readIncidents(incident).find(i => i.key === SPEND_UNREAD_INCIDENT)!;
+    for (const min of [1, 2]) tick(incident, new Date(Date.parse(row.meta.deadlineAt) + min * 60_000));
+    seen.climbed = [told.length, told[0] === row.meta.coordinator, row.meta.coordinator !== row.owner];
     seen.whileUnread = [await send(PAID, 'loop-agent:sim'), hits[PAID]]; // «not measured» is not «off»
-    pass('2026-12-24T15:55:00Z', 0.7);
+    pass(ahead('2026-12-24T15:55:00Z'), 0.7);
     seen.readAgain = readIncidents(incident).filter(i => i.key === SPEND_UNREAD_INCIDENT).map(i => i.state);
-    pass('2026-12-24T16:00:00Z', budget + 2);
+    pass(ahead('2026-12-24T16:00:00Z'), budget + 2);
     seen.overAgain = [await send(PAID, 'loop-agent:sim'), hits[PAID]];
     // The day the key is changed: the balance showed over half the limit since midnight, then the new reading counts the same calls.
     process.env.RESOURCE_FACTS_LEDGER = join(root, 'switch.jsonl'); resetLlmDecisionCache();
-    pass('2026-12-24T15:05:00Z', null, 2 * budget); pass('2026-12-24T23:50:00Z', null, 1.45 * budget);
-    pass('2026-12-24T23:55:00Z', 0.55 * budget);
+    pass(ahead('2026-12-24T15:05:00Z'), null, 2 * budget); pass(ahead('2026-12-24T23:50:00Z'), null, 1.45 * budget);
+    pass(ahead('2026-12-24T23:55:00Z'), 0.55 * budget);
     seen.switched = [await send(PAID, 'loop-agent:sim'), hits[PAID]];
     // Over the hourly pace, far under the day's limit: it stops, and lets go by itself once the average is back under the line.
     process.env.RESOURCE_FACTS_LEDGER = join(root, 'pace.jsonl'); resetLlmDecisionCache();
     for (const k of Object.keys(sent)) delete sent[k];
     said.length = 0;
-    const T0 = Date.parse('2026-12-25T01:00:00Z'), PASS_MIN = 5;
+    const T0 = Date.parse(ahead('2026-12-25T01:00:00Z')), PASS_MIN = 5;
     const hourly = budget / 24 * gp('fuel_pace_trend_multiple'), burst = hourly * 1.2;   // spent in the first 15 minutes, then nothing
     let stoppedAt: number | null = null, backAt: number | null = null;
     for (let min = 0; min <= 120; min += PASS_MIN) {
@@ -99,8 +108,8 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     seen.pace = [stoppedAt, backAt, Math.ceil(burst / hourly * 60 / PASS_MIN) * PASS_MIN];
     seen.paceBackBy = [/늦어도 (.+?) 쯤/u.exec(said[0] ?? '')?.[1], hhmm(T0 + (backAt ?? 0) * 60_000)];
     // Just after our midnight, the key's own day still over the limit: it ends when that day does, 09:00 here. A balance at its floor ends by no clock.
-    const by = (level: 'L2' | 'L3') => paidBackBy({ id: ID, budget, dwellMs: 0, now: new Date('2026-12-24T15:05:00Z'), dayOf: at => dayKey(at, TZ), levels: { [`${ID}:credits`]: { level, since: '', remainingPercent: null } },
-      credits: { [`${ID}:credits`]: { day: '2026-12-25', startBalance: 0, balance: 0, spent: budget + 1, key: { utcDay: '2026-12-24', usd: budget + 1, sinceMidnight: 0.1 } } } });
+    const by = (level: 'L2' | 'L3') => paidBackBy({ id: ID, budget, dwellMs: 0, now: new Date(ahead('2026-12-24T15:05:00Z')), dayOf: at => dayKey(at, TZ), levels: { [`${ID}:credits`]: { level, since: '', remainingPercent: null } },
+      credits: { [`${ID}:credits`]: { day: ahead('2026-12-25T00:00:00Z').slice(0, 10), startBalance: 0, balance: 0, spent: budget + 1, key: { utcDay: ahead('2026-12-24T00:00:00Z').slice(0, 10), usd: budget + 1, sinceMidnight: 0.1 } } } });
     seen.otherEnds = [hhmm(+by('L2')!), by('L3')];
     seen.paceSaid = said.map(s => s.includes('멈췄다') ? 'stopped' : s.includes('다시 간다') ? 'back' : s);
     const atPace = hits[PAID]!;
@@ -108,8 +117,8 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     process.env.RESOURCE_FACTS_LEDGER = join(root, 'person.jsonl'); resetLlmDecisionCache();
     for (const k of Object.keys(sent)) delete sent[k];
     said.length = 0;
-    setOverride({ by: 'OP', scope: `${ID}:credits`, action: 'credits_deny', why: 'sim', now: new Date('2026-12-26T01:00:00Z') }, process.env.RESOURCE_FACTS_LEDGER);
-    pass('2026-12-26T01:05:00Z', budget + 1);
+    setOverride({ by: 'OP', scope: `${ID}:credits`, action: 'credits_deny', why: 'sim', now: new Date(ahead('2026-12-26T01:00:00Z')) }, process.env.RESOURCE_FACTS_LEDGER);
+    pass(ahead('2026-12-26T01:05:00Z'), budget + 1);
     seen.personSaid = said.map(s => s.includes('언제일지는 모른다'));
     // A customer's PC: its own key, no guardian — another ledger with nothing judged in it.
     process.env.RESOURCE_FACTS_LEDGER = join(root, 'customer.jsonl'); resetLlmDecisionCache();
@@ -124,7 +133,8 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
       : !is(seen.others, ['went', 'went']) ? 'a subscription or the class relay was held too'
       : !held(seen.secondHalf) || (seen.secondHalf as number[])[1] !== 1 ? 'the limit was spent twice in one operator day'
       : !is(seen.nextDay, ['went', 2]) ? 'it did not come back by itself'
-      : !is(seen.unread, [true, 1, 1]) ? 'an unread spend must be told exactly once'
+      : !is(seen.unread, [true, 0, 1]) ? 'an unread spend must be one row of its owner'
+      : !is(seen.climbed, [1, true, true]) ? 'an unread spend that is left alone must be told to the coordinator exactly once'
       : !is(seen.whileUnread, ['went', 3]) ? 'an unread spend must stop nothing'
       : !is(seen.readAgain, ['resolved']) ? 'the notice did not close when the spend was read again'
       : !held(seen.overAgain) || (seen.overAgain as number[])[1] !== 3 ? 'after reading again the limit must hold'

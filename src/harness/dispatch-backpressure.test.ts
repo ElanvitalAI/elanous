@@ -219,7 +219,8 @@ describe('read-only backpressure signals', () => {
   test('unreachable launch context remains unknown, not zero', () => {
     const local = createFakeKubectl({ context: 'pool-msb1', node: 'node-msb1', unreachable: true });
     const signals = readBackpressureSignals(observed({ podRecommended: undefined,
-      podPool: () => 'pool-msb1@msb1:2', kubectl: local.kubectl }));
+      podPool: () => 'pool-msb1@msb1:2', kubectl: local.kubectl,
+      ssh: () => { throw new Error('remote observation unavailable'); } }));
     expect(signals.podRecommended).toBe('unknown');
     expect(signals.unmeasured).toContain('podRecommended.remote');
   });

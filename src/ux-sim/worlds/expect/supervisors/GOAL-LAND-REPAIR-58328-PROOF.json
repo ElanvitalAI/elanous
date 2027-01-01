@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58328-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Host-readiness sweeps report early, honor deadlines and locks, prioritize leftover hosts, and emit one alarm per baseline."
+    }
+  }
+}

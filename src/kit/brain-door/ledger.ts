@@ -12,13 +12,13 @@ export interface BrainCell {
   readonly host: string;
   readonly provider: string;
   readonly account: string;
-  signin: { signedIn: boolean; at: string } | null;
+  signin: { signedIn: boolean; at: string; loginHash?: string } | null;
   /** the vendor account this login is, as last probed (null = never told · UNREAD_LOGIN = the last probe could not read it) */
   login: string | null;
   lastOkAt: string | null;
   /** the vendor account that gave the last success */
   lastOkLogin: string | null;
-  failures: { at: string; class: string; error: string | null; resetAt: string | null; route: string | null; consumer: string | null; login: string | null; looksLike?: string }[];
+  failures: { loginHash?: string | null; at: string; class: string; error: string | null; resetAt: string | null; route: string | null; consumer: string | null; login: string | null; looksLike?: string }[];
   /** when a turn here was last refused for its login · kept until a turn is answered (a later timeout says nothing about the login) */
   loginRefusedAt?: string | null;
   /** finished work — the measured success rate of this brain */
@@ -53,11 +53,11 @@ export function foldBrainFacts(facts: readonly BrainFact[], into: Map<string, Br
     // A result belongs to the account that was signed in when it happened, not to whoever is signed in when it is read.
     const login = f.login ?? c.login ?? (account === 'default' ? into.get(cellKey(f.host, f.provider, '*'))?.login ?? null : null);
     if (f.fact === 'work') { if (f.work) (c.runs ??= []).push({ at: f.at, work: f.work, ok: f.done === true, body: bodyOfRoute(f.route), ...(f.fault === true ? { fault: true as const } : {}) }); continue; }
-    if (f.fact === 'signin') { c.signin = { signedIn: f.signedIn === true, at: f.at }; c.login = f.signedIn === true ? f.login ?? c.login : f.login === UNREAD_LOGIN ? UNREAD_LOGIN : null; }
+    if (f.fact === 'signin') { c.signin = { signedIn: f.signedIn === true, at: f.at, loginHash: f.loginHash ?? undefined }; c.login = f.signedIn === true ? f.login ?? c.login : f.login === UNREAD_LOGIN ? UNREAD_LOGIN : null; }
     else if (f.fact === 'ok') { c.lastOkAt = f.at; c.lastOkLogin = login; c.loginRefusedAt = null; }
     else {
       if (LOGIN_FAULTS.has(f.class ?? '')) c.loginRefusedAt = f.at;
-      c.failures.push({ at: f.at, class: f.class ?? 'unknown', error: f.error ?? null, resetAt: f.resetAt ?? null, route: f.route ?? null, consumer: f.consumer ?? null, login, ...(f.looksLike ? { looksLike: f.looksLike } : {}) });
+      c.failures.push({ loginHash: f.loginHash !== undefined ? f.loginHash : c.signin?.loginHash, at: f.at, class: f.class ?? 'unknown', error: f.error ?? null, resetAt: f.resetAt ?? null, route: f.route ?? null, consumer: f.consumer ?? null, login, ...(f.looksLike ? { looksLike: f.looksLike } : {}) });
       if (c.failures.length > KEEP_FAILURES) c.failures.splice(0, c.failures.length - KEEP_FAILURES);
     }
   }

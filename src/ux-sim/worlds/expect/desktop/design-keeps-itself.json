@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-KEEPS-ITSELF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "A drawing that is not saved is kept on the person's own computer, comes back after the app died with one line and a way to the last saved one, and never writes over a saved version."
+    }
+  }
+}

@@ -77,6 +77,7 @@ levers:
     subcoord-off-phase: { none: 'code defect — the TC-SUBTARGET-PHASE cell carries the fix (the sub reads the phase ledger)' }
   RUN-DOCTOR:
     stage-impl: { lever: assigner-relaunch, authority: relaunch }
+    stage-hands: { lever: run-doctor-hands-supply, authority: run-doctor-hands-supply }
     subcoord-stalled: { lever: relaunch, authority: relaunch }
     working_hand_ratio: { none: 'own-breach door — assigner-relaunch pulls on the same table reading (self-breach-levers.yaml)' }
     idle_with_work: { none: 'not this body — idle hands with work are DSP''s assignment (idle-hand-claim-for on its own-breach door)' }

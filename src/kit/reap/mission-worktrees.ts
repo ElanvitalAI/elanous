@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from '
 import { basename, join } from 'node:path';
 import type { HandWtAgeDeps } from './hand-wt-age.js';
 import { matchesBusyEntry } from './hygiene.js';
-import { originSavedAt, startsOf, type AskOrigin } from './origin-saved.js';
+import { startsOf, type AskOrigin } from './origin-saved.js';
 import { markFolderCommitOutcome, recordFolderCommitBeforeRemove, removedFoldersLedgerPath } from './removed-commit-ledger.js';
 import { saveMissionWork } from './mission-save.js';
 import { ignoredWork } from './worktree-reclaim.js';
@@ -51,11 +51,25 @@ function touched(dir: string, cutoff: number): boolean {
   return false;
 }
 
+/** A repository recorded inside this one: git compares its commit id only, so its branches and edits can be missing from a clean status
+ *  or a patch. An empty folder (never checked out) holds nothing. null = git could not tell. */
+export function holdsRepository(tree: string, git: HandWtAgeDeps['git']): boolean | null {
+  const staged = git(['ls-files', '--stage', '-z'], tree);
+  if (staged.status !== 0) return null;
+  return staged.stdout.split('\0').some(row => {
+    if (!row.startsWith('160000 ')) return false;   // not-policy: git's mode for a recorded repository
+    try { return readdirSync(join(tree, row.slice(row.indexOf('\t') + 1))).length > 0; }
+    catch (e) { return (e as NodeJS.ErrnoException).code !== 'ENOENT'; }
+  });
+}
+
 /** Why a fleet checkout holds files that go with it. Files git ignores count as in a hand folder: git calls such a checkout clean. */
 export function checkoutHolds(tree: string, deps: HandWtAgeDeps): string | null {
   const status = deps.git(['--no-optional-locks', 'status', '--porcelain', '-z', '--ignored=matching', '--untracked-files=all'], tree);
   if (status.status !== 0) return 'fleet-tree-unreadable';
   if (status.stdout.split('\0').some(row => row && !row.startsWith('!! '))) return 'fleet-checkout-dirty';
+  const inner = holdsRepository(tree, deps.git);
+  if (inner !== false) return inner ? 'nested-repository' : 'fleet-tree-unreadable';
   const ignored = ignoredWork(tree, status.stdout);
   return !ignored ? 'ignored-unreadable' : ignored.length ? 'ignored-files' : null;
 }
@@ -87,6 +101,8 @@ export function reapMissionWorktrees(o: {
   fleet: string; stateRoot?: string; records: ReturnType<typeof missionIndex>; cutoff: number; apply: boolean; cap: number;
   busy: readonly string[]; deps: HandWtAgeDeps; ask: AskOrigin; removed: string[]; removedCommits?: { folder: string; commit: string }[];
   keep: (why: string) => void; onOriginUnasked?: (folder: string) => void; mayGo: (path: string) => boolean;
+  /** HQ holds every commit that would go with this folder */ atHq: (tree: string) => boolean;
+  /** where this commit stays when the folder is gone */ savedAt: (tree: string, commit: string) => string | null;
   saveToOrigin: boolean; saveMaxBytes: number; originTimeoutMs: number;
 }): void {
   const { fleet, deps, keep } = o;
@@ -123,7 +139,9 @@ export function reapMissionWorktrees(o: {
           } else keep(why);
           continue;
         }
+        const held = o.atHq(tree);
         if (!o.mayGo(tree)) continue;
+        if (!held) { keep('hq-does-not-hold-it-yet'); continue; }
         let commit = '';
         if (o.apply) {
           if (deps.busyPaths().some(b => matchesBusyEntry(tree, b))) { keep('busy'); continue; }
@@ -133,7 +151,7 @@ export function reapMissionWorktrees(o: {
           }
           const head = deps.git(['rev-parse', '--verify', 'HEAD'], tree);
           commit = head.status === 0 ? head.stdout.trim() : '';
-          const where = commit ? originSavedAt(o.ask, tree, commit) : null;
+          const where = commit ? o.savedAt(tree, commit) : null;
           if (!commit || !where) { keep('origin-unasked'); o.onOriginUnasked?.(tree); continue; }
           const ledgerPath = o.stateRoot ? removedFoldersLedgerPath(o.stateRoot) : null;
           if (ledgerPath) {

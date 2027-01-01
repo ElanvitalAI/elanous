@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-BUILD-LOG-KEPT": {
+      "expect": "green",
+      "reason": "The version page shows the step, its times, the failed outcome and the failing line, and a key-shaped line is masked before it is written.",
+      "greenSince": "APPS-BUILD-LOG-KEPT scene"
+    }
+  }
+}

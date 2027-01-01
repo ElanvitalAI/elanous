@@ -32,7 +32,7 @@ export function thumbUrl(a: ArtifactView, list: readonly ArtifactView[]): string
   return null;
 }
 
-/** A sheet often ships an html rendering as its thumb (the KD workbook does): the panel previews that instead. */
+/** A sheet often ships an html rendering as its thumb (the demo workbook does): the panel previews that instead. */
 export function previewTarget(a: ArtifactView, list: readonly ArtifactView[]): { kind: PreviewKind; url: string } | null {
   if (a.preview && a.hasFile) return { kind: a.preview, url: artifactFileUrl(a.id) };
   if (a.url && a.preview) return { kind: a.preview, url: a.url };

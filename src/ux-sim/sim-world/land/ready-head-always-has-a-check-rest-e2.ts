@@ -57,9 +57,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         if (!first.decisions.some(d => d.why.includes('No check requested: open pull request list'))) failures.push(`C1 expiry during tick: missing explanation: ${JSON.stringify(first.decisions)}`);
       } else {
         if (jobs.length !== 0) failures.push(`C1 ${mode}: expected no check requests, observed ${JSON.stringify(jobs)}`);
-        if (first.skipped !== 'gh-error' || !first.error?.includes('No check requested') || !first.error?.includes('open pull request list')) failures.push(`C1 ${mode}: missing explanation: ${JSON.stringify({ skipped: first.skipped, error: first.error })}`);
+        // An aged list asks for no check (its heads may be old), and the look goes on with it. A list that cannot be read ends the look.
+        const aged = mode === 'stale';
+        if (aged && (first.skipped || first.error || !first.listIncomplete?.includes('open pull request list is stale') || !first.decisions.some(d => d.why.includes('No check requested: open pull request list')))) failures.push(`C1 stale: the look did not go on or did not say why: ${JSON.stringify({ skipped: first.skipped, error: first.error, said: first.listIncomplete, decisions: first.decisions })}`);
+        if (!aged && (first.skipped !== 'gh-error' || !first.error?.includes('No check requested') || !first.error?.includes('open pull request list'))) failures.push(`C1 ${mode}: missing explanation: ${JSON.stringify({ skipped: first.skipped, error: first.error })}`);
         const last = JSON.parse(readFileSync(join(dir, 'land-graph', 'last-tick.json'), 'utf8'));
-        if (!String(last.lastSkipped?.why).includes('No check requested: open pull request list')) failures.push(`C1 ${mode}: persisted look missing explanation: ${JSON.stringify(last.lastSkipped)}`);
+        if (aged ? !String(last.listIncomplete).includes('open pull request list is stale') : !String(last.lastSkipped?.why).includes('No check requested: open pull request list')) failures.push(`C1 ${mode}: persisted look missing explanation: ${JSON.stringify(last.lastSkipped)}`);
         for (const json of [false, true]) {
           const output: string[] = [];
           const log = console.log;
@@ -70,9 +73,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             await cli.parseAsync(['land', 'graph', 'status', ...(json ? ['--json'] : [])], { from: 'user' });
           } finally { console.log = log; }
           const text = output.join('\n');
-          if (!text.includes('No check requested: open pull request list is stale or unavailable')) failures.push(`C1 ${mode}: ${json ? 'JSON' : 'visible status'} missing no-check reason: ${text}`);
+          if (!text.includes(aged ? 'open pull request list is stale or incomplete' : 'No check requested: open pull request list is stale or unavailable')) failures.push(`C1 ${mode}: ${json ? 'JSON' : 'visible status'} missing no-check reason: ${text}`);
         }
-        if (second.skipped !== 'gh-error' || store.list().length !== 0) failures.push(`U1 ${mode} repeated: ${JSON.stringify(second)}`);
+        if ((aged ? !!second.skipped : second.skipped !== 'gh-error') || store.list().length !== 0) failures.push(`U1 ${mode} repeated: ${JSON.stringify(second)}`);
       }
       ctx.recorder.event('inventory-check', { mode, jobs, skipped: first.skipped, error: first.error });
     }

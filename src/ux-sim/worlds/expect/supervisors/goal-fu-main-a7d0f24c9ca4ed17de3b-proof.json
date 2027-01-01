@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-A7D0F24C9CA4ED17DE3B-PROOF": {
+      "expect": "green",
+      "greenSince": "0.4.31",
+      "reason": "Resume follows the saved graph path and plans or falls back using the changed files."
+    }
+  }
+}

@@ -1,10 +1,11 @@
 // Per-project design board store (`.elanous/design/boards/<id>.json`) and synthetic/live flow event entrypoint.
-import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import { join, resolve } from 'node:path';
 import { defaultDesignSystemsDir, listDesignSystems, readDesignSystemTokens } from './design-systems.js';
+import { debug } from '../debug/log.js';
 import { boardForTheme } from './theme-refs.js';
 import { lintDataElBoard } from './data-el-lint.js';
+import { boardHistory, readBoardFile, withBoardLock, writeFileAtomic, type BoardSteps, type StepEntry } from './design-history.js';
 import {
   addLinkedStepAndFrame,
   createDesignBoard,
@@ -21,16 +22,11 @@ import {
 import { applyLayerStyleEdit, type LayerStyleEdit } from './layer-style-edit.js';
 
 const {
-  closeSync,
   existsSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readdirSync,
-  readFileSync,
-  renameSync,
   unlinkSync,
-  writeFileSync,
 } = fs;
 
 const SAFE_BOARD_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
@@ -54,6 +50,9 @@ export interface DesignBoardSummary {
   readonly stepCount: number;
   readonly frameCount: number;
   readonly updatedAt: string;
+  readonly project?: string;
+  readonly archivedAt?: string;
+  readonly unreadable?: string;
 }
 
 export type DesignBoardFlowMutation =
@@ -126,17 +125,14 @@ export interface DesignBoardFlowResult {
 
 type BoardValidationOptions = { readonly requireDefinedRefs?: boolean };
 
-interface DesignHistory {
-  readonly undo: readonly unknown[];
-  readonly redo: readonly unknown[];
-}
-
 export interface DesignStore {
   readonly projectRoot: string;
   readonly boardsDir: string;
   boardPath(boardId: string): string;
   saveBoard(board: DesignBoard, opts?: { readonly requireDefinedRefs?: boolean }): DesignBoard;
   loadBoard(boardId: string, opts?: { readonly requireDefinedRefs?: boolean }): DesignBoard | null;
+  /** The board as it is now, changed without a step to undo: a picture made again from its document. */
+  redraw(boardId: string, next: (board: DesignBoard) => DesignBoard): DesignBoard;
   outputReference(boardId: string, frameId: string, mediaRef?: string): DesignOutputReference | null;
   listBoards(): readonly DesignBoardSummary[];
   deleteBoard(boardId: string): boolean;
@@ -159,7 +155,7 @@ function assertNoSymlink(path: string): void {
   }
 }
 
-function assertStorePathSafe(projectRoot: string, targetFile?: string): { elanousDir: string; designDir: string; boardsDir: string } {
+function assertStorePathSafe(projectRoot: string, targetFile?: string): { boardsDir: string } {
   const elanousDir = join(projectRoot, '.elanous');
   const designDir = join(elanousDir, 'design');
   const boardsDir = join(designDir, 'boards');
@@ -167,29 +163,9 @@ function assertStorePathSafe(projectRoot: string, targetFile?: string): { elanou
   assertNoSymlink(elanousDir);
   assertNoSymlink(designDir);
   assertNoSymlink(boardsDir);
+  assertNoSymlink(join(designDir, 'history'));
   if (targetFile) assertNoSymlink(targetFile);
-  return { elanousDir, designDir, boardsDir };
-}
-
-function writeFileAtomic(targetPath: string, content: string): void {
-  const dir = resolve(targetPath, '..');
-  const temporary = join(dir, `.board-${randomUUID()}.tmp`);
-  let created = false;
-  try {
-    const fd = openSync(temporary, 'wx', 0o600);
-    created = true;
-    try {
-      writeFileSync(fd, content, 'utf8');
-    } finally {
-      closeSync(fd);
-    }
-    renameSync(temporary, targetPath);
-    created = false;
-  } finally {
-    if (created && existsSync(temporary)) {
-      unlinkSync(temporary);
-    }
-  }
+  return { boardsDir };
 }
 
 function asDesignBoard(input: CreateDesignBoardInput | DesignBoard, fallbackNow: string): DesignBoard {
@@ -211,6 +187,8 @@ function summarizeBoard(board: DesignBoard): DesignBoardSummary {
     stepCount: board.steps.length,
     frameCount: board.frames.length,
     updatedAt: board.updatedAt,
+    ...(board.project === undefined ? {} : { project: board.project }),
+    ...(board.archivedAt === undefined ? {} : { archivedAt: board.archivedAt }),
   };
 }
 
@@ -228,19 +206,31 @@ export function createDesignStore(options: DesignStoreOptions): DesignStore {
     return join(boardsDir, `${boardId}.json`);
   };
 
+  const historyDir = (boardId: string): string => {
+    assertSafeBoardId(boardId);
+    const dir = join(projectRoot, '.elanous', 'design', 'history', boardId);
+    assertNoSymlink(dir);
+    return dir;
+  };
+  /** Read, change and write as one: a second writer finds the first one's board and keeps it as an undo step. */
+  const alone = <T>(boardId: string, run: () => T): T => {
+    assertStorePathSafe(projectRoot, boardPath(boardId));
+    return withBoardLock(`${historyDir(boardId)}.lock`, run);
+  };
+
   const loadRecord = (boardId: string, opts: BoardValidationOptions = {}) => {
     const target = boardPath(boardId);
     assertStorePathSafe(projectRoot, target);
-    let raw: string;
+    let file: ReturnType<typeof readBoardFile>;
     try {
-      raw = readFileSync(target, 'utf8');
+      file = readBoardFile(target);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
       throw error;
     }
     let record: Record<string, unknown>;
     try {
-      record = JSON.parse(raw);
+      record = JSON.parse(file.text);
     } catch {
       throw new Error(`invalid persisted design board ${boardId}: corrupt design JSON`);
     }
@@ -251,11 +241,11 @@ export function createDesignStore(options: DesignStoreOptions): DesignStore {
     if (parsed.board.id !== boardId) {
       throw new Error(`design board id mismatch for ${boardId}: file contains ${parsed.board.id}`);
     }
-    const history = record.history as Partial<DesignHistory> | undefined;
+    const history = record.history as Partial<BoardSteps> | undefined;
     if (history !== undefined && (!Array.isArray(history?.undo) || !Array.isArray(history?.redo))) {
       throw new Error(`invalid persisted design history for board ${boardId}`);
     }
-    return { board: parsed.board, history: { undo: history?.undo ?? [], redo: history?.redo ?? [] } };
+    return { board: parsed.board, history: file.steps ?? ((): BoardSteps => ({ undo: history?.undo ?? [], redo: history?.redo ?? [] })) };
   };
 
   const loadBoard = (boardId: string, opts?: BoardValidationOptions): DesignBoard | null =>
@@ -285,46 +275,57 @@ export function createDesignStore(options: DesignStoreOptions): DesignStore {
     return checked.board;
   };
 
-  // Keep the current board and both stacks in one atomic write. Legacy files have empty stacks.
-  const writeRecord = (board: DesignBoard, history?: DesignHistory): void => {
-    const target = boardPath(board.id);
+  // The steps' own files first, then the board with their names in one atomic write, then what is no longer needed goes: a stop in between
+  // leaves files nobody names, and the next write removes them.
+  const writeRecord = (board: DesignBoard, steps?: BoardSteps): void => {
+    const target = boardPath(board.id), past = boardHistory(historyDir(board.id));
     const dirs = assertStorePathSafe(projectRoot, target);
     mkdirSync(dirs.boardsDir, { recursive: true });
+    const history = steps && past.within(steps);
     writeFileAtomic(target, `${JSON.stringify(history ? { ...board, history } : board, null, 2)}\n`);
+    past.sweep(history ?? { undo: [], redo: [] });
   };
 
   const saveBoard = (board: DesignBoard, opts: BoardValidationOptions = {}): DesignBoard => {
     assertSafeBoardId(board.id);
     const next = checkedBoard(board.id, board, opts);
-    const current = loadRecord(board.id);
-    if (!current) {
-      writeRecord(next);
-    } else if (JSON.stringify(current.board) !== JSON.stringify(next)) {
-      writeRecord(next, { undo: [...current.history.undo, current.board], redo: [] });
-    }
+    alone(board.id, () => {
+      const current = loadRecord(board.id);
+      if (!current) writeRecord(next);
+      else if (JSON.stringify(current.board) !== JSON.stringify(next)) {
+        writeRecord(next, { undo: [...current.history().undo, current.board], redo: [] });
+      }
+    });
     return next;
   };
 
-  const moveHistory = (boardId: string, direction: 'undo' | 'redo', opts: BoardValidationOptions): DesignBoard => {
-    const current = loadRecord(boardId, opts);
-    if (!current) throw new Error(`design board not found: ${boardId}`);
-    const stack = current.history[direction];
-    if (stack.length === 0) return current.board;
-    const restored = checkedBoard(boardId, stack.at(-1), opts, true);
+  const redraw = (boardId: string, change: (board: DesignBoard) => DesignBoard): DesignBoard => alone(requireExisting(boardId, {}).id, () => {
+    const current = loadRecord(boardId)!, next = checkedBoard(boardId, change(current.board), {}, true);
+    if (JSON.stringify(current.board) !== JSON.stringify(next)) writeRecord(next, current.history());
+    return next;
+  });
+
+  const moveHistory = (boardId: string, direction: 'undo' | 'redo', opts: BoardValidationOptions): DesignBoard => alone(requireExisting(boardId, opts).id, () => {
+    const current = loadRecord(boardId, opts)!;
+    const steps = current.history(), stack = steps[direction], last = stack.at(-1);
+    if (last === undefined) return current.board;
+    const before = boardHistory(historyDir(boardId)).board(last);
+    // Only the board's own file was copied here: there is nothing to go back to, and the board stays as it is.
+    if (before === null) { debug.log('design.store', 'step-gone', { boardId, direction }); return current.board; }
+    const restored = checkedBoard(boardId, before, opts, true);
     const opposite = direction === 'undo' ? 'redo' : 'undo';
-    writeRecord(restored, {
-      ...current.history,
-      [direction]: stack.slice(0, -1),
-      [opposite]: [...current.history[opposite], current.board],
-    });
+    const moved: Record<'undo' | 'redo', readonly StepEntry[]> = { ...steps };
+    moved[direction] = stack.slice(0, -1);
+    moved[opposite] = [...steps[opposite], current.board];
+    writeRecord(restored, moved);
     return restored;
-  };
+  });
 
   const listBoards = (): readonly DesignBoardSummary[] => {
     assertStorePathSafe(projectRoot);
     if (!existsSync(boardsDir)) return [];
     const entries = readdirSync(boardsDir, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && entry.name.endsWith('.json'))
+      .filter((entry) => entry.isFile() && entry.name.endsWith('.json') && !entry.name.startsWith('.')) // «._name.json» = a copy from a Mac left its notes here
       .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
     const summaries: DesignBoardSummary[] = [];
@@ -333,7 +334,8 @@ export function createDesignStore(options: DesignStoreOptions): DesignStore {
       let board: DesignBoard | null;
       try { board = loadBoard(boardId); }
       catch (error) {
-        throw new Error(`Cannot read design board file ${entry.name}: ${error instanceof Error ? error.message : String(error)}`);
+        summaries.push({ id: boardId, projectId: '', title: entry.name, activeDevice: 'web', stepCount: 0, frameCount: 0, updatedAt: '', unreadable: entry.name });
+        continue;
       }
       if (board) summaries.push(summarizeBoard(board));
     }
@@ -343,13 +345,17 @@ export function createDesignStore(options: DesignStoreOptions): DesignStore {
   const deleteBoard = (boardId: string): boolean => {
     const target = boardPath(boardId);
     assertStorePathSafe(projectRoot, target);
-    try {
-      unlinkSync(target);
-      return true;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-      throw error;
-    }
+    if (!existsSync(target)) return false;
+    return alone(boardId, () => {
+      try {
+        unlinkSync(target);
+        boardHistory(historyDir(boardId)).sweep({ undo: [], redo: [] });
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+        throw error;
+      }
+    });
   };
 
   const requireExisting = (boardId: string, opts: { readonly requireDefinedRefs?: boolean }): DesignBoard => {
@@ -467,6 +473,7 @@ export function createDesignStore(options: DesignStoreOptions): DesignStore {
     boardsDir,
     boardPath,
     saveBoard,
+    redraw,
     loadBoard,
     outputReference,
     listBoards,

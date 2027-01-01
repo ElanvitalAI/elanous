@@ -4,7 +4,7 @@ import { Worker } from 'node:worker_threads';
 import { debug } from '../../debug/log.js';
 import { createApprovalScanner, type ApprovalScan, type WaitingRun } from './graph-approvals-scan.js';
 
-/** Rest between two walks: at least this, and ten times what the walk took, so that the disk is read a tenth of the time at most. */
+/** Rest between walks is an implementation-level disk duty cycle, not operator policy; idle follows the page's polling interval. */
 const REST_MS = 10_000, REST_TIMES = 10, REST_MOST_MS = 5 * 60_000;
 /** Nobody asked for this long: no more walks, and the worker's memory goes back. A page asks every 30 s. */
 const IDLE_MS = 2 * 60_000; // not-policy: four questions of the page (it asks each 30 s), so it follows the page and not an operator
@@ -29,12 +29,12 @@ function workerWalker(root: string, url: URL): Walker {
 export function createApprovalStore(root: string, opts: { workerUrl?: URL; restMs?: number; idleMs?: number } = {}) {
   const url = opts.workerUrl ?? new URL('./graph-approvals-scan-worker.ts', import.meta.url), restMs = opts.restMs ?? REST_MS, idleMs = opts.idleMs ?? IDLE_MS;
   let walker: Walker | null = null, inline = false, last: ApprovalScan | null = null, walking = false, askedAt = 0, nextAt = 0;
-  let timer: ReturnType<typeof setTimeout> | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null, generation = 0;
 
   const onThisThread = (): Walker => ({ scan: createApprovalScanner(root, { yields: true }).scan, stop: () => undefined });
-  async function walk(): Promise<ApprovalScan> {
+  async function walk(started: number): Promise<ApprovalScan> {
     try { return await (walker ??= inline ? onThisThread() : workerWalker(root, url)).scan(); } catch (error) {
-      if (inline) throw error;
+      if (started !== generation || inline) throw error;
       debug.log('approvals.graph', 'worker-failed', { message: String((error as Error)?.message ?? error).slice(0, 300), next: 'this thread, giving way' }, { level: 'warn' });
       walker?.stop();
       inline = true;
@@ -46,13 +46,16 @@ export function createApprovalStore(root: string, opts: { workerUrl?: URL; restM
     if (walking) return;
     if (Date.now() - askedAt > idleMs) { walker?.stop(); walker = null; return; }
     walking = true;
-    const first = !last;
+    const first = !last, started = generation;
     let rest = restMs;
     try {
-      last = await walk();
+      const result = await walk(started);
+      if (started !== generation) return;
+      last = result;
       if (!first) rest = Math.min(REST_MOST_MS, Math.max(restMs, REST_TIMES * last.durationMs));
       if (first || last.durationMs > 5_000) debug.log('approvals.graph', 'walked', { waiting: last.runs.length, read: last.read, unreadable: last.unreadable, ms: Math.round(last.durationMs), inline, restMs: Math.round(rest) });
     } catch (error) {
+      if (started !== generation) return;
       rest = Math.max(restMs, 30_000);
       debug.log('approvals.graph', 'walk-failed', { message: String((error as Error)?.message ?? error).slice(0, 300) }, { level: 'warn' });
     }
@@ -71,7 +74,7 @@ export function createApprovalStore(root: string, opts: { workerUrl?: URL; restM
       plan(Math.max(0, nextAt - askedAt));
       return { runs: last?.runs ?? [], counting: !last, unreadable: last?.unreadable ?? 0 };
     },
-    stop(): void { if (timer) clearTimeout(timer); timer = null; askedAt = 0; walker?.stop(); walker = null; },
+    stop(): void { generation++; if (timer) clearTimeout(timer); timer = null; walking = false; askedAt = 0; nextAt = 0; walker?.stop(); walker = null; },
   };
 }
 

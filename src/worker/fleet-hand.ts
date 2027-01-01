@@ -346,7 +346,7 @@ export function createHandSliceFleetDriver(
       const said = lastTurn.reply;
       if (body.signal.aborted || childHarnessEndLine(said)?.state === 'blocked') break;
       if (lastTurn.exitCode !== null && lastTurn.exitCode !== 0) break;
-      gap = await body.unfinished?.(said) ?? null;
+      gap = await body.unfinished?.(said, { open: turns <= (body.continues ?? 0) }) ?? null;
       if (!gap || turns > (body.continues ?? 0)) break;
       lastTurn = await askTurn(`The work is not delivered yet: ${gap}\nYour changes are still in ${body.cwd}. Finish what is missing, then end your turn.`);
       sessionId = lastTurn.sessionId ?? sessionId;

@@ -8,7 +8,6 @@
 //   판단 근거 = the policy (ops-value overlay) ⊕ kit/immune planKill (no live registration · orphan · Treg) ⊕ never_reap classes
 //   수복과 인계 = drain / killExact / release ports · one OP card for the hot processes it may not touch · before/after rows
 import type { KillerPolicy, KillerTarget } from '../immune/t-killer.js';
-import { planKill } from '../immune/t-killer.js';
 import type { Proc, ReapCandidate, Registration } from '../reap/index.js';
 
 export interface ReliefPolicy {
@@ -172,6 +171,7 @@ export function judgeProcs(input: {
   // «certain orphan» = PPID 1 exactly (a parent of another user is still a parent — never «gone» by omission)
   const mine = input.table.procs.filter(p => p.user === input.table.user && p.ppid === 1 && !isNever(p));
   const killer: KillerPolicy = { apiVersion: 'elanous/immune@1', killer: { owner: 'GUARDIAN', window_min: 1, targets: [...input.policy.orphanTargets], tolerance_classes: [...input.tolerance] } };
+  const { planKill } = require('../immune/t-killer.js') as typeof import('../immune/t-killer.js');
   const d = planKill({ procs: mine, registry: input.registry, nowMs: input.nowMs, policy: killer, tregPolicy: input.treg, host: input.host, self: input.self, priorInWindow: [] });
   const byPid = new Map(mine.map(p => [p.pid, p] as const));
   const reap = d.plans.slice(0, input.policy.reapPerTickMax).flatMap(k => {

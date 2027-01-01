@@ -59,7 +59,7 @@ export async function observeServeFence(root: string) {
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'TRAIN-SERVE-FENCE',
+  id: 'TRAIN-SERVE-FENCE-SUPERVISORS',
   title: 'After HQ moves, the current train finishes and the next car stays queued',
   async run(ctx) {
     const result = await observeServeFence(ctx.universeRoot);

@@ -1,6 +1,7 @@
 import { debug } from '../../debug/log.js';
 import { assistCodexBrowserLogin } from '../../oauth/codex-browser-login.js';
 import { oauthCredentialHealthOptions } from '../setup-status.js';
+import { loadSubscriptionSignInPolicy } from '../../onboarding/subscription-sign-in.js';
 import type { CredentialHealthStatus } from '../config/secrets/cred-health.js';
 import {
   CODEX_DEVICE_LOGIN_URL,
@@ -47,7 +48,9 @@ async function deviceLogin(ready: (userCode: string, verificationUrl: string) =>
   const fetchImpl = ((input, init) => fetch(input, { ...init, signal })) as typeof fetch;
   try {
     let code: Awaited<ReturnType<typeof requestDeviceCode>>;
-    try { code = await requestDeviceCode({ fetchImpl }); }
+    // A computer that cannot reach the sign-in says so soon, instead of «preparing the code» for the whole time.
+    const soon = AbortSignal.any([signal, AbortSignal.timeout(loadSubscriptionSignInPolicy().timeouts.status)]);
+    try { code = await requestDeviceCode({ fetchImpl: ((input, init) => fetch(input, { ...init, signal: soon })) as typeof fetch }); }
     catch { throw new Error('device-code-failed'); }
     if (signal.aborted) throw new Error('timeout');
     ready(code.user_code, code.verification_uri || CODEX_DEVICE_LOGIN_URL);

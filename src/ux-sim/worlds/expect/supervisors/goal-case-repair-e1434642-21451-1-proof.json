@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-E1434642-21451-1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Prove HEAL action evidence reflects real healTick restore, failure, idle, and unavailable states."
+    }
+  }
+}

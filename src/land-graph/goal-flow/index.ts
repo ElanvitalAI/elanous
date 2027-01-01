@@ -8,6 +8,7 @@ import { policiesDir } from '../../kit/ops-values/reader.js';
 import type { GraphEdgeSpec, GraphNodeSpec } from '../../self-implement/graph-yaml.js';
 import type { GraphSubscriptionDispatch } from '../../graph-runner/graph-subscriptions.js';
 import type { InProcessHandler, InProcessHandlerResult } from '../../graph-runner/in-process-registry.js';
+import { FLEET_EVENT_TOPIC_PREFIX, FLEET_EVENT_TYPES, completedFleetEventIds, fleetEventKey, isGoalHumanStopped, validateFleetEvent, type FleetEventPolicy, type FleetEventType, type FleetGraphEvent } from './fleet-events.js';
 import { runBodyWrap, type WrapPorts, type WrapRow } from '../../worker/body-wrap.js';
 import type { GoalContract } from '../../kit/goal-contract/index.js';
 import { compareContracts, DEFAULT_REPLAN_LIMITS, type ContractComparison, type ReplanPolicyLimits } from '../../kit/goal-contract/replan.js';
@@ -16,6 +17,7 @@ export type FlowAct = 'repair' | 'merge' | 'seats' | 'wait' | 'person';
 export interface FlowPolicy {
   readonly pollMs: number; readonly wallMs: Readonly<Record<'implement' | 'gate' | 'repair' | 'land' | 'confirm', number>>;
   readonly maxRepairs: number; readonly proofOnlyRefusalsMax?: number; readonly codes: Readonly<Record<string, FlowAct>>; readonly ladder: readonly string[];
+  readonly fleetEvents: FleetEventPolicy;
   /** gate → after how many «not measured» answers on one head it passes */ readonly unmeasuredTries: Readonly<Record<string, number>>;
   readonly greenMaxAgeMs?: number;
   readonly replan?: ReplanPolicyLimits;
@@ -35,8 +37,9 @@ export interface FlowWork { readonly pr: number; readonly head: string }
 /** A door's answer. `code` is one of the policy's codes; `why` is the door's own words (failing names, the limit, the review). */
 export type FlowAnswer = { readonly ok: true; readonly evidence: string; readonly landed?: boolean; /** a person's act that made this answer (RUN-WITHOUT-A-HAND) */ readonly hand?: string } | { readonly ok: false; readonly code: string; readonly why: string };
 export type FlowGate = 'merge-state' | 'checks' | 'types' | 'review';
-export interface FlowRow { readonly at: string; readonly pr?: number; readonly head?: string; readonly node: string; readonly outcome: string; readonly code?: string; readonly why?: string; readonly hand?: string; readonly step?: string; readonly via?: 'same-session' | 'new-body'; readonly sec: number; readonly resource?: CleanupResource; readonly paths?: readonly string[]; readonly count?: number; readonly gateInputs?: string; readonly graphVersion?: string; readonly rev?: number; readonly brain?: string; readonly changed?: string }
+export interface FlowRow { readonly at: string; readonly pr?: number; readonly head?: string; readonly node: string; readonly outcome: string; readonly code?: string; readonly why?: string; readonly hand?: string; readonly step?: string; readonly via?: 'same-session' | 'new-body'; readonly goal?: string; readonly eventAt?: string; readonly eventId?: string; readonly worker?: string; readonly batch?: string; readonly requestGoal?: string; readonly sec: number; readonly resource?: CleanupResource; readonly paths?: readonly string[]; readonly count?: number; readonly gateInputs?: string; readonly graphVersion?: string; readonly rev?: number; readonly brain?: string; readonly changed?: string }
 export interface FlowPorts {
+  readonly goalId?: string;
   /** Optional body-wrap ports: when present, `implement` walks `graphs/goal-flow/body-wrap.yaml` before any gate. */
   readonly wrap?: WrapPorts;
   /** The goal's PR; `already` = the fleet verified it in main; a code = no PR will come; `waiting` = nobody has launched it, and why; undefined = its body still works. */
@@ -57,6 +60,11 @@ export interface FlowPorts {
   /** has the train or a person landed this head? */
   landed(work: FlowWork): Promise<FlowAnswer>;
   confirm(work: FlowWork): Promise<FlowAnswer>;
+  fleetEvents?(): Promise<readonly FleetGraphEvent[]>;
+  pickBody?(ev: FleetGraphEvent): Promise<void>;
+  oldBodyStopped?(ev: FleetGraphEvent): Promise<boolean>;
+  keepBody?(ev: FleetGraphEvent): Promise<void>;
+  harvestCleanup?(ev: FleetGraphEvent): Promise<boolean | { readonly ok: boolean; readonly why?: string } | void>;
   /** Read-only reason to keep resources; used when `cleanup` is not provided. */
   cleanupCause?(work: FlowWork): { code: string; why: string };
   proofOnlyOwner?(why: string): string | null;
@@ -99,9 +107,13 @@ export function loadFlowPolicy(stateRoot?: string): FlowPolicy {
   const positive = (v: unknown, name: string) => { if (typeof v !== 'number' || !(v > 0)) throw new Error(`Invalid goal-to-main ${name}`); return v; };
   if (!Array.isArray(p.ladder) || !p.ladder.length || !p.codes || Object.values(p.codes).some(a => !ACTS.includes(a as FlowAct))) throw new Error('Invalid goal-to-main codes or ladder');
   const wall = (k: string) => positive(p.wall_min?.[k], `wall_min.${k}`) * 60_000;
+  const fe = p.fleet_events ?? {};
+  const routes = fe.routes as Record<string, string> | undefined;
+  if (!routes || FLEET_EVENT_TYPES.some(t => typeof routes[t] !== 'string' || !routes[t])) throw new Error('Invalid goal-to-main fleet_events.routes');
   return { pollMs: positive(p.poll_sec, 'poll_sec') * 1000, wallMs: { implement: wall('implement'), gate: wall('gate'), repair: wall('repair'), land: wall('land'), confirm: wall('confirm') },
     unmeasuredTries: Object.fromEntries(Object.entries(p.unmeasured_passes ?? {}).map(([gate, n]) => [gate, positive(n, `unmeasured_passes.${gate}`)])), maxRepairs: Math.floor(positive(p.max_repairs, 'max_repairs')), proofOnlyRefusalsMax, codes: p.codes, ladder: p.ladder,
     greenMaxAgeMs: positive(land.train?.receipt_max_age_min, 'land-train train.receipt_max_age_min') * 60_000,
+    fleetEvents: { oldBodyWaitMs: positive(fe.old_body_wait_min, 'fleet_events.old_body_wait_min') * 60_000, maxEventsPerGoal: Math.floor(positive(fe.max_events_per_goal, 'fleet_events.max_events_per_goal')), routes: routes as Record<FleetEventType, string> },
     replan: p.replan ? { maxReplans: Math.floor(positive(p.replan.max_replans, 'replan.max_replans')), sameReasonSplit: Math.floor(positive(p.replan.same_reason_split, 'replan.same_reason_split')) } : DEFAULT_REPLAN_LIMITS };
 }
 
@@ -153,6 +165,15 @@ export function nextAct(policy: FlowPolicy, code: string, prior: readonly FlowRo
 export function goalFlow(ports: FlowPorts, policy = loadFlowPolicy(), repairs = true, graphVersion?: string): { handlers: Record<string, InProcessHandler>; subscribe: (d: GraphSubscriptionDispatch) => Promise<void>; last: () => { work?: FlowWork; refusal?: { code: string; why: string } } } {
   let work: FlowWork | undefined, refusal: { code: string; why: string } | undefined, plan: ReturnType<typeof nextAct> | undefined, appended = 0;
   let pendingReplan: { before: GoalContract; after: GoalContract; readRev: number; comparison: ContractComparison; why: string; draftBrain?: string } | undefined;
+  let pendingEvent: FleetGraphEvent | undefined, pendingEventId: string | undefined;
+  const eventQueue: FleetGraphEvent[] = [];
+  const seenEventIds = completedFleetEventIds(ports.rows());
+  const inRunByGoal = new Map<string, Set<string>>();
+  const handledForGoal = (goal: string): Set<string> => {
+    const s = completedFleetEventIds(ports.rows(), goal);
+    for (const id of inRunByGoal.get(goal) ?? []) s.add(id);
+    return s;
+  };
   const done = (node: string, started: number, outcome: string, extra: Partial<FlowRow> = {}): InProcessHandlerResult => {
     const row: FlowRow = { at: new Date(ports.now()).toISOString(), ...(work ? { pr: work.pr, head: work.head } : {}), node, outcome, ...extra, sec: Math.round((ports.now() - started) / 1000) };
     ports.record(row);
@@ -194,28 +215,52 @@ export function goalFlow(ports: FlowPorts, policy = loadFlowPolicy(), repairs = 
     });
   };
   const handlers: Record<string, InProcessHandler> = {
-    'flow-implement': async () => {
+    'flow-implement': async ctx => {
       const started = ports.now();
-      if (ports.wrap) {
-        const wrapStarted = ports.now();
-        const walk = await runBodyWrap({
-          ...ports.wrap,
-          record: (row: WrapRow) => {
-            ports.wrap!.record(row);
-            ports.record({
-              at: new Date(ports.now()).toISOString(),
-              node: `wrap:${row.step}`,
-              outcome: row.outcome,
-              ...(row.code ? { code: row.code } : {}),
-              ...(row.why ? { why: row.why.slice(0, 600) } : {}),
-              sec: Math.round((ports.now() - wrapStarted) / 1000),
-            });
-          },
-        });
-        if (!walk.ok) return refuse('implement', started, walk.refusal?.code ?? 'wrap-up', walk.why || 'body-wrap did not finish');
+      if (isGoalHumanStopped(ports.rows(), ports.goalId)) {
+        refusal = { code: 'human-stop', why: 'goal was stopped by a human' };
+        return done('implement', started, 'stopped', { code: 'human-stop', why: refusal.why, ...(ports.goalId ? { goal: ports.goalId } : {}) });
       }
       let wait: { code: string; why: string } | undefined;
-      for (let pr = await ports.implemented(); ; pr = await ports.implemented()) {
+      for (; ;) {
+        if (!eventQueue.length && ports.fleetEvents) eventQueue.push(...await ports.fleetEvents());
+        while (eventQueue.length > 0) {
+          const checked = validateFleetEvent(eventQueue.shift());
+          if (!checked.ok) return refuse('implement', started, checked.code, checked.why);
+          const ev = checked.event, key = fleetEventKey(ev);
+          if (seenEventIds.has(key)) continue;
+          if (handledForGoal(ev.goal).size >= policy.fleetEvents.maxEventsPerGoal) return refuse('implement', started, 'max-events', 'fleet event limit reached');
+          seenEventIds.add(key);
+          const gSet = inRunByGoal.get(ev.goal) ?? new Set<string>();
+          gSet.add(key);
+          inRunByGoal.set(ev.goal, gSet);
+          pendingEvent = ev; pendingEventId = key;
+          await ctx.emitEvent?.(`${FLEET_EVENT_TOPIC_PREFIX}${ev.type}`, { goal: ev.goal, why: ev.why, at: ev.at, eventId: key });
+          return { ok: true, outcome: ev.type, result: { eventId: key, goal: ev.goal, why: ev.why, at: ev.at } };
+        }
+        if (ports.wrap) {
+          const wrapStarted = ports.now();
+          const walk = await runBodyWrap({
+            ...ports.wrap,
+            record: (row: WrapRow) => {
+              ports.wrap!.record(row);
+              ports.record({
+                at: new Date(ports.now()).toISOString(),
+                node: `wrap:${row.step}`,
+                outcome: row.outcome,
+                ...(row.code ? { code: row.code } : {}),
+                ...(row.why ? { why: row.why.slice(0, 600) } : {}),
+                sec: Math.round((ports.now() - wrapStarted) / 1000),
+              });
+            },
+          });
+          // A fleet event may have arrived while the body wrapper was working. Route it before
+          // interpreting the wrapper's interrupted result or advancing to a gate.
+          if (ports.fleetEvents) eventQueue.push(...await ports.fleetEvents());
+          if (eventQueue.length) continue;
+          if (!walk.ok) return refuse('implement', started, walk.refusal?.code ?? 'wrap-up', walk.why || 'body-wrap did not finish');
+        }
+        let pr = await ports.implemented();
         if (typeof pr === 'object' && pr.waiting) {
           if (pr.code !== wait?.code || pr.why !== wait.why) done('implement', started, 'waiting', { code: pr.code, why: pr.why.slice(0, 600) });
           wait = pr; pr = undefined;
@@ -244,6 +289,45 @@ export function goalFlow(ports: FlowPorts, policy = loadFlowPolicy(), repairs = 
         if (ports.now() - started + policy.pollMs > policy.wallMs.implement) return refuse('implement', started, wait?.code ?? 'timeout', wait ? `nobody launched the goal: ${wait.why}` : 'the goal has no PR yet');
         await ports.sleep(policy.pollMs);
       }
+    },
+    'flow-pick-body': async () => {
+      const started = ports.now(), ev = pendingEvent!;
+      if (isGoalHumanStopped(ports.rows(), ev.goal)) return done('pick-body', started, 'stopped', { code: 'human-stop', why: 'goal was stopped by a human', goal: ev.goal });
+      await ports.pickBody?.(ev);
+      return done('pick-body', started, 'ok', { code: ev.type, why: ev.why.slice(0, 600), goal: ev.goal, eventAt: ev.at, eventId: pendingEventId });
+    },
+    'flow-wait-old-body': async () => {
+      const started = ports.now(), ev = pendingEvent!;
+      if (isGoalHumanStopped(ports.rows(), ev.goal)) return done('wait-old-body', started, 'stopped', { code: 'human-stop', why: 'goal was stopped by a human', goal: ev.goal });
+      for (; ;) {
+        let stopped = false;
+        try { stopped = (await ports.oldBodyStopped?.(ev)) === true; } catch { stopped = false; }
+        if (stopped) return done('wait-old-body', started, 'ok', { code: ev.type, why: ev.why.slice(0, 600), goal: ev.goal, eventAt: ev.at, eventId: pendingEventId, ...(ev.batch ? { batch: ev.batch } : {}) });
+        if (ports.now() - started + policy.pollMs > policy.fleetEvents.oldBodyWaitMs) return refuse('wait-old-body', started, 'old-body-unconfirmed', `old body not confirmed stopped: ${ev.why}`);
+        await ports.sleep(policy.pollMs); // the old body answers only when it is asked again
+      }
+    },
+    'flow-keep-body': async () => {
+      const started = ports.now(), ev = pendingEvent!;
+      await ports.keepBody?.(ev);
+      return done('keep-body', started, 'ok', { code: ev.type, why: ev.why.slice(0, 600), goal: ev.goal, eventAt: ev.at, eventId: pendingEventId });
+    },
+    'flow-harvest-cleanup': async () => {
+      const started = ports.now(), ev = pendingEvent!;
+      try {
+        const res = await ports.harvestCleanup?.(ev);
+        if (res === false || (typeof res === 'object' && res !== null && !res.ok)) {
+          const why = (typeof res === 'object' && res !== null && res.why) || 'harvestCleanup failed';
+          refusal = { code: 'harvest-cleanup-failed', why };
+          return done('harvest-cleanup', started, 'fail', { code: 'harvest-cleanup-failed', why: why.slice(0, 600), goal: ev.goal, eventAt: ev.at });
+        }
+      } catch (err) {
+        const why = err instanceof Error ? err.message : String(err);
+        refusal = { code: 'harvest-cleanup-failed', why };
+        return done('harvest-cleanup', started, 'fail', { code: 'harvest-cleanup-failed', why: why.slice(0, 600), goal: ev.goal, eventAt: ev.at });
+      }
+      refusal = { code: 'human-stop', why: ev.why };
+      return done('harvest-cleanup', started, 'ok', { code: ev.type, why: ev.why.slice(0, 600), goal: ev.goal, eventAt: ev.at, eventId: pendingEventId });
     },
     'flow-merge-state': gate('merge-state'), 'flow-checks': gate('checks'), 'flow-types': gate('types'), 'flow-review': gate('review'),
     'flow-proofs': async () => {

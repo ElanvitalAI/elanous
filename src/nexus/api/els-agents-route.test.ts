@@ -4,6 +4,7 @@
 // Expectations are typed out, except «same model» which must equal agentsListView's own answer by construction.
 import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +13,16 @@ import { audit } from '../../els/control.js';
 import { runElsControl } from '../../els/els-control-tool.js';
 import { elsHostName } from '../../els/server.js';
 import { SimDesktopFixture } from '../../../test/fixtures/sim-desktop-fixture.js';
+import { askFinger } from '../../auth/finger-proof.js';
+import { FileApprovalCardStore } from '../../hitl/store.js';
+import { claimPhoneInvite, makePhoneInvite } from '../../auth/phone-keys.js';
+import { resetElanousConfigDir, setElanousConfigDir } from '../../elanous-config-dir.js';
+import { elanousStateRoot } from '../../autopilot/state-paths.js';
+import { approvalCardDir } from '../../hitl/store.js';
+import { fingerPhone } from '../../ux-sim/sim-world/nexus/finger-phone.js';
+import { createDevProxyRuntimeRef } from './admin-dev-proxy.js';
+import { routeRequest, type NexusHttpServerOpts } from './http-server.js';
+import { ELS_AGENTS_ANSWER_PATH } from './rest-route-paths.js';
 import { createElsAgentsRoute, type ElsAgentsRouteDeps } from './els-agents-route.js';
 
 // The els journal (`els ls` on ctl.sock) of the world's local host: workspace wa holds tabs ta1/ta2 with panes pa1/pa2.
@@ -25,27 +36,27 @@ const servers: Server[] = [];
 afterEach(async () => { await Promise.all(servers.splice(0).map((server) => new Promise<void>((resolve) => server.close(() => resolve())))); });
 
 /** A fake els tool socket: answers the journal lookup and records every other request; an interrupt stops the pane in the world. */
-async function fakeEls(dir: string, world: SimDesktopFixture): Promise<Record<string, unknown>[]> {
+async function fakeEls(dir: string, world: SimDesktopFixture, listed: () => string = () => JSON.stringify(JOURNAL), socket = 'ctl.sock'): Promise<Record<string, unknown>[]> {
   const received: Record<string, unknown>[] = [];
-  const server = createServer((socket: Socket) => {
+  const server = createServer((line: Socket) => {
     let buffer = '';
-    socket.on('data', (chunk) => {
+    line.on('data', (chunk) => {
       buffer += String(chunk);
       for (let index = buffer.indexOf('\n'); index >= 0; index = buffer.indexOf('\n')) {
-        const line = buffer.slice(0, index).trim();
+        const text = buffer.slice(0, index).trim();
         buffer = buffer.slice(index + 1);
-        if (!line) continue;
-        const request = JSON.parse(line) as Record<string, unknown>;
-        if (request.op === 'auth') { socket.write(`${JSON.stringify({ exitCode: 0, message: 'auth: fixture' })}\n`); continue; }
-        if (request.op === 'ls') { socket.write(`${JSON.stringify({ exitCode: 0, message: JSON.stringify(JOURNAL) })}\n`); continue; }
+        if (!text) continue;
+        const request = JSON.parse(text) as Record<string, unknown>;
+        if (request.op === 'auth') { line.write(`${JSON.stringify({ exitCode: 0, message: 'auth: fixture' })}\n`); continue; }
+        if (request.op === 'ls') { line.write(`${JSON.stringify({ exitCode: 0, message: listed() })}\n`); continue; }
         received.push(request);
         if (request.op === 'interrupt') world.stop(String(request.pane), 'quit');
-        socket.write(`${JSON.stringify({ exitCode: 0, message: `interrupted ${String(request.pane)}` })}\n`);
+        line.write(`${JSON.stringify({ exitCode: 0, message: `interrupted ${String(request.pane)}` })}\n`);
       }
     });
   });
   servers.push(server);
-  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(join(dir, 'ctl.sock'), () => resolve()); });
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(join(dir, socket), () => resolve()); });
   return received;
 }
 
@@ -172,4 +183,35 @@ test('stop by seat finds the same row as by pane', async () => {
   const answer = await createElsAgentsRoute(deps).stop({ seat: 'SEAT-A2', mode: 'quit' });
   expect(answer.status).toBe(200);
   expect(received).toEqual([{ op: 'interrupt', pane: 'pa2' }]);
+});
+
+test('PHONE-YES-IS-SIGNED: a deletion an agent asks for is answered from a phone only when nothing is missing, and the refusal says what to sign; a no is free', async () => {
+  const { dir, deps } = setup(), cards = new FileApprovalCardStore(join(dir, 'cards')), route = createElsAgentsRoute({ ...deps, cards });
+  const open = () => cards.open({ title: 'rm -rf old-films', kind: 'bash', ttlMs: 60_000, pane: 'pa1' }).approvalId, id = open(), asked: string[] = [];
+  const missing = (q: Parameters<typeof askFinger>[1]) => { asked.push(q.text); return { ask: askFinger('phone', q) }; };
+  const refused = await route.answer({ pane: 'pa1', approvalId: id, decision: 'approve' }, 'temp-token', missing);
+  expect([refused.status, (refused.body as { ask?: { text: string } }).ask?.text, asked, cards.answerOf(id)]).toEqual([403, 'rm -rf old-films', ['rm -rf old-films'], undefined]);
+  expect((await route.answer({ pane: 'pa1', approvalId: id, decision: 'approve' }, 'temp-token', () => null)).status).toBe(200);
+  expect((await route.answer({ pane: 'pa1', approvalId: open(), decision: 'reject' }, 'temp-token', missing)).status).toBe(200);
+});
+
+test('PHONE-YES-IS-SIGNED: through the real router the key of a phone is refused, its signature is taken, and the same signature is refused again', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ag-')), world = new SimDesktopFixture();
+  writeFileSync(join(root, 'config.json'), JSON.stringify({ operator: { enabled: true } })); setElanousConfigDir(root);
+  try {
+    const state = elanousStateRoot(); mkdirSync(join(state, 'els'), { recursive: true }); await fakeEls(join(state, 'els'), world, () => world.federatedList(), 'els.sock');
+    const cards = new FileApprovalCardStore(approvalCardDir(state)), open = () => cards.open({ title: 'rm -rf old-films', kind: 'bash', ttlMs: 60_000, pane: 'pa1' }).approvalId;
+    const finger = fingerPhone(), key = claimPhoneInvite(makePhoneInvite({ dir: root }).code, 'iPhone', { dir: root, finger: finger.given.key })!.key, proxy = createDevProxyRuntimeRef();
+    const say = async (approvalId: string, more: object = {}) => {
+      const got = await routeRequest(new Request(`http://nexus.test${ELS_AGENTS_ANSWER_PATH}`, { method: 'POST', headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' }, body: JSON.stringify({ pane: 'pa1', approvalId, decision: 'approve', owner: 'checked', ...more }) }),
+        { metaApi: { bearerToken: 'the-owner', noAuth: false } } as NexusHttpServerOpts, {} as never, null, proxy);
+      return { status: got!.status, body: await got!.json() as { code?: string; ask?: Parameters<typeof finger.yes>[0] } };
+    };
+    const id = open(), refused = await say(id);
+    expect([refused.status, refused.body.code, refused.body.ask?.text, cards.answerOf(id)]).toEqual([403, 'finger-needed', 'rm -rf old-films', undefined]);
+    const proof = finger.yes(refused.body.ask!);
+    expect((await say(id, { finger: proof })).status).toBe(200); expect(cards.answerOf(id)?.approved).toBe(true);
+    expect((await say(id, { finger: proof })).status).toBe(403);
+    const next = open(); expect((await say(next, { finger: proof })).status).toBe(403); expect(cards.answerOf(next)).toBeUndefined();
+  } finally { resetElanousConfigDir(); }
 });

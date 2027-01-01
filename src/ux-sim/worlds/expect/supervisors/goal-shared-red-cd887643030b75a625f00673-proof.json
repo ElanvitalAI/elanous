@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-CD887643030B75A625F00673-PROOF": {
+      "expect": "green",
+      "reason": "Concurrent dispatches atomically reserve the last background slot.",
+      "greenSince": "2026-12-30 SHARED-RED-CD887643030B75A625F00673"
+    }
+  }
+}

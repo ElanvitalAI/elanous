@@ -79,14 +79,14 @@ export function ShowroomShortcutHelp({ open, onClose }: ShowroomShortcutHelpProp
             >
               <span>{entry.effect}</span>
               <kbd
-                className="rounded border border-zinc-300 bg-zinc-50 px-1.5 py-0.5 font-mono text-[10px] text-zinc-600 dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
+                className="rounded border border-zinc-300 bg-zinc-50 px-1.5 py-0.5 font-mono text-[11px] text-zinc-600 dark:border-zinc-600 dark:bg-zinc-800 dark:text-zinc-300"
               >
                 {entry.combo}
               </kbd>
             </li>
           ))}
         </ul>
-        <p className="mt-3 text-[10px] text-zinc-500">
+        <p className="mt-3 text-[11px] text-zinc-500">
           Editable surfaces (input · textarea · contenteditable) suppress
           ⌘⇧&#123;J,M,Y&#125; and <kbd className="font-mono">?</kbd> so typing isn't
           intercepted. <kbd className="font-mono">⌘K</kbd> is the

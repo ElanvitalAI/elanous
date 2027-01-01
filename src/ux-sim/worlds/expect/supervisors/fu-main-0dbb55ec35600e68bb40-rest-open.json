@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-0DBB55EC35600E68BB40-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "GOAL-LAND-REPAIR-62388-PROOF.sim.test.ts > placement doors record real hold observations on both engines passes on main"
+    }
+  }
+}

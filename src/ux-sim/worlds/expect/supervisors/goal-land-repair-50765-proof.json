@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-50765-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-50765",
+      "reason": "The desktop and ops HiDPI scenes have distinct registrations and both execute."
+    }
+  }
+}

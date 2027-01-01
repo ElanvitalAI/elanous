@@ -182,7 +182,8 @@ export function validatePersonaShape(
     if (typeof b.budget === 'number' || (typeof b.budget === 'string' && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(b.budget.trim()))) return err(path, 'bot.budget must name an operating value, not a number');
     if (Object.hasOwn(b, 'model')) return err(path, 'bot.model is not allowed; models are selected outside the bot file');
     const extra = ['workplace', 'watch', 'may_alone', 'goal', 'budget', 'team', 'hands_to', 'from'];
-    for (const key of Object.keys(b)) if (!['memory', 'connections', 'automations', 'callableBy', 'respond_to', ...extra].includes(key)) return err(path, `bot.${key} is not supported`);
+    for (const key of Object.keys(b)) if (!['memory', 'connections', 'automations', 'callableBy', 'respond_to', 'enabled', ...extra].includes(key)) return err(path, `bot.${key} is not supported`);
+    if (b.enabled !== undefined && typeof b.enabled !== 'boolean') return err(path, 'bot.enabled must be a boolean');
     const memory = b.memory === 'on' ? true : b.memory === 'off' ? false : b.memory;
     if (typeof memory !== 'boolean') return err(path, 'bot.memory must be a boolean');
     for (const key of ['connections', 'automations'] as const) {
@@ -215,7 +216,7 @@ export function validatePersonaShape(
     if (typeof b.hands_to === 'string' && !/^(captain|weave:.+|elan:.+)$/.test(b.hands_to)) return err(path, 'bot.hands_to must be captain, weave:<id>, or elan:<template>');
     if (Array.isArray(b.team) && !b.team.every((item: string) => /^(bot|elan):.+/.test(item))) return err(path, 'bot.team entries must be bot:<id> or elan:<template>');
     const declared = Object.fromEntries(extra.filter(key => b[key] !== undefined).map(key => [key, b[key]]));
-    bot = { memory, connections: b.connections as string[], automations: b.automations as string[], callableBy, ...declared };
+    bot = { memory, connections: b.connections as string[], automations: b.automations as string[], callableBy, ...(b.enabled !== undefined ? { enabled: b.enabled as boolean } : {}), ...declared };
   }
   const pendingFields = bot ? ['workplace', 'watch', 'may_alone', 'goal', 'budget', 'team', 'hands_to', 'from'].filter(key => Object.hasOwn(bot, key)) : [];
   const profile: PersonaProfile = {

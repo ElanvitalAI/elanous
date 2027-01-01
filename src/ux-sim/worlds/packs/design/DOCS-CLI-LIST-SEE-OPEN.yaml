@@ -1,0 +1,5 @@
+schema: 1
+world: design
+scenarios:
+  - id: DOCS-CLI-LIST-SEE-OPEN
+    module: src/ux-sim/sim-world/design/DOCS-CLI-LIST-SEE-OPEN.ts

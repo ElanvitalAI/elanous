@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/KOREAN-CSV-READS-RIGHT": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The chat reads Korean CSV text in each supported encoding.",
+      "productFiles": [
+        "src/boot/daemon-tools/read.ts",
+        "src/extractors.ts"
+      ]
+    }
+  }
+}

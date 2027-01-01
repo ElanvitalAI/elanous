@@ -246,13 +246,16 @@ export function createTelegramSurfaceHitl(bot: TelegramBot): TelegramSurfaceHitl
 
   async function handleQuestionCallback(q: TgCallbackQuery): Promise<void> {
     const parts = q.data.split(':'); // [mq, sid, qIdx, token]
-    if (parts.length < 4) return;
+    if (parts.length !== 4 || !parts[1] || !/^(0|[1-9]\d*)$/.test(parts[2]!) || !parts[3]) {
+      await bot.answerCallbackQuery(q.id, { text: 'This answer is invalid; please use the current question.' });
+      return;
+    }
     const sid = parts[1]!;
     const qIdx = Number(parts[2]);
     const token = parts[3]!;
     const s = qSessions.get(sid);
-    if (!s || s.settled) { await bot.answerCallbackQuery(q.id, { text: '만료됨' }); return; }
-    if (qIdx !== s.qIdx) { await bot.answerCallbackQuery(q.id, {}); return; }
+    if (!s || s.settled) { await bot.answerCallbackQuery(q.id, { text: 'This question is no longer open; please ask again.' }); return; }
+    if (qIdx !== s.qIdx) { await bot.answerCallbackQuery(q.id, { text: 'This question is no longer current; please answer the current question.' }); return; }
     const cur = s.req.questions[s.qIdx]!;
 
     if (token === 'other') {
@@ -278,8 +281,8 @@ export function createTelegramSurfaceHitl(bot: TelegramBot): TelegramSurfaceHitl
     }
 
     const optIdx = Number(token);
-    if (!Number.isInteger(optIdx) || optIdx < 0 || optIdx >= cur.options.length) {
-      await bot.answerCallbackQuery(q.id, {});
+    if (!/^(0|[1-9]\d*)$/.test(token) || !Number.isSafeInteger(optIdx) || optIdx >= cur.options.length) {
+      await bot.answerCallbackQuery(q.id, { text: 'This answer is invalid; please use the current question.' });
       return;
     }
 

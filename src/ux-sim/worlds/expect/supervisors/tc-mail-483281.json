@@ -1,6 +1,11 @@
 {
   "schema": 1,
   "entries": {
+    "supervisors/TC-MAIL-483281-MISSING-COUNTS": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Missing PR counts hold the front and stage verdict without executing or failing the repair lever."
+    },
     "supervisors/TC-MAIL-483281": {
       "expect": "green",
       "greenSince": "2026-12-24",

@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: HEAVY-REPAIR-ON-ANY-SERVER
+    module: src/ux-sim/sim-world/fleet/HEAVY-REPAIR-ON-ANY-SERVER.ts

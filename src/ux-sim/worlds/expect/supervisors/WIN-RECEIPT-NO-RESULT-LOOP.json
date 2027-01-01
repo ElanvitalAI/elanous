@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WIN-RECEIPT-NO-RESULT-LOOP": {
+      "expect": "red",
+      "reason": "HQ load brake, landed PR expiry boundary and operation suspension are not yet covered.",
+      "redReason": "missing-coverage",
+      "productFiles": ["src/land-graph/win-receipt-runner.ts"]
+    }
+  }
+}

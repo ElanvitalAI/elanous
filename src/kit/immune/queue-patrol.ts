@@ -116,6 +116,8 @@ export interface QueueImmunePorts {
   alert?: (key: string, owner: string, body: string) => number | null | void;
   supervisor?: string;
   verifyReplay?: (sha: string) => boolean;
+  /** The queue's locked door (default: the file's own). */
+  queueStore?: (file: string) => Pick<ReturnType<typeof fileQueueStore>, 'transact'>;
 }
 
 export interface QueueImmuneResult { recovered: number[]; refused: Array<{ pr: number; reason: string }>; skipped: string | null }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-F1D924BD1813400F2B863B59-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real retained-page accounting check passes."
+    }
+  }
+}

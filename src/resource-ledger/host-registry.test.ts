@@ -12,7 +12,7 @@ import { worldEvents } from '../guardian-agent/subagents.js';
 import { mirrorTargets } from '../../graphs/loop-agents/guardian/nodes/codex-mirror.js';
 import { trafficHostsFromRegistry } from '../res-graphs/release-traffic.js';
 import { detectDrift, hostProposals, reconcileClouds, writeHost, writeServiceHost, type HostWrite } from './host-registry.js';
-import { readResourceLedger } from './resource-ledger.js';
+import { readResourceLedger, recordWorldEventsWith } from './resource-ledger.js';
 import { foldWorld } from './world-registry.js';
 import { reconcileStep, verifyStep } from '../../graphs/loop-agents/guardian/nodes/host-reconcile.js';
 import { handleHostRegistryGet, handleHostRegistryPost } from '../nexus/world/hosts-api.js';
@@ -31,6 +31,84 @@ beforeEach(() => {
 });
 afterEach(() => { rmSync(dir, { recursive: true, force: true }); resetResourceFactsCache(); });
 
+describe('HOST-ROLES-ONE-SOURCE', () => {
+  test('migrates policy-only roles once, then ignores later policy role edits', () => {
+    writeFileSync(policy, JSON.stringify({ hosts: { legacy: { roles: ['gate', 'test'], health: 'healthy' } } }));
+    const migrated = facts();
+    expect(migrated.hosts.find(h => h.host === 'legacy')?.roles).toEqual(['gate', 'test', 'test-shard']);
+    expect(readWorldActors(ledger, now).actors?.find(a => a.host === 'legacy')?.meta.roles).toEqual(['gate', 'test']);
+
+    writeFileSync(policy, JSON.stringify({ hosts: { legacy: { roles: ['review'] } } }));
+    const fresh = facts();
+    expect(fresh.hosts.find(h => h.host === 'legacy')?.roles).toEqual(['gate', 'test', 'test-shard']);
+  });
+
+  test('ledger roles win with one warning containing both values, and a tag removal appears on a fresh read', () => {
+    writeFileSync(policy, JSON.stringify({ hosts: { vmx: { roles: ['test'] } } }));
+    w({ op: 'add', host: 'vmx', roles: ['gate', 'review'] });
+    const first = facts();
+    const roleWarnings = first.warnings.filter(warning => warning.includes('vmx roles differ'));
+    expect(first.hosts.find(h => h.host === 'vmx')?.roles).toEqual(['gate', 'review', 'test-shard']);
+    expect(roleWarnings).toEqual(['host vmx roles differ: ledger=["gate","review"] policy=["test"]; ledger wins']);
+    expect(facts().warnings.filter(warning => warning.includes('vmx roles differ'))).toHaveLength(1);
+
+    expect(w({ op: 'tag', host: 'vmx', removeTags: ['role:gate'] }).result).toBe('applied');
+    expect(facts().hosts.find(h => h.host === 'vmx')?.roles).toEqual(['review']);
+  });
+});
+
+test('explicit ledger roles win and report a disagreement once with both values', () => {
+  writeFileSync(policy, JSON.stringify({ hosts: { box: { roles: ['test'] } } }));
+  expect(w({ op: 'add', host: 'box', roles: ['hand'], addTags: ['role:hand'] }).result).toBe('applied');
+  const first = facts();
+  expect(first.hosts.find(h => h.host === 'box')?.roles).toEqual(['hand']);
+  expect(first.warnings.filter(x => x.startsWith('host roles differ: box') || x.startsWith('host roles disagree for box:'))).toEqual([
+    'host roles differ: box · ledger=[hand] · policy=[test]',
+  ]);
+  expect(w({ op: 'tag', host: 'box', removeTags: ['role:hand'] }).result).toBe('applied');
+  expect(facts().hosts.find(h => h.host === 'box')?.roles).toEqual([]);
+});
+
+test('registered file roles survive a direct removal and do not return after a fresh read', () => {
+  writeFileSync(policy, JSON.stringify({ hosts: { box: { roles: ['gate', 'test'] } } }));
+  expect(w({ op: 'add', host: 'box' }).result).toBe('applied');
+  const deps = { ledgerPath: ledger, policyFile: policy, now, schema };
+  expect(writeHost({ op: 'tag', host: 'box', by: 'GUARDIAN', reason: 'test', removeTags: ['role:gate'] }, deps).result).toBe('applied');
+  expect(readWorldActors(ledger, now).actors?.find(a => a.host === 'box')?.meta.roles).toEqual(['test']);
+  expect(facts().hosts.find(h => h.host === 'box')?.roles).toEqual(['test']);
+  expect(writeHost({ op: 'tag', host: 'box', by: 'GUARDIAN', reason: 'test', removeTags: ['role:test'] }, deps).result).toBe('applied');
+  expect(facts().hosts.find(h => h.host === 'box')?.roles).toEqual([]);
+});
+
+test('adding a tag does not erase registered file-only roles', () => {
+  writeFileSync(policy, JSON.stringify({ hosts: { box: { roles: ['test'] } } }));
+  expect(w({ op: 'add', host: 'box' }).result).toBe('applied');
+  expect(writeHost({ op: 'tag', host: 'box', by: 'GUARDIAN', reason: 'test', addTags: ['role:gate'] }, { ledgerPath: ledger, policyFile: policy, now, schema }).result).toBe('applied');
+  expect(readWorldActors(ledger, now).actors?.find(a => a.host === 'box')?.meta.roles).toEqual(['test']);
+  expect(facts().hosts.find(h => h.host === 'box')?.roles).toContain('test');
+});
+
+test('fresh reads migrate registered file roles once without reviving retired hosts', () => {
+  writeFileSync(policy, JSON.stringify({ hosts: { box: { roles: ['gate', 'test'] } } }));
+  expect(w({ op: 'add', host: 'box' }).result).toBe('applied');
+  expect(w({ op: 'retire', host: 'box' }).result).toBe('applied');
+  facts();
+  const actor = readWorldActors(ledger, now).actors?.find(a => a.host === 'box');
+  expect(actor?.meta.roles).toEqual(['gate', 'test']);
+  expect(actor?.meta.registryState).toBe('retired');
+  const events = readResourceLedger(ledger);
+  facts();
+  expect(readResourceLedger(ledger)).toEqual(events);
+});
+
+test('unreadable role policy refuses a removal without recording an empty role list', () => {
+  writeFileSync(policy, '{broken');
+  expect(w({ op: 'add', host: 'box' }).result).toBe('applied');
+  const before = readResourceLedger(ledger);
+  expect(() => writeHost({ op: 'tag', host: 'box', by: 'GUARDIAN', reason: 'test', removeTags: ['role:gate'] }, { ledgerPath: ledger, policyFile: policy, now, schema })).toThrow('host role policy unreadable');
+  expect(readResourceLedger(ledger)).toEqual(before);
+});
+
 test('service lifecycle ignores an unregistered stop and restores a retired VM idempotently', () => {
   const host = 'test-service';
   const deps = { ledgerPath: ledger, now, schema };
@@ -45,6 +123,96 @@ test('service lifecycle ignores an unregistered stop and restores a retired VM i
   sync(true);
   expect(readResourceLedger(ledger)).toEqual(events);
   expect(facts().hosts.find(h => h.host === host)).toMatchObject({ state: 'active', registryHealth: 'onboarding' });
+});
+
+test('migrates policy-only hosts once without overwriting existing registry roles', () => {
+  writeFileSync(policy, JSON.stringify({ hosts: { legacy: { roles: ['gate', 'test'] }, existing: { roles: ['test'] } } }));
+  expect(w({ op: 'add', host: 'existing', addTags: ['role:gate'] }).result).toBe('applied');
+  const first = facts();
+  expect(first.hosts.find(h => h.host === 'legacy')?.roles).toEqual(['gate', 'test', 'test-shard']);
+  const actors = readWorldActors(ledger, now).actors!;
+  expect(actors.find(a => a.host === 'legacy')?.meta.roles).toEqual(['gate', 'test']);
+  const count = readResourceLedger(ledger).length;
+  facts();
+  expect(readResourceLedger(ledger)).toHaveLength(count);
+  expect(actors.find(a => a.host === 'existing')?.meta.tags).toContain('role:gate');
+});
+
+test('tag-only registry roles remain authoritative after policy changes', () => {
+  writeFileSync(policy, JSON.stringify({ hosts: { box: { roles: ['test'] } } }));
+  expect(w({ op: 'add', host: 'box', addTags: ['role:gate'] }).result).toBe('applied');
+  expect(facts().hosts.find(h => h.host === 'box')?.roles).toEqual(['gate', 'test-shard']);
+  const count = readResourceLedger(ledger).length;
+  writeFileSync(policy, JSON.stringify({ hosts: { box: { roles: ['review'] } } }));
+  expect(facts().hosts.find(h => h.host === 'box')?.roles).toEqual(['gate', 'test-shard']);
+  expect(readResourceLedger(ledger)).toHaveLength(count);
+  expect(readWorldActors(ledger, now).actors?.find(a => a.host === 'box')?.meta.roles).toBeUndefined();
+});
+
+test('migrates registered retired host roles without reviving it', () => {
+  writeFileSync(policy, JSON.stringify({ hosts: { box: { roles: ['gate'] } } }));
+  expect(w({ op: 'add', host: 'box' }).result).toBe('applied');
+  expect(w({ op: 'retire', host: 'box' }).result).toBe('applied');
+  facts();
+  const row = readWorldActors(ledger, now).actors!.find(a => a.host === 'box')!;
+  expect(row.meta.roles).toEqual(['gate']);
+  expect(row.meta.registryState).toBe('retired');
+});
+
+test('role migration preserves unmeasured health and a later guardian observation', () => {
+  writeFileSync(policy, JSON.stringify({ hosts: { legacy: { roles: ['gate'] } } }));
+  const first = facts().hosts.find(h => h.host === 'legacy')!;
+  expect(first.health).toBe('unknown');
+  expect(readWorldActors(ledger, now).actors!.find(a => a.host === 'legacy')!.meta.registryHealth).toBeUndefined();
+  recordWorldEventsWith(ledger, () => [{ event: 'world-actor', at: now.toISOString(), by: 'loop:guardian', actor: { id: 'host:legacy', kind: 'host', host: 'legacy', mode: 'discover', meta: { health: 'healthy' } } }]);
+  expect(facts().hosts.find(h => h.host === 'legacy')!.health).toBe('healthy');
+  expect(hostsFor('pregate', { facts: facts(), probe: () => ({ host: 'legacy', reachable: true, load1: 0, ncpu: 8, diskFreeMb: 30000 }) })).toContain('legacy');
+}, 30_000);
+
+test('migrates roles for an unregistered observed host without repeating', () => {
+  writeFileSync(policy, JSON.stringify({ hosts: { observed: { roles: ['gate', 'test'] } } }));
+  recordWorldEventsWith(ledger, () => [{ event: 'world-actor', at: now.toISOString(), by: 'probe', actor: { id: 'host:observed', kind: 'host', host: 'observed', mode: 'discover', meta: { ncpu: 8 } } }]);
+  facts();
+  const row = readWorldActors(ledger, now).actors!.find(a => a.host === 'observed')!;
+  expect(row.meta.roles).toEqual(['gate', 'test']);
+  expect(row.meta.ncpu).toBe(8);
+  const events = readResourceLedger(ledger);
+  facts();
+  expect(readResourceLedger(ledger)).toEqual(events);
+});
+
+test('concurrent readers finish an interrupted migration without duplicate role rows', async () => {
+  writeFileSync(policy, JSON.stringify({ hosts: { first: { roles: ['gate'] }, second: { roles: ['test'] }, third: { roles: ['gate', 'test'] } } }));
+  // A previous process stopped after its first durable per-host append.
+  expect(w({ op: 'add', host: 'first', roles: ['gate'] }).result).toBe('applied');
+  const script = `import { resourceFacts } from './src/kit/resource-facts/facts.ts'; resourceFacts({ ledgerPath: process.env.TEST_LEDGER, policyFile: process.env.TEST_POLICY, fresh: true, allowFallback: false });`;
+  const start = () => Bun.spawn({ cmd: [process.execPath, '-e', script], env: { ...process.env, TEST_LEDGER: ledger, TEST_POLICY: policy }, stdout: 'pipe', stderr: 'pipe' });
+  const a = start(), b = start();
+  const [ac, bc, ae, be] = await Promise.all([a.exited, b.exited, new Response(a.stderr).text(), new Response(b.stderr).text()]);
+  expect([ac, bc], `${ae}\n${be}`).toEqual([0, 0]);
+  const actors = readWorldActors(ledger, now).actors!;
+  expect(actors.find(x => x.host === 'first')?.meta.roles).toEqual(['gate']);
+  expect(actors.find(x => x.host === 'second')?.meta.roles).toEqual(['test']);
+  expect(actors.find(x => x.host === 'third')?.meta.roles).toEqual(['gate', 'test']);
+  const writes = readResourceLedger(ledger).filter(e => e.event === 'world-actor' && ['first', 'second', 'third'].includes(e.actor.host ?? ''));
+  expect(writes).toHaveLength(3);
+});
+
+test('records removal of an absent role so policy migration cannot restore it', () => {
+  writeFileSync(policy, JSON.stringify({ hosts: { box: { roles: ['gate'] } } }));
+  expect(w({ op: 'add', host: 'box' }).result).toBe('applied');
+  expect(w({ op: 'tag', host: 'box', removeTags: ['role:gate'] }).result).toBe('applied');
+  expect(readWorldActors(ledger, now).actors!.find(a => a.host === 'box')!.meta.roles).toEqual([]);
+  expect(facts().hosts.find(h => h.host === 'box')!.roles).not.toContain('gate');
+  expect(w({ op: 'tag', host: 'box', removeTags: ['role:gate'] }).result).toBe('noop');
+});
+
+test('reports role disagreement once with both ledger and policy values', () => {
+  writeFileSync(policy, JSON.stringify({ hosts: { box: { roles: ['gate', 'test'] } } }));
+  expect(w({ op: 'add', host: 'box', addTags: ['role:gate'] }).result).toBe('applied');
+  expect(facts().warnings.filter(x => x.startsWith('host roles differ: box'))).toEqual([
+    'host roles differ: box · ledger=[gate] · policy=[gate,test]',
+  ]);
 });
 
 describe('CRUD verbs', () => {
@@ -114,8 +282,8 @@ describe('one retire moves every consumer', () => {
       vmB: { roles: ['gate', 'test'], paid: true, paidApproved: true, health: 'healthy' },
       boxR: { roles: ['gate'], health: 'healthy' },
     } }));
-    for (const h of ['vmA', 'vmB']) w({ op: 'add', host: h, kind: 'vm', addTags: ['cloud:aws', 'role:codex-mirror', 'role:release-absorb'] });
-    w({ op: 'add', host: 'boxR', kind: 'host', addTags: ['cloud:local', 'role:release-host'] });
+    for (const h of ['vmA', 'vmB']) w({ op: 'add', host: h, kind: 'vm', roles: ['gate', 'test'], addTags: ['cloud:aws', 'role:codex-mirror', 'role:release-absorb'] });
+    w({ op: 'add', host: 'boxR', kind: 'host', roles: ['gate'], addTags: ['cloud:local', 'role:release-host'] });
     for (const h of ['vmA', 'vmB', 'boxR']) w({ op: 'set', host: h, health: 'ready' });
     // #45105 also selects role:hand; closed facts exclude unrelated default hosts.
     let f = closedFacts();
@@ -382,5 +550,15 @@ describe('review round 3 (terra) — restore · stronger exclusion · name clash
       instances: [{ provider: 'aws', id: 'i-1', name: 'box', state: 'running' }, { provider: 'gcp', id: 'g1', name: 'box', state: 'RUNNING' }], measured: ['aws', 'gcp'], schema });
     expect(d).toHaveLength(1);
     expect(d[0]).toMatchObject({ kind: 'cloud-unregistered', provider: 'gcp', safe: false, heal: { op: 'add', host: 'box-gcp', addTags: ['cloud:gcp', 'cloud-name:box'] } });
+  });
+
+  test('an unregistered discovery migrates policy roles once without duplicating the ledger', () => {
+    writeFileSync(policy, JSON.stringify({ hosts: { observed: { roles: ['gate'] } } }));
+    recordWorldEventsWith(ledger, () => [{ event: 'world-actor', at: now.toISOString(), by: 'probe', actor: { id: 'host:observed', kind: 'host', host: 'observed', mode: 'discover', meta: { ncpu: 8 } } }]);
+    expect(facts().hosts.find(host => host.host === 'observed')?.roles).toEqual(['gate', 'test-shard']);
+    const events = readResourceLedger(ledger);
+    facts();
+    expect(readResourceLedger(ledger)).toEqual(events);
+    expect(readWorldActors(ledger, now).actors!.find(host => host.host === 'observed')?.meta.ncpu).toBe(8);
   });
 });

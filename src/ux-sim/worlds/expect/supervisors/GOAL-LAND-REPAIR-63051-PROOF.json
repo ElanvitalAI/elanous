@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63051-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-63051",
+      "reason": "The existing real feature-store and conductor recovery proof runs with a programmatic configuration override."
+    }
+  }
+}

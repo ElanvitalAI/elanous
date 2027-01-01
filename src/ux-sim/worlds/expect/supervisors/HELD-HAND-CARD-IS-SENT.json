@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/HELD-HAND-CARD-IS-SENT":{"expect":"green","greenSince":"HELD-HAND-CARD-IS-SENT","reason":"A queued graceful move produces one deadline card without aborting the running turn."}}}

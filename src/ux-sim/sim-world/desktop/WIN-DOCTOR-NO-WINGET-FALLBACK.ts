@@ -141,8 +141,15 @@ function makeWinNodeDeps(host: SyntheticNoWingetHost): WinNodeInstallDeps {
         return { code: found ? 0 : 1, stdout: found ? win32.join(NODE_INSTALL_DIR, 'node.exe') : '' };
       }
       // 5f92a13276 verifies npx through cmd.exe, as Windows actually executes .cmd files.
+      // #53602 also probes npm.cmd -v and requires non-empty stdout to confirm npm is measured.
       if (cmd === 'cmd' && args[0] === '/d' && args[1] === '/c' && args[3] === '-v') {
-        return { code: hostExists(host, args[2]!) ? 0 : 1, stdout: '' };
+        const targetKey = normalizeWinPathKey(args[2]!);
+        for (const [existing, version] of host.files.entries()) {
+          if (normalizeWinPathKey(existing) === targetKey) {
+            return { code: 0, stdout: `${version}\n` };
+          }
+        }
+        return { code: 1, stdout: '' };
       }
       const key = normalizeWinPathKey(cmd);
       for (const [existing, version] of host.files.entries()) {

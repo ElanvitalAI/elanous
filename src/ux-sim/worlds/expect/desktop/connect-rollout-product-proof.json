@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CONNECT-ROLLOUT-PRODUCT-PROOF": {
+      "expect": "red",
+      "reason": "CONNECT-ROLLOUT-VIEW-2: scaffolded by eln sim new — make the scene real, then flip to green (greenSince).",
+      "redReason": "scaffold: scene not implemented"
+    }
+  }
+}

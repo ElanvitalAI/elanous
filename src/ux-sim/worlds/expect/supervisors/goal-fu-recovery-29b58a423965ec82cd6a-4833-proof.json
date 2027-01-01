@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-29B58A423965EC82CD6A-4833-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29 SCENE-AUTHOR-061D70EC52BFA51661894358",
+      "reason": "Room-zero verdicts preserve evidence and request capacity and host recheck before repair."
+    }
+  }
+}

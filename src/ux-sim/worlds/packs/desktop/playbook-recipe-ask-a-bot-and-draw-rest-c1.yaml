@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PLAYBOOK-RECIPE-ASK-A-BOT-AND-DRAW-REST-C1
+    module: src/ux-sim/sim-world/desktop/playbook-recipe-ask-a-bot-and-draw-rest-c1.ts
+    packages: [apps/pwa]

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-9FA53F440F07D5B0AF3D-20559-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-RECOVERY-9FA53F440F07D5B0AF3D-20559",
+      "reason": "A duplicate desktop pack row refuses its own launch proof while an unrelated proof and the repaired row remain available."
+    }
+  }
+}

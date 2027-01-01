@@ -4,6 +4,8 @@
  * fork (:fork meta-command) producing a fresh id.
  */
 
+import { chatChosen, noteStart } from './chat-start';
+
 const STORAGE_KEY = 'elanous.daemon.sessionId';
 
 // 출처: #39459 JUD HOLD #123572(OP #123577) · OP 결정 #123699 — 폴백 난수 원천. 이 id 는
@@ -33,6 +35,7 @@ export function loadSessionId(): string | null {
   // URL override wins (e.g. ?session=abc-123 in href).
   const fromUrl = new URLSearchParams(window.location.search).get('session');
   if (fromUrl) {
+    chatChosen(localStorage);
     localStorage.setItem(STORAGE_KEY, fromUrl);
     return fromUrl;
   }
@@ -67,11 +70,28 @@ export function projectSessionId(projectId: string): string {
   return fresh;
 }
 
-/** Remember the active conversation where this page keeps it: per project on a project chat, else the general slot. */
-export function rememberSessionId(id: string): void {
+/** Remember the active conversation where this page keeps it: per project on a project chat, else the general slot. `starts`: the page only opened
+ *  with it, nobody chose it, so the other pages stay where they are. */
+export function rememberSessionId(id: string, starts = false): void {
   if (typeof window === 'undefined') return;
   const project = chatProjectId();
+  if (starts) noteStart(id); else chatChosen(localStorage);
   localStorage.setItem(project ? PROJECT_SESSION_KEY_PREFIX + project : STORAGE_KEY, id);
+}
+
+/** A chat is chosen for a page that loads next. */
+export function chooseForNextPage(storage: Pick<Storage, 'getItem' | 'setItem'>, slotKey: string, id: string): void {
+  chatChosen(storage);
+  storage.setItem(slotKey, id);
+}
+
+/** The service gave the conversation another id: an address that names the old one follows, or a reload opens an empty conversation. */
+export function followSessionInAddress(from: string, to: string): void {
+  if (typeof window === 'undefined' || !window.location || typeof window.history?.replaceState !== 'function') return;
+  const query = new URLSearchParams(window.location.search);
+  if (query.get('session') !== from) return;
+  query.set('session', to);
+  window.history.replaceState(window.history.state, '', `${window.location.pathname}?${query}${window.location.hash}`);
 }
 
 export function ensureSessionId(): string {

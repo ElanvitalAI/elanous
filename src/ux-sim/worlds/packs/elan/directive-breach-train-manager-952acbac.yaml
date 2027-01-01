@@ -1,0 +1,5 @@
+schema: 1
+world: elan
+scenarios:
+  - id: DIRECTIVE-BREACH-TRAIN-MANAGER-952ACBAC
+    module: src/ux-sim/sim-world/elan/directive-breach-train-manager-952acbac.ts

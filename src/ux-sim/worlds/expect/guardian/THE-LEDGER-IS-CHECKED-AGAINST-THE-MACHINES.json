@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/THE-LEDGER-IS-CHECKED-AGAINST-THE-MACHINES": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Once an hour the guardian reads each active machine by a short line of its own, a few at a time and over several rounds if needed, and says how many answered and for how many disk, memory and build agree with the world ledger, with the names that differ and the clouds' lists; a name that still differs at the third look is told once and rises once, and a reading that agrees again ends it. It never writes a row."
+    }
+  }
+}

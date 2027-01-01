@@ -21,7 +21,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 
-export interface RowIsolatePolicy { budgetMs: number; quarantineAfter: number; releaseAfter: number; childTimeoutMs: number }
+export interface RowIsolatePolicy { budgetMs: number; quarantineAfter: number; releaseAfter: number; childTimeoutMs: number; /** No turn for this long → one letter · absent = none. */ noTurnMs?: number; /** …and for a row of the full pass not before this many of its own periods. */ noTurnPeriods?: number; /** Supervisors whose refused rows may take the one place beside full seats. */ extraSeatFor?: readonly string[] }
 
 /** Pure: the trigger-registry pack text → its `row_isolate:` block. Throws on a missing or non-positive value. */
 export function parseRowIsolatePolicy(text: string): RowIsolatePolicy {
@@ -38,7 +38,9 @@ export function parseRowIsolatePolicy(text: string): RowIsolatePolicy {
     return v;
   };
   return { budgetMs: n('row_budget_sec') * 1000, quarantineAfter: count('quarantine_after'), releaseAfter: count('release_after'),
-    childTimeoutMs: n('child_timeout_sec') * 1000 };
+    childTimeoutMs: n('child_timeout_sec') * 1000, ...(block.no_turn_min === undefined ? {} : { noTurnMs: n('no_turn_min') * 60_000 }),
+    ...(block.no_turn_periods === undefined ? {} : { noTurnPeriods: count('no_turn_periods') }),
+    ...(Array.isArray(block.extra_seat_for) ? { extraSeatFor: block.extra_seat_for.map(String) } : {}) };
 }
 
 let cached: RowIsolatePolicy | undefined;
@@ -55,6 +57,8 @@ export function ensureIsolationTable(db: Database): void {
   db.exec(`CREATE TABLE IF NOT EXISTS graph_trigger_isolation (
     graph_id TEXT PRIMARY KEY, strikes INTEGER NOT NULL DEFAULT 0, isolated INTEGER NOT NULL DEFAULT 0, since TEXT,
     fast_runs INTEGER NOT NULL DEFAULT 0, child_pid INTEGER, child_started_at TEXT, last_ms INTEGER, updated_at TEXT NOT NULL)`);
+  db.exec(`CREATE TABLE IF NOT EXISTS set_apart_waits (graph TEXT PRIMARY KEY, since TEXT NOT NULL, told INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS set_apart_turn (id INTEGER PRIMARY KEY CHECK (id = 1), graph TEXT NOT NULL)`);
 }
 
 const fromRow = (r: Record<string, unknown>): IsolationRow => ({ graphId: String(r.graph_id), strikes: Number(r.strikes), isolated: Number(r.isolated) === 1,
@@ -108,6 +112,7 @@ export function recordInProcessDurations(db: Database, durations: ReadonlyMap<st
 /** The isolated row's own `--only` pass reports its duration: under budget `release_after` times in a row → back in-process. */
 export function recordIsolatedRun(db: Database, graphId: string, ms: number, policy: RowIsolatePolicy, at: string): IsolateEvent | null {
   const cur = readIsolation(db).get(graphId);
+  endWait(db, graphId);
   if (!cur?.isolated) return null;
   const fastRuns = Number.isFinite(ms) && ms <= policy.budgetMs ? cur.fastRuns + 1 : 0;
   const release = fastRuns >= policy.releaseAfter;
@@ -119,4 +124,41 @@ export function recordIsolatedRun(db: Database, graphId: string, ms: number, pol
 export function recordChild(db: Database, graphId: string, pid: number | null, startedAt: string | null, at: string, opts: { resetFastRuns?: boolean } = {}): void {
   const cur = readIsolation(db).get(graphId) ?? blank(graphId, at);
   upsert(db, { ...cur, childPid: pid, childStartedAt: startedAt, updatedAt: at, ...(opts.resetFastRuns ? { fastRuns: 0 } : {}) });
+}
+
+/**
+ * SET-APART-GETS-ITS-TURN: on 01-01 `rail-on-condition` was set apart at 11:15 and seven full passes in a row refused to start its process
+ * («pacing budget exhausted»): it stood behind some 50 other rows each time, nobody counted the wait, and two asked installs did not come.
+ * A refused row is remembered here and goes first in the next pass. One that lands or installs may also run beside full seats (`set_apart_turn`).
+ * EVERY-DUE-LOOP-GETS-A-TURN: so is every other row that was put off. From 11:11 on the same day the 23 fast-lane rows, last in every pass, had no start.
+ */
+/** `told` = when the letter about this wait went out (ms) · 0 = not yet. */
+export function readWaits(db: Database): Map<string, { since: string; told: number }> {
+  ensureIsolationTable(db);
+  return new Map((db.query('SELECT graph, since, told FROM set_apart_waits').all() as { graph: string; since: string; told: number }[])
+    .map(r => [r.graph, { since: r.since, told: r.told }]));
+}
+
+export function noteWait(db: Database, graphId: string, at: string): { since: string; told: number } {
+  db.query('INSERT OR IGNORE INTO set_apart_waits (graph, since) VALUES (?, ?)').run(graphId, at);
+  return readWaits(db).get(graphId)!;
+}
+
+export function waitTold(db: Database, graphId: string, at: number): void {
+  db.query('UPDATE set_apart_waits SET told = ? WHERE graph = ?').run(at, graphId);
+}
+
+export function endWait(db: Database, graphId: string): void {
+  db.query('DELETE FROM set_apart_waits WHERE graph = ?').run(graphId);
+}
+
+/** The one row that may run beside full seats now. */
+export function turnHolder(db: Database): string | null {
+  ensureIsolationTable(db);
+  return (db.query('SELECT graph FROM set_apart_turn').get() as { graph: string } | null)?.graph ?? null;
+}
+
+export function setTurn(db: Database, graphId: string | null): void {
+  if (graphId === null) db.query('DELETE FROM set_apart_turn').run();
+  else db.query('INSERT OR REPLACE INTO set_apart_turn VALUES (1, ?)').run(graphId);
 }

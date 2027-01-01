@@ -612,3 +612,14 @@ test('failed deny pin does not transiently bind a reusable name', () => {
   const ids = { workspace: () => 'ws-1', pane: () => 'pn-1' };
   expect(() => pinAllowList(dir, ids, { beforePin: () => { throw new Error('simulated failure'); } })).toThrow();
 });
+
+test('external principals never inherit seatless local operator relaxation', async () => {
+  const dir = stateDir();
+  const { control, ran } = door(dir);
+  for (const kind of ['mcp-stdio', 'mcp-http', 'acp-session', 'http-token', 'webhook'] as const) {
+    const out = await control.run({ principal: { id: `${kind}:caller`, kind }, action: 'do', target: agent, text: 'hello' });
+    expect(out.ok).toBe(false);
+    if (!out.ok) expect(out.reason).toBe('not in control-allow.json');
+  }
+  expect(ran).toEqual([]);
+});

@@ -15,13 +15,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const bin = join(home, '.local/share/elanous/bin'); const fakeBin = join(home, 'bin');
     mkdirSync(bin, { recursive: true }); mkdirSync(fakeBin, { recursive: true });
     const asks = join(home, 'asks'); const mode = join(home, 'mode');
-    writeFileSync(join(bin, 'eln'), `#!/bin/sh\necho ask >> "$HOME/asks"\ncase "$(cat "$HOME/mode")" in slow) sleep 1;; hang) exec sleep 30;; esac\necho '{"ok":true,"expired":false,"record":{"holder":"hq-b"}}'\n`, { mode: 0o755 });
-    writeFileSync(join(fakeBin, 'ssh'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    writeFileSync(join(bin, 'eln'), `#!/bin/sh\necho ask >> "$HOME/asks"\ncase "$(cat "$HOME/mode")" in\n  slow) mkdir "$HOME/in-ask" 2>/dev/null || touch "$HOME/overlap"; sleep 1; rmdir "$HOME/in-ask" 2>/dev/null;;\n  hang) exec sleep 30;;\n  held) touch "$HOME/entered"; while [ ! -e "$HOME/release" ]; do sleep 0.1; done;;\n  moved) echo '{"ok":true,"expired":false,"record":{"holder":"hq-c"}}'; exit;;\nesac\necho '{"ok":true,"expired":false,"record":{"holder":"hq-b"}}'\n`, { mode: 0o755 });
+    writeFileSync(join(fakeBin, 'ssh'), '#!/bin/sh\nfor arg do previous=$last; last=$arg; done\necho "$previous" >> "$HOME/routes"\nexit 0\n', { mode: 0o755 });
     const wrapper = join(home, 'wrapper');
     writeFileSync(wrapper, remoteHandWrapper('hq-a', 'HAND-17', '/tmp/seats')); chmodSync(wrapper, 0o755);
     const cache = hostPathAbsolute(hostPath('hq', { id: 'holder' }), home);
     mkdirSync(dirname(cache), { recursive: true });
-    const env = { HOME: home, PATH: `${fakeBin}:/usr/bin:/bin`, ELANOUS_HQ_GATE_OFF: '1', ELANOUS_HQ_HOLDER_TTL: '0', ELANOUS_HQ_LEASE_ASK_CAP: '1' };
+    const env = { NODE_ENV: 'test' as const, HOME: home, PATH: `${fakeBin}:/usr/bin:/bin`, ELANOUS_HQ_GATE_OFF: '1', ELANOUS_HQ_HOLDER_TTL: '0', ELANOUS_HQ_LEASE_ASK_CAP: '1' };
     const oldDead = `${cache}.ask.lock.dead.old`; const oldReap = `${cache}.ask.lock.reap.old`;
     const freshDead = `${cache}.ask.lock.dead.fresh`; const freshReap = `${cache}.ask.lock.reap.fresh`;
     for (const f of [oldDead, oldReap, freshDead, freshReap]) mkdirSync(f);
@@ -39,7 +39,25 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     writeFileSync(mode, 'slow'); let before = count();
     const race = await Promise.all(Array.from({ length: 6 }, () => start('5').done));
     const raced = count() - before;
-    if (race.some(rc => rc !== 0) || raced !== 1) return { ok: false, reason: 'concurrent asks were not single flight', diff: `rc=${race.join(',')} asks=${raced}` };
+    if (race.some(rc => rc !== 0) || raced < 2 || raced > 6 || existsSync(join(home, 'overlap'))) return { ok: false, reason: 'expired-cache asks were not serialized with a re-ask', diff: `rc=${race.join(',')} asks=${raced} overlap=${existsSync(join(home, 'overlap'))}` };
+    // A contending expired-cache caller must not use the peer's pre-move answer.
+    writeFileSync(join(fakeBin, 'flock'), '#!/bin/sh\n/usr/bin/flock "$@"\nrc=$?\n[ "$rc" -eq 0 ] || touch "$HOME/contended"\nexit "$rc"\n', { mode: 0o755 });
+    writeFileSync(mode, 'held'); before = count();
+    const peer = start('10');
+    try {
+      for (let i = 0; i < 100 && !existsSync(join(home, 'entered')); i++) await pause(50);
+      if (!existsSync(join(home, 'entered'))) return { ok: false, reason: 'peer ask did not start', diff: 'expected peer ask entry; no entry marker observed' };
+      const contender = start('10');
+      for (let i = 0; i < 100 && !existsSync(join(home, 'contended')); i++) await pause(50);
+      const contended = existsSync(join(home, 'contended'));
+      writeFileSync(mode, 'moved'); writeFileSync(join(home, 'release'), '');
+      const results = await Promise.all([peer.done, contender.done]);
+      if (!contended) return { ok: false, reason: 'contender did not encounter the held lock', diff: 'expected lock contention; no contention marker observed' };
+      const routes = readFileSync(join(home, 'routes'), 'utf8').trim().split('\n').slice(-2).sort();
+      const movedAsks = count() - before;
+      ctx.recorder.event('hq.oslock.move', { results, asks: movedAsks, routes });
+      if (results.some(rc => rc !== 0) || movedAsks !== 2 || routes.join(',') !== 'hq-b,hq-c') return { ok: false, reason: 'expired-cache contender did not re-ask after the move', diff: `rc=${results.join(',')} asks=${movedAsks} routes=${routes.join(',')}` };
+    } finally { writeFileSync(join(home, 'release'), ''); await peer.done; }
     // Isolate the transport rate limit from the preceding six-client experiment.
     rmSync(`${cache}.gate/fallback.log`, { force: true });
     writeFileSync(mode, 'hang'); before = count();

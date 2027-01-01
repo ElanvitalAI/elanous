@@ -1,4 +1,4 @@
-import sharp from 'sharp';
+import { loadSharp } from '../image/load-sharp.js';
 import { paletteFromImage } from './palette-extract.js';
 
 const sections = ['Colour', 'Format and layout', 'Typography', 'Imagery', 'Do and avoid'] as const;
@@ -7,10 +7,11 @@ const sections = ['Colour', 'Format and layout', 'Typography', 'Imagery', 'Do an
 export async function styleGuideFromWorks(works: readonly { name: string; imageBase64: string }[], ask: (system: string, user: string) => Promise<string>) {
   const sources: { name: string; width: number; height: number; colours: string[] }[] = [];
   const unreadable: string[] = [];
+  const sharp = works.length ? await loadSharp() : undefined;
   for (const work of works) {
     try {
       const bytes = Buffer.from(work.imageBase64, 'base64');
-      const metadata = await sharp(bytes, { limitInputPixels: 40000000 }).metadata();
+      const metadata = await sharp!(bytes, { limitInputPixels: 40000000 }).metadata();
       const palette = await paletteFromImage(bytes);
       if (!metadata.width || !metadata.height || !palette.length) throw new Error('No visible image');
       sources.push({ name: work.name, width: metadata.width, height: metadata.height, colours: palette.map(row => row.hex) });

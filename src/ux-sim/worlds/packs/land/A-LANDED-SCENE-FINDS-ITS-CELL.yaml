@@ -1,0 +1,4 @@
+schema: 1
+world: land
+scenarios:
+  - { id: A-LANDED-SCENE-FINDS-ITS-CELL, module: src/ux-sim/sim-world/land/A-LANDED-SCENE-FINDS-ITS-CELL.ts }

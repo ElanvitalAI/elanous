@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62186-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29 LAND-REPAIR-62186",
+      "reason": "The actual PWA startup preflight and readiness probes use the LAN listener without unmounting a healthy serve."
+    }
+  }
+}

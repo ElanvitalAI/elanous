@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MAIN-TYPES-REST-SUPERVISOR-REPAIRS
+    module: src/ux-sim/sim-world/supervisors/main-types-rest-supervisor-repairs.ts

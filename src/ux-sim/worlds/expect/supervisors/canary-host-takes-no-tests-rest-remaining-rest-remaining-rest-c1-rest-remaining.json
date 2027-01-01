@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CANARY-HOST-TAKES-NO-TESTS-REST-REMAINING-REST-REMAINING-REST-C1-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "CANARY-HOST-TAKES-NO-TESTS-REST-REMAINING-REST-REMAINING-REST-C1-REST-REMAINING",
+      "reason": "Hand spawn honors the canary hold; the complete placement inventory remains unmeasured."
+    }
+  }
+}

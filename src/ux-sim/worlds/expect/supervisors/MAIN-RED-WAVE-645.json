@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/MAIN-RED-WAVE-645":{"expect":"green","reason":"Real ramp and placement nodes: absolute capsule direction under both preferences; door set/reload boundaries; committed receipt survives restart; refused and unread work is reported.","greenSince":"2026-12-22 MAIN-RED-WAVE-645"}}}

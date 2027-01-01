@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-PACK-FORMAT": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The manifest command writes, checks and opens made-up versions and rejects unsafe paths."
+    }
+  }
+}

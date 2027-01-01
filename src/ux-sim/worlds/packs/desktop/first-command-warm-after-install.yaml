@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: FIRST-COMMAND-WARM-AFTER-INSTALL
+    module: src/ux-sim/sim-world/desktop/FIRST-COMMAND-WARM-AFTER-INSTALL.ts

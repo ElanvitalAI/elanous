@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-2D7FBFCFCF1B7CF0A8C9-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-2D7FBFCFCF1B7CF0A8C9-REST-REMAINING",
+      "reason": "Real split scene checks four synthetic layouts and four server-backed shell pairs; condition harvesting rejects duplicate, missing and unknown answers."
+    }
+  }
+}

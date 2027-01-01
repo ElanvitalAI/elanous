@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-SENTENCE-IN-TWO-LANGUAGES": {
+      "expect": "green",
+      "greenSince": "GUEST-SENTENCE-IN-TWO-LANGUAGES",
+      "reason": "A real device on the real door, the real planner rule, the shipped graph, with a made-up model."
+    }
+  }
+}

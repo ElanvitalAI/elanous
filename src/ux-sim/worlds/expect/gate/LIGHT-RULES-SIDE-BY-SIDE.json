@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate/LIGHT-RULES-SIDE-BY-SIDE": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The rule files of a light check run beside each other, each in its own process; a failure counts only when the file fails alone too."
+    }
+  }
+}

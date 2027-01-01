@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-95170F133F672112B2BD-21289-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-FU-RECOVERY-95170F133F672112B2BD-21289-PROOF",
+      "reason": "The WSL developer engine installation includes Docker Compose; this is partial evidence, not the app-build press path."
+    }
+  }
+}

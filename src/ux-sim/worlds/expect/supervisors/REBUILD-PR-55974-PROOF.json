@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-55974-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Exercises the landed strict rejection, preservation, compatibility, and reference boundaries for #55974."
+    }
+  }
+}

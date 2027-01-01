@@ -1,3 +1,4 @@
+import { atOnce } from './guardian-spot-workers.js';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,7 +14,7 @@ const GOALS: Row = { stage: 'impl', forecast: 101, servable: 16, workers: 6, rea
 const NOTHING: Row[] = [{ stage: 'impl', forecast: 0, servable: 0, workers: 0 }];
 
 function build() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'busy-spot-'))), policy = loadSpotPolicy();
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'busy-spot-'))), policy = atOnce(loadSpotPolicy());
   const s = { now: new Date('2026-12-23T11:09:20Z'), registered: [] as string[], cap: policy.budget.stageDailyCapUsd };
   const deps = { root, stateRoot: root, get now() { return s.now; }, get policy() { return { ...policy, budget: { ...policy.budget, stageDailyCapUsd: s.cap } }; },
     meter() {}, facts: { register: (h: string) => { s.registered.push(h); }, retire() {} }, leases: () => [], deskJobs: () => [], placedBatches: () => ({}), ratesTsv: () => '',

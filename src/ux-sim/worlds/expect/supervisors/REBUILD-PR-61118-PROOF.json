@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-61118-PROOF": {
+      "expect": "green",
+      "greenSince": "REBUILD-PR-61118",
+      "reason": "Runs the landed salvage and shipment proof, including its unchanged-input boundary.",
+      "productFiles": [
+        "graphs/policies/fleet-conductor.yaml",
+        "src/kit/fleet-conductor/graph-nodes.ts",
+        "src/kit/fleet-conductor/index.ts",
+        "src/kit/fleet-conductor/ship-round.ts",
+        "src/worker/capsule-salvage-push.ts"
+      ]
+    }
+  }
+}

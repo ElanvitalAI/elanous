@@ -3,8 +3,18 @@
   "entries": {
     "supervisors/GOAL-LAND-REPAIR-55207-PROOF": {
       "expect": "green",
-      "reason": "Reobserved COS and supply-hole incidents fold into one open flood case.",
+      "reason": "Same-head non-failing review is admitted exactly once; reobserved COS and supply-hole incidents fold into one open flood case.",
       "greenSince": "2026-12-26"
+    },
+    "supervisors/GOAL-LAND-REPAIR-58626-PROOF": {
+      "expect": "green",
+      "reason": "A stale receipt is refused and a same-head receipt lands exactly once.",
+      "greenSince": "2026-12-28"
+    },
+    "supervisors/GOAL-LAND-REPAIR-58626-FLOOD-PROOF": {
+      "expect": "green",
+      "reason": "Repeated COS cards fold into one open flood case and increment its count.",
+      "greenSince": "2026-12-28"
     }
   }
 }

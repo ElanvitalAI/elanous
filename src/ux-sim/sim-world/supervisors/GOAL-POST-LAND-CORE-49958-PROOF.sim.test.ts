@@ -1,15 +1,29 @@
 // Real inbox close and sweep doors against temporary conductor ledgers.
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { conductorDir } from '../../../kit/failure-inbox/close-evidence.js';
 import { bulkCloseFailures, closeFailure, failures, recordFailure, sweepFailures } from '../../../kit/failure-inbox/index.js';
 const now = Date.parse('2026-12-22T05:00:00Z');
 let root: string;
-beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'post-land-49958-')); mkdirSync(conductorDir(root), { recursive: true }); });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+let previousSeatState: string | undefined;
+beforeEach(() => {
+ root = mkdtempSync(join(tmpdir(), 'post-land-49958-'));
+ mkdirSync(conductorDir(root), { recursive: true });
+ // The close door verifies receipts against the conductor's repository, not cwd.
+ previousSeatState = process.env.ELANOUS_SEAT_STATE;
+ process.env.ELANOUS_SEAT_STATE = join(root, 'seat-state');
+ mkdirSync(process.env.ELANOUS_SEAT_STATE, { recursive: true });
+ mkdirSync(join(root, 'seats'), { recursive: true });
+ symlinkSync(process.cwd(), join(root, 'seats', 'OP'), 'dir');
+});
+afterEach(() => {
+ if (previousSeatState === undefined) delete process.env.ELANOUS_SEAT_STATE;
+ else process.env.ELANOUS_SEAT_STATE = previousSeatState;
+ rmSync(root, { recursive: true, force: true });
+});
 const goal = (s: string) => `FU-RECOVERY-${s.repeat(20)}`;
 const fail = (s: string) => recordFailure(`test/a.test.ts > ${s}`, { kind: 'test', ref: `test/a.test.ts > ${s}`, goalId: goal(s), evidence: 'failure' }, root, now);
 const ledger = () => join(conductorDir(root), 'ledger.json');

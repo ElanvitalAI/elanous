@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: FULL-ROUND-IS-WATCHED
+    module: src/ux-sim/sim-world/judge/FULL-ROUND-IS-WATCHED.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/ARCHIVED-RUN-STILL-PROVES": {
+      "expect": "green",
+      "greenSince": "0.4.31",
+      "reason": "A passed scene run proves its cell also after the desk has moved it to its archive."
+    }
+  }
+}

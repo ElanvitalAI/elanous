@@ -24,7 +24,7 @@ import type {
 } from './types.js';
 
 const EDIT_TOOLS = new Set(['Edit', 'Write', 'NotebookEdit']);
-const SHELL_TOOLS = new Set(['Bash', 'RunShell']);
+const SHELL_TOOLS = new Set(['Bash', 'RunShell', 'PowerShell']);
 const AGENT_TOOLS = new Set(['Agent']);
 
 /** True when the pending tool batch contains at least one tool that

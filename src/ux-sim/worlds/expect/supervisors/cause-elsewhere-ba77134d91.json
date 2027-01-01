@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-BA77134D91": {
+      "expect": "green",
+      "reason": "The app page creates an unsent repair draft with an owner-resolved log reference, preserving the other log states.",
+      "greenSince": "2026-12-31",
+      "productFiles": ["apps/pwa/src/components/my-apps/AppPage.tsx", "apps/pwa/src/components/my-apps/tabs/logs.tsx", "src/app-card/routes.ts"]
+    },
+    "supervisors/CAUSE-ELSEWHERE-BA77134D91-2": {
+      "expect": "green",
+      "reason": "The prepared repair draft omits try-change and new preview version requests through the shipped logs entry.",
+      "greenSince": "2026-12-31",
+      "productFiles": ["apps/pwa/src/components/my-apps/AppPage.tsx", "apps/pwa/src/components/my-apps/tabs/logs.tsx", "src/app-card/routes.ts"]
+    }
+  }
+}

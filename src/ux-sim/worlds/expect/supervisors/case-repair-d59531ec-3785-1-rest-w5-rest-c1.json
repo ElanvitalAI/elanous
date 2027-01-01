@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-D59531EC-3785-1-REST-W5-REST-C1": {
+      "expect": "green",
+      "reason": "A failed test-host health read aborts the evidence run before dispatch or evidence append.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

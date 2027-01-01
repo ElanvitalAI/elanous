@@ -4,6 +4,7 @@ import { selfBreachLogPath } from '../../../kit/elan-organ/lever-pulls.js';
 import { loadElanLedgerPolicy, rxPath } from '../../../kit/elan-ledger/index.js';
 import { recordWorldEvents, readResourceLedger } from '../../../resource-ledger/resource-ledger.js';
 import { routePath } from '../../../guardian-agent/live.js';
+import { hostDispatchLedgerPath } from '../../../kit/resource-facts/host-spread.js';
 import { existsSync, readFileSync, mkdirSync, rmdirSync } from 'node:fs';
 import { recordHostObservations, hostDownAging, hostHealthTick, loadHostObservationPolicy, selfProbe, type HostHealthRow } from '../../../kit/host-liveness/observations.js';
 import { HEAL_DOORS, HEAL_ORGAN, delegateRxId, tcpAfterOf, healHistory, liveHostHealAct, loadHostHealPolicy, planHostHeal, runHostHeal, runLiveHealBatch, type HealInput, type HealPorts } from '../../../kit/host-liveness/host-heal-act.js';
@@ -44,7 +45,8 @@ function recovery(stateRoot: string, lost: boolean) {
   const ssh = ((_c: string, args: string[]) => args.some(a => a.startsWith('HostName=')) || w.state.tcp
     ? { status: 0, stderr: '' } : { status: 255, stderr: 'ssh: connect to host 100.64.0.9 port 22: Operation timed out' }) as never;
   const probe = (now: Date) => selfProbe(host, P, now, { tailnet: () => 'online', lanIp: () => LAN, ssh });
-  let health = P.readyHealth, reason: string | null = null;
+  // Exercise healing of an already-down host, independently of liveness admission.
+  let health = P.downHealth, reason: string | null = 'host-health: transport failure';
   w.events.push(...probe(at(-20)), ...probe(at(-10)), ...probe(at(-5)));
   const tick = (now: Date) => {
     const [a] = hostHealthTick({ now, policy: P, rows: (): HostHealthRow[] => [{ host, health, reason, hq: false }],
@@ -155,6 +157,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         directByGuardian: rows.some(r => r.lever === HEAL_DOORS.reup && r.result === 'cover-failed' && r.why?.includes('direct (RES due passed)')),
         pulled: rows.some(r => r.case === 'delegated:' + delegateRxId(host, at(1)) && r.lever === HEAL_DOORS.routeAway && r.result === 'cover-pulled'),
         routedAway: route?.host === alternate,
+        routeSelectionRecorded: existsSync(hostDispatchLedgerPath(stateRoot)) && readFileSync(hostDispatchLedgerPath(stateRoot), 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(row => row.host === alternate && row.purpose === 'host-heal-route-away').length === 1,
         ledger: healHistory(readResourceLedger(ledgerPath), host).map(r => r.step + ':' + r.ok).join(',') === 'delegate:false,delegate:true,direct:false,route-away:true',
         unclassifiedZero: zero.every(s => s === null) && w.calls.length === before,
         publicIpNoPath: pub.step === 'delegate' && pub.lan === null,

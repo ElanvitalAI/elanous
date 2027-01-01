@@ -70,6 +70,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
                 }
               },
               async fetch(files: string[]) {
+                // ps1-encoding: not-ps1 fixture screenshot artifacts
                 for (const file of files) writeFileSync(join(dir, file), frame);
               },
             };
@@ -217,6 +218,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
             },
             async fetch(files) {
               for (const file of files) {
+                // ps1-encoding: not-ps1 fixture screenshot and timeline JSON artifacts
                 writeFileSync(
                   join(dir, file),
                   file === 'timeline.json' ? JSON.stringify({ reason: 'recording-unavailable', steps: timelineSteps }) : frame,

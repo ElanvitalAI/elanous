@@ -1,6 +1,12 @@
 // M5-STAGE-ELASTIC-AUTHOR-GATE-RAIL — Wire authoring, gate, and rail rows through stage-slots and pipeline stage-slots
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import assert from 'node:assert/strict';
+import { runArgSupervisorTick, type ArgMutationState } from '../../../graph-runner/arg-supervisor.js';
+import { type ArgNodeAdjustment } from '../../../graph-runner/arg-node-adjustment.js';
+import { runGraph } from '../../../graph-runner/runner.js';
+import { handleTaskCardsGet } from '../../../nexus/api/task-cards-api.js';
+import type { SimWorldScenarioContext } from '../types.js';
 import { stageSlotRows, stageSlotsTable } from '../../../cli/stage-slots-cli.js';
 import { liveDeps, runConductorNode, type GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { submit } from '../../../kit/gate-desk/index.js';
@@ -19,6 +25,7 @@ import { simWorldFailure, type SimWorldScenario } from '../types.js';
 const GOAL_AGES_MIN = [2, 10, 24] as const;
 const QUEUE_AGES_MIN = [3, 11, 29] as const;
 const MINUTE_MS = 60_000;
+const singleVisit = 1; // Supervisor graph single-visit contract.
 
 function writeRoutedGoals(dir: string, nowMs: number, batchTag: string): void {
   const goals: Record<string, GoalRow> = {};
@@ -42,6 +49,152 @@ function writeRoutedGoals(dir: string, nowMs: number, batchTag: string): void {
     };
   }
   writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches: {}, pregates: {} }));
+}
+
+
+// Exercise the live ARG supervisor against an isolated synthetic graph and real task-card API.
+async function observeArg(ctx: SimWorldScenarioContext) {
+    const root = mkdtempSync(join(ctx.universeRoot, 'arg-supervisor-'));
+    const seed = ctx.seed % 2 === 0 ? 2 : 1;
+    const loop = join(root, 'loop');
+    mkdirSync(loop);
+    const release = resolve(import.meta.dir, '../../../../graphs/release');
+    for (const name of ['supervisor.yaml', 'recipes.yaml']) copyFileSync(join(release, 'rla', name), join(loop, name));
+    for (const name of ['release-edge-vocabulary.yaml', 'macrophage-subscriber.yaml']) copyFileSync(join(release, name), join(root, name));
+    writeFileSync(join(root, 'recipes.yaml'), '{}');
+    const target = join(root, 'work.yaml'), loopPath = join(loop, 'loop.yaml');
+    writeFileSync(loopPath, `apiVersion: elanous.dev/loop/v1
+id: 'loop:work-watch@1'
+card: { title: Work supervisor, supervises: [work], role: primary, extensions: [elanous.dev/arg] }
+authority: [reroute, add-node, repair, hitl]
+policy: { scope: run, approval: { resultType: input_required } }
+knowledgePacks: [../release-edge-vocabulary.yaml, ../macrophage-subscriber.yaml]
+templateMemory: { graph: ../work.yaml }
+graph: ./supervisor.yaml
+`);
+    writeFileSync(target, `graph_id: work
+version: 1
+entry_node: dispatch
+terminal_nodes: [done]
+supervisors:
+  - { ref: 'loop:work-watch@1', role: primary, scope: run, authority: [reroute, add-node, repair, hitl], requires: [elanous.dev/arg] }
+nodes:
+  - { node_id: dispatch, kind: gate, recipe: 'handler:dispatch', max_visits: ${singleVisit} }
+  - { node_id: slow, kind: gate, recipe: 'handler:slow', max_visits: ${singleVisit} }
+  - { node_id: batch, kind: gate, recipe: 'handler:batch', max_visits: ${singleVisit} }
+  - { node_id: cycle, kind: gate, recipe: none, max_visits: ${singleVisit} }
+  - { node_id: done, kind: gate, recipe: none, max_visits: ${singleVisit} }
+edges:
+  - { from: dispatch, on: outcome, map: { ok: slow } }
+  - { from: slow, on: outcome, map: { ok: done } }
+  - { from: batch, on: outcome, map: { ok: done } }
+  - { from: cycle, on: outcome, map: { ok: dispatch } }
+`);
+    const ok = () => ({ outcome: 'ok' as const, evidence: 'synthetic bottleneck' });
+    const fixture = JSON.parse(readFileSync(new URL('./m5-arg-loop-guard.fixture.json', import.meta.url), 'utf8'));
+    const effect: ArgNodeAdjustment = fixture.adjustment;
+    const windowMs = 20 * MINUTE_MS; // E1: the independent 20-minute contract.
+    // Synthetic queue completions in the SAME policy window, counted by executed handlers.
+    let completed = 0, blocked = false, flatRun = false;
+    const deps = { root, inProcessHandlers: {
+      dispatch: () => ({ ok: !blocked, outcome: blocked ? 'fail' : 'ok' }),
+      slow: () => { completed += seed; return { ok: true, outcome: 'ok' }; },
+      batch: () => { completed += flatRun ? seed : seed + seed; return { ok: true, outcome: 'ok' }; },
+    } };
+    await runGraph(target, { deps });
+    const before = completed;
+    blocked = true;
+    let paused = await runGraph(target, { deps });
+    assert.equal(paused.status, 'failed');
+    blocked = false;
+    completed = 0;
+    const state: ArgMutationState = { graphRevision: 1, effectiveCap: 2 }; // ARG initial revision / cap L2 contract.
+    let persistCalls = 0, verifyCalls = 0;
+    const tick = (event: string, mutableState: ArgMutationState, edit = effect, gain = true) => runArgSupervisorTick({
+      root, loopPath, targetGraphId: 'work', targetRunId: paused.runId, gateEventId: event,
+      graphRevision: mutableState.graphRevision!, operation: 'add-node', mutableState, eventTriggerRoot: root,
+      ports: { observe: ok, propose: () => ({ ...ok(), effect: edit }), validate: ok,
+        persist: () => {
+          persistCalls++;
+          const saved = JSON.parse(readFileSync(paused.statePath, 'utf8'));
+          writeFileSync(paused.statePath, JSON.stringify({ ...saved, ...mutableState }));
+        },
+        verify: async ({ signal }) => {
+          verifyCalls++;
+          flatRun = !gain;
+          completed = 0;
+          {
+            const resumed = await runGraph(target, { resumeRunId: paused.runId, fromNodeId: 'dispatch', deps, signal });
+            assert.equal(resumed.status, 'done');
+            assert.deepEqual(resumed.path, ['dispatch', 'extra-worker', 'done']);
+          }
+          return { ...ok(), throughput: { before, after: completed, windowMs } };
+        },
+      },
+    });
+    const result = await tick('bottleneck', state);
+    assert.equal(result.graphRun.path.at(-1), 'done');
+    assert.deepEqual(result.graphRun.path, ['observe', 'propose', 'validate', 'apply', 'verify', 'done'],
+      `expected live apply without shadow mode, observed ${result.graphRun.path.join(' -> ')}`);
+    assert.equal(before, seed === 1 ? 1 : 2);
+    assert.equal(completed, seed === 1 ? 2 : 4);
+    assert.deepEqual(state.adaptiveNodeAdjustments?.map(edit =>
+      [edit.kind, edit.nodeId, edit.sourceNodeId, edit.from, edit.on, edit.previousTo]),
+      [['clone-node', 'extra-worker', 'batch', 'dispatch', 'ok', 'slow']]);
+    const rows = readFileSync(join(root, 'graph-supervisors/actions.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    assert.ok(rows.some(row => row.verb === 'apply' && row.outcome === 'ok'));
+    assert.ok(rows.some(row => row.verb === 'verify' && row.evidence.includes(seed === 1 ? 'throughput 1 -> 2' : 'throughput 2 -> 4')));
+    const capped = await tick('budget', state, { ...effect, nodeId: fixture.overBudgetNode });
+    assert.equal(capped.resultType, 'input_required');
+    assert.ok(capped.inputRequests && capped.inputRequests.length > 0);
+    const response = handleTaskCardsGet('/v1/task-cards', root);
+    assert.equal(response.status, 200, `expected budget card response 200, observed ${response.status}`);
+    const cards = (await response.json() as { cards: Array<{ id: string; status: string; title: string }> }).cards;
+    assert.equal(cards.length, 1, `expected one budget card, observed ${cards.length}`);
+    assert.equal(cards[0]!.id, capped.requestState?.budgetCardId);
+    assert.equal(cards[0]!.status, 'open');
+    assert.match(cards[0]!.title, /ARG budget cap reached/);
+    const fresh = (): ArgMutationState => ({ graphRevision: 1, effectiveCap: 2 }); // Initial ARG state / cap L2.
+    const cycleState = fresh();
+    const durableBefore = readFileSync(paused.statePath, 'utf8');
+    const templateBefore = readFileSync(target, 'utf8');
+    persistCalls = 0;
+    verifyCalls = 0;
+    const cycle = await tick('cycle', cycleState, { ...effect, sourceNodeId: 'cycle' });
+    const cycleApply = readFileSync(join(root, 'graph-supervisors/actions.jsonl'), 'utf8').trim().split('\n')
+      .map(line => JSON.parse(line)).find(row => row.gateEventId === 'cycle' && row.verb === 'apply');
+    assert.equal(cycleApply?.outcome, 'fail', `expected cycle rejection at apply, observed ${JSON.stringify(cycleApply)}`);
+    assert.equal(cycle.graphRun.path.at(-1), 'failed');
+    assert.deepEqual(cycleState.adaptiveNodeAdjustments ?? [], []);
+    assert.deepEqual(cycleState, { graphRevision: 1, effectiveCap: 2 });
+    assert.equal(persistCalls, 0);
+    assert.equal(verifyCalls, 0);
+    assert.equal(readFileSync(paused.statePath, 'utf8'), durableBefore);
+    assert.equal(readFileSync(target, 'utf8'), templateBefore);
+    const rejection = readFileSync(join(root, 'graph-supervisors/actions.jsonl'), 'utf8').trim().split('\n')
+      .map(line => JSON.parse(line)).find(row => row.gateEventId === 'cycle' && row.verb === 'apply');
+    assert.equal(rejection.outcome, 'fail');
+    assert.equal(rejection.beforeRevision, 1);
+    assert.equal(rejection.graphRevision, 1);
+    assert.ok(rejection.evidence.includes('ARG adjustment introduces a cycle'));
+    ctx.recorder.event('arg.loop-rejected', { rejection, persistCalls, verifyCalls });
+    const flatState = fresh();
+    blocked = true;
+    paused = await runGraph(target, { deps });
+    assert.equal(paused.status, 'failed', `expected a fresh blocked run, observed ${paused.status}`);
+    blocked = false;
+    const flat = await tick('no-gain', flatState, effect, false);
+    assert.ok(flat.graphRun.path.includes('rollback'), `expected rollback, observed ${flat.graphRun.path.join(' -> ')}`);
+    const flatRows = readFileSync(join(root, 'graph-supervisors/actions.jsonl'), 'utf8').trim().split('\n')
+      .map(line => JSON.parse(line)).filter(row => row.gateEventId === 'no-gain');
+    const verification = flatRows.find(row => row.verb === 'verify');
+    assert.deepEqual(verification?.throughput, { before, after: before, windowMs },
+      `expected no throughput gain over 20 minutes, observed ${JSON.stringify(flatRows)}`);
+    assert.equal(flatRows.find(row => row.verb === 'rollback')?.outcome, 'ok');
+    assert.equal(flatState.graphRevision, 1);
+    assert.deepEqual(flatState.adaptiveNodeAdjustments, []);
+    assert.deepEqual(JSON.parse(readFileSync(paused.statePath, 'utf8')).adaptiveNodeAdjustments, []);
+    return { before, after: rows.find(row => row.verb === 'verify')?.throughput?.after, cycle: rejection.outcome, rollback: flatRows.find(row => row.verb === 'rollback')?.outcome, card: cards[0], supervisorPath: result.graphRun.path };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
@@ -232,7 +385,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           return simWorldFailure('rail-drain', `expected rail queueDepth 0 after closing requests, got ${JSON.stringify(railAfter)}`);
         }
 
+        const arg = await observeArg(ctx);
         ctx.recorder.event('stage-slots.author-gate-rail', {
+          arg,
           peaks: [peak0, peak1, peak2],
           authorSignal,
           table,
@@ -242,7 +397,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           gateLaneCap: gateRoom.laneCap('pregate'),
           railDrainedDepth: railDepth,
         });
-        ctx.recorder.event('simkit.metric', { tasks: 3, completed: 3, hints: 0, calls: 3, costUsd: 0, timeMs: 3 });
+        const checks = [rowsOk, runsOk, tableOk, peak2 === 3, gateRoom.laneCap('pregate') === 6, railDepth === 0, arg.cycle === 'fail', arg.rollback === 'ok', arg.card.status === 'open', arg.after > arg.before];
+        ctx.recorder.event('simkit.metric', { tasks: checks.length, completed: checks.filter(Boolean).length });
         return { ok: true };
       } finally {
         for (const [k, v] of savedEnv) {

@@ -15,8 +15,8 @@ T=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 facts_path(){ K=$1 bun -e "const d=await import('$T/../../src/kit/resource-facts/defaults.ts'); const {join}=await import('node:path'); const {homedir}=await import('node:os'); console.log(join(homedir(), ...d[process.env.K]))"; }
 SEAT=${ELANOUS_SEAT_STATE:-}; [ -n "$SEAT" ] || [ -n "${DR_DIR:-}" ] || SEAT=$(facts_path DEFAULT_SEAT_STATE_SEGMENTS)
 DR=${DR_DIR:-$SEAT/OP/dr-1213}
-PROJECT=${DR_GCP_PROJECT:-pearlplaygroud}; ZONE=${DR_GCP_ZONE:-asia-northeast3-a}; FAMILY=${DR_GOLDEN_FAMILY:-elanous-hq-golden}
-SA=${DR_GCP_SA:-elanous-ops-automation@pearlplaygroud.iam.gserviceaccount.com}; : "${DR_GCP_ACCOUNT:=user-email}"
+PROJECT=${DR_GCP_PROJECT:-example-project}; ZONE=${DR_GCP_ZONE:-asia-northeast3-a}; FAMILY=${DR_GOLDEN_FAMILY:-elanous-hq-golden}
+SA=${DR_GCP_SA:-elanous-ops-automation@example-project.iam.gserviceaccount.com}; : "${DR_GCP_ACCOUNT:=user-email}"
 # The SA attached to the VM is not the creator SA: a promoted cloud HQ restores its credentials and state chain with its own identity
 # (vault + DR bucket objectViewer only · DR-1213 scene-2 e2e G1: the creator SA got "permission denied" on all three). DR_VM_SA overrides.
 VMSA=${DR_VM_SA:-hq-dr-restore@$PROJECT.iam.gserviceaccount.com}
@@ -24,7 +24,7 @@ STARTUP=${DR_HQ_STARTUP_SCRIPT:-$T/hq-cloud-startup.sh}
 HQD=${DR_HQ_DIR_NAME:-$(basename "$(dirname "$(facts_path DEFAULT_HQ_REPO_SEGMENTS)")")}
 # On a cloud HQ VM the operator account is absent: use the VM's own service account (no --account · no impersonation).
 IMP=${SA:+--impersonate-service-account=$SA}; gcloud auth list --format='value(account)' 2>/dev/null | grep -qx "$DR_GCP_ACCOUNT" || { DR_GCP_ACCOUNT=''; IMP=''; }
-U=${GOLDEN_USER:-user}
+U=${GOLDEN_USER:-example_user}
 G(){ gcloud ${DR_GCP_ACCOUNT:+--account=$DR_GCP_ACCOUNT} ${IMP} --project="$PROJECT" "$@" 2> >(grep -v -E 'service account impersonation|NumPy|increasing_the_tcp' >&2); }
 IMAGE=latest; DRY=0; PROV=0; REPL=0; ROLE=hq; FINAL=; NAME=${DR_HQ_VM:-$(awk '$1=="cloud_target:"{print $2;exit}' "$T/../../graphs/policies/hq-dr-ladder.yaml")}; MT=${DR_HQ_MACHINE:-n4-highcpu-80}; DT=${DR_HQ_DISK_TYPE:-hyperdisk-balanced}; DS=${DR_HQ_DISK_GB:-500}
 while [ $# -gt 0 ]; do case $1 in --image) IMAGE=$2; shift;; --dry-run) DRY=1;; --provision) PROV=1;; --role) ROLE=$2; shift;; --final-machine) FINAL=$2; shift;; --replace) REPL=1;; --name) NAME=$2; shift;; --machine) MT=$2; shift;; --disk-type) DT=$2; shift;; *) echo "모르는 인자 $1" >&2; exit 2;; esac; shift; done

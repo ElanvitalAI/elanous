@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/IMMUNE-ANTIBODY-PR-AUTO": {
+      "expect": "green",
+      "reason": "Repeated antigen detections create one ownerless GUARDIAN repair cell through the antibody path.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

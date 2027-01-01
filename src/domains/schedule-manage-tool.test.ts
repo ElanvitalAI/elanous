@@ -2,6 +2,7 @@ import { test, expect, describe } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { buildCliAgentTools } from '../cli/agent-cli.js';
 import { SCHEDULE_MANAGE_SPEC, compactSchedule, dispatchScheduleManage } from './schedule-manage-tool.js';
 import { cronEntryId, openSchedulesDb, parseCronLine, repoRoot, schedulesDbPath, unwrapCronCommand } from './schedule-registry.js';
 
@@ -453,9 +454,24 @@ describe('전 표면 배선 가드 (L2 코어 도구 — 단일 출처 상속)',
     expect(src).toContain('buildSharedAppTools(financeCfg)');
     expect(src).toContain('shared.names.has(name)');
   });
-  test('CLI buildCliAgentTools: buildSharedAppTools 상속', () => {
-    const src = read('../cli/agent-cli.ts');   // moved out of src/index.ts in the D4c split
-    expect(src).toContain('buildSharedAppTools(cfg)');
+  test('CLI buildCliAgentTools: buildSharedAppTools 상속', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'schedule-cli-wiring-'));
+    const previousState = process.env.ELANOUS_STATE_DIR;
+    const previousConfig = process.env.ELANOUS_CONFIG_DIR;
+    process.env.ELANOUS_STATE_DIR = root;
+    process.env.ELANOUS_CONFIG_DIR = root;
+    try {
+      const tools = buildCliAgentTools();
+      expect(tools.specs.filter(spec => spec.name === 'schedule_manage')).toHaveLength(1);
+      expect(await tools.dispatch('schedule_manage', { action: 'inspect', id: 'missing-cli-schedule' }))
+        .toEqual({ error: '잡 없음: missing-cli-schedule (list로 id 확인).' });
+    } finally {
+      if (previousState === undefined) delete process.env.ELANOUS_STATE_DIR;
+      else process.env.ELANOUS_STATE_DIR = previousState;
+      if (previousConfig === undefined) delete process.env.ELANOUS_CONFIG_DIR;
+      else process.env.ELANOUS_CONFIG_DIR = previousConfig;
+      rmSync(root, { recursive: true, force: true });
+    }
   });
   test('continuation(telegram·자율루프): buildCoreTools 조립', () => {
     const src = read('../dispatch/continuation-turn-runner.ts');

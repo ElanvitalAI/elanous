@@ -49,10 +49,12 @@ export interface StreamingSTTOpts {
   /** Provider-specific model override (e.g. `gpt-4o-mini-transcribe`,
    *  `gpt-realtime-whisper` — 2026-05 GA · best accuracy + tunable latency). */
   model?: string;
+  /** Listen on and on: the provider ends a sentence at each pause and goes on with the next (default: one utterance, ended by the caller). */
+  continuous?: boolean;
   /** Fired with each partial transcript chunk. */
   onPartial?: (text: string) => void;
-  /** Fired when the provider commits a final segment. */
-  onFinal?: (text: string) => void;
+  /** Fired when the provider commits a final segment; the language when the provider heard it (`continuous`). */
+  onFinal?: (text: string, language?: string) => void;
   /** Fired on transport / API error. The session is closed afterward. */
   onError?: (err: Error) => void;
   /** Fired when the underlying transport closes (clean or otherwise). */
@@ -63,6 +65,8 @@ export interface StreamingSTTSession {
   /** Push raw PCM audio into the session. Format must match
    *  `provider.format` (16 kHz · 16-bit signed mono by default). */
   pushAudio(pcm: Buffer): void;
+  /** End the sentence here and go on listening (only with `continuous`; absent = the provider cannot). */
+  commit?(): void;
   /** Tell the provider "speaker is done" — flushes server VAD,
    *  triggers a final transcript, and closes the session. Resolves
    *  when the close handshake completes. */

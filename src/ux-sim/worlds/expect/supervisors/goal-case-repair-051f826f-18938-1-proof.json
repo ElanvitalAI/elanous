@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-051F826F-18938-1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The unmeasured baseline refusal preserves the compiler diagnostic."
+    }
+  }
+}

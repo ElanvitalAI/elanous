@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-404FB02CE4": {
+      "expect": "green",
+      "greenSince": "CAUSE-ELSEWHERE-404FB02CE4",
+      "reason": "The real empty-environment call typechecks with required NODE_ENV and repair decisions remain unchanged."
+    }
+  }
+}

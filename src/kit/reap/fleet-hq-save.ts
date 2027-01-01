@@ -23,13 +23,31 @@ export const sendHqBundle: HqBundleTransport = (host, script, bundle) => {
   finally { if (fd !== undefined) closeSync(fd); }
 };
 
+/** What HQ says about one commit before anything is packed: it holds it whole (and named it), it does not, or it did not answer. */
+export type HqHolds = 'held' | 'not-held' | 'no-answer';
+
+/** A bundle is the whole history. It is made only for an HQ that answers and lacks the commit (a rented server mostly has no way into HQ, and its disk is full). */
+export function askHqHolds(host: string, sha: string): HqHolds {
+  const ref = `refs/elanous/reaped/${sha}`;
+  const script = `unset GIT_DIR GIT_WORK_TREE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE\nexport GIT_NO_LAZY_FETCH=1\ng() { git --git-dir="$HOME/${DEFAULT_HQ_REPO_SEGMENTS.join('/')}" "$@" 2>/dev/null; }\nif g cat-file -e '${sha}^{commit}' && g rev-list --objects --quiet '${sha}' --not refs/remotes/origin/main && g update-ref '${ref}' '${sha}' && [ "$(g rev-parse --verify '${ref}^{commit}')" = '${sha}' ]; then echo held; else echo not-held; fi`;
+  const options = { encoding: 'utf8' as const, timeout: 60_000 };
+  const r = host.toLowerCase() === hqLocalHostName().toLowerCase()
+    ? spawnSync('sh', ['-c', script], { ...options, env: withoutGitRepositoryOverrides(process.env) })
+    : spawnSync('ssh', ['-n', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '--', host, script], options);
+  const said = r.status === 0 ? r.stdout.trim() : '';
+  return said === 'held' || said === 'not-held' ? said : 'no-answer';
+}
+
 /** Retain a specific HEAD at HQ. No positive, exact confirmation means no deletion. */
-export function saveFleetHeadAtHq(tree: string, sha: string, at: { host?: string | null; transport?: HqBundleTransport } = {}): { ok: true; where: string } | { ok: false; why: string } {
+export function saveFleetHeadAtHq(tree: string, sha: string, at: { host?: string | null; transport?: HqBundleTransport; ask?: typeof askHqHolds } = {}): { ok: true; where: string } | { ok: false; why: string } {
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(sha)) return { ok: false, why: 'hq-head-invalid' };
   const host = at.host === undefined ? declaredHqHost() : at.host;
   if (!host || !/^[a-z0-9][a-z0-9.-]*$/iu.test(host)) return { ok: false, why: 'hq-unavailable' };
   let tmp: string | undefined;
   try {
+    const asked = at.ask ? at.ask(host, sha) : at.transport ? 'not-held' : askHqHolds(host, sha);
+    if (asked === 'held') return { ok: true, where: `hq:${host}:refs/elanous/reaped/${sha}` };
+    if (asked === 'no-answer') return { ok: false, why: 'hq-no-answer' };
     tmp = mkdtempSync(join(tmpdir(), 'elanous-fleet-bundle-'));
     const bundle = join(tmp, 'head.bundle');
     const env = withoutGitRepositoryOverrides(process.env);

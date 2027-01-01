@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-042C222C22": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Partial evidence: the existing release-cut simulation passes and the target compiles with gate settings and real dependencies; a clean-main full gate receipt is still needed."
+    }
+  }
+}

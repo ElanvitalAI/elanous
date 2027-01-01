@@ -4,18 +4,30 @@
 // Observation: the refusal is the end reason and the hook ledger row. Decision: the one security table through security4Hits.
 // Recovery: the reason carries the word the conductor's escalation reads, so the goal continues on a child harness.
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { parseSecurity4Policy, security4Hits, security4PolicyPath } from '../judge-butler/done-when.js';
 
 export const REFUSED = 'workspace-requires-child-harness: subagent result not exported';
 
 /** Every path that differs from `base`: committed (both names of a rename, deletions) and, unless `commitOnly`, uncommitted and untracked. */
 export function changedSince(cwd: string, base: string, head = 'HEAD', commitOnly = false): string[] {
-  const git = (...args: string[]) => execFileSync('git', ['--no-replace-objects', '--shallow-file', '', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30_000,
-    env: { ...process.env, GIT_GRAFT_FILE: '/dev/null' } })
-    .split('\0').filter(Boolean);
+  const git = (...args: string[]) => {
+    // Git can list more than the child-process pipe buffer; keep stdout on disk instead.
+    const dir = mkdtempSync(join(tmpdir(), 'capsule-paths-'));
+    try {
+      const file = join(dir, 'paths');
+      const fd = openSync(file, 'wx');
+      try {
+        execFileSync('git', ['--no-replace-objects', '--shallow-file', '', ...args], { cwd, stdio: ['ignore', fd, 'pipe'], timeout: 30_000,
+          env: { ...process.env, GIT_GRAFT_FILE: '/dev/null' } });
+      } finally { closeSync(fd); }
+      const output = readFileSync(file, 'utf8');
+      if (output && !output.endsWith('\0')) throw Error('incomplete Git path listing');
+      return output.split('\0').filter(Boolean);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
   const diff = ['diff', '--no-renames', '--no-ext-diff', '--ignore-submodules=none', '--name-only', '-z', base];
   return [...new Set([...git(...diff, head, '--'),
     ...(commitOnly ? [] : [...git(...diff, '--'), ...git('ls-files', '--others', '--exclude-standard', '-z', '--', ':/')])])];

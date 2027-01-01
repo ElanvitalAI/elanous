@@ -49,7 +49,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(failures(root).find(r => r.id === vm.id)!.closed, undefined);
       // IMMUNE-내부 문서: an unacknowledged attempt 1 moved attempt 2 to the shared fallback body.
       assert.ok(failures(root).every(r => r.handoffTo === 'COS'));
-      for (const row of failures(root)) await closeFailure(row.id, 'test green synthetic-handoff-repair', root, now + delay + 4);
+      // The simulated repair lands via the same PR closure route as the linked repair below.
+      for (const row of failures(root)) await closeFailure(row.id, 'PR merged #17', root, now + delay + 4);
       for (const r of routes) assert.equal(store.list(r.address).length, 0);
       assert.equal(store.list('COS').length, 0);
       await sweepFailures(root, now + 3 * delay);
@@ -59,7 +60,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       // The CLI's explicit scope also routes immediately, without expanding the kind vocabulary.
       const explicit = await submitFailure('Synthetic explicit assignment', { kind: 'loop', handoff: 'hand-assignment' }, root, now);
       assert.equal(explicit.handoffTo, 'DISPATCH');
-      await closeFailure(explicit.id, 'test green explicit-assignment', root, now + 1);
+      await closeFailure(explicit.id, 'PR merged #18', root, now + 1);
       // An already-linked repair landing closes the same incident and its handoff card automatically.
       const linked = await submitFailure('Synthetic linked repair', { kind: 'loop', handoff: 'cell-supply',
         goalId: 'FU-SYNTHETIC-HANDOFF' }, root, now);

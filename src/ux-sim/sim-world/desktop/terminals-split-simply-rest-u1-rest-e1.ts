@@ -3,7 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { isTerminalKeyInput } from '../../../../apps/pwa/src/components/terminal/TerminalView';
-import { renderPwa } from './overview-render.js';
+import { renderPwa, desktopButton } from './overview-render.js';
 import { readCellState, parseDesktopCellLayout } from '../../../../src/maturity/desktop-cell-layout.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 import { parse } from 'yaml';
@@ -38,12 +38,19 @@ const directionalScenarios: readonly SimWorldScenario[] = [
           }, { url: 'http://device/app/chat/', sessionId: `split-u1-e1-${ctx.seed}-${how}-${direction}`, acpSend: () => ({}) });
           try {
             const click = async (text: string) => {
-              const button = [...page.doc.querySelectorAll('button')].find((b) => b.textContent === text);
+              const button = desktopButton(page.doc as never, text);
               if (!button) throw new Error(`Missing button ${text}`);
+              await page.act(() => button.click());
+            };
+            const pickShell = async () => {
+              const cells = page.doc.querySelectorAll<HTMLElement>('[data-cell-kind="terminal"]');
+              const button = cells[cells.length - 1]?.querySelector<HTMLButtonElement>('[data-terminal-launcher-option="shell"]');
+              if (!button) throw new Error('Missing Shell picker in new terminal');
               await page.act(() => button.click());
             };
             await click('Terminal');
             await click('Split right'); // first terminal
+            await pickShell();
             const area = page.doc.querySelector<HTMLElement>('[data-cells]');
             if (!area) return simWorldFailure('missing cell area');
             let width = 1201;
@@ -63,6 +70,7 @@ const directionalScenarios: readonly SimWorldScenario[] = [
               await page.act(() => { page.window.dispatchEvent(new page.window.KeyboardEvent('keydown', { ...keys, bubbles: true })); });
             }
 
+            await pickShell();
             const cells = [...area.querySelectorAll<HTMLElement>('[data-cell-kind="terminal"]')];
             const actual = cells.map((node) => [node.style.left, node.style.top, node.style.width, node.style.height]);
             const expected = direction === 'right'
@@ -163,7 +171,7 @@ const preservationScenarios: readonly SimWorldScenario[] = [
 
       try {
         const clickButton = async (text: string) => {
-          const button = [...page.doc.querySelectorAll('button')].find((b) => b.textContent === text);
+          const button = desktopButton(page.doc as never, text);
           if (!button) throw new Error(`Missing button: ${text}`);
           await page.act(() => button.click());
         };
@@ -174,8 +182,15 @@ const preservationScenarios: readonly SimWorldScenario[] = [
         };
 
         const simpleListStart = page.doc.querySelector('[data-el="side.left"]')?.getAttribute('data-side-shown') === 'true';
+        const pickShell = async () => {
+          const cells = page.doc.querySelectorAll<HTMLElement>('[data-cell-kind="terminal"]');
+          const button = cells[cells.length - 1]?.querySelector<HTMLButtonElement>('[data-terminal-launcher-option="shell"]');
+          if (!button) throw new Error('Missing Shell picker in new terminal');
+          await page.act(() => button.click());
+        };
         await clickButton('Terminal');
         await clickButton('Split right'); // first terminal
+        await pickShell();
 
         const area = page.doc.querySelector<HTMLElement>('[data-cells]');
         if (!area) return simWorldFailure('missing cell area');
@@ -198,8 +213,10 @@ const preservationScenarios: readonly SimWorldScenario[] = [
 
         // U1: directional split right then down
         await clickButton('Split right');
+        await pickShell();
         const afterRight = rects();
         await clickButton('Split down');
+        await pickShell();
         const afterDown = rects();
 
         const storedCells = Object.values({ ...page.window.localStorage })

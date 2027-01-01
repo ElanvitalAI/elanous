@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: A-PARTIAL-SWITCH-KEEPS-OLD-SEATS-CLOSED
+    module: src/ux-sim/sim-world/ops/a-partial-switch-keeps-old-seats-closed.ts

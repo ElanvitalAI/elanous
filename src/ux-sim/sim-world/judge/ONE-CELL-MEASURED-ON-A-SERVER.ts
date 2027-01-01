@@ -5,6 +5,7 @@ import type { CellProof, ProveAsk } from '../../../kit/cell-proof/index.js';
 import { readProofRecords } from '../../../kit/cell-proof/index.js';
 import { recordCellProofs } from '../../../kit/cell-proof/door.js';
 import { askAgain, proveAsk, proveCell } from '../../../kit/cell-proof/prove.js';
+import { AWAY } from '../../../kit/grid/green-verify.js';
 import type { SceneRun } from '../../../kit/undo-records/measure.js';
 import type { GoalContract } from '../../../kit/goal-contract/index.js';
 import type { SimWorldScenario } from '../types.js';
@@ -61,6 +62,9 @@ export const run: SimWorldScenario['run'] = async ctx => {
   same('no time left', [measure(plain.repo, ask, { wallMs: 0 })].map(p => [p.outcome, p.cause]), [['cannot-measure', 'out of time']]);
   same('a commit that this server does not have', [measure(plain.repo, { ...ask, main: 'a'.repeat(40) })].map(p => [p.outcome, p.cause]), [['cannot-measure', 'a commit of the ask is not on this server']]);
   same('a test file is never taken back', measure(plain.repo, { ...ask, reverted: ['src/kit/send.test.ts'] }).cause, 'the ask names no product file to take back');
+  const lacks = (nth: number): unknown[] => { let run = 0; const p = measure(plain.repo, ask, { run: at => ++run >= nth ? { status: 'red', firstRedLine: 'tool missing: pages packages', runId: 'r', numbers: {} } : scene(at) }); return [p.outcome, p.cause, AWAY.test(p.cause)]; };
+  const elsewhere = ['cannot-measure', 'this server lacks what the scene needs: pages packages', true];
+  same('a server without the tool: at the landing, without the change, on main: never red, never a proof, and the cell goes to another server', [1, 2, 3].map(lacks), [elsewhere, elsewhere, elsewhere]);
   let runs = 0;
   same('red once and green once on main is no answer', [measure(plain.repo, ask, { run: at => ++runs === 3 ? { status: 'red', firstRedLine: 'C1 late', runId: 'r', numbers: {} } : scene(at) })].map(p => [p.outcome, p.cause]), [['cannot-measure', 'red once and green once on main']]);
   same('a landing that the scene does not look at', short(measure(plain.repo, must(asked(plain.repo, plain.git, [7])))), ['scene-does-not-measure', ['green'], ['src/kit/other.ts']]);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-GIVEN-UP-CLASH-GETS-ITS-REPAIR": {
+      "expect": "green",
+      "greenSince": "A-GIVEN-UP-CLASH-GETS-ITS-REPAIR",
+      "reason": "A pull request whose clash with main was given up gets its repair, and its queue row does not forbid it at that head. A head the clash line still works on, a held one and a draft are left alone."
+    }
+  }
+}

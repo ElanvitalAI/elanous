@@ -43,10 +43,13 @@ export function parseEtimeMs(etime: string | null | undefined): number | null {
 }
 
 function matchesHand(ev: SeatRelaunchEvent, seatUpper: string, sessionId?: string | null, pid?: number | null): boolean {
-  if (ev.seat && ev.seat.toUpperCase() === seatUpper) return true;
-  if (sessionId && ev.sessionId && ev.sessionId === sessionId) return true;
-  if (typeof pid === 'number' && pid > 0 && typeof ev.pid === 'number' && ev.pid === pid) return true;
-  return false;
+  if (ev.outcome !== 'success') return false;
+  if (ev.seat && ev.seat.toUpperCase() !== seatUpper) return false;
+  // A conflicting identity must not be rescued by a matching seat or pid.
+  if (sessionId && ev.sessionId && ev.sessionId !== sessionId) return false;
+  if (typeof pid === 'number' && pid > 0 && typeof ev.pid === 'number' && ev.pid !== pid) return false;
+  return Boolean((sessionId && ev.sessionId === sessionId)
+    || (typeof pid === 'number' && pid > 0 && ev.pid === pid));
 }
 
 /**

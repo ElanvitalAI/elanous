@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/SHARE-A-PLACE-A-PERSON-A-DATE": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Map, contact, first calendar event and broken calendar through the share route, with quoted model text and card rendering."
+    }
+  }
+}

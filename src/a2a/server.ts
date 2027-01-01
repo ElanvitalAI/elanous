@@ -19,7 +19,7 @@ export interface A2AServerOptions {
   toolCwd: string;
   /** Defaults to ELANOUS_A2A_TOKEN. Never included in the public agent card. */
   bearerToken?: string;
-  /** Test seam; the default runs the real elanous daemon turn with the chat tool surface. */
+  /** Test seam; the default runs the real elanous daemon turn with the tools of an outside caller. */
   runTurn?: (input: { text: string; contextId: string; toolCwd: string }) => Promise<string>;
   /** Test seam for the default turn; no daemon or LLM needed to inspect its request. */
   runDaemonTurn?: typeof import('../boot/daemon-prompt-turn.js').runDaemonPromptTurn;
@@ -80,28 +80,28 @@ export function startA2AServer(opts: A2AServerOptions): Bun.Server<undefined> {
     : undefined;
   let history: import('../boot/daemon-runtime.js').DaemonSessionHistory | undefined;
   const runTurn = opts.runTurn ?? (async ({ text, contextId, toolCwd }) => {
-    const [{ runDaemonPromptTurn }, { toolSurface }, { DaemonSessionHistory }] = await Promise.all([
+    const [{ runDaemonPromptTurn }, { outsideToolSurface, OUTSIDE_CALLER_PROMPT }, { DaemonSessionHistory }] = await Promise.all([
       import('../boot/daemon-prompt-turn.js'),
-      import('../boot/daemon-tools/index.js'),
+      import('./outside-tools.js'),
       import('../boot/daemon-runtime.js'),
-      // toolSurface() require()s shared-app-tools, an async module. The CLI entry has already evaluated
-      // it, but a process that has not (tests, embedders) gets a throw on every default turn. Evaluate it here.
-      import('../agent/shared-app-tools.js'),
     ]);
     history ??= new DaemonSessionHistory();
     const result = await (opts.runDaemonTurn ?? runDaemonPromptTurn)({
+      nobodyToAsk: false, // another agent: what it may use is its own short list (outsideToolSurface)
       history,
       // A peer agent delegates work, not small talk: never drop its tools for a short message (#22430 fast path).
       fastPathEnabled: false,
       request: {
-        sessionId: contextId,
+        // The caller chooses `contextId`: under a name of its own it can be none of the person's chats.
+        sessionId: `a2a-${contextId}`,
         userText: text,
         userContent: null,
         source: { kind: 'daemon-api', route: '/a2a' },
-        effectiveSystemPrompt: undefined,
+        effectiveSystemPrompt: OUTSIDE_CALLER_PROMPT,
         tools: null,
       },
-      toolSurface: toolSurface('chat'),
+      toolSurface: outsideToolSurface(toolCwd),
+      noOwnResearch: true,
       toolCwd,
       dispatchToolErrorMessage: 'A2A tool surface unavailable',
     });

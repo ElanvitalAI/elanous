@@ -6,10 +6,10 @@ import { expect, test } from 'bun:test';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const files = {
   'shell/sidebar-nav-menu.ts': ["href: '/chat', label: 'Chat'", "hint: 'Chat (streaming · multimodal · mic)'"],
-  'shell/MobileBottomTabs.tsx': ['aria-label="Bottom tabs"', 'aria-label="More"'],
-  '../lib/chat-runtime.ts': ["description: '현재 대화 ID 보기'", "description: '현재 대화를 복사해 새 대화로 분기'"],
+  'shell/MobileBottomTabs.tsx': ["aria-label={t('Bottom tabs')}", "aria-label={t('More')}"],
+  '../lib/chat-meta-commands.ts': ["description: '현재 대화 ID 보기'", "description: '현재 대화를 복사해 새 대화로 분기'"],
   'chat/ChatLayout.tsx': ["words('An answer is being written in this conversation')", "aria-label={words('Dismiss')}"],
-  'settings/SettingsPanel.tsx': ['>데몬 연결</h2>', '>연결 (토큰 → 대화)</span>'],
+  'settings/SettingsPanel.tsx': ["t('Daemon connection')", "t('Bindings (token → conversation)')"],
   'voice/TailscaleSecurityBanner.tsx': ['title="이 창을 닫을 때까지 숨기기"'],
 } as const;
 

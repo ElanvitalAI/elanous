@@ -1,0 +1,17 @@
+export const DESIGN_NEW_DOCUMENT_KO: Readonly<Record<string, string>> = {
+  'New document': '새 문서',
+  'Requirements document': '요구서',
+  'RFC': 'RFC',
+  'UX requirements': 'UX 요구서',
+  'Deployment structure': '배포 구조',
+  'Drawing': '그림',
+  'Board': '보드',
+  'Sequence': '시퀀스',
+  'Class': '클래스',
+  'State': '상태',
+  'ER': 'ER',
+  'Unfolded map': '펼친 지도',
+  'Document name': '문서 이름',
+  'Create document': '문서 만들기',
+  'Could not create the document. Check its name and try again.': '문서를 만들지 못했습니다. 이름을 확인하고 다시 해 주세요.',
+};

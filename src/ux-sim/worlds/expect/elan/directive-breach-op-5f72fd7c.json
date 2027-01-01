@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/DIRECTIVE-BREACH-OP-5F72FD7C": {
+      "expect": "green",
+      "reason": "Verified absorbed PRs are triaged before directive patrol.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

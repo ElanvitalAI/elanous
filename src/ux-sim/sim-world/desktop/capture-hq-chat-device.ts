@@ -15,6 +15,7 @@ export async function openCaptureChatDevice() {
   window.matchMedia = () => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent() { return false; } });
   class Transfer {
     files: File[] = [];
+    types = ['Files'];
     items: any = [];
     constructor() { this.items.add = (file: File) => { this.files.push(file); this.items.push({ kind: 'file', type: file.type, getAsFile: () => file }); }; }
   }
@@ -22,20 +23,27 @@ export async function openCaptureChatDevice() {
     clipboardData: unknown;
     constructor(type: string, options: any) { super(type, options); this.clipboardData = options.clipboardData; }
   }
+  class Drag extends window.Event {
+    dataTransfer: unknown;
+    constructor(type: string, options: any) { super(type, options); this.dataTransfer = options.dataTransfer; }
+  }
   window.DataTransfer = Transfer;
+  window.DragEvent = Drag;
   window.ClipboardEvent = Paste;
   window.File = File;
   let uploads = 0;
   let uploadedBytes: number[] = [];
   let uploadedName = '';
   let sent = 0;
+  let failNextUpload = false;
   globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
     if (String(url).endsWith('/v1/attachments') && init?.method === 'POST') {
       uploads++;
       const file = (init.body as FormData).get('file') as File;
       uploadedName = file.name;
       uploadedBytes = Array.from(new Uint8Array(await file.arrayBuffer()));
-      return Response.json({ id: 'picture-1', filename: 'picture.png', size: 4, mediaType: 'image/png', path: '/hq/attachments/picture.png', downloadUrl: '/v1/attachments/picture-1' });
+      if (failNextUpload) { failNextUpload = false; return new Response('synthetic upload failure', { status: 503 }); }
+      return Response.json({ id: `picture-${uploads}`, filename: 'picture.png', size: 4, mediaType: 'image/png', path: '/hq/attachments/picture.png', downloadUrl: `/v1/attachments/picture-${uploads}` });
     }
     throw new Error(`Unexpected network request: ${String(url)}`);
   }) as typeof fetch;
@@ -55,10 +63,13 @@ export async function openCaptureChatDevice() {
   await React.act(async () => { root.render(React.createElement(DaemonContext.Provider, { value: daemon }, React.createElement(ChatLayout))); });
   const textarea = window.document.querySelector('[data-hq-capture-chat] textarea');
   if (!textarea) throw new Error('HQ chat composer not mounted');
+  Object.defineProperty(textarea, 'offsetParent', { configurable: true, value: window.document.body });
   textarea.focus();
   return {
+    failNextUpload() { failNextUpload = true; },
+    async setDraft(text: string) { await React.act(async () => { Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea, text); textarea.dispatchEvent(new window.Event('input', { bubbles: true })); }); },
     async evaluate(code: string) { let result: unknown; await React.act(async () => { result = window.eval(code); await new Promise(resolve => setTimeout(resolve, 30)); }); return result; },
-    outcome: () => ({ uploads, uploadedName, uploadedBytes, sent, text: window.document.body.textContent ?? '', active: window.document.activeElement === textarea }),
+    outcome: () => ({ uploads, uploadedName, uploadedBytes, sent, draft: textarea.value, text: window.document.body.textContent ?? '', active: window.document.activeElement === textarea }),
     async close() {
       await React.act(async () => root.unmount());
       dom.window.close(); globalThis.fetch = previousFetch;

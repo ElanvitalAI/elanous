@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63311-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Notice delivery and two-device answers run through the notice API and ledger."
+    }
+  }
+}

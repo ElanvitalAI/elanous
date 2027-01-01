@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-054115400AE0DFA5AA56-PROOF": {
+      "expect": "green",
+      "reason": "Synthetic RSS observations preserve the complete shipped Git read cache policy.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

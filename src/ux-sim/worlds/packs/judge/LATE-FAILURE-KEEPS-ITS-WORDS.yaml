@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: LATE-FAILURE-KEEPS-ITS-WORDS
+    module: src/ux-sim/sim-world/judge/LATE-FAILURE-KEEPS-ITS-WORDS.ts

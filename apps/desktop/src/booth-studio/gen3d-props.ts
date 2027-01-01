@@ -40,6 +40,7 @@ type PropStatus = {
   key: FileError | 'error.propLoad' | 'error.propCount' | 'error.propHeight' |
     'status.propAdded' | 'status.propHeavy' | 'status.propClamped' | 'status.propHeightClamped' |
     'status.propMoved' | 'status.propResized' | 'status.propRotated' | 'status.propRemoved';
+  vars?: Readonly<Record<string, number>>;
 };
 
 const clamp = (value: number, min: number, max: number): number => Math.max(min, Math.min(max, value));
@@ -97,7 +98,7 @@ type Prop = {
 
 export type PropState = { props: readonly Prop[]; selectedId: string | null };
 export type PropAction =
-  | { type: 'add'; id: string; name: string; shelfId?: string; bounds: PropBounds; faces: number; heightM?: number }
+  | { type: 'add'; id: string; name: string; shelfId?: string; bounds: PropBounds; faces: number; heightM?: number; insteadOf?: string }
   | { type: 'select'; id: string | null }
   | { type: 'move'; id: string; position: Position }
   | { type: 'set-height'; id: string; heightM: number }
@@ -110,7 +111,7 @@ export const initialPropState = (): PropState => ({ props: [], selectedId: null 
 export function propReducer(state: PropState, action: PropAction, floor: Floor): PropResult {
   const same = { state, status: null };
   const info = (next: PropState, key: PropStatus['key']): PropResult => ({ state: next, status: { level: 'info', key } });
-  const error = (key: PropStatus['key']): PropResult => ({ state, status: { level: 'error', key } });
+  const error = (key: PropStatus['key'], vars?: PropStatus['vars']): PropResult => ({ state, status: { level: 'error', key, ...(vars ? { vars } : {}) } });
   const height = (value: number): number => clamp(value, propPolicy.minHeightM, propPolicy.maxHeightM);
   const fit = (prop: Prop) => placeProp(prop.bounds, prop.heightM, floor, prop.position, prop.rotationDeg, prop.name);
   if (action.type === 'fit-floor') {
@@ -126,7 +127,8 @@ export function propReducer(state: PropState, action: PropAction, floor: Floor):
   }
   if (action.type === 'add') {
     if (current) return same;
-    if (state.props.length >= propPolicy.maxCount) return error('error.propCount');
+    const held = state.props.find(prop => prop.id === action.insteadOf), others = state.props.filter(prop => prop !== held);
+    if (others.length >= propPolicy.maxCount) return error('error.propCount', { max: propPolicy.maxCount });
     const { min, max } = action.bounds;
     if (![...min, ...max].every(Number.isFinite) || max.some((v, i) => !Number.isFinite(v - min[i]) || v < min[i]) || max[1] <= min[1]) {
       return error('error.propLoad');
@@ -135,9 +137,9 @@ export function propReducer(state: PropState, action: PropAction, floor: Floor):
     if (!Number.isFinite(requested)) return error('error.propHeight');
     const asked: Prop = { id: action.id, name: action.name, shelfId: action.shelfId, bounds: action.bounds, heightM: height(requested), rotationDeg: 0, position: { x: 0, z: 0 } };
     if (!Number.isFinite(fit(asked).scale)) return error('error.propLoad');
-    const prop: Prop = { ...asked, position: freePlace(floor, state.props.map(fit), (x, z) => fit({ ...asked, position: { x, z } })) };
+    const prop: Prop = { ...asked, position: held ? held.position : freePlace(floor, others.map(fit), (x, z) => fit({ ...asked, position: { x, z } })) };
     const key = action.faces > propPolicy.warnFaces ? 'status.propHeavy' : prop.heightM !== requested ? 'status.propHeightClamped' : 'status.propAdded';
-    return info({ props: [...state.props, prop], selectedId: prop.id }, key);
+    return info({ props: [...others, prop], selectedId: prop.id }, key);
   }
   if (!current) return same;
   if (action.type === 'remove') {

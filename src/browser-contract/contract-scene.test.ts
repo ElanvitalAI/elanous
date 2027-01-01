@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BrowserContract, parseContractPolicy, type ContractPorts, type VisitDriverPort } from './contract.js';
 import { BROWSER_CONTRACT_RUNTIMES, liveContractPorts, setBrowserContract } from '../tool-runtime/browser-contract-runtimes.js';
+import { runBrowserSteps } from '../tool-runtime/browser-steps.js';
 import { setCompanionToolDeps } from '../tool-runtime/companion-browser-runtimes.js';
 import { setDesktopBrowserDeps } from '../tool-runtime/desktop-browser-runtimes.js';
 import { parseCompanionPolicy } from '../browser-companion/protocol.js';
@@ -120,13 +121,15 @@ describe('policy', () => {
     expect(policy.needs.apart!.order).toEqual(['desktop', 'ego-lite']);
     expect(policy.defaultNeed).toBe('any');
     expect(policy.demote).toEqual({ failures: 2, windowMs: 600000 });
+    expect(policy.stepsMax).toBe(12);
   });
   test('an order naming an unknown body is refused at load', () => {
     expect(() => parseContractPolicy({ bodies: {}, needs: { any: { help: 'x', order: ['nope'] } }, default_need: 'any' })).toThrow('unknown body nope');
   });
-  test('the three tools are declared with English specs', () => {
-    expect(BROWSER_CONTRACT_RUNTIMES.map((r) => r.id)).toEqual(['browser_bodies', 'browser_act', 'browser_move']);
+  test('the four tools are declared with English specs', () => {
+    expect(BROWSER_CONTRACT_RUNTIMES.map((r) => r.id)).toEqual(['browser_bodies', 'browser_act', 'browser_move', 'browser_steps']);
     expect(tool('browser_act').spec.description).toContain("Use the person's sign-in for this site");
+    expect(tool('browser_steps').spec.description).toContain('ONE call');
   });
 });
 
@@ -260,5 +263,99 @@ describe('scene: one contract, the router picks the body', () => {
     const movedLines = String(out.output).split('\n').filter((line) => line.startsWith('moved:'));
     expect(movedLines).toEqual(["moved: no tab is shared from the person's browser (2)"]);
     expect(out.movements).toEqual([{ reason: "no tab is shared from the person's browser", count: 2 }]);
+  });
+
+  test('a failed click or form submit on a ready body is never retried on another body', async () => {
+    contract();
+    desktopFails = true;
+    const typed = await tool('browser_act').run({ action: 'type', need: 'any', selector: '#note', text: 'order', submit: true }, { surface: 'mcp' } as never) as Record<string, any>;
+    expect(typed).toMatchObject({ ok: false, code: 'failed', body: 'desktop' });
+    expect(calls.filter((c) => c.door === 'companion' && c.action === 'type')).toEqual([]);
+    const clicked = await tool('browser_act').run({ action: 'click', need: 'any', selector: '#send' }, { surface: 'mcp' } as never) as Record<string, any>;
+    expect(clicked).toMatchObject({ ok: false, code: 'failed', body: 'desktop' });
+    expect(calls.filter((c) => c.door === 'companion' && c.action === 'click')).toEqual([]);
+  });
+});
+
+describe('scene: browser_steps — the chat sends the steps it knows in one call', () => {
+  test('the configured step limit is enforced before any action runs', async () => {
+    let ran = false;
+    const out = await runBrowserSteps({ policy: { stepsMax: 1 } as any, act: async () => { ran = true; return { ok: true }; } }, [{ action: 'state' }, { action: 'state' }]);
+    expect(out).toMatchObject({ ok: false, code: 'bad-request' });
+    expect(String(out.output)).toContain('longer than 1');
+    expect(ran).toBe(false);
+  });
+  test('open → wait → snapshot runs in ONE call; the snapshot reads the page the open made', async () => {
+    contract();
+    const out = await tool('browser_steps').run({ steps: [
+      { action: 'open', url: 'https://shop.example.com/cart' },
+      { action: 'wait' },
+      { action: 'snapshot', goal: 'total' },
+    ] }, { surface: 'mcp' } as never) as Record<string, any>;
+    expect(out).toMatchObject({ ok: true, ran: 3 });
+    expect(out.results.map((r: { action: string }) => r.action)).toEqual(['open', 'wait', 'snapshot']);
+    // C1: wait runs after open, and the snapshot stays on the page the open made (sticky), all inside one call.
+    expect(out.results[0]!.why).toStartWith('Any browser that can do it → Elanous desktop browser');
+    expect(out.results[1]!.why).toContain('the current page is in Elanous desktop browser');
+    expect(out.results[2]!.why).toContain('the current page is in Elanous desktop browser');
+    expect(calls.filter((c) => c.door === 'desktop').map((c) => c.action)).toEqual(['open', 'wait', 'snapshot']);
+  });
+
+  test('a bare wait is sent as a stable page wait, not as a missing selector', async () => {
+    contract();
+    const out = await tool('browser_act').run({ action: 'wait', body: 'desktop' }, { surface: 'mcp' } as never) as Record<string, any>;
+    expect(out).toMatchObject({ ok: true, body: 'desktop' });
+    expect(calls.filter((c) => c.action === 'wait').map((c) => c.body.condition)).toEqual(['stable']);
+  });
+
+  test('a refusal stops the list at that step and the answer echoes it verbatim (C2·C3)', async () => {
+    contract();
+    const out = await tool('browser_steps').run({ steps: [
+      { action: 'open', url: 'https://shop.example.com/cart' },
+      { action: 'type', selector: '#pw', text: 'hunter2' },
+      { action: 'snapshot', goal: 'total' },
+    ] }, { surface: 'mcp' } as never) as Record<string, any>;
+    expect(out).toMatchObject({ ok: false, code: 'refused', step: 2 });
+    expect(out.where).toBe('step 2 (type) failed: password fields are typed by the person — use desktop_browser_handoff');
+    // The refusal is echoed verbatim in the answer the chat sees.
+    expect(out.output).toBe(out.where);
+    // The list never walked past the refusal: no third step hit any door.
+    expect(calls.filter((c) => c.action === 'snapshot')).toEqual([]);
+    expect(out.results.length).toBe(2);
+  });
+
+  test('empty steps and unknown step actions are refused before any door is touched', async () => {
+    contract();
+    const empty = await tool('browser_steps').run({ steps: [] }, { surface: 'mcp' } as never) as Record<string, any>;
+    expect(empty).toMatchObject({ ok: false, code: 'bad-request' });
+    expect(String(empty.output)).toContain('non-empty');
+    const handoff = await tool('browser_steps').run({ steps: [
+      { action: 'open', url: 'https://example.com' },
+      { action: 'handoff', reason: 'login', prompt: 'type the password' },
+    ] }, { surface: 'mcp' } as never) as Record<string, any>;
+    // STOP-ASK-CONTINUE: a handoff step never sits in a list — the person answers in a new call.
+    expect(handoff).toMatchObject({ ok: false, code: 'bad-request' });
+    expect(String(handoff.output)).toContain('cannot sit in a list');
+    expect(calls.filter((c) => c.action === 'open')).toEqual([]);
+  });
+
+  test('over the policy limit → refused, the chat re-sends the rest in another call', async () => {
+    contract();
+    const steps = Array.from({ length: 13 }, (_, i) => ({ action: 'state' as const, goal: `n${i}` }));
+    const out = await tool('browser_steps').run({ steps }, { surface: 'mcp' } as never) as Record<string, any>;
+    expect(out).toMatchObject({ ok: false, code: 'bad-request' });
+    expect(String(out.output)).toContain('longer than 12');
+    expect(calls).toEqual([]);
+  });
+
+  test('handoff/consent steps do not sit in a list — the person answers in a new call (STOP-ASK-CONTINUE)', async () => {
+    contract();
+    const out = await tool('browser_steps').run({ steps: [
+      { action: 'open', url: 'https://example.com' },
+      { action: 'handoff', reason: 'login', prompt: 'type the password' },
+    ] }, { surface: 'mcp' } as never) as Record<string, any>;
+    expect(out).toMatchObject({ ok: false, code: 'bad-request' });
+    expect(String(out.output)).toContain('cannot sit in a list');
+    expect(calls.filter((c) => c.action === 'open')).toEqual([]);
   });
 });

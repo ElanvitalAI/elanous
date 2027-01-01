@@ -7,6 +7,7 @@ import { loadCard } from '../card.js';
 import { fileAgentMemory } from '../memory.js';
 import { tickAgent, voiceAgent, type AgentPorts, type VoiceLlm, type VoiceMessage } from '../runtime.js';
 import { cellIdFor, classifyDeath, createBody, type AutopsyDeps, type AutopsyRow, type CellRow, type Death } from './autopsy.js';
+import { isDuplicatePrDisposition } from '../../self-implement/regate-detail.js';
 import { classifyHandRaise, loadHandRaiseAutopsyPolicy } from '../../kit/hand-raise-autopsy/index.js';
 import { readGraphBody } from '../v3/graph-body.js';
 const graphCard = (graphId: string) => readGraphBody(graphId).card; // LOOP-AGENT-DEMOTE: demoted bodies run under their graph body card
@@ -228,4 +229,21 @@ describe('HAND-RAISE-ZERO-BY-DESIGN: resolved hand-raise 5-class autopsy + upstr
     expect(opened[0]!.body).toContain('pr:1');
     expect(rows.find(row => row.id === 'hand:rule:1')?.refs).toEqual(['pr:1']);
   });
+});
+
+test('duplicate close evidence wins over unrelated replacement prose', () => {
+  const ref = 'pr:41884';
+  expect(classifyDeath({
+    id: ref, kind: 'pr-closed', ref, at: iso(T0), cls: null,
+    text: 'Duplicate writer cleanup — same cell DISK-STEWARD-SWEEP-UNREGISTERED: existing open PR #41561\nThis patch can be replaced by a later cleanup.',
+  })).toEqual({ cls: 'pr:duplicate', basis: 'text' });
+});
+
+test('closing comment precedence wins over trailing PR title duplicate disposition', () => {
+  const ref = 'pr:45769';
+  const text = 'Superseded by #123\nDuplicate of #456\nBody prose';
+  expect(isDuplicatePrDisposition(text)).toBe(false);
+  expect(classifyDeath({
+    id: ref, kind: 'pr-closed', ref, at: iso(T0), cls: null, text,
+  })).toEqual({ cls: 'pr:superseded', basis: 'text' });
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/QUICK-PAGE-ON-THE-PHONE": {
+      "expect": "green",
+      "reason": "The shipped page, reached from the chat, finds an action, a text and a copied thing by two letters, does each with one press, says a sum, and asks before anything goes out.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

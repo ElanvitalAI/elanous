@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62708-PROOF": {
+      "expect": "green",
+      "reason": "Readiness contract memoization, policy text cache, scene tool inventory, and spot-shard mirror admission pass together on main.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

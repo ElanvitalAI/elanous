@@ -28,7 +28,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { isOpen, moveCase, readCases, type Case } from '../kit/case-ledger/index.js';
-import { coordinatorOf as kitCoordinatorOf, loadIncidentPolicy as loadKitPolicy, raise, tick, type IncidentIo, type IncidentPolicy as KitPolicy } from '../kit/incident/index.js';
+import { coordinatorOf as kitCoordinatorOf, loadIncidentPolicy as loadKitPolicy, raise, reconcilePrHead, tick, type IncidentIo, type IncidentPolicy as KitPolicy } from '../kit/incident/index.js';
 import { deliverOpIncidentNotice } from '../kit/incident/live.js';
 import { parseWriterRules, resolveWriterSeat, type WriterBasis } from '../kit/writer-seat/index.js';
 
@@ -160,6 +160,8 @@ export function reconcileIncidents(o: {
   openPrs: ReadonlyMap<number, string>; post(to: string, body: string, opts: IncidentPostOpts): void;
   /** PRs not landable this tick (any refusal / wait class). A case clears only when its PR is out of this set. */
   stillBlocked: ReadonlySet<number>;
+  /** `openPrs` is not the whole open set: an absent PR is unknown, not closed, and its case stays as it is. */
+  openPrsPartial?: boolean;
   domain?: string;
 }): IncidentTick {
   const { stateRoot, policy: p, now } = o;
@@ -202,7 +204,26 @@ export function reconcileIncidents(o: {
     if (c.state === 'resolved') continue;
     const pr = Number(/^pr-(\d+)-/u.exec(c.id)?.[1]);
     const cur = o.openPrs.get(pr);
+    if (cur === undefined && o.openPrsPartial) continue;
     const head = headOf(c);
+    if (cur !== undefined && head && !cur.startsWith(head) && nowIds.has(c.id) && c.id.endsWith('-baseline-failing-focused') && io) {
+      const r = o.refusals.find(x => caseId(x.pr, x.cls) === c.id);
+      const reset = reconcilePrHead(io, {
+        key: c.id,
+        head: cur,
+        passed: false,
+        by: 'land-graph',
+        ...(r ? {
+          author: r.owner.seat,
+          detail: `#${r.pr}@${r.head.slice(0, 12)} ${r.cls} «${r.title.slice(0, 60)}» — ${r.fix} · owner by ${r.owner.basis} · supervisor ${p.supervisor}`,
+        } : {}),
+      }, now);
+      if (reset.incident) {
+        const updated = readCases(stateRoot, domain).find(x => x.id === c.id);
+        if (updated) cases.set(c.id, updated);
+      }
+      continue;
+    }
     const why = cur === undefined ? 'pr-left-queue (landed / closed)' : head && !cur.startsWith(head) ? `owner-acted: head → ${cur.slice(0, 12)}`
       : !o.stillBlocked.has(pr) && !nowIds.has(c.id) ? 'cleared: nothing refuses this head now' : null;
     if (!why) continue;

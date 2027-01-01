@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: ONE-SLOW-ACCOUNT-HOLDS-ONLY-ITSELF
+    module: src/ux-sim/sim-world/guardian/ONE-SLOW-ACCOUNT-HOLDS-ONLY-ITSELF.ts

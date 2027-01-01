@@ -5,6 +5,11 @@ import { OAuthPasteBack } from '@/components/ui/oauth-paste-back';
 import Link from 'next/link';
 import type { CredentialSlotWire } from '@/nexus/client';
 import { useWords } from '@/lib/screen-words';
+import { PageFrame } from '@/components/shell/PageFrame';
+import { buttonVariants } from '@/components/ui/button';
+
+const BUTTON = buttonVariants({ variant: 'outline' });
+const ROWS = 'divide-y divide-border rounded-lg border border-border bg-card';
 
 type Inventory = { credentials: CredentialSlotWire[] };
 type ImportCandidate = { id: string; name: string; source: string; lastFour: string };
@@ -72,47 +77,52 @@ export function CredentialVaultView({ load, startOpenRouter, completeOpenRouter,
     }).catch(() => setOauthState('error'));
   };
 
-  return <main className="mx-auto max-w-3xl space-y-6 px-4 py-8" data-testid="credential-vault">
-    <header className="flex items-start justify-between gap-4">
-      <div>
-        <h1 className="text-2xl font-semibold">{t('Credential vault')}</h1>
-        <p className="mt-1 text-sm text-muted-foreground">{t('Shared credential slot status in the Nexus vault')}</p>
+  const rows = view.state === 'ready' ? view.rows : [];
+  const present = rows.filter((row) => row.present), missing = rows.filter((row) => !row.present);
+  const slotRow = (row: CredentialSlotWire) => (
+    <li key={row.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3">
+      <div className="min-w-0">
+        <div className="text-sm font-medium">{row.label}{rows.some((other) => other.id !== row.id && other.label === row.label) && ` · ${row.id.split('.').pop()}`} <span className={`ml-2 text-xs font-normal ${row.present ? 'text-foreground' : 'text-muted-foreground'}`}>{row.present ? t('Present') : t('Missing')}</span></div>
+        <details className="text-xs text-muted-foreground">
+          <summary>{t('Details')}</summary>
+          {row.healthLabel && <p>{t('Status:')} {row.healthLabel}</p>}
+          <p>{t('Last checked:')} {row.lastCheckedAt ? new Date(row.lastCheckedAt).toLocaleString() : t('No check recorded')}</p>
+          <p>{t('Name in the program:')} <code className="font-mono">{row.id}</code></p>
+        </details>
       </div>
-      <button type="button" onClick={() => void refresh()} className="rounded-lg border px-3 py-2 text-sm">{t('Refresh')}</button>
-    </header>
-    {view.state === 'loading' && <p role="status">{t('Checking credential status…')}</p>}
-    {view.state === 'error' && <p role="alert">{t('Could not read credential status. Check the connection and owner permissions.')}</p>}
-    {oauthResult === 'connected' && openRouterRow?.present && <p role="status">{t('OpenRouter connected; the key is present in the Nexus slot.')}</p>}
-    {oauthResult === 'connected' && view.state === 'ready' && !openRouterRow?.present && <p role="alert">{t('OpenRouter replied that it connected, but no key was found in the Nexus slot. Refresh the status and try again.')}</p>}
-    {oauthResult === 'connected' && view.state === 'error' && <p role="alert">{t('OpenRouter replied that it connected, but the Nexus slot status could not be read.')}</p>}
-    {oauthResult === 'failed' && <p role="alert">{t('Could not complete the OpenRouter connection. Try again.')}</p>}
-    {importResult === 'saved' && <p role="status">{t('Nexus verified and saved the detected OpenRouter key.')}</p>}
-    <section className="rounded-xl border p-4" aria-label={t('TimelyRouter connection guide')}>
-      <h2 className="font-semibold">{t('TimelyRouter connection preview')}</h2>
-      <p className="mt-2 text-sm">{t('Put the issued API URL, key, and model ID in the same provider settings to use OpenAI-compatible calls. Check the model list in the /models response from that URL.')}</p>
-      <p className="mt-2 text-sm">{t('Register the per-model input and output prices from the provider ledger separately so savings receipts include them. Unverified prices are not shown as amounts.')}</p>
-      <p className="mt-2 text-xs text-muted-foreground">{t('Web credential registration stays closed until the Timely provider URL can be verified. The connection is not marked complete.')}</p>
-    </section>
-    {view.state === 'ready' && <ul className="divide-y rounded-xl border" aria-label={t('Credential slots')}>
-      {view.rows.map((row) => <li key={row.id} className="flex flex-wrap items-center justify-between gap-3 p-4">
-        <div><div className="font-medium">{row.label}</div><div className="text-xs text-muted-foreground">{row.id}</div></div>
-        <div className="text-right text-sm"><div>{row.present ? t('Present') : t('Missing')}</div>
-          {row.healthLabel && <div className="text-xs text-muted-foreground">{t('Status:')} {row.healthLabel}</div>}
-          <div className="text-xs text-muted-foreground">{t('Last checked:')} {row.lastCheckedAt ? new Date(row.lastCheckedAt).toLocaleString() : t('No check recorded')}</div>
-          {row.id === 'cred:openrouter.api_key' && startOpenRouter && <>
-            <button type="button" className="mt-2 inline-block rounded-lg border px-3 py-1"
-              disabled={oauthState === 'starting'} onClick={() => {
-                start(!!completeOpenRouter && new URLSearchParams(window.location.search).get('remote') === '1');
-              }}>{t('Connect OpenRouter account')}</button>
-            {completeOpenRouter && <button type="button" className="mt-2 ml-2 rounded-lg border px-3 py-1"
-              disabled={oauthState === 'starting'} onClick={() => start(true)}>{t('Remote connection · paste code')}</button>}
-          </>}
-          {row.registerable && row.registrationPath && <Link className="mt-2 ml-2 inline-block rounded-lg border px-3 py-1" href={`${row.registrationPath}?slot=${encodeURIComponent(row.id)}`}>{t('QR · register key')}</Link>}
-        </div>
-      </li>)}
-    </ul>}
-    {remoteFlow && completeOpenRouter && <section className="space-y-3 rounded-xl border p-4">
-      <a href={remoteFlow.authorizationUrl} target="_blank" rel="noopener noreferrer" className="underline">{t('Open OpenRouter sign-in')}</a>
+      <div className="flex flex-wrap justify-end gap-2">
+        {row.id === 'cred:openrouter.api_key' && startOpenRouter && <>
+          <button type="button" className={BUTTON}
+            disabled={oauthState === 'starting'} onClick={() => {
+              start(!!completeOpenRouter && new URLSearchParams(window.location.search).get('remote') === '1');
+            }}>{t('Connect OpenRouter account')}</button>
+          {completeOpenRouter && <button type="button" className={BUTTON}
+            disabled={oauthState === 'starting'} onClick={() => start(true)}>{t('Remote connection · paste code')}</button>}
+        </>}
+        {row.registerable && row.registrationPath && <Link className={BUTTON} href={`${row.registrationPath}?slot=${encodeURIComponent(row.id)}`}>{t('QR · register key')}</Link>}
+      </div>
+    </li>
+  );
+
+  return <main data-testid="credential-vault">
+    <PageFrame title={t('Saved keys')} lead={t('Which keys are here. The keys themselves are never shown.')}
+      actions={<button type="button" onClick={() => void refresh()} className={BUTTON}>{t('Refresh')}</button>}>
+    {view.state === 'loading' && <p role="status" className="text-sm">{t('Checking credential status…')}</p>}
+    {view.state === 'error' && <p role="alert" className="text-sm">{t('Could not read credential status. Check the connection and owner permissions.')}</p>}
+    {oauthResult === 'connected' && openRouterRow?.present && <p role="status" className="text-sm">{t('OpenRouter connected; the key is present in the Nexus slot.')}</p>}
+    {oauthResult === 'connected' && view.state === 'ready' && !openRouterRow?.present && <p role="alert" className="text-sm">{t('OpenRouter replied that it connected, but no key was found in the Nexus slot. Refresh the status and try again.')}</p>}
+    {oauthResult === 'connected' && view.state === 'error' && <p role="alert" className="text-sm">{t('OpenRouter replied that it connected, but the Nexus slot status could not be read.')}</p>}
+    {oauthResult === 'failed' && <p role="alert" className="text-sm">{t('Could not complete the OpenRouter connection. Try again.')}</p>}
+    {importResult === 'saved' && <p role="status" className="text-sm">{t('Nexus verified and saved the detected OpenRouter key.')}</p>}
+    {view.state === 'ready' && (present.length > 0
+      ? <ul className={ROWS} aria-label={t('Credential slots')}>{present.map(slotRow)}</ul>
+      : <p className="text-sm text-muted-foreground">{t('No key is saved yet. Choose one below to connect it.')}</p>)}
+    {missing.length > 0 && <details open={present.length === 0} data-credentials-more>
+      <summary className="text-sm font-medium">{t('More you can connect ({count})', { count: missing.length })}</summary>
+      <ul className={`mt-3 ${ROWS}`} aria-label={t('Credential slots')}>{missing.map(slotRow)}</ul>
+    </details>}
+    {remoteFlow && completeOpenRouter && <section className="space-y-3 rounded-lg border border-border bg-card p-4">
+      <a href={remoteFlow.authorizationUrl} target="_blank" rel="noopener noreferrer" className="text-sm text-link underline underline-offset-4">{t('Open OpenRouter sign-in')}</a>
       <OAuthPasteBack key={remoteFlow.flowId} codeOnly submit={async code => {
         await completeOpenRouter(remoteFlow.flowId, code);
         setRemoteFlow(undefined);
@@ -120,19 +130,26 @@ export function CredentialVaultView({ load, startOpenRouter, completeOpenRouter,
         void refresh();
       }} />
     </section>}
-    {candidates.map(candidate => <section key={candidate.id} className="rounded-xl border p-4" aria-label={t('Detected OpenRouter key')}>
+    {candidates.map(candidate => <section key={candidate.id} className="space-y-2 rounded-lg border border-border bg-card p-4 text-sm" aria-label={t('Detected OpenRouter key')}>
       <p>{candidate.name} · {candidate.source}{t(' · Last four')} {candidate.lastFour}</p>
       <p>{t('Would you like to import this key into the Nexus credential vault? The full value is never shown.')}</p>
-      <button type="button" className="mr-2 rounded-lg border px-3 py-1" onClick={() => {
+      <button type="button" className={`${BUTTON} mr-2`} onClick={() => {
         if (!importOpenRouterCandidate) return;
         void importOpenRouterCandidate(candidate.id).then(() => { setCandidates(rows => rows.filter(row => row.id !== candidate.id)); setImportResult('saved'); void refresh(); })
           .catch(() => setCandidateError(true));
       }}>{t('Import')}</button>
-      <button type="button" className="rounded-lg border px-3 py-1" onClick={() => setCandidates(rows => rows.filter(row => row.id !== candidate.id))}>{t('No')}</button>
+      <button type="button" className={BUTTON} onClick={() => setCandidates(rows => rows.filter(row => row.id !== candidate.id))}>{t('No')}</button>
     </section>)}
-    {candidateError && <div role="alert"><p>{t('Could not process the OpenRouter key candidate. Reload the candidates and try again.')}</p>
-      {listOpenRouterImports && <button type="button" className="rounded-lg border px-3 py-1" onClick={() => void refreshCandidates()}>{t('Reload candidates')}</button>}
+    {candidateError && <div role="alert" className="space-y-2 text-sm"><p>{t('Could not process the OpenRouter key candidate. Reload the candidates and try again.')}</p>
+      {listOpenRouterImports && <button type="button" className={BUTTON} onClick={() => void refreshCandidates()}>{t('Reload candidates')}</button>}
     </div>}
-    {oauthState === 'error' && <p role="alert">{t('Could not start the OpenRouter connection. Try again.')}</p>}
+    {oauthState === 'error' && <p role="alert" className="text-sm">{t('Could not start the OpenRouter connection. Try again.')}</p>}
+    <details className="text-sm" aria-label={t('TimelyRouter connection guide')}>
+      <summary>{t('TimelyRouter connection preview')}</summary>
+      <p className="mt-1 text-sm">{t('Put the issued API URL, key, and model ID in the same provider settings to use OpenAI-compatible calls. Check the model list in the /models response from that URL.')}</p>
+      <p className="mt-1 text-sm">{t('Register the per-model input and output prices from the provider ledger separately so savings receipts include them. Unverified prices are not shown as amounts.')}</p>
+      <p className="mt-2 text-xs text-muted-foreground">{t('Web credential registration stays closed until the Timely provider URL can be verified. The connection is not marked complete.')}</p>
+    </details>
+    </PageFrame>
   </main>;
 }

@@ -41,13 +41,13 @@ export function observeReviewerZeroResults(input: {
           const rows = reviewerRows.filter(r => Date.parse(r.at) <= now);
           const results = rows.filter(r => r.phase === 'result' && r.meta?.reviewed === true);
           const latest = results.reduce((last, r) => Math.max(last, Date.parse(r.at)), -Infinity);
-          const assignments = rows.filter(r => r.phase === 'exec' && r.meta?.state === 'assigned' && Date.parse(r.at) > latest && input.workSubjects.has(r.subject));
+          const starts = rows.filter(r => r.phase === 'exec' && (r.meta?.state === 'assigned' || r.meta?.state === 'running') && Date.parse(r.at) > latest && input.workSubjects.has(r.subject));
           const prior = episodes[reviewer];
           const blocked = input.routing.blocked[reviewer];
           if (blocked !== undefined && (typeof blocked !== 'string' || !blocked.trim() || blocked.trim().toLowerCase() === 'unknown')) throw new Error(`invalid ${reviewer} block reason`);
           if (blocked) {
             facts.push(`${reviewer}: normal stop — ${blocked}`);
-            episodes[reviewer] = { since: prior?.since ?? assignments[0]?.at ?? input.now.toISOString(), status: 'normal-stop', reason: blocked };
+            episodes[reviewer] = { since: prior?.since ?? starts[0]?.at ?? input.now.toISOString(), status: 'normal-stop', reason: blocked };
             continue;
           }
           if (typeof weight !== 'number' || weight === 0) continue;
@@ -55,10 +55,10 @@ export function observeReviewerZeroResults(input: {
             episodes[reviewer] = { ...prior, status: 'closed', reason: 'review result recorded' };
             facts.push(`${reviewer}: zero-results incident closed — review result recorded`);
           }
-          if (!assignments.length) {
+          if (!starts.length) {
             continue;
           }
-          const since = new Date(assignments.reduce((first, r) => Math.min(first, Date.parse(r.at)), Infinity)).toISOString();
+          const since = new Date(starts.reduce((first, r) => Math.min(first, Date.parse(r.at)), Infinity)).toISOString();
           if (now - Date.parse(since) < input.windowMin * 60_000) continue;
           if (prior?.status === 'open' && prior.since === since) continue;
           const counts = new Map<string, number>();

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-745B7F9B6DFB-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "MAIN-TYPES-745B7F9B6DFB: repaired target compiles under ES2022, the removed loop reproduces TS2550 and TS7006, and answerAfter literals pass."
+    }
+  }
+}

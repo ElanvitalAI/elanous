@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-BOOKKEEPING-IS-SOLVED-BY-ITSELF": {
+      "expect": "green",
+      "greenSince": "JUDGE-BOOKKEEPING-IS-SOLVED-BY-ITSELF",
+      "reason": "A contract address is repaired at the write door and accepted cells waiting only on bookkeeping are counted."
+    }
+  }
+}

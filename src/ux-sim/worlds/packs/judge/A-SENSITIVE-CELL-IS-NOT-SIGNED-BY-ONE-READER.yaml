@@ -1,0 +1,4 @@
+schema: 1
+world: judge
+scenarios:
+  - { id: A-SENSITIVE-CELL-IS-NOT-SIGNED-BY-ONE-READER, module: src/ux-sim/sim-world/judge/A-SENSITIVE-CELL-IS-NOT-SIGNED-BY-ONE-READER.ts }

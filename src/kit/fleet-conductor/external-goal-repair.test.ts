@@ -7,12 +7,13 @@ import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { landRepairUnitGoal, landRepairUnitOf } from '../elan-organ/form-source.js';
 import { repairCellContract } from '../../land-graph/repair-cell.js';
-import { conductorOverflowFleet, elanGoalContract, liveRepairRowFor, retireContractlessRepairRows } from './external-goal.js';
+import { conductorOverflowFleet, elanGoalContract, NO_RED_NAMED, liveRepairRowFor, retireContractlessRepairRows, takeRepair, type Row } from './external-goal.js';
 import { loadFleetConductorPolicy } from './graph-nodes.js';
 import { conductorTestDir } from './conductor-test-dir.js';
 import { openGoals } from './goal-text-store.js';
 import { verifyGoal, writeGoal } from './index.js';
-import { contractFromDocument, parseGoalContract } from '../goal-contract/index.js';
+import { contractDocumentBlock, contractFromDocument, parseGoalContract } from '../goal-contract/index.js';
+import { applyGoalWrite, type GoalWrite } from './goal-queue.js';
 
 const dir = conductorTestDir('conductor-overflow-repair-');
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -42,6 +43,29 @@ test.each(['routed', 'written', 'verified'])('an unplaced %s repair takes over a
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test('a PR contract refresh is idempotent and does not take another live owner', () => {
+  const id = 'LAND-REPAIR-42', head = 'a'.repeat(40);
+  const old = elanGoalContract(id, 'Old promise', { edge: 'old edge', event: 'old event' });
+  const fresh = elanGoalContract(id, 'New promise', { edge: 'new edge', event: 'new event' });
+  const row = { id, status: 'verified', kind: 'land-repair', goal: contractDocumentBlock(old), contract: old, repairHead: head, attempts: 2, host: 'worker' } as Row;
+  const write = { op: 'launch', at: now.toISOString(), id, pr: 42, head, retry: false, keepHosts: false,
+    row: { ...row, goal: contractDocumentBlock(fresh), contract: fresh } } satisfies GoalWrite;
+  const goals = { [id]: row };
+  applyGoalWrite(goals, write);
+  const once = JSON.stringify(goals);
+  applyGoalWrite(goals, write);
+  expect(JSON.stringify(goals)).toBe(once);
+  expect(goals[id]).toMatchObject({ status: 'verified', attempts: 2, host: 'worker', contract: { core: [{ claim: 'New promise' }] } });
+  const embedded = contractFromDocument(goals[id]!.goal!);
+  expect('value' in embedded && embedded.value.core[0]?.claim).toBe('New promise');
+
+  const owner = 'ELAN-ONE-PR-42-AAAAAAAAAAAA-REFUSED';
+  const other = { [owner]: { ...row, id: owner, status: 'placed', contract: old } };
+  const before = JSON.stringify(other);
+  expect(() => applyGoalWrite(other, { ...write, head: undefined })).toThrow('Active repair ' + owner);
+  expect(JSON.stringify(other)).toBe(before);
+});
+
 test('the unit line round-trips: PR ⊕ head prefix ⊕ class', () => {
   const line = landRepairUnitGoal(45578, 'bf8a81db9cd4c89a2cff3ed2f794e6e891d68a65', 'review-must-fix', 'review fail by terra on this head');
   expect(line).toBe('PR #45578 @ bf8a81db9cd4 — refused review-must-fix: review fail by terra on this head');
@@ -59,7 +83,7 @@ test('a repair unit becomes LAND-REPAIR-<pr> routed with a complete contract · 
   expect(row.goal).toBeUndefined();
   const c = parseGoalContract(row.contract);
   expect('value' in c && !c.incomplete).toBe(true);
-  expect('value' in c ? c.value.core[0]!.claim : '').toBe('a new head of #45578 clears the blocking review');
+  expect('value' in c ? c.value.core[0]!.claim : '').toBe('a new head of #45578 clears the blocking review · proved by running the repaired behaviour, never by a commit or a merge of the branch');
   // the second organ run's Elan on the same PR: no second row
   const other = conductorOverflowFleet({ dir, staleMin: 30, policy: {} as never, world: 'ops', version: 'elan', now: () => now, runId: 'elan-b', repair });
   const b = await other.spawn({ target: 'child-harness', goal: goal.replace('elan', 'x'), owner: 'elan-land-repair-task-2', params: { elan: 'elan-land-repair-task-2' } } as never);
@@ -107,5 +131,12 @@ test('a non-repair Elan goal rides with the planned-scene contract (complete —
   const embedded = contractFromDocument(String(row.goal));
   expect('value' in embedded && !embedded.incomplete && !embedded.legacy).toBe(true);
   expect(row.contract).toEqual(elanGoalContract(row.id, 'the PR is open, its pregate is green and the train can take it',
-    { edge: `The change is taken out again: add say lines`, event: `The shipped path is used after the change: add say lines` }));
+    { noEdge: NO_RED_NAMED, event: `The shipped path is used after the change: add say lines` }));
+});
+
+test('a new attempt at the same pull request goes on from the ways its bodies were given', () => {
+  const row = (more: object) => ({ id: 'LAND-REPAIR-42', status: 'done', attempts: 1, at: now.toISOString(), title: '', why: '', kind: 'land-repair', ...more }) as unknown as Row;
+  const sameCause = { cause: 'c', given: [{ way: 'cause-first' as const, head: 'a', batch: 'b' }] }, goals = { 'LAND-REPAIR-42': row({ repairHead: 'a'.repeat(12), sameCause }) };
+  expect(takeRepair(goals, { op: 'repair', at: now.toISOString(), id: 'LAND-REPAIR-42', by: 'desk', pr: 42, head: 'b'.repeat(40), prefix: 'LAND-REPAIR-', row: row({ status: 'routed', repairHead: 'b'.repeat(12) }) }).at).toBe('written');
+  expect(goals['LAND-REPAIR-42']!.sameCause).toEqual(sameCause);
 });

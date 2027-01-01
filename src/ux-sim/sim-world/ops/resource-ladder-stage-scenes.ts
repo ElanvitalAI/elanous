@@ -10,8 +10,8 @@ const stage = { cap: 8, localRoom: 5, signalAgeMin: 0, blocked: 'host-room', kpi
 const stageSlots = () => ({ stages: { land: stage } });
 const launches = (world: ReturnType<typeof spotWorld>) => world.calls.filter(call => call.startsWith('launch:')).length;
 
-async function pressureWindow(root: string) {
-  const world = spotWorld(root, { stageSlots });
+async function pressureWindow(root: string, measured = true) {
+  const world = spotWorld(root, measured ? { stageSlots } : {});
   const clock = emptyClock();
   const policy = loadVmAutoscalePolicy();
   const ticks = [];
@@ -81,10 +81,10 @@ async function refusedDesk(root: string) {
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'RESOURCE-LADDER-STAGE-SCENES',
-  title: 'Stage deficits reach spot only under sustained pressure',
+  title: 'A measured stage shortfall is bought at once and only once, unexplained pressure has to last',
   async run(ctx) {
     const root = (name: string) => join(ctx.universeRoot, name);
-    const ticks = await pressureWindow(root('window'));
+    const ticks = await pressureWindow(root('window')), unmeasured = await pressureWindow(root('unmeasured'), false);
     const edges = { desk: await refusedDesk(root('desk')), maxWorkers: await boundedWave(root('max'), 2, 80),
       quota: await boundedWave(root('quota'), 5, 8), idle: await idleExpansion(root('idle')) };
     // Replay the original assertions, including daily/monthly cards and idle retirement.
@@ -94,8 +94,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (!result.ok) return simWorldFailure(`${scene.id}: ${result.diff}`);
       passed.push(scene.id);
     }
-    const observed = { ticks, edges, passed: passed.sort() };
-    const expected = { ticks: [[true, false, 0], [true, false, 0], [true, true, 3]],
+    const observed = { ticks, unmeasured, edges, passed: passed.sort() };
+    // A shortfall a stage measured is bought whole in the first round and never a second time (SPOTS-ARE-READY-BEFORE-THE-WORK).
+    // Pressure that no stage explains still has to last before one server is bought.
+    const expected = { ticks: [[true, false, 3], [true, false, 3], [true, true, 3]], unmeasured: [[true, false, 0], [true, false, 0], [true, true, 1]],
       edges: { desk: 2, maxWorkers: 2, quota: 1, idle: [['launch:-'], ['launch:-'], []] },
       passed: ['M4-SPOT-BUDGET-CARD', 'M4-SPOT-LOCAL-FIRST', 'M4-SPOT-RECLAIM-7', 'M4-SPOT-RELAUNCH-AFTER-RECLAIM', 'M4-SPOT-STAGE-SHORTFALL'] };
     ctx.recorder.event('resource-ladder.stage-scenes', { observed, expected });

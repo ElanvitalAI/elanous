@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-READ-AND-THINK-NO-ANSWER": {
+      "expect": "green",
+      "reason": "The preparation result names an unread note or a brain without an answer, and does not register that role.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

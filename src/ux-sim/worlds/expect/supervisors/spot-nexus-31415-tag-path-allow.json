@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-NEXUS-31415-TAG-PATH-ALLOW": {
+      "expect": "green",
+      "greenSince": "2026-12-21 #48866 @37c3955ca07b",
+      "reason": "Synthetic tag:spot WhoIs events reach routeRequest: /hq/q reads and receipt/mail tools plus remember writes are accepted, while every path and mutation outside the allowlist returns literal HTTP 403."
+    }
+  }
+}

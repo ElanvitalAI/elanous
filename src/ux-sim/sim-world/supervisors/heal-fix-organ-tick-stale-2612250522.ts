@@ -12,8 +12,6 @@ import { loadRunTimeoutPolicy } from '../../../loops/trigger-launch.js';
 import { openTriggerRegistry, readTriggerDecl, registerTrigger, requestFire, tickTriggers } from '../../../loops/trigger-registry.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
-const LAST_TICK_ISO = '2026-12-25T03:18:23.092Z';
-const LAST_TICK_MS = Date.parse(LAST_TICK_ISO);
 const MINUTE = 60_000;
 const HEAD = 'a'.repeat(40);
 const REPO = resolve(import.meta.dir, '../../../..');
@@ -28,13 +26,15 @@ const HEALTHY_ORGANS = [
   'loop-agents/steward-mail/last-tick.json',
 ] as const;
 
-export const simWorldScenarios: readonly SimWorldScenario[] = [
-  {
-    id: 'HEAL-FIX-ORGAN-TICK-STALE-2612250522',
+export function staleTickScenario(id: string, lastTickIso: string, startIso: string): SimWorldScenario {
+  const LAST_TICK_ISO = lastTickIso;
+  const LAST_TICK_MS = Date.parse(lastTickIso);
+  return {
+    id,
     title: 'Stop Organ tick stale on pipeline-council from holding the line',
     async run(ctx) {
       const root = ctx.universeRoot;
-      let nowMs = Date.parse('2026-12-25T05:22:00.000Z'); // 123.6 min after LAST_TICK_ISO (> 120 min)
+      let nowMs = Date.parse(startIso);
 
       const touch = (rel: string, data: object, atMs: number) => {
         const at = new Date(atMs);
@@ -58,8 +58,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
 
         const pidGraph = new Map<number, string>();
         const launched: string[] = [];
+        const stopped: string[] = [];
         let nextPid = 20001;
-        const killGraph = (g: string) => { for (const [pid, name] of pidGraph) if (name === g) pidGraph.delete(pid); };
         const deps = {
           ...tickDeps({
             now: () => new Date(nowMs),
@@ -68,7 +68,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
               root: REPO,
               timeouts: loadRunTimeoutPolicy(),
               alive: (pid: number) => pidGraph.has(pid),
-              stop: (pid: number) => { pidGraph.delete(pid); return 'stopped'; },
+              stop: (pid: number) => { const graph = pidGraph.get(pid); if (graph) stopped.push(graph); pidGraph.delete(pid); return 'stopped'; },
               start: async (req: { graphId: string }) => {
                 launched.push(req.graphId);
                 const pid = nextPid++;
@@ -122,36 +122,94 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         if (!launched.includes('pipeline-council') || !launched.includes('judge-butler')) {
           return simWorldFailure(JSON.stringify(launched), 'Expected both pipeline-council and unrelated judge-butler to launch');
         }
-        // Simulate pipeline-council runner dying without writing cos/council/last-tick.json.
-        killGraph('pipeline-council');
+        // The runner remains alive and never writes its tick; only the actual timeout can stop it.
+        nowMs += MINUTE;
+        requestFire(db, 'capacity-council', new Date(nowMs), 'council-lane-free');
+        await tickTriggers(db, deps);
+        const waiting = db.query<{ status: string; attempt: number; error: string | null }, []>(
+          "SELECT status, attempt, error FROM graph_trigger_fires WHERE graph_id = 'capacity-council' AND reason = 'council-lane-free'",
+        ).get();
+        if (waiting?.status !== 'retry-wait' || waiting.attempt !== 0 || !waiting.error?.includes('run_concurrency.council_share')) {
+          return simWorldFailure(JSON.stringify(waiting), 'Expected the independent capacity job to wait for the occupied council slot');
+        }
 
         // 3. Past pipeline-council's 20m goal_deadline_min + retry backoff, its hold expires automatically without manual release,
         // capacity-council (sharing the council lane) can run, and the stale-tick signal remains visible.
-        nowMs += 21 * MINUTE;
-        await tickTriggers(db, deps); // attempt 1 expires -> retry-wait (120s backoff)
+        nowMs += 6 * MINUTE;
+        runWatch(nowMs); // first wake did not refresh the reading: next healing rung
+        nowMs += 6 * MINUTE;
+        runWatch(nowMs); // exhausted ladder; WATCH will try again after its policy interval
+        nowMs += 9 * MINUTE;
+        await tickTriggers(db, deps); // the stuck runner reaches its 20-minute timeout
         nowMs += 3 * MINUTE;
-        await tickTriggers(db, deps); // attempt 2 launches
-        killGraph('pipeline-council');
+        await tickTriggers(db, deps); // pending council-slot work is reconsidered
         nowMs += 21 * MINUTE;
-        await tickTriggers(db, deps); // attempt 2 expires -> exception (no manual release)
+        await tickTriggers(db, deps);
 
+        const capacityFire = db.query<{ status: string; attempt: number; error: string | null }, []>(
+          "SELECT status, attempt, error FROM graph_trigger_fires WHERE graph_id = 'capacity-council' AND reason = 'council-lane-free'",
+        ).get();
         const councilFire = db.query<{ status: string }, []>(
           "SELECT status FROM graph_trigger_fires WHERE graph_id = 'pipeline-council' AND reason LIKE 'WATCH frees%' ORDER BY window DESC LIMIT 1",
         ).get();
-        if (!councilFire || councilFire.status !== 'exception') {
-          return simWorldFailure(JSON.stringify(councilFire), 'Expected pipeline-council wake to expire to exception automatically');
+        if (!capacityFire || capacityFire.attempt < 1) {
+          return simWorldFailure(JSON.stringify({ capacityFire, councilFire }), 'Expected the independent capacity-council request to run');
+        }
+        if (!councilFire || councilFire.status !== 'exception' || !stopped.includes('pipeline-council')) {
+          return simWorldFailure(JSON.stringify({ capacityFire, councilFire, stopped }), 'Expected pipeline-council wake to expire to exception automatically');
         }
 
-        requestFire(db, 'capacity-council', new Date(nowMs), 'council-lane-free');
-        await tickTriggers(db, deps);
-        if (!launched.includes('capacity-council')) {
-          return simWorldFailure(JSON.stringify(launched), 'Expected capacity-council to run once pipeline-council hold expired');
-        }
-
+        nowMs += MINUTE; // WATCH's next observation is distinct from the hourly council cron window.
         const w2 = runWatch(nowMs);
         ctx.recorder.event('watch-2', { active: w2.result.active });
         if (!w2.result.active.includes(COUNCIL_KEY)) {
           return simWorldFailure(JSON.stringify(w2.result.active), 'Expected Organ tick stale signal to remain visible while last-tick.json is stale');
+        }
+
+        // Repeat the real WATCH ladder twice more while the writer remains stale. Every wake is a
+        // separate durable trigger row; each failed job expires and unrelated work keeps moving.
+        for (let wake = 2; wake <= 3; wake++) {
+          const watchRows = () => db.query<{ window: string; status: string }, []>(
+            "SELECT window, status FROM graph_trigger_fires WHERE graph_id = 'pipeline-council' AND reason LIKE 'WATCH frees%' ORDER BY window",
+          ).all();
+          let rows = watchRows();
+          for (let elapsed = 0; rows.length < wake && elapsed < 60; elapsed += 6) {
+            nowMs += 6 * MINUTE;
+            runWatch(nowMs);
+            rows = watchRows();
+          }
+          if (rows.length < wake || rows[wake - 1]?.status !== 'retry-wait') {
+            return simWorldFailure(JSON.stringify({ rows, heal: readJson(join(root, 'loop-agents/fed-auditor/catch/heal.json')) }), `Expected WATCH wake ${wake} queued independently`);
+          }
+          const target = rows[wake - 1]!.window;
+          nowMs += MINUTE; // give the independent request its own trigger window
+          const before = launched.filter(name => name === 'judge-butler').length;
+          requestFire(db, 'judge-butler', new Date(nowMs), `unrelated-wake-${wake}`);
+          await tickTriggers(db, deps);
+          const other = db.query<{ attempt: number }, [string]>(
+            "SELECT attempt FROM graph_trigger_fires WHERE graph_id = 'judge-butler' AND reason = ?",
+          ).get(`unrelated-wake-${wake}`);
+          if (launched.filter(name => name === 'judge-butler').length <= before || !other || other.attempt < 1) {
+            return simWorldFailure(JSON.stringify({ launched, other }), `Expected unrelated job to progress during wake ${wake}`);
+          }
+            let expired: { status: string } | null = null;
+          // 120 minutes is an independent bound even when hourly triggers also share the lane.
+          for (let elapsed = 3; elapsed <= 120; elapsed += 3) {
+            nowMs += 3 * MINUTE;
+            if (elapsed % 6 === 0) runWatch(nowMs);
+            await tickTriggers(db, deps);
+                expired = db.query<{ status: string }, [string]>(
+              "SELECT status FROM graph_trigger_fires WHERE graph_id = 'pipeline-council' AND window = ?",
+            ).get(target);
+            if (expired?.status === 'exception') break;
+          }
+          if (expired?.status !== 'exception') {
+            return simWorldFailure(JSON.stringify({ wake, expired }), `Expected WATCH wake ${wake} to expire automatically within 120 minutes`);
+          }
+          const observed = runWatch(nowMs);
+          if (!observed.result.active.includes(COUNCIL_KEY)) {
+            return simWorldFailure(JSON.stringify(observed.result.active), `Expected stale signal after wake ${wake}`);
+          }
         }
 
         // 4. Once pipeline-council refreshes cos/council/last-tick.json, the stale-tick signal clears and the episode closes.
@@ -175,5 +233,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         db.close();
       }
     },
-  },
-];
+  };
+}
+
+export const simWorldScenarios: readonly SimWorldScenario[] = [staleTickScenario(
+  'HEAL-FIX-ORGAN-TICK-STALE-2612250522', '2026-12-25T03:18:23.092Z', '2026-12-25T05:22:00.000Z',
+)];

@@ -12,7 +12,7 @@ import { isUnparsedFailPlaceholder } from './unparsed-placeholder.js';
 //          half · both halves out → grok (usage < cap) · grok out too → one 판정국 delta-waiver card to the L0 (JUD) · no result
 //          past no_result_min → stop that run · at stall_max_per_head → one supervisor incident. GLM is never a reviewer (refused here too).
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { liveReviewerKeys, type ReviewDecision, type Reviewer } from '../review-mix/index.js';
 
 export { REVIEW_LOOP_POLICY_NAMES } from './policy-names.js';
@@ -68,13 +68,14 @@ export interface RunRow {
   readonly full?: boolean;
   readonly trainRepo?: string;
   readonly runKey?: string;
+  readonly priorResultVersion?: string;
 }
 export interface VerdictRow {
   readonly at: string; readonly pr: number; readonly head: string; readonly reviewer: string; readonly verdict: string;
   readonly disposition: Triage['disposition']; readonly must: readonly string[]; readonly edge: readonly string[]; readonly rejected: readonly { text: string; why: string }[];
 }
 /** `swap` = a healing lever took the reviewer out; absent = the reviewer's own overload answers did. */
-export interface OverloadRow { streak: number; lastAt: string; swap?: true }
+export interface OverloadRow { streak: number; lastAt: string; swap?: true; headKey?: string; headStreak?: number }
 export interface ReviewLoopState {
   v: 1;
   runs: RunRow[];
@@ -85,9 +86,11 @@ export interface ReviewLoopState {
   /** Last charged failure. Counters without this timestamp predate reviewer-only accounting. */
   retryFailedAt?: Record<string, string>;
   /** A placement refusal concerns this host and head only. Never spend a reviewer retry on it. */
-  fleetRefusals?: { pr: number; head: string; host: string; until: number }[];
+  fleetRefusals?: { pr: number; head: string; host: string; until: number; attempts?: number; terminal?: true; reason?: string; at?: string; log?: string }[];
   /** Settled pr@head12 → the verdict row (the round ended: clear, or must-fix to the author). */
   settled: Record<string, VerdictRow>;
+  /** Started unknown-count re-read, keyed by PR-own diff. */
+  unknownRereads?: Record<string, number>;
   /** Incidents opened for a pr@head12 (one per run key). */
   incidents: string[];
   /** Delta-waiver cards sent (pr@head12 · one per head). */
@@ -118,8 +121,10 @@ export interface ReviewLoopState {
   unreadRunsReturned?: boolean;
   /** Timeouts follow the actual PR head, even when the review key uses diff identity. */
   stalls?: Record<string, number>;
+  /** Last stall time per PR/head. The count is retained as the failure signal after the hold expires. */
+  stallAt?: Record<string, string>;
   /** Picks this agent made (reviewer per run · the GLM-0 proof reads it). */
-  picks: { at: string; pr: number; reviewer: string }[];
+  picks: { at: string; pr: number; reviewer: string; /** a reading after the landing */ postLand?: true }[];
   kpi?: { review_queue_depth?: number; review_wait_p50_min?: number; review_waiting: number; review_stuck?: number; running: number; cap: number | null; at?: string; split?: ReviewWaitSplit };
 }
 
@@ -148,11 +153,41 @@ export function reviewWaitSplitOf(state: unknown, nowMs: number, maxAgeMin: numb
 }
 export const emptyReviewLoopState = (): ReviewLoopState => ({ v: 1, runs: [], overload: {}, retries: {}, settled: {}, incidents: [], waived: [], picks: [] });
 export const reviewLoopStatePath = (home: string): string => join(home, 'review-loop.json');
+/** No file yet = a new loop. A file that cannot be read is not empty: the runs, rounds and verdicts in it are real, and the next write
+ *  would replace them. So this throws, and the caller changes nothing. */
 export function readReviewLoopState(home: string): ReviewLoopState {
-  try {
-    const d = JSON.parse(readFileSync(reviewLoopStatePath(home), 'utf8')) as Partial<ReviewLoopState>;
-    return { ...emptyReviewLoopState(), ...d, v: 1 };
-  } catch { return emptyReviewLoopState(); }
+  const path = reviewLoopStatePath(home);
+  let text: string;
+  try { text = readFileSync(path, 'utf8'); }
+  catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return emptyReviewLoopState();
+    throw new Error(`review-loop state not read, nothing changed: ${String(e).slice(0, 160)}`);
+  }
+  let d: unknown;
+  try { d = JSON.parse(text); } catch { d = null; }
+  if (!d || typeof d !== 'object' || Array.isArray(d)) throw new ReviewLoopStateBroken(path);
+  return { ...emptyReviewLoopState(), ...d as Partial<ReviewLoopState>, v: 1 };
+}
+export class ReviewLoopStateBroken extends Error {
+  constructor(path: string, kept?: string) {
+    super(kept ? `review-loop state is broken: kept as ${basename(kept)}, this tick stops, the next one starts anew`
+      : `review-loop state is broken, nothing changed: ${path}`);
+  }
+}
+/** The loop's own read at the start of a tick. A broken file is moved aside under the lock and the tick stops, so the loss is said once
+ *  and the file can be put back; the next tick finds no file and goes on. */
+export function openReviewLoopState(home: string, now = Date.now()): ReviewLoopState {
+  try { return readReviewLoopState(home); }
+  catch (e) { if (!(e instanceof ReviewLoopStateBroken)) throw e; }
+  return withReviewLoopStateLock(home, () => {
+    try { return readReviewLoopState(home); } // another writer may have replaced it meanwhile
+    catch (e) {
+      if (!(e instanceof ReviewLoopStateBroken)) throw e;
+      const path = reviewLoopStatePath(home); const kept = `${path}.broken-${now}`;
+      renameSync(path, kept);
+      throw new ReviewLoopStateBroken(path, kept);
+    }
+  });
 }
 export function writeReviewLoopState(home: string, s: ReviewLoopState): boolean {
   try {
@@ -201,7 +236,7 @@ export function withReviewLoopStateLock<T>(home: string, fn: () => T, o: { waitM
 
 /** What a saved review result says (review-results/pr-<PR>-<head12>.json · a completed review only). */
 export interface ReviewResultView extends ReviewProof {
-  readonly verdict: string; readonly reviewer: string; readonly fallback?: string;
+  readonly verdict: string; readonly reviewer: string; readonly fallback?: string; readonly resultVersion?: string;
   /** Security-4 findings (structured securityFindings · securityClass · security-4 category findings without disposition). */
   readonly security: readonly string[];
   readonly securityReviewed?: boolean;
@@ -213,6 +248,7 @@ export const OVERLOAD_RE = /overload|rate[ _-]?limit|too many requests|\b429\b|\
 
 export type RunState = 'running' | 'done' | 'overload' | 'failed' | 'stalled';
 export function runState(run: RunRow, o: { alive: boolean; result: ReviewResultView | null; logTail: string; now: Date; policy: ReviewLoopPolicy }): RunState {
+  if (run.priorResultVersion && (!o.result?.resultVersion || o.result.resultVersion === run.priorResultVersion)) o = { ...o, result: null };
   // A late verdict wins after exit. While the writer is alive, keep its slot without signalling it again.
   if (run.stopPending && o.result && o.alive) return 'running';
   if (run.stopPending && !o.result) return 'stalled';
@@ -225,16 +261,22 @@ export function runState(run: RunRow, o: { alive: boolean; result: ReviewResultV
   const provider = /\b(?:provider|model|terra|codex|openai|claude|anthropic|gemini|google|agy|grok|xai|llm)\b|overloaded_error|rate_limit_(?:error|exceeded)|resource_exhausted|\b529\b|hit your (?:[\w-]+ )?limit/iu;
   // A new explicitly named source starts a new message; intervening lines preserve the active provenance.
   const otherSource = /\b[\w.-]+\s+api\s+error\b/iu;
+  // Plain output preserves the most recently named source across continuation lines.
+  let ownSource = false;
   let source: 'ours' | 'provider' | null = null;
   for (const line of o.logTail.split(/\r?\n/u)) {
+    if (ours.test(line)) ownSource = true;
+    else if (/\b(?:reviewer|provider)\b/iu.test(line)) ownSource = false;
     if (ours.test(line)) source = 'ours';
     else if (provider.test(line)) source = 'provider';
+    else if (/\breviewer\b/iu.test(line)) source = 'provider';
     else if (otherSource.test(line)) source = null;
-    if (!said && OVERLOAD_RE.test(line) && source === 'provider') return 'overload';
+    if (source === 'provider') ownSource = false;
+    if (!said && OVERLOAD_RE.test(line) && !ownSource && source === 'provider') return 'overload';
   }
   if (said) {
     if (!OVERLOAD_RE.test(said) || ours.test(said)) return 'failed';
-    return provider.test(said) || source === 'provider' ? 'overload' : 'failed';
+    return provider.test(said) || /\breviewer\b/iu.test(said) || source === 'provider' ? 'overload' : 'failed';
   }
   return 'failed';
 }
@@ -281,20 +323,31 @@ export function countsSameHeadRun(refused: string | null): boolean {
   const kind = refused?.split(':', 1)[0] ?? '';
   return !['waiver-needed', 'review-placement-unavailable', 'github-budget-refused'].includes(kind);
 }
-export function stallBudgetSpent(st: ReviewLoopState, pr: number, head: string, policy: ReviewLoopPolicy): boolean {
-  const max = policy.stallMaxPerHead;
-  return max !== undefined && max > 0 && (st.stalls?.[runKey(pr, head)] ?? 0) >= max;
+/** A failure hold is bounded, but its counter/incident remains available for the auditor. */
+export function reviewHoldExpired(at: string | undefined, now: Date, expireMin: number): boolean {
+  if (!at || expireMin <= 0) return false;
+  const started = Date.parse(at);
+  return Number.isFinite(started) && now.getTime() - started >= expireMin * 60_000;
 }
 
-export function chargeReviewStall(st: ReviewLoopState, run: RunRow): void {
+export function stallBudgetSpent(st: ReviewLoopState, pr: number, head: string, policy: ReviewLoopPolicy, now?: Date): boolean {
+  const max = policy.stallMaxPerHead;
+  const key = runKey(pr, head);
+  return max !== undefined && max > 0 && (st.stalls?.[key] ?? 0) >= max
+    && !reviewHoldExpired(st.stallAt?.[key], now ?? new Date(), policy.retryExpireMin);
+}
+
+export function chargeReviewStall(st: ReviewLoopState, run: RunRow, at = new Date().toISOString()): void {
   const key = runKey(run.pr, run.head);
   const stalls = st.stalls ??= {};
   stalls[key] = (stalls[key] ?? 0) + 1;
+  (st.stallAt ??= {})[key] = at;
 }
 
 /** REVIEW-POOL-NO-VERDICT: is this key at the same-head cap (held · never dispatched by any path) ? Pure. */
-export function sameHeadSpent(st: Pick<ReviewLoopState, 'headRuns'>, key: string, max: number): boolean {
-  return max > 0 && (st.headRuns?.[key]?.n ?? 0) >= max;
+export function sameHeadSpent(st: Pick<ReviewLoopState, 'headRuns'>, key: string, max: number, now?: Date, expireMin?: number): boolean {
+  const row = st.headRuns?.[key];
+  return max > 0 && (row?.n ?? 0) >= max && !reviewHoldExpired(row?.at, now ?? new Date(), expireMin ?? 0);
 }
 /** Count one no-result run of `key`. Mutates `st`. Bounded: past 500 keys the oldest keys still under the cap are dropped — a
  *  key at the cap is never dropped (dropping it would re-open the same diff). */
@@ -356,9 +409,7 @@ export function refusalFromLog(logTail: string): string | null {
   return delta ? `${refusal}:${delta}` : refusal;
 }
 
-/** A refusal the next run clears by itself with `--full` (the refusal text names it: «전체 검사가 필요하면 --full»). */
-export const refusalWantsFull = (refusal: string | null): boolean =>
-  refusal !== null && (refusal.startsWith('delta-base-invalid') || refusal.startsWith('delta-diff-unavailable'));
+export { refusalWantsFull } from './full-request.js';
 
 const FORBIDDEN = /glm|z-?ai|zhipu/iu;
 
@@ -455,6 +506,8 @@ export type Step =
 
 export interface PlanInput {
   readonly waits: readonly ReviewWait[];
+  /** The order the waits are looked at, asked again after each one: `started` says whether a wait took a place. Absent = as in `waits`. */
+  readonly order?: (started: (w: ReviewWait) => boolean) => Iterable<ReviewWait>;
   readonly now: Date;
   readonly state: ReviewLoopState;
   /** Each current run's state this tick (runKey → state). */
@@ -506,7 +559,8 @@ export function planReviewTick(i: PlanInput): Plan {
     // #43802 r4: a run recorded before identity keys (no runKey) settles under its head key — the same key the loop body compares
     if (st !== 'running') steps.push({ action: 'settle', target: run.runKey ?? runKey(run.pr, run.head), run, state: st, why: `${run.reviewer} 리뷰 ${st}` });
   }
-  const busy = new Set(i.state.runs.map(r => key(r.pr, r.head, r.trainRepo)));
+  // Running work is held per PR/head. The identity key remains useful for result adoption, but must not make one PR hold another.
+  const busy = new Set(i.state.runs.map(r => runKey(r.pr, r.head)));
   // a settle releases its slot before the reviews of the same tick acquire (acts run in step order)
   let free = i.free === null ? 0 : i.free + steps.length; let waiting = 0;
   const slotWaits: { pr: number; head: string; since: string }[] = [];
@@ -516,7 +570,8 @@ export function planReviewTick(i: PlanInput): Plan {
   // #46492 r1 edge ②: the head each PR's train ask names — an equal-identity wait on ANOTHER head (a land row the merge could not
   // join · a cold identity memo) yields to it, and the ask itself is deduped only by a wait on its own head, whatever the order.
   const trainHead = new Map(i.waits.filter(w => w.trainAskedAt).map(w => [w.pr, w.head] as const));
-  for (const w of i.waits) {
+  const startedWaits = new Set<ReviewWait>();
+  for (const w of i.order?.(wait => startedWaits.has(wait)) ?? i.waits) {
     const k = key(w.pr, w.head, w.trainRepo);
     const same = (oldHead: string, verdict?: string) => oldHead === w.head || i.sameIdentity?.(w.pr, oldHead, w.head, verdict, w.trainRepo) === true;
     const asked = trainHead.get(w.pr);
@@ -532,11 +587,11 @@ export function planReviewTick(i: PlanInput): Plan {
     // carries a classified (#43779 proof) review across heads. So for a train ask only a settle of THIS head answers it; any other
     // wait keeps the identity carry (one review per PR-own diff).
     const answers = (oldHead: string, verdict?: string) => w.trainAskedAt ? oldHead === w.head : same(oldHead, verdict);
-    if (busy.has(k) || (i.state.settled[k] && answers(i.state.settled[k]!.head, i.state.settled[k]!.verdict))
-      || i.state.runs.some(r => r.pr === w.pr && same(r.head))
-      || Object.values(i.state.settled).some(r => r.pr === w.pr && answers(r.head, r.verdict))) continue;
-    if (i.hasResult(w.pr, w.head)) { steps.push({ action: 'settle', target: k, adopted: true, pr: w.pr, head: w.head, state: 'done', why: `#${w.pr} @${w.head.slice(0, 12)} 같은 head 결과가 있는데 정리 기록 없음 → 정리` }); continue; }
-    if (stallBudgetSpent(i.state, w.pr, w.head, i.policy)) {
+    const reread = w.unknownReread === true && (i.state.unknownRereads?.[k] ?? 0) === 0;
+    if (busy.has(runKey(w.pr, w.head)) || i.state.runs.some(r => r.pr === w.pr && same(r.head)) || (!reread && ((i.state.settled[k] && answers(i.state.settled[k]!.head, i.state.settled[k]!.verdict))
+      || Object.values(i.state.settled).some(r => r.pr === w.pr && answers(r.head, r.verdict))))) continue;
+    if (!reread && i.hasResult(w.pr, w.head)) { steps.push({ action: 'settle', target: k, adopted: true, pr: w.pr, head: w.head, state: 'done', why: `#${w.pr} @${w.head.slice(0, 12)} 같은 head 결과가 있는데 정리 기록 없음 → 정리` }); continue; }
+    if (stallBudgetSpent(i.state, w.pr, w.head, i.policy, i.now)) {
       const headKey = runKey(w.pr, w.head);
       const incident = `review-loop:stalled:${headKey}`;
       const detail = `#${w.pr} @${w.head.slice(0, 12)} stalled ${i.state.stalls?.[headKey]} times. Check reviewer capacity before retrying on a new head.`;
@@ -555,6 +610,8 @@ export function planReviewTick(i: PlanInput): Plan {
     // REVIEW-BUDGET-STOPS-ONE-PR: the door runs a landed head's post-check once over the cap, so an earlier refusal does not hold it.
     // A refusal of the post-check itself does.
     const postCheck = w.postLand === true && w.scope === 'core' && !capped?.postCheck;
+    // A round-cap hold never expires by itself (#63388 let stall budgets and busy runs expire, not the cap): only a new PR-own diff
+    // (a new key) or a person's ruling moves it. The held list goes to OP once a day (review-loop-kind · capped-daily).
     if (capped && !postCheck) {
       lines.push(`#${w.pr} @${w.head.slice(0, 12)} 리뷰 보내지 않음 — 리뷰 문이 상한으로 거절(${capped.why}) · 새 PR 고유 diff 전까지 건너뜀`);
       if (!(i.state.overCapNoted ?? []).includes(k)) steps.push({ action: 'over-cap-note', target: k, pr: w.pr, head: w.head, why: capped.why, route: w.postLand ? 'supervisor' : 'repair' });
@@ -567,7 +624,7 @@ export function planReviewTick(i: PlanInput): Plan {
       waiting += 1; continue;
     }
     const spent = i.state.headRuns?.[k]?.n ?? 0;
-    if (sameHeadSpent(i.state, k, i.policy.sameHeadRunMax)) {
+    if (sameHeadSpent(i.state, k, i.policy.sameHeadRunMax, i.now, i.policy.retryExpireMin)) {
       const detail = `#${w.pr} @${w.head.slice(0, 12)} — 같은 head 결과 없는 실행 ${spent}회(상한 ${i.policy.sameHeadRunMax}) · 새 diff 전까지 재리뷰 0 · 리뷰어·자원 확인`;
       lines.push(detail);
       held.push({ target: k, pr: w.pr, why: detail });
@@ -587,7 +644,14 @@ export function planReviewTick(i: PlanInput): Plan {
       slotWaits.push({ pr: w.pr, head: w.head, since: w.since });
       waiting += 1; continue;
     }
-    const pick = i.decide(w.pr, w);
+    let pick: ReturnType<PlanInput['decide']>;
+    try { pick = i.decide(w.pr, w); }
+    catch (error) {
+      const why = `#${w.pr} reviewer selection failed: ${error instanceof Error ? error.message : String(error)}`;
+      lines.push(why);
+      held.push({ target: k, pr: w.pr, why });
+      waiting += 1; continue;
+    }
     lines.push(pick.line);
     if (!pick.reviewer) {
       if (w.proactive) { waiting += 1; continue; }
@@ -608,6 +672,7 @@ export function planReviewTick(i: PlanInput): Plan {
     }
     free -= 1;
     if (pick.trial) trialStarted = true;
+    startedWaits.add(w);
     steps.push({ action: 'review', target: k, pr: w.pr, head: w.head, reviewer: pick.reviewer, why: pick.line, ...(w.scope ? { scope: w.scope } : {}), ...(w.trainRepo ? { trainRepo: w.trainRepo } : {}) });
   }
   if (i.free === null) lines.push('리뷰 슬롯 cap 을 읽지 못함 — 새 리뷰 0 (fail closed)');

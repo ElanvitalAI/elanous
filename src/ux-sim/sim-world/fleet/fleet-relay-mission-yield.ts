@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createMissionOutStore, runMissionOutWorker } from '../../../agent-mission/mission-out.js';
+import { missionClaim } from '../../../llm/brain-relay/mission-claim.js';
 import { RELAY_OFF, type RelayPolicy } from '../../../llm/brain-relay/policy.js';
 import { classifyEnvelope } from '../../../kit/fleet-conductor/index.js';
 import {
@@ -21,7 +22,7 @@ const relayPolicy: RelayPolicy = {
 };
 
 export async function runMission(root: string, mode: 'ship' | 'exhaust' | 'pin' | 'recover' | 'blocked' | 'claim' | 'claim-only' | 'stuck' | 'prose' | 'dirty' | 'empty-end' | 'empty-answer' | 'ship-retry' | 'ship-refused' | 'ship-wait', finalText = 'Here is the change.',
-  hqShip?: (body: Record<string, unknown>) => Promise<Response>, commitOnly = false) {
+  hqShip?: (body: Record<string, unknown>) => Promise<Response>, commitOnly = false, onAsk = () => {}) {
   const cwd = join(root, 'work');
   mkdirSync(cwd, { recursive: true });
   const env = { PATH: '/usr/bin:/bin', HOME: root, ELANOUS_LLM_MODEL: 'hq:first', ELANOUS_MISSION_RELAY_HOST: 'sim-spot' };
@@ -52,6 +53,10 @@ export async function runMission(root: string, mode: 'ship' | 'exhaust' | 'pin' 
   const fetchRelay = (async (input, init) => {
     if (String(input).endsWith('/close')) return Response.json({ parkedEnded: 0 });
     const request = JSON.parse(String(init?.body));
+    if (String(input).endsWith('/mission-claim')) {
+      const ok = missionClaim(join(root, 'claims.sqlite'), request.action, request.goal, request.branch, request.owner);
+      return Response.json({ ok }, { status: ok ? 200 : 409 });
+    }
     if (String(input).endsWith('/ship-mission')) {
       shipRepos.push(request.repo);
       if (hqShip) return await hqShip(request);
@@ -67,6 +72,7 @@ export async function runMission(root: string, mode: 'ship' | 'exhaust' | 'pin' 
     }
     const backend: string = request.backend;
     seen.push(backend);
+    onAsk();
     let event: object = { type: 'text', delta: 'Plan only.' };
     const last = request.messages.at(-1);
     const nudged = last.role === 'user' && typeof last.content === 'string' && request.messages.length > 1;
@@ -134,12 +140,16 @@ export async function runMission(root: string, mode: 'ship' | 'exhaust' | 'pin' 
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id,
-  title: 'Relay mission failover, turn limit and fleet retries',
+  title: 'Relay mission failover, a brain that repeats itself, and fleet retries',
   async run(ctx) {
     ctx.recorder.step('Run the mission worker against scripted relay backends');
     const shipped = await runMission(join(ctx.universeRoot, 'ship'), 'ship');
     const exhausted = await runMission(join(ctx.universeRoot, 'exhaust'), 'exhaust');
-    const pinned = await runMission(join(ctx.universeRoot, 'pin'), 'pin');
+    // the pinned brain repeats itself for as long as it may; each answer takes it half a minute
+    const clock = Date.now;
+    let late = 0;
+    Date.now = () => clock() + late;
+    const pinned = await runMission(join(ctx.universeRoot, 'pin'), 'pin', undefined, undefined, false, () => { late += 30_000; }).finally(() => { Date.now = clock; });
 
     ctx.recorder.step('Classify mission failures and rewrite a refused goal');
     const dir = join(ctx.universeRoot, 'conductor');
@@ -166,6 +176,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const retries = [
       ['Error: agent exited with code 1: no tool ran on this host', 'relay-no-tool'],
       ['Error: agent exited with code 1: max turns', 'relay-max-turns'],
+      ['Error: agent exited with code 1: no new result in 45 calls over 21 min', 'relay-no-progress'],
       ['Error: agent exited with code 1: HQ relay returned no final answer', 'relay-no-answer'],
       ['mission startup failed before receipt: fatal: invalid reference: FETCH_HEAD', 'checkout-race'],
     ].map(([summary, expected]) => ({ expected, ...classifyEnvelope(summary!, policy) }));
@@ -176,8 +187,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         && shipped.receipt.includes('https://hq.invalid/pull/17'),
       attemptsBounded: [...new Set(exhausted.seen)].join(',') === 'first,second,third' && exhausted.status === 'failed'
         && exhausted.shipments.length === 0 && exhausted.error?.includes('no tool ran on this host'),
-      pinnedAtTurnLimit: pinned.seen.length === 200 && pinned.seen.every(backend => backend === 'first')
-        && pinned.status === 'failed' && pinned.shipments.length === 0 && pinned.error?.includes('max turns')
+      pinnedEndsItsLoop: pinned.seen.length > 40 && pinned.seen.length < 60 && pinned.seen.every(backend => backend === 'first')
+        && pinned.status === 'failed' && pinned.shipments.length === 0 && pinned.error?.includes('no new result in')
         && readFileSync(join(ctx.universeRoot, 'pin', 'work', 'pinned.txt'), 'utf8') === 'pinned\n',
       refusedGoalRewritten: routed?.status === 'routed' && routed.attempts === 2
         && routed.cls === 'launch-contract-refused' && routed.goal === undefined && routed.brain === undefined

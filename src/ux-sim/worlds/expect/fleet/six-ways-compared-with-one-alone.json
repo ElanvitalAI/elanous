@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ASKED-320-ANSWERS": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The 320-answer scene runs the shipped compare command through subscriptions, checks the common-group measurement path, and records a judged row without requiring a paid key."
+    },
+    "fleet/SIX-WAYS-COMPARED-WITH-ONE-ALONE": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The comparison command keeps the rubric from members, measures one trial and refuses a winner when unfinished or without a subscription. The live road takes one named Codex subscription that cannot pay, for both sides and the judge; an unknown waiting time is shown and does not stop the verdict, which points, false claims and minutes decide."
+    }
+  }
+}

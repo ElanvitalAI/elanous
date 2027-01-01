@@ -147,7 +147,7 @@ export function WorkflowCreateModal({ onApply, onOpenAI, onClose }: WorkflowCrea
           )}
           {mode === 'file' && (
             <div className="flex flex-col gap-2 px-3 py-4">
-              <label htmlFor="workflow-import-file" className="text-[12px] text-text-secondary">YAML 파일 가져오기 (최대 256KB)</label>
+              <label htmlFor="workflow-import-file" className="text-xs text-text-secondary">YAML 파일 가져오기 (최대 256KB)</label>
               <input
                 id="workflow-import-file"
                 type="file"
@@ -159,7 +159,7 @@ export function WorkflowCreateModal({ onApply, onOpenAI, onClose }: WorkflowCrea
             </div>
           )}
           {mode === 'ai' && (
-            <div className="px-3 py-4 text-[12px] text-text-tertiary">
+            <div className="px-3 py-4 text-xs text-text-tertiary">
               The NL prompt panel is open. Describe your workflow there to let R3 synthesize trigger + nodes for you.
             </div>
           )}
@@ -229,7 +229,7 @@ function TemplatePicker({
           <span className="line-clamp-2 text-[11px] text-text-tertiary">{t.description}</span>
           <span className="mt-1 flex flex-wrap gap-1">
             {t.tags.map((tag) => (
-              <span key={tag} className="rounded-full border border-border bg-surface px-1.5 py-0.5 text-[9px] text-text-tertiary">
+              <span key={tag} className="rounded-full border border-border bg-surface px-1.5 py-0.5 text-[11px] text-text-tertiary">
                 {tag}
               </span>
             ))}
@@ -243,7 +243,7 @@ function TemplatePicker({
 function BlankPanel({ onCreate }: { onCreate: () => void }) {
   return (
     <div className="flex flex-col gap-3 px-3 py-4">
-      <p className="text-[12px] text-text-secondary">
+      <p className="text-xs text-text-secondary">
         Start with a 2-node manual-trigger scaffold. Edit names + bodies in the editor, then click ▶ Run now to fire.
       </p>
       <pre className="rounded-md border border-border bg-surface p-3 font-mono text-[11px] leading-relaxed text-text-primary">{BLANK_YAML}</pre>

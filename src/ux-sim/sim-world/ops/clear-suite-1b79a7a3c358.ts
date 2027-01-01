@@ -1,6 +1,6 @@
-// CLEAR-SUITE-1B79A7A3C358 — Verify clear-sweep suite check and fleet-conductor capsule retry/PR harvest for CLEAR-SUITE-1B79A7A3C358
+// CLEAR-SUITE-1B79A7A3C358 — Verify how a run of the test suite is read and fleet-conductor capsule retry/PR harvest for CLEAR-SUITE-1B79A7A3C358
 import assert from 'node:assert/strict';
-import { readSuiteRun } from '../../../land-graph/train/clear-sweep.js';
+import { readSuiteRun } from '../../../land-graph/train/night-piece.js';
 import { nodeAutopsy, nodeHarvest, nodePlace, readLedger } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { splitFixture } from './fleet-decompose-launch-via-conductor.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
@@ -10,7 +10,7 @@ const id = 'CLEAR-SUITE-1B79A7A3C358';
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id,
-    title: 'Verify clear-sweep suite check and fleet-conductor capsule retry/PR harvest for CLEAR-SUITE-1B79A7A3C358',
+    title: 'Verify how a run of the test suite is read and fleet-conductor capsule retry/PR harvest for CLEAR-SUITE-1B79A7A3C358',
     async run(ctx) {
       try {
         const failedRun = readSuiteRun({
@@ -31,7 +31,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           id,
           title: 'CLEAR-SUITE-1B79A7A3C358 verification and repair',
           doneWhen: 'Reproduce the finding on main and verify the fix in a test universe.',
-          files: ['src/land-graph/train/clear-sweep.ts'],
+          files: ['src/land-graph/train/night-piece.ts'],
           dependsOn: [],
           sim: 'eln sim new ops/' + id,
         };

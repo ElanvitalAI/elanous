@@ -90,8 +90,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       });
     } finally { debug.log = log; }
     ctx.recorder.event('work-limits.queue', { ended });
-    const got = JSON.stringify([...(ended[0]?.includes('no branch') ? records(spot) : ended), ...starts, repair.workLimits]);
-    return got === '[["batch:child-harness",240],["mission",240],"{\\"body_wall_min\\":240}"]' ? { ok: true } : simWorldFailure('a queued body did not start with the value', got);
+    const repairLimit = repair.workLimits ? JSON.parse(repair.workLimits).body_wall_min : undefined;
+    const got = JSON.stringify([...(ended[0]?.includes('no branch') ? records(spot) : ended), ...starts, repairLimit]);
+    return got === '[["batch:child-harness",240],["mission",240],240]' ? { ok: true } : simWorldFailure('a queued body did not start with the value', got);
   },
 }, {
   id: 'GOAL-WORK-LIMITS-REAL-CHILD-PROOF-ON-PURPOSE',

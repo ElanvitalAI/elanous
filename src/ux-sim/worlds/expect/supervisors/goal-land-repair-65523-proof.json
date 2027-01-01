@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65523-PROOF": {
+      "expect": "green",
+      "reason": "A server body receives configured push limits, keeps permitted reads and rejects headquarters-only values.",
+      "greenSince": "2026-12-31T00:00:00.000Z"
+    }
+  }
+}

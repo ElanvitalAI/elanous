@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/STUDIO-SWITCHER": {
+      "expect": "green",
+      "reason": "STUDIO-SWITCHER: synthetic events prove the real top-left switcher entry point and reject a disabled press.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

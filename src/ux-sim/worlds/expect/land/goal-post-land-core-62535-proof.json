@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-62535-PROOF": {
+      "expect": "green",
+      "reason": "Both installation contracts exercise runtime preparation and reject failures.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

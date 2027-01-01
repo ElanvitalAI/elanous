@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-MAIN-516E5AAC02073C4C26C8": {
+      "expect": "green",
+      "reason": "Recovered alias test exercises informational mail and validation through real tools.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

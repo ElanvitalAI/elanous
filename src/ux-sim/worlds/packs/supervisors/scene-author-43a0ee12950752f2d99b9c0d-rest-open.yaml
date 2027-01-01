@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SCENE-AUTHOR-43A0EE12950752F2D99B9C0D-REST-OPEN
+    module: src/ux-sim/sim-world/supervisors/scene-author-43a0ee12950752f2d99b9c0d-rest-open.ts

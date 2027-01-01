@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RAIL-CONNECTION-LOST-WHILE-SAVING": {
+      "expect": "green",
+      "reason": "A transport failure during preservation is isolated while HQ and the other server install.",
+      "greenSince": "RAIL-CONNECTION-LOST-WHILE-SAVING"
+    }
+  }
+}

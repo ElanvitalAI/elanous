@@ -39,6 +39,11 @@ providers:
     key_prefixes: ['sk-ant-']
     key_url: https://platform.claude.com/settings/keys
     key_billing: billed per use on your Anthropic API account (separate from a Claude Pro/Max plan)
+    # The maker's own page for its program: where a Windows PC without it is sent (answered 200 on 2026-12-30).
+    install_page: https://claude.com/product/claude-code
+    # Where this maker's program sends a person to sign in. On Windows its program cannot open the page through our shim and
+    # prints «If the browser didn't open, visit: …» (seen 12-30 on a clean Windows 11): an https address on these hosts is opened for it.
+    sign_in_hosts: [claude.ai]
     tools: [claude-code, claude-desktop]
   - id: agy
     label: Gemini · Antigravity
@@ -46,7 +51,7 @@ providers:
     key_env: GEMINI_API_KEY
     ignored_env: [GOOGLE_API_KEY]   # present but Antigravity does not read it — said, not counted
     key_provider: gemini
-    key_prefixes: ['AIza']
+    key_prefixes: ['AQ.', 'AIza']   # new keys since 2026-05 start with AQ. (Google staff, discuss.ai.google.dev/t/169979) · older ones with AIza
     key_url: https://aistudio.google.com/apikey
     key_billing: Gemini API key — free tier or billed per use, as set on your Google AI Studio project
     tools: [antigravity-cli, antigravity-app]
@@ -59,6 +64,7 @@ providers:
     key_prefixes: ['xai-']
     key_url: https://console.x.ai
     key_billing: billed per use on your xAI API account (separate from a SuperGrok plan)
+    install_page: https://docs.grok.com/build/overview
   - id: glm
     label: GLM
     key_only: true
@@ -109,8 +115,9 @@ no_llm:
       facts: free tier with per-minute and per-day limits; prompts on the free tier may be used to improve Google products
     - id: free-other
       title: Other free starts
-      how: OpenRouter free models · Antigravity free plan · ChatGPT Free (Codex, limited)
-      facts: OpenRouter free models 50 requests/day without credits; Claude Code needs Claude Pro or higher
+      how: OpenRouter free models · Antigravity free plan
+      # A free ChatGPT account signs in to Codex only inside OpenAI's own desktop app (checked 2027-01-01); Elanous uses a paid plan.
+      facts: OpenRouter free models 50 requests/day without credits; a free ChatGPT account cannot be used in Elanous; Claude Code needs Claude Pro or higher
     - id: sign-in
       title: I have a ChatGPT, Claude or Google AI plan
       how: eln ai login <codex|claude|agy>

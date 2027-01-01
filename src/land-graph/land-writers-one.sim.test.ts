@@ -95,7 +95,7 @@ describe('LAND-WRITERS-ONE (8→1 convergence onto land-graph)', () => {
     ).toThrow('invalid regex');
   });
 
-  test('land-graph.yaml ops header lints cleanly, absorbs cron-land-feed-a38f, and clears ops-script-census findings', () => {
+  test('land-graph.yaml ops header lints cleanly, absorbs cron-land-feed-a38f, and reports running replaced scripts', () => {
     const actors = liaisonActorKinds()!;
     const opsPolicy = loadOpsWorkPolicy(join(REPO, 'graphs', 'policies', 'ops-work.yaml'));
     const doc = readGraphFile(join(REPO, 'graphs', 'triggers', 'land-graph.yaml')) as Record<string, unknown>;
@@ -142,7 +142,12 @@ describe('LAND-WRITERS-ONE (8→1 convergence onto land-graph)', () => {
       censusHome,
     );
     const known = registeredPaths(listOpsWork(REPO), opsPolicy, { seatState, home: censusHome }, null);
-    expect(censusFindings(sightings.sightings, known, opsPolicy)).toEqual([]);
+    expect(censusFindings(sightings.sightings, known, opsPolicy).map(({ path, source, proposedOwner, key }) => ({ path, source, proposedOwner, key }))).toEqual([
+      { path: '/home/op/elanous-hq/seat-state/OP/tools/land-pulse-loop.sh', source: 'launchd', proposedOwner: 'TRAIN-MANAGER', key: 'unregistered-ops-script:/home/op/elanous-hq/seat-state/OP/tools/land-pulse-loop.sh' },
+      { path: '/home/op/elanous-hq/seat-state/OP/tools/train-manager.py', source: 'launchd', proposedOwner: 'TRAIN-MANAGER', key: 'unregistered-ops-script:/home/op/elanous-hq/seat-state/OP/tools/train-manager.py' },
+      { path: '/home/op/elanous-hq/seat-state/RES-INFRA/tools/land-mail-guard.py', source: 'launchd', proposedOwner: 'TRAIN-MANAGER', key: 'unregistered-ops-script:/home/op/elanous-hq/seat-state/RES-INFRA/tools/land-mail-guard.py' },
+      { path: '/home/op/elanous-hq/seat-state/RES/tools/auto-regate-on-head.py', source: 'launchd', proposedOwner: 'OP', key: 'unregistered-ops-script:/home/op/elanous-hq/seat-state/RES/tools/auto-regate-on-head.py' },
+    ]);
   });
 
   test('E4 8→1 convergence: retires all 7 legacy writers with reversible receipts and verifies throughput non-regression', () => {

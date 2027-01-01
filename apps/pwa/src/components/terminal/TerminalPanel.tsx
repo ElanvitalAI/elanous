@@ -109,6 +109,7 @@ export function TerminalPaneLayout({
   onForeignInputActivity,
   terminalIds,
   activeId = null,
+  focusTurn = 0,
   visible = true,
   clearRequests,
   split = null,
@@ -118,6 +119,7 @@ export function TerminalPaneLayout({
   onForeignInputActivity: () => void;
   terminalIds?: readonly string[];
   activeId?: string | null;
+  focusTurn?: number;
   visible?: boolean;
   clearRequests?: Readonly<Record<string, number>>;
   /** DESKTOP-PANE-SPLIT — right-click split + drag-to-resize of the active tab (null = off: policy unreadable). */
@@ -200,6 +202,8 @@ export function TerminalPaneLayout({
               sessionId={sessionId}
               terminalId={terminalId}
               cwd={split?.cwdFor(terminalId)}
+              takeInitialFocus={() => terminalId === activeId}
+              keyTurn={focusTurn}
               clearRequest={clearRequests?.[terminalId] ?? 0}
               sharedFontSize={sharedFontSize}
               onFontSizeChange={publishTermFontSize}
@@ -240,6 +244,7 @@ export function TerminalPanel({ initialPtyId = null, onPtySelection }: TerminalP
   const { isCoarsePointer } = usePointerCapability();
   const { compact } = useCompactMode();
   const [terminalId, setTerminalId] = useState<string | null>(null);
+  const [focusTurn, setFocusTurn] = useState(0);
   const terminalIdRef = useRef(terminalId);
   terminalIdRef.current = terminalId;
   const [clearRequests, setClearRequests] = useState<Readonly<Record<string, number>>>({});
@@ -693,6 +698,7 @@ export function TerminalPanel({ initialPtyId = null, onPtySelection }: TerminalP
   }, []);
 
   const onActiveChange = (next: string): void => {
+    setFocusTurn((current) => current + 1);
     setTerminalId(next);
     if (typeof window !== 'undefined') {
       writePanelPreference(ACTIVE_KEY, next);
@@ -845,6 +851,7 @@ export function TerminalPanel({ initialPtyId = null, onPtySelection }: TerminalP
           sessionId={sessionId}
           terminalIds={tabIds.filter((id) => id !== livePty?.id && (liveDismissed || id !== initialPtyId))}
           activeId={terminalId && (terminalId === livePty?.id || (!liveDismissed && terminalId === initialPtyId)) ? null : terminalId}
+          focusTurn={focusTurn}
           clearRequests={clearRequests}
           visible={terminalId !== null && panelView === 'terminal' && livePty === null && (!initialPtyId || liveDismissed)}
           onForeignInputActivity={() => setForeignActivityTick((n) => n + 1)}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/READ-BEFORE-MEASURING-AGAIN": {
+      "expect": "green",
+      "greenSince": "0.4.33",
+      "reason": "A proof that nobody has read goes to a reader although the product moved; after the reading one run on today's files signs, and without that run nothing is signed."
+    }
+  }
+}

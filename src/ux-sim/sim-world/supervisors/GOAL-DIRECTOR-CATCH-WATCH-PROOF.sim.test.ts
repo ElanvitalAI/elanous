@@ -16,7 +16,7 @@ const iso = (offset: number) => new Date(now + offset * minute).toISOString();
 function scene() {
   const root = mkdtempSync(join(tmpdir(), 'catch-'));
   roots.push(root);
-  const calls: string[][] = [], woken: string[] = [];
+  const calls: string[][] = [], woken: string[] = [], repairs: { id: string; body?: string }[] = [];
   const train = join(root, 'land-graph/train.jsonl');
   const event = (event: string, data: object) => appendJsonl(train, { at: iso(-1), event: 'train.' + event, ...data });
   const main = (offset: number, extra = {}) => writeJsonAtomic(join(root, 'land-rail/main-status.json'), { checkedAt: iso(offset), head, status: 'green', ...extra });
@@ -30,7 +30,7 @@ function scene() {
       return { status: 0, stderr: '', stdout: args[0] === 'rev-parse' ? head : String(count) };
     },
     // 80f32af5b52c: SurgeryPorts wake/value return true | string (a string explains why it did not)
-    surgery: { wake: (graph: string) => { woken.push(graph); return true as const; }, value: () => 'not asked', repair: (cell: { id: string }) => cell.id },
+    surgery: { wake: (graph: string) => { woken.push(graph); return true as const; }, value: () => 'not asked', repair: (cell: { id: string; body?: string }) => { repairs.push(cell); return cell.id; } },
     door: (args: readonly string[]) => { calls.push([...args]); return { rc: refused ? 1 : 0, out: '' }; },
   };
   let count = 25, refused = false;
@@ -39,7 +39,7 @@ function scene() {
     return catchTick(root, io.snapshot.at, io);
   };
   const episodes = () => Object.values(readJson<any>(join(root, 'loop-agents/fed-auditor/catch/heal.json')).episodes) as any[];
-  return { root, event, main, io, calls, woken, tick, episodes, slow: () => count--, refuse: (v: boolean) => refused = v };
+  return { root, event, main, io, calls, woken, repairs, tick, episodes, slow: () => count--, refuse: (v: boolean) => refused = v };
 }
 
 test('HQ graph runs FED-AUDITOR on the ops period. Quiet and exact thresholds stay silent', () => {
@@ -102,11 +102,26 @@ test('host disagreement, stale status, lane loss, growth and overdue organ. Dige
   s.tick(0, 32);
   const seen = s.episodes().find(e => e.line === 'Host environment suspected').evidence;
   for (const host of ['left', 'r4', 'r5']) expect(seen).toContain('"log":"log of ' + host + '"'); // five red hosts do not push the green one out
-  expect(new Set(s.woken)).toEqual(new Set(['four-hour-clear-sweep', 'host-readiness', 'guardian-spot-workers', 'landing-repair', 'op-landing-auditor']));
+  expect(new Set(s.woken)).toEqual(new Set(['silence-watch-agent', 'host-readiness', 'guardian-spot-workers', 'landing-repair', 'op-landing-auditor']));
   expect(s.episodes().filter(e => e.status === 'unhealable')).toEqual([]);
   expect(s.calls.filter(a => a[0] === 'notify').map(a => a[2])).toEqual(['op-report']);
   s.tick(3, 32);
   expect(s.calls).toHaveLength(1);
+});
+
+test('Main RED carries observed checks into the episode and repair and clears on green', () => {
+  const s = scene();
+  s.main(0, { status: 'red', redSince: iso(-1), failingChecks: ['unit: lantern', 'ratchet: harbor'], ratchetNames: ['harbor-boundary'] });
+  s.tick();
+  const red = s.episodes().find(e => e.line === 'Main RED');
+  expect(red.ref).toBe('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
+  const body = s.repairs.find(cell => cell.id.startsWith('HEAL-FIX-MAIN-RED-'))?.body ?? '';
+  for (const evidence of [red.evidence, body]) {
+    for (const detail of ['land-rail/main-status.json', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'unit: lantern', 'ratchet: harbor', 'harbor-boundary']) expect(evidence).toContain(detail);
+  }
+  s.main(30);
+  s.tick(30);
+  expect(s.episodes().find(e => e.line === 'Main RED').status).toBe('closed');
 });
 
 test('retry refused doors, immediate OP only for current RED, cost and CEO decisions', () => {

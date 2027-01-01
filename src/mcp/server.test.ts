@@ -230,14 +230,14 @@ describe('MCP native runtime exposure', () => {
       const log = records.find(record => record.category === 'mcp.tools-list' && record.event === 'responded');
 
       expect(tools.map(tool => tool.name)).toContain('remote.search');
-      // Counts classify by native catalog membership; seven creative runtimes are
-      // currently catalog-less as well as the explicitly registered remote proxy.
+      // Counts classify native catalog and builtin CLI runtimes as native;
+      // only the explicitly registered remote proxy counts as a proxy tool.
       expect(log?.data).toMatchObject({
         surface: 'mcp',
         origin: 'mcp-http',
         totalToolCount: tools.length,
-        nativeToolCount: 54,
-        proxyToolCount: 8,
+        nativeToolCount: 61,
+        proxyToolCount: 1,
       });
 
       registerToolRuntime({
@@ -251,7 +251,7 @@ describe('MCP native runtime exposure', () => {
       const logs = records.filter(record => record.category === 'mcp.tools-list' && record.event === 'responded');
       expect(secondTools.length).toBe(tools.length + 1);
       expect(secondTools.map(tool => tool.name)).toContain('remote.extra');
-      expect(logs.at(-1)?.data).toMatchObject({ totalToolCount: secondTools.length, nativeToolCount: 54, proxyToolCount: 9 });
+      expect(logs.at(-1)?.data).toMatchObject({ totalToolCount: secondTools.length, nativeToolCount: 61, proxyToolCount: 2 });
     } finally {
       off();
     }

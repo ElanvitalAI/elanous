@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-RUN-HOOKS": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The sandboxed app runtime carries safe values, output and exit through isolated hooks."
+    }
+  }
+}

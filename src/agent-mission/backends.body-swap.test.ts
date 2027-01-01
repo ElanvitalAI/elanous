@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { Command } from 'commander';
 import { createMissionOutStore, registerMissionOutCommand, runMissionOutWorker } from './mission-out.js';
 import { readMissionWorkerEvents } from './mission-worker-events.js';
+import { testMissionClaim } from './test-mission-claim.js';
 
 test('mission status exposes the same-mission body swap receipt', async () => {
   const root = mkdtempSync(join(tmpdir(), 'mission-swap-status-'));
@@ -17,7 +18,7 @@ test('mission status exposes the same-mission body swap receipt', async () => {
       if (attempt.agent === 'agy') return { code: 1, failureClass: 'timeout-at-handshake', stderr: 'ACP handshake timeout', turns: 0 };
       writeFileSync(attempt.outputPath, 'done');
       return { code: 0 };
-    }, { bodyOrder: first => [first, 'codex', 'claude'] });
+    }, { ...testMissionClaim, bodyOrder: first => [first, 'codex', 'claude'] });
     const output: string[] = [];
     const cli = new Command();
     cli.exitOverride();
@@ -39,7 +40,7 @@ test('exhausted startup candidates preserve the final reason and request human h
   try {
     const store = createMissionOutStore(root);
     const record = store.create({ agent: 'agy', prompt: 'work', cwd: root, outputPath: join(root, 'out.tmp'), targetOutputPath: join(root, 'out.md') });
-    await runMissionOutWorker(root, record.missionId, async attempt => ({ code: 1, stderr: `${attempt.agent} unavailable`, turns: 0 }), { bodyOrder: first => [first, 'codex', 'claude'] });
+    await runMissionOutWorker(root, record.missionId, async attempt => ({ code: 1, stderr: `${attempt.agent} unavailable`, turns: 0 }), { ...testMissionClaim, bodyOrder: first => [first, 'codex', 'claude'] });
     const result = store.read(record.missionId)!;
     expect(result.status).toBe('failed');
     expect(result.error).toContain(`${result.tried!.at(-1)!.body} unavailable`);
@@ -58,7 +59,7 @@ for (const turns of [1, undefined]) {
       await runMissionOutWorker(root, record.missionId, async attempt => {
         calls.push(attempt.agent);
         return { code: 1, stderr: 'authentication failed', turns };
-      });
+      }, testMissionClaim);
       expect(calls).toEqual(['agy']);
       expect(store.read(record.missionId)?.status).toBe('failed');
       expect(readMissionWorkerEvents(root, record.missionId).filter(row => row.event.kind === 'tool' && row.event.name === 'body.swapped')).toHaveLength(0);
@@ -77,7 +78,7 @@ test('a gatekeeper-held agy start is a start failure and swaps to the next body'
       if (attempt.agent === 'agy') return { code: 1, stderr: 'agy acp unavailable: gatekeeper-held: /opt/homebrew/bin/agy; launch did not respond within 8000ms', turns: 0 };
       writeFileSync(attempt.outputPath, 'done');
       return { code: 0 };
-    }, { bodyOrder: first => [first, 'claude', 'codex'] });
+    }, { ...testMissionClaim, bodyOrder: first => [first, 'claude', 'codex'] });
     expect(calls).toEqual(['agy', 'claude']);
     const result = store.read(record.missionId)!;
     expect(result.status).toBe('completed');

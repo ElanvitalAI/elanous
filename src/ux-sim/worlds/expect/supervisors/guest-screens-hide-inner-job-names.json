@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-SCREENS-HIDE-INNER-JOB-NAMES": {
+      "expect": "green",
+      "greenSince": "GUEST-SCREENS-HIDE-INNER-JOB-NAMES",
+      "reason": "Real device door, runner, store, and short-text graph verify plain job titles on guest days and unchanged titles on ordinary days."
+    }
+  }
+}

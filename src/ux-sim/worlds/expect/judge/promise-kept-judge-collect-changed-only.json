@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/PROMISE-KEPT-JUDGE-COLLECT-CHANGED-ONLY": {
+      "expect": "green",
+      "greenSince": "PROMISE-KEPT-JUDGE-COLLECT-CHANGED-ONLY",
+      "reason": "Collect lists a 20,000-file folder once per collection (100 and 1,500 PRs list equally once), avoids rechecking unchanged reuse-tier PRs, detects additions/same-size replacements/removals between ticks, and preserves signing guards."
+    }
+  }
+}

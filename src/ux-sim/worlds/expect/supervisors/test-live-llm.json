@@ -15,6 +15,11 @@
       "expect": "green",
       "greenSince": "2026-12-22",
       "reason": "A stalled stream is aborted at the wall deadline."
+    },
+    "supervisors/TEST-LIVE-LLM-KEEPS-THE-HOST-BAN": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "An account the host has banned is refused before a call; without the ban the call is made."
     }
   }
 }

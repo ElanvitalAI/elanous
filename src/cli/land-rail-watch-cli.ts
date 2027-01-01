@@ -170,9 +170,8 @@ export function defaultRailWatchDeps(over: Partial<RailWatchDeps> = {}): RailWat
 
 export function registerRailWatch(land: Command, deps: () => RailWatchDeps = defaultRailWatchDeps,
   pregate = async () => {
-    const { liveHost } = await import('../kit/stage-ledger/rail-live.js');
     const { hqPregateTarget } = await import('../kit/pregate-runtime/install.js');
-    return hqPregateTarget(liveHost());
+    return hqPregateTarget();
   }): void {
   land.command('rail-watch').description('Post-rail regression watch: smoke the installed build once per rail · confirmed regression of a rail install → roll back to the previous build ⊕ Rx · card suspects + revert commands')
     .option('--json').action(async (o: { json?: boolean }) => {

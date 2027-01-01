@@ -18,7 +18,7 @@ Object.assign(process.env, { ELANOUS_STATE_DIR: root, ELANOUS_STATE_DIR_SOURCE: 
 const version = releaseLine().working, start = Date.parse('2026-12-22T01:00:00Z');
 let now = start;
 const helpers = { brain: async () => 'P0 medium STRUCTURAL' };
-const sweep = async () => { now += 60_000; return sweepFailures(root, now, helpers); };
+const sweep = async (more = {}) => { now += 60_000; return sweepFailures(root, now, { ...helpers, ...more }); };
 const board = () => listChecklist(version).items, cell = id => board().find(i => i.id === 'FU-RECOVERY-' + id);
 const fail = n => recordFailure('Worker ' + n + ' stopped without a result', { kind: 'loop', ref: 'worker:sim-' + n, by: 'RUN-DOCTOR', evidence: 'Error: worker ' + n + ' exited 7 on sim-host-' + n + ': cannot open its log file' }, root, now);
 mkdirSync(join(root, 'release', version), { recursive: true });
@@ -38,20 +38,34 @@ setItem(version, 'FU-RECOVERY-' + worked, { evidence: 'pr:77' }, 'HAND-01');
 setItem(version, 'FU-RECOVERY-' + told, { evidence: '\n  BLOCKED: the log is not on this host \n\n' }, 'HAND-02');
 const kept = cell(told).evidence;
 assert.ok(kept.startsWith('\n  BLOCKED') && kept.endsWith(' \n\n'), JSON.stringify(kept)); // the board keeps what the hand wrote, blank lines too
-const receipt = 'test green ' + 'r'.repeat(400) + '-end';
-for (const id of [free, worked, told, repeatedClosed]) await closeFailure(id, receipt, root, now);
-assert.deepEqual([free, worked].map(id => failures(root).find(r => r.id === id).proof), [receipt, receipt]);
+const receiptDir = join(root, 'r'.repeat(200), 'r'.repeat(200));
+mkdirSync(receiptDir, { recursive: true });
+const receipts = {};
+for (const [id, name] of [[free, 'alpha'], [worked, 'beta'], [told, 'delta'], [repeatedClosed, 'epsilon']]) {
+  const path = join(receiptDir, name + '.json');
+  writeFileSync(path, JSON.stringify({ graphId: 'worker:sim-' + name, status: 'done', dryRun: false, runId: 'sim-' + name, startedAt: new Date(start + 1000).toISOString(), finishedAt: new Date(now).toISOString() }));
+  receipts[id] = 'test green ' + path;
+  await closeFailure(id, receipts[id], root, now);
+}
+assert.deepEqual([free, worked].map(id => failures(root).find(r => r.id === id).proof), [receipts[free], receipts[worked]]);
 // rows and cells share one bound, and a queue longer than the bound does not starve the cell
 const max = sweepPolicy(root).maxRows;
 for (let i = 0; i < max; i++) fail('extra-' + String.fromCharCode(97 + i));
+// 12-29: one cell's write took the sweep's whole 30 s and stood before the rows, so for 19 hours no failure was looked at. Out of time after its
+// first look, a sweep has done a failure and no cell.
+let looks = 0;
+const short = await sweep({ clock: () => ++looks, brain: async () => { looks = sweepPolicy(root).budgetSec * 1000; return 'P0 medium STRUCTURAL'; } });
+assert.ok(short.processed >= 1, short.line);
+assert.equal(board().filter(x => x.dispatchKind === 'umbrella').length, 0);
+for (let i = 0; i < max; i++) fail('later-' + String.fromCharCode(97 + i));
 for (let left = 3, i = 0; left && i < 9; i++) {
   const r = await sweep(), now3 = 3 - board().filter(x => x.dispatchKind === 'umbrella').length;
-  if (!i) assert.equal(r.processed, max - (left - now3));
+  if (!i) assert.equal(r.processed, max - Math.floor(max / 4));
   left = now3;
 }
 const gone = cell(free);
 assert.deepEqual([gone.dispatchKind, gone.status], ['umbrella', 'yellow']);
-for (const part of [receipt, 'eln fail show ' + free, 'not a completion judgement']) assert.ok(gone.evidence.includes(part), part.slice(0, 40));
+for (const part of [receipts[free], 'eln fail show ' + free, 'not a completion judgement']) assert.ok(gone.evidence.includes(part), part.slice(0, 40));
 assert.notEqual(cell(open).dispatchKind, 'umbrella');
 assert.notEqual(struct(repeatedOpen).dispatchKind, 'umbrella');
 assert.deepEqual([struct(repeatedClosed).dispatchKind, struct(repeatedClosed).status, cell(told).dispatchKind], ['umbrella', 'yellow', 'umbrella']);

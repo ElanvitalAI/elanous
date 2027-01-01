@@ -122,7 +122,7 @@ export async function remeasureStale(stateRoot: string, repo: string, wanted: Re
         const task = Promise.resolve().then(() => ports.measure ? ports.measure(proposal, host, candidate.evidence, timeout)
           : remoteOnWorker({ repo, stateRoot, proposal, host, evidence: candidate.evidence, timeoutMs: timeout }))
           .then(results => {
-            if (results.length !== row.parts.length || results.some(r => r.record.without === 'not measured')) throw new Error('incomplete remote measurement');
+            if (results.length !== row.parts.length || results.some(r => !r?.record || (r.record.without !== 'red' && r.record.without !== 'green'))) throw new Error('incomplete remote measurement');
             append(attemptsFile, { ...candidate.key, outcome: 'attempted', at: clock() } satisfies Attempt);
             report.measured += results.filter(r => r.record.without !== 'not measured').length;
             report.red += results.filter(r => r.record.without === 'red').length;

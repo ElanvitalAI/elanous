@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-DESKTOP-BUILD-CAUSE-TAIL": {
+      "expect": "green",
+      "reason": "Daily build receipts retain the real diagnostic and the complete masked command output.",
+      "greenSince": "PROMISE-KEPT-DESKTOP-BUILD-CAUSE-TAIL"
+    }
+  }
+}

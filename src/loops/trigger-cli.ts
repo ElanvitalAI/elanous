@@ -10,15 +10,13 @@
  *   retry <id> --window <iso>            re-arm an exception window
  */
 import type { Command } from 'commander';
-import { readGraphFile } from '../graph-v2/graph-document.js';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { availableParallelism, cpus, homedir, loadavg } from 'node:os';
+import { availableParallelism, cpus, loadavg } from 'node:os';
 import { writeStdoutJson } from '../cli/stdout-json.js';
-import { readDefinitionYaml } from '../definitions/yaml.js';
+import { seatStateRoot } from './seat-state-root.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { appendLoopLog } from './loop-log.js';
-import { reconcileHostScheduleTriggers } from './host-schedule-migrate.js';
 import { beatSafe } from '../kit/heartbeat/index.js';
 import { defaultConditionProbes, type ConditionProbes } from './trigger-conditions.js';
 import { liveOutcomeProbes } from './outcome-alarms.js';
@@ -26,14 +24,13 @@ import { enterMailDoor } from '../kit/mail-door/index.js';
 import { clockTooFast } from './trigger-lateness.js';
 import { loadTriggerHealthPolicy } from './trigger-memo.js';
 import { triggerCadenceMs, changeTrigger, listDueRetryWait, listFires, listOutcomes, listTriggers, openTriggerRegistry, promoteTrigger, readTriggerDecl, registerTrigger, retireTrigger, reviveTrigger, retryWindow, rollbackTrigger, detectorOwnerRefusal,
-  memoCaps, shippedTriggerFiles, refillable, tickTriggers, triggerDeclSha, triggerRegistryPolicyPath, triggerSourceIdentity, type TriggerLauncher, type TriggerRow, type TriggerTickDeps } from './trigger-registry.js';
+  conditionAnswers, memoCaps, shippedTriggerFiles, refillable, tickTriggers, triggerDeclSha, triggerRegistryPolicyPath, triggerSourceIdentity, type TriggerLauncher, type TriggerRow, type TriggerTickDeps } from './trigger-registry.js';
 import { classifyReserve, loadRunTimeoutPolicy, pinnedGraphPath, triggerGroupSummary, pinRoot, stopActiveGraphNode, stopLaunch } from './trigger-launch.js';
 import { lastTriggerTickBeat, loadTriggerPulsePolicy, tickIsStale } from './trigger-pulse.js';
 import { triggerTickSchedule } from './schedule-due.js';
 import { memoSkipCounts } from './trigger-ledger-read.js';
 import { incident } from './trigger-accountability.js';
 import { appendTriggerEvent, triggerEventLedgerPath } from './trigger-events.js';
-import { verifiedGreenMain } from './rail-landing.js';
 import { installPrefixOf } from '../version/stale-install.js';
 import { debug } from '../debug/log.js';
 import { acquireLockAsync } from '../storage/file-lock.js';
@@ -44,8 +41,8 @@ import { spawnSync } from 'node:child_process';
 import type { Database } from 'bun:sqlite';
 import { psProcessStartMs, START_TOLERANCE_MS } from '../process/ps-start.js';
 import { acquireTickLock, pruneTriggerLedger, registryJournalMode, tickGuardPolicy, type TickLockProcess, type TickLockResult } from './trigger-tick-guard.js';
+import { readTriggerHeaderYaml } from './trigger-declaration.js';
 import { tickLoadPolicy } from './tick-load.js';
-import { offerTick, serveTicks } from './resident-tick.js';
 import { spawnTick, tickProbe, stopTick } from './tick-process.js';
 import { readIsolation, recordChild, rowIsolatePolicy } from './trigger-row-isolate.js';
 import { dropRetry } from './trigger-retry-aside.js';
@@ -83,6 +80,7 @@ export function prepareInstallNowEvent(root: string, topic: string, fields: Inst
   const isCeo = actor === 'CEO' && verified && (source === 'chat' || source === 'telegram');
   if (topic === 'rail.now' && !isCeo) throw new Error('rail.now refused: install-now message is not a verified CEO chat or Telegram message');
   if (!isCeo) return { topic, fields };
+  const { verifiedGreenMain } = require('./rail-landing.js') as typeof import('./rail-landing.js');
   const expectedSha = verifiedGreenMain(root);
   if (!expectedSha) return null;
   return {
@@ -107,7 +105,7 @@ function handle(action: () => Promise<void> | void): Promise<void> {
  *  refused like an owner-less detector. Null = it may register (or the liaison map does not load — fail-open, the header still parsed). */
 export function opsHeaderRefusal(path: string, file: string): string | null {
   const kit = require('../kit/ops-work/index.js') as typeof import('../kit/ops-work/index.js');
-  const { parse } = require('yaml') as typeof import('yaml');
+  const { readGraphFile } = require('../graph-v2/graph-document.js') as typeof import('../graph-v2/graph-document.js');
   const doc = readGraphFile(path) as Record<string, unknown>;
   if (!doc || doc.ops === undefined) return null;
   const actors = kit.liaisonActorKinds();
@@ -141,9 +139,7 @@ export function ownerAgentsDir(root: string, file: string): string {
   return existsSync(beside) ? beside : join(root, 'graphs', 'loop-agents');
 }
 
-export function seatStateRoot(): string {
-  return process.env.ELANOUS_SEAT_STATE ?? join(homedir(), 'elanous-hq', 'seat-state');
-}
+export { seatStateRoot };
 
 function quote(value: string): string {
   if (/[\r\n%\0]/.test(value)) throw new Error('invalid cron command path');
@@ -160,6 +156,8 @@ export function triggerTickCommand(root: string, stateRoot: string, bun = proces
 }
 
 export interface TriggerCliDeps {
+  railInstallLag?: TriggerTickDeps['railInstallLag'];
+  runLiveness?: TriggerTickDeps['runLiveness'];
   feedTransport?: import('./feed-watch.providers.js').FeedTransport;
   root?: string;
   stateRoot?: string;
@@ -251,6 +249,7 @@ export function liveLauncher(root: string, stateRoot: string, groupDeps?: import
       // The resident runner is the installed build's own, so a run that goes to the previous build never uses it.
       const from = runs && !(pinned && launch.graphPath.startsWith(`${pinned}/`)) ? runs : pinned;
       try {
+        const { offerTick } = require('./resident-tick.js') as typeof import('./resident-tick.js');
         const warm = from && from === pinned && offerTick(pinned, stateRoot, launch);
         if (warm) return warm;
       } catch (error) { console.warn('resident tick handoff unavailable', error); }
@@ -314,7 +313,7 @@ export function triggerRegistrationAnomalies(root: string, rows: readonly Pick<T
   catch (error) { return [{ file: 'graphs/triggers', error: error instanceof Error ? error.message : String(error) }]; }
   return files.flatMap<{ file: string; graphId?: string; error?: string }>(file => {
     try {
-      const decl = readTriggerDecl(file, root);
+      const decl = readTriggerDecl(file, root, readTriggerHeaderYaml(resolve(root, file)));
       const unowned = detectorOwnerRefusal(decl, ownerAgentsDir(root, file));
       if (unowned) return [{ file, graphId: decl.graphId, error: unowned }];
       if (!registered.has(decl.graphId)) return [{ file, graphId: decl.graphId }];
@@ -342,6 +341,8 @@ export function tickDeps(deps: TriggerCliDeps, root: string, stateRoot: string):
     council: load.council,
     ...(deps.isolate === null ? {} : { isolate: deps.isolate ?? liveRowIsolate(root, stateRoot) }),
     now: deps.now ?? (() => new Date()),
+    ...(deps.railInstallLag ? { railInstallLag: deps.railInstallLag } : {}),
+    ...(deps.runLiveness ? { runLiveness: deps.runLiveness } : {}),
     vars: { seatState: seatStateRoot(), stateRoot },
     probes: deps.probes ?? defaultConditionProbes(),
     cutoverAfterOverride: () => {
@@ -427,7 +428,7 @@ export function organHqHere(): boolean {
  * the same tab · 대표 11-26 11:1x). Per-loop «↻ <id>» tabs it opened before and stale list tabs are closed. Children carry this universe's
  * stamp (spawnElanousSync), so a test universe never reaches the production els server. Idempotent.
  */
-export async function reconcileLoopTabs(root: string, stateRoot: string, opts: { dryRun?: boolean; els?: LoopTabsEls; policyPath?: string; /** OP-ELAN-VIEW-FU: the organ-view pack (null = no organ views · sims) */ organViewPolicyPath?: string | null; /** OP-ORGAN-TAB-HQ-ONLY: is this host the active HQ (default = the world ledger · organHqHere) */ budget?: StepBudget; hqHere?: boolean } = {}): Promise<LoopTabsResult> {
+export async function reconcileLoopTabs(root: string, stateRoot: string, opts: { dryRun?: boolean; els?: LoopTabsEls; policyPath?: string; /** OP-ELAN-VIEW-FU: the organ-view pack (null = no organ views · sims) */ organViewPolicyPath?: string | null; /** OP-ORGAN-TAB-HQ-ONLY: is this host the active HQ (default = the world ledger · organHqHere) */ /** LIST-TABS-REST-UNSEEN: did a key ever reach this program's terminal? */ terminalUsed?: (pid: number) => boolean; budget?: StepBudget; hqHere?: boolean } = {}): Promise<LoopTabsResult> {
   const { spawnElanousSync } = await import('../instance/spawn-elanous.js');
   const { loadOrgMap } = await import('../org/org-map.js');
   const { loadLoopTabsPolicy, loopTabsPolicyPath, loopTabsTarget, loopsBySeat, loopsListTitle, planLoopTabs, triggersListTitle } = await import('../els/loop-agents.js');
@@ -445,9 +446,9 @@ export async function reconcileLoopTabs(root: string, stateRoot: string, opts: {
   const listed = els(['ls']);
   let panes: { tab: string; title: string; workspace: string; address?: string; state?: string }[] = [];
   let workspaces: { id?: string; name?: string }[] = [];
-  let rawPanes: { tab?: string; title?: string; workspace?: string; address?: string; command?: string[]; state?: string; reach?: string }[] = [];
+  let rawPanes: { tab?: string; title?: string; workspace?: string; address?: string; command?: string[]; state?: string; reach?: string; cwd?: string; pid?: number; viewerCount?: number; personKeyAt?: number }[] = [];
   try {
-    const view = JSON.parse(listed.stdout) as { panes?: { tab?: string; title?: string; workspace?: string; address?: string; command?: string[]; state?: string; reach?: string }[]; workspaces?: { id?: string; name?: string }[] };
+    const view = JSON.parse(listed.stdout) as { panes?: typeof rawPanes; workspaces?: { id?: string; name?: string }[] };
     rawPanes = view.panes ?? [];
     panes = rawPanes.filter((one) => one.tab && one.title && one.workspace).map((one) => ({ tab: one.tab!, title: one.title!, workspace: one.workspace!, ...(one.address ? { address: one.address } : {}), ...(one.state ? { state: one.state } : {}) }));
     workspaces = view.workspaces ?? [];
@@ -549,7 +550,12 @@ export async function reconcileLoopTabs(root: string, stateRoot: string, opts: {
   // The declared space must exist before anything closes — a missing space throws (named) and no tab changes.
   // CEO 12-01 «트리거와 루프는 구분»: «↻ loops (N)» counts the loop agents (agent.yaml) · «⏱ triggers (M)» the live triggers.
   const triggers = [...bySeat.values()].reduce((n, rows) => n + rows.length, 0);
-  const plan = planLoopTabs({ loops: readAgents(root).length, triggers }, panes, loopTabsTarget(policy.space, workspaces));
+  const { terminalUsed, untouchedOldLists } = await import('./list-tab.js');
+  const oldLists = (rows: typeof rawPanes) => untouchedOldLists(rows, root, opts.terminalUsed ?? terminalUsed);
+  let renew = oldLists(rawPanes);
+  // Asked again just before one is closed: somebody may have come since the listing at the top of this pass.
+  if (renew.size && !opts.dryRun) { try { renew = oldLists((JSON.parse(els(['ls']).stdout) as { panes?: typeof rawPanes }).panes ?? []); } catch { renew = new Set(); } }
+  const plan = planLoopTabs({ loops: readAgents(root).length, triggers }, panes, loopTabsTarget(policy.space, workspaces), renew);
   const done: string[] = [];
   if (!opts.dryRun) {
     let closed = true;
@@ -711,6 +717,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
           let graphId: string | undefined;
           let declaredSha: string | null = null;
           try {
+            const { readDefinitionYaml } = require('../definitions/yaml.js') as typeof import('../definitions/yaml.js');
             const source = readDefinitionYaml(path);
             ({ graphId, declaredSha } = triggerSourceIdentity(source));
             const decl = readTriggerDecl(file, root, source);
@@ -746,6 +753,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
           }
         });
         if (installPass) {
+          const { reconcileHostScheduleTriggers } = require('./host-schedule-migrate.js') as typeof import('./host-schedule-migrate.js');
           const reconciled = reconcileHostScheduleTriggers(db, [...known.values()], { root, ...(deps.now ? { now: deps.now() } : {}) });
           for (const u of reconciled.updated) {
             known.set(u.graphId, u.row);
@@ -809,7 +817,8 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
         const now = deps.now?.() ?? new Date();
         const since = new Date(now.getTime() - 3_600_000).toISOString();
         const byGraph = memoSkipCounts(db, since);
-        const rows = listTriggers(db).map(row => ({ ...row, memo: memoCaps(row, now).caps, skippedPerHour: byGraph.get(row.graphId) ?? 0 }));
+        const answers = conditionAnswers(db);
+        const rows = listTriggers(db).map(row => ({ ...row, ...(answers.has(row.graphId) ? { answer: answers.get(row.graphId) } : {}), memo: memoCaps(row, now).caps, skippedPerHour: byGraph.get(row.graphId) ?? 0 }));
         if (opts.json) { await output(rows, true); return; }
         console.log('graph\tstage\ttrigger\towner\tshadow ok\tlast window\tlast status\tlegacy\tlane\tmemo policy max skip (ms)\tmemo effective max skip (ms)\tskipped/h');
         for (const r of rows) console.log([r.graphId, r.stage, r.cron ?? `condition (cooldown ${r.condition?.cooldownMin}m)`, r.owner, `${r.shadowSuccesses}/${r.cutoverAfter}`, r.lastWindow ?? '—', r.lastStatus ?? '—', r.legacy ? `${r.legacy.kind}:${'id' in r.legacy ? r.legacy.id : r.legacy.path}` : '—', r.lane ?? 'think', r.memo.policyMaxSkipMs ?? '—', r.memo.effectiveMaxSkipMs, r.skippedPerHour].join('\t'));
@@ -1011,12 +1020,12 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
         child.on('error', back);
       });
     }
-    await draw();
-    for (;;) {
-      await new Promise((done) => setTimeout(done, 2_000));
-      if (child) continue;
-      if (stamp() !== last || Math.floor(Date.now() / 60_000) !== minute) await draw();
-    }
+    const { screenVisibility } = await import('../loop-agent/v3/loop-view-cli.js');
+    const { drawWhileSeen } = await import('./list-tab.js');
+    const visibility = screenVisibility();
+    await drawWhileSeen({ ...(visibility ? { visibility } : {}),
+      draw: async () => { if (!child) await draw(); },
+      changed: () => !child && (stamp() !== last || Math.floor(Date.now() / 60_000) !== minute) });
   });
   trigger.command('loops <space>').description('Read-only list of the loop agents (agent.yaml) — the «↻ loops (N)» els tab: scroll · page · / search · e exceptions · Enter opens the agent\'s view')
     .option('--once', 'Print one screen and exit').option('--height <rows>', 'Screen height (default: the terminal)').option('--state-root <dir>')
@@ -1193,6 +1202,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
       const { root, stateRoot } = roots(opts);
       const db = openTriggerRegistry(stateRoot, root);
       try {
+        const { serveTicks } = await import('./resident-tick.js');
         await serveTicks(db, stateRoot, runId, (id, result, count) => {
           appendLoopLog(TRIGGER_TICK_LOOP_ID, `${JSON.stringify({ at: new Date().toISOString(), runLaunch: id, pid: process.pid, count, ...result })}\n`, stateRoot);
           if (result.status !== 'done') process.exitCode = 1;
@@ -1212,7 +1222,7 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
         const v = kv.slice(i + 1);
         const key = kv.slice(0, i);
         // Preserve text, including whitespace and all-digit commit hashes, until rail validation.
-        fields[key] = topic === 'rail.now' && ['why', 'actor', 'caller', 'hosts', 'expected_sha', 'urgent_sha'].includes(key) ? v
+        fields[key] = topic === 'rail.now' && ['why', 'actor', 'caller', 'hosts', 'expected_sha', 'urgent_sha', 'recovery_key'].includes(key) ? v
           : v === 'true' ? true : v === 'false' ? false : v !== '' && Number.isFinite(Number(v)) ? Number(v) : v;
       }
       const prepared = prepareInstallNowEvent(root, topic, fields);
@@ -1221,15 +1231,50 @@ export function registerTriggerCommands(loop: Command, deps: TriggerCliDeps = {}
         return;
       }
       const ledger = triggerEventLedgerPath(stateRoot);
-      const row = appendTriggerEvent(ledger, prepared.topic, prepared.fields, now);
       const db = openTriggerRegistry(stateRoot, root);
       try {
         const { triggersForEvent, expandTemplate } = await import('./trigger-registry.js');
         const expand = (text: string) => expandTemplate(text, { stateRoot, seatState: seatStateRoot() }, now.toISOString());
+        const waitingCaller = topic === 'rail.now' && (fields.caller === 'release-graph-exec' || fields.caller === 'hand-response-node');
+        if (waitingCaller && !triggersForEvent(listTriggers(db).filter(trigger => trigger.stage === 'live'), ledger, { ...prepared.fields, topic: prepared.topic }, expand).includes('rail'))
+          throw new Error('rail request not registered or not live');
+        const row = appendTriggerEvent(ledger, prepared.topic, prepared.fields, now);
         const ids = triggersForEvent(listTriggers(db), ledger, row, expand);
         const events = [];
         for (const id of ids) events.push(...await tickTriggers(db, tickDeps(deps, root, stateRoot), { only: id }));
         appendLoopLog(TRIGGER_TICK_LOOP_ID, `${JSON.stringify({ at: now.toISOString(), emit: row, ticked: ids, events })}\n`, stateRoot);
+        if (topic === 'rail.now' && (fields.caller === 'release-graph-exec' || fields.caller === 'hand-response-node')) {
+          if (!ids.includes('rail')) throw new Error('rail request not registered');
+          const { readLaunch } = await import('./trigger-launch.js');
+          // Rail has 15- and 30-minute retry backoffs, and an install can itself take 30 minutes.
+          // Leave room for cooldown and all three attempts before reporting a still-pending request.
+          const deadline = Date.now() + 4 * 60 * 60_000;
+          const names = ['why', 'actor', 'hosts', 'expected_sha', 'urgent_sha', 'recovery_key'];
+          for (;;) {
+            // The predicate records the selected event's timestamp in reason. Match its forwarded
+            // fields too: another request in the same millisecond must not answer this caller.
+            const candidates = db.query<{ run_id: string | null; status: string; error: string | null; event_input: string }, [string]>(
+              "SELECT run_id, status, error, event_input FROM graph_trigger_fires WHERE graph_id = 'rail' AND cause = 'predicate' AND instr(reason, ?) > 0 ORDER BY updated_at DESC"
+            ).all(` at ${row.at}`);
+            const fire = candidates.find(candidate => {
+              const input = JSON.parse(candidate.event_input ?? '{}') as Record<string, unknown>;
+              return names.every(name => input[name] === row[name]);
+            });
+            if (fire?.run_id) {
+              const launch = readLaunch(db, fire.run_id);
+              if (launch?.status === 'done') break;
+              if (!launch && deps.runGraph && fire.status === 'dispatched') break;
+            }
+            if (fire && ['exception', 'stale-skipped', 'expired'].includes(fire.status))
+              throw new Error(`rail request failed: ${fire.error ?? fire.status}`);
+            if (Date.now() >= deadline) throw new Error('rail request timed out; the event may still be pending');
+            // Avoid busy-polling while cooldown, retries, or the current install can make progress.
+            await new Promise(resolve => setTimeout(resolve, 1000));
+            // The immediate tick may have been held by cooldown, load or a concurrent run.
+            // Re-enter the registry door; its claims prevent duplicate dispatch.
+            await tickTriggers(db, tickDeps(deps, root, stateRoot), { only: 'rail' });
+          }
+        }
         await output({ event: row, ticked: ids, events }, !!opts.json);
       } finally { db.close(); }
     }));

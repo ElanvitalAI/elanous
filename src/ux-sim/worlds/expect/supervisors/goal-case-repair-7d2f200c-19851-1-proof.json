@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-7D2F200C-19851-1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The desktop office member scene exercises C1-C4 against the shipped CLI and passes with green expectation."
+    }
+  }
+}

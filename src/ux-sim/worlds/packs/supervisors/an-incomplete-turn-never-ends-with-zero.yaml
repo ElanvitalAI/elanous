@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: AN-INCOMPLETE-TURN-NEVER-ENDS-WITH-ZERO
+    module: src/ux-sim/sim-world/supervisors/an-incomplete-turn-never-ends-with-zero.ts
+  - id: GOAL-LAND-REPAIR-64702-PROOF
+    module: src/ux-sim/sim-world/supervisors/an-incomplete-turn-never-ends-with-zero.ts

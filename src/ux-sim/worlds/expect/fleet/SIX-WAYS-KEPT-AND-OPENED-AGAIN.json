@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-KEPT-AND-OPENED-AGAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-29 SIX-WAYS-KEPT-AND-OPENED-AGAIN",
+      "reason": "The chat saves, reopens and repeats runs and retains interrupted words."
+    }
+  }
+}

@@ -79,6 +79,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.equal(secureRun.r.ledger[0]?.cls, 'keep');
     assert.equal(secureRun.r.protectedClose(number, 'unverified').ok, false);
     ctx.recorder.event('sensitive-green', { stateChanges, row: secureRun.r.ledger[0] });
+    const moneyRoot = join(root, 'money-sensitive'), moneyHome = join(moneyRoot, 'land-graph');
+    mkdirSync(moneyHome, { recursive: true });
+    const moneyReceipt = join(pregateLaneDir('PREGATE-GREEN', moneyRoot), `${number}-${head.slice(0, 12)}-sim`);
+    mkdirSync(moneyReceipt, { recursive: true });
+    writeFileSync(join(moneyReceipt, 'receipt.json'), JSON.stringify({ pr: number, head, status: green, steps: [] }));
+    writeFileSync(join(moneyReceipt, 'SUMMARY.json'), JSON.stringify({ head, status: green }));
+    const moneyPr = [{ ...prs[0]!, draft: true, title: 'money change', files: ['src/payments/change.ts'] }];
+    let moneyChanges = 0;
+    await triageRunOnce({ stateRoot: moneyRoot, listPrs: async () => moneyPr,
+      headTimes: () => new Map([[head, now.getTime()]]) }, policy, now,
+      { enabled: true, force: true, started: Date.now() }, () => ({
+        ready: () => { moneyChanges++; return { ok: true }; }, close: () => { moneyChanges++; return { ok: true }; },
+        alive: () => false, incidents: () => ({ opened: [], open: 0 }) }),
+      { board: [], queue: join(moneyHome, 'queue'), facts: new Map(), decide: async () => assert.fail('unexpected decision'),
+        jobPorts: { door: () => assert.fail('unexpected job') } }, { seatRoot: moneyRoot, cellOf: () => null });
+    assert.equal(moneyChanges, 0, `money-sensitive PR mutations: expected 0, observed ${moneyChanges}`);
     return { ok: true };
   },
 }];

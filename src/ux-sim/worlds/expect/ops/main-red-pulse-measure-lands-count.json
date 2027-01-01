@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/MAIN-RED-PULSE-MEASURE-LANDS-COUNT": {
+      "expect": "green",
+      "greenSince": "MAIN-RED-PULSE-MEASURE-LANDS-COUNT",
+      "reason": "A spent-budget live throughput row uses the selected scratch repository: two landings, zero landings, and a separate 24-landing repository."
+    }
+  }
+}

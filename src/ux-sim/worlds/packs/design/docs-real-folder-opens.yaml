@@ -1,0 +1,5 @@
+schema: 1
+world: design
+scenarios:
+  - id: DOCS-REAL-FOLDER-OPENS
+    module: src/ux-sim/sim-world/design/DOCS-REAL-FOLDER-OPENS.ts

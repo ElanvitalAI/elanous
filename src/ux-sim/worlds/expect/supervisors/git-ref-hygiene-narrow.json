@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GIT-REF-HYGIENE-NARROW": {
+      "expect": "green",
+      "reason": "An old name goes only after five days and only when its commit is held elsewhere; the way back is written first, and if it cannot be written nothing goes.",
+      "greenSince": "GIT-REF-HYGIENE-NARROW"
+    }
+  }
+}

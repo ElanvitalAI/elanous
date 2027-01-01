@@ -5,10 +5,10 @@ import { evaluateDecisionNode } from '../../graph-runner/decision-node.js';
 import { isSimKitRunTarget } from '../../cli/simkit-cli.js';
 import { touchedSimScenes } from './touched.js';
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { setOpsRootsForTesting } from '../../instance/test-write-guard.js';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { saveSiteFixture } from '../site-fixtures/site-fixture.js';
@@ -19,7 +19,7 @@ import { resolveSimKitPackRef } from './pack-ref.js';
 import { loadSimKitPolicy, parseSimKitPolicy, SIMKIT_POLICY_FILE } from './policy.js';
 import { buildSimKitReceipt, type SimKitReceipt, type SimKitRunRow } from './receipt.js';
 import { parseSeeds, simKitDefaultParent } from './run.js';
-import { planSimKitScene, writeSimKitScene } from './scaffold.js';
+import { planSimKitScene, sceneFileInAnySpelling, writeSimKitScene } from './scaffold.js';
 
 
 const dirs: string[] = [];
@@ -243,6 +243,27 @@ describe('eln sim new scaffold', () => {
     expect(() => writeSimKitScene('demo-world/MY-SCENE', { packRoot, repoRoot, redReason: 'x' })).toThrow('refusing to overwrite');
     expect(() => planSimKitScene('Demo/X', { packRoot, repoRoot, redReason: 'x' })).toThrow('kebab-case');
     expect(() => planSimKitScene('demo/lower', { packRoot, repoRoot, redReason: 'x' })).toThrow('UPPER-KEBAB');
+  });
+});
+
+describe('eln sim new sees a scene in any spelling', () => {
+  test('a scene that stands in upper case is not given a lower-case twin, and the refusal names the file to edit', () => {
+    const repoRoot = tmp('repo-twin'); const packRoot = join(repoRoot, 'src/ux-sim/worlds');
+    const byHand = join(repoRoot, 'src/ux-sim/sim-world/demo-world/MY-SCENE.ts');
+    mkdirSync(dirname(byHand), { recursive: true });
+    writeFileSync(byHand, '// written by hand, in upper case\n');
+    expect(sceneFileInAnySpelling(join(repoRoot, 'src/ux-sim/sim-world/demo-world/my-scene.ts'))).toBe(byHand);
+    expect(sceneFileInAnySpelling(join(repoRoot, 'src/ux-sim/sim-world/demo-world/other-scene.ts'))).toBeNull();
+    expect(sceneFileInAnySpelling(join(repoRoot, 'src/ux-sim/sim-world/no-such-world/my-scene.ts'))).toBeNull();
+    let said = '';
+    try { writeSimKitScene('demo-world/MY-SCENE', { packRoot, repoRoot, redReason: 'x' }); } catch (error) { said = String((error as Error).message); }
+    expect(said).toContain('refusing to overwrite src/ux-sim/sim-world/demo-world/MY-SCENE.ts');
+    expect(said).toContain('Edit these files');
+    expect(said).toContain('differs only in upper and lower case');
+    // nothing was written: no twin of the scene, and no pack or expect row beside it
+    expect(readdirSync(dirname(byHand))).toEqual(['MY-SCENE.ts']);
+    expect(existsSync(join(packRoot, 'packs/demo-world'))).toBe(false);
+    expect(existsSync(join(packRoot, 'expect/demo-world'))).toBe(false);
   });
 });
 

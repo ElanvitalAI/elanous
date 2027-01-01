@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINMAC-BOTH-HANDS-AT-ONCE-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Independent Windows and Mac parts overlap and both return a completed result row; the parent scenario stays green."
+    }
+  }
+}

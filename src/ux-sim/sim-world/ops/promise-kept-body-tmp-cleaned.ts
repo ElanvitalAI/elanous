@@ -37,7 +37,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         utimesSync(dir, old, old);
       };
       age(runs); age(other);
-      const policy = { ...loadTestFolderPolicy(), roots: [] };
+      const policy = { ...loadTestFolderPolicy(), roots: [], work_roots: [], sim_roots: [] };
       const deps = (time: number, inUse: () => string) => ({ now: () => time, uid: process.getuid!(), inUse, freeBytes: () => 0 });
       const blind = runTestFolders({ apply: true, policy, stateRoot: root }, deps(now, () => { throw Error('unreadable'); }));
       assert.equal(blind.removed, 0);

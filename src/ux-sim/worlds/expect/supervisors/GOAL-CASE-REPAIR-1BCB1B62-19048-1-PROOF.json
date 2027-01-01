@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-1BCB1B62-19048-1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31 CASE-REPAIR-1BCB1B62-19048-1",
+      "reason": "supervisors/LIVE-EYES-MEMBER-CREDITS is registered by exact ID and passes the real member credit boundary while preserving the recovery proof."
+    }
+  }
+}

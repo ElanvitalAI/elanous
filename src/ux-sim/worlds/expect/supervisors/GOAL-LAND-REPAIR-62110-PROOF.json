@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62110-PROOF": {
+      "expect": "green",
+      "reason": "Spot preparation refuses unread notes and unanswered brains through the real preparation path.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

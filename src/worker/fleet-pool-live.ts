@@ -18,6 +18,8 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { debug } from '../debug/log.js';
+import { effectiveInstanceRoot } from '../instance/resolve.js';
+import { canaryProbeHeld } from './canary-probe-hold.js';
 import { liveResearchL0Runner, researchL0Envelope } from './fleet-research-l0.js';
 import { resourceFacts } from '../kit/resource-facts/facts.js';
 import { probeCliBodies, runCliBody, type CliProbeFact } from './fleet-pool-cli-body.js';
@@ -123,6 +125,7 @@ export function createLiveWorld(opts: {
   readonly hosts: readonly string[];
   readonly universe: string;
   readonly policy: FleetPoolPolicy;
+  readonly stateRoot?: string;
   readonly joinFile?: string;
   readonly goingAwayDir: string;
   readonly local?: { readonly host: string; readonly ramTotalMb: number; readonly ramFreeMb: number; readonly cpus: number; readonly load1?: number } | null;
@@ -182,7 +185,8 @@ export function createLiveWorld(opts: {
       }
       return out.map((b) => {
         const key = shortHost(b.host);
-        const hold = opts.newWorkHold ? opts.newWorkHold(b.host) : holds.get(key);
+        const hold = canaryProbeHeld(opts.stateRoot ?? effectiveInstanceRoot(), b.host) ? 'canary probe hold'
+          : opts.newWorkHold ? opts.newWorkHold(b.host) : holds.get(key);
         return {
           ...b,
           ...(away.has(key) ? { goingAway: true } : {}),
@@ -217,10 +221,10 @@ export function createLiveWorld(opts: {
 export function liveAccountGate(policy: FleetPoolPolicy): (payer: string) => AccountGate {
   return (payer) => {
     let factor = 1;
+    const mix = require('../kit/resource-facts/llm-mix.js') as typeof import('../kit/resource-facts/llm-mix.js');
     try {
-      const { livePacing } = require('../kit/resource-facts/llm-mix.js') as typeof import('../kit/resource-facts/llm-mix.js');
-      factor = livePacing()?.factors[payer] ?? 1;   // the payer's pace factor (at_cap 0 · hot · warm · even · cold)
-    } catch { /* no usage snapshot = factor 1 (never a silent block) */ }
+      factor = mix.livePacing()?.factors[payer] ?? 1;   // the payer's pace factor (at_cap 0 · hot · warm · even · cold)
+    } catch (e) { if (e instanceof mix.MixLoadError) throw e; /* no usage snapshot = factor 1 */ }
     return { concurrency: policy.accountConcurrency[payer] ?? null, factor };
   };
 }

@@ -82,7 +82,7 @@ interface FakeCtxState {
   // B-1.b
   forkCalls: number;
   toggleCalls: { state: unknown }[];
-  toggleResult: { posture: 'control' | 'default' };
+  toggleResult: { posture: 'control' | 'general' };
   inputCoreSetModeCalls: unknown[];
   resolveModeCalls: unknown[];
   chatModeStateValue: unknown;
@@ -204,7 +204,7 @@ function makeFakeCtx(): { ctx: DashboardSlashContext; state: FakeCtxState } {
       return 100_000;
     },
   };
-  const ctx: DashboardSlashContext = {
+  const ctx: Partial<DashboardSlashContext> = {
     chatLines: [],
     attachmentRowMap: { clear: () => { state.attachmentClears++; } },
     pushDebugLine: (line) => { state.debugLines.push(line); },
@@ -238,7 +238,7 @@ function makeFakeCtx(): { ctx: DashboardSlashContext; state: FakeCtxState } {
       getLatest: (target) => {
         state.blockStoreLog.push({ op: 'getLatest', target });
         const id = state.blockStoreLatest.get(target);
-        return id ? { id } : null;
+        return id ? { id } : undefined;
       },
       pin: (target, id) => {
         state.blockStoreLog.push({ op: 'pin', target, id });
@@ -290,6 +290,7 @@ function makeFakeCtx(): { ctx: DashboardSlashContext; state: FakeCtxState } {
       stopLines: () => ['[bcdp:stop]'],
     },
     widgetHost: {
+      get: () => null,
       available: () => [
         { source: 'builtin' as const, def: { type: 'demo', description: 'a demo widget' } },
       ],
@@ -302,7 +303,7 @@ function makeFakeCtx(): { ctx: DashboardSlashContext; state: FakeCtxState } {
           if (arg === 'src') return { kind: 'source', source: 'src-tag' };
           if (arg === 'follow') return { kind: 'binding', binding: 'follow-tag' };
           if (arg === 'status') return { kind: 'status' };
-          return { kind: 'usage' };
+          return { kind: 'invalid' };
         },
         statusLine: (s: unknown, b: unknown) => `[preview:status:${String(s)}:${String(b)}]`,
         usageLine: () => '[preview:usage]',
@@ -443,7 +444,8 @@ function makeFakeCtx(): { ctx: DashboardSlashContext; state: FakeCtxState } {
       getProvider: () => state.compactProvider,
     },
   };
-  return { ctx, state };
+  // Only the doors exercised by this registry suite have fixtures.
+  return { ctx: ctx as DashboardSlashContext, state };
 }
 
 describe('SlashCommandRegistry — generic registry', () => {

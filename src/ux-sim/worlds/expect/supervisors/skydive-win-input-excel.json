@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SKYDIVE-WIN-INPUT-EXCEL": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The real hand entry and supervised input run against a synthetic workbook and helper. Real Excel persistence is not exercised."
+    }
+  }
+}

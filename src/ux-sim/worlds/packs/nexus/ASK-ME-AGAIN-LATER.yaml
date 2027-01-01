@@ -1,0 +1,6 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: ASK-ME-AGAIN-LATER
+    module: src/ux-sim/sim-world/nexus/ASK-ME-AGAIN-LATER.ts
+proof_seeds: [1, 2, 3]

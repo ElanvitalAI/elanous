@@ -91,8 +91,8 @@ async function openFreezeAndApply(editBeforeApply?: string) {
   await act(async () => { buttonByText(r.root, 'YAML')!.props.onClick(); });
   const textarea = () => r.root.findByType('textarea');
   expect(textarea().props.value).toBe(STORED);
-  await act(async () => { r.root.findByProps({ 'aria-label': '런 ID' }).props.onChange({ target: { value: 'r1' } }); });
-  await act(async () => { r.root.findAllByType('form').find((f) => f.findAllByProps({ 'aria-label': '런 ID' }).length > 0)!.props.onSubmit({ preventDefault() {} }); });
+  await act(async () => { r.root.findByProps({ 'aria-label': 'Run ID' }).props.onChange({ target: { value: 'r1' } }); });
+  await act(async () => { r.root.findAllByType('form').find((f) => f.findAllByProps({ 'aria-label': 'Run ID' }).length > 0)!.props.onSubmit({ preventDefault() {} }); });
   await flush();
   await act(async () => { buttonByText(r.root, '굳히기')!.props.onClick(); });
   await flush();
@@ -112,7 +112,7 @@ test('an edit typed while the post-freeze reopen is in flight stays on screen; t
   await act(async () => { d.releaseReopen(); });
   await flush();
   expect(textarea().props.value).toBe(edited);
-  expect(r.root.findAllByProps({ role: 'alert' }).map(text).join(' ')).toContain('그사이 편집한 초안은 그대로 두었습니다');
+  expect(r.root.findAllByProps({ role: 'alert' }).map(text).join(' ')).toContain('The saved graph has a new version. Your draft is kept');
   act(() => r.unmount());
   queryClient.clear();
 });
@@ -122,7 +122,7 @@ test('with no edit meanwhile the panel moves to the frozen version', async () =>
   await act(async () => { d.releaseReopen(); });
   await flush();
   expect(textarea().props.value).toBe(FROZEN);
-  expect(r.root.findAllByProps({ role: 'alert' }).map(text).join(' ')).not.toContain('그사이 편집한 초안');
+  expect(r.root.findAllByProps({ role: 'alert' }).map(text).join(' ')).not.toContain('Your draft is kept');
   act(() => r.unmount());
   queryClient.clear();
 });
@@ -134,7 +134,7 @@ test('an unsaved edit made before [적용] stays on screen with the keep-draft n
   await flush();
   expect(d.reads()).toBe(1);
   expect(textarea().props.value).toBe(edited);
-  expect(r.root.findAllByProps({ role: 'alert' }).map(text).join(' ')).toContain('적용하지 않은 초안은 그대로 두었습니다');
+  expect(r.root.findAllByProps({ role: 'alert' }).map(text).join(' ')).toMatch(/The saved graph is now version .* Your draft is kept/);
   act(() => r.unmount());
   queryClient.clear();
 });

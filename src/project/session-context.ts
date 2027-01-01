@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { debug } from '../debug/log.js';
 import { getProject } from './project-store.js';
 import { getProjectKnowledge } from './project-knowledge.js';
-import { getProjectContextReceptor, type InstructionFile } from './project-context.js';
+import { getProjectContextReceptor, type InstructionFile, type StateNoteResult, type WorkStepStatus } from './project-context.js';
 import { loadSession, updateSessionMeta } from '../session/index.js';
 
 export interface SessionProjectContext {
@@ -90,9 +90,13 @@ export function resolveSessionProjectContext(sessionId: string | undefined, requ
   // CONTEXT-INDEX.md …) through the project-context receptor. The TUI's universal preamble already carries AGENTS.md, so
   // `panelInstructions` (that path's block) holds the panel text ⊕ every OTHER instruction file.
   const files = instructionFilesFor(projectId, folder);
+  const panelBody = panelInstructions?.replace(/^Project instructions \(set in the Elanous Project panel\):\n/u, '').trim() ?? '';
+  const visibleFiles = panelBody
+    ? files.filter((f) => !((f.file === 'AGENTS.md' || f.file === 'CLAUDE.md') && f.text.trim() === panelBody))
+    : files;
   const block = (f: InstructionFile): string => `Project instructions (${f.path}):\n${f.text}`;
-  const others = files.filter((f) => f.file !== 'AGENTS.md').map(block);
-  const instructions = [...files.map(block), panelInstructions].filter(Boolean).join('\n\n');
+  const others = visibleFiles.filter((f) => f.file !== 'AGENTS.md').map(block);
+  const instructions = [...visibleFiles.map(block), panelInstructions].filter(Boolean).join('\n\n');
   const preambleExtra = [panelInstructions, ...others].filter(Boolean).join('\n\n');
   return {
     cwd: folder,
@@ -152,4 +156,40 @@ export function resolveSessionProjectKnowledge(sessionId: string | undefined, us
  */
 export function promptResearchEntry(o: { webChatMember: boolean; projectBound: boolean }): 'on-request' | undefined {
   return o.webChatMember || o.projectBound ? 'on-request' : undefined;
+}
+
+/**
+ * CHAT-STATE-IN-FOLDER — update the project folder's state note at the end of a chat work step so a new chat with
+ * another brain can continue from it. Fail-soft: never breaks a turn when no project is bound or writing fails.
+ */
+export function recordSessionStepState(opts: {
+  sessionId: string | undefined;
+  projectId?: string;
+  stepId?: string;
+  brain?: string;
+  status: WorkStepStatus;
+  goal?: string;
+  summary: string;
+  next?: string;
+  files?: readonly string[];
+}): StateNoteResult {
+  try {
+    const projectId = sessionProjectId(opts.sessionId, opts.projectId);
+    if (!projectId) return { ok: false, reason: 'no-project' };
+    return getProjectContextReceptor().recordStepState(projectId, {
+      ...(opts.stepId ? { stepId: opts.stepId } : {}),
+      by: 'chat',
+      ref: opts.sessionId ?? 'chat',
+      ...(opts.brain ? { brain: opts.brain } : {}),
+      status: opts.status,
+      ...(opts.goal ? { goal: opts.goal } : {}),
+      summary: opts.summary,
+      ...(opts.next ? { next: opts.next } : {}),
+      ...(opts.files ? { files: opts.files } : {}),
+    });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    debug.log('project.context', 'session-state-failed', { reason }, { level: 'warn' });
+    return { ok: false, reason };
+  }
 }

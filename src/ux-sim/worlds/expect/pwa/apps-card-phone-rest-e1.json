@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/APPS-CARD-PHONE-REST-E1": {
+      "expect": "green",
+      "reason": "A slow card preview remains labelled until its frame is ready.",
+      "greenSince": "2026-12-30",
+      "productFiles": ["apps/pwa/src/components/chat/blocks/ChatPageCard.tsx", "apps/pwa/src/components/goal/MadeFileView.tsx"]
+    }
+  }
+}

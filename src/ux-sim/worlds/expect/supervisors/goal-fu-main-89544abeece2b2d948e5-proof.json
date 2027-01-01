@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-89544ABEECE2B2D948E5-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-89544ABEECE2B2D948E5",
+      "reason": "Receipt audit rejects an unattributed host failure and retries on Pod; image repair forwards the base image probe."
+    }
+  }
+}

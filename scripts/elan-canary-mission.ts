@@ -9,6 +9,7 @@ if (import.meta.main) {
     if (process.argv.length > 2) throw new Error('Usage: elan-canary-mission.ts [--status]');
     const row = await runDailyCanary({ stateRoot: effectiveInstanceRoot() });
     console.log(JSON.stringify(row));
+    if (row.hintFreeCompletionRate !== 1) console.error(`Canary ${row.status}: ${row.reason}`);
     process.exitCode = row.hintFreeCompletionRate === 1 ? 0 : 1;
   }
 }

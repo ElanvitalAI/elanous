@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-AB7C09C5168F722EBFA3-7178-PROOF": {
+      "expect": "green",
+      "reason": "The recorded composite is classified as capacity, and the real desk tick handles the recorded busy and draining conditions without opening a failure.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

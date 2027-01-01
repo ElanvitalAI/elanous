@@ -1,7 +1,7 @@
 // DESKTOP-ELAN-STAGE-EFFECTS (대표 12-06 17:4x «효과까지 다 만들었던 것으로 기억 — 이것을 정식화하면 된다») — sim scene over the REAL
 // stage policy (graphs/policies/elan-stage.yaml, parsed by src/work-canvas/elan-stage-policy.ts) and the REAL stage reducer
-// (src/work-canvas/elan-stage.ts — the same file the page runs), replaying the KD demo organ run (test/fixtures/organ-events/
-// kd-real4.jsonl · 170 organ-event@1 lines of the 12-03 run). ELAN-STAGE-UX §8 정식화.
+// (src/work-canvas/elan-stage.ts — the same file the page runs), replaying the demo demo organ run (test/fixtures/organ-events/
+// demo-real4.jsonl · 170 organ-event@1 lines of the 12-03 run). ELAN-STAGE-UX §8 정식화.
 // Done-when 1 (honest): every effect the stage draws names the seq of a real line, and that line's type is one the visual
 //            grammar (§4 table) allows for the effect's kind — no effect without a line.
 // Done-when 2 (each effect on its event): bloom on organ.formed · crown · 5 joins · assign chips = tasks · ask/reply on the

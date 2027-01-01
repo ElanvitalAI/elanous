@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "project/SETTINGS-REPAIRED-AT-THE-START": {
+      "expect": "green",
+      "greenSince": "SETTINGS-REPAIRED-AT-THE-START",
+      "reason": "Unreadable settings are put right from the kept text at the start of the service; the stop of the bots answers as it was set, and with nothing to repair from no file is touched."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/RELEASE-DRY-RUN-REACHES-THE-FEEDS": {
+      "expect": "green",
+      "greenSince": "0.5.2",
+      "reason": "Evening dry run covers app builds, Windows signing + packed service start, install parts, both rehearsal-only feeds, and one isolated mid-release resume."
+    }
+  }
+}

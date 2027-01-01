@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-51757-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-51757-PROOF",
+      "reason": "The rebuilt goal replan graph and the land tick's same-head receipt decision are exercised with fixtures."
+    }
+  }
+}

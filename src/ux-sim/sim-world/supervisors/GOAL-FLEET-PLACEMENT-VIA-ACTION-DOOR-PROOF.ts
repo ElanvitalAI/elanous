@@ -5,6 +5,8 @@ import { resetResourceFactsCache } from '../../../kit/resource-facts/facts.js';
 import { healMeasurements } from '../../../kit/host-readiness/capability.js';
 import { gatePlacement } from '../../../kit/gate-desk/placement.js';
 import { recordSlotCapacityPolicy, recordWorldEvents } from '../../../resource-ledger/resource-ledger.js';
+import { elanGoalContract } from '../../../kit/fleet-conductor/external-goal.js';
+import { contractDocumentBlock } from '../../../kit/goal-contract/index.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -19,7 +21,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     try {
       const at = new Date().toISOString();
       const seed = (host: string, meta: Record<string, unknown>) => {
-        const readiness = { verdict: 'ready' as const, at, failed: [], passed: ['base', 'work_tree', 'eln_version', 'git_identity', 'codex', 'codex_mirror', 'brain_login', 'gh', 'gh_auth', 'mission_launch', 'impl_role', 'worker_identity', 'root_disk', 'root_scratch', 'repo_fresh', 'relay_status', 'pty_spawn'] };
+        const readiness = { verdict: 'ready' as const, at, hqGeneration: 1, failed: [], passed: ['base', 'work_tree', 'eln_version', 'git_identity', 'codex', 'codex_mirror', 'brain_login', 'gh', 'gh_auth', 'mission_launch', 'impl_role', 'worker_identity', 'root_disk', 'root_scratch', 'repo_fresh', 'relay_status', 'pty_spawn'] };
         return recordWorldEvents([{
           event: 'world-actor', at, by: 'loop:heal/readiness', actor: { id: 'host:' + host, kind: 'host', host,
             mode: 'owner', registered: true, owner: 'RES', meta: { roles: ['hand'], health: 'healthy', registryHealth: 'ready',
@@ -35,15 +37,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         mkdirSync(dir, { recursive: true });
         const goals = Object.fromEntries(Array.from({ length: count }, (_, i) => {
           const id = runId + '-' + i;
+          const contract = elanGoalContract(id, id, { edge: 'Placement respects host capacity', event: 'Placement launches the goal' });
           return [id, { id, title: id, version: 'sim', kind: 'implement', world: 'ops', priority: 'P0', route: 'goal',
-            done: '', why: '', status: 'verified', attempts: 0, at, triedHosts: [], goal: id }];
+            done: '', why: '', status: 'verified', attempts: 0, at, triedHosts: [], contract,
+            goal: `${id}\n\n${contractDocumentBlock(contract)}` }];
         }));
         if (count) writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches: {}, pregates: {} }));
         const paths = { implement: 'mission' };
         writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: runId, paths: { local: paths, spot: paths }, limited: {} }));
         const before = launches.length;
         const out = await runConductorNode('place', { dir, now: live.now, runId,
-          policy: { ...policy, yield: { ...policy.yield, explorationShare: 0 } },
+          policy: { ...policy, yield: { ...policy.yield, capsuleShare: 0 } },
           ports: { ...ports, openPrs: () => [], launch: () => { throw new Error('Unexpected capsule'); }, prView: () => null,
             accountPin: () => ({ account: null, why: 'sim' }), missionAvailable: () => ({ door: 'native', why: 'sim' }),
             launchMission: (host: string) => ({ ok: true, id: 'mission-' + launches.push(host) }),

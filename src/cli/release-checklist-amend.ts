@@ -6,6 +6,7 @@
 // One module = one parse, one guard and one report line for both (no drift).
 import { readFileSync } from 'node:fs';
 import { CliUserError } from './cli-user-error.js';
+import { dropUnprovenRed, redBeforeNote } from '../kit/goal-contract/red-before.js';
 import { CONTRACT_REV_FIELD, listChecklist, requireChecklistContract, type Checklist, type ChecklistStatus, type setItem } from '../release-loop/checklist.js';
 
 type AmendPatch = Pick<Parameters<typeof setItem>[2], 'contract' | 'doneProof' | 'reason' | 'origin'>;
@@ -50,7 +51,11 @@ export function prepareChecklistAmend(version: string, ids: string[], opts: Chec
     throw new CliUserError('계약 개정은 사유가 필요하다 — 등록된 계약을 바꾼다', `release checklist set ${ids.join(' ')} --contract <file> --reason "<왜 바꾸나>"`);
   if ((opts.proofUniverse !== undefined || opts.proofCommand !== undefined) && (!opts.proofUniverse?.trim() || !opts.proofCommand?.trim()))
     throw new CliUserError('Provide both --proof-universe and --proof-command.', '--proof-universe test --proof-command "bun test src/example.test.ts"');
-  const contract = checklistContractOpt(opts);
+  const given = checklistContractOpt(opts);
+  // A row that asks for a red before the change needs the red that happened; the half sentence is left out, the write goes on.
+  const { contract: kept, cuts } = given.contract && ids.length === 1 ? dropUnprovenRed(ids[0]!, given.contract, rows) : { contract: given.contract, cuts: [] };
+  if (cuts.length) console.error(`ℹ ${redBeforeNote(ids[0]!, cuts)}`);
+  const contract = kept ? { contract: kept } : given;
   // The cell's own edge and event change through one door only, which asks for a checker of another company (AMEND-ROWS-ONE-DOOR).
   const rejected = new Map<string, CliUserError>();
   if (contract.contract) for (const id of ids) {

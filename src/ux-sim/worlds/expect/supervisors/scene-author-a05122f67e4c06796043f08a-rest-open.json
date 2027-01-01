@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-AUTHOR-A05122F67E4C06796043F08A-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real L2a capsule refuses security changes before ship and publication; ordinary changes retain both paths."
+    }
+  }
+}

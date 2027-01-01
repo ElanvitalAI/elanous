@@ -436,10 +436,11 @@ export class AgentRegistry {
     }
     this.tasks.clear();
     this.spawnOpts.clear();
-    this.taskResumeListeners.clear();
     this.toolCallListeners.clear();
     this.taskProgressListeners.clear();
-    this.taskDoneListeners.clear();
+    // Preserve taskDoneListeners and taskResumeListeners across clear():
+    // task-notification.ts wires globalTaskNotificationQueue at module load,
+    // so wiping them breaks task-completion notifications in combined test runs.
     for (const listener of this.clearListeners) {
       try { listener(); } catch { /* observer isolation */ }
     }

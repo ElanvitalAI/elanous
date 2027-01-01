@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAUNCH-CHECK-ROW-IS-RENEWED": {
+      "expect": "green",
+      "greenSince": "2026-12-31 LAUNCH-CHECK-ROW-IS-RENEWED",
+      "reason": "Late batch results renew checks; exited launch groups retry once after the wait, while live groups stay held."
+    }
+  }
+}

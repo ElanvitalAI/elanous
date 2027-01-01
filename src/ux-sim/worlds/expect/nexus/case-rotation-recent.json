@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/CASE-ROTATION-RECENT": {
+      "expect": "green",
+      "reason": "Recent cases remain visible across file ledger rotations.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

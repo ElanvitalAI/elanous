@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: A-PATROL-CELL-IS-TAKEN-BY-THE-DOOR, module: src/ux-sim/sim-world/supervisors/A-PATROL-CELL-IS-TAKEN-BY-THE-DOOR.ts }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REAL-ROAD-HOST-READINESS-GATE": {
+      "expect": "green",
+      "greenSince": "2026-12-26 REAL-ROAD-HOST-READINESS-GATE",
+      "reason": "A real GUARDIAN sweep executes the real Node and native terminal module in a sandbox, refuses an unavailable verdict write without admitting an old ready row, rechecks a returning host, and rotates nine slow hosts across externally cut sweeps. Missing native prerequisites are unmeasurable, not green."
+    }
+  }
+}

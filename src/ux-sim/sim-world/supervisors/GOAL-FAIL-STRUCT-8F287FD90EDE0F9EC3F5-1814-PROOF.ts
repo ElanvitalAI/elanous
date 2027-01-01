@@ -4,6 +4,7 @@ import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { failures } from '../../../kit/failure-inbox/index.js';
 import { capabilityView } from '../../../kit/host-readiness/capability.js';
+import { loadReadinessContract } from '../../../kit/host-readiness/contract.js';
 import { loadReadinessPolicy, withDiskLine, type ReadinessRow } from '../../../kit/host-readiness/index.js';
 import { liveWriteRows, sweepReadiness, type SweepDeps } from '../../../kit/host-readiness/live.js';
 import { repairs } from '../../../kit/host-readiness/normalize.js';
@@ -99,6 +100,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
             epoch: String(time / 1000),
             gate_runtime: gateRuntime ? 'ok' : 'missing',
             gate_mirror: 'ok',
+            gate_mirror_main: 'a'.repeat(40),
+            gate_mirror_main_epoch: String(time / 1000),
+            gate_mirror_now: String(time / 1000),
             pty_spawn: 'ok',
             unheld: 'ok',
             tailnet_name: 'ok',
@@ -115,6 +119,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const baseDeps: SweepDeps = {
           hosts: [spotGate],
           policy,
+          role: { hqVersion: null, maxPatchLag: 0, mirrorMaxMainAgeS: loadReadinessContract().mirrorMaxMainAgeS },
           done: null,
           now,
           inboxRoot: root,
@@ -127,7 +132,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           time += 300_000;
           const report = await sweepReadiness(baseDeps);
           const gaps = report.results[0]?.capabilityGaps?.after ?? [];
-          assert.deepEqual(gaps.find(g => g.bundle === 'B-PREGATE')?.missing, ['data_disk']);
+          assert.deepEqual(gaps.find(g => g.bundle === 'B-PREGATE')?.missing, ['base', 'data_disk']);
+          assert.deepEqual(report.results[0]?.failed, ['disk']);
         }
         const openBefore = failures(root).filter(r => r.line === LINE);
         assert.equal(openBefore.length, 1);

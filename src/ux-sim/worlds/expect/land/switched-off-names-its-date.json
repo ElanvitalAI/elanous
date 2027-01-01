@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/SWITCHED-OFF-NAMES-ITS-DATE": {
+      "expect": "green",
+      "reason": "Expired exceptions warn without blocking landing.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

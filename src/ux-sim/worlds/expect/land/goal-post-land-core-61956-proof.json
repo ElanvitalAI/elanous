@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-61956-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The isolated CLI restart reaches health at the restored bind address; the real pwa start entrance also forwards a recorded LAN host and verifies health at that host while explicit loopback remains unchanged."
+    }
+  }
+}

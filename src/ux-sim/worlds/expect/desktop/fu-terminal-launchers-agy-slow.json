@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/FU-TERMINAL-LAUNCHERS-AGY-SLOW": {
+      "expect": "green",
+      "reason": "A remembered Antigravity terminal says it is being checked, or that the check failed with one way to ask again; not installed counts as an answer; the other terminals do not wait.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

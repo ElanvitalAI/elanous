@@ -43,6 +43,8 @@ export interface GraphCapabilityProviderDeclaration {
   readonly tier: 'free' | 'byok' | 'paid';
   /** This provider spends a person's money: the runner says these words and waits for a yes before each order. */
   readonly askBeforeOrder?: string;
+  /** Provider explicitly cannot quote this order before it is submitted. */
+  readonly orderPrice?: 'unknown';
   /** Optional until a provider has a measured latency sample. */
   readonly latency?: number;
   /** Alternative credential variables; any one enables a provider. */
@@ -136,6 +138,7 @@ export function registerGraphCapabilityProviderDeclaration(
   provider: GraphCapabilityProviderDeclaration,
 ): GraphCapabilityRegistry {
   if (!/^[a-z][a-z0-9-]*$/.test(provider.id)) throw new Error(`invalid graph capability provider id: ${provider.id}`);
+  if (provider.orderPrice !== undefined && (provider.orderPrice !== 'unknown' || !provider.askBeforeOrder)) throw new Error(`invalid provider order price: ${provider.id}`);
   if (provider.latency !== undefined && (!Number.isFinite(provider.latency) || provider.latency < 0))
     throw new Error(`invalid provider latency: ${provider.id}`);
   if (registry.providers.some((item) => item.id === provider.id)) throw new Error(`duplicate graph capability provider: ${provider.id}`);
@@ -574,9 +577,12 @@ async function awaitDispatchBoundary<T>(work: Promise<T>, deadlineAtMs?: number,
 }
 
 /** The words a person reads before this contract is ordered; undefined = no provider of it spends money. */
-export function askBeforeOrder(contractId: string | undefined, registry: unknown): string | undefined {
+export function orderApproval(contractId: string | undefined, registry: unknown): Pick<GraphCapabilityProviderDeclaration, 'askBeforeOrder' | 'orderPrice'> | undefined {
   if (contractId === undefined || !registry || typeof registry !== 'object' || !('providers' in registry)) return undefined;
-  return (registry as GraphCapabilityRegistry).providers.find(provider => provider.askBeforeOrder && provider.provides.some(id => id === contractId))?.askBeforeOrder;
+  return (registry as GraphCapabilityRegistry).providers.find(provider => provider.askBeforeOrder && provider.provides.some(id => id === contractId));
+}
+export function askBeforeOrder(contractId: string | undefined, registry: unknown): string | undefined {
+  return orderApproval(contractId, registry)?.askBeforeOrder;
 }
 
 /** Match by contract, then tier and declared latency; absent matches fail closed. */

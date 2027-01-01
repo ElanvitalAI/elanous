@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-E19D875607": {
+      "expect": "green",
+      "reason": "The document exposes both the debate reason and its detail.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

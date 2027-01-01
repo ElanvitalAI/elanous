@@ -15,8 +15,10 @@ import { RunGraphView } from '@/components/workflows/RunGraphView';
 import { GraphCanvasEditor, type GraphCanvasContext } from './GraphCanvasEditor';
 import { grantCanvasGraphAccess, shareableCanvasGraphId, type GraphAccessClient } from './graph-canvas-save';
 import { GraphRunControl } from './GraphRunControl';
+import type { GraphRun } from '@/lib/graph-run-api';
 import { WeavePlayControl } from './WeavePlayControl';
 import { WeavePlayPanel } from './WeavePlayPanel';
+import { WeaveQualityBoard } from './WeaveQualityBoard';
 import { emptySession, type WeavePlaySession } from './weave-play-model';
 import type { NodeRunStatus } from '@/components/workflows/run-status-helpers';
 import { GraphWizardChat, GraphWizardEntry } from './GraphWizardChat';
@@ -29,24 +31,34 @@ import { workflowText } from '../../../../../src/ui/workflow-brand';
 import { useDesktopShell } from '@/lib/desktop-menu-tree';
 import { useUnsavedEdit } from '@/lib/unsaved-edit';
 import { useOperator } from '@/lib/use-operator';
+import { useKorean, useWords } from '@/lib/screen-words';
+import { nodeKindName } from './node-kind-words';
+
+/** Every node of the palette has the same box, whatever its name. */
+const CHIP = 'flex h-8 w-28 items-center justify-center rounded-lg border border-border bg-card px-2 text-xs';
 
 function PaletteContents({ groups, onAdd }: { groups: GraphEditorNodeGroup[]; onAdd?: (entry: GraphKindEntry) => void }) {
+  const t = useWords();
+  const face = (entry: GraphKindEntry) => {
+    const name = nodeKindName(entry.kind, t);
+    return <span className="truncate">{name}{entry.plugin && name === entry.kind && <> <small>{entry.plugin}</small></>}</span>;
+  };
   return <>
-    <strong>노드 팔레트</strong>
+    <strong>{t('Node palette')}</strong>
     <div className="flex flex-wrap gap-4">
       {groups.map((group) => (
-        <section key={group.graph} aria-label={group.label} className="min-w-0 flex-1">
-          <h2 className="font-semibold">{group.label}</h2>
+        <section key={group.graph} aria-label={t(group.label)} className="min-w-0 flex-1">
+          <h2 className="mb-1 font-semibold">{t(group.label)}</h2>
           <div className="flex flex-wrap items-center gap-2">
             {group.kinds.map((entry) => (
               onAdd ? <button key={`${entry.graph}:${entry.kind}`} type="button" title={entry.description} data-graph={entry.graph}
-                aria-label={`${group.label} ${entry.kind} 추가`} onClick={() => onAdd(entry)}
-                className="rounded border border-border px-2 py-0.5">{entry.kind} {entry.plugin && <small>{entry.plugin}</small>}</button>
+                aria-label={t('Add {group}: {kind}', { group: t(group.label), kind: nodeKindName(entry.kind, t) })} onClick={() => onAdd(entry)}
+                className={`${CHIP} hover:bg-muted`}>{face(entry)}</button>
                 : <span key={`${entry.graph}:${entry.kind}`} title={entry.description} data-graph={entry.graph}
-                  className="rounded border border-border px-2 py-0.5">{entry.kind} {entry.plugin && <small>{entry.plugin}</small>}</span>
+                  className={CHIP}>{face(entry)}</span>
             ))}
           </div>
-          {group.fallback && <p role="status" className="mt-1 text-warning">어휘 목록을 불러오지 못해 코어 팔레트를 표시합니다.</p>}
+          {group.fallback && <p role="status" className="mt-1 text-warning">{t('The list of node kinds could not be read. The basic ones are shown.')}</p>}
         </section>
       ))}
     </div>
@@ -54,13 +66,14 @@ function PaletteContents({ groups, onAdd }: { groups: GraphEditorNodeGroup[]; on
 }
 
 export function GraphEditorPalette({ groups, onAdd }: { groups: GraphEditorNodeGroup[]; onAdd?: (entry: GraphKindEntry) => void }) {
+  const t = useWords();
   const count = groups.reduce((total, group) => total + group.kinds.length, 0);
   return <>
-    <details className="border-b border-border px-3 py-2 text-xs min-[640px]:hidden" aria-label="노드 팔레트">
-      <summary className="cursor-pointer">노드 더하기 ({count})</summary>
+    <details className="border-b border-border px-3 py-2 text-xs min-[640px]:hidden" aria-label={t('Node palette')}>
+      <summary className="cursor-pointer">{t('Add a node ({count})', { count })}</summary>
       <div className="mt-2"><PaletteContents groups={groups} onAdd={onAdd} /></div>
     </details>
-    <div className="hidden border-b border-border px-3 py-2 text-xs min-[640px]:block" aria-label="노드 팔레트">
+    <div className="hidden max-h-64 shrink-0 overflow-y-auto border-b border-border px-3 py-2 text-xs min-[640px]:block" aria-label={t('Node palette')}>
       <PaletteContents groups={groups} onAdd={onAdd} />
     </div>
   </>;
@@ -70,7 +83,7 @@ type SharedNode = { id: string; graph: GraphEditorMode; kind: string; x: number;
 
 /** The run-graph library canvas: a new empty graph, or a «mine» graph opened for editing.
  *  `wizardPrompt` — GRAPH-WIZARD: the line typed on the «말로 만들기» entry, sent as the chat's first turn. */
-type CanvasSession = { key: number; graph?: CanvasGraph; saved: boolean; wizardPrompt?: string };
+type CanvasSession = { key: number; graph?: CanvasGraph; saved: boolean; wizardPrompt?: string; film?: boolean };
 
 /** A client without the wizard (a stub) answers like an older daemon. */
 function wizardClientOf(client: NexusClient): WizardClient {
@@ -86,10 +99,11 @@ type SharedEdge = { from: string; to: string };
 
 function NodeCard({ data }: NodeProps) {
   const node = data as SharedNode;
-  return <div className="rounded border border-border bg-background px-3 py-2 text-xs" data-graph={node.graph}>
+  const t = useWords();
+  return <div className="w-44 rounded-lg border border-border bg-background px-3 py-2 text-xs" data-graph={node.graph}>
     <Handle type="target" position={Position.Left} />
-    <span>{node.graph === 'workflow' ? '작업 노드' : '실행 단계 노드'} · {node.kind}</span>
-    <div className="font-mono">{node.id}</div>
+    <span>{node.graph === 'workflow' ? t('Work nodes') : t('Run step nodes')} · <span title={node.kind}>{nodeKindName(node.kind, t)}</span></span>
+    <div className="truncate font-mono" title={node.id}>{node.id}</div>
     <Handle type="source" position={Position.Right} />
   </div>;
 }
@@ -124,6 +138,7 @@ function wireGraph(graph: GraphEditorMode, name: string, nodes: SharedNode[], ed
 }
 
 function SharedGraphCanvas({ groups, client }: { groups: GraphEditorNodeGroup[]; client: NexusClient }) {
+  const t = useWords();
   const [nodes, setNodes] = useState<SharedNode[]>([]);
   const [edges, setEdges] = useState<SharedEdge[]>([]);
   const [names, setNames] = useState<Record<GraphEditorMode, string>>({ workflow: '', harness: '' });
@@ -146,9 +161,9 @@ function SharedGraphCanvas({ groups, client }: { groups: GraphEditorNodeGroup[];
   }
   async function check(graph: GraphEditorMode, save: boolean) {
     const name = names[graph].trim();
-    if (!name || !nodes.some((node) => node.graph === graph)) { setMessages((current) => ({ ...current, [graph]: '그래프 이름과 노드가 필요합니다.' })); return; }
+    if (!name || !nodes.some((node) => node.graph === graph)) { setMessages((current) => ({ ...current, [graph]: t('A graph needs a name and at least one node.') })); return; }
     if (graph === 'workflow' && nodes.some((node) => node.graph === graph && node.kind === 'subworkflow' && !node.workflow?.trim())) {
-      setMessages((current) => ({ ...current, [graph]: 'subworkflow 참조 워크플로를 입력하세요.' }));
+      setMessages((current) => ({ ...current, [graph]: t('Say which workflow each inner workflow stands for.') }));
       return;
     }
     const yaml = wireGraph(graph, name, nodes, edges);
@@ -172,7 +187,7 @@ function SharedGraphCanvas({ groups, client }: { groups: GraphEditorNodeGroup[];
         setSaved((current) => ({ ...current, [graph]: name }));
         setSavedAs((current) => ({ ...current, [graph]: drawing(graph) }));
       }
-      setMessages((current) => ({ ...current, [graph]: save ? '저장했습니다.' : '검증 통과' }));
+      setMessages((current) => ({ ...current, [graph]: save ? t('It is saved.') : t('No problem was found.') }));
     } catch (error) {
       setMessages((current) => ({ ...current, [graph]: error instanceof Error ? error.message : String(error) }));
     } finally {
@@ -184,23 +199,23 @@ function SharedGraphCanvas({ groups, client }: { groups: GraphEditorNodeGroup[];
   return <div className="flex min-h-0 flex-1 flex-col">
     <GraphEditorPalette groups={groups} onAdd={add} />
     {nodes.filter((node) => node.graph === 'workflow' && node.kind === 'subworkflow').map((node) => (
-      <label key={node.id} className="px-3 py-1 text-xs">{node.id} 참조 워크플로
-        <input aria-label={`${node.id} 참조 워크플로`} value={node.workflow ?? ''}
+      <label key={node.id} className="px-3 py-1 text-xs">{t('{id} stands for workflow', { id: node.id })}
+        <input aria-label={t('{id} stands for workflow', { id: node.id })} value={node.workflow ?? ''}
           onChange={(event) => setNodes((current) => current.map((item) => item.id === node.id ? { ...item, workflow: event.target.value } : item))}
           className="ml-2 rounded border border-border bg-background px-2 py-1" />
       </label>
     ))}
     <div className="flex flex-wrap gap-4 border-b border-border px-3 py-2 text-xs">
-      {groups.map((group) => <section key={group.graph} aria-label={`${group.label} 검증과 저장`}>
-        <label>{group.label} 이름 <input aria-label={`${group.label} 이름`} value={names[group.graph]}
+      {groups.map((group) => <section key={group.graph} aria-label={t('{group}: check and save', { group: t(group.label) })} className="flex flex-wrap items-center gap-2">
+        <label>{t('{group} name', { group: t(group.label) })} <input aria-label={t('{group} name', { group: t(group.label) })} value={names[group.graph]}
           onChange={(event) => setNames((current) => ({ ...current, [group.graph]: event.target.value }))}
           className="rounded border border-border bg-background px-2 py-1" /></label>
-        <button type="button" disabled={busy} onClick={() => { void check(group.graph, false); }}>검증</button>
-        <button type="button" disabled={busy} onClick={() => { void check(group.graph, true); }}>저장</button>
+        <button type="button" disabled={busy} onClick={() => { void check(group.graph, false); }}>{t('Check for problems')}</button>
+        <button type="button" disabled={busy} onClick={() => { void check(group.graph, true); }}>{t('Save')}</button>
         {messages[group.graph] && <span role="status">{messages[group.graph]}</span>}
       </section>)}
     </div>
-    <div className="min-h-[300px] flex-1" aria-label="그래프 캔버스">
+    <div className="min-h-[300px] flex-1" aria-label={t('Graph canvas')}>
       <ReactFlow nodes={flowNodes} edges={flowEdges} nodeTypes={NODE_TYPES} fitView
         onNodesChange={(changes) => {
           const removed = new Set(changes.filter((change) => change.type === 'remove').map((change) => change.id));
@@ -227,6 +242,7 @@ function SharedGraphCanvas({ groups, client }: { groups: GraphEditorNodeGroup[];
 }
 
 export function GraphShareControl({ context, client }: { context: GraphCanvasContext | null; client: GraphAccessClient }) {
+  const t = useWords();
   const [notice, setNotice] = useState<string | null>(null);
   const [recipient, setRecipient] = useState('');
   const [permission, setPermission] = useState<'view' | 'edit'>('view');
@@ -240,39 +256,42 @@ export function GraphShareControl({ context, client }: { context: GraphCanvasCon
     setNotice(null);
     try {
       await grantCanvasGraphAccess(client, graphId, recipient.trim(), grantedPermission);
-      setNotice(`${grantedPermission === 'edit' ? '편집' : '보기'} 권한을 부여하고 서버에서 확인했습니다.`);
+      setNotice(grantedPermission === 'edit' ? t('The right to edit was given, and the server confirms it.') : t('The right to view was given, and the server confirms it.'));
     } catch (error) {
-      setNotice(`권한 설정 실패: ${error instanceof Error ? error.message : String(error)}`);
+      setNotice(t('The right could not be given: {reason}', { reason: error instanceof Error ? error.message : String(error) }));
     } finally {
       setBusy(false);
     }
   }
   return <div className="ml-auto flex flex-wrap items-center gap-2">
-    <label>공유용 그래프 토큰 <input aria-label="공유용 그래프 토큰" autoComplete="off" value={recipient} onChange={(event) => { setRecipient(event.target.value); setNotice(null); }} className="rounded border border-border px-2 py-1" /></label>
+    <label>{t('Token for sharing this graph')} <input aria-label={t('Token for sharing this graph')} autoComplete="off" value={recipient} onChange={(event) => { setRecipient(event.target.value); setNotice(null); }} className="rounded border border-border px-2 py-1" /></label>
     <button type="button" onClick={() => { setRecipient(`eg_${Array.from(crypto.getRandomValues(new Uint8Array(24)), (byte) => byte.toString(16).padStart(2, '0')).join('')}`); setNotice(null); }}
-      className="rounded border border-border px-2 py-1">새 토큰 만들기</button>
-    <span>권한 설정 뒤 이 토큰과 그래프 ID를 상대에게 전달하세요. 상대는 Nexus 연결 토큰으로 이 값을 사용해 해당 그래프 API에 접근합니다. 목록·실행은 공유되지 않습니다.</span>
-    <label>권한 <select aria-label="공유 권한" value={permission} onChange={(event) => { setPermission(event.target.value as 'view' | 'edit'); setNotice(null); }}>
-      <option value="view">보기</option><option value="edit">편집</option>
+      className="rounded border border-border px-2 py-1">{t('Make a new token')}</button>
+    <span>{t('Give the right first, then hand this token and the graph ID to the other person. They use it as the connection token and reach only this graph. Lists and runs are not shared.')}</span>
+    <label>{t('What they may do')} <select aria-label={t('What they may do')} value={permission} onChange={(event) => { setPermission(event.target.value as 'view' | 'edit'); setNotice(null); }}>
+      <option value="view">{t('View')}</option><option value="edit">{t('Edit')}</option>
     </select></label>
-    {permission === 'edit' && <span role="note" className="font-semibold text-red-700 dark:text-red-400">상대가 바꾼 그래프를 실행하면 상대 명령이 이 기계에서 돈다 — 실행 전 승인 필요</span>}
+    {permission === 'edit' && <span role="note" className="font-semibold text-red-700 dark:text-red-400">{t('When you run a graph they changed, their commands run on this computer. Look at it before you run it.')}</span>}
     <button type="button" onClick={() => { void grant(); }} disabled={!graphId || !recipient.trim() || busy}
-      title={graphId ? '그래프 접근 권한을 설정합니다' : '저장 안 된 변경은 공유할 수 없습니다. 먼저 저장하세요'}
-      className="rounded border border-border px-2 py-1 disabled:opacity-50">권한 설정</button>
+      title={graphId ? t('Give this right') : t('Unsaved changes cannot be shared. Save first.')}
+      className="rounded border border-border px-2 py-1 disabled:opacity-50">{t('Give the right')}</button>
     {notice && <span role="status">{notice}</span>}
   </div>;
 }
 
 export function GraphEditor() {
+  const t = useWords();
   const client = useOptionalNexusClient();
   return client ? <ConnectedGraphEditor client={client} /> :
     <div className="flex h-full min-h-0 flex-col">
-      <header className="border-b border-border px-4 py-2"><h1 className="text-sm font-semibold">편집기</h1></header>
-      <p className="p-4 text-sm text-text-tertiary">Daemon 연결이 설정되지 않았습니다. Settings 에서 Base URL 을 입력하세요.</p>
+      <header className="border-b border-border px-4 py-2"><h1 className="text-sm font-semibold">{t('Editor')}</h1></header>
+      <p className="p-4 text-sm text-text-tertiary">{t('This screen is not connected to Elanous yet. Put its address in Settings.')}</p>
     </div>;
 }
 
 function ConnectedGraphEditor({ client }: { client: NexusClient }) {
+  const t = useWords();
+  const locale = useKorean() ? 'ko' : 'en';
   const operator = useOperator();
   const params = useSearchParams();
   const requestedMode = resolveGraphEditorMode(params?.get('mode') ?? null);
@@ -288,6 +307,9 @@ function ConnectedGraphEditor({ client }: { client: NexusClient }) {
   const [canvas, setCanvas] = useState<CanvasSession | null>(null);
   const [shareContext, setShareContext] = useState<GraphCanvasContext | null>(null);
   const [runStatus, setRunStatus] = useState<Record<string, NodeRunStatus> | undefined>(undefined);
+  const [failureSelection, setFailureSelection] = useState<{ node: string } | null>(null);
+  const [graphRun, setGraphRun] = useState<GraphRun | null>(null);
+  const [graphFailure, setGraphFailure] = useState<{ node: string; reason: string } | null>(null);
   const [weavePlay, setWeavePlay] = useState<WeavePlaySession>(() => emptySession(''));
   const onWeavePlay = useCallback((update: (session: WeavePlaySession) => WeavePlaySession) => setWeavePlay(update), []);
   const [selectedPack, setSelectedPack] = useState('');
@@ -309,7 +331,24 @@ function ConnectedGraphEditor({ client }: { client: NexusClient }) {
     setShowLibrary(true);
     openCanvas({ saved: false, wizardPrompt: wizardParam });
   }, [mode, wizardParam, openCanvas]);
-  const onRunStatus = useCallback((status: Record<string, NodeRunStatus> | undefined) => setRunStatus(status), []);
+  // The film window shows its film here (film-route.ts).
+  const filmAsked = useRef(false);
+  useEffect(() => {
+    if (mode !== 'harness' || filmAsked.current || params?.get('film') !== '1') return;
+    filmAsked.current = true;
+    setShowLibrary(true);
+    openCanvas({ saved: false, film: true });
+  }, [mode, params, openCanvas]);
+  const onRunStatus = useCallback((status: Record<string, NodeRunStatus> | undefined) => {
+    setGraphRun(null);
+    setGraphFailure(null);
+    setRunStatus(status);
+  }, []);
+  const onGraphRunStatus = useCallback((status: Record<string, NodeRunStatus> | undefined, run?: GraphRun) => {
+    setGraphRun(run ?? null);
+    if (!run) setGraphFailure(null);
+    setRunStatus(status);
+  }, []);
   const workflowKinds = useQuery({ queryKey: ['graph-kinds', 'workflow'], queryFn: () => client.getGraphKinds('workflow'), retry: false });
   const harnessKinds = useQuery({ queryKey: ['graph-kinds', 'harness'], queryFn: () => client.getGraphKinds('harness'), retry: false });
   // WEAVE-PALETTE-NO-HQ-KITS-1213 — kit:* and other `audience: hq` kinds only with Settings → Advanced.
@@ -326,12 +365,14 @@ function ConnectedGraphEditor({ client }: { client: NexusClient }) {
     wizard.onChange(context);
     setShareContext(context);
   }, [wizard.onChange]);
+  // What the canvas shows counts, also when the film was chosen in the file dialog; until it has opened, what it was opened for.
+  const filmShown = shareContext?.graphId ? shareContext.film === true : canvas?.film === true;
   return <div className="flex h-full min-h-0 flex-col">
     <header className="flex items-center gap-3 border-b border-border px-4 py-2">
-      <h1 className="text-sm font-semibold">편집기</h1>
-      <button type="button" aria-pressed={!showLibrary} onClick={() => { setShowLibrary(false); if (typeof window !== 'undefined') window.history?.replaceState(null, '', '/app/editor/'); }}>통합 캔버스</button>
-      <button type="button" aria-pressed={showLibrary && mode === 'workflow'} onClick={() => openLibrary('workflow')}>{workflowText('workflow.list')}</button>
-      <button type="button" aria-pressed={showLibrary && mode === 'harness'} onClick={() => openLibrary('harness')}>실행 그래프 목록</button>
+      <h1 className="text-sm font-semibold">{t('Editor')}</h1>
+      <button type="button" aria-pressed={!showLibrary} onClick={() => { setShowLibrary(false); if (typeof window !== 'undefined') window.history?.replaceState(null, '', '/app/editor/'); }}>{t('Shared canvas')}</button>
+      <button type="button" aria-pressed={showLibrary && mode === 'workflow'} onClick={() => openLibrary('workflow')}>{workflowText('workflow.list', locale)}</button>
+      <button type="button" aria-pressed={showLibrary && mode === 'harness'} onClick={() => openLibrary('harness')}>{t('Run graphs')}</button>
     </header>
     <div className={showLibrary ? 'hidden' : 'flex min-h-0 flex-1 flex-col'}><CanvasAgentCatalog client={client} /><SharedGraphCanvas groups={groups} client={client} /></div>
     {showLibrary && <div className="flex min-h-0 flex-1 flex-col">
@@ -341,32 +382,42 @@ function ConnectedGraphEditor({ client }: { client: NexusClient }) {
       }} />}
       {mode === 'workflow' ? <WorkflowsPanel palette={palette} weaveDraftId={params?.get('weaveDraft') ?? null} /> : canvas ? <>
         <div className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-1.5 text-xs">
-          <button type="button" onClick={() => { setCanvas(null); setShareContext(null); setRunStatus(undefined); }}>← 그래프 목록</button>
-          <GraphShareControl key={canvas.key} context={shareContext} client={client} />
-          {fallback && <span role="status">어휘 목록을 불러오지 못해 코어 팔레트를 씁니다.</span>}
+          <button type="button" onClick={() => { setCanvas(null); setShareContext(null); setRunStatus(undefined); }}>{t('← Back to the graphs')}</button>
+          {/* A film is a file of this computer: it has no right to give and needs no knowledge pack. */}
+          {!filmShown && <GraphShareControl key={canvas.key} context={shareContext} client={client} />}
+          {fallback && <span role="status">{t('The list of node kinds could not be read. The basic ones are shown.')}</span>}
         </div>
-        <div className="border-b border-border px-3 py-2 text-xs">
-          <label htmlFor="knowledge-pack">지식(RAG) 노드 · 설치된 팩</label>
+        {!filmShown && <div className="border-b border-border px-3 py-2 text-xs">
+          <label htmlFor="knowledge-pack">{t('Knowledge for the nodes · installed packs')}</label>
           <select id="knowledge-pack" value={selectedPack} onChange={(event) => setSelectedPack(event.target.value)}
             className="ml-2 rounded border border-border bg-background px-2 py-1">
-            <option value="">팩 사용 안 함</option>
+            <option value="">{t('No pack')}</option>
             {(packs.data?.packs ?? []).map((pack) => <option key={pack.id} value={pack.id}>{pack.title} ({pack.id})</option>)}
           </select>
-          {packs.isError && <span role="status">설치된 팩을 불러오지 못했습니다.</span>}
-        </div>
+          {packs.isError && <span role="status">{t('The installed packs could not be read.')}</span>}
+        </div>}
         <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
           <div className="flex min-h-0 min-w-0 flex-1 flex-col max-lg:overflow-y-auto">
             <GraphCanvasEditor key={canvas.key} palette={palette} knownKinds={knownKinds} client={client} wizardMode={wizardDriven}
               {...(canvas.graph ? { initialGraph: canvas.graph, initialSaved: canvas.saved } : {})}
+              {...(canvas.film ? { openFilm: true } : {})}
               {...(runStatus ? { nodeStatus: runStatus } : {})}
+              onFailedNodeClick={(node) => {
+                if (graphRun) {
+                  const first = graphRun.nodes.find((entry) => entry.nodeId === node && !entry.ok && entry.error?.trim());
+                  setGraphFailure({ node, reason: first?.error ?? 'No error was recorded.' });
+                } else setFailureSelection({ node });
+              }}
               {...(wizard.replace ? { replace: wizard.replace } : {})}
               {...(wizard.highlight ? { highlight: wizard.highlight } : {})} nodeLabels={wizard.labels}
               {...(wizard.steps ? { wizardSteps: wizard.steps } : {})} onChange={onCanvasChange}
               installedPacks={packs.data?.packs} onKnowledgePackChange={setSelectedPack}
-              renderActions={(context) => operator ? <><GraphRunControl context={context} client={client} onStatus={onRunStatus} />
+              renderActions={(context) => operator ? <><GraphRunControl context={context} client={client} onStatus={onGraphRunStatus} />
                 <WeavePlayControl context={context} client={client} session={weavePlay} onSession={onWeavePlay} onStatus={onRunStatus} /></> : null}
               onSaved={() => { void queries.invalidateQueries({ queryKey: ['run-graphs'] }); }} />
-            {operator && <WeavePlayPanel session={weavePlay} client={client} graph={shareContext?.graph ?? null} onSession={onWeavePlay} onStatus={onRunStatus} />}
+            {operator && graphFailure && <div role="status" data-el="weave.graph-run.failure"><strong>{graphFailure.node}</strong>: {graphFailure.reason}</div>}
+            {operator && (canvas.saved || shareContext?.saved) && shareContext?.graphId && <WeaveQualityBoard client={client} graphId={shareContext.graphId} />}
+            {operator && <WeavePlayPanel session={weavePlay} client={client} graph={shareContext?.graph ?? null} onSession={onWeavePlay} onStatus={onRunStatus} failureSelection={failureSelection} />}
           </div>
           <GraphWizardChat key={canvas.key} client={wizardClientOf(client)} current={wizard.current} laid={wizard.laid} {...(selectedPack ? { packId: selectedPack } : {})}
             onApply={(graph, added, autoLayout, labels, steps) => { setWizardDriven(true); wizard.apply(graph, added, autoLayout, labels, steps); }} onRestore={wizard.restore}

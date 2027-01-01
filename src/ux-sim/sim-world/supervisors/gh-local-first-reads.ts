@@ -39,6 +39,22 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       governGhRun(governed, ['api', '--paginate', 'repos/acme/widget/pulls/49272/files'], () => ({ status: 0, stdout: Buffer.from('[]'), stderr: Buffer.alloc(0) }));
       const rows = readFileSync(ledgerPath(root, now), 'utf8').trim().split('\n').map(line => JSON.parse(line));
       assert.deepEqual([rows[0]?.rt, rows[0]?.b, rows[0]?.caller, rows[0]?.nu], ['pulls/:n/files', 'core2', 'sim-files', 1]);
+      // Exercise admission through the governed production entry, not by writing reservations.
+      // Use a separate ledger so the existing unknown-pagination check remains unchanged.
+      const quotaRoot = join(ctx.universeRoot, 'quota-state');
+      const quotaPolicy = { ...deps.policy, budget: { ...deps.policy.budget, graphqlPerCallerPerHour: { noisy: 2, quiet: 2 } } };
+      const caller = (name: string) => ({ stateRoot: quotaRoot, now: () => now, seat: 'OP', caller: name, policy: quotaPolicy });
+      const query = ['api', 'graphql', '-f', 'query=query { viewer { login } }'];
+      let reached = 0;
+      const network = () => { reached++; return { status: 0, stdout: Buffer.from('{}'), stderr: Buffer.alloc(0) }; };
+      assert.equal(governGhRun(caller('noisy'), query, network).status, 0, 'first caller read should pass');
+      assert.equal(governGhRun(caller('noisy'), query, network).status, 0, 'second caller read should pass');
+      assert.equal(governGhRun(caller('noisy'), query, network).status, 75, 'caller over its quota should be refused');
+      assert.equal(governGhRun(caller('quiet'), query, network).status, 0, 'another caller should still pass');
+      assert.equal(reached, 3, 'refused call must not reach the network');
+      const quotaRows = readFileSync(ledgerPath(quotaRoot, now), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      assert.deepEqual(quotaRows.map(row => [row.caller, row.o]), [['noisy', 'ok'], ['noisy', 'ok'], ['noisy', 'budget'], ['quiet', 'ok']]);
+      ctx.recorder.event('caller-quota', { reached, refused: quotaRows.filter(row => row.o === 'budget').length });
       ctx.recorder.event('local-files', { listCalls: calls.length, apiCalls: 0, unknownPaginatedRequests: rows[0]?.nu });
       return { ok: true };
     } catch (error) { return { ok: false, reason: 'local files', diff: String(error).replaceAll('\n', ' ') }; }

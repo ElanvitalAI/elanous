@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-TAB-FRAME": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The shipped document frame over the real route opens and switches project files, marks open and dirty tabs, and asks before closing unsaved text."
+    }
+  }
+}

@@ -51,10 +51,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         attach: async () => {},
         detach: async ({ tabId }: { tabId: number }) => { detached.push(tabId); },
         sendCommand: async ({ tabId }: { tabId: number }, method: string) => {
-          driven.push(tabId);
           actions.push(method);
+          if (method === 'Accessibility.getFullAXTree') driven.push(tabId);
           if (held) { held.started(); await held.resume; }
-          return { nodes: [{ nodeId: String(tabId), role: { value: 'textbox' }, name: { value: 'Password' }, value: { value: secret } }] };
+          if (method === 'Accessibility.getFullAXTree') {
+            return { nodes: [{ nodeId: String(tabId), role: { value: 'textbox' }, name: { value: 'Password' }, value: { value: secret } }] };
+          }
+          if (method === 'Page.getFrameTree') {
+            return { frameTree: { frame: { id: 'main-frame', url: shared.url }, childFrames: [] } };
+          }
+          return {};
         },
       },
     };

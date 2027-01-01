@@ -1,0 +1,45 @@
+# MEMBERS-WATCH — once an hour: a member server without a fresh disk snapshot, or with little room, is said to the ops bot (graphs/policies/members-watch.yaml).
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: members-watch
+  version: 1.0.0
+  layer: flow
+  purpose: 회원 서버의 스냅샷과 디스크 여유를 한 시간마다 본다
+cap: L3
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, hitl ] } # the same owner as the other host-schedule reflex bodies (hq-backup-chain-*)
+loop:
+  title: "회원 서버 살피기 — 스냅샷 · 디스크"
+  root: OP
+  managed_by: trigger-registry
+  lane: reflex # deterministic · LLM 0 · two reads + at most one notify
+  description: >-
+    가장 새 디스크 스냅샷이 30시간보다 오래됐거나 디스크 여유가 14 GiB 아래면 op-report 한 통, 괜찮으면 말하지 않는다. scripts/members/members-watch.ts check · 회원 자료는 읽지 않는다.
+  owner: OP
+  scope: hq
+  trigger:
+    cron: '25 * * * *'
+    time_zone: Asia/Seoul
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/loops/members-watch/run.stamp'
+  failure:
+    goal_deadline_min: 10
+    max_attempts: 2
+entry: run
+terminal: [ done, failed ]
+nodes:
+  - id: run
+    type: agent
+    recipe: cmd:host-schedule-run
+    max_visits: 1
+    with:
+      command: "[ -r {seatState}/OP/tools/gcp-auto-env.sh ] && . {seatState}/OP/tools/gcp-auto-env.sh; bun {runtimeRoot}/scripts/members/members-watch.ts check --state-dir {stateRoot}/loops/members-watch"
+      timeout_sec: 180
+      stamp: '{stateRoot}/loops/members-watch/run.stamp'
+      log: '{stateRoot}/loops/members-watch/run.log'
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
+edges:
+  - { from: run, on: outcome, map: { ok: done, fail: failed, error: failed } }

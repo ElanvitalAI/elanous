@@ -7,3 +7,5 @@ scenarios:
     module: src/ux-sim/sim-world/supervisors/test-live-llm.ts
   - id: TEST-LIVE-LLM-STALLED-STREAM
     module: src/ux-sim/sim-world/supervisors/test-live-llm.ts
+  - id: TEST-LIVE-LLM-KEEPS-THE-HOST-BAN
+    module: src/ux-sim/sim-world/supervisors/test-live-llm.ts

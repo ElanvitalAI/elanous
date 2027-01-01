@@ -31,7 +31,8 @@ export function liveUnionAccept(pr: number, head: string, options: Pick<UnionOpt
 }
 import type { LiveOrganDeps, LiveUnit } from './live.js';
 import { loadFleetBatchPolicy } from '../../worker/fleet-batch.js';
-import { runUnionImplementation, unionImplPolicy, unionMemberBody, validateUnionUnits, assertUnionPaths, type UnionImplPorts } from './union-impl.js';
+import { unionImplPolicy, unionMemberBody, validateUnionUnits, assertUnionPaths, type UnionImplPorts } from './union-impl.js';
+import { runObservedUnion } from './union-stage.js';
 
 export interface UnionOptions { dryRun?: boolean; units?: readonly LiveUnit[]; hosts?: readonly string[]; avoid?: readonly string[]; paths?: string; body?: string;
   /** Also land the PR. The default is policy impl.land_pr, and the train's share of landings must cover the PR. */ land?: boolean }
@@ -101,7 +102,7 @@ export async function liveUnionImplementation(root: string, cell: string, goal?:
   // Both the live runner and the simulated runner receive the exact same acceptance wiring.
   const bindAccept = (share: () => number, ports: Omit<UnionAcceptancePorts, 'owns'>): UnionImplPorts['accept'] =>
     (pr, head) => liveUnionAccept(pr, head, options, policy, share, ports);
-  if (simulation) return runUnionImplementation(root, cell, goal ?? cell, {
+  if (simulation) return runObservedUnion(root, cell, goal ?? cell, {
     ...simulation.runnerPorts, accept: bindAccept(simulation.share, simulation.ports),
   }, simulation.branch);
   const scratch = mkdtempSync(join(tmpdir(), 'union-impl-'));
@@ -116,7 +117,7 @@ export async function liveUnionImplementation(root: string, cell: string, goal?:
     const start = outside?.start
       ? await outside.start(cwd, git)
       : await liveCaptainCodeStart(async () => ({ refused: 'Union units require remote CODE bodies', permanent: true }), cwd, host, false, unionHostFilter(options));
-    return await runUnionImplementation(root, cell, goal ?? cell, {
+    return await runObservedUnion(root, cell, goal ?? cell, {
       git, start, autopsy: outside?.autopsy ?? (reason => memberAutopsy(root, reason)), hosts: () => plan(options).hosts,
       door: outside?.door ?? { open: captainFleetOpen({ policy: parts!.policy!, store: parts!.store, silenceMin: parts!.silenceMin, now: Date.now }, cell, s => s, host),
         release(_organ, lease) { const c = goalCell(lease); releaseLease(parts!.store, { version: c.version, cell: c.id, seat: cell, nowMs: Date.now() }); } },

@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { currentHashes, readUndoStore, rowTextHash } from './store.js';
+import { currentHashes, readScenesAhead, readUndoStore, rowTextHash } from './store.js';
 
 const temps: string[] = [];
 const originalEnv = { ...process.env };
@@ -78,4 +78,27 @@ test('finds a scene named only through a neighbour row module and rejects zero o
   put('src/ux-sim/worlds/packs/demo/SECOND.yaml', 'scenarios:\n  - id: SECOND\n    module: src/ux-sim/sim-world/demo/second.ts\n');
   git('add', '.'); git('commit', '-qm', 'duplicate export');
   expect(() => currentHashes(root, git('rev-parse', 'HEAD'), 'demo/BY_MOD', ['src/product.ts'])).toThrow('demo/BY_MOD');
+});
+
+test('the files of many scenes are read together, and each scene still gets its own answer', () => {
+  const { root, put, git } = fixture(), names = ['ONE', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX'], trace = join(root, 'starts');
+  put('src/ux-sim/sim-world/demo/deep.ts', 'export const deep = 1;\n');
+  for (const n of names) {
+    put(`src/ux-sim/worlds/packs/demo/${n}.yaml`, `scenarios:\n  - id: ${n}\n    module: src/ux-sim/sim-world/demo/${n}.ts\n`);
+    put(`src/ux-sim/sim-world/demo/${n}.ts`, `import './${n}-part.js';\nimport type { X } from './deep.js';\n`);
+    put(`src/ux-sim/sim-world/demo/${n}-part.ts`, `import './helper.js'; // ${n}\n`);
+  }
+  put('src/ux-sim/worlds/packs/demo/BROKEN.yaml', 'scenarios: [ONE\n  - {');
+  git('add', '.'); git('commit', '-qm', 'six scenes');
+  const commit = git('rev-parse', 'HEAD'), refs = names.map(n => `demo/${n}`), ask = (scene: string) => { try { return JSON.stringify(currentHashes(root, commit, scene, [], { skipTypeImports: true })); } catch (e) { return String(e).split('\n')[0]; } };
+  const starts = (work: () => void): number => { writeFileSync(trace, ''); process.env.GIT_TRACE = trace; try { work(); } finally { delete process.env.GIT_TRACE; } return readFileSync(trace, 'utf8').split('\n').filter(l => l.includes('built-in: git')).length; };
+  let ahead: string[] = [];
+  const count = starts(() => { readScenesAhead(root, commit, [...refs, 'demo/NOT-THERE', 'no scene'], { skipTypeImports: true }); ahead = refs.slice(1).map(ask); });
+  expect(count).toBe(5);   // 출처: the list of the commit, the packs, the modules, their parts, the shared helper
+  // The same questions one at a time, in a copy that was not read ahead.
+  const copy = mkdtempSync(join(tmpdir(), 'undo-copy-')); temps.push(copy); execFileSync('git', ['clone', '-q', root, copy]);
+  expect(ahead).toEqual(refs.slice(1).map(s => JSON.stringify(currentHashes(copy, commit, s, [], { skipTypeImports: true }))));
+  expect(ahead[0]).toContain('TWO-part.ts'); expect(ahead[0]).toContain('helper.ts'); expect(ahead[0]).not.toContain('deep.ts');
+  // Its own name stands in the pack that cannot be read: that scene, and only that one, says so.
+  expect(() => currentHashes(root, commit, 'demo/ONE', [])).toThrow();
 });

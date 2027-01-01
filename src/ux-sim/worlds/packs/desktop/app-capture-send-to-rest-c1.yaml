@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: APP-CAPTURE-SEND-TO-REST-C1
+    module: src/ux-sim/sim-world/desktop/app-capture-send-to-rest-c1.ts

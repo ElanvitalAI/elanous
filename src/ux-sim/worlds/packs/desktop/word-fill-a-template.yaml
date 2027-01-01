@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WORD-FILL-A-TEMPLATE
+    module: src/ux-sim/sim-world/desktop/word-fill-a-template.ts

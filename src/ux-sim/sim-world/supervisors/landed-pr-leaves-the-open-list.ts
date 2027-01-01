@@ -93,6 +93,12 @@ if (args[0] === 'api' && args[1] === 'graphql') {
 if (args[0] === 'pr' && args[1] === 'close') {
   process.exit(0);
 }
+if (args[0] === 'api' && args[1] === '-X' && args[2] === 'POST' && /\\/issues\\/\\d+\\/comments$/.test(args[3] ?? '')) {
+  process.exit(0);
+}
+if (args[0] === 'api' && args[1] === '-X' && args[2] === 'PATCH' && /\\/pulls\\/\\d+$/.test(args[3] ?? '') && args.includes('state=closed')) {
+  process.exit(0);
+}
 console.error('unexpected gh args: ' + args.join(' '));
 process.exit(1);
 `;
@@ -159,7 +165,15 @@ process.exit(1);
         const closeRes = deps.closePr?.(pr102, 'sim-close');
         if (!closeRes?.ok) return simWorldFailure('close-failed', JSON.stringify(closeRes));
         const afterClose = readOpenPrSnapshot(TARGET, snapDeps);
-        const closeReadCalls = readGhCalls().filter(a => !(a[0] === 'pr' && a[1] === 'close'));
+        const isCloseWriteCall = (a: string[]) =>
+          (a[0] === 'pr' && a[1] === 'close')
+          || (a[0] === 'api' && a[1] === '-X' && a[2] === 'POST' && /\/issues\/\d+\/comments$/.test(a[3] ?? ''))
+          || (a[0] === 'api' && a[1] === '-X' && a[2] === 'PATCH' && /\/pulls\/\d+$/.test(a[3] ?? '') && a.includes('state=closed'));
+        const closeWrites = readGhCalls().filter(a => isCloseWriteCall(a));
+        if (!closeWrites.some(a => a[0] === 'api' && a[1] === '-X' && a[2] === 'PATCH' && a[3] === 'repos/acme/widget/pulls/102' && a.includes('state=closed'))) {
+          return simWorldFailure('close-write-missing', JSON.stringify(closeWrites));
+        }
+        const closeReadCalls = readGhCalls().filter(a => !isCloseWriteCall(a));
         if (afterClose.source !== 'cache' || closeReadCalls.length !== 0 || afterClose.prs.map(p => p.number).join(',') !== '103') {
           return simWorldFailure('after-close-read', JSON.stringify({ source: afterClose.source, readCalls: closeReadCalls, prs: afterClose.prs.map(p => p.number) }));
         }

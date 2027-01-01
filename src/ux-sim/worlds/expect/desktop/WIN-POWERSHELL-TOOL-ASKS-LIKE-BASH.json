@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-POWERSHELL-TOOL-ASKS-LIKE-BASH": {
+      "expect": "green",
+      "greenSince": "WIN-POWERSHELL-TOOL-ASKS-LIKE-BASH",
+      "reason": "Looking commands run at once under their full names; deleting, writing over, encoded, nested, called by variable, net, rights and key places each ask once; a yes is worth one run; where no person started the work nothing runs."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-B90427D4A01DD76205B1-PROOF": {
+      "expect": "green",
+      "greenSince": "SCENE-AUTHOR-9789A2A58C549D5C6B6B6860",
+      "reason": "FLEET-GOAL-AUTO-DECOMPOSE seed 1 passes all 13 scenes and fails when the bigNewFilesSplitScene repair is reverted."
+    }
+  }
+}

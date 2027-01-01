@@ -7,10 +7,45 @@
  *   내가 손으로 한 번 눌러 고쳤고 ***그 누름을 버렸다.*** ⇒ 여기 옮긴다.
  */
 import { describe, expect, test } from 'bun:test';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ffmpeg, probeDuration, probeSoundEnd, run } from './ffmpeg.js';
+import { findHostPathLiterals } from '../../../scripts/ratchets/host-path-literals.js';
+
+type MediaTestEnv = NodeJS.ProcessEnv & {
+  ELANOUS_FFMPEG_BIN?: string;
+  ELANOUS_FFPROBE_BIN?: string;
+};
+
+test('media binary resolution does not introduce a home path literal', () => {
+  const file = 'src/video-pipeline/recipes/ffmpeg.ts';
+  const current = readFileSync(join(import.meta.dir, 'ffmpeg.ts'), 'utf8');
+  const forbidden = "const local = join(homedir(), 'bin', name);";
+  expect(findHostPathLiterals('', [], { [file]: { before: '', after: forbidden } })).toEqual([
+    { file, line: 1, text: "'bin'" },
+  ]);
+  expect(findHostPathLiterals('', [], { [file]: { before: '', after: current } })).toEqual([]);
+});
+
+test('media subprocess environment carries explicit binary overrides', () => {
+  const env: MediaTestEnv = {
+    ...process.env,
+    ELANOUS_FFMPEG_BIN: '/tmp/ffmpeg',
+    ELANOUS_FFPROBE_BIN: '/tmp/ffprobe',
+  };
+  expect(env.ELANOUS_FFMPEG_BIN).toBe('/tmp/ffmpeg');
+  expect(env.ELANOUS_FFPROBE_BIN).toBe('/tmp/ffprobe');
+});
+
+test('timed out media commands remain failures and are forcefully terminated', () => {
+  const result = run(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], 2_000);
+  expect(result.ok).toBe(false);
+  expect(result.code).toBeNull();
+  expect(result.signal).toBe('SIGKILL');
+  expect(result.err).toContain('ETIMEDOUT');
+});
 
 test('ffmpeg uses an explicit binary and otherwise resolves PATH', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ffmpeg-bin-'));
@@ -33,6 +68,120 @@ test('ffmpeg uses an explicit binary and otherwise resolves PATH', () => {
     else process.env.ELANOUS_FFMPEG_BIN = oldOverride;
     if (oldPath === undefined) delete process.env.PATH;
     else process.env.PATH = oldPath;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform === 'win32')('media binary lookup skips a non-executable PATH entry', () => {
+  const root = mkdtempSync(join(tmpdir(), 'media-path-'));
+  const first = join(root, 'first');
+  const second = join(root, 'second');
+  const oldPath = process.env.PATH;
+  const oldOverride = process.env.ELANOUS_FFMPEG_BIN;
+  try {
+    mkdirSync(first);
+    mkdirSync(second);
+    writeFileSync(join(first, 'ffmpeg'), 'not executable');
+    writeFileSync(join(second, 'ffmpeg'), '#!/bin/sh\nprintf "selected\\n"\n');
+    chmodSync(join(second, 'ffmpeg'), 0o755);
+    delete process.env.ELANOUS_FFMPEG_BIN;
+    process.env.PATH = `${first}:${second}`;
+    const result = ffmpeg(['-version']);
+    expect(result.ok).toBe(true);
+    expect(result.out).toBe('selected');
+  } finally {
+    if (oldPath === undefined) delete process.env.PATH;
+    else process.env.PATH = oldPath;
+    if (oldOverride === undefined) delete process.env.ELANOUS_FFMPEG_BIN;
+    else process.env.ELANOUS_FFMPEG_BIN = oldOverride;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform === 'win32')('does not execute an unconfigured home binary when PATH is empty', () => {
+  const home = mkdtempSync(join(tmpdir(), 'media-home-'));
+  try {
+    mkdirSync(join(home, 'bin'));
+    for (const name of ['ffmpeg', 'ffprobe']) {
+      const binary = join(home, 'bin', name);
+      writeFileSync(binary, '#!/bin/sh\nprintf "nb_read_frames=60\\navg_frame_rate=30/1\\n"\n');
+      chmodSync(binary, 0o755);
+    }
+    const env: MediaTestEnv = { ...process.env, HOME: home, PATH: '' };
+    delete env.ELANOUS_FFMPEG_BIN;
+    delete env.ELANOUS_FFPROBE_BIN;
+    const script = `import {ffmpeg, probeDuration} from ${JSON.stringify(join(import.meta.dir, 'ffmpeg.ts'))}; console.log(JSON.stringify({out: ffmpeg(['-version']).out, dur: probeDuration('missing').dur}));`;
+    const child = spawnSync(process.execPath, ['-e', script], { env, encoding: 'utf8', timeout: 10_000 });
+    expect(child.status).toBe(0);
+    const result = JSON.parse(child.stdout);
+    expect(result.out).not.toContain('nb_read_frames=60');
+    expect(result.dur).toBeNull();
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform === 'win32')('probeDuration does not use an unconfigured home ffprobe', () => {
+  const home = mkdtempSync(join(tmpdir(), 'probe-home-'));
+  try {
+    mkdirSync(join(home, 'bin'));
+    const binary = join(home, 'bin', 'ffprobe');
+    writeFileSync(binary, '#!/bin/sh\nprintf "nb_read_frames=60\\navg_frame_rate=30/1\\n"\n');
+    chmodSync(binary, 0o755);
+    const env: MediaTestEnv = { ...process.env, HOME: home, PATH: '' };
+    delete env.ELANOUS_FFPROBE_BIN;
+    const script = `import {probeDuration} from ${JSON.stringify(join(import.meta.dir, 'ffmpeg.ts'))}; console.log(JSON.stringify(probeDuration('missing')));`;
+    const child = spawnSync(process.execPath, ['-e', script], { env, encoding: 'utf8', timeout: 10_000 });
+    expect(child.status).toBe(0);
+    const result = JSON.parse(child.stdout);
+    expect(result.dur).toBeNull();
+    expect(result.frames).toBeNull();
+    expect(result.fps).toBeNull();
+    expect(result.why).toBeTruthy();
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform === 'win32')('sound probing never executes unconfigured home binaries', () => {
+  const home = mkdtempSync(join(tmpdir(), 'sound-home-'));
+  try {
+    mkdirSync(join(home, 'bin'));
+    for (const name of ['ffmpeg', 'ffprobe']) {
+      const binary = join(home, 'bin', name);
+      writeFileSync(binary, '#!/bin/sh\nprintf "2\\n"\n');
+      chmodSync(binary, 0o755);
+    }
+    const env: MediaTestEnv = { ...process.env, HOME: home, PATH: '' };
+    delete env.ELANOUS_FFMPEG_BIN;
+    delete env.ELANOUS_FFPROBE_BIN;
+    const script = `import {probeSoundEnd} from ${JSON.stringify(join(import.meta.dir, 'ffmpeg.ts'))}; console.log(JSON.stringify(probeSoundEnd('missing')));`;
+    for (let i = 0; i < 2; i++) {
+      const child = spawnSync(process.execPath, ['-e', script], { env, encoding: 'utf8', timeout: 10_000 });
+      expect(child.status).toBe(0);
+      const result = JSON.parse(child.stdout);
+      expect(result.dur).toBeNull();
+      expect(result.soundEnd).toBeNull();
+      expect(result.tailSilence).toBeNull();
+      expect(result.why).toBeTruthy();
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform === 'win32')('probeDuration uses the explicitly configured ffprobe', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ffprobe-bin-'));
+  const binary = join(dir, 'probe');
+  const previous = process.env.ELANOUS_FFPROBE_BIN;
+  try {
+    writeFileSync(binary, '#!/bin/sh\nprintf "nb_read_frames=60\\navg_frame_rate=30/1\\n"\n');
+    chmodSync(binary, 0o755);
+    process.env.ELANOUS_FFPROBE_BIN = binary;
+    expect(probeDuration('unused')).toEqual({ dur: 2, frames: 60, fps: 30 });
+  } finally {
+    if (previous === undefined) delete process.env.ELANOUS_FFPROBE_BIN;
+    else process.env.ELANOUS_FFPROBE_BIN = previous;
     rmSync(dir, { recursive: true, force: true });
   }
 });

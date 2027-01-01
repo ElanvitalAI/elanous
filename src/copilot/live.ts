@@ -10,7 +10,7 @@
 // The eln argv is THIS process's own entry, so a tree universe never calls the installed eln.
 import { createInterface } from 'node:readline';
 import { execFile } from 'node:child_process';
-import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
+import { effectiveInstanceRoot, prodInstanceRoot, sameInstanceRoot } from '../instance/resolve.js';
 import { elanousInvocation } from '../instance/spawn-elanous.js';
 import { accessSync, appendFileSync, constants as fsConstants, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
@@ -81,7 +81,7 @@ function readJsonl(path: string, from: number): { rows: Record<string, unknown>[
 }
 
 /** One line of the note for each question; a single line answers them all. */
-function answersOf(questions: readonly string[], note: string): Readonly<Record<string, string>> {
+export function answersOf(questions: readonly string[], note: string): Readonly<Record<string, string>> {
   const lines = note.split('\n').map((l) => l.replace(/^\s*\d+\)\s*/, '').trim()).filter(Boolean);
   return Object.fromEntries(questions.map((q, i) => [q, lines[i] ?? lines.join(' ')]));
 }
@@ -112,7 +112,7 @@ export function selfEln(): string[] {
   // universe stamp alone is not the whole --test (12-04 mbp: `eln agent` under ELANOUS_STATE_DIR alone took the fleet's codex
   // owner mirror and failed; with --test=<root> it answered).
   const root = effectiveInstanceRoot();
-  return root === prodInstanceRoot() ? base : [...base, `--test=${root}`];
+  return sameInstanceRoot(root, prodInstanceRoot()) ? base : [...base, `--test=${root}`];
 }
 
 /** Bodies installed here: policy bodies.<id>.bin found executable on PATH (a body without bin counts as present). On Windows a

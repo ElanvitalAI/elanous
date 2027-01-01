@@ -57,6 +57,17 @@ export function hasProxyMarker(req: Request): boolean {
   return false;
 }
 
+/** Does the page that asks stand on another computer? Yes when the connection or a proxy's header says so, or when the page knows this service
+ *  under a name of the outside (the relay) or under another port than its own (an ssh way). Without any sign: no. It decides what is shown where, never who may enter. */
+export function fromAnotherComputer(req: Request, peerAddress: string | undefined, ownPort: number): boolean {
+  if (peerAddress !== undefined && !isTrustedSameOriginPeer(peerAddress)) return true;
+  if (hasProxyMarker(req)) return true;
+  const host = req.headers.get('host') ?? '';
+  if (host && !/^(?:localhost|127(?:\.\d+){3}|\[::1\])(?::\d+)?$/iu.test(host)) return true;
+  const port = /:(\d+)$/u.exec(host)?.[1];
+  return ownPort > 0 && port !== undefined && Number(port) !== ownPort;
+}
+
 export function isSameOriginRequest(req: Request, peerAddress?: string): boolean {
   if (!isTrustedSameOriginPeer(peerAddress)) return false;
   // Loopback via a proxy (tailscale serve · local relay) is someone else's request.

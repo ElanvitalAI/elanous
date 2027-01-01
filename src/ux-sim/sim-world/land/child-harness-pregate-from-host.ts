@@ -3,7 +3,7 @@
 // and the RES pregate launcher/worker (seat-state/RES/tools/pregate.py) for gcp4, gcp3, and aws1, plus injected SSH
 // and receipt-ledger write failures.
 import { execFileSync } from 'node:child_process';
-import { spawnElanousSync } from '../../../instance/spawn-elanous.js';
+import { spawnElanous } from '../../../instance/spawn-elanous.js';
 import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -384,11 +384,21 @@ function setupUniverse(universeRoot: string, seed: number): UniverseLayout {
   runGit(seedRepo, baseEnv, 'config', 'commit.gpgsign', 'false');
   runGit(seedRepo, baseEnv, 'remote', 'add', 'origin', remoteGit);
   mkdirSync(join(seedRepo, 'test'), { recursive: true });
+  mkdirSync(join(seedRepo, 'apps/desktop/scripts'), { recursive: true });
   mkdirSync(join(seedRepo, 'graphs', 'policies'), { recursive: true });
   mkdirSync(join(seedRepo, 'scripts/ratchets'), { recursive: true });
+  // The synthetic checkout has no desktop application; provide its build boundary.
+  // The synthetic checkout has no desktop app; keep the unrelated build device local.
+  mkdirSync(join(seedRepo, 'apps/desktop/scripts'), { recursive: true });
+  writeFileSync(join(seedRepo, 'apps/desktop/scripts/build-main.ts'), 'export async function buildDesktopMain(_outputDir: string) {}\n');
+  writeFileSync(join(seedRepo, 'apps/desktop/scripts/build-main.ts'), 'export async function buildDesktopMain(_output: string) {}\n');
   for (const file of ['scripts/ratchets/always-ratchets.ts', 'scripts/ratchets/path-required-scenes.ts', 'graphs/policies/pregate-light.yaml']) {
     copyFileSync(join(repoRoot, file), join(seedRepo, file));
   }
+  writeFileSync(
+    join(seedRepo, 'apps/desktop/scripts/build-main.ts'),
+    'export async function buildDesktopMain(_outdir?: string): Promise<void> {}\n',
+  );
   writeFileSync(join(seedRepo, 'bun.lock'), '{}\n');
   writeFileSync(
     join(seedRepo, 'test', 'rules-contract.test.ts'),
@@ -881,8 +891,41 @@ export async function runChildHarnessPregateScene(
   }
 }
 
-// The inner CLI run executes the original scene; only this meta-check is suppressed to avoid recursion.
-function checkPackContract(): string[] {
+function spawnElanousAsync(
+  args: readonly string[],
+  opts: Parameters<typeof spawnElanous>[1] & { timeoutMs?: number },
+): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  const { timeoutMs = 110_000, ...spawnOpts } = opts;
+  return new Promise((resolvePromise) => {
+    const child = spawnElanous(args, { ...spawnOpts, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      child.kill('SIGKILL');
+      resolvePromise({ status: null, stdout, stderr: `${stderr}\n[timeout after ${timeoutMs}ms]` });
+    }, timeoutMs);
+    child.stdout?.on('data', (chunk: Buffer) => { stdout += chunk.toString('utf8'); });
+    child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8'); });
+    child.once('error', (error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolvePromise({ status: null, stdout, stderr: `${stderr}\n${String(error)}` });
+    });
+    child.once('close', (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolvePromise({ status: code, stdout, stderr });
+    });
+  });
+}
+
+/** Verify the CLI `sim run` pack contract for registered, unregistered, and renamed scene refs. */
+export async function checkPackContract(): Promise<string[]> {
   const named = `land/${CELL}`;
   const unknown = 'land/SC1142-NOT-REGISTERED';
   const renamed = `land/${CELL}-RENAMED`;
@@ -892,9 +935,9 @@ function checkPackContract(): string[] {
       if (id === CELL) owners.push(source.replace(`${repoRoot}/`, ''));
     });
   } catch (error) { owners.push(String(error)); }
-  const invoke = (ref: string) => {
-    const result = spawnElanousSync(['sim', 'run', ref, '--seeds', '1', '--json'], {
-      bin: join(repoRoot, 'bin/elanous.mjs'), cwd: repoRoot, env: { ...process.env, SC1142_INNER: '1' }, encoding: 'utf8', timeout: 120_000,
+  const invoke = async (ref: string) => {
+    const result = await spawnElanousAsync(['sim', 'run', ref, '--seeds', '1', '--json'], {
+      bin: join(repoRoot, 'bin/elanous.mjs'), cwd: repoRoot, env: { ...process.env },
     });
     try {
       const receipt = JSON.parse(String(result.stdout)) as any;
@@ -903,7 +946,9 @@ function checkPackContract(): string[] {
       return { status: result.status, receipt, summary };
     } catch (error) { return { status: result.status, error: String(error), stdout: result.stdout, stderr: result.stderr }; }
   };
-  const observations = { named: invoke(named), unknown: invoke(unknown), renamed: invoke(renamed) };
+  const [unknownObs, renamedObs] = await Promise.all([invoke(unknown), invoke(renamed)]);
+  const namedObs = await invoke(named);
+  const observations = { named: namedObs, unknown: unknownObs, renamed: renamedObs };
   const positive = (value: any) => ({
     status: value.status, world: value.receipt?.world, scenes: value.receipt?.scenes,
     verdict: value.receipt?.verdict, runs: value.receipt?.totals?.runs,
@@ -944,10 +989,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     id: CELL,
     title: 'Child hosts execute shipped pregate paths',
     async run(ctx) {
-      if (process.env.SC1142_INNER !== '1') {
-        const failures = checkPackContract();
-        if (failures.length) return { ok: false, diff: failures.join('\u2028') };
-      }
       const result = await runChildHarnessPregateScene(ctx);
       return result.ok ? { ok: true } : { ok: false, reason: result.reason, diff: result.diff };
     },

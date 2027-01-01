@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-LAND-REPAIR-54903-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Preserves LAND-REPAIR-54903-REST-REMAINING, verifies storedParts rejects invalid sealed records and makeGreenChunk omits measured cells, and enforces same-head green receipt for PR #54903."
+    }
+  }
+}

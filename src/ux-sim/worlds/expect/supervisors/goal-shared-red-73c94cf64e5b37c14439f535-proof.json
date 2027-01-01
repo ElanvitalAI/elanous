@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-73C94CF64E5B37C14439F535-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Definition errors release reservations; subsequent launches respect the fan-out ceiling."
+    }
+  }
+}

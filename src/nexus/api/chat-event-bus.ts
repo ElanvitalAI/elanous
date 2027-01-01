@@ -58,6 +58,8 @@ export interface ChatEventBus {
   replayEvents?(sessionId: string): readonly ChatBusEvent[];
   /** True while a turn (`turn-begin` published, no terminal `turn-end`/`error` yet) is active. */
   isTurnActive?(sessionId: string): boolean;
+  /** Told each time a turn of a session begins or ends (the chat lists show it on every device). */
+  onTurnChange?(listener: (sessionId: string) => void): () => void;
   /** Revoke all current observers for a deleted session before its id can be reused. */
   closeSession(sessionId: string): void;
   /** Diagnostic — current subscriber count for `sessionId`. */
@@ -68,10 +70,15 @@ export function createChatEventBus(): ChatEventBus {
   const listeners = new Map<string, Set<{ listener: ChatBusListener; onClose?: () => void }>>();
   const activeTurns = new Map<string, { active: boolean; events: ChatBusEvent[] }>();
   const replayCapacity = 512;
+  const turnListeners = new Set<(sessionId: string) => void>();
+  const turnChanged = (sessionId: string): void => {
+    for (const told of turnListeners) try { told(sessionId); } catch { /* one listener cannot hold a turn */ }
+  };
 
   const recordForReplay = (sessionId: string, event: ChatBusEvent): void => {
     if (event.event === 'turn-begin') {
       activeTurns.set(sessionId, { active: true, events: [event] });
+      turnChanged(sessionId);
       return;
     }
     const turn = activeTurns.get(sessionId);
@@ -83,6 +90,7 @@ export function createChatEventBus(): ChatEventBus {
     turn.events.push(event);
     if (event.event === 'turn-end' || event.event === 'error') {
       turn.active = false;
+      turnChanged(sessionId);
     }
   };
 
@@ -137,6 +145,10 @@ export function createChatEventBus(): ChatEventBus {
     },
     isTurnActive(sessionId): boolean {
       return activeTurns.get(sessionId)?.active === true;
+    },
+    onTurnChange(listener): () => void {
+      turnListeners.add(listener);
+      return () => { turnListeners.delete(listener); };
     },
     closeSession(sessionId): void {
       activeTurns.delete(sessionId);

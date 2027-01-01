@@ -20,9 +20,21 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
+import { policiesDir } from '../kit/ops-values/reader.js';
+import { runFanoutLine, type FanoutLineTarget, type FanoutRestore } from './fanout-line.js';
 
 const SCENES = resolve(import.meta.dir, '../../graphs/policies/win-scenarios');
 const norm = (s: string) => s.normalize('NFC').toLowerCase().replace(/\s+/gu, ' ').trim();
+
+function officeFanoutPolicy(): { throttleLimit: number; perPcTimeoutMs: number } {
+  const policy = parse(readFileSync(join(policiesDir(), 'office-fanout.yaml'), 'utf8')) as { throttleLimit?: unknown; perPcTimeoutMs?: unknown };
+  const throttleLimit = Number(policy.throttleLimit);
+  const perPcTimeoutMs = Number(policy.perPcTimeoutMs);
+  if (!Number.isInteger(throttleLimit) || throttleLimit < 1 || !Number.isFinite(perPcTimeoutMs) || perPcTimeoutMs <= 0) {
+    throw Error(`invalid office-fanout policy: throttleLimit=${String(policy.throttleLimit)} perPcTimeoutMs=${String(policy.perPcTimeoutMs)}`);
+  }
+  return { throttleLimit, perPcTimeoutMs };
+}
 
 /** The scene registry: every graphs/policies/win-scenarios/<name>.yaml with its `says:` phrases (the file name always counts). */
 export function sceneRegistry(dir = SCENES): Array<{ scene: string; says: string[] }> {
@@ -50,34 +62,51 @@ export function resolveSentence(sentence: string, registry = sceneRegistry()): {
 export type FanoutRow = { target: string; kind: 'ledger' | 'prl'; result: string; run?: string; reason?: string; summary?: string[];
   failedStep?: string; log?: string; receipt?: unknown; lastFrame?: string; restore?: { ok: boolean; state: string; unstuck?: string };
   error?: string; ms: number };
-export type FanoutTarget = { target: string; kind: 'ledger' | 'prl'; run: () => Promise<Record<string, unknown>> };
+export type FanoutTarget = FanoutLineTarget<Record<string, unknown>> & { kind: 'ledger' | 'prl' };
 
-/** Run every target in parallel and fold one verdict. A thrown target is a fail row, never a lost one. */
-export async function fanout(targets: readonly FanoutTarget[]): Promise<{ result: 'pass' | 'fail'; rows: FanoutRow[] }> {
+function lineCarrier(target: FanoutTarget): string | undefined {
+  if (target.carrier) return target.carrier;
+  return target.kind === 'prl' ? undefined : target.target;
+}
+
+function toRestore(value: unknown): FanoutRestore | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const restore = value as { ok?: unknown; state?: unknown; unstuck?: unknown };
+  return typeof restore.ok === 'boolean' && typeof restore.state === 'string'
+    ? { ok: restore.ok, state: restore.state, ...(typeof restore.unstuck === 'string' ? { unstuck: restore.unstuck } : {}) }
+    : undefined;
+}
+
+/** Run targets through the office policy's global and per-carrier lanes, retaining one ordered row per target. */
+export async function fanout(targets: readonly FanoutTarget[], signal?: AbortSignal): Promise<{ result: 'pass' | 'fail'; rows: FanoutRow[] }> {
   if (!targets.length) throw Error('no eligible target (ledger: tags · health · role — or give --prl-*)');
-  const rows = await Promise.all(targets.map(async (t): Promise<FanoutRow> => {
-    const t0 = Date.now();
-    try {
-      const out = await t.run();
-      // a Parallels run comes back as withSnapshot's { value | error, restore }
-      const v = (t.kind === 'prl' ? (out.value as Record<string, unknown> | undefined) : out) ?? {};
-      const restore = t.kind === 'prl' ? out.restore as { ok: boolean; state: string; unstuck?: string } | undefined : undefined;
-      const ran = String(v.result ?? 'fail');
-      // a VM that did not revert is «not-restored» whatever the run did — the run's own result ⊕ reason stay on the row (r1 m1)
-      const result = t.kind === 'prl' && restore?.ok !== true ? 'not-restored' : ran;
-      const summary = Array.isArray(v.summary) ? v.summary as string[] : undefined;
-      const failedStep = ran === 'pass' ? undefined : summary?.find(x => x.split(' ')[1] !== 'pass')?.split(' ')[0];
-      const reason = v.reason ?? out.error;
-      return { target: t.target, kind: t.kind, result, ...(result !== ran ? { run: ran } : {}),
-        ...(reason ? { reason: String(reason) } : {}), ...(summary ? { summary } : {}), ...(failedStep ? { failedStep } : {}),
-        ...(typeof v.log === 'string' ? { log: v.log } : {}), ...(v.receipt ? { receipt: v.receipt } : {}),
-        ...(typeof v.lastFrame === 'string' ? { lastFrame: v.lastFrame } : {}),
-        ...(restore ? { restore: { ok: restore.ok, state: restore.state, ...(restore.unstuck ? { unstuck: restore.unstuck } : {}) } } : {}),
-        ms: Date.now() - t0 };
-    } catch (e) {
-      return { target: t.target, kind: t.kind, result: 'fail', error: (e as Error).message.slice(0, 200), ms: Date.now() - t0 };
-    }
-  }));
+  const policy = officeFanoutPolicy();
+  const line = await runFanoutLine(targets.map(t => ({ ...t, carrier: lineCarrier(t) })), {
+    limit: policy.throttleLimit, timeoutMs: policy.perPcTimeoutMs, signal,
+  });
+  const rows = line.map((out, index): FanoutRow => {
+    const t = targets[index]!;
+    const base = { target: t.target, kind: t.kind, ms: out.ms } as FanoutRow;
+    if (out.status === 'not started') return { ...base, result: 'not started', reason: out.error };
+    if (out.status === 'stopped') return { ...base, result: 'stopped', reason: 'stop requested', ...(out.restore ? { restore: out.restore } : {}) };
+    if (out.status === 'did not answer') return { ...base, result: 'did not answer', reason: out.error, ...(out.restore ? { restore: out.restore } : {}) };
+    const value = out.value ?? {};
+    const v = (t.kind === 'prl' ? (value.value as Record<string, unknown> | undefined) : value) ?? {};
+    const returnedRestore = t.kind === 'prl' ? toRestore(value.restore) : out.restore;
+    const error = value.error ?? out.error;
+    const ran = String(v.result ?? (error ? 'fail' : 'fail'));
+    const restore = returnedRestore;
+    const result = restore && !restore.ok ? 'not-restored' : ran;
+    const summary = Array.isArray(v.summary) ? v.summary as string[] : undefined;
+    const failedStep = ran === 'pass' ? undefined : summary?.find(x => x.split(' ')[1] !== 'pass')?.split(' ')[0];
+    const reason = v.reason ?? error;
+    return { ...base, result, ...(result !== ran ? { run: ran } : {}),
+      ...(reason ? { reason: String(reason) } : {}), ...(error ? { error: String(error) } : {}),
+      ...(summary ? { summary } : {}), ...(failedStep ? { failedStep } : {}),
+      ...(typeof v.log === 'string' ? { log: v.log } : {}), ...(v.receipt ? { receipt: v.receipt } : {}),
+      ...(typeof v.lastFrame === 'string' ? { lastFrame: v.lastFrame } : {}),
+      ...(restore ? { restore } : {}) };
+  });
   return { result: rows.every(r => r.result === 'pass') ? 'pass' : 'fail', rows };
 }
 

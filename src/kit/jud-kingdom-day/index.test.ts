@@ -6,7 +6,7 @@
 //   - Failure path 3: concurrent duplicate event injection -> deduplicated signing & observed in ledger
 //   - Failure path 4: mid-day restart injection -> pre-restart & post-restart ledger rows & complete finish
 import { execFileSync } from 'node:child_process';
-import { cellWriterLeasePath, fileLeaseStore } from '../../nexus/cell-writer-lease.js';
+import { acquireLease, cellWriterLeasePath, fileLeaseStore } from '../../nexus/cell-writer-lease.js';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -67,6 +67,11 @@ describe('JUD-LOOP-KINGDOM 1-day runner', () => {
     expect(receipt.securityPicks).toHaveLength(3);
     for (const pick of receipt.securityPicks) {
       expect(pick).toContain(':security-4:');
+      const [, reviewer, , author] = pick.split(':');
+      const family: Record<string, string> = { terra: 'codex', 'claude-acp': 'claude', 'gemini-acp': 'gemini', 'agy-claude': 'claude', grok: 'grok' };
+      expect(['claude', 'gemini']).toContain(author);
+      expect(family[reviewer!]).toBeDefined();
+      expect(family[reviewer!]).not.toBe(author);
       if (pick.endsWith(':claude')) expect(pick).toContain(':gemini-acp:');
       if (pick.endsWith(':gemini')) expect(['claude-acp', 'agy-claude', 'terra', 'grok']).toContain(pick.split(':')[1]);
     }
@@ -202,6 +207,10 @@ describe('JUD-LOOP-KINGDOM 1-day runner', () => {
       const expectedRoot = fromTrain ? trainRepo : fakeRepo;
       const expectedSlug = fromTrain ? 'acme/train-repo' : 'acme/demo-repo';
       const card = loadCard('review-loop');
+      expect(acquireLease(fileLeaseStore(cellWriterLeasePath(stateRoot)), {
+        cell: 'JUD-LOOP-KINGDOM', version: 'fixture', seat: 'HAND-AGY-3', worktree: '', head, nowMs: 0,
+        assignment: { worker: 'HAND-AGY-3', brain: 'gemini', host: null, door: 'fleet-spawn' },
+      }).ok).toBe(true);
 
       const deps = liveReviewLoopDeps(
         { stateRoot, card },
@@ -213,7 +222,7 @@ describe('JUD-LOOP-KINGDOM 1-day runner', () => {
               ok: true,
               stdout: JSON.stringify(args[1]?.includes('/commits?')
                 ? [{ commit: { message: 'feat: jud kingdom' } }]
-                : { head: { ref: 'hand-agy-3/jud-loop-kingdom', sha: head } }),
+                : { head: { ref: 'hand-agy-3/jud-loop-kingdom', sha: head }, title: 'feat: jud kingdom', body: '' }),
             };
           },
           spawnReview: (args, opts) => {

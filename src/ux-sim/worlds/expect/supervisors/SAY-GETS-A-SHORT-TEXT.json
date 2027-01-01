@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SAY-GETS-A-SHORT-TEXT": {
+      "expect": "green",
+      "greenSince": "SAY-GETS-A-SHORT-TEXT",
+      "reason": "The real request runner, the shipped graph and the real approval door with a made-up model."
+    }
+  }
+}

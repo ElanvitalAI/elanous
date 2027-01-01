@@ -88,6 +88,25 @@ test('whole-cell commit excludes other scenes and filters its proposal', () => {
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
 
+test('the files of a scene in small letters, as `eln sim new` writes them, belong to the piece', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'grid-small-letters-'));
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@invalid', ...args], { encoding: 'utf8' }).trim();
+  try {
+    git('init', '-q'); writeFileSync(join(repo, 'base'), 'base'); git('add', '.'); git('commit', '-qm', 'base'); const base = git('rev-parse', 'HEAD');
+    const c: LockedCell = { cell: 'A', rows: [['R', 'Row']], parts: [{ row: 'R', part: 'P', kind: 'promise', event: 'e', expect: 'x' }], written_by: 'a', second_reader: 'b', at: 'now', sha256: '' }; c.sha256 = lockedHash(c);
+    const files = ['sim-world/demo/my-scene.sim.test.ts', 'sim-world/demo/my-scene.ts', 'worlds/expect/demo/my-scene.json', 'worlds/packs/demo/my-scene.yaml'].map(f => `src/ux-sim/${f}`);
+    for (const f of files) { mkdirSync(join(repo, f, '..'), { recursive: true }); writeFileSync(join(repo, f), 'x'); }
+    const rows = [{ cell: 'A', row: 'R', text: 'Row', scene: 'demo/MY-SCENE', parts: [{ text: 'P', patch: 'patch' }] }];
+    const propose = () => { writeFileSync(join(repo, 'src/ux-sim/green-measure-proposal.json'), JSON.stringify({ rows, missing: [] })); git('add', '.'); git('commit', '-qm', 'body'); return git('rev-parse', 'HEAD'); };
+    const measure = (head: string) => () => measureCommittedPiece(repo, join(repo, 'state'), base, head, { locked: [c], patches: {}, stored: [] }, { run: () => ({ status: 'error' as const, firstRedLine: '', runId: '', numbers: {} }) });
+    const head = propose();
+    expect(measure(head)).not.toThrow('outside its scenes');
+    expect(git('diff', '--name-only', base, wholeCommit(repo, base, head, rows, ['A'])).split('\n')).toEqual(files);
+    writeFileSync(join(repo, 'src/ux-sim/sim-world/demo/other-scene.ts'), 'x');
+    expect(measure(propose())).toThrow('outside its scenes');
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
 test('measurement reads the committed proposal and rejects product changes', () => {
   const repo = mkdtempSync(join(tmpdir(), 'grid-commit-'));
   const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@invalid', ...args], { encoding: 'utf8' }).trim();

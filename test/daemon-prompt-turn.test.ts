@@ -18,7 +18,7 @@ describe('runDaemonPromptTurn', () => {
       };
     });
     const history = new DaemonSessionHistory();
-    const result = await runDaemonPromptTurn({ fastPathEnabled: false,
+    const result = await runDaemonPromptTurn({ nobodyToAsk: false, fastPathEnabled: false,
       history,
       request: {
         sessionId: 'sess-1',
@@ -68,6 +68,7 @@ describe('runDaemonPromptTurn', () => {
 
     const history = new DaemonSessionHistory();
     await runDaemonPromptTurn({
+      nobodyToAsk: false,
       history,
       toolSurface: surface,
       toolCwd: process.cwd(),
@@ -127,6 +128,7 @@ describe('runDaemonPromptTurn', () => {
         },
       };
       await runDaemonPromptTurn({
+        nobodyToAsk: false,
         history: new DaemonSessionHistory(),
         toolSurface: surface,
         toolCwd: process.cwd(),
@@ -170,6 +172,7 @@ describe('runDaemonPromptTurn', () => {
     );
     const history = new DaemonSessionHistory();
     await runDaemonPromptTurn({
+      nobodyToAsk: false,
       history,
       request: {
         sessionId: 'sess-push',
@@ -201,6 +204,7 @@ describe('runDaemonPromptTurn', () => {
     const seen: { id: string; name: string; args: Record<string, unknown> }[] = [];
     const history = new DaemonSessionHistory();
     await runDaemonPromptTurn({
+      nobodyToAsk: false,
       history,
       request: {
         sessionId: 'sess-tc',
@@ -231,6 +235,7 @@ describe('runDaemonPromptTurn', () => {
     const seen: { id: string; name: string; ok: boolean; summary?: string }[] = [];
     const history = new DaemonSessionHistory();
     await runDaemonPromptTurn({
+      nobodyToAsk: false,
       history,
       request: {
         sessionId: 'sess-tr',
@@ -269,6 +274,7 @@ describe('runDaemonPromptTurn', () => {
     const seen: { id: string; summary?: string }[] = [];
     const history = new DaemonSessionHistory();
     await runDaemonPromptTurn({
+      nobodyToAsk: false,
       history,
       request: {
         sessionId: 'sess-multi-summary',
@@ -298,6 +304,7 @@ describe('runDaemonPromptTurn', () => {
     const metaSeen: unknown[] = [];
     const history = new DaemonSessionHistory();
     await runDaemonPromptTurn({
+      nobodyToAsk: false,
       history,
       request: {
         sessionId: 'sess-both',
@@ -342,6 +349,7 @@ describe('runDaemonPromptTurn', () => {
     const seen: { src: string; mediaType: string; alt?: string }[] = [];
     const history = new DaemonSessionHistory();
     await runDaemonPromptTurn({
+      nobodyToAsk: false,
       history,
       request: {
         sessionId: 'sess-img',
@@ -380,6 +388,7 @@ describe('runDaemonPromptTurn', () => {
     const seen: unknown[] = [];
     const history = new DaemonSessionHistory();
     await runDaemonPromptTurn({
+      nobodyToAsk: false,
       history,
       request: {
         sessionId: 'sess-no-img',
@@ -410,6 +419,7 @@ describe('runDaemonPromptTurn', () => {
     const seen: { src: string; mediaType: string; alt?: string }[] = [];
     const history = new DaemonSessionHistory();
     await runDaemonPromptTurn({
+      nobodyToAsk: false,
       history,
       request: {
         sessionId: 'sess-multi',
@@ -434,7 +444,7 @@ describe('runDaemonPromptTurn', () => {
       return { stopReason: 'end_turn', finalText: 'ok' };
     });
     const history = new DaemonSessionHistory();
-    await runDaemonPromptTurn({ fastPathEnabled: false,
+    await runDaemonPromptTurn({ nobodyToAsk: false, fastPathEnabled: false,
       history,
       request: {
         sessionId: 'sess-none',

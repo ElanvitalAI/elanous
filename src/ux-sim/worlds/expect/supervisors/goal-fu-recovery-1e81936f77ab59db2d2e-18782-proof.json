@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-1E81936F77AB59DB2D2E-18782-PROOF": {
+      "expect": "green",
+      "reason": "The registered rollout rehearsal runs and a missing registration is refused.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

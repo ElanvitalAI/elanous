@@ -1,3 +1,4 @@
+import { isOldFormLiteralInput } from './input-bindings.js';
 import { canonicalGraphJson, parseGraphTemplateYaml } from '../self-implement/graph-yaml.js';
 import { lowerGraphV2 } from './lower.js';
 import { parse, stringify } from 'yaml';
@@ -89,7 +90,7 @@ export function sameEngineInput(oldText: string, weaveText: string, options: { r
     : !!value && typeof value === 'object' && Object.values(value).some(bound);
   old.template.nodes.forEach((node, i) => {
     // Only a handler or a command gets its input unbound in the old form. A child call, a capability and a kit step bind it in both forms.
-    if (node.recipe !== 'none' && node.kind !== 'capability' && node.call === undefined && bound(node.input)) differences.push({ path: `nodes[${i}].input`, message: 'the runner replaces a value that begins with $ in Weave only' });
+    if (node.recipe !== 'none' && node.kind !== 'capability' && node.call === undefined && bound(node.input) && !isOldFormLiteralInput(weave.template!.nodes[i]?.input)) differences.push({ path: `nodes[${i}].input`, message: 'the runner replaces a value that begins with $ in Weave only' });
     if (node.kind === 'memory') differences.push({ path: `nodes[${i}].memory`, message: 'Weave keeps the memory of a node under another version' });
     if (node.kind === 'observe' && node.recipe === 'none' && graphV2DataObserveMode(node.input)) differences.push({ path: `nodes[${i}].kind`, message: 'Weave runs this observe step as a data step' });
   });

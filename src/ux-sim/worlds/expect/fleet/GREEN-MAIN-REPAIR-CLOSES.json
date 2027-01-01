@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GREEN-MAIN-REPAIR-CLOSES": {
+      "expect": "green",
+      "greenSince": "2026-12-23 GREEN-MAIN-REPAIR-CLOSES",
+      "reason": "A mission whose test is green on main ends with that receipt and asks no brain; a red, missing or unread test starts the body."
+    }
+  }
+}

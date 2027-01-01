@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-AB6693D6-5390-1-PROOF": {
+      "expect": "green",
+      "reason": "Dispatch distinguishes checked failures, observed changes, and unknown outcomes.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

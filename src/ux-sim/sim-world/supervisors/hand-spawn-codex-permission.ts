@@ -314,7 +314,7 @@ async function runHandSpawnCodexPermissionScenario(
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
-    id: 'HAND-SPAWN-CODEX-PERMISSION',
+    id: 'HAND-SPAWN-CODEX-PERMISSION-SUPERVISORS',
     title: 'codex hand launches with verified seat profile + -s danger-full-access, first-turn eln work next rc=0 (0 Permission denied), missing profile refused before launch',
     devices: ['CODEX-HAND-SPAWN-UNIVERSE'],
     run: runHandSpawnCodexPermissionScenario,

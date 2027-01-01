@@ -90,8 +90,8 @@ export function checkLightPregate(event: Event) {
     put(PATH_REQUIRED_SCENES_POLICY_PATH, JSON.stringify({
       schema: 1, rules: [{ id: 'fleet', paths: ['src/worker/', policyFile], scenes: [chain, repair] }],
     }));
-    const marker = (name: string) => `import { test } from 'bun:test';
-test('${name}', () => { require('node:fs').appendFileSync('ran', '${name}\\n'); });\n`;
+    const marker = (name: string) => `import { expect, test } from 'bun:test';
+test('${name}', () => { require('node:fs').appendFileSync('ran', '${name}\\n'); expect(1).toBe(1); });\n`;
     put(chain, marker('chain'));
     if (event !== 'missing') put(repair, marker('repair'));
     put('scripts/ci-typecheck-changed.ts', 'export {};\n');

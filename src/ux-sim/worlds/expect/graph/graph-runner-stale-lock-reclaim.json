@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/GRAPH-RUNNER-STALE-LOCK-RECLAIM": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "Killed resume is reclaimed; a live owner is refused."
+    }
+  }
+}

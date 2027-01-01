@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { resetResourceFactsCache } from '../kit/resource-facts/facts.js';
 import { createLiveWorld, runFleetPool, shortHost } from './fleet-pool-live.js';
 import { createFleetPool, loadFleetPoolPolicy, placeTask, type PoolEvent } from './fleet-pool.js';
+import { holdCanaryProbe } from './canary-probe-hold.js';
 
 test('the live world reads per-host login facts again and never admits a held CLI', async () => {
   const policy = loadFleetPoolPolicy();
@@ -30,6 +31,28 @@ test('the live world reads per-host login facts again and never admits a held CL
   clock += 1;
   await world.refresh(new Set(['worker-a']));
   expect(placement()).toMatchObject({ kind: 'run', body: { ...capacity, cli: 'agy', payer: 'agy', cliProbe: { at: 1 } } });
+});
+
+test('fleet pool refuses canary hold and recovers on release and expiry', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fleet-pool-canary-'));
+  try {
+    const policy = loadFleetPoolPolicy();
+    const world = createLiveWorld({ hosts: ['canary-a', 'peer-b'], universe: 'test', policy, stateRoot: root,
+      goingAwayDir: root, probe: async () => ({ ramTotalMb: 16384, ramFreeMb: 8192, cpus: 4, load1: 0 }),
+      cliProbe: async () => [{ cli: 'claude', payer: 'claude' }] });
+    await world.refresh(new Set());
+    const placement = (host: string) => placeTask({ bodies: world.bodies().filter(b => b.host === host), avoid: new Set(),
+      loads: new Map(), payerLive: 0, gate: null, policy,
+      env: { taskId: 't', description: 't', prompt: 't', payer: 'claude', universe: 'test', bodies: ['hetero-cli'] } });
+    const release = holdCanaryProbe(root, 'canary-a', Date.now() + 60_000);
+    expect(placement('canary-a')).toEqual({ kind: 'wait', reason: 'canary probe hold' });
+    expect(placement('peer-b').kind).toBe('run');
+    release();
+    expect(placement('canary-a').kind).toBe('run');
+    const expire = holdCanaryProbe(root, 'canary-a', Date.now() - 1);
+    expect(placement('canary-a').kind).toBe('run');
+    expire();
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('the live runner passes the prompt verbatim to the selected CLI command', async () => {

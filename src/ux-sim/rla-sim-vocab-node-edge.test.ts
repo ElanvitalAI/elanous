@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { parse as parseYaml } from 'yaml';
 import { readGraphContext } from '../../scripts/release-loop/node-verdict.js';
 import { getTestStateRoot, setTestStateRoot } from '../nexus/paths.js';
 import { createGraphEventBus } from '../graph-runner/graph-events.js';
@@ -30,12 +30,10 @@ test('release graph learns incident vocabulary and appends a node and live edge 
     nodes: Array<Record<string, unknown>>;
     edges: unknown[];
   };
-  const gateTriage = graphDocument.nodes.find((node) => node.node_id === 'gate-triage');
+  const gateTriage = graphDocument.nodes.find((node) => node.id === 'gate-triage');
   if (!gateTriage) throw new Error('production release graph is missing gate-triage');
   expect(gateTriage.subscribes).toEqual(scenario.cases.map(({ eventType }) => ({ event: eventType,
     match: { nodeId: 'gate' }, action: 'reroute' })));
-  graphDocument.entry_node = 'gate';
-
   const root = mkdtempSync(join(realpathSync(tmpdir()), 'rla-sim-vocab-node-edge-'));
   const previousRoot = getTestStateRoot();
   setTestStateRoot(root);
@@ -49,8 +47,7 @@ test('release graph learns incident vocabulary and appends a node and live edge 
           repairSummary: item.description,
           rationale: item.rationale,
         }));
-        const state = await runGraph(releaseGraphPath, { madeByUs: true,
-          graphSource: stringifyYaml(graphDocument), runId,
+        const state = await runGraph(releaseGraphPath, { runId,
           input: scenario.input, pinChildUniverse: true, quiet: true, eventBus: bus,
           deps: {
             root,
@@ -98,7 +95,11 @@ test('release graph learns incident vocabulary and appends a node and live edge 
       expect(state.subscriptionGraphAppends).toEqual([expect.objectContaining({ proposal: expect.objectContaining({
         entryNodeId: appendedNodeId, reason: expect.stringContaining(item.rationale), nodes: [expect.objectContaining({ nodeId: appendedNodeId })],
       }) })]);
-      expect(state.path).toEqual(['gate', 'gate-triage', appendedNodeId, 'done']);
+      expect(state.path).toEqual([
+        'traffic-prep', 'cut-branch', 'gate-image-prebuild', 'readiness-countdown', 'traffic-cut-start',
+        'cutoff', 'pre-gate-join', 'cloud-approval-check', 'cloud-join', 'pod-reuse-prep',
+        'gate', 'gate-triage', appendedNodeId, 'done',
+      ]);
       expect(state.subscriptionActions).toEqual(expect.arrayContaining([
         expect.objectContaining({ nodeId: 'gate-triage', action: 'reroute', outcome: 'handled' }),
       ]));

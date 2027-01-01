@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-STALE-CELLS-AWAITING-DISPATCH-2612281906": {
+      "expect": "green",
+      "greenSince": "HEAL-FIX-STALE-CELLS-AWAITING-DISPATCH-2612281906",
+      "reason": "The recorded stale-cells warning (511 owned cells) wakes fleet-refill twenty-one times, the failing host rests under a self-expiring timed hold while the rest of the line keeps placing work, and nobody has to free it."
+    }
+  }
+}

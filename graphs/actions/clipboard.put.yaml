@@ -1,0 +1,7 @@
+version: action@1
+id: clipboard.put
+title: { ko: 맥에 복사, en: Copy to my computer }
+kind: own-device
+run: { do: clipboard.put }
+takes: [text]
+order: 20

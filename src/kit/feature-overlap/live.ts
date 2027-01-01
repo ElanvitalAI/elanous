@@ -348,8 +348,8 @@ export function liveOverlapActPorts(o: { stateRoot: string; version: string | nu
   };
 }
 
-/** HOT-FILE-SPLIT-FROM-OVERLAP: the live io of hot-split.ts — the heat ledger on the state root · the release checklist cell door
- *  (addItem · an id already on the board = already registered, never a second cell) · green = the split event · logs.db receipts.
+/** HOT-FILE-SPLIT-FROM-OVERLAP: the live io of hot-split.ts — the heat ledger on the state root · a cell made before 12-31
+ *  that is green on the release board = the split event · logs.db receipts.
  *  `map` = this tick's map, or the error that kept it from being read (→ a judgment-failed receipt). */
 export function liveHotSplitIo(o: { stateRoot: string; version: string | null; map: OverlapMap | Error; window?: { nowMs: number; windowDays: number } }): import('./hot-split.js').HotSplitIo {
   const hs = req<typeof import('./hot-split.js')>('./hot-split.js');
@@ -358,12 +358,6 @@ export function liveHotSplitIo(o: { stateRoot: string; version: string | null; m
     readMap() { if (o.map instanceof Error) throw o.map; return o.map; },
     readRows: () => hs.readHotSplitRows(o.stateRoot, o.window),
     append: (row) => hs.appendHotSplitRow(o.stateRoot, row),
-    addCell(cell) {
-      if (!o.version) throw new Error('no release in play');
-      if (cl().listChecklist(o.version).items.some(i => i.id === cell.id)) return;
-      // the writer is the process's ELANOUS_TRACK (the train-manager tick) · the generator is named on the cell door (origin)
-      cl().addItem(o.version, { ...cell, doneProof: { ...cell.doneProof }, origin: { ...cell.origin } });
-    },
     cellDone(cell) {
       if (!o.version) return null;
       const s = cl().listChecklist(o.version).items.find(i => i.id === cell)?.status;

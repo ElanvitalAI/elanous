@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/CHATS-READ-PLACE-FOLLOWS": {
+      "expect": "green",
+      "greenSince": "CHATS-READ-PLACE-FOLLOWS",
+      "reason": "The real store, door and rule of where a chat opens; made up: the devices and the words."
+    }
+  }
+}

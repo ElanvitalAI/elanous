@@ -197,7 +197,7 @@ async function edges(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
-  { id: 'REVIEW-DELTA-INVALID-AFTER-MERGE', title: 'Oversized merged PR delta heals with one fresh full review', run: core },
+  { id: 'REVIEW-DELTA-INVALID-AFTER-MERGE-SUPERVISORS', title: 'Oversized merged PR delta heals with one fresh full review', run: core },
   { id: 'REVIEW-DELTA-INVALID-AFTER-MERGE-EDGES', title: 'Duplicate evidence, security and ordinary delta', run: edges },
   { id: 'REVIEW-DELTA-INVALID-AFTER-MERGE-EVENT', title: 'A merged PR enters self review and heals', run: ctx => checkHeal(ctx, false) },
 ];

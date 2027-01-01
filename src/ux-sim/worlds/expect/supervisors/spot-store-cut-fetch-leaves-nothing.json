@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-STORE-CUT-FETCH-LEAVES-NOTHING": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "A failed real checkpoint fetch removes only closed, exactly named, stale temporary packs and records each removed file's name and size while preserving newer, open, and differently named files."
+    }
+  }
+}

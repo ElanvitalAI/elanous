@@ -157,6 +157,43 @@ async function swap(startMs: number | null) {
   } finally { rmSync(home, { recursive: true, force: true }); }
 }
 
+test('a live relay with a temporarily unanswered handover probe is retried before replacement', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'relay-probe-')), stateDir = join(home, 'state'), dir = join(stateDir, 'brain-relay');
+  let clock = 0, probes = 0; const calls: string[] = [];
+  const row = (gen: number, pid: number) => ({ pid, gen, buildId: relayBuild().buildId, handoverUrl: `http://127.0.0.1:${gen}`, startedAt: new Date(0).toISOString(), mainListening: gen === 1,
+    running: gen === 1 ? 1 : 0, parkedKeys: [], occupancy: { backend: {}, payer: {} }, updatedAt: '', busy: gen === 1 });
+  writeCurrentGen(dir, 1); writePeerInfo(dir, row(1, process.pid));
+  try {
+    const result = await installRelayAgent({ stateDir, home, execPath: 'bun', cliPath: 'eln' }, {
+      platform: 'darwin', uid: () => 501, now: () => clock, sleep: ms => { clock += ms; }, write() {}, read: () => null, breach() {}, token: 'sim-token',
+      launchctl: ([verb]) => { if (verb === 'bootstrap') writePeerInfo(dir, row(2, process.ppid)); return { status: 0, stderr: '' }; },
+      probeHandover: url => url.endsWith(':1') ? (++probes === 1 ? null : row(1, process.pid)) : row(2, process.ppid),
+      postHandover: (url, path) => { calls.push(`${url.at(-1)} ${path.split('/').at(-1)}`); return { ok: true }; },
+    });
+    expect(result.ok).toBe(true);
+    expect(calls).toEqual(['1 yield', '2 take', '1 confirm']);
+    expect(probes).toBe(2);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
+test('an unanswered live relay is kept and no replacement is started', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'relay-probe-')), stateDir = join(home, 'state'), dir = join(stateDir, 'brain-relay');
+  let clock = 0, launches = 0;
+  writeCurrentGen(dir, 1);
+  writePeerInfo(dir, { pid: process.pid, gen: 1, buildId: relayBuild().buildId, handoverUrl: 'http://127.0.0.1:1', startedAt: new Date(0).toISOString(), mainListening: true,
+    running: 1, parkedKeys: [], occupancy: { backend: {}, payer: {} }, updatedAt: '' });
+  try {
+    const result = await installRelayAgent({ stateDir, home, execPath: 'bun', cliPath: 'eln' }, {
+      platform: 'darwin', now: () => clock, sleep: ms => { clock += ms; }, token: 'sim-token', probeHandover: () => null,
+      launchctl: () => { launches++; return { status: 0, stderr: '' }; },
+    });
+    expect(result.ok).toBe(false);
+    expect(result.detail).toContain('handover identity cannot be verified');
+    expect(clock).toBe(20_000);
+    expect(launches).toBe(0);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
+
 test('a new relay that a busy HQ starts slowly is kept, not restarted', async () => {
   for (const startMs of [0, 7_400, 15_000]) {   // 12-25 11:14: about 7 s, taken for dead
     const { result, calls, told, asked } = await swap(startMs);

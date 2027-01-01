@@ -25,7 +25,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const relay = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(req) { // not-policy: any free port
       const raw = await req.text(), { backend } = JSON.parse(raw) as { backend: string };
       if (raw.includes('Reply with one line: KEPT')) return new Response([{ admitted: { backend } }, { event: { type: 'text', delta: 'KEPT' } }, { done: true }].map(f => JSON.stringify(f)).join('\n') + '\n', { headers: { 'content-type': 'application/x-ndjson' } });
-      if (/You decide one thing/u.test(raw)) return new Response([{ admitted: { backend } }, { event: { type: 'text', delta: 'KEPT' } }, { done: true }].map(f => JSON.stringify(f)).join('\n') + '\n', { headers: { 'content-type': 'application/x-ndjson' } }); // the second reading
+      if (/Reply with one line: KEPT, or LOST/u.test(raw)) return new Response([{ admitted: { backend } }, { event: { type: 'text', delta: 'KEPT' } }, { done: true }].map(f => JSON.stringify(f)).join('\n') + '\n', { headers: { 'content-type': 'application/x-ndjson' } }); // the second reading
       asked.push(req.headers.get('authorization') === `Bearer ${KEY}` ? backend : 'wrong key');
       const text = backend === 'agy' ? 'author\n' : 'author\nmain fix\n'; // the first brain drops main's side: its answer is refused
       return new Response([{ admitted: { backend } }, { event: { type: 'text', delta: text } }, { done: true }].map(f => JSON.stringify(f)).join('\n') + '\n', { headers: { 'content-type': 'application/x-ndjson' } });

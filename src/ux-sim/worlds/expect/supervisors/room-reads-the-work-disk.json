@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ROOM-READS-THE-WORK-DISK": {
+      "expect": "green",
+      "reason": "Placement uses the work disk, root has an independent safety floor, and pressure cleanup targets the low disk.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

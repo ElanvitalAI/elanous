@@ -1,10 +1,13 @@
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { isAbsolute, relative, resolve, sep, join } from 'node:path';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { basename, dirname, isAbsolute, relative, resolve, sep, join } from 'node:path';
 import { publicAppAddress } from './console-address.js';
 import { resolveAppDeploymentOwner, type AppMemberOwnerReceipt } from './app-deployment-owner.js';
 import { parseAppManifest } from './app-contract.js';
+import { planAppApiRoleChecks } from './app-api-contract-check.js';
+import { loadNexusAppHost } from './app-host.js';
 import { DEFAULT_APP_PROMOTE_RECEIPT_TTL_MS } from './app-promote.js';
 import { verifiedAppDeploymentUrl } from './app-publish.js';
 import type { AppSimulationStore } from './app-simulation-db.js';
@@ -44,6 +47,8 @@ export interface AppSiteDeploymentRuntime {
   readonly resolveExistingSource?: (input: { appSlug: string; userSlug: string; owner: AppSiteDeploymentOwner }) => Promise<AppSiteDeploymentSource>;
   /** Optional UX SELF-PROOF simulation receipt verifier; when wired, deploy requires a valid simulationReceipt. */
   readonly verifySimulationReceipt?: (input: { appSlug: string; receiptId: string; owner: AppSiteDeploymentOwner }) => Promise<boolean>;
+  /** Trusted server-side real-host contract verification for this exact source and build. */
+  readonly verifyRealHostContract?: (input: { appSlug: string; source: AppSiteDeploymentSource; build: AppSiteDeploymentBuild; owner: AppSiteDeploymentOwner }) => Promise<boolean>;
   /** Optional default template id for verified publisher hook when deploying via template mode. */
   readonly defaultTemplateId?: string;
   /** Removes only a source directory created by this deployment attempt. */
@@ -453,6 +458,47 @@ async function readDeployRequest(request: Request): Promise<ParsedDeployRequest 
 }
 
 /** Owner-only Nexus hook. Every stage is injected so simulation can exercise the same API without a real publish. */
+/**
+ * Server-side real-host contract verification for a built app before public publish:
+ * validates the manifest and, when API endpoints are declared, mounts the app on an
+ * isolated `NexusAppHost` instance to verify real host loading and contract compilation.
+ */
+export async function verifyBuiltAppRealHostContract(input: {
+  readonly appSlug: string;
+  readonly source: AppSiteDeploymentSource;
+  readonly owner: AppSiteDeploymentOwner;
+  readonly publicUserSlug?: string;
+}): Promise<boolean> {
+  const manifestPath = join(input.source.appRoot, 'app.yaml');
+  if (!existsSync(manifestPath)) return false;
+  let parsed: ReturnType<typeof parseAppManifest>;
+  try {
+    parsed = parseAppManifest(readFileSync(manifestPath, 'utf8'));
+  } catch {
+    return false;
+  }
+  if (!parsed.ok || parsed.manifest.slug !== input.appSlug) return false;
+  if (planAppApiRoleChecks(parsed.manifest).length === 0) return true;
+  const sourceRoot = resolve(input.source.appRoot);
+  if (basename(sourceRoot) !== input.appSlug) return false;
+  const tempRoot = mkdtempSync(join(tmpdir(), 'nexus-real-host-contract-'));
+  let loaded: ReturnType<typeof loadNexusAppHost> | undefined;
+  try {
+    loaded = loadNexusAppHost(dirname(sourceRoot), undefined, {
+      dir: join(tempRoot, 'auth'),
+      key: randomBytes(32).toString('hex'),
+      protectionDirectory: join(tempRoot, 'protection'),
+      databaseDirectory: join(tempRoot, 'db'),
+    }, input.publicUserSlug);
+    return loaded.appHost.slugs.includes(input.appSlug);
+  } catch {
+    return false;
+  } finally {
+    loaded?.appHost.close();
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+}
+
 export function createAppSiteDeployRoute(runtime?: AppSiteDeploymentRuntime) {
   return async (request: Request): Promise<Response | undefined> => {
     const url = new URL(request.url);
@@ -495,6 +541,16 @@ export function createAppSiteDeployRoute(runtime?: AppSiteDeploymentRuntime) {
           : await runtime.createFromTemplate({ appSlug, templateId: parsedRequest.templateId!, userSlug, owner });
         const build = await runtime.build({ appSlug, source });
         if (!build.verifyText.trim()) throw new Error('build verification text is required');
+        assertLockHeld();
+        const verifyRealHostContract = runtime.verifyRealHostContract
+          ?? (runtime.verifySimulationReceipt || existsSync(join(source.appRoot, 'app.yaml'))
+            ? ({ appSlug: slug, source: src, owner: appOwner }) =>
+                verifyBuiltAppRealHostContract({ appSlug: slug, source: src, owner: appOwner, publicUserSlug: runtime.configuredPublicUserId })
+            : undefined);
+        if (verifyRealHostContract && await verifyRealHostContract({ appSlug, source, build, owner }) !== true) {
+          await runtime.discard?.(source);
+          return jsonError('real-host-contract-failed', 403);
+        }
         // The source lock's live-holder policy keeps it owned across this awaited publish call.
         assertLockHeld();
         await runtime.publish({ appSlug, userSlug, publicUrl, build, owner });

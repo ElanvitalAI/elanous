@@ -12,7 +12,9 @@
 //   observe:  every state change is an event (`emit`): disclosure · declined · confirm · thinking · card · stop-armed · overlay.
 //   judge:    voice addressee first, then consent, then irreversible confirmation, then the run; one run at a time; one card per accepted run.
 //   repair:   no on-device STT → «type the task instead»; a run cut short → a stopped card with the one next step.
+import { asksToDrawInApp, DRAW_APP } from '../../../../src/rtcu/draw-in-app/asked';
 import { createAddresseeGate } from '../../../../src/voice/addressee';
+import { twoPartRequest } from '../../../../src/rtcu/multi-os/two-part-request';
 import { OUTPUT_CARD_KIND, REPLAY_LABEL } from '../../../../src/rtcu/output-card-types';
 import type { OutputCard } from '../../../../src/rtcu/output-card-types';
 
@@ -75,7 +77,8 @@ export type ScreenSubmitResult =
   | { readonly state: 'card'; readonly card: ScreenChatCard }
   | { readonly state: 'stopped'; readonly card: ScreenChatCard };
 
-const IRREVERSIBLE_WORDS = /\b(?:delete|remove|erase|send|pay|purchase|submit|post)\b|삭제|제거|지우|보내|전송|결제|구매|제출|게시/gi;
+// Korean verbs change their last syllable («지우다» is said as «지워 줘»), so each stem stands with the syllables it takes. A word too many only asks once more.
+const IRREVERSIBLE_WORDS = /\b(?:delete|remove|erase|send|pay|purchase|submit|post)\b|삭제|제거|지[우워운울움웁웠]|없[애앨앤앴앱]|비[우워운울움웁웠]|버[리려린릴림립렸]|보[내낸낼냄냅냈]|전송|발송|결제|송금|이체|구매|주문|제출|게시|폐기|초기화|포맷|취소|해지|탈퇴/gi;
 
 /** Recognize the narrow, explicit list form, not arbitrary prose. The original request still goes to the planner. */
 export function extractConjoinedFillValues(text: string): string[] | null {
@@ -101,10 +104,34 @@ export function hasConcreteFillValues(text: string): boolean {
 }
 
 /** An explicit `:screen <App>: <task>` addresses the agent; ambient voice is ordinary chat. */
-/** Recognize explicit Notepad content; contextual references remain in ordinary chat. */
-export function parseNotepadRequest(text: string): ScreenInstruction | null {
+const QUOTES: Readonly<Record<string, string>> = { '"': '"', '“': '”', '«': '»', "'": "'" };
+/** A plain request to write one quoted text into Notepad. Anything less clear than that stays a chat message. */
+function notepadRequest(say: string): ScreenInstruction | null {
+  // An apostrophe inside a word (don't) is not a quote mark.
+  const marks = [...say.matchAll(/["“”«»]|(?<![a-z])'|'(?![a-z])/gi)];
+  const [open, close] = marks;
+  if (marks.length !== 2 || QUOTES[open![0]] !== close![0]) return null;
+  const content = say.slice(open!.index! + 1, close!.index);
+  const request = `${say.slice(0, open!.index)} ${say.slice(close!.index! + 1)}`.replaceAll('’', "'");
+  if (!/메모장|\bnotepad\b/i.test(request) || /엑셀|\bexcel\b/i.test(request) || !content || /[\r\n]/.test(content) || /[?？]/.test(request)) return null;
+  if (/(?:까요|나요|습니까|니|는지|줄래|수\s*있어|수\s*있나요)\s*[.!]?$/i.test(request) || /^(?:can|could|would|will|does|do|is|how|what|why)\b/i.test(request.trim())) return null;
+  if (/(?:입력|적|쓰)(?:하)?지\s*(?:마|말|않)|(?:써|적혀|입력돼|입력되어)\s*있|(?:don't|do not|never)\s+(?:write|type)/i.test(request)) return null;
+  // «Explain how to write …» asks for words, not for the screen.
+  if (/\bhow\s+to\b|\b(?:explain|describe|teach|tell|show\s+(?:me|us)|help\s+me\s+understand)\b|방법|설명|알려\s*(?:줘|주)|가르쳐|어떻게/i.test(request)) return null;
+  if (!/써|적어|입력|\b(?:write|type)\b/i.test(request)) return null;
+  const noSave = /저장[은는을를할]?\s*(?:하지|안|말|금지|없이|필요)|안\s*저장|\b(?:don't|do not|without|not|never|no need to)\s+sav/i.test(request);
+  return { app: 'Notepad', say: `type "${content}"${!noSave && /저장|\bsave\b/i.test(request) ? ' and save' : ''}`, irreversible: [] };
+}
+
+/** Recognize explicit Notepad content or a narrow reference with supplied chat context. */
+export function parseNotepadRequest(text: string, context?: string): ScreenInstruction | null {
   const say = text.trim();
   if (say.length > 4000) return null;
+  // Only resolve the exact reference when a single, representable preceding text is available.
+  // The start card still shows that text and requires approval before any input.
+  if (/^메모장에\s+이 글을\s+적어\s+저장해\s*줘[.!?]?$/u.test(say) && context && context.trim() === context && context.length <= 3000 && !/["\r\n]/.test(context)) {
+    return { app: 'Notepad', say: `type "${context}" and save`, irreversible: [] };
+  }
   const ko = /^메모장에\s+"([^"\r\n]+)"\s*(?:을|를)?\s*(?:적어|써|입력하고)\s*저장해\s*줘[.!?]?$/u.exec(say);
   const en = /^write\s+"([^"\r\n]+)"\s+in\s+notepad\s+and\s+save\s+it[.!?]?$/i.exec(say);
   const content = ko?.[1] ?? en?.[1];
@@ -118,7 +145,12 @@ export function parseNotepadRequest(text: string): ScreenInstruction | null {
 /** A plain request to put values into Excel («fill this table into Excel»). The daemon's planner decides whether it really is one. */
 export function parseFillRequest(text: string): ScreenInstruction | null {
   const say = text.trim();
-  if (say.startsWith(SCREEN_PREFIX) || say.length > 4000 || !/엑셀|\bexcel\b/i.test(say) && !(/\bsheet\b/i.test(say) && /https?:\/\//i.test(say))) return null;
+  if (say.startsWith(SCREEN_PREFIX) || say.length > 4000) return null;
+  if (asksToDrawInApp(say)) return { app: DRAW_APP, say, irreversible: [] };
+  if (twoPartRequest(say) || (/\bpc\b/i.test(say) && !/(?:윈도우|윈도|windows|맥|\bmac\b|virtual\s*(?:pc|machine)|parallels|가상|패러렐즈)/i.test(say))) return { app: 'EXCEL', say, irreversible: [] };
+  const note = notepadRequest(say);
+  if (note) return note;
+  if (!/엑셀|\bexcel\b/i.test(say) && !(/\bsheet\b/i.test(say) && /https?:\/\//i.test(say))) return null;
   // A named page brings the values itself; without one the sentence must carry them.
   if (!/채워|채우|넣|적어|적고|입력|써|\b(?:fill|put|enter|write|type)\b/i.test(say) || !hasConcreteFillValues(say) && !/https?:\/\//i.test(say)) return null;
   return { app: 'EXCEL', say, irreversible: [] };
@@ -185,7 +217,7 @@ export function createScreenChatGate(deps: ScreenGateDeps) {
   let armedAt: number | null = null;
   let overlayExpanded = false;
 
-  async function submit(input: { readonly text: string; readonly via: ScreenVia }): Promise<ScreenSubmitResult> {
+  async function submit(input: { readonly text: string; readonly via: ScreenVia; readonly notepadContext?: string }): Promise<ScreenSubmitResult> {
     let text = input.text;
     // Voice (CEO 12-22 #49587×#49601): an explicit `:screen` line runs as typed; speech without the wake word is
     // ignored silently (no event); a wake word with an unclear app or task gets one needs-human card; a wake word

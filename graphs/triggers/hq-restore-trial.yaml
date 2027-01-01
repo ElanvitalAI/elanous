@@ -1,0 +1,44 @@
+# HQ-RESTORE-TRIAL — Sunday 07:30: the newest daily survival copy is opened and checked (scripts/backup/restore-trial.py).
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: hq-restore-trial
+  version: 1.0.0
+  layer: flow
+  purpose: 매일 백업 사본을 주 1회 실제로 풀어 본다 — 데이터베이스 · 이름 붙은 부분 · 걸린 시간
+cap: L3
+supervisors:
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, hitl ] }
+loop:
+  title: 본부 백업 복원 시험 — 일 07:30 · 다른 날은 «지난 일요일 시험이 있었나»
+  root: 수호자
+  managed_by: trigger-registry
+  description: >-
+    The run wakes every day. On Sunday it opens the newest daily copy in an own folder (mode 700, lowest priority, removed at the end), checks every database and every part that graphs/policies/hq-survival-backup.yaml names. On the other days it asks whether last Sunday had a trial. A red or a missing trial goes to OP's seat mail and fails the run. Rows: {stateRoot}/loops/hq-restore-trial/trials.jsonl.
+  owner: OP
+  scope: hq
+  trigger:
+    cron: '30 7 * * *'
+    time_zone: Asia/Seoul
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/loops/hq-restore-trial/run.stamp'
+  failure:
+    goal_deadline_min: 100 # up to 20 min for the load to fall · 14 min measured on 12-31
+    max_attempts: 1
+entry: run
+terminal: [ done, failed ]
+nodes:
+  - id: run
+    type: agent
+    recipe: cmd:host-schedule-run
+    max_visits: 1
+    with:
+      command: "/usr/bin/env python3 {runtimeRoot}/scripts/backup/restore-trial.py --weekly --state-dir {stateRoot} --stage {home}/.elanous-hq-survival-stage --policy {runtimeRoot}/graphs/policies/hq-survival-backup.yaml"
+      timeout_sec: 5400
+      stamp: '{stateRoot}/loops/hq-restore-trial/run.stamp'
+      log: '{stateRoot}/loops/hq-restore-trial/run.log'
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
+edges:
+  - { from: run, on: outcome, map: { ok: done, fail: failed, error: failed } }

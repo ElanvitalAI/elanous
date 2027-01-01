@@ -3,6 +3,13 @@ view:
   default: simple
   storage_key: elanous.desktop.view.v1
   parts_storage_key: elanous.desktop.view.parts.v1
+# ONE-LEFT-MENU (대표 12-28) — the left menu of the app window: one column, one memory, on every page and in both views. Folded = the
+# icons; open = the same icons at the same places with their names, and under them the list of the page that is shown.
+# Read by apps/pwa/src/lib/left-menu.ts.
+left_menu:
+  storage_key: elanous.desktop.left-menu.v1
+  folded_width_px: 48
+  open_width_px: 260
 modes:
   default: chat
   storage_key: elanous.desktop.space.v1

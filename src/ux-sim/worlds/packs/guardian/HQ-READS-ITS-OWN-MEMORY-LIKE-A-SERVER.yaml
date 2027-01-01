@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: HQ-READS-ITS-OWN-MEMORY-LIKE-A-SERVER
+    module: src/ux-sim/sim-world/guardian/HQ-READS-ITS-OWN-MEMORY-LIKE-A-SERVER.ts

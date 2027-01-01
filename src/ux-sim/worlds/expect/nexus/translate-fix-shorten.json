@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/TRANSLATE-FIX-SHORTEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The phone transforms a pasted order with copy and send, leaves no chat, preserves input on an empty answer, and refuses tools."
+    }
+  }
+}

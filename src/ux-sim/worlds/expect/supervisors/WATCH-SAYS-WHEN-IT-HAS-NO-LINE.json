@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WATCH-SAYS-WHEN-IT-HAS-NO-LINE": {
+      "expect": "green",
+      "greenSince": "WATCH-SAYS-WHEN-IT-HAS-NO-LINE",
+      "reason": "The paired wrist receives the open questions after a simulated line interruption."
+    }
+  }
+}

@@ -10,6 +10,8 @@ import type { SimWorldScenario } from '../types.js';
 const HEAD = 'a'.repeat(40);
 const CORE = 'A member session swap keeps the old permission';
 const PROOF = 'MEMBER-SESSION-SWAP-PROOF';
+/** The name an earlier review invented: no scene of this repository may have it (`member-session-swap` was written since). */
+const INVENTED = 'member-session-swap-never-written';
 const PACK = 'src/ux-sim/worlds/packs/desktop/member-session.yaml';
 const diffWith = (scene: boolean) => 'diff --git a/src/session.ts b/src/session.ts\n-old\n+new // C1\n' + (scene
   ? `diff --git a/${PACK} b/${PACK}\n+scenarios:\n+  - id: ${PROOF}\n+    module: src/ux-sim/sim-world/desktop/member-session.ts\n` : '');
@@ -27,7 +29,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       process.env.ELANOUS_STATE_DIR = root; setElanousConfigDir(root);
       const file = join(dir, `pr-5502-${HEAD.slice(0, 12)}.json`);
       writeFileSync(file, JSON.stringify({ pr: '5502', headCommit: HEAD, at: '2026-12-18T06:50:37Z', reviewed: true, verdict: 'warn', mustFix: [], shouldFix: [],
-        findings: [{ text: CORE, class: 'core', fixed: true, scene: 'member-session-swap' }], reviewInputChars: 1000, reviewDurationMs: 1000 }));
+        findings: [{ text: CORE, class: 'core', fixed: true, scene: INVENTED }], reviewInputChars: 1000, reviewDurationMs: 1000 }));
       let intent = '';
       const deps: SelfReviewCliDeps = {
         gh: args => args[1] === 'diff' || (args[0] === 'api' && args[1]?.includes('/compare/')) ? { status: 0, stderr: '', stdout: diffWith(scene) }
@@ -65,7 +67,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (bound.core?.scene !== PROOF || bound.core.fixed !== true || !bound.clearWhenGreen) return bad('the chosen scene was not bound');
       if (bound.clearWhenRed) return bad('the finding cleared without its scene passing');
       if (twice.core?.scene !== PROOF || !twice.clearWhenGreen || twice.clearWhenRed) return bad('the same answer printed twice was not one answer');
-      for (const r of [invented, noReason, none, conflict, lateValid]) if (r.core?.scene !== 'member-session-swap' || r.clearWhenGreen) return bad('an unlisted scene, a missing reason or NONE was accepted');
+      for (const r of [invented, noReason, none, conflict, lateValid]) if (r.core?.scene !== INVENTED || r.clearWhenGreen) return bad('an unlisted scene, a missing reason or NONE was accepted');
       if (noScenes.intent.includes('FINDING-SCENE')) return bad('asked although the PR has no scene');
       return { ok: true };
     } finally {

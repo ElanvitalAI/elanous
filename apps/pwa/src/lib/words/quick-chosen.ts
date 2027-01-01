@@ -1,0 +1,16 @@
+export const QUICK_CHOSEN_KO = {
+  'What goes on the buttons': '버튼에 둘 것',
+  'Choose up to eight actions. The small widget shows the first four.': '여덟 개까지 고르세요. 작은 위젯에는 앞의 네 개가 보입니다.',
+  'Small widget preview': '작은 위젯 미리보기',
+  'Wide widget preview': '넓은 위젯 미리보기',
+  'No actions chosen': '고른 행동이 없습니다',
+  'Move {name} up': '{name} 위로',
+  'Move {name} down': '{name} 아래로',
+  'Up': '위로',
+  'Down': '아래로',
+  'Choose {name}': '{name} 고르기',
+  'Remove {name}': '{name} 빼기',
+  'Save button choices': '버튼 선택 저장',
+  'Button choices saved': '버튼 선택을 저장했습니다',
+  'Could not load or save button choices. Try again.': '버튼 선택을 불러오거나 저장하지 못했습니다. 다시 해 주세요.',
+} as const;

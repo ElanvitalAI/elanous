@@ -15,7 +15,7 @@ export interface SimKitRunRow {
   readonly runId: string;
   readonly summaryPath: string;
   /** pass = every engine pass/promoted · xfail = a registered red scene failing for its registered reason · fail = anything else. */
-  readonly status: 'pass' | 'xfail' | 'fail';
+  readonly status: 'pass' | 'xfail' | 'fail' | 'not-measured';
   readonly ok: boolean;
   /** engine → kernel verdict for this scene on this seed. */
   readonly verdicts: Readonly<Record<string, string>>;
@@ -50,7 +50,7 @@ export interface SimKitReceipt {
   /** green = ≥ 1 passing run · 0 failing runs (xfail is reported, never counted as a pass) · with --pr every scene has ≥ minSeeds
    *  passing seeds.
    *  expected-red = a complete --cell run with only registered xfails and no PR passing-seed requirement. */
-  readonly verdict: 'green' | 'expected-red' | 'red';
+  readonly verdict: 'green' | 'expected-red' | 'red' | 'not-measured';
   readonly why: readonly string[];
   readonly events: readonly string[];
   /** sha256 over the deterministic part (scenes · seeds · verdicts · metrics) — same inputs ⇒ same digest. */
@@ -105,6 +105,8 @@ export function buildSimKitReceipt(input: {
   const why: string[] = [];
   for (const run of input.runs) if (run.status === 'fail') why.push(`${run.scene} seed ${run.seed}: ${run.firstDiff ?? (Object.entries(run.verdicts).map(([e, v]) => `${e}=${v}`).join(' ') || 'not measured')}`);
   const passing = input.runs.filter((run) => run.status === 'pass').length;
+  const unmeasured = input.runs.filter((run) => run.status === 'not-measured');
+  for (const run of unmeasured) why.push(`${run.scene} seed ${run.seed}: ${run.firstDiff ?? 'not measured'}`);
   const xfails = input.runs.filter((run) => run.status === 'xfail').length;
   const expectedRed = Boolean(input.cell) && input.minSeeds === null
     && xfails > 0 && xfails === input.runs.length && xfails === input.scenes.length * input.seeds.length;
@@ -121,13 +123,13 @@ export function buildSimKitReceipt(input: {
   const totals = { runs: input.runs.length, pass: passing, xfail: xfails,
     failures: input.runs.filter((run) => run.status === 'fail').length,
     wallMs: input.runs.reduce((sum, run) => sum + run.wallMs, 0), metrics };
-  const verdict = why.length > 0 ? 'red' : expectedRed ? 'expected-red' : 'green';
+  const verdict = totals.failures > 0 ? 'red' : unmeasured.length > 0 ? 'not-measured' : why.length > 0 ? 'red' : expectedRed ? 'expected-red' : 'green';
   const stable = { world: input.world, scenes: input.scenes, seeds: input.seeds, engine: input.engine,
     runs: input.runs.map((run) => ({ seed: run.seed, scene: run.scene, status: run.status, verdicts: run.verdicts, metrics: run.metrics })) };
   const digest = createHash('sha256').update(canonicalJson(stable)).digest('hex');
   const head12 = input.sourceHead ? input.sourceHead.slice(0, 12) : 'unknown';
   const e4Status = expectedRed ? ` · expected-red ${totals.xfail} · unexpected ${totals.failures}` : '';
-  const e4 = verdict !== 'red' && input.cell
+  const e4 = (verdict === 'green' || verdict === 'expected-red') && input.cell
     ? `E4 sim 층 — runId ${input.runs[0]?.runId ?? 'none'} · head ${head12} · 칸 ${input.cell} · eln sim run ${input.ref} · ${input.scenes.length} scene × ${input.seeds.length} seed · pass ${totals.pass}/${totals.runs}${e4Status} · digest ${digest.slice(0, 12)} · rc 0`
     : null;
   return { schema: 'simkit-receipt@1', ref: input.ref, world: input.world, scenes: input.scenes, seeds: input.seeds, engine: input.engine, sandbox: input.sandbox ?? 'sandbox',

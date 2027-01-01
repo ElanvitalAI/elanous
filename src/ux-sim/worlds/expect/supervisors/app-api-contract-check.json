@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/APP-API-CONTRACT-CHECK": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Version compatibility is checked through the app simulation runner."
+    }
+  }
+}

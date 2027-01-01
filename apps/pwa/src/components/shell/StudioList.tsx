@@ -1,4 +1,5 @@
 import React from 'react';
+import Link from 'next/link';
 
 export interface StudioRow {
   id: string;
@@ -38,14 +39,13 @@ export function StudioList({ studios, korean = false, onOpen, onGet }: {
     const missing = studio.missingPacks.length > 0;
     const denied = studio.accessDecision?.allowed === false;
     return <li key={studio.id}>
-      {studio.id === 'finance' && !denied && !missing ? <a href="/finance" className="rounded px-2 py-1 text-left underline hover:bg-accent focus-visible:outline focus-visible:outline-2" data-studio={studio.id}>
+      {studio.id === 'finance' && !denied && !missing ? <Link href="/finance" className="rounded px-2 py-1 text-left underline hover:bg-accent focus-visible:outline focus-visible:outline-2" data-studio={studio.id}>
         <span>{name}</span>
-      </a> : <button type="button" className="rounded px-2 py-1 text-left hover:bg-accent focus-visible:outline focus-visible:outline-2" data-studio={studio.id}
+      </Link> : <button type="button" className="rounded px-2 py-1 text-left hover:bg-accent focus-visible:outline focus-visible:outline-2" data-studio={studio.id}
         disabled={denied} onClick={() => { if (!denied) (missing ? onGet : onOpen)?.(studio); }}>
         <span>{name}</span>
       </button>}
         {studio.accessDecision?.state === 'preview' && <span> · {korean ? '미리 보기' : 'Preview'}</span>}
-        {studio.accessDecision?.state === 'hidden' && <span> · {korean ? '공개 전' : 'Not yet public'}</span>}
         {missing && <span> · {korean ? '받기' : 'Get'}</span>}
       {missing && <p className="px-2">{korean ? '이 스튜디오에 필요한 팩이 아직 없습니다' : 'This studio needs a pack that is not installed'}: {studio.missingPacks.join(', ')}</p>}
       {denied && studio.accessDecision?.reason && (

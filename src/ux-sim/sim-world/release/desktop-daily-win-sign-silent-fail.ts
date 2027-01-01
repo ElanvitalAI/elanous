@@ -5,7 +5,7 @@ import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
 import { createRun, desktopReleaseWarning, loadRun, readLedger, runDir, saveRun, tickRelease, type ExecDeps } from '../../../release-loop/release-graph-exec.js';
 import { desktopReleasePolicy, runDesktopBuild } from '../../../../scripts/release-loop/desktop-build-node.js';
-import { runDailyDesktopCli } from '../../../../scripts/release-loop/desktop-daily.js';
+import { runDailyDesktopCli, runDailyDesktopVisit } from '../../../../scripts/release-loop/desktop-daily.js';
 import { loadFeedPolicy } from '../../../../scripts/release-loop/desktop-feed-publish.js';
 import { runWindowsFeedNode } from '../../../../scripts/release-loop/desktop-win-feed-stage.js';
 import type { DesktopWinSignDeps, DesktopWinSignResult } from '../../../../scripts/release-loop/desktop-win-sign-node.js';
@@ -268,6 +268,154 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const graphBlocker = { status: buildStep.status, owner: after.hardStop?.step ?? null,
       soft: buildStep.by === 'graph(soft-fail)', card: !!opCard, stage: stageStep.status, publish: publishStep.status };
     const expectedBlocker = { status: 'failed', owner: BUILD, soft: false, card: true, stage: 'pending', publish: 'pending' };
+    // Cross the shipped visit entry from the graph for both Windows failure events.
+    const boundarySecret = 'fixture-value-9182';
+    // Three ways Windows fails: the signing itself, the packed service that does not start on the signing machine, the feed stage.
+    for (const [failed, signFails, said] of [
+      [SIGN, 'Windows signing failed', 'Windows signing failed'],
+      [SIGN, 'packed service failed to start on the signing machine (exit 1): no answer', 'packed service failed to start'],
+      [STAGE, 'Windows signing failed', 'feed staging failed'],
+    ] as const) {
+      const visitRoot = join(root, `boundary-${failed}-${said.replaceAll(' ', '-')}`);
+      const visitState = createRun(visitRoot, { version, quick: true, clock, prepDir: prepared }, now, planOptions);
+      for (const [id, step] of Object.entries(visitState.steps)) step.status = id === failed ? 'pending' : 'done';
+      saveRun(visitRoot, visitState);
+      const visitLogs = join(runDir(visitRoot, version), 'logs');
+      mkdirSync(visitLogs, { recursive: true });
+      writeFileSync(join(visitLogs, 'verify.rc'), '0');
+      writeFileSync(join(visitLogs, BUILD + '.rc'), '0');
+      writeFileSync(join(visitLogs, BUILD + '.output.json'), JSON.stringify({ outcome: 'ok', version, commit }));
+      if (failed === STAGE) {
+        writeFileSync(join(visitLogs, SIGN + '.rc'), '0');
+        writeFileSync(join(visitLogs, SIGN + '.output.json'), JSON.stringify({ outcome: 'ok', version, commit, signing: 'windows-signed' }));
+      }
+      const visitJobs: Array<() => Promise<void>> = [];
+      const visitCards: string[] = [];
+      const visitExecutor: ExecDeps = {
+        ...executor, stateRoot: visitRoot,
+        post: (to, _kind, body) => { if (to === 'OP') visitCards.push(body); return 'fixture'; },
+        start(step, _cmd, logPath, rcPath) {
+          visitJobs.push(async () => {
+            const lines: string[] = [];
+            const code = await runDailyDesktopVisit('unused', [step.id, version, prepared, cut], join(visitLogs, step.id + '.receipt.json'), { platform: 'linux' }, {
+              sign: async () => { throw new Error(`${signFails} password=${boundarySecret}`); },
+              feed: async () => { throw new Error(`feed staging failed password=${boundarySecret}`); },
+              secrets: { PASSWORD: boundarySecret }, logError: line => lines.push(line),
+            });
+            writeFileSync(logPath, lines.join('\n'));
+            writeFileSync(rcPath, String(code));
+          });
+          return process.pid;
+        },
+      };
+      await tickRelease(version, visitExecutor);
+      assert.equal(visitJobs.length, 1, `${failed} must actually start`);
+      await visitJobs.shift()!();
+      await tickRelease(version, visitExecutor);
+      const actual = loadRun(visitRoot, version)!;
+      const failureReceipt = readFileSync(join(visitLogs, failed + '.receipt.json'), 'utf8');
+      const failureLog = readFileSync(join(visitLogs, failed + '.log'), 'utf8');
+      const failureRows = readLedger(visitRoot, version);
+      assert.equal(readFileSync(join(visitLogs, failed + '.rc'), 'utf8'), '1');
+      assert.equal(actual.steps[failed]?.status, 'failed');
+      assert.notEqual(actual.steps[failed]?.by, 'graph(soft-fail)');
+      // One part's failure holds that part: Windows is held by name and loudly; the release itself is not stopped (npm and the Mac feed go on).
+      assert.ok(!actual.hardStop, `${failed} stopped the whole release: ${JSON.stringify(actual.hardStop)}`);
+      assert.ok(!failureRows.some(row => row.kind === 'hard-stop'), `${failed} wrote a hard stop`);
+      assert.ok(failureRows.some(row => row.kind === 'step-failed' && row.step === failed && row.hard === true), `boundary ${failed}`);
+      assert.deepEqual(failureRows.filter(row => row.kind === 'card' && row.step === failed).map(row => row.key), ['windows-held'], `blocker card ${failed}`);
+      assert.ok(visitCards.some(body => body.includes('Windows is NOT released by this run') && body.includes(failed) && body.includes(said) && body.includes(`--resume ${failed}`)), `the card of ${failed} is not loud: ${visitCards.join(' | ')}`);
+      assert.ok(failureRows.some(row => row.kind === 'wake' && row.to === 'REL' && row.step === failed), `REL is not woken for ${failed}`);
+      assert.ok(failureReceipt.includes(failed === SIGN ? 'win-signing' : 'feed-signing'), `boundary ${failed}`);
+      assert.ok(failureLog.includes(failed === SIGN ? 'win-signing' : 'feed-signing'), `boundary ${failed}`);
+      assert.ok(!failureReceipt.includes(boundarySecret) && !failureLog.includes(boundarySecret) && !visitCards.join('\n').includes(boundarySecret));
+    }
+
+    const unsignedLogs = join(root, 'visit-unsigned');
+    mkdirSync(unsignedLogs, { recursive: true });
+    writeFileSync(join(unsignedLogs, 'verify.rc'), '0');
+    writeFileSync(join(unsignedLogs, BUILD + '.rc'), '0');
+    writeFileSync(join(unsignedLogs, BUILD + '.output.json'), JSON.stringify({ outcome: 'ok', version, commit }));
+    writeFileSync(join(unsignedLogs, SIGN + '.rc'), '0');
+    writeFileSync(join(unsignedLogs, SIGN + '.output.json'), JSON.stringify({ outcome: 'ok', version, commit, signing: 'windows-unsigned' }));
+    let unsignedFeedCalls = 0;
+    const unsignedLines: string[] = [];
+    const unsignedExit = await runDailyDesktopVisit('unused', [STAGE, version, prepared, cut], join(unsignedLogs, STAGE + '.receipt.json'), { platform: 'linux' }, {
+      feed: async () => { unsignedFeedCalls++; throw new Error('unexpected feed'); }, logError: line => unsignedLines.push(line),
+    });
+    assert.equal(unsignedExit, 1);
+    assert.equal(unsignedFeedCalls, 0);
+    assert.ok(unsignedLines.some(line => line.includes('Unsigned Windows builder path')));
+    assert.equal(JSON.parse(readFileSync(join(unsignedLogs, STAGE + '.receipt.json'), 'utf8')).outcome, 'fail');
+
+    // The login-session child runs the real CLI; only launchd and the build event are synthetic.
+    const loginRoot = join(root, 'login-boundary');
+    const loginVersion = (parse(readFileSync(join(import.meta.dir, '../../../../graphs/policies/release-desktop-steps.yaml'), 'utf8')) as { early_from: string }).early_from;
+    const loginPrepared = join(loginRoot, 'prepared');
+    const loginDist = join(loginPrepared, policy.cli_dir);
+    const loginLogs = join(loginRoot, 'logs');
+    mkdirSync(loginDist, { recursive: true });
+    mkdirSync(loginLogs, { recursive: true });
+    writeFileSync(join(loginDist, policy.cli_package), 'candidate');
+    writeFileSync(join(loginPrepared, policy.release_manifest), JSON.stringify({ version: loginVersion, tag: 'v' + loginVersion, sourceCommit: commit, distDir: loginDist, publicRepo: 'fixture/release' }));
+    const loginReceipt = join(loginLogs, BUILD + '.receipt.json');
+    const loginOutput = join(loginLogs, BUILD + '.output.json');
+    const loginArgs = [BUILD, loginVersion, loginPrepared, cut];
+    const originalCwd = process.cwd();
+    const originalTmp = process.env.TMPDIR;
+    const loginLines: string[] = [];
+    let bootouts = 0;
+    let child: Promise<void> | undefined;
+    let rcPath = '';
+    try {
+      process.env.TMPDIR = loginRoot;
+      process.chdir(loginRoot);
+      const loginVisit = async (fail: boolean) => {
+        const launchctl = (args: string[]) => {
+          const ok = (stdout = '') => ({ status: 0, stdout, stderr: '' });
+          if (args[0] === 'managername') return ok('System');
+          if (args[0] === 'print') return /^gui\/\d+$/.test(args[1]!) ? ok('domain') : { status: 113, stdout: '', stderr: 'absent' };
+          if (args[0] === 'bootstrap') {
+            const plist = readFileSync(args[2]!, 'utf8');
+            rcPath = plist.match(/<string>([^<]*\/rc)<\/string>/)?.[1] ?? '';
+            assert.ok(rcPath.startsWith(loginRoot + '/'), 'login temporary files must remain in the universe');
+            return ok();
+          }
+          if (args[0] === 'kickstart') {
+            child = (async () => {
+              const code = await runDailyDesktopCli(loginArgs, loginReceipt, {
+                build: fail ? async () => { throw new Error('Mac signing failed password=fixture-retry-secret'); }
+                  : async () => ({ outcome: 'ok', assetsDir: loginLogs, assets: [], signing: 'mac-developer-id' }) as never,
+                secrets: { PASSWORD: 'fixture-retry-secret' }, logError: line => loginLines.push(line),
+              });
+              writeFileSync(rcPath, String(code));
+            })();
+            return ok();
+          }
+          if (args[0] === 'bootout') { bootouts++; return ok(); }
+          throw new Error(`unexpected synthetic launchd call ${args[0]}`);
+        };
+        // The fake child finishes on the next turn; polling waits for its real CLI promise.
+        return runDailyDesktopVisit('synthetic-job', loginArgs, loginReceipt, { platform: 'darwin', env: { NODE_ENV: 'test' }, launchctl, pollMs: 1, write: line => loginLines.push(line) });
+      };
+      assert.equal(await loginVisit(false), 0);
+      const priorReceipt = readFileSync(loginReceipt, 'utf8');
+      const priorOutput = readFileSync(loginOutput, 'utf8');
+      assert.equal(JSON.parse(priorReceipt).outcome, 'ok');
+      assert.equal(await loginVisit(true), 1);
+      assert.equal(readFileSync(loginReceipt, 'utf8'), priorReceipt);
+      assert.equal(readFileSync(loginOutput, 'utf8'), priorOutput);
+      assert.ok(loginLines.some(line => line.includes('causeKind=mac-signing')));
+      assert.ok(loginLines.some(line => line.includes('Mac desktop release incomplete')));
+      assert.ok(!loginLines.join('\n').includes('fixture-retry-secret'));
+      assert.equal(bootouts, 2);
+    } finally {
+      try { await child; } finally {
+        process.chdir(originalCwd);
+        if (originalTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = originalTmp;
+      }
+    }
+
     const cases: Array<{ part: string; event: string; expect: unknown; observed: unknown }> = [
       { part: 'C1.1', event: 'desktop-build cause in graph log', expect: true, observed: logCause.includes(causeText) },
       { part: 'C1.2', event: 'desktop-build cause in graph receipt', expect: true, observed: String(buildReceipt.cause).includes(causeText) },

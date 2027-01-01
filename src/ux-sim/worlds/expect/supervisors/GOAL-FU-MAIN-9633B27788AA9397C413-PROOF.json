@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-9633B27788AA9397C413-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-MAIN-9633B27788AA9397C413 #51211",
+      "reason": "The real feature-store history and move entry points preserve numeric legacy order, writer/evidence state, and the fleet conductor re-places the pinned goal after an aborted first capsule and harvests its open PR #51211."
+    }
+  }
+}

@@ -5,7 +5,8 @@ import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.share
 import { DaemonContext } from '@/components/providers/DaemonProvider';
 import { DeviceConnectGate, passesGate } from './DeviceConnectGate';
 import { PROBE_TIMEOUT_MS, probeDeviceAuth, type DeviceAuth } from '@/lib/device-auth';
-import { authRequiredNow, reportAuthRequired, resetAuthRequiredForTests } from '@/lib/auth-required';
+import { phoneLinkCode } from '@/lib/device-connect';
+import { authRequiredNow, connectAsked, onAuthRequired, reportAuthRequired, resetAuthRequiredForTests } from '@/lib/auth-required';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -20,8 +21,8 @@ beforeEach(() => {
     removeItem: (key: string) => store.delete(key),
   } });
   // `location` stays a live getter (Object.assign would copy today's value): a test sets `hash` before mounting.
-  const fakeWindow = Object.assign(new EventTarget(), { localStorage });
-  Object.defineProperty(fakeWindow, 'location', { get: () => ({ hash, search: '', origin: 'http://nexus.test' }) });
+  const fakeWindow = Object.assign(new EventTarget(), { localStorage, history: { replaceState: () => { hash = ''; } } });
+  Object.defineProperty(fakeWindow, 'location', { get: () => ({ hash, search: '', pathname: '/app/', hostname: 'nexus.test', origin: 'http://nexus.test' }) });
   Object.defineProperty(globalThis, 'window', { configurable: true, value: fakeWindow });
 });
 afterEach(async () => {
@@ -86,8 +87,8 @@ describe('WEB-FIRST-CONNECT-ONBOARDING · gate', () => {
     const ui = await mount(['unconnected']);
     expect(ui.mounted).toEqual([]);
     const screen = ui.root().findByProps({ 'data-elanous-connect-gate': 'unconnected' });
-    expect(JSON.stringify(screen.findAllByType('h1').map((node) => node.children))).toContain('이 기기를 연결해야 합니다');
-    expect(JSON.stringify(tree!.toJSON())).toContain('eln nexus pwa connect-link');
+    expect(JSON.stringify(screen.findAllByType('h1').map((node) => node.children))).toContain('This device is not connected yet.');
+    expect(JSON.stringify(tree!.toJSON())).not.toMatch(/token|nexus|session|eln /i);
   });
 
   test('connected: the screens mount once the answer arrives', async () => {
@@ -96,7 +97,7 @@ describe('WEB-FIRST-CONNECT-ONBOARDING · gate', () => {
     expect(ui.root().findAllByProps({ 'data-elanous-connect-gate': 'unconnected' })).toHaveLength(0);
   });
 
-  test('a pasted token is saved and probed again; a refused one says so; an accepted one opens the app', async () => {
+  test('a pasted key is saved and probed again; a refused one says so; an accepted one opens the app', async () => {
     const ui = await mount(['unconnected', 'unconnected', 'connected']);
     const paste = async (value: string) => {
       await act(async () => ui.root().findByType('input').props.onChange({ target: { value } }));
@@ -105,7 +106,7 @@ describe('WEB-FIRST-CONNECT-ONBOARDING · gate', () => {
     };
     await paste('wrong');
     expect(ui.tokens).toEqual(['wrong']);
-    expect(JSON.stringify(tree!.toJSON())).toContain('이 토큰으로는 연결되지 않았습니다');
+    expect(JSON.stringify(tree!.toJSON())).toContain('That link did not work');
     expect(ui.mounted).toEqual([]);
     await paste('right');
     expect(ui.tokens).toEqual(['wrong', 'right']);
@@ -121,12 +122,16 @@ describe('WEB-FIRST-CONNECT-ONBOARDING · gate', () => {
     expect(ui.probes).toHaveLength(2);
     expect(ui.root().findAllByProps({ 'data-elanous-connect-gate': 'unconnected' })).toHaveLength(1);
     expect(ui.root().findAllByProps({ 'data-screen': '' })).toHaveLength(0);
+    expect(ui.root().findByType('h1').children).toEqual(['This device was disconnected.']);
   });
 
   test('another API\'s 401 while the device is still connected keeps the app (that screen shows its own error)', async () => {
     const ui = await mount(['connected', 'connected']);
     const before = ui.mounted.length;
+    let told = 0; const off = onAuthRequired(() => { told += 1; });
     await act(async () => { reportAuthRequired('/v1/members/home'); });
+    // A connected person is not told to go to the computer and connect.
+    expect([told, connectAsked()]).toEqual([0, false]); off();
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5)); });
     expect(ui.probes).toHaveLength(2);
     expect(ui.root().findAllByProps({ 'data-elanous-connect-gate': 'unconnected' })).toHaveLength(0);
@@ -180,5 +185,77 @@ describe('WEB-FIRST-CONNECT-ONBOARDING · gate', () => {
     hash = '#t=els_link';
     const ui = await mount(['unconnected'], '/live-run');
     expect(ui.mounted).toContain('screen');
+  });
+
+  const claimed = (key: string | null, error = 'code-over', status = 410) => {
+    const asked: Array<{ url: string; body: { code: string; device: string } }> = [], real = globalThis.fetch;
+    globalThis.fetch = (async (url: string, init: RequestInit) => { asked.push({ url, body: JSON.parse(String(init.body)) }); return key ? Response.json({ token: key }) : Response.json({ error }, { status }); }) as never;
+    return { asked, end: () => { globalThis.fetch = real; } };
+  };
+  const said = 'host=nexus.test&port=1&code=elc_a-b_c';
+
+  test('a phone link opened in this browser is changed for its own key once, and leaves the address', async () => {
+    hash = `#connect=${said}`;
+    const server = claimed('elp_new');
+    try {
+      const ui = await mount(['unconnected', 'connected'], '/');
+      await act(async () => {});
+      expect(server.asked.map((ask) => [ask.url, ask.body.code])).toEqual([['http://nexus.test/v1/phone/claim', 'elc_a-b_c']]);
+      expect(ui.tokens).toEqual(['elp_new']);
+      expect(ui.mounted).toContain('screen');
+      expect(hash).toBe('');
+    } finally { server.end(); }
+  });
+  test('a connected device keeps its key and leaves the code unused; a code that is over says so', async () => {
+    hash = `#connect=${said}`;
+    const server = claimed(null);
+    try {
+      await mount(['connected'], '/');
+      expect(server.asked).toEqual([]);
+      await act(async () => tree!.unmount());
+      hash = `#connect=${said}`;
+      const ui = await mount(['unconnected'], '/');
+      await act(async () => {});
+      expect(ui.tokens).toEqual([]);
+      expect(JSON.stringify(tree!.toJSON())).toContain('That link did not work');
+    } finally { server.end(); }
+  });
+  test('a computer that was busy says so, and the same link works at the next press', async () => {
+    hash = `#connect=${said}`;
+    let server = claimed(null, 'busy', 503);
+    try {
+      const ui = await mount(['unconnected', 'unconnected', 'connected'], '/');
+      await act(async () => {});
+      const shown = JSON.stringify(tree!.toJSON());
+      expect(shown).toContain('The computer was busy for a moment'); expect(shown).not.toContain('That link did not work');
+      server.end(); server = claimed('elp_new');
+      await act(async () => { ui.root().findAllByType('button').find((one) => one.children.includes('Look again'))!.props.onClick(); });
+      await act(async () => {});
+      expect(server.asked.map((ask) => ask.body.code)).toEqual(['elc_a-b_c']);
+      expect(ui.tokens).toEqual(['elp_new']);
+    } finally { server.end(); }
+  });
+  test('a device that is not on the list of a headquarters: that is said with what to do, not that the link was bad', async () => {
+    hash = `#connect=${said}`;
+    const server = claimed(null, 'device-not-approved', 403);
+    try {
+      const ui = await mount(['unconnected', 'unconnected'], '/');
+      await act(async () => {});
+      expect(ui.root().findByType('h1').children).toEqual(['This device is not registered with this headquarters yet.']);
+      const shown = JSON.stringify(tree!.toJSON());
+      expect(shown).toContain('Ask the person who looks after the headquarters');
+      expect(shown).not.toContain('That link did not work');
+      expect(shown).not.toContain('is not connected yet');
+    } finally { server.end(); }
+  });
+  test('a kept key that is refused at the start = disconnected, not «never connected»', async () => {
+    localStorage.setItem('elanous.daemon.token', 'elp_old');
+    const ui = await mount(['unconnected']);
+    expect(ui.root().findByType('h1').children).toEqual(['This device was disconnected.']);
+  });
+  test('only a link of this very computer counts', () => {
+    expect(phoneLinkCode(`elanous://connect?${said}`, 'nexus.test')).toBe('elc_a-b_c');
+    expect(phoneLinkCode(`https://nexus.test/phone/open#${said}`, 'nexus.test')).toBe('elc_a-b_c');
+    for (const other of [`elanous://connect?${said}`.replace('nexus', 'other'), `https://nexus.test/else#${said}`, 'elc_a-b_c', '#connect=host=nexus.test&code=els_x']) expect(phoneLinkCode(other, 'nexus.test')).toBeNull();
   });
 });

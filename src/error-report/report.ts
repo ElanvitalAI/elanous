@@ -215,7 +215,7 @@ function pruneCrashQueue(dir: string, now: number): string[] {
 }
 
 /** Persist a sanitized fatal error synchronously; this function is safe to call during process shutdown. */
-export function captureFatal(error: unknown, options: { surface: ReportSurface } & ErrorReportDeps): void {
+export function captureFatal(error: unknown, options: { surface: ReportSurface; anonymous?: boolean; localMessage?: string } & ErrorReportDeps): void {
   try {
     const configDir = (options.configDir ?? getElanousConfigDir)();
     const settings = (options.settings ?? defaultSettings)();
@@ -224,13 +224,15 @@ export function captureFatal(error: unknown, options: { surface: ReportSurface }
     const now = (options.now ?? Date.now)();
     const files = pruneCrashQueue(dir, now);
     const source = error instanceof Error ? error : new Error(String(error));
+    const reportSettings = options.anonymous ? { ...settings, identity: false } : settings;
     const report = settings.enabled && settings.consented === true && (options.enabledByEnvironment ?? defaultEnabledByEnvironment)()
-      ? buildErrorReport({ code: 'fatal-error', message: `${source.name}: ${source.message}`, ...(source.stack ? { stack: source.stack } : {}), surface: options.surface }, {
-        installId: installId(configDir), settings, nexus: { alive: false }, at: new Date(now).toISOString(),
+      ? buildErrorReport({ code: 'fatal-error', message: `${source.name}: ${source.message}`, ...(!options.anonymous && source.stack ? { stack: source.stack } : {}), surface: options.surface }, {
+        installId: installId(configDir), settings: reportSettings, nexus: { alive: false }, at: new Date(now).toISOString(),
       })
       : undefined;
     const filename = join(dir, `${now}-${randomUUID()}.json`);
-    const record = report ? { consented: true, report } : { consented: false };
+    const local = options.localMessage ? { message: options.localMessage } : {};
+    const record = report ? { consented: true, report, ...local, ...(options.anonymous ? { anonymous: true } : {}) } : { consented: false, ...local };
     const content = JSON.stringify(record);
     if (Buffer.byteLength(content) > MAX_BYTES) return;
     writeFileSync(filename, content, { mode: 0o600, flag: 'wx' });
@@ -313,15 +315,15 @@ async function flushCrashQueueUnlocked(configDir: string, deps: ErrorReportDeps)
     for (const name of files) {
       const file = join(dir, name);
       try {
-        const record = JSON.parse(readFileSync(file, 'utf8')) as { consented?: boolean; report?: ErrorReport };
+        const record = JSON.parse(readFileSync(file, 'utf8')) as { consented?: boolean; anonymous?: boolean; report?: ErrorReport };
         if (record.consented !== true) { skipped++; consentSkipped++; continue; }
         if (!record.report) { skipped++; continue; }
         if (Buffer.byteLength(JSON.stringify(record.report)) > MAX_BYTES) { skipped++; continue; }
         // Current settings govern identity at send time; queued reports never retain a revoked address.
         const report: ErrorReport = { ...record.report, who: {
           installId: record.report.who.installId,
-          ...(settings.identity && settings.email ? { email: settings.email } : {}),
-          ...(settings.identity && settings.telegramUser ? { telegramUser: settings.telegramUser } : {}),
+          ...(!record.anonymous && settings.identity && settings.email ? { email: settings.email } : {}),
+          ...(!record.anonymous && settings.identity && settings.telegramUser ? { telegramUser: settings.telegramUser } : {}),
         } };
         const outcome = await post(report, configDir, deps, false);
         if (!outcome.sent) { scheduleCrashQueueRetry(deps); break; }

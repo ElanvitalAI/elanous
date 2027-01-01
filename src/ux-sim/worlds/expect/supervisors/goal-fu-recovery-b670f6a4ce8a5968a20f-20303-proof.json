@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-B670F6A4CE8A5968A20F-20303-PROOF": {
+      "expect": "green",
+      "reason": "The split-child proof check reads the checkout shipped to HQ and refuses a missing shard.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

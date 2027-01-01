@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-769FE6B024": {
+      "expect": "green",
+      "reason": "Distinct running fixture and real relaunch test pass.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

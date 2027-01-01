@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OPEN-PR-WITH-A-FAILING-BASELINE-GETS-A-NEXT-STEP": {
+      "expect": "green",
+      "greenSince": "OPEN-PR-WITH-A-FAILING-BASELINE-GETS-A-NEXT-STEP",
+      "reason": "An open PR with failing focused tests gets a next step with who and a new deadline or routes to the capable seat, is not missed before the new deadline, escalates without repeating the step when that deadline passes, and updates on a new head."
+    }
+  }
+}

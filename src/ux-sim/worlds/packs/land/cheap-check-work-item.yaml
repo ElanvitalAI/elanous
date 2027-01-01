@@ -7,3 +7,5 @@ scenarios:
     module: src/ux-sim/sim-world/land/cheap-check-work-item.ts
   - id: CHEAP-CHECK-WORK-ITEM-AMBIGUOUS
     module: src/ux-sim/sim-world/land/cheap-check-work-item.ts
+  - id: CHEAP-CHECK-WORK-ITEM-OWN-AMONG-SEVERAL
+    module: src/ux-sim/sim-world/land/cheap-check-work-item.ts

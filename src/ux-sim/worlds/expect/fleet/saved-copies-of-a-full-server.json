@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SAVED-COPIES-OF-A-FULL-SERVER": {
+      "expect": "green",
+      "reason": "The live port saves the work of 24 bodies of one server in one connection, with a command far under the limit of Linux.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

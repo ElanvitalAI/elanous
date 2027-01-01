@@ -92,9 +92,9 @@ function parseRememberIntent(input: unknown): { ok: true; intent: ParsedRemember
  */
 export function createTaRememberHandler(deps: TaRememberHandlerDeps = {}): InProcessHandler {
   return async (context: InProcessHandlerContext): Promise<InProcessHandlerResult> => {
-    // A state root is not an identity. Refuse before parsing or producing a successful
-    // memory request unless the host supplied a bound store or authenticated owner.
-    if (!deps.memory && !context.memory && !context.verifiedOwnerId)
+    // An owner ID alone cannot persist a write. Require the host's bound store
+    // or the runner's memory snapshot before reporting a successful request.
+    if (!deps.memory && !context.memory)
       return { ok: false, outcome: 'failed', error: 'Remember requires a verified member session and bound memory' };
     const envelope = context.input as { ask?: unknown; context?: Record<string, unknown> } | null;
     const ctx = envelope?.context;

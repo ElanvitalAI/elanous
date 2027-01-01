@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-1B5C2EE0CA25152B785B1E78-PROOF": {
+      "expect": "green",
+      "reason": "The shipped wait-line gate rejects an unreasoned addition and accepts its justification without changing an unrelated edit.",
+      "greenSince": "GOAL-SHARED-RED-1B5C2EE0CA25152B785B1E78-PROOF"
+    }
+  }
+}

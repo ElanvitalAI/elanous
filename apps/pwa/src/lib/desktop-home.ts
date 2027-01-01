@@ -3,6 +3,11 @@
 // answered (GET /v1/desktop/home · GET /v1/usage · the session store · /v1/projects). No React here; tests read it directly.
 // Nothing is invented: a panel whose source failed says so, and a missing source is not counted as «nothing».
 
+import type { Words } from './screen-words';
+
+/** English as it is written; a screen passes its own words (useWords) to say the same in the person's language. */
+const english: Words = (text, values = {}) => text.replace(/\{(\w+)\}/gu, (whole, key: string) => (Object.hasOwn(values, key) ? String(values[key]) : whole));
+
 /** The four status words and their theme tokens (DESKTOP-THEME-BRAND-POLISH defines --status-*; the rest is a fallback). */
 export const STATUS_COLOR = {
   running: 'var(--status-running, var(--primary))',
@@ -65,7 +70,7 @@ export function greeting(hour: number): string {
   return 'Good evening.';
 }
 
-const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+const counted = (t: Words, n: number, one: string, many: string): string => t(n === 1 ? one : many, { n });
 
 /** Working now = workers and Elans in one list, newest first. */
 export function workingNow(body: HomeBody): HomeWork[] {
@@ -80,16 +85,16 @@ export function failedSources(body: HomeBody): string[] {
 }
 
 /** «3 things are moving. 2 need a decision from you. Nothing is broken.» */
-export function summaryLine(body: HomeBody, healthWarnings: number): string {
+export function summaryLine(body: HomeBody, healthWarnings: number, t: Words = english): string {
   const moving = workingNow(body).length;
   const decisions = body.needsYou.total;
   const workUnknown = !body.working.workers.ok || !body.working.elans.ok;
   const decisionsUnknown = !body.needsYou.ok;
-  if (moving === 0 && decisions === 0 && healthWarnings === 0 && !workUnknown && !decisionsUnknown) return 'Nothing is running. Tell Elanous what to do.';
+  if (moving === 0 && decisions === 0 && healthWarnings === 0 && !workUnknown && !decisionsUnknown) return t('Nothing is running. Tell Elanous what to do.');
   const parts = [
-    workUnknown ? 'Some activity could not be checked.' : moving === 0 ? 'Nothing is moving.' : `${plural(moving, 'thing is', 'things are')} moving.`,
-    decisionsUnknown ? 'Decisions could not be checked.' : decisions === 0 ? 'Nothing needs you.' : `${plural(decisions, 'needs', 'need')} a decision from you.`,
-    healthWarnings === 0 ? 'Nothing is broken.' : `${plural(healthWarnings, 'thing needs', 'things need')} a look.`,
+    workUnknown ? t('Some activity could not be checked.') : moving === 0 ? t('Nothing is moving.') : counted(t, moving, '{n} thing is moving.', '{n} things are moving.'),
+    decisionsUnknown ? t('Decisions could not be checked.') : decisions === 0 ? t('Nothing needs you.') : counted(t, decisions, '{n} needs a decision from you.', '{n} need a decision from you.'),
+    healthWarnings === 0 ? t('Nothing is broken.') : counted(t, healthWarnings, '{n} thing needs a look.', '{n} things need a look.'),
   ];
   return parts.join(' ');
 }
@@ -104,18 +109,18 @@ export type HomeReach = 'loading' | 'answered' | 'refused';
 
 /** The health strip: Elanous itself · each subscription that reports a window · panels that could not load.
  *  No answer yet is loading, not a failure. Only a refused connection is the red line. */
-export function healthStrip(body: HomeBody | null, usage: UsageRow[] | null, lowPercent: number, reach: HomeReach = 'answered'): HealthItem[] {
+export function healthStrip(body: HomeBody | null, usage: UsageRow[] | null, lowPercent: number, reach: HomeReach = 'answered', t: Words = english): HealthItem[] {
   const daemon: HealthItem = reach === 'loading'
-    ? { id: 'daemon', label: 'Looking at what is going on…', status: 'idle' }
+    ? { id: 'daemon', label: t('Looking at what is going on…'), status: 'idle' }
     : reach === 'refused' || (reach === 'answered' && !body)
-      ? { id: 'daemon', label: 'Can\'t reach Elanous', status: 'need' }
-      : { id: 'daemon', label: 'Elanous is running', status: 'ok' };
+      ? { id: 'daemon', label: t('Can\'t reach Elanous'), status: 'need' }
+      : { id: 'daemon', label: t('Elanous is running'), status: 'ok' };
   const items: HealthItem[] = [daemon];
   for (const row of subscriptionRows(usage)) {
-    items.push({ id: `sub-${row.name}`, label: `${row.name} ${row.percent}% left`, status: row.percent < lowPercent ? 'need' : 'ok' });
+    items.push({ id: `sub-${row.name}`, label: t('{name} {percent}% left', { name: row.name, percent: row.percent }), status: row.percent < lowPercent ? 'need' : 'ok' });
   }
   const failed = body ? failedSources(body) : [];
-  if (failed.length > 0) items.push({ id: 'sources', label: `${plural(failed.length, 'panel', 'panels')} could not load`, status: 'need' });
+  if (failed.length > 0) items.push({ id: 'sources', label: counted(t, failed.length, '{n} panel could not load', '{n} panels could not load'), status: 'need' });
   return items;
 }
 
@@ -176,34 +181,42 @@ export function routeHint(
   return { projectId: null, label: 'Chat', reason: 'no recent project conversation' };
 }
 
-/** Project row status in the sidebar: one dot and one word. A conversation in the last `activeMs` = working. */
-export function projectStatus(sessions: RouteSession[], now: number, activeMs: number): { status: StatusWord; word: string } {
-  const recent = sessions.some((session) => now - (Date.parse(session.updatedAt) || 0) <= activeMs);
-  return recent ? { status: 'running', word: 'working' } : { status: 'idle', word: 'idle' };
+/** Project status reflects live turns, not the age of their last message. */
+export function projectStatus(sessions: readonly { turn?: 'running' | 'waiting-for-you' | null; running?: boolean }[]): { status: StatusWord; word: string } {
+  if (sessions.some((session) => session.turn === 'waiting-for-you')) return { status: 'need', word: 'Needs your answer' };
+  if (sessions.some((session) => session.turn === 'running' || session.running)) return { status: 'running', word: 'working' };
+  return { status: 'idle', word: 'idle' };
 }
 
-export function sinceLabel(iso: string, now: number): string {
+/** How far a row is («working» · «3 organs» · «2/5»), in the person's words. */
+export function stepLabel(step: string, t: Words = english): string {
+  const parts = /^(\d+) organs?$/u.exec(step);
+  return parts ? counted(t, Number(parts[1]), '{n} organ', '{n} organs') : t(step);
+}
+
+export function sinceLabel(iso: string, now: number, t: Words = english): string {
   const time = Date.parse(iso);
   if (!Number.isFinite(time)) return '';
   const minutes = Math.max(0, Math.floor((now - time) / 60_000));
-  if (minutes < 1) return 'just now';
-  if (minutes < 60) return `${minutes}m`;
+  if (minutes < 1) return t('just now');
+  if (minutes < 60) return t('{n}m', { n: minutes });
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h`;
-  return `${Math.floor(hours / 24)}d`;
+  if (hours < 24) return t('{n}h', { n: hours });
+  return t('{n}d', { n: Math.floor(hours / 24) });
 }
 
 const NOTICED_KIND: Record<HomeNoticed['category'], string> = { failure: 'Lesson from a failure', decision: 'An earlier decision', artifact: 'Something you can reuse' };
 
 /** The sentence a suggestion says: «<A> → <B> · <kind>». */
-export function noticedHeadline(item: HomeNoticed): string {
-  return `${item.sourceProject.name} → ${item.targetProject.name} · ${NOTICED_KIND[item.category]}`;
+export function noticedHeadline(item: HomeNoticed, t: Words = english): string {
+  return `${item.sourceProject.name} → ${item.targetProject.name} · ${t(NOTICED_KIND[item.category])}`;
 }
 
 /** The one evidence line under a suggestion: the memory itself and the words that matched. */
-export function noticedEvidence(item: HomeNoticed): string {
+export function noticedEvidence(item: HomeNoticed, t: Words = english): string {
   const terms = item.matchedTerms.slice(0, 4).join(', ');
-  return `${item.evidence.source === 'codex' ? 'Codex' : 'Claude'} in ${item.sourceProject.name}${terms ? ` · matches ${terms}` : ''}`;
+  const from = t('{who} in {project}', { who: item.evidence.source === 'codex' ? 'Codex' : 'Claude', project: item.sourceProject.name });
+  return terms ? `${from} · ${t('matches {terms}', { terms })}` : from;
 }
 
 export type NoticedFetcher = (path: string, init?: RequestInit) => Promise<Response>;

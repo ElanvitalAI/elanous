@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ASKED-NEW-PRICE-PLAN": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The shipped comparison entry runs a fictional ordered plan and blind judgment; the local evidence row may honestly say not measured when no eligible subscription is available."
+    }
+  }
+}

@@ -24,6 +24,7 @@ esac
 exit 1
 `;
     for (const name of ['powershell.exe', 'pwsh.exe']) {
+      // ps1-encoding: not-ps1 fixture .exe command shims
       const path = join(root, name); writeFileSync(path, fake); chmodSync(path, 0o755);
     }
     const opts = { remoteWorkDir: 'C:\\work', version: '0.4.28', logonChildRelPath: 'apps/desktop/build/win-sign-logon-child.ps1', tempPasswordLength: 32, buildTimeoutMs: 60000, maxOutputBytes: 100000, pipeDrainTimeoutMs: 1000, disposableHost: true };
@@ -37,15 +38,17 @@ exit 1
     const version = approvedVersion();
     // electron-builder 26 as installed: it would bring the newest version beside ours.
     const manager = join(root, 'windowsSignAzureManager.js');
+    // ps1-encoding: not-ps1 fixture windowsSignAzureManager.js
     writeFileSync(manager, 'exec("Install-Module -Name TrustedSigning -MinimumVersion 0.5.0 -Force -Repository PSGallery");');
     for (let again = 0; again < 2; again++) pinBuilder(version, manager);
     if (readFileSync(manager, 'utf8') !== `exec("Install-Module -Name TrustedSigning -RequiredVersion ${version} -Force -Repository PSGallery");`) return { ok: false, diff: 'electron-builder may still bring another version' };
+    // ps1-encoding: not-ps1 fixture windowsSignAzureManager.js
     writeFileSync(manager, 'exec("Install-PSResource TrustedSigning");');
     try { pinBuilder(version, manager); return { ok: false, diff: 'an unknown way to install the module was accepted' }; } catch { /* stops, as it should */ }
     for (const [mode, attempts, ok] of [['retry', 2, true], ['fail', 3, false], ['missing', 3, false], ['newer', 1, false]] as const) {
       const log = join(root, `${mode}.log`), count = join(root, `${mode}.count`);
       rmSync(log, { force: true }); rmSync(count, { force: true });
-      const child = spawnSync(process.execPath, ['-e', `try { require('./apps/desktop/build/prepare-trusted-signing.cjs').prepareTrustedSigning() } catch (error) { console.error(error.message); process.exitCode = 1 }`], {
+      const child = spawnSync(process.execPath, ['-e', `const { basename } = require('node:path').win32; const { spawnSync } = require('node:child_process'); try { require('./apps/desktop/build/prepare-trusted-signing.cjs').prepareTrustedSigning(undefined, (f, a, o) => spawnSync(basename(f), a, o)) } catch (error) { console.error(error.message); process.exitCode = 1 }`], {
         cwd: process.cwd(), encoding: 'utf8', env: { ...process.env, PATH: `${root}:${process.env.PATH}`, SCENE_LOG: log, SCENE_COUNT: count, SCENE_MODE: mode, SCENE_VERSION: version },
       });
       const lines = readFileSync(log, 'utf8').trim().split('\n');

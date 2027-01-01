@@ -1,10 +1,14 @@
-seconds: [6, 15, 30]
+seconds: [6, 15, 24, 30, 60]
+# A film may grow with its words, up to this many seconds.
+longest: 180
 default_seconds: 15
 aspects: ['9:16', '1:1', '16:9']
 step: 0.5
 fps: 24
 regen_max: 2
 confirm_over_usd: 1
+# A shot on a subscription that costs more credits than this is asked about first (about one dollar's worth).
+confirm_over_credits: 25
 empty_lock_stale_ms: 60000
 # Proposal only; spending requires the matching owner decision in the decision ledger.
 scheduled_budget_usd: null
@@ -17,15 +21,65 @@ window: { width: 1380, height: 900 }
 # A single directory selected by the person; null means no folder is watched.
 product_photo_folder: null
 output_folder: storyboards
+# A person's picture is kept large enough for a close camera.
+pictures: { most: 12, long_edge: 2880, max_bytes: 41943040, extensions: [png, jpg, jpeg] }
+# A person's own clip stands among the pictures; it plays at its true speed. still_s: how long the window may take to open one.
+clips: { max_bytes: 209715200, extensions: [mp4, mov, webm, m4v], still_s: 20 }
 files: { board: shotlist.yaml, photo: product.png, edl: storyboard.edl, latest: latest }
 shot_sources: [own-key, subscription]
-pending: [seat, code]
+pending: []
+# The free road: the app draws the shot from the person's pictures and words (shot-maker.ts · drawnSupplier).
+free: { provider: drawn, source: free }
+# How a drawn shot looks. Lens and framing are how near the picture stands (1 = the whole picture fills the film).
+film:
+  short_edge: 1080
+  fade_s: 0.7
+  dissolve_s: 0.5
+  caption_in_s: 0.4
+  lens: { 24mm: 1, 35mm: 1.06, 50mm: 1.14, 85mm: 1.28 }
+  framing: { wide: 1, medium: 1.18, close-up: 1.5, macro: 1.9 }
+  # push-in and pull-back: how much nearer over the shot · pan: share of the free width · orbit: a slight turn
+  travel: 0.1
+  pan: 0.7
+  orbit_deg: 1.4
+  orbit_over: 0.04
+  # share of the move that starts and ends softly
+  settle: 0.6
+  most_enlarged: 1.6
+  caption_ratio: 0.046
+  title_ratio: 0.1
+  margin_ratio: 0.08
+  line_height: 1.35
+  # Words with a ground of their own: its share of a wide film (left) or of another one (above), and how large they are.
+  beside_wide: 0.34
+  beside_tall: 0.24
+  beside_ratio: 0.064
+  # Large words are this many times the usual ones; the small line under the words is this share of the short side.
+  large: 1.5
+  note_ratio: 0.03
+  shade: 0.72
+  # behind words without a picture: one light that crosses the whole film once
+  light: 0.42
+  # its warmer colour where it is strong, one breath, the tail it leaves, and how many motes it lights
+  light_warm: '#FF6B52'
+  light_breath_s: 4
+  light_trail_s: 0.35
+  light_dust: 90
+  grain: 0.16
+  light_from: -0.08
+  light_height: 0.36
+  light_reach: 0.62
+  ground_dark: 0.72
+  ground: '#0B1126'
+  glow: '#FFC58A'
+  paper: '#F2F1EE'
 camera:
   move: [push-in, orbit, pan, pull-back, locked]
   lens: [24mm, 35mm, 50mm, 85mm]
   framing: [wide, medium, close-up, macro]
 dialects:
   higgsfield: 'Preserve the reference product and its lettering. {action}. Camera: {move}, {lens}, {framing}. {colors} {fix}'
+  drawn: '{action}. {fix}'
 colors: 'Brand palette: {palette}.'
 fix: 'Correction: {note}'
 template:
@@ -35,14 +89,27 @@ template:
     - { weight: 6, action: feature, prompt: 'Highlight the signature feature', move: push-in, lens: 50mm, framing: close-up }
   - - { weight: 4, action: hero, prompt: 'Frame the entire product against a clean backdrop', move: pull-back, lens: 35mm, framing: medium }
     - { weight: 6, action: logo, prompt: 'Hold on the centered product with the logo in focus', move: locked, lens: 50mm, framing: close-up }
+# The same six shots for a film without pictures: one light carries it, and every shot begins where the last one ended.
+template_lights:
+  - { action: lightWakes, from: { x: 0.24, y: 0.52, size: 0.2, power: 0.35 }, to: { x: 0.24, y: 0.52, size: 0.28, power: 0.6 }, passes: nothing }
+  - { action: lightGrows, from: { x: 0.24, y: 0.52, size: 0.28, power: 0.6 }, to: { x: 0.4, y: 0.52, size: 0.42, power: 0.8 }, passes: nothing }
+  - { action: lightLeaves, from: { x: 0.18, y: 0.52, size: 0.24, power: 0.7 }, to: { x: 0.8, y: 0.5, size: 0.26, power: 0.75 }, passes: clear-glass }
+  - { action: lightSpreads, from: { x: 0.16, y: 0.5, size: 0.26, power: 0.7 }, to: { x: 0.84, y: 0.5, size: 0.28, power: 0.78 }, passes: frosted-glass }
+  - { action: lightRuns, from: { x: 0.06, y: 0.55, size: 0.24, power: 0.72 }, to: { x: 0.94, y: 0.55, size: 0.26, power: 0.8 }, passes: line }
+  - { action: lightArrives, from: { x: 0.24, y: 0.52, size: 0.26, power: 0.6 }, to: { x: 0.24, y: 0.52, size: 0.28, power: 0.62 }, passes: nothing }
 director:
   brains: [codex-subscription]
   codex_route: terra
-  forbidden_families: [claude, glm]
+  # Any AI the person has connected may direct, Claude too; it is their choice and never a silent default.
+  forbidden_families: [glm]
   scenes: 3
   shots: 6
+  # a longer film gets more shots, never slower ones
+  seconds_per_shot: 5
   duration_tolerance_s: 0
   max_attempts: 2
+  # The question «is an AI signed in?» may not hold the window longer than this.
+  check_s: 8
   timeout_s: 90
   max_output_bytes: 262144
   max_error_lines: 6
@@ -54,6 +121,7 @@ director:
     image: --image
   brand_format: 'colors={primary},{secondary},{highlight}; fonts={titleFont}/{bodyFont}'
   brand_none: 'none'
+  provider_any: '{provider} (any duration)'
   provider_format: '{provider} (durations: {durations}s)'
   prompt_template: |
     You are Director Elan for Atelier Storyboard.
@@ -69,8 +137,20 @@ director:
     - framing: {framings}
     Available video providers and engine lengths:
     {providers}
-    For every shot return id, dur_s, camera, action, vo, a model-dialect prompt tailored to pick.provider, and pick.provider from the available providers above.
+    {pictures}
+    Film techniques you may name in craft (none is better than one without a reason; at most {most_marked} of those that stand out in {marked_window_s} seconds; the numbers must be kept):
+    {craft}
+    vo is the sentence shown in the picture: short, in the film's language, empty where the picture says enough.
+    For every shot return id, dur_s, camera, action, vo, craft, a model-dialect prompt tailored to pick.provider, and pick.provider from the available providers above.
     Return ONLY JSON matching the schema.
+  clip_format: '{name} (a moving picture of {seconds} seconds; only one moment of it is attached; it plays at its true speed, so keep the camera locked)'
+  pictures_format: |-
+    The person's pictures are attached in this order: {names}. Every shot names the one it shows in picture, or none for words on a quiet dark ground.
+    focus is where the eye goes in that picture (x from the left, y from the top, 0 to 1). Use the order of the pictures to tell something: do not repeat one picture twice in a row at the same framing.
+  pictures_none: |-
+    There are no pictures: every shot is a dark room with ONE light, and words. Let the light tell the film: it starts, moves, waits, arrives; where one shot ends the next begins.
+    light.from and light.to are its place (x from the left, y from the top, 0 to 1), size (its reach, 0.05 a spark, 0.6 fills the room) and power (0 to 1, never fully dark); passes is what it meets on its way.
+    vo is a short sentence or empty; at most half of the shots carry words, and the last one says what the film is about.
   retry_template: |
     Your previous JSON was rejected. Fix every issue below and return valid JSON:
     {errors}

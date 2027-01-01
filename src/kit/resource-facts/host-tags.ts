@@ -54,7 +54,15 @@ export interface HostTagSchema {
 }
 
 /** One host pool row: its members carry `tag` · a member over `loadMax` (load1 / cores) is overloaded · `minHosts` a lender keeps. */
-export interface HostPoolRule { readonly id: string; readonly tag: string; readonly loadMax: number; readonly minHosts: number; readonly returnLoad: number; readonly returnAfterMin: number }
+export interface HostPoolRule { readonly id: string; readonly tag: string; readonly loadMax: number; readonly minHosts: number; readonly returnLoad: number; readonly returnAfterMin: number;
+  /** The longest wait after repeated overloads · absent = it doubles without an end. */
+  readonly returnWaitMaxMin?: number;
+  /** A host leaves the pool only after its load stayed over `loadMax` for this long, reading after reading · absent = at the first reading. */
+  readonly overloadAfterMin?: number;
+  /** A peak over `returnLoad` that ends within this time does not start the quiet interval again · absent = every reading does. */
+  readonly returnPeakMaxMin?: number;
+  /** A host split off for its load is back at the latest after this time, as soon as a reading is at or below `loadMax` · absent = no end. */
+  readonly awayMaxMin?: number }
 
 export interface CapacityKnobRule { readonly min: number; readonly max: number; readonly perPurpose: boolean; readonly integer?: boolean; readonly means: string }
 
@@ -177,8 +185,13 @@ function parseHostPools(v: unknown, axes: HostTagSchema['axes']): HostPoolRule[]
     const loadMax = positive(r.load_max, `host_pools.${id}.load_max`);
     const returnLoad = positive(r.return_load, `host_pools.${id}.return_load`);
     const returnAfterMin = positive(r.return_after_min, `host_pools.${id}.return_after_min`);
+    const returnWaitMaxMin = r.return_wait_max_min === undefined ? undefined : positive(r.return_wait_max_min, `host_pools.${id}.return_wait_max_min`);
+    if (returnWaitMaxMin !== undefined && returnWaitMaxMin < returnAfterMin) throw new Error(`host-registry policy: host_pools.${id}.return_wait_max_min must be at least return_after_min`);
+    const optional = (key: string): number | undefined => r[key] === undefined ? undefined : positive(r[key], `host_pools.${id}.${key}`);
+    const overloadAfterMin = optional('overload_after_min'), returnPeakMaxMin = optional('return_peak_max_min'), awayMaxMin = optional('away_max_min');
     if (returnLoad >= loadMax) throw new Error(`host-registry policy: host_pools.${id}.return_load must be below load_max`);
-    return { id, tag: r.tag, loadMax, minHosts, returnLoad, returnAfterMin };
+    return { id, tag: r.tag, loadMax, minHosts, returnLoad, returnAfterMin, ...(returnWaitMaxMin === undefined ? {} : { returnWaitMaxMin }),
+      ...(overloadAfterMin === undefined ? {} : { overloadAfterMin }), ...(returnPeakMaxMin === undefined ? {} : { returnPeakMaxMin }), ...(awayMaxMin === undefined ? {} : { awayMaxMin }) };
   });
   if (pools.length < 2 || new Set(pools.map(p => p.tag)).size !== pools.length) throw new Error('host-registry policy: host_pools needs at least two pools with distinct tags');
   return pools;

@@ -491,15 +491,14 @@ export const remoteEvidenceEventObserved = (host: string, receipt: EvidenceRunRe
   return read?.rows.some(bound) ?? false;
 };
 
-function readTestHostHealth(): readonly TestHostHealth[] | null {
+export function readTestHostHealth(read?: () => readonly TestHostHealth[]): readonly TestHostHealth[] {
   try {
+    if (read) return read();
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const { hostList } = require('../kit/host-source/index.js') as typeof import('../kit/host-source/index.js');
     return hostList({ all: true }).map((r) => ({ id: r.id, health: r.health, registryHealth: r.registryHealth, state: r.state }));
   } catch (error) {
-    // r1 should2: an unread ledger filters nothing (fail-open) — say so once on stderr so the run shows it
-    console.error(`[evidence] world host ledger unread — test-host health filter off: ${error instanceof Error ? error.message : String(error)}`);
-    return null;
+    throw new CliUserError(`Failed to read the test-host health ledger; the evidence run is aborted: ${error instanceof Error ? error.message : String(error)}`, 'Restore the world host ledger and run the evidence command again');
   }
 }
 

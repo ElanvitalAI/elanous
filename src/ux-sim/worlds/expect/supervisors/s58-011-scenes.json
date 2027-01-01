@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/retry-diagnosis-receipt": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The doctor repairs the synthetic incident through its tick."
+    },
+    "supervisors/inflight-retry-resumes": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The doctor repairs the synthetic incident through its tick."
+    },
+    "supervisors/loop-deputy-retry": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The doctor repairs the synthetic incident through its tick."
+    },
+    "supervisors/S58-011-SCENES": {
+      "expect": "green",
+      "greenSince": "2026-12-22",
+      "reason": "The doctor repairs the synthetic incident through its tick."
+    }
+  }
+}

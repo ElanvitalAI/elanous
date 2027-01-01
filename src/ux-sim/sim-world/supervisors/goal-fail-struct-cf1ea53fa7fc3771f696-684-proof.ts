@@ -52,6 +52,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           waits: row.waits?.map(w => [w.id, w.owner, w.count, w.oldest.pr, w.oldest.min, w.over]),
         });
 
+        // Check each shipped reader independently before comparing their results: agreement alone
+        // could hide the same regression in both readers.
+        assert.equal(row.total, 0, `audit expected 0 refusals for in-queue, observed ${row.total}`);
+        assert.deepEqual(tick.counts, [], `train manager expected no refusal counts for in-queue, observed ${JSON.stringify(tick.counts)}`);
+        const managerLine = tick.waits?.find(w => w.id === 'train-queue');
+        assert.equal(managerLine?.count, prs.length, `train manager expected ${prs.length} train-queue waits, observed ${managerLine?.count ?? 'no train-queue line'}`);
+        assert.equal(managerLine?.owner, 'TRAIN-MANAGER', `train-queue owner expected TRAIN-MANAGER, observed ${managerLine?.owner ?? 'none'}`);
+        assert.deepEqual(acted, [], `train manager expected no actions, observed ${JSON.stringify(acted)}`);
+
         // No refusal anywhere: neither organ sees a first class, counts, decisions or escalation from in-queue lines.
         assert.equal(row.total, 0);
         assert.equal(row.first, null);

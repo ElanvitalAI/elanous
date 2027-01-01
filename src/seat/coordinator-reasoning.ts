@@ -12,5 +12,11 @@ export function coordinatorReasoningConfig(cfg: UserConfig, coordinator: boolean
 
 /** The one door the REPL turn uses: seat id → ledger role + ledger level → turn-local config (no second implementation). */
 export function seatTurnReasoningConfig(cfg: UserConfig, seat: string | null | undefined, seats: readonly SeatEntry[] = registeredSeats()): UserConfig {
-  return coordinatorReasoningConfig(cfg, seatRole(seat, seats) === 'coordinator', seatReasoningLevel(seat, seats));
+  const coordinator = seatRole(seat, seats) === 'coordinator';
+  const level = seatReasoningLevel(seat, seats);
+  // The level of one seat goes before the general level, but «off» was chosen to turn it off everywhere and stays off.
+  if (coordinator && level !== null && cfg.llm.reasoningLevel !== undefined && cfg.llm.reasoningLevel !== 'off' && cfg.llm.codexReasoning?.effort === undefined) {
+    return { ...cfg, llm: { ...cfg.llm, reasoningLevel: level } };
+  }
+  return coordinatorReasoningConfig(cfg, coordinator, level);
 }

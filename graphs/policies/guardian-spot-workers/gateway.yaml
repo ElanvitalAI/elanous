@@ -1,15 +1,25 @@
 # Flip transport via ops-value after the pull and brain cells land. Existing rows keep their transport.
 # Use a clean image with eln installed, sshd disabled and no tailnet software or saved credentials.
-# Set admin to the private relay SSH alias and group to a dedicated no-ingress SG.
+# Set admin to the private relay SSH alias, or account@alias, and group to a dedicated no-ingress SG.
 # Prefix lists are HTTPS destinations maintained by ops. Missing values refuse launch.
 gateway:
   transport: tailnet
   hosts: {}
+  # PULL-ROAD-SHARE: while transport is tailnet, this part of the new AWS test and check spots takes the pull road all the same: at most
+  # `percent` of the living ones (above 0 = at least one) and at most `max_live` at a time. 0 = none. It needs admin and group, and boot and
+  # store as below. One at a time = percent 1, max_live 1. A failed start sends the next ones back to the other road for provider_stop.hold_h.
+  share: { percent: 0, max_live: 1 }
   admin: ''
+  # baked = an image made for this road (family below). fetched = the ordinary worker image of the offer: at boot it drops every login the image
+  # could hold, shuts ssh and the mesh client, and takes source and program from the private bucket.
+  boot: baked
   family: ''
   group: ''
-  prefixes: { relay: '', github: '', npm: '', bun: '', gcs: '' }
-  # Dedicated no-ingress SG containing ONLY the relay and GCS prefix lists.
+  # Where the files of a pull job lie: gcs = the bucket named in HQ's environment; s3 = the private bucket spots already get their source from
+  # (providers.join_bucket). The spot gets signed addresses of single objects, and only this store's prefix list opens in its group.
+  store: gcs
+  prefixes: { relay: '', github: '', npm: '', bun: '', gcs: '', s3: '' }
+  # Dedicated no-ingress SG containing ONLY the prefix lists of the relay and of `store`.
   isolated_group: ''
   max_cells: 2
   class_max_cells: 1

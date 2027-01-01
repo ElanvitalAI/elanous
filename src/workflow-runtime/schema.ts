@@ -10,6 +10,7 @@ import { isObject } from '../primitives/guards.js';
 import type {
   ApprovalNode,
   BashNode,
+  CallNode,
   CftNode,
   ClassifyNode,
   DagNode,
@@ -317,6 +318,16 @@ export function validateWorkflow(raw: unknown): ValidationResult {
           }
         }
       }
+    }
+
+    const call = node['call'];
+    if (call !== undefined) {
+      const other = WORKFLOW_NODE_VARIANT_KEYS.filter(k => node[k] !== undefined);
+      if (node['kind'] !== undefined || other.length) push(path, "'call' cannot be combined with another node variant");
+      if (typeof call !== 'string' || !call.trim()) push(`${path}.call`, "'call' must be a non-empty string");
+      if (node['arguments'] !== undefined && typeof node['arguments'] !== 'string') push(`${path}.arguments`, "'arguments' must be a string");
+      if (issues.every(iss => !iss.path.startsWith(path))) nodes.push(node as unknown as import('./types.js').GraphCallNode);
+      continue;
     }
 
     // Plugin kind — `{ id, kind: '<plugin>:<kind>', inputs, depends_on? }`.
@@ -673,8 +684,20 @@ export function validateWorkflow(raw: unknown): ValidationResult {
       // `maxNodes: 1` invariant is enforced after the per-node loop.
       if (!isObject(variantValue)) {
         push(`${path}.manualTrigger`, "'manualTrigger' must be an object (description optional)");
-      } else if (variantValue['description'] !== undefined && typeof variantValue['description'] !== 'string') {
-        push(`${path}.manualTrigger.description`, "'manualTrigger.description' must be a string");
+      } else {
+        if (variantValue['description'] !== undefined && typeof variantValue['description'] !== 'string') {
+          push(`${path}.manualTrigger.description`, "'manualTrigger.description' must be a string");
+        }
+        const fields = variantValue['fields'];
+        if (fields !== undefined) {
+          if (!isObject(fields) || !Object.keys(fields).length) {
+            push(`${path}.manualTrigger.fields`, "'manualTrigger.fields' must be a non-empty object");
+          } else for (const [key, field] of Object.entries(fields)) {
+            if (!/^[a-zA-Z][a-zA-Z0-9_]*$/.test(key) || !isObject(field) || typeof field['label'] !== 'string' || !field['label'].trim() || typeof field['required'] !== 'boolean') {
+              push(`${path}.manualTrigger.fields.${key}`, 'field needs a valid name, non-empty label and boolean required');
+            }
+          }
+        }
       }
     } else if (variant === 'chatTrigger') {
       // Surface-unification §B7 (2026-05-11 · n8n ChatTrigger v1 port).
@@ -1148,5 +1171,7 @@ export const isChatTriggerNode = (n: DagNode): n is ChatTriggerNode =>
   && typeof ((n as ChatTriggerNode).chatTrigger as { path?: unknown }).path === 'string';
 export const isSubworkflowNode = (n: DagNode): n is SubworkflowNode =>
   n.kind === 'subworkflow';
+export const isCallNode = (n: DagNode): n is CallNode =>
+  typeof (n as CallNode).call === 'string';
 export const isPluginKindNode = (n: DagNode): n is PluginKindNode =>
   typeof (n as PluginKindNode).kind === 'string' && n.kind !== 'subworkflow';

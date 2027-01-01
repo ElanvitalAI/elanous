@@ -13,6 +13,7 @@ export function toolFailure(result: unknown): ToolFailure | null {
   const top = record(result);
   if (!top) return null;
   const body = record(top.structured) ?? top;
+  if (body.paused === true) return null; // it waits for its next call after the person's yes; nothing failed
   const error = [body.error, top.error].find((v): v is string => typeof v === 'string' && v.trim() !== '');
   // The answer's own `ok` decides first: a tool that says it worked may still carry the words of a warning.
   const failed = body.ok === false || top.ok === false || body.isError === true || top.isError === true

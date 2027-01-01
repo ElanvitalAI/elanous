@@ -206,6 +206,20 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
     const name = a.host ?? a.id.replace(/^(host|vm):/u, '');
     if (name && (!rowActor.has(name) || (a.kind === 'host' && rowActor.get(name)!.kind !== 'host'))) rowActor.set(name, a);
   }
+  // Report an explicit policy role list against the registry owner, once per host.
+  for (const [name, a] of rowActor) {
+    const policyRoles = strList(polHosts[name]?.roles)?.filter(isRole);
+    if (!policyRoles) continue;
+    const explicitRoles = strList(a.meta.roles);
+    const roleTags = (strList(a.meta.tags) ?? []).filter(t => t.startsWith('role:'));
+    const tagRoles = roleTags.map(t => t.slice(5)).filter(isRole);
+    if (!explicitRoles && roleTags.length === 0) continue;
+    const ledgerRoles = [...new Set([...(explicitRoles ?? []).filter(isRole), ...tagRoles])].sort();
+    const fileRoles = [...new Set(policyRoles)].sort();
+    if (JSON.stringify(ledgerRoles) !== JSON.stringify(fileRoles)) {
+      warnings.push(`host roles disagree for ${name}: ledger=${JSON.stringify(ledgerRoles)} policy=${JSON.stringify(fileRoles)}`);
+    }
+  }
   for (const a of ledgerHosts) {
     const name = a.host ?? a.id.replace(/^(host|vm):/u, '');
     if (!name) continue;
@@ -219,7 +233,10 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
       const billing = billingTier([tag]) ? tag : strList(m.tags)?.find(t => billingTier([t]));
       if (billing) vmBilling.set(name, billing);
     }
-    const roles = strList(m.roles)?.filter(isRole);
+    // Registry roles belong to the same selected actor as registry tags and lifecycle state.
+    const roles = rowActor.get(name) === a
+      ? (strList(m.roles)?.filter(isRole) ?? ((strList(m.tags) ?? []).some(t => t.startsWith('role:')) ? [] : undefined))
+      : undefined;
     const readiness = readinessRowOf(m.readiness);
     if (readiness && rowActor.get(name) !== a) warnings.push(`ignored readiness on ${a.id} · owner ${rowActor.get(name)?.id}`);
     if (rowActor.get(name) === a) {
@@ -245,6 +262,7 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
       ...(typeof m.hq === 'boolean' ? { hq: m.hq } : {}),
       ...(num(m.priority) !== null ? { priority: num(m.priority)! } : {}),
       ...(num(m.ncpu) !== null ? { ncpu: num(m.ncpu) } : {}),
+      // The guardian's diskFreeMb is the work-directory disk; root is a separate readiness reading.
       ...(num(m.diskFreeMb) !== null ? { diskFreeMb: num(m.diskFreeMb) } : {}),
       ...(isObj(m.roomHold) && Array.isArray(m.roomHold.stops) && typeof m.roomHold.until === 'string' ? { roomHold: m.roomHold as unknown as NonNullable<HostFact['roomHold']> } : {}),
       // LAND-SLOTS-NO-FIXED-BOUNDS: the guardian's measured load (hosts.ts writeHostFacts) — the land lane's room per host.
@@ -260,6 +278,9 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
       ...(rowActor.get(name) === a && typeof m.registryHealthAt === 'string' ? { registryHealthAt: m.registryHealthAt } : {}),
       ...(rowActor.get(name) === a && typeof m.registryHealthRevision === 'number' ? { registryHealthRevision: m.registryHealthRevision } : {}),
       ...(rowActor.get(name) === a && a.createdAt ? { registeredAt: a.createdAt } : {}),
+      ...(rowActor.get(name) === a ? { maintenance: isObj(m.maintenance) && (m.maintenance.phase === 'maintenance' || m.maintenance.phase === 'draining')
+        ? { phase: m.maintenance.phase, reason: typeof m.maintenance.note === 'string' && m.maintenance.note.trim() ? m.maintenance.note : typeof m.maintenance.why === 'string' && m.maintenance.why.trim() ? m.maintenance.why : typeof m.healthNote === 'string' ? m.healthNote : null,
+          windowEnd: typeof m.maintenance.windowEnd === 'string' && m.maintenance.windowEnd.trim() ? m.maintenance.windowEnd : null } : undefined } : {}),
       heldForDisk: health === 'reserved' && pol?.health !== 'reserved' && reservedForDisk(m) ? true : undefined,
       health, note, source: 'ledger',
     });
@@ -390,7 +411,7 @@ export function resolveFacts(input: ResolveInput): ResourceFacts {
 
 // ── live reads (never throw) ──
 
-export interface ReadOptions { readonly policyFile?: string; readonly ledgerPath?: string; readonly now?: Date; readonly fresh?: boolean; readonly allowFallback?: boolean; readonly tagSchema?: import('./host-tags.js').HostTagSchema | null }
+export interface ReadOptions { readonly policyFile?: string; readonly ledgerPath?: string; readonly now?: Date; readonly fresh?: boolean; readonly allowFallback?: boolean; readonly closedWorld?: boolean; readonly tagSchema?: import('./host-tags.js').HostTagSchema | null }
 
 interface WorldActorsCache {
   readonly v: 1;
@@ -461,7 +482,7 @@ export function readPolicyFile(path = policyPath()): { policy: PolicyFile | null
   }
 }
 
-export function readWorldActors(ledgerPath?: string, now = new Date()): { actors: ActorLike[] | null; warning: string | null } {
+export function readWorldActors(ledgerPath?: string, now = new Date(), only?: Parameters<typeof import('../../resource-ledger/world-registry.js').finishWorld>[2]): { actors: ActorLike[] | null; warning: string | null } {
   try {
     const r = require('../../resource-ledger/resource-ledger.js') as typeof import('../../resource-ledger/resource-ledger.js');
     const w = require('../../resource-ledger/world-registry.js') as typeof import('../../resource-ledger/world-registry.js');
@@ -469,7 +490,7 @@ export function readWorldActors(ledgerPath?: string, now = new Date()): { actors
     if (!existsSync(path)) return { actors: null, warning: `world ledger missing (${path})` };
     // GATE-DESK-ROOM-PHASE-SLOW: the world fold continues from the room view's byte offset (memo) — not a whole-ledger parse per process
     const rv = require('../../resource-ledger/room-view.js') as typeof import('../../resource-ledger/room-view.js');
-    return { actors: w.finishWorld(rv.readRoomLedgerView(path).worldFold, now).actors, warning: null };
+    return { actors: w.finishWorld(rv.readRoomLedgerView(path).worldFold, now, only).actors, warning: null };
   } catch (e) {
     return { actors: null, warning: `world ledger unreadable (${(e as Error).message.slice(0, 80)})` };
   }
@@ -483,7 +504,7 @@ export function resourceFacts(opts: ReadOptions = {}): ResourceFacts {
   const now = opts.now ?? new Date();
   const pfile = opts.policyFile ?? policyPath();
   const allowFallback = opts.allowFallback !== false;
-  const key = `${pfile}|${opts.ledgerPath ?? process.env.RESOURCE_FACTS_LEDGER ?? ''}`;
+  const key = `${pfile}|${opts.ledgerPath ?? process.env.RESOURCE_FACTS_LEDGER ?? ''}|${opts.closedWorld === true}`;
   if (!opts.fresh && cache && cache.key === key && now.getTime() < cache.expires && now.getTime() >= cache.at && (allowFallback || cache.facts.fallbackAgeMin === undefined)) return cache.facts;
   let facts: ResourceFacts;
   try {
@@ -492,6 +513,36 @@ export function resourceFacts(opts: ReadOptions = {}): ResourceFacts {
     const w = readWorldActors(ledger, now);
     let actors = w.actors;
     const warnings = [p.warning, w.warning].filter((x): x is string => !!x);
+    // Explicit ledger roles (including an empty removal) and role tags are authoritative.
+    // Rows without either can safely import their file-only roles under the ledger lock.
+    if (actors !== null && p.policy?.hosts) {
+      const existing = new Set(actors.filter(a => (a.kind === 'host' || a.kind === 'vm') &&
+        (Array.isArray(a.meta.roles) || (strList(a.meta.tags) ?? []).some(t => t.startsWith('role:'))))
+        .map(a => a.host ?? a.id.replace(/^(host|vm):/u, '')));
+      let changed = false;
+      for (const [host, row] of Object.entries(p.policy.hosts)) {
+        const roles = strList(row?.roles)?.filter(isRole);
+        if (!roles?.length || existing.has(host)) continue;
+        try {
+          const registry = require('../../resource-ledger/host-registry.js') as typeof import('../../resource-ledger/host-registry.js');
+          const result = registry.migratePolicyHostRoles(host, roles, { ledgerPath: ledger, now });
+          if (result.result === 'applied') changed = true;
+          else if (result.result !== 'noop') warnings.push(`host role migration ${host}: ${result.why}`);
+        } catch (e) {
+          warnings.push(`host role migration ${host} failed: ${(e as Error).message.slice(0, 120)}`);
+        }
+      }
+      if (changed) {
+        // Migration appended after the initial room snapshot. Discard the disposable
+        // checkpoint so the refreshed fold saves the whole migrated ledger.
+        const room = require('../../resource-ledger/room-view.js') as typeof import('../../resource-ledger/room-view.js');
+        try { rmSync(room.roomViewMemoPath(ledger), { force: true }); } catch { /* cache eviction is best effort */ }
+        room.resetRoomViewMemory();
+        const refreshed = readWorldActors(ledger, now);
+        if (refreshed.actors === null) warnings.push(refreshed.warning ?? 'world ledger unreadable after host role migration');
+        actors = refreshed.actors;
+      }
+    }
     let fallbackAgeMin: number | undefined;
     if (actors !== null) {
       saveWorldActorsCache(ledger, actors, now);
@@ -507,10 +558,10 @@ export function resourceFacts(opts: ReadOptions = {}): ResourceFacts {
         }
       }
     }
-    facts = resolveFacts({ actors, policy: p.policy, warnings, now, hqHost: liveHqHost(), reservations: liveReservations(), ...(opts.tagSchema !== undefined ? { tagSchema: opts.tagSchema } : {}) });
+    facts = resolveFacts({ actors, policy: p.policy, ...(opts.closedWorld ? { ledger: null } : {}), warnings, now, hqHost: liveHqHost(), reservations: liveReservations(), ...(opts.tagSchema !== undefined ? { tagSchema: opts.tagSchema } : {}) });
     if (fallbackAgeMin !== undefined) facts = { ...facts, fallbackAgeMin };
   } catch (e) {
-    facts = resolveFacts({ actors: null, policy: null, reservations: liveReservations(), warnings: [`resolver failed (${(e as Error).message.slice(0, 80)})`], now });
+    facts = resolveFacts({ actors: null, policy: null, ...(opts.closedWorld ? { ledger: null } : {}), reservations: liveReservations(), warnings: [`resolver failed (${(e as Error).message.slice(0, 80)})`], now });
   }
   for (const msg of facts.warnings) {
     if (warned.has(msg)) continue;

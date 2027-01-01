@@ -213,14 +213,14 @@ export function listScheduledOneShotMails(
 
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', '.next', 'coverage', '.turbo']);
 
-function walkFiles(dir: string, out: string[] = []): string[] {
+function walkFiles(dir: string, out: string[] = [], rootDir = dir): string[] {
   if (!existsSync(dir)) return out;
   for (const name of readdirSync(dir)) {
-    if (SKIP_DIRS.has(name)) continue;
+    if (SKIP_DIRS.has(name) || (dir === rootDir && name === '.elanous-test')) continue;
     const full = join(dir, name);
     let st;
     try { st = statSync(full); } catch { continue; }
-    if (st.isDirectory()) walkFiles(full, out);
+    if (st.isDirectory()) walkFiles(full, out, rootDir);
     else if (st.isFile()) out.push(full);
   }
   return out;

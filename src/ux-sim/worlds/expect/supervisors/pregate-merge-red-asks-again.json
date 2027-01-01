@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PREGATE-MERGE-RED-ASKS-AGAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "A red for not merging with main is asked again once the conflict is gone; a red of the change itself stands"
+    }
+  }
+}

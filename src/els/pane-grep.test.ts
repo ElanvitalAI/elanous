@@ -43,8 +43,8 @@ describe('core.grep — the owner-side sweep', () => {
         { id: 't2', workspaceId: 'w2', label: 'second', focusPaneId: 'p2' },
       ],
       panes: [
-        { id: 'p1', tabId: 't1', kind: 'pty', title: 'first', cwd: '/tmp', command: ['sh'], state: 'exited', restore: 'cwd', ptyId: '', scrollback: 'needle on the first line\nplain second line' },
-        { id: 'p2', tabId: 't2', kind: 'pty', title: 'second', cwd: '/tmp', command: ['sh'], state: 'exited', restore: 'cwd', ptyId: '', scrollback: 'nothing here\na needle on the last line' },
+        { id: 'p1', tabId: 't1', kind: 'pty', title: 'first', cwd: '/tmp', command: ['sh'], state: 'exited', restore: 'cwd', ptyId: '', exitedAt: 1763587200000, scrollback: 'needle on the first line\nplain second line' },
+        { id: 'p2', tabId: 't2', kind: 'pty', title: 'second', cwd: '/tmp', command: ['sh'], state: 'exited', restore: 'cwd', ptyId: '', exitedAt: 1763587200000, scrollback: 'nothing here\na needle on the last line' },
       ],
     };
     const core = createElsCore({ load: () => journal, save: () => { saved++; }, spawn: () => { throw new Error('no pane is opened in this test'); } });

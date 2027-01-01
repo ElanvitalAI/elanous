@@ -10,6 +10,7 @@
 //   통과한 것만 store.writeStoredSpendPolicy 로 저장한다(owner 인증 · POST+Origin — 칸 문서 참조).
 
 import { RUNTIME_LLM_PROVIDER_NAMES } from '../../user-config.js';
+import { GLM_OPENROUTER_MODELS } from '../../kit/resource-facts/glm-model.js';
 import type {
   AcpDeviceRowPolicy, AutoTopUpState, CreditBalanceState, CreditRowPolicy, LlmSpendPolicyDoc,
   LlmSpendPolicyRole, LlmSpendPolicySource, LlmSpendPolicyValidation, LlmSpendRolePolicy,
@@ -46,6 +47,7 @@ const SECRET_PREFIX_PATTERNS: readonly { readonly pattern: RegExp; readonly why:
   { pattern: /^eyJ[A-Za-z0-9_-]{8,}\./, why: 'eyJ… (JWT)' },
   { pattern: /^AKIA[A-Z0-9]{12,}$/, why: 'AKIA… (AWS 키)' },
   { pattern: /^AIza[A-Za-z0-9_-]{20,}$/, why: 'AIza… (Google 키)' },
+  { pattern: /^AQ\.[A-Za-z0-9_-]{16,}$/, why: 'AQ.… (Google 키)' },
   { pattern: /^gsk_[A-Za-z0-9]{16,}$/, why: 'gsk_ (Groq 토큰)' },
 ];
 
@@ -74,7 +76,7 @@ export function secretShapeReason(value: string): string | null {
 }
 
 /** 알려진 비밀 접두(길이 무관) — 짧아도 오류 문구에는 원문을 싣지 않는다. */
-const SECRET_LIKE_PREFIX = /^(sk-|ghp_|ems_|emt_|eyJ|AKIA|AIza|gsk_)/;
+const SECRET_LIKE_PREFIX = /^(sk-|ghp_|ems_|emt_|eyJ|AKIA|AIza|AQ\.|gsk_)/;
 /** 오류 문구에 싣는 사용자 입력 토큰의 최대 길이 — 그보다 길면 원문 대신 길이만. */
 const SAFE_TOKEN_MAX_LEN = 48; // 출처: #39171 JUD 판정(우편 #109425) — 오류 문구에는 짧은 «이름» 만, 긴 값은 위치·길이만
 
@@ -155,7 +157,7 @@ export function defaultSpendPolicyDoc(): LlmSpendPolicyDoc {
       },
       openrouter: {
         kind: 'credit', provider: 'openrouter',
-        models: ['openrouter/z-ai/glm-5.3'], spendCap: { dailyUsd: 300 },
+        models: [...GLM_OPENROUTER_MODELS], spendCap: { dailyUsd: 300 },
         autoTopUp: { status: 'unmeasured', reason: 'not-provided' },
       },
     },

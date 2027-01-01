@@ -11,7 +11,7 @@ import { fileAgentMemory } from '../../../loop-agent/memory.js';
 import { tickAgent } from '../../../loop-agent/runtime.js';
 import { loadTickBudgetPolicy } from '../../../kit/loop-tick-budget/index.js';
 import { managerTailBytes, liveManagerDoors } from '../../../land-graph/train/manager-act.js';
-import { openMsgStore, defaultMsgStorePath } from '../../../msg/msg-store.js';
+import { liveDeskStore } from '../../../kit/gate-desk/live.js';
 import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
 
 const epoch = Date.parse('2026-12-22T00:25:00Z');
@@ -45,7 +45,7 @@ export async function boundedScene(ctx: SimWorldScenarioContext) {
     assert(Date.parse(record().at) - epoch < budgetMs, 'decision checkpoint inside wall');
     calls.push('main'); clock += budgetMs; return { measured: true };
   };
-  deps.overlap = async () => { calls.push('overlap'); clock += budgetMs; return null; };
+  deps.overlapPoll = async () => { calls.push('overlap'); clock += budgetMs; return null; };
   const ports = { memory: fileAgentMemory(root, card.id, card.supervisor), post: () => null, beat: () => {}, llm: null };
   const tick = () => tickAgent(card, createBody({ stateRoot: root, card }, deps), ports, new Date(clock));
   await tick();
@@ -57,7 +57,7 @@ export async function boundedScene(ctx: SimWorldScenarioContext) {
   assert.equal(record().lead.overruns, 2);
   assert.equal(record().lead.slowest, 'overlap');
   assert.equal(record().lead.skipped[0], 'overlap');
-  deps.overlap = async () => { calls.push('resumed-overlap'); return null; };
+  deps.overlapPoll = async () => { calls.push('resumed-overlap'); return null; };
   await tick();
   assert.equal(calls.at(-1), 'resumed-overlap');
   assert.deepEqual(record().lead.skipped, ['main-verification']);
@@ -90,12 +90,8 @@ export async function missingScene(ctx: SimWorldScenarioContext) {
     count: 3, prs: 3, prIds: [1, 2, 3], hosts: [], reason: 'synthetic missing ref' };
   await assert.rejects(doors.execute({ act, id: 'missing', door: 're-pregate', owner: 'GATE-DESK', reason: act.code,
     count: 3, deadline: new Date(epoch).toISOString() }), /Unmeasured PR heads: 2/);
-  const store = openMsgStore(defaultMsgStorePath(root));
-  try {
-    assert(store.findByProvenanceKey('missing:1'));
-    assert.equal(store.findByProvenanceKey('missing:2'), null);
-    assert(store.findByProvenanceKey('missing:3'), 'missing head must not stop the batch');
-  } finally { store.close(); }
+  const jobs = liveDeskStore(root).list().filter(j => j.kind === 'pregate-light');
+  assert.deepEqual(jobs.map(j => j.params.pr).sort(), ['1', '3'], 'missing head must not stop the batch');
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [

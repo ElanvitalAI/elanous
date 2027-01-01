@@ -6,7 +6,7 @@ import { debug } from '../debug/log.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { assertLedgerPathPolicy } from '../harness/launch-utterance-ledger.js';
 import { extractVerbatimOriginalAsk } from '../self-implement/goal-author.js';
-import { loadRunLedger } from '../self-implement/run-ledger.js';
+import { loadRunLedger, type RunLedgerEntry } from '../self-implement/run-ledger.js';
 import { queryRunningRuns, type QueriedRunningRunsResult } from '../self-implement/running-runs.js';
 import { CODEX_PROVIDER, GROK_PROVIDER, decideLaunchBudget, type BudgetAction, type BudgetDecision, type BudgetInputs } from '../self-implement/budget-gate.js';
 import { DEFAULT_FALLBACK_CHAIN } from '../oauth/fallback-chain.js';
@@ -54,6 +54,11 @@ export interface ActiveRunsForGoalDeps {
   readGoalDocument?: (path: string) => string;
 }
 
+/** A chat window writes only its first calls into a run ledger: it never started a goal. One such window, open for seven days (12-21 to 12-29),
+ *  made every launch read «active runs unknown», and no goal asked for twice was stopped. */
+const isConversation = (ledger: readonly RunLedgerEntry[]): boolean =>
+  ledger.length > 0 && ledger.every(entry => !entry.goalId && (entry.event === 'child-first-llm-call' || entry.event === 'child-first-tool-call'));
+
 /** Only a live process with an exact goal ID or verbatim authored ask is a duplicate. Incomplete observation is not absence. */
 export function activeRunsForGoal(goalId: string, deps: ActiveRunsForGoalDeps = {}): ActiveRunsForGoal {
   try {
@@ -83,6 +88,7 @@ export function activeRunsForGoal(goalId: string, deps: ActiveRunsForGoalDeps = 
             if (hasObservedPty) { unknown = true; unknownReasons.add(`${run.runId}: ledger unavailable`); }
             continue;
           }
+          if (hasObservedPty && run.ptyRefs.every(ref => ref.kind === 'tui') && isConversation(ledger)) { identified = true; continue; }
           const ids = new Set(ledger.flatMap((entry) => entry.goalId ? [entry.goalId] : []));
           if (ids.size !== 1) {
             if (hasObservedPty) { unknown = true; unknownReasons.add(`${run.runId}: expected one goalId, found ${ids.size}`); }
@@ -676,23 +682,38 @@ export function openLaunchRequestDoor(deps: LaunchRequestDoorDeps = {}): LaunchR
         if (!fstatSync(fd).isFile()) throw new Error(`선점 잠금이 일반 파일이 아니다: ${id}`);
         writeSync(fd, JSON.stringify({ pid: process.pid, at }));
       } finally { closeSync(fd); }
-      const release = () => { reopened.delete(id); try { unlinkSync(inflightPath); } catch { /* already gone */ } };
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        reopened.delete(id);
+        try { unlinkSync(inflightPath); } catch { /* already gone */ }
+      };
       const receipt = readReceipt(id);
       if (receipt !== null) {
         let reason = '';
+        let ledgerUnreadable = false;
         let reopenReason = 'all fleet rows failed without a batch or pull request';
         if (!deps.readFleetRows) reason = 'fleet reader unavailable';
         else try {
           const rows = deps.readFleetRows(id);
           // A receipt is durable evidence that the door accepted this request. A
           // missing fleet row is a recoverable intake gap, not a duplicate.
-          if (rows.length === 0) reopenReason = 'no fleet rows for request; retrying the accepted request';
-          else if (rows.some(row => row.status !== 'failed' || row.started || row.pr != null)) reason = 'an earlier run waits, ran or has a pull request';
+          if (rows.length === 0) {
+            // The inflight lock serializes this check and its append across processes.
+            // A durable prior reopening consumes the missing-row retry even after restart.
+            let priorRows: readonly LaunchRequestLedgerRow[];
+            try { priorRows = ledgerRows(id); }
+            catch (error) { ledgerUnreadable = true; throw error; }
+            if (priorRows.some(row => row.event === 'reopened-no-start' && row.reason === 'no fleet rows for request; retrying the accepted request')) reason = 'the missing-row retry was already requested';
+            else reopenReason = 'no fleet rows for request; retrying the accepted request';
+          } else if (rows.some(row => row.status !== 'failed' || row.started || row.pr != null)) reason = 'an earlier run waits, ran or has a pull request';
         } catch (error) { reason = `fleet ledger unreadable: ${error instanceof Error ? error.message : String(error)}`; }
         if (reason) {
           release();
           const detail = `requestId ${id} 는 영수증 ${receipt.receiptId} 로 이미 소비됐다 — ${reason}`;
-          appendRow({ event: 'refused-duplicate', requestId: id, at, ...(source ? { source } : {}), receiptId: receipt.receiptId, reason: detail });
+          if (!ledgerUnreadable) appendRow({ event: 'refused-duplicate', requestId: id, at, ...(source ? { source } : {}), receiptId: receipt.receiptId, reason: detail });
+          else observe('request-ledger-unreadable', { requestId: id, reason });
           return { status: 'refused', reason: detail };
         }
         if (!appendRow({ event: 'reopened-no-start', requestId: id, at, ...(source ? { source } : {}), receiptId: receipt.receiptId, reason: reopenReason })) {
@@ -736,7 +757,7 @@ export function openLaunchRequestDoor(deps: LaunchRequestDoorDeps = {}): LaunchR
       ...(source ? { source } : {}), reason: reason.trim() || '사유 없음' });
   };
 
-  const rows = (requestId?: string): readonly LaunchRequestLedgerRow[] => {
+  const ledgerRows = (requestId?: string): readonly LaunchRequestLedgerRow[] => {
     const result: LaunchRequestLedgerRow[] = [];
     let names: string[];
     assertLedgerPathPolicy(dir);
@@ -752,6 +773,7 @@ export function openLaunchRequestDoor(deps: LaunchRequestDoorDeps = {}): LaunchR
         if (!fstatSync(fd).isFile()) throw new Error(`launch request ledger entry is not a regular file: ${name}`);
         text = readFileSync(fd, 'utf8');
       } finally { closeSync(fd); }
+      if (text && !text.endsWith('\n')) throw new Error(`incomplete launch request ledger line in ${name}`);
       for (const line of text.split('\n')) {
         if (!line) continue;
         const row = JSON.parse(line) as LaunchRequestLedgerRow;
@@ -764,5 +786,5 @@ export function openLaunchRequestDoor(deps: LaunchRequestDoorDeps = {}): LaunchR
     return result;
   };
 
-  return { requestId, consume, claim, fail, rows };
+  return { requestId, consume, claim, fail, rows: ledgerRows };
 }

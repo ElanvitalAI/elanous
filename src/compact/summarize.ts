@@ -8,6 +8,7 @@
 
 import { streamLLM, type LLMMessage } from '../llm.js';
 import { redactSecretText, redactSecrets } from '../debug/secret-redaction.js';
+import { outcomesIn, withoutDoneList } from './done-so-far.js';
 import { truncateProportional } from './truncate-proportional.js';
 import { requestSizePolicy } from '../session/request-size-guard.js';
 
@@ -113,17 +114,26 @@ function renderToolCall(block: { name?: unknown; input?: unknown }): string {
   return `[tool ${String(block.name ?? '?')}] ${args}`;
 }
 
+/** The summary of an earlier shortening. A history shortened twice must not forget what the first summary kept. */
+function isEarlierSummary(m: LLMMessage): boolean {
+  return m.role === 'system' && typeof m.content === 'string' && m.content.startsWith('<context_summary>');
+}
+
 export function buildCompactTranscript(
   history: readonly LLMMessage[],
 ): string {
+  const outcomes = outcomesIn(history);
+  // How a step ended goes with it. Its answer stays out, and a summary then said that nothing could be confirmed.
+  const ended = (id: string): string => { const outcome = outcomes.get(id); return outcome === undefined ? '' : ` → ${outcome || 'done'}`; };
   return history
-    .filter((m) => m.role !== 'system')
+    .filter((m) => m.role !== 'system' || isEarlierSummary(m))
     .map((m) => {
+      if (m.role === 'system') return `EARLIER SUMMARY (all that is left of what came before this transcript; carry over everything in it that still holds): ${withoutDoneList(m.content as string)}`;
       const content = typeof m.content === 'string'
         ? m.content
         : (m.content as any[])
           .filter((b) => b?.type === 'text' || b?.type === 'tool_use')
-          .map((b) => (b?.type === 'tool_use' ? renderToolCall(b) : (b as any).text))
+          .map((b) => (b?.type === 'tool_use' ? `${renderToolCall(b)}${ended(b.id)}` : (b as any).text))
           .join('\n');
       return `${m.role.toUpperCase()}: ${content}`;
     })

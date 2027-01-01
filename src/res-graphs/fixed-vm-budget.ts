@@ -26,6 +26,7 @@ export function fixedBudget(events: readonly ResourceLedgerEvent[], hosts: Map<s
   const guessed: Array<{ host: string; since: string; until: string }> = [];   // time a server ran at a price nobody knows
   const known: number[] = [];
   let fixedHourlyUsd = 0, unpriced = 0;
+  const hourly = new Map<string, number>();   // the same sum by server
   function rateOf(host: string, instanceType: string | null, period: 'current' | 'ended'): number | null {
     const vm = roster.get(host);
     const type = instanceType ?? vm?.type ?? null;
@@ -73,7 +74,7 @@ export function fixedBudget(events: readonly ResourceLedgerEvent[], hosts: Map<s
       breaches.push(host);
       unpriced++;
       guessed.push({ host, since, until: accrueUntil });
-    } else if (rosterFresh || !prev || prev.decision !== 'end') { fixedHourlyUsd += hourlyUsd; known.push(hourlyUsd); }
+    } else if (rosterFresh || !prev || prev.decision !== 'end') { fixedHourlyUsd += hourlyUsd; hourly.set(host, hourlyUsd); known.push(hourlyUsd); }
     if (prev && prev.decision !== 'end' && prev.hourlyUsd === hourlyUsd && prev.instanceType === instanceType) continue;
     // A stale roster keeps the last status. It must not open a new priced or unpriced interval.
     if (!rosterFresh) continue;
@@ -104,6 +105,7 @@ export function fixedBudget(events: readonly ResourceLedgerEvent[], hosts: Map<s
   const fixedGuessUsd = breaches.length && dearest > 0 ? dearest : null;
   if (fixedGuessUsd !== null) {
     fixedHourlyUsd += unpriced * fixedGuessUsd;
+    for (const host of active) if (!hourly.has(host)) hourly.set(host, fixedGuessUsd);
     for (const g of guessed) accrue({ event: 'guardian-fixed-vm', at, by, host: g.host, since: g.since, instanceType: null, decision: 'adopt', hourlyUsd: fixedGuessUsd }, g.until);
   }
   for (const row of rows) accrue(row, at);
@@ -115,5 +117,5 @@ export function fixedBudget(events: readonly ResourceLedgerEvent[], hosts: Map<s
     fixedMonthUsd += cost;
     missingUsd += cost - samples;
   }
-  return { rows, active, missingUsd, facts: { fixedHourlyUsd, fixedMonthUsd, fixedCostBreaches: [...new Set(breaches)], fixedGuessUsd } };
+  return { rows, active, hourly, missingUsd, facts: { fixedHourlyUsd, fixedMonthUsd, fixedCostBreaches: [...new Set(breaches)], fixedGuessUsd } };
 }

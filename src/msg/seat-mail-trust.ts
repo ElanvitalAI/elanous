@@ -23,7 +23,7 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { debug } from '../debug/log.js';
-import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
+import { effectiveInstanceRoot, isOperatingHouse } from '../instance/resolve.js';
 import { readSeatRegistryV2, seatRegistryPath } from '../loops/seat-registry.js';
 import { dynamicHandSeatIds, isDynamicHandSeat, readWorkspaceFile } from '../els/workspace-config.js';
 import { liveSystemSenders } from '../kit/mail-route/system-senders.js';
@@ -67,7 +67,7 @@ export function seatMailTrustFor(input: SeatMailTrustInput, declaredSeats?: Read
   systemSenders: ReadonlySet<string> = liveSystemSenders(), relaySeats: ReadonlySet<string> = readTrustDefaults().federationRelays): SeatMailTrust {
   const baseSeats = declaredSeats ?? declaredFederationSeats();
   const seatId = (input.from ?? '').trim().toUpperCase();
-  const effectiveSeats = declaredSeats === undefined && SEAT.test(seatId) && isDeclaredDynamicHandSeat(seatId)
+  const effectiveSeats = declaredSeats === undefined && SEAT.test(seatId) && !baseSeats.has(seatId) && isDeclaredDynamicHandSeat(seatId)
     ? new Set([...baseSeats, seatId])
     : baseSeats;
   const trust = decideSeatMailTrust(input, effectiveSeats, systemSenders, relaySeats);
@@ -96,6 +96,7 @@ export function declaredFederationSeatsStrict(deps: { stateRoot: string; cwd: st
 
 const CACHE_MS = 30_000;
 let cache: { key: string; at: number; seats: ReadonlySet<string> } | null = null;
+let dynamicHandCache: { key: string; at: number; config: ReturnType<typeof readWorkspaceFile>['config'] | null } | null = null;
 
 /**
  * The federation's declared seats: every address in the seat registry (`seat-state/seat-registry.json`, v1 or v2) plus
@@ -104,7 +105,7 @@ let cache: { key: string; at: number; seats: ReadonlySet<string> } | null = null
  */
 export function declaredFederationSeats(deps: { stateRoot?: string; cwd?: string; home?: string; now?: number } = {}): ReadonlySet<string> {
   const root = effectiveInstanceRoot();
-  const prod = root === prodInstanceRoot();
+  const prod = isOperatingHouse(root);
   const stateRoot = deps.stateRoot ?? (prod ? join(homedir(), 'elanous-hq', 'seat-state') : join(root, 'seat-state'));
   const cwd = deps.cwd ?? process.cwd();
   // The test universe never reads the operator's HOME declaration.
@@ -135,16 +136,23 @@ export function declaredFederationSeats(deps: { stateRoot?: string; cwd?: string
  * FED-DYNAMIC-HANDS-SEAT-LOOKUP: does `seat` match `federation.yaml` `dynamic.hands.match` globs (even before the next
  * `federation export` writes it into `dynamic.hands.snapshot.hands`)? Same test-universe home rule as `declaredFederationSeats`.
  */
-export function isDeclaredDynamicHandSeat(seat: string, deps: { cwd?: string; home?: string } = {}): boolean {
+export function isDeclaredDynamicHandSeat(seat: string, deps: { cwd?: string; home?: string; now?: number } = {}): boolean {
   const id = seat.trim().toUpperCase();
   if (!SEAT.test(id)) return false;
   const root = effectiveInstanceRoot();
-  const prod = root === prodInstanceRoot();
+  const prod = isOperatingHouse(root);
   const cwd = deps.cwd ?? process.cwd();
   const home = deps.home ?? (prod ? homedir() : root);
+  const key = `${cwd}\u0000${home}`;
+  const now = deps.now ?? Date.now();
+  if (dynamicHandCache && dynamicHandCache.key === key && now >= dynamicHandCache.at && now - dynamicHandCache.at < CACHE_MS) {
+    return Boolean(dynamicHandCache.config && isDynamicHandSeat(dynamicHandCache.config, id));
+  }
   try {
     const decl = readWorkspaceFile(cwd, home);
-    return Boolean(decl.path && decl.config && isDynamicHandSeat(decl.config, id));
+    const config = decl.path && decl.config ? decl.config : null;
+    dynamicHandCache = { key, at: now, config };
+    return Boolean(config && isDynamicHandSeat(config, id));
   } catch { return false; }
 }
 

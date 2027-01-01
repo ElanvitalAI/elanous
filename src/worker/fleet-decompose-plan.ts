@@ -133,7 +133,8 @@ export function subcellContract(parent: GoalContract, sub: SubCell): GoalContrac
   return { ...rest, sim: { device: proof.ref.slice(0, proof.ref.indexOf('/')), status: 'exists' }, core: [{ ...core, claim: sub.doneWhen, proof }],
     edges: edges.map(row => ({ ...row, case: `${row.case} — in the piece ${sub.id} «${sub.title}»: ${sub.doneWhen}`, proof })),
     universe: [{ id: 'U1', universe: 'test', event: `Run ${proof.ref} at the entry point of ${sub.id}: ${sub.doneWhen}`, proof }],
-    ...(!edges.length ? { edges_none_reason: 'The parent contract has no edge rows' } : {}) };
+    // A parent that says why it has no edge hands that down; a second reason beside it is refused, and no piece of such a goal was ever written (12-29, 12-30).
+    ...(!edges.length && !parent.fault_without_edge ? { edges_none_reason: 'The parent contract has no edge rows' } : {}) };
 }
 
 /** A sub-cell of a parent with no goal-contract@1 (a legacy cell): the contract is its own done-when ⊕ the planned scene its sim line
@@ -177,7 +178,6 @@ export function verifyPlan(plan: DecomposePlan, policy: FleetDecomposePolicy,
   if (new Set(ids).size !== ids.length) reasons.push('duplicate sub-cell ids');
   for (const s of subs) {
     if (s.files.length === 0) reasons.push(`${s.id}: too fine — names no file`);
-    if (s.files.length > p.maxFilesPerSubcell) reasons.push(`${s.id}: ${s.files.length} files > ${p.maxFilesPerSubcell}`);
     for (const f of s.files) {
       if (pathState(f) !== 'missing') continue;
       const dir = dirOf(f);
@@ -277,7 +277,7 @@ export function decomposePrompt(goal: DecomposeGoal, size: SizeVerdict, policy: 
   const p = policy.plan;
   const system = [
     'You split one software work cell into sub-cells that a coding agent finishes in one session each.',
-    `Rules: ${p.minSubcells}–${p.maxSubcells} sub-cells · each touches 1–${p.maxFilesPerSubcell} repo files (repo-relative paths that EXIST, or a new file in an existing directory) · each has ONE done-when (one observable check, no «;» lists) ·`,
+    `Rules: ${p.minSubcells}–${p.maxSubcells} sub-cells · each names the repo files it touches (as few as its done-when needs · repo-relative paths that EXIST, or a new file in an existing directory) · each has ONE done-when (one observable check, no «;» lists) ·`,
     'explicit depends_on (ids of earlier sub-cells it needs; no cycles) · two sub-cells that write the same file MUST be ordered by depends_on ·',
     'each has one SimKit line `eln sim new <world>/<SCENE-ID> --cell <SUB-ID> --title "<what the scene proves>"`, a NEW scene of its own (never a name used by another sub-cell or by the parent) ·',
     'its done_when says only what this sub-cell builds, in its own words ·',

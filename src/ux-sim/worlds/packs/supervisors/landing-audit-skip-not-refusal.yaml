@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-LANDING-AUDIT-SKIP-NOT-REFUSAL-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-LANDING-AUDIT-SKIP-NOT-REFUSAL-PROOF.ts
+  - id: LANDING-AUDIT-MISSING-REF
+    module: src/ux-sim/sim-world/supervisors/GOAL-LANDING-AUDIT-SKIP-NOT-REFUSAL-PROOF.ts

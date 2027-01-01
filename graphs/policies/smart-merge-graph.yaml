@@ -34,7 +34,8 @@ head_move_size_sec: 60 # of one turn, for counting the conflict blocks of new he
 # CLASH-PICKS-ANSWERING-SERVERS (12-26): 66 clashes in 6 hours went to one server and 17 to another that hold no brain key and came back, 2 to 4
 # minutes each. A server that gave back more than it answered in this window is asked last; the desk still uses it when no other has room.
 head_move_host_memory_min: 360
-head_move_tries_max: 3 # refusals of one head before its turn ends; the repair lane's cell has it then
+head_move_tries_max: 2 # answers one head gets before its turn ends; the repair lane's cell has it then. A head that comes back for a new solver gets one
+head_move_turns_max: 3 # turns in all, with those in which nobody judged the clash; also for a repair that cannot be started
 auto_merge_target: 0.6
 
 # The merge loop.
@@ -100,7 +101,7 @@ verify:
 receipt:
   max_age_min: 90
 
-# ARG — what the supervisor (TRAIN-MANAGER) adapts from the run ledger (<stateRoot>/land-graph/smart-merge.jsonl).
+# ARG — what the supervisor (RECOVERY) adapts from the run ledger (<stateRoot>/land-graph/smart-merge.jsonl).
 # Each rule is read by plan.ts adaptPlan(): facts are computed from the ledger window, a rule fires when its fact crosses the
 # threshold. The graph's `adapt` node applies the result to this run; the supervisor sees the same facts in its tick.
 arg:
@@ -116,20 +117,20 @@ arg:
     - { id: known-low-success, fact: success_rate.known, below: 0.5, min_samples: 5, action: known-to-llm }
 
 # Security-4 failure → the author's decision card (kit/incident) after autopsy@1 · the lesson goes to the landing knowhow ledger
-# (the TRAIN-MANAGER loop agent's knowhow/learned.md).
+# (the RUN-DOCTOR loop agent's knowhow/learned.md).
 card:
-  owner_fallback: TRAIN-MANAGER
+  owner_fallback: RECOVERY
   severity: P2
   by: smart-merge-graph
 lesson:
-  agent: train-manager
+  agent: run-doctor
 
 # Intent context (대표 12-04 07:56 «DSP·런닥터 등 개발 현황을 아는 감독자들과 소통해서») — before the LLM hunk solver the graph asks
 # the supervisors who know the work through the req/v1 channel (kit/supervision/requests · ask-diagnose · subject pr:<n>) and reads
-# what they already publish (the PR's cell and its done-when · the repair lane / train rows of the PR · TRAIN-MANAGER knowhow on the
+# what they already publish (the PR's cell and its done-when · the repair lane / train rows of the PR · RUN-DOCTOR knowhow on the
 # files · the main commits' own PR bodies). Bounded wait: silent past wait_s = proceed without.
 intent:
-  from: 'loop:train-manager@1'
+  from: 'loop:run-doctor@1'
   ask: []  # use published cell and main intent immediately
   wait_s: 90
   max_chars: 3000
@@ -140,7 +141,7 @@ intent:
 # card; no cell owner = the fallback supervisor. The human card is the last step, not the second.
 owner:
   wait_s: 300
-  fallback: 'loop:train-manager@1'
+  fallback: 'loop:run-doctor@1'
 
 # Follow-up edit — a resolved merge that fails tsc / focused tests gets ONE small edit from the brain (e.g. adapt the PR side to
 # main's new async API) on the files it was shown, then the same verify.

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ELAN-ASK-RUN-2FC23488-6A9F-4270-B014-83024CA4ACA6-REST-OPEN": {
+      "expect": "red",
+      "reason": "Scripted responses and a scene-local checker do not prove the product or a real subscription-backed run.",
+      "redReason": "real subscription comparison and product checker not measured"
+    }
+  }
+}

@@ -20,6 +20,7 @@ import { effectiveInstanceRoot } from '../../../../src/instance/resolve.js';
 import { elanousCliArgv } from '../../../../src/instance/cli-bin.js';
 import { hostsByTag, loadHostTagSchema, resourceFacts, type HostTagSchema, type ResourceFacts } from '../../../../src/kit/resource-facts/index.js';
 import type { StaticLeaseResult } from '../../../../src/secret/static-lease.js';
+import { isCodexOnlyHost } from '../../../../src/kit/resource-facts/codex-only-host.js';
 import { defaultSpotHost } from '../../../../src/secret/static-lease.js';
 import { dropEndedLeaseHostsLive } from '../../../../src/secret/lease-allow-list.js';
 import { getElanousConfigDir } from '../../../../src/elanous-config-dir.js';
@@ -27,7 +28,7 @@ import { autopsyStep } from './organs.js';
 
 export const TOPIC = 'codex-mirror';
 
-export interface MirrorRun { runId: string; at: string; selector: string; targets: string[]; results?: Array<{ host: string; rc: number; line: string }> }
+export interface MirrorRun { runId: string; at: string; selector: string; targets: string[]; /** targets that get the Codex loan and nothing else */ codexOnly?: string[]; results?: Array<{ host: string; rc: number; line: string }> }
 /** One allow-listed host's relay lease after this run · `gone` = the machine left the tailnet, so there is nobody to renew. */
 export interface RelayLeaseRow { host: string; ok: boolean; gone?: boolean; action?: string; expiresAt?: string; why?: string }
 export interface RelayRun { at: string; rows: RelayLeaseRow[]; error?: string }
@@ -39,7 +40,7 @@ export interface NodeDeps {
   /** Is this host rented as a spot? Default = the spot fleet ledger. */
   spotHost?: (host: string) => boolean;
   /** One push · returns rc and the first output line. */
-  push: (host: string) => { rc: number; line: string };
+  push: (host: string, codexOnly?: boolean) => { rc: number; line: string };
   /** Renew every allow-listed relay lease. Throws when the renewal could not be read. */
   renewRelay: () => RelayLeaseRow[];
   /** Take the machines that ended out of the lease allow list → their names. */
@@ -55,7 +56,7 @@ const relayBad = (r: RelayRun | null) => !r ? ['no relay-lease.json'] : r.error 
 const readRun = (root: string): MirrorRun | null => { try { return JSON.parse(readFileSync(runPath(root), 'utf8')) as MirrorRun; } catch { return null; } };
 
 /** Pure-ish: the targets now = active · ready hosts the YAML topic selector picks, never an HQ host (the token owner). */
-export function mirrorTargets(facts: ResourceFacts, schema: HostTagSchema, spotHost: (host: string) => boolean = defaultSpotHost): { selector: string; targets: string[]; skipped: Array<{ host: string; reason: 'hq' | 'spot' }> } {
+export function mirrorTargets(facts: ResourceFacts, schema: HostTagSchema, spotHost: (host: string) => boolean = defaultSpotHost): { selector: string; targets: string[]; codexOnly?: string[]; skipped: Array<{ host: string; reason: 'hq' | 'spot' }> } {
   const topic = schema.topics[TOPIC];
   if (!topic) throw new Error(`host-registry.yaml has no topics.${TOPIC}`);
   const hq = new Set(facts.hosts.filter(h => h.hq).map(h => h.host));
@@ -64,17 +65,19 @@ export function mirrorTargets(facts: ResourceFacts, schema: HostTagSchema, spotH
   // SPOT-NO-LOGIN-COPY: a spot gets no login. An unread fleet ledger throws: skipping every host would end the run quietly while the
   // fixed servers' logins run out.
   const why = new Map(selected.map(h => [h, hq.has(h) ? 'hq' as const : spotHost(h) ? 'spot' as const : null]));
-  return { selector: topic.select, targets: selected.filter(h => !why.get(h)), skipped: selected.flatMap(h => { const reason = why.get(h); return reason ? [{ host: h, reason }] : []; }) };
+  const targets = selected.filter(h => !why.get(h));
+  const codexOnly = targets.filter(h => isCodexOnlyHost(h, facts.hosts));
+  return { selector: topic.select, targets, ...(codexOnly.length ? { codexOnly } : {}), skipped: selected.flatMap(h => { const reason = why.get(h); return reason ? [{ host: h, reason }] : []; }) };
 }
 
 export function runNode(step: string, d: NodeDeps): Record<string, unknown> {
   if (step === 'targets') {
     // The last run's record must not stand in for a run that chose no targets: autopsy would blame the old run.
     rmSync(runPath(d.stateRoot), { force: true });
-    const { selector, targets, skipped } = mirrorTargets(d.facts(), d.schema(), d.spotHost);
+    const { selector, targets, codexOnly, skipped } = mirrorTargets(d.facts(), d.schema(), d.spotHost);
     const at = d.now().toISOString();
-    writeJson(runPath(d.stateRoot), { runId: `cm-${at}`, at, selector, targets } satisfies MirrorRun);
-    return { outcome: targets.length ? 'ok' : 'none', selector, targets, skipped };
+    writeJson(runPath(d.stateRoot), { runId: `cm-${at}`, at, selector, targets, ...(codexOnly ? { codexOnly } : {}) } satisfies MirrorRun);
+    return { outcome: targets.length ? 'ok' : 'none', selector, targets, ...(codexOnly ? { codexOnly } : {}), skipped };
   }
   // BRAIN-RELAY-LEASE-RENEW: first in the graph, so a failed codex push never costs the hosts their relay. Judged at the end.
   if (step === 'relay-renew') {
@@ -94,7 +97,8 @@ export function runNode(step: string, d: NodeDeps): Record<string, unknown> {
   if (step === 'autopsy') {
     // A failed run → classified autopsy row ⊕ lesson (organs.ts autopsyStep) — the class names the failing hosts and their first line.
     const bad = (run?.results ?? []).filter(r => r.rc !== 0);
-    const cause = !run ? { cls: 'targets-failed', detail: 'targets wrote no run.json (host registry, tag schema or spot fleet ledger read failed)' }
+    const cause = relayBad(readRelay(d.stateRoot)).some(x => x.endsWith(' revoke-pending')) ? { cls: 'relay-lease-not-renewed', detail: relayBad(readRelay(d.stateRoot)).join(' · ').slice(0, 300) }
+      : !run ? { cls: 'targets-failed', detail: 'targets wrote no run.json (host registry, tag schema or spot fleet ledger read failed)' }
       : !run.results ? { cls: 'push-not-recorded', detail: `${run.runId}: push never wrote its results` }
       : bad.length ? { cls: `push-failed:${bad.map(r => r.host).sort().join('+')}`, detail: bad.map(r => `${r.host} rc=${r.rc} ${r.line}`).join(' · ').slice(0, 300) }
       : relayBad(readRelay(d.stateRoot)).length ? { cls: 'relay-lease-not-renewed', detail: relayBad(readRelay(d.stateRoot)).join(' · ').slice(0, 300) }
@@ -103,8 +107,8 @@ export function runNode(step: string, d: NodeDeps): Record<string, unknown> {
   }
   if (!run) return { outcome: 'error', error: 'no run.json — targets did not run' };
   if (step === 'push') {
-    const results = run.targets.map(h => ({ host: h, ...d.push(h) }));
-    const line = { at: d.now().toISOString(), runId: run.runId, selector: run.selector, targets: run.targets, results, by: 'loop:guardian' };
+    const results = run.targets.map(h => ({ host: h, ...d.push(h, run.codexOnly?.includes(h)) }));
+    const line = { at: d.now().toISOString(), runId: run.runId, selector: run.selector, targets: run.targets, codexOnly: run.codexOnly, results, by: 'loop:guardian' };
     mkdirSync(dirname(ledgerPath(d.stateRoot)), { recursive: true });
     appendFileSync(ledgerPath(d.stateRoot), `${JSON.stringify(line)}\n`);
     writeJson(runPath(d.stateRoot), { ...run, results });
@@ -135,9 +139,9 @@ export function relayRows(stdout: string, detail: string): RelayLeaseRow[] {
 export function liveDeps(): NodeDeps {
   return {
     stateRoot: effectiveInstanceRoot(), now: () => new Date(), facts: () => resourceFacts(), schema: () => loadHostTagSchema(),
-    push: (host) => {
+    push: (host, codexOnly) => {
       const [cmd, ...pre] = elanousCliArgv();
-      const r = spawnSync(cmd!, [...pre, 'codex', 'mirror', 'push', host], { encoding: 'utf8', timeout: 180_000, env: process.env });
+      const r = spawnSync(cmd!, [...pre, 'codex', 'mirror', 'push', host, ...(codexOnly ? ['--only', 'codex'] : [])], { encoding: 'utf8', timeout: 180_000, env: process.env });
       const out = `${r.stdout ?? ''}${r.stderr ?? ''}`.split('\n').map(s => s.trim()).filter(Boolean);
       return { rc: r.status ?? 1, line: (out.find(l => /설치 완료|codex=|실패|error/iu.test(l)) ?? out[0] ?? '').slice(0, 300) };
     },

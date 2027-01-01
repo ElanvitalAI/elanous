@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PLAYBOOK-RECIPE-ASK-A-BOT-AND-DRAW": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Both bots-ask-one and design-open-a-style validate and complete on simulated Mac and Windows apps (normal and narrow), with final-step screenshots, and fail with expected vs observed when the bot or sample is removed; real devices and visual aesthetics are not measured."
+    }
+  }
+}

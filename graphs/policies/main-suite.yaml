@@ -1,0 +1,19 @@
+# Every test and every scene of main once a night (src/kit/gate-desk/main-suite.ts), in pieces on the check servers. How many run at one time is background_max of
+# the kind main-suite in job-kinds.yaml. A piece starts only while no landing check waits.
+start_hour_kst: 22        # a night may begin from here …
+start_window_hours: 8     # … and this many hours long
+run_hours: 23             # what has no answer by then is said as not measured, and the next night begins from the newest main
+pieces: 80                # about 220 test files each. source: 12-30, one real piece on a server: 205 files in 18 minutes, then one file that never ends.
+                          # And about 112 scene packs each: 60 packs (78 scenes) took 7 minutes one after another, a piece runs three at a time
+box_gb: 24                # memory of one piece, one piece a server: only where that much is free, so it asks for a 64 GB server without naming one
+file_minutes: 10          # a test file that does not end by itself in this time, alone in its process, counts as a failing test
+new_records_per_night: 5  # repair cells a night, one per test that fails for the first time; the rest is counted and stays new for the next night
+forget_after_nights: 3    # a known failing test counts as repaired after this many measured nights without a failure
+# Measured once an hour, on Linux. One that turns red is a letter to OP within the hour, and an incident until it is green. Keep it to a few minutes.
+hourly:
+  - src/ux-sim/worlds/packs/fleet/place-many-in-one-pass.yaml      # the fleet's own start: the script reaches the server (12-31, two hours without a start)
+  - src/ux-sim/worlds/packs/fleet/fleet-batch-remote-placement.yaml
+  - src/ux-sim/worlds/packs/fleet/child-harness-batch-remote-spawn.yaml   # the first lines of a body on its server
+  - src/ux-sim/worlds/packs/fleet/START-REFUSAL-REACHES-HQ.yaml
+  - src/ux-sim/worlds/packs/fleet/PREPARED-AFTER-THE-PLACE-IS-TAKEN.yaml
+  - src/ux-sim/worlds/packs/fleet/PLACE-PASS-READS-FIRST.yaml

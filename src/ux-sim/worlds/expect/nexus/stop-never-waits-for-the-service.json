@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/STOP-NEVER-WAITS-FOR-THE-SERVICE": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Stop ends the answer on the screen at once or within two seconds with a silent, slow, broken or normal service, and the service is still told to stop when it can be."
+    }
+  }
+}

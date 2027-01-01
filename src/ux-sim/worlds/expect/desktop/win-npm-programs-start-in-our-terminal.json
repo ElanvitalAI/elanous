@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-NPM-PROGRAMS-START-IN-OUR-TERMINAL": {
+      "expect": "green",
+      "greenSince": "WIN-NPM-PROGRAMS-START-IN-OUR-TERMINAL",
+      "reason": "A new Windows PowerShell tile of ours lets programs of npm run, for that tile only and only where nobody chose another rule."
+    }
+  }
+}

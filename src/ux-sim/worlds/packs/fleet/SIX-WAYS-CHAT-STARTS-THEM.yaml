@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SIX-WAYS-CHAT-STARTS-THEM
+    module: src/ux-sim/sim-world/fleet/SIX-WAYS-CHAT-STARTS-THEM.ts

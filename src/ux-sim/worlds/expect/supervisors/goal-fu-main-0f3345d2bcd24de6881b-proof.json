@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-0F3345D2BCD24DE6881B-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The real focused test passes; removing the no-audio guard in a temporary copy makes the named assertion fail."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-6A9E407FC0-REST-OPEN": {
+      "expect": "green",
+      "reason": "The main-of-now and release-launcher users of the send-head fixture both run against their existing real paths.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

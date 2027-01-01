@@ -7,18 +7,18 @@ assumptions: { seed: 7, clock: "2026-12-17T02:10:00+09:00", llm: stub }
 tick_min: 10
 ticks:
   - mail:
-      - { id: 701, from: BRD, kind: request, body: "코드 칸 요청 1" }
-      - { id: 702, from: BRD, kind: request, body: "코드 칸 요청 2" }
-      - { id: 703, from: BRD, kind: request, body: "코드 칸 요청 3" }
-      - { id: 704, from: BRD, kind: request, body: "코드 칸 요청 4" }
-      - { id: 705, from: BRD, kind: request, body: "코드 칸 요청 5" }
-      - { id: 706, from: BRD, kind: request, body: "코드 칸 요청 6" }
-      - { id: 707, from: BRD, kind: request, body: "코드 칸 요청 7" }
-      - { id: 708, from: BRD, kind: request, body: "코드 칸 요청 8" }
-      - { id: 709, from: BRD, kind: request, body: "코드 칸 요청 9" }
-      - { id: 710, from: BRD, kind: request, body: "코드 칸 요청 10" }
-      - { id: 711, from: BRD, kind: request, body: "코드 칸 요청 11" }
-      - { id: 712, from: BRD, kind: request, body: "코드 칸 요청 12" }
+      - { id: 701, from: BRD, kind: request, body: "코드 칸 요청 1", refs: ["incident:landing-audit-door:pregate-head:review-must-open"] }
+      - { id: 702, from: BRD, kind: request, body: "코드 칸 요청 2", refs: ["incident:landing-audit-door:pregate-head:review-must-open"] }
+      - { id: 703, from: BRD, kind: request, body: "코드 칸 요청 3", refs: ["incident:landing-audit-door:pregate-head:review-must-open"] }
+      - { id: 704, from: BRD, kind: request, body: "코드 칸 요청 4", refs: ["incident:landing-audit-door:pregate-head:review-must-open"] }
+      - { id: 705, from: BRD, kind: request, body: "코드 칸 요청 5", refs: ["incident:landing-audit-door:pregate-head:review-must-open"] }
+      - { id: 706, from: BRD, kind: request, body: "코드 칸 요청 6", refs: ["incident:landing-audit-door:pregate-head:review-must-open"] }
+      - { id: 707, from: BRD, kind: request, body: "코드 칸 요청 7", refs: ["incident:landing-audit-door:pregate-head:review-must-open"] }
+      - { id: 708, from: BRD, kind: request, body: "코드 칸 요청 8", refs: ["incident:landing-audit-door:pregate-head:review-must-open"] }
+      - { id: 709, from: BRD, kind: request, body: "코드 칸 요청 9", refs: ["incident:landing-audit-door:pregate-head:review-must-open"] }
+      - { id: 710, from: BRD, kind: request, body: "코드 칸 요청 10", refs: ["incident:landing-audit-door:pregate-head:review-must-open"] }
+      - { id: 711, from: BRD, kind: request, body: "코드 칸 요청 11", refs: ["incident:landing-audit-door:pregate-head:review-must-open"] }
+      - { id: 712, from: BRD, kind: request, body: "코드 칸 요청 12", refs: ["incident:landing-audit-door:pregate-head:review-must-open"] }
   - {}
   - {}
 expect:

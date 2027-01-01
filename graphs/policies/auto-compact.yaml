@@ -7,3 +7,18 @@ auto_compact:
   preserve_first_n: 1
   partial: true
   working_budget_tokens: 256000
+# The list of steps already done, kept when the history of a running answer is shortened (src/compact/done-so-far.ts).
+done_list:
+  max_chars: 12000        # the whole list; beyond it the oldest steps are only counted
+  step_chars: 600         # one step with its arguments: a form filled in one go fits
+  # Tools that change nothing and are not marked read-only in the tool catalog. Everything else counts as a step.
+  looks_only:
+    - desktop_browser_read
+    - desktop_browser_scroll
+    - desktop_browser_wait
+    - desktop_browser_hover
+    - desktop_browser_tabs
+    - ToolSearch
+    - WebSearch
+    - WebFetch
+    - restore_tool_output_chunk

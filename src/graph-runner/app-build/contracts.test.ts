@@ -33,7 +33,8 @@ test('assumptions require a nonempty labeled declarative statement, never a clar
   expect(() => parsePlanningStage('assumptions', { assumptions: [] })).toThrow();
   for (const statement of ['', ' ', 'assumed:', ': Use SQLite', 'Use SQLite', 'assumed: Which database would you like?',
     'assumed: What features', 'user: Should we deploy?', 'assumed: SQLite?', 'assumed: 어떤 DB로 할까요?', 'assumed: 사용할까요',
-    'assumed: Use SQLite？', 'assumed: Use SQLite\nWhat next?']) {
+    'assumed: Use SQLite？', 'assumed: Use SQLite\nWhat next?', 'assumed: Who uses it? -> ',
+    'assumed: Who uses it? -> What is next?', 'assumed: Who uses it? -> 사용할까요']) {
     expect(() => parsePlanningStage('assumptions', { assumptions: [{ statement, source: 'assumed' }] })).toThrow();
   }
   for (const statement of ['assumed: Use local SQLite.', 'user: 사용자는 앱 생성을 요청했다.']) {

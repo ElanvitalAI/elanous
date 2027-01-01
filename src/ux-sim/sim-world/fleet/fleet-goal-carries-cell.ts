@@ -44,7 +44,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           status: 'verified', at, attempts: 0, triedHosts: [], files: [`docs/${id}.md`], goal: `${id} — implement\n\nTask: x\n\n${contractDocumentBlock(simCellContract(id))}\n` } as unknown as GoalRow]));
         writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches: {}, pregates: {} }));
         writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: 'sim', paths: { local: { implement: door }, spot: {} }, limited: {} }));
-        const d = { dir, runId: 'sim', now: new Date(at), policy: { ...p, placement: { ...p.placement, hostBatchesMax: 100, hostCoresPerBatch: 1 }, yield: { ...p.yield, explorationShare: 0, subagentShare: 0 } },
+        const d = { dir, runId: 'sim', now: new Date(at), policy: { ...p, placement: { ...p.placement, hostBatchesMax: 100, hostCoresPerBatch: 1 }, yield: { ...p.yield, capsuleShare: 0, subagentShare: 0 } }, // 출처: 내부 문서 `SIMKIT` §4 — fixture turns the capsule share off for deterministic placement (was explorationShare)
           ports: { hosts: () => ['sim-host'], preemptible: () => false, batchHost: (hostname: string) => ({ hostname, totalRamMb: 65536, freeRamMb: 65536, cpus: 32 }), accountPin: () => ({ account: null, why: 'sim' }),
             prView: () => null, missionAvailable: () => ({ door: 'native', why: 'sim' }), ...liveGoalFactPorts(root),
             launch: (_h: string, _b: string, rows: readonly { id: string; goal: string }[]) => { for (const g of rows) sent[g.id] = g.goal; return { ok: true, detail: 'sim' }; },
@@ -74,6 +74,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert.ok(!goals[ids.open]!.goal!.includes(open.line), `${door}: the ledger does not grow by the record`);
         assert.ok(events.some(e => e.kind === 'goal-facts' && e.cell === ids.open), `${door}: the event names what travelled`);
       }
+      // A torn earlier-attempt record must not stop this or the other goals from being launched.
+      const tornDir = join(root, 'capsule0', 'loop-agents', 'fleet-conductor', 'body-ends', `${ids.plain}.txt`);
+      mkdirSync(tornDir, { recursive: true });
+      const torn = place('capsule', {});
+      assert.ok(torn.sent[ids.plain] && torn.sent[ids.open], 'an unreadable earlier attempt does not stop either goal');
+      assert.ok(torn.events.some(e => e.kind === 'body-end-unread' && e.cell === ids.plain), 'an unreadable earlier attempt is reported');
       const blind = place('capsule', { failureFacts: () => { throw new Error('inbox torn'); } });
       assert.ok(blind.sent[ids.open] && blind.events.some(e => e.kind === 'goal-facts-unread' && String(e.why).includes('inbox torn')), 'an unreadable inbox is named and holds nothing');
       const noList = place('capsule', { failureFacts: liveGoalFactPorts(root).failureFacts, customerNames: () => { throw new Error('list torn'); } });

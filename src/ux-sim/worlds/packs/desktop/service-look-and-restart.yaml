@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: SERVICE-LOOK-AND-RESTART
+    module: src/ux-sim/sim-world/desktop/service-look-and-restart.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/DR-TRAIN-MIGRATE": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Partial DR evidence: the real serve entry resumes a queued timed hold after a killed office process; a synthetic merge device observes one office landing and no repeat in the cloud. Recovery of a parked car missing from the queue is not exercised."
+    }
+  }
+}

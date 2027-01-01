@@ -23,8 +23,10 @@ nodes:
         units: '$input.context.units'
         expected_members: '$input.context.expected_members'
         aggregate:
+          expected_members: '$input.context.expected_members'
           merge: [ files, evidence ]
           checks:
+            - { check: expected-members, onFail: needs-human }
             - { check: all-parts-done, onFail: needs-human }
             - { check: units-covered, onFail: needs-human }
             - { check: members-linked, onFail: needs-human }

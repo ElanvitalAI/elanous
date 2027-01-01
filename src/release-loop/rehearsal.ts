@@ -7,9 +7,11 @@ import { debug } from '../debug/log.js';
 import { stateDirSourceForChild } from '../agent/identity-env.js';
 import { sendOutbound } from '../domains/outbound-alert.js';
 import { releaseLedgerRoot } from '../instance/resolve.js';
+import { userConfigPath } from '../user-config.js';
 import { isValidGateHost } from '../self-implement/gate-remote.js';
 import { parsePodPool } from '../task-orchestrator/surfaces/pod-pool.js';
-import { latestPublishedPreviousVersion, releaseLoopConfig, releaseRehearsalConfig, releaseRehearsalRemoteHost } from '../../scripts/release-loop/unattended-release.js';
+import { latestPublishedPreviousVersion, releaseLoopConfig, releaseRehearsalConfig } from './release-settings.js';
+import { RELEASE_HOST } from './release-board.js';
 import { loadIncidentPolicy, raise as raiseIncident, readIncidents } from '../kit/incident/index.js';
 import { LEAK_MARKERS, loadExportConfig, selectExportFiles } from '../../scripts/public-export.js';
 import { LIGHT_RC_DEFAULT_SHARDS, LIGHT_RC_UNKNOWN_HOST, runLightRc, type LightRcDeps, type LightRcResult } from './light-rc.js';
@@ -440,7 +442,19 @@ export function validateRehearsalPodPoolOverride(remote: string | undefined, pod
   validateRehearsalPodPoolBinding(remote, podPool, hostLookup);
 }
 
-/** `release.rehearsal.remoteHost` (default msb1) — validated like `--remote`: a bad config value is a loud error, not an ssh target. */
+/**
+ * RELEASE-GRAPH-TAIL-STEPS-FIX: the hard rehearsal's gate host = config `release.rehearsal.remoteHost` (a Linux cloud HQ names a cloud host, because the
+ * release host may be off) · absent, blank, or an unreadable config = {@link RELEASE_HOST}. Never throws.
+ */
+export function releaseRehearsalRemoteHost(configPath = userConfigPath()): string {
+  try {
+    if (!existsSync(configPath)) return RELEASE_HOST;
+    const value = (JSON.parse(readFileSync(configPath, 'utf8')) as { release?: { rehearsal?: { remoteHost?: unknown } } }).release?.rehearsal?.remoteHost;
+    return typeof value === 'string' && value.trim() ? value.trim() : RELEASE_HOST;
+  } catch { return RELEASE_HOST; }
+}
+
+/** `release.rehearsal.remoteHost` (default: the release host) — validated like `--remote`: a bad config value is a loud error, not an ssh target. */
 function configuredRehearsalRemote(): string {
   const host = releaseRehearsalRemoteHost();
   if (!isValidGateHost(host)) throw new Error(`release.rehearsal.remoteHost is not a valid gate host: ${host}`);

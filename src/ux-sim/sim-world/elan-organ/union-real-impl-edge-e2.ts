@@ -68,7 +68,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           release(_organ, lease) { leases.delete(lease); } },
         accept: async (pr, head) => ({ pr, head, url: `https://example.invalid/repo/pull/${pr}`, mergeSha: head, checks: 'synthetic acceptance', landed: true }),
         pr: async () => { prs++; return 42; }, autopsy: async () => { autopsies++; return 'recover'; },
-      }, `sim-${fault}`);
+      }, `sim-${fault.replace(/[^a-zA-Z0-9_-]/g, '-')}`);
       const success = ['none', 'lost', 'push-race', 'host-lost-mid-run'].includes(fault);
       assert.equal(result.ok, success, JSON.stringify(result));
       // Work that passed the union's own check is kept as an ordinary PR even when its review or its spread falls short.

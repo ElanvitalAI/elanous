@@ -48,7 +48,14 @@ export interface AggregateOut {
 }
 
 /** The consistency checks (closed vocabulary — organ.yaml names which run and where a failure goes). */
-const CHECKS: Readonly<Record<string, (parts: readonly OrganPart[], units: readonly string[], expectedMembers?: readonly string[]) => AggregateCheck>> = {
+const CHECKS: Readonly<Record<string, (parts: readonly OrganPart[], units: readonly string[], expected?: unknown) => AggregateCheck>> = {
+  'expected-members': (parts, _units, expected) => {
+    const ids = parts.map(p => p.part);
+    if (expected == null) return { check: 'expected-members', ok: true, detail: 'expected members not supplied', parts: [] };
+    const ok = Array.isArray(expected) && expected.length > 0 && expected.every(id => typeof id === 'string' && ids.includes(id)) && ids.every(id => expected.includes(id)) && ids.length === expected.length;
+    const missing = Array.isArray(expected) ? expected.filter(id => typeof id === 'string' && !ids.includes(id)) : [];
+    return { check: 'expected-members', ok, detail: ok ? 'expected members present' : `expected members differ${missing.length ? `: missing ${missing.join(',')}` : ''}`, parts: missing };
+  },
   'all-parts-done': (parts) => {
     const bad = parts.filter(p => p.outcome !== 'done');
     return { check: 'all-parts-done', ok: !bad.length, detail: bad.length ? bad.map(p => `${p.part} ${p.outcome}`).join(' · ') : `${parts.length} parts done`, parts: bad.map(p => p.part) };
@@ -71,13 +78,18 @@ const CHECKS: Readonly<Record<string, (parts: readonly OrganPart[], units: reado
   },
   'members-linked': (parts, _units, expectedMembers) => {
     const ids = parts.map(p => p.part);
+    const expectedList = Array.isArray(expectedMembers) && expectedMembers.length > 0 &&
+      expectedMembers.every(member => typeof member === 'string') && new Set(expectedMembers).size === expectedMembers.length
+      ? expectedMembers : undefined;
+    const malformedExpected = expectedMembers != null && expectedList == null;
     const bad = parts.filter(p => !p.part?.trim() || ids.filter(id => id === p.part).length !== 1 ||
       !Array.isArray(p.evidence) || !p.evidence.length || p.evidence.some(link => typeof link !== 'string' || !link.trim()));
-    const missing = expectedMembers ? expectedMembers.filter(m => !ids.includes(m)) : [];
-    const unexpected = expectedMembers ? ids.filter(id => !expectedMembers.includes(id)) : [];
-    const ok = parts.length > 0 && !bad.length && !missing.length && !unexpected.length;
+    const missing = expectedList ? expectedList.filter(m => !ids.includes(m)) : [];
+    const unexpected = expectedList ? ids.filter(id => !expectedList.includes(id)) : [];
+    const ok = parts.length > 0 && !bad.length && !malformedExpected && !missing.length && !unexpected.length;
     const detail = [
       bad.length || !parts.length ? 'Every member needs a unique id and evidence links' : '',
+      malformedExpected ? 'expected members must be a non-empty unique string list' : '',
       missing.length ? `missing expected members: ${missing.join(',')}` : '',
       unexpected.length ? `unexpected members: ${unexpected.join(',')}` : '',
     ].filter(Boolean).join(' · ') || `${parts.length} members linked`;
@@ -92,7 +104,7 @@ const CHECKS: Readonly<Record<string, (parts: readonly OrganPart[], units: reado
 export const AGGREGATE_CHECKS = Object.keys(CHECKS);
 
 /** Merge ⊕ check (pure). An unknown check name fails as needs-human (never skipped). needs-human outranks conflict. */
-export function aggregateParts(parts: readonly OrganPart[], units: readonly string[], spec: Pick<OrganAggregateSpec, 'merge' | 'checks'>, expectedMembers?: readonly string[]): AggregateOut {
+export function aggregateParts(parts: readonly OrganPart[], units: readonly string[], spec: Pick<OrganAggregateSpec, 'merge' | 'checks'>, expectedMembers?: unknown): AggregateOut {
   const merged: Record<string, string[]> = {};
   for (const field of spec.merge) {
     const vals = parts.flatMap(p => { const v = (p as unknown as Record<string, unknown>)[field]; return Array.isArray(v) ? v.map(String) : typeof v === 'string' ? [v] : []; });
@@ -101,7 +113,7 @@ export function aggregateParts(parts: readonly OrganPart[], units: readonly stri
   const checks: AggregateCheck[] = []; let outcome = 'done' as AggregateOut['outcome'];
   for (const c of spec.checks) {
     const fn = CHECKS[c.check];
-    const r = fn ? fn(parts, units, expectedMembers) : { check: c.check, ok: false, detail: `unknown check ${c.check} (known: ${AGGREGATE_CHECKS.join(', ')})`, parts: [] };
+    const r = fn ? fn(parts, units, expectedMembers ?? (spec as { expected_members?: unknown }).expected_members) : { check: c.check, ok: false, detail: `unknown check ${c.check} (known: ${AGGREGATE_CHECKS.join(', ')})`, parts: [] };
     checks.push(r);
     if (!r.ok) outcome = !fn || c.onFail === 'needs-human' || outcome === 'needs-human' ? 'needs-human' : 'conflict';
   }
@@ -111,7 +123,7 @@ export function aggregateParts(parts: readonly OrganPart[], units: readonly stri
     checks,
     members: parts.map(p => ({
       part: p.part,
-      evidence: [...(p.evidence ?? [])],
+      evidence: Array.isArray(p.evidence) ? [...p.evidence] : [],
       ...(p.host ? { host: p.host } : {}),
     })),
   };
@@ -120,7 +132,7 @@ export function aggregateParts(parts: readonly OrganPart[], units: readonly stri
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 /** `handler:organ-aggregate` — reads parts · units · aggregate spec from the run context (or from `current` when the captain graph
  *  re-runs parts between rounds). */
-export function createOrganAggregateHandler(current?: () => { parts: readonly OrganPart[]; units: readonly string[]; spec: OrganAggregateSpec; expectedMembers?: readonly string[] }): InProcessHandler {
+export function createOrganAggregateHandler(current?: () => { parts: readonly OrganPart[]; units: readonly string[]; spec: OrganAggregateSpec; expectedMembers?: unknown }): InProcessHandler {
   return async (ctx) => {
     let got = current?.();
     if (!got) {
@@ -135,7 +147,7 @@ export function createOrganAggregateHandler(current?: () => { parts: readonly Or
       if (!Array.isArray(parts) || !Array.isArray(c.units) || !isObj(c.aggregate)) {
         return { ok: true, outcome: 'needs-human', result: { reason: 'aggregate needs context.parts · context.units · context.aggregate' }, evidence: { handler: 'organ-aggregate' } };
       }
-      const expectedMembers = Array.isArray(c.expected_members) ? c.expected_members.map(String) : undefined;
+      const expectedMembers = c.expected_members;
       got = { parts: parts as OrganPart[], units: c.units as string[], spec: c.aggregate as unknown as OrganAggregateSpec, expectedMembers };
     }
     const r = aggregateParts(got.parts, got.units, got.spec, got.expectedMembers);

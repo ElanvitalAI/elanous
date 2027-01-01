@@ -1,3 +1,4 @@
+import { approvedFileWindow } from '../../ux-sim/sim-world/desktop/screen-hand-approved-native.js';
 import { expect, test } from 'bun:test';
 import { dragDropHand } from '../../ux-sim/sim-world/supervisors/RTCU-DRAG-DROP-HAND.js';
 
@@ -226,4 +227,12 @@ test('dry-run never resolves or dispatches a real DOM action', async () => {
       .toMatchObject({ ok: true });
     expect(received.map(row => row.line)).toEqual(['click 12 34']);
   } finally { await session.close(); }
+});
+
+test('supervised file-window input is applied once and unsupervised or replayed input is refused', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const root = mkdtempSync(join(tmpdir(), 'native-approval-'));
+  try { await approvedFileWindow(root); } finally { rmSync(root, { recursive: true, force: true }); }
 });

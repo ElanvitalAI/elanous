@@ -99,7 +99,7 @@ test('HQ rejects a post-push ref mismatch and cleanup failure', () => {
   expect(runPrLandRemoteGit(input, cleanup)).toMatchObject({ ok: false, reason: 'remote-git-cleanup-unmeasured' });
 });
 
-test('fork simulation fetches the head from its source and pinned main from the base repository', () => {
+test.each(['main', 'release/next'])('fork simulation fetches the head from its source and pinned %s from the base repository', (baseRef) => {
   const scratch = mkdtempSync(join(tmpdir(), 'pr-land-remote-sim-'));
   const repo = join(scratch, 'source');
   const sourceBare = join(scratch, 'fork.git');
@@ -124,8 +124,8 @@ test('fork simulation fetches the head from its source and pinned main from the 
     expect(spawnSync('git', ['init', '--bare', '-q', baseBare]).status).toBe(0);
     git(['remote', 'add', 'origin', sourceBare]);
     git(['push', '-q', sourceBare, 'feature/topic']);
-    git(['push', '-q', baseBare, 'main']);
-    const sample = { ...input, repository: 'contributor/elanous-agent', baseRepository: 'joosung80/elanous-agent', head, main, cwd: repo };
+    git(['push', '-q', baseBare, `main:refs/heads/${baseRef}`]);
+    const sample = { ...input, repository: 'contributor/elanous-agent', baseRepository: 'joosung80/elanous-agent', baseRef, head, main, cwd: repo };
     let hqGitProcesses = 0;
     let workerGitPhases = 0;
     const ssh: GateRemoteRunner['ssh'] = (_host, script) => {
@@ -150,6 +150,6 @@ test('fork simulation fetches the head from its source and pinned main from the 
     expect({ before, after, workerGitPhases }).toEqual({ before: 0, after: 1, workerGitPhases: 4 });
     expect(git(['ls-remote', '--heads', sourceBare, sample.headRef]).split(/\s+/u)[0]).toBe(head);
     expect(git(['ls-remote', '--heads', sourceBare, 'refs/heads/main'])).toBe('');
-    expect(git(['ls-remote', '--heads', baseBare, 'refs/heads/main']).split(/\s+/u)[0]).toBe(main);
+    expect(git(['ls-remote', '--heads', baseBare, `refs/heads/${baseRef}`]).split(/\s+/u)[0]).toBe(main);
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 });

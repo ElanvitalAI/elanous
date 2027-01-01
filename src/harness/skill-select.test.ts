@@ -80,6 +80,57 @@ describe('selectHarnessSkill', () => {
     expect(r?.source).toBe('substring');
   });
 
+  test('reply search reaches Google through both selection paths without allowing replies', async () => {
+    const google = [entry({ name: 'google-workspace', description: 'Google mail', triggers: ['gmail', 'inbox'] })];
+    const calls: string[] = [];
+    const invoke = async (objective: string, skill: string) => { calls.push(`${skill}:${objective}`); return { ok: true, output: 'one reply' }; };
+    for (const [source, pickSkills] of [['luna', async () => ['google-workspace']], ['substring', async () => null]] as const) {
+      const result = await selectHarnessSkill('gmail inbox에서 답장 찾아줘', { index: google, pickSkills, invoke });
+      expect(result?.source).toBe(source);
+      expect(result?.output).toBe('one reply');
+      for (const objective of ['gmail inbox 첫 메일에 답장해 줘', 'gmail inbox 답장 부탁해', 'gmail inbox 회신을 해줘', 'gmail inbox send a message']) {
+        expect(await selectHarnessSkill(objective, { index: google, pickSkills, invoke })).toBeNull();
+      }
+    }
+    expect(calls).toEqual(['google-workspace:gmail inbox에서 답장 찾아줘', 'google-workspace:gmail inbox에서 답장 찾아줘']);
+  });
+
+  test('Google mail is still read without a question; only a write waits', async () => {
+    const google = [entry({ name: 'google-workspace', description: 'Google mail', triggers: ['gmail', 'inbox'] })];
+    const asked: string[] = [];
+    const invoke = async (objective: string) => { asked.push(objective); return { ok: true, output: '3 unread' }; };
+    const reads = ['find the unread gmail inbox messages of today', 'Gmail inbox 안 읽은 메일 요약해 줘', 'gmail inbox: show my schedule and the shared files', 'gmail inbox 에서 예약 확인 메일 찾아 줘'];
+    for (const objective of reads) {
+      expect((await selectHarnessSkill(objective, { index: google, pickSkills: async () => ['google-workspace'], invoke }))?.output).toBe('3 unread');
+      expect((await selectHarnessSkill(objective, { index: google, pickSkills: async () => null, invoke }))?.source).toBe('substring');
+    }
+    expect(asked).toEqual(reads.flatMap(read => [read, read]));
+    for (const objective of ['gmail inbox 의 첫 메일에 답장해 줘', 'gmail inbox: 김 과장에게 메일 보내 줘', 'delete the gmail inbox message', 'gmail inbox 초대장 보고 schedule a meeting', 'gmail inbox 메일 삭제해 줘'])
+      for (const pickSkills of [async () => ['google-workspace'], async () => null])
+        expect(await selectHarnessSkill(objective, { index: google, pickSkills, invoke })).toBeNull();
+    expect(asked).toHaveLength(8);
+  });
+
+  test('a Google Workspace write is not automatically executed on repeated, parallel, or failed selection', async () => {
+    const google = [entry({ name: 'google-workspace', description: 'Google mail', triggers: ['gmail', 'send'] })];
+    const invocations: string[] = [];
+    const invoke = async (_objective: string, skill: string) => {
+      invocations.push(skill);
+      return { ok: true, output: 'sent' };
+    };
+    const select = (pickSkills: () => Promise<string[] | null>) => selectHarnessSkill('gmail send a message', {
+      index: google, allowlist: new Set(['google-workspace']), pickSkills, invoke,
+    });
+    expect(await select(async () => ['google-workspace'])).toBeNull();
+    expect(await select(async () => ['google-workspace'])).toBeNull();
+    expect(await Promise.all([select(async () => ['google-workspace']), select(async () => ['google-workspace'])])).toEqual([null, null]);
+    expect(await select(async () => { throw new Error('selection interrupted'); })).toBeNull();
+    expect(await select(async () => null)).toBeNull();
+    expect(await select(async () => [])).toBeNull();
+    expect(await select(async () => ['google-workspace'])).toBeNull();
+    expect(invocations).toEqual([]);
+  });
+
   test('빈 objective / 빈 index → null(실행 안 함)', async () => {
     expect(await selectHarnessSkill('   ', { index })).toBeNull();
     expect(await selectHarnessSkill('주가', { index: [] })).toBeNull();

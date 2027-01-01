@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/CHAT-DRAWING": {
+      "expect": "green",
+      "greenSince": "CHAT-DRAWING",
+      "reason": "The real chat page, message box and store of attachments; made up: the phone app with its drawing sheet, the network, and the AI."
+    }
+  }
+}

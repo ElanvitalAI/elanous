@@ -1,0 +1,14 @@
+# At «최대» the code or the confirming link of a sign-up is taken from the person's own Gmail, read by the Google Workspace command line.
+command: gws
+# A sign-up counts for this long: only mail that came after it began is looked at.
+window_ms: 1800000
+# One call waits this long for the mail, looking again after poll_ms.
+wait_ms: 60000
+poll_ms: 4000
+messages: 5
+command_ms: 10000
+# A link counts when its words or its address say one of these, and none of the second list.
+link_words: [verify, verification, confirm, activate, activation, validate, complete, 인증, 확인, 가입, 활성화, 완료]
+not_link_words: [unsubscribe, opt-out, optout, preferences, reset, password, delete, cancel, report, not you, 수신거부, 수신 거부, 재설정, 비밀번호, 삭제, 탈퇴, 취소, 신고, 본인이 아니]
+# A part of an address as long as this can be the code of the link: it is taken out of the address after the page has opened.
+address_secret_chars: 12

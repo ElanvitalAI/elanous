@@ -31,5 +31,9 @@ test('pre-launch evidence corrects stale refusal codes without changing PR failu
     .toEqual({ stage: 'S1', reason: 'place/spot-no-harvest', owner: 'OP' });
   expect(classifyCapsuleStage({ state, reason: 'pr/head-mismatch', summary: 'spot launch refused: Error: head-mismatch' }))
     .toEqual({ stage: 'S3', reason: 'launch/spot-refused', owner: 'TC' });
+  expect(classifyCapsuleStage({ state, reason: 'harvest/receipt-unparsed', summary: 'spot launch refused: Error: repair target #60790: the PR could not be read' }))
+    .toEqual({ stage: 'S3', reason: 'launch/spot-refused', owner: 'TC' });
+  expect(classifyCapsuleStage({ state, reason: 'harvest/receipt-unparsed', summary: 'worker failed before receipt' }))
+    .toEqual({ stage: 'S10', reason: 'harvest/receipt-unparsed', owner: 'GUARDIAN' });
   expect(classifyCapsuleStage('Error: head-mismatch').stage).toBe('S9');
 });

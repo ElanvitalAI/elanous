@@ -5,6 +5,11 @@
       "expect": "green",
       "reason": "llm.provider=glm with unset model resolves the catalog Z.AI default with and without API key and completes a one-turn response.",
       "greenSince": "2026-12-26"
+    },
+    "supervisors/GLM-CHOICE-KEPT-PICTURE-SEEN": {
+      "expect": "green",
+      "reason": "A saved older GLM stays that model, a picture goes to a GLM that sees it, and a full plan pays for the same model under the daily limit.",
+      "greenSince": "2026-12-29"
     }
   }
 }

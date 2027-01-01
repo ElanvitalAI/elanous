@@ -1,3 +1,4 @@
+import { GLM_MODEL } from '../../src/kit/resource-facts/glm-model.js';
 import { setDefaultTimeout, afterEach, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -287,7 +288,7 @@ test('RELEASE-NOTES-EN-AUTOFIX pins the approved model at the llm child process 
   expect(realpathSync(calls[0]!.cwd!)).toBe(realpathSync(root));
   expect(calls[0]!.args.join(' ')).not.toContain('비공개 제목');
   expect(calls[0]!.args.join(' ')).not.toContain('42');
-  expect(calls[0]!.env).toMatchObject({ ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'z-ai/glm-5.3' });
+  expect(calls[0]!.env).toMatchObject({ ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: `z-ai/${GLM_MODEL}` });
 });
 
 for (const failedFile of ['9.9.9.md', 'harness.md', 'pages.json']) {

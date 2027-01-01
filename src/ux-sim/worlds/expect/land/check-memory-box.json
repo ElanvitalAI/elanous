@@ -20,6 +20,11 @@
       "expect": "green",
       "greenSince": "2026-12-23",
       "reason": "A child in a session of its own ends with its check."
+    },
+    "land/REMOTE-RUN-HAS-ITS-BOX": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "An evidence run is boxed like every other check."
     }
   }
 }

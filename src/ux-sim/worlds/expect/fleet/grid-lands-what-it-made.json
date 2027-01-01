@@ -4,7 +4,7 @@
     "fleet/GRID-LANDS-WHAT-IT-MADE": {
       "expect": "green",
       "greenSince": "2026-12-25",
-      "reason": "A saved independent grid measurement is not written again on a later carrying round; this is partial cell evidence."
+      "reason": "A saved independent grid measurement is not written again on a later carrying round, and HQ retains the captain's final report and gathered commit; this is partial cell evidence."
     }
   }
 }

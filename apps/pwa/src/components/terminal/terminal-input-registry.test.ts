@@ -148,11 +148,11 @@ describe('terminal input registry', () => {
     expect(received).toEqual(['before']);
   });
 
-  test('missing sender returns false and logs the terminal and UTF-8 byte count', () => {
+  test('missing sender returns false and logs the terminal, not how much was typed', () => {
     const log = spyOn(debug, 'debugLog').mockImplementation(() => {});
     try {
       expect(sendToTerminal('registry-missing', '한')).toBe(false);
-      expect(log).toHaveBeenCalledWith('webterm.input.no-sender', { terminalId: 'registry-missing', bytes: 3 });
+      expect(log).toHaveBeenCalledWith('webterm.input.no-sender', { terminalId: 'registry-missing' });
     } finally {
       log.mockRestore();
     }

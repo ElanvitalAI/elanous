@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-SCENE-ORDER-ENDS-WITH-ITS-SCENE": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "An order for a scene ends as done and never green once the scene passed on main and judges its cell; without a run, with changed text or with work of its own it stays open."
+    }
+  }
+}

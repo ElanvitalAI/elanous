@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINMAC-DESIGN-FILLED-FROM-WINDOWS-REST-C2": {
+      "expect": "green",
+      "reason": "Windows figures are one persisted design history step, undoable and redoable",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

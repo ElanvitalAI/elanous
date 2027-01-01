@@ -113,7 +113,7 @@ export async function openPrDedupScene(root: string, inPr: 'ancestor' | 'patch-i
     const ports = {
       hosts: () => ['worker-a'], readBatch: () => null,
       readMission: () => ({ status: 'done', summary: 'committed' }),
-      missionBranch: () => ({ ahead: 1, head: HEAD }), mainSubjects: () => [], missionInMain: () => ({ landed: false, missing: 1 }),
+      missionBranch: () => ({ ahead: 1, head: HEAD }), missionPushCheck: () => ({ ok: true }), mainSubjects: () => [], missionInMain: () => ({ landed: false, missing: 1 }),
       openPrForBranch: () => null,
       openPrs: () => inPr === 'strict-missing' ? [] : inPr === 'snapshot-error' ? (() => { throw new Error('sim: snapshot unreadable'); })() : inPr === 'no-candidate' ? [{ number: 46900, title: '[OP] p1 OTHER-CELL — x', state: 'OPEN' }]
         : [{ number: 46900, title: '[OP] p1 OTHER-CELL — x', state: 'OPEN' }, { number: 46946, title: '[OP] p1 SIM-DEDUP — by hand', body: '칸: SIM-DEDUP\n\nshipped by its supervisor', state: 'OPEN' }],

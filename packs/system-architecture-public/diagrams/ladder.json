@@ -1,0 +1,43 @@
+{
+  "title": "신호에 따른 확장 사다리",
+  "card": "system-design-baseline-01",
+  "nodes": [
+    {
+      "id": "SVC-one",
+      "name": "한 컴퓨터",
+      "runs": "native"
+    },
+    {
+      "id": "SVC-load",
+      "name": "부하 신호",
+      "runs": "native"
+    },
+    {
+      "id": "SVC-joined",
+      "name": "연결된 컴퓨터",
+      "runs": "joined"
+    },
+    {
+      "id": "SVC-cloud",
+      "name": "관리형 배치 검토",
+      "runs": "cloud"
+    }
+  ],
+  "edges": [
+    {
+      "from": "SVC-one",
+      "to": "SVC-load",
+      "label": "관측"
+    },
+    {
+      "from": "SVC-load",
+      "to": "SVC-joined",
+      "label": "상시 운영 필요"
+    },
+    {
+      "from": "SVC-joined",
+      "to": "SVC-cloud",
+      "label": "운영 한계 확인"
+    }
+  ]
+}

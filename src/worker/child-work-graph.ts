@@ -211,11 +211,19 @@ export function normalizeEnvelopePaths(artifactsDir: string): string[] {
   return fixed;
 }
 
+/** Prepare the shared artifact envelope for a committed fleet result (or a no-change receipt). */
+export function fileFleetHandoff(artifactsDir: string, base: string, head: string, patch: string): void {
+  mkdirSync(artifactsDir, { recursive: true });
+  if (patch) writeFileSync(join(artifactsDir, 'result.patch'), patch);
+  writeFileSync(join(artifactsDir, 'handoff-receipt.json'), JSON.stringify({ base, head, result: patch ? 'result.patch' : null }));
+  writeFileSync(join(artifactsDir, 'handoff-receipt.artifact.json'), JSON.stringify({ apiVersion: 'elanous/elan-artifact@1', id: 'handoff.receipt', kind: 'doc', title: 'Commit handoff', path: 'handoff-receipt.json', producedBy: { elan: 'child-harness', template: 'fleet', role: 'writer' }, version: 1, facts: {} }));
+}
+
 export function writeBodyHandoff(c: HeteroBodyContract, input: { artifactsDir: string; node: string; endState: string; stopReason: string | null;
-  exclude?: readonly string[] }): BodyHandoff {
+  exclude?: readonly string[]; allowBlocked?: boolean }): BodyHandoff {
   const salvage = input.stopReason !== null && salvageWritesHandoff(c, input.stopReason);
   if (input.stopReason !== null && !salvage) return { line: `handoff none (${input.stopReason.split(':')[0]})`, manifestPath: null, reference: null };
-  if (input.stopReason === null && input.endState !== 'done') return { line: `handoff none (${input.endState})`, manifestPath: null, reference: null };
+  if (input.stopReason === null && input.endState !== 'done' && !input.allowBlocked) return { line: `handoff none (${input.endState})`, manifestPath: null, reference: null };
   const top = c.handoff.dir.split('/')[0]!;
   try {
     const normalized = normalizeEnvelopePaths(input.artifactsDir);

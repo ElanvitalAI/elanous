@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-JOB-SCHEDULED-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "APPS-JOB-SCHEDULED-REST-REMAINING: Nexus startup runs declared app jobs on schedule, persists results in app DB, retries failed jobs on next slot, and supports Run once."
+    }
+  }
+}

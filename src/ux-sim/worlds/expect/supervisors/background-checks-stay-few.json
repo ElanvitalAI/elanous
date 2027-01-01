@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BACKGROUND-CHECKS-STAY-FEW": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "2,054 waiting background checks add nothing to the servers the landing checks ask for."
+    }
+  }
+}

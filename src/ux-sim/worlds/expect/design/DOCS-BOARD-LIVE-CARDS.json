@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-BOARD-LIVE-CARDS": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The board route creates markdown and PDF linked cards; markdown redraws after a file change and a PDF card retains its page 3 address."
+    }
+  }
+}

@@ -64,7 +64,7 @@ import { judgePredictionAccuracy } from './judge-prediction-accuracy.js';
 import { classifyPodReviewBudgetResidue, measureReviewFindingRecurrence, type ReviewFindingRecurrence, type RecurrenceFinding } from './review-finding-recurrence.js';
 import type { ReviewRework, SelfDevJobResult } from '../self-dev/run-types.js';
 import { createHash } from 'node:crypto';
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { writeGoalDocumentAtomic } from './goal-document-write.js';
 import { hostname, loadavg } from 'node:os';
 import { resolveHostId } from '../platform/host-id.js';
@@ -145,12 +145,14 @@ import { dispatchLiveDoctorFleetGraph, recordParentNeedsOwnerVisit, runDoctorHan
 import { readRunChart, recordRunChartDecision, RUN_DOCTOR_HANDOFF_INPUT_PREFIX } from './run-chart.js';
 import { emitSessionEvent, type SessionEventInput } from '../context-bus/session-events.js';
 import { decideLineageSupersede, lineageSupersedeCloseComment, type LineageSupersedeOpenDraft } from './lineage-supersede.js';
-import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { enqueueControlMemo, readSoftStopRequestStatus, type SoftStopRequestRead } from '../harness/control-inbox.js';
+import { failedCheck } from './gate-failure-signature.js';
 import { debug, redactSecretText } from '../debug/log.js';
 import { enterJourneyNode, exitJourneyNode, journeyJoinFields, withJourneyNode } from '../self-dev/graph-journey-nodes.js';
-import { classifyGateEnvDeficit, DEFAULT_GATE_ENV_RETRY, GATE_ENV_DEFICIT_HARVESTABLE_MARK, type GateEnvDeficitKind } from './gate-env-retry.js';
+import { TYPES_NOT_CHECKED_END } from '../kit/receipt/types-answer.js';
+import { classifyGateEnvDeficit, DEFAULT_GATE_ENV_RETRY, formatUnavailableGateDiagnostic, GATE_ENV_DEFICIT_HARVESTABLE_MARK, isUnconfirmedUnavailableGateResult, type GateEnvDeficitKind } from './gate-env-retry.js';
 import { driveSiPipeline, type SelfImplementEngine } from './stages/si-engine.js';
 import { decideRetry, DEFAULT_MAX_RETRY_ATTEMPTS } from './retry-attempt-policy.js';
 import { recordFailureEvent } from './heal-intake.js';
@@ -473,12 +475,17 @@ export function clarificationResolverSkipHint(reason: ClarificationResolverSkipR
   }
 }
 
+const prCheckDecides = (gate: { typesNotChecked?: unknown }): string => gate.typesNotChecked ? TYPES_NOT_CHECKED_END : 'tests not finished — PR check decides';
+const prCheckReason = (gate: { typesNotChecked?: unknown }): string => gate.typesNotChecked ? 'types-not-checked-pr-check' : 'repair-tests-not-finished-pr-check';
+
 export interface SelfImplementGateResult {
   passed: boolean;
   /** The full gate was deliberately deferred to the landing train's integrated candidate SHA. */
   deferredToLand?: true;
   /** Repair tests did not finish; the existing PR's check must decide. */
   deferredToPrCheck?: true;
+  /** Everything else passed; the type check was ended at our own limit. The pull request's own check answers it. */
+  typesNotChecked?: { limitMs: number };
   /** No test command was detected; continue to review without claiming a test pass. */
   skippedNoTestCommand?: true;
   log?: string;
@@ -916,7 +923,7 @@ export interface SelfImplementSeams {
   /** ★ G2(2026-07-21·병렬 auto-merge 안전) — worktree 변경을 커밋한다(mergeMain 이 clean tree 를 요구하므로
    *  PR 直前 main-싱크 전에 impl 변경을 먼저 커밋). 기본=commitWorktree. 미주입 시 G2 pre-PR 싱크 skip(fail-safe).
    *  [[ROADMAP-elanous-is-all-pty-unified-autonomy-2026-07-21]] G2. */
-  commitWork?: (cwd: string, message: string) => void;
+  commitWork?: (cwd: string, message: string, task?: { readonly goal?: string }) => void;
   /** Observe a finished child's uncommitted work before classifying a missing diff. */
   detectUncommittedWork?: typeof detectUncommittedWork;
   /** Commit only the measured, eligible target paths. An injected seam preserves the same path boundary. */
@@ -1018,6 +1025,8 @@ export interface SelfImplementSeams {
   postPrComment?: (opts: { number: number; body: string; cwd: string }) => Promise<void>;
   /** Read-only body/state confirmation for the failed-run draft preservation marker. */
   readPrBodyForHarvest?: (opts: { number: number; cwd: string }) => Promise<{ body: string; state: string; isDraft: boolean } | undefined>;
+  /** GOAL-CONTRACT §4.2 — prove-impl@1 seam between implement and gate (default runs `runProveImpl`). */
+  proveImpl?: (input: { cwd: string; goalFile: string; runId: string; round: number; prNumber?: number }) => Promise<{ outcome: 'ready' | 'implement' | 'failed'; reason?: string; odi?: string; reused?: boolean }>;
   /** Update only the confirmed existing PR body; never creates a PR. */
   updatePrBodyForHarvest?: (opts: { number: number; body: string; cwd: string }) => Promise<void>;
   /** Read and edit the single marked status comment; missing seams fall back to individual comments. */
@@ -1975,6 +1984,8 @@ export interface SelfImplementResult {
   salvageRef?: string;
   checkedHeadCommit?: string;
   detail?: string;
+  /** Final implementation explanation, if one was supplied. */
+  implementationSummary?: string;
 }
 
 export const MAX_DIFF_EVIDENCE_CHARS = 16_000;
@@ -6198,7 +6209,7 @@ async function runSelfImplementInner(
             if (!pushed) throw new Error('브랜치 push가 성공하지 않았음');
           } else {
             preservationErrorStep = 'commit';
-            const commit = commitWorktree(wt.path, prTitle(opts.feature, opts.goalFile));
+            const commit = commitWorktree(wt.path, prTitle(opts.feature, opts.goalFile), { goal: opts.feature });
             if (!commit.ok && !/nothing to commit/.test(commit.out)) throw new Error(commit.out);
             committed = commit.ok;
             if (runGitCommand(wt.path, ['remote', 'get-url', 'origin']).status === 0) {
@@ -6258,7 +6269,7 @@ async function runSelfImplementInner(
         if (s.preserveBlockedBranch) {
           if (!await s.preserveBlockedBranch({ cwd: wt.path, branch: salvageRef, title: prTitle(opts.feature, opts.goalFile) })) throw new Error('수확 가지 push가 성공하지 않았음');
         } else {
-          const commit = commitWorktree(wt.path, prTitle(opts.feature, opts.goalFile));
+          const commit = commitWorktree(wt.path, prTitle(opts.feature, opts.goalFile), { goal: opts.feature });
           if (!commit.ok && !/nothing to commit/.test(commit.out)) throw new Error(`로컬 커밋 실패: ${commit.out}`);
           const push = runGitCommand(wt.path, ['push', 'origin', `HEAD:refs/heads/${salvageRef}`]);
           if (push.status !== 0) throw new Error(push.stderr || push.stdout || 'git push failed');
@@ -6323,7 +6334,7 @@ async function runSelfImplementInner(
           if (!await s.preserveBlockedBranch({ cwd: wt.path, branch: salvageBranch, title: prTitle(opts.feature, opts.goalFile) })) throw new Error('수확 가지 push가 성공하지 않았음');
         } else {
           if (!existsSync(wt.path)) throw new Error(`worktree not found: ${wt.path}`);
-          const commit = commitWorktree(wt.path, prTitle(opts.feature, opts.goalFile));
+          const commit = commitWorktree(wt.path, prTitle(opts.feature, opts.goalFile), { goal: opts.feature });
           if (!commit.ok && !/nothing to commit/.test(commit.out)) throw new Error(`로컬 커밋 실패: ${commit.out}`);
           const push = runGitCommand(wt.path, ['push', 'origin', `HEAD:refs/heads/${salvageBranch}`]);
           if (push.status !== 0) throw new Error(push.stderr || push.stdout || 'git push failed');
@@ -6363,7 +6374,7 @@ async function runSelfImplementInner(
           pushed = await s.preserveBlockedBranch({ cwd: wt.path, branch: wt.branch, title: prTitle(opts.feature, opts.goalFile) });
         } else {
           if (commitFirst) {
-            const commit = commitWorktree(wt.path, prTitle(opts.feature, opts.goalFile));
+            const commit = commitWorktree(wt.path, prTitle(opts.feature, opts.goalFile), { goal: opts.feature });
             if (!commit.ok && !/nothing to commit/.test(commit.out)) throw new Error(`로컬 브랜치 커밋 실패: ${commit.out}`);
           }
           const push = runGitCommand(wt.path, ['push', '-u', 'origin', `HEAD:refs/heads/${wt.branch}`]);
@@ -6387,7 +6398,7 @@ async function runSelfImplementInner(
     if (stage === 'review-blocked' && podReviewBlockedDraft) {
       let commitError: string | undefined;
       try {
-        const commit = commitWorktree(wt.path, prTitle(opts.feature, opts.goalFile));
+        const commit = commitWorktree(wt.path, prTitle(opts.feature, opts.goalFile), { goal: opts.feature });
         if (!commit.ok && !/nothing to commit/.test(commit.out)) commitError = commit.out.trim() || 'git commit failed';
       } catch (error) {
         commitError = safeErrorDescription(error);
@@ -6641,6 +6652,20 @@ async function runSelfImplementInner(
     });
     return { terminationReason: 'blocked-by-baseline' };
   };
+  const baselineStopDetail = (fallback: string): string => {
+    // A parsed test name may already include its file; do not prefix it twice.
+    const failures = gate?.baselineFailures?.map(failure =>
+      failure.file && failure.name.startsWith(`${failure.file} > `)
+        ? { ...failure, name: failure.name.slice(failure.file.length + 3) }
+        : failure);
+    const evidence = failedCheck(gate && { ...gate, baselineFailures: failures }) ?? fallback;
+    const rawEvidence = failedCheck(gate);
+    const hasPrefixedFailureName = gate?.baselineFailures?.some(failure => failure.file && failure.name.startsWith(`${failure.file} > `)) === true;
+    const preservedRawEvidence = hasPrefixedFailureName && rawEvidence && rawEvidence !== evidence
+      ? `\nfailed check: ${redactSecretText(rawEvidence)}`
+      : '';
+    return `blocked-by-baseline · failed check: ${redactSecretText(evidence)}${preservedRawEvidence}`;
+  };
   let salvageConsecutiveSameClass = 0;
   let lastSalvageFailureClass: string | undefined;
   const salvageHardCap = async (hardCapBlockedExtend: boolean, pr?: { number: number }): Promise<'launched' | 'parked'> => {
@@ -6744,7 +6769,13 @@ async function runSelfImplementInner(
   type IterationOutcome = 'rework' | 'implement' | 'gate' | 'review' | 'land' | SelfImplementStage;
   let iterationResult: Omit<SelfImplementResult, 'runId'> | undefined;
   const finishIteration = (result: Omit<SelfImplementResult, 'runId'>): IterationOutcome => {
-    iterationResult = result;
+    const failed = result.ok || result.harvestable === true ? null : failedCheck(result.gate) ?? (result.stage === 'gate-failed' && !result.gate ? 'gate failure detail unavailable' : null), why = result.detail ? `${result.detail} · ` : '';
+    const detail = failed
+      ? result.terminationReason === 'blocked-by-baseline'
+        ? baselineStopDetail(result.detail ?? 'gate failure detail unavailable')
+        : `${why}failed check: ${redactSecretText(failed)}`
+      : result.detail;
+    iterationResult = detail !== result.detail ? { ...result, detail } : result;
     return result.stage;
   };
   let roundDispatch!: {
@@ -7172,7 +7203,7 @@ async function runSelfImplementInner(
             const pr = await preserveBlockedArtifacts({ stage: 'gate-failed', verdict: parsedDecision.verdict, reason, gate, decomposition: terminalDecomposition, salvageStatusExpected: false });
             await draftFollowUpAfterBlocked({ runId, prNumber: pr?.number, stage: 'gate-failed', decompositionPieces: terminalDecomposition?.pieces?.map((p) => p.feature), feature: opts.feature, cellId: opts.goalId, goalFile: opts.goalFile }, s.followUp);
             const quotaExhaustionAssessment = quotaExhaustionAssessmentForRun();
-            return finishIteration({ ok: false, stage: 'gate-failed', node: 'rework', ...terminal, ...supervisorOutcome, ...baselineStop, sessionId, worktreePath: wt.path, branch: wt.branch, gate, quotaExhaustionAssessment, ...(lastSupervisorReason ? { supervisorReason: lastSupervisorReason } : {}), ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: baselineStop.terminationReason ?? `rework judged unconvergeable after ${round} rework round(s): ${parsedDecision.reason}` });
+            return finishIteration({ ok: false, stage: 'gate-failed', node: 'rework', ...terminal, ...supervisorOutcome, ...baselineStop, sessionId, worktreePath: wt.path, branch: wt.branch, gate, quotaExhaustionAssessment, ...(lastSupervisorReason ? { supervisorReason: lastSupervisorReason } : {}), ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: baselineStop.terminationReason ? baselineStopDetail(parsedDecision.reason) : `rework judged unconvergeable after ${round} rework round(s): ${parsedDecision.reason}` });
           }
         } else {
           const repeatedBlockingIds = repeatedBlockingFindingIds(currentBlockingFindings, previousBlockingFindings);
@@ -7233,7 +7264,7 @@ async function runSelfImplementInner(
         const baselineStop = noRetryBaseline();
         const pr = await preserveBlockedArtifacts({ stage: 'gate-failed', verdict: lastReworkVerdict, reason: baselineStop.terminationReason ?? reason, gate, salvageStatusExpected: false });
         await draftFollowUpAfterBlocked({ runId, prNumber: pr?.number, stage: 'gate-failed', feature: opts.feature, cellId: opts.goalId, goalFile: opts.goalFile }, s.followUp);
-        return finishIteration({ ok: false, stage: 'gate-failed', node: 'rework', ...terminal, ...baselineStop, sessionId, worktreePath: wt.path, branch: wt.branch, gate, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(lastSupervisorVerdict === 'CONTRACT-CONFLICT' ? { supervisorVerdict: lastSupervisorVerdict } : {}), ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: baselineStop.terminationReason ?? reason });
+        return finishIteration({ ok: false, stage: 'gate-failed', node: 'rework', ...terminal, ...baselineStop, sessionId, worktreePath: wt.path, branch: wt.branch, gate, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(lastSupervisorVerdict === 'CONTRACT-CONFLICT' ? { supervisorVerdict: lastSupervisorVerdict } : {}), ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: baselineStop.terminationReason ? baselineStopDetail(reason) : reason });
       }
       const terminal = resolveRunOutcome({ termination: 'budget-exhausted', ...(lastReworkVerdict ? { lastVerdict: lastReworkVerdict } : {}) });
       // ⛔⭐ **보존(=커밋·push) 뒤에 발사한다.** 종전엔 발사가 먼저라, 인수 자식이 `--base <그 브랜치>`
@@ -7318,7 +7349,7 @@ async function runSelfImplementInner(
       const pr = await preserveBlockedArtifacts({ stage: 'gate-failed', reason, gate, salvageStatusExpected: !baselineStop.terminationReason });
       const salvage = baselineStop.terminationReason ? 'parked' : await salvageHardCap(canSalvage, pr);
       const disposition = { ...terminal, ...(salvage ? { salvage } : {}), ...baselineStop };
-      return finishIteration({ ok: false, stage: 'gate-failed', node: 'rework', ...disposition, sessionId, worktreePath: wt.path, branch: wt.branch, gate, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(lastSupervisorVerdict === 'CONTRACT-CONFLICT' ? { supervisorVerdict: lastSupervisorVerdict } : {}), ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: reason });
+      return finishIteration({ ok: false, stage: 'gate-failed', node: 'rework', ...disposition, sessionId, worktreePath: wt.path, branch: wt.branch, gate, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(lastSupervisorVerdict === 'CONTRACT-CONFLICT' ? { supervisorVerdict: lastSupervisorVerdict } : {}), ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: baselineStop.terminationReason ? baselineStopDetail(reason) : reason });
     }
 
     const reworkPromptNote = reworkNote;
@@ -7943,24 +7974,63 @@ async function runSelfImplementInner(
               env.GIT_AUTHOR_EMAIL = childEmail;
               env.GIT_COMMITTER_NAME = childName;
               env.GIT_COMMITTER_EMAIL = childEmail;
-              const git = (args: string[]) => spawnSync('git', ['--no-optional-locks', ...args], {
+              const git = (args: string[]) => spawnSync('git', ['--no-optional-locks', '--literal-pathspecs', ...args], {
                 cwd, env, encoding: 'utf8', timeout: 20_000, maxBuffer: SPAWN_SYNC_MAX_BUFFER,
               });
-              const staged = git(['add', '-A', '--', ...paths]);
-              if (staged.status !== 0) return { ok: false, out: staged.stderr || staged.stdout || staged.error?.message || 'git add failed' };
+              const existsInWorktree = (rel: string): boolean => {
+                try {
+                  const abs = join(cwd, rel);
+                  lstatSync(abs);
+                  return readdirSync(dirname(abs)).includes(basename(abs));
+                } catch {
+                  return false;
+                }
+              };
+              const lsFiles = (targetPaths: readonly string[]): Set<string> | string => {
+                const listed = git(['ls-files', '-z', '--', ...targetPaths]);
+                if (listed.status !== 0) return listed.stderr || listed.stdout || listed.error?.message || 'git ls-files failed';
+                return new Set(listed.stdout.split('\0').filter(Boolean));
+              };
+              const indexedBefore = lsFiles(paths);
+              if (typeof indexedBefore === 'string') return { ok: false, out: indexedBefore };
+              const addable = paths.filter((p) => indexedBefore.has(p) || existsInWorktree(p));
+              if (addable.length) {
+                const staged = git(['add', '-A', '--', ...addable]);
+                if (staged.status !== 0) return { ok: false, out: staged.stderr || staged.stdout || staged.error?.message || 'git add failed' };
+              }
+              const indexedAfter = lsFiles(paths);
+              if (typeof indexedAfter === 'string') return { ok: false, out: indexedAfter };
+              const headPaths = new Set<string>();
+              const headRef = git(['rev-parse', '-q', '--verify', 'HEAD']);
+              if (headRef.status === 0) {
+                const lsHead = git(['ls-tree', '-z', '-r', '--name-only', 'HEAD', '--', ...paths]);
+                if (lsHead.status !== 0) return { ok: false, out: lsHead.stderr || lsHead.stdout || lsHead.error?.message || 'git ls-tree failed' };
+                for (const p of lsHead.stdout.split('\0')) if (p) headPaths.add(p);
+              } else if (headRef.status !== 1 && headRef.status !== 128) {
+                return { ok: false, out: headRef.stderr || headRef.stdout || headRef.error?.message || 'git rev-parse HEAD failed' };
+              }
+              const commitPaths = paths.filter((p) => indexedAfter.has(p) || headPaths.has(p));
+              if (!commitPaths.length) return { ok: true, committed: false, out: '' };
               // FINISHED-CHILD-MERGE-COMMIT (12-10 08:5x XS5: every LAND-REPAIR capsule died «cannot do a partial commit during a
               // merge»): a merge in progress (the repair child ran `git merge origin/main`) is concluded with the whole index — git
               // refuses a pathspec commit there. Otherwise --only commits these paths even when unrelated edits were staged before.
               const merge = git(['rev-parse', '-q', '--verify', 'MERGE_HEAD']);
               const merging = merge.status === 0;
+              let useOnly = false;
               if (!merging) {
                 if (merge.status !== 1) return { ok: false, out: merge.stderr || merge.error?.message || 'MERGE_HEAD check failed' };
                 // An earlier round may already have committed every declared path.
-                const diff = git(['diff', '--cached', '--quiet', '--', ...paths]);
+                const diff = git(['diff', '--cached', '--quiet', '--', ...commitPaths]);
                 if (diff.status === 0) return { ok: true, committed: false, out: '' };
                 if (diff.status !== 1) return { ok: false, out: diff.stderr || diff.error?.message || 'git diff failed' };
+                // Avoid --only when every staged path is in commitPaths: on case-insensitive filesystems,
+                // git commit --only -- <paths> fails with "will not add file alias" on staged case-only renames.
+                const stagedAll = git(['diff', '--cached', '--name-only', '-z', '--no-renames']);
+                if (stagedAll.status !== 0) return { ok: false, out: stagedAll.stderr || stagedAll.error?.message || 'git diff failed' };
+                const commitPathSet = new Set(commitPaths);
+                useOnly = stagedAll.stdout.split('\0').filter(Boolean).some((p) => !commitPathSet.has(p));
               }
-              const commit = git(merging ? ['commit', '--no-edit', '-m', title] : ['commit', '-m', title, '--only', '--', ...paths]);
+              const commit = git(merging ? ['commit', '--no-edit', '-m', title] : useOnly ? ['commit', '-m', title, '--only', '--', ...commitPaths] : ['commit', '-m', title]);
               return { ok: commit.status === 0, out: commit.stderr || commit.stdout || commit.error?.message || '' };
             }))(wt.path, eligible, message);
           } catch (error) {
@@ -8184,6 +8254,60 @@ async function runSelfImplementInner(
       }
     }
 
+    if (opts.goalFile || s.proveImpl) {
+      const hasContract = (() => {
+        if (s.proveImpl) return true;
+        if (!opts.goalFile) return false;
+        try {
+          const { contractFromDocument } = require('../kit/goal-contract/index.js') as typeof import('../kit/goal-contract/index.js');
+          return 'value' in contractFromDocument(readFileSync(opts.goalFile, 'utf8'));
+        } catch {
+          return false;
+        }
+      })();
+      if (hasContract) {
+        const runProve = async () => {
+          (onNodeEntry as (n: string, r: number) => void)('prove-impl', round);
+          if (s.proveImpl) {
+            return s.proveImpl({ cwd: wt.path, goalFile: opts.goalFile ?? '', runId, round });
+          }
+          const { runProveImpl } = await import('../kit/goal-contract/prove.js');
+          const { effectiveStateRoot } = await import('../instance/resolve.js');
+          const base = opts.base ? (opts.base.includes('/') ? opts.base : `origin/${opts.base}`) : 'origin/main';
+          return runProveImpl({ goalFile: opts.goalFile!, cwd: wt.path, pr: null, stateRoot: effectiveStateRoot(), base, runId: `${runId}-prove-${round}` });
+        };
+        let proveRes = await runProve();
+        observe('prove-impl-result', { round, outcome: proveRes.outcome, ...(proveRes.odi ? { odi: proveRes.odi } : {}), ...(proveRes.reused !== undefined ? { reused: proveRes.reused } : {}), ...(proveRes.reason ? { reason: proveRes.reason } : {}) });
+        let proveRetries = 0;
+        while (proveRes.outcome === 'implement' && proveRetries < 2 && round < effectiveMax && !hasCurrentProviderError() && !hasCurrentCredentialFailure()) {
+          proveRetries += 1;
+          progress('implementing', `[구현 재작업 · prove-impl] 증명 실패로 구현 재시도 (${proveRetries}/2): ${proveRes.reason ?? 'core or fixed edge red'}`);
+          onNodeEntry(node('implement'), round);
+          const proveNote = `[구현 재작업 · prove-impl]\n이전 증명 실패 사유: ${proveRes.reason ?? 'core or fixed edge scene is red'}\n핵심/고정 엣지 증명이 통과하도록 구현을 수리하라.`;
+          const retryAbort = new AbortController();
+          impl = await stepTimeout(s.implement({
+            sessionId, cwd: wt.path, feature: `${feature}\n\n${proveNote}`, runId, shardIdentity, signal: retryAbort.signal,
+            ...(harnessSeededPaths.length ? { harnessSeededPaths } : {}),
+          }), T.implement, 'implement');
+          if (!impl.ok) {
+            return finishIteration({ ok: false, stage: 'aborted', node: 'implement', ...resolveRunOutcome({ termination: 'abandoned' }),
+              implementAbortReason: implementAbortClass(impl.summary), sessionId, worktreePath: wt.path, branch: wt.branch,
+              quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), detail: impl.summary });
+          }
+          proveRes = await runProve();
+          observe('prove-impl-result', { round, retry: proveRetries, outcome: proveRes.outcome, ...(proveRes.odi ? { odi: proveRes.odi } : {}), ...(proveRes.reused !== undefined ? { reused: proveRes.reused } : {}), ...(proveRes.reason ? { reason: proveRes.reason } : {}) });
+        }
+        if (proveRes.outcome !== 'ready') {
+          finalizeSupervisorDeliveries(`prove-impl-${proveRes.outcome}`);
+          const detail = `prove-impl ended with ${proveRes.outcome}: ${proveRes.reason ?? 'proof failed'}`;
+          progress('aborted', detail);
+          return finishIteration({ ok: false, stage: 'aborted', node: 'implement', implementAbortReason: implementAbortClass(detail),
+            ...resolveRunOutcome({ termination: 'abandoned' }), sessionId, worktreePath: wt.path, branch: wt.branch,
+            quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), detail });
+        }
+      }
+    }
+
     return 'gate';
   };
 
@@ -8214,20 +8338,39 @@ async function runSelfImplementInner(
           gate = deferFullGateToLand(round, 'run-stage');
         } else {
           gate = await stepTimeout(s.gate(wt.path, { runId, round }), T.gate, 'gate');
-          // ⭐ GATE-ENV-RETRY — 환경 결손이면 구현을 버리지 않고 짧게 쉰 뒤 gate «만» 다시 돈다.
+          // ⭐ GATE-ENV-RETRY — 확인된 환경 결손이나 미확인 시험 결과는 구현을 보존하며 gate «만» 다시 돈다.
           gateEnvDeficitKind = undefined;
           let envVerdict = classifyGateEnvDeficit(gate);
           const envRetryAttempts = Math.max(0, s.gateEnvRetry?.attempts ?? DEFAULT_GATE_ENV_RETRY.attempts);
           const envRetryDelayMs = Math.max(0, s.gateEnvRetry?.delayMs ?? DEFAULT_GATE_ENV_RETRY.delayMs);
           const envRetrySleep = s.gateEnvRetry?.sleep ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
-          for (let attempt = 1; !gate.deferredToPrCheck && envVerdict.envDeficit && attempt <= envRetryAttempts; attempt++) {
-            const kind = envVerdict.kind;
+          const retryKindFor = (
+            currentGate: SelfImplementGateResult,
+            verdict: ReturnType<typeof classifyGateEnvDeficit>,
+          ): GateEnvDeficitKind | 'test-result-unavailable' | 'unmeasured' | undefined => (
+            verdict.envDeficit
+              ? verdict.kind
+              : isUnconfirmedUnavailableGateResult(currentGate, verdict)
+                ? (currentGate.reflectGateFacts?.unknownReason === 'test-result-unavailable'
+                  ? 'test-result-unavailable'
+                  : 'unmeasured')
+                : undefined
+          );
+          let retryKind = retryKindFor(gate, envVerdict);
+          for (let attempt = 1; !gate.deferredToPrCheck && retryKind !== undefined && attempt <= envRetryAttempts; attempt++) {
+            const kind = retryKind;
             debug.log('self-implement.gate-env-retry', 'retry-scheduled', { runId, round, attempt, attempts: envRetryAttempts, kind, delayMs: envRetryDelayMs });
             observe('gate-env-retry', { round, attempt, attempts: envRetryAttempts, kind, delayMs: envRetryDelayMs }, { level: 'warn' });
-            progress('gating', `gate 환경 결손(${kind}) — 구현 유지 · ${Math.round(envRetryDelayMs / 1000)}초 뒤 gate 만 재측정 (${attempt}/${envRetryAttempts})`);
+            progress(
+              'gating',
+              envVerdict.envDeficit
+                ? `gate 환경 결손(${kind}) — 구현 유지 · ${Math.round(envRetryDelayMs / 1000)}초 뒤 gate 만 재측정 (${attempt}/${envRetryAttempts})`
+                : `gate 시험 결과 미수신(환경 결손 미확인) — 구현 유지 · ${Math.round(envRetryDelayMs / 1000)}초 뒤 gate 만 재측정 (${attempt}/${envRetryAttempts})`,
+            );
             await envRetrySleep(envRetryDelayMs);
             gate = await stepTimeout(s.gate(wt.path, { runId, round }), T.gate, 'gate');
             envVerdict = classifyGateEnvDeficit(gate);
+            retryKind = retryKindFor(gate, envVerdict);
             debug.log('self-implement.gate-env-retry', 'retry-result', {
               runId, round, attempt, kind, passed: gate.passed,
               stillEnvDeficit: envVerdict.envDeficit,
@@ -8263,7 +8406,7 @@ async function runSelfImplementInner(
       // ⛔ 「통과」와 「미실행」은 다른 값이다 — 원장에서도 가른다.
       gateExecuted: runsGate && !gate.deferredToLand,
       ...(gate.deferredToLand ? { gateDeferredToLand: true } : {}),
-      ...(gate.deferredToPrCheck ? { gateDeferredToPrCheck: true, reason: 'tests not finished' } : {}),
+      ...(gate.deferredToPrCheck ? { gateDeferredToPrCheck: true, ...(gate.typesNotChecked ? { reason: 'types not checked', typesNotChecked: gate.typesNotChecked } : { reason: 'tests not finished' }) } : {}),
       gateRouteReason: gateRoute.reason,
       round,
       ...(gate.testStepExecuted !== undefined ? { testStepExecuted: gate.testStepExecuted } : {}),
@@ -8319,7 +8462,7 @@ async function runSelfImplementInner(
     progress('gated', gate.skippedNoTestCommand
       ? 'No test command detected — checks not run; continue to review'
       : gate.deferredToPrCheck
-      ? 'tests not finished — PR check decides'
+      ? prCheckDecides(gate)
       : gate.deferredToLand
       ? 'run-stage full gate 미실행 — landing merge train 판정 대기'
       : !runsGate
@@ -8386,10 +8529,15 @@ async function runSelfImplementInner(
         `Child completion: ${impl.summary.trim() || '(summary unavailable)'}`,
       ]);
       const baselineBudgetExceeded = facts?.unknownReason === 'budget-exceeded';
+      const unconfirmedUnavailable = isUnconfirmedUnavailableGateResult(gate);
+      const unavailableDiagnostic = unconfirmedUnavailable ? formatUnavailableGateDiagnostic(gate.log) : undefined;
+      const unavailableReasonCode = facts?.unknownReason ?? 'unmeasured';
       const unrelatedGateReason = baselineBudgetExceeded
         ? `baseline budget was exhausted before its test range could be measured${facts?.baselineBudgetMs !== undefined && facts.baselineFileCount !== undefined ? `: ${facts.baselineBudgetMs}ms across ${facts.baselineFileCount} file(s)` : ''}`
-        : 'an environment deficiency is unrelated to the child';
-      bufferPrComment(round, 'reviewer', failureDisposition === 'escalate-child-unrelated'
+        : unconfirmedUnavailable
+          ? `test result was unavailable without a confirmed environment deficit (${unavailableReasonCode}; ${unavailableDiagnostic ? `diagnostic: ${unavailableDiagnostic}` : 'no diagnostic available'})`
+          : 'an environment deficiency is unrelated to the child';
+      bufferPrComment(round, 'reviewer', (failureDisposition === 'escalate-child-unrelated' || unconfirmedUnavailable)
         ? `Round ${round}: gate failed because ${unrelatedGateReason}; escalating without rework.`
         : `Round ${round}: gate failed and requested rework.`, [
         `Gate: ${gate.log?.trim() || '(gate log unavailable)'}`,
@@ -8403,23 +8551,30 @@ async function runSelfImplementInner(
           childResponsibility: facts.childResponsibility,
         }, { level: 'warn' });
       }
-      if (failureDisposition === 'escalate-child-unrelated' && facts) {
+      if ((failureDisposition === 'escalate-child-unrelated' && facts) || unconfirmedUnavailable) {
         finalizeSupervisorDeliveries('gate-failed-child-unrelated');
-        const reason = `gate failed because ${unrelatedGateReason}${facts.unknownReason ? `: ${facts.unknownReason}` : ''}; escalating without rework`;
+        const reason = unconfirmedUnavailable
+          ? `gate failed because ${unrelatedGateReason}; escalating without rework`
+          : `gate failed because ${unrelatedGateReason}${facts?.unknownReason ? `: ${facts.unknownReason}` : ''}; escalating without rework`;
         observe('gate-failed-child-unrelated-escalated', {
           round,
-          childResponsibility: facts.childResponsibility,
-          introduced: facts.introduced,
-          preexisting: facts.preexisting,
-          unknown: facts.unknown,
-          ...(facts.unknownReason !== undefined ? { unknownReason: facts.unknownReason } : {}),
-          ...(facts.baselineBudgetMs !== undefined ? { baselineBudgetMs: facts.baselineBudgetMs } : {}),
-          ...(facts.baselineFileCount !== undefined ? { baselineFileCount: facts.baselineFileCount } : {}),
+          ...(facts ? {
+            childResponsibility: facts.childResponsibility,
+            introduced: facts.introduced,
+            preexisting: facts.preexisting,
+            unknown: facts.unknown,
+            ...(facts.unknownReason !== undefined ? { unknownReason: facts.unknownReason } : {}),
+            ...(facts.baselineBudgetMs !== undefined ? { baselineBudgetMs: facts.baselineBudgetMs } : {}),
+            ...(facts.baselineFileCount !== undefined ? { baselineFileCount: facts.baselineFileCount } : {}),
+          } : {}),
+          ...(unconfirmedUnavailable ? { unavailableDiagnostic: unavailableDiagnostic ?? null } : {}),
           reason,
         }, { level: 'warn' });
         progress('gate-failed', baselineBudgetExceeded
           ? '중단 — baseline 예산 초과로 gate 실패(자식과 무관, 재작업 없이 사람 판단 대기)'
-          : '중단 — 환경 결손으로 gate 실패(자식과 무관, 재작업 없이 사람 판단 대기)');
+          : unconfirmedUnavailable
+            ? '중단 — 시험 결과 미수신(환경 결손 미확인)으로 gate 실패(재작업 없이 사람 판단 대기)'
+            : '중단 — 환경 결손으로 gate 실패(자식과 무관, 재작업 없이 사람 판단 대기)');
         const pr = await preserveBlockedArtifacts({ stage: 'gate-failed', reason, gate, salvageStatusExpected: false });
         return finishIteration({ ok: false, stage: 'gate-failed', node: 'rework', ...resolveRunOutcome({ termination: 'abandoned' }), sessionId, worktreePath: wt.path, branch: wt.branch, gate, quotaExhaustionAssessment: quotaExhaustionAssessmentForRun(), ...(pr ? { prUrl: pr.url, prNumber: pr.number } : {}), detail: reason });
       }
@@ -9084,7 +9239,7 @@ async function runSelfImplementInner(
   const verifyInconclusive = gate.verifyByBreaking?.ran === true
     && (gate.verifyByBreaking.distinguishes ?? 0) === 0 && !verifyStructuralRed;
   let mergeReason = gate.skippedNoTestCommand ? 'no-test-command-review-required'
-    : gate.deferredToPrCheck ? 'repair-tests-not-finished-pr-check'
+    : gate.deferredToPrCheck ? prCheckReason(gate)
     : gate.deferredToLand ? 'gate-deferred-to-land'
     : canAuto && reviewDeferredToHost ? REVIEW_DEFERRED_TO_HOST_MERGE_REASON
     : canAuto ? (verifyStructuralRed ? 'review-clean-verify-structural-red' : verifyInconclusive ? 'review-clean-verify-inconclusive' : 'review-clean-armed')
@@ -9148,7 +9303,8 @@ async function runSelfImplementInner(
     observe('worktree-completed', { branch: wt.branch, hadApprover: !!s.approvePr });
     return land('worktree-completed', {
       ok: true, stage: 'worktree-completed', node: 'open-pr', ...resolveRunOutcome({ termination: 'completed' }), ...decisionSignalResult, ...scopeExpansionResult, sessionId, worktreePath: wt.path, branch: wt.branch, gate, ...(review ? { review } : {}), ...(mergeSkipReason ? { mergeReason: mergeSkipReason } : {}),
-      detail: gate.deferredToPrCheck ? 'tests not finished — PR check decides' : 'worktree-only completion: PR creation skipped',
+      detail: gate.deferredToPrCheck ? prCheckDecides(gate) : 'worktree-only completion: PR creation skipped',
+      ...(impl.summary?.trim() ? { implementationSummary: impl.summary } : {}),
     });
   }
   approved = canAuto ? true : (s.approvePr
@@ -9170,7 +9326,8 @@ async function runSelfImplementInner(
       try { goalDocument = readFileSync(opts.goalFile, 'utf8'); } catch { /* no documented targets */ }
     }
     inspectStaleReverts(revertGuardTargetPaths(roundGoal, goalDocument)); // E3 — refine 뒤 v2 «대상 경로»
-    s.commitWork(wt.path, prTitle(opts.feature, opts.goalFile));
+    // The goal's own words (and its document) are the list a new file at the top is read against: commit-file-selector topLeftovers.
+    s.commitWork(wt.path, prTitle(opts.feature, opts.goalFile), { goal: goalDocument ? `${opts.feature}\n${goalDocument}` : opts.feature });
     // ⛔⭐ resume 경로와 «같은» 해석기를 쓴다 — 두 자리가 갈리면 같은 원인이 다른 얼굴로 나온다.
     const resolvedTarget = resolveDefaultBranchTarget(s.defaultBranchRef ?? defaultBranchRef, wt.path);
     const mergeTarget = resolvedTarget.target;
@@ -9295,9 +9452,9 @@ async function runSelfImplementInner(
       }
       if (regate.deferredToPrCheck) {
         canAuto = false;
-        mergeReason = 'repair-tests-not-finished-pr-check';
+        mergeReason = prCheckReason(regate);
         mergeSkipReason = mergeReason;
-        progress('gated', 'tests not finished — PR check decides');
+        progress('gated', prCheckDecides(regate));
       }
     return 'open-pr';
   };

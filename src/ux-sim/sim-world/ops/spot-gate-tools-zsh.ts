@@ -54,7 +54,7 @@ function actuatorRun(home: string, mode: 'locked' | 'missing', aptPackages: read
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   { id: 'SPOT-GATE-TOOLS-ZSH', title: 'The real actuator catch-up installs every gate interpreter, waits for the dpkg lock and fails when packages stay missing', async run(ctx) {
-    const files = spawnSync('git', ['ls-files', 'scripts'], { cwd: repo, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
+    const files = spawnSync('git', ['ls-files', 'scripts'], { maxBuffer: 256 * 1024 * 1024, cwd: repo, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
     const heads = files.map(f => { try { return readFileSync(join(repo, f), 'utf8').slice(0, 160).split('\n')[0] ?? ''; } catch { return ''; } });
     const needed = gateInterpreters(heads);
     const offer = catchupArg(loadSpotPolicy(), null);

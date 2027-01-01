@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PLAYBOOK-RECIPE-SAVED-SIGN-IN
+    module: src/ux-sim/sim-world/desktop/PLAYBOOK-RECIPE-SAVED-SIGN-IN.ts

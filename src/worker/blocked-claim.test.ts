@@ -4,6 +4,17 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test } from 'bun:test';
 import { askBudget, blockedEvidence, folderMark, judgeBlockedClaim, type BlockedKind } from './blocked-claim.js';
 
+import { simWorldScenarios as accessClaimScenes } from '../ux-sim/sim-world/supervisors/goal-case-repair-d4f29b40-19213-1-proof.js';
+import type { SimWorldScenarioContext } from '../ux-sim/sim-world/types.js';
+
+test('unrecognized access evidence after continuation remains incomplete with judge explanation', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'access-claim-scene-'));
+  try {
+    const result = await accessClaimScenes[0]!.run({ universeRoot: root } as SimWorldScenarioContext);
+    expect(result).toMatchObject({ ok: true });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 const GOAL = 'Move the store.\nThe bucket name is chosen by a person: ask before you create it.\nThe owner does not decide the region.\n지역은 대표에게 묻지 말라.\n이름은 대표가 정한다.';
 let dir = '', left = { diskGb: 90, memoryGb: 4 as number | null };
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'blocked-claim-')); left = { diskGb: 90, memoryGb: 4 }; });
@@ -22,6 +33,21 @@ for (const said of ['구현과 green 증거가 완료되지 않음', 'the fix an
   const got = line(said);
   expect(got.accept).toBe(false);
   expect(!got.accept && got.next).toContain('take the next step now with a tool call');
+});
+
+test('a decision already made does not block work', () => {
+  for (const sentence of ['The owner chose the region yesterday', 'The owner decided the region yesterday']) {
+    const check = blockedEvidence({ goal: sentence, artifactsDir: dir, git });
+    const verdict = judgeBlockedClaim({ said: `CHILD_HARNESS_END blocked decision: «${sentence}»`, continued: 0, check });
+    expect(verdict.accept).toBe(false);
+  }
+});
+
+test('an uncertain or mixed past decision remains pinned', () => {
+  for (const sentence of ['Whether the owner decided the region is unclear', 'The owner decided the region but must decide the name']) {
+    const check = blockedEvidence({ goal: sentence, artifactsDir: dir, git });
+    expect(judgeBlockedClaim({ said: `CHILD_HARNESS_END blocked decision: «${sentence}»`, continued: 0, check }).accept).toBe(true);
+  }
 });
 
 test('the short line of a mission is read too', () => {

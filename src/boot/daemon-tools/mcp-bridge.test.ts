@@ -123,7 +123,7 @@ describe('daemon MCP registry bridge', () => {
 
   test('empty registry retains static readonly and chat catalogs', () => {
     expect(toolSurface('readonly').specs.map((spec) => spec.name)).toEqual([
-      'Read', 'Grep', 'WebSearch', 'Plan', 'MarkStepDone',
+      'Read', 'Grep', 'WebSearch', 'Plan', 'MarkStepDone', 'NotesSearch', 'NotesRead', 'PlacesNear',
     ]);
     const names = toolSurface('chat').specs.map((spec) => spec.name);
     expect(names).toContain('Read');

@@ -60,7 +60,29 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
 
         const deleted = store.pruneWatch({ stateRoot });
         const remaining = (store.db.query('SELECT COUNT(*) AS c FROM worker_watch').get() as { c: number }).c;
+        const liveRows = store.db.query('SELECT worker_id, seq FROM worker_watch ORDER BY seq').all() as { worker_id: string; seq: number }[];
+        const archivedRows = store.db.query('SELECT worker_id, seq FROM worker_watch_archive ORDER BY seq').all() as { worker_id: string; seq: number }[];
         ctx.recorder.event('worker_watch.pruned', { deleted, remaining, revBefore, revAfter: store.currentRevision() });
+
+        if (JSON.stringify(liveRows) !== JSON.stringify([
+          { worker_id: 'active-parent', seq: 6 },
+          { worker_id: 'active-child', seq: 7 },
+          { worker_id: 'active-child', seq: 8 },
+          { worker_id: 'active-child', seq: 9 },
+          { worker_id: 'finished-recent', seq: 10 },
+          { worker_id: 'finished-recent', seq: 11 },
+        ])) {
+          return simWorldFailure(`worker_watch rows=${JSON.stringify(liveRows)} expected active-parent/active-child/finished-recent with seq 6..11`, 'wrong live worker rows');
+        }
+        if (JSON.stringify(archivedRows) !== JSON.stringify([
+          { worker_id: 'finished-old', seq: 1 },
+          { worker_id: 'finished-old', seq: 2 },
+          { worker_id: 'finished-old', seq: 3 },
+          { worker_id: 'finished-old', seq: 4 },
+          { worker_id: 'finished-old', seq: 5 },
+        ])) {
+          return simWorldFailure(`worker_watch_archive rows=${JSON.stringify(archivedRows)} expected only finished-old seq 1..5`, 'wrong archived worker rows');
+        }
 
         if (deleted !== 5) return simWorldFailure(`deleted=${deleted} expected 5`, 'wrong prune count');
         if (remaining !== 6) return simWorldFailure(`remaining=${remaining} expected 6`, 'wrong remaining count');
@@ -117,6 +139,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           }
           if (boundaryDb.currentRevision() !== boundaryRevBefore) {
             return simWorldFailure(`boundary revision=${boundaryDb.currentRevision()} expected ${boundaryRevBefore}`, 'max seq dropped');
+          }
+          const boundaryLiveRows = boundaryDb.db.query('SELECT worker_id, seq FROM worker_watch ORDER BY seq').all() as { worker_id: string; seq: number }[];
+          const boundaryArchivedRows = boundaryDb.db.query('SELECT worker_id, seq FROM worker_watch_archive ORDER BY seq').all() as { worker_id: string; seq: number }[];
+          if (JSON.stringify(boundaryLiveRows) !== JSON.stringify([
+            { worker_id: 'active-keep', seq: 1 },
+            { worker_id: 'expired-tail', seq: 3 },
+          ])) {
+            return simWorldFailure(`boundary worker_watch rows=${JSON.stringify(boundaryLiveRows)} expected active-keep seq 1 and expired-tail MAX seq 3`, 'boundary live rows wrong');
+          }
+          if (JSON.stringify(boundaryArchivedRows) !== JSON.stringify([
+            { worker_id: 'expired-tail', seq: 2 },
+          ])) {
+            return simWorldFailure(`boundary worker_watch_archive rows=${JSON.stringify(boundaryArchivedRows)} expected expired-tail non-max seq 2`, 'boundary archived rows wrong');
           }
           if (!boundaryDb.getWorker('active-keep')) {
             return simWorldFailure('active-keep missing after boundary prune', 'active worker lost');

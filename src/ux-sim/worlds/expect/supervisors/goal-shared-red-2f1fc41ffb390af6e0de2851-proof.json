@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-2F1FC41FFB390AF6E0DE2851-PROOF": {
+      "expect": "green",
+      "greenSince": "SHARED-RED-2F1FC41FFB390AF6E0DE2851",
+      "reason": "The real PHONE-ACTIONS-ONE-LIST scenario drives /v1/actions, /v1/actions/run, /v1/saved, /v1/graph-approvals, noticeDoor, and ExecRequestRunner end to end."
+    }
+  }
+}

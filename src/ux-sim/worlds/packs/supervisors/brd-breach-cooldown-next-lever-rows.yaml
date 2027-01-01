@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: BRD-BREACH-COOLDOWN-NEXT-LEVER-ROWS
+    module: src/ux-sim/sim-world/supervisors/brd-breach-cooldown-next-lever-rows.ts

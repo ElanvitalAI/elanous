@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "green-grid/GREEN-PLAN-NAMES-WHY": {
+      "expect": "green",
+      "greenSince": "GREEN-PLAN-NAMES-WHY",
+      "reason": "A plan without a chunk names why no cell could be lent, and not the rule that only decides the next step."
+    }
+  }
+}

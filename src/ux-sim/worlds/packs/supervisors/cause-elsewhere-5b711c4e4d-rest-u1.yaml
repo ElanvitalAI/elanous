@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CAUSE-ELSEWHERE-5B711C4E4D-REST-U1
+    module: src/ux-sim/sim-world/supervisors/cause-elsewhere-5b711c4e4d-rest-u1.ts

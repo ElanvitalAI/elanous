@@ -1,44 +1,123 @@
-import { describe, expect, test } from 'bun:test';
-import { BOT_HOME_WORDS, BOT_STARTERS, BotHomeModel } from './bots-home';
+import { afterAll, describe, expect, test } from 'bun:test';
+import { createElement } from 'react';
+import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { NexusProvider } from '@/nexus/hooks/use-nexus-context';
+import type { NexusClient } from '@/nexus/client';
+import BotsPage from '@/app/bots/page';
+
+const env = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean };
+const previousAct = env.IS_REACT_ACT_ENVIRONMENT;
+env.IS_REACT_ACT_ENVIRONMENT = true;
+afterAll(() => {
+  env.IS_REACT_ACT_ENVIRONMENT = previousAct;
+});
+
+const content = (tree: ReactTestRenderer) => JSON.stringify(tree.toJSON());
+
+function renderBotsPage(client: NexusClient) {
+  return createElement(NexusProvider, { client, children: createElement(BotsPage) });
+}
 
 describe('bot home', () => {
-  test('names the four design states with the exact English words', () => {
-    expect(BOT_HOME_WORDS.initial).toBe('Create your first bot. It takes 30 seconds.');
-    expect(BOT_HOME_WORDS.loading).toBe('Loading your bots…');
-    expect(BOT_HOME_WORDS.ready).toBe('Your bots');
-    expect(BOT_HOME_WORDS.error).toBe('Could not load your bots.');
+  test('renders loading, error, empty, and ready states from the real BotsPage', async () => {
+    let rejectLoad!: (error: Error) => void;
+    let attempt = 0;
+    const client = {
+      getBotControl: async () => ({ stopped: false }),
+      getPersonas: () => {
+        attempt += 1;
+        if (attempt === 1) {
+          return new Promise((_, reject) => {
+            rejectLoad = reject;
+          });
+        }
+        return Promise.resolve({ personas: [] });
+      },
+    } as unknown as NexusClient;
+
+    let tree!: ReactTestRenderer;
+    await act(async () => {
+      tree = create(renderBotsPage(client));
+    });
+    expect(tree.root.findByProps({ role: 'status' }).props['aria-label']).toBe('Loading bots…');
+
+    await act(async () => {
+      rejectLoad(new Error('offline'));
+    });
+    expect(tree.root.findByProps({ role: 'alert' }).children.join('')).toContain('Could not read your bots.');
+
+    await act(async () => {
+      tree.root.findAllByType('button').find(b => b.props.children === 'Try again')!.props.onClick();
+    });
+    expect(content(tree)).toContain('Make your first bot. It takes 30 seconds.');
+    await act(async () => tree.unmount());
   });
 
   test('two presses on a starter create a bot and add it to the list', async () => {
-    const model = new BotHomeModel();
-    let calls = 0;
-    model.chooseStarter(BOT_STARTERS[0]!); // first press: open the creation sheet
-    expect(model.snapshot().selectedStarter?.id).toBe('assistant');
-    await model.createSelected({
-      createPersona: async body => { calls += 1; return { personaId: 'assistant-1', displayName: body.name, description: 'Keeps your schedule and mail in order' }; },
-    }); // second press: create
-    expect(calls).toBe(1);
-    expect(model.snapshot().bots.map(bot => bot.personaId)).toEqual(['assistant-1']);
-    expect(model.snapshot().selectedStarter).toBeNull();
+    const calls: Array<{ preset: string; name: string }> = [];
+    const client = {
+      getBotControl: async () => ({ stopped: false }),
+      getPersonas: async () => ({ personas: [] }),
+      createPersona: async (body: { preset: string; name: string }) => {
+        calls.push(body);
+        return {
+          persona: {
+            personaId: 'assistant-1',
+            displayName: body.name,
+            description: 'Organizes schedules and mail.',
+            bot: { memory: true, connections: [], automations: [], callableBy: 'me' },
+          },
+        };
+      },
+    } as unknown as NexusClient;
+
+    let tree!: ReactTestRenderer;
+    await act(async () => {
+      tree = create(renderBotsPage(client));
+    });
+    const secretaryCard = tree.root
+      .findAllByType('button')
+      .find(b => b.findAllByType('strong').some(n => n.children.join('') === 'Secretary'))!;
+    await act(async () => {
+      secretaryCard.props.onClick();
+    });
+    expect(tree.root.findByType('input').props.value).toBe('Secretary');
+
+    const createButton = tree.root.findAllByType('button').find(b => b.props.children === 'Create')!;
+    await act(async () => {
+      createButton.props.onClick();
+    });
+    expect(calls).toEqual([{ preset: 'secretary', name: 'Secretary' }]);
+    expect(content(tree)).toContain('assistant-1');
+    await act(async () => tree.unmount());
   });
 
-  test('removed memory is excluded from the next turn', () => {
-    const model = new BotHomeModel();
-    model.setBots([{ personaId: 'writer-1', displayName: 'Writer' }]);
-    model.addMemory('writer-1', { id: 'keep', text: 'keep this', source: 'chat' });
-    model.addMemory('writer-1', { id: 'remove', text: 'remove this', source: 'chat' });
-    model.removeMemory('writer-1', 'remove');
-    expect(model.nextTurnMemory('writer-1').map(note => note.id)).toEqual(['keep']);
-  });
+  test('stop all and start again update bot control state', async () => {
+    let stopped = false;
+    const actions: string[] = [];
+    const client = {
+      getPersonas: async () => ({ personas: [] }),
+      getBotControl: async () => ({ stopped }),
+      setBotControl: async (action: 'stop' | 'start') => {
+        actions.push(action);
+        stopped = action === 'stop';
+        return { stopped };
+      },
+    } as unknown as NexusClient;
 
-  test('stop all prevents turns until a person starts them again', () => {
-    const model = new BotHomeModel();
-    model.setBots([{ personaId: 'assistant-1', displayName: 'Assistant' }]);
-    model.stopAll();
-    expect(model.runTurn('assistant-1')).toBe(false);
-    expect(model.snapshot().turnCount).toBe(0);
-    model.startAll();
-    expect(model.runTurn('assistant-1')).toBe(true);
-    expect(model.snapshot().turnCount).toBe(1);
+    let tree!: ReactTestRenderer;
+    await act(async () => {
+      tree = create(renderBotsPage(client));
+    });
+    await act(async () => {
+      tree.root.findAllByType('button').find(b => b.props.children === 'Stop all bots')!.props.onClick();
+    });
+    expect(content(tree)).toContain('All bots are stopped.');
+    await act(async () => {
+      tree.root.findAllByType('button').find(b => b.props.children === 'Start again')!.props.onClick();
+    });
+    expect(actions).toEqual(['stop', 'start']);
+    expect(content(tree)).toContain('Stop all bots');
+    await act(async () => tree.unmount());
   });
 });

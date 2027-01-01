@@ -8,9 +8,11 @@ import { Database } from 'bun:sqlite';
 import { mkdirSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { isTailnetOrLoopback } from '../../els/hosts.js';
+import { debug } from '../../debug/log.js';
 import { opsNumber } from '../../kit/ops-values/reader.js';
 import { recordWorldEvents } from '../../resource-ledger/resource-ledger.js';
 import type { WorldView } from '../../resource-ledger/world-registry.js';
+import { isDamaged, isSettling, keepLog, logIdentity, lostItsTables, mendWorkerList } from './mend.js';
 import { migrateWorkerRegistry } from './schema.js';
 import {
   BINDING_KINDS, isWorkerKind, isWorkerRole, isWorkerState,
@@ -103,8 +105,19 @@ export function validateElsEndpoint(raw: string): string | null {
   }
 }
 
+/** Lets go of a connection whose log was removed under it. The last connection that closes writes its log into the list, and this log is outdated:
+ *  so it closes only while a second connection of this process holds the list, and then SQLite writes nothing. */
+function letGo(cutOff: Database, holding: Database): void {
+  holding.query('SELECT 1 FROM workers LIMIT 1').get();
+  try { cutOff.close(true); } catch { cutOff.close(); }
+}
+
 export class WorkerRegistryStore {
-  readonly db: Database;
+  db: Database;
+  /** What this process put into the list and has not ended: it goes back in when the list was begun anew. */
+  private readonly own = new Map<string, { readonly input: RegisterWorkerInput; readonly generation: number; state: WorkerState; pid?: number }>();
+  private log = '';
+  private anew: string | null = null;
   private readonly emitter = createWatchEmitter();
   private pending: WorkerWatchEvent[] | null = null;
   private readonly delivery: WorkerWatchEvent[] = [];
@@ -113,11 +126,21 @@ export class WorkerRegistryStore {
   private atomic<T>(fn: () => T): T {
     if (this.pending) throw new Error('reentrant mutation not allowed');
     if (this.db.inTransaction) throw new Error('outer transaction not allowed');
-    const pending: WorkerWatchEvent[] = [];
-    this.pending = pending;
+    let pending: WorkerWatchEvent[] = [];
+    const write = (): T => {
+      this.pending = pending = [];
+      try { return this.db.transaction(fn).immediate(); } finally { this.pending = null; }
+    };
     let result: T;
-    try { result = this.db.transaction(fn).immediate(); }
-    finally { this.pending = null; }
+    for (let left = 5; ; left--) {
+      try { this.current(); result = write(); break; } catch (error) {
+        // A damaged list starts anew (mend.ts), and the write that found it is done again. While another process empties the list, the tables are missing
+        // or half gone for a moment more than once, so this is not a single second try.
+        if (left === 0 || (!isDamaged(error) && !lostItsTables(error))) throw error;
+        if (isDamaged(error)) mendWorkerList(this.dbPath, error);
+        try { migrateWorkerRegistry(this.db); } catch (again) { if (!isDamaged(again) && !lostItsTables(again)) throw again; }
+      }
+    }
     if (this.worldLedgerPath && pending.length) {
       const worldEvents = workerWatchToWorldEvents(pending, this.workerMetaMap(pending));
       if (worldEvents.length) recordWorldEvents(worldEvents, this.worldLedgerPath);
@@ -138,12 +161,90 @@ export class WorkerRegistryStore {
     mkdirSync(dirname(dbPath), { recursive: true });
     this.dbPath = dbPath;
     this.worldLedgerPath = opts?.worldLedgerPath;
-    this.db = new Database(dbPath);
-    migrateWorkerRegistry(this.db);
+    this.db = this.open();
     this.fileIdentity = this.watchFileIdentity();
+    try { this.anew = this.anewSince(); } catch { /* damaged: the first write finds it */ }
   }
 
-  close(): void { this.db.close(); }
+  private open(): Database {
+    let db = new Database(this.dbPath);
+    const began = Date.now();
+    for (let left = 5; ; left--) {
+      try { migrateWorkerRegistry(db); break; } catch (error) {
+        db.close();
+        // Two programs make a new list at the same moment: SQLite refuses one of them at once, without its usual wait.
+        if ((error as { code?: unknown }).code === 'SQLITE_BUSY' && Date.now() - began < 2000) { Bun.sleepSync(10); left++; db = new Database(this.dbPath); continue; } // wait-reason: the other program finishes making the list
+        if (left === 0 || (!isDamaged(error) && !lostItsTables(error))) throw error;
+        if (isDamaged(error)) mendWorkerList(this.dbPath, error);
+        db = new Database(this.dbPath);
+      }
+    }
+    keepLog(db);
+    this.log = logIdentity(this.dbPath);
+    return db;
+  }
+
+  close(): void {
+    if (!this.cutOff()) { this.db.close(); return; }
+    const cutOff = this.db;
+    this.db = this.open();
+    letGo(cutOff, this.db);
+    this.db.close();
+  }
+
+  /** The list is still this file, but its log is not the one this connection writes. */
+  private cutOff(): boolean {
+    try { return this.watchFileIdentity() === this.fileIdentity && logIdentity(this.dbPath) !== this.log; } catch { return false; } // the whole list is gone: nothing to spoil
+  }
+
+  private anewSince(): string | null {
+    return (this.db.query('SELECT MAX(at) AS at FROM worker_list_anew').get() as { at: string | null }).at;
+  }
+
+  /** The list was emptied a short while ago: a worker of another process that is not in it may still run. */
+  settling(): boolean { return isSettling(this.anewSince(), this.now().getTime()); }
+
+  /** Before each use: is this still the list everybody writes, and are our own workers in it?
+   *  · its log was removed by another program (this connection had lost its file locks): what is written here now would reach nobody, and come back as
+   *    an old copy over the newer list when this process stops (12-30, two servers). So the list is opened again.
+   *  · it was emptied by a repair (mend.ts): «not in the list» must not become «ended» for a worker that runs here. */
+  private current(): void {
+    if (this.db.inTransaction) return;
+    const moved = this.cutOff();
+    if (moved) {
+      const cutOff = this.db;
+      let wait = 5000;
+      try { wait = (cutOff.query('PRAGMA busy_timeout').get() as { timeout: number }).timeout; } catch { /* the usual wait */ } // wait-reason: only reads how long the old connection waits
+      this.db = this.open();
+      letGo(cutOff, this.db);
+      this.db.exec(`PRAGMA busy_timeout = ${wait}`); // wait-reason: the new connection waits as long as the old one did
+      debug.log('nexus.worker-registry', 'log-removed-reopened', { path: this.dbPath, own: this.own.size }, { level: 'warn' });
+    }
+    let anew: string | null;
+    try { anew = this.anewSince(); } catch (error) {
+      if (!lostItsTables(error)) return; // the use itself tells what is wrong
+      try { migrateWorkerRegistry(this.db); anew = this.anewSince(); } catch { return; }
+    }
+    if (!moved && anew === this.anew) return;
+    this.anew = anew;
+    for (const [id, own] of [...this.own]) {
+      if (this.getRow(id)) continue;
+      try { this.atomic(() => this.putBack(id, own)); } catch (error) {
+        debug.log('nexus.worker-registry', 'own-worker-not-put-back', { id, error: String(error).slice(0, 200) }, { level: 'warn' });
+      }
+    }
+  }
+
+  /** The same worker, not a new one: its generation, state and process stay, or its own lease would be refused. */
+  private putBack(id: string, own: { readonly input: RegisterWorkerInput; readonly generation: number; readonly state: WorkerState; readonly pid?: number }): void {
+    if (this.getRow(id)) return;
+    this.db.query(`INSERT INTO worker_registration_counts (worker_id, count) VALUES (?, ?)
+      ON CONFLICT(worker_id) DO UPDATE SET count = excluded.count`).run(id, own.generation - 1);
+    this.db.query('DELETE FROM worker_watch WHERE worker_id = ?').run(id);
+    this.registerWorkerInTransaction(own.input);
+    if (own.pid) this.recordWorkerPid(id, own.generation, own.pid);
+    if (own.state !== 'working') this.setActualStateInTransaction(id, own.state);
+  }
 
   private watchFileIdentity(): string {
     if (this.dbPath === ':memory:') return ':memory:';
@@ -167,7 +268,9 @@ export class WorkerRegistryStore {
   // ----- 등록 -----
 
   registerWorker(input: RegisterWorkerInput): WorkerRow {
-    return this.atomic(() => this.registerWorkerInTransaction(input));
+    const row = this.atomic(() => this.registerWorkerInTransaction(input));
+    this.own.set(row.id, { input, generation: row.generation, state: row.actualState });
+    return row;
   }
 
   private registerWorkerInTransaction(input: RegisterWorkerInput): WorkerRow {
@@ -246,21 +349,31 @@ export class WorkerRegistryStore {
   }
 
   recordWorkerPid(id: string, generation: number, pid: number): void {
+    this.current();
+    const own = this.own.get(id);
+    if (own?.generation === generation) own.pid = pid;
     this.db.query("UPDATE workers SET capabilities_json = json_set(coalesce(capabilities_json, '{}'), '$.pid', ?) WHERE id = ? AND generation = ?")
       .run(pid, id, generation);
   }
 
   /** A worker that holds several goals shows how many run now, so a host at work never reads as idle. A beat (touchWorker) with the count. */
   touchWorkerLoad(id: string, active: number): void {
+    this.current();
     this.db.query("UPDATE workers SET updated_at = ?, capabilities_json = json_set(coalesce(capabilities_json, '{}'), '$.active', ?) WHERE id = ?").run(nowIso(this.now), active, id);
   }
 
   getWorker(id: string): WorkerRow | undefined {
+    this.current();
+    return this.getRow(id);
+  }
+
+  private getRow(id: string): WorkerRow | undefined {
     const row = this.db.query('SELECT * FROM workers WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     return row ? this.toWorkerRow(row) : undefined;
   }
 
   listWorkers(): WorkerRow[] {
+    this.current();
     return (this.db.query('SELECT * FROM workers ORDER BY id').all() as Record<string, unknown>[])
       .map((row) => this.toWorkerRow(row));
   }
@@ -278,6 +391,7 @@ export class WorkerRegistryStore {
   /** r2 ⑤ — 삭제 + 'stopped' watch 사건. 원장(watch)은 남으므로 재등록 generation 은 계속 증가.
    *  반환 = 해당 행이 있어 삭제되었으면 true. */
   deleteWorker(id: string): boolean {
+    this.own.delete(id);
     return this.atomic(() => this.deleteWorkerInTransaction(id));
   }
 
@@ -344,6 +458,7 @@ export class WorkerRegistryStore {
    *  어느 읽기 하나라도 실패하면 스냅샷 전체가 실패(fail-closed) —
    *  부분 투영은 반환하지 않는다(계약 주석 types.ts 참조). */
   snapshot(): WorkerRegistrySnapshot {
+    this.current();
     const readSnapshot = this.db.transaction((): WorkerRegistrySnapshot => ({
       revision: this.currentRevision(),
       at: nowIso(this.now),
@@ -362,7 +477,9 @@ export class WorkerRegistryStore {
 
   /** 실제 상태 갱신 — els 보고 경로가 부른다. */
   setActualState(id: string, state: WorkerState, expectedGeneration?: number): WorkerRow | undefined {
-    return this.atomic(() => this.setActualStateInTransaction(id, state, expectedGeneration));
+    const row = this.atomic(() => this.setActualStateInTransaction(id, state, expectedGeneration)), own = this.own.get(id);
+    if (row && own) { if (state === 'done' || state === 'failed') this.own.delete(id); else own.state = state; }
+    return row;
   }
 
   private setActualStateInTransaction(id: string, state: WorkerState, expectedGeneration?: number): WorkerRow | undefined {
@@ -441,6 +558,7 @@ export class WorkerRegistryStore {
 
   /** SUBAGENT-WIP-INVISIBLE — a live worker's heartbeat: updated_at only (no watch event · like heartbeatHost). */
   touchWorker(id: string): void {
+    this.current();
     this.db.query('UPDATE workers SET updated_at = ? WHERE id = ?').run(nowIso(this.now), id);
   }
 

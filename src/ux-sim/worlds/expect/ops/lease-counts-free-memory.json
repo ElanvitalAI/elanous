@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/LEASE-COUNTS-FREE-MEMORY": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Through the real catalog and planner a 64 GB machine with 24 GB free refuses 64 GB, a request goes where the memory is free, what running work holds is taken off and an old reading decides nothing."
+    }
+  }
+}

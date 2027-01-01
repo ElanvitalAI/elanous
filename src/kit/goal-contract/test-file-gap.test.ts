@@ -1,6 +1,6 @@
 // GOAL-LINT-TEST-FILE scenes — the 12-10 free-signup goal (gen.py: newFiles without a test) vs the xs5 goal (gen_scale.py: with one).
 import { expect, test } from 'bun:test';
-import { declaredGoalPaths, testFileGap } from './test-file-gap.js';
+import { declaredGoalPaths, testFileGap, withTestFile } from './test-file-gap.js';
 
 const FREE_SIGNUP = [
   '[OP] MEMBER-ENTITLEMENT-SYNC — 회원 플랜 → 기기',
@@ -38,4 +38,20 @@ test('a «## 바꿀 파일» section without the newFiles word still counts', ()
   const doc = FREE_SIGNUP.replace('newFiles(신설 · 저장소에 아직 없음): ', '- ');
   expect(declaredGoalPaths(doc)).toContain('src/members/entitlement-sync.ts');
   expect(testFileGap(doc)).toContain('no *.test.* file');
+});
+
+test('scenes only passes by its files, not by its words; other code of the simulator does not', () => {
+  const scene = 'src/ux-sim/sim-world/fleet/a.ts';
+  expect(testFileGap('fix', [scene, 'src/ux-sim/worlds/packs/fleet/a.yaml', 'graphs/policies/x.yaml'])).toBeNull();
+  expect(testFileGap('scenes only', [scene, 'src/x/a.ts'])).toContain('src/x/a.ts');
+  expect(testFileGap('fix', ['src/ux-sim/simkit/a.ts'])).toContain('src/ux-sim/simkit/a.ts');
+});
+
+test('the test file stands before the contract, beside the first product file; a goal that has one stays as it is', () => {
+  const got = withTestFile('Do it\n\n## CONTRACT\nyaml', ['src/ux-sim/sim-world/fleet/a.ts', 'src/x/a.tsx']);
+  expect(got?.file).toBe('src/x/a.test.tsx');
+  expect(got!.goal.indexOf('newFiles: src/x/a.test.tsx')).toBeLessThan(got!.goal.indexOf('## CONTRACT'));
+  expect(testFileGap(got!.goal, [])).toBeNull();
+  expect(withTestFile('Do it', ['src/x/a.ts', 'src/x/b.test.ts'])).toBeNull();
+  expect(withTestFile('Do it', ['docs/a.md'])).toBeNull();
 });

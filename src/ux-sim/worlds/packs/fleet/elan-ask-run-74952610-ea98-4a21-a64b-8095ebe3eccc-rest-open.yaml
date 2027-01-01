@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: ELAN-ASK-RUN-74952610-EA98-4A21-A64B-8095EBE3ECCC-REST-OPEN
+    module: src/ux-sim/sim-world/fleet/elan-ask-run-74952610-ea98-4a21-a64b-8095ebe3eccc-rest-open.ts

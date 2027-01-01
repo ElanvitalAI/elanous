@@ -52,3 +52,29 @@ test('revived retries remain behind never-asked heads and two timeouts consume a
     expect(JSON.parse(readFileSync(ledger, 'utf8').trim().split('\n').at(-1)!).why).toContain('given up after 3 tries');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('a head given up before is asked once by a new solver, and a try without an answer is not that once', () => {
+  const root = mkdtempSync(join(tmpdir(), 'head-once-'));
+  const file = join(root, 'land-graph', 'head-moves.jsonl');
+  const p = { number: 1, head: 'head1', state: 'OPEN', base: 'main', headRef: 'pr1', title: 'change', headMove: 'CONFLICTING', draft: false } as PrInfo;
+  const rows = () => readFileSync(file, 'utf8').trim().split('\n').map(x => JSON.parse(x));
+  let now = 10_000_000, asked = 0;
+  const turn = () => { queueHeadMoves(root, [p], now, new Set(), () => false, () => { asked++; return 'ok'; }, 'main'); now += 86_400_000; };
+  const ends = (why: string) => { writeFileSync(file, readFileSync(file, 'utf8') + JSON.stringify({ ...rows().at(-1), event: 'retry', why, at: now }) + '\n'); now += 86_400_000; };
+  try {
+    mkdirSync(join(root, 'land-graph'), { recursive: true });
+    writeFileSync(file, JSON.stringify({ at: 1, observed: 1, pr: 1, head: p.head, event: 'clash', why: 'given up after 3 tries', stamp: 'old' }) + '\n');
+    turn(); expect(asked).toBe(1);
+    ends('not measured on two servers'); turn(); expect(asked).toBe(2);   // nobody judged it
+    ends('merge-conflict'); turn(); turn(); expect(asked).toBe(2);
+    expect(rows().at(-1)).toMatchObject({ event: 'clash', revived: true, why: 'given up after 2 tries: merge-conflict' });
+    // the next version of the solver asks again, once
+    writeFileSync(file, rows().map(r => JSON.stringify({ ...r, stamp: 'older' })).join('\n') + '\n');
+    turn(); expect(asked).toBe(3);
+    ends('verify-red'); turn(); turn(); expect(asked).toBe(3);
+    // a head that was never given up gets two answers
+    writeFileSync(file, ''); asked = 0;
+    for (let i = 0; i < 5; i++) { turn(); if (rows().at(-1).event === 'submitted') ends('merge-conflict'); }
+    expect(asked).toBe(2);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

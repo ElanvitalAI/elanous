@@ -1,5 +1,6 @@
 // LLM-CATALOG-ONE (CEO 12-03 05:5x) — the catalog reader: schema errors name the key · resolve(alias | route | slot) · the shipped
 // catalog carries the CEO's 12-03 values · every hands.yaml row resolves through it. Expected values are literals (rule 11).
+import { GLM_MODEL } from './glm-model.js';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -123,7 +124,7 @@ describe('the llm pack resolves hands.yaml rows through the catalog', () => {
     const models = raw!.hands.models as Record<string, { provider: string; model: string }>;
     expect(models['or-hydrogen']).toEqual({ provider: 'openrouter', model: 'google/gemini-4-hydrogen' });
     expect(models.terra).toEqual({ provider: 'openai-codex', model: 'gpt-6.1-terra' });
-    expect(models.glm).toEqual({ provider: 'glm', model: 'glm-5.3', accounts: 'zai', uses: { review: false } } as never);
+    expect(models.glm).toEqual({ provider: 'glm', model: GLM_MODEL, accounts: 'zai', uses: { review: false } } as never);
     expect(Object.values(models).every(m => typeof m.provider === 'string' && typeof m.model === 'string')).toBe(true);
   });
   test('an unknown route is a pack error naming the file and key · a deprecated key is renamed', () => {

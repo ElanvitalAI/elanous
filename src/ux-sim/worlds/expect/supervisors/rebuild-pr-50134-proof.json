@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-50134-PROOF": {
+      "expect": "green",
+      "reason": "PR #50134 intent (separate landing skips and main lane throughput) is already landed on main via #63726; pinned boundaries and synthetic mixed-lane scene pass.",
+      "greenSince": "REBUILD-PR-50134-PROOF"
+    }
+  }
+}

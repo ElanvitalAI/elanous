@@ -168,6 +168,11 @@ def find_typst() -> Optional[str]:
     return None
 
 
+def gate_off() -> bool:
+    """Windows: Elanous does not bring PyMuPDF (AGPL or commercial) to a person's PC, so the quality gate cannot run there."""
+    return os.environ.get("BOOKFORGE_GATE") == "off"
+
+
 def check_dependencies():
     for site in user_site_packages():
         if site not in sys.path:
@@ -179,7 +184,8 @@ def check_dependencies():
     if version.returncode != 0 or not re.search(r"\b0\.(1[4-9]|[2-9]\d)\.\d+\b", version.stdout):
         return "Typst 0.14 or newer is required; the installed typst version is unsupported."
     try:
-        import pymupdf  # noqa: F401
+        if not gate_off():
+            import pymupdf  # noqa: F401
         import markdown_it  # noqa: F401
     except ImportError:
         return "Python packages PyMuPDF and markdown-it-py are required: python3 -m pip install pymupdf markdown-it-py"
@@ -264,6 +270,16 @@ def render(design_path: Path, out_dir: Path, title: str):
     code, detail = run_script("build.py", project)
     if code != 0:
         return {"ok": False, "error": "Bookforge render failed: " + detail, "projectPath": str(project)}
+    if gate_off():
+        draft = project / "draft" / "book.pdf"
+        pages = pdf_page_count(draft) if draft.is_file() else 0
+        if pages < 1:
+            return {"ok": False, "error": "Bookforge render left no readable PDF", "projectPath": str(project)}
+        made = project / "final" / f"{project.name}.pdf"
+        made.parent.mkdir(exist_ok=True)
+        shutil.copyfile(draft, made)
+        return {"ok": False, "unchecked": True, "pdfPath": str(made), "pageCount": pages, "projectPath": str(project),
+                "sourceSha256": hashlib.sha256(source).hexdigest(), "visualReviewRequired": True}
     code, detail = run_script("qc_gate.py", project)
     final = sorted((project / "final").glob("*.pdf")) if (project / "final").exists() else []
     pages = pdf_page_count(final[0]) if len(final) == 1 else 0

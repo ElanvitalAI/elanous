@@ -49,7 +49,7 @@ test('ledger share cap 0 → the judge share admits no child (deferred 0/0) whil
   const r = await setOpsValue({ key: 'tick-spawn.yaml#stage_shares.judge.max_children', value: '0', by: 'GUARDIAN', why: 'pause judge lane' }, { stateRoot: root });
   expect(r.ok).toBe(true);
   const d = deps();
-  expect(d.tickStages?.get('judge-butler')).toEqual({ name: 'judge', max: 0 });
+  expect(d.tickStages?.get('judge-butler')).toEqual({ name: 'judge', max: 0, ownCpuGroup: true }); // 출처: #61499 정책 변경
   expect((await fire(d, 'judge-butler')).find(e => e.event === 'deferred')?.detail).toContain('run_concurrency.judge_share: 0/0 children');
   expect(await fire(d, 'ordinary-0')).toContainEqual(expect.objectContaining({ event: 'launched' }));
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-35C901DA1AFF-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The real document editor explains a refused save and retains the draft."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PLAYBOOK-TWICE-WRONG-OPENS-A-REPAIR": {
+      "expect": "green",
+      "greenSince": "0.4.33",
+      "reason": "Repeated measured failures enter the playbook runner and create one goal with recorded evidence."
+    }
+  }
+}

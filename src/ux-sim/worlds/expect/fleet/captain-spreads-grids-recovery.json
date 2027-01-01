@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CAPTAIN-SPREADS-GRIDS-RECOVERY": {
+      "expect": "green",
+      "reason": "ELAN-ASK-RUN-E49849FA-AC23-4299-B132-83B549B2BD2C-2: recovery preserves completed pieces and the accepted result; shared writers remain ordered.",
+      "greenSince": "2027-01-01T00:00:00.000Z"
+    }
+  }
+}

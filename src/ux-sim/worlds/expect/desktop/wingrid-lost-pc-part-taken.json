@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINGRID-LOST-PC-PART-TAKEN": {
+      "expect": "green",
+      "reason": "A synthetic lost PC moves a read-only part, rejects a late result and hands unsafe work to a person.",
+      "greenSince": "WINGRID-LOST-PC-PART-TAKEN"
+    }
+  }
+}

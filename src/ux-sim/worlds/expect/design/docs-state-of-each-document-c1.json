@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-STATE-OF-EACH-DOCUMENT-C1": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The document screen sets approval, shows the chip, saves review, and notifies once through the real route."
+    }
+  }
+}

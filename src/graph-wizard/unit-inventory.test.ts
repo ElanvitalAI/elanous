@@ -31,7 +31,7 @@ test('unit inventory observes edits, broken files, deletion and duplicate preced
     writeFileSync(first, 'bad: [');
     expect(listKnownGraphUnits(dir)).toEqual([]);
     writeFileSync(second, unit);
-    const [earlier, later] = readdirSync(dir).sort().map((name) => join(dir, name));
+    const [earlier, later] = [...readdirSync(dir)].sort().map((name) => join(dir, name));
     writeFileSync(earlier!, graph);
     writeFileSync(later!, unit);
     expect(listKnownGraphUnits(dir)).toEqual([]);

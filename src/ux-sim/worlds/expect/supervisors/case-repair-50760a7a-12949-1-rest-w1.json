@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-50760A7A-12949-1-REST-W1": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A refused repair retains its test path and assertion in the shipping failure and end reason."
+    }
+  }
+}

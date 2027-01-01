@@ -1,0 +1,5 @@
+schema: 1
+world: design
+scenarios:
+  - id: DOCS-OUT-EXCEL
+    module: src/ux-sim/sim-world/design/docs-out-excel.ts

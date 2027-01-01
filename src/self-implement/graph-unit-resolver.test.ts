@@ -194,3 +194,22 @@ test('a fresh resolver reindexes modified and added units', () => {
   expect(freshResolver('changed@1', callerPath).source).toContain('new-recipe');
   expect(freshResolver('added@1', callerPath).source).toContain('added-recipe');
 });
+
+test('union calls resolve the shipped group-chat unit', () => {
+  const caller = join(tmpdir(), 'caller.yaml');
+  expect(resolveGraphUnit('union:group-chat@^1', caller).template.graphId).toBe('union-unit-group-chat');
+});
+
+test('union calls refuse unknown ways and unsupported versions', () => {
+  const caller = join(tmpdir(), 'caller.yaml');
+  expect(() => resolveGraphUnit('union:unknown@^1', caller)).toThrow('union unit refused: union:unknown@^1 — expected a known way at @^1');
+  expect(() => resolveGraphUnit('union:group-chat@^2', caller)).toThrow('union unit refused: union:group-chat@^2 — expected a known way at @^1');
+});
+
+test('union calls resolve other shipped ways and refuse malformed calls', () => {
+  const caller = join(tmpdir(), 'caller.yaml');
+  expect(resolveGraphUnit('union:map-reduce@^1', caller).template.graphId).toBe('union-unit-map-reduce');
+  expect(resolveGraphUnit('union:group-chat@1', caller).template.graphId).toBe('union-unit-group-chat');
+  expect(() => resolveGraphUnit('union:group-chat', caller)).toThrow('union unit refused: union:group-chat — expected a known way at @^1');
+  expect(() => resolveGraphUnit('union:bad@1.2', caller)).toThrow('union unit refused: union:bad@1.2 — expected a known way at @^1');
+});

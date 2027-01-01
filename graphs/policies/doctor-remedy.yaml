@@ -32,6 +32,17 @@ doctor_remedy:
   manifest_timeout_ms: 15000
   # A whole part (the dependency cache is ~360 MB): the next mirror gets its turn after this.
   part_timeout_ms: 900000
+  # Nothing arrived for this long (a cut cable or Wi-Fi): this mirror is over, without waiting for the whole time.
+  part_stall_ms: 30000
+  # A cut download goes on where it stopped (apps/desktop/src/part-download.ts). The received bytes are forced to the disk and noted
+  # after flush_bytes or flush_ms; a writer that noted nothing for stale_ms is gone (longer than part_stall_ms); a piece nobody
+  # went on with for keep_ms is removed, and what earlier versions left under random names after leftover_ms.
+  partial:
+    flush_bytes: 16777216
+    flush_ms: 5000
+    stale_ms: 60000
+    keep_ms: 604800000
+    leftover_ms: 86400000
   manifest_max_bytes: 262144
   # Trusted signers: kid = sha256(SPKI DER) hex · spki = base64 DER. Same key as the desktop update feed (pointer.json).
   trusted_keys:

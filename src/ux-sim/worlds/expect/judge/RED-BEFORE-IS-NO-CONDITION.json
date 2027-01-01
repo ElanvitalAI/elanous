@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/RED-BEFORE-IS-NO-CONDITION": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "A new feature goes from contract to green without an undo run; only the repair of a recorded red keeps the row «red without the change», and existing contracts lose exactly that sentence by one command that can be undone."
+    }
+  }
+}

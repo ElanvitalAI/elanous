@@ -1,0 +1,22 @@
+{
+  "type": "document",
+  "id": "address-network",
+  "vendor": "gcp",
+  "title": "주소·인증서·안쪽 길",
+  "source": "https://docs.cloud.google.com/run/docs/mapping-custom-domains",
+  "sources": [
+    {
+      "url": "https://docs.cloud.google.com/run/docs/mapping-custom-domains",
+      "read": "2026-12-29T18:54:48Z"
+    },
+    {
+      "url": "https://docs.cloud.google.com/sql/docs/postgres/private-ip",
+      "read": "2026-12-29T18:59:27Z"
+    },
+    {
+      "url": "https://cloud.google.com/vpc/network-pricing",
+      "read": "2026-12-29T18:59:42Z"
+    }
+  ],
+  "body": "필요: 사람이 기억하는 주소로 안전하게 들어오고, 데이터베이스는 밖에서 보이지 않게 한다.\n내 컴퓨터: 엘라누스 연결 주소 하나. 집 공유기 문을 열지 않는다. 데이터베이스는 이 컴퓨터 안에서만 듣게 한다.\nGoogle Cloud: Cloud Run이 주는 기본 HTTPS 주소로 시작한다. 내 주소는 바깥 부하 분산기나 Firebase Hosting으로 잇는다(바로 잇는 기능은 읽은 날 기준 미리 보기 단계). 데이터베이스는 사설 주소로.\n고르는 기준: 내 주소가 꼭 필요한가, 여러 앱을 한 주소에 묶는가, 공격 막기 규칙이 필요한가.\n비용을 움직이는 것: 부하 분산기의 고정 값, 바깥으로 나가는 데이터, 지역 사이로 오가는 데이터. 들어오는 데이터는 대체로 값이 없다.\n자주 틀리는 것: 데이터베이스에 공개 주소를 준다. 앱과 데이터베이스를 다른 지역에 둔다(느리고 나가는 값이 든다). 부하 분산기를 두고도 원래 주소를 열어 둔다.\n되돌아오기: 주소 이름은 내 것으로 갖고 있으면 가리키는 곳만 바꾼다. 바꾸기 전에 유지 시간을 짧게 한다.\n결정과 반증: 연결 주소로 충분하면 부하 분산기를 두지 않는다."
+}

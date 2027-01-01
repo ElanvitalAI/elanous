@@ -125,7 +125,7 @@ async function sceneElanousMailPlugin(ctx: SimWorldScenarioContext): Promise<Sim
 
 export const simWorldScenarios: SimWorldScenario[] = [
   {
-    id: 'ELANOUS-MAIL-PLUGIN',
+    id: 'ELANOUS-MAIL-PLUGIN-SUPERVISORS',
     title: 'ELANOUS-MAIL-PLUGIN: 2-hand 24h pilot achieves >=95% consumption receipt ratio, <=10m median request ack, and 0 unconfirmed info mail across agy and Claude Code/codex hooks + MCP',
     run: sceneElanousMailPlugin,
   },

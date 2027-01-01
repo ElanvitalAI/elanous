@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-LOGO-ON-A-PHOTO-C3": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "A photo and a logo come onto the board and four named corners are there to pull; without a photo a plain sentence says what comes first."
+    }
+  }
+}

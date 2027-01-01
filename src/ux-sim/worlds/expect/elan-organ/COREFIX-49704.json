@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan-organ/COREFIX-49704": {
+      "expect": "green",
+      "greenSince": "COREFIX-49704",
+      "reason": "The real receipt graph rejects missing members and malformed member evidence."
+    }
+  }
+}

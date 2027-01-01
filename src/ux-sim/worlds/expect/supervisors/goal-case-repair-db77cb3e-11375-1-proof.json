@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-DB77CB3E-11375-1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A red synthetic Bun proof retains its assertion, test name, command and bounded tally."
+    }
+  }
+}

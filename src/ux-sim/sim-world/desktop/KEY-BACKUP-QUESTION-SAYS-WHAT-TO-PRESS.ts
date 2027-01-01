@@ -12,11 +12,23 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const ui = screen(w);
       const original = w.deps.run;
       const sent: string[] = [];
+      const secretCommands: string[] = [];
+      const canarySecret = 'KEY_BACKUP_CARD_CANARY_SECRET_59455';
+      let opened = 0;
+      w.deps.openApp = () => { opened += 1; };
       w.deps.run = async (bin, args, options) => {
         const command = args.join(' ');
+        if (command.startsWith('secret ')) secretCommands.push(command);
         if (command.startsWith('secret backup push')) sent.push(command);
-        if (command === 'secret backup status --json') return { code: 0, stdout: JSON.stringify({ ok: true, remote: 'absent', vault: { owner: 'none', account: { companies: company ? ['example'] : [], companyLogins: company ? ['example'] : [] } } }) };
-        if (command === 'secret list') return { code: 0, stdout: 'id\tstorage\tlast-test\nALPHA_KEY\tfile\tunknown\nBETA_KEY\tfile\tunknown\n' };
+        if (command === 'secret backup status --json') {
+          const status = { ok: true, remote: 'absent', vault: { owner: 'none', account: { companies: company ? ['example'] : [], companyLogins: company ? ['example'] : [] } } };
+          return { code: 0, stdout: JSON.stringify({ ...status, backupKeys: { count: 2 } }) };
+        }
+        if (command === 'secret list') return { code: 0, stdout: 'id\tstorage\tlast-test\nALPHA_KEY\tfile\tunknown\nBETA_KEY\tfile\tunknown\n' + `nexus.app-auth-signing-key\tfile\tunknown\t${canarySecret}\n` };
+        if (command.startsWith('secret ') && command !== 'secret backup status --json') {
+          const stdout = command === 'secret backup session save --json' ? `{"ok":true,"canary":"${canarySecret}"}` : canarySecret;
+          return { code: 0, stdout };
+        }
         return original(bin, args, options);
       };
       const run = w.setup.start();
@@ -33,11 +45,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert.match(card, /works the same/i);
         assert.match(card, /Settings.*Vault/i);
         assert.doesNotMatch(card, /\tfile|unknown/);
+        assert.doesNotMatch(card, new RegExp(canarySecret));
+        assert.deepEqual([...new Set(secretCommands)].filter(command => command !== 'secret backup session save --json').sort(), ['secret backup status --json', 'secret list'].sort(), 'only status and names may be read for the card');
+        assert.deepEqual(secretCommands.filter(command => /^secret (get|show|export)\b/.test(command)), [], 'key values must not be read for the card');
         assert.match(ui.shown(company ? 'owner-companies' : 'owner-mine') ?? '', /Recommended/);
+        assert.match(ui.shown(company ? 'owner-companies' : 'owner-mine') ?? '', company ? /Recommended: signed in with the company account/i : /Recommended: your personal account/i);
+        assert.match(card, /Nothing is sent until you choose/i);
         assert.deepEqual(sent, []);
+        assert.deepEqual(secretCommands.filter(command => /^secret backup (push|restore|upload)\b/.test(command)), [], 'no backup transfer before a choice');
         ui.click('owner-later');
         await run;
         assert.equal(last(w).finished, true);
+        assert.equal(opened, 1, 'Later opens the app');
         assert.deepEqual(sent, []);
         for (const flow of ['first-run', 'update'] as const) {
           const restarted = new FirstRunSetup({ ...w.deps, flow });

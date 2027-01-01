@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ONE-BACKUP-SCRIPT-LOSES-NOTHING": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The shipped backup script holds the papers the hand-kept one holds and reads target, row file and load limit from the policy files."
+    }
+  }
+}

@@ -41,12 +41,12 @@ export function TriggerEditorBase({
   return (
     <div className="rounded-md border border-border bg-surface-elevated">
       <header className="flex items-center justify-between border-b border-border px-3 py-2">
-        <span className="rounded bg-surface px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-text-tertiary">
+        <span className="rounded bg-surface px-1.5 py-0.5 text-[11px] uppercase tracking-wide text-text-tertiary">
           {variantLabel}
         </span>
         {validationStatus && (
           <span
-            className={`rounded-full border px-2 py-0.5 text-[10px] ${STATUS_CLASSES[validationStatus]}`}
+            className={`rounded-full border px-2 py-0.5 text-[11px] ${STATUS_CLASSES[validationStatus]}`}
             role="status"
           >
             {validationMessage ?? validationStatus}
@@ -70,9 +70,9 @@ interface TriggerFieldProps {
 export function TriggerField({ label, full, hint, children }: TriggerFieldProps) {
   return (
     <label className={`flex flex-col gap-1 ${full ? 'md:col-span-2' : ''}`}>
-      <span className="text-[10px] uppercase tracking-wide text-text-tertiary">{label}</span>
+      <span className="text-[11px] uppercase tracking-wide text-text-tertiary">{label}</span>
       {children}
-      {hint && <span className="text-[10px] text-text-tertiary">{hint}</span>}
+      {hint && <span className="text-[11px] text-text-tertiary">{hint}</span>}
     </label>
   );
 }

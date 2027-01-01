@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-9E156F7BC28331EE4656-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-9E156F7BC28331EE4656-REST-REMAINING",
+      "reason": "The named readiness recovery test runs through SimKit and preserves its original red/green fixture proof."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RECIPE-FRICTION-REACHES-THE-BOARD": {
+      "expect": "green",
+      "reason": "A failed browser recipe enters the current board on the existing pass, retries an unavailable board and joins repeated runs without exposing secrets.",
+      "greenSince": "2026-12-31 RECIPE-FRICTION-REACHES-THE-BOARD"
+    }
+  }
+}

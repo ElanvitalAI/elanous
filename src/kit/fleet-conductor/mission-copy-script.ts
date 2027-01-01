@@ -29,7 +29,7 @@ export function missionParkScript(goal: string, p: { readonly capsule: Pick<Spot
   return `(set -e
     t0=$(date +%s)
     start=$(git log -g --format=%H HEAD | tail -1)
-    from=$(git merge-base HEAD refs/remotes/origin/main 2>/dev/null || echo "$start"); git merge-base --is-ancestor "$start" "$from" || from=$start
+    main=$(git merge-base HEAD refs/remotes/origin/main 2>/dev/null || true); from=\${main:-$start}; git merge-base --is-ancestor "$start" "$from" || from=$start
     own=$(git rev-parse --git-path index); folder="$(git rev-parse --show-toplevel) $(git log -g --date=unix --format=%gd HEAD | tail -1)"
     git log -1 --format=%B ${ref} -- 2>/dev/null | grep -qxF "folder=$folder" || git update-ref -d ${ref}
     was=$(git rev-parse -q --verify ${ref} || echo 0000000000000000000000000000000000000000)
@@ -58,7 +58,7 @@ ${notice === 'stopped' ? '' : `    if git log -1 --format=%B ${ref} -- 2>/dev/nu
     }
     changed -- ${never}; drop login "$tmp/names"
     changed; tr '\\n' '\\0' < "$tmp/names" | xargs -0 grep -slE ${token} > "$tmp/hits" || true; drop token "$tmp/hits"
-    if [ -n "$(git ${OWN_COMMITS} "$from..HEAD" -- ${never})" ] || [ -n "$(git ${OWN_COMMITS} -G ${quote(tokenPattern())} "$from..HEAD")" ]; then parent=$from; fi
+    if [ -n "$(git ${OWN_COMMITS} "$from..HEAD" \${main:+"^$main"} -- ${never})" ] || [ -n "$(git ${OWN_COMMITS} -G ${quote(tokenPattern())} "$from..HEAD" \${main:+"^$main"})" ]; then parent=$from; fi
     make
 ${notice ? '' : `    if [ "$tree" = "$(git rev-parse "$parent^{tree}")" ] && { [ "$parent" = "$start" ] || [ "$parent" = "$from" ]; }; then git update-ref -d ${ref}; say none 0; exit 0; fi
     if [ "$tree" = "$(git rev-parse -q --verify ${ref}^{tree})" ]; then say same 0; exit 0; fi

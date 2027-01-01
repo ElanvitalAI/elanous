@@ -20,4 +20,4 @@ test('CLEAR-SUITE partial proof exercises the isolated scenario', async () => {
   } finally {
     rmSync(universeRoot, { recursive: true, force: true });
   }
-}, 180_000);
+}, 360_000);

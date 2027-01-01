@@ -1,10 +1,12 @@
 // Sim world for the release graph executor: a virtual clock walks the 0.3.36 countdown; commands are fake (rc files,
 // log lines), mail is captured, detection is injected. Expectations are independent literals (QUICKPASS-GOLDEN ids,
 // commands, counts). The golden-ledger scenario suite (48 assertions) runs through seat-state/REL/evidence/quickpass-sim.
+import { simWorldScenarios } from '../ux-sim/sim-world/supervisors/goal-land-repair-66729-proof.js';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { resolveFacts } from '../kit/resource-facts/facts.js';
 import { knobLedgerPath, readGraphKnob } from './release-graph-knob.js';
@@ -12,9 +14,10 @@ import { readVerifyDocsResult } from '../cli/release-cli.js';
 import { landNotes, notesCommitMessage, notesSource, writeNotesPage } from '../../scripts/release-loop/notes-land.js';
 import { prepareRemote, remotePrepareScript, type Exec } from '../../scripts/release-loop/prepare-remote.js';
 import { loadFeedPolicy } from '../../scripts/release-loop/desktop-feed-publish.js';
+import { graphCutScene } from '../ux-sim/sim-world/supervisors/RELEASE-CUT-USE-DEVBUMP-HEALER.js';
 import type { ConditionProbes } from '../loops/trigger-conditions.js';
 import { FETCH_MAIN, defaultDetect, defaultStart,
-  desktopReleaseWarning, compareTable, configuredMode, createRehearsal, createRun, criticalPath, cutWorktree, hasPendingRehearsalNotices, isNetworkFailure, loadRun, markDone, noGoWith, parseStepHealPolicy, readLedger, rehearsalKey, rehearsalReceiptPath, rehearsalReceiptRow, rehearsalStepErrorLine, releaseSteps, resumeFrom, runDir, saveRun, skipStep, stepHealPolicyPath, stepsFor, tickRelease,
+  desktopReleaseWarning, firstErrorLine, compareTable, configuredMode, createRehearsal, createRun, criticalPath, cutWorktree, hasPendingRehearsalNotices, isNetworkFailure, loadRun, markDone, noGoWith, parseStepHealPolicy, readLedger, rehearsalKey, rehearsalReceiptPath, rehearsalReceiptRow, rehearsalStepErrorLine, rehearsalWaiverPath, releaseSteps, resumeFrom, runDir, saveRun, skipStep, stepHealPolicyPath, stepsFor, tickRelease,
   type Detected, type ExecDeps, type Mode, type StepDef,
 } from './release-graph-exec.js';
 
@@ -89,6 +92,60 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+test('notes PR waiting does not block desktop, but notes verification waits for docs', async () => {
+  const version = '0.4.27';
+  createRun(root, { version, quick: true, clock: CLOCK, notesFile: '/h/notes.md', prepDir: join(root, 'prep') }, now, OPTS);
+  const assetsDir = join(root, 'signed-assets');
+  mkdirSync(assetsDir, { recursive: true });
+  writeFileSync(join(root, 'cut.sha'), SHA);
+  writeFileSync(join(assetsDir, 'installer.exe'), 'signed installer fixture');
+  const logs = join(runDir(root, version), 'logs');
+  mkdirSync(logs, { recursive: true });
+  pollRows = [JSON.stringify({ poll: `${version}:L-3`, voter: 'OP', answer: 'GO', sha: SHA, evidence: 'OP #1' })];
+  hang.add('notes-land');
+  for (let m = 0; m < 9 * 60 + 30; m++) {
+    await tickRelease(version, deps('live'));
+    for (const id of ['desktop-build', 'desktop-win-feed-stage']) {
+      if (started.includes(id)) writeFileSync(join(logs, `${id}.receipt.json`), JSON.stringify({ version, commit: SHA }));
+    }
+    if (started.includes('desktop-mac-feed')) writeFileSync(join(logs, 'desktop-mac-feed.receipt.json'), JSON.stringify({ version, commit: SHA, macFeedVerified: true }));
+    if (started.includes('desktop-win-sign')) writeFileSync(join(logs, 'desktop-win-sign.receipt.json'), JSON.stringify({ version, commit: SHA, windowsSigned: 'signed', signed: true, signature: 'valid', timestamped: true, assetsDir, installer: 'installer.exe', sha256: createHash('sha256').update('signed installer fixture').digest('hex') }));
+    if (started.includes('desktop-feed-publish')) writeFileSync(join(logs, 'desktop-feed-publish.receipt.json'), JSON.stringify({ version, commit: SHA, feedStatus: 'done', feedRunId: '12345678-1234-1234-1234-123456789abc' }));
+    advance(1);
+  }
+  const state = loadRun(root, version)!;
+  expect(state.steps['notes-land']?.status).toBe('running');
+  expect(started).toContain('verify');
+  expect(started).toContain('desktop-build');
+  expect(started).toContain('desktop-win-sign');
+  expect(started).toContain('desktop-win-feed-stage');
+  expect(started).toContain('desktop-feed-publish');
+  expect(started).not.toContain('docs');
+  expect(started).not.toContain('verify-notes');
+  hang.delete('notes-land');
+  const p = [...procs.entries()].find(([, proc]) => proc.step === 'notes-land');
+  expect(p).toBeDefined();
+  // Complete the previously hung process using its scheduler-owned rc path.
+  writeFileSync(join(runDir(root, version), 'logs', 'notes-land.rc'), '0\n');
+  for (let m = 0; m < 10; m++) { await tickRelease(version, deps('live')); advance(1); }
+  expect(started).toContain('docs');
+  expect(started).toContain('verify-notes');
+});
+
+test('starting early verification preserves a known desktop hard failure', async () => {
+  const version = '0.4.27';
+  const run = createRun(root, { version, quick: true, clock: CLOCK, prepDir: join(root, 'prep') }, now, OPTS);
+  for (const [id, step] of Object.entries(run.steps)) step.status = id === 'verify' ? 'pending' : 'done';
+  saveRun(root, run);
+  const logs = join(runDir(root, version), 'logs');
+  mkdirSync(logs, { recursive: true });
+  const receipt = join(logs, 'verify.receipt.json');
+  writeFileSync(receipt, JSON.stringify({ ok: false, causes: ['cli-version'] }));
+  await tickRelease(version, deps('live'));
+  expect(started).toContain('verify');
+  expect(JSON.parse(readFileSync(receipt, 'utf8'))).toEqual({ ok: false, causes: ['cli-version'] });
+});
+
 test('pregate retries one host accepted by the rejecting tool', async () => {
   const options = { ...OPTS, pregateHosts: ['fixture-a', 'fixture-b'] };
   markDone(root, V, 'cut', 'REL', 'cut receipt', now, options);
@@ -147,6 +204,20 @@ test('pregate start exception alerts immediately', async () => {
   expect(mail.some(m => m.body.includes('Pregate not run: could not start'))).toBe(true);
 });
 
+test('a rehearsal cut heals a stranded published dev bump and removes only the malformed remote ref', () => {
+  expect(graphCutScene(root, '0.4.12-dev.0', true, true)).toMatchObject({
+    mainVersion: '0.4.13-dev.0', mainUnchanged: false, cutVersion: '0.4.13', cutFromMain: true,
+    legacyPresent: false, otherPreserved: true, rehearsalPublished: true, releasePublished: false,
+  });
+});
+
+test('the 0.4.13 release cut descends from the healed main and retries failed preparation', () => {
+  expect(graphCutScene(root, '0.4.12-dev.0', true, false)).toMatchObject({
+    mainVersion: '0.4.13-dev.0', mainUnchanged: false, cutVersion: '0.4.13', cutFromMain: true,
+    dependency: '7.0.0-dev.20260707.2', prepFailureRetryable: true, releasePublished: false,
+  });
+});
+
 test('dev-bump: pr land --hold exit 1 hard-stops without finishing and wakes REL and OP', async () => {
   exits['dev-bump'] = 1;
   exitLogs['dev-bump'] = 'pr land --hold: write failed (exit 1)\n';
@@ -161,6 +232,9 @@ test('dev-bump: pr land --hold exit 1 hard-stops without finishing and wakes REL
   expect((await tickRelease(V, deps('live'))).done).toBe(false);
   expect(state.done).toBeFalsy();
   expect(readLedger(root, V).some(r => r.kind === 'finished')).toBe(false);
+  expect(readLedger(root, V).filter(r => r.kind === 'hard-stop')).toMatchObject([
+    { step: 'dev-bump', reason: 'dev-bump exited 1' },
+  ]);
   expect(mail.filter(m => m.to === 'REL' && m.kind === 'request' && m.body.includes('dev-bump exited 1'))).toHaveLength(1);
   expect(mail.some(m => m.to === 'OP' && m.body.includes('dev-bump'))).toBe(true);
   expect(started).not.toContain('publish');
@@ -189,6 +263,7 @@ test('the live graph refuses a cut with an invalid public PWA import', async () 
   put('apps/pwa/src/page.ts', `${importLine}\n${laterImports}`);
   mkdirSync(join(candidate, 'scripts'));
   symlinkSync(join(import.meta.dir, '../../scripts/ci-public-export-import-gate.ts'), join(candidate, 'scripts/ci-public-export-import-gate.ts'));
+  put('scripts/release-loop/version-node.ts', 'console.log(JSON.stringify({ outcome: "ok" }));\n');
   execFileSync(process.execPath, ['install', '--lockfile-only'], { cwd: candidate, stdio: 'pipe' });
   git('add', '-A');
   git('commit', '-qm', 'candidate');
@@ -322,6 +397,26 @@ test('retry recovers the creation record after interruption following state publ
 });
 
 describe('plan', () => {
+  test('parallel verification defers notes only on the early command', () => {
+    const files = { notesFile: '/h/notes.md', prepDir: '/h/prep' };
+    const old = releaseSteps('0.4.26', CLOCK, files, OPTS);
+    const current = releaseSteps('0.4.27', CLOCK, files, OPTS);
+    expect(old.find(s => s.id === 'verify')?.cmd).toContain('--docs-result');
+    expect(old.find(s => s.id === 'verify')?.cmd).not.toContain('--defer-notes-check');
+    expect(current.find(s => s.id === 'verify')?.cmd).toContain('--defer-notes-check');
+    expect(current.find(s => s.id === 'verify')?.cmd).not.toContain('--docs-result');
+    expect(current.find(s => s.id === 'verify-notes')?.cmd).toContain('--docs-result');
+    expect(current.find(s => s.id === 'verify-notes')?.cmd).not.toContain('--defer-notes-check');
+  });
+  test('verification retains historical layout before the parallel desktop policy', () => {
+    const files = { notesFile: '/h/notes.md', prepDir: '/h/prep' };
+    const old = releaseSteps('0.4.26', CLOCK, files, OPTS);
+    const current = releaseSteps('0.4.27', CLOCK, files, OPTS);
+    expect(old.find(s => s.id === 'verify')?.needs).toEqual(['publish', 'docs']);
+    expect(old.some(s => s.id === 'verify-notes')).toBe(false);
+    expect(current.find(s => s.id === 'verify')?.needs).toEqual(['publish']);
+    expect(current.find(s => s.id === 'verify-notes')?.needs).toEqual(['verify', 'docs']);
+  });
   test('release pregate waits for the pushed cut and runs a focused light gate with --release-ref', () => {
     const gate = releaseSteps(V, CLOCK, { notesFile: '/h/notes.md', prepDir: '/h/prep' }, OPTS).find(s => s.id === 'pregate')!;
     expect(gate.needs).toEqual(['cut-push']);
@@ -1377,6 +1472,65 @@ test('a desktop signing failure holds Windows by name; the release finishes and 
   expect(updated.steps['desktop-feed-publish']!.status).toBe('pending');
 });
 
+// A-WINDOWS-FAILURE-HOLDS-WINDOWS-ONLY: every way a Windows step can fail holds Windows by name, loudly, and never the release.
+for (const failedStep of ['desktop-win-sign', 'desktop-win-feed-stage', 'desktop-feed-publish']) {
+  test(`${failedStep} fails: Windows is held with one loud card, the release is not stopped`, async () => {
+    const version = loadFeedPolicy().windows_first_stable;
+    const run = createRun(root, { version, quick: true, clock: CLOCK }, now, OPTS);
+    for (const [id, step] of Object.entries(run.steps)) step.status = id === failedStep ? 'running' : 'done';
+    const logs = join(runDir(root, version), 'logs');
+    mkdirSync(logs, { recursive: true });
+    writeFileSync(join(logs, `${failedStep}.rc`), '1\n');
+    writeFileSync(join(logs, `${failedStep}.receipt.json`), JSON.stringify({ causeKind: 'signing', cause: 'fixture failure' }));
+    saveRun(root, run);
+    await tickRelease(version, deps('live'));
+    const updated = loadRun(root, version)!;
+    const rows = readLedger(root, version);
+    expect(updated.steps[failedStep]?.status).toBe('failed');
+    expect(updated.hardStop).toBeNull();
+    expect(rows.some(row => row.kind === 'hard-stop')).toBe(false);
+    expect(rows.some(row => row.kind === 'step-failed' && row.step === failedStep && row.hard === true)).toBe(true);
+    expect(rows.some(row => row.kind === 'step-warn' && row.step === failedStep)).toBe(false);
+    const cards = rows.filter(row => row.kind === 'card' && row.step === failedStep);
+    expect(cards.map(row => row.key)).toEqual(['windows-held']);
+    expect(String(cards[0]!.body)).toContain('Windows is NOT released by this run');
+    expect(String(cards[0]!.body)).toContain('fixture failure');
+    expect(String(cards[0]!.body)).toContain(`--resume ${failedStep}`);
+    await tickRelease(version, deps('live'));
+    expect(readLedger(root, version).filter(row => row.kind === 'card' && row.step === failedStep)).toHaveLength(1);
+  });
+}
+
+test('a Windows step that cannot be started holds Windows only, with its card', async () => {
+  const version = loadFeedPolicy().windows_first_stable;
+  const run = createRun(root, { version, quick: true, clock: CLOCK }, now, OPTS);
+  for (const [id, step] of Object.entries(run.steps)) {
+    if (id !== 'desktop-win-sign' && id !== 'desktop-win-feed-stage' && id !== 'desktop-feed-publish') step.status = 'done';
+  }
+  saveRun(root, run);
+  const live = deps('live');
+  await tickRelease(version, { ...live, start: (step, ...rest) => { if (step.id === 'desktop-win-sign') throw new Error('no such program'); return live.start(step, ...rest); } });
+  const updated = loadRun(root, version)!;
+  const rows = readLedger(root, version);
+  expect(updated.steps['desktop-win-sign']!.status).toBe('failed');
+  expect(updated.hardStop).toBeNull();
+  expect(rows.some(row => row.kind === 'hard-stop')).toBe(false);
+  const cards = rows.filter(row => row.kind === 'card' && row.step === 'desktop-win-sign');
+  expect(cards.map(row => row.key)).toEqual(['windows-held']);
+  expect(String(cards[0]!.body)).toContain('desktop-win-sign could not start');
+  expect(String(cards[0]!.body)).toContain('--resume desktop-win-sign');
+  expect(updated.steps['desktop-feed-publish']!.status).toBe('pending');
+});
+
+test('an invalid Windows feed receipt stays failed while the Mac feed and the release tail go on (the scene of #66729)', async () => {
+  const universeRoot = mkdtempSync(join(tmpdir(), 'land-66729-'));
+  try {
+    expect(await simWorldScenarios[0]!.run({ universeRoot, scenarioId: 'proof', recorder: { event() {}, step() {} } } as never)).toEqual({ ok: true });
+  } finally {
+    rmSync(universeRoot, { recursive: true, force: true });
+  }
+}, 120_000); // source: the scene replays the whole desktop scene first (about 20 s on the check servers)
+
 test('desktop-build failure surfaces sanitized cause from receipt into hard-stop blocker card without skipping win-sign', async () => {
   const version = loadFeedPolicy().windows_first_stable;
   const run = createRun(root, { version, quick: true, prepDir: join(root, 'prepared'), clock: CLOCK }, now, OPTS);
@@ -1488,5 +1642,110 @@ describe('another process moves origin/main while the release fetches it', () =>
   }
   test('a fetch that never works stops the cut after five tries, before any worktree', () => {
     expect(run('cut', 99, '/bin/sh')).toEqual(['fetch', 'fetch', 'fetch', 'fetch', 'fetch']);
+  });
+});
+
+test('install parts use the signed release package and a failed upload alerts without stopping a normal release', async () => {
+  const version = '0.4.27';
+  const run = createRun(root, { version, quick: true, profile: 'normal', clock: CLOCK, prepDir: join(root, 'prepared') }, now, OPTS);
+  const plan = stepsFor(run, OPTS);
+  const part = plan.find(s => s.id === 'install-parts')!;
+  expect(part.needs).toEqual(['publish', 'desktop-win-sign']);
+  expect(part.hard).toBe(false);
+  expect(part.cmd).toContain('/prepared/dist/elanous.tgz');
+  for (const [id, step] of Object.entries(run.steps)) if (id !== 'install-parts') { step.status = 'done'; step.by = 'graph'; step.exit = 0; }
+  saveRun(root, run);
+  exits['install-parts'] = 1;
+  exitLogs['install-parts'] = 'curl: Could not resolve host\nerror: api_key=sk-abcdefghijklmnopqrstuvwxyz0123456789';
+  await tickRelease(version, deps('live'));
+  await tickRelease(version, deps('live'));
+  // the same retry as every other step first, and nobody is told yet
+  const waiting = loadRun(root, version)!;
+  expect(waiting.steps['install-parts']?.retryAfter).toBeTruthy();
+  expect(waiting.steps['install-parts']?.status).not.toBe('done');
+  expect(desktopReleaseWarning(waiting)).toBeUndefined();
+  now = new Date(now.getTime() + 60 * 60_000);
+  await tickRelease(version, deps('live'));
+  await tickRelease(version, deps('live'));
+  const updated = loadRun(root, version)!;
+  expect(updated.steps['install-parts']?.by).toBe('graph(soft-fail)');
+  expect(updated.hardStop).toBeNull();
+  const cards = readLedger(root, version).filter(r => r.kind === 'card' && r.key === 'soft:install-parts');
+  expect(cards).toHaveLength(1);
+  expect(String(cards[0]!.body)).toContain('curl: Could not resolve host');
+  expect(String(cards[0]!.body)).toContain(version);
+  expect(String(cards[0]!.body)).toContain('doctor-remedy-publish.ts --package');
+  expect(desktopReleaseWarning(updated)).toContain(`Windows install parts of ${version} are missing`);
+  // made by hand later: the summary is quiet again, and no other step changed
+  const marked = markDone(root, version, 'install-parts', 'OP', 'published-by-hand', now, OPTS);
+  expect(desktopReleaseWarning(marked)).toBeUndefined();
+  expect(Object.values(marked.steps).every(s => s.status === 'done')).toBe(true);
+});
+
+test('from 0.4.33 the install part is made before publish, and publish does not wait for it', () => {
+  const plan = (version: string) => stepsFor({ version, quick: true, clock: CLOCK, notesFile: '/h/notes.md', prepDir: '/h/prep' }, OPTS);
+  const steps = plan('0.4.33'), find = (id: string) => steps.find(s => s.id === id)!;
+  expect(find('install-parts-build')).toMatchObject({ needs: ['desktop-win-sign'], hard: false });
+  expect(find('install-parts').needs).toEqual(['publish', 'desktop-win-sign', 'install-parts-build']);
+  expect(steps.filter(s => s.needs.includes('install-parts-build')).map(s => s.id)).toEqual(['install-parts']);
+  expect(plan('0.4.32').map(s => s.id)).not.toContain('install-parts-build');
+});
+
+test('the line for the mail is the first error of the log, without secrets', () => {
+  expect(firstErrorLine('packing\nerror: Could not resolve: "../x.json"\nerror: later')).toBe('error: Could not resolve: "../x.json"');
+  expect(firstErrorLine('error: token ghp_abcdefghijklmnopqrstuvwxyz0123456789 refused')).not.toContain('abcdefghijklmnop');
+  expect(firstErrorLine('Blocked 3 postinstalls. Run `bun pm untrusted` for details.\n670 packages installed\nerror: the service in one file: 12 problems')).toBe('error: the service in one file: 12 problems');
+  expect(firstErrorLine('all fine')).toBeUndefined();
+});
+
+describe('a cut that a failed rehearsal holds (HELD-CUT-CANNOT-BE-MARKED-DONE)', () => {
+  const receipt = (productFailures: string[]) => {
+    mkdirSync(dirname(rehearsalReceiptPath(V, root)), { recursive: true });
+    writeFileSync(rehearsalReceiptPath(V, root), JSON.stringify({ version: V, ok: !productFailures.length, productFailures, rehearsalFaults: [] }));
+  };
+  const waive = () => writeFileSync(rehearsalWaiverPath(V, root), 'signed-waiver OP accepted for this cut\n');
+  const read = (path: string) => { try { return JSON.parse(readFileSync(path, 'utf8')) as unknown; } catch { return { sha: SHA, ok: true }; } };
+  const tick = async (minutes: number) => { for (let m = 0; m < minutes; m++) { const d = deps('live'); await tickRelease(V, { ...d, probes: { ...d.probes, readJson: read } }); advance(1); } };
+  const afterCut = () => started.filter(id => ['cut-push', 'notes', 'prepare', 'desktop-win-sign'].includes(id));
+
+  test('mark, skip and --resume-mark-rest are refused with the way out, before the hold and during it; nothing after the cut starts', async () => {
+    receipt(['prepare']);
+    const wayOut = new RegExp(`failed at prepare.*signed-waiver OP.*rehearsal-waiver\\.txt.*run ${V} --resume cut`);
+    expect(() => markDone(root, V, 'cut', 'OP', 'cut by hand', now, OPTS)).toThrow(wayOut);
+    at(CLOCK.cutAt); await tick(3);
+    expect(loadRun(root, V)!.hardStop?.step).toBe('cut');
+    expect(() => markDone(root, V, 'cut', 'OP', 'cut by hand', now, OPTS)).toThrow(wayOut);
+    expect(() => markDone(root, V, 'L-1', 'OP', 'cut by hand', now, OPTS)).toThrow(wayOut);
+    expect(() => skipStep(root, V, 'cut', 'OP', 'cut by hand', now, OPTS)).toThrow(wayOut);
+    expect(() => resumeFrom(root, V, 'publish', 'OP', now, OPTS, { markRest: true })).toThrow(wayOut);
+    await tick(3);
+    expect(loadRun(root, V)!.steps.cut!.status).toBe('pending');
+    expect(afterCut()).toEqual([]);
+  });
+
+  test('the card and the call to REL offer the waiver and the resume, never the mark', async () => {
+    receipt(['prepare']);
+    at(CLOCK.cutAt); await tick(1);
+    const about = mail.filter(m => m.body.includes('real cut held'));
+    expect(about.map(m => m.to).sort()).toEqual(['OP', 'REL']);
+    for (const { body } of about) {
+      expect(body).toContain(rehearsalWaiverPath(V, root));
+      expect(body).toContain(`eln release graph run ${V} --resume cut`);
+      expect(body).not.toContain('graph mark');
+    }
+  });
+
+  test('with a signed waiver the mark is taken; a cut nobody holds is marked as before', () => {
+    receipt(['prepare']); waive();
+    expect(markDone(root, V, 'cut', 'OP', 'cut by hand', now, OPTS).steps.cut!.status).toBe('done');
+    // A second word about a cut that is already done changes nothing and is not refused.
+    rmSync(rehearsalWaiverPath(V, root));
+    expect(markDone(root, V, 'cut', 'REL', 'seen', now, OPTS).steps.cut!.status).toBe('done');
+  });
+
+  test('a repaired and remeasured failure needs the resume only', async () => {
+    receipt(['prepare']); at(CLOCK.cutAt); await tick(2);
+    receipt([]); resumeFrom(root, V, 'cut', 'OP', now, OPTS); await tick(1);
+    expect(started).toContain('cut');
   });
 });

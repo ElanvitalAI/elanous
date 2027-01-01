@@ -153,7 +153,7 @@ describe('doctor diagnostics bundle', () => {
       await program.parseAsync(['doctor', '--json'], { from: 'user' });
       expect(bundleLoads).toBe(2);
       expect(JSON.parse(output.at(-1)!)).toEqual(original);
-      expect(codes).toEqual([1, 1]); // Missing required commands retain the ordinary doctor exit code; bundle does not add one.
+      expect(codes).toEqual([]); // Git is a capability and Bun is supplied by the self-runtime; neither invocation sets a failure exit code.
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

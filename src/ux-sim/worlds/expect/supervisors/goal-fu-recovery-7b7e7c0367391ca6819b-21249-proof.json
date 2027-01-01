@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-7B7E7C0367391CA6819B-21249-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-RECOVERY-7B7E7C0367391CA6819B-21249",
+      "reason": "CAUSE-ELSEWHERE target test/preload-isolation.ts is classified as noProduct proof work, while product targets still require a product change."
+    }
+  }
+}

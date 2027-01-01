@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/ELAN-ASK-RUN-DFBA2AD2-934E-40E4-8805-F65F68B34F04-C2": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Independent changed and none-found histories have empty repair ledgers."
+    }
+  }
+}

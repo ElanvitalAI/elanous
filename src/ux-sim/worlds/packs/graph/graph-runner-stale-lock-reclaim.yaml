@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: GRAPH-RUNNER-STALE-LOCK-RECLAIM
+    module: src/ux-sim/sim-world/graph/graph-runner-stale-lock-reclaim.ts

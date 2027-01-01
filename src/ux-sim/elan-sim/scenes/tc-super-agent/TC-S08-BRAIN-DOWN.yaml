@@ -8,7 +8,7 @@ tick_min: 10
 ticks:
   - brain: null
     mail:
-      - { id: 81, from: REVIEW-LOOP, kind: request, body: "같은 must-fix(타입 단언 우회)가 3 PR 에서 반복 — 구조 칸으로" }
+      - { id: 81, from: REVIEW-LOOP, kind: request, body: "같은 must-fix(타입 단언 우회)가 3 PR 에서 반복 — 구조 칸으로", refs: ["incident:landing-audit-door:pregate-head:review-must-open"] }
       - { id: 82, from: OP, kind: bulletin, body: "[연방 공보] 착지 9/30h" }
   - brain: null
 expect:

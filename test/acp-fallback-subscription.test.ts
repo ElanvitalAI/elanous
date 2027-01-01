@@ -1,12 +1,14 @@
 // ACP-FALLBACK-SUBSCRIPTION (CEO 12-03 13:2x approved · ACP parity matrix row 14) — a subscription brain that runs out moves only
 // to another subscription brain (uses.yaml subscription_fallback.order), never to a paid metered API.
 // Fake ACP servers stand in for the CLIs; HTTP is a trap. Expectations are literals, not product constants.
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { GLM_MODEL } from '../src/kit/resource-facts/glm-model.js';
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AcpBackendSpec } from '../src/acp/backend-registry';
 import { debug } from '../src/debug/log';
+import * as brainHook from '../src/kit/brain-door/llm-hook';
 import { lintLlmPack } from '../src/kit/resource-facts/llm-pack-lint';
 import { readLlmPackRaw } from '../src/kit/resource-facts/llm-pack';
 import type { LlmRouteFact } from '../src/kit/resource-facts/types';
@@ -65,8 +67,8 @@ describe('the policy: subscription → subscription only', () => {
       'terra-default': route('codex', 'gpt-6.1-terra', 'subscription'),
       'terra-team': route('codex', 'gpt-6.1-terra', 'subscription'),
       'grok': route('grok', 'grok-4.7', 'subscription'),
-      'glm-openrouter': route('openrouter', 'z-ai/glm-5.3', 'credits'),
-      'glm-plan': route('zai', 'glm-5.3', 'subscription'),
+      'glm-openrouter': route('openrouter', `z-ai/${GLM_MODEL}`, 'credits'),
+      'glm-plan': route('zai', GLM_MODEL, 'subscription'),
     };
     expect(planSubscriptionFallback(['claude-acp', 'route:gemini-acp', 'glm-openrouter', 'terra-default', 'terra-team', 'grok', 'glm-plan', 'nope'], routes)).toEqual({
       steps: [
@@ -74,7 +76,7 @@ describe('the policy: subscription → subscription only', () => {
         { route: 'gemini-acp', provider: 'acp:agy', model: 'agy:gemini-4-hydrogen-high' },
         { route: 'terra-default', provider: 'openai-codex', model: 'gpt-6.1-terra' },
         { route: 'grok', provider: 'grok', model: 'grok-4.7' },
-        { route: 'glm-plan', provider: 'glm', model: 'glm-5.3' },
+        { route: 'glm-plan', provider: 'glm', model: GLM_MODEL },
       ],
       rejected: [
         { route: 'glm-openrouter', reason: 'not-subscription' },
@@ -83,9 +85,9 @@ describe('the policy: subscription → subscription only', () => {
     });
   });
 
-  test('the shipped policy rotates codex subscription → claude ACP → agy ACP → grok subscription → GLM plan (CEO priority)', () => {
+  test('the shipped policy rotates codex subscription → agy ACP → grok subscription → GLM plan → claude ACP (CEO 12-13: Claude last)', () => {
     expect(liveSubscriptionFallback().steps.map((s) => `${s.provider} ${s.model}`)).toEqual([
-      'openai-codex gpt-6.1-terra', 'acp:claude claude:opus', 'acp:agy agy:gemini-4-hydrogen-high', 'grok grok-4.7', 'glm glm-5.3',
+      'openai-codex gpt-6.1-terra', 'acp:agy agy:gemini-4-hydrogen-high', 'grok grok-4.7', `glm ${GLM_MODEL}`, 'acp:claude claude:opus',
     ]);
   });
 
@@ -122,11 +124,11 @@ describe('the policy: subscription → subscription only', () => {
     expect(lintLlmPack(raw!).filter((l) => l.includes('subscription_fallback'))).toEqual([]);
   });
 
-  test('the brain grades carry Gemini (agy hydrogen) after Claude ACP (CEO 12-03 13:2x table)', () => {
+  test('the brain grades carry Gemini (agy hydrogen) before grok and Claude ACP last (CEO 12-13 · apex on the terra accounts, CEO 12-19)', () => {
     const grades = ((readLlmPackRaw().raw!.uses.uses as Record<string, Record<string, unknown>>)['loop-voice']!.grades) as Record<string, unknown[]>;
     const ids = (g: string) => grades[g]!.map((s) => (typeof s === 'string' ? s : `route:${(s as { route: string }).route}`));
-    expect(ids('apex')).toEqual(['route:sol-default', 'route:terra-default', 'route:claude-acp', 'route:gemini-acp', 'route:grok']);
-    expect(ids('brain-high')).toEqual(['route:terra-default', 'route:claude-acp', 'route:gemini-acp', 'route:grok']);
+    expect(ids('apex')).toEqual(['route:terra-default', 'route:terra-team', 'route:terra-third', 'route:gemini-acp', 'route:grok', 'route:claude-acp']);
+    expect(ids('brain-high')).toEqual(['route:terra-default', 'route:gemini-acp', 'route:grok', 'route:claude-acp']);
     expect(ids('brain-base')).toEqual(['route:luna-default', 'route:luna-openrouter']);
   });
 });
@@ -139,7 +141,11 @@ describe('the router walks the subscription ladder after an ACP failure', () => 
     const empty = mkdtempSync(join(tmpdir(), 'acp-fallback-no-codex-'));
     for (const key of ['HOME', 'CODEX_HOME', 'ELANOUS_STATE_DIR', 'XDG_CONFIG_HOME']) { saved[key] = process.env[key]; process.env[key] = empty; }
   });
+  // Since 12-22 a Claude login that nobody measured does not take over a turn (NO-SILENT-PAID-FALLBACK): these scenes have a measured one.
+  let brainOut: ReturnType<typeof spyOn<typeof brainHook, 'brainOutHere'>>;
+  beforeEach(() => { brainOut = spyOn(brainHook, 'brainOutHere').mockImplementation(() => null); });
   afterEach(() => {
+    brainOut.mockRestore();
     for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
   });
 
@@ -163,6 +169,20 @@ describe('the router walks the subscription ladder after an ACP failure', () => 
     expect(answer.length).toBeGreaterThan(0);
     expect(text.length).toBeGreaterThan(0);
     expect(resolved[0]).toBe('acp:agy agy:gemini-4-hydrogen-high');
+    expect(fetches).toEqual([]);
+  }, 30_000);
+
+  test('agy not signed in and a Claude login nobody measured → the turn ends, nobody else is called', async () => {
+    brainOut.mockRestore();
+    fakeBackend('agy', { FAKE_ACP_LLM_AUTH: '1' });
+    fakeBackend('claude');
+    const resolved: string[] = [];
+    const said = await streamLLMWithTools([user('MARK:echo hello')], { onText: () => {}, dispatchTool: async () => 'unused' }, {
+      initialProvider: acpLlmProviderForModel('agy:gemini-4-hydrogen-high')!, onResolvedProvider: (p) => resolved.push(p), personReads: true,
+    });
+    expect(said).toContain('fallback candidates exhausted');
+    expect(routerEvents('fallback-candidates').at(-1)?.data).toMatchObject({ candidates: [], skipped: expect.arrayContaining([{ step: 'route:claude-acp', provider: 'acp:claude', reason: 'brain-held' }]) });
+    expect(resolved).not.toContain('acp:claude');
     expect(fetches).toEqual([]);
   }, 30_000);
 

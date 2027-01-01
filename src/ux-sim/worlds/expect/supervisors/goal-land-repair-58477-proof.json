@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58477-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The spawn ratchet runs and simulated landing refuses missing, stale, conflicting and red receipts before admitting the repaired head once with a matching green receipt. Live pregate is separate."
+    }
+  }
+}

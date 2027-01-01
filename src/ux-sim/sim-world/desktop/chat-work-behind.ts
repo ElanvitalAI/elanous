@@ -37,7 +37,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.match(render(), /Bash.*Running/);
       emit({ sessionUpdate: 'tool_call_update', toolCallId: 'helper', status: 'failed', title: 'Failed' });
       assert.deepEqual(blocks.map(b => b.kind === 'tool_use' ? [b.id, b.status] : null), [['helper', 'error'], ['command', 'running']]);
-      assert.match(render(), /Agent.*It did not work.*Failed/);
+      assert.match(render(), /Agent.*Failed.*It did not work/);
+      // A third kind of work must not replace either of the earlier tool rows.
+      emit({ sessionUpdate: 'tool_call', toolCallId: 'mission', title: 'Mission' });
+      assert.deepEqual(blocks.map(b => b.kind === 'tool_use' ? [b.id, b.status] : null), [['helper', 'error'], ['command', 'running'], ['mission', 'running']], 'expected helper, command and mission states together');
+      const threeRows = render();
+      assert.match(threeRows, /Agent.*Failed.*Bash.*Running.*Mission.*Running/, `expected Agent Failed, Bash Running, Mission Running in one list; observed ${threeRows}`);
       ctx.recorder.event('chat.tool-progress', { observed: 'running then error; sibling running' });
       return { ok: true };
     } finally { dispose(); }

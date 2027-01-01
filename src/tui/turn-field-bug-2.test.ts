@@ -314,12 +314,13 @@ describe('TURN-FIELD-BUG-2 — 3-restart isolation across all reinjection candid
     const startBlock = entry.slice(startAt, entry.indexOf('turnSessionId,', startAt) + 20);
     expect(startBlock).toContain('source: resolvedSource,');
 
-    // Non-chat busy turn-start 4 branches (compact, model/provider, harness, now)
-    const busyStarts = entry.match(/emitTurnLife\('turn-life:turn-start', \{ door: '[a-z]+', turnSessionId: id[^}]*\}\)/g) ?? [];
+    // Non-chat busy turn-starts: compact can be manual or triggered by input lag.
+    const busyStarts = entry.match(/emitTurnLife\('turn-life:turn-start', \{ door: '[a-z]+', turnSessionId: [^}]*\}\)/g) ?? [];
     expect(busyStarts).toHaveLength(4);
-    for (const line of busyStarts) {
-      expect(line).toMatch(/source: 'slash:[a-z]+'/);
-    }
+    expect(busyStarts).toContain("emitTurnLife('turn-life:turn-start', { door: 'internal', turnSessionId: compactSessionId, eventId: compactSessionId, source: trigger === undefined ? 'slash:compact' : 'input-lag:compact' })");
+    expect(busyStarts).toContain("emitTurnLife('turn-life:turn-start', { door: 'provider', turnSessionId: id, eventId: id, source: 'slash:model' })");
+    expect(busyStarts).toContain("emitTurnLife('turn-life:turn-start', { door: 'harness', turnSessionId: id, eventId: id, source: 'slash:harness' })");
+    expect(busyStarts).toContain("emitTurnLife('turn-life:turn-start', { door: 'internal', turnSessionId: id, eventId: id, source: 'slash:now' })");
 
     // Chat turn-end block
     const endAt = entry.indexOf("emitTurnLife('turn-life:turn-end', {");

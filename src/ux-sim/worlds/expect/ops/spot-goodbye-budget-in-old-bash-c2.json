@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/SPOT-GOODBYE-BUDGET-IN-OLD-BASH-C2": {
+      "expect": "green",
+      "reason": "With EPOCHREALTIME present, slow goodbye steps count down to the 30s budget and name unfinished steps on stderr while old-bash fallback stays intact.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

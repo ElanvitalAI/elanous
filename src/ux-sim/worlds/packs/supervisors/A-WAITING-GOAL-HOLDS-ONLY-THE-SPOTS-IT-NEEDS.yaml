@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: A-WAITING-GOAL-HOLDS-ONLY-THE-SPOTS-IT-NEEDS
+    module: src/ux-sim/sim-world/supervisors/A-WAITING-GOAL-HOLDS-ONLY-THE-SPOTS-IT-NEEDS.ts
+    packages: [src/res-graphs]

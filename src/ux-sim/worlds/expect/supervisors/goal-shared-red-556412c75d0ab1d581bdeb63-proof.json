@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-556412C75D0AB1D581BDEB63-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The wired landing ratchet rejects new public-tree and changed-file imports, passes after repair, and preserves unrelated changes."
+    }
+  }
+}

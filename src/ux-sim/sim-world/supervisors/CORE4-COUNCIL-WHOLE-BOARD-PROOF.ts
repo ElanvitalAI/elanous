@@ -37,6 +37,7 @@ import { fireReceiptsPath } from '../../../kit/fire/index.js';
 import type { SimWorldScenario, SimWorldScenarioContext, SimWorldScenarioOutcome } from '../types.js';
 
 const NOW = new Date('2026-12-16T17:50:00Z');
+const RX_DUE = new Date(Date.now() + 86_400_000).toISOString(); // not-policy: tomorrow, by the clock the shipped command reads
 const at = (agoMin: number) => new Date(NOW.getTime() - agoMin * 60_000).toISOString();
 const fail = (reason: string, diff: unknown): SimWorldScenarioOutcome => ({ ok: false, reason, diff: typeof diff === 'string' ? diff : JSON.stringify(diff).slice(0, 4000) });
 function mulberry(seed: number) { let a = seed >>> 0; return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
@@ -98,7 +99,7 @@ async function boardCliScene(root: string): Promise<string | null> {
   put(state, 'gate-desk/last-scale.json', { at: now, lanes: [{ lane: 'pregate', queued: 59, running: 4, room: 0, needSlots: 30, action: 'over' }] });
   const leaseRows = [1, 2].flatMap(i => [{ type: 'request', id: `q${i}`, by: 'GATE-DESK' }, { type: 'response', requestId: `q${i}`, at: now, lane: 'pregate', by: 'GUARDIAN', decision: 'refused', grantedSlots: 0, why: '빈 후보 호스트 없음 · 카탈로그 검사 통과 0' }]);
   put(state, 'gate-desk/capacity.jsonl', `${leaseRows.map(row => JSON.stringify(row)).join('\n')}\n`);
-  put(state, 'cos/council/state.json', { rx: [{ id: 'sim-rx', stage: 'pregate', owner: 'TC', holder: 'TC', due: '2027-01-01T00:00:00Z', status: 'open' }] });
+  put(state, 'cos/council/state.json', { rx: [{ id: 'sim-rx', stage: 'pregate', owner: 'TC', holder: 'TC', due: RX_DUE, status: 'open' }] });
   put(seat, 'RES/graph-state/spot-workers/fleet.json', { workers: [{ host: 'sim-spot1', state: 'ready' }] });
   put(seat, 'RES/graph-state/spot-workers/decision.json', { ts: now, choice: 'launch', why: 'synthetic', decidedBy: 'jev' });
   put(state, 'resource-ledger/events.jsonl', '');
@@ -122,7 +123,7 @@ async function boardCliScene(root: string): Promise<string | null> {
   if (b.schema !== 'board@1' || !b.id || !p || p.demand !== 59 || p.running !== 4 || p.deskRoom !== 0 || p.cap !== 20 || p.laneRoom !== 20 || p.blocked !== 'host-room' || p.owner !== 'GATE-DESK' || p.ownerAlive !== false ||
       !spot || spot.host1 !== 'active/ready' || spot.registry !== 'active/ready' || spot.spot !== 'ready' || !spot.lanes.includes('test') || spot.measured === null || spot.slotCap === null ||
       b.capacity.refusals.length !== 2 || b.capacity.refusals.some(r => r.requestBy !== 'GATE-DESK') || b.capacity.spot?.choice !== 'launch' ||
-      !rx || rx.ownerAlive !== false || rx.deputy !== (map.actors.TC?.deputy ?? map.actors.TC?.up) || rx.due !== '2027-01-01T00:00:00Z' ||
+      !rx || rx.ownerAlive !== false || rx.deputy !== (map.actors.TC?.deputy ?? map.actors.TC?.up) || rx.due !== RX_DUE ||
       b.kpi.id !== 'landing.lands_per_hour' || b.kpi.value !== 34 || !b.kpi.children.some(c => c.id === 'stage.pregate') ||
       !b.contradictions.some(c => c.kind === 'rx-owner-no-body') || b.bottleneck?.kind !== 'unmeasured' || b.bottleneck.stage !== 'pregate' || b.bottleneck.owner !== 'GUARDIAN' || !b.hosts.mismatches.length)
     return `whole board CLI fields: ${JSON.stringify({ bottleneck: b.bottleneck, p, spot, capacity: b.capacity, rx, kpi: b.kpi, contradictions: b.contradictions, mismatches: b.hosts.mismatches })}`;

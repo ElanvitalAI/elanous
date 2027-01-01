@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GUARDS-ASK-GITHUB-ONCE": {
+      "expect": "green",
+      "reason": "12-28: three guards of one landing each asked GitHub for the same head and main. The first one asks, the others read its note; another head, a moved head and a note cut short are asked anew.",
+      "greenSince": "2026-12-28 GUARDS-ASK-GITHUB-ONCE"
+    }
+  }
+}

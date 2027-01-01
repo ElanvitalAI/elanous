@@ -68,6 +68,9 @@ export function isRuntimeLlmModelCompatibleWithProvider(
   if (provider === 'auto') return true;
   // ACP-LLM-PR3-TUI-ROUTE — `agy:…`/`claude:…` is a route of its own (src/llm/acp-llm/route.ts): it wins over any provider.
   if (parseAcpModelRef(model)) return true;
+  // `hq:<backend>` is HQ's relay (route.ts), not a model of a vendor. «hq:codex» read as a codex model printed a warning at every read of the
+  // config, and those lines pushed a body's own answer out of the 2,000 characters that are kept of it (12-30).
+  if (model.startsWith('hq:')) return true;
   if (provider === 'openrouter' && isOpenRouterNativeModelId(model)) return true;
   const family = inferRuntimeLlmModelFamily(model);
   if (family === 'unknown') return true;

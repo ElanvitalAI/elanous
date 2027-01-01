@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-61553-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The W1 synthetic scene checks saved reasons and checkpoints, continuation limits, and legacy cuts."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SWEEP-WATCHERS-CHECK-LEDGER-BLOAT": {
+      "expect": "green",
+      "reason": "A bounded explanation rate and archived ledger rotation keep subsequent measured patrols clear.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-67083-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01 GOAL-LAND-REPAIR-67083-PROOF",
+      "reason": "Phone edits, offline retry and the tab bar are exercised together through the document page."
+    }
+  }
+}

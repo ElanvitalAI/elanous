@@ -26,6 +26,23 @@ terminal: [done]
   expect(result.errors.some(issue => issue.path.includes('recip') && issue.message.includes('recipe'))).toBe(true);
 });
 
+test('unknown words are refused in compatibility mode while execute fields still lower', () => {
+  const source = `apiVersion: elanous.dev/graph/v2
+graph: { id: repair-proof, version: 1.0.0, layer: flow, purpose: test }
+entry: start
+nodes: [{ id: start, type: execute, action: land, auto: true }]
+edges: [{ from: start, on: outcome, map: { done: done, rework: done, needs-human: done, failed: done } }]
+terminal: [done]
+`;
+  const options = { warnUnknownWords: true, trustedRecipes: true };
+  const valid = lowerGraphV2(source, options);
+  expect(valid.errors).toEqual([]);
+  expect(valid.template?.nodes[0]?.input).toMatchObject({ action: 'land', auto: true });
+  const invalid = lowerGraphV2(source.replace('auto: true', 'auto: true, mystery: preserved'), options);
+  expect(invalid.errors.some(issue => issue.path.endsWith('/mystery') && issue.message.includes('unknown word'))).toBe(true);
+  expect(invalid.warnings.some(issue => issue.path.endsWith('/mystery'))).toBe(false);
+});
+
 test('unsupported executable node words are not silently stored as notes', () => {
   for (const word of ['action', 'auto']) {
     const source = `apiVersion: elanous.dev/graph/v2\ngraph: { id: lost-word, version: 1.0.0, layer: flow, purpose: test }\nentry: start\nnodes: [{ id: start, type: gate, ${word}: execute }]\nedges: [{ from: start, to: done }]\nterminal: [done]\n`;
@@ -39,12 +56,12 @@ test('execute action and auto reach the lowered input without overriding with', 
   expect(result.errors).toEqual([]);
   expect(result.template?.nodes[0]?.input).toMatchObject({ action: 'land', auto: true });
   expect(lowerGraphV2(source.replace('auto: true', 'auto: true, with: { action: order }'), { trustedRecipes: true }).errors.some(issue => issue.path.endsWith('/action'))).toBe(true);
-  // Anyone else writes them in `with`; a graph that was saved with them runs as before: they do nothing, and it says so.
   for (const options of [{}, { warnUnknownWords: true }]) {
     const saved = lowerGraphV2(source, options);
     expect(saved.errors).toEqual([]);
-    expect(saved.warnings.filter(issue => /\/(action|auto)$/.test(issue.path) && issue.message.includes('write it in with.')).length).toBe(2);
+    expect(saved.warnings.filter(issue => /\/(action|auto)$/.test(issue.path) && issue.message.includes('word ignored')).map(issue => issue.path.split('/').pop())).toEqual(['action', 'auto']);
     expect(saved.template?.nodes[0]?.input).not.toHaveProperty('action');
+    expect(saved.template?.nodes[0]?.input).not.toHaveProperty('auto');
   }
 });
 
@@ -59,7 +76,7 @@ test('unsupported input is not silently accepted as a working node input', () =>
  terminal: [done]
 `.replace(/^ /gm, '');
   expect(lowerGraphV2(source).errors.some(issue => issue.path.endsWith('/input') && issue.message.includes('not carried yet'))).toBe(true);
-  expect(lowerGraphV2(source, { warnUnknownWords: true }).warnings.some(issue => issue.path.endsWith('/input') && issue.message.includes('word ignored'))).toBe(true);
+  expect(lowerGraphV2(source, { warnUnknownWords: true }).warnings.some(issue => issue.path.endsWith('/input') && issue.message.includes('not carried yet'))).toBe(true);
   expect(lowerGraphV2(source, { sourceNamespace: 'foreign' }).errors).toEqual([]);
 });
 
@@ -81,6 +98,26 @@ test('recipe trust and old saved word compatibility are independent', () => {
   expect(trusted.template?.nodes.find(node => node.nodeId === 'start')?.recipe).toBe('handler:test');
   expect(lowerGraphV2(source.replace('handler:test', 'approval:test').replace(', mystery: true', ''), { trustedRecipes: true }).errors).toEqual([]);
   expect(lowerGraphV2(source.replace('handler:test', 'approval:test')).errors.some(issue => issue.message.includes('only allowed'))).toBe(true);
+});
+
+test('handler names lower without losing values and keep the shipped trust boundary', () => {
+  const source = `apiVersion: elanous.dev/graph/v2
+ graph: { id: handler-values, version: 1.0.0, layer: flow, purpose: test }
+ entry: start
+ nodes:
+   - { id: start, type: agent, handler: kit-trigger-lock-simulation, with: { count: 0, enabled: false, nested: { key: value } } }
+ edges:
+   - { from: start, to: done }
+ terminal: [done]
+`.replace(/^ /gm, '');
+  const lowered = lowerGraphV2(source, { trustedRecipes: true });
+  expect(lowered.errors).toEqual([]);
+  expect(lowered.template?.nodes[0]?.recipe).toBe('handler:kit-trigger-lock-simulation');
+  expect(lowered.template?.nodes[0]?.input).toEqual({ count: 0, enabled: false, nested: { key: 'value' } });
+  expect(lowerGraphV2(source).errors.some(issue => issue.message.includes('only allowed'))).toBe(true);
+  for (const bad of [source.replace('kit-trigger-lock-simulation', '../bad'), source.replace('handler: kit-trigger-lock-simulation', 'handler: kit-trigger-lock-simulation, recipe: handler:other'), source.replace('type: agent', 'type: capability')]) {
+    expect(lowerGraphV2(bad, { trustedRecipes: true }).errors.length).toBeGreaterThan(0);
+  }
 });
 
 const dirs: string[] = [];
@@ -395,10 +432,75 @@ terminal: [done, failed]
 });
 
 test('untrusted references in extension and input values are refused', () => {
-  for (const field of ["ext: { plugin.note: 'handler:test' }", "with: { note: 'cmd:test' }"]) {
+  for (const field of [
+    "ext: { plugin.note: 'handler:test' }",
+    "ext: { plugin.note: 'handler: test' }",
+    "ext: { plugin.note: '  HANDLER:\t shell' }",
+    "with: { note: 'cmd:test' }",
+    "with: { handler: shell }",
+    "with: { Handler: shell }",
+    "with: { cmd: shell }",
+    "with: { CMD: shell }",
+    "with: { cmd: [shell, argument] }",
+  ]) {
     const source = `apiVersion: elanous.dev/graph/v2\ngraph: { id: hidden, version: 1.0.0, layer: flow, purpose: test }\nentry: start\nnodes: [{ id: start, type: gate, ${field} }]\nedges: [{ from: start, on: outcome, map: { done: done } }]\nterminal: [done]\n`;
     expect(lowerGraphV2(source, { warnUnknownWords: true }).errors.some(issue => issue.message.includes('only allowed'))).toBe(true);
   }
   const trusted = lowerGraphV2(`apiVersion: elanous.dev/graph/v2\ngraph: { id: trusted, version: 1.0.0, layer: flow, purpose: test }\nentry: start\nnodes: [{ id: start, type: gate, recipe: 'handler:test' }]\nedges: [{ from: start, on: outcome, map: { done: done } }]\nterminal: [done]\n`, { trustedRecipes: true });
   expect(trusted.errors).toEqual([]);
+  const trustedExt = lowerGraphV2(`apiVersion: elanous.dev/graph/v2\ngraph: { id: trusted-ext, version: 1.0.0, layer: flow, purpose: test }\nentry: start\nnodes: [{ id: start, type: gate, ext: { plugin.note: '  HANDLER:\t shell' } }]\nedges: [{ from: start, on: outcome, map: { done: done } }]\nterminal: [done]\n`, { trustedRecipes: true });
+  expect(trustedExt.errors.some(issue => issue.message.includes('실행 코드'))).toBe(true);
+});
+
+test('source namespaces preserve unknown fields without rejecting or dropping them', () => {
+  const source = `apiVersion: elanous.dev/graph/v2
+ graph: { id: namespaced-unknown, version: 1.0.0, layer: flow, purpose: test, futureGraph: { kept: true } }
+ entry: start
+ nodes: [{ id: start, type: gate, futureNode: [a, b] }]
+ edges: [{ from: start, to: done }]
+ terminal: [done]
+ futureRoot: { raw: 9 }
+`.replace(/^ /gm, '');
+  const imported = lowerGraphV2(source, { sourceNamespace: 'n8n' });
+  expect(imported.errors).toEqual([]);
+  expect(imported.bundleExt?.['n8n.unmapped']).toEqual({ futureRoot: { raw: 9 } });
+  expect(imported.template?.ext?.['n8n.unmapped']).toEqual({ futureGraph: { kept: true } });
+  expect(imported.template?.nodes[0]?.ext?.['n8n.unmapped']).toEqual({ futureNode: ['a', 'b'] });
+  expect(lowerGraphV2(source).errors.some(issue => issue.path.endsWith('/futureNode'))).toBe(true);
+});
+
+test('namespaced extensions remain preserved', () => {
+  const source = `apiVersion: elanous.dev/graph/v2
+graph: { id: ext-test, version: 1.0.0, layer: flow, purpose: test }
+entry: start
+nodes: [{ id: start, type: gate, ext: { owner.notes: { text: preserve-me } } }]
+edges: [{ from: start, to: done }]
+terminal: [done]
+`;
+  const result = lowerGraphV2(source);
+  expect(result.errors).toEqual([]);
+  expect(JSON.stringify(result)).toContain('preserve-me');
+});
+
+test('nested format words are refused with their exact location and name', () => {
+  const base = `apiVersion: elanous.dev/graph/v2
+graph: { id: nested, version: 1.0.0, layer: flow, purpose: test }
+entry: start
+nodes: [{ id: start, type: gate }]
+edges: [{ from: start, to: done }]
+terminal: [done]
+`;
+  for (const [addition, path] of [
+    ['budget: { inner_steps: 1, mystery: true }', '/nodes/0/budget/mystery'],
+    ['map: { over: "$input", as: item, mystery: true }', '/nodes/0/map/mystery'],
+    ['map: { over: "$input", as: item, where: { left: "$item", op: "==", right: 1, mystery: true } }', '/nodes/0/map/where/mystery'],
+    ['input: { memoryScope: instance, mystery: true }', '/nodes/0/input/mystery'],
+    ['contract: { inputs: [], outputs: [], tools: none, mystery: true }', '/nodes/0/contract/mystery'],
+    ['hitl: { options: [{ key: y, exit: yes, mystery: true }] }', '/nodes/0/hitl/options/0/mystery'],
+  ] as const) {
+    const result = lowerGraphV2(base.replace('type: gate', `type: gate, ${addition}`), { trustedRecipes: true });
+    expect(result.errors.some(issue => issue.path.endsWith(path) && issue.message.includes("'mystery'")), path).toBe(true);
+  }
+  const budget = lowerGraphV2(base + 'loop: { budget: { wall: 1h, mystery: true } }\n');
+  expect(budget.errors.some(issue => issue.path.endsWith('/loop/budget/mystery') && issue.message.includes("'mystery'"))).toBe(true);
 });

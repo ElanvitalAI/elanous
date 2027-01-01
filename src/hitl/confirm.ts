@@ -24,6 +24,13 @@ export interface ConfirmRequest {
   detail?: string;
   yesLabel?: string;     // default 'Yes'
   noLabel?: string;      // default 'No'
+  agentKind?: string;
+  asksOwner?: boolean;
+  callsOwnPhones?: boolean;
+  phoneWaitMs?: number;
+  reversible?: boolean;
+  /** Set when the program asked for one channel by name. */
+  delivery?: import('./types.js').HitlDelivery;
   /** Optional correlation id the channel can include in callbacks. */
   requestId?: string;
 }
@@ -43,6 +50,10 @@ export interface CancelResolution {
 
 export interface ConfirmChannel {
   readonly name: HitlChannelName;
+  /** True only when this request can call an owner's phone now. */
+  canRingPhone?(req: ConfirmRequest): boolean;
+  /** How long a person needs who is reached here, unless the caller specifies a timeout. */
+  waitsMs?(req: ConfirmRequest): number | undefined;
   /** Ask the user. Throws / returns null when the channel can't
    *  deliver (unconfigured). */
   request(req: ConfirmRequest): Promise<HitlAnswer | null>;
@@ -53,7 +64,7 @@ export interface ConfirmChannel {
    *  / all-failed), `resolution` carries the winner + answer so the
    *  channel can render a status-aware follow-up. The winning channel
    *  itself is NOT called — it already resolved its own request. */
-  cancel(resolution?: CancelResolution): Promise<void> | void;
+  cancel(resolution?: CancelResolution, requestId?: string): Promise<void> | void;
   /** APPROVAL-ONE-CARD-MANY-SURFACES — human authentication token this
    * channel can attest for its answer (Telegram owner allowlist, PWA
    * owner credential, terminal human-typed path already machine-gated).
@@ -69,7 +80,11 @@ export interface ConfirmOpts {
   yesLabel?: string;
   noLabel?: string;
   channels?: ConfirmChannel[];     // defaults to getDefaultChannels()
-  timeoutMs?: number;              // default 120_000
+  timeoutMs?: number;              // default 120_000, longer when a channel needs it
+  /** Phone wait, in milliseconds. Defaults to 30 minutes, capped at 8 hours. */
+  phoneWaitMs?: number;
+  /** Financial approval: no answer can be accepted after local midnight. */
+  moneyQuestion?: boolean;
   /** Fallback when every channel times out / fails. Default false. */
   onTimeout?: () => HitlAnswer;
   /** L1 self-dev 루프 — fail-OPEN policy (opt-in · default OFF).
@@ -90,6 +105,12 @@ export interface ConfirmOpts {
    *  (`debug.log('hitl.fail-open', …)`) per §제1원칙. */
   failOpen?: boolean;
   requestId?: string;
+  /** Who asked is gone: the question leaves every channel at once, and the answer is no, whatever `failOpen` and `onTimeout` say. */
+  signal?: AbortSignal;
+  asksOwner?: boolean;
+  callsOwnPhones?: boolean;
+  /** What is asked for can be taken back. Not said = it cannot, and a yes on a phone needs its owner's finger. */
+  reversible?: boolean;
   /** AXON P4 — scope filter. When set, only channels whose name
    *  matches the delivery target join the race. Missing ⇒ all
    *  configured channels race as before (backward-compatible). The
@@ -125,6 +146,8 @@ export interface ConfirmResult {
 }
 
 export const DEFAULT_TIMEOUT_MS = 120_000;
+const DEFAULT_PHONE_WAIT_MS = 30 * 60_000; // not-policy: phone wait specified by the caller contract
+const MAX_PHONE_WAIT_MS = 8 * 60 * 60_000; // not-policy: phone wait cap specified by the caller contract
 /** Shorter timeout used when `failOpen` is set and no explicit
  *  `timeoutMs` is given — an unattended coding-tool approval should
  *  proceed quickly rather than stall the full 2 minutes. */
@@ -188,11 +211,33 @@ export async function requestConfirmation(opts: ConfirmOpts): Promise<ConfirmRes
     yesLabel: opts.yesLabel ?? 'Yes',
     noLabel: opts.noLabel ?? 'No',
     requestId,
+    agentKind: opts.agentKind,
+    asksOwner: opts.asksOwner,
+    callsOwnPhones: opts.callsOwnPhones,
+    phoneWaitMs: opts.phoneWaitMs,
+    ...(opts.reversible === undefined ? {} : { reversible: opts.reversible }),
+    ...(opts.delivery ? { delivery: opts.delivery } : {}),
   };
 
-  const timeoutMs = opts.timeoutMs
-    ?? (opts.failOpen ? FAIL_OPEN_TIMEOUT_MS : DEFAULT_TIMEOUT_MS);
   const startedAt = Date.now();
+  // A registered phone channel may be unavailable or ineligible for this request.
+  // Merely being registered must not lengthen the wait for other surfaces.
+  const phoneRings = channels.some((ch) => {
+    try { return ch.canRingPhone?.(req) === true; } catch { return false; }
+  });
+  const requestedPhoneWait = opts.phoneWaitMs;
+  const phoneWait = typeof requestedPhoneWait === 'number' && Number.isFinite(requestedPhoneWait)
+    ? Math.min(MAX_PHONE_WAIT_MS, Math.max(0, requestedPhoneWait))
+    : DEFAULT_PHONE_WAIT_MS;
+  let timeoutMs = phoneRings && opts.phoneWaitMs !== undefined ? phoneWait : opts.timeoutMs
+    ?? (opts.failOpen ? FAIL_OPEN_TIMEOUT_MS : Math.max(phoneRings ? phoneWait : DEFAULT_TIMEOUT_MS, ...channels.map((one) => one.waitsMs?.(req) ?? 0)));
+  if (opts.moneyQuestion) {
+    const midnight = new Date(startedAt);
+    midnight.setHours(24, 0, 0, 0);
+    timeoutMs = Math.min(timeoutMs, midnight.getTime() - startedAt);
+  }
+
+  if (opts.signal?.aborted) return { answer: false, channel: 'timeout', elapsedMs: 0 }; // nobody is asked for a caller that is gone
 
   if (channels.length === 0) {
     const answer = fallbackAnswer(opts);
@@ -205,8 +250,7 @@ export async function requestConfirmation(opts: ConfirmOpts): Promise<ConfirmRes
     emitAudit({
       ts: Date.now(),
       requestId: requestId,
-      prompt: req.prompt,
-      detail: req.detail,
+      prompt: '[redacted]',
       channel: result.channel,
       answer: result.answer,
       elapsedMs: result.elapsedMs,
@@ -231,13 +275,19 @@ export async function requestConfirmation(opts: ConfirmOpts): Promise<ConfirmRes
     (async () => {
       try {
         const got = await ch.request(req);
+        // A blocked event loop can run an answer callback after its deadline but
+        // before the timer callback. Do not let that answer revive expired work.
+        if ((phoneRings || opts.moneyQuestion) && Date.now() - startedAt >= timeoutMs) {
+          return { channel: 'timeout' as const, answer: fallbackAnswer(opts) };
+        }
         if (got === null) return null;                  // channel opted out
+        const token = ch.authToken?.(req) ?? '';        // taken also when nobody checks it, so that no key stays behind in the channel
         if (door) {
           const outcome = door.answerRequest({
             approvalId: requestId,
             answer: got,
             surface: ch.name,
-            token: ch.authToken?.(req) ?? '',
+            token,
           });
           if (!outcome.accepted) {
             debug.log('hitl.door', 'refused', {
@@ -271,10 +321,13 @@ export async function requestConfirmation(opts: ConfirmOpts): Promise<ConfirmRes
   // Promise.race ignores null returns — so we hand-roll "first
   // non-null wins, else all-failed, else timeout".
   let firstAnswer: { channel: HitlChannelName | 'timeout'; answer: HitlAnswer } | null;
+  let left = (): void => {}, gone = false as boolean;
   try {
     firstAnswer = await new Promise<{ channel: HitlChannelName | 'timeout'; answer: HitlAnswer } | null>((resolve) => {
       let remaining = tasks.length;
       let settled = false;
+      left = () => { if (!settled) { settled = true; gone = true; resolve({ channel: 'timeout', answer: false }); } };
+      opts.signal?.addEventListener('abort', left, { once: true });
       for (const t of tasks) {
         t.then((r) => {
           if (settled) return;
@@ -298,6 +351,7 @@ export async function requestConfirmation(opts: ConfirmOpts): Promise<ConfirmRes
     //   leak 봉합: 답 도착 후 setTimeout(ref)이 이벤트루프를 붙잡지 않게 반드시 clear. reject 경로에서도
     //   도달하도록 finally(종료 강제 자체는 호출측 force-exit 담당·이건 타이머 정리만).
     if (timeoutHandle) clearTimeout(timeoutHandle);
+    opts.signal?.removeEventListener('abort', left);
   }
 
   // Cancel remaining channels so stale prompts don't linger.
@@ -318,12 +372,11 @@ export async function requestConfirmation(opts: ConfirmOpts): Promise<ConfirmRes
     firstAnswer && winnerName
       ? { winnerChannel: winnerName, answer: firstAnswer.answer }
       : undefined;
-  for (const ch of channels) {
-    if (resolution && ch.name === resolution.winnerChannel) continue;
-    try { await ch.cancel(resolution); } catch { /* ignore */ }
-  }
+  // All at the same time: a slow messenger does not keep the card on another surface open.
+  await Promise.all(channels.filter((ch) => !resolution || ch.name !== resolution.winnerChannel)
+    .map(async (ch) => { try { await ch.cancel(resolution, requestId); } catch { /* ignore */ } }));
 
-  if (!firstAnswer || firstAnswer.channel === 'timeout') {
+  if (!gone && (!firstAnswer || firstAnswer.channel === 'timeout')) {
     observeFailOpen(
       opts,
       firstAnswer ? 'timeout' : 'all-failed',
@@ -346,8 +399,7 @@ export async function requestConfirmation(opts: ConfirmOpts): Promise<ConfirmRes
   emitAudit({
     ts: Date.now(),
     requestId: requestId,
-    prompt: req.prompt,
-    detail: req.detail,
+    prompt: '[redacted]',
     channel: result.channel,
     answer: result.answer,
     elapsedMs: result.elapsedMs,
@@ -473,8 +525,9 @@ export function createPushcutConfirmChannel(deps: PushcutConfirmDeps): ConfirmCh
       if (deps.awaitCallback) return deps.awaitCallback(requestId);
       return null;
     },
-    async cancel(resolution?: CancelResolution) {
+    async cancel(resolution?: CancelResolution, requestId?: string) {
       const reqId = lastRequestId;
+      if (requestId !== undefined && reqId !== requestId) return; // another question stands there now
       lastRequestId = null;
       if (!reqId || !deps.client.configured) return;
 
@@ -528,17 +581,30 @@ export interface TelegramConfirmDeps {
   }>;
 }
 
-export function createTelegramConfirmChannel(deps: TelegramConfirmDeps): ConfirmChannel {
-  let handle: { answer: Promise<HitlAnswer | null>; cancel(): Promise<void> | void } | null = null;
+/** One message for each question, by its name: a question that is over takes its own message with it and no other, also while that message is still being sent. */
+function messengerChannel(name: 'telegram' | 'discord', post: TelegramConfirmDeps['post']): ConfirmChannel {
+  const open = new Map<string, { over: boolean; handle?: Awaited<ReturnType<TelegramConfirmDeps['post']>> }>();
   return {
-    name: 'telegram',
+    name,
     async request(req) {
-      try { handle = await deps.post(req); }
-      catch { return null; }
-      return handle.answer;
+      const key = req.requestId ?? '', mine: { over: boolean; handle?: Awaited<ReturnType<TelegramConfirmDeps['post']>> } = { over: false };
+      open.set(key, mine);
+      try { mine.handle = await post(req); }
+      catch { if (open.get(key) === mine) open.delete(key); return null; }
+      if (mine.over) { try { await mine.handle.cancel(); } catch { /* */ } return null; }
+      const answer = await mine.handle.answer;
+      if (answer !== null && open.get(key) === mine) open.delete(key);
+      return answer;
     },
-    async cancel(_resolution?: CancelResolution) { if (handle) { try { await handle.cancel(); } catch { /* */ } handle = null; } },
+    async cancel(_resolution?: CancelResolution, requestId?: string) {
+      const over = requestId === undefined ? [...open] : [...open].filter(([key]) => key === requestId);
+      for (const [key, one] of over) { open.delete(key); one.over = true; try { await one.handle?.cancel(); } catch { /* */ } }
+    },
   };
+}
+
+export function createTelegramConfirmChannel(deps: TelegramConfirmDeps): ConfirmChannel {
+  return messengerChannel('telegram', (req) => deps.post(req));
 }
 
 // ─── Discord channel — identical pattern to Telegram, caller posts
@@ -552,14 +618,5 @@ export interface DiscordConfirmDeps {
 }
 
 export function createDiscordConfirmChannel(deps: DiscordConfirmDeps): ConfirmChannel {
-  let handle: { answer: Promise<HitlAnswer | null>; cancel(): Promise<void> | void } | null = null;
-  return {
-    name: 'discord',
-    async request(req) {
-      try { handle = await deps.post(req); }
-      catch { return null; }
-      return handle.answer;
-    },
-    async cancel(_resolution?: CancelResolution) { if (handle) { try { await handle.cancel(); } catch { /* */ } handle = null; } },
-  };
+  return messengerChannel('discord', (req) => deps.post(req));
 }

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-ABB7416614DF17190682DFEB-PROOF": {
+      "expect": "green",
+      "greenSince": "SHARED-RED-ABB7416614DF17190682DFEB",
+      "reason": "Eight launches, refusal without cache poisoning, and terminal reentry"
+    },
+    "supervisors/GOAL-LAND-REPAIR-63701-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-63701",
+      "reason": "The real fan-out path runs with its scoped fixture under the simulation fence"
+    }
+  }
+}

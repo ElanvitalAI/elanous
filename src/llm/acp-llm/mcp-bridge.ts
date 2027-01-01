@@ -31,13 +31,15 @@ export const ACP_LLM_MCP_SERVER_NAME = 'elanous';
 /** Env var that carries the route token to the stdio relay (never on argv). */
 export const ACP_LLM_RELAY_TOKEN_ENV = 'ELANOUS_ACP_LLM_MCP_TOKEN';
 
+/** Path a stdio helper waits on: answered (204) once its route is closed. */
+export const ACP_LLM_CLOSED_PATH = '/mcp/closed';
+
 /** TOOL-UPDATE-PLAN-NOT-CALLABLE: expose `UpdatePlan` whenever `update_plan` is provided and no explicit `UpdatePlan` is registered. */
 export function withAcpMcpToolAliases(tools: readonly LLMToolSpec[]): readonly LLMToolSpec[] {
   const updatePlan = tools.find((t) => t.name === 'update_plan');
   if (!updatePlan || tools.some((t) => t.name === 'UpdatePlan')) return tools;
   return [...tools, { ...updatePlan, name: 'UpdatePlan' }];
 }
-
 export type McpTransport = 'http' | 'stdio';
 
 /** One tool call the agent made through the bridge. Answer it exactly once. */
@@ -83,6 +85,8 @@ interface RouteState extends BridgeRoute {
   listedAt: number | null;
   seen: string[];
   listeners: Array<() => void>;
+  /** Stdio helpers waiting for this route to close. */
+  helpers: Set<ServerResponse>;
 }
 
 function toolResultBody(id: unknown, text: string, isError: boolean): unknown {
@@ -153,6 +157,7 @@ export class AcpLlmMcpBridge {
       listedAt: null,
       seen: [],
       listeners: [],
+      helpers: new Set(),
       waitListed(ms) {
         if (route.listedAt !== null) return Promise.resolve(true);
         return new Promise<boolean>((resolve) => {
@@ -179,6 +184,8 @@ export class AcpLlmMcpBridge {
         route.onCall = null;
         for (const call of [...route.openCalls.values()]) call.answer({ text: reason, isError: true });
         bridge.routes.delete(token);
+        for (const res of route.helpers) if (!res.writableEnded && !res.destroyed) res.writeHead(204, { Connection: 'close' }).end();
+        route.helpers.clear();
       },
     };
     this.routes.set(token, route);
@@ -189,6 +196,13 @@ export class AcpLlmMcpBridge {
     const auth = String(req.headers.authorization ?? '');
     const route = auth.startsWith('Bearer ') ? this.routes.get(auth.slice(7).trim()) : undefined;
     if (!route) { res.writeHead(401).end(); return; }
+    // ACP-HELPER-ENDS-WITH-SESSION: agy answers `session/close` and keeps the session's MCP child running until agy itself ends
+    // (12-23: 134 children, 2.6 GB under one HQ relay). So the child waits here and ends by itself when its conversation is over.
+    if (req.url === ACP_LLM_CLOSED_PATH) {
+      route.helpers.add(res);
+      res.once('close', () => route.helpers.delete(res));
+      return;
+    }
     if (req.method === 'DELETE') { res.writeHead(200).end(); return; }
     // No server-initiated stream: the agent's client then talks request/response only.
     if (req.method !== 'POST') { res.writeHead(405, { Allow: 'POST' }).end(); return; }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-WAIT-FOR-A-REVIEWER-IS-NO-FAULT": {
+      "expect": "green",
+      "greenSince": "A-WAIT-FOR-A-REVIEWER-IS-NO-FAULT",
+      "reason": "Reviews that only waited for a free reviewer are one record and no cell; a server that cannot be reached still makes one."
+    }
+  }
+}

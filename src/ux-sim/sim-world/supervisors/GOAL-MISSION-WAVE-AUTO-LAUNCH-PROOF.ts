@@ -13,7 +13,7 @@ export async function launchWave(root: string, initial: Status = 'running', reco
   const dir = join(root, 'loop-agents/fleet-conductor');
   mkdirSync(dir, { recursive: true });
   const loaded = loadFleetConductorPolicy();
-  const policy = { ...loaded, yield: { ...loaded.yield, explorationShare: 0 } };
+  const policy = { ...loaded, yield: { ...loaded.yield, capsuleShare: 0 } }; // 출처: 내부 문서 `SIMKIT` §4 — fixture turns the capsule share off for deterministic placement (was explorationShare)
   const now = new Date();
   const goals: Record<string, GoalRow> = {};
   // Deliberately shuffled insertion order: launch order must come from the persisted roster ranks.

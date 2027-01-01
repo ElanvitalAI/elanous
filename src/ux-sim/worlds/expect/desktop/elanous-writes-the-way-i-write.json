@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ELANOUS-WRITES-THE-WAY-I-WRITE": {
+      "expect": "green",
+      "reason": "ELANOUS-WRITES-THE-WAY-I-WRITE: verifies E1 insufficient message, U1/C1 learning & prompt inclusion for two people, and C2 exclusion after disable/delete.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

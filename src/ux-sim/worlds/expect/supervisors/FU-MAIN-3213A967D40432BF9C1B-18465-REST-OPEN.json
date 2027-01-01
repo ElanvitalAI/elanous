@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-3213A967D40432BF9C1B-18465-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-3213A967D40432BF9C1B-18465-REST-OPEN",
+      "reason": "The SSE contract suite and the named disconnect case both execute successfully; passive disconnect preserves the turn and explicit cancellation aborts it.",
+      "productFiles": [
+        "src/nexus/api/chat-turn-lifecycle.ts",
+        "src/nexus/api/http-server.ts",
+        "src/nexus/api/meta-api.ts"
+      ]
+    }
+  }
+}

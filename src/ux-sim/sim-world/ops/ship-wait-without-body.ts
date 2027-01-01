@@ -140,7 +140,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           held.push(await prepareHqRelayMission(s.record, { env: s.env, relayPolicy, slotsDir: s.slotsDir, relay }));
         }
       } finally {
-        for (const h of held) h.release();
+        for (const h of held) await h.release();
       }
       const settled = await settleDeadMission(s.store, waiting);
       if (settled.status !== 'running') return fail('settled-as-dead', `status=${settled.status}`);

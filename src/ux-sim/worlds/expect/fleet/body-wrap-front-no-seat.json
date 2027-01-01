@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BODY-WRAP-FRONT-NO-SEAT": {
+      "expect": "green",
+      "greenSince": "BODY-WRAP-FRONT",
+      "reason": "Two consecutive seat-unavailability outcomes escalate to up/person with the blocking limit's name."
+    }
+  }
+}

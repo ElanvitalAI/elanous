@@ -11,6 +11,25 @@ import { loadCellDoorPolicy, planCellNew, planSplitProofs, scaffoldSplitProofs, 
 import { writeSimKitScene } from '../../simkit/scaffold.js';
 import { loadSimKitPolicy } from '../../simkit/policy.js';
 import { simCli } from '../../in-process-cli.js';
+import { splitFixture } from '../ops/fleet-decompose-launch-via-conductor.js';
+import { readLedger } from '../../../kit/fleet-conductor/graph-nodes.js';
+
+test('the opt-in split fixture stops waiting when a child enters autopsy', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'split-autopsy-'));
+  try {
+    const sub = { id: 'SPLIT-AUTOPSY', title: 'Child', doneWhen: 'Child works', files: ['src/child.ts'], dependsOn: [], sim: 'eln sim new supervisors/SPLIT-AUTOPSY' };
+    const parent = { id: 'SPLIT-PARENT', goal: 'Parent works' };
+    const plan = { subcells: [sub] };
+    const { worker, d, trace } = await splitFixture(root, async () => JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [{ id: sub.id, state: 'failed', summary: 'unrecognized failure' }] }), true);
+    expect((await worker.register(sub, parent, plan)).ok).toBe(true);
+    const result = await worker.runSubCell(sub, 1, parent, plan);
+    expect(result.ok).toBe(false);
+    expect(result.pr).toBeNull();
+    expect(result.summary).toContain('Conductor wait stopped');
+    expect(readLedger(d).goals[sub.id]?.status).toBe('autopsy');
+    expect(trace.filter(row => row.startsWith('sim-host:SPLIT-AUTOPSY:'))).toHaveLength(1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60000);
 
 test('the isolated tree CLI runs the split proof scene', async () => {
   const root = mkdtempSync(join(tmpdir(), 'split-cli-'));
@@ -71,7 +90,7 @@ test('the real child driver writes planned shards before starting the child', as
   try {
     const driver = createChildHarnessFleetDriver({
       git: (_cwd, args) => {
-        if (args[0] === 'rev-parse') return 'base0\n';
+        if (args[0] === 'rev-parse') return args[1] === '--git-common-dir' ? `${repo}/.git\n` : 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n';
         if (args[0] === 'worktree' && args[1] === 'add') mkdirSync(args.at(-2)!, { recursive: true });
         return '';
       },
@@ -100,7 +119,7 @@ test('the child driver refuses a bare proof before starting the child', async ()
   try {
     const driver = createChildHarnessFleetDriver({
       git: (_cwd, args) => {
-        if (args[0] === 'rev-parse') return 'base0\n';
+        if (args[0] === 'rev-parse') return args[1] === '--git-common-dir' ? `${repo}/.git\n` : 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n';
         if (args[0] === 'worktree' && args[1] === 'add') mkdirSync(args.at(-2)!, { recursive: true });
         if (args[0] === 'worktree' && args[1] === 'remove') removed = true;
         return '';

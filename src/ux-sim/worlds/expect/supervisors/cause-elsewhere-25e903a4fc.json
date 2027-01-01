@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-67244-PROOF": { "expect": "green", "greenSince": "2027-01-01", "reason": "The isolated birthday scene succeeds and unrelated capsule boots remain guarded." },
+    "supervisors/CAUSE-ELSEWHERE-25E903A4FC": { "expect": "green", "greenSince": "2027-01-01", "reason": "The birthday scene runs through the shipped CLI and other production dispatches remain guarded." },
+    "supervisors/CAUSE-ELSEWHERE-25E903A4FC-C1": { "expect": "green", "greenSince": "2027-01-01", "reason": "The isolated birthday scene runs despite an inherited dispatch stamp." },
+    "supervisors/CAUSE-ELSEWHERE-25E903A4FC-C2": { "expect": "green", "greenSince": "2027-01-01", "reason": "Other production dispatch boots still refuse a fake brain." }
+  }
+}

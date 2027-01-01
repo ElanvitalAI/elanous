@@ -7,7 +7,8 @@ import {
   registerGraphCapabilityContract,
   registerGraphCapabilityProviderDeclaration,
 } from '../graph-runner/capabilities.js';
-import { runGraph } from '../graph-runner/runner.js';
+import { decideGraphApproval, runGraph } from '../graph-runner/runner.js';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { lowerGraphV2 } from './lower.js';
 import {
   McpImportError,
@@ -85,13 +86,25 @@ describe('GRAPH-IMPORT-MCP-CC (src/graph-v2/mcp-import.ts)', () => {
       writeFileSync(join(root, 'recipes.yaml'), '{}\n');
       const graphPath = join(root, 'parent.yaml');
       writeFileSync(graphPath, yaml);
-
-      const state = await runGraph(graphPath, {
-        graphSource: yaml,
+      const options = {
         input: { ask: { symbol: 'SIM' } },
         quiet: true,
         deps: { root: join(root, 'state'), capabilityProviders: makeFixtureMarketRegistry() },
-      });
+      };
+      await expect(runGraph(graphPath, options)).rejects.toThrow("This step needs a person's approval on every path: market-quote");
+
+      // Imported execute nodes need an explicit human door before they can run.
+      const graph = parseYaml(yaml);
+      graph.entry = 'approve-import';
+      graph.nodes.unshift({ id: 'approve-import', type: 'hitl', hitl: { options: [
+        { key: 'y', exit: 'ok' }, { key: 'N', exit: 'dismiss', default: true },
+      ] } });
+      graph.edges.unshift({ from: 'approve-import', on: 'outcome', map: { ok: 'market-quote', dismiss: 'failed' } });
+      writeFileSync(graphPath, stringifyYaml(graph));
+      const pending = await runGraph(graphPath, { ...options, runId: 'import-run' });
+      expect(pending.status).toBe('awaiting-approval');
+      decideGraphApproval('mcp-market-import', 'import-run', 'approved', 'test', options.deps.root);
+      const state = await runGraph(graphPath, { ...options, resumeRunId: 'import-run' });
       expect(state.status).toBe('done');
       expect(state.unitCalls?.at(-1)).toMatchObject({ unit: 'market-quote', exit: 'done' });
     } finally {

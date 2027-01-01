@@ -345,7 +345,7 @@ export function liveContractInputs(opts: { seatStateRoot?: string } = {}): LiveC
   const stateRoot = opts.seatStateRoot ?? (require('../../knowledge/docs-roots.js') as typeof import('../../knowledge/docs-roots.js')).defaultSeatStateRoot();
   const reg = require('../../loops/seat-registry.js') as typeof import('../../loops/seat-registry.js');
   const read = reg.readSeatRegistry(reg.seatRegistryPath(stateRoot));
-  const { loadFederationLadder } = require('../../msg/hand-raise-ladder.js') as typeof import('../../msg/hand-raise-ladder.js');
+  const { loadFederationLadder } = require('../../msg/federation-ladder.js') as typeof import('../../msg/federation-ladder.js');
   const defaultLeaseMin = livePullPolicy().policy.writerLeaseMin;
   return {
     policy: liveSeatRoles().policy,
@@ -360,7 +360,7 @@ export function liveContractInputs(opts: { seatStateRoot?: string } = {}): LiveC
 /** The live «is a contract hand» predicate (shipped seat-roles.yaml ⊕ the contract-aware ladder) — fed KPI idle-with-work. */
 export function liveIsContractHand(): (seat: string) => boolean {
   const policy = liveSeatRoles().policy;
-  const { loadFederationLadder } = require('../../msg/hand-raise-ladder.js') as typeof import('../../msg/hand-raise-ladder.js');
+  const { loadFederationLadder } = require('../../msg/federation-ladder.js') as typeof import('../../msg/federation-ladder.js');
   const ladder = loadFederationLadder();
   return (seat) => isContractHand(seat, policy, ladder);
 }

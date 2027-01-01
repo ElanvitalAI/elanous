@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/READINESS-ROUND-ENDS-BEFORE-ITS-CUT": {
+      "expect": "green",
+      "greenSince": "2026-12-26 READINESS-ROUND-ENDS-BEFORE-ITS-CUT",
+      "reason": "Real timed rounds retain completed answers, prioritize the remainder and alarm on missing reports."
+    }
+  }
+}

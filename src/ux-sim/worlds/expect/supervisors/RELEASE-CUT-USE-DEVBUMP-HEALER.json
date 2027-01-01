@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELEASE-CUT-USE-DEVBUMP-HEALER": {
+      "expect": "green",
+      "greenSince": "2026-12-12",
+      "reason": "The generated graph commands recover the published predecessor, cut from the repaired main, and remove only the malformed rehearsal ref. Current and unpublished dev lines preserve their prior behavior."
+    },
+    "supervisors/GOAL-LAND-REPAIR-45727-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-13",
+      "reason": "The 0.4.13 release cut retries failed preparation and descends from the healed main."
+    }
+  }
+}

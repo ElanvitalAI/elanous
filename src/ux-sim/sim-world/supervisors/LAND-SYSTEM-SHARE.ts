@@ -1,5 +1,6 @@
 // Lifecycle setsid/double-fork/sync-busy/reaper/Windows/inherited-fd: N/A; no process ownership.
-// 대표 12-22 11:15 «손이 하는 일을 자동으로»: the hand line and the train both landed; the switch splits them by PR number.
+// 대표 12-22 11:15 «손이 하는 일을 자동으로»: the hand line and the train both landed. SYSTEM-FIRST: any share above 0 lands every
+// eligible PR; 0 still records verdicts and lands nothing. A PR number no longer decides.
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -14,7 +15,7 @@ import type { SimWorldScenario } from '../types.js';
 const shipped = parseLandTrainPolicy(readFileSync(new URL('../../../../graphs/policies/land-train.yaml', import.meta.url), 'utf8'));
 const MAIN = 'a'.repeat(40);
 
-/** The real queue, the real train graph and the real individual lane over two PRs: #205 (5) and #250 (50). */
+/** The real queue, the real train graph and the real individual lane over two PRs: #205 (ends in 05) and #250 (ends in 50). */
 async function world(root: string, useIndividual: boolean, row?: 'red' | 'none') {
   let share = 0, tick = 0;
   const step = shipped.intake.holdBackoffSec * 100; // ten ticks = one hold backoff
@@ -92,16 +93,16 @@ const refused = (['red', 'none'] as const).flatMap(row => [false, true].map((ind
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [...refused, ...[false, true].map((individual): SimWorldScenario => ({
   id: individual ? 'LAND-SYSTEM-SHARE-INDIVIDUAL' : 'LAND-SYSTEM-SHARE',
-  title: `${individual ? 'Individual lane' : 'Train'}: share 0 records verdicts, share 10 lands only PR % 100 < 10`,
+  title: `${individual ? 'Individual lane' : 'Train'}: share 0 records verdicts, any share above 0 lands every eligible PR`,
   async run(ctx) {
     const w = await world(ctx.universeRoot, individual);
     await w.serve(60);
     ctx.recorder.event('land.share', { landed: w.landed, shadow: w.shadow(), checks: w.checks() });
     assert.equal(w.rows.some(r => r.event === 'individual.check'), individual, 'the named lane did the work');
-    assert.deepEqual(w.landed, [205], 'only the PR inside the raised share lands');
-    // Share 0: one verdict per PR (three hold backoffs add none). Then #250 is judged once more at its new head.
-    assert.deepEqual(w.shadow().sort(), [205, 250, 250], 'one verdict per head');
-    assert.equal(w.checks(), 4, 'a judged head is not measured again: 2 at share 0 · #205 for its landing · #250 at its new head');
+    assert.deepEqual([...w.landed].sort(), [205, 250], 'a share above 0 lands both numbers, 05 and 50 alike');
+    // Share 0: one verdict per PR (three hold backoffs add none). The raised share then lands both, so no later shadow row.
+    assert.deepEqual(w.shadow().sort(), [205, 250], 'one verdict per head while the share is off');
+    assert.equal(w.checks(), 4, 'a judged head is not measured again: 2 at share 0 · one check each for the two landings');
     return { ok: true };
   },
 }))];

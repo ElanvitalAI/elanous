@@ -1,3 +1,5 @@
+/// <reference types="bun" />
+/// <reference types="node" />
 import { afterEach, expect, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -23,6 +25,17 @@ test('the bundled public studios all have a nonempty declared picture', () => {
 test('unavailable declarations remain in the public catalog', () => {
   const root = fixture(); put(root, 'old', 'old', { availability: 'unavailable', pictures: [] });
   expect(publicStudios(root).find(s => s.id === 'old')?.web?.availability).toBe('unavailable');
+});
+
+test('hidden and company declarations do not become public pages', () => {
+  const root = fixture();
+  const declare = (dir: string, id: string, mode: 'hidden' | 'company') => {
+    put(root, dir, id, { pictures: [`https://example.org/${id}.png`], availability: 'available' });
+    writeFileSync(join(root, 'plugins', dir, 'plugin.json'), JSON.stringify({ studio: { id, name: { en: id }, packs: [], look: { theme: 'basic', icon: 'basic' }, home: 'chat', menu: [], elans: [], weaves: [], access: { mode }, web: { pictures: [`https://example.org/${id}.png`], availability: 'available' } } }));
+  };
+  declare('hidden', 'hidden', 'hidden');
+  declare('company', 'company', 'company');
+  expect(publicStudios(root).map(studio => studio.id)).toEqual(['basic']);
 });
 
 test('missing or corrupt declarations do not become successful empty catalogs', () => {

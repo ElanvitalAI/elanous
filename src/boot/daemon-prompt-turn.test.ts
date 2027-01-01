@@ -102,6 +102,7 @@ describe('runDaemonPromptTurn surface dispatch context', () => {
     };
 
     await runDaemonPromptTurn({
+      nobodyToAsk: false,
       history: new DaemonSessionHistory(),
       request: {
         sessionId: 'android-turn',
@@ -150,6 +151,7 @@ describe('runDaemonPromptTurn surface dispatch context', () => {
     };
 
     await runDaemonPromptTurn({
+      nobodyToAsk: false,
       history: new DaemonSessionHistory(), request, toolSurface, toolCwd: process.cwd(),
       surfaceHitlChannels: [channel], dispatchToolErrorMessage: 'unused',
     });
@@ -160,6 +162,7 @@ describe('runDaemonPromptTurn surface dispatch context', () => {
 
     received.length = 0;
     await runDaemonPromptTurn({
+      nobodyToAsk: false,
       history: new DaemonSessionHistory(), request, toolSurface, toolCwd: process.cwd(),
       dispatchToolErrorMessage: 'unused',
     });
@@ -175,6 +178,7 @@ describe('runDaemonPromptTurn surface dispatch context', () => {
     writeFileSync(file, 'a,b');
     const owns = async (session: string, source: InputSourceRef | null) => {
       await runDaemonPromptTurn({
+        nobodyToAsk: false,
         history: new DaemonSessionHistory(), dispatchToolErrorMessage: 'unused',
         request: { sessionId: session, userText: 'look', userContent: null, source, effectiveSystemPrompt: undefined, tools: null },
         promptBlocks: [{ type: 'text', text: 'look' }, { type: 'resource_link', name: 'quote.csv', uri: `file://${file}` }],
@@ -194,6 +198,7 @@ describe('runDaemonPromptTurn surface dispatch context', () => {
     const log = spyOn(debug, 'log').mockImplementation(() => {});
 
     await runDaemonPromptTurn({
+      nobodyToAsk: false,
       history: new DaemonSessionHistory(),
       request: {
         sessionId: 'surface-observation',
@@ -224,6 +229,7 @@ describe('runDaemonPromptTurn surface dispatch context', () => {
 
     for (const [index, current] of cases.entries()) {
       await runDaemonPromptTurn({
+        nobodyToAsk: false,
         history: new DaemonSessionHistory(),
         request: {
           sessionId: `source-resolution-${index}`,
@@ -264,7 +270,7 @@ describe('short question daemon turn wiring', () => {
     const log = spyOn(debug, 'log').mockImplementation(() => {});
     const history = new DaemonSessionHistory();
 
-    await runDaemonPromptTurn({ history, request: request('ktx-turn', '서울에서 부산까지 KTX 로 대략 몇 시간? 한 줄로.'),
+    await runDaemonPromptTurn({ nobodyToAsk: false, history, request: request('ktx-turn', '서울에서 부산까지 KTX 로 대략 몇 시간? 한 줄로.'),
       toolSurface, toolCwd: process.cwd(), dispatchToolErrorMessage: 'no tools' });
 
     expect(turn).toHaveBeenCalledTimes(1);
@@ -293,7 +299,7 @@ describe('short question daemon turn wiring', () => {
     const history = new DaemonSessionHistory(), live: string[] = [];
     const tools: DaemonToolSurface = { kind: 'chat', specs: ['Edit', 'RunShell'].map(name => ({ name, description: name, parameters: { type: 'object', properties: {} } })),
       dispatch: async (name) => name === 'Edit' ? { ok: true } : { ok: false, exitCode: 127, stderr: 'bun: command not found' } };
-    const reply = await runDaemonPromptTurn({ history, request: request('check-lines', '/tmp/index.html 고쳐 줘'),
+    const reply = await runDaemonPromptTurn({ nobodyToAsk: false, history, request: request('check-lines', '/tmp/index.html 고쳐 줘'),
       toolSurface: tools, toolCwd: process.cwd(), dispatchToolErrorMessage: 'no tools', onTextDelta: (_delta, full) => { live.push(full); } });
     expect(supplements.join('')).toContain('변경 파일'); // the runtime did add its notes
     expect(reply.text).toBe(answer);
@@ -306,12 +312,29 @@ describe('short question daemon turn wiring', () => {
     expect(JSON.stringify(saved)).toContain('bun: command not found');
   });
 
+  test('real core turn: a wrong total is never streamed; the last words, the reply and the saved answer say the same', async () => {
+    const answer = '표입니다.\n\n```csv\n품목,금액\n사과,100\n배,200\n합계,900\n```\n', right = answer.replace('900', '300');
+    const provider: llm.LLMProvider = { name: 'sums', defaultModel: 'gpt-5.6', available: () => true, chat: async function* () {},
+      streamChat: async function* () { for (const delta of answer.match(/[\s\S]{1,4}/gu)!) yield { type: 'text', delta } as llm.LLMStreamEvent; } };
+    const realStream = llm.streamLLMWithTools;
+    spyOn(llm, 'streamLLMWithTools').mockImplementation(async (messages, handlers, options = {}) => realStream(messages, handlers, { ...options, provider }));
+    const history = new DaemonSessionHistory(), live: string[] = [];
+    let added = '';
+    const reply = await runDaemonPromptTurn({ nobodyToAsk: false, history, request: { ...request('sums', '과일 값 표'), chatWidgets: true },
+      toolSurface, toolCwd: process.cwd(), dispatchToolErrorMessage: 'no tools', onTextDelta: (delta, full) => { added = delta ? added + delta : full; live.push(full); } });
+    expect(live.some((one) => one.includes('900'))).toBe(false);
+    expect(live.at(-1)!.trim()).toBe(right.trim());
+    expect(added).toBe(live.at(-1)!);
+    expect(reply.text.trim()).toBe(right.trim());
+    expect(JSON.stringify(history.get('sums').at(-1))).toContain('합계,300');
+  });
+
   test('chat.fastPath off keeps the tools on the same KTX question (SW2 switch)', async () => {
     const turn = spyOn(coreTurnModule, 'runCoreTurn').mockResolvedValue({ stopReason: 'end_turn', finalText: 'done' });
     const log = spyOn(debug, 'log').mockImplementation(() => {});
     const history = new DaemonSessionHistory();
 
-    await runDaemonPromptTurn({ history, request: request('ktx-off', '서울에서 부산까지 KTX 로 대략 몇 시간? 한 줄로.'),
+    await runDaemonPromptTurn({ nobodyToAsk: false, history, request: request('ktx-off', '서울에서 부산까지 KTX 로 대략 몇 시간? 한 줄로.'),
       toolSurface, toolCwd: process.cwd(), dispatchToolErrorMessage: 'no tools', fastPathEnabled: false });
 
     expect(turn.mock.calls[0]![0].tools).toHaveLength(1);
@@ -324,7 +347,7 @@ describe('short question daemon turn wiring', () => {
     const history = new DaemonSessionHistory();
     history.append('later-turn', [{ role: 'user', content: 'Earlier question' }]);
 
-    await runDaemonPromptTurn({ history, request: request('later-turn', '안녕'),
+    await runDaemonPromptTurn({ nobodyToAsk: false, history, request: request('later-turn', '안녕'),
       toolSurface, toolCwd: process.cwd(), dispatchToolErrorMessage: 'no tools' });
 
     expect(turn.mock.calls[0]![0].messages[0]).toEqual({ role: 'system', content: '확인이 필요하면 "확인해 볼까요?" 한 줄로 끝낸다' });
@@ -334,12 +357,12 @@ describe('short question daemon turn wiring', () => {
   test('task and attachment turns retain the original tools and system prompt', async () => {
     const turn = spyOn(coreTurnModule, 'runCoreTurn').mockResolvedValue({ stopReason: 'end_turn', finalText: 'done' });
     const log = spyOn(debug, 'log').mockImplementation(() => {});
-    await runDaemonPromptTurn({ history: new DaemonSessionHistory(), request: request('task-turn', '테스트 돌려줘'),
+    await runDaemonPromptTurn({ nobodyToAsk: false, history: new DaemonSessionHistory(), request: request('task-turn', '테스트 돌려줘'),
       toolSurface, toolCwd: process.cwd(), dispatchToolErrorMessage: 'no tools' });
-    await runDaemonPromptTurn({ history: new DaemonSessionHistory(),
+    await runDaemonPromptTurn({ nobodyToAsk: false, history: new DaemonSessionHistory(),
       request: { ...request('attachment-turn', '안녕'), userContent: [{ type: 'image', data: 'a', mimeType: 'image/png' }] },
       toolSurface, toolCwd: process.cwd(), dispatchToolErrorMessage: 'no tools' });
-    await runDaemonPromptTurn({ history: new DaemonSessionHistory(),
+    await runDaemonPromptTurn({ nobodyToAsk: false, history: new DaemonSessionHistory(),
       request: request('prompt-blocks-turn', '안녕'),
       promptBlocks: [{ type: 'image', data: 'a', mimeType: 'image/png' }],
       toolSurface, toolCwd: process.cwd(), dispatchToolErrorMessage: 'no tools' });
@@ -402,6 +425,7 @@ test('daemon prompt turn carries the input-source origin into the core turn', as
   });
   for (const source of [{ kind: 'scheduled' }, { kind: 'telegram' }, null] as const) {
     await runDaemonPromptTurn({
+      nobodyToAsk: false,
       history: new DaemonSessionHistory(),
       request: {
         sessionId: `origin-${source?.kind ?? 'none'}`, userText: '[scheduled] resource optimize — APP-BUILD-TOOLS-IN-DAEMON-TURN 처리',

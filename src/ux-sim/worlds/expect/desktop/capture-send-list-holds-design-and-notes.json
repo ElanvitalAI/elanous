@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CAPTURE-SEND-LIST-HOLDS-DESIGN-AND-NOTES": {
+      "expect": "green",
+      "reason": "New and existing designs and notes work; deleted designs keep the capture. Windows remains.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

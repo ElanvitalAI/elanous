@@ -11,6 +11,7 @@ import {
   runPolicyUnreadNumbersGate,
   scanRepo,
   shrinkBaseline,
+  tokenizeCorpus,
 } from './policy-unread-numbers.js';
 
 setDefaultTimeout(60_000);
@@ -78,4 +79,12 @@ test('shrinkBaseline only ever shrinks existing baseline entries', () => {
   const now = { 'graphs/policies/a.yaml': ['x.one', 'x.two'], 'graphs/policies/b.yaml': ['y.new'] };
   const base = { 'graphs/policies/a.yaml': ['x.one', 'x.gone'], 'graphs/policies/c.yaml': ['z.old'] };
   expect(shrinkBaseline(now, base)).toEqual({ 'graphs/policies/a.yaml': ['x.one'] });
+});
+
+test('tokenizeCorpus streams matches into an existing set without changing token boundaries', () => {
+  const existing = new Set(['already-there']);
+  expect(tokenizeCorpus('max_idle-days 24; approvalMaxHours', existing)).toEqual(
+    new Set(['already-there', 'max_idle-days', '24', 'approvalMaxHours']),
+  );
+  expect(tokenizeCorpus('', existing)).toBe(existing);
 });

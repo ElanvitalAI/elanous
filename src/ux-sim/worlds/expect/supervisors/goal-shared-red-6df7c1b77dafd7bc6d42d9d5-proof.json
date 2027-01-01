@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-6DF7C1B77DAFD7BC6D42D9D5-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30 agent overflow unbound port",
+      "reason": "An unbound overflow port opens a live adapter and completes remotely without modifying unrelated changes."
+    }
+  }
+}

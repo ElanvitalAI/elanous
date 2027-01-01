@@ -1,7 +1,7 @@
 // ── GATE-ENV-RETRY (0.2.20 P1) — 환경 결손 gate 실패는 «게이트만» 다시 돈다 ─────────────
 //
-// S: 하니스 후반 gate 가 «환경 결손»(시험 결과 미수신 · git index.lock 경합 · tsc 힙 OOM ·
-//    「측정 불가」 · 네트워크/레지스트리 타임아웃)을 자식 실패와 같은 칸으로 받아,
+// S: 하니스 후반 gate 가 확인된 환경 결손(git index.lock 경합 · tsc 힙 OOM ·
+//    「측정 불가」 · 네트워크/레지스트리 타임아웃)과 미확인 시험 결과를 자식 실패와 같은 칸으로 받아,
 //    재작업 없이 `abandoned` 로 런을 끝냈다.
 // C: 📏 10-06 — TASK-AGENT 런 PR #24438 «test-result-unavailable · escalating without rework» ·
 //    NESTEDGUARD3 baseline index.lock 경합 · tsc 힙 OOM «could not measure».
@@ -15,13 +15,13 @@
 //    ⇒ `introduced > 0` 또는 자식 책임이 «있음»이면 무조건 거짓. 어휘는 좁게 둔다.
 // ⛔ `budget-exceeded`·`module-load-error` 는 넣지 않는다 — 다시 재도 같은 값이 나온다.
 
+import { redactSecretText } from '../debug/secret-redaction.js';
+
 /** 환경 결손의 종류 — 관측(로그)과 PR 문면에 그대로 실린다. */
 export type GateEnvDeficitKind =
-  | 'test-result-unavailable'
   | 'infrastructure-failure'
   | 'git-lock'
   | 'out-of-memory'
-  | 'unmeasured'
   | 'network-timeout';
 
 export type GateEnvDeficitVerdict =
@@ -43,8 +43,8 @@ export interface GateEnvDeficitInput {
   };
 }
 
-/** unknownReason 중 «다시 재면 풀릴 수 있는» 것만. */
-const RETRYABLE_UNKNOWN_REASONS: ReadonlySet<string> = new Set(['test-result-unavailable', 'infrastructure-failure']);
+/** unknownReason 중 «다시 재면 풀릴 수 있는» 것만 — test-result-unavailable 단독으로는 환경 결손을 단정하지 않는다. */
+const RETRYABLE_UNKNOWN_REASONS: ReadonlySet<string> = new Set(['infrastructure-failure']);
 
 /** unknownReason 중 «다시 재도 같은 값이 나오는» 것 — 로그에 환경 어휘가 섞여 있어도 이 사유가 이긴다. */
 const NON_RETRYABLE_UNKNOWN_REASONS: ReadonlySet<string> = new Set(['budget-exceeded', 'module-load-error']);
@@ -53,9 +53,11 @@ const NON_RETRYABLE_UNKNOWN_REASONS: ReadonlySet<string> = new Set(['budget-exce
 const LOG_PATTERNS: ReadonlyArray<readonly [GateEnvDeficitKind, RegExp]> = [
   ['git-lock', /index\.lock|another git process seems to be running|cannot lock ref/i],
   ['out-of-memory', /javascript heap out of memory|heap out of memory|oomkilled|fatal error: .*allocation failed/i],
-  ['unmeasured', /could not measure|측정 불가/i],
   ['network-timeout', /\b(?:ETIMEDOUT|ECONNRESET|EAI_AGAIN|ENOTFOUND)\b|registry\.npmjs\.org.*(?:timeout|timed out)|network timeout|socket hang up/i],
 ];
+
+const UNMEASURED_LOG_PATTERN = /could not measure|측정 불가/i;
+const BARE_UNMEASURED_LOG_PATTERN = /^(?:could not measure|측정 불가)\s*[:\-—]*\s*$/i;
 
 /**
  * 순수: 실패한 gate 결과가 «환경 결손»인가를 판정한다.
@@ -85,6 +87,34 @@ export function classifyGateEnvDeficit(gate: GateEnvDeficitInput): GateEnvDefici
     if (pattern.test(log)) return { envDeficit: true, kind };
   }
   return { envDeficit: false, reason: 'no-env-signal' };
+}
+
+/**
+ * 순수: 독립적인 인프라 신호 없이 test-result-unavailable 만 보고된 미확인 실패인지 판정한다.
+ */
+export function isUnconfirmedUnavailableGateResult(
+  gate: GateEnvDeficitInput,
+  verdict: GateEnvDeficitVerdict = classifyGateEnvDeficit(gate),
+): boolean {
+  return !gate.passed
+    && !verdict.envDeficit
+    && verdict.reason === 'no-env-signal'
+    && (gate.reflectGateFacts?.unknownReason === 'test-result-unavailable'
+      || UNMEASURED_LOG_PATTERN.test(gate.log ?? ''));
+}
+
+/**
+ * 순수: 미확인 test-result-unavailable 로그에서 비밀을 가린 간결한 진단을 뽑는다.
+ */
+export function formatUnavailableGateDiagnostic(log: string | undefined): string | undefined {
+  const normalized = redactSecretText(log ?? '')
+    .replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!normalized || BARE_UNMEASURED_LOG_PATTERN.test(normalized)) return undefined;
+  // source: .rules/00-core/claims-and-writing.md
+  if (normalized.length <= 240) return normalized;
+  return `${normalized.slice(0, 237)}...`;
 }
 
 /** 기본 재시도 정책 — 짧게 쉬고 gate 만 최대 2회. */

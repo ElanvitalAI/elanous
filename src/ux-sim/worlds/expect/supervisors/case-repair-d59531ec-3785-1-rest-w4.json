@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-D59531EC-3785-1-REST-W4": {
+      "expect": "green",
+      "greenSince": "e24eab8bc330",
+      "reason": "Two overdue held PRs produce a single owner-SLA failure kind and do not send duplicate cards on retry; held PR owner deadlines produce one repair signature and no duplicate owner notices on repeat. This does not identify the original case repair."
+    }
+  }
+}

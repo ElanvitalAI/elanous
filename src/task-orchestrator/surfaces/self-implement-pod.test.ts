@@ -1042,7 +1042,7 @@ describe('pod codex rotation credentials', () => {
       writeFileSync(join(root, 'home-1', 'auth.json'), JSON.stringify({ tokens: { access_token: token(Math.floor(Date.now() / 1000) + 60), refresh_token: 'cli-refresh-third' } }));
       const rejected = fakeKubectl(['Complete'], '');
       const failure = await podSelfImplementSpawn({ kubectl: rejected.k, accountBroker: () => 'third', rotationAccounts: ['team', 'third'], credentials, env: {} })({ feature: 'x', spaceId: 'rotation-expired-all' }).done;
-      expect(failure.error?.message).toContain('openrouter 키 없음');
+      expect(failure.error?.code).toBe('codex-mirror-missing');
       expect(rejected.calls.filter((c) => c.args.endsWith('apply -f -'))).toHaveLength(0);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
@@ -4429,6 +4429,26 @@ mock.module(${JSON.stringify(cliModule)}, () => ({ ...cli, runSelfImplementCliCo
     expect(calls.filter((c) => c.args.endsWith('apply -f -'))).toEqual([]);
   });
 
+  test('passEnv omits empty and whitespace-only host values from the Secret and pod env', async () => {
+    const calls: Array<{ args: string; input?: string }> = [];
+    const k = ((args: readonly string[], input?: string) => { calls.push({ args: args.join(' '), ...(input ? { input } : {}) }); return { status: 0, stdout: args.includes('current-context') ? 'test-context' : args.includes('get') ? 'Complete' : '', stderr: '' }; });
+    const result = await podSelfImplementSpawn({
+      kubectl: k, sleep: async () => {}, credentials: CREDS, env: {
+        EMPTY_BILLING_KEY: '', WHITESPACE_BILLING_KEY: '   ', PRESENT_BILLING_KEY: 'present',
+      }, passEnv: ['EMPTY_BILLING_KEY', 'WHITESPACE_BILLING_KEY', 'PRESENT_BILLING_KEY'],
+    })({ feature: 'x', spaceId: 'pass-env-normalization' }).done;
+    expect(result.exitCode).toBe(0);
+    const secret = calls.filter((c) => c.args.endsWith('apply -f -')).map((c) => JSON.parse(c.input!)).find((m) => m.kind === 'Secret');
+    expect(secret.stringData['env-EMPTY_BILLING_KEY']).toBeUndefined();
+    expect(secret.stringData['env-WHITESPACE_BILLING_KEY']).toBeUndefined();
+    expect(secret.stringData['env-PRESENT_BILLING_KEY']).toBe('present');
+    const job = calls.filter((c) => c.args.endsWith('apply -f -')).map((c) => JSON.parse(c.input!)).find((m) => m.kind === 'Job');
+    const env = job.spec.template.spec.containers[0].env as Array<{ name: string }>;
+    expect(env.some((entry) => entry.name === 'EMPTY_BILLING_KEY')).toBe(false);
+    expect(env.some((entry) => entry.name === 'WHITESPACE_BILLING_KEY')).toBe(false);
+    expect(env.some((entry) => entry.name === 'PRESENT_BILLING_KEY')).toBe(true);
+  });
+
   test('explicit Codex child receives the OpenRouter key for role fallback', async () => {
     const { k, calls } = fakeKubectl(['Complete'], '');
     await podSelfImplementSpawn({ kubectl: k, sleep: async () => {}, credentials: CREDS,
@@ -5897,6 +5917,23 @@ describe('bench arms', () => {
     expect(env).toContainEqual({ name: 'ELANOUS_LLM_MODEL', value: 'openrouter/moonshotai/kimi-k3' });
     expect(env).toContainEqual({ name: 'ELANOUS_ARM_ID', value: 'pod/or-kimi' });
   });
+  test('an arm receives only its own billing key when the supervisor has a global pass list', async () => {
+    const calls: Array<{ args: string; input?: string }> = [];
+    const k = ((args: readonly string[], input?: string) => { calls.push({ args: args.join(' '), ...(input ? { input } : {}) }); return { status: 0, stdout: args.includes('current-context') ? 'test-context' : args.includes('get') ? 'Complete' : '', stderr: '' }; });
+    const arms = parseBenchArms('or-kimi=openrouter:openrouter/moonshotai/kimi-k3@OPENROUTER_API_KEY;claude=anthropic:claude-sonnet-5@ANTHROPIC_API_KEY');
+    const benchLaunch = benchPodSpawn(arms, {
+      kubectl: k, sleep: async () => {}, credentials: CREDS, env: {},
+      passEnv: ['OPENROUTER_API_KEY', 'ANTHROPIC_API_KEY', 'ELANOUS_SHARED_VALUE'],
+      readKeyCache: (name) => ({ OPENROUTER_API_KEY: 'sk-or', ANTHROPIC_API_KEY: 'sk-anthropic', ELANOUS_SHARED_VALUE: 'shared' }[name]),
+    });
+    const [goal] = benchGoals('g', arms);
+    await benchLaunch({ feature: goal!, spaceId: 's-or' }).done;
+    const secret = calls.filter((c) => c.args.endsWith('apply -f -')).map((c) => JSON.parse(c.input!)).find((m) => m.kind === 'Secret');
+    expect(secret.stringData['env-OPENROUTER_API_KEY']).toBe('sk-or');
+    expect(secret.stringData['env-ANTHROPIC_API_KEY']).toBeUndefined();
+    expect(secret.stringData['env-ELANOUS_SHARED_VALUE']).toBe('shared');
+  });
+
   test('an arm without a model never falls to the legacy provider constant', () => {
     const [claude] = parseBenchArms('claude=anthropic;codex=openai-codex');
     expect(claude!.model).toBe(lookupLlmTierSpec('anthropic', 'better').model);

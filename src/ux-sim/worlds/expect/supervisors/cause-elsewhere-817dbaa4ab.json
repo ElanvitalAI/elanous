@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-817DBAA4AB": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The predecessor scene preserves role checks while accepting one disagreement in either established format."
+    }
+  }
+}

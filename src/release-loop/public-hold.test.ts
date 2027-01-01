@@ -15,12 +15,12 @@ const FEEDS = ['desktop-feed-publish', 'desktop-mac-feed'];
 const BEFORE_PUBLISH = ['cut', 'cut-push', 'cli-fresh', 'notes', 'roster', 'schedule', 'pregate', 'prebuild', 'prepare', 'rehearsal', 'go', 'notes-public',
   'dev-bump', 'desktop-build', 'desktop-win-sign', 'desktop-win-feed-stage'];
 
-let root: string, ran: Map<string, string>, lines: string[], now: Date;
+let root: string, ran: Map<string, string>, lines: string[], now: Date, published = false, wrongCli = false;
 const write = process.stdout.write.bind(process.stdout);
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'public-hold-')); ran = new Map(); lines = []; now = new Date('2026-12-25T20:30:00.000Z');
+  root = mkdtempSync(join(tmpdir(), 'public-hold-')); ran = new Map(); lines = []; published = wrongCli = false; now = new Date('2026-12-25T20:30:00.000Z');
   const run = createRun(root, { version: V, quick: true, clock: CLOCK, notesFile: join(root, 'notes.md'), prepDir: join(root, 'home', 'prep') }, now, OPTS);
-  for (const id of BEFORE_PUBLISH) if (run.steps[id]) run.steps[id] = { status: 'done', endedAt: now.toISOString() };
+  for (const id of BEFORE_PUBLISH) if (run.steps[id]) run.steps[id] = { status: 'done', by: 'graph', exit: 0, endedAt: now.toISOString() };
   saveRun(root, run);
 });
 afterEach(() => { process.stdout.write = write; rmSync(root, { recursive: true, force: true }); });
@@ -29,7 +29,13 @@ const deps = (): ExecDeps => ({
   now: () => now, stateRoot: root, mode: () => 'live', detect: async () => null, planOptions: OPTS, alive: () => false, post: () => 'msg#1',
   probes: { now: () => now, watch: async () => null, mtimeMs: () => null, readJson: () => ({ ok: true }), readLines: () => [], cells: async () => [], idleSeats: async () => [],
     landedCount: async () => 0, handsUpCount: async () => 0, publishedVersions: async () => [V], installedVersion: async () => null },
-  start: (step, cmd, log, rc) => { ran.set(step.id, cmd); writeFileSync(log, 'ok\n'); writeFileSync(rc, '0\n'); return 1; },
+  start: (step, cmd, log, rc) => {
+    ran.set(step.id, cmd); writeFileSync(log, 'ok\n');
+    // The version check installs from the public release: with nothing published there it ends with 1, as it really does.
+    writeFileSync(rc, cmd.includes('desktop-cli-version.ts') && (!published || wrongCli) ? '1\n' : '0\n');
+    if (step.id === 'publish' && sends('publish')) published = true;
+    return 1;
+  },
 });
 async function publishHour(ticks = 20) {
   now = new Date(Math.max(+now, Date.parse(CLOCK.publishAt)));
@@ -42,7 +48,7 @@ async function cli(...args: string[]) {
   try { await program.parseAsync(['release', 'graph', ...args, '--json'], { from: 'user' }); } finally { process.stdout.write = write; }
   return JSON.parse(lines.at(-1)!) as { held: unknown; again?: string[] };
 }
-const sends = (id: string) => /release publish|npm publish|deploy-pages|release verify/.test(ran.get(id) ?? '');
+const sends = (id: string) => /release publish|npm publish|deploy-pages|release verify|desktop-cli-version/.test(ran.get(id) ?? '');
 
 test('a held public copy sends nothing to the public repository or npm; both desktop feeds and the servers still get the release', async () => {
   await cli('hold-public', V, '--by', 'OP', '--reason', "the member server's code");
@@ -58,12 +64,28 @@ test('a held public copy sends nothing to the public repository or npm; both des
   expect(desktopVerdictRecorded(logs, V)).toBe(true);
   expect(JSON.parse(readFileSync(join(logs, DESKTOP_GATE_FILE), 'utf8'))).toMatchObject({ basis: 'held', reason: expect.stringContaining('nothing went to the public repository or npm') });
   for (const id of FEEDS) expect(ran.get(id)).toContain('desktop-build-node.ts');
+  expect(loadRun(root, V)!.steps['cli-version']).toMatchObject({ status: 'done', by: 'graph', exit: 0 });
+  // desktop-daily.ts reads this file before it writes a public address.
+  expect(readFileSync(join(logs, 'cli-version.rc'), 'utf8').trim()).toBe('0');
   expect(loadRun(root, V)!.steps.rail!.status).toBe('done');
   // Nothing says that it was published.
   const rows = readLedger(root, V).filter(row => PUBLIC_COPY_STEPS.has(String(row.step)));
   expect(rows.filter(row => row.kind === 'step-done')).toEqual([]);
   expect(rows.filter(row => row.kind === 'public-held').map(row => row.step).sort()).toEqual([...PUBLIC_COPY_STEPS].sort());
   expect(loadRun(root, V)!.steps.publish!.held).toEqual({ by: 'OP', reason: "the member server's code" });
+});
+
+test('the steps of 0.4.33 stand in the same order as the ones tried here', () => {
+  const ids = (v: string) => stepsFor({ version: v, quick: true, clock: CLOCK, notesFile: '/n.md', prepDir: join(root, 'home', 'prep') }, OPTS).map(s => [s.id, s.needs]);
+  expect(ids('0.4.33')).toEqual(ids(V));
+});
+
+test('without a hold, a published version that installs wrongly still keeps both desktop feeds back', async () => {
+  wrongCli = true;
+  await publishHour();
+  expect(sends('cli-version')).toBe(true);
+  expect(loadRun(root, V)!.steps['cli-version']!.exit).toBe(1);
+  for (const id of FEEDS) { expect(ran.has(id)).toBe(false); expect(loadRun(root, V)!.steps[id]!.status).toBe('skipped'); }
 });
 
 test('letting it out later runs only the held steps', async () => {

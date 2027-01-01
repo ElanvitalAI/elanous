@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/STOPPED-HANDS-ARE-HELPED-BY-THE-REAL-ROAD": {
+      "expect": "green",
+      "reason": "The hand steward runs with a simulated hand pool and terminal; its next census is read by stage capacity, including refusal and missing-observation cases.",
+      "greenSince": "2026-12-31 STOPPED-HANDS-ARE-HELPED-BY-THE-REAL-ROAD"
+    }
+  }
+}

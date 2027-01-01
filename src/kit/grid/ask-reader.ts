@@ -9,6 +9,8 @@ import { policiesDir, withOpsValues } from '../ops-values/reader.js';
 import { liveBrainDoor, liveDoorIo, thisHost, type BrainCandidate, type BrainChoice, type DoorIo } from '../brain-door/index.js';
 import { catalogRoute } from '../resource-facts/llm-catalog.js';
 import { liveRoleLlmDeps } from '../../loop-agent/role-llm.js';
+import { acpLlmPoolFor } from '../../llm/acp-llm/pool-registry.js';
+import { oneoffStoreName } from '../../llm/acp-llm/pool.js';
 import { answeredProvider } from '../elan-organ/union-relay.js';
 
 export interface ReaderDaily { questions: number; agreed: number; objected: number; unread: number; noted?: number; charsIn: number; charsOut: number }
@@ -105,9 +107,18 @@ export function readerTurn(deps: Pick<ReturnType<typeof liveRoleLlmDeps>, 'strea
   return deps.stream([{ role: 'user', content: redactSecretText(text) }], { provider, model, maxTokensExplicit: true, usageSite: 'grid:reader', ...(evidence ? { onResolvedProvider: (provider: string, actualModel: string) => { if (!selected) { selected = true; return; } evidence.answer = provider.startsWith('acp:') ? undefined : { provider, model: actualModel, sessionId: randomUUID() }; }, onUnnamedAnswer: () => { evidence.answer = undefined; }, onAnswerSession: (provider: string, actualModel: string, sessionId: string) => { evidence.answer = { provider, model: actualModel, sessionId }; }, onAnswer: (provider: string, actualModel: string, sessionId: string) => { evidence.answer = { provider, model: actualModel, sessionId }; } } : {}) });
 }
 
+/** READER-OPENS-IN-ITS-OWN-STORE (12-31): each round of the green line is a new process. It loaded the 78,000 conversations of the person's store before its first
+ *  question: 8 to 17 s when measured, over the 30 s limit on a full computer. 168 rounds in five days failed so, and their next question with «not available». */
+export function readerProvider(deps: Pick<ReturnType<typeof liveRoleLlmDeps>, 'provider'>, route: { readonly provider: string; readonly modelId: string }): unknown {
+  const store = route.provider === 'agy' ? oneoffStoreName() : null;
+  if (store) acpLlmPoolFor('agy').keepStore(store);
+  return deps.provider(route.provider, route.modelId);
+}
+
 async function askLiveReader(door: ReturnType<typeof liveBrainDoor>, candidate: BrainCandidate, choice: Extract<BrainChoice, { ok: true }>, q: ReaderQuestion): Promise<ReaderEnd> {
   try {
-    const route = catalogRoute(candidate.id), deps = liveRoleLlmDeps(), provider = deps.provider(route.provider, route.modelId);
+    const route = catalogRoute(candidate.id), deps = liveRoleLlmDeps();
+    const provider = readerProvider(deps, route);
     if (!provider) throw new Error('reader is not available');
     const evidence: { answer?: { provider: string; model: string; sessionId: string } } = {};
     const reply = await readerTurn(deps, provider, route.modelId, q.text, evidence);

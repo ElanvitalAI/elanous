@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-4B3583617B": {
+      "expect": "green",
+      "reason": "The shipped forge cleanup path proves the current-tree landed branch and keeps the race-safe outcome without stale aggregate-count expectations.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

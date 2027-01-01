@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-STOP-KEEPS-WHAT-WAS-SAID-REST-C2": {
+      "expect": "green",
+      "reason": "The synthesis boundary names gaps and preserves findings on failure.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

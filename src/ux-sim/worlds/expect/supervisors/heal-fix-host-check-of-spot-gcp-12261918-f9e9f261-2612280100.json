@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-HOST-CHECK-OF-SPOT-GCP-12261918-F9E9F261-2612280100": {
+      "expect": "green",
+      "greenSince": "2026-12-28 mismatched registry and refusal replay",
+      "reason": "The mismatch remains visible while the unrelated host and release work proceed; the real HEAL scheduler retries after five minutes, the hold expires, and retirement succeeds after registry recovery."
+    }
+  }
+}

@@ -11,6 +11,8 @@ import { macAppSandboxProfile, startAppService } from './app-service-runtime.js'
 const cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => { for (const stop of cleanup.splice(0).reverse()) await stop(); });
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
+/** These start an app, and an app starts on a Mac only. */
+const onAMac = test.skipIf(process.platform !== 'darwin');
 async function fixture(port?: number, healthStatus = 200, sourceForRoot?: (root: string) => string) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'dynamic-app-')));
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
@@ -32,6 +34,11 @@ async function fixture(port?: number, healthStatus = 200, sourceForRoot?: (root:
 
 test('declared port starts a private service, proxies only API, strips credentials, and owns undo', async () => {
   const f = await fixture(31578);
+  if (process.platform !== 'darwin') {
+    await expect(startAppService({ sealed: f.sealed, runtimeRoot: f.runtimeRoot, ownerId: 'owner-a', runId: 'run-a', stillAuthorized: () => true }))
+      .rejects.toThrow('app service refused');
+    return;
+  }
   const service = await startAppService({ sealed: f.sealed, runtimeRoot: f.runtimeRoot, ownerId: 'owner-a', runId: 'run-a', stillAuthorized: () => true });
   cleanup.push(() => service.stop());
   expect(service.port).toBe(31578);
@@ -46,6 +53,11 @@ test('declared port starts a private service, proxies only API, strips credentia
 
 test('missing manifest port assigns and records a reserved free port', async () => {
   const f = await fixture();
+  if (process.platform !== 'darwin') {
+    await expect(startAppService({ sealed: f.sealed, runtimeRoot: f.runtimeRoot, ownerId: 'owner-a', runId: 'run-a', stillAuthorized: () => true }))
+      .rejects.toThrow('app service refused');
+    return;
+  }
   const service = await startAppService({ sealed: f.sealed, runtimeRoot: f.runtimeRoot, ownerId: 'owner-a', runId: 'run-a', stillAuthorized: () => true });
   cleanup.push(() => service.stop());
   // source: #64039 STEP2 reserved loopback port contract.
@@ -64,7 +76,7 @@ test('declared app health failure prevents publication and frees the candidate p
   expect(readdirSync(f.runtimeRoot)).toEqual([]);
 });
 
-test('foreign owner, revoked approval, and port collision reject before a second process', async () => {
+onAMac('foreign owner, revoked approval, and port collision reject before a second process', async () => {
   const f = await fixture(31579);
   await expect(startAppService({ sealed: f.sealed, runtimeRoot: f.runtimeRoot, ownerId: 'owner-b', runId: 'run-a', stillAuthorized: () => true })).rejects.toThrow('app service refused');
   await expect(startAppService({ sealed: f.sealed, runtimeRoot: f.runtimeRoot, ownerId: 'owner-a', runId: 'run-a', stillAuthorized: () => false })).rejects.toThrow('app service refused');
@@ -84,7 +96,7 @@ test('unallowlisted argv and changed receipt refuse service startup', async () =
   await expect(startAppService({ sealed: f.sealed, runtimeRoot: f.runtimeRoot, ownerId: 'owner-a', runId: 'run-a', stillAuthorized: () => true })).rejects.toThrow('app service refused');
 });
 
-test('oversized API body and cancelled request stop before reaching the app', async () => {
+onAMac('oversized API body and cancelled request stop before reaching the app', async () => {
   const f = await fixture();
   const service = await startAppService({ sealed: f.sealed, runtimeRoot: f.runtimeRoot,
     ownerId: 'owner-a', runId: 'run-a', stillAuthorized: () => true });
@@ -115,7 +127,7 @@ test('occupied declared port refuses and removes only its candidate lease', asyn
   }
 });
 
-test('sandboxed app cannot read other private files, mutate its seal, signal another PID, or connect out', async () => {
+onAMac('sandboxed app cannot read other private files, mutate its seal, signal another PID, or connect out', async () => {
   const victim = spawn('/bin/sleep', ['20'], { stdio: 'ignore' });
   if (!victim.pid) throw new Error('missing fake victim PID');
   cleanup.push(() => { if (victim.exitCode === null) victim.kill('SIGKILL'); });

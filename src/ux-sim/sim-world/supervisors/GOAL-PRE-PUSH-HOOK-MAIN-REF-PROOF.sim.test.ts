@@ -7,6 +7,26 @@ import { capsulePushSetup } from '../../../worker/capsule-pre-push.js';
 import { loadRemoteUniversePolicy } from '../../../worker/remote-universe.js';
 import { runSimWorldPackInProcess } from '../kernel.js';
 import { layoutProof } from './GOAL-PRE-PUSH-HOOK-MAIN-REF-PROOF.js';
+import { baselinePushProof } from './goal-case-repair-171de6be-6642-1-proof.js';
+
+test('a refused baseline slot blocks the push as unmeasured while a changed-file error remains red', () => {
+  const root = mkdtempSync(join(tmpdir(), 'baseline-slot-proof-'));
+  try {
+    const { unmeasured, red } = baselinePushProof(root);
+    expect(unmeasured.status).toBe(1);
+    expect(unmeasured.remoteUnchanged).toBe(true);
+    expect(unmeasured.stderr).toContain('pre-push-tsc-unmeasured');
+    expect(unmeasured.stderr).toContain('baseline compiler slot');
+    expect(unmeasured.stderr).toContain('ledger full');
+    expect(unmeasured.stderr).not.toContain('Fix these errors');
+    expect(unmeasured.feedback.retry).toBe(false);
+    expect(unmeasured.feedback.message).toContain('baseline compiler slot');
+    expect(red.status).toBe(1);
+    expect(red.remoteUnchanged).toBe(true);
+    expect(red.stderr).toContain('pre-push-tsc-red');
+    expect(red.stderr).toContain('TS2322');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 120_000);
 
 test('capsule worktree resolves main by URL, fetches missing main and distinguishes unavailable history from TS errors', () => {
   // Nested fixture checkouts inherit the enclosing capsule's types-elsewhere marker.

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62408-PROOF": {
+      "expect": "green",
+      "reason": "The repaired supervisor registration runs the landing verdict proof.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

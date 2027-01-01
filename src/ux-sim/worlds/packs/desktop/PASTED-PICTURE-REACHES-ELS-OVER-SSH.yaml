@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PASTED-PICTURE-REACHES-ELS-OVER-SSH
+    module: src/ux-sim/sim-world/desktop/PASTED-PICTURE-REACHES-ELS-OVER-SSH.ts

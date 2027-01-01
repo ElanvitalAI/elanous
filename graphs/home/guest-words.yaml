@@ -1,0 +1,28 @@
+# 손님이 부탁한 짧은 인사말 하나. 쓰고 읽어 본다. 모두가 봐도 되는 말이면 바로 화면에, 의심스러우면 주인이 먼저 읽는다.
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: guest-words
+  version: 1.0.0
+  layer: flow
+  purpose: 손님의 짧은 인사말
+cap: L3
+loop:
+  title: 짧은 인사말 쓰기
+  description: 손님이 있는 날, 손님이 부탁한 짧은 인사말이나 축하말 하나를 써서 화면에 보여 준다. 안내 문구, 간판, 긴 글, 보내기에는 쓰지 않는다
+  exec_request: true
+  brief_at_device: true # 손님이 화면 앞에서 기다린다
+  inputs: [ ask ]
+  trigger:
+    events: [ manual ]
+entry: write
+terminal: [ done, failed ]
+nodes:
+  - { id: write, type: prompt, recipe: 'prompt:guest-words', max_visits: 1 }
+  - { id: check, type: gate, recipe: 'handler:guest-words-check', max_visits: 1 }
+  - { id: confirm, type: hitl, recipe: 'approval:confirm', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
+edges:
+  - { from: write, on: outcome, map: { ok: check, fail: failed, error: failed } }
+  - { from: check, on: outcome, map: { done: done, ask: confirm, fail: failed, error: failed } }
+  - { from: confirm, on: outcome, map: { ok: done, fail: failed, error: failed } }

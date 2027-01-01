@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"fleet/SCENE-ANSWER-PRODUCT-BECOMES-A-REPAIR":{"expect":"green","greenSince":"SCENE-ANSWER-PRODUCT-BECOMES-A-REPAIR","reason":"A scene or proof goal ending with PRODUCT: and no commit becomes a product goal once, and PAST: of a product goal goes to the text road."}}}

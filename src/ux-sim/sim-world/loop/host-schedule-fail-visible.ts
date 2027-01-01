@@ -39,7 +39,7 @@ export async function verifyHostScheduleFailure(dir: string, observe: (event: st
     const requested = requestFire(db, graphId, now());
     assert(requested, 'expected an admitted fire window');
     const { window } = requested;
-    const why = 'run: command exited with code 3';
+    const why = 'failed: run: exit 3: simulated; ended at failed';
     for (const attempt of [1, 2]) {
       assert((await tickTriggers(db, deps)).some(e => e.event === 'launched'), 'expected a launch');
       const launch = listLaunches(db).find(l => l.attempt === attempt);

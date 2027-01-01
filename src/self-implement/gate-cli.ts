@@ -807,7 +807,7 @@ function buildGateImporterTestIndex(
   cwd: string,
   runCommand: SelfGateCliDeps['runCommand'],
 ): ImporterTestIndex | null | { readonly lookupFailed: string } {
-  const sources = changed.filter((path) => (SOURCE_PATH_RE.test(path) || SCRIPT_SOURCE_PATH_RE.test(path)) && !isTestPath(path));
+  const sources = changed.filter((path) => ((SOURCE_PATH_RE.test(path) || SCRIPT_SOURCE_PATH_RE.test(path)) && !isTestPath(path)) || /\.(?:json|ya?ml)$/.test(path));
   if (sources.length === 0) return null;
   const result = (runCommand ?? defaultRunCommand)('git', ['grep', '-l', '-e', '', '--', ...IMPORTER_GREP_PATHS], cwd);
   if ((result.status !== 0 && result.status !== 1) || result.error) {

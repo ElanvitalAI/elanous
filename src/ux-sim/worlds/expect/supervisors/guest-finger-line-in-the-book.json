@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-FINGER-LINE-IN-THE-BOOK": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The real door refuses invalid ink; approval and publishing remain unfinished."
+    }
+  }
+}

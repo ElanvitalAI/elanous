@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/MAIN-RECEIPT-LONG-TEST-KEEPS-SHARES": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A long test cannot consume other pull requests' measurement shares."
+    }
+  }
+}

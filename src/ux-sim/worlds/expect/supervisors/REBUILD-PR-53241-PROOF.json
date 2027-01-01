@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-53241-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28 REBUILD-PR-53241-PROOF",
+      "reason": "HQ aliases use the real operating folder; separate and missing roots retain their isolated behavior."
+    }
+  }
+}

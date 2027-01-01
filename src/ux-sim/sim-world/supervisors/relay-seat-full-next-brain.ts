@@ -14,7 +14,9 @@ import type { SimWorldScenario } from '../types.js';
 import { BACKENDS, makeDoor } from './FAILED-GOAL-NEXT-BRAIN.js';
 
 const now = new Date('2026-12-22T01:30:00Z'), at = now.toISOString(), HOST = 'worker', URL = 'http://127.0.0.1:1';
-type World = { readonly full: readonly string[]; readonly gateway?: boolean; readonly native?: boolean; readonly path: 'mission' | 'capsule'; /** the first goal may think with the first backend only */ readonly narrow?: boolean; readonly goals: Readonly<Record<string, Partial<GoalRow>>> };
+// A child harness takes one of the shared sessions nobody has to name; Claude's are taken by name only (mix.yaml hq_relay.order).
+const SHARED = [BACKENDS[0]!, { id: 'codex', provider: 'codex', route: 'terra' }] as const;
+type World = { readonly full: readonly string[]; readonly gateway?: boolean; readonly native?: boolean; readonly path: 'mission' | 'capsule'; readonly goals: Readonly<Record<string, Partial<GoalRow>>> };
 
 /** What the live capsule pick reads on HQ, in this world only: the host is a rented one, it holds the relay key, and HQ serves with two logins. */
 function liveWorld<T>(root: string, run: (pin: ConductorPorts['accountPin']) => T): T {
@@ -26,7 +28,7 @@ function liveWorld<T>(root: string, run: (pin: ConductorPorts['accountPin']) => 
   try {
     writeRelayUrl(URL);
     writeStaticLeaseRecord(root, { format: STATIC_LEASE_RECORD_FORMAT, kind: 'static', leaseId: 'fixture-lease', id: 'brain-relay', envName: 'ELANOUS_BRAIN_RELAY_TOKEN', cacheName: 'fixture-cache', target: HOST, targetType: 'host', fingerprint8: 'fixture', issuedAt: today, expiresAt: '2099-01-01T00:00:00Z', ttlMs: 1 });
-    for (const b of BACKENDS) liveBrainDoor().signin(thisHost(), b.provider, true, 'sim');
+    for (const b of [...BACKENDS, ...SHARED]) liveBrainDoor().signin(thisHost(), b.provider, true, 'sim');
     return run(liveDeps({ input: { vars: { stateRoot: root, seatState: root } } } as never).ports.accountPin);
   } finally {
     for (const [k, v] of Object.entries(keep)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
@@ -45,16 +47,15 @@ function tick(root: string, w: World): { placed: Record<string, string>; waits: 
   const paths = { implement: w.path };
   writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: 'sim', paths: { local: paths, spot: paths }, limited: {} }));
   const loaded = loadFleetConductorPolicy();
-  const policy = { ...loaded, yield: { ...loaded.yield, explorationShare: 0, forcedCapsule: false, missionRelay: true } };
+  const policy = { ...loaded, yield: { ...loaded.yield, explorationShare: 0, forcedCapsule: w.path === 'capsule' /* without a share to try and without this no capsule is placed at all */, missionRelay: true } };
   const door = makeDoor(root, +now, Date.parse('2026-12-26T21:58:00Z'));
-  let asks = 0;
   const live = (accountPin: ConductorPorts['accountPin']) => {
   const ports = {
     prView: () => null, hosts: () => [HOST], gateway: () => w.gateway === true, preemptible: () => w.path === 'capsule',
-    relaySeats: () => ({ errors: [], policy: { ...RELAY_OFF, enabled: true, order: BACKENDS.map(b => b.id), backends: Object.fromEntries(BACKENDS.map(b => [b.id, { id: b.id, route: b.id, payer: b.id, enabled: true, maxSessions: 1 }])) } }),
+    relaySeats: () => ({ errors: [], policy: { ...RELAY_OFF, enabled: true, order: (w.path === 'capsule' ? SHARED : BACKENDS).map(b => b.id), backends: Object.fromEntries((w.path === 'capsule' ? SHARED : BACKENDS).map(b => [b.id, { id: b.id, route: b.id, payer: b.id, enabled: true, maxSessions: 1 }])) } }),
     missionAvailable: () => ({ door: w.native ? 'native' : 'relay', why: 'sim' }),
     relayDoor: () => ({ door: 'relay', why: 'sim' }), prepareRelayMission: () => ({ ok: true, url: URL }),
-    missionBrain: (ask, relay) => missionBrainFor(door, { backends: w.narrow && !asks++ ? BACKENDS.slice(0, 1) : BACKENDS, hqHost: 'hq', probe: () => null, relay }, ask),
+    missionBrain: (ask, relay) => missionBrainFor(door, { backends: BACKENDS, hqHost: 'hq', probe: () => null, relay }, ask),
     accountPin,
     launch: () => ({ ok: true, detail: 'started' }), launchMission: () => ({ ok: true, id: 'sim-mission' }), readMission: () => ({ status: 'running', id: 'sim-mission' }),
   } as Partial<ConductorPorts> as ConductorPorts;
@@ -81,15 +82,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         relayHost: tick(root('relay-host'), { full: ['agy'], path: 'mission', goals: one }),
         capsule: tick(root('capsule'), { full: ['agy'], native: true, path: 'capsule', goals: one }),
         // Both seats taken: A waits, and B, which its host can run by itself, goes in the same tick.
-        behind: tick(root('behind'), { full: all, native: true, path: 'capsule', goals: { A: {}, B: { missionAgent: 'agy' } } }),
-        // Another brain has a seat, only A cannot use it: B still thinks there.
-        narrow: tick(root('narrow'), { full: ['agy'], path: 'mission', narrow: true, goals: { A: {}, B: {} } }),
+        behind: tick(root('behind'), { full: SHARED.map(b => b.id), native: true, path: 'capsule', goals: { A: {}, B: { missionAgent: 'agy' } } }),
+        // Another brain has a seat, only A cannot use it (A names a security class, which that brain never gets): B still thinks there.
+        narrow: tick(root('narrow'), { full: ['claude'], path: 'mission', goals: { A: { contract: { core: [{ security4: 'authz' }] } } as unknown as Partial<GoalRow>, B: {} } }),
         gatewayFull: tick(root('gateway-full'), { full: all, gateway: true, path: 'mission', goals: one }),
       };
       ctx.recorder.event('relay-seat-full', got);
       const want: typeof got = {
         free: { placed: { A: 'agy' }, waits: [] }, gateway: { placed: { A: 'claude' }, waits: [] }, relayHost: { placed: { A: 'claude' }, waits: [] },
-        capsule: { placed: { A: 'claude' }, waits: [] }, behind: { placed: { B: 'direct' }, waits: ['A'] }, narrow: { placed: { B: 'claude' }, waits: ['A'] }, gatewayFull: { placed: {}, waits: ['A'] },
+        capsule: { placed: { A: 'codex' }, waits: [] }, behind: { placed: { B: 'direct' }, waits: ['A'] }, narrow: { placed: { B: 'agy' }, waits: ['A'] }, gatewayFull: { placed: {}, waits: ['A'] },
       };
       const failed = (Object.keys(want) as (keyof typeof want)[]).filter(k => JSON.stringify(got[k]) !== JSON.stringify(want[k]));
       return failed.length ? { ok: false, diff: failed.map(k => `${k}: ${JSON.stringify(got[k])}`).join(' · ') } : { ok: true };

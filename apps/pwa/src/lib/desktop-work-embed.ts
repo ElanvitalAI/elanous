@@ -38,6 +38,20 @@ export function isDesktopEmbed(search: string, query: Readonly<Record<string, st
   return Object.entries(query).every(([key, value]) => params.get(key) === value);
 }
 
+/** Loads another page of the app where this one stands. A pane of the desktop or of the phone app shows pages without the menus of the web, and
+ *  says so in the address (`?embed=`): a full load without that mark brought the whole web app, with its own terminal, into the chat of the
+ *  phone (CEO 12-29). An address of another site is left alone. */
+export function samePane(url: string | URL, here: { readonly href?: string; readonly search?: string } = window.location): string {
+  const mark = new URLSearchParams(here.search ?? '').get('embed');
+  if (!mark) return String(url);
+  try {
+    const next = new URL(String(url), here.href);
+    if (next.origin !== new URL(here.href ?? '').origin || !next.pathname.startsWith('/app/') || next.searchParams.has('embed')) return String(url);
+    next.searchParams.set('embed', mark);
+    return `${next.pathname}${next.search}${next.hash}`;
+  } catch { return String(url); }
+}
+
 /** The reveal button's words: the file manager of the machine the desktop runs on. */
 export function revealLabel(platform: string): string {
   const p = platform.toLowerCase();

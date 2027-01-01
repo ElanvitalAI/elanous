@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LIVE-EYES-OPERATOR-VIEW": {
+      "expect": "green",
+      "greenSince": "2026-12-31 LIVE-EYES-OPERATOR-VIEW",
+      "reason": "The shipped CLI reports recorded talk durations, costs and endings, and leaves unfinished costs unknown."
+    }
+  }
+}

@@ -37,21 +37,16 @@ describe('M2-3 · PresetCardGrid · mount surface', () => {
     expect(html).toContain('Sleep mode');
   });
 
-  test('preset icons rendered', () => {
-    const html = render();
-    expect(html).toContain('💬');
-    expect(html).toContain('📋');
-    expect(html).toContain('🏥');
-    expect(html).toContain('🎬');
-    expect(html).toContain('🌙');
+  test('presets are told apart by name and sentence, not by emoji (DESIGN.md)', () => {
+    expect(render()).not.toMatch(/💬|📋|🏥|🎬|🌙/u);
   });
 
   test('tier badges show stt/llm/tts/cap', () => {
     const html = render();
-    expect(html).toContain('stt:loaded');
-    expect(html).toContain('llm:best');
-    expect(html).toContain('tts:best');
-    expect(html).toContain('cap:$20');
+    expect(html).toContain('Listening Loaded');
+    expect(html).toContain('Thinking Best');
+    expect(html).toContain('Speaking Best');
+    expect(html).toContain('Up to $20 a month');
   });
 
   test('no active-preset banner on initial mount (localStorage absent in SSR)', () => {

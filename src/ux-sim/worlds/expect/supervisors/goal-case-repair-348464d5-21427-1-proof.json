@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-348464D5-21427-1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 CASE-REPAIR-348464D5-21427-1",
+      "reason": "The exact promised desktop scene resolves and passes its original checks."
+    }
+  }
+}

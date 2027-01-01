@@ -55,6 +55,16 @@ import {
 const REALTIME_URL = 'wss://api.elevenlabs.io/v1/speech-to-text/realtime';
 const DEFAULT_MODEL_ID = 'scribe_v2_realtime';
 const SAMPLE_RATE = 16_000;
+/** People talking around us, not to us: measured 2026-12-28 on the same recordings under a crowd, this model kept the Korean the v2 model
+ *  left out, wrote Japanese as Japanese and gave the first word in 0.7 instead of 2.1 seconds, at the same price. */
+const CONTINUOUS: Readonly<Record<string, string>> = {
+  model_id: 'scribe_v3_live',
+  commit_strategy: 'turn_prediction', // a crowd leaves no silence to wait for
+  end_of_turn_threshold: '0.7',
+  end_of_turn_silence_ms: '300',
+  multilang_mode: 'true',
+  include_language_detection: 'true',
+};
 /** `await opened` 무기한 행 방지 — openai-realtime-stt 의 동일 상수 이식
  *  (보이스 품질 갭 #2 · RESEARCH-voice-arc-history-vs-discord §3.2). */
 const HANDSHAKE_TIMEOUT_MS = 10_000;
@@ -103,12 +113,14 @@ export class ElevenLabsScribeRealtimeProvider implements StreamingSTTProvider {
       model_id: opts.model ?? this.defaultModel,
       audio_format: `pcm_${SAMPLE_RATE}`,
       commit_strategy: 'manual',
+      ...(opts.continuous ? CONTINUOUS : {}),
+      ...(opts.model ? { model_id: opts.model } : {}),
     });
     if (opts.language) params.set('language_code', opts.language);
     const url = `${REALTIME_URL}?${params.toString()}`;
     if (debug.enabled)
       debug.log('voice.stt.elevenlabs', 'ws.construct', {
-        model: opts.model ?? this.defaultModel,
+        model: params.get('model_id'),
         language: opts.language ?? null,
         runtime: typeof (globalThis as { Bun?: unknown }).Bun !== 'undefined' ? 'bun' : 'node',
       });
@@ -183,10 +195,12 @@ export class ElevenLabsScribeRealtimeProvider implements StreamingSTTProvider {
         }
         case 'committed_transcript':
         case 'committed_transcript_with_timestamps': {
+          // With the language each sentence comes twice; the one that names the language is the one we take.
+          if (opts.continuous && type === 'committed_transcript') return;
           const text = typeof msg.text === 'string' ? msg.text : '';
           if (debug.enabled)
             debug.log('voice.stt.elevenlabs', 'transcript.committed', { chars: text.length });
-          if (text) opts.onFinal?.(text);
+          if (text) opts.onFinal?.(text, typeof msg.language_code === 'string' ? msg.language_code : undefined);
           // Single-utterance contract — the commit closes the turn.
           if (finalizing) {
             try { ws.close(); } catch { /* already closing */ }
@@ -262,6 +276,7 @@ export class ElevenLabsScribeRealtimeProvider implements StreamingSTTProvider {
 
     return {
       pushAudio: (pcm: Buffer) => { sendChunk(pcm, false); },
+      ...(opts.continuous ? { commit: () => { sendChunk(Buffer.alloc(0), true); } } : {}),
       finalize: async () => {
         if (closed) { recordUsage(); return; }
         finalizing = true;

@@ -27,6 +27,7 @@ export interface AcctPolicy {
   readonly unansweredMail: { readonly windowH: number; readonly degradedAt: number; readonly sickAt: number };
   readonly prescriptionsUnconsumed: { readonly degradedAt: number };
   readonly outcomeRaiseFailure: { readonly ledger: string };
+  readonly effectRepair: { readonly rounds: number; readonly dailyLimit: number };
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -45,6 +46,9 @@ export function parseAcctPolicy(doc: unknown): AcctPolicy {
   const po = sec(doc, 'prescription_overdue'); const rf = sec(doc, 'outcome_raise_failure');
   const um = sec(doc, 'unanswered_mail');
   const pu = sec(doc, 'prescriptions_unconsumed');
+  const er = sec(doc, 'effect_repair');
+  const rounds = num(er, 'rounds', 'effect_repair'); const dailyLimit = num(er, 'daily_limit', 'effect_repair');
+  if (!Number.isInteger(rounds) || !Number.isInteger(dailyLimit)) throw new Error('sup-audit-kpi: effect_repair limits must be integers');
   const mailDegraded = num(um, 'degraded_at', 'unanswered_mail');
   const mailSick = num(um, 'sick_at', 'unanswered_mail');
   if (mailSick < mailDegraded) throw new Error('sup-audit-kpi: unanswered_mail.sick_at must be ≥ degraded_at');
@@ -60,6 +64,7 @@ export function parseAcctPolicy(doc: unknown): AcctPolicy {
     unansweredMail: { windowH: num(um, 'window_h', 'unanswered_mail'), degradedAt: mailDegraded, sickAt: mailSick },
     prescriptionsUnconsumed: { degradedAt: num(pu, 'degraded_at', 'prescriptions_unconsumed') },
     outcomeRaiseFailure: { ledger: txt(rf, 'ledger', 'outcome_raise_failure') },
+    effectRepair: { rounds, dailyLimit },
   };
 }
 
@@ -84,17 +89,19 @@ export interface AccountabilityFacts {
 }
 export const UNKNOWN_FACTS: AccountabilityFacts = { opProxy: null, effectRatio: null, tickRun: null, overdue: null, unansweredMail: null, prescriptionsUnconsumed: null };
 
-/** Count direct inbound reply obligations older than the policy window, grouped by owning address. */
-export function unansweredMailByRecipient(db: Database, now: Date, p: AcctPolicy): Map<string, number> {
+/** Count open direct inbound reply obligations in the policy window, grouped by owning address.
+ * `minimumAgeH` is the live auditor's response grace; the standalone reader keeps its full policy window by default. */
+export function unansweredMailByRecipient(db: Database, now: Date, p: AcctPolicy, minimumAgeH = 0): Map<string, number> {
   const cutoff = new Date(now.getTime() - p.unansweredMail.windowH * 3_600_000).toISOString();
-  const rows = db.query<{ recipient: string; n: number }, [string, string]>(`SELECT UPPER(m.recipient) AS recipient, COUNT(*) AS n
+  const matureAt = new Date(now.getTime() - minimumAgeH * 3_600_000).toISOString();
+  const rows = db.query<{ recipient: string; n: number }, [string, string, string, string]>(`SELECT UPPER(m.recipient) AS recipient, COUNT(*) AS n
     FROM msg_messages m
-    WHERE m.created_at < ? AND (m.expires_at IS NULL OR m.expires_at > ?)
+    WHERE m.created_at >= ? AND m.created_at <= ? AND m.created_at <= ? AND (m.expires_at IS NULL OR m.expires_at > ?)
       AND m.recipient <> 'ALL' AND m.recipient NOT LIKE 'group:%' AND m.sender <> m.recipient
       AND COALESCE(m.kind, '') <> 'info' AND COALESCE(m.intent, '') <> 'info'
       AND (m.needs_ack = 1 OR (m.needs_ack IS NULL AND COALESCE(m.intent, m.kind) IN ('request', 'decision', 'ask', 'question')))
       AND NOT EXISTS (SELECT 1 FROM msg_messages r WHERE r.reply_to = m.id AND r.sender = m.recipient AND r.recipient = m.sender)
-    GROUP BY UPPER(m.recipient)`).all(cutoff, now.toISOString());
+    GROUP BY UPPER(m.recipient)`).all(cutoff, now.toISOString(), matureAt, now.toISOString());
   return new Map(rows.map(r => [r.recipient, r.n]));
 }
 
@@ -109,8 +116,10 @@ export function opProxyCount(rows: readonly { readonly sender: string; readonly 
 
 /** Effect ratio from the window's journal rows: an `acted` row whose (action, target) pair was acted ≥ repeat_same_pair times in the
  *  window is a no-effect repeat (had it worked, it would not be needed again). */
-export function effectRatio(rows: readonly { readonly status: string; readonly action: string; readonly target: string }[], p: AcctPolicy): number | null {
-  const acted = rows.filter(r => r.status === 'acted');
+export function effectRatio(rows: readonly { readonly status: string; readonly action: string; readonly target: string; readonly verification?: string | null }[], p: AcctPolicy): number | null {
+  // A readback journals a second row, not a second action. Keep it in the journal,
+  // but do not turn a verified action into a spurious repeated-action finding.
+  const acted = rows.filter(r => r.status === 'acted' && r.verification == null);
   if (acted.length < p.actionEffect.minActs) return null;
   const n = new Map<string, number>();
   for (const r of acted) { const k = `${r.action}\u0000${r.target}`; n.set(k, (n.get(k) ?? 0) + 1); }

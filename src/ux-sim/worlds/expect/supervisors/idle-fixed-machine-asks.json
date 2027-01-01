@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/IDLE-FIXED-MACHINE-ASKS": {
+      "expect": "green",
+      "greenSince": "2026-12-23 IDLE-FIXED-MACHINE-ASKS",
+      "reason": "An expired idle fixed server is asked about once and never deleted; an expired spot is cleaned up."
+    }
+  }
+}

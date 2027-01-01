@@ -1,0 +1,21 @@
+# BOOK-ON-WINDOWS-MADE-NOT-CHECKED — what the first book on a Windows PC fetches, and from where. Nothing else is fetched.
+# Python is Elanous' own (the doctor's venv); the person's PATH and own Python are never used or changed.
+# PyMuPDF (AGPL or commercial) is NOT in this list: on Windows a book is made without the quality gate until the gate
+# reads the PDF with a permissive reader (cell BOOK-GATE-READS-PDF-WITH-PYPDFIUM2).
+typst:
+  version: '0.15.1'
+  # https://github.com/typst/typst/releases/tag/v0.15.1 — size and digest as the release page gave them on 2026-12-30
+  url: https://github.com/typst/typst/releases/download/v0.15.1/typst-x86_64-pc-windows-msvc.zip
+  sha256: 19ce3551153c2fe7ee9fa2f95208310c8f4d3209fedb699e0333faf8913f6736
+  bytes: 22463684
+  # the folder inside the zip that holds typst.exe
+  folder: typst-x86_64-pc-windows-msvc
+packages:
+  # every line of this file carries its version and SHA-256; pip is called with --require-hashes --no-deps
+  file: skills/bookforge/requirements-windows.txt
+  bytes: 110160
+# one fetch or install may take this long on a slow, shared line before it is ended and said
+step_timeout_ms: 900000
+# No answer from the other side within this many seconds: the fetch gives up and the person reads why (12-30: offline it took
+# 88 seconds). It bounds the connecting only; a slow line that does answer still finishes within step_timeout_ms.
+connect_timeout_s: 10

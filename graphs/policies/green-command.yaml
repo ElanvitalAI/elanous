@@ -22,19 +22,17 @@ prove_cell_min: 15          # one cell ends within it (eln sim prove-cell); a do
 prove_door_min: 120         # … but never more than this
 prove_host_rest_min: 10     # a checkout that could not receive main gives its seat back for minutes, not a whole door
 readers: 0                  # readings at the same time at HQ, by the Codex subscription · 0 = another program of ours reads until `eln sim verify-cell` is here
+cell_reviews: 6             # reviews of a whole cell on today's main at the same time, by the Codex subscription, for cells that only miss a clear review · 0 = nobody asks. Source: DIRECTOR 12-30
 read_min: 30
 verify_attempts: 3          # another server each time, then the cell waits for a person with its cause
 aside_hours: 24             # a cell set aside is looked at again after so long, or when its promise changes
 # Holds that wait for a measurement, by the words of their reason: the cell is counted where it stands and not as «a person decides». The signature stays held:
 # the judge reads the hold itself. A reason that also names money, customers, a real device, secrets or deletion stays with a person.
 holds_measure:
-  - No green signature without an undo record
   - undo records of the hourly re-seal batch may not sign before they are read again
   - The judge reads the undo records for the first time
   - put back at the first wrong signature
-  - until its scene goes red without the fix for each new row
   - 세 칸 이상에 복사된 칸이다
-  - 장면이 두 줄을 실제로 밟고 되돌리면 빨강이 될 때까지 서명하지 않는다
 stock_low: 100              # fewer cells than this wait to be measured: most places prepare · source: the CEO's plan 12-25, 86 cells an hour go into 50 green ones
 stock_high: 400             # more than this: most places measure
 prepare_places: 2           # preparing bundles at the same time, at most. As many as HQ asks readers at once (fleet-conductor.yaml#grid.reader_questions_at_once): more would only wait

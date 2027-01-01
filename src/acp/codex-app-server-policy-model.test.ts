@@ -7,6 +7,7 @@ import { CodexAppServerAgent } from './codex-app-server-agent.js';
 import * as accountStore from '../oauth/codex-account-store.js';
 import { codexAccountOfHome } from '../agent-mission/codex-cli-home.js';
 import { catalogRoute } from '../kit/resource-facts/llm-catalog.js';
+import { customerCliEnv } from '../kit/customer-cli-env.js';
 
 const homes: string[] = [];
 afterEach(() => { for (const h of homes.splice(0)) rmSync(h, { recursive: true, force: true }); });
@@ -69,5 +70,60 @@ describe('CODEX-ACP-RUNS-ITS-MODEL', () => {
     expect(codexAccountOfHome('/h/.codex-team', ports)).toBe('team');
     for (const same of ['/h/.codex-team/', '~/.codex-team', ' ~/x/../.codex-team/ ']) expect(codexAccountOfHome(same, ports)).toBe('team');
     expect(codexAccountOfHome('/h/.codex', ports)).toBeNull();
+  });
+});
+
+describe('CODEX-CLI-GETS-ONLY-NAMED-ELANOUS-VALUES', () => {
+  test('keeps customer values and only the policy-owned key plus named Elanous values', () => {
+    const env = customerCliEnv({
+      OPENAI_API_KEY: 'openai-own',
+      ANTHROPIC_API_KEY: 'anthropic-other',
+      OPENROUTER_API_KEY: 'router-other',
+      GITHUB_TOKEN: 'github-customer',
+      AWS_ACCESS_KEY_ID: 'aws-customer',
+      HTTPS_PROXY: 'http://proxy.customer.invalid',
+      ELANOUS_CODEX_ACCOUNT: 'team',
+      ELANOUS_CODEX_TURN_MAX_MS: '1000',
+      ELANOUS_NEW_CONTROL: 'must-not-escape',
+      ELANOUS_SECRET_TOKEN: 'must-not-escape',
+      elanous_new_control: 'must-not-escape', anthropic_api_key: 'must-not-escape',
+    }, 'codex');
+
+    expect(env).toEqual({
+      GITHUB_TOKEN: 'github-customer',
+      AWS_ACCESS_KEY_ID: 'aws-customer',
+      HTTPS_PROXY: 'http://proxy.customer.invalid',
+    });
+  });
+
+  test('Codex production start passes the filtered env as a complete child env', async () => {
+    let spawned: { env?: Record<string, string>; inheritParentEnv?: boolean } | undefined;
+    const client = new Proxy({}, { get: (_target, key) => key === 'request'
+      ? async () => ({ capabilities: {}, serverInfo: {} })
+      : key === 'then' ? undefined : () => {} });
+    const child = { on: () => child, once: () => child, removeListener: () => child, kill: () => true, killed: false, pid: 1 };
+    const agent = new CodexAppServerAgent({
+      backendId: 'codex-app-server', cwd: tmpdir(),
+      env: {
+        OPENAI_API_KEY: 'own', ANTHROPIC_API_KEY: 'other', GITHUB_TOKEN: 'customer',
+        AWS_SECRET_ACCESS_KEY: 'customer', HTTPS_PROXY: 'http://proxy.invalid',
+        ELANOUS_CODEX_ACCOUNT: 'team', ELANOUS_UNRELATED: 'no',
+      },
+      idleTimeoutMs: 0,
+      _spawnFactory: (opts) => { spawned = opts; return { client, child } as never; },
+      _threadIndexForTesting: { put() {}, get: () => null, touch: () => null, list: () => [] } as never,
+    });
+    await agent.start();
+    await agent.stop();
+    expect(spawned?.inheritParentEnv).toBe(false);
+    expect(spawned?.env).toMatchObject({
+      GITHUB_TOKEN: 'customer', AWS_SECRET_ACCESS_KEY: 'customer',
+      HTTPS_PROXY: 'http://proxy.invalid',
+      CODEX_HOME: expect.any(String), PATH: process.env.PATH,
+    });
+    expect(spawned?.env).not.toHaveProperty('OPENAI_API_KEY');
+    expect(spawned?.env).not.toHaveProperty('ELANOUS_CODEX_ACCOUNT');
+    expect(spawned?.env).not.toHaveProperty('ANTHROPIC_API_KEY');
+    expect(spawned?.env).not.toHaveProperty('ELANOUS_UNRELATED');
   });
 });

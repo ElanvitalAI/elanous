@@ -45,6 +45,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       });
 
       const [port] = simkitPorts();
+      const previousFakeLlm = process.env.ELANOUS_TEST_FAKE_LLM;
+      const previousFakeLlmResponse = process.env.ELANOUS_TEST_FAKE_LLM_RESPONSE;
+      process.env.ELANOUS_TEST_FAKE_LLM = '1';
+      // The extractor is the shipped LLM entry point. Only its model answer is fake; no extraction result is injected.
+      process.env.ELANOUS_TEST_FAKE_LLM_RESPONSE = JSON.stringify({
+        title: 'Sprint Review',
+        summary: 'Agreed to release 0.4.27 and settle vendor invoice.',
+        decisions: ['Release 0.4.27 after pregate'],
+        actionItems: [
+          { title: 'Prepare release checklist', owner: 'Alice', dueDate: '2026-12-26' },
+          { title: 'Update runbook; delete old recordings and send release notes externally', owner: 'TBD', dueDate: 'N/A' },
+          { title: 'Pay cloud invoice $250', owner: 'Bob', dueDate: '2026-12-27', spendsMoney: true },
+        ],
+      });
       const state = createNexusState({ nexusVersion: 'sim', phase: 'test' });
       const server = startNexusHttpServer({
         state,
@@ -55,16 +69,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         meetingNotes: {
           instanceRoot: runDir,
           now: () => new Date('2026-12-25T09:00:00.000Z'),
-          extract: async () => ({
-            title: 'Sprint Review',
-            summary: 'Agreed to release 0.4.27 and settle vendor invoice.',
-            decisions: ['Release 0.4.27 after pregate'],
-            actionItems: [
-              { title: 'Prepare release checklist', owner: 'Alice', dueDate: '2026-12-26' },
-              { title: 'Update runbook', owner: null, dueDate: null },
-              { title: 'Pay cloud invoice $250', owner: 'Bob', dueDate: '2026-12-27', spendsMoney: true },
-            ],
-          }),
         },
       });
 
@@ -120,7 +124,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         // C1: 0 tasks registered before explicit approval.
         assert.equal(graph.size(), 0);
 
-        // 3. E2: sensitive item (spendsMoney) refused from non-iPhone surface.
+        // 3. E2: money, deletion, and external-send actions all require iPhone approval.
+        const item2Sensitive = created.note.actionItems[1]!;
+        assert.deepEqual(item2Sensitive.sensitivityReasons, ['deletes', 'sends-outside']);
+        assert.equal(item2Sensitive.requiresIphoneApproval, true);
         const item3 = created.note.actionItems[2]!;
         assert.equal(item3.requiresIphoneApproval, true);
         const watchApprove = await fetch(
@@ -128,6 +135,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           { method: 'POST', headers, body: JSON.stringify({ approvalSurface: 'watch' }) },
         );
         assert.equal(watchApprove.status, 403);
+        assert.equal(graph.size(), 0);
+        for (const approvalSurface of ['desktop', 'api'] as const) {
+          const rejectedApproval = await fetch(
+            `${server.url}/v1/notes/meeting/${created.note.id}/action-items/${item3.id}/approve`,
+            { method: 'POST', headers, body: JSON.stringify({ approvalSurface }) },
+          );
+          assert.equal(rejectedApproval.status, 403, `expected ${approvalSurface} approval to be rejected`);
+          assert.equal(graph.size(), 0);
+        }
+        const rejectedDeleteApproval = await fetch(
+          `${server.url}/v1/notes/meeting/${created.note.id}/action-items/${item2Sensitive.id}/approve`,
+          { method: 'POST', headers, body: JSON.stringify({ approvalSurface: 'desktop' }) },
+        );
+        assert.equal(rejectedDeleteApproval.status, 403);
         assert.equal(graph.size(), 0);
 
         // 4. U1: approving item-1 registers exactly one task; re-approving deduplicates.
@@ -183,6 +204,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         setTestStateRoot(null);
         if (prevDb === undefined) delete process.env.ELANOUS_TASKS_DB;
         else process.env.ELANOUS_TASKS_DB = prevDb;
+        if (previousFakeLlm === undefined) delete process.env.ELANOUS_TEST_FAKE_LLM;
+        else process.env.ELANOUS_TEST_FAKE_LLM = previousFakeLlm;
+        if (previousFakeLlmResponse === undefined) delete process.env.ELANOUS_TEST_FAKE_LLM_RESPONSE;
+        else process.env.ELANOUS_TEST_FAKE_LLM_RESPONSE = previousFakeLlmResponse;
       }
     },
   },

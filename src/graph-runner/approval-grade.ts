@@ -19,6 +19,10 @@ export function dangerKind(policy: GradePolicy | null, ...texts: Array<string | 
   return undefined;
 }
 
+/** Is this yes one that cannot be taken back? Not said = it is. Words of money, secrets, sending or deleting in the question make it so whatever was declared. */
+export const finalYes = (policy: GradePolicy | null, graphId: string, asked: { readonly nodeId: string; readonly message: string; readonly irreversible?: false }): boolean =>
+  asked.irreversible !== false || !!dangerKind(policy, graphId, asked.nodeId, asked.message);
+
 /** Follow every declared exit, stopping at the next approval. A step that runs anything is unknown work unless the policy names it for `graphFile`. */
 export function gradeReachable(
   policy: GradePolicy | null, start: string, nodes: readonly GraphNodeSpec[], edges: readonly GraphEdgeSpec[],

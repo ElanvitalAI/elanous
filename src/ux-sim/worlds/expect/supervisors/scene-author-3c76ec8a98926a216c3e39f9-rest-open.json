@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-AUTHOR-3C76EC8A98926A216C3E39F9-REST-OPEN": {
+      "expect": "green",
+      "reason": "Synthetic capacity waits exercise recovery and the existing proof remains green.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

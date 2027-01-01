@@ -121,9 +121,15 @@ export function emitNodeResult<T extends Record<string, unknown>>(result: T & { 
 }
 
 export interface CommandResult { status: number | null; stdout: string; stderr: string }
-export type CommandRunner = (command: string, args: string[], cwd?: string, timeoutMs?: number) => CommandResult;
-export const runCommand: CommandRunner = (command, args, cwd, timeoutMs) => {
-  const result = spawnSync(command, args, { cwd, timeout: timeoutMs, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+export type CommandRunner = (command: string, args: string[], cwd?: string, timeoutMs?: number,
+  /** Changes to the environment of this one program; undefined takes a name away. */
+  env?: Record<string, string | undefined>) => CommandResult;
+
+/** This process's environment with some names changed or (undefined) taken away. */
+export const changedEnv = (over: Record<string, string | undefined>): NodeJS.ProcessEnv =>
+  Object.fromEntries(Object.entries({ ...process.env, ...over }).filter(([, value]) => value !== undefined)) as NodeJS.ProcessEnv;
+export const runCommand: CommandRunner = (command, args, cwd, timeoutMs, env) => {
+  const result = spawnSync(command, args, { cwd, timeout: timeoutMs, ...(env ? { env: changedEnv(env) } : {}), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
   return { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr || (result.error ? String(result.error) : '') };
 };
 

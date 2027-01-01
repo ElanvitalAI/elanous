@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RAIL-PASSES-BY-BAD-COMMIT": {
+      "expect": "green",
+      "reason": "The rail passes by named bad commits through the real install door until repair or expiry.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

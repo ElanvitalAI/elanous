@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PROMISE-KEPT-PROMISE-KEPT-COEVO-GROWTH-PATH-FIGMA": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Runs the existing promise-kept coevolution rehearsal without changing its checks. Checks the generated JSON only; no Figma document was opened or edited because this environment has no Figma connection. See COEVO-GROWTH-PATH-FIGMA-PARTIAL.evidence.md."
+    }
+  }
+}

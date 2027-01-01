@@ -15,7 +15,7 @@ import { GhosttyRuntime, GhosttyTerminalCore } from '../../../../apps/pwa/src/co
 import { renderGhosttyFrame, type GhosttyCanvas } from '../../../../apps/pwa/src/components/terminal/ghostty/renderer';
 import { probeDaemon } from '../../../desktop/daemon-health.js';
 import { RouteRecovery } from '../../../desktop/route-recovery.js';
-import { simWorldUnixSocketDir } from '../../world.js';
+import { shortSocketDir } from '../../world.js';
 import type { SimWorldScenario } from '../types.js';
 
 async function waitFor(predicate: () => boolean, label: string): Promise<void> {
@@ -39,13 +39,17 @@ async function observeStream(root: string, runtime: GhosttyRuntime) {
   };
   const priorTmp = process.env.TMPDIR;
   if (process.platform === 'darwin' && priorTmp?.includes('/simkit/')) process.env.TMPDIR = priorTmp.slice(0, priorTmp.indexOf('/simkit/'));
-  let alias: string;
-  try { alias = simWorldUnixSocketDir('desk-shell'); }
+  let socketDir: ReturnType<typeof shortSocketDir>;
+  try { socketDir = shortSocketDir(root, 'desk-shell'); }
   finally { if (priorTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = priorTmp; }
-  const stateRoot = join(alias, 'e');
-  mkdirSync(stateRoot, { recursive: true });
-  const server = await startElsServer({ stateRoot, stall: false, spawn: () => pty });
-  if ('exitCode' in server) { rmSync(alias, { recursive: true, force: true }); throw new Error(`els start: ${server.message}`); }
+  const stateRoot = join(socketDir.dir, 'e');
+  const cleanup = () => { try { rmSync(socketDir.dir, { recursive: true, force: true }); } finally { socketDir.close(); } };
+  let server: Awaited<ReturnType<typeof startElsServer>>;
+  try {
+    mkdirSync(stateRoot, { recursive: true });
+    server = await startElsServer({ stateRoot, stall: false, spawn: () => pty });
+    if ('exitCode' in server) throw new Error(`els start: ${server.message}`);
+  } catch (error) { cleanup(); throw error; }
   const viewers: Array<{ core: GhosttyTerminalCore; attached: ReturnType<typeof attachEls> }> = [];
   try {
     const created = server.core.newPane({ ws: 'DESK', cwd: root, command: ['sh'] });
@@ -166,7 +170,7 @@ async function observeStream(root: string, runtime: GhosttyRuntime) {
     } finally { fast.detach(); socket.destroy(); }
   } finally {
     for (const view of viewers) { view.attached.detach(); view.core.dispose(); }
-    try { await server.close(); } finally { rmSync(alias, { recursive: true, force: true }); }
+    try { await server.close(); } finally { cleanup(); }
   }
 }
 
@@ -205,9 +209,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         fillRect: (x, y, w, h) => { calls.push(`rect ${String(canvas.fillStyle)} ${x},${y},${w},${h}`); },
         fillText: (text, x, y) => { calls.push(`text ${canvas.font} ${String(canvas.fillStyle)} ${text} ${x},${y}`); },
       };
-      renderGhosttyFrame(canvas, canvasTerminal.snapshot(), { cellWidth: 10, cellHeight: 20, fontFamily: 'mono', fontSize: 16 });
+      renderGhosttyFrame(canvas, canvasTerminal.snapshot(), { cellWidth: 10, cellHeight: 20, fontFamily: 'mono', fontSize: 16, baseline: 15 });
       const expected = ['rect rgb(0,0,0) 0,0,60,40', 'rect rgb(181,189,104) 0,0,10,20',
-        'text bold 16px mono rgb(255,255,255) A 0,0', 'text 16px mono rgb(255,255,255) 한 10,0',
+        'text bold 16px mono rgb(255,255,255) A 0,15', 'text 16px mono rgb(255,255,255) 한 10,15',
         'rect rgb(255,255,255) 30,18,10,2'];
       const ok = JSON.stringify(calls) === JSON.stringify(expected);
       ctx.recorder.event('desktop-shell.canvas', { calls, ok });

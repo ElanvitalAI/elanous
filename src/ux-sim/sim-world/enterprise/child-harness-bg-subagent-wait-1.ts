@@ -5,7 +5,7 @@ import type { BackgroundTaskView } from '../../../worker/capsule-background-wait
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'CHILD-HARNESS-BG-SUBAGENT-WAIT-1',
+  id: 'CHILD-HARNESS-BG-SUBAGENT-WAIT-1-ENTERPRISE',
   title: 'Observe child harness turn end with concurrent background agents',
   async run(ctx) {
     const { continueAfterBackgroundSubagents } = await import('../../../cli/agent-cli.js');

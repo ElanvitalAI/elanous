@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-CB86C6D604486C5B3446-7987-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Keep completed work and arrange missing proof scene on missing-proof-evidence triage (FU-RECOVERY-CB86C6D604486C5B3446-7987)."
+    }
+  }
+}

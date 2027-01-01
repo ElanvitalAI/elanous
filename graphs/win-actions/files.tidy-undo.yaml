@@ -1,0 +1,10 @@
+id: files.tidy-undo
+title: Tidy my Downloads — take back the last tidy of this folder; once more takes back the one before it. Say what could not go back (unsafe)
+kind: change
+input:
+  type: object
+  required: [path]
+  properties:
+    path: { type: string }
+run:
+  ts: src/win-actions/files-tidy.ts

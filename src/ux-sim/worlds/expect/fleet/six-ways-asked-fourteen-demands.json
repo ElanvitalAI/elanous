@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ASKED-FOURTEEN-DEMANDS": {
+      "expect": "red",
+      "reason": "The subscription comparison is not measured; no winner or scores can be claimed.",
+      "redReason": "subscription comparison not measured"
+    }
+  }
+}

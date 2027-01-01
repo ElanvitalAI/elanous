@@ -7,7 +7,7 @@
 //    Both ledgers absent (a host that does not land) = inert (one fact, no alert).
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { emptyOutOfTrainState, outOfTrainTick, parseOutOfTrainPolicy, type OutOfTrainDoors, type OutOfTrainPolicy, type OutOfTrainState, type ReadText } from '../../kit/out-of-train-merge/index.js';
+import { emptyOutOfTrainState, outOfTrainTick, parseOutOfTrainPolicy, type OutOfTrainDoors, type OutOfTrainPolicy, type OutOfTrainState, type ReadText, type SeenCommit } from '../../kit/out-of-train-merge/index.js';
 
 const REPO = resolve(import.meta.dir, '../../..');
 export const OUT_OF_TRAIN_POLICY_PATH = join(REPO, 'graphs', 'policies', 'out-of-train-merge.yaml');
@@ -34,6 +34,73 @@ export interface OutOfTrainLive {
   post(key: string, to: string, body: string, kind: string): number | string | null | false;
   /** The re-gate request · default = GATE-DESK pregate-light submit. */
   recheck?: OutOfTrainDoors['recheck'];
+  /** Optional PR login resolver (defaults to local pr-meta.json + gh pr view when a GitHub remote exists). */
+  prLogin?: OutOfTrainDoors['prLogin'];
+  /** Optional landing server resolver (defaults to stateRoot land-graph receipts). */
+  landingServer?: OutOfTrainDoors['landingServer'];
+}
+
+function readJsonRecord(path: string): Record<string, unknown> | null {
+  try {
+    if (!existsSync(path)) return null;
+    const v = JSON.parse(readFileSync(path, 'utf8')) as unknown;
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+  } catch { return null; }
+}
+
+function serverFromReceipt(r: Record<string, unknown> | null): string | null {
+  if (!r) return null;
+  for (const k of ['server', 'host', 'actualHost'] as const) {
+    const v = r[k];
+    if (typeof v === 'string' && v.trim()) return v.trim();
+  }
+  return null;
+}
+
+function defaultLandingServer(stateRoot: string, commit: SeenCommit): string | null {
+  const lg = join(stateRoot, 'land-graph');
+  const sha12 = commit.sha.slice(0, 12);
+  const candidates = [
+    join(lg, 'train-receipts', `${sha12}.json`),
+    join(lg, 'land-receipts', `${sha12}.json`),
+    join(lg, 'land-receipts', `${commit.sha}.json`),
+    ...(commit.pr !== null ? [
+      join(lg, 'land-receipts', `${commit.pr}.json`),
+      join(lg, 'smart-merge', `${commit.pr}-${sha12}.json`),
+    ] : []),
+  ];
+  for (const path of candidates) {
+    const srv = serverFromReceipt(readJsonRecord(path));
+    if (srv) return srv;
+  }
+  return null;
+}
+
+function defaultPrLogin(stateRoot: string, pr: number, git: OutOfTrainDoors['git']): string | null {
+  const meta = readJsonRecord(join(stateRoot, 'loop-agents', 'judge-butler', 'pr-meta.json'));
+  const entry = meta?.[String(pr)];
+  if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+    const rec = entry as Record<string, unknown>;
+    const mergedBy = rec.mergedBy;
+    if (typeof mergedBy === 'string' && mergedBy.trim()) return mergedBy.trim();
+    if (mergedBy && typeof mergedBy === 'object' && !Array.isArray(mergedBy)) {
+      const login = (mergedBy as Record<string, unknown>).login;
+      if (typeof login === 'string' && login.trim()) return login.trim();
+    }
+  }
+  const remote = git(['remote', 'get-url', 'origin']);
+  if (!remote.ok || !remote.lines.some(l => /github\.com/iu.test(l))) return null;
+  try {
+    const { runGhCliWithResult } = require('../../git-fs/gh-cli.js') as typeof import('../../git-fs/gh-cli.js');
+    const r = runGhCliWithResult(['pr', 'view', String(pr), '--json', 'mergedBy', '--jq', '.mergedBy.login // ""'], {
+      timeoutMs: 5_000,
+    });
+    if (r.ok) {
+      const login = (typeof r.stdout === 'string' ? r.stdout : r.stdout.toString('utf8')).trim();
+      if (login) return login;
+    }
+  } catch { /* fail open to committer / not known */ }
+  return null;
 }
 
 export function liveOutOfTrainDoors(o: OutOfTrainLive): OutOfTrainDoors {
@@ -63,6 +130,8 @@ export function liveOutOfTrainDoors(o: OutOfTrainLive): OutOfTrainDoors {
       const r = o.post(key, to, body, 'alert');
       return r === false ? 'failed' : r === null ? 'dup' : 'sent';
     },
+    prLogin: o.prLogin ?? ((pr) => defaultPrLogin(o.stateRoot, pr, o.git)),
+    landingServer: o.landingServer ?? ((commit) => defaultLandingServer(o.stateRoot, commit)),
     recheck: o.recheck ?? ((pr, sha) => {
       try {
         const gd = require('../../kit/gate-desk/live.js') as typeof import('../../kit/gate-desk/live.js');

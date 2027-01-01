@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WEAVE-CAPTAIN-FLEET-TEMPLATE": {
+      "expect": "green",
+      "greenSince": "2026-12-24 WEAVE-CAPTAIN-FLEET-TEMPLATE",
+      "reason": "A captain fleet is one weave: split, lend seats, carry pieces through handover@1, check and gather. Changing the number of seats or the kind of bodies changes values, not the picture. A piece whose server disappears goes on elsewhere and the weave shows both places."
+    }
+  }
+}

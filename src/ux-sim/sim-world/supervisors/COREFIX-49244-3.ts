@@ -8,6 +8,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const events: ScreenChatEvent[] = [];
       let release: ((value: boolean) => void) | undefined;
       let started = 0;
+      let enteredRun!: () => void;
+      const runEntered = new Promise<void>(resolve => { enteredRun = resolve; });
       const gate = createScreenChatGate({
         consent: { granted: () => stage !== 'consent', grant: () => {} },
         providers: { screen: 'configured screen provider', voice: 'configured voice provider' },
@@ -16,12 +18,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         emit: event => events.push(event),
         run: async (_instruction, { signal }) => {
           started++;
+          enteredRun();
           if (signal.aborted) throw new Error('stopped');
           return await new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('stopped')), { once: true }));
         },
       });
       const pending = gate.submit({ text: ':screen Notes: delete old note', via: 'text' });
-      await Promise.resolve();
+      if (stage === 'run') await runEntered;
       gate.escape(); gate.escape();
       release?.(true);
       const result = await pending;

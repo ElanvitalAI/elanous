@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-CUT-PARK-TAKES-ITS-WORD-BACK": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "A park command that was cut (its file names a dead process) gets its word taken back from the server by the conductor's round and by the next park command; a command that still runs is left alone; a server that does not answer is asked again after ten minutes, not every round."
+    }
+  }
+}

@@ -193,10 +193,10 @@ describe('streamLLM usage observation', () => {
     expect(done[0]).toMatchObject({ textChars: 4, usage: { inputTokens: 13, outputTokens: 3 } });
   });
 
-  it('does not record unmeasured or failed streams', async () => {
-    const rows: unknown[] = [];
-    const logSpy = spyOn(debug, 'log').mockImplementation((category) => {
-      if (category === 'llm.usage') rows.push(category);
+  it('records unknown cost for unmeasured and failed streams', async () => {
+    const rows: Array<Record<string, unknown>> = [];
+    const logSpy = spyOn(debug, 'log').mockImplementation((category, event, data) => {
+      if (category === 'llm.usage' && event === 'llm-usage') rows.push((data ?? {}) as Record<string, unknown>);
     });
     try {
       expect(await streamLLM([{ role: 'user', content: 'plain' }], () => {}, {
@@ -213,7 +213,13 @@ describe('streamLLM usage observation', () => {
     } finally {
       logSpy.mockRestore();
     }
-    expect(rows).toHaveLength(0);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({ site: 'stream-llm', measured: false, missingReason: 'provider-usage-absent', cost: { kind: 'unknown' } });
+    expect(rows[1]).toMatchObject({ site: 'stream-llm', measured: false, missingReason: 'provider-call-failed', cost: { kind: 'unknown' } });
+    for (const row of rows) {
+      expect(row).not.toHaveProperty('inputTokens');
+      expect(row).not.toHaveProperty('outputTokens');
+    }
   });
 
   it('keeps successful text and router.done when usage observation throws', async () => {

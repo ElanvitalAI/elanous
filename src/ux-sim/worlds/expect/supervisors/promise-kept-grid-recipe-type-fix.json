@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-GRID-RECIPE-TYPE-FIX": {
+      "expect": "green",
+      "reason": "The shipped GRID-RECIPE-TYPE-FIX captain path lists every unfinished assigned file with its reason.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

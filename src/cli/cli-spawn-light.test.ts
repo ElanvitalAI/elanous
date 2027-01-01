@@ -22,6 +22,9 @@ describe('CLI-SPAWN-LIGHT · routing', () => {
     expect(selectLightCliRoute(['loop', 'agent', 'dsp', 'tick', '--json'])).toBe('loop-agent');
     expect(selectLightCliRoute(['loop', 'agent', 'list', '--json'])).toBe('loop-agent');
     expect(selectLightCliRoute(['loop', 'body', 'watchers-check-agent', 'tick', '--json'])).toBe('loop-agent');
+    expect(selectLightCliRoute(['--test', 'loop', 'activity', '--json'])).toBe('loop-activity');
+    expect(selectLightCliRoute(['loop', 'activity', '--json', '--unknown'])).toBeUndefined();
+    expect(selectLightCliRoute(['loop', 'activity', '--since', '1h', '--json'])).toBeUndefined();
     expect(selectLightCliRoute(['loop', 'trigger', 'tick', '--state-root', '/x'])).toBe('loop-trigger-tick');
     expect(selectLightCliRoute(['--config-dir', '/x', 'loop', 'trigger', 'tick'])).toBe('loop-trigger-tick');
     expect(selectLightCliRoute(['loop', 'trigger', 'tick', '--help-all'])).toBeUndefined();

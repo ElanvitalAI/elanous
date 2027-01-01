@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-9C9FCCE7B52CD5E286F5278B-PROOF": {
+      "expect": "green",
+      "reason": "The first child can use Agent while its grandchild cannot recurse, without changing an unrelated edit.",
+      "greenSince": "GOAL-SHARED-RED-9C9FCCE7B52CD5E286F5278B-PROOF"
+    }
+  }
+}

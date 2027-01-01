@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { accountPinFor, batchHostFromFact, loadFleetConductorPolicy } from '../../../kit/fleet-conductor/graph-nodes.js';
@@ -65,7 +65,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       git(root, 'init', '-q', '--bare', '-b', 'main', origin);
       git(root, 'init', '-q', '-b', 'main', repo);
       git(repo, 'remote', 'add', 'origin', origin);
-      git(repo, 'commit', '-qm', 'main', '--allow-empty');
+      mkdirSync(join(repo, 'scripts'), { recursive: true });
+      writeFileSync(join(repo, 'scripts', 'ci-typecheck-changed.ts'), 'process.exit(0);\n');
+      git(repo, 'add', 'scripts/ci-typecheck-changed.ts');
+      git(repo, 'commit', '-qm', 'main');
       git(repo, 'push', '-q', 'origin', 'main');
       git(root, 'clone', '-q', origin, spot);
       git(repo, 'checkout', '-qb', 'topic');

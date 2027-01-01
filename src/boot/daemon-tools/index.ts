@@ -1,9 +1,12 @@
+import { workTogetherSpec, dispatchChatWorkTogether } from './work-together-door.js';
 import { conveneOrganTool, dispatchConveneOrgan } from './convene-organ.js';
 import { notificationQuietHours, notificationQuietHoursTool } from './notification-quiet-hours.js';
 import { creativeWidgetTool, startCreativeWidget } from '../../creative/widget-tool.js';
 import { appCardTool, dispatchAppCard } from '../../nexus/apps/app-card-tool.js';
 import { asksToTake } from '../../works/asks.js';
 import { dispatchPagePart, pagePartTool } from '../../works/chat-part.js';
+import { dispatchPagePicture, pagePictureTool } from '../../works/chat-picture.js';
+import { dispatchPictureEdit, pictureEditTool } from '../../works/picture-edit.js';
 import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { buildInstalledPackQueryTool, dispatchInstalledPackQuery } from '../installed-pack-query.js';
 import { buildCapabilitySearchTool, CAPABILITY_SEARCH_NAME } from '../../skills/tools/tool-search-spec.js';
@@ -46,7 +49,8 @@ import { buildEditTool, dispatchEdit } from './edit.js';
 import { buildWriteTool, dispatchWrite } from './write.js';
 import { buildGrepTool, dispatchGrep } from './grep.js';
 import { buildReadTool, dispatchRead } from './read.js';
-import { buildNotesReadTool, buildNotesSearchTool, dispatchNotesRead, dispatchNotesSearch } from './notes.js';
+import { nexusRootDir } from '../../nexus/paths.js';
+import { buildNoteKeepTool, buildNotesReadTool, buildNotesSearchTool, dispatchNoteKeep, dispatchNotesRead, dispatchNotesSearch } from './notes.js';
 import {
   buildMarkStepDoneTool,
   buildPlanTool,
@@ -60,6 +64,7 @@ import {
   type DaemonToolSurfaceKind,
 } from './types.js';
 import { buildWebSearchTool, dispatchWebSearch } from './web-search.js';
+import { buildPlacesNearTool, dispatchPlacesNear } from './places-near.js';
 import {
   WEB_TERMINAL_TOOL_NAMES,
   buildWebTerminalSpecs,
@@ -83,6 +88,7 @@ import {
 // hooks, so the daemon-side risk model matches what skills already
 // run with.
 import { buildBashTool, dispatchBash } from '../../skills/tools/index.js';
+import { buildPowerShellTool, dispatchPowerShell } from '../../skills/tools/powershell.js';
 import { buildDelegateAgentTool, dispatchDelegateAgent } from './delegate-agent.js';
 // ELN-PERSISTENCE-LADDER ④(§⑫ OP orders ELN-UNIVERSAL-AGENT-1124 · OP #144681) — 위임 실패 직접 1회 우회.
 import { delegateErrorProbe, withDirectFallback } from './delegate-fallback.js';
@@ -147,6 +153,7 @@ const READONLY_TOOL_NAMES = new Set([
   'NotesRead',
   'Grep',
   'WebSearch',
+  'PlacesNear',
   // Opportunistic followup §6.2 #4 (2026-05-13) — Plan + MarkStepDone
   // are read-only by nature (no fs / network / pty side effects). They
   // emit a `agent.plan` envelope and update an in-memory ledger only,
@@ -185,16 +192,25 @@ export function mcpJoinReason(
 /** DESKTOP-BROWSER-CHAT-TOOLS — a joined runtime whose catalog row declares a `probe` (e.g. desktop_browser_* = «the
  *  desktop app's bridge file exists») is listed only while that probe holds, checked in-line at list time. Dispatch does
  *  not re-check (`forDispatch`): a tool listed a moment ago still runs and answers in its own words (e.g. «open the app»). */
-function probeAllowsListing(runtime: ToolRuntime): boolean {
+function probeAllowsListing(runtime: ToolRuntime, seen?: Map<unknown, boolean>): boolean {
   const probe = findNativeTool(runtime.id)?.probe;
-  return !probe || probeOkInline(probe);
+  if (!probe) return true;
+  if (seen && probe.kind === 'custom') {
+    const hit = seen.get(probe.custom);
+    if (hit !== undefined) return hit;
+    const ok = probeOkInline(probe);
+    seen.set(probe.custom, ok);
+    return ok;
+  }
+  return probeOkInline(probe);
 }
 
 function daemonMcpRuntimes(staticNames: ReadonlySet<string>, forDispatch = false): ToolRuntime[] {
   const tuiRuntimes = listToolRuntimes('tui');
   const mcpRuntimes = tuiRuntimes.filter((runtime) => runtime.surfaces?.includes('mcp'));
   const unshadowed = mcpRuntimes.filter((runtime) => !staticNames.has(runtime.spec.name));
-  const runtimes = forDispatch ? unshadowed : unshadowed.filter(probeAllowsListing);
+  const seenProbes = forDispatch ? undefined : new Map<unknown, boolean>();
+  const runtimes = forDispatch ? unshadowed : unshadowed.filter((runtime) => probeAllowsListing(runtime, seenProbes));
   const reason = mcpJoinReason({
     tuiCount: tuiRuntimes.length, mcpCount: mcpRuntimes.length, joinedCount: runtimes.length,
   });
@@ -278,6 +294,7 @@ function dispatchDaemonMcpRuntime(
  *  Caller (`daemon-runtime.createDaemonRunTurn`) wires `specs` into
  *  `getTools` and `dispatch` into `dispatchTool`. */
 export function toolSurface(kind: DaemonToolSurfaceKind, cfg?: import('../../user-config.js').UserConfig): DaemonToolSurface {
+  const powerShell = process.platform === 'win32';
   if (kind === 'none') {
     const specs: LLMToolSpec[] = [];
     recordToolCatalog(null, 'daemon-tools', toolSurface, specs);
@@ -317,6 +334,7 @@ export function toolSurface(kind: DaemonToolSurfaceKind, cfg?: import('../../use
     buildMarkStepDoneTool(),
     buildNotesSearchTool(),
     buildNotesReadTool(),
+    buildPlacesNearTool(),
   ];
 
   if (kind === 'readonly') {
@@ -347,10 +365,12 @@ export function toolSurface(kind: DaemonToolSurfaceKind, cfg?: import('../../use
             return dispatchPlan(args as unknown as Parameters<typeof dispatchPlan>[0], ctx);
           case 'MarkStepDone':
             return dispatchMarkStepDone(args as unknown as Parameters<typeof dispatchMarkStepDone>[0], ctx);
+          case 'PlacesNear':
+            return dispatchPlacesNear(args as unknown as Parameters<typeof dispatchPlacesNear>[0], ctx);
           default:
             throw new ToolSafetyError(
               'unavailable',
-              `daemon readonly surface does not know tool '${name}' (allowed: Read, Grep, WebSearch, Plan, MarkStepDone, NotesSearch, NotesRead)`,
+              `daemon readonly surface does not know tool '${name}' (allowed: Read, Grep, WebSearch, Plan, MarkStepDone, NotesSearch, NotesRead, PlacesNear)`,
             );
         }
       },
@@ -380,12 +400,17 @@ export function toolSurface(kind: DaemonToolSurfaceKind, cfg?: import('../../use
     conveneOrganTool,
     appCardTool,
     pagePartTool,
+    pagePictureTool,
+    pictureEditTool,
+    buildNoteKeepTool(),
     buildInstalledPackQueryTool(),
     buildCapabilitySearchTool(),
     ...readonlySpecs,
     buildEditTool(),
     buildWriteTool(),
-    buildBashTool(),
+    buildBashTool(powerShell),
+    ...(powerShell ? [buildPowerShellTool()] : []),
+    ...(capped ? [] : [workTogetherSpec]),
     ...(capped ? [] : [buildDelegateAgentTool()]), // spawn 툴 — 상한 도달 시 제외
     // 🆕 SelfImplement (2026-09-07 · 대표) — PWA·안드로이드·iOS 챗에서도 부를 수 있다.
     //   ⭐ 왜 여기로 내려왔나: 이 툴은 «헤드리스 자식»을 띄운다 — ***부르는 쪽에 PTY 가 필요 없다.***
@@ -418,6 +443,7 @@ export function toolSurface(kind: DaemonToolSurfaceKind, cfg?: import('../../use
     args: Record<string, unknown>,
     ctx: DaemonToolDispatchCtx,
   ): Promise<unknown> => {
+    if (name === workTogetherSpec.name) return dispatchChatWorkTogether(args, ctx);
     // An app the AI writes for this kept a list that anybody could read (measured 12-25): the ready part does it instead.
     if ((name === 'app_build' || name === 'app_build_plan') && ctx.chatPage && asksToTake(ctx.userText ?? String(args.ask ?? ''))) {
       return { output: `Not started: ${pagePartTool.name} does this. Call ${pagePartTool.name} with the page and what visitors send; write no server.` };
@@ -447,6 +473,8 @@ export function toolSurface(kind: DaemonToolSurfaceKind, cfg?: import('../../use
           return dispatchPlan(args as unknown as Parameters<typeof dispatchPlan>[0], ctx);
         case 'MarkStepDone':
           return dispatchMarkStepDone(args as unknown as Parameters<typeof dispatchMarkStepDone>[0], ctx);
+        case 'PlacesNear':
+          return dispatchPlacesNear(args as unknown as Parameters<typeof dispatchPlacesNear>[0], ctx);
       }
     }
     // DESKTOP-APPS-FIND-RUN PR3 — one app card for the chat (Run stays the person's click).
@@ -456,6 +484,21 @@ export function toolSurface(kind: DaemonToolSurfaceKind, cfg?: import('../../use
       if (!ctx.chatPage || ctx.requestOrigin === 'external-agent' || ctx.appDeploymentSession === 'member'
         || ctx.appDeploymentSession === 'anonymous') return { output: 'A page that takes bookings requires an owner session.' };
       return dispatchPagePart(args, { root: effectiveInstanceRoot(), page: ctx.chatPage });
+    }
+    // Without a notes folder a note had no home: 갈무리 is the owner's own list on this computer.
+    if (name === 'NoteKeep') {
+      if (ctx.requestOrigin === 'external-agent' || ctx.appDeploymentSession === 'member' || ctx.appDeploymentSession === 'anonymous') return { output: 'Keeping a note requires an owner session.' };
+      return dispatchNoteKeep(args, nexusRootDir());
+    }
+    if (name === pagePictureTool.name) {
+      if (!ctx.sessionId || ctx.requestOrigin === 'external-agent' || ctx.appDeploymentSession === 'member'
+        || ctx.appDeploymentSession === 'anonymous') return { output: 'A picture for a page requires an owner session.' };
+      return dispatchPagePicture(args, { chat: ctx.sessionId });
+    }
+    if (name === pictureEditTool.name) {
+      if (!ctx.sessionId || ctx.requestOrigin === 'external-agent' || ctx.appDeploymentSession === 'member'
+        || ctx.appDeploymentSession === 'anonymous') return { error: 'Changing a picture requires an owner session.', code: 'not-allowed' };
+      return dispatchPictureEdit(args, { chat: ctx.sessionId, signal: ctx.signal });
     }
     if (name === creativeWidgetTool.name) {
       // Creative jobs spend the owner's provider credits: same owner-only gate as the creative CLI tools (#42881).
@@ -521,6 +564,7 @@ export function toolSurface(kind: DaemonToolSurfaceKind, cfg?: import('../../use
         ...(ctx.appDeployPublishHook ? { appDeployPublishHook: ctx.appDeployPublishHook } : {}),
         ...(ctx.dynamicAppDeployHook ? { dynamicAppDeployHook: ctx.dynamicAppDeployHook } : {}),
         ...(ctx.sessionId ? { sessionId: ctx.sessionId } : {}),
+        ...(ctx.userText ? { userText: ctx.userText } : {}),
         ...(ctx.surfaceHitlChannels ? { confirmChannels: ctx.surfaceHitlChannels } : {}),
         ...(ctx.toolCallId ? { toolCallId: ctx.toolCallId } : {}),
         ...(ctx.emitFeedback ? { emitFeedback: ctx.emitFeedback } : {}),
@@ -532,6 +576,15 @@ export function toolSurface(kind: DaemonToolSurfaceKind, cfg?: import('../../use
     if (ptyAvailable() && name === 'ElanousHold') return dispatchElanousHold(args);
     if (ptyAvailable() && name === 'PtyControl') return dispatchPtyControl(args);
     if (elsControlSocketPath() && name === 'ElsControl') return dispatchElsControl(args);
+    if (name === 'PowerShell' && process.platform === 'win32') {
+      return dispatchPowerShell(args, {
+        cwd: writeDispatchCtx(ctx).cwd,
+        signal: ctx.signal,
+        ...(ctx.sessionId ? { sessionId: ctx.sessionId } : {}),
+        ...(ctx.emitFeedback ? { emitFeedback: ctx.emitFeedback } : {}),
+        ...(ctx.toolCallId ? { toolCallId: ctx.toolCallId } : {}),
+      });
+    }
     if (name === 'Bash') {
       // PLAN-ios-rich-dev-feedback-hydrate M3 (2026-05-13) — pass
       // sessionId + emitFeedback so dispatchBash emits tool.progress

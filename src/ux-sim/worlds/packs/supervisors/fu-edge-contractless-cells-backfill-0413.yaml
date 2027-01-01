@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: FU-EDGE-CONTRACTLESS-CELLS-BACKFILL-0413
+    module: src/ux-sim/sim-world/supervisors/fu-edge-contractless-cells-backfill-0413.ts

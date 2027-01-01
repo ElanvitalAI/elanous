@@ -12,7 +12,7 @@ import { elanWorkdirRefusalLine, loadElanWorkdirPolicy, validateElanWorkdirContr
 //   - the path is taken and a connect is refused (a dead server's socket) → unlink → bind once more;
 //   - two `serve` started at the same moment after a crash, both cleaning the dead socket, is NOT supported.
 
-import { loopViewAgentOf } from './update-all.js';
+import { restsUnseen } from './update-all.js';
 import { createLoopViewVisibility, LOOP_VIEW_VISIBILITY_DIR } from './loop-view-visibility.js';
 import { createClientLayouts } from './client-layout-server.js';
 import { appendFileSync, chmodSync, mkdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -3083,7 +3083,7 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
         (require('../seat/seat-boot-preamble.js') as typeof import('../seat/seat-boot-preamble.js'))
           .detectSeatTui(cwd, process.env.HOME ? { home: process.env.HOME } : {})?.seat;
       const pane = env.ELANOUS_ELS_PANE;
-      const visibilityDir = pane && loopViewAgentOf(command) ? loopViews.register(pane) : undefined;
+      const visibilityDir = pane && restsUnseen(command) ? loopViews.register(pane) : undefined;
       const spawnEnv = paneRegistry.registerSpawn({ ...env, ELANOUS_ELS_SOCKET: socketPath, ELANOUS_STATE_DIR: stateRoot,
         ELANOUS_EVENT_SOCKET: socketPath, ELANOUS_EVENT_WS: env.ELANOUS_ELS_WS ?? '', ELANOUS_EVENT_PANE: env.ELANOUS_ELS_PANE ?? '',
         ...(visibilityDir ? { [LOOP_VIEW_VISIBILITY_DIR]: visibilityDir } : {}),
@@ -3123,7 +3123,7 @@ export async function startElsServer(options: ElsServerOptions = {}): Promise<{ 
       if (renewAdoptionSecret !== undefined) adoptionSecrets.set(pane.id, renewAdoptionSecret);
       const adopted = reattachHolder(stateRoot, pane.id, renewAdoptionSecret);
       if (!adopted) return undefined;
-      if (loopViewAgentOf(pane.command)) loopViews.register(pane.id);
+      if (restsUnseen(pane.command)) loopViews.register(pane.id);
       // OP #128343(승인 #128469) P0 — 재기동 입양: 살아남은 홀더가 증명한 pane 토큰을 원장에 재등록한다.
       // 토큰은 홀더의 credential 답만(registerAdopted 가 회수·충돌 거부), 자리·workspace 는 저널
       // ownerSeat·tabId 로 복원한다. 비동기 — 입양은 즉시, 재등록은 홀더 응답 착지 때(시험은 until 로 기다린다).

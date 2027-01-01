@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINGRID-CLEAN-START-BETWEEN-PARTS": {
+      "expect": "green",
+      "reason": "The office reset command observes a clean folder, absent marker and snapshot boot time and refuses unsafe members.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

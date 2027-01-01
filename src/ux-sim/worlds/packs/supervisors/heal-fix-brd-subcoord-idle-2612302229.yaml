@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HEAL-FIX-BRD-SUBCOORD-IDLE-2612302229
+    module: src/ux-sim/sim-world/supervisors/heal-fix-brd-subcoord-idle-2612302229.ts

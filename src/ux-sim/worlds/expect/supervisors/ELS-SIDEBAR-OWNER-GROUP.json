@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELS-SIDEBAR-OWNER-GROUP": {
+      "expect": "green",
+      "greenSince": "2026-12-14",
+      "reason": "The ELS sidebar nests registry descendants under their owners and folds unresolved workers into Background"
+    }
+  }
+}

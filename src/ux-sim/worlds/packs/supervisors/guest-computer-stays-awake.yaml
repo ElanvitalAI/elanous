@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GUEST-COMPUTER-STAYS-AWAKE
+    module: src/ux-sim/sim-world/supervisors/guest-computer-stays-awake.ts
+  - id: GOAL-LAND-REPAIR-63698-PROOF
+    module: src/ux-sim/sim-world/supervisors/guest-computer-stays-awake.ts

@@ -61,7 +61,13 @@ export interface ProviderRunResult {
   /** a resource this run started could not be confirmed stopped — the relay keeps the whole hold open (no further spend on it) */
   stillRunning?: boolean;
 }
-export interface ProviderRunCtx { key: string; jobRef: string; deadlineMs: number; signal?: AbortSignal; input?: Record<string, unknown> }
+export interface ProviderRunCtx { key: string; jobRef: string; deadlineMs: number; signal?: AbortSignal; input?: Record<string, unknown>;
+  /** just before the provider is asked: from here on it may cost money, so a caller who leaves no longer stops it */
+  onBegin?(): void;
+  /** the provider's worker is on it (a provider that holds work back says so) */
+  onWorking?(): void;
+  /** the provider took the work under this id */
+  onTask?(id: string): void }
 type ResumeCtx = Pick<ProviderRunCtx, 'key' | 'signal' | 'deadlineMs'> & { requestId: string };
 export interface GrantProviderAdapter {
   resume?(job: GrantJobSpec, ctx: ResumeCtx): Promise<ProviderRunResult>;
@@ -350,6 +356,7 @@ export function meshyAdapter(deps: MeshyDeps = {}): GrantProviderAdapter {
         return { status: res.status, body: await res.json().catch(() => null) };
       };
       if (!(await enter(ctx.deadlineMs, ctx.signal))) return done(false, {}, false, 'the class queue for 3D did not move before the deadline — try again');
+      ctx.onBegin?.();
       try { return await task(); } finally { leave(); }
       async function task(): Promise<ProviderRunResult> {
       let taskId: string;
@@ -375,6 +382,7 @@ export function meshyAdapter(deps: MeshyDeps = {}): GrantProviderAdapter {
         return done(false, {}, true, `meshy unreachable: ${(e as Error)?.message ?? e}`);
       }
       if (!validTaskId.test(taskId)) return done(false, {}, true, 'meshy gave an unexpected task id');
+      ctx.onTask?.(taskId);
       while (now() < ctx.deadlineMs && !ctx.signal?.aborted) {
         let t: MeshyTask | null = null;
         try { const r = await call(pollPath(taskId)); if (r.status === 200) t = r.body as MeshyTask; } catch { /* poll again */ }
@@ -446,7 +454,12 @@ export function runpodServerlessAdapter(deps: RunPodServerlessDeps = {}): GrantP
         return fail('Give a photo as base64 and choose preview or quality');
       }
       const base = `https://api.runpod.ai/v2/${host.endpoint}`;
-      const remaining = () => ctx.deadlineMs - now();
+      // the run's own time counts from the moment a worker has it; until then it may be held back, which costs nothing
+      const ownMs = ctx.deadlineMs - started;
+      const heldMs = config.heldSeconds * 1000;
+      let deadline = ctx.deadlineMs + heldMs;
+      let working = false;
+      const remaining = () => deadline - now();
       const stopped = () => ctx.signal?.aborted || remaining() <= 0;
       const call = async (path: string, kind: 'submit' | 'status' | 'cancel', body?: object): Promise<RunPodReply> => {
         const limit = AbortSignal.timeout(Math.max(1, kind === 'cancel' ? config.requestMs : Math.min(config.requestMs, remaining())));
@@ -488,13 +501,18 @@ export function runpodServerlessAdapter(deps: RunPodServerlessDeps = {}): GrantP
         const budgetMs = Math.floor(remaining());
         const submitted = await call('run', 'submit', {
           input: { image_b64: image, model: config.models[model], texture_size: config.textureSize, decimation: config.decimation },
-          policy: { executionTimeout: budgetMs, ttl: budgetMs },
+          policy: { executionTimeout: Math.min(budgetMs, Math.floor(ownMs)), ttl: budgetMs },
         });
         if (typeof submitted.id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(submitted.id)) return fail('RunPod submission could not be confirmed');
         id = submitted.id;
         while (!stopped()) {
           const result = await call(`status/${id}`, 'status');
           if (stopped()) break;
+          if (result.status !== 'IN_QUEUE' && !working) {
+            working = true;
+            deadline = Math.min(deadline, now() + ownMs);
+            ctx.onWorking?.();
+          }
           if (result.status === 'COMPLETED') {
             const encoded = result.output?.glb_gz_b64;
             const ms = result.executionTime;
@@ -535,7 +553,7 @@ export function higgsfieldAdapter(deps: { fetch?: Fetch; sleep?: (ms: number, si
   const sleep = deps.sleep ?? ((ms: number, signal: AbortSignal) => delay(ms, undefined, { signal }));
   const policy = loadHiggsfieldPolicy();
   if (deps.apiBase) policy.apiBase = deps.apiBase;
-  const { video } = policy;
+  const { seatVideo: video } = policy;
   return {
     id: 'higgsfield',
     resume: execute,

@@ -33,6 +33,18 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const refusal = logs.find(row => Array.isArray(row) && row[0] === 'graphs.run' && row[1] === 'refused');
       const ok = response!.status === 403 && JSON.stringify(body) === '{"error":"forbidden"}' && !!refusal && !JSON.stringify(logs).includes('fixture-secret-value');
       ctx.recorder.event('graph.refusal', { status: response!.status, secretInLog: JSON.stringify(logs).includes('fixture-secret-value') });
+      // An authenticated owner is still not an operator on a customer install.
+      // This is gate evidence only, not evidence of customer execution or isolation.
+      writeFileSync(join(dir, 'config.json'), JSON.stringify({ operator: { enabled: false } }));
+      resetUserConfig();
+      const authenticated = await routeRequest(new Request('http://ops.test/v1/graphs/fixture-graph/run', {
+        method: 'POST', headers: { authorization: 'Bearer owner-fixture' },
+      }), opts, {} as never, null, createDevProxyRuntimeRef());
+      const authenticatedBody = await authenticated!.json();
+      ctx.recorder.event('graph.authenticated-non-operator-refusal', { status: authenticated!.status });
+      if (authenticated!.status !== 403 || JSON.stringify(authenticatedBody) !== '{"error":"forbidden"}') {
+        return { ok: false, reason: 'authenticated non-operator graph run was not refused', diff: `expected 403 forbidden; observed ${authenticated!.status} ${JSON.stringify(authenticatedBody)}` };
+      }
       return ok ? { ok: true } : { ok: false, reason: 'refusal exposed the graph URL or did not refuse', diff: 'expected 403 forbidden and no graph URL in logs' };
     } finally {
       debug.log = original;

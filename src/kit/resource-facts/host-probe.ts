@@ -1,16 +1,20 @@
 // kit/resource-facts/host-probe — one host's load, cores, memory and disk, asked over one ssh. Moved out of guardian-agent/hosts.ts so that the
 // fleet can ask many hosts at once with the same steps (PLACE-ASKS-TOGETHER).
 import { execFile, spawnSync } from 'node:child_process';
-import { cpus, freemem, hostname, loadavg } from 'node:os';
-import { CPU_TICKS, localCpuTicks, cpuTicks, DISK_FREE_KB, MEM_AVAIL_KB, memGb, parseDiskFreeKb, localDiskFreeMb, type CpuTicks } from './capacity.js';
+import { cpus, hostname, loadavg } from 'node:os';
+import { CPU_TICKS, localCpuTicks, cpuTicks, WORK_DISK_FREE_KB, MEM_AVAIL_KB, memGb, parseDiskFreeKb, localWorkDiskFreeMb, localMemAvailGb, type CpuTicks } from './capacity.js';
+import { parseTuiCpu, TUI_CPU_PROBE, type TuiCpu } from './tui-cpu.js';
+import { elanousStateRoot } from '../../autopilot/state-paths.js';
+import { stateDirSourceForChild } from '../../instance/state-dir-source.js';
 import { ps51Argv, decodeProbeOutput as decodeOutput } from '../win-ps/ps51.js';
 
 export interface HostProbe { readonly factsOnly?: boolean; readonly host: string; readonly reachable: boolean; readonly load1: number | null; readonly ncpu: number | null; readonly reserved?: boolean; readonly paid?: boolean; readonly why?: string;
+  readonly tuiCpu?: TuiCpu[];
   /** HOST-CAPACITY-ORDER: free RAM (GB · Linux MemAvailable · macOS free+inactive+speculative pages) · absent = unread */
   readonly memAvailGb?: number | null;
   /** The machine's whole RAM (GB). The desk bounds a busy server by it, because free RAM moves with the jobs. */
   readonly memTotalGb?: number | null;
-  /** Available MiB of the fuller disk under the home and fleet-work folders; null means measurement failed. */
+  /** Available MiB of the disk containing fleet-work; null means measurement failed. */
   readonly diskFreeMb?: number | null;
   /** BUSY-CORES-NOT-LOAD: the CPU's running totals (Linux) · absent = no such reading on this host. */
   readonly cpuTicks?: CpuTicks | null;
@@ -57,7 +61,12 @@ function* probeSteps(host: string, deps: ProbeDeps & { windows?: boolean }): Gen
   const deadline = deps.timeoutMs === undefined ? null : Date.now() + deps.timeoutMs;
   let me = short(hostname());
   try { me = (require('../../hq/hq.js') as typeof import('../../hq/hq.js')).hqLocalHostName() || me; } catch { /* OS hostname */ }
-  if (short(hostname()) === host || me === host) return { host, reachable: true, load1: loadavg()[0]!, ncpu: cpus().length, memAvailGb: Math.round(freemem() / 2 ** 30), diskFreeMb: localDiskFreeMb(), cpuTicks: (deps.localTicks ?? localCpuTicks)() };
+  if (short(hostname()) === host || me === host) {
+    const root = elanousStateRoot();
+    const result = spawnSync('sh', ['-c', TUI_CPU_PROBE], { timeout: deps.timeoutMs ?? 10_000, env: { ...process.env, ELANOUS_STATE_DIR: root, ELANOUS_STATE_DIR_SOURCE: stateDirSourceForChild(root) } });
+    const tuiCpu = result.status === 0 && String(result.stdout ?? '').split('\n').some(line => line.startsWith('D|')) ? parseTuiCpu(String(result.stdout).split('\n')) : undefined;
+    return { host, ...(tuiCpu ? { tuiCpu } : {}), reachable: true, load1: loadavg()[0]!, ncpu: cpus().length, memAvailGb: localMemAvailGb(), diskFreeMb: localWorkDiskFreeMb(), cpuTicks: (deps.localTicks ?? localCpuTicks)() };
+  }
   try {
     const { liveTailnetPresence, cachedTailnetPresence } = require('./availability.js') as typeof import('./availability.js');
     if ((deps.tailnetPresence ?? (deadline === null ? liveTailnetPresence : cachedTailnetPresence))(host) === 'offline') return { host, reachable: false, load1: null, ncpu: null, why: 'tailnet offline' };
@@ -77,7 +86,7 @@ function* probeSteps(host: string, deps: ProbeDeps & { windows?: boolean }): Gen
     const lines = all.filter(l => !l.startsWith(MEM_TOTAL));
     const loadText = (lines[1] ?? '').replace(/[{}]/gu, '').trim().split(/\s+/u)[0] ?? '';
     const ncpu = Number(lines[0]); const load = loadText ? Number(loadText) : NaN;
-    return Number.isFinite(ncpu) && ncpu > 0 && Number.isFinite(load) ? { host, reachable: true, load1: load, ncpu, memAvailGb: memGb(lines[2]), ...(total ? { memTotalGb: total } : {}), diskFreeMb: parseDiskFreeKb(lines[3]), ...(lines[4] ? { cpuTicks: cpuTicks(lines[4], new Date().toISOString()) } : {}) } : null;
+    return Number.isFinite(ncpu) && ncpu > 0 && Number.isFinite(load) ? { host, reachable: true, load1: load, ncpu, memAvailGb: memGb(lines[2]), ...(total ? { memTotalGb: total } : {}), diskFreeMb: parseDiskFreeKb(lines[3]), ...(lines[4] ? { cpuTicks: cpuTicks(lines[4], new Date().toISOString()) } : {}), ...(lines.slice(4).some(line => line.startsWith('D|')) ? { tuiCpu: parseTuiCpu(lines.slice(4)) } : {}) } : null;
   };
   const failed = { host, reachable: false, load1: null, ncpu: null };
   const attempt = function* (argv: string[]) {
@@ -88,7 +97,7 @@ function* probeSteps(host: string, deps: ProbeDeps & { windows?: boolean }): Gen
     if (!r.transport && r.status === null) return { ...r, probe: { ...failed, rc: null, commandFailure: 'probe-command-failed' as const, why: r.why.slice(0, 120) } };
     return { ...r, probe: null };
   };
-  const posix = [`sysctl -n hw.ncpu 2>/dev/null || nproc; cat /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg; printf '%s\\n' "$(${MEM_AVAIL_KB})"; ${DISK_FREE_KB}; ${CPU_TICKS}; ${MEM_TOTAL_KB}`];
+  const posix = [`sysctl -n hw.ncpu 2>/dev/null || nproc; cat /proc/loadavg 2>/dev/null || sysctl -n vm.loadavg; printf '%s\\n' "$(${MEM_AVAIL_KB})"; ${WORK_DISK_FREE_KB}; ${CPU_TICKS}; ${MEM_TOTAL_KB}; ${TUI_CPU_PROBE}`];
   const first = yield* attempt(deps.windows ? ps51Argv(WIN_PROBE_PS) : posix);
   if (first.probe) return first.probe;
   if (first.transport) return { ...failed, rc: first.status, why: first.why.slice(0, 80) };

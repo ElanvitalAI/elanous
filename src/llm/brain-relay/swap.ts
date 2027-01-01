@@ -382,9 +382,20 @@ export function swapRelayWithToken(
     const recordedGen = readCurrentGen(dir) ?? 0;
     const livePeers = readAllPeers(dir).filter(peer => pidAlive(peer.pid));
     const proven = livePeers.flatMap(peer => {
-      const h = probeHandover(peer.handoverUrl);
+      let h = probeHandover(peer.handoverUrl);
+      if ((!h || h.pid !== peer.pid || h.gen !== peer.gen) && peer.gen === recordedGen && pidAlive(peer.pid)) {
+        const end = ops.now() + ops.policy.verify;
+        while (ops.now() < end && pidAlive(peer.pid)) {
+          // Allow a temporarily unresponsive live relay time to answer before retrying its identity probe.
+          ops.sleep(Math.min(ops.policy.poll, end - ops.now()));
+          h = probeHandover(peer.handoverUrl);
+          if (h?.pid === peer.pid && h.gen === peer.gen) break;
+        }
+      }
       return h?.pid === peer.pid && h.gen === peer.gen ? [{ peer, h }] : [];
     });
+    if (livePeers.some(peer => peer.gen === recordedGen && pidAlive(peer.pid) && !proven.some(x => x.peer.pid === peer.pid)))
+      return notStarted(dir, `the recorded relay generation g${recordedGen} is alive but its handover identity cannot be verified; it keeps serving`);
     const owners = proven.filter(x => x.h.mainListening).map(x => x.peer);
     if (owners.length > 1) return ops.fail('Multiple relay generations report owning the main listener; swap stopped');
     const currentGen = owners[0]?.gen ?? recordedGen;

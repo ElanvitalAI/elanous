@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/ONE-WRITER-LAYS-THE-MIRROR": {
+      "expect": "green",
+      "greenSince": "2027-01-01 ONE-WRITER-LAYS-THE-MIRROR",
+      "reason": "One run at a time lays the standby mirror. A run whose caller was killed ends by itself on the standby, the good mirror stays, and the next run finishes the work."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-RECOVERY-2BC9A9BF26A6F3EBA896-22894-C1": {
+      "expect": "green",
+      "reason": "Finished child commit handling skips git add for staged-absent paths and excludes unmatched paths so staged renames, deletions, and missing paths do not abort recovery with a fatal pathspec error.",
+      "greenSince": "FU-RECOVERY-2BC9A9BF26A6F3EBA896-22894-STEP-1"
+    }
+  }
+}

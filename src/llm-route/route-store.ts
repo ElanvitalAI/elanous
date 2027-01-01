@@ -157,6 +157,14 @@ export function accountPolicyVeto(def: import('./router.js').RouteDef): string |
   return why.length && why.every(Boolean) ? why.join(' · ') : null;
 }
 
+/** Did a person or the guardian set every account of this route to «demote»? The pace of a window sets it too, and that the door already orders by. */
+export function accountDemoted(def: Pick<import('./router.js').RouteDef, 'provider' | 'accounts'>): boolean {
+  const { llmAccountDecision } = require('../kit/resource-facts/llm-decide.js') as typeof import('../kit/resource-facts/llm-decide.js');
+  const { isBanLayer } = require('../kit/resource-facts/codex-account-refusal.js') as typeof import('../kit/resource-facts/codex-account-refusal.js');
+  const d = llmAccountDecision('llm-route'), provider = POLICY_PROVIDER[def.provider] ?? def.provider;
+  return !!d.revision && def.accounts.length > 0 && def.accounts.every(a => { const k = d.accounts.find(x => x.provider === provider && x.account === a)?.demote; return !!k?.value && !!k.winner && isBanLayer(k.winner.layer); });
+}
+
 /** Uses the CLI accepts: the policy's own names plus `work` (= hand-<difficulty>). */
 export function resolveUse(use: string, difficulty: 'hard' | 'medium' | 'easy' = 'medium'): string {
   return use === 'work' ? `hand-${difficulty}` : use;

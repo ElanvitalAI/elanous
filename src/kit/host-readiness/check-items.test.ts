@@ -71,3 +71,28 @@ test('the one readiness policy names preparation checks and main copy', () => {
     expect(policy).toContain(`  ${check}:`);
   }
 });
+
+test('hq_harvest checks the fleet-repo copy via git-upload-pack and names the path on failure', () => {
+  const home = mkdtempSync(join(tmpdir(), 'readiness-harvest-'));
+  try {
+    const other = join(home, 'source/elanous-agent');
+    mkdirSync(other, { recursive: true });
+    execFileSync('git', ['init', '-q', other]);
+    execFileSync('git', ['-C', other, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-qm', 'fixture']);
+    const p = parseReadinessPolicy(policyText).policy!;
+    const script = probeScript(p).split('\n').filter(line => line.includes('hq_harvest=')).join('\n');
+    const measure = () => judgeReadiness(parseProbe(execFileSync('sh', ['-c', script], { env: { ...process.env, HOME: home }, encoding: 'utf8' })), p, null).checks.find(c => c.id === 'hq_harvest');
+
+    expect(measure()).toMatchObject({ ok: false, value: 'missing:~/fleet-repo' });
+
+    const fleet = join(home, 'fleet-repo');
+    mkdirSync(fleet, { recursive: true });
+    execFileSync('git', ['init', '-q', fleet]);
+    expect(measure()).toMatchObject({ ok: false, value: 'unreadable:~/fleet-repo' });
+
+    execFileSync('git', ['-C', fleet, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-qm', 'harvest']);
+    expect(measure()).toMatchObject({ ok: true, value: 'ok' });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

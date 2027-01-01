@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-OUTCOME-STOP": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "FLEET-OUTCOME-STOP: real nodePlace stops only failing hosts and brains, allows one cooldown trial batch, lifts after two consecutive good results, ignores <5/<=0.5/too-large/stale, and leaves placement unchanged when outcome_stop_on=0."
+    }
+  }
+}

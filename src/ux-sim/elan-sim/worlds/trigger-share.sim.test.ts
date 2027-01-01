@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runPolicyChangeGate } from '../policy-change-gate.js';
 import { REPO_ROOT } from '../policy.js';
+import { loadRunTimeoutPolicy } from '../../../loops/trigger-launch.js';
 
 setDefaultTimeout(240_000); // 출처: one scene = 40 passes × 90 triggers on SQLite — ~10 s locally, headroom for a loaded host
 const PACK = 'graphs/policies/trigger-registry.yaml';
@@ -36,6 +37,14 @@ test('shipped pack: a trigger-registry.yaml change runs TRIGGER-SHARE-CADENCE in
   expect(summary(g)).toEqual({ exitCode: 0, warnings: [], scenes: [['TRIGGER-SHARE-CADENCE', 'pass']], failed: [] });
 });
 
+test('#50880: the real policy gate accepts the full share-cadence scene', async () => {
+  const scene = Bun.YAML.parse(readFileSync(join(REPO_ROOT, 'src/ux-sim/elan-sim/scenes/trigger-registry/TRIGGER-SHARE-CADENCE.yaml'), 'utf8')) as { world: { graphs: Array<{ count?: number }> } };
+  // source: #50880 — the previous scene failed at the 30-member group cap.
+  expect(scene.world.graphs.reduce((sum, graph) => sum + (graph.count ?? 1), 0)).toBeGreaterThan(30);
+  const g = await runPolicyChangeGate([PACK], REPO_ROOT);
+  expect(summary(g)).toEqual({ exitCode: 0, warnings: [], scenes: [['TRIGGER-SHARE-CADENCE', 'pass']], failed: [] });
+});
+
 test('#45212/#45324 shape (no ordinary_aging): the hourly ordinaries starve → gate RED (incident)', async () => {
   const g = await runPolicyChangeGate([PACK], checkout(t => t.replace(/^ {4}ordinary_aging:\n(?: {6}.*\n| *#.*\n)+/mu, '')));
   const s = summary(g);
@@ -46,7 +55,16 @@ test('#45212/#45324 shape (no ordinary_aging): the hourly ordinaries starve → 
 });
 
 test('#45493 shape (aging on · fleet-conductor outside the reserve): its beat slips → gate RED (tick-stop row fleet-conductor)', async () => {
-  const g = await runPolicyChangeGate([PACK], checkout(t => t.replace(/,\s*fleet-conductor\]/u, ']')));
+  const root = checkout(t => t.replace(/,\s*fleet-conductor,/u, ','));
+  // #48647 made fleet-lead a supervisor whose own tick and primary KPI also derive this reserve member.
+  const agent = join(root, 'graphs/loop-agents/fleet-lead/agent.yaml');
+  const before = readFileSync(agent, 'utf8');
+  expect(before).toContain('graph: fleet-conductor,');
+  expect(before).toContain('registered_as: fleet-conductor');
+  writeFileSync(agent, before.replace('graph: fleet-conductor,', 'graph: sim-fleet-conductor,')
+    .replace('registered_as: fleet-conductor', 'registered_as: sim-fleet-conductor'));
+  expect(loadRunTimeoutPolicy(join(root, PACK)).reserve?.graphs).not.toContain('fleet-conductor');
+  const g = await runPolicyChangeGate([PACK], root);
   expect(summary(g).exitCode).toBe(1);
   const late = g.results[0]!.receipt!.expect.find(e => e.expect.kind === 'tick-stop')!;
   expect(late.pass).toBe(false);

@@ -17,6 +17,8 @@ export interface BoothDims {
   readonly depthM: number;
   readonly heightM: number;
   readonly form?: BoothForm;
+  /** The booth's own reception counter was taken out. */
+  readonly noCounter?: true;
 }
 
 export interface BoothStudioPolicy {
@@ -284,7 +286,8 @@ export function boothScene(dims: BoothDims, policy: BoothStudioPolicy = boothStu
     const geometry = place(p.kind as Exclude<PanelKind, 'floor' | 'central-front' | 'central-back' | 'sign'>);
     return geometry ? [{ id: p.id, label: p.label, kind: p.kind, ...geometry }] : [];
   });
-  return shapeBooth({ dims, parts, panels }, dims.form ?? 'row', policy);
+  const standing = dims.noCounter ? { parts: parts.filter((p) => p.id !== 'counter-body'), panels: panels.filter((p) => p.kind !== 'counter') } : { parts, panels };
+  return shapeBooth({ dims, ...standing }, dims.form ?? 'row', policy);
 }
 
 // ── Studio state ────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -302,6 +305,35 @@ export interface StudioAsset {
   readonly name: string;
   readonly widthPx: number;
   readonly heightPx: number;
+  /** Lines drawn here with their letter height (reading.ts). A picture from a file has none. */
+  readonly letters?: PictureWords;
+  /** Words drawn here, kept with their picture: another booth size draws them again, and new words take their place. */
+  readonly words?: PanelWords;
+  /** Pictures and words laid over each other (wall-layers.ts): the wall can be laid out again and drawn for another size. */
+  readonly wall?: WallLayers;
+}
+
+/** Where a thing lies on a wall: its middle and its height as shares of the wall. */
+export interface LayerPlace { readonly x: number; readonly y: number; readonly h: number }
+export type WallLayer =
+  | LayerPlace & { readonly kind: 'picture'; readonly assetId: string; readonly fill?: boolean }
+  | LayerPlace & { readonly kind: 'text'; readonly text: string; readonly color: string };
+/** Kept with the picture it draws. The first layer is at the back. */
+export interface WallLayers { readonly panelId: string; readonly sizeM: readonly [number, number]; readonly background: string; readonly layers: readonly WallLayer[] }
+
+/** One line on a picture. `share` = the height of a letter against the height of the picture, `contrast` = how far its colour stands out from what is behind it (1 = the same). */
+export type PictureWords = readonly { readonly text: string; readonly share: number; readonly contrast?: number }[];
+
+export interface PanelWords {
+  readonly text: string;
+  readonly color: string;
+  readonly background: string;
+  readonly alignment?: string;
+  readonly weight?: string;
+  readonly fontMaxPx?: number;
+  /** The panel the words were put on, and its size (width, height in metres) at that time. */
+  readonly panelId: string;
+  readonly sizeM: readonly [number, number];
 }
 
 export interface StudioState {
@@ -325,9 +357,11 @@ export type StudioAction =
   | { readonly type: 'remove-asset'; readonly assetId: string }
   | { readonly type: 'select-panel'; readonly panelId: string | null }
   | { readonly type: 'assign'; readonly panelId: string; readonly assetId: string }
+  | { readonly type: 'put-words'; readonly panelId: string; readonly asset: StudioAsset }
   | { readonly type: 'clear-panel'; readonly panelId: string }
   | { readonly type: 'set-fit'; readonly panelId: string; readonly fit: PanelFit }
   | { readonly type: 'set-form'; readonly form: BoothForm }
+  | { readonly type: 'set-counter'; readonly standing: boolean }
   | { readonly type: 'set-dims'; readonly input: { widthM: number; depthM: number; heightM: number } }
   | { readonly type: 'error'; readonly text: string; readonly msg?: StatusMsg }
   | { readonly type: 'info'; readonly text: string; readonly msg?: StatusMsg };
@@ -345,7 +379,7 @@ const labelOf = (policy: BoothStudioPolicy, panelId: string): string => policy.p
 export function studioReducer(state: StudioState, action: StudioAction, policy: BoothStudioPolicy = boothStudioPolicy()): StudioState {
   const err = (text: string, msg?: StatusMsg): StudioState => ({ ...state, status: { level: 'error', text, ...(msg ? { msgs: [msg] } : {}) } });
   const info = (next: Partial<StudioState>, text: string, msgs?: readonly StatusMsg[]): StudioState => ({ ...state, ...next, status: { level: 'info', text, ...(msgs ? { msgs } : {}) } });
-  const hasPanel = (id: string): boolean => id in state.panels;
+  const hasPanel = (id: string): boolean => id in state.panels && !(id === 'counter' && state.dims.noCounter);
   switch (action.type) {
     case 'add-asset':
       if (state.assets.some((a) => a.id === action.asset.id)) return err(`${action.asset.name} is already in the list`, { key: 'status.duplicate', vars: { name: action.asset.name } });
@@ -368,6 +402,14 @@ export function studioReducer(state: StudioState, action: StudioAction, policy: 
       if (!asset) return err('That picture is not in the list', { key: 'status.missingPicture' });
       return info({ panels: { ...state.panels, [action.panelId]: { ...state.panels[action.panelId]!, assetId: asset.id } }, selectedPanel: action.panelId }, `${labelOf(policy, action.panelId)} ← ${asset.name}`, [{ key: 'status.assigned', vars: { panel: action.panelId, name: asset.name } }]);
     }
+    case 'put-words': {
+      // The former words of this panel leave the list with it, unless another wall still shows them.
+      const others = [...Object.entries(state.panels), ...Object.entries(state.away ?? {})].filter(([id]) => id !== action.panelId).map(([, p]) => p.assetId);
+      // Plain words over a laid out wall leave that layout in the list: it is work to keep.
+      const own = (a: StudioAsset): boolean => a.words?.panelId === action.panelId || Boolean(action.asset.wall) && a.wall?.panelId === action.panelId;
+      const assets = state.assets.filter((a) => !own(a) || others.includes(a.id));
+      return studioReducer({ ...state, assets: [...assets, action.asset] }, { type: 'assign', panelId: action.panelId, assetId: action.asset.id }, policy);
+    }
     case 'clear-panel':
       if (!hasPanel(action.panelId)) return err(`No panel ${action.panelId}`, { key: 'status.noPanel', vars: { panel: action.panelId } });
       return info({ panels: { ...state.panels, [action.panelId]: { ...state.panels[action.panelId]!, assetId: null } } }, `${labelOf(policy, action.panelId)} cleared`, [{ key: 'status.cleared', vars: { panel: action.panelId } }]);
@@ -386,10 +428,16 @@ export function studioReducer(state: StudioState, action: StudioAction, policy: 
       const text = removed.length ? `Removed pictures from: ${removed.join(', ')}` : 'Booth form changed';
       return info({ dims: { ...state.dims, form: action.form }, panels, away, selectedPanel: state.selectedPanel && ids.includes(state.selectedPanel) ? state.selectedPanel : null }, text, [{ key: removed.length ? 'forms.removed' : 'forms.changed', vars: { panels: removed.join(', ') } }]);
     }
+    case 'set-counter': {
+      const { noCounter: _, ...dims } = state.dims; // its picture stays with the panel, for when it comes back
+      return info(action.standing ? { dims } : { dims: { ...dims, noCounter: true }, selectedPanel: state.selectedPanel === 'counter' ? null : state.selectedPanel },
+        action.standing ? 'Counter put back' : 'Counter taken out', [{ key: action.standing ? 'forms.counterBack' : 'forms.counterOut' }]);
+    }
     case 'set-dims': {
       const result = clampDims(action.input, policy);
       const { notes, noteMsgs } = result;
-      const dims = state.dims.form ? { ...result.dims, form: state.dims.form } : result.dims;
+      const { form, noCounter } = state.dims;
+      const dims: BoothDims = { ...result.dims, ...(form ? { form } : {}), ...(noCounter ? { noCounter } : {}) };
       return info({ dims }, notes.length > 0 ? notes.join(' · ') : `Booth ${dims.widthM} × ${dims.depthM} m · wall ${dims.heightM} m`,
         noteMsgs.length > 0 ? noteMsgs : [{ key: 'status.size', vars: { w: dims.widthM, d: dims.depthM, h: dims.heightM } }]);
     }

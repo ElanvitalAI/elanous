@@ -1,0 +1,9 @@
+# Composer sources are local snapshots. A picked tab is read only during an explicit send.
+slash_max: 200
+pages_max: 30
+chips_max: 8
+read_timeout_ms: 15000 # A page that closed or a native window that stopped replying must leave the draft recoverable.
+file_debounce_ms: 200 # Let a project-file query settle before listing its directory.
+page_text_chars: 6000
+file_snapshot_max: 500
+page_raw_chars: 100000

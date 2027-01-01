@@ -5,6 +5,8 @@ import type { DraftAnswer } from './entry.js';
 import { scheduleAsk } from '../domains/schedule-line.js';
 import { draftsAsked, PAGE_DRAFTS } from '../design/page-drafts.js';
 import { isFormFillRequest } from '../core-turn/form-fill-intent.js';
+import { drawingsMeant, sharedDrawings, type Drawing } from '../design/drawing-change.js';
+import { readShared } from '../share/shared-thing.js';
 import { asksToTake } from '../works/asks.js';
 
 /** The world a draft reads when no folder is chosen yet (the first screen before the project pick): nothing about the folder is
@@ -16,10 +18,12 @@ export function noFolderWorld(): WorldFacts {
 /** The conductor's clarify, once, without starting a run: goal ⊕ world → the draft checks, or «this is a chat line». */
 export async function draftDoneWhen(
   goal: string,
-  deps: { readonly policy: CopilotPolicy; readonly llm: (system: string, user: string) => Promise<string>; readonly world: WorldFacts },
+  deps: { readonly policy: CopilotPolicy; readonly llm: (system: string, user: string) => Promise<string>; readonly world: WorldFacts; readonly drawings?: () => readonly Drawing[] },
 ): Promise<DraftAnswer> {
-  const text = goal.trim();
+  const text = goal.trim(), shared = readShared(text);
   if (!text) return { kind: 'chat', why: 'empty line' };
+  if (changesADrawing(shared?.said ?? text, deps.policy, sharedDrawings(shared?.things ?? []), deps.drawings)) return { kind: 'chat', why: 'a change to a drawing' };
+  if (asksNewDrawing(text, deps.policy)) return { kind: 'chat', why: 'a new drawing' };
   if (isOneThingToMake(text, deps.policy)) return { kind: 'chat', why: 'one thing to make' };
   // CUSTOMER-A-REHEARSAL-1208 D9: a question is a chat line — no brain call (≈15 s on mbpo) and no goal card for «…몇 개야?».
   if (isQuestionLine(text) || isLookupLine(text, deps.policy) || isDrawnHere(text, deps.policy) || isToldHere(text, deps.policy) || (draftsAsked(text) > 0 && PAGE_DRAFTS.words.some((word) => text.toLowerCase().includes(word)))) return { kind: 'chat', why: 'a question' };
@@ -40,6 +44,23 @@ export async function draftDoneWhen(
   if ('error' in c) return { kind: 'chat', why: c.error };
   if (c.doneWhen.length < deps.policy.clarify.minChecks) return { kind: 'chat', why: `only ${c.doneWhen.length} checks` };
   return { kind: 'goal', doneWhen: c.doneWhen, deliverable: c.deliverable, questions: c.questions };
+}
+
+/** ROOMS-BOT-TOOLS — «Spring cover 제목을 더 크게 해 줘»: the chat changes the drawing at once, and one press takes it back. No card of checks before it. */
+export function changesADrawing(line: string, policy: CopilotPolicy, shared: readonly Drawing[], own: () => readonly Drawing[] = () => []): boolean {
+  const text = line.toLowerCase(), english = new Set(text.split(/[^a-z]+/u));
+  if (scheduleAsk(line) || makesAPage(text, policy.clarify.webMadeNouns ?? []) || !(policy.clarify.drawingWords ?? []).some((word) => (/^[a-z]/u.test(word) ? english.has(word) : text.includes(word)))) return false;
+  return drawingsMeant(line, shared, [...own()]).length > 0;
+}
+
+/** «디자인으로 요가 앱 첫 화면 시안을 그려 줘»: the chat draws it in Elanous Design (`design_change`, a new drawing). No card, no picture file. */
+export function asksNewDrawing(line: string, policy: CopilotPolicy): boolean {
+  const words = policy.clarify.newDrawing;
+  if (!words || scheduleAsk(line)) return false;
+  // An English word stands alone («pr» is not in «prototype»), also with a Korean ending on it («PR에»).
+  const text = line.toLowerCase().replace(/\s+/gu, ' ');
+  const has = (list: readonly string[]) => list.some((word) => word && (/^[a-z]/u.test(word) ? new RegExp(`(?<![a-z0-9-])${word.replace(/[^a-z0-9 -]/gu, '\\$&')}(?![a-z0-9-])`, 'u').test(text) : text.includes(word)));
+  return has(words.kinds) && has(words.verbs) && !has(words.work);
 }
 
 /** ONE-PAGE-RESULT-WITHOUT-GOAL-CARD: one page, poster or picture is made in the chat at once; anything more goes on as before. */

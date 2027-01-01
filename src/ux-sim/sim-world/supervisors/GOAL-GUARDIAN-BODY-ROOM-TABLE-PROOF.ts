@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { healMeasurements } from '../../../kit/host-readiness/capability.js';
 import { fleetRoomReader } from '../../../kit/gate-desk/placement.js';
 import { loadFleetConductorPolicy, nodePlace, type ConductorDeps, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
@@ -19,7 +19,7 @@ import type { SimWorldScenario } from '../types.js';
 export type Edge = 'shut' | 'open' | 'old' | 'unmeasured';
 /** 12-22: no subagent could start anywhere (a workstation out of memory · fixed servers without a data disk) and GUARDIAN, which read
  *  room by check lane only, said nothing. `enabled` false = that GUARDIAN. */
-export async function bodyRoomScene(root: string, edge: Edge, enabled = true) {
+export async function bodyRoomScene(root: string, edge: Edge, enabled = true, ledger = join(root, `${edge}-world.jsonl`)) {
   const now = new Date(), at = now.toISOString();
   const passed = ['base', 'work_tree', 'eln_version', 'git_identity', 'codex', 'codex_mirror', 'gh', 'gh_auth', 'mission_launch', 'impl_role',
     'worker_identity', 'root_disk', 'root_scratch', 'data_disk', 'repo_fresh', 'relay_status', 'brain_login', 'pty_spawn', 'unheld', 'tailnet_name'];
@@ -33,8 +33,8 @@ export async function bodyRoomScene(root: string, edge: Edge, enabled = true) {
   const blind = make('desk-d', { loadAt: new Date(+now - 3 * 3_600_000).toISOString() });   // not-policy: unit conversion
   const hosts = edge === 'shut' ? [desk, fixed] : edge === 'unmeasured' ? [desk, blind] : [desk, fixed, spot];
 
-  const dir = join(root, edge), ledger = join(root, `${edge}-world.jsonl`);
-  mkdirSync(dir, { recursive: true });
+  const dir = join(root, edge);
+  for (const at of [dir, dirname(ledger)]) mkdirSync(at, { recursive: true });
   const goal = { id: 'SYNTHETIC-CELL', version: 'v', kind: 'implement', world: 'ops', priority: 'P0', title: 'Synthetic', done: 'Synthetic proof',
     route: 'goal', why: '', status: 'verified', attempts: 0, at, triedHosts: [], goal: 'Synthetic work' };
   writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { [goal.id]: goal }, batches: {}, pregates: {} }));

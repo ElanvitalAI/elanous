@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: TEST-WITHOUT-ITS-MARK
+    module: src/ux-sim/sim-world/supervisors/test-without-its-mark.ts

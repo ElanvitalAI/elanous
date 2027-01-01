@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-9B501479-22585-2-PROOF": {
+      "expect": "green",
+      "reason": "Baseline-only stops retain the blocked-by-baseline sentinel alongside redacted failed-check evidence and do not invent evidence when unavailable.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

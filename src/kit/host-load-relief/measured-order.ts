@@ -2,6 +2,7 @@
 import { Database } from 'bun:sqlite';
 import { mkdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import type { ProbeRead } from '../elan-ledger/verify.js';
 import { loadHqReliefPolicy, readHqReliefState } from './hq.js';
 
 const GRAPH = 'green-command';
@@ -46,4 +47,20 @@ export function verifyMeasuredCpuHold(root: string, order: number, now: number):
   const db = new Database(pathOf(root), { readwrite: true });
   try { db.query('UPDATE holds SET verified_at = ? WHERE order_id = ? AND at < ? AND until > ? AND verified_at IS NULL').run(now, order, now, now); }
   finally { db.close(); }
+}
+
+/** `measured-cpu-hold:<order>=verified`, the act door's check: true once a later tick deferred the graph, false while none has (also after
+ *  the hold ended), null for an order without a hold or a ledger that cannot be read. */
+export function measuredCpuProbe(root: string): ProbeRead {
+  return probe => {
+    const order = probe.kind === 'measured-cpu-hold' ? /^([1-9]\d*)=verified$/u.exec(probe.arg)?.[1] : undefined;
+    if (!order) return null;
+    try {
+      const db = new Database(pathOf(root), { readonly: true });
+      try {
+        const row = db.query('SELECT verified_at FROM holds WHERE order_id = ?').get(Number(order)) as Pick<Hold, 'verified_at'> | null;
+        return row ? row.verified_at !== null : null;
+      } finally { db.close(); }
+    } catch { return null; }
+  };
 }

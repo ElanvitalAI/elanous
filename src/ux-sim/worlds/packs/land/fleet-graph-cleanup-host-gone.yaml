@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: FLEET-GRAPH-CLEANUP-HOST-GONE
+    module: src/ux-sim/sim-world/land/FLEET-GRAPH-CLEANUP-HOST-GONE.ts

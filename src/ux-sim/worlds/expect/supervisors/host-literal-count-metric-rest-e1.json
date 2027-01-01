@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-LITERAL-COUNT-METRIC-REST-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-29 HOST-LITERAL-COUNT-METRIC-REST-E1",
+      "reason": "Comments and documentation do not add host path hits; executable literals still count."
+    }
+  }
+}

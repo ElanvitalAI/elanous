@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-QUESTION-REMINDS-THEN-SECOND-PERSON": {
+      "expect": "green",
+      "reason": "Guest deadlines, human answers, and owner approvals use the real device door and approval store.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

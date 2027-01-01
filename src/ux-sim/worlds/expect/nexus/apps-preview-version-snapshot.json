@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-PREVIEW-VERSION-SNAPSHOT": {
+      "expect": "green",
+      "reason": "The returned version 2 address renders its own content after a later change, and reports unavailable after retention removes it.",
+      "greenSince": "2026-12-30 ELAN-ASK-RUN-1E7B0C81-BF0D-419F-9162-28D42DAC9B7A-1"
+    }
+  }
+}

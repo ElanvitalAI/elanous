@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62805-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-62805",
+      "reason": "Injected launches still work while lost real members are retried and recorded without counting failures as answers."
+    }
+  }
+}

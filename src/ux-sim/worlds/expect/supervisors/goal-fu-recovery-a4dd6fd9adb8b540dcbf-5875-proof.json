@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-A4DD6FD9ADB8B540DCBF-5875-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30 FU-RECOVERY-A4DD6FD9ADB8B540DCBF-5875",
+      "reason": "Placement identifies five no-detail goals once, and the doctor records their identities after two repairs."
+    }
+  }
+}

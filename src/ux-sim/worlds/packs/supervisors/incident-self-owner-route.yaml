@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SUPERVISOR-INCIDENT-SELF-OWNER-ROUTE
+    module: src/ux-sim/sim-world/supervisors/incident-self-owner-route.ts
+  - id: INCIDENT-SELF-OWNER-ROUTE-SUPERVISORS
+    module: src/ux-sim/sim-world/supervisors/incident-self-owner-route.ts

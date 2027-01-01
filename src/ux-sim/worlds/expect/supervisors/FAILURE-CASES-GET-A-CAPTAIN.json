@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FAILURE-CASES-GET-A-CAPTAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "Three cases with two causes give two confirmed repair goals; after both landed no goal waits behind a case. An unconfirmed cause starts nothing, and a cut round goes on without a second repair."
+    }
+  }
+}

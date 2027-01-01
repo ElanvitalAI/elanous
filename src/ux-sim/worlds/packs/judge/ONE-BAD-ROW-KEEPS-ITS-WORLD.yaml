@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: ONE-BAD-ROW-KEEPS-ITS-WORLD
+    module: src/ux-sim/sim-world/judge/ONE-BAD-ROW-KEEPS-ITS-WORLD.ts

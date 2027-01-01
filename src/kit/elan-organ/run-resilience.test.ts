@@ -156,12 +156,13 @@ test('new mission supersedes active generation and actually assigns its unit', a
 import { driveLiveOrgan, type LiveOrganDeps, type OrganHumanAsk } from './live.js';
 import type { ElanBrain } from './brain.js';
 import { DecisionLedger } from '../../decisions/decision-ledger.js';
-import { liveOrganDeps, raiseOrganHumanDecision, recoveredSlotTerminated } from './live-wiring.js';
+import { tellUnitFailed } from './blocked-route.js';
+import { liveOrganDeps, recoveredSlotTerminated } from './live-wiring.js';
 
-test('live driver raises one card with the original repeated failure and does not duplicate it after reload', async () => {
+test('live driver tells the run owner once of the original repeated failure, raises no card, and does not tell it again after reload', async () => {
   const root = mkdtempSync(join(tmpdir(), 'organ-live-retry-'));
   try {
-    const spec = devSpec(); let now = 0; let started = 0; const cards: OrganHumanAsk[] = [];
+    const spec = devSpec(); let now = 0; let started = 0; const cards: OrganHumanAsk[] = [], mails: string[] = [];
     const ledger = new DecisionLedger({ stateDir: root, resolveVersion: () => ({ released: null, dev: null, codename: null }) });
     const brain = { route: 'test', family: 'test', channel: 'native', model: 'test' } as ElanBrain;
     const deps: LiveOrganDeps = {
@@ -171,7 +172,7 @@ test('live driver raises one card with the original repeated failure and does no
       tick: (facts, clock, d) => runOrganTick(spec, root, facts, clock, { ...d, retryPolicy: parseOrganRetryPolicy('version: 1\nretry: { backoff_s: 1, max_per_unit: 3 }' + stopAndLock) }),
       recoverState: () => readOrganState(root, spec.id),
       markBlockedNotified: (gen, unit, decision) => markBlockedNotified(root, spec.id, gen, unit, decision),
-      human: { ask(q) { cards.push(q); return { id: raiseOrganHumanDecision(ledger, q, 'first').entry.id, options: [] }; }, answer: () => null },
+      human: { ask(q) { cards.push(q); return tellUnitFailed(q, { route: () => ({ to: 'RUN-DOCTOR', dueMin: 60, tier: 'delegated' }), mail: (_to, _ref, body) => mails.push(body) }); }, answer: () => null },
       emit() {}, now: () => at(now), sleep: async () => { now++; },
     };
     const input = { spec, units: [{ id: 'one', goal: 'one' }], maxTicks: 7, tickEveryMs: 1 };
@@ -179,9 +180,9 @@ test('live driver raises one card with the original repeated failure and does no
     expect(started).toBe(2);
     expect(first.events.filter(e => e.type === 'unit.blocked').map(e => e.reason)).toEqual(['gate · train']);
     expect(cards.map(c => c.problem)).toEqual(['gate · train']);
-    expect(ledger.list({ status: 'all' })).toHaveLength(1);
-    expect(ledger.list({ status: 'all' })[0]?.scqa.c).toBe('gate · train');
-    expect(raiseOrganHumanDecision(ledger, cards[0]!, 'later').entry.id).toBe(ledger.list({ status: 'all' })[0]?.id);
+    expect(ledger.list({ status: 'all' })).toHaveLength(0);
+    expect(mails.map(m => [m.includes(': one'), m.includes('gate · train')])).toEqual([[true, true]]);
+    expect(first.events.filter(e => e.type === 'human.needed')).toHaveLength(0);
     await driveLiveOrgan(input, deps);
     expect(cards).toHaveLength(1);
     expect(started).toBe(2);
@@ -206,7 +207,8 @@ test('a stuck unit told only to the log is told once and does not hold the organ
     };
     const input = { spec, units: [{ id: 'one', goal: 'one' }], maxTicks: 7, tickEveryMs: 1 };
     const first = await driveLiveOrgan(input, deps);
-    expect(first.events.filter(e => e.type === 'human.needed')).toHaveLength(1);
+    expect(first.events.filter(e => e.type === 'human.needed')).toHaveLength(0);
+    expect(first.events.filter(e => e.type === 'signal.sent' && e.kind === 'unit-blocked')).toHaveLength(1);
     expect(readOrganState(root, spec.id)?.units.one?.retry?.notification).toBe('recorded on this PC');
     await driveLiveOrgan(input, deps);
     expect(cards).toHaveLength(1);

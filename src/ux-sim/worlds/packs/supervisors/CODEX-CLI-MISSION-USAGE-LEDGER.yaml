@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: CODEX-CLI-MISSION-USAGE-LEDGER, module: src/ux-sim/sim-world/supervisors/CODEX-CLI-MISSION-USAGE-LEDGER.ts }

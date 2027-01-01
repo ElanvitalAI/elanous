@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-993F2DADCAC8BBF452B9-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The landed fleet yield scene passes and the real conductor selects the literal feature and newest repair IDs."
+    }
+  }
+}

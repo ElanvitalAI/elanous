@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SPLIT-PIECE-GETS-ITS-TEST": {
+      "expect": "green",
+      "reason": "27 of 99 pieces of split goals were stopped by our own launch check, because a scene did not count and no test file was named.",
+      "greenSince": "2026-12-30 SPLIT-PIECE-GETS-ITS-TEST"
+    },
+    "fleet/STOPPED-PIECE-IS-TOLD": {
+      "expect": "green",
+      "reason": "A stopped piece opened no record, and the pieces that needed it waited for ever without a word.",
+      "greenSince": "2026-12-30 SPLIT-PIECE-GETS-ITS-TEST"
+    },
+    "fleet/PIECE-OF-A-GOAL-WITHOUT-EDGE": {
+      "expect": "green",
+      "reason": "Two goals of 12-29 and 12-30 were split and no piece was written: each piece gave two reasons for having no edge.",
+      "greenSince": "2026-12-30 SPLIT-PIECE-GETS-ITS-TEST"
+    }
+  }
+}

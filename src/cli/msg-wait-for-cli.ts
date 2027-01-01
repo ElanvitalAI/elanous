@@ -60,7 +60,7 @@ export function registerMsgWaitForCommands(msg: Command, deps: MsgWaitForCliDeps
   };
 
   msg.command('wait-for <condition>')
-    .description('Arm a self wake bound to a commitment ledger entry: time:<dur> · pr-merged:<N> · review:<N> · mail-reply:<M> · file:<path> · pregate-receipt:<PR>[@head] · cell-status:<id>=green|owner=<seat> · seat-idle:<seat> · file-exists:<path> · mail-from:<seat> · kpi:<metric><=N')
+    .description('Arm a self wake bound to a commitment ledger entry: job:<key> · time:<dur> · pr-merged:<N> · review:<N> · mail-reply:<M> · file:<path> · pregate-receipt:<PR>[@head] · cell-status:<id>=green|owner=<seat> · seat-idle:<seat> · file-exists:<path> · mail-from:<seat> · kpi:<metric><=N')
     .requiredOption('--notify <seat>', 'seat whose mailbox receives the fired/expired notice')
     .requiredOption('--commitment <id>', 'commitment ledger entry this waker is bound to (required)')
     .option('--within <dur>', 'horizon (30s · 10m · 2h); default 10m for mail-reply (then one reminder to the counterpart, 5 more min, then cancelled with a result) · other conditions default to the max horizon · ceiling = max horizon')
@@ -68,7 +68,15 @@ export function registerMsgWaitForCommands(msg: Command, deps: MsgWaitForCliDeps
     .option('--auto-close', 'COND-WATCH: when the condition holds, close the commitment done with the evidence line (one wake)')
     .option('--json')
     .action(run('wait-for', async (condition: string, opts: { notify: string; commitment: string; within?: string; armOnly?: boolean; autoClose?: boolean; json?: boolean }) => {
-      const { armWaker, parentAliveProbe, parseDuration, watchWaker } = await loadTimer();
+      const { armWaker, parentAliveProbe, parseDuration, parseWaitCondition, watchWaker } = await loadTimer();
+      const parsed = parseWaitCondition(condition, (deps.cwd ?? (() => process.cwd()))());
+      if (parsed.kind === 'job') {
+        if (opts.armOnly) throw new Error('job conditions require a blocking event watch; --arm-only cannot monitor them');
+        const [{ readWaitJob }, { deskRoot }, { effectiveInstanceRoot }] = await Promise.all([
+          import('./job-wait.js'), import('../kit/gate-desk/paths.js'), import('../instance/resolve.js'),
+        ]);
+        readWaitJob(timer.jobRoot ?? deskRoot(effectiveInstanceRoot()), parsed.key);
+      }
       const armed = armWaker({
         seat: opts.notify, commitmentId: opts.commitment, condition,
         ...(opts.within === undefined ? {} : { withinMs: parseDuration(opts.within) }),
@@ -99,6 +107,7 @@ export function registerMsgWaitForCommands(msg: Command, deps: MsgWaitForCliDeps
         out.log(`${result.outcome} ${result.waker.id} · ${result.waker.condition} · 약속 ${result.waker.commitmentId}`
           + (result.outcome === 'cancelled' && result.waker.cancelReason ? ` · ${result.waker.cancelReason}` : '')));
       if (result.outcome === 'expired') setExitCode(WAIT_FOR_EXIT_EXPIRED);
+      else if (result.waker.failureReason) { out.error(result.waker.failureReason); setExitCode(WAIT_FOR_EXIT_ERROR); }
     }));
 
   msg.command('wait-tick')

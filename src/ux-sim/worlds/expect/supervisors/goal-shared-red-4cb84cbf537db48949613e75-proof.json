@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-4CB84CBF537DB48949613E75-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30 SHARED-RED-4CB84CBF537DB48949613E75",
+      "reason": "A failed admitted waiter transfers its reservation to the next dispatch."
+    }
+  }
+}

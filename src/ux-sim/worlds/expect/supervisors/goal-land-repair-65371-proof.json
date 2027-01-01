@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65371-PROOF": {
+      "expect": "green",
+      "greenSince": "PR #65371 repair",
+      "reason": "The real child harness host retains Git spawn error codes and nonzero-exit diagnostics."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-TOOLS-READY-IN-AN-OPEN-TAB": {
+      "expect": "green",
+      "reason": "In a chat with an open browser tab the five everyday browser tools need no search; every other chat, a schedule and a closed tab send none of them.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

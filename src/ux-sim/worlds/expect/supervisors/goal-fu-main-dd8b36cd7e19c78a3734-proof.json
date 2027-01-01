@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-DD8B36CD7E19C78A3734-PROOF": {
+      "expect": "green",
+      "reason": "Long contracts retain priority while prose remains present within the digest budget.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

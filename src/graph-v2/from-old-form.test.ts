@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
 import { sameEngineInput } from './same-engine-input.js';
+import { lowerGraphV2 } from './lower.js';
 import { checkWeaveFiles, operationsGraphFiles, weaveFromOldForm } from './from-old-form.js';
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -152,6 +153,23 @@ test('graph weave all fails closed for empty and unreadable inventories and succ
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 60_000);
 
+test('a green weave inventory check does not switch multiple graph files', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'weave-green-inventory-'));
+  try {
+    const files = [join(dir, 'first.yaml'), join(dir, 'second.yaml')];
+    const sources = [old, old.replace('graph_id: sample', 'graph_id: second')];
+    files.forEach((file, index) => writeFileSync(file, sources[index]!));
+    const script = `import {Command} from 'commander'; import {registerGraphCommands} from './src/graph-runner/graph-cli.ts'; const p=new Command(); registerGraphCommands(p, {}); await p.parseAsync(['node','eln','graph','weave',${JSON.stringify(dir)},'--all']);`;
+    const run = spawnSync('bun', ['-e', script], { cwd: resolve('.'), encoding: 'utf8' });
+    expect(run.status).toBe(0);
+    const lines = run.stdout.trim().split('\n').map(line => JSON.parse(line));
+    for (const file of files) expect(lines.find(row => row.file === file)?.status).toBe('same');
+    expect(lines.at(-1)).toMatchObject({ same: 2, refused: 0, different: 0 });
+    files.forEach((file, index) => expect(readFileSync(file, 'utf8')).toBe(sources[index]!));
+    expect(operationsGraphFiles([dir])).toEqual(files);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 60_000);
+
 test('repository operations graph equivalence does not fall below baseline', () => {
   const baseline = JSON.parse(readFileSync(new URL('./from-old-form.baseline.json', import.meta.url), 'utf8')) as { same: number };
   const files = operationsGraphFiles([resolve('graphs'), resolve('plugins')]);
@@ -160,8 +178,39 @@ test('repository operations graph equivalence does not fall below baseline', () 
   expect(rows.filter(row => row.status === 'same').length).toBeGreaterThanOrEqual(baseline.same);
 }, 120_000);
 
+test('release lowering preserves the packed-service gate and its outcomes', () => {
+  const file = resolve('graphs/release/release-loop.yaml');
+  const result = lowerGraphV2(readFileSync(file, 'utf8'), { label: file, trustedRecipes: true, withoutUnits: true });
+  expect(result.errors).toEqual([]);
+  expect(result.template?.nodes.find(node => node.nodeId === 'packed-service')).toMatchObject({
+    nodeId: 'packed-service', kind: 'gate', recipe: 'cmd:packed-service', maxVisits: 1,
+  });
+  expect(result.template?.edges.filter(edge => edge.from === 'prepare' || edge.from === 'packed-service')).toEqual([
+    { from: 'prepare', on: 'outcome', map: { ok: 'packed-service', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' } },
+    { from: 'packed-service', on: 'outcome', map: { ok: 'upgrade', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' } },
+  ]);
+});
+
 test('release approval gates survive conversion with derived parallel edges', () => {
   const source = readFileSync('graphs/release/release-loop.yaml', 'utf8');
   const weave = weaveFromOldForm(source);
   expect(sameEngineInput(source, weave.text, { trustedRecipes: true })).toEqual([]);
+});
+
+test('preserves a scalar context and an explicitly empty input when lowering trusted old form', () => {
+  for (const input of ['{ context: "$input" }', '{}']) {
+    const source = old.replace('recipe: none\n', `recipe: none\n    input: ${input}\n`);
+    const moved = weaveFromOldForm(source, { trusted: true });
+    expect(sameEngineInput(source, moved.text, { trustedRecipes: true })).toEqual([]);
+  }
+});
+
+test('trusted recipe literals remain literal while normal bindings still resolve', () => {
+  const source = old.replace('recipe: none\n    max_visits: 2', "recipe: 'handler:test'\n    input: { arg: '$input.value' }\n    max_visits: 2");
+  const moved = weaveFromOldForm(source, { trusted: true });
+  expect(moved.notCarried).toEqual([]);
+  expect(moved.text).toContain('legacy_literal_input: true');
+  expect(sameEngineInput(source, moved.text, { trustedRecipes: true })).toEqual([]);
+  expect(sameEngineInput(source, moved.text.replace('legacy_literal_input: true', ''), { trustedRecipes: true }).some(d => d.path === 'nodes[0].input')).toBe(true);
+  expect(lowerGraphV2(moved.text).errors.some(e => e.path.includes('legacy_literal_input'))).toBe(true);
 });

@@ -22,6 +22,9 @@ import { buildPodJobManifest } from './pod-job-spec.js';
 import { emitPodLifecycle, parseSiTaskDepsSkipped, parseSiTaskPodStages, siTaskPodK8sTiming, siTaskPodLifecycleEvent, siTaskPodStageShell } from './pod-lifecycle-stages.js';
 import { podSourceScript, type PodSource } from './pod-source-receive.js';
 import { podImageDigestGate, requestedImageDigest, verifyPodImageDigest, type PodImageDigestVerdict } from './pod-image-digest-check.js';
+import { hostPath } from '../../worker/host-layout.js';
+
+const podOutboxDir = (): string => `$HOME/${hostPath('outbox').slice(2)}`;
 import {
   broadPodTestWarning,
   goalTouchesPwa,
@@ -210,7 +213,7 @@ import { effectiveFallbackChain, type FallbackStep } from '../../oauth/fallback-
 import { goalTypeOf, type GoalType } from '../../../scripts/measure-pod-memory-by-goal.js';
 import { declaredGoalType, type GoalType as DeclaredGoalType } from '../../self-implement/goal-author.js';
 import { readPodMemoryAdvice, type PodMemoryAdvice } from '../../cli/pod-memory-advice.js';
-import { DEFAULT_BUDGET_GATE_MAX_USED_PERCENT, getUserConfig, resolveRoleLlm, roleLlmEnvName } from '../../user-config.js';
+import { DEFAULT_BUDGET_GATE_MAX_USED_PERCENT, getUserConfig, resolveRoleLlm, roleLlmEnvName, MODEL_ROLES } from '../../user-config.js';
 import type { UserConfig } from '../../user-config/types.js';
 import { worktreeAddTimeoutSec } from '../../git-fs/worktree.js';
 import { podChildProviderOf, podChildProviderRefusal, type PodChildProvider } from './pod-child-providers.js';
@@ -885,8 +888,9 @@ export function podGithubWatchdogScript(staleSeconds: number, intervalSeconds = 
 }
 
 export function podSalvageBundleScript(): string {
+  const outbox = podOutboxDir();
   return `if [ "\${rc:-0}" -ne 0 ] && grep -Eq 'draft PR 생성 실패|PR (gh|guard) 실패|same-cell reuse:' "\${ELANOUS_POD_CHILD_OUTPUT:-/tmp/si.out}"; then
-  mkdir -p "$HOME/outbox/pod-salvage"
+  mkdir -p "${outbox}/pod-salvage"
   found_commits=0
   preservation_failed=0
   bundle_bytes=0
@@ -904,7 +908,7 @@ export function podSalvageBundleScript(): string {
     found_commits=1
     diffStats=$(git -C "$wt" diff --numstat "$base..$head") || { preservation_failed=1; continue; }
     diffLines=$(printf '%s\\n' "$diffStats" | awk '{added += $1; removed += $2} END {print added + removed}')
-    bundle="$HOME/outbox/pod-salvage/$wt_name.bundle"
+    bundle="${outbox}/pod-salvage/$wt_name.bundle"
     branch=$(git -C "$wt" symbolic-ref --quiet --short HEAD) || { preservation_failed=1; continue; }
     if git -C "$wt" bundle create "$bundle" "refs/heads/$branch" && [ -s "$bundle" ]; then
       size=$(( $(wc -c < "$bundle") ))
@@ -1351,7 +1355,7 @@ export function podJobManifest(o: { shallowDepth?: 1 | 50; bunCacheHostPath?: st
     `printf 'run\\n' > /tmp/si.stage`,
     siTaskPodStageShell('run', 'start'),
     o.repairCommitOnly
-      ? `export ${OLD_DOOR_STAMP_ENV}=self-implement; elanous self implement "$(cat /creds/feature)" --json --no-open-pr ${quoted} > /tmp/si.out 2>&1 & si_pid=$!; printf '%s\\n' "$si_pid" > /tmp/si.pid; wait "$si_pid"; rc=$?; touch /tmp/si.finished; ${RUN_END}; rm -f /tmp/si.pid; if elanous self repair-commit-export '${o.repairCommitOnly.pr}' '${o.repairCommitOnly.baseHead}' /tmp/si.out "$PWD" "$HOME/outbox"; then rc=0; elif [ "$rc" -eq 0 ]; then rc=8; fi; ${POD_DEADLINE_AFTER_WAIT}`
+      ? `export ${OLD_DOOR_STAMP_ENV}=self-implement; elanous self implement "$(cat /creds/feature)" --json --no-open-pr ${quoted} > /tmp/si.out 2>&1 & si_pid=$!; printf '%s\\n' "$si_pid" > /tmp/si.pid; wait "$si_pid"; rc=$?; touch /tmp/si.finished; ${RUN_END}; rm -f /tmp/si.pid; if elanous self repair-commit-export '${o.repairCommitOnly.pr}' '${o.repairCommitOnly.baseHead}' /tmp/si.out "$PWD" "${podOutboxDir()}"; then rc=0; elif [ "$rc" -eq 0 ]; then rc=8; fi; ${POD_DEADLINE_AFTER_WAIT}`
       : o.authorSentence
       ? `echo "ELANOUS_AUTHOR_ON_POD started host=$(hostname) at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; author_t0=$(date +%s); ${o.authorGrade === 'lite' || o.authorGrade === 'full' ? `ELANOUS_AUTHOR_GRADE=${o.authorGrade} ` : ''}elanous harness say --substrate local --json${quotedAsk}${quotedChildLlm} -- "$(cat /creds/feature)" > /tmp/si.out 2>&1 & si_pid=$!; printf '%s\\n' "$si_pid" > /tmp/si.pid; wait "$si_pid"; rc=$?; touch /tmp/si.finished; ${RUN_END}; rm -f /tmp/si.pid; ${POD_DEADLINE_AFTER_WAIT}; echo "ELANOUS_AUTHOR_ON_POD finished host=$(hostname) rc=$rc seconds=$(( $(date +%s) - author_t0 ))"; ${POD_RESULT_FLATTEN}`
       : goalPath
@@ -1364,24 +1368,24 @@ export function podJobManifest(o: { shallowDepth?: 1 | 50; bunCacheHostPath?: st
     '[ -f scripts/usage-rollup.ts ] && bun scripts/usage-rollup.ts --since 12h || echo "ELANOUS_USAGE_ROLLUP {\"measured\":false,\"reason\":\"no rollup script\"}"',
     // A long run's log export can pass the 5MB artifact limit; skipping it whole left no window into why a
     // 2h+ child failed (🅢 09-27). Keep the newest lines under the limit instead, and say so.
-    `if mkdir -p "$HOME/outbox/pod-logs" && elanous logs --all --include-test --since 12h --limit 20000 --json > "$HOME/outbox/pod-logs/logs.jsonl"; then
-  logs_size=$(( $(wc -c < "$HOME/outbox/pod-logs/logs.jsonl") ))
+    `if mkdir -p "${podOutboxDir()}/pod-logs" && elanous logs --all --include-test --since 12h --limit 20000 --json > "${podOutboxDir()}/pod-logs/logs.jsonl"; then
+  logs_size=$(( $(wc -c < "${podOutboxDir()}/pod-logs/logs.jsonl") ))
   if [ "$logs_size" -gt ${POD_LOGS_KEEP_BYTES} ]; then
-    tail -c ${POD_LOGS_KEEP_BYTES} "$HOME/outbox/pod-logs/logs.jsonl" | tail -n +2 > "$HOME/outbox/pod-logs/logs.jsonl.tail" && mv -f "$HOME/outbox/pod-logs/logs.jsonl.tail" "$HOME/outbox/pod-logs/logs.jsonl"
-    printf 'ELANOUS_POD_LOGS_TRUNCATED %s %s\\n' "$logs_size" "$(( $(wc -c < "$HOME/outbox/pod-logs/logs.jsonl") ))"
+    tail -c ${POD_LOGS_KEEP_BYTES} "${podOutboxDir()}/pod-logs/logs.jsonl" | tail -n +2 > "${podOutboxDir()}/pod-logs/logs.jsonl.tail" && mv -f "${podOutboxDir()}/pod-logs/logs.jsonl.tail" "${podOutboxDir()}/pod-logs/logs.jsonl"
+    printf 'ELANOUS_POD_LOGS_TRUNCATED %s %s\\n' "$logs_size" "$(( $(wc -c < "${podOutboxDir()}/pod-logs/logs.jsonl") ))"
   fi
 else
   logs_rc=$?
-  rm -f "$HOME/outbox/pod-logs/logs.jsonl"
+  rm -f "${podOutboxDir()}/pod-logs/logs.jsonl"
   printf 'ELANOUS_POD_LOGS_UNAVAILABLE export-exit-%s\\n' "$logs_rc"
 fi`,
     `set -o pipefail
 artifact_bytes=0
 salvage_bundle_bytes=0
-if [ -d "$HOME/outbox" ]; then
+if [ -d "${podOutboxDir()}" ]; then
   while IFS= read -r -d '' file; do
     [ -f "$file" ] && [ ! -L "$file" ] || continue
-    relative=\${file#"$HOME/outbox/"}
+    relative=\${file#"${podOutboxDir()}/"}
     size=$(( $(wc -c < "$file") ))
     salvage_bundle=0
     case "$relative" in pod-salvage/*.bundle) salvage_bundle=1 ;; esac
@@ -1401,7 +1405,7 @@ if [ -d "$HOME/outbox" ]; then
     else
       printf 'ELANOUS_POD_ARTIFACT_SKIPPED %s %s\\n' "$relative" "$size"
     fi
-  done < <(find "$HOME/outbox" -type f -print0 | while IFS= read -r -d '' f; do printf '%s\\t%s\\0' "$(( $(wc -c < "$f") ))" "$f"; done | sort -z -n -k1,1 | while IFS= read -r -d '' row; do printf '%s\\0' "\${row#*$'\\t'}"; done)
+  done < <(find "${podOutboxDir()}" -type f -print0 | while IFS= read -r -d '' f; do printf '%s\\t%s\\0' "$(( $(wc -c < "$f") ))" "$f"; done | sort -z -n -k1,1 | while IFS= read -r -d '' row; do printf '%s\\0' "\${row#*$'\\t'}"; done)
 fi
 found=0
 for ledger in "\${ELANOUS_STATE_DIR:-$HOME/.elanous}"/run-ledger/*.jsonl; do
@@ -2292,6 +2296,7 @@ export function podSelfImplementSpawn(options: PodSpawnOptions = {}): SelfImplem
       const podLeaseRevocations: Array<() => Promise<void>> = [];
       let revokeUnusedLeases = () => {};
       let earliestPodLeaseExpiry = Infinity;
+      let codexLeaseLimitsDeadline = false;
       try {
       if (!context) return { exitCode: 1, output: '', error: { code: 'pod-context', message: 'Pod Job context를 확인할 수 없다' } };
       const cleanupSecret = () => {
@@ -2493,7 +2498,18 @@ export function podSelfImplementSpawn(options: PodSpawnOptions = {}): SelfImplem
         const hostConfig = (options.fallbackConfig ?? getUserConfig)();
         // A non-OpenRouter child can still run a review role pinned to OpenRouter. Pass that
         // credential through the same Secret path, but don't make it a launch requirement.
-        const openrouterCredentialNeeded = true; // Pod role fallback is always Luna when Codex is unavailable.
+        const roleEnv = { ...env, ...options.armEnv };
+        const openrouterCredentialNeeded = openrouterCredentialRequired
+          || roleEnv.ELANOUS_LLM_PROVIDER?.trim() === 'openrouter'
+          || MODEL_ROLES.some((role) => {
+            try {
+              const resolution = resolveRoleLlm(role, { config: hostConfig, env: roleEnv });
+              return resolution.provider === 'openrouter' && ['flag', 'environment', 'config-role'].includes(resolution.source);
+            } catch (error) {
+              if (error instanceof NoLlmProviderAvailableError) return false;
+              throw error;
+            }
+          });
         /** API 키 자식 — codex 계정·자격 파일을 안 쓴다(키는 작업별 creds Secret 의 `env-<KEY>` · bedrock·glm 은 이름 있는 Secret 으로만). */
         let apiKeyChild = openrouter || openGateway || anthropic || bedrockChild || zaiChild;
         const plannedAccount = retryAccount ?? (grok ? 'grok' : openrouter ? 'openrouter' : openGateway ? 'opengateway' : anthropic ? 'anthropic' : bedrockChild ? 'bedrock' : zaiChild ? 'glm' : options.accountBroker?.() ?? options.account ?? 'default');
@@ -2547,15 +2563,9 @@ export function podSelfImplementSpawn(options: PodSpawnOptions = {}): SelfImplem
         }
         exitJourneyNode('credential-refresh', { provenance: 'self-implement-pod', outcome: grok || apiKeyChild || usable.length > 0 ? 'usable' : 'exhausted', data: { spaceId: input.spaceId, usable: usable.length } });
         if (!grok && !apiKeyChild && usable.length === 0) {
-          const preserved: string[] = [];
-          for (let i = 0; i < jobArgs.length; i++) {
-            if (jobArgs[i] === '--child-llm-provider' || jobArgs[i] === '--child-llm-model') { i++; continue; }
-            preserved.push(jobArgs[i]!);
-          }
-          jobArgs = [...preserved, '--child-llm-provider', 'openrouter', '--child-llm-model', 'openai/gpt-6-luna'];
-          openrouter = true; apiKeyChild = true; openrouterCredentialRequired = true; plannedCodexAccounts = undefined;
-          debug.log('self-implement.pod', 'codex-fallback', { job: name, provider: 'openrouter', model: 'openai/gpt-6-luna', reason: 'codex-mirror-missing' }, { level: 'warn' });
-          try { appendRunLedgerEntry({ runId: ledgerRunId, event: 'pod-codex-fallback', data: { job: name, provider: 'openrouter', reason: 'codex-mirror-missing' } }, ledgerDir); } catch { /* observation is fail-soft */ }
+          debug.log('self-implement.pod', 'codex-lease-refused', { job: name, reason: 'codex-mirror-missing' }, { level: 'warn' });
+          try { appendRunLedgerEntry({ runId: ledgerRunId, event: 'pod-codex-lease-refused', data: { job: name, reason: 'codex-mirror-missing' } }, ledgerDir); } catch { /* observation is fail-soft */ }
+          return { exitCode: 1, output: '', error: { code: 'codex-mirror-missing', message: 'codex-mirror-missing' } };
         }
         const account = grok || apiKeyChild ? (openrouter ? 'openrouter' : plannedAccount) : usable[0]!.name;
         if (account !== plannedAccount) debug.log('self-implement.pod', 'account-skipped-expiring', { spaceId: input.spaceId, from: plannedAccount, to: account });
@@ -2829,7 +2839,13 @@ export function podSelfImplementSpawn(options: PodSpawnOptions = {}): SelfImplem
             authorChoice = { ...authorChoice, model: childModel, modelSource: 'fallback-child' };
           } else debug.log('self-implement.pod', 'role-llm-armed', { job: name, role: 'planning', model: authorChoice.model, source: authorChoice.modelSource, account: roleCodexAccount });
         }
-        const hostKey = (k: string): string | undefined => k === 'OPENROUTER_API_KEY' && openrouterCredentialNeeded ? openrouterKey : k === 'OPENGATEWAY_API_KEY' && openGateway ? openGatewayKey : k === 'ANTHROPIC_API_KEY' && anthropic ? anthropicKey : env[k] ?? (options.readKeyCache ?? defaultReadKeyCache)(k);
+        const hostKey = (k: string): string | undefined => {
+          const value = k === 'OPENROUTER_API_KEY' && openrouterCredentialNeeded ? openrouterKey
+            : k === 'OPENGATEWAY_API_KEY' && openGateway ? openGatewayKey
+            : k === 'ANTHROPIC_API_KEY' && anthropic ? anthropicKey
+            : env[k] ?? (options.readKeyCache ?? defaultReadKeyCache)(k);
+          return typeof value === 'string' && value.trim() ? value : undefined;
+        };
         const hostFallbackNames = hostConfig.llm.fallbackChain;
         const zaiOverage = zaiLaunchOverage ?? zaiSettingsFromConfig(hostConfig.llm).overage;
         const normalizedFallback = effectiveFallbackChain(hostFallbackNames, hostConfig.llm.provider);
@@ -3179,7 +3195,13 @@ export function podSelfImplementSpawn(options: PodSpawnOptions = {}): SelfImplem
         }
         if (Number.isFinite(earliestPodLeaseExpiry)) {
           const remainingSeconds = Math.floor((earliestPodLeaseExpiry - Date.now()) / 1000);
-          if (remainingSeconds <= 0) throw new Error('codex-mirror-missing');
+          if (remainingSeconds <= 0) {
+            debug.log('self-implement.pod', 'codex-lease-refused', { job: name, reason: 'codex-mirror-missing' }, { level: 'warn' });
+            try { appendRunLedgerEntry({ runId: ledgerRunId, event: 'pod-codex-lease-refused', data: { job: name, reason: 'codex-mirror-missing' } }, ledgerDir); } catch { /* observation is fail-soft */ }
+            cleanupSecret();
+            return { exitCode: 1, output: '', error: { code: 'codex-mirror-missing', message: 'codex-mirror-missing' } };
+          }
+          codexLeaseLimitsDeadline = remainingSeconds < jobDeadlineSeconds;
           jobDeadlineSeconds = Math.min(jobDeadlineSeconds, remainingSeconds);
         }
         // POD-LAUNCH-PROVENANCE — fail-closed: a si-task Job without its ★ identity is never applied.
@@ -4116,6 +4138,10 @@ export function podSelfImplementSpawn(options: PodSpawnOptions = {}): SelfImplem
             branch: disposition?.branch ?? null,
           });
         }
+        const codexLeasePreempted = codexLeaseLimitsDeadline && (deadlineExceeded || !!deadlineMarker);
+        if (codexLeasePreempted) {
+          try { appendRunLedgerEntry({ runId: ledgerRunId, event: 'pod-codex-lease-expired', data: { job: name, reason: 'codex-mirror-missing' } }, ledgerDir); } catch { /* observation is fail-soft */ }
+        }
         const finishedDisposition = deadlineExceeded && disposition
           ? { ...disposition, failureClassification: 'run-deadline-exceeded' as const }
           : disposition;
@@ -4146,6 +4172,8 @@ export function podSelfImplementSpawn(options: PodSpawnOptions = {}): SelfImplem
           output: tail,
           ...(podVanished
             ? { error: { code: 'pod-vanished', message: `Job ${name} disappeared after 3 consecutive NotFound polls` } }
+            : codexLeasePreempted
+            ? { error: { code: 'codex-mirror-missing', message: `Job ${name} 의 codex lease 수명이 끝났다` } }
             : deadlineExceeded
             ? { error: { code: 'pod-deadline-exceeded', message: `Job ${name} 이 수명 상한 ${deadlineSeconds}초에 닿았다` } }
             : state === 'failed'
@@ -4527,7 +4555,15 @@ export function benchPodSpawn(arms: readonly BenchArm[], base: PodSpawnOptions =
     const id = BENCH_ARM_LABEL.exec(input.feature)?.[1];
     const arm = id ? byId.get(id) : undefined;
     if (!arm) return { address: `self-impl:${input.spaceId}`, done: Promise.resolve({ exitCode: 1, output: 'no bench arm label', error: { code: 'bench-arm-missing', message: `골에 [bench-arm: <id>] 라벨이 없다(팔: ${[...byId.keys()].join(', ')})` } }) };
-    return podSelfImplementSpawn({ ...base, armEnv: benchArmEnv(arm), passEnv: [...(base.passEnv ?? []), ...arm.passEnv] })(input);
+    // The supervisor may carry a global pass list, but a billing key declared by any
+    // other arm must never cross this arm's boundary. Keep unrelated shared values.
+    const armBillingKeys = new Set(arms.flatMap((candidate) => candidate.passEnv));
+    const sharedPassEnv = (base.passEnv ?? []).filter((key) => !armBillingKeys.has(key));
+    return podSelfImplementSpawn({
+      ...base,
+      armEnv: benchArmEnv(arm),
+      passEnv: [...new Set([...sharedPassEnv, ...arm.passEnv])],
+    })(input);
   };
 }
 

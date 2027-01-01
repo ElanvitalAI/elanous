@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/STAGE-LEDGER-BUSY-LOCK-TRIES-AGAIN": {
+      "expect": "green",
+      "reason": "Busy reconciliation is reported and the dead install is closed once on retry.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

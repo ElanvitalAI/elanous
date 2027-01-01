@@ -71,6 +71,8 @@ describe('⑧ place → harvest: each capsule result on a mix-drawn brain reache
     // Placement opens the launch hold database two levels above the conductor ledger.
     const state = mkdtempSync(join(tmpdir(), 'capsule-mix-place-'));
     const root = join(state, 'fleet', 'conductor');
+    const savedState = process.env.ELANOUS_STATE_DIR;
+    process.env.ELANOUS_STATE_DIR = state;
     try {
       const NOW = new Date('2026-12-06T05:00:00Z');
       const goal = (id: string): GoalRow => ({ id, version: '0.4.7', kind: 'implement', world: 'fleet', priority: 'P0', title: id, done: `${id} works`,
@@ -94,8 +96,8 @@ describe('⑧ place → harvest: each capsule result on a mix-drawn brain reache
       };
       const d: ConductorDeps = { now: NOW, dir: root, runId: 'sim', policy: { ...policy, placement: { ...policy.placement, batchGoalsUnmeasured: 1 } }, ports };
       nodePlace(d);
-      expect(launches).toEqual([{ host: 'hand-a', env: { ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_PAID_FALLBACK: '0', ELANOUS_LLM_PROVIDER: 'glm', ELANOUS_LLM_MODEL: 'glm-5.3' } },
-        { host: 'hand-b', env: { ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_CODEX_ACCOUNT: 'third', ELANOUS_PAID_FALLBACK: '0', ELANOUS_LLM_PROVIDER: 'openai-codex', ELANOUS_LLM_MODEL: 'gpt-6.1-terra' } }]);
+      expect(launches).toEqual([{ host: 'hand-a', env: { ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_CAPSULE_RELAY: '1', ELANOUS_PAID_FALLBACK: '0', ELANOUS_LLM_PROVIDER: 'glm', ELANOUS_LLM_MODEL: 'glm-5.4' } },
+        { host: 'hand-b', env: { ELANOUS_CAPSULE_PROD_DISPATCH: '1', ELANOUS_CAPSULE_RELAY: '1', ELANOUS_CODEX_ACCOUNT: 'third', ELANOUS_PAID_FALLBACK: '0', ELANOUS_LLM_PROVIDER: 'openai-codex', ELANOUS_LLM_MODEL: 'gpt-6.1-terra' } }]);
       expect(ladders).toEqual([['glm', 'grok'], ['terra-third']]);
       const batches = Object.values(readLedger(d).batches);
       expect(batches.map(b => [b.host, b.brain ?? null])).toEqual([['hand-a', { route: 'glm', payer: 'zai' }], ['hand-b', { route: 'terra-third', payer: 'codex', account: 'third' }]]);
@@ -115,6 +117,9 @@ describe('⑧ place → harvest: each capsule result on a mix-drawn brain reache
         nodeHarvest({ ...d, now: new Date(NOW.getTime() + 60_000) });
         expect(worked).toEqual([...want]);
       }
-    } finally { rmSync(state, { recursive: true, force: true }); }
+    } finally {
+      if (savedState === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = savedState;
+      rmSync(state, { recursive: true, force: true });
+    }
   });
 });

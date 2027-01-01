@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { goalFactReader, liveGoalFactPorts } from '../../../kit/fleet-conductor/goal-facts.js';
 import { conductorDir, coversOf } from '../../../kit/failure-inbox/close-evidence.js';
 import { closeFailure, failures, recordFailure, sweepFailures } from '../../../kit/failure-inbox/index.js';
+import { gitAt } from '../../../git-fs/smart-run.js';
 import { loadFleetConductorPolicy, nodePlace, type ConductorDeps, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 
 const now = Date.parse('2026-12-22T05:00:00Z'), FILE = 'test/cli/pr-cli.test.ts';
@@ -72,7 +73,7 @@ test('E2 · a merged case that fails again counts on the open repair · after th
   const receipt = join(root, 'test-receipt.json');
   const main = require('node:child_process').execFileSync('git', ['rev-parse', 'origin/main'], { encoding: 'utf8' }).trim();
   writeFileSync(receipt, JSON.stringify({ file: 'test/cli/pr-cli.test.ts', main, host: 'sim-host', cases: { 'test/cli/pr-cli.test.ts > pr land > one': 'pass', 'test/cli/pr-cli.test.ts > pr land > two': 'pass' } }));
-  await closeFailure(kept, 'test green ' + receipt, root, now);
+  await closeFailure(kept, 'test green ' + receipt, root, now, { git: gitAt(process.cwd()) });
   const again = fail('two', 'B');
   expect([kept, same]).not.toContain(again);
   expect(row(again).status).toBe('new');
@@ -98,7 +99,7 @@ test('E4 · a stop between the two writes loses and doubles nothing: the goal is
   await refused(same, 'merged-into NOPE-1');
   await closeFailure(same, `merged-into ${kept}`, root, now);
   expect(goals()[goalOf('B')]).toMatchObject({ status: 'done', summary: `merged-into ${kept}` });
-  await refused(same, `merged-into ${kept}`); // nothing is left to finish
+  expect(await closeFailure(same, `merged-into ${kept}`, root, now)).toMatchObject({ status: 'closed', proof: `merged-into ${kept}` }); // idempotent after the repair
   expect(revisions()).toBe(before);
   expect(covered(kept)).toEqual([same]);
 });

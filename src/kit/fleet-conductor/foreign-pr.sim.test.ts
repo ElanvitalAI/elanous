@@ -12,7 +12,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hqLaneHead, repairPushRight } from './foreign-pr.js';
-import { listsBeforeTurn, loadFleetConductorPolicy, missionLaunchScript, missionPushGuardLines, nodeHarvest, nodePlace, readLedger, type ConductorPorts, type GoalRow, type PushGuard } from './graph-nodes.js';
+import { listsBeforeTurn, loadFleetConductorPolicy, missionLaunchScript, missionPushGuardLines, nodeHarvest, nodePlace, readLedger, type ConductorDeps, type ConductorPorts, type GoalRow, type PushGuard } from './graph-nodes.js';
 import { fleetMissionCheckoutScript } from './index.js';
 import { conductorTestDir } from './conductor-test-dir.js';
 import type { MissionLaunch } from './mission-door.js';
@@ -131,6 +131,7 @@ test('push right: hq-lane receipt at the head refuses · another seat = proposal
   const facts = { state: 'OPEN', head: HEAD, branch: OWNER_BRANCH, title: OWNER_TITLE, labels: [] as string[] };
   expect(hqLaneHead(lane, 45880)).toBe('86e469ff43d6');
   expect(hqLaneHead(lane, 4588)).toBeNull();
+  expect(hqLaneHead('145880|p0 green-intake head=86e469ff43d6 receipt=x\n', 45880)).toBeNull();   // a neighboring PR number must not reserve this one
   expect(hqLaneHead('45880|p0 green-intake head=86e469ff43d6\n', 45880)).toBeNull();   // no receipt on the line = no receipt to protect
   expect(repairPushRight(45880, facts, hqLaneHead(lane, 45880), p).right).toBe('refuse');
   expect(repairPushRight(45880, facts, '0b1ac5b4c000', p)).toEqual({ right: 'proposal', why: `#45880 belongs to OP (${OWNER_BRANCH})`, owner: 'OP', branch: OWNER_BRANCH, head: HEAD, proposal: PROPOSAL });
@@ -178,10 +179,19 @@ function world(opts: { lane: string | null; branch?: string; labels?: string[]; 
       launched.push({ goalText, repairPr, guard }); return { ok: true, id: 'sim-mission' };
     },
   };
-  const d = { now, dir, policy: { ...policy, yield: { ...policy.yield, explorationShare: 0 } }, ports, runId: 'sim-run' };
+  const d = { now, dir, policy: { ...policy, yield: { ...policy.yield, capsuleShare: 0 } }, ports, runId: 'sim-run' }; // 출처: 내부 문서 `SIMKIT` §4 — fixture turns the capsule share off for deterministic placement (was explorationShare)
   const events = () => readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as Record<string, unknown>);
   return { dir, d, launched, comments, heads, events, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
+
+test('eligible repair on a readable HQ lane with a non-release branch and no blocking PR is launched', () => {
+  const w = world({ lane: '', branch: 'fleet/repair' });
+  try {
+    expect(nodePlace(w.d).outcome).toBe('placed');
+    expect(w.launched.map(x => x.repairPr)).toEqual([45880]);
+    expect(readLedger(w.d).goals['LAND-REPAIR-45880']!.status).toBe('placed');
+  } finally { w.done(); }
+});
 
 test('conductor: a PR on hq-lane with a receipt at its head is never placed — carded, no mission', () => {
   const w = world({ lane: '45880|p0 green-intake head=86e469ff43d6 receipt=45880-86e469ff43d6-spot\n' });
@@ -193,6 +203,17 @@ test('conductor: a PR on hq-lane with a receipt at its head is never placed — 
     expect(g.why).toContain('FLEET-NO-PUSH-FOREIGN-PR: #45880 is on hq-lane with a receipt at its head 86e469ff43d6');
     expect(w.events()).toContainEqual(expect.objectContaining({ kind: 'foreign-pr-refused', cell: 'LAND-REPAIR-45880', pr: 45880 }));
     expect(w.heads[45880]).toBe(HEAD);
+  } finally { w.done(); }
+});
+
+test('conductor: a lane listing without a receipt still allows the foreign-PR proposal path', () => {
+  // A lane entry without a receipt is not a protected landing head. It must not turn the W3 light-repair hold into a permanent refusal.
+  const w = world({ lane: '45880|p0 green-intake head=86e469ff43d6\\n' });
+  try {
+    expect(nodePlace(w.d).outcome).toBe('placed');
+    expect(w.launched).toHaveLength(1);
+    expect(w.launched[0]!.guard).toMatchObject({ pr: 45880, proposal: PROPOSAL, head: HEAD });
+    expect(readLedger(w.d).goals['LAND-REPAIR-45880']!.notLight).toBeUndefined();
   } finally { w.done(); }
 });
 
@@ -231,6 +252,76 @@ test('conductor: another seat\'s PR → proposal mission under the push guard ·
     expect(w.events()).toContainEqual(expect.objectContaining({ kind: 'foreign-pr-proposal', pr: 45880, proposalPr: 46001, commented: true }));
   } finally { w.done(); }
 });
+
+test('conductor: unverified proposals retain the specific reason and never register or comment', () => {
+  const good = { state: 'OPEN', isDraft: true, head: 'b'.repeat(40), branch: PROPOSAL, title: 'proposal', labels: [] as string[], base: 'main' };
+  const cases = [
+    { name: 'missing result', summary: 'no result', view: good, reason: 'missing or mismatched child result' },
+    { name: 'owner result', summary: `CHILD_RESULT LAND-REPAIR-45880 pr=45880 head=${'b'.repeat(40)}`, view: good, reason: 'missing or mismatched child result' },
+    { name: 'wrong goal', summary: `CHILD_RESULT OTHER pr=46001 head=${'b'.repeat(40)}`, view: good, reason: 'missing or mismatched child result' },
+    { name: 'missing head', summary: 'CHILD_RESULT LAND-REPAIR-45880 pr=46001', view: good, reason: 'head expected prefix unknown' },
+    { name: 'unreadable', view: null, reason: 'proposal PR #46001 unreadable' },
+    { name: 'state', view: { ...good, state: 'CLOSED' }, reason: 'state expected OPEN, observed CLOSED' },
+    { name: 'draft', view: { ...good, isDraft: false }, reason: 'draft expected true, observed false' },
+    { name: 'branch', view: { ...good, branch: 'wrong' }, reason: `branch expected ${PROPOSAL}, observed wrong` },
+    { name: 'base', view: { ...good, base: 'wrong' }, reason: `base expected main or ${OWNER_BRANCH}, observed wrong` },
+    { name: 'head', view: { ...good, head: 'c'.repeat(40) }, reason: `head expected prefix ${'b'.repeat(40)}, observed ${'c'.repeat(40)}` },
+  ];
+  for (const c of cases) {
+    const w = world({ lane: '' });
+    try {
+      expect([c.name, nodePlace(w.d).outcome]).toEqual([c.name, 'placed']);
+      const before = readLedger(w.d);
+      const batchId = before.goals['LAND-REPAIR-45880']!.batch!;
+      nodeHarvest({ ...w.d, policy: { ...w.d.policy, ship: { ...w.d.policy.ship, hqFault: { ...w.d.policy.ship.hqFault, readWaitMin: 0 } } }, ports: { ...w.d.ports,
+        mail: () => true,
+        prView: pr => pr === 46001 ? c.view : w.d.ports.prView(pr),
+        readMission: () => ({ status: 'done', summary: c.summary ?? `CHILD_RESULT LAND-REPAIR-45880 pr=46001 head=${'b'.repeat(40)}` }),
+      } });
+      const after = readLedger(w.d);
+      expect([c.name, after.goals['LAND-REPAIR-45880']!.summary]).toEqual([c.name, expect.stringContaining(c.reason)]);
+      expect(after.goals['LAND-REPAIR-45880']!.status).toBe('autopsy');
+      expect(after.batches[batchId]!.produced?.['LAND-REPAIR-45880']).toBeUndefined();
+      expect(after.batches[batchId]!.proposals?.['LAND-REPAIR-45880']?.proposalPr).toBeUndefined();
+      expect(w.comments).toEqual([]);
+    } finally { w.done(); }
+  }
+}, 60000);
+
+test('conductor: unverified proposal identifies the failed condition', () => {
+  const cases: Array<{ result: string; reason: string; view?: Partial<NonNullable<ReturnType<ConductorPorts['prView']>>> | null }> = [
+    { result: 'no structured result', reason: 'missing structured result' },
+    { result: 'CHILD_RESULT OTHER pr=46001 head=bbbbbbb', reason: 'result goal ID mismatch' },
+    { result: 'CHILD_RESULT LAND-REPAIR-45880 pr=none', reason: 'missing proposal PR number' },
+    { result: 'CHILD_RESULT LAND-REPAIR-45880 pr=45880 head=bbbbbbb', reason: 'owner PR returned instead of proposal' },
+    { result: 'CHILD_RESULT LAND-REPAIR-45880 pr=46001 head=bbbbbbb', reason: 'proposal PR view unavailable', view: null },
+    { result: 'CHILD_RESULT LAND-REPAIR-45880 pr=46001 head=bbbbbbb', reason: 'proposal PR is not open', view: { state: 'CLOSED' } },
+    { result: 'CHILD_RESULT LAND-REPAIR-45880 pr=46001 head=bbbbbbb', reason: 'proposal PR is not a draft', view: { isDraft: false } },
+    { result: 'CHILD_RESULT LAND-REPAIR-45880 pr=46001 head=bbbbbbb', reason: 'unexpected proposal branch', view: { branch: 'wrong' } },
+    { result: 'CHILD_RESULT LAND-REPAIR-45880 pr=46001 head=bbbbbbb', reason: 'unexpected proposal base', view: { base: 'wrong' } },
+    { result: 'CHILD_RESULT LAND-REPAIR-45880 pr=46001', reason: 'reported head missing' },
+    { result: 'CHILD_RESULT LAND-REPAIR-45880 pr=46001 head=oops', reason: 'reported head invalid' },
+    { result: 'CHILD_RESULT LAND-REPAIR-45880 pr=46001 head=aaaaaaa', reason: 'reported head mismatch' },
+  ];
+  for (const c of cases) {
+    const w = world({ lane: '' });
+    try {
+      nodePlace(w.d);
+      const original = w.d.ports.prView;
+      const d: ConductorDeps = { ...w.d, ports: { ...w.d.ports,
+        prView: (pr: number) => pr !== 46001 ? original(pr) : c.view === null ? null : { ...original(pr)!, ...c.view },
+        prViewFault: () => c.view === null ? 'HTTP 404' : '',
+        readMission: () => ({ status: 'done', summary: c.result }),
+      } };
+      nodeHarvest(d);
+      const goal = readLedger(d).goals['LAND-REPAIR-45880']!;
+      expect({ case: c.reason, summary: goal.summary }).toEqual({ case: c.reason, summary: expect.stringContaining(c.reason) });
+      expect(goal.status).not.toBe('done');
+      expect(w.comments).toEqual([]);
+      expect(w.heads[45880]).toBe(HEAD);
+    } finally { w.done(); }
+  }
+}, 30000);
 
 test('conductor: while GitHub refuses single questions a waiting repair starts from the list read before the turn, and one missing there waits', () => {
   for (const listed of [true, false]) {
@@ -354,4 +445,77 @@ test('unread open PR list does not hold a repair but running work still does', (
       expect(w.launched.length).toBe(held ? 0 : 1);
     } finally { w.done(); }
   }
+});
+
+test('PR and running batch name the shared file while unrelated work launches', () => {
+  for (const kind of ['pr', 'batch'] as const) {
+    const w = world({ lane: '', branch: 'fleet/repair' });
+    try {
+      const held = { ...goalOf(45880, w.d.now.toISOString()), id: 'FEATURE-HELD', kind: 'feature', files: ['src/shared.ts'] };
+      const free = goalOf(45880, w.d.now.toISOString());
+      const running = { ...held, id: 'RUNNING', status: 'placed', batch: 'prior' };
+      const goals = kind === 'batch' ? { [held.id]: held, [free.id]: free, RUNNING: running } : { [held.id]: held, [free.id]: free };
+      const batches = kind === 'batch' ? { prior: { id: 'prior', host: 'other', goals: ['RUNNING'], at: w.d.now.toISOString(), state: 'placed', account: null } } : {};
+      writeFileSync(join(w.dir, 'ledger.json'), JSON.stringify({ goals, batches }));
+      const openPrs = () => kind === 'pr' ? [{ number: 9001, title: 'other', body: '', state: 'OPEN', updatedAt: w.d.now.toISOString(), files: [{ path: 'src/shared.ts' }] }] : [];
+      const d = { ...w.d, ports: { ...w.d.ports, openPrs } };
+      nodePlace(d);
+      expect(w.events()).toContainEqual(expect.objectContaining({ kind: 'file-lane-wait', cell: 'FEATURE-HELD', why: kind === 'pr' ? 'src/shared.ts · open PR #9001' : 'src/shared.ts · batch prior' }));
+      expect(readLedger(d).goals['FEATURE-HELD']!.status).toBe('verified');
+      expect(w.launched).toHaveLength(1);
+    } finally { w.done(); }
+  }
+});
+
+test('overlap reservation names its file and owner while unrelated work launches', () => {
+  const w = world({ lane: '', branch: 'fleet/repair' });
+  try {
+    const held = { ...goalOf(45880, w.d.now.toISOString()), id: 'FEATURE-OVERLAP', kind: 'feature', files: ['src/reserved.ts'] };
+    const free = goalOf(45880, w.d.now.toISOString());
+    writeFileSync(join(w.dir, 'ledger.json'), JSON.stringify({ goals: { [held.id]: held, [free.id]: free }, batches: {} }));
+    const { appendHotRow } = require('../feature-overlap/hot-record.js');
+    appendHotRow(join(w.dir, '..', '..'), { at: w.d.now.toISOString(), kind: 'predict', cell: 'batch:other', pid: process.pid, files: ['src/reserved.ts'] });
+    nodePlace(w.d);
+    expect(w.events()).toContainEqual(expect.objectContaining({ kind: 'file-lane-wait', cell: 'FEATURE-OVERLAP', why: expect.stringContaining('src/reserved.ts · overlap reservation batch:other') }));
+    expect(readLedger(w.d).goals['FEATURE-OVERLAP']!.status).toBe('verified');
+    expect(w.launched).toHaveLength(1);
+  } finally { w.done(); }
+});
+
+test('unread PR list names each held goal while unrelated work launches', () => {
+  const w = world({ lane: '', branch: 'fleet/repair' });
+  try {
+    const held = { ...goalOf(45880, w.d.now.toISOString()), id: 'FEATURE-HELD', kind: 'feature', files: ['src/held.ts'] };
+    const free = goalOf(45880, w.d.now.toISOString());
+    writeFileSync(join(w.dir, 'ledger.json'), JSON.stringify({ goals: { [held.id]: held, [free.id]: free }, batches: {} }));
+    nodePlace({ ...w.d, ports: { ...w.d.ports, openPrs: () => { throw Error('offline'); } } });
+    expect(w.events()).toContainEqual(expect.objectContaining({ kind: 'file-lane-wait', cell: 'FEATURE-HELD', why: expect.stringContaining('open PR list could not be read') }));
+    expect(readLedger(w.d).goals['FEATURE-HELD']!.status).toBe('verified');
+    expect(w.launched).toHaveLength(1);
+  } finally { w.done(); }
+});
+
+test('conductor: done envelope failing proposal verification retains body-end and trailing push-refusal reason', () => {
+  const w = world({ lane: '' });
+  try {
+    nodePlace(w.d);
+    const batchId = readLedger(w.d).goals['LAND-REPAIR-45880']!.batch!;
+    const mergeReport = `Merged PR #61313 (97a84f5aff41) with origin/main (df0c8a7b4a0) and committed at ead212c5d0e54ca6c94dad34f4d97b1f123e9ca8.\n${'merge-detail: verified file hunk cleanly\n'.repeat(40)}`;
+    const refusalReason = 'PUSH_HOOK_REFUSAL: pre-receive hook declined protected branch push';
+    const childReport = `${mergeReport}${refusalReason}\nCHILD_RESULT LAND-REPAIR-45880 pr=none`;
+    nodeHarvest({ ...w.d, ports: { ...w.d.ports, readMission: () => ({ status: 'done', summary: childReport }) } });
+    const after = readLedger(w.d);
+    const goal = after.goals['LAND-REPAIR-45880']!;
+    expect(goal.status).toBe('autopsy');
+    expect(after.batches[batchId]!.produced?.['LAND-REPAIR-45880']).toBeUndefined();
+    expect(after.batches[batchId]!.proposals?.['LAND-REPAIR-45880']?.proposalPr).toBeUndefined();
+    expect(w.comments).toEqual([]);
+    expect(goal.summary).toContain('proposal PR could not be verified: missing proposal PR number');
+    expect(goal.summary!.length).toBeLessThanOrEqual(600);
+    expect(goal.summary).toContain(refusalReason);
+    const retainedBody = readFileSync(join(w.dir, 'body-ends', 'LAND-REPAIR-45880.txt'), 'utf8');
+    expect(retainedBody).toContain('Merged PR #61313 (97a84f5aff41)');
+    expect(retainedBody).toContain(refusalReason);
+    expect(retainedBody).toContain('CHILD_RESULT LAND-REPAIR-45880 pr=none');
+  } finally { w.done(); }
 });

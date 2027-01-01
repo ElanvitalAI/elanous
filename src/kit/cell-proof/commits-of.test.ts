@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gitAt, SMART_MERGE_IDENTITY, type GitRun } from '../../git-fs/smart-run.js';
-import { changedSince, commitsOf } from './commits-of.js';
+import { changedAmong, commitsOf } from './commits-of.js';
 
 test('the answer for every commit is that of git, and git is started once', () => {
   const repo = mkdtempSync(join(tmpdir(), 'commits-of-'));
@@ -19,15 +19,19 @@ test('the answer for every commit is that of git, and git is started once', () =
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });
 
-test('the files changed since many commits come from two starts of git, are those of `git diff`, and a commit that is not here spoils no other', () => {
-  const repo = mkdtempSync(join(tmpdir(), 'changed-since-'));
+test('the named files that changed since many commits come from one start of git and are those of `git diff`; what git cannot say is left out', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'changed-among-'));
   try {
     const git = gitAt(repo), run = (...a: string[]): string => { const r = git([...SMART_MERGE_IDENTITY, ...a]); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
     const commit = (file: string, text: string): string => { writeFileSync(join(repo, file), text); run('add', '-A'); run('commit', '-q', '-m', file); return run('rev-parse', 'HEAD'); };
-    run('init', '-q', '-b', 'main'); const one = commit('a.ts', '1'), two = commit('이름 b.ts', '1'), three = commit('a.ts', '2'); run('commit', '-q', '--allow-empty', '-m', 'same files'); const main = run('rev-parse', 'HEAD');
-    const begun: string[] = [], counted: GitRun = (args, opts) => { begun.push(args[0]!); return git(args, opts); }, got = changedSince(counted, [one, 'f'.repeat(40), two, three, main, 'short'], main);
-    expect([...got].map(([c, files]) => [c, [...files].sort()])).toEqual([[one, ['a.ts', '이름 b.ts']], [two, ['a.ts']]]); expect(begun).toEqual(['cat-file', 'diff-tree']);
-    expect(changedSince(counted, [one], main).size).toBe(0);   // one commit is asked by itself
-    expect(changedSince(() => ({ status: 128, stdout: '', stderr: 'x' }), [one, two], main).size).toBe(0);
+    run('init', '-q', '-b', 'main'); commit('same.ts', '1'); const one = commit('a.ts', '1'), two = commit('이름 b.ts', '1'), three = commit('a.ts', '2'), main = commit('이름 b.ts', '2');
+    const begun: string[] = [], counted: GitRun = (args, opts) => { begun.push(args[0]!); return git(args, opts); };
+    const needs = new Map([[one, new Set(['a.ts', 'same.ts'])], [two, new Set(['a.ts', '이름 b.ts', 'same.ts'])], [three, new Set(['a.ts'])], ['f'.repeat(40), new Set(['a.ts'])], [main, new Set(['a.ts'])], ['short', new Set(['a.ts'])]]);
+    const got = changedAmong(counted, needs, main);
+    expect([...got].map(([c, files]) => [c, [...files].sort()])).toEqual([[one, ['a.ts']], [two, ['a.ts', '이름 b.ts']], [three, []]]); expect(begun).toEqual(['cat-file']);
+    for (const [from, files] of got) expect([...files].sort()).toEqual(run('-c', 'core.quotePath=false', 'diff', '--name-only', '--no-renames', from, main).split('\n').filter(f => needs.get(from)!.has(f)).sort());
+    // One name that either side does not hold: this commit is asked by itself.
+    expect([...changedAmong(git, new Map([[one, new Set(['이름 b.ts'])], [two, new Set(['a.ts'])]]), main).keys()]).toEqual([two]);
+    expect(changedAmong(() => ({ status: 128, stdout: '', stderr: 'x' }), needs, main).size).toBe(0);
   } finally { rmSync(repo, { recursive: true, force: true }); }
 });

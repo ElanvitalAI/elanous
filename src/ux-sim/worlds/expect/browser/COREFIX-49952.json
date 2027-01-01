@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/COREFIX-49952": {
+      "expect": "green",
+      "reason": "The restarted desktop browser restores handed-off pages and agent spaces.",
+      "greenSince": "2026-12-21"
+    }
+  }
+}

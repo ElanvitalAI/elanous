@@ -125,7 +125,8 @@ edges:
   });
 
   test('release-loop readiness groups are derived from node needs, not edge branch lists', () => {
-    const parsed = parseGraphTemplateYaml(readFileSync(join(GRAPHS_DIR, 'release/release-loop.yaml'), 'utf8'));
+    const releaseLoopPath = join(GRAPHS_DIR, 'release/release-loop.yaml');
+    const parsed = parseGraphTemplateYaml(readFileSync(releaseLoopPath, 'utf8'), releaseLoopPath);
     expect(parsed.errors).toEqual([]);
     // Snapshot of the real release graph's fan-outs. #36347 added regression-suite
     // (needs: [cutoff]) to the derived pre-gate group, and #36691 declares the

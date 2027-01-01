@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SETUP-ERRORS-KEEP-THEIR-KOREAN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "A failed installer emits adjacent CP949 and UTF-8 Korean lines through the real setup and desktop log paths.",
+      "productFiles": [
+        "scripts/windows-setup.ps1",
+        "apps/desktop/src/first-run-win.ts"
+      ]
+    }
+  }
+}

@@ -12,6 +12,7 @@ import {
   runOfficeRollout,
   saveOfficeRolloutState,
   type OfficeRolloutRunner,
+  type OfficeRolloutPcAdapter,
   type OfficeRolloutStage,
   type StageOutcome,
 } from '../../../ops/office-rollout.js';
@@ -49,6 +50,41 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         || unknown.ledger.pcs['pc-unknown']?.lastReason !== 'Invalid device stage outcome'
         || unknown.ledger.pcs['pc-unknown']?.receipts.install !== undefined) {
         return fail('unknown device outcome must not become a completed stage');
+      }
+
+      // Exercise the device adapter through an initial rollout and a real retry,
+      // rather than manufacturing the receipt history for this integration check.
+      {
+        const stateRoot = join(simRoot, 'adapter-state');
+        const calls: string[] = [];
+        let offline = true;
+        const device: OfficeRolloutPcAdapter = {
+          runStage(pc, stage) {
+            calls.push(`${pc}:${stage}`);
+            if (pc === 'pc-beta' && stage === 'doctor' && offline) {
+              return { ok: false, reason: 'device offline' };
+            }
+            return { ok: true };
+          },
+        };
+        const initial = await runOfficeRollout({ rolloutId: 'adapter', pcIds: ['pc-alpha', 'pc-beta'],
+          stateRoot, device, runId: 'initial', now });
+        if (initial.ledger?.pcs['pc-beta']?.failedStage !== 'doctor'
+          || initial.ledger.pcs['pc-alpha']?.status !== 'succeeded') {
+          return fail('device adapter initial rollout did not record the expected failure');
+        }
+        offline = false;
+        const result = await retryOfficeRollout({ rolloutId: 'adapter', stateRoot, device, runId: 'retry', now });
+        const saved = readOfficeRollout('adapter', stateRoot);
+        if (!result.ok || JSON.stringify(result.targetedPcs) !== JSON.stringify(['pc-beta'])
+          || result.successfulStagesRerun !== 0 || saved?.pcs['pc-beta']?.status !== 'succeeded'
+          || saved.pcs['pc-beta']?.receipts.install?.runId !== 'initial'
+          || saved.pcs['pc-beta']?.receipts.doctor?.runId !== 'retry'
+          || JSON.stringify(calls) !== JSON.stringify(['pc-alpha:install', 'pc-alpha:doctor', 'pc-alpha:code',
+            'pc-beta:install', 'pc-beta:doctor', 'pc-beta:doctor', 'pc-beta:code'])) {
+          return fail(`device adapter retry did not preserve stage receipts: ${JSON.stringify({ result, calls })}`);
+        }
+        ctx.recorder.event('office-rollout.device-adapter-retry', { targetedPcs: result.targetedPcs, calls });
       }
 
       // ── 1. Done-when + C1 + C2: synthetic partial-failure rollout injected at retry entry ─────────────────────────────────

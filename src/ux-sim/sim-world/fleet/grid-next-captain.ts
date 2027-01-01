@@ -16,7 +16,7 @@ import { simWorldScenarios as replacementPlace } from './GRID-NEXT-CAPTAIN-GETS-
 
 const MIN = 60_000, MB20 = 20 * 1024 * 1024, HEIR = 'heir-server', CAP = 'cap-server';
 const git = (cwd: string, ...a: string[]): string => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-const rows = (dir: string) => existsSync(join(dir, 'receipts.jsonl')) ? readFileSync(join(dir, 'receipts.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l) as { settled: string; envelope: string; head?: string }) : [];
+const rows = (dir: string) => existsSync(join(dir, 'receipts.jsonl')) ? readFileSync(join(dir, 'receipts.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l) as { settled: string; envelope: string; head?: string }).filter(r => r.settled !== 'unread') : [];
 const ends = async (what: string, ready: () => boolean): Promise<void> => { for (let n = 0; !ready(); n++) { assert.ok(n < 4000, `${what} does not happen`); await new Promise(ok => { setTimeout(ok, 5); }); } };
 
 /** A chunk with a second server for the next captain. HQ moves only the commits and the files the estate names. */
@@ -61,7 +61,7 @@ async function handsOn(root: string): Promise<unknown> {
   let asked = 0; void captainHere(half.w.dir, cap, { keep: true, see: async () => new Map(), now: () => half.w.now, wait: async () => {}, batch: async () => { asked++; return await new Promise(() => {}); } }).catch(() => {}); await ends('the first body', () => asked === 1);
   await half.tick(); half.s.away = half.s.ended = true; renameSync(cap, `${cap}-deleted`); await half.tick(); const done = await half.heirs[0]!;
   assert.deepEqual([done.done, half.w.bases.get(work), git(half.w.repo(HEIR), 'show', `${done.head!}:src/half.txt`)], [1, eight, 'eight of ten steps'], JSON.stringify([done, half.book.saved]));
-  assert.match(readFileSync(join(half.book.dir, 'receipts.jsonl'), 'utf8').split('\n')[0]!, /"settled":"lost","saved":true.*it was going to do two more/u);
+  assert.match(readFileSync(join(half.book.dir, 'receipts.jsonl'), 'utf8').split('\n').find(l => !l.includes('"settled":"unread"'))!, /"settled":"lost","saved":true.*it was going to do two more/u);
   // 2: nobody knows whether the server is gone. HQ waits until the last lease is over; only then is there a next captain. The old one comes back and has no lease.
   const two = await world(root, 'silent'); await cut(two, () => rows(two.w.dir).some(r => r.settled === 'taken')); await two.tick(); two.s.away = true;
   const last = two.book.leaseUntil!; while (!two.begun.length) await two.tick(); assert.ok(two.begun[0]!.now > last, 'two captains had a lease at the same time');

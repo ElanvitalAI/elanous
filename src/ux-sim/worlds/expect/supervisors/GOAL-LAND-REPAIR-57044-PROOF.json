@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57044-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26 LAND-REPAIR-57044",
+      "reason": "The wide-check integration and dry landing tick distinguish green same-head, merge-conflict, and other-head receipts; external PR status is not measured."
+    }
+  }
+}

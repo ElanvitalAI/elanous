@@ -14,7 +14,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     }
     const stateRoot = join(ctx.universeRoot, 'cli-state');
     const configRoot = join(ctx.universeRoot, 'cli-config');
-    const cli = await simCli(['--test', stateRoot, '--config-dir', configRoot, 'sim', 'world', 'run', 'ops', '--seed', String(ctx.seed), '--only', 'TA-LAND-LAND-TSC-TIMEOUT'], {
+    const cli = await simCli(['--test', stateRoot, '--config-dir', configRoot, 'sim', 'world', 'run', 'ops', '--seed', String(ctx.seed), '--only', 'TA-LAND-LAND-TSC-TIMEOUT-OPS'], {
       mode: 'spawn', stateRoot, configRoot, allowPaths: [['sim', 'world', 'run']],
     });
     ctx.recorder.event('landing-cli', { exitCode: cli.exitCode, stdout: cli.stdout, stderr: cli.stderr });

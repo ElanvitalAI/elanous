@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-CARRIES-ITS-DECISIONS-PROOF-NOTHING-RELATED": {
+      "expect": "green",
+      "greenSince": "0.4.31 GOAL-CARRIES-ITS-DECISIONS",
+      "reason": "An unrelated cell has no empty related sections."
+    }
+  }
+}

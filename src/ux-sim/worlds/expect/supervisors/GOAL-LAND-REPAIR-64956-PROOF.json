@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64956-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A real main refresh releases its verification lock while coalescing later measurements under a separate after-work lock and forwarding cancellation."
+    }
+  }
+}

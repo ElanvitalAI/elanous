@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WHOLE-CHECK-IN-PIECES": {
+      "expect": "green",
+      "reason": "Synthetic events at the real train-check entry point prove literal nonoverlapping spot shards, one-shard preemption retry, HQ ledger evidence, and incomplete aggregation refusal.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

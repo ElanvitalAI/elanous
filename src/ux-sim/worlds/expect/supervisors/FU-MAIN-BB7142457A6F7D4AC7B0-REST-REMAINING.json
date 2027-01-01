@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-BB7142457A6F7D4AC7B0-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The existing real-entry CEO tick deadline scene retains its failed verification, boundary cases, persisted rows and deadline-disabled mutation."
+    }
+  }
+}

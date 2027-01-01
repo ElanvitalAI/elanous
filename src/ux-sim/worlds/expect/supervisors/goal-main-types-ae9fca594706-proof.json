@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-AE9FCA594706-PROOF": {
+      "expect": "green",
+      "reason": "The existing release cut proof checks TS1117 and executes the real cut path.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

@@ -29,6 +29,36 @@ describe('GOAL-REPLAN', () => {
     ] } }]);
   });
 
+  test('replanned contract is checked again on the repaired head', async () => {
+    const before = baseContract();
+    const after = baseContract({ edges: [...before.edges, {
+      id: 'E2', case: 'Additional coverage', expect: 'fixed',
+      proof: { kind: 'sim', ref: 'supervisors/NEW-PROOF', status: 'new' },
+    }] });
+    const result = await runGoalReplanWalk({
+      initialContract: before, draftedContract: after, failGate: 'review', staleOnce: true,
+      passedProofsOnHead: head => new Set(head.startsWith('1')
+        ? ['supervisors/GOAL-REPLAN-CORE', 'src/ux-sim/sim-world/land/goal-replan.test.ts']
+        : ['supervisors/GOAL-REPLAN-CORE', 'src/ux-sim/sim-world/land/goal-replan.test.ts', 'supervisors/NEW-PROOF']),
+    });
+    expect(result.end).toBe('shadow');
+    expect(result.rev).toBe(3);
+    expect(result.contract.edges).toEqual(after.edges);
+    expect(result.rows.filter(row => ['review', 'replan', 'second-look', 'repair', 'proofs', 'land'].includes(row.node))
+      .map(row => [row.node, row.outcome, row.head])).toEqual([
+      ['proofs', 'ok', '1111111111111111111111111111111111111111'],
+      ['review', 'red', '1111111111111111111111111111111111111111'],
+      ['replan', 'changed', '1111111111111111111111111111111111111111'],
+      ['second-look', 'ok', '1111111111111111111111111111111111111111'],
+      ['repair', 'ok', '2222222222222222222222222222222222222222'],
+      ['proofs', 'ok', '2222222222222222222222222222222222222222'],
+      ['review', 'ok', '2222222222222222222222222222222222222222'],
+      ['land', 'shadow', '2222222222222222222222222222222222222222'],
+    ]);
+    expect(result.rows.find(row => row.node === 'proofs' && row.head?.startsWith('2'))?.why)
+      .toContain('verified 3 proof(s) on 222222222222');
+  });
+
   test('compareContracts classifies person, tc, and graph changes deterministically', () => {
     const before = baseContract();
     expect(compareContracts(before, baseContract()).authority).toBe('none');

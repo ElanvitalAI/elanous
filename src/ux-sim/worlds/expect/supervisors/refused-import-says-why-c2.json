@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REFUSED-IMPORT-SAYS-WHY-C2": {
+      "expect": "green",
+      "greenSince": "2027-01-01 REFUSED-IMPORT-SAYS-WHY-STEP-1",
+      "reason": "The shipped VM import response excludes file content and excerpts while preserving the existing refusal checks."
+    }
+  }
+}

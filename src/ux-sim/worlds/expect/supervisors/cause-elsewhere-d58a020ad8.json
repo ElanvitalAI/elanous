@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-D58A020AD8": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The work-together-member test restores its process-wide agent module mock, and the shipped dispatchAgent remains real afterward."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COMMIT-LEAVES-TEST-LEFTOVERS": {
+      "expect": "green",
+      "reason": "Salvage excludes and reports test leftovers.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

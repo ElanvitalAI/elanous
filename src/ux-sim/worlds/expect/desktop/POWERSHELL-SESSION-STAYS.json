@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/POWERSHELL-SESSION-STAYS": {
+      "expect": "green",
+      "greenSince": "POWERSHELL-SESSION-STAYS",
+      "reason": "A kept PowerShell session keeps variables and folder within one chat and asks for every script; without keep nothing stays."
+    }
+  }
+}

@@ -10,13 +10,14 @@
 //      — working row · approval screens · ✋ · a question) plus the repeated-block loop check (src/acp/hand-loop-detect.ts).
 //      This is the fallback and says so (`source: 'screen'`).
 
-export type PaneState = 'needs-approval' | 'needs-reply' | 'error-loop' | 'running' | 'idle' | 'done';
-export const PANE_STATES: readonly PaneState[] = ['needs-approval', 'needs-reply', 'error-loop', 'running', 'idle', 'done'];
+export type PaneState = 'needs-approval' | 'asks-update' | 'needs-reply' | 'error-loop' | 'running' | 'idle' | 'done';
+export const PANE_STATES: readonly PaneState[] = ['needs-approval', 'asks-update', 'needs-reply', 'error-loop', 'running', 'idle', 'done'];
 export type PaneStateSource = 'events' | 'screen';
 
 /** The words a person reads for each state (English product text). */
 export const PANE_STATE_LABEL: Readonly<Record<PaneState, string>> = {
   'needs-approval': 'Waiting for approval',
+  'asks-update': 'Asks about its update',
   'needs-reply': 'Waiting for you',
   'error-loop': 'Stuck in a loop',
   running: 'Running',
@@ -26,7 +27,7 @@ export const PANE_STATE_LABEL: Readonly<Record<PaneState, string>> = {
 
 /** The four status-dot tokens (DESKTOP-STATUS-VOCAB) each state paints. */
 export const PANE_STATE_DOT: Readonly<Record<PaneState, 'need' | 'running' | 'ok' | 'idle'>> = {
-  'needs-approval': 'need', 'needs-reply': 'need', 'error-loop': 'need', running: 'running', idle: 'idle', done: 'ok',
+  'needs-approval': 'need', 'asks-update': 'need', 'needs-reply': 'need', 'error-loop': 'need', running: 'running', idle: 'idle', done: 'ok',
 };
 
 export interface DesktopOverviewPolicy {
@@ -231,12 +232,14 @@ export interface ScreenStatusFacts {
   readonly state: 'working' | 'blocked' | 'idle' | 'exited' | 'unknown';
   readonly reason: string;
   readonly waitsFor?: 'hand' | 'approval' | 'reprompt' | 'question';
+  readonly asksUpdate?: true;
 }
 
 /** A pane with no events: its screen. A repeated block on a screen that is not working = an error loop. */
 export function paneStateFromScreen(status: ScreenStatusFacts, repeatedBlock: boolean): { state: PaneState; reason: string } {
   if (status.state === 'working') return { state: 'running', reason: status.reason };
   if (repeatedBlock) return { state: 'error-loop', reason: 'the same output keeps repeating' };
+  if (status.state === 'blocked' && status.asksUpdate) return { state: 'asks-update', reason: status.reason };
   if (status.state === 'blocked') return status.waitsFor === 'approval' ? { state: 'needs-approval', reason: status.reason } : { state: 'needs-reply', reason: status.reason };
   if (status.state === 'exited') return { state: 'done', reason: status.reason };
   return { state: 'idle', reason: status.reason };
@@ -284,6 +287,8 @@ export interface OverviewPane {
   readonly children: readonly OverviewChild[];
   /** A command holds the shell's terminal now, also when the screen is quiet. Absent = not known. */
   readonly commandRunning?: boolean;
+  /** The shell's process, so the desktop app can find the folder it is in now (update-work.ts). */
+  readonly shellPid?: number;
 }
 
 export interface OverviewProject { readonly id: string; readonly name: string; readonly primaryFolder?: string | null }
@@ -304,7 +309,7 @@ export function projectForFolder(cwd: string | null, projects: readonly Overview
   return best;
 }
 
-const ORDER: Readonly<Record<PaneState, number>> = { 'needs-approval': 0, 'error-loop': 1, 'needs-reply': 2, running: 3, done: 4, idle: 5 };
+const ORDER: Readonly<Record<PaneState, number>> = { 'needs-approval': 0, 'error-loop': 1, 'needs-reply': 2, 'asks-update': 3, running: 4, done: 5, idle: 6 };
 
 /** Tiles: needs you → running → done → idle; within a state the newest output first. */
 export function sortPanes<P extends Pick<OverviewPane, 'state' | 'lastOutputAt'>>(panes: readonly P[]): P[] {

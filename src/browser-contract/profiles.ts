@@ -69,10 +69,16 @@ export function profileOwner(value: unknown): string {
 interface BookData { profiles: Record<string, BrowserProfile>; retired?: Record<string, true>; choices?: Record<string, string>; signOutPending?: Record<string, true> }
 
 export function boxCandidatesForSite(profiles: readonly BrowserProfile[], owner: string, host: string, choices?: Record<string, string>): string[] {
-  return profiles.filter((profile) => profile.owner === owner && (
-    profile.sites.desktop?.[host] === 'signed-in' ||
-    typeof profile.accounts?.[host] === 'string' || choices?.[`${owner}\u0000${host}`] === profile.name
-  )).map((profile) => profile.name);
+  const resolvedOwner = profileOwner(owner);
+  return profiles.filter((profile) => {
+    if (profile.owner !== resolvedOwner) return false;
+    const account = own(profile.accounts, host);
+    return (
+      own(own(profile.sites, 'desktop'), host) === 'signed-in' ||
+      (typeof account === 'string' && account.length > 0) ||
+      own(choices, `${resolvedOwner}\u0000${host}`) === profile.name
+    );
+  }).map((profile) => profile.name);
 }
 
 export interface ProfileStore { read(): BookData | null; write(data: BookData): void; appendCard(card: SignInCard): void }
@@ -188,21 +194,24 @@ export class ProfileBook {
   }
 
   boxForSite(owner: string, host: string): string | null {
+    const resolvedOwner = profileOwner(owner);
     const data = this.load();
-    const choice = own(data.choices, `${owner}\u0000${host}`);
-    return typeof choice === 'string' && own(data.profiles, choice)?.owner === owner ? choice : null;
+    const choice = own(data.choices, `${resolvedOwner}\u0000${host}`);
+    return typeof choice === 'string' && own(data.profiles, choice)?.owner === resolvedOwner ? choice : null;
   }
 
   noBoxForSite(owner: string, host: string): boolean {
+    const resolvedOwner = profileOwner(owner);
     const data = this.load();
-    return data.choices?.[`${owner}\u0000${host}`] === '';
+    return own(data.choices, `${resolvedOwner}\u0000${host}`) === '';
   }
 
   setNoBoxForSite(owner: string, host: string): boolean {
+    const resolvedOwner = profileOwner(owner);
     const data = this.load();
-    if (!Object.values(data.profiles).some((profile) => profile.owner === owner)) return false;
+    if (!Object.values(data.profiles).some((profile) => profile.owner === resolvedOwner)) return false;
     data.choices ??= {};
-    Object.defineProperty(data.choices, `${owner}\u0000${host}`, { value: '', enumerable: true, writable: true, configurable: true });
+    Object.defineProperty(data.choices, `${resolvedOwner}\u0000${host}`, { value: '', enumerable: true, writable: true, configurable: true });
     this.store.write(data);
     return true;
   }
@@ -213,11 +222,12 @@ export class ProfileBook {
   }
 
   setBoxForSite(owner: string, host: string, name: string): boolean {
+    const resolvedOwner = profileOwner(owner);
     const data = this.load();
     const profile = own(data.profiles, name);
-    if (!profile || profile.owner !== owner) return false;
+    if (!profile || profile.owner !== resolvedOwner) return false;
     data.choices ??= {};
-    Object.defineProperty(data.choices, `${owner}\u0000${host}`, { value: name, enumerable: true, writable: true, configurable: true });
+    Object.defineProperty(data.choices, `${resolvedOwner}\u0000${host}`, { value: name, enumerable: true, writable: true, configurable: true });
     this.store.write(data);
     return true;
   }

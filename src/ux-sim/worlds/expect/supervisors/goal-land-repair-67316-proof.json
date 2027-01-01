@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-67316-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01 GOAL-LAND-REPAIR-67316-PROOF",
+      "reason": "The product viewer registry opens boards as drawings and keeps the Office viewers."
+    }
+  }
+}

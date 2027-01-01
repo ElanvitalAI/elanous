@@ -27,10 +27,11 @@
 //    refused as if its scene had regressed. `infra` (judging.yaml) decides: an infra verdict is no measurement — never a
 //    regression; a scene left short only by infra records is `need: 'missing'` with `infra` set, which the butler retries on
 //    another host (retry_max) and past that raises ONE infra card — never a refusal of the cell.
-import { receiptNameBindsPrHead, receiptNameParts } from '../../land-graph/pr-binding.js';
+import { receiptNameBindsPrHead } from '../../land-graph/pr-binding.js';
 import type { BoardEvidence } from './index.js';
 import { loadSimEvidencePolicy, type SimEvidencePolicy } from './sim-evidence-policy.js';
-import { mainBaselineHead, type SimSummaryIn } from './sim-evidence-receipts.js';
+import type { CitedLanding, SceneOnMain } from './scene-on-main.js';
+import { runName, type SimSummaryIn } from './sim-evidence-receipts.js';
 import { readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { sceneInjectedResultWhy, sceneModule, SceneHeadUnavailable, scenesNamed, simSceneIndex, type SceneSourceAt } from './sim-evidence-scenes.js';
@@ -77,6 +78,8 @@ export type SimEvidenceResult =
       readonly supplyScenes?: readonly string[];
       /** SUPERVISORS-EXECUTE-NOT-PROPOSE: the runs that would close it — scenes (world · scene) bound to the PR head the runIds
        *  must carry · absent = the cell's own E4 run (`request.e4`). */
+      /** SCENE-MEASURED-ON-MAIN: scenes whose text of today no cited landing holds: a run on main would close the gap. */
+      readonly mainRuns?: ReadonlyArray<{ readonly world: string; readonly scene: string; readonly pr: number }>;
       readonly runs?: { readonly pr: number; readonly head: string; readonly scenes: ReadonlyArray<{ readonly world: string; readonly scene: string }> } };
 
 /** SIM-RECEIPT-CARRY: may a receipt measured on `receiptHead` (12 hex · from its run id) stand for PR `pr`'s landed `head`?
@@ -90,6 +93,11 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
   /** JUDGE-MAIN-RED-NOT-BLOCKING: does main commit `main12` NOT carry PR `pr`@`head` (src/kit/smart-merge/delta.ts landedIn)? Only
    *  such a main run is a baseline for this PR · absent = no main baseline is read (registered xfail still is). */
   mainIndependent?: (main12: string, pr: number, head: string) => boolean;
+  /** SCENE-MEASURED-ON-MAIN: may a run of the scene at `runHead` (12 hex · from its run id) speak for all cited landings? Absent = the
+   *  cell takes no run on main (its class, or a caller without git). */
+  runOnMain?: (runHead: string, landings: readonly CitedLanding[], world: string, scene: string, module: string) => SceneOnMain;
+  /** A receipt of the landing commit stands behind the cell: only runs on main count for its scenes. */
+  onlyOnMain?: boolean;
   /** JUDGE-RULE-NO-INJECTED-RESULT: a named scene's refusal line when its source injects the measured KPI (default: the
    *  registered module read under judging.yaml `sim_evidence.injected_result`) · null = no injection. `at` = the PR head a
    *  receipt of that scene is bound to (null = no bound receipt and no PR head). */
@@ -101,6 +109,10 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
   homeUnavailable?: (world: string | undefined, scene: string, pr: number, head: string) => boolean;
   /** JUDGE-RECEIPT-HEAD-FETCH: «world/scene» → its registered module path (default: the pack registry) · null = none. */
   sceneModule?: (world: string | undefined, scene: string) => string | null }): SimEvidenceResult {
+  const checkoutReader = input.cellId === 'CELL-CORE-PROOF-AT-READY' && !input.requiredScenes?.length
+    && !deps.sourceAt && !deps.injectedWhy
+    ? checkoutSourceAtRoot(resolve(import.meta.dir, '../../..'))
+    : null;
   const policy = deps.policy ?? loadSimEvidencePolicy();
   const index = deps.index ?? simSceneIndex();
   const brainAnswer = /(?:brain|두뇌|뇌)[^\n.!?]{0,100}(?:answers?|answered|repl(?:y|ies|ied)|responds?|responded|답(?:한다|하다|변|했|하)|응답)/iu.test(input.criterion);
@@ -118,17 +130,23 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
   // a run id of the landed head binds as before · one of an older head of the same PR binds only through the carry rule
   const memo = new Map<string, ReturnType<SimCarry>>();
   const refusedCarry: Array<{ readonly s: SimSummaryIn; readonly head12: string; readonly reason: string }> = [];
-  const bound = deps.summaries.flatMap(s => input.prs.flatMap(p => {
-    if (receiptNameBindsPrHead(s.runId, p.pr, p.head, policy.runIdBinding)) return [{ ...s, pr: p.pr, head: p.head!, carriedFrom: null as string | null }];
-    const parts = receiptNameParts(s.runId, policy.runIdBinding);
-    if (!parts || parts.pr !== p.pr || !p.head || !deps.carries) return [];
-    const key = `${parts.head12}\0${p.pr}\0${p.head}`;
-    if (!memo.has(key)) { let c: ReturnType<SimCarry>; try { c = deps.carries(parts.head12, p.pr, p.head); } catch (e) { c = { ok: false, reason: String(e).slice(0, 120) }; } memo.set(key, c); }
-    const c = memo.get(key)!;
-    if (c.ok) return [{ ...s, pr: p.pr, head: p.head, carriedFrom: parts.head12 }];
-    refusedCarry.push({ s, head12: parts.head12, reason: c.reason ?? 'PR-own change differs' });
-    return [];
-  }));
+  const bound: Array<SimSummaryIn & { pr: number; head: string; carriedFrom: string | null }> = [];
+  // JUDGE-MAIN-RED-NOT-BLOCKING: main baseline runs (same roots · «main-<head12>…»), read once
+  const mainRuns: Array<{ s: SimSummaryIn; main12: string }> = [];
+  for (const s of deps.summaries) {
+    const name = runName(s.runId, policy);
+    if (name.main12) mainRuns.push({ s, main12: name.main12 });
+    for (const p of input.prs) {
+      if (name.pr && name.pr.pr !== p.pr) continue;   // nearly all of them: the run is another pull request's
+      if (receiptNameBindsPrHead(s.runId, p.pr, p.head, policy.runIdBinding)) { bound.push({ ...s, pr: p.pr, head: p.head!, carriedFrom: null }); continue; }
+      if (!name.pr || !p.head || !deps.carries) continue;
+      const { head12 } = name.pr, key = `${head12}\0${p.pr}\0${p.head}`;
+      if (!memo.has(key)) { let c: ReturnType<SimCarry>; try { c = deps.carries(head12, p.pr, p.head); } catch (e) { c = { ok: false, reason: String(e).slice(0, 120) }; } memo.set(key, c); }
+      const c = memo.get(key)!;
+      if (c.ok) bound.push({ ...s, pr: p.pr, head: p.head, carriedFrom: head12 });
+      else refusedCarry.push({ s, head12, reason: c.reason ?? 'PR-own change differs' });
+    }
+  }
   const first = input.prs.find(p => p.head);
   const sceneScope = (ref: string) => {
     if (!input.requiredScenes) return { world: index.get(ref), scene: ref };
@@ -160,8 +178,6 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
     return t.replaceAll('{world}', world ?? '<world>').replaceAll('{scene}', scene).replaceAll('{cell}', input.cellId)
       .replaceAll('{pr}', String(at?.pr ?? '<pr>')).replaceAll('{head12}', at?.head?.slice(0, 12) ?? '<head12>').replaceAll('{seed}', '1..' + policy.minSeeds);
   };
-  // JUDGE-MAIN-RED-NOT-BLOCKING: main baseline runs (same roots · «main-<head12>…»), read once
-  const mainRuns = deps.summaries.map(s => ({ s, main12: mainBaselineHead(s.runId, policy) })).filter((x): x is { s: SimSummaryIn; main12: string } => !!x.main12);
   const indep = new Map<string, boolean>();
   const independent = (main12: string, pr: number, head: string): boolean => {
     if (!deps.mainIndependent) return false;
@@ -176,6 +192,7 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
     const turnTimeouts = new Set<string>();
     const gapRefs: string[] = []; const offHome: string[] = []; const supplyRefs: string[] = [];
     const gapAt = (ref: string, t: string): void => { gaps.push(t); gapRefs.push(ref); };
+    const mainGaps: Array<{ ref: string; world: string; scene: string; pr: number; ask: boolean }> = [];
     for (const ref of named) {
       const { world, scene } = sceneScope(ref);
       const matches = (r: { scenario: string; world?: string }) => r.scenario === scene && (!input.requiredScenes || r.world === world);
@@ -185,6 +202,7 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
       // read that found nothing sets aside (r1 m1): a head that inherits the module keeps its receipts (a red there stays a gap) ·
       // no reader / no module path / an unfetchable head = keep.
       const mod = moduleOf(world, scene);
+      if (deps.onlyOnMain && (!input.requiredScenes || !mod || !deps.sourceAt || !deps.mainHead)) { gapAt(ref, `Scene ${scene}: the receipt is of the landing commit and no run on main can be read`); continue; }
       const absentAt = new Map<string, boolean>();
       const sourceAt = new Map<string, string | null>();
       let readFailure: string | null = null;
@@ -208,27 +226,66 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
         return absentAt.get(key)!;
       };
       const candidates = input.prs.filter((p): p is SimPrIn & { head: string } => !!p.head);
+      if (checkoutReader && mod && candidates.length) {
+        const first = candidates[0]!;
+        const injected = sceneInjectedResultWhy(world, scene, undefined, { pr: first.pr, head: first.head, read: checkoutReader });
+        if (!injected) deps = { ...deps, sourceAt: checkoutReader };
+      }
       const states = candidates.map(p => absent(p.head, p.pr));
       if (readFailure !== null) { gapAt(ref, `Scene ${scene} could not be read — not measured (infrastructure) · ${readFailure}`); infraScenes.push(ref); continue; }
       if (mod && !deps.sourceAt && !deps.injectedWhy) { gapAt(ref, `Scene ${scene} has no source reader — not measured (infrastructure)`); infraScenes.push(ref); continue; }
       if (mod && deps.sourceAt && candidates.length && candidates.length === input.prs.length && states.every(Boolean)) {
-        supplyRefs.push(ref);
-        gapAt(ref, `Scene ${scene} is missing at all cited PR heads — supply the scene in a PR`);
+        const unreadable = input.cellId === 'CELL-CORE-PROOF-AT-READY'
+          ? candidates.find(p => sourceAt.get(`${p.pr}\0${p.head}`) === null)
+          : undefined;
+        if (unreadable) {
+          gapAt(ref, `Scene ${scene} at receipt head ${unreadable.head.slice(0, 12)} (PR #${unreadable.pr}) is unreadable`);
+        } else {
+          supplyRefs.push(ref);
+          gapAt(ref, `Scene ${scene} is missing at all cited PR heads — supply the scene in a PR`);
+        }
         continue;
       }
       // Only differing landed texts need arbitration. The receipt must independently pass at one
       // landing with main's exact bytes; combining seeds across different landings is not enough.
       if (input.requiredScenes && mod && deps.sourceAt && deps.mainHead !== undefined) {
         const texts = candidates.map(p => sourceAt.get(`${p.pr}\0${p.head}`) ?? null);
-        if (new Set(texts.filter((s): s is string => s !== null)).size > 1) { // source: #54762
+        if (deps.onlyOnMain || new Set(texts.filter((s): s is string => s !== null)).size > 1) { // source: #54762
           const prs = candidates.map(p => `#${p.pr}`).join(' · ');
           let current: string | null;
           try { current = deps.mainHead ? deps.sourceAt(deps.mainHead, mod, 0) : null; }
           catch { gapAt(ref, `Scene ${scene}: main cannot be read; measure ${prs}`); continue; }
           if (!deps.mainHead) { gapAt(ref, `Scene ${scene}: main cannot be read; measure ${prs}`); continue; }
           if (current === null || current.length === 0) { gapAt(ref, `Scene ${scene}: scene is gone from main; measure ${prs}`); continue; }
-          const matching = candidates.filter((_, i) => texts[i] === current);
-          if (!matching.length) { gapAt(ref, `Scene ${scene}: no cited landing holds main's text; measure ${prs}`); continue; }
+          const matching = deps.onlyOnMain ? [] : candidates.filter((_, i) => texts[i] === current);
+          const noText = deps.onlyOnMain ? 'the receipt is of the landing commit' : "no cited landing holds main's text";
+          if (!matching.length && deps.runOnMain && world && candidates.length === input.prs.length) {
+            const landings = candidates.map(p => ({ pr: p.pr, head: p.head }));
+            const at = new Map<string, number>();
+            for (const s of deps.summaries) {
+              const parts = runName(s.runId, policy).pr;
+              if (!parts || !candidates.some(p => p.pr === parts.pr) || candidates.some(p => p.head.startsWith(parts.head12)) || !(s.summary.scenarios ?? []).some(matches)) continue;
+              at.set(parts.head12, parts.pr);
+            }
+            const said: string[] = []; let stands = false, red = false;
+            for (const [head12, pr] of at) {
+              const run = deps.runOnMain(head12, landings, world, scene, mod);
+              if (!run.ok) { said.push(run.reason); continue; }
+              // The same judgment as at a landed head: seeds, engines, no regression, no result the scene gave itself.
+              const result = assessSimEvidence({ ...input, prs: [{ ...candidates.find(p => p.pr === pr)!, head: run.commit }], requiredScenes: [ref] }, { ...deps, mainHead: undefined, carries: undefined, runOnMain: undefined, onlyOnMain: undefined });
+              if (result.need === 'met') {
+                rows.push(...result.rows.map(row => ({ ...row, text: JSON.stringify({ ...JSON.parse(row.text) as object, measuredOnMain: run.commit, landings: landings.map(l => `#${l.pr}@${l.head}`) }) })));
+                notes.push(`${result.note} (measured on main ${run.commit.slice(0, 12)})`);
+                stands = true; break;
+              }
+              if (result.need === 'missing') { said.push(`on main ${run.commit.slice(0, 12)}: ${result.why}`); if (!result.infra) red = true; }
+            }
+            if (stands) continue;
+            mainGaps.push({ ref, world, scene, pr: candidates[0]!.pr, ask: !red });
+            gapAt(ref, `Scene ${scene}: ${noText}; ${red ? 'its run on main does not pass' : 'a run on main is needed'} (${prs})${said.length ? ` — ${[...new Set(said)].join(' / ')}` : ''}`);
+            continue;
+          }
+          if (!matching.length) { gapAt(ref, `Scene ${scene}: ${noText}; measure ${prs}`); continue; }
           selectedHome.set(ref, matching[0]!);
           let success: Extract<SimEvidenceResult, { need: 'met' }> | undefined;
           const failures: string[] = [];
@@ -365,7 +422,7 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
     if (brainAnswer && realTurns.length) rows.push({ id: 'SIM-REAL-BRAIN-TURN', text: JSON.stringify(realTurns[0]) });
     const infraOnly = gaps.length > 0 && infraScenes.length === gaps.length;
     // runs: the PR that homes the first gap scene · only the scenes homed there (the rest follow on a later tick)
-    const runnableRefs = supplyRefs.length ? gapRefs.filter(ref => !supplyRefs.includes(ref)) : (infraOnly ? infraScenes : named);
+    const runnableRefs = (supplyRefs.length ? gapRefs.filter(ref => !supplyRefs.includes(ref)) : (infraOnly ? infraScenes : named)).filter(ref => !mainGaps.some(x => x.ref === ref));
     const targetRef = runnableRefs[0] ?? gapRefs[0] ?? named[0]!;
     const target = selectedHome.get(targetRef) ?? homeOf(targetRef);
     const homedAt = (ref: string): boolean => { const selected = selectedHome.get(ref); const hs = homesOf(ref); return selected ? selected.pr === target?.pr : !hs || !target || hs.some(h => h.pr === target.pr); };
@@ -373,6 +430,7 @@ export function assessSimEvidence(input: SimEvidenceInput, deps: { summaries: re
     if (gaps.length) return { need: 'missing', why: `${infraOnly ? '시뮬 인프라 오류(측정 없음)' : '시뮬 영수 미충족'}${via} — ${gaps.join(' · ')}${offNote}`, request: supplyRefs.length ? `Supply the missing scene in a PR: ${supplyRefs.join(' · ')}` : named.map(s => fill(policy.request.scene, s)).join(' · '),
       ...(input.requiredScenes ? { passedRows: rows } : {}),
       ...(supplyRefs.length ? { supplyScenes: supplyRefs } : {}),
+      ...(mainGaps.some(x => x.ask) ? { mainRuns: mainGaps.filter(x => x.ask).map(({ world, scene, pr }) => ({ world, scene, pr })) } : {}),
       ...(infraOnly ? { infra: { scenes: infraScenes.map(ref => sceneScope(ref).scene), records: infraRecords, ...(infraSaid.size ? { said: [...infraSaid].sort().join(' | ') } : {}) } } : {}),
       ...(runnableRefs.length && target?.head ? { runs: { pr: target.pr, head: target.head, scenes: runnableRefs.filter(homedAt).map(sceneScope).flatMap(({ world, scene }) => world ? [{ world, scene }] : []) } } : {}) };
     return { need: 'met', rows, note: `sim${via} ${notes.join(' / ')}`, ...(mainRed.length ? { mainRed } : {}) };

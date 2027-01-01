@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GUARDED-REPAIR-BY-THE-FLEET-PUSHED": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Screen files of the desktop app and remote control: repaired, pushed and marked. Fourteen kinds that stay, a mixed change and a person's branch: no light body."
+    },
+    "fleet/GUARDED-REPAIR-BY-THE-FLEET-ONE-FILE-MORE": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "One file more than the pull request, even a test: refused at HQ, nothing pushed. Files that came with main: pushed."
+    },
+    "fleet/GUARDED-REPAIR-BY-THE-FLEET-NOTHING-OLD-COUNTS": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Old GREEN, clear, waiver and ruling carry without the mark and not with it; its own review opens the review gate and a person still lands it."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64541-PROOF": {
+      "expect": "green",
+      "reason": "Fleet batches and type checks use the same host ledger, including wait, completion, and forced stop.",
+      "greenSince": "2026-12-30 LAND-REPAIR-64541"
+    }
+  }
+}

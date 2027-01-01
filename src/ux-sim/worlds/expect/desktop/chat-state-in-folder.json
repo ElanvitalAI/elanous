@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-STATE-IN-FOLDER": {
+      "expect": "green",
+      "greenSince": "CHAT-STATE-IN-FOLDER",
+      "reason": "At the end of a work step the folder's STATE.md note is updated, a new chat with another brain continues from it, and keys or logins are never stored."
+    }
+  }
+}

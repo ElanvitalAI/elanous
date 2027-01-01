@@ -56,7 +56,7 @@ test('a receipt for a duplicate scene only counts in the world that ran it', () 
     })),
   ).flat();
   const result = assessContractScenes(ordinary, { cellId: 'CELL', criterion: '', e4Line: null, prs: [{ pr, head }] },
-    { summaries: [{ runId, summary: { scenarios } }], policy });
+    { summaries: [{ runId, summary: { scenarios } }], policy, sourceAt: () => 'export const scene = () => runScenario();' });
   expect(result.need).toBe('missing');
   if (result.need !== 'missing') return;
   expect(result.passedRows).toHaveLength(1);

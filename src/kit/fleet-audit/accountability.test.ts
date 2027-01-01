@@ -1,7 +1,8 @@
 // kit/fleet-audit/accountability — literal expectations (OPS-RULES 11: the numbers below are independent literals, not the policy's).
 import { expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
 import { judgeFleet, verdictCell, type FleetPolicy, type FleetReading } from './index.js';
-import { acctFlags, effectRatio, opProxyCount, parseAcctPolicy, raiseFailures, readAcctPolicy, tickRunRatio, type AcctPolicy } from './accountability.js';
+import { acctFlags, effectRatio, opProxyCount, parseAcctPolicy, raiseFailures, readAcctPolicy, tickRunRatio, unansweredMailByRecipient, type AcctPolicy } from './accountability.js';
 
 const P: AcctPolicy = parseAcctPolicy({
   op_proxy: { senders: ['OP', 'CLAUDE-OP'], marker: '대행', window_h: 2, degraded_at: 1, sick_at: 3 },
@@ -10,6 +11,7 @@ const P: AcctPolicy = parseAcctPolicy({
   tick_run: { ran_statuses: ['done', 'memo-skipped'], min_windows: 3, degraded_below_pct: 90 }, // 출처: #45351 (sup-audit-kpi.yaml 모양의 독립 리터럴)
   prescription_overdue: { degraded_at: 1 },
   unanswered_mail: { window_h: 2, degraded_at: 1, sick_at: 10 },
+  effect_repair: { rounds: 3, daily_limit: 1 },
   prescriptions_unconsumed: { degraded_at: 1 },
   outcome_raise_failure: { ledger: 'loops/f.jsonl' },
 });
@@ -18,6 +20,33 @@ test('the shipped policy parses · a missing field is refused', () => {
   expect(readAcctPolicy().error).toBe(null);
   expect(() => parseAcctPolicy({ op_proxy: {} })).toThrow('sup-audit-kpi');
   expect(() => parseAcctPolicy({ ...structuredClone({ op_proxy: { senders: ['OP'], marker: 'x', window_h: 1, degraded_at: 3, sick_at: 1 } }) })).toThrow();
+});
+
+test('unanswered mail counts only open requests from the past 24 hours', () => {
+  const db = new Database(':memory:');
+  try {
+    db.run('CREATE TABLE msg_messages (id INTEGER, recipient TEXT, sender TEXT, created_at TEXT, expires_at TEXT, kind TEXT, intent TEXT, needs_ack INTEGER, reply_to INTEGER)');
+    const put = db.query('INSERT INTO msg_messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    put.run(1, 'BRD', 'OP', '2026-12-23T11:59:59.000Z', null, 'request', 'request', 1, null);
+    put.run(2, 'BRD', 'OP', '2026-12-24T11:00:00.000Z', null, 'request', 'request', 1, null);
+    put.run(3, 'BRD', 'OP', '2026-12-24T10:00:00.000Z', null, 'request', 'request', 1, null);
+    put.run(4, 'OP', 'BRD', '2026-12-24T11:30:00.000Z', null, 'reply', 'reply', 0, 3);
+    put.run(5, 'BRD', 'OP', '2026-12-25T13:00:00.000Z', null, 'request', 'request', 1, null);
+    put.run(6, 'BRD', 'OP', '2026-12-23T12:00:00.000Z', null, 'request', 'request', 1, null);
+    expect(unansweredMailByRecipient(db, new Date('2026-12-24T12:00:00Z'), readAcctPolicy().policy!).get('BRD')).toBe(2);
+  } finally { db.close(); }
+});
+
+test('live unanswered mail applies the response grace after informational, answered and expiry filters', () => {
+  const db = new Database(':memory:');
+  try {
+    db.run('CREATE TABLE msg_messages (id INTEGER, recipient TEXT, sender TEXT, created_at TEXT, expires_at TEXT, kind TEXT, intent TEXT, needs_ack INTEGER, reply_to INTEGER)');
+    const put = db.query('INSERT INTO msg_messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    put.run(1, 'TC', 'OP', '2026-12-12T02:00:00.000Z', null, 'request', 'request', 1, null);
+    put.run(2, 'TC', 'OP', '2026-12-12T04:59:00.000Z', null, 'request', 'request', 1, null);
+    const policy = readAcctPolicy().policy!;
+    expect(unansweredMailByRecipient(db, new Date('2026-12-12T05:00:00Z'), policy, policy.opProxy.windowH).get('TC')).toBe(1);
+  } finally { db.close(); }
 });
 
 test('OP proxy: proxy sender ⊕ marker ⊕ the address word-bounded', () => {
@@ -64,6 +93,13 @@ test('an unread fact is «모름» in the ledger cell — never «정상» alone
   // responsibility: an unread half scores partial, never full (proxy unread · overdue 0 → 10 of 20, not 20)
   const half = judgeFleet([r('proxy-unread', { ...all, opProxy: null })], FP, now)[0]!;
   expect(half.score.response).toBe(10);
+});
+
+test('verification rows do not count as repeated actions in effect ratio', () => {
+  const action = { status: 'acted', action: 'fleet-bulk-open', target: '61a3249ab702429988d8b74dce8bfe5167ad295a' };
+  const verified = { ...action, verification: 'met' as const };
+  expect(effectRatio([action, verified, action, verified, { status: 'acted', action: 'retry', target: 'other' }], P)).toBe(1);
+  expect(effectRatio([action, verified], P)).toBe(null);
 });
 
 test('reply debt and unconsumed prescriptions flag independently', () => {

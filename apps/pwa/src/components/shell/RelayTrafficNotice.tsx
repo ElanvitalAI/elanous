@@ -2,6 +2,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { hqOutsideNow } from '@/lib/hq-outside-rules';
 import { startRelayNoticePoll } from '../../../../../src/relay/relay-notice-poll';
 
 type Notice = { state: 'near' | 'slow'; endsAt: string };
@@ -10,13 +11,14 @@ export function RelayTrafficNotice() {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [korean, setKorean] = useState(false);
   useEffect(() => {
-    if (!window.location.pathname.startsWith('/app/chat')) return;
+    if (!window.location.pathname.startsWith('/app/chat') || hqOutsideNow()) return;
     setKorean(navigator.language.toLowerCase().startsWith('ko'));
     const controller = new AbortController();
     const refresh = async () => {
       try {
         const response = await fetch('/app/chat/relay-status', { cache: 'no-store', signal: controller.signal });
-        if (!response.ok) return;
+        // An answer left unread keeps its connection, and a browser has six for one computer.
+        if (!response.ok) { await response.body?.cancel(); return; }
         const value: unknown = await response.json();
         if (!value || typeof value !== 'object') return;
         const candidate = value as { state?: unknown; endsAt?: unknown };

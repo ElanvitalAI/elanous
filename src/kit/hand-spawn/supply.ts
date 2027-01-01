@@ -7,7 +7,7 @@ import { activePoolStatePath, latestHandSupply, writeActivePoolRecord, type Acti
 import { llmAccountDecision, type LlmAccountDecision } from '../resource-facts/llm-decide.js';
 import { catalogRoute, loadLlmCatalog, routePayerKey } from '../resource-facts/llm-catalog.js';
 import { agyGroupOf } from '../resource-facts/llm-pack-lint.js';
-import { livePacing, payerFactors, seedUnit, type LivePacing } from '../resource-facts/llm-mix.js';
+import { livePacing, MixLoadError, payerFactors, seedUnit, type LivePacing } from '../resource-facts/llm-mix.js';
 import { loadLlmPack, llmActivePool, resolveHandModelAlias } from '../resource-facts/llm-pack.js';
 import { loadClaudeHandsPolicy } from '../claude-hands/index.js';
 import { CODEX_PROVIDER } from './policy.js';
@@ -95,7 +95,8 @@ export function planHandSupply(root: string, words: readonly string[], desired: 
   let record: ActivePoolRecord | null;
   let reason: string | undefined;
   try { record = computeSupply(root, words, desired, panes, now, facts); }
-  catch {
+  catch (e) {
+    if (e instanceof MixLoadError) throw e;
     record = latestHandSupply(root, now);
     reason = record?.supply ? 'Hand policy unavailable, using fresh paced mix' : 'Hand policy unavailable, no fresh mix, refusing new seats';
   }

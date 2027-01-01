@@ -17,7 +17,7 @@ import { pickSkillsViaLlm } from '../autopilot/mission-codebase-gate.js';
 import { getSkillIndex } from '../skills/index.js';
 import type { SkillIndexEntry } from '../skills/index.js';
 import { invokeResearch } from '../research-bridge/invoke.js';
-import { HARNESS_EXEC_ALLOWLIST, execHarnessSkill, type SkillExecResult } from './skill-exec.js';
+import { waitsForPerson, HARNESS_EXEC_ALLOWLIST, execHarnessSkill, type SkillExecResult } from './skill-exec.js';
 import { debug } from '../debug/log.js';
 
 export interface HarnessSkillSelection extends SkillExecResult {
@@ -71,7 +71,7 @@ export async function selectHarnessSkill(
     const lunaPick = await (deps.pickSkills ?? pickSkillsViaLlm)(objective, index, deps.limit ?? 8);
     if (lunaPick && lunaPick.length) {
       picked = lunaPick;
-      const execName = lunaPick.find((n) => allowlist.has(n));
+      const execName = lunaPick.find((n) => allowlist.has(n) && !waitsForPerson(objective, n));
       if (execName) {
         try {
           const r = await invoke(objective, execName);

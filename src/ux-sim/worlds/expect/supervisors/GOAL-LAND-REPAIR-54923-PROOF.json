@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-54923-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "PR #54923's measurement-only ledger filtering is already on main via #59444 (held-overlay); both engines pass the real-changes and late-readiness proof."
+    }
+  }
+}

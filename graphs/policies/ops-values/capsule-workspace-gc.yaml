@@ -1,0 +1,2 @@
+keys:
+  capsule-workspace-gc.yaml#short_disk_autopsy_ms: { type: int, min: 3600000, max: 604800000, owner: GUARDIAN, reach: headquarters }

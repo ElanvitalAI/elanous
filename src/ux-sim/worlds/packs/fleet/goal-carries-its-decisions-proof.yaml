@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GOAL-CARRIES-ITS-DECISIONS-PROOF
+    module: src/ux-sim/sim-world/fleet/goal-carries-its-decisions-proof.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-DAY-PAUSE-ALL-SCREENS": {
+      "expect": "green",
+      "greenSince": "GUEST-DAY-PAUSE-ALL-SCREENS",
+      "reason": "The real encrypted door pauses three screens, refuses a sentence without starting work, restores a completed work item, admits a late screen to calm, and persists the pause state."
+    }
+  }
+}

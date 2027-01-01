@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/APPW-QUESTION-CARD-IN-CHAT-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The chat card sends selected answers to the conductor and planning on both widths, preserving free-text answers."
+    }
+  }
+}

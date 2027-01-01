@@ -1,21 +1,45 @@
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { parse } from 'yaml';
 import { join, resolve } from 'node:path';
 import { graphEditorNodeGroups } from '../../../../apps/pwa/src/components/editor/graph-editor-mode.js';
 import { visibleCanvasCards } from '../../../../apps/pwa/src/components/workflows/canvas-card-audience.js';
 import type { GraphKindEntry } from '../../../../apps/pwa/src/nexus/client.js';
 import { handleDesktopElanCards, type CanvasDesktopElanCard } from '../../../nexus/api/desktop-elan-cards.js';
 import { handleGraphKindsGet } from '../../../nexus/api/graph-kinds.js';
+import { BUILTIN_KIT_KINDS } from '../../../graph-kinds/registry.js';
 import type { SimWorldScenario } from '../types.js';
 
 const agentsDir = resolve(import.meta.dir, '../../../../graphs/loop-agents');
-const expectedHqKits = [
-  'kit:bottleneck-doctor', 'kit:brain-supply', 'kit:chaos-drill', 'kit:cos-capacity',
-  'kit:git-ref-hygiene', 'kit:host-pick', 'kit:mail-route', 'kit:phase-guard', 'kit:reap',
-  'kit:receipt', 'kit:secret-lease', 'kit:trigger-lock',
-];
-const expectedHqCards = [
-  'bottleneck-doctor', 'dsp', 'fed-auditor', 'guardian', 'judge-butler', 'review-loop', 'run-doctor',
-];
+// The expectation is read from where each thing declares its audience, not copied here: built-in kits in the kind registry
+// (absent = hq) and Elan cards in graphs/loop-agents/<id>/agent.yaml (absent = hq). The 12-13 lists went stale as kits were added.
+const hqKits = () => BUILTIN_KIT_KINDS.filter((kit) => kit.kind.startsWith('kit:') && (kit.audience ?? 'hq') === 'hq').map(({ kind }) => kind).sort();
+const productKits = () => BUILTIN_KIT_KINDS.filter((kit) => kit.kind.startsWith('kit:') && (kit.audience ?? 'hq') !== 'hq').map(({ kind }) => kind).sort();
+
+function catalogHqCards(): string[] {
+  return readdirSync(agentsDir).filter(id => !id.startsWith('_')).flatMap(id => {
+    const file = join(agentsDir, id, 'agent.yaml');
+    if (!existsSync(file)) return [];
+    const doc = parse(readFileSync(file, 'utf8'));
+    if (!doc || typeof doc !== 'object') throw new Error(`Invalid agent declaration: ${file}`);
+    const isCanvas = doc.apiVersion === 'elanous/loop-agent@3' && typeof doc.identity?.id === 'string';
+    const isResident = (doc.elan && typeof doc.elan === 'object' && !Array.isArray(doc.elan)) || doc.mode === 'resident';
+    return isCanvas && isResident && doc.audience !== 'product' ? [id] : [];
+  }).sort();
+}
+
+export async function expectedPalette(root: string) {
+  const hqCards = catalogHqCards();
+  const all = hqKits().concat(productKits()).sort();
+  return {
+    fresh: { kits: { workflow: productKits(), harness: productKits() }, hqCards: [] as string[], retainsCatalog: true },
+    hq: { kits: { workflow: all, harness: all }, hqCards, retainsCatalog: true },
+  };
+}
+
+/** Red when a fresh palette shows anything HQ declares as its own, or HQ loses part of its catalog. */
+export function paletteDiffers(observed: unknown, expected: unknown): boolean {
+  return JSON.stringify(observed) !== JSON.stringify(expected);
+}
 
 export async function readPalette(stateRoot: string, advanced: boolean, failList = false) {
   mkdirSync(stateRoot, { recursive: true });
@@ -31,8 +55,10 @@ export async function readPalette(stateRoot: string, advanced: boolean, failList
     if (!response.ok) throw new Error(`Graph kinds (${graph}): HTTP ${response.status}`);
     kinds.push(...((await response.json()) as { kinds: GraphKindEntry[] }).kinds);
   }
-  const response = handleDesktopElanCards(request('/v1/desktop/elan-cards'), {
+  const response = handleDesktopElanCards(request('/v1/desktop/elan-cards?view=catalog'), {
     authorize: () => true,
+    ownerProof: () => false,
+    federation: false,
     stateRoot,
     agentsDir,
   });
@@ -44,7 +70,7 @@ export async function readPalette(stateRoot: string, advanced: boolean, failList
     kits: Object.fromEntries(groups.map(({ graph, kinds }) => [
       graph, kinds.map(({ kind }) => kind).filter((kind) => kind.startsWith('kit:')).sort(),
     ])),
-    hqCards: shownCards.filter(({ id, audience }) => audience === 'hq' || expectedHqCards.includes(id))
+    hqCards: shownCards.filter(({ audience }) => audience === 'hq')
       .map(({ id }) => id).sort(),
     retainsCatalog: groups.every(({ graph, kinds: shown }) => {
       const expected = kinds.filter((kind) => kind.graph === graph && (advanced || kind.audience !== 'hq'));
@@ -55,18 +81,22 @@ export async function readPalette(stateRoot: string, advanced: boolean, failList
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'WEAVE-PALETTE-NO-HQ-KITS-1213',
+  id: 'WEAVE-PALETTE-NO-HQ-KITS-1213-OPS',
   title: 'Fresh Weave palettes hide HQ cards and HQ retains its catalog',
   async run(ctx) {
     // Production uses the device's Advanced setting. Model the fresh default and the existing HQ operator view.
     const fresh = await readPalette(join(ctx.universeRoot, 'fresh'), false);
     const hq = await readPalette(join(ctx.universeRoot, 'hq'), true);
     ctx.recorder.event('graph.palette-audience', { fresh, hq });
-    const expected = {
-      fresh: { kits: { workflow: [], harness: [] }, hqCards: [], retainsCatalog: true },
-      hq: { kits: { workflow: expectedHqKits, harness: expectedHqKits }, hqCards: expectedHqCards, retainsCatalog: true },
-    };
+    const expected = await expectedPalette(ctx.universeRoot);
     const observed = { fresh, hq };
+    // The check must still see a leak: one HQ kit slipped into the fresh palette has to make it red.
+    const leakedKit = expected.hq.kits.workflow.find((kind) => !expected.fresh.kits.workflow.includes(kind));
+    const freshWorkflow = (fresh.kits.workflow ?? []).concat(leakedKit ? [leakedKit] : []).sort();
+    const leaked = { ...observed, fresh: { ...fresh, kits: { ...fresh.kits, workflow: freshWorkflow } } };
+    const leakCaught = leakedKit !== undefined && paletteDiffers(leaked, expected);
+    ctx.recorder.event('graph.palette-leak-control', { leakedKit, leakCaught });
+    if (!leakCaught) return { ok: false, reason: 'The palette check did not see an HQ kit in a fresh palette', diff: 'leaked ' + leakedKit };
     let failure = 'not thrown';
     try {
       await readPalette(join(ctx.universeRoot, 'fresh'), false, true);
@@ -87,9 +117,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       try { restarted = JSON.parse(stdout); } catch { /* fail the comparison below */ }
     }
     ctx.recorder.event('graph.palette-restart', { exitCode, restarted, stderr });
-    if (JSON.stringify(observed) === JSON.stringify(expected)
+    if (!paletteDiffers(observed, expected)
       && failure === 'Graph kinds (workflow): HTTP 503'
-      && exitCode === 0 && JSON.stringify(restarted) === JSON.stringify(expected)) return { ok: true };
+      && exitCode === 0 && !paletteDiffers(restarted, expected)) return { ok: true };
     return {
       ok: false,
       reason: 'Weave palette audience differs from the fresh and HQ expectations',

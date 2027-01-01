@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { ELS_POPUP_TERMINAL_PATH } from '../../../../../src/nexus/api/rest-route-paths';
 import type { DaemonClient } from '@/lib/daemon-client';
+import { COMPUTER_ONLY, isComputerOnly } from '@/lib/computer-only';
+import { useWords } from '@/lib/screen-words';
 
 interface PopupRow {
   address: string;
@@ -11,6 +13,7 @@ interface PopupRow {
 }
 
 export function PopupTerminals({ client }: { client: Pick<DaemonClient, 'fetchJson'> }) {
+  const t = useWords();
   const [expanded, setExpanded] = useState(false);
   const [panes, setPanes] = useState<PopupRow[]>([]);
   const [selected, setSelected] = useState('');
@@ -27,8 +30,8 @@ export function PopupTerminals({ client }: { client: Pick<DaemonClient, 'fetchJs
       setPanes(result.panes);
       setSelected(previous => result.panes.some(row => row.address === previous) ? previous : result.panes[0]?.address ?? '');
       setHeld(previous => result.panes.some(row => row.address === previous && row.inputHolder === 'Mobile') ? previous : '');
-    } catch {
-      setMessage('Could not load popup terminals.');
+    } catch (error) {
+      setMessage(isComputerOnly(error) ? COMPUTER_ONLY : 'Could not load popup terminals.');
     }
   }
 
@@ -53,7 +56,7 @@ export function PopupTerminals({ client }: { client: Pick<DaemonClient, 'fetchJs
       await refresh();
     } catch (error) {
       setHeld('');
-      setMessage(error instanceof Error ? error.message : 'Could not send terminal input.');
+      setMessage(isComputerOnly(error) ? COMPUTER_ONLY : error instanceof Error ? error.message : 'Could not send terminal input.');
     } finally {
       setBusy(false);
     }
@@ -85,7 +88,7 @@ export function PopupTerminals({ client }: { client: Pick<DaemonClient, 'fetchJs
             <button type="submit" disabled={busy}>Enter</button>
           </form>}
         </>}
-        {message && <span role="status">{message}</span>}
+        {message && <span role="status">{message === COMPUTER_ONLY ? t(message) : message}</span>}
       </div>}
     </details>
   );

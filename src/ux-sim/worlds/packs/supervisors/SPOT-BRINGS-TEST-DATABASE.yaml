@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SPOT-BRINGS-TEST-DATABASE, module: src/ux-sim/sim-world/supervisors/SPOT-BRINGS-TEST-DATABASE.ts, tools: [jq, git] }

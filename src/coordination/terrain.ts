@@ -136,8 +136,9 @@ export function buildTerrain(inp: TerrainInputs, now: Date): Terrain {
         evidence: inp.doctor ? { signal: id, value: numOr(inp.doctor.metrics[id]), target: null, unit: unitOf(id), source: 'doctor', measuredAt: inp.doctor.at, ref: inp.doctor.ref } : null });
     }
     const stageDomains = uniq([...pressure.map(p => p.domain), ...checkDomains].filter((d): d is string => !!d && !!domains[d]));
-    // owner = the rnr A of the first signal's domain (the council's own rule · foldTable)
-    const owner = ownerOf(pressure[0]?.domain);
+    // owner = the rnr A of the domain that carries the stage's own name, else of the first signal's domain (the council's own rule · foldTable).
+    // A signal about something wider may stand first for its tie order: HQ's load at pregate made GUARDIAN the owner of the gate desk's stage (12-29).
+    const owner = ownerOf(domains[st.id] ? st.id : domains[st.label] ? st.label : pressure[0]?.domain);
     const doors = uniq(stageDomains.flatMap(d => domains[d]?.action_rights?.commands ?? []));
     const readiness = uniq(stageDomains.flatMap(d => domains[d]?.kpis ?? []));
     const reds: TerrainRed[] = [];

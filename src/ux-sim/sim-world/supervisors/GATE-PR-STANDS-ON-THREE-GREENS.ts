@@ -2,6 +2,7 @@
 // three mains in a row and four more things DIRECTOR asked for (12-24). One case for each of them, on real git and the real desk store.
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { writePs1File } from '../../../platform/win-ps1-write.js';
 import { submit } from '../../../kit/gate-desk/index.js';
 import { liveDeskStore, loadJobKinds } from '../../../kit/gate-desk/live.js';
 import { carryReceipt } from '../../../kit/receipt-carry/index.js';
@@ -51,7 +52,10 @@ export function gatePrProof(root: string) {
   const commit = (files: Files) => {
     for (const [path, text] of Object.entries(files)) {
       if (text === null) { git('rm', '-q', path); continue; }
-      mkdirSync(join(repo, path, '..'), { recursive: true }); writeFileSync(join(repo, path), text);
+      mkdirSync(join(repo, path, '..'), { recursive: true });
+      if (path.toLowerCase().endsWith('.ps1')) writePs1File(join(repo, path), text);
+      // ps1-encoding: not-ps1 the other fixture paths are not PowerShell scripts
+      else writeFileSync(join(repo, path), text);
     }
     git('add', '-A'); git('commit', '-qm', 'step'); return git('rev-parse', 'HEAD');
   };
@@ -69,12 +73,15 @@ export function gatePrProof(root: string) {
       const main = mains[3 - (c.greens ?? 3) + g]!, at = new Date(now + g * 60_000).toISOString();
       const { job } = submit(store, kinds, { kind: 'cheap-check', by: 'land-train', params: { pr: String(pr), head, main, protocol: 'preland-importers-v1' } }, now + g);
       const receiptPath = join(root, `${job.key}.json`), selection = c.selection ?? WHOLE;
+      // ps1-encoding: not-ps1 fixture receipt JSON
       writeFileSync(receiptPath, JSON.stringify({ key: job.key, attempt: job.attempt, head, main, rc: 0, verdict: 'GREEN', failures: [], ...(Object.keys(selection).length ? { selection } : {}) }));
       store.write({ ...job, status: 'done', endedAt: at, updatedAt: at, result: { rc: 0, receiptPath, outTail: '' } });
     }
+    // ps1-encoding: not-ps1 fixture review-results JSON
     if (c.review !== null) writeFileSync(join(state, 'review-results', `pr-${pr}-${head.slice(0, 12)}.json`), JSON.stringify({ reviewed: true, headCommit: head, verdict: 'warn', stale: false,
       invalid: false, mustFix: [], securityFindings: [], findings: [{ text: 'a scene could say more', class: 'edge' }], ...c.review }));
     for (const [kind, by, writer] of c.rows ?? [EDGE]) lines.push(['2026-12-24T03:00:00Z', `REVIEW-${pr}-${kind}`, `@${head.slice(0, 12)} read`, by, writer].join('\t'));
+    // ps1-encoding: not-ps1 fixture decisions TSV
     writeFileSync(decisions, lines.join('\n') + '\n');
     const d = carryReceipt({ repo, stateRoot: state, pr, kind: 'cheap-check', oldHead: head, newHead: head, mainRange: { from: mains[2]!, to: mains[3]! }, decisions });
     out[name] = { verdict: d.verdict, why: d.why };

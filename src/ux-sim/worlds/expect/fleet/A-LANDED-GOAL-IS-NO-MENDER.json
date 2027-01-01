@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-LANDED-GOAL-IS-NO-MENDER": {
+      "expect": "green",
+      "greenSince": "A-LANDED-GOAL-IS-NO-MENDER",
+      "reason": "A goal whose pull request was on main before the run that saw the fault began is not taken as the mender: a new goal is written and names the older one; one that landed after may be the mender; an unread landing changes nothing and is said in the record. A cause named a second time after its goal was over becomes one card for a hand with both answers and both runs."
+    }
+  }
+}

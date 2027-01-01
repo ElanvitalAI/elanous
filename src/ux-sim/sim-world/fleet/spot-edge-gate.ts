@@ -127,7 +127,8 @@ export async function observeEdgeH(universe: string, seed: number, notice = fals
         recordRetryFailure: (_pr, _h, reviewer, reason) => { retryFailures.push(`${reviewer}: ${reason}`); },
         // the ssh transport: a reclaimed spot drops the connection (255) the moment the review body runs
         ssh: (host, command) => {
-          if (!command.includes(' self review ')) return { rc: vanished.has(host) ? 255 : 0 };
+          // A placed review counts only when its files and ledger rows came back (REVIEW-PLACEMENT-OUTBOX-RC-FU): a living spot hands them over.
+          if (!command.includes(' self review ')) return vanished.has(host) ? { rc: 255 } : command.includes('tar -cf -') ? { rc: 0, stdout: Buffer.from('rows') } : { rc: 0 };
           const raw = /ELANOUS_REVIEW_BRAIN='([^']+)'/u.exec(command)?.[1];
           placedReviewBrain({ [REVIEW_BRAIN_ENV]: raw } as unknown as NodeJS.ProcessEnv);
           dispatched.push(host);

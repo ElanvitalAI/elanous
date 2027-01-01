@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-80688E25DB": {
+      "expect": "green",
+      "reason": "The unused lane operating value is absent and existing registrations remain.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

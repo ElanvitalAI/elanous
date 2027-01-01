@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/THE-OLD-ROAD-ASKS-MAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "A cell with only the receipt of its pull request is not signed while its own scene is red on main; one run on main stands behind such a signature, and a red opens a repair."
+    }
+  }
+}

@@ -21,10 +21,10 @@ import { loadReceiptIdentityPolicy } from '../../kit/receipt-identity/index.js';
 import { weakerTestsDiff } from '../review-hold.js';
 import { evictedHeadOf } from './stale-evict.js';
 
-export interface QueueDrop { readonly pr: number; readonly head: string; readonly by: string; readonly why: string; readonly at: string }
+export interface QueueDrop { readonly pr: number; readonly head: string; readonly by: string; readonly why: string; readonly at: string; readonly host?: string; readonly retryEligible?: boolean }
 
-/** The drop file of one queue file (beside it, like `<queue>.handoff.json`). */
-export function queueDropFile(queueFile: string): string { return `${queueFile}.drops.jsonl`; }
+export { queueDropFile } from './queue-drop-path.js';
+export { queueDropFile as queueDropFileFromFile } from './queue-drop-file.js';
 
 const HEAD = /^[a-f0-9]{12,40}$/;
 
@@ -43,9 +43,10 @@ export function parseQueueDrops(text: string, opts: { seatState?: string; repo?:
     try {
       const r = JSON.parse(line) as Record<string, unknown>;
       if (typeof r.pr !== 'number' || !Number.isSafeInteger(r.pr) || typeof r.head !== 'string' || !HEAD.test(r.head.toLowerCase())) continue;
-      const drop = { pr: r.pr, head: r.head.toLowerCase(), by: String(r.by ?? ''), why: String(r.why ?? ''), at: String(r.at ?? '') };
+      const drop: QueueDrop = { pr: r.pr, head: r.head.toLowerCase(), by: String(r.by ?? ''), why: String(r.why ?? ''), at: String(r.at ?? ''),
+        ...(typeof r.host === 'string' && /^[\w.-]+$/.test(r.host) ? { host: r.host } : {}), ...(r.retryEligible === true ? { retryEligible: true } : {}) };
       out.set(r.pr, drop);
-      if (/^individual-red(?:\b|$)/i.test(drop.why)) reds.set(drop.pr, [...(reds.get(drop.pr) ?? []), drop]);
+      reds.set(drop.pr, [...(reds.get(drop.pr) ?? []), drop]);
     } catch { /* a torn line is skipped */ }
   }
   // One lane index per changed lane directory, shared by every PR and reused across reader calls.
@@ -57,8 +58,16 @@ export function parseQueueDrops(text: string, opts: { seatState?: string; repo?:
     try { cache.index = { root, stamp, dirs: indexPregateReceiptDirs(state, 'PREGATE-GREEN') }; }
     catch { delete cache.index; } // unknown is not evidence of release
   }
+  // Expose retry eligibility only for the first drop on this head, including records written by older workers.
   for (const [pr, drop] of out) {
-    if (!/^individual-red(?:\b|$)/i.test(drop.why)) continue;
+    const history = reds.get(pr) ?? [];
+    const sameHead = (h: string) => h.startsWith(drop.head) || drop.head.startsWith(h);
+    if (drop.retryEligible && history.filter(r => sameHead(r.head)).length !== 1) {
+      const { retryEligible: _retry, ...held } = drop; out.set(pr, held);
+    }
+  }
+  for (const [pr, drop] of out) {
+    if (!drop.retryEligible && (!/^individual-red(?:\b|$)/i.test(drop.why) || !!drop.host)) continue;
     const same = (h: string) => h.startsWith(drop.head) || drop.head.startsWith(h);
     if ((reds.get(pr) ?? []).filter(r => same(r.head)).length !== 1) continue;
     const at = Date.parse(drop.at);
@@ -77,7 +86,7 @@ export function parseQueueDrops(text: string, opts: { seatState?: string; repo?:
         const receipt = readPregateReceipt(dir, { expectedPr: pr });
         if (!receipt || !same(receipt.head.toLowerCase()) || !basename(dir).startsWith(`${pr}-${receipt.head.slice(0, 12)}-`) ||
             !['GATES_PASS_REVIEW_REQUIRED', 'LIGHT_PASS_NOT_FULL_GATE'].includes(receipt.status ?? '') ||
-            receipt.mtimeMs === undefined || receipt.mtimeMs <= at) continue;
+            receipt.mtimeMs === undefined || receipt.mtimeMs <= at || (drop.retryEligible && (!drop.host || receipt.host === drop.host || !receipt.host || receipt.retryOfHost !== drop.host))) continue;
         const raw = JSON.parse(readFileSync(join(dir, 'receipt.json'), 'utf8'));
         if (raw.failure || (Array.isArray(raw.steps) && raw.steps.some((step: { exit?: unknown }) => step.exit !== 0)) ||
             raw.weakened === true || raw.fewerTests === true || raw.lessTests === true ||
@@ -109,13 +118,13 @@ export function queueDropReader(file: string, opts: { seatState?: string; repo?:
       const live = require('./live.js') as typeof import('./live.js');
       const defaults = live.livePaths();
       const paths = { ...defaults, ...(opts.stateRoot ? { stateRoot: opts.stateRoot } : {}), ...(opts.repo ? { repo: opts.repo } : {}) };
-      const config = live.trainPolicyReader(paths.stateRoot)().proofOnly, open = config?.on ? live.sharedOpenList(paths) : null;
+      const { proofOnly: config, systemLands } = live.trainPolicyReader(paths.stateRoot)(), open = config?.on ? live.sharedOpenList(paths) : null;
       const byPr = new Map(open?.prs.map(p => [p.number, p]));
       const aside = [...drops].filter(([, d]) => d.why.startsWith('proof only:')), rows = aside.flatMap(([pr, d]) => {
         const record = byPr.get(pr), head = record?.headRefOid;
         return record && typeof head === 'string' && (!record.state || record.state === 'OPEN') && (head.startsWith(d.head) || d.head.startsWith(head)) ? [{ pr, record }] : [];
       });
-      const stands = config?.on ? (require('./proof-facts.js') as typeof import('./proof-facts.js')).proofStands(paths.stateRoot, rows, config) : new Set<number>();
+      const stands = config?.on ? (require('./proof-facts.js') as typeof import('./proof-facts.js')).proofStands(paths.stateRoot, rows, { ...config, kinds: systemLands?.kinds ?? [] }) : new Set<number>();
       for (const [pr] of aside) if (!stands.has(pr)) drops.delete(pr);
     } catch { for (const [pr, d] of drops) if (d.why.startsWith('proof only:')) drops.delete(pr); }
     return drops;
@@ -140,13 +149,14 @@ function lineHead(line: string): string | undefined {
  * hand removal can be recorded after the fact).
  */
 export function dropQueueLine(queue: { transact(update: (before: string) => string | undefined): boolean }, dropFile: string,
-  d: { pr: number; head: string; by: string; why: string; current?: boolean }, now: () => Date = () => new Date()): { removed: string[]; kept: string[]; drop: QueueDrop } | null {
+  d: { pr: number; head: string; by: string; why: string; current?: boolean; host?: string; retryEligible?: boolean }, now: () => Date = () => new Date()): { removed: string[]; kept: string[]; drop: QueueDrop } | null {
   const head = d.head.toLowerCase();
   if (!Number.isSafeInteger(d.pr) || d.pr <= 0) throw new Error('queue drop: PR number required');
   if (!HEAD.test(head)) throw new Error('queue drop: --head must be 12–40 hex characters');
   if (!d.why.trim()) throw new Error('queue drop: --reason required');
   if (!d.by.trim()) throw new Error('queue drop: --by required');
-  const drop: QueueDrop = { pr: d.pr, head, by: d.by.trim().toUpperCase(), why: d.why.trim().slice(0, 300), at: now().toISOString() };
+  let drop: QueueDrop = { pr: d.pr, head, by: d.by.trim().toUpperCase(), why: d.why.trim().slice(0, 300), at: now().toISOString(),
+    ...(d.host && /^[\w.-]+$/.test(d.host) ? { host: d.host } : {}), ...(d.retryEligible && d.host ? { retryEligible: true } : {}) };
   let removed: string[] = []; let kept: string[] = [];
   const ok = queue.transact(before => {
     const lines = before.split('\n');
@@ -156,6 +166,16 @@ export function dropQueueLine(queue: { transact(update: (before: string) => stri
     const sameHead = (l: string) => { const t = lineHead(l); return d.current || !t || t.startsWith(head) || head.startsWith(t); };
     removed = mine.filter(sameHead); kept = mine.filter(l => !sameHead(l));
     mkdirSync(dirname(dropFile), { recursive: true });
+    // One retry per PR head, even if a process restarts or another drop reason is recorded.
+    if (drop.retryEligible) {
+      let previous = '';
+      try { previous = readFileSync(dropFile, 'utf8'); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+      const repeated = previous.split('\n').some(line => {
+        try { const r = JSON.parse(line); return r.pr === d.pr && typeof r.head === 'string' && (r.head.startsWith(head) || head.startsWith(r.head)); }
+        catch { return false; }
+      });
+      if (repeated) { const { retryEligible: _retry, ...held } = drop; drop = held; }
+    }
     appendFileSync(dropFile, `${JSON.stringify(drop)}\n`);
     if (!removed.length) return undefined;
     const gone = new Set(removed);

@@ -34,6 +34,42 @@ export function fixedKorean(file: string, source: string): FixedKorean[] {
   return rows;
 }
 
+/** The English lines that the Korean lists of the word files hold twice (an exported or plain const whose name ends in KO), each with the files. */
+export function doubledWords(files: ReadonlyArray<{ readonly file: string; readonly source: string }>): string[] {
+  const where = new Map<string, string[]>();
+  for (const { file, source } of files) {
+    for (const statement of ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true).statements) {
+      if (!ts.isVariableStatement(statement)) continue;
+      for (const { name, initializer } of statement.declarationList.declarations) {
+        if (!initializer || !ts.isObjectLiteralExpression(initializer) || !name.getText().endsWith('KO')) continue;
+        for (const row of initializer.properties) {
+          if (!ts.isPropertyAssignment(row) || !(ts.isStringLiteralLike(row.name) || ts.isIdentifier(row.name))) continue;
+          where.set(row.name.text, [...(where.get(row.name.text) ?? []), file]);
+        }
+      }
+    }
+  }
+  return [...where].filter(([, at]) => at.length > 1).map(([key, at]) => `«${key}» is written in ${at.join(' and in ')}`);
+}
+
+/** Every word file of the page code. */
+export function wordFiles(lib: string): Array<{ file: string; source: string }> {
+  return ['screen-words.ts', ...readdirSync(join(lib, 'words')).sort().map((name) => `words/${name}`)].map((file) => ({ file, source: readFileSync(join(lib, file), 'utf8') }));
+}
+
+/** The lists a screen looks up by itself, each with its reason. A word may stand in one of them and in the joined list too, because it says something else
+ *  there. Only while the joined list (screen-words.ts) does not take it in: then one of the two rows would never be shown. */
+export const OWN_LISTS: Readonly<Record<string, string>> = {
+  'words/my-apps.ts': 'MyAppCard asks it before the joined list: «Live» is «open to the public» for an app and «going on» for a meeting',
+  'words/design-system-names.ts': 'the design screens show it as names: «Bold» is a style there and the weight of a letter elsewhere',
+};
+/** Every English line that is written twice: in the joined files together, and in each list of its own. */
+export function doubledInFiles(files: ReadonlyArray<{ readonly file: string; readonly source: string }>): string[] {
+  const joined = files.find((one) => one.file === 'screen-words.ts')?.source ?? '';
+  const own = files.filter(({ file }) => OWN_LISTS[file] && !joined.includes(`'./${file.replace(/\.ts$/u, '')}'`));
+  return [doubledWords(files.filter((one) => !own.includes(one))), ...own.map((one) => doubledWords([one]))].flat();
+}
+
 /** The English given to t('…') in a page, so that a missing Korean row is seen. */
 export function spokenWords(file: string, source: string): string[] {
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX), words: string[] = [];

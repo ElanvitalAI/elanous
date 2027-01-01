@@ -27,7 +27,7 @@ export function nextTuiPublicHistory(messages: readonly SerializedMessage[], omi
     if (message.replyFailure !== true && message.replyFinal === undefined && !legacyLastAnswer) { candidate = -1; return; }
     const turnId = String(message.turn_id ?? `history-${turn}`);
     const answer = message.replyFailure === true
-      ? (projectKnownAuthFailure(message.replyFailureKind) ?? withSavedCause(streamReplyFailure(turnId), message.content))
+      ? (projectKnownAuthFailure(message.replyFailureKind, message.content) ?? withSavedCause(streamReplyFailure(turnId), message.content))
       : streamReplyFinal(turnId, message.content);
     const publicAnswer = message.replyFinal === undefined && legacyLastAnswer
       ? `이전 버전 기록 · 완료 여부 확인 안 됨\n\n${answer}` : answer;

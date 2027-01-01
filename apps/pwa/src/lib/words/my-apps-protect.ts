@@ -1,0 +1,15 @@
+export const MY_APPS_PROTECT_KO: Readonly<Record<string, string>> = {
+  'Preview protection': '미리보기 보호',
+  'Live protection': '운영 보호',
+  'Protection is on.': '보호가 켜져 있습니다.',
+  'Protection is off.': '보호가 꺼져 있습니다.',
+  'Locked visitors: {count}': '잠긴 방문자: {count}',
+  'Lockout duration: {seconds} seconds': '잠금 시간: {seconds}초',
+  'Password': '비밀번호',
+  'Set password': '비밀번호 설정',
+  'Clear protection': '보호 해제',
+  'Saving…': '저장 중…',
+  'Could not load protection.': '보호 상태를 불러오지 못했습니다.',
+  'Could not change protection. Try again.': '보호 상태를 바꾸지 못했습니다. 다시 시도하세요.',
+  'Protection updated.': '보호 상태를 바꿨습니다.',
+};

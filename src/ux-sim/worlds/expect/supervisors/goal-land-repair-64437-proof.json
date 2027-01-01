@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64437-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-64437-PROOF",
+      "reason": "The event-rule API records resting events, supports retry and resumes after midnight."
+    }
+  }
+}

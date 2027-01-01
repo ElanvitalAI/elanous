@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TWO-WISHES-ARE-BOTH-PLANNED": {
+      "expect": "green",
+      "greenSince": "TWO-WISHES-ARE-BOTH-PLANNED",
+      "reason": "The real planner with the shipped graphs: a plain wish needs no AI, a sentence with a second task is planned by it and keeps both. What the planning AI answers is made up."
+    }
+  }
+}

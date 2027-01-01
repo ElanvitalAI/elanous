@@ -1,0 +1,5 @@
+schema: 1
+world: design
+scenarios:
+  - id: DOCS-UNFOLD-MAP
+    module: src/ux-sim/sim-world/design/DOCS-UNFOLD-MAP.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/A-HEAD-REPAIR-SAYS-WHAT-WAS-SEEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The land pass records the observed refusal in the repair promise and keeps outside findings bounded and fenced. The same scene was red on the base commit: both engines reported missing observations, missing fallback and unsafe finding text."
+    }
+  }
+}

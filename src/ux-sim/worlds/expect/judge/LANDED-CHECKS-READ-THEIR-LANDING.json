@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/LANDED-CHECKS-READ-THEIR-LANDING": {
+      "expect": "green",
+      "greenSince": "LANDED-CHECKS-READ-THEIR-LANDING",
+      "reason": "A check of a landed PR reads its files from its landing commit and runs, also when that commit cannot be read; a few start in a pass, one per PR; an open PR without its list still waits and is named after an hour."
+    }
+  }
+}

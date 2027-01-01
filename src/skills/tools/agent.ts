@@ -40,11 +40,12 @@ import { resolve } from 'node:path';
 import { debug } from '../../debug/log.js';
 import { emitTurnLife } from '../../debug/turn-life.js';
 import { CAPSULE_SYNC_CAP_MS } from '../../turn-capsule/contract.js';
+import { denyBothShells } from '../../tool-runtime/tool-policy.js';
 import type { LLMProvider } from '../../llm/types.js';
 import {
   globalAgentRegistry, collectAgentText,
 } from '../../agent/registry.js';
-import '../../agent/task-notification.js';
+import { rewireGlobalTaskNotifications } from '../../agent/task-notification.js';
 import { enhanceAgentResultWithSeed } from '../../agent/seed.js';
 import { resolveAgent } from '../../agent/loader.js';
 import { resolveAgentLayered } from '../../agent/definition-registry.js';
@@ -63,7 +64,8 @@ import {
 } from '../../nexus/worker-registry/agent-worker.js';
 import { loadWorkerCapabilityPolicy } from '../../worker/capability-policy.js';
 import { isHeavyLaunch, liveSubagentCeiling, loadSubagentScaleOutPolicy, placeSubagent, type SubagentEnvelope } from '../../worker/subagent-scale-out.js';
-import { activeSubagentOverflow, remoteTaskHosts, runRemoteWithRedispatch, sessionRemoteLedger, type RemoteRunOutcome } from '../../worker/subagent-overflow.js';
+import { NoProgressGuard } from '../../worker/no-progress-guard.js';
+import { activeSubagentOverflow, createLiveSubagentOverflow, remoteTaskHosts, runRemoteWithRedispatch, sessionRemoteLedger, type LiveOverflowOptions, type RemoteRunOutcome } from '../../worker/subagent-overflow.js';
 
 /** CAPSULE-RUN-TO-COMPLETION (대표 12-03 22:5x «서브에이전트도 끝까지 · 툴·미션 수행에 제약이 없어야») — the default and the
  *  ceiling of a subagent's tool loop are policy values (graphs/policies/worker-capability.yaml `subagent`), not code
@@ -77,13 +79,9 @@ export function agentToolMaxTurnsCeiling(): number {
   return loadWorkerCapabilityPolicy().subagent.maxTurnsCeiling;
 }
 
-/** Numeric ceiling on concurrent `run_in_background` Agent-tool fan-out per session.
- *  SUBAGENT-SCALE-OUT (대표 12-04 01:09): sized from this host's RAM/CPU by graphs/policies/subagent-scale-out.yaml
- *  (`local:` — floor = the old CAPSULE-POOL-SHORT-LANE 8 + 3 = 11), once per process. Past it a launch overflows to a worker
- *  host when an overflow port is bound (src/worker/subagent-overflow.ts), else waits on the shared admission queue.
- *  Enforced at exactly one point in `dispatchAgent` (see the
- *  `background-fanout-limit` block: after dedup, before `noteSeen`). */
-export const AGENT_TOOL_BACKGROUND_FANOUT_CEILING: number = liveSubagentCeiling().ceiling;
+/** Per-session policy cap bounded by host capacity; excess work overflows or queues,
+ *  and explicit wait_for_slot=false refuses before recording a cache entry. */
+export const AGENT_TOOL_BACKGROUND_FANOUT_CEILING: number = Math.min(loadSubagentScaleOutPolicy().sessionFanoutCeiling, liveSubagentCeiling().ceiling);
 
 /** Clamp a caller-supplied `max_turns` onto `[1, policy ceiling]`.
  *  Non-finite / omitted values fall back to the policy default. */
@@ -229,8 +227,10 @@ function resetBackgroundFanoutState(): void {
   }
 }
 
+let notificationWireNeedsReset = false;
 globalAgentRegistry.onClear(() => {
   resetBackgroundFanoutState();
+  notificationWireNeedsReset = true;
 });
 
 const SUBAGENT_SLOT_LEAK_PROBE_KEY = Symbol.for('elanous.subagentSlotLeakProbe');
@@ -293,8 +293,10 @@ function admitNextBackgroundAdmission(session: object): void {
   entry.admit();
 }
 
+let defaultLiveOverflow: ReturnType<typeof createLiveSubagentOverflow> | undefined;
+
 /** SUBAGENT-SCALE-OUT — one launch past the local ceiling, sent with the same envelope to a worker host through the bound
- *  overflow port. Returns the background receipt, or null when the launch stays local (no port · no free host · remote budget
+ *  overflow port, opening a live port if none is bound. Returns the background receipt, or null when the launch stays local (no free host · remote budget
  *  or live cap spent). The registered task is completed exactly once (a terminal task is never re-completed), so the parent
  *  receives one <task-notification> per child whichever body ran it; an offline host re-dispatches; with no host left the
  *  launch falls back to an awaited local run (it waits for a local slot like any queued launch). */
@@ -310,13 +312,29 @@ async function overflowSubagentLaunch(input: {
   completionDelivery: 'follow-up' | 'supplement';
   budgetMinutes?: number;
 }): Promise<AgentToolResult | null> {
-  const port = activeSubagentOverflow();
-  if (!port) return null;
   const policy = loadSubagentScaleOutPolicy();
+  const port = activeSubagentOverflow() ?? (input.opts.overflowLiveOptions
+    ? createLiveSubagentOverflow(input.opts.overflowLiveOptions)
+    : (defaultLiveOverflow ??= createLiveSubagentOverflow({ timeoutMs: policy.overflow.remoteTimeoutMin * 60_000 })));
   const ledger = sessionRemoteLedger(input.session);
+  // Discovery can involve network probes. Do not hold the queue receipt behind
+  // them: a late discovery is observation only and must never launch a child.
+  let timer: ReturnType<typeof setTimeout> | undefined;
   let hosts;
-  try { hosts = await port.hosts(); } catch (error) {
+  try {
+    hosts = await Promise.race([
+      port.hosts(),
+      // Bound host discovery so a stalled probe cannot delay the local queue receipt; source: #63652.
+      new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 50); }),
+    ]);
+  } catch (error) {
     debug.log('agent.spawn', 'overflow-hosts-unreadable', { cid: input.cid, error: error instanceof Error ? error.message : String(error) }, { level: 'warn' });
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  if (hosts === null) {
+    debug.log('agent.spawn', 'overflow-hosts-timeout', { cid: input.cid }, { level: 'warn' });
     return null;
   }
   const envelope: SubagentEnvelope = {
@@ -461,6 +479,8 @@ export interface AgentToolArgs {
 }
 
 export interface AgentToolResult {
+  /** Providers actually observed answering the child, not the requested route. */
+  answeredBy?: import('../../agent/types.js').AnsweredBrain[];
   /** Final assistant text — what the parent sees as the tool_result.
    *  For background spawns this is a stub message; the real output
    *  arrives via task-notification (P2). */
@@ -531,7 +551,7 @@ export function buildAgentTool(): LLMToolSpec {
         },
         max_turns: {
           type: 'number',
-          description: `Optional tool-loop budget for the sub-agent. Default ${agentToolDefaultMaxTurns()}; capped at ${agentToolMaxTurnsCeiling()}. Omit it for implementation work — the default runs to completion; lower only for quick lookups.`,
+          description: 'Optional tool-loop budget for the sub-agent. Omit it: there is no limit and the sub-agent runs to completion. Set it only for a quick lookup.',
         },
         run_in_background: {
           type: 'boolean',
@@ -611,11 +631,19 @@ export function buildAgentTool(): LLMToolSpec {
 }
 
 export interface DispatchAgentOpts {
+  /** Internal admission observations; never model-controlled. */
+  onAdmissionWait?: () => void;
+  onAdmissionStart?: () => void;
+  onVisibleText?: (text: string) => void;
+  /** Trusted host's external-device overrides for an unbound live overflow port. */
+  overflowLiveOptions?: LiveOverflowOptions;
+  /** Internal collaboration selection and outside-world seam. */
+  brainWorld?: import('../../agent/brain.js').SubagentBrainWorld;
   /** Observed child output/tool progress (trusted host only). */
   onChildProgress?: () => void;
   /** Internal in-process callers only (never model-reachable, not a tool arg):
    *  run the child as an awaited foreground task and return its real result.
-   *  Bypasses the #38772 background default, the 10 s capsule sync-cap detach
+   *  Bypasses explicit background mode, the 10 s capsule sync-cap detach
    *  and the queue-ticket detach. The caller bounds the wait with `signal`. */
   awaitResult?: boolean;
   /** Owning conversation session, copied to background completion receipts. */
@@ -645,8 +673,11 @@ export interface DispatchAgentOpts {
   /** Provider override (test stubs). When omitted, runner picks via
    *  agent definition's `model` field or parent default. */
   provider?: LLMProvider;
+  previousMakers?: readonly import('../../kit/union-spec/another-maker.js').Maker[];
   /** Abort signal — sub-agent cancels when the parent skill aborts. */
   signal?: AbortSignal;
+  /** Admission and actual spawn notifications for a bounded caller. */
+  lifecycle?: { waiting(): void; started(taskId?: string): void };
   /** Resolver for agent definitions. Defaults to the global cache via
    *  resolveAgent(). Tests inject a stub. */
   resolveAgentDef?: (name: string) => AgentDefinition | undefined;
@@ -673,6 +704,8 @@ export interface DispatchAgentOpts {
     args: Record<string, unknown>;
     callIdx: number;
   }) => void;
+  /** Text deltas from a foreground child; observer failures do not affect it. */
+  onChildText?: (delta: string) => void;
   /** Fires once when the sub-agent finishes — used by the Phase F1c
    *  Done-line renderer to emit `  ⎿ Done (N tool uses · X tokens · Ys)`.
    *  The summary fields are strictly observable from inside dispatchAgent
@@ -700,6 +733,12 @@ export function dispatchAgent(
   args: Record<string, unknown>,
   opts: DispatchAgentOpts = {},
 ): Promise<AgentToolResult> {
+  // A registry reset drops its notification subscriber. Restore it before
+  // accepting addressed work, so its terminal receipt reaches the parent.
+  if (notificationWireNeedsReset && opts.parentSessionId) {
+    rewireGlobalTaskNotifications();
+    notificationWireNeedsReset = false;
+  }
   return new Promise((resolve, reject) => {
     let queuedId: string | undefined;
     void dispatchAgentCore(args, opts, (taskId, receipt) => {
@@ -730,6 +769,7 @@ async function dispatchAgentCore(
   onQueued: (taskId: string, receipt: AgentToolResult) => void,
 ): Promise<AgentToolResult> {
   const dispatchStartedAt = Date.now();
+  opts.lifecycle?.waiting();
   const description = typeof args.description === 'string' ? args.description.trim() : '';
   const prompt      = typeof args.prompt === 'string' ? args.prompt : '';
   const requestedType = typeof args.subagent_type === 'string' && args.subagent_type.trim()
@@ -741,7 +781,7 @@ async function dispatchAgentCore(
   const heavyTests = args.test_files === undefined ? undefined : heavyTestFiles({ testFiles: args.test_files as string[] });
 
   // PFC-S1 P1: new optional fields.
-  let runInBackground = args.run_in_background !== false && opts.awaitResult !== true;
+  let runInBackground = args.run_in_background === true && opts.awaitResult !== true;
   const completionDelivery = args.completion_delivery === 'supplement' ? 'supplement' : 'follow-up';
   const requestedBudgetMinutes = typeof args.budget_minutes === 'number' && Number.isFinite(args.budget_minutes)
     ? Math.max(1, Math.min(atLeast(loadWorkerCapabilityPolicy().subagent.budgetMinutesCeiling, 'body_wall_min'), Math.floor(args.budget_minutes)))
@@ -889,6 +929,9 @@ async function dispatchAgentCore(
       && countSessionBackgroundFanout(fanoutSession) < AGENT_TOOL_BACKGROUND_FANOUT_CEILING
       && isHeavyLaunch({ taskId: '', description, prompt, subagentType: requestedType, depth: 0,
         ...(requestedBudgetMinutes !== undefined ? { budgetMinutes: requestedBudgetMinutes } : {}) }, loadSubagentScaleOutPolicy())) {
+      if (!opts.workerBridge && !getActiveAgentWorkerBridge() && opts.allowDefaultBridge !== false) {
+        ensureDefaultAgentWorkerBridge();
+      }
       const overflowed = await overflowSubagentLaunch({
         session: fanoutSession, args, opts, description, prompt, requestedType, cid: debugCorrelationId,
         maxTurns: requestedMaxTurns, completionDelivery, ...(requestedBudgetMinutes !== undefined ? { budgetMinutes: requestedBudgetMinutes } : {}),
@@ -926,8 +969,11 @@ async function dispatchAgentCore(
 
       // SUBAGENT-SCALE-OUT — overflow before waiting: with an overflow port bound (TUI boot), a launch past the local ceiling
       // runs with the same envelope as a child harness on a worker host. One registry task, one task-notification, addressed
-      // by its task id. No port / no free host / budget spent → the shared queue below, as before.
+      // by its task id. An unbound port opens a live adapter; no free host / budget spent → the shared queue below.
       if (args.test_files === undefined && waitsForSlot && opts.awaitResult !== true && !opts.parentTaskId) {
+        if (!opts.workerBridge && !getActiveAgentWorkerBridge() && opts.allowDefaultBridge !== false) {
+          ensureDefaultAgentWorkerBridge();
+        }
         const overflowed = await overflowSubagentLaunch({
           session: fanoutSession, args, opts, description, prompt, requestedType, cid: debugCorrelationId,
           maxTurns: requestedMaxTurns, completionDelivery, ...(requestedBudgetMinutes !== undefined ? { budgetMinutes: requestedBudgetMinutes } : {}),
@@ -980,6 +1026,7 @@ async function dispatchAgentCore(
       if (opts.awaitResult === true) { /* awaited callers wait for the slot without detaching */ }
       else if (args.wait_for_slot === undefined) publishTicket();
       else queueTimer = setTimeout(publishTicket, Math.max(0, CAPSULE_SYNC_CAP_MS - (Date.now() - dispatchStartedAt)));
+      try { opts.onAdmissionWait?.(); } catch { /* observer isolation */ }
       const admitted = await waitForBackgroundFanoutSlot(fanoutSession, admissionPriority, queueController.signal);
       if (queueTimer) clearTimeout(queueTimer);
       opts.signal?.removeEventListener('abort', forwardAbort);
@@ -1015,6 +1062,7 @@ async function dispatchAgentCore(
     // below, including failures from definition resolution and lazy imports.
     reserveBackgroundFanoutSlot(fanoutSession);
   }
+  try { opts.onAdmissionStart?.(); } catch { /* observer isolation */ }
   const releaseReservedFanoutSlot = (): void => {
     if (fanoutSession === undefined) return;
     releaseBackgroundFanoutSlot(fanoutSession);
@@ -1022,6 +1070,12 @@ async function dispatchAgentCore(
   };
 
   try {
+  // Resolve the default registry before recording or spawning any child. A broken
+  // registry root must not leave an untracked agent running.
+  let workerBridge: AgentWorkerBridge | null = opts.workerBridge ?? getActiveAgentWorkerBridge();
+  if (!workerBridge && opts.allowDefaultBridge !== false) {
+    workerBridge = ensureDefaultAgentWorkerBridge();
+  }
   if (sessionCache && cacheKey) {
     sessionCache.noteSeen(cacheKey, `Agent[${requestedType}] ${description.slice(0, 60)}`);
   }
@@ -1287,6 +1341,7 @@ async function dispatchAgentCore(
 
   const startedAt = Date.now();
   let spawnedTaskId: string | undefined;
+  const progress = new NoProgressGuard(debugCorrelationId);
   const dispatchChildTool = async (name: string, args: Record<string, unknown>): Promise<unknown> => {
     opts.signal?.throwIfAborted();
     if (name === 'Agent' && !opts.exactToolCatalog) {
@@ -1311,8 +1366,11 @@ async function dispatchAgentCore(
     if (!childDispatchTool) throw new Error(`No dispatcher for ${name}`);
     // 넓은 검색 계수기는 캡슐마다 따로(부모와 공유하지 않는다).
     const dispatchInChild = childDispatchTool;
-    return runInSearchLoopScope(`capsule:${spawnedTaskId ?? debugCorrelationId}`, () => dispatchInChild(name, args));
+    return progress.run(name, args, () => runInSearchLoopScope(`capsule:${spawnedTaskId ?? debugCorrelationId}`, () => dispatchInChild(name, args)),
+      () => { if (spawnedTaskId) globalAgentRegistry.abort(spawnedTaskId); });
   };
+  // A timed-out admission must not start work after its owner has moved on.
+  opts.signal?.throwIfAborted();
   const handle = globalAgentRegistry.spawn({
     definition: ['easy', 'medium', 'heavy'].includes(String(args.difficulty))
       ? { ...spawnDefinition, effort: args.difficulty === 'easy' ? 'low' : args.difficulty === 'medium' ? 'medium' : 'high' }
@@ -1329,7 +1387,10 @@ async function dispatchAgentCore(
     dispatchTool: dispatchChildTool,
     exactToolCatalog: opts.exactToolCatalog,
     onActivity: opts.onChildProgress,
+    onVisibleText: opts.onVisibleText,
     provider: opts.provider,
+    ...(opts.previousMakers ? { previousMakers: opts.previousMakers } : {}),
+    brainWorld: opts.brainWorld,
     maxTurns: requestedMaxTurns,
     // P5.1: stamp the correlation ID on the registry task so the
     // display surface + debug pane can link back to debug.log
@@ -1347,21 +1408,11 @@ async function dispatchAgentCore(
     ...(runInBackground ? { completionDelivery } : {}),
   });
   spawnedTaskId = handle.task.id;
+  opts.lifecycle?.started(handle.task.id);
 
   // AGENT-AS-WORKER (WORKER-UNIFY §6-5): register every Agent spawn as 1 worker row
   // (inline-agent foreground / pane-agent background with els child tab) and mirror
   // tool/output/completion lifecycle into canonical contract events.
-  // A registry failure must never prevent the agent spawn itself.
-  let workerBridge: AgentWorkerBridge | null = opts.workerBridge ?? getActiveAgentWorkerBridge();
-  if (!workerBridge && opts.allowDefaultBridge !== false) {
-    try {
-      workerBridge = ensureDefaultAgentWorkerBridge();
-    } catch (error) {
-      debug.log('agent.worker', 'default-bridge-unavailable', {
-        error: error instanceof Error ? error.message : String(error),
-      }, { level: 'warn' });
-    }
-  }
   if (workerBridge) {
     const workerParent = opts.parentTurnId ?? opts.parentTaskId ?? opts.parentCorrelationId ?? debugCorrelationId;
     const workerGroup = opts.parentSessionId ?? debugCorrelationId;
@@ -1527,6 +1578,7 @@ async function dispatchAgentCore(
     for await (const ev of handle.events) {
       if (ev.type === 'text') {
         output += ev.delta;
+        try { opts.onChildText?.(ev.delta); } catch { /* observation must not alter the child */ }
       } else if (ev.type === 'tool_call') {
         toolCalls++;
         debug.log('agent.tool', 'call', {
@@ -1672,6 +1724,7 @@ async function dispatchAgentCore(
     durationMs,
     maxTurns: requestedMaxTurns,
     taskId: handle.task.id,
+    ...(handle.task.answeredBy?.length ? { answeredBy: handle.task.answeredBy } : {}),
     ...(childCwd ? { cwd: childCwd } : {}),
     ...(appliedIsolation ? { isolation: appliedIsolation } : {}),
   };
@@ -1757,7 +1810,7 @@ export function applySpawnToolFilter<T extends { name: string }>(
     else if (allowKnown.length === 0) allowIgnored = 'no-known-names';
     else allow = new Set(allowKnown);
   }
-  const deny = new Set((denyRaw ?? []).filter((n) => known.has(n)));
+  const deny = new Set(denyBothShells(denyRaw ?? []).filter((n) => known.has(n)));
   const kept = tools.filter((t) => !deny.has(t.name) && (!allow || allow.has(t.name)));
   return {
     tools: kept, available, availableNames, applied: true,

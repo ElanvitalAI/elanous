@@ -50,7 +50,7 @@ test('handoff leaves mixed intake intact and concurrent picks share the unknown 
   const second = pickTrain(deps, policy, new Set(), new Set());
   await new Promise<void>(resolve => setImmediate(resolve));
   expect(calls.filter(prs => prs.includes(101))).toEqual([[101]]);
-  expect(calls.filter(prs => prs.includes(102))).toEqual([[102], [102]]);
+  expect(calls.filter(prs => prs.includes(102))).toEqual([[102]]);
   wake();
   expect(await first).toEqual([]);
   expect(await second).toEqual([]);
@@ -89,6 +89,7 @@ test('snapshot keeps a pending hold aside while an expired unreadable hold retur
     stop: () => events.some(e => e.event === 'train.unpark' && e.pr === 102) || time > 2_000_000,
   }, policy);
   expect(events.some(e => e.event === 'train.unpark' && e.pr === 102 && e.why === 'expired; read unknown')).toBe(true);
-  expect(reads.filter(prs => prs.includes(101))).toEqual([[101, 102]]);
+  expect(reads.filter(prs => prs.includes(101))).toEqual([[101]]);
+  expect(reads.filter(prs => prs.includes(102)).every(prs => prs.length === 1)).toBe(true);
   expect(reads.some(prs => prs.length === 1 && prs[0] === 102)).toBe(true);
 });

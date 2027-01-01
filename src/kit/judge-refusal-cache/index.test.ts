@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { settlementGaps, type GoalContract } from '../goal-contract/index.js';
 import {
-  appendRefusalCache, changedParts, foldRefusalCache, readRefusalCache, REFUSAL_CACHE_FILE, refusalCarryLine, refusalDecision, refusalKey, refusalRank, scenesByPr,
+  appendRefusalCache, changedParts, emptyRefusalCacheStats, foldRefusalCache, greenCame, readRefusalCache, REFUSAL_CACHE_FILE, refusalCarryLine, refusalDecision, refusalKey, refusalRank, refusalUnsure, scenesByPr,
   type RefusalKeyInput,
 } from './index.js';
 
@@ -67,6 +67,32 @@ describe('the ledger and the decision', () => {
     expect(refusalDecision(row, 'K', at + hour, 0)).toBe('fresh');
     expect([refusalRank('fresh'), refusalRank('changed'), refusalRank('aged'), refusalRank('carry')]).toEqual([0, 0, 1, 2]);
   });
+  test('how a green came: first · moved with its input class · unread · aged · kept', () => {
+    const k = refusalKey(base); const at = Date.parse('2026-12-30T00:00:00.000Z'); const min = 60_000;
+    const row = { cell: 'C-1', key: k.key, parts: k.parts, why: 'w', at: new Date(at).toISOString() };
+    const moved = refusalKey({ ...base, scenes: () => ['100-aaaaaaaaaaaa-s1-X'] });
+    expect(greenCame('fresh', undefined, k, at)).toEqual({ how: 'first' });
+    expect(greenCame('changed', row, moved, at + 30 * min)).toEqual({ how: 'moved', parts: ['scene'], refusedMin: 30 });
+    expect(greenCame('changed', row, k, at + 30 * min)).toEqual({ how: 'unread', refusedMin: 30 });
+    expect(greenCame('aged', { ...row, wait: 'review' }, k, at + 200 * min)).toEqual({ how: 'aged', refusedMin: 200, wait: 'review' });
+    expect(greenCame('carry', { ...row, unsure: true }, k, at + min)).toEqual({ how: 'kept', refusedMin: 1, unsure: true });
+    expect(emptyRefusalCacheStats(180).greens).toEqual({ first: 0, moved: 0, unread: 0, aged: 0, kept: 0 });
+  });
+  test('«could not find out» is its own field: written only when true, read back, old rows have none', () => {
+    const notSeen = 'the reader does not see it measured';
+    expect(refusalUnsure({ wait: 'live-unknown', notSeen })).toBe(true);
+    expect(refusalUnsure({ answers: ['by reader', notSeen], notSeen })).toBe(true);
+    expect(refusalUnsure({ wait: 'review', answers: ['by reader', 'no quoted check line (3/3)'], notSeen })).toBe(false);
+    expect(refusalUnsure({ wait: 'live-proof', notSeen })).toBe(false);
+    const home = mkdtempSync(join(tmpdir(), 'refusal-unsure-')); dirs.push(home);
+    const k = refusalKey(base);
+    expect(appendRefusalCache(home, { cell: 'C-1', key: k.key, parts: k.parts, why: 'w', unsure: true, at: '2026-12-30T00:00:00.000Z' })).toBe(true);
+    expect(appendRefusalCache(home, { cell: 'C-2', key: k.key, parts: k.parts, why: 'w', at: '2026-12-30T00:00:00.000Z' })).toBe(true);
+    const rows = readRefusalCache(home);
+    expect(rows.get('C-1')?.unsure).toBe(true);
+    expect('unsure' in rows.get('C-2')!).toBe(false);
+    expect(foldRefusalCache([{ cell: 'C-3', key: 'k', parts: k.parts, why: 'w', unsure: 'yes', at: '2026-12-30T00:00:00.000Z' }]).get('C-3')?.unsure).toBeUndefined();
+  });
   test('the KPI line suffix', () => {
     expect(refusalCarryLine({ carried: 200, oldestCarriedMin: 35 })).toBe(' · refusals carried 200 (oldest 35 min)');
     expect(refusalCarryLine({ carried: 0, oldestCarriedMin: null })).toBe(' · refusals carried 0');
@@ -84,7 +110,8 @@ describe('C3 — settlementGaps names the items behind a slot', () => {
   };
   const none = { passedProofs: new Set<string>() };
   test('core · sim · edges · universe · review_core · security', () => {
-    expect(settlementGaps(contract, { passedProofs: new Set(['sim:supervisors/A']) }, 'core')).toEqual(['C2 test src/b.test.ts']);
+    expect(settlementGaps(contract, { passedProofs: new Set(['sim:supervisors/A']), passedSceneRows: new Set(['C1']) }, 'core')).toEqual(['C2 test src/b.test.ts']);
+    expect(settlementGaps(contract, { passedProofs: new Set(['sim:supervisors/A']) }, 'core')).toEqual(['C1 sim supervisors/A', 'C2 test src/b.test.ts']);
     expect(settlementGaps(contract, none, 'sim')).toEqual(['C1 sim supervisors/A scene receipt', 'E1 sim supervisors/E scene receipt']);
     expect(settlementGaps(contract, none, 'edges')).toEqual(['E1 sim supervisors/E']);
     expect(settlementGaps(contract, none, 'universe')).toEqual(['U1 synthetic bun test src/u.test.ts test receipt']);

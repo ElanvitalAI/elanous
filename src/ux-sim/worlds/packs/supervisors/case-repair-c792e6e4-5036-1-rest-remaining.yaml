@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CASE-REPAIR-C792E6E4-5036-1-REST-REMAINING
+    module: src/ux-sim/sim-world/supervisors/case-repair-c792e6e4-5036-1-rest-remaining.ts

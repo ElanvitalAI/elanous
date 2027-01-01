@@ -57,6 +57,7 @@ export async function realPrlBasePrepared(root: string) {
       default: throw Error('Unexpected mutation: ' + args[0]);
     }
   };
+  // ps1-encoding: not-ps1 fixture bundle.zip
   const bundle = join(root, 'bundle.zip'); writeFileSync(bundle, 'synthetic app folder');
   const input = { host: 'mshq', bundle, by: 'sim-guardian', hosts, run,
     sh: (cmd: string) => ({ status: 0, stdout: cmd.includes('&& pwd') ? '/sim/share' : 'got' }),
@@ -96,9 +97,9 @@ export async function realPrlBasePrepared(root: string) {
   const probe = fakePrl();
   const named: PrlRun = (a, ms) => a[0] === 'snapshot-list' ? { status: 0, stdout: JSON.stringify({ [vmId]: { name: prepared1 } }) }
     : probe.run(a, ms);
-  const first = await vmProbe({ host: 'local', vm: 'win11-arm-hq', snapshot: prepared1 }, root, named);
+  const first = await vmProbe({ host: 'local', vm: 'win11-arm-hq', snapshot: prepared1 }, root, named, undefined, { carrier: cmd => cmd.startsWith('# ELANOUS_ADAPTIVE_ACQUIRE') ? { status: 0, stdout: 'acquired' } : cmd.startsWith('# ELANOUS_ADAPTIVE_RELEASE') ? { status: 0, stdout: 'released' } : cmd.startsWith('# ELANOUS_ADAPTIVE_WATCH_START') ? { status: 0, stdout: 'ready' } : cmd.startsWith('# ELANOUS_ADAPTIVE_WATCH_') ? { status: 0, stdout: 'ok' } : { status: 0, stdout: 'System-wide memory free percentage: 85%' } });
   assert.equal(first.result, 'pass');
-  const reboot = await vmProbe({ host: 'local', vm: 'win11-arm-hq', snapshot: prepared1 }, root, named);
+  const reboot = await vmProbe({ host: 'local', vm: 'win11-arm-hq', snapshot: prepared1 }, root, named, undefined, { carrier: cmd => cmd.startsWith('# ELANOUS_ADAPTIVE_ACQUIRE') ? { status: 0, stdout: 'acquired' } : cmd.startsWith('# ELANOUS_ADAPTIVE_RELEASE') ? { status: 0, stdout: 'released' } : cmd.startsWith('# ELANOUS_ADAPTIVE_WATCH_START') ? { status: 0, stdout: 'ready' } : cmd.startsWith('# ELANOUS_ADAPTIVE_WATCH_') ? { status: 0, stdout: 'ok' } : { status: 0, stdout: 'System-wide memory free percentage: 85%' } });
   assert.equal(reboot.result, 'pass');
   assert(prepared, 'after the re-boot the prepared components are re-checked on the same base');
 

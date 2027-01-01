@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62142-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-22 LAND-REPAIR-62142",
+      "reason": "A carried claim with a current core label stays delegated when the saved r1 decision is a non-blocking edge; a blocking r1 class remains repair."
+    }
+  }
+}

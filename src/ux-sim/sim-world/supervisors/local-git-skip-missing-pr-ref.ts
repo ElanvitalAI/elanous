@@ -78,7 +78,7 @@ export async function runMissingPrRef(root: string, opts: { missing?: readonly n
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'LOCAL-GIT-SKIP-MISSING-PR-REF',
+  id: 'LOCAL-GIT-SKIP-MISSING-PR-REF-SUPERVISORS',
   title: 'One missing PR ref no longer freezes every PR head: the batch drops it and refreshes the rest',
   async run(ctx) {
     const r = await runMissingPrRef(ctx.universeRoot);

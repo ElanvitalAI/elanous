@@ -58,7 +58,7 @@ export function conductPipeline(root: string, file: string, now: Date, halt: boo
     const fresh = table?.schema === 'stage-capacity-desired@1' && Array.isArray(table.stages)
       && Date.parse(table.at) <= ms && (!prev?.sample || Date.parse(table.at) >= Date.parse(prev.sample)) ? table : null;
     // The shared table can be held for other readers. TC still takes the first measured red.
-    const measured = fresh?.stages.filter(s => (!!s.overload || Number.isFinite(s.value)) && Number.isFinite(s.target)) ?? [];
+    const measured = fresh?.stages.filter(s => !!s.overload || (Number.isFinite(s.value) && Number.isFinite(s.target))) ?? [];
     const front = fresh?.verdict?.state === 'front' ? measured.find(s => s.id === fresh.verdict.front)
       : fresh?.verdict?.state === 'held' ? measured.find(s => s.red) ?? measured.find(s => s.below) : null;
     const gaps = fresh?.stages.filter(s => (s.id === 'supply' || s.id === 'hands') && s.value === null) ?? [];

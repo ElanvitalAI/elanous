@@ -16,7 +16,7 @@ export interface CopilotRunRow {
   readonly run: string; readonly goal: string | null; readonly workdir: string | null; readonly project?: string | null; readonly startedAt: string | null;
   readonly verdict: 'done' | 'needs-you' | 'failed' | null; readonly active: boolean; readonly error: string | null;
 }
-/** One Practice track (graphs/policies/copilot-practice.yaml · KD-PRACTICE-SIMPLE-TRACKS). */
+/** One Practice track (graphs/policies/copilot-practice.yaml · demo-PRACTICE-SIMPLE-TRACKS). */
 export interface CopilotPracticeRow {
   readonly id: string; readonly track: string; readonly label: string; readonly minutes: number; readonly goal: string;
   readonly deliverable: string; readonly seed: readonly string[]; readonly checks: number;

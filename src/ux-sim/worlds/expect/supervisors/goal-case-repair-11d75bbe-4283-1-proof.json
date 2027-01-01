@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-11D75BBE-4283-1-PROOF": {
+      "expect": "green",
+      "reason": "repair-base-moved matches only the pinned base that is no ancestor and the failed ancestry command of older bodies; other repair refusals keep their own name or none.",
+      "greenSince": "CASE-REPAIR-11D75BBE-4283-1"
+    }
+  }
+}

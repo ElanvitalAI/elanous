@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-D4AA7945-24761-1-PROOF": {
+      "expect": "green",
+      "reason": "Verified gateway and capsule receipt pins are accepted while missing or mismatched pins and metadata are refused.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: ELAN-ROOM-HANGS-THE-NEWEST-DRAWING-REST-C2
+    module: src/ux-sim/sim-world/supervisors/elan-room-hangs-the-newest-drawing-rest-c2.ts

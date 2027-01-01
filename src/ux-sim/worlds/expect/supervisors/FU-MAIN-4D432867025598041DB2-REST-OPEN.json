@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-4D432867025598041DB2-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-4D432867025598041DB2-REST-OPEN",
+      "reason": "The resident dispatcher and existing desktop scenes leave an absent or pre-existing operating ledger untouched in an isolated HOME."
+    }
+  }
+}

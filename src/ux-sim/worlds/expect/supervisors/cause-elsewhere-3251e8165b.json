@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-3251E8165B": {
+      "expect": "green",
+      "greenSince": "2027-01-01 CAUSE-ELSEWHERE-3251E8165B",
+      "reason": "A release board opens as the drawing: no second bar of tools above it, also on a look-only link."
+    }
+  }
+}

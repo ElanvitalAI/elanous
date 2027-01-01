@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61217-PROOF": {
+      "expect": "green",
+      "reason": "OP readback routing and ownerless handling coexist with the newer supervisor.",
+      "greenSince": "2026-12-28",
+      "productFiles": [
+        "src/kit/cos-capacity/index.ts",
+        "src/kit/incident/live.ts"
+      ]
+    }
+  }
+}

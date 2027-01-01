@@ -1,0 +1,6 @@
+schema: 1
+world: gate
+scenarios:
+  - id: NO-ROOM-IS-MEASURED-ELSEWHERE
+    module: src/ux-sim/sim-world/gate/NO-ROOM-IS-MEASURED-ELSEWHERE.ts
+    tools: [git]

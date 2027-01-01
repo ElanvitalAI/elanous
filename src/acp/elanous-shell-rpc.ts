@@ -19,6 +19,7 @@
 // Pure router — 실제 ACP server 등록은 dashboard wiring (Bundle 4 가
 // 필요 시 호출). 이 PR 는 handler logic + 정책 gate seam 까지만 land.
 
+import { typedLineAllowed } from '../pty-shell/typed-log.js';
 import type {
   ShellHandle,
   ShellMode,
@@ -225,7 +226,7 @@ export function createElanousShellRpcHandlers(deps: ElanousShellRpcDeps): Elanou
         log('acp.shell-rpc.write.throw', req.shellId, { error: String(err) });
         throw err;
       }
-      log('acp.shell-rpc.write.ok', req.shellId, { bytes: req.bytes.length });
+      if (typedLineAllowed('shell-rpc', req.shellId)) log('acp.shell-rpc.write.ok', req.shellId);
       return { written: req.bytes.length };
     },
 

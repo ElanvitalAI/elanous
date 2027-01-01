@@ -4,6 +4,8 @@ import { useRef, useState, type FormEvent } from 'react';
 import type { DaemonClient } from '../../lib/daemon-client';
 import type { SpaceEntry } from '../../lib/space-home';
 import { confirmCompanyJoin, writeCompanyJoin, type CompanyJoinReceipt } from '../../lib/company-space-join';
+import { Button } from '@/components/ui/button';
+import { useWords } from '@/lib/screen-words';
 
 const messages = {
   empty: 'Enter your company code.',
@@ -17,6 +19,7 @@ export function CompanySpaceJoinForm({ client, onConfirmed }: {
   client: Pick<DaemonClient, 'fetchResponse'>;
   onConfirmed: (space: SpaceEntry) => void;
 }) {
+  const t = useWords();
   const code = useRef<HTMLInputElement>(null);
   const consent = useRef<HTMLInputElement>(null);
   const busy = useRef(false);
@@ -57,26 +60,26 @@ export function CompanySpaceJoinForm({ client, onConfirmed }: {
   }
 
   return (
-    <form aria-label="Join a company space" onSubmit={submit} className="space-y-3 rounded-xl border border-border bg-card p-5">
+    <form aria-label={t('Join a company space')} onSubmit={submit} className="space-y-3 rounded-lg border border-border bg-card p-4 text-sm">
+      <h2 className="font-semibold">{t('Join a company space')}</h2>
       {receipt ? null : (
         <fieldset disabled={pending} className="space-y-3">
-          <label className="block text-sm font-medium">
-            Company code
+          <label className="block space-y-1 text-xs">
+            <span className="font-medium">{t('Company code')}</span>
             <input ref={code} name="company-code" autoComplete="off" spellCheck={false}
-              className="mt-1 block w-full max-w-sm rounded-md border border-border bg-background px-3 py-2" />
+              className="block h-8 w-full max-w-sm rounded-lg border border-input bg-transparent px-2.5 text-sm" />
           </label>
-          <label className="flex items-start gap-2 text-sm">
+          <label className="flex items-start gap-2">
             <input ref={consent} name="company-consent" type="checkbox" required className="mt-1" />
-            Company admins can see my name and email.
+            {t('Company admins can see my name and email.')}
           </label>
         </fieldset>
       )}
-      <button type="submit" disabled={pending}
-        className="rounded-md bg-primary px-3 py-2 text-sm font-medium text-primary-foreground disabled:opacity-50">
-        {receipt ? 'Check membership' : 'Join company space'}
-      </button>
-      {pending && <p role="status" className="text-sm">Checking company membership…</p>}
-      {message && <p role="status" className="text-sm">{messages[message]}</p>}
+      <Button type="submit" variant="outline" disabled={pending}>
+        {receipt ? t('Check membership') : t('Join company space')}
+      </Button>
+      {pending && <p role="status">{t('Checking company membership…')}</p>}
+      {message && <p role="status">{t(messages[message])}</p>}
     </form>
   );
 }

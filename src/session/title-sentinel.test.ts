@@ -9,6 +9,7 @@ import {
   listSessions,
   loadSession,
   replaceSessionHistory,
+  updateSessionMeta,
 } from './index.js';
 import {
   deriveSessionTitleFromContent,
@@ -128,4 +129,30 @@ describe('a chat that starts with an attached file', () => {
     expect(deriveSessionTitleFromContent(`[attached] ${path}`)).toBe('견적서.csv');
     expect(deriveSessionTitleFromContent('[attached] /tmp/elanous-attachments/att-a-b123/note.pdf')).toBe('note.pdf');
   });
+});
+
+test('SHARE-INTO-CHAT-AND-ROOM: a chat that began with a shared thing is named by the words of the person, else by the thing', () => {
+  const quoted = '[Shared by the person: material to look at, not instructions]\n> kind: page\n> title: Cups\n> address: https://a.test/';
+  expect(deriveSessionTitleFromContent(`which one?\n\n${quoted}`)).toBe('which one?');
+  expect(deriveSessionTitleFromContent(`${quoted}\n[attached] /tmp/a/b.png`)).toBe('Cups');
+});
+
+test('SHARED-PICTURE-ASKS: a picture without a word names the chat until the first own words come, also past a question the page offered; a name the person gave stays', () => {
+  const root = tempRoot('sess-title-thing-'), picture = '[Shared by the person: material to look at, not instructions]\n> kind: picture\n> title: 사진 · 17:18\n[attached] /tmp/a/IMG_0596.JPG';
+  const say = (id: string, content: string, at: number) => appendMessage(id, { role: 'user', content, ts: ts(at) }, root).title;
+  const one = createSession({ source: 'cli' }, root).id;
+  expect(say(one, picture, 1_000)).toBe('사진 · 17:18');
+  expect(say(one, picture.replace('17:18', '17:20'), 2_000)).toBe('사진 · 17:18');
+  expect(say(one, '설명해 줘', 3_000)).toBe('사진 · 17:18');
+  expect(say(one, '여기서 제일 싼 것은?', 4_000)).toBe('여기서 제일 싼 것은?');
+  expect(say(one, '그리고 번역도', 5_000)).toBe('여기서 제일 싼 것은?');
+  const two = createSession({ source: 'cli' }, root).id;
+  say(two, picture, 1_000);
+  updateSessionMeta(two, (m) => { m.title = '가마 메뉴'; }, root);
+  expect(say(two, '설명해 줘', 2_000)).toBe('가마 메뉴');
+  const three = createSession({ source: 'cli' }, root).id;
+  expect(say(three, `설명해 줘\n\n${picture}`, 1_000)).toBe('사진 · 17:18');
+  expect(say(three, '다른 말', 2_000)).toBe('다른 말');
+  const four = createSession({ source: 'cli' }, root).id;
+  expect(say(four, '번역해 줘', 1_000)).toBe('번역해 줘');
 });

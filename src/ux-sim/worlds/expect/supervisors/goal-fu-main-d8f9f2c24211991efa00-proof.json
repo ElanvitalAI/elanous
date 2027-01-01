@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-D8F9F2C24211991EFA00-PROOF": {
+      "expect": "green",
+      "reason": "The recovery scenario runs the real sweep and verifies retirement against independent assertions.",
+      "greenSince": "2026-12-25 FU-MAIN-D8F9F2C24211991EFA00"
+    }
+  }
+}

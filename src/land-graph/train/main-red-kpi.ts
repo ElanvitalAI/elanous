@@ -1,7 +1,9 @@
 import { refreshMain } from './main-refresh.js';
 import { mainStatus, watchMainStatus } from './main-status.js';
 import type { mainVerifier } from './live.js';
+import { tellLostNames } from '../../kit/customer-name-guard/lost.js';
 import { knownTestTick } from './known-test-repair.js';
+import { secondServerTick } from './known-red-second.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
@@ -35,7 +37,7 @@ async function sweep(root: string, now: Date, helpers?: import('../../kit/failur
 
 // The manager wakes even without train failures. Only a measured result can refresh checkedAt.
 type Verifier = ReturnType<typeof mainVerifier>;
-export type MainVerifier = Omit<Verifier, 'fixed' | 'poll' | 'web' | 'desktop' | 'start' | 'types' | 'landed' | 'refusals'> & Partial<Pick<Verifier, 'fixed' | 'poll' | 'web' | 'desktop' | 'start' | 'types' | 'landed' | 'refusals'>>;
+export type MainVerifier = Omit<Verifier, 'fixed' | 'poll' | 'web' | 'desktop' | 'start' | 'types' | 'landed' | 'refusals' | 'onMainChecked'> & Partial<Pick<Verifier, 'fixed' | 'poll' | 'web' | 'desktop' | 'start' | 'types' | 'landed' | 'refusals' | 'onMainChecked'>>;
 export async function verifyMainTick(root: string, now: Date, verifier: MainVerifier, helpers?: import('../../kit/failure-inbox/index.js').Helpers | false, signal?: AbortSignal) {
   const { gate } = verifier;
   const current = () => verifier.ready() ? gate.tip() : '';
@@ -57,6 +59,10 @@ export async function verifyMainTick(root: string, now: Date, verifier: MainVeri
 async function knownTests(root: string, now: Date, fixed?: (key: string, pr: number) => void) {
   try { await knownTestTick(root, now, fixed); }
   catch (error) { console.error('LAND test repair will retry', error); }
+  try { secondServerTick(root, now); }
+  catch (error) { console.error('LAND second server will be asked again', error); }
+  try { tellLostNames(root, now); }
+  catch (error) { console.error('LAND the lost list of customer names was not told', error); }
 }
 
 type MainRedResult = {

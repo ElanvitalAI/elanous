@@ -35,7 +35,7 @@ const CONTRACT: GoalContract = {
 const goal = (id: string, status: GoalRow['status'], extra: Partial<GoalRow> = {}): GoalRow => ({
   id, version: '0.4.24', kind: 'implement', world: 'ops', priority: 'P0', title: id, done: 'd', route: 'goal', why: '',
   status, attempts: 0, at: new Date(T0).toISOString(), triedHosts: [],
-  goal: `${id} text\n\n${contractDocumentBlock(CONTRACT)}\n`, files: [`src/${id}.ts`], ...extra,
+  goal: `# ${id} — text\n\n${contractDocumentBlock(CONTRACT)}\n`, files: [`src/${id}.ts`], ...extra,
 });
 const batchRow = (id: string, goals: string[], host = 'h1'): BatchRow => ({
   id, host, goals, at: new Date(T0 - 600_000).toISOString(), state: 'placed', executionPath: 'capsule', account: null, ship: true,
@@ -103,6 +103,8 @@ const deferred = <T>() => {
   return { promise, resolve };
 };
 const tick = () => new Promise(r => setTimeout(r, 10));
+/** The round starts a shipment after its own reads: wait for that, at most five seconds, and not for a fixed ten milliseconds. */
+const until = async (ok: () => boolean) => { for (let i = 0; i < 500 && !ok(); i++) await tick(); }; // not-policy: the scene's own patience
 
 export const simWorldScenarios: SimWorldScenario[] = [{
   id: 'FLEET-SHIP-ON-ITS-OWN-ROUND',
@@ -121,7 +123,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
       ],
       batches: [batchRow('B1', ['G1'], 'h1')],
     });
-    c1.seen.batchOutput['B1'] = JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [{ id: 'G1', state: 'done', summary: 'CAPSULE_SHIP G1 branch=capsule/g1' }] });
+    c1.seen.batchOutput['B1'] = JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [{ id: 'G1', state: 'done', summary: 'CAPSULE_SHIP G1 branch=capsule/g1 head=cccccccccccccccccccccccccccccccccccccccc' }] });
     const harvestOut = nodeHarvest(c1.d('harvest'));
     if (c1.seen.shipCalls['G1']) return fail('harvest still shipped G1 directly (old shipPending line)', harvestOut);
     if (c1.ledger().goals['G1']?.status !== 'ship') return fail('harvest did not leave G1 in status ship', c1.ledger().goals['G1']);
@@ -129,8 +131,8 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     const ship1 = deferred<ShipToHqResult>();
     c1.seen.shipOverride = () => ship1.promise;
     const shipRoundPromise = nodeShipRound(c1.d('ship1'));
-    await tick();
-    if (!c1.seen.shipCalls['G1']) return fail('ship-round did not start shipping G1');
+    await until(() => !!c1.seen.shipCalls['G1']);
+    if (!c1.seen.shipCalls['G1']) return fail('ship-round did not start shipping G1', { ship: c1.ledger().goals['G1']?.ship ?? 'no branch', why: c1.ledger().goals['G1']?.why, last: c1.events().slice(-3).map(e => [e.kind, e.why]) });
     if (turnHolder({ dir: c1.dir })) return fail('ledger turn stayed held while shipToHq was in flight', turnHolder({ dir: c1.dir }));
 
     c1.advance(240_000);
@@ -179,7 +181,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
       ],
       batches: [batchRow('B1', ['G1'], 'h1')],
     });
-    e1.seen.batchOutput['B1'] = JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [{ id: 'G1', state: 'done', summary: 'CAPSULE_SHIP G1 branch=capsule/g1' }] });
+    e1.seen.batchOutput['B1'] = JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [{ id: 'G1', state: 'done', summary: 'CAPSULE_SHIP G1 branch=capsule/g1 head=cccccccccccccccccccccccccccccccccccccccc' }] });
     const e1d0 = deferred<ShipToHqResult>();
     e1.seen.shipOverride = input => input.goalId === 'G0' ? e1d0.promise : Promise.resolve({ ok: true, pr: 301, head: 'c'.repeat(40) });
     const rShip0 = nodeShipRound(e1.d('ship-a'));

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-D0C91743-19908-1-PROOF": {
+      "expect": "green",
+      "reason": "gate-environment-deficit classifies explicit gate environment-deficit outcomes after gate-only retries while leaving generic gate failures and bare timeouts unnamed.",
+      "greenSince": "CASE-REPAIR-D0C91743-19908-1"
+    }
+  }
+}

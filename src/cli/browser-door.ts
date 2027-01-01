@@ -396,6 +396,20 @@ export function registerDesktopVerbs(browser: Command, log: (s: string) => void,
         exit(1);
       }
     });
+  jobs.command('compare <results>')
+    .description('Show Elanous and Aside browser job results side by side')
+    .option('--json', 'Print the comparison table as JSON')
+    .action(async (file: string, options: { json?: boolean }) => {
+      try {
+        const { compareTenJobsBesideAside } = await import('../browser-world/ten-jobs-compare.js');
+        const report = compareTenJobsBesideAside(JSON.parse(readFileSync(file, 'utf8')));
+        log(options.json ? JSON.stringify(report) : report.table);
+      } catch (error) {
+        const output = error instanceof Error ? error.message : 'Could not build browser jobs comparison table.';
+        log(options.json ? JSON.stringify({ ok: false, code: 'invalid-compare-input', output }) : output);
+        exit(1);
+      }
+    });
   browser.command('recall <task>').description('Recall sites visited for a task on this device (literal task-name search)')
     .option('--json', 'Print matching visits as JSON')
     .action((task: string, options: { json?: boolean }) => {

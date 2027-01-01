@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-6B41CA09AC": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "CAUSE-ELSEWHERE-6B41CA09AC: oldest-car fairness preserves leverage score ordering after score sort."
+    },
+    "supervisors/GOAL-LAND-REPAIR-64680-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The real landing queue preserves leverage order and equal-score fairness."
+    }
+  }
+}

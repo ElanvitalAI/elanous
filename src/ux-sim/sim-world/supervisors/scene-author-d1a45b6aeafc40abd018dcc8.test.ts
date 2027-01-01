@@ -38,6 +38,6 @@ test('the disabling mutation (contract-scene-absent claim removed from the polic
     return { ...p, claims };
   };
   const proof = await contractSceneProof(tmp('contract-scene-mutation-'), mutated);
-  expect(proof.claims[48402]).toContain('merges origin/main');
+  expect(proof.claims[48402]).toBe("What #48402 changes works together with main's newer code, and #48402 is no longer refused for contract-scene-absent · proved by running the repaired behaviour, never by a commit or a merge of the branch");
   expect(provedContractScene(proof)).toBe(false);
 }, 60_000);

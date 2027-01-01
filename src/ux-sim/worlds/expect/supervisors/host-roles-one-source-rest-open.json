@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-ROLES-ONE-SOURCE-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Ledger tag roles win over policy, roleless registered hosts retain file roles, and disagreements warn once."
+    },
+    "supervisors/GOAL-LAND-REPAIR-63333-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Fresh reads preserve ledger tag authority, policy fallback, and a single disagreement warning."
+    }
+  }
+}

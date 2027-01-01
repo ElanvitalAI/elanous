@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-B017424B9C893769C855-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The existing registered desktop vault key scene runs through both simulator engines."
+    }
+  }
+}

@@ -35,9 +35,10 @@ export function repairCell(cause: string, owner: string, evidence: string, steps
   const done = `Replay «${cause}» from the evidence below and show that the rest of the line goes on and nobody has to free it.`;
   const proof = { kind: 'sim', ref: `supervisors/${id}`, status: 'new' } as const;
   return { id, title: `Stop «${cause}» from holding the line`, priority: urgent ? 'P0' : 'P1', doneCriterion: done,
+    ...(cause === 'auditor organ macrophage ineffective KPI' ? { disposition: 'block' as const } : {}),
     body: [`Owner ${owner} · due ${new Date(now + dueH * 3_600_000).toISOString()}`, `Seen: ${evidence}`.slice(0, 1500), ...steps.map(s => `WATCH did: ${s}`),
       'Hold back only the one pull request, host or job that fails; let it end by itself after a limit; keep the signal.'].join('\n'),
-    contract: { contract: 'goal-contract@1', sim: { device: 'supervisors', status: 'exists' }, core: [{ id: 'C1', claim: done, security4: 'none', proof }],
+    contract: { contract: 'goal-contract@1', repairs_red: `eln watch: ${cause}`, sim: { device: 'supervisors', status: 'exists' }, core: [{ id: 'C1', claim: done, security4: 'none', proof }],
       edges: [{ id: 'E1', case: 'Without the repair the line stops', expect: 'pinned', proof }], universe: [{ id: 'U1', universe: 'test', event: `The readings of «${cause}»`, proof }] },
     origin: { by: 'generator', generator: 'director-catch', purpose: 'work' } } as never;
 }

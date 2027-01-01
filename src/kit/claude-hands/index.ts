@@ -13,7 +13,7 @@
 //
 // 세 얼굴: 관측 = plan rows (account · live → target · reason · fuel line) · 판단 근거 = fuel samples ⊕ cellDifficulty facts ⊕
 //          the YAML · 수복과 인계 = stop → 0 new Claude cells (open hands finish · the ritual closes them) · unknown → start.
-import { loadMix, usageCurveFactor, type MixPolicy } from '../resource-facts/llm-mix.js';
+import { requireMix, usageCurveFactor, type MixPolicy } from '../resource-facts/llm-mix.js';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { llmPackView, readPolicyDoc } from '../resource-facts/llm-pack.js';
@@ -101,8 +101,8 @@ export function parseClaudeHandsPolicy(doc: unknown): ClaudeHandsPolicy {
 export const claudeHandsPolicyPath = (root = resolve(import.meta.dir, '../../..')): string => join(root, 'graphs', 'policies', 'llm', 'hands.yaml');
 /** No path = the pack (kit/resource-facts/llm-pack claude-hands view) · a path = that file (an `alias_of` file = the pack). */
 export function loadClaudeHandsPolicy(path?: string): ClaudeHandsPolicy {
+  const mix = requireMix();
   const hands = parseClaudeHandsPolicy(path ? readPolicyDoc(path, 'claude-hands') : llmPackView('claude-hands'));
-  const mix = loadMix().policy;
   const payer = mix?.payers['claude-hand'];
   return mix?.usageCurve && payer ? { ...hands, participation: { usageCurve: mix.usageCurve, payer } } : hands;
 }

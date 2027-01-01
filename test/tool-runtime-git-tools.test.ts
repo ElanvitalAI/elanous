@@ -201,6 +201,7 @@ describe('dispatchOpenPullRequest', () => {
     expect(seenArgv).toContain('--body-file');
     expect(seenArgv).toContain('-');  // stdin sigil
     expect(seenStdin).toContain('## Summary');
+    expect(seenStdin).toContain('Automatic screen capture is unavailable; no automatic picture was attached.');
     expect(r.url).toBe('https://github.com/o/r/pull/42');
     expect(r.number).toBe(42);
   });

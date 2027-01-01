@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINMAC-ASKED-FROM-THE-PHONE": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Phone entry proves switch, exact fingerprint plan, idle Mac, expiry/replay, second-phone denial, and result delivery."
+    }
+  }
+}

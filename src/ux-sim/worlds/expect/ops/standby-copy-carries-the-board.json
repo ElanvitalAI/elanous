@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/STANDBY-COPY-CARRIES-THE-BOARD": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The shipped backup script leaves out nothing the hand-kept one carries, and the standby knows the current board."
+    }
+  }
+}

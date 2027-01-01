@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-13BA60B4ECE610466FA0-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-31 FU-MAIN-13BA60B4ECE610466FA0-REST-REMAINING",
+      "reason": "Two real triage processes serialize after a stale lock, keep one judgment, and do not count the live stage as killed."
+    }
+  }
+}

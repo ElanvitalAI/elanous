@@ -200,6 +200,7 @@ export function liveSeatAssignDeps(): SeatAssignDeps {
     findCell: liveFindCell,
     cellPrLink: liveCellPrLink,
     writers: paths => liveWriters(paths),
+    repairCells: () => (require('../kit/work-pull/repair-cells.js') as typeof import('../kit/work-pull/repair-cells.js')).loadRepairYieldPolicy(),
     assign: (version, cellId, seat, options) => { const done = assignItem(version, cellId, seat, options); return { from: done.from, outcome: done.outcome }; },
     post: mail => {
       const store = openMsgStore();

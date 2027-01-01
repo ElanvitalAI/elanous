@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64715-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Failed spot inspection is bounded and authentication output keeps no secret."
+    }
+  }
+}

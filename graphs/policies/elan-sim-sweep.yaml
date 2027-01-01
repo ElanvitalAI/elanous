@@ -30,7 +30,7 @@ live:
     prescriptions: prescriptions.jsonl
     organ_state: state.json
   read_tail_mb: 8                # read at most the last N MB of one ledger file (prescriptions.jsonl grows 5 MB/day)
-  action_kinds: [act, sign, reap, world, escalate, hand-assign, hand-reap, hand-wake]   # cases.jsonl kinds that count as an action
+  action_kinds: [act, sign, reap, world, escalate, hand-assign, hand-reap, hand-wake, monitor]   # cases.jsonl kinds that count as work (monitor is a measured healthy pass)
   tick_kind: tick
   tick_breach_pattern: '위반'                 # a tick row whose why carries this is a KPI-breach tick
   tick_acts_pattern: '행동 (\d+)/(\d+)'      # «행동 done/planned» on the tick row

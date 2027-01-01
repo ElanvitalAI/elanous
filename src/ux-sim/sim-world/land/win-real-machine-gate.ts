@@ -5,7 +5,11 @@ import { gitAt } from '../../../git-fs/smart-run.js';
 import { localGitLatestPath } from '../../../kit/gh-governor/open-pr-snapshot.js';
 import { loadReceiptIdentityPolicy, ownIdentity } from '../../../kit/receipt-identity/index.js';
 import { readLedger, tickLand, type LandDeps, type PrInfo } from '../../../land-graph/land-graph.js';
-import { createLiveReviewHold } from '../../../land-graph/review-hold.js';
+import { createLiveReviewHold, loadReviewHoldPolicy } from '../../../land-graph/review-hold.js';
+import { SCENE_ABSENCE_WINDOW } from '../scene-absence-window.js';
+
+// The scene's clock lies inside an absence delegation; it states that window itself (scenes read no wall-clock window).
+const sceneWindowPolicy = () => ({ ...loadReviewHoldPolicy(), absenceDelegation: SCENE_ABSENCE_WINDOW });
 import { Command } from 'commander';
 import { registerWinReceiptCommands } from '../../../cli/land-graph-cli.js';
 import { fileQueueStore, pickTrain } from '../../../land-graph/train/queue.js';
@@ -44,7 +48,7 @@ function intakeFixture(root: string, script = 'setup.ps1') {
   const store = winStore(root, patch);
   const clock = { now: new Date('2026-12-15T13:25:00Z') };
   const windows = { ...policy };
-  const gate = createLiveReviewHold({ stateRoot: root, configRoot: root, accept: () => true,
+  const gate = createLiveReviewHold({ policy: sceneWindowPolicy, stateRoot: root, configRoot: root, accept: () => true,
     nowIso: () => clock.now.toISOString(), postLand: () => true, winPatchId: winPatchReader(repo, patch), windowsPolicy: () => windows,
     carries: () => ({ same: false, unmeasured: false, reason: 'fixture' }) });
   const number = 46741;
@@ -89,6 +93,7 @@ export async function reviewIsolation(root: string) {
   // LAND-FAST-LANE-DEFAULT: only heavy PRs (e.g. security-4) enter lane 'review' and call reviewAskAhead.
   git('checkout', '-q', '--detach', first);
   mkdirSync(join(repo, 'src/secret'), { recursive: true });
+  // ps1-encoding: not-ps1 fixture TypeScript file
   writeFileSync(join(repo, 'src/secret/win-token.ts'), 'export const winToken = 1;\n');
   git('add', 'src/secret/win-token.ts');
   git('commit', '-qm', 'heavy windows secret path');
@@ -176,9 +181,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     await check('pending review without receipt', first, native, 'board', true, true);
     const isolated = await reviewIsolation(join(root, 'isolation'));
     const { holds, queued, boarded, events } = isolated;
+    const mainStackRead = (() => {
+      const stackRead = (row: Record<string, unknown> | undefined) => row?.event === 'train.stack-read' && row.open === 1 &&
+        typeof row.ms === 'number' && Number.isFinite(row.ms) && row.ms >= 0 && Object.keys(row).length === 3;
+      return stackRead;
+    })();
+    const stackRead = (row: Record<string, unknown> | undefined) => row !== undefined &&
+      Object.keys(row).sort().join(',') === 'event,ms,open' && row.event === 'train.stack-read' && row.open === 1 &&
+      typeof row.ms === 'number' && Number.isInteger(row.ms) && row.ms >= 0 && mainStackRead(row);
     if (!queued || holds.length !== 1 || holds[0] !== number || boarded.length !== 1 || boarded[0] !== 46742 ||
-      events.length !== 1 || events[0]?.event !== 'train.review-ask-ahead' || events[0].pr !== number || events[0].head !== isolated.first ||
-      events[0].state !== 'failed' || events[0].why !== 'review-request-failed' || JSON.stringify(events).includes('synthetic dispatch failure')) {
+      events.length !== 3 || !stackRead(events[0]) || !stackRead(events[2]) ||
+      events[1]?.event !== 'train.review-ask-ahead' || events[1].pr !== number || events[1].head !== isolated.first ||
+      events[1].state !== 'failed' || events[1].why !== 'review-request-failed' || Object.keys(events[1]).length !== 5 ||
+      JSON.stringify(events[1]) !== JSON.stringify({ event: 'train.review-ask-ahead', pr: number, head: isolated.first, state: 'failed', why: 'review-request-failed' }) ||
+      JSON.stringify(events).includes('synthetic dispatch failure')) {
       bad.push('review request failure was not isolated');
     }
     ctx.recorder.event('land.win-review-isolation', { holds, queued, boarded });

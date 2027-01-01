@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64458-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-64458-PROOF",
+      "reason": "State changes and newer rule settings work together through the event rules API."
+    }
+  }
+}

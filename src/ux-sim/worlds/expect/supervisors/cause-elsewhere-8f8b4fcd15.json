@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-8F8B4FCD15": {
+      "expect": "green",
+      "greenSince": "2026-12-31 CAUSE-ELSEWHERE-8F8B4FCD15",
+      "reason": "capsule-e2e-chain enables shipment SSH and includes tsconfig.gate.json and scripts/ci-typecheck-changed.ts in its minimal worker fixture."
+    }
+  }
+}

@@ -1,6 +1,7 @@
 // DESKTOP-PROJECT-KNOWLEDGE (0.4.4) — client side of the Project panel (src/nexus/api/project-knowledge-route.ts).
 // Pure helpers + typed fetches; the page (app/project/page.tsx) only renders. User-facing text is English.
 
+import { inEnglish, type Words } from './screen-words';
 import type { ContextFileView } from './project-screen';
 
 export type KnowledgeStatus = 'pending' | 'indexed' | 'failed' | 'missing' | 'too-large' | 'unsupported';
@@ -62,10 +63,14 @@ export function formatSize(bytes: number): string {
 }
 
 /** One summary line under the knowledge list. */
-export function totalsLine(view: Pick<ProjectKnowledgeView, 'totals'>): string {
+export function totalsLine(view: Pick<ProjectKnowledgeView, 'totals'>, say: Words = inEnglish): string {
   const { files, chunks, bytes } = view.totals;
-  if (files === 0) return 'No knowledge files yet.';
-  return `${files} ${files === 1 ? 'file' : 'files'} · ${chunks} ${chunks === 1 ? 'passage' : 'passages'} · ${formatSize(bytes)}`;
+  if (files === 0) return say('No knowledge files yet.');
+  return `${countLine(files, 'file', say)} · ${countLine(chunks, 'passage', say)} · ${formatSize(bytes)}`;
+}
+
+export function countLine(count: number, what: 'file' | 'passage', say: Words = inEnglish): string {
+  return say(what === 'file' ? (count === 1 ? '{count} file' : '{count} files') : count === 1 ? '{count} passage' : '{count} passages', { count });
 }
 
 const base = (projectId: string): string => `/v1/projects/${encodeURIComponent(projectId)}/knowledge`;

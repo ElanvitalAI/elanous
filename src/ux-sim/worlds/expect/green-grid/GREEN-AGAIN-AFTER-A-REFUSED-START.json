@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "green-grid/GREEN-AGAIN-AFTER-A-REFUSED-START": {
+      "expect": "green",
+      "greenSince": "GREEN-AGAIN-AFTER-A-REFUSED-START",
+      "reason": "A cell that only a refused start put on the list for a person gets its turns back by one command; every other cell stays, and the ask can be taken back."
+    }
+  }
+}

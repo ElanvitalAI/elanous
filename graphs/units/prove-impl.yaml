@@ -1,0 +1,63 @@
+# GOAL-CONTRACT §4.2 — prove-impl@1 subgraph (scene-author -> prove -> branch)
+# Runs between `implement` and `gate` on every path (implement-loop · capsule child · `eln goal prove`).
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: prove-impl
+  version: 1.0.0
+  layer: unit
+  purpose: Migrated from old form
+cap: L3
+unit:
+  inputs: [ goalFile, cwd, pr, ledgerPath, base ]
+  outputs: [ outcome, odi, reused, receiptId, pinnedFixed ]
+  exits: [ ready, implement, failed ]
+entry: scene-author
+terminal: [ ready, implement, failed ]
+nodes:
+  - id: scene-author
+    type: agent
+    recipe: 'handler:prove-impl-scene-author'
+    max_visits: 3
+    contract: { inputs: [ goalFile, cwd ], tools: worktree-write, outputs: [ authored, pinnedFixed ] }
+  - id: prove
+    type: gate
+    recipe: 'handler:prove-impl-prove'
+    max_visits: 4
+    contract: { inputs: [ goalFile, cwd, pr, ledgerPath, base ], tools: read-and-run-tests, outputs: [ odi, reused, receiptId, failedKind, failedIds ] }
+  - id: branch
+    type: judge
+    recipe: 'handler:prove-impl-branch'
+    max_visits: 2
+    contract: { inputs: [ goalFile, cwd, ledgerPath, base ], tools: read-only, outputs: [ outcome ] }
+  - { id: ready, type: gate, max_visits: 1 }
+  - { id: implement, type: observe, max_visits: 1 }
+  - { id: failed, type: observe, max_visits: 1 }
+edges:
+  - from: scene-author
+    on: outcome
+    reason:
+      prove: 'Proof runs after the required scenes have been authored in the workspace.'
+    map:
+      authored: prove
+      failed: failed
+  - from: prove
+    on: outcome
+    reason:
+      branch: 'Branch triage follows the proof and its receipt in the ledger.'
+      scene-author: 'A pinned-edge failure returns to scene authoring for the pin fix.'
+    map:
+      pass: branch
+      core-red: implement
+      edge-fixed-red: implement
+      edge-pinned-red: scene-author
+      failed: failed
+  - from: branch
+    on: outcome
+    reason:
+      scene-author: 'An amend triage result requires scene authoring before proof is retried.'
+    map:
+      ready: ready
+      implement: implement
+      amend: scene-author
+      failed: failed

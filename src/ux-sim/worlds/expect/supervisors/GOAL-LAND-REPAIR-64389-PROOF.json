@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64389-PROOF": {
+      "expect": "green",
+      "reason": "Repaired CopiedThingsService skips unchanged changeCount and concealed reads and exposes kinded entries to the phone route.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

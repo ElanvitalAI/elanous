@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: BOTTLENECK-DOCTOR-HQ-OVERLOAD-INFRA
+    module: src/ux-sim/sim-world/supervisors/bottleneck-doctor-hq-overload-infra.ts
+  - id: BOTTLENECK-DOCTOR-HQ-OVERLOAD-INFRA-REPAIR-OFF
+    module: src/ux-sim/sim-world/supervisors/bottleneck-doctor-hq-overload-infra.ts

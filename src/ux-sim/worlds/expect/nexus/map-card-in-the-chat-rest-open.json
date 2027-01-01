@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/MAP-CARD-IN-THE-CHAT-REST-OPEN": {
+      "expect": "green",
+      "reason": "Stored answers restore into chat with numbered pins, matching lists and street-level single-location tiles.",
+      "greenSince": "2026-12-30 MAP-CARD-IN-THE-CHAT-REST-OPEN"
+    }
+  }
+}

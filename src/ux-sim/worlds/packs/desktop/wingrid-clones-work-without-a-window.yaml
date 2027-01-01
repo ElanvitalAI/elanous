@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WINGRID-CLONES-WORK-WITHOUT-A-WINDOW
+    module: src/ux-sim/sim-world/desktop/WINGRID-CLONES-WORK-WITHOUT-A-WINDOW.ts

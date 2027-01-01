@@ -37,3 +37,12 @@ codes:
   timeout: person
 # the same code again on this PR climbs one step: another brain, then another kind of body
 ladder: [same, other-brain, other-body]
+fleet_events:
+  old_body_wait_min: 10
+  max_events_per_goal: 32
+  routes:
+    spot-reclaim: pick-body
+    quota-limit: pick-body
+    host-disconnect: wait-old-body
+    install: keep-body
+    human-stop: harvest-cleanup

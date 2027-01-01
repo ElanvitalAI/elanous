@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/APPROVAL-NOT-COUNTED-SAYS-SO": {
+      "expect": "green",
+      "reason": "An incomplete automatic security approval is refused at the reply door, leaving the card open for a complete answer.",
+      "greenSince": "2026-12-29 APPROVAL-NOT-COUNTED-SAYS-SO"
+    }
+  }
+}

@@ -189,21 +189,28 @@ export function sceneRunner(dependencies: string, timeoutMs = 400_000, launch: t
       if (child.error || child.signal) throw new Error(child.error?.message ?? `signal ${child.signal}`);
       const line = String(child.stdout).split('\n').find(s => s.startsWith('{"schema":"simkit-receipt@1"'));
       if (!line) throw new Error(`missing sim receipt: ${String(child.stderr).slice(-300)}`);
-      const receipt = JSON.parse(line) as { verdict: string; runs: { seed: number; runId: string; status: string; firstDiff: string | null; summaryPath: string }[] };
-      if (receipt.runs.length !== seeds.length || !seeds.every(seed => receipt.runs.some(r => r.seed === seed))) throw new Error('incomplete scene runs');
+      const receipt = JSON.parse(line) as { verdict: string; scenes?: unknown; runs: { seed: number; scene?: string; runId: string; status: string; firstDiff: string | null; summaryPath: string }[] };
+      // A scene file may hold several scenes: the receipt then has one run per scene and seed. Every asked seed has every scene once.
+      const named = Array.isArray(receipt.scenes) && receipt.scenes.length && receipt.scenes.every(s => typeof s === 'string') ? receipt.scenes as string[] : null;
+      const scenes = named ?? [...new Set(receipt.runs.map(r => r.scene ?? ''))];
+      const once = (seed: number, scene: string) => receipt.runs.filter(r => r.seed === seed && (r.scene ?? '') === scene).length === 1;
+      if (!receipt.runs.length || receipt.runs.length !== seeds.length * scenes.length || !seeds.every(seed => scenes.every(scene => once(seed, scene)))) throw new Error('incomplete scene runs');
       const first = receipt.runs.find(r => r.seed === seeds[0])!;
       const numbers: Record<string, number> = {};
       const events = new Set<string>();
-      const summary = JSON.parse(readFileSync(first.summaryPath, 'utf8')) as { scenarios: { dir: string }[] };
-      for (const scenario of summary.scenarios.slice(0, 1)) {
-        const file = join(scenario.dir, 'events.jsonl');
-        if (!existsSync(file)) continue;
-        for (const entry of readFileSync(file, 'utf8').split('\n').filter(Boolean)) {
-          const event = JSON.parse(entry) as { kind?: string; data?: { part?: unknown; value?: unknown; row?: unknown; id?: unknown } };
-          if (typeof event.kind === 'string') events.add(event.kind);
-          if (typeof event.data?.row === 'string') events.add(event.data.row);
-          if (typeof event.data?.id === 'string') events.add(event.data.id);
-          if (event.kind === 'undo.number' && typeof event.data?.part === 'string' && typeof event.data.value === 'number' && Number.isFinite(event.data.value)) numbers[event.data.part] = event.data.value;
+      // The events of every scene of the first seed, not of the first scene only.
+      for (const run of receipt.runs.filter(r => r.seed === seeds[0])) {
+        const summary = JSON.parse(readFileSync(run.summaryPath, 'utf8')) as { scenarios: { dir: string }[] };
+        for (const scenario of summary.scenarios.slice(0, 1)) {
+          const file = join(scenario.dir, 'events.jsonl');
+          if (!existsSync(file)) continue;
+          for (const entry of readFileSync(file, 'utf8').split('\n').filter(Boolean)) {
+            const event = JSON.parse(entry) as { kind?: string; data?: { part?: unknown; value?: unknown; row?: unknown; id?: unknown } };
+            if (typeof event.kind === 'string') events.add(event.kind);
+            if (typeof event.data?.row === 'string') events.add(event.data.row);
+            if (typeof event.data?.id === 'string') events.add(event.data.id);
+            if (event.kind === 'undo.number' && typeof event.data?.part === 'string' && typeof event.data.value === 'number' && Number.isFinite(event.data.value)) numbers[event.data.part] = event.data.value;
+          }
         }
       }
       const failed = receipt.runs.find(r => r.status === 'fail' && r.firstDiff);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/PERSON-READING-LIFTS-REFUSAL": {
+      "expect": "green",
+      "greenSince": "PERSON-READING-LIFTS-REFUSAL",
+      "reason": "A guarded cell that was refused is signed in the first round after DIRECTOR read its proof, and the owner of an unread one is asked once."
+    }
+  }
+}

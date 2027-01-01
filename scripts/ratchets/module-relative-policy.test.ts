@@ -25,6 +25,13 @@ test('ratchet detects direct reads, split paths and aliased roots; accepts the s
     "readFileSync(join(import.meta.dir, '../../graphs/policies/heal-loop.yaml'))",
     "const ROOT = resolve(import.meta.dir, '../..'); readFileSync(join(ROOT, 'graphs', 'policies', 'a.yaml'))",
     "readFileSync(new URL('../../graphs/policies/a.yaml', import.meta.url))",
+    "readFileSync(join(import.meta.dir, '../../graphs/polic\\u0069es/a.yaml'))",
   ]) expect(moduleRelativePolicies(text).length).toBeGreaterThan(0);
   expect(moduleRelativePolicies("readFileSync(join(policiesDir(), 'heal-loop.yaml'))")).toEqual([]);
+  expect(moduleRelativePolicies("const answer = 42;")).toEqual([]);
+});
+
+test('ratchet fast path keeps non-module policy text out of the parser', () => {
+  expect(moduleRelativePolicies("const note = 'graphs/policies/example.yaml';")).toEqual([]);
+  expect(moduleRelativePolicies("const note = 'import.meta and graphs only';")).toEqual([]);
 });

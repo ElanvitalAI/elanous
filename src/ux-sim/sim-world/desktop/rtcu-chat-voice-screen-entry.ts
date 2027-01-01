@@ -12,7 +12,7 @@ import { simWorldScenarios as gateScene } from './rtcu-chat-voice-screen.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'rtcu-chat-voice-screen',
+  id: 'RTCU-CHAT-VOICE-SCREEN-ENTRY',
   title: 'A dictated screen task enters the chat composer and returns one card',
   async run(ctx) {
     const previous = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;

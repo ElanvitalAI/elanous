@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-1C487E00-4928-1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "Repeated completed goals pass the evidence gate before retry escalation, while retries and not-taken answers keep their repair paths."
+    }
+  }
+}

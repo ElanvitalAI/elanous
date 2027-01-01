@@ -1,4 +1,4 @@
-import { closeSync, fstatSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { debug } from '../debug/log.js';
 import policy from '../../graphs/policies/resource-ledger-compact.yaml';
@@ -83,10 +83,39 @@ function rowsAppendedSince(ledger: string, place: { ino: number; size: number })
   } finally { closeSync(fd); }
 }
 
+const nextHeldPath = (ledger: string): string => `${heldRowsPath(ledger)}.next`;
+const ledgerNumber = (file: string): number | null => { try { return (JSON.parse(readFileSync(file, 'utf8')) as { ledger?: { ino?: number } }).ledger?.ino ?? null; } catch { return null; } };
+
+/** Before a compaction exchanges the ledger: the held rows for the file that will take its place, on disk first. A file keeps its number when
+ *  it is renamed, so these rows already name the ledger they will belong to. A failure here comes before the exchange. */
+export function prepareHeldRows(ledger: string, replacement: string, rows: readonly WorldActorEvent[]): void {
+  const st = statSync(replacement);
+  writeFileSync(nextHeldPath(ledger), JSON.stringify({ ledger: { ino: st.ino, size: st.size }, rows }), { flush: true });
+}
+export const dropPreparedHeldRows = (ledger: string): void => rmSync(nextHeldPath(ledger), { force: true });
+export const heldRowsWait = (ledger: string): boolean => existsSync(nextHeldPath(ledger));
+
+/** After the exchange, or in the next run when that failed: put the prepared rows in place, under the ledger lock. When a writer has held rows
+ *  for this ledger meanwhile, it read the prepared ones first (`readHeldRows`), so its file has them already. False = the prepared rows were
+ *  for an exchange that never took place. */
+export function adoptHeldRows(ledger: string): boolean {
+  const live = statSync(ledger).ino, ours = ledgerNumber(nextHeldPath(ledger)) === live;
+  if (ours && ledgerNumber(heldRowsPath(ledger)) !== live) renameSync(nextHeldPath(ledger), heldRowsPath(ledger));
+  else dropPreparedHeldRows(ledger);
+  return ours;
+}
+
+/** The held file of this ledger. Between an exchange and the moment its rows are in place, the prepared ones are the ones that count. */
+function heldFileOf(ledger: string): string {
+  if (!heldRowsWait(ledger)) return heldRowsPath(ledger);
+  const live = statSync(ledger).ino;
+  return ledgerNumber(heldRowsPath(ledger)) !== live && ledgerNumber(nextHeldPath(ledger)) === live ? nextHeldPath(ledger) : heldRowsPath(ledger);
+}
+
 /** Missing or damaged measurements never prevent the ledger itself from being read. */
 export function readHeldRows(ledger: string): WorldActorEvent[] {
   try {
-    const value = JSON.parse(readFileSync(heldRowsPath(ledger), 'utf8')) as { ledger?: { ino: number; size: number }; rows?: unknown };
+    const value = JSON.parse(readFileSync(heldFileOf(ledger), 'utf8')) as { ledger?: { ino: number; size: number }; rows?: unknown };
     const place = value?.ledger, rows = value?.rows;
     if (!place || !Number.isFinite(place.ino) || !Number.isFinite(place.size) || !Array.isArray(rows)
       || !rows.every(row => row && typeof row === 'object' && row.event === 'world-actor' && validWorldLedgerEvent(row))) throw new Error('invalid held rows');

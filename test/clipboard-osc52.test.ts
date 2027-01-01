@@ -7,13 +7,17 @@
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import {
+  copyClipboardAcrossRest,
+  createCrossOsClipboardPayload,
   detectClipboardEnv,
   encodeOsc52,
   OSC52_TEXT_BYTE_LIMIT,
+  verifyCrossOsClipboardPayload,
   writeClipboardDetailed,
 } from '../src/clipboard/index.js';
 
 const ORIGINAL = { ...process.env };
+const rest = (post: (payload: import('../src/clipboard/index.js').CrossOsClipboardPayload) => Promise<import('../src/clipboard/index.js').CrossOsClipboardPayload> = async payload => payload, clearGuest = async () => true) => ({ post, clearGuest });
 
 beforeEach(() => {
   delete process.env['SSH_CLIENT'];
@@ -66,6 +70,44 @@ describe('encodeOsc52', () => {
   test('custom maxBytes enforces a tighter cap', () => {
     expect(encodeOsc52('hello', { maxBytes: 3 })).toBeNull();
     expect(encodeOsc52('hi', { maxBytes: 3 })).not.toBeNull();
+  });
+});
+
+describe('Windows-to-Mac REST clipboard hand-off', () => {
+  test('preserves text and picture digests without touching the caller clipboard', async () => {
+    const before = 'mac-user-clipboard';
+    let macClipboard = before;
+    for (const kind of ['text', 'image'] as const) {
+      const bytes = kind === 'text' ? Buffer.from('Windows text') : Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]);
+      const source = createCrossOsClipboardPayload(kind, bytes)!;
+      const result = await copyClipboardAcrossRest({ selected: true, kind, bytes }, rest());
+      expect(result.status).toBe('pasted');
+      if (result.status === 'pasted') expect(result.payload.digest).toBe(source.digest);
+      expect(macClipboard).toBe(before);
+    }
+  });
+
+  test('accepts a payload larger than the OSC 52 limit but rejects a payload over the REST cap', async () => {
+    const largerThanCopyLimit = Buffer.alloc(OSC52_TEXT_BYTE_LIMIT + 1, 7);
+    const result = await copyClipboardAcrossRest({ selected: true, kind: 'text', bytes: largerThanCopyLimit }, rest());
+    expect(result.status).toBe('pasted');
+    const tooLarge = Buffer.alloc(1_000_001, 8);
+    expect((await copyClipboardAcrossRest({ selected: true, kind: 'text', bytes: tooLarge }, rest())).status).toBe('refused');
+  });
+
+  test('does not create a guest payload when copy has no selection', async () => {
+    let posts = 0;
+    const result = await copyClipboardAcrossRest({ selected: false, kind: 'text', bytes: Buffer.from('ignored') }, rest(async payload => { posts++; return payload; }));
+    expect(result).toEqual({ status: 'empty', reason: 'nothing-selected' });
+    expect(posts).toBe(0);
+  });
+
+  test('refuses a changed digest and invalidates the guest clipboard afterward', async () => {
+    const payload = createCrossOsClipboardPayload('text', Buffer.from('Windows text'))!;
+    const changed = { ...payload, bytes: Buffer.from('tampered') };
+    expect(verifyCrossOsClipboardPayload(changed)).toBe(false);
+    const result = await copyClipboardAcrossRest({ selected: true, kind: 'text', bytes: payload.bytes }, rest(async () => changed));
+    expect(result).toEqual({ status: 'refused', reason: 'invalid-payload' });
   });
 });
 

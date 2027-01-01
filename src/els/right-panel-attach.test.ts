@@ -3,7 +3,7 @@
 // the Obsidian view shows the fixed vault (no tab following), read-only, `a` attaches the note.
 // Expectations are literals (cells, bytes and words a person sees), never built from the code under test.
 import { afterAll, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AttachHandlers, Attached } from './attach-client.js';
@@ -12,6 +12,8 @@ import type { ElsRequest } from './server.js';
 import type { ElsResult } from './core.js';
 import { createFileExplorerView } from './right-views/file-explorer.js';
 import { createObsidianView } from './right-views/obsidian.js';
+import { createSimView, type SimView } from './right-views/sim.js';
+import { runElanSimFile } from '../ux-sim/elan-sim/run.js';
 
 const plain = (text: string): string => text.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, '');
 const root = mkdtempSync(join(tmpdir(), 'els-right-attach-'));
@@ -68,11 +70,13 @@ test('obsidian view: the fixed vault (no tab following), a note opens read-only,
   expect(view.key('\u001b')).toBe('pass');
 });
 
-function harness(kind: string) {
+function harness(kind: string, opts?: { seat?: string; title?: string; secondSeat?: string; remoteTitle?: string; rightViews?: import('./right-panel.js').RightViewDef[] }) {
   const listing = JSON.stringify({ workspaces: [], tabs: [], panes: [
-    { address: 'w1/t1/p1', workspace: 'name-w1', pane: 'p1', title: 'chat', state: 'idle', cwd: dirA, kind },
+    { address: 'w1/t1/p1', workspace: 'name-w1', pane: 'p1', title: opts?.title ?? 'chat', seat: opts?.seat, state: 'idle', cwd: dirA, kind },
+    ...(opts?.secondSeat ? [{ address: 'w1/t2/p2', workspace: 'name-w1', pane: 'p2', title: 'second', seat: opts.secondSeat, state: 'idle', cwd: dirA, kind }] : []),
   ] });
   const requests: ElsRequest[] = [];
+  const inputs: string[] = [];
   const writes: string[] = [];
   const app = createAttachApp({
     request: async (request): Promise<ElsResult> => {
@@ -81,7 +85,7 @@ function harness(kind: string) {
       if (request.op === 'eln-input') return { exitCode: 0, message: JSON.stringify({ ok: true, id: 'in-1', applied: true, attachmentIds: ['a1'] }) };
       return { exitCode: 0, message: '' };
     },
-    attach: (_pane, _size, _handlers: AttachHandlers): Attached => ({ input: () => {}, resize: () => {}, scroll: () => {}, detach: () => {} }),
+    attach: (_pane, _size, _handlers: AttachHandlers): Attached => ({ input: (text) => { inputs.push(text); }, resize: () => {}, scroll: () => {}, detach: () => {} }),
     write: (text) => { writes.push(text); },
     size: () => ({ cols: 160, rows: 24 }),
     cwd: root,
@@ -92,8 +96,10 @@ function harness(kind: string) {
     chatCommand: ['elanous'],
     memory: { load: () => ({}), save: () => {} },
     vault: () => vault,
+    rightViews: opts?.rightViews,
+    remote: opts?.remoteTitle ? { list: async () => ({ exitCode: 0, message: JSON.stringify({ hosts: [], workspaces: [], tabs: [], panes: [{ ws: 'w2', tab: 't2', pane: 'p2', title: opts.remoteTitle, cwd: '/x', state: 'idle', host: 'herdr', reach: 'up', address: 'herdr:w2/t2/p2' }] }) }), read: async () => ({ exitCode: 0, message: 'REMOTE SCREEN' }) } : undefined,
   });
-  return { app, requests, screen: () => plain(writes.at(-1) ?? '') };
+  return { app, requests, inputs, screen: () => plain(writes.at(-1) ?? '') };
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
@@ -118,6 +124,78 @@ test('app: a codex / claude tab is told «Attach works with eln tabs only» and 
   await settle();
   expect(h.requests.filter((one) => one.op === 'eln-input' || one.op === 'eln-attach')).toEqual([]);
   expect(h.screen()).toContain('Attach works with eln tabs only');
+});
+
+test('app: ctrl+b I targets the selected seat and never sends input to the pane', async () => {
+  const targets: string[] = [];
+  const h = harness('eln', { seat: 'OP', secondSeat: 'TC', title: 'not-the-seat', rightViews: [{ id: 'sim', title: 'Sim', create: () => ({ id: 'sim', title: 'Sim', render: () => ['simulation'], key: () => 'consumed', target: (seat) => { targets.push(seat); return true; } }) }] });
+  await h.app.start('p2');
+  h.app.key('\u0002I');
+  expect(targets).toEqual(['TC']);
+  expect(h.screen()).toContain('Sim has the keys');
+  expect(h.requests.filter((one) => one.op === 'eln-input')).toEqual([]);
+});
+
+test('app: ctrl+b I targets the real sim door and runs the selected Elan scene', async () => {
+  let view: SimView | undefined;
+  const calls: string[] = [];
+  const h = harness('eln', { seat: 'OP', secondSeat: 'BRD', rightViews: [{ id: 'sim', title: 'Sim', create: (deps) => (view = createSimView(deps, { workRoot: join(root, 'sim-work'), exec: async (args) => {
+    const agent = args[args.indexOf('elan') + 1]!;
+    const file = args[args.indexOf('--scene') + 1]!;
+    calls.push(agent);
+    const result = await runElanSimFile(file, agent);
+    return { code: result.receipt?.verdict === 'pass' ? 0 : 1, stdout: JSON.stringify([result.receipt ?? { errors: result.errors }]), stderr: '' };
+  } })) }] });
+  await h.app.start('p2');
+  h.app.key('\u0002I');
+  expect(view?.door.state().agent).toBe('brd');
+  const scenes = readdirSync(join(import.meta.dir, '../ux-sim/elan-sim/scenes/brd')).filter(f => f.endsWith('.yaml')).sort();
+  const index = scenes.indexOf('BRD-RATE-VS-STOCK.yaml');
+  expect(index).toBeGreaterThanOrEqual(0); // 출처: #54911 scene lookup: indexOf returns -1 for absence and 0 for the first entry.
+  view!.door.run('sim.select', { list: 'scenes', index });
+  view!.door.run('sim.run', {});
+  await view!.door.settled();
+  expect(calls).toEqual(['brd']);
+  expect(view!.door.values()['run:elan-sim/result']).toMatchObject({ verdict: { text: 'PASS' } });
+  expect(h.requests.filter((one) => one.op === 'eln-input')).toEqual([]);
+});
+
+test('app: remote tab without a seat resolves its title and never sends keys', async () => {
+  const targets: string[] = [];
+  const h = harness('eln', { remoteTitle: 'BRD', rightViews: [{ id: 'sim', title: 'Sim', create: () => ({ id: 'sim', title: 'Sim', render: () => [], key: () => 'consumed', target: (seat) => { targets.push(seat); return seat === 'BRD'; } }) }] });
+  await h.app.start('p1');
+  await Bun.sleep(20);
+  h.app.key('\u0002w');
+  await Bun.sleep(20);
+  h.app.key('\u0002I');
+  expect(targets).toEqual(['BRD']);
+  expect(h.screen()).toContain('Sim has the keys');
+  expect(h.inputs).toEqual([]);
+  expect(h.requests.filter((one) => one.op === 'eln-input')).toEqual([]);
+});
+
+test('app: remote tab with no matching scene shows a notice without sending keys', async () => {
+  const targets: string[] = [];
+  const h = harness('eln', { remoteTitle: 'unknown', rightViews: [{ id: 'sim', title: 'Sim', create: () => ({ id: 'sim', title: 'Sim', render: () => [], key: () => 'consumed', target: (seat) => { targets.push(seat); return false; } }) }] });
+  await h.app.start('p1');
+  await Bun.sleep(20);
+  h.app.key('\u0002w');
+  await Bun.sleep(20);
+  h.app.key('\u0002I');
+  expect(targets).toEqual(['unknown']);
+  expect(h.screen()).toContain('No simulation scenes for this tab');
+  expect(h.inputs).toEqual([]);
+  expect(h.requests.filter((one) => one.op === 'eln-input')).toEqual([]);
+});
+
+test('app: ctrl+b I explains when a title has no scene', async () => {
+  const targets: string[] = [];
+  const h = harness('eln', { title: 'unknown', rightViews: [{ id: 'sim', title: 'Sim', create: () => ({ id: 'sim', title: 'Sim', render: () => [], key: () => 'consumed', target: (seat) => { targets.push(seat); return false; } }) }] });
+  await h.app.start('p1');
+  h.app.key('\u0002I');
+  expect(targets).toEqual(['unknown']);
+  expect(h.screen()).toContain('No simulation scenes for this tab');
+  expect(h.requests.filter((one) => one.op === 'eln-input')).toEqual([]);
 });
 
 test('app: ctrl+b O shows the Obsidian view; ctrl+b E cycles shell → files → obsidian → sim', async () => {

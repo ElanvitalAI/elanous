@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate/MEASURED-RED-IS-TOLD": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Past red_ends_sec a light check with a new red in the own tests of the PR answers and names the steps it left out; every other check runs all steps."
+    }
+  }
+}

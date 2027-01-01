@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-7C5F06B6687C65B37BCC-PROOF": {
+      "expect": "green",
+      "reason": "Real MCP requests prove seat-bound inbox/ack behavior and the pinned test fails when isolated MsgStore policies are removed.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

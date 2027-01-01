@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-PROMISE-KEPT-UNION-MAP-REDUCE-ON-THE-GRID": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Shipped Union preserves the prior grid checks without retired entry calls."
+    }
+  }
+}

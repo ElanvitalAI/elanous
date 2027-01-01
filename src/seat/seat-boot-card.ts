@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 import { PROJECT_ANCHOR_LAST_SESSION_FILE as LAST_SESSION_FILE } from '../prompt-library/project-anchor-paths.js';
 import { redactSecretText } from '../debug/log.js';
-import { readUnreadCount } from '../msg/msg-store.js';
+import { readUnreadCount } from '../msg/msg-unread-count.js';
 import { scopeStopWarnings } from '../seat-scope/stop-expiry.js';
 import { contractCardRows, liveContractInputs, liveSeatContract, type SeatContract } from '../kit/seat-area/contract.js';
 

@@ -151,6 +151,7 @@ export function makeLlmRelay(deps: LlmRelayDeps) {
       if (!spec || !surface) return no('not-relayed');
       const imagePath = !!surface.image && path === surface.image.path;
       if (imagePath && (request.method !== 'POST' || url.search)) return no('path-not-allowed');
+      if (imagePath && grant!.per_seat_micros < (surface.image!.fromPerSeatMicros ?? 0)) return no('not-yet-open');
       if (!imagePath && !surface.paths.some((re) => new RegExp(`^(?:${re})$`).test(path))) return no('path-not-allowed');
 
       let body: ArrayBuffer | undefined;
@@ -175,7 +176,10 @@ export function makeLlmRelay(deps: LlmRelayDeps) {
             return no('bad-image-request', 400);
           }
           pinned = want;
-          const image = { prompt, size, model: want, n: 1, response_format: 'b64_json' };
+          // The class picture model knows a shape (3:2), not a size in pixels.
+          const [width, height] = typeof size === 'string' ? size.split('x').map(Number) as [number, number] : [0, 0];
+          const common = (a: number, b: number): number => b ? common(b, a % b) : a, part = common(width, height);
+          const image = { prompt, ...(part ? { aspect_ratio: `${width / part}:${height / part}` } : {}), model: want, n: 1, response_format: 'b64_json' };
           body = new TextEncoder().encode(JSON.stringify(image)).buffer as ArrayBuffer;
         } else if (surface.pinModel || surface.maxOutputTokens || surface.models.length) {
           let parsed: Record<string, unknown> | null = null;

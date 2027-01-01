@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { runWaitLinesReasonGate } from '../../../../scripts/ratchets/wait-lines-reason.js';
 import { tickLand, type PrInfo, type Receipt } from '../../../land-graph/land-graph.js';
@@ -7,7 +7,6 @@ import { parseReviewHoldPolicy, reviewAdmission, type ReviewHoldFacts } from '..
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 const repo = resolve(import.meta.dir, '../../../..');
-const originalHead = 'db3a71a1e03ac85fc5ea626b0b87faca71644177';
 const product = 'src/works/open-list-check.ts';
 const reasons = [
   '// Give the child time to exit before forcing termination.',
@@ -42,12 +41,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       writeFileSync(file, source);
       if (gate().code !== 0) return simWorldFailure('gate stayed red after restore');
 
-      const tests = git(repo, 'diff', '--name-only', `origin/main...${originalHead}`, '--', '*.test.ts').split('\n').filter(Boolean).sort();
-      if (JSON.stringify(tests) !== JSON.stringify(['src/acp/made-notice.test.ts', 'src/works/open-list-check.test.ts'])) return simWorldFailure(JSON.stringify(tests), 'The original PR test files must be identified');
-      for (const test of tests) {
-        const before = execFileSync('git', ['show', `${originalHead}:${test}`], { cwd: repo });
-        if (!before.equals(readFileSync(join(repo, test)))) return simWorldFailure(test, 'Original PR test file changed');
-      }
+      // The history of the old pull request is not asked for: a landing squashes it, so main never holds that commit.
 
       const policy = parseReviewHoldPolicy(`version: 1\nrequire_review:\n  pregate_status: [REVIEW_REQUIRED]\n  min_candidates: 1\n  security4_path_contact: true\nclear_verdicts: [pass, warn]\nfail_verdicts: [fail]\nfail_blocks_head: true\nwaiver:\n  ledger: land-graph/review-waivers.jsonl\n  actors: [CROWN, OP]\nheld:\n  labels: ['hold:review']\n  title_markers: ['[verification · do-not-land]']\n`);
       const head = git(repo, 'rev-parse', 'HEAD');
@@ -78,7 +72,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (JSON.stringify(attempts) !== JSON.stringify([`pass:${head}`]) || !['missing', 'stale', 'fail', 'pass'].every(kind => reads.includes(`${kind}:${head}`))) {
         return simWorldFailure(JSON.stringify({ attempts, reads }), 'Only the reviewed same head may reach landing');
       }
-      ctx.recorder.event('land.repair.56622', { reasons: reasons.length, tests, attempts });
+      ctx.recorder.event('land.repair.56622', { reasons: reasons.length, attempts });
       return { ok: true };
     } catch (error) { return simWorldFailure(String(error), 'Proof scene could not complete'); }
   },

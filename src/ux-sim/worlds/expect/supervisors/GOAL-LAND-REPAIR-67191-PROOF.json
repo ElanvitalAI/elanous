@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-67191-PROOF": {
+      "expect": "green",
+      "reason": "The land-repair proof enters through ChatMessageView and exercises the existing rollout entry and mounted record-backed progress view.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

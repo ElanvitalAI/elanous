@@ -14,6 +14,8 @@ export interface CellReviewRecord {
   oldFindings: readonly { id: string; answer: OldFindingAnswer }[];
   newCoreFindings: readonly string[];
   rowAnswers?: readonly RowAnswer[];
+  /** the reader saw the scene of the cell and what it said when it ran: the time of that proof */
+  sceneShown?: string;
 }
 export interface CellReviewMeasured {
   cell: string;

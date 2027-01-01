@@ -23,9 +23,6 @@ import {
 } from './webhook-router.js';
 import type { TriggerEmit, TriggerEmitResult, TriggerSource, TriggerSubscription } from './source.js';
 
-const RETIRED_GRAPH_WEBHOOK_MSG =
-  'webhook-router graph webhook path retired (TRIGGER-WEBHOOK-ONE-DOOR): route plugin graph webhooks through els HOOK-IN (POST /els/v1/hook/<name>)';
-
 interface Binding {
   entry: WorkflowEntry;
   node: WebhookTriggerNode;
@@ -37,8 +34,10 @@ export type GraphWebhookFire = (request: { method: string; path: string; body: s
 
 export interface WebhookSource extends TriggerSource {
   readonly kind: 'webhook';
-  /** Retired (TRIGGER-WEBHOOK-ONE-DOOR): graph webhooks route exclusively through els HOOK-IN; fails closed. */
-  subscribeGraph(file: string, onFire: GraphWebhookFire): void;
+  /** Registers a graph's webhooks. Who may come in is the caller's to keep: the Nexus route asks for the owner's key
+   *  before it dispatches here. A caller with no gate of its own (`graph tick --webhook`) passes `authRequired`: a file with
+   *  any webhook without auth then throws and registers nothing. */
+  subscribeGraph(file: string, onFire: GraphWebhookFire, opts?: { authRequired?: boolean }): void;
   /** Route an inbound HTTP request through the registry. Returns a
    *  404 / 401 / 202 / 500 response per spec. Returns null when called
    *  before `start()` (caller should 503). */
@@ -46,7 +45,7 @@ export interface WebhookSource extends TriggerSource {
   /** Detected route collisions ((method, path) registered more than
    *  once). Populated after `start()`. Empty array if none. */
   collisions(): Array<{ method: string; path: string }>;
-  /** Retired (TRIGGER-WEBHOOK-ONE-DOOR): graph webhooks never mount on workflow-runtime webhook-router. */
+  /** Always false (TRIGGER-WEBHOOK-ONE-DOOR): a graph webhook's own auth never replaces the owner's key at the Nexus route. */
   isSelfVerifiedGraphRoute(method: string, path: string): boolean;
   subscriptions(): TriggerSubscription[];
 }
@@ -68,8 +67,11 @@ export function createWebhookSource(sourceOpts: WebhookSourceOpts = {}): Webhook
 
   return {
     kind: 'webhook',
-    subscribeGraph(file, onFire) {
+    subscribeGraph(file, onFire, opts) {
       const entries = graphWebhookEntries(parseYaml(readFileSync(file, 'utf8')) as unknown);
+      // Judged on the very entries registered below: a second reading of the file could see other ones.
+      const open = opts?.authRequired ? entries.filter(entry => !entry.trigger.auth) : [];
+      if (open.length) throw new Error(`triggers.webhook without auth is refused (TRIGGER-WEBHOOK-ONE-DOOR): ${open.map(entry => `${entry.trigger.method} ${entry.trigger.path}`).join(', ')}. Add auth (bearer, basic or hmac), or use els HOOK-IN (POST /els/v1/hook/<name>)`);
       for (const entry of entries) {
         const workflowEntry = { workflowName: entry.workflowName, nodeId: entry.nodeId, trigger: entry.trigger };
         const binding: Binding = {

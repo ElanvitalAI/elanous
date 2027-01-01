@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-33D15BB353D8BDDEDCF2-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25 #57081",
+      "reason": "The listed supervisor reads synthetic KPI ticks using the injected clock, including expiry and malformed input."
+    }
+  }
+}

@@ -71,6 +71,7 @@ export function createSimView(deps: RightViewDeps, doorDeps: Omit<ElanSimDoorDep
     id: 'sim',
     title: 'Sim',
     door,
+    target: door.target,
     host,
     hub,
     pushes: () => pushes,

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/IMMUNE-WIN-REAL-HOST-DOWN-ANTIGEN": {
+      "expect": "green",
+      "reason": "A silent owned Windows worker raises one immune handoff while its unconfirmed old body retains its goal.",
+      "greenSince": "IMMUNE-WIN-REAL-HOST-DOWN-ANTIGEN"
+    }
+  }
+}

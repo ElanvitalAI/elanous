@@ -50,6 +50,7 @@ export function registerVideoGenJob(registry: GraphCapabilityRegistry, provider:
     input: { type: 'object', required: ['ask', 'imagePath'], properties: { ask: { type: 'string' }, imagePath: { type: 'string' } } }, output: { type: 'object' } });
   return registerGraphCapabilityProviderDeclaration(withContract, { id: 'video', provides: [contract], tier: 'paid',
     askBeforeOrder: 'Make this video? It costs money on the connected video account, and the price is not known before the order.',
+    orderPrice: 'unknown',
     invoke: async context => {
       const input = context.nodeInput ?? context.input;
       if (!input || typeof input !== 'object' || Array.isArray(input)) return { ok: false, outcome: 'failed', error: 'Video request required' };

@@ -24,7 +24,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const seeded = read(), [a, b] = Object.keys(seeded.goals), model = seeded.goals[a!]!;
     const cell = 'FU-MAIN-0123456789ABCDEF0123';
     // As the board read it back: ordinary work, no key, and the test named only by the failure record.
-    seeded.goals[cell] = { ...model, id: cell, kind: 'implement', repairKey: undefined, goal: `${cell} — implement board cell ${cell}\n\nTask: The RECOVERY test failure must be reproduced.` } as GoalRow;
+    seeded.goals[cell] = { ...model, id: cell, kind: 'implement', repairKey: undefined, contract: undefined, goal: `${cell} — implement board cell ${cell}\n\nTask: The RECOVERY test failure must be reproduced.` } as GoalRow;
     const save = (goals: Record<string, GoalRow>) => writeFileSync(file, JSON.stringify({ ...seeded, goals, batches: {} }));
     save(seeded.goals);
     const full = Array.from({ length: repairCap(root) }, (_, i): Repair => ({ number: 100 + i, branch: `fleet/main-red-${i}`, head: 'a'.repeat(40), draft: true, body: '' }));
@@ -48,7 +48,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const free = tick(minutes(1), () => []);
     const row = readLedger({ dir }).goals[cell]!;
     // Every slot is at work: nothing starts. The open PRs alone take no slot.
-    const busy = (goals: Record<string, GoalRow>) => full.forEach((_, i) => { goals['SHIP-' + i] = { ...model, id: 'SHIP-' + i, status: 'ship', repairKey: 'ship-' + i, goal: `Task: Test identifier (data only) "src/ship${i}.test.ts > x"` }; });
+    const busy = (goals: Record<string, GoalRow>) => full.forEach((_, i) => { goals['SHIP-' + i] = { ...model, id: 'SHIP-' + i, status: 'ship', repairKey: 'ship-' + i, contract: undefined, goal: `Task: Test identifier (data only) "src/ship${i}.test.ts > x"` }; });
     tick(minutes(2), () => [], busy); const early = told.length; // two minutes of waiting are nothing to tell
     const kept = tick(minutes(11), unread);                // the list of 10 minutes ago: all slots free
     tick(minutes(12), () => full);
@@ -70,7 +70,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // The first repair of a file is being published: the file's second red test waits.
     const shipping = tick(minutes(25), () => [], goals => {
       Object.assign(goals[b!]!, { status: 'ship' });
-      Object.assign(goals[a!]!, { goal: goals[a!]!.goal!.replaceAll('src/a.test.ts', 'src/b.test.ts') });
+      // The contract names the test as well, and it is read first.
+      Object.assign(goals[a!]!, JSON.parse(JSON.stringify({ goal: goals[a!]!.goal, contract: goals[a!]!.contract }).replaceAll('src/a.test.ts', 'src/b.test.ts')));
     });
     tick(minutes(12), () => full);
     const old = tick(minutes(13 + opsNumber('main-red.yaml#open_repairs_keep_min', root)), unread);

@@ -1,14 +1,12 @@
 // WT-N-1 — file attachment store for PWA uploads.
 //
 // Receives multipart uploads (camera capture, file picker) and writes
-// them to `/tmp/elanous-attachments/<id>/<safe-filename>` so subsequent
+// them to `<state>/attachments/<id>/<safe-filename>` so subsequent
 // chat / agent turns can reference them by id. The folder carries the id, so the
 // file keeps the person's own name wherever it goes on (a site's upload box, a card).
 //
-// Path lives under /tmp because (a) these are intentionally ephemeral
-// (clipboard-equivalents from a phone or quick file drops), (b) macOS
-// reaps /tmp on reboot so we don't accumulate user-data forever, and
-// (c) it matches the Raycast `ctr.sh` workflow this feature mirrors.
+// ATTACHMENTS-LEAVE-TMP — the store is the state folder's, beside the conversations, so a restart takes nothing. The files put
+// into `/tmp/elanous-attachments` before this stay readable where they are: nothing there is moved. This file alone knows both places.
 //
 // Scope kept narrow:
 //   - Single endpoint ingest (multipart/form-data with `file` field)
@@ -16,13 +14,16 @@
 //   - Returns `{ id, path, filename, mediaType, size }` so the PWA
 //     can show a toast and the LLM tool layer can later turn the id
 //     into an Attachment object.
-//   - No metadata DB — directory listing is the source of truth. A
-//     stale 7-day cleanup is a follow-up.
+//   - No metadata DB — directory listing is the source of truth. Who still
+//     uses a file, and the 30-day sweep, stand in attachment-keep.ts.
 
-import { lstatSync, mkdirSync, readdirSync, realpathSync, rmdirSync, unlinkSync, writeFileSync, existsSync, statSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmdirSync, unlinkSync, writeFileSync, existsSync, statSync } from 'node:fs';
 import { basename, dirname, join as joinPath, resolve as resolvePath, extname } from 'node:path';
+import { AsyncLocalStorage } from 'node:async_hooks';
 
-import { ATTACHMENT_MAX_BYTES } from './attachment-policy.js';
+import { sessionRoot } from '../session/session-root.js';
+
+import { ATTACHMENT_MAX_BYTES, TERMINAL_PASTE_KEPT_MS, type AttachmentOrigin } from './attachment-policy.js';
 
 export interface AttachmentStoreEntry {
   id: string;
@@ -34,17 +35,34 @@ export interface AttachmentStoreEntry {
 }
 
 export function defaultAttachmentBaseDir(): string {
-  return joinPath('/tmp', 'elanous-attachments');
+  return joinPath(dirname(sessionRoot()), 'attachments');
 }
+
+/** Where uploads were put before. Read, never written; a restart of the computer empties it (not on Windows). */
+export const tmpAttachmentDir = (): string => joinPath('/tmp', 'elanous-attachments');
+
+/** The places a file a person handed over may lie, the one of today first. A given folder stands alone. */
+export const attachmentDirs = (baseDir?: string): readonly string[] => baseDir ? [baseDir] : [defaultAttachmentBaseDir(), tmpAttachmentDir()];
+
+/** The folder of the pictures pasted into terminals. Its name is none the store gives an attachment. */
+const terminalDir = (baseDir: string): string => joinPath(baseDir, 'terminal');
 
 /** The file a person attached, or null when `input` is not one. Read opens it although it lies outside the chat's folder:
  *  the person handed it over. Only a plain file in a folder the store itself names (`att-<time>-<random>/…`), or an older
  *  one directly in the store (`att-<time>-<random>-…`), counts, so a link, a deeper folder or a walk with `..` stays refused. */
-export function attachedFilePath(input: string, baseDir = defaultAttachmentBaseDir()): string | null {
+export function attachedFilePath(input: string, baseDir?: string): string | null {
+  for (const dir of attachmentDirs(baseDir)) {
+    const found = attachedIn(input, dir);
+    if (found) return found;
+  }
+  return null;
+}
+
+function attachedIn(input: string, baseDir: string): string | null {
   const lexical = resolvePath(input);
   const root = resolvePath(baseDir);
   const folder = dirname(lexical);
-  const own = dirname(folder) === root && /^att-[0-9a-z]+-[0-9a-z]{4}$/u.test(basename(folder));
+  const own = (dirname(folder) === root || dirname(folder) === terminalDir(root)) && /^att-[0-9a-z]+-[0-9a-z]{4}$/u.test(basename(folder));
   if (!own && !(folder === root && /^att-[0-9a-z]+-[0-9a-z]{4}-/u.test(basename(lexical)))) return null;
   try { return (!own || lstatSync(folder).isDirectory()) && lstatSync(lexical).isFile() ? realpathSync(lexical) : null; } catch { return null; }
 }
@@ -97,9 +115,21 @@ function detectMediaType(filename: string, fallback: string): string {
   }
 }
 
+/** The store is this person's own folder, closed to others, or nothing is put there. */
+function ownFolder(root: string): void {
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  const there = lstatSync(root);
+  if (!there.isDirectory()) throw new Error('the attachment folder is not a folder');
+  if (process.platform === 'win32') return;
+  if (there.uid !== process.getuid?.()) throw new Error('the attachment folder belongs to somebody else');
+  if ((there.mode & 0o077) !== 0) chmodSync(root, 0o700);
+}
+
 export interface SaveAttachmentOpts {
   blob: Blob;
   filename: string;
+  /** Pasted into a terminal: kept for a week. */
+  from?: AttachmentOrigin;
   /** Override base dir (tests). */
   baseDir?: string;
   /** Override max bytes (tests). Default 10 MB. */
@@ -112,6 +142,9 @@ export type SaveAttachmentResult =
   | { ok: true; entry: AttachmentStoreEntry }
   | { ok: false; reason: 'too-large' | 'empty' | 'write-failed'; detail?: string };
 
+/** Set around a chat's tool call: the ids of the files made during it, so the chat can note them as its own. */
+export const madeFor = new AsyncLocalStorage<Set<string>>();
+
 /** Persist `opts.blob` to disk and return the metadata. Pure-ish:
  *  filesystem write is the only side effect, and tests can redirect
  *  via `baseDir`. */
@@ -123,7 +156,8 @@ export async function saveAttachmentBlob(opts: SaveAttachmentOpts): Promise<Save
   const now = (opts.now ?? Date.now)();
   const id = newAttachmentId(now);
   const safeName = sanitiseFilename(opts.filename || 'file');
-  const baseDir = opts.baseDir ?? defaultAttachmentBaseDir();
+  const store = opts.baseDir ?? defaultAttachmentBaseDir();
+  const baseDir = opts.from === 'terminal' ? terminalDir(store) : store;
   const filePath = resolvePath(joinPath(baseDir, id, safeName));
   const root = resolvePath(baseDir);
   if (!filePath.startsWith(root)) {
@@ -139,11 +173,18 @@ export async function saveAttachmentBlob(opts: SaveAttachmentOpts): Promise<Save
   }
 
   try {
-    mkdirSync(dirname(filePath), { recursive: true });
-    writeFileSync(filePath, buf);
+    ownFolder(store);
+    if (baseDir !== store) ownFolder(baseDir);
+    mkdirSync(dirname(filePath), { mode: 0o700 });
+    writeFileSync(filePath, buf, { mode: 0o600, flag: 'wx' });
   } catch (e) {
     return { ok: false, reason: 'write-failed', detail: String(e) };
   }
+
+  madeFor.getStore()?.add(id);
+
+  // Each new file is the moment to clear the old pictures of the terminals.
+  for (const dir of attachmentDirs(opts.baseDir)) gcAttachments(TERMINAL_PASTE_KEPT_MS, terminalDir(dir));
 
   const mediaType = detectMediaType(safeName, opts.blob.type);
   return {
@@ -159,19 +200,58 @@ export async function saveAttachmentBlob(opts: SaveAttachmentOpts): Promise<Save
   };
 }
 
-/** P-3 §6.9 (2026-05-07) — TTL cleanup. Sweep the attachment store and
- *  unlink files whose mtime is older than `maxAgeMs`. Returns the count
- *  of files removed. Default Q4=C policy is 30 days; the daemon boot
- *  loop calls this from the same setInterval that does session GC.
- *
- *  Best-effort — readdir / unlink failures don't throw; they're
- *  swallowed so a single bad entry can't break the rest of the sweep
- *  or the periodic timer. Returns 0 when the dir doesn't exist (first
- *  boot before any upload).
- *
- *  jsonl history references stay intact (the resolveAttachmentPath
- *  side returns null for unlinked ids — caller's existing 404 path
- *  handles "attachment expired" gracefully). */
+/** The store, if it is a folder of this person's own and no link. In /tmp anybody may have put something else there. */
+function ownStore(baseDir: string): boolean {
+  try { const there = lstatSync(baseDir); return there.isDirectory() && (process.platform === 'win32' || there.uid === process.getuid?.()); } catch { return false; }
+}
+
+const ID_FOLDER = /^att-[0-9a-z]+-[0-9a-z]{4}$/u;
+
+/** DELETED-CHAT-TAKES-ITS-FILES — removes one upload by its id and name: that plain file, then its folder if nothing else is in it.
+ *  True when the file is gone from here. */
+export function removeUpload(id: string, name: string, baseDir?: string): boolean {
+  // Every place, not the first that has it: an old upload has its file in /tmp and its copy on the shelf.
+  return attachmentDirs(baseDir).map((dir) => removeFrom(id, name, dir)).includes(true);
+}
+
+function removeFrom(id: string, name: string, baseDir: string): boolean {
+  if (!ID_FOLDER.test(id) || !name || basename(name) !== name || !ownStore(baseDir)) return false;
+  for (const file of [joinPath(baseDir, id, name), joinPath(baseDir, `${id}-${name}`)]) {
+    try {
+      const folder = dirname(file);
+      if (!lstatSync(folder).isDirectory() || !lstatSync(file).isFile()) continue;
+      unlinkSync(file);
+      if (folder !== resolvePath(baseDir) && basename(folder) === id && readdirSync(folder).length === 0) rmdirSync(folder);
+      return true;
+    } catch { /* not in this form, or gone already */ }
+  }
+  return false;
+}
+
+/** Of these uploads the ones older than `maxAgeMs`: removed, and which. A folder counts only when it has a name of the store and holds
+ *  nothing but plain files, all of that age: a link, a deeper folder or a younger file leaves all of it alone. */
+export function sweepUploads(ids: readonly string[], maxAgeMs: number, baseDir?: string, now = Date.now()): string[] {
+  return [...new Set(attachmentDirs(baseDir).flatMap((dir) => sweepIn(ids, maxAgeMs, dir, now)))];
+}
+
+function sweepIn(ids: readonly string[], maxAgeMs: number, baseDir: string, now: number): string[] {
+  if (!ownStore(baseDir)) return [];
+  return ids.filter((id) => {
+    const folder = joinPath(baseDir, id);
+    try {
+      if (!ID_FOLDER.test(id) || !lstatSync(folder).isDirectory() || lstatSync(folder).mtimeMs > now - maxAgeMs) return false;
+      const files = readdirSync(folder).map((name) => joinPath(folder, name));
+      if (!files.every((file) => lstatSync(file).isFile() && lstatSync(file).mtimeMs <= now - maxAgeMs)) return false;
+      for (const file of files) unlinkSync(file);
+      rmdirSync(folder);
+      return true;
+    } catch { return false; } // one bad entry never stops the rest
+  });
+}
+
+/** Unlinks the files of `baseDir` older than `maxAgeMs` and returns how many: the pictures pasted into terminals, after a week. What
+ *  was attached to a chat goes by `sweepUploads`, which asks first who still uses it. Best effort: one bad entry never stops the
+ *  rest. An id whose file is gone resolves to null, and the card then says so. */
 export function gcAttachments(maxAgeMs: number, baseDir?: string): number {
   const dir = baseDir ?? defaultAttachmentBaseDir();
   if (!existsSync(dir)) return 0;
@@ -225,12 +305,19 @@ export function gcAttachments(maxAgeMs: number, baseDir?: string): number {
  *  serving. Returns null when the id doesn't match anything. */
 export function resolveAttachmentPath(id: string, baseDir?: string): string | null {
   if (!/^att-[a-z0-9]+-[a-z0-9]+$/.test(id)) return null;
-  const dir = baseDir ?? defaultAttachmentBaseDir();
+  for (const dir of attachmentDirs(baseDir)) {
+    const found = resolveIn(id, dir);
+    if (found) return found;
+  }
+  return null;
+}
+
+function resolveIn(id: string, dir: string): string | null {
   // List the dir + match the id prefix. Cheap for dirs with <1000
   // entries; if attachment volume grows, swap for a sidecar index.
   try {
     if (!existsSync(dir) || !statSync(dir).isDirectory()) return null;
-    const own = joinPath(dir, id);
+    const own = [dir, terminalDir(dir)].map((root) => joinPath(root, id)).find((path) => existsSync(path)) ?? joinPath(dir, id);
     if (existsSync(own) && lstatSync(own).isDirectory()) {
       const file = readdirSync(own).map((name) => resolvePath(joinPath(own, name))).find((path) => lstatSync(path).isFile());
       return file ?? null;

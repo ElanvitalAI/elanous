@@ -15,11 +15,15 @@ test('GOAL-RELEASE-HEAVY-STEPS-REMOTE-PROOF · C1 E1 U1 C2', async () => {
   const events: Array<{ kind: string; data: unknown }> = [];
   const universeRoot = mkdtempSync(join(tmpdir(), 'sim-release-heavy-'));
   dirs.push(universeRoot);
-  const ctx = {
+  const ctx: SimWorldScenarioContext = {
     world: 'supervisors', scenarioId: 'GOAL-RELEASE-HEAVY-STEPS-REMOTE-PROOF', seed: 1, engine: 'legacy', universeRoot,
-    recorder: { event: (kind: string, data: unknown) => { events.push({ kind, data }); } },
+    recorder: {
+      ...createSimWorldRecorder({ dir: join(universeRoot, 'rec'), world: 'supervisors', scenario: 'GOAL-RELEASE-HEAVY-STEPS-REMOTE-PROOF', seed: 1, engine: 'legacy' }),
+      event: (kind: string, data: unknown) => { events.push({ kind, data }); },
+    },
+    readProduct: () => { throw new Error('product file was not requested'); },
     random: () => 0.5, device: () => { throw new Error('no device'); },
-  } as unknown as SimWorldScenarioContext;
+  };
   expect(simWorldScenarios.map((s) => s.id)).toEqual(['GOAL-RELEASE-HEAVY-STEPS-REMOTE-PROOF']);
   expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
   const record = events.find((e) => e.kind === 'release.heavy-steps.remote')?.data as {

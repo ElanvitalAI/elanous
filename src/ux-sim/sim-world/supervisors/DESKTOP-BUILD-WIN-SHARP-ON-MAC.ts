@@ -10,6 +10,7 @@ import { readGraphContext } from '../../../../scripts/release-loop/node-verdict.
 import { simWorldScenarios as desktopGraph } from '../desktop/release-desktop-assets-in-graph.js';
 import type { SimWorldScenario } from '../types.js';
 import { desktopBuildPositive } from './desktop-build-positive.js';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'DESKTOP-BUILD-WIN-SHARP-ON-MAC',
@@ -42,7 +43,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const context = join(root, 'context.json');
       contextPath = context;
       expectedCommit = commit;
-      const graph = parse(readFileSync(new URL('../../../../graphs/release/release-loop.yaml', import.meta.url), 'utf8')) as {
+      const graph = readGraphFile(new URL('../../../../graphs/release/release-loop.yaml', import.meta.url)) as {
         graph_id: string; nodes: Array<{ node_id: string; recipe?: string }>;
       };
       const buildNode = graph.nodes.find(node => node.recipe === 'cmd:desktop-build');

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66309-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-66309",
+      "reason": "Both English and Korean app card usage regression tests exercise the real component."
+    }
+  }
+}

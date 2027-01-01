@@ -1,4 +1,5 @@
 import type { Command } from 'commander';
+import { signUpMarkOf } from '../browser-shared/site-credentials.js';
 import { existsSync, readFileSync, linkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
@@ -689,14 +690,17 @@ export function registerSecretCommands(program: Command, deps: SecretCliDeps = {
         const ids = await cli.listSecrets();
         if (options.json) {
           const expiry = new Map(cli.listVaultMetadata().map((item: Pick<VaultItemMeta, 'id' | 'expiresAt'>) => [item.id, item.expiresAt]));
-          const entries: Array<{ name: string; service: string | null; last4: string | null; storage: string; scope: 'internal' | 'personal'; expiresAt?: string }> = [];
+          const entries: Array<{ name: string; service: string | null; last4: string | null; storage: string; scope: 'internal' | 'personal'; expiresAt?: string; signUp?: { host: string; account: string } }> = [];
           for (const name of ids) {
             const service = serviceForStoredName(name);
             const internal = isInternalVaultName(name);
             const value = internal ? undefined : await cli.getSecret(name);
             const count = desktopVaultPolicy.last_characters;
             const expiresAt = expiry.get(name);
-            entries.push({ name, service: service?.id ?? null, last4: value && value.length > count ? value.slice(-count) : null, storage: cli.storageBackend(), scope: internal ? 'internal' : 'personal', ...(expiresAt ? { expiresAt } : {}) });
+            // A sign-up nobody saw succeed is shown with its site and account, so that it does not pass for a real one.
+            const usernameId = signUpMarkOf(name), account = usernameId ? await cli.getSecret(usernameId) : undefined;
+            const signUp = usernameId && account ? { host: usernameId.split(':')[1]!, account } : undefined;
+            entries.push({ name, service: service?.id ?? null, last4: value && value.length > count ? value.slice(-count) : null, storage: cli.storageBackend(), scope: internal ? 'internal' : 'personal', ...(expiresAt ? { expiresAt } : {}), ...(signUp ? { signUp } : {}) });
           }
           cli.output.log(JSON.stringify({ entries }));
         } else if (ids.length === 0) cli.output.log('no secrets');

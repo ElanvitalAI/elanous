@@ -71,6 +71,7 @@ async function bootSteerHarness(): Promise<SteerHarness> {
   const shutdownCtrl = new AbortController();
   let onConnection: AcpConnectionHandler | null = null;
   const serverDone = runAcpServer({
+    extMethodAllowlist: ['elanous/session/steer'],
     transportFactory: async (handler): Promise<AcpTransportServer> => {
       onConnection = handler;
       return {

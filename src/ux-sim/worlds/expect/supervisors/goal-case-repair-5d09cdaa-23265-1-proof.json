@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-5D09CDAA-23265-1-PROOF": {
+      "expect": "green",
+      "reason": "Undo measurement titles remain safe through enqueue and shipment.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

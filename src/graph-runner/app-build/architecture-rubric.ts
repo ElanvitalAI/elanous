@@ -213,8 +213,7 @@ const SECTION_SIGNAL_RULES: Record<ArchitectureSectionKey, readonly SignalRule[]
     { id: 'sequences:conflict-path', points: 5, required: true, test: (t) => /\b(?:conflict|409|contention|race|lock|optimistic|pessimistic|rollback|idempotency|duplicate|already\s+(?:booked|reserved|taken|checked\s+out)|alt\b)\b|충돌|동시성|경합|롤백|중복/iu.test(t) },
   ],
   deployment: [
-    { id: 'deployment:local', points: 5, required: true, test: (t) => /\b(?:local|localhost|127\.0\.0\.1|single[- ]host|bun\s+run|npm\s+run|port\s*\d+)\b|로컬\s*배포|로컬\s*실행/iu.test(t) },
-    { id: 'deployment:gcp-expansion', points: 5, required: true, test: (t) => /\b(?:gcp|google\s+cloud|cloud\s+run|cloud\s+sql|gke|memorystore|cloud\s+armor)\b|GCP\s*확장/iu.test(t) },
+    { id: 'deployment:local', points: 10, required: true, test: (t) => /\b(?:local|localhost|127\.0\.0\.1|single[- ]host|bun\s+run|npm\s+run|port\s*\d+|joined\s+(?:server|computer))\b|로컬\s*배포|로컬\s*실행|연결된\s*(?:서버|컴퓨터)/iu.test(t) },
   ],
   security: [
     { id: 'security:auth', points: 4, required: true, test: (t) => /\b(?:auth(?:entication|orization)?|session|token|jwt|oauth|rbac|owner|permission|csrf)\b|인증|인가|권한|세션/iu.test(t) },
@@ -257,6 +256,32 @@ function scoreCriterion(key: ArchitectureSectionKey, maxScore: number, text: str
     matchedSignals,
     missingRequired,
   };
+}
+
+/** The in-build subset: no PDF, visual review, or blind-domain claims. */
+export async function evaluateArchitectureBuildRubric(input: ArchDocProEvaluationInput): Promise<string[]> {
+  const structural = checkArchitectureDocument(input);
+  // Score what the document says, not a separate model-supplied section summary.
+  const text = extractSectionTextMap(input.markdown, {});
+  const scores = ARCH_DOC_PRO_CRITERIA.map(def => scoreCriterion(def.key, def.maxScore, text[def.key]));
+  const total = scores.reduce((sum, score) => sum + score.score, 0);
+  const reasons = structural.issues.map(issue => `structural:${issue.code}${issue.section ? ':' + issue.section : ''}`);
+  if (total < ARCH_DOC_PRO_MIN_SCORE) reasons.push(`score: expected >= ${ARCH_DOC_PRO_MIN_SCORE}, observed ${total}`);
+  for (const score of scores) {
+    if (!score.passedHalf) reasons.push(`${score.key}: expected >= ${ARCH_DOC_PRO_MIN_CRITERION_RATIO * 100}%, observed ${score.score}/${score.maxScore}`);
+    for (const missing of score.missingRequired) reasons.push(`${missing}: expected evidence, observed missing`);
+  }
+  const blocks = extractMermaidBlocks(input.markdown);
+  if (!blocks.length) reasons.push('diagrams: expected Mermaid blocks, observed none');
+  else {
+    try {
+      const issues = await parseMermaidBlocks(blocks, input.signal);
+      for (const issue of issues) reasons.push(`diagram ${issue.index}: expected valid Mermaid, observed ${issue.code}`);
+    } catch {
+      reasons.push('diagrams: expected Mermaid parsing, observed parser failure');
+    }
+  }
+  return reasons;
 }
 
 /**

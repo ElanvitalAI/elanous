@@ -131,7 +131,7 @@ const OUTWARD_ARGV: readonly (readonly string[])[] = [
 /** The outward action's identity (tool + target), or null when the call has no outward effect. */
 export function outwardActionKey(name: string, args: unknown): string | null {
   if (OUTWARD_TOOLS.has(name)) return `${name}|${normalizeToolArgs(args)}`;
-  if (name !== 'Bash' && name !== 'RunShell') return null;
+  if (name !== 'Bash' && name !== 'RunShell' && name !== 'PowerShell') return null;
   const command = args && typeof args === 'object' && typeof (args as Record<string, unknown>).command === 'string' ? (args as { command: string }).command : '';
   // Each `&&` / `;` / `|` segment is a separate action; the first outward segment decides (one call = one action).
   for (const segment of command.split(/&&|\|\||;|\|/u)) {

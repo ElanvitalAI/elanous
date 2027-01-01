@@ -103,7 +103,7 @@ export function brandLikelyVisionCapable(brand: LlmBrand | undefined): boolean {
     case 'local':
       return false; // local model 일반적으로 text-only
     case 'glm':
-      return true; // GLM 직결은 이미지가 든 요청을 비전 형제(glm-5.3-flash)로 돌린다(zai-coding-plan.ts)
+      return true; // GLM 직결은 이미지가 든 요청을 비전 형제로 돌린다(5.4 는 스스로 본다)(zai-coding-plan.ts)
     case 'openrouter':
       return true; // 모델을 모를 때는 다른 cloud brand 와 같은 낙관(모델을 알면 isVisionCapableModel 이 카탈로그로 가른다)
   }
@@ -133,7 +133,7 @@ export type VisionWireAxis = 'userMessage' | 'toolResult';
  *   anthropic/claude-{opus-5.5,sonnet-5.5,sonnet-5,haiku-5.5,fable-5.x,opus-4.x} = text+image+file ·
  *   x-ai/grok-4.{20,3,5,6,7} = text+image+file · google/gemini-3.x = text+image+… ·
  *   openai/gpt-6.x(terra·sol·luna·astra) = text+image+file ·
- *   z-ai/glm-5.3-flash(·flashx) · glm-5v-turbo · glm-4.6v · glm-4.5v = image ✅ / z-ai/glm-5.3 · 5.2 · 5.1 · 5 · 4.7(-flash) · 4.6 · 4.5 = text-only ❌.
+ *   z-ai/glm-5.4 = text+image+video ✅ (2026-12-29) · z-ai/glm-5.3-flash(·flashx) · glm-5v-turbo · glm-4.6v · glm-4.5v = image ✅ / z-ai/glm-5.3 · 5.2 · 5.1 · 5 · 4.7(-flash) · 4.6 · 4.5 = text-only ❌.
  * 입력 = upstream id(`<vendor>/<model>`, 소문자 · `openrouter/` 없음). 반환 = 사실(true/false) 또는 undefined(모른다).
  */
 export function builtinVisionFact(upstreamId: string): boolean | undefined {
@@ -159,7 +159,7 @@ export function builtinVisionFact(upstreamId: string): boolean | undefined {
   }
 }
 
-/** GLM 비전 규칙(z.ai id 와 OpenRouter `z-ai/` id 공용) — flash 5.3+ 와 «V» 변형만 이미지 · 나머지 glm 은 text-only. */
+/** GLM 비전 규칙(z.ai id 와 OpenRouter `z-ai/` id 공용) — 5.4 이후의 큰 모델 · flash 5.3+ · «V» 변형만 이미지 · 나머지 glm 은 text-only. */
 export function glmVisionFact(model: string): boolean | undefined {
   const m = model.toLowerCase().replace(/^z-ai\//, '');
   if (!m.startsWith('glm-')) return undefined;
@@ -170,6 +170,8 @@ export function glmVisionFact(model: string): boolean | undefined {
     const minor = Number(flash[2] ?? 0);
     return major > 5 || (major === 5 && minor >= 3);                // glm-5.3-flash(·flashx) ✅ · glm-4.7-flash ❌
   }
+  const plain = /^glm-(\d+)(?:\.(\d+))?(?:$|:)/.exec(m);          // glm-5.4 ✅ · glm-5.3 ❌ · 변형(-prime 등)은 확인 전까지 ❌
+  if (plain) return Number(plain[1]) > 5 || (Number(plain[1]) === 5 && Number(plain[2] ?? 0) >= 4);
   return false;
 }
 

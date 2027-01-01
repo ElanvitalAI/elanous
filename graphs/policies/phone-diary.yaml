@@ -1,0 +1,38 @@
+schema: 1
+# The diary of a phone (src/phone-diary): what is kept on this computer, and how the two talk.
+keep_days: 7
+# One phone's rows on this computer; past that the oldest days go first.
+keep_bytes: 5000000
+# One sending.
+body_max_bytes: 200000
+rows_max: 500
+# A clock of a phone may be wrong; a row from further ahead than this is written down as «now».
+ahead_ms: 120000
+# How many books (one per start of the app or its page) are remembered, so that nothing is written twice.
+books: 400
+# How many numbers of a book that did not come yet are remembered: such a row is still taken when it comes later.
+missing_max: 300
+# An order that no phone took in this time is over.
+order_ms: 600000
+# The page asks once a minute. An order it did not take in this time goes to the app around it, which can load a dead page again.
+page_first_ms: 90000
+orders_waiting_max: 5
+orders_kept: 50
+# `eln phone status`: a phone in front asks at least once a minute.
+here_ms: 90000
+errors_shown: 3
+# `eln phone logs`: without --since, and the most lines.
+since_default_ms: 1800000
+lines_max: 400
+# What this computer adds to the same minutes. Only the time and these words are shown, never what the row holds.
+service:
+  - { category: acp.session, event: prompt-start, says: chat-question }
+  - { category: acp.session, event: prompt-end, says: chat-answer }
+  - { category: acp.session, event: prompt-failed, says: chat-failed }
+  - { category: nexus.lifecycle, event: start, says: service-start }
+  - { category: auth.phone-key, event: claimed, says: phone-connected }
+  - { category: auth.phone-key, event: ended, says: phone-ended }
+  - { category: notices, event: no-phone, says: notice-no-phone }
+  - { category: notices, event: push-failed, says: notice-failed }
+  - { category: members.notice-push, event: apple-refused, says: notice-refused }
+  - { category: members.notice-push, event: key-refused, says: notice-refused }

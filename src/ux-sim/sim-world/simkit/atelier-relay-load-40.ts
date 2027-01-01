@@ -252,7 +252,7 @@ export function createRelayLoad40World(opts: RelayLoad40WorldOptions): RelayLoad
         return Response.json({ upload_url: `${MEDIA_ORIGIN}/upload`, public_url: `${MEDIA_ORIGIN}/photo` });
       }
       if (path === '/upload') return new Response(null, { status: 200 });
-      if (path === higgsfieldPolicy.video.path) {
+      if (path === higgsfieldPolicy.seatVideo.path) {
         const body = JSON.parse(String(init.body ?? '{}')) as { prompt?: string };
         if (inject429 && !injected429 && body.prompt?.includes(rateLimitTarget)) {
           injected429 = true;
@@ -561,7 +561,7 @@ export async function runRelayLoad40(opts: RelayLoad40Options = {}): Promise<Rel
             const input = {
               image_b64: PNG_B64,
               prompt: `Tour camera seat-${idx}`,
-              seconds: higgsfieldPolicy.video.defaultSeconds,
+              seconds: higgsfieldPolicy.seatVideo.defaultSeconds,
             };
             const first = await runJob(seat.higgsfieldToken, JOB_VIDEO, input);
             if (!first.ok && first.status === 429 && first.body.error?.code === 'rate-limited') {
@@ -598,7 +598,7 @@ export async function runRelayLoad40(opts: RelayLoad40Options = {}): Promise<Rel
       const secondVideo = await runJob(redeemed[0]!.higgsfieldToken, JOB_VIDEO, {
         image_b64: PNG_B64,
         prompt: 'Second video attempt',
-        seconds: higgsfieldPolicy.video.defaultSeconds,
+        seconds: higgsfieldPolicy.seatVideo.defaultSeconds,
       });
       if (!secondVideo.ok) countRefusal(secondVideo.body.error?.code);
 

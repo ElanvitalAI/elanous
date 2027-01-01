@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: A-CLOSED-REVIEW-IS-NOT-ASKED-AGAIN, module: src/ux-sim/sim-world/supervisors/A-CLOSED-REVIEW-IS-NOT-ASKED-AGAIN.ts }

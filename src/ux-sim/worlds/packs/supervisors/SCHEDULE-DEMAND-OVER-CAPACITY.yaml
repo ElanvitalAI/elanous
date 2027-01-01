@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SCHEDULE-DEMAND-OVER-CAPACITY
+    module: src/ux-sim/sim-world/supervisors/SCHEDULE-DEMAND-OVER-CAPACITY.ts

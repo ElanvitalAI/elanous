@@ -4,7 +4,7 @@
 // requests and the ssh hop.
 import { nodeShipRound } from '../../../kit/fleet-conductor/ship-round.js';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { AgentRegistry } from '../../../agent/registry.js';
 import { buildCliAgentTools } from '../../../cli/agent-cli.js';
@@ -29,7 +29,7 @@ const HOST = 'worker-1', START = Date.parse('2026-12-23T00:00:00Z');
 export const git: ChildHarnessHost['git'] = (cwd, args) => execFileSync('git', ['-C', cwd, '-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 interface Pr { branch: string; file?: string; title?: string; labels?: string[]; state?: string; conflict?: boolean; /** what the pull request, and main after it, write into `file` */ text?: string; main?: string; /** main deletes `file` */ gone?: boolean; /** out of draft */ ready?: true }
 
-export async function world(root: string, prs: Record<number, Pr>, ids = Object.keys(prs).map(n => `LAND-REPAIR-${n}`), share = 1, behind = false, most?: number) {
+export async function world(root: string, prs: Record<number, Pr>, ids = Object.keys(prs).map(n => `LAND-REPAIR-${n}`), share = 1, behind: boolean | 'shut' = false, most?: number, keepPrs: readonly number[] = []) {
   const at = (d: string) => join(root, d), origin = at('origin.git'), hq = at('hq'), host = at('host'), state = at('state'), dir = join(state, 'loop-agents/fleet-conductor');
   for (const d of ['seed/src/auth', 'seed/src/billing', 'seed/graphs/policies', 'state/land-graph']) mkdirSync(at(d), { recursive: true });
   mkdirSync(dir, { recursive: true });
@@ -52,15 +52,18 @@ export async function world(root: string, prs: Record<number, Pr>, ids = Object.
   if (Object.values(prs).some(p => p.conflict)) push('main', 'src/shared.py', 'main went another way\n');
   if (behind) push('main', 'src/shared.py', 'main went on\n'), Object.values(prs).forEach(p => { git(seed, ['checkout', '-q', '--detach', 'origin/main']); writeFileSync(join(seed, 'src/part.py'), 'newer\n'); git(seed, ['commit', '-qam', 'on new main']); git(seed, ['push', '-qf', 'origin', `HEAD:refs/heads/${p.branch}`]); });
   for (const d of [hq, host]) git(root, ['clone', '-q', '-b', 'main', origin, d]);
+  // Both checkouts need the PR refs even when the product does not seed them on placement.
+  for (const d of [hq, ...(!behind ? [host] : [])]) for (const p of Object.values(prs))
+    git(d, ['fetch', '-q', 'origin', `+refs/heads/${p.branch}:refs/heads/${p.branch}`]);
   if (behind) for (const args of [['checkout', '-q', '-B', 'main', 'HEAD~1'], ['for-each-ref', '--format=delete %(refname)', 'refs/remotes']]) { const out = git(host, args); if (out) execFileSync('git', ['-C', host, 'update-ref', '--stdin'], { input: out.split('\n').filter(l => !l.endsWith('/HEAD')).join('\n') }); }
   writeFileSync(join(host, '.git/info/exclude'), '.elanous/\n');   // the real repository ignores the folder a body's tools write their log into
   // The host has no login: its own way to the remote is shut after the clone.
-  git(host, ['remote', 'set-url', '--push', 'origin', at('no-login')]);
+  git(host, ['remote', 'set-url', '--push', 'origin', at('no-login')]); if (behind === 'shut') git(host, ['remote', 'set-url', 'origin', at('no-login')]);
   const hop = at('hop'); writeFileSync(hop, '#!/bin/sh\nfor cmd do :; done\nexec sh -c "$cmd"\n', { mode: 0o700 });
   const open = await setOpsValue({ key: 'capsule-isolation.yaml#capsule.isolation.max_subagent_level', value: 3, by: 'OP', why: 'Synthetic opening' }, { stateRoot: state });
   if (!open.ok) throw Error(JSON.stringify(open));
   const shipped = loadFleetConductorPolicy();
-  const policy = { ...shipped, placement: { ...shipped.placement, remoteRepo: host, hostBatchesMax: 100, hostCoresPerBatch: 1 }, ship: { ...shipped.ship, cwd: hq, gitSsh: hop, repairSeedMaxBytes: most ?? shipped.ship.repairSeedMaxBytes },
+  const policy = { ...shipped, foreignPr: { ...shipped.foreignPr, keepPrs }, placement: { ...shipped.placement, remoteRepo: host, hostBatchesMax: 100, hostCoresPerBatch: 1 }, ship: { ...shipped.ship, cwd: hq, gitSsh: hop, repairSeedMaxBytes: most ?? shipped.ship.repairSeedMaxBytes },
     yield: { ...shipped.yield, subagentShare: share, subagentHostMax: 9, subagentCodeMax: 9, subagentBrainMax: 9 } };
   const goal = (id: string): GoalRow => ({ id, version: 'sim', kind: 'land-repair', world: 'ops', priority: 'P0', title: id, done: 'the check is green', route: 'goal', why: '', status: 'verified', attempts: 0,
     at: new Date(START).toISOString(), triedHosts: [], goal: writeGoal({ id, version: 'sim', priority: 'P0', title: id, done: 'the check is green', kind: 'land-repair', world: 'ops' }, 'src/part.py is red', policy) });
@@ -101,16 +104,18 @@ export async function world(root: string, prs: Record<number, Pr>, ids = Object.
     } finally { store.close(); }
   };
   /** Run the real child-harness and retain its actual batch envelope for harvest. Only the model process is synthetic. */
-  const capsuleBody = async (x: (typeof launches)[number]) => {
+  const capsuleBody = async (x: (typeof launches)[number], script = `await Bun.write('src/part.py', await Bun.file('src/part.py').text() + 'repaired\\n');`) => {
     const store = new WorkerRegistryStore(':memory:');
     let cwd = '';
     const saved = Object.fromEntries(Object.keys(x.env).map(key => [key, process.env[key]]));
     Object.assign(process.env, x.env);
     try {
       // This world's repositories have their own history, not the caller's pinned universe HEAD.
-      const { ELANOUS_UNIVERSE_HEAD_SHA: _outerHead, ...isolatedEnv } = { ...process.env, ...x.env };
+      const { ELANOUS_UNIVERSE_HEAD_SHA: _outerHead, ELANOUS_CAPSULE_PROD_DISPATCH: _prodDispatch, ...isolatedEnv } = { ...process.env, ...x.env };
+      // This scene substitutes the model process; it is not a production dispatch.
+      delete process.env.ELANOUS_CAPSULE_PROD_DISPATCH;
       const driver = createChildHarnessFleetDriver({ ...realChildHarnessHost, git,
-        start: (_args, dir) => { cwd = dir; return spawn(process.execPath, ['-e', `await Bun.write('src/part.py', await Bun.file('src/part.py').text() + 'repaired\\n'); console.log(JSON.stringify({ stage: 'worktree-completed', ok: true, runId: 'sim', engine: 'graph' }));`], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] }); },
+        start: (_args, dir) => { cwd = dir; return spawn(process.execPath, ['-e', `${script} console.log(JSON.stringify({ stage: 'worktree-completed', ok: true, runId: 'sim', engine: 'graph' }));`], { cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] }); },
         openDraftPr: () => { throw Error('capsule must not open a PR'); },
       }, { env: isolatedEnv, afterDone: null, interruptionPoll: async () => null });
       const workdir = resolveElanWorkdirContract({ ...currentElanWorkdirFacts({ run: x.batch, repo: host }), universe: 'sim', stateRoot: state, configDir: at('config'), prodRoot: at('prod'), stateDirSource: 'sim' }, loadElanWorkdirPolicy());
@@ -148,14 +153,21 @@ export async function world(root: string, prs: Record<number, Pr>, ids = Object.
     const log = at(`asks-${once}`), pack = at('upload-pack'); writeFileSync(log, ''); writeFileSync(pack, `#!/bin/sh\necho x >> '${log}'\nexec git-upload-pack "$@"\n`, { mode: 0o700 });
     git(hq, ['config', 'remote.origin.uploadpack', pack]);
     const reader = once ? repairFactsReader(policy, hq) : (t: Parameters<typeof liveRepairFacts>[0]) => liveRepairFacts(t, policy, hq);
-    const facts = Object.entries(prs).map(([n, p]) => reader({ pr: Number(n), branch: p.branch, head: tip(p.branch) })), asked = readFileSync(log, 'utf8').length / 2, old = reader({ pr: 0, branch: Object.values(prs)[0]!.branch, head: tip('main') });
+    const trace = at(`git-trace-${once}`), previousTrace = process.env.GIT_TRACE2_EVENT;
+    writeFileSync(trace, ''); process.env.GIT_TRACE2_EVENT = trace;
+    let facts: ReturnType<typeof liveRepairFacts>[];
+    try { facts = Object.entries(prs).map(([n, p]) => reader({ pr: Number(n), branch: p.branch, head: tip(p.branch) })); }
+    finally { if (previousTrace === undefined) delete process.env.GIT_TRACE2_EVENT; else process.env.GIT_TRACE2_EVENT = previousTrace; }
+    const commands = readFileSync(trace, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as { event: string; argv?: string[] })
+      .filter(row => row.event === 'start' && row.argv?.[0] === 'git').map(row => row.argv!);
+    const asked = readFileSync(log, 'utf8').length / 2, old = reader({ pr: 0, branch: Object.values(prs)[0]!.branch, head: tip('main') });
     git(hq, ['config', '--unset', 'remote.origin.uploadpack']);
-    return { facts, old, asked };
+    return { facts, old, asked, commands };
   };
   const sent = () => git(host, ['for-each-ref', '--format=x', 'refs/heads/capsule-base']).trim() !== '';
   /** The read of a round, on a build installed at `installedAt`; `gone` = the host does not answer. */
   const reread = async (installedAt: string, lane = '', gone = false) => { const x = d(); await runConductorNode('read', { ...x, ports: { ...ports, comebackInstallAt: () => installedAt, hqLaneText: () => lane } }); if (gone) renameSync(host, at('host-gone')); await nodeShipRound(d()); };
-  return { deps: d, d, policy, at, reread, launches, asks, race, answer, sent, reviewFails, placed, body, harvest: async () => { nodeHarvest(d()); await nodeShipRound(d()); }, autopsy: () => runConductorNode('autopsy', d()), row: (id = ids[0]!) => readLedger(d()).goals[id]!, batches: () => Object.values(readLedger(d()).batches),
+  return { deps: d, d, policy, at, reread, launches, asks, race, answer, sent, reviewFails, placed, body, harvest: async () => { nodeHarvest(d()); await nodeShipRound(d()); }, settle: async (with_: ConductorDeps) => { nodeHarvest(with_); await nodeShipRound(d()); }, autopsy: () => runConductorNode('autopsy', d()), row: (id = ids[0]!) => readLedger(d()).goals[id]!, batches: () => Object.values(readLedger(d()).batches),
     push, tip, capsuleBody,
     show: (branch: string, file: string) => git(origin, ['show', `${branch}:${file}`]), grew: (from: string, branch: string) => { try { git(origin, ['merge-base', '--is-ancestor', from, branch]); return from !== tip(branch); } catch { return false; } },
     heads: () => git(origin, ['for-each-ref', '--format=%(refname:short)', 'refs/heads']).trim().split('\n').sort(), log: () => readFileSync(join(dir, 'events.jsonl'), 'utf8'), state };
@@ -169,7 +181,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const own = { 42: { branch: 'fleet/part-42' } };
       // the ordinary way: placed as a subagent, no login used, pushed by HQ to that branch only
       const a = await world(join(root, 'whole'), own), before = a.tip('fleet/part-42'), [first, ...more] = a.placed();
+      // Fail here, before a missing placement can make later git operations crash.
+      if (first?.kind !== 'subagent' || more.length !== 0)
+        return simWorldFailure('assertion: eligible repair must be placed as one subagent at share 1', JSON.stringify({ kinds: [first, ...more].map(x => x?.kind) }));
       const made = await a.body(first, 'echo repaired >> src/part.py'); await a.harvest();
+      if (!a.grew(before, 'fleet/part-42') || a.show('fleet/part-42', 'src/part.py') !== 'change of 42\nrepaired\n')
+        return simWorldFailure('assertion: the fixed commit must reach the PR branch', JSON.stringify({ before, after: a.tip('fleet/part-42'), body: made.summary }));
+      // foreign_pr.keep_prs excludes a seat's branch (fleet-owned branches have a different rule, #62447).
+      const excluded = await world(join(root, 'excluded'), { 42: { branch: 'UX/part-42' } }, undefined, 1, false, undefined, [42]);
+      const excludedPlacements = [...excluded.placed(), ...excluded.placed()];
+      if (excludedPlacements.length !== 0)
+        return simWorldFailure('assertion: an excluded PR must be placed zero times', JSON.stringify({ placements: excludedPlacements.map(x => ({ kind: x.kind, goals: x.goals.map(g => g.id) })) }));
       const whole = [a.sent(), first?.kind, more.length, first?.env.ELANOUS_REPAIR_HEAD === before, made.state, a.show('fleet/part-42', 'src/part.py'), a.grew(before, 'fleet/part-42'), a.heads().join(), a.row().pr ?? a.row().ship?.pr, a.row().ship?.head === a.tip('fleet/part-42')];
       // U1 a failed review makes the goal by itself, and its repair reaches the branch
       const u = await world(join(root, 'review'), own, []), cell = await u.reviewFails(42), asked = u.placed(), told = asked[0]?.goals[0]?.goal ?? '';
@@ -183,8 +205,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const s = await world(join(root, 'strays'), own), [z] = s.placed(), at = s.tip('fleet/part-42');
       s.answer(z!, 'src/auth/session.py'); await s.harvest();
       const strays = [z?.kind, s.tip('fleet/part-42') === at, s.row().status, s.row().isolationLevel, /"why":"the repair touched: [^"]*src\/auth\/session.py/.test(s.log())];
-      // a host without the commit that the pull request left main at gets nothing from HQ
-      const o = await world(join(root, 'behind'), own, undefined, 1, true), old = [o.placed().map(x => x.kind), o.sent(), /"repair-not-seeded"/.test(o.log())];
+      // a host without the commit that the pull request left main at fetches main itself; when it cannot, it gets nothing from HQ
+      const slow = await world(join(root, 'late'), own, undefined, 1, true), late = [slow.placed().map(x => x.kind), slow.sent(), /"repair-not-seeded"/.test(slow.log()), existsSync(join(root, 'late/host/.git/elanous-fetch-coalesce/repository-fetch.lock'))];
+      const o = await world(join(root, 'behind'), own, undefined, 1, 'shut'), old = [o.placed().map(x => x.kind), o.sent(), /"repair-not-seeded"/.test(o.log())];
       const v = await world(join(root, 'big'), own, undefined, 1, false, 1), big = [v.placed().map(x => x.kind), v.sent(), /pull request are \d+ bytes, over 1/.test(v.log())];
       // the share draws new work only: at zero the same repair still goes to a subagent (RED-REPAIR-STARTS-NOW)
       const without = (await world(join(root, 'share'), own, undefined, 0)).placed().map(x => x.kind);
@@ -196,6 +219,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       await b.body(again, 'echo repaired >> src/part.py'); await b.harvest();
       const moved = [kept, ...back, again?.kind, again?.env.ELANOUS_REPAIR_HEAD === theirs, b.show('fleet/part-42', 'src/shared.py'), b.show('fleet/part-42', 'src/part.py')];
       // E2 held, security, money, another seat's branch: each keeps the way it has today
+      // A seat's branch only waits («the owner may still be working on the branch»): no heavier body is marked, for a light one may take it when the owner is done.
       const kinds: [string, Pr][] = [['label', { branch: 'fleet/a', labels: ['hold:review'] }], ['landing hold', { branch: 'fleet/b' }], ['security', { branch: 'fleet/c', file: 'src/auth/session.py' }], ['money', { branch: 'fleet/d', file: 'src/billing/charge.py' }],
         ['seat', { branch: 'UX/e' }]];
       const stays: unknown[] = [];
@@ -217,11 +241,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const next = f.row('LAND-REPAIR-43').status;
       const level = f.row().isolationLevel;
       const heavier = f.placed().map(z => z.kind);
-      const got = { whole, moved, stays, closed, twice: [one, two], fails: [failed.state, level, next, heavier], review, without, strays, old, big, raced };
+      const got = { whole, moved, stays, closed, twice: [one, two], fails: [failed.state, level, next, heavier], review, without, strays, late, old, big, raced };
       const want = { whole: [true, 'subagent', 0, true, 'done', 'change of 42\nrepaired\n', true, 'fleet/part-42,main', 42, true], moved: [true, 'verified', 0, 'subagent', true, 'somebody else\n', 'change of 42\nrepaired\n'],
-        stays: kinds.map(([name], i) => [name, false, 'L3', ['held', 'held', 'security', 'security', 'another'][i]]), closed: [0, 'carded', true, 0, 'carded'], twice: [1, 0], fails: ['failed', 'L3', 'placed', ['child-harness']],
+        stays: kinds.map(([name], i) => [name, false, name === 'seat' ? undefined : 'L3', ['held', 'held', 'security', 'security', 'the'][i]]), closed: [0, 'carded', true, 0, 'carded'], twice: [1, 0], fails: ['failed', 'L3', 'placed', ['child-harness']],
         review: [['added'], ['subagent'], true, false, 'change of 42\nrepaired\n'], without: ['subagent'],
-        strays: ['subagent', true, 'verified', 'L3', true], old: [['child-harness'], false, true], big: [['child-harness'], false, true], raced: [true, 'verified', 0, true] };
+        strays: ['subagent', true, 'verified', 'L3', true], late: [['subagent'], true, false, false], old: [['child-harness'], false, true], big: [['child-harness'], false, true], raced: [true, 'verified', 0, true] };
       return JSON.stringify(got) === JSON.stringify(want) ? { ok: true as const } : simWorldFailure('a repair went to the wrong body, or its push was wrong', JSON.stringify({ got, want, made: made.summary, why: failed.summary, log: r.log().slice(-1800), told }));
     } finally { setTestStateRoot(previous ?? null); }
   },

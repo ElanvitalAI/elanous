@@ -3,7 +3,8 @@ import * as realChildProcess from 'node:child_process';
 
 import { mountShareIfEnabled } from '../src/cli/share-auto-mount.js';
 import { debug } from '../src/debug/log.js';
-import { autoServe, defaultServe } from '../src/nexus/onboarding/pwa-share-prompt.js';
+import { openVisitorDoor } from '../src/nexus/api/visitor-door.js';
+import { autoServe, defaultServe, setOperationalShareCheckForTesting } from '../src/nexus/onboarding/pwa-share-prompt.js';
 import type { TailscaleProbe } from '../src/nexus/onboarding/tailscale-probe.js';
 
 type ServeCall = { binary: string; args: readonly string[] };
@@ -137,7 +138,7 @@ describe('mountShareIfEnabled', () => {
     const original = debug.log;
     debug.log = ((category: string, event: string, data?: Record<string, unknown>) => {
       if (category === 'share.auto-mount' && event === 'failed') seen.push(data);
-      return original(category, event, data);
+      return original.call(debug, category, event, data);
     }) as typeof debug.log;
     try {
       const r = await mountShareIfEnabled({
@@ -179,9 +180,13 @@ describe('mountShareIfEnabled', () => {
       return {} as ReturnType<typeof original>;
     }) as typeof original;
     mock.module('node:child_process', () => ({ ...originalChildProcess, execFile: fake }));
+    setOperationalShareCheckForTesting(() => true);
+    const door = openVisitorDoor(31415, async () => new Response(), {});
     try {
       await run();
     } finally {
+      door?.stop();
+      setOperationalShareCheckForTesting(undefined);
       mock.module('node:child_process', () => originalChildProcess);
     }
   }
@@ -216,7 +221,7 @@ describe('mountShareIfEnabled', () => {
     const original = debug.log;
     debug.log = ((category: string, event: string, data?: Record<string, unknown>) => {
       if (category === 'share.auto-mount' && event === 'failed') seen.push(data);
-      return original(category, event, data);
+      return original.call(debug, category, event, data);
     }) as typeof debug.log;
     try {
       let outcome = '';
@@ -262,7 +267,7 @@ describe('mountShareIfEnabled', () => {
     const original = debug.log;
     debug.log = ((category: string, event: string, data?: Record<string, unknown>) => {
       if (category === 'share.auto-mount' && event === 'failed') seen.push(data);
-      return original(category, event, data);
+      return original.call(debug, category, event, data);
     }) as typeof debug.log;
     try {
       const r = await mountShareIfEnabled({

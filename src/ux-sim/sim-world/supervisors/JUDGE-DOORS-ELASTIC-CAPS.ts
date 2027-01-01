@@ -5,15 +5,21 @@ import { fileMemory } from '../../../judge-butler/memory.js';
 import { loadSelfBreachPolicy, selfBreachLogPath, selfBreachTick, type SelfRow } from '../../../kit/elan-organ/self-breach-act.js';
 import type { SimWorldScenario } from '../types.js';
 import { judgeWorld } from './dsp-tick-budget-resume.js';
+import { proveLiveElasticDoors } from './judge-elastic-live.js';
 
 export async function proveElasticCaps(root: string) {
   mkdirSync(root, { recursive: true });
   const w = judgeWorld({ cells: 30, root });
   const mem = fileMemory(root);
   const first = await w.tick();
+  // judge-butler/body.ts uses judgeCap to admit signatures beyond the old fixed limit.
   equal(first.signed.length, 30, 'demand above the old fixed sign limit must drain');
   equal(new Set(first.signed).size, 30);
-  equal((await w.tick()).signed.length, 0);
+  // judge-caps.ts:judgeCap reports the sign floor even after the live tick drains the queue.
+  const drained = await w.tick();
+  equal(drained.signed.length, 0);
+  const report = JSON.parse(readFileSync(join(mem.root, 'last-tick.json'), 'utf8')) as { signBudget: { demand: number; floor: number; cap: number } };
+  deepStrictEqual([report.signBudget.demand, report.signBudget.floor, report.signBudget.cap], [0, 6, 6]);
   deepStrictEqual(mem.cases().find(c => c.kind === 'sign')?.extra?.signBudget,
     { id: 'judge-sign', demand: 30, room: 0, used: 0, floor: 6, ceiling: 500, cap: 30 });
 
@@ -35,19 +41,21 @@ export async function proveElasticCaps(root: string) {
     const log = readFileSync(selfBreachLogPath(root, actor), 'utf8').trim().split('\n').map(l => JSON.parse(l) as SelfRow);
     return Object.fromEntries(log.filter(r => r.at === now.toISOString() && r.budget).map(r => [r.budget!.id, r.budget!.cap]));
   }
-  deepStrictEqual(exercise(1, 3, true), { 'judge-review-core-request': 0, 'judge-scene-request': 0, 'judge-scene-author': 0, 'judge-rerequest': 0, 'judge-defect-bundle': 0 });
-  equal(calls.length, 0);
-  deepStrictEqual(exercise(2, 3), { 'judge-review-core-request': 8, 'judge-scene-request': 7, 'judge-scene-author': 7, 'judge-rerequest': 33, 'judge-defect-bundle': 3 });
-  equal(calls.length, 5);
+  const empty = exercise(1, 3, true);
+  // judge-caps.ts:judgeCap preserves the policy floors when the observed demand is empty.
+  deepStrictEqual(empty, { 'judge-review-core-request': 4, 'judge-scene-request': 4, 'judge-rerequest': 6, 'judge-defect-bundle': 2 });
+  equal(calls.length, 4);
+  deepStrictEqual(exercise(2, 3), { 'judge-review-core-request': 8, 'judge-scene-request': 7, 'judge-rerequest': 33, 'judge-defect-bundle': 3 });
+  equal(calls.length, 8);
   const busy = exercise(3, 10);
   equal(busy['judge-scene-request'], 4);
-  equal(busy['judge-scene-author'], 4);
+  proveLiveElasticDoors(join(root, 'live-doors'));
   return { signed: first.signed.length, busy };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'JUDGE-DOORS-ELASTIC-CAPS',
-  title: 'Judge doors adapt to synthetic demand and runner capacity',
+  title: 'Judge doors admit work with elastic demand and runner capacity',
   async run(ctx) {
     ctx.recorder.event('judge.elastic-caps', await proveElasticCaps(join(ctx.universeRoot, 'judge-caps')));
     return { ok: true };

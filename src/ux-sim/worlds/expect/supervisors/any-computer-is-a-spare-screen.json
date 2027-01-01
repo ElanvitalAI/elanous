@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ANY-COMPUTER-IS-A-SPARE-SCREEN": {
+      "expect": "green",
+      "greenSince": "ANY-COMPUTER-IS-A-SPARE-SCREEN",
+      "reason": "The CLI-written screen runs in a simulated browser, pairs through the real door, and displays the same real runner drawing as the television; supplied owner and pairing data are not copied."
+    }
+  }
+}

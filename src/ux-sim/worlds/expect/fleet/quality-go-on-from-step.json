@@ -10,6 +10,11 @@
       "expect": "green",
       "reason": "A slot refusal is not a compiler result; another host executes the unfinished step",
       "greenSince": "2026-12-26"
+    },
+    "fleet/QUALITY-GO-ON-FROM-STEP-PARTIAL-RECEIPT": {
+      "expect": "green",
+      "greenSince": "2026-12-24 QUALITY-GO-ON-FROM-STEP partial",
+      "reason": "Partial: interruption preserves only its own receipt and collects an already uploaded result after host loss."
     }
   }
 }

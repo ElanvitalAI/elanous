@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-LITERAL-COUNT-METRIC-REST-C1-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-29 HOST-LITERAL-COUNT-METRIC-REST-C1-REST-REMAINING",
+      "reason": "The synthetic live registry sample is measured across policy, application and operational sources with owner reporting."
+    }
+  }
+}

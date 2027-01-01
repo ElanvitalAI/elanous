@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/CHATS-NEVER-TRAVELS": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Device copies mask key-like text and omit shared file contents."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PROMISE-KEPT-WEAVE-PORT-SWITCH": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The shipped fleet switch and rollback run alongside a pinned in-flight graph, with the existing integrity checks."
+    }
+  }
+}

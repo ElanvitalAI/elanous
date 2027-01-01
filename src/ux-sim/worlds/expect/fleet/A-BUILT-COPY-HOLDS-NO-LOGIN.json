@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-BUILT-COPY-HOLDS-NO-LOGIN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "A built desktop app carries the repository's own key-named files, byte for byte. That holds no ended folder. Another content, a name without a tracked file, a link, or the same file elsewhere still does."
+    }
+  }
+}

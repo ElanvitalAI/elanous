@@ -145,6 +145,21 @@ test('mismatched mask dimensions fail without invoking the provider or saving an
   expect(readdirSync(root)).toEqual([]);
 });
 
+test('provider output is resized before masking while source dimensions and unpainted pixels remain', async () => {
+  const source = await png([10, 20, 30, 255, 40, 50, 60, 255], 2);
+  const mask = await png([0, 0, 0, 255, 0, 0, 0, 0], 2);
+  const edited = await png([200, 201, 202, 255], 1);
+  const res = await handleImageEdit(new Request('http://localhost/v1/image/edit', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ prompt: 'evening light', sourceBase64: source.toString('base64'), maskBase64: mask.toString('base64') }),
+  }), { vault: { root, label: 'test', isSimulated: true }, openaiApiKey: () => 'test-key',
+    fetchFn: (async () => Response.json({ data: [{ b64_json: edited.toString('base64') }] })) as unknown as typeof fetch });
+  expect(res.status).toBe(201);
+  const body = await res.json() as { knowledgeId: string };
+  const pixels = await sharp(readFileSync(join(root, body.knowledgeId))).ensureAlpha().raw().toBuffer();
+  expect([...pixels]).toEqual([10, 20, 30, 255, 200, 201, 202, 255]);
+});
+
 test('1600x900 source with 1536x1024 answer produces 1600x900 unchanged outside the mark', async () => {
   const w = 1600;
   const h = 900;
@@ -232,4 +247,43 @@ test('damaged paid answer leaves vault untouched and returns an error saying so'
   expect(body.error).toBe('image_mask_composite_failed');
   expect(body.reason).toContain('damaged');
   expect(readdirSync(root)).toEqual([]);
+});
+
+test('non-square source with source-sized answer skips padded resampling and preserves painted rows', async () => {
+  const source = await sharp(Buffer.from([
+    10, 20, 30, 255, 11, 21, 31, 255, 12, 22, 32, 255, 13, 23, 33, 255,
+    40, 50, 60, 255, 41, 51, 61, 255, 42, 52, 62, 255, 43, 53, 63, 255,
+  ]), { raw: { width: 4, height: 2, channels: 4 } }).png().toBuffer();
+  const mask = await sharp(Buffer.from([
+    0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 255,
+    0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 255,
+  ]), { raw: { width: 4, height: 2, channels: 4 } }).png().toBuffer();
+  const edited = await sharp(Buffer.from([
+    200, 10, 20, 255, 201, 11, 21, 255, 202, 12, 22, 255, 203, 13, 23, 255,
+    20, 200, 10, 255, 21, 201, 11, 255, 22, 202, 12, 255, 23, 203, 13, 255,
+  ]), { raw: { width: 4, height: 2, channels: 4 } }).png().toBuffer();
+  const res = await handleImageEdit(new Request('http://localhost/v1/image/edit', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      prompt: 'paint rows',
+      sourceBase64: source.toString('base64'),
+      maskBase64: mask.toString('base64'),
+      size: '1024x1024',
+    }),
+  }), {
+    vault: { root, label: 'test', isSimulated: true }, openaiApiKey: () => 'test-key',
+    fetchFn: (async () => Response.json({ data: [{ b64_json: edited.toString('base64') }] })) as unknown as typeof fetch,
+  });
+  expect(res.status).toBe(201);
+  const body = await res.json() as { knowledgeId: string; composited?: boolean; compositeError?: string };
+  expect(body.composited).toBeUndefined();
+  expect(body.compositeError).toBeUndefined();
+  const saved = readFileSync(join(root, body.knowledgeId));
+  const meta = await sharp(saved).metadata();
+  expect({ width: meta.width, height: meta.height }).toEqual({ width: 4, height: 2 });
+  const pixels = await sharp(saved).ensureAlpha().raw().toBuffer();
+  expect([...pixels]).toEqual([
+    10, 20, 30, 255, 201, 11, 21, 255, 12, 22, 32, 255, 13, 23, 33, 255,
+    40, 50, 60, 255, 41, 51, 61, 255, 22, 202, 12, 255, 43, 53, 63, 255,
+  ]);
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57693-PROOF": {
+      "expect": "green",
+      "reason": "The repaired import and wait checks pass; stale, red and conflicting attempts are refused before a simulated same-head green lands once.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-2A6ABA10878CD4B987ABF086-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Approved real graph commands stop at the approval boundary and publish only after a human decision."
+    }
+  }
+}

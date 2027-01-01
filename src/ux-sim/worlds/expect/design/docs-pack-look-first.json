@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-PACK-LOOK-FIRST": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "A stranger project archive is opened in memory, unchanged files remain readable, and the disk stays untouched."
+    }
+  }
+}

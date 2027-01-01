@@ -78,9 +78,10 @@ describe('preview-tap-registry', () => {
   test('register fans raw chunks to handle.terminalOutput', () => {
     const pt = fakePreviewTerminal();
     const { handle, outputs } = fakeHandle();
-    registerPreviewTerminalForWebTap(pt as any, 's1', 'preview-1', handle);
+    const off = registerPreviewTerminalForWebTap(pt as any, 's1', 'preview-1', handle);
     pt.emit('hello\n');
     pt.emit('world\r\n');
+    off();   // the first piece goes out at once, the next ones wait for each other a moment, and leaving sends what is left
     expect(outputs).toEqual([
       { sessionId: 's1', terminalId: 'preview-1', data: 'hello\n' },
       { sessionId: 's1', terminalId: 'preview-1', data: 'world\r\n' },

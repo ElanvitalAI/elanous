@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OPEN-PR-COPY-NEVER-DROPPED": {
+      "expect": "green",
+      "reason": "An unreadable PR leaves the last complete open-PR snapshot intact",
+      "greenSince": "2026-12-29"
+    },
+    "supervisors/GOAL-LAND-REPAIR-62616-PROOF": {
+      "expect": "green",
+      "reason": "The real snapshot keeps its complete copy when a PR becomes unreadable",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

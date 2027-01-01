@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PRODUCT-PROMISE-3D2EBEAD-19465-1-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A substituted board cannot be passed under an approved identity; scope and revocation remain isolated."
+    }
+  }
+}

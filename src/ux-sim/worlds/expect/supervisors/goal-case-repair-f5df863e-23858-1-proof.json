@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-F5DF863E-23858-1-PROOF": {
+      "expect": "green",
+      "reason": "Split repairs reach the same launch admission as their parent, while malformed IDs do not bypass test lint.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

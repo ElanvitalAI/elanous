@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63861-PROOF": {
+      "expect": "green",
+      "reason": "The real clone command completes and cleans up; a guest timeout fails and still cleans up.",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

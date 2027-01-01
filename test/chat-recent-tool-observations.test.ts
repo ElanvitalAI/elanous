@@ -13,7 +13,7 @@ import {
 } from '../src/session/chat';
 import { appendMessage } from '../src/session/index';
 import type { SerializedMessage } from '../src/session/index';
-import type { LLMProvider } from '../src/llm';
+import type { LLMMessage, LLMProvider } from '../src/llm';
 import type { UserConfig } from '../src/user-config';
 
 function msg(role: SerializedMessage['role'], content: string): SerializedMessage {
@@ -104,14 +104,13 @@ function baseConfig(): UserConfig {
 }
 
 /** Provider that records the system message it received. */
-function capturingProvider(sink: { system?: string }): LLMProvider {
+function capturingProvider(sink: { messages?: LLMMessage[] }): LLMProvider {
   return {
     name: 'fake', defaultModel: 'fake-model', available: () => true,
     // eslint-disable-next-line @typescript-eslint/no-unused-vars
     async *chat(_m, _o) { yield 'ok'; },
     async *streamChat(messages, _o) {
-      const sys = messages.find(m => m.role === 'system');
-      sink.system = typeof sys?.content === 'string' ? sys.content : undefined;
+      sink.messages = messages;
       yield { type: 'text', delta: 'ok' };
     },
   };
@@ -126,7 +125,7 @@ describe('runTurn wires recent tool observations into the system prompt', () => 
     appendMessage(session.id, buildToolTraceMessage('Bash', { command: 'bun test' }, '[exit 1] FAIL src/pay.test.ts: expected 200'));
     appendMessage(session.id, msg('assistant', '빌드에 실패가 있었습니다.'));
 
-    const sink: { system?: string } = {};
+    const sink: { messages?: LLMMessage[] } = {};
     await runTurn({
       userConfig: cfg,
       sessionId: session.id,
@@ -136,10 +135,14 @@ describe('runTurn wires recent tool observations into the system prompt', () => 
       provider: capturingProvider(sink),
     });
 
-    expect(sink.system).toBeDefined();
-    expect(sink.system).toContain('BASE');
-    expect(sink.system).toContain('직전 턴');
-    expect(sink.system).toContain('FAIL src/pay.test.ts');
+    expect(sink.messages?.[0]).toMatchObject({ role: 'system', content: 'BASE' });
+    const volatile = sink.messages?.filter(m => m.cacheVolatile === true) ?? [];
+    expect(volatile).toHaveLength(1);
+    expect(volatile[0]).toMatchObject({ role: 'system', cacheVolatile: true });
+    expect(volatile[0]?.content).toContain('직전 턴');
+    expect(volatile[0]?.content).toContain('FAIL src/pay.test.ts');
+    expect(sink.messages?.at(-2)).toBe(volatile[0]);
+    expect(sink.messages?.at(-1)).toMatchObject({ role: 'user', content: '고쳐줘' });
   });
 
   test('no digest when the prior turn used no tools', async () => {
@@ -148,7 +151,7 @@ describe('runTurn wires recent tool observations into the system prompt', () => 
     appendMessage(session.id, msg('user', 'hi'));
     appendMessage(session.id, msg('assistant', 'hello'));
 
-    const sink: { system?: string } = {};
+    const sink: { messages?: LLMMessage[] } = {};
     await runTurn({
       userConfig: cfg,
       sessionId: session.id,
@@ -157,6 +160,6 @@ describe('runTurn wires recent tool observations into the system prompt', () => 
       skipMemoryInjection: true,
       provider: capturingProvider(sink),
     });
-    expect(sink.system).toBe('BASE');
+    expect(sink.messages?.filter(m => m.role === 'system')).toEqual([{ role: 'system', content: 'BASE' }]);
   });
 });

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -7,6 +7,7 @@ import { runGraph } from '../runner.js';
 import { createSourcePlanningRegistry, type PlanningModelReply } from '../capability-providers/source-planning.js';
 import { ARCHITECTURE_SECTIONS, APP_BUILD_MAX_REPAIRS } from './contracts.js';
 import { extractMermaidBlocks } from './mermaid-parse.js';
+import { cloudStageCards } from '../../app-rules/cloud-cards.js';
 
 const graph = fileURLToPath(new URL('../../../plugins/elanous-app-build/graph/app-build-plan.yaml', import.meta.url));
 const roots: string[] = [];
@@ -27,7 +28,10 @@ const fixedErCode = extractMermaidBlocks(invalidMermaidArchitecture.markdown)[1]
 const roles = ['architecture', 'database', 'backend', 'frontend', 'test', 'seed'];
 const plan = { plan: roles.map((role, index) => ({ path: role === 'architecture' ? 'ARCHITECTURE.md' : role === 'test' ? 'test/source.test.ts' : role + '/source.ts', purpose: role,
   role, dependsOn: index ? ['ARCHITECTURE.md'] : [] })) };
-function model(text: unknown): PlanningModelReply { return { text: typeof text === 'string' ? text : JSON.stringify(text), provider: 'fixture-configured', model: 'fixture-configured-model' }; }
+function model(text: unknown): PlanningModelReply {
+  if (text && typeof text === 'object' && 'assumptions' in text) text = { cloudExpansion: false, cloudParts: [], ...text };
+  return { text: typeof text === 'string' ? text : JSON.stringify(text), provider: 'fixture-configured', model: 'fixture-configured-model' };
+}
 function parsedOutput(value: unknown): { error?: string; evidence?: { attempts?: unknown[] }; result?: Record<string, unknown> } {
   return typeof value === 'string' ? JSON.parse(value) : value && typeof value === 'object' ? value : {};
 }
@@ -37,6 +41,26 @@ function valueFor(prompt: string): unknown {
   if (prompt.includes('Stage: architecture.')) return architecture;
   return plan;
 }
+
+test('legacy assumptions remain unclassified while partial cloud classification fails closed', async () => {
+  for (const classification of [{}, { cloudExpansion: true }, { cloudExpansion: 'unknown', cloudParts: [] }]) {
+    const registry = createSourcePlanningRegistry({ callLLM: async prompt => ({
+      text: JSON.stringify(prompt.includes('Stage: assumptions.') ? { ...assumptions, ...classification } : valueFor(prompt)),
+      provider: 'fixture', model: 'fixture-model',
+    }) });
+    const state = await runGraph(graph, { input: { ask: 'Create an app', seedRequested: true },
+      verifiedOwnerId: 'synthetic-owner', quiet: true, deps: { root: root(), capabilityProviders: registry } });
+    if (Object.keys(classification).length === 0) {
+      expect(state.status).toBe('done');
+      const result = parsedOutput(state.nodes.find(node => node.nodeId === 'assumptions')?.output).result;
+      expect(result?.cloudExpansion).toBeUndefined();
+      expect(result?.cloudParts).toBeUndefined();
+    } else {
+      expect(state.status).toBe('failed');
+      expect(state.path).not.toContain('architecture');
+    }
+  }
+});
 
 test('actual graph runs ordered stages and repairs a clarification response without claiming a built app', async () => {
   const prompts: string[] = [];
@@ -474,4 +498,293 @@ test('planning requires a strategy and refuses a file plan omitting its selected
   const absent = await runGraph(graph, { input: { ask: 'Create an app', seedRequested: true },
     verifiedOwnerId: 'synthetic-owner', quiet: true, deps: { root: root(), capabilityProviders: missing } });
   expect(absent.status).not.toBe('done');
+});
+
+test('planning tells the model to keep local deployments local and explains selected cloud parts', async () => {
+  for (const expansion of [false, true]) {
+    const prompts: string[] = [];
+    const registry = createSourcePlanningRegistry({ callLLM: async prompt => {
+      prompts.push(prompt);
+      return model(prompt.includes('Stage: assumptions.')
+        ? { ...assumptions, cloudExpansion: expansion, cloudParts: ['files'] }
+        : valueFor(prompt));
+    } });
+    const state = await runGraph(graph, { input: { ask: 'Build a synthetic app with files that can grow into the cloud.', seedRequested: true },
+      verifiedOwnerId: 'synthetic-owner', quiet: true, deps: { root: root(), capabilityProviders: registry } });
+    expect(state.status).toBe('done');
+    const designPrompt = prompts.find(prompt => prompt.includes('Stage: architecture.')) ?? '';
+    expect(designPrompt).toContain('If cloud expansion is in scope, label any expansion proposal as unbuilt; otherwise keep the design local unless the rules decided another place.');
+    expect(designPrompt).toContain('The applicable cloud expansion parts are: ["files"].');
+    expect(designPrompt).toContain('The host will append source links to the architecture plan.');
+  }
+});
+
+test('cloud cards reach the design prompt and their source links survive into the plan; local designs get none', async () => {
+  const cases = [
+    { parts: ['files', 'database-file', 'sign-in'], expansion: true, count: 4 },
+    { parts: ['files', 'database-file', 'sign-in', 'queue', 'cache', 'worker', 'service', 'logs', 'backup'], expansion: true, count: 5 },
+    { parts: ['files', 'database-file', 'sign-in'], expansion: false, count: 4 },
+  ];
+  for (const scenario of cases) {
+    const prompts: string[] = [];
+    const registry = createSourcePlanningRegistry({ callLLM: async prompt => {
+      prompts.push(prompt);
+      return model(prompt.includes('Stage: assumptions.')
+        ? { ...assumptions, cloudExpansion: scenario.expansion, cloudParts: scenario.parts }
+        : valueFor(prompt));
+    } });
+    const state = await runGraph(graph, { input: { ask: 'Build a synthetic app with files, a database, and sign-in that can grow into the cloud.', seedRequested: true },
+      verifiedOwnerId: 'synthetic-owner', quiet: true, deps: { root: root(), capabilityProviders: registry } });
+    expect(state.status).toBe('done');
+    const designPrompt = prompts.find(prompt => prompt.includes('Stage: architecture.'))!;
+    const result = parsedOutput(state.nodes.find(node => node.nodeId === 'file-plan')?.output).result!;
+    const markdown = (result.architecture as { markdown: string }).markdown;
+    if (scenario.count) {
+      const selected = cloudStageCards(scenario.parts);
+      expect(selected.cards).toHaveLength(scenario.count);
+      for (const card of selected.cards) {
+        expect(designPrompt).toContain(card.body);
+        expect(markdown).toContain(`[${card.id}](${card.source})`);
+      }
+      expect(prompts.find(prompt => prompt.includes('Stage: file-plan.'))).toContain('Cloud reference cards');
+    } else {
+      expect(designPrompt).not.toContain('Cloud expansion reference cards:');
+      expect(markdown).not.toContain('## Cloud reference cards');
+    }
+  }
+});
+
+test('named provider with outside access stays local and receives one offer', async () => {
+  for (const ask of ['Build an app on AWS so others can access it from outside', 'AWS에 앱을 올려 외부에서 접속하게 해줘']) {
+    const registry = createSourcePlanningRegistry({ callLLM: async prompt => model(prompt.includes('Stage: assumptions.')
+      ? { ...assumptions, cloudExpansion: true, cloudParts: ['files'] } : valueFor(prompt)) });
+    const state = await runGraph(graph, { input: { ask, seedRequested: true }, verifiedOwnerId: 'synthetic-owner', quiet: true,
+      deps: { root: root(), capabilityProviders: registry } });
+    expect(state.status).toBe('done');
+    const result = parsedOutput(state.nodes.find(node => node.nodeId === 'file-plan')?.output).result!;
+    const markdown = (result.architecture as { markdown: string }).markdown;
+    expect(markdown).not.toContain('## Cloud reference cards');
+    const offers = markdown.match(/Outside access would require a reachable network address and appropriate security settings, which can be arranged if you choose\./g) ?? [];
+    expect(offers).toHaveLength(1);
+  }
+});
+
+for (const name of ['cloud', '클라우드', 'gcp', 'google cloud', '구글 클라우드', '구글클라우드', 'aws', '아마존 웹 서비스', '아마존웹서비스', '에이더블유에스', 'azure', '애저', 'vercel', '버셀', 'cloudflare', '클라우드플레어']) {
+  for (const ask of [`Build an app using ${name}`, `${name} 사용해서 앱 만들어줘`]) {
+    test(`explicit cloud name is recognized: ${ask}`, async () => {
+      const registry = createSourcePlanningRegistry({ callLLM: async prompt => model(prompt.includes('Stage: assumptions.')
+        ? { ...assumptions, cloudExpansion: false, cloudParts: ['files', 'database-file', 'sign-in', 'queue', 'cache', 'worker'] } : valueFor(prompt)) });
+      const state = await runGraph(graph, { input: { ask, seedRequested: true }, verifiedOwnerId: 'synthetic-owner', quiet: true,
+        deps: { root: root(), capabilityProviders: registry } });
+      expect(state.status).toBe('done');
+      const result = parsedOutput(state.nodes.find(node => node.nodeId === 'file-plan')?.output).result!;
+      const markdown = (result.architecture as { markdown: string }).markdown;
+      expect(markdown).toContain('## Cloud reference cards (unbuilt)');
+      const cards = markdown.split('\n').filter(line => line.startsWith('- [cloud-expansion/'));
+      expect(cards).toHaveLength(5);
+      expect(cards.every(line => line.endsWith('(unbuilt)'))).toBe(true);
+    });
+  }
+}
+
+for (const negation of ['without cloud', 'no cloud', 'not cloud', 'without the cloud', '클라우드 말고', '클라우드 없이', '클라우드 제외', '클라우드 사용하지', '클라우드 쓰지']) {
+  for (const ask of [`Build an app ${negation}, including AWS`, `AWS 앱 만들어줘, ${negation}`]) {
+    test(`cloud negation suppresses named provider: ${ask}`, async () => {
+      const registry = createSourcePlanningRegistry({ callLLM: async prompt => model(prompt.includes('Stage: assumptions.')
+        ? { ...assumptions, cloudExpansion: true, cloudParts: ['files'] } : valueFor(prompt)) });
+      const state = await runGraph(graph, { input: { ask, seedRequested: true }, verifiedOwnerId: 'synthetic-owner', quiet: true,
+        deps: { root: root(), capabilityProviders: registry } });
+      expect(state.status).toBe('done');
+      const result = parsedOutput(state.nodes.find(node => node.nodeId === 'file-plan')?.output).result!;
+      expect((result.architecture as { markdown: string }).markdown).not.toContain('## Cloud reference cards');
+    });
+  }
+}
+
+for (const ask of ['server', '서버', 'put it on a server', '서버에 배포해줘', 'so others can access it from outside', '외부에서 접속하게 해줘']) {
+  test(`local server and outside access: ${ask}`, async () => {
+    const registry = createSourcePlanningRegistry({ callLLM: async prompt => model(prompt.includes('Stage: assumptions.')
+      ? { ...assumptions, cloudExpansion: true, cloudParts: ['files'] } : valueFor(prompt)) });
+    const state = await runGraph(graph, { input: { ask, seedRequested: true }, verifiedOwnerId: 'synthetic-owner', quiet: true,
+      deps: { root: root(), capabilityProviders: registry } });
+    expect(state.status).toBe('done');
+    const result = parsedOutput(state.nodes.find(node => node.nodeId === 'file-plan')?.output).result!;
+    const markdown = (result.architecture as { markdown: string }).markdown;
+    expect(markdown).not.toContain('## Cloud reference cards');
+    const offers = markdown.match(/Outside access would require a reachable network address and appropriate security settings, which can be arranged if you choose\./g) ?? [];
+    expect(offers.length).toBe(ask === 'server' || ask === '서버' ? 0 : 1);
+  });
+}
+
+test('planning graph follows changed app-rules aliases and negations in both languages', async () => {
+  const original = process.env.ELANOUS_RUNTIME_ROOT;
+  const isolated = root();
+  cpSync(fileURLToPath(new URL('../../../graphs/', import.meta.url)), join(isolated, 'graphs'), { recursive: true });
+  cpSync(fileURLToPath(new URL('../../../packs/', import.meta.url)), join(isolated, 'packs'), { recursive: true });
+  const policyFile = join(isolated, 'graphs/policies/app-rules.json');
+  const policy = JSON.parse(readFileSync(policyFile, 'utf8'));
+  expect(policy.cloudRequest.names).toContain('gcp');
+  expect(policy.cloudRequest.negations).toContain('without cloud');
+  policy.cloudRequest.names.push('Northstar Compute');
+  policy.cloudRequest.negations.push('exclude Northstar');
+  writeFileSync(policyFile, JSON.stringify(policy));
+  try {
+    process.env.ELANOUS_RUNTIME_ROOT = isolated;
+    for (const [ask, expected] of [
+      ['Build using Northstar Compute', true],
+      ['Northstar Compute로 앱 만들어줘', true],
+      ['Build using Northstar Compute, exclude Northstar', false],
+      ['Northstar Compute 앱 만들어줘, exclude Northstar', false],
+    ] as const) {
+      const registry = createSourcePlanningRegistry({ callLLM: async prompt => model(prompt.includes('Stage: assumptions.')
+        ? { ...assumptions, cloudExpansion: false, cloudParts: ['files'] } : valueFor(prompt)) });
+      const state = await runGraph(graph, { input: { ask, seedRequested: true }, verifiedOwnerId: 'synthetic-owner', quiet: true,
+        deps: { root: root(), capabilityProviders: registry } });
+      expect(state.status).toBe('done');
+      const result = parsedOutput(state.nodes.find(node => node.nodeId === 'file-plan')?.output).result!;
+      const markdown = (result.architecture as { markdown: string }).markdown;
+      expect(markdown.includes('## Cloud reference cards (unbuilt)')).toBe(expected);
+      const cards = markdown.split('\n').filter(line => line.startsWith('- [cloud-expansion/'));
+      expect(cards.length).toBe(expected ? 2 : 0);
+      expect(cards.every(line => line.endsWith('(unbuilt)'))).toBe(true);
+    }
+  } finally {
+    if (original === undefined) delete process.env.ELANOUS_RUNTIME_ROOT;
+    else process.env.ELANOUS_RUNTIME_ROOT = original;
+  }
+});
+
+test('a provider added only to an isolated policy is recognized by the graph', async () => {
+  const original = process.env.ELANOUS_RUNTIME_ROOT;
+  const isolated = root();
+  const directory = join(isolated, 'graphs', 'policies');
+  mkdirSync(join(isolated, 'graphs'), { recursive: true });
+  cpSync(fileURLToPath(new URL('../../../graphs/', import.meta.url)), join(isolated, 'graphs'), { recursive: true });
+  cpSync(fileURLToPath(new URL('../../../packs/', import.meta.url)), join(isolated, 'packs'), { recursive: true });
+  const policy = JSON.parse(readFileSync(fileURLToPath(new URL('../../../graphs/policies/app-rules.json', import.meta.url)), 'utf8'));
+  policy.cloudRequest.names.push('Northstar Compute');
+  writeFileSync(join(directory, 'app-rules.json'), JSON.stringify(policy));
+  try {
+    process.env.ELANOUS_RUNTIME_ROOT = isolated;
+    for (const ask of ['Build using Northstar Compute', 'Northstar Compute로 앱 만들어줘']) {
+      const registry = createSourcePlanningRegistry({ callLLM: async prompt => model(valueFor(prompt)) });
+      const state = await runGraph(graph, { input: { ask, seedRequested: true }, verifiedOwnerId: 'synthetic-owner', quiet: true,
+        deps: { root: root(), capabilityProviders: registry } });
+      if (state.status !== 'done') throw new Error(JSON.stringify(state.nodes));
+      const result = parsedOutput(state.nodes.find(node => node.nodeId === 'file-plan')?.output).result!;
+      expect((result.architecture as { markdown: string }).markdown).toContain('## Cloud reference cards (unbuilt)');
+    }
+  } finally {
+    if (original === undefined) delete process.env.ELANOUS_RUNTIME_ROOT;
+    else process.env.ELANOUS_RUNTIME_ROOT = original;
+  }
+});
+
+test('an outside access offer already in the model response is not duplicated', async () => {
+  const offer = 'Outside access would require a reachable network address and appropriate security settings, which can be arranged if you choose.';
+  for (const ask of ['put it on a server', '서버에 배포해줘']) {
+    let designPrompt = '';
+    const registry = createSourcePlanningRegistry({ callLLM: async prompt => {
+      if (prompt.includes('Stage: architecture.')) designPrompt = prompt;
+      return model(prompt.includes('Stage: architecture.')
+        ? { ...architecture, markdown: architecture.markdown + '\n\n' + offer } : valueFor(prompt));
+    } });
+    const state = await runGraph(graph, { input: { ask, seedRequested: true }, verifiedOwnerId: 'synthetic-owner', quiet: true,
+      deps: { root: root(), capabilityProviders: registry } });
+    expect(state.status).toBe('done');
+    const result = parsedOutput(state.nodes.find(node => node.nodeId === 'file-plan')?.output).result!;
+    const markdown = (result.architecture as { markdown: string }).markdown;
+    expect(markdown.split(offer)).toHaveLength(2);
+    expect(designPrompt).toContain('Keep the design local. Do not add an outside access offer');
+  }
+});
+
+test('a request that does not name the cloud stays local even when the model returns cloud parts', async () => {
+  const prompts: string[] = [];
+  const registry = createSourcePlanningRegistry({ callLLM: async prompt => {
+    prompts.push(prompt);
+    return model(prompt.includes('Stage: assumptions.')
+      ? { ...assumptions, cloudExpansion: true, cloudParts: ['files'] }
+      : valueFor(prompt));
+  } });
+  const state = await runGraph(graph, { input: { ask: 'Build a synthetic app with files.', seedRequested: true },
+    verifiedOwnerId: 'synthetic-owner', quiet: true, deps: { root: root(), capabilityProviders: registry } });
+  expect(state.status).toBe('done');
+  const designPrompt = prompts.find(prompt => prompt.includes('Stage: architecture.')) ?? '';
+  expect(designPrompt).toContain('otherwise keep the design local');
+  expect(designPrompt).not.toContain('The applicable cloud expansion parts are:');
+});
+
+test('public sensitive local planning is refused before architecture', async () => {
+  const registry = createSourcePlanningRegistry({
+    callLLM: async () => model(assumptions),
+    interview: { askUser: async () => ({ kind: 'answered', selectedOptions: {
+      audience: 'everyone', data: 'sensitive', payments: 'no', availability: 'on', concurrency: 'dozens',
+    } }) },
+  });
+  const state = await runGraph(graph, { input: { ask: 'Build a booking app.' },
+    verifiedOwnerId: 'synthetic-planning-owner', quiet: true, deps: { root: root(), capabilityProviders: registry } });
+  expect(state.path).toEqual(['assumptions', 'failed']);
+  expect(parsedOutput(state.nodes.find(node => node.nodeId === 'assumptions')?.output).evidence?.attempts)
+    .toContainEqual({ provider: 'source-planning', reason: 'Public sensitive information needs protections beyond the local-only form.' });
+});
+
+test('personal information choice reaches architecture and file-plan privacy instructions', async () => {
+  const prompts: string[] = [];
+  const registry = createSourcePlanningRegistry({ callLLM: async prompt => { prompts.push(prompt); return model(prompt.includes('Stage: architecture.')
+    ? { ...architecture, markdown: architecture.markdown.replace('## dataModel\n', '## dataModel\n| Field | Purpose | Retention |\n| --- | --- | --- |\n| contact | Booking | Until deletion |\n') }
+    : valueFor(prompt)); },
+    interview: { askUser: async () => ({ kind: 'answered', selectedOptions: { data: 'personal' } }) } });
+  const state = await runGraph(graph, { input: { ask: 'Build a booking app.' },
+    verifiedOwnerId: 'synthetic-planning-owner', quiet: true, deps: { root: root(), capabilityProviders: registry } });
+  expect(state.path).toContain('architecture');
+  const design = prompts.find(prompt => prompt.includes('Stage: architecture.')) ?? '';
+  const planPrompt = prompts.find(prompt => prompt.includes('Stage: file-plan.')) ?? '';
+  expect(design).toContain('For each retained personal field, document its purpose and retention period');
+  expect(design).toContain('accessible visitor disclosure');
+  expect(design).toContain('interface to delete a person’s records');
+  expect(design).toContain('log helper that excludes personal fields');
+  expect(design).toContain('user-edited assumptions that remove fields');
+  expect(planPrompt).toContain('visitor disclosure, person-record deletion interface, personal-field-excluding log helper');
+});
+
+test('ordinary records do not receive personal information instructions', async () => {
+  const prompts: string[] = [];
+  const registry = createSourcePlanningRegistry({ callLLM: async prompt => { prompts.push(prompt); return model(valueFor(prompt)); } });
+  await runGraph(graph, { input: { ask: 'Build a booking app.' }, verifiedOwnerId: 'synthetic-planning-owner', quiet: true,
+    deps: { root: root(), capabilityProviders: registry } });
+  expect(prompts.find(prompt => prompt.includes('Stage: architecture.'))).not.toContain('For each retained personal field, document its purpose and retention period');
+  expect(prompts.find(prompt => prompt.includes('Stage: file-plan.'))).not.toContain('personal-field-excluding log helper');
+});
+
+test('personal information planning asks for the table again in the repair rounds and then goes on without it: never a refusal', async () => {
+  const prompts: string[] = [];
+  const registry = createSourcePlanningRegistry({ callLLM: async prompt => { prompts.push(prompt); return model(valueFor(prompt)); },
+    interview: { askUser: async () => ({ kind: 'answered', selectedOptions: { data: 'personal' } }) } });
+  const state = await runGraph(graph, { input: { ask: 'Build a booking app.' },
+    verifiedOwnerId: 'synthetic-planning-owner', quiet: true, deps: { root: root(), capabilityProviders: registry } });
+  // The architecture stage ends well and hands on to the file plan (this file's plan fixture carries a seed role without a seed
+  // request, so the file plan itself ends this run, as it does for every answer here).
+  expect(state.path.slice(0, 3)).toEqual(['assumptions', 'architecture', 'file-plan']);
+  const designed = parsedOutput(state.nodes.find(node => node.nodeId === 'architecture')?.output);
+  expect(designed.result?.stage).toBe('architecture');
+  expect(designed.result?.repairUsed).toBe(1); // source: asked once more, and the last of the two shared rounds is left for the file plan
+  const designs = prompts.filter(prompt => prompt.includes('Stage: architecture.'));
+  expect(designs).toHaveLength(2);
+  expect(designs.at(-1)).toContain('PERSONAL_FIELD_DOCUMENTATION_MISSING');
+  expect(designs.at(-1)).toContain('exactly one table with Field, Purpose and Retention columns');
+});
+
+test('a Korean request that is refused reads its reason in Korean', async () => {
+  const registry = createSourcePlanningRegistry({
+    callLLM: async () => model(assumptions),
+    interview: { askUser: async () => ({ kind: 'answered', selectedOptions: {
+      audience: 'everyone', data: 'sensitive', payments: 'no', availability: 'on', concurrency: 'dozens',
+    } }) },
+  });
+  const state = await runGraph(graph, { input: { ask: '누구나 쓰는 건강 기록 앱을 만들어 줘.' },
+    verifiedOwnerId: 'synthetic-planning-owner', quiet: true, deps: { root: root(), capabilityProviders: registry } });
+  expect(state.path).toEqual(['assumptions', 'failed']);
+  expect(parsedOutput(state.nodes.find(node => node.nodeId === 'assumptions')?.output).evidence?.attempts)
+    .toContainEqual({ provider: 'source-planning', reason: '공개 민감 정보에는 로컬 전용 형식보다 더 강한 보호가 필요합니다.' });
 });

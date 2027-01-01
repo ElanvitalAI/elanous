@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/WHAT-A-BODY-LEAVES-REACHES-HQ": {
+      "expect": "green",
+      "greenSince": "0.4.32 WHAT-A-BODY-LEAVES-REACHES-HQ",
+      "reason": "The end of a body names every commit nobody holds, HQ reads the server once more after its last batch, and the last look answers in under a minute among 2,000 repositories of tests."
+    }
+  }
+}

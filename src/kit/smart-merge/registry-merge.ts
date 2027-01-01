@@ -487,6 +487,14 @@ export function parseRegistryPolicy(text: string): RegistryPolicy | null {
     return { paths: r.paths.map(String), autoTop: pos(r.auto_candidates?.top, 0), autoWindowDays: pos(r.auto_candidates?.window_days, 7), listKeys: Array.isArray(r.list_keys) ? r.list_keys.map(String) : [] };
   } catch { return null; }
 }
+let policyCache: RegistryPolicy | null | undefined;
+function defaultRegistryPolicy(): RegistryPolicy | null {
+  if (policyCache !== undefined) return policyCache;
+  let text = '';
+  try { text = readFileSync(REGISTRY_POLICY_PATH, 'utf8'); } catch { text = ''; }
+  policyCache = parseRegistryPolicy(text);
+  return policyCache;
+}
 let cached: { policy: RegistryPolicy | null; auto: string[] } | null = null;
 /** The live list: policy paths ⊕ the churn top (git log of the cwd repo · fail-open to the paths alone). */
 export function registryFiles(opts: { policyText?: string; churn?: () => readonly string[] } = {}): readonly string[] {
@@ -501,7 +509,7 @@ export function registryFiles(opts: { policyText?: string; churn?: () => readonl
 /** Files by commit count on origin/main in the window (the 7-day churn top) · [] when git is unreadable. */
 export function churnTop(policy: RegistryPolicy, cwd = process.cwd()): string[] {
   const compute = (): string[] => {
-    const r = spawnSync('git', ['log', `--since=${policy.autoWindowDays} days ago`, '--name-only', '--format=', 'origin/main'], { cwd, encoding: 'utf8', timeout: 20_000, maxBuffer: 64 << 20 });
+    const r = spawnSync('git', ['log', `--since=${policy.autoWindowDays} days ago`, '--no-renames', '--name-only', '--format=', 'origin/main'], { cwd, encoding: 'utf8', timeout: 20_000, maxBuffer: 64 << 20 });
     if (r.status !== 0) return [];
     const n = new Map<string, number>();
     for (const f of r.stdout.split('\n')) if (f.trim()) n.set(f, (n.get(f) ?? 0) + 1);
@@ -525,7 +533,11 @@ export function registryPatterns(policyText?: string): RegExp[] {
   if (policyText === undefined) patternCache = res;
   return res;
 }
-export const isRegistryFile = (path: string, list: readonly string[] = registryFiles()): boolean => list.includes(path) || registryPatterns().some((re) => re.test(path));
+export const isRegistryFile = (path: string, list?: readonly string[]): boolean => {
+  if (list !== undefined) return list.includes(path) || registryPatterns().some((re) => re.test(path));
+  if (defaultRegistryPolicy()?.paths.includes(path) || registryPatterns().some((re) => re.test(path))) return true;
+  return registryFiles().includes(path);
+};
 let hotCache: { hot: string[]; registries: string[] } | null = null;
 /** Hot files (③ prediction · ④ record): the registry list ⊕ the whole 7-day churn top (code files too) · registries = the
  *  subset that merges by key. Once per process (git log) · fail-open to the policy paths. */

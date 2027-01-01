@@ -7,7 +7,7 @@ import { DecisionCard } from '@/components/decisions/DecisionCard';
 import { ExecApprovals } from '@/components/exec/ExecApprovals';
 import { closeHitlLocally, refreshHitl, useHeadquarters } from '@/components/hitl/hitl-store';
 import { useDaemon } from '@/components/providers/DaemonProvider';
-import { decide, listDecidedDecisions, type DecisionPrecedent, type OpenDecision } from '@/lib/decisions-api';
+import { decide, listOwnerAnswers, type OwnerAnswer, type OpenDecision } from '@/lib/decisions-api';
 import { useKorean, useWords } from '@/lib/screen-words';
 import { cn } from '@/lib/utils';
 import { PlaybooksPanel } from '@/components/playbooks/PlaybooksPanel';
@@ -30,14 +30,14 @@ export function HeadquartersPage() {
   const [playbooksAvailable, setPlaybooksAvailable] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
-  const [past, setPast] = useState<{ client: unknown; items: DecisionPrecedent[] | null; failed: boolean }>({ client, items: null, failed: false });
+  const [past, setPast] = useState<{ client: unknown; items: OwnerAnswer[] | null; failed: boolean }>({ client, items: null, failed: false });
   const markPlaybooksAvailable = useCallback((available: boolean) => setPlaybooksAvailable(available), []);
   const leaveTests = useCallback(() => { setPlaybooksAvailable(false); setPart((current) => current === 'playbooks' ? 'decisions' : current); }, []);
 
   useEffect(() => {
     if (part !== 'past' || !headquarters) return;
     let live = true;
-    listDecidedDecisions(client)
+    listOwnerAnswers(client)
       .then((items) => { if (live) setPast({ client, items, failed: false }); })
       .catch(() => { if (live) setPast({ client, items: null, failed: true }); });
     return () => { live = false; };
@@ -84,7 +84,7 @@ export function HeadquartersPage() {
         {failed && <p role="alert" className="mb-3 text-sm text-destructive">{t('The decision was not recorded. Try again.')}</p>}
         {ownerDecisions.length === 0 ? <p className="text-sm text-muted-foreground">{t('Nothing to decide.')}</p> : (
           <ul className="space-y-3">{ownerDecisions.map((decision) => (
-            <li key={decision.id}>
+            <li key={decision.id} id={`decision-${decision.id}`}>
               <DecisionCard large decision={decision} busy={busy !== null} deadline={decision.dueAt}
                 background={decision.scqa?.c ? [decision.scqa.c] : undefined} onChoose={(option) => { void choose(decision, option); }} />
             </li>
@@ -99,6 +99,7 @@ export function HeadquartersPage() {
       <div hidden={part !== 'playbooks'}>
         <TestsStayApart onFault={leaveTests}><PlaybooksPanel client={client} onAvailable={markPlaybooksAvailable} visible={part === 'playbooks'} /></TestsStayApart>
       </div>
+      {part === 'past' && <p className="mb-2 text-xs text-muted-foreground">{t('This list includes decisions and saved graph answers. Other approval paths and removed runs may be missing; an unknown device was not recorded.')}</p>}
       {part === 'past' && (
         past.client === client && past.failed ? <p role="alert" className="text-sm text-destructive">{t('The past decisions could not be read.')}</p>
           : !pastItems ? <p className="text-sm text-muted-foreground">{t('Loading…')}</p>
@@ -106,10 +107,15 @@ export function HeadquartersPage() {
               : <ul data-elanous-hq-past="">{pastItems.map((item) => (
                 <li key={item.id} data-decided-card={item.id} className="border-b border-border py-3">
                   <p className="break-words text-sm">{item.title}</p>
+                  {item.response && <p className="mt-1 break-words text-sm">{item.response}</p>}
                   <p className="mt-1 text-sm text-muted-foreground">
-                    <span className="font-semibold text-foreground">{item.choice}</span>
-                    {item.decidedBy && ` · ${t(item.decidedBy === 'auto' ? 'Decided automatically' : 'Decided by you')}`}
-                    {item.decidedAt && ` · ${new Intl.DateTimeFormat(korean ? 'ko' : 'en', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(item.decidedAt))}`}
+                    <span className="font-semibold text-foreground">{item.outcome || t('Unknown outcome')}</span>
+                    {` · ${t(item.kind === 'decision' ? 'Decision' : item.kind === 'rule' ? 'Rule' : 'Approval')}`}
+                    {item.decidedBy === 'auto' && ` · ${t('Decided automatically')}`}
+                    {item.decidedBy === 'human' && ` · ${t('Decided by you')}`}
+                    {` · ${t('Device')}: ${item.device ?? t('Unknown')}`}
+                    {item.via && ` · ${t('Answered via')}: ${item.via}`}
+                    {item.at && Number.isFinite(Date.parse(item.at)) ? ` · ${new Intl.DateTimeFormat(korean ? 'ko' : 'en', { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(new Date(item.at))}` : ` · ${t('Time unknown')}`}
                   </p>
                 </li>
               ))}</ul>

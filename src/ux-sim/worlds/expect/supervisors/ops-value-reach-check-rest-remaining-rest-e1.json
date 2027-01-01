@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OPS-VALUE-REACH-CHECK-REST-REMAINING-REST-E1": {
+      "expect": "green",
+      "reason": "Pins existing named refusals and checks the actual registry's launch classifications against the launcher list; full reach coverage remains unproved.",
+      "greenSince": "OPS-VALUE-REACH-CHECK-REST-REMAINING-REST-E1"
+    }
+  }
+}

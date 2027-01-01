@@ -1,3 +1,4 @@
+import type { BookkeepingRow } from '../judge-queue/bookkeeping.js';
 // kit/judge-refusal-cache — JUDGE-SIGN-BUDGET-REFUSAL-CACHE (0.4.17 P0 · OP 12-16 01:2x): the judge butler's refusals are carried
 // while their inputs stand still, so the per-tick signing budget goes to cells that changed.
 //
@@ -95,7 +96,19 @@ export interface RefusalCacheRow {
   readonly parts: RefusalKey['parts'];
   readonly why: string;
   readonly wait?: 'review' | LiveProofWait;
+  readonly bookkeeping?: BookkeepingRow;
+  /** The judge could not find out (see `refusalUnsure`). Written only when true. */
+  readonly unsure?: true;
   readonly at: string;
+}
+
+/** JUDGE-COUNTS-HOW-GREENS-CAME (12-30): is this refusal a «could not find out»? The proof was there to be read and the reader did
+ *  not see it measured, or a real proof whose state nobody could tell. Such a refusal says nothing settled about the cell.
+ *  `notSeen` = the row reader's «not seen» answer (kit/requirement-judge/scene-row-review ROW_NOT_SEEN). */
+export function refusalUnsure(input: { readonly wait?: RefusalCacheRow['wait']; readonly answers?: Iterable<string>; readonly notSeen: string }): boolean {
+  if (input.wait === 'live-unknown') return true;
+  for (const answer of input.answers ?? []) if (answer === input.notSeen) return true;
+  return false;
 }
 
 const isRow = (v: unknown): v is RefusalCacheRow => rec(v) && typeof v.cell === 'string' && typeof v.key === 'string' &&
@@ -104,7 +117,7 @@ const isRow = (v: unknown): v is RefusalCacheRow => rec(v) && typeof v.cell === 
 /** The newest row per cell (rows in write order). */
 export function foldRefusalCache(rows: Iterable<unknown>): Map<string, RefusalCacheRow> {
   const out = new Map<string, RefusalCacheRow>();
-  for (const r of rows) if (isRow(r)) out.set(r.cell, { cell: r.cell, key: r.key, parts: r.parts, why: r.why, ...(r.wait ? { wait: r.wait } : {}), at: r.at });
+  for (const r of rows) if (isRow(r)) out.set(r.cell, { cell: r.cell, key: r.key, parts: r.parts, why: r.why, ...(r.wait ? { wait: r.wait } : {}), ...(r.bookkeeping && typeof r.bookkeeping === 'object' ? { bookkeeping: r.bookkeeping } : {}), ...(r.unsure === true ? { unsure: true as const } : {}), at: r.at });
   return out;
 }
 
@@ -146,6 +159,36 @@ export function changedParts(before: RefusalKey['parts'], after: RefusalKey['par
   return (Object.keys(after) as Array<keyof RefusalKey['parts']>).filter(k => before[k] !== after[k]);
 }
 
+/** JUDGE-COUNTS-HOW-GREENS-CAME (12-30): 23 to 30 December 579 of 1,576 greens (37 %) were signed three hours or more after the cell's
+ *  last refusal row, and no ledger said whether an input had moved or only the age had made the judge look again. So a longer age
+ *  could not be weighed: it saves the looks that end in the same refusal (5,464 in one day) and delays every green of the second
+ *  kind. This names how a green came, seen from the refusal the cell held when the round was planned:
+ *    first  = the cell held no refusal · moved = a recorded input moved (the key) · unread = the same key, but a PR fact of the
+ *    cell was only carried, not read, so it was looked at again · aged = the same key and only the age ran out · kept = the
+ *    refusal was still carried (the green came by another way than the sign line).
+ *  One `came` per sign case (cases.jsonl · extra.came) and the sums per round in TickReport.refusalCache.greens. */
+export type GreenCame = 'first' | 'moved' | 'unread' | 'aged' | 'kept';
+export interface GreenCameFrom {
+  readonly how: GreenCame;
+  /** The input classes that moved (how = moved). */
+  readonly parts?: readonly string[];
+  /** Minutes since the refusal the cell held, and what it waited for. */
+  readonly refusedMin?: number;
+  readonly wait?: RefusalCacheRow['wait'];
+  readonly unsure?: true;
+}
+
+/** `sameKey` = the recorded inputs are the ones of the refusal (a «changed» with the same key is a fact that was only carried). */
+export function greenCame(decision: RefusalDecision, row: RefusalCacheRow | undefined, key: RefusalKey, nowMs: number): GreenCameFrom {
+  if (!row || decision === 'fresh') return { how: 'first' };
+  const sameKey = row.key === key.key;
+  const how: GreenCame = decision === 'carry' ? 'kept' : decision === 'aged' ? 'aged' : sameKey ? 'unread' : 'moved';
+  const at = Date.parse(row.at);
+  return { how, ...(how === 'moved' ? { parts: changedParts(row.parts, key.parts) } : {}),
+    ...(Number.isFinite(at) ? { refusedMin: Math.max(0, Math.floor((nowMs - at) / 60_000)) } : {}), // not-policy: unit conversion
+    ...(row.wait ? { wait: row.wait } : {}), ...(row.unsure ? { unsure: true as const } : {}) };
+}
+
 export interface RefusalCacheStats {
   /** policies.refusal_cache_max_age_min in force. */
   readonly maxAgeMin: number;
@@ -159,10 +202,12 @@ export interface RefusalCacheStats {
   fresh: number;
   /** rows appended this tick. */
   written: number;
+  /** greens of this tick by how they came (JUDGE-COUNTS-HOW-GREENS-CAME). */
+  greens: Record<GreenCame, number>;
 }
 
 export const emptyRefusalCacheStats = (maxAgeMin: number): RefusalCacheStats =>
-  ({ maxAgeMin, carried: 0, oldestCarriedMin: null, aged: 0, changed: 0, changedBy: {}, fresh: 0, written: 0 });
+  ({ maxAgeMin, carried: 0, oldestCarriedMin: null, aged: 0, changed: 0, changedBy: {}, fresh: 0, written: 0, greens: { first: 0, moved: 0, unread: 0, aged: 0, kept: 0 } });
 
 /** The tick KPI line suffix (E1): «· refusals carried N (oldest M min)» — empty when the cache is off. */
 export function refusalCarryLine(stats: Pick<RefusalCacheStats, 'carried' | 'oldestCarriedMin'> | undefined | null): string {

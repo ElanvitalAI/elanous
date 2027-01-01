@@ -8,6 +8,7 @@
 import { useEffect, useState } from 'react';
 import { parse } from 'yaml';
 import registryPack from '../../../../graphs/policies/desktop-utilities.yaml';
+import { listFolders } from './folder-list';
 import { parseDesktopUtilities, type DesktopUtilities } from '../../../../src/maturity/desktop-utilities';
 
 /** The registry as the bundler hands it over: webpack gives the YAML text (asset/source), bun test the parsed object. */
@@ -64,12 +65,15 @@ export function pickFolderFromShell(key: string, timeoutMs = 120_000): Promise<s
       clearTimeout(timer);
       resolve(value);
     };
-    const onPicked = (event: CustomEvent<{ key?: string; path?: string | null }>) => {
-      if (event.detail?.key === key) finish(typeof event.detail.path === 'string' && event.detail.path ? event.detail.path : null);
+    const onPicked = (event: CustomEvent<{ key?: string; path?: string | null; there?: boolean }>) => {
+      if (event.detail?.key !== key) return;
+      // This page lies over the app of another computer: the person means the folders of the computer the page comes from.
+      if (event.detail.there) { clearTimeout(timer); window.removeEventListener(DESKTOP_FOLDER_PICKED_EVENT, onPicked as EventListener); void listFolders().then(finish); }
+      else finish(typeof event.detail.path === 'string' && event.detail.path ? event.detail.path : null);
     };
     const timer = setTimeout(() => finish(null), timeoutMs);
     window.addEventListener(DESKTOP_FOLDER_PICKED_EVENT, onPicked as EventListener);
     // The shell denies the window and answers with the event (main.ts setWindowOpenHandler).
-    window.open(`elanous://pick-folder?key=${encodeURIComponent(key)}`);
+    window.open(`elanous://pick-folder?key=${encodeURIComponent(key)}&list=1`);
   });
 }

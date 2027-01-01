@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-SMALL-PRINT": {
+      "expect": "green",
+      "reason": "Small print is read from one sharp picture by the existing agent, never guessed from the stream; unreadable sharp pictures refuse without inventing words.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-81A63FA3-22475-1-REST-W3": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Real batch planning isolates an unreadable tree and an uncovered PR while preserving a valid plan and the earlier receipt-planning scene."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-67208-PROOF": {
+      "expect": "green",
+      "reason": "Real device transport preserves loss notifications and away status across restart.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

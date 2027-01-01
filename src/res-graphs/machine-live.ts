@@ -11,7 +11,7 @@ import { serverAddresses } from '../kit/host-readiness/server-address.js';
 import { liveRoleCtx, liveWriteRows, originTipEpoch, sweepReadiness } from '../kit/host-readiness/live.js';
 import { liveReadinessGate, loadReadinessPolicy, readinessCurrent } from '../kit/host-readiness/index.js';
 import { loadVmRosterPolicy, parseWorkSignal } from './vm-roster.js';
-import { askTheDisk, drainUntilKept, catchupStep, activeLease, closePoweredOff, liveDeps, loadFleet, parkBeforeRelease, withdrawMachine, drainCutShort, settleCutShort, nodeFacts, nodeLaunch, nodeJoin, nodeOnboard, nodeRetire, type SpotDeps, type SpotOffer } from './spot-workers.js';
+import { askTheDisk, drainUntilKept, catchupStep, activeLease, closePoweredOff, liveDeps, loadFleet, parkBeforeRelease, withdrawMachine, drainCutShort, settleCutShort, nodeFacts, nodeLaunch, nodeJoin, nodeOnboard, nodeRetire, type SpotDeps, type SpotOffer, type SpotWorker } from './spot-workers.js';
 import { lifecycleHost, handover, machineLifecycle, policy, type DiskGrowth, type MachineEvent, type MachineDoors } from './machine-lifecycle.js';
 import { opsNumber } from '../kit/ops-values/reader.js';
 import { askOnlyHere, powerOffAws, readOnlyHere, type WindDownDoors } from './wind-down.js';
@@ -131,6 +131,18 @@ export async function growRootVolume(run: typeof livePorts.run, id: string, next
   } catch (cause) {
     return { outcome: 'error', volumeGb, targetGb, error: cause instanceof Error ? cause.message : String(cause) };
   }
+}
+/** The same step for one server, whether the fleet's record or the cloud's inventory names its machine. */
+export async function growHostDisk(h: HostFact, worker: Pick<SpotWorker, 'provider' | 'instanceId' | 'region'> | undefined, next: (volumeGb: number) => number | null,
+  ports: Pick<typeof livePorts, 'run' | 'inventory'> = livePorts, ssh?: GuestSsh): Promise<DiskGrowth> {
+  if (worker) {
+    if (worker.provider !== 'aws' || !worker.instanceId) return { outcome: 'no-door', volumeGb: null };
+    return growRootVolume(ports.run, worker.instanceId, next, { region: worker.region, ssh });
+  }
+  if (h.preemptible) throw Error('Missing fleet identity');
+  const vm = await fixedInstance(h, ports.inventory);
+  if (vm.provider !== 'aws') return { outcome: 'no-door', volumeGb: null };
+  return growRootVolume(ports.run, vm.id, next, { ssh });
 }
 async function checkDisks(run: typeof livePorts.run, id: string, region?: string) {
   const response = await run('aws', 'ec2', 'describe-instances', '--instance-ids', id, '--output', 'json',
@@ -333,16 +345,7 @@ eln capsule ws sweep --json >/dev/null 2>&1; echo "free_kb=$(df -Pk / | awk 'NR=
     },
     reuse: host => net!.rename(host, device.name.split('.')[0]!),
     escalate: step => d.askOp?.('machine:' + old, 'Machine lifecycle stopped at ' + step + ' for ' + old + '. Check the ledger before retrying.'),
-    async growDisk(next) {
-      if (worker) {
-        if (worker.provider !== 'aws' || !worker.instanceId) return { outcome: 'no-door', volumeGb: null };
-        return growRootVolume(ports.run, worker.instanceId, next, { region: worker.region, ssh });
-      }
-      if (h.preemptible) throw Error('Missing fleet identity');
-      const vm = await fixedInstance(h, ports.inventory);
-      if (vm.provider !== 'aws') return { outcome: 'no-door', volumeGb: null };
-      return growRootVolume(ports.run, vm.id, next, { ssh });
-    },
+    growDisk: next => growHostDisk(h, worker, next, ports, ssh),
   });
 }
 

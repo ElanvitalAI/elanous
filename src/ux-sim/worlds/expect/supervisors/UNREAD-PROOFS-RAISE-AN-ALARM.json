@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UNREAD-PROOFS-RAISE-AN-ALARM": {
+      "expect": "green",
+      "greenSince": "UNREAD-PROOFS-RAISE-AN-ALARM",
+      "reason": "When more than 20 proven cells wait and no reading came in for 30 minutes, DIRECTOR gets one letter an hour."
+    }
+  }
+}

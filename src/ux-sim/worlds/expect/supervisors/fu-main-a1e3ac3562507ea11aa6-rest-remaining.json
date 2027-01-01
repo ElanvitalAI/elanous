@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-A1E3AC3562507EA11AA6-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-A1E3AC3562507EA11AA6-REST-REMAINING",
+      "reason": "The real fleet shipment regression exercises existing and advanced pull requests without opening duplicates."
+    }
+  }
+}

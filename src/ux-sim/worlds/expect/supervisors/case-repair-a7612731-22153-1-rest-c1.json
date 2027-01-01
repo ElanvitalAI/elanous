@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-A7612731-22153-1-REST-C1": {
+      "expect": "green",
+      "reason": "CASE-REPAIR-A7612731-22153-1-REST-C1: discovery inspects metadata without importing runnable entries and activation runs initialState behind an isolation boundary.",
+      "greenSince": "0.4.34"
+    }
+  }
+}

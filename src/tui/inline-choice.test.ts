@@ -64,6 +64,10 @@ describe('inline choice prompts', () => {
     expect(await typedYes.promise).toEqual({ selected: ['stop'] });
   });
 
+  test('a question of several lines keeps each line', () => {
+    expect(formatInlineChoiceLines({ ...spec, question: 'table\n\n1. row' }).slice(0, 4)).toEqual(['', '  table', '  ', '  1. row']);
+  });
+
   test('bounds long option lists and keeps the selected row visible while scrolling', () => {
     const long = {
       ...spec,

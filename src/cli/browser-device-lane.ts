@@ -132,6 +132,17 @@ export function registerDeviceLane(
   }
   registerDeviceDaily(lane, report);
   registerRehearsal0104(lane, report);
+  lane.command('state').description('Read the connected desktop identity for a rehearsal')
+    .option('--json', 'Output JSON')
+    .option('--instance <name>', 'Desktop discovery file name')
+    .action(async (opts) => {
+      try {
+        const state = await bindRecipeBridge(opts.instance)('desktop_browser_state', { rehearsal: true });
+        report(state as { ok: boolean });
+      } catch {
+        report({ ok: false, reason: 'Desktop instance unavailable' });
+      }
+    });
   lane.command('record [ledger]').description('Append one observed attempt, including failures, to a local JSONL file')
     .requiredOption('--scene <id>', 'A, B, C or D')
     .requiredOption('--metrics <file>', 'Operator observations as JSON, or - for stdin')

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-HEAL-FIX-RUN-DOCTOR-SUBCOORD-STALLED-2612250536": {
+      "expect": "green",
+      "greenSince": "PROMISE-KEPT-HEAL-FIX-RUN-DOCTOR-SUBCOORD-STALLED-2612250536",
+      "reason": "The shipped RUN-DOCTOR hook isolates failed relaunches while preserving the signal and queuing another loop."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-2C4C6338AC48979E0AE10BBF-PROOF": {
+      "expect": "green",
+      "greenSince": "SHARED-RED-2C4C6338AC48979E0AE10BBF",
+      "reason": "The serial release baseline check in both release-loop graph test files passes against the v2 release-loop graph."
+    }
+  }
+}

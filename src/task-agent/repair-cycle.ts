@@ -15,6 +15,7 @@ import { pairMoveId, repairNextMove } from './repair-next-move.js';
 import type { SupervisorGoalDeficit } from '../self-implement/goal-supervisor-fill.js';
 import { loadRunLedger, type RunLedgerEntry } from '../self-implement/run-ledger.js';
 import { parseRepairWorkerResult, repairFailureSignature } from './repair-worker.js';
+import { GLM_OPENROUTER_MODEL } from '../kit/resource-facts/glm-model.js';
 import { TASK_SEATS, readTaskCard, taskAgentStatePath, updateTaskCard, type TaskCard, type TaskChildLlm, type TaskSeat } from './task-hand.js';
 
 const WAIT_MS = 90 * 60_000;
@@ -186,9 +187,9 @@ export async function repairModelAvailability(readInputs: () => Promise<Pick<Bud
 export function alternateRepairModel(card: TaskCard, availability: RepairModelAvailability = { codexSubscription: false, grokSubscription: false }): { from: string; to: TaskChildLlm } {
   const last = card.repairs?.at(-1);
   const from = last?.toModel ?? (card.childLlm ? `${card.childLlm.provider}/${card.childLlm.model}` : 'unknown');
-  // Pin the full model route; a bare glm-5.3 can be ambiguous in the Pod review path.
+  // Pin the full model route; a bare GLM id can be ambiguous in the Pod review path.
   // A failed full GLM repair must never be retried with the smaller flash model.
-  const glm: TaskChildLlm = { provider: 'openrouter', model: 'openrouter/z-ai/glm-5.3' };
+  const glm: TaskChildLlm = { provider: 'openrouter', model: GLM_OPENROUTER_MODEL };
   const sol: TaskChildLlm = { provider: 'openai-codex', model: 'gpt-6-sol' };
   const grok: TaskChildLlm = { provider: 'grok', model: 'grok-4.6' };
   const tier = card.tier ?? '중';

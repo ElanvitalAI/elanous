@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-63444-PROOF": {
+      "expect": "green",
+      "greenSince": "REBUILD-PR-63444-PROOF",
+      "reason": "Exercise recorded host selections and existing host literal and preflight boundaries."
+    }
+  }
+}

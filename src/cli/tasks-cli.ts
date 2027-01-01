@@ -273,6 +273,8 @@ export interface DefaultTaskLauncherDeps {
   parentHost?: import('../task-agent/parent-host.js').ParentHostConfig | readonly import('../task-agent/parent-host.js').ParentHostConfig[] | null;
   /** 원격 ssh(시험 주입). */
   ssh?: import('../task-agent/parent-host.js').SshRunner;
+  /** Persist each selected remote parent before attempting launch. */
+  recordHostSelection?: (host: string) => boolean;
   /** HQ 발사 동결(holdLaunches) 여부(시험 주입). */
   launchHoldActive?: () => boolean;
   /** HQ 판(시험 주입). */
@@ -329,7 +331,7 @@ async function tryRemoteParent(args: string[], cwd: string | undefined, context:
     const traffic = readTrafficDispatchSnapshot(process.env);
     if (traffic !== null && !releaseGateTrafficActive(traffic)) return null;
     let gatePool: string | undefined;
-    try { gatePool = (require('../../scripts/release-loop/unattended-release.js') as typeof import('../../scripts/release-loop/unattended-release.js')).releaseLoopConfig().gatePodPool; }
+    try { gatePool = (require('../release-loop/release-settings.js') as typeof import('../release-loop/release-settings.js')).releaseLoopConfig().gatePodPool; }
     catch (error) { try { debug.log('task-agent.parent-host', 'release-gate-pool-config-unavailable', { reason: String(error) }, { level: 'error' }); } catch { /* fail-soft */ } }
     return { traffic, gatePool };
   })() : deps.releaseGatePolicy;
@@ -579,6 +581,9 @@ async function tryRemoteParent(args: string[], cwd: string | undefined, context:
         if (mirrors) remoteEnv.ELANOUS_REMOTE_CODEX_ACCOUNTS = JSON.stringify(mirrors.map(({ account, usedPercent, thresholdPercent, expiresAt }) => ({ account, usedPercent: usedPercent ?? null, thresholdPercent, expiresAt })));
         remoteEnv.ELANOUS_REMOTE_CODEX_ACCESS_ONLY = '1';
       }
+      const recordSelection = deps.recordHostSelection ?? ((host: string) =>
+        (require('../kit/resource-facts/host-spread.js') as typeof import('../kit/resource-facts/host-spread.js')).recordHostDispatch(host, 'task-parent'));
+      if (!recordSelection(target.host)) throw new Error('parent host selection could not be recorded');
       if (attached) {
         const exitCode = parentHostModule.runRemoteParentAttached(target, args, remoteEnv, deps.ssh, effectiveChildProvider);
         recordHostRanking(target.host);

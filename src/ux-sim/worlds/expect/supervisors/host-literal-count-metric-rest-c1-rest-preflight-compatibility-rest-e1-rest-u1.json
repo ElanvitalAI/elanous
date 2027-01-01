@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-LITERAL-COUNT-METRIC-REST-C1-REST-PREFLIGHT-COMPATIBILITY-REST-E1-REST-U1": {
+      "expect": "green",
+      "greenSince": "HOST-LITERAL-COUNT-METRIC-REST-C1-REST-PREFLIGHT-COMPATIBILITY-REST-E1-REST-U1",
+      "reason": "Changed-file preflight works without a baseline, preserves full metrics, rejects host paths and detects growth."
+    }
+  }
+}

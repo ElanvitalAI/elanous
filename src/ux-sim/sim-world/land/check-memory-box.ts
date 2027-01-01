@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, wr
 import { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { launchScript } from '../../../kit/gate-desk/detached.js';
-import { decodeRemoteRun } from '../../../self-implement/gate-remote.js';
+import { decodeRemoteRun, runOnRemote } from '../../../self-implement/gate-remote.js';
 import { liveRemoteIo, loadLandChecksPolicy, runRemoteCheck } from '../../../land-graph/land-checks-remote.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
@@ -21,7 +21,7 @@ export function host(root: string, gb: number, over: boolean, scope = true) {
   put(`var/lib/systemd/linger/${userInfo().username}`, '');
   // `over`: the kernel ends the whole scope a moment after the check has printed, as OOMPolicy=kill does.
   const run = over ? 'case "$*" in true) exec true;; esac\nexport ELN_SIM_OVER=1\n"$@" <&0 & p=$!; sleep 0.5; kill -9 $p; kill -9 $$' : 'exec "$@"';
-  put('bin/systemd-run', `#!/bin/bash\necho "$*" >> '${root}/scopes'\n${scope ? `while [ "$1" != -- ]; do case "$1" in --unit=*) export ELN_SIM_SCOPE="\${1#--unit=}";; esac; shift; done; shift\n${run}` : 'exit 1'}\n`);
+  put('bin/systemd-run', `#!/bin/bash\ncase " $* " in *' --scope '*) ;; *) exit 1;; esac # the deleter of finished folders asks for a service, which this host does not give\necho "$*" >> '${root}/scopes'\n${scope ? `while [ "$1" != -- ]; do case "$1" in --unit=*) export ELN_SIM_SCOPE="\${1#--unit=}";; esac; shift; done; shift\n${run}` : 'exit 1'}\n`);
   put('bin/systemctl', `#!/bin/sh\ncase "$*" in *Result*) echo ${over ? 'oom-kill' : 'success'};; "--user stop "*) echo "$3" >> '${root}/stopped'; kill -9 $(cat '${root}'/members/"$3" 2>/dev/null) 2>/dev/null;; esac\n`);
   mkdirSync(join(root, 'members'), { recursive: true });
   // The remote end of the ssh call: the same command text, run on this host.
@@ -45,6 +45,16 @@ export function host(root: string, gb: number, over: boolean, scope = true) {
       process.env.PATH = `${root}/wire:${path}`;
       try { return liveRemoteIo(loadLandChecksPolicy()).ssh('h', ['1', HEAD, HEAD, '-', ''], file, 60_000); } finally { process.env.PATH = path; }
     },
+    /** One run through the door that evidence and single tests take: the real remote script; git, bun and the ssh wire stand in. */
+    remote(argv: string[], box?: null) {
+      for (const [name, text] of [['git', 'case "$1" in clone) for d; do :; done; mkdir -p "$d";; esac'], ['bun', ''], ['eln', '']] as const) {
+        put(`.bun/bin/${name}`, `#!/bin/sh\n${text}\nexit 0\n`); chmodSync(join(root, '.bun/bin', name), 0o755);
+      }
+      return runOnRemote({ repo: '/', host: 'h', mirror: '~/m.git', commit: HEAD, mainCommit: HEAD, argv, slotDir: join(root, 'slots'), hostCap: 1, timeoutMs: 60_000, ...(box === null ? { box } : {}) }, {
+        local: (_cmd, args) => ({ rc: 0, stdout: args[0] === 'cat-file' ? 'commit\n' : `${HEAD}\n`, stderr: '' }),
+        ssh: (_h, script) => { const r = spawnSync('sh', ['-s'], { input: script, env }); return { rc: r.status, stdout: r.stdout, stderr: r.stderr }; },
+      });
+    },
     limit: () => /MemoryMax=(\d+)G/.exec(readFileSync(join(root, 'scopes'), 'utf8'))?.[1],
   };
 }
@@ -64,6 +74,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       ssh: h => (h === 'big' ? big : ok).land(h === 'big' ? RED : 'echo TSC_PREFLIGHT result=passed'),
     }, { sshConnectTimeoutSec: 1, copyTimeoutSec: 1, timeoutSec: { tsc: 1, isolation: 1 } });
     assert.deepEqual([land.status, land.tried], ['passed', [{ host: 'big', status: 'unmeasured', why: 'memory: over 24 GB' }, { host: 'ok', status: 'passed' }]]);
+  }),
+  scene('REMOTE-RUN-HAS-ITS-BOX', 'An evidence run gets the memory box of every other check: over it nothing was measured, inside it the answer stays', async root => {
+    // 12-30: one evidence scene started four type checks of 11 GB each on a server that had counted it as one small job.
+    const big = host(root('big'), 63, true), ok = host(root('ok'), 63, false), own = host(root('own'), 63, false);
+    const over = big.remote(['sh', '-c', 'echo verdict; sleep 5']);
+    assert.deepEqual([over.kind, over.kind === 'infra' && over.reason], ['infra', 'memory: over 24 GB']);
+    const red = ok.remote(['sh', '-c', 'echo "$ELANOUS_GATE_REMOTE_CHILD ${ELANOUS_STATE_DIR##*/}"; exit 7']);
+    assert.deepEqual([red.kind, red.kind === 'ran' && [red.rc, red.stdout.toString()]], ['ran', [7, '1 state\n']]);
+    assert.equal(ok.limit(), '24');
+    const gate = own.remote(['true'], null);   // a full gate sizes its own shards
+    assert.deepEqual([gate.kind, existsSync(join(root('own'), 'scopes'))], ['ran', false]);
   }),
   scene('CHECK-MEMORY-BOX-SMALL-HOST', 'On a small server the box shrinks to what is left beside the reserve', async root => {
     for (const [gb, limit] of [[63, '24'], [32, '16'], [16, '8']] as const) {

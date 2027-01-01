@@ -1,3 +1,7 @@
 keys:
   # SPOT-AGE-IS-A-VALUE (12-27 01:50): five paid spots older than 12 h were leaving while 175 goals waited for a machine, and the hour could not be moved
   guardian-spot-workers/fleet.yaml#fleet.max_life_h: { type: int, min: 6, max: 240, owner: GUARDIAN, wider: up, reach: headquarters }
+  guardian-spot-workers/fleet.yaml#fleet.leave.idle_h: { type: int, min: 1, max: 24, owner: GUARDIAN, reach: headquarters }
+  guardian-spot-workers/fleet.yaml#fleet.leave.life_h: { type: int, min: 1, max: 72, owner: GUARDIAN, reach: headquarters }
+  guardian-spot-workers/fleet.yaml#fleet.leave.per_h: { type: int, min: 1, max: 12, owner: GUARDIAN, reach: headquarters }
+  guardian-spot-workers/fleet.yaml#fleet.leave.keep: { type: int, min: 0, max: 60, owner: GUARDIAN, reach: headquarters }

@@ -22,6 +22,8 @@
 //
 // 출처: 자리 패턴 `/^[A-Z][A-Z0-9-]{1,11}$/` — git-cli.ts 호출-자리 해석과 동일 규칙.
 
+import { liveSeatRoles } from '../kit/seat-area/index.js';
+
 const SEAT_ID = /^[A-Z][A-Z0-9-]{1,11}$/u;
 const SEAT_LABEL = /^seat:([A-Z][A-Z0-9-]{1,11})$/u;
 const DELEGATE_LABEL = /^delegates:([A-Z][A-Z0-9-]{1,11})$/u;
@@ -50,6 +52,18 @@ export function seatPrefixOfSeat(seat: string): string {
 export function seatPrefixOfBranch(branch: string): string | undefined {
   const ref = branch.replace(/^refs\/heads\//u, '');
   return /^([a-z0-9]+)\//u.exec(ref)?.[1];
+}
+
+/** The registered seat that a branch or tag name belongs to: `tc/work` → `TC`, `hand7/fix` → `HAND7`. undefined = no seat says so (`fix/…`, `capsule/…`). */
+export function seatOfRefName(name: string, seats: readonly { readonly key: string }[] = liveSeatRoles().policy.seats): string | undefined {
+  const prefix = seatPrefixOfBranch(name);
+  if (!prefix) return undefined;
+  for (const { key } of seats) {
+    if (!key.endsWith('*')) { if (seatPrefixOfSeat(key) === prefix) return key; continue; }
+    const start = seatPrefixOfSeat(key.slice(0, -1));
+    if (prefix.startsWith(start) && /^[a-z]*\d+$/u.test(prefix.slice(start.length))) return prefix.toUpperCase();
+  }
+  return undefined;
 }
 
 /** PR 소유 자리 라벨(`seat:MOB-1`). */
@@ -98,10 +112,11 @@ export function decidePushSeatOwnership(input: {
 }
 
 /** 거부 문구(영어) — 사람 화면·감사 행에 그대로 쓴다. */
-export function foreignPushRefusal(input: { callingSeat: string | undefined; branch: string; ownerSeat?: string | undefined }): string {
+export function foreignPushRefusal(input: { callingSeat: string | undefined; branch: string; ownerSeat?: string | undefined; what?: 'deletion' | 'tag' | undefined }): string {
+  const act = input.what === 'deletion' ? 'deletion of branch' : `push to ${input.what ?? 'branch'}`;
   const caller = input.callingSeat ?? '(unavailable)';
   const owned = input.ownerSeat ? ` owned by seat ${input.ownerSeat}` : '';
-  return `push owner guard refused: push to branch ${input.branch}${owned} is another seat's branch; calling seat ${caller} may push its own '${seatPrefixOfSeat(caller)}/' branches, its own PRs, or PRs labeled 'delegates:${caller}'; use --force-owner to override with an audit record`;
+  return `push owner guard refused: ${act} ${input.branch}${owned} is another seat's ${input.what === 'tag' ? 'tag' : 'branch'}; calling seat ${caller} may push its own '${seatPrefixOfSeat(caller)}/' branches, its own PRs, or PRs labeled 'delegates:${caller}'; use --force-owner to override with an audit record`;
 }
 
 export const PUSH_HUMAN_BYPASS_ENV = 'ELANOUS_ALLOW_UNSAFE_PUSH' as const;

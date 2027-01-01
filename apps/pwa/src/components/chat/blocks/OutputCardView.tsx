@@ -2,7 +2,11 @@
 
 // COEVO-CHAT-CARD-THREE-DOORS — the chat's computer-use result card: result line, blocked step, three doors and a correction.
 // A door click or a correction posts the card back to the daemon (POST OUTPUT_CARD_ACTION_PATH), which saves a draft only.
+import { DrawnPicture } from './DrawnPicture';
+import { timelineFromCard } from '../../../../../../src/rtcu/multi-os/timeline';
+import { crossOsPlainSentence, crossOsResultLink } from '../../../../../../src/rtcu/multi-os/card-plain';
 import { outputCardLayerRow } from '../../../../../../src/rtcu/output-card-types';
+import { crossOsCardWords } from '../../../../../../src/rtcu/multi-os/card-words';
 import { weaveDraftHref } from './WeaveDraftCard';
 import { OutputCardDoorView, type OutputCardDoor, type OutputCardDoorDestination } from '@/components/views/OutputCardDoorView';
 import { RtcuReplayView } from '@/components/views/RtcuReplayView';
@@ -12,6 +16,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useOptionalDaemon } from '@/components/providers/DaemonProvider';
 import { OUTPUT_CARD_ACTION_PATH, outputCardActionBody, type OutputCard, type OutputCardEvent } from '@/lib/output-card';
 import { useKorean } from '@/lib/screen-words';
+import { samePane } from '@/lib/desktop-work-embed';
 import { screenResultWords } from '@/lib/screen-result-words';
 
 function doorDestination(runId: string, door: OutputCardDoor, response: unknown): OutputCardDoorDestination | null {
@@ -61,7 +66,7 @@ export function OutputCardView({ card }: { card: OutputCard }) {
       setSaved(prev => prev.includes(mark) ? prev : [...prev, mark]);
       if (dest && selection === destinationSelection.current) {
         if (dest.door === 'weave' && typeof dest.payload.draftId === 'string') {
-          window.location.assign(weaveDraftHref(dest.payload.draftId));
+          window.location.assign(samePane(weaveDraftHref(dest.payload.draftId)));
         } else {
           setReplayKey(null);
           replayHost?.discard(replayOwner.current, currentReplayKey);
@@ -78,10 +83,29 @@ export function OutputCardView({ card }: { card: OutputCard }) {
       if (part) displayResult = displayResult.split(part).join(words(part));
     }
   }
-  return <section data-elanous-output-card data-run-id={card.ref.run} data-status={card.status}
-    className="my-2 max-w-xl rounded-lg border border-border bg-card p-3 text-sm text-card-foreground">
-    <div data-output-card-result className="font-semibold">{displayResult}</div>
+  // A drawing is its own result: the picture and «Attach», without the inner steps.
+  if (card.picture && card.status === 'done') return <section data-elanous-output-card data-run-id={card.ref.run} data-status={card.status} className="my-2 max-w-xl rounded-lg border border-border bg-card p-3 text-sm text-card-foreground">
+    <div data-output-card-result className="font-semibold">{words(card.title)}</div>
+    <DrawnPicture picture={card.picture} alt={card.result} />
+  </section>;
+  const timeline = timelineFromCard(card);
+  const plainSentence = crossOsPlainSentence(card, korean, words);
+  const resultLink = plainSentence ? crossOsResultLink(card, korean) : null;
+  const line = (item: NonNullable<typeof timeline>['lines'][number], index: number) => <li key={index}>
+    {item.at === null ? 'Time not looked at' : new Date(item.at).toISOString()} · {item.text}
+  </li>;
+  const duration = (ms: number | null) => ms === null ? 'not looked at' : `${ms / 1000} seconds`;
+  const crossOs = crossOsCardWords(card, korean);
+  const content = <>
+    <div data-output-card-result className="font-semibold">{plainSentence ?? displayResult}</div>
     <div className="mt-1 text-muted-foreground">{words(card.title)}</div>
+    {timeline && <div data-output-card-timeline className="mt-2 text-xs">
+      <div>Timeline (Mac clock)</div>
+      <ol>{timeline.lines.slice(0, 5).map(line)}</ol>
+      {timeline.lines.length > 5 && <details><summary>Show the rest</summary><ol start={6}>{timeline.lines.slice(5).map(line)}</ol></details>}
+      <div>Total: {duration(timeline.totalMs)} · Both working: {duration(timeline.overlapMs)}</div>
+      <div>Longest wait: {timeline.longestWait ? `${duration(timeline.longestWait.durationMs)} — ${timeline.longestWait.reason}` : timeline.waitsLookedAt ? 'none observed' : 'not looked at'}</div>
+    </div>}
     {card.blocked && <div role="alert" className="mt-2 text-destructive">{words(card.blocked.what)} — {words(card.blocked.humanAction)}</div>}
     <div data-output-card-evidence className="mt-2 text-xs text-muted-foreground">
       {korean ? `증거: 프레임 ${card.evidence.frameHashes.length}개` : `Evidence: ${card.evidence.frameHashes.length} frames`} · {words(card.evidence.mode)}
@@ -92,6 +116,19 @@ export function OutputCardView({ card }: { card: OutputCard }) {
       {card.evidence.screenWarning && <div role="alert">{words(card.evidence.screenWarning)}</div>}
     </div>
     {card.evidence.surfaces && <div data-output-card-surfaces className="mt-1 text-xs text-muted-foreground">{words(`Took part: ${card.evidence.surfaces}`)}</div>}
+  </>;
+  return <section data-elanous-output-card data-run-id={card.ref.run} data-status={card.status}
+    className="my-2 max-w-xl rounded-lg border border-border bg-card p-3 text-sm text-card-foreground">
+    {crossOs && <>
+      <div data-cross-os-result className="font-semibold">{crossOs.result}</div>
+      {crossOs.places.map((place, index) => <div key={index}>{place}</div>)}
+    </>}
+    {plainSentence && (resultLink
+      ? <a data-output-card-result-link href={resultLink.href} target="_blank" rel="noopener noreferrer" className="mt-2 inline-block text-xs underline">{resultLink.label}</a>
+      : <div data-output-card-no-result className="mt-2 text-xs text-muted-foreground">{korean ? '결과 파일이 없습니다.' : 'No result file was left.'}</div>)}
+    <details open={crossOs ? undefined : true}>
+    <summary hidden={!crossOs}>{korean ? '자세히' : 'Details'}</summary>
+    {content}
     <button ref={replayButton} type="button" data-output-card-replay onClick={() => { destinationSelection.current++; setOpenDoor(null); if (replayHost) replayHost.open(replayOwner.current, card, () => replayButton.current?.focus()); else setReplayKey(currentReplayKey); }}
       className="mt-2 inline-block text-xs underline">{words(card.replay.label)}</button>
     {replayKey === currentReplayKey && <RtcuReplayView key={currentReplayKey} card={card} open={replayOpen} onClose={() => { setReplayKey(null); replayButton.current?.focus(); }} />}
@@ -133,5 +170,6 @@ export function OutputCardView({ card }: { card: OutputCard }) {
       <button type="submit" disabled={!canCorrect || !correction.trim()} className="rounded-md border border-border px-2 py-1 text-xs">{words('Correct')}</button>
     </form>
     {error && <p className="mt-2 text-destructive" role="alert">{error}</p>}
+    </details>
   </section>;
 }

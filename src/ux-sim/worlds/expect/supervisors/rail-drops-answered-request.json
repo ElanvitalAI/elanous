@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RAIL-DROPS-ANSWERED-REQUEST": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real rail CLI tick judges fresh install, lag and commit evidence, and preserves uncertain requests."
+    },
+    "supervisors/GOAL-LAND-REPAIR-64659-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real rail CLI preserves uncertain requests and consumes only requests answered by a successful install."
+    }
+  }
+}

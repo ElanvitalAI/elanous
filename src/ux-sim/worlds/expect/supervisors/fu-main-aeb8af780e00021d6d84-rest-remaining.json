@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-AEB8AF780E00021D6D84-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-AEB8AF780E00021D6D84-REST-REMAINING",
+      "reason": "The ELS control tests execute under inherited seat settings and verify worker denial and seatless delivery."
+    }
+  }
+}

@@ -31,6 +31,7 @@ triage_silent_min: 120 # PRs to sort and none sorted for this long
 placed_per_30m: 1
 main_log_unread_reads: 2   # reads in a row the conductor could not read the recent names of main (new cells wait meanwhile)
 outcome_fail_ratio_1h: 0.5
+outcome_stop_on: 0
 canary_pass_ratio: 1
 stale_owned_cells: 0
 # 12-23: 5217 windows in 8 h, about 326 every 30 min, while 4 places served 112 loops.

@@ -12,7 +12,7 @@ import { findGitDir } from '../git-fs/locate.js';
 import { LogStore, logsDbPath } from '../mss/logging/log-store.js';
 import { loadSelfDevRun } from '../self-dev/run-store.js';
 import { normalizeRunId } from './harness-space.js';
-import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
+import { effectiveInstanceRoot, isOperatingHouse, prodInstanceRoot } from '../instance/resolve.js';
 import { stateDirSourceForChild } from '../agent/identity-env.js';
 import { lookupGoal, type GoalLookupOptions, type GoalLookupResult } from '../self-implement/goal-lookup.js';
 import { archiveGoals, type GoalArchiveOptions } from '../self-implement/goal-archive.js';
@@ -826,8 +826,15 @@ async function onPod(opts: unknown, entrance: 'cli-harness-ask' | 'cli-harness-s
     const classified = classifyHarnessPodExit({ status }, output, { ...(runId ? { runId } : {}) });
     recordClassifiedHarnessPodExit(runId ?? harnessPodRunId(output), classified.reason, status,
       { entrance, seat: o.seat, output });
-    recordHarnessPodStop(runId ?? harnessPodRunId(output), status, classified, output);
+    const stoppedRunId = runId ?? harnessPodRunId(output);
+    const recorded = recordHarnessPodStop(stoppedRunId, status, classified, output);
     for (const line of classified.lines) console.error(line);
+    if (classified.reason === 'no-launch') {
+      try {
+        const stop = recorded && stoppedRunId ? loadRunLedger(stoppedRunId)?.slice().reverse().find((entry) => entry.event === 'stop') : undefined;
+        console.error(typeof stop?.data.cause === 'string' ? stop.data.cause : 'Pod launch refusal details unavailable');
+      } catch { console.error('Pod launch refusal details unavailable'); }
+    }
     process.exitCode = status;
   }
 }
@@ -887,9 +894,17 @@ export function recordHarnessPodStop(
       || classified.lines[0]?.startsWith('Pod 작업 실패:') ? classified.lines[0] : undefined;
     const verdict = explicitCauseLine ? undefined : classified.lines[0]?.split(' — ').slice(1).join(' — ').trim();
     const explicitCause = explicitCauseLine ? ` — ${explicitCauseLine}` : '';
+    const incident = classified.reason === 'no-launch' ? [...(ledger ?? [])].reverse().find((entry) => entry.event === 'pod-slot-incident') : undefined;
+    const code = incident?.data.reasonCode;
+    const abort = incident?.data.abortReason;
+    const waited = incident?.data.waitedMs;
+    const reason = typeof abort === 'string' && abort.trim() ? 'caller cancelled'
+      : typeof code === 'string' && /^[a-z0-9-]{1,48}$/u.test(code) ? code : 'unknown';
+    const minutes = typeof waited === 'number' && Number.isFinite(waited) && waited >= 0 ? `${Math.round(waited / 600) / 100} minutes` : 'unknown';
+    const noLaunchCause = `Pod exit ${status}: no-launch — reason: ${reason}; waited: ${minutes}`;
     const stopEntry = (deps.record ?? recordRunStop)({
       runId, site: 'pod-exit', class: scopeEscape ? 'scope-escape' : classifyPodExitStop(classified.reason),
-      cause: `Pod exit ${status}: ${scopeEscape ? 'scope-escape' : classified.reason}${verdict ? ` — ${verdict}` : ''}${explicitCause}`,
+      cause: classified.reason === 'no-launch' && !scopeEscape ? noLaunchCause : `Pod exit ${status}: ${scopeEscape ? 'scope-escape' : classified.reason}${verdict ? ` — ${verdict}` : ''}${explicitCause}`,
       evidenceRef, nextMove, ...(childEvidence ? { childEvidence } : {}),
       ...(classified.podErrorCode === 'pod-job-failed' ? { terminationReason: classified.podErrorCode } : {}),
     }, ...(deps.write ? [deps.write] : []));
@@ -3428,7 +3443,7 @@ function installHarnessGoalCommand(harnessCmd: Command, options?: GoalLookupOpti
     .action((reference: string, opts: { json?: boolean }) => {
       try {
         const result = lookupGoal(reference, options);
-        const universe = effectiveInstanceRoot() === prodInstanceRoot() ? '운영' : '시험';
+        const universe = isOperatingHouse() ? '운영' : '시험';
         console.log(opts.json ? JSON.stringify(result) : renderHarnessGoal(result, universe));
         if (!result.goalFile || !result.runState) process.exitCode = 1;
       } catch (error) {
@@ -3882,6 +3897,22 @@ export function installHarnessCliCommand(program: Command, deps: HarnessCliComma
     .command('harness')
     .description('dev-harness worktree 수명 — 워크트리 생성(worktree add)·조회(worktrees)·정리(clean)·프로세스 관찰(processes)');
   installHarnessCliSinkHook(harnessCmd, deps.registerSink, deps.resolveSurface);
+  harnessCmd.command('status <runId>').description('Show the recorded terminal status of a run')
+    .action((runId: string) => {
+      try {
+        const stop = loadRunLedger(runId)?.slice().reverse().find((entry) => entry.event === 'stop');
+        const record = stop && readRunStopRecord(stop);
+        if (!record) {
+          console.error(`Run ${runId}: terminal status unknown`);
+          process.exitCode = 1;
+          return;
+        }
+        console.log(`Run ${runId}: ${record.cause}`);
+      } catch (error) {
+        console.error(`Run ${runId}: could not read terminal status: ${error instanceof Error ? error.message : String(error)}`);
+        process.exitCode = 1;
+      }
+    });
   harnessCmd.command('doors').description('기간 안 런을 입구×대기열 경유 표로 읽는다')
     .option('--since <window>', '조회 창 (30m · 12h · 1d, 기본 1d)', '1d')
     .option('--json', '구조화 출력')

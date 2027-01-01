@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/OPEN-TOOLS-ASK-FIRST": {
+      "expect": "green",
+      "reason": "Only sending outside, spending, deleting a scheduled job and scheduling a command that does so are asked about in the owner chat; other acting calls run and carry the way back; looking and the terminal road are as before.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

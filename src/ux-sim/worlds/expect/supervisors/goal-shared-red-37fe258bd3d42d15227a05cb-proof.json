@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-37FE258BD3D42D15227A05CB-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "An existing elanous:bench PR is refused before upsert touches it while unrelated PRs still upsert and land, and the focused regression check passes."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-LITERAL-COUNT-METRIC-REST-C1": {
+      "expect": "green",
+      "greenSince": "HOST-LITERAL-COUNT-METRIC-REST-C1",
+      "reason": "Hostname count is reported outside the registry and the existing host-path gate remains effective; ownership and increase tracking remain."
+    }
+  }
+}

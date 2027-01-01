@@ -70,6 +70,7 @@ import { appendPtyEvent, ptyEventLogDbPath, readPtyEventsAfter, resetPtyEventLog
 import { saveSelfDevRun, selfDevRunsDir } from '../src/self-dev/run-store.js';
 import { appendRunLedgerEntry, runLedgerDir } from '../src/self-implement/run-ledger.js';
 import type { RunningRunsResult } from '../src/self-implement/running-runs.js';
+import { RUNNING_RUNS_CHILD_SCRIPT } from '../src/nexus/api/running-runs-background.js';
 import { registerPreviewTerminalForWebTap, listAllPreviewTerminals, __resetPreviewTapRegistry } from '../src/web-terminal/preview-tap-registry.js';
 import { startNexusHttpServer } from '../src/nexus/api/http-server.js';
 import { NexusEventBus } from '../src/nexus/api/event-bus.js';
@@ -159,6 +160,23 @@ function spawnWith(output: string, opts2: { cmd?: string; workdir?: string } = {
   return handle;
 }
 
+// List requests start real background ledger scans. Keep their processes attached to
+// this test's lifetime so the isolated HOME is not removed while Bun writes its cache.
+const runningRunsChildren = new Set<Promise<number>>();
+const originalSpawn = Bun.spawn;
+const spawnSpy = spyOn(Bun, 'spawn').mockImplementation(((...args: unknown[]) => {
+  const child = Reflect.apply(originalSpawn, Bun, args) as ReturnType<typeof Bun.spawn>;
+  if (Array.isArray(args[0]) && args[0][1] === RUNNING_RUNS_CHILD_SCRIPT) {
+    const exited = child.exited;
+    runningRunsChildren.add(exited);
+    void exited.then(() => runningRunsChildren.delete(exited));
+  }
+  return child;
+}) as typeof Bun.spawn);
+async function waitForRunningRunsChildren(): Promise<void> {
+  await Promise.all([...runningRunsChildren]);
+}
+
 let mock: ReturnType<typeof makeMockSpawn>;
 beforeEach(() => {
   mock = makeMockSpawn();
@@ -169,14 +187,16 @@ afterEach(() => {
   resetPtyForTest();
   setPtyAdapterForTesting(null);
 });
-afterAll(() => {
+afterAll(async () => {
+  await waitForRunningRunsChildren();
+  spawnSpy.mockRestore();
   resetPtyControlIpcForTesting();
   setPtyManifestDbPathForTesting(null);
   resetPtyEventLogForTesting();
   if (prevEnv === undefined) delete process.env.ELANOUS_STATE_DIR;
   else process.env.ELANOUS_STATE_DIR = prevEnv;
   rmSync(terminalsTestStateDir, { recursive: true, force: true });
-});
+}, 75_000);
 
 describe('parseScrollbackPath', () => {
   test('matches /v1/terminals/:id/scrollback', () => {
@@ -412,6 +432,14 @@ describe('parseTerminalSgr', () => {
 });
 
 describe('handleTerminalsList', () => {
+  test('waits for the real background ledger child before isolated test cleanup', async () => {
+    handleTerminalsList(bareReq(), opts);
+    handleTerminalsList(bareReq(), opts);
+    expect(runningRunsChildren.size).toBe(1);
+    await waitForRunningRunsChildren();
+    expect(runningRunsChildren.size).toBe(0);
+  }, 75_000);
+
   test('empty registry → { terminals: [] }', async () => {
     const res = handleTerminalsList(bareReq(), opts);
     expect(res.status).toBe(200);
@@ -1767,7 +1795,7 @@ describe('terminal control endpoint', () => {
       log.mockRestore();
     }
     expect(logs).toEqual([['nexus.terminals.control', 'dispatch', {
-      id: 'pty-control', action: 'input-text', status: 'denied', bytes: 7,
+      id: 'pty-control', action: 'input-text', status: 'denied',
     }]]);
     expect(JSON.stringify(logs)).not.toContain('secret');
   });

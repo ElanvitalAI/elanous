@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-WISH-HAS-AN-END": {
+      "expect": "green",
+      "greenSince": "GUEST-WISH-HAS-AN-END",
+      "reason": "A wish of a guest that takes too long says so and ends, what is done stays, and no AI writes on behind it."
+    }
+  }
+}

@@ -45,6 +45,7 @@ function windowsHost(hasPwsh: boolean, calls: string[][], systemRoot = 'E:\\Wind
 // PowerShell transports are faked; Node loads every product module through its normal loader.
 function releaseEntry(universe: string, hasPwsh: boolean, installer: string) {
   const driver = join(universe, 'release-entry-driver.cjs');
+  // ps1-encoding: not-ps1 fixture release-entry-driver.cjs
   writeFileSync(driver, `
 Object.defineProperty(process, 'platform', { value: 'win32' });
 const child = require('node:child_process');

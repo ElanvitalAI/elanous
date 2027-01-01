@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/FULL-ROUND-IS-WATCHED": {
+      "expect": "green",
+      "greenSince": "FULL-ROUND-IS-WATCHED",
+      "reason": "The run doctor reports a judge whose full round has not ended for 40 minutes; one-cell runs do not hide it."
+    }
+  }
+}

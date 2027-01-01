@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: A-REPEATED-FAILURE-PROMISES-ITS-END
+    module: src/ux-sim/sim-world/supervisors/A-REPEATED-FAILURE-PROMISES-ITS-END.ts

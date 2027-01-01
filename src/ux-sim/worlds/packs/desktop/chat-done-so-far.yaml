@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: CHAT-DONE-SO-FAR
+    module: src/ux-sim/sim-world/desktop/chat-done-so-far.ts

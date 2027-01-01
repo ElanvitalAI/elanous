@@ -17,7 +17,6 @@ export function measureLlmDetectSplit(log: HotSplitIo['log'], splitOperations = 
     readMap: () => ({ nodes: [], edges }),
     readRows: () => rows.slice(),
     append: row => { rows.push(row); },
-    addCell: () => {},
     cellDone: id => done && id === CELL,
     log,
   };

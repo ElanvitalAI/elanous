@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64238-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The room debate and Windows office command registration run together through product entry points."
+    }
+  }
+}

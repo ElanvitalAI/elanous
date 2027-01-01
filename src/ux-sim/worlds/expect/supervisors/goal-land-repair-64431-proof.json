@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64431-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-64431",
+      "reason": "The phone lists installed studio names and address inputs together and retains the address after removal."
+    }
+  }
+}

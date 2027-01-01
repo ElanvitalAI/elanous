@@ -93,7 +93,9 @@ test('runNexus wires MCP reload through config reload, shutdown, and re-registra
   try {
     expect(captured?.reloadMcpClients).toBeDefined();
     expect(events).toEqual(['register:initial']);
-    const first = await captured!.reloadMcpClients!();
+    const firstPending = captured!.reloadMcpClients!();
+    expect(captured!.reloadMcpClients!()).toBe(firstPending);
+    const first = await firstPending;
     expect(events).toEqual(['register:initial', 'reload-config', 'shutdown:initial', 'register:first']);
     expect(registered).toEqual([
       {

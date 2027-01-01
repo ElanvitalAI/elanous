@@ -10,6 +10,7 @@ import { agentHome, fileAgentMemory } from '../../../loop-agent/memory.js';
 import { createObligationBody, liveObligationDeps } from '../../../loop-agent/v3/obligation-kind.js';
 import { OUT_OF_TRAIN_POLICY_PATH } from '../../../loop-agent/v3/out-of-train-merge-door.js';
 import { supervisorTick } from '../../../loop-agent/v3/supervisor.js';
+import { writePs1File } from '../../../platform/win-ps1-write.js';
 import type { SimWorldScenario } from '../types.js';
 
 const policy: OutOfTrainPolicy = { version: 1, cell: 'TEST', carrier: 'admin', ref: 'main', lookbackMin: 180, graceMin: 10, alertTo: 'TEST', recheck: 'pregate-light', maxActsPerTick: 5, seenMax: 100, exemptSubjectPrefixes: [] };
@@ -47,9 +48,11 @@ const scenes: SimWorldScenario[] = [
     if (!parsed) return { ok: false, diff: 'expected a valid carrier policy' };
     const root = ctx.universeRoot, repo = join(root, 'repo'), stateRoot = join(root, 'state'), ledger = join(stateRoot, 'land-graph');
     mkdirSync(repo, { recursive: true }); mkdirSync(ledger, { recursive: true });
+    // ps1-encoding: not-ps1 fixture JSONL ledgers
     writeFileSync(join(ledger, 'ledger.jsonl'), ''); writeFileSync(join(ledger, 'train.jsonl'), '');
     const git = (args: string[]) => { const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 'sim', GIT_AUTHOR_EMAIL: 'sim', GIT_COMMITTER_NAME: 'sim', GIT_COMMITTER_EMAIL: 'sim' } }); if (r.status !== 0) throw new Error(`git failed: ${r.stderr}`); return r.stdout.trim(); };
     git(['init', '-q', '-b', 'main']);
+    // ps1-encoding: not-ps1 fixture git file f
     const commit = (content: string) => { writeFileSync(join(repo, 'f'), content); git(['add', '.']); git(['commit', '-q', '-m', content]); git(['update-ref', 'refs/remotes/origin/main', 'HEAD']); return git(['rev-parse', 'HEAD']); };
     commit('base'); const card = loadCard(parsed.carrier); mkdirSync(agentHome(stateRoot, card.id), { recursive: true });
     const mail: string[] = []; const post = (key: string) => { if (mail.includes(key)) return null; mail.push(key); return mail.length; };
@@ -68,12 +71,14 @@ const scenes: SimWorldScenario[] = [
       const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 'sim', GIT_AUTHOR_EMAIL: 'sim', GIT_COMMITTER_NAME: 'sim', GIT_COMMITTER_EMAIL: 'sim', ...env } });
       if (r.status !== 0) throw new Error(`git failed: ${r.stderr}`); return r.stdout.trim();
     };
+    // ps1-encoding: not-ps1 fixture git file f
     git(['init', '-q', '-b', 'main']); writeFileSync(join(repo, 'f'), 'base'); git(['add', '.']); git(['commit', '-q', '-m', 'base']);
     const now = Date.now(); let state = emptyOutOfTrainState(); const alerts: string[] = [];
     const doors: OutOfTrainDoors = { git: args => { const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8' }); return r.status === 0 ? { ok: true, lines: r.stdout.trim().split('\n').filter(Boolean) } : { ok: false, why: 'git failed' }; },
       readLedger: () => ({ ok: true, text: '' }), readTrain: () => ({ ok: true, text: '' }), readState: () => state, writeState: s => { state = s; return null; },
       alert: key => { alerts.push(key); return 'sent'; }, recheck: () => ({ ok: true, job: 'job' }) };
     outOfTrainTick(policy, doors, now);
+    // ps1-encoding: not-ps1 fixture git file f
     writeFileSync(join(repo, 'f'), 'old'); git(['add', '.']); const date = `@${Math.floor((now - 4 * 60 * minute) / 1000)} +0000`;
     git(['commit', '-q', '-m', 'direct push'], { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date }); const pushed = git(['rev-parse', 'HEAD']);
     outOfTrainTick(policy, doors, now + minute); const tick = outOfTrainTick(policy, doors, now + 12 * minute);
@@ -87,7 +92,7 @@ const scenes: SimWorldScenario[] = [
     const reportPath = join(ctx.universeRoot, 'network-preflight.json');
     rmSync(reportPath, { force: true });
     const wrapper = join(ctx.universeRoot, 'preflight-fixture.ps1');
-    writeFileSync(wrapper, `$ErrorActionPreference = 'Stop'
+    writePs1File(wrapper, `$ErrorActionPreference = 'Stop'
 function global:Get-ItemProperty { param($Path, $Name) if ($Name -eq 'WinHttpSettings') { return @{ WinHttpSettings = [byte[]](24,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0) } } return @{} }
 function global:netsh { return '직접 액세스(프록시 서버 없음).' }
 [System.Net.WebRequest]::DefaultWebProxy = [System.Net.WebProxy]::new(('http://' + [System.Net.IPAddress]::Loopback.ToString() + ':9'))
@@ -95,7 +100,7 @@ function global:netsh { return '직접 액세스(프록시 서버 없음).' }
 `);
     const env: Record<string, string | undefined> = { ...process.env, S58_SCRIPT: join(process.cwd(), 'scripts/network-preflight.ps1'), S58_OUT: ctx.universeRoot };
     for (const key of Object.keys(env)) if (['https_proxy', 'http_proxy', 'all_proxy', 'no_proxy'].includes(key.toLowerCase())) delete env[key];
-    const ps = spawnSync('pwsh', ['-NoProfile', '-File', wrapper], { env, encoding: 'utf8', timeout: 20_000 });
+    const ps = spawnSync('pwsh', ['-NoProfile', '-File', wrapper], { env: env as NodeJS.ProcessEnv, encoding: 'utf8', timeout: 20_000 });
     if (ps.error || ps.status !== 0) {
       return { ok: false, diff: `PowerShell preflight failed; status=${ps.status} signal=${ps.signal ?? 'none'} error=${ps.error?.message ?? 'none'}` };
     }

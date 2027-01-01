@@ -24,7 +24,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     id: 'GOAL-POST-LAND-CORE-51698-PROOF',
     title: 'Exploration zero stops ordinary capsules but preserves split retries',
     async run(ctx) {
-      const policy = loadFleetConductorPolicy(undefined, ctx.universeRoot);
+      const policy = { ...loadFleetConductorPolicy(undefined, ctx.universeRoot), yield: { ...loadFleetConductorPolicy(undefined, ctx.universeRoot).yield, capsuleShare: 0 } };
       const now = new Date(AT);
       const capsuleLaunches: string[] = [];
       const subagentLaunches: string[] = [];
@@ -134,11 +134,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const activePref = preferredExecution(
         { mission: { goals: 1, outputs: 0, rate: 0 }, capsule: { goals: 1, outputs: 1, rate: 1 } },
         undefined,
-        { ...policy.yield, explorationShare: 0.05 },
+        { ...policy.yield, capsuleShare: 0.05, explorationShare: 0.05 },
       );
 
       const checks = {
-        policyZero: policy.yield.explorationShare === 0 && policy.yield.forcedCapsule === false,
+        policyZero: policy.yield.capsuleShare === 0 && policy.yield.forcedCapsule === false,
         execPrefMission: planAfter.paths.local.implement === 'mission',
         stalePrefOverridden: prefBatch?.executionPath === 'mission',
         splitAndAskOnDoorGoMission: doorBatches.length === 2 && doorBatches.some(b => b.goals.includes('G_SPLIT') && b.executionPath === 'capsule') && doorBatches.some(b => b.goals.includes('G_ASK') && b.executionPath === 'mission'),

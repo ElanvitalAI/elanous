@@ -1,0 +1,8 @@
+version: action@1
+id: translate
+title: { ko: 번역해 줘, en: Translate }
+kind: ask
+run: { do: ask }
+takes: [page, picture, text]
+order: 30
+sentence: { ko: 번역해 줘, en: Translate this. }

@@ -18,7 +18,7 @@
 // 세 얼굴: 관측 = <stateRoot>/loop-agents/<id>/elan-contract.json (KPI file) ⊕ <stateRoot>/elan/missing-organs.jsonl ⊕ facts
 //   «엘란 계약 …» / 판단 근거 = agent.yaml `elan.contract` (KPI → organs · every number a $policies ref) / 수복과 인계 =
 //   missing-organ rows → `eln elan missing-organs` (OP turns them into cells) · silence → one bus line per Elan per window.
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 // ── readings (c) ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -219,6 +219,99 @@ export interface BuildFacts {
   readonly deployedSha: string | null;
   readonly deployedAtMs: number | null;
 }
+export interface VersionDriftRow {
+  readonly component: string;
+  readonly runningSha: string | null;
+  readonly startedAtMs: number | null;
+  readonly deployedSha: string | null;
+  readonly deployedAtMs: number | null;
+}
+export interface VersionDriftMetric {
+  readonly count: number;
+  readonly observable: boolean;
+  readonly line: string;
+  readonly startupLines: readonly string[];
+}
+
+export const VERSION_DRIFT_SERVICE = 'service';
+export const VERSION_DRIFT_TRIGGER_RUNNER = 'trigger-runner';
+
+/** Pure: compare every resident startup revision and time with the current deployed revision and time. */
+export function versionDriftMetric(rows: readonly VersionDriftRow[], unavailable = 0): VersionDriftMetric {
+  const sha = (value: string | null): value is string => typeof value === 'string' && /^[0-9a-f]{7,40}$/iu.test(value);
+  const validTime = (value: number | null): value is number => value !== null && Number.isFinite(value) && value > 0;
+  const unknown = unavailable + rows.filter(row => !sha(row.runningSha) || !sha(row.deployedSha) || !validTime(row.startedAtMs) || !validTime(row.deployedAtMs)).length;
+  const count = rows.filter(row => sha(row.runningSha) && sha(row.deployedSha) && validTime(row.startedAtMs) && validTime(row.deployedAtMs)
+    && !row.runningSha.toLowerCase().startsWith(row.deployedSha.toLowerCase()) && !row.deployedSha.toLowerCase().startsWith(row.runningSha.toLowerCase())).length;
+  const startupLines = rows.map(row => `${row.component} startup version ${row.runningSha ?? '?'} at ${typeof row.startedAtMs === 'number' && Number.isFinite(row.startedAtMs) ? new Date(row.startedAtMs).toISOString() : 'unknown'} · current version ${row.deployedSha ?? '?'} at ${validTime(row.deployedAtMs) ? new Date(row.deployedAtMs).toISOString() : 'unknown'}`);
+  return { count, observable: unknown === 0, line: unknown === 0 ? `version drift ${count}` : `version drift unknown (${unknown})`, startupLines };
+}
+
+export const versionDriftLedgerPath = (stateRoot: string): string => join(stateRoot, 'elan', 'version-drift.json');
+
+function readVersionDriftRows(stateRoot: string): VersionDriftRow[] {
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(versionDriftLedgerPath(stateRoot), 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+    return Object.entries(parsed).flatMap(([component, value]) => value && typeof value === 'object' && !Array.isArray(value)
+      ? [{ ...(value as Omit<VersionDriftRow, 'component'>), component }]
+      : []).filter(row => typeof row.component === 'string');
+  } catch { return []; }
+}
+
+export function readVersionDriftMetric(stateRoot: string): VersionDriftMetric {
+  return versionDriftMetric(readVersionDriftRows(stateRoot));
+}
+
+/** Read the startup facts persisted by the shipped resident entrypoints (msg service and ELS holder). */
+export function residentVersionDriftMetric(stateRoot: string, build: BuildFacts | null): VersionDriftMetric {
+  const rows: VersionDriftRow[] = [];
+  const deployedSha = build?.deployedSha ?? null;
+  const deployedAtMs = build?.deployedAtMs ?? null;
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(join(stateRoot, 'control', 'ledger.json'), 'utf8'));
+    if (Array.isArray(parsed)) {
+      const service = parsed.find(row => row && typeof row === 'object' && (row as { name?: unknown }).name === 'msg-sse') as { attrs?: unknown } | undefined;
+      const attrs = service?.attrs && typeof service.attrs === 'object' ? service.attrs as Record<string, unknown> : null;
+      if (attrs) rows.push({ component: VERSION_DRIFT_SERVICE,
+        runningSha: typeof attrs.runningSha === 'string' ? attrs.runningSha : null,
+        startedAtMs: typeof attrs.startedAtMs === 'number' ? attrs.startedAtMs : null, deployedSha, deployedAtMs });
+    }
+  } catch { /* absent service ledger is an unreadable source, not a fabricated current row */ }
+  try {
+    const holders = readdirSync(join(stateRoot, 'els', 'holders')).filter(name => name.endsWith('.json'));
+    const facts = holders.flatMap(name => {
+      try {
+        const parsed = JSON.parse(readFileSync(join(stateRoot, 'els', 'holders', name), 'utf8')) as Record<string, unknown>;
+        return typeof parsed.holderStartedAt === 'number' || typeof parsed.holderSourceHead === 'string'
+          ? [{ runningSha: typeof parsed.holderSourceHead === 'string' ? parsed.holderSourceHead : null,
+            startedAtMs: typeof parsed.holderStartedAt === 'number' ? parsed.holderStartedAt : null }] : [];
+      } catch { return []; }
+    }).sort((a, b) => (b.startedAtMs ?? 0) - (a.startedAtMs ?? 0));
+    if (facts.length) rows.push({ component: VERSION_DRIFT_TRIGGER_RUNNER, ...facts[0], deployedSha, deployedAtMs });
+  } catch { /* no holder has started yet */ }
+  return rows.length ? versionDriftMetric(rows) : readVersionDriftMetric(stateRoot);
+}
+
+/** Record the current startup fact and return the product's aggregate over every resident component seen in this state root. */
+export function recordVersionDriftMetric(stateRoot: string, component: string, build: BuildFacts | null): VersionDriftMetric {
+  const path = versionDriftLedgerPath(stateRoot);
+  let rows = readVersionDriftRows(stateRoot);
+  rows = [...rows.filter(row => row.component !== component), {
+    component,
+    runningSha: build?.runningSha ?? null,
+    startedAtMs: build?.startedAtMs ?? null,
+    deployedSha: build?.deployedSha ?? null,
+    deployedAtMs: build?.deployedAtMs ?? null,
+  }];
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    const tmp = `${path}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(Object.fromEntries(rows.map(row => [row.component, row]))));
+    renameSync(tmp, path);
+  } catch { /* The returned metric remains the live observation. */ }
+  return versionDriftMetric(rows);
+}
 export type ActivationVerdict =
   | { readonly state: 'current'; readonly line: string }
   | { readonly state: 'unknown'; readonly line: string }
@@ -307,6 +400,10 @@ export interface ElanContractFile {
   /** the contract KPI file (agent.yaml kpis `from: { file: elan-contract.json, path: kpi.defects }`). */
   readonly kpi: { readonly defects: number; readonly silence: number; readonly blind: number; readonly missing_organs: number; readonly actions: number; readonly unobservable: number; readonly observation_defects?: number };
   readonly records: readonly ContractRecord[];
+  /** Aggregate over the resident components in this state root. */
+  readonly versionDrift?: VersionDriftMetric;
+  /** The current component's own row, retained for per-resident audit detail. */
+  readonly versionDriftComponent?: VersionDriftMetric;
 }
 export function writeContractFile(stateRoot: string, f: ElanContractFile): void {
   const p = elanContractPath(stateRoot, f.agent); mkdirSync(dirname(p), { recursive: true });

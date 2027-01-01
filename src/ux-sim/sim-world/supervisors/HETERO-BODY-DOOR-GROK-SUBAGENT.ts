@@ -7,10 +7,14 @@
 // REAL path: loadHeteroBodyContract (doors) · loadBodyHandlerPolicy (copilot-goal.yaml bodies) · createBodyHandler · capGuardedMissionDoor ·
 //   verifyHandoffManifest. Fakes: the bodies' own processes (each writes one file ⊕ its envelope in the node's folder) and the grok quota.
 // No ssh · no LLM · no shadow mode.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile as realExecFile } from 'node:child_process';
+import { accessSync as realAccessSync, constants as fsConstants, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { mock } from 'bun:test';
+import { UsageStore, _resetUsageStoreForTesting, _setUsageStoreForTesting } from '../../../budget/usage-store.js';
+import type { UsageSnapshot } from '../../../budget/types.js';
 import { capGuardedMissionDoor, createBodyHandler, mixBodyFallback, type BodyDoor } from '../../../graph-runner/body-handler.js';
-import type { InProcessHandlerResult } from '../../../graph-runner/in-process-registry.js';
+import { defaultProductionInProcessHandlers, type InProcessHandlerResult } from '../../../graph-runner/in-process-registry.js';
 import { loadHeteroBodyContract, parseHandoffReference, verifyHandoffManifest, type HeteroDoor } from '../../../kit/hetero-body/contract.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
@@ -63,7 +67,124 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (capped.tried[0]?.body !== 'grok' || capped.tried[0]?.ended !== 'rate-limit' || capped.doorsRan.includes('mission:grok')
       || !capped.ready || capped.r.outcome !== 'done' || capped.res.body === 'grok')
       return simWorldFailure(JSON.stringify({ tried: capped.tried, ran: capped.doorsRan, body: capped.res.body, outcome: capped.r.outcome }), 'an exhausted grok window is not opened — the next body runs the node');
+    const shipped = await shippedDoorChecks(ctx.universeRoot, ctx.seed);
     ctx.recorder.event('hetero-body-door', { grok: 'mission', subagent: 'subagent', cappedNext: capped.res.body, dispatched, fallback: capped.doorsRan });
+    if (!shipped.ok) return shipped;
     return { ok: true };
   },
 }];
+
+/** C1 · E1 · U1 — the registered handler:body, the shipped mission and subagent doors, and the grok weekly window.
+ *  Synthetic only: the usage snapshot and the child process the mission door would spawn. No network, login, or key. */
+async function shippedDoorChecks(universeRoot: string, seed: number): Promise<{ ok: true } | ReturnType<typeof simWorldFailure>> {
+  const c = loadHeteroBodyContract();
+  const handler = defaultProductionInProcessHandlers().body;
+  if (!handler) return simWorldFailure('handler:body is not registered', 'the shipped entry is handler:body');
+  const liveRunId = (body: string, quota: 'usable' | 'exhausted') => `live-${body}-${quota}-seed-${seed}`;
+  const quotaOf = (remainingPercent: number): Promise<'usable' | 'exhausted'> => {
+    const store = new UsageStore({ storageDir: join(universeRoot, `quota-${remainingPercent}-${seed}`), historyStore: { appendTurn: () => false, appendTurns: () => 0 } as never });
+    store.registerFetcher('grok', { fetch: async () => grokSnapshot(remainingPercent) });
+    return store.refresh('grok').then(() => {
+      _setUsageStoreForTesting(store);
+      return remainingPercent <= 20 ? 'exhausted' : 'usable';
+    });
+  };
+  const runs: string[] = [];
+  const bins = new Set(['grok', 'codex', 'claude', 'agy', 'eln']);
+  mock.module('node:fs', () => ({
+    accessSync(path: string, mode?: number) {
+      const name = String(path).split(/[\\/]/).at(-1) ?? '';
+      if (bins.has(name) && (mode === undefined || (mode & fsConstants.X_OK) !== 0)) return;
+      return realAccessSync(path, mode);
+    },
+  }));
+  mock.module('node:child_process', () => ({
+    execFile: ((file: string, args: readonly string[] = [], opts: { cwd?: string } = {}, cb?: (err: Error | null, stdout: string, stderr: string) => void) => {
+      const done = typeof opts === 'function' ? opts as (err: Error | null, stdout: string, stderr: string) => void : cb;
+      const options = typeof opts === 'function' ? {} : opts;
+      const argv = [file, ...args];
+      const missionAt = argv.indexOf('mission');
+      if (missionAt >= 0 && argv[missionAt + 1] === 'run' && argv.includes('--json')) {
+        const body = argv[argv.indexOf('--agent') + 1] ?? '';
+        const workdir = options.cwd ?? universeRoot;
+        writeFileSync(join(workdir, `${body}.md`), `# made by ${body}\n`);
+        writeFileSync(join(workdir, 'body.doc.artifact.json'), JSON.stringify({
+          apiVersion: 'elanous/elan-artifact@1', id: 'body.doc', kind: 'doc', title: body, path: `${body}.md`,
+          producedBy: { elan: 'sim', template: 'hetero-body-door', role: 'writer' }, version: 1, facts: {},
+        }));
+        runs.push(`mission:${body}`);
+        done?.(null, `${JSON.stringify({ missionId: `sim-${body}-${runs.length}` })}\n`, '');
+        return { stdout: null, kill() {} } as never;
+      }
+      if (missionAt >= 0 && argv[missionAt + 1] === 'status' && argv.includes('--json')) {
+        done?.(null, `${JSON.stringify({ missionId: argv[missionAt + 2], status: 'done', workerState: { state: 'done' }, result: 'wrote the brief' })}\n`, '');
+        return { stdout: null, kill() {} } as never;
+      }
+      return realExecFile(file, args as string[], options as never, done as never);
+    }) as typeof realExecFile,
+  }));
+  mock.module('../../../skills/tools/agent.js', () => ({
+    dispatchAgent: async (args: { prompt?: string }) => {
+      const workdir = /Work in this folder: (.+?)\. Inputs from the previous step/.exec(String(args.prompt ?? ''))?.[1];
+      if (!workdir) throw new Error('shipped subagent door gave no work folder');
+      writeFileSync(join(workdir, 'subagent.md'), '# made by subagent\n');
+      writeFileSync(join(workdir, 'body.doc.artifact.json'), JSON.stringify({
+        apiVersion: 'elanous/elan-artifact@1', id: 'body.doc', kind: 'doc', title: 'subagent', path: 'subagent.md',
+        producedBy: { elan: 'sim', template: 'hetero-body-door', role: 'writer' }, version: 1, facts: {},
+      }));
+      runs.push('subagent:subagent');
+      return { output: 'wrote subagent.md' };
+    },
+  }));
+  const opened: string[] = [];
+  try {
+    const usable = await quotaOf(100 - 79);
+    if (usable !== 'usable') return simWorldFailure(usable, 'a weekly window under the configured cap stays usable');
+    for (const [body, door] of [['grok', 'mission'], ['subagent', 'subagent']] as const) {
+      const runId = liveRunId(body, 'usable');
+      const row = await oneLive(handler, c, universeRoot, body, runId);
+      opened.push(row.dir);
+      const fields = c.receiptFields.filter((f) => f in row.result);
+      if (row.r.outcome !== 'done' || row.result.body !== body || row.result.door !== door || row.result.runId !== runId
+        || fields.length !== c.receiptFields.length || !row.ready || row.tried.length !== 1 || row.tried[0]?.body !== body || row.tried[0]?.ended !== 'ok') {
+        return simWorldFailure(JSON.stringify({ outcome: row.r.outcome, error: row.r.error, body: row.result.body, door: row.result.door, runId: row.result.runId, fields, tried: row.tried, handoff: row.ready }),
+          `${body}: the shipped ${door} door must complete one live run ${runId} with every receipt field and a verified handoff@1`);
+      }
+    }
+    if (runs.join(',') !== 'mission:grok,subagent:subagent') return simWorldFailure(runs.join(','), 'usable grok and subagent each enter their shipped door once');
+    const exhausted = await quotaOf(100 - 80);
+    if (exhausted !== 'exhausted') return simWorldFailure(exhausted, 'a weekly window at the configured cap is exhausted');
+    const cappedId = liveRunId('grok', 'exhausted');
+    const capped = await oneLive(handler, c, universeRoot, 'grok', cappedId);
+    opened.push(capped.dir);
+    const grokTry = capped.tried.find((t) => t.body === 'grok');
+    const grokOpens = runs.filter((row) => row === 'mission:grok').length;
+    if (grokOpens !== 1 || capped.tried.some((t) => t.body === 'grok' && t.ended === 'ok')
+      || grokTry?.ended !== 'rate-limit' || !String(grokTry.why ?? '').includes('usage cap reached')
+      || capped.r.outcome !== 'done' || capped.result.body === 'grok' || capped.result.runId !== cappedId || !capped.ready) {
+      return simWorldFailure(JSON.stringify({ tried: capped.tried, ran: runs, body: capped.result.body, runId: capped.result.runId, outcome: capped.r.outcome, ready: capped.ready }),
+        'an exhausted weekly cap blocks grok with rate-limit and the next body completes the same live run');
+    }
+    return { ok: true };
+  } finally {
+    _resetUsageStoreForTesting();
+    mock.restore();
+    for (const dir of opened) rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function grokSnapshot(remainingPercent: number): UsageSnapshot {
+  return { provider: 'grok', windows: [{ kind: 'weekly', windowMinutes: 10080, limit: 100, used: 100 - remainingPercent, remainingPercent, resetsAt: 0 }], fetchedAt: 1, source: 'local-log' };
+}
+
+async function oneLive(handler: NonNullable<ReturnType<typeof defaultProductionInProcessHandlers>['body']>, c: ReturnType<typeof loadHeteroBodyContract>, universeRoot: string, body: string, runId: string) {
+  const dir = mkdtempSync(join(universeRoot, `live-${body}-`));
+  const workdir = join(dir, 'work');
+  mkdirSync(workdir, { recursive: true });
+  const r = await handler({ graphId: `sim-${body}`, runId, nodeId: `make-${body}`, input: { body, ask: 'Write a one-page brief', kind: 'doc', context: { workdir } }, outputs: {} } as never) as InProcessHandlerResult;
+  const result = (r.result ?? {}) as Record<string, unknown>;
+  const ref = parseHandoffReference(result.handoff_ref);
+  const handoff = ref ? verifyHandoffManifest(c, ref.artifactsDir, ref.manifestPath, ref.manifestSha256) : null;
+  const manifest = ref ? readFileSync(ref.manifestPath, 'utf8') : '';
+  return { dir, r, result, tried: ((r.evidence ?? {}) as { tried?: { body: string; ended: string; why?: string }[] }).tried ?? [], ready: !!handoff?.ok && handoff.outcome === 'ready' && manifest.includes('handoff@1') };
+}

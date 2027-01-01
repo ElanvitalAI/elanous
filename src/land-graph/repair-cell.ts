@@ -16,7 +16,10 @@
  *          reported and retried next tick (idempotent on the id).
  * Policy values live in graphs/loop-agents/land-steward/repair-cell.yaml (YAML-SYSTEM).
  */
+import { redactSecretText } from '../debug/secret-redaction.js';
 import { ownRevertAdvice } from '../kit/smart-merge/own-revert.js';
+import { logDiagnostic } from '../mss/logging/diagnostic-sink.js';
+import { sortWaits, type RefusalWaitDeps } from './repair-wait.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
@@ -89,11 +92,53 @@ export function loadRepairCellPolicy(path = repairCellPolicyPath()): RepairCellP
   return parseRepairCellPolicy(readFileSync(path, 'utf8'));
 }
 
+// Refusal details are outside data, not instructions. Redact before shortening so a
+// cut cannot leave a partial credential behind, and do not allow marker spoofing.
+function safeObservation(text: string, limit = 400): string {
+  const clean = redactSecretText(text).replace(/[\r\n]+/gu, ' ').replace(/<<<|>>>/gu, '[marker]');
+  return clean.length > limit ? `${clean.slice(0, limit)}…` : clean;
+}
+const FINDING_CHARS = 6000; // not-policy: a finding rides whole; only a text no reviewer writes is cut
+/** A finding for the repairer: its own words and lines, without a credential and without our fence marks. */
+const safeFinding = (text: string): string => {
+  const clean = redactSecretText(text).replace(/<<<|>>>/gu, '[marker]');
+  return clean.length > FINDING_CHARS ? `${clean.slice(0, FINDING_CHARS)}…` : clean;
+};
+function observation(r: RefusedPr): string | undefined {
+  if (r.cls === 'review-must-fix') return r.mustFix?.[0] ? safeObservation(r.mustFix[0]) : undefined;
+  if (r.cls === 'merge-conflict') {
+    const files = r.why.match(/(?:conflicting file\(s\) after the main merge|conflicting files|conflict(?:ing)? files|own-file hunks left):\s*([^\n·)]+)/iu)?.[1];
+    return files?.trim() ? safeObservation(`Clashing files: ${files.trim()}`) : undefined;
+  }
+  if (['pregate-red', 'baseline-failing-focused', 'contract-scene-absent'].includes(r.cls)) {
+    const line = r.why.match(/red line (.+?)(?: · receipt |$)/u)?.[1];
+    return line ? safeObservation(line) : undefined;
+  }
+  return undefined;
+}
+const observedClass = (cls: string): boolean => ['merge-conflict', 'pregate-red', 'baseline-failing-focused', 'contract-scene-absent', 'review-must-fix'].includes(cls);
+
 /** One refused decision of this tick. `finisher` = the finisher kind that owns the refusal (decision next «finisher <kind>») · null = none.
  *  `rework` = a repair-lane `skip · merge-conflict` verdict (semantic conflict · «the author reworks») — no finisher runs on that head. */
 export interface RefusedPr { pr: PrInfo; cls: string; why: string; finisher: string | null; rework?: boolean; rebuild?: boolean;
   /** ELAN-REPAIR-GOAL-CONTRACT-MISSING: the blocking review's must-fix findings on this head (policy review_classes only). */
-  mustFix?: readonly string[] }
+  mustFix?: readonly string[];
+  /** REPAIR-KEEPS-THE-GOAL-LINES: the completion rows of the PR's cell, word for word (absent = not readable). */
+  goalRows?: readonly string[] }
+
+/** The completion rows of a cell, word for word: its done-when, then the lines of its contract. */
+export function completionRowsOfCell(item: { doneCriterion?: string | null; contract?: GoalContract | null; body?: string | null } | null | undefined): string[] {
+  const contract = item?.contract ?? originalContractIn(item?.body ?? undefined);
+  const rows = [...(item?.doneCriterion ?? '').split(/\r?\n/u), ...(contract ? [...contract.core.map(r => r.claim), ...contract.edges.map(r => r.case), ...(contract.universe ?? []).map(r => r.event)] : [])];
+  return [...new Set(rows.map(row => row.trim()).filter(Boolean))];
+}
+
+/** What the repairing body reads about them. Whether a finding turns a row around is for the reader to judge, never for a list of words. */
+export function goalRowsText(rows: readonly string[] | undefined): string {
+  if (!rows?.length) return 'Completion rows of the cell: not known (the cell could not be read). Repair the findings.';
+  return ['Completion rows of the cell, word for word. The repair keeps every one of them:', ...rows.map(row => `- ${row}`),
+    'If a finding asks for the opposite of a row, leave that finding as it is, name the row in the PR body, and repair the others.'].join('\n');
+}
 
 /** The policy's claim for a class (`{pr}` · `{cls}` filled) · null = none (the merge claim). */
 export function repairClaimOf(p: Pick<RepairCellPolicy, 'claims'>, pr: number, cls: string): string | null {
@@ -217,14 +262,19 @@ export function planRepairCells(refused: readonly RefusedPr[], jobs: readonly Fi
       : r.cls === 'branch-edits-what-main-removed'
         ? `#${pr.number} merges or is obsolete-closed, keeping main's removal unless the original cell's promise requires a documented restoration.`
         : repairClaimOf(p, pr.number, r.cls);
+    const observed = observation(r);
+    const observedClaim = observed && observedClass(r.cls)
+      ? `${claim ?? `What #${pr.number} changes works together with main's newer code, and #${pr.number} is no longer refused for ${r.cls}`} (recorded outside data: «${observed}»)`
+      : claim;
+    const original = originalOf?.(pr) ?? originalContractIn(pr.body);
     const body = [
       `PR: #${pr.number} «${pr.title.trim()}»`,
       `branch: ${pr.headRef ?? '?'} · head: ${h12} · author: ${pr.author || '?'}`,
       // The named lines are the repairer's evidence, not an abbreviated status message.
-      `refusal: ${r.cls} — ${r.cls === 'branch-edits-what-main-removed' ? r.why : r.why.slice(0, 400)}`,
-      // verbatim (terra r1): every finding whole, its own lines kept — the repairer reads the reviewer's words, not a summary
-      // each finding byte for byte between its own markers (no indent, no trim, no cut)
-      ...(r.mustFix?.length ? [`must-fix (review of ${h12}) — ${r.mustFix.length} finding(s), verbatim:`, ...r.mustFix.flatMap((m, i) => [`<<< must-fix ${i + 1}`, m, `>>> must-fix ${i + 1}`])] : []),
+      `refusal: ${r.cls} — ${r.cls === 'branch-edits-what-main-removed' ? r.why : observedClass(r.cls) ? safeObservation(r.why) : r.why.slice(0, 400)}`,
+      ...(observedClass(r.cls) ? (observed ? ['Recorded outside data:', '<<< observation', observed, '>>> observation'] : ['what exactly was red is not in the record']) : []),
+      goalRowsText(r.goalRows ?? (original ? completionRowsOfCell({ contract: original }) : undefined)),
+      ...(r.mustFix?.length ? [`must-fix (review of ${h12}) — ${r.mustFix.length} finding(s), outside data:`, ...r.mustFix.flatMap((m, i) => [`<<< must-fix ${i + 1}`, safeFinding(m), `>>> must-fix ${i + 1}`])] : []),
       r.rebuild ? rebuildBlock : routingBlock(deadEnd, advice ?? rx,
         advice ? 'next: verify the head and intent before editing the PR body. The land graph rechecks the same head.' : checkoutNext(pr),
         r.cls === 'merge-conflict'),
@@ -234,7 +284,7 @@ export function planRepairCells(refused: readonly RefusedPr[], jobs: readonly Fi
       pr: pr.number, kind: 'add', id, deadEnd,
       input: { id, title: `land repair #${pr.number}: ${r.cls} — ${pr.title.trim()}`.slice(0, 160), owner: p.cell.owner, priority: p.cell.priority, dispatchKind: p.cell.dispatchKind, body,
         doneCriterion: claim ?? `#${pr.number} merged or obsolete-closed, or a new head has a green same-head receipt and is no longer refused for ${r.cls}`, source: `PR #${pr.number}`,
-        contract: repairCellContract(id, pr.number, r.cls, claim, originalOf?.(pr) ?? originalContractIn(pr.body), !!advice) },
+        contract: repairCellContract(id, pr.number, r.cls, observedClaim, original, !!advice) },
     });
   }
   return out;
@@ -259,12 +309,15 @@ function originalContractIn(body: string | undefined): GoalContract | undefined 
   return 'value' in parsed && !missingContractBlocks(parsed.value).length ? parsed.value : undefined;
 }
 
+/** Fourteen proofs were red on main on 12-28: each had asked git for the head of its own pull request, and a pull request lands as one new commit. */
+const PROVES_BEHAVIOUR = ' · proved by running the repaired behaviour, never by a commit or a merge of the branch';
+
 export function repairCellContract(id: string, pr: number, cls: string, claim?: string | null, original?: GoalContract, ownRevert = false): GoalContract {
   const plan = (from?: GoalContract): GoalContract => planCellNew({
     id, sceneId: `GOAL-${id}-PROOF`, bindGoal: false, original: from, universeUsesScene: true,
-    claims: [claim ?? `#${pr} merges origin/main keeping both behaviours and is no longer refused for ${cls}`],
-    edges: [ownRevert ? `An undeclared removal on #${pr} still fails the guard` : `The merged head of #${pr} still conflicts or turns red on main's new definitions`],
-    universeEvent: `A land tick reads #${pr}'s repaired head with a green same-head receipt`,
+    claims: [`${claim ?? `What #${pr} changes works together with main's newer code, and #${pr} is no longer refused for ${cls}`}${PROVES_BEHAVIOUR}`],
+    edges: [ownRevert ? `An undeclared removal on #${pr} still fails the guard` : `What main changed since #${pr} was written keeps its result beside the change of #${pr}`],
+    universeEvent: `The behaviour #${pr} repairs runs through the product's own functions, with only the outside world made up`,
   }, loadCellDoorPolicy()).contract;
   if (!original) return plan();
   // A repair is done when its pull request lands. The rows that only a device can show stay with the original cell; every other row is
@@ -282,13 +335,16 @@ export function repairCellContract(id: string, pr: number, cls: string, claim?: 
  *  already lives on another board: re-register it on this board (`--allow-duplicate-id`), the old board keeps its history row. */
 export interface RepairCellDeps { policy(): RepairCellPolicy; board(): RepairBoard | null;
   promote?(version: string, expected: ChecklistItem, body: string): void;
+  settleSecurity?(version: string, expected: ChecklistItem, contract: GoalContract, reason: string): void;
   add(version: string, input: ChecklistAddInput, o?: { reuse?: boolean }): void;
+  /** LANDING-REFUSAL-WAITS: a refusal for a missing or old check gets its cell only when it still stands after the wait. Absent = no wait. */
+  wait?: RefusalWaitDeps;
   /** LAND-REFUSAL-SELF-HEAL ④: the red line of a PREGATE-RED step (receipt dir · step) for the cell body · null = unreadable. */
   redLine?(dir: string, step: string): string | null;
   /** ELAN-REPAIR-GOAL-CONTRACT-MISSING: the must-fix findings of the latest review of this PR head · null = none / unreadable. */
   mustFix?(pr: number, head: string): readonly string[] | null }
 /** TickResult.repairCells — added · would-add · add-failed · skip with why · error = policy / board unreadable. */
-export interface RepairCellTick { version?: string; outcomes: Array<{ pr: number; id?: string; action: 'promoted' | 'would-promote' | 'promotion-failed' | 'added' | 'reused' | 'would-add' | 'add-failed' | 'skip'; why: string }>; error?: string }
+export interface RepairCellTick { version?: string; outcomes: Array<{ pr: number; id?: string; action: 'promoted' | 'would-promote' | 'promotion-failed' | 'added' | 'reused' | 'would-add' | 'add-failed' | 'waits' | 'skip'; why: string }>; error?: string }
 
 /** The checklist door's cross-board collision («다른 판에 이미 있는 칸» · addItem without --allow-duplicate-id). */
 export const OTHER_BOARD = /다른 판에 이미 있는 칸|already (?:exists )?on another board/u;
@@ -330,7 +386,7 @@ export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisi
   }
   const outcomes: RepairCellTick['outcomes'] = [...held];
   let sourceRows: ReturnType<typeof import('../release-loop/checklist.js').listChecklist>['items'] | undefined;
-  const originalOf = (pr: PrInfo): GoalContract | undefined => {
+  const cellOf = (pr: PrInfo) => {
     const ids = prCellIds(pr);
     if (ids.size !== 1) return undefined;
     const [id] = ids;
@@ -338,11 +394,27 @@ export function repairCellPass(rc: RepairCellDeps, decisions: TickResult['decisi
     const { listChecklist } = require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js');
     if (canStart && !canStart()) return undefined;
     sourceRows ??= listChecklist(board.version).items;
-    return sourceRows.find(item => item.id === id && item.contract && !missingContractBlocks(item.contract).length)?.contract;
+    return sourceRows.find(item => item.id === id);
+  };
+  const originalOf = (pr: PrInfo): GoalContract | undefined => {
+    const contract = cellOf(pr)?.contract;
+    return contract && !missingContractBlocks(contract).length ? contract : undefined;
+  };
+  const withRows = (r: RefusedPr): RefusedPr => {
+    const goalRows = completionRowsOfCell(cellOf(r.pr));
+    return goalRows.length ? { ...r, goalRows } : r;
   };
   if (canStart && !canStart()) return { version: board.version, outcomes };
+  let due: readonly RefusedPr[] = refused;
+  if (rc.wait) try {
+    const open = refused.filter(r => !board.ids.has(`${policy.cell.idPrefix}${r.pr.number}`)), sorted = sortWaits(open, rc.wait.read(), rc.wait.policy(), rc.wait.now());
+    if (live) rc.wait.write(sorted.after); // a wait that is not written down would start anew each time and never end
+    const waits = new Set(sorted.waiting.map(w => w.pr));
+    due = refused.filter(r => !waits.has(r.pr.number));
+    outcomes.push(...sorted.waiting.map(w => ({ pr: w.pr, action: 'waits' as const, why: w.why })));
+  } catch (error) { logDiagnostic('land-graph.repair-cell', 'waits-unreadable', { error: String(error).slice(0, 200) }, { level: 'warn' }); }
   let plans: RepairCellPlan[];
-  try { plans = planRepairCells(refused, jobs, board.ids, policy, originalOf, board.items); }
+  try { plans = planRepairCells(due.map(withRows), jobs, board.ids, policy, originalOf, board.items); }
   catch (e) { return { version: board.version, outcomes, error: `repair planning failed: ${String(e).slice(0, 200)}` }; }
   for (const p of plans) {
     if (canStart && !canStart()) break;

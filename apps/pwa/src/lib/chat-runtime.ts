@@ -3,6 +3,7 @@
  * when ACP is unavailable. Public chat commands and HUD APIs are re-exported here.
  */
 
+import { besidePage } from './beside-page';
 import { toolFailure, type ToolFailure } from '../../../../src/acp/tool-outcome';
 import type { ConductorTurnMeta } from './conductor-view';
 import { terminalSnapshot } from './terminal-activity';
@@ -24,7 +25,8 @@ import { parseElanousFeedbackEnvelope } from './elanous-feedback-envelope';
 import { chatProjectId } from './daemon-session';
 import { randomId } from './random-id';
 import { debugLog } from './debug';
-import { selectedChatPersona, type ChatPersona } from './chat-persona';
+import { chatBotUnavailableReason, chatPersonaMemoryless, selectedChatPersona, type ChatPersona } from './chat-persona';
+import type { PromptResponse } from './daemon-client';
 import { addSourceUsage, hasSourceUsage, mergeSourceUsage, readSourceUsage, type SourceUsage } from './source-usage';
 
 import { isMcpAppHtmlMime } from '../../../../src/tool-runtime/mcp-app-mime';
@@ -33,12 +35,18 @@ import { mcpResultImages, mcpAppResourceUriOf } from '../../../../src/feedback/m
 import { creativeWidgetId } from '../../../../src/creative/widget-contract';
 import { appCardFromToolOutput } from '../../../../src/maturity/desktop-apps';
 import { featureCardFromOutput } from './feature-card';
+import { madePictureFromOutput } from '../../../../src/works/made-picture';
+import { drawingChangeFromOutput } from '../../../../src/design/drawing-change';
+import { sketchFromOutput } from '../../../../src/design/sketch-card';
 import { mcpResultDecisions, mcpResultPdfs, mcpResultSheets, scheduleErrorFromOutput, scheduleProposalFromOutput, weaveDraftFromOutput, weaveChoiceFromOutput, isAuthorWeaveTool } from './rich-widgets';
 import { mcpResultHtmls } from './html-artifact';
 import { outputCardFromToolOutput } from './output-card';
+import { phoneWidthNow } from './phone-width';
 import { foundValuesFromOutput } from './found-values';
 import { mcpResultWorkbooks } from './workbook';
 import { browserFactsFromOutput, browserVerb, type BrowserFacts } from './browser-activity';
+import { togetherCardFromResult } from './together-card';
+import { stopTogetherCards } from './together-stop';
 
 export { mcpResultImages, mcpAppResourceUriOf };
 export {
@@ -66,8 +74,9 @@ function chatPersonaId(sessionId: string): string | undefined {
 async function chatPersonaIdentity(
   sessionId: string,
   client: Pick<DaemonClient, 'fetchJson'>,
+  selectedId?: string,
 ): Promise<ChatPersona | undefined> {
-  const personaId = chatPersonaId(sessionId);
+  const personaId = selectedId ?? chatPersonaId(sessionId);
   if (!personaId) return undefined;
   try {
     const response = await client.fetchJson<{ persona?: ChatPersona }>(`/v1/personas/${encodeURIComponent(personaId)}`);
@@ -115,9 +124,43 @@ const TERM_ENVELOPE_HEAD = /^\[elanous\/term\/[a-zA-Z]+\]/;
 /** H-1 — provisional per-turn cap on thought text kept in the transcript (64 KiB of UTF-16 units). */
 const ACP_THOUGHT_MAX_CHARS = 65536;
 
+/** Read structured build identity from the same tool-result envelopes used for saved chat history. */
+function myAppFromToolOutput(raw: unknown, depth = 0): string | undefined {
+  if (depth > 5) return undefined;
+  if (typeof raw === 'string') { try { return myAppFromToolOutput(JSON.parse(raw), depth + 1); } catch { return undefined; } }
+  if (!raw || typeof raw !== 'object') return undefined;
+  const row = raw as Record<string, unknown>;
+  if (typeof row.myApp === 'string' && /^(?:hosted|page):[a-z0-9][a-z0-9-]{0,62}$/u.test(row.myApp)) return row.myApp;
+  for (const value of [row.structuredContent, row.result, ...(Array.isArray(row.content) ? row.content.map(item => item?.type === 'text' ? item.text : undefined) : [])]) {
+    const id = myAppFromToolOutput(value, depth + 1);
+    if (id) return id;
+  }
+  return undefined;
+}
+
 /** REL9p — a tool answer's ```elanous-card``` blocks become their own text block (rendered as cards).
  *  Every place that finishes a tool block calls this, like `mcpResultImages` — the pill never shows output. */
-export function pushToolCards(blocks: ChatBlock[], rawOutput: unknown): boolean {
+function startTogetherCard(blocks: ChatBlock[], toolName: string, toolCallId: string, rawInput: unknown): void {
+  if (toolName !== 'work_together' || !rawInput || typeof rawInput !== 'object') return;
+  const input = rawInput as Record<string, unknown>;
+  let groupChat = input.way === 'group-chat';
+  if (!groupChat && typeof input.document === 'string') {
+    try { groupChat = JSON.parse(input.document)?.spec?.topology?.pattern === 'group-chat'; } catch { /* Unknown input is not assumed to be a debate. */ }
+  }
+  if (groupChat && !blocks.some(block => block.kind === 'together' && block.toolCallId === toolCallId)) {
+    blocks.push({ kind: 'together', toolCallId, card: { running: true, answer: '', open: '', members: [] } });
+  }
+}
+
+export function pushToolCards(blocks: ChatBlock[], rawOutput: unknown, toolName?: string, toolCallId?: string): boolean {
+  const together = toolName ? togetherCardFromResult(toolName, rawOutput) : null;
+  const hasTogether = together !== null;
+  const index = blocks.findIndex(block => block.kind === 'together' && (toolCallId ? block.toolCallId === toolCallId : true));
+  if (together && index >= 0) {
+    const previous = blocks[index];
+    if (previous?.kind === 'together' && previous.card.running) blocks[index] = { kind: 'together', ...(toolCallId ? { toolCallId } : {}), card: together };
+  } else if (together) blocks.push({ kind: 'together', ...(toolCallId ? { toolCallId } : {}), card: together });
+  else if (index >= 0 && toolCallId) blocks.splice(index, 1);
   for (const card of mcpResultDecisions(rawOutput)) {
     if (!blocks.some(block => block.kind === 'decision' && block.card.id === card.id && block.card.title === card.title)) blocks.push({ kind: 'decision', card });
   }
@@ -134,11 +177,13 @@ export function pushToolCards(blocks: ChatBlock[], rawOutput: unknown): boolean 
   }
   const app = appCardFromToolOutput(rawOutput);
   if (app && !blocks.some((block) => block.kind === 'app_card' && block.app.id === app.id)) blocks.push({ kind: 'app_card', app });
+  const myApp = myAppFromToolOutput(rawOutput);
+  if (myApp && !blocks.some(block => block.kind === 'my_app' && block.id === myApp)) blocks.push({ kind: 'my_app', id: myApp });
   // COEVO-CHAT-CARD-THREE-DOORS — a computer-use result card → the chat card with its three doors (once per run).
   const output = outputCardFromToolOutput(rawOutput);
   if (output && !blocks.some((block) => block.kind === 'output_card' && block.card.ref.run === output.ref.run)) blocks.push({ kind: 'output_card', card: output });
   const text = cardTextFromToolOutput(rawOutput);
-  if (!text || blocks.some((b) => b.kind === 'text' && b.text === text)) return jobId !== undefined || app !== undefined || output !== null;
+  if (!text || blocks.some((b) => b.kind === 'text' && b.text === text)) return jobId !== undefined || app !== undefined || myApp !== undefined || output !== null || hasTogether;
   blocks.push({ kind: 'text', text });
   return true;
 }
@@ -164,8 +209,19 @@ export function pushWeaveDraftBlock(blocks: ChatBlock[], name: string, rawOutput
   if (error && !blocks.some(b => b.kind === 'weave_draft_error' && b.reason === error)) blocks.push({ kind: 'weave_draft_error', reason: error });
 }
 
+/** ROOMS-BOT-TOOLS — a drawing the chat changed → its picture with Undo; the same when the chat is opened again. */
+export function pushDrawingBlock(blocks: ChatBlock[], toolId: string, name: string, rawOutput: unknown): void {
+  const picture = madePictureFromOutput(name, rawOutput);
+  if (picture && !blocks.some((b) => b.kind === 'made_picture' && b.toolId === toolId)) blocks.push({ kind: 'made_picture', toolId, picture });
+  const change = drawingChangeFromOutput(name, rawOutput);
+  if (change && !blocks.some((b) => b.kind === 'drawing' && b.toolId === toolId)) blocks.push({ kind: 'drawing', toolId, change });
+  const sketch = sketchFromOutput(name, rawOutput);
+  if (sketch && !blocks.some((b) => b.kind === 'sketch' && b.toolId === toolId)) blocks.push({ kind: 'sketch', toolId, wish: sketch.wish });
+}
+
 /** CHAT-OPENS-EVERY-SCREEN — what the chat opened in the desktop window → one card with Close. */
 function pushFeatureBlock(blocks: ChatBlock[], toolId: string, name: string, rawOutput: unknown): void {
+  pushDrawingBlock(blocks, toolId, name, rawOutput);
   const card = featureCardFromOutput(name, rawOutput);
   if (card && !blocks.some((b) => b.kind === 'feature' && b.toolId === toolId)) blocks.push({ kind: 'feature', toolId, card });
 }
@@ -288,6 +344,9 @@ export function parseMcpAppPayload(rawOutput: unknown, screenUrl: string): McpAp
 export interface RunTurnResult {
   message: ChatMessage;
   newSessionId?: string;
+  /** The message did not go: the service holds it since a Stop (its id), a held one was sent or removed
+   *  elsewhere («gone»), or the service could not write its list and this page holds it («page»). */
+  held?: string;
 }
 
 /** Phase B-1 / B-2 / B-3 (PWA chat streaming · 2026-05-06) — SSE fallback
@@ -303,6 +362,8 @@ export interface RunTurnResult {
  *  client disconnect and aborts the per-turn controller (server-side).
  */
 export interface RunChatTurnStreamingHandlers {
+  /** The project captured when the conversation began; undefined reads the current page. */
+  projectId?: string | null;
   /** Fires each text-delta event with the cumulative assistant text.
    *  ChatLayout uses this to update a placeholder assistant message
    *  in place so the user sees tokens stream. */
@@ -331,6 +392,11 @@ export interface RunChatTurnStreamingHandlers {
    *  opt-in debug-tap. Propagates to `promptStream` so the request
    *  URL gains `?debug-tap=on` and daemon's debug-bridge activates. */
   debugTap?: boolean;
+  /** The id of this message, when it was tried before or may be tried again. */
+  messageId?: string;
+  /** The service has taken the message. */
+  onAccepted?: (sessionId: string) => void;
+  stopToken?: string;
 }
 
 export async function runChatTurnStreaming(
@@ -390,9 +456,9 @@ export async function runChatTurnStreaming(
       citations: citationCount,
     });
   };
-  const personaId = chatPersonaId(ctx.sessionId);
-  const persona = await chatPersonaIdentity(ctx.sessionId, ctx.client);
-  const projectId = chatProjectId();
+  const personaId = ctx.personaId ?? chatPersonaId(ctx.sessionId);
+  const persona = await chatPersonaIdentity(ctx.sessionId, ctx.client, ctx.personaId);
+  const projectId = handlers.projectId === undefined ? chatProjectId() : handlers.projectId;
   const res = await ctx.client.promptStream(
     {
       sessionId: ctx.sessionId || undefined,
@@ -402,12 +468,23 @@ export async function runChatTurnStreaming(
         : {}),
       provider: ctx.provider || undefined,
       ...(personaId ? { personaId } : {}),
+      // CHAT-PICKS-A-BOT «기억 없이» — the per-conversation switch travels on
+      // the turn request; the daemon then loads no bot note and writes none.
+      // Guarded like chatPersonaId above: a bare `localStorage` read throws
+      // ReferenceError in non-DOM callers of this runtime (gate r1 focused RED).
+      ...((typeof localStorage !== 'undefined' && chatPersonaMemoryless(ctx.sessionId, localStorage))
+        ? { pwaMemoryless: true }
+        : {}),
       ...(projectId ? { projectId } : {}),
       // CHAT-DRAWS-ON-THE-SECOND-ROAD — the same page draws here as on the first road (`_meta.elanous.chatWidgets`).
       chatWidgets: true,
+      ...(phoneWidthNow() ? { chatPhone: true } : {}),
       ...(ctx.ephemeral === true ? { ephemeral: true } : {}),
+      ...(handlers.messageId ? { messageId: handlers.messageId } : {}),
+      ...(handlers.stopToken ? { stopToken: handlers.stopToken } : {}),
     },
     {
+      onTurnBegin: ({ sessionId }) => handlers.onAccepted?.(sessionId),
       onError: handlers.onError,
       onTextDelta: ({ full }) => {
         if (textIdx === -1) {
@@ -456,6 +533,7 @@ export async function runChatTurnStreaming(
           startedAt: Date.now(),
           args,
         });
+        startTogetherCard(blocks, name, id, args);
         handlers.onPartialBlocks?.(snapshot());
       },
       onToolResult: ({ id, name, ok, summary, rawOutput, resourceUri }) => {
@@ -502,7 +580,7 @@ export async function runChatTurnStreaming(
           if (sources === null) delete updated.sources;
           blocks[idx] = updated;
         }
-        pushToolCards(blocks, rawOutput);
+        pushToolCards(blocks, rawOutput, name, id);
         citationCount += pushCitationBlocks(blocks, rawOutput);
         pushSheetBlocks(blocks, rawOutput);
         pushScheduleBlock(blocks, name, rawOutput);
@@ -531,10 +609,24 @@ export async function runChatTurnStreaming(
     // ⛔⭐ `.catch` 로 잡는다 — 본문 110줄을 `try {}` 로 감싸 «들여쓰기만» 바꾸는 diff 를 피한다.
     //   ⚠️ 되던지므로(`throw`) 호출자 계약은 불변이다 — 관측 한 줄만 «더» 나갈 뿐이다.
   ).catch((err: unknown) => {
+    // CHAT-PICKS-A-BOT C4 — the chosen bot cannot be called: surface the
+    // reason and the «엘라누스에게 묻기» fallback instead of a bare error bubble.
+    const botUnavailableReason = personaId ? chatBotUnavailableReason(err) : null;
     emitEnd({
-      stopReason: handlers.signal?.aborted === true ? 'aborted' : 'error',
-      error: err instanceof Error ? err.message : String(err),
+      stopReason: botUnavailableReason !== null ? 'bot-unavailable'
+        : handlers.signal?.aborted === true ? 'aborted' : 'error',
+      error: botUnavailableReason !== null
+        ? botUnavailableReason
+        : err instanceof Error ? err.message : String(err),
     });
+    if (botUnavailableReason !== null) {
+      const notice: PromptResponse = {
+        sessionId: ctx.sessionId || '',
+        text: `이 봇을 부르지 못했습니다 — ${botUnavailableReason}. «엘라누스에게 묻기»로 이 봇 없이 계속할 수 있습니다. (고른 봇 빼기: /persona -)`,
+        stopReason: 'bot-unavailable',
+      };
+      return notice;
+    }
     throw err;
   });
   emitEnd({ stopReason: res.stopReason, sessionId: res.sessionId });
@@ -559,11 +651,12 @@ export async function runChatTurnStreaming(
     meta: { provider: ctx.provider, stopReason: res.stopReason },
     ...(persona ? { persona } : {}),
     ...(hasSourceUsage(sourceUsage) && !isIncompleteChatStopReason(res.stopReason) ? { sourceUsage } : {}),
-    ...(hasNonTextBlock ? { blocks: snapshot() } : {}),
+    ...(hasNonTextBlock ? { blocks: res.stopReason === 'aborted' || res.stopReason === 'cancelled' ? stopTogetherCards(snapshot()) : snapshot() } : {}),
   };
   return {
     message,
     newSessionId: res.sessionId !== ctx.sessionId ? res.sessionId : undefined,
+    ...(res.already === true ? { held: 'gone' } : {}),
   };
 }
 
@@ -619,13 +712,16 @@ export interface ChatObserverHandlers {
   /** Called on terminal `error` event for the current remote turn.
    *  Host typically tags the placeholder with stopReason='error' or
    *  drops it. */
-  onError?: (placeholderId: string, info: { error: string; message?: string }) => void;
+  onError?: (placeholderId: string, info: { error: string; message?: string; /** The kind of the failure (src/acp/turn-failure-words.ts). */ failure?: unknown }) => void;
   /** A new turn began before this placeholder received turn-end. */
   onInterrupted?: (placeholderId: string) => void;
   /** Dedupe gate — when the host has a local POST in flight for this
    *  session, return `true` and the observer drops the duplicate
    *  events. Default `false` (no dedupe) lets every event through. */
   isLocalTurnInFlight?: () => boolean;
+  /** CHAT-ANSWER-STANDS-ONCE — does this page already have the whole answer to this message of its own? A short answer can be over on the line
+   *  that asked before this second line tells of its beginning; the question above then says «no», and the answer stood there twice. */
+  isAnsweredHere?: (messageId: string) => boolean;
   /** Provider tag for the synthesized placeholder ChatMessage.meta. */
   provider?: string;
 }
@@ -680,7 +776,7 @@ export function runChatTurnObserver(
       if (placeholderId !== null && !dropCurrentTurn) handlers.onInterrupted?.(placeholderId);
       resetTurn();
       // Dedupe — local POST owns this turn's bubble.
-      if (handlers.isLocalTurnInFlight?.()) {
+      if (handlers.isLocalTurnInFlight?.() || (typeof info.messageId === 'string' && handlers.isAnsweredHere?.(info.messageId))) {
         dropCurrentTurn = true;
         return;
       }
@@ -730,6 +826,7 @@ export function runChatTurnObserver(
       finalTextStart = textIdx === -1 ? 0 : (blocks[textIdx] as Extract<ChatBlock, { kind: 'text' }>).text.length;
       toolCount += 1;
       blocks.push({ kind: 'tool_use', id, name, status: 'running', startedAt: Date.now(), args });
+      startTogetherCard(blocks, name, id, args);
       handlers.onPartialBlocks(placeholderId, snapshot());
     },
     onToolResult: ({ id, name, ok, summary, rawOutput, resourceUri }) => {
@@ -769,7 +866,7 @@ export function runChatTurnObserver(
         if (sources === null) delete updated.sources;
         blocks[idx] = updated;
       }
-      pushToolCards(blocks, rawOutput);
+      pushToolCards(blocks, rawOutput, name, id);
       pushCitationBlocks(blocks, rawOutput);
       pushSheetBlocks(blocks, rawOutput);
       pushScheduleBlock(blocks, name, rawOutput);
@@ -847,7 +944,7 @@ export function runChatTurnObserver(
           ...(handlers.provider ? { provider: handlers.provider } : {}),
           stopReason: res.stopReason,
         },
-        ...(hasNonTextBlock ? { blocks: snapshot() } : {}),
+        ...(hasNonTextBlock ? { blocks: res.stopReason === 'aborted' || res.stopReason === 'cancelled' ? stopTogetherCards(snapshot()) : snapshot() } : {}),
       };
       handlers.onFinalize(placeholderId, finalMessage);
       resetTurn();
@@ -883,7 +980,8 @@ export function runChatTurnObserver(
 export interface RunChatTurnAcpHandlers {
   signal?: AbortSignal;
   /** Open a replacement transport for the same session after a lost socket. */
-  reconnect?: () => Promise<AcpConnection>;
+  /** `receive` is this turn's own ear: who opens the next line puts it on at once, so the part written meanwhile is not missed. */
+  reconnect?: (receive: (frame: AcpFrame) => void) => Promise<AcpConnection>;
   /** Cumulative assistant text per delta (chat REST `onPartial` mirror). `segmentStart`: where the text after the
    *  last tool call begins — the part a reader is watching being written (WEB-CHAT-ONE-SESSION-STABLE stream). */
   onPartial?: (full: string, segmentStart?: number) => void;
@@ -894,8 +992,21 @@ export interface RunChatTurnAcpHandlers {
   userContent?: PromptUserContentBlock[];
   /** Opt-in debug envelope (`_meta.elanous.debugTap`) — ACP twin of `?debug-tap=on`; the daemon still requires an operator. */
   debugTap?: boolean;
+  /** What the person typed, without attached notes. The desktop app tells the daemon how long it is: their words, not a page's. */
+  typedText?: string;
+  /** When the person pressed send. After a stop of the hands only a message from after it lets them go on (src/browser-shared/hand-hold.ts).
+   *  Left out for a message that no person has just sent. */
+  typedAt?: number;
+  /** STOP-KEEPS-THE-WAITING-MESSAGES — «Send» on a message that the service held: it sends that one, as it was written. */
+  heldId?: string;
+  /** The id of this message, when it was tried before or may be tried again. */
+  messageId?: string;
+  /** The message was spoken: the answer begins with a sentence or two that can be said aloud. */
+  spoken?: boolean;
   /** DESKTOP-TERMINAL-MODE-CONDUCTOR-CHAT — the open cells of the view that sends this turn (Terminal mode only). */
   conductor?: ConductorTurnMeta | null;
+  /** SHARE-INTO-CHAT-AND-ROOM — the project of a chat that is not the one on this page (null: none). Left out: the page's own. */
+  projectId?: string | null;
   /** CHAT-ONE-ANSWER-AT-A-TIME — true while this message waits for the answer another window started in the same chat. */
   onWaiting?: (waiting: boolean) => void;
 }
@@ -910,9 +1021,9 @@ export async function runChatTurnAcp(
   if (!sessionId) {
     throw new Error('runChatTurnAcp: sessionId required (daemon handshake first)');
   }
-  const personaPromise = chatPersonaIdentity(sessionId, ctx.client);
+  const personaPromise = chatPersonaIdentity(sessionId, ctx.client, ctx.personaId);
   const turnStartedAt = Date.now();
-  const messageId = randomId();
+  const messageId = handlers.messageId ?? randomId();
   const blocks: ChatBlock[] = [];
   let waiting = false;
   let textIdx = -1;
@@ -924,6 +1035,10 @@ export async function runChatTurnAcp(
   // ⭐ 스트리밍 경로와 «같은 이름»으로 센다 — 두 경로를 한 조회로 비교할 수 있어야 한다.
   let mcpAppCount = 0;
   let cumulativeText = '';
+  // Stop is a one-way boundary: retain the partial answer already received and
+  // ignore any late frames while the cancelled prompt is settling.
+  let stopped = false;
+  let cut = false;
   // ⛔⭐⭐⭐ **에이전트의 「생각」** — 대표 2026-08-22 결정(*"보여주시죠"*).
   //
   //  📏 17차 `[F]` 실측: 이 경로는 `session/update` 중 «셋»만 봤다
@@ -960,6 +1075,7 @@ export async function runChatTurnAcp(
   const snapshot = (): ChatBlock[] => blocks.map((b) => ({ ...b }));
 
   const receive = (frame: AcpFrame) => {
+    if (stopped) return;
     const params = frame.params as AcpSessionUpdateParams | undefined;
     if (!params || params.sessionId !== sessionId) return;
     const update = params.update;
@@ -986,6 +1102,15 @@ export async function runChatTurnAcp(
     } else if (order === 'started') waiting = false;
     if (order === 'waiting' || order === 'started') { handlers.onWaiting?.(waiting); return; }
     if (waiting) return;
+    // The line was lost and is back while the answer is still written: everything of it so far comes in one piece.
+    if (order === 'begin' && cut) {
+      const soFar = update._meta?.elanousTurn?.text;
+      if (typeof soFar !== 'string' || soFar.length < cumulativeText.length) return;
+      cumulativeText = soFar;
+      if (textIdx >= 0) blocks[textIdx] = { kind: 'text', text: soFar };
+      if (soFar) { handlers.onPartial?.(soFar, finalTextStart); handlers.onPartialBlocks?.(snapshot()); }
+      return;
+    }
 
     const internalUsage = readSourceUsage(update._meta?.elanousSourceUsage);
     if (internalUsage) sourceUsage = mergeSourceUsage(sourceUsage, internalUsage);
@@ -1103,6 +1228,7 @@ export async function runChatTurnAcp(
         startedAt: Date.now(),
         ...(update.rawInput ? { args: update.rawInput } : {}),
       });
+      startTogetherCard(blocks, update.title ?? '', update.toolCallId, update.rawInput);
       handlers.onPartialBlocks?.(snapshot());
     } else if (update.sessionUpdate === 'tool_call_update' && typeof update.toolCallId === 'string') {
       const idx = blocks.findIndex(
@@ -1151,7 +1277,9 @@ export async function runChatTurnAcp(
       //    ⇒ 그래서 앞의 열 조각이 전부 통과하는데도 위젯이 «영영» 안 떴다.
       //  ⛔ 「두 경로가 같은 일을 한다」고 «가정»하지 않는다 — 이 저장소에서 그 가정이 여러 번 틀렸다.
       // ⭐ 결과에 이미지가 있으면 «그려서» 보여 준다 — 링크만 남기지 않는다(대표 2026-08-21).
-      pushToolCards(blocks, update.rawOutput);
+      if (status !== 'running' || update.rawOutput !== undefined) {
+        pushToolCards(blocks, update.rawOutput, idx >= 0 ? (blocks[idx] as Extract<ChatBlock, { kind: 'tool_use' }>).name : update.title ?? '', update.toolCallId);
+      }
       pushCitationBlocks(blocks, update.rawOutput);
       pushDeployResult(blocks, update.toolCallId,
         idx >= 0 ? (blocks[idx] as Extract<ChatBlock, { kind: 'tool_use' }>).name : update.title ?? '', update.rawOutput);
@@ -1219,7 +1347,11 @@ export async function runChatTurnAcp(
   let replacement: AcpConnection | undefined;
 
   const onAbort = (): void => {
-    void current.send('session/cancel', { sessionId }).catch(() => {});
+    if (stopped) return;
+    stopped = true;
+    // The person wrote on while the answer waited for a web page: that message goes next. A press on Stop holds everything that waits.
+    const forMessage = (handlers.signal?.reason as Error | undefined)?.message === 'new-message';
+    void current.send('session/cancel', { sessionId, ...(forMessage ? { _meta: { elanous: { forMessage } } } : {}) }).catch(() => {});
   };
   const signal = handlers.signal;
   if (signal) {
@@ -1262,8 +1394,8 @@ export async function runChatTurnAcp(
   };
 
   try {
-    const personaId = chatPersonaId(sessionId);
-    const projectId = chatProjectId();
+    const personaId = ctx.personaId ?? chatPersonaId(sessionId);
+    const projectId = handlers.projectId === undefined ? chatProjectId() : handlers.projectId ?? undefined;
     // DESKTOP-TERMINAL-MODE-CONDUCTOR-CHAT — a Terminal-mode turn carries the open cells (nothing in the Chat mode).
     // Capture this turn's own snapshot rather than retaining a mutable view-owned array.
     const conductor = handlers.conductor
@@ -1275,25 +1407,43 @@ export async function runChatTurnAcp(
       // H-1 — the ACP debug envelope is opt-in like SSE `?debug-tap=on` (daemon still requires an operator).
       // DESKTOP-PROJECT-CHAT-BIND — `projectId` names the project of a `/chat?project=<id>` conversation.
       // CHAT-DRAWS-TABLES-AND-PAGES — `chatWidgets`: this page draws a table and a page of an answer (src/acp/chat-shows.ts).
-      _meta: { elanous: { chatWidgets: true, messageId, ...(personaId ? { pwaPersonaId: personaId } : {}), ...(projectId ? { projectId } : {}), ...(conductor ? { conductor } : {}), ...(handlers.debugTap === true ? { debugTap: true } : {}) } },
+      _meta: { elanous: { chatWidgets: true, heldList: true, ...(handlers.heldId ? { heldId: handlers.heldId } : {}), ...(handlers.typedText !== undefined && (handlers.userContent?.length || handlers.typedText !== userText) ? { typedText: handlers.typedText } : {}), ...(phoneWidthNow() ? { chatPhone: true } : {}), ...(handlers.spoken ? { spoken: true } : {}), messageId, ...(handlers.typedAt !== undefined ? { typed: { at: handlers.typedAt, sent: Date.now() } } : {}), ...besidePage(userText, handlers.typedText), ...(personaId ? { pwaPersonaId: personaId } : {}), ...(projectId ? { projectId } : {}), ...(conductor ? { conductor } : {}), ...(handlers.debugTap === true ? { debugTap: true } : {}) } },
     };
-    let res: { stopReason?: string; _meta?: { elanousAnswer?: string } } | undefined;
-    try {
-      res = await current.send('session/prompt', params) as typeof res;
-    } catch (error) {
-      if (!handlers.reconnect || signal?.aborted || (current.state !== 'CLOSED' && current.state !== 'FAILED')) throw error;
-      off();
-      replacement = await handlers.reconnect();
-      current = replacement;
-      if (signal?.aborted) {
-        void current.send('session/cancel', { sessionId }).catch(() => {});
-        throw new Error('aborted');
-      }
-      off = current.on('sessionUpdate', receive);
-      res = await current.send('session/prompt', params) as typeof res;
-      if (typeof res?._meta?.elanousAnswer === 'string') {
-        cumulativeText = res._meta.elanousAnswer;
-        handlers.onPartial?.(cumulativeText, 0);
+    let res: { stopReason?: string; _meta?: { elanousAnswer?: string; elanousHeld?: string } } | undefined;
+    // An earlier try with this id did reach the service: the message is not sent twice.
+    const arrivedBefore = (error: unknown): typeof res => {
+      if (handlers.messageId && String((error as Error)?.message).includes('message ID reused')) return { stopReason: 'cancelled', _meta: { elanousHeld: 'gone' } };
+      throw error;
+    };
+    // Sent into a line that was already lost: it cannot have arrived, so it goes for the first time when the line is back.
+    const lineIsLost = (): boolean => current.state === 'CLOSED' || current.state === 'FAILED';
+    let mayHaveArrived = false;
+    for (;;) {
+      const goesNow = !lineIsLost();
+      // Nobody knows whether an earlier try arrived. `again`: a service that knows this message gives its answer; one that does not (it
+      // was started anew) says «unsure» and does not run it by itself. A held message left the service's list with the first try.
+      const said = mayHaveArrived ? { ...params, _meta: { elanous: { ...params._meta.elanous, heldId: undefined, again: handlers.heldId ?? messageId } } } : params;
+      try {
+        res = await current.send('session/prompt', said).catch(arrivedBefore) as typeof res;
+        if (cut && typeof res?._meta?.elanousAnswer === 'string') {
+          cumulativeText = res._meta.elanousAnswer;
+          handlers.onPartial?.(cumulativeText, 0);
+        }
+        break;
+      } catch (error) {
+        if (!handlers.reconnect || signal?.aborted || !lineIsLost()) throw error;
+        mayHaveArrived ||= goesNow;
+        off();
+        cut = true;
+        const before = replacement;
+        replacement = await handlers.reconnect(receive);
+        before?.close();
+        current = replacement;
+        if (signal?.aborted) {
+          void current.send('session/cancel', { sessionId }).catch(() => {});
+          throw new Error('aborted');
+        }
+        off = current.on('sessionUpdate', receive);
       }
     }
     const persona = await personaPromise;
@@ -1314,13 +1464,13 @@ export async function runChatTurnAcp(
       meta: { provider: ctx.provider, stopReason },
       ...(persona ? { persona } : {}),
       ...(hasSourceUsage(sourceUsage) && !isIncompleteChatStopReason(stopReason) ? { sourceUsage } : {}),
-      ...(hasNonTextBlock ? { blocks: snapshot() } : {}),
+      ...(hasNonTextBlock ? { blocks: stopReason === 'aborted' || stopReason === 'cancelled' ? stopTogetherCards(snapshot()) : snapshot() } : {}),
     };
     // ACP `session/prompt` response carries no sessionId — caller bound the
     // session at handshake time (connectAcp({sessionId})). newSessionId is
     // undefined by definition; ChatLayout's setSessionId stays a no-op for
     // self ACP turns.
-    return { message };
+    return { message, ...(res?._meta?.elanousHeld ? { held: res._meta.elanousHeld } : {}) };
   } catch (err) {
     // ⛔⭐⭐⭐ **실패한 턴도 「끝」을 낸다.** 안 그러면 관측에는 ***시작만 있고 끝이 없는 턴***이 남고,
     //   그것은 「도는 중」과 구별되지 않는다. ⚠️ 되던져서 호출자 계약은 불변으로 둔다.
@@ -1598,6 +1748,7 @@ export function runAcpForeignTurnObserver(
         startedAt: Date.now(),
         ...(update.rawInput ? { args: update.rawInput } : {}),
       });
+      startTogetherCard(blocks, update.title ?? '', update.toolCallId, update.rawInput);
       consumed = true;
     } else if (update.sessionUpdate === 'tool_call_update' && typeof update.toolCallId === 'string') {
       if (!ensurePlaceholder()) return;
@@ -1632,6 +1783,7 @@ export function runAcpForeignTurnObserver(
         };
       }
       const toolName = idx >= 0 ? (blocks[idx] as Extract<ChatBlock, { kind: 'tool_use' }>).name : update.title ?? '';
+      if (status !== 'running' || update.rawOutput !== undefined) pushToolCards(blocks, update.rawOutput, toolName, update.toolCallId);
       pushScheduleBlock(blocks, toolName, update.rawOutput);
       pushDeployResult(blocks, update.toolCallId, toolName, update.rawOutput);
       pushTerminalRun(blocks, update.toolCallId, toolName, update.rawOutput);

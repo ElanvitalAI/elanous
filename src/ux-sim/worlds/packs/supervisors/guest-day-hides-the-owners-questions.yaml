@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GUEST-DAY-HIDES-THE-OWNERS-QUESTIONS
+    module: src/ux-sim/sim-world/supervisors/guest-day-hides-the-owners-questions.ts

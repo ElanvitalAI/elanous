@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { machineDoors } from '../../../land-graph/machine-live.js';
 import { policy } from '../../../land-graph/machine-bundles.js';
 import { openMsgStore } from '../../../msg/msg-store.js';
-import { runnerJournal, type measureWindows } from '../../../land-graph/win-receipt-runner.js';
+import { runnerJournal, runnerPolicy, type measureWindows } from '../../../land-graph/win-receipt-runner.js';
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -21,7 +21,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     chmodSync(adapter, 0o755);
     let clock = Date.parse('2026-12-23T00:00:00Z');
     const input = { root, repo: process.cwd(), now: () => clock,
-      store: { inspect: () => 'missing', decide: () => 'missing' }, hosts: () => [], open: () => [] } as unknown as Parameters<typeof measureWindows>[0];
+      store: { inspect: () => 'missing', decide: () => 'missing' }, open: () => [],
+      // A check is started only where its machine is there.
+      hosts: () => [{ host: 'win-sim', tags: [runnerPolicy().host_tag, 'role:' + runnerPolicy().host_role], roles: [], hq: false, paid: false, paidApproved: false, health: 'healthy' }],
+    } as unknown as Parameters<typeof measureWindows>[0];
     const head = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
     assert.match(head, /^[a-f0-9]{40}$/);
     const mac = { key: `mac/42/${head}`, topic: 'mac', number: 42, head, files: [], title: '' };

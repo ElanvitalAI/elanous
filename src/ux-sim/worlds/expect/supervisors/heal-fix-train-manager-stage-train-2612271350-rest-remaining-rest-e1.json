@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-TRAIN-MANAGER-STAGE-TRAIN-2612271350-REST-REMAINING-REST-E1": {
+      "expect": "green",
+      "cell": "HEAL-FIX-TRAIN-MANAGER-STAGE-TRAIN-2612271350-REST-REMAINING-REST-E1",
+      "reason": "C1, E1, and U1 independently verify the delivered stage-train behavior through the remaining piece at the real RX and land-train entry points.",
+      "greenSince": "2026-12-27 HEAL-FIX-TRAIN-MANAGER-STAGE-TRAIN-2612271350-REST-REMAINING-REST-E1"
+    }
+  }
+}

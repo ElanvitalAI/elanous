@@ -57,7 +57,7 @@ const CASES: Record<string, { title: string; run(): Promise<unknown> }> = {
     const r = await serve({ queue: [500, ...range(1, 110)], rides: 12, cars: 2, aside: pr => pr === 500, ended: () => false });
     return (r.rides.flat().filter(pr => pr === 500).length === 1 && !r.events.some(e => e.event === 'train.unpark')
       && !r.asides.at(-1)!.called && r.asides.at(-1)!.waiting[0]?.pr === 500) || { rides: r.rides, asides: r.asides }; } },
-  'ONE-IN-THREE': { title: 'When six PRs come back from their check together, every third place still goes to the PR that waits longest', run: async () => {
+  'ONE-IN-THREE': { title: 'When six higher-value PRs come back, value orders the resolved window regardless of the wake turn', run: async () => {
     // #900 to #905 have the higher value: each rides, stands aside, and all six checks end after the sixth ride. #1 to #6 are ordinary and older.
     const at = async (turns?: number) => {
       const r = await serve({ queue: [...range(900, 6), ...range(1, 6)], rides: 16, turns, aside: pr => pr >= 900, ended: (_pr, n) => n >= 6 }), seen = new Set<number>();
@@ -65,8 +65,9 @@ const CASES: Record<string, { title: string; run(): Promise<unknown> }> = {
       return { rides: again.map(x => x.pr), woken: again.filter(x => x.second).length, between: again.slice(0, last).filter(x => x.pr < 900).map(x => x.pr), again };
     };
     const now = await at(), never = await at(1_000);
-    const threeInARow = now.again.some((x, i) => x.second && now.again[i + 1]?.second && now.again[i + 2]?.second);
-    return (now.woken === 6 && never.woken === 6 && !threeInARow && now.between.length >= 2 && now.between.every((pr, i) => pr === i + 1) && never.between.length < now.between.length) || { now, never }; } },
+    // #64958: leverage orders the resolved window, ahead of wake turns.
+    return (now.woken === 6 && never.woken === 6 && now.rides.join() === '900,901,902,903,904,905,905,904,903,902,901,900,1,2,3,4'
+      && never.rides.join() === '900,901,902,903,904,905,905,904,903,902,901,900,1,2,3,4') || { now, never }; } },
   'MUST-FIRST': { title: 'A woken p0 PR passes the other p0 PRs, and no must-land PR', run: async () => {
     const r = await serve({ queue: [700, 701, 702, ...range(1, 20)], p0: [700, 701, 702], must: [800, 801], rides: 6, aside: pr => pr === 700, ended: () => true });
     return r.rides.flat().join() === '700,800,801,700,701,702' || r.rides; } },
@@ -83,9 +84,10 @@ const CASES: Record<string, { title: string; run(): Promise<unknown> }> = {
     const base = { queue: [...range(2, 109), 1], green: (pr: number) => pr, rides: 12, aside: () => false, ended: () => false };
     const now = (await serve(base)).rides.flat(), before = (await serve({ ...base, fresh: 0 })).rides.flat(), must = (await serve({ ...base, must: [800] })).rides.flat();
     return (now.join() === '110,109,108,107,106,1,105,104,103,102,101,2' && before.join() === range(2, 12).join() && must[1] === 800) || { now, before, must }; } },
-  'OLDEST-KEEPS-ITS-PLACE': { title: 'Every PR that turned GREEN later is worth more: the sixth ride is the oldest one\'s all the same', run: async () => {
+  'OLDEST-KEEPS-ITS-PLACE': { title: 'When later GREEN PRs are worth more, value orders the resolved window', run: async () => {
     const r = await serve({ queue: [...range(2, 109), 1], green: pr => pr, score: pr => pr, rides: 12, aside: () => false, ended: () => false });
-    return (r.rides[5]?.join() === '1' && r.rides[11]?.join() === '2' && r.rides.filter(ride => ride[0]! > 90).length === 10) || r.rides; } },
+    // #64958: freshness selects the window; leverage orders the cars inside it.
+    return r.rides.flat().join() === '110,109,108,107,106,105,104,103,102,101,100,99' || r.rides; } },
   'WAKING-FAILS': { title: 'The PRs that stand aside cannot be read: the train goes on with the others, and says so', run: async () => {
     const r = await serve({ queue: [500, ...range(1, 110)], rides: 12, cars: 2, aside: pr => pr === 500, ended: () => true, unreadable: true });
     return (r.rides.length === 12 && new Set(r.rides.flat()).size === 24 && r.events.some(e => e.event === 'train.unpark-error')) || { rides: r.rides, events: r.events.slice(-5) }; } },

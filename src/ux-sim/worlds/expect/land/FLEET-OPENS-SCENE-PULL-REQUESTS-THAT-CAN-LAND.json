@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/FLEET-OPENS-SCENE-PULL-REQUESTS-THAT-CAN-LAND": {
+      "expect": "green",
+      "reason": "The scene checks the opened body, landing's body reader, and one repair after a proof-only refusal.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: COPIED-EDGE-AFTER-THE-READING
+    module: src/ux-sim/sim-world/judge/COPIED-EDGE-AFTER-THE-READING.ts

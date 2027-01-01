@@ -8,6 +8,7 @@ import { gitAt } from '../../git-fs/smart-run.js';
 import { spawnElanousSync } from '../../instance/spawn-elanous.js';
 import { FOCUSED_TEST_MS, focusedTests, lendPackages } from '../../kit/smart-merge/repair-lane.js';
 import { scenesOf } from './main-in-tests.js';
+import { checkOnceMore } from './type-room.js';
 
 const TESTS_MS = 480_000, SCENE_MS = 240_000, SCENES_MAX = 12; // not-policy: a solve holds one check slot, so its proof has an end
 type Ran = { ok: boolean; out: string; interrupted?: boolean };
@@ -93,7 +94,7 @@ export const TYPE_CHECKER = 'node_modules/@typescript/native-preview/bin/tsgo', 
 /** CLASH-TYPES-BEFORE-PUSH. A call that main added and that misses the branch's new argument is a valid merge and a green test (12-25, #45502).
  *  New errors of the solved tree against main are the solution's. A check that did not run is «no», never «yes». */
 export function typesOnThisHost(repo: string, scratch: string, run: (cwd: string) => { status: number | null; out: string } = cwd => {
-  const r = spawnSync(process.execPath, [TYPE_CHECKER, '-p', 'tsconfig.gate.json', '--noEmit'], { cwd, encoding: 'utf8', timeout: TYPES_MS, maxBuffer: 64 * 1024 * 1024 }); // not-policy: 64 MiB of checker output
+  const r = checkOnceMore(() => spawnSync(process.execPath, [TYPE_CHECKER, '-p', 'tsconfig.gate.json', '--noEmit'], { cwd, encoding: 'utf8', timeout: TYPES_MS, maxBuffer: 64 * 1024 * 1024 })); // not-policy: 64 MiB of checker output
   return { status: r.error || r.signal ? null : r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
 }) {
   return (o: { worktree: string; main: string }): { ok: boolean; why: string; unmeasured?: true } => {
@@ -115,7 +116,11 @@ export function typesOnThisHost(repo: string, scratch: string, run: (cwd: string
 }
 
 // the solver's own state and its road to the brains are not the tests' business
-export const testEnv = (): NodeJS.ProcessEnv => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^ELANOUS_(?:STATE_DIR|CONFIG_DIR|BRAIN_RELAY)/u.test(k))), NODE_ENV: process.env.NODE_ENV });
+export const testEnv = (): NodeJS.ProcessEnv => {
+  const nodeEnv = process.env.NODE_ENV;
+  const NODE_ENV = nodeEnv === 'development' || nodeEnv === 'production' || nodeEnv === 'test' ? nodeEnv : 'test';
+  return { ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^ELANOUS_(?:STATE_DIR|CONFIG_DIR|BRAIN_RELAY)/u.test(k))), NODE_ENV };
+};
 const testRunIn = (env: NodeJS.ProcessEnv) => (cwd: string, files: readonly string[]): Ran => {
   const r = spawnSync(process.execPath, ['test', `--timeout=${FOCUSED_TEST_MS}`, ...files], { cwd, env, encoding: 'utf8', timeout: TESTS_MS, maxBuffer: 64 * 1024 * 1024 }); // not-policy: 64 MiB of test output
   const out = `${r.stdout ?? ''}${r.stderr ?? ''}${r.error ? String(r.error) : ''}`;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-BD2D76E6667A-PROOF": {
+      "expect": "green",
+      "reason": "The host role scenario typechecks the real child environment and succeeds through the real host path",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

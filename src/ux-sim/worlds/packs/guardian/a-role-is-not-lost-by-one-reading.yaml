@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: A-ROLE-IS-NOT-LOST-BY-ONE-READING
+    module: src/ux-sim/sim-world/guardian/A-ROLE-IS-NOT-LOST-BY-ONE-READING.ts

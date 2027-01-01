@@ -86,14 +86,15 @@ function tailnetIp(host: string): boolean {
 
 /** Transport only: reuse the existing app host; each app gets a distinct origin.
  *  `allowLoopback` permits a link on this device only. */
-export function listenOnAppHost(host: NexusAppHost, slug: string, address: string, allowLoopback = false, previousUrl?: string): AppListener {
+export function listenOnAppHost(host: NexusAppHost, slug: string, address: string, allowLoopback = false, previousUrl?: string, previewCapabilityCookie = false): AppListener {
+  const previewCookieName = `elanous_preview_${createHash('sha256').update(slug).digest('hex').slice(0, 24)}`;
   if (!SLUG.test(slug) || !tailnetIp(address) && !(allowLoopback && address === '127.0.0.1')) fail();
   const previous = previousUrl ? new URL(previousUrl) : undefined;
   if (previous && (previous.protocol !== 'http:' || previous.hostname !== address || !previous.port)) fail();
   let origin = '';
   const server = Bun.serve({
     hostname: address, port: previous ? Number(previous.port) : 0,
-    async fetch(request) {
+    async fetch(request, server) {
       if (!origin || new URL(request.url).origin !== origin) return new Response('Forbidden', { status: 403 });
       const requestOrigin = request.headers.get('origin');
       if (requestOrigin && requestOrigin !== origin) return new Response('Forbidden', { status: 403 });
@@ -102,12 +103,14 @@ export function listenOnAppHost(host: NexusAppHost, slug: string, address: strin
       const forwarded = new Request(virtual, request);
       forwarded.headers.set('host', virtual.host);
       // Never forward Nexus/member or other application cookies to generated content.
-      const appCookies = (request.headers.get('cookie') ?? '').split(';').map(part => part.trim())
-        .filter(part => part.startsWith('__Host-app-session='));
-      if (appCookies.length === 1) forwarded.headers.set('cookie', appCookies[0]!);
+      const parts = (request.headers.get('cookie') ?? '').split(';').map(part => part.trim());
+      const sessions = parts.filter(part => part.startsWith('__Host-app-session='));
+      const capabilities = previewCapabilityCookie ? parts.filter(part => part.startsWith(`${previewCookieName}=`)) : [];
+      const appCookies = [...(sessions.length === 1 ? sessions : []), ...(capabilities.length === 1 ? capabilities : [])];
+      if (appCookies.length) forwarded.headers.set('cookie', appCookies.join('; '));
       else forwarded.headers.delete('cookie');
       if (requestOrigin) forwarded.headers.set('origin', virtual.origin);
-      return await host.handle(forwarded) ?? new Response('Not Found', { status: 404 });
+      return await host.handle(forwarded, server.requestIP?.(request)?.address) ?? new Response('Not Found', { status: 404 });
     },
   });
   origin = server.url.origin;
@@ -142,9 +145,9 @@ async function selectListenerAddress(mode: 'preview' | 'publish', shareOffAddres
 }
 
 export async function previewListener(host: NexusAppHost, slug: string, shareSwitch: PreviewShareSwitch = readPreviewShareSwitch,
-  probeTailnet = probeTailscale, shareOffAddress = loadPreviewLinkPolicy().shareOffAddress): Promise<AppListener> {
+  probeTailnet = probeTailscale, shareOffAddress = loadPreviewLinkPolicy().shareOffAddress, previewCapabilityCookie = false): Promise<AppListener> {
   const address = await selectListenerAddress('preview', shareOffAddress, shareSwitch, probeTailnet);
-  return listenOnAppHost(host, slug, address, address === shareOffAddress);
+  return listenOnAppHost(host, slug, address, address === shareOffAddress, undefined, previewCapabilityCookie);
 }
 interface OpenPreview { ownerId: string; slug: string; host: NexusAppHost; temp: string; listener?: AppListener; timer?: ReturnType<typeof setTimeout> }
 
@@ -202,9 +205,9 @@ export function createGeneratedAppPublisher(options: GeneratedPublisherOptions) 
     const expiresAtMs = now() + previewPolicy.linkTtlMs;
     const gated = new Proxy(host, { get(target, property, receiver) {
       if (property !== 'handle') return Reflect.get(target, property, receiver);
-      return (request: Request) => now() >= expiresAtMs
+      return (request: Request, visitorAddress?: string) => now() >= expiresAtMs
         ? Response.json({ error: 'preview-link-expired' }, { status: 410, headers: { 'cache-control': 'no-store' } })
-        : target.handle(request);
+        : target.handle(request, visitorAddress);
     } });
     const listen = options.previewListen ?? (options.listen ? (h: NexusAppHost, s: string) => options.listen!(h, s)
       : (h: NexusAppHost, s: string) => previewListener(h, s, shareSwitch, probeTailnet, shareOffAddress));
@@ -691,7 +694,7 @@ export function withGeneratedAppsPrivateIngress(host: NexusAppHost, isPrivate: (
   return new Proxy(host, {
     get(target, property, receiver) {
       if (property !== 'handle') return Reflect.get(target, property, receiver);
-      return (request: Request) => {
+      return (request: Request, visitorAddress?: string) => {
         const authority = request.headers.get('host') ?? new URL(request.url).host;
         let hostname: string;
         try { hostname = new URL('http://' + authority).hostname.toLowerCase().replace(/\.$/, ''); }
@@ -699,7 +702,7 @@ export function withGeneratedAppsPrivateIngress(host: NexusAppHost, isPrivate: (
         const slug = hostname.endsWith('.app.localhost') ? hostname.slice(0, -'.app.localhost'.length)
           : hostname.endsWith('.elanous.app') ? hostname.slice(0, -'.elanous.app'.length).split('--')[0] : undefined;
         if (slug && isPrivate(slug)) return new Response('Not Found', { status: 404 });
-        return target.handle(request);
+        return target.handle(request, visitorAddress);
       };
     },
   });

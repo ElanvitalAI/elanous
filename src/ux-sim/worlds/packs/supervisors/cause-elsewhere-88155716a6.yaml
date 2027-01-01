@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CAUSE-ELSEWHERE-88155716A6
+    module: src/ux-sim/sim-world/supervisors/cause-elsewhere-88155716a6.ts
+  - id: GOAL-LAND-REPAIR-64866-PROOF
+    module: src/ux-sim/sim-world/supervisors/cause-elsewhere-88155716a6.ts

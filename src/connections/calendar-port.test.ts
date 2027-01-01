@@ -57,3 +57,34 @@ test('a work calendar of years is read without holding the program', () => {
   expect(titlesOf(calendar(...rows))).toHaveLength(300);
   expect(performance.now() - started).toBeLessThan(15_000); // 출처: #59939 some 1 s on a quiet computer
 });
+
+test('extracts safe joinUrl and mapUrl from meeting events and ignores unsafe URLs', () => {
+  const ics = [
+    'BEGIN:VCALENDAR',
+    'X-WR-TIMEZONE:Asia/Seoul',
+    'BEGIN:VEVENT',
+    'UID:meet-1',
+    'DTSTART;TZID=Asia/Seoul:20261228T090000',
+    'DTEND;TZID=Asia/Seoul:20261228T100000',
+    'SUMMARY:Product Review',
+    'LOCATION:12 Main Street, Seoul',
+    'X-GOOGLE-CONFERENCE:https://meet.google.com/abc-defg-hij',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    'UID:meet-2',
+    'DTSTART;TZID=Asia/Seoul:20261228T110000',
+    'DTEND;TZID=Asia/Seoul:20261228T120000',
+    'SUMMARY:Bad Link',
+    'LOCATION:https://zoom.us/j/123456',
+    'URL:javascript:alert(1)',
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ].join('\r\n');
+  const read = parseCalendar(ics, day.from, day.to, 'Asia/Seoul');
+  expect(read.ok).toBe(true);
+  if (!read.ok) return;
+  expect(read.events[0]?.joinUrl).toBe('https://meet.google.com/abc-defg-hij');
+  expect(read.events[0]?.mapUrl).toBe('https://maps.apple.com/?q=12%20Main%20Street%2C%20Seoul');
+  expect(read.events[1]?.joinUrl).toBe('https://zoom.us/j/123456');
+  expect(read.events[1]?.mapUrl).toBeUndefined();
+});

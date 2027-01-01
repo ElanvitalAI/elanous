@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/APPS-PHONE-PUBLISH-UNDO-REST-OPEN": {
+      "expect": "green",
+      "reason": "Partial: an approval returned after expiry is refused and the owner can start a fresh question; keyed phone publish and undo remain open.",
+      "greenSince": "2026-12-30",
+      "productFiles": ["src/nexus/apps/dynamic-app-publish.ts"]
+    }
+  }
+}

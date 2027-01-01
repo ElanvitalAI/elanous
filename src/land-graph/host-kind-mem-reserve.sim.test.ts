@@ -12,15 +12,17 @@ test('host kind comes from resource facts: preemptible without hand = gate-spot 
   expect(reserveKindOf(undefined)).toBe('permanent');
 });
 
-test('gate-only 32 GB spot at 24.5 GB available takes one tsc · hand-role spot keeps the 16 GB reserve', () => {
+test('gate-only spot at 24.5 GB available takes one tsc when it is larger than 32 GB · hand-role spot keeps the 16 GB reserve', () => {
   expect([reserveGbFor(slots, 'gate-spot'), reserveGbFor(slots, 'hand-spot'), reserveGbFor(slots, 'permanent')]).toEqual([8, 16, 16]);
   expect([memFloorGb('tsc', slots, 'gate-spot'), memFloorGb('tsc', slots, 'hand-spot'), memFloorGb('tsc', slots)]).toEqual([17, 25, 25]);
-  const gate = slotVerdict('tsc', probe(31, 24.5), slots, 'gate-spot');
-  expect(gate).toEqual({ ok: true, why: 'slot 1/2', cap: 2, running: 0 });
-  const hand = slotVerdict('tsc', probe(31, 24.5), slots, 'hand-spot');
+  expect(slotVerdict('tsc', probe(31, 24.5), slots, 'gate-spot')).toEqual({ ok: false, why: 'mem total 31 GB, a type check needs a server above 32 GB', cap: 0, running: 0 });
+  expect(slotVerdict('isolation', probe(31, 24.5), slots, 'gate-spot').ok).toBe(true);
+  const gate = slotVerdict('tsc', probe(61, 24.5), slots, 'gate-spot');
+  expect(gate).toEqual({ ok: true, why: 'slot 1/5', cap: 5, running: 0 });
+  const hand = slotVerdict('tsc', probe(61, 24.5), slots, 'hand-spot');
   expect(hand.ok).toBe(false);
   expect(hand.why).toBe('mem available 25 GB < 9 + 16 reserve');
-  expect(slotVerdict('tsc', probe(31, 24.5), slots).ok).toBe(false);
+  expect(slotVerdict('tsc', probe(61, 24.5), slots).ok).toBe(false);
   expect(slotVerdict('tsc', probe(16, 14), slots, 'gate-spot')).toMatchObject({ ok: false, cap: 0 });
 });
 

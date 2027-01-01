@@ -62,6 +62,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     seal(missing, 'spot-b', 'FileNotFoundError', []);
     const why = await see('same reason on two servers', missing, ['refuse', 'pregate-red', []]);
     got.names = why.includes('spot-a') && why.includes('FileNotFoundError'); want.names = true;
+    got.secondHostNamed = why.includes('spot-b'); want.secondHostNamed = true;
 
     // Two servers stopped for different reasons: neither says anything about the PR.
     const mixed = make(52205);

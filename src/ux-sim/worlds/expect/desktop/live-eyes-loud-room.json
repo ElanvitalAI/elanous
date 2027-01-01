@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-LOUD-ROOM": {
+      "expect": "green",
+      "reason": "Hold-to-talk and other-person utterances are exercised through the live talk card.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

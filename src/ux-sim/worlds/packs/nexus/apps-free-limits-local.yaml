@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: APPS-FREE-LIMITS-LOCAL
+    module: src/ux-sim/sim-world/nexus/apps-free-limits-local.ts

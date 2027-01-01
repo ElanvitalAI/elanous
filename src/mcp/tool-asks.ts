@@ -9,6 +9,8 @@ import type { McpTool } from './client.js';
 export interface McpToolAsk {
   /** Deletes or spends: asked every time and never remembered. */
   every: boolean;
+  /** The name the person gave the server; its tools carry only plain letters. */
+  serverName?: string;
   /** The person chose «always»: no more questions for this tool, also after a restart. */
   remember(): void;
 }

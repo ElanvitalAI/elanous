@@ -106,7 +106,7 @@ export async function runTriggerShareWorld(scene: ElanSimScene, ctx: WorldContex
       },
     };
     world.graphs.forEach((g, i) => {
-      const decl: TriggerDecl = { graphId: g.id, file: `graphs/triggers/${g.id}.yaml`, owner: 'SIM-OWNER', cron: cronOf(g, i), timeZone: 'UTC',
+      const decl: TriggerDecl = { graphId: g.id, file: `graphs/triggers/${g.id}.yaml`, owner: `SIM-OWNER-${Math.floor(i / 25)}`, cron: cronOf(g, i), timeZone: 'UTC',
         goal: { kind: 'file-mtime', path: `{stateRoot}/goals/${g.id}.json` }, goalDeadlineMin: g.runMin < 20 ? 20 : g.runMin + 30, maxAttempts: 3, backoffSec: [30],
         cutoverAfter: 0, staleAfterMin: 90 };
       registerTrigger(db, decl, { now: new Date(T0 - 24 * 60 * MIN) });

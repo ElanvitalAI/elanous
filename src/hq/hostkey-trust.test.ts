@@ -110,7 +110,7 @@ test('ensureHqHostKeySigner is idempotent across repeated calls', () => {
   }
 });
 
-test('distributeStandbyHostKey stops only on an unreadable key; a server that fails is named', () => {
+test('distributeStandbyHostKey stops on an unreadable key or a refused signature; a server that is off is only named', () => {
   const signer = generateHostKeySigner();
   const base = { standbyHost: 'standby-hq', generation: 7, servers: ['srv-1', 'srv-2', 'srv-3', '-bad'], signer };
   const emptyKey = distributeStandbyHostKey({ ...base, readStandbyHostKey: () => '', installOnServers: () => { throw new Error('not reached'); } });
@@ -124,6 +124,14 @@ test('distributeStandbyHostKey stops only on an unreadable key; a server that fa
   expect(some.ok).toBe(true);
   expect(some.installed).toEqual(['srv-1']);
   expect(some.left).toEqual([{ server: '-bad', why: 'invalid server name' }, { server: 'srv-2', why: 'disk full' }, { server: 'srv-3', why: 'no answer' }]);
+
+  const refused = distributeStandbyHostKey({
+    ...base,
+    readStandbyHostKey: () => SAMPLE_KEY,
+    installOnServers: () => new Map([['srv-1', { ok: true }], ['srv-2', { ok: false, detail: 'untrusted signature' }]]),
+  });
+  expect(refused.ok).toBe(false);
+  expect(refused.measurement).toContain('signature refused by srv-2');
 
   const broken = distributeStandbyHostKey({ ...base, readStandbyHostKey: () => SAMPLE_KEY, installOnServers: () => { throw new Error('no xargs'); } });
   expect(broken).toMatchObject({ ok: true, installed: [] });

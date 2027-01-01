@@ -1,7 +1,10 @@
+import { composeHooks } from '../../app-run/compose.js';
+import { DEFAULT_APP_RUN_POLICY } from '../../app-run/policy.js';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { closeSync, existsSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync,
   realpathSync, renameSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
+import { syncDirectory } from '../../platform/durable-dir.js';
 import type { NexusAppHost } from './app-host.js';
 import { reopenSealedAppSource, sealAppSource } from './app-source-seal.js';
 import { startAppService, type AppServiceBinding } from './app-service-runtime.js';
@@ -157,8 +160,7 @@ export function createDynamicAppPublisher(options: DynamicPublisherOptions) {
       const bytes = Buffer.from(JSON.stringify(value) + '\n');
       if (writeSync(file, bytes) !== bytes.length) refuse();
       fsyncSync(file); closeSync(file); file = undefined;
-      const parent = openSync(stateRoot, 'r');
-      try { fsyncSync(parent); } finally { closeSync(parent); }
+      syncDirectory(stateRoot);
     } catch (error) {
       if (file !== undefined) { try { closeSync(file); } catch { /* preserve original write failure */ } }
       if (created) { try { unlinkSync(path); } catch { /* activation remains unavailable */ } }
@@ -193,8 +195,7 @@ export function createDynamicAppPublisher(options: DynamicPublisherOptions) {
       if (!removed) return false;
     }
     try {
-      const parent = openSync(stateRoot, 'r');
-      try { fsyncSync(parent); } finally { closeSync(parent); }
+      syncDirectory(stateRoot);
       return true;
     } catch { return false; }
   };
@@ -443,7 +444,8 @@ export function createDynamicAppPublisher(options: DynamicPublisherOptions) {
     const pending: PendingDeploymentApproval = { approvalId: pinned.approvalId,
       approvalUrl: pinned.approvalUrl, pendingExpiresAt: pinned.pendingExpiresAt };
     const result = await options.deploymentApprovals!.poll({ ...binding, deploymentId: pinned.deploymentId }, pending, signal);
-    if (!await stillAuthorized() || !approved(owner) || currentRelayKeyId() !== binding.relayKeyId) refuse();
+    if (!await stillAuthorized() || !approved(owner) || currentRelayKeyId() !== binding.relayKeyId
+      || Date.now() >= Date.parse(pinned.pendingExpiresAt)) refuse();
     if (result.status === 'pending') return { status: 'approval-pending' as const,
       approvalUrl: pinned.approvalUrl, pendingExpiresAt: pinned.pendingExpiresAt };
     if (existsSync(approvedPath(path))) {
@@ -565,12 +567,19 @@ export function createDynamicAppPublisher(options: DynamicPublisherOptions) {
     let registered = false;
     let routeAttempted = false;
     try {
-      service = await startAppService({ sealed, runtimeRoot: runtime, ownerId: owner.memberId, runId,
-        stillAuthorized: servingAuthorized });
+      const startService = () => startAppService({ sealed, runtimeRoot: runtime, ownerId: owner.memberId, runId,
+        stillAuthorized: servingAuthorized, hooks: composeHooks(appSlug) });
+      service = await startService();
       if (!await during() || !await approvedArtifact() || !await grantAuthorized()) refuse();
       const routeNonce = randomBytes(24).toString('hex');
       options.appHost.registerDynamicService({ appSlug, userSlug: owner.userSlug, ownerId: owner.memberId,
-        runId, artifactDigest: sealed.artifactDigest, routeNonce, service, stillAuthorized: servingAuthorized });
+        runId, artifactDigest: sealed.artifactDigest, routeNonce, service, wake: startService,
+        idleTimeoutMs: DEFAULT_APP_RUN_POLICY.sleep?.idleTimeoutMs,
+        onWake: started => {
+          service = started;
+          if (deploymentRef) deploymentRef.service = started;
+        },
+        stillAuthorized: servingAuthorized });
       registered = true;
       if (options.relayRoutes) {
         if (!await grantAuthorized() || !await during()) refuse();

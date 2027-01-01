@@ -7,6 +7,8 @@ beforeAll(async () => {
   await Promise.all([import('./graph-stage-units.js'), import('../task-orchestrator/surfaces/self-implement.js'),
     import('../task-orchestrator/surfaces/pod-failure-reason.js')]);
 }, 120_000);
+import { graphDocument } from '../graph-v2/graph-document.js';
+import { causeOf, loadCausePolicy, nameFailures } from '../kit/fleet-conductor/failure-causes.js';
 import { debug } from '../debug/log.js';
 import { __resetCatalogForTests } from '../registry/loader.js';
 import { buildReviewIntent } from '../agent-substrate/review-intent.js';
@@ -2686,7 +2688,17 @@ describe('runSelfImplement — Fix A rework', () => {
   });
 
   test('start ledger uses absolute launch cwd when there is no git repository', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'start-nongit-root-'));
+    // Some hosts have a Git directory above their temporary directory. Use a
+    // separate temporary filesystem when available so this remains a non-Git fixture.
+    const tempBase = [tmpdir(), ...(process.platform === 'linux' ? ['/dev/shm'] : [])].find((candidate) => {
+      if (!existsSync(candidate)) return false;
+      for (let current = realpathSync(candidate); ; current = dirname(current)) {
+        if (existsSync(join(current, '.git'))) return false;
+        if (dirname(current) === current) return true;
+      }
+    });
+    if (!tempBase) throw new Error('No temporary directory without a Git ancestor is available');
+    const directory = mkdtempSync(join(tempBase, 'start-nongit-root-'));
     const previousCwd = process.cwd();
     const runId = 'run-start-nongit-root';
     try {
@@ -6329,7 +6341,7 @@ describe('runSelfImplement — traversal shadow wiring', () => {
       try {
         const result = await runSelfImplement({
           feature: 'invariance', runId: 'run-pipeline-invariance', memory: false,
-          seams: seams({ observePipeline: observePipeline === false ? false : (event, data) => { pipelineEvents.push({ event, data }); } }),
+          seams: seams({ sampleLoadAtEnd: () => 1, observePipeline: observePipeline === false ? false : (event, data) => { pipelineEvents.push({ event, data }); } }),
         });
         return { result, existing: events, pipelineEvents };
       } finally {
@@ -6791,6 +6803,39 @@ describe('판정 입력 배관 — 생산에서 실제로 닿는가', () => {
     expect(events).not.toContainEqual(expect.objectContaining({ event: 'gate-failed-child-unrelated-escalated' }));
   });
 
+  test('network timeout after gate-only retries keeps the implementation and emits a named fleet cause', async () => {
+    const features: string[] = [];
+    let gates = 0;
+    const worktree = mkdtempSync(join(tmpdir(), 'gate-network-harvest-'));
+    try {
+      const s = seams({
+        features,
+        createWorktree: async ({ branch }) => ({ path: worktree, branch, resolvedBase: 'a'.repeat(40), invokedHead: 'a'.repeat(40) }),
+        implement: async ({ feature }) => { features.push(feature); writeFileSync(join(worktree, 'implementation.txt'), 'kept implementation\n'); return { ok: true, summary: 'impl' }; },
+        gate: async () => {
+          gates++;
+          return { passed: false, log: 'registry request ETIMEDOUT', reflectGateFacts: { introduced: 0, preexisting: 0, unknown: 1, childResponsibility: 'none' } };
+        },
+      });
+      // source: src/self-implement/gate-env-retry.ts — replace retry waiting with a fake clock.
+      s.gateEnvRetry = { attempts: 2, delayMs: 0, sleep: async () => {} };
+      const result = await runSelfImplement({ feature: 'F', maxReworkRounds: 2, seams: s });
+      expect(gates).toBe(3);
+      expect(features).toHaveLength(1);
+      expect(result).toMatchObject({ ok: false, stage: 'gate-failed', harvestable: true, prNumber: 7 });
+      expect(result.branch).toBeTruthy();
+      expect(result.worktreePath).toBe(worktree);
+      expect(readFileSync(join(result.worktreePath!, 'implementation.txt'), 'utf8')).toBe('kept implementation\n');
+      expect(result.detail).toBe('gate failed on an environment deficit (network-timeout) after gate-only retries; env-deficit, harvestable — implementation kept without rework');
+      const policy = loadCausePolicy();
+      const outcome = { goal: 'GATE', class: 'agent-fail' as const, reason: result.detail!, wallMin: 1, peakRssMb: 1, body: 'child-harness' as const };
+      expect(causeOf(outcome, policy)).toEqual({ cause: 'gate-network-timeout', owner: 'GUARDIAN', action: 'Restore network access; keep the implementation for harvest without rework' });
+      expect(nameFailures([outcome], policy)).toEqual([expect.objectContaining({ cause: 'gate-network-timeout', owner: 'GUARDIAN', action: 'Restore network access; keep the implementation for harvest without rework' })]);
+    } finally {
+      rmSync(worktree, { recursive: true, force: true });
+    }
+  });
+
   test('GATE-ENV-RETRY: 재측정 뒤에도 환경 결손(index.lock)이면 버리지 않고 PR 을 남겨 harvestable 로 끝낸다', async () => {
     const events: Array<{ category: string; event: string; data: Record<string, unknown> }> = [];
     const original = (debug as { log: typeof debug.log }).log;
@@ -6848,6 +6893,208 @@ describe('판정 입력 배관 — 생산에서 실제로 닿는가', () => {
     }
     expect(gates).toBe(2);
     expect(events.filter(({ category }) => category === 'self-implement.gate-env-retry')).toHaveLength(0);
+  });
+
+  test('GATE-ENV-RETRY: unconfirmed test-result-unavailable with runner diagnostic retries boundedly, stays blocking with preserved artifacts, and reports redacted diagnostic without claiming env-deficit', async () => {
+    const events: Array<{ category: string; event: string; data: Record<string, unknown> }> = [];
+    const original = (debug as { log: typeof debug.log }).log;
+    const features: string[] = [];
+    let gates = 0;
+    const secret = 'OPENROUTER_API_KEY=sk-or-v1-abcdefghijklmnopqrstuvwxyz0123456789';
+    (debug as { log: typeof debug.log }).log = ((category, event, data) => {
+      events.push({ category, event, data: data as Record<string, unknown> });
+    }) as typeof debug.log;
+    let result: Awaited<ReturnType<typeof runSelfImplement>>;
+    try {
+      const s = seams({
+        features,
+        gate: async () => {
+          gates++;
+          return {
+            passed: false,
+            log: `[test] runner exited 1: worker crashed ${secret}`,
+            reflectGateFacts: { introduced: 0, preexisting: 0, unknown: 1, unknownReason: 'test-result-unavailable', childResponsibility: 'none' },
+          };
+        },
+      });
+      s.gateEnvRetry = { attempts: 2, delayMs: 0, sleep: async () => {} };
+      result = await runSelfImplement({ feature: 'F', maxReworkRounds: 2, seams: s });
+    } finally {
+      (debug as { log: typeof debug.log }).log = original;
+    }
+    expect(gates).toBe(3);
+    expect(features).toHaveLength(1);
+    expect(result).toMatchObject({ ok: false, stage: 'gate-failed', node: 'rework', outcome: 'abandoned', prNumber: 7 });
+    expect(result.harvestable).toBeUndefined();
+    expect(result.detail).toContain('without a confirmed environment deficit');
+    expect(result.detail).toContain('test-result-unavailable');
+    expect(result.detail).toContain('worker crashed');
+    expect(result.detail).not.toContain('abcdefghijklmnopqrstuvwxyz0123456789');
+    expect(result.detail).not.toContain('env-deficit, harvestable');
+    expect(result.detail).not.toContain('environment deficiency');
+    expect(events).not.toContainEqual(expect.objectContaining({ event: 'gate-env-deficit-harvestable' }));
+    expect(events).toContainEqual(expect.objectContaining({
+      event: 'gate-failed-child-unrelated-escalated',
+      data: expect.objectContaining({ round: 0, unknownReason: 'test-result-unavailable' }),
+    }));
+  });
+
+  test('GATE-ENV-RETRY: unconfirmed test-result-unavailable with no diagnostic stays blocking with preserved artifacts and states no diagnostic is available', async () => {
+    const features: string[] = [];
+    let gates = 0;
+    const s = seams({
+      features,
+      gate: async () => {
+        gates++;
+        return {
+          passed: false,
+          log: '   \n  ',
+          reflectGateFacts: { introduced: 0, preexisting: 0, unknown: 1, unknownReason: 'test-result-unavailable', childResponsibility: 'none' },
+        };
+      },
+    });
+    s.gateEnvRetry = { attempts: 1, delayMs: 0, sleep: async () => {} };
+    const result = await runSelfImplement({ feature: 'F', maxReworkRounds: 2, seams: s });
+    expect(gates).toBe(2);
+    expect(features).toHaveLength(1);
+    expect(result).toMatchObject({ ok: false, stage: 'gate-failed', node: 'rework', outcome: 'abandoned', prNumber: 7 });
+    expect(result.harvestable).toBeUndefined();
+    expect(result.detail).toContain('without a confirmed environment deficit');
+    expect(result.detail).toContain('no diagnostic available');
+    expect(result.detail).not.toContain('env-deficit, harvestable');
+  });
+
+  test('GATE-ENV-RETRY: supported infrastructure signal with test-result-unavailable preserves environment-deficit classification', async () => {
+    const events: Array<{ category: string; event: string; data: Record<string, unknown> }> = [];
+    const original = (debug as { log: typeof debug.log }).log;
+    let gates = 0;
+    (debug as { log: typeof debug.log }).log = ((category, event, data) => {
+      events.push({ category, event, data: data as Record<string, unknown> });
+    }) as typeof debug.log;
+    let result: Awaited<ReturnType<typeof runSelfImplement>>;
+    try {
+      const s = seams({
+        gate: async () => {
+          gates++;
+          return {
+            passed: false,
+            log: 'GET https://registry.npmjs.org/x error: ETIMEDOUT',
+            reflectGateFacts: { introduced: 0, preexisting: 0, unknown: 1, unknownReason: 'test-result-unavailable', childResponsibility: 'none' },
+          };
+        },
+      });
+      s.gateEnvRetry = { attempts: 1, delayMs: 0, sleep: async () => {} };
+      result = await runSelfImplement({ feature: 'F', maxReworkRounds: 2, seams: s });
+    } finally {
+      (debug as { log: typeof debug.log }).log = original;
+    }
+    expect(gates).toBe(2);
+    expect(result).toMatchObject({ ok: false, stage: 'gate-failed', harvestable: true, prNumber: 7 });
+    expect(result.detail).toContain('env-deficit, harvestable');
+    expect(result.detail).toContain('network-timeout');
+    expect(events).toContainEqual(expect.objectContaining({
+      event: 'gate-env-deficit-harvestable',
+      data: expect.objectContaining({ kind: 'network-timeout' }),
+    }));
+  });
+
+  test('GATE-ENV-RETRY: failed gate whose only signal is could not measure retries boundedly, preserves artifacts, makes no confirmed env-deficit claim, and includes redacted diagnostic', async () => {
+    const events: Array<{ category: string; event: string; data: Record<string, unknown> }> = [];
+    const original = (debug as { log: typeof debug.log }).log;
+    const features: string[] = [];
+    let gates = 0;
+    const secret = 'OPENROUTER_API_KEY=sk-or-v1-abcdefghijklmnopqrstuvwxyz0123456789';
+    (debug as { log: typeof debug.log }).log = ((category, event, data) => {
+      events.push({ category, event, data: data as Record<string, unknown> });
+    }) as typeof debug.log;
+    let result: Awaited<ReturnType<typeof runSelfImplement>>;
+    try {
+      const s = seams({
+        features,
+        gate: async () => {
+          gates++;
+          return {
+            passed: false,
+            log: `[typecheck] tsc could not measure: worker exited 137 ${secret}`,
+          };
+        },
+      });
+      s.gateEnvRetry = { attempts: 2, delayMs: 0, sleep: async () => {} };
+      result = await runSelfImplement({ feature: 'F', maxReworkRounds: 2, seams: s });
+    } finally {
+      (debug as { log: typeof debug.log }).log = original;
+    }
+    expect(gates).toBe(3);
+    expect(features).toHaveLength(1);
+    expect(result).toMatchObject({ ok: false, stage: 'gate-failed', node: 'rework', outcome: 'abandoned', prNumber: 7 });
+    expect(result.harvestable).toBeUndefined();
+    expect(result.detail).toContain('without a confirmed environment deficit');
+    expect(result.detail).toContain('worker exited 137');
+    expect(result.detail).not.toContain('abcdefghijklmnopqrstuvwxyz0123456789');
+    expect(result.detail).not.toContain('env-deficit, harvestable');
+    expect(result.detail).not.toContain('environment deficiency');
+    expect(events).not.toContainEqual(expect.objectContaining({ event: 'gate-env-deficit-harvestable' }));
+    expect(events).toContainEqual(expect.objectContaining({
+      event: 'gate-failed-child-unrelated-escalated',
+      data: expect.objectContaining({ round: 0 }),
+    }));
+  });
+
+  test('GATE-ENV-RETRY: bare could not measure with no underlying diagnostic uses explicit fallback', async () => {
+    const features: string[] = [];
+    let gates = 0;
+    const s = seams({
+      features,
+      gate: async () => {
+        gates++;
+        return {
+          passed: false,
+          log: 'could not measure',
+        };
+      },
+    });
+    s.gateEnvRetry = { attempts: 1, delayMs: 0, sleep: async () => {} };
+    const result = await runSelfImplement({ feature: 'F', maxReworkRounds: 2, seams: s });
+    expect(gates).toBe(2);
+    expect(features).toHaveLength(1);
+    expect(result).toMatchObject({ ok: false, stage: 'gate-failed', node: 'rework', outcome: 'abandoned', prNumber: 7 });
+    expect(result.harvestable).toBeUndefined();
+    expect(result.detail).toContain('without a confirmed environment deficit');
+    expect(result.detail).toContain('no diagnostic available');
+    expect(result.detail).not.toContain('env-deficit, harvestable');
+  });
+
+  test('GATE-ENV-RETRY: could not measure with independent environment-deficit evidence retains confirmed env-deficit handling', async () => {
+    const events: Array<{ category: string; event: string; data: Record<string, unknown> }> = [];
+    const original = (debug as { log: typeof debug.log }).log;
+    let gates = 0;
+    (debug as { log: typeof debug.log }).log = ((category, event, data) => {
+      events.push({ category, event, data: data as Record<string, unknown> });
+    }) as typeof debug.log;
+    let result: Awaited<ReturnType<typeof runSelfImplement>>;
+    try {
+      const s = seams({
+        gate: async () => {
+          gates++;
+          return {
+            passed: false,
+            log: '[typecheck] tsc could not measure: FATAL ERROR: JavaScript heap out of memory',
+          };
+        },
+      });
+      s.gateEnvRetry = { attempts: 1, delayMs: 0, sleep: async () => {} };
+      result = await runSelfImplement({ feature: 'F', maxReworkRounds: 2, seams: s });
+    } finally {
+      (debug as { log: typeof debug.log }).log = original;
+    }
+    expect(gates).toBe(2);
+    expect(result).toMatchObject({ ok: false, stage: 'gate-failed', harvestable: true, prNumber: 7 });
+    expect(result.detail).toContain('env-deficit, harvestable');
+    expect(result.detail).toContain('out-of-memory');
+    expect(events).toContainEqual(expect.objectContaining({
+      event: 'gate-env-deficit-harvestable',
+      data: expect.objectContaining({ kind: 'out-of-memory' }),
+    }));
   });
 
   test('실패 시험 0건에 같은 미검증 집합이 두 라운드 연속이면 재작업을 멈추고 사람에게 올린다(run-7dd4cce6)', async () => {
@@ -12799,14 +13046,19 @@ describe('runSelfImplement — rework budget judgment', () => {
         s.launchReworkSalvage = async () => { launches++; };
         s.gate = async () => ({
           passed: false, log: 'gate failed',
-          baselineFailures: [{ name: 'src/cli/new-thing.test.ts > baseline red', file: 'src/cli/new-thing.test.ts', baselinePresence: 'missing', attribution }],
+          baselineFailures: [{ name: 'src/cli/new-thing.test.ts > baseline red', file: 'src/cli/new-thing.test.ts', baselinePresence: 'missing', attribution, diagnostic: 'error: token sk-proj-abcdefghijklmnop' }],
           reflectGateFacts: { introduced: attribution === 'introduced' ? 1 : 0, preexisting: attribution === 'preexisting' ? 1 : 0, unknown: 0 },
         });
         const result = await runSelfImplement({ feature: 'baseline retry', goalFile: budgetGoalFile(), writeGoalExecutionRecord: () => {}, maxReworkRounds: 2, seams: s });
         expect(launches).toBe(expectedLaunches);
         expect(result).toMatchObject({ stage: 'gate-failed', salvage: expectedLaunches ? 'launched' : 'parked' });
         expect(result.terminationReason).toBe(expectedLaunches ? undefined : 'blocked-by-baseline');
-        if (!expectedLaunches) expect(result.detail).toBe('blocked-by-baseline');
+        if (!expectedLaunches) expect(result.detail).toContain('blocked-by-baseline · failed check: preexisting: src/cli/new-thing.test.ts > baseline red');
+        if (!expectedLaunches) {
+          expect(result.detail).toContain('blocked-by-baseline');
+          expect(result.detail).toContain('failed check: preexisting: src/cli/new-thing.test.ts > src/cli/new-thing.test.ts > baseline red — error: token sk-proj-***');
+          expect(result.detail).not.toContain('abcdefghijklmnop');
+        }
       }
       expect(events).toContainEqual(expect.objectContaining({ category: 'self-implement.supervisor', event: 'no-retry-baseline', data: expect.objectContaining({ preexisting: 1, flaky: 0 }) }));
     } finally {
@@ -12841,7 +13093,10 @@ describe('runSelfImplement — rework budget judgment', () => {
     let diagnoses = 0;
     s.diagnose = async () => ++diagnoses === 1 ? 'BUDGET: EXTEND\nREASON: inspect first' : 'BUDGET: UNCONVERGEABLE\nREASON: base red';
     const result = await runSelfImplement({ feature: 'baseline stop', maxReworkRounds: 5, reworkBudgetShadowStop: false, seams: s });
-    expect(result).toMatchObject({ stage: 'gate-failed', outcome: 'abandoned', terminationReason: 'blocked-by-baseline', detail: 'blocked-by-baseline' });
+    expect(result).toMatchObject({ stage: 'gate-failed', outcome: 'abandoned', terminationReason: 'blocked-by-baseline' });
+    expect(result.detail).toContain('blocked-by-baseline · failed check: preexisting: src/index.test.ts > base red');
+    expect(result.detail).toContain('blocked-by-baseline');
+    expect(result.detail).toContain('failed check: preexisting: src/index.test.ts > src/index.test.ts > base red');
   });
 
   test('hard cap이 마지막 EXTEND를 무효화하면 budget-exhausted·계속 의사·경고를 남긴다', async () => {
@@ -18803,6 +19058,9 @@ describe('SELFIMPL-NODE-SEAMS-BACK — 생산 진입점이 등록 부품을 해�
     const { resolveRunStageNodeContext } = await import('./orchestrator.js');
     const { stageUnitDrift } = await import('./graph-stage-units.js');
     const graphsDir = defaultGraphsDir();
+    const graphFile = join(graphsDir, 'implement-loop.yaml');
+    const graph = graphDocument(readFileSync(graphFile, 'utf8'), graphFile) as { graph_id?: string };
+    expect(graph.graph_id).toBe('self-implement');
 
     const resolved = resolveRunStageNodeContext({
       graphId: 'self-implement', graphVersion: 'test-version', graphsDir,

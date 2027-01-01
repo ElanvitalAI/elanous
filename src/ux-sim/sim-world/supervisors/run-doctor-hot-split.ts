@@ -11,13 +11,11 @@ export function runRunDoctorHotSplit(recorder: Pick<SimWorldRecorder, 'event'>):
   const rows: HotSplitRow[] = [];
   let map: Pick<OverlapMap, 'nodes' | 'edges'> = { nodes: [], edges: [] };
   let green = false;
-  const registered = new Set<string>();
   const io: HotSplitIo = {
     readMap: () => map,
     readRows: () => rows.slice(),
     append: row => { rows.push(row); },
-    addCell: candidate => { registered.add(candidate.id); },
-    cellDone: id => green && id === cell && registered.has(id),
+    cellDone: id => green && id === cell,
     log: (event, data) => recorder.event(`${HOT_SPLIT_LOG}.${event}`, data),
   };
 

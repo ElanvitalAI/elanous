@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/RUNNING-WORK-ONE-LIST": {
+      "expect": "green",
+      "reason": "The partial owner route reads handed-over work and names unavailable sources without exposing internal rows.",
+      "greenSince": "2026-12-29 RUNNING-WORK-ONE-LIST partial"
+    }
+  }
+}

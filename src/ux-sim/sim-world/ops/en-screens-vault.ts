@@ -47,7 +47,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       });
       const screenshotText = JSON.stringify(tree.toJSON());
       const screenshotIsEnglish = !/[가-힣]/u.test(screenshotText)
-        && screenshotText.includes('Credential vault')
+        && screenshotText.includes('Saved keys')
         && screenshotText.includes('Credential slots')
         && screenshotText.includes('Connect OpenRouter account');
       const conditions = {

@@ -1,6 +1,6 @@
 // DESKTOP-HITL-CARD — the page side of «one decision, three surfaces»: the inline tile card and the Work Needs you card
-// (HitlCard.tsx), the rail badge and the right-panel Work tab count, and the OS notification while the window is not
-// focused. Pure rules here (tests read them directly); numbers = graphs/policies/desktop-hitl-card.yaml `page` (the same
+// (HitlCard.tsx), the rail badge and the right-panel Work tab count. The notice of the system is the door's (ONE-DOOR-FOR-NOTICES).
+// Pure rules here (tests read them directly); numbers = graphs/policies/desktop-hitl-card.yaml `page` (the same
 // file the daemon reads for tiers). A decision's tier and surfaces come from the daemon (GET /v1/decisions?status=open).
 
 import { parse } from 'yaml';
@@ -61,19 +61,4 @@ export function deadlineLabel(dueAt: string | null | undefined, now: Date): stri
   if (minutes < 0) return `Overdue ${span(-minutes)}`;
   if (minutes === 0) return 'Due now';
   return `Due in ${span(minutes)}`;
-}
-
-/** The OS notification plan: show the new open decisions that earn one (only while the window is not focused), close the
- *  ones that are no longer open. `shown` = the ids that have a notification up. */
-export function osNotificationPlan(decisions: readonly HitlDecision[], shown: ReadonlySet<string>, focused: boolean): { show: HitlDecision[]; close: string[] } {
-  const open = new Set(decisions.map((d) => d.id));
-  return {
-    show: focused ? [] : decisions.filter((d) => surfacesOf(d).os && !shown.has(d.id)),
-    close: [...shown].filter((id) => !open.has(id)),
-  };
-}
-
-/** Where a decision opens: its organ's Work board when it is an Elan ask, else Home (its «Needs you» list). */
-export function decisionHref(d: HitlDecision): string {
-  return d.ask ? `/work?organ=${encodeURIComponent(d.ask.organ)}&decision=${encodeURIComponent(d.id)}` : `/home?decision=${encodeURIComponent(d.id)}`;
 }

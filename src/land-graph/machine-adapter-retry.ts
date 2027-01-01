@@ -22,7 +22,9 @@ export function measureAdapter(root: string, repo: string, topic: string, items:
     for (const line of text.split('\n').filter(Boolean)) {
       const row = JSON.parse(line) as Row;
       if (!row.key || !Number.isSafeInteger(row.attempt) || !Number.isFinite(Date.parse(row.at))) throw Error('Invalid machine adapter journal row');
-      if (!row.skip) previous.set(row.key, row);
+      // A program that was not there is no attempt: the checks it could not take begin at one when it comes.
+      if (row.reason === 'adapter-missing') previous.delete(row.key);
+      else if (!row.skip) previous.set(row.key, row);
     }
     const write = (row: Row) => appendFileSync(journal, JSON.stringify(row) + '\n', { mode: 0o600 });
     const results: Record<string, Result> = {};

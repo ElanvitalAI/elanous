@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SET-APART-GETS-ITS-TURN, module: src/ux-sim/sim-world/supervisors/SET-APART-GETS-ITS-TURN.ts }

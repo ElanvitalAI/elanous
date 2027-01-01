@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CANARY-HOST-TAKES-NO-TESTS-REST-REMAINING-REST-REMAINING-REST-C1-REST-REMAINING-REST-U1": {
+      "expect": "green",
+      "greenSince": "CANARY-HOST-TAKES-NO-TESTS-REST-REMAINING-REST-REMAINING-REST-C1-REST-REMAINING-REST-U1",
+      "reason": "The existing canary scene also checks every placement purpose at the exact lease expiry."
+    }
+  }
+}

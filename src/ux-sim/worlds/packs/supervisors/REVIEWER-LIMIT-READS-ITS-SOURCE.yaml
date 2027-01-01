@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: REVIEWER-LIMIT-READS-ITS-SOURCE, module: src/ux-sim/sim-world/supervisors/REVIEWER-LIMIT-READS-ITS-SOURCE.ts }

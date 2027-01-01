@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: SAID-OR-TYPED-RUNS-AN-ACTION
+    module: src/ux-sim/sim-world/nexus/said-or-typed-runs-an-action.ts

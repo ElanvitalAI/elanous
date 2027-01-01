@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-CANVAS-EDIT": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The documents page moves a card into a group, adds a text card and connection, undoes one step and saves while retaining unrelated fields."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-E9447DA6E5": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The saved ticketing design contains cloud exit guidance."
+    }
+  }
+}

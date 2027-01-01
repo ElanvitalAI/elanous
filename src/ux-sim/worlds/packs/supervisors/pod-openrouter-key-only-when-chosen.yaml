@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: POD-OPENROUTER-KEY-ONLY-WHEN-CHOSEN
+    module: src/ux-sim/sim-world/supervisors/pod-openrouter-key-only-when-chosen.ts

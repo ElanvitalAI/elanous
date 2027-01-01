@@ -3,7 +3,7 @@
   "entries": {
     "supervisors/TC-MAIL-464410": {
       "expect": "green",
-      "reason": "Synthetic mail intake preserves the request once; an unknown sweep piece skips the judge and an open run resumes without repinning. This is not an incident diagnosis or a live rerun safety determination.",
+      "reason": "Synthetic mail intake preserves the request once, and a piece without a report is unknown. This is not an incident diagnosis.",
       "greenSince": "2026-12-24"
     }
   }

@@ -98,10 +98,15 @@ test('all missing raises immediately by share alone, including when there is no 
 
 test('no writes across the policy window alarms even with no stale majority', () => scene(tick => {
   tick(fleet);
-  const minute = liveAvailabilityPolicy().freshness!.noWriteMin;
-  const r = tick(fleet.map(h => ({ ...h, factsAt: new Date(+now + minute * 60000).toISOString() })), minute, 'hold');
+  const unchanged = fleet.map(h => ({ ...h, factsAt: now.toISOString() }));
+  const before = tick(unchanged, 2, 'hold');
+  expect(before.rows).toEqual([]);
+  expect(before.cards).toHaveLength(0);
+  const r = tick(unchanged, 3, 'hold');
   expect(r.rows).toEqual([]);
   expect(r.cards).toHaveLength(1);
+  expect(r.cards[0]).toContain('Guardian facts stalled. Last successful facts write 2026-12-20T02:00:00.000Z.');
+  expect(tick(unchanged, 3, 'hold').cards).toHaveLength(1);
 }));
 
 test('checkout 40 days behind loses gate purposes, unreadable HQ tip is explicitly unmeasured', async () => {
@@ -112,7 +117,7 @@ test('checkout 40 days behind loses gate purposes, unreadable HQ tip is explicit
     ssh: async (_, script) => {
       expect(script).toContain('git -C "$R" show -s --format=%ct HEAD');
       const stdout = ['tailnet=ok', 'bun=1', 'git=git', 'node=v26.0', 'repo=/test', 'native=ok', 'disk_free_kb=99999999',
-        'mem_total_kb=99999999', 'pty_spawn=ok', `epoch=${epoch}`, `head_epoch=${epoch - 40 * 86400}`].join('\n');
+        'root_free_kb=99999999', 'mem_total_kb=99999999', 'pty_spawn=ok', `epoch=${epoch}`, `head_epoch=${epoch - 40 * 86400}`].join('\n');
       return { stdout, status: 0, stderr: '', startMs: +now, endMs: +now };
     }, writeRows: rs => { rows.push(rs[0]!.row); return rs.length; } });
   const result = (await sweep(epoch)).results[0]!;

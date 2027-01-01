@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-KEEPS-THE-FACTS-REST-OPEN": {
+      "expect": "green",
+      "reason": "Confirmed facts survive a service memory reset, exclude model guesses, evict oldest settled jobs when over capacity, keep one latest corrected value, and live in their own talk only, never with a phone number, code, card or key.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

@@ -52,7 +52,7 @@ function world(root: string, said: Record<string, string>, ship: ({ ok: true; pr
   mkdirSync(dir, { recursive: true });
   const ids = Object.keys(said), policy = loadFleetConductorPolicy();
   writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ pregates: {}, batches: { b: { id: 'b', host: 'far', goals: ids, at: AT, state: 'placed', account: null, executionPath: 'capsule', hostClass: 'spot' } },
-    goals: Object.fromEntries(ids.map(id => [id, { id, title: id, version: 'sim', kind: 'implement', world: 'fleet', priority: 'P0', done: 'works', route: 'goal', why: '', goal: 'Do it.',
+    goals: Object.fromEntries(ids.map(id => [id, { id, title: id, version: 'sim', kind: 'implement', world: 'fleet', priority: 'P0', done: 'works', route: 'goal', why: '', goal: `# ${id} — do it\n\nDo it.`,
       status: 'placed', attempts: 0, at: AT, triedHosts: [], batch: 'b', host: 'far' }])) }));
   const mails: { to: string; body: string }[] = [], door = { mail: mailWorks };
   const ports = { hosts: () => ['far'], preemptible: () => true, prView: () => ({ state: 'OPEN', head: HEAD, isDraft: true, branch: 'fleet/x', base: 'main' }), crossStatus: () => new Map(), mainSubjectsRead: () => [],
@@ -64,7 +64,7 @@ function world(root: string, said: Record<string, string>, ship: ({ ok: true; pr
 }
 
 export async function redOf(scene: Scene, ctx: SimWorldScenarioContext): Promise<string | null> {
-  const root = ctx.universeRoot, answer = 'Recovery reads the rule. Two tests pass.', shipping = { A: `${answer}\nCAPSULE_SHIP A branch=fleet/implement-a` };
+  const root = ctx.universeRoot, answer = 'Recovery reads the rule. Two tests pass.', shipping = { A: `${answer}\nCAPSULE_SHIP A branch=fleet/implement-a head=cccccccccccccccccccccccccccccccccccccccc` };
   const settle = (ok: boolean, seen: unknown) => ok ? null : JSON.stringify(seen);
   if (scene === 'every-failure-has-an-owner') {
     const w = world(root, Object.fromEntries(Object.entries(WORDS).map(([cause, words]) => [cause.toUpperCase(), words])));
@@ -85,9 +85,9 @@ export async function redOf(scene: Scene, ctx: SimWorldScenarioContext): Promise
     return settle(first === (lost ? 0 : 1) && w.mails.length === 1 && letter?.to === owner && letter!.body.includes(`ODD · far · b: ${STRANGE}`) && !letter!.body.includes('KNOWN'), [first, w.mails, w.rows()]);
   }
   if (scene === 'split-at-hq') {
-    // a real body on a host that knows no HQ: its answer carries the split, and the harvest puts the pieces on the board
+    // a real body on a host that knows no HQ: its answer carries the split, and the harvest puts the steps in the cell
     const split = await splitScene('no-hq', root, ctx.random), row = readLedger({ dir: join(root, 'loop-agents', 'fleet-conductor') }).batches['b']!.outcomes?.[0];
-    return settle(split.written.length === 2 && row?.class === 'handed-over' && !row.cause && !row.failureClass, [split.written, row]);
+    return settle(split.steps.length === 2 && row?.class === 'handed-over' && !row.cause && !row.failureClass, [split.written, row]);
   }
   if (scene === 'words-before-class') {
     // its class fits an earlier row (body-time-limit) and its words a later one

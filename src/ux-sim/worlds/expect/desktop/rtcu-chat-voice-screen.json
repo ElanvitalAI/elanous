@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "entries": {
-    "desktop/rtcu-chat-voice-screen": {
+    "desktop/RTCU-CHAT-VOICE-SCREEN-ENTRY": {
       "expect": "green",
       "greenSince": "2026-12-23",
       "reason": "Synthetic dictation enters the shipped composer; the real gate checks consent, one result, stop, fallback, and overlay."

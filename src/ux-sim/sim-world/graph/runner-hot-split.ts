@@ -38,7 +38,6 @@ export const runnerHotSplit: SimWorldScenario = {
       readMap: () => ({ nodes: [], edges }),
       readRows: () => rows.slice(),
       append: row => { rows.push(row); },
-      addCell: () => {},
       cellDone: cell => landed && cell === CELL,
       log: (event, data) => ctx.recorder.event(HOT_SPLIT_LOG, { ...data, event }),
     };

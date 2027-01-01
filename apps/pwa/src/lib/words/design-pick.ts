@@ -1,0 +1,23 @@
+/** DESIGN-PICK-SEVERAL — several layers at once, and writing on the board. */
+export const DESIGN_PICK_KO: Readonly<Record<string, string>> = {
+  'Several': '여러 값',
+  'Weight': '굵기',
+  'Thin letters': '가늘게',
+  'Regular': '보통',
+  'Medium': '중간',
+  'Semi bold': '조금 굵게',
+  'Bold': '굵게',
+  'Extra bold': '아주 굵게',
+  'Size': '크기',
+  'Redo': '다시 하기',
+  'Group of {n}': '묶음 {n}개',
+  'Take the group apart': '그룹 풀기',
+  'Colours in the selection': '고른 것에 쓰인 색',
+  '{n} places': '{n}곳',
+  'Room between, across': '가로 간격',
+  'Room between, down': '세로 간격',
+  'Write here': '글자 쓰기',
+  'Shadow': '그림자',
+  'Add a shadow': '그림자 넣기',
+  'Take the shadow away': '그림자 빼기',
+};

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-508936DAF4A7783864FF-7013-PROOF": {
+      "expect": "green",
+      "reason": "Recorded busy-host classification and real desk server-wait recovery.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

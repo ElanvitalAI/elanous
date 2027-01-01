@@ -17,7 +17,7 @@
 import type { ChecklistItem } from '../release-loop/checklist.js';
 import type { PrInfo } from './land-graph.js';
 
-export type CellBasis = 'already' | 'cell-line' | 'title-strong' | 'cell-ref' | 'title' | 'branch' | 'files';
+export type CellBasis = 'already' | 'cell-line' | 'title-strong' | 'cell-ref' | 'title' | 'branch' | 'files' | 'scene';
 export interface CellMatch { id: string; basis: CellBasis }
 
 const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -56,9 +56,12 @@ const ID_TOKEN = /(?<![A-Za-z0-9_-])[A-Z][A-Z0-9]*(?:[-_][A-Z0-9]+)+(?![A-Za-z0-
 /** A «칸» line as written in PR bodies: «칸: …» · «- **칸**: …» · «닫음: …» · «Cell(s): …» · «Closes: …». */
 const REF_LINE = /^[ \t]*(?:[-*][ \t]*)?(?:\*\*)?(?:칸|닫음|cells?|closes?)(?:\*\*)?(?:[ \t]*[:：]|[ \t]+)(.*)$/iu;
 
+/** A file named by its path: the capitals in it are the name of the file, not a cell the PR works on (#64559 was held for the cell of a scene it only mentions). */
+const FILE_PATH = /[\w.@-]*\/\S*\.(?:[cm]?[jt]sx?|json|ya?ml|md)\b/gu;
+
 /** Every cell-shaped name a PR gives in its title and on its «칸» lines, whether a board knows it or not. */
 export const cellNames = (pr: Pick<PrInfo, 'title' | 'body'>): string[] =>
-  [...new Set([pr.title, ...(pr.body ?? '').split(/\r?\n/u).map(l => REF_LINE.exec(l)?.[1] ?? '')].flatMap(t => t.match(ID_TOKEN) ?? []))];
+  [...new Set([pr.title, ...(pr.body ?? '').split(/\r?\n/u).map(l => REF_LINE.exec(l)?.[1] ?? '')].flatMap(t => t.replace(FILE_PATH, ' ').match(ID_TOKEN) ?? []))];
 
 export interface CellRefs {
   /** Checklist cells the PR names (deduped · in order). */
@@ -148,9 +151,9 @@ export function prCellBinding(pr: { readonly title: string; readonly body?: stri
   const title = [...new Set((pr.title.match(ID_TOKEN) ?? []).filter(t => ids.has(t)))];
   const base: PrCellBinding = { declared, title, branch: pr.headRef ? branchIds(pr.headRef, board.low) : [], pipeline: [...new Set(pipeline)],
     selfDeclared: declared.length > 0 || refs.unknown.length > 0, evidence: [...new Set(evidence)] };
-  const served = new Set<string>();
-  for (const follow of items) {
-    if (![...declared, ...base.title, ...base.branch].includes(follow.id) || !bindsCell(base, follow.id).ok) continue;
+  const served = new Set<string>(), named = new Set([...declared, ...base.title, ...base.branch]);
+  if (named.size) for (const follow of items) {
+    if (!named.has(follow.id) || !bindsCell(base, follow.id).ok) continue;
     const contract = follow.contract;
     const texts = [follow.body ?? '', ...(contract ? [contract.goal ?? '', ...contract.core.map(x => x.claim), ...contract.edges.map(x => x.case), ...(contract.universe ?? []).map(x => x.event)] : [])];
     for (const line of texts.flatMap(t => t.split(/\r?\n/u))) {
@@ -267,8 +270,31 @@ export interface MergedLink {
   unknown: string[];
 }
 
+/** When a cell was first written down · undefined = not known. */
+export type MadeAt = (id: string) => string | undefined;
+type LandedScenes = Pick<PrInfo, 'files' | 'mergedAt'> & { readonly scenes?: readonly string[] | null };
+/** Is this a file of the product itself: no scene, no test, no document? */
+const isProduct = (f: string): boolean => !isTest(f) && !f.startsWith('src/ux-sim/') && !f.startsWith('docs/') && !f.endsWith('.md');
+
+/** The open cells whose completion scenes this change brought, for a change whose text names no cell. On 1 January 2027 1,044 built cells knew no
+ *  change, because the text carried a title and not the id, so nothing ever measured them. Four things must hold for each cell: every scene its core
+ *  names came with this change, no other cell of the board names one of them, the change touched the product (a scene alone builds nothing), and the
+ *  cell was on the board before the change landed: what was asked for later is not built by it (51 of the first 482). Pure. */
+export function cellsOfScenes(pr: LandedScenes, items: readonly ChecklistItem[], madeAt?: MadeAt): string[] {
+  const landed = Date.parse(pr.mergedAt ?? '');
+  if (!madeAt || !pr.scenes?.length || !pr.files.some(isProduct)) return [];
+  const brought = new Set(pr.scenes), users = new Map<string, Set<string>>(), wants = new Map<string, string[]>();
+  for (const i of items) {
+    const refs = (i.contract?.core ?? []).map(c => (c.proof?.kind === 'sim' ? c.proof.ref : ''));
+    wants.set(i.id, refs);
+    const named = [...(i.contract?.core ?? []), ...(i.contract?.edges ?? []), ...(i.contract?.universe ?? [])].map(c => (c.proof?.kind === 'sim' ? c.proof.ref : ''));
+    for (const ref of named) if (brought.has(ref)) users.set(ref, (users.get(ref) ?? new Set()).add(i.id));
+  }
+  return items.filter(i => i.status === 'yellow' && wants.get(i.id)!.length > 0 && wants.get(i.id)!.every(ref => users.get(ref)?.size === 1) && Date.parse(madeAt(i.id) ?? '') < landed).map(i => i.id);
+}
+
 /** Every cell a MERGED PR belongs to (a PR may close several) — the post-merge sweep's matcher. Pure. */
-export function matchMerged(pr: PrInfo, items: readonly ChecklistItem[]): MergedLink {
+export function matchMerged(pr: PrInfo & LandedScenes, items: readonly ChecklistItem[], madeAt?: MadeAt): MergedLink {
   const ref = new RegExp(`(?<![A-Za-z0-9_#])#${pr.number}(?![A-Za-z0-9_])`);
   const cited = items.filter(i => ref.test(i.evidence ?? '')).map(i => i.id);
   const byId = new Map(items.map(i => [i.id, i] as const));
@@ -284,7 +310,10 @@ export function matchMerged(pr: PrInfo, items: readonly ChecklistItem[]): Merged
   for (const f of strong.length ? strong : refs.found) take(f.id, f.basis);
   if (!attach.length && !cited.length && !green.length) {
     const m = matchCell(pr, items);
-    if (m && m.basis !== 'already') take(m.id, m.basis);
+    // Only for a change whose text names no cell at all, also none of another board. A scene says more than a file that a cell's text mentions.
+    const scenes = (!m || m.basis === 'files') && !refs.unknown.length ? cellsOfScenes(pr, items, madeAt) : [];
+    for (const id of scenes) take(id, 'scene');
+    if (!scenes.length && m && m.basis !== 'already') take(m.id, m.basis);
   }
   const action: MergedLinkAction = attach.length ? 'attach' : cited.length ? 'linked' : green.length ? 'already-green' : refs.unknown.length ? 'unregistered' : 'unmatched';
   return { action, attach, cited, green, unknown: refs.unknown };

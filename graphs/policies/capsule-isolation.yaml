@@ -7,12 +7,16 @@ duration: { key: capsule.isolation.long_minutes, min: 1, max: 30 }
 snapshot_tools: { max_lines: 2000, max_chars: 200000, max_columns: 400, timeout_ms: 30000, max_buffer_bytes: 67108864 }
 # Which tools a subagent body holds (SUBAGENT-NO-LIMITS). A folder level gets its file tools from its own view of the folder.
 tools:
-  # Never given, at any level, and refused when called by name:
-  never:
-    - [Agent, AgentOutput, AgentReply, AgentStop, AgentSend, AgentList]   # the fleet places bodies; a body starts no body of its own
-    - [SpawnCodingAgentHeadless, DriveCodingAgentHeadless]                # starts an outside agent on a subscription the brain door did not choose
-    - [browser, RelayShellPrompt, release_change]                         # needs a person's screen or answer
-    - [creative_generate, creative_workflow, creative_soul_id, creative_upload, app_build, app_deploy]   # spends money or publishes
+  # What a helper holds is written here; any other tool is not offered and is refused when called by name. A tool runs in the process around the
+  # capsule, with the login and the screen of that computer, so one that starts work, sends or writes outside does not belong here.
+  # 12-27 to 12-30: 156,147 calls on 31 servers. Of what is left out, only schedule_manage (2) and skill_exec (1) had been called.
+  files: [Read, Grep, Glob, ListDir, AstGrep, Edit, Write, Bash]
+  # These can also change things. A helper gets the actions that only read; the first one is what a call without an action does.
+  only:
+    session_manage: [search, show, list, recent, context]
+    autopilot_missions: [list, trace, phases, history, threads, log]
+  # A helper gets one of these only when its goal file names it (`tools: [app_build_plan]` in the CONTRACT block). They read or draw a draft; none starts, sends or pays.
+  when_named: [app_code, app_build_plan, author_weave, creative_cost, creative_account, creative_jobs]
   # Changes nothing: given at every level, L0 included.
   reads: [WebSearch, firecrawl, DocsSearch, DirectiveSearch, memory_recall, self_recall, fact_check, context_now, ops_status, logs_query,
     release_status, ops_seats, decisions_pending, proact_meter, elanous_skills_list]

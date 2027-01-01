@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-65532-PROOF": {
+      "expect": "green",
+      "reason": "DSP home-relative placement paths are tested through the remote shell.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

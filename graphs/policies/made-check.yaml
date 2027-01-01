@@ -6,3 +6,9 @@ page:
   min_chars: 80       # an empty frame has its own title only
   read_bytes: 2000000 # a larger page is judged by its first part
   min_blocks: 3       # headings, paragraphs, list items, pictures
+artifacts:
+  read_bytes: 2000000 # source: graphs/policies/made-check.yaml — bound the file read used for an open check
+  images: [png, jpg, jpeg, gif, webp, svg]
+  models: [glb, gltf, obj, stl, ply, fbx, blend]
+  scripts: [js, mjs, cjs, ts, mts, cts, jsx, tsx, py, rb, sh, bash, zsh]
+  executables: [exe, appimage, command] # «bin» names any data

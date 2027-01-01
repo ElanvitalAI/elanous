@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/CUT-COMMAND-RUN-FOR-REAL-FU": {
+      "expect": "green",
+      "greenSince": "CUT-COMMAND-RUN-FOR-REAL-FU",
+      "reason": "Both generated cut commands create their named worktrees in a disposable local repository."
+    }
+  }
+}

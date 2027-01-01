@@ -30,7 +30,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (run.status !== 0) return simWorldFailure('fixture failed', run.stderr);
     let row: any;
     try { row = JSON.parse(run.stdout.trim()); } catch { return simWorldFailure('fixture output invalid', run.stdout); }
-    const stages = ['fetch-main', 'fetch-head', 'fetch-base', 'checkout', 'diff-check', 'frozen-install', 'rules-and-ratchets', 'focused', 'baseline-checkout', 'baseline-install', 'baseline-focused', 'changed-tsc'];
+    const stages = ['fetch-main', 'fetch-head', 'fetch-base', 'checkout', 'diff-check', 'frozen-install', 'desktop-main-build', 'rules-and-ratchets', 'focused', 'baseline-checkout', 'baseline-install', 'baseline-focused', 'changed-tsc'];
     if (row.absent !== true || row.rc !== 0 || row.good.status !== 'GREEN' || JSON.stringify(row.good.stages) !== JSON.stringify(stages))
       return simWorldFailure('missing branch did not run stages', JSON.stringify(row.good));
     if (row.badrc !== 1 || row.bad.status !== 'RED' || row.bad.failure !== 'RELEASE_REF_MISMATCH' || JSON.stringify(row.bad.stages) !== '[]')

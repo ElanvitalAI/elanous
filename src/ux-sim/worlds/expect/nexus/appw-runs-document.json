@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPW-RUNS-DOCUMENT": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Planning writes the default execution location."
+    }
+  }
+}

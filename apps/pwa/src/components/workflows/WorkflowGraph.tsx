@@ -77,6 +77,8 @@ import {
 } from './workflow-v2-model';
 import type { GraphKindEntry } from '@/nexus/client';
 import { CORE_WORKFLOW_KINDS } from '@/lib/run-graph-yaml-edit';
+import { useWords } from '@/lib/screen-words';
+import { nodeKindName } from '@/components/editor/node-kind-words';
 
 const fallbackPalette: GraphKindEntry[] = CORE_WORKFLOW_KINDS.map((kind) => ({
   graph: 'workflow', kind, core: true, description: '', plugin: null,
@@ -786,10 +788,11 @@ export function WorkflowGraph({
 }
 
 function AddNoteButton({ onAdd }: { onAdd: () => void }) {
+  const t = useWords();
   return (
-    <button type="button" onClick={onAdd} title="메모 추가"
-      className="absolute right-20 top-3 z-10 rounded-md border border-amber-500 bg-amber-100 px-2 py-1 text-[10px] text-amber-950 shadow-md hover:bg-amber-200">
-      메모 추가
+    <button type="button" onClick={onAdd} title={t('Add a memo')}
+      className="absolute right-20 top-3 z-10 rounded-md border border-amber-500 bg-amber-100 px-2 py-1 text-[11px] text-amber-950 shadow-md hover:bg-amber-200">
+      {t('Add a memo')}
     </button>
   );
 }
@@ -802,15 +805,16 @@ type NoteNodeData = {
 };
 
 function NoteNodeView({ data }: NodeProps) {
+  const t = useWords();
   const note = data as NoteNodeData;
   return (
     <div className="rounded-md border border-amber-400 bg-amber-100 p-2 text-amber-950 shadow-md">
-      <div className="flex items-center justify-between pb-1 text-[10px] font-semibold">
-        <span>메모</span>
-        {note.editable && <button type="button" onClick={note.onRemove} title="메모 지우기" aria-label="메모 지우기" className="nodrag text-amber-900">×</button>}
+      <div className="flex items-center justify-between pb-1 text-[11px] font-semibold">
+        <span>{t('Memo')}</span>
+        {note.editable && <button type="button" onClick={note.onRemove} title={t('Delete this memo')} aria-label={t('Delete this memo')} className="nodrag text-amber-900">×</button>}
       </div>
       {note.editable ? (
-        <textarea aria-label="메모 내용" value={note.text} onChange={(event) => note.onTextChange(event.target.value)}
+        <textarea aria-label={t('What the memo says')} value={note.text} onChange={(event) => note.onTextChange(event.target.value)}
           className="nodrag nowheel block min-h-20 w-full resize-y rounded bg-amber-50 p-1 text-xs text-amber-950 outline-amber-600" />
       ) : <div className="min-h-20 whitespace-pre-wrap break-words text-xs">{note.text}</div>}
     </div>
@@ -825,15 +829,16 @@ function GraphHistoryControls({
   onUndo: () => void;
   onRedo: () => void;
 }) {
+  const t = useWords();
   return (
     <div className="absolute right-3 top-12 z-10 flex gap-1">
-      <button type="button" onClick={onUndo} disabled={!canUndo} title="Undo (Cmd/Ctrl+Z)"
-        className="rounded border border-border bg-surface-elevated px-2 py-1 text-[10px] text-text-tertiary disabled:opacity-50">
-        Undo
+      <button type="button" onClick={onUndo} disabled={!canUndo} title={`${t('Undo')} (Cmd/Ctrl+Z)`}
+        className="rounded border border-border bg-surface-elevated px-2 py-1 text-[11px] text-text-tertiary disabled:opacity-50">
+        {t('Undo')}
       </button>
-      <button type="button" onClick={onRedo} disabled={!canRedo} title="Redo (Cmd/Ctrl+Shift+Z)"
-        className="rounded border border-border bg-surface-elevated px-2 py-1 text-[10px] text-text-tertiary disabled:opacity-50">
-        Redo
+      <button type="button" onClick={onRedo} disabled={!canRedo} title={`${t('Redo')} (Cmd/Ctrl+Shift+Z)`}
+        className="rounded border border-border bg-surface-elevated px-2 py-1 text-[11px] text-text-tertiary disabled:opacity-50">
+        {t('Redo')}
       </button>
     </div>
   );
@@ -842,6 +847,7 @@ function GraphHistoryControls({
 /** Floating palette of variant buttons. Click → add a new node of
  *  that variant via the consumer's mutate callback. */
 function NodePalette({ palette, editable, onAdd }: { palette?: GraphKindEntry[]; editable: boolean; onAdd: (entry: GraphKindEntry) => void }) {
+  const t = useWords();
   return (
     <div
       className="absolute left-3 top-3 z-10 flex max-h-[calc(100%-1.5rem)] flex-col gap-1 overflow-y-auto rounded-md border border-border bg-surface-elevated p-1 shadow-md"
@@ -857,10 +863,10 @@ function NodePalette({ palette, editable, onAdd }: { palette?: GraphKindEntry[];
             event.dataTransfer.effectAllowed = 'copy';
           }}
           onClick={() => onAdd(entry)}
-          className="rounded px-2 py-0.5 text-left text-[10px] text-text-tertiary transition-colors hover:bg-surface hover:text-text-primary"
+          className="rounded px-2 py-0.5 text-left text-[11px] text-text-tertiary transition-colors hover:bg-surface hover:text-text-primary"
           style={{ minWidth: 80 }}
         >
-          {`+ ${entry.kind}`}
+          {`+ ${nodeKindName(entry.kind, t)}`}
           {entry.plugin && <span className="ml-1 rounded bg-accent/15 px-1 text-accent">{entry.plugin}</span>}
         </button>
       ))}
@@ -953,14 +959,15 @@ function SelectionPanController({ selectedIds }: { selectedIds: string[] }) {
  *  auto-layout re-run on the next render. Pairs with the Shift+Alt+T
  *  keyboard shortcut wired in the parent. */
 function TidyUpButton({ onTidy }: { onTidy: () => void }) {
+  const t = useWords();
   return (
     <button
       type="button"
       onClick={onTidy}
-      title="Tidy-up auto-layout (Shift+Alt+T)"
-      className="absolute right-3 top-3 z-10 rounded-md border border-border bg-surface-elevated px-2 py-1 text-[10px] text-text-tertiary shadow-md hover:bg-surface hover:text-text-primary"
+      title={`${t('Put the nodes in order')} (Shift+Alt+T)`}
+      className="absolute right-3 top-3 z-10 rounded-md border border-border bg-surface-elevated px-2 py-1 text-[11px] text-text-tertiary shadow-md hover:bg-surface hover:text-text-primary"
     >
-      ✨ Tidy
+      {t('Tidy up')}
     </button>
   );
 }
@@ -975,20 +982,22 @@ function NodeCreatorPanel({
   onPick: (entry: GraphKindEntry) => void;
   onClose: () => void;
 }) {
+  const t = useWords();
   const [query, setQuery] = useState('');
   const filtered = (palette ?? fallbackPalette).filter((entry) =>
     entry.kind.toLowerCase().includes(query.toLowerCase())
+    || nodeKindName(entry.kind, t).toLowerCase().includes(query.toLowerCase())
     || entry.description.toLowerCase().includes(query.toLowerCase()),
   );
   return (
     <div className="absolute right-0 top-0 z-20 flex h-full w-72 flex-col border-l border-border bg-surface-elevated shadow-xl">
       <div className="flex items-center justify-between border-b border-border px-3 py-2">
-        <span className="text-xs font-semibold">Add node</span>
+        <span className="text-xs font-semibold">{t('Add a node')}</span>
         <button
           type="button"
           onClick={onClose}
           className="text-[11px] text-text-tertiary hover:text-text-primary"
-          title="Close (Esc)"
+          title={`${t('Close')} (Esc)`}
         >
           ✕
         </button>
@@ -998,14 +1007,14 @@ function NodeCreatorPanel({
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search variants…"
+          placeholder={t('Find a node')}
           autoFocus
           className="w-full rounded-md border border-border bg-surface px-2 py-1 text-xs"
         />
       </div>
       <ul className="flex-1 overflow-y-auto px-2 py-2">
         {filtered.length === 0 && (
-          <li className="px-2 py-1 text-[11px] text-text-tertiary">No matches.</li>
+          <li className="px-2 py-1 text-[11px] text-text-tertiary">{t('Nothing matches.')}</li>
         )}
         {filtered.map((entry) => (
           <li key={entry.kind}>
@@ -1015,7 +1024,7 @@ function NodeCreatorPanel({
               className="flex w-full flex-col items-start gap-0.5 rounded px-2 py-1.5 text-left text-[11px] hover:bg-surface"
             >
               <span
-                className="inline-block rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wider text-white"
+                className="inline-block rounded px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-white"
                 style={{ background: VARIANT_COLOR[entry.kind as NodeVariant] ?? VARIANT_COLOR.unknown }}
               >
                 {entry.kind}

@@ -1,10 +1,11 @@
 // LOOP-TAB-PARITY step 2 — the shared own-inbox pass (src/loop-agent/own-inbox-pass.ts) ⊕ the loop voice line (voice-line.ts).
 // Expectations are independent literals (rule 11): no product constant or render function builds an expected value.
 import { afterAll, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MsgStore } from '../msg/msg-store.js';
+import { requestCellsDoor } from '../kit/request-cells/index.js';
 import { buildFederationLadder, handClosedOn, readHandMail } from '../msg/hand-raise-ladder.js';
 import { busPost, readAcks, readBus } from '../op-context-bus/bus.js';
 import { answerOwnHands, foldOwnBacklog, ownBusSpaces, receiveContext, runOwnInboxPass, undoBacklogFold } from './own-inbox-pass.js';
@@ -293,5 +294,18 @@ test('one bundle per tick drains direct, historical and forwarded routes separat
       expect(replies[0]!.body.startsWith(alias ? `via alias ${alias} · ` : 'Checked capacity.')).toBe(true);
       expect(store.explicitAck(store.getMessage(id)!.to, id)).toBe('acked');
     }
+  } finally { store.close(); }
+});
+
+test('DSP asks for a corrected order when the TSV has no usable PRs', async () => {
+  const { dir, store } = fresh();
+  try {
+    const path = join(dir, 'empty.tsv');
+    writeFileSync(path, 'pr\tnote\nunknown\tmissing number\n');
+    const { id } = store.post({ from: 'OP', to: 'DSP', kind: 'request', body: path });
+    expect(requestCellsDoor('DSP', dir, new Date())!(store.getMessage(id)!)).toMatchObject({
+      reply: 'No changes. Resend a TSV with at least one valid PR number in the pr column.',
+      refs: ['request-cells:tsv'],
+    });
   } finally { store.close(); }
 });

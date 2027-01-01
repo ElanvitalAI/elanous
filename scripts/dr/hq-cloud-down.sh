@@ -10,8 +10,8 @@ T=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 facts_path(){ K=$1 bun -e "const d=await import('$T/../../src/kit/resource-facts/defaults.ts'); const {join}=await import('node:path'); const {homedir}=await import('node:os'); console.log(join(homedir(), ...d[process.env.K]))"; }
 SEAT=${ELANOUS_SEAT_STATE:-}; [ -n "$SEAT" ] || [ -n "${DR_DIR:-}" ] || SEAT=$(facts_path DEFAULT_SEAT_STATE_SEGMENTS)
 DR=${DR_DIR:-$SEAT/OP/dr-1213}
-PROJECT=${DR_GCP_PROJECT:-pearlplaygroud}; ZONE=${DR_GCP_ZONE:-asia-northeast3-a}
-SA=${DR_GCP_SA:-elanous-ops-automation@pearlplaygroud.iam.gserviceaccount.com}; : "${DR_GCP_ACCOUNT:=user-email}"
+PROJECT=${DR_GCP_PROJECT:-example-project}; ZONE=${DR_GCP_ZONE:-asia-northeast3-a}
+SA=${DR_GCP_SA:-elanous-ops-automation@example-project.iam.gserviceaccount.com}; : "${DR_GCP_ACCOUNT:=user-email}"
 # On a cloud HQ VM the operator account is absent: use the VM's own service account (no --account · no impersonation).
 IMP=${SA:+--impersonate-service-account=$SA}; gcloud auth list --format='value(account)' 2>/dev/null | grep -qx "$DR_GCP_ACCOUNT" || { DR_GCP_ACCOUNT=''; IMP=''; }
 G(){ gcloud ${DR_GCP_ACCOUNT:+--account=$DR_GCP_ACCOUNT} ${IMP} --project="$PROJECT" "$@" 2> >(grep -v -E 'service account impersonation' >&2); }

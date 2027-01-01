@@ -104,7 +104,9 @@ export async function rosterNode(ctx:Context, line:Pick<ReturnType<typeof releas
     const unfilled:string[] = [];
     const rows = o.author.rows.filter(({cell}) => {
       const c = parseGoalContract(cell.contract);
-      if ('error' in c || c.incomplete || (c.value.goal && c.value.goal !== cell.id)) return false;
+      if ('error' in c) { unfilled.push(`${cell.id}: ${c.error}`); return false; }
+      if (c.incomplete) { unfilled.push(`${cell.id}: contract missing ${c.incomplete.join(', ')}`); return false; }
+      if (c.value.goal && c.value.goal !== cell.id) { unfilled.push(`${cell.id}: contract goal ${c.value.goal} does not match cell id`); return false; }
       if (leftExample([c.value.edges,c.value.universe])) {
         unfilled.push(`${cell.id}: the author left the example edge or event; the next refill asks for it again`);
         return false;
@@ -135,17 +137,23 @@ export async function rosterNode(ctx:Context, line:Pick<ReturnType<typeof releas
     }
     if (batch.length) {
       const inputs = batch.map(({cell},i) => ({...cell,reserve:tick.main+i >= p.main || undefined}));
-      const bad = addItems(tick.version,inputs,{dryRun:true}).errors;
+      const bad = addItems(tick.version,inputs.map(cell => ({...cell,origin:{by:'generator',generator:'supply-refill',purpose:'work'}})),{dryRun:true}).errors;
       errors.push(...bad.flatMap(b => b.errors));
       const valid = inputs.filter((_,i) => !bad.some(b => b.row === i+1));
       if (valid.length) {
-        const result = addItems(tick.version,valid);
+        const result = addItems(tick.version,valid.map(cell => ({...cell,origin:{by:'generator',generator:'supply-refill',purpose:'work'}})));
         errors.push(...result.errors.flatMap(b => b.errors),...result.copied.map(copiedRowLine));
         for (const x of result.added) sources[x.id] = batch.find(r => r.cell.id === x.id)!.source;
       }
     }
     const count = Object.keys(sources).length;
-    const row = {run:tick.run,version:tick.version,addedAt:Date.now(),why:tick.kpi,count,sources,errors,rejected:o.collect.rows.length-o.lint.rows.length};
+    const rejected = o.collect.rows.length-o.lint.rows.length;
+    const reason = !o.collect.rows.length ? 'No eligible candidates collected'
+      : !o.lint.rows.length ? `${rejected} candidate(s) rejected by lint`
+      : tick.placeable >= p.floor ? 'No rows attempted: roster floor already met'
+      : 'No rows added or moved';
+    const why = count ? tick.kpi : [reason, ...errors, tick.kpi].join(' · ');
+    const row = {run:tick.run,version:tick.version,addedAt:Date.now(),why,count,sources,errors,rejected};
     appendFileSync(join(dir,'ledger.jsonl'),JSON.stringify(row)+'\n');
     if (count) writeFileSync(pending,JSON.stringify(row));
     return {outcome:count ? 'ok':'fail',...row};

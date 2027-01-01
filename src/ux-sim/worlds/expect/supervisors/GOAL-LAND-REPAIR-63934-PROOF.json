@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63934-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-63934-PROOF",
+      "reason": "Concurrent office jobs respect shared memory, pressure, owner death and queued restarts."
+    }
+  }
+}

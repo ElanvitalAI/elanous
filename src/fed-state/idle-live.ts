@@ -1,4 +1,5 @@
 // Strict live idle classification. Null inputs mean unmeasured, never an empty population.
+import { isSeatId } from '../msg/msg-address.js';
 import { activeLease, foldLeases, type CellWriterLease } from '../nexus/cell-writer-lease.js';
 
 export interface IdlePane { seat: string; state: string; sinceMs: number }
@@ -22,7 +23,12 @@ export interface IdleLiveResult {
 /** One canonical hand per live seat; a non-IDLE pane beats an IDLE pane. */
 export function classifyIdleLive(input: IdleLiveInput): IdleLiveResult | null {
   if (!input.panes || !input.cells || !input.leases || !Number.isFinite(input.nowMs)) return null;
-  const canon = (seat: string) => (input.canon?.(seat) ?? seat).trim().toUpperCase();
+  // A cell's owner may be a seat's helper («OP/a52b»): the seat owns it. A name that can be no seat is nobody's, and is not asked of the
+  // name rule, which throws: 12-29 a few such owners among 35,728 cells made the whole reading «not measured».
+  const canon = (name: string) => {
+    const seat = name.split('/')[0]!.trim().toUpperCase();
+    return isSeatId(seat) ? (input.canon?.(seat) ?? seat).trim().toUpperCase() : seat;
+  };
   const panes = new Map<string, IdlePane>();
   for (const pane of input.panes) {
     const seat = canon(pane.seat);

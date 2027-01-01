@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63638-PROOF": {
+      "expect": "green",
+      "reason": "The queued cancellation proof models a root session and restores inherited worker depth.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: APPW-RULES-TABLE
+    module: src/ux-sim/sim-world/nexus/appw-rules-table.ts

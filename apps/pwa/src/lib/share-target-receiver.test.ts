@@ -78,7 +78,7 @@ test('fake Web Share Target POST stores media and redirects to exported scrap re
       request: new Request('https://nexus.test/app/share/', { method: 'POST', body: pdf }),
       respondWith: (response: Promise<Response>) => { pdfHandled = response; },
     });
-    expect((await pdfHandled!).headers.get('location')?.startsWith('/app/chat?shared=')).toBe(true);
+    expect((await pdfHandled!).headers.get('location')?.startsWith('/app/share/received/?shared=')).toBe(true); // a PDF is asked about like everything else
 
     const locks = new Map<string, Promise<void>>();
     Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { locks: {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/RED-SCENE-IS-ASKED-THE-NEXT-DAY": {
+      "expect": "green",
+      "greenSince": "RED-SCENE-IS-ASKED-THE-NEXT-DAY",
+      "reason": "A cell whose newest answering run is red on main stays refused by the real judgeCell, whatever moved and with complete papers of its pull request; after a day, or after a change, the grid asks for a new run."
+    }
+  }
+}

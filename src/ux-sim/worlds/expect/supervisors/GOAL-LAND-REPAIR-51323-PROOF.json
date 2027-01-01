@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-51323-PROOF": {
+      "expect": "green",
+      "reason": "Landing admission requires a green same-head receipt and review; checkout ancestry and pregate are measured separately.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

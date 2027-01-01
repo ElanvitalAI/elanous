@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/SLOT-OWNER-GONE-BOTH-GONE": {
+      "expect": "green",
+      "reason": "12-23: 27 GB stayed taken for a check whose processes were all gone.",
+      "greenSince": "2026-12-23 SLOT-OWNER-AND-CHILD-GONE"
+    },
+    "land/SLOT-OWNER-GONE-CHILD-LIVES": {
+      "expect": "green",
+      "reason": "A compiler can outlive its launcher and still holds its memory.",
+      "greenSince": "2026-12-23 SLOT-OWNER-AND-CHILD-GONE"
+    },
+    "land/SLOT-OWNER-GONE-PID-REUSED": {
+      "expect": "green",
+      "reason": "A living process with the same number is not the launcher.",
+      "greenSince": "2026-12-23 SLOT-OWNER-AND-CHILD-GONE"
+    },
+    "land/SLOT-OWNER-GONE-NOT-KNOWN": {
+      "expect": "green",
+      "reason": "Not known is not gone.",
+      "greenSince": "2026-12-23 SLOT-OWNER-AND-CHILD-GONE"
+    },
+    "land/SLOT-OWNER-GONE-UNREADABLE": {
+      "expect": "green",
+      "reason": "One process of the host cannot be read: it may be the compiler, so the line stays; read again and gone, the line goes",
+      "greenSince": "2026-12-23 SLOT-OWNER-AND-CHILD-GONE"
+    },
+    "land/SLOT-OWNER-GONE-PARENT-ENDS-WHILE-READ": {
+      "expect": "green",
+      "reason": "A child started while the processes are read is on no list yet.",
+      "greenSince": "2026-12-23 SLOT-OWNER-AND-CHILD-GONE"
+    }
+  }
+}

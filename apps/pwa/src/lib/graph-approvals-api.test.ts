@@ -21,9 +21,9 @@ test('server error codes map to single user-facing sentences', async () => {
   expect(Object.hasOwn(unauthorized, 'code')).toBe(false);
   expect(unauthorized.message).toBe('unauthorized');
   // TXT2 — the pairing sentence names the action and the exact settings field (the link is CONNECT_TOKEN_SETTINGS_HREF).
-  expect(graphApprovalErrorText(unauthorized)).toContain('승인하려면 이 기기를 데몬에 연결해야 합니다');
+  expect(graphApprovalErrorText(unauthorized)).toContain('승인하려면 이 기기를 연결해야 해요');
   expect(graphApprovalErrorText(new GraphApprovalsApiError(403, 'pairing-required'), 'save')).toContain('초안을 저장하려면');
-  expect(graphApprovalErrorText(new GraphApprovalsApiError(403, 'pairing-required'), 'save')).toContain('설정 › 데몬 연결 › 연결 토큰 칸');
+  expect(graphApprovalErrorText(new GraphApprovalsApiError(403, 'pairing-required'), 'save')).toContain('설정 → 휴대폰');
   expect(graphApprovalErrorText(new GraphApprovalsApiError(401, 'unauthorized'), 'list')).toContain('목록을 보려면');
   expect(graphApprovalErrorText(new GraphApprovalsApiError(403, 'pairing-required'))).not.toContain('페어링');
   expect(needsConnectToken(new GraphApprovalsApiError(403, 'pairing-required'))).toBe(true);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WORD-LETTERS-FROM-A-LIST": {
+      "expect": "green",
+      "reason": "The list plan and approved letters use the shipped Windows action.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

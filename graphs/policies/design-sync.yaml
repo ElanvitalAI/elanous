@@ -1,0 +1,22 @@
+# DESIGN-CLOUD-SYNC — when this computer looks at the member's space, and how long one look may take. The size limits are not here:
+# they are the member's one storage limit (member-file-quota.yaml, or the plan).
+schema: 1
+after_open_ms: 8000
+every_ms: 300000
+# Coming back to the app or leaving it asks again, but not more often than this.
+focus_min_ms: 120000
+# The first look on a new computer may bring many pictures.
+cli_timeout_ms: 900000
+request_timeout_ms: 120000
+# Another computer wrote between our look and our answer: look again, at most this often.
+tries: 4
+# A look that ended without giving its place back is over after this long without a sign of life.
+lock_stale_ms: 300000
+# How long the Design home says that two versions of a document were kept.
+kept_notice_ms: 86400000
+# The small document cards of a map: how often all cards in sight ask, in one question, whether their documents changed. A page that only
+# looks (a web link) asks seldom. paths_most is what the documents door takes in one question (src/nexus/api/design-docs.ts).
+cards:
+  look_ms: 5000
+  look_only_ms: 30000
+  paths_most: 100

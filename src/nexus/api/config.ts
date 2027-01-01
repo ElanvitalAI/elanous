@@ -8,7 +8,7 @@ import {
 import { readUserConfig } from '../config/user-config.js';
 import {
   readSecrets,
-  setSecret as setSecretValue,
+  setSecretAsync as setSecretValue,
   deleteSecret,
   listSecretIds,
 } from '../config/secrets.js';
@@ -206,7 +206,7 @@ export async function handleSecretPost(req: Request): Promise<Response> {
   if (typeof body.value !== 'string' || body.value.length === 0) {
     return jsonResponse({ error: 'value-required' }, 400);
   }
-  setSecretValue(body.id, body.value);
+  await setSecretValue(body.id, body.value);
   return jsonResponse({ stored: true, id: body.id, ref: `ref:secret:${body.id}` }, 201);
 }
 

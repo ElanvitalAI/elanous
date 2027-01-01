@@ -37,7 +37,7 @@ describe('NotesMetricsCard · render contract', () => {
       </DaemonContext.Provider>,
     );
     expect(html).toContain('data-testid="notes-metrics-card"');
-    expect(html).toContain('카메라 노트 metric');
+    expect(html).toContain('Photo notes, counted');
   });
 
   test('renders all 6 metric rows by testid', () => {

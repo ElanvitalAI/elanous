@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-FA96047BC512D04E538A-18936-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-RECOVERY-FA96047BC512D04E538A-18936",
+      "reason": "A repair that lost its target is refused with the pinned base and can be repaired and pushed."
+    }
+  }
+}

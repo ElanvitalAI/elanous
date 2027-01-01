@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PLAYBOOK-WINDOWS-HAND
+    module: src/ux-sim/sim-world/desktop/playbook-windows-hand.ts

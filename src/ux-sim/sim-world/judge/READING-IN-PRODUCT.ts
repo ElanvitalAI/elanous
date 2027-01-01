@@ -44,7 +44,7 @@ const run: SimWorldScenario['run'] = async ctx => {
   const answer = (line = check, seen = true, hole = 'none') => JSON.stringify({ goal: { covers: 'whole', text: '' }, rows: [
     { row: 'C1', seen, line, hole: 'none', text: '' }, { row: 'E1', seen: true, line: edge, hole, text: hole === 'edge' ? 'A second empty item is missing' : '' },
     { row: 'U1', seen: true, line: check, hole: 'none', text: '' }] });
-  const example = async (name: string, answers: string[], expected: string) => {
+  const example = async (name: string, answers: string[], expected: string, questions = 1) => {
     const prompts: string[] = [];
     const result = await verifyCell(repo, cell, proof, async prompt => {
       const i = prompts.push(prompt);
@@ -53,7 +53,7 @@ const run: SimWorldScenario['run'] = async ctx => {
     const readers = result.readers.map(r => ({ ...r, verdict: readingVerdict(r.rows, ['C1', 'E1', 'U1'], r.goal) })), verdict = jointVerdict(readers);
     want(`${name} joint reading`, expected, verdict);
     want(`${name} conversations including retries`, answers.length, prompts.length);
-    want(`${name} same question without previous answers`, 1, new Set(prompts).size);
+    want(`${name} same question without previous answers`, questions, new Set(prompts).size);
     ctx.recorder.event('reading', { name, verdict, turns: prompts.length });
     return { result, prompt: prompts[0] ?? '' };
   };
@@ -87,7 +87,8 @@ const run: SimWorldScenario['run'] = async ctx => {
   for (const part of ['E1: Keep an empty item -> pinned', 'Keep what arrived\nReturn the same item', '+' + productOnly, 'red run lost the item', check, edge]) want(`question contains ${part}`, true, prompt.includes(part));
   want('test file stays outside the question', false, prompt.includes(testOnly));
   await example('one edge', [good, answer(check, true, 'edge')], 'edge-hole');
-  await example('unseen core stops before the second reader', [answer('', false)], 'critical');
+  // An ordinary cell: the gap of one reader goes to another conversation (TWO-READERS-REFUSE-TOGETHER), and only then the reading stops.
+  await example('unseen core stops after the second word', [answer('', false), JSON.stringify({ points: [{ point: 1, line: '', hole: 'critical', text: 'no check' }] })], 'critical', 2);
   await example('unsupported twice', [answer('no such check'), answer('no such check'), good], 'no-answer');
   await example('test quote', [good, answer(testOnly), answer(testOnly)], 'no-answer');
   await example('product quote', [answer(productOnly), answer(productOnly), good], 'no-answer');

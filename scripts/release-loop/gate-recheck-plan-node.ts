@@ -2,10 +2,10 @@
 // Shadow node: prepare a same-commit, failed-files-only plan. The gate consumer is a separate TC change.
 import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { resolve, join } from 'node:path';
+import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SPAWN_SYNC_MAX_BUFFER } from '../../src/util/spawn-sync-output.js';
-import { cachedCutSnapshot, createCutSnapshot } from './gate-cut-snapshot.js';
+import { cachedCutSnapshot } from './gate-cut-snapshot.js';
 import { planSameCommitRecheck, writeRecheckPlan } from './gate-partial';
 
 export interface RecheckInput {
@@ -50,7 +50,7 @@ function main(): void {
   const context = JSON.parse(readFileSync(contextPath, 'utf8')) as { input?: RecheckInput };
   const repo = resolve(import.meta.dir, '../..');
   const input = context.input as RecheckInput;
-  const result = prepareGateRecheck(input, (file) => createCutSnapshot(repo, input.commit, join(input.ledgerRoot, 'cut-snapshots')).existsBlob(file));
+  const result = prepareGateRecheck(input, (file) => existsTestFileAtCommit(repo, input.commit, file));
   console.log(JSON.stringify(result));
 }
 

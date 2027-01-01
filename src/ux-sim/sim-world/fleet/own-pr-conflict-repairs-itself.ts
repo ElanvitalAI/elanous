@@ -27,7 +27,7 @@ export function world(root: string, main: 'same file' | 'other file', opener: 'f
   mainGoesOn(main === 'same file' ? 'chain.ts' : 'other.ts');
   const hop = at('hop'); writeFileSync(hop, '#!/bin/sh\nfor cmd do :; done\nexec sh -c "$cmd"\n', { mode: 0o700 });
   const shipped = loadFleetConductorPolicy(), policy = { ...shipped, placement: { ...shipped.placement, remoteRepo: host, hostBatchesMax: 1 }, ship: { ...shipped.ship, cwd: hq, gitSsh: hop } };
-  const goal = (id: string, more: Partial<GoalRow>): GoalRow => ({ id, version: '0.4.25', kind: 'implement', world: 'ops', priority: 'P0', title: id, done: 'it works', route: 'goal', why: '', status: 'verified', attempts: 0, at: new Date(START).toISOString(), triedHosts: [], goal: `${id}\ndo it`, ...more });
+  const goal = (id: string, more: Partial<GoalRow>): GoalRow => ({ id, version: '0.4.25', kind: 'implement', world: 'ops', priority: 'P0', title: id, done: 'it works', route: 'goal', why: '', status: 'verified', attempts: 0, at: new Date(START).toISOString(), triedHosts: [], goal: `# ${id}\n\nDo it.`, ...more });
   writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ batches: {}, pregates: {}, goals: {
     CELL: goal('CELL', { status: 'ship', ship: { host: HOST, branch: 'capsule/cell', tries: 0 } }), 'NEW-CELL': goal('NEW-CELL', { rosterRank: 1 }) } }));
   const tip = () => git(origin, 'rev-parse', 'capsule/cell'), boards: string[] = [], gates: number[] = [], answers: Record<string, string> = {};

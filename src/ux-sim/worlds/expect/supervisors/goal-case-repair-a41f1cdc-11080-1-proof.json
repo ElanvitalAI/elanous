@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-A41F1CDC-11080-1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "An unexplained remote batch exit is not host loss, but explicit host loss remains named."
+    }
+  }
+}

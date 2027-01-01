@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-BODY-READS-AND-ANSWERS": {
+      "expect": "green",
+      "reason": "A-BODY-READS-AND-ANSWERS: a child harness that is asked for words reads a pinned read-only copy with four file tools, and a body with no answer goes on to the next kind once, with the reason.",
+      "greenSince": "2026-12-28T19:20:00.000Z"
+    }
+  }
+}

@@ -1,3 +1,5 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
@@ -28,6 +30,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'readProduct is provided by every desktop fixture context',
   engines: ['legacy'],
   async run(ctx) {
+    const files = fixtures;
+    const check = spawnSync(process.execPath, [resolve(import.meta.dir, 'goal-main-types-1e07974477d2-typecheck.ts')],
+      { encoding: 'utf8', timeout: 270_000 });
+    assert.equal(check.error, undefined, `typecheck failed to start: ${check.error?.message}`);
+    assert.equal(check.status, 0, `typecheck failed: ${check.stderr || check.signal || check.status}`);
+    assert.deepEqual(JSON.parse(check.stdout), files.map(file => ({ file, diagnostics: [] })), 'fixture TypeScript diagnostics');
+    for (const file of files) ctx.recorder.event('fixture.read-product.typecheck', { file, errors: 0 });
+    assert.throws(() => ctx.readProduct('missing-product-file-for-main-types-proof'), /product file expected an existing file/, 'a failed product read must not pass');
     const config = join(ctx.universeRoot, 'main-types-focused-tsconfig.json');
     writeFileSync(config, JSON.stringify({
       extends: join(repo, 'tsconfig.json'),
@@ -46,7 +56,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     });
     const output = `${compiler.stdout.toString()}${compiler.stderr.toString()}`;
     if (compiler.exitCode === null) return simWorldFailure('focused TypeScript check timed out');
-    if (!output.trim()) return simWorldFailure(`focused TypeScript check returned no diagnostics (exit ${compiler.exitCode})`);
+    if (!output.trim() && compiler.exitCode !== 0) return simWorldFailure(`focused TypeScript check returned no diagnostics (exit ${compiler.exitCode})`);
 
     const targets = fixtures.filter(file => missingReadProduct(output, file));
     if (targets.length) return simWorldFailure(`readProduct type diagnostic in ${targets.join(', ')}`);

@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: WEAVE-ROLE-CONTRACT-READER-C1-1
+    module: src/ux-sim/sim-world/graph/weave-role-contract-reader-c1-1.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-512C512BA6F1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28T01:21:00.000Z",
+      "reason": "Both work-part scenes run against isolated universes; repository compiler and independent targeted tsc check report no errors, including TS2769, TS5097, and TS2322."
+    }
+  }
+}

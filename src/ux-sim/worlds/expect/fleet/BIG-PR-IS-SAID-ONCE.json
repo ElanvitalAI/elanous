@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BIG-PR-IS-SAID-ONCE": {
+      "expect": "green",
+      "greenSince": "BIG-PR-IS-SAID-ONCE",
+      "reason": "An open pull request over the file cap is mailed and written down once for each head; a mail that failed is tried again, and a closed pull request is forgotten."
+    }
+  }
+}

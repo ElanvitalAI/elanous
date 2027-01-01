@@ -11,11 +11,11 @@ test('graph run installs the default market registry and persists a keyless Upbi
   const root = mkdtempSync(join(tmpdir(), 'market-graph-default-sim-'));
   const originalFetch = globalThis.fetch;
   let requests = 0;
-  globalThis.fetch = (async (input) => {
-    if (!String(input).startsWith('https://api.upbit.com/v1/ticker?')) throw new Error('unexpected_network_request');
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    expect(String(input)).toBe('https://api.upbit.com/v1/ticker?markets=KRW-BTC');
     requests += 1;
     return Response.json([{ market: 'KRW-BTC', trade_price: 90000000, timestamp: 1794182400000 }]);
-  }) as typeof fetch;
+  }) as unknown as typeof fetch;
   try {
     const graph = join(root, 'graph.yaml');
     const stateRoot = join(root, 'state');
@@ -35,11 +35,11 @@ test('graph tick installs the default market registry for a scheduled market con
   const root = mkdtempSync(join(tmpdir(), 'market-graph-tick-sim-'));
   const originalFetch = globalThis.fetch;
   let requests = 0;
-  globalThis.fetch = (async (input) => {
-    if (!String(input).startsWith('https://api.upbit.com/v1/ticker?')) throw new Error('unexpected_network_request');
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    expect(String(input)).toBe('https://api.upbit.com/v1/ticker?markets=KRW-BTC');
     requests += 1;
     return Response.json([{ market: 'KRW-BTC', trade_price: 90000000, timestamp: 1794182400000 }]);
-  }) as typeof fetch;
+  }) as unknown as typeof fetch;
   try {
     const graph = join(root, 'graph.yaml');
     const stateRoot = join(root, 'state');

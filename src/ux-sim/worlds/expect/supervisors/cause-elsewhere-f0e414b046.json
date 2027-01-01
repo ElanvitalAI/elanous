@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64539-PROOF": {
+      "expect": "green",
+      "reason": "The review queue passes and the existing oversized-input routing failure remains observable through the real review command.",
+      "greenSince": "2027-01-04"
+    },
+    "supervisors/CAUSE-ELSEWHERE-F0E414B046": {
+      "expect": "green",
+      "reason": "The scene REVIEW-QUEUE-NEVER-RUN has one expect file, and it passes through the shipped expect loading and also when the file is asked for in small letters.",
+      "greenSince": "2027-01-04"
+    },
+    "supervisors/REVIEW-OVER-INPUT-ROUTING-PENDING": {
+      "expect": "red",
+      "reason": "A rejected oversized input is routed to a larger reviewer instead of the PR repair lane; product changes are still required.",
+      "redReason": "oversized-input-rerouted"
+    }
+  }
+}

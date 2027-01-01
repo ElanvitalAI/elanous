@@ -10,6 +10,7 @@ import { dispatchDoctorFleetGraph, readDoctorVisits, runDoctorHandoff } from './
 import { recordRunChartDecision } from './run-chart.js';
 
 const roots: string[] = [];
+const fixtureHost = { hostname: 'doctor-host', totalRamMb: 32768, freeRamMb: 32768, cpus: 8, load1: 0 };
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 function seedHandoff() {
@@ -63,6 +64,37 @@ test('run doctor does not infer a handoff from an empty or unrelated ledger', as
     .resolves.toMatchObject({ status: 'missing-handoff' });
 });
 
+test('run doctor reports an unapproved execute graph as needs-human without running a hand', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'run-doctor-unapproved-'));
+  roots.push(root);
+  const graph = join(root, 'pregate.yaml');
+  writeFileSync(graph, `apiVersion: elanous.dev/graph/v2
+graph: { id: unapproved-pregate, version: 1.0.0, layer: flow, purpose: Check approval }
+entry: execute
+terminal: [done]
+nodes:
+  - { id: execute, type: execute }
+  - { id: done, type: gate }
+edges:
+  - { from: execute, to: done }
+`);
+  const turns: string[] = [];
+  const store = new WorkerRegistryStore(':memory:');
+  const fleet = createWorkerFleet({ store, drivers: [createHandFleetDriver(async () => { throw new Error('unexpected tab'); }, {
+    hand: { driver: { executeTurn() { turns.push('hand'); throw new Error('unexpected hand'); } } },
+    runOptions: { quiet: true, routeGraphEvents: false, deps: { root } },
+  })] });
+  try {
+    const result = await dispatchDoctorFleetGraph({ runId: 'run-unapproved', stopKey: 'run-unapproved:pregate', graph,
+      fleet: { fleet, runtime: 'synthetic-hand', sleep: () => Promise.resolve(),
+        host: fixtureHost } });
+    expect(result).toMatchObject({ outcome: 'needs-human', detail: "fleet pregate graph did not run: This step needs a person's approval on every path: execute" });
+    expect(turns).toEqual([]);
+  } finally {
+    store.close();
+  }
+});
+
 // HETERO-M1-VERB-ON-HAND-TAB-5-2 — a pregate fleet handoff runs the shared hand graph that doctor-visit dispatches.
 test('run doctor dispatches a pregate fleet handoff through the shared hand graph and returns collected verb outputs', async () => {
   const fixture = seedHandoff();
@@ -71,7 +103,7 @@ test('run doctor dispatches a pregate fleet handoff through the shared hand grap
   mkdirSync(join(root, 'units'), { recursive: true });
   writeFileSync(join(root, 'recipes.yaml'), '{}\n');
   writeFileSync(join(root, 'units', 'recipes.yaml'), '{}\n');
-  copyFileSync(new URL('../../graphs/units/verbs/execute.yaml', import.meta.url), join(root, 'units', 'verb-execute.yaml'));
+  copyFileSync(new URL('../../graphs/units/verbs/decide.yaml', import.meta.url), join(root, 'units', 'verb-decide.yaml'));
   const graph = join(root, 'pregate.yaml');
   writeFileSync(graph, `apiVersion: elanous.dev/graph/v2
 graph: { id: doctor-fleet-pregate, version: 1.0.0, layer: flow, purpose: Doctor reruns the pregate on a shared hand }
@@ -82,8 +114,8 @@ nodes:
     type: hand-mission
     with: { task: $input.task }
   - id: pregate
-    type: execute
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence, undo] }
+    type: decide
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
     with: { prior: $hand.result }
   - { id: done, type: gate }
   - { id: failed, type: gate }
@@ -110,10 +142,10 @@ edges:
       return { missionId: 'doctor-mission', turnId: ref.turnId, events: [{ ...ref, type: 'turn.started' },
         { ...ref, type: 'turn.terminal', status: 'completed', disposition: 'reusable' }] };
     } } },
-    runOptions: { quiet: true, routeGraphEvents: false, eventNow: now, deps: { root, inProcessHandlers: { 'ta-execute': async ({ input }) => {
+    runOptions: { quiet: true, routeGraphEvents: false, eventNow: now, deps: { root, inProcessHandlers: { 'ta-decide': async ({ input }) => {
       const prior = (input as { prior?: { receipt?: { verified?: boolean; missionId?: string } } }).prior;
       return prior?.receipt?.verified && prior.receipt.missionId === 'doctor-mission'
-        ? { ok: true, outcome: 'done', result: 'LIGHT_PASS', evidence: { verb: 'execute', head: 'doctor-head' }, undo: 'none' }
+        ? { ok: true, outcome: 'done', result: 'LIGHT_PASS', evidence: { verb: 'decide', head: 'doctor-head' }, undo: 'none' }
         : { ok: false, outcome: 'failed', error: 'pregate missed the verified hand receipt' };
     } } } },
   })] });
@@ -122,13 +154,13 @@ edges:
       dispatch: (action) => { legacy.push(action); return { outcome: 'legacy-dispatch' }; },
       dispatchPregate: (graph) => dispatchDoctorFleetGraph({ runId: fixture.runId, stopKey, graph,
         fleet: { fleet, runtime: 'synthetic-hand', owner: 'OP', sleep: () => Bun.sleep(5),
-          host: { hostname: 'doctor-host', totalRamMb: 32768, freeRamMb: 32768, cpus: 8, load1: 0 } } }) });
+          host: fixtureHost } }) });
     expect(legacy).toEqual([]);
     expect(elsOps).toEqual([]);
     expect(turns).toEqual(['hand']);
     expect(result).toMatchObject({ status: 'acted', outcome: 'fleet-graph-done', graph: {
       ok: true, graphId: 'doctor-fleet-pregate', runtime: 'synthetic-hand',
-      verbOutputs: [{ nodeId: 'pregate', verb: 'execute', outcome: 'done', result: 'LIGHT_PASS', evidence: { verb: 'execute', head: 'doctor-head' } }] } });
+      verbOutputs: [{ nodeId: 'pregate', verb: 'decide', outcome: 'done', result: 'LIGHT_PASS', evidence: { verb: 'decide', head: 'doctor-head' } }] } });
     expect([...loadRunLedger(fixture.runId, fixture.dir)!].reverse().find((entry) => entry.event === 'doctor-rx')?.data)
       .toMatchObject({ status: 'completed', stopKey, outcome: 'fleet-graph-done', executed: true });
   } finally {

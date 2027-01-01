@@ -481,8 +481,8 @@ describe('outcome alarm carries the failure why', () => {
     expect(letters[0]!.to).toBe('TRAIN-MANAGER'); // graphs/triggers/land-graph.yaml loop.owner (OP 12-15 05:1x · A = TRAIN-MANAGER)
     expect(letters[0]!.body).toContain('tick: exit 3: land graph: ledger locked by pid 4242 · credential ghp_***');
     expect(result.launches.map(launch => launch.error)).toEqual([
-      'tick: exit 3: land graph: ledger locked by pid 4242 · credential ghp_***',
-      'tick: exit 3: land graph: ledger locked by pid 4242 · credential ghp_***',
+      'failed: tick: exit 3: land graph: ledger locked by pid 4242 · credential ghp_***; ended at failed',
+      'failed: tick: exit 3: land graph: ledger locked by pid 4242 · credential ghp_***; ended at failed',
     ]);
   });
 

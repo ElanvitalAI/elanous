@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/FACTS-READER-CHECKS-ITS-LIST-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "A pass of the facts reader looks at one part of its list and reads more than one packet; unreadable pull requests in front do not end the reading, git is asked once per landed change, and old lists are looked for by the round only."
+    }
+  }
+}

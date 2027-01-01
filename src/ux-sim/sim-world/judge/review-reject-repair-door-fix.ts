@@ -18,6 +18,7 @@
 //    back to «done only» · no timeout relaunch · no lease relaunch) — the scene must then fail.
 // 세 얼굴: 관측 = the remote branch head ⊕ goals.json ⊕ attempts.jsonl ⊕ the KPI line / 판단 근거 = literals below (never values read
 //          back from the product) / 수복과 인계 = a mutated run names which shape went RED.
+import { SCENE_ABSENCE_WINDOW } from '../scene-absence-window.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -37,7 +38,7 @@ import { parseGoalsText } from '../../../cli/fleet-cli.js';
 import { gitAt } from '../../../git-fs/smart-run.js';
 import { compareIdentity, loadReceiptIdentityPolicy, ownIdentity } from '../../../kit/receipt-identity/index.js';
 import type { IdentityMatch } from '../../../kit/receipt-identity/index.js';
-import { createLiveReviewHold, loadReviewHoldPolicy, repairOwnClearMutation, repairPushMarkOf, reviewAdmission } from '../../../land-graph/review-hold.js';
+import { createLiveReviewHold, loadReviewHoldPolicy, repairOwnClearMutation, repairPushMarkOf, reviewAdmission, type ReviewHoldPolicy } from '../../../land-graph/review-hold.js';
 import { avoidRoom } from '../../../worker/fleet-batch-remote.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -134,7 +135,7 @@ function noCarryShape(repo: string, pr: number, oldHead: string, newHead: string
   const ip = loadReceiptIdentityPolicy();
   const g = gitAt(repo);
   const match = compareIdentity(ownIdentity(g, oldHead, ip), ownIdentity(g, newHead, ip), ip);
-  const shipped = loadReviewHoldPolicy();
+  const shipped: ReviewHoldPolicy = { ...loadReviewHoldPolicy(), absenceDelegation: SCENE_ABSENCE_WINDOW };
   // the mutation drops the policy line «absence does not cover a repair-push head»
   const live = mutation === 'no-repair-push-rule' ? { ...shipped, absenceRepairPush: null } : shipped;
   // outside the delegation = the same policy with its window closed before this decision (every PR needs a clearing review)
@@ -184,7 +185,7 @@ function noCarryShape(repo: string, pr: number, oldHead: string, newHead: string
 function ownClearShape(dir: string, repo: string, pr: number, oldHead: string, newHead: string, mutation: RepairDoorMutation | undefined) {
   const ip = loadReceiptIdentityPolicy();
   const g = gitAt(repo);
-  const shipped = loadReviewHoldPolicy();
+  const shipped: ReviewHoldPolicy = { ...loadReviewHoldPolicy(), absenceDelegation: SCENE_ABSENCE_WINDOW };
   // the mutation lets an earlier head's clear carry to the marked head again (own_clear_only off)
   const policy = mutation === 'repair-carry-allowed' ? { ...shipped, absenceRepairPush: { ...shipped.absenceRepairPush!, ownClearOnly: false } } : shipped;
   const repairCommit = git(repo, ['rev-parse', `${newHead}^`]).trim();

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { PowerShellExec, RolloutTarget } from '../../../office/elanous-rollout.js';
 import type { FeedFetch } from '../../../platform/desktop-update-verify.js';
+import { writePs1File } from '../../../platform/win-ps1-write.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -34,6 +35,7 @@ export function createSignedFeedFixture(rootDir: string): SignedFeedFixture {
   mkdirSync(feedRoot, { recursive: true });
   const exePath = join(feedRoot, exeName);
   const exeBytes = Buffer.from(`MZ-ELANOUS-DESKTOP-${version}::SIG::${publisher}`);
+  // ps1-encoding: not-ps1 fixture signed installer .exe bytes
   writeFileSync(exePath, exeBytes);
 
   const expectedSha256 = createHash('sha256').update(exeBytes).digest('hex').toUpperCase();
@@ -74,7 +76,7 @@ export function createPwshRemotingBoundary(opts: {
   const hostToId = Object.fromEntries(opts.targets.map((t) => [t.host.toLowerCase(), t.id]));
   const unreachableHosts = opts.targets.filter((t) => opts.unreachableIds?.includes(t.id)).map((t) => t.host.toLowerCase());
   const wrapperPath = join(opts.workDir, 'win-rollout-boundary.ps1');
-  writeFileSync(wrapperPath, [
+  writePs1File(wrapperPath, [
     '$ErrorActionPreference = "Stop"',
     '$hostToId = $env:ELANOUS_SIM_HOST_TO_ID | ConvertFrom-Json -AsHashtable',
     '$unreachable = @($env:ELANOUS_SIM_UNREACHABLE_HOSTS | ConvertFrom-Json)',
@@ -100,7 +102,7 @@ export function createPwshRemotingBoundary(opts: {
     '  if ($failInstall -contains $tid) { @{ exitCode = 1603 } | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $env:LOCALAPPDATA "failed.json") -Encoding UTF8; return [pscustomobject]@{ ExitCode = 1603 } }',
     '  @{ version = $env:ELANOUS_SIM_VERSION; sha256 = $env:ELANOUS_SIM_SHA256 } | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $env:LOCALAPPDATA "installed.json") -Encoding UTF8; [pscustomobject]@{ ExitCode = 0 } }',
     '$fanout = $env:ELANOUS_SIM_FANOUT_SCRIPT; $splat = $env:ELANOUS_SIM_FANOUT_ARGS_JSON | ConvertFrom-Json -AsHashtable; & $fanout @splat',
-  ].join('\n'), 'utf8');
+  ].join('\n'));
 
   return async (_file, args, env) => {
     opts.onCapturedArgs?.(args, env);
@@ -151,12 +153,14 @@ export function createPwshRemotingBoundary(opts: {
         const devDir = join(opts.devicesRoot, t.id);
         mkdirSync(devDir, { recursive: true });
         if (failSet.has(t.id)) {
+          // ps1-encoding: not-ps1 writes failed.json
           writeFileSync(join(devDir, 'failed.json'), JSON.stringify({ exitCode: 1603 }), 'utf8');
           lines.push(JSON.stringify({
             targetId: t.id, host: t.host, status: 'failed', stage: 'install',
             reason: 'installer-exit-nonzero', exitCode: 1603, verifiedBeforeExecution: true,
           }));
         } else {
+          // ps1-encoding: not-ps1 writes installed.json
           writeFileSync(join(devDir, 'installed.json'), JSON.stringify({ version: opts.expectedVersion, sha256: opts.expectedSha256 }), 'utf8');
           lines.push(JSON.stringify({
             targetId: t.id, host: t.host, status: 'succeeded', stage: 'complete',

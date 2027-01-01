@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PROMISE-KEPT-JUDGE-VIA-FLEET-BODY": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "With the default judge cap raised to 80 on main in #65812, judge-butler produces last-tick.json, demand scales to 80 and back to 0, and 90 healthy bodies respect the default desk cap of 32 before a GUARDIAN ledger adjustment allows the judge cap of 80."
+    }
+  }
+}

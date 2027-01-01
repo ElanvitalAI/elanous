@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-TYPE-CHECK-ROOM": {
+      "expect": "green",
+      "reason": "Three solves wait while a fourth checks its types on the same server; it is killed inside its check: the three then go in one after another, and the killed one holds nobody up",
+      "greenSince": "2026-12-25"
+    }
+  }
+}

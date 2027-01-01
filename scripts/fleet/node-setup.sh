@@ -185,11 +185,15 @@ elif [ "$(R 'basename "$SHELL"')" != "zsh" ]; then bad "기본 셸이 zsh 가 �
 else R 'grep -q ">>> elanous fleet >>>" ~/.zshenv 2>/dev/null || printf "%s\n" "# >>> elanous fleet >>> (scripts/fleet/node-setup.sh · 비로그인 ssh 가 docker·brew·k3d 를 찾게)" "export PATH=\"/opt/homebrew/bin:/usr/local/bin:\$HOME/.orbstack/bin:\$PATH\"" "# <<< elanous fleet <<<" >> ~/.zshenv'
   ssh -o BatchMode=yes -o ConnectTimeout=10 "$HOST" 'command -v docker >/dev/null' && ok "ssh 비로그인 PATH (~/.zshenv 블록 추가)" || bad "~/.zshenv 를 넣었는데도 docker 를 못 찾는다"; fi
 # 2c. 플릿 전용 docker 설정 — 기본 설정이 자격을 macOS 키체인(credsStore)에서 꺼내면 비대화형 ssh 에선 키체인이 잠겨 공개 이미지 받기도 막힌다(09-25 minih).
-#     ~/.docker-fleet = 자격 저장소 없이 «현재 컨텍스트»만 그대로 ⊕ cli-plugins(buildx) 링크 — 빠지면 옛 빌더로 떨어져 TARGETARCH 가 비고 아키텍처별 단계가 깨진다(09-25 minih). 원격 빌드(build.sh ELANOUS_BUILD_REMOTE)가 이것을 쓴다.
-if R 'test -f ~/.docker-fleet/config.json && DOCKER_CONFIG=~/.docker-fleet docker info >/dev/null 2>&1 && DOCKER_CONFIG=~/.docker-fleet docker buildx version >/dev/null 2>&1'; then ok "플릿 docker 설정(~/.docker-fleet · buildx)"
-elif [ $CHECK = 1 ]; then todo "~/.docker-fleet(키체인 없는 docker 설정)"
-else R 'mkdir -p ~/.docker-fleet && ctx=$(python3 -c "import json,os;print(json.load(open(os.path.expanduser(\"~/.docker/config.json\"))).get(\"currentContext\",\"\"))" 2>/dev/null); printf "{\"currentContext\": \"%s\"}\n" "$ctx" > ~/.docker-fleet/config.json; [ -e ~/.docker-fleet/contexts ] || ln -s ~/.docker/contexts ~/.docker-fleet/contexts; [ -e ~/.docker-fleet/cli-plugins ] || [ ! -d ~/.docker/cli-plugins ] || ln -s ~/.docker/cli-plugins ~/.docker-fleet/cli-plugins'
-  R 'DOCKER_CONFIG=~/.docker-fleet docker info >/dev/null 2>&1 && DOCKER_CONFIG=~/.docker-fleet docker buildx version >/dev/null 2>&1' && ok "플릿 docker 설정 (~/.docker-fleet 생성 · buildx)" || bad "플릿 docker 설정으로 docker 에 못 붙는다"; fi
+#     host_layout cache/docker-fleet = 자격 저장소 없이 «현재 컨텍스트»만 그대로 ⊕ cli-plugins(buildx) 링크 — 빠지면 옛 빌더로 떨어져 TARGETARCH 가 비고 아키텍처별 단계가 깨진다(09-25 minih). 원격 빌드(build.sh ELANOUS_BUILD_REMOTE)가 이것을 쓴다.
+DOCKER_FLEET_PATH="${ELANOUS_DOCKER_FLEET_PATH:-$(cd "$ROOT" && bun -e 'import {hostPath} from "./src/worker/host-layout.ts"; console.log(hostPath("cache", {id:"docker-fleet"}))')}"
+case "$DOCKER_FLEET_PATH" in *[!a-zA-Z0-9_./~-]*|*..*) bad "invalid docker fleet layout path"; exit 1 ;; esac
+case "$DOCKER_FLEET_PATH" in '~/'*) ;; *) bad "invalid docker fleet layout path"; exit 1 ;; esac
+DOCKER_FLEET_REMOTE="\"\$HOME/${DOCKER_FLEET_PATH#\~/}\""
+if R "test -f $DOCKER_FLEET_REMOTE/config.json && DOCKER_CONFIG=$DOCKER_FLEET_REMOTE docker info >/dev/null 2>&1 && DOCKER_CONFIG=$DOCKER_FLEET_REMOTE docker buildx version >/dev/null 2>&1"; then ok "플릿 docker 설정($DOCKER_FLEET_PATH · buildx)"
+elif [ $CHECK = 1 ]; then todo "$DOCKER_FLEET_PATH(키체인 없는 docker 설정)"
+else R "mkdir -p $DOCKER_FLEET_REMOTE && ctx=\$(python3 -c 'import json,os;print(json.load(open(os.path.expanduser(\"~/.docker/config.json\"))).get(\"currentContext\",\"\"))' 2>/dev/null); printf '{\"currentContext\": \"%s\"}\n' \"\$ctx\" > $DOCKER_FLEET_REMOTE/config.json; [ -e $DOCKER_FLEET_REMOTE/contexts ] || ln -s ~/.docker/contexts $DOCKER_FLEET_REMOTE/contexts; [ -e $DOCKER_FLEET_REMOTE/cli-plugins ] || [ ! -d ~/.docker/cli-plugins ] || ln -s ~/.docker/cli-plugins $DOCKER_FLEET_REMOTE/cli-plugins"
+  R "DOCKER_CONFIG=$DOCKER_FLEET_REMOTE docker info >/dev/null 2>&1 && DOCKER_CONFIG=$DOCKER_FLEET_REMOTE docker buildx version >/dev/null 2>&1" && ok "플릿 docker 설정 ($DOCKER_FLEET_PATH 생성 · buildx)" || bad "플릿 docker 설정으로 docker 에 못 붙는다"; fi
 fi
 # 3. bun — 이 맥과 «같은 판»(시험 샤딩은 판이 같아야 비교된다).
 #    ⛔ 원격에 «다른 판» bun 이 이미 있으면 덮어쓰지 않는다(그 기계의 다른 일이 쓴다) — ~/.bun-<판> 에 나란히 둔다.

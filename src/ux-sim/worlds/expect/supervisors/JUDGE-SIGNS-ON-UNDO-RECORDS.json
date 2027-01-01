@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-SIGNS-ON-UNDO-RECORDS": {
+      "expect": "green",
+      "greenSince": "2026-12-23 SCENE-WRITE-JUDGE-SIGNS-ON-UNDO-RECORDS",
+      "reason": "The shipped measuring door writes sealed per-part records and the judge tick waits only the affected cell until the counted record is readable."
+    }
+  }
+}

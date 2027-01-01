@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-WSL-KEEPS-OWN-UBUNTU
+    module: src/ux-sim/sim-world/desktop/win-wsl-keeps-own-ubuntu.ts

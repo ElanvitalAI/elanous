@@ -1,0 +1,13 @@
+# ELANOUS-WRITES-THE-WAY-I-WRITE — writing style learning & drafting policy
+version: 1
+# Minimum number of sanitized user sentences required before writing a profile page.
+minSentences: 10
+# Number of invented example sentences generated per profile.
+exampleCount: 3
+# Maximum characters per candidate sentence.
+maxSentenceChars: 500
+# Maximum characters for a saved profile body.
+maxProfileChars: 4000
+# Average sentence character thresholds for typical length classification.
+shortMaxChars: 28
+longMinChars: 55

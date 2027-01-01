@@ -355,7 +355,7 @@ export function classKeyOnDevice(seat: { grant: string; llm?: { envKey: string }
 
 /** Undo: untouched since the setup → the original bytes (or no file) · edited since → our section and profile line out, a parked
  *  profile back, our key block out. */
-export function undoClassLlm(envKey: string, deps: CodexSetupDeps, owner?: string): Promise<{ configChanged: boolean; envCleared: boolean; notOwner?: boolean; code?: 'env-cleanup-failed' }> {
+export function undoClassLlm(envKey: string, deps: CodexSetupDeps, owner?: string): Promise<{ configChanged: boolean; envCleared: boolean; notOwner?: boolean; code?: 'env-cleanup-failed' | 'class-key-retained' }> {
   return inTurn(codexConfigPath(deps.home, deps.env), () => undoInTurn(envKey, deps, owner));
 }
 function hasManagedConfigLines(cfg: string, state: ClassState | null): boolean {
@@ -407,7 +407,17 @@ async function undoInTurn(envKey: string, deps: CodexSetupDeps, owner?: string):
   // Config first (a failure there leaves the key and the env untouched); then the key. If the key cannot be removed the
   // restore state stays — including that the config step already finished — so the next undo retries only the key.
   try { clearManagedEnv(envPath, state, deps, envKey); }
-  catch { return { configChanged, envCleared: false, code: 'env-cleanup-failed' }; }
+  catch (e) {
+    let retained = e instanceof RetainedClassKey;
+    if (!retained) {
+      try {
+        const env = readOrNull(envPath);
+        const name = state?.env?.name ?? envKey;
+        retained = !!(env && name && env.split('\n').some(line => isKeyLine(line, name)) && managedEnvIndex(env, state?.env ?? null) < 0);
+      } catch { /* An unreadable file does not prove a key is present. */ }
+    }
+    return { configChanged, envCleared: false, code: retained ? 'class-key-retained' : 'env-cleanup-failed' };
+  }
   let afterCfg: string | null;
   try { afterCfg = readOrNull(path); }
   catch { return { configChanged, envCleared: true }; }
@@ -519,13 +529,18 @@ function clearManagedEnv(envPath: string, state: ClassState | null, deps: CodexS
 
 const isKeyLine = (line: string, name: string) => line.trimStart().replace(/^export\s+/, '').split('=')[0]!.trimEnd() === name && line.includes('=');
 /** The .env text without our markers and key. Lines someone wrote between the markers stay, whitespace and CRLF as they were. */
+class RetainedClassKey extends Error {}
 function envWithoutClass(env: string, record: EnvRecord): string {
   const lines = env.split(/(?<=\n)/);
   const start = lines.findIndex((line) => line.trimEnd() === ENV_START);
   const end = lines.findIndex((line, index) => index > start && (line.trimEnd() === ENV_END || line.trimEnd() === ENV_START));
   if (start < 0 || end < 0 || lines[end]!.trimEnd() !== ENV_END) throw new Error('Incomplete class key section');
   const body = lines.slice(start + 1, end);
-  if (managedEnvIndex(env, record) !== start + 1) throw new Error('Class key line changed or unrecorded');
+  if (managedEnvIndex(env, record) !== start + 1) {
+    const keyName = record?.name;
+    if (keyName && body.some((line) => isKeyLine(line, keyName))) throw new RetainedClassKey();
+    throw new Error('Class key line changed or unrecorded');
+  }
   const kept = body.slice(1);
   lines.splice(start, end - start + 1, ...kept);
   return lines.join('');

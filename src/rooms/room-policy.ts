@@ -38,6 +38,11 @@ export interface RoomsPolicy {
     readonly contextMessages: number;
     readonly replyTimeoutMs: number;
     readonly replyMaxChars: number;
+    readonly contextLineMaxChars: number;
+    readonly liveEveryMs: number;
+    readonly growingMaxMs: number;
+    readonly questionMaxMs: number;
+    readonly questionsMax: number;
   };
   readonly agents: readonly RoomAgentSpec[];
   readonly families: readonly RoomAgentFamily[];
@@ -127,6 +132,11 @@ export function parseRoomsPolicy(raw: unknown): RoomsPolicy {
       contextMessages: posInt(router, 'contextMessages', 'router'),
       replyTimeoutMs: posInt(router, 'replyTimeoutMs', 'router'),
       replyMaxChars: posInt(router, 'replyMaxChars', 'router'),
+      contextLineMaxChars: posInt(router, 'contextLineMaxChars', 'router'),
+      liveEveryMs: posInt(router, 'liveEveryMs', 'router'),
+      growingMaxMs: posInt(router, 'growingMaxMs', 'router'),
+      questionMaxMs: posInt(router, 'questionMaxMs', 'router'),
+      questionsMax: posInt(router, 'questionsMax', 'router'),
     },
     agents,
     families,

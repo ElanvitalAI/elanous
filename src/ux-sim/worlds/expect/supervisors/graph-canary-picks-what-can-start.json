@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GRAPH-CANARY-PICKS-WHAT-CAN-START": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "Waiting goals are skipped and a pick yields after two rounds without a seat."
+    }
+  }
+}

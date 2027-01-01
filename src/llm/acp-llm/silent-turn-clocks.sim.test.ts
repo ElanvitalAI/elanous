@@ -238,6 +238,7 @@ describe('SILENT-TURN-CLOCKS', () => {
         res.writeHead(401).end();
         return;
       }
+      if (req.url?.endsWith('/closed')) return; // held: the conversation goes on
       let body = '';
       req.on('data', (c) => { body += c.toString('utf8'); });
       req.on('end', () => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESKTOP-POLICY-CONSENT": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The real setup machine and page ask an earlier member about the new privacy policy; the CLI is a stand-in."
+    }
+  }
+}

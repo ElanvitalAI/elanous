@@ -1,0 +1,5 @@
+schema: 1
+world: worker
+scenarios:
+  - id: KEPT-COPIES-REALLY-GO
+    module: src/ux-sim/sim-world/worker/KEPT-COPIES-REALLY-GO.ts

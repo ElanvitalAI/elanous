@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-A-HANDOVER-KEEPS-WHAT-IS-DONE": {
+      "expect": "green",
+      "greenSince": "SIX-WAYS-A-HANDOVER-KEEPS-WHAT-IS-DONE",
+      "reason": "Handoffs retain work and retry unreadable replies."
+    }
+  }
+}

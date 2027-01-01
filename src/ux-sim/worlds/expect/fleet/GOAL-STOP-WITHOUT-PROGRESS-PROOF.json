@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-STOP-WITHOUT-PROGRESS-PROOF": {
+      "expect": "green",
+      "reason": "A child harness whose checkout changes each turn goes on for ten turns; one that changes nothing ends after five. RED before: both ended after five.",
+      "greenSince": "2026-12-23 LIMITS-NEED-A-REASON"
+    },
+    "fleet/GOAL-STOP-WITHOUT-PROGRESS-PROOF-HEAVY": {
+      "expect": "green",
+      "reason": "Heavy make goes on while what fails changes.",
+      "greenSince": "2026-12-23 LIMITS-NEED-A-REASON"
+    },
+    "fleet/GOAL-STOP-WITHOUT-PROGRESS-PROOF-SUBAGENT": {
+      "expect": "green",
+      "reason": "A subagent that works between unfinished answers goes on. RED before: it ended after eight.",
+      "greenSince": "2026-12-23 LIMITS-NEED-A-REASON"
+    },
+    "fleet/GOAL-STOP-WITHOUT-PROGRESS-PROOF-WATCHDOG": {
+      "expect": "green",
+      "reason": "Polling a state that changes, and a long command, are not cut. RED before: both were.",
+      "greenSince": "2026-12-23 LIMITS-NEED-A-REASON"
+    },
+    "fleet/GOAL-STOP-WITHOUT-PROGRESS-PROOF-RECOVERY": {
+      "expect": "green",
+      "reason": "Only the same failure three times goes up a level.",
+      "greenSince": "2026-12-23 LIMITS-NEED-A-REASON"
+    },
+    "fleet/GOAL-STOP-WITHOUT-PROGRESS-PROOF-SPLIT": {
+      "expect": "green",
+      "reason": "A piece may name five files. RED before: at most two.",
+      "greenSince": "2026-12-23 LIMITS-NEED-A-REASON"
+    },
+    "fleet/GOAL-STOP-WITHOUT-PROGRESS-PROOF-CORRECTIONS": {
+      "expect": "green",
+      "reason": "A mission takes every correction its parent sends. RED before: the fourth was dropped without a word.",
+      "greenSince": "2026-12-23 LIMITS-NEED-A-REASON"
+    }
+  }
+}

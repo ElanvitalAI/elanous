@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { checkCoreEdgeProof, inWorkingRepo, sceneImportsTarget, sceneReadCache, unsetDispatchKind } from './core-edge-proof.js';
+import { checkCoreEdgeProof, testStands, sceneImportsTarget, sceneReadCache, unsetDispatchKind } from './core-edge-proof.js';
 import { simWorldScenarios as noKindScene } from '../../ux-sim/sim-world/supervisors/cell-door-no-kind-means-code.js';
 import { door } from '../../ux-sim/sim-world/supervisors/judge-installed-finds-scenes.js';
 import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
@@ -21,15 +21,36 @@ describe('a test proof exists in the working repo (on disk or on its main branch
       writeFileSync(join(repo, 'src/landed.test.ts'), 'export {};\n');
       git('add', '.'); git('commit', '-q', '-m', 'c');
       git('checkout', '-q', '-b', 'work'); git('rm', '-q', 'src/landed.test.ts'); git('commit', '-q', '-m', 'drop on the work branch');
-      expect(inWorkingRepo('src/a.test.ts', repo)).toBe(true);
-      expect(inWorkingRepo('src/landed.test.ts', repo)).toBe(true);
-      expect(inWorkingRepo('src/nowhere.test.ts', repo)).toBe(false);
-      expect(inWorkingRepo('src/a.test.ts', tmpdir())).toBe(false);
+      expect(testStands('src/a.test.ts', repo)).toBe('found');
+      expect(testStands('src/landed.test.ts', repo)).toBe('found');
+      expect(testStands('src/nowhere.test.ts', repo)).toBe('not there');
+      expect(testStands('src/a.test.ts', tmpdir())).toBe('not there');
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
   });
 });
+
+test('a partial copy at HQ is asked without downloading the file, and a copy that cannot answer says so', () => {
+  const root = mkdtempSync(join(tmpdir(), 'door-proof-hq-')), full = join(root, 'full'), hq = join(root, 'hq'), before = process.env.ELANOUS_FED_GIT_DIR;
+  const git = (cwd: string, ...args: string[]) => spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd, encoding: 'utf8' });
+  try {
+    mkdirSync(join(full, 'src'), { recursive: true }); writeFileSync(join(full, 'src/a.test.ts'), 'export {};\n');
+    git(full, 'init', '-q', '-b', 'main'); git(full, 'config', 'uploadpack.allowFilter', 'true'); git(full, 'add', '.'); git(full, 'commit', '-qm', 'c');
+    expect(git(root, 'clone', '-q', '--no-checkout', '--filter=blob:none', `file://${full}`, hq).status).toBe(0);
+    process.env.ELANOUS_FED_GIT_DIR = hq;
+    renameSync(full, join(root, 'away'));   // a download would fail now
+    expect([testStands('src/a.test.ts', root), testStands('src/b.test.ts', root)]).toEqual(['found', 'not there']);
+    const missing = git(hq, 'rev-list', '--objects', '--missing=print', 'main').stdout.split('\n').filter(l => l.startsWith('?'));
+    expect(missing).toHaveLength(1);        // the file itself was never fetched
+    rmSync(join(hq, '.git/objects'), { recursive: true, force: true }); mkdirSync(join(hq, '.git/objects'));
+    expect(testStands('src/a.test.ts', root)).toBe('could not ask');
+    const proof = { kind: 'test' as const, ref: 'src/sim/only-here.test.ts', status: 'exists' as const };
+    const said = checkCoreEdgeProof('cell-door', { subject: 'cell', id: 'ASK', dispatchKind: 'code', contract: { contract: 'goal-contract@1', goal: 'ASK', sim: { device: 'land', status: 'exists' },
+      core: [{ id: 'C1', claim: 'the share is kept', security4: 'none', proof }], edges: [], edges_none_reason: 'one row is enough here', universe: [{ id: 'U1', universe: 'test', event: 'a cell is written', proof: { kind: 'synthetic', ref: 'elanous sim run land/X', status: 'exists' } }] } }).error ?? '';
+    expect(said).toContain('git gave no answer about src/sim/only-here.test.ts; ask again'); expect(said).not.toContain('missing');
+  } finally { if (before === undefined) delete process.env.ELANOUS_FED_GIT_DIR; else process.env.ELANOUS_FED_GIT_DIR = before; rmSync(root, { recursive: true, force: true }); }
+}, 30_000);
 
 describe('CELL-DOOR-NO-KIND-MEANS-CODE: a cell with no dispatchKind is a code cell at the door', () => {
   test('policy default = code (the conductor\'s unset_dispatch_kind) · a declared writer\'s kind-less contractless cell is refused · a store driver without origin and a non-code kind are not', () => {

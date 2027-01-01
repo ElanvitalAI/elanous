@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-REAL-FOLDER-OPENS": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A copy of the checkout's real design papers goes through the project documents route and page."
+    }
+  }
+}

@@ -11,18 +11,20 @@ import { useDaemon } from '@/components/providers/DaemonProvider';
 import { generateSessionId } from '@/lib/daemon-session';
 import { useWords } from '@/lib/screen-words';
 import { pickFolderFromShell } from '@/lib/desktop-utilities';
+import { samePane } from '@/lib/desktop-work-embed';
 import {
   createProjectByName,
   DESKTOP_NEW_PROJECT,
   NEW_PROJECT_FOLDER_KEY,
   openFolderAsProject,
   openPickedFolder,
+  sayNoProject,
   startInProject,
   type NewProjectOutcome,
 } from '@/lib/new-project';
 
 /** `onProject` (COPILOT-ABSORB goal entry) = hand the project back instead of opening its chat. */
-export function NewProjectButton({ desktop, variant = 'sidebar', onDone, onProject }: { desktop: boolean; variant?: 'sidebar' | 'inline'; onDone?: () => void; onProject?: (project: { id: string; name: string; primaryFolder?: string }) => void }) {
+export function NewProjectButton({ desktop, variant = 'sidebar', onDone, onProject }: { desktop: boolean; variant?: 'sidebar' | 'inline' | 'icon'; onDone?: () => void; onProject?: (project: { id: string; name: string; primaryFolder?: string }) => void }) {
   const { client } = useDaemon();
   const t = useWords();
   const [open, setOpen] = useState(false);
@@ -31,12 +33,12 @@ export function NewProjectButton({ desktop, variant = 'sidebar', onDone, onProje
   const [error, setError] = useState<{ message: string; existingPath?: string } | null>(null);
 
   const finish = async (outcome: NewProjectOutcome) => {
-    if (!outcome.ok) { setError({ message: outcome.message, ...(outcome.existingPath ? { existingPath: outcome.existingPath } : {}) }); return; }
+    if (!outcome.ok) { setError({ message: sayNoProject(t, outcome), ...(outcome.existingPath ? { existingPath: outcome.existingPath } : {}) }); return; }
     let storage: Storage | null = null;
     try { storage = window.localStorage; } catch { storage = null; }
     onDone?.();
     if (onProject) { setOpen(false); onProject(outcome.project); return; }
-    await startInProject(client, outcome.project, { storage, newSessionId: generateSessionId, go: (url) => window.location.assign(url) });
+    await startInProject(client, outcome.project, { storage, newSessionId: generateSessionId, go: (url) => window.location.assign(samePane(url)) });
   };
   const run = async (work: () => Promise<NewProjectOutcome | null>) => {
     if (busy) return;
@@ -53,16 +55,17 @@ export function NewProjectButton({ desktop, variant = 'sidebar', onDone, onProje
 
   const trigger = variant === 'inline'
     ? 'inline-flex items-center gap-1.5 rounded-lg border border-border px-3 py-2 text-sm font-medium hover:bg-muted'
-    : 'flex w-full items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-medium text-foreground hover:bg-muted';
+    : variant === 'icon' ? 'inline-flex h-7 w-7 items-center justify-center rounded-lg border border-border text-foreground hover:bg-muted'
+      : 'flex w-full items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm font-medium text-foreground hover:bg-muted';
   return (
-    <div className={variant === 'inline' ? 'relative inline-block' : 'relative'} data-elanous-new-project>
+    <div className={variant === 'inline' ? 'relative inline-block' : variant === 'icon' ? 'shrink-0' : 'relative'} data-elanous-new-project>
       <button type="button" aria-expanded={open} onClick={() => (open ? close() : setOpen(true))} className={trigger}
         title={t('New project — open a folder, or type a name and Elanous makes the folder')}>
-        <Plus className="h-4 w-4" aria-hidden="true" /> {t('New project')}
+        {variant === 'icon' ? <><FolderPlus className="h-4 w-4" aria-hidden="true" /><span className="sr-only">{t('New project')}</span></> : <><Plus className="h-4 w-4" aria-hidden="true" /> {t('New project')}</>}
       </button>
       {open && (
         <div role="dialog" aria-label={t('New project')} data-elanous-new-project-panel
-          className={`z-20 mt-1 space-y-2 rounded-lg border border-border bg-popover p-3 text-sm shadow-md ${variant === 'inline' ? 'absolute left-0 w-80' : ''}`}
+          className={`z-20 mt-1 space-y-2 rounded-lg border border-border bg-popover p-3 text-sm shadow-md ${variant === 'inline' ? 'absolute left-0 w-80' : variant === 'icon' ? 'absolute inset-x-2 top-full' : ''}`}
           onKeyDown={(event) => { if (event.key === 'Escape' && !event.nativeEvent.isComposing) { event.stopPropagation(); close(); } }}>
           {desktop && (
             <button type="button" disabled={busy} onClick={() => void pickFolder()} data-elanous-new-project-open-folder

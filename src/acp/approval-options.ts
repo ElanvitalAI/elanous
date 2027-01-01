@@ -14,7 +14,7 @@ export function toolPermissionOptions(toolCallId: string, toolName: string, loca
   const label = (text: string) => browser ? browserApprovalWords(text, locale) : text;
   const signedInSiteQuestion = siteOpen && (toolArgs?.siteOpenReason === 'signed-in-text' || (toolArgs?.browserConfirmation as { allowAlways?: unknown } | undefined)?.allowAlways === false);
   const confirmation = toolArgs?.browserConfirmation;
-  if (confirmation && typeof confirmation === 'object' && !Array.isArray(confirmation) && (confirmation as { kind?: unknown }).kind === 'box-choice') {
+  if (confirmation && typeof confirmation === 'object' && !Array.isArray(confirmation) && typeof (confirmation as { kind?: unknown }).kind === 'string' && (confirmation as { kind: string }).kind.endsWith('-choice')) {
     const choices = Array.isArray((confirmation as { choices?: unknown }).choices) ? (confirmation as { choices: unknown[] }).choices : [];
     return [
       ...choices.flatMap((item) => {

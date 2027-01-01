@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-DE682BC7845305D4BC7C-24507-PROOF": {
+      "expect": "green",
+      "reason": "The real launch lint accepts a conductor proof, refuses it without the import, and the conductor records a synthetic event.",
+      "greenSince": "2027-01-01T00:00:00.000Z"
+    }
+  }
+}

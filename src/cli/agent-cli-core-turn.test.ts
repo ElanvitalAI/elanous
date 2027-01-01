@@ -290,3 +290,31 @@ describe('the four exclusions keep the old path (no coreTurn flag, no added WebS
     expect(toolNames(turn).filter(name => name !== 'Read')).toHaveLength(0);
   });
 });
+
+test('a settled answer after a tool is returned even when the final stream delta is missing', async () => {
+  const model = spyOn(llm, 'streamLLMWithTools').mockImplementation(async (_messages, handlers) => {
+    handlers.onText('Preparing.', 'Preparing.');
+    handlers.onToolCall?.({ id: 'w1', name: 'Write', args: {} });
+    handlers.onToolResult?.({ id: 'w1', name: 'Write', result: { ok: true } });
+    handlers.onText('', 'Document complete.');
+    handlers.onTurnComplete?.([{ role: 'assistant', content: 'Document complete.' }]);
+    return 'Document complete.';
+  });
+  try {
+    const out = await cliTurn('Write a document.', 'agent');
+    expect(out.reply).toBe('Document complete.');
+    expect(out.incomplete).toBe(false);
+  } finally { model.mockRestore(); }
+});
+
+test('an empty or failed settled turn is not reported complete', async () => {
+  for (const [text, failed] of [['', false], ['partial answer', true]] as const) {
+    printed = []; process.exitCode = 0;
+    await runChatTurnCli({
+      cfg: getUserConfig(), userText: 'Write a document.', explicitSessionId: undefined, reuseActive: false, forceNew: true, json: true,
+      runTurn: async () => ({ text, failed, provider: 'fake', model: 'fake', meta: {} as RunTurnResult['meta'], usedTokens: 0, droppedMessages: 0, memoryIds: [] }),
+    });
+    expect(JSON.parse(printed[0]!).incomplete).toBe(true);
+    expect(process.exitCode).toBe(1);
+  }
+});

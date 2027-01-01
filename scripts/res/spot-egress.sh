@@ -20,12 +20,14 @@ spot_egress() {
   names=$(jq -er --arg live "$live" '
     (.gateway.url // .relay | capture("^https://(?<name>[a-z0-9.-]+)$").name) as $relay |
     (.gateway.egress // .egress) as $e |
-    (if .gateway.isolated then $e.gcs
-     elif .transport == "gateway" then $e.gcs + $e.github + $e.packages
+    (if .gateway.store == "s3" then [] else $e.gcs end) as $files |
+    (if .gateway.isolated and .gateway.store == "s3" then 0 else 1 end) as $least |
+    (if .gateway.isolated then $files
+     elif .transport == "gateway" then $files + $e.github + $e.packages
      else $e.github + $e.packages + (if $live == "" then $e.derp
        else ($e.derp | map(select(test("^derp[0-9]") | not))) + ($live | split(" ")) end) end) + [$relay] |
-    select(length > 1 and all(.[]; test("^[a-z0-9][a-z0-9.-]+$"))) | join(" ")' <<<"$offer") || die 2 "Invalid spot endpoints"
-  printf "cat >/usr/local/sbin/spot-egress <<'FIREWALL'\n#!/bin/bash\nset -euo pipefail\nnames='%s'\nhq='%s'\n" "$names" "$hq"
+    select(length > $least and all(.[]; test("^[a-z0-9][a-z0-9.-]+$"))) | join(" ")' <<<"$offer") || die 2 "Invalid spot endpoints"
+  printf "cat >/usr/local/sbin/spot-egress <<'FIREWALL'\n#!/bin/bash\nset -euo pipefail\nnames='%s'\nhq='%s'\nstore='%s'\n" "$names" "$hq" "${STORE_RANGES:-}"
   cat <<'BOOT'
 # SPOT-EGRESS-KEEPS-LIVE-ADDRESSES: DNS hands out a few of a name's addresses at a time. Dropping the others on every refresh cut live
 # connections (12-22: the tailnet control link stalled for 4-33 min, and a healthy spot was retired). Keep what these names gave in the last hour.
@@ -41,6 +43,8 @@ gid=$(getent group spotnotice | cut -d: -f3)
 direct=$(cat /etc/spot-hq-direct 2>/dev/null || true)
 v4='^(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}$'
 [[ $direct =~ $v4 ]] || direct=''
+# The published ranges of the file store: its name gives other addresses every few seconds (SPOT-PULL-FILES-S3).
+[[ -z $store ]] || store="ip daddr { $store } tcp dport 443 accept"
 nft -f - <<RULES
 add table inet spot
 flush table inet spot
@@ -58,6 +62,7 @@ table inet spot {
   ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 198.18.0.0/15, 224.0.0.0/3 } counter drop
   ${direct:+meta skuid 0 ip daddr $direct udp sport 41641 accept}
   ip daddr { $ips } tcp dport 443 accept
+  $store
   counter drop
  }
 }

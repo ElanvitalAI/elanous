@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-SAYS-THAT-ONE-IS-ENOUGH": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Partial: the core turn answers a short explicit request alone and shows both estimates; follow-up routing from chat to the selected multi-AI workflow is not yet checked."
+    }
+  }
+}

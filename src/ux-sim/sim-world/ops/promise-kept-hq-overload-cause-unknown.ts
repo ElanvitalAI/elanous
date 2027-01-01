@@ -111,6 +111,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
             if (!orderBody || !bodies.includes(orderBody) || !new RegExp(`(?:^|[·\\s])unobserved\\s*[:=]\\s*${unobserved}(?=$|[·\\s])`, 'u').test(orderBody)) {
               return simWorldFailure(`${unobserved ? 'E1' : 'C1'}: expected sent measured-cpu order body to display unobserved: ${unobserved}, observed order body ${JSON.stringify(orderBody)} and sent bodies ${JSON.stringify(bodies)}`, 'unobserved count mismatch');
             }
+            if (unobserved === 0 && !orderBody.includes('unobserved: 0')) {
+              return simWorldFailure(`C1: expected the second-look order to explicitly display unobserved: 0, observed order body ${JSON.stringify(orderBody)}`, 'literal unobserved zero mismatch');
+            }
             const persisted = readTicks(root, mandate).at(-1);
             const persistedOverload = [persisted?.heal, ...(persisted?.also ?? [])].find(h => h?.symptom === 'hq-overload');
             const persistedOrders = persistedOverload?.orders ?? [];

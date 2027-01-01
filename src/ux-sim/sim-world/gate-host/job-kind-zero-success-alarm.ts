@@ -18,7 +18,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const policy = loadIncidentPolicy().policy!;
     const alarm = kinds.desk.zeroSuccess!;
     const windowMs = alarm.windowMin * 60_000;
-    const doctor = loadDoctor();
+    const loaded = loadDoctor(), real = loaded.policy.probe_limits!.job_kind_zero_success!;
+    // The product gives this reading five real seconds. Here ten runs share a server: on 12-29 a loaded one took longer, so nothing was stored and the next
+    // reading was a new one (red on main too). The scene waits a minute; that the product still says five seconds is asked right here.
+    if (real.timeout_ms !== 5_000) return { ok: false, diff: `The product's limit is ${real.timeout_ms} ms, not 5000` };
+    const doctor = { ...loaded, policy: { ...loaded.policy, probe_limits: { ...loaded.policy.probe_limits, job_kind_zero_success: { ...real, timeout_ms: 60_000 } } } };
     const kind = 'land-facts';
     const key = `${JOB_KIND_ZERO_SUCCESS}:${kind}`;
     const owner = 'GATE-DESK';

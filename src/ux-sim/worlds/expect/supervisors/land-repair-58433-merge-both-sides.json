@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-58433-MERGE-BOTH-SIDES": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Exercises automatic and manual rollback and the delivered spot canary harvest order."
+    }
+  }
+}

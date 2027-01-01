@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GRAPH-RUNNER-INTEGRATED-ENTRY-EVIDENCE": {
+      "expect": "green",
+      "greenSince": "2027-01-01 CORE-FINDINGS-GRAPH-RUNNER-2-4",
+      "reason": "The integrated parent scene exercises the existing scenarios and the three repair-specific entry checks."
+    }
+  }
+}

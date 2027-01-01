@@ -1,7 +1,7 @@
 // SIM-WORLD supervisors · CONTRACT-GATE-CENTRAL (0.4.20 P0 · OP 12-18 20:1x · 대표 «요구사항은 중앙화 로직을 통과해 진행»).
 // Done-when: the pregate launcher's core-proof step plans the PR's bound cells' PRESENT core contract scenes («contract-scene:
 // <CELL>·<world>/<SCENE>») and the gate worker RUNS them on the gate tree through `work cell contract-scenes` — a red or
-// expected-red scene = RED «contract-scene-red», a run that cannot finish = unmeasured (rc 2 · never a pass).
+// expected-red scene = RED «contract-scene-red», a run that cannot finish = said in the receipt (rc 2 · never green).
 // S: 12-18 — 32 PRs landed with contract cells the judge then refused (greens 0/h): registered was read as proved.
 // Drives the REAL launcher (pregate.py main() with launcher argv) → its REAL core-proof call (`bin/elanous.mjs work cell core-proof`
 // on a board in an isolated universe · gh / ls-remote / host pick / ssh dispatch are the only stubs) → the plan it parses → the worker
@@ -10,9 +10,9 @@
 //   C1  PR head = this checkout ⊕ one commit flipping a real baseline-red scene's registry row to green (the 12-18 shape: registered
 //       green · runs red). A cell whose core is UX-MAIL-379332 → launcher plans it → worker LIGHT_PASS (green) · a cell whose core
 //       is HEAL-LADDER-SURGERY-QUICKWIN → launcher plans it (registry says green) → worker RED contract-scenes_RED
-//   E1  a scene that cannot run on the worker tree → worker RED CONTRACT_SCENES_UNMEASURED (never a pass)
+//   E1  a scene that cannot run on the worker tree → the check goes on and the receipt says «core scene not measured» (never green)
 //   E2  two cells sharing one scene → it runs once, both cells named · a cell without a contract and a PR without a cell → no
-//       plan (no effect) · an absent core scene stays core-proof's own RED (rc 1 · never planned) · the C0 device row is a world,
+//       plan (no effect) · an absent core scene is named by core-proof (rc 1 · never planned) · the C0 device row is a world,
 //       never planned
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -176,7 +176,7 @@ export async function runContractGateScene(): Promise<ContractGateResult> {
   return {
     presentCode: present.code, plan: plan.map(formatContractScene),
     e2e,
-    unmeasured: [unmeasured.rc, unmeasured.status, unmeasured.failure],
+    unmeasured: [unmeasured.rc, unmeasured.status, unmeasured.failure, unmeasured.contractScenes],
     unmeasuredLine: /^contract-scene-unmeasured: CGC-ABSENT·supervisors\/GOAL-CGC-NEVER-WRITTEN /mu.test(unmeasured.raw ?? ''),
     sharedPlan: sharedPlan.map(s => s.cell), sharedRuns: runs.length, sharedGreen: sharedRun.green,
     absentCode: absent.code, absentPlanned: contractScenePlan(absent.stdout).length,
@@ -190,7 +190,7 @@ const EXPECT: ContractGateResult = {
     '48111': { launcher: 'dispatched', plan: `CGC-GREEN·${PRESENT}`, worker: 0, status: 'LIGHT_PASS_NOT_FULL_GATE', failure: null, contractScenes: 'green' },
     '48112': { launcher: 'dispatched', plan: `CGC-RED·${RED}`, worker: 1, status: 'RED', failure: 'contract-scenes_RED', contractScenes: 'red' },
   },
-  unmeasured: [1, 'RED', 'CONTRACT_SCENES_UNMEASURED'], unmeasuredLine: true,
+  unmeasured: [0, 'LIGHT_PASS_NOT_FULL_GATE', null, 'noted'], unmeasuredLine: true,
   sharedPlan: ['CGC-PRESENT', 'CGC-SHARED'], sharedRuns: 1, sharedGreen: [`CGC-PRESENT·${PRESENT}`, `CGC-SHARED·${PRESENT}`],
   absentCode: 1, absentPlanned: 0, nonePlanned: 0, noneCode: 0,
 };

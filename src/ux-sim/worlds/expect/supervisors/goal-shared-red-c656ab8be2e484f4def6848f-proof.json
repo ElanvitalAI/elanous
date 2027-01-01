@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-C656AB8BE2E484F4DEF6848F-PROOF": {
+      "expect": "green",
+      "greenSince": "SHARED-RED-C656AB8BE2E484F4DEF6848F",
+      "reason": "Release graph v2 notifications cover publish and verify outcomes, supported values, and the associated check."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-E8DEB08E1C29A3383C152425-PROOF": {
+      "expect": "green",
+      "reason": "Focused strict fleet pool typecheck and real placement scene preserve unrelated work.",
+      "greenSince": "2026-12-30 SHARED-RED-E8DEB08E1C29A3383C152425"
+    }
+  }
+}

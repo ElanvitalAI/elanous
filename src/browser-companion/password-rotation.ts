@@ -12,7 +12,12 @@ const fields = `const form = this.form;
       fresh.length + current.length !== passwords.length ||
       passwords.some(el => el.disabled || el.readOnly || !${SAFE_FORM}(el))) return false;`;
 const CHECK = `function () { ${fields} return this.ownerDocument.location.hostname.toLowerCase(); }`;
+const LIMIT = `function () { ${fields}
+  const limits = fresh.map(el => el.maxLength).filter(n => n >= 0);
+  return limits.length ? Math.min(...limits) : null;
+}`;
 const FILL = `function (previous, next) { ${fields}
+  if (fresh.some(el => el.maxLength >= 0 && next.length > el.maxLength)) return false;
   const fill = ${FILL_FIELD_FUNCTION};
   for (const el of current) if (!fill.call(el, previous, true)) return false;
   for (const el of fresh) if (!fill.call(el, next, true)) return false;
@@ -51,6 +56,10 @@ export async function rotatePassword(cdp: Cdp, host: string, vault: SiteVault, a
     if (!await ask()) throw new BrowserActionError('consent-denied', 'Password rotation was not approved.');
     // Consent may have navigated or replaced the form. Recheck before touching the vault.
     if (await call(CHECK) !== host) throw new BrowserActionError('refused', 'The password-change form changed. Ask again.');
+    const most = await call(LIMIT);
+    if (most !== null && (typeof most !== 'number' || !Number.isSafeInteger(most) || most < 0)) {
+      throw new BrowserActionError('refused', 'The password-change form limit could not be read.');
+    }
     let submitted = false;
     const revision = await vault.rotate(host, async (previous, next) => {
       if (await call(FILL, [previous, next]) !== true) throw new Error('fill failed');
@@ -58,7 +67,7 @@ export async function rotatePassword(cdp: Cdp, host: string, vault: SiteVault, a
         if (await call(SUBMIT_FORM_FUNCTION) !== true) throw new Error('submit failed');
         submitted = true;
       }
-    }, account);
+    }, account, most);
     return { filled: ['new-password'], host, revision, submitted,
       notice: `${submitted ? 'The new password was submitted' : 'The new password was filled but not submitted'}. The saved sign-in still has the old password, and the vault keeps both. ` +
         `When the site shows a result, call this tool again with rotate on a ${host} page: Elanous asks the person whether the site accepted it.` };

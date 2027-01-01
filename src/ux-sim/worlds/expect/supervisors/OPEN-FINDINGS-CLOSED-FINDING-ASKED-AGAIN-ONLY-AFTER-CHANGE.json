@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OPEN-FINDINGS-CLOSED-FINDING-ASKED-AGAIN-ONLY-AFTER-CHANGE": {
+      "expect": "green",
+      "greenSince": "OPEN-FINDINGS-CLOSED-FINDING-ASKED-AGAIN-ONLY-AFTER-CHANGE",
+      "reason": "A standard merge landing can be followed by a recorded repair landing; invalid evidence is refused."
+    }
+  }
+}

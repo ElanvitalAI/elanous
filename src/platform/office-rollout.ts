@@ -18,6 +18,11 @@ export type RolloutPorts = {
   artifact(version: string): Promise<Artifact>;
   install(target: Target, plan: Plan, artifact: Artifact, timeoutMs: number): Promise<InstallResult>;
   screen(target: Target): Promise<Screen | null>;
+  doctor?(target: Target, plan: Plan, timeoutMs: number): Promise<InstallResult>;
+  // The shipped install operation also performs doctor in its remote session.
+  installIncludesDoctor?: boolean;
+  // A null probe means the remote outcome cannot be established safely.
+  probeInstall?(target: Target, plan: Plan): Promise<'installed' | 'not-installed' | null>;
 };
 export function rolloutPolicy() {
   const p = parse(readFileSync(join(policiesDir(), 'office-rollout.yaml'), 'utf8'));
@@ -56,7 +61,7 @@ async function officialArtifact(version: string): Promise<Artifact> {
       typeof file.sha512 !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(file.sha512)) throw new Error('Feed artifact refused');
   return { url: url.href, sha512: file.sha512, version };
 }
-const reasons = new Set(['uac-required', 'install-failed', 'doctor-unavailable', 'doctor-failed', 'signature-refused', 'installed']);
+const reasons = new Set(['uac-required', 'install-failed', 'doctor-unavailable', 'doctor-failed', 'signature-refused', 'clock-skew', 'installed']);
 export function decodeInstallResult(stdout: string): InstallResult {
   try {
     const { status, reason, win32 } = JSON.parse(stdout);
@@ -73,7 +78,14 @@ export type RolloutSystem = { platform: string; shell(): string };
 const here: RolloutSystem = { platform: process.platform, shell: () => resolvePowerShell().file };
 const production = (system: RolloutSystem): RolloutPorts => ({
   artifact: officialArtifact,
-  install: (target, plan, artifact, timeoutMs) => new Promise(resolveResult => {
+  installIncludesDoctor: true,
+  install: (target, plan, artifact, timeoutMs) => remote(system, target, plan, artifact, timeoutMs, 'install'),
+  doctor: (target, plan, timeoutMs) => remote(system, target, plan, undefined, timeoutMs, 'doctor'),
+  // A remoting session cannot prove an interactive desktop opened. Never infer success from an installer exit.
+  screen: async () => null,
+});
+function remote(system: RolloutSystem, target: Target, plan: Plan, artifact: Artifact | undefined, timeoutMs: number, stage: 'install' | 'doctor'): Promise<InstallResult> {
+  return new Promise(resolveResult => {
     if (system.platform !== 'win32') return resolveResult({ status: 'failed', reason: 'windows-required' });
     const shell = system.shell();
     const child = execFile(shell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File',
@@ -84,11 +96,9 @@ const production = (system: RolloutSystem): RolloutPorts => ({
     });
     // No target, publisher, credentials or codes in process argv or diagnostic logs.
     child.stdin?.on('error', () => {});
-    child.stdin?.end(JSON.stringify({ target, configurationName: plan.configurationName, publisher: plan.publisher, artifact }));
-  }),
-  // A remoting session cannot prove an interactive desktop opened. Never infer success from an installer exit.
-  screen: async () => null,
-});
+    child.stdin?.end(JSON.stringify({ target, configurationName: plan.configurationName, publisher: plan.publisher, artifact, stage }));
+  });
+}
 
 /** Real entry point shared by the administrative CLI and synthetic transport scenes. */
 export async function runOfficeRollout(options: { root?: string; retry?: boolean; ports?: RolloutPorts; system?: RolloutSystem } = {}): Promise<Receipt> {
@@ -121,15 +131,16 @@ export async function runOfficeRollout(options: { root?: string; retry?: boolean
     const previous: Receipt | undefined = options.retry ? JSON.parse(readFileSync(receiptPath, 'utf8')) : undefined;
     if (previous && previous.planDigest !== planDigest) throw new Error('Rollout plan changed; start a new rollout');
     const receipt: Receipt = { schema: 1, planDigest, rows: plan.targets.map(t =>
-      previous?.rows.find(r => r.id === t.id && r.status === 'verified') ?? { id: t.id, status: 'needs-human', reason: 'not-started', version: null }) };
+      previous?.rows.find(r => r.id === t.id) ?? { id: t.id, status: 'needs-human', reason: 'not-started', version: null }) };
     const save = () => {
-      writeFileSync(receiptPath + '.tmp', JSON.stringify(receipt, null, 2) + '\n', { mode: 0o600 });
+      // ps1-encoding: not-ps1 staged rollout receipt is JSON
+    writeFileSync(receiptPath + '.tmp', JSON.stringify(receipt, null, 2) + '\n', { mode: 0o600 });
       renameSync(receiptPath + '.tmp', receiptPath);
     };
     save();
     let artifact: Artifact;
     try { artifact = await ports.artifact(plan.version); if (artifact.version !== plan.version) throw new Error(); }
-    catch { receipt.rows.forEach(r => { if (r.status !== 'verified') { r.status = 'failed'; r.reason = 'feed-unavailable-or-refused'; } }); save(); return receipt; }
+    catch { receipt.rows.forEach(r => { if (r.status !== 'verified' && r.reason === 'not-started') { r.status = 'failed'; r.reason = 'feed-unavailable-or-refused'; } }); save(); return receipt; }
     let cursor = 0;
     let workerError: unknown;
     const workers = Array.from({ length: Math.min(rolloutPolicy().throttleLimit, plan.targets.length) }, async () => {
@@ -137,17 +148,35 @@ export async function runOfficeRollout(options: { root?: string; retry?: boolean
         const index = cursor++, target = plan.targets[index]!, row = receipt.rows[index]!;
         if (row.status === 'verified') continue;
         try {
-          row.reason = 'remote-outcome-unknown'; save();
+          const checkpoint = () => { try { save(); } catch (error) { workerError ??= error; throw error; } };
           try {
-            const installed = await ports.install(target, plan, artifact, rolloutPolicy().timeoutMs);
-            if (installed.status !== 'installed') { row.status = installed.status; row.reason = installed.reason; }
-            else {
-              const screen = await ports.screen(target);
-              row.version = screen?.version ?? null;
-              row.status = screen === null ? 'needs-human' : screen.opened && screen.version === plan.version ? 'verified' : 'failed';
-              row.reason = screen === null ? 'skydive-check-required' : row.status === 'verified' ? 'first-screen-verified' : 'first-screen-mismatch';
+            // Persist the boundary before each remote operation. A lost install response
+            // must never be interpreted as permission to install again.
+            let stage: 'install' | 'doctor' | 'screen' =
+              ['doctor-failed', 'doctor-unavailable', 'doctor-outcome-unknown'].includes(row.reason) ? 'doctor' :
+              ['skydive-check-required', 'first-screen-mismatch', 'screen-outcome-unknown'].includes(row.reason) ? 'screen' : 'install';
+            if (row.reason === 'remote-outcome-unknown') {
+              const observed = await ports.probeInstall?.(target, plan) ?? null;
+              if (observed === null) { row.status = 'needs-human'; checkpoint(); continue; }
+              stage = observed === 'installed' ? 'doctor' : 'install';
             }
-          } catch { row.status = 'needs-human'; row.reason = 'remote-outcome-unknown'; }
+            if (stage === 'install') {
+              row.status = 'needs-human'; row.reason = 'remote-outcome-unknown'; checkpoint();
+              const installed = await ports.install(target, plan, artifact, rolloutPolicy().timeoutMs);
+              if (installed.status !== 'installed') { row.status = installed.status; row.reason = installed.reason; checkpoint(); continue; }
+              stage = ports.installIncludesDoctor ? 'screen' : 'doctor';
+            }
+            if (stage === 'doctor') {
+              row.status = 'needs-human'; row.reason = 'doctor-outcome-unknown'; checkpoint();
+              const result = await ports.doctor?.(target, plan, rolloutPolicy().timeoutMs);
+              if (result && result.status !== 'installed') { row.status = result.status; row.reason = result.reason === 'remote-outcome-unknown' ? 'doctor-outcome-unknown' : result.reason; checkpoint(); continue; }
+            }
+            row.status = 'needs-human'; row.reason = 'screen-outcome-unknown'; checkpoint();
+            const screen = await ports.screen(target);
+            row.version = screen?.version ?? null;
+            row.status = screen === null ? 'needs-human' : screen.opened && screen.version === plan.version ? 'verified' : 'failed';
+            row.reason = screen === null ? 'skydive-check-required' : row.status === 'verified' ? 'first-screen-verified' : 'first-screen-mismatch';
+          } catch (error) { if (workerError) throw error; row.status = 'needs-human'; }
           save();
         } catch (error) {
           workerError ??= error;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/DROPPED-GREEN-IS-CHECKED-AGAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "A green car dropped by a broken checking server is checked once elsewhere, with the cause recorded."
+    }
+  }
+}

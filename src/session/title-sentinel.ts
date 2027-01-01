@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { inShort } from '../share/shared-thing.js';
 
 export interface SessionTitleSentinelPolicy {
   schema: number;
@@ -83,7 +84,7 @@ export function deriveSessionTitleFromContent(
 ): string | null {
   // The line that carries an attached file's place on disk is for the assistant. The title is what the person wrote, else the file's name.
   let attached = '';
-  const text = extractTextFromContent(content).replace(/^\[attached\] (.+)$/gmu, (_line, path: string) => { attached ||= path.trim().split(/[\\/]/).at(-1)!; return ''; });
+  const text = inShort(extractTextFromContent(content)).replace(/^\[attached\] (.+)$/gmu, (_line, path: string) => { attached ||= path.trim().split(/[\\/]/).at(-1)!; return ''; });
   const collapsed = text.replace(/\s+/g, ' ').trim() || attached;
   if (!collapsed) return null;
   return collapsed.slice(0, policy.maxTitleLength).trim() || null;

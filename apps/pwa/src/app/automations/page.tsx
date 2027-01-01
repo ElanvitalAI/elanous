@@ -4,6 +4,11 @@
 // and the chat ScheduleCard's link land here. The person's own Automations first, with their title, a readable time, Stop and Delete;
 // every other schedule the daemon lists stays folded below (GET /v1/schedules).
 import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
+import { buttonVariants } from '@/components/ui/button';
+import { EventRules } from '@/components/automations/EventRules';
+import { PageFrame, PageSection } from '@/components/shell/PageFrame';
+import { ProblemLine } from '@/components/shell/ProblemLine';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { useKorean, useWords } from '@/lib/screen-words';
 import { momentText, repeatText, zoneText } from '../../../../../src/domains/schedule-words';
@@ -56,22 +61,26 @@ export default function AutomationsPage() {
   const stateText = (state: string): string =>
     state === 'live' || state === 'on' ? words('On') : state === 'firing' ? words('Running now') : state === 'off' || state === 'paused' ? words('Stopped')
       : state === 'stale' ? words('It did not run when it should') : state;
-  const button = 'rounded-md border border-border px-2 py-1 text-xs hover:bg-accent disabled:opacity-50';
   return (
-    <div className="mx-auto max-w-3xl space-y-4 px-6 py-6" data-el="automations.page">
-      <h1 className="text-lg font-semibold">{words('Automations')}</h1>
-      {error && <p className="text-sm text-destructive" data-el="automations.error">{words('Could not load automations: {why}', { why: error })}</p>}
-      {problem && <p className="text-sm text-destructive" role="alert" data-el="automations.problem">{words('It could not be changed: {why}', { why: words(problem) })}</p>}
+    <div data-el="automations.page">
+    <PageFrame title={words('Automations')}>
+      <EventRules />
+      <PageSection title={words('At a set time')}>
+      {error && <ProblemLine said="Automations could not be loaded. Open this screen again in a moment." raw={error} data-el="automations.error" />}
+      {problem && <ProblemLine said="It could not be changed." raw={problem} data-el="automations.problem" />}
       {!error && rows === null && <p className="text-sm text-muted-foreground">{words('Loading…')}</p>}
-      {rows && mine.length === 0 && <p className="text-sm text-muted-foreground" data-el="automations.empty">{words('No automations yet. Ask in the chat, for example: «Every Monday at 9, summarize my open tasks.»')}</p>}
+      {rows && mine.length === 0 && <div className="space-y-3" data-el="automations.empty">
+        <p className="text-sm text-muted-foreground">{words('No automations yet. Ask in the chat, for example: «Every Monday at 9, summarize my open tasks.»')}</p>
+        <Link href="/chat" prefetch={false} className={buttonVariants({ variant: 'outline' })}>{words('Ask in the chat')}</Link>
+      </div>}
       {mine.length > 0 && (
-        <>
-          <ul className="divide-y divide-border rounded-md border border-border" data-el="automations.list">
+        <div className="space-y-2">
+          <ul className="divide-y divide-border rounded-lg border border-border bg-card" data-el="automations.list">
             {mine.map((row) => {
               const { title, rule, timeZone, old, conversationGone } = row.automation!;
               const on = row.state !== 'off';
               return (
-                <li key={row.id} className="flex flex-wrap items-center gap-3 px-4 py-3 text-sm" data-el={`automations.row.${row.id}`} data-on={on}>
+                <li key={row.id} className="flex flex-wrap items-center gap-2 px-4 py-3 text-sm" data-el={`automations.row.${row.id}`} data-on={on}>
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-medium">{title}</div>
                     <div className="text-xs text-muted-foreground">{repeatText(rule, korean) ?? words('When: {when}', { when: on && row.next[0] ? momentText(row.next[0], korean, timeZone) : '' })}</div>
@@ -83,14 +92,14 @@ export default function AutomationsPage() {
                   {deleting === row.id ? (
                     <>
                       <span className="text-xs">{words('Delete for good?')}</span>
-                      <button type="button" className={button} disabled={busy} onClick={() => void act(row.id, 'delete')}>{words('Delete')}</button>
-                      <button type="button" className={button} disabled={busy} onClick={() => setDeleting(null)}>{words('Keep')}</button>
+                      <button type="button" disabled={busy} onClick={() => void act(row.id, 'delete')}>{words('Delete')}</button>
+                      <button type="button" disabled={busy} onClick={() => setDeleting(null)}>{words('Keep')}</button>
                     </>
                   ) : (
                     <>
-                      {old && <button type="button" className={button} disabled={busy} onClick={() => void act(row.id, 'move')}>{words('Move to the new way')}</button>}
-                      <button type="button" className={button} disabled={busy} onClick={() => void act(row.id, on ? 'disable' : 'enable')}>{words(on ? 'Stop' : conversationGone ? 'Start again in a new chat' : 'Start again')}</button>
-                      <button type="button" className={button} disabled={busy} onClick={() => setDeleting(row.id)}>{words('Delete')}</button>
+                      {old && <button type="button" disabled={busy} onClick={() => void act(row.id, 'move')}>{words('Move to the new way')}</button>}
+                      <button type="button" disabled={busy} onClick={() => void act(row.id, on ? 'disable' : 'enable')}>{words(on ? 'Stop' : conversationGone ? 'Start again in a new chat' : 'Start again')}</button>
+                      <button type="button" disabled={busy} onClick={() => setDeleting(row.id)}>{words('Delete')}</button>
                     </>
                   )}
                 </li>
@@ -98,12 +107,12 @@ export default function AutomationsPage() {
             })}
           </ul>
           <p className="text-xs text-muted-foreground">{words('They run while this computer is on, also with the window closed. One missed while it was off runs once, when it is on again.')}</p>
-        </>
+        </div>
       )}
       {others.length > 0 && (
         <details className="text-sm" data-el="automations.others">
           <summary className="cursor-pointer text-xs text-muted-foreground">{words('Other schedules on this computer ({count})', { count: others.length })}</summary>
-          <ul className="mt-2 divide-y divide-border rounded-md border border-border">
+          <ul className="mt-2 divide-y divide-border rounded-lg border border-border bg-card">
             {others.map((row) => (
               <li key={row.id} className="flex items-center gap-3 px-4 py-2 text-xs" data-el={`automations.row.${row.id}`}>
                 <span className="min-w-0 flex-1 truncate">{row.name}</span>
@@ -114,6 +123,8 @@ export default function AutomationsPage() {
           </ul>
         </details>
       )}
+      </PageSection>
+    </PageFrame>
     </div>
   );
 }

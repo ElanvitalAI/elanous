@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-DOOR-ON-DESIGN-HOME": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The Design home opens documents of the current project, including an empty project."
+    }
+  }
+}

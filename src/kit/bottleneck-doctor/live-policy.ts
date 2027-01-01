@@ -18,6 +18,10 @@ export function loadDoctor(root = resolve(import.meta.dir, '../../..')) {
     }
   }
   if (!policy?.order?.length || !policy.checks || !policy.brain_grades?.length) throw new Error('Invalid cos-capacity doctor policy');
+  const hq = policy.hq_overload_infra;
+  if (hq && (typeof hq.enabled !== 'boolean' || !hq.host?.trim() || !hq.cause?.trim() || !hq.action?.trim() ||
+    !Number.isFinite(hq.infra_ratio_at_least) || hq.infra_ratio_at_least < 0 || hq.infra_ratio_at_least > 1))
+    throw new Error('Invalid bottleneck doctor HQ overload policy');
   const gone = policy.symptom_gone_ticks;
   if (gone !== undefined && (!Number.isInteger(gone) || gone < 1)) throw new Error('Invalid bottleneck doctor symptom_gone_ticks: an integer >= 1');
   const parkFresh = policy.park_fresh_min;

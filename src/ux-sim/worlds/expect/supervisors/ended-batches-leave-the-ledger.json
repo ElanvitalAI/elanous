@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ENDED-BATCHES-LEAVE-THE-LEDGER": {
+      "expect": "green",
+      "greenSince": "2026-12-29 ENDED-BATCHES-LEAVE-THE-LEDGER (this PR)",
+      "reason": "Batches that ended more than two days ago live in one file per day beside the ledger; a look-up by id, the run table, the report, the capsule KPI and the door still find every one of them, a changed one comes back, and a copy of the ledger is kept before the first one leaves"
+    }
+  }
+}

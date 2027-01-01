@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PHASE-BUDGET-HANDS-WIRE
+    module: src/ux-sim/sim-world/supervisors/PHASE-BUDGET-HANDS-WIRE.ts

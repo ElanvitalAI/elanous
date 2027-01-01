@@ -2,9 +2,11 @@
 // folder that stands for the bucket and folders that stand for the servers. No network, no cloud, no login.
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { dirname, join, resolve } from 'node:path';
-import { catchupStep, loadSpotPolicy, offerArg, refusedPacks, launchSha, startSpotPacks, type SpotDeps } from '../../../res-graphs/spot-workers.js';
+import { keptBun } from '../../../kit/server-bun/index.js';
+import { catchupStep, latePackKinds, loadSpotPolicy, offerArg, refusedPacks, launchSha, startSpotPacks, type SpotDeps } from '../../../res-graphs/spot-workers.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 const ROOT = resolve(import.meta.dir, '../../../..'), BOX = 'aarch64-2.39', SRC = 'source/repo';
@@ -15,16 +17,18 @@ function world(universe: string) {
   const bin = join(universe, 'bin'), bucket = join(universe, 'bucket/spot-source'), home = (h: string) => join(universe, h), log = join(universe, 'log');
   for (const d of [bin, bucket, home('hq')]) mkdirSync(d, { recursive: true });
   const tool = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
-  const env = { PATH: `${bin}:${process.env.PATH}`, HOME: home('hq'), TMPDIR: universe, ELANOUS_CLOUD_CLI_DIR: bin, GIT_CONFIG_NOSYSTEM: '1', LANG: 'C' };
+  const env = { PATH: `${bin}:${process.env.PATH}`, HOME: home('hq'), TMPDIR: universe, ELANOUS_CLOUD_CLI_DIR: bin, GIT_CONFIG_NOSYSTEM: '1', LANG: 'C', NODE_ENV: process.env.NODE_ENV ?? 'test' };
   const sh = (cmd: string, args: string[], input = '') => spawnSync(cmd, args, { cwd: ROOT, encoding: 'utf8', input, env });
   // Like a login on that server: its own home and its own kind of machine.
   tool('ssh', `while [[ $1 == -* ]]; do [[ $1 == -o ]] && shift; shift; done; h=$1; shift; [[ ! -e ${universe}/$h/slow || $* != *'bash -s -- '* ]] || exec sleep 600; [[ -d ${universe}/$h ]] || exit 255; echo "ssh $h" >> ${log}; cd ${universe}/$h && exec env -i PATH="$PATH" HOME="${universe}/$h" BOX="$(cat ${universe}/$h/box)" GIT_CONFIG_NOSYSTEM=1 LANG=C bash -c "$*"`);
   tool('uname', '[[ ${1:-} == -m && -n ${BOX:-} ]] && echo "${BOX%-*}" || /usr/bin/uname "$@"');
   tool('getconf', '[[ $1 == GNU_LIBC_VERSION && -n ${BOX:-} ]] && echo "glibc ${BOX#*-}" || /usr/bin/getconf "$@"');
   tool('sudo', '[[ $1 == -n ]] && shift; exec "$@"'); for (const t of ['systemctl', 'loginctl', 'unshare', 'chown', 'tailscale']) tool(t, 'exit 0');
+  for (const t of ['ps', 'df']) tool(t, `[[ ! -e $HOME/${t}-says ]] || exec cat $HOME/${t}-says; exec /bin/${t} "$@"`);
   tool('install', 'mkdir -p "${@: -1}"');
   tool('systemd-run', 'case " $* " in *" --scope "*) echo 67108864; exit;; esac; while [[ $1 != bash ]]; do shift; done; exec "$@"');
   tool('eln', `[[ -n \${TREE:-} || ! -e $HOME/.local/share/elanous/current/broken ]] || exit 1; case "$1" in --version) cat "$HOME/.local/share/elanous/current/commit" 2>/dev/null || echo ${'a'.repeat(40)};; self-update) echo "built $(basename "$HOME")" >> ${log}; w=$(git -C "$HOME/${SRC}" rev-parse HEAD); cd "$HOME/.local/share/elanous"; v=0.0.1-\${w:0:12}; [[ ! -e versions/$v ]] || v+=-again; mkdir -p "versions/$v/node_modules/elanous"; echo "$w" > "versions/$v/commit"; ln -sfn "versions/$v" current;; secret) echo "export ${loadSpotPolicy().providers.joinKeySecret}='made-up'";; esac`);
+  tool('node', 'echo 25.0.1');
   tool('bun', `[[ $1 == install ]] && exit; [[ $1 != bin/elanous.mjs ]] || { shift; echo "from the checkout $(basename "$HOME")" >> ${log}; TREE=1 exec eln "$@"; }; exec ${process.execPath} "$@"`);
   // The bucket: a folder. A GET address is the file itself; the upload address is the real one, and curl puts it into the folder.
   tool('aws', `B=${universe}/bucket;  case "$1 $2" in
@@ -46,6 +50,9 @@ function world(universe: string) {
     if (commit) git(h, 'checkout', '-q', '--detach', commit);
     const at = git(h, 'rev-parse', 'HEAD'), v = `0.0.1-${at.slice(0, 12)}`, app = join(share, 'versions', v, 'node_modules/elanous');
     put(join(app, 'program.ts'), readFileSync(join(home(h), SRC, 'program.ts'), 'utf8')); put(join(app, 'apps/pwa/out/page.js'), 'the built screen');
+    // The Bun of a server is the one its version is set to; the image of a new machine may hold an older one.
+    const bun = '#!/bin/sh\necho 9.9.1\n', sum = createHash('sha256').update(bun).digest('hex');
+    put(join(app, 'graphs/policies/server-bun.yaml'), `version: 9.9.1\nsha256:\n  9.9.1:\n    linux-x64: ${sum}\n    linux-arm64: ${sum}\n`); put(join(home(h), '.bun/bin/bun'), bun); chmodSync(join(home(h), '.bun/bin/bun'), 0o755);
     put(join(share, 'versions', v, 'commit'), at); symlinkSync(`versions/${v}`, join(share, 'current'));
     put(join(share, 'install.json'), JSON.stringify({ versionDir: `versions/${v}`, source: join(home(h), SRC), commit: at }, null, 2));
     put(join(home(h), SRC, 'node_modules/dep/index.js'), `modules of ${h}`);
@@ -103,19 +110,31 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     w.server('behind', old); assert.match(String(w.make('behind', hq)), /its installed version is/);
 
     // C1 one pack for the version, once, named by its own hash; the server that made it keeps none of it.
+    // A server on another Bun than the set one makes no pack.
+    const bunOf = (h: string) => join(w.home(h), '.bun/bin/bun'), set = readFileSync(bunOf('maker'), 'utf8'), older = '#!/bin/sh\necho 9.9.0\n';
+    w.put(bunOf('maker'), older); assert.match(String(w.make('maker', hq)), /its Bun \(9\.9\.0\) is not the one our servers are set to/); w.put(bunOf('maker'), set);
+    const headers = '.cache/node-gyp/25.0.1/include/node'; for (const f of ['node_api.h', 'openssl/archs/x.h']) w.put(join(w.home('maker'), headers, f), 'a header');
+    // A run of the installed program wrote its log beside it, with a link to the newest one by its whole path. That is no part of the program and stays behind.
+    const logs = join(maker.app, 'log'); w.put(join(logs, 'debug-1.log'), SECRETISH); symlinkSync(join(logs, 'debug-1.log'), join(logs, 'latest'));
     assert.deepEqual([w.make('maker', hq), w.make('maker', hq)].map(r => (r as { pack: string }).pack), ['made', 'already']);
     assert.equal(w.packs().length, 1); assert.equal(w.count('upload'), 1);
     assert.ok(!existsSync(join(w.home('maker'), '.elanous/spot-pack.tar.zst')));
     const pack = w.packs()[0]!;
 
     // C2 with E4: the machine before it was taken back in the middle of unpacking. The worker starts clean, builds nothing, and is on HQ's version.
-    const good = w.server('good', old); w.put(join(good.share, 'versions/.pack-999/half'), 'x');
+    const good = w.server('good', old); w.put(join(good.share, 'versions/.pack-999/half'), 'x'); w.put(bunOf('good'), older);
     // At boot its source checkout is not there yet, as on a cloud whose image has none.
     const checkout = join(w.home('good'), SRC); renameSync(checkout, `${checkout}.later`);
     assert.equal(w.boot('good', hq), `ok ${hq}`); renameSync(`${checkout}.later`, checkout);
     assert.deepEqual(w.version('good', hq), { eln: hq, pack: `ok ${hq}`, built: false });
+    assert.equal(spawnSync(bunOf('good'), ['--version'], { encoding: 'utf8' }).stdout, '9.9.1\n');
+    // The type check looks for this version beside the others. Without that file it takes the earlier checker, six times the memory.
+    assert.equal(readFileSync(keptBun(w.home('good'), '9.9.1'), 'utf8'), set);
     assert.deepEqual([w.count('built good'), readFileSync(good.modules, 'utf8'), halves(good.share), existsSync(join(w.home('good'), 'pack/pack'))], [0, 'modules of maker', [], false]);
     assert.equal(readFileSync(join(good.share, 'current/node_modules/elanous/apps/pwa/out/page.js'), 'utf8'), 'the built screen');
+    // An arm package without a ready build is compiled against Node's header files: they come with the pack, without the folder no build needs.
+    assert.deepEqual(['node_api.h', 'openssl/archs/x.h'].map(f => existsSync(join(w.home('good'), headers, f))), [true, false]);
+    assert.ok(!existsSync(join(good.share, 'current/node_modules/elanous/log')));
     const record = JSON.parse(readFileSync(join(good.share, 'install.json'), 'utf8')) as Record<string, string>;
     assert.deepEqual([record.commit, record.source, record.previous], [hq, join(w.home('good'), SRC), `versions/0.0.1-${old.slice(0, 12)}`]);
 
@@ -132,6 +151,24 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     fallback('expired', /^failed the bucket did not give it whole$/, () => w.flag('expired', true), () => w.flag('expired', false));
     fallback('no-answer', /^failed the bucket did not give it whole$/, () => w.flag('no-answer', true), () => w.flag('no-answer', false));
     fallback('unread', /^failed there is no pack for aarch64-2[.]39 yet$/, () => w.flag('unread', true), () => w.flag('unread', false));
+
+    // E1 observe HQ's production event, not the scene recorder's own fallback event.
+    // These are simulated failures, not measurements of onboarding on live spots.
+    const eventRoot = { root: join(ctx.universeRoot, 'fallback-events') };
+    const eventFile = join(eventRoot.root, 'spot-workers/events.jsonl');
+    const fallbackEvent = async (host: string, expected: string, prepare: () => void, restore: () => void) => {
+      w.server(host, old); prepare();
+      try { assert.equal(w.boot(host, hq), expected); } finally { restore(); }
+      const done = await w.hqStep(eventRoot, host, hq);
+      assert.equal(done.status, 0, `${host}: catch-up failed: ${done.stderr}`);
+      const events = existsSync(eventFile) ? readFileSync(eventFile, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+      const observed = events.filter(e => e.kind === 'spot-pack-taken' && e.host === host).map(e => ({ pack: e.pack, built: e.built }));
+      assert.deepEqual(observed, [{ pack: expected, built: true }], `${host}: expected fallback event with reason and built: true; observed ${JSON.stringify(observed)}`);
+      assert.equal(w.count(`built ${host}`), 1);
+    };
+    await fallbackEvent('event-missing', 'failed there is no pack for aarch64-2.39 yet', () => w.flag('unread', true), () => w.flag('unread', false));
+    await fallbackEvent('event-download', 'failed the bucket did not give it whole', () => w.flag('no-answer', true), () => w.flag('no-answer', false));
+    await fallbackEvent('event-hash', 'failed its hash is wrong', () => truncateSync(pack, Math.floor(bytes.length / 2)), back);
 
     // E1 another pack under this name: refused by its hash, never by its look. Without that check it would be installed.
     rmSync(pack); const evil = w.server('evil', hq);
@@ -170,7 +207,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     min += w.policy.onboard.packRetryMin; assert.equal(round(), false); min += w.policy.onboard.packRetryMin; assert.equal(round(), false);
     at = newer; assert.equal(round(), true); assert.deepEqual(asks, [hq, hq, newer]);
     // Until the newer version has its packs a new worker starts on the last one that has them. Not when that one is a month old, cannot be dated, or HQ went back behind it.
-    const startsOn = (hqSha: string, dated: Record<string, number>) => launchSha({ root: ledger, stateRoot: ctx.universeRoot, hqSha: () => hqSha, pool: { commitAt: (sha: string) => dated[sha] ?? null } } as unknown as SpotDeps);
+    const startsOn = (hqSha: string, dated: Record<string, number>) => launchSha({ root: ledger, stateRoot: ctx.universeRoot, hqSha: () => hqSha, commitAt: (sha: string) => dated[sha] ?? null } as unknown as SpotDeps);
     assert.deepEqual([startsOn(newer, { [hq]: 0, [newer]: 3600 }), startsOn(newer, { [hq]: 0, [newer]: 30 * 86_400 }), startsOn(newer, { [newer]: 3600 }), startsOn(old, { [hq]: 3600, [old]: 0 })], [hq, newer, newer, old]);
     const next = w.server('x86-next', old, x86);
     assert.equal(w.boot('x86-next', hq), `ok ${hq}`); assert.equal(w.version('x86-next', hq).built, false); assert.equal(readFileSync(next.modules, 'utf8'), 'modules of x86-fixed');
@@ -205,10 +242,35 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // A slow maker holds nobody up: the pack is not there yet and the worker is built the old way meanwhile.
     w.server('slow', newer, 'aarch64-2.41'); w.put(join(w.home('slow'), 'slow'), '');
     const making = w.ensureLater(['slow'], newer);
+    const makingPid = making.pid;
     try {
       w.server('meanwhile', old, 'aarch64-2.41'); assert.equal(w.boot('meanwhile', newer), 'failed there is no pack for aarch64-2.41 yet');
       assert.equal(w.version('meanwhile', newer).built, true); assert.equal(making.exitCode, null);
-    } finally { try { process.kill(-making.pid!); } catch { /* ended */ } }
+    } finally { try { process.kill(-makingPid!); } catch { /* ended */ } }
+    // The only server of a kind is reserved. It makes the pack when no page is built or tested on it, one at a time, with room on its disk. Until then the other kinds go on without it.
+    const lone = 'aarch64-2.42', kept = w.home('kept'), room = (gb: number) => w.put(join(kept, 'df-says'), `Filesystem 1024-blocks Used Available\n/dev/root 1 1 ${gb * 1_048_576}\n`);
+    w.server('plain', newer, x86); w.server('kept', newer, lone); room(40);
+    const asked = () => w.ensure(['plain', 'reserved:kept'], newer), mine = join(kept, '.elanous/spot-pack.tar.zst'), waits = new RegExp(`^later ${lone}\nall ${newer}\n$`, 'm');
+    for (const doing of ['7 40 node /x/node_modules/.bin/next build', '1 9 bun x apps/pwa/x.test.tsx', '7 9 /opt/headless_shell --headless']) {
+      w.put(join(kept, 'ps-says'), `${doing}\n`); const s = asked(); assert.match(s, /builds or tests a page now/); assert.match(s, waits);
+    }
+    // Browsers that hold nothing up: one that has run for a day, and one of a minute ago whose starter is gone, with its helper.
+    w.put(join(kept, 'ps-says'), '7 90000 /opt/chrome a leftover of yesterday\n1 40 /x/ms-playwright/chrome-headless-shell --headless\n8 40 /x/ms-playwright/chrome-headless-shell --type=renderer\n'); w.put(mine, 'the pack of another round');
+    assert.match(asked(), /makes another pack/); assert.equal(readFileSync(mine, 'utf8'), 'the pack of another round'); rmSync(mine);
+    room(3); assert.match(asked(), /less than 10 GB free/); room(40);
+    // HQ marks the version ready for the kinds that have it, asks again for the late one, and stops when it is there.
+    const own = join(ctx.universeRoot, 'reserved'); mkdirSync(join(own, 'spot-workers'), { recursive: true }); min = 0; said = ''; let rounds = 0;
+    const turn = () => startSpotPacks({ root: own, now: new Date(start + min * 60_000), policy: w.policy, hqSha: () => newer, packMakers: () => ['plain', 'reserved:kept'], packsSaid: () => said,
+      packsDone: (want: string) => said.trimEnd().endsWith(`all ${want}`), makePacks: () => { rounds++; said = asked(); } } as unknown as SpotDeps);
+    const ledgerSays = () => JSON.parse(readFileSync(join(own, 'spot-workers/packs.json'), 'utf8')) as { ready?: string; done?: boolean };
+    w.put(join(kept, 'ps-says'), '40 next build\n'); assert.deepEqual([turn(), turn(), ledgerSays().ready, ledgerSays().done], [true, false, newer, undefined]);
+    w.put(join(kept, 'ps-says'), '\n'); min += w.policy.onboard.packRetryMin; assert.equal(turn(), true); assert.ok(!said.includes('later'), said);
+    assert.equal(turn(), false); min += 60; assert.deepEqual([turn(), ledgerSays().done, rounds], [false, true, 2]);
+    assert.ok(w.packs().some(p => p.includes(`pack-${lone}-${newer}`)) && !existsSync(mine));
+    // A kind without a pack of HQ's version is named after the policy's hours, not before; one that has it never is.
+    const late3 = w.policy.onboard.packLateH, lateAfter = (h: number) => latePackKinds(said, newer, new Date(Date.now() + h * 3_600_000 + 60_000), late3).map(r => `${r.kind} ${r.hours}`);
+    assert.deepEqual(lateAfter(late3 - 1), []); const named = lateAfter(late3);
+    assert.ok(named.includes(`${BOX} ${late3}`), said); assert.ok(!named.some(r => r.startsWith(x86) || r.startsWith(lone)), String(named));
     ctx.recorder.event('pack', { name: pack.split('/').at(-1)!.slice(0, 40) });
     return { ok: true };
     } catch (e) { return simWorldFailure(e instanceof Error ? e.stack ?? e.message : String(e)); }

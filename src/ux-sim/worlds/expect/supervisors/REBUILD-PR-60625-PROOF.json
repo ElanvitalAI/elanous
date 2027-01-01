@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-60625-PROOF": {
+      "expect": "green",
+      "greenSince": "REBUILD-PR-60625",
+      "reason": "Runs the existing direct-land scene, including success and guard failure boundaries for both graph forms."
+    }
+  }
+}

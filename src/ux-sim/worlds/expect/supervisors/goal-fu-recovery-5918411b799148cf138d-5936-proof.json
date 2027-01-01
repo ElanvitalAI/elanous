@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-5918411B799148CF138D-5936-PROOF": {
+      "expect": "green",
+      "reason": "The real verdict classifier holds the synthetic busy draining spot as capacity.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

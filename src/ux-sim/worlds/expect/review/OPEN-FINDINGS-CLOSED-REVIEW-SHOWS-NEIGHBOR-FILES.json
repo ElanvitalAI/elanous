@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "review/OPEN-FINDINGS-CLOSED-REVIEW-SHOWS-NEIGHBOR-FILES": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "REVIEW-SHOWS-NEIGHBOR-FILES: the installed self review --json and screen routes (explicit ACP and role reviewer) observe fake ACP read events, report identical opened neighbor counts/names, and mark passing reviews below policy min as shallow review on seeds 1 and 2."
+    }
+  }
+}

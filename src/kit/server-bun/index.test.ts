@@ -1,9 +1,10 @@
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, expect, test } from 'bun:test';
-import { keptBun, moveServerBun, serverBunPolicy } from './index.js';
+import { keptBun, moveServerBun, serverBunPolicy, serverBunShell } from './index.js';
 
 const made: string[] = [];
 afterEach(() => { for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -51,4 +52,33 @@ test('our machines and the customers have their own pin, and both versions have 
   const customer = readFileSync(join(import.meta.dir, '../../../.bun-version'), 'utf8').trim();
   for (const v of [policy.version, policy.check!, customer]) for (const p of ['linux-x64', 'linux-arm64', 'darwin-arm64']) expect(policy.sums(v, p)).toMatch(/^[0-9a-f]{64}$/u);
   expect(existsSync(join(import.meta.dir, 'index.ts'))).toBe(true);
+});
+
+/** The command for another host, on a machine whose `curl` and `unzip` bring `brings`. */
+function shell(m: ReturnType<typeof machine>, want: string, brings: string) {
+  const bin = join(m.home, 'tools');
+  mkdirSync(bin, { recursive: true });
+  const tool = (name: string, text: string) => writeFileSync(join(bin, name), `#!/bin/sh\n${text}`, { mode: 0o755 });
+  writeFileSync(join(m.home, 'brought'), brings, { mode: 0o755 });
+  tool('curl', 'echo asked >> "$HOME/asked"\n');
+  tool('unzip', 'for n in bun-linux-x64 bun-linux-aarch64 bun-darwin-aarch64; do mkdir -p "$4/$n"; cp "$HOME/brought" "$4/$n/bun"; done\n');
+  const script = serverBunShell({ ...serverBunPolicy(), version: '2.0.0', sums: () => createHash('sha256').update(want).digest('hex') });
+  const r = spawnSync('bash', ['-c', script], { encoding: 'utf8', cwd: m.home, env: { HOME: m.home, PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin` } });
+  return { ok: r.status === 0, said: r.stdout.trim(), asked: existsSync(join(m.home, 'asked')) };
+}
+
+test('another host gets the pinned Bun with nothing there but its old one: no checkout, no file of ours', () => {
+  const m = machine();
+  rmSync(dirname(keptBun(m.home, '2.0.0')), { recursive: true }); rmSync(join(m.home, 'package'), { recursive: true });
+  expect(shell(m, m.v2, m.v2)).toEqual({ ok: true, said: 'server bun: 1.0.0 -> 2.0.0', asked: true });
+  expect([m.now(), readFileSync(keptBun(m.home, '1.0.0'), 'utf8')]).toEqual([m.v2, m.v1]);
+  rmSync(join(m.home, 'asked'));
+  expect(shell(m, m.v2, m.v2)).toEqual({ ok: true, said: '', asked: false });
+});
+
+test('another host keeps its Bun when the file is not the official one', () => {
+  const m = machine();
+  rmSync(dirname(keptBun(m.home, '2.0.0')), { recursive: true });
+  expect(shell(m, m.v2, `${m.v2}# altered\n`)).toEqual({ ok: false, said: 'server bun: not the official file', asked: true });
+  expect(m.now()).toBe(m.v1);
 });

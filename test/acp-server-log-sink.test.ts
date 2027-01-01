@@ -157,7 +157,11 @@ describe('bootAcpServer — logs.db 싱크', () => {
       cwd: repoRoot,
       stdout: 'pipe',
     });
-    const files = grep.stdout.toString().trim().split('\n').filter((f) => f && !f.endsWith('.test.ts'));
+    expect(grep.exitCode).toBe(0);
+    const files = grep.stdout.toString().trim().split('\n').filter((f) =>
+      f && !f.endsWith('.test.ts') && !f.endsWith('.fixture.ts') && !f.startsWith('src/ux-sim/sim-world/'),
+    );
+    // Simulation scenes and test fixtures are not production process entry points.
     // 정의처·주석 참조는 제외 — **실제 호출문**이 있는 파일만 의무를 진다.
     const callers = files.filter((f) => {
       if (f === 'src/acp/server.ts') return false;   // runAcpServer 정의처

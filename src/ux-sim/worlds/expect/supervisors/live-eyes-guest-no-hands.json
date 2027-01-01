@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LIVE-EYES-GUEST-NO-HANDS": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Partial evidence: guest and unreadable status refuse owner sessions and an active session closes on guest arrival. Guest talk, approved window and policy duration are not implemented."
+    }
+  }
+}

@@ -1,7 +1,7 @@
 // SUBAGENT-SEVEN-VERBS-LIVE-EDGE-E3 — remember verb with no verified member session refuses explicitly, never silent PASS
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { LLMProvider, LLMStreamEvent } from '../../../llm.js';
+import { withFakeModelScene, type FakeModelScene } from '../../fake-llm.js';
 import { resetElanousConfigDir } from '../../../elanous-config-dir.js';
 import { graphSubagentDoor } from '../../../graph-runner/body-handler.js';
 import { runSubagentVerb } from '../../../graph-runner/subagent-verb.js';
@@ -10,32 +10,35 @@ import { shippedVerbCatalog, standaloneVerbUnit } from '../../../graph-runner/ve
 import { dispatchAgent } from '../../../skills/tools/agent.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
-function createScopedDoor() {
+function createScopedDoor(observed: Array<{ status?: string; terminal?: string; reason?: string }>) {
   return graphSubagentDoor(async (args, opts) => {
     const catalog = opts.buildChildToolCatalog!(opts.cwd!);
     if (catalog.workingDirectory !== opts.cwd || catalog.specs.length !== 1) {
       throw new Error('Unscoped verb catalog');
     }
     const toolName = catalog.specs[0]!.name;
-    let called = false;
-    const provider: LLMProvider = {
-      name: 'fake',
-      defaultModel: 'fake-model',
-      available: () => true,
-      async *chat() {},
-      async *streamChat(_messages, options) {
-        if (options?.tools?.length !== 1 || options.tools[0]?.name !== toolName) {
-          throw new Error('Implicit tools escaped capability scope');
-        }
-        if (!called) {
-          called = true;
-          yield { type: 'tool_call', id: 'remember-call', name: toolName, args: {} } as LLMStreamEvent;
-        } else {
-          yield { type: 'text', delta: 'Completed the requested unit.' };
-        }
-      },
+    const scene: FakeModelScene = {
+      ordinaryTool: toolName,
+      requests: [],
+      steps: [
+        { type: 'tool_call', id: 'remember-call', name: toolName, args: {} },
+        { type: 'text', delta: 'remember result received' },
+      ],
     };
-    return dispatchAgent(args, { ...opts, provider });
+    const result = await withFakeModelScene(scene, () => dispatchAgent(args, opts));
+    const request = scene.requests.at(-1);
+    if (!request) throw new Error('Expected a model request');
+    const toolResult = request?.messages
+      .flatMap(message => Array.isArray(message.content) ? message.content : [])
+      .find(block => block.type === 'tool_result' && block.tool_use_id === 'remember-call');
+    if (!toolResult || toolResult.type !== 'tool_result' || typeof toolResult.content !== 'string') {
+      throw new Error('Expected the remember tool result in the model conversation');
+    }
+    if (request.tools.length !== 1 || request.tools[0] !== toolName) {
+      throw new Error('Implicit tools escaped capability scope');
+    }
+    observed.push(JSON.parse(toolResult.content) as { status?: string; terminal?: string; reason?: string });
+    return result;
   }, { available: () => false } as any, {}, () => 0);
 }
 
@@ -56,7 +59,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       mkdirSync(noMemberWorkdir, { recursive: true });
       mkdirSync(verifiedWorkdir, { recursive: true });
 
-      const door = createScopedDoor();
+      const observed: Array<{ status?: string; terminal?: string; reason?: string }> = [];
+      const door = createScopedDoor(observed);
       const input = {
         ask: 'Persist a note without a verified member session.',
         context: { write: [{ key: 'e3-key', text: 'must not persist without member session' }] },
@@ -79,6 +83,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           },
         });
 
+        const refusal = observed[0];
+        if (observed.length !== 1 || refusal?.status !== 'failed' || refusal.terminal !== 'failed'
+          || !refusal.reason?.includes('Remember requires a verified member session')) {
+          return simWorldFailure(`Expected tool refusal for missing verified member session; observed ${JSON.stringify(observed)}`, 'one failed remember tool result with explicit member-session refusal');
+        }
+
+        if (unauthRun.status !== 'failed' || unauthRun.path.at(-1) !== 'failed') {
+          return simWorldFailure(`Expected an explicit failed wrapper status and terminal, got ${String(unauthRun.status)} and ${String(unauthRun.path.at(-1))}`, 'wrapper status and terminal are failed, not unknown or pending');
+        }
+
         const unauthReceiptPaths = [...new Bun.Glob('**/verb.remember.json').scanSync(noMemberRoot)];
         if (unauthReceiptPaths.length !== 1) {
           return simWorldFailure(`Expected 1 receipt for unauthenticated run, got ${unauthReceiptPaths.length}`, 'exactly 1 persisted verb.remember.json receipt');
@@ -88,9 +102,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           reason?: string | null;
         };
 
-        if (unauthRun.status === 'done' || unauthRun.path.at(-1) === 'done') {
-          return simWorldFailure('Unauthenticated remember silently passed', 'run.status !== done and terminal !== done');
-        }
         if (unauthReceipt.ended !== 'error') {
           return simWorldFailure(`Expected receipt ended=error, got ${String(unauthReceipt.ended)}`, 'receipt.ended === "error"');
         }
@@ -113,6 +124,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
             inProcessHandlers: { 'ta-remember': taRememberHandler },
           },
         });
+
+        const success = observed[1];
+        if (observed.slice().length !== 2 || success?.status !== 'done' || success.terminal !== 'done') {
+          return simWorldFailure(`Expected verified member tool success; observed ${JSON.stringify(observed)}`, 'second remember tool result is done');
+        }
 
         const authReceiptPaths = [...new Bun.Glob('**/verb.remember.json').scanSync(verifiedRoot)];
         if (authReceiptPaths.length !== 1) {

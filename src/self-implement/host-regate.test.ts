@@ -612,6 +612,7 @@ describe('host regate: never merge without a measured host pass', () => {
     deps.interference = async () => {
       expect(existsSync(join(tree, 'apps/pwa/node_modules'))).toBe(true);
       rmSync(join(tree, 'apps/pwa/node_modules'));
+      mkdirSync(join(tree, 'apps/pwa/node_modules'), { recursive: true });
       return { passed: true };
     };
     deps.command = (bin, args, cwd, env) => {
@@ -620,7 +621,7 @@ describe('host regate: never merge without a measured host pass', () => {
         return { status: 0, stdout: 'apps/pwa/src/page.tsx\n', stderr: '' };
       }
       if (bin === 'bun' && args[0] === 'scripts/ci-typecheck-changed.ts') {
-        expect(existsSync(join(tree, 'apps/pwa/node_modules'))).toBe(true);
+        expect(existsSync(join(tree, 'apps/pwa/node_modules/next/package.json'))).toBe(true);
       }
       return command(bin, args, cwd, env);
     };
@@ -1355,7 +1356,13 @@ describe('needsPwaBuild — pr-land PWA reachability', () => {
     deps.command = (bin, args, cwd, env) => {
       const call = `${bin} ${args.join(' ')}`;
       if (call === `git diff --name-only ${MERGE_BASE} ${HEAD}`) return { status: 0, stdout: `${changed}\n`, stderr: '' };
-      if (call === 'bun install --frozen-lockfile') mkdirSync(join(cwd, 'node_modules'), { recursive: true });
+      if (call === 'bun install --frozen-lockfile') {
+        mkdirSync(join(cwd, 'node_modules'), { recursive: true });
+        if (cwd === join(tree, 'apps/pwa')) {
+          mkdirSync(join(cwd, 'node_modules/next'), { recursive: true });
+          writeFileSync(join(cwd, 'node_modules/next/package.json'), '{}');
+        }
+      }
       return command(bin, args, cwd, env);
     };
     try {
@@ -1387,6 +1394,10 @@ describe('needsPwaBuild — pr-land PWA reachability', () => {
       if (call === 'bun install --frozen-lockfile') {
         if (cwd === join(tree, 'apps/pwa')) pwaInstalls.push(call);
         mkdirSync(join(cwd, 'node_modules'), { recursive: true });
+        if (cwd === join(tree, 'apps/pwa')) {
+          mkdirSync(join(cwd, 'node_modules/next'), { recursive: true });
+          writeFileSync(join(cwd, 'node_modules/next/package.json'), '{}');
+        }
       }
       return command(bin, args, cwd, env);
     };
@@ -1455,6 +1466,10 @@ describe('needsPwaBuild — pr-land PWA reachability', () => {
       if (call === 'bun install --frozen-lockfile') {
         if (cwd === join(tree, 'apps/pwa')) pwaInstalls.push(call);
         mkdirSync(join(cwd, 'node_modules'), { recursive: true });
+        if (cwd === join(tree, 'apps/pwa')) {
+          mkdirSync(join(cwd, 'node_modules/next'), { recursive: true });
+          writeFileSync(join(cwd, 'node_modules/next/package.json'), '{}');
+        }
       }
       return command(bin, args, cwd, env);
     };

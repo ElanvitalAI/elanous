@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-LITERAL-COUNT-METRIC-REST-C2-REST-REMAINING-REST-REMAINING-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-29 HOST-LITERAL-COUNT-METRIC-REST-C2-REST-REMAINING-REST-REMAINING-REST-REMAINING",
+      "reason": "An unknown resource-ledger event makes the recorded selection count unmeasured; complete coverage remains open."
+    }
+  }
+}

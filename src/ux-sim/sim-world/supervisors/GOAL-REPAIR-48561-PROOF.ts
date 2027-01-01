@@ -8,7 +8,7 @@ import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-REPAIR-48561-PROOF',
-  title: 'Disk pressure preserves active and unpublished capsules and respects reservation ownership',
+  title: 'Disk pressure preserves active and unpublished mission worktrees and respects reservation ownership',
   async run(ctx) {
     const homeDir = realpathSync(ctx.universeRoot);
     const store = join(homeDir, '.elanous', 'agent-missions');
@@ -16,7 +16,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const origin = join(homeDir, 'origin.git');
     execFileSync('git', ['init', '--bare', origin], { stdio: 'pipe' });
     const trees = ['running', 'pending'].map(name => {
-      const batch = join(homeDir, 'fleet-work', 'fc-' + name);
+      const batch = join(homeDir, 'fleet-work', 'mission-' + name);
       const tree = join(batch, 'tree');
       mkdirSync(tree, { recursive: true });
       const git = (...args: string[]) => execFileSync('git', args, { cwd: tree, stdio: 'pipe' });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-LITERAL-COUNT-METRIC-REST-C1-REST-PREFLIGHT-COMPATIBILITY-REST-E1-REST-E1": {
+      "expect": "green",
+      "greenSince": "HOST-LITERAL-COUNT-METRIC-REST-C1-REST-PREFLIGHT-COMPATIBILITY-REST-E1-REST-E1",
+      "reason": "Preserve host literal metric, changed-file gate and preflight export reporting."
+    }
+  }
+}

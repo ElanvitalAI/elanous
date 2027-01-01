@@ -5,6 +5,11 @@ busy_ms: 2000
 # An executable provisioned by the physical host reads a JSON topic batch on stdin.
 # stdout maps item keys to pass, fail or core. Omitted items stay pending.
 adapter: machine-bundle-run
+# What an open item waits for, by kind of check. It is said in the list and in a signature; it holds nothing.
+needs:
+  windows: a real Windows
+  mac: a real Mac
+  host-physical: a real machine with a screen
 topics:
   windows-install: { kind: windows, match: 'install|setup|first-run' }
   windows-update: { kind: windows, match: 'update' }

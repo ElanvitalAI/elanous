@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINMAC-ONE-TRAY-FOR-THE-JOB-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Synthetic devices exercise the tray function, including an open local file and interrupted conflict transfer; no shipped workflow or real Windows adapter is verified."
+    }
+  }
+}

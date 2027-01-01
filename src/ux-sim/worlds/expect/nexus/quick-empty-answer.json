@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/QUICK-EMPTY-ANSWER": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The Quick page reports an empty action answer as a failure and keeps the typed sentence; an answer that is only a text stays a success."
+    }
+  }
+}

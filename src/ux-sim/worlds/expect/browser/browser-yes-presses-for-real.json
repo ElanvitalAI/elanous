@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-YES-PRESSES-FOR-REAL": {
+      "expect": "green",
+      "reason": "After a yes the same element gets a real press, never another one; the AI hears what changed on the page, or that nothing did.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

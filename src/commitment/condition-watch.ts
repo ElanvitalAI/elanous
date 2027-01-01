@@ -28,6 +28,7 @@ export function describeWatch(c: WaitCondition): string {
     case 'file': return `the file ${c.path}`;
     case 'mail-from': return `any mail from ${c.seat}`;
     case 'mail-reply': return `a reply to mail #${c.message}`;
+    case 'job': return `job ${c.key} completed successfully`;
     case 'time': return formatWaitCondition(c);
   }
 }
@@ -95,7 +96,7 @@ export function watchBoardCounts(wakers: readonly WakerRecord[], nowMs: number):
     if (w.status === 'armed' && kind === 'mail-reply') replyWaits++;
     if (!w.autoClose) continue;
     if (w.status === 'armed') watchesOpen++;
-    if (w.status === 'fired' && w.closedAt && nowMs - Date.parse(w.closedAt) <= 3_600_000) satisfiedLastHour++;
+    if (w.status === 'fired' && !w.failureReason && w.closedAt && nowMs - Date.parse(w.closedAt) <= 3_600_000) satisfiedLastHour++;
   }
   return { watchesOpen, satisfiedLastHour, replyWaits };
 }

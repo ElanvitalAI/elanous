@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/CONNECT-PR-SCREEN-PROOF": {
+      "expect": "green",
+      "greenSince": "CONNECT-PR-SCREEN-PROOF partial",
+      "reason": "Partial: the OpenPullRequest tool reports unavailable automatic capture; the camera and screenshot connection remain open."
+    }
+  }
+}

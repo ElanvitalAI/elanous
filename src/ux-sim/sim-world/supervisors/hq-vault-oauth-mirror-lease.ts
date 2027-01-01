@@ -19,7 +19,13 @@ export const simWorldScenarios: SimWorldScenario[] = [{
   async run(ctx) {
     // Mission TMPDIR can be inside the protected owner tree, which rejects lease targets.
     const root = mkdtempSync(join('/tmp', 'sim-vault-oauth-'));
+    const seatState = process.env.ELANOUS_SEAT_STATE;
     try {
+      // A rented server receives no login. Who is rented is asked of this universe's own list, never of the real one.
+      const spots = join(root, 'seat', 'RES', 'graph-state', 'spot-workers');
+      mkdirSync(spots, { recursive: true });
+      writeFileSync(join(spots, 'fleet.json'), JSON.stringify({ workers: [{ host: `sim-mirror-${ctx.seed}`, market: 'on-demand' }] }));
+      process.env.ELANOUS_SEAT_STATE = join(root, 'seat');
       const owner = join(root, 'owner');
       const target = join(root, 'target');
       const host = `sim-mirror-${ctx.seed}`;
@@ -101,7 +107,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
       await run('lease', 'codex', '--to', host, '--account', account, '--json');
       assert.equal(exits.at(-1), 0);
       const remoteReceipt = JSON.parse(stdout.at(-1)!);
-      assert.equal(statSync(remoteFile).mode & 0o777, 0o600);
+      assert.equal(statSync(remoteFile).mode & 0o777, 0o400, 'a program on the mirror cannot write its login back');
       await run('oauth-lease', 'revoke', remoteReceipt.leaseId);
       const snapshotTokens = { accessToken: 'old-mirror', refreshToken: '', refresh_token: '' };
       installRemoteCodexCliMirror({ host, cwd: remoteHome }, [{
@@ -129,6 +135,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     } catch (error) {
       return { ok: false, diff: error instanceof Error ? error.message : String(error) };
     } finally {
+      if (seatState === undefined) delete process.env.ELANOUS_SEAT_STATE; else process.env.ELANOUS_SEAT_STATE = seatState;
       rmSync(root, { recursive: true, force: true });
     }
   },

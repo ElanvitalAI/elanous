@@ -7,8 +7,11 @@ import { mockSeatPtySequence } from '../ux-sim/mock-seat-pty-sequence.js';
 // Same real-PTY bounds as src/cli/els-app-tabs-pty.test.ts.
 const READY_MS = 30_000;
 const STEP_MS = 15_000;
+const HOLDER_POLL_MS = 50;
 
 test('80x24 test universe shows the HQ and per-space coordinator marks', async () => {
+  const prevSkipLoginEnv = process.env.ELANOUS_SKIP_LOGIN_ENV;
+  process.env.ELANOUS_SKIP_LOGIN_ENV = '1';
   const root = mkdtempSync('/tmp/els-coord-ui-');
   const server = await startElsServer({ stateRoot: root });
   if ('exitCode' in server) throw new Error(server.message);
@@ -17,9 +20,17 @@ test('80x24 test universe shows the HQ and per-space coordinator marks', async (
   try {
     for (const [ws, seat] of [['HQ', 'OP'], ['HQ', 'WORK'], ['SUB', 'LEAD'], ['SUB', 'MEMBER']] as const) {
       const cwd = join(root, 'seats', seat); mkdirSync(cwd, { recursive: true });
-      const made = server.core.newPane({ ws, cwd, command: ['/bin/sh'], title: seat });
+      const made = server.core.newPane({ ws, cwd, command: ['/bin/sh'], title: seat, seatIdentity: seat });
       expect(made.exitCode).toBe(0);
-      panes.push((JSON.parse(made.message) as { pane: string }).pane);
+      const paneId = (JSON.parse(made.message) as { pane: string }).pane;
+      panes.push(paneId);
+      const deadline = Date.now() + READY_MS;
+      while (!server.core.shellPids().some((row) => row.pane === paneId) && Date.now() < deadline) {
+        await Bun.sleep(HOLDER_POLL_MS);
+      }
+      if (!server.core.shellPids().some((row) => row.pane === paneId)) {
+        throw new Error(`holder for ${seat} (${paneId}) did not connect within ${READY_MS}ms`);
+      }
     }
     expect(server.core.setCoordinator('HQ').exitCode).toBe(0);
     const before = await mockSeatPtySequence({ ...view, ready: { label: 'before-assignment', until: 'SUB', timeoutMs: READY_MS }, steps: [{ label: 'before', until: 'SUB' }], artifactPath: '/tmp/cx7-coordinator-before.json' });
@@ -37,6 +48,8 @@ test('80x24 test universe shows the HQ and per-space coordinator marks', async (
     expect(output).toMatch(/\u001b\[1m[^\r\n]*OP/);
     expect(output).toMatch(/\u001b\[1m[^\r\n]*LEAD/);
   } finally {
+    if (prevSkipLoginEnv === undefined) delete process.env.ELANOUS_SKIP_LOGIN_ENV;
+    else process.env.ELANOUS_SKIP_LOGIN_ENV = prevSkipLoginEnv;
     for (const pane of panes) server.core.close(pane);
     await server.close();
     rmSync(root, { recursive: true, force: true });

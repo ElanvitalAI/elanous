@@ -11,6 +11,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'PAVILION-COMMAND-SCENE-RUNS-ON-EVERY-CHECK-SERVER',
   title: 'The pavilion command scene runs without desktop packages',
   async run(ctx) {
+    {
+    const home = join(ctx.universeRoot, 'empty-bun');
+    await mkdir(home, { recursive: true });
+    const script = join(ctx.universeRoot, 'cold-scene.ts');
+    await writeFile(script, `const { prepareSceneThree } = await import(${JSON.stringify(new URL('./pavilion-commands-in-elanous.ts', import.meta.url).href)});\nconst { downloadPavilionThree } = await import(${JSON.stringify(new URL('./pavilion-three.ts', import.meta.url).href)});\nawait prepareSceneThree(${JSON.stringify(ctx.universeRoot)}, parent => downloadPavilionThree(parent, async () => { throw new Error('network refused'); }));\n`);
+    const child = Bun.spawn([process.execPath, script], {
+      env: { ...process.env, BUN_INSTALL: home, npm_config_registry: 'http://127.0.0.1:1' },
+      stdout: 'pipe', stderr: 'pipe',
+    });
+    const [stdout, stderr, status] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    assert.notEqual(status, 0, 'a failed package retrieval must not pass');
+    assert.match(stderr + stdout, /Could not retrieve desktop Three\.js 0\.170\.0; check network access/);
+    ctx.recorder.event('desktop.check', { retrievalFailed: true });
+    }
     const root = join(import.meta.dir, '../../../..');
     const manifest = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
     const desktop = JSON.parse(await readFile(join(root, 'apps/desktop/package.json'), 'utf8'));
@@ -47,7 +61,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const child = Bun.spawn([process.execPath, script], { env: { ...process.env, BUN_INSTALL: cache, PAVILION_ENTRY_CHILD: '' }, stdout: 'pipe', stderr: 'pipe' });
     const [stdout, stderr, status] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
     assert.equal(status, 0, `original pavilion command scene with an empty Bun cache: ${stderr} ${stdout}`);
-    ctx.recorder.event('desktop.check', { childStatus: status });
-    return { ok: true };
+    ctx.recorder.event('desktop.check', { childStatus: status });    return { ok: true };
   },
 }];

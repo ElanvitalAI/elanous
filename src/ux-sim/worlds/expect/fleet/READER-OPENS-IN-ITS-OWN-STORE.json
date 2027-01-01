@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/READER-OPENS-IN-ITS-OWN-STORE": {
+      "expect": "green",
+      "greenSince": "READER-OPENS-IN-ITS-OWN-STORE",
+      "reason": "The reader of a new process keeps its question in the relay store of the day, so its first question opens within the limit; a process that already talks in the store of the person stays there."
+    }
+  }
+}

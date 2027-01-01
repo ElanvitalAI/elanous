@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-EDGE-MISSION-AGENT-GROK": {
+      "expect": "green",
+      "greenSince": "2026-12-26 FU-EDGE-MISSION-AGENT-GROK",
+      "reason": "The real mission entry and worker use a fake Grok CLI that follows stdin output instructions; status, artifact, final reply and malformed instruction are checked."
+    }
+  }
+}

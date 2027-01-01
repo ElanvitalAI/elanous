@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-REFUSAL-PARTIAL-RECONCILIATION": {
+      "expect": "green",
+      "reason": "Partial: the review admission and incident reconciliation doors clear one synthetic same-head review before its owner clock. This does not measure TRAIN-MANAGER review scheduling or the next real incident.",
+      "greenSince": "FAIL-STRUCT-17D25C3DCC52E5AE0529-3694 partial"
+    }
+  }
+}

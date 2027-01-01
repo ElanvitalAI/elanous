@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-8F82DC19-5343-1-REST-C1": {
+      "expect": "green",
+      "reason": "Each attempt retains its termination cause in the repair report.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

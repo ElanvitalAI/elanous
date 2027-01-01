@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-51514-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-51514-PROOF",
+      "reason": "An old open claim is released on retry and a failed ledger read cannot remove the hand."
+    }
+  }
+}

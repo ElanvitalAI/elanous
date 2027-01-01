@@ -17,7 +17,6 @@ export function runAgentYamlHotSplit(log: HotSplitIo['log'], splitScale = true) 
     readMap: () => ({ nodes: [], edges }),
     readRows: () => rows.slice(),
     append: row => { rows.push(row); },
-    addCell: () => {},
     cellDone: cell => complete && cell === CELL,
     log,
   };

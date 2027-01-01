@@ -14,8 +14,8 @@ import type { NexusEventBus } from './event-bus.js';
 
 export interface MetaApiOpts {
   /** Account facts supplied by the authenticated server; never taken from request parameters. */
-  featureViewer?: (req: Request) => { member?: boolean; company?: boolean };
-  featureViewerRefresh?: () => Promise<{ member: boolean; company: boolean; memberUntil?: number }>;
+  featureViewer?: (req: Request) => { member?: boolean; company?: boolean; memberId?: string };
+  featureViewerRefresh?: () => Promise<{ member: boolean; company: boolean; memberUntil?: number; functions?: readonly { id: string; state: string }[] }>;
   /** When supplied, voice transcribe/cost routes dispatch to it.
    *  Built via `createVoiceRestHandler({ getSttProvider })` — the
    *  same handler shape daemon-public-server uses. */

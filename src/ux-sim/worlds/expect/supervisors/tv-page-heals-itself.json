@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TV-PAGE-HEALS-ITSELF": {
+      "expect": "green",
+      "reason": "A real door and runner deliver current work to a television page after a drawing fault; a quiet hour and the restart cap are observed.",
+      "greenSince": "2026-12-29 TV-PAGE-HEALS-ITSELF"
+    }
+  }
+}

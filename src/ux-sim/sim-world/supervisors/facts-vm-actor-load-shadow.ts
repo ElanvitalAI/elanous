@@ -11,6 +11,7 @@ import { liveLaneHosts } from '../../../kit/stage-slots/live.js';
 import { recordWorldEvents } from '../../../resource-ledger/resource-ledger.js';
 import { resetRoomViewMemory } from '../../../resource-ledger/room-view.js';
 import type { WorldActorEvent } from '../../../resource-ledger/world-ledger-events.js';
+import { wholeThenBrokenOffThenWhole } from '../clean-second-run.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 const SPOT_HOST = 'spot-shadow-1';
@@ -18,6 +19,8 @@ const OTHER_HOST = 'spot-shadow-2';
 const HEARTBEAT_LOAD = 0.5;
 const STALE_VM_LOAD = 30;
 const OTHER_LOAD = 1.2;
+// The live look says the opposite of the ledger, so an order taken from it would be the other way round.
+const PROBE_LOAD: Readonly<Record<string, number>> = { [SPOT_HOST]: 1.4, [OTHER_HOST]: 0.1 };
 const SPOT_NCPU = 2;
 const SPOT_ROOM_EXPECTED = 1;
 
@@ -70,7 +73,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'FACTS-VM-ACTOR-LOAD-SHADOW',
     title: 'Spot vm and host actors keep the freshest heartbeat load for liveLaneHosts, spot room, and placement',
-    async run(ctx) {
+    run: context => wholeThenBrokenOffThenWhole(context, 'u1-c1-spot-room-placement', async ctx => {
       const stateDir = join(ctx.universeRoot, 'state');
       const policyFile = join(ctx.universeRoot, 'policy.json');
       mkdirSync(stateDir, { recursive: true });
@@ -113,6 +116,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         assert.ok(spotLaneU1, 'spot host must appear in liveLaneHosts');
         assert.equal(spotLaneU1.load1, HEARTBEAT_LOAD, 'liveLaneHosts load1 must match freshest host heartbeat load');
 
+        const rowsU1 = [...laneU1, ...factsU1.hosts].filter(h => h.host === SPOT_HOST);
+        assert.ok(rowsU1.length >= 2, 'the lane and the facts must both show the spot host');
+        for (const row of rowsU1) assert.equal(row.load1, HEARTBEAT_LOAD, 'every row of the spot host must carry the heartbeat load, whichever actor wrote it');
+
         const roomU1 = hostRoom(spotLaneU1, { slotsPerHost: null, headroom: 0.75, roomBasis: 'capacity', overloadLine: 1.0 });
         assert.equal(roomU1, SPOT_ROOM_EXPECTED, 'spot room 1 must be preserved with freshest heartbeat load');
 
@@ -120,7 +127,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           facts: factsU1,
           capacity,
           nowMs: now.getTime(),
-          probe: host => ({ host, reachable: true, load1: host === SPOT_HOST ? HEARTBEAT_LOAD : OTHER_LOAD, ncpu: SPOT_NCPU, diskFreeMb: minDisk }),
+          probe: host => ({ host, reachable: true, load1: PROBE_LOAD[host] ?? null, ncpu: SPOT_NCPU, diskFreeMb: minDisk }),
         });
         assert.deepEqual(orderU1, [SPOT_HOST, OTHER_HOST], 'placement must prefer spot-shadow-1 with heartbeat load 0.5 over spot-shadow-2 (1.2)');
         ctx.recorder.event('u1-c1-spot-room-placement', { load1: spotLaneU1.load1, room: roomU1, order: orderU1 });
@@ -167,6 +174,27 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         assert.equal(laneE1Old?.load1, HEARTBEAT_LOAD, 'liveLaneHosts load1 must stay pinned to newer host:<h> heartbeat');
         ctx.recorder.event('e1-older-vm-last', { load1: laneE1Old?.load1, loadAt: rowE1Old?.loadAt });
 
+        // Two loads of the same moment: the higher one counts, whichever row has it and whichever was written first.
+        for (const [name, kinds, busy] of [['host-first', ['host', 'vm'], 'vm'], ['vm-first', ['vm', 'host'], 'vm'],
+          ['host-first-host-busy', ['host', 'vm'], 'host'], ['vm-first-host-busy', ['vm', 'host'], 'host']] as const) {
+          const ledger = join(ctx.universeRoot, `ledger-equal-${name}.jsonl`);
+          process.env.RESOURCE_FACTS_LEDGER = ledger;
+          resetRoomViewMemory();
+          resetResourceFactsCache();
+          recordWorldEvents(kinds.map(kind => makeActorEvent({ kind, host: SPOT_HOST, at: freshAt, factsAt: freshAt,
+            load1: kind === busy ? STALE_VM_LOAD : HEARTBEAT_LOAD, loadAt: freshAt, minDisk })), ledger);
+          const lane = liveLaneHosts('pregate', now.getTime(), 15, ledger).find(h => h.host === SPOT_HOST);
+          assert.equal(lane?.load1, STALE_VM_LOAD, `${name}: of two loads of the same moment the higher one must count`);
+          assert.equal(hostRoom(lane!, { slotsPerHost: null, headroom: 0.75, roomBasis: 'capacity', overloadLine: 1.0 }), 0, `${name}: a busy server has no room`);
+          // The next heartbeat is newer than both and brings the room back.
+          recordWorldEvents([makeActorEvent({ kind: 'host', host: SPOT_HOST, at: afterAt, factsAt: afterAt, load1: HEARTBEAT_LOAD, loadAt: afterAt, minDisk })], ledger);
+          resetRoomViewMemory();
+          resetResourceFactsCache();
+          const next = liveLaneHosts('pregate', now.getTime(), 15, ledger).find(h => h.host === SPOT_HOST);
+          assert.equal(next?.load1, HEARTBEAT_LOAD, `${name}: a newer heartbeat must replace the load`);
+          assert.equal(hostRoom(next!, { slotsPerHost: null, headroom: 0.75, roomBasis: 'capacity', overloadLine: 1.0 }), SPOT_ROOM_EXPECTED, `${name}: the room must come back with the newer heartbeat`);
+        }
+
         ctx.recorder.event('simkit.metric', { tasks: 3, completed: 3, hints: 0, calls: 3 });
         return { ok: true };
       } catch (err) {
@@ -179,6 +207,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         resetRoomViewMemory();
         resetResourceFactsCache();
       }
-    },
+    }),
   },
 ];

@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: GRID-PR-TRIAGE
+    module: src/ux-sim/sim-world/fleet/GRID-PR-TRIAGE.ts

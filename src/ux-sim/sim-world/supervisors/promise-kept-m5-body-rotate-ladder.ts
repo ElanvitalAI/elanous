@@ -112,6 +112,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           const calls: string[] = [];
           const observations: string[] = [];
           const stops: string[] = [];
+          let turn: 'working' | 'ended' = 'working';
           const world: ElanImplementWorld = {
             now: () => new Date(now),
             board: () => ({ version: '9.9.9', cells: [{ id: cell, status: 'yellow', updatedAt: new Date(now - 3_600_000).toISOString() }] }),
@@ -131,7 +132,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
               },
               subagent: {
                 async start(t) { calls.push(`subagent:${t.brain}`); return { run: `subagent:${t.brain}` }; },
-                async observe(l) { observations.push(l.run); return { state: observations.length === 1 ? 'working' : 'ended', note: 'second attempt failed' }; },
+                async observe(l) { observations.push(l.run); return { state: turn, note: `${l.run} ended with nothing` }; },
                 async stop(l) { stops.push(l.run); },
               },
             },
@@ -144,8 +145,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           await tick(); // exclusive main thread refuses
           await tick(); // harness unavailable
           await tick(); // first subagent brain is leased
-          now += 121 * 60_000; // the still-working turn crosses its wall timeout
-          await tick(); // the same subagent body is leased with another brain
+          now += (policy.leaseWallMin + 1) * 60_000;
+          await tick(); // a turn that still works past the wall keeps its lease: the time alone fails no body
+          equal(calls.length, 3, `Expected no new body while the turn works; observed ${JSON.stringify(calls)}`);
+          deepStrictEqual(stops, [], `Expected no stop while the turn works; observed ${JSON.stringify(stops)}`);
+          turn = 'ended';
+          await tick(); // the turn ended without a commit: the same subagent body is leased with another brain
           await tick(); // second subagent turn ends without a commit
           const ledgerPath = join(implementHome(workdir, 'DSP'), 'ledger.jsonl');
           const rows = readFileSync(ledgerPath, 'utf8').trim().split('\n').map(line => JSON.parse(line));
@@ -155,8 +160,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           ok(rows.some(row => row.do === 'lease' && row.body === 'main-thread' && row.refused === 'exclusive: main thread busy'),
             `Expected exclusive main-thread refusal in ledger; observed ${JSON.stringify(rows)}`);
           deepStrictEqual(failed.map(row => row.body), ['subagent', 'subagent'], `Expected two failures of subagent; observed ${JSON.stringify(failed)}`);
-          ok(String(failed[0]?.why).includes('wall 120m'), `Expected first failure at wall 120m; observed ${JSON.stringify(failed[0])}`);
-          ok(String(failed[1]?.why).includes('second attempt failed'), `Expected second failure cause; observed ${JSON.stringify(failed[1])}`);
+          for (const [index, row] of failed.entries()) {
+            const cause = `subagent:${policy.brainDoors[index]} ended with nothing`;
+            ok(String(row.why).includes(cause), `Expected failure ${index + 1} to say "${cause}"; observed ${JSON.stringify(row)}`);
+          }
           equal(new Set(observations).size, 2, `Expected two distinct subagent runs; observed ${JSON.stringify(observations)}`);
           equal(stops.length, 2, `Expected both subagent runs stopped; observed ${JSON.stringify(stops)}`);
           equal(commitCount(workdir), 0, `Expected no commit in placement probe; observed ${commitCount(workdir)}`);

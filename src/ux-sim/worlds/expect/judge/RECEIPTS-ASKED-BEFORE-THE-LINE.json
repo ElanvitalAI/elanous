@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/RECEIPTS-ASKED-BEFORE-THE-LINE": {
+      "expect": "green",
+      "greenSince": "RECEIPTS-ASKED-BEFORE-THE-LINE",
+      "reason": "Test runs of landed pull requests are asked for before the sign line, a few per round, so a long line cannot keep them back."
+    }
+  }
+}

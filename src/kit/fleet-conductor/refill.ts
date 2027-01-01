@@ -14,9 +14,10 @@ import { endedScript } from './body-ended.js';
 import { goalQueueFiles, queuedGoalWrites } from './goal-queue.js';
 import { REFILL_FILE } from '../run-table/index.js';
 import { isRepairKind } from './index.js';
-import { endTurn, tryTurn, turnHolder } from './turn.js';
-import { askBeforeTurn, atTurn, captainHoldsOver, conductorLockHolder, cutOffLaunches, event, heldHosts, hostBatchRoom, leaveStarters, lightBatchRoom, loadsAtTurn, nodeAutopsy, nodeCheckpoint, nodeExecution, nodeHarvest, nodePlace, nodeVerify, readBeforeTurn, readLedger, readRecoveryBriefs, readyWithoutBrain, runPendingLaunches, saveLedger, takeQueuedGoals, takesSlot, writeGoalRow, type BatchRow, type ConductorDeps, type GoalRow, type LaunchJob } from './graph-nodes.js';
+import { endTurn, standInLine, tryTurn, turnHolder } from './turn.js';
+import { askBeforeTurn, atTurn, captainHoldsOver, conductorLockHolder, cutOffLaunches, event, heldHosts, hostBatchRoom, leaveStarters, lightBatchRoom, loadsAtTurn, nodeAutopsy, nodeCheckpoint, nodeExecution, nodeHarvest, nodePlace, nodeVerify, readBeforeTurn, readLedger, readRecoveryBriefs, readyWithoutBrain, runPendingLaunches, saveLedger, takeQueuedGoals, takesSlot, timedDeps, writeGoalRow, type BatchRow, type ConductorDeps, type GoalRow, type LaunchJob } from './graph-nodes.js';
 import { reclaimSeats } from './seat-lease.js';
+import { preparedStartsSent } from './graph-nodes.js';
 import { goalsInChunk } from './lend-policy.js';
 import { askLeavingSpots, type LeavingIo } from '../../res-graphs/spot-leaving-ask.js';
 
@@ -107,13 +108,12 @@ const readState = (d: ConductorDeps): RefillState | null => { try { return JSON.
 const roomOf = (live: ConductorDeps): Record<string, number> => {
   // one reading of the facts for all hosts: with one for each question this took 8 s, twice in a pass (12-23)
   const read = live.ports.roomReader?.(), d: ConductorDeps = read ? { ...live, ports: { ...live.ports, resourceRoom: read } } : live;
-  // A warm spot that is lent or being cleaned has no room, so its return counts as new room.
-  const l = readLedger(d), held = heldHosts(d, l), shut = new Set(d.ports.poolSpots?.().filter(s => !s.open).map(s => s.host));
-  return Object.fromEntries(d.ports.hosts(d.policy.placement.purpose).filter(h => !held.has(h) && !shut.has(h) && !d.ports.drain?.(h) && !d.ports.goingAway?.(h))
+  const l = readLedger(d), held = heldHosts(d, l);
+  return Object.fromEntries(d.ports.hosts(d.policy.placement.purpose).filter(h => !held.has(h) && !d.ports.drain?.(h) && !d.ports.goingAway?.(h))
     // A host too small for one more child harness may still have seats for small bodies.
     .map(h => { const r = hostBatchRoom(d, l, h); return [h, Math.max(r.left, lightBatchRoom(d, l, h, r.placed)?.left ?? 0)]; }));
 };
-const placedOut = (d: ConductorDeps): BatchRow[] => Object.values(readLedger(d).batches).filter(b => b.state === 'placed' && takesSlot(b) && !b.adopted && !b.launching);
+const placedOut = (d: ConductorDeps): BatchRow[] => Object.values(readLedger(d).batches).filter(b => b.state === 'placed' && takesSlot(b) && !b.launching);
 /** Did each freed seat get work in this pass? A seat counts as filled by a batch placed on the same host, one for one; a mission that is
  *  not seen running yet, work on another host, and an end without a known time leave it unmeasured (`sec` null). */
 export function seatsFilled(ended: readonly EndedBatch[], batches: Readonly<Record<string, BatchRow>>, before: ReadonlySet<string>, now: number): Array<{ readonly ended: string; readonly host: string; readonly placed: string | null; readonly sec: number | null }> {
@@ -123,8 +123,11 @@ export function seatsFilled(ended: readonly EndedBatch[], batches: Readonly<Reco
     return { ended: e.id, host, placed, sec: placed && e.at ? Math.round((now - Date.parse(e.at)) / 1000) : null };
   });
 }
-/** The servers with a placed batch that the cloud is taking back or has taken back. */
-const takenBackOf = (d: ConductorDeps, rows: readonly BatchRow[]): string[] => [...new Set(rows.filter(b => !b.gateway && d.ports.drain?.(b.host)?.signal === 'interrupt').map(b => b.host))];
+const LEFT_LONG_AGO_MS = 10 * 60_000; // not-policy: a cloud gives 30 s to 2 min; a server that stands this long after its time is not being taken back
+/** The servers with a placed batch that are being taken back now. TAKEN-BACK-ONLY-ONCE (12-31): one server stood 90 minutes past its time and still worked. Every
+ *  minute began a pass for it, each took 13 to 32 s of the ledger's turn for one more last copy, and no pass brought anything. Past its time the ordinary rounds have it. */
+const takenBackOf = (d: ConductorDeps, rows: readonly BatchRow[]): string[] => { const now = d.ports.clock?.() ?? Date.now();
+  return [...new Set(rows.filter(b => { const drain = b.gateway ? null : d.ports.drain?.(b.host); return drain?.signal === 'interrupt' && !(Date.parse(drain.time) + LEFT_LONG_AGO_MS <= now); }).map(b => b.host))]; };
 /** One question to the cloud about every server with placed work; a server it takes back gets its notice file, which `drain` reads. */
 export function askLeaving(d: Pick<ConductorDeps, 'dir' | 'now' | 'runId'>, stateRoot: string, rows: readonly BatchRow[], io?: LeavingIo): void {
   const said = askLeavingSpots(stateRoot, +d.now, rows.filter(b => !b.gateway).map(b => ({ status: 'running' as const, host: b.host })), io);
@@ -168,8 +171,9 @@ export async function nodeRefill(deps: ConductorDeps, known?: readonly EndedBatc
   };
   const out = placedOut(d);
   const ended = (known ?? (out.length ? await d.ports.endedBatches?.(out) ?? [] : [])).filter(b => !last?.tried.includes(b.id));
-  const why = refillWhy(ended, roomOf(d), readyOf(d), last, takenBack, goalQueueFiles(d.dir)) ?? (cutOffLaunches(d, readLedger(d)).length ? 'reconcile cut-off launch' : captainHoldsOver(readLedger(d), d.now).length ? 'the time of a captain is over' : null);
-  if (!why) { save(last ?? { room: {}, left: [], more: false, tried: [] }); return { outcome: 'none', more: Object.values(readLedger(d).batches).some(b => b.state === 'placed' && b.launching) }; }
+  const room = roomOf(d);
+  const why = refillWhy(ended, room, readyOf(d), last, takenBack, goalQueueFiles(d.dir)) ?? (cutOffLaunches(d, readLedger(d)).length ? 'reconcile cut-off launch' : captainHoldsOver(readLedger(d), d.now).length ? 'the time of a captain is over' : null);
+  if (!why) { save({ ...(last ?? { left: [], more: false, tried: [] }), room }); return { outcome: 'none', more: Object.values(readLedger(d).batches).some(b => b.state === 'placed' && b.launching) }; }
   const ids = new Set(ended.map(b => b.id)), ahead = ended.length ? await readBeforeTurn(d, ids) : undefined;
   // REFILL-WAITS-FOR-ITS-TURN (12-23 11:38Z: nine minutes without a pass, 12 seats free. It peeked once, saw a node at work and went away without a
   // word; it got in two or three times an hour). It asks the servers first and stands in line meanwhile. A holder that takes no turns is not waited for.
@@ -178,25 +182,26 @@ export async function nodeRefill(deps: ConductorDeps, known?: readonly EndedBatc
   step('ended'); d = await askBeforeTurn(d); step('ask');
   const beforeFacts = await prepareRefillFactsBeforeTurn(d);
   step('facts');
-  const lineFrom = Date.now(), lineMs = Math.min(deps.policy.refill.turnWaitSec, deps.policy.lock.turnWaitSec) * 1000;
-  while (!tryTurn(d)) {
+  const lineFrom = Date.now(), lineMs = Math.min(deps.policy.refill.turnWaitSec, deps.policy.lock.turnWaitSec) * 1000, line = standInLine(d);
+  try { while (!line.next() || !tryTurn(d)) {
     if (Date.now() - lineFrom >= lineMs) {
       const holder = turnHolder(d)?.run ?? 'unknown';
       event(d, { kind: 'refill-late', why, holder, waitedMs: Date.now() - lineFrom });
       return { outcome: 'busy', why, holder };
     }
     await new Promise(r => setTimeout(r, 200)); // the same step as withTurn: the gaps between two nodes are short
-  }
-  let before!: Set<string>, place!: Record<string, unknown>, queue!: { taken: unknown[] }, ready = 0, waitedMs = 0, queuedLaunches: LaunchJob[] = [];
+  } } finally { line.leave(); }
+  let harvestMs: Record<string, number> = {}, before!: Set<string>, place!: Record<string, unknown>, queue!: { taken: unknown[] }, ready = 0, waitedMs = 0, queuedLaunches: LaunchJob[] = [];
   try {
     const holder = conductorLockHolder(d);
     if (holder && !holder.turns) return { outcome: 'busy', why, holder: holder.run };
     waitedMs = Date.now() - started; step('line');
     // RECLAIMED-BODY-GOES-ON: results first, then a last copy of what is unfinished, and the goals go back in line for the placement below
     d = atTurn(d);
-    for (const host of takenBack) { nodeHarvest(d, host); nodeCheckpoint(d, host, true); }
-    if (ended.length && nodeHarvest(ahead ? { ...d, ahead } : d, undefined, ids).outcome === 'failures') nodeAutopsy(d);
-    step('harvest');
+    const timed = timedDeps(d), t = timed.d;
+    for (const host of takenBack) { nodeHarvest(t, host); step('takenBack'); nodeCheckpoint(t, host, true); step('lastCopy'); }
+    if (ended.length && nodeHarvest(ahead ? { ...t, ahead } : t, undefined, ids).outcome === 'failures') { step('harvest'); nodeAutopsy(t); step('autopsy'); } else step('harvest');
+    harvestMs = timed.spentMs();
     const l = readLedger(d);
     queue = takeQueuedGoals(d, l);
     const writeDeps: ConductorDeps = { ...d, goalSize: undefined, ports: beforeFacts.ports };
@@ -225,7 +230,7 @@ export async function nodeRefill(deps: ConductorDeps, known?: readonly EndedBatc
   const placedGoals = launched ? launched.placed.reduce((n, p) => n + p.goals, 0) : Number(place.goals ?? 0);
   const startedCount = launched ? launched.pending.length + launched.open.length : Number(place.started ?? 0);
   const resultText = launched ? (launched.placed.length ? 'placed' : launched.pending.length ? 'Awaiting mission status' : launched.open.length ? 'Awaiting the start' : launched.failed.map(f => `${f.host}: ${f.detail}`).join(' · ') || 'refused') : String(place.why ?? place.outcome);
-  const row = { why, result: resultText.slice(0, 200), ended: ended.map(b => b.id), taken: queue.taken.length, ready, steps, placed: placedGoals, started: startedCount, ...(launched?.open.length ? { open: launched.open } : {}), waitedMs, tookMs: Date.now() - started,
+  const row = { why, result: resultText.slice(0, 200), ended: ended.map(b => b.id), taken: queue.taken.length, ready, steps, harvestMs, placed: placedGoals, started: startedCount, ...(launched?.open.length ? { open: launched.open } : {}), waitedMs, tookMs: Date.now() - started,
     ...(takenBack.length ? { takenBack } : {}),
     // the KPI: the longest wait of a seat that this pass filled, to the end of the pass
     ...(seats.length ? { seats, freedToPlacedSec: secs.length ? Math.max(...secs) : 'unmeasured' } : {}) };
@@ -234,19 +239,16 @@ export async function nodeRefill(deps: ConductorDeps, known?: readonly EndedBatc
 }
 /** The trigger's body. Every `leavingSec` the cloud is asked which servers with work it takes back (the minute triggers for that came round every 10 min
  *  on 12-23). It asks the hosts every `everySec` until `loopSec` is used. Room and new goals, which cost HQ a whole ledger read, are
- *  looked at every `roomSec`, at once when a batch ended, and at the next look when a pass ran out of time with work left. While a warm spot
- *  waits, a changed ledger is reason enough: that spot is billed to start a goal within a minute. */
+ *  looked at every `roomSec`, at once when a batch ended, and at the next look when a pass ran out of time with work left. */
 export async function refillLoop(fresh: () => ConductorDeps, p: RefillPolicy, one: typeof nodeRefill = nodeRefill): Promise<Record<string, unknown> & { outcome: string }> {
   const until = Date.now() + p.loopSec * 1000, seen: Record<string, number> = {}, base = fresh();
-  let again = false, warm = false, placed = 0, looks = 0, roomAt = 0, leavingAt = 0, leaseAt = 0, renewed = 0, runsAt = 0, stamp = -1, rows: BatchRow[] = [], lastError: string | undefined;
+  let again = false, placed = 0, looks = 0, roomAt = 0, leavingAt = 0, leaseAt = 0, renewed = 0, runsAt = 0, stamp = -1, rows: BatchRow[] = [], lastError: string | undefined;
   try {
     for (;;) {
       looks++;
       try {
         const at = statSync(join(base.dir, 'ledger.json')).mtimeMs;
-        const changed = at !== stamp, was = warm;
-        warm = base.ports.poolSpots?.().some(s => s.open) === true;
-        if (changed) { rows = placedOut(base); stamp = at; }
+        if (at !== stamp) { rows = placedOut(base); stamp = at; }
         if (rows.length && Date.now() - leaseAt >= p.leaseSec * 1000) { leaseAt = Date.now(); renewed += await renewLeasesBetween(base, rows); }
         // FLEET-PR-RUNS-START-ON-TIME: only the review-waiver tick started these, and all its windows from 22:03 on 12-23 were folded behind «tick_spawn 4/4».
         if (base.ports.startPrRuns && Date.now() - runsAt >= p.roomSec * 1000) {
@@ -257,7 +259,7 @@ export async function refillLoop(fresh: () => ConductorDeps, p: RefillPolicy, on
         const tried = new Set(readState(base)?.tried), ended = (rows.length ? await base.ports.endedBatches?.(rows) ?? [] : []).filter(b => !tried.has(b.id));
         let back: string[] = [];
         if ((rows.length || base.ports.busyFolders) && Date.now() - leavingAt >= p.leavingSec * 1000) { leavingAt = Date.now(); base.ports.renewRelays?.(); await reclaimSeats(fresh()); base.ports.askLeaving?.(rows); back = takenBackOf(base, rows); }
-        if (ended.length || back.length || again || goalQueueFiles(base.dir) > 0 || (warm && (changed || !was)) || Date.now() - roomAt >= p.roomSec * 1000) {
+        if (ended.length || back.length || again || goalQueueFiles(base.dir) > 0 || Date.now() - roomAt >= p.roomSec * 1000) {
           roomAt = Date.now();
           const r = await one(fresh(), ended, back);
           again = r.more === true || (again && r.outcome === 'busy');
@@ -268,7 +270,7 @@ export async function refillLoop(fresh: () => ConductorDeps, p: RefillPolicy, on
       if (Date.now() + p.everySec * 1000 >= until) break;
       await new Promise(r => setTimeout(r, p.everySec * 1000));
     }
-  } finally { base.ports.endedClose?.(); leaveStarters(); }
+  } finally { base.ports.endedClose?.(); await preparedStartsSent(); leaveStarters(); }
   const { user, system } = process.cpuUsage();
   return { outcome: seen.error && Object.keys(seen).length === 1 ? 'error' : 'ok', looks, passes: seen, placed, renewed, cpuSec: Math.round((user + system) / 1e6), ...(lastError ? { lastError } : {}) };
 }

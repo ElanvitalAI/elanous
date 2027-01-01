@@ -23,7 +23,9 @@ test('agent status derives from turn events, output time and foreground process,
   expect(states()[eln]).toBe('working');
   const json = core.list().message, rows = withCommands(parsePaneRows(json), json);
   const shown = layoutSpaceList(rows, eln, 28, 14).lines.join('\n');
-  expect(shown).toContain('🟢 ELN-SEAT'); expect(shown).toContain('⚪ SHELL');
+  expect(rows.find(row => row.pane === shell)?.state).toBe('idle');
+  expect(rows.find(row => row.pane === shell)?.bareShell).toBe(true);
+  expect(shown).toContain('🟢 ELN-SEAT'); expect(shown).not.toContain('⚪ SHELL');
   clock += 31_000;
   expect(states()[codex]).toBe('idle');
   output = clock;

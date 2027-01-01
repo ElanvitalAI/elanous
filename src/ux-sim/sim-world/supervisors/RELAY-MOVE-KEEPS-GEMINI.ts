@@ -10,7 +10,7 @@ import { seatPools } from '../../../llm/brain-relay/seats.js';
 import type { SimWorldScenario } from '../types.js';
 
 const ROOT = join(import.meta.dir, '../../../..');
-const AT_ONCE = 20, STEP_MS = 10;   // not-policy: scene size and clock · the last of twenty is ready after 200 ms
+const AT_ONCE = 20, STEP_MS = 30;   // not-policy: scene size and clock · the last of twenty is ready after 600 ms
 
 /** Twenty processes that share one busy machine: the n-th is ready n steps after it starts. `hang` = never. */
 function machine(startProbeMs: number, hang = false) {
@@ -37,7 +37,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       seatPools(policy);
       const onHq = acpLlmPoolFor('agy').policy.startProbeMs;
       equal(onHq, policy.brainStartSec * 1000);
-      const scale = 40;   // not-policy: scene clock · 45 s → 1,125 ms, 5 s → 125 ms
+      const scale = 40;   // not-policy: scene clock · 45 s → 1,125 ms, 20 s → 500 ms
       const before = machine(alone / scale), after = machine(onHq / scale); pools.push(before, after);
       const old = await startAll(before), now = await startAll(after);
       deepEqual({ ready: now.ready, said: now.said }, { ready: AT_ONCE, said: [] });

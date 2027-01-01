@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-HOST-CHECK-OF-SPOT-AWS-12261346-05A0A295-2612300200": {
+      "expect": "green",
+      "greenSince": "2026-12-30 draining AWS host refusal",
+      "reason": "The draining refusal is visible and bounded while the unrelated host proceeds without immediate duplicate attempts."
+    }
+  }
+}

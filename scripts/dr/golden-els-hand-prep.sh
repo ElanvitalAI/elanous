@@ -8,7 +8,7 @@
 # The tailnet address exists only after the first boot, so (1) fills --http then.
 # HQ els/hosts.json stays a person edit (onboard-door). No private keys are written.
 set -u
-U=${GOLDEN_USER:-user}
+U=${GOLDEN_USER:-example_user}
 H=/home/$U
 PORT=${GOLDEN_ELS_PORT:-8790}
 HQ_SOURCE=${GOLDEN_ELS_HQ_SOURCE:-100.103.223.95}

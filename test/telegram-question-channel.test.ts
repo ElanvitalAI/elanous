@@ -13,6 +13,7 @@ interface Sent { chatId: number; text: string; buttons: Array<Array<{ text: stri
 
 function makeFakeBot() {
   const sent: Sent[] = [];
+  const acks: Array<{ id: string; text?: string }> = [];
   let cb: ((q: TgCallbackQuery) => Promise<void> | void) | null = null;
   let textResolver: ((t: string | null) => void) | null = null;
   let mid = 500;
@@ -22,7 +23,7 @@ function makeFakeBot() {
       sent.push({ chatId, text, buttons });
       return { messageId: mid++ };
     },
-    async answerCallbackQuery() { /* noop */ },
+    async answerCallbackQuery(id: string, opts: { text?: string }) { acks.push({ id, text: opts.text }); },
     async editMessageText() { /* noop */ },
     async clearMessageReplyMarkup() { /* noop */ },
     captureNextText(_chatId: number, _threadId: number | undefined, resolver: (t: string | null) => void) {
@@ -33,6 +34,7 @@ function makeFakeBot() {
   return {
     bot,
     sent,
+    acks,
     fire: (data: string) => cb!({ id: 'c', userId: 1, data } as TgCallbackQuery),
     fireText: (t: string | null) => { const r = textResolver!; textResolver = null; return r(t); },
     hasTextCapture: () => textResolver !== null,
@@ -129,6 +131,25 @@ describe('telegram QuestionChannel', () => {
     await flush();
     ch.cancel();
     expect(await answer).toBeNull();
+  });
+
+  test('late and invalid question taps explain why they cannot be applied', async () => {
+    const fake = makeFakeBot();
+    const ch = createTelegramSurfaceHitl(fake.bot as never).questionChannelForChat(7);
+    const answer = ch.ask({ questions: [q({ id: 'a', includeOther: false }), q({ id: 'b', includeOther: false })] });
+    await flush();
+    const sid = fake.sid();
+    await fake.fire(`mq:${sid}:0:1`);
+    await fake.fire(`mq:${sid}:0:0`);
+    expect(fake.acks.at(-1)?.text).toBe('This question is no longer current; please answer the current question.');
+    await fake.fire(`mq:${sid}:1:`);
+    expect(fake.acks.at(-1)?.text).toBe('This answer is invalid; please use the current question.');
+    await fake.fire(`mq:${sid}:1:99`);
+    expect(fake.acks.at(-1)?.text).toBe('This answer is invalid; please use the current question.');
+    await fake.fire(`mq:${sid}:1:2`);
+    expect(await answer).toEqual({ answers: { a: 'Green', b: 'Blue' } });
+    await fake.fire(`mq:${sid}:1:2`);
+    expect(fake.acks.at(-1)?.text).toBe('This question is no longer open; please ask again.');
   });
 
   test('empty question set → null (dropped from race)', async () => {

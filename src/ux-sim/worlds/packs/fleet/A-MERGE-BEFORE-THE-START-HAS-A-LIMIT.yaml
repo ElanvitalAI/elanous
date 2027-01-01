@@ -1,0 +1,6 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: A-MERGE-BEFORE-THE-START-HAS-A-LIMIT
+    module: src/ux-sim/sim-world/fleet/A-MERGE-BEFORE-THE-START-HAS-A-LIMIT.ts
+    tools: [git, sh, timeout]

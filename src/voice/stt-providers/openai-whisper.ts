@@ -24,6 +24,11 @@ import {
 
 const DEFAULT_BASE_URL = 'https://api.openai.com';
 const DEFAULT_MODEL = 'whisper-1';
+/** A realtime model listens to live sound only: for a file OpenAI answers 404. This one reads files. */
+const FILE_MODEL = 'gpt-transcribe';
+const fileModel = (model: string): string => /realtime/iu.test(model) ? FILE_MODEL : model;
+/** `gpt-transcribe` takes a list of languages where the older models take one. */
+const sayLanguage = (form: FormData, model: string, language: string | undefined): void => { if (language) form.append(model === FILE_MODEL ? 'languages[]' : 'language', language); };
 
 // PCM format constants must match PR-S1V.1's audio-capture output.
 const PCM_SAMPLE_RATE = 16000;
@@ -52,7 +57,7 @@ export class OpenAIWhisperProvider implements STTProvider {
     // enforcement bugs (community thread 1357014, Sep 2025) — keep
     // `whisper-1` as the safer default for Korean.
     const envModel = process.env.OPENAI_STT_MODEL?.trim();
-    this.model = cfg.model ?? envModel ?? DEFAULT_MODEL;
+    this.model = fileModel(cfg.model ?? envModel ?? DEFAULT_MODEL);
     this.baseUrl = (cfg.baseUrl ?? process.env.OPENAI_BASE_URL ?? DEFAULT_BASE_URL).replace(/\/+$/, '');
   }
 
@@ -95,7 +100,7 @@ export class OpenAIWhisperProvider implements STTProvider {
     form.append('file', new Blob([ab], { type: 'audio/wav' }), 'audio.wav');
     form.append('model', this.model);
     form.append('response_format', 'json');
-    if (opts.language) form.append('language', opts.language);
+    sayLanguage(form, this.model, opts.language);
     if (opts.prompt) form.append('prompt', opts.prompt);
     if (typeof opts.temperature === 'number') {
       form.append('temperature', String(opts.temperature));
@@ -193,7 +198,7 @@ export class OpenAIWhisperProvider implements STTProvider {
     );
     form.append('model', this.model);
     form.append('response_format', 'json');
-    if (opts.language) form.append('language', opts.language);
+    sayLanguage(form, this.model, opts.language);
     if (opts.prompt) form.append('prompt', opts.prompt);
     if (typeof opts.temperature === 'number') {
       form.append('temperature', String(opts.temperature));
@@ -208,13 +213,8 @@ export class OpenAIWhisperProvider implements STTProvider {
     const latencyMs = Date.now() - t0;
     if (!response.ok) {
       const body = await response.text().catch(() => '');
-      if (debug.enabled) {
-        debug.log('voice.stt', 'whisper.file-error', {
-          status: response.status,
-          latencyMs,
-          bodySnip: body.slice(0, 200),
-        }, { level: 'error' });
-      }
+      // Always written down: a phone or a watch only hears that it failed.
+      debug.log('voice.stt', 'whisper.file-error', { status: response.status, latencyMs, model: this.model, ...(debug.enabled ? { bodySnip: body.slice(0, 200) } : {}) }, { level: 'error' });
       throw new Error(
         `OpenAI Whisper API error: ${response.status} ${response.statusText}${body ? ` — ${body}` : ''}`,
       );

@@ -37,6 +37,21 @@ test('land train queue override does not leak into either simulation boundary', 
 }, 30_000);
 
 
+test('in-process CLI captures synchronous stderr on repeated concurrent failures without leaking output', async () => {
+  const invoke = () => simCli(['side', 'tile', '--grid', '9x9'], { allowPaths: [['side', 'tile']] });
+  const results = await Promise.all([invoke(), invoke()]);
+  results.push(await invoke());
+  for (const result of results) {
+    expect(result.exitCode).toBe(2);
+    expect(result.stdout).toBe('');
+    expect(result.stderr).toBe('els tile: --grid must be one of auto | 2x2 | 3x3 | 4x3\n');
+  }
+  const help = await simCli(['side', 'tile', '--help'], { allowPaths: [['side', 'tile']] });
+  expect(help.exitCode).toBe(0);
+  expect(help.stderr).toBe('');
+  expect(help.stdout).toContain('--grid');
+}, 30_000);
+
 test('in-process CLI restores process.exitCode after a command failure', async () => {
   const previousExitCode = process.exitCode;
   try {

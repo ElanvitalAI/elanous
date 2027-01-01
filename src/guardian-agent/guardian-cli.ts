@@ -1,5 +1,5 @@
 // `eln loop guardian tick|status|voice` · `eln res reap [--apply] [--host h]` · `eln res reap register` · `eln res host pick`.
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Command } from 'commander';
 import { guardianMemory, guardianOwnInbox, voiceOnce } from '../cli/guardian-cli-voice.js';
@@ -9,20 +9,6 @@ import { butlerHome } from '../judge-butler/memory.js';
 import { GUARDIAN_ID, planGuardian, runGuardian } from './body.js';
 
 const stateRoot = () => (require('../instance/resolve.js') as typeof import('../instance/resolve.js')).effectiveInstanceRoot();
-async function writeGuardianTick(root: string, at: string, report: object): Promise<void> {
-  const { compiledFirstKpi, tickKpiLine } = await import('../loop-agent/v3/tick-kpi.js');
-  const { readPrescriptionLatency } = await import('../kit/liaison/flow-measures.js');
-  const primary = compiledFirstKpi(GUARDIAN_ID);
-  if (!primary) throw new Error('Guardian primary KPI is missing');
-  const home = butlerHome(root, GUARDIAN_ID);
-  mkdirSync(home, { recursive: true });
-  const file = join(home, 'last-tick.json');
-  const temporary = `${file}.${process.pid}.tmp`;
-  const value = readPrescriptionLatency(root, Date.parse(at));
-  writeFileSync(temporary, JSON.stringify({ ...report, at, kpiLine: `${tickKpiLine(primary, value?.p50Min ?? null)}${value ? ` · verified ${value.verified} · self-healed ${value.selfHealed}` : ''}` }));
-  renameSync(temporary, file);
-}
-
 export function registerGuardianCommands(loop: Command): void {
   const g = loop.command('guardian').description('수호자 (guardian) — loop agent v2: sanitize test universes · route to the least-loaded local host · hand capacity vs ready supply · voice (loop:guardian)');
   // An explicit, fixture-only door: never consumes live inboxes or reaches the operational host catalog.
@@ -63,7 +49,7 @@ export function registerGuardianCommands(loop: Command): void {
         const inbox = await guardianOwnInbox(live);
         const voice = inbox ? inbox.answered : 0;
         const summary = { ...report, voice, ...(inbox ? { inbox } : {}) };
-        await writeGuardianTick(live.stateRoot, new Date().toISOString(), summary);
+        await (await import('../kit/liaison/guardian-tick-record.js')).writeGuardianTick(live.stateRoot, new Date().toISOString(), summary);
         await (await import('../loop-agent/live.js')).liveJournalRollup(GUARDIAN_ID); // SUPERVISOR-CORRECTION-JOURNAL
         console.log(o.json ? JSON.stringify(summary) : `guardian ${report.level} · reaped ${JSON.stringify(report.reaped)} · route ${report.route ?? '-'} · max load/ncpu ${report.kpi.maxRatio?.toFixed(2) ?? '?'} (over: ${report.kpi.overloaded.join(',') || 'none'})${report.kpi.unnormalized !== undefined ? ` · 미정상화 사건 ${report.kpi.unnormalized ?? '?'} (target 0)` : ''} · proposals ${report.proposals.length} · → OP ${report.escalations.length} · voice ${voice}`);
       } finally { live.close(); }
@@ -107,7 +93,7 @@ export function registerGuardianCommands(loop: Command): void {
           step('resident-pulse');
           const r = runResidentPulse(d);
           const timeouts = pendingPulseTimeouts(stateRoot());
-          Object.assign(r, { pulseTimeoutCursor: timeouts.cursor, ...(timeouts.rows.length ? { pulseTimeouts: timeouts.rows } : {}) });
+          Object.assign(r, { pulseTimeoutCursor: timeouts.cursor, ...(timeouts.olderRowsNotRead ? { pulseTimeoutOlderRowsNotRead: true } : {}), ...(timeouts.rows.length ? { pulseTimeouts: timeouts.rows } : {}) });
           if (spotReclaim) Object.assign(r, { spotReclaim });
           phase.finish();
           try {
@@ -164,8 +150,9 @@ export function registerGuardianCommands(loop: Command): void {
           // bus pass ride it (the voice's view is built only when something waits). 11-30: 3 of 85 questions answered — the voice ran
           // only on `guardian tick`, which no trigger calls.
           step('report-and-mail');
+          const { writeGuardianTick } = await import('../kit/liaison/guardian-tick-record.js');
           await (await import('../kit/tick-clock/report-then-mail.js')).reportThenMail(r, { startedMs: t0, endPolicy: 'pulse_mail_end_sec', policies: (await import('./def.js')).guardianDef().policies,
-            write: report => writeGuardianTick(stateRoot(), new Date().toISOString(), report), mail: () => guardianOwnInbox(undefined, () => d.probes()) });
+            write: async report => writeGuardianTick(stateRoot(), new Date().toISOString(), report), mail: () => guardianOwnInbox(undefined, () => d.probes()) });
           console.log(o.json ? JSON.stringify(r) : `guardian pulse ${r.level} · changes ${r.changes.length} · spawned ${r.spawned.join(', ') || '-'} · reaped lines ${r.reaped.length} · route ${r.route ?? '-'}${timeouts.rows.length ? ` · pulse timeouts ${timeouts.rows.map(c => c.why).join('; ')}` : ''}`);
         } finally { d.close(); }
         return { at: new Date().toISOString() };

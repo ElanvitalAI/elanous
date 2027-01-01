@@ -1,5 +1,0 @@
-schema: 1
-world: fleet
-scenarios:
-  - id: LENT-SPOT-GIVES-WORK-BACK-FIRST
-    module: src/ux-sim/sim-world/fleet/lent-spot-gives-work-back-first.ts

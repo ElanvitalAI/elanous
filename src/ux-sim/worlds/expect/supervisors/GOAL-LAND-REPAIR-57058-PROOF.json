@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57058-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "PR #57058's sealed changed-tsc failure, main merge conflict/red cases, and repaired green same-head land decision are exercised through tickLand."
+    }
+  }
+}

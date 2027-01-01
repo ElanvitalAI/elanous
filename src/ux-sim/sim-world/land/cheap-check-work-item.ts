@@ -28,7 +28,7 @@ test('unreviewed rule', () => {
 const record = (body: string) => `- rule: ${RULE} | sources: ${SOURCE}@sha256:${createHash('sha256').update(body).digest('hex')} | decision: unchanged\n`;
 
 /** Failures of one PR that changes the rule's source and carries these review records (work item → text). */
-function judge(root: string, records: Readonly<Record<string, string>>): string[] {
+function judge(root: string, records: Readonly<Record<string, string>>, branch?: string): string[] {
   const { CLAUDECODE: _c, AGENT: _a, REPL_ID: _r, ELANOUS_REVIEW_WORK_ITEM: _w, GITHUB_HEAD_REF: _g, ...env } = process.env;
   mkdirSync(root, { recursive: true });
   const git = (...args: string[]) => { const r = Bun.spawnSync(['git', ...args], { cwd: root, env }); assert.equal(r.exitCode, 0, r.stderr.toString()); return r.stdout.toString().trim(); };
@@ -44,13 +44,13 @@ function judge(root: string, records: Readonly<Record<string, string>>): string[
   const head = commit();
   git('checkout', '-q', '--detach', head);
   const policy: PregateRatchet = { tests: ['contract.test.ts'], timeoutSec: 60, perTestTimeoutSec: 60 }; // source: this scene's one small test
-  const r = Bun.spawnSync(['bun', '-e', cheapScript({ head, main }, policy)], { cwd: root, env });
+  const r = Bun.spawnSync(['bun', '-e', cheapScript({ head, main, ...(branch ? { branch } : {}) }, policy)], { cwd: root, env });
   assert.ok(r.stdout.length, r.stderr.toString());
   return (JSON.parse(r.stdout.toString().trim().split('\n').at(-1)!) as { failures: string[] }).failures;
 }
 const RED = ['contract.test.ts > unreviewed rule'];
-const scene = (id: string, title: string, cases: ReadonlyArray<readonly [Record<string, string>, string[]]>): SimWorldScenario => ({ id, title, async run(ctx) {
-  cases.forEach(([records, want], i) => assert.deepEqual(judge(join(ctx.universeRoot, id, String(i)), records), want, `case ${i}`));
+const scene = (id: string, title: string, cases: ReadonlyArray<readonly [Record<string, string>, string[], string?]>): SimWorldScenario => ({ id, title, async run(ctx) {
+  cases.forEach(([records, want, branch], i) => assert.deepEqual(judge(join(ctx.universeRoot, id, String(i)), records, branch), want, `case ${i}`));
   return { ok: true };
 } });
 
@@ -58,4 +58,9 @@ export const simWorldScenarios: SimWorldScenario[] = [
   scene('CHEAP-CHECK-WORK-ITEM-REVIEWED', 'A PR that changes a rule source and carries its review record is green on a detached checkout', [[{ 'OP/gate-guard': record(BODY) }, []]]),
   scene('CHEAP-CHECK-WORK-ITEM-UNREVIEWED', 'Without a review record, or with one for an older source, the same PR stays red', [[{}, RED], [{ 'OP/gate-guard': record('export const runner = 1;\n') }, RED], [{ 'OP/gate-guard': 'reviewed\n' }, RED]]),
   scene('CHEAP-CHECK-WORK-ITEM-AMBIGUOUS', 'Two review records name no single work item, so the PR stays red', [[{ 'OP/gate-guard': record(BODY), 'OP/other': record(BODY) }, RED]]),
+  scene('CHEAP-CHECK-WORK-ITEM-OWN-AMONG-SEVERAL', 'Of several review records the one of the own branch counts: green when it is right, red when it is old, and red when no record is the branch\'s', [
+    [{ 'OP/gate-guard': record(BODY), 'OP/other': record('export const runner = 1;\n'), 'fleet/third': 'reviewed\n' }, [], 'OP/gate-guard'],
+    [{ 'OP/gate-guard': record('export const runner = 1;\n'), 'OP/other': record(BODY) }, RED, 'OP/gate-guard'],
+    [{ 'OP/gate-guard': record(BODY), 'OP/other': record(BODY) }, RED, 'OP/somebody-else'],
+  ]),
 ];

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-58996-PROOF": {
+      "expect": "green",
+      "reason": "The existing two-hour fleet review and its observation boundaries remain intact (source PR #58996).",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

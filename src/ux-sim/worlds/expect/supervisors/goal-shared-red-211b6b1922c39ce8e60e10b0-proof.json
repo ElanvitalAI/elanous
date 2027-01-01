@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-211B6B1922C39CE8E60E10B0-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "runPrLand refuses a reused PR whose base is not main with exit 1 before any upsert or merge call, while a reused PR targeting main lands normally."
+    }
+  }
+}

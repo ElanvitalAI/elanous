@@ -7,8 +7,8 @@ import { isSpotFact } from '../resource-facts/spot-fact.js';
 export function spotSignalOf(stateRoot: string, host: string): SpotSignal | undefined {
   const drain = spotDrain(stateRoot, host);
   if (drain) return drain.signal;
-  const { actors } = readWorldActors(resourceLedgerPath(stateRoot));
-  const matches = actors?.filter(a => (a.kind === 'host' || a.kind === 'vm')
+  // Asked for every server and every waiting check: the ledger is read anew each time, only this server's rows are judged.
+  const { actors: matches } = readWorldActors(resourceLedgerPath(stateRoot), new Date(), a => (a.kind === 'host' || a.kind === 'vm')
     && (a.host === host || a.id === `host:${host}` || a.id === `vm:${host}`));
   const row = matches?.find(a => a.kind === 'host') ?? matches?.[0];
   if (!row) return undefined;

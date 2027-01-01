@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test } from 'bun:test';
 import type { AppManifest } from './app-contract.js';
-import { createAppPublishRenderEntry } from './app-publish.js';
+import { createAppPublishRenderEntry, withAppPublishRenderEntry } from './app-publish.js';
+import type { NexusAppHost } from './app-host.js';
 
 const manifests = new Map<string, AppManifest>([
   ['voice-notes', { apiVersion: 'elanous.app/v0', slug: 'voice-notes', title: 'Voice notes' }],
@@ -171,4 +172,21 @@ test('STUDIO-SHARE-A-WORK previews exact public HTML, states Made with Elanous, 
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('APP-PUBLISH-RENDER-ENTRY forwards the optional request metrics capability through the wrapper', () => {
+  const calls: string[] = [];
+  const metrics = { requests: 7, errors: 1 };
+  const host = {
+    requestMetrics: (appSlug: string) => {
+      calls.push(`metrics:${appSlug}`);
+      return metrics;
+    },
+  } as unknown as NexusAppHost;
+  const wrapped = withAppPublishRenderEntry(host, {} as never) as NexusAppHost & {
+    requestMetrics?: (appSlug: string) => unknown;
+  };
+
+  expect(wrapped.requestMetrics?.('voice-notes')).toEqual({ requests: 7, errors: 1 });
+  expect(calls).toEqual(['metrics:voice-notes']);
 });

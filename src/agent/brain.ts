@@ -11,6 +11,7 @@ import { loadBrainDoorPolicy } from '../kit/brain-door/policy.js';
 import { catalogRoute, resolveCatalog } from '../kit/resource-facts/llm-catalog.js';
 import { livePayerPace } from '../kit/resource-facts/llm-mix.js';
 import type { BrainCandidate } from '../kit/brain-door/door.js';
+import { anotherMaker, candidateMaker, type Maker } from '../kit/union-spec/another-maker.js';
 import type { LLMProvider } from '../llm.js';
 
 export type Difficulty = 'easy' | 'medium' | 'heavy';
@@ -39,6 +40,8 @@ export interface SubagentBrainWorld {
   candidate(route: string): BrainCandidate | null;
   pace(payer: string): number | null;
   provider(route: string): { model: string; provider: LLMProvider };
+  /** Earlier answers in this collaboration, normalized to subscription payers. */
+  avoidProviders?: readonly string[];
 }
 export function liveSubagentBrainWorld(): SubagentBrainWorld {
   const policy = loadBrainDoorPolicy().policy;
@@ -67,7 +70,7 @@ export class SubagentBrain {
   private tried = new Set<string>();
   readonly difficulty: Difficulty;
   constructor(readonly task: string, effort: unknown, private world: SubagentBrainWorld,
-    private policy = loadSubagentBrainPolicy()) {
+    private policy = loadSubagentBrainPolicy(), private previousMakers?: readonly Maker[]) {
     this.difficulty = policy.effort[String(effort)] ?? policy.defaultDifficulty;
   }
   async run(run: (pick: { model: string; provider: LLMProvider }) => Promise<string>,
@@ -79,7 +82,13 @@ export class SubagentBrain {
         const pace = c ? this.world.pace(c.provider) : null;
         return c?.billing === 'subscription' && !this.tried.has(id) ? [{ c, tier: levels.indexOf(k), pace: pace !== null && Number.isFinite(pace) ? pace : this.policy.unknownPace }] : [];
       })).sort((a, b) => a.tier - b.tier || a.pace - b.pace || a.c.id.localeCompare(b.c.id));
-      const choice = this.world.door.ask({ role: 'subagent', candidates: ranked.map(x => x.c) });
+      // Unknown makers cannot prove independence when diversity was requested.
+      const candidates = ranked.map(x => x.c).filter(c => !this.previousMakers || candidateMaker(c));
+      const preferred = this.previousMakers?.length ? anotherMaker(candidates, this.previousMakers) : candidates;
+      const avoid = new Set(this.world.avoidProviders?.slice(-1) ?? []);
+      const other = avoid.size ? this.world.door.ask({ role: 'subagent', candidates: preferred.filter(c => !avoid.has(c.provider)), quiet: true }) : null;
+      let choice = other?.ok ? other : this.world.door.ask({ role: 'subagent', candidates: preferred, quiet: true });
+      if (!choice.ok && preferred.length < candidates.length) choice = this.world.door.ask({ role: 'subagent', candidates, quiet: true });
       if (!choice.ok) throw new Error(`Subagent brain unavailable: ${choice.refused}`);
       const picked = ranked.find(x => x.c.id === choice.id);
       debug.log('agent.brain', 'pace', {

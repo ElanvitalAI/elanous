@@ -14,6 +14,7 @@ import { reviewSceneRows } from '../../../kit/requirement-judge/scene-row-review
 import { quotingReader } from './SCENE-READ-WHERE-IT-STANDS.js';
 import { priorityRound } from './UNDO-RECORD-PRIORITY.js';
 import { withPolicies } from '../../../loop-agent/policy-context.js';
+import { enqueueUndoMeasurement } from '../../../kit/undo-records/measurement-goal.js';
 import type { SimWorldScenario } from '../types.js';
 
 const ID = 'UNDO-RECORD-ANSWERS-THE-ROW';
@@ -82,9 +83,12 @@ const run: SimWorldScenario['run'] = async ctx => {
     ['a helper that only answers is refused', ['const check = (n: number) => n === 0;', 'check(result.value);'], []],
     ['an unknown helper is refused', ['check(result.value === 0);'], []],
     ['a step that can throw but whose answer is kept is refused', ['const load = (n: number) => { if (n < 0) throw Error("setup"); return n * 2; };', 'const loaded = load(result.value);'], []],
+    ['the comparison inside a check of several lines counts', [throwing, 'equal(', "  'the stage',", "  result.stage === 'not measured',", '  true);'], ["result.stage === 'not measured',"]],
+    ['comparisons kept in a value count when a check looks at it', ['const facts = { listedOnce: result.lists === 1, fixed: 1 };', 'const bad = Object.values(facts).includes(false);', "if (bad) throw Error('no');"], ["if (bad) throw Error('no');", 'const facts = { listedOnce: result.lists === 1, fixed: 1 };']],
+    ['comparisons kept in a value nobody checks are refused', ['const facts = { listedOnce: result.lists === 1 };', 'console.log(facts);'], []],
     ['a helper named twice is refused', [throwing, 'function other() { const equal = (_a: unknown, _b: unknown) => 0; equal(result.a, result.b); }'], []],
   ] as [string, string[], string[]][]) want(label, JSON.stringify(lines(text)) === JSON.stringify(expected), lines(text));
-  for (const [module, call] of [['src/ux-sim/sim-world/supervisors/GOAL-HOST-CHECK-FAILS-ALONE-PROOF.ts', "equal('C1.1', 'all error sweep'"], ['src/ux-sim/sim-world/supervisors/smart-receipt-gaps-e4.ts', "check(missing.observed.length === 0, 'missing scene reruns'"]] as const) {
+  for (const [module, call] of [['src/ux-sim/sim-world/supervisors/GOAL-HOST-CHECK-FAILS-ALONE-PROOF.ts', "equal('C1.1', 'all error sweep'"], ['src/ux-sim/sim-world/supervisors/smart-receipt-gaps-e4.ts', "check(why.includes(scene)"]] as const) {
     const real = [...sceneCheckLines(readFileSync(join(process.cwd(), module), 'utf8'), module, main, 101, () => null)];
     want(`${module} is heard at its own check`, real.some(line => line.startsWith(call)) && !real.some(line => /^const (?:equal|check)\b/u.test(line)), real.filter(line => /^(?:const|equal|check)\b/u.test(line)).slice(0, 5));
   }
@@ -104,6 +108,51 @@ const run: SimWorldScenario['run'] = async ctx => {
   const checked = await reviewSceneRows(oneRow, proofEvidence, heads, () => checkSource, reader, rowCache, 'CHECK', undefined, undefined, main, undefined, answers);
   want('reader quoting helper call answers row', checked.has('C1') && answers.C1 === 'by reader', { checked: [...checked], answers });
   const noQuote = async (input: Parameters<typeof quotingReader>[0]) => ({ ...(await reader(input)), requirements: [{ id: 'C1', classification: 'must' as const, fulfilled: true, evidenceIds: ['SCENE'], reason: 'result is zero' }] });
+  // VERDICT-LINES: the comparisons of the constant the answer hangs on, and what must stay refused.
+  const ends = 'return ok ? { ok: true } : { ok: false };';
+  const verdictLines = (text: string[], verdicts: boolean) => [...sceneCheckLines(text.join('\n'), SOURCE, main, 101, () => null, { verdicts })];
+  for (const [label, text, expected] of [
+    ['several lines', ['const ok = result.lists === 1', '&& result.rows.every(row => row.pass === true)', '&& isDeepStrictEqual(result.a, result.b);', ends], ['const ok = result.lists === 1', '&& result.rows.every(row => row.pass === true)', '&& isDeepStrictEqual(result.a, result.b);']],
+    ['through a second constant', ['const once = result.lists === 1;', 'const ok = once && done;', 'return { ok };'], ['const once = result.lists === 1;']],
+    ['a list that the product fills', ['const calls: string[] = [];', 'await product({ call: name => { calls.push(name); } });', "const ok = calls.join() === 'one,two';", ends], ["const ok = calls.join() === 'one,two';"]],
+    ['a scene that stops on it', ['const ok = result.lists === 1;', "if (!ok) throw Error('no');"], ['const ok = result.lists === 1;']],
+    ['a list of checks that is fixed after it is written', ["const checks = [['once', result.lists === 1]] as const;", 'const failed = checks.find(([, pass]) => !pass);', "if (failed) return simWorldFailure('no', 'yes');"], ["const checks = [['once', result.lists === 1]] as const;"]],
+    ['named checks that are searched together', ['const C1 = result.lists === 1;', 'const failed = Object.entries({ C1 }).filter(([, pass]) => !pass);', 'return failed.length ? { ok: false } : { ok: true };'], ['const C1 = result.lists === 1;']],
+    ['a check inside a branch of the scene', ["import assert from 'node:assert/strict';", 'async function exercise(edges: boolean) {', 'if (edges) assert.ok(result.edges);', 'if (!edges) {', 'assert.equal(result.count, 3);', '}', '}'], ['if (edges) assert.ok(result.edges);', 'assert.equal(result.count, 3);']],
+    ['two scenes that each have their check', ['function one() { ' + throwing, 'equal(result.a, 1); }', 'function two() { ' + throwing, 'equal(result.b, 2); }'], ['equal(result.a, 1); }', 'equal(result.b, 2); }']],
+    ['a helper that looks at the state itself', ['const saw = (name: string, wanted: string, actual = shell) => { if (actual !== wanted) throw Error(name); };', "saw('English', 'a');"], ["saw('English', 'a');"]],
+    ['what is expected in this case', ['function play(mode: string) {', "const expected = mode === 'blocked' ? 1 : 0;", "const known = mode === 'blocked';", 'const ok = known && result.code === expected;', ends, '}'], ['const ok = known && result.code === expected;']],
+    ['an item of a list the product gave', ['const ok = result.rows.every(row => row.state === "done");', ends], ['const ok = result.rows.every(row => row.state === "done");']],
+    ['a thing looked up by its name', ["const target = scenes.find(scene => scene.id === 'ONE');", "if (!target) return simWorldFailure('no', 'yes');"], []],
+    ['a branch of a helper that only decides', ['const equal = (a: unknown, b: unknown) => {', "if (a !== b) { throw Error('differs'); }", '};'], []],
+    ['a fixed look of a helper', [throwing, "equal('a', 'a');"], []],
+    ['two of one name, one of them silent', [throwing, 'function other() { const equal = (_a: unknown, _b: unknown) => 0; equal(result.a, result.b); }'], []],
+    ['a fixed yes', ['const ok = true as boolean;', ends], []],
+    ['a verdict taken over', ['const ok = result.ok;', ends], []],
+    ['a double no', ['const ok = !!result.value;', ends], []],
+    ['a thing compared with itself', ['const ok = result.rows === result.rows;', ends], []],
+    ['a constant of another function', ['function other() { const ok = result.lists === 1; return product(ok); }', ends], []],
+    ['another name is returned', ['const ok = result.lists === 1; const fine = result.fine;', 'return fine ? { ok: true } : { ok: false };'], []],
+    ['a comparison that is only reported', ['const listed = result.lists === 1;', 'return { ok: true, listed };'], []],
+    ['a value the scene wrote itself', ["const wrote = { lists: 1 }; const names = ['a']; names.push('b');", "const ok = wrote.lists === 1 && names.length === 2 && JSON.stringify(wrote) === '{}';", ends], []],
+    ['fixed values', ["const ok = 'one' === 'one' && 1 + 1 === 2;", ends], []],
+    ['a verdict written twice', ['let ok = result.lists === 1;', 'ok = true;', ends], []],
+    ['not a constant', ['let ok = result.lists === 1;', ends], []],
+  ] as [string, string[], string[]][]) {
+    const before = verdictLines(text, false), added = verdictLines(text, true).filter(line => !before.includes(line));
+    want(`verdict: ${label}`, JSON.stringify(added) === JSON.stringify(expected), { added, before });
+  }
+  const verdictScene = ['const ok = result.lists === 1;', ends].join('\n');
+  const quoting = async (input: Parameters<typeof quotingReader>[0]) => ({ ...(await reader(input)), requirements: [{ id: 'C1', classification: 'must' as const, fulfilled: true, evidenceIds: ['SCENE'], reason: 'It measures `const ok = result.lists === 1;`' }] });
+  const escaped: Record<string, string> = {}, escapedSource = ['const ok = result.name === "one";', ends].join('\n');
+  const doubled = 'It measures const ok = result.name === ' + String.raw`\"one\";`;
+  const escapedRow = await reviewSceneRows(oneRow, proofEvidence, heads, () => escapedSource, async input => ({ ...(await quoting(input)), requirements: [{ id: 'C1', classification: 'must' as const, fulfilled: true, evidenceIds: ['SCENE'], reason: doubled }] }), {}, 'ESCAPED', undefined, undefined, main, undefined, escaped, undefined, { verdictLines: true });
+  want('a quote with doubled backslashes is still the line', escapedRow.has('C1'), escaped);
+  for (const verdictLinesOn of [true, false]) {
+    const answer: Record<string, string> = {};
+    const seen = await reviewSceneRows(oneRow, proofEvidence, heads, () => verdictScene, quoting, {}, 'VERDICT', undefined, undefined, main, undefined, answer, undefined, { verdictLines: verdictLinesOn });
+    want(`a verdict line answers the row only where it is allowed (${verdictLinesOn})`, seen.has('C1') === verdictLinesOn && answer.C1 === (verdictLinesOn ? 'by reader' : 'no quoted check line (1/3)'), answer);
+  }
   const missed: Record<string, string> = {};
   await reviewSceneRows(oneRow, proofEvidence, heads, () => checkSource, noQuote, {}, 'MISSED', undefined, undefined, main, undefined, missed);
   want('lost quote is named', missed.C1 === 'no quoted check line (1/3)', missed);
@@ -212,6 +261,7 @@ const run: SimWorldScenario['run'] = async ctx => {
       const first = JSON.parse(lines[0]!); first.firstRedLine = 'C1 approval forged'; lines[0] = JSON.stringify(first); writeFileSync(file, lines.join('\n') + '\n');
     }
     const c = change === 'row' ? { ...contract, core: [{ ...contract.core[0]!, claim: 'The approval decision preserves the changed evidence' }] }
+      : change === 'missing' ? { ...contract, core: [{ ...contract.core[0]!, claim: `${texts.C1}, and the scene is red when the change is taken out` }] }
       : change === 'security' ? { ...contract, core: [{ ...contract.core[0]!, security4: 'secret' as const }] } : contract;
     let cell: CellIn = { id, title: change === 'customer' || change === 'money' || change === 'deletion' ? change : id, status: 'yellow', contract: c, evidence: '#101' };
     const facts = new Map<number, PrFacts>([[101, { pr: 101, merged: true, landedHead: main, files: [PRODUCT], securityFindings: [],
@@ -237,6 +287,7 @@ const run: SimWorldScenario['run'] = async ctx => {
       expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null,
       simSourceAt: (head: string, path: string, pr: number) => { sceneReads++; return sourceAt(head, path, pr); }, simSummaries: () => summaries,
       prSimSummaries: () => { alternateReads++; return []; }, doorHoldMs: 0,
+      undoMeasurementRefusal: (input: { cell: string; rows: readonly string[] }) => enqueueUndoMeasurement(state, input),
       ...(change === 'alternate-carry' || change === 'alternate-carry-denied' ? { simCarries: () => ({ ok: change === 'alternate-carry' }) } : {}),
       ...(change === 'no-reader' || change === 'complete-no-reader' ? {} : { judgeCriterion: async (input: Parameters<typeof quotingReader>[0]) => { if (input.cellId === id) asked++; else otherAsked++; if (change === 'break') throw Error('reader broke off'); const response = await quotingReader(input); if (!response.trusted) return response; return (change && change !== 'alternate-green' && change !== 'alternate-carry' && change !== 'words-positive' && change !== 'error-words' && change !== 'event-only') || input.cellId !== id ? { ...response, requirements: response.requirements.map(q => ({ ...q, fulfilled: false, reason: 'not measured' })) } : response; } }),
     } as unknown as ButlerPorts;
@@ -246,8 +297,10 @@ const run: SimWorldScenario['run'] = async ctx => {
     if (change === 'break') { await tick(); await tick(); }
     const sign = memory.cases().find(c => c.kind === 'sign' && c.subject === id);
     const refusal = memory.cases().find(c => c.kind === 'sign-refused' && c.subject === id);
+    let goals: Record<string, { goal?: string; done?: string }> = {};
+    try { goals = (JSON.parse(readFileSync(join(state, 'loop-agents/fleet-conductor/ledger.json'), 'utf8')) as { goals: typeof goals }).goals; } catch { /* no goal was written */ }
     ctx.recorder.event('undo-row', { name, status: cell.status, asked, firstAsked });
-    return { status: cell.status, asked, firstAsked, secondAsked, otherStatus: other?.status, otherAsked, firstOtherAsked, alternateReads, firstSceneReads, sign, refusal, refused: first.signRefused };
+    return { status: cell.status, asked, firstAsked, secondAsked, otherStatus: other?.status, otherAsked, firstOtherAsked, alternateReads, firstSceneReads, sign, refusal, goals, refused: first.signRefused };
   }
 
   try {
@@ -279,7 +332,13 @@ const run: SimWorldScenario['run'] = async ctx => {
     want('an unavailable reader causes no extra scene source read', completeWithoutReader.status === 'green' && unavailable.firstSceneReads === completeWithoutReader.firstSceneReads, { unavailable: unavailable.firstSceneReads, complete: completeWithoutReader.firstSceneReads });
     for (const name of ['missing', 'seal', 'row', 'scene', 'product', 'nonproduct', 'fixture-dir', 'fixture-file', 'test-file', 'words', 'enoent', 'trace', 'error-header', 'dump', 'security', 'money', 'deletion', 'customer', 'sensitive-file', 'security-file', 'alternate', 'alternate-carry-denied']) {
       const result = await example(name, name);
+      // A cell about money, a secret, deletion or customers waits for a held proof and DIRECTOR's reading, so no reader is asked before.
+      if (['security', 'money', 'deletion', 'customer'].includes(name)) {
+        want(`${name} waits for a held proof and stays yellow`, result.status === 'yellow' && result.asked === 0 && result.refused.some((r: { why: string }) => r.why.includes('is signed only by a held scene proof')), result);
+        continue;
+      }
       want(`${name} asks the reader and stays yellow`, result.status === 'yellow' && result.firstAsked > 0, result);
+      if (name === 'missing') want('missing undo automatically makes exactly one fleet measurement goal across repeated ticks', Object.keys(result.goals).length === 1 && Object.values(result.goals)[0]?.goal?.includes('Measure the missing undo records for board cell CELL-MISSING, rows C1') === true && Object.values(result.goals)[0]?.done === 'Sealed undo records for each missing row of CELL-MISSING answer the judge', result.goals);
       want(`${name} case names its reader`, Object.values((result.refusal?.extra?.rowAnswers ?? {}) as Record<string, string>).includes('the reader does not see it measured'), result.refusal);
       want(`${name} asks nothing new on the second round`, result.asked === result.firstAsked, result);
     }

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { failureReason, HiggsfieldAuth, HiggsfieldFailure, limit, readLimited } from './auth.js';
+import { orderKey, Orders, type Order } from './orders.js';
 
 interface IsoBox {
   type: string;
@@ -162,6 +163,9 @@ function formatOf(bytes: Buffer): string | undefined {
       bytes.readUInt32LE(4) === 2 && bytes.readUInt32LE(8) === bytes.length) return 'glb';
 }
 
+/** Orders on their way in this program: a second wish for the same picture at the same time is an order of its own. */
+const underway = new Set<string>();
+
 export class HiggsfieldClient {
   constructor(
     private readonly auth: HiggsfieldAuth,
@@ -193,6 +197,19 @@ export class HiggsfieldClient {
     return this.#run('glb', this.auth.policy.glbPath, [image], {});
   }
 
+  /** Whether this very clip is already paid and only has to be fetched. */
+  async waiting({ image, prompt, seconds }: { image: ImageInput; prompt: string; seconds?: number }): Promise<boolean> {
+    const { video } = this.auth.policy;
+    const body = { prompt, duration: seconds ?? video.defaultSeconds, resolution: video.resolution };
+    return !!(await this.#orders().read(await this.#key('video', video.path, body, [image])))?.id;
+  }
+
+  #orders() { return new Orders(this.outputDir, this.auth.policy.orders.keep_hours * 3_600_000); }
+
+  #key(operation: Operation, path: string | null, body: Record<string, unknown>, images: ImageInput[]) {
+    return orderKey([this.auth.mode, operation, path, body], images);
+  }
+
   #report(operation: Operation, stage: string): void {
     try {
       this.observe?.({ operation, stage });
@@ -205,11 +222,23 @@ export class HiggsfieldClient {
     const { policy } = this.auth;
     if (!path && this.auth.mode === 'api-key') return { ok: false, reason: 'unsupported' };
 
+    const orders = this.#orders(), wish = await this.#key(operation, path, body, images);
+    const key = underway.has(join(this.outputDir, wish)) ? `${wish}-${randomUUID()}` : wish;
+    underway.add(join(this.outputDir, key));
+    let order: Order | undefined = await orders.read(key), sent = false;
     try {
       return await this.auth.session(async session => {
+        if (order && !order.id) {
+          const id = await session.find(body, order.asked);
+          if (id === null && !order.told) throw new HiggsfieldFailure('maybe-paid');
+          // Told and pressed again: the person wants a new one.
+          if (id === null) await orders.giveUp(key, order, 'ordered-again');
+          order = id ? { ...order, id } : undefined;
+          if (order) await orders.write(key, order);
+        }
         const urls: string[] = [];
         const cliRefs: ImageInput[] = [];
-        for (const image of images) {
+        for (const image of order ? [] : images) {
           if (this.auth.mode === 'subscription' && typeof image !== 'string') {
             cliRefs.push(image);
             continue;
@@ -223,8 +252,21 @@ export class HiggsfieldClient {
         }
         if (urls.length) Object.assign(body, operation === 'image' ? { image_urls: urls } : { image_url: urls[0] });
 
-        let job = record(await session.submit(operation, path ?? '', body, cliRefs));
-        this.#report(operation, 'submitted');
+        let job: Record<string, unknown>;
+        if (order) {
+          job = { status: 'queued', request_id: order.id, status_url: order.statusUrl };
+          this.#report(operation, 'resumed');
+        } else {
+          order = { asked: new Date().toISOString() };
+          await orders.write(key, order);
+          sent = true;
+          job = record(await session.submit(operation, path ?? '', body, cliRefs));
+          if (typeof job.request_id === 'string' && !session.containsSecret(job.request_id)) {
+            order = { ...order, id: job.request_id, ...(typeof job.status_url === 'string' && !session.containsSecret(job.status_url) ? { statusUrl: job.status_url } : {}) };
+            await orders.write(key, order);
+          }
+          this.#report(operation, 'submitted');
+        }
         const { request_id: id, status_url: statusUrl } = job;
         for (let poll = 0; ; poll++) {
           switch (job.status) {
@@ -252,6 +294,7 @@ export class HiggsfieldClient {
               } finally {
                 await rm(temporary, { force: true });
               }
+              await orders.drop(key);
               this.#report(operation, 'saved');
               return { ok: true, file, format, bytes: bytes.length };
             }
@@ -265,16 +308,43 @@ export class HiggsfieldClient {
               throw new HiggsfieldFailure('invalid-response');
           }
           if (typeof id !== 'string' || !id || session.containsSecret(id)) throw new HiggsfieldFailure('invalid-response');
-          if (poll >= limit(policy.maxPolls)) throw new HiggsfieldFailure('poll-timeout');
+          if (poll >= limit(policy.maxPolls)) throw new HiggsfieldFailure('still-making');
           await new Promise(resolve => setTimeout(resolve, limit(policy.pollIntervalMs)));
-          job = record(await session.status(id, statusUrl));
+          job = record(await session.status(id, statusUrl, operation));
           this.#report(operation, 'polled');
         }
       });
     } catch (error) {
-      const reason = failureReason(error);
+      const said = failureReason(error);
+      const reason = await this.#afterFailure(orders, key, order, said, sent);
       this.#report(operation, reason);
       return { ok: false, reason };
+    } finally {
+      underway.delete(join(this.outputDir, key));
     }
+  }
+
+  /** A paid order survives a wait that was too short or a line that broke; it ends when the supplier says so. */
+  async #afterFailure(orders: Orders, key: string, order: Order | undefined, said: string, sent: boolean): Promise<string> {
+    if (said === 'still-making') return said;
+    const ended = ['job-failed', 'unsupported', 'unsupported-input', 'file-too-large', 'order-not-kept'].includes(said);
+    const refused = ended || ['provider-rejected', 'invalid-credentials', 'rate-limited', 'not-connected', 'cli-install-required', 'invalid-result'].includes(said);
+    // Sent, but no number came back: it may be paid. The person is told; only a further press orders anew.
+    if (order && !order.id && (said === 'maybe-paid' || (sent && !refused))) {
+      await orders.write(key, { ...order, told: true }).catch(() => {});
+      return 'maybe-paid';
+    }
+    const tries = (order?.tries ?? 0) + 1;
+    if (!order?.id || ended) {
+      // An order that was only looked for and could not be, because of the connection, is kept.
+      if (sent || ended) await orders.drop(key);
+      return said;
+    }
+    if (tries >= this.auth.policy.orders.tries) {
+      await orders.giveUp(key, order, 'not-fetched');
+      return 'not-fetched';
+    }
+    await orders.write(key, { ...order, tries }).catch(() => {});
+    return said === 'invalid-result' ? said : 'still-making';
   }
 }

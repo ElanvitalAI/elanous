@@ -92,7 +92,8 @@
     }))
     place(bottom + left, dx: 20mm, dy: -18mm, {
       set text(size: 8pt, fill: navy-100, font: TT.sans-font)
-      [#meta.at("author", default: "bookforge") · #meta.at("date", default: "") · #meta.at("series_no", default: "REPORT 01")]
+      // no author: no name and no made-up report number; only what the book really carries
+      [#((meta.at("author", default: ""), meta.at("date", default: ""), meta.at("series_no", default: if "author" in meta { "REPORT 01" } else { "" })).filter(s => s != "").join(" · "))]
     })
   })
 }
@@ -309,7 +310,7 @@
     v(1fr)
     line(length: 40%, stroke: 0.4pt + rule-c)
     v(4pt)
-    [#meta.title · #meta.at("author", default: "bookforge") · #meta.at("date", default: "") 발행#meta.at("bookforge_credit", default: " · bookforge로 조판")]
+    [#((meta.title, meta.at("author", default: ""), meta.at("date", default: "")).filter(s => s != "").join(" · ")) 발행#meta.at("bookforge_credit", default: " · bookforge로 조판")]
     linebreak()
     [본 보고서의 수치·인용은 본문 표기 출처를 따르며, 무단 전재를 금합니다.]
   })
@@ -318,7 +319,7 @@
 // ---- 마스터 래퍼 -------------------------------------------------------------
 #let book(meta: (:), tokens: (:), cover: none, toc: true, toc-title: "차례", body) = {
   let t = TT
-  set document(title: meta.at("title", default: "무제"), author: meta.at("author", default: "bookforge"))
+  set document(title: meta.at("title", default: "무제"), author: if "author" in meta { meta.author } else { () })
   set page(
     width: t.trim.w, height: t.trim.h,
     margin: (top: t.margin.top, bottom: t.margin.bottom, left: t.margin.left, right: t.margin.right),

@@ -45,7 +45,7 @@ export async function checkMissionReceiptHarvest(root: string): Promise<void> {
         if (actual.status !== 'completed') return { status: 'failed', summary: actual.error ?? actual.status, tried: actual.tried };
         return { status: 'done', id: actual.missionId, summary: actual.result ?? '', agent: actual.agent, tried: actual.tried };
       },
-      missionBranch: (_host: string, checkout: string, branch: string, base: string) => ({ ahead: Number(git(checkout, 'rev-list', '--count', `${base}..${branch}`)), head: git(checkout, 'rev-parse', branch) }),
+      missionPushCheck: () => ({ ok: true }), missionBranch: (_host: string, checkout: string, branch: string, base: string) => ({ ahead: Number(git(checkout, 'rev-list', '--count', `${base}..${branch}`)), head: git(checkout, 'rev-parse', branch) }),
       missionInMain: (input: { checkout: string; head: string }) => {
         const result = spawnSync('git', ['-C', input.checkout, 'merge-base', '--is-ancestor', input.head, 'origin/main']);
         if (result.status === 0) return { landed: true as const, via: 'ancestor' as const, main: input.head, pr: null };

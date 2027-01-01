@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/CHAT-AT-PICKS-A-BOT": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "Chat selects an available bot before files, retains the no-bot picker, and preserves a draft if the selected bot was removed."
+    }
+  }
+}

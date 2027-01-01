@@ -12,6 +12,11 @@
 //    retried. A ledger that cannot be read, or holds a broken row, holds the verdict (no alarm from missing evidence).
 //    First run (no head yet) or an unreadable range = the lookback window by commit time, once.
 
+export interface ExemptVersionCommitsPolicy {
+  subjectPattern: RegExp;
+  allowedFiles: RegExp[];
+}
+
 export interface OutOfTrainPolicy {
   version: 1;
   cell: string;
@@ -25,6 +30,7 @@ export interface OutOfTrainPolicy {
   /** The seen set keeps only the newest this many SHAs (the lookback window holds far fewer). */
   seenMax: number;
   exemptSubjectPrefixes: string[];
+  exemptVersionCommits?: ExemptVersionCommitsPolicy;
 }
 
 export function parseOutOfTrainPolicy(text: string): { policy: OutOfTrainPolicy | null; errors: string[] } {
@@ -48,6 +54,31 @@ export function parseOutOfTrainPolicy(text: string): { policy: OutOfTrainPolicy 
   if (recheck !== 'pregate-light' && recheck !== 'none') errors.push('recheck: pregate-light | none');
   const prefixes = doc.exempt_subject_prefixes ?? [];
   if (!Array.isArray(prefixes) || prefixes.some(p => typeof p !== 'string' || !p)) errors.push('exempt_subject_prefixes: non-empty strings');
+  let exemptVersionCommits: ExemptVersionCommitsPolicy | undefined;
+  if (doc.exempt_version_commits !== undefined) {
+    const evc = doc.exempt_version_commits as Record<string, unknown> | null;
+    if (!evc || typeof evc !== 'object' || Array.isArray(evc)) {
+      errors.push('exempt_version_commits: object required');
+    } else {
+      let subjectPattern: RegExp | null = null;
+      if (typeof evc.subject_pattern !== 'string' || !evc.subject_pattern) {
+        errors.push('exempt_version_commits.subject_pattern: non-empty string');
+      } else {
+        try { subjectPattern = new RegExp(evc.subject_pattern, 'u'); }
+        catch { errors.push('exempt_version_commits.subject_pattern: invalid regex'); }
+      }
+      const allowedFiles: RegExp[] = [];
+      if (!Array.isArray(evc.allowed_files) || evc.allowed_files.length === 0 || evc.allowed_files.some(f => typeof f !== 'string' || !f)) {
+        errors.push('exempt_version_commits.allowed_files: non-empty string list');
+      } else {
+        for (const f of evc.allowed_files) {
+          try { allowedFiles.push(new RegExp(f, 'u')); }
+          catch { errors.push(`exempt_version_commits.allowed_files: invalid regex ${String(f)}`); }
+        }
+      }
+      if (subjectPattern && allowedFiles.length > 0) exemptVersionCommits = { subjectPattern, allowedFiles };
+    }
+  }
   const policy: OutOfTrainPolicy = {
     version: 1,
     cell: str('cell'),
@@ -60,12 +91,13 @@ export function parseOutOfTrainPolicy(text: string): { policy: OutOfTrainPolicy 
     maxActsPerTick: int('max_acts_per_tick', 1, 100),
     seenMax: int('seen_max', 1, 100_000),
     exemptSubjectPrefixes: Array.isArray(prefixes) ? prefixes.filter((p): p is string => typeof p === 'string' && !!p) : [],
+    ...(exemptVersionCommits ? { exemptVersionCommits } : {}),
   };
   if (policy.graceMin >= policy.lookbackMin) errors.push('grace_min must be below lookback_min');
   return errors.length ? { policy: null, errors } : { policy, errors };
 }
 
-export interface MainCommit { sha: string; atMs: number; subject: string; pr: number | null }
+export interface MainCommit { sha: string; atMs: number; subject: string; pr: number | null; committer?: string | null }
 /** A main commit as this detector met it: `firstSeenMs` = the tick that first saw it on `ref` (its arrival · grace counts from it). */
 export interface SeenCommit extends MainCommit { firstSeenMs: number }
 
@@ -75,19 +107,28 @@ export function prOfSubject(subject: string): number | null {
   return m ? Number(m[1]) : null;
 }
 
-/** `git log <ref> --first-parent --format=%H%x09%ct%x09%s` lines → commits (malformed lines dropped). */
+/** `git log <ref> --first-parent --format=%H%x09%ct%x09%s%x09%cn` lines → commits (malformed lines dropped; 3-field legacy lines supported). */
 export function parseFirstParent(lines: readonly string[]): MainCommit[] {
   const out: MainCommit[] = [];
   for (const line of lines) {
-    const [sha, ct, ...rest] = line.split('\t');
-    const subject = rest.join('\t');
-    if (!sha || !/^[0-9a-f]{40}$/u.test(sha) || !ct || !/^\d+$/u.test(ct)) continue;
-    out.push({ sha, atMs: Number(ct) * 1000, subject, pr: prOfSubject(subject) });
+    const parts = line.split('\t');
+    const [sha, ct, ...rest] = parts;
+    if (!sha || !/^[0-9a-f]{40}$/u.test(sha) || !ct || !/^\d+$/u.test(ct) || rest.length === 0) continue;
+    let subject: string;
+    let committer: string | null = null;
+    if (rest.length >= 2) {
+      committer = rest.pop()!.trim() || null;
+      subject = rest.join('\t');
+    } else {
+      subject = rest[0]!;
+    }
+    out.push({ sha, atMs: Number(ct) * 1000, subject, pr: prOfSubject(subject), ...(committer !== null ? { committer } : {}) });
   }
   return out;
 }
 
-const LOG_FORMAT = '--format=%H%x09%ct%x09%s';
+const LOG_FORMAT = '--format=%H%x09%ct%x09%s%x09%cn';
+export const commitFilesArgs = (sha: string): string[] => ['diff-tree', '--no-commit-id', '--name-only', '-r', '-m', '--first-parent', '--root', sha];
 /** First run: the lookback window by commit time. */
 export function firstParentArgs(policy: OutOfTrainPolicy, nowMs: number): string[] {
   const since = Math.floor((nowMs - policy.lookbackMin * 60_000) / 1000);
@@ -134,11 +175,20 @@ export type OutOfTrainWhy = 'no-pr' | 'pr-not-in-ledger';
 export interface OutOfTrain { commit: SeenCommit; why: OutOfTrainWhy }
 export interface MergeClasses { inTrain: SeenCommit[]; pending: SeenCommit[]; exempt: SeenCommit[]; outOfTrain: OutOfTrain[] }
 
-export function classifyMerges(commits: readonly SeenCommit[], landed: Pick<LedgerLandings, 'prs' | 'shas'>, policy: OutOfTrainPolicy, nowMs: number): MergeClasses {
+function isVersionCommitExempt(commit: SeenCommit, policy: OutOfTrainPolicy, doors?: Pick<OutOfTrainDoors, 'git'>): boolean {
+  const evc = policy.exemptVersionCommits;
+  if (!evc || !evc.subjectPattern.test(commit.subject) || !doors) return false;
+  const diff = doors.git(commitFilesArgs(commit.sha));
+  if (!diff.ok) return false;
+  const files = diff.lines.map(l => l.trim()).filter(Boolean);
+  return files.length > 0 && files.every(f => evc.allowedFiles.some(re => re.test(f)));
+}
+
+export function classifyMerges(commits: readonly SeenCommit[], landed: Pick<LedgerLandings, 'prs' | 'shas'>, policy: OutOfTrainPolicy, nowMs: number, doors?: Pick<OutOfTrainDoors, 'git'>): MergeClasses {
   const c: MergeClasses = { inTrain: [], pending: [], exempt: [], outOfTrain: [] };
   for (const commit of commits) {
     if (landed.shas.has(commit.sha) || (commit.pr !== null && landed.prs.has(commit.pr))) c.inTrain.push(commit);
-    else if (policy.exemptSubjectPrefixes.some(p => commit.subject.startsWith(p))) c.exempt.push(commit);
+    else if (policy.exemptSubjectPrefixes.some(p => commit.subject.startsWith(p)) || isVersionCommitExempt(commit, policy, doors)) c.exempt.push(commit);
     else if (nowMs - commit.firstSeenMs < policy.graceMin * 60_000) c.pending.push(commit);
     else c.outOfTrain.push({ commit, why: commit.pr === null ? 'no-pr' : 'pr-not-in-ledger' });
   }
@@ -161,6 +211,10 @@ export interface OutOfTrainDoors {
   alert(key: string, to: string, body: string): 'sent' | 'dup' | 'failed';
   /** Ratchet re-gate of one merged head (deduped by the desk on pr ⊕ head) · ok + a job key, or why not. */
   recheck(pr: number, sha: string): { ok: true; job: string } | { ok: false; why: string };
+  /** PR merger login (when commit.pr !== null) · null = not known. */
+  prLogin?(pr: number): string | null;
+  /** Server that ran the landing when a receipt holds it · null = not known (absent or unreadable). */
+  landingServer?(commit: SeenCommit): string | null;
 }
 
 export interface OutOfTrainAct { sha: string; pr: number | null; why: OutOfTrainWhy; alert: 'sent' | 'dup' | 'failed'; recheck: string; done: boolean }
@@ -168,10 +222,12 @@ export interface OutOfTrainTick { facts: string[]; classes: MergeClasses | null;
 
 const short = (sha: string) => sha.slice(0, 12);
 
-export function alertBody(policy: OutOfTrainPolicy, o: OutOfTrain, recheck: string): string {
+export function alertBody(policy: OutOfTrainPolicy, o: OutOfTrain, recheck: string, who?: string | null, server?: string | null): string {
   const what = o.why === 'no-pr' ? 'PR 번호 없는 커밋(직접 push 의심)' : `PR #${o.commit.pr} — 착지 원장(ledger.jsonl·train.jsonl)에 착지 기록 없음(그래프 밖 병합 의심)`;
+  const whoText = who?.trim() || 'not known';
+  const serverText = server?.trim() || 'not known';
   return `[${policy.cell}] ${policy.ref} 원장 밖 병합 ${short(o.commit.sha)} · main 도착 ${new Date(o.commit.firstSeenMs).toISOString()} · ${what} · `
-    + `제목 «${o.commit.subject.slice(0, 120)}» · 래칫 재검: ${recheck}`;
+    + `who ${whoText} · server ${serverText} · 제목 «${o.commit.subject.slice(0, 120)}» · 래칫 재검: ${recheck}`;
 }
 
 /** One detection step. Pure over its doors: reads what arrived on main and the ledgers, acts once per out-of-train SHA. */
@@ -206,10 +262,13 @@ export function outOfTrainTick(policy: OutOfTrainPolicy, doors: OutOfTrainDoors,
   const landed = ledgerLandings(ledger.text, train.text);
   if (landed.broken) return keep(candidates, state.done, [...notes, `${tag}: ⚠ 착지 원장 깨진 행 ${landed.broken} — 판정 보류 · 대기 ${candidates.length}`], null, []);
 
-  const classes = classifyMerges(candidates, landed, policy, nowMs);
+  const classes = classifyMerges(candidates, landed, policy, nowMs, doors);
   const facts = [...notes, `${tag}: 도착 ${arrived.length} · 원장 안 ${classes.inTrain.length} · 대기 ${classes.pending.length} · 원장 밖 ${classes.outOfTrain.length}`];
   const out = [...classes.outOfTrain].sort((a, b) => a.commit.firstSeenMs - b.commit.firstSeenMs || a.commit.atMs - b.commit.atMs);
   const acts: OutOfTrainAct[] = []; const done = [...state.done]; const stillPending = [...classes.pending];
+  const safeCall = <T>(fn: () => T | null | undefined): T | null => {
+    try { return fn() ?? null; } catch { return null; }
+  };
   for (const o of out) {
     if (acts.length >= policy.maxActsPerTick) { stillPending.push(o.commit); continue; }
     let recheck: string; let recheckOk = true;
@@ -220,7 +279,10 @@ export function outOfTrainTick(policy: OutOfTrainPolicy, doors: OutOfTrainDoors,
       recheckOk = r.ok;
       recheck = r.ok ? `pregate-light ${r.job}` : `failed(${r.why}) — 다음 틱 재시도`;
     }
-    const alert = doors.alert(`out-of-train:${o.commit.sha}`, policy.alertTo, alertBody(policy, o, recheck));
+    const prWho = o.commit.pr !== null ? safeCall(() => doors.prLogin?.(o.commit.pr!)) : null;
+    const who = prWho?.trim() || o.commit.committer?.trim() || null;
+    const server = safeCall(() => doors.landingServer?.(o.commit))?.trim() || null;
+    const alert = doors.alert(`out-of-train:${o.commit.sha}`, policy.alertTo, alertBody(policy, o, recheck, who, server));
     const isDone = alert !== 'failed' && recheckOk;
     if (isDone) done.push(o.commit.sha); else stillPending.push(o.commit);
     acts.push({ sha: o.commit.sha, pr: o.commit.pr, why: o.why, alert, recheck, done: isDone });

@@ -21,6 +21,7 @@ import {
   type WinSignCommandRunner,
 } from '../../../../scripts/release-loop/desktop-win-sign-node.js';
 import type { SimWorldScenario } from '../types.js';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 
 const SCENE_ID = 'DESKTOP-WIN-SIGN-RAIL';
 
@@ -70,7 +71,9 @@ export function setupCase(baseDir: string, caseName: string, version: string, gr
   const assetsDir = join(work, 'assets');
   mkdirSync(distDir, { recursive: true });
   mkdirSync(assetsDir, { recursive: true });
+  // ps1-encoding: not-ps1 writes elanous.tgz
   writeFileSync(join(distDir, 'elanous.tgz'), `cli-${version}`);
+  // ps1-encoding: not-ps1 writes release.json
   writeFileSync(join(prepared, 'release.json'), JSON.stringify({
     version,
     tag: `v${version}`,
@@ -84,8 +87,11 @@ export function setupCase(baseDir: string, caseName: string, version: string, gr
   const dmgBytes = `dmg-bytes-${caseName}`;
   const unsignedExeBytes = `unsigned-exe-${caseName}`;
   const unsignedNotice = 'Windows: the installer has no Authenticode signature and Windows may show a SmartScreen warning.\n';
+  // ps1-encoding: not-ps1 fixture .dmg installer
   writeFileSync(join(assetsDir, dmgName), dmgBytes);
+  // ps1-encoding: not-ps1 fixture .exe installer
   writeFileSync(join(assetsDir, exeName), unsignedExeBytes);
+  // ps1-encoding: not-ps1 fixture release notice
   writeFileSync(join(assetsDir, noticeName), unsignedNotice);
 
   const buildAssets = [
@@ -157,7 +163,7 @@ export const simWorldScenarios = [{
       // Validate graph schema, wiring, bindings, and policy single-source + clamping
       const schemaCheck = validateReleaseGraphAgainstSchema(graphPath, schemaPath);
       assert.equal(schemaCheck.ok, true, `release-graph.schema.yaml check failed: ${schemaCheck.errors.join('; ')}`);
-      const graph = parseYaml(readFileSync(graphPath, 'utf8')) as {
+      const graph = readGraphFile(graphPath) as {
         graph_id: string;
         nodes: Array<{ node_id: string; kind: string; recipe?: string }>;
         edges: Array<{ from: string; map?: Record<string, string> }>;
@@ -247,6 +253,7 @@ export const simWorldScenarios = [{
           return { status: 0, stdout: renderFakeSecretEnv(), stderr: '' };
         }
         if (program === 'git' && args[0] === 'archive') {
+          // ps1-encoding: not-ps1 fixture source archive
           writeFileSync(args[args.indexOf('-o') + 1]!, 'sim-source-archive');
           return { status: 0, stdout: '', stderr: '' };
         }
@@ -359,6 +366,7 @@ export const simWorldScenarios = [{
       assert.equal(plan1.assets.find((a) => a.name === case1.exeName)?.sha256, signedSha1);
       assert.ok(readFileSync(join(plan1.assetsDir, case1.noticeName), 'utf8').includes('Authenticode signed'));
       const ghApproved = makeFakeGhUploadRunner();
+      // ps1-encoding: not-ps1 writes ca.pem
       writeFileSync(join(case1.caseDir, 'ca.pem'), 'fixture');
       const uploadApproved = await runDesktopAssetsUpload(approvedUploadCtx, ghApproved.run, fixtureVerifier(FAKE_SECRETS.ELANOUS_WINDOWS_SIGNING_PUBLISHER, join(case1.caseDir, 'ca.pem'), file => file === signedBytes1));
       assert.equal(uploadApproved.outcome, 'ok');

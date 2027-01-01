@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: ONE-MAIN-FOR-ONE-ROUND
+    module: src/ux-sim/sim-world/fleet/ONE-MAIN-FOR-ONE-ROUND.ts

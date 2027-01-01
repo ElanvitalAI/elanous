@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/TERMINAL-COPY-BY-HAND": {
+      "expect": "green",
+      "greenSince": "2026-12-29 TERMINAL-COPY-BY-HAND",
+      "reason": "Text marked in a terminal, by its own drag or by a program with the mouse (els, Claude Code over ssh), is in the clipboard; Shift + drag always marks; a right-click always has a menu; no program copies by itself or reads the clipboard."
+    }
+  }
+}

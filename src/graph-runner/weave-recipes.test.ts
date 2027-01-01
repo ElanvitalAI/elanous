@@ -21,6 +21,13 @@ test('shipped graph runs a built-in handler and its declared command', async () 
   expect(result.nodes.find(n => n.nodeId === 'command')?.output).toContain('weave-command-ran');
 });
 
+test('weave handler uses its own values rather than conflicting run input', async () => {
+  const root = scratch();
+  const result = await runGraph(shipped, { input: { syntheticLock: { occupied: true } }, deps: { root } });
+  expect(result.status).toBe('done');
+  expect(JSON.parse(String(result.nodes.find(n => n.nodeId === 'handler')?.output)).result).toEqual({ simulation: true, available: true });
+});
+
 test('saved member graph reports ignored words through the run ledger and feed', async () => {
   const root = scratch();
   const file = join(root, 'member.yaml');

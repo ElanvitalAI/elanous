@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-SERVER-TAKEN-BACK-IS-NO-GOAL-FAULT": {
+      "expect": "green",
+      "reason": "The shipped harvest and autopsy read a start that a taken-back server cut off as the server's fault, and a goal's own failure as its own.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

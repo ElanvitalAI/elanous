@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: REVIEW-LEDGER-SURVIVES-ROTATION
+    module: src/ux-sim/sim-world/judge/REVIEW-LEDGER-SURVIVES-ROTATION.ts

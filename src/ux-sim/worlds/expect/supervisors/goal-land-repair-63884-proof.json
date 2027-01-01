@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63884-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-63884 proof scene",
+      "reason": "The real documentation verifier reads isolated sync output and rejects a failed document read."
+    }
+  }
+}

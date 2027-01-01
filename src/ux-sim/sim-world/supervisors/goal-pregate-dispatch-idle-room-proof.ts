@@ -76,7 +76,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         full.waiting.some(w => w.why !== 'launch tick budget') ||
         partial.launched.length !== partialStarts || partial.queued.length !== 10 - partialStarts ||
         partial.waiting.map(w => w.key).sort().join() !== partial.queued.join() ||
-        partial.waiting.some(w => w.why !== (admission < 3 ? 'launch tick budget' : 'no tsc slots')))
+        partial.waiting.some(w => w.why !== (admission < 3 ? 'launch tick budget' : 'desk-sim: no tsc slots'))) // the desk names the server that refused
       return { ok: false, reason: 'desk dispatch or hold mismatch', diff: JSON.stringify({ full, partial }) };
     return { ok: true };
   },

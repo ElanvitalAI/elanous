@@ -573,7 +573,7 @@ describe('bin/elanous.mjs session list -r', () => {
     let server: Awaited<ReturnType<typeof startOutOfProcessSessionServer>> | undefined;
     try {
       server = await startOutOfProcessSessionServer(home, 'via-bare-r');
-      const cfg = join(home, '.elanous');
+      const cfg = join(home, 'test-settings');
       writeBookmark(cfg, 'named', server.port, 'named-token');
       const proc = Bun.spawn({
         cmd: ['bun', BIN, '--test', '--config-dir', cfg, 'session', 'list', '-r'],
@@ -624,7 +624,7 @@ describe('bin/elanous.mjs session list -r', () => {
       while (!existsSync(portFile) && Date.now() < deadline) await Bun.sleep(50);
       expect(existsSync(portFile)).toBe(true);
       const port = readFileSync(portFile, 'utf8').trim();
-      const cfg = join(home, '.elanous');
+      const cfg = join(home, 'test-settings');
       writeBookmark(cfg, 'iso', port, 'bad-token', false);
       const proc = Bun.spawn({
         cmd: ['bun', BIN, '--test', '--config-dir', cfg, 'session', 'list', '--remote', 'iso'],
@@ -654,7 +654,7 @@ describe('bin/elanous.mjs session list -r', () => {
   test('LIVE CLI: -r with --all-instances is nonzero and names the flag', () => {
     const home = mkdtempSync(join(tmpdir(), 'session-list-flag-conflict-'));
     dirs.push(home);
-    const cfg = join(home, '.elanous');
+    const cfg = join(home, 'test-settings');
     writeBookmark(cfg, 'box', '9', 'tok');
     const res = spawnSync(process.execPath, [BIN, '--test', '--config-dir', cfg, 'session', 'list', '-r', '--all-instances'], {
       cwd: REPO_ROOT,
@@ -671,7 +671,7 @@ describe('bin/elanous.mjs session list -r', () => {
   test('LIVE CLI: without -r the remote is not queried', () => {
     const home = mkdtempSync(join(tmpdir(), 'session-list-no-r-'));
     dirs.push(home);
-    const cfg = join(home, '.elanous');
+    const cfg = join(home, 'test-settings');
     writeBookmark(cfg, 'box', '1', 'tok');
     const res = spawnSync(process.execPath, [BIN, '--test', '--config-dir', cfg, 'session', 'list'], {
       cwd: REPO_ROOT,
@@ -701,7 +701,7 @@ describe('bin/elanous.mjs session list -r', () => {
       while (!existsSync(portFile) && Date.now() < deadline) await Bun.sleep(50);
       expect(existsSync(portFile)).toBe(true);
       const port = readFileSync(portFile, 'utf8').trim();
-      const cfg = join(home, '.elanous');
+      const cfg = join(home, 'test-settings');
       writeBookmark(cfg, 'slow', port, 'tok');
       const started = Date.now();
       const proc = Bun.spawn({

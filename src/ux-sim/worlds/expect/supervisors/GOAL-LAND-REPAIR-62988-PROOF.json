@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62988-PROOF": {
+      "expect": "green",
+      "reason": "A failed isolation read retires the clone and its isolated retry starts alongside its siblings.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

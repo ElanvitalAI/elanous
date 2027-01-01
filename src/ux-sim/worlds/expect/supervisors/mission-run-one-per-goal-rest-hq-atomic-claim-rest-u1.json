@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MISSION-RUN-ONE-PER-GOAL-REST-HQ-ATOMIC-CLAIM-REST-U1": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Independent servers claim the same goal and branch through the authenticated HQ REST handler before starting a worker."
+    }
+  }
+}

@@ -16,14 +16,17 @@ test('renders policy launchers and accepts only available keyboard choices', asy
   });
   try {
     const options = tree.root.findAll((node) => node.type === 'button');
-    expect(options.map((option) => option.props['data-terminal-launcher-option'])).toEqual(launchers.map(({ id }) => id));
+    expect(options.map((option) => option.props['data-terminal-launcher-option'])).toEqual([...launchers.filter((l) => l.installed), unavailable].map(({ id }) => id)); // what is not installed waits behind one line
     expect(options.find((option) => option.props.disabled)?.props['data-terminal-launcher-option']).toBe(unavailable.id);
     expect(JSON.stringify(tree.toJSON())).toContain(unavailable.install);
     expect(launcherLabel(launchers, defaultLauncher.id)).toBe(defaultLauncher.label);
 
     const picker = tree.root.findByProps({ role: 'dialog' });
-    picker.props.onKeyDown({ key: unavailable.key, preventDefault() {} });
-    picker.props.onKeyDown({ key: defaultLauncher.key, preventDefault() {} });
+    // The numbers run from 1 with no gap: the one after the missing launcher takes its number.
+    const shown = launchers.filter((launcher) => launcher.installed);
+    expect(tree.root.findAllByType('kbd').map((kbd) => kbd.children.join(''))).toEqual(shown.map((_, index) => String(index + 1)));
+    picker.props.onKeyDown({ key: String(shown.length + 1), preventDefault() {} });
+    picker.props.onKeyDown({ key: String(shown.indexOf(defaultLauncher) + 1), preventDefault() {} });
     picker.props.onKeyDown({ key: 'Enter', preventDefault() {} });
     expect(picked).toEqual([defaultLauncher.id, defaultLauncher.id]);
   } finally {

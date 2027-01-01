@@ -91,7 +91,7 @@ function MetricRow({ group }: { group: MetricGroup }) {
     <div
       data-elanous-perf-metric={group.metric}
       data-elanous-perf-latest={group.latest}
-      className="flex items-center gap-2 text-[10px] font-mono"
+      className="flex items-center gap-2 text-[11px] font-mono"
     >
       <span className="text-muted-foreground truncate min-w-[120px]">
         {group.metric}
@@ -130,7 +130,7 @@ export function PerfTickSparkline({ block }: { block: Block }) {
       <div
         data-elanous-block-kind="perf_session"
         data-elanous-block-id={block.blockId}
-        className="rounded border border-border bg-muted/20 px-2 py-1 text-[10px] text-muted-foreground italic"
+        className="rounded border border-border bg-muted/20 px-2 py-1 text-[11px] text-muted-foreground italic"
       >
         (no perf samples yet)
       </div>

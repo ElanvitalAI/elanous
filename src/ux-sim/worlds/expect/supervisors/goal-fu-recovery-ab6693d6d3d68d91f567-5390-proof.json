@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-AB6693D6D3D68D91F567-5390-PROOF": {
+      "expect": "green",
+      "reason": "Requeued dispatches remain visible without repair or doctor.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

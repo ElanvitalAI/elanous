@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-5530B9BE59DFA2109A5D0BF8-PROOF": {
+      "expect": "green",
+      "reason": "The repository gate and both target policy scans pass; a synthetic unread key is refused and unrelated edits survive checks.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

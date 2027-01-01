@@ -27,7 +27,7 @@ export interface FleetDecomposePolicy {
   };
   readonly outcomesLedger: string;
   readonly failureStates: readonly string[];
-  readonly plan: { readonly llmRole: string; readonly maxTokens: number; readonly timeoutMs: number; readonly minSubcells: number; readonly maxSubcells: number; readonly maxFilesPerSubcell: number; readonly maxReplans: number };
+  readonly plan: { readonly llmRole: string; readonly maxTokens: number; readonly timeoutMs: number; readonly minSubcells: number; readonly maxSubcells: number; readonly maxReplans: number };
   readonly scout: { readonly roots: readonly string[]; readonly minWordLen: number; readonly maxFiles: number; readonly stopWords: readonly string[] };
   readonly fanOut: { readonly infraRetries: number; readonly infraRetryHourlyCap: number; readonly infraErrorPatterns: readonly string[]; readonly subcellAttempts: number; readonly maxParallelLanes: number; readonly noSlotWaitSec: number; readonly noSlotMaxWaitMin: number };
   readonly decisionCard: { readonly category: string; readonly dueHours: number };
@@ -88,7 +88,6 @@ export function parseFleetDecomposePolicy(text: string): FleetDecomposePolicy {
       timeoutMs: int(p.timeout_ms, 'plan.timeout_ms'),
       minSubcells: int(p.min_subcells, 'plan.min_subcells'),
       maxSubcells: int(p.max_subcells, 'plan.max_subcells'),
-      maxFilesPerSubcell: int(p.max_files_per_subcell, 'plan.max_files_per_subcell'),
       maxReplans: int(p.max_replans, 'plan.max_replans', 0),
     },
     scout: { roots: strs(sc.roots, 'scout.roots'), minWordLen: int(sc.min_word_len, 'scout.min_word_len'), maxFiles: int(sc.max_files, 'scout.max_files'),

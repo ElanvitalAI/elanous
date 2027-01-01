@@ -27,6 +27,17 @@ function startOfKept(all: string, bound: number, keep: number): number {
   return /[\udc00-\udfff]/.test(all[from] ?? '') ? from + 1 : from;
 }
 
+/** Which screen (47, 1047-1049), a drawing in progress (2026), rows counted from the scroll region (6), a report of the width (3). */
+const NOT_IN_A_PAINTED_SCREEN = new Set(['3', '6', '47', '1047', '1048', '1049', '2026']);
+
+function noteModes(text: string, modes: Map<string, string>): void {
+  for (const [seq] of text.matchAll(LASTING)) {
+    // «?1000;1006h» sets two modes and «?1000l» ends one of them.
+    const each = seq.endsWith('r') ? [['r', seq] as const] : seq.slice(3, -1).split(';').map((mode) => [mode, `\x1b[?${mode}${seq.slice(-1)}`] as const);
+    for (const [mode, one] of each) { modes.delete(mode); modes.set(mode, one); }
+  }
+}
+
 /** The newest output, up to twice `keep`; over that the oldest goes and the modes set in it are remembered. */
 export class KeptOutput {
   private parts: string[] = [];
@@ -43,6 +54,14 @@ export class KeptOutput {
     if (this.size > 2 * this.keep) this.dropOldest();
   }
 
+  /** Goes on from what another keeper of the same output gave. */
+  static from(keep: number, before: string, text: string): KeptOutput {
+    const kept = new KeptOutput(keep);
+    noteModes(before, kept.modes);
+    kept.push(text);
+    return kept;
+  }
+
   text(): string {
     if (this.parts.length > 1) this.parts = [this.parts.join('')];
     return this.parts[0] ?? '';
@@ -50,6 +69,13 @@ export class KeptOutput {
 
   /** Sets what the lost part had set. */
   before(): string { return `\x1b[0m${[...this.modes.values()].join('')}`; }
+
+  /** What programs switched on and did not switch off, but for the screen they draw on: the painted text has that already. */
+  modesNow(): string {
+    const now = new Map(this.modes);
+    noteModes(this.text(), now);
+    return [...now].filter(([mode]) => !NOT_IN_A_PAINTED_SCREEN.has(mode)).map(([, seq]) => seq).join('');
+  }
 
   take(): { data: string; before: string } {
     const taken = { data: this.text(), before: this.before() };
@@ -63,11 +89,7 @@ export class KeptOutput {
   private dropOldest(): void {
     const all = this.text();
     const start = startOfKept(all, all.length - this.keep, this.keep);
-    for (const [seq] of all.slice(0, start).matchAll(LASTING)) {
-      // «?1000;1006h» sets two modes and «?1000l» ends one of them.
-      const each = seq.endsWith('r') ? [['r', seq] as const] : seq.slice(3, -1).split(';').map((mode) => [mode, `\x1b[?${mode}${seq.slice(-1)}`] as const);
-      for (const [mode, one] of each) { this.modes.delete(mode); this.modes.set(mode, one); }
-    }
+    noteModes(all.slice(0, start), this.modes);
     this.parts = [all.slice(start)];
     this.size = all.length - start;
     this.dropped += start;

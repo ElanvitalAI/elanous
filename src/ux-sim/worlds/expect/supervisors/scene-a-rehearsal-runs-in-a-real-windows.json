@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-A-REHEARSAL-RUNS-IN-A-REAL-WINDOWS": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The shipped guest CLI supplies state and observations to the receipt; missing commands and timeouts restore without a receipt."
+    }
+  }
+}

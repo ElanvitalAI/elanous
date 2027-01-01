@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ONE-ITEM-NEVER-ENDS-THE-TICK": {
+      "expect": "green",
+      "greenSince": "ONE-ITEM-NEVER-ENDS-THE-TICK",
+      "reason": "repairSanity records the item that throws as failed and still writes the other item."
+    }
+  }
+}

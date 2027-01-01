@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/PWA-BUILD-SIM-DEVICE": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The PWA device opens an app through its card and operates its detail tabs.",
+      "productFiles": ["apps/pwa/src/app/apps/AppStudio.tsx", "apps/pwa/src/components/my-apps/AppPage.tsx"]
+    }
+  }
+}

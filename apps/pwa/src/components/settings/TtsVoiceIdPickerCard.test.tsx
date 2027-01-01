@@ -54,7 +54,7 @@ describe('M2-2b · TtsVoiceIdPickerCard · mount surface', () => {
     const html = render();
     // SSR has no fetch · library stays null · footnote falls to the
     // offline-fallback message.
-    expect(html).toContain('Paste voice id manually until daemon library is reachable');
+    expect(html).toContain('You can still paste a voice id.');
   });
 
   test('Browse buttons disabled when library not loaded (SSR)', () => {

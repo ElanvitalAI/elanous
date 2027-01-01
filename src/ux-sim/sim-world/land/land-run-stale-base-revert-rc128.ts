@@ -1,8 +1,10 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readGraphFile } from '../../../graph-v2/graph-document.js';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { appendLedger, classifyLandExit, readLedger } from '../../../land-graph/land-graph.js';
+import { archivedPaths, mainSrcEntries, outside, relativeClosure, type Files } from '../../../land-guard/archive-deps.js';
+import { oldFormText } from '../../../graph-v2/graph-document.js';
 import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
 
 export function guardFixture(ctx: SimWorldScenarioContext) {
@@ -37,11 +39,61 @@ export function guardFixture(ctx: SimWorldScenarioContext) {
     return { root, run, repo, git, write, commit };
 }
 
+/** What the landing graph unpacks from main must hold every file its guards import. Null = it does. */
+function archiveProblem(root: string): string | null {
+  const text = oldFormText(readFileSync(join(root, 'graphs/ops/direct-land.yaml'), 'utf8'), join(root, 'graphs/ops/direct-land.yaml'));
+  const disk: Files = { exists: p => existsSync(join(root, p)), read: p => readFileSync(join(root, p), 'utf8') };
+  const paths = archivedPaths(text), entries = mainSrcEntries(text);
+  if (!paths.length || !entries.length) return `no archived path or no guard was read: ${paths.length} paths, ${entries.length} guards`;
+  for (const entry of entries) {
+    const { files, unresolved } = relativeClosure(disk, entry);
+    const missing = outside(paths, files);
+    if (missing.length || unresolved.length) return `${entry} imports files the archive does not hold: ${[...missing, ...unresolved].join(', ')}`;
+  }
+  // The list of 12-18 (three paths) left src/git-fs out and every landing stopped: the same reading must name that file.
+  const old = ['src/land-guard', 'src/kit/smart-merge', 'src/kit/customer-name-guard'];
+  const left = outside(old, relativeClosure(disk, 'src/land-guard/stale-base-revert.ts').files);
+  if (!left.includes('src/git-fs/origin-url.ts')) return `the old three-path list must miss src/git-fs/origin-url.ts, it missed: ${left.join(', ') || 'nothing'}`;
+  return null;
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'LAND-RUN-STALE-BASE-REVERT-RC128',
   title: 'Addition-only PRs pass after main removes src/git-smart',
   async run(ctx) {
     const { root, run, repo, git, write, commit } = guardFixture(ctx);
+    const archive = archiveProblem(root);
+    ctx.recorder.event('archive-closure', { archive });
+    if (archive !== null) return { ok: false, reason: 'The landing archive lacks a file its guards import', diff: archive };
+    // Exercise the shipped ratchet both as-is and with the historical missing path,
+    // in a private checkout so the negative control never edits the live graph.
+    const ratchetRoot = join(run, 'ratchet');
+    mkdirSync(ratchetRoot);
+    for (const dir of ['src/land-guard', 'src/graph-v2', 'src/kit', 'src/git-fs', 'graphs', 'policies']) {
+      cpSync(join(root, dir), join(ratchetRoot, dir), { recursive: true });
+    }
+    // Include any future main-src entry closures, not just today's guard directories.
+    // A copy of the remaining source makes the ratchet's inputs match the checkout.
+    for (const name of readdirSync(join(root, 'src'))) {
+      if (!existsSync(join(ratchetRoot, 'src', name))) cpSync(join(root, 'src', name), join(ratchetRoot, 'src', name), { recursive: true });
+    }
+    symlinkSync(join(root, 'node_modules'), join(ratchetRoot, 'node_modules'), 'dir');
+    const ratchet = () => spawnSync('bun', ['test', 'src/land-guard/archive-deps.test.ts'], { cwd: ratchetRoot, encoding: 'utf8' });
+    const good = ratchet();
+    const goodText = good.stdout + good.stderr;
+    ctx.recorder.event('archive-ratchet', { rc: good.status, text: goodText });
+    if (good.status !== 0 || !goodText.includes('0 fail') || !goodText.includes('3 pass'))
+      return { ok: false, reason: 'Archive ratchet should pass', diff: `expected 3 pass, 0 fail; observed rc=${good.status}: ${goodText}` };
+    const graphPath = join(ratchetRoot, 'graphs/ops/direct-land.yaml');
+    const graphText = readFileSync(graphPath, 'utf8');
+    const broken = graphText.replace(/(git archive "\$M" [^|>\n]*?) src\/git-fs(?=\s|[|>])/, '$1');
+    if (broken === graphText) return { ok: false, reason: 'Cannot prepare missing archive path', diff: 'expected src/git-fs in git archive path list; observed none' };
+    writeFileSync(graphPath, broken);
+    const bad = ratchet();
+    const badText = bad.stdout + bad.stderr;
+    ctx.recorder.event('archive-ratchet-missing-path', { rc: bad.status, text: badText });
+    if (bad.status === null || bad.status === 0 || !badText.includes('src/git-fs/origin-url.ts') || !badText.includes('(fail) direct-land fetch-main archives every module'))
+      return { ok: false, reason: 'Archive ratchet should reject missing dependency', diff: `expected failing closure test naming src/git-fs/origin-url.ts; observed rc=${bad.status}: ${badText}` };
     // Run the archive too. Calling detectStaleBaseRevert alone misses a bad archive pathspec.
     const graph = readGraphFile(join(root, 'graphs/ops/direct-land.yaml')) as {
       nodes: Array<{ node_id: string; input?: { run: string } }>;

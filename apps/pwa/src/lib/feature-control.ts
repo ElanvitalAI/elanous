@@ -82,7 +82,9 @@ export function pageFeatureStep(state: CellState, request: FeatureRequest, ctx: 
       const open: OpenFeature[] = ctx.space === 'chat' ? [{ feature: 'chat', label: 'Chat', focused: true }] : [];
       return { result: { ok: true, feature, open } };
     }
-    return { result: { ok: true, ...(feature ? { feature } : {}), open: openPageFeatures(state, ctx).filter((row) => !feature || row.feature === feature) } };
+    // Asked for certain terminals: only their tiles.
+    const ids = args.ids, among = Array.isArray(ids) ? { ...state, cells: state.cells.filter((cell) => cell.kind === 'terminal' && !!cell.terminalId && ids.includes(cell.terminalId)) } : state;
+    return { result: { ok: true, ...(feature ? { feature } : {}), open: openPageFeatures(among, ctx).filter((row) => !feature || row.feature === feature) } };
   }
   if (!label) return refuse('unknown-feature', `There is no «${feature}» in this app.`);
   if (feature === 'chat') {
@@ -114,10 +116,13 @@ export function pageFeatureStep(state: CellState, request: FeatureRequest, ctx: 
       if (!launcher && agent !== 'shell') {
         return refuse('not-installed', `«${agent}» is not installed here.`, { installed: ctx.launchers.filter((row) => row.installed).map((row) => row.id) });
       }
-      const opened = Math.min(count, room);
+      // TERMINAL-TEAM — a shell the service has started already gets its tile: the page joins it by its id and types nothing into it.
+      const started = (Array.isArray(args.terminalIds) ? args.terminalIds : []).filter((id): id is string => typeof id === 'string' && /^split-[a-z0-9]+$/.test(id));
+      if (started.length > room) return full();
+      const opened = started.length || Math.min(count, room);
       let next = state;
       const ids: string[] = [];
-      for (let i = 0; i < opened; i++) next = openCell(next, { id: (ids[ids.length] = ctx.mint('terminal')), kind: 'terminal', terminalId: ctx.mintTerminalId(), launcher: launcher ?? 'shell' }, ctx.policy);
+      for (let i = 0; i < opened; i++) next = openCell(next, { id: (ids[ids.length] = ctx.mint('terminal')), kind: 'terminal', terminalId: started[i] ?? ctx.mintTerminalId(), launcher: launcher ?? 'shell', ...(started[i] ? { joined: true } : {}) }, ctx.policy);
       return { next, space: 'terminal', result: answer(next, { opened, ids, ...(opened < count ? { notOpened: count - opened, reason: 'no room for more' } : {}) }, 'terminal') };
     }
     if (mine[0]) {
@@ -134,7 +139,7 @@ export function pageFeatureStep(state: CellState, request: FeatureRequest, ctx: 
   let chosen = mine;
   const ids = args.ids;
   if (Array.isArray(ids)) {
-    chosen = mine.filter((cell) => ids.includes(cell.id));
+    chosen = mine.filter((cell) => ids.includes(cell.id) || (cell.kind === 'terminal' && !!cell.terminalId && ids.includes(cell.terminalId)));
     if (chosen.length === 0) return refuse('not-open', `${label} is not open.`, { open: openPageFeatures(state, ctx) });
   } else if (everything || (args.which === 'all' && request.verb === 'close')) chosen = mine;
   else if (args.which !== undefined) {

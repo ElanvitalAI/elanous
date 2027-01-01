@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/MEMBER-CLIENT-CONTINUITY-CHECK": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The public selection retains shared client code and the exported client signs in and binds a computer against a fake member server."
+    }
+  }
+}

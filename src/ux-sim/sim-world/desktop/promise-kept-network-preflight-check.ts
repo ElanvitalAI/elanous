@@ -8,11 +8,17 @@ import { embed, PS1 } from '../../../../scripts/network-preflight-embed.js';
 import { registerDoctorCommand } from '../../../cli/doctor-cli.js';
 import { preflightPolicy, runNetworkPreflight, type FetchLike, type PreflightReport } from '../../../cli/network-preflight.js';
 import { simWorldScenarios as baseScenarios } from './NETWORK-PREFLIGHT-CHECK.js';
+import { writePs1File } from '../../../platform/win-ps1-write.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 const ROOT = resolve(import.meta.dir, '../../../..');
 
-const EXPECTED_AI_ALTERNATIVES: Readonly<Record<string, readonly string[]>> = {
+const EXPECTED_ALTERNATIVES: Readonly<Record<string, readonly string[]>> = {
+  'updates.elanous.ai': ['github-mirror', 'kit'],
+  'github.com': ['updates-cdn', 'kit'],
+  'release-assets.githubusercontent.com': ['updates-cdn', 'kit'],
+  'objects.githubusercontent.com': ['updates-cdn', 'kit'],
+  'registry.npmjs.org': ['updates-cdn', 'github-mirror', 'kit'],
   'grant.elanous.ai': ['chatgpt', 'openai-api', 'kit'],
   'chatgpt.com': ['openai-api', 'grant-relay'],
   'auth.openai.com': ['openai-api', 'grant-relay'],
@@ -50,6 +56,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
 
       const policy = preflightPolicy();
       let checks = 0;
+      if (JSON.stringify(policy.targets.map(t => t.host)) !== JSON.stringify(ALL_EXPECTED_HOSTS)) {
+        return simWorldFailure('Policy target list differs from the nine expected hosts', JSON.stringify(policy.targets.map(t => t.host)));
+      }
+      for (const target of policy.targets) {
+        if (JSON.stringify(target.alternatives) !== JSON.stringify(EXPECTED_ALTERNATIVES[target.host])) {
+          return simWorldFailure(`Policy alternatives differ for ${target.host}`, JSON.stringify(target.alternatives));
+        }
+      }
 
       // E1: Through the same CLI door, a healthy network must not produce alternatives or an IT request.
       {
@@ -74,10 +88,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         checks += 1;
       }
 
-      // C1 + U1: Every target (specifically grant-relay, chatgpt, openai-auth, openai-api) when blocked or slow
+      // C1 + U1: Every target when blocked or slow
       // must go through the shipped `doctor network --save` CLI door, report an applicable alternative, and emit
       // Korean + English IT allow-list requests naming the exact affected domain.
-      for (const [host, expectedAlts] of Object.entries(EXPECTED_AI_ALTERNATIVES)) {
+      for (const [host, expectedAlts] of Object.entries(EXPECTED_ALTERNATIVES)) {
         for (const mode of ['blocked', 'slow'] as const) {
           const outDir = join(ctx.universeRoot, `seed-${ctx.seed}`, host.replaceAll('.', '_'), mode);
           let clockMs = 0;
@@ -104,13 +118,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           });
           await program.parseAsync(['doctor', 'network', '--save', outDir], { from: 'user' });
 
-          const expectedExit = mode === 'blocked' ? [1] : [];
+          const expectedExit = mode === 'blocked' && policy.targets.find(t => t.host === host)!.required ? [1] : [];
           if (JSON.stringify(exitCodes) !== JSON.stringify(expectedExit)) {
             return simWorldFailure(`unexpected exit code for ${host} (${mode})`, `expected ${JSON.stringify(expectedExit)}, got ${JSON.stringify(exitCodes)}`);
           }
 
           const report: PreflightReport = JSON.parse(readFileSync(join(outDir, 'network-preflight.json'), 'utf8'));
           const summaryTxt = readFileSync(join(outDir, 'network-preflight.txt'), 'utf8');
+          if (report.results.length !== ALL_EXPECTED_HOSTS.length || report.results.some(r => r.host !== host && r.status !== 'pass')) {
+            return simWorldFailure(`${host} (${mode}): other targets must pass`, JSON.stringify(report.results.map(r => [r.host, r.status])));
+          }
           const row = report.results.find((r) => r.host === host);
           if (!row || row.status !== mode) {
             return simWorldFailure(`${host} status mismatch`, `expected ${mode}, got ${row?.status ?? 'missing'}`);
@@ -151,17 +168,25 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       let missingReported = false;
       if (powerShellRuntime(() => false, () => { missingReported = true; }) !== undefined || !missingReported)
         return simWorldFailure('Missing PowerShell must be reported as not measured');
-      const shell = powerShellRuntime((name) => !spawnSync(name, ['-NoProfile', '-Command', 'exit 0'], { stdio: 'ignore' }).error,
+      const shell = powerShellRuntime((name) => spawnSync(name, ['-NoProfile', '-Command', 'exit 0'], { stdio: 'ignore' }).status === 0,
         () => ctx.recorder.event('network-preflight-powershell-not-measured', { reason: 'PowerShell runtime unavailable' }));
-      if (shell) {
+      if (!shell) {
+        // The kernel recognizes an absent executable as an infrastructure-unmeasured outcome.
+        // Name an actually absent candidate so this cannot become a green product verdict.
+        const missing = ['pwsh', 'powershell'].find(name => !Bun.which(name));
+        if (missing) return simWorldFailure(`spawn ${missing} ENOENT`, 'PowerShell runtime unavailable');
+        return simWorldFailure('PowerShell runtime unavailable', 'PowerShell executables did not start successfully');
+      }
+      {
       const psDir = join(ctx.universeRoot, `seed-${ctx.seed}`, 'powershell');
       mkdirSync(psDir, { recursive: true });
       const wrapper = join(psDir, 'invoke.ps1');
-      writeFileSync(wrapper, `$ErrorActionPreference = 'Stop'\n& $env:PREFLIGHT_SCRIPT -OutDir $env:PREFLIGHT_OUT\nexit $LASTEXITCODE\n`);
+      writePs1File(wrapper, `$ErrorActionPreference = 'Stop'\n& $env:PREFLIGHT_SCRIPT -OutDir $env:PREFLIGHT_OUT\nexit $LASTEXITCODE\n`);
       const cert = join(psDir, 'cert.pem'), key = join(psDir, 'key.pem');
       const certResult = spawnSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', key, '-out', cert, '-days', '1', '-subj', '/CN=localhost', '-addext', `subjectAltName=${ALL_EXPECTED_HOSTS.map(host => `DNS:${host}`).join(',')}`], { encoding: 'utf8' });
       if (certResult.status !== 0) return simWorldFailure(`PowerShell proxy expected local TLS certificate; observed ${certResult.stderr || certResult.error?.message}`);
       const proxyScript = join(psDir, 'proxy.cjs');
+      // ps1-encoding: not-ps1 fixture proxy.cjs
       writeFileSync(proxyScript, `const net = require('node:net'), tls = require('node:tls'), fs = require('node:fs');
 const [mode, key, cert] = process.argv.slice(2);
 const context = tls.createSecureContext({key: fs.readFileSync(key), cert: fs.readFileSync(cert)});
@@ -199,7 +224,7 @@ const server = net.createServer(c => { let data = ''; c.on('data', function onDa
             if (report.itRequest || report.results.some(r => r.alternatives.length) || text.includes('고객 IT 요청 문안') || result.stdout.includes('Domains:')) return simWorldFailure(`PowerShell pass: expected no alternatives or IT text; observed ${JSON.stringify({ report, text, stdout: result.stdout })}`);
           } else {
             const usable = row.alternatives.filter(a => a.available).map(a => a.id);
-            if (!usable.some(id => ['kit', 'github-mirror', 'updates-cdn'].includes(id))) return simWorldFailure(`PowerShell ${mode}: expected usable mirror or kit; observed ${JSON.stringify(usable)}`);
+            if (JSON.stringify(usable) !== JSON.stringify(EXPECTED_ALTERNATIVES['grant.elanous.ai'])) return simWorldFailure(`PowerShell ${mode}: expected the same usable alternatives as CLI; observed ${JSON.stringify(usable)}`);
             const ko = /허용 대상 도메인: ([^\r\n]*)/.exec(report.itRequest?.ko ?? '')?.[1];
             const en = /Domains: ([^\r\n]*)/.exec(report.itRequest?.en ?? '')?.[1];
             if (ko !== 'grant.elanous.ai' || en !== 'grant.elanous.ai' || !text.includes(report.itRequest!.ko) || !text.includes(report.itRequest!.en) || !result.stdout.includes(report.itRequest!.ko) || !result.stdout.includes(report.itRequest!.en)) return simWorldFailure(`PowerShell ${mode}: expected exact Korean and English IT request in report, file and stdout; observed ${JSON.stringify({ it: report.itRequest, text, stdout: result.stdout })}`);
@@ -229,7 +254,7 @@ const server = net.createServer(c => { let data = ''; c.on('data', function onDa
         if (!target || target.alternatives.length === 0) {
           return simWorldFailure(`ps1 target ${host} has empty alternatives`, JSON.stringify(target ?? null));
         }
-        if (host in EXPECTED_AI_ALTERNATIVES && JSON.stringify(target.alternatives) !== JSON.stringify([...EXPECTED_AI_ALTERNATIVES[host]!])) {
+        if (host in EXPECTED_ALTERNATIVES && JSON.stringify(target.alternatives) !== JSON.stringify([...EXPECTED_ALTERNATIVES[host]!])) {
           return simWorldFailure(`ps1 target ${host} alternatives mismatch`, JSON.stringify(target.alternatives));
         }
       }
@@ -237,7 +262,7 @@ const server = net.createServer(c => { let data = ''; c.on('data', function onDa
 
       ctx.recorder.event('desktop.promise-kept-network-preflight-check', {
         seed: ctx.seed,
-        checkedTargets: Object.keys(EXPECTED_AI_ALTERNATIVES),
+        checkedTargets: Object.keys(EXPECTED_ALTERNATIVES),
         checks,
       });
       ctx.recorder.event('simkit.metric', { tasks: checks, completed: checks, hints: 0, calls: checks });

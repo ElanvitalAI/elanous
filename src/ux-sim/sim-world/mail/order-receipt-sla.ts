@@ -104,6 +104,15 @@ export async function runOrderReceipt({ universeRoot }: { universeRoot: string }
       kind: 'request', intent: 'request', needsAck: true, body: 'Check the scene' } }, { ...deps, prescription: null });
     if (noDuty.action !== 'post') return simWorldFailure(noDuty.action, 'null prescription must disable strict senders');
 
+    const nonStrictNoDoor = gatePost({ entrance: 'cli', envelope: { from: 'TC', to: 'TRAIN-MANAGER',
+      kind: 'request', intent: 'request', needsAck: true, body: 'Check the scene' } }, deps);
+    if (nonStrictNoDoor.action !== 'refuse' || !nonStrictNoDoor.error.includes('[land-order-pin, land-repair, land-stack-rebind]'))
+      return simWorldFailure(nonStrictNoDoor.action === 'refuse' ? nonStrictNoDoor.error : nonStrictNoDoor.action, 'non-strict sender must receive every TRAIN-MANAGER door');
+    const nonStrictRetry = gatePost({ entrance: 'cli', envelope: { from: 'TC', to: 'TRAIN-MANAGER',
+      kind: 'request', intent: 'request', needsAck: true, refs: ['act:land-order-pin'], body: 'Check the scene' } }, deps);
+    if (nonStrictRetry.action !== 'post')
+      return simWorldFailure(nonStrictRetry.action, 'non-strict sender must retry successfully with a listed door');
+
     return await withOrderDoorPolicies(join(universeRoot, 'missing-policies'), async () => {
       // #49641: missing door policy cannot turn an organ request into an unnamed order.
       const before = count();

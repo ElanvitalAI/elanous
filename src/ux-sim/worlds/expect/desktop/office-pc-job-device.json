@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/OFFICE-PC-JOB-DEVICE": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Two in-memory PCs exercise the desktop office entry and approval guard."
+    }
+  }
+}

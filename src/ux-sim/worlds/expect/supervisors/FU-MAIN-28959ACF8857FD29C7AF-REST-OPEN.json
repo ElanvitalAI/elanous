@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-28959ACF8857FD29C7AF-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-28959ACF8857FD29C7AF-REST-OPEN",
+      "reason": "The office membership scene exercises the shipped commands and verifies other PCs are untouched."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SPOT-COVERS-MOST-PROOF": {
+      "expect": "red",
+      "reason": "The daily review does not yet aggregate review events.",
+      "redReason": "daily review does not measure review events"
+    }
+  }
+}

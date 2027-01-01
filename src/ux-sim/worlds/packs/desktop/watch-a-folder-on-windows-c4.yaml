@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WATCH-A-FOLDER-ON-WINDOWS-C4
+    module: src/ux-sim/sim-world/desktop/watch-a-folder-on-windows-c4.ts

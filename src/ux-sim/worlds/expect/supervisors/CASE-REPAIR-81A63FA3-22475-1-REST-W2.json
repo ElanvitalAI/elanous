@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-81A63FA3-22475-1-REST-W2": {
+      "expect": "green",
+      "greenSince": "2026-12-31 CASE-REPAIR-81A63FA3-22475-1-REST-W2",
+      "reason": "Given a cached plan and a change that invalidates it under existing rules, batch measurement returns the same replanned result as the per-PR planner while preserving the delivered piece."
+    }
+  }
+}

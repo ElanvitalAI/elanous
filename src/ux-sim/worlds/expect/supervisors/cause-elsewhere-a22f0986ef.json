@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-A22F0986EF": {
+      "expect": "green",
+      "reason": "The Play API exposes the declaration read by the loader. Play still refuses live and the separate cron gate holds writes for a human.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

@@ -1,10 +1,31 @@
-// Partial evidence: migration preserves declared fallbacks. Runtime eligibility is not yet implemented.
+// Runtime eligibility: fallback skips destinations whose required capabilities are unavailable.
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { runGraph } from '../../../graph-runner/runner.js';
 import { weaveFromOldForm } from '../../../graph-v2/from-old-form.js';
 import { lowerGraphV2 } from '../../../graph-v2/lower.js';
 import type { SimWorldScenario } from '../types.js';
+import { checkRuntimeFallback } from './promise-kept-weave-edge-fallback.js';
+
+const runtimeV2Graph = `apiVersion: elanous.dev/graph/v2
+graph: { id: fallback-runtime-scene, version: 1.0.0, layer: flow, purpose: test }
+entry: gate
+nodes:
+  - { id: gate, type: gate }
+  - { id: main-sync, type: gate }
+  - { id: open-pr, type: gate }
+edges:
+  - from: gate
+    on: outcome
+    map: { fail: failed }
+    fallback:
+      - { node: main-sync, requires: [mergeMain, commitWork] }
+      - { node: open-pr, requires: [] }
+  - { from: main-sync, to: done }
+  - { from: open-pr, to: done }
+terminal: [done, failed]
+`;
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'WEAVE-EDGE-FALLBACK',
@@ -24,7 +45,30 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const simple = lowerGraphV2(`apiVersion: elanous.dev/graph/v2\ngraph: { id: fallback-scene, version: 1.0.0, layer: flow, purpose: test }\nentry: start\nnodes: [{ id: start, type: gate }, { id: alternate, type: gate }]\nedges: [{ from: start, to: done, fallback: [{ node: alternate, requires: [ready] }] }, { from: alternate, to: done }]\nterminal: [done]\n`);
     assert.deepEqual(simple.errors, []);
     assert.deepEqual(simple.template?.edges[0]?.fallback, [{ node: 'alternate', requires: ['ready'] }]);
-    ctx.recorder.event('fallback-declaration-preserved', { from: 'gate' });
+    await checkRuntimeFallback(join(ctx.universeRoot, 'runtime'));
+
+    const runtimeRoot = join(ctx.universeRoot, `runtime-s${ctx.seed || 1}`);
+    mkdirSync(runtimeRoot, { recursive: true });
+    const runtimeGraphPath = join(runtimeRoot, 'fallback-runtime.yaml');
+    writeFileSync(runtimeGraphPath, runtimeV2Graph);
+
+    const skipped = await runGraph(runtimeGraphPath, {
+      quiet: true,
+      runId: `weave-fb-skip-s${ctx.seed || 1}`,
+      deps: { root: runtimeRoot, availableCapabilities: ['mergeMain'] },
+    });
+    assert.equal(skipped.status, 'done');
+    assert.deepEqual(skipped.path, ['gate', 'open-pr', 'done']);
+
+    const satisfied = await runGraph(runtimeGraphPath, {
+      quiet: true,
+      runId: `weave-fb-hit-s${ctx.seed || 1}`,
+      deps: { root: runtimeRoot, availableCapabilities: ['mergeMain', 'commitWork'] },
+    });
+    assert.equal(satisfied.status, 'done');
+    assert.deepEqual(satisfied.path, ['gate', 'main-sync', 'done']);
+
+    ctx.recorder.event('fallback-declaration-preserved', { from: 'gate', skippedTo: 'open-pr', satisfiedTo: 'main-sync' });
     return { ok: true };
   },
 }];

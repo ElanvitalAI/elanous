@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-LEAVES-NO-WATCHDOG-BEHIND": {
+      "expect": "green",
+      "greenSince": "2026-12-27 SCENE-LEAVES-NO-WATCHDOG-BEHIND",
+      "reason": "Inner watchdogs do not start in simulation or test state folders unless explicitly requested, real state folders still start them, and a running watchdog whose program file is removed twice in a row exits without recreating its state folder."
+    }
+  }
+}

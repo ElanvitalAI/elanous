@@ -9,7 +9,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'Supervisors desktop data-el ID shard evidence',
   async run(ctx) {
     const pack = parse(readFileSync('src/ux-sim/worlds/packs/supervisors/desktop-data-el-ids.yaml', 'utf8'));
-    const expected = ['DESKTOP-DATA-EL-IDS', 'DESKTOP-DATA-EL-IDS-EDGE', 'DESKTOP-DATA-EL-IDS-UNIVERSE'];
+    const expected = ['DESKTOP-DATA-EL-IDS-SUPERVISORS', 'DESKTOP-DATA-EL-IDS-EDGE', 'DESKTOP-DATA-EL-IDS-UNIVERSE'];
     const rows = pack.scenarios;
     if (pack.world !== 'supervisors' || !Array.isArray(rows) || rows.length !== 3 ||
       rows.some((row, i) => row.id !== expected[i] || row.module !== 'src/ux-sim/sim-world/supervisors/desktop-data-el-ids.ts')) {

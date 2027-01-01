@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-64201-PROOF": {
+      "expect": "green",
+      "reason": "Ending an open talk stops the active hand and session once.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

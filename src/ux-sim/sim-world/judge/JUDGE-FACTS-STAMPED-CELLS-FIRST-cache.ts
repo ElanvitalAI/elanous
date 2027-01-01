@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runTick, type ButlerPorts, type ButlerView } from '../../../judge-butler/body.js';
 import { collectPrFacts, type CollectorDeps } from '../../../judge-butler/collector.js';
@@ -37,11 +37,10 @@ export async function measureEmptiedCache(root: string, cells: CellIn[], priorit
   const seed = open();
   collectPrFacts(priority, seed.sources);
   seed.cache.flush(true);
-  const saved = JSON.parse(readFileSync(cacheFile, 'utf8')) as { rows: Record<string, unknown> };
-  const before = Object.keys(saved.rows).length;
+  const rows = `${cacheFile}.d`; // one file for each PR
+  const before = readdirSync(rows).length;
   if (before !== priority.length) return `U1 saved facts before clearing expected ${priority.length} persisted facts, observed ${before}`;
-  saved.rows = {};
-  writeFileSync(cacheFile, JSON.stringify(saved));
+  for (const name of readdirSync(rows)) rmSync(join(rows, name));
   const fresh = open();
   const active = all.filter(pr => fresh.cache.tier(pr, fresh.sources) === 'active');
   if (active.length !== all.length) return `U1 emptied saved facts expected ${all.length} active landed PRs, observed ${active.length}`;

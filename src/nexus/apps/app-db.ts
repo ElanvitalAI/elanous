@@ -16,8 +16,26 @@ type Rpc = { sql?: unknown; allow?: unknown; params?: unknown };
 type Manifest = AppManifest & { tables?: Record<string, { columns?: Record<string, Column> }>; rpc?: Record<string, Rpc> };
 const LEGACY_CURRENT_TIMESTAMP = ['CURRENT', '_TIMESTAMP'].join('');
 
+export interface AppScheduledJobRunInput {
+  readonly jobId: string;
+  readonly status: 'succeeded' | 'failed';
+  readonly trigger: 'scheduled' | 'manual';
+  readonly scheduledSlot: string | null;
+  readonly startedAt: string;
+  readonly finishedAt: string;
+  readonly resultSummary?: string;
+  readonly errorLine?: string;
+}
+
+export interface AppScheduledJobRun extends AppScheduledJobRunInput {
+  readonly id: number;
+}
+
 export interface AppDatabase {
   rpc(slug: string, name: string, params: Readonly<Record<string, unknown>> | undefined, role: string): unknown[];
+  recordScheduledJobRun?(slug: string, run: AppScheduledJobRunInput): AppScheduledJobRun;
+  listScheduledJobRuns?(slug: string, jobId?: string, limit?: number): readonly AppScheduledJobRun[];
+  hasScheduledJobSlot?(slug: string, jobId: string, scheduledSlot: string): boolean;
   close(): void;
   backupStatus?(slug: string): AppDbBackupStatus | null;
   createBackupSnapshot?(slug: string): boolean;
@@ -832,6 +850,30 @@ function schema(db: Database, manifest: Manifest): void {
   }
 }
 
+const SCHEDULED_JOB_RUNS_TABLE = '_elanous_scheduled_job_runs';
+
+function ensureScheduledJobRunsTable(db: Database): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS ${identifier(SCHEDULED_JOB_RUNS_TABLE)} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    trigger TEXT NOT NULL,
+    scheduled_slot TEXT,
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    result_summary TEXT,
+    error_line TEXT
+  )`);
+  db.exec(`CREATE INDEX IF NOT EXISTS ${identifier('_elanous_scheduled_job_runs_job_idx')} ON ${identifier(SCHEDULED_JOB_RUNS_TABLE)} (job_id, id DESC)`);
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS ${identifier('_elanous_scheduled_job_runs_slot_idx')} ON ${identifier(SCHEDULED_JOB_RUNS_TABLE)} (job_id, scheduled_slot) WHERE scheduled_slot IS NOT NULL`);
+}
+
+function singleLineBound(text: string | undefined): string | null {
+  if (typeof text !== 'string') return null;
+  const line = text.split(/\r?\n/).map(part => part.trim()).find(Boolean) ?? '';
+  return line ? line.slice(0, 500) : null;
+}
+
 /** Opens durable, app-isolated SQLite files and executes only contract-declared RPCs. */
 export function createAppDatabase(
   manifests: readonly AppManifest[],
@@ -977,6 +1019,73 @@ export function createAppDatabase(
     },
     backupStatus(slug) { return backups.get(slug)?.status() ?? null; },
     createBackupSnapshot(slug) { return backups.get(slug)?.createSnapshot() ?? false; },
+    recordScheduledJobRun(slug, input) {
+      if (closed) throw new Error('app database is closed');
+      const app = apps.get(slug);
+      if (!app) throw new Error(`app not found: ${slug}`);
+      ensureScheduledJobRunsTable(app.db);
+      const resultSummary = singleLineBound(input.resultSummary);
+      const errorLine = singleLineBound(input.errorLine);
+      const row = app.db.query(
+        `INSERT INTO ${identifier(SCHEDULED_JOB_RUNS_TABLE)} (job_id, status, trigger, scheduled_slot, started_at, finished_at, result_summary, error_line)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(job_id, scheduled_slot) WHERE scheduled_slot IS NOT NULL DO NOTHING
+         RETURNING id`,
+      ).get(
+        input.jobId, input.status, input.trigger, input.scheduledSlot, input.startedAt, input.finishedAt, resultSummary, errorLine,
+      ) as { id: number } | null;
+      if (!row && input.scheduledSlot !== null) {
+        const existing = app.db.query(
+          `SELECT id, job_id, status, trigger, scheduled_slot, started_at, finished_at, result_summary, error_line
+           FROM ${identifier(SCHEDULED_JOB_RUNS_TABLE)} WHERE job_id = ? AND scheduled_slot = ? LIMIT 1`,
+        ).get(input.jobId, input.scheduledSlot) as {
+          id: number; job_id: string; status: 'succeeded' | 'failed'; trigger: 'scheduled' | 'manual';
+          scheduled_slot: string | null; started_at: string; finished_at: string;
+          result_summary: string | null; error_line: string | null;
+        };
+        return {
+          id: existing.id, jobId: existing.job_id, status: existing.status, trigger: existing.trigger,
+          scheduledSlot: existing.scheduled_slot, startedAt: existing.started_at, finishedAt: existing.finished_at,
+          ...(existing.result_summary !== null ? { resultSummary: existing.result_summary } : {}),
+          ...(existing.error_line !== null ? { errorLine: existing.error_line } : {}),
+        };
+      }
+      backups.get(slug)?.captureWal();
+      return {
+        id: row!.id, jobId: input.jobId, status: input.status, trigger: input.trigger,
+        scheduledSlot: input.scheduledSlot, startedAt: input.startedAt, finishedAt: input.finishedAt,
+        ...(resultSummary !== null ? { resultSummary } : {}),
+        ...(errorLine !== null ? { errorLine } : {}),
+      };
+    },
+    listScheduledJobRuns(slug, jobId, limit = 20) {
+      if (closed) throw new Error('app database is closed');
+      const app = apps.get(slug);
+      if (!app) throw new Error(`app not found: ${slug}`);
+      ensureScheduledJobRunsTable(app.db);
+      const capped = Math.max(1, Math.min(limit, 100));
+      const rows = (jobId
+        ? app.db.query(`SELECT id, job_id, status, trigger, scheduled_slot, started_at, finished_at, result_summary, error_line FROM ${identifier(SCHEDULED_JOB_RUNS_TABLE)} WHERE job_id = ? ORDER BY id DESC LIMIT ?`).all(jobId, capped)
+        : app.db.query(`SELECT id, job_id, status, trigger, scheduled_slot, started_at, finished_at, result_summary, error_line FROM ${identifier(SCHEDULED_JOB_RUNS_TABLE)} ORDER BY id DESC LIMIT ?`).all(capped)) as Array<{
+          id: number; job_id: string; status: 'succeeded' | 'failed'; trigger: 'scheduled' | 'manual';
+          scheduled_slot: string | null; started_at: string; finished_at: string;
+          result_summary: string | null; error_line: string | null;
+        }>;
+      return rows.map(row => ({
+        id: row.id, jobId: row.job_id, status: row.status, trigger: row.trigger,
+        scheduledSlot: row.scheduled_slot, startedAt: row.started_at, finishedAt: row.finished_at,
+        ...(row.result_summary !== null ? { resultSummary: row.result_summary } : {}),
+        ...(row.error_line !== null ? { errorLine: row.error_line } : {}),
+      }));
+    },
+    hasScheduledJobSlot(slug, jobId, scheduledSlot) {
+      if (closed) throw new Error('app database is closed');
+      const app = apps.get(slug);
+      if (!app) throw new Error(`app not found: ${slug}`);
+      ensureScheduledJobRunsTable(app.db);
+      const row = app.db.query(`SELECT 1 AS hit FROM ${identifier(SCHEDULED_JOB_RUNS_TABLE)} WHERE job_id = ? AND scheduled_slot = ? LIMIT 1`).get(jobId, scheduledSlot);
+      return row !== null;
+    },
     restoreBackup(slug, targetPath) {
       const backup = backups.get(slug);
       if (!backup) throw new Error('app database backup is not configured');

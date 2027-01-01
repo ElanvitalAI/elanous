@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-EAE33201-23187-1-PROOF": {
+      "expect": "green",
+      "reason": "Newly enqueued and legacy undo-measurement goals ship with valid headings while arbitrary headingless goals are refused",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

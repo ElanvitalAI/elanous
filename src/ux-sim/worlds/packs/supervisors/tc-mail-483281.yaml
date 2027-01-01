@@ -3,3 +3,5 @@ world: supervisors
 scenarios:
   - id: TC-MAIL-483281
     module: src/ux-sim/sim-world/supervisors/tc-mail-483281.ts
+  - id: TC-MAIL-483281-MISSING-COUNTS
+    module: src/ux-sim/sim-world/supervisors/tc-mail-483281.ts

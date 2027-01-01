@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-SEAT-REASONING-LEVEL-PER-SEAT": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "C1/E1/U1: the shipped seatTurnReasoningConfig path sends ELN-OP medium and an unconfigured coordinator high to the provider wire while preserving the global input."
+    }
+  }
+}

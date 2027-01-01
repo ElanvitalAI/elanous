@@ -7,12 +7,25 @@ import { parseShotlist, policy, splitDurations, type Shot } from '../kit/atelier
 import { checklistDevVersion, listChecklist } from '../release-loop/checklist.js';
 import { shootRecipe } from './recipe-shoot.js';
 import { requestRecipeCellForShot, requestStoryboardRecipes, storyboardRecipeCellId } from './storyboard-recipe-request.js';
+import { runSimKit } from '../ux-sim/simkit/run.js';
 
 const baseShot = (id: string, dur_s: number, capture?: Shot['capture']): Shot => ({
   id, dur_s, camera: policy.template[0]![0]!, action: `Action for ${id}`, refs: ['prod'], takes: [],
   ...(capture ? { capture } : {}),
   pick: { provider: Object.keys(policy.dialects)[0]!, source: policy.shot_sources[0]!, capability: 'video.shot', model: null, est_usd: 0 },
 });
+
+test('missing recipe request is claimable and landing checks same-head evidence', async () => {
+  const parent = mkdtempSync(join(tmpdir(), 'land-54669-'));
+  try {
+    const { receipt } = await runSimKit({ ref: 'supervisors/GOAL-LAND-REPAIR-54669-PROOF', seeds: [1], engine: 'both',
+      isolate: 'inline', parent, publish: () => null, sourceHead: null,
+      isolationDeps: { lockParent: parent, portFree: async () => true } });
+    expect(receipt.why).toEqual([]);
+    expect(receipt.verdict).toBe('green');
+    expect(receipt.scenes).toEqual(['GOAL-LAND-REPAIR-54669-PROOF']);
+  } finally { rmSync(parent, { recursive: true, force: true }); }
+}, 120_000);
 
 const makeBoard = (shotsInput: Shot[], goal = 'Show the export flow') => {
   const parsed = parseShotlist({
@@ -41,6 +54,9 @@ describe('COEVO-STORYBOARD-RECIPE-REQUEST', () => {
       const items = listChecklist(version, configRoot).items;
       expect(items).toHaveLength(1);
       expect(items[0]!.source).toBe('storyboard-recipe-request');
+      expect(items[0]!.disposition).toBeUndefined();
+      expect(items[0]!.contract?.core[0]?.proof.status).toBe('new');
+      expect(items[0]!.contract?.live_proof).toEqual([{ kind: 'server', what: 'Verify the signed recipe for shot capture_missing in its actual store' }]);
       expect(items[0]!.body).toContain(missingKey);
       const second = requestStoryboardRecipes(board, store, { boardVersion: version, configRoot });
       expect(second.requested).toHaveLength(0);

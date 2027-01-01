@@ -222,7 +222,7 @@ describe('RECOVERY → DSP stops · the butler holds · the desk holds → resol
     expect((await tick(5, ['GAP-2'])).signed).toEqual(['GAP-2']);
   }, SLOW);
 
-  test('GATE-DESK: the cause\'s kind · cell · PR jobs stay queued (held count) · the rest launch · after resolve they launch', () => {
+  test('GATE-DESK: only the cause’s cell and PR wait; unrelated jobs of the same kind launch', () => {
     enter();
     const kinds = loadJobKinds();
     const store = fileDeskStore(join(root, 'desk'), () => T0);
@@ -239,11 +239,11 @@ describe('RECOVERY → DSP stops · the butler holds · the desk holds → resol
         launch: (j) => { launched.push(j.params.cell ?? `${j.kind}:${j.params.pr}`); return ++pid; }, held: phase.held };
     };
     const r1 = dispatchOnce(store, kinds, deps(T0 + MIN));
-    expect(launched).toEqual(['CELL-FREE']);
-    expect(r1.held).toEqual({ 'e4-evidence': 2, 'sim-scene': 1 });
+    expect(launched).toEqual(['sim-scene:500', 'CELL-FREE']);
+    expect(r1.held).toEqual({ 'e4-evidence': 2 });
     resolveRecovery(root, 'run:e4:oom', 'RUN-DOCTOR', '원인 해소', new Date(T0 + 5 * MIN));
     const r2 = dispatchOnce(store, kinds, deps(T0 + 6 * MIN));
-    expect(launched.slice(1).sort()).toEqual(['CELL-HELD', 'CELL-PR', 'sim-scene:500']);
+    expect(launched.slice(2).sort()).toEqual(['CELL-HELD', 'CELL-PR']);
     expect(r2.held).toBe(undefined);
   }, SLOW);
 });

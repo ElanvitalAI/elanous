@@ -181,6 +181,13 @@ function readListedRun(graphId: string, file: string, root: string, readRun: Gra
   return state;
 }
 
+/** Match the full listing's validation and not-found semantics for a known ledger. */
+export function findGraphRunWithReader(graphId: string, runId: string, readRun: GraphRunReader, root = effectiveInstanceRoot()): GraphRunState | null {
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(graphId) || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runId)) return null;
+  try { return readListedRun(graphId, `${runId}.json`, root, readRun); }
+  catch { return null; }
+}
+
 export function listGraphRunsWithReader(
   readRun: GraphRunReader,
   root = effectiveInstanceRoot(),
@@ -214,6 +221,61 @@ export function listGraphRunsWithReader(
         const state = readListedRun(graphId, file, root, readRun);
         if (state) runs.push(state);
       } catch { unreadable++; }
+    }
+  }
+  runs.sort((a, b) => Date.parse(b.startedAt!) - Date.parse(a.startedAt!) || a.graphId.localeCompare(b.graphId) || a.runId.localeCompare(b.runId));
+  return { runs, unreadable };
+}
+
+/** List one graph or locate a run across graph folders using the full listing's validation. */
+export function lookupGraphRunsWithReader(
+  readRun: GraphRunReader,
+  root = effectiveInstanceRoot(),
+  options: { graphId?: string; runId?: string; prefix?: boolean } = {},
+): { runs: GraphRunState[]; unreadable: number } {
+  const valid = (name: string) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name);
+  if ((options.graphId !== undefined && !valid(options.graphId)) || (options.runId !== undefined && !valid(options.runId))) return { runs: [], unreadable: 0 };
+  const base = join(root, 'graph-runs');
+  let graphs: string[];
+  try { graphs = options.graphId !== undefined ? [options.graphId] : readdirSync(base); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { runs: [], unreadable: 0 };
+    throw error;
+  }
+  const runs: GraphRunState[] = [];
+  let unreadable = 0;
+  const dirs: string[] = [];
+  for (const graphId of graphs) {
+    if (!valid(graphId)) continue;
+    try {
+      if (!statSync(join(base, graphId)).isDirectory()) continue;
+      dirs.push(graphId);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') unreadable++;
+    }
+  }
+  const inspect = (graphId: string, file: string, missingIsNormal: boolean) => {
+    try {
+      const state = readListedRun(graphId, file, root, readRun);
+      if (state) runs.push(state);
+    } catch (error) {
+      if (!missingIsNormal || (error as NodeJS.ErrnoException).code !== 'ENOENT') unreadable++;
+    }
+  };
+  if (options.runId !== undefined) {
+    for (const graphId of dirs) inspect(graphId, `${options.runId}.json`, true);
+  }
+  if (options.runId === undefined || (options.prefix && runs.length === 0)) {
+    for (const graphId of dirs) {
+      let files: string[];
+      try { files = readdirSync(join(base, graphId)); }
+      catch { unreadable++; continue; }
+      for (const file of files) {
+        if (!file.endsWith('.json')) continue;
+        const id = file.slice(0, -5);
+        if (!valid(id) || (options.runId !== undefined && (!id.startsWith(options.runId) || id === options.runId))) continue;
+        inspect(graphId, file, false);
+      }
     }
   }
   runs.sort((a, b) => Date.parse(b.startedAt!) - Date.parse(a.startedAt!) || a.graphId.localeCompare(b.graphId) || a.runId.localeCompare(b.runId));

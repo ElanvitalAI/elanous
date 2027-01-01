@@ -1,3 +1,4 @@
+import { oldFormCarryPolicy } from './old-form-carry-policy.js';
 import { parseBrowserPort } from './browser-profile-port.js';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -116,6 +117,7 @@ export function parseGraphV2Schema(raw: unknown): GraphV2Schema {
     throw new Error('graph.v2.schema.yaml missing required section');
   }
 
+  const readers = ownGraphFields(doc.readerFields, 'readerFields');
   return Object.freeze({
     apiVersion: doc.apiVersion,
     targetApiVersion: doc.targetApiVersion,
@@ -131,7 +133,10 @@ export function parseGraphV2Schema(raw: unknown): GraphV2Schema {
     capLevels: asStringList(doc.capLevels, 'capLevels'),
     loopFields: asStringList(doc.loopFields, 'loopFields'),
     runnerFields: ownGraphFields(doc.runnerFields, 'runnerFields'),
-    readerFields: ownGraphFields(doc.readerFields, 'readerFields'),
+    readerFields: Object.freeze({ ...readers,
+      graph: Object.freeze([...readers.graph, ...oldFormCarryPolicy.readerGraphFields]),
+      node: Object.freeze([...readers.node, 'legacy_literal_input']),
+    }),
     loopBudgetFields: asStringList(doc.loopBudgetFields, 'loopBudgetFields'),
     nodeFields: Object.freeze({
       required: asStringList(nodeFields.required, 'nodeFields.required'),

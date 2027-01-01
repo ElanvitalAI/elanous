@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: A-MISSING-MIX-IS-SAID
+    module: src/ux-sim/sim-world/supervisors/a-missing-mix-is-said.ts

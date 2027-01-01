@@ -4,6 +4,8 @@
 //   probe (one ssh) → preflight → seat folder ⊕ wrapper ⊕ launch line ⊕ seat files (one ssh) → els new (retry) → gate file →
 //   screen → registry row → federation.yaml ⊕ lint → first claim.
 import { heldHand } from '../../seat/seat-drive-lease.js';
+import { effectiveInstanceRoot } from '../../instance/resolve.js';
+import { canaryProbeHeld } from '../../worker/canary-probe-hold.js';
 import { distinctPanes, liveHosts, placeSpawn } from './placement.js';
 import { finishAttempt, reserve, type Canary } from './spawn-health.js';
 import { spawnSync } from 'node:child_process';
@@ -27,6 +29,7 @@ export interface WorkRow { readonly ts: string; readonly seat: string; readonly 
 export interface SpawnDeps {
   handRelay?(host: string): { url: string | null; backend: string | null; why: string };
   readonly healthRoot?: string;
+  readonly canaryRoot?: string;
   /** argv → result (ssh · els). stdin optional. */
   run(argv: readonly string[], stdin?: string, timeoutMs?: number): RunResult;
   sleep(ms: number): Promise<void>;
@@ -65,7 +68,7 @@ export interface SpawnDeps {
   /** HAND-SCREEN-SELF-HEAL: the cheap-tier classifier ⊕ verdict cache for unseen first screens · omitted = structural fallback only. */
   screenJudge?(policy: import('./screen-judge.js').ScreenJudgePolicy): import('./screen-judge.js').ScreenJudgePorts;
   screenClass(screen: string): string | null;
-  /** Work events since a time (fed-state work facts folded). */
+  /** Work events since a time (fed-state work facts folded); 0 requests the whole history. */
   workEvents(sinceMs: number): readonly WorkRow[];
   /** Live pace per account id (llm/mix.yaml) — codex auto account. */
   paceById(): Readonly<Record<string, { pace: number | null; state: string }>>;
@@ -309,6 +312,10 @@ export function takenSeats(rows: ReturnType<SpawnDeps['registry']['rows']>, fede
 /** `eln hand spawn` — one remote hand, checked, opened, registered and claiming. */
 export async function spawnHand(opts: SpawnOptions, policy: HandSpawnPolicy, hands: HandsModels, deps: SpawnDeps, wrapperOf: (seat: string, platform: 'darwin' | 'linux') => string,
   ensureOf: (seat: string, hqRoot: string) => string): Promise<SpawnResult> {
+  if (canaryProbeHeld(deps.canaryRoot ?? effectiveInstanceRoot(), opts.host)) {
+    const why = 'canary probe hold';
+    return { host: opts.host, model: opts.model, outcome: 'refused', refusals: [why], notes: [], steps: [], line: 'refused · ' + why };
+  }
   let canary: Canary | undefined;
   let outcome: SpawnOutcome = 'failed';
   try {
@@ -328,6 +335,8 @@ async function attempt(opts: SpawnOptions, policy: HandSpawnPolicy, hands: Hands
   const startedAt = deps.now();
   const base = { host: opts.host, model: opts.model };
   const step = (s: string) => { steps.push(s); deps.log(`hand spawn: ${s}`); };
+  const canaryRefusal = () => ({ ...base, outcome: 'refused' as const, refusals: ['canary probe hold'], notes, steps, line: `refused ${opts.host} · canary probe hold` });
+  if (deps.healthRoot && canaryProbeHeld(deps.healthRoot, opts.host)) return canaryRefusal();
   let plan: ModelPlan;
   try { plan = resolveModel(opts.model, policy, hands, opts.runtime); } catch (e) {
     const r = e instanceof Error ? e.message : String(e);
@@ -446,6 +455,11 @@ async function attempt(opts: SpawnOptions, policy: HandSpawnPolicy, hands: Hands
   let address: string | undefined; let lastErr = '';
   for (let attempt = 1; attempt <= policy.retry.attempts; attempt++) {
     if (attempt > 1) { const s = backoffSec(attempt, policy); step(`els new retry ${attempt}/${policy.retry.attempts} in ${s}s (${short(lastErr, 80)})`); await deps.sleep(s * 1000); }
+    if (deps.healthRoot && canaryProbeHeld(deps.healthRoot, opts.host)) return canaryRefusal();
+    if (canaryProbeHeld(deps.canaryRoot ?? effectiveInstanceRoot(), opts.host)) {
+      const why = 'canary probe hold';
+      return { ...who, outcome: 'refused', refusals: [why], notes, steps, launch, line: `refused ${seat}@${opts.host} · ${why}` };
+    }
     const made = deps.run([deps.elsBin, 'new', '--host', opts.host, '--ws', policy.space, '--cwd', dir, '--title', seat, '--', shell, '-l', `${dir}/.hq-bin/launch.sh`], undefined, 60_000);
     if (made.status === 0) {
       try {
@@ -646,8 +660,27 @@ export async function stopHand(opts: StopOptions, policy: HandSpawnPolicy, deps:
   const pane = panes?.find((p) => p.address === address);
   if (pane?.working && !opts.now) return { outcome: 'refused', seat, host: row.host, address, steps, line: `refused ${seat} · mid-turn (WORKING) — stop at the turn boundary: rerun when idle, or --now` };
   let released: string | undefined;
-  const open = openCellOf(deps.workEvents(deps.now() - 7 * 24 * 3_600_000), seat);
-  if (open) { released = await deps.releaseCell(seat, open); step(`cell ${open}: ${released}`); }
+  // An unreleased claim remains open regardless of its age.
+  const open = openCellOf(deps.workEvents(0), seat);
+  if (open) {
+    try {
+      released = await deps.releaseCell(seat, open);
+    } catch (e) {
+      released = `release failed: ${short(String(e), 80)}`;
+    }
+    step(`cell ${open}: ${released}`);
+    if (released !== 'released' && released !== 'already-released (unchanged)') {
+      return {
+        outcome: 'failed',
+        seat,
+        host: row.host,
+        address,
+        released,
+        steps,
+        line: `failed ${seat}@${row.host} · cell ${open}: ${released}`,
+      };
+    }
+  }
   if (pane || panes === null) {
     const r = deps.run([deps.elsBin, 'pane', 'close', address], undefined, 30_000);
     step(r.status === 0 ? `pane closed ${address}` : `pane close exit ${r.status}: ${short(r.stderr || r.stdout, 80)}`);
@@ -744,8 +777,10 @@ export async function liveSpawnDeps(opts: { hq?: string; log?: (line: string) =>
     },
     workEvents: (sinceMs) => {
       const { readFacts } = require('../../fed-state/ledger.js') as typeof import('../../fed-state/ledger.js');
-      const { handWorkEvents } = require('../../fed-state/work-event.js') as typeof import('../../fed-state/work-event.js');
-      return handWorkEvents(readFacts({ since: new Date(sinceMs) }).facts);
+      const { HAND_WORK_FACTS, handWorkEvents } = require('../../fed-state/work-event.js') as typeof import('../../fed-state/work-event.js');
+      const read = sinceMs === 0 ? readFacts({ only: HAND_WORK_FACTS }) : readFacts({ since: new Date(sinceMs) });
+      if (sinceMs === 0 && read.skipped) throw new Error('Cannot determine open claim: work ledger contains unreadable rows');
+      return handWorkEvents(read.facts);
     },
     paceById: () => { try { return (require('../resource-facts/llm-mix.js') as typeof import('../resource-facts/llm-mix.js')).livePaceById(); } catch { return {}; } },
     codexAccountOrder: () => { try { return (require('./index.js') as typeof import('./index.js')).loadCodexAccountOrder(); } catch { return []; } },

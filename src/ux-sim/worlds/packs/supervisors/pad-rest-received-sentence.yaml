@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PAD-REST-RECEIVED-SENTENCE
+    module: src/ux-sim/sim-world/supervisors/pad-rest-received-sentence.ts

@@ -94,7 +94,7 @@ export function isIdleAgentOutputNotReady(name: string, result: unknown): boolea
 }
 
 /** 셸 도구 이름(카탈로그 aliases — RunShell·Bash 계열). */
-export const SHELL_TOOL_NAMES: ReadonlySet<string> = new Set(['RunShell', 'run_shell', 'exec_argv', 'Bash', 'shell']);
+export const SHELL_TOOL_NAMES: ReadonlySet<string> = new Set(['RunShell', 'run_shell', 'exec_argv', 'Bash', 'PowerShell', 'shell']);
 
 /** 대기용 셸 호출(`sleep N`)인가 — 폴링 사이의 기다림은 «할 일 0» 연속을 끊지 않는다. 셸 도구에만 예외(리뷰 r2). */
 export function isIdleWaitCall(name: string, args: unknown): boolean {

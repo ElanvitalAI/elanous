@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-088FB0BB758582B19796-6172-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Lane-cap waits notify the server owner rather than opening a repair."
+    }
+  }
+}

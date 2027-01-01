@@ -8,6 +8,7 @@
 // truncated and sent. Masking runs before the text is stored, so no later path (chips, debug
 // logs, prompt body) ever sees the raw secret.
 
+import { noteToText } from '../../../../src/share/shared-thing';
 import type { AttachmentMeta } from './upload-attachment';
 
 export const LOCAL_NOTE_MAX_BYTES = 100 * 1024;
@@ -25,6 +26,7 @@ const SECRET_PATTERNS: readonly RegExp[] = [
   /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g,
   /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
   /\bAIza[0-9A-Za-z_-]{30,}/g,
+  /\bAQ\.[0-9A-Za-z_-]{20,}/g, // Gemini keys made since 2026-05
   /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
   /\bBearer\s+[A-Za-z0-9._~+/=-]{16,}/gi,
   /\b\d{6}-[1-4]\d{6}\b/g,
@@ -173,7 +175,7 @@ export const isLocalNoteId = (id: string): boolean => id.startsWith('local-');
 
 /** Prompt block for one local note; masks again so a store bug cannot leak. */
 export function formatLocalNote(filename: string, text: string): string {
-  return `[강의 노트: ${filename}]\n${maskSecrets(text)}`;
+  return noteToText(filename, maskSecrets(text));
 }
 
 /** The single place the outgoing turn text is assembled (notes, then path lines, then user text). */

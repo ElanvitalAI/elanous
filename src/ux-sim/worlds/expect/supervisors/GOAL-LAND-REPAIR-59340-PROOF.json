@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-59340-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27 LAND-REPAIR-59340",
+      "reason": "The endpoint request reaches document handoff, output paths remain guarded, and the simulated land tick requires a same-head receipt.",
+      "productFiles": [
+        "graphs/units/verbs/make-doc.yaml"
+      ]
+    }
+  }
+}

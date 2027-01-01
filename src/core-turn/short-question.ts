@@ -170,6 +170,17 @@ function classifyTuiChatIntentBase(text: string, ctx: ShortQuestionContext): Tui
   return { route, reason, goalLoop: false };
 }
 
+// A short question preceded by an explicit request for multiple models, not a request to run a task.
+export function severalShortQuestion(text: string): 'ko' | 'en' | undefined {
+  const q = text.trim();
+  if ([...q].length > 80 || /[\r\n\u2028\u2029]/.test(q)) return undefined;
+  const ko = q.match(/^(?:여럿이|여러\s*(?:ai|모델|인공지능)(?:에게)?)(?:\s*(?:같이|함께))?\s*(?:봐\s*줘|살펴\s*봐\s*줘|답해\s*줘|물어\s*봐)(?:\s*[:：]\s*|\s+)(.+)$/i);
+  if (ko && classifyShortQuestion(ko[1]!).fast) return 'ko';
+  const en = q.match(/^(?:ask\s+)?(?:multiple|several|two)\s+(?:ais?|models?|agents?)(?:\s+(?:to\s+)?(?:answer|consider|review))?\s*[:：]\s*(.+)$/i);
+  if (en && classifyShortQuestion(en[1]!).fast) return 'en';
+  return undefined;
+}
+
 export function classifyShortQuestion(text: string, ctx: ShortQuestionContext = {}): ShortQuestionVerdict {
   const q = text.trim();
   if (!q) return { fast: false, reason: 'empty' };

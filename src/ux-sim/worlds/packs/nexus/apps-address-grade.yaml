@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: APPS-ADDRESS-GRADE
+    module: src/ux-sim/sim-world/nexus/apps-address-grade.ts

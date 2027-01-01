@@ -17,6 +17,7 @@ import { parseTold, type Told, type ToldPolicy } from './told.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { isLedgerRefusal } from '../../land-graph/refusal-events.js';
 import { ENDED_ELSEWHERE } from '../../land-graph/train/ended-prs.js';
 import { NO_ANSWER, NOT_MINE, parseDoorStop, undelivered, type Door, type DoorStop } from './doors.js';
 import { parseWaits, waitOf, type WaitDoor, type WaitPolicy } from './waits.js';
@@ -47,6 +48,10 @@ export interface AuditPolicy {
   readonly acts: Readonly<Record<string, readonly string[]>>;
   /** LANDING-AUDIT-CANDIDATES-ONLY: rows that are not landing candidates (absent block = nothing dropped). */
   readonly not_candidates?: NotCandidates;
+  readonly skipped?: readonly { id: ExcludedWhy; text: readonly string[]; cls?: readonly string[] }[];
+  readonly hold_age_min?: number;
+  readonly hold_list_max?: number;
+  readonly main_ref?: string;
   /** LANDING-WAITS-NOT-REFUSALS: rows that are a line at a door (absent = none). */
   readonly waits?: WaitPolicy;
   readonly door_stop: DoorStop;
@@ -78,6 +83,10 @@ export function loadAuditPolicy(path = POLICY_PATH): AuditPolicy {
     ...(d.door_fail_escalate_after !== undefined ? { door_fail_escalate_after: num('door_fail_escalate_after') } : {}),
     tail_bytes: num('tail_bytes'), from: str('from'), escalate_to: str('escalate_to'), stand_in: str('stand_in'),
     receivers: (d.receivers ?? {}) as Record<string, Receiver>, classes, acts, door_stop: parseDoorStop(d.door_stop),
+    skipped: (d.skipped ?? []) as AuditPolicy['skipped'],
+    hold_age_min: Math.max(1, Math.min(10080, num('hold_age_min'))), // clamp: one minute to one week
+    hold_list_max: Math.max(1, Math.min(20, num('hold_list_max'))), // clamp: a message stays one short line
+    main_ref: str('main_ref'),
     ...(d.not_candidates ? { not_candidates: notCandidatesOf(d.not_candidates) } : {}), ...(waits ? { waits } : {}), ...(d.told ? { told: parseTold(d.told) } : {}),
   };
 }
@@ -92,11 +101,11 @@ function notCandidatesOf(raw: unknown): NotCandidates {
   return { row_text: list('row_text'), draft_why: list('draft_why'), merged_events: list('merged_events'), merged_why: list('merged_why') };
 }
 
-export type ExcludedWhy = 'draft' | 'merged' | 'claimed' | 'wait';
+export type ExcludedWhy = 'draft' | 'merged' | 'claimed' | 'hold' | 'wait';
 /** LANDING-AUDIT-CANDIDATES-ONLY: refusal rows minus the ones that are not landing candidates — a draft PR (its newest draft row is
  *  newer than any other row of it in the tails), a merged PR (a landed row or a «state MERGED» unpark-drop anywhere in the tails), a
  *  row whose text is the single-PR land graph's own claim. `excluded` counts the dropped rows by why (the audit row carries it). */
-export function candidateRows(rows: readonly RefusalRow[], train: readonly Raw[], ledger: readonly Raw[], p: Pick<AuditPolicy, 'not_candidates' | 'waits'>):
+export function candidateRows(rows: readonly RefusalRow[], train: readonly Raw[], ledger: readonly Raw[], p: Pick<AuditPolicy, 'not_candidates' | 'skipped' | 'waits'>):
   { rows: RefusalRow[]; excluded: Partial<Record<ExcludedWhy, number>> } {
   const nc = p.not_candidates ?? { row_text: [], draft_why: [], merged_events: [], merged_why: [] };
   const why = (v: unknown) => String(v ?? '');
@@ -113,10 +122,11 @@ export function candidateRows(rows: readonly RefusalRow[], train: readonly Raw[]
   }
   const excluded: Partial<Record<ExcludedWhy, number>> = {};
   const out = rows.filter(r => {
-    const reason: ExcludedWhy | null = nc.row_text.some(t => r.text.includes(t)) ? 'claimed'
+    const skipped = p.skipped?.find(c => c.cls?.includes(r.cls ?? '') || c.text.some(t => r.text.startsWith(t)));
+    const reason: ExcludedWhy | null = ( nc.row_text.some(t => r.text.includes(t)) ? 'claimed'
       : r.pr !== null && merged.has(r.pr) ? 'merged'
       : r.pr !== null && (isDraftWhy(r.text) || (draftAt.get(r.pr) ?? -Infinity) > (otherAt.get(r.pr) ?? -Infinity)) ? 'draft'
-      : waitOf(r.cls, r.text, p.waits) ? 'wait' : null;
+      : skipped?.id ?? (waitOf(r.cls, r.text, p.waits) ? 'wait' : null));
     if (reason) excluded[reason] = (excluded[reason] ?? 0) + 1;
     return !reason;
   });
@@ -158,6 +168,8 @@ export function refusalRows(train: readonly Raw[], ledger: readonly Raw[], fromM
     const at = inWin(r); if (at === null) continue;
     if (r.event === 'train.parked' || r.event === 'train.hold') {
       out.push({ at, pr: prOf(r), head: s(r.head), source: 'train', cls: null, text: String(r.why ?? ''), host: null, shardRed: false, ownerlessCard: false });
+    } else if (r.event === 'train.hand-verdict' && r.verdict === 'red') {
+      out.push({ at, pr: prOf(r), head: s(r.head), source: 'train', cls: s(r.cls), text: String(r.why ?? 'red'), host: null, shardRed: false, ownerlessCard: false });
     } else if (r.event === 'train.shard' && r.verdict === 'red' && s(r.host)) {
       const others = [...(greens.get(`${String(r.commit)}|${String(r.shard)}`) ?? [])].filter(h => h !== r.host);
       const hostOnly = others.length > 0;
@@ -168,7 +180,7 @@ export function refusalRows(train: readonly Raw[], ledger: readonly Raw[], fromM
   }
   for (const r of ledger) {
     const at = inWin(r); if (at === null || r.synthetic) continue;
-    if (r.event === 'decision' && (r.action === 'refuse' || r.action === 'skip')) {
+    if (isLedgerRefusal(r) || (r.event === 'decision' && r.action === 'hold')) {
       out.push({ at, pr: prOf(r), head: s(r.head), source: 'ledger', cls: s(r.cls), text: String(r.why ?? ''), host: null, shardRed: false, ownerlessCard: false });
     } else if (r.event === 'card' && (!Array.isArray(r.to) || r.to.length === 0) && !String(r.why ?? '').startsWith('incident mail')) {
       // `to: []` with «incident mail (case …)» is not ownerless: the case ledger names the owner and its clock (INCIDENT-ONE-OWNER-CLOCK ·
@@ -219,7 +231,7 @@ export function actedPrsSince(train: readonly Raw[], ledger: readonly Raw[], sin
   for (const r of [...train, ...ledger]) {
     const t = Date.parse(String(r.at ?? ''));
     if (!(t > sinceMs) || typeof r.pr !== 'number' || r.synthetic) continue;
-    if (r.event === 'train.parked' || r.event === 'train.hold' || (r.event === 'decision' && (r.action === 'refuse' || r.action === 'skip')) || (r.event === 'train.unpark-drop' && r.why === ENDED_ELSEWHERE)) continue;
+    if (r.event === 'train.parked' || r.event === 'train.hold' || (r.event === 'decision' && (r.action === 'refuse' || r.action === 'skip' || r.action === 'hold')) || (r.event === 'train.unpark-drop' && r.why === ENDED_ELSEWHERE)) continue;
     out.add(r.pr);
   }
   return out;
@@ -282,6 +294,8 @@ export function consecutiveDoorFailures(prev: readonly AuditRow[], currentActs: 
 export interface RepairResult { readonly pr: number; readonly head: string; readonly asked_at: string; readonly result: string; readonly why: string }
 export interface SuccessionRow { readonly class: string; readonly from: string; readonly to: string; readonly why: string; readonly argv: readonly string[]; rc?: number | null }
 export interface AuditRow {
+  readonly skipped?: { readonly count: number; readonly byClass: Partial<Record<ExcludedWhy, number>> };
+  readonly landsPerHour?: { readonly total: number; readonly train: number; readonly hand: number; readonly unknown: number } | null;
   readonly pipeline?: Pick<import('../stage-capacity/index.js').StageTable, 'at' | 'stages'> | null;
   readonly at: string; readonly window_min: number; readonly total: number;
   /** LANDING-AUDIT-CANDIDATES-ONLY: rows dropped before counting (not landing candidates) */
@@ -496,6 +510,7 @@ export function auditLanding(i: AuditInput): AuditRow {
   }
   return {
     at: new Date(nowMs).toISOString(), window_min: p.window_min, total: i.rows.length,
+    skipped: { count: Object.values(i.excluded ?? {}).reduce((a, b) => a + b, 0), byClass: i.excluded ?? {} },
     ...(i.excluded && Object.keys(i.excluded).length ? { excluded: i.excluded } : {}), ...(i.waits?.length ? { waits: i.waits } : {}), top, ...(aside.length ? { aside } : {}), first, verify, receivers,
     ...(i.observed ? { observed: i.observed } : {}), consumed, notices, acts, succession, escalate,
   };

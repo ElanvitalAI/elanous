@@ -1,4 +1,5 @@
-import { askRedTest, redTestFile } from '../worker/already-green.js';
+import { unionMember } from '../worker/union-member.js';
+import { askRedTest, redProof, UNSTEADY } from '../worker/already-green.js';
 import { registerFleetUnion } from './fleet-union-cli.js';
 import { parseRepairRecovery } from '../worker/repair-recovery.js';
 import { readFileSync, realpathSync } from 'node:fs';
@@ -248,7 +249,13 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
               refused.push({ id, goal: goal.goal, lane: 'launch', workerId: null, state: 'refused', summary: no?.why ?? 'the goal has no contract', refusal: unavailable ? 'main-unavailable' : no?.code ?? 'no-input', left: [] });
               return [];
             }
-            return [{ ...goal, id, ...(pinned && proofBase ? { base: proofBase } : explicit ? { base: explicit.sha } : {}), contract: 'value' in contract ? contract.value : undefined }];
+            // Keep the serialized contract in the prompt consistent with the admitted contract.
+            const { contractFromDocument, contractDocumentBlock } = require('../kit/goal-contract/index.js') as typeof import('../kit/goal-contract/index.js');
+            const embedded = contractFromDocument(goal.goal);
+            const text = 'value' in embedded && 'value' in contract
+              ? goal.goal.replace(/(^## CONTRACT[ \t]*\r?\n)\s*```ya?ml[ \t]*\r?\n[\s\S]*?^\s*```[ \t]*\r?$/m, contractDocumentBlock(contract.value))
+              : goal.goal;
+            return [{ ...goal, goal: text, id, ...(pinned && proofBase ? { base: proofBase } : explicit ? { base: explicit.sha } : {}), contract: 'value' in contract ? contract.value : undefined }];
           });
         } finally { snapshots.dispose(); }
       })();
@@ -305,8 +312,11 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
       // A commit this server cannot fetch is not known to be red: the goal goes to another server.
       if (here && !opts.dryRun) for (const goal of goals.filter(g => g.redTest && !g.pr)) {
         const test = await askRedTest({ repo, file: goal.redTest!, goal: goal.id, ...(goal.base ? { base: goal.base } : {}), most: doorPolicy.goalTimeoutMin * 60 });
-        if (test.word === 'unsteady') goals.splice(goals.indexOf(goal), 1, { ...goal, goal: goal.goal + test.said });
-        if (test.word !== 'green' && test.word !== 'no-commit') continue;
+        // MAIN-REPAIR-HAS-ITS-OUTPUT: this server has just seen what the test prints. A body that got only its name asked for the same thing again (12-31: 73 of 73).
+        // The cell of an unsteady test is about its reds. One more green is what it says already, and ends nothing.
+        const steady = test.word === 'green' && goal.goal.includes(UNSTEADY);
+        if (steady || (test.word !== 'green' && test.word !== 'no-commit')) goals.splice(goals.indexOf(goal), 1, { ...goal, goal: goal.goal + (steady ? '\nIt was green on this server just now, so the red does not come every time. Find what makes the same code give both answers.\n' : test.said) });
+        if (steady || test.word !== 'green' && test.word !== 'no-commit') continue;
         goals.splice(goals.indexOf(goal), 1);
         refused.push({ id: goal.id, goal: goal.goal, lane: 'launch', workerId: null, summary: test.said, left: [], ...(test.word === 'green' ? { state: 'done' as const } : { state: 'refused' as const, refusal: 'main-unavailable' as const }) });
       }
@@ -383,7 +393,8 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
         const { loadFleetPoolPolicy } = await import('../worker/fleet-pool.js');
         policy = subagentBatchPolicy(policy, goals.some(g => { const body = batch.resolveBatchGoalBody(g, bodyKinds); return !body.ok || body.code; }), loadFleetPoolPolicy());
       }
-      policy = (await import('../worker/fleet-batch-capacity.js')).probeBatchPolicy(policy, goals);
+      const capacity = await import('../worker/fleet-batch-capacity.js');
+      policy = capacity.probeBatchPolicy(capacity.wordsBatchPolicy(policy, goals.map(g => batch.resolveBatchGoalBody(g, bodyKinds))), goals);
       const onHq = hqIdentity === 'hq';
       const measureRemote = !placedWorker && opts.kind === 'child-harness' && contract.universe === 'prod'
         && ((onHq && policy.refuseLocalOnHq) || batch.batchSlots(host, policy).cpuSlots === 0);
@@ -516,9 +527,10 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
               const branch = goal.branch?.trim() || `${seat}/spot-${crypto.randomUUID().slice(0, 8)}`;
               const base = goal.base?.trim() || mp.base;
               const registration = {
-                missionId: crypto.randomUUID(), host: spotHostName, cell, version, priority, title: goal.goal,
+                missionId: crypto.randomUUID(), host: spotHostName, cell, version, priority, title: goal.goal, goalText: goal.goal,
                 branch, checkout: repo, base, seat, claim: false,
                 ...(goal.id?.trim() && goal.id.trim() !== cell ? { goal: goal.id.trim() } : {}),
+                ...(goal.duplicateOverrideReason !== undefined ? { duplicateOverrideReason: goal.duplicateOverrideReason } : {}),
               };
               const refusal = registrationRefusal(registration);
               if (refusal) return { ok: false, refused: refusal };
@@ -584,6 +596,7 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
           catch { console.error('The paid batch pass could not be revoked.'); process.exitCode = 1; }
         }
       }
+      (await import('./cli-shutdown.js')).endAfterResult();
     });
 
   fleetCmd.command('bodies').description('What each body (mission · child harness · subagent) finished with each brain, from the conductor\'s batch records')
@@ -709,6 +722,8 @@ export function registerFleetCommands(program: Command, batchHost?: import('../w
       if (!opts.reason?.trim() || !(minutes >= 1 && minutes <= 30)) { ui.error('Give --reason, and --minutes from 1 to 30'); process.exitCode = 2; return; }
       const { liveDeps } = await import('../kit/fleet-conductor/graph-nodes.js'), { parkServer } = await import('../kit/fleet-conductor/park-server.js');
       const fresh = () => liveDeps({ runId: `park-${process.pid}`, input: { vars: { stateRoot: root } } } as unknown as Parameters<typeof liveDeps>[0]);
+      // an earlier park that was cut: its word comes off its server before this one starts
+      { const d = fresh(), { takeBackDeadParks } = await import('../kit/fleet-conductor/park-word.js'); await takeBackDeadParks(d.dir, { tellServer: d.ports.tellServer ? host => d.ports.tellServer!(host, null) : undefined }).catch(() => []); }
       const r = await parkServer(fresh, root, fresh().policy.move, server, opts.reason, minutes);
       await writeStdoutJson(JSON.stringify(r) + '\n');
       if (r.outcome !== 'parked') process.exitCode = 1;
@@ -751,14 +766,14 @@ async function liveCellDoor(): Promise<{ door: import('../worker/fleet-batch.js'
 
 /** A goals file: a JSON array of {goal, files?, id?, cell?|cellId?, parent?, pr?, indivisible?, deliverable?, completion?} (or strings), else one goal
  *  per non-empty line (# = comment). */
-export function parseGoalsText(text: string): { isolationLevel?: import('../worker/capsule-isolation.js').IsolationLevel; isolationTags?: string[]; expectedMinutes?: number; expectedRamMb?: number; security4?: string; goal: string; files?: string[]; id?: string; cellId?: string; parent?: string; pr?: number; preferHost?: string; recovery?: import('../worker/repair-recovery.js').RepairRecovery; timeoutMin?: number; avoidHosts?: string[]; pastFailures?: number; indivisible?: boolean; probe?: boolean; redTest?: string; deliverable?: string; completion?: string; verb?: string; base?: string; start?: string; build?: string; branch?: string; seat?: string; correlation?: string; askRunId?: string; brain?: string; brains?: string[]; difficulty?: string; priority?: string; contract?: unknown }[] {
+export function parseGoalsText(text: string): { step?: boolean; member?: import('../worker/union-member.js').UnionMember; isolationLevel?: import('../worker/capsule-isolation.js').IsolationLevel; isolationTags?: string[]; expectedMinutes?: number; expectedRamMb?: number; security4?: string; goal: string; files?: string[]; id?: string; cellId?: string; parent?: string; pr?: number; preferHost?: string; recovery?: import('../worker/repair-recovery.js').RepairRecovery; timeoutMin?: number; avoidHosts?: string[]; pastFailures?: number; indivisible?: boolean; probe?: boolean; redTest?: string; deliverable?: string; completion?: string; verb?: string; base?: string; start?: string; build?: string; branch?: string; duplicateOverrideReason?: string; seat?: string; correlation?: string; askRunId?: string; brain?: string; brains?: string[]; difficulty?: string; priority?: string; contract?: unknown }[] {
   const t = text.trim();
   if (t.startsWith('[')) {
     const arr = JSON.parse(t) as unknown[];
     return arr.flatMap((x) => {
       if (typeof x === 'string') return x.trim() ? [{ goal: x.trim() }] : [];
       if (!x || typeof x !== 'object' || typeof (x as { goal?: unknown }).goal !== 'string') return [];
-      const o = x as { redTest?: unknown; isolationLevel?: unknown; isolationTags?: unknown; expectedMinutes?: unknown; expectedRamMb?: unknown; security4?: unknown; goal: string; brains?: unknown; files?: unknown; id?: unknown; cell?: unknown; cellId?: unknown; parent?: unknown; pr?: unknown; preferHost?: string; recovery?: unknown; timeoutMin?: unknown; avoidHosts?: unknown; pastFailures?: unknown; indivisible?: unknown; probe?: unknown; deliverable?: unknown; completion?: unknown; verb?: unknown; base?: unknown; start?: unknown; build?: unknown; branch?: unknown; seat?: unknown; correlation?: unknown; askRunId?: unknown; brain?: unknown; difficulty?: unknown; priority?: unknown; contract?: unknown };
+      const o = x as { step?: unknown; member?: unknown; redTest?: unknown; isolationLevel?: unknown; isolationTags?: unknown; expectedMinutes?: unknown; expectedRamMb?: unknown; security4?: unknown; goal: string; brains?: unknown; files?: unknown; id?: unknown; cell?: unknown; cellId?: unknown; parent?: unknown; pr?: unknown; preferHost?: string; recovery?: unknown; timeoutMin?: unknown; avoidHosts?: unknown; pastFailures?: unknown; indivisible?: unknown; probe?: unknown; deliverable?: unknown; completion?: unknown; verb?: unknown; base?: unknown; start?: unknown; build?: unknown; branch?: unknown; duplicateOverrideReason?: unknown; seat?: unknown; correlation?: unknown; askRunId?: unknown; brain?: unknown; difficulty?: unknown; priority?: unknown; contract?: unknown };
       // a named deliverable/completion that is not a non-empty word is refused before any claim or spawn — never silently a code goal
       const word = (v: unknown, field: string): string | undefined => {
         if (v === undefined) return undefined;
@@ -766,7 +781,7 @@ export function parseGoalsText(text: string): { isolationLevel?: import('../work
         throw new Error(`goals file: ${field} must be a non-empty string (goal: ${o.goal.slice(0, 60)})`);
       };
       const deliverable = word(o.deliverable, 'deliverable'); const completion = word(o.completion, 'completion'); const verb = word(o.verb, 'verb'); const brain = word(o.brain, 'brain');
-      for (const [name, value] of [['base', o.base], ['start', o.start], ['build', o.build], ['branch', o.branch], ['seat', o.seat], ['correlation', o.correlation], ['askRunId', o.askRunId]] as const) {
+      for (const [name, value] of [['base', o.base], ['start', o.start], ['build', o.build], ['branch', o.branch], ['duplicateOverrideReason', o.duplicateOverrideReason], ['seat', o.seat], ['correlation', o.correlation], ['askRunId', o.askRunId]] as const) {
         if (value !== undefined && (typeof value !== 'string' || !value.trim())) throw new Error(`goals file: ${name} must be a non-empty string`);
       }
       const cell = typeof o.cell === 'string' && o.cell.trim() ? o.cell.trim() : typeof o.cellId === 'string' && o.cellId.trim() ? o.cellId.trim() : undefined;
@@ -774,20 +789,20 @@ export function parseGoalsText(text: string): { isolationLevel?: import('../work
       if (o.expectedMinutes !== undefined && (typeof o.expectedMinutes !== 'number' || !Number.isFinite(o.expectedMinutes) || o.expectedMinutes < 0)) throw new Error('goals file: expectedMinutes must be finite and nonnegative');
       if (o.expectedRamMb !== undefined && (typeof o.expectedRamMb !== 'number' || !Number.isFinite(o.expectedRamMb) || o.expectedRamMb < 0)) throw new Error('goals file: expectedRamMb must be finite and nonnegative');
       if (o.isolationLevel !== undefined && !['L0', 'L1', 'L2a', 'L2b', 'L3'].includes(String(o.isolationLevel))) throw new Error('Invalid isolation level');
-      return [{ isolationLevel: o.isolationLevel as import('../worker/capsule-isolation.js').IsolationLevel | undefined, isolationTags: o.isolationTags as string[] | undefined, expectedMinutes: o.expectedMinutes as number | undefined, ...(o.expectedRamMb !== undefined ? { expectedRamMb: o.expectedRamMb as number } : {}), security4: word(o.security4, 'security4'), goal: o.goal, ...(o.contract === undefined ? {} : { contract: o.contract }), ...(Array.isArray(o.files) ? { files: o.files.filter((f): f is string => typeof f === 'string') } : {}), ...(typeof o.id === 'string' ? { id: o.id } : {}),
+      return [{ isolationLevel: o.isolationLevel as import('../worker/capsule-isolation.js').IsolationLevel | undefined, isolationTags: o.isolationTags as string[] | undefined, expectedMinutes: o.expectedMinutes as number | undefined, ...(o.expectedRamMb !== undefined ? { expectedRamMb: o.expectedRamMb as number } : {}), security4: word(o.security4, 'security4'), goal: o.goal, ...(o.member === undefined ? {} : { member: unionMember(o.member) }), ...(o.contract === undefined ? {} : { contract: o.contract }), ...(Array.isArray(o.files) ? { files: o.files.filter((f): f is string => typeof f === 'string') } : {}), ...(typeof o.id === 'string' ? { id: o.id } : {}),
         ...(typeof o.difficulty === 'string' ? { difficulty: o.difficulty } : {}),
         ...(typeof o.priority === 'string' ? { priority: o.priority } : {}),
-        ...(cell ? { cellId: cell } : {}), ...(typeof o.parent === 'string' && o.parent.trim() ? { parent: o.parent.trim() } : {}),
+        ...(cell ? { cellId: cell } : {}), ...(typeof o.parent === 'string' && o.parent.trim() ? { parent: o.parent.trim() } : {}), ...(o.step === true ? { step: true } : {}),
         ...(typeof o.pr === 'number' && Number.isSafeInteger(o.pr) && o.pr > 0 ? { pr: o.pr } : {}),
         ...(o.recovery !== undefined ? { recovery: parseRepairRecovery(o.recovery) } : {}),
         ...(typeof o.preferHost === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(o.preferHost) ? { preferHost: o.preferHost } : {}),
         ...(typeof o.timeoutMin === 'number' && Number.isInteger(o.timeoutMin) && o.timeoutMin > 0 ? { timeoutMin: o.timeoutMin } : {}),
         ...(Array.isArray(o.avoidHosts) ? ((hs) => (hs.length ? { avoidHosts: hs } : {}))(o.avoidHosts.filter((h): h is string => typeof h === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u.test(h))) : {}),
         ...(typeof o.pastFailures === 'number' && Number.isSafeInteger(o.pastFailures) && o.pastFailures > 0 ? { pastFailures: o.pastFailures } : {}),
-        ...(o.indivisible === true ? { indivisible: true } : {}), ...(o.probe === true ? { probe: true } : {}), ...(redTestFile(o.redTest) ? { redTest: redTestFile(o.redTest)! } : {}),
+        ...(o.indivisible === true ? { indivisible: true } : {}), ...(o.probe === true ? { probe: true } : {}), ...(redProof(o.redTest) ? { redTest: redProof(o.redTest)! } : {}),
         ...(deliverable ? { deliverable } : {}), ...(completion ? { completion } : {}), ...(verb ? { verb } : {}), ...(brain ? { brain } : {}),
         ...(Array.isArray(o.brains) ? { brains: o.brains.filter((b): b is string => typeof b === 'string' && !!b.trim()) } : {}),
-        ...(typeof o.base === 'string' ? { base: o.base } : {}), ...(typeof o.start === 'string' ? { start: o.start } : {}), ...(typeof o.build === 'string' ? { build: o.build } : {}), ...(typeof o.branch === 'string' ? { branch: o.branch } : {}), ...(typeof o.seat === 'string' ? { seat: o.seat } : {}),
+        ...(typeof o.base === 'string' ? { base: o.base } : {}), ...(typeof o.start === 'string' ? { start: o.start } : {}), ...(typeof o.build === 'string' ? { build: o.build } : {}), ...(typeof o.branch === 'string' ? { branch: o.branch } : {}), ...(typeof o.duplicateOverrideReason === 'string' ? { duplicateOverrideReason: o.duplicateOverrideReason.trim() } : {}), ...(typeof o.seat === 'string' ? { seat: o.seat } : {}),
         ...(typeof o.correlation === 'string' ? { correlation: o.correlation } : {}), ...(typeof o.askRunId === 'string' ? { askRunId: o.askRunId } : {}) }];
     });
   }

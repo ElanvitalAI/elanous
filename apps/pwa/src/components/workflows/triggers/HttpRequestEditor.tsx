@@ -227,7 +227,7 @@ export function HttpRequestEditor({ definition, nodeId, onChange }: HttpRequestE
           <button
             type="button"
             onClick={addHeader}
-            className="self-start rounded-md border border-border px-2 py-0.5 text-[10px] text-text-tertiary hover:bg-surface"
+            className="self-start rounded-md border border-border px-2 py-0.5 text-[11px] text-text-tertiary hover:bg-surface"
           >+ header</button>
         </div>
       </TriggerField>

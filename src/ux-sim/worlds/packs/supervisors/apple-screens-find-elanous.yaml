@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: APPLE-SCREENS-FIND-ELANOUS
+    module: src/ux-sim/sim-world/supervisors/apple-screens-find-elanous.ts

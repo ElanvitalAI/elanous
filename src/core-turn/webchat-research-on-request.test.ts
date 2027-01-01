@@ -81,7 +81,7 @@ test('runDaemonPromptTurn forwards researchEntry to the core turn only when the 
   }));
   const request = { sessionId: 'webchat-forward', userText: '안녕', userContent: null,
     source: { kind: 'daemon-api' as const, route: '/v1/prompt/stream' }, effectiveSystemPrompt: undefined, tools: null };
-  await runDaemonPromptTurn({ history: new DaemonSessionHistory(), request, researchEntry: 'on-request', dispatchToolErrorMessage: 'unused' });
-  await runDaemonPromptTurn({ history: new DaemonSessionHistory(), request: { ...request, sessionId: 'pwa-forward' }, dispatchToolErrorMessage: 'unused' });
+  await runDaemonPromptTurn({ nobodyToAsk: false, history: new DaemonSessionHistory(), request, researchEntry: 'on-request', dispatchToolErrorMessage: 'unused' });
+  await runDaemonPromptTurn({ nobodyToAsk: false, history: new DaemonSessionHistory(), request: { ...request, sessionId: 'pwa-forward' }, dispatchToolErrorMessage: 'unused' });
   expect(seen).toEqual(['on-request', undefined]);
 });

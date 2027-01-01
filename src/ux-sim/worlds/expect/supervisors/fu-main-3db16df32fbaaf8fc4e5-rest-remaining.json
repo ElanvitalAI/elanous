@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-3DB16DF32FBAAF8FC4E5-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-30 (original regression passes on main)",
+      "reason": "The original web types scene exercises the real typecheck cycle twice in the same universe."
+    }
+  }
+}

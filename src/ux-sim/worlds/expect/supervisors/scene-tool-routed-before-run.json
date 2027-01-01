@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-TOOL-ROUTED-BEFORE-RUN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Readiness inventories declared tools; the desk refuses missing tools and routes to capable hosts, and new workers install typst and pwsh."
+    }
+  }
+}

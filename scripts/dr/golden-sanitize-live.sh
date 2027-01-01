@@ -25,7 +25,7 @@ done
 # HQ state folder `hq promote` fills (src/hq/promote.ts target). With #46086 the units' --config-dir ~/.elanous-hqstate is then the
 # operating house (12-13: a separate ~/.elanous made every HQ unit a test universe → test-fake-llm). Codex homes stay as empty
 # 0700 directories (auth.json was removed above · placed at boot).
-GU=${GOLDEN_USER:-user}; GH=/home/$GU; ST=${GOLDEN_HQ_STATE_DIR:-.elanous-hqstate}
+GU=${GOLDEN_USER:-example_user}; GH=/home/$GU; ST=${GOLDEN_HQ_STATE_DIR:-.elanous-hqstate}
 if [ -d $GH ]; then
   guid=$(id -u $GU); ggid=$(id -g $GU)
   rm -rf --one-file-system -- $GH/$ST $GH/.elanous; mkdir -m 700 $GH/$ST && ln -s $ST $GH/.elanous && chown -h $guid:$ggid $GH/$ST $GH/.elanous

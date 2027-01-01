@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-DAY-HIDES-THE-OWNERS-QUESTIONS": {
+      "expect": "green",
+      "reason": "Shared screens hide owner questions on guest day while authorized devices retain guest questions.",
+      "greenSince": "GUEST-DAY-HIDES-THE-OWNERS-QUESTIONS"
+    }
+  }
+}

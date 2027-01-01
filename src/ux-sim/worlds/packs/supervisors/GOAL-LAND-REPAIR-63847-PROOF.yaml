@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-LAND-REPAIR-63847-PROOF
+    module: src/ux-sim/sim-world/nexus/direct-action-calls-address.ts

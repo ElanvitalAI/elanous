@@ -12,7 +12,7 @@ const LazyXtermView = dynamic<XtermViewProps>(
   {
     ssr: false,
     loading: ({ error, retry }) => (
-      <div className="flex h-full min-h-0 w-full items-center justify-center bg-[#0d0c08] text-sm text-[#e9e3d4]" role={error ? 'alert' : 'status'}>
+      <div className="flex h-full min-h-0 w-full items-center justify-center bg-[var(--term-bg,#0d0c08)] text-sm text-[var(--term-fg,#e9e3d4)]" role={error ? 'alert' : 'status'}>
         {error ? (
           <div className="flex flex-col items-center gap-2">
             <span>터미널을 불러오지 못했습니다.</span>

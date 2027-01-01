@@ -7,8 +7,9 @@ import type { RunState } from './release-graph-exec.js';
  *  its `publish` step, so a public copy that must not go out yet (12-25: server code in it) held the customers' app back too.
  *  Observation: this file beside the cut. Judgment: its presence, asked for by name with a reason. Recovery: --clear, and only the held steps run again. */
 export interface PublicHold { by: string; reason: string; at: string }
-/** The steps that write to, or measure, the public repository (docs = its gh-pages branch) and npm. */
-export const PUBLIC_COPY_STEPS: ReadonlySet<string> = new Set(['publish', 'npm', 'docs', 'verify']);
+/** The steps that write to, or measure, the public repository (docs = its gh-pages branch) and npm. `cli-version` installs from the public
+ *  release: not held, it met no release there, failed, and the graph kept both desktop feeds back (0.4.31). */
+export const PUBLIC_COPY_STEPS: ReadonlySet<string> = new Set(['publish', 'npm', 'docs', 'verify', 'verify-notes', 'cli-version']);
 const file = (home: string) => join(home, 'public-held.json');
 
 export function holdPublicCopy(home: string, by: string, reason: string, now: Date): PublicHold {

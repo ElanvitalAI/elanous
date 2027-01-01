@@ -18,6 +18,7 @@ import { writeJobReceiptIfComplete } from '../grid/job-receipt.js';
 import { brainKey } from './account-pin.js';
 import { withTurn } from './turn.js';
 import { chunkRows, type ChunkEnd, type ChunkRow, type LendPolicy } from './lend-policy.js';
+import { laneWidth } from './lend-goals.js';
 import { residenceOf } from './seat-lease.js';
 import { measuredNow } from './measures.js';
 import { claimedElsewhere } from './moved-goals.js';
@@ -40,6 +41,7 @@ export interface LendPorts {
   /** load of HQ over the last five minutes */ readonly load: () => number;
   /** the next chunk, without the goals of `taken` · text = why there is none */ readonly work: (taken: ReadonlySet<string>, o: { readonly batch: string; readonly captain: string; readonly places: number; readonly pieces: number; readonly plan?: GreenPlan['chunks'][number] }) => Promise<LendWork | string>;
   /** what the green command planned · text = why nothing new may start · null = no plan was ever written: the list of cells and one chunk at a time, as before the command */ readonly plan?: () => { readonly plan: GreenPlan; readonly atOnce: number; readonly shares?: { readonly captainShare: number; readonly allShare: number } | null } | string | null;
+  /** a goal of the fleet as the next chunk · text = why there is none (./lend-goals.ts) */ readonly goals?: (taken: ReadonlySet<string>, o: { readonly batch: string; readonly captain: string }) => Promise<LendWork | string>;
   readonly carry: (ask: CarryAsk, say: (row: unknown) => void, wait: (ms: number) => Promise<void>) => Promise<CarryBook>;
   readonly wait: (ms: number) => Promise<void>;
   /** the commit stays readable for an ordinary body of this goal · false = not this time */ readonly keepFor: (goal: string, head: string) => boolean;
@@ -55,7 +57,7 @@ const koreaDay = (at: number): string => new Date(at + 9 * 3_600_000).toISOStrin
 /** An ordinary body has the goal, or its result is on its way. */
 const hasBody = (g: GoalRow | undefined): boolean => !!g && ['placed', 'ship', 'autopsy'].includes(g.status);
 
-interface Seen { /** since when HQ is above its load */ loadSince?: number; /** since when the chunk has no captain that works */ awaySince?: number; awayMs?: number; batch?: string; said?: string }
+interface Seen { /** since when HQ is above its load */ loadSince?: number; /** since when the chunk has no captain that works */ awaySince?: number; awayMs?: number; batch?: string; said?: string; /** what was last said about the goals of the fleet */ goalsSaid?: string }
 const seenPath = (d: ConductorDeps, batch?: string): string => join(d.dir, batch ? `lend-${batch}.json` : 'lend-chunk.json');
 const readSeen = (d: ConductorDeps, batch?: string): Seen => { try { return JSON.parse(readFileSync(seenPath(d, batch), 'utf8')) as Seen; } catch { return {}; } };   // these are only times that begin again
 const writeWhole = (path: string, text: string): void => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(`${path}.${process.pid}.tmp`, text); renameSync(`${path}.${process.pid}.tmp`, path); };
@@ -157,14 +159,16 @@ async function settle(d: ConductorDeps, p: LendPorts, row: ChunkRow, book: Carry
   // captain/branch to retry; it is never silently converted into a piece head.
   let shipment: ChunkShipment | undefined;
   let shipmentResult: ChunkShipmentResult | undefined;
-  if (!noPlace && book.gathered && p.shipChunk) {
+  if (!noPlace && !row.lane && book.gathered && p.shipChunk) {
     const goals = Object.keys(row.goals).filter(goal => before.goals[goal]?.status === 'verified');
     if (goals.length) {
       shipment = { batch: row.batch, branch: book.gathered.branch, head: book.gathered.head, goals, captain: row.captain, host: book.at };
       shipmentResult = await p.shipChunk(shipment);
       p.notifyCaptain?.(shipment, shipmentResult);
       if (shipmentResult.outcome !== 'landed') {
-        p.saveBook?.(row.batch, { ...book, gathered: shipment ? { branch: shipment.branch, head: shipment.head } : book.gathered });
+        // The captain has to be able to start the repair piece on the next pass.  Do not
+        // persist the old terminal marker: carryOnce treats `over` as a hard stop.
+        p.saveBook?.(row.batch, { ...book, over: undefined, gathered: shipment ? { branch: shipment.branch, head: shipment.head } : book.gathered });
         event(d, { kind: 'chunk-ship-retry', batch: row.batch, branch: shipment.branch, head: shipment.head, pr: shipmentResult.pr ?? null, why: shipmentResult.detail });
         throw new Error(`chunk ${row.batch} was not landed: ${shipmentResult.detail}`);
       }
@@ -178,7 +182,11 @@ async function settle(d: ConductorDeps, p: LendPorts, row: ChunkRow, book: Carry
     if (subscriptions.length) r.subscriptions = subscriptions;
     if (d.checkpoint && kept.length) {
       const s = readCheckpointState(turn);
-      for (const { goal, head } of kept) { const g = l.goals[goal]; if (g?.status !== 'verified') continue; s.goals[goal] = checkpointRow(d.checkpoint.hq, 'grid', { goal, head, base, reason: 'its chunk ended' }, turn.now); g.goesOn = true; g.why = `chunk ${row.batch} ended: the next body goes on from ${head.slice(0, 12)}`; }
+      for (const { goal, head } of kept) { const g = l.goals[goal]; if (g?.status !== 'verified') continue;
+        // A captain saw it whole: HQ opens the pull request by the door of every finished body, with its checks. The commit stays for the next body all the same.
+        const whole = row.lane === 'goals' && book.gathered && ['taken', 'agreed'].includes(pieces.get(row.goals[goal]!)?.result ?? ''); s.goals[goal] = checkpointRow(d.checkpoint.hq, 'grid', { goal, head, base, reason: 'its chunk ended' }, turn.now); 
+        if (whole) { g.status = 'ship'; g.ship = { host: book.at, branch: book.gathered!.branch, expectedHead: book.gathered!.head, tries: 0, captain: row.batch }; g.summary = `The captain of ${row.batch} saw every condition; branch ${book.gathered!.branch}`; g.progressAt = turn.now.toISOString(); g.why = `chunk ${row.batch} ended: HQ opens its pull request`; continue; }
+        g.goesOn = true; g.why = `chunk ${row.batch} ended: the next body goes on from ${head.slice(0, 12)}`; }
       writeCheckpointState(turn, s);
     }
     for (const old of chunkRows(l).filter(x => x.end).slice(0, -ROWS)) delete l.chunks![old.batch];
@@ -215,25 +223,26 @@ export async function lendLoop(fresh: () => ConductorDeps, p: LendPorts): Promis
     let queue: Promise<void> = Promise.resolve();
     const turn: typeof inTurn = (deps, change) => { const result = queue.then(() => inTurn(deps, change)); queue = result.then(() => {}, () => {}); return result; };
 
-    const reserve = async (planned?: GreenPlan['chunks'][number], atOnce = d.policy.grid.lend.atOnce, plan?: GreenPlan): Promise<ChunkRow | { why: string; fault: boolean }> => {
-      const lend = d.policy.grid.lend, l = readLedger(d), rows = chunkRows(l), policy = planned ? { ...lend, atOnce, perDay: Infinity } : lend;
-      const no = whyNot(rows, policy, clock(), seen); if (no) return no;
+    const reserve = async (planned?: GreenPlan['chunks'][number], atOnce = d.policy.grid.lend.atOnce, plan?: GreenPlan, lane?: 'goals'): Promise<ChunkRow | { why: string; fault: boolean }> => {
+      const lend = d.policy.grid.lend, l = readLedger(d), rows = chunkRows(l), policy = planned || lane ? { ...lend, atOnce, perDay: Infinity } : lend;
+      // The goals are judged by their own results (laneWidth). What stops both lanes is the load of HQ and one goal in two places.
+      const no = whyNot(lane ? rows.filter(r => r.twice || r.lane === lane && r.end?.noPlace) : rows.filter(r => r.twice || !r.lane), policy, clock(), seen); if (no) return no;
       const stem = `chunk-${new Date(clock()).toISOString().replace(/\D/gu, '').slice(2, 12)}`;
       let batch = stem, n = 0; while (rows.some(r => r.batch === batch)) batch = `${stem}-${++n}`;
       const captain = `${batch}-captain`, busy = Object.values(l.goals).filter(hasBody).map(g => g.id);
       const taken = new Set([...busy, ...measuredNow(l).keys(), ...rows.flatMap(r => !r.end ? Object.keys(r.goals) : (plan && r.planAt === plan.at && r.planStep === plan.step) || !planned ? Object.keys(r.ended ?? {}) : [])]);
-      const work = await p.work(taken, { batch, captain, places: lend.places, pieces: lend.pieces, ...(planned ? { plan: planned } : {}) }).catch((e: unknown) => ({ broke: String(e).slice(0, 300) }));
+      const work = await (lane ? p.goals!(taken, { batch, captain }) : p.work(taken, { batch, captain, places: lend.places, pieces: lend.pieces, ...(planned ? { plan: planned } : {}) })).catch((e: unknown) => ({ broke: String(e).slice(0, 300) }));
       if (typeof work === 'object' && 'broke' in work) return { why: `the next chunk could not be made: ${work.broke}`, fault: true };
       if (typeof work === 'string') return { why: `no work for a chunk: ${work}`, fault: false };
       const chunk = work.chunk, entries = chunk.envelopes.flatMap((e: WorkEnvelope) => { const id = envelopeId(e); return (work.goals[id] ?? []).map(g => [g, id] as const); }), goals = Object.fromEntries(entries);
       if (!entries.length || entries.length !== Object.keys(goals).length || planned && Object.keys(goals).some(g => !planned.cells.includes(g) || taken.has(g))) return { why: 'the work does not match the plan', fault: true };
-      const at = clock(), made: ChunkRow = { batch, captain, at: new Date(at).toISOString(), until: at + lend.minutes * MINUTE, goals, ...(plan ? { planAt: plan.at, planStep: plan.step, job: plan.job ?? `plan-${plan.at}-${plan.step}` } : {}) };
-      writeWhole(bookPath(d, batch), JSON.stringify({ batch, captain, at: NO_SERVER, dir: `~/${NO_SERVER}`, until: made.until, want: lend.want, chunk, seats: [], running: {}, done: [], turn: 0, captains: 0, leaseUntil: 1 } satisfies CarryBook));
+      const at = clock(), made: ChunkRow = { batch, captain, at: new Date(at).toISOString(), until: at + (lane ? lend.goals!.minutes : lend.minutes) * MINUTE, goals, ...(lane ? { lane } : {}), ...(plan ? { planAt: plan.at, planStep: plan.step, job: plan.job ?? `plan-${plan.at}-${plan.step}` } : {}) };
+      writeWhole(bookPath(d, batch), JSON.stringify({ batch, captain, at: NO_SERVER, dir: `~/${NO_SERVER}`, until: made.until, want: lane ? 0 : lend.want, chunk, seats: [], running: {}, done: [], turn: 0, captains: 0, leaseUntil: 1 } satisfies CarryBook));
       const refused = await turn(d, (now, turn) => {
-        const active = chunkRows(now).filter(r => !r.end), asked = measuredNow(now), measured = Object.keys(goals).filter(g => asked.has(g));
-        const got = Object.keys(goals).filter(g => hasBody(now.goals[g]) || !!now.goals[g] && claimedElsewhere(turn, g, now.goals[g]!.batch) || active.some(r => g in r.goals));
-        if (planned && byPlan) { const freshPlan = currentPlan(); if (!plan || typeof freshPlan === 'string' || freshPlan.atOnce <= active.length || freshPlan.plan.at !== plan.at || freshPlan.plan.step !== plan.step || !freshPlan.plan.chunks.some(c => c.branch === planned.branch && c.organ === planned.organ && Object.keys(goals).every(g => c.cells.includes(g)))) return 'the plan changed while the chunk was made'; }
-        if (active.length >= atOnce) return 'another chunk runs';
+        const active = chunkRows(now).filter(r => !r.end), beside = active.filter(r => r.lane === lane), asked = measuredNow(now), measured = Object.keys(goals).filter(g => asked.has(g));
+        const got = Object.keys(goals).filter(g => hasBody(now.goals[g]) || !!now.goals[g] && claimedElsewhere(turn, g, now.goals[g]!.batch) || active.some(r => g in r.goals) || lane && now.goals[g]?.status !== 'verified');
+        if (planned && byPlan) { const freshPlan = currentPlan(); if (!plan || typeof freshPlan === 'string' || freshPlan.atOnce <= beside.length || freshPlan.plan.at !== plan.at || freshPlan.plan.step !== plan.step || !freshPlan.plan.chunks.some(c => c.branch === planned.branch && c.organ === planned.organ && Object.keys(goals).every(g => c.cells.includes(g)))) return 'the plan changed while the chunk was made'; }
+        if (beside.length >= atOnce) return 'another chunk runs';
         if (got.length) return `${got.join(', ')} got an ordinary body meanwhile`;
         if (measured.length) return `${measured.map(c => `${c} is measured by ${asked.get(c)}`).join(', ')} meanwhile`;
         (now.chunks ??= {})[batch] = made; return null;
@@ -248,7 +257,7 @@ export async function lendLoop(fresh: () => ConductorDeps, p: LendPorts): Promis
       const local: Seen = byPlan ? readSeen(d, mine.batch) : seen;
       if (local.batch !== mine.batch) { local.batch = mine.batch; local.awayMs = 0; delete local.awaySince; }
       const current = byPlan ? currentPlan() : null, shares = current && typeof current !== 'string' ? current.shares : null;
-      const ask: CarryAsk = { at: NO_SERVER, dir: `~/${NO_SERVER}`, batch: mine.batch, captain: mine.captain, want: lend.want, until: mine.until, chunk: book.chunk, ...(shares ? { shares } : {}) };
+      const ask: CarryAsk = { at: NO_SERVER, dir: `~/${NO_SERVER}`, batch: mine.batch, captain: mine.captain, want: mine.lane ? 0 : lend.want, until: mine.until, chunk: book.chunk, ...(shares ? { shares } : {}) };
       const look = async (said: unknown): Promise<void> => {
         const b = readBook(d, mine.batch), now = clock(), note = String((said as { note?: string } | null)?.note ?? ''); load();
         const away = !!b && (b.captains ?? 0) > 0 && !b.over && (b.unheard !== undefined || !!b.placeWaiting || /^(?:waits|person)/u.test(note));
@@ -284,7 +293,7 @@ export async function lendLoop(fresh: () => ConductorDeps, p: LendPorts): Promis
       if (!row) { const made = await reserve(); if ('why' in made) return tellWhy(d, seen, made); row = made; }
       return await carry(row);
     }
-    const tasks = new Map<string, Promise<void>>(); let lastWhy = 'no planned work', lastFault = false;
+    const tasks = new Map<string, Promise<void>>(); let lastWhy = 'no planned work', lastFault = false, goalsWhy = '';
     const launch = (row: ChunkRow): void => {
       if (tasks.has(row.batch) || failures.has(row.batch)) return;
       const task = carry(row).then(() => {}, e => { failures.add(row.batch); event(d, { kind: 'chunk-stop', batch: row.batch, why: String(e).slice(0, 300) }); }).finally(() => { tasks.delete(row.batch); });
@@ -297,11 +306,18 @@ export async function lendLoop(fresh: () => ConductorDeps, p: LendPorts): Promis
       else if (!Number.isInteger(value.atOnce) || value.atOnce < 0 || value.plan.step <= 0) { lastWhy = 'the plan stops new chunks'; lastFault = false; }
       else {
         for (const chunk of value.plan.chunks) {
-          rows = chunkRows(readLedger(d)); const active = rows.filter(r => !r.end), taken = new Set(rows.flatMap(r => !r.end ? Object.keys(r.goals) : r.planAt === value.plan.at && r.planStep === value.plan.step ? Object.keys(r.ended ?? {}) : []));
+          rows = chunkRows(readLedger(d)); const active = rows.filter(r => !r.end && !r.lane), taken = new Set(rows.flatMap(r => !r.end ? Object.keys(r.goals) : r.planAt === value.plan.at && r.planStep === value.plan.step ? Object.keys(r.ended ?? {}) : []));
           if (active.length >= value.atOnce) break;
           if (chunk.cells.every(c => taken.has(c))) continue;
           const made = await reserve(chunk, value.atOnce, value.plan); if ('why' in made) { lastWhy = made.why; lastFault = made.fault; continue; } launch(made); // the one behind it may still be made
         }
+      }
+      if (p.goals && d.policy.grid.lend.goals) {
+        // One goal is one chunk, so each ends, ships and is counted by itself.
+        const l = readLedger(d), room = laneWidth(l, d.policy.grid.lend.goals, clock());
+        for (let n = chunkRows(l).filter(r => !r.end && r.lane === 'goals').length; n < room.width; n++) { const made = await reserve(undefined, room.width, undefined, 'goals'); if ('why' in made) { goalsWhy = made.why; break; } goalsWhy = room.why; launch(made); }
+        if (!room.width) goalsWhy = room.why;
+        const key = goalsWhy.replace(/\d+/gu, '#'); if (goalsWhy && seen.goalsSaid !== key) { seen.goalsSaid = key; event(d, { kind: 'chunk-goals', width: room.width, why: goalsWhy }); }
       }
       writeWhole(seenPath(d), JSON.stringify(seen));
       if (!tasks.size) return tellWhy(d, seen, { why: lastWhy, fault: lastFault });

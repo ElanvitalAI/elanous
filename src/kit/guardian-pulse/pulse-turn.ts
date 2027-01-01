@@ -1,9 +1,9 @@
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runLockedTick } from '../tick-lock/locked-tick.js';
 import { withOpsValues } from '../ops-values/live.js';
 import { guardianDef } from '../../guardian-agent/def.js';
-import { fileAgentMemory } from '../../loop-agent/memory.js';
+import type { AgentCase } from '../../loop-agent/memory.js';
 
 export const pulseHome = (root: string): string => join(root, 'loop-agents', 'guardian');
 export const pulseStepPath = (root: string): string => join(pulseHome(root), 'pulse-step.json');
@@ -17,8 +17,30 @@ export function pulseRunMaxSec(root: string): number {
 export function pendingPulseTimeouts(root: string) {
   let cursor = '';
   try { cursor = (JSON.parse(readFileSync(join(pulseHome(root), 'last-tick.json'), 'utf8')) as { pulseTimeoutCursor?: string }).pulseTimeoutCursor ?? ''; } catch { /* no previous report */ }
-  const rows = fileAgentMemory(root, 'guardian', 'OP').cases(Number.MAX_SAFE_INTEGER).filter(c => c.subject === 'pulse-timeout' && c.at > cursor);
-  return { rows, cursor: rows.at(-1)?.at ?? cursor };
+  const maxBytes = guardianDef().policies.pulse_cases_tail_bytes;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new Error('invalid guardian pulse cases tail size');
+  let fd: number;
+  try { fd = openSync(join(pulseHome(root), 'cases.jsonl'), 'r'); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { rows: [] as AgentCase[], cursor, olderRowsNotRead: false }; throw error; }
+  try {
+    const size = fstatSync(fd).size;
+    const length = Math.min(size, maxBytes);
+    const buffer = Buffer.alloc(length);
+    const read = readSync(fd, buffer, 0, length, size - length);
+    let text = buffer.subarray(0, read).toString('utf8');
+    const olderRowsNotRead = size > length;
+    if (olderRowsNotRead) {
+      const newline = text.indexOf('\n');
+      text = newline < 0 ? '' : text.slice(newline + 1);
+    }
+    const rows = text.split('\n').flatMap(line => {
+      try {
+        const c = JSON.parse(line) as AgentCase;
+        return c && c.subject === 'pulse-timeout' && typeof c.at === 'string' && c.at > cursor ? [c] : [];
+      } catch { return []; }
+    });
+    return { rows, cursor: rows.at(-1)?.at ?? cursor, olderRowsNotRead };
+  } finally { closeSync(fd); }
 }
 
 export function readPulseStep(root: string, pid?: number): string {

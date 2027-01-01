@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-REFUSED-SERVER-NAMES-THE-REAL-REASON": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "A server that takes nothing names the goal in front and the rule that kept it there, each server in its own words, and what starts stays the same."
+    }
+  }
+}

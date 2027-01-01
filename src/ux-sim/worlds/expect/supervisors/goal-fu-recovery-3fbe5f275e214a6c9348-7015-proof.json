@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-3FBE5F275E214A6C9348-7015-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The literal land-hold verdict stays held without a repair step, and the disabling mutation fails."
+    }
+  }
+}

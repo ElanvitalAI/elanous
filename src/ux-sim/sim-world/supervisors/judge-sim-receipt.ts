@@ -42,7 +42,8 @@ export const runs = (pr: number, headSha: string, recs: readonly Rec[]): SimSumm
 export const full = (scenario: string, from = 1, n = 5): Rec[] => Array.from({ length: n }, (_, i) => from + i).flatMap(seed => (['legacy', 'graph'] as const).map(engine => ({ scenario, engine, seed })));
 export const declared = (pr: number, cell: string, body = ''): SimPr => ({ pr, title: `fix(x): ${cell.toLowerCase()}`, body: `칸: ${cell} (0.3.39 P0 · owner TC)${body}`, headRef: `fix/${cell.toLowerCase()}` });
 export const withCriterion = (c: CellIn, criterion: string): CellIn => ({ ...c, doneCriterion: criterion });
-const sourcePorts = { ports: { simSourceAt: (_head: string, path: string) => { try { return readFileSync(resolve(import.meta.dir, '../../../..', path), 'utf8'); } catch { return null; } } } };
+/** A repository in which every head carries the scenes of this checkout. */
+export const sourcePorts = { ports: { simSourceAt: (_head: string, path: string) => { try { return readFileSync(resolve(import.meta.dir, '../../../..', path), 'utf8'); } catch { return null; } } } };
 
 async function scene(ctx: SimWorldScenarioContext, tag: string, body: (seed: number, engine: SimWorldEngine) => Promise<SimWorldScenarioOutcome | null>): Promise<SimWorldScenarioOutcome> {
   for (const seed of seeds(ctx.seed)) { const out = await body(seed, ctx.engine); if (out) return out; }

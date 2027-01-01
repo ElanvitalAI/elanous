@@ -25,9 +25,9 @@ default_route: /chat
 
 # Left rail of the desktop window (PWA sidebar). Every sidebar route is listed; a route missing here is not shown on desktop.
 # DESKTOP-RAIL-EMOJI-MENU (polish goal · Figma xq2JyLt9… Page 1 · 5:55 · 11:75 · 대표 12-08): the rail is ten emoji items in
-# this order — Home · Chat · Terminal · Browser · Design · Rooms (disabled) · Apps · Utilities · Automations · Settings.
+# this order — Home · Chat · Bots · Terminal · Browser · Design · Rooms · Apps · Utilities · Automations · Settings.
 # The rail draws the policy's order as written (no code constant). Extra fields:
-#   emoji    the glyph the rail draws in place of an icon (an item without one keeps its screen icon)
+#   emoji    the item's glyph where only text can be shown; the rail itself draws line icons (DESIGN.md «Icons» · the CEO 12-28)
 #   disabled true = drawn, greyed, and inert (a click or Enter does nothing · the route itself stays reachable)
 #   inside   <top item id> — an older destination kept INSIDE a rail item (Figma E): listed under that item, never its
 #            own rail row. Overview·Work·Copilot → Home · Project → Chat · Agents → Apps · Space → Settings · Files →
@@ -48,7 +48,7 @@ rail:
   # ⌘K command palette — DESKTOP-COMMAND-K (0.4.6) builds the screen; until then there is no route to show.
   - { id: search, label: Search, route: /search, visible: false, requires: [advanced] }
   - { id: chats, label: Chat, route: /chat, emoji: "💬", visible: true, requires: [] }
-  - { id: bots, label: Bots, route: /bots, emoji: "🤖", inside: chats, visible: true, requires: [] }
+  - { id: bots, label: Bots, route: /bots, emoji: "🤖", visible: true, requires: [] }
   - { id: project, label: Project, route: /project, inside: chats, visible: true, requires: [], edits: own }
   - { id: runs, label: Runs, route: /live-run, visible: false, requires: [advanced] }
   - { id: board, label: Board, route: /board, visible: false, requires: [advanced] }
@@ -61,12 +61,15 @@ rail:
   # `shortcut` is display text and must match the Browser menu's toggle (apps/desktop/src/browser-keymap.ts · CmdOrCtrl+Shift+B).
   - { id: browser, label: Browser, route: /chat, action: open-browser, icon: globe, emoji: "🌐", shortcut: "⌘⇧B", visible: true, requires: [] }
   # DESIGN-RAIL-HOME (대표 12-12 · ELANOUS-DESIGN §2 · Figma xq2JyLt9 ED1 24:2): 🎨 Design opens the Design home (/design ·
-  # start in words · start cards · recent projects). The craft/direction check is formally INSIDE it as the «Check» tab.
+  # start in words · start cards · recent projects).
   - { id: design, label: Design, route: /design, emoji: "🎨", visible: true, requires: [], edits: own }
-  - { id: design-check, label: Check, route: /design-check, inside: design, visible: true, requires: [], edits: text }
-  # ROOMS-PWA-VIEW (대표 12-03 23:02 · 23:19 · 23:59): Slack-style rooms. On the rail it is shown but disabled for the polish goal
-  # cut (DESKTOP-RAIL-EMOJI-MENU) — the /rooms screen itself is unchanged.
-  - { id: rooms, label: Rooms, route: /rooms, emoji: "🏢", disabled: true, visible: true, requires: [] }
+  # Check is a tool for people who build Elanous, not for a person who draws (the CEO 12-28): hidden, back with the advanced switch.
+  - { id: design-check, label: Check, route: /design-check, inside: design, visible: false, requires: [advanced], edits: text }
+  # ROOMS-PWA-VIEW (대표 12-03 23:02 · 23:19 · 23:59): Slack-style rooms. Open on the rail since 12-28 (the CEO: the shortcuts to Design,
+  # Rooms and Bots are seen when the left side is opened); it was shown but disabled for the polish goal (DESKTOP-RAIL-EMOJI-MENU).
+  - { id: rooms, label: Rooms, route: /rooms, emoji: "🏢", visible: true, requires: [] }
+  # SAVED-THINGS (대표 12-28 «메뉴 하나가 할당되어야»): 갈무리 — ideas come in, work goes out (내부 문서 `SAVED-THINGS`).
+  - { id: saved, label: Saved things, route: /saved, emoji: "🔖", visible: true, requires: [], edits: text }
   - { id: graph, label: Graph, route: /editor, visible: false, requires: [advanced], by_words: true, edits: own }
   # DESKTOP-APPS-FIND-RUN (대표 12-06 18:3x · DESKTOP-SHELL-REDESIGN §5h): Apps for everyone — one search over My apps ·
   # From your space · Marketplace · Run opens the app in a cell · the last 3 run are pinned under it. One item, no separate
@@ -99,8 +102,6 @@ chrome:
   - { id: topbar.activity, label: Live sessions, visible: false, requires: [advanced] }
   # Camera — share capture (beta) · not verified on desktop yet.
   - { id: topbar.share-capture, label: Share capture, visible: false, requires: [advanced] }
-  # Microphone — the voice page needs HTTPS Tailscale Serve · not verified on desktop yet.
-  - { id: topbar.voice, label: Voice, visible: false, requires: [advanced] }
   # «Pending approvals N» — heal-run approvals belong to the run doctor, not to a person's chat.
   - { id: chat.approvals, label: Pending approvals, visible: false, requires: [advanced] }
 
@@ -110,7 +111,7 @@ chats:
   no_project_label: No project
   # Under each project: the app run space. Shown only when the project has an app; no empty placeholder.
   apps_slot: { id: chats.apps, label: Apps, route: /apps, visible: true, requires: [project.deploys_to] }
-  # Operational sessions (hands, seats, pinned workers) are not a person's conversations — hidden from the list.
+  # Operational sessions (hands, seats, pinned workers) are not a person's conversations — on every screen they stand folded under «System records».
   # View filter only; separating them into their own universe is DESKTOP-PERSONAL-SPACE-ISOLATION.
   # A pattern is matched against the session id, its title and the first line of its preview.
   operational:
@@ -122,16 +123,35 @@ chats:
     # «[archive] [notice · …», «너는 손 자리 HAND-34 이다…», «[우편 깨움] DSP → HAND-10 …», «[retro] HAND-T1 — …».
     patterns:
       - '^(⇢\s*)?elanous-burst-'
+      - '^⇢ '
       # Seat ids are upper-case (seat-TC, seat-RES-ELN) — a person's «seat-numbers …» is not one.
       - '^seat-[A-Z]'
       - '^You are seat-'
       - '^Pinned .*worker'
-      - '^(\[archive\]\s*)?\[notice · '
+      # The put-away part of a long conversation: the conversation itself goes on under its own name.
+      - '^\[archive\] '
+      - '^\[notice · '
       - '^너는 손 자리 HAND-'
-      - '^\[우편 깨움\]'
-      - '^\[retro\] HAND-'
+      - '^\[우편 (깨움|확인)\]'
+      - '^\[retro\] [A-Z]'
+      - '^\[OP probe\b'
       # The part a goal's body works on (src/copilot/graph.ts partBrief): the person has the goal's own card and its project.
       - '^Goal: .+ Your part \([^)]+\): '
+    # The first words of work a program gave to `eln agent` before such work was marked at its start (SessionMeta.begunBy).
+    # Read only where the conversation came from a terminal: a person may well begin a chat of the app with the same words.
+    program_briefs:
+      - '^Lecture brief\b'
+      - '^A person gave this request\b'
+      - '^You are the verifier\. Read'
+      - '^Repository task\. '
+      - '^big\d+-\S+ — '
+      - '^Reply with (exactly|the single)\b'
+      - '^Somebody was given this request\b'
+      - '^The folder is a checkout\b'
+      - '^<request> '
+      - '^This is an answer about\b'
+      - '^Output contract\b'
+      - '^[A-Z][A-Z0-9-]+ inbox #\d+$'
 
 # Home settings are loaded from the bundled Home policy.
 home: bundled

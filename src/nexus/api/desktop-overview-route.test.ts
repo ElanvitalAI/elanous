@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { handleDesktopOverview, handleDesktopOverviewInput, handleDesktopOverviewPane, loadDesktopOverviewPolicy, type DesktopPaneSource } from './desktop-overview-route.js';
+import { handleDesktopOverview, handleDesktopOverviewInput, handleDesktopOverviewPane, loadDesktopOverviewPolicy, overviewPane, type DesktopPaneSource } from './desktop-overview-route.js';
 
 import { DESKTOP_PANE_PROMOTION_PATH, type DesktopPanePromotion } from '../../desktop-overview/pane-promotion.js';
 
@@ -105,4 +105,9 @@ test('DESKTOP-FIRST-SCREEN: Resume continues the CLI\'s last session · a first 
     'eln',
     '',
   ]);
+});
+
+test('a question at the top of a tall empty window is read whole: the update of Codex is not called an approval', () => {
+  const lines = ['  Update available · 0.173.0 → 0.180.0', '', '› 1. Update now (runs `brew upgrade --cask codex`)', '  2. Skip', '  3. Skip until next version', '', '  enter continue · esc skip', ...Array.from({ length: 40 }, () => '   ')];
+  expect(overviewPane({ terminalId: 'split-a', cwd: '/w', alive: true, lastOutputAt: NOW, lines }, noEvents(), policy, NOW).state).toBe('asks-update');
 });

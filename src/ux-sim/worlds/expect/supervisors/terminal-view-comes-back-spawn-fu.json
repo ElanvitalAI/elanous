@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TERMINAL-VIEW-COMES-BACK-SPAWN-FU": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real terminal view retries refused and late spawns and sends the start line once."
+    }
+  }
+}

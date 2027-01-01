@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GRAPH-RUNNER-WINDOWS-STAGING-OWNERSHIP": {
+      "expect": "green",
+      "reason": "Active staging and user data survive while inactive owned staging is removed.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

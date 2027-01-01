@@ -1,5 +1,5 @@
 participants: [SUPPLY, DISPATCH, FLEET, GATE, REVIEW, LAND, RECOVERY]
-owners: { land-order: LAND, serialize-hotfile: LAND, split-agree: TC, pre-rebase: RECOVERY, assign-hold: DISPATCH, latch-reset: LAND }
+owners: { land-order: LAND, serialize-hotfile: LAND, pre-rebase: RECOVERY, assign-hold: DISPATCH, latch-reset: LAND }
 top: 5
 core_weight: 2
 window_min: 120

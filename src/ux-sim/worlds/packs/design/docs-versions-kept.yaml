@@ -1,0 +1,5 @@
+schema: 1
+world: design
+scenarios:
+  - id: DOCS-VERSIONS-KEPT
+    module: src/ux-sim/sim-world/design/DOCS-VERSIONS-KEPT.ts

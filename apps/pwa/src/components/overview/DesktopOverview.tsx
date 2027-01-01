@@ -10,7 +10,10 @@
 import { NEW_CHAT_QUERY } from '@/lib/desktop-space';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDaemon } from '@/components/providers/DaemonProvider';
-import { DESKTOP_MENU_TREE, isDesktopUserAgent, useDesktopShell } from '@/lib/desktop-menu-tree';
+import { PageFrame } from '@/components/shell/PageFrame';
+import { Button } from '@/components/ui/button';
+import { useKeysHere, useWords } from '@/lib/screen-words';
+import { isDesktopUserAgent, useDesktopShell } from '@/lib/desktop-menu-tree';
 import { NewProjectButton } from '@/components/chat/NewProjectButton';
 import { GoalDraftCard, type GoalDraftAccept } from '@/components/goal/GoalDraftCard';
 import { PracticeRow } from './PracticeRow';
@@ -45,9 +48,9 @@ import {
   type OverviewPane,
   type OverviewProject,
 } from '../../../../../src/maturity/desktop-overview';
+import { numberedLaunchers } from '@/lib/terminal-pane-tree';
 import { pickerChoiceForKey, pickerChoices, pickerSupply, type UsageRowFacts } from '../../../../../src/maturity/desktop-picker-supply';
 import { DESKTOP_TERMINAL_LAUNCHERS_PATH, type DesktopTerminalLauncherStatus } from '../../../../../src/maturity/desktop-terminal-launchers';
-import { isOperationalSession } from '../../../../../src/maturity/desktop-menu-tree';
 
 import type { DesktopPaneHandoff, DesktopPaneInbox } from '../../../../../src/maturity/desktop-pane-handoff';
 
@@ -67,11 +70,12 @@ function Dot({ state }: { state: OverviewPane['state'] }) {
 }
 
 function PaneHandoff({ handoff }: { handoff?: DesktopPaneHandoff }) {
+  const t = useWords();
   if (!handoff) return null;
   return (
     <div className="border-t border-border px-3 py-2 text-xs">
       <div data-handoff-from={handoff.from} data-handoff-to={handoff.to} className="break-all font-medium">
-        Handoff {handoff.from} → {handoff.to}
+        {t('Handoff')} {handoff.from} → {handoff.to}
       </div>
       <p data-handoff-message className="whitespace-pre-wrap break-words">{handoff.message}</p>
     </div>
@@ -79,6 +83,7 @@ function PaneHandoff({ handoff }: { handoff?: DesktopPaneHandoff }) {
 }
 
 export function DesktopOverview() {
+  const t = useWords(), keys = useKeysHere();
   const { client, setSessionId } = useDaemon();
   const shell = useDesktopShell();
   const [body, setBody] = useState<OverviewBody | null>(null);
@@ -141,7 +146,7 @@ export function DesktopOverview() {
     if (p.status === 'fulfilled') setProjects(Array.isArray(p.value.projects) ? p.value.projects : []);
     if (s.status === 'fulfilled') {
       const cards = Array.isArray(s.value.sessions) ? s.value.sessions : [];
-      setChats(cards.filter((c) => !isOperationalSession(DESKTOP_MENU_TREE, { id: c.id, title: c.title, ...(c.preview ? { preview: c.preview } : {}) }))
+      setChats(cards
         .map((c) => ({ id: c.id, title: c.title || 'Untitled chat', updatedAt: c.updatedAt, ...(c.projectId ? { projectId: c.projectId } : {}) })));
     }
   }, [client]);
@@ -206,7 +211,7 @@ export function DesktopOverview() {
       setSelectedPanes([]);
       await load();
     } catch {
-      setPromotionError('Promotion failed. The selected panes are still available.');
+      setPromotionError(t('Promotion failed. The selected panes are still available.'));
     } finally {
       setPromoting(false);
     }
@@ -214,7 +219,7 @@ export function DesktopOverview() {
   const inbox = useMemo(() => new Map(body?.handoffs?.items.map((handoff) => [handoff.to, handoff])), [body?.handoffs]);
   const strip = useMemo(() => needsYouStrip(panes, DESKTOP_OVERVIEW), [panes]);
   const groups = useMemo(() => overviewGroups(panes, chats, projects, DESKTOP_OVERVIEW), [panes, chats, projects]);
-  const supply = useMemo(() => pickerChoices(pickerSupply(usage, DESKTOP_OVERVIEW), launcherStatus === 'loading' ? null : launcherStatus), [usage, launcherStatus]);
+  const supply = useMemo(() => pickerChoices(pickerSupply(usage, DESKTOP_OVERVIEW), launcherStatus === 'loading' ? null : launcherStatus === 'failed' ? launcherStatus : numberedLaunchers(launcherStatus)), [usage, launcherStatus]);
   const pickBlocked = busy || launcherStatus === 'loading';
   const running = panes.filter((p) => p.state === 'running').length;
   const { cards: allCards, older } = useMemo(() => continueCards({ panes, chats, projects, launcherOf, now: Date.now() }, DESKTOP_OVERVIEW), [panes, chats, projects, launcherOf]);
@@ -237,10 +242,10 @@ export function DesktopOverview() {
     try {
       await client.fetchJson(DESKTOP_OVERVIEW_INPUT_PATH, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ terminalId: pane.terminalId, ...input }) });
       if (input.kind === 'reply') setReplies((r) => ({ ...r, [pane.terminalId]: '' }));
-      setNotice(`Sent to ${pane.cwd ? pane.cwd.split(/[\\/]/).filter(Boolean).at(-1) : 'the pane'}.`);
+      setNotice(t('Sent to {name}.', { name: pane.cwd ? pane.cwd.split(/[\\/]/).filter(Boolean).at(-1)! : t('the pane') }));
       void load();
     } catch {
-      setNotice('The pane did not take the input. Open it to answer there.');
+      setNotice(t('The pane did not take the input. Open it to answer there.'));
     }
   };
   const newPane = async (launcher: string) => {
@@ -253,7 +258,7 @@ export function DesktopOverview() {
       if (typeof opened?.terminalId === 'string') { showTerminal(opened.terminalId, chooser.projectId); return; }
       void load();
     } catch {
-      setNotice('The pane could not be opened.');
+      setNotice(t('The pane could not be opened.'));
     } finally { setBusy(false); }
   };
 
@@ -265,9 +270,9 @@ export function DesktopOverview() {
       const opened = await client.fetchJson<{ terminalId?: unknown }>(DESKTOP_OVERVIEW_PANE_PATH, { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ launcher, ...(projectId ? { projectId } : {}), ...(opts.resume ? { resume: true } : {}), ...(opts.prompt ? { prompt: opts.prompt } : {}), ...(opts.fromPane ? { fromPane: opts.fromPane } : {}) }) });
       if (typeof opened?.terminalId === 'string') { showTerminal(opened.terminalId, projectId); return; }
-      setNotice('The agent could not be started.');
+      setNotice(t('The agent could not be started.'));
     } catch {
-      setNotice(opts.resume ? 'That session\'s folder is no longer known, so it cannot be resumed. Start a new one instead.' : 'The agent could not be started.');
+      setNotice(opts.resume ? t('That session\'s folder is no longer known, so it cannot be resumed. Start a new one instead.') : t('The agent could not be started.'));
     } finally { setBusy(false); }
   };
   /** «What do you want to do?» — Elanous answers in a new chat (the line waits in its box); a CLI that takes a prompt starts with it. */
@@ -333,40 +338,41 @@ export function DesktopOverview() {
   };
   const ago = (at: number): string => {
     const min = Math.max(0, Math.round((Date.now() - at) / 60_000));
-    return min < 1 ? 'just now' : min < 60 ? `${min}m ago` : min < 48 * 60 ? `${Math.round(min / 60)}h ago` : `${Math.round(min / 1440)}d ago`;
+    return min < 1 ? t('just now') : min < 60 ? t('{n} min ago', { n: min }) : min < 48 * 60 ? t('{n} h ago', { n: Math.round(min / 60) }) : t('{n} days ago', { n: Math.round(min / 1440) });
   };
   continueRef.current = continueCard;
-  const cardButton = (card: ContinueCard) => (card.action === 'focus' ? 'Open' : card.action === 'resume' ? 'Resume' : card.action === 'restart' ? 'Start again' : 'Open');
+  const cardButton = (card: ContinueCard) => (card.action === 'focus' ? t('Open') : card.action === 'resume' ? t('Resume') : card.action === 'restart' ? t('Start again') : t('Open'));
   const renderCard = (card: ContinueCard, index?: number) => (
     <li key={`${card.kind}-${card.id}`} data-elanous-continue-card={card.id} data-continue-action={card.action} data-continue-needs-you={card.needsYou ? 'true' : undefined}
-      className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-sm ${card.needsYou ? 'border-amber-500 bg-amber-500/10' : 'border-border'}`}>
-      {index !== undefined && index < 9 && <kbd className="rounded border border-border px-1 font-mono text-[10px] text-muted-foreground" data-elanous-continue-key>{index + 1}</kbd>}
-      {card.needsYou && <span aria-label="Needs you" className="font-semibold text-amber-600">⚠</span>}
-      <span className="rounded border border-border px-1 font-mono text-[10px] text-muted-foreground" data-elanous-body-badge={card.badge}>{card.badge}</span>
-      <span className="shrink-0 text-xs font-medium">{card.projectName}</span>
+      className={`flex items-center gap-2 rounded-lg border bg-card px-3 py-2 text-sm ${card.needsYou ? 'border-amber-500 bg-amber-500/10' : 'border-border'}`}>
+      {index !== undefined && index < 9 && <kbd className="rounded border border-border px-1 font-mono text-[11px] text-muted-foreground" data-elanous-continue-key>{index + 1}</kbd>}
+      {card.needsYou && <span className="shrink-0 text-xs font-semibold text-amber-700 dark:text-amber-400">{t('Needs you')}</span>}
+      <span className="rounded border border-border px-1 font-mono text-[11px] text-muted-foreground" data-elanous-body-badge={card.badge}>{card.badge === 'chat' ? t('chat') : card.badge}</span>
+      <span className="shrink-0 text-xs font-medium">{card.projectName === 'No project' ? t('No project') : card.projectName}</span>
       <span className="min-w-0 flex-1 truncate text-muted-foreground" title={card.line}>{card.line || ' '}</span>
       <span className="shrink-0 text-xs text-muted-foreground">{card.at ? ago(card.at) : ''}</span>
       {/* An ended pane whose CLI is not known offers nothing (no guess dressed up as «continue»). */}
-      {card.badge !== 'unknown' && <button type="button" disabled={busy} onClick={() => continueCard(card)} className="shrink-0 rounded-md border border-border px-2 py-0.5 text-xs hover:bg-muted disabled:opacity-40">{cardButton(card)}</button>}
+      {card.badge !== 'unknown' && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => continueCard(card)}>{cardButton(card)}</Button>}
     </li>
   );
 
-  const projectName = (pane: OverviewPane) => projectForFolder(pane.cwd, projects)?.name ?? 'No project';
+  const projectName = (pane: OverviewPane) => projectForFolder(pane.cwd, projects)?.name ?? t('No project');
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 p-4" data-elanous-overview>
-      <header className="flex items-center gap-3">
-        <h1 className="text-xl font-semibold">Overview</h1>
-        <p className="text-sm text-muted-foreground" data-elanous-overview-summary>
-          {panes.length === 0 ? 'No terminal panes are open.' : `${panes.length} ${panes.length === 1 ? 'pane' : 'panes'} · ${running} running · ${strip.length} ${strip.length === 1 ? 'needs' : 'need'} you`}
-        </p>
-        <div className="relative ml-auto" ref={chooserHolderRef}>
-        <button type="button" onClick={() => openChooser(null)} className="rounded-md border border-border px-3 py-1.5 text-sm font-medium text-foreground hover:bg-muted" data-elanous-new-pane>
-          New pane
-        </button>
+    <div data-elanous-overview>
+    <PageFrame width="wide" title={t('Overview')}
+      lead={<span data-elanous-overview-summary>
+        {panes.length === 0 ? t('No terminal panes are open.')
+          : `${panes.length === 1 ? t('1 pane') : t('{count} panes', { count: panes.length })} · ${t('{count} running', { count: running })} · ${strip.length === 1 ? t('1 needs you') : t('{count} need you', { count: strip.length })}`}
+      </span>}
+      actions={(
+        <div className="relative" ref={chooserHolderRef}>
+        <Button type="button" variant="outline" onClick={() => openChooser(null)} data-elanous-new-pane>
+          {t('New pane')}
+        </Button>
         {/* DESKTOP-AGENT-DROPDOWN — the chooser hangs right under «New pane» (no dimmed modal); a click outside closes it. */}
         {chooser && (
-            <div role="dialog" aria-label="New pane" tabIndex={-1} ref={chooserRef}
+            <div role="dialog" aria-label={t('New pane')} tabIndex={-1} ref={chooserRef}
               onKeyDown={(e) => {
                 if (e.key === 'Escape') { setChooser(null); return; }
                 if (e.metaKey || e.ctrlKey || e.altKey || pickBlocked || (e.target as HTMLElement | null)?.tagName === 'SELECT') return;
@@ -377,46 +383,46 @@ export function DesktopOverview() {
               }}
               className="absolute right-0 top-full z-50 mt-1 w-[28rem] max-w-[90vw] rounded-lg border border-border bg-background p-3 shadow-xl outline-none" data-elanous-new-pane-dialog>
               <div className="mb-3 flex items-center gap-2">
-                <h2 className="text-sm font-semibold">New pane</h2>
-                <select aria-label="Project" value={chooser.projectId ?? ''} onChange={(e) => setChooser({ projectId: e.target.value || null })} className="ml-auto rounded border border-border bg-background px-2 py-1 text-xs">
-                  <option value="">No project (home folder)</option>
+                <h2 className="text-sm font-semibold">{t('New pane')}</h2>
+                <select aria-label={t('Project')} value={chooser.projectId ?? ''} onChange={(e) => setChooser({ projectId: e.target.value || null })} className="ml-auto h-8 rounded-lg border border-input bg-card px-2 text-xs">
+                  <option value="">{t('No project (home folder)')}</option>
                   {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                 </select>
               </div>
               <PickerSupplyHint items={supply} onPick={(id) => void newPane(id)} busy={pickBlocked} />
-              {launcherStatus === 'loading' && <p className="mt-2 text-[11px] text-muted-foreground" data-elanous-picker-checking>Checking which agents are installed…</p>}
-              {launcherStatus === 'failed' && <p className="mt-2 text-[11px] text-amber-600" data-elanous-picker-unchecked>Could not check which agents are installed — only Shell can open. Close and open this chooser to try again.</p>}
-              <p className="mt-3 text-[11px] text-muted-foreground">The pane starts in the project&apos;s folder. Any folder works — git is not needed. Press a number to pick, Enter for the recommended one.</p>
+              {launcherStatus === 'loading' && <p className="mt-2 text-[11px] text-muted-foreground" data-elanous-picker-checking>{t('Checking which agents are installed…')}</p>}
+              {launcherStatus === 'failed' && <p className="mt-2 text-[11px] text-amber-600" data-elanous-picker-unchecked>{t('Could not check which agents are installed — only Shell can open. Close and open this chooser to try again.')}</p>}
+              <p className="mt-3 text-[11px] text-muted-foreground">{t('The pane starts in the project\'s folder. Any folder works — git is not needed. Press a number to pick, Enter for the recommended one.')}</p>
             </div>
         )}
         </div>
-      </header>
-      <form data-elanous-ask onSubmit={(e) => { e.preventDefault(); void submitAsk(); }} className="flex items-center gap-2 rounded-lg border border-border p-2">
-        <input value={ask} onChange={(e) => setAsk(e.target.value)} autoFocus aria-label="What do you want to do?" placeholder="What do you want to do?"
+      )}>
+      <form data-elanous-ask onSubmit={(e) => { e.preventDefault(); void submitAsk(); }} className="flex items-center gap-2 rounded-lg border border-border bg-card p-2">
+        <input value={ask} onChange={(e) => setAsk(e.target.value)} autoFocus aria-label={t('What do you want to do?')} placeholder={t('What do you want to do?')}
           className="min-w-0 flex-1 bg-transparent px-2 py-1.5 text-base outline-none" />
-        <select aria-label="Project" value={askProjectId ?? ''} onChange={(e) => setAskProject(e.target.value || null)} className="max-w-36 rounded border border-border bg-background px-2 py-1 text-xs" data-elanous-ask-project>
-          <option value="">No project</option>
+        <select aria-label={t('Project')} value={askProjectId ?? ''} onChange={(e) => setAskProject(e.target.value || null)} className="h-8 max-w-36 rounded-lg border border-input bg-card px-2 text-xs" data-elanous-ask-project>
+          <option value="">{t('No project')}</option>
           {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
         </select>
-        <select aria-label="Agent" value={askLauncher} onChange={(e) => setAskLauncher(e.target.value)} className="rounded border border-border bg-background px-2 py-1 text-xs">
+        <select aria-label={t('Agent')} value={askLauncher} onChange={(e) => setAskLauncher(e.target.value)} className="h-8 rounded-lg border border-input bg-card px-2 text-xs">
           {/* Elanous (a chat) and the CLIs that take a first prompt — the line always reaches the agent picked; one not installed is shown, not offered. */}
           {DESKTOP_OVERVIEW.picker.launchers.filter((l) => l.id === 'eln' || l.promptArg).map((l) => {
             const ready = askReady.get(l.id);
             const missing = ready?.installed === false && l.id !== DESKTOP_OVERVIEW.firstScreen.askDefault;
-            return <option key={l.id} value={l.id} disabled={missing}>{l.label}{missing ? ' — not installed' : ready?.signedIn === false ? ' — sign in first' : ''}</option>;
+            return <option key={l.id} value={l.id} disabled={missing}>{l.label}{missing ? ` — ${t('not installed')}` : ready?.signedIn === false ? ` — ${t('sign in first')}` : ''}</option>;
           })}
         </select>
-        <button type="submit" disabled={!ask.trim() || busy || !!goalDraft} className="rounded-md bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground disabled:opacity-40">Start</button>
+        <Button type="submit" disabled={!ask.trim() || busy || !!goalDraft}>{t('Start')}</Button>
       </form>
-      <p className="-mt-3 flex flex-wrap gap-x-3 px-1 text-[11px] text-muted-foreground" data-elanous-first-screen-keys>
-        <span><kbd className="rounded border border-border px-1 font-mono">⏎</kbd> Start</span>
-        <span><kbd className="rounded border border-border px-1 font-mono">1</kbd>–<kbd className="rounded border border-border px-1 font-mono">9</kbd> open a card</span>
-        <span><kbd className="rounded border border-border px-1 font-mono">⌘T</kbd> new terminal</span>
+      <p className="-mt-4 flex flex-wrap gap-x-3 px-1 text-[11px] text-muted-foreground" data-elanous-first-screen-keys>
+        <span><kbd className="rounded border border-border px-1 font-mono">⏎</kbd> {t('Start')}</span>
+        <span><kbd className="rounded border border-border px-1 font-mono">1</kbd>–<kbd className="rounded border border-border px-1 font-mono">9</kbd> {t('open a card')}</span>
+        <span><kbd className="rounded border border-border px-1 font-mono">{keys('⌘T')}</kbd> {t('new terminal')}</span>
       </p>
       {workbenchHint && (
-        <p role="note" data-elanous-workbench-hint className="-mt-3 flex items-center gap-2 text-xs text-muted-foreground">
-          <span className="min-w-0 flex-1">{WORKBENCH_HINT}</span>
-          <button type="button" onClick={() => setWorkbenchHint(false)} aria-label="Dismiss the hint" className="shrink-0 rounded px-1.5 hover:bg-muted">Got it</button>
+        <p role="note" data-elanous-workbench-hint className="-mt-4 flex items-center gap-2 text-xs text-muted-foreground">
+          <span className="min-w-0 flex-1">{t(WORKBENCH_HINT)}</span>
+          <button type="button" onClick={() => setWorkbenchHint(false)} aria-label={t('Dismiss the hint')} className="shrink-0 rounded px-1.5 hover:bg-muted">{t('Got it')}</button>
         </p>
       )}
       {goalDraft && (
@@ -424,75 +430,75 @@ export function DesktopOverview() {
           projects={projects} desktop={shell.desktop} busy={busy} error={goalError}
           onAccept={(accepted) => void acceptGoal(goalDraft, accepted)} onChat={() => { setGoalDraft(null); toChat(goalDraft.text, goalDraft.projectId); }} />
       )}
-      {/* COPILOT-ABSORB ④ — the Practice goals (KD-PRACTICE-SIMPLE-TRACKS · 01-04 practice) live here now, not on a Copilot page. */}
+      {/* COPILOT-ABSORB ④ — the Practice goals (demo-PRACTICE-SIMPLE-TRACKS · 01-04 practice) live here now, not on a Copilot page. */}
       <PracticeRow client={client} projects={projects} desktop={shell.desktop} busy={busy} onStarted={(run, name) => void openProjectChat(run, name)} />
       {/* DESKTOP-NEW-PROJECT (§5g) — a project in one step: open a folder, or type a name and Elanous makes the folder. */}
       <div className="flex items-center gap-2" data-elanous-first-screen-new-project={projects.length === 0 ? 'no-project-yet' : 'has-projects'}>
         <NewProjectButton desktop={shell.desktop} variant="inline" />
-        {projects.length === 0 && <span className="text-xs text-muted-foreground">No project yet — a project keeps its chats, files and agents together.</span>}
+        {projects.length === 0 && <span className="text-xs text-muted-foreground">{t('No project yet — a project keeps its chats, files and agents together.')}</span>}
       </div>
-      <section aria-label="Needs you" data-elanous-needs-you-strip={strip.length} className="rounded-lg border border-border">
-        <h2 className="border-b border-border px-3 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Needs you {strip.length > 0 ? `(${strip.length})` : ''}</h2>
-        {strip.length === 0 ? <p className="px-3 py-2 text-sm text-muted-foreground">Nothing needs you.</p> : (
-          <ul className="divide-y divide-border">
+      <section aria-label={t('Needs you')} data-elanous-needs-you-strip={strip.length}>
+        {strip.length > 0 && <h2 className="mb-2 text-sm font-semibold">{t('Needs you')} ({strip.length})</h2>}
+        {strip.length === 0 ? <p className="text-sm text-muted-foreground">{t('Nothing needs you.')}</p> : (
+          <ul className="divide-y divide-border rounded-lg border border-border bg-card">
             {strip.map((pane) => (
               <li key={pane.terminalId} className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm" data-elanous-strip-item={pane.terminalId} data-pane-state={pane.state} data-pane-source={pane.source}>
                 <Dot state={pane.state} />
                 <span className="font-medium">{projectName(pane)}</span>
-                <span className="text-xs text-muted-foreground">{pane.runtime === 'eln' ? 'Elanous' : 'Terminal'} {shortId(pane.terminalId)}</span>
-                <span className="text-xs">{PANE_STATE_LABEL[pane.state]}</span>
+                <span className="text-xs text-muted-foreground">{pane.runtime === 'eln' ? 'Elanous' : t('Terminal')} {shortId(pane.terminalId)}</span>
+                <span className="text-xs">{t(PANE_STATE_LABEL[pane.state])}</span>
                 <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={pane.reason}>{pane.reason}</span>
                 {pane.state === 'needs-approval' && pane.runtime === 'eln' && <>
-                  <button type="button" onClick={() => void send(pane, { kind: 'approve' })} className="rounded border border-border px-2 py-0.5 text-xs hover:bg-muted" data-elanous-strip-approve>Approve</button>
-                  <button type="button" onClick={() => void send(pane, { kind: 'deny' })} className="rounded border border-border px-2 py-0.5 text-xs hover:bg-muted" data-elanous-strip-deny>Deny</button>
+                  <Button type="button" variant="outline" size="sm" onClick={() => void send(pane, { kind: 'approve' })} data-elanous-strip-approve>{t('Approve')}</Button>
+                  <Button type="button" variant="outline" size="sm" onClick={() => void send(pane, { kind: 'deny' })} data-elanous-strip-deny>{t('Deny')}</Button>
                 </>}
                 {(pane.state !== 'needs-approval' || pane.runtime !== 'eln') && (
                   <form className="flex items-center gap-1" onSubmit={(e) => { e.preventDefault(); void send(pane, { kind: 'reply', text: replies[pane.terminalId] ?? '' }); }}>
-                    <input aria-label={`Reply to ${projectName(pane)} ${shortId(pane.terminalId)}`} value={replies[pane.terminalId] ?? ''}
+                    <input aria-label={t('Reply to {name}', { name: `${projectName(pane)} ${shortId(pane.terminalId)}` })} value={replies[pane.terminalId] ?? ''}
                       onChange={(e) => setReplies((r) => ({ ...r, [pane.terminalId]: e.target.value }))}
-                      placeholder="Type a reply…" className="w-48 rounded border border-border bg-background px-2 py-0.5 text-xs" data-elanous-strip-reply />
-                    <button type="submit" className="rounded border border-border px-2 py-0.5 text-xs hover:bg-muted">Send</button>
+                      placeholder={t('Type a reply…')} className="h-7 w-48 rounded-lg border border-input bg-card px-2 text-xs" data-elanous-strip-reply />
+                    <Button type="submit" variant="outline" size="sm">{t('Send')}</Button>
                   </form>
                 )}
-                <button type="button" onClick={() => openPane(pane)} className="rounded px-2 py-0.5 text-xs text-primary hover:underline">Open</button>
+                <button type="button" onClick={() => openPane(pane)} className="rounded px-2 py-0.5 text-xs text-link hover:underline">{t('Open')}</button>
               </li>
             ))}
           </ul>
         )}
       </section>
-      <section aria-label="Continue where you left off" data-elanous-continue={cards.length} data-elanous-continue-older={older.length}>
-        <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Continue where you left off</h2>
-        {cards.length === 0 ? <p className="text-sm text-muted-foreground">Nothing recent. Type above to start.</p> : <ul className="flex flex-col gap-1.5">{cards.map((card, i) => renderCard(card, i))}</ul>}
+      <section aria-label={t('Continue where you left off')} data-elanous-continue={cards.length} data-elanous-continue-older={older.length}>
+        <h2 className="mb-2 text-sm font-semibold">{t('Continue where you left off')}</h2>
+        {cards.length === 0 ? <p className="text-sm text-muted-foreground">{t('Nothing recent. Type above to start.')}</p> : <ul className="flex flex-col gap-1.5">{cards.map((card, i) => renderCard(card, i))}</ul>}
         {older.length > 0 && (
           <button type="button" onClick={() => setShowOlder((v) => !v)} className="mt-2 text-xs text-muted-foreground hover:underline" data-elanous-show-older>
-            {showOlder ? 'Hide older' : `Show ${older.length} older`}
+            {showOlder ? t('Hide older') : t('Show {count} older', { count: older.length })}
           </button>
         )}
         {showOlder && <ul className="mt-1.5 flex flex-col gap-1.5 opacity-80">{older.map((card) => renderCard(card))}</ul>}
       </section>
-      {error && <p role="status" className="text-sm text-destructive">{error}</p>}
+      {error && <p role="status" className="text-sm text-destructive">{t(error)}</p>}
       {notice && <p role="status" className="text-sm text-muted-foreground" data-elanous-overview-notice>{notice}</p>}
 
 
       <button type="button" onClick={() => setShowAll((v) => !v)} className="self-start text-xs text-muted-foreground hover:underline" data-elanous-show-all>
-        {showAll ? 'Hide all panes and chats' : `All panes and chats by project (${panes.length} · ${chats.length})`}
+        {showAll ? t('Hide all panes and chats') : `${t('All panes and chats by project')} (${panes.length} · ${chats.length})`}
       </button>
       {showAll && <div data-elanous-slot="select" className="flex flex-col gap-5">
         {terminalIds.length > 0 && (
           <button type="button" data-elanous-promote onClick={() => void promote()} disabled={promoting}
             className="self-start rounded border border-border px-3 py-1 text-sm hover:bg-muted">
-            {promoting ? 'Promoting…' : `Promote (${terminalIds.length})`}
+            {promoting ? t('Promoting…') : `${t('Promote')} (${terminalIds.length})`}
           </button>
         )}
-        {body?.handoffs?.ok === false && <p role="status" className="text-xs text-muted-foreground">Pane handoffs could not be loaded.</p>}
-        {groups.length === 0 && <p className="text-sm text-muted-foreground">Open a folder as a project, then start a pane or a chat in it.</p>}
+        {body?.handoffs?.ok === false && <p role="status" className="text-xs text-muted-foreground">{t('Pane handoffs could not be loaded.')}</p>}
+        {groups.length === 0 && <p className="text-sm text-muted-foreground">{t('Open a folder as a project, then start a pane or a chat in it.')}</p>}
         {groups.map((group) => (
           <section key={group.project?.id ?? 'none'} aria-label={group.label} data-elanous-overview-group={group.project?.id ?? 'none'}>
             <div className="mb-2 flex items-center gap-2">
               {group.top && <Dot state={group.top} />}
               <h2 className="text-sm font-semibold">{group.label}</h2>
-              <span className="text-xs text-muted-foreground">{group.panes.length} {group.panes.length === 1 ? 'pane' : 'panes'} · {group.chats.length} {group.chats.length === 1 ? 'chat' : 'chats'}</span>
-              <button type="button" data-elanous-new-pane-here onClick={() => openChooser(group.project?.id ?? null)} className="ml-auto rounded border border-border px-2 py-0.5 text-xs hover:bg-muted">New pane here</button>
+              <span className="text-xs text-muted-foreground">{group.panes.length === 1 ? t('1 pane') : t('{count} panes', { count: group.panes.length })} · {group.chats.length === 1 ? t('1 chat') : t('{count} chats', { count: group.chats.length })}</span>
+              <button type="button" data-elanous-new-pane-here onClick={() => openChooser(group.project?.id ?? null)} className="ml-auto rounded border border-border px-2 py-0.5 text-xs hover:bg-muted">{t('New pane here')}</button>
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {group.panes.map((pane) => (
@@ -500,11 +506,11 @@ export function DesktopOverview() {
                   className="flex min-h-36 flex-col rounded-lg border border-border bg-card">
                   <button type="button" onClick={() => openPane(pane)} className="flex items-center gap-2 border-b border-border px-3 py-1.5 text-left text-xs hover:bg-muted">
                     <Dot state={pane.state} />
-                    <span className="rounded border border-border px-1 font-mono text-[10px] text-muted-foreground" data-elanous-body-badge={pane.runtime ?? 'sh'}>{pane.runtime ?? 'term'}</span>
-                    <span className="font-medium">{PANE_STATE_LABEL[pane.state]}</span>
-                    <span className="ml-auto text-muted-foreground" title={pane.source === 'events' ? 'Reported by Elanous' : 'Read from the screen'}>{pane.source === 'events' ? 'reported' : 'screen'}</span>
+                    <span className="rounded border border-border px-1 font-mono text-[11px] text-muted-foreground" data-elanous-body-badge={pane.runtime ?? 'sh'}>{pane.runtime ?? 'term'}</span>
+                    <span className="font-medium">{t(PANE_STATE_LABEL[pane.state])}</span>
+                    <span className="ml-auto text-muted-foreground" title={pane.source === 'events' ? t('Reported by Elanous') : t('Read from the screen')}>{pane.source === 'events' ? t('reported') : t('from the screen')}</span>
                   </button>
-                  <code className="break-all px-3 pt-1 text-[10px] text-muted-foreground">{pane.terminalId}</code>
+                  <code className="break-all px-3 pt-1 text-[11px] text-muted-foreground">{pane.terminalId}</code>
                   <label className="flex items-center gap-2 px-3 py-1 text-xs">
                     <input type="checkbox" aria-label={`Select pane ${pane.terminalId}`} data-elanous-select-pane={pane.terminalId}
                       checked={selectedPanes.includes(pane.terminalId)} disabled={promoting}
@@ -512,7 +518,7 @@ export function DesktopOverview() {
                         const checked = event.target.checked;
                         setSelectedPanes((ids) => checked ? [...ids, pane.terminalId] : ids.filter((id) => id !== pane.terminalId));
                       }} />
-                    Select
+                    {t('Select')}
                   </label>
                   <pre className="flex-1 overflow-hidden whitespace-pre-wrap break-all px-3 py-2 font-mono text-[11px] leading-4 text-muted-foreground">{pane.tail.join('\n') || ' '}</pre>
                   {pane.children.length > 0 && (
@@ -527,7 +533,7 @@ export function DesktopOverview() {
               {group.chats.map((chat) => (
                 <button key={chat.id} type="button" onClick={() => openChat(chat)} data-elanous-overview-chat={chat.id}
                   className="flex min-h-20 flex-col items-start gap-1 rounded-lg border border-dashed border-border p-3 text-left text-sm hover:bg-muted">
-                  <span className="text-[10px] uppercase tracking-wide text-muted-foreground">Chat</span>
+                  <span className="text-[11px] text-muted-foreground">{t('Chat')}</span>
                   <span className="line-clamp-2">{chat.title}</span>
                 </button>
               ))}
@@ -536,29 +542,29 @@ export function DesktopOverview() {
         ))}
       </div>}
 
-      <section aria-label="Elans" data-elanous-overview-elans={(body?.elans.items.length ?? 0) + organs.length} className="border-t border-border pt-4">
-        <h2 className="mb-2 text-sm font-semibold">Elans</h2>
+      <section aria-label={t('Elans')} data-elanous-overview-elans={(body?.elans.items.length ?? 0) + organs.length} >
+        <h2 className="mb-2 text-sm font-semibold">{t('Elans')}</h2>
         {promotionError && <p role="alert">{promotionError}</p>}
-        {!promoting && membershipUnconfirmed && <p role="alert">Organ membership could not be confirmed. <button type="button" onClick={() => void load()}>Refresh Elans</button></p>}
+        {!promoting && membershipUnconfirmed && <p role="alert" className="text-sm">{t('Organ membership could not be confirmed.')} <button type="button" className="text-link underline" onClick={() => void load()}>{t('Refresh Elans')}</button></p>}
         {!body ? null : error || !body.elans.ok
-          ? <p role="alert" className="text-sm text-muted-foreground">Elans could not be loaded.</p>
+          ? <p role="alert" className="text-sm text-muted-foreground">{t('Elans could not be loaded.')}</p>
           : body.elans.items.length === 0 && organs.length === 0
-          ? <p className="text-sm text-muted-foreground">No Elans are working right now.</p>
+          ? <p className="text-sm text-muted-foreground">{t('No Elans are working right now.')}</p>
           : (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {organs.map((organ) => (
-                <article key={organ.id} data-elanous-promoted-organ={organ.id} className="rounded-lg border border-border p-3 text-sm">
+                <article key={organ.id} data-elanous-promoted-organ={organ.id} className="rounded-lg border border-border bg-card p-4 text-sm">
                   <h3 className="font-medium">{organ.title}</h3>
-                  <p className="text-xs text-muted-foreground">{organ.captain} · {organ.terminalIds.length} members</p>
-                  <ul aria-label="Organ members">
+                  <p className="text-xs text-muted-foreground">{organ.captain} · {t('{count} members', { count: organ.terminalIds.length })}</p>
+                  <ul aria-label={t('Organ members')}>
                     {organ.terminalIds.map((id) => <li key={id} data-elanous-organ-member={id} className="font-mono text-xs">{id}</li>)}
                   </ul>
                 </article>
               ))}
               {body.elans.items.map((elan) => (
-                <article key={elan.id} className="rounded-lg border border-border p-3 text-sm" data-elanous-overview-elan={elan.id}>
+                <article key={elan.id} className="rounded-lg border border-border bg-card p-4 text-sm" data-elanous-overview-elan={elan.id}>
                   <div className="flex items-center gap-2"><Dot state="running" /><span className="truncate font-medium">{elan.title}</span></div>
-                  <p className="mt-1 text-xs text-muted-foreground">{elan.steps} {elan.steps === 1 ? 'organ' : 'organs'}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">{elan.steps === 1 ? t('1 organ') : t('{count} organs', { count: elan.steps })}</p>
                 </article>
               ))}
             </div>
@@ -566,7 +572,7 @@ export function DesktopOverview() {
       </section>
 
       <OverviewUtilities daemonUp={body !== null} />
-
+    </PageFrame>
     </div>
   );
 }

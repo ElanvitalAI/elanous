@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-65410-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Existing freshness policy and screen ledger and Aside consumer boundaries; unavailable PR #65410 head may contain additional requirements.",
+      "productFiles": [
+        "graphs/policies/computer-use.yaml",
+        "src/rtcu/multi-os/live-pictures.ts",
+        "src/rtcu/screen-ledger-policy.ts",
+        "src/nexus/worker-registry/aside-app-continuation.ts"
+      ]
+    }
+  }
+}

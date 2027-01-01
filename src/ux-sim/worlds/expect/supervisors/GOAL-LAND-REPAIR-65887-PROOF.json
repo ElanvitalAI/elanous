@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65887-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "An exit that comes before the pong is shown when it names the generation this client started, and stays unknown otherwise; a verified one is kept."
+    }
+  }
+}

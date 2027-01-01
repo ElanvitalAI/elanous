@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FU-RECOVERY-4BFBF8FE35D20141316B-212": {
+      "expect": "green",
+      "reason": "Scope-limit refusals are distinguished from ancestry failures with actionable diagnostics.",
+      "greenSince": "FU-RECOVERY-4BFBF8FE35D20141316B-212"
+    }
+  }
+}

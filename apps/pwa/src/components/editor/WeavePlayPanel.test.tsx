@@ -2,7 +2,25 @@ import { describe, expect, test } from 'bun:test';
 import { act, create } from 'react-test-renderer';
 import { DaemonContext, type DaemonContextValue } from '../providers/DaemonProvider';
 import { createDesignBoard } from '../../../../../src/design/design-model';
-import { WeavePlayOutputs } from './WeavePlayPanel';
+import { WeavePlayOutputs, WeavePlayFailures } from './WeavePlayPanel';
+import type { RunStep } from '../../../../../src/self-implement/run-step-types';
+
+test('failed Play steps open the first recorded error, not a later retry or invented error', () => {
+  const steps: RunStep[] = [
+    { seq: 1, ts: '1', type: 'node-exit', node: 'build', outcome: 'failed', reason: 'compiler: missing module' },
+    { seq: 2, ts: '2', type: 'node-exit', node: 'build', outcome: 'error', reason: 'later retry' },
+    { seq: 3, ts: '3', type: 'node-exit', node: 'test', outcome: 'failed' },
+    { seq: 4, ts: '4', type: 'node-exit', node: 'unknown', outcome: 'unknown', reason: 'not a failure' },
+  ];
+  let tree!: ReturnType<typeof create>;
+  act(() => { tree = create(<WeavePlayFailures steps={steps} />); });
+  expect(byEl(tree.root, 'weave.play.failure')).toHaveLength(2);
+  act(() => { byEl(tree.root, 'weave.play.failure')[0]!.props.onClick(); });
+  expect(text(oneEl(tree.root, 'weave.play.failure.reason'))).toBe('compiler: missing module');
+  act(() => { byEl(tree.root, 'weave.play.failure')[1]!.props.onClick(); });
+  expect(text(oneEl(tree.root, 'weave.play.failure.reason'))).toBe('No error was recorded.');
+  act(() => tree.unmount());
+});
 import { FAKE_GRAPH } from './weave-play-fake';
 import { fakePlayDoor } from './weave-play-fake';
 import { byEl, change, click, mount, oneEl, text } from './weave-play-test-harness';

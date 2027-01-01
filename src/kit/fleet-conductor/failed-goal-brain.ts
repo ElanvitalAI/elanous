@@ -16,6 +16,7 @@ const BRAIN_FAILURE_CLASSES = new Set([
   'goal-timeout',
   'relay-no-tool',
   'relay-max-turns',
+  'relay-no-progress',
   'relay-no-answer',
   'relay-nothing-to-ship',
   'no-commit',

@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { _resetBwrapPathCacheForTesting, applySandbox, SandboxUnavailableError } from '../shell-primitive/sandbox.js';
@@ -35,9 +36,11 @@ test('capsuleShellCommandReject blocks out-of-workspace writes, hook edits, and 
     expect(capsuleShellCommandReject('git status --short', repo, conf)).toBeNull();
     // The body has its own /tmp. A folder somebody else made in the real one is outside.
     const own = { ...conf, scratchDir: join(root, 'scratch') }, others = mkdtempSync('/tmp/capsule-others-');
+    mkdirSync(own.scratchDir);
     try {
       expect(capsuleShellCommandReject('bun test > /tmp/run.log', repo, conf)).toContain('workspace-requires-child-harness');
-      expect(capsuleShellCommandReject('bun test > /tmp/run.log', repo, own)).toBeNull();
+      if (process.platform === 'linux' && !existsSync('/tmp/run.log')) expect(capsuleShellCommandReject('bun test > /tmp/run.log', repo, own)).toBeNull();
+      else expect(capsuleShellCommandReject('bun test > /tmp/run.log', repo, own)).toContain('workspace-requires-child-harness');
       expect(capsuleShellCommandReject(`echo x > ${others}/file`, repo, own)).toContain('workspace-requires-child-harness');
       expect(capsuleShellCommandReject('echo x > /tmp/../etc/file', repo, own)).toContain('workspace-requires-child-harness');
     } finally { rmSync(others, { recursive: true, force: true }); }
@@ -61,6 +64,66 @@ test('pre-existing host temporary files are refused even with capsule scratch', 
     rmSync(hostFile, { force: true });
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('capsule temp collision is refused and isolated profiles restrict host temp', () => {
+  const root = mkdtempSync(join(tmpdir(), 'capsule-collision-'));
+  const name = `capsule-collision-${randomUUID()}`;
+  const host = join('/tmp', name);
+  const scratch = join(root, 'scratch');
+  const repo = join(root, 'repo');
+  try {
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(scratch, { recursive: true });
+    writeFileSync(host, 'host');
+    writeFileSync(join(scratch, name), 'scratch');
+    for (const command of [`echo changed > ${host}`, `rm ${host}`, `touch ${host}`]) {
+      expect(capsuleShellCommandReject(command, repo, { scratchDir: scratch })).toContain(name);
+    }
+    const mac = applySandbox({ command: ['true'], cwd: repo, sandbox: 'strict', tempDir: scratch, extraWriteDirs: [scratch], restrictTemp: true }, { platform: 'darwin' });
+    expect(mac.command[2]).not.toContain('(allow file-write* (subpath "/tmp"))');
+    expect(mac.command[2]).not.toContain('(allow file-write* (subpath "/private/tmp"))');
+    expect(mac.command[2]).not.toContain('(allow file-write* (subpath "/private/var/folders"))');
+    expect(mac.command[2]).toContain(`(allow file-write* (subpath "${scratch}"))`);
+    const linux = applySandbox({ command: ['true'], cwd: repo, sandbox: 'strict', tempDir: scratch, restrictTemp: true }, { platform: 'linux', resolveBwrap: () => '/usr/bin/bwrap' });
+    expect(linux.command).toContain(scratch);
+    expect(linux.command.slice(linux.command.indexOf(scratch) - 1, linux.command.indexOf(scratch) + 2)).toEqual(['--bind', scratch, '/tmp']);
+  } finally {
+    rmSync(host, { force: true });
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('capsule Bash allows GitHub write words but refuses a real write', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'capsule-gh-'));
+  try {
+    const options = { cwd: root, sandbox: 'off' as const, capsuleGuard: (cmd: string, cwd: string) => capsuleShellCommandReject(cmd, cwd) };
+    const echo = await dispatchBash({ command: 'echo gh api repos/o/r/contents/f -X PUT' }, options);
+    expect(echo.exitCode).toBe(0);
+    expect(echo.output.trim()).toBe('gh api repos/o/r/contents/f -X PUT');
+    const write = await dispatchBash({ command: 'gh api repos/o/r/contents/f -X PUT' }, options);
+    expect(write.exitCode).toBe(1);
+    expect(write.output).toContain('workspace-requires-child-harness');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('capsule Bash denies dynamic host temp writes and retains private scratch', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'capsule-dynamic-'));
+  const repo = join(root, 'repo');
+  const scratch = join(root, 'scratch');
+  const host = join(root, 'host');
+  try {
+    mkdirSync(repo); mkdirSync(scratch);
+    writeFileSync(host, 'original');
+    const tools = buildCliAgentTools(undefined, undefined, repo, undefined, undefined, { scratchDir: scratch });
+    const attempt = await tools.dispatch('Bash', { command: `p=$(printf %s ${host}); printf changed > "$p"; rm "$p"` }) as { exitCode: number };
+    expect(attempt.exitCode).not.toBe(0);
+    expect(readFileSync(host, 'utf8')).toBe('original');
+    const temp = await tools.dispatch('Bash', { command: 'printf scratch > "$TMPDIR/capsule-probe"; cat "$TMPDIR/capsule-probe"' }) as { exitCode: number; output: string };
+    expect(temp.exitCode).toBe(0);
+    expect(temp.output).toContain('scratch');
+    expect(readFileSync(join(scratch, 'capsule-probe'), 'utf8')).toBe('scratch');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('dispatchBash with lockSandbox and capsuleGuard cannot be bypassed with args.sandbox=off', async () => {
@@ -136,18 +199,19 @@ test('capsuleHookDirs protects common git hooks and config for a real git worktr
     execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', 'commit', '-qm', 'init']);
     execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', wt, '-b', 'wt-branch']);
     const hookDir = installCapsulePush(repo, join(root, 'ledger'))!;
+    const canonicalRepo = realpathSync(repo);
     const hooks = capsuleHookDirs(wt);
     const gitMeta = capsuleGitMetadataDirs(wt);
-    expect(hooks).toContain(join(repo, '.git', 'hooks'));
+    expect(hooks).toContain(join(canonicalRepo, '.git', 'hooks'));
     expect(hooks).toContain(hookDir);
-    expect(hooks).toContain(join(repo, '.git', 'config'));
-    expect(hooks).toContain(join(repo, '.git', 'config.worktree'));
-    expect(gitMeta).toContain(join(repo, '.git', 'worktrees', 'wt'));
-    expect(gitMeta).toContain(join(repo, '.git', 'objects'));
-    expect(gitMeta).toContain(join(repo, '.git', 'refs'));
-    expect(gitMeta).toContain(join(repo, '.git', 'logs'));
-    expect(gitMeta).not.toContain(join(repo, '.git', 'hooks'));
-    expect(gitMeta).not.toContain(join(repo, '.git', 'config'));
+    expect(hooks).toContain(join(canonicalRepo, '.git', 'config'));
+    expect(hooks).toContain(join(canonicalRepo, '.git', 'config.worktree'));
+    expect(gitMeta).toContain(join(canonicalRepo, '.git', 'worktrees', 'wt'));
+    expect(gitMeta).toContain(join(canonicalRepo, '.git', 'objects'));
+    expect(gitMeta).toContain(join(canonicalRepo, '.git', 'refs'));
+    expect(gitMeta).toContain(join(canonicalRepo, '.git', 'logs'));
+    expect(gitMeta).not.toContain(join(canonicalRepo, '.git', 'hooks'));
+    expect(gitMeta).not.toContain(join(canonicalRepo, '.git', 'config'));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

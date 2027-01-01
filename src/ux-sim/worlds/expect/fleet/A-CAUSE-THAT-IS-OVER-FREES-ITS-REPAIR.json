@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-CAUSE-THAT-IS-OVER-FREES-ITS-REPAIR": {
+      "expect": "green",
+      "greenSince": "A-CAUSE-THAT-IS-OVER-FREES-ITS-REPAIR",
+      "reason": "A repair that waits for the goal of a cause outside its pull request goes on when that cause landed (also long ago), was shown right by a scene only, or was closed, and is told which; an open pull request with product files, a guarded cause and an unread open list keep it waiting."
+    }
+  }
+}

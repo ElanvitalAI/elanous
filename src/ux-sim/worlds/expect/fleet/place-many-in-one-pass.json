@@ -30,6 +30,26 @@
       "expect": "green",
       "greenSince": "2026-12-23",
       "reason": "A hundred questions about landed PRs read the tip of main once, and a later pass reads it again."
+    },
+    "fleet/PLACE-MANY-LONG-START": {
+      "expect": "green",
+      "reason": "The shipped start is sent to the server so that no argument passes the limit of Linux, and its prompt arrives whole.",
+      "greenSince": "2026-12-31"
+    },
+    "fleet/PLACE-MANY-REFUSAL-SAYS-WHY": {
+      "expect": "green",
+      "reason": "A refused start names the status and the words of the server.",
+      "greenSince": "2026-12-31"
+    },
+    "fleet/PLACE-MANY-NO-PROGRAM-HERE": {
+      "expect": "green",
+      "reason": "A start whose program never ran on this computer is refused with its error code.",
+      "greenSince": "2026-12-31"
+    },
+    "fleet/PLACE-MANY-CUT-ON-THE-WAY": {
+      "expect": "green",
+      "reason": "A start that was cut after it left keeps its goal on that server.",
+      "greenSince": "2026-12-31"
     }
   }
 }

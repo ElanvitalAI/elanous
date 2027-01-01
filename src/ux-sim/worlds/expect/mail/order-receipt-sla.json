@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "mail/ORDER-LEDGER-RECEIPT-SLA": {
+      "expect": "green",
+      "reason": "Unknown order doors are refused with the full list and decisions are recorded without acknowledgement mail.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

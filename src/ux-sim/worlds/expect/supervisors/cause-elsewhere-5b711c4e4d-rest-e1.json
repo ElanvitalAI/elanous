@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-5B711C4E4D-REST-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The real gate preserves its behavior through the release and harness consumers on isolated source trees."
+    }
+  }
+}

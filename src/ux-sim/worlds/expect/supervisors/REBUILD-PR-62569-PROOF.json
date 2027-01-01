@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-62569-PROOF": {
+      "expect": "green",
+      "reason": "Runs the existing reach promise and boundary scenarios in separate synthetic roots; source PR #62569 is unavailable locally.",
+      "greenSince": "REBUILD-PR-62569-PROOF"
+    }
+  }
+}

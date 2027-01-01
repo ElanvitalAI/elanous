@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/THE-HIDDEN-REASON-IS-SAID": {
+      "expect": "green",
+      "greenSince": "THE-HIDDEN-REASON-IS-SAID",
+      "reason": "A refusal names what the scene proof of the cell waits for, beside the rows that the reader did not see."
+    }
+  }
+}

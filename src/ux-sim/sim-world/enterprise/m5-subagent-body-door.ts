@@ -102,6 +102,32 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       });
       assert.deepEqual(checkout, { refused: 'no eligible mission brain' });
       assert.deepEqual(worktreeCalls, { git: 0, cli: 0 });
+      // An eligible start enters the shipped CLI-child path. Keep a failing worktree device beside it:
+      // the one-body rule is observable because that device stays untouched and the child is returned.
+      const childCalls = { git: 0, cli: 0 };
+      const childTasks: { cell: string; brief: string; brain: string }[] = [];
+      const child = await startSubagentBody({
+        cell: CELL, pr: 24, brief: 'Repair the branch', brain: first, branch: 'fleet/body-door', head: BASE,
+      }, {
+        runs: join(root, 'worktrees'), allowedBrains: policy.brainDoors, exists: () => false, mkdir: () => {},
+        git: () => { childCalls.git++; return { status: 1, stderr: 'worktree preparation failed' }; },
+        cli: async task => { childCalls.cli++; childTasks.push(task); return { run: `conductor:${task.cell}:${task.brain}` }; },
+      });
+      assert.deepEqual(childTasks, [{ cell: 'M5-SUBAGENT-BODY-DOOR', brief: 'Repair the branch', brain: first }]);
+      assert.deepEqual(child, { run: `conductor:${CELL}:${first}` });
+      assert.deepEqual(childCalls, { git: 0, cli: 1 });
+      assert.deepEqual(subagentRunBody(child.run), { body: 'cli-child', id: child.run, dir: null });
+      // A refused CLI child must not turn into a worktree lease or a successful run.
+      const refusedCalls = { git: 0, cli: 0 };
+      const refusedChild = await startSubagentBody({
+        cell: CELL, pr: 24, brief: 'Repair the branch', brain: first, branch: 'fleet/body-door', head: BASE,
+      }, {
+        runs: join(root, 'worktrees'), allowedBrains: policy.brainDoors, exists: () => false, mkdir: () => {},
+        git: () => { refusedCalls.git++; return { status: 0, stderr: '' }; },
+        cli: async () => { refusedCalls.cli++; return { refused: 'child unavailable' }; },
+      });
+      assert.deepEqual(refusedChild, { refused: 'child unavailable' });
+      assert.deepEqual(refusedCalls, { git: 0, cli: 1 });
       const leased = await tick();
       assert.equal(leased.leases.length, 1);
       assert.equal(leased.leases[0]!.door, 'subagent');

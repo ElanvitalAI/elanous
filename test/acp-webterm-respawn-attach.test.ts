@@ -27,6 +27,7 @@ async function boot(createWebTerminal?: (opts: PreviewTerminalOpts) => PreviewTe
   const bridge = createInProcessAcpBridge();
   const abort = new AbortController();
   const done = runAcpServer({
+    extMethodAllowlist: ['terminal/spawn', 'terminal/list'],
     ...(createWebTerminal ? { createWebTerminal } : {}),
     transportFactory: async (onConnection): Promise<AcpTransportServer> => {
       void Promise.resolve(onConnection({
@@ -177,4 +178,15 @@ test('terminal/spawn removes a dead registration and replaces it', async () => {
     expect(ptyCount).toBe(3);
     expect(listAllPreviewTerminals()).toHaveLength(1);
   } finally { start.mockRestore(); }
+});
+
+test('terminal/list is allowed for an empty session while terminal/input stays refused', async () => {
+  const { conn, a, b } = await boot();
+  expect(await conn.agent.request('terminal/list', { sessionId: a }))
+    .toMatchObject({ sessionId: a, terminals: [] });
+  expect(await conn.agent.request('terminal/list', { sessionId: b }))
+    .toMatchObject({ sessionId: b, terminals: [] });
+  await expect(conn.agent.request('terminal/input', {
+    sessionId: a, terminalId: 'missing', data: 'must-not-be-delivered',
+  })).rejects.toThrow('unknown extension method: terminal/input');
 });

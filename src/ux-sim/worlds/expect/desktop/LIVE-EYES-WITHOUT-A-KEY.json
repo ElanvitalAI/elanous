@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-WITHOUT-A-KEY": {
+      "expect": "green",
+      "reason": "The picture and sentence card remains available without a live key, and keeps heard words when the live connection ends.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

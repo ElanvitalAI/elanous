@@ -3,3 +3,5 @@ world: desktop
 scenarios:
   - id: ATELIER-MOTION-CAPTURE-INGEST
     module: src/ux-sim/sim-world/desktop/atelier-motion-capture-ingest.ts
+  - id: PROMISE-KEPT-ATELIER-MOTION-CAPTURE-INGEST
+    module: src/ux-sim/sim-world/desktop/promise-kept-atelier-motion-capture-ingest.ts

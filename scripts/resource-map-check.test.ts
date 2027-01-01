@@ -310,29 +310,29 @@ describe('resource-map-check', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-  test('rejects a new operating resource in pearlplaygroud and keeps an existing name', () => {
+  test('rejects a new operating resource in example-project and keeps an existing name', () => {
     const findings = retiredProjectOperatingResources([
-      { id: 'elanous-dream', project: 'pearlplaygroud', kind: 'vm', existing: true },
-      { id: 'new-ops-bucket', project: 'pearlplaygroud', kind: 'bucket' },
+      { id: 'elanous-dream', project: 'example-project', kind: 'vm', existing: true },
+      { id: 'new-ops-bucket', project: 'example-project', kind: 'bucket' },
       { id: 'notes-bucket', project: 'elanous-ops', kind: 'bucket' },
-      { id: 'label-only', project: 'pearlplaygroud', kind: 'note' },
+      { id: 'label-only', project: 'example-project', kind: 'note' },
     ]);
     expect(findings).toEqual([
-      { id: 'new-ops-bucket', project: 'pearlplaygroud', reason: 'new operating resource in retired project pearlplaygroud' },
+      { id: 'new-ops-bucket', project: 'example-project', reason: 'new operating resource in retired project example-project' },
     ]);
   });
 
   test('rejects every new operating kind only in the retired project', () => {
     const kinds = ['vm', 'disk', 'bucket', 'address', 'firewall', 'instance', 'service'];
     const resources = kinds.flatMap((kind) => [
-      { id: `new-${kind}`, project: 'pearlplaygroud', kind },
-      { id: `existing-${kind}`, project: 'pearlplaygroud', kind, existing: true },
+      { id: `new-${kind}`, project: 'example-project', kind },
+      { id: `existing-${kind}`, project: 'example-project', kind, existing: true },
       { id: `other-${kind}`, project: 'elanous-ops', kind },
     ]);
     expect(retiredProjectOperatingResources(resources)).toEqual(kinds.map((kind) => ({
       id: `new-${kind}`,
-      project: 'pearlplaygroud',
-      reason: 'new operating resource in retired project pearlplaygroud',
+      project: 'example-project',
+      reason: 'new operating resource in retired project example-project',
     })));
   });
 

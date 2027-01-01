@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-JUDGE-UNDO-MEASURE-UNDO-MEASURE-C4ABF513EB816EC381DB78D0-REST-OPEN": {
+      "expect": "red",
+      "reason": "The synthetic unmeasured-row check is not evidence that the target ledger's missing rows have sealed undo measurements.",
+      "redReason": "target undo rows not measured"
+    }
+  }
+}

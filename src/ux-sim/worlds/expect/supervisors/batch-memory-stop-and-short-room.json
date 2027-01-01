@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BATCH-MEMORY-STOP-AND-SHORT-ROOM": {
+      "expect": "green",
+      "reason": "Memory overflow stops only the largest worker and requeues its work; long-running workers leave slots for short jobs; memory-killed fragments move to a larger server instead of restarting unchanged on the same server.",
+      "greenSince": "2026-12-27 SCENE-SHOWS-BATCH-MEMORY-STOP-AND-SHORT-ROOM"
+    }
+  }
+}

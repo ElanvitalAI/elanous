@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PUBLIC-NOTE-SAYS-ONLY-WHAT-WAS-MEASURED
+    module: src/ux-sim/sim-world/supervisors/public-note-says-only-what-was-measured.ts

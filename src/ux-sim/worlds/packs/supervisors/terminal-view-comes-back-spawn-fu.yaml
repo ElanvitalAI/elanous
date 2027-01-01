@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: TERMINAL-VIEW-COMES-BACK-SPAWN-FU
+    module: src/ux-sim/sim-world/supervisors/TERMINAL-VIEW-COMES-BACK-SPAWN-FU.ts

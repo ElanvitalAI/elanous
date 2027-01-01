@@ -13,7 +13,7 @@ const condition = `kpi:${metric}<=0`;
 const seat = 'SIM-OP';
 
 const kpiWaitScenario: SimWorldScenario = {
-  id: 'WATCH-KPI-METRIC-COND',
+  id: 'WATCH-KPI-METRIC-COND-SEAT-MAIL',
   title: 'A KPI wait closes its commitment once with measured zero and tick evidence',
   async run(ctx) {
     const root = ctx.universeRoot;

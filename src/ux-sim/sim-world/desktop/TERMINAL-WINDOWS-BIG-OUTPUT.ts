@@ -86,7 +86,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         // Measured three times, each on a quiet machine: one attempt that a load spike pushed past the budget gets one
         // more try, and both attempts stay in the receipt. Two over the budget in a row is real, not load.
         const attempts: number[] = [];
-        let ended = false; let ms = 0; let msgs = 0;
+        let ended = false; let ms = 0; let msgs = 0; let measuredBytes = 0;
         for (let attempt = 1; attempt <= 2 && !(ended && ms < 2000); attempt++) {
           p.resetMaxChunk();
           const before = p.came(); const msgs0 = p.messages();
@@ -99,10 +99,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           }
           ms = Date.now() - t0;
           msgs = p.messages() - msgs0;
+          measuredBytes = Math.max(measuredBytes, p.came() - before);
           attempts.push(ms);
         }
         const maxChunk = p.maxChunk();
-        ctx.recorder.event('terminal-windows-big-output:5mb-ends', { run, attempts, messages: msgs, maxChunk });
+        ctx.recorder.event('terminal-windows-big-output:5mb-ends', { run, attempts, bytes: measuredBytes, messages: msgs, maxChunk });
         if (!ended) return fail('print-did-not-end', `run ${run}: last attempt ${ms} ms, ${attempts.join(' · ')} ms`);
         if (ms >= 2000 && attempts.length === 2 && attempts[0] >= 2000)
           return fail('over-2-seconds', `run ${run}: ${attempts.join(' · ')} ms (${msgs} messages)`);

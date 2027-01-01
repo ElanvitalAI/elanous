@@ -33,8 +33,8 @@ export function makeSessionStoreReadThrough(
       const loaded = store.load(id);
       if (!loaded || loaded.messages.length === 0) return null;
       return loaded.messages
-        .filter((m) => m.role === 'user' || m.role === 'assistant' || m.role === 'system')
-        .map((m) => ({ role: m.role as LLMMessage['role'], content: m.content, ...(m.finalAnswerCheckText ? { finalAnswerCheckText: m.finalAnswerCheckText } : {}) }));
+        .filter((m) => !m.chatNotice && (m.role === 'user' || m.role === 'assistant' || m.role === 'system'))
+        .map((m) => ({ role: m.role as LLMMessage['role'], content: m.content, ...(m.botTurnOwner !== undefined ? { botTurnOwner: m.botTurnOwner } : {}), ...(m.finalAnswerCheckText ? { finalAnswerCheckText: m.finalAnswerCheckText } : {}) }));
     } catch {
       return null;
     }
@@ -76,7 +76,7 @@ export function wireDaemonHistoryToStore(
       for (const m of msgs) {
         const content = contentToString(m.content);
         if (!content) continue;
-        const persisted: SerializedMessage = { role: m.role, content, ts: nowIso(), ...(m.finalAnswerCheckText ? { finalAnswerCheckText: m.finalAnswerCheckText } : {}) };
+        const persisted: SerializedMessage = { role: m.role, content, ts: nowIso(), ...(m.chatNotice ? { chatNotice: true, replyFinal: true } : {}), ...(m.botTurnOwner !== undefined ? { botTurnOwner: m.botTurnOwner } : {}), ...(m.finalAnswerCheckText ? { finalAnswerCheckText: m.finalAnswerCheckText } : {}) };
         const trace = toolTraceFieldsFromContent(m.content, toolUseById);
         if (trace) Object.assign(persisted, trace);
         store.appendById(sessionId, persisted, newSession);

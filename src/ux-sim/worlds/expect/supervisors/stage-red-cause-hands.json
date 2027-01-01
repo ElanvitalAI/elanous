@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/STAGE-RED-CAUSE-HANDS": {
+      "expect": "green",
+      "reason": "stage-capacity/causes.ts gathers real hands shortfall causes (hands-stalled, hands-idle, hands-no-pane, hands-pool-blocked, dsp-silent, launcher-jam), routes hands stage to the top cause owner, falls back to fed-state idle seats, and clears hands from the next two CEO ticks once recovered.",
+      "greenSince": "2026-12-29 SCENE-AUTHOR-800EF99919021CFDA2AE8778"
+    }
+  }
+}

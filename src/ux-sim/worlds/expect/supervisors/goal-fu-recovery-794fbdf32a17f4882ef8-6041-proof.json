@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-794FBDF32A17F4882EF8-6041-PROOF": {
+      "expect": "green",
+      "reason": "Combined gate verdict hold retains the evidence and requests room and host recheck before repair.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

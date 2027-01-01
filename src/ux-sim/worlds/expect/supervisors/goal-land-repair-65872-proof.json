@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65872-PROOF": {
+      "expect": "green",
+      "reason": "Repaired declarations remain visible and fail closed at the restricted studio boundary while legacy discovery remains valid.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

@@ -17,7 +17,7 @@ test('shows fetched setting and switches it through PUT', async () => {
     await act(async () => { tree = create(createElement(FastReplyCard as (props: { connection: { baseUrl: string; token?: string } }) => ReturnType<typeof FastReplyCard>, { connection: { baseUrl: 'http://localhost:31415', token: 'owner' } })); });
     expect(tree!.root.findByType('input').props.checked).toBe(false);
     expect(tree!.root.findByType('input').props.disabled).toBe(false);
-    expect(tree!.root.findByType('h2').children.join('')).toBe('짧은 물음은 빠르게');
+    expect(tree!.root.findByType('h3').children.join('')).toBe('Quick answers to short questions');
     await act(async () => { tree!.root.findByType('input').props.onChange({ target: { checked: true } }); });
     expect(tree!.root.findByType('input').props.checked).toBe(true);
     expect(calls).toEqual([
@@ -40,7 +40,10 @@ test('failed update keeps the last confirmed value and exposes error', async () 
     await act(async () => { tree = create(createElement(FastReplyCard as (props: { connection: { baseUrl: string; token?: string } }) => ReturnType<typeof FastReplyCard>, { connection: { baseUrl: 'http://localhost' } })); });
     await act(async () => { tree!.root.findByType('input').props.onChange({ target: { checked: false } }); });
     expect(tree!.root.findByType('input').props.checked).toBe(true);
-    expect(tree!.root.findByProps({ role: 'alert' }).children.join('')).toBe('HTTP 503');
+    // One plain sentence; what the program said is kept behind it.
+    const alert = tree!.root.findAll(node => node.type === 'div' && node.props.role === 'alert')[0]!;
+    expect(alert.findByType('p').children.join('')).toBe('Could not reach this setting. Try again in a moment.');
+    expect(alert.findByType('code').children.join('')).toBe('HTTP 503');
     await act(async () => { tree!.unmount(); });
   } finally {
     globalThis.fetch = originalFetch;

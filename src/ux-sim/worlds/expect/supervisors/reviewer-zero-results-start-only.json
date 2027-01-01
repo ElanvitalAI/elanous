@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEWER-ZERO-RESULTS-START-ONLY": {
+      "expect": "green",
+      "greenSince": "2026-12-29 REVIEWER-ZERO-RESULTS-2",
+      "reason": "A reviewer with a start event and no result still receives one zero-result alert through the real review loop."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SCHEDULE-A-WINDOWS-JOB-C2": {
+      "expect": "green",
+      "greenSince": "SCHEDULE-A-WINDOWS-JOB-STEP-1",
+      "reason": "The real action runner lists and removes only the Elanous jobs-folder records."
+    }
+  }
+}

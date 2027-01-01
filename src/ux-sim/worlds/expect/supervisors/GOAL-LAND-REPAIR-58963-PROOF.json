@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58963-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27 LAND-REPAIR-58963-CLASH-1227",
+      "reason": "Runs the merged rollback proof and simulates landing with a same-head receipt and review hold."
+    }
+  }
+}

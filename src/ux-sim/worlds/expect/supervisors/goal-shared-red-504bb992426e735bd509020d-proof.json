@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-504BB992426E735BD509020D-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real landing retries its final base read and preserves the successful merge."
+    }
+  }
+}

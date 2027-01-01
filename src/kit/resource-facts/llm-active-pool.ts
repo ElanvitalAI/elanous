@@ -91,7 +91,7 @@ export function resolveHandModelAlias(hand: Pick<ActivePoolHandLike, 'model' | '
   const raw = (hand.model ?? '').trim().toLowerCase();
   if (!raw) return null;
   if (Object.hasOwn(pool.models, raw) || Object.hasOwn(pool.modelSpecs, raw)) return raw;
-  // Pass 1: exact match on model or provider/model (prevents `z-ai/glm-5.3` matching suffix `/glm-5.3` of `glm` before `or-glm`).
+  // Pass 1: exact match on model or provider/model (prevents `z-ai/glm-5.4` matching suffix `/glm-5.4` of `glm` before `or-glm`).
   for (const [alias, spec] of Object.entries(pool.modelSpecs)) {
     if (raw === `${spec.provider}:${spec.model}` || raw === spec.model || raw === `${spec.provider}/${spec.model}`) return alias;
   }
@@ -101,6 +101,13 @@ export function resolveHandModelAlias(hand: Pick<ActivePoolHandLike, 'model' | '
   }
   for (const [alias, spec] of Object.entries(pool.modelSpecs)) {
     if (raw.endsWith(`/${spec.model}`)) return alias;
+  }
+  // Pass 3: a hand still on the version before (glm-5.3 when the route moved to glm-5.4) is the same brain until its next start.
+  const line = (id: string): string | null => /^(.*glm)-\d+(?:\.\d+)?$/u.exec(id)?.[1] ?? null;
+  const own = line(raw);
+  if (own) for (const [alias, spec] of Object.entries(pool.modelSpecs)) {
+    const theirs = line(spec.model);
+    if (theirs && [theirs, `${spec.provider}:${theirs}`, `${spec.provider}/${theirs}`].includes(own)) return alias;
   }
   return raw;
 }

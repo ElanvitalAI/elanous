@@ -366,3 +366,85 @@ describe('APP-BUILD-TOOLS-IN-DAEMON-TURN — TUI and web-chat resolve the exact 
     expect(calls).toHaveLength(1);
   });
 });
+
+test('authenticated chat scopes structured app planning questions to the triggering session', async () => {
+  const { dispatchDaemonPluginRoute } = await import('./plugin-routes.js');
+  const seen: string[] = [];
+  resetDaemonPluginRoutesForTest(options => ({ hostTools: [], dispatchPluginTool: async (_name, args) => {
+    const answer = await options.requestPlanningQuestion!({ questions: [{ id: 'a', header: 'A', question: 'Who?', options: [{ label: 'Link', description: 'Link' }, { label: 'Everyone', description: 'Everyone' }] }] });
+    return { ok: true, result: { tag: args.tag, answer } };
+  } }));
+  const scoped = (sessionId: string, label: string) => ctx({ sessionId, surfaceQuestionChannels: [{ name: 'acp', ask: async () => { seen.push(sessionId); await Promise.resolve(); return { answers: { a: label } }; }, cancel: () => {} }] });
+  const [first, second] = await Promise.all([
+    dispatchDaemonPluginRoute('app_build_plan', { tag: 'one' }, scoped('first', 'Link')),
+    dispatchDaemonPluginRoute('app_build_plan', { tag: 'two' }, scoped('second', 'Everyone')),
+  ]);
+  expect(first).toEqual({ ok: true, result: { tag: 'one', answer: { answers: { a: 'Link' } } } });
+  expect(second).toEqual({ ok: true, result: { tag: 'two', answer: { answers: { a: 'Everyone' } } } });
+  expect(seen.sort()).toEqual(['first', 'second']);
+  const absent = await dispatchDaemonPluginRoute('app_build_plan', { tag: 'none' }, scoped('', 'Link'));
+  expect(absent).toEqual({ ok: true, result: { tag: 'none', answer: { answers: {}, cancelled: true } } });
+});
+
+test('interrupted planning question cancels its surface and a later question remains usable', async () => {
+  const { dispatchDaemonPluginRoute } = await import('./plugin-routes.js');
+  resetDaemonPluginRoutesForTest(options => ({ hostTools: [], dispatchPluginTool: async () => ({ ok: true, result: await options.requestPlanningQuestion!({ questions: [{ id: 'a', header: 'A', question: 'Who?', options: [{ label: 'Link', description: 'Link' }, { label: 'All', description: 'All' }] }] }, options.resolveSignal?.()) }) }));
+  const controller = new AbortController();
+  let started!: () => void;
+  const entered = new Promise<void>(resolve => { started = resolve; });
+  let cancelled = 0;
+  const waiting = dispatchDaemonPluginRoute('app_build_plan', {}, ctx({ signal: controller.signal, surfaceQuestionChannels: [{ name: 'acp', ask: async () => { started(); return await new Promise<null>(() => {}); }, cancel: () => { cancelled++; } }] }));
+  await entered;
+  controller.abort();
+  expect(await waiting).toEqual({ ok: true, result: { answers: {}, cancelled: true } });
+  expect(cancelled).toBe(1);
+  const resumed = await dispatchDaemonPluginRoute('app_build_plan', {}, ctx({ surfaceQuestionChannels: [{ name: 'acp', ask: async () => ({ answers: { a: 'Link' } }), cancel: () => {} }] }));
+  expect(resumed).toEqual({ ok: true, result: { answers: { a: 'Link' } } });
+});
+
+test('interrupting one planning question leaves a concurrent question on the same channel intact', async () => {
+  const { dispatchDaemonPluginRoute } = await import('./plugin-routes.js');
+  resetDaemonPluginRoutesForTest(options => ({ hostTools: [], dispatchPluginTool: async () => ({ ok: true, result: await options.requestPlanningQuestion!({ questions: [{ id: 'a', header: 'A', question: 'Who?', options: [{ label: 'Link', description: 'Link' }, { label: 'All', description: 'All' }] }] }, options.resolveSignal?.()) }) }));
+  const pending = new Map<string, (result: { answers: Record<string, string>; cancelled?: boolean }) => void>();
+  const ids: string[] = [];
+  let bothStarted!: () => void;
+  const ready = new Promise<void>(resolve => { bothStarted = resolve; });
+  const surface: import('../../hitl/question.js').QuestionChannel = {
+    name: 'acp',
+    ask: async request => new Promise(resolve => {
+      const id = request.requestId!;
+      ids.push(id);
+      pending.set(id, resolve);
+      if (ids.length === 2) bothStarted();
+    }),
+    cancel: id => {
+      const target = id ?? ids[ids.length - 1]!;
+      pending.get(target)?.({ answers: {}, cancelled: true });
+      pending.delete(target);
+    },
+  };
+  const firstController = new AbortController();
+  const first = dispatchDaemonPluginRoute('app_build_plan', {}, ctx({ signal: firstController.signal, surfaceQuestionChannels: [surface] }));
+  const second = dispatchDaemonPluginRoute('app_build_plan', {}, ctx({ surfaceQuestionChannels: [surface] }));
+  await ready;
+  firstController.abort();
+  expect(await first).toEqual({ ok: true, result: { answers: {}, cancelled: true } });
+  expect(pending.has(ids[0]!)).toBe(false);
+  expect(pending.has(ids[1]!)).toBe(true);
+  pending.get(ids[1]!)?.({ answers: { a: 'All' } });
+  expect(await second).toEqual({ ok: true, result: { answers: { a: 'All' } } });
+});
+
+test('planning rejects agent answers when no abort signal is supplied', async () => {
+  const { dispatchDaemonPluginRoute } = await import('./plugin-routes.js');
+  resetDaemonPluginRoutesForTest(options => ({ hostTools: [], dispatchPluginTool: async () => ({ ok: true, result: await options.requestPlanningQuestion!({ questions: [{ id: 'a', header: 'A', question: 'Who?', options: [{ label: 'Link', description: 'Link' }, { label: 'All', description: 'All' }] }] }) }) }));
+  const out = await dispatchDaemonPluginRoute('app_build_plan', {}, ctx({ surfaceQuestionChannels: [{ name: 'acp', ask: async () => ({ answers: { a: 'All' }, answeredBy: 'agent' }), cancel: () => {} }] }));
+  expect(out).toEqual({ ok: true, result: { answers: {}, cancelled: true } });
+});
+
+test('agent-provided answers never become person choices', async () => {
+  const { dispatchDaemonPluginRoute } = await import('./plugin-routes.js');
+  resetDaemonPluginRoutesForTest(options => ({ hostTools: [], dispatchPluginTool: async () => ({ ok: true, result: await options.requestPlanningQuestion!({ questions: [{ id: 'a', header: 'A', question: 'Who?', options: [{ label: 'Link', description: 'Link' }, { label: 'All', description: 'All' }] }] }, options.resolveSignal?.()) }) }));
+  const out = await dispatchDaemonPluginRoute('app_build_plan', {}, ctx({ surfaceQuestionChannels: [{ name: 'acp', ask: async () => ({ answers: { a: 'All' }, answeredBy: 'agent' }), cancel: () => {} }] }));
+  expect(out).toEqual({ ok: true, result: { answers: {}, cancelled: true } });
+});

@@ -1,0 +1,6 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: MAP-OPENS-IN-THE-MAP-APP
+    module: src/ux-sim/sim-world/nexus/map-opens-in-the-map-app.ts
+    packages: [apps/pwa]

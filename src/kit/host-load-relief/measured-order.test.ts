@@ -3,7 +3,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { hqReliefStatePath } from './hq.js';
-import { actMeasuredCpu, readMeasuredCpuHolds, verifyMeasuredCpuHold } from './measured-order.js';
+import { readActDoors } from '../elan-organ/act-doors.js';
+import { loadElanLedgerPolicy, parseProbe, verifyIsMachine } from '../elan-ledger/index.js';
+import { actMeasuredCpu, measuredCpuProbe, readMeasuredCpuHolds, verifyMeasuredCpuHold } from './measured-order.js';
 
 const NOW = Date.parse('2026-12-27T01:00:00Z');
 function sample(root: string, origin = 'trigger green-command', until = NOW + 60_000) {
@@ -49,5 +51,26 @@ test('missing, broken, stale, future and different observations refuse without a
     sample(root, 'trigger other');
     expect(actMeasuredCpu(root, NOW, 1).ok).toBe(false);
     expect(readMeasuredCpuHolds(root, NOW)).toEqual([]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+test('the shipped door loads, and its check is answered by the hold ledger', () => {
+  const root = mkdtempSync(join(tmpdir(), 'measured-order-'));
+  try {
+    const read = readActDoors('run-doctor'), door = read.doors.find(d => d.id === 'measured-cpu-space');
+    expect(read.leftOut).toEqual([]);
+    expect(door).toMatchObject({ perHourMax: 1, ceiling: 40 });
+    const verify = door!.verify.replace('<order>', '42');
+    expect(verifyIsMachine(verify, loadElanLedgerPolicy())).toBe(true);
+    const check = () => measuredCpuProbe(root)(parseProbe(verify)!);
+    expect(check()).toBeNull();
+    sample(root);
+    expect(actMeasuredCpu(root, NOW, 42).ok).toBe(true);
+    expect(check()).toBe(false);
+    verifyMeasuredCpuHold(root, 42, NOW + 1);
+    expect(check()).toBe(true);
+    expect(measuredCpuProbe(root)({ kind: 'measured-cpu-hold', arg: '43=verified' })).toBeNull();
+    expect(measuredCpuProbe(root)({ kind: 'measured-cpu-hold', arg: '42' })).toBeNull();
+    writeFileSync(join(root, 'loop-agents', 'guardian', 'measured-cpu-orders.db'), 'not a database');
+    expect(check()).toBeNull();
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

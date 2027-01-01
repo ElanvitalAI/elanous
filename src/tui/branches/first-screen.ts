@@ -9,6 +9,8 @@ export interface NextFirstScreenInput {
   readonly hasNotices: boolean;
   readonly hasDraft: boolean;
   readonly busy: boolean;
+  /** The person's language; English when not said. */
+  readonly locale?: 'ko' | 'en';
   /** ELN-ANSI-LOGO — the session-start logo above the guidance (absent once the person has pressed a key). */
   readonly logo?: Omit<ElnLogoInput, 'width' | 'availableRows'>;
 }
@@ -18,10 +20,10 @@ export function nextFirstScreenLines(input: NextFirstScreenInput): string[] {
   if (input.hasMessages || input.hasActivity || input.hasNotices || input.hasDraft || input.busy) return [];
   if (input.availableRows <= 0) return [];
   // /run-skill is classic-only; select actions before width truncation.
-  const fullGuidance = firstScreenGuidanceLines('en', Number.MAX_SAFE_INTEGER, { includeSkills: false });
+  const fullGuidance = firstScreenGuidanceLines(input.locale ?? 'en', Number.MAX_SAFE_INTEGER, { includeSkills: false });
   const compact = input.availableRows < fullGuidance.length || fullGuidance.some((line) => firstScreenCellWidth(line) > input.width);
   const guidance = (compact
-    ? firstScreenGuidanceLines('en', input.width, { includeSkills: false, compact: true })
+    ? firstScreenGuidanceLines(input.locale ?? 'en', input.width, { includeSkills: false, compact: true })
     : fullGuidance).slice(0, input.availableRows);
   if (!input.logo) return guidance;
   // The guidance keeps its rows; the logo takes what is left over one blank separator row (full → mark → one line).

@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: DONE-READS-ITS-OWN-SCENE
+    module: src/ux-sim/sim-world/fleet/DONE-READS-ITS-OWN-SCENE.ts

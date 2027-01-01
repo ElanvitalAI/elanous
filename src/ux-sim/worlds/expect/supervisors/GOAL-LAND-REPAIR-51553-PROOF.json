@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-51553-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The main check scene and merged train commands run, and the landing tick rejects synthetic conflict, stale, and red receipts before accepting a same-head green receipt."
+    }
+  }
+}

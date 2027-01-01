@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-2F88F764E63A-PROOF": {
+      "expect": "green",
+      "reason": "The real supervisor scene runs and its landing verdict port type-checks against TrainPorts.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

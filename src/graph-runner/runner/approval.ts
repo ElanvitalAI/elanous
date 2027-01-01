@@ -10,6 +10,9 @@ import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import type { GraphNodeSpec } from '../../self-implement/graph-yaml.js';
 import { assertReleaseKnownIssueWaiverApproval, KNOWN_ISSUE_ROUTE } from '../release-known-issue-waiver.js';
 import { lastJsonObject } from '../runner-primitives.js';
+import { ACTION_GRAPH, isFingerAuthorized } from '../finger-authorization.js';
+import { EVENT_RULE_GRAPH } from '../../event-rules/policy.js';
+import { checkChoices } from '../../event-rules/more/choices.js';
 import type { GraphRunState } from '../runner-types.js';
 import { isOpFaceSeat } from '../../seat/director-seat.js';
 
@@ -24,6 +27,13 @@ export function pendingHitlChoices(node: GraphNodeSpec | undefined): Pick<NonNul
   return node?.kind === 'hitl' && node.hitl && node.hitl.options.length >= 3
     ? { choices: node.hitl.options.map(option => ({ key: option.key, exit: option.exit, ...(option.default === true ? { default: true } : {}) })) }
     : {};
+}
+
+/** Rule choices are fixed in the hashed graph input before the question is shown. */
+export function eventRuleHitlChoices(graphId: string, input: unknown): Pick<NonNullable<GraphRunState['pending']>, 'choices'> {
+  if (graphId !== EVENT_RULE_GRAPH || !input || typeof input !== 'object' || !('ruleChoices' in input)) return {};
+  const choices = checkChoices((input as { ruleChoices: unknown }).ruleChoices);
+  return { choices: choices.map(choice => ({ key: choice.label, exit: 'ok' })) };
 }
 
 /** Declared HITL option count of the pending node in the run's own graph snapshot (0 when unknown). */
@@ -173,6 +183,12 @@ export function decideGraphApprovalWithReader(
   if (by !== undefined && !by.trim()) throw new Error('approver name must not be empty');
   if (!state.pending.inputSha256 || state.pending.inputSha256 !== stableSha256(state.input))
     throw new Error(`approval input changed since card was shown: ${graphId}/${runId}`);
+  const input = state.input as { ownCall?: unknown; needsFinger?: unknown; ruleChoiceOwnCalls?: unknown } | undefined;
+  const choiceOwnCall = Array.isArray(input?.ruleChoiceOwnCalls) && input.ruleChoiceOwnCalls.includes(choice);
+  const ownCall = (graphId === ACTION_GRAPH && input?.ownCall === true) || (graphId === EVENT_RULE_GRAPH && (input?.needsFinger === true || choiceOwnCall));
+  if (decision === 'approved' && ownCall && !isFingerAuthorized(graphId, runId, state.pending.nodeId, state.pending.inputSha256)) {
+    throw new Error('phone finger required');
+  }
   const outcome = expected?.outcome;
   const choices = state.pending.choices;
   const pendingNodeId = state.pending.nodeId;

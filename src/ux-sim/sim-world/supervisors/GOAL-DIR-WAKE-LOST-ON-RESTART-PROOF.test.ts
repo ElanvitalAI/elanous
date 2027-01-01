@@ -118,7 +118,7 @@ for (const engine of ['legacy', 'graph'] as const satisfies readonly SimWorldEng
         random: () => 0.5, device: () => { throw new Error('no device'); },
       } as unknown as SimWorldScenarioContext;
       expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
-      expect(events.map(e => e.kind)).toEqual(['dir-wake-lost-on-restart']);
+      expect(events.map(e => e.kind)).toEqual(['dir-wake-lost-on-restart', 'real-tui-wake-mail', 'dir-wake-lost-on-restart-u1']);
       const disabled = await prove(true);
       expect(disabled.ok).toBe(false);
       expect(disabled.reason).toBe('fix-disabled');
@@ -128,5 +128,5 @@ for (const engine of ['legacy', 'graph'] as const satisfies readonly SimWorldEng
       expect(lost.mail.state).not.toBe('running');
       expect(lost.mail.started).toEqual([]);
     } finally { rmSync(universeRoot, { recursive: true, force: true }); }
-  });
+  }, 420_000);
 }

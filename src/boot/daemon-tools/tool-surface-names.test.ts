@@ -29,28 +29,39 @@ import { DAEMON_MEMBER_ROUTE_TOOL_ALLOWLIST } from './plugin-routes.js';
 const financeOff = { finance: { enabled: false } } as unknown as UserConfig;
 const financeOn = { finance: { enabled: true } } as unknown as UserConfig;
 
-const READONLY = ['Read', 'Grep', 'WebSearch', 'Plan', 'MarkStepDone', 'NotesSearch', 'NotesRead'];   // DEMO-1121-VAULT-NOTES-READ: the notes folder, read-only
+const READONLY = ['Read', 'Grep', 'WebSearch', 'Plan', 'MarkStepDone', 'NotesSearch', 'NotesRead', 'PlacesNear'];   // DEMO-1121-VAULT-NOTES-READ: the notes folder, read-only
 // chat = readonly + 코딩코어 편집/실행(Edit/Write/Bash) + delegate + L2 core(schedule_manage…mission_decide).
 const CREATIVE_CLI = ['creative_generate', 'creative_cost', 'creative_account', 'creative_jobs', 'creative_upload', 'creative_soul_id', 'creative_workflow'];
 const CHAT_CORE = [
   'creative_widget_generate',
+  'NotificationQuietHours',
   'convene_organ',
   // DESKTOP-APPS-FIND-RUN PR3 — «Open Photo Booth» → an app card with Run.
   'app_card',
   // WORK-PART-CHAT — a page of this chat takes bookings or requests.
   'PagePart',
+  // PAGE-PICTURE-IS-WHOLE — a photo for a page of this chat.
+  'PagePicture',
+  // CHAT-EDITS-A-PICTURE — a picture of this chat is changed into a new one.
+  'EditPicture',
+  // BROWSER-NOTES-AND-KOREAN — a note goes to 갈무리 when there is no notes folder.
+  'NoteKeep',
   // #37807 pack-only query and parent #37791 discovery are intentional chat/webterm tools.
   'KnowledgeQuery', 'capability_search',
   ...READONLY,
-  'Edit', 'Write', 'Bash', 'delegate_code_agent',
+  'Edit', 'Write', 'Bash', ...(process.platform === 'win32' ? ['PowerShell'] : []), 'work_together', 'delegate_code_agent',
   'SelfImplement', 'AskUserQuestion', 'AcpSessionCreate', 'AcpSessionSend', 'AcpSessionClose',
   'AcpSessionList', 'AcpSessionResume', 'AcpSessionSpawnSub', 'AcpSessionStartBackground',
   'AcpSessionStatus', 'AcpSessionCancel', 'AcpSessionJoin', 'AcpPlanThenExecute',
   // Parent's Firecrawl plugin is callable on both finance-off and finance-on surfaces.
   'firecrawl',
   // propose_schedule (chat Automation card) · author_weave (CANVAS-CHAT-TO-CANVAS chat Weave card) — core chat card tools.
-  'schedule_manage', 'propose_schedule', 'watch_promise', 'author_weave', 'session_manage', 'memory_recall', 'memory_save', 'fact_check', 'self_recall', 'context_now',
-  'autopilot_missions', 'ops_status', 'se_build', 'logs_query', 'mission_decide', 'coo_admin',
+  // The chat surface golden list includes the reminder tool.
+  // MOTION-TRIMS-TALK-BY-WORDS: film_trim — the person's own film, in an ordinary chat; not one of the coding profile either.
+  // #64548 «내일 9시에 알려 줘»: a reminder on the person's own phone (remind_me) — an ordinary chat tool, not one of the coding profile.
+  // Keep the reminder tool in the chat surface snapshot.
+  'schedule_manage', 'propose_schedule', 'remind_me', 'film_trim', 'watch_promise', 'author_weave', 'session_manage', 'memory_recall', 'memory_save', 'fact_check', 'self_recall', 'context_now',
+  'autopilot_missions', 'ops_status', 'se_build', 'logs_query', 'app_code', 'app_fix', 'mission_decide', 'coo_admin',
   // SYNC1 ① #23007 — owner-only read tools; names are listed, dispatch refuses without a server-verified owner (like release_change).
   'release_status', 'release_change', 'ops_seats', 'decisions_pending', 'proact_meter', 'elanous_skills_list', 'skill_exec',
   // #38924 WEBCHAT-APP-BUILD-PLUGIN-BRIDGE: shared-app-tools now carries the app-build pair right before app_deploy
@@ -101,6 +112,17 @@ const WEBTERM_PTY_EXTRA = [
 describe('daemon toolSurface — Phase 3 골든룰(이름배열 diff=0·서피스 c)', () => {
   test("'none' 서피스 = 빈 카탈로그", () => {
     expect(toolSurface('none').specs.map((s) => s.name)).toEqual([]);
+  });
+
+  test('PowerShell stands beside Bash on Windows alone; elsewhere the list and the words of Bash are as before', () => {
+    const here = Object.getOwnPropertyDescriptor(process, 'platform')!, seen = new Map<string, ReturnType<typeof toolSurface>['specs']>();
+    try {
+      for (const value of ['win32', 'darwin', 'linux']) { Object.defineProperty(process, 'platform', { ...here, value }); seen.set(value, toolSurface('chat', financeOff).specs); }
+    } finally { Object.defineProperty(process, 'platform', here); }
+    const names = (value: string) => seen.get(value)!.map((spec) => spec.name), bash = (value: string) => seen.get(value)!.find((spec) => spec.name === 'Bash')!.description;
+    expect(names('win32')[names('win32').indexOf('Bash') + 1]).toBe('PowerShell');
+    for (const value of ['darwin', 'linux']) { expect(names(value)).not.toContain('PowerShell'); expect(bash(value)).not.toContain('PowerShell'); }
+    expect(bash('win32')).toContain('is for the PowerShell tool');
   });
 
   test('each daemon catalog records complete membership with its own surface and static assembler reference', () => {

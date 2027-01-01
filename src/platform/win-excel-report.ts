@@ -1,8 +1,8 @@
-import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { resolvePowerShell, spawnWindowsPowerShell } from './win-powershell-child.cjs';
+import { resolvePowerShell } from './win-powershell-child.cjs';
+import { runPowerShellText } from './win-ps-text.js';
 
 type Value = string | number | boolean | null;
 export interface ExcelReport {
@@ -67,9 +67,7 @@ try {
 const privateExcel: ExcelCom = job => {
   const runtime = resolvePowerShell(process.env, { probe: () => null });
   if (!runtime.version) throw new Error('Private PowerShell 7 is required');
-  const result = spawnWindowsPowerShell((file, args, env) => spawnSync(file, args, {
-    env, windowsHide: true, encoding: 'utf8', input: JSON.stringify(job),
-  }), ['-NonInteractive', '-STA', '-Command', script], process.env, runtime.file);
+  const result = runPowerShellText(script, JSON.stringify(job), runtime.version, runtime.file);
   if (result.status !== 0) throw new Error('Excel report failed');
   return JSON.parse(result.stdout);
 };

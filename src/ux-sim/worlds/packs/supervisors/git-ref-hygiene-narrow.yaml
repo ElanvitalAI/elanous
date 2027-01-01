@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GIT-REF-HYGIENE-NARROW
+    module: src/ux-sim/sim-world/supervisors/GIT-REF-HYGIENE-NARROW.ts

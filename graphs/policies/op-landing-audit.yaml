@@ -6,6 +6,13 @@
 # The one source for every number and every act of this member (src/kit/landing-audit · no literal in code).
 apiVersion: elanous/op-landing-audit@1
 window_min: 60
+hold_age_min: 60
+# A setter of old holds gets ONE message a day (not one per hold); it names this many of its oldest holds.
+hold_list_max: 5
+main_ref: origin/main
+# Skip disposition precedes refusal ranking; review holds remain real refusals.
+skipped:
+  - { id: hold, cls: [held, hold], text: ["held: hold by ", "hold by ", "held: queue drop", "held: [hold]"] }
 top_n: 5
 cleared_ratio: 0.5          # the first class counts at most this share of the previous audit's count → verified
 acts_per_class_max: 3       # PRs acted on per class per audit (the oldest rows first)
@@ -75,7 +82,7 @@ classes:
   - id: ratchet-violation
     match: { cls: [ratchet-preflight, rules-and-ratchets], text: ['ratchet=1', 'RATCHET_TEST (fail)'] }
     owner: RUN-DOCTOR
-    acts: [repair-one]
+    acts: [ratchet-owner-request]
   - id: host-only-red
     match: { shard_red: true }
     owner: GUARDIAN
@@ -143,7 +150,9 @@ classes:
 # Acts — argv for the installed `eln` (src/instance/spawn-elanous.ts). Placeholders: {pr} {head} {head12} {owner} {from} {host} {class} {body} ⊕ {branch} (live).
 # An unclassified first class (`other:…`) has no act: the first class without a rule is a missing organ → escalate_to (think layer).
 acts:
+  hold-owner-request: ['msg', 'post', '--from', '{from}', '--to', '{owner}', '--kind', 'request', '--body', '[landing-audit · old holds] {count} of your holds are older than {age} minutes. Oldest: {list}. Recheck their cause and release what is repaired or gone.']
   repair-one: ['repair-wake', '{pr}', '--head', '{head}']   # queues PR@head into land-graph/repair-wake.json (never spawns land repair one directly)
+  ratchet-owner-request: ['msg', 'post', '--from', '{from}', '--to', '{owner}', '--kind', 'request', '--body', '[landing-audit · ratchet] #{pr} @{head12} — route this ratchet violation to the responsible owner for correction; merging main cannot fix it · {body}']
   repair-goal: ['autopilot', 'goal', 'repair', '{pr}', '--head', '{head}', '--by', '{from}', '--why', '{text}']   # rc 0 = started · 3 = a goal is in line, so the next audit asks again · 2 = refused with its why
   recheck-other-host: ['job', 'submit', '--kind', 'pregate-light', '--by', '{from}', '--param', 'pr={pr}', '--param', 'head={head}', '--param', 'avoid_hosts={host}']
   pregate-head: ['job', 'submit', '--kind', 'pregate-light', '--by', '{from}', '--param', 'pr={pr}', '--param', 'head={head}']   # host admission is the gate desk's (PREGATE-HOSTS ledger)

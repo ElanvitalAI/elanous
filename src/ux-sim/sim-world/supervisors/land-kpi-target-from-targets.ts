@@ -6,11 +6,15 @@ import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { kpiHeadLine, type TpRow } from '../../../kit/kpi-drop/index.js';
 import { kpiDropIncidentIo, kpiDropOpen, syncKpiDrop } from '../../../kit/kpi-drop/live.js';
-import { lintAgentDir, lintAgentYaml, standingThroughputDropTarget } from '../../../loop-agent/v3/agent-yaml.js';
+import * as agentYaml from '../../../loop-agent/v3/agent-yaml.js';
+const { lintAgentDir, lintAgentYaml, standingThroughputDropTarget } = agentYaml;
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
+import { parseTrainSituations } from '../../../land-graph/train/adapt.js';
+import { superviseRefusals } from '../../../land-graph/train/refusals.js';
+import { coordinatorKpi } from '../../../loop-agent/v3/tick-kpi.js';
 
 const REPO_ROOT = resolve(import.meta.dir, '../../../..');
-const MAIN_BROKEN_REASON = 'main breaks C1/C2: land-graph literal 10, lint accepts literal 10, land_refusal_top1_cleared_1h tier=info';
+const MAIN_BROKEN_REASON = 'landing KPI target or refusal supervision does not match the current policy';
 
 function minimalAgentYaml(landsPerHourMin: string): string {
   return [
@@ -44,6 +48,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
 
       try {
         // 1. #52987 mechanism (C1 part 1): $targets.lands_per_hour * $targets.drop.below_ratio resolves to 50 * 0.5 = 25.
+        if (typeof standingThroughputDropTarget !== 'function') {
+          return simWorldFailure('expected $targets drop resolver to exist; observed missing export standingThroughputDropTarget', 'cut: #52987 $targets drop-ratio policy failed');
+        }
         const dropTarget = standingThroughputDropTarget('lands_per_hour');
         const dropLint = lintAgentYaml(
           minimalAgentYaml('"$targets.lands_per_hour * $targets.drop.below_ratio"'),
@@ -119,7 +126,26 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         };
         const refusalKpi = tmYaml.kpis?.find(k => k.name === 'land_refusal_top1_cleared_1h');
         if (refusalKpi?.tier !== 'primary') {
-          broken.push(`graphs/loop-agents/train-manager/agent.yaml:170 land_refusal_top1_cleared_1h tier=${refusalKpi?.tier ?? 'missing'} (expected primary)`);
+          broken.push(`graphs/loop-agents/train-manager/agent.yaml land_refusal_top1_cleared_1h tier=${refusalKpi?.tier ?? 'missing'} (expected primary)`);
+        }
+
+        // Two consecutive windows with the same refusal: the previous leader did not halve.
+        const now = new Date('2026-12-12T23:35:00Z');
+        const refusalRows = Array.from({ length: 40 }, (_, i) => ({
+          at: new Date(now.getTime() - (i < 20 ? 30 : 90) * 60_000).toISOString(),
+          event: 'receipt.security-repair', pr: 1000 + i, head: `head${i}`,
+        }));
+        const table = parseTrainSituations(readFileSync(join(REPO_ROOT, 'graphs/land/train-situations.yaml'), 'utf8')).refusals!;
+        const supervision = superviseRefusals({ rows: refusalRows, history: [], t: table, nowMs: now.getTime(), accountable: 'TRAIN-MANAGER', upOf: () => 'COS' });
+        const home = join(root, 'loop-agents', 'train-manager');
+        mkdirSync(home, { recursive: true });
+        writeFileSync(join(home, 'train-supervision.json'), JSON.stringify({ at: now.toISOString(), kpi: supervision.kpi }));
+        const flow = coordinatorKpi('train-manager', 'TRAIN-MANAGER', root, now);
+        if (supervision.kpi.land_refusal_top1_cleared_1h !== 0 || !supervision.acts.some(a => a.code === 'receipt.security-repair')) {
+          broken.push(`refusal violation expected KPI 0 and same-tick receipt.security-repair action; observed ${JSON.stringify(supervision)}`);
+        }
+        if (!flow || flow.name !== 'land_refusal_top1_cleared_1h' || flow.value !== 0 || flow.ok !== false) {
+          broken.push(`expected primary refusal KPI to report 0 as a violation, observed ${JSON.stringify(flow)}`);
         }
 
         ctx.recorder.event('land-kpi-target-from-targets', {

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SPOT-NEXUS-31415-TAG-PATH-ALLOW
+    module: src/ux-sim/sim-world/supervisors/SPOT-NEXUS-31415-TAG-PATH-ALLOW.ts

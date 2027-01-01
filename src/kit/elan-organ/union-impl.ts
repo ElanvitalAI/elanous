@@ -8,7 +8,7 @@ import { isSameResponseModel } from '../../llm/response-model.js';
 import { parseHqRelayRef } from '../../llm/brain-relay/policy.js';
 import raw from '../../../graphs/policies/union-live.yaml';
 import { appendReceiptRow } from '../receipt/index.js';
-import { validateCodeDeliverable, type CodeGit } from '../../worker/code-deliverable.js';
+import { validateCodeDeliverable, validateReportReceipts, type CodeGit } from '../../worker/code-deliverable.js';
 import { unionCostReceipt, type UnionCostRow } from './union-cost.js';
 import { codeSliceBody, loadHeteroBodyContract } from '../hetero-body/contract.js';
 import { independentOf, memberAvoids } from './union-placement.js';
@@ -108,7 +108,7 @@ export async function runUnionImplementation(root: string, cell: string, goal: s
   const policy = unionImplPolicy();
   const clock = p.clock ?? { now, wait: (ms: number) => Bun.sleep(ms) };
   const branch = `OP/union-${runId.slice(0, 8)}`;
-  const rows: { unit: string; verb: string; role: string; body: string; member?: string; why?: string; host: string; pid?: number; ladderLevel?: number; brain?: string; brainMeasured?: boolean; gbHours?: number | null; ok: boolean; commit?: string; startedAt?: string; endedAt?: string }[] = [];
+  const rows: { unit: string; verb: string; role: string; body: string; member?: string; why?: string; host: string; pid?: number; ladderLevel?: number; brain?: string; brainMeasured?: boolean; gbHours?: number | null; ok: boolean; commit?: string; report?: { readonly kind: 'REPORT'; readonly text: string } | { id: string; path: string; title: string }[]; startedAt?: string; endedAt?: string }[] = [];
   const placements: CaptainPlacement[] = [];
   const leases = new Set<string>();
   const autopsies: string[] = [];
@@ -116,8 +116,12 @@ export async function runUnionImplementation(root: string, cell: string, goal: s
   const diagnose = async (reason: string) => { try { return await p.autopsy(reason); } catch { return 'needs-human'; } };
   // The stage draws this run from one weave record. A record that cannot be written is said once; the union goes on.
   const weave = p.stage ? null : openUnionWeaveRecord(root, runId, cell, () => new Date(clock.now()).toISOString());
+  let stageWarning: string | undefined;
   const stage = async (event: { type: 'started' | 'done' | 'failed'; unit: string }) => {
-    await p.stage?.(event);
+    if (!stageWarning && p.stage) {
+      try { await p.stage(event); }
+      catch (error) { stageWarning = `Stage recording failed: ${String(error)}`; }
+    }
     if (event.type === 'started') {
       weave?.note('member.joined', { member: { id: event.unit, name: event.unit } });
       weave?.note('node.started', { elan: event.unit, node: event.unit });
@@ -182,9 +186,9 @@ export async function runUnionImplementation(root: string, cell: string, goal: s
               : '';
             // A route that answers on one host only is launched there and nowhere else.
             const avoidHosts = [...new Set([...avoids(attempt), ...(brain.host ? [...known].filter(h => h !== brain.host) : [])])];
-            const goalText = `${unit.goal}\nUnion ${cell}: ${role}. Work from ${base}. ${start ? `An earlier body of this slice stopped, and its work is commit ${start}. Your folder starts there: read \`git diff ${base}..${start}\`, keep what is right and make only what is missing. ` : ''}Never open or merge a PR. ${paths ? `Only change files matching ${paths}.` : ''} ${role === 'verify' ? `${compareNote} Run the changed tests for all union changes in ${unionBase}..${base}.` : role === 'review' ? `${compareNote} Review the combined change in ${unionBase}..${base}. Any must-fix finding means failure; do not return done. Commit only your review evidence.` : ''}`;
+            const goalText = `${unit.goal}\nUnion ${cell}: ${role}. Work from ${base}. ${start ? `An earlier body of this slice stopped, and its work is commit ${start}. Your folder starts there: read \`git diff ${base}..${start}\`, keep what is right and make only what is missing. ` : ''}Never open or merge a PR. ${paths ? `Only change files matching ${paths}.` : ''} ${role === 'verify' ? `${compareNote} Run the changed tests for all union changes in ${unionBase}..${base}.` : role === 'review' ? `${compareNote} Review the combined change in ${unionBase}..${base}. Any must-fix finding means failure; do not return done. Return your review as a report, without modifying files.` : ''} ${role !== 'make' ? 'Return a non-empty report of your findings as your final answer. Do not modify or commit files.' : ''}`;
             const request = { organ: runId, lease, role, template: policy.template, brain, goal: goalText, lane: lease,
-              units: [{ ...asks(attempt), start, ...(body ? { body } : {}), timeoutMin: policy.member_minutes, verb, deliverable: 'code', base, avoidHosts }] };
+              units: [{ ...asks(attempt), start, ...(body ? { body } : {}), timeoutMin: policy.member_minutes, verb, deliverable: role === 'make' ? 'code' : 'document', base, avoidHosts }] };
             leases.add(lease);
             const opened = await p.door.open({ organ: runId, lease, isolation: 'worktree', verbs: [verb], exclude: [], units: [unit.id] }, brain, () => p.start(request));
             if ('refused' in opened) return opened;
@@ -218,21 +222,29 @@ export async function runUnionImplementation(root: string, cell: string, goal: s
           foldersLeft += end.left ?? 0;
           Object.assign(cost, { billing: end.billing ?? 'unknown', minutes: end.minutes ?? null, gbHours: end.gbHours ?? null, outcome: end.verdict });
           if (end.verdict !== 'done') quotaReason = end.reason;
-          if (end.verdict !== 'done' || !end.code || !end.pid || !end.bodyKind) throw Error(end.reason || 'Missing CODE receipt');
+          if (end.verdict !== 'done' || !end.pid || !end.bodyKind) throw Error(end.reason || 'Missing member receipt');
           if (!end.selectedBrain || !Number.isFinite(end.gbHours) || end.gbHours! < 0) throw Error('Missing member resource measurement');
           // `hq:<backend>` names a relay session, not a model: its answer names HQ's model, and the captain has read whose subscription that is.
           if (brain.model && !parseHqRelayRef(brain.model) && !isSameResponseModel(brain.model, end.selectedBrain)) throw Error(`Member model mismatch: selected ${brain.model}, answered ${end.selectedBrain}`);
           if (role === 'review' && [...madeBodies].some(b => payer(b) === payer(end.bodyKind!))) throw Error('Review must use another body kind');
-          const d = validateCodeDeliverable(end.code, base, p.git);
-          assertUnionPaths(d.files, paths);
-          // No await from here to the push: members that end together merge one after the other.
-          try { p.git(['merge', '--no-edit', d.head]); }
-          catch (error) { try { p.git(['merge', '--abort']); } catch { /* nothing to abort */ } throw error; }
-          pushUnion(p.git, branch);
-          rows.push({ unit: unit.id, verb, role, body: end.bodyKind, member: end.memberBody ?? body, host: hash(host), pid: end.pid, ladderLevel: attempt, brain: end.selectedBrain ?? brain.model, brainMeasured: end.brainMeasured === true, gbHours: end.gbHours ?? null, ok: true, ...(handFailure && body !== 'hand' ? { why: handFailure } : {}), commit: d.head, startedAt, endedAt: new Date(clock.now()).toISOString() });
+          if (role === 'make') {
+            const d = validateCodeDeliverable(end.code, base, p.git);
+            assertUnionPaths(d.files, paths);
+            // No await from here to the push: members that end together merge one after the other.
+            try { p.git(['merge', '--no-edit', d.head]); }
+            catch (error) { try { p.git(['merge', '--abort']); } catch { /* nothing to abort */ } throw error; }
+            pushUnion(p.git, branch);
+            rows.push({ unit: unit.id, verb, role, body: end.bodyKind, member: end.memberBody ?? body, host: hash(host), pid: end.pid, ladderLevel: attempt, brain: end.selectedBrain ?? brain.model, brainMeasured: end.brainMeasured === true, gbHours: end.gbHours ?? null, ok: true, ...(handFailure && body !== 'hand' ? { why: handFailure } : {}), commit: d.head, startedAt, endedAt: new Date(clock.now()).toISOString() });
+            if (role === 'make') { madeHosts.add(host); madeBodies.add(end.bodyKind); }
+            debug.log('union', 'member-end', { cell, runId, unit: unit.id, role, host, ok: true, brain: end.selectedBrain, commit: d.head });
+          } else {
+            const report = end.report?.kind === 'REPORT' && typeof end.report.text === 'string' && end.report.text.trim() && !/^(unknown|undefined|null)$/i.test(end.report.text.trim()) ? end.report : undefined;
+            if (!report && (!end.artifacts || end.artifacts.length === 0)) throw Error('Missing report receipt: Missing member report');
+            const reports = report ? [] : validateReportReceipts(end.artifacts);
+            rows.push({ unit: unit.id, verb, role, body: end.bodyKind, member: end.memberBody ?? body, host: hash(host), pid: end.pid, ladderLevel: attempt, brain: end.selectedBrain ?? brain.model, brainMeasured: end.brainMeasured === true, gbHours: end.gbHours ?? null, ok: true, ...(handFailure && body !== 'hand' ? { why: handFailure } : {}), report: report ?? reports.map(({ id, path, title }) => ({ id, path, title })), startedAt, endedAt: new Date(clock.now()).toISOString() });
+            debug.log('union', 'member-end', { cell, runId, unit: unit.id, role, host, ok: true, brain: end.selectedBrain, reports: reports.length });
+          }
           await stage({ type: 'done', unit: unit.id });
-          debug.log('union', 'member-end', { cell, runId, unit: unit.id, role, host, ok: true, brain: end.selectedBrain, commit: d.head });
-          if (role === 'make') { madeHosts.add(host); madeBodies.add(end.bodyKind); }
           complete = true;
         } catch (error) {
           if (unit.body === 'hand' && body === 'hand') handFailure = String(error).slice(0, 300);
@@ -321,7 +333,7 @@ export async function runUnionImplementation(root: string, cell: string, goal: s
     members: rows.filter(r => r.ok).map(r => ({ host: r.host, pid: r.pid, body: r.body, member: r.member, ladderLevel: r.ladderLevel, brain: r.brain, brainMeasured: r.brainMeasured, gbHours: r.gbHours })),
     hosts: new Set(rows.filter(r => r.ok).map(r => r.host)).size, verbs: rows, placements: placements.map(p => ({ ...p, host: hash(p.host!) })),
     elapsedMs, cost: unionCostReceipt(costs, elapsedMs ?? Number.NaN),
-    pr, prUrl: acceptance?.url, acceptance, failure, next, autopsies, leasesLeft: leases.size, at: new Date().toISOString() };
+    pr, prUrl: acceptance?.url, acceptance, failure, next, autopsies, leasesLeft: leases.size, ...(stageWarning ? { stageWarning } : {}), at: new Date().toISOString() };
   appendUnionResult(root, receipt);
   weave?.close(!failure);
   debug.log('union', 'implementation', { cell, runId, status: receipt.status, hosts: receipt.hosts, pr, leasesLeft: receipt.leasesLeft });

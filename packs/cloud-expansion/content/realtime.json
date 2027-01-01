@@ -1,0 +1,14 @@
+{
+  "type": "document",
+  "id": "realtime",
+  "vendor": "gcp",
+  "title": "바로바로 바뀌는 화면",
+  "source": "https://docs.cloud.google.com/run/docs/triggering/websockets",
+  "sources": [
+    {
+      "url": "https://docs.cloud.google.com/run/docs/triggering/websockets",
+      "read": "2026-12-29T18:54:15Z"
+    }
+  ],
+  "body": "필요: 채팅, 자리 현황, 기기 상태를 새로 고침 없이 보여 준다.\n내 컴퓨터: 앱이 연결을 직접 들고 있다. 프로그램이 하나라 소식을 나눌 곳이 따로 필요 없다.\nGoogle Cloud: Cloud Run은 이어진 연결을 지원한다. 인스턴스가 둘 이상이면 Redis나 Firestore 같은 바깥 소식통으로 서로 맞춘다.\n고르는 기준: 몇 초에 한 번 물어봐도 되면 연결을 들고 있지 않는다. 양쪽이 자주 말하면 이어진 연결.\n비용을 움직이는 것: 연결이 열려 있는 시간(그동안 인스턴스가 살아 있다), 소식통의 고정 값, 나가는 데이터.\n자주 틀리는 것: 연결이 끊기지 않는다고 본다: 요청 시간 한도(최대 60분)에서 끊기니 다시 잇고 빠진 소식을 받아 오게 한다. 인스턴스마다 다른 화면이 보인다.\n되돌아오기: 같은 코드가 인스턴스 하나로 돌면 소식통 없이 된다. 소식 나누기를 부품 하나로 감싼다.\n결정과 반증: 화면이 1분에 한 번 바뀌어도 되면 필요 없다."
+}

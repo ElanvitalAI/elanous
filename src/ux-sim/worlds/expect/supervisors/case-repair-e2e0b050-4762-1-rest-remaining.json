@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-E2E0B050-4762-1-REST-REMAINING": {
+      "expect": "green",
+      "reason": "Queue causes require current reservation evidence.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

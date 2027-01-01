@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/UNREAD-WORLD-KEEPS-ITS-FACTS": {
+      "expect": "green",
+      "greenSince": "UNREAD-WORLD-KEEPS-ITS-FACTS",
+      "reason": "Saved facts stay when the world of their scene cannot be read for one round, and are read again when a scene is really gone."
+    }
+  }
+}

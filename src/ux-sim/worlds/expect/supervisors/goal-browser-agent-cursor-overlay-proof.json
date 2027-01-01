@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-BROWSER-AGENT-CURSOR-OVERLAY-PROOF": {
+      "expect": "green",
+      "greenSince": "#49800",
+      "reason": "Real desktop bridge actions render cursor trajectories and step bubbles."
+    }
+  }
+}

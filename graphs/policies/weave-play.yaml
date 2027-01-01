@@ -4,6 +4,10 @@
 #   edges    = edge scenarios generated from a seed (RFC-sim-edge-creator §3b axis subset) and the cap on how many one ask may run.
 version: 1
 universes: [sim]
+# Optional live declaration, informational only; it does not grant approval to fire.
+# An operator may declare `live.first_firing_window` as a map with `start` and `end`,
+# both UTC ISO timestamps with milliseconds, with start strictly before end. Absent means no declared window.
+# The policy loader re-reads this file when called, including after a declaration changes.
 sim:
   # The built-in assumption set used when neither the request nor the stored `<graph>.play.yaml` names one.
   default_set: 기본
@@ -28,6 +32,16 @@ sim:
     - { id: desktop, width_px: 1280, height_px: 800 }
   # Distinct graph texts a daemon keeps lowered for Plays (a Play and its edge scenarios share one lowering).
   graph_cache_max: 32
+  # Live promotion policy: the first actual firing stays inside this declaration window and leaves both
+  # external-effect confirmation and a rollback receipt requirement explicit for the live boundary.
+  live_first_firing:
+    declaration_window_ms: '300000'
+    actual_firing: required
+    external_effect_confirmation: required
+    rollback_receipt: required
+    synthetic_injection:
+      required: true
+      operating_universe: rejected
 edges:
   default_count: 12
   max_count: 64

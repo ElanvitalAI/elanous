@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/SAID-OR-TYPED-RUNS-AN-ACTION": {
+      "expect": "green",
+      "greenSince": "SAID-OR-TYPED-RUNS-AN-ACTION",
+      "reason": "Direct owner sentences use the action door, preserving approval and excluding other people's words."
+    }
+  }
+}

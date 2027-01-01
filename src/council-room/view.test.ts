@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { appendCouncilRow, readCouncilRows, type CouncilRow } from './ledger.js';
-import { buildRoomView, writeMinutesFile } from './view.js';
+import { buildRoomView, buildRoomViewFromLedger, writeMinutesFile } from './view.js';
 
 const rows: CouncilRow[] = [
   { speaker: 'DSP', at: '2026-12-16T21:10:00Z', metrics: [{ name: 'queue', value: 7, unit: ' jobs' }], prescription: 'refill the pool', owner: 'SUP', stage: 'supply' },
@@ -18,6 +18,17 @@ test('ledger rows keep their order, a torn line is skipped, and a missing file i
     rows.forEach(r => appendCouncilRow(path, r));
     appendCouncilRow(path, { speaker: 'x' } as never);
     expect(readCouncilRows(path)).toEqual(rows);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the shipped ledger entry reads rows before projecting the view@1 contract', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'council-room-entry-'));
+  try {
+    const path = join(dir, 'rows.jsonl');
+    rows.forEach(r => appendCouncilRow(path, r));
+    const view = buildRoomViewFromLedger(path, { mode: 'replay', dimension: '2d', surface: 'desktop', redCells: ['land'] });
+    expect(view.turns.map(t => t.speaker)).toEqual(['DSP', 'TC']);
+    expect(view.turns.map(t => t.point)).toEqual([null, 'land']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

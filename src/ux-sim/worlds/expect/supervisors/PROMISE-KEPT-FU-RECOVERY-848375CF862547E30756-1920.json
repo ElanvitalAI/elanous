@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-FU-RECOVERY-848375CF862547E30756-1920": {
+      "expect": "green",
+      "reason": "The shipped pre-push hook accepts the recorded repair diff, while the one-line unrepaired control restores files 7/60, outside target 5/3.",
+      "greenSince": "2026-12-30 FU-RECOVERY-848375CF862547E30756-1920"
+    }
+  }
+}

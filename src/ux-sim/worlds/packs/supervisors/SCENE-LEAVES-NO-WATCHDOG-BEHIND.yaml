@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SCENE-LEAVES-NO-WATCHDOG-BEHIND, module: src/ux-sim/sim-world/supervisors/SCENE-LEAVES-NO-WATCHDOG-BEHIND.ts }

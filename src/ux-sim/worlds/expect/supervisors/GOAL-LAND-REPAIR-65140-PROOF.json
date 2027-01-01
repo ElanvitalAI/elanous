@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65140-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The current interview assumptions and the architecture review graph both retain their outcomes."
+    }
+  }
+}

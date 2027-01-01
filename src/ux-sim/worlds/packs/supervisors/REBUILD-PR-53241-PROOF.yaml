@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: REBUILD-PR-53241-PROOF, module: src/ux-sim/sim-world/supervisors/REBUILD-PR-53241-PROOF.ts }

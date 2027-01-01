@@ -98,7 +98,7 @@ async function fixture(options: { wrongMarker?: boolean; expired?: boolean; expi
   providerRevokeStatus?: 403 | 429; approvalFlow?: boolean; approvedExpiryShorterMs?: number;
   noncanonicalExpiry?: boolean; routeRegistration?: boolean; routeRegistrationFails?: boolean;
   routeAckLostOnce?: boolean; routeUnregisterFailsOnce?: boolean; routeUnregisterFailures?: number;
-  verifiedIssuer?: boolean } = {}) {
+  verifiedIssuer?: boolean; approvalPendingMs?: number; approvalPollDelayMs?: number } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'dynamic-publish-')));
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   for (const name of ['apps', 'sources', 'seals', 'runtime']) mkdirSync(join(root, name), { mode: 0o700 });
@@ -119,8 +119,10 @@ async function fixture(options: { wrongMarker?: boolean; expired?: boolean; expi
     const register = appHost.registerDynamicService!.bind(appHost);
     appHost.registerDynamicService = binding => {
       capturedServingAuthorization = binding.stillAuthorized;
-      const stop = binding.service.stop;
-      (binding.service as { stop: () => Promise<void> }).stop = async () => {
+      const service = binding.service;
+      if (!service) throw new Error('synthetic service stop requires a running service');
+      const stop = service.stop;
+      service.stop = async () => {
         serviceStopAttempts++;
         if (options.failServiceStopOnceBeforeStop && serviceStopAttempts === 1)
           throw new Error('synthetic service stop refused before stop');
@@ -150,11 +152,14 @@ async function fixture(options: { wrongMarker?: boolean; expired?: boolean; expi
         : '7a02f763-b20d-471a-a34c-37b62ec48692';
       return { approvalId,
       approvalUrl: 'https://api.elanous.ai/v1/members/deployment-approvals/' + approvalId,
-      pendingExpiresAt: new Date(Date.now() + 5 * 60_000).toISOString() };
+      pendingExpiresAt: new Date(Date.now() + (options.approvalPendingMs ?? 5 * 60_000)).toISOString() };
     },
-    poll: async binding => browserApproved
-      ? { status: 'approved', expiresAt: new Date(Date.parse(binding.expiresAt)
-        - (options.approvedExpiryShorterMs ?? 0)).toISOString() } : { status: 'pending' },
+    poll: async binding => {
+      if (options.approvalPollDelayMs) await new Promise(resolve => setTimeout(resolve, options.approvalPollDelayMs));
+      return browserApproved
+        ? { status: 'approved', expiresAt: new Date(Date.parse(binding.expiresAt)
+          - (options.approvedExpiryShorterMs ?? 0)).toISOString() } : { status: 'pending' };
+    },
   };
   const deploymentGrants: DeploymentGrantProvider = {
     issue: async input => {
@@ -343,6 +348,18 @@ serviceTest('native approval start pins deployment and browser-confirmed poll al
   expect(pinned.deploymentId).toBe(published.body.deploymentId);
   expect(pinned.approvalId).toBe('8f195ad4-a4e2-4b31-a7bc-155602760279');
   expect(pinned).not.toHaveProperty('memberId');
+});
+
+test('a proof arriving after the pending question expires is refused and a new question starts', async () => {
+  const f = await fixture({ approvalFlow: true, approvalPendingMs: 100, approvalPollDelayMs: 250 });
+  const reserved = await f.call('reserve');
+  f.writeSource(reserved.body.sourceRoot as string);
+  expect((await f.call('approval-start')).status).toBe(200);
+  f.approveInBrowser();
+  expect((await f.call('approval-poll')).status).toBe(400);
+  const renewed = await f.call('approval-start');
+  expect(renewed.status).toBe(200);
+  expect(renewed.body.approvalUrl).toBe('https://api.elanous.ai/v1/members/deployment-approvals/7a02f763-b20d-471a-a34c-37b62ec48692');
 });
 
 test('an expired pending intent requires a fresh owner start and new deployment identity', async () => {

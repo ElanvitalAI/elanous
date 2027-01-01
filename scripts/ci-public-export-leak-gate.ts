@@ -61,7 +61,7 @@ export function exportLeakCheck(changedFiles: readonly string[], root: string, s
   const args = ['--leak-check', '--json', '--all', ...privateList, '--files', ...changedFiles];
   const run = (flags: string[]) => spawn('bun', [script, ...flags], { cwd: root, encoding: 'utf-8', timeout: 180_000, maxBuffer: 64 * 1024 * 1024 });
   const initial = run(args);
-  if (initial.status !== 2) return measuredLeaks(initial);
+  if (initial.error || initial.signal || initial.status !== 2) return measuredLeaks(initial);
 
   const hits = [...String(initial.stderr).matchAll(/^⛔ skill boundary: ([^:\r\n]+):[^\r\n]*$/gm)]
     .map((match) => ({ file: `skills/${match[1]}/SKILL.md`, line: 1, marker: 'skill-boundary' }));
@@ -87,7 +87,10 @@ export function exportLeakCheck(changedFiles: readonly string[], root: string, s
 }
 
 function measuredLeaks(r: ReturnType<typeof spawnSync>): ExportLeakCheck {
-  if (r.status !== 0 && r.status !== 1) return { measured: false, hits: [], detail: `rc=${r.status ?? r.signal}` };
+  if (r.error || r.signal || (r.status !== 0 && r.status !== 1)) return { measured: false, hits: [], detail: [
+    `rc=${r.status ?? r.signal ?? 'unknown'}`, r.signal && r.status !== null ? `signal=${r.signal}` : '',
+    r.error ? `error=${r.error.message}${(r.error as NodeJS.ErrnoException).code ? ` (code=${(r.error as NodeJS.ErrnoException).code})` : ''}` : '',
+  ].filter(Boolean).join('; ') };
   try {
     const parsed: unknown = JSON.parse(String(r.stdout).trim().split('\n').at(-1) ?? '');
     if (!parsed || typeof parsed !== 'object' || !('hits' in parsed) || !Array.isArray(parsed.hits)

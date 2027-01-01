@@ -125,6 +125,7 @@ describe('/v1/health daemon SHA', () => {
     expectLegacyPayload(first, state);
     expect(first).toEqual({
       ok: true,
+      platform: process.platform,
       nexusVersion: 'test',
       phase: 'health',
       startedAt: state.startedAt,

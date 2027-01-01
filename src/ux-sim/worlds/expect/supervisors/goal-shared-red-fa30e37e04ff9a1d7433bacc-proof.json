@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-FA30E37E04FF9A1D7433BACC-PROOF": {
+      "expect": "green",
+      "greenSince": "SHARED-RED-FA30E37E04FF9A1D7433BACC",
+      "reason": "The named child launch bypass ratchet passes and an unrelated isolated change remains intact."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ONE-JOB-CONDUCTOR-RECOVERY": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "ONE-JOB-THROUGH-BRD-DSP-AND-FLEET-1: conductor preserves roster order through a one-hour server outage using the restored checkpoint."
+    }
+  }
+}

@@ -5,6 +5,7 @@ import { delimiter, join, resolve } from 'node:path';
 import { homedir } from 'node:os';
 import type { SimWorldScenario } from '../types.js';
 import { isOperationalEnv } from '../../operational-env.js';
+import { simKitDefaultParent } from '../../simkit/run.js';
 
 const repo = resolve(import.meta.dir, '../../../..');
 
@@ -39,6 +40,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         'guardian/IMMUNE-GUARDIAN-HOST-FACTS-FRESH', '--cell', 'IMMUNE-GUARDIAN-HOST-FACTS-FRESH', '--seeds', '1', '--json'], {
         cwd: repo, stateDir, env: { ...env, HOME: home, TMPDIR: protectedTemp, ELANOUS_TEST_GUARD_EXTRA_OPS_ROOTS: roots }, encoding: 'utf8', timeout: 120_000,
       });
+      const previousRoots = process.env.ELANOUS_TEST_GUARD_EXTRA_OPS_ROOTS;
+      process.env.ELANOUS_TEST_GUARD_EXTRA_OPS_ROOTS = protectedTemp;
+      try {
+        const parent = simKitDefaultParent(protectedTemp, 'simkit');
+        if (parent !== join(homedir(), '.cache', 'simkit')) failures.push(`protected default parent: expected home cache, got ${parent}`);
+      } finally {
+        if (previousRoots === undefined) delete process.env.ELANOUS_TEST_GUARD_EXTRA_OPS_ROOTS;
+        else process.env.ELANOUS_TEST_GUARD_EXTRA_OPS_ROOTS = previousRoots;
+      }
       const success = invoke(protectedTemp);
       if (success.status !== 0) failures.push(`protected TMPDIR: expected success, got ${success.status}: ${success.stderr} ${success.stdout}`);
       let receipt: { verdict?: string; runs?: Array<{ scene?: string; ok?: boolean }> } | undefined;

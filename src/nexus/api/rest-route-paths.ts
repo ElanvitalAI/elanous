@@ -32,6 +32,12 @@
  *  bun test test/rest-route-paths-single-home.test.ts
  *  ``` */
 
+/** `GET /v1/quick/files` — owner-only name search in selected project folders. */
+export const QUICK_FILES_PATH = '/v1/quick/files';
+
+/** `GET /v1/glance` — owner-only lock-screen summary. */
+export const GLANCE_PATH = '/v1/glance';
+
 /** `POST /v1/design-direction` — owner-authenticated repository design direction selection. */
 export const DESIGN_DIRECTION_PATH = '/v1/design-direction';
 
@@ -46,6 +52,11 @@ export const DESIGN_PREVIEW_PATH_PREFIX = '/v1/design-previews/';
 
 /** `GET|POST /v1/design/boards` — design boards of the resolved project (DESIGN-RAIL-HOME). */
 export const DESIGN_BOARDS_PATH = '/v1/design/boards';
+export const DESIGN_LINKS_PATH = '/v1/design/links';
+/** `GET|PUT /v1/design/docs`: the documents of the resolved project (design-docs.ts). */
+export const DESIGN_DOCS_PATH = '/v1/design/docs';
+/** `POST /v1/draw/ask`: a sentence draws into the drawing open in the chat (src/design/docs/draw-ask.ts). */
+export const DRAW_ASK_PATH = '/v1/draw/ask';
 
 /** `GET|PUT /v1/design/boards/<id>` — one design board. */
 export const DESIGN_BOARD_PATH_PREFIX = '/v1/design/boards/';
@@ -104,3 +115,38 @@ export const MEMBER_ORG_CODE_PATH = '/v1/members/org-code';
 export const MISSION_WORKBENCH_PATH = '/v1/els/mission-workbench';
 
 export const DESKTOP_CAPSULE_DETAIL_PATH = '/v1/desktop/capsule-detail';
+
+/** `/v1/saved…` — SAVED-THINGS: what the person kept on this computer (갈무리). Owner only. */
+export const SAVED_PATH = '/v1/saved';
+
+/** `/v1/actions` and `/v1/actions/run` — PHONE-ACTIONS-ONE-LIST: what a button may do, and one press. Owner only. */
+export const ACTIONS_PATH = '/v1/actions';
+
+/** One owner-only persistent quick text store for all surfaces. */
+export const QUICK_TEXTS_PATH = '/v1/quick/texts';
+/** `/v1/quick/copied` — persistent clipboard history from this computer. */
+export const COPIED_THINGS_PATH = '/v1/quick/copied';
+
+/** Owner-only desktop quick links. */
+export const QUICK_LINKS_PATH = '/v1/quick/links';
+/** `/v1/quick/find` — owner-only search across local programs and files. */
+export const QUICK_FIND_PATH = '/v1/quick/find';
+/** `/v1/quick/open` — owner-only local open or phone offer for a program or file. */
+export const QUICK_OPEN_PATH = '/v1/quick/open';
+
+/** `POST /v1/places/lookup` — MAP-PLACE-BOOK-BY-DISTRICT: local Korean shop lookup by district. Owner only. */
+export const PLACES_LOOKUP_PATH = '/v1/places/lookup';
+
+/** `/v1/event-rules` — EVENT-RULES: the owner's automation rules and what came in for them. Owner only. */
+export const EVENT_RULES_PATH = '/v1/event-rules';
+/** `POST /v1/event-rules/in` — one event of one rule. The path may end in the value of an address, so nothing may write it into a log. */
+export const EVENT_IN_PATH = `${EVENT_RULES_PATH}/in`;
+
+/** `/v1/writing-style` — ELANOUS-WRITES-THE-WAY-I-WRITE: local work/private writing style profiles. Owner only. */
+export const WRITING_STYLE_PATH = '/v1/writing-style';
+
+/** `/v1/sessions/store/missing` — CHATS-DROPPED-BY-AN-OLDER-VERSION-COME-BACK: count or restore omitted chat files. Owner only. */
+export const SESSIONS_MISSING_PATH = '/v1/sessions/store/missing';
+
+/** `POST /v1/strip/register` — bind a Live Activity token to its authenticated phone. */
+export const STRIP_REGISTER_PATH = '/v1/strip/register';

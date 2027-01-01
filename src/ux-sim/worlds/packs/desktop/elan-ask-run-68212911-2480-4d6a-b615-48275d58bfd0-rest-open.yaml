@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: ELAN-ASK-RUN-68212911-2480-4D6A-B615-48275D58BFD0-REST-OPEN
+    module: src/ux-sim/sim-world/desktop/elan-ask-run-68212911-2480-4d6a-b615-48275d58bfd0-rest-open.ts

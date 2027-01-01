@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINGRID-THREE-WAYS-SIDE-BY-SIDE": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Partial evidence: concurrency, failed start, closed card, and unknown measurements are covered; cancellation midway is not covered."
+    }
+  }
+}

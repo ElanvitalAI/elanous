@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GUEST-DAY-DRILL-TIMED
+    module: src/ux-sim/sim-world/supervisors/GUEST-DAY-DRILL-TIMED.ts

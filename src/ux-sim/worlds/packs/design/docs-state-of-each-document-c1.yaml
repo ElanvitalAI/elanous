@@ -1,0 +1,5 @@
+schema: 1
+world: design
+scenarios:
+  - id: DOCS-STATE-OF-EACH-DOCUMENT-C1
+    module: src/ux-sim/sim-world/design/docs-state-of-each-document-c1.ts

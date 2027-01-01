@@ -37,6 +37,9 @@ export async function executePromptNode(
       // even though the final parsed value is JSON.
       ...(ctx.onTokenChunk !== undefined ? { onPartialChunk: ctx.onTokenChunk } : {}),
     });
+    if (!text.trim()) {
+      return { ok: false, output: text, error: 'prompt: response was empty', durationMs: Date.now() - startedAt };
+    }
     // output_format → parse JSON, surface failure as ok=false.
     if (node.output_format) {
       try {

@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { generateStructuredDesign } from './structured-design.js';
 import { exportEditableDiagram } from './editable-exports.js';
 import { missingPdfBodySections } from './pdf-body.js';
+import { findLocalChromium, inspectPdfWithParse, renderDiagramPngWithChromium, renderHtmlPdfWithChromium } from './browser-renderer.js';
 
 type Data = Record<string, unknown>;
 const asObject = (value: unknown): Data => value && typeof value === 'object' && !Array.isArray(value) ? value as Data : {};
@@ -214,6 +215,7 @@ function validateReferenceQuality(html: string, source: string): { provider: 'gc
   return { provider: provider as 'gcp' | 'aws' | 'local' | 'generic', iconLibraryUrl, verifiedIcons: images.length };
 }
 
+async function main(): Promise<void> {
 let ownedRun: OwnedRun | undefined;
 let ownEmptyLock = '';
 try {
@@ -277,18 +279,29 @@ try {
     writeFileSync(join(stageDir, 'architecture.svg'), exports.svg, { flag: 'wx' });
     console.log(JSON.stringify({ outcome: 'ok', htmlPath, sourcePath, elements, verifiedIcons: quality.verifiedIcons }));
   } else if (step === 'diagram') {
-    const { rendererDir, renderer } = resourcePaths(input);
-    validateExcalidraw(readFileSync(filePath(sourcePath, 'architecture.excalidraw'), 'utf8'));
-    ensureRendererAddon(rendererDir);
-    run(['uv', 'run', '--extra', 'python-engines', 'python', renderer, sourcePath, '--output', pngPath], rendererDir);
+    const source = readFileSync(filePath(sourcePath, 'architecture.excalidraw'), 'utf8');
+    validateExcalidraw(source);
+    const localChromium = findLocalChromium();
+    if (localChromium) {
+      await renderDiagramPngWithChromium(exportEditableDiagram(source).svg, pngPath, localChromium);
+    } else {
+      const { rendererDir, renderer } = resourcePaths(input);
+      ensureRendererAddon(rendererDir);
+      run(['uv', 'run', '--extra', 'python-engines', 'python', renderer, sourcePath, '--output', pngPath], rendererDir);
+    }
     if (!existsSync(pngPath) || readFileSync(pngPath).subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') throw new Error('diagram PNG not rendered');
     console.log(JSON.stringify({ outcome: 'ok', sourcePath, pngPath }));
   } else if (step === 'pdf') {
-    const { rendererDir, pdfConverter } = resourcePaths(input);
     validateHtml(readFileSync(filePath(htmlPath, 'architecture.html'), 'utf8'));
     filePath(pngPath, 'architecture.png');
-    ensureRendererAddon(rendererDir);
-    run(['uv', 'run', '--extra', 'python-engines', 'python', pdfConverter, htmlPath], rendererDir);
+    const localChromium = findLocalChromium();
+    if (localChromium) {
+      await renderHtmlPdfWithChromium(htmlPath, pdfPath, localChromium);
+    } else {
+      const { rendererDir, pdfConverter } = resourcePaths(input);
+      ensureRendererAddon(rendererDir);
+      run(['uv', 'run', '--extra', 'python-engines', 'python', pdfConverter, htmlPath], rendererDir);
+    }
     if (!existsSync(pdfPath) || readFileSync(pdfPath).subarray(0, 4).toString() !== '%PDF') throw new Error('architecture PDF not rendered');
     console.log(JSON.stringify({ outcome: 'ok', htmlPath, pdfPath }));
   } else if (step === 'verify') {
@@ -305,10 +318,7 @@ try {
     const pdf = readFileSync(filePath(pdfPath, 'architecture.pdf'));
     if (png.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') throw new Error('PNG signature invalid');
     if (pdf.subarray(0, 4).toString() !== '%PDF') throw new Error('PDF signature invalid');
-    const { rendererDir } = resourcePaths(input);
-    const inspected = JSON.parse(run(['uv', 'run', '--extra', 'python-engines', 'python', '-c',
-      'import json,pymupdf,sys; doc=pymupdf.open(sys.argv[1]); blocks=lambda p: sorted((b for b in p.get_text("blocks") if isinstance(b[4],str)),key=lambda b:(b[0]>=p.rect.width/2,b[1],b[0])); text=chr(10).join(chr(10).join(b[4] for b in blocks(p)) for p in doc if p.number>=1); print(json.dumps({"pages":len(doc),"text":text},ensure_ascii=False))',
-      pdfPath], rendererDir)) as { pages: number; text: string };
+    const inspected = await inspectPdfWithParse(pdf);
     const text = inspected.text;
     if (str(input.structuredDesignPath) && (!text.includes('구성 요소 표') || !text.includes('선택 패턴')))
       throw new Error('structured PDF missing component table or selected pattern');
@@ -340,3 +350,6 @@ try {
   if (ownEmptyLock) rmSync(ownEmptyLock, { force: true });
   console.log(JSON.stringify({ outcome: 'fail', error: error instanceof Error ? error.message : String(error) }));
 }
+}
+
+await main();

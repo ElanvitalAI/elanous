@@ -1,4 +1,4 @@
-// Done when: a replayed KD human.needed (delegated) becomes one ledger decision whose id keys the Work Needs you card.
+// Done when: a replayed demo human.needed (delegated) becomes one ledger decision whose id keys the Work Needs you card.
 // Done when: a delegated ask reaches no Telegram card and no phone push; a first-class ask reaches both (tier routing).
 // Done when: answering the delegated ask on a Rooms card decides the ledger, the Work card closes and the Elan resumes
 //            (a human.replied line on its organ) — one answer, every surface closed.
@@ -6,7 +6,9 @@
 import { join } from 'node:path';
 import { DecisionLedger } from '../../../decisions/decision-ledger.js';
 import { DecisionCardService, type CardRef, type CardTransport, type CardView } from '../../../decisions/decision-cards.js';
-import { webPushDecisionTransport, webPushRings, webPushUrgency } from '../../../decisions/web-push-decision-cards.js';
+import { webPushRings, webPushUrgency } from '../../../decisions/web-push-decision-cards.js';
+import { decisionNotices } from '../../../notices/decision-notices.js';
+import { withTrialDoor } from '../../../notices/trial-door.js';
 import { roomsDecisions } from '../../../rooms/room-decisions.js';
 import { createRoomLedger, type RoomPrincipal } from '../../../rooms/room-ledger.js';
 import { readRoomsPolicy } from '../../../rooms/room-policy.js';
@@ -18,7 +20,7 @@ import { workBoard } from '../../../work-canvas/work-board.js';
 import { workCanvasPolicy } from '../../../work-canvas/work-policy.js';
 import type { SimWorldScenario } from '../types.js';
 
-// The KD event-prep run (kd-event-prep gen 3 · 12-03) trimmed to the lines the ask needs — shapes as the runner wrote them.
+// The demo event-prep run (demo-event-prep gen 3 · 12-03) trimmed to the lines the ask needs — shapes as the runner wrote them.
 const KD = [
   { type: 'goal.received', gen: 3, goal: 'Every RFP unit has an artifact', project: 'NURION fair' },
   { type: 'organ.formed', gen: 3, title: 'Event prep organ',
@@ -40,7 +42,7 @@ const FIRST_CLASS = [
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'DESKTOP-HITL-CARD-CLOSE-ALL',
   title: 'An Elan ask is one decision: tiered notifications, answered once, closed everywhere, the Elan resumes',
-  async run(ctx) {
+  run: (ctx) => withTrialDoor(ctx.universeRoot, async (door) => {
     let clock = Date.parse('2026-12-03T20:50:00.000Z');
     const now = () => new Date(clock);
     const decisions = new DecisionLedger({ stateDir: join(ctx.universeRoot, 'state'), now, resolveVersion: () => ({ released: '0.4.5', dev: '0.4.6', codename: null }), pointToBus: () => undefined });
@@ -48,41 +50,37 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const store = createOrganEventStore({ dir: join(ctx.universeRoot, 'organs'), policy, ledger: createArtifactsLedger(join(ctx.universeRoot, 'artifacts'), policy), now, stampAsk: askStamper({ ledger: decisions, now }) });
     const tgSent: CardView[] = [];
     const tgEdits: CardView[] = [];
-    const pushes: Array<{ title: string; body?: string; url?: string; tag?: string; data?: unknown }> = [];
     const telegram: CardTransport = {
       platform: 'telegram', ownerChats: async () => ['owner'],
       send: async (chat, view) => { tgSent.push(view); return { chat, message: String(tgSent.length) }; },
       edit: async (_ref: CardRef, view) => { tgEdits.push(view); }, notify: async () => {},
     };
-    const phone = webPushDecisionTransport(decisions, {
-      subscriptions: (() => [{ endpoint: 'fake-phone' }]) as never,
-      push: (async (payload: (typeof pushes)[number]) => { pushes.push(payload); return { attempted: 1, delivered: 1 }; }) as never,
-    });
+    const phone = decisionNotices(decisions, now);
     // The daemon's filters: Telegram by the tier's switch, phone push by urgency ⊕ tier (src/nexus/index.ts · telegram-decision-cards.ts).
     const tg = new DecisionCardService({ ledger: decisions, transport: telegram, ownerIds: ['owner'], now, signer: null, statePath: join(ctx.universeRoot, 'tg.json'),
       sendFilter: (entry) => decisionSurfaces(entry).telegram });
     const web = new DecisionCardService({ ledger: decisions, transport: phone, ownerIds: [], now, signer: null, statePath: join(ctx.universeRoot, 'push.json'),
       sendFilter: (entry, at) => webPushRings(webPushUrgency(entry, at)) });
-    await tg.tick(); await web.tick();
+    await tg.tick(); await web.tick(); await door.pass();
 
-    // 1 — the replayed KD ask (delegated by default).
+    // 1 — the replayed demo ask (delegated by default).
     store.append('kd-event-prep', KD, { reset: true });
     const asked = store.all('kd-event-prep')!.find((e) => e.type === 'human.needed')!;
     const delegatedId = typeof asked.decisionId === 'string' ? asked.decisionId : '';
     const needs = () => workBoard(store.all('kd-event-prep')!, policy, now()).columns.find((c) => c.label === 'Needs you')!.cards.map((c) => c.id);
     const stampOk = delegatedId !== '' && decisions.show(delegatedId).status === 'open' && needs().join() === delegatedId && asked.tier === 'delegated';
     ctx.recorder.event('desktop.hitl.stamp', { decisionId: delegatedId, needs: needs(), tier: asked.tier ?? null });
-    await tg.tick(); await web.tick();
-    const quietOk = tgSent.length === 0 && pushes.length === 0;
+    await tg.tick(); await web.tick(); await door.pass();
+    const quietOk = tgSent.length === 0 && door.sent.length === 0;
 
     // 2 — a first-class ask: Telegram card ⊕ phone push.
     clock += 60_000;
     store.append('kd-event-prep', FIRST_CLASS);
     const loud = store.all('kd-event-prep')!.filter((e) => e.type === 'human.needed').at(-1)!;
     const firstId = typeof loud.decisionId === 'string' ? loud.decisionId : '';
-    await tg.tick(); await web.tick();
-    const loudOk = firstId !== '' && loud.default === 'b' && tgSent.length === 1 && tgSent[0]!.text.includes(firstId) && pushes.length === 1 && pushes[0]!.tag === `decision-${firstId}`;
-    ctx.recorder.event('desktop.hitl.tiers', { quiet: { telegram: 0, push: 0 }, loud: { telegram: tgSent.length, push: pushes.length }, firstId });
+    await tg.tick(); await web.tick(); await door.pass();
+    const loudOk = firstId !== '' && loud.default === 'b' && tgSent.length === 1 && tgSent[0]!.text.includes(firstId) && door.sent.length === 1 && door.sent[0]!.payload.tag === `decision-${firstId}`;
+    ctx.recorder.event('desktop.hitl.tiers', { quiet: { telegram: 0, push: 0 }, loud: { telegram: tgSent.length, push: door.sent.length }, firstId });
 
     // 3 — the delegated ask answered on a Rooms card (the room's people · first answer closes).
     const roomsPolicy = readRoomsPolicy();
@@ -108,15 +106,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // 4 — the first-class ask answered on Telegram: the Work card, the phone notification and the Rooms card all close.
     clock += 60_000;
     const tap = await tg.tap('owner', `dec:${firstId}:b`);
-    await tg.tick(); await web.tick();
+    await tg.tick(); await web.tick(); await door.pass();
     const resumedAfter = syncAskAnswers({ store, ledger: decisions }).replied;
     const api = createRoomsApi({ ledger: rooms, policy: roomsPolicy, decisions: gate, authenticate: () => ({ principal: owner, operator: true }) });
     const page = await (await api.handle(new Request(`http://nexus/v1/rooms/${room.value.id}/messages?after=0`)))!.json() as { cards: Record<string, { choice: string; byName?: string }> };
     const late = rooms.answerCard(owner, room.value.id, loudCard.value.message.id, 'ok', gate.decide);
     const closeOk = tap.kind === 'decided' && resumedAfter === 1 && needs().length === 0 && tgEdits.length === 1 && tgEdits[0]!.buttons.length === 0 &&
-      pushes.length === 2 && JSON.stringify(pushes[1]!.data) === '{"silent":true}' && page.cards[loudCard.value.message.id]?.choice === 'cut' &&
+      door.sent.length === 2 && JSON.stringify(door.sent[1]!.payload.data) === '{"silent":true}' && page.cards[loudCard.value.message.id]?.choice === 'cut' &&
       !late.ok && late.status === 409;
-    ctx.recorder.event('desktop.hitl.close-all', { tap: tap.kind, needs: needs(), telegramEdits: tgEdits.length, pushes: pushes.length, roomCard: page.cards[loudCard.value.message.id] ?? null, lateAnswer: late.ok ? 'accepted' : late.status });
+    ctx.recorder.event('desktop.hitl.close-all', { tap: tap.kind, needs: needs(), telegramEdits: tgEdits.length, pushes: door.sent.length, roomCard: page.cards[loudCard.value.message.id] ?? null, lateAnswer: late.ok ? 'accepted' : late.status });
 
     const checks = [
       { ok: stampOk, reason: 'The replayed ask did not become one open ledger decision keying the Needs you card' },
@@ -128,5 +126,5 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     for (const check of checks) ctx.recorder.event('desktop.hitl.check', check);
     const failure = checks.find((check) => !check.ok);
     return failure ? { ok: false, reason: failure.reason, diff: failure.reason } : { ok: true };
-  },
+  }),
 }];

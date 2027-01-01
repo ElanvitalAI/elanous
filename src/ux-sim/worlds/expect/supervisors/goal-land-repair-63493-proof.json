@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63493-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The capsule security and large listing paths both execute."
+    }
+  }
+}

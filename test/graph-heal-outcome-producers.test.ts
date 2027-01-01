@@ -15,8 +15,9 @@ import { goalCauseObservedFromFailureClassification, triageActionFor } from '../
  *  ⛔ 이 자는 「따르는 수」가 아니라 «못 내는 수»를 센다 — 따르는 수는 좋은 변경으로도 자란다.
  *  ⛔ 아직 못 내는 것을 «지워서» 통과시키지 않는다(대표 이 요구한 능력이다). 수가 «줄기만» 하면 된다. */
 describe('heal 결과에 생산자가 있나', () => {
+  const defaultLoopFile = join(defaultGraphsDir(), 'default-loop.yaml');
   const spec = parseGraphTemplateYaml(
-    readFileSync(join(defaultGraphsDir(), 'default-loop.yaml'), 'utf8'), 'default-loop.yaml',
+    readFileSync(defaultLoopFile, 'utf8'), 'default-loop.yaml', defaultLoopFile,
   ).template;
   const healOutcomes = Object.keys(spec!.edges.find((e) => e.from === 'heal')?.map ?? {});
 

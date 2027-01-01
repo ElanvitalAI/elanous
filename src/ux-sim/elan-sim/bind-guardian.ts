@@ -1,6 +1,5 @@
 // Bind the real guardian pulse to an isolated, network-free simulation universe.
 import { join } from 'node:path';
-import hqDevice from '../worlds/fixtures/guardian-hq-memory.json';
 import { fileMemory } from '../../judge-butler/memory.js';
 import { GUARDIAN_DEMOTERS, GUARDIAN_ID, GUARDIAN_SUPERVISOR, type GuardianPorts, type GuardianView } from '../../guardian-agent/body.js';
 import { runResidentPulse } from '../../guardian-agent/pulse.js';
@@ -9,6 +8,11 @@ import { runOwnInboxPass } from '../../loop-agent/own-inbox-pass.js';
 import { patrolStatePath, runResPatrolWith } from '../../res-policy/patrol-run.js';
 import { readResourceLedger, recordResDecision, recordResourceObservations } from '../../resource-ledger/resource-ledger.js';
 import type { ElanSimEvent, World } from './binder.js';
+import type { SceneDetection } from './scene.js';
+import { raise, readIncidents } from '../../kit/incident/index.js';
+import { liveIncidentIo } from '../../kit/incident/live.js';
+import { defaultMsgStorePath } from '../../msg/msg-path.js';
+import { readSeatBell, seatBellPath } from '../../msg/seat-bell.js';
 
 export function bindGuardian(stateRoot: string, defDir: string, world: World, emit: (event: Omit<ElanSimEvent, 'tick'>) => void) {
   const memory = fileMemory(stateRoot, { agent: GUARDIAN_ID, supervisor: GUARDIAN_SUPERVISOR, demoters: GUARDIAN_DEMOTERS });
@@ -24,7 +28,22 @@ export function bindGuardian(stateRoot: string, defDir: string, world: World, em
     emit({ kind: 'mail', from: 'GUARDIAN', to, detail: body });
     return 1;
   };
-  return async (now: Date) => {
+  return async (now: Date, detections: readonly SceneDetection[] = []) => {
+    if (detections.length) {
+      const io = liveIncidentIo(stateRoot, (_key, to, body) => { emit({ kind: 'mail', from: 'GUARDIAN', to, detail: body }); });
+      if (!io) throw new Error('incident policy unavailable');
+      for (const detection of detections) {
+        const result = raise(io, detection, now);
+        if (result.outcome !== 'opened') throw new Error(`incident ${detection.key}: ${result.error ?? result.outcome}`);
+        const row = readIncidents(io).find(i => i.key === detection.key);
+        if (!row || row.owner !== detection.owner || row.meta.detectors[0] !== detection.by) throw new Error(`incident ${detection.key}: ledger row missing`);
+        if (row.meta.pendingNotices?.length) throw new Error(`incident ${detection.key}: notification not delivered`);
+        emit({ kind: 'incident', from: detection.by, to: row.owner, detail: row.key });
+        if (row.owner.toUpperCase() === detection.by.toUpperCase()) {
+          emit({ kind: 'bell', from: detection.by, to: row.owner, detail: row.key });
+        }
+      }
+    }
     const view: GuardianView = { now, probes: [], procs: new Map(), registry: new Map(), ready: null, hands: null };
     const ports: GuardianPorts = { memory, kill: () => ({ killed: [], skipped: [] }), writeRoute: () => {}, post, audit: () => {} };
     const report = runResidentPulse({ stateRoot, defDir, now, clock: () => now.getTime(), memory, probes: () => [], fuelSnapshot: () => null,
@@ -43,7 +62,7 @@ export function bindGuardian(stateRoot: string, defDir: string, world: World, em
         now: () => now, config: () => ({ mode: 'live' }), ledger: () => readResourceLedger(ledger),
         processTable: () => [...processes],
         localMemory: () => ({ swapUsedMb, swapTotalMb, memoryAvailablePercent }),
-        localHost: () => typeof world.context.host === 'string' ? world.context.host : hqDevice.host, inflightDir: () => join(stateRoot, 'inflight'), alive: () => false,
+        localHost: () => typeof world.context.host === 'string' ? world.context.host : 'local', inflightDir: () => join(stateRoot, 'inflight'), alive: () => false,
         currentVersion: '0.4.28', staleProcessAgeSec: 3_600,
         recordObservations: events => {
           recordResourceObservations(events, ledger);

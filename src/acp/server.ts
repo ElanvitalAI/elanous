@@ -26,10 +26,15 @@
 //
 // Related: src/acp/client.ts (elanous-as-client path — pre-MT5 work).
 
+import { beginRunningTurn, beginWaitingForYou } from './running-turns.js';
+import { takeCellFolder } from '../desktop-overview/cells-after-update.js';
+import { approvalWaits, chatNotice } from '../notices/chat-notices.js';
 import halfAnswerPolicy from '../../graphs/policies/chat-half-answer.yaml';
 import toolApprovalPolicy from '../../graphs/policies/tool-approval.yaml';
 import { ACP_LOGIN_METHOD_ID, acpAuthMethods } from './auth-methods.js';
-import { turnFailureError } from './turn-failure.js';
+import { turnFailureError, turnFailureKind } from './turn-failure.js';
+import { stopTeamsOf } from '../kit/team-run/run.js';
+import { saysStopTeam } from '../kit/team-run/policy.js';
 // The v1 entry with the unstable set — what SDK 1.5's default entry carried (no schema narrowing).
 import * as acp from '@agentclientprotocol/sdk/unstable';
 import { ndJsonStream, RequestError } from '@agentclientprotocol/sdk';
@@ -47,8 +52,8 @@ import type {
   RequestPermissionRequest, RequestPermissionResponse,
   SessionNotification,
 } from '@agentclientprotocol/sdk/unstable';
-import { randomBytes } from 'node:crypto';
-import { write as writeHalfAnswer, clear as clearHalfAnswer, recover as recoverHalfAnswer, keepStopped, answerSaved } from './half-answer.js';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { write as writeHalfAnswer, clear as clearHalfAnswer, recover as recoverHalfAnswer, keepStopped, keepFailed, answerSaved } from './half-answer.js';
 
 const halfAnswerIntervalMs = Number(halfAnswerPolicy.interval_ms);
 import type { NormalizedAttachment } from './content-blocks.js';
@@ -80,7 +85,9 @@ import {
 } from './elanous-extensions.js';
 import { createMissionTurnEmitter } from './mission-turn-emit.js';
 import { ElanousAwarePeers } from './elanous-aware-peers.js';
-import { enqueuePendingUserInput } from '../session/pending-input.js';
+import { enqueuePendingUserInput, removePendingUserInput } from '../session/pending-input.js';
+import { takeMessage, takenMessage } from './taken-messages.js';
+import { addHeld, heldSentence, readHeld, writeHeld, type HeldMessage } from './held-messages.js';
 import {
   ELANOUS_ASK_CANCEL_METHOD,
   ELANOUS_APPROVAL_ENDED_METHOD,
@@ -109,7 +116,7 @@ import {
 import { detectMime, isTextMime } from './fs-mime.js';
 import { createScreenEntryService, type ScreenEntryDeps } from '../rtcu/screen-entry.js';
 import { rgJsonMatchesAsync } from '../tool-runtime/ripgrep-core.js';
-import { adoptSession, appendMessage, loadSession } from '../session/index.js';
+import { adoptSession, appendMessage, loadSession, sessionRoot } from '../session/index.js';
 // ⛔ 툴 추적은 «떼어낸» 모듈이 갖는다 — 시험이 「모양」이 아니라 「동작」을 물게 하려고(리뷰 must-fix).
 import { persistAcpToolTrace } from './tool-trace.js';
 import { toolFailure } from './tool-outcome.js';
@@ -122,6 +129,11 @@ import type { McpToolAsk } from '../mcp/tool-asks.js';
 import { automationMayUse } from './automation-tools.js';
 import { readInputSourceMeta } from './input-source-meta.js';
 import { acpApprovalTitle, createAcpSessionApprovalPolicy, type AcpToolApprovalResult } from './tool-approval.js';
+import { canLose } from './ask-in-words.js';
+import { askFinger, takeFinger, type FingerAsk } from '../auth/finger-proof.js';
+import { phoneFinger } from '../auth/phone-keys.js';
+import { beginPhoneWork } from '../nexus/api/phone-work.js';
+import phoneLimits from '../../graphs/policies/phone-keys.yaml';
 import { projectPwaToolResult, type ToolResultMeta } from '../nexus/api/tool-result-projection.js';
 import type { LlmBrand } from '../llm-vision-capability.js';
 import {
@@ -131,6 +143,10 @@ import {
   type LlmTierSpec,
 } from '../model-tier/llm-tier-map.js';
 import type { ModelTier } from '../model-tier/types.js';
+import { typedLineAllowed } from '../pty-shell/typed-log.js';
+import { notePersonKeys } from '../terminal-hand/person-keys.js';
+import { lookupPreviewTerminal, takeTypedPiece } from '../web-terminal/preview-tap-registry.js';
+import { handTurn, saidAt } from '../browser-shared/hand-hold.js';
 import { setSessionTierOverride } from '../model-tier/session-override.js';
 
 export const ACP_SERVER_SELF_PERFORMER = 'elanous:self';
@@ -246,7 +262,11 @@ export interface AcpServerSession {
   running?: AcpRunningTurn;
   waiting?: AcpWaitingPrompt[];
   /** Stable chat submission identities survive a peer disconnect for this session. */
-  chatMessages?: Map<string, { fingerprint: string; result: Promise<PromptResponse> }>;
+  chatMessages?: Map<string, { fingerprint: string; result: Promise<PromptResponse>; failed?: boolean }>;
+  /** STOP-KEEPS-THE-WAITING-MESSAGES — what waited at a Stop and was neither sent nor removed since. Read from the disk at first use. */
+  held?: HeldMessage[];
+  /** Words said into the running answer that it may not have taken yet. */
+  steered?: { id: string; text: string; at: number }[];
   /** End the approval questions that still wait when the person presses Stop. */
   stopQuestions?: Set<() => void>;
   pendingApprovals?: Set<{ offer: (peer: SessionPeer) => void; withdraw: (peer: SessionPeer) => void }>;
@@ -259,8 +279,11 @@ export interface AcpServerSession {
 }
 
 /** `stopped` stays true for this turn even when the next turn of the session has begun. */
-interface AcpRunningTurn { stopped: boolean; ended: Promise<void> }
-interface AcpWaitingPrompt { owner: object; attended: boolean; start: (run: boolean) => void }
+interface AcpRunningTurn { stopped: boolean; ended: Promise<void>; owner: object }
+/** `off`: taken back · `held`: the person pressed Stop, and it waits for them · `unheld`: the same, but the list could not be written. */
+type WaitEnd = 'run' | 'off' | 'held' | 'unheld';
+/** `message`: a message of the person. A turn that the clock or a tool began has none. `copy`: its page has it all and can hold it itself. */
+interface AcpWaitingPrompt { owner: object; attended: boolean; message?: HeldMessage; copy?: boolean; start: (how: WaitEnd) => void }
 
 /** A person sits in front of this turn's chat. A scheduled turn, or one a tool or the daemon began, has nobody to wait for. */
 function isAttendedChat(meta: PromptRequest['_meta']): boolean {
@@ -269,19 +292,21 @@ function isAttendedChat(meta: PromptRequest['_meta']): boolean {
     && source !== 'scheduled' && source !== 'llm-tool' && source !== 'daemon-api';
 }
 
-/** One turn per session. Resolves with the end of this turn, or null when its sender stopped the message while it waited. */
-async function takeAcpTurn(s: AcpServerSession, owner: object, attended: boolean): Promise<{ turn: AcpRunningTurn; end: () => void } | null> {
+/** One turn per session. Resolves with the end of this turn, or with why it does not run. */
+async function takeAcpTurn(s: AcpServerSession, owner: object, attended: boolean, message?: HeldMessage, copy?: boolean): Promise<{ turn: AcpRunningTurn; end: () => void } | Exclude<WaitEnd, 'run'>> {
   if (s.running) {
-    const run = await new Promise<boolean>((start) => {
-      (s.waiting ??= []).push({ owner, attended, start });
+    const how = await new Promise<WaitEnd>((start) => {
+      (s.waiting ??= []).push({ owner, attended, start, copy, ...(message ? { message } : {}) });
       if (!attended) for (const tell of s.onUnattendedWait ?? []) tell();
     });
-    if (!run) return null;
+    if (how !== 'run') return how;
   }
   let ended!: () => void;
-  const turn: AcpRunningTurn = { stopped: false, ended: new Promise((resolve) => { ended = resolve; }) };
+  const turn: AcpRunningTurn = { stopped: false, owner, ended: new Promise((resolve) => { ended = resolve; }) };
   s.running = turn;
+  const counted = beginRunningTurn(s.id);
   return { turn, end: () => {
+    counted();
     ended();
     if (s.running === turn) startNextAcpTurn(s);
   } };
@@ -289,10 +314,46 @@ async function takeAcpTurn(s: AcpServerSession, owner: object, attended: boolean
 
 function startNextAcpTurn(s: AcpServerSession): void {
   delete s.running;
-  s.waiting?.shift()?.start(true);
+  s.waiting?.shift()?.start('run');
 }
 
-/** Stop the running turn. The next message starts when the turn has ended, or after the grace. */
+function heldOf(s: AcpServerSession): HeldMessage[] {
+  if (!s.held) {
+    try { s.held = readHeld(sessionRoot(), s.id); }
+    catch (error) { s.held = []; debug.log('acp.session', 'held-unreadable', { sessionId: s.id, error: redactSecretText(String(error)) }, { level: 'error' }); }
+  }
+  return s.held;
+}
+function setHeld(s: AcpServerSession, rows: HeldMessage[]): void {
+  // Written first: a list that would not survive a restart is not a list. The caller hears it, and the page keeps its own copy.
+  try { writeHeld(sessionRoot(), s.id, rows); }
+  catch (error) { debug.log('acp.session', 'held-not-written', { sessionId: s.id, error: redactSecretText(String(error)) }, { level: 'error' }); throw error; }
+  s.held = rows;
+}
+const heldList = (s: AcpServerSession): { id: string; text: string; at: number }[] => heldOf(s).map(({ id, text, at }) => ({ id, text, at }));
+
+/** The person pressed Stop: nothing that waits starts by itself. Their messages go to the held list. A turn that the clock or a tool
+ *  began is dropped and its sender hears «cancelled»: its next time comes as usual. True when the list has changed. */
+function holdWaiting(s: AcpServerSession, only?: object): boolean {
+  // `only`: a phone stops what it said itself. What another window put into the line goes on.
+  const waiting = s.waiting?.filter((entry) => !only || entry.owner === only) ?? [];
+  if (s.waiting) s.waiting = s.waiting.filter((entry) => !waiting.includes(entry));
+  const steered = only && s.running?.owner !== only ? [] : (s.steered ?? []).filter(({ id }) => removePendingUserInput([id], 'restored-after-interrupt') > 0);
+  if (!only || s.running?.owner === only) delete s.steered;
+  const rows = [...steered.map((m) => ({ ...m, prompt: [{ type: 'text', text: m.text }] })), ...waiting.flatMap(({ message }) => message ? [message] : [])];
+  let written = true;
+  if (rows.length) try { setHeld(s, addHeld(heldOf(s), rows)); } catch {
+    // A page takes its message back. The others have no list of their own: theirs stand here while the service runs.
+    written = false;
+    const back = new Set(waiting.flatMap(({ message, copy }) => message && copy ? [message.id] : []));
+    s.held = addHeld(heldOf(s), rows.filter((m) => !back.has(m.id)));
+  }
+  for (const entry of waiting) entry.start(!entry.message ? 'off' : entry.copy && !written ? 'unheld' : 'held');
+  if (rows.length || waiting.length) debug.log('acp.session', 'held', { sessionId: s.id, messages: rows.length, dropped: waiting.filter((entry) => !entry.message).length });
+  return rows.length > 0;
+}
+
+/** Stop the running turn. What still waits in the line starts when the turn has ended, or after the grace. */
 function stopAcpTurn(s: AcpServerSession): void {
   s.aborted = true;
   for (const end of s.stopQuestions ?? []) end();
@@ -892,6 +953,10 @@ export interface AcpTurnContext {
   audience?: AcpAudience;
   /** True only for a web/WS bridge connection. Absent = false (native ACP). */
   webClient?: boolean;
+  /** True when that page stands on another computer or on the person's phone: a window here is not in front of the person. */
+  elsewhere?: boolean;
+  /** When the message reached this service, before it waited for the running turn. */
+  arrivedAt?: number;
   /** Resolve-check; stop early if the parent cancelled the turn. */
   isAborted: () => boolean;
   /** Push a text chunk back to the client. The server wraps this in
@@ -962,6 +1027,10 @@ export interface AcpTurnContext {
     signal?: AbortSignal;
     /** Set for a connected server's tool that has to be asked about. */
     mcpAsk?: McpToolAsk;
+    /** What the command would do, in plain words, when the closed place stopped it (HARMLESS-COMMANDS-DO-NOT-ASK). */
+    plain?: { readonly en: string; readonly ko: string };
+    /** It replaces or empties a file with something in it: a phone's yes needs the finger (OVERWRITING-NEEDS-THE-FINGER). */
+    finger?: boolean;
   }) => Promise<AcpApprovalDecision>;
   /** The session-scoped gate used by core-turn tool dispatchers. */
   approveTool?: (req: Parameters<AcpTurnContext['requestApproval']>[0]) => Promise<AcpToolApprovalResult>;
@@ -1161,7 +1230,13 @@ interface SessionPeer {
   /** H-1 — this connection's own caller class (decided at its upgrade). Operator-only envelopes
    *  (`debug.line`) are delivered per peer on this, never on the requester's class. */
   audience: AcpAudience;
+  /** Opened with the key of this phone. */
+  phone?: string;
 }
+
+/** All of what a tool is about to do, for the person who signs it. */
+const toolWords = (tool: string, args: Readonly<Record<string, unknown>> | undefined, answer: string): string =>
+  [tool, ...Object.entries(args ?? {}).map(([name, value]) => `${name}: ${typeof value === 'string' ? value : JSON.stringify(value)}`), answer].join('\n');
 
 function isFeedbackTextUpdate(update: unknown): boolean {
   if (!update || typeof update !== 'object') return false;
@@ -1205,6 +1280,9 @@ function wireAcpConnection(
   localDesktop = false,
   webClient = false,
   caughtUp: () => Promise<void> = () => Promise.resolve(),
+  phone?: AcpTransportConnection['phone'],
+  ended: () => AcpTransportConnection['ended'] = () => undefined,
+  elsewhere = false,
 ): acp.AgentConnection {
   const { sessions, sessionPeers, awarePeers, plainEnvelopeLogged, dualRole, approvalPolicy, opts } = ctx;
   // 2026-05-13 (M2 of AskUserQuestion cross-surface) — bound connection
@@ -1246,8 +1324,11 @@ function wireAcpConnection(
     },
     peerId: null,
     audience,
+    ...(phone ? { phone: phone.id } : {}),
   };
   const ownedSessionIds = new Set<string>();
+  /** This connection has only sent turns of the clock or of a tool. Unknown before the first turn. */
+  let onlyMachine: boolean | undefined;
   const advertisedSessionModels = new Map<string, SessionModelState>();
 
   const registerPeer = (sessionId: string): void => {
@@ -1333,7 +1414,7 @@ function wireAcpConnection(
       delivered += 1;
       tasks.push(opts2?.via ? opts2.via(p) : p.sessionUpdate({ sessionId, update }));
     }
-    {
+    if (opts2?.termGate !== 'terminalInputActivity') { // one for each typed key: no line (typed-log.ts)
       debug.log('acp.broadcast', 'fanout', () => ({
         sessionId,
         kind: extractUpdateKind(update),
@@ -1347,6 +1428,12 @@ function wireAcpConnection(
     }
     await Promise.allSettled(tasks);
     return { delivered };
+  };
+
+  /** Every window of the conversation draws the held list anew. One that does not know it passes over the empty text. */
+  const tellHeld = (s: AcpServerSession): void => {
+    const update = { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '' }, _meta: { elanousTurn: { phase: 'held', held: heldList(s) } } };
+    for (const p of sessionPeers.get(s.id) ?? []) void p.sessionUpdate({ sessionId: s.id, update }).catch(() => undefined);
   };
 
   const pushUiEnvelope = async (
@@ -1403,7 +1490,7 @@ function wireAcpConnection(
   ): Promise<boolean> => {
     if (!sessions.has(sessionId)) return false;
     const text = formatElanousTermEnvelope({ method, payload } as Parameters<typeof formatElanousTermEnvelope>[0]);
-    {
+    if (method !== 'terminalInputActivity') {
       debug.log('webterm.acp', 'envelope.out', () => ({
         sessionId,
         method,
@@ -1579,6 +1666,15 @@ function wireAcpConnection(
       extMethod: (method, params) => client.request(method, params),
       extNotification: (method, params) => client.notify(method, params),
     };
+    /** PHONE-STOPS-ITS-OWN-WORK — the same stop as in this chat, for what this connection said and for nothing another window said. */
+    const stopOwn = (s: AcpServerSession): void => {
+      const running = s.running?.owner === connection;
+      if (holdWaiting(s, connection)) tellHeld(s);
+      if (!running) return;
+      s.saveActiveHalfAnswer?.();
+      stopAcpTurn(s);
+      void stopTeamsOf(s.id, 'The phone that asked stopped it.');
+    };
     if (opts.onHandle) {
       try { opts.onHandle(handle); } catch { /* host error must not abort session */ }
     }
@@ -1738,7 +1834,8 @@ function wireAcpConnection(
         }
         return {};
       }
-      if (!opts.hasSession || !opts.hasSession(sessionId)) {
+      // A conversation whose only answer was stopped may have no history yet, but its held messages must come back.
+      if (!opts.hasSession || (!opts.hasSession(sessionId) && !heldOf({ id: sessionId } as AcpServerSession).length)) {
         throw new Error(`unknown session: ${sessionId}`);
       }
       if (!cwd) {
@@ -1756,46 +1853,102 @@ function wireAcpConnection(
     },
 
     async prompt(req: PromptRequest): Promise<PromptResponse> {
+      const arrivedAt = Date.now();
       const known = sessions.get(req.sessionId);
       if (!known) throw new Error(`unknown session: ${req.sessionId}`);
       const agent = this;
       const chat = req._meta?.elanous;
       const id = chat && typeof chat === 'object' ? (chat as Record<string, unknown>).messageId : undefined;
       const messageId = typeof id === 'string' && id.length > 0 ? id : undefined;
-      const fingerprint = messageId ? JSON.stringify({ prompt: req.prompt, meta: req._meta }) : '';
+      const said = chat && typeof chat === 'object' ? chat as Record<string, unknown> : {};
+      // Without `heldId`: a page that lost its line asks again without it (chat-runtime.ts).
+      const fingerprint = messageId ? JSON.stringify({ prompt: req.prompt, meta: { ...req._meta, elanous: { ...said, heldId: undefined, again: undefined } } }) : '';
+      const source = readInputSourceMeta(req._meta)?.kind;
+      const person = source !== 'scheduled' && source !== 'llm-tool' && source !== 'daemon-api';
+      onlyMachine = !person && onlyMachine !== false;
       if (messageId) {
         const prior = known.chatMessages?.get(messageId);
-        if (prior) {
+        // One that failed may be said again under its id: a page that lost its line does not know how it ended.
+        if (prior && !(prior.failed && prior.fingerprint !== fingerprint)) {
           if (prior.fingerprint !== fingerprint) throw RequestError.invalidParams(undefined, 'message ID reused with different content');
           return prior.result;
         }
+        // It came over the other road of the page (`/v1/prompt/stream`), and that page lost its connection before the answer.
+        if (takenMessage(req.sessionId, messageId, 'stream')) throw RequestError.invalidParams(undefined, 'message ID reused');
+        // The page lost its line and asks for the answer of a held message, and this service does not know it (it began anew, or the
+        // message never came) or it failed. Nobody can say whether it was answered: it is not run by itself, the person decides.
+        if (typeof said.again === 'string') {
+          const here = heldOf(known).find((m) => m.id === messageId || m.id === said.again);
+          return { stopReason: 'cancelled', _meta: { elanousHeld: here?.id ?? 'unsure' } };
+        }
+        const taken = takeMessage(req.sessionId, messageId, 'line');
         let resolve!: (value: PromptResponse) => void;
         let reject!: (error: unknown) => void;
         const result = new Promise<PromptResponse>((yes, no) => { resolve = yes; reject = no; });
-        void result.catch(() => undefined);
-        (known.chatMessages ??= new Map()).set(messageId, { fingerprint, result });
+        const entry: { fingerprint: string; result: Promise<PromptResponse>; failed?: boolean } = { fingerprint, result };
+        void result.then(() => taken.settle(null, entry.failed), () => { entry.failed = true; taken.settle(null, true); });
+        (known.chatMessages ??= new Map()).set(messageId, entry);
         void execute().then(resolve, reject);
         return result;
       }
       return execute();
 
       async function execute(): Promise<PromptResponse> {
-        const waited = known!.running !== undefined;
+        let phoneWorkEnds: (() => void) | undefined;
+        try { return await answer((ends) => { phoneWorkEnds = ends; }); } finally { phoneWorkEnds?.(); }
+      }
+
+      async function answer(phoneWork: (ends: () => void) => void): Promise<PromptResponse> {
+        const s = known!, knowsList = said.heldList === true;
+        const heldAnswer = (elanousHeld: string): PromptResponse => ({ stopReason: 'cancelled', _meta: { elanousHeld } });
+        // The service ended right after Stop, and this page asks for the answer once more: the message still waits.
+        if (messageId && heldOf(s).some((m) => m.id === messageId)) return heldAnswer(messageId);
+        let ask = req;
+        if (typeof said.heldId === 'string') {
+          // «Send» on a held message: exactly that one, as it was written, said at this moment.
+          const kept = heldOf(s).find((m) => m.id === said.heldId);
+          if (!kept) return heldAnswer('gone'); // sent or removed in another window
+          setHeld(s, heldOf(s).filter((m) => m !== kept));
+          const { messageId: _id, typed: _typed, origin: _origin, heldId: _held, chatPhone: _phone, ...written } = kept.meta ?? {};
+          ask = { ...req, prompt: kept.prompt as PromptRequest['prompt'], _meta: { ...req._meta, elanous: { ...said, ...written } } };
+          tellHeld(s);
+        }
+        const words = typeof said.typedText === 'string' ? said.typedText : extractText(ask.prompt);
+        // A window without the list did what its sentence said: it sent the words again.
+        const again = person && !knowsList ? heldOf(s).find((m) => m.told && JSON.stringify(m.prompt) === JSON.stringify(ask.prompt)) : undefined;
+        // Not written: the words go all the same, and only their line in the list stays.
+        if (again) try { setHeld(s, heldOf(s).filter((m) => m !== again)); tellHeld(s); } catch { /* setHeld has said it */ }
+        const message: HeldMessage | undefined = person ? { id: messageId ?? randomUUID(), text: words, at: saidAt(arrivedAt, said.typed) ?? arrivedAt,
+          prompt: ask.prompt, meta: (ask._meta?.elanous ?? {}) as Record<string, unknown>, ...(knowsList ? {} : { told: true as const }) } : undefined;
+        const waited = s.running !== undefined;
+        // «멈춰» alone, while a team of this chat works, ends the team; the message itself then goes its usual way and is answered.
+        if (waited && person && saysStopTeam(words)) void stopTeamsOf(s.id, 'The person wrote «stop» in the chat.');
         const tell = (phase: 'waiting' | 'started'): Promise<unknown> => peer.sessionUpdate({
           sessionId: req.sessionId,
           update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: '' }, _meta: { elanousTurn: { phase } } },
         }).catch(() => undefined);
-        const place = takeAcpTurn(known!, connection, isAttendedChat(req._meta));
+        if (phone && person) phoneWork(beginPhoneWork(phone.id, s.id, () => stopOwn(s)));
+        const place = takeAcpTurn(s, connection, isAttendedChat(req._meta), message, knowsList && ask === req);
         if (waited) await tell('waiting');
-        const taken = await place;
-        if (waited && taken) await tell('started');
-        debug.log('acp.session', 'turn-order', { sessionId: req.sessionId, waited, ran: taken !== null });
-        if (!taken) return { stopReason: 'cancelled' };
-        try { return await agent.runPrompt(req, taken.turn); } finally { taken.end(); }
+        const taken = await place, runs = typeof taken === 'object';
+        // A window that does not know the list opens its answer for the one sentence.
+        if (waited && (runs || (taken === 'held' && !knowsList))) await tell('started');
+        debug.log('acp.session', 'turn-order', { sessionId: req.sessionId, waited, ran: runs });
+        if (taken === 'held') {
+          if (!knowsList) await peer.sessionUpdate({ sessionId: req.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: heldSentence(words) } } }).catch(() => undefined);
+          return heldAnswer(message!.id);
+        }
+        if (taken === 'unheld') {
+          // Its page may never hear this, and offers the message again: then it counts as one that did not go.
+          if (messageId) s.chatMessages!.get(messageId)!.failed = true;
+          return heldAnswer('page');
+        }
+        if (taken === 'off') return { stopReason: 'cancelled' };
+        try { return await agent.runPrompt(ask, taken.turn, arrivedAt); } finally { taken.end(); }
       }
     },
 
-    async runPrompt(req: PromptRequest, turn: AcpRunningTurn): Promise<PromptResponse> {
+    async runPrompt(req: PromptRequest, turn: AcpRunningTurn, arrivedAt: number): Promise<PromptResponse> {
       const s = acpServerBeginPrompt(sessions, dualRole, req.sessionId);
 
       const userText = extractText(req.prompt);
@@ -2069,13 +2222,14 @@ function wireAcpConnection(
           ? (userApproval?.explicitTimeoutMs ?? toolApprovalPolicy.attended_chat_timeout_ms)
           : (userApproval?.timeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS));
         const { toolPermissionOptions } = await import('./approval-options.js');
-        const options = toolPermissionOptions(approvalReq.toolCallId, approvalReq.toolName, String(approvalReq.toolArgs?.locale ?? 'en'), approvalReq.mcpAsk?.every, approvalReq.toolArgs);
+        const options = toolPermissionOptions(approvalReq.toolCallId, approvalReq.toolName, String(approvalReq.toolArgs?.locale ?? 'en'), approvalReq.mcpAsk?.every || !!approvalReq.plain || canLose(approvalReq.toolName, approvalReq.toolArgs), approvalReq.toolArgs);
+        const needsFinger = approvalReq.finger === true || (await import('../graph-runner/needs-finger.js')).toolNeedsFinger(approvalReq.toolName, approvalReq.toolArgs);
         let deadline = timeoutMs === null ? Infinity : Date.now() + timeoutMs;
         let finishPermission!: (response: RequestPermissionResponse) => void;
         const permissionPromise = new Promise<RequestPermissionResponse>((resolve) => { finishPermission = resolve; });
         let settled = false;
-        const offered = new Map<SessionPeer, object>();
-        const pending = { offer(target: SessionPeer) {
+        const offered = new Map<SessionPeer, object>(), refused = new Map<SessionPeer, number>();
+        const pending = { offer(target: SessionPeer, ask?: FingerAsk) {
           const remaining = deadline - Date.now();
           if (settled || remaining <= 0 || offered.has(target) || target.audience !== peer.audience) return;
           const attempt = {};
@@ -2084,15 +2238,36 @@ function wireAcpConnection(
             sessionId: req.sessionId,
             toolCall: { toolCallId: approvalReq.toolCallId, title: acpApprovalTitle(approvalReq.toolName, approvalReq.toolArgs),
               ...(approvalReq.toolArgs !== undefined ? { rawInput: approvalReq.toolArgs } : {}) },
-            options, _meta: { elanousApprovalTimeoutMs: Number.isFinite(remaining) ? remaining : null },
+            options, _meta: { elanousApprovalTimeoutMs: Number.isFinite(remaining) ? remaining : null, ...(needsFinger ? { elanousNeedsFinger: true } : {}), ...(ask ? { elanousFinger: ask } : {}), ...(approvalReq.plain ? { elanousApprovalPlain: approvalReq.plain } : {}), ...(approvalReq.mcpAsk?.serverName ? { elanousToolServer: approvalReq.mcpAsk.serverName } : {}) },
           }).then((response) => {
             if (settled || Date.now() >= deadline || offered.get(target) !== attempt || !sessionPeers.get(req.sessionId)?.has(target)) return;
+            // PHONE-CHAT-YES-IS-REFUSED-HERE: a yes of a phone counts only when it is signed by its owner's finger (PHONE-YES-IS-SIGNED). Without that the question
+            // stays open for every other screen, and is put to the phone again: with what it has to sign, and so that a no is still possible there.
+            const said = response.outcome.outcome === 'selected' ? response.outcome.optionId : undefined;
+            const chosen = options.find((o) => o.optionId === said);
+            if (needsFinger && target.phone && said !== undefined && chosen?.kind !== 'reject_once') {
+              const q = chosen?.kind === 'allow_once' && phoneFinger(target.phone) ? { kind: 'chat' as const, id: `${req.sessionId}/${approvalReq.toolCallId}`, answer: said, text: toolWords(approvalReq.toolName, approvalReq.toolArgs, chosen.name) } : undefined;
+              if (q && takeFinger(target.phone, q, response._meta?.elanousFinger)) { settled = true; finishPermission(response); return; }
+              const times = (refused.get(target) ?? 0) + 1;
+              refused.set(target, times);
+              debug.log('acp.approval', 'phone-yes-refused', { sessionId: req.sessionId, tool: approvalReq.toolName, times });
+              if (times > (q ? phoneLimits.finger_tries : phoneLimits.yes_tries)) return; // a program that says yes for ever is not asked for ever
+              offered.delete(target);
+              return pending.offer(target, q && askFinger(target.phone, q));
+            }
             settled = true;
             finishPermission(response);
           }, () => { /* a disconnected peer is not an answer */ });
         }, withdraw(target: SessionPeer) { offered.delete(target); } };
         (s.pendingApprovals ??= new Set()).add(pending);
         for (const target of sessionPeers.get(req.sessionId) ?? []) pending.offer(target);
+        // ONE-DOOR-FOR-NOTICES: the person may be elsewhere; the list may answer what can be taken back.
+        const noLongerAsked = audience !== 'operator' ? undefined : approvalWaits({ sessionId: req.sessionId, toolCallId: approvalReq.toolCallId, toolName: approvalReq.toolName, args: approvalReq.toolArgs, needsFinger, answer: (yes) => {
+          const option = options.find((o) => o.kind === (yes ? 'allow_once' : 'reject_once'));
+          if (settled || !option || (yes && options.filter((o) => o.kind === 'allow_once').length > 1)) return; // a plain yes does not say which one
+          settled = true;
+          finishPermission({ outcome: { outcome: 'selected', optionId: option.optionId } });
+        } });
         let timer: ReturnType<typeof setTimeout> | null = null;
         let othersWait!: () => void;
         const timeoutPromise = new Promise<'timeout'>((resolve) => {
@@ -2115,6 +2290,7 @@ function wireAcpConnection(
         const abortQuestion = () => endQuestion();
         approvalReq.signal?.addEventListener('abort', abortQuestion, { once: true });
         if (approvalReq.signal?.aborted) abortQuestion();
+        const endWaiting = beginWaitingForYou(req.sessionId);
         try {
           const result = turn.stopped ? 'cancelled' : await Promise.race([
             permissionPromise.then((resp) => resp),
@@ -2135,6 +2311,8 @@ function wireAcpConnection(
           }
         } finally {
           settled = true;
+          endWaiting();
+          noLongerAsked?.();
           s.pendingApprovals?.delete(pending);
           // APPROVAL-CARD-ENDS-WITH-ITS-QUESTION: a card still open in another window would take a press that nothing hears.
           for (const target of offered.keys()) if (target.getAskCaps().askUserQuestion) {
@@ -2321,6 +2499,8 @@ function wireAcpConnection(
         promptMeta: (req as PromptRequest & { _meta?: Record<string, unknown> })._meta,
         audience,
         webClient,
+        ...(elsewhere || phone ? { elsewhere: true } : {}),
+        arrivedAt,
         isAborted: () => turn.stopped,
         push,
         pushWithMeta,
@@ -2470,6 +2650,7 @@ function wireAcpConnection(
         await endAnswer(turn.stopped ? 'cancelled' : 'end_turn');
         return { stopReason: turn.stopped ? 'cancelled' : 'end_turn', _meta: { elanousAnswer: aggregatorAgentText } };
       } catch (err) {
+        saveHalf(); // what was written since the last moment it was kept
         await endAnswer('error');
         // ⚠️ 실패도 반드시 남긴다 — 종전엔 던지고 끝이라 "무출력으로 죽은" 턴의 사유가
         //   호출측에도 로그에도 없었다(이 트랙을 시작하게 만든 증상 그 자체).
@@ -2483,6 +2664,8 @@ function wireAcpConnection(
           error: redactSecretText(err instanceof Error ? err.message : String(err)),
         }, { level: 'error' });
         try { await missionEmitter.end('error'); } catch { /* telemetric */ }
+        if (!turn.stopped) keepFailed(req.sessionId, halfStartedAt, turnFailureKind(err));
+        if (audience === 'operator' && !turn.stopped) chatNotice('answer_failed', req.sessionId);
         throw turnFailureError(err);
       } finally {
         clearInterval(halfTimer);
@@ -2493,11 +2676,19 @@ function wireAcpConnection(
     async cancel(req: CancelNotification): Promise<void> {
       const s = sessions.get(req.sessionId);
       if (!s) return;
-      // The window that waits stops its own message, not the answer another window is reading.
-      const mine = s.waiting?.findIndex((entry) => entry.owner === connection) ?? -1;
-      if (mine >= 0) { s.waiting!.splice(mine, 1)[0]!.start(false); return; }
+      if (onlyMachine) {
+        // An Automation at its time limit, or one that the person ended, ends its own turn only. The line behind it goes on.
+        const mine = s.waiting?.findIndex((entry) => entry.owner === connection) ?? -1;
+        if (mine >= 0) { s.waiting!.splice(mine, 1)[0]!.start('off'); return; }
+        if (s.running?.owner !== connection) return;
+      } else if ((req._meta?.elanous as { forMessage?: unknown } | undefined)?.forMessage !== true) {
+        // Stop, in any window of this conversation. (`forMessage`: a new message ended a wait on a web page, and it goes next.)
+        if (holdWaiting(s)) tellHeld(s);
+      }
       s.saveActiveHalfAnswer?.();
       stopAcpTurn(s);
+      // The members of the team this chat started end with it, also when the tool that started them does not hear the turn's signal.
+      void stopTeamsOf(req.sessionId, 'The chat was stopped.');
     },
 
     /** WT-A-1 — extension methods. Routes `terminal/spawn` ·
@@ -2510,10 +2701,12 @@ function wireAcpConnection(
      *        spawns and registers a new PreviewTerminal · returns terminalId
      *  `terminal/input`  · params: { sessionId, terminalId, data }
      *      → forwards UTF-8 bytes to PreviewTerminal.write()
+     *  `terminal/elsewhere` · params: { sessionId, terminalId }
+     *    → { elsewhere: true | false | null } (does the program in front work on another computer?)
      *  `terminal/resize` · params: { sessionId, terminalId, cols, rows }
      *      → calls PreviewTerminal.resize(cols, rows) */
     async extMethod(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
-      {
+      if (method !== 'terminal/input' || typedLineAllowed('acp', String(params?.terminalId))) {
         debug.log('webterm.acp', 'extMethod.in', () => ({
           method,
           terminalId: (params as { terminalId?: unknown })?.terminalId,
@@ -2556,9 +2749,34 @@ function wireAcpConnection(
           debug.log('acp.steer', 'unknown-session', { sessionId });
           return { accepted: false };
         }
-        enqueuePendingUserInput(sessionId, text);
+        if (saysStopTeam(text)) void stopTeamsOf(sessionId, 'The person wrote «stop» in the chat.');
+        const id = enqueuePendingUserInput(sessionId, text);
+        if (id) (sessions.get(sessionId)!.steered ??= []).push({ id, text, at: Date.now() });
         debug.log('acp.steer', 'accepted', { sessionId });
         return { accepted: true };
+      }
+      // STOP-KEEPS-THE-WAITING-MESSAGES — the list that waits for the person. `add`: a page hands over the messages it had not sent yet.
+      if (method === 'elanous/chat/held') {
+        const s = typeof params.sessionId === 'string' && ownedSessionIds.has(params.sessionId) ? sessions.get(params.sessionId) : undefined;
+        if (!s) throw new Error('unknown chat session');
+        const before = heldOf(s), now = Date.now();
+        if (params.action === 'add' && Array.isArray(params.messages)) {
+          const more = (params.messages as { id?: unknown; text?: unknown; typed?: unknown }[]).flatMap((m) => typeof m?.id === 'string' && typeof m.text === 'string' && m.text
+            // It reached the service after all (its page lost the line before the answer): it is not held to be sent once more.
+            && (!s.chatMessages?.has(m.id) || s.chatMessages.get(m.id)!.failed) && !takenMessage(s.id, m.id, 'stream')
+            ? [{ id: m.id, text: m.text, at: saidAt(now, m.typed) ?? now, prompt: [{ type: 'text', text: m.text }] }] : []);
+          if (more.length) setHeld(s, addHeld(before, more));
+        } else if (params.action === 'remove' && Array.isArray(params.ids)) {
+          const ids = params.ids as unknown[], rows = before.filter((m) => !ids.includes(m.id));
+          if (rows.length < before.length) setHeld(s, rows);
+        }
+        if (heldOf(s) !== before) tellHeld(s);
+        return { held: heldList(s) };
+      }
+      // PHONE-SHELL-KEPT — a phone's kept shell answers to that phone only.
+      if (method.startsWith('terminal/') && params.terminalId !== undefined
+        && !(await import('../web-terminal/phone-shell.js')).mayUseTerminal(params.terminalId, ownedSessionIds, phone)) {
+        return { error: 'unknown_terminal', delivered: false, destroyed: false, reason: 'unknown_terminal' };
       }
       if (method === 'terminal/spawn') {
         const p = params as {
@@ -2571,6 +2789,15 @@ function wireAcpConnection(
           /** TERMINAL-KEEPS-ITS-SCREEN — how far the page has read which shell (null = nothing yet). Pages that send it get
            *  the output they missed, or the screen with its count. */
           readUpTo?: unknown;
+          /** TERMINAL-KEEPS-ITS-TEXT — `fit`: a person sees this page and `cols`/`rows` are its place, so a living shell takes
+           *  that size before its screen is read. `screen`: send the text that scrolled up and the screen in one piece. */
+          fit?: unknown; screen?: unknown;
+          /** Who types with numbered letters (`terminal/input` n): the answer says how far they came (`typed`). */
+          writer?: unknown;
+          /** TERMINAL-TEAM — the tile only shows a shell that is there: when it is gone, nothing starts and its last text comes back. */
+          joinOnly?: unknown;
+          /** A phone wants its shell to go on when Elanous starts again. */
+          outlive?: unknown;
         };
         if (typeof p.sessionId !== 'string') {
           throw new Error('terminal/spawn: sessionId required');
@@ -2582,7 +2809,7 @@ function wireAcpConnection(
         const rows = typeof p.rows === 'number' && p.rows > 0 ? p.rows : 24;
 
         const { lookupPreviewTerminal, findPreviewTerminalsById, attachPreviewTerminal,
-          registerPreviewTerminalForWebTap, unregisterPreviewTerminalForWebTap, shellOfPreviewTerminal } =
+          registerPreviewTerminalForWebTap, unregisterPreviewTerminalForWebTap, shellOfPreviewTerminal, typedUpTo, endPreviewTerminalForWebTap } =
           await import('../web-terminal/preview-tap-registry.js');
 
         // Resolve the spawn dependencies before checking the registry. From the
@@ -2592,6 +2819,24 @@ function wireAcpConnection(
         const desktopPane = /^split-/.test(tid)
           ? await import('../desktop-overview/live-panes.js').catch(() => null)
           : null;
+
+        // PHONE-SHELL-KEPT — asked before the lookup, for the same reason: this one waits for another process.
+        if (phone && p.outlive === true && !findPreviewTerminalsById(tid).some((match) => match.pt.isAlive)) {
+          let joined: Promise<string> | undefined;
+          const read = (p.readUpTo as { shell?: unknown } | null | undefined)?.shell;
+          const ask = { terminalId: tid, cwd, cols, rows, connection: ownedSessionIds, ...(typeof read === 'string' ? { read } : {}), ...(typeof p.shell === 'string' && p.shell ? { shell: p.shell } : {}) };
+          await (await import('../web-terminal/phone-shell.js')).phoneShell(phone, ask, (line) => {
+            const past = line.before();
+            const pt = new PreviewTerminal({
+              cols: line.kept.cols, rows: line.kept.rows, cwd, termName: 'xterm-256color', useRegistry: true, printedBefore: `${past.before}${past.text}`,
+              onExit: (code) => { endPreviewTerminalForWebTap(pt, code); },
+            }, undefined, line.deps());
+            pt.start();
+            registerPreviewTerminalForWebTap(pt, p.sessionId as string, tid, handle, past);
+            joined = pt.renderNow(); // its text was written at the size it had: read it before the size changes
+          });
+          await joined;
+        }
 
         // Preserve same-session idempotency; remove dead registrations before
         // adopting a live shell or creating a replacement.
@@ -2611,11 +2856,13 @@ function wireAcpConnection(
           }
           if (p.readUpTo !== undefined) {
             const read = p.readUpTo as { shell?: unknown; at?: unknown } | null;
-            const seen = await attachPreviewTerminal(existing, typeof read?.shell === 'string' && typeof read.at === 'number' ? { shell: read.shell, at: read.at } : null);
+            if (p.fit === true) { try { existing.resize(cols, rows); } catch { /* it keeps the size it has */ } }
+            const seen = await attachPreviewTerminal(existing, typeof read?.shell === 'string' && typeof read.at === 'number' ? { shell: read.shell, at: read.at } : null, p.screen === true);
             debug.log('webterm.acp', 'spawn.attach', () => ({
               sessionId: p.sessionId, terminalId: tid, goesOn: seen.missed !== undefined, missedChars: seen.missed?.length ?? 0, snapshotBytes: seen.snapshot?.length ?? 0,
             }));
-            return { sessionId: p.sessionId, terminalId: tid, status: 'attached', fixedRows: process.platform === 'win32', ...seen };
+            return { sessionId: p.sessionId, terminalId: tid, status: 'attached', fixedRows: process.platform === 'win32', cols: existing.cols, rows: existing.rows, ...seen,
+              ...(typeof p.writer === 'string' ? { typed: typedUpTo(existing, p.writer) } : {}) };
           }
           // P4 — replay opt-in: xterm-headless 가 상주 보유한 현재 화면을
           // render()(뷰포트·SGR 보존)로 동봉. 스냅샷 실패는 attach 를 막지
@@ -2636,11 +2883,15 @@ function wireAcpConnection(
           };
         }
 
+        if (p.joinOnly === true) return { sessionId: p.sessionId, terminalId: tid, status: 'gone', snapshot: (await import('../terminal-team/kept-screen.js')).keptScreen(tid) };
+
         // A desktop pane reports its own state to Overview over the pane-event wire.
         let paneEventEnv: Record<string, string> | undefined;
         try { paneEventEnv = desktopPane?.desktopPaneSpawnEnv(tid); } catch { /* optional event wire */ }
+        // UPDATE-WITHOUT-ASKING — the shell of this cell ended with an update: the new one starts in the same folder.
+        const folderBefore = desktopPane ? takeCellFolder(tid) : null;
         const pt = (opts.createWebTerminal ?? ((terminalOpts) => new PreviewTerminal(terminalOpts)))({
-          cols, rows, cwd,
+          cols, rows, cwd: folderBefore ?? cwd,
           ...(paneEventEnv ? { env: paneEventEnv } : {}),
           // Web-terminal child shell renders inside the PWA's xterm.js,
           // which implements the xterm-256color terminfo. When the daemon
@@ -2656,6 +2907,7 @@ function wireAcpConnection(
           // renderer and ACP taps. The direct /dev/fd duplicate can observe
           // shell exit without ever reading its prompt (black web terminal).
           useRegistry: true,
+          quietShell: true,
           ...(typeof p.shell === 'string' && p.shell.length > 0 ? { shell: p.shell } : {}),
           onExit: (code) => {
             if (tid.startsWith('split-')) void import('../desktop-overview/pane-world-actor.js').then(m => m.offDesktopPaneQuietly(tid, pt)).catch(() => { /* best-effort */ });
@@ -2670,7 +2922,7 @@ function wireAcpConnection(
           return { error: 'spawn_failed', reason: String(e) };
         }
 
-        if (tid.startsWith('split-')) void import('../desktop-overview/pane-world-actor.js').then(m => m.registerDesktopPaneQuietly({ terminalId: tid, cwd, launcher: (p as { launcher?: unknown }).launcher }, pt)).catch(() => { /* best-effort */ });
+        if (tid.startsWith('split-')) void import('../desktop-overview/pane-world-actor.js').then(m => m.registerDesktopPaneQuietly({ terminalId: tid, cwd: folderBefore ?? cwd, launcher: (p as { launcher?: unknown }).launcher }, pt)).catch(() => { /* best-effort */ });
 
         // Register the PTY for ACP fan-out so terminalOutput broadcasts
         // can reach this peer (and any other PWAs sharing the
@@ -2678,8 +2930,8 @@ function wireAcpConnection(
         registerPreviewTerminalForWebTap(pt, p.sessionId, tid, handle);
 
         debug.log('webterm.acp', 'spawn.ok', () => ({ sessionId: p.sessionId, terminalId: tid, cwd, cols, rows }));
-        const own = p.readUpTo === undefined ? {} : { fixedRows: process.platform === 'win32', ...shellOfPreviewTerminal(pt) };
-        return { sessionId: p.sessionId, terminalId: tid, status: 'spawned', ...own };
+        const own = p.readUpTo === undefined ? {} : { fixedRows: process.platform === 'win32', cols: pt.cols, rows: pt.rows, ...shellOfPreviewTerminal(pt), ...(typeof p.writer === 'string' ? { typed: 0 } : {}) };
+        return { sessionId: p.sessionId, terminalId: tid, status: 'spawned', ...(folderBefore ? { afterUpdate: true } : {}), ...(pt.gitMissing ? { gitMissing: true } : {}), ...own };
       }
       if (method === 'terminal/input') {
         const p = params as {
@@ -2689,16 +2941,20 @@ function wireAcpConnection(
            *  broadcast so they can filter self-echo. Optional for
            *  legacy clients. */
           peerId?: unknown;
+          /** A numbered piece of this writer: one that is already in the shell is not written again. */
+          writer?: unknown; n?: unknown;
         };
         if (typeof p.sessionId !== 'string' || typeof p.terminalId !== 'string' || typeof p.data !== 'string') {
           throw new Error('terminal/input: sessionId, terminalId, data required');
         }
-        const { lookupPreviewTerminal } = await import('../web-terminal/preview-tap-registry.js');
+        // Keep terminal/input synchronous before pt.write so pipelined keys never overtake each other across await boundaries.
         const pt = lookupPreviewTerminal(p.sessionId, p.terminalId);
         if (!pt) {
           debug.log('webterm.acp', 'input.miss', () => ({ sessionId: p.sessionId, terminalId: p.terminalId }));
           return { delivered: false, reason: 'unknown_terminal' };
         }
+        if (typeof p.writer === 'string' && typeof p.n === 'number' && !takeTypedPiece(pt, p.writer, p.n)) return { delivered: true, bytes: 0 };
+        notePersonKeys(pt, p.data);
         try { pt.write(p.data); } catch (e) {
           return { delivered: false, reason: String(e) };
         }
@@ -2711,24 +2967,47 @@ function wireAcpConnection(
         });
         return { delivered: true, bytes: p.data.length };
       }
+      if (method === 'terminal/line') {
+        // TERMINAL-HAND — one line of the app itself (the Conductor bar), not the person's keys: it looks before it writes.
+        const p = params as { sessionId?: unknown; terminalId?: unknown; line?: unknown; hint?: unknown };
+        if (typeof p.sessionId !== 'string' || typeof p.terminalId !== 'string' || typeof p.line !== 'string') {
+          throw new Error('terminal/line: sessionId, terminalId, line required');
+        }
+        const { lookupPreviewTerminal } = await import('../web-terminal/preview-tap-registry.js');
+        const pt = lookupPreviewTerminal(p.sessionId, p.terminalId);
+        if (!pt) return { state: 'held', why: 'closed' };
+        const { writeLine } = await import('../terminal-hand/write-line.js');
+        return { ...await writeLine(pt, p.line, typeof p.hint === 'string' ? { hint: p.hint } : {}) };
+      }
       if (method === 'terminal/resize') {
         const p = params as { sessionId?: unknown; terminalId?: unknown; cols?: unknown; rows?: unknown };
         if (typeof p.sessionId !== 'string' || typeof p.terminalId !== 'string'
           || typeof p.cols !== 'number' || typeof p.rows !== 'number') {
           throw new Error('terminal/resize: sessionId, terminalId, cols, rows required');
         }
-        const { lookupPreviewTerminal } = await import('../web-terminal/preview-tap-registry.js');
+        const { lookupPreviewTerminal, flushPreviewTerminalTaps } = await import('../web-terminal/preview-tap-registry.js');
         const pt = lookupPreviewTerminal(p.sessionId, p.terminalId);
         if (!pt) {
           debug.log('webterm.acp', 'resize.miss', { sessionId: p.sessionId, terminalId: p.terminalId, cols: p.cols, rows: p.rows });
           return { delivered: false, reason: 'unknown_terminal' };
         }
+        flushPreviewTerminalTaps(pt);
         try { pt.resize(p.cols, p.rows); } catch (e) {
           debug.log('webterm.acp', 'resize.error', { terminalId: p.terminalId, reason: String(e) });
           return { delivered: false, reason: String(e) };
         }
         debug.log('webterm.acp', 'resize.ok', () => ({ sessionId: p.sessionId, terminalId: p.terminalId, cols: p.cols, rows: p.rows }));
         return { delivered: true, cols: p.cols, rows: p.rows };
+      }
+      if (method === 'terminal/elsewhere') {
+        // A pasted picture is a file on this computer: under an ssh its path would be a dead one (null = nobody can tell).
+        const p = params as { sessionId?: unknown; terminalId?: unknown };
+        if (typeof p.sessionId !== 'string' || typeof p.terminalId !== 'string') {
+          throw new Error('terminal/elsewhere: sessionId, terminalId required');
+        }
+        const { lookupPreviewTerminal } = await import('../web-terminal/preview-tap-registry.js');
+        const { readWorksElsewhere } = await import('../web-terminal/works-elsewhere.js');
+        return { elsewhere: await readWorksElsewhere(lookupPreviewTerminal(p.sessionId, p.terminalId)?.shellPid ?? 0) };
       }
       if (method === 'terminal/list') {
         const p = params as { sessionId?: unknown };
@@ -3290,20 +3569,24 @@ function wireAcpConnection(
         return { ok: true, accepted: out.accepted, rejected: out.rejected };
       }
       if (method === 'elanous/screen') {
-        const p = params as { sessionId?: unknown; action?: unknown; app?: unknown; say?: unknown; approvalId?: unknown; planHash?: unknown; rows?: unknown; run?: unknown; sites?: unknown };
+        const p = params as { sessionId?: unknown; action?: unknown; app?: unknown; say?: unknown; approvalId?: unknown; planHash?: unknown; rows?: unknown; run?: unknown; sites?: unknown; attachment?: unknown; typed?: unknown };
         const sessionId = typeof p.sessionId === 'string' ? p.sessionId : '';
         const callCtx = {
           sessionId,
-          isLocalDesktop: localDesktop && ownedSessionIds.has(sessionId),
+          isLocalDesktop: !phone && localDesktop && ownedSessionIds.has(sessionId),
           isOperator: audience === 'operator',
         };
         if (p.action === 'prepare') {
-          return await ctx.screenEntry.prepare(callCtx, {
+          // The request is the person's own words, typed in the chat of this computer; when, as for a message (hand-hold.ts).
+          const arrivedAt = Date.now(), said = callCtx.isLocalDesktop && callCtx.isOperator ? saidAt(arrivedAt, p.typed) : undefined;
+          return await handTurn.run({ begunAt: said ?? arrivedAt, said: said !== undefined }, () => ctx.screenEntry.prepare(callCtx, {
             app: typeof p.app === 'string' ? p.app : '',
             say: typeof p.say === 'string' ? p.say : '',
             ...(typeof p.run === 'string' ? { run: p.run } : {}),
             ...(Array.isArray(p.sites) ? { sites: p.sites } : {}),
-          });
+            ...(p.attachment && typeof p.attachment === 'object' && typeof (p.attachment as Record<string, unknown>).path === 'string' && typeof (p.attachment as Record<string, unknown>).filename === 'string'
+              ? { attachment: p.attachment as { path: string; filename: string; bytes?: number; sha256?: string } } : {}),
+          }));
         }
         if (p.action === 'run') {
           return await ctx.screenEntry.run(callCtx, {
@@ -3317,8 +3600,16 @@ function wireAcpConnection(
             void broadcast(sessionId, { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: line } });
           });
         }
+        // A phone key is an owner credential, but it grants only watching and stopping
+        // an attached session here. It must never turn this connection into a desktop
+        // for prepare or run. Unattached session IDs cannot be used as capabilities.
+        const watchCtx = phone && ownedSessionIds.has(sessionId)
+          ? { ...callCtx, isLocalDesktop: true, isOperator: true }
+          : callCtx;
+        if (p.action === 'steer') return ctx.screenEntry.steer(callCtx, { run: typeof p.run === 'string' ? p.run : '', say: typeof p.say === 'string' ? p.say : '' });
+        if (p.action === 'state') return ctx.screenEntry.state(watchCtx);
         if (p.action === 'stop') {
-          return ctx.screenEntry.stop(callCtx);
+          return ctx.screenEntry.stop(watchCtx);
         }
         return { ok: false, reason: 'invalid_action', message: 'Unsupported screen action.' };
       }
@@ -3873,6 +4164,7 @@ function wireAcpConnection(
   // its `peer` from each session's broadcast set. Empty sets are
   // pruned so a future loadSession on the same id starts clean.
   void conn.closed.finally(() => {
+    if (phone) void import('../web-terminal/phone-shell.js').then(({ phoneLeft }) => phoneLeft(phone, ownedSessionIds, ended())).catch(() => { /* only a line of the log */ });
     for (const sid of ownedSessionIds) {
       const set = sessionPeers.get(sid);
       if (!set) continue;
@@ -4014,6 +4306,7 @@ export async function runAcpServer(opts: AcpServerOptions = {}): Promise<void> {
   opts.onAbortHandle?.((sessionId) => {
     const s = sessions.get(sessionId);
     if (!s) return false;
+    holdWaiting(s); // the conversation is being deleted: nothing that waits in it may begin
     stopAcpTurn(s);
     return true;
   });
@@ -4200,7 +4493,7 @@ export async function runAcpServer(opts: AcpServerOptions = {}): Promise<void> {
     const liveConnections = new Set<acp.AgentConnection>();
     const onConnection: AcpConnectionHandler = async (connection) => {
       const stream = streamFromTransportConnection(connection);
-      const agentConn = wireAcpConnection(stream, ctx, connection.audience, connection.localDesktop ?? false, connection.webClient ?? false, connection.caughtUp);
+      const agentConn = wireAcpConnection(stream, ctx, connection.audience, connection.localDesktop ?? false, connection.webClient ?? false, connection.caughtUp, connection.phone, () => connection.ended, connection.elsewhere === true);
       liveConnections.add(agentConn);
       try {
         await agentConn.closed;

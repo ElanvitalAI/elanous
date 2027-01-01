@@ -1,0 +1,5 @@
+schema: 1
+world: project
+scenarios:
+  - id: SETTINGS-REPAIRED-AT-THE-START
+    module: src/ux-sim/sim-world/project/SETTINGS-REPAIRED-AT-THE-START.ts

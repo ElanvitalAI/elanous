@@ -381,3 +381,9 @@ describe('#47545 r1 · lease-lost wait from its end · relaunch state carried ac
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });
+
+test('REPAIR-KEEPS-THE-GOAL-LINES: the repair goal carries the rows of the cell, or says that they are not known', () => {
+  const row = 'no record: only that cell waits';
+  expect(repairGoalRow(facts().repair, policy, undefined, { goalRows: [row] }).goal).toContain(`- ${row}`);
+  expect(repairGoalRow(facts().repair, policy).goal).toContain('not known');
+});

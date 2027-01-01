@@ -1,4 +1,5 @@
-import { graphDocument } from '../../src/graph-v2/graph-document.js';
+import { parse } from 'yaml';
+import { isWeave, lowerGraphFile } from '../../src/graph-v2/graph-document.js';
 import { edgeMapOf, parseGraphTemplateYaml, type GraphTemplateSpec } from '../../src/self-implement/graph-yaml.js';
 
 /** Roles are supplied separately because the graph parser does not retain a node role. */
@@ -87,11 +88,18 @@ export interface ParsedUnitRoleDeclarations {
 
 /** Extracts parsed graph spec, declared `node.role` values, and read-only/no-impl markers from unit YAML. */
 export function readUnitRoleDeclarations(yamlText: string, file = '<inline>'): ParsedUnitRoleDeclarations {
-  const parsed = parseGraphTemplateYaml(yamlText, file);
-  if (!parsed.template) {
+  let parsedYaml: unknown;
+  try {
+    parsedYaml = parse(yamlText);
+  } catch {
+    parsedYaml = undefined;
+  }
+  const lowered = isWeave(parsedYaml) ? lowerGraphFile(yamlText, file, { justToShow: true }) : undefined;
+  const parsed = lowered ?? parseGraphTemplateYaml(yamlText, file);
+  if (!parsed.template || parsed.errors.length > 0) {
     throw new Error(`Invalid graph YAML: ${parsed.errors.map(e => `${e.path}: ${e.message}`).join('; ')}`);
   }
-  const raw = graphDocument(yamlText, file) as {
+  const raw = (lowered ? lowered.oldForm : parsedYaml) as {
     nodes?: Array<{ node_id?: unknown; role?: unknown; recipe?: unknown; contract?: { tools?: unknown } }>;
   } | null;
   const roles: Record<string, string | undefined> = {};

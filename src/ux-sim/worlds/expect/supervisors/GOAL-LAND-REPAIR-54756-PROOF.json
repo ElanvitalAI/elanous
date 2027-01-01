@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-54756-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-54756",
+      "reason": "PR #54756 keeps the recovery proof green on main and lands once only on a green same-head receipt."
+    }
+  }
+}

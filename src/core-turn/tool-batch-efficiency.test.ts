@@ -205,7 +205,7 @@ describe('ELN-GLM-TOOL-EFFICIENCY — core.turn · dispatch-summary', () => {
     await runCoreTurn({
       sessionId: 'tc-gte-summary',
       messages: [{ role: 'user', content: 'inspect' }],
-      tools: [tool],
+      tools: [tool, { name: 'Edit', description: 'Edit a file', parameters: { type: 'object', properties: {} } }],
       dispatchTool: async () => { await flush(); return { ok: true }; },
       signal: new AbortController().signal,
     } as CoreTurnContext);

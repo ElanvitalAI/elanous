@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61994-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The strict GitRun proof rejects excess properties and runs the existing post-land behavior."
+    }
+  }
+}

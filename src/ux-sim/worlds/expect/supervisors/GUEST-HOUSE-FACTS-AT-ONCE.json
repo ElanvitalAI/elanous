@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-HOUSE-FACTS-AT-ONCE": {
+      "expect": "green",
+      "greenSince": "GUEST-HOUSE-FACTS-AT-ONCE",
+      "reason": "What every guest asks is answered from the list of the host, at once and without an AI."
+    }
+  }
+}

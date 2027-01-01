@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PRL-TRANSIENT-GETRETCODE-AGAIN
+    module: src/ux-sim/sim-world/desktop/prl-transient-getretcode-again.ts

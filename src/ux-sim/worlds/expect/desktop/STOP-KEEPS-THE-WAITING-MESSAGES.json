@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/STOP-KEEPS-THE-WAITING-MESSAGES": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The shipped chat page, its line, the chat service and the turn bridge with a synthetic browser and model. A real screen and the real phone app are not covered."
+    }
+  }
+}

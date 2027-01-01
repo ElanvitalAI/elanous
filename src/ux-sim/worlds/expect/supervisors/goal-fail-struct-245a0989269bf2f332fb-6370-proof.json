@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-245A0989269BF2F332FB-6370-PROOF": {
+      "expect": "green",
+      "greenSince": "SCENE-AUTHOR-05D6B64EA0CCFFF09CC71D61",
+      "reason": "Synthetic canary failures retain the actual failing check and comparison values or the redacted worker refusal."
+    }
+  }
+}

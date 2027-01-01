@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/APPW-QUESTION-REST-MOBILE-CARD": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "APPW-QUESTION-CARD-IN-CHAT-REST-U1-2: mobile chat question card accepts the four selections and submits via Create as is / 이대로 만들기."
+    }
+  }
+}

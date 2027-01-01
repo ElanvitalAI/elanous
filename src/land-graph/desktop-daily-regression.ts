@@ -77,7 +77,7 @@ export async function desktopDailyMain() {
     dir: join(defaultSuiteDir(), 'daily'), now: new Date(), cut, version,
     run: (sha, dir) => desktopAtCut(sha, dir, resourceFacts({ fresh: true }).hosts),
     handoff: async (board, cell) => {
-      if (!listChecklist(board).items.some(item => item.id === cell.id)) addItem(board, cell);
+      if (!listChecklist(board).items.some(item => item.id === cell.id)) addItem(board, { ...cell, origin: cell.origin });
     },
   });
   console.log(JSON.stringify({ outcome: result.verdict === 'pass' ? 'ok' : 'fail', ...result }));

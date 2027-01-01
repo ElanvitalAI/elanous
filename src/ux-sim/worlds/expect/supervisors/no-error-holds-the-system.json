@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/NO-ERROR-HOLDS-THE-SYSTEM": {
+      "expect": "green",
+      "reason": "Seven ordinary supervisor failures are scoped to their host/job/PR, expire under policy, and route repair goals while independent work continues.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

@@ -14,7 +14,7 @@ for (const disabled of [false, true]) test(`TRAIN-MANAGER-ACT-BODY disabled=${di
 
 // The external head source is synthetic; the request ledgers and mail store are real.
 import { liveManagerDoors } from '../../../land-graph/train/manager-act.js';
-import { defaultMsgStorePath, openMsgStore } from '../../../msg/msg-store.js';
+import { liveDeskStore } from '../../../kit/gate-desk/live.js';
 import { failures } from '../../../kit/failure-inbox/index.js';
 import { runSimWorlds } from '../kernel.js';
 test('production adapters write gate, review and recovery intake receipts', async () => {
@@ -27,9 +27,17 @@ test('production adapters write gate, review and recovery intake receipts', asyn
     const task = { act, id: 'fixture-gate', door: 're-pregate', owner: 'GATE-DESK', reason: 'no-receipt', count: 1, deadline: now.toISOString() };
     const receipt = await doors.execute(task);
     expect(await doors.execute(task)).toBe(receipt);
-    const store = openMsgStore(defaultMsgStorePath(root));
-    try { expect(store.findByProvenanceKey('fixture-gate:101')).toMatchObject({ to: 'GATE-DESK', kind: 'request' }); }
-    finally { store.close(); }
+    const desk = liveDeskStore(root);
+    expect(desk.list()).toMatchObject([{ key: receipt, kind: 'pregate-light', status: 'queued', params: { pr: '101', head: 'a'.repeat(40) } }]);
+    const job = desk.read(receipt)!;
+    desk.write({ ...job, status: 'done', endedAt: now.toISOString(), result: { rc: 0 } });
+    await expect(doors.execute(task)).rejects.toThrow('Pregate request not active: done');
+    expect(desk.read(receipt)?.status).toBe('done');
+    expect(await doors.execute({ ...task, id: 'next-prescription' })).toBe(receipt);
+    expect(desk.read(receipt)).toMatchObject({ status: 'queued', params: { regate: 'next-prescription' } });
+    const unreadable = liveManagerDoors(root, now, async () => null);
+    await expect(unreadable.execute(task)).rejects.toThrow('Unmeasured PR heads: 101');
+    expect(desk.list()).toHaveLength(1);
     expect(await doors.execute({ ...task, id: 'fixture-review', door: 'judge-request', owner: 'REVIEW-LOOP' })).toBeTruthy();
     expect(await doors.execute({ ...task, id: 'fixture-repair', door: 'fail-repair', owner: 'RUN-DOCTOR' })).toStartWith('fail:');
     expect(failures(root)).toMatchObject([{ kind: 'pr', ref: '101', by: 'TRAIN-MANAGER' }]);

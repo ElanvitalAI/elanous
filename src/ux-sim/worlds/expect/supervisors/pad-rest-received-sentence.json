@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PAD-REST-RECEIVED-SENTENCE": {
+      "expect": "green",
+      "greenSince": "PAD-SPEAKS-THE-CHOSEN-LANGUAGE-REST-OPEN-3",
+      "reason": "Checks through the shipped tablet entry and real local DeviceDoor/deviceLine that received Elanous sentences remain unchanged.",
+      "productFiles": [
+        "apps/stage-devices/apple/Pad/StagePadApp.swift",
+        "apps/stage-devices/apple/Pad/Ear.swift",
+        "apps/stage-devices/apple/Sources/StageLight/Home.swift",
+        "apps/stage-devices/apple/Sources/StageLight/Tongue.swift"
+      ]
+    }
+  }
+}

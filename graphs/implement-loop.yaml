@@ -537,6 +537,17 @@ nodes:
     terminal_stages: []
     contract: { inputs: [cell, criterion, pr, head, facts], tools: checklist-write, outputs: [judge_prediction, pr_comment] }
 
+  - node_id: prove-impl
+    group: verify
+    journey_stage: run
+    kind: subgraph
+    recipe: none
+    max_visits: 3
+    call: prove-impl@1
+    budget: { inner_steps: 4 }
+    terminal_stages: []
+    contract: { inputs: [goalFile, cwd, pr, ledgerPath, base], tools: read-and-run-tests, outputs: [outcome, odi, reused, receiptId, pinnedFixed] }
+
 # ═══════════════════════════════════════════════════════════════════════
 # 엣지 — ⛔ 출처는 «코드 선언 ⊕ 원장 실측» 둘 다다. 어느 하나만 보면 틀린다.
 #   📏 2026-09-08 실측 (pipeline-traversal-shadow 182 걸음 · 판정 함수가 «실제로 본» 것):
@@ -642,9 +653,29 @@ edges:
       wait: decision-card              # GRAPH-AUTHOR-FAIL-EDGE ③ — 조용한 stopped 0
 
   - from: implement
-    to: gate
-    observed: 353
+    to: prove-impl
+    reason: 'Proof measures and tests the workspace after implementation completes.'
+    observed: 0
     # HARNESS-GRAPH-SLICE-2C — «바로 착지»(감독 proceed · round-0 준비가 이미 착지)는 그래프 간선이다(옛 그래프 밖 착지 고리 삭제)
+    fallback:
+      - node: main-sync
+        requires: [mergeMain, commitWork]
+        observed: 0
+      - node: open-pr
+        requires: []
+        observed: 0
+
+  - from: prove-impl
+    on: outcome
+    reason:
+      gate: 'The gate follows a ready proof of the implementation.'
+      implement: 'Implementation resumes when proof identifies a core or fixed-edge failure.'
+      rework: 'Rework follows a failed proof rather than treating it as ready.'
+    map:
+      ready: gate
+      implement: implement
+      failed: rework
+    observed: 0
     fallback:
       - node: main-sync
         requires: [mergeMain, commitWork]

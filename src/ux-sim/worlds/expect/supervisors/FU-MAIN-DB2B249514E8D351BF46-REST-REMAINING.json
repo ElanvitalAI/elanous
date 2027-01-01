@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-DB2B249514E8D351BF46-REST-REMAINING": {
+      "expect": "green",
+      "reason": "A synthetic plan limit and silent model exercise the actual core turn, including visible output and fallback order.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

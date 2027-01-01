@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-WAIT-LINES-NEED-REASON": {
+      "expect": "green",
+      "reason": "The shipped diff gate preserves legacy waits and rejects new or modified unreasoned conditional waits.",
+      "greenSince": "PROMISE-KEPT-WAIT-LINES-NEED-REASON"
+    }
+  }
+}

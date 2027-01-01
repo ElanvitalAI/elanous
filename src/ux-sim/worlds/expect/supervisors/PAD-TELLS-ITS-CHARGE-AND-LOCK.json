@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PAD-TELLS-ITS-CHARGE-AND-LOCK": {
+      "expect": "green",
+      "greenSince": "PAD-TELLS-ITS-CHARGE-AND-LOCK",
+      "reason": "A tablet sends condition pings through the real door; the host and device list observe the result."
+    }
+  }
+}

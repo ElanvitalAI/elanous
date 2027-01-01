@@ -36,9 +36,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const scratch = mkdtempSync('/tmp/host-pool-sim-');
     try {
     const schema = loadHostTagSchema();
+    // One tick per case: the split acts at its first reading here. How long a load must last is walked in A-ROLE-IS-NOT-LOST-BY-ONE-READING.
+    const atOnce: HostTagSchema = { ...schema, hostPools: (schema.hostPools ?? []).map(({ overloadAfterMin: _after, ...p }) => p) };
     const now = new Date('2026-12-22T03:00:00Z');
     let serial = 0;
-    const tick = async (fakes: Fake[], policy: HostTagSchema = schema) => {
+    const tick = async (fakes: Fake[], policy: HostTagSchema = atOnce) => {
       const root = join(scratch, `pool-case-${serial++}`);
       const ledgerPath = resourceLedgerPath(root);
       mkdirSync(dirname(ledgerPath), { recursive: true });
@@ -70,7 +72,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const emptyExpected = { pools: { gate: ['lender-a'], implementation: ['lender-b'] }, moves: ['borrow:lender-a'], results: ['applied'],
       ledger: { 'lender-a': ['role:gate'], 'lender-b': ['role:hand'] } };
     const alternate = () => {
-      const policy = { ...schema, hostPools: (schema.hostPools ?? []).map(p => ({ ...p, tag: p.id === 'gate' ? 'role:review' : 'role:test' })) };
+      const policy = { ...atOnce, hostPools: (atOnce.hostPools ?? []).map(p => ({ ...p, tag: p.id === 'gate' ? 'role:review' : 'role:test' })) };
       return tick([
         { host: 'remote-x', tags: ['role:review'], load1: 15, ncpu: 8 },
         { host: 'remote-y', tags: ['role:test'], load1: 1, ncpu: 8 },
@@ -81,8 +83,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ledger: { 'remote-x': ['role:review'], 'remote-y': ['role:review'], 'remote-z': ['role:test'] } };
     // Each case has its own product event, exact expected result and failure line.
     const cases: { part: string; event: () => unknown; expect: unknown }[] = [
-      { part: 'C1.1 gate policy row missing or wrong', event: () => (schema.hostPools ?? []).filter(p => p.id === 'gate'), expect: [{ id: 'gate', tag: 'role:gate', loadMax: 0.9, minHosts: 1, returnLoad: 0.5, returnAfterMin: 30 }] },
-      { part: 'C1.2 implementation policy row missing or wrong', event: () => (schema.hostPools ?? []).filter(p => p.id === 'implementation'), expect: [{ id: 'implementation', tag: 'role:hand', loadMax: 0.9, minHosts: 1, returnLoad: 0.5, returnAfterMin: 30 }] },
+      { part: 'C1.1 gate policy row missing or wrong', event: () => (schema.hostPools ?? []).filter(p => p.id === 'gate'), expect: [{ id: 'gate', tag: 'role:gate', loadMax: 1.4, minHosts: 1, returnLoad: 1, returnAfterMin: 10, returnWaitMaxMin: 20, overloadAfterMin: 20, returnPeakMaxMin: 10, awayMaxMin: 60 }] },
+      { part: 'C1.2 implementation policy row missing or wrong', event: () => (schema.hostPools ?? []).filter(p => p.id === 'implementation'), expect: [{ id: 'implementation', tag: 'role:hand', loadMax: 1.4, minHosts: 1, returnLoad: 1, returnAfterMin: 10, returnWaitMaxMin: 20, overloadAfterMin: 20, returnPeakMaxMin: 10, awayMaxMin: 60 }] },
       { part: 'C1.3 load-based host move is wrong', event: overloaded, expect: overloadedExpected },
       { part: 'C1.4 substituted names and tags do not move by role', event: () => Promise.all([overloaded(), alternate()]), expect: [overloadedExpected, alternateExpected] },
       { part: 'E1.1 overloaded overlap was not separated', event: () => tick([
@@ -94,7 +96,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       { part: 'E1 calm overlap changed unexpectedly', event: () => tick([{ host: 'd2', tags: ['role:gate', 'role:hand'], load1: 2, ncpu: 8 }]),
         expect: { pools: { gate: ['d2'], implementation: ['d2'] }, moves: [], results: [], ledger: { d2: ['role:gate', 'role:hand'] } } },
       { part: 'C1 policy row list changed unexpectedly', event: () => (schema.hostPools ?? []).map(p => [p.id, p.tag, p.loadMax, p.minHosts]),
-        expect: [['gate', 'role:gate', 0.9, 1], ['implementation', 'role:hand', 0.9, 1]] },
+        expect: [['gate', 'role:gate', 1.4, 1], ['implementation', 'role:hand', 1.4, 1]] },
     ];
     const failures: string[] = [];
     for (const row of cases) {

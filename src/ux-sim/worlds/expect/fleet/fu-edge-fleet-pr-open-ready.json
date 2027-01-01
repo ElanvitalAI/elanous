@@ -4,8 +4,8 @@
     "fleet/FU-EDGE-FLEET-PR-OPEN-READY": {
       "expect": "green",
       "greenSince": "0.4.29",
-      "reason": "HQ shipping and the child-harness salvage driver create drafts with pregate reasons when no receipt exists; GREEN caller coverage remains open.",
-      "productFiles": ["src/kit/fleet-conductor/graph-nodes.ts"]
+      "reason": "HQ shipping opens ready or draft according to same-head pregate evidence; child-harness salvage opens a draft when evidence is missing.",
+      "productFiles": ["src/kit/fleet-conductor/graph-nodes.ts", "src/kit/fleet-conductor/ship-round.ts"]
     }
   }
 }

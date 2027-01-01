@@ -9,6 +9,7 @@ import type { LLMProvider } from '../llm/types.js';
 import type { Message, MsgStore } from '../msg/msg-store.js';
 import { canonicalSeatId } from '../msg/msg-store.js';
 import { ensureCliSession, runTurn } from '../session/chat.js';
+import { programChat } from '../session/program-chats.js';
 import { getUserConfig } from '../user-config/reader.js';
 import type { RoleLlmSpec } from '../user-config/types.js';
 import { Database } from 'bun:sqlite';
@@ -208,7 +209,7 @@ async function runRestrictedAgent(input: AgentReplyInput): Promise<string | unde
   if (!input.pack.trim()) throw new Error(`${input.address} role pack is empty`);
   mkdirSync(join(homedir(), 'elanous-hq', 'seat-state', input.address), { recursive: true, mode: 0o700 });
   const configured = { ...cfg, llm: llmConfigFor(cfg.llm, provider, model) };
-  const session = ensureCliSession(configured, undefined, { title: `${input.address} inbox #${input.request.id}` });
+  const session = ensureCliSession(configured, undefined, { title: `${input.address} inbox #${input.request.id}`, ...programChat });
   const tools = buildL0AgentTools(input.address, process.cwd(), { store: input.store, root: input.observationRoot });
   const result = await runTurn({
     userConfig: configured, sessionId: session.id,

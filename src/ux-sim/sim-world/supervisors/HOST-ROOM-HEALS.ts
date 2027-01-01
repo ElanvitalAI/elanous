@@ -85,6 +85,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       // C1 and U1: both hosts are measured together by the shipped tick and routed from its real ledger.
       const w = universe(join(ctx.universeRoot, 'host-room-rows'));
       const p = w.policy, local = p.classes.local, hotSwap = 64 * (p.swap.act_ratio + 0.1), lowMem = p.swap.less_free_gb / 2;
+      check('C1/U1 shipped policy must not authorize deletion in this scene', [loadRoomPolicy().clean, loadRoomPolicy().clean_host, loadRoomPolicy().test_folders_host], [0, '', '']);
       const hot = { free: 900, swap: hotSwap, avail: lowMem };
       await w.tick({ free: local.act_gb - 1 }, hot);
       for (const row of ['C1', 'U1']) { w.routes(row, 'disk', 'act'); w.routes(row, 'swap', 'less'); }

@@ -26,20 +26,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const row = () => Object.values(readLedger({ dir }).goals)[0]!;
       /** One tick over these servers; the ones in `refuses` do not start it. */
       const tick = (hosts: string[], refuses: string[]) => {
-        nodePlace(deps({ hosts: () => hosts, preemptible: (h: string) => h.startsWith('spot'), accountPin: () => ({ account: null, why: 'sim' }),
+        nodePlace(deps({ resolveAskedBase: (commit: string) => ({ ok: true, commit }), seedRepair: () => ({ ok: true, detail: 'seeded' }), hosts: () => hosts, preemptible: (h: string) => h.startsWith('spot'), accountPin: () => ({ account: null, why: 'sim' }),
           launch: (host: string) => { asked.push(host); return refuses.includes(host) ? { ok: false, detail: 'connection refused' } : { ok: true, detail: 'started' }; } }));
         return row().status;
       };
       /** The body was sent, and its server turns it away at the door. */
-      const turnedAway = () => { nodeHarvest(deps({ mail: () => true, prView: () => null, readBatch: () => JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [{ id: row().id, state: 'refused', refusal: 'slot-timeout', summary: 'no slot in time' }] }) })); return row().status; };
+      const turnedAway = () => { nodeHarvest(deps({ mail: () => true, prView: () => null, readBatch: () => JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: [{ id: row().id, state: 'refused', refusal: 'no-account', summary: 'no account on this server' }] }) })); return row().status; };
       return { tick, turnedAway, asked, row };
     };
     // C1 the first server refused in the tick before, as a launch in the background answers, and it is first in line again, for a body of this goal ended on the other one before: the other one gets it
     const other = await world('other', ['pad-2']); other.tick(['pad-1'], ['pad-1']); other.tick(['pad-1', 'pad-2'], ['pad-1']);
-    assert.deepEqual([other.row().status, other.asked], ['placed', ['pad-1', 'pad-2']]);
+    assert.deepEqual([other.row().status, other.asked], ['placed', ['pad-1', 'pad-2']], JSON.stringify(other.row()));
     // C2 one server is all there is and it refuses: it is asked again, and the third refusal ends it with the reason
     const one = await world('one'); assert.deepEqual([1, 2, 3].map(() => one.tick(['pad-1'], ['pad-1'])), ['verified', 'verified', 'failed']); assert.match(one.row().why, /refused three times \(pad-1, pad-1, pad-1\), the last: connection refused/);
-    // C3 a server that takes the body and turns it away at its door counts the same
+    // C3 a server that takes the body and turns it away at its door counts the same (a full server does not: A-FULL-SERVER-IS-NO-FAILURE)
     const door = await world('door'), said: string[] = [];
     for (const h of ['pad-1', 'pad-2', 'pad-3']) { assert.equal(door.tick([h], []), 'placed'); said.push(door.turnedAway()); }
     assert.deepEqual(said, ['verified', 'verified', 'failed'], door.row().why);

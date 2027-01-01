@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-PRE-PUSH-CLEAN-HEAD-PROOF, module: src/ux-sim/sim-world/supervisors/GOAL-PRE-PUSH-CLEAN-HEAD-PROOF.ts }

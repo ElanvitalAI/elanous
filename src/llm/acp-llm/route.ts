@@ -12,6 +12,7 @@
 import type { LLMMessage, LLMOpts, LLMProvider, LLMStreamEvent } from '../../llm.js';
 import { llmObserveAttempt } from '../../session-runtime/llm-call-gateway.js';
 import { debug } from '../../debug/log.js';
+import { insideWriteWall } from '../../agent/write-wall.js';
 import { ACP_LLM_BACKENDS, acpBackendInstalled, parseAcpModelRef, type AcpLlmBackendId } from './backends.js';
 
 type ProviderModule = typeof import('./provider.js');
@@ -34,10 +35,17 @@ export function isAcpRouteName(name: string | undefined): boolean {
   return typeof name === 'string' && name.startsWith('acp:');
 }
 
+/** Said when such a brain is passed over inside a maker's write boundary. */
+export function outsideProgramSkipLine(name: string): string {
+  const backend = name.startsWith('acp:') ? name.slice('acp:'.length) : name;
+  return `${ACP_LLM_BACKENDS[backend as AcpLlmBackendId]?.product ?? backend} was skipped: it is a separate program that keeps its own sign-in, and this step may not write there.`;
+}
+
 function lazyProvider(backend: AcpLlmBackendId, ref: string): LLMProvider {
   const profile = ACP_LLM_BACKENDS[backend];
   const name = `acp:${backend}`;
   async function* streamChat(messages: LLMMessage[], opts?: LLMOpts): AsyncGenerator<LLMStreamEvent, void, unknown> {
+    if (insideWriteWall()) throw new Error(outsideProgramSkipLine(name));
     // A model name of another family (a tier default picked for the config's provider) is not this route's model.
     const model = parseAcpModelRef(opts?.model)?.backend === backend ? opts!.model! : ref;
     // `llm.call attempt` row before the CLI is asked — the same ledger HTTP providers write (billing = subscription).
@@ -48,7 +56,7 @@ function lazyProvider(backend: AcpLlmBackendId, ref: string): LLMProvider {
     name,
     defaultModel: ref,
     // Before the first call only «installed?» is known; after it, cool-down is included.
-    available: () => inners.get(backend)?.available() ?? acpBackendInstalled(profile),
+    available: () => !insideWriteWall() && (inners.get(backend)?.available() ?? acpBackendInstalled(profile)),
     // PR 2 steering: urgent input is injected into the running answer instead of cutting the stream.
     steersInPlace: () => inners.get(backend)?.steersInPlace?.() ?? false,
     streamChat,
@@ -90,7 +98,7 @@ export function _setAcpLlmInnerProviderForTest(backend: AcpLlmBackendId, inner: 
  *  Returns whether a warm-up was asked for (false: not an ACP ref, or the CLI is not installed). */
 export function prewarmAcpBrain(model: string | undefined): boolean {
   const ref = parseAcpModelRef(model);
-  if (!ref || !acpBackendInstalled(ACP_LLM_BACKENDS[ref.backend])) return false;
+  if (!ref || insideWriteWall() || !acpBackendInstalled(ACP_LLM_BACKENDS[ref.backend])) return false;
   void load()
     .then((m) => m.acpLlmPoolFor(ref.backend).warm())
     .catch((error) => { debug.log('llm.acp', 'pool-warm', { backend: ref.backend, ok: false, message: (error as Error)?.message ?? String(error) }, { level: 'warn' }); });

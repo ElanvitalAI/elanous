@@ -1,5 +1,5 @@
 // ELAN-ARTIFACT-HANDBACK — what a child-harness body wrote under artifacts/ (its capsule worktree or the harness's nested branch
-// checkout) reaches the body's artifacts dir, so the organ reads the envelopes even when the PR step failed (12-04 KD run7 aws2).
+// checkout) reaches the body's artifacts dir, so the organ reads the envelopes even when the PR step failed (12-04 demo run7 aws2).
 import { execFileSync } from 'node:child_process';
 import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';

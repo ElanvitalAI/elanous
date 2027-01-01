@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-62797-CARD-FOLLOWUP": {
+      "expect": "green",
+      "reason": "The focused chat suite preserves the restored together card beside the business card followup and the TUI reconnect contract.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

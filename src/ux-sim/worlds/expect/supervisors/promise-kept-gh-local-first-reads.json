@@ -4,7 +4,7 @@
     "supervisors/PROMISE-KEPT-GH-LOCAL-FIRST-READS": {
       "expect": "green",
       "greenSince": "2026-12-26",
-      "reason": "The existing local-first scene also checks that unknown paginated usage is reported honestly; the rest of the cell is not yet proven."
+      "reason": "The existing local-first scene remains intact, and the shipped governor entry records three slurped pulls/:n/files pages for caller three-pages without an unknown marker."
     }
   }
 }

@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MISSION-RUN-ONE-PER-GOAL-REST-HQ-BRANCH-OVERRIDE-REST-REMAINING-REST-E1
+    module: src/ux-sim/sim-world/supervisors/mission-run-one-per-goal-rest-hq-branch-override-rest-remaining-rest-e1.ts
+  - id: GOAL-LAND-REPAIR-62026-PROOF
+    module: src/ux-sim/sim-world/supervisors/mission-run-one-per-goal-rest-hq-branch-override-rest-remaining-rest-e1.ts

@@ -13,7 +13,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     let first = '', second = '', calls = 0;
     const relay = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(req) {
       const raw = await req.text(), { backend } = JSON.parse(raw) as { backend: string };
-      const read = /You decide one thing/u.test(raw);
+      const read = /Two branches changed one file, and a tool merged them/u.test(raw);
       if (!read) asked.push(raw);
       const answer = read ? 'KEPT' : calls++ === 0 ? first : second;
       return new Response([{ admitted: { backend } }, { event: { type: 'text', delta: answer } }, { done: true }].map(f => JSON.stringify(f)).join('\n') + '\n', { headers: { 'content-type': 'application/x-ndjson' } });

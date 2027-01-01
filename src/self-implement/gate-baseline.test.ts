@@ -1,6 +1,6 @@
 import { setDefaultTimeout, afterEach, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildReviewIntent } from '../agent-substrate/review-intent.js';
@@ -19,6 +19,7 @@ import {
   baselineGitStderrTail,
   BASELINE_GIT_STDERR_TAIL_LIMIT,
   withBaselineWorktree,
+  withBaselineWorktreeAsync,
   classifyTimeoutRerunVariability,
   decideGateChildResponsibility,
   classifyGateTestFailures,
@@ -59,9 +60,24 @@ function git(cwd: string, ...args: string[]): string {
   return result.stdout.trim();
 }
 
+function makeWritable(target: string): void {
+  let stat;
+  try { stat = lstatSync(target); } catch { return; }
+  if (stat.isSymbolicLink()) return;
+  if (stat.isDirectory()) {
+    try { chmodSync(target, stat.mode | 0o700); } catch { /* */ }
+    for (const entry of readdirSync(target)) makeWritable(join(target, entry));
+  } else {
+    try { chmodSync(target, stat.mode | 0o600); } catch { /* */ }
+  }
+}
+
 function repo(): string {
   const cwd = mkdtempSync(join(tmpdir(), 'gate-baseline-test-'));
   roots.push(cwd);
+  const depsDir = mkdtempSync(join(tmpdir(), 'gate-baseline-deps-'));
+  roots.push(depsDir);
+  process.env.ELANOUS_WORKTREE_DEPS_DIR = depsDir;
   git(cwd, 'init', '-b', 'main');
   git(cwd, 'config', 'user.email', 'gate@test.local');
   git(cwd, 'config', 'user.name', 'Gate Test');
@@ -81,7 +97,10 @@ function setAuthoritativeDefaultBranch(cwd: string): void {
 }
 
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  for (const root of roots.splice(0)) {
+    makeWritable(root);
+    rmSync(root, { recursive: true, force: true });
+  }
   for (const key of Object.keys(process.env)) {
     if (!(key in originalEnv)) delete process.env[key];
   }
@@ -92,6 +111,37 @@ afterEach(() => {
 });
 
 describe('gate baseline case attribution', () => {
+  test('Bun summaries do not hide failures from a later test run', () => {
+    const log = [
+      'test/first.test.ts:', '(fail) first [1ms]', '',
+      '1 test failed:', '(fail) first', '', '1 fail', 'Ran 1 test across 1 file.',
+      'test/second.test.ts:', '(fail) second [1ms]', '',
+      '1 test failed:', '(fail) second', '', '1 fail', 'Ran 1 test across 1 file.',
+    ].join('\n');
+    expect(extractGateTestFailures(log, () => true).map(({ name }) => name)).toEqual([
+      'test/first.test.ts > first',
+      'test/second.test.ts > second',
+    ]);
+  });
+
+  test('Bun failure summary does not attribute earlier failures to the last file', () => {
+    const log = [
+      'scripts/ci-host-path-literal-gate.test.ts:',
+      '(fail) scene: lint fails on a new literal > the tree as committed passes (the allowlist only ever shrinks) [1ms]',
+      'src/res-graphs/spot-ship-via-hq.sim.test.ts:',
+      '(fail) SPOT-SHIP-VIA-HQ → green [1ms]',
+      'src/ux-sim/sim-world/browser/browser-yes-presses-for-real.sim.test.ts:',
+      '(pass) browser [1ms]',
+      '', '2 tests failed:',
+      '(fail) scene: lint fails on a new literal > the tree as committed passes (the allowlist only ever shrinks)',
+      '(fail) SPOT-SHIP-VIA-HQ → green', '', '2 fail', 'Ran 3 tests across 3 files.',
+    ].join('\n');
+    expect(extractGateTestFailures(log, () => true).map(({ name }) => name)).toEqual([
+      'scripts/ci-host-path-literal-gate.test.ts > scene: lint fails on a new literal > the tree as committed passes (the allowlist only ever shrinks)',
+      'src/res-graphs/spot-ship-via-hq.sim.test.ts > SPOT-SHIP-VIA-HQ → green',
+    ]);
+  });
+
   test('nested temporary-repo Bun fixture cannot become an introduced checkout failure', () => {
     const log = [
       'scripts/release-loop/gate-node.test.ts:',
@@ -3328,6 +3378,114 @@ describe('verify by breaking', () => {
 });
 
 describe('detached baseline worktree dependency access', () => {
+  test('concurrent asynchronous baselines isolate and clean dependency copies even on failure', async () => {
+    const cwd = repo();
+    process.env.ELANOUS_STATE_DIR = process.env.ELANOUS_WORKTREE_DEPS_DIR!;
+    delete process.env.ELANOUS_WORKTREE_DEPS_DIR;
+    mkdirSync(join(cwd, 'node_modules/tiny-dep'), { recursive: true });
+    writeFileSync(join(cwd, 'node_modules/tiny-dep/index.js'), 'export const value = 1;\n');
+    writeFileSync(join(cwd, 'bun.lock'), 'fixture-lock\n');
+    git(cwd, 'add', 'bun.lock');
+    git(cwd, 'commit', '-m', 'add lockfile');
+    const paths: string[] = [];
+    const results = await Promise.all([false, true].map(fail => withBaselineWorktreeAsync(cwd, 'HEAD', async dir => {
+      const path = readlinkSync(join(dir, 'node_modules'));
+      paths.push(path);
+      await Promise.resolve();
+      expect(existsSync(join(path, 'tiny-dep/index.js'))).toBe(true);
+      if (fail) throw new Error('fixture failure');
+      return 'visited';
+    })));
+    expect(results[0]).toBe('visited');
+    expect(results[1]).toMatchObject({ status: 'unknown', unknownReason: 'infrastructure-failure' });
+    expect(new Set(paths).size).toBe(2);
+    expect(paths.every(path => !existsSync(path))).toBe(true);
+  });
+
+  test('default baseline dependency copies are removed after use', () => {
+    const cwd = repo();
+    const isolatedState = process.env.ELANOUS_WORKTREE_DEPS_DIR!;
+    delete process.env.ELANOUS_WORKTREE_DEPS_DIR;
+    process.env.ELANOUS_STATE_DIR = isolatedState;
+    mkdirSync(join(cwd, 'node_modules/tiny-dep'), { recursive: true });
+    writeFileSync(join(cwd, 'node_modules/tiny-dep/index.js'), 'export const value = 1;\n');
+    writeFileSync(join(cwd, 'bun.lock'), 'fixture-lock\n');
+    git(cwd, 'add', 'bun.lock');
+    git(cwd, 'commit', '-m', 'add lockfile');
+    let dependencyPath = '';
+    const result = withBaselineWorktree(cwd, 'HEAD', (dir) => {
+      dependencyPath = readlinkSync(join(dir, 'node_modules'));
+      expect(existsSync(join(dependencyPath, 'tiny-dep/index.js'))).toBe(true);
+      return 'visited';
+    });
+    expect(result).toBe('visited');
+    expect(existsSync(dependencyPath)).toBe(false);
+  });
+
+  test('baseline dependencies do not populate an inherited shared store', () => {
+    const inherited = mkdtempSync(join(tmpdir(), 'gate-baseline-inherited-'));
+    roots.push(inherited);
+    writeFileSync(join(inherited, 'sentinel'), 'keep');
+    process.env.ELANOUS_WORKTREE_DEPS_DIR = inherited;
+    const cwd = repo();
+    const privateStore = process.env.ELANOUS_WORKTREE_DEPS_DIR!;
+    expect(privateStore).not.toBe(inherited);
+    mkdirSync(join(cwd, 'node_modules/tiny-dep'), { recursive: true });
+    writeFileSync(join(cwd, 'node_modules/tiny-dep/index.js'), 'export const value = 1;\n');
+    writeFileSync(join(cwd, 'bun.lock'), 'fixture-lock\n');
+    git(cwd, 'add', 'bun.lock');
+    git(cwd, 'commit', '-m', 'add lockfile');
+    const result = withBaselineWorktree(cwd, 'HEAD', (dir) => {
+      expect(existsSync(join(dir, 'node_modules/tiny-dep/index.js'))).toBe(true);
+      return 'visited';
+    });
+    expect(result).toBe('visited');
+    expect(readdirSync(privateStore).length).toBeGreaterThan(0);
+    expect(readdirSync(inherited)).toEqual(['sentinel']);
+    expect(readFileSync(join(inherited, 'sentinel'), 'utf8')).toBe('keep');
+  });
+
+  test('baseline cleanup preserves unrelated shared store permissions', () => {
+    const cwd = repo();
+    const inherited = mkdtempSync(join(tmpdir(), 'gate-baseline-unrelated-store-'));
+    roots.push(inherited);
+    const unrelated = join(inherited, 'unrelated');
+    writeFileSync(unrelated, 'keep');
+    chmodSync(unrelated, 0o400);
+    process.env.ELANOUS_WORKTREE_DEPS_DIR = inherited;
+    mkdirSync(join(cwd, 'node_modules/tiny-dep'), { recursive: true });
+    writeFileSync(join(cwd, 'node_modules/tiny-dep/index.js'), 'export const value = 1;\n');
+    writeFileSync(join(cwd, 'bun.lock'), 'fixture-lock\n');
+    git(cwd, 'add', 'bun.lock');
+    git(cwd, 'commit', '-m', 'add lockfile');
+    expect(withBaselineWorktree(cwd, 'HEAD', dir => existsSync(join(dir, 'node_modules/tiny-dep/index.js')))).toBe(true);
+    expect(statSync(unrelated).mode & 0o777).toBe(0o400);
+  });
+
+  test('baseline restores shared dependency permissions for external cleanup', () => {
+    const cwd = repo();
+    const inherited = mkdtempSync(join(tmpdir(), 'gate-baseline-shared-store-'));
+    roots.push(inherited);
+    writeFileSync(join(inherited, 'sentinel'), 'keep');
+    process.env.ELANOUS_WORKTREE_DEPS_DIR = inherited;
+    mkdirSync(join(cwd, 'node_modules/tiny-dep'), { recursive: true });
+    writeFileSync(join(cwd, 'node_modules/tiny-dep/index.js'), 'export const value = 1;\\n');
+    writeFileSync(join(cwd, 'bun.lock'), 'fixture-lock\\n');
+    git(cwd, 'add', 'bun.lock');
+    git(cwd, 'commit', '-m', 'add lockfile');
+    let dependencyPath = '';
+    const result = withBaselineWorktree(cwd, 'HEAD', (dir) => {
+      dependencyPath = readlinkSync(join(dir, 'node_modules'));
+      expect(dependencyPath).toContain(inherited);
+      expect(existsSync(join(dependencyPath, 'tiny-dep/index.js'))).toBe(true);
+      return 'visited';
+    });
+    expect(result).toBe('visited');
+    expect(statSync(join(dependencyPath, 'tiny-dep/index.js')).mode & 0o200).toBe(0o200);
+    expect(statSync(dependencyPath).mode & 0o200).toBe(0o200);
+    expect(readFileSync(join(inherited, 'sentinel'), 'utf8')).toBe('keep');
+  });
+
   test('node_modules를 연결해 외부 패키지를 import하는 실패 테스트만 base에서 재실행한다', () => {
     const cwd = repo();
     mkdirSync(join(cwd, 'test'), { recursive: true });

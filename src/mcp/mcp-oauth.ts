@@ -30,6 +30,7 @@ import {
 } from '../oauth/store.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { debug } from '../debug/log.js';
+import { canBeSavedBeside } from '../storage/can-save-beside.js';
 import type { CredentialHealthStatus } from '../nexus/config/secrets/cred-health.js';
 import { assessOAuthCredentialHealth } from '../nexus/config/secrets/cred-health.js';
 
@@ -879,6 +880,8 @@ async function refreshStoredAccessTokenUncoalesced(
   if (!existing || !refreshToken) {
     throw new McpOAuthError('refresh', 'no refresh_token is stored for this issuer');
   }
+  // The server may end the old refresh token as it gives the new one: not asked where the new one cannot be kept.
+  if (!canBeSavedBeside(path)) throw new McpOAuthError('refresh', 'the sign-in was not renewed because the new one could not be saved here');
   const registration = registrationFromState(existing);
   const tokens = await postToken(
     metadata.tokenEndpoint,

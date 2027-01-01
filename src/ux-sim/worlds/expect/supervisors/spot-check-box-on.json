@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-CHECK-BOX-ON": {
+      "expect": "green",
+      "reason": "Preparation enables the check memory limit and refuses an unusable limit.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

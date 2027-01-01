@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CONNECT-SUBAGENT-MAKE-L2B-REST-OPEN": {
+      "expect": "green",
+      "reason": "L2b subagent goal is refused with the copy-failure reason and leaves the shared tree untouched; working L2b runs through the shipped entry.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

@@ -220,7 +220,7 @@ export async function runRight(t: RightsTable, cmd: Record<string, unknown>, por
         // a template that is a whole argv element and starts with «-» would read as an option — refused (no option injection)
         if (argv.some((x, k) => /^\{[a-z_:]+\}$/u.test(s.argv![k]!) && x.startsWith('-'))) return { status: 'refused', id, line: `${id}: 인자가 «-» 로 시작한다`, refs };
         const r = ports.eln(argv);
-        if (!r.ok) return { status: 'refused', id, line: `${id}: eln ${argv.slice(0, 3).join(' ')} 실패 — ${r.out.trim().split('\n').pop()?.slice(0, 160) ?? ''} · ${lines.join(' · ')}`, refs };
+        if (!r.ok) return { status: 'refused', id, line: `${id}: eln ${argv.slice(0, 3).join(' ')} 실패 — ${r.out.trim() || 'eln gave no reason'} · ${lines.join(' · ')}`, refs };
         refs.push(`eln:${argv.slice(0, 2).join('-')}`); lines.push(`eln ${argv.slice(0, 3).join(' ')} ok`);
       }
     } catch (e) { return { status: 'refused', id, line: `${id}: ${s.port} 실패 — ${(e instanceof Error ? e.message : String(e)).slice(0, 160)}`, refs }; }

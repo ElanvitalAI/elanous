@@ -26,7 +26,7 @@ test('closing selected empty coordinator uses workspace id and restores the real
     setInterval: () => 0, clearInterval() {}, pollMs: 1000, chatCommand: [], memory: { load: () => ({}), save() {} },
   });
   await app.start('p');
-  const y = screens.at(-1)!.split('\r\n').findIndex(line => line.includes('🎼 CHIEF')) + 1;
+  const y = screens.at(-1)!.split('\r\n').findIndex(line => line.includes('⭐ CHIEF')) + 1;
   expect(y).toBeGreaterThan(0);
   app.key(`\u001b[<0;5;${y}M`);
   app.key('\u0002D');
@@ -37,7 +37,7 @@ test('closing selected empty coordinator uses workspace id and restores the real
   expect(requests.filter(r => r.op === 'close-workspace')).toEqual([{ op: 'close-workspace', ws: 'chief-id', confirmed: true }]);
   const listed = JSON.parse(core.list().message) as { workspaces: { id: string; role?: string }[] };
   expect(listed.workspaces.map(w => [w.id, w.role])).toEqual([['op-id', 'coordinator']]);
-  expect(screens.at(-1)!).toContain('🎼 OP');
+  expect(screens.at(-1)!).toContain('⭐ OP');
   app.key('\u0002q');
 });
 
@@ -51,11 +51,11 @@ test('empty remote workspace cannot be closed by keyboard or quit', async () => 
     write: s => screens.push(plain(s)), size: () => ({ cols: 100, rows: 12 }), cwd: '/x', env: {},
     setInterval: () => 0, clearInterval() {}, pollMs: 1000, chatCommand: [], memory: { load: () => ({}), save() {} } });
   await app.start('p'); await Bun.sleep(20);
-  const y = screens.at(-1)!.split('\r\n').findIndex(line => line.includes('🎼 ⇄OTHER CHIEF')) + 1;
+  const y = screens.at(-1)!.split('\r\n').findIndex(line => line.includes('⭐ ⇄OTHER CHIEF')) + 1;
   expect(y).toBeGreaterThan(0);
   app.key(`\u001b[<0;5;${y}M`);
   app.key('\u0002D'); expect(screens.at(-1)!).toContain('여기서 닫을 수 없음');
-  app.key('\u0002Q'); expect(screens.at(-1)!).toContain('여기서 닫을 수 없음');
+  app.key('\u0002Q'); expect(screens.at(-1)!).toContain('space cannot be closed here');
   expect(requests.filter(r => r.op === 'close-workspace')).toHaveLength(0);
   app.key('\u0002q');
 });

@@ -1,3 +1,4 @@
+import { FIRST_RUN_PROVIDER_SETUP_MENU_KO } from '../cli/setup-keys.js';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import {
   FIRST_RUN_MENU_ANSWERS,
@@ -59,10 +60,11 @@ describe('onboarding first-run menu device', () => {
     expect(countFirstRunMenuRenders('Choose LLM (1 Codex)')).toBe(1);
     expect(countFirstRunMenuRenders('First run: set up an LLM')).toBe(1);
     expect(countFirstRunMenuRenders('Choose LLM · First run: set up an LLM')).toBe(1);
-    expect(FIRST_RUN_MENU_MARKERS).toEqual(['Choose LLM', 'First run: set up an LLM']);
+    expect(FIRST_RUN_MENU_MARKERS).toEqual(['Choose LLM', 'First run: set up an LLM', '처음 시작: 쓸 AI 를 하나 골라 주세요']);
     expect(FIRST_RUN_MENU_CHOICE_MARKERS).toEqual([
       '  1  Codex\n  2  Grok\n  3  Claude\n  4  OpenRouter\n  5  GLM',
       '1 ChatGPT Plus/Pro (Codex) · 2 Claude Pro/Max · 3 Google AI Pro/Ultra (Gemini) · 4 SuperGrok / X Premium+ (Grok) · 5 Z.ai GLM Coding Plan · 6 OpenRouter (pay-as-you-go key) · 7 Another API key · Enter to skip',
+      FIRST_RUN_PROVIDER_SETUP_MENU_KO.choices,
     ]);
   });
 
@@ -75,7 +77,7 @@ describe('onboarding first-run menu device', () => {
     expect(observed.menuRenderCount).toBe(FIRST_RUN_PROVIDER_SETUP_MENU_MAX_MISSES);
     expect(observed.answersSent).toEqual([...FIRST_RUN_MENU_ANSWERS]);
     expect(FIRST_RUN_MENU_MARKERS.some((marker) => observed.stdout.includes(marker))).toBe(true);
-    expect(FIRST_RUN_MENU_CHOICE_MARKERS.some((choices) => observed.stdout.includes(choices))).toBe(true);
+    expect(FIRST_RUN_MENU_CHOICE_MARKERS.some((choices) => observed.stdout.replaceAll('\r\n', '\n').includes(choices))).toBe(true);
     expect(observed.finalPhrase).toBe(FIRST_RUN_SETUP_HINT);
     expect(observed.readyRecorded).toBe(false);
     // PTY 는 fake-bin 의 util-linux `script -q -e -c` 심을 지나야 한다(무대 이름이 증거에 남는다).

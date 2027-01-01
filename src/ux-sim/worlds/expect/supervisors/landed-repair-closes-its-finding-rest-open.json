@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LANDED-REPAIR-CLOSES-ITS-FINDING-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The proof door refuses duplicate or blank review conversations."
+    }
+  }
+}

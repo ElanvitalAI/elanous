@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: REVIEW-ON-A-RENTED-SERVER-GETS-THE-HEAD
+    module: src/ux-sim/sim-world/judge/review-on-a-rented-server-gets-the-head.ts

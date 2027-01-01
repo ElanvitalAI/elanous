@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/HIDDEN-COPY-IS-NEVER-KEPT": {
+      "expect": "green",
+      "greenSince": "HIDDEN-COPY-IS-NEVER-KEPT",
+      "reason": "A copy beside a hidden mark of macOS or Windows never reaches the list, a file or a log, decided by the product from what the system's clipboard program prints; marks that cannot be read keep nothing and say so; a deleted copy stays gone after a read and after a restart; earlier copies are never deleted by themselves."
+    }
+  }
+}

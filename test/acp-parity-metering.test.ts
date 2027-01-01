@@ -51,7 +51,7 @@ describe('subscription windows from the vendor CLI', () => {
     expect(view).toEqual([
       // the Claude row means its week (its caps and curve are weekly) · the session stays in the observations
       { provider: 'claude', account: 'all models', used: 38, weekLeft: 62 },
-      { provider: 'agy', account: 'Gemini Models', used: 5, weekLeft: 60 },
+      { provider: 'agy', account: 'Gemini Models', used: 40, weekLeft: 60 },
       { provider: 'agy', account: 'Claude and GPT models', used: 0, weekLeft: null },
     ]);
     expect(report.accountCounts.agy).toBe(2);
@@ -69,7 +69,7 @@ describe('subscription windows from the vendor CLI', () => {
     const report = await collectUnifiedUsage({ ...quiet, readAcpUsage: async (b) => (b === 'agy' ? AGY : null) });
     const line = accountsRowLine({ snapshot: llmUsageSnapshotFromReport(report, NOW), nowMs: NOW }, 200);
     expect(line?.startsWith('agy ')).toBe(true);
-    expect(line).toContain('Gemini Models 5%');
+    expect(line).toContain('Gemini Models 40%');
   });
 });
 

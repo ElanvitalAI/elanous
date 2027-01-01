@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/EDGE-ROW-CLOSES-MARKED-EDGE": {
+      "expect": "green",
+      "greenSince": "EDGE-ROW-CLOSES-MARKED-EDGE",
+      "reason": "A marked edge finding with a later EDGE row of DIRECTOR frees an ordinary cell and becomes a follow-up; without the row, or on a guarded cell, it holds."
+    }
+  }
+}

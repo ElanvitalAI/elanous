@@ -1,0 +1,5 @@
+schema: 1
+world: rooms
+scenarios:
+  - id: GOOGLE-CONNECT-ASKS-BEFORE-IT-SENDS
+    module: src/ux-sim/sim-world/rooms/google-connect-asks-before-it-sends.ts

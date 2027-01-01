@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: A-REPAIR-OF-A-FINISHED-PR-ENDS, module: src/ux-sim/sim-world/supervisors/A-REPAIR-OF-A-FINISHED-PR-ENDS.ts }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-4C55897E-6576-1-REST-W2-REST-ORIGINAL-BASELINE": {
+      "expect": "green",
+      "reason": "The original W2 scope and omitted response-card regression stay observable through the real COS intake path.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

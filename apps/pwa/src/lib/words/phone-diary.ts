@@ -1,0 +1,22 @@
+// PHONE-DIARY — words of the page «진단 기록» and of the one line a computer may show in the phone app.
+export const PHONE_DIARY_KO: Readonly<Record<string, string>> = {
+  'Diary of this phone': '진단 기록',
+  'Only the Elanous app on a phone keeps one.': '휴대폰의 엘라누스 앱에만 있어요.',
+  'Names, times and numbers of the last 7 days. No chat words, files, addresses, places or keys.': '지난 7일 동안 일어난 일의 이름, 시각, 숫자만 적어요. 대화 내용, 파일, 주소, 위치, 열쇠는 적지 않아요.',
+  'Send to my computer': '내 컴퓨터로 보내기',
+  'Only to the computer this phone is connected to. When something is wrong there, one look shows why.': '이 휴대폰이 연결된 컴퓨터로만 가요. 앱이 이상할 때 까닭을 빨리 찾을 수 있어요.',
+  'Switch on sending': '켜기',
+  'Switch off sending': '끄기',
+  'Sending is on.': '보내고 있어요.',
+  'Sending is off. The diary stays on this phone.': '보내지 않아요. 기록은 이 휴대폰에만 있어요.',
+  'Switched off for now': '잠시 꺼 둔 기능',
+  'Your computer switched this off because it has a fault in this version of the app.': '이 앱 판에 문제가 있어 내 컴퓨터에서 꺼 두었어요.',
+  'Nothing is written down yet.': '아직 적힌 것이 없어요.',
+  'What happened': '일어난 일',
+  'Clear the diary': '모두 지우기',
+  'The newest {count} lines are shown.': '최근 {count}줄만 보여요.',
+  'It is sent to my computer only.': '내 컴퓨터로만 보내요.',
+  'It stays on this phone.': '이 휴대폰에만 있어요.',
+  'Read the diary': '보기',
+  'There is a newer app. Open TestFlight or the App Store and update Elanous.': '새 앱이 나왔어요. TestFlight나 App Store에서 엘라누스를 업데이트하세요.',
+};

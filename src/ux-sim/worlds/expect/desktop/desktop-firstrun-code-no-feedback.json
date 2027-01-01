@@ -4,7 +4,7 @@
     "desktop/DESKTOP-FIRSTRUN-CODE-NO-FEEDBACK": {
       "expect": "green",
       "greenSince": "DESKTOP-FIRSTRUN-CODE-NO-FEEDBACK",
-      "reason": "An applied special code shows ✓ with the redeem's line and «press Continue» on the first-run hub even when eln ai --json cannot see it yet; Continue counts it as connected."
+      "reason": "An applied special code shows ✓ with the redeem's line and «press Continue» on the first-run hub even when eln ai --json cannot see it yet; Continue counts it as connected. The shipped window event path also checks the complete English and Korean refusal messages for expired, full, withdrawn, already-applied and unreachable codes, and continuing after an already-applied code."
     }
   }
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/NEXUS-PORT-PLIST-FROM-POLICY": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "NEXUS-PORT-PLIST-FROM-POLICY verifies com.elanous.nexus plist and HQ promote/standby use nexus-ports.yaml (31415), plist drift records a deduped failure-inbox incident, and on_mismatch=refuse."
+    }
+  }
+}

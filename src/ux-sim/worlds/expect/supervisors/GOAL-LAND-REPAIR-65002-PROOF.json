@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65002-PROOF": {
+      "expect": "green",
+      "greenSince": "65002-repair",
+      "reason": "Mission events and Apple transport checks both run while lifecycle recovery remains unproved."
+    }
+  }
+}

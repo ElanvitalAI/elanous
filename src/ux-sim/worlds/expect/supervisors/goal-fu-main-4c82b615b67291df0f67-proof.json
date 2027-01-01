@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-4C82B615B67291DF0F67-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Valid closure excludes the closed and future incidents; invalid evidence is rejected and the pinned regression remains green."
+    }
+  }
+}

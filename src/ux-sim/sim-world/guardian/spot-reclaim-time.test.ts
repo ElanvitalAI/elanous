@@ -113,7 +113,8 @@ describe('SPOT-WATCH-RECLAIM-TIME-3 guardian scene drivers', () => {
     expect(at1648.guardOut.outcome).toBe('candidates');
     expect(at1648.decideOut.outcome).toBe('launch');
     expect(at1648.launchOut.outcome).toBe('ok');
-    expect(at1648.launchedOffers.map((o) => [o.offerId, o.market])).toEqual([['aws-spot-r8g-2xl-c', 'spot']]);
+    // THIRD-CHECK-PLACE (#62131): 16-core 64 GB gcp-spot-n2d-16-b holds 3 desk slots ($0.20/3) vs 8-core aws-spot-r8g-2xl-c's 2 ($0.20/2).
+    expect(at1648.launchedOffers.map((o) => [o.offerId, o.market])).toEqual([['gcp-spot-n2d-16-b', 'spot']]);
     expect(at1648.skippedSpotReasons).toEqual([]);
   });
 
@@ -214,7 +215,7 @@ describe('SPOT-WATCH-RECLAIM-TIME-3 guardian scene drivers', () => {
       expect(recorded?.data).toEqual({
         policyMassPreemption: { count: 2, hostCount: 7, windowMin: 30, holdMin: 60 },
         actual1648Hold: null,
-        actual1648LaunchedOffer: 'aws-spot-r8g-2xl-c',
+        actual1648LaunchedOffer: 'gcp-spot-n2d-16-b',
         actual1648LaunchedMarket: 'spot',
         seenFallback1648Hold: 'mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z',
         seenFallback1648Market: 'spot',

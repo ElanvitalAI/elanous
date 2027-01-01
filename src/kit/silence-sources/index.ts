@@ -9,7 +9,7 @@
  *   3. release-phase — active release phase stalled past silence_min without advance or hold
  *   4. main-red      — main branch red past silence_min without active repair claim or fix PR
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 
@@ -29,6 +29,7 @@ export interface SilenceSourcesPolicy {
     readonly seats: { readonly readerWindowH: number; readonly stalledSupervisorSlaMin: number; readonly owner: string };
     readonly releasePhase: { readonly silenceMin: number; readonly owner: string; readonly escalateTo: string };
     readonly mainRed: { readonly silenceMin: number; readonly owner: string; readonly escalateTo: string };
+    readonly unreadProofs: { readonly silenceMin: number; readonly moreThan: number; readonly owner: string; readonly escalateTo: string };
   };
   readonly absorbedHqScripts: readonly AbsorbedHqScript[];
 }
@@ -154,8 +155,8 @@ export function loadSilenceSourcesPolicy(policyPath: string = defaultPolicyPath)
   if (version !== 1) throw new Error(`silence-watch-sources policy: unsupported version ${version}`);
 
   const sources = raw.sources as Record<string, Record<string, unknown> | undefined> | undefined;
-  if (!sources || !sources.mail || !sources.seats || !sources.release_phase || !sources.main_red) {
-    throw new Error('silence-watch-sources policy: missing required source sections (mail, seats, release_phase, main_red)');
+  if (!sources || !sources.mail || !sources.seats || !sources.release_phase || !sources.main_red || !sources.unread_proofs) {
+    throw new Error('silence-watch-sources policy: missing required source sections (mail, seats, release_phase, main_red, unread_proofs)');
   }
 
   const rawScripts = raw.absorbed_hq_scripts;
@@ -200,6 +201,12 @@ export function loadSilenceSourcesPolicy(policyPath: string = defaultPolicyPath)
         silenceMin: requirePositive(sources.main_red.silence_min, 'sources.main_red.silence_min'),
         owner: requireNonEmpty(sources.main_red.owner, 'sources.main_red.owner'),
         escalateTo: requireNonEmpty(sources.main_red.escalate_to, 'sources.main_red.escalate_to'),
+      },
+      unreadProofs: {
+        silenceMin: requirePositive(sources.unread_proofs.silence_min, 'sources.unread_proofs.silence_min'),
+        moreThan: requirePositive(sources.unread_proofs.more_than, 'sources.unread_proofs.more_than'),
+        owner: requireNonEmpty(sources.unread_proofs.owner, 'sources.unread_proofs.owner'),
+        escalateTo: requireNonEmpty(sources.unread_proofs.escalate_to, 'sources.unread_proofs.escalate_to'),
       },
     },
     absorbedHqScripts,
@@ -329,6 +336,32 @@ export function readMainRedSilence(
   } catch {
     return null;
   }
+}
+
+/** UNREAD-PROOFS-RAISE-AN-ALARM. S: a cell signs by its scene after a proof and two readings. C (12-30): the proofs went on, nobody read them for three hours, and
+ *  every count that was watched looked busy. A: proven cells wait, and no reading came in for so long: one letter an hour. Unreadable = unknown, never quiet. */
+export interface UnreadProofs { readonly waiting: number; readonly ageMin: number; readonly silent: boolean; readonly summary: string; readonly alert?: { readonly key: string; readonly to: string } }
+const STORE_END_BYTES = 8 * 1024 * 1024; // not-policy: the newest proofs and readings of many hours
+export function readUnreadProofs(stateRoot: string, now: Date, policy: SilenceSourcesPolicy = defaultSilenceSourcesPolicy()): UnreadProofs | null {
+  const { silenceMin, moreThan, escalateTo } = policy.sources.unreadProofs;
+  let book: { unread?: { n: number; since: number }; followUps?: Record<string, { why: string; since: number }> }, end = '';
+  try { book = JSON.parse(readFileSync(join(stateRoot, 'loop-agents/grid/green-verify.json'), 'utf8')) as typeof book; } catch { return null; }
+  // Good readings whose follow-up cell the board refuses sign nothing either (12-27 to 12-30: all of them were lost that way, and nobody heard of it).
+  const refused = Object.entries(book.followUps ?? {}).sort(([, a], [, b]) => a.since - b.since), hour = Math.floor(now.getTime() / (60 * msPerMinute)), old = refused[0] ? (now.getTime() - refused[0][1].since) / msPerMinute : 0;
+  if (refused.length && old >= silenceMin) return { waiting: refused.length, ageMin: old, silent: true, summary: `${refused.length} good readings wait for a follow-up cell for ${Math.round(old)} minutes, first ${refused[0]![0]}: ${refused[0]![1].why}`, alert: { key: `follow-ups-refused:${hour}`, to: escalateTo } };
+  if (!book.unread) return { waiting: 0, ageMin: 0, silent: false, summary: 'no proven cell waits for a reading' };
+  try {
+    const fd = openSync(join(stateRoot, 'undo-records/cell-proofs.jsonl'), 'r');
+    try { const size = fstatSync(fd).size, bytes = Buffer.alloc(Math.min(size, STORE_END_BYTES)); end = bytes.toString('utf8', 0, readSync(fd, bytes, 0, bytes.length, size - bytes.length)); } finally { closeSync(fd); }
+  } catch { /* no store yet: the wait counts from its first cell */ }
+  // The time a conversation is seen first: an old reading written once more is no reading (12-29: two old ones came again every few minutes, all day).
+  const seen = new Set<string>(); let last = 0;
+  for (const l of end.split('\n')) if (l.includes('"kind":"reading"')) try {
+    const r = JSON.parse(l) as { at: string; readers: { conversation: string }[] }, key = r.readers.map(o => o.conversation).join(); if (!seen.has(key)) { seen.add(key); last = Date.parse(r.at) || last; }
+  } catch { /* the cut first line */ }
+  const ageMin = Math.max(0, (now.getTime() - Math.max(last, book.unread.since)) / msPerMinute), silent = book.unread.n > moreThan && ageMin >= silenceMin;
+  return { waiting: book.unread.n, ageMin, silent, summary: `${book.unread.n} proven cells wait for a reading, the last one came ${Math.round(ageMin)} minutes ago${silent ? ': nobody reads. See green-command.yaml#readers' : ''}`,
+    ...(silent ? { alert: { key: `unread-proofs:${hour}`, to: escalateTo } } : {}) };
 }
 
 /** Run all 4 observation source adapters with per-adapter fault isolation and emit sorted alerts. */

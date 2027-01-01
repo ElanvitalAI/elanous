@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SAY-NEVER-ASKS-FOR-AN-UNNAMED-MODEL
+    module: src/ux-sim/sim-world/supervisors/say-never-asks-for-an-unnamed-model.ts

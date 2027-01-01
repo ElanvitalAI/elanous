@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PROMISE-KEPT-WEAVE-EDGE-FALLBACK": {
+      "expect": "green",
+      "greenSince": "2026-12-26 PROMISE-KEPT-WEAVE-EDGE-FALLBACK",
+      "reason": "WEAVE-EDGE-FALLBACK routing skips ineligible fallback destinations, chooses identically across old and v2 graph forms, and retains no-outgoing-edge when all fallbacks are blocked."
+    }
+  }
+}

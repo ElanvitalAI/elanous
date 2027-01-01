@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BODY-HEARS-OF-A-SLIP-BEFORE-IT-ENDS": {
+      "expect": "green",
+      "greenSince": "BODY-RUNS-THE-REFUSING-RATCHETS",
+      "reason": "A rules slip on a fleet body's commit brings one continuation with what the checks printed as data; mended or not, measured or not, the body keeps its end and the end says what the check saw."
+    },
+    "fleet/SLIP-AT-THE-FLEETS-PUSH-SHIPS-NAMED": {
+      "expect": "green",
+      "greenSince": "BODY-RUNS-THE-REFUSING-RATCHETS",
+      "reason": "At the fleet's push a red of the before-push files lets the commit through with its names beside the check; a body's own push is refused as before."
+    }
+  }
+}

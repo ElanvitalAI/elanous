@@ -18,15 +18,26 @@ export const stageApi = {
       `${organPath(organ)}/events?after=${after}&waitMs=${WORK_WAIT_MS}`, signal ? { signal } : undefined),
 };
 
-/** Pure: the organ the open chat should bloom for — the newest one of its project that has not dissolved. */
+/** The runs one chat started (`open` = they still go on in the service), with the numbers of the one line. */
+export interface ChatTeams { organs: OrganSummary[]; version: number; open: string[]; line: { showAfterMs: number; quietAfterMs: number }; stopSentences: string[] }
+export const teamApi = {
+  of: (c: WorkFetcher, chat: string, after: number | null, signal?: AbortSignal) =>
+    c.fetchJson<ChatTeams>(`/v1/organs?chat=${encodeURIComponent(chat)}${after === null ? '' : `&after=${after}&waitMs=${WORK_WAIT_MS}`}`, signal ? { signal } : undefined),
+  /** The lines past `after`, without waiting. */
+  lines: (c: WorkFetcher, organ: string, after: number, signal?: AbortSignal) =>
+    c.fetchJson<{ events: Record<string, unknown>[]; lastSeq: number }>(`${organPath(organ)}/events?after=${after}`, signal ? { signal } : undefined),
+  stop: (c: WorkFetcher, organ: string) => c.fetchJson<{ ended: string[]; left: string[] }>(`${organPath(organ)}/stop`, { method: 'POST' }),
+};
+
+/** Pure: the newest run of one owner (a chat for its line) that has not dissolved. */
 export function organForChat(organs: readonly OrganSummary[], project: string | null | undefined): OrganSummary | null {
   if (!project) return null;
   return organs.filter((o) => o.project === project && !o.dissolved).sort((a, b) => ((a.lastAt ?? '') < (b.lastAt ?? '') ? 1 : -1))[0] ?? null;
 }
 
 /**
- * CUSTOMER-A-REHEARSAL-1208 D5 — the organ the chat stage follows when the person picked none: the newest live organ of the
- * project, but never one OLDER than the organ already shown. An earlier run whose runner died (nexus restart, owner never
+ * CUSTOMER-A-REHEARSAL-1208 D5 — the run the one line of a chat follows: the newest live one of the
+ * chat, but never one OLDER than the organ already shown. An earlier run whose runner died (nexus restart, owner never
  * answered) stays «live» in the store; without this rule the stage kept tailing it while the new run worked, and fell back
  * to it once the new run dissolved. `shown` = the organ on stage now (live or just dissolved) · null = nothing yet.
  */
@@ -78,6 +89,7 @@ export function tileStatusWord(status: TileStatus): { label: string; dot: 'runni
     case 'needs-you': return { label: 'Needs you', dot: 'need' };
     case 'rework': return { label: 'Rework', dot: 'need' };
     case 'failed': return { label: 'Failed', dot: 'need' };
+    case 'stopped': return { label: 'Stopped', dot: 'idle' };
     case 'done': return { label: 'Done', dot: 'ok' };
     case 'down': return { label: 'Down', dot: 'idle' };
     case 'joining': return { label: 'Joining', dot: 'idle' };

@@ -5,7 +5,9 @@
 // A: the pools are ledger rows (graphs/policies/host-registry.yaml `host_pools` · a pool = the hosts carrying its tag). Each tick
 //    GUARDIAN plans moves from the registry rows' measured load (load1 / cores):
 //      · overlap — a host in two pools whose load passes a pool's load_max stays only in the pool with the fewest other members
-//                  (ledger order on a tie) · a host in two pools under every load_max is left as it is
+//                  (ledger order on a tie) · a host in two pools under every load_max is left as it is · one high reading takes no
+//                  role: the load must stay over load_max for overload_after_min. A host split off comes back after a quiet
+//                  interval that one short peak does not start again, and at the latest after away_max_min
 //      · borrow  — a pool with no member under its load_max takes the least-loaded measured host of another pool that still keeps
 //                  min_hosts members · the tag moves (removed there, added here), so the pools stay separate
 //    and applies each move as one registry `tag` write by GUARDIAN (src/resource-ledger/host-registry.ts writeHost).
@@ -72,7 +74,7 @@ const loadOf = (h: HostFact): number | null =>
   typeof h.load1 === 'number' && Number.isFinite(h.load1) && h.load1 >= 0 && typeof h.ncpu === 'number' && h.ncpu > 0 ? h.load1 / h.ncpu : null;
 
 /** Pure: the pool moves GUARDIAN makes this tick. */
-type Loan = { removedAt?: string; removedLoad?: number; lowSince?: string; returnedAt?: string; waitMin?: number; reason?: string; returnReason?: string };
+type Loan = { removedAt?: string; removedLoad?: number; lowSince?: string; highSince?: string; highAt?: string; peakSince?: string; returnedAt?: string; waitMin?: number; reason?: string; returnReason?: string };
 const readLoans = (h: HostFact): Record<string, Loan> => {
   const raw = h.guardian?.poolLoans;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
@@ -80,8 +82,8 @@ const readLoans = (h: HostFact): Record<string, Loan> => {
   for (const [k, v] of Object.entries(raw)) {
     if (!v || typeof v !== 'object' || Array.isArray(v)) continue;
     const x = v as Record<string, unknown>;
-    if (Object.keys(x).some(key => !['removedAt', 'removedLoad', 'lowSince', 'returnedAt', 'waitMin', 'reason', 'returnReason'].includes(key))) continue;
-    if (['removedAt', 'lowSince', 'returnedAt'].some(key => x[key] !== undefined && (typeof x[key] !== 'string' || !Number.isFinite(Date.parse(x[key] as string))))) continue;
+    if (Object.keys(x).some(key => !['removedAt', 'removedLoad', 'lowSince', 'highSince', 'highAt', 'peakSince', 'returnedAt', 'waitMin', 'reason', 'returnReason'].includes(key))) continue;
+    if (['removedAt', 'lowSince', 'highSince', 'highAt', 'peakSince', 'returnedAt'].some(key => x[key] !== undefined && (typeof x[key] !== 'string' || !Number.isFinite(Date.parse(x[key] as string))))) continue;
     if (x.removedLoad !== undefined && (typeof x.removedLoad !== 'number' || !Number.isFinite(x.removedLoad) || x.removedLoad < 0)) continue;
     if (x.waitMin !== undefined && (typeof x.waitMin !== 'number' || !Number.isFinite(x.waitMin) || x.waitMin <= 0)) continue;
     if (x.reason !== undefined && typeof x.reason !== 'string') continue;
@@ -107,8 +109,26 @@ export function planHostPools(hosts: readonly HostFact[], schema: HostTagSchema,
 
   // 1. overlap: an overloaded host in two or more pools keeps only the pool that needs it most.
   for (const r of rows) {
-    const mine = pools.filter(p => member.get(p.id)!.has(r.host));
-    if (!ready(r.fact) || mine.length < 2 || !mine.some(p => over(r.host, p))) continue;
+    const mine = pools.filter(p => member.get(p.id)!.has(r.host)), records = loans.get(r.host)!;
+    const both = ready(r.fact) && mine.length > 1;
+    let lasting = false;
+    for (const p of pools) {
+      const seen = records[p.tag];
+      if (both && mine.includes(p) && over(r.host, p)) {
+        // The time of the reading itself, so the same reading looked at twice does not count as a second one.
+        const readAt = Number.isFinite(Date.parse(r.fact.loadAt ?? '')) ? Math.min(Date.parse(r.fact.loadAt!), now.getTime()) : now.getTime();
+        const since = Date.parse(seen?.highSince ?? ''), last = Date.parse(seen?.highAt ?? ''), need = (p.overloadAfterMin ?? 0) * 60_000;
+        // Two high readings with a long hole between them prove no lasting load.
+        const goesOn = Number.isFinite(since) && Number.isFinite(last) && since <= last && readAt - last <= need / 2;
+        const highSince = goesOn ? since : readAt;
+        if (need > 0) records[p.tag] = { ...seen, highSince: new Date(highSince).toISOString(), highAt: new Date(Math.max(readAt, goesOn ? last : readAt)).toISOString() };
+        lasting ||= readAt - highSince >= need;
+      } else if (seen?.highSince || seen?.highAt) {
+        const { highSince: _since, highAt: _at, ...rest } = seen;
+        if (Object.keys(rest).length) records[p.tag] = rest; else delete records[p.tag];
+      }
+    }
+    if (!lasting) continue;
     const keep = mine.reduce((best, p) => (member.get(p.id)!.size < member.get(best.id)!.size ? p : best));
     const drop = mine.filter(p => p !== keep);
     for (const p of drop) {
@@ -117,7 +137,7 @@ export function planHostPools(hosts: readonly HostFact[], schema: HostTagSchema,
       // «Right away» is measured with the wait this host last served, not the base wait: 45 min after a 60-min wait is still a repeat.
       const served = (previous?.waitMin ?? p.returnAfterMin) * 60_000;
       const recent = previous?.returnedAt && now.getTime() - Date.parse(previous.returnedAt) >= 0 && now.getTime() - Date.parse(previous.returnedAt) < served;
-      loans.get(r.host)![p.tag] = { removedAt: stamp, removedLoad: loadOf(r.fact)!, waitMin: recent ? (previous?.waitMin ?? p.returnAfterMin) * 2 : p.returnAfterMin,
+      loans.get(r.host)![p.tag] = { removedAt: stamp, removedLoad: loadOf(r.fact)!, waitMin: recent ? Math.min((previous?.waitMin ?? p.returnAfterMin) * 2, p.returnWaitMaxMin ?? Infinity) : p.returnAfterMin,
         reason: `overlap at load ${loadOf(r.fact)!.toFixed(2)}; kept ${keep.id}` };
     }
     moves.push({ host: r.host, kind: 'overlap', addTags: [], removeTags: drop.map(p => p.tag),
@@ -135,18 +155,35 @@ export function planHostPools(hosts: readonly HostFact[], schema: HostTagSchema,
       const pending = !!record?.removedAt && !member.get(p.id)!.has(r.host);
       if (!pending && !lend) continue;
       const load = loadOf(r.fact);
+      // A role taken for load (not one a review took back) is away for away_max_min at the most: the placer refuses a busy machine itself.
+      const awayMs = record?.removedAt && record.removedLoad !== undefined ? now.getTime() - Date.parse(record.removedAt) : 0;
+      if (pending && p.awayMaxMin !== undefined && awayMs >= p.awayMaxMin * 60_000 && ready(r.fact) && load !== null && load <= p.loadMax && !moves.some(m => m.host === r.host)) {
+        member.get(p.id)!.add(r.host);
+        const reason = `host-pools: return ${p.id} after ${Math.floor(awayMs / 60_000)} min away, load ${load.toFixed(2)}`;
+        const { lowSince: _low, peakSince: _peak, ...rest } = record!;
+        records[p.tag] = { ...rest, returnedAt: stamp, returnReason: reason };
+        moves.push({ host: r.host, kind: 'return', addTags: [p.tag], removeTags: [], reason });
+        continue;
+      }
       if (!ready(r.fact) || load === null || load > p.returnLoad) {
-        if (record?.lowSince) { const { lowSince: _low, ...rest } = record; records[p.tag] = rest; }
+        if (record?.lowSince) {
+          const peakSince = record.peakSince ?? stamp;
+          const short = ready(r.fact) && load !== null && p.returnPeakMaxMin !== undefined && now.getTime() - Date.parse(peakSince) < p.returnPeakMaxMin * 60_000;
+          const { lowSince: _low, peakSince: _peak, ...rest } = record;
+          records[p.tag] = short ? { ...record, peakSince } : rest;
+        }
         continue;
       }
       // The registry health changed after the quiet interval began (down, retired, restored): the interval starts again now. A host
       // that is not ready cannot be written, so its old lowSince may still be on the row when it comes back.
       const healthAt = Date.parse(r.fact.registryHealthAt ?? '');
       const stale = !!record?.lowSince && Number.isFinite(healthAt) && healthAt > Date.parse(record.lowSince);
-      const next: Loan = { ...record, lowSince: stale ? stamp : record?.lowSince ?? stamp };
+      const { peakSince: _peak, ...quiet } = record ?? {};
+      const next: Loan = { ...quiet, lowSince: stale ? stamp : record?.lowSince ?? stamp };
       records[p.tag] = next;
       const elapsed = now.getTime() - Date.parse(next.lowSince!);
-      if (elapsed < (next.waitMin ?? p.returnAfterMin) * 60_000 || elapsed < 0 || moves.some(m => m.host === r.host)) continue;
+      // A wait written before the cap existed (240 min on 12-28) is served no longer than the cap.
+      if (elapsed < Math.min(next.waitMin ?? p.returnAfterMin, p.returnWaitMaxMin ?? Infinity) * 60_000 || elapsed < 0 || moves.some(m => m.host === r.host)) continue;
       member.get(p.id)!.add(r.host);
       const reason = `host-pools: ${pending ? 'return' : 'lend'} ${p.id} after ${Math.floor(elapsed / 60_000)} min at or below ${p.returnLoad}`;
       records[p.tag] = { ...next, returnedAt: stamp, lowSince: undefined, returnReason: reason };

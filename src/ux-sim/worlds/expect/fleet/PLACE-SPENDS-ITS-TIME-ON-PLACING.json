@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PLACE-SPENDS-ITS-TIME-ON-PLACING": {
+      "expect": "green",
+      "greenSince": "2026-12-28 PLACE-SPENDS-ITS-TIME-ON-PLACING",
+      "reason": "A placing round moves one tree from start commit to start commit and leaves the sending of saved work to each start, so it starts every goal that has a server; a goal whose own start commit fails the check is not started, and a server that does not take the work costs its own goal only."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ASKED-NINETY-BOOK-REPORTS": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The simulated event goes through fleet union compare, covers the fictional numbered assignments and common prompt, and checks the simulated short-report case. The separate live receipt can honestly be not measured; this scene does not claim a real comparison was completed."
+    }
+  }
+}

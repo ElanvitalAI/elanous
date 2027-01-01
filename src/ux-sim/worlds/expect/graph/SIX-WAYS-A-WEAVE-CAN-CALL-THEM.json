@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/SIX-WAYS-A-WEAVE-CAN-CALL-THEM": {
+      "expect": "green",
+      "greenSince": "SIX-WAYS-A-WEAVE-CAN-CALL-THEM",
+      "reason": "A person's weave runs a debate, carries its answer forward and limits its members to reading."
+    }
+  }
+}

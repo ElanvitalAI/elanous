@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62018-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Real mission command checks branch claims, damaged records and concurrent starts."
+    }
+  }
+}

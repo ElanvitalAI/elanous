@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SIM-HIRE-WIZARD-GATE": {
+      "expect": "red",
+      "reason": "Promotion must refuse without a passing simulation and apply nothing.",
+      "redReason": "promotion without simulation was applied"
+    }
+  }
+}

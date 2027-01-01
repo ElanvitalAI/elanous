@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-7871ED781807F37DA2E2-21802-PROOF": {
+      "expect": "green",
+      "reason": "ENOBUFS repair-diff refusal is named by the fleet failure policy.",
+      "greenSince": "2026-12-31T03:00:00Z",
+      "productFiles": [
+        "graphs/policies/fleet-failure-causes.yaml"
+      ]
+    }
+  }
+}

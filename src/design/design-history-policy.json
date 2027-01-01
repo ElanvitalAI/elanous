@@ -1,0 +1,19 @@
+{
+  "why": {
+    "maxSteps": "Undo and redo together. A long afternoon on one board; nobody presses undo a hundred times, and reading the step notes at a write stays in the milliseconds.",
+    "maxBytes": "64 MiB on disk for the past of one board, on top of the board itself. A step holds only what differs from its neighbours, so a board full of pictures keeps all its steps; one whose text is rewritten whole each time (12 MB) keeps the last five. The last step stays whatever it weighs.",
+    "partChars": "From this size on a picture, a text or an element is kept once by its content and shared by all steps. Smaller would make thousands of files.",
+    "wholeReadBytes": "A file up to this size is read at once. A larger one with a past written by an older version is read in pieces, and only the board of it.",
+    "oldReadBytes": "How much of the past in such a large old file is read at its first write, newest steps first: 256 MiB took about three seconds, the whole 1.2 GB fifteen. The board itself is always kept whole.",
+    "lockWaitMs": "How long a second writer waits for the first. A write of a 12 MB board takes well under a second, the first write to a large old file a few.",
+    "lockStaleMs": "A lock this old was left by a program that ended; making the largest old file small takes seconds."
+  },
+  "maxSteps": 100,
+  "maxBytes": 67108864,
+  "partChars": 16384,
+  "wholeReadBytes": 67108864,
+  "oldReadBytes": 268435456,
+  "lockWaitMs": 15000,
+  "lockPollMs": 10,
+  "lockStaleMs": 120000
+}

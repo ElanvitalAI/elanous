@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MAIN-REPAIR-REOPENED-GOAL-NEW-CONTRACT
+    module: src/ux-sim/sim-world/supervisors/main-repair-reopened-goal-new-contract.ts

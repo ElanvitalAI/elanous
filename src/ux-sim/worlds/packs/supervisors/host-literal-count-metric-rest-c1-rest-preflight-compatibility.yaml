@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HOST-LITERAL-COUNT-METRIC-REST-C1-REST-PREFLIGHT-COMPATIBILITY
+    module: src/ux-sim/sim-world/supervisors/host-literal-count-metric-rest-c1-rest-preflight-compatibility.ts

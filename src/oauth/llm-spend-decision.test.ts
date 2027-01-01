@@ -1,4 +1,5 @@
 // 결정 함수 시험 — fallbackOrder 걷기·capPct·spendCap·creditOk·deny 이중·hostOnly·임대·unmeasured·되돌아오기.
+import { GLM_OPENROUTER_MODEL } from '../kit/resource-facts/glm-model.js';
 import { describe, expect, test } from 'bun:test';
 import { decideLlmSpend, SPEND_OBSERVATION_FUTURE_SKEW_MS, SPEND_OBSERVATION_MAX_AGE_MS, type LlmSpendDecisionRequest } from './llm-spend-decision.js';
 import { defaultSpendPolicyDoc, resolveSpendRolePolicy } from '../nexus/llm-spend-policy/schema.js';
@@ -100,7 +101,7 @@ describe('decideLlmSpend — 크레딧 행(spendCap·models·creditOk)', () => {
     expect(decided.outcome).toBe('choice');
     if (decided.outcome === 'choice') {
       expect(decided.row).toBe('openrouter');
-      expect(decided.model).toBe('openrouter/z-ai/glm-5.3');
+      expect(decided.model).toBe(GLM_OPENROUTER_MODEL);
     }
   });
   test('spendCap 을 넘으면 멈춘다(fail-closed)', () => {
@@ -128,7 +129,7 @@ describe('decideLlmSpend — 크레딧 행(spendCap·models·creditOk)', () => {
   test('spendCap 빠짐 = 그 공급자 크레딧 0(fail-closed)', () => {
     const policy: LlmSpendPolicyDoc = {
       ...defaultSpendPolicyDoc(),
-      providers: { ...defaultSpendPolicyDoc().providers, openrouter: { kind: 'credit', provider: 'openrouter', models: ['openrouter/z-ai/glm-5.3'], spendCap: {} } },
+      providers: { ...defaultSpendPolicyDoc().providers, openrouter: { kind: 'credit', provider: 'openrouter', models: [GLM_OPENROUTER_MODEL], spendCap: {} } },
     };
     const decided = decideLlmSpend(policy, subsExhausted(healthyStates()), { ...HOST, role: 'judgement' });
     expect(decided.outcome).toBe('stop');
@@ -137,16 +138,16 @@ describe('decideLlmSpend — 크레딧 행(spendCap·models·creditOk)', () => {
   test('spendCap 0 = 크레딧 0(fail-closed)', () => {
     const policy: LlmSpendPolicyDoc = {
       ...defaultSpendPolicyDoc(),
-      providers: { ...defaultSpendPolicyDoc().providers, openrouter: { kind: 'credit', provider: 'openrouter', models: ['openrouter/z-ai/glm-5.3'], spendCap: { dailyUsd: 0 } } },
+      providers: { ...defaultSpendPolicyDoc().providers, openrouter: { kind: 'credit', provider: 'openrouter', models: [GLM_OPENROUTER_MODEL], spendCap: { dailyUsd: 0 } } },
     };
     const decided = decideLlmSpend(policy, subsExhausted(healthyStates()), { ...HOST, role: 'judgement' });
     expect(decided.outcome).toBe('stop');
     if (decided.outcome === 'stop') expect(decided.skipped.some((s) => s.why.includes('spend-cap-zero'))).toBe(true);
   });
   test('요청 모델이 models 일치해야 크레딧 행을 쓴다', () => {
-    const decided = decideLlmSpend(defaultSpendPolicyDoc(), subsExhausted(healthyStates()), { ...HOST, role: 'judgement', model: 'openrouter/z-ai/glm-5.3' });
+    const decided = decideLlmSpend(defaultSpendPolicyDoc(), subsExhausted(healthyStates()), { ...HOST, role: 'judgement', model: GLM_OPENROUTER_MODEL });
     expect(decided.outcome).toBe('choice');
-    if (decided.outcome === 'choice') expect(decided.model).toBe('openrouter/z-ai/glm-5.3');
+    if (decided.outcome === 'choice') expect(decided.model).toBe(GLM_OPENROUTER_MODEL);
     const mismatch = decideLlmSpend(defaultSpendPolicyDoc(), subsExhausted(healthyStates()), { ...HOST, role: 'judgement', model: 'openrouter/openai/gpt-9' });
     expect(mismatch.outcome).toBe('stop');
     if (mismatch.outcome === 'stop') expect(mismatch.skipped.some((s) => s.why.includes('model-mismatch'))).toBe(true);
@@ -167,7 +168,7 @@ describe('decideLlmSpend — deny 절대(YAML + 코드 상수 이중)', () => {
       ...defaultSpendPolicyDoc(),
       roles: { ...defaultSpendPolicyDoc().roles, review: { prefer: [], creditOk: true, deny: ['glm'] } },
     };
-    const decided = decideLlmSpend(policy, healthyStates(), { ...HOST, role: 'review', model: 'openrouter/z-ai/glm-5.3' });
+    const decided = decideLlmSpend(policy, healthyStates(), { ...HOST, role: 'review', model: GLM_OPENROUTER_MODEL });
     expect(decided.outcome).toBe('stop');
     if (decided.outcome === 'stop') {
       // 구독 행이든 크레딧 행이든 — 요청 모델이 deny(glm) 면 전부 건너뛴다.
@@ -180,7 +181,7 @@ describe('decideLlmSpend — deny 절대(YAML + 코드 상수 이중)', () => {
       ...defaultSpendPolicyDoc(),
       roles: { ...defaultSpendPolicyDoc().roles, review: { prefer: [], creditOk: true, deny: [] } },
     };
-    const decided = decideLlmSpend(policy, healthyStates(), { ...HOST, role: 'review', model: 'openrouter/z-ai/glm-5.3' });
+    const decided = decideLlmSpend(policy, healthyStates(), { ...HOST, role: 'review', model: GLM_OPENROUTER_MODEL });
     expect(decided.outcome).toBe('stop');
     if (decided.outcome === 'stop') {
       expect(decided.skipped.some((s) => s.row === 'codex-default' && s.why.includes('코드 상수'))).toBe(true);
@@ -188,11 +189,11 @@ describe('decideLlmSpend — deny 절대(YAML + 코드 상수 이중)', () => {
     }
   });
   test('코드 상수는 그 역할(review)에만 적용된다 — 다른 역할은 같은 모델을 쓴다', () => {
-    const decided = decideLlmSpend(defaultSpendPolicyDoc(), healthyStates(), { ...HOST, role: 'authoring', model: 'openrouter/z-ai/glm-5.3' });
+    const decided = decideLlmSpend(defaultSpendPolicyDoc(), healthyStates(), { ...HOST, role: 'authoring', model: GLM_OPENROUTER_MODEL });
     expect(decided.outcome).toBe('choice');
     if (decided.outcome === 'choice') {
       expect(decided.row).toBe('codex-default');
-      expect(decided.model).toBe('openrouter/z-ai/glm-5.3');
+      expect(decided.model).toBe(GLM_OPENROUTER_MODEL);
       expect(decided.skipped.some((s) => s.why.includes('코드 상수'))).toBe(false);
     }
   });
@@ -357,27 +358,27 @@ describe('decideLlmSpend — 역할 절 확장(difficulty · creditSpendCap)', (
     expect(mid.outcome === 'choice' && mid.model).toBe('p-model'); // mid 목록 없음 = prefer
   });
   test('난이도 목록에도 deny 는 절대(리뷰 GLM 금지가 난이도 경로에서도 산다)', () => {
-    const doc = { ...defaultSpendPolicyDoc(), roles: { review: { prefer: [], creditOk: true, deny: [], difficulty: { low: ['openrouter/z-ai/glm-5.3'] } } } } as LlmSpendPolicyDoc;
+    const doc = { ...defaultSpendPolicyDoc(), roles: { review: { prefer: [], creditOk: true, deny: [], difficulty: { low: [GLM_OPENROUTER_MODEL] } } } } as LlmSpendPolicyDoc;
     const d = decideLlmSpend(doc, allSubsFull(), { ...HOST, role: 'review', difficulty: 'low' });
     expect(d.outcome).toBe('stop');
   });
   test('creditSpendCap: 역할 몫을 넘으면 크레딧 불가(전역 상한 아래여도)', () => {
     const doc = withRole({ prefer: [], creditSpendCap: { dailyUsd: 20 }, deny: [] });
     const states = allSubsFull().map((s) => s.row === 'openrouter' ? { ...s, spend: { ...s.spend!, byRole: { judgement: { todayUsd: 25 } } } } : s);
-    const d = decideLlmSpend(doc, states, { ...HOST, role: 'judgement', model: 'openrouter/z-ai/glm-5.3' });
+    const d = decideLlmSpend(doc, states, { ...HOST, role: 'judgement', model: GLM_OPENROUTER_MODEL });
     expect(d.outcome).toBe('stop');
     expect(d.skipped.some((s) => s.why.includes('role-spend-cap-exceeded'))).toBe(true);
   });
   test('creditSpendCap 있고 역할 몫 지출 실측이 없으면 fail-closed', () => {
     const doc = withRole({ prefer: [], creditSpendCap: { dailyUsd: 20 }, deny: [] });
-    const d = decideLlmSpend(doc, allSubsFull(), { ...HOST, role: 'judgement', model: 'openrouter/z-ai/glm-5.3' });
+    const d = decideLlmSpend(doc, allSubsFull(), { ...HOST, role: 'judgement', model: GLM_OPENROUTER_MODEL });
     expect(d.outcome).toBe('stop');
     expect(d.skipped.some((s) => s.why.includes('role-spend-unmeasured'))).toBe(true);
   });
   test('creditSpendCap 아래면 통과', () => {
     const doc = withRole({ prefer: [], creditSpendCap: { dailyUsd: 20 }, deny: [] });
     const states = allSubsFull().map((s) => s.row === 'openrouter' ? { ...s, spend: { ...s.spend!, byRole: { judgement: { todayUsd: 5 } } } } : s);
-    const d = decideLlmSpend(doc, states, { ...HOST, role: 'judgement', model: 'openrouter/z-ai/glm-5.3' });
+    const d = decideLlmSpend(doc, states, { ...HOST, role: 'judgement', model: GLM_OPENROUTER_MODEL });
     expect(d.outcome === 'choice' && d.row).toBe('openrouter');
   });
 });
@@ -485,7 +486,7 @@ describe('decideLlmSpend — 지출 실측 fail-closed(#39172 JUD must①)', () 
       roles: { judgement: { prefer: [], creditOk: true, deny: [], ...(roleCap ? { creditSpendCap: roleCap } : {}) } },
     } as unknown as LlmSpendPolicyDoc;
   };
-  const MODEL = 'openrouter/z-ai/glm-5.3';
+  const MODEL = GLM_OPENROUTER_MODEL;
   const subsFull = (): LlmSpendRowState[] => healthyStates().map((s) => s.row === 'openrouter' ? s : { ...s, window: { status: 'measured', usedPct: 100, observedAt: NOW.toISOString() } } as LlmSpendRowState);
   const withSpend = (spend: Record<string, unknown> | undefined): LlmSpendRowState[] =>
     subsFull().map((s) => {

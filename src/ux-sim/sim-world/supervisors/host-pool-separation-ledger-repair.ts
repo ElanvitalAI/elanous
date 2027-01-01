@@ -76,12 +76,14 @@ function seedWorld(stateDir: string, now: Date, hosts: readonly SeedHost[]): voi
 
 function runOneSeed(root: string, seed: number): Record<string, unknown> | SimWorldScenarioOutcome {
   const schema = loadHostTagSchema();
+  // Two ticks ten seconds apart: the split acts at its first reading here (how long a load must last: A-ROLE-IS-NOT-LOST-BY-ONE-READING).
+  const atOnce = { ...schema, hostPools: (schema.hostPools ?? []).map(({ overloadAfterMin: _after, ...p }) => p) };
   const now1 = new Date('2026-12-22T03:00:00Z');
   const now2 = new Date('2026-12-22T03:00:10Z');
 
   // C1: ledger policy rows define gate and implementation pools.
   const rows = (schema.hostPools ?? []).map((p) => [p.id, p.tag, p.loadMax, p.minHosts]);
-  const expectedRows = [['gate', 'role:gate', 0.9, 1], ['implementation', 'role:hand', 0.9, 1]];
+  const expectedRows = [['gate', 'role:gate', 1.4, 1], ['implementation', 'role:hand', 1.4, 1]];
   if (!isDeepStrictEqual(rows, expectedRows)) {
     return simWorldFailure(JSON.stringify({ rows, expectedRows }), 'host_pools ledger rows mismatch');
   }
@@ -97,12 +99,12 @@ function runOneSeed(root: string, seed: number): Record<string, unknown> | SimWo
       { host: h1, roles: ['hand'], load1: 1, ncpu: 8 },
       { host: h2, roles: ['hand'], load1: 4, ncpu: 8 },
     ]);
-    const tick1 = rebalanceHostPools({ apply: true, now: now1 });
+    const tick1 = rebalanceHostPools({ apply: true, now: now1, schema: atOnce });
     resetResourceFactsCache();
     const facts = resourceFacts({ fresh: true, now: now2 });
     const gateSelected = hostsByTag('role:gate', { facts });
     const handSelected = hostsByTag('role:hand', { facts });
-    const tick2 = rebalanceHostPools({ apply: true, now: now2 });
+    const tick2 = rebalanceHostPools({ apply: true, now: now2, schema: atOnce });
     return {
       tick1Moves: tick1.moves.map((m) => `${m.kind}:${m.host}`),
       tick1Results: tick1.results.map((r) => r.result),
@@ -137,12 +139,12 @@ function runOneSeed(root: string, seed: number): Record<string, unknown> | SimWo
       { host: g2, roles: ['gate'], load1: 1, ncpu: 8 },
       { host: d2, roles: ['gate', 'hand'], load1: 2, ncpu: 8 },
     ]);
-    const tick1 = rebalanceHostPools({ apply: true, now: now1 });
+    const tick1 = rebalanceHostPools({ apply: true, now: now1, schema: atOnce });
     resetResourceFactsCache();
     const facts = resourceFacts({ fresh: true, now: now2 });
     const gateSelected = selectFrom(facts.hosts.map((h) => ({ ...h, tags: h.tags ?? [], state: h.state ?? 'active', registryHealth: h.registryHealth ?? 'unmeasured' })), 'role:gate', schema).map((h) => h.host);
     const handSelected = selectFrom(facts.hosts.map((h) => ({ ...h, tags: h.tags ?? [], state: h.state ?? 'active', registryHealth: h.registryHealth ?? 'unmeasured' })), 'role:hand', schema).map((h) => h.host);
-    const tick2 = rebalanceHostPools({ apply: true, now: now2 });
+    const tick2 = rebalanceHostPools({ apply: true, now: now2, schema: atOnce });
     return {
       tick1Moves: tick1.moves.map((m) => `${m.kind}:${m.host}`),
       tick1Results: tick1.results.map((r) => r.result),

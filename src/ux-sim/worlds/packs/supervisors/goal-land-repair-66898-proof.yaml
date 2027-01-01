@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-LAND-REPAIR-66898-PROOF
+    module: src/ux-sim/sim-world/pwa/connect-studio-web-pages.ts
+    packages: [apps/pwa]

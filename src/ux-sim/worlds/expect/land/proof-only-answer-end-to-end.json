@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/PROOF-ONLY-ANSWER-END-TO-END": {
+      "expect": "green",
+      "greenSince": "2026-12-27 ELAN-ASK-RUN-4CF45BB7-E910-4A2E-ABCE-8A49F89CFA23-4",
+      "reason": "The real graph refuses a proof-only answer when headquarters cannot read the cell text."
+    }
+  }
+}

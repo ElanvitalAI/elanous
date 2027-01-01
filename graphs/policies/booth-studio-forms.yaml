@@ -3,8 +3,9 @@ min_print_dpi: 10
 panel_offset_m: 0.002
 picker:
   layout: 'display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;margin:8px 0'
-  button: 'padding:4px 1px;min-width:0;font-size:10px;display:grid;justify-items:center;gap:2px'
-  icon: 'display:block;width:25px;height:20px;border:2px solid #bbc3d0;border-radius:2px'
+  button: 'padding:4px 1px;min-width:0;font-size:11px;line-height:16px;display:grid;justify-items:center;gap:2px'
+  counter: 'width:100%;margin:0 0 8px;font-size:12px'
+  icon: 'display:block;width:25px;height:20px;border:2px solid #c9cede;border-radius:2px'
 forms:
   row: { open: [front], walls: [back, left, right], surfaces: [back, left, right, fascia, counter, floor], sample: [3, 3] }
   corner: { open: [front, right], walls: [back, left], surfaces: [back, left, fascia, counter, floor], sample: [3, 3] }

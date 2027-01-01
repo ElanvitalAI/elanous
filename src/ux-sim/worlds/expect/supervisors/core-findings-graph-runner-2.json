@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CORE-FINDINGS-GRAPH-RUNNER-2": {
+      "expect": "green",
+      "greenSince": "2027-01-01 CORE-FINDINGS-GRAPH-RUNNER-2-4",
+      "reason": "Existing scenarios and the three repair-specific entry checks pass."
+    }
+  }
+}

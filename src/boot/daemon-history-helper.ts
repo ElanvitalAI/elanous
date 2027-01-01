@@ -42,7 +42,7 @@ export function appendUserAndBuildMessages(
 ): LLMMessage[] {
   const isFirstTurn = history.get(sessionId).length === 0;
   history.append(sessionId, [{ role: 'user', content: userText }]);
-  const msgs: LLMMessage[] = [...history.get(sessionId)];
+  const msgs: LLMMessage[] = history.get(sessionId).filter(m => !m.chatNotice);
   if (systemPrompt && isFirstTurn) {
     msgs.unshift({ role: 'system', content: systemPrompt });
   }
@@ -67,7 +67,7 @@ export function appendUserPromptBlocksAndBuildMessages(
   const llmBlocks = acpPromptToLlmContent(promptBlocks);
   const content = flattenLlmContent(llmBlocks);
   history.append(sessionId, [{ role: 'user', content }]);
-  const msgs: LLMMessage[] = [...history.get(sessionId)];
+  const msgs: LLMMessage[] = history.get(sessionId).filter(m => !m.chatNotice);
   if (systemPrompt && isFirstTurn) {
     msgs.unshift({ role: 'system', content: systemPrompt });
   }

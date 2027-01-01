@@ -13,6 +13,10 @@ spyOn(supply, 'brainReceiptFor').mockResolvedValue({ ok: true, receipt: {
 } } as never);
 spyOn(identity, 'liveFleetIdentity').mockReturnValue({ hqIdentity: 'other', hqHost: 'hq', remote: () => false });
 spyOn(batch, 'liveBatchHost').mockReturnValue({ hostname: 'ready', cpus: 16, load1: 0, totalRamMb: 65536, freeRamMb: 49152 });
+// The scene's folder, handed up by the stub that starts this batch (capsule-e2e-chain: SIM_HOME=… exec …). Said here, before any body
+// starts: without it the worker would stop at its first line and the scene would only see «no arrival».
+const sceneHome = process.env.SIM_HOME;
+if (!sceneHome) throw Error('hq-seen-batch-preload: SIM_HOME missing — the scene did not name its folder');
 const create = child.createChildHarnessFleetDriver;
 spyOn(child, 'createChildHarnessFleetDriver').mockImplementation(() => {
   let goal: { id: string; goal: string };
@@ -20,7 +24,7 @@ spyOn(child, 'createChildHarnessFleetDriver').mockImplementation(() => {
     const entry = join(import.meta.dir, 'capsule-e2e-worker.ts');
     const code = `import {runCapsule} from ${JSON.stringify(entry)}; try { console.log(JSON.stringify(await runCapsule(...JSON.parse(process.env.INPUT)))) } catch(e) { console.log(JSON.stringify({stage:'error',detail:String(e)})) }`;
     return spawn(process.execPath, ['-e', code], { cwd, detached: true, stdio: ['pipe', 'pipe', 'pipe'], env: {
-      ...env, NODE_ENV: 'test', FAULT: 'hq-seen', ELANOUS_TSC_SLOT_DIR: join(process.env.HOME!, 'slots'), INPUT: JSON.stringify([argv, goal]),
+      ...env, NODE_ENV: 'test', FAULT: 'hq-seen', SIM_HOME: sceneHome, ELANOUS_TSC_SLOT_DIR: join(sceneHome, 'slots'), INPUT: JSON.stringify([argv, goal]),
     } });
   } }, { afterDone: null, rulesGatePolicy: null, salvagePushPolicy: null, spotCheckpointPolicy: null });
   const start = driver.spawn.bind(driver);

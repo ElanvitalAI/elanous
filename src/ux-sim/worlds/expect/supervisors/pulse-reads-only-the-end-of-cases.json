@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PULSE-READS-ONLY-THE-END-OF-CASES": {
+      "expect": "green",
+      "reason": "Bounded reads still report appended timeouts and disclose truncated history",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

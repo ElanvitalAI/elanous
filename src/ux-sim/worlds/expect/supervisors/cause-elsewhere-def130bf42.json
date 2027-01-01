@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-DEF130BF42": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "CAUSE-ELSEWHERE-DEF130BF42: materialized generated affected-roots config in baseline worktree"
+    }
+  }
+}

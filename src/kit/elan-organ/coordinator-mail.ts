@@ -1,5 +1,6 @@
 // Coordinator mail transport, policy, and intake. Used by the live observation tick.
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { loadCellDoorPolicy, sceneAt, sceneRegistry } from '../cell-door/index.js';
@@ -23,9 +24,10 @@ export const boardCauseCells: NonNullable<OrganMailPort['causeCells']> = {
     const versions = [...new Set(history.map(h => h.version).reverse())];
     const found = versions.flatMap(v => board.listChecklist(v).items.filter(i => i.id === id).map(i => ({ v, i })))[0];
     if (!found || found.i.status === 'green' || found.i.status === 'done') return 'closed';
-    if (!(found.i.body ?? '').split('\n').includes(ref))
+    const body = found.i.body ?? '';
+    if (!body.split('\n').includes(ref))
       // It throws when the cell changed since it was read: the mail stays unread and the next tick adds its line.
-      board.setItemIfSnapshot(found.v, id, { body: `${found.i.body ?? ''}\n${ref}` }, by,
+      board.setItemIfSnapshot(found.v, id, { body: body.trim() ? `${body}\n${ref}` : ref }, by,
         { title: found.i.title, status: found.i.status, evidence: found.i.evidence, body: found.i.body });
     return 'open';
   },
@@ -56,6 +58,8 @@ export interface OrganMailPort {
   cosCard?(from: string, body: string, ref: string): boolean;
   /** TC-ACT-DOORS: one stored mail by id (the mail-drain door reads the original before closing its cell) · null = gone */
   get?(id: number): OrganMail | null;
+  /** DSP boundary confirmation: probe the named paths on the named host, outside the intake process. */
+  probeHostPaths?(host: string, paths: readonly string[]): boolean;
 }
 function liveFileGoal(cell: string, title: string, owner: string, mail: number | string, body: string, claim: string): string | null {
   const src = typeof mail === 'number' ? `msg:${mail}` : mail;
@@ -144,6 +148,19 @@ export function liveOrganMail(storePath?: string, repoPath?: string): OrganMailP
       }
     }),
     get: id => withStore(s => { const x = s.getMessage(id); return x ? organMailOf(x) : null; }),
+    probeHostPaths: (host, paths) => {
+      try {
+        const { loadFleetConductorPolicy } = require('../fleet-conductor/graph-nodes.js') as typeof import('../fleet-conductor/graph-nodes.js');
+        const policy = loadFleetConductorPolicy();
+        const [command, ...args] = policy.placement.sshArgv;
+        const script = paths.map(path => {
+          const tilde = path === '~' || path.startsWith('~/');
+          const rest = tilde ? path.slice(1) : path;
+          return `test -d ${tilde ? '"$HOME"' : ''}'${rest.replaceAll("'", "'\\''")}'`;
+        }).join(' && ');
+        return Boolean(command && spawnSync(command, [...args, host, script], { encoding: 'utf8', timeout: policy.placement.readTimeoutSec * 1000 }).status === 0);
+      } catch { return false; }
+    },
     mainLineageDecision: (body, repairEnabled) => decideMainLineageLanding(body, repairEnabled, { repair: facts => {
       const repo = repoPath ?? (require('../../release-loop/green-triage.js') as typeof import('../../release-loop/green-triage.js')).HQ_REPO_DIR;
       return repairMainLineage(repo, facts);
@@ -314,6 +331,113 @@ export function causeOf(mail: OrganMail, pol: MailPolicy): MailCause | undefined
   const refs = (mail.refs ?? []).filter(r => r.startsWith('incident:'));
   return refs.length ? pol.route.goalCell.causes.find(c => refs.includes(c.ref))
     : pol.route.goalCell.causes.find(c => c.bodyPattern.test(mail.body));
+}
+
+interface DspConfirmationResult {
+  readonly authorPriority?: {
+    readonly mailId: number;
+    readonly cellId: string;
+    readonly mailFound: boolean;
+    readonly mailMatchesCell: boolean;
+    readonly mailFrom: string | null;
+    readonly version: string | null;
+    readonly owner: string | null;
+    readonly writer: string | null;
+    readonly author: string | null;
+    readonly priority: string | null;
+    readonly confirmed: boolean;
+  };
+  readonly batchPaths?: {
+    readonly batchId: string;
+    readonly cellId: string;
+    readonly host: string | null;
+    readonly repoPath: string | null;
+    readonly workPath: string | null;
+    readonly testHost: string | null;
+    readonly pathsAccessible: boolean;
+    readonly confirmed: boolean;
+  };
+  readonly summary: string;
+}
+
+function confirmDspBoundaryRequest(mail: OrganMail, stateRoot: string, port: OrganMailPort): DspConfirmationResult | null {
+  if (mail.from.toUpperCase() !== 'DSP') return null;
+  const authorMatch = /mail#(\d+)\(([A-Z0-9-]+)\s+기존\s*작성자·우선순위\)/u.exec(mail.body);
+  const batchMatch = /(b-[a-z0-9-]+)\(([A-Z0-9-]+)\s+접근\s*가능한\s*저장소\/시험\s*호스트\s*경로\)/u.exec(mail.body);
+  if (!authorMatch && !batchMatch) return null;
+
+  const parts: string[] = [];
+  let authorPriority: DspConfirmationResult['authorPriority'];
+  if (authorMatch) {
+    const mailId = Number(authorMatch[1]);
+    const cellId = authorMatch[2]!;
+    const sourceMail = port.get?.(mailId) ?? null;
+    let mailMatchesCell = false;
+    let version: string | null = null;
+    let owner: string | null = null;
+    let writer: string | null = null;
+    let priority: string | null = null;
+    try {
+      const board = require('../../release-loop/checklist.js') as typeof import('../../release-loop/checklist.js');
+      const versions = [...new Set(board.checklistHistory(cellId).map(h => h.version).reverse())];
+      const found = versions.flatMap(v => board.listChecklist(v).items.filter(i => i.id === cellId).map(i => ({ v, i })))[0];
+      if (found) {
+        version = found.v;
+        owner = found.i.owner ?? null;
+        writer = found.i.writer?.seat ?? null;
+        priority = found.i.priority ?? null;
+        const boardText = `${found.i.source ?? ''}\n${found.i.body ?? ''}`;
+        mailMatchesCell = Boolean(sourceMail && new RegExp(`(?:^|\\s)msg:${mailId}(?:$|\\s)`, 'u').test(boardText));
+      }
+    } catch { /* checklist unreadable = unconfirmed */ }
+    const author = writer ?? owner;
+    const confirmed = Boolean(sourceMail && mailMatchesCell && author && priority);
+    authorPriority = { mailId, cellId, mailFound: Boolean(sourceMail), mailMatchesCell, mailFrom: sourceMail?.from ?? null, version, owner, writer, author, priority, confirmed };
+    parts.push(confirmed
+      ? `mail#${mailId}(${cellId} 작성자=${author}, 우선순위=${priority}, 보드=${version})`
+      : `mail#${mailId}(${cellId} 미확인)`);
+  }
+
+  let batchPaths: DspConfirmationResult['batchPaths'];
+  if (batchMatch) {
+    const batchId = batchMatch[1]!;
+    const cellId = batchMatch[2]!;
+    let host: string | null = null;
+    let repoPath: string | null = null;
+    let workPath: string | null = null;
+    let testHost: string | null = null;
+    let pathsAccessible = false;
+    try {
+      const ledgerFile = join(stateRoot, 'loop-agents', 'fleet-conductor', 'ledger.json');
+      const raw = JSON.parse(readFileSync(ledgerFile, 'utf8')) as {
+        batches?: Record<string, { host?: string; goals?: string[]; workDir?: string; repoPath?: string; testHost?: string }>;
+        goals?: Record<string, { host?: string; batch?: string; repoPath?: string; testHost?: string }>;
+      };
+      const batch = raw.batches?.[batchId];
+      const goal = raw.goals?.[cellId];
+      if (batch && (!Array.isArray(batch.goals) || batch.goals.includes(cellId))) {
+        const { hostPath } = require('../../worker/host-layout.js') as typeof import('../../worker/host-layout.js');
+        host = batch.host ?? goal?.host ?? null;
+        repoPath = batch.repoPath ?? goal?.repoPath ?? hostPath('repo', { owner: 'fleet' });
+        workPath = batch.workDir ?? hostPath('work', { owner: 'fleet', id: batchId });
+        testHost = batch.testHost ?? goal?.testHost ?? host;
+        pathsAccessible = Boolean(repoPath && workPath && host && testHost
+          && port.probeHostPaths?.(host, [repoPath])
+          && port.probeHostPaths?.(testHost, [workPath]));
+      }
+    } catch { /* conductor ledger unreadable = unconfirmed */ }
+    const confirmed = Boolean(host && repoPath && workPath && testHost && pathsAccessible);
+    batchPaths = { batchId, cellId, host, repoPath, workPath, testHost, pathsAccessible, confirmed };
+    parts.push(confirmed
+      ? `${batchId}(${cellId} 호스트=${host}, 저장소=${repoPath}, 시험경로=${workPath}, 시험호스트=${testHost})`
+      : `${batchId}(${cellId} 경로 미확인)`);
+  }
+
+  return {
+    ...(authorPriority ? { authorPriority } : {}),
+    ...(batchPaths ? { batchPaths } : {}),
+    summary: parts.join(' · '),
+  };
 }
 
 /** The cause lock serializes finding, creating and updating a cell across intake ticks. */
@@ -501,11 +625,14 @@ export function intakeOrganMail(spec: OrganSpec, agentId: string, stateRoot: str
     // the row is written BEFORE the door runs (once per mail id): a crash between door and ack re-reads the mail next tick, finds
     // the row, and runs the door again only while that row is still open — a verified row never delegates twice
     if (route.door === 'fleet-goal' && !cause) {
-      if (!prior) appendRxOnce(p, [{ ...row, why: `${personBehind(mail) ? 'Human request remains with its owner' : 'cause not known'}${guidance ? ` · ${guidance.text.replaceAll('{due}', row.due)}` : ''}` }], extra(false));
+      const confirmation = confirmDspBoundaryRequest(mail, stateRoot, port);
+      const why = `${personBehind(mail) ? 'Human request remains with its owner' : 'cause not known'}${guidance ? ` · ${guidance.text.replaceAll('{due}', row.due)}` : ''}${confirmation ? ` · 확인: ${confirmation.summary}` : ''}`;
+      if (!prior) appendRxOnce(p, [{ ...row, why }], () => ({ ...extra(false)(), ...(confirmation ? { confirmation } : {}) }));
       rows.push(row.id); routed[route.door] = (routed[route.door] ?? 0) + 1;
       // no cell is made, and the sender hears that: the answer is owed whatever became of the ask · the mail itself stays unread for its owner
       // (an old mail of a sender without that duty gets none, as before)
-      if (!isStale(mail) || replyDuty?.has(mail.from.toUpperCase())) answer(mail, row, `행동 없음: ${personBehind(mail) ? '사람의 부탁이라 주인이 읽습니다' : '까닭을 모르는 우편이라 칸을 만들지 않았고 주인이 읽습니다'}`, live.owner, extra(true));
+      const what = `행동 없음: ${personBehind(mail) ? '사람의 부탁이라 주인이 읽습니다' : '까닭을 모르는 우편이라 칸을 만들지 않았고 주인이 읽습니다'}${confirmation ? ` · 확인: ${confirmation.summary}` : ''}`;
+      if (!isStale(mail) || replyDuty?.has(mail.from.toUpperCase())) answer(mail, row, what, live.owner, () => ({ ...extra(true)(), ...(confirmation ? { confirmation } : {}) }));
       continue;
     }
     if (!prior) appendRxOnce(p, [row], extra(false));

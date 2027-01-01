@@ -104,6 +104,14 @@ sources:
 # The order inside a stage is the tie order (the first red signal of the front-most red stage is prescribed unless the LLM
 # decision picks the second). capacity: true = the stage is cap-bound → the COS stage-capacity door runs after the Rx.
 signals:
+  # HQ load and infrastructure refusals together constrain the land door; an absent input is unmeasured.
+  - id: hq-overload-infra
+    stage: pregate
+    domain: 자원-부하
+    own_rx: true
+    throughput_direct: true
+    all: [{ measure: { source: doctor, path: metrics.hq_overload_infra, freshness: { path: at, max_age_min: 90 } }, red: { at_least: 1 } }]
+    action: Inspect HQ overload and infrastructure refusals; relieve pressure and verify the land door
   - id: gate_checks_front
     stage: pregate
     domain: pregate

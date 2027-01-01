@@ -22,10 +22,8 @@ import type { Database } from 'bun:sqlite';
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
-import { readGraphFile } from '../graph-v2/graph-document.js';
 import { debug } from '../debug/log.js';
-import { readKnobs } from '../kit/elan-ledger/knob.js';
-import { knobPath, loadElanLedgerPolicy } from '../kit/elan-ledger/policy.js';
+import { withOpsValuesText } from '../kit/ops-values/reader.js';
 import { graphDigest, resultFingerprint, warnMemo } from './trigger-memo.js';
 import { stableTriggerFile } from './trigger-install-paths.js';
 
@@ -240,6 +238,7 @@ export interface RunTimeoutPolicy {
 export interface StartRatePolicy {
   /** the window the starts are counted over (policy: start_rate.window_sec) */
   windowSec: number;
+  pacing?: { gapMs: number; untilMs: number; leaseMs: number };
   max: number;
   /** Starts of the minute only supervisor-reserve graphs may take (carved inside max — like hq_max's reserve carve): ordinary
    *  starts, own-process children and emit ticks stop at max − this, so they can never starve a supervisor; total ≤ max. */
@@ -522,6 +521,11 @@ function parseStartRate(raw: unknown): StartRatePolicy | undefined {
   const r = raw as Record<string, unknown>;
   const int = (v: unknown, key: string): number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0 ? v : fail(key, 'a positive integer');
   const windowSec = int(r.window_sec, 'window_sec');
+  const pace = r.spacing_sec === undefined && r.pace_until_sec === undefined && r.start_lease_sec === undefined ? {} : {
+    pacing: { gapMs: int(r.spacing_sec, 'spacing_sec') * 1000, untilMs: int(r.pace_until_sec, 'pace_until_sec') * 1000,
+      leaseMs: (r.start_lease_sec === undefined ? windowSec / 2 : int(r.start_lease_sec, 'start_lease_sec')) * 1000 },
+  };
+  if (pace.pacing && pace.pacing.untilMs >= windowSec * 1000) fail('pace_until_sec', 'less than window_sec');
   const max = int(r.max, 'max');
   const supervisorMax = r.supervisor_max === undefined ? undefined : int(r.supervisor_max, 'supervisor_max');
   if (supervisorMax !== undefined && supervisorMax >= max) fail('supervisor_max', `< start_rate.max (${max})`);
@@ -540,7 +544,7 @@ function parseStartRate(raw: unknown): StartRatePolicy | undefined {
   const priorityReserve = Array.isArray(priority) ? { priorityReserve: priority as string[] } : {};
   const g = parseGroupBudget(r.group_budget, max - (supervisorMax ?? 0));
   const groups = g ? { groups: g } : {};
-  if (r.shed === undefined) return { windowSec, max, ...carve, ...withAging, ...capacityReserve, ...priorityReserve, ...groups };
+  if (r.shed === undefined) return { windowSec, max, ...pace, ...carve, ...withAging, ...capacityReserve, ...priorityReserve, ...groups };
   if (!r.shed || typeof r.shed !== 'object' || Array.isArray(r.shed)) fail('shed', 'a map');
   const sh = r.shed as Record<string, unknown>;
   const perCore = typeof sh.load1_per_core === 'number' && Number.isFinite(sh.load1_per_core) && sh.load1_per_core > 0 ? sh.load1_per_core : fail('shed.load1_per_core', 'a positive number');
@@ -556,7 +560,7 @@ function parseStartRate(raw: unknown): StartRatePolicy | undefined {
     if (!Array.isArray(o.graphs) || !o.graphs.length || !o.graphs.every(id => typeof id === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(id))) fail('shed.own.graphs', 'a list of graph ids');
     own = { graphs: o.graphs as string[], max: int(o.max, 'shed.own.max') };
   }
-  return { windowSec, max, ...carve, shed: { load1PerCore: perCore, max: shedPerMin, ...(Array.isArray(first) ? { first: first as string[] } : {}), ...(own ? { own } : {}) }, ...withAging, ...capacityReserve, ...priorityReserve, ...groups };
+  return { windowSec, max, ...pace, ...carve, shed: { load1PerCore: perCore, max: shedPerMin, ...(Array.isArray(first) ? { first: first as string[] } : {}), ...(own ? { own } : {}) }, ...withAging, ...capacityReserve, ...priorityReserve, ...groups };
 }
 
 function parseGroupBudget(raw: unknown, ordinaryShare: number): GroupBudget | undefined {
@@ -761,11 +765,16 @@ function tickKnobs(policy: RunTimeoutPolicy, stateRoot: string): RunTimeoutPolic
   const r = policy.reserve;
   const values = new Map<string, number>();
   try {
-    const ledger = readKnobs(knobPath(stateRoot, 'GUARDIAN', loadElanLedgerPolicy()));
-    // Preserve original change order when verification of an older change arrives late.
-    const changes = new Map(ledger.filter(row => row.elan === 'GUARDIAN').map(row => [row.id, row]));
-    for (const row of changes.values()) {
-      values.set(row.knob, row.status === 'applied' || row.status === 'kept' ? row.to : row.from);
+    const { knobPath, loadElanLedgerPolicy } = require('../kit/elan-ledger/policy.js') as typeof import('../kit/elan-ledger/policy.js');
+    const file = knobPath(stateRoot, 'GUARDIAN', loadElanLedgerPolicy());
+    if (existsSync(file)) {
+      const { readKnobs } = require('../kit/elan-ledger/knob.js') as typeof import('../kit/elan-ledger/knob.js');
+      const ledger = readKnobs(file);
+      // Preserve original change order when verification of an older change arrives late.
+      const changes = new Map(ledger.filter(row => row.elan === 'GUARDIAN').map(row => [row.id, row]));
+      for (const row of changes.values()) {
+        values.set(row.knob, row.status === 'applied' || row.status === 'kept' ? row.to : row.from);
+      }
     }
   } catch (error) {
     notices.push({ event: 'trigger-knob-read-failed', level: 'warn', error: String(error) });
@@ -870,8 +879,10 @@ export function parseRunTimeoutPolicy(text: string): RunTimeoutPolicy {
     deferSec: pos(block.defer_sec, 'defer_sec'), ...(reserve ? { reserve } : {}), ...(reflex ? { reflex } : {}), ...(startRate ? { startRate } : {}) };
 }
 
-export function loadRunTimeoutPolicy(path = resolve(import.meta.dir, '../..', 'graphs', 'policies', 'trigger-registry.yaml')): RunTimeoutPolicy {
-  const policy = parseRunTimeoutPolicy(readFileSync(path, 'utf8'));
+const SHIPPED_POLICY = resolve(import.meta.dir, '../..', 'graphs', 'policies', 'trigger-registry.yaml');
+export function loadRunTimeoutPolicy(path = SHIPPED_POLICY, stateRoot?: string): RunTimeoutPolicy {
+  const text = readFileSync(path, 'utf8');
+  const policy = parseRunTimeoutPolicy(path === SHIPPED_POLICY ? withOpsValuesText('trigger-registry.yaml', text, { stateRoot }) : text);
   const r = policy.reserve;
   if (!r?.deriveAuthority?.length) return policy;
   // the pack's sibling graphs/loop-agents (a pinned install reads its own tree)
@@ -1135,6 +1146,7 @@ export async function defaultTriggerBrain(): Promise<TriggerBrain | null> {
 /** Node ids of a graph file that call an LLM themselves: prompt · classify · decision with `mode: llm`. Unreadable file → []. */
 export function graphLlmNodes(graphPath: string): string[] {
   try {
+    const { readGraphFile } = require('../graph-v2/graph-document.js') as typeof import('../graph-v2/graph-document.js');
     const doc = readGraphFile(graphPath) as { nodes?: Array<{ node_id?: string; kind?: string; decision?: { mode?: string } }> };
     return (doc?.nodes ?? []).filter(n => n && (n.kind === 'prompt' || n.kind === 'classify' || (n.kind === 'decision' && n.decision?.mode === 'llm')))
       .map(n => String(n.node_id ?? '?'));
@@ -1154,6 +1166,7 @@ export async function runLaunchChild(
   run?: (graphPath: string, input: unknown, runId: string, signal?: AbortSignal) => Promise<{ status: string; error?: string }>,
   now = () => new Date(),
   brain: () => Promise<TriggerBrain | null> = defaultTriggerBrain,
+  graphRunner?: typeof import('../graph-runner/runner.js').runGraph,
 ): Promise<{ status: string; error?: string }> {
   const launch = readLaunch(db, runId);
   if (!launch) throw new Error(`no launch row for run ${runId}`);
@@ -1182,7 +1195,7 @@ export async function runLaunchChild(
     });
     result = await (run ?? (async (graphPath, inp, id, signal) => {
       const { runGraph } = await import('../graph-runner/runner.js');
-      const state = await runGraph(graphPath, {
+      const state = await (graphRunner ?? runGraph)(graphPath, {
         input: inp as Record<string, unknown>,
         runId: id,
         quiet: true,
@@ -1194,7 +1207,7 @@ export async function runLaunchChild(
         const memo = triggerDeclDefaults().memo;
         if (memo?.enabled && (state.status === 'done' || state.status === 'failed')) resultFp = resultFingerprint(state, memo.ignoreFields);
       } catch (error) { warnMemo(error); }
-      return { status: state.status, ...(state.status === 'done' ? {} : { error: state.reason ?? `ended at ${state.path.at(-1) ?? '?'}` }) };
+      return { status: state.status, ...(state.status === 'done' ? {} : { error: `${state.status}: ${state.reason ? `${state.reason}; ` : ''}ended at ${state.path.at(-1) ?? '?'}` }) };
     }))(launch.graphPath, input, runId, controller.signal);
   } catch (error) {
     result = { status: 'failed', error: error instanceof Error ? error.message : String(error) };
@@ -1209,6 +1222,8 @@ export async function runLaunchChild(
 // ── lag rows (watchers) ──────────────────────────────────────────────────────────────────────────────────────────────
 export interface TriggerLagRow {
   graphId: string;
+  /** Start time of the most recent firing, for chronological roll-ups. */
+  startedAt?: string;
   /** Seconds the open run has been running (null = nothing in flight). */
   inFlightSec: number | null;
   timeoutSec: number;
@@ -1234,7 +1249,7 @@ export function triggerLagRows(db: Database, now: Date, policy: RunTimeoutPolicy
     const delay = l.attempt === 1 && Number.isFinite(startedMs) && Number.isFinite(Date.parse(l.window)) ? Math.max(0, Math.round((startedMs - Date.parse(l.window)) / 1000)) : null;
     // The cap this run was launched with (it already folds in the graph's goal deadline); the policy is only a fallback for odd rows.
     const timeoutSec = l.timeoutSec > 0 ? l.timeoutSec : runTimeoutSec(policy, l.graphId);
-    rows.push({ graphId: l.graphId, inFlightSec, timeoutSec, launchDelaySec: delay, lastStatus: l.status,
+    rows.push({ graphId: l.graphId, startedAt: l.startedAt, inFlightSec, timeoutSec, launchDelaySec: delay, lastStatus: l.status,
       late: (inFlightSec !== null && inFlightSec > timeoutSec) || (delay !== null && delay > policy.lagWarnSec) });
   }
   return rows;

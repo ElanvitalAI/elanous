@@ -5,6 +5,7 @@ import { JSDOM } from 'jsdom';
 const pwaDir = resolve(import.meta.dir, '../../../../apps/pwa');
 const requirePwa = createRequire(resolve(pwaDir, 'package.json'));
 const { DesktopHome } = requirePwa(resolve(pwaDir, 'src/components/home/DesktopHome.tsx')) as { DesktopHome: unknown };
+const { takeHomeChatSubmit } = requirePwa(resolve(pwaDir, 'src/lib/home-chat-submit.ts')) as { takeHomeChatSubmit(id: string, projectId: string | null): string | undefined };
 const ProjectPage = (requirePwa(resolve(pwaDir, 'src/app/project/page.tsx')) as { default: unknown }).default;
 const { DaemonContext } = requirePwa(resolve(pwaDir, 'src/components/providers/DaemonProvider.tsx')) as { DaemonContext: { Provider: unknown } };
 const React = requirePwa('react') as { act(callback: () => void | Promise<void>): Promise<void>; createElement(type: unknown, props?: unknown, ...children: unknown[]): unknown };
@@ -17,7 +18,7 @@ export async function observeDesktopHome(home: unknown, projectFile?: string) {
   const destinations: string[] = [];
   const window = new Proxy(dom.window, {
     get(target, key) {
-      if (key === 'location') return { search: '?id=alpha', assign: (url: string) => destinations.push(url) };
+      if (key === 'location') return { search: '?id=alpha', hash: dom.window.location.hash, assign: (url: string) => destinations.push(url) };
       return Reflect.get(target, key, target);
     },
   });
@@ -41,10 +42,12 @@ export async function observeDesktopHome(home: unknown, projectFile?: string) {
     const value = { client, config: { baseUrl: '', token: '', provider: '' }, setConfig() {}, sessionId: '', setSessionId() {} };
     await React.act(async () => root.render(React.createElement(DaemonContext.Provider, { value: value as never }, React.createElement(DesktopHome))));
     const sections = Array.from(dom.window.document.querySelectorAll('section')).map(section => ({ label: section.getAttribute('aria-label'), text: section.textContent ?? '' }));
-    const textarea = dom.window.document.querySelector('textarea');
-    const send = dom.window.document.querySelector<HTMLButtonElement>('button[aria-label="Send"]');
-    if (!textarea || !send) throw new Error('Desktop Home composer is missing');
     for (const input of ['Hello there', 'Open https://example.com in the browser', 'Run pwd in the terminal', 'Work on project alpha']) {
+      await React.act(async () => root.render(null));
+      await React.act(async () => root.render(React.createElement(DaemonContext.Provider, { value: value as never }, React.createElement(DesktopHome))));
+      const textarea = dom.window.document.querySelector('textarea');
+      const send = dom.window.document.querySelector<HTMLButtonElement>('button[aria-label="Send"]');
+      if (!textarea || !send) throw new Error('Desktop Home composer is missing');
       Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea, input);
       const propKey = Object.keys(textarea).find(key => key.startsWith('__reactProps$'));
       if (!propKey) throw new Error('Desktop Home input handler is missing');
@@ -53,7 +56,11 @@ export async function observeDesktopHome(home: unknown, projectFile?: string) {
       destinations.length = 0;
       dom.window.sessionStorage.removeItem('elanous.pwa.sharePrefill');
       await React.act(async () => { send.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true })); });
-      routes.push({ input, route: destinations[0] ?? null, payload: dom.window.sessionStorage.getItem('elanous.pwa.sharePrefill') });
+      const route = destinations[0] ?? null;
+      const destination = route ? new URL(route, 'http://localhost') : null;
+      const id = destination?.searchParams.get('homeSend');
+      const payload = id ? takeHomeChatSubmit(id, destination?.searchParams.get('project') ?? null) ?? null : null;
+      routes.push({ input, route, payload });
     }
     let projectBefore: string | undefined;
     let projectAfter: string | undefined;

@@ -28,8 +28,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useDaemon } from '@/components/providers/DaemonProvider';
-import { NEW_CHAT_EVENT } from '@/lib/desktop-space';
-import { forkSession } from '@/lib/daemon-session';
+import { startNewChat } from '@/lib/new-chat';
 import { useSessions } from '@/lib/use-sessions';
 import {
   GitFork, ChevronDown, Info, MessageSquarePlus,
@@ -113,10 +112,8 @@ export function SessionPill(props: SessionPillProps = {}) {
       armTimer.current = null;
     }
     setConfirmArmed(false);
-    window.dispatchEvent(new Event(NEW_CHAT_EVENT));
-    const next = forkSession();
+    const next = startNewChat(daemon.setSessionId);
     debugLog('webterm.session-pill.fork-confirmed', { previous: sid, next });
-    daemon.setSessionId(next);
   };
 
   const onDropdownCopy = async (): Promise<void> => {
@@ -162,7 +159,7 @@ export function SessionPill(props: SessionPillProps = {}) {
 
         {/* Group 2 — origin pill (cli/pwa/tg/dc 출처). 이전 디자인 유지. */}
         {summary?.origin && (
-          <span className="ml-1 rounded bg-muted px-1 py-0.5 font-mono text-[9px] uppercase text-muted-foreground">
+          <span className="ml-1 rounded bg-muted px-1 py-0.5 font-mono text-[11px] uppercase text-muted-foreground">
             {ORIGIN_LABEL[summary.origin] ?? summary.origin}
           </span>
         )}
@@ -191,7 +188,7 @@ export function SessionPill(props: SessionPillProps = {}) {
             <GitFork className="h-3 w-3" />
           </button>
           {confirmArmed ? (
-            <span className="text-[10px] text-destructive" aria-live="polite">
+            <span className="text-[11px] text-destructive" aria-live="polite">
               {t('New one?')}
             </span>
           ) : null}
@@ -224,10 +221,8 @@ export function SessionPill(props: SessionPillProps = {}) {
             type="button"
             role="menuitem"
             onClick={() => {
-              window.dispatchEvent(new Event(NEW_CHAT_EVENT));
-              const next = forkSession();
+              const next = startNewChat(daemon.setSessionId);
               debugLog('webterm.session-pill.new-chat', { previous: sid, next, source: 'menu' });
-              daemon.setSessionId(next);
               setMenuOpen(false);
             }}
             className="flex w-full items-start gap-2 px-3 py-1.5 text-left hover:bg-secondary"
@@ -235,7 +230,7 @@ export function SessionPill(props: SessionPillProps = {}) {
             <MessageSquarePlus className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             <span>
               {t('Start a new conversation')}
-              <span className="block text-[10px] text-muted-foreground">
+              <span className="block text-[11px] text-muted-foreground">
                 {t('It starts empty. This one stays in the list.')}
               </span>
             </span>
@@ -246,7 +241,7 @@ export function SessionPill(props: SessionPillProps = {}) {
           <div className="px-3 py-1.5 text-muted-foreground">
             <div className="flex items-center gap-1.5">
               <Info className="h-3 w-3 shrink-0" />
-              <span className="text-[10px] uppercase tracking-wide">{t('Conversation ID')}</span>
+              <span className="text-[11px] uppercase tracking-wide">{t('Conversation ID')}</span>
             </div>
             <div className="mt-1 flex items-center gap-1.5">
               <span
@@ -269,7 +264,7 @@ export function SessionPill(props: SessionPillProps = {}) {
                   : <Copy className="h-3 w-3" />}
               </button>
             </div>
-            <div className="mt-1 text-[10px]">
+            <div className="mt-1 text-[11px]">
               {t('{count} messages', { count: summary?.msgCount ?? 0 })}
               {summary?.origin && ` · ${ORIGIN_LABEL[summary.origin] ?? summary.origin}`}
             </div>

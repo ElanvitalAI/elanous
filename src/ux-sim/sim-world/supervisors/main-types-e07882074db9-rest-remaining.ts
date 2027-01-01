@@ -12,7 +12,7 @@ const alias = 'src/ux-sim/sim-world/supervisors/test-back-shipped-plan-review-pi
 const aliasTest = 'src/ux-sim/sim-world/supervisors/test-back-shipped-plan-review-pick.sim.test.ts';
 
 function tracked(path: string): { ok: true; present: boolean } | { ok: false; reason: string } {
-  const listed = spawnSync('git', ['ls-files', '--', path], { cwd: root, encoding: 'utf8' });
+  const listed = spawnSync('git', ['ls-files', '--', path], { maxBuffer: 256 * 1024 * 1024, cwd: root, encoding: 'utf8' });
   if (listed.error || listed.status !== 0) {
     const detail = listed.error?.message ?? listed.stderr?.trim();
     return { ok: false, reason: `could not read git index for ${path}: ${detail && detail.length > 0 ? detail : 'unknown'}` };

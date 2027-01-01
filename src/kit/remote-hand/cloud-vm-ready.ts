@@ -400,6 +400,7 @@ function* sourceTreeSteps(host: string, platform: RemoteHandPlatform, policy: Re
     ok: r.status === 0,
     remediated,
     detail: redactSecrets(r.status === 0 ? r.stdout.trim().slice(0, 300) : sourceTreeFailure(r)),
+    ...(r.status !== 0 ? { failureOutput: { stdout: r.stdout, stderr: r.stderr, status: r.status } } : {}),
     ...(bundleMeta.bundleStatus ? { bundleStatus: bundleMeta.bundleStatus } : {}),
     ...(bundleMeta.fallbackReason ? { fallbackReason: bundleMeta.fallbackReason } : {}),
   };
@@ -490,6 +491,8 @@ export interface CloudVmCheckResult {
   readonly ok: boolean;
   readonly remediated: boolean;
   readonly detail: string;
+  /** Full failing command output, for the HQ diagnostic store; never placed in the short receipt. */
+  readonly failureOutput?: { readonly stdout: string; readonly stderr: string; readonly status: number | null };
   readonly bundleStatus?: 'installed' | 'fallback';
   readonly fallbackReason?: string;
 }

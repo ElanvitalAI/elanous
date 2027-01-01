@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CASE-WITHOUT-OWNER-GETS-ONE-TRIAL": {
+      "expect": "green",
+      "reason": "One goal of a case that nobody repairs goes ahead after same_failure_wait_hours; its landing lets the others go, its failure holds them again.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

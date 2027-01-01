@@ -8,9 +8,8 @@ import { setCredentialSlotAsync, useBackend } from '../src/nexus/config/secrets/
 import { registerGraphCommands } from '../src/graph-runner/graph-cli.js';
 import { latestGraphRun } from '../src/graph-runner/runner.js';
 import { startFakeUpstageServer } from './fixtures/fake-upstage-server.js';
-
-const embeddingGraph = join(import.meta.dir, '../plugins/upstage-embeddings/graphs/embeddings.yaml');
-const extractGraph = join(import.meta.dir, '../plugins/upstage-information-extract/graphs/information-extract.yaml');
+import { installPlugin } from '../src/plugins/install/plugin-install.js';
+import { elanousStateRoot } from '../src/autopilot/state-paths.js';
 
 test('landed P3/P4 graphProviders factories reach the one fake through the default graph CLI', async () => {
   const root = mkdtempSync(join(tmpdir(), 'upstage-default-entry-'));
@@ -18,8 +17,15 @@ test('landed P3/P4 graphProviders factories reach the one fake through the defau
   const priorNodeEnv = process.env.NODE_ENV;
   const priorBase = process.env.UPSTAGE_BASE_URL;
   const priorExit = process.exitCode;
+  const priorState = process.env.ELANOUS_STATE_DIR;
   try {
+    process.env.ELANOUS_STATE_DIR = root;
     setElanousConfigDir(join(root, 'config'));
+    const installRoot = elanousStateRoot();
+    const embeddings = await installPlugin(join(import.meta.dir, '../plugins/upstage-embeddings'), { root: installRoot, yes: true });
+    const extract = await installPlugin(join(import.meta.dir, '../plugins/upstage-information-extract'), { root: installRoot, yes: true });
+    const embeddingGraph = join(embeddings.path, 'graphs/embeddings.yaml');
+    const extractGraph = join(extract.path, 'graphs/information-extract.yaml');
     useBackend('file');
     await setCredentialSlotAsync('cred:upstage.api_key', 'fake-upstage-key');
     process.env.NODE_ENV = 'test';
@@ -70,6 +76,8 @@ test('landed P3/P4 graphProviders factories reach the one fake through the defau
     if (priorBase === undefined) delete process.env.UPSTAGE_BASE_URL;
     else process.env.UPSTAGE_BASE_URL = priorBase;
     process.exitCode = priorExit ?? 0;
+    if (priorState === undefined) delete process.env.ELANOUS_STATE_DIR;
+    else process.env.ELANOUS_STATE_DIR = priorState;
     rmSync(root, { recursive: true, force: true });
   }
 });

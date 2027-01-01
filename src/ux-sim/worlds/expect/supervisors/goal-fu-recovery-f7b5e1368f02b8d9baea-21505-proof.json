@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-F7B5E1368F02B8D9BAEA-21505-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The auditor records an already-open repair request and does not re-raise it on subsequent ineffective KPI ticks."
+    }
+  }
+}

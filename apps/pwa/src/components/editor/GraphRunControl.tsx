@@ -34,7 +34,7 @@ type Phase =
 export function GraphRunControl({ context, client, onStatus }: {
   context: GraphCanvasContext;
   client: GraphRunClient;
-  onStatus: (status: Record<string, NodeRunStatus> | undefined) => void;
+  onStatus: (status: Record<string, NodeRunStatus> | undefined, run?: GraphRun) => void;
 }): React.ReactNode {
   const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
   const graphRef = useRef(context.graphId);
@@ -67,11 +67,11 @@ export function GraphRunControl({ context, client, onStatus }: {
       }
       if (Date.now() - current.since > MAX_POLL_MS && !RUN_FINISHED.has(run.status)) {
         setPhase({ kind: 'refused', lines: [`데모 실행이 ${Math.round(MAX_POLL_MS / 60_000)}분 넘게 끝나지 않습니다 — 원장이 «도는 중»으로 남았을 수 있습니다(데몬 재시작 등)`] });
-        onStatus(nodeStatusOf(run));
+        onStatus(nodeStatusOf(run), run);
         return;
       }
       setPhase({ ...current, run, misses: 0, tick: current.tick + 1 });
-      onStatus(nodeStatusOf(run));
+      onStatus(nodeStatusOf(run), run);
     }, POLL_MS);
     return () => { stop = true; clearTimeout(timer); };
   }, [runId, finished, phase, client, context.graphId, onStatus]);

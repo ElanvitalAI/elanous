@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: PROMISE-KEPT-INSTALL-LEAVES-N
+    module: src/ux-sim/sim-world/guardian/promise-kept-install-leaves-n.ts

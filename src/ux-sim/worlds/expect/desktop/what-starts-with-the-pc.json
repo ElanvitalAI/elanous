@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WHAT-STARTS-WITH-THE-PC": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Partial inventory lists Run entries, startup folders and sign-in tasks through the shipped action."
+    }
+  }
+}

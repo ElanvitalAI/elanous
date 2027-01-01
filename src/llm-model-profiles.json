@@ -57,8 +57,8 @@
       ]
     },
     {
-      "name": "GLM 5.3",
-      "id_match": ["z-ai/glm-5.3", "glm/glm-5.3"],
+      "name": "GLM 5.3 · 5.4",
+      "id_match": ["z-ai/glm-5.3", "glm/glm-5.3", "z-ai/glm-5.4", "glm/glm-5.4"],
       "prompt": { "variant": "default", "blocks": {} },
       "reasoning": { "can_disable": null, "echo_reasoning_content": null },
       "sampling": { "temperature": 1.0 },

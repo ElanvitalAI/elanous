@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61604-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The real resource facts resolver migrates an unregistered discovery once and preserves its observed facts."
+    }
+  }
+}

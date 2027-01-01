@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: MISSION-RUN-ONE-PER-GOAL-REST-HQ-ATOMIC-CLAIM-REST-U1
+    module: src/ux-sim/sim-world/supervisors/mission-run-one-per-goal-rest-hq-atomic-claim-rest-u1.ts

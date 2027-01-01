@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WINGRID-ROLL-OUT-REHEARSED-ON-CLONES-REST-OPEN
+    module: src/ux-sim/sim-world/desktop/wingrid-roll-out-rehearsed-on-clones-rest-open.ts

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { simCli } from '../../in-process-cli.js';
+import { FINAL_HARVEST_WAIT_MS } from '../../../worker/spot-park.js';
 import type { SimWorldScenario, SimWorldScenarioContext } from '../types.js';
 import { emptyFleet, listSpotEndOrders, loadFleet, loadSpotPolicy, nodeWatch, processSpotEndOrders, requestSpotEnd, saveFleet, type SpotDeps, type SpotWorker } from '../../../res-graphs/spot-workers.js';
 
@@ -123,7 +124,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const forcedWorker = worker('spot-forced', policy); const forcedFleet = loadFleet(root); forcedFleet.workers.push(forcedWorker); saveFleet({ root, now: NOW }, forcedFleet);
       await command(root, ['end', 'spot-forced', '--by', 'CROWN', '--reason', 'deadline']);
       (d.readiness as any).ssh = async () => ({ status: 255, stdout: '', stderr: 'unsaved folder too large', startMs: 0, endMs: 0 });
-      const stuck: SpotDeps = { ...d, drainJobs: async () => false, policy: { ...d.policy, force: { ...d.policy.force, saveMin: 10 } } } as SpotDeps;
+      const waits: (number | undefined)[] = [];
+      const stuck: SpotDeps = { ...d, drainJobs: async (_root, _host, _now, _conductor, waitMs) => { waits.push(waitMs); return false; }, policy: { ...d.policy, force: { ...d.policy.force, saveMin: 10 } } } as SpotDeps;
       const orderOf = (host: string) => loadFleet(root).workers.find(w => w.host === host)?.endOrder;
       const later = (min: number) => new Date(Date.parse(orderOf('spot-forced')!.at) + min * 60_000);
       // Without --now an unfinished handover holds the machine however long it takes.
@@ -143,6 +145,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(orderOf('spot-forced')?.state, 'ended');
       assert.ok(terminated.includes('spot-forced'));
       assert.ok((orderOf('spot-forced')?.leftBehind?.length ?? 0) >= 1);
+      assert.deepEqual(waits, [undefined, undefined, FINAL_HARVEST_WAIT_MS]);   // the ask after which the machine goes waits longest for the ledger
 
       const kept = loadFleet(root); kept.workers.push(worker('spot-kept', policy)); saveFleet({ root, now: NOW }, kept);
       requestSpotEnd(root, policy, { hosts: ['spot-kept'], by: 'OP', reason: 'by mistake' }, NOW);

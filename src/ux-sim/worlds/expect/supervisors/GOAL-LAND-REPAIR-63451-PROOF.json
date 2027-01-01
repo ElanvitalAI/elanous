@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63451-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "CLI boot honors an explicit real request while keeping fleet and test launches isolated."
+    }
+  }
+}

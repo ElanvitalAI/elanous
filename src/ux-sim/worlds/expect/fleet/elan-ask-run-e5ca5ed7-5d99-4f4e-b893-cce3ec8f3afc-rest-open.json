@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ELAN-ASK-RUN-E5CA5ED7-5D99-4F4E-B893-CCE3EC8F3AFC-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The employment contract comparison runs generator-verifier through fleet union compare, returns missing items to the writer, keeps unagreed items open with a question to the owner, and records the honest subscription comparison row."
+    }
+  }
+}

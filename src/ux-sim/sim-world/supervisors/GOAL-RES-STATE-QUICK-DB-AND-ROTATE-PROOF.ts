@@ -1,7 +1,7 @@
 import settings from '../../../../graphs/policies/resource-state-quick.yaml';
 import { foldAllocations, usdOf } from '../../../allocation/fold.js';
-import { existsSync, readFileSync, utimesSync } from 'node:fs';
-import { gunzipSync } from 'node:zlib';
+import { existsSync, readdirSync, readFileSync, utimesSync } from 'node:fs';
+import { basename, dirname } from 'node:path';
 import { compactPolicyPath, compactResourceLedger, parseCompactPolicy } from '../../../resource-ledger/compact.js';
 import { readResourceLedger, recordAllocEvents, recordWorldEvents, resourceLedgerPath } from '../../../resource-ledger/resource-ledger.js';
 import { lastRoomViewRead, resetRoomViewMemory, roomViewMemoPath } from '../../../resource-ledger/room-view.js';
@@ -42,8 +42,14 @@ export function proveRotation(root: string) {
     patch({ concurrent: 'kept' });
     original = readFileSync(path);
   } });
-  const archive = report.archive;
-  const gzip = !!archive && gunzipSync(readFileSync(archive)).equals(original);
+  const archive = report.segment;
+  // Every row of the ledger is in the live file or in what this run moved out, byte for byte, and no second copy of the whole is made.
+  const bytes = (file: string) => readFileSync(file, 'utf8').split('\n').filter(Boolean);
+  const held = archive ? [...bytes(archive), ...bytes(path)] : [];
+  const count = (rows: string[]) => rows.reduce((m, row) => m.set(row, (m.get(row) ?? 0) + 1), new Map<string, number>());
+  const kept = count(held), was = count(original.toString().split('\n').filter(Boolean));
+  const everyRow = was.size > 0 && [...was].every(([row, n]) => kept.get(row) === n);   // each row as often as before
+  const onlyMoved = !!archive && readdirSync(dirname(archive)).join() === basename(archive);
   const live = readResourceLedger(path);
   const monthly = foldAllocations(live, now).some(row => row.id === id && usdOf(row) === usd);
   const [checkpoint, race] = live.filter(e => e.event === 'world-actor');
@@ -55,12 +61,12 @@ export function proveRotation(root: string) {
   const next = compactResourceLedger(path, { ...policy, minBytes: fixture.min_bytes }, now);
   const retained = !!archive && next.outcome === 'compacted' && existsSync(archive);
   resetRoomViewMemory();
-  return { built, hit, tail, gzip, merged, refreshed, monthly, retained };
+  return { built, hit, tail, everyRow, onlyMoved, merged, refreshed, monthly, retained };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-RES-STATE-QUICK-DB-AND-ROTATE-PROOF',
-  title: 'Current world reads resume from disk and preserve racing actor patches across gzip rotation',
+  title: 'Current world reads resume from disk and preserve racing actor patches across rotation',
   async run(ctx) {
     const proof = proveRotation(ctx.universeRoot);
     ctx.recorder.event('resource-state.rotation', proof);

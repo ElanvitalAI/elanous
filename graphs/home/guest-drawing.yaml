@@ -1,0 +1,26 @@
+# 한마디로 부탁한 그림 한 장 — 도형으로 그리고, 그려지는 대로 화면에 보이고, 다 되면 파일로 남는다.
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: guest-drawing
+  version: 1.0.0
+  layer: flow
+  purpose: 말한 것을 그림 한 장으로 그리기
+cap: L3
+loop:
+  title: 그림 한 장 그리기
+  description: 말한 것(동물, 사람, 풍경, 상상한 장면)을 따뜻한 그림 한 장으로 그려 큰 화면에 보여 준다. 사진, 차트, 도면, 로고, 화면 디자인에는 쓰지 않는다
+  exec_request: true
+  shown_as_written: true # 바탕부터 차례로 그려지는 것이 화면에 보인다
+  inputs: [ ask ]
+  trigger:
+    events: [ manual ]
+entry: draw
+terminal: [ done, failed ]
+nodes:
+  - { id: draw, type: prompt, recipe: 'prompt:guest-draw', max_visits: 1 }
+  - { id: keep, type: gate, recipe: 'handler:guest-drawing-keep', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
+edges:
+  - { from: draw, on: outcome, map: { ok: keep, fail: failed, error: failed } }
+  - { from: keep, on: outcome, map: { done: done, fail: failed, error: failed } }

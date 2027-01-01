@@ -61,3 +61,9 @@ status:
     ready: 사진 편집 계획 준비 완료
     notes: 사진 편집 계획 준비 완료 (참고 사항 있음)
     refused: '사진 편집 계획 거절: {reason}'
+
+# Inset from the bottom and right canvas edges for logo placement.
+logo_margin_px: 24
+
+# Default logo long-edge ratio supplied to the planning prompt.
+logo_default_long_edge_ratio: 0.2

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-CA7D652B32132A215A5B5B9D-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The strict GitRun proof rejects excess properties and preserves the existing land outcome."
+    }
+  }
+}

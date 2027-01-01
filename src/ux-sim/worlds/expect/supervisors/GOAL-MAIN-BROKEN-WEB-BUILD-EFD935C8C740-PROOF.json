@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-BROKEN-WEB-BUILD-EFD935C8C740-PROOF": {
+      "expect": "green",
+      "productFiles": ["apps/pwa/src/components/automations/EventRules.tsx"],
+      "greenSince": "MAIN-BROKEN-WEB-BUILD-EFD935C8C740",
+      "reason": "Builds and exports the automations route in an isolated app, then restores the misplaced client directive and checks the real build failure and import trace."
+    }
+  }
+}

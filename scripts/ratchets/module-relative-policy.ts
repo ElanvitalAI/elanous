@@ -1,6 +1,14 @@
 import ts from 'typescript';
 /** Follow local aliases too: const ROOT = resolve(import.meta.dir, '../..'); join(ROOT, 'graphs', 'policies'). */
 export function moduleRelativePolicies(source: string): string[] {
+  // A matching string literal must spell "policies", unless it uses an escape.
+  // Most source files contain neither, so avoid parsing them altogether.
+  if (!source.includes('policies') && !source.includes('\\')) return [];
+  // Most installed files cannot contain a hit. Keep the parser as the source of truth,
+  // but avoid constructing an AST when one of its required textual markers is absent.
+  if (!source.includes('\\')) {
+    if (!source.includes('import.meta') || !source.includes('graphs') || !source.includes('policies')) return [];
+  }
   const file = ts.createSourceFile('scan.ts', source, ts.ScriptTarget.Latest, true);
   const aliases = new Map<string, ts.Expression>();
   const collect = (n: ts.Node) => {

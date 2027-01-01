@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-A-KOREAN-SENTENCE-FINDS-THE-WAY": {
+      "expect": "green",
+      "greenSince": "2026-12-29 SIX-WAYS-A-KOREAN-SENTENCE-FINDS-THE-WAY",
+      "reason": "Korean requests select the named way and ordinary questions remain alone."
+    }
+  }
+}

@@ -69,7 +69,17 @@ export function proveInRepo(repo: string, sensitive: string, timeoutMs: number):
       const tab = l.indexOf('\t'), key = `${l.slice(tab + 1)}\t${l.slice(0, tab).split(' ')[3]}`, before = wanted.get(key);
       if (before !== undefined && at > before) wanted.set(key, at);
     });
-    for (const [oid, { parted, files }] of changed) if (files.every(f => wanted.get(f)! > parted)) proofs.set(oid, { why: 'landed' });
+    // History alone is not enough: main may have taken the branch's version and then replaced it.
+    // Read the current tree as well, so an old version put back on a branch never counts as landed.
+    const current = new Map<string, string>();
+    if (wanted.size) for (const l of await text(repo, ['ls-tree', '-r', '--full-tree', main], timeoutMs)) {
+      const tab = l.indexOf('\t'), head = l.slice(0, tab).split(' ');
+      if (tab !== -1 && head[2]) current.set(l.slice(tab + 1), head[2]);
+    }
+    for (const [oid, { parted, files }] of changed) if (files.every(f => {
+      const tab = f.indexOf('\t');
+      return current.get(f.slice(0, tab)) === f.slice(tab + 1) && wanted.get(f)! > parted;
+    })) proofs.set(oid, { why: 'landed' });
 
     // Inside another branch: walk down from the tips that nobody proved, so that no two of them can lean on each other.
     const elsewhere = new Set(others);

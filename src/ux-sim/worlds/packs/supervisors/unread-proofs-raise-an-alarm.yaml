@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: UNREAD-PROOFS-RAISE-AN-ALARM
+    module: src/ux-sim/sim-world/supervisors/UNREAD-PROOFS-RAISE-AN-ALARM.ts

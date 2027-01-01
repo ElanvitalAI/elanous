@@ -1069,6 +1069,7 @@ describe('makePrManager.upsertPr — 기존 PR 재활용(대표 2026-07-12)', ()
     const { run, calls } = stubRunner({
       'commit': { ok: false, out: 'nothing to commit, working tree clean' },
       'rev-list --count': { ok: true, out: '2' },
+      'diff --name-only -z HEAD --': { ok: true, out: '' },
       'diff --name-only': { ok: false, out: '', err: 'fatal: bad revision' },
     });
     const r = makePrManager(run).upsertPr(input);
@@ -2289,4 +2290,37 @@ describe('upsertPr — 실패 incident 실물(bare origin + 가짜 gh)', () => {
       rmSync(root, { recursive: true, force: true });
     }
   }, 120_000);
+});
+
+it('selects commit exclusions via diff -z --name-only without tripping diff --name-only base stubs', () => {
+  const calls: string[][] = [];
+  const run: CmdRunner = (cmd, args) => {
+    calls.push([cmd, ...args]);
+    if (cmd === 'git' && args[2] === 'diff' && args[3] === '--name-only') {
+      return args[4] === 'origin/main..HEAD'
+        ? { ok: true, out: 'src/a.ts' }
+        : { ok: false, out: '', err: 'fatal: unexpected diff --name-only' };
+    }
+    if (cmd === 'git' && args[2] === 'diff' && args[3] === '-z' && (args[4] === '--name-only' || args[4] === '--cached')) {
+      return { ok: true, out: 'desktop-secret-99.json\0' };
+    }
+    if (cmd === 'git' && args[2] === 'commit') {
+      return { ok: false, out: 'nothing to commit, working tree clean' };
+    }
+    if (cmd === 'git' && args[2] === 'rev-list') {
+      return { ok: true, out: '1' };
+    }
+    if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'create') {
+      return { ok: true, out: 'https://github.com/o/r/pull/99' };
+    }
+    return { ok: true, out: '' };
+  };
+  const input = {
+    branch: 'feature/z-flag', worktreePath: '/wt', title: 'Title', body: 'Body', commitMessage: 'Message', base: 'origin/main',
+  };
+  expect(makePrManager(run).upsertPr(input)).toEqual({ ok: true, url: 'https://github.com/o/r/pull/99', reused: false });
+  expect(calls).toContainEqual(['git', '-C', '/wt', 'diff', '-z', '--name-only', 'HEAD', '--']);
+  expect(calls).toContainEqual(['git', '-C', '/wt', '--literal-pathspecs', 'reset', '-q', 'HEAD', '--', 'desktop-secret-99.json']);
+  const createCall = calls.find(c => c[0] === 'gh' && c[1] === 'pr' && c[2] === 'create');
+  expect(createCall?.join(' ')).toContain('Excluded from commit:');
 });

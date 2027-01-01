@@ -1,0 +1,5 @@
+schema: 1
+world: design
+scenarios:
+  - id: ELAN-ASK-RUN-20B2386B-3251-48C0-B0C5-25F6E56AFB58-2-REST-C1
+    module: src/ux-sim/sim-world/design/elan-ask-run-20b2386b-3251-48c0-b0c5-25f6e56afb58-2-rest-c1.ts

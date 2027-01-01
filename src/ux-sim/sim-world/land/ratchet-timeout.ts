@@ -23,16 +23,16 @@ function scriptedCheck(root: string, mixedFailure: boolean, mainToo = false, rea
   git('add', '.'); git('commit', '-qm', 'base'); const base = git('rev-parse', 'HEAD'); git('update-ref', 'refs/remotes/origin/main', base);
   writeFileSync(join(repo, 'note.md'), 'change\n'); git('add', '.'); git('commit', '-qm', 'change'); const candidate = git('rev-parse', 'HEAD');
   const files = ['scripts/ratchets/public-tree-import.test.ts', ...(mixedFailure ? ['scripts/ratchets/other.test.ts'] : [])];
-  const xml = `<testsuites failures="${files.length}">${files.map((f, i) => `<testsuite file="${f}"><testcase file="${f}" classname="" name="${i ? 'real assertion' : 'public tree imports'}"><failure message="${i ? 'assertion' : 'timeout'}"/></testcase></testsuite>`).join('')}</testsuites>`;
+  const xml = `<testsuites failures="${files.length}">${files.map((f, i) => `<testsuite file="${f}"><testcase file="${f}" classname="" name="${i ? 'real assertion' : 'public tree imports'}"><failure type="${i ? 'AssertionError' : 'TimeoutError'}" message="${i ? 'assertion' : 'test timed out'}"/></testcase></testsuite>`).join('')}</testsuites>`;
   const realLog = 'scripts/ratchets/public-tree-import.test.ts:\nerror: expect(received).toBe(expected)\nExpected: 2\nReceived: 1\n(fail) public tree imports [1.00ms]\n\n 0 pass\n 1 fail\nRan 1 test across 1 file.\n';
   const realXml = `<testsuites failures="1"><testsuite file="${files[0]}"><testcase file="${files[0]}" classname="" name="public tree imports"><failure message="assertion"/></testcase></testsuite></testsuites>`;
   const fake = `#!/bin/sh\ncase "$1" in test|run) for arg in "$@"; do case "$arg" in --reporter-outfile=*) out=\${arg#*=};; esac; done\n${realHere ? `[ ! -f note.md ] || { cat > "$out" <<'XML'\n${realXml}\nXML\ncat >&2 <<'LOG'\n${realLog}\nLOG\nexit 1; }` : ''}\n${mainToo ? '' : `[ -f note.md ] || { printf '%s' '<testsuites failures="0"><testsuite file="${files[0]}"><testcase file="${files[0]}" classname="" name="public tree imports"/></testsuite></testsuites>' > "$out"; printf '\\n 1 pass\\n 0 fail\\nRan 1 test across 1 file.\\n' >&2; exit 0; }`}\ncat > "$out" <<'XML'\n${xml}\nXML\ncat >&2 <<'LOG'\n${mixedFailure ? mixed : log}\nLOG\nexit 1;; *) echo '[isolation-gate] PASS' >&2; exit 0;; esac\n`;
   writeFileSync(join(bin, 'bun'), fake, { mode: 0o755 });
   // not-policy: 300s runner and 180s test limits reproduce the supplied timeout shape; neither is an operating setting.
-  const run = spawnSync(process.execPath, ['-e', cheapScript({ head: candidate, main: base }, { tests: ['scripts/ratchets/*.test.ts'], timeoutSec: 300, perTestTimeoutSec: 180 })], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: bin + ':' + process.env.PATH } });
+  const run = spawnSync(process.execPath, ['-e', cheapScript({ head: candidate, main: base }, { tests: ['scripts/ratchets/*.test.ts'], timeoutSec: 300, perTestTimeoutSec: 180 })], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: bin + ':' + process.env.PATH, ELANOUS_CHEAP_BASELINE_CACHE: join(root, 'baseline-cache') } });
   if (!run.stdout.trim()) throw Error('check returned no receipt: ' + run.stderr);
   git('checkout', '-q', '--detach', candidate);
-  const light = spawnSync(process.execPath, ['-e', buildPregateLightScript({ tests: ['scripts/ratchets/*.test.ts'], timeoutSec: 300, perTestTimeoutSec: 180 })], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: bin + ':' + process.env.PATH } });
+  const light = spawnSync(process.execPath, ['-e', buildPregateLightScript({ tests: ['scripts/ratchets/*.test.ts'], timeoutSec: 300, perTestTimeoutSec: 180 })], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: bin + ':' + process.env.PATH, ELANOUS_CHEAP_BASELINE_CACHE: join(root, 'baseline-cache') } });
   const match = /__GATE_DESK_PREGATE_BEGIN__\n([^\n]+)\n__GATE_DESK_PREGATE_END__/.exec(light.stdout);
   if (!match) throw Error('pregate returned no receipt: ' + light.stderr);
   return { run, head: candidate, main: base, row: JSON.parse(run.stdout.trim().split('\n').at(-1)!), light: JSON.parse(match[1]!) };
@@ -95,7 +95,7 @@ const scenario = (id: string, title: string, mode: 'again' | 'red' | 'twice' | '
     mkdirSync(join(root, 'mixed-main'));
     const mixedMain = scriptedCheck(join(root, 'mixed-main'), true, true, true);
     assert.equal(mixedMain.run.status, 1, mixedMain.run.stdout);
-    assert.deepEqual(mixedMain.row.failures, ['scripts/ratchets/public-tree-import.test.ts > public tree imports']);
+    assert(mixedMain.row.failures.length > 0); assert(mixedMain.row.failures.every((f: string) => f === 'scripts/ratchets/public-tree-import.test.ts > public tree imports'));
     assert.equal(first.status, 'done'); assert.equal(first.result?.rc, 1);
     assert.match(readFileSync(first.result!.receiptPath!, 'utf8'), /real assertion/);
     assert.equal(ratchetTimeoutEvidence(mixed).length, 0);

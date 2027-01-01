@@ -24,7 +24,7 @@ export function pregateCase(name: Case, root: string): { failure: string | null;
   git('init', '-qb', 'main'); git('config', 'user.name', 'SimKit'); git('config', 'user.email', 'simkit@example.invalid');
   put({ 'release/public-export.yaml': LIST, 'src/desktop/relay.ts': 'export const relay = 1;\nexport interface Relay { on: boolean }\n', 'src/kept.ts': 'export const kept = 1;\n',
     'src/uses-kept.ts': "import { kept } from './kept.js';\nexport const used = kept;\n",
-    'src/view.ts': name === 'main-has-it' ? usesDesktop : 'export const shown = 0;\n', 'src/view.test.ts': "import { test } from 'bun:test';\ntest('view', () => {});\n",
+    'src/view.ts': name === 'main-has-it' ? usesDesktop : 'export const shown = 0;\n', 'src/view.test.ts': "import { expect, test } from 'bun:test';\ntest('view', () => { expect(1).toBe(1); });\n",
     'scripts/ci-typecheck-changed.ts': 'process.exit(0);\n',
     // the check itself is the repository's own file; here it judges this small repository
     'scripts/ci-public-export-import-gate.ts': `import { runPublicExportImportGate } from ${JSON.stringify(GATE)}; // --new-since\nprocess.exit(await runPublicExportImportGate({ args: process.argv.slice(2), cwd: process.cwd(), log: console.log, error: console.error }));\n` });

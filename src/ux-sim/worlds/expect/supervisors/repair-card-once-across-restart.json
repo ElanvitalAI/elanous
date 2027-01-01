@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REPAIR-CARD-ONCE-ACROSS-RESTART": {
+      "expect": "green",
+      "greenSince": "2027-01-01 REPAIR-CARD-ONCE-ACROSS-RESTART",
+      "reason": "A failed head with no receipt row keeps the same repair card id, a single repair card in the reopened ledger, and a single repair launch across process restarts."
+    }
+  }
+}

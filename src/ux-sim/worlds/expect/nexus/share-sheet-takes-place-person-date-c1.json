@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/SHARE-SHEET-TAKES-PLACE-PERSON-DATE-C1": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The real share door preserves location, contact and calendar types and keeps all ten contacts in order for the preview.",
+      "productFiles": [
+        "apps/ios/ElanousiOS/ShareExtension/ShareViewController.swift"
+      ]
+    }
+  }
+}

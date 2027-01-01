@@ -141,6 +141,8 @@ function parseMcpServerSpec(raw: unknown): McpServerSpec | undefined {
       id,
       transport: 'http',
       url,
+      ...(typeof r.name === 'string' && r.name.trim() ? { name: r.name.trim() } : {}),
+      ...(r.own === true ? { own: true as const } : {}),
       ...spreadIfDefined('oauthIssuer', oauthIssuer),
       ...spreadIfDefined('oauthTokenEndpoint', oauthTokenEndpoint),
       ...spreadIfDefined('bearerTokenEnv', bearerTokenEnv),

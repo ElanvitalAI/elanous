@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-58928-PROOF": {
+      "expect": "green",
+      "greenSince": "POST-LAND-CORE-58928",
+      "cell": "POST-LAND-CORE-58928",
+      "reason": "The guardian suite and an unrelated test pass through bun test; synthetic conflict markers fail through the same entrance."
+    }
+  }
+}

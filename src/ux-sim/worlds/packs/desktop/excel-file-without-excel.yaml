@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: EXCEL-FILE-WITHOUT-EXCEL
+    module: src/ux-sim/sim-world/desktop/excel-file-without-excel.ts

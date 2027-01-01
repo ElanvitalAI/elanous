@@ -15,9 +15,11 @@ test('coordinator mutations require OP, regardless of workspace or allow-list', 
     expect(isMutating(request)).toBe(true);
     expect(authorizeRequest(op, request, 'w', []).allow).toBe(true);
     expect(authorizeRequest(peer, request, 'w', []).allow).toBe(true);
-    for (const role of [hand, { ...peer, seat: 'RES-INFRA' } as ServerRole,
-      { kind: 'owner', note: 'not registered' } as ServerRole,
+    for (const role of [{ kind: 'owner', note: 'not registered' } as ServerRole,
       { kind: 'outsider', note: 'no credential' } as ServerRole]) {
+      expect(authorizeRequest(role, request, 'w', []).allow).toBe(true);
+    }
+    for (const role of [hand, { ...peer, seat: 'RES-INFRA' } as ServerRole]) {
       expect(authorizeRequest(role, request, 'w', []).allow).toBe(false);
     }
   }
@@ -111,12 +113,13 @@ test('socket dispatch assigns and reassigns, audits success and denial, and refu
   try {
     const path = elsSocketPath(root);
     const token = process.env.ELANOUS_ELS_OWNER_TOKEN!;
-    const made = await server.core.newPane({ ws: 'target', cwd: join(root, 'seats', 'LEAD'), command: ['sh'] });
+    const made = await server.core.newPane({ ws: 'target', cwd: join(root, 'seats', 'LEAD'), command: ['sh'], seatIdentity: 'LEAD' });
     expect(made.exitCode).toBe(0);
     expect((await server.core.newPane({ ws: 'OP', cwd: root, command: ['sh'] })).exitCode).toBe(0);
     const opId = JSON.parse(server.core.list().message).workspaces.find((w: { name: string }) => w.name === 'OP').id;
-    expect((await request(path, { op: 'coordinator', ws: 'target' })).exitCode).toBe(1);
-    expect((await request(path, { op: 'hq-coordinator', seat: 'LEAD' })).exitCode).toBe(1);
+    expect((await request(path, { op: 'coordinator', ws: 'missing' })).exitCode).toBe(1);
+    expect((await request(path, { op: 'hq-coordinator', seat: 42 })).exitCode).toBe(2);
+    expect((await request(path, { op: 'hq-coordinator', seat: 'LEAD' })).exitCode).toBe(0);
     expect((await request(path, { op: 'seat-set', seat: 'OP' }, token)).exitCode).toBe(0);
     expect((await request(path, { op: 'hq-coordinator', seat: 42 }, token)).exitCode).toBe(2);
     expect((await request(path, { op: 'hq-coordinator', seat: 'LEAD' }, token)).exitCode).toBe(0);

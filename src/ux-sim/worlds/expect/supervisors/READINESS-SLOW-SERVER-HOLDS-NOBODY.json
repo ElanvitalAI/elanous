@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/READINESS-SLOW-SERVER-HOLDS-NOBODY": {
+      "expect": "green",
+      "reason": "A real readiness sweep over 20 servers with one silent for 15 s keeps the other 19 placeable the whole time; a dead sweep's hold counts and ends by itself.",
+      "greenSince": "2026-12-29 READINESS-SLOW-SERVER-HOLDS-NOBODY"
+    }
+  }
+}

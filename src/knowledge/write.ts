@@ -285,6 +285,20 @@ function validatePackFiles(read: (path: string) => string): { manifest: Knowledg
       nature: 'fact', reliability: 'self-reported', author: value.name,
       createdAt: timestamp, updatedAt: timestamp, source: { kind: 'external', url: item.source }, tags: [] });
   }
+  if (value.diagrams !== undefined) {
+    if (!Array.isArray(value.diagrams) || value.diagrams.some(path => typeof path !== 'string' || !/^diagrams\/[a-z0-9-]+\.json$/u.test(path)) || new Set(value.diagrams).size !== value.diagrams.length) throw new Error('KPACK1: invalid diagrams');
+    for (const path of value.diagrams as string[]) {
+      const diagram: unknown = JSON.parse(read(path));
+      if (!object(diagram) || typeof diagram.card !== 'string' || !seen.has(`content/${diagram.card}.json`)) throw new Error(`KPACK1: ${path} missing card ${object(diagram) ? String(diagram.card) : ''}`);
+      if (typeof diagram.title !== 'string' || !diagram.title.trim() || !Array.isArray(diagram.nodes) || !diagram.nodes.length || !Array.isArray(diagram.edges) || diagram.edges.length > 9) throw new Error(`KPACK1: invalid diagram ${path}`);
+      const ids = new Set<string>();
+      for (const node of diagram.nodes) {
+        if (!object(node) || typeof node.id !== 'string' || !/^SVC-[a-z0-9-]+$/u.test(node.id) || ids.has(node.id) || typeof node.name !== 'string' || !node.name.trim() || !['native', 'container', 'joined', 'cloud', 'external'].includes(String(node.runs))) throw new Error(`KPACK1: invalid node in ${path}`);
+        ids.add(node.id);
+      }
+      for (const edge of diagram.edges) if (!object(edge) || typeof edge.from !== 'string' || typeof edge.to !== 'string' || !ids.has(edge.from) || !ids.has(edge.to) || typeof edge.label !== 'string' || !edge.label.trim()) throw new Error(`KPACK1: invalid edge in ${path}`);
+    }
+  }
   const manifest = value as unknown as KnowledgePackManifest;
   return { manifest, pack: {
     schema_version: 2,

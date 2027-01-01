@@ -170,6 +170,34 @@ describe('APP-LIFECYCLE-MUTATION-WRITERS', () => {
     }
   });
 
+  test('a later simulation does not promote or change the live version', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'app-live-simulation-'));
+    tempDirs.push(dir);
+    const lifecycle = createAppLifecycleStore(join(dir, 'lifecycle.sqlite'));
+    const simulations = createAppSimulationStore(join(dir, 'simulations.sqlite'));
+    const writers = createAppLifecycleMutationWriters(lifecycle);
+    writers.recordCreated({ appId: 'notes', appVersion: 'live-v1' });
+    writers.recordPromoted({ appId: 'notes', appVersion: 'live-v1' });
+    const route = createAppSimulationRoute({
+      store: simulations, lifecycle, authorize: () => true, hasApp: () => true,
+      fingerprintApp: () => 'b'.repeat(64), publish: () => undefined,
+      runSimulation: () => ({ runId: 'preview-run',
+        events: [{ kind: 'app.sim.step', appId: 'notes', runId: 'preview-run', ts: 1,
+          data: { step: 'check', message: 'checked', receiptId: 'preview-receipt' } }],
+        receipts: [{ id: 'preview-receipt', appId: 'notes', runId: 'preview-run', outcome: 'passed', summary: 'checked' }] }),
+    });
+    try {
+      const response = await route(new Request('http://nexus.invalid/v1/apps/notes/simulations/run', { method: 'POST' }));
+      expect(response?.status).toBe(200);
+      expect(simulations.snapshot('notes').runId).toBe('preview-run');
+      expect(lifecycle.snapshot('notes')?.currentVersion).toBe('live-v1');
+      expect(lifecycle.snapshot('notes')?.status).toBe('live');
+      expect(lifecycle.events('notes').map(event => event.action)).toEqual([
+        'created', 'promoted', 'simulated', 'receipt-issued',
+      ]);
+    } finally { simulations.close(); lifecycle.close(); }
+  });
+
   test('promote entrypoint records created then promoted through the shared writers even when the ledger has no row yet', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'app-promote-writers-'));
     tempDirs.push(dir);
@@ -198,6 +226,7 @@ describe('APP-LIFECYCLE-MUTATION-WRITERS', () => {
         'promoted:live:succeeded',
       ]);
       expect(lifecycle.snapshot('late-app')?.status).toBe('live');
+      expect(lifecycle.snapshot('late-app')?.currentVersion).toBe('eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee');
       expect(lifecycle.snapshot('late-app')?.eventCount).toBe(2);
     } finally {
       lifecycle.close();

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DEVICE-SHORTAGE-IS-TOLD-REST-C0": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Coverage reports uncovered device paths and the existing browser device lane remains intact."
+    }
+  }
+}

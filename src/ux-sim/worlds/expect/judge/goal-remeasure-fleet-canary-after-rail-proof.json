@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/GOAL-REMEASURE-FLEET-CANARY-AFTER-RAIL-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30 REMEASURE-FLEET-CANARY-AFTER-RAIL",
+      "reason": "The rail graph and CLI run fleet canaries on simulated hosts and report successful, short-capacity and missing-repository outcomes."
+    }
+  }
+}

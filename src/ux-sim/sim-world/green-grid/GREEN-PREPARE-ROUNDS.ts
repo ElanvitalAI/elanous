@@ -17,7 +17,7 @@ const RULE: readonly (readonly [Need, NeedFacts])[] = [
   ['sign-wait', facts('A', { state: { state: 'accepted', at: '', note: '', scenes: [], mark: '' }, own: false })], ['repair', facts('A', { state: refused('its scene is red on main: C1') })], ['rescene', facts('A', { state: refused('a reader sees a critical gap: x') })],
   ['fix-scene', facts('A', { state: waits('its scene stays green without the product change', 'repair') })], ['rewrite', facts('A', { own: false })], ['write-scene', facts('A', { missing: ['a/B'] })], ['write-scene', facts('A', { scenes: [] })], ['live-rows', facts('A', { missing: ['a/B'], live: true })],
   // A scene is there: what it shows decides, not a word in the row.
-  ['measure', facts('A', { live: true })], ['trace', facts('A', { product: false })], ['trace', facts('A', { state: waits('the proven landing 1 is not on main') })], ['trace', facts('A', { aside: '3 tries: the build breaks without the change' })],
+  ['measure', facts('A', { live: true })], ['measure', facts('A', { product: false })], ['trace', facts('A', { product: false, sensitive: true })], ['trace', facts('A', { state: waits('the proven landing 1 is not on main') })], ['trace', facts('A', { aside: '3 tries: the build breaks without the change' })],
   // Proven once and only moved: first in line, whatever its landing changed.
   ['measure', facts('A', { state: waits('the scene changed after the scene proof: measure it again', 'prove'), product: false })], ['measure', facts('A', { state: waits('the scene proof is not read yet', 'read'), product: false })], ['measure', facts('A')],
   ['measure', facts('A', { state: waits('the scene proof could not be measured: x', 'prove') })],
@@ -57,6 +57,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{ id: 'GREEN-PREP
     c.answer({ answers: [{ cell: 'c', verdict: 'words', body: 'writer' }] }); await c.round(); c.w.now += 601 * MIN; await c.round(); assert.equal(c.book().cells.c!.why, 'words by writer changed nothing in time');
     const e = office('unhelped'); e.put('c', 'rewrite'); await e.round(); e.answer({ answers: [{ cell: 'c', verdict: 'words', body: 'writer' }] }); await e.round(); e.put('c', 'rewrite', 'still copied'); await e.round(); assert.equal(e.book().cells.c!.why, 'words did not help: still copied');
     const d = office('shut'); d.put('c', 'rewrite'); d.w.fails = true; assert.equal((await d.round()).running, 0); assert.equal(d.book().cells.c!.why, 'the body did not start: no place on any computer');
+
+    // 12-31: a start that no server or reader took is no turn. The cell never goes to a person for it; it is tried again an hour later, and other causes still count.
+    const g = office('lost'); g.put('c', 'rewrite');
+    for (const n of [1, 2, 3, 4, 5]) {
+      await g.round(); assert.equal(g.w.sent.length, n); g.answer({ answers: [], cut: n % 2 ? 'reader is not available' : 'Antigravity did not start within 60 seconds. If this keeps happening, restart it.' });
+      await g.round(); assert.deepEqual([g.book().cells.c!.turns, g.book().people, g.w.sent.length], [0, {}, n], 'it waits its hour'); g.w.now += 61 * MIN;
+    }
+    for (const n of [1, 2, 3]) { await g.round(); g.answer({ answers: [{ cell: 'c', why: 'the landing cannot be told' }] }); await g.round(); assert.equal(g.book().cells.c!.turns, n % 3); }
+    assert.equal(g.book().people.c?.why, 'rewrite: the landing cannot be told');
 
     // The stop switch opens nothing and still counts; another program's cell is left alone; an install in the middle of a round loses nothing.
     const f = office('stop'); f.put('c', 'rewrite'); f.put('m', 'measure'); const off = await f.round({ places: 0, shut: 'width stops new chunks' }); assert.deepEqual([off.why, off.stock, f.w.sent], ['width stops new chunks', 1, []]);

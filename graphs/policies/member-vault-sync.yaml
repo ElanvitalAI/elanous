@@ -3,4 +3,5 @@ version_days: 30            # an earlier value, a value that was not chosen, and
 other_limit: 5              # values of one key that wait for a person's choice, one per computer
 deletion_mark_limit: 5000
 pull_limit: 200
+set_limit: 8                # parts of one website sign-in that are saved together or not at all
 wait_seconds: 25

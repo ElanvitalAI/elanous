@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-DECISION-STANDS-ALONE": {
+      "expect": "green",
+      "reason": "A-DECISION-STANDS-ALONE: the decision of a debate is asked for whole and handed over whole.",
+      "greenSince": "2026-12-28T19:50:00.000Z"
+    }
+  }
+}

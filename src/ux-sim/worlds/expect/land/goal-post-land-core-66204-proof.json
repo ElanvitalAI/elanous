@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-66204-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "apps/desktop/src/browser-toolbar.html loads fixed-words.js as a same-origin external script permitted by script-src 'self', localizing labels, placeholders, and titles in Korean while keeping English mode unchanged."
+    }
+  }
+}

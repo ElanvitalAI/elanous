@@ -41,7 +41,7 @@ export function judgeBlockedClaim(input: BlockedClaimInput): BlockedVerdict {
   const line = [...input.said.matchAll(LINE)].at(-1), kind = line?.[1], claim = (line?.[2] ?? '').trim();
   let why = 'your last turn named work that is left, not a blocker';
   // A refusal is let go, never pushed against: the body only writes down what it already saw.
-  if (kind === 'access' && !input.check('access', claim)) return { accept: false, next: `If something was refused to you, do not run it again and do not reach the same thing in another way. `
+  if (kind === 'access' && !input.check('access', claim)) return { accept: false, next: `No recognized refused command was found in ${BLOCKED_FILE} in the artifacts folder. If something was refused to you, do not run it again and do not reach the same thing in another way. `
     + `Write «$ <the command you ran>» and below it the refusal it printed to ${BLOCKED_FILE} in the artifacts folder, then end with the same line. That is all; it ends your work. If nothing was refused, take the next step of the work now with a tool call.` };
   if (kind && Object.hasOwn(KINDS, kind)) {
     const known = kind as BlockedKind, evidence = input.check(known, claim);
@@ -58,7 +58,10 @@ const REFUSED = /permission denied|operation not permitted|not permitted|access 
 const OFFLINE = /connection (?:refused|reset|timed out)|could not resolve|unreachable|ECONNREFUSED|timed? ?out/i;
 const PERSON = /person|people|human|owner|operator|CEO|사람|대표|주인|운영자/i;
 const NOT = /\b(?:not|never|no|nobody|without|cannot)\b|n't\b|않|말라|말고|마라|마십시오|없이|필요 ?없/i;
-const DECIDES = /decid|decision|approv|agree|choos|chosen|consent|sign(?:s|ed)? off|\bask|결정|승인|정한|정하|묻|물어|동의/i;
+const DECIDES = /decid|decision|approv|agree|choos|chosen|chose|consent|sign(?:s|ed)? off|\bask|결정|승인|정한|정하|묻|물어|동의/i;
+// Only unambiguously completed decisions are dismissed; questions and conditionals stay open.
+const PAST_DECISION = /\b(?:decided|chose|approved|agreed|consented|signed off)\b/i;
+const UNCERTAIN_DECISION = /[?;:]|\b(?:if|whether|unless|would|could|should|might|may|will|must|need|needs|ask|but|and)\b/i;
 /** What the fleet does itself once the work is in the folder. */
 export const FLEET_STEP = /\b(?:pull request|PR)\b|\bpush/i;
 const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
@@ -87,7 +90,8 @@ export function blockedEvidence(at: { readonly goal: string; readonly artifactsD
       }
       if (kind === 'decision') {
         const said = flat(/«([^»]{12,})»/.exec(claim)?.[1] ?? '');
-        return said.length >= 12 && PERSON.test(said) && DECIDES.test(said) && !NOT.test(said) && flat(at.goal).includes(said) ? said.slice(0, 200) : null;
+        return said.length >= 12 && PERSON.test(said) && DECIDES.test(said) && !NOT.test(said)
+          && !(PAST_DECISION.test(said) && !UNCERTAIN_DECISION.test(said)) && flat(at.goal).includes(said) ? said.slice(0, 200) : null;
       }
       if (kind === 'server') {
         const { diskGb, memoryGb } = at.left ? at.left() : serverLeft(at.artifactsDir);

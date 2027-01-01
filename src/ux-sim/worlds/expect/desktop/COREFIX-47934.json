@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/COREFIX-47934": {
+      "expect": "green",
+      "greenSince": "COREFIX-47934",
+      "reason": "Desktop startup observes a revoked seat without changing either Codex home while another class is live, and restores a lone revoked class."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PAID-ROAD-BY-USE": {
+      "expect": "green",
+      "greenSince": "0.4.32 PAID-ROAD-BY-USE",
+      "reason": "A call without a use, a review, a side call or a test process never starts to pay; a use that may pay does, and the caller's line, the log and the spend file name model and price."
+    }
+  }
+}

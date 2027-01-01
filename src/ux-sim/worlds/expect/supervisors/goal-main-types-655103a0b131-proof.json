@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-655103A0B131-PROOF": {
+      "expect": "green",
+      "reason": "Persisted guest session IDs are validated before collection and valid results remain readable.",
+      "greenSince": "2027-01-01 MAIN-TYPES-655103A0B131"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-EDGE-CONTRACTLESS-CELLS-BACKFILL-0413": {
+      "expect": "green",
+      "greenSince": "FU-EDGE-CONTRACTLESS-CELLS-BACKFILL-0413",
+      "reason": "backfillContractlessCell preserves parseable legacy contract core, edges, and universe as well as legacy card requirements and proofs when --apply saves."
+    }
+  }
+}

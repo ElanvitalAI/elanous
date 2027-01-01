@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-SIM-ELS-KEY-4-SIDE-UI-LINT": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The real side UI lint CLI returns the verdict for valid and invalid UI."
+    }
+  }
+}

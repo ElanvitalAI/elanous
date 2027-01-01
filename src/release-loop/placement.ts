@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { CliUserError } from '../cli/cli-user-error.js';
 import { resolveRepositoryName } from '../harness/repository-name.js';
 import type { DoneProof } from '../kit/principles-lint/index.js';
-import { addItem, cellDoor, rolloverYellowAtCut, checklistHistory, listChecklist, ownerMatches, parseOwner, setItem, validateCeoLoad, type Checklist, type ChecklistDispatchKind, type ChecklistItem } from './checklist.js';
+import { addItem, cellDoor, draftContractAtDoor, rolloverYellowAtCut, checklistHistory, listChecklist, ownerMatches, parseOwner, setItem, validateCeoLoad, type Checklist, type ChecklistDispatchKind, type ChecklistItem } from './checklist.js';
 import type { GoalContract } from '../kit/goal-contract/index.js';
 import { assignedVersions, move, moveMany, releasedVersion } from './feature-store.js';
 import { debug } from '../debug/log.js';
@@ -17,7 +17,7 @@ type CeoWork = Pick<ChecklistItem, 'id' | 'ceoMinutes' | 'ceoDate'>;
 export type PlacementPriority = 'P0' | 'P1' | 'P2';
 export interface PlacementCell { id: string; title: string; owner: string; priority: PlacementPriority; grade?: ReturnType<typeof rubricGrade>; predecessors: string[]; deadlineVersion?: string; ceoMinutes?: number; ceoDate?: string; accelerator?: boolean;
   /** CELL-DOOR-NO-KIND-MEANS-CODE: a NEW cell's dispatch kind ⊕ goal-contract@1 — no kind = code, refused at the door without a contract */
-  dispatchKind?: ChecklistDispatchKind; contract?: GoalContract }
+  dispatchKind?: ChecklistDispatchKind; contract?: GoalContract; doneCriterion?: string }
 export interface PlacementDecision { id: string; from: string | null; version: string; reason: string; displaced: Array<{ id: string; from: string; to: string; reason: string }> }
 export interface RebalanceResult {
   decisions: PlacementDecision[];
@@ -263,10 +263,11 @@ export function placeCell(input: PlacementCell, deps: PlacementDeps = {}): Place
   if (!deps.dryRun) {
     const by = deps.by ?? 'OP';
     // PLACEHOLDER-PROOF-CELL-CREATORS (Terra must 2) — a contract carries its own proof: an explicit doneProof never replaces it.
-    const doneProof = input.contract ? undefined : deps.doneProof ?? { universe: 'ops-synthetic', command: `eln work who ${input.id}` };
-    const newCell = { origin: { by: 'hand' as const, via: 'placement' }, id: input.id, title: input.title, owner: input.owner,
-      ...(doneProof ? { doneProof } : {}),
-      ...(input.dispatchKind ? { dispatchKind: input.dispatchKind } : {}), ...(input.contract ? { contract: input.contract } : {}) };
+    const drafted = draftContractAtDoor({ origin: { by: 'hand' as const, via: 'placement' }, id: input.id, title: input.title, owner: input.owner,
+      ...(input.doneCriterion ? { doneCriterion: input.doneCriterion } : {}),
+      ...(input.dispatchKind ? { dispatchKind: input.dispatchKind } : {}), ...(input.contract ? { contract: input.contract } : {}) });
+    const doneProof = drafted.input.contract ? undefined : deps.doneProof ?? { universe: 'ops-synthetic', command: `eln work who ${input.id}` };
+    const newCell = { ...drafted.input, ...(doneProof ? { doneProof } : {}) };
     // CELL-DOOR-NO-KIND-MEANS-CODE (terra r1): the door judges a NEW cell before any displaced cell is moved — a refused cell leaves
     // the board as it was (no P2 moved for a cell that never lands)
     if (!from) cellDoor(newCell);

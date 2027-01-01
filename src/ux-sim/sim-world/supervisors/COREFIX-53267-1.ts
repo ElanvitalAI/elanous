@@ -21,6 +21,7 @@ async function verifyLegacyEnvelopeCompat(root: string) {
   git(repo, 'init', '-q', '-b', 'main');
   writeFileSync(join(repo, 'package.json'), '{"name":"t","type":"module"}\n');
   writeFileSync(join(repo, 'src/list.ts'), 'export const list = 0;\n');
+  writeFileSync(join(repo, 'src/fine.test.ts'), "import { test, expect } from 'bun:test';\ntest('fine', () => { expect(1).toBe(1); });\n");
   git(repo, 'add', '-A');
   git(repo, 'commit', '-qm', 'start');
   const base = git(repo, 'rev-parse', 'HEAD');
@@ -67,9 +68,39 @@ async function verifyLegacyEnvelopeCompat(root: string) {
     },
   });
 
-  assert.deepEqual([freshEnd.done, freshEnd.said, freshEnd.stuck], [1, 0, 0], `fresh legacy: ${JSON.stringify(freshEnd)}`);
-  assert.ok(freshEnd.head !== null, 'fresh legacy commit should be gathered');
-  assert.equal(git(repo, 'show', `${freshEnd.head}:src/list.ts`), 'export const list = 1;');
+  // The word of the maker is no proof: nobody saw it, so it is not taken and goes to the reader.
+  assert.deepEqual([freshEnd.done, freshEnd.said, freshEnd.stuck], [0, 1, 0], `nothing named: ${JSON.stringify(freshEnd)}`);
+  assert.equal(freshEnd.head, null, 'what nobody saw is not gathered');
+  assert.match(freshEnd.read[0]!.why, /D1: nothing is named that shows it/u);
+
+  // 1b. A reader decides such a piece: its «no» keeps it out, its «yes» lets it in.
+  for (const answer of ['no', 'yes'] as const) {
+    const readDir = join(root, `read-${answer}`);
+    mkdirSync(readDir, { recursive: true });
+    writeFileSync(join(readDir, 'chunk.json'), JSON.stringify({ batch: `cf-read-${answer}`, captain: 'captain-a', base, places: 1, tries: 1, envelopes: [legacyEnv] }));
+    writeFileSync(join(readDir, 'lease.json'), JSON.stringify({ batch: `cf-read-${answer}`, captain: 'captain-a', until: T0 + 60 * 60_000 }));
+    let asked = 0;
+    const readEnd = await captainHere(readDir, repo, {
+      now: () => T0,
+      see: (chunk, e, head, joined) => seePiece(readDir, repo, chunk, e, head, joined),
+      batch: async (goal) => {
+        const wt = join(root, `wt-read-${answer}`);
+        git(repo, 'worktree', 'add', '-q', '-b', `body-read-${answer}`, wt, goal.base);
+        writeFileSync(join(wt, 'src/list.ts'), 'export const list = 3;\n');
+        git(wt, 'add', '-A');
+        git(wt, 'commit', '-qm', `done\n\nGRID_RECEIPT ${legacyId}\nD1 proven done\nD2 proven done\nGRID_END`);
+        return [{ id: goal.id, state: 'done', summary: `CODE body-read-${answer} ${goal.base}..${git(wt, 'rev-parse', 'HEAD')}`, answeredBy: [{ provider: 'p', model: 'maker' }], sessionId: `maker-${answer}` }];
+      },
+      read: { companyOf: () => 'a company', batch: async (goal) => {
+        asked++;
+        return [{ id: goal.id, state: 'done', summary: '', reply: `GRID_READ ${legacyId}\nD1 ${answer} src/list.ts:1\nD2 ${answer} src/list.ts:1\nGRID_END`, answeredBy: [{ provider: 'p', model: 'reader' }], sessionId: `reader-${answer}` }];
+      } },
+    });
+    assert.equal(asked, 1, 'the reader is asked once');
+    const rowsRead = readFileSync(join(readDir, 'receipts.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as { envelope: string; settled: string });
+    assert.deepEqual([readEnd.done, readEnd.agreed, rowsRead.some(r => r.settled === 'taken')], answer === 'no' ? [0, 0, false] : [0, 1, false], `${answer}: ${JSON.stringify(readEnd)}`);
+    assert.equal(readEnd.head === null, answer === 'no', `the commit after a reader said ${answer}`);
+  }
 
   // 2. Restart on a folder where an earlier captain recorded `settled: 'said'` for the legacy envelope.
   const restartDir = join(root, 'restart');
@@ -87,6 +118,13 @@ async function verifyLegacyEnvelopeCompat(root: string) {
     write: ['src/list.ts'],
   });
   const emptyId = envelopeId(explicitEmptyEnv);
+  // What #53317 repaired stays: an earlier captain could not see it, this one can run its test and takes it without a new body.
+  const seenEnv: WorkEnvelope = envelope({
+    do: 'Repair src/list.ts, shown by a test.',
+    done: [{ id: 'D1', text: 'the test passes', show: ['src/fine.test.ts'] }],
+    write: ['src/list.ts'],
+  });
+  const seenId = envelopeId(seenEnv);
 
   writeFileSync(join(restartDir, 'chunk.json'), JSON.stringify({
     batch: 'cf-2',
@@ -94,7 +132,7 @@ async function verifyLegacyEnvelopeCompat(root: string) {
     base,
     places: 1,
     tries: 2,
-    envelopes: [legacyEnv, explicitEmptyEnv],
+    envelopes: [seenEnv, legacyEnv, explicitEmptyEnv],
   }));
   writeFileSync(join(restartDir, 'lease.json'), JSON.stringify({
     batch: 'cf-2',
@@ -102,6 +140,15 @@ async function verifyLegacyEnvelopeCompat(root: string) {
     until: T0 + 60 * 60_000,
   }));
   writeFileSync(join(restartDir, 'receipts.jsonl'), [
+    JSON.stringify({
+      at: new Date(T0 - 60_000).toISOString(),
+      settled: 'said',
+      envelope: seenId,
+      lines: [{ id: 'D1', state: 'proven', by: 'the test' }],
+      complete: true,
+      why: 'D1: the check did not run',
+      head: priorHead,
+    }),
     JSON.stringify({
       at: new Date(T0 - 60_000).toISOString(),
       settled: 'said',
@@ -136,12 +183,13 @@ async function verifyLegacyEnvelopeCompat(root: string) {
   });
 
   assert.equal(batchCalls, 0, 'restart should re-evaluate without re-running batch');
-  assert.deepEqual([restartEnd.done, restartEnd.said, restartEnd.stuck], [1, 1, 0], `restart: ${JSON.stringify(restartEnd)}`);
-  assert.ok(restartEnd.head !== null, 'restarted legacy commit should be gathered');
+  assert.deepEqual([restartEnd.done, restartEnd.said, restartEnd.stuck], [1, 2, 0], `restart: ${JSON.stringify(restartEnd)}`);
+  assert.ok(restartEnd.head !== null, 'the restarted measured commit should be gathered');
   assert.equal(git(repo, 'show', `${restartEnd.head}:src/list.ts`), 'export const list = 2;');
-  assert.equal(restartEnd.read[0]?.envelope, emptyId, 'explicit show: [] stays in read');
+  assert.deepEqual(restartEnd.read.map(r => r.envelope).sort(), [legacyId, emptyId].sort(), 'nothing named and an empty show stay in read alike');
   const rows = readFileSync(join(restartDir, 'receipts.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as { envelope: string; settled: string });
-  assert.equal(rows.filter(r => r.envelope === legacyId).at(-1)?.settled, 'taken');
+  assert.equal(rows.filter(r => r.envelope === seenId).at(-1)?.settled, 'taken');
+  assert.ok(!rows.some(r => r.envelope === legacyId && r.settled === 'taken'), 'a restart takes nothing on the word of its maker');
 
   // 3. Mixed PR (one measurable condition + one legacy condition without scene/show):
   //    join.start shortcut must NOT skip batch even when the measurable condition is green.
@@ -202,9 +250,9 @@ async function verifyLegacyEnvelopeCompat(root: string) {
   });
 
   assert.equal(mixedBatchCalls, 1, 'mixed PR with unmeasured legacy condition must not skip batch via join.start shortcut');
-  assert.deepEqual([mixedEnd.done, mixedEnd.said, mixedEnd.stuck], [1, 0, 0], `mixed pr: ${JSON.stringify(mixedEnd)}`);
-  assert.equal(mixedEnd.own.length, 1, 'mixed PR should record own head');
-  assert.equal(git(repo, 'show', `${mixedEnd.own[0]!.head}:src/pr.ts`), 'export const pr = 2;');
+  assert.deepEqual([mixedEnd.done, mixedEnd.said, mixedEnd.stuck], [0, 1, 0], `mixed pr: ${JSON.stringify(mixedEnd)}`);
+  assert.equal(mixedEnd.own.length, 0, 'one condition nobody saw keeps the pull request from being handed over');
+  assert.equal(git(repo, 'show', `${mixedEnd.read[0]!.head}:src/pr.ts`), 'export const pr = 2;', 'the reader gets the new commit');
 
   return { freshDone: freshEnd.done, restartDone: restartEnd.done, restartSaid: restartEnd.said, mixedBatchCalls };
 }
@@ -212,7 +260,7 @@ async function verifyLegacyEnvelopeCompat(root: string) {
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'COREFIX-53267-1',
-    title: 'Legacy envelopes without scene or show are accepted on complete receipts and re-evaluated on restart',
+    title: 'What nobody could see goes to the reader, and a restart takes what can be measured by now',
     async run(ctx) {
       try {
         ctx.recorder.event('grid', { seen: await verifyLegacyEnvelopeCompat(ctx.universeRoot) });
@@ -220,7 +268,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       } catch (error) {
         return {
           ok: false as const,
-          reason: 'legacy envelope without scene/show was classified as said or blocked on restart',
+          reason: 'a piece was taken on the word of its maker, or a measurable one was blocked on restart',
           diff: String(error instanceof Error ? error.message : error).replace(/\s+/gu, ' ').slice(0, 1800),
         };
       }

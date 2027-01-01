@@ -73,7 +73,7 @@ async function runScene(root: string) {
     };
     const finishPendingJobs = () => {
       for (const job of store.list()) {
-        if (job.status === 'queued') store.write({ ...job, status: 'running' });
+        if (job.status === 'queued') store.write({ ...job, status: 'running', host: 'sim-host' });
         if (job.status === 'queued' || job.status === 'running') {
           const path = join(dir, `${job.key}.json`);
           writeFileSync(path, JSON.stringify({ ...job.params, key: job.key, attempt: job.attempt, rc: 0, verdict: 'GREEN', failures: [] }));
@@ -109,7 +109,7 @@ async function runScene(root: string) {
       finishPendingJobs();
     } else {
       for (const job of store.list()) {
-        if (job.status === 'queued') store.write({ ...job, status: 'running' });
+        if (job.status === 'queued') store.write({ ...job, status: 'running', host: 'sim-host' });
       }
     }
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-TYPES-AA1C2B9F8080-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "All five fixture contexts use productReader; required typing, synthetic read failures, the existing desktop scene and fixture compiler confirmation are checked."
+    }
+  }
+}

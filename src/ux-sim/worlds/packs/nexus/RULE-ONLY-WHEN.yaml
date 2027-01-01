@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: RULE-ONLY-WHEN
+    module: src/ux-sim/sim-world/nexus/RULE-ONLY-WHEN.ts

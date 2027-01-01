@@ -336,10 +336,11 @@ test('runLocalAppBuild marks buildComplete false on open list and notes unknown 
   dirs.push(root);
   const probe = async () => ({ llmSecrets: [], secretNames: [], local: { tools: [] } });
   const start = async () => ({ started: true, port: 31510, localUrl: 'http://127.0.0.1:31510/', stop: 'kill 1' });
+  const open = async () => `<body><h1>빵집</h1>${'<p>매일 아침 굽는 빵을 소개합니다. 매일 아침 굽는 빵을 소개합니다.</p>'.repeat(4)}</body>`;
 
   const openOut = await runLocalAppBuild(
     { ask: '번역 서비스 만들어줘', cwd: root },
-    { probe, start, openList: async () => ({ state: 'open', at: ['/admin'] }) },
+    { probe, start, open, openList: async () => ({ state: 'open', at: ['/admin'] }) },
   );
   expect(openOut.buildComplete).toBe(false);
   expect(openOut.message).toContain('아직 완성이 아닙니다. 사람들이 남긴 이름과 연락처를 누구나 볼 수 있어서');
@@ -347,7 +348,7 @@ test('runLocalAppBuild marks buildComplete false on open list and notes unknown 
 
   const unknownOut = await runLocalAppBuild(
     { ask: '번역 서비스 만들어줘', cwd: root },
-    { probe, start, openList: async () => ({ state: 'unknown', why: 'boom' }) },
+    { probe, start, open, openList: async () => ({ state: 'unknown', why: 'boom' }) },
   );
   expect(unknownOut.buildComplete).toBe(true);
   expect(unknownOut.message).toContain('이름과 연락처가 남에게 보이지 않는지는 확인하지 못했습니다');

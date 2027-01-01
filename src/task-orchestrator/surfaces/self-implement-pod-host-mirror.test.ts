@@ -29,7 +29,7 @@ function fakeLaunch(logs: string) {
   };
   const launch = async (options: Partial<PodSpawnOptions> = {}, spaceId = 'mirror-source') => {
     const result = await podSelfImplementSpawn({ kubectl, credentials: creds, env: {}, sleep: async () => {}, budgetSnapshot: () => undefined, ...options })({ feature: 'x', spaceId }).done;
-    expect(result.exitCode).toBe(0);
+    expect(result.exitCode, JSON.stringify(result)).toBe(0);
     return applied.filter((entry) => entry.kind === 'Job').at(-1)!;
   };
   return { applied, calls, launch };
@@ -265,7 +265,7 @@ describe('si-task Job result marker and mirror seed', () => {
 
   test('⑥ a seed that throws synchronously still applies the Job', async () => {
     const pool = { tryAcquire: () => ({ context: 'test-context', sshHost: 'msb1', capacity: 2 }), release: () => {}, snapshot: () => ({}) };
-    const run = fakeLaunch('{"stage":"pr-opened","ok":true}\n');
+    const run = fakeLaunch('ELANOUS_POD_SOURCE commit cccccccccccccccccccccccccccccccccccccccc\n{"stage":"pr-opened","ok":true}\n');
     const job = await run.launch({ pool: pool as never, source: { kind: 'commit', sha: SHA }, hostMirror: '/srv/mirror.git',
       seedMirror: (() => { throw new Error('sync boom'); }) as never }, 'mirror-seed-sync-throw');
     expect(job.kind).toBe('Job');
@@ -274,7 +274,7 @@ describe('si-task Job result marker and mirror seed', () => {
   test('④ the mirror seed runs once before the Job for a commit-pinned source; a failed seed still applies the Job', async () => {
     const pool = { tryAcquire: () => ({ context: 'test-context', sshHost: 'msb1', capacity: 2 }), release: () => {}, snapshot: () => ({}) };
     for (const outcome of ['ok', 'failed', 'threw'] as const) {
-      const run = fakeLaunch('{"stage":"pr-opened","ok":true}\n');
+      const run = fakeLaunch('ELANOUS_POD_SOURCE commit cccccccccccccccccccccccccccccccccccccccc\n{"stage":"pr-opened","ok":true}\n');
       const seeds: Array<{ host: string; commit: string; callsBefore: number }> = [];
       const spaceId = `mirror-seed-${outcome}`;
       const seen = events(`si-mirror-seed-${outcome}-test`, [spaceId], true);
@@ -302,7 +302,7 @@ describe('si-task Job result marker and mirror seed', () => {
     const skipped = events('si-mirror-seed-skipped-test', skippedSpaces, true);
     try {
       await fakeLaunch('{"stage":"pr-opened","ok":true}\n').launch({ pool: pool as never, hostMirror: '/srv/mirror.git', seedMirror }, 'mirror-seed-default-source');
-      await fakeLaunch('{"stage":"pr-opened","ok":true}\n').launch({ pool: pool as never, source: { kind: 'commit', sha: SHA }, seedMirror }, 'mirror-seed-no-mirror');
+      await fakeLaunch('ELANOUS_POD_SOURCE commit cccccccccccccccccccccccccccccccccccccccc\n{"stage":"pr-opened","ok":true}\n').launch({ pool: pool as never, source: { kind: 'commit', sha: SHA }, seedMirror }, 'mirror-seed-no-mirror');
       await fakeLaunch('{"stage":"pr-opened","ok":true}\n').launch({ pool: pool as never, source: { kind: 'pr', number: 7 }, hostMirror: '/srv/mirror.git', seedMirror }, 'mirror-seed-pr');
       await fakeLaunch('{"stage":"pr-opened","ok":true}\n').launch({ hostMirror: '/srv/mirror.git', seedMirror }, 'mirror-seed-no-pool');
       await fakeLaunch('{"stage":"pr-opened","ok":true}\n').launch({ pool: pool as never, hostMirror: '/srv/mirror.git' }, 'mirror-seed-no-seeder');

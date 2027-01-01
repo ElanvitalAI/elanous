@@ -14,6 +14,11 @@ export function liveHost(): string {
   catch { return defaultHost(); }
 }
 
+/** What this computer is called in the registry, when its operating system calls it something else. An unreadable name file adds no name. */
+export function liveOwnNames(): string[] {
+  try { return [(require('../../hq/hq.js') as typeof import('../../hq/hq.js')).hqLocalHostName()]; } catch { return []; }
+}
+
 export function liveStateRoot(): string {
   return (require('../../autopilot/state-paths.js') as typeof import('../../autopilot/state-paths.js')).elanousStateRoot();
 }

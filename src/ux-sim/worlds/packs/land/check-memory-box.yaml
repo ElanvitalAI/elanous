@@ -9,3 +9,5 @@ scenarios:
     module: src/ux-sim/sim-world/land/check-memory-box.ts
   - id: CHECK-ENDS-WITH-ITS-CHILDREN
     module: src/ux-sim/sim-world/land/check-memory-box.ts
+  - id: REMOTE-RUN-HAS-ITS-BOX
+    module: src/ux-sim/sim-world/land/check-memory-box.ts

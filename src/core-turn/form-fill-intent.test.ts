@@ -3,7 +3,7 @@ import { expect, test } from 'bun:test';
 import { draftDoneWhen, noFolderWorld } from '../copilot/entry-draft.js';
 import { loadCopilotPolicy } from '../copilot/goal.js';
 import { isFormFillRequest } from './form-fill-intent.js';
-import { orchestrationSkipReason, personAskedBrowserTool } from './orchestration-route.js';
+import { orchestrationSkipReason, personAskedBrowserTool, toolsHeldFor } from './orchestration-route.js';
 
 const FILL = ['이 양식 채워 줘', '이 양식 채워 줘. 개인 정보로.', '옆에 열린 신청서 채워줘', '회사 정보로 이 폼 채워 주세요', 'fill this form', 'Fill in the form with my work details', 'please fill out this form'];
 const OTHER = ['이 엑셀 양식 채워 줘', '신청서.docx 채워 줘', '신청서 양식 만들어 줘', '양식을 채우는 코드 고쳐 줘', '매일 이 양식 채워 줘', 'https://example.com/form 에 들어가서 양식 채워 줘', 'build a form', 'how do I fill this form?', '물 좀 채워 줘', '이 양식 설명해 줘', ''];
@@ -30,4 +30,10 @@ test('the first line of a new chat stays in the chat, with no goal card', async 
   expect(asked).toBe(0);
   await draftDoneWhen('이 엑셀 양식 채워 줘', deps); // another kind of form still goes to the brain that writes the card
   expect(asked).toBe(1);
+});
+
+test('a form request also holds the ordinary way to fill, any other request only its own tool', () => {
+  expect(toolsHeldFor('desktop_browser_fill_form')).toEqual(['desktop_browser_fill_form', 'desktop_browser_snapshot', 'desktop_browser_steps']);
+  expect(toolsHeldFor('desktop_browser_open')).toEqual(['desktop_browser_open']);
+  expect(toolsHeldFor(undefined)).toEqual([]);
 });

@@ -144,7 +144,7 @@ const CHAT_CONCISENESS_DEFAULTS: ChatConcisenessConfig = {
 };
 
 export const CHAT_DEFAULTS: ChatConfig = {
-  factQuestion: { maxToolTurns: 6 },
+  factQuestion: { maxToolTurns: 30 }, // 6 until 12-28: a short question that needs a look ended with «ask me once more»
   requestSize: {
     maxChars: 400_000,
     compactRatio: 0.85,

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PAD-KNOWS-THE-WORDS-OF-THE-EVENING": {
+      "expect": "green",
+      "greenSince": "PAD-KNOWS-THE-WORDS-OF-THE-EVENING",
+      "reason": "The real door welcomes a tablet with guest-day recognition hints and no guest sentence."
+    }
+  }
+}

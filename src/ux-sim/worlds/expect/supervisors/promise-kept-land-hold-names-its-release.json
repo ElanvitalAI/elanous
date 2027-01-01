@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-LAND-HOLD-NAMES-ITS-RELEASE": {
+      "expect": "green",
+      "greenSince": "2026-12-23 PROMISE-KEPT-LAND-HOLD-NAMES-ITS-RELEASE",
+      "reason": "Existing hold checks and maintenance expiry and in-flight dependency release remain true."
+    }
+  }
+}

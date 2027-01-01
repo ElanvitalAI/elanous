@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-CARD-TELLS-WHOLE-ANSWER": {
+      "expect": "green",
+      "reason": "Late pieces of the question go to the question; an answer that has begun is only added to, and a real interruption ends it.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

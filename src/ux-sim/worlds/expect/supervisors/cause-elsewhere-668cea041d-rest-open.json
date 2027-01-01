@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-668CEA041D-REST-OPEN": {
+      "expect": "green",
+      "reason": "The refusal KPI is primary and the existing landing KPI scene remains green.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

@@ -95,13 +95,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       installHost: async () => ({ ok: false, installedSha: null, detail: 'injected device write failure' }),
     }, { worldHosts: true, railDir, pin: sha });
     ctx.recorder.event('rail.device-write-failure', { rc: writeFailure, errors: writeErrors });
-    const ok = heldRc === 0 && heldGot === ['held-disk', 'held-policy-ok', 'held-trees', host].sort().join() && readFailure !== 0 && readErrors.some(line => line.includes('injected world facts read failure'))
-      && writeFailure !== 0 && writeErrors.some(line => line.includes('injected device write failure'))
-      && beforeRegistration !== 0 && firstRc === 0 && firstHosts.length === 1 && firstHosts[0] === existingHost
-      && rc === 0 && pin?.sha === sha && took.size === 2 && took.get(existingHost) === sha && took.get(host) === sha
-      && rejected.every(code => code !== 0) && errors.filter(line => line.includes('invalid host')).length === unsafe.length
-      && readDesiredRecord(join(railDir, 'DESIRED.json'))?.sha === sha;
     ctx.recorder.event('rail.world-hosts-checked', { beforeRegistration, rc, rejected, errors });
-    return ok ? { ok: true } : { ok: false, diff: JSON.stringify({ heldRc, heldGot, beforeRegistration, firstRc, firstHosts, rc, pin, installed: [...took], rejected, errors, readFailure, readErrors, writeFailure, writeErrors }) };
+    const seen = JSON.stringify({ heldRc, heldGot, beforeRegistration, firstRc, firstHosts, rc, pin, installed: [...took], rejected, errors, readFailure, readErrors, writeFailure, writeErrors });
+    const wrong = (what: string) => ({ ok: false as const, reason: what, diff: `${what}: ${seen}` });
+    if (beforeRegistration === 0) return wrong('an install without any registered server was not refused');
+    if (firstRc !== 0 || firstHosts.join() !== existingHost) return wrong('the one registered server was not installed alone');
+    if (rc !== 0 || took.size !== 2 || took.get(existingHost) !== sha || took.get(host) !== sha) return wrong('a server registered a moment ago was not installed with the same commit');
+    if (pin?.sha !== sha) return wrong('the asked commit was not written down');
+    if (rejected.length !== unsafe.length || rejected.some(code => code === 0)) return wrong('an unsafe server name was accepted');
+    if (errors.filter(line => line.includes('invalid host')).length !== unsafe.length) return wrong('an unsafe server name was not named as the reason');
+    if (readDesiredRecord(join(railDir, 'DESIRED.json'))?.sha !== sha) return wrong('a refused install moved the asked commit');
+    if (heldRc !== 0 || heldGot !== ['held-disk', 'held-policy-ok', 'held-trees', host].sort().join()) return wrong('the servers held only for their disk were not the ones that took the install');
+    if (readFailure === 0 || !readErrors.some(line => line.includes('injected world facts read failure'))) return wrong('a failed read of the world facts was not reported');
+    if (writeFailure === 0 || !writeErrors.some(line => line.includes('injected device write failure'))) return wrong('a failed install on a server was not reported');
+    return { ok: true };
   },
 }];

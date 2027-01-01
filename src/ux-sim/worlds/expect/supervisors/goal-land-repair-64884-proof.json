@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64884-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Dead-owner recovery preserves mutual exclusion and fails closed on unreadable state."
+    }
+  }
+}

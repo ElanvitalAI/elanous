@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/FAILED-RUN-KEEPS-ITS-CAUSE": {
+      "expect": "green",
+      "greenSince": "FAILED-GRAPH-RUN-KEEPS-ITS-CAUSE",
+      "reason": "A source failure is isolated and its cause is retained."
+    }
+  }
+}

@@ -1,0 +1,7 @@
+# LANDING-REFUSAL-WAITS (12-31): a pull request refused only because its check is missing or old mostly lands by itself. Of 238 such
+# pull requests (30 December 06:07 to 31 December, first refusal more than 6 hours ago) 216 landed within 6 hours, 192 of them without a new
+# commit. Each had made a repair cell. The wait is counted from the first refusal of this head; a new head starts anew.
+classes: [no-receipt, stale-head]
+hours: 6
+# Never longer than this from the very first refusal, so that a pull request with ever new heads is seen.
+hours_from_first: 24

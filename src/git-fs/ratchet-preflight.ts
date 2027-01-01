@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import type { IncidentIo } from '../kit/incident/index.js';
 import { mkdtempSync, renameSync, rmSync, existsSync, readFileSync, realpathSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join, relative } from 'node:path';
 import { parse } from 'yaml';
 import { ALWAYS_RATCHETS_POLICY_PATH } from '../../scripts/ratchets/always-ratchets.js';
 import type { Plan } from './hand-ratchets.js';
@@ -25,15 +25,27 @@ type ResourceRatchet = Pick<typeof bundledResource, 'KINDS' | 'growth' | 'readBa
  */
 type Shape = 'function' | 'array';
 
+function evictTreeRequireCache(req: NodeRequire, repoRoot: string, entry: string): void {
+  const root = realpathSync(repoRoot);
+  const isTreeModule = (file: string): boolean => {
+    const path = relative(root, file);
+    return path === '' || (!isAbsolute(path) && path !== '..' && !path.startsWith('../'));
+  };
+  // Bun does not populate module.children for these TypeScript requires, so invalidate by filename rather than dependency graph.
+  for (const [id, mod] of Object.entries(req.cache)) {
+    if (id === entry || (mod && isTreeModule(mod.filename))) delete req.cache[id];
+  }
+}
+
 function loadTreeRatchet<T extends object>(repoRoot: string, rel: string, bundled: T, shape: Readonly<Record<keyof T & string, Shape>>): T {
   const target = join(repoRoot, rel);
   if (!existsSync(target)) return bundled;
   try {
     const req = createRequire(import.meta.url);
     const resolved = req.resolve(target);
-    // Each call reads the tree as it is now: a module cached from an earlier call (same path · edited or switched checkout)
-    // would judge with stale rules against the current baseline — the very skew this repairs.
-    delete req.cache[resolved];
+    // Each call reads the tree as it is now: a module or one of its tree-local dependencies cached from an earlier call
+    // (same path · edited or switched checkout) would judge with stale rules against the current baseline.
+    evictTreeRequireCache(req, repoRoot, resolved);
     const mod = req(resolved) as Record<string, unknown>;
     const ok = (Object.entries(shape) as [string, Shape][]).every(([k, want]) =>
       want === 'array' ? Array.isArray(mod[k]) : typeof mod[k] === 'function');

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SLOW-DISK-IS-SAID-FIRST": {
+      "expect": "green",
+      "greenSince": "2027-01-01 SLOW-DISK-IS-SAID-FIRST",
+      "reason": "A server that is slow in two looks is left on its version before any install step runs there, and says how slow it is. A fast one, one with a single bad moment, one without a readable answer and HQ install as before."
+    }
+  }
+}

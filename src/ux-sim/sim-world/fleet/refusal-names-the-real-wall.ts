@@ -60,7 +60,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         capacityAskWrite: (ask: { extra: number; why: string; until: string }) => { asks.push(ask); return true; },
         mail: () => true,
       };
-      const d = { now, dir, runId: 'sim', ports, policy: { ...p, yield: { ...p.yield, explorationShare: 0, forcedCapsule: false } } };
+      const d = { now, dir, runId: 'sim', ports, policy: { ...p, yield: { ...p.yield, explorationShare: 0, capsuleShare: 0, forcedCapsule: false } } };
       return { dir, d, w, launched, asked, resolved, asks, tick: () => nodePlace(d) };
     };
     const bodies = (dir: string, id: string) => Object.values(readLedger({ dir }).batches).filter(b => (b.goals ?? []).includes(id));
@@ -82,9 +82,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     // C2 — no allowed brain is free: the code is brain-wait with its reason and no server is asked for.
     const c2 = drive('c2-brain-wait', { seats: 5, codex: 0, claude: 0, room: true }, [goal('G-front', 30)]);
-    c2.tick();
+    const c2first = c2.tick();
     assert(c2.launched.length === 0, 'C2 nothing starts');
+    const c2holds = c2first.holds;
+    assert(Array.isArray(c2holds), 'C2 placement returned no hold details');
+    assert(c2holds.some((h: unknown) => typeof h === 'object' && h !== null && 'code' in h && h.code === 'brain-wait'), `C2 holds include brain-wait: ${JSON.stringify(c2holds)}`);
     const c2goal = readLedger({ dir: c2.dir }).goals['G-front']!;
+    assert(c2goal.wait?.code === 'brain-wait', `C2 goal wait code is brain-wait: ${JSON.stringify(c2goal.wait)}`);
     assert(c2goal.brainWait?.why.includes('relay seats codex 0/0'), `C2 brain-wait with its reason: ${c2goal.brainWait?.why}`);
     assert(c2.asks.length === 0, `C2 no server is asked for when brains are the wall (saw ${c2.asks.length})`);
 
@@ -139,6 +143,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert(silent.length === 2 && silent.every(e => ['h-2', 'h-3'].includes(e.host ?? '')), `E2 a silent server is named as not answering: ${JSON.stringify(silent)}`);
     const e2wait = readLedger({ dir: e2.dir }).goals['G-front']!.wait;
     assert(!!e2wait && !e2wait.why.includes('full'), `E2 a silent server is never called full: ${JSON.stringify(e2wait)}`);
+    const e2tick = e2events.find(e => e.kind === 'place-tick') as { hosts?: Record<string, string> } | undefined;
+    assert(!!e2tick?.hosts, 'E2 place-tick reports per-host reasons');
+    for (const h of ['h-2', 'h-3']) {
+      assert(e2tick!.hosts![h] === 'the host did not answer the load question', `E2 silent server ${h} reason is unanswered: ${JSON.stringify(e2tick!.hosts)}`);
+    }
+    const e2reasons = JSON.parse(readFileSync(join(e2.dir, 'empty-seat-reasons.json'), 'utf8')) as { hosts?: Record<string, string> };
+    for (const h of ['h-2', 'h-3']) {
+      assert(e2reasons.hosts?.[h] === 'the host did not answer the load question', `E2 empty-seat-reasons names ${h} as not answering: ${JSON.stringify(e2reasons.hosts)}`);
+    }
     assert(e2.launched.length === 0, 'E2 nothing starts on silent servers');
 
     ctx.recorder.event('refusal-names-the-real-wall', { c1: 'started on claude in the same round', c2: 'brain-wait, no server ask', c3: 'host-room, asked once', c4: 'front goal took the last seat', e1: 'freed brain started the next tick', e2: 'silent servers are not known, never full', e3: 'person-held goal took no seat', e4: 'one body for one goal' });

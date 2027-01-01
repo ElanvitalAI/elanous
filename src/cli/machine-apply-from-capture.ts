@@ -4,12 +4,14 @@ import { reconcileTerminalKit, terminalKitFromCapture } from '../onboarding/desk
 import { win32 } from 'node:path';
 import { applyMachineSetupPlan, type MachineSetupApplyDeps, type MachineSetupApplyResult } from './machine-setup-apply.js';
 import { buildMachineSetupPlan, formatMachineSetupPlan, readMachineCaptureForPlan } from './machine-setup-plan.js';
+import { applyContainerEngine, removeContainerEngine, type ContainerCommandRunner, type ContainerEngineResult } from './container-engine-step.js';
 import { applyMachineWslBootstrap, applyMachineWslProfile, machineWslResumeTaskDefinitionPath, runMachineWslCommand, WSL_RESUME_FAILURE_GUIDANCE, type MachineWslSetupDeps } from './machine-wsl-setup.js';
 
 export interface MachineApplyFromCaptureDeps extends MachineSetupApplyDeps {
   readonly platform?: () => string;
   readonly wsl?: MachineWslSetupDeps;
   readonly home?: string;
+  readonly containers?: ContainerCommandRunner;
 }
 
 const WSL_CODEX_CREDENTIAL_GUIDANCE = 'Before WSL setup, sign in once with codex login --device-auth on Windows. Windows owns Codex credentials; WSL setup does not create or refresh them. Windows-to-WSL access-only mirror delivery is a follow-up.';
@@ -65,13 +67,21 @@ export function applyMachineCapture(input: {
   };
 }
 
+function containerEngineText(result: ContainerEngineResult): string {
+  if (!result.ok) return [`containers · stopped at ${result.at}: ${result.reason}`, ...result.left.map(item => `still there: ${item}`)].join('\n');
+  if (result.state === 'planned') return `${result.text}\nNo change was made. Add --yes to apply.`;
+  if (result.state === 'removed') return [result.removed.length ? `containers · removed ${result.removed.join(', ')}` : 'containers · nothing of ours to remove', ...result.left.map(item => `still there: ${item}`)].join('\n');
+  return `containers · ready · engine ${result.version} with compose · ${result.installed.length ? `installed ${result.installed.join(', ')}` : 'nothing installed'}`;
+}
+
 export function registerMachineApplyFromCaptureCommand(command: Command, deps: MachineApplyFromCaptureDeps = {}): void {
   const out = deps.out ?? { log: (value: string) => console.log(value) };
   const err = deps.err ?? { error: (value: string) => console.error(value) };
   const setExitCode = deps.setExitCode ?? ((code: number) => { process.exitCode = code; });
   command
-    .requiredOption('--from <capture>', 'trusted machine-capture JSON with its sibling .terminal-kit directory when present')
-    .option('--profile <profile>', 'default, developer, or headquarters', 'default')
+    .option('--from <capture>', 'required except for containers: trusted machine-capture JSON with its sibling .terminal-kit directory when present')
+    .option('--profile <profile>', 'default, developer, headquarters, or containers (Docker Engine with compose in Linux or WSL, and nothing else)', 'default')
+    .option('--undo', 'containers only: remove the engine this command installed')
     .option('--platform <platform>', 'target platform; inferred from the current host when omitted')
     .option('--distribution <name>', 'WSL distribution to create', 'Ubuntu')
     .option('--resume-trigger <trigger>', 'Windows WSL resume trigger: onlogon (installing user)', 'onlogon')
@@ -81,13 +91,31 @@ export function registerMachineApplyFromCaptureCommand(command: Command, deps: M
     .option('--allow-cloud-vm', 'explicitly continue WSL2 setup on a detected cloud VM despite reboot risk')
     .option('--yes', 'explicitly approve package installs and copying missing terminal kit files')
     .option('--json', 'structured stdout; command stdout is suppressed while interactive prompts remain on the terminal')
-    .action((options: { from: string; profile: string; platform?: string; distribution: string; resumeTrigger: 'onstart' | 'onlogon'; wslUser: string; resume?: boolean; resumeTaskWrapper?: string; allowCloudVm?: boolean; yes?: boolean; json?: boolean }) => {
+    .action(async (options: { from?: string; undo?: boolean; profile: string; platform?: string; distribution: string; resumeTrigger: 'onstart' | 'onlogon'; wslUser: string; resume?: boolean; resumeTaskWrapper?: string; allowCloudVm?: boolean; yes?: boolean; json?: boolean }) => {
       try {
+        if (options.profile === 'containers') {
+          const platform = options.platform ?? (deps.platform ?? currentMachineSetupPlatform)();
+          if (platform !== 'wsl' && platform !== 'linux') throw new Error('the containers profile is for wsl or linux');
+          // Inside a WSL system the engine is installed like on any Linux; wsl.exe is the road from Windows only.
+          const inWindows = (deps.wsl?.platform ?? process.platform) === 'win32';
+          const engine = { platform: platform === 'wsl' && inWindows ? 'wsl' as const : 'linux' as const, confirmed: options.yes === true,
+            interactive: process.stdin.isTTY === true,
+            ...(command.getOptionValueSource('distribution') === 'cli' ? { distribution: options.distribution } : {}),
+            ...(options.json ? {} : { onLine: (line: string) => out.log(line) }),
+            ...(deps.containers ? { run: deps.containers } : {}), ...(deps.root !== undefined ? { root: deps.root } : {}) };
+          const result = await (options.undo ? removeContainerEngine(engine) : applyContainerEngine(engine));
+          out.log(options.json ? JSON.stringify(result, null, 2) : containerEngineText(result));
+          if (!result.ok) setExitCode(1);
+          return;
+        }
+        if (options.undo) throw new Error('--undo works with --profile containers only');
+        const from = options.from;
+        if (!from) throw new Error("error: required option '--from <capture>' not specified");
         if (options.resumeTrigger !== 'onlogon') throw new Error('--resume-trigger must be onlogon because WSL requires the installing Windows account');
-        const capture = readMachineCaptureForPlan(options.from);
+        const capture = readMachineCaptureForPlan(from);
         const platform = options.platform ?? (deps.platform ?? currentMachineSetupPlatform)();
         const wslHost = platform === 'wsl' && (deps.wsl?.platform ?? process.platform) === 'win32';
-        const capturePath = wslHost ? win32.resolve(options.from) : options.from;
+        const capturePath = wslHost ? win32.resolve(from) : from;
         const hasTerminalKit = platform === 'macos' && !!terminalKitFromCapture(capture);
         if (!options.yes && !options.json && !hasTerminalKit) {
           const plan = buildMachineSetupPlan({ profile: options.profile, platform, sourceCapture: capture,
@@ -134,7 +162,7 @@ export function registerMachineApplyFromCaptureCommand(command: Command, deps: M
         }
         const result = applyMachineCapture({
           capture,
-          capturePath: options.from,
+          capturePath: from,
           home: deps.home,
           profile: options.profile,
           platform,

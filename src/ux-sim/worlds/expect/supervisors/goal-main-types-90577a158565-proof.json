@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-90577A158565-PROOF": {
+      "expect": "green",
+      "reason": "The affected scene type-checks against the recorder contract and runs successfully.",
+      "greenSince": "2026-12-29",
+      "productFiles": [
+        "apps/pwa/src/components/terminal/TerminalPanel.tsx",
+        "apps/pwa/src/components/terminal/TerminalView.tsx"
+      ]
+    }
+  }
+}

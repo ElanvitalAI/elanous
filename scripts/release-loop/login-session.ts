@@ -37,7 +37,7 @@ export interface LoginSessionJob {
 export class LoginJobBusy extends Error {}
 
 const launchctlRun = (args: string[]): LaunchctlResult => {
-  const r = spawnSync('launchctl', args, { encoding: 'utf8', timeout: 30_000 });
+  const r = spawnSync('launchctl', args, { maxBuffer: 16 * 1024 * 1024, encoding: 'utf8', timeout: 30_000 });
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 };
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-HOME-ONE-LINE-TO-LINK-UI": {
+      "expect": "green",
+      "reason": "DesignHome drives graphs/demo/design-one-line via runGraph from one-line input through comparison, applyToCode, preset preview, and HTTP 200 link, and handles provider failure, offline daemon, and missing project.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

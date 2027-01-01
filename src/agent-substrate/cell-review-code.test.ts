@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gitAt, SMART_MERGE_IDENTITY, type GitRun } from '../git-fs/smart-run.js';
-import { measureCellCode } from './cell-review-code.js';
+import { measureCellCode, patiently } from './cell-review-code.js';
 
 test('every git read has a deadline and any timeout invalidates the entire measurement', () => {
   const main = 'a'.repeat(40), parent = 'b'.repeat(40);
@@ -29,6 +29,13 @@ test('every git read has a deadline and any timeout invalidates the entire measu
       : read(args, opts);
     expect(() => measureCellCode('/unused', main, [{ pr: 1, landing: main }], timeout)).toThrow('timed out');
   }
+});
+
+test('a command waits for a slow repository where the judge comes back next tick', () => {
+  const slow: GitRun = (_args, opts) => (opts?.timeoutMs ?? 0) <= 10_000
+    ? { status: null, stdout: '', stderr: 'deadline reached', timedOut: true } : { status: 0, stdout: `${'a'.repeat(40)}\n`, stderr: '' };
+  expect(slow(['rev-parse', 'HEAD'], { timeoutMs: 10_000 }).timedOut).toBe(true);
+  expect(patiently(slow)(['rev-parse', 'HEAD'], { timeoutMs: 10_000 }).stdout).toBe(`${'a'.repeat(40)}\n`);
 });
 
 test('exports on main are visible even when no landing lines survive', () => {

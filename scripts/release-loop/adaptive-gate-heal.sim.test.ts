@@ -8,11 +8,13 @@ import type { GateResult } from './gate-types.js';
 import type { GateTriageClass } from './gate-triage-types.js';
 import { planAdaptiveGateHeal } from './adaptive-gate-heal.js';
 import { classifyGateShadow } from './gate-triage-node.js';
+import { parseGraphTemplateYaml } from '../../src/self-implement/graph-yaml.js';
 
 test('RLA-ARG-ADAPTIVE-HEAL sim: production decision core consumes injected gate events in the declared order', () => {
-  const graph = parseYaml(readFileSync(join(import.meta.dir, '../../graphs/release/release-loop.yaml'), 'utf8')) as {
-    nodes: Array<{ node_id: string; max_visits: number }>;
-  };
+  const graphPath = join(import.meta.dir, '../../graphs/release/release-loop.yaml');
+  const parsed = parseGraphTemplateYaml(readFileSync(graphPath, 'utf8'), graphPath);
+  expect(parsed.errors).toEqual([]);
+  const graph = parsed.template!;
   const world = parseYaml(readFileSync(join(import.meta.dir, '../../scenarios/ux-sim/rla-arg-adaptive-heal.yaml'), 'utf8')) as {
     cases: Array<{ id: string; inject: { outcome: GateResult['outcome']; introduced?: string[]; executor?: 'host' | 'pod'; error?: string;
       gatePodPool?: string; stalledShards?: GateResult['stalledShards']; repeat?: number };
@@ -42,8 +44,8 @@ test('RLA-ARG-ADAPTIVE-HEAL sim: production decision core consumes injected gate
       expect(plan.disposition.rerunGateAt).toBe('gate');
       expect(plan.disposition.visitLimits).toEqual({ gate: 2, gateTriage: 2 });
       expect(plan.disposition.maxRepairRetries).toBe(1);
-      expect(graph.nodes.find((node) => node.node_id === 'gate')?.max_visits).toBeGreaterThanOrEqual(plan.disposition.visitLimits.gate);
-      expect(graph.nodes.find((node) => node.node_id === 'gate-triage')?.max_visits).toBeGreaterThanOrEqual(plan.disposition.visitLimits.gateTriage);
+      expect(graph.nodes.find((node) => node.nodeId === 'gate')?.maxVisits).toBeGreaterThanOrEqual(plan.disposition.visitLimits.gate);
+      expect(graph.nodes.find((node) => node.nodeId === 'gate-triage')?.maxVisits).toBeGreaterThanOrEqual(plan.disposition.visitLimits.gateTriage);
     }
     if (plan.disposition.action === 'append-image-repair-and-resume') {
       expect(plan.disposition.repairNode.input).toEqual({ version: '0.3.6', runId: `sim-${scenario.id}`,

@@ -4,7 +4,7 @@ import { collectPrFacts, type CollectorDeps } from '../../../judge-butler/collec
 import { indexLandLedger } from '../../../land-graph/ledger-index.js';
 import { batchMeta } from '../../../kit/pr-facts/meta-batch.js';
 import { createFreshFacts } from '../../../kit/pr-facts/port.js';
-import { logFacts, signingCache } from '../../../kit/pr-facts/sign-cache.js';
+import { roundFacts, signingCache, writeFacts } from '../../../kit/pr-facts/sign-cache.js';
 import { stageLedgerPath } from '../../../kit/stage-ledger/index.js';
 import { LogStore } from '../../../mss/logging/log-store.js';
 import type { SimWorldScenario } from '../types.js';
@@ -33,7 +33,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             files: { nodes: [{ path: 'example.ts' }], pageInfo: { hasNextPage: false } } }]));
       }, { calls: 2, size: 50 });
       if (peak !== 2 || batch.size !== prs.length) return { ok: false, diff: 'batch concurrency' };
-      const cache = signingCache(root, pr => indexLandLedger(land).generation(pr), row => logFacts(row, store));
+      const facts = roundFacts((event, data) => writeFacts(event, data, store));
+      const cache = signingCache(root, pr => indexLandLedger(land).generation(pr), facts);
       const reads: number[] = [];
       let blocked = false;
       const deps: CollectorDeps = {
@@ -56,8 +57,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const p50 = samples.sort((a, b) => a - b)[50]!;
       ctx.recorder.event('judge.freshFacts', { cells: cells.length, p50, recollects: reads.length });
       if (reads.length || p50 > 500) return { ok: false, diff: 'unchanged recollection or latency' };
+      facts.end();   // the end of the round
       const rows = store.query({ categories: ['judge-butler.pr-facts'], limit: 500 });
-      if (rows.filter(r => r.event === 'hit').length !== 200 || rows.filter(r => r.event === 'miss').length !== 100 ||
+      const hits = rows.filter(r => r.event === 'hit').map(r => JSON.parse(String(r.data)) as { count: number; prs: number });
+      if (hits.length !== 1 || hits[0]!.count !== 200 || hits[0]!.prs !== 100 || rows.filter(r => r.event === 'miss').length !== 100 ||
           rows.some(r => !(JSON.parse(String(r.data)).ms >= 0))) return { ok: false, diff: 'log store outcomes' };
       appendFileSync(land, landed(3, moved));
       batch.set(3, { ...batch.get(3)!, head: moved });

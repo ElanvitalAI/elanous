@@ -5,6 +5,9 @@ import { createServer } from 'node:net';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { SealedAppSource } from './app-source-seal.js';
+import { stopAppProcess } from './app-service-stop.js';
+import { appEnvironment } from '../../app-run/environment.js';
+import { createAppRunLog, type AppRunLogQuery, type AppRunLogRecord, type AppRunLogStore } from './app-run-log.js';
 
 const FIRST_PORT = 31500;
 const LAST_PORT = 31599;
@@ -104,21 +107,34 @@ export interface AppServiceBinding {
   readonly runId: string;
   readonly artifactDigest: string;
   readonly apiPrefix: '/api';
+  readonly logs: {
+    readonly directory: string;
+    read(query?: AppRunLogQuery): AppRunLogRecord[];
+  };
   proxy(request: Request): Promise<Response>;
   stop(): Promise<void>;
 }
+export interface AppServiceHooks {
+  readonly env?: () => Readonly<Record<string, string>> | undefined;
+  readonly onOutput?: (stream: 'stdout' | 'stderr', chunk: Buffer) => void;
+  readonly onExit?: (code: number | null, signal: NodeJS.Signals | null) => void;
+}
 export interface StartAppServiceInput {
+  readonly hooks?: AppServiceHooks;
   readonly sealed: SealedAppSource;
   readonly ownerId: string;
   readonly runId: string;
   readonly runtimeRoot: string;
   readonly stillAuthorized: () => boolean | Promise<boolean>;
+  readonly vaultValues?: readonly string[];
   readonly readinessTimeoutMs?: number;
 }
 
 /** Spawn only a verified Bun request-handler module behind a private fixed loopback listener. */
 export async function startAppService(input: StartAppServiceInput): Promise<AppServiceBinding> {
   const { sealed } = input;
+  // A made app runs only where its closed place exists, and Linux has none yet: not started there, whatever is installed or set.
+  if (process.platform === 'linux') throw new Error(`${REFUSED}: made apps do not run on Linux yet`);
   if (process.platform !== 'darwin' || !existsSync('/usr/bin/sandbox-exec')) fail();
   if (sealed.ownerId !== input.ownerId || sealed.runId !== input.runId || !await input.stillAuthorized()) fail();
   if (!Array.isArray(sealed.runtime.startCommand) || sealed.runtime.startCommand.length !== 2
@@ -183,6 +199,7 @@ export async function startAppService(input: StartAppServiceInput): Promise<AppS
     + `  if (new URL(request.url).pathname === '/.well-known/elanous/service-ready') return new Response(${JSON.stringify(nonce)});\n`
     + `  return handler(request);\n` + `} });\n`;
   let child: ChildProcess | undefined;
+  let appLog: AppRunLogStore | undefined;
   let stopped = false;
   const release = () => {
     try {
@@ -192,14 +209,43 @@ export async function startAppService(input: StartAppServiceInput): Promise<AppS
   };
   try {
     mkdirSync(data, { mode: 0o700 });
+    appLog = createAppRunLog({ root: data, ownerId: input.ownerId, runId: input.runId,
+      version: sealed.artifactDigest.slice(0, 12), secrets: input.vaultValues });
     writeFileSync(wrapper, body, { flag: 'wx', mode: 0o600 });
     const bunBinary = realpathSync(process.execPath);
     writeFileSync(sandboxProfile, macAppServiceSandboxProfile(root, wrapper, data, bunBinary, port) + '\n', { flag: 'wx', mode: 0o600 });
     if (!await input.stillAuthorized()) fail();
+    let extraEnv: Record<string, string> = {};
+    try { extraEnv = appEnvironment(input.hooks?.env?.()); }
+    catch { console.error('App service environment hook failed'); }
+    let outputFailed = false;
+    let exitFailed = false;
     child = spawn('/usr/bin/sandbox-exec', ['-f', sandboxProfile, bunBinary, wrapper], {
-      cwd: data, env: { PATH: '/usr/bin:/bin', NODE_ENV: 'production', ELANOUS_APP_DATA_DIR: data }, stdio: 'ignore',
+      cwd: data, env: { PATH: '/usr/bin:/bin', NODE_ENV: 'production', ELANOUS_APP_DATA_DIR: data, ...extraEnv },
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
+    child.stdout?.on('data', chunk => appLog?.append('stdout', chunk));
+    child.stderr?.on('data', chunk => appLog?.append('stderr', chunk));
+    child.once('close', () => appLog?.close());
     child.on('error', () => { /* readiness fails closed */ });
+    if (input.hooks) {
+      const hooks = input.hooks;
+      for (const stream of ['stdout', 'stderr'] as const) {
+        child[stream]?.on('data', (chunk: Buffer) => {
+          if (!outputFailed && hooks.onOutput) {
+            try { hooks.onOutput(stream, chunk); }
+            catch { outputFailed = true; console.error('App service output hook failed'); }
+          }
+        });
+      }
+      // `close` waits for stdout/stderr to drain; `exit` can race the final output chunk.
+      child.once('close', (code, signal) => {
+        if (!exitFailed && hooks.onExit) {
+          try { hooks.onExit(code, signal); }
+          catch { exitFailed = true; console.error('App service exit hook failed'); }
+        }
+      });
+    }
     const deadline = Date.now() + Math.min(input.readinessTimeoutMs ?? 5_000, 10_000);
     let ready = false;
     while (Date.now() < deadline && child.exitCode === null && !ready) {
@@ -219,19 +265,24 @@ export async function startAppService(input: StartAppServiceInput): Promise<AppS
     const active = child;
     writeFileSync(join(lease, 'binding.json'), JSON.stringify({ ownerId: input.ownerId, runId: input.runId,
       artifactDigest: sealed.artifactDigest, port, pid: active.pid, state: 'ready' }) + '\n', { flag: 'wx', mode: 0o600 });
-    const stop = async () => {
-      if (stopped) return;
+    let stopWork: Promise<void> | undefined;
+    const stop = () => {
+      if (stopWork) return stopWork;
       stopped = true;
-      stopChild(active);
-      await Promise.race([new Promise<void>(resolveStop => active.once('close', () => resolveStop())), Bun.sleep(1_000)]);
-      if (active.exitCode === null && active.signalCode === null) active.kill('SIGKILL');
-      release();
+      stopWork = (async () => {
+        await stopAppProcess(active);
+        appLog?.close();
+        release();
+      })();
+      void stopWork.catch(() => { stopWork = undefined; });
+      return stopWork;
     };
     const proxy = async (request: Request): Promise<Response> => {
       const deadline = AbortSignal.any([request.signal, AbortSignal.timeout(5_000)]);
       const expired = new Promise<never>((_, reject) => {
         deadline.addEventListener('abort', () => reject(new Error('app service request expired')), { once: true });
       });
+      void expired.catch(() => {}); // it may end after the answer is given; then nobody waits for it
       try {
         if (stopped || active.exitCode !== null || !await Promise.race([input.stillAuthorized(), expired])) return new Response('Unavailable', { status: 503 });
       } catch { return new Response('Unavailable', { status: 503 }); }
@@ -304,7 +355,8 @@ export async function startAppService(input: StartAppServiceInput): Promise<AppS
       } catch { return new Response('Unavailable', { status: 503 }); }
     };
     return { port, pid: active.pid!, ownerId: input.ownerId, runId: input.runId,
-      artifactDigest: sealed.artifactDigest, apiPrefix: '/api', proxy, stop };
+      artifactDigest: sealed.artifactDigest, apiPrefix: '/api',
+      logs: { directory: appLog!.directory, read: query => appLog!.read(query) }, proxy, stop };
   } catch (error) {
     if (child) {
       stopChild(child);
@@ -313,6 +365,7 @@ export async function startAppService(input: StartAppServiceInput): Promise<AppS
         if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
       }
     }
+    appLog?.close();
     release();
     throw error;
   }

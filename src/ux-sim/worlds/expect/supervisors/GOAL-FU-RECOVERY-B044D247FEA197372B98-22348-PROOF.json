@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-B044D247FEA197372B98-22348-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-FU-RECOVERY-B044D247FEA197372B98-22348-PROOF",
+      "reason": "A refused mission is kept for HQ shipment, without placing it again while waiting; a lost host is reported and retried before re-placement."
+    }
+  }
+}

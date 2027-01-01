@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UNDO-MEASURES-RUN-BY-THEMSELVES-REST-C1": {
+      "expect": "green",
+      "greenSince": "UNDO-MEASURES-RUN-BY-THEMSELVES-REST-C1",
+      "reason": "Missing undo measurement refusals create a fleet goal; unknown remeasurements are refused and earlier behavior remains green."
+    }
+  }
+}

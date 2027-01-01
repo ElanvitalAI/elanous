@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: A-64-GB-SERVER-TAKES-A-NIGHT-PIECE
+    module: src/ux-sim/sim-world/land/A-64-GB-SERVER-TAKES-A-NIGHT-PIECE.ts

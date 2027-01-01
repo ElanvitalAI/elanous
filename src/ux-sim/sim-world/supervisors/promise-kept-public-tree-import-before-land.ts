@@ -57,7 +57,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     symlinkSync(join(repo, 'src/git-fs'), join(tree, 'src/git-fs'));
     symlinkSync(join(repo, 'scripts/public-export.ts'), join(tree, 'scripts/public-export.ts'));
     put('graphs/policies/always-ratchets.yaml', `schema: 1\ntests:\n  - ${ratchet}\n`);
-    put('graphs/policies/land-train-suites.yaml', '- inputs: [never/**]\n  tests: [scripts/ratchets/public-tree-import.test.ts]\n');
+    put('graphs/policies/land-train-suites.yaml', '- inputs: [scripts/ratchets/**]\n  tests: [scripts/ratchets/public-tree-import.test.ts]\n');
     put('graphs/policies/path-required-scenes.yaml', 'schema: 1\nrules:\n  - id: dummy\n    paths: [never/]\n    scenes: [scripts/ratchets/public-tree-import.test.ts]\n');
     put('package.json', '{"name":"public-import-scene","version":"1.0.0","scripts":{"test:deterministic":"bun test"}}\n');
     put('release/public-export.yaml', 'include: [apps/pwa/**, src/**]\nexclude: [src/desktop/**]\n');

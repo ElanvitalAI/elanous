@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63857-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-63857-PROOF",
+      "reason": "The recovery scenario returns a promise and preserves its measurement guards."
+    }
+  }
+}

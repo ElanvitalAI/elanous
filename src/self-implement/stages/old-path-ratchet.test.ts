@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
+import ts from 'typescript';
 import { runSelfImplement } from '../orchestrator.js';
 import { seams as baseSeams } from '../test-seams.js';
 
@@ -31,14 +32,63 @@ function productionSources(dir: string): string[] {
   });
 }
 
+// Simulation engines and historical evidence are not self-implement engine selections.
+// Still inspect executable identifiers and direct self-implement options in those files.
+function simulationReferences(text: string): string[] {
+  const source = ts.createSourceFile('scene.ts', text, ts.ScriptTarget.Latest, true);
+  const found = new Set<string>();
+  // Resolve local variable initializers with TypeScript's lexical binding, including aliases.
+  const host = ts.createCompilerHost({ noResolve: true });
+  host.getSourceFile = (name) => name === 'scene.ts' ? source : undefined;
+  host.fileExists = (name) => name === 'scene.ts';
+  host.readFile = (name) => name === 'scene.ts' ? text : undefined;
+  const checker = ts.createProgram(['scene.ts'], { noResolve: true, noLib: true }, host).getTypeChecker();
+  function legacyOption(node: ts.Expression, seen = new Set<ts.Node>()): boolean {
+    if (seen.has(node)) return false;
+    seen.add(node);
+    if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node)) return legacyOption(node.expression, seen);
+    if (ts.isIdentifier(node)) {
+      return (checker.getSymbolAtLocation(node)?.declarations ?? []).some((declaration) =>
+        ts.isVariableDeclaration(declaration) && !!declaration.initializer && legacyOption(declaration.initializer, seen));
+    }
+    return ts.isObjectLiteralExpression(node) && node.properties.some((property) =>
+      (ts.isPropertyAssignment(property) && property.name.getText(source) === 'engine' &&
+        ts.isStringLiteral(property.initializer) && property.initializer.text === 'legacy') ||
+      (ts.isSpreadAssignment(property) && legacyOption(property.expression, seen)));
+  }
+  function visit(node: ts.Node) {
+    if (ts.isIdentifier(node) && node.text === 'runLegacyLandLoop') found.add('runLegacyLandLoop');
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'runSelfImplement') {
+      const options = node.arguments[0];
+      if (options && legacyOption(options)) found.add("engine:'legacy'");
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  return [...found];
+}
+
 describe('old path = 0 (legacy code absent)', () => {
+  test('simulation evidence is distinct from an executable legacy self-implement path', () => {
+    expect(simulationReferences("const evidence = { engine: 'legacy' }; const check = ['runLegacyLandLoop'];")).toEqual([]);
+    expect(simulationReferences("runSelfImplement({ engine: 'legacy' });")).toEqual(["engine:'legacy'"]);
+    expect(simulationReferences('runLegacyLandLoop();')).toEqual(['runLegacyLandLoop']);
+  });
+
   test('the old stage chain and the engine switch are gone from production sources', () => {
     const found = [...productionSources(join(REPO, 'src')), ...productionSources(join(REPO, 'scripts'))].flatMap((file) => {
       const text = readFileSync(file, 'utf8');
-      const names = ['runLegacyDriver', 'runLegacyLandLoop', 'resolveSelfImplementEngine', 'recordLegacyEngineShadow', 'legacy-delete-prep']
+      const simulation = relative(REPO, file).startsWith('src/ux-sim/sim-world/');
+      const names = ['runLegacyDriver', 'resolveSelfImplementEngine', 'recordLegacyEngineShadow', 'legacy-delete-prep']
         .filter((name) => text.includes(name));
-      const asks = [...text.matchAll(/\bengine:\s*['"]legacy['"]\s*[,}]/g)].length;
-      return names.length || asks ? [`${relative(REPO, file)}: ${[...names, ...(asks ? [`engine:'legacy' ×${asks}`] : [])].join(' · ')}`] : [];
+      if (simulation && (text.includes('runLegacyLandLoop') || /\bengine:\s*['"]legacy['"]\s*[,}]/.test(text))) names.push(...simulationReferences(text));
+      else if (simulation) { /* No matching legacy text to classify. */ }
+      else {
+        if (text.includes('runLegacyLandLoop')) names.push('runLegacyLandLoop');
+        const asks = [...text.matchAll(/\bengine:\s*['"]legacy['"]\s*[,}]/g)].length;
+        if (asks) names.push(`engine:'legacy' ×${asks}`);
+      }
+      return names.length ? [`${relative(REPO, file)}: ${names.join(' · ')}`] : [];
     });
     expect(found).toEqual([]);
   });

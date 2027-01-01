@@ -1,6 +1,11 @@
 import { describe, expect, test } from 'bun:test';
-import { ASIDE_ABILITY_LIST, asideAbilityRows, assertYesBackedByGreen } from './ability-ledger.js';
+import { ASIDE_ABILITY_COMMANDS, ASIDE_ABILITY_LIST, asideAbilityRows, assertYesBackedByGreen, validateAsideAbilityCommands } from './ability-ledger.js';
 import { validateAsideTargets } from './remote-targets.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { simWorldScenarios as mergedScene } from '../ux-sim/sim-world/browser/every-aside-ability-has-ours-rest-e1.js';
+import { simWorldScenarios as followOnScene } from '../ux-sim/sim-world/browser/every-aside-ability-has-ours-rest-e1-rest-e1.js';
 
 const OUR_BROWSER_SCENE = 'ASIDE-DOES-WHAT-OURS-CANNOT-YET';
 
@@ -30,13 +35,38 @@ describe('aside ability ledger', () => {
     expect(unrelated.find(row => row.ability === 'selection')!.shownAsYes).toBe(false);
   });
 
+  test('an unavailable command is refused with the offending row name', () => {
+    expect(() => validateAsideAbilityCommands([
+      { name: 'Selection from Aside', command: ASIDE_ABILITY_COMMANDS.selection },
+      { name: 'Missing command row', command: 'aside.not-a-command' },
+    ], new Set([ASIDE_ABILITY_COMMANDS.selection]))).toThrow('Missing command row');
+    expect(() => validateAsideAbilityCommands([
+      { name: 'Missing command row', command: 'aside.not-a-command' },
+    ], new Set([ASIDE_ABILITY_COMMANDS.selection]))).toThrow('aside.not-a-command');
+  });
+
+  test('both merged and follow-on scenes retain their contracts', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'aside-merge-'));
+    const events: string[] = [];
+    try {
+      const context = { universeRoot: root, seed: 1, recorder: { event(name: string) { events.push(name); } } } as never;
+      expect(await mergedScene[0]!.run(context)).toEqual({ ok: true });
+      expect(events).toContain('aside.ability.commands.validated');
+      expect(events).toContain('pinned-remote-targets');
+      expect(await followOnScene[0]!.run(context)).toEqual({ ok: true });
+      expect(events).toContain('ability-ledger.e1');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('a forged yes without green is refused at the render gate', () => {
     expect(() => assertYesBackedByGreen(asideAbilityRows(new Set([OUR_BROWSER_SCENE])))).not.toThrow();
     expect(() => assertYesBackedByGreen([
-      { ability: 'repl', oursScene: null, green: false, shownAsYes: true },
+      { name: 'repl', ability: 'repl', command: 'aside.repl', oursScene: null, green: false, shownAsYes: true },
     ])).toThrow('shows yes without a green scene');
     expect(() => assertYesBackedByGreen([
-      { ability: 'repl', oursScene: 'NOT-GREEN-ANYWHERE', green: false, shownAsYes: true },
+      { name: 'repl', ability: 'repl', command: 'aside.repl', oursScene: 'NOT-GREEN-ANYWHERE', green: false, shownAsYes: true },
     ])).toThrow('shows yes without a green scene');
   });
 });

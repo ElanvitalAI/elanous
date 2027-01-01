@@ -31,7 +31,7 @@ export interface Case {
     // JUDGE-STANDARD-ONE-YAML: a JUD refusal stricter than evidence_standard without a policy key → dispute ⊕ sign ⊕ FU request
     | 'standard-dispute'
     // JUDGE-BUTLER-RIGHTS: an act of the declared rights table (handoff accept · owner transfer · return · disposition)
-    | 'rights' | 'evidence-command-return';
+    | 'rights' | 'evidence-command-return' | 'device-shortage' | 'restriction-expired';
   readonly subject: string;
   readonly why: string;
   readonly refs?: readonly string[];
@@ -85,6 +85,11 @@ export interface ButlerState extends RefusalState {
   wakeCarry?: string[];
   /** JUDGE-ROUND-ENDS-ITSELF: post-sign stages that did not fit before the report reserve. */
   afterSignCarry?: string[];
+  /** Cells whose scene run could not be asked for in the round: the next round asks for them first. */
+  sceneAskCarry?: string[];
+  /** NO-GREEN-IS-SAID: the last green this judge knows, over releases, and what its last full round did. */
+  lastGreenAt?: string;
+  lastRound?: { at: string; candidates: number; signed: number; refused: number; outOfTime: number; factsWait: number; scenesAsked: number; scenesOwed: number };
   simLinkCursor?: string;
   greenEvidenceCursor?: string;
 }

@@ -84,7 +84,7 @@ board:
     - { id: needs, label: Needs you, status: [needs-you] }
     - { id: done, label: Done, status: [done] }
   # Node kind badge (organ-event@1 nodeKind: llm · code · decision · verify · human · unit · autopsy). When the event has
-  # no nodeKind, the node's `tool` from organ.formed decides: a tool that is itself a kind word is the kind (the KD run
+  # no nodeKind, the node's `tool` from organ.formed decides: a tool that is itself a kind word is the kind (the demo run
   # declares tool: llm · code · human), else this table (marked derived on the card, as the swarm demo does); a tool not
   # listed → `unit` (derived).
   kinds: [llm, code, decision, verify, human, unit, autopsy]

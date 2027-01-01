@@ -86,9 +86,13 @@ export interface EdgeCell {
   readonly done: string;
   readonly source: string;
   readonly edge: string;
+  /** `decision` = a question for a person: no body is sent for it, and it has no contract for a judge. Absent = code. */
+  readonly kind?: 'decision';
   readonly contract: GoalContract;
   readonly body?: string;
   readonly predecessors?: readonly string[];
+  /** The machine that made the cell. */
+  readonly maker: string;
 }
 
 export interface SplitInput {
@@ -159,7 +163,7 @@ function edgeCell(g: SplitInput, parent: GoalContract, e: Edge, p: CoreEdgeSplit
     title: `[edge] ${g.id} ${e.id} — ${e.case}`.slice(0, 200),
     done: `${e.case} (expect ${e.expect}) · core = ${g.id}`,
     source: `FLEET-GOAL-SPLIT-CORE-EDGE · edge ${e.id} of ${g.id}`,
-    edge: e.id, contract,
+    edge: e.id, maker: 'fleet-edge', contract,
   };
 }
 
@@ -170,6 +174,11 @@ export function coreContract(parent: GoalContract, plan: Extract<SplitPlan, { sp
   return { ...parent, edges: parent.edges.filter(e => keepIds.has(e.id)) };
 }
 
+/** What a person types to look at a card without a contract; it is written into the cell and nothing here starts it. */
+function lookAtCard(id: string): string {
+  return `eln release checklist history ${id}`;
+}
+
 /** The live cell door for one edge cell (`eln release checklist add … --contract <file>`): added · already on the board · refused. */
 export function liveCellAdd(cell: EdgeCell, p: CoreEdgeSplitPolicy, deps: {
   readonly spawn: (bin: string, args: readonly string[], opts: { env: NodeJS.ProcessEnv; timeoutMs: number }) => { status: number | null; out: string };
@@ -177,12 +186,12 @@ export function liveCellAdd(cell: EdgeCell, p: CoreEdgeSplitPolicy, deps: {
   /** What the door said when it took nothing. Without it the record has only the id, and nobody can tell why. */
   readonly refused?: (said: string, answered: boolean) => void;
 }): 'added' | 'exists' | false {
-  const file = deps.writeTemp(`${cell.id}.contract.json`, JSON.stringify(cell.contract));
+  const file = cell.kind === 'decision' ? null : deps.writeTemp(`${cell.id}.contract.json`, JSON.stringify(cell.contract));
   const [bin, ...args] = p.addArgv;
   const r = deps.spawn(bin!, [...args, cell.id, cell.title,
     // A goal of `eln harness ask` stands on no board (its version is `ask`): its pieces go to the board the door calls current.
-    ...(/^(?:\d+\.\d+\.\d+|archive-)/.test(cell.version) ? ['--version', cell.version] : []), '--priority', cell.priority, '--kind', 'code',
-    '--contract', file, '--done', cell.done, '--source', cell.source,
+    ...(/^(?:\d+\.\d+\.\d+|archive-)/.test(cell.version) ? ['--version', cell.version] : []), '--made-by', cell.maker, '--priority', cell.priority, '--kind', cell.kind ?? 'code',
+    ...(file ? ['--contract', file] : ['--proof-universe', 'test', '--proof-command', lookAtCard(cell.id)]), '--done', cell.done, '--source', cell.source,
     ...(cell.body ? ['--body', cell.body] : []), ...(cell.predecessors?.length ? ['--predecessor', ...cell.predecessors] : [])], { env: { ...process.env, ...p.addEnv }, timeoutMs: p.addTimeoutSec * 1000 });
   if (r.status === 0) return 'added';
   if (r.out.includes(p.existsMarker)) return 'exists';

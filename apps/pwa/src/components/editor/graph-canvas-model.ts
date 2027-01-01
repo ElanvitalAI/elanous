@@ -303,6 +303,65 @@ export function moveNode(graph: CanvasGraph, id: string, x: number, y: number): 
   return { ...graph, nodes: graph.nodes.map((node) => node.id === id ? { ...node, x, y } : node) };
 }
 
+export type AlignMode = 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom';
+
+/** Case-insensitive node search across id, kind, recipe, and optional display label. */
+export function searchNodes(graph: CanvasGraph, query: string, labels?: Record<string, string>): CanvasNode[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  return graph.nodes.filter((node) =>
+    node.id.toLowerCase().includes(q)
+    || node.kind.toLowerCase().includes(q)
+    || node.recipe.toLowerCase().includes(q)
+    || (labels?.[node.id]?.toLowerCase().includes(q) ?? false));
+}
+
+/** Align the given nodes along one edge or center axis; fewer than 2 matching nodes is a no-op. */
+export function alignNodes(graph: CanvasGraph, nodeIds: readonly string[], mode: AlignMode): CanvasGraph {
+  const idSet = new Set(nodeIds);
+  const targets = graph.nodes.filter((node) => idSet.has(node.id));
+  if (targets.length < 2) return graph;
+  const xs = targets.map((node) => node.x);
+  const ys = targets.map((node) => node.y);
+  const axis = mode === 'left' || mode === 'center' || mode === 'right' ? 'x' : 'y';
+  const targetValue = mode === 'left' ? Math.min(...xs)
+    : mode === 'right' ? Math.max(...xs)
+    : mode === 'center' ? Math.round((Math.min(...xs) + Math.max(...xs)) / 2)
+    : mode === 'top' ? Math.min(...ys)
+    : mode === 'bottom' ? Math.max(...ys)
+    : Math.round((Math.min(...ys) + Math.max(...ys)) / 2);
+  return {
+    ...graph,
+    nodes: graph.nodes.map((node) => idSet.has(node.id) ? { ...node, [axis]: targetValue } : node),
+  };
+}
+
+/** Nudge selected nodes by (dx, dy). */
+export function nudgeNodes(graph: CanvasGraph, nodeIds: readonly string[], dx: number, dy: number): CanvasGraph {
+  if (nodeIds.length === 0 || (dx === 0 && dy === 0)) return graph;
+  const idSet = new Set(nodeIds);
+  return {
+    ...graph,
+    nodes: graph.nodes.map((node) => idSet.has(node.id) ? { ...node, x: node.x + dx, y: node.y + dy } : node),
+  };
+}
+
+/** Duplicate an existing node slightly offset on the canvas, preserving its kind, recipe, and extra fields. */
+export function duplicateNode(graph: CanvasGraph, id: string, flow: CanvasFlow = 'horizontal'): { graph: CanvasGraph; id: string } {
+  const source = graph.nodes.find((node) => node.id === id);
+  if (!source) throw new Error(`Node "${id}" does not exist`);
+  const created = addNode(graph, { kind: source.kind, flow, x: source.x + 40, y: source.y + 40 });
+  return {
+    id: created.id,
+    graph: {
+      ...created.graph,
+      nodes: created.graph.nodes.map((node) => node.id === created.id
+        ? { ...node, recipe: source.recipe, ...(source.extra ? { extra: structuredClone(source.extra) } : {}) }
+        : node),
+    },
+  };
+}
+
 export function connect(graph: CanvasGraph, from: string, to: string, outcome = ''): CanvasGraph {
   const trimmed = outcome.trim();
   if (from === to) throw new Error('같은 노드끼리는 연결할 수 없습니다');
@@ -414,9 +473,32 @@ export function toYaml(graph: CanvasGraph): string {
   // refuse instead of emitting a v1 skeleton over a v2 graph.
   if (graph.source?.v2) {
     const original = fromYaml(graph.source.yaml);
+    // Film cards edit their shot payload only. Reject every other structural change,
+    // preserving all other nodes and fields in the original YAML document.
+    const replacements = new Map<string, unknown>();
+    const resetNodes = graph.nodes.map((node, index) => {
+      const prior = original.nodes[index];
+      if (!prior || node.id !== prior.id || node.extra?.requires !== 'atelier.storyboard-shot@1') return node;
+      const nextWith = node.extra.with as Record<string, unknown> | undefined;
+      const oldWith = prior.extra?.with as Record<string, unknown> | undefined;
+      if (!nextWith?.shot || !oldWith?.shot) return node;
+      if (JSON.stringify(nextWith.shot) !== JSON.stringify(oldWith.shot)) replacements.set(node.id, nextWith.shot);
+      return { ...node, extra: { ...node.extra, with: { ...nextWith, shot: oldWith.shot } } };
+    });
+    if (replacements.size && semanticSnapshot({ ...graph, nodes: resetNodes }) === semanticSnapshot(original)) {
+      const doc = parseDocument(graph.source.yaml);
+      const sequence = doc.get('nodes');
+      if (!isSeq(sequence)) throw new Error('Graph nodes are not a list');
+      sequence.items.forEach(item => {
+        if (!isMap(item)) return;
+        const id = item.get('id');
+        if (typeof id === 'string' && replacements.has(id)) item.setIn(['with', 'shot'], doc.createNode(replacements.get(id)));
+      });
+      return doc.toString();
+    }
     const existing = new Set(original.nodes.map(node => node.id));
     // Provider selection is a narrow v2 edit: keep the original YAML document and all other fields.
-    const normalized = { ...graph, nodes: graph.nodes.map(node => {
+    const normalized = { ...graph, nodes: resetNodes.map(node => {
       const prior = original.nodes.find(candidate => candidate.id === node.id);
       if (!prior) return node;
       const extra = { ...node.extra };
@@ -443,11 +525,14 @@ export function toYaml(graph: CanvasGraph): string {
         const oldConfig = prior?.extra?.with;
         const provider = config && typeof config === 'object' && !Array.isArray(config) ? (config as Record<string, unknown>).provider : undefined;
         const oldProvider = oldConfig && typeof oldConfig === 'object' && !Array.isArray(oldConfig) ? (oldConfig as Record<string, unknown>).provider : undefined;
-        if (provider === oldProvider) continue;
+        if (provider === oldProvider && !replacements.has(node.id)) continue;
         const map = nodes.items.find(item => isMap(item) && item.get('id') === node.id);
         if (!isMap(map)) throw new Error('Graph node not found');
-        if (provider === undefined) map.deleteIn(['with', 'provider']);
-        else map.setIn(['with', 'provider'], provider);
+        if (replacements.has(node.id)) map.setIn(['with', 'shot'], doc.createNode(replacements.get(node.id)));
+        if (provider !== oldProvider) {
+          if (provider === undefined) map.deleteIn(['with', 'provider']);
+          else map.setIn(['with', 'provider'], provider);
+        }
       }
       return doc.toString();
     }

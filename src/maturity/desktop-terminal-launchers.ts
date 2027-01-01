@@ -119,6 +119,16 @@ export interface DesktopTerminalLauncherStatus extends DesktopTerminalLauncher {
 }
 
 export const DESKTOP_TERMINAL_LAUNCHERS_PATH = '/v1/desktop/terminal-launchers';
+
+/** The agy pane cannot type a command until the daemon has resolved its executable path. */
+export const AGY_LAUNCHER_CHECKING_MESSAGE = 'Checking Antigravity before opening the terminal…';
+export const AGY_LAUNCHER_CHECK_FAILED_MESSAGE = 'Could not check Antigravity. Try again.';
+
+/** `undefined` is the in-flight state; `null` is a completed answer that found no executable. */
+export function isAgyLauncherPending(status: Pick<DesktopTerminalLauncherStatus, 'id' | 'resolvedPath'> | undefined): boolean {
+  return status?.id === 'agy' && status.resolvedPath === undefined;
+}
+
 /** GET — the desktop panes' shells (`split-…` terminals) the daemon holds: alive and last output time. */
 export const DESKTOP_TERMINAL_STATUS_PATH = '/v1/desktop/terminal-status';
 

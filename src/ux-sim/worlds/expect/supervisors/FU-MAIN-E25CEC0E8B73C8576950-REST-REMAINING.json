@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-E25CEC0E8B73C8576950-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The original mail scene passes and duplicate condition answers remain unmeasured."
+    }
+  }
+}

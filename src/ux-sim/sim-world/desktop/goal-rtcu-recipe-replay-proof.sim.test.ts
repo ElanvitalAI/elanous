@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { simWorldScenarios } from './goal-rtcu-recipe-replay-proof.js';
+import { runSimKit } from '../../simkit/run.js';
 
 test('registered proof scene: model once, then zero model calls; mismatches re-plan; wrong-target clicks 0', async () => {
   const root = join(import.meta.dir, '../../../..');
@@ -26,3 +27,14 @@ test('registered proof scene: model once, then zero model calls; mismatches re-p
     expect(result).toEqual({ ok: true });
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
+
+test('registered SimKit proof runs all three seeds', async () => {
+  const parent = mkdtempSync(join(tmpdir(), 'sim-rtcu-recipe-'));
+  try {
+    const result = await runSimKit({ ref: 'desktop/GOAL-RTCU-RECIPE-REPLAY-PROOF', seeds: [1, 2, 3], engine: 'legacy',
+      isolate: 'inline', isolationDeps: { lockParent: parent, portFree: async () => true }, parent, publish: () => null, sourceHead: null });
+    expect(result.receipt.why).toEqual([]);
+    expect(result.receipt.verdict).toBe('green');
+    expect(result.receipt.totals).toMatchObject({ runs: 3, pass: 3, failures: 0 });
+  } finally { rmSync(parent, { recursive: true, force: true }); }
+}, 300_000);

@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: OVERWRITING-NEEDS-THE-FINGER
+    module: src/ux-sim/sim-world/nexus/OVERWRITING-NEEDS-THE-FINGER.ts

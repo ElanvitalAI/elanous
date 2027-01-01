@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64252-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-64252-PROOF",
+      "reason": "Merged win-office-cli and win-office-member-cli register all office and member commands once without duplicate add."
+    }
+  }
+}

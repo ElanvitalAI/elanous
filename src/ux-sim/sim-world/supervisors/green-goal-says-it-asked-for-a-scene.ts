@@ -2,9 +2,9 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadFleetConductorPolicy, sendShipHere, takeShipTickets, writeGoalRow, type ConductorDeps, type ConductorPorts, type GoalRow, type Ledger } from '../../../kit/fleet-conductor/graph-nodes.js';
-import { pickCandidates, writeGoal } from '../../../kit/fleet-conductor/index.js';
-import { asksForScenes } from '../../../kit/fleet-conductor/light-repair.js';
-import { restCells } from '../../../kit/fleet-conductor/split-harvest.js';
+import { writeGoal } from '../../../kit/fleet-conductor/index.js';
+import { asksForScenes, scenesOnlyDiff } from '../../../kit/fleet-conductor/light-repair.js';
+import { restSteps } from '../../../kit/fleet-conductor/split-harvest.js';
 import { goalOf, type GoalFacts } from '../../../kit/grid/green-hands-live.js';
 import type { GoalContract } from '../../../kit/goal-contract/index.js';
 import { simCellContract } from '../fleet/cell-contract.js';
@@ -45,14 +45,24 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const policy = loadFleetConductorPolicy();
     const simGoal = writeGoal({ id: 'SIM-SCENE-EXAMPLE', version: '0.4.29', priority: 'P0', title: 'Example', done: 'Example works', kind: 'sim-scene', world: 'supervisors' }, 'scene', policy);
     if (!simGoal.split('\n').includes('Asks for: scenes only')) return { ok: false, diff: 'scene-author goal did not declare its scope' };
+    // What the shipping hands on: a goal that declares it, with or without cells to measure, and never a product goal.
+    for (const [id, text, asked] of [['SCENE-CELL', 'Asks for: scenes only\n', true], ['REPAIR-CELL', 'Repair the product.', undefined]] as const) {
+      writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { [id]: { ...goal, id, goal: text } }, batches: {}, pregates: {} }));
+      let given: { scenesAsked?: boolean } | null = null;
+      const at: ConductorDeps = { ...d, ports: { shipToHq: (input: { scenesAsked?: boolean }) => { given = input; return { ok: true as const, pr: 457, head: 'b'.repeat(40) }; } } as unknown as ConductorPorts };
+      const [ship] = await takeShipTickets(at);
+      if (!ship) return { ok: false, diff: `${id}: ship ticket missing` };
+      await sendShipHere(at, ship);
+      if ((given as { scenesAsked?: boolean } | null)?.scenesAsked !== asked) return { ok: false, diff: `${id}: the shipping was not told what the goal asks for` };
+    }
+    const scene = 'src/ux-sim/sim-world/supervisors/example.ts';
+    if (!scenesOnlyDiff(`A\0${scene}\0M\0src/a.test.ts\0`)) return { ok: false, diff: 'a diff of scenes was not seen as one' };
+    for (const other of ['', `D\0${scene}\0`, `A\0${scene}\0M\0src/kit/a.ts\0`]) if (scenesOnlyDiff(other)) return { ok: false, diff: `taken as scenes only: ${JSON.stringify(other)}` };
     if (!asksForScenes('Asks for: scenes only\n') || asksForScenes('# The scene of EXAMPLE looks at what it promises') || asksForScenes('Asks for: scenes only and product')) return { ok: false, diff: 'declaration parser inferred or missed intent' };
     for (const [name, claim, declared] of [['EDGE', 'The checks of scene supervisors/EXAMPLE stay.', true], ['EVENT', 'A case is sent through the shipped entry.', true], ['PRODUCT', 'The product is fixed.', false], ['UNKNOWN', 'Another case.', false]] as const) {
-      const cells = restCells(`REST: ${name} — ${claim}`, { id: 'PARENT', version: '0.4.29', priority: 'P0', contract }, 4);
-      if (!cells || 'error' in cells || cells.length !== 1) return { ok: false, diff: `${name}: remaining cell missing` };
-      const cell = cells[0]!;
-      const [candidate] = pickCandidates('0.4.29', [{ id: cell.id, title: cell.title, status: 'yellow', priority: 'P0', doneCriterion: cell.done, source: cell.source, body: cell.body, contract: cell.contract }], new Set(), policy, 1);
-      if (!candidate) return { ok: false, diff: `${name}: board cell was not picked` };
-      const row = { ...candidate, route: 'goal' as const, why: '', status: 'routed' as const, attempts: 0, at: now.toISOString(), triedHosts: [] };
+      const steps = restSteps(`REST: ${name} — ${claim}`, { id: 'PARENT', contract }, 4);
+      if (!steps || 'error' in steps || steps.length !== 1) return { ok: false, diff: `${name}: the step is missing` };
+      const row: GoalRow = { ...goal, id: `PARENT-${name}`, status: 'routed', title: steps[0]!.title, done: claim, contract: { ...simCellContract(`PARENT-${name}`), goal: `PARENT-${name}` }, goal: undefined, ship: undefined, step: { of: 'PARENT', says: 'PARENT is one cell that is done in steps.' }, ...(steps[0]!.scenesOnly ? { scenesOnly: true as const } : {}) };
       const ledger = { goals: { [row.id]: row }, batches: {}, pregates: {} } as unknown as Ledger;
       if (!writeGoalRow(d, ledger, row.id, null)) return { ok: false, diff: `${name}: goal was not written` };
       const text = ledger.goals[row.id]?.goal ?? '';

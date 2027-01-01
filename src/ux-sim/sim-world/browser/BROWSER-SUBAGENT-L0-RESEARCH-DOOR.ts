@@ -113,9 +113,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           check(reply.ok === false && reply.code === 'refused', `${writeTool} was not refused`);
           check(!tools.includes(writeTool), `Write advertised: ${writeTool}`);
         }
+        // One call may carry several actions. A write hidden among reads refuses the whole call: none of its steps reaches the browser.
+        check(tools.includes('desktop_browser_steps'), 'Missing desktop_browser_steps');
+        const look = { verb: 'snapshot', args: {} };
+        for (const hidden of [{ verb: 'click', args: { selector: '#submit' } }, { verb: 'fill', args: { selector: '#name', value: 'x' } }, { verb: 'handoff', args: {} }, { verb: 'evaluate', args: { expression: 'document.title' } }]) {
+          const mixed = await dispatchDoor('steps', { steps: [look, hidden, look] });
+          check(mixed.ok === false && mixed.code === 'refused', `steps with a hidden ${hidden.verb}: expected refused, observed ${JSON.stringify({ ok: mixed.ok, code: mixed.code })}`);
+          check(calls.length === before, `steps with a hidden ${hidden.verb} reached browser transport: ${calls.slice(before).join(',')}`);
+          ctx.recorder.event('browser.l0.refused', { verb: `steps:${hidden.verb}`, code: mixed.code });
+        }
         const noUrlRead = await opts!.dispatchTool!('BrowserRead', {}) as Record<string, unknown>;
         check(noUrlRead.ok === false && noUrlRead.code === 'refused' && cdpOpens === 0, 'BrowserRead without URL was not refused');
         check(calls.length === before, 'Refused action reached browser transport');
+        // The refusal is about the write, not about the call: reads alone go through.
+        const reads = await dispatchDoor('steps', { steps: [look, { verb: 'state', args: {} }] });
+        check(reads.ok === true && calls.slice(before).join(',') === 'steps', `steps with reads only: expected one call to the browser, observed ${JSON.stringify({ ok: reads.ok, code: reads.code, calls: calls.slice(before) })}`);
 
         return {
           output: [

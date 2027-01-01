@@ -55,7 +55,7 @@ export async function runHandConvergeTick(io?: TickIo) {
   const facts = io ? io.hosts?.() ?? [] : liveHosts();
   // Only an explicit terminal fleet row can release a missing hand. A failed census is not a reclaim.
   const reclaimed = new Set(io && !io.spotRoot ? [] : await reclaimedSpots(io?.spotRoot));
-  const candidates = handCandidates(facts.filter(f => !reclaimed.has(f.host)));
+  const candidates = handCandidates(facts.filter(f => !reclaimed.has(f.host)), undefined, stateRoot);
   const desired = (io?.desired ?? (() => { try { return (require('../op-phase/live.js') as typeof import('../op-phase/live.js')).phaseValue('GUARDIAN', policy.knob, policy.desiredDefault); } catch { return policy.desiredDefault; } }))();
   const panesBefore = await deps.panes();
   const initial = panesBefore ? distinctPanes(panesBefore).filter(p => matchesHand(p.seat, spawnPolicy.hostCap.match)) : null;

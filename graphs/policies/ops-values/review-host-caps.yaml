@@ -1,0 +1,2 @@
+keys:
+  review-host-caps.yaml#placement.relay.permanent.*: { type: int, min: 0, max: 8, owner: GUARDIAN, reach: headquarters }

@@ -1,0 +1,7 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: TWIN-ON-MAIN-IS-NOT-A-LOST-TEST
+    module: src/ux-sim/sim-world/fleet/TWIN-ON-MAIN-IS-NOT-A-LOST-TEST.ts
+  - id: TWIN-REPAIR-IS-PUSHED-BY-HQ
+    module: src/ux-sim/sim-world/fleet/TWIN-ON-MAIN-IS-NOT-A-LOST-TEST.ts

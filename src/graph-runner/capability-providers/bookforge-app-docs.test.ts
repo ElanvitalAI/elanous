@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +9,7 @@ import { runGraph } from '../runner.js';
 import { createRichSourceBuildWithApprovalRegistry } from './app-build-rich-traversal.js';
 import { createBookforgeAppDocsRegistry, runBoundedBookforgeProcess } from './bookforge-app-docs.js';
 
-/** Real renders need Typst on the gate host (aws2 has none · 12-07 #43847 pregate RED). Without it these two are host-capability skips, not failures. */
+/** Real renders need Typst and Python 3.10+ with PyMuPDF and markdown-it-py on the gate host (aws2 lacks Typst · pregate-light lacks PyMuPDF). Without them these two are host-capability skips, not failures. */
 const HAS_TYPST = Bun.which('typst') !== null;
 if (!HAS_TYPST) console.warn('[bookforge-test] typst missing on this host: real-render tests skipped');
 
@@ -32,6 +33,31 @@ const BOOKFORGE_PYTHON = [
   '    if probe.returncode == 0: os.execv(path, [path, *need])',
   'raise SystemExit(1)',
 ].join('\n');
+
+const HAS_BOOKFORGE_RENDERER = HAS_TYPST && (() => {
+  const probe = spawnSync('python3', [
+    '-c',
+    BOOKFORGE_PYTHON,
+    '-c',
+    [
+      'import render_app_docs as r, sys',
+      'missing = r.check_dependencies()',
+      'known = ("Typst 0.14 or newer is required. Install Typst and retry.",',
+      '         "Typst 0.14 or newer is required; the installed typst version is unsupported.",',
+      '         "Python packages PyMuPDF and markdown-it-py are required: python3 -m pip install pymupdf markdown-it-py")',
+      'if missing is not None and missing not in known: raise RuntimeError(f"Unexpected dependency check result: {missing!r}")',
+      'sys.exit(42 if missing in known else 0)',
+    ].join('\n'),
+  ], { cwd: join(import.meta.dir, '../../../skills/bookforge') });
+  if (probe.status === 42) {
+    console.warn('[bookforge-test] renderer dependencies missing or unsupported on this host: real-render tests skipped');
+    return false;
+  }
+  if (probe.status !== 0) {
+    throw new Error(`Bookforge dependency probe failed (status ${probe.status}): ${probe.error ?? probe.stderr.toString()}`);
+  }
+  return true;
+})();
 
 test('bundled Bookforge graph resolves one provider and refuses missing design paths', async () => {
   await withInstalledTestPlugin(join(import.meta.dir, '../../../plugins/bookforge'), async installed => {
@@ -117,7 +143,7 @@ test('cancellation kills a running renderer and its child before either can leav
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-test.skipIf(!HAS_TYPST)('the production app-build registry runs architecture-pdf through the graph and renders one PDF', async () => {
+test.skipIf(!HAS_BOOKFORGE_RENDERER)('the production app-build registry runs architecture-pdf through the graph and renders one PDF', async () => {
   await withInstalledTestPlugin(join(import.meta.dir, '../../../plugins/elanous-app-build'), async installed => {
   const appGraph = join(installed, 'graph/app-build.yaml');
   const registry = await defaultCapabilityRegistryForGraph(appGraph);
@@ -167,7 +193,7 @@ test.skipIf(!HAS_TYPST)('the production app-build registry runs architecture-pdf
   });
 });
 
-test.skipIf(!HAS_TYPST)('a repair loop visits architecture-pdf twice and the second render replaces the project', async () => {
+test.skipIf(!HAS_BOOKFORGE_RENDERER)('a repair loop visits architecture-pdf twice and the second render replaces the project', async () => {
   const yaml = await Bun.file(join(import.meta.dir, '../../../plugins/elanous-app-build/graph/app-build.yaml')).text();
   const node = yaml.split('\n').find(line => line.includes('id: architecture-pdf'));
   expect(node).toContain('max_visits: 2');

@@ -22,9 +22,9 @@ test('server rendering without window keeps the configured editor in wide layout
   const client = { baseUrl: 'http://localhost:9999', workflowsEventsUrl: () => null } as unknown as NexusClient;
   const queryClient = new QueryClient();
   const markup = renderToStaticMarkup(<NexusProvider client={client} queryClient={queryClient}><WorkflowsPanel /></NexusProvider>);
-  expect(markup).not.toContain('편집기 칸');
-  expect(markup).toContain('Resize workflow list');
-  expect(markup).toContain('Resize run panel');
+  expect(markup).not.toContain('Parts of the editor');
+  expect(markup).toContain('Width of the list');
+  expect(markup).toContain('Width of the run panel');
   queryClient.clear();
 });
 
@@ -54,11 +54,11 @@ test('phone tabs show one full-width pane, selection opens canvas, and resizing 
   await act(async () => {
     renderer = create(<NexusProvider client={client} queryClient={queryClient}><WorkflowsPanel /></NexusProvider>);
   });
-  const nav = () => renderer.root.findByProps({ 'aria-label': '편집기 칸' });
+  const nav = () => renderer.root.findByProps({ 'aria-label': 'Parts of the editor' });
   const panes = () => renderer.root.findAllByType('aside');
   const tab = (label: string) => nav().findAllByType('button').find((button) => button.children.includes(label))!;
   expect(nav().findAllByType('button')).toHaveLength(3);
-  expect(tab('목록').props['aria-selected']).toBe(true);
+  expect(tab('List').props['aria-selected']).toBe(true);
   expect(panes()).toHaveLength(1);
   expect(panes()[0]!.props.className).toContain('w-full');
   expect(renderer.root.findAllByType('section')).toHaveLength(0);
@@ -71,33 +71,33 @@ test('phone tabs show one full-width pane, selection opens canvas, and resizing 
   expect(renderer.root.findAllByType('section')).toHaveLength(1);
   expect(panes()).toHaveLength(0);
 
-  await act(async () => tab('실행').props.onClick());
-  expect(tab('실행').props['aria-selected']).toBe(true);
+  await act(async () => tab('Run').props.onClick());
+  expect(tab('Run').props['aria-selected']).toBe(true);
   expect(renderer.root.findAllByType('section')).toHaveLength(0);
   expect(panes()).toHaveLength(1);
   expect(panes()[0]!.props.className).toContain('w-full');
   expect(panes()[0]!.findAllByType('input')).toHaveLength(1);
 
-  await act(async () => tab('목록').props.onClick());
-  expect(tab('목록').props['aria-selected']).toBe(true);
+  await act(async () => tab('List').props.onClick());
+  expect(tab('List').props['aria-selected']).toBe(true);
   expect(panes()).toHaveLength(1);
-  await act(async () => tab('실행').props.onClick());
+  await act(async () => tab('Run').props.onClick());
 
   await act(async () => { phone = false; for (const notify of mediaListeners) notify(); });
-  expect(renderer.root.findAllByProps({ 'aria-label': '편집기 칸' })).toHaveLength(0);
+  expect(renderer.root.findAllByProps({ 'aria-label': 'Parts of the editor' })).toHaveLength(0);
   expect(renderer.root.findAllByType('section')).toHaveLength(1);
   expect(panes()).toHaveLength(2);
   expect(panes()[0]!.props.style.width).toBe(240);
   expect(panes()[1]!.props.style.width).toBe(320);
   await act(async () => {
-    renderer.root.findByProps({ title: 'Collapse workflow list' }).props.onClick();
+    renderer.root.findByProps({ title: 'Hide the list' }).props.onClick();
   });
   expect(panes()[0]!.props.style.width).toBe(40);
 
   await act(async () => { phone = true; for (const notify of mediaListeners) notify(); });
-  expect(tab('실행').props['aria-selected']).toBe(true);
+  expect(tab('Run').props['aria-selected']).toBe(true);
   expect(panes()).toHaveLength(1);
-  await act(async () => tab('목록').props.onClick());
+  await act(async () => tab('List').props.onClick());
   expect(panes()[0]!.props.className).toContain('w-full');
   expect(panes()[0]!.findAllByType('button').some((button) => button.props.title === 'demo.yaml')).toBe(true);
   await act(async () => { phone = false; for (const notify of mediaListeners) notify(); });
@@ -127,9 +127,9 @@ test('a narrow window starts with the run panel folded, opens it on request, and
   await act(async () => { renderer = create(<NexusProvider client={client} queryClient={queryClient}><WorkflowsPanel /></NexusProvider>); });
   const widths = () => renderer.root.findAllByType('aside').map((pane) => pane.props.style.width);
   expect(widths()).toEqual([240, 40]);
-  await act(async () => renderer.root.findAllByProps({ title: 'Expand run panel' })[0]!.props.onClick());
+  await act(async () => renderer.root.findAllByProps({ title: 'Show the run panel' })[0]!.props.onClick());
   expect(widths()).toEqual([240, 320]);
-  await act(async () => renderer.root.findAllByProps({ title: 'Collapse run panel' })[0]!.props.onClick());
+  await act(async () => renderer.root.findAllByProps({ title: 'Hide the run panel' })[0]!.props.onClick());
   expect(widths()).toEqual([240, 40]);
   await act(async () => { narrow = false; for (const notify of mediaListeners) notify(); });
   expect(widths()).toEqual([240, 320]);

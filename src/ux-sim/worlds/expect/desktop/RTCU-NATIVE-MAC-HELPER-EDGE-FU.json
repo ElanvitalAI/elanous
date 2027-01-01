@@ -4,7 +4,7 @@
     "desktop/RTCU-NATIVE-MAC-HELPER-EDGE-FU": {
       "expect": "green",
       "greenSince": "RTCU-NATIVE-MAC-HELPER-EDGE-FU",
-      "reason": "A secure pulse blocks execution. Each incomplete AX reply records its cause and blocks coordinates until a complete read."
+      "reason": "The real Swift helper, started with a made-up AX, refuses a click and a text insert when Secure Input turns on while its AX lookup runs, names why each walk ended early, and stops within 200 ms while a read hangs. The engine keeps coordinates closed until a complete read. Without a Mac nothing is measured."
     }
   }
 }

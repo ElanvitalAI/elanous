@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/fu-edge-win-native-vault-export": {
+      "expect": "green",
+      "greenSince": "FU-EDGE-WIN-NATIVE-VAULT-EXPORT",
+      "reason": "The shipped CLI creates one organization scope request and refuses an invalid name."
+    }
+  }
+}

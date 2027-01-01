@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESIGN-DOCUMENTS-AND-PAGES
+    module: src/ux-sim/sim-world/desktop/DESIGN-DOCUMENTS-AND-PAGES.ts

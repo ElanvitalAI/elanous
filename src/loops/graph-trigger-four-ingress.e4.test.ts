@@ -112,8 +112,18 @@ test('E4: cron, webhook, API, and event share one per-graph registry, lease, and
   });
   expect(legacyWebhook.ok).toBe(false);
   expect(legacyWebhook.error).toContain('TRIGGER-WEBHOOK-ONE-DOOR');
-  expect(() => createWebhookSource().subscribeGraph(graphPath, async () => ({ ok: true, runId: 'unexpected' })))
-    .toThrow(/TRIGGER-WEBHOOK-ONE-DOOR/);
+  const webhookSource = createWebhookSource();
+  let legacyCalls = 0;
+  webhookSource.subscribeGraph(graphPath, async () => {
+    legacyCalls++;
+    return { ok: true, runId: 'unexpected' };
+  });
+  expect(webhookSource.subscriptions()).toEqual([]);
+  await webhookSource.start();
+  expect(await webhookSource.dispatch({ method: 'POST', path: '/hooks/four-ingress', headers: {}, body: '{"item":"wh-1"}' }))
+    .toEqual({ status: 404, body: 'No webhook registered for this route' });
+  expect(legacyCalls).toBe(0);
+  await webhookSource.stop();
 
   const elsStateDir = join(root, 'els');
   mkdirSync(elsStateDir, { recursive: true });

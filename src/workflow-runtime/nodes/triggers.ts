@@ -99,9 +99,19 @@ export async function executeDiscordTriggerNode(
 
 export async function executeManualTriggerNode(
   node: ManualTriggerNode,
-  _ctx: NodeExecContext,
+  ctx: NodeExecContext,
   _deps: WorkflowDeps,
 ): Promise<NodeOutput> {
+  const fields = node.manualTrigger.fields;
+  if (fields) {
+    const input = parseObject(ctx.arguments) ?? {};
+    const missing = Object.entries(fields).filter(([name, field]) => field.required &&
+      (typeof input[name] !== 'string' || !(input[name] as string).trim()));
+    if (missing.length) {
+      const message = `Please provide: ${missing.map(([, field]) => field.label).join(', ')}`;
+      return { ok: false, output: message, error: message, durationMs: 0 };
+    }
+  }
   return {
     ok: true,
     output: {

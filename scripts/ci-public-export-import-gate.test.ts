@@ -3,7 +3,8 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { exportImportCheck, runPublicExportImportGate } from './ci-public-export-import-gate.js';
+import { SPAWN_SYNC_MAX_BUFFER } from '../src/util/spawn-sync-output.js';
+import { exportImportCheck, importsToCompare, runPublicExportImportGate } from './ci-public-export-import-gate.js';
 import { loadExportConfig, selectExportFiles } from './public-export.js';
 
 /** A tiny tracked repo whose public manifest includes src/** and excludes the directive index. */
@@ -59,7 +60,7 @@ test('private checking dependencies remove scenes and companions transitively, b
     }
     writeFileSync(join(root, 'release/public-export.yaml'), 'include: [src/**, apps/pwa/**, src/ux-sim/sim-world/desktop/explicit.test.ts]\nexclude: []\n');
     expect(spawnSync('git', ['add', '-A'], { cwd: root }).status).toBe(0);
-    const tracked = String(spawnSync('git', ['ls-files', '-z'], { cwd: root }).stdout).split('\0').filter(Boolean);
+    const tracked = String(spawnSync('git', ['ls-files', '-z'], { maxBuffer: SPAWN_SYNC_MAX_BUFFER, cwd: root }).stdout).split('\0').filter(Boolean);
     const selected = selectExportFiles(tracked, loadExportConfig(root), root);
     for (const file of Object.keys(files).filter((f) => /\/(private|chain|private-device|uses-device)\.(?:ts|yaml|json)$/.test(f))) expect(selected).not.toContain(file);
     expect(selected).toContain('src/ux-sim/sim-world/desktop/public.ts');
@@ -270,6 +271,19 @@ test('new since the base: a file with an old private import that joins the publi
   });
   expect(got.code).toBe(1);
   expect(got.errors).toContain('src/hidden/old.ts → src/directives/directive-index.ts');
+});
+
+test('new since the base: an old import in untouched files is not compared, and every way to a new one still is', async () => {
+  const root = fixture(), pair = 'src/decisions/proact-meter.ts → src/directives/directive-index.ts';
+  try {
+    writeFileSync(join(root, 'release/public-export.yaml'), 'include:\n  - src/**\nexclude:\n  - src/directives/directive-index*\n');
+    const compared = (...touched: string[]) => importsToCompare(root, [pair], new Set(touched));
+    expect(await compared('src/other.ts', 'docs/a.md')).toEqual([]);
+    for (const touched of ['src/decisions/proact-meter.ts', 'src/directives/directive-index.ts', 'src/directives/directive-index/index.ts', 'src/directives/directive-index.tsx',
+      'release/public-export.yaml', 'scripts/public-export.ts']) expect([touched, await compared(touched)]).toEqual([touched, [pair]]);
+    const byImports = 'src/a.fixture.ts → src/directives/directive-index.ts', listed = 'src/a.ts → src/b.ts';
+    expect(await importsToCompare(root, [byImports, listed], new Set(['src/other.ts']))).toEqual([byImports, listed]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('new since the base: falls back to git archive when git worktree add cannot write .git/worktrees', async () => {

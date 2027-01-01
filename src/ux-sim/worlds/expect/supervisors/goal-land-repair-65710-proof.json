@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65710-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Runs the registered PR #65710 judge fleet scenario through its production entry point and checks the current judge body policy."
+    }
+  }
+}

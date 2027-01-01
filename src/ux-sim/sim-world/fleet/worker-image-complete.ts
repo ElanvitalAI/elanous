@@ -8,8 +8,12 @@ import { simWorldFailure, type SimWorldScenario } from '../types.js';
 import { spotWorld } from './guardian-spot-workers.js';
 
 const shipped = loadSpotPolicy(), demand = new Set(shipped.offers.map(o => o.imageFamily));
-const trial = shipped.replaceOffers.find(o => o.market === 'spot' && !demand.has(o.imageFamily));
-const listed = shipped.offers.find(o => o.provider === 'gcp' && o.market === 'spot' && o.type === trial?.type)!;
+// The by-hand trial offer: one no demand offer uses yet, and once demand has moved to that image (#58361 put demand offers on it, as
+// this cell's done line asks) the by-hand offer with its own smaller disk. A missing offer is a red scene, never a crash at load.
+const byHand = shipped.replaceOffers.filter(o => o.market === 'spot');
+const ownDisk = (o: (typeof byHand)[number]): number => Number(offerArg(o, shipped).diskGb ?? Infinity);
+const trial = byHand.find(o => !demand.has(o.imageFamily)) ?? [...byHand].sort((a, b) => ownDisk(a) - ownDisk(b))[0];
+const listed = shipped.offers.find(o => o.provider === 'gcp' && o.market === 'spot' && o.type === trial?.type);
 const fixed = shipped.replaceOffers.find(o => o.market === 'on-demand')!;
 
 /** What the cloud was asked to start when a person names `id`. */
@@ -29,7 +33,7 @@ async function byId(root: string, id: string) {
 const CASES: Record<string, { title: string; run(root: string): Promise<unknown>; want: unknown }> = {
   'ONE-BY-HAND': { title: 'The new image starts one machine by its offer id', run: root => byId(root, trial?.id ?? 'none'), want: { asked: [trial?.id], refused: false } },
   // 12-24: of twelve x86 spots of one cloud none had worked, and nobody could start one to see why.
-  'KIND-BY-HAND': { title: 'A kind demand also buys can be tried by its offer id', run: root => byId(root, listed.id), want: { asked: [listed.id], refused: false } },
+  'KIND-BY-HAND': { title: 'A kind demand also buys can be tried by its offer id', run: root => byId(root, listed?.id ?? 'none'), want: { asked: [listed?.id], refused: false } },
   'NO-FIXED': { title: 'A fixed server is never bought by id', run: root => byId(root, fixed.id), want: { asked: [], refused: true } },
   'NOT-BY-DEMAND': { title: 'Demand and requests never start an image no demand offer uses yet', async run(root) {
     mkdirSync(root, { recursive: true });
@@ -44,7 +48,7 @@ const CASES: Record<string, { title: string; run(root: string): Promise<unknown>
     } finally { w.restoreEnv(); }
   }, want: { asked: [] } },
   'DISK-OF-ITS-OWN': { title: 'The trial machine gets the smaller disk; machines from the present image keep theirs', async run() {
-    const now = shipped.offers.find(o => o.provider === 'gcp')!, size = (o: typeof now): unknown => offerArg(o, shipped).diskGb;
+    const now = shipped.offers.find(o => o.provider === 'gcp' && o.imageFamily !== trial?.imageFamily)!, size = (o: typeof now): unknown => offerArg(o, shipped).diskGb;
     return { trialIsSmaller: Number(size(trial!)) < Number(size(now)), now: size(now) === shipped.providers.gcp.diskGb };
   }, want: { trialIsSmaller: true, now: true } },
   'WHAT-IS-IN-IT': { title: 'The builder installs pinned tools, keeps one version and copies no login', async run() {

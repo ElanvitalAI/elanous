@@ -5,6 +5,8 @@ import { handAskReference } from '../../kit/mail-route/hand-dedupe.js';
 import tracks from '../../../scripts/coord-tracks.json';
 import type { AcpAudience } from '../../acp/transport/types.js';
 import { resolveAttachmentPath } from '../../boot/attachment-store.js';
+import { handedOn, keptShelf } from '../../boot/attachment-keep.js';
+import { sessionRoot } from '../../session/index.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { LLMToolSpec } from '../../llm/tool-spec.js';
 import { parseApplyField, recordAnnounceApply } from '../../msg/announce.js';
@@ -352,6 +354,7 @@ export async function webMail(audience: AcpAudience | undefined, sessionId: stri
     const paths = attachments.map(id => {
       const path = typeof id === 'string' && resolveAttachmentPath(id);
       if (!path) throw new Error('unknown attachment');
+      handedOn(keptShelf(sessionRoot()), id as string); // the letter names it, and may be read later
       return '[attached] ' + path;
     });
     const body = [requiredString(request.body, 'body'), ...paths].join('\n');

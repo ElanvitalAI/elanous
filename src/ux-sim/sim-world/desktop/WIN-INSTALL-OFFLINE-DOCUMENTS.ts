@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { writePs1File } from '../../../platform/win-ps1-write.js';
 import type { SimWorldScenario } from '../types.js';
 
 const source = readFileSync(new URL('../../../../scripts/install.ps1', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
@@ -32,10 +33,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (!shell) return { ok: true };
     const work = mkdtempSync(join(ctx.universeRoot || tmpdir(), 'offline-documents-'));
     try {
+      // ps1-encoding: not-ps1 offline-folder collision fixture
       writeFileSync(join(work, 'offline'), 'not a folder');
       const script = join(work, 'probe.ps1');
-      // ps1-encoding: ascii only
-      writeFileSync(script, `param([string] $Path)\n$ErrorActionPreference = 'Stop'\n${block('Read-Text')}\n${open}\n$r = Open-InstallerProfile $Path\n[Console]::Out.WriteLine("RESULT=" + $(if ($null -eq $r) { 'none' } else { 'opened' }))\n`);
+      writePs1File(script, `param([string] $Path)\n$ErrorActionPreference = 'Stop'\n${block('Read-Text')}\n${open}\n$r = Open-InstallerProfile $Path\n[Console]::Out.WriteLine("RESULT=" + $(if ($null -eq $r) { 'none' } else { 'opened' }))\n`);
       const run = (path: string) => spawnSync(shell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script, '-Path', path], { encoding: 'utf8' });
       const offline = run(join(work, 'offline', 'WindowsPowerShell', 'profile.ps1'));
       const reachable = join(work, 'Documents', 'WindowsPowerShell', 'profile.ps1');

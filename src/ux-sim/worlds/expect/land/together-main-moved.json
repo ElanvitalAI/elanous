@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TOGETHER-MAIN-MOVED": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "carryReceipt and carryAcrossMain decide reuse after main moves and rerun when overlapping or unknown."
+    }
+  }
+}

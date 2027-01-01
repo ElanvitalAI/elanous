@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-RED-CHECKS-1225-4-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "MAIN-RED-CHECKS-1225-4-REST-REMAINING",
+      "reason": "Three isolated remaining checks run without losing their assertions, and the previously repaired CLI help entries remain visible."
+    }
+  }
+}

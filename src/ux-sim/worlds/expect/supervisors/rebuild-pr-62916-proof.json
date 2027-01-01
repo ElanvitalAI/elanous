@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-62916-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The tray synchronizer carries a workbook to a fake Windows device and returns its output."
+    }
+  }
+}

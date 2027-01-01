@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/WEAVE-VERB-UNIT-TESTS-C1-3": {
+      "expect": "green",
+      "reason": "Both old-form and Weave graph files pass headless-goal-loop and verbs-envelope unit tests.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

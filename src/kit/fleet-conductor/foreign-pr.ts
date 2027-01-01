@@ -1,6 +1,8 @@
 import { clampOpsNumber } from '../ops-values/reader.js';
 import type { ProposalPr, EndedParent } from './proposal-snapshot.js';
 import type { PregateRow } from './pregate-ledger.js';
+import type { GatewayRepair } from './spot-repair.js';
+import { filesAgainstMain } from './real-size.js';
 
 // FLEET-NO-PUSH-FOREIGN-PR (0.4.13 P0 · 12-13 08:2x KST).
 //
@@ -359,6 +361,8 @@ export interface ProposalPorts {
   /** Write the body of a proposal PR · true = written */
   describeProposal?(pr: number, body: string): boolean;
   closeProposal?(pr: number): boolean;
+  /** The files exactly this head changes against main, read from git · null = not read */
+  repairFacts?(target: GatewayRepair): { readonly files: readonly string[] } | null;
   reopenProposal?(pr: number): boolean;
   proposalGit?(args: string[], expectedParent?: string): { status: number | null; stdout: string; stderr?: string };
   sealedGreen?(pr: number, head: string): boolean;
@@ -379,6 +383,8 @@ export interface ProposalOutcome {
 }
 export interface ProposalSweep {
   rows: Record<string, ProposalOutcome>;
+  /** BIG-PR-IS-SAID-ONCE: open PR over the file cap → the head its owner was told about */
+  oversize?: Record<string, string>;
   counts?: { adopted: number; 'landed-after-adopt': number; 'closed-stale': number; open: number; oldestOpenMin: number };
 }
 
@@ -424,7 +430,7 @@ export function fleetPrStep(pr: { readonly number: number; readonly state: strin
 /** FLEET-PR-REGISTERS-ITSELF — a PR of a fleet body has a check only when a goal of the conductor made it. The bodies of any other batch opened
  *  drafts that nobody checked, reviewed or readied (12-23: 16 PRs, none landed). Such a PR now leaves draft, gets its review request and its
  *  check in the tick that first sees it. What fails is tried again next tick: the row on the check queue is written last. */
-export function registerFleetPrs(d: SweepDeps & { ports: { held?(pr: number, view: { title?: string; labels?: readonly string[] }): string | null; prReady?(pr: number): boolean } },
+export function registerFleetPrs(d: SweepDeps & { ports: { held?(pr: number, view: { title?: string; labels?: readonly string[]; body?: string; branch?: string }): string | null; prReady?(pr: number): boolean } },
   ledger: SweepLedger & { goals: Record<string, { pr?: number | null }> }, save: () => void, log: (row: Rec) => void): FleetPrStep[] {
   const { ports, now } = d, p = d.policy.foreignPr;
   let list: readonly ProposalPr[] | null;
@@ -436,12 +442,12 @@ export function registerFleetPrs(d: SweepDeps & { ports: { held?(pr: number, vie
     && !x.headRefName!.startsWith(proposal) && !(x.changedFiles !== undefined && x.changedFiles > p.fileCap) && !ledger.pregates[x.number] && !known.has(x.number)
     && now.getTime() - Date.parse(x.createdAt ?? '') <= p.registerMaxAgeH * 3_600_000);
   const steps: FleetPrStep[] = [], waitedMin = (item: ProposalPr) => Math.round((now.getTime() - Date.parse(item.createdAt!)) / 60_000);
-  const heldWhy = (pr: number, view: { title?: string; labels?: readonly string[] }): string | null => { try { return ports.held?.(pr, view) ?? null; } catch { return 'hold state unreadable'; } };
+  const heldWhy = (pr: number, view: { title?: string; labels?: readonly string[]; body?: string; branch?: string }): string | null => { try { return ports.held?.(pr, view) ?? null; } catch { return 'hold state unreadable'; } };
   for (const item of fresh.sort((a, b) => a.number - b.number)) {
     if (steps.filter(s => !('skip' in s)).length >= p.registerPerTick) break;
     // A held or unfinished one stays so for hours, and the list and the hold file say it. Asking GitHub for each of them was 60
     // questions in every round (12-24 08:35). Only one that could go on is read again.
-    const listed = fleetPrStep({ number: item.number, state: 'OPEN', isDraft: item.isDraft ?? false, head: item.headRefOid, body: item.body }, heldWhy(item.number, { title: item.title, labels: item.labels?.map(x => x.name) }));
+    const listed = fleetPrStep({ number: item.number, state: 'OPEN', isDraft: item.isDraft ?? false, head: item.headRefOid, body: item.body }, heldWhy(item.number, { title: item.title, labels: item.labels?.map(x => x.name), body: item.body, branch: item.headRefName }));
     if ('skip' in listed) { steps.push(listed); log({ kind: 'fleet-pr-registered', ...listed, waitedMin: waitedMin(item) }); continue; }
     const view = ports.prView(item.number);
     if (!view) { steps.push({ pr: item.number, skip: 'unread' }); log({ kind: 'fleet-pr-registered', pr: item.number, skip: 'unread' }); continue; }
@@ -489,24 +495,29 @@ export function sweepProposals(d: SweepDeps, ledger: SweepLedger, save: () => vo
     .replace('\\{pr\\}', '(?<pr>[1-9][0-9]*)').replace('\\{head\\}', '(?<base>[a-f0-9]{12})') + '$');
   const open = new Map<number, OpenProposal>();
   const byId = new Map(list.map(pr => [pr.number, pr]));
+  // BIG-PR-IS-SAID-ONCE (12-31): 87 big pull requests were mailed anew in every sweep. No mail came of it, but the tries cost the node a second turn of the ledger.
+  const told = sweep.oversize ?? {}, stillTold: Record<string, string> = {};
   for (const item of list) {
     if (item.state !== 'OPEN') continue;
     const parent = pattern.exec(item.headRefName ?? '')?.groups?.pr;
     const fleet = parent && item.isCrossRepository === false && item.title?.trim().toLowerCase() === 'fleet proposal for #' + parent;
     if (item.changedFiles !== undefined && item.changedFiles > p.fileCap) {
       const message = `WATCH: PR #${item.number} changes ${item.changedFiles} files (cap ${p.fileCap})`;
-      const sent = ports.alertOversize?.(item.number, item.headRefOid, message);
+      const known = told[item.number] === item.headRefOid, sent = known || ports.alertOversize?.(item.number, item.headRefOid, message);
+      if (sent) stillTold[item.number] = item.headRefOid;
       const live = fleet && ports.prView(item.number);
       const closed = !!live && live.state === 'OPEN' && live.isCrossRepository === false && live.head === item.headRefOid
-        && live.branch === item.headRefName && live.title === item.title && (live.changedFiles ?? 0) > p.fileCap
+        && live.branch === item.headRefName && live.title === item.title && live.base === d.policy.ship.base
+        && (filesAgainstMain(ports.repairFacts, live.branch ? { pr: item.number, branch: live.branch, head: live.head } : null) ?? 0) > p.fileCap   // never closed by GitHub's count, nor when it could not be measured
         && ports.closeProposal?.(item.number) === true;
-      log({ kind: 'oversized-pr', pr: item.number, message, sent, closed });
+      if (!known || closed) log({ kind: 'oversized-pr', pr: item.number, message, sent, closed });
       continue;
     }
     if (item.headRefName && item.baseRefName && (item.baseRefName !== d.policy.ship.base || fleet) &&
         item.isCrossRepository === false && item.isDraft && Number.isSafeInteger(item.number) && pattern.test(item.headRefName)
         && /^[0-9a-f]{40}$/.test(item.headRefOid)) open.set(item.number, { ...item, headRefName: item.headRefName, baseRefName: item.baseRefName, isCrossRepository: false, isDraft: true, createdAt: item.createdAt ?? '' });
   }
+  sweep.oversize = stillTold;
   const at = now.toISOString();
   const pending = new Set(open.keys());
   for (const [id, row] of Object.entries(rows)) {

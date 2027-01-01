@@ -40,7 +40,7 @@ export async function kindTagScene(root: string, name: typeof kindTagCases[numbe
   const ok = Object.entries(expected).every(([id, want]) => placed[id]?.body === want.body && placed[id]?.level === want.level);
   return { ok, placed };
 }
-/** One share for all writing work, release-line order before body level, and `unknown` security held back only by a named security path. */
+/** One share for all writing work, release-line order before body level, and `unknown` security held back like a named class: the server refuses both to a subagent. */
 export async function shareOrderScene(root: string) {
   const dir = join(root, 'loop-agents', 'fleet-conductor'); mkdirSync(dir, { recursive: true });
   const at = '2026-12-22T00:00:00.000Z', p = loadFleetConductorPolicy(), placed: { id: string; body: string }[] = [];
@@ -62,9 +62,9 @@ export async function shareOrderScene(root: string) {
   const facts = { placed: placed.length, lineFirst: firstHundred.filter(x => x.id.startsWith('CELL-')).length, subagents: body(placed), early: body(firstHundred) };
   const unknown = (text: string, security4 = 'unknown') => scheduled({ ...d, policy: { ...d.policy, yield: { ...d.policy.yield, subagentShare: 1 } } },
     row('RISK', 'line', { goal: `Task: ${text} in src/ux-sim/part.ts, shown by src/ux-sim/part.test.ts\n1. steps name scripts/x.ts`, contract: { core: [{ claim: 'c', security4 }] } })).level;
-  const risk = [unknown('change src/ux-sim/plain.ts'), unknown('change src/secret/static-lease.ts'), unknown('change the login'), unknown('change src/ux-sim/plain.ts', 'authz')];
+  const risk = [unknown('change src/ux-sim/plain.ts'), unknown('change src/secret/static-lease.ts'), unknown('change the login'), unknown('change src/ux-sim/plain.ts', 'authz'), unknown('change src/ux-sim/plain.ts', 'none')];
   return { ok: facts.placed === 200 && facts.lineFirst === 100 && facts.subagents >= 40 && facts.subagents <= 80 && facts.early >= 20 && facts.early <= 40
-    && risk.join() === 'L2b,L3,L2b,L3', ...facts, risk };
+    && risk.join() === 'L3,L3,L3,L3,L2b', ...facts, risk };
 }
 /** A goal that names neither what to change nor how the end is seen is a diagnosis: it goes to a child harness, whatever the share says. */
 export async function namedBriefScene(root: string) {

@@ -19,7 +19,7 @@ const sha512 = (data: Buffer) => createHash('sha512').update(data).digest('base6
 function publicFeed(root: string, cliVersion: string, appVersion = VERSION): { fetch: FeedFetch; artifact: Buffer } {
   const artifact = Buffer.from(`synthetic signed installer for ${appVersion}`);
   const cli = Buffer.from(`package/package.json\n${JSON.stringify({ name: 'elanous', version: cliVersion })}`);
-  const unsigned = { v: 1, channels: { stable: { version: appVersion, win32: { version: appVersion, publisherName: 'SimKit', sha256: createHash('sha256').update(artifact).digest('hex'), signature: 'valid', timestamped: true, app: 'elanous', url: 'https://simkit.invalid/installer.exe' } } }, published_at: '2026-12-25T09:00:00.000Z', kid: KID };
+  const unsigned = { v: 1, channels: { stable: { version: appVersion, win32: { version: appVersion, publisherName: 'SimKit', sha256: createHash('sha256').update(artifact).digest('hex'), signature: 'valid', timestamped: true, app: 'elanous', url: 'https://simkit.invalid/feed/stable/win-x64/Elanous-windows-x64-setup.exe' } } }, published_at: '2026-12-25T09:00:00.000Z', kid: KID };
   const pointer = JSON.stringify({ ...unsigned, signature: cryptoSign(null, Buffer.from(canonicalJson(unsigned)), PRIVATE.privateKey).toString('base64') });
   const yml = stringify({ version: appVersion, files: [{ url: 'Elanous-windows-x64-setup.exe', sha512: sha512(artifact), size: artifact.length }], path: 'Elanous-windows-x64-setup.exe', sha512: sha512(artifact), releaseDate: '2026-12-25T09:00:00.000Z' });
   const objects = new Map<string, Buffer | string>([
@@ -46,10 +46,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const verifier = { platform: 'win32' as NodeJS.Platform, run: () => ({ status: 0, stdout: JSON.stringify({ signature: 'valid', timestamped: true, sha256: createHash('sha256').update(feed.artifact).digest('hex') }), stderr: '' }) };
     const priorSystemRoot = process.env.SystemRoot; process.env.SystemRoot = priorSystemRoot ?? '/';
     const common = { policy, trustedKeys: [{ kid: KID, spki: PUBLIC }], verifier, ledgerRoot: root, now: () => new Date('2026-12-25T09:05:00.000Z'), readCliVersion: () => VERSION };
-    const goodCode = await runOutsideUpdateCheck({ nodeId: RELEASE_CHECK_NODE, input: { version: VERSION, previousVersion: '0.4.27' }, outputs: {} }, { ...common, fetchFeed: feed.fetch });
+    const commonOutputs = { 'desktop-win-sign': { outcome: 'ok' }, 'desktop-win-feed-stage': { outcome: 'ok' }, 'desktop-feed-publish': { outcome: 'ok' }, 'approve-win-signed-upload': { outcome: 'ok' } };
+    const goodCode = await runOutsideUpdateCheck({ nodeId: RELEASE_CHECK_NODE, input: { version: VERSION, previousVersion: '0.4.27' }, outputs: commonOutputs }, { ...common, fetchFeed: feed.fetch });
     const mismatchVersion = '0.4.29';
     const mismatchFeed = publicFeed(root, '0.4.27', mismatchVersion);
-    const badCode = await runOutsideUpdateCheck({ nodeId: RELEASE_CHECK_NODE, input: { version: mismatchVersion, previousVersion: VERSION }, outputs: {} }, { ...common, fetchFeed: mismatchFeed.fetch, readCliVersion: () => '0.4.27' });
+    const badCode = await runOutsideUpdateCheck({ nodeId: RELEASE_CHECK_NODE, input: { version: mismatchVersion, previousVersion: VERSION }, outputs: commonOutputs }, { ...common, fetchFeed: mismatchFeed.fetch, readCliVersion: () => '0.4.27' });
     const ledgerPath = join(root, 'release', 'outside-update-check.jsonl');
     const rows = readFileSync(ledgerPath, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { version: string; outcome: string; opCard?: string });
     ctx.recorder.event('release.outside-update-check', { goodCode, badCode, ledgerRows: rows.length, failureCard: Boolean(rows[1]?.opCard) });
@@ -57,10 +58,24 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return { ok: false, diff: `outside check expected OK then FAIL with one ledger row and OP card; got ${JSON.stringify({ goodCode, badCode, rows })}`, reason: 'outside-update-check: mismatch did not fail with ledger row and OP card' };
 
     {
+      // A separate public CLI tarball cannot establish what was bundled in the installer.
+      const inspectRoot = join(root, 'installer-input');
+      const requested: string[] = [];
+      let inspected = '';
+      const inspectCode = await runOutsideUpdateCheck({ nodeId: RELEASE_CHECK_NODE, input: { version: VERSION, previousVersion: '0.4.27' }, outputs: commonOutputs }, {
+        ...common, ledgerRoot: inspectRoot,
+        fetchFeed: (async (input, init) => { requested.push(String(input)); return feed.fetch(input, init); }) as FeedFetch,
+        readCliVersion: (path) => { inspected = readFileSync(path).equals(feed.artifact) ? path : ''; return VERSION; },
+      });
+      if (inspectCode !== 0 || !inspected || requested.some(url => url.endsWith('/elanous.tgz')))
+        return { ok: false, reason: 'inspector did not receive downloaded installer', diff: `expected verified installer and no separate CLI download; observed ${JSON.stringify({ inspectCode, inspected, requested })}` };
+    }
+
+    {
       // The check can start in time but finish after the deadline while downloading or verifying.
       let clock = new Date('2026-12-25T09:05:00.000Z');
       const slowRoot = join(root, 'slow');
-      const slowCode = await runOutsideUpdateCheck({ nodeId: RELEASE_CHECK_NODE, input: { version: VERSION, previousVersion: '0.4.27' }, outputs: {} }, {
+      const slowCode = await runOutsideUpdateCheck({ nodeId: RELEASE_CHECK_NODE, input: { version: VERSION, previousVersion: '0.4.27' }, outputs: commonOutputs }, {
         ...common, ledgerRoot: slowRoot, fetchFeed: feed.fetch, now: () => clock,
         readCliVersion: () => { clock = new Date('2026-12-25T09:10:01.000Z'); return VERSION; },
       });

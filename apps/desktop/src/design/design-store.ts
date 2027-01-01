@@ -15,9 +15,13 @@ import { writeFileSync, lstatSync, readFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import policy from '../../../../graphs/policies/desktop-design-element-menu.yaml';
 import { createDesignStore } from '../../../../src/design/design-store.js';
-import { framePaint, layerLayout, layerPaint } from '../../../../src/design/layer-style-edit.js';
+import { frameSvg, isFreeFrame, type WarpedImage } from '../../../../src/design/free-canvas.js';
+import { boardFramePicture } from '../../../../src/design/board-frame-picture.js';
+import { sharpBlendMode, warpImageToQuad, type WarpedLayer } from '../../../../src/design/warp-image.js';
+import { frameFilePart } from '../../../../src/design/frame-file-name.js';
 import { projectArtifactDirectory } from './project-components.js';
-import type { DesignBoard, DesignFrame, DesignLayer } from './design-model.js';
+import { drawnSvg, drawSheet, inDevice } from '../../../../src/design/device-frames.js';
+import type { DesignFrame, DesignLayer } from './design-model.js';
 import { debug } from '../../../../src/debug/log.js';
 
 type SharpFactory = typeof import('sharp');
@@ -35,7 +39,6 @@ function loadSharpForExport(): Promise<SharpFactory | null> {
   return sharpLoad;
 }
 
-const EXPORT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
 /** Any entry at the path (file, folder or symlink, dangling included) takes the name. */
 function takenName(path: string): boolean {
   try { lstatSync(path); return true; } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
@@ -45,73 +48,81 @@ const EXPORT_NAME_ATTEMPTS = 1000; // not-policy: bound on «-<n>» suffixes tri
 const escapeXml = (text: string) => text.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
 /**
- * The canvas preview (PWA `FramePreview` · `PreviewLayer`) drawn as SVG from the same two contracts the preview follows:
- * `layerLayout` (column · gap · padding · fixed height · clip) and `layerPaint` (fill · foreground colour · radius · font ·
- * single-line body text). A clipped text body gets its own <clipPath> at the layer box, like the preview's overflow:hidden.
- */
-function drawLayer(board: DesignBoard, layer: DesignLayer, x: number, y: number, width: number, clips: { n: number }): { svg: string; height: number } {
-  const v = layerPaint(board, layer);
-  const box = layerLayout(layer);
-  const { fontSize, lineHeight } = v;
-  const [padY, padX] = box.padding;
-  let body = '';
-  let height: number;
-  let defs = '';
-  if (box.column) {
-    let cursor = y + padY;
-    (layer.children ?? []).forEach((child, index) => {
-      if (index > 0) cursor += box.gap;
-      const drawn = drawLayer(board, child, x + padX, cursor, Math.max(0, width - padX * 2), clips);
-      body += drawn.svg;
-      cursor += drawn.height;
-    });
-    height = box.height ?? cursor + padY - y;
-  } else if (v.text !== null) {
-    const text = v.text.replace(/\s+/gu, ' ').trim(); // single line, whitespace collapsed like the preview's nowrap
-    height = box.height ?? padY * 2 + (text ? lineHeight : 0);
-    if (text) {
-      const centered = layer.kind === 'button';
-      const clip = box.clip ? `clip-${clips.n += 1}` : null;
-      if (clip) defs = `<clipPath id="${clip}"><rect x="${x}" y="${y}" width="${width}" height="${height}"/></clipPath>`;
-      body = `<text x="${centered ? x + width / 2 : x + padX}" y="${y + padY + Math.round((lineHeight + fontSize * 0.7) / 2)}"${centered ? ' text-anchor="middle"' : ''}${clip ? ` clip-path="url(#${clip})"` : ''} font-family="${escapeXml(v.fontFamily)}" font-size="${fontSize}" font-weight="${v.fontWeight}" fill="${escapeXml(v.color)}">${escapeXml(text)}</text>`;
-    }
-  } else {
-    height = box.height ?? padY * 2;
-  }
-  const radius = v.radius ?? (layer.kind === 'input' ? 6 : 0);
-  const stroke = layer.kind === 'input' ? ` stroke="${escapeXml(board.themeTokens[layer.tokenRefs.border ?? ''] ?? '#d4d4d4')}" stroke-width="1"` : '';
-  const rect = v.fill || stroke
-    ? `<rect x="${x}" y="${y}" width="${width}" height="${height}" rx="${radius}" fill="${escapeXml(v.fill ?? 'none')}"${stroke}/>`
-    : '';
-  return { svg: `<g data-layer-id="${escapeXml(layer.id)}" aria-label="${escapeXml(layer.name)}" data-y="${y}" data-height="${height}">${defs}${rect}${body}</g>`, height };
-}
-
-/** The persisted frame as an SVG document (exportDesignFrame's one drawing). */
-function renderDesignFrameSvg(board: DesignBoard, frame: DesignFrame): string {
-  let cursor = 0;
-  const clips = { n: 0 };
-  const layers = frame.layers.map((layer) => {
-    const drawn = drawLayer(board, layer, 0, cursor, frame.width, clips);
-    cursor += drawn.height;
-    return drawn.svg;
-  }).join('');
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${frame.width}" height="${frame.height}" viewBox="0 0 ${frame.width} ${frame.height}"><rect width="${frame.width}" height="${frame.height}" fill="${escapeXml(framePaint(board).background)}"/>${layers}</svg>`;
-}
-
-/**
  * Export the persisted frame as SVG, the same drawing rasterized to PNG, and an HTML page embedding it, into the project's
  * git-ignored outputs folder. A re-export never overwrites an earlier one: the first free `<board>-<frame>[-<n>]` name wins.
+ * Any frame the board itself holds is exported, whatever language its id is in; the board id is checked by the store that opens it.
  */
-export async function exportDesignFrame(projectRoot: string, boardId: string, frameId: string): Promise<readonly string[]> {
-  if (!EXPORT_ID.test(boardId) || !EXPORT_ID.test(frameId)) throw new Error('invalid frame id');
+export interface ExportWish { /** 1, 2 or 3 points of the picture for one of the drawing. */ readonly scale?: number; /** The device around the screen. */ readonly body?: boolean }
+export async function exportDesignFrame(projectRoot: string, boardId: string, frameId: string | null, wish: ExportWish = {}): Promise<readonly string[]> {
+  if (wish.scale !== undefined && ![1, 2, 3].includes(wish.scale)) throw new Error('a picture is made at 1, 2 or 3');
   const board = createDesignStore({ projectRoot }).loadBoard(boardId);
-  const frame = board?.frames.find((item) => item.id === frameId);
-  if (!board || !frame) throw new Error('design frame not found');
-  if (!frame.layers.length) throw new Error('empty frame');
-  const svg = renderDesignFrameSvg(board, frame);
+  // Without a frame: all free frames of the board on one sheet.
+  const frame = frameId === null ? undefined : board?.frames.find((item) => item.id === frameId), sheet = frameId === null ? (board?.frames ?? []).filter((item) => item.layers.length && isFreeFrame(item)) : [];
+  if (!board || (frameId !== null && !frame)) throw new Error('design frame not found');
+  if (frame ? !frame.layers.length : !sheet.length) throw new Error('empty frame');
+  const scale = wish.scale ?? 1;
+  // Inside the SVG a frame's parts are called by its id (`url(#…)`), which takes no space, quote or bracket: drawn under the name its file gets.
+  const named = (item: DesignFrame): DesignFrame => ({ ...item, id: frameFilePart(item.id) });
   const sharp = await loadSharpForExport();
-  const png = sharp ? await sharp(Buffer.from(svg)).png().toBuffer() : null;
-  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escapeXml(frame.title)}</title></head><body style="margin:0">${svg}</body></html>`;
+  const cornerLayers: DesignLayer[] = [];
+  if (frame && isFreeFrame(frame) && !wish.body) {
+    const collect = (list: readonly DesignLayer[]): void => {
+      for (const l of list) {
+        if (l.hidden) continue;
+        if (l.kind === 'image' && l.imageSrc && l.style?.corners) cornerLayers.push(l);
+        if (l.children?.length) collect(l.children);
+      }
+    };
+    collect(frame.layers);
+  }
+  const warpedList: Array<{ readonly layer: DesignLayer; readonly warped: WarpedLayer }> = [];
+  const warpedSvgMap = new Map<string, WarpedImage>();
+  if (sharp && cornerLayers.length > 0) {
+    for (const layer of cornerLayers) {
+      const warped = await warpImageToQuad(sharp, layer.imageSrc!, layer.style!.corners!, {
+        opacity: layer.style?.opacity,
+        blend: layer.style?.blend,
+        scale,
+      });
+      if (warped) {
+        warpedList.push({ layer, warped });
+        warpedSvgMap.set(layer.id, { href: warped.dataUrl, x: warped.left, y: warped.top, w: warped.width, h: warped.height });
+      }
+    }
+  }
+  const svg = !frame ? drawnSvg(drawSheet(board, sheet.map(named), { body: wish.body })) : wish.body && isFreeFrame(frame) ? drawnSvg(inDevice(board, named(frame), true)) : boardFramePicture(board, frame, warpedSvgMap.size ? warpedSvgMap : undefined);
+  let png: Buffer | null = null;
+  if (sharp) {
+    if (frame && isFreeFrame(frame) && !wish.body && warpedList.length > 0) {
+      const baseSvg = frameSvg(board, frame, { skipCorners: true });
+      const basePng = await sharp(Buffer.from(baseSvg), { density: 72 * scale }).png().toBuffer();
+      const canvasW = Math.round(frame.width * scale);
+      const canvasH = Math.round(frame.height * scale);
+      const overlays: Array<{ input: Buffer; left: number; top: number; blend: 'over' | 'multiply' | 'screen' | 'overlay' | 'darken' | 'lighten' }> = [];
+      for (const { warped } of warpedList) {
+        const dstLeft = Math.round(warped.left * scale);
+        const dstTop = Math.round(warped.top * scale);
+        const meta = await sharp(warped.png).metadata();
+        const ww = meta.width ?? Math.round(warped.width * scale);
+        const wh = meta.height ?? Math.round(warped.height * scale);
+        const cropLeft = Math.max(0, -dstLeft);
+        const cropTop = Math.max(0, -dstTop);
+        const outLeft = Math.max(0, dstLeft);
+        const outTop = Math.max(0, dstTop);
+        const cropW = Math.min(ww - cropLeft, canvasW - outLeft);
+        const cropH = Math.min(wh - cropTop, canvasH - outTop);
+        if (cropW <= 0 || cropH <= 0) continue;
+        const input = (cropLeft > 0 || cropTop > 0 || cropW < ww || cropH < wh)
+          ? await sharp(warped.png).extract({ left: cropLeft, top: cropTop, width: cropW, height: cropH }).png().toBuffer()
+          : warped.png;
+        overlays.push({ input, left: outLeft, top: outTop, blend: sharpBlendMode(warped.blend) });
+      }
+      png = overlays.length > 0 ? await sharp(basePng).composite(overlays).png().toBuffer() : basePng;
+    } else {
+      png = await sharp(Buffer.from(svg), { density: 72 * scale }).png().toBuffer();
+    }
+  }
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escapeXml(frame?.title ?? board.title)}</title></head><body style="margin:0">${svg}</body></html>`;
   const folder = projectArtifactDirectory(projectRoot, policy.project.outputs_directory, true);
   const ignore = join(folder, policy.project.ignore_filename);
   try { writeFileSync(ignore, `${policy.project.ignore_pattern}\n`, { flag: 'wx' }); }
@@ -120,7 +131,7 @@ export async function exportDesignFrame(projectRoot: string, boardId: string, fr
     if (!lstatSync(ignore).isFile() || readFileSync(ignore, 'utf8').trimEnd() !== policy.project.ignore_pattern) throw new Error('Design artifact folder does not have its expected Git ignore rule');
   }
   for (let attempt = 1; attempt <= EXPORT_NAME_ATTEMPTS; attempt += 1) {
-    const stem = attempt === 1 ? `${boardId}-${frameId}` : `${boardId}-${frameId}-${attempt}`;
+    const name = `${boardId}-${frameId === null ? 'sheet' : frameFilePart(frameId)}`, stem = attempt === 1 ? name : `${name}-${attempt}`;
     const outputs: Array<readonly ['png' | 'svg' | 'html', string | Buffer]> = [...(png ? [['png', png] as const] : []), ['svg', svg], ['html', html]];
     const paths = outputs.map(([extension]) => join(folder, `${stem}.${extension}`));
     // A stem is free only when none of the three formats exists — also when no PNG is written (sharp unavailable), so an

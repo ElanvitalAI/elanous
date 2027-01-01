@@ -4,8 +4,8 @@
 // A: one small file per batch says who owns the start. The starter makes it before it does anything; whoever takes the reservation back makes it
 //    first too. Only one of them can. A starter that lost starts nothing; a reservation with a living starter is not touched until its time is up.
 import { spawnSync } from 'node:child_process';
-import { readFileSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { linkNew } from './turn.js';
 
 type Where = { readonly dir: string };
@@ -26,6 +26,25 @@ export function ownLaunch(d: Where, batchId: string, pid = process.pid): boolean
 export function removeLaunchFiles(d: Where, batchId: string): void {
   rmSync(launchFilePath(d, batchId), { force: true });   // first: a starter that comes now owns a start with nothing in it
   rmSync(launchOwnerPath(d, batchId), { force: true });
+  rmSync(startPath(d, batchId), { force: true });
+}
+
+/** REPAIR-KEEPS-ITS-START: the merge HQ made and sent for a repair, written before the body starts. When the starter ends without a word the body
+ *  goes on, and only this says which commit it began at. `head` = the head of the pull request the merge was made of. */
+interface SentStart { readonly head: string; readonly start: string }
+const startPath = (d: Where, batchId: string): string => join(d.dir, 'launching', `${batchId}.start`);
+export function noteSentStart(d: Where, batchId: string, sent: SentStart): void {
+  const tmp = `${startPath(d, batchId)}.${process.pid}.tmp`;
+  mkdirSync(dirname(tmp), { recursive: true });
+  writeFileSync(tmp, JSON.stringify(sent), { mode: 0o600 });
+  renameSync(tmp, startPath(d, batchId));
+}
+/** null = nothing was sent for this head, or it cannot be read: the repair is then refused at the end, as before. */
+export function sentStart(d: Where, batchId: string, head: string): string | null {
+  try {
+    const sent = JSON.parse(readFileSync(startPath(d, batchId), 'utf8')) as SentStart;
+    return sent.head === head && /^[a-f0-9]{40}$/u.test(sent.start) ? sent.start : null;
+  } catch { return null; }
 }
 
 /** Did this start end without a word? Only looks. */

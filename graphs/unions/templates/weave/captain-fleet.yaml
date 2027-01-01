@@ -1,0 +1,30 @@
+# WEAVE-CAPTAIN-FLEET-TEMPLATE. A captain fleet is one weave: split, lend seats, carry pieces
+# through handover@1, check and gather. The trusted host binds handler:captain-fleet to the
+# real engines: runCaptain (src/kit/grid/captain.ts) groups and runs the pieces, lendSeats
+# (src/kit/fleet-conductor/seat-lease.ts) lends the seats, handover@1 (graphs/units/handover.yaml)
+# carries a piece whose body was cut, readReceipt (src/kit/grid/envelope.ts) checks each reply,
+# and the rows are gathered by the one weave.
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: captain-fleet
+  version: 1.0.0
+  layer: unit
+  purpose: A captain splits work into pieces, lends seats, carries cut pieces on and gathers the checked replies
+cap: L3
+entry: run
+terminal: [ done, no-quorum, conflict, needs-human, cancelled, failed ]
+unit:
+  inputs: [ ask, context, prior ]
+  outputs: [ result, evidence ]
+  exits: [ done, no-quorum, conflict, needs-human, cancelled, failed ]
+nodes:
+  - { id: run, type: agent, recipe: 'handler:captain-fleet', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: no-quorum, type: gate, max_visits: 1 }
+  - { id: conflict, type: gate, max_visits: 1 }
+  - { id: needs-human, type: gate, max_visits: 1 }
+  - { id: cancelled, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
+edges:
+  - { from: run, on: outcome, map: { done: done, no-quorum: no-quorum, conflict: conflict, needs-human: needs-human, cancelled: cancelled, failed: failed } }

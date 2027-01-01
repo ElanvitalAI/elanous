@@ -47,6 +47,7 @@ async function runShippedCase(
     monthSpendUsd?: number;
     maxFixedGate?: number;
     occupiedAws?: string[];
+    useShippedBuyFixedDefault?: boolean;
   },
 ) {
   const calls: string[] = [];
@@ -73,6 +74,7 @@ async function runShippedCase(
       demand_threshold: 1,
     };
     for (const [key, value] of Object.entries(bounds)) {
+      if (key === 'buy_fixed' && opts.useShippedBuyFixedDefault) continue;
       const r = await setOpsValue(
         { key: 'machine-lifecycle.yaml#' + key, value, by: 'GUARDIAN', why: 'SimKit promise check' },
         { stateRoot: root },
@@ -194,6 +196,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           ['keep'],
         );
 
+        // U1 also exercises the unmodified shipped default, without an ops-values override.
+        const shippedDefault = await runShippedCase(join(ctx.universeRoot, 'u1-shipped-default'), {
+          stage: 'test',
+          queueDepth: 3,
+          roomAll: 1,
+          buyFixed: 0,
+          useShippedBuyFixedDefault: true,
+          occupiedAws: ['aws1'],
+        });
+        ctx.recorder.event('scale-out.shipped-default', shippedDefault);
+        assert.deepEqual(shippedDefault.calls, ['escalate:buying a fixed machine is off']);
+        assert.deepEqual(shippedDefault.provisionedNames, []);
+        assert.deepEqual(shippedDefault.rows.filter(r => r.step === 'decide').map(r => r.outcome), ['keep']);
+
         // C1 (gate): excess gate demand within limits -> decide=scale-out, unused aws2, provision->enroll->live once, retire skipped.
         const gateOut = await runShippedCase(join(ctx.universeRoot, 'c1-gate'), {
           stage: 'test',
@@ -291,7 +307,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         return { ok: true };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        return simWorldFailure(message, message);
+        return simWorldFailure(`expected all scale-out scene checks to pass; observed: ${message}`, message);
       }
     },
   },

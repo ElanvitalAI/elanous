@@ -16,7 +16,7 @@ const homes: string[] = [];
 beforeEach(() => {
   const home = mkdtempSync(join(tmpdir(), 'elanous-pty-list-wal-'));
   homes.push(home);
-  setPtyManifestDbPathForTesting(join(home, '.elanous', 'pty', 'manifest.db'));
+  setPtyManifestDbPathForTesting(join(home, 'state', 'pty', 'manifest.db'));
 });
 
 afterAll(() => {
@@ -33,7 +33,7 @@ describe('elanous pty list --all --include-test WAL visibility', () => {
     const home = homes.at(-1)!;
     const result = spawnSync(process.execPath, ['bin/elanous.mjs', 'pty', 'list', '--all', '--include-test'], {
       cwd: process.cwd(),
-      env: { ...process.env, HOME: home, ELANOUS_STATE_DIR: join(home, '.elanous') },
+      env: { ...process.env, HOME: home, ELANOUS_STATE_DIR: join(home, 'state') },
       encoding: 'utf8',
     });
 

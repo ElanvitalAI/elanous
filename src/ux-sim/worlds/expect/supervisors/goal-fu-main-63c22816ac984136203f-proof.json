@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-63C22816AC984136203F-PROOF": {
+      "expect": "green",
+      "reason": "HQ side-ls reports build counts for live Elanous panes.",
+      "greenSince": "GOAL-FU-MAIN-63C22816AC984136203F-PROOF"
+    }
+  }
+}

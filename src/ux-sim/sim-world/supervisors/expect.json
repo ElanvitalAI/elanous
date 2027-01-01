@@ -1,6 +1,7 @@
 {
   "schema": 1,
   "entries": {
+    "supervisors/GOAL-HAND-TUI-CPU-SPIN-MSB1-PROOF": { "expect": "green", "reason": "Host probe and ledger identify a sustained idle hot hand, respect the window and clear it when CPU use stops." },
     "supervisors/GOAL-IMMUNE-FAILURE-OPEN-OVER-4H-KPI-PROOF": {
       "expect": "green",
       "reason": "Synthetic failure intake through live council gather/act/minutes: strict four-hour boundary, KPI row, one recovery summons, dedupe, closure and new incident. Disabling failureSummons makes the scene RED. Process lifecycle edges are not applicable: no process creation."

@@ -1,0 +1,9 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: PHONE-DIARY-LIFT
+    module: src/ux-sim/sim-world/nexus/PHONE-DIARY.ts
+  - id: PHONE-DIARY-CUT-WHILE-DRAWING
+    module: src/ux-sim/sim-world/nexus/PHONE-DIARY.ts
+  - id: PHONE-DIARY-NOTICE-NEVER-SHOWED
+    module: src/ux-sim/sim-world/nexus/PHONE-DIARY.ts

@@ -23,11 +23,29 @@ const HOUR = 60 * MIN; // not-policy: «per hour» = 60 min
 export const stageCapacityPolicyPath = (root = resolve(import.meta.dir, '../../..')) => join(root, 'graphs', 'policies', 'stage-capacity.yaml');
 export const stageCapacityHome = (stateRoot: string) => join(stateRoot, 'stage-capacity');
 
+// Reuse the parsed RNR only while the actual file contents are unchanged.
+let liaisonRnrCache: { source: string; owners: Map<string, string> } | undefined;
+
 /** liaison-map rnr A of a domain (one address) · null otherwise. */
 export function liaisonOwner(domain: string): string | null {
-  const { loadLiaisonMap } = require('../liaison/index.js') as typeof import('../liaison/index.js');
-  const a = loadLiaisonMap()?.rnr.domains.get(domain)?.A;
-  return Array.isArray(a) && a.length === 1 ? String(a[0]).toUpperCase() : null;
+  const { LIAISON_MAP_PATH } = require('../liaison/index.js') as typeof import('../liaison/index.js');
+  const { parseRnr } = require('../liaison/rnr.js') as typeof import('../liaison/rnr.js');
+  try {
+    const source = readFileSync(LIAISON_MAP_PATH, 'utf8');
+    if (liaisonRnrCache?.source !== source) {
+      const map = parse(source);
+      if (map?.schema !== 'liaison-map/1') return null;
+      const errors: string[] = [];
+      const rnr = parseRnr(map.rnr, errors);
+      if (errors.length) return null;
+      const owners = new Map<string, string>();
+      for (const [key, value] of rnr.domains) {
+        if (Array.isArray(value.A) && value.A.length === 1) owners.set(key, String(value.A[0]).toUpperCase());
+      }
+      liaisonRnrCache = { source, owners };
+    }
+    return liaisonRnrCache.owners.get(domain) ?? null;
+  } catch { return null; }
 }
 
 export function loadStageCapacity(path = stageCapacityPolicyPath(), ownerOf = liaisonOwner, stateRoot?: string): StageCapacityPolicy {
@@ -444,7 +462,7 @@ export function gatherReadings(stateRoot: string, nowMs: number, p: StageCapacit
       judge: { queue: evidence?.wholeQueue, waits: evidence?.waitMinutes,
         room: evidence?.cap, throughput: judgeSignsPerHour(stateRoot, nowMs), median: evidence?.waitP50Min,
         hourlyTarget: (require('../stage-slots/live.js') as typeof import('../stage-slots/live.js')).liveThroughputTargets().greensPerHour },
-      train: land, land, 'rail-install': rail,
+      train: land, 'cheap-check': sample('cheap-check'), land, 'rail-install': rail,
     },
     claimable: hands.claimable, handsWorking: hands.handsWorking, handsLive: hands.handsLive, handsSeen: hands.handsSeen,
     idleWithWork: base.idleWithWork ?? hands.idleWithWork,
@@ -502,7 +520,7 @@ export function stageCapacityTick(stateRoot: string, nowMs: number, landTarget: 
 }
 
 /** The self-breach door's flow read for an organ (kit/elan-organ/self-breach-act) · null = no fresh evidence or no such KPI. */
-export function stageFlowRead(stateRoot: string, actor: string, kpi: string, now: Date, maxAgeMin = 30): { kpi: string; dir: 'at_least' | 'at_most'; value: number | null; target: number; held?: string; front?: 'land' } | null {
+export function stageFlowRead(stateRoot: string, actor: string, kpi: string, now: Date, maxAgeMin = 30): { kpi: string; dir: 'at_least' | 'at_most'; value: number | null; target: number; held?: string; front?: 'land'; frontHeld?: true } | null {
   const t = readLatestTable(stateRoot, now.getTime(), maxAgeMin); // not-policy: a table older than six doctor ticks is not a reading
   const { organFlow } = require('./index.js') as typeof import('./index.js');
   const saved = () => t ? organFlow(t, actor, kpi) : null;

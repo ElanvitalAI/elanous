@@ -73,6 +73,39 @@ describe('finished child uncommitted work recovery', () => {
     }
   }, 20_000);
 
+  test('commits an already staged case-only rename without passing its vanished source to git add', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'finished-child-rename-'));
+    const git = (...args: string[]): string => {
+      const result = spawnSync('git', ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', ...args], { cwd: root, encoding: 'utf8' });
+      if (result.status !== 0) throw new Error(result.stderr);
+      return result.stdout.trim();
+    };
+    const old = 'src/self-implement/EXAMPLE.ts';
+    const next = 'src/self-implement/example.ts';
+    try {
+      mkdirSync(join(root, 'src/self-implement'), { recursive: true });
+      git('init', '-q');
+      writeFileSync(join(root, old), 'export const value = 1;\n');
+      git('add', old);
+      git('commit', '-qm', 'base');
+      const base = git('rev-parse', 'HEAD');
+      const events: Array<{ event: string; data: Record<string, unknown> }> = [];
+      await run({
+        createWorktree: async () => ({ path: root, branch: 'fixture', base, resolvedBase: base, invokedHead: base }),
+        implement: async () => {
+          git('mv', old, next);
+          return { ok: true, summary: 'finished' };
+        },
+        writeRunLedger: entry => { events.push({ event: entry.event, data: entry.data }); },
+      }, 'Rename src/self-implement/EXAMPLE.ts to src/self-implement/example.ts', 'worktree-only');
+      expect(events.find(({ event }) => event === 'finished-child-commit')?.data).toMatchObject({ status: 'committed' });
+      expect(git('show', `HEAD:${next}`)).toBe('export const value = 1;');
+      expect(git('status', '--porcelain')).toBe('');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   // FINISHED-CHILD-MERGE-COMMIT (12-10 08:5x XS5): a repair child merges origin/main, resolves the conflict and finishes without
   // committing — git refuses `commit --only <paths>` during a merge («cannot do a partial commit during a merge»), so every
   // LAND-REPAIR capsule aborted. The merge is now concluded with the whole index (a two-parent commit).
@@ -250,6 +283,38 @@ describe('finished child uncommitted work recovery', () => {
       });
       expect(events.find(({ event }) => event === 'finished-child-commit')?.data).toMatchObject({ status: 'committed', paths: ['src/self-implement/example.ts'] });
       expect(git(root, 'show', 'HEAD:src/self-implement/example.ts')).toBe('export const staged = true;');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('a staged rename or missing path does not abort with a fatal pathspec error', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'finished-child-rename-'));
+    const git = (cwd: string, ...args: string[]) => {
+      const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
+      if (result.status !== 0) throw new Error(result.stderr || result.stdout);
+      return result.stdout.trim();
+    };
+    try {
+      git(root, 'init', '-q');
+      mkdirSync(join(root, 'src/self-implement'), { recursive: true });
+      writeFileSync(join(root, 'src/self-implement/OLD.ts'), 'export const v = 1;\n');
+      git(root, 'add', 'src/self-implement/OLD.ts');
+      git(root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'base');
+      const events: Array<{ event: string; data: Record<string, unknown> }> = [];
+      const result = await run({
+        createWorktree: async () => ({ path: root, branch: 'staged-rename' }),
+        implement: async () => {
+          git(root, 'mv', 'src/self-implement/OLD.ts', 'src/self-implement/example.ts');
+          writeFileSync(join(root, 'src/self-implement/example.ts'), 'export const v = 2;\n');
+          return { ok: true, summary: 'renamed' };
+        },
+        writeRunLedger: (entry) => { events.push({ event: entry.event, data: entry.data }); },
+      }, 'Update src/self-implement/OLD.ts and src/self-implement/example.ts');
+      expect(result.ok).toBe(true);
+      expect(result.implementAbortReason).toBeUndefined();
+      expect(events.find(({ event }) => event === 'finished-child-commit')?.data).toMatchObject({ status: 'committed' });
+      expect(git(root, 'show', 'HEAD:src/self-implement/example.ts')).toBe('export const v = 2;');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

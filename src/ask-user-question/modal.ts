@@ -137,7 +137,7 @@ class AskQuestionWalk implements View {
     const q = this.currentQuestion();
     const title = `[${q.header}]  Q ${this.idx + 1}/${this.request.questions.length}`;
     const children: { view: View; size?: number }[] = [
-      { view: new TextView(C.bold(q.question)), size: 1 },
+      { view: new TextView(q.question.split('\n').map((line) => C.bold(line))), size: q.question.split('\n').length },
       { view: new TextView(''), size: 1 },
     ];
     if (this.mode === 'list') {

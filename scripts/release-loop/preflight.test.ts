@@ -216,7 +216,8 @@ test('RELEASE-RUN-LAUNCH-SEAT-GUARD refuses a /tmp CLI imported by an outside wr
     rmSync(sourceRoot, { recursive: true, force: true });
     rmSync(wrapperRoot, { recursive: true, force: true });
   }
-});
+// 출처: R-TST36 (.rules/30-harness/testing-gates.md); two sequential spawnSync('bun', ..., { timeout: 30_000 }) calls exceed Bun's 5s default.
+}, 60_000);
 
 function gitAt(root: string, ...args: string[]): string {
   const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 'test', GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_NAME: 'test', GIT_COMMITTER_EMAIL: 'test@example.invalid' } });

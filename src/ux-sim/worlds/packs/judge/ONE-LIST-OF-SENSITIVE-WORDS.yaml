@@ -1,0 +1,4 @@
+schema: 1
+world: judge
+scenarios:
+  - { id: ONE-LIST-OF-SENSITIVE-WORDS, module: src/ux-sim/sim-world/judge/ONE-LIST-OF-SENSITIVE-WORDS.ts }

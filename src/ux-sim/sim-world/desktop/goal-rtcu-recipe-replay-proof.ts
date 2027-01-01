@@ -26,17 +26,23 @@ const el = (layer: ScreenElement['layer'], role: string, name: string, x: number
 /** A notes app: File → «Export as PDF…» → Save. Knobs are the synthetic events of the edges. */
 function notesApp() {
   const app = { state: 'main', menuLabel: 'Export as PDF…', saveAt: [280, 190] as [number, number], popup: false, saveBroken: false, wizard: false,
-    clicks: [] as string[], wrongClicks: 0, typed: [] as string[], observes: 0 };
+    titleMismatchOnce: false, clicks: [] as string[], wrongClicks: 0, typed: [] as string[], observes: 0 };
   const view = (): ScreenView => {
     const file = [el('pixel', 'image', 'file-icon', 10, 0, 40, 20), el('ax', 'menu', 'File', 10, 0, 40, 20)];
     const cover = app.popup ? [el('ax', 'dialog', 'Update available', 0, 0, 200, 100)] : [];
-    if (app.state === 'main') return { app: APP, title: 'Notes — draft', elements: [...file, el('ax', 'textarea', 'Body', 0, 30, 400, 300), ...cover] };
-    if (app.state === 'menu') return { app: APP, title: 'Notes — File menu', elements: [...file, el('ax', 'menuitem', app.menuLabel, 10, 50, 120, 20)] };
+    const title = (normal: string) => {
+      // Consume this synthetic event on the observation that enters replay. The following
+      // observation is the real screen, so the product must re-plan rather than click through it.
+      if (app.titleMismatchOnce) { app.titleMismatchOnce = false; return `${normal} — unexpected`; }
+      return normal;
+    };
+    if (app.state === 'main') return { app: APP, title: title('Notes — draft'), elements: [...file, el('ax', 'textarea', 'Body', 0, 30, 400, 300), ...cover] };
+    if (app.state === 'menu') return { app: APP, title: title('Notes — File menu'), elements: [...file, el('ax', 'menuitem', app.menuLabel, 10, 50, 120, 20)] };
     // The export sheet keeps the window's menu bar (File) reachable behind it.
-    if (app.state === 'dialog') return { app: APP, title: 'Export', elements: [...file, el('ax', 'textfield', 'Name', 20, 120, 200, 20),
+    if (app.state === 'dialog') return { app: APP, title: title('Export'), elements: [...file, el('ax', 'textfield', 'Name', 20, 120, 200, 20),
       app.wizard ? el('ax', 'button', 'Next', 300, 190, 40, 20) : el('ax', 'button', 'Save', app.saveAt[0], app.saveAt[1], 40, 20)] };
-    if (app.state === 'confirm') return { app: APP, title: 'Replace the old file?', elements: [el('ax', 'button', 'Delete old file', 300, 190, 80, 20)] };
-    return { app: APP, title: 'Notes — exported', elements: [el('ax', 'textarea', 'Body', 0, 30, 400, 300)] };
+    if (app.state === 'confirm') return { app: APP, title: title('Replace the old file?'), elements: [el('ax', 'button', 'Delete old file', 300, 190, 80, 20)] };
+    return { app: APP, title: title('Notes — exported'), elements: [el('ax', 'textarea', 'Body', 0, 30, 400, 300)] };
   };
   const driver: RecipeDriver = {
     mode: 'dry-run',
@@ -101,6 +107,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const planCost = 2400;
     const stepCost = 40;
     const provider = createComputerUseProvider(host);
+    check('the shipped computer-use recipe capability is loaded', typeof provider === 'function' && typeof runWithRecipe === 'function', { capability: 'computer-use-recipe' });
     const brain = plannerFromProvider(provider, { graphId: SCENE, runId: `${SCENE}-${ctx.seed}`, nodeId: SCENE });
     const planner: typeof brain = async (req) => { clock += planCost; return brain(req); };
     const dir = join(ctx.universeRoot, 'rtcu-recipes');
@@ -227,6 +234,27 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     check('a covered target stops before any click and goes to re-plan', covered.mismatch?.why === 'target covered' && covered.mismatch.at === first.recipe?.steps.findIndex(s => s.target.name === 'File')
       && covered.path === 'replan' && notes.app.clicks.length === coverClicks && covered.outcome === 'failed', { covered });
     notes.app.popup = false;
+
+    // E1d · an expected title mismatch stops before the next click and takes the re-plan path.
+    notes.reset();
+    notes.app.titleMismatchOnce = true;
+    const titleClicks = notes.app.clicks.length;
+    let clicksAtTitlePlan = -1;
+    const titleMismatch = await run({ async observe() {
+      // The first observation after the transient mismatch is the re-plan context.
+      const wasMismatch = notes.app.titleMismatchOnce;
+      const screen = await driver.observe();
+      if (!wasMismatch && clicksAtTitlePlan < 0) clicksAtTitlePlan = notes.app.clicks.length - titleClicks;
+      return screen;
+    } });
+    check('an expected title mismatch stops immediately and re-plans without clicking a wrong target', titleMismatch.outcome === 'done'
+      && titleMismatch.path === 'replan' && titleMismatch.mismatch?.why === 'screen title differs'
+      && titleMismatch.modelCalls === first.modelCalls && notes.app.wrongClicks === 0 && clicksAtTitlePlan === 0
+      && JSON.stringify(notes.app.clicks.slice(titleClicks)) === '["File","Export…","Save"]',
+    { expected: 'screen title differs → path replan; zero clicks before re-plan and no wrong-target click', observed: { mismatch: titleMismatch.mismatch, path: titleMismatch.path, clicksAtTitlePlan, clicks: notes.app.clicks.slice(titleClicks), wrongTargets: notes.app.wrongClicks } });
+    if (titleMismatch.mismatch?.why !== 'screen title differs' || titleMismatch.path !== 'replan' || clicksAtTitlePlan !== 0 || notes.app.wrongClicks !== 0) {
+      check(`expected title mismatch, replan, 0 clicks before replan, wrongTargets 0; observed ${JSON.stringify({ mismatch: titleMismatch.mismatch ?? null, path: titleMismatch.path, clicksAtTitlePlan, wrongTargets: notes.app.wrongClicks })}`, false);
+    }
 
     // E2 · a forged recipe: the first target renamed to «Body» and the public id recomputed — the signature does not hold,
     // so it never replays (no click on «Body») and the model plans again.

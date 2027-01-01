@@ -77,7 +77,7 @@ export function windowsWorkspaceGc(port: WorkspaceGcPort, native: WindowsWorkspa
     port.salvage(row);
   }, remove: row => {
     try { port.remove(row); }
-    catch (e) { port.put({ ...row, tombstone: true }); native.row('tombstone', row.path, String(e)); throw e; }
+    catch (e) { row.tombstone = true; port.put({ ...row }); native.row('tombstone', row.path, String(e)); throw e; }
   } };
 }
 export function windowsWorkspaceDoctor(port: WindowsWorkspacePort, root: string): void {

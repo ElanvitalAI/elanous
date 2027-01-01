@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-8271431386F0C1F305FD-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "칸: FU-MAIN-8271431386F0C1F305FD · SCENE-AUTHOR-F003491D215022BB8F4DCFA0; real OP CEO tick entry point passes on both engines and the frozen-clock mutation exceeds the literal 150000 ms deadline."
+    }
+  }
+}

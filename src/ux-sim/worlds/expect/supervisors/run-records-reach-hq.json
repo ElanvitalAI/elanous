@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RUN-RECORDS-REACH-HQ": {
+      "expect": "green",
+      "reason": "No fc-* folder is deleted while HQ lacks its records.",
+      "greenSince": "2026-12-29 RUN-RECORDS-REACH-HQ"
+    }
+  }
+}

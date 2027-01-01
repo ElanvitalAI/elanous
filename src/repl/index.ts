@@ -741,6 +741,7 @@ export function buildReplTools(options: {
       observeGraphProgress: options.onGraphProgress,
       // APP-BUILD-LOCAL-PATH: without a member connection app_build builds in a workspace under the REPL cwd.
       localAppBuildCwd: () => process.cwd(),
+      appBuildProjectCwd: () => process.cwd(),
       requestConfirmation: async (prompt) => (await graphApprover?.(prompt))?.approved ?? false,
       // Timeout, a cancelled turn or a missing channel are not an owner refusal: callers hold the node instead.
       requestDecision: async (prompt: string, signal?: AbortSignal, decisionOptions?: { readonly timeoutMs?: number }) =>

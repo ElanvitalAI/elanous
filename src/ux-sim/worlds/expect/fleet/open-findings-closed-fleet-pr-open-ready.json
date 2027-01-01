@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/OPEN-FINDINGS-CLOSED-FLEET-PR-OPEN-READY": {
+      "expect": "green",
+      "greenSince": "0.4.30",
+      "reason": "Child-harness delivery passes its own pregate result to the PR creation boundary; missing proof opens a draft with a reason.",
+      "productFiles": ["src/worker/fleet-child-harness.ts", "src/worker/capsule-salvage-push.ts"]
+    }
+  }
+}

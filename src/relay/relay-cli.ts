@@ -120,6 +120,9 @@ export function registerRelayCommand(
     )
     .option("--managed-host-issuers <file>", "Owner-only JSON issuer IDs to Ed25519 PUBLIC keys; enables managed enrollment")
     .option("--published-sites", "Serve pages members published from the member server (needs --public-domain, --member-required and the member service token)")
+    .option("--device-tickets", "Admit a member's small devices by tickets their own computer names (needs --member-required)")
+    .option("--outside-lines", "Carry browsers to the terminals of computers whose owner opened them to the outside (needs --public-domain)")
+    .option("--whole-host [terminals]", "Serve one company's own address and no members: every request of --public-user-id goes to --public-server-id as it is; the value names another computer for its terminals")
     .option("--port <port>", "Listening port", "8765")
     .option(
       "--public-domain <domain>",
@@ -182,6 +185,9 @@ export function registerRelayCommand(
         trustedHostKeys: string;
         managedHostIssuers?: string;
         publishedSites?: boolean;
+        deviceTickets?: boolean;
+        outsideLines?: boolean;
+        wholeHost?: string | true;
         port: string;
         publicDomain?: string;
         publicServerId?: string;
@@ -207,7 +213,7 @@ export function registerRelayCommand(
           startRelayServer,
         } = await import("./relay-server.js");
         const publicUserId =
-          opts.publicDomain && !opts.publicDispatchConfig
+          opts.publicDomain && !opts.publicDispatchConfig && !opts.wholeHost
             ? resolvePublicAppUserId(opts.publicUserId)
             : opts.publicUserId;
         const resolvedOpts = {
@@ -235,6 +241,10 @@ export function registerRelayCommand(
             "--visitor-write-config requires public domain, member-required and public-read config",
           );
         }
+        if (opts.deviceTickets && !opts.memberRequired) throw new Error("--device-tickets requires --member-required");
+        if (opts.outsideLines && !opts.publicDomain) throw new Error("--outside-lines requires --public-domain");
+        if (opts.wholeHost && (opts.memberRequired || opts.managedHostIssuers || !opts.publicServerId))
+          throw new Error("--whole-host serves no members and requires --public-server-id");
         if (opts.publishedSites && (!opts.publicDomain || !opts.memberRequired))
           throw new Error("--published-sites requires --public-domain and --member-required");
         const memberOptions = opts.memberRequired
@@ -254,6 +264,7 @@ export function registerRelayCommand(
               const { enrollmentPolicy } = await import("./enrollment-policy.js");
               return {
                 memberRequired: true,
+                ...(opts.deviceTickets ? { deviceTickets: true } : {}),
                 hostOwnerMemberIds: loadRelayHostOwners(opts.hostOwnerMembers!),
                 validateMemberToken: createNexusRelayMemberVerifier(
                   opts.memberNexusUrl!,
@@ -384,6 +395,8 @@ export function registerRelayCommand(
               ? { publicServerId: opts.publicServerId }
               : {}),
             ...(publicUserId ? { publicUserId } : {}),
+            ...(opts.outsideLines ? { outsideLines: true } : {}),
+            ...(opts.wholeHost ? { wholeHost: typeof opts.wholeHost === "string" ? { terminals: opts.wholeHost } : {} } : {}),
             ...(publicDispatchRoutes ? { publicDispatchRoutes } : {}),
             ...(appKillSwitch ? { appKillSwitch } : {}),
             ...(publicListedApps ? { publicListedApps } : {}),

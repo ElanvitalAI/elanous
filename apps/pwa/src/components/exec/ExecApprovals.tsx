@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DaemonClient, ExecRequestDetail } from '@/lib/daemon-client';
 import { useWords } from '@/lib/screen-words';
+import { FINGER_WORDS, yesIsHere } from '@/lib/finger-needed';
 import { createGraphApprovalsApi, graphApprovalErrorText, type GraphApproval, type GraphApprovalDecision } from '@/lib/graph-approvals-api';
 
 type Approval = ExecRequestDetail['approvals'][number];
@@ -33,11 +34,11 @@ export function ExecApprovals({ client, approvals, onDecided, onPendingChange, o
       onPendingChange(0);
       return () => { sequence.current += 1; };
     }
-    void api.list().then(response => {
+    void api.list(onPage).then(response => {
       if (sequence.current === current) reportPending(response.items);
     }).catch(err => { if (sequence.current === current) setError(graphApprovalErrorText(err, 'list')); });
     return () => { sequence.current += 1; };
-  }, [api, keys]);
+  }, [api, keys, onPage]);
 
   async function decide(approval: Approval, decision: GraphApprovalDecision) {
     const key = approvalKey(approval);
@@ -52,7 +53,7 @@ export function ExecApprovals({ client, approvals, onDecided, onPendingChange, o
       setDecided(nextDecisions);
       reportPending(pending, nextDecisions);
       onDecided();
-      const response = await api.list();
+      const response = await api.list(onPage);
       if (sequence.current === current) reportPending(response.items, nextDecisions);
     } catch (err) {
       if (sequence.current === current) setError(graphApprovalErrorText(err, 'decide'));
@@ -67,12 +68,13 @@ export function ExecApprovals({ client, approvals, onDecided, onPendingChange, o
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     <ul className="space-y-2">{approvals.map(approval => {
       const key = approvalKey(approval);
-      const isPending = pending.some(item => approvalKey(item) === key);
+      const waiting = pending.find(item => approvalKey(item) === key), isPending = !!waiting;
+      const inTheApp = isPending && waiting?.irreversible !== false && !yesIsHere();
       return <li key={key} className="rounded-lg border border-border bg-background px-4 py-3 text-sm">
         <p className={onPage ? 'break-words' : undefined}>{approval.message}</p>
         {decided[key] ? <p className="mt-2 text-muted-foreground">{decided[key] === 'approved' ? said('승인됨', 'Approved') : said('보류됨', 'Held')}</p>
-          : isPending ? <div className="mt-2 flex gap-2">
-            <button type="button" disabled={busy !== null} onClick={() => void decide(approval, 'approved')} className={onPage ? 'min-h-11 min-w-24 rounded-lg bg-primary px-4 py-2 font-medium text-primary-foreground disabled:opacity-50' : 'rounded-lg bg-primary px-3 py-1 text-primary-foreground disabled:opacity-50'}>{said('승인', 'Approve')}</button>
+          : isPending ? <div className="mt-2 flex flex-wrap gap-2">{inTheApp && <p data-el="approval.in-the-app" className="basis-full text-xs text-muted-foreground">{t(FINGER_WORDS)}</p>}
+            {!inTheApp && <button type="button" disabled={busy !== null} onClick={() => void decide(approval, 'approved')} className={onPage ? 'min-h-11 min-w-24 rounded-lg bg-primary px-4 py-2 font-medium text-primary-foreground disabled:opacity-50' : 'rounded-lg bg-primary px-3 py-1 text-primary-foreground disabled:opacity-50'}>{said('승인', 'Approve')}</button>}
             <button type="button" disabled={busy !== null} onClick={() => void decide(approval, 'rejected')} className={onPage ? 'min-h-11 min-w-24 rounded-lg border border-border px-4 py-2 font-medium disabled:opacity-50' : 'rounded-lg border border-border px-3 py-1 disabled:opacity-50'}>{said('보류', 'Hold')}</button>
           </div> : <p className="mt-2 text-muted-foreground">{said('대기 중인 승인이 아닙니다.', 'This approval is not waiting.')}</p>}
       </li>;

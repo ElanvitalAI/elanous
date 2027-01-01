@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/A-BROKEN-EDGE-ROW-IS-A-FOLLOW-UP": {
+      "expect": "green",
+      "greenSince": "0.5.1",
+      "reason": "A row that one review calls broken at the edge is written at the cell and the cell signs; a core row, an old finding, a new core finding or a gap about a secret holds, and a review of older code or without the scene is asked again once for each state of the code."
+    }
+  }
+}

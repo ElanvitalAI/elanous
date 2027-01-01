@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63121-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-63121-PROOF",
+      "reason": "The existing graph build history and the bounded, redacted version log remain readable through product routes."
+    }
+  }
+}

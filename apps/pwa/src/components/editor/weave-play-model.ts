@@ -11,7 +11,21 @@
 //          fields (status · pausedAt · steps) — no guess from timing / 수복과 인계 = a refusal keeps its server lines; a
 //          live edit value that is not JSON is sent as text; an unknown output kind falls into «json».
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
-import { runOverlay, type OverlayNodeState, type RunOverlay, type RunOverlayLedger } from '../workflows/run-overlay';
+import { outcomeState, runOverlay, type OverlayNodeState, type RunOverlay, type RunOverlayLedger } from '../workflows/run-overlay';
+import type { RunStep } from '../../../../../src/self-implement/run-step-types';
+
+/** Failed nodes in the current ledger state and their earliest recorded failure reason. */
+export function failedPlaySteps(steps: readonly RunStep[]): { node: string; reason: string | null }[] {
+  const nodes = new Map<string, { failed: boolean; reason: string | null }>();
+  for (const step of [...steps].sort((a, b) => a.seq - b.seq)) {
+    if (step.type !== 'node-exit') continue;
+    const failed = outcomeState(step.outcome) === 'failed';
+    const prior = nodes.get(step.node);
+    const reason = prior?.reason ?? (failed && step.reason?.trim() ? step.reason : null);
+    nodes.set(step.node, { failed, reason });
+  }
+  return [...nodes].filter(([, value]) => value.failed).map(([node, value]) => ({ node, reason: value.reason }));
+}
 import type { NodeRunStatus } from '../workflows/run-status-helpers';
 import type { EdgeReport, EdgeRow, PlayAbResponse, PlayAssumptionSet, PlayAssumptionsDoc, PlayOutput, PlayRequest, PlayResponse, PlayResult } from '../../../../../src/nexus/api/weave-play-wire';
 import weavePlayPolicyPack from '../../../../../graphs/policies/weave-play.yaml';

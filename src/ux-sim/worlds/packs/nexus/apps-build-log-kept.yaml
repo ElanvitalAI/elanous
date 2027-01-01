@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: APPS-BUILD-LOG-KEPT
+    module: src/ux-sim/sim-world/nexus/apps-build-log-kept.ts

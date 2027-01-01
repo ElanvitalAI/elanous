@@ -111,10 +111,12 @@ export function foldWorldInto(fold: WorldFold, events: readonly (ResourceLedgerE
   return fold;
 }
 
-/** Judge a fold against `now` — never mutates the fold (each actor is copied before its seen/heartbeat is settled). */
-export function finishWorld(fold: WorldFold, now: Date): WorldView {
+/** Judge a fold against `now` — never mutates the fold (each actor is copied before its seen/heartbeat is settled).
+ *  `only` = the actors that are asked for; the others are neither copied, judged nor sorted. */
+export function finishWorld(fold: WorldFold, now: Date, only?: (a: Pick<WorldActor, 'id' | 'kind' | 'host'>) => boolean): WorldView {
   const actors: WorldActor[] = [];
   for (const a0 of fold.m.values()) {
+    if (only && !only(a0)) continue;
     // A HEAL tombstone hides only the stale VM. Discovery or registration makes it visible again.
     if (a0.kind === 'vm' && a0.meta.shadowRetired === true && !a0.registered && !a0.present && a0.declaredState === 'off') continue;
     const a = { ...a0 };

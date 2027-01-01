@@ -4,9 +4,15 @@
 //
 // 기존 `/settings` page.tsx 의 본문 전체를 컴포넌트로 추출.
 
+import { SentenceWithCode } from '@/components/ui/SentenceWithCode';
 import Link from 'next/link';
-import { useWords } from '@/lib/screen-words';
-import { useCallback, useEffect, useState } from 'react';
+import { useKorean, useWords } from '@/lib/screen-words';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useDesktopShell } from '@/lib/desktop-menu-tree';
+import { useDesktopView } from '@/lib/use-desktop-view';
+import { PageFrame, PageSection } from '@/components/shell/PageFrame';
+import { PlainError } from '@/components/shell/PlainError';
+import { PwaRolePicker } from '@/components/shell/PwaRolePicker';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { useTheme, PWA_THEMES, THEME_LABELS } from '@/components/providers/ThemeProvider';
 import {
@@ -28,21 +34,37 @@ import {
   PUSHCUT_SECRET_ID,
   type PushcutBinding,
 } from '@/lib/pushcut-runtime';
-import {
-  enableNotifications,
-  disableNotifications,
-  getNotificationStatus,
-  type NotificationStatus,
-} from '@/lib/web-push';
+import { NoticeSettingsCard } from '@/components/notices/NoticeSettingsCard';
+import { SELECT_CLASS, SettingsCard } from './SettingsCard';
+import { DesktopAccountCard } from './DesktopAccountCard';
+import { CrashNotesCard } from './CrashNotesCard';
+import { SettingsBrokenNote } from './SettingsBrokenNote';
+import { DesktopAdvancedCard } from './DesktopAdvancedCard';
+import { DesignCloudCard } from '@/components/design/CloudChoice';
+import { ChatCopyCard } from './ChatCopyCard';
+import { MissingChatsCard } from './MissingChatsCard';
+import { DesktopViewCard } from './DesktopViewCard';
+import { ScreenSettingsCards } from './ScreenSettingsCards';
+import { StageEffectsCard } from './StageEffectsCard';
+import { TerminalLookCard } from './TerminalLookCard';
+import { UiScaleCard } from './UiScaleCard';
+import { WorkingPlaceCard } from './WorkingPlaceCard';
 import { QuickSetupCard } from './QuickSetupCard';
+import { LiveTalkCard } from './LiveTalkCard';
 import { ObsidianSkillsCard } from './ObsidianSkillsCard';
 import { ChildLlmPreferenceCard } from './ChildLlmPreferenceCard';
 import { AnswerDepthCard } from './AnswerDepthCard';
 import { WelcomeCard } from './WelcomeCard';
+import { PhoneDiaryCard } from '../diary/PhoneDiaryPage';
 import { AdvancedSetupMap } from './AdvancedSetupMap';
 import { ConnectTokenCard } from './ConnectTokenCard';
 import { PlatformConnectionsCard } from './PlatformConnectionsCard';
 import { ChannelBotSetupCard } from './ChannelBotSetupCard';
+import { OwnToolServersCard } from './OwnToolServers';
+import { HouseDevicesCard } from './HouseDevicesCard';
+import { GuestDayCard } from './GuestDayCard';
+import { HOUSE_DEVICES_PATH } from '../../../../../src/device-door/house-devices-contract';
+import { surfaceForwards } from '@/lib/daemon-config';
 import { PushcutSettingsCard } from './PushcutSettingsCard';
 import { IntentPanelSettingsCard } from './IntentPanelSettingsCard';
 import { ChatRoutingCard } from './ChatRoutingCard';
@@ -50,7 +72,9 @@ import { FastReplyCard } from './FastReplyCard';
 import { NotesMetricsCard } from './NotesMetricsCard';
 import { OcrPrefsCard } from './OcrPrefsCard';
 import { LlmHostsCard } from './LlmHostsCard';
+import { SpokenAnswersCard } from './SpokenAnswersCard';
 import { VoicePrefsCard } from './VoicePrefsCard';
+import { LiveEyesLimitCard } from './LiveEyesLimitCard';
 import { VoiceModelTierCard } from './VoiceModelTierCard';
 import { LlmModelTierCard } from './LlmModelTierCard';
 import { TtsModelTierCard } from './TtsModelTierCard';
@@ -60,7 +84,9 @@ import { LlmCatalogCard } from './LlmCatalogCard';
 import { ProviderCatalogCard } from './ProviderCatalogCard';
 import { BudgetGuardWatcher } from './BudgetGuardWatcher';
 import { PersonaCard } from './PersonaCard';
+import { WritingStyleCard } from './WritingStyleCard';
 import { BuildInfoCard } from './BuildInfoCard';
+import { VirtualPcsCard } from './VirtualPcsCard';
 
 const PROVIDER_OPTIONS = ['', 'claude', 'gemini', 'grok', 'codex'];
 
@@ -72,24 +98,21 @@ export function MermaidThemeSelector() {
     writeMermaidThemePreference(value);
   };
   return (
-    <section className="space-y-3">
-      <h2 className="text-sm font-medium">Mermaid theme</h2>
-      <p className="text-xs text-muted-foreground">{t('Auto uses the light default diagram theme. A note’s init theme directive takes precedence.')}</p>
-      <div className="flex flex-wrap gap-2" role="group" aria-label="Mermaid theme">
+    <SettingsCard title={t('Mermaid theme')} lead={t('Auto uses the light default diagram theme. A note’s init theme directive takes precedence.')}>
+      <div className="flex flex-wrap gap-2" role="group" aria-label={t('Mermaid theme')}>
         {MERMAID_THEME_PREFERENCES.map((choice) => (
           <Button
             key={choice}
             type="button"
             variant={mermaidTheme === choice ? 'default' : 'outline'}
-            size="sm"
             aria-pressed={mermaidTheme === choice}
             onClick={() => chooseMermaidTheme(choice)}
           >
-            {choice === 'auto' ? t('Auto') : choice}
+            {choice === 'auto' ? t('Auto') : t(choice)}
           </Button>
         ))}
       </div>
-    </section>
+    </SettingsCard>
   );
 }
 
@@ -156,18 +179,85 @@ interface PushcutState {
   pendingSecretValue?: string;
 }
 
+/** Opens the closed part of the page that holds `id`, if there is one. */
+function openPart(id: string): void {
+  const part = document.getElementById(id)?.closest('details');
+  if (part) part.open = true;
+}
+
+/** Two small cards beside each other; one that is not there leaves no hole. */
+const PAIR = 'grid items-start gap-3 md:grid-cols-2';
+
+function Group({ id, title, children }: { readonly id: string; readonly title: string; readonly children: ReactNode }) {
+  return (
+    <div id={id} className="scroll-mt-4">
+      <PageSection title={<span className="text-base">{title}</span>}><div className="space-y-3">{children}</div></PageSection>
+    </div>
+  );
+}
+
+function Labelled({ label, children }: { readonly label: string; readonly children: ReactNode }) {
+  return <label className="block space-y-1 text-xs"><span className="font-medium">{label}</span>{children}</label>;
+}
+
+const Dot = ({ tone }: { readonly tone: string }) => <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${tone}`} aria-hidden />;
+
+/** Keep protocol diagnostics useful without putting daemon identifiers in the
+ * person's screen language. Unknown failures intentionally collapse to a
+ * stable sentence; the raw exception is not product copy. */
+export function localizedDiagnostic(raw: string | undefined, t: ReturnType<typeof useWords>): string {
+  if (!raw) return t('The service could not be reached.');
+  const status = /\bHTTP\s+(\d{3})\b/u.exec(raw)?.[1];
+  if (status) return t('The request failed with status {status}.', { status });
+  if (raw === 'health.ok=false') return t('The service returned an unusable response.');
+  return t('The service could not be reached.');
+}
+
+/** A tool's description is written for the AI, some of them in Korean: an English screen shows the name alone. */
+export function inScreenLanguage(text: string, korean: boolean): string | undefined {
+  return korean || !/[가-힣]/u.test(text) ? text : undefined;
+}
+
+export function localizedAuthReason(reason: string, t: ReturnType<typeof useWords>): string {
+  const known = ['same-origin', 'bearer-match', 'temp-token', 'bearer-mismatch', 'bearer-length-mismatch',
+    'missing-auth-header', 'no-bearer-configured', 'untrusted-same-origin-peer', 'setup-scope-denied'];
+  return known.includes(reason) ? t(reason) : t('Unknown authentication reason');
+}
+
+/** The words of Sec-Fetch-Site. A word that is not in the list is shown as it came. */
+export function localizedHeader(value: string | null, t: ReturnType<typeof useWords>): string {
+  if (value === null || value === '') return t('Not provided');
+  if (value === 'same-origin') return t('same-origin');
+  if (value === 'cross-site') return t('cross-site');
+  if (value === 'same-site') return t('same-site');
+  if (value === 'none') return t('none');
+  return value;
+}
+
 export function SettingsPanel() {
   const t = useWords();
-  const { config, setConfig, client, sessionId } = useDaemon();
-  // `#bearer-token` 으로 들어오면(웹 터미널 «토큰 없음» 안내의 링크) 그 칸으로 바로 가서 포커스한다.
+  const korean = useKorean();
+  const { config, setConfig, client, sessionId, daemonAvailable } = useDaemon();
+  const { desktop } = useDesktopShell();
+  const simple = useDesktopView()[0] === 'simple' && desktop;
+  // A link to one place of this page (`/settings#voice`, `/settings#bearer-token`) opens the closed part it is in and goes there.
   useEffect(() => {
-    if (typeof window === 'undefined' || window.location.hash !== '#bearer-token') return;
-    const t = window.setTimeout(() => {
-      const el = document.getElementById('bearer-token');
-      el?.scrollIntoView({ block: 'center' });
-      (el as HTMLInputElement | null)?.focus();
-    }, 50);
-    return () => window.clearTimeout(t);
+    if (typeof window === 'undefined') return;
+    let timer: number | undefined;
+    const go = () => {
+      const id = window.location.hash.slice(1);
+      if (!id) return;
+      clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        openPart(id);
+        const el = document.getElementById(id);
+        el?.scrollIntoView({ block: id === 'bearer-token' ? 'center' : 'start' });
+        if (id === 'bearer-token') (el as HTMLInputElement | null)?.focus();
+      }, 50);
+    };
+    go();
+    window.addEventListener('hashchange', go);
+    return () => { clearTimeout(timer); window.removeEventListener('hashchange', go); };
   }, []);
   const { theme, setTheme } = useTheme();
   const [health, setHealth] = useState<HealthState>({ status: 'idle' });
@@ -178,74 +268,6 @@ export function SettingsPanel() {
   const [screenshotNonce, setScreenshotNonce] = useState(0);
   const [pushcut, setPushcut] = useState<PushcutState>({ status: 'idle' });
   const [pushcutNonce, setPushcutNonce] = useState(0);
-  // Service Worker Phase 3 — Web Push notification state.
-  const [pushNotif, setPushNotif] = useState<NotificationStatus>(() => ({
-    supported: false,
-    permission: 'unknown',
-    cachedId: null,
-    cachedLabel: null,
-  }));
-  const [pushBusy, setPushBusy] = useState(false);
-  const [pushError, setPushError] = useState<string | null>(null);
-  useEffect(() => {
-    setPushNotif(getNotificationStatus());
-  }, []);
-  const refreshPushStatus = useCallback(() => {
-    setPushNotif(getNotificationStatus());
-  }, []);
-  const handleEnableNotifications = useCallback(async (): Promise<void> => {
-    setPushBusy(true);
-    setPushError(null);
-    try {
-      const r = await enableNotifications({
-        baseUrl: config.baseUrl,
-        ...(config.token ? { token: config.token } : {}),
-      });
-      if (r.status === 'enabled') {
-        toast.success('Notifications enabled');
-      } else if (r.status === 'permission-denied') {
-        toast.error('Permission denied — enable in browser/iOS settings');
-      } else if (r.status === 'unsupported') {
-        toast.error(`Push not supported: ${r.reason}`);
-      } else {
-        setPushError(r.reason);
-        toast.error(`Enable failed: ${r.reason}`);
-      }
-    } finally {
-      setPushBusy(false);
-      refreshPushStatus();
-    }
-  }, [config.baseUrl, config.token, refreshPushStatus]);
-  const handleDisableNotifications = useCallback(async (): Promise<void> => {
-    setPushBusy(true);
-    try {
-      await disableNotifications({
-        baseUrl: config.baseUrl,
-        ...(config.token ? { token: config.token } : {}),
-      });
-      toast.success('Notifications disabled');
-    } finally {
-      setPushBusy(false);
-      refreshPushStatus();
-    }
-  }, [config.baseUrl, config.token, refreshPushStatus]);
-  const handleTestNotification = useCallback(async (): Promise<void> => {
-    if (!config.baseUrl) return;
-    try {
-      const res = await fetch(`${config.baseUrl.replace(/\/$/, '')}/v1/push/test`, {
-        method: 'POST',
-        ...(config.token ? { headers: { authorization: `Bearer ${config.token}` } } : {}),
-      });
-      if (!res.ok) {
-        toast.error(`Test failed: HTTP ${res.status}`);
-        return;
-      }
-      const body = (await res.json()) as { delivered?: number; attempted?: number };
-      toast.success(`Test sent: ${body.delivered ?? 0} / ${body.attempted ?? 0} delivered`);
-    } catch (e) {
-      toast.error(`Test failed: ${e instanceof Error ? e.message : String(e)}`);
-    }
-  }, [config.baseUrl, config.token]);
   // Add-binding form state
   const [newToken, setNewToken] = useState('');
   const [newSessionId, setNewSessionId] = useState('');
@@ -493,23 +515,23 @@ export function SettingsPanel() {
         secretRef: res.ref,
         pendingSecretValue: newValue,
       }));
-      toast.success('Pushcut secret rotated · copy + paste into iPhone Shortcut');
+      toast.success(t('New secret made. Copy it into the iPhone Shortcut now.'));
     } catch (e) {
       const reason = e instanceof Error ? e.message : String(e);
-      toast.error(`secret rotate failed: ${reason}`);
+      toast.error(t('The secret was not changed.'), { description: reason });
     } finally {
       setRotating(false);
     }
-  }, [client]);
+  }, [client, t]);
 
   const handleAddBinding = useCallback(async (): Promise<void> => {
     if (!newToken.trim()) {
-      toast.error('token required');
+      toast.error(t('Enter a token.'));
       return;
     }
     const sid = newSessionId.trim() || sessionId;
     if (!sid) {
-      toast.error('sessionId required (auto-fill: open this session in /term first)');
+      toast.error(t('Enter a conversation id, or open the conversation first.'));
       return;
     }
     setBusyBinding('__new__');
@@ -519,30 +541,30 @@ export function SettingsPanel() {
         sessionId: sid,
         ...(newLabel.trim() ? { label: newLabel.trim() } : {}),
       });
-      toast.success('binding saved');
+      toast.success(t('Saved.'));
       setNewToken('');
       setNewSessionId('');
       setNewLabel('');
       refreshBindings();
     } catch (e) {
-      toast.error(`binding save failed: ${e instanceof Error ? e.message : String(e)}`);
+      toast.error(t('Not saved. Try again in a moment.'), { description: e instanceof Error ? e.message : String(e) });
     } finally {
       setBusyBinding(null);
     }
-  }, [client, newToken, newSessionId, newLabel, sessionId, refreshBindings]);
+  }, [client, newToken, newSessionId, newLabel, sessionId, refreshBindings, t]);
 
   const handleDeleteBinding = useCallback(async (token: string): Promise<void> => {
     setBusyBinding(token);
     try {
       await deletePushcutBinding(client, token);
-      toast.success(`binding deleted: ${token.slice(0, 8)}…`);
+      toast.success(t('Removed {name}', { name: `${token.slice(0, 8)}…` }));
       refreshBindings();
     } catch (e) {
-      toast.error(`delete failed: ${e instanceof Error ? e.message : String(e)}`);
+      toast.error(t('Not removed. Try again in a moment.'), { description: e instanceof Error ? e.message : String(e) });
     } finally {
       setBusyBinding(null);
     }
-  }, [client, refreshBindings]);
+  }, [client, refreshBindings, t]);
 
   const fmtTime = (ms?: number): string => {
     if (typeof ms !== 'number') return '—';
@@ -552,13 +574,26 @@ export function SettingsPanel() {
   const fmtChecked = (ts?: number): string => {
     if (!ts) return '';
     const sec = Math.floor((Date.now() - ts) / 1000);
-    if (sec < 5) return 'just now';
-    if (sec < 60) return `${sec}s ago`;
-    return `${Math.floor(sec / 60)}m ago`;
+    if (sec < 5) return t('just now');
+    if (sec < 60) return t('{n} sec ago', { n: sec });
+    return t('{n} min ago', { n: Math.floor(sec / 60) });
   };
 
+  // A web address that carries only the conversation has no door to the devices of the computer.
+  const devicesHere = surfaceForwards(HOUSE_DEVICES_PATH);
+  const parts = [
+    { id: 'account', title: t('Account and vault') },
+    { id: 'screen', title: t('Screen') },
+    { id: 'ai', title: t('AI') },
+    { id: 'voice', title: t('Voice and photos') },
+    { id: 'channels', title: t('Connections and alerts') },
+    { id: 'devices', title: t('Devices') },
+    { id: 'permissions', title: t('Permissions') },
+    { id: 'advanced', title: t('Advanced') },
+  ].filter((part) => part.id === 'permissions' ? desktop : part.id !== 'devices' || devicesHere);
+
   return (
-    <div className="mx-auto max-w-2xl space-y-8 p-6">
+    <PageFrame title={t('Settings')}>
       {/* M3-1 (Phase 3) — BudgetGuard threshold modal. Polls
           /v1/budget/status every 60s; surfaces a 3-option fallback
           modal once the user crosses notifyAtPct of their monthly
@@ -566,630 +601,447 @@ export function SettingsPanel() {
           'ok' — invisible to casual users. */}
       <BudgetGuardWatcher />
 
-      <header className="space-y-1">
-        <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
-        <p className="text-sm text-muted-foreground">
-          Daemon connection, provider default, theme. Stored in localStorage.
-        </p>
-      </header>
+      <nav aria-label={t('Parts of the settings')} className="flex flex-wrap gap-x-4 gap-y-1 text-sm">
+        {parts.map((part) => (
+          <a key={part.id} href={`#${part.id}`} onClick={() => openPart(part.id)} className="text-link hover:underline">{part.title}</a>
+        ))}
+      </nav>
 
       {/* PWA mirror PR 4 — first-boot welcome card. Auto-hides via the
           shared global.nexus.firstBootGuideShown switch (TUI's Esc-on-
           inert-chat dismiss writes the same flag). */}
+      <SettingsBrokenNote />
       <WelcomeCard />
+      <PhoneDiaryCard />
 
-      {/* PWA mirror PR 2 — Chat backend Quick Setup card. Mirrors the
-          TUI Settings tab so mobile / iOS / remote PWA users can wire
-          a chat backend without dropping into the desktop TUI.
-          Reads the NexusClient from context (NexusProvider in app/layout.tsx). */}
-      <QuickSetupCard />
-      <ProviderCatalogCard />
-      <ObsidianSkillsCard />
-      <ChildLlmPreferenceCard />
-      <AnswerDepthCard />
+      <Group id="account" title={t('Account and vault')}>
+        <DesktopAccountCard />
+        <VirtualPcsCard />
+        <WorkingPlaceCard />
+        <DesignCloudCard />
+        <ChatCopyCard />
+        <MissingChatsCard />
+        <SettingsCard title={t('Saved keys')} lead={t('Which keys Elanous holds and whether they still work. The keys themselves are never shown.')}>
+          <Link className="text-sm text-link underline underline-offset-4" href="/credentials">{t('Open the key list')}</Link>
+        </SettingsCard>
+      </Group>
 
-      {/* Phase 3 anchor — `/setup/done` link cards 의 도착 지점. SETUP_LINKS
-          inventory test (apps/pwa/src/app/setup/done/page.test.ts) 가 동일
-          anchor id 셋 보장. CSS scroll-margin-top 로 sticky header 도 OK. */}
-      <div id="channels" className="scroll-mt-8" aria-hidden />
-      {/* BACKLOG #2 — connected/not-configured Badge per integration
-          channel (Discord/Telegram/Pushcut/ACP/Tailscale share).
-          Reads GET /v1/platforms · 30s refetch. Silently no-op when
-          NexusClient absent (SSR / dev). */}
-      <PlatformConnectionsCard />
-      <ChannelBotSetupCard />
-
-      {/* Phase 3 anchor — `/setup/done` link cards 도착 지점 (advanced). */}
-      <div id="advanced" className="scroll-mt-8" aria-hidden />
-      {/* RFC #2161 Phase 7 (2026-05-11) — registry catalog (Layer A)
-          card. Provider list + per-provider model list + capability
-          badges driven by /v1/registry/catalog. Refresh button hits
-          POST /v1/registry/discovery (Phase 6) to re-fetch upstream
-          model lists on demand. Phase 8 FU A4 (2026-05-11) absorbed
-          the legacy ProviderCapabilityCard's capability matrix table —
-          toggle "View: matrix" inside the card to see the 5×14 grid. */}
-      <LlmCatalogCard />
-      <section className="rounded border border-border bg-card p-4" aria-label={t('Connect a TimelyRouter provider')}>
-        <h3 className="text-sm font-semibold">{t('Connect a TimelyRouter provider')}</h3>
-        <p className="mt-1 text-xs text-muted-foreground">{t('Verify the key after checking the account’s HTTPS address and model ID. The cost is unknown until pricing is checked.')}</p>
-        <Link className="mt-2 inline-block text-xs underline" href="/credentials">{t('View connection instructions')}</Link>
-      </section>
-
-      {/* §3.6 (post-DM-Stage-4 dogfood · 2026-05-10) — multi-host
-          hot-reload GUI consumer for FU.A3 (#2118). Lets users add
-          Anthropic/Gemini hosts at runtime so DM Stage 4 mixed-mode
-          dogfood doesn't have to fall through to local LM Studio. */}
-      <LlmHostsCard />
-
-      {/* Round 3 PR1 (β-3 · 2026-05-08) — Pushcut HITL channel card.
-          Reads /v1/hitl/audit/recent for the "last delivery" snapshot
-          and exposes a Test notification button via /v1/hitl/test-pushcut. */}
-      <PushcutSettingsCard />
-
-      {/* Chat input automatic-routing preference (default OFF). */}
-      <ChatRoutingCard />
-      <FastReplyCard />
-
-      {/* CV-3 dogfood follow-up (2026-05-09) — IntentPanel display
-          mode (fixed/popup/off). Persisted via localStorage shim in
-          intent-panel-storage.ts; the IntentPanel container subscribes
-          to the same store + reflects flips immediately. */}
-      <IntentPanelSettingsCard />
-
-      {/* R-OCR.4.3 (2026-05-09) — camera-notes pipeline metrics. Polls
-          GET /v1/metrics/notes-from-image every 10s; collector resets
-          on daemon restart (no persistence at this phase). */}
-      <NotesMetricsCard />
-
-      {/* R-OCR follow-up Phase B (2026-05-09) — OCR provider prefs.
-          LLM 비전 / 손글씨 default 토글 → NoteFromImageModal 의 초기 상태. */}
-      <OcrPrefsCard />
-
-      {/* Phase 3 anchor — `/setup/done` link cards 도착 지점 (voice). */}
-      <div id="voice" className="scroll-mt-8" aria-hidden />
-      {/* C2 (PWA pre-iOS round 2 follow-up · 2026-05-11) — BI-2 voice
-          barge-in tuning slider. speakingThresholdMultiplier 1.0–5.0
-          (default 2.0) · TTS 재생 중 자기-에코 false-fire 억제 강도. */}
-      <VoicePrefsCard />
-
-      {/* M2-3 (Phase 2) — Use-case preset card grid. 1-click applies
-          STT/LLM/TTS tier + voice id + budget cap together. Sits ABOVE
-          the individual sliders so casual users find it first. */}
-      <PresetCardGrid />
-
-      {/* M1-2 (PLAN-friction-free-model-selection-ux-2026-05-12 · 2026-05-12)
-          — 5-tick STT tier slider (Budget · Balanced · Better · Best ·
-          Loaded). Abstracts away model ids so the user expresses intent
-          and elanous picks the model. Local persistence today · daemon
-          sync to ~/.elanous/config.json lands in M1-2b. */}
-      <VoiceModelTierCard />
-
-      {/* M2-1 (Phase 2) — same 5-tick slider for LLM. Resolver consults
-          the user's active provider (anthropic/openai/gemini/…) and
-          maps tier → per-provider model. Token-based cost projection
-          arrives in Phase 3 BudgetGuard. */}
-      <LlmModelTierCard />
-
-      {/* M2-2 (Phase 2) — TTS quality tier. Budget=macOS say (offline ·
-          $0) / Balanced=openai-tts / Better=openai-tts-hd / Best=
-          ElevenLabs Flash v2.5 / Loaded=ElevenLabs Multilingual v2.
-          Voice identity (Rachel · SoYoung · custom) lives in a separate
-          picker (sibling card below). */}
-      <TtsModelTierCard />
-
-      {/* M2-2b (Phase 2) — Per-context Voice ID picker. Quality tier
-          and voice identity are orthogonal axes — chat reply can use
-          Rachel, morning digest a Korean female, alerts urgent male.
-          MVP: text-input per context · v2 adds ElevenLabs Library
-          (10k+ voices) + 1-click preview + NL search. */}
-      <TtsVoiceIdPickerCard />
-
-      <section className="space-y-3">
-        <h2 className="text-sm font-medium">{t('Daemon connection')}</h2>
-        <label className="block space-y-1">
-          <span className="text-xs text-muted-foreground">Base URL</span>
-          <Input
-            value={config.baseUrl}
-            placeholder="http://localhost:31415"
-            onChange={(e) => setConfig({ baseUrl: e.target.value })}
-          />
-        </label>
-        <label className="block space-y-1">
-          <span className="text-xs text-muted-foreground">{t('Connect token')}</span>
-          <Input
-            id="bearer-token"
-            type="password"
-            value={config.token}
-            placeholder={t('Paste a connect token created on another device')}
-            onChange={(e) => setConfig({ token: e.target.value })}
-          />
-        </label>
-        <label className="block space-y-1">
-          <span className="text-xs text-muted-foreground">Default provider</span>
-          <select
-            value={config.provider}
-            className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs focus:outline-none focus:ring-2 focus:ring-ring"
-            onChange={(e) => setConfig({ provider: e.target.value })}
-          >
-            {PROVIDER_OPTIONS.map((p) => (
-              <option key={p} value={p}>
-                {p || '(none — server default)'}
-              </option>
-            ))}
-          </select>
-        </label>
-      </section>
-
-      <section className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="text-sm font-medium">Daemon health</h2>
-          <Button variant="outline" size="sm" onClick={recheck} disabled={!config.baseUrl}>
-            Recheck
-          </Button>
+      <Group id="screen" title={t('Screen')}>
+        <DesktopViewCard />
+        <UiScaleCard />
+        <TerminalLookCard />
+        <div className={PAIR}>
+          <SettingsCard title={t('Appearance')}>
+            <div role="group" aria-label={t('Appearance')} className="flex flex-wrap gap-2">
+              {PWA_THEMES.map((name) => (
+                <Button
+                  key={name}
+                  variant={name === theme ? 'default' : 'outline'}
+                  aria-pressed={name === theme}
+                  onClick={() => setTheme(name)}
+                >
+                  {t(THEME_LABELS[name])}
+                </Button>
+              ))}
+            </div>
+          </SettingsCard>
+          <MermaidThemeSelector />
         </div>
-        <div className="rounded-md border border-border bg-card p-3 text-xs">
-          {health.status === 'idle' && (
-            <p className="text-muted-foreground">Set Base URL above to probe.</p>
-          )}
-          {health.status === 'loading' && (
-            <p className="text-muted-foreground">Probing…</p>
-          )}
-          {health.status === 'ok' && (
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <span className="inline-block h-2 w-2 rounded-full bg-emerald-500" aria-hidden />
-                <span className="font-medium text-foreground">Reachable</span>
-                <span className="text-muted-foreground">{fmtTime(health.latencyMs)}</span>
-                <span className="ml-auto text-[10px] text-muted-foreground">{fmtChecked(health.checkedAt)}</span>
+        <StageEffectsCard />
+        <PwaRolePicker />
+      </Group>
+
+      <Group id="ai" title={t('AI')}>
+        <QuickSetupCard />
+        <LlmModelTierCard />
+        <AnswerDepthCard />
+        <div className={PAIR}>
+          <FastReplyCard />
+          <ChatRoutingCard />
+        </div>
+        <PersonaCard />
+        <WritingStyleCard />
+        <ProviderCatalogCard />
+        <SettingsCard aria-label={t('Connect a TimelyRouter provider')} title={t('Connect a TimelyRouter provider')} lead={t('Verify the key after checking the account’s HTTPS address and model ID. The cost is unknown until pricing is checked.')}>
+          <Link className="text-sm text-link underline underline-offset-4" href="/credentials">{t('View connection instructions')}</Link>
+        </SettingsCard>
+      </Group>
+
+      <Group id="voice" title={t('Voice and photos')}>
+        <LiveTalkCard />
+        <PresetCardGrid />
+        <VoiceModelTierCard />
+        <TtsModelTierCard />
+        <TtsVoiceIdPickerCard />
+        <SpokenAnswersCard />
+        <VoicePrefsCard />
+        <LiveEyesLimitCard />
+        <OcrPrefsCard />
+      </Group>
+
+      <Group id="channels" title={t('Connections and alerts')}>
+        <PlatformConnectionsCard />
+        <ChannelBotSetupCard />
+        <OwnToolServersCard />
+        <ObsidianSkillsCard />
+        {/* `/setup/done` leads here (ios): notifications and Pushcut are the phone's part. */}
+        <div id="ios" className="scroll-mt-4" aria-hidden />
+        <NoticeSettingsCard />
+        {/* Round 3 PR1 (β-3 · 2026-05-08) — Pushcut HITL channel card.
+            Reads /v1/hitl/audit/recent for the "last delivery" snapshot
+            and exposes a Test notification button via /v1/hitl/test-pushcut. */}
+        <PushcutSettingsCard />
+      </Group>
+
+      {devicesHere && <Group id="devices" title={t('Devices')}><HouseDevicesCard /><GuestDayCard /></Group>}
+
+      <ScreenSettingsCards desktop={desktop} daemonAvailable={daemonAvailable === true} />
+
+      <details id="advanced" className="scroll-mt-4 border-t border-border pt-4">
+        <summary className="text-base font-semibold">
+          {t('Advanced')}
+          <span className="ml-2 text-xs font-normal text-muted-foreground">{t('Connection, model lists, records for finding faults')}</span>
+        </summary>
+        <div className="mt-3 space-y-3">
+          <DesktopAdvancedCard />
+          {/* A token and a terminal line for another computer: for developers, and not in the Simple view (CEO 12-29: a device is connected with a QR). */}
+          {!simple && <ConnectTokenCard />}
+          <CrashNotesCard />
+
+
+          <SettingsCard title={t('Daemon connection')} lead={t('Which Elanous this window talks to. Kept on this device.')}>
+            <Labelled label={t('Address')}>
+              <Input
+                value={config.baseUrl}
+                placeholder="http://localhost:31415"
+                onChange={(e) => setConfig({ baseUrl: e.target.value })}
+              />
+            </Labelled>
+            <Labelled label={t('Connect token')}>
+              <Input
+                id="bearer-token"
+                type="password"
+                value={config.token}
+                placeholder={t('Paste a connect token created on another device')}
+                onChange={(e) => setConfig({ token: e.target.value })}
+              />
+            </Labelled>
+            <Labelled label={t('Default provider')}>
+              <select
+                value={config.provider}
+                className={SELECT_CLASS}
+                onChange={(e) => setConfig({ provider: e.target.value })}
+              >
+                {PROVIDER_OPTIONS.map((p) => (
+                  <option key={p} value={p}>
+                    {p || t('Let Elanous choose')}
+                  </option>
+                ))}
+              </select>
+            </Labelled>
+          </SettingsCard>
+
+          <SettingsCard
+            title={t('Is it answering?')}
+            actions={<Button variant="outline" onClick={recheck} disabled={!config.baseUrl}>{t('Check again')}</Button>}
+          >
+            {health.status === 'idle' && (
+              <p className="text-sm text-muted-foreground">{t('Enter the address above first.')}</p>
+            )}
+            {health.status === 'loading' && (
+              <p className="text-sm text-muted-foreground">{t('Checking…')}</p>
+            )}
+            {(health.status === 'ok' || health.status === 'error') && (
+              <div className="flex items-center gap-2 text-sm">
+                <Dot tone={health.status === 'ok' ? 'bg-emerald-500' : 'bg-rose-500'} />
+                <span>{health.status === 'ok' ? t('It answers') : t('No answer')}</span>
+                <span className="text-xs text-muted-foreground">
+                  {fmtTime(health.latencyMs)}
+                  {health.status === 'ok' && typeof health.sessions === 'number' && <> · {t('{count} conversations open', { count: health.sessions })}</>}
+                </span>
+                <span className="ml-auto text-xs text-muted-foreground">{fmtChecked(health.checkedAt)}</span>
               </div>
-              {typeof health.sessions === 'number' && (
-                <p className="text-muted-foreground">
-                  Active sessions: <span className="font-mono text-foreground">{health.sessions}</span>
+            )}
+            {health.status === 'error' && (
+              <PlainError>
+                {localizedDiagnostic(health.error, t)}
+              </PlainError>
+            )}
+          </SettingsCard>
+
+          <ChildLlmPreferenceCard />
+          {/* RFC #2161 Phase 7 (2026-05-11) — registry catalog (Layer A)
+              card, driven by /v1/registry/catalog. */}
+          <LlmCatalogCard />
+          {/* §3.6 (post-DM-Stage-4 dogfood · 2026-05-10) — multi-host
+              hot-reload GUI consumer for FU.A3 (#2118). */}
+          <LlmHostsCard />
+          {/* CV-3 dogfood follow-up (2026-05-09) — IntentPanel display
+              mode (fixed/popup/off), a localStorage preference. */}
+          <IntentPanelSettingsCard />
+
+          {/* `/setup/done` leads here (tools). The card itself is there only
+              when the health probe is OK, so the anchor stands outside it. */}
+          <div id="tools" className="scroll-mt-4" aria-hidden />
+          {(tools.status === 'ok' || tools.status === 'error') && (
+            <SettingsCard title={t('Tools the AI may use')}>
+              {tools.status === 'ok' && tools.kind === 'none' && (
+                <p className="text-sm text-muted-foreground">
+                  {t('Tools are not configured — enable them with `elanous serve --tools readonly` or `webterm`.')}
                 </p>
               )}
-            </div>
-          )}
-          {health.status === 'error' && (
-            <div className="space-y-1">
-              <div className="flex items-center gap-2">
-                <span className="inline-block h-2 w-2 rounded-full bg-rose-500" aria-hidden />
-                <span className="font-medium text-rose-600 dark:text-rose-400">Unreachable</span>
-                <span className="text-muted-foreground">{fmtTime(health.latencyMs)}</span>
-                <span className="ml-auto text-[10px] text-muted-foreground">{fmtChecked(health.checkedAt)}</span>
-              </div>
-              <p className="break-all font-mono text-[11px] text-muted-foreground">
-                {health.error}
-              </p>
-              <p className="text-[11px] text-muted-foreground">
-                Verify Base URL · daemon running (<code className="rounded bg-muted px-1">elanous serve --status</code>) · network reachable from this device.
-              </p>
-            </div>
-          )}
-        </div>
-      </section>
-
-      {/* Phase 3 anchor — `/setup/done` link cards 도착 지점 (tools).
-          Tool surface section 자체가 health probe 가 OK 일 때만 렌더되므로
-          anchor 는 외부에서 항상 존재하도록 분리. */}
-      <div id="tools" className="scroll-mt-8" aria-hidden />
-      {(tools.status === 'ok' || tools.status === 'error') && (
-        <section className="space-y-2">
-          <h2 className="text-sm font-medium">LLM tool surface</h2>
-          <div className="rounded-md border border-border bg-card p-3 text-xs">
-            {tools.status === 'ok' && tools.kind === 'none' && (
-              <p className="text-muted-foreground">
-                {t('Tools are not configured — enable them with `elanous serve --tools readonly` or `webterm`.')}
-              </p>
-            )}
-            {tools.status === 'ok' && tools.kind && tools.kind !== 'none' && (
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-2">
-                  <span className={`inline-block h-2 w-2 rounded-full ${tools.kind === 'webterm' ? 'bg-amber-500' : 'bg-emerald-500'}`} aria-hidden />
-                  <span className="font-medium text-foreground">kind:</span>
-                  <code className="rounded bg-muted px-1.5 py-0.5 font-mono">{tools.kind}</code>
-                  {tools.kind === 'webterm' && (
-                    <span className="text-[10px] text-amber-600 dark:text-amber-400">(write-capable)</span>
-                  )}
-                </div>
-                {tools.specs && tools.specs.length > 0 && (
-                  <ul className="flex flex-wrap gap-1">
-                    {tools.specs.map((s) => (
-                      <li
-                        key={s.name}
-                        title={s.description}
-                        className="rounded border border-border bg-muted/50 px-1.5 py-0.5 font-mono text-[10px]"
-                      >
-                        {s.name}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
-            {tools.status === 'error' && (
-              <p className="text-muted-foreground">
-                <span className="text-rose-500">{t('Failed to fetch tool surface')}</span> · {tools.error}
-              </p>
-            )}
-          </div>
-        </section>
-      )}
-
-      {/* Auth trace — diag ring buffer (in-memory, no file IO). Forensic
-          tool for /v1/* 401 root-causing on user devices: shows the
-          last N decisions with the headers that drove them. */}
-      {(authTrace.status === 'ok' || authTrace.status === 'error') && (
-        <section className="space-y-2">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-medium">Auth trace</h2>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setAuthTraceNonce((n) => n + 1)}
-            >
-              Refresh
-            </Button>
-          </div>
-          <div className="rounded-md border border-border bg-card p-3 text-xs">
-            {authTrace.status === 'error' && (
-              <p className="text-muted-foreground">
-                <span className="text-rose-500">{t('Failed to fetch auth trace')}</span> · {authTrace.error}
-              </p>
-            )}
-            {authTrace.status === 'ok' && (authTrace.entries?.length ?? 0) === 0 && (
-              <p className="text-muted-foreground">
-                {t('No auth decisions yet. No /v1/* calls have been made.')}
-              </p>
-            )}
-            {authTrace.status === 'ok' && authTrace.entries && authTrace.entries.length > 0 && (
-              <div className="max-h-64 overflow-auto font-mono text-[10px]">
-                <table className="w-full">
-                  <thead className="sticky top-0 bg-card text-muted-foreground">
-                    <tr>
-                      <th className="px-1 text-left">time</th>
-                      <th className="px-1 text-left">path</th>
-                      <th className="px-1 text-left">ok</th>
-                      <th className="px-1 text-left">reason</th>
-                      <th className="px-1 text-left">sfs</th>
-                      <th className="px-1 text-left">origin</th>
-                      <th className="px-1 text-left">host</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {authTrace.entries.slice().reverse().slice(0, 30).map((e, i) => (
-                      <tr key={`${e.ts}-${i}`} className="border-t border-border/50">
-                        <td className="px-1 whitespace-nowrap">{new Date(e.ts).toLocaleTimeString()}</td>
-                        <td className="px-1 truncate max-w-[120px]">{e.path}</td>
-                        <td className={`px-1 ${e.ok ? 'text-emerald-500' : 'text-rose-500'}`}>{e.ok ? 'Y' : 'N'}</td>
-                        <td className="px-1 truncate max-w-[140px]">{e.reason}</td>
-                        <td className="px-1 truncate max-w-[80px]">{e.sfs ?? '∅'}</td>
-                        <td className="px-1 truncate max-w-[140px]">{e.origin ?? '∅'}</td>
-                        <td className="px-1 truncate max-w-[140px]">{e.host ?? '∅'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        </section>
-      )}
-
-      {sessionId && (tools.kind === 'webterm') && (
-        <section className="space-y-2">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-medium">Last screenshot</h2>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setScreenshotNonce((n) => n + 1)}
-              disabled={screenshot.status === 'loading' || !config.baseUrl}
-            >
-              Refresh
-            </Button>
-          </div>
-          <div className="rounded-md border border-border bg-card p-3 text-xs">
-            {screenshot.status === 'loading' && (
-              <p className="text-muted-foreground">Probing…</p>
-            )}
-            {screenshot.status === 'none' && (
-              <p className="text-muted-foreground">
-                {t('The agent has not taken a screenshot yet. Run')} <code className="rounded bg-muted px-1.5 py-0.5">WebTerminalScreenshot</code> {t('and refresh.')}
-              </p>
-            )}
-            {screenshot.status === 'ok' && screenshot.objectUrl && (
-              <div className="space-y-1.5">
-                <p className="text-muted-foreground">
-                  Most recent <code className="rounded bg-muted px-1.5 py-0.5">tool_result</code> image in this session.
-                </p>
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={screenshot.objectUrl}
-                  alt="Last screenshot"
-                  className="max-w-full rounded border border-border bg-black"
-                />
-              </div>
-            )}
-            {screenshot.status === 'error' && (
-              <p className="text-muted-foreground">
-                <span className="text-rose-500">{t('Failed to fetch screenshot')}</span> · {screenshot.error}
-              </p>
-            )}
-          </div>
-        </section>
-      )}
-
-      {/* WT-N-3+N-4 P2 — Pushcut webhook routing.
-       *  Only renders once daemon is reachable so we don't probe NEXUS
-       *  endpoints before the user has configured baseUrl. */}
-      {(pushcut.status !== 'idle' || health.status === 'ok') && (
-        <section className="space-y-3" data-testid="pushcut-section">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-medium">Pushcut webhook</h2>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={refreshBindings}
-              disabled={pushcut.status === 'loading' || !config.baseUrl}
-              data-testid="pushcut-refresh"
-            >
-              Refresh
-            </Button>
-          </div>
-          <div className="rounded-md border border-border bg-card p-3 text-xs space-y-3">
-            {pushcut.status === 'loading' && (
-              <p className="text-muted-foreground">Probing…</p>
-            )}
-            {pushcut.status === 'nexus-missing' && (
-              <p className="text-muted-foreground">
-                {t('NEXUS endpoints are unreachable. Start')} <code className="rounded bg-muted px-1.5 py-0.5">elanous nexus</code> {t('to enable secret and binding management.')}
-                <span className="block mt-1 text-[10px]">
-                  {t('When only the daemon is running, this section requires the NEXUS HTTP endpoints')} <code className="rounded bg-muted px-1">/v1/registry/bindings</code> + <code className="rounded bg-muted px-1">/v1/config/secrets</code>.
-                </span>
-              </p>
-            )}
-            {pushcut.status === 'error' && (
-              <p className="text-muted-foreground">
-                <span className="text-rose-500">{t('Fetch failed')}</span> · {pushcut.error}
-              </p>
-            )}
-            {(pushcut.status === 'ok' || pushcut.secretRef) && (
-              <>
-                {/* Secret — rotate UX. The plaintext is only available
-                  * right after rotate; subsequent loads show ref only. */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-medium">HMAC secret</span>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => { void handleRotateSecret(); }}
-                      disabled={rotating || !config.baseUrl}
-                      data-testid="pushcut-rotate-secret"
-                    >
-                      {rotating ? 'Rotating…' : 'Rotate'}
-                    </Button>
-                  </div>
-                  {pushcut.secretRef && (
-                    <p className="font-mono text-[10px] text-muted-foreground">
-                      ref: <span className="text-foreground">{pushcut.secretRef}</span> · id: <span className="text-foreground">{PUSHCUT_SECRET_ID}</span>
-                    </p>
-                  )}
-                  {pushcut.pendingSecretValue && (
-                    <div className="rounded border border-amber-300 bg-amber-50 px-2 py-1.5 dark:border-amber-700 dark:bg-amber-950">
-                      <p className="text-[10px] font-semibold text-amber-700 dark:text-amber-200">
-                        Copy now — only shown once
-                      </p>
-                      <code
-                        className="block break-all font-mono text-[11px] text-amber-900 dark:text-amber-100 select-all"
-                        data-testid="pushcut-secret-value"
-                      >
-                        {pushcut.pendingSecretValue}
-                      </code>
-                      <p className="mt-1 text-[10px] text-amber-700 dark:text-amber-300">
-                        Paste into iPhone &ldquo;elanous-camera&rdquo; Pushcut Shortcut Header <code className="rounded bg-muted px-1">X-Pushcut-Sig</code> recipe.
-                      </p>
-                    </div>
-                  )}
-                </div>
-
-                {/* Bindings list — token → sessionId mapping. */}
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <span className="font-medium">{t('Bindings (token → conversation)')}</span>
-                    <span className="text-[10px] text-muted-foreground">
-                      {(pushcut.bindings?.length ?? 0)} active
-                    </span>
-                  </div>
-                  {(pushcut.bindings?.length ?? 0) === 0 && pushcut.status === 'ok' && (
-                    <p className="text-[11px] text-muted-foreground">
-                      No bindings yet. Add one below — the daemon will route Pushcut webhooks for that token to the chosen session.
-                    </p>
-                  )}
-                  {pushcut.bindings && pushcut.bindings.length > 0 && (
-                    <ul className="space-y-1" data-testid="pushcut-bindings-list">
-                      {pushcut.bindings.map((b) => (
-                        <li
-                          key={b.key}
-                          className="flex items-center gap-2 rounded border border-border bg-muted/30 px-2 py-1"
-                        >
-                          <div className="flex-1 min-w-0 space-y-0.5">
-                            <div className="font-mono text-[11px] font-medium truncate">
-                              {b.label ?? '(no label)'}
-                            </div>
-                            <div className="font-mono text-[10px] text-muted-foreground truncate">
-                              token: {b.key.length > 16 ? `${b.key.slice(0, 8)}…${b.key.slice(-4)}` : b.key}
-                            </div>
-                            <div className="font-mono text-[10px] text-muted-foreground truncate">
-                              session: {b.sessionId ?? '(unset)'}
-                            </div>
-                          </div>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() => { void handleDeleteBinding(b.key); }}
-                            disabled={busyBinding === b.key}
-                            data-testid={`pushcut-delete-${b.key}`}
-                          >
-                            {busyBinding === b.key ? 'Deleting…' : 'Delete'}
-                          </Button>
+              {tools.status === 'ok' && tools.kind && tools.kind !== 'none' && (
+                <>
+                  <p className="flex items-center gap-2 text-sm">
+                    <Dot tone={tools.kind === 'webterm' ? 'bg-amber-500' : 'bg-emerald-500'} />
+                    {tools.kind === 'webterm' ? t('Can read and change things') : t('Can only read')}
+                    <code className="rounded bg-muted px-1 font-mono text-[11px]">{tools.kind}</code>
+                  </p>
+                  {tools.specs && tools.specs.length > 0 && (
+                    <ul className="flex flex-wrap gap-x-3 gap-y-1">
+                      {tools.specs.map((s) => (
+                        <li key={s.name} title={inScreenLanguage(s.description, korean)} className="font-mono text-[11px] text-muted-foreground">
+                          {s.name}
                         </li>
                       ))}
                     </ul>
                   )}
+                </>
+              )}
+              {tools.status === 'error' && (
+                <PlainError>{localizedDiagnostic(tools.error, t)}</PlainError>
+              )}
+            </SettingsCard>
+          )}
 
-                  {/* Add-binding form */}
-                  <div className="space-y-1.5 rounded border border-dashed border-border p-2 mt-2">
-                    <p className="text-[10px] font-medium text-muted-foreground">Add binding</p>
-                    <Input
-                      value={newToken}
-                      placeholder="token (webhook URL key)"
-                      onChange={(e) => setNewToken(e.target.value)}
-                      data-testid="pushcut-add-token"
-                      className="text-[11px]"
-                    />
-                    <Input
-                      value={newSessionId}
-                      placeholder={sessionId ? `sessionId (default: ${sessionId.slice(0, 12)}…)` : 'sessionId'}
-                      onChange={(e) => setNewSessionId(e.target.value)}
-                      data-testid="pushcut-add-session"
-                      className="text-[11px]"
-                    />
-                    <Input
-                      value={newLabel}
-                      placeholder="label (e.g. iPhone 15)"
-                      onChange={(e) => setNewLabel(e.target.value)}
-                      data-testid="pushcut-add-label"
-                      className="text-[11px]"
-                    />
+          {/* Auth trace — diag ring buffer (in-memory, no file IO). Forensic
+              tool for /v1/* 401 root-causing on user devices: shows the
+              last N decisions with the headers that drove them. */}
+          {(authTrace.status === 'ok' || authTrace.status === 'error') && (
+            <SettingsCard
+              title={t('Who was let in')}
+              lead={t('The last requests to Elanous and why each was allowed or refused.')}
+              actions={<Button variant="outline" onClick={() => setAuthTraceNonce((n) => n + 1)}>{t('Refresh')}</Button>}
+            >
+              {authTrace.status === 'error' && (
+                <PlainError raw={authTrace.error}>{localizedDiagnostic(authTrace.error, t)}</PlainError>
+              )}
+              {authTrace.status === 'ok' && (authTrace.entries?.length ?? 0) === 0 && (
+                <p className="text-sm text-muted-foreground">
+                  {t('No auth decisions yet. No /v1/* calls have been made.')}
+                </p>
+              )}
+              {authTrace.status === 'ok' && authTrace.entries && authTrace.entries.length > 0 && (
+                <div className="max-h-64 overflow-auto font-mono text-[11px]">
+                  <table className="w-full">
+                    <thead className="sticky top-0 bg-card text-muted-foreground">
+                      <tr>
+                        <th className="px-1 text-left">{t('Time')}</th>
+                        <th className="px-1 text-left">{t('Path')}</th>
+                        <th className="px-1 text-left">{t('Let in')}</th>
+                        <th className="px-1 text-left">{t('Reason')}</th>
+                        <th className="px-1 text-left">{t('Fetch site')}</th>
+                        <th className="px-1 text-left">{t('Origin')}</th>
+                        <th className="px-1 text-left">{t('Host')}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {authTrace.entries.slice().reverse().slice(0, 30).map((e, i) => (
+                        <tr key={`${e.ts}-${i}`} className="border-t border-border/50">
+                          <td className="px-1 whitespace-nowrap">{new Date(e.ts).toLocaleTimeString()}</td>
+                          <td className="px-1 truncate max-w-32">{e.path}</td>
+                          <td className={`px-1 ${e.ok ? 'text-emerald-500' : 'text-rose-500'}`}>{e.ok ? t('Yes') : t('No')}</td>
+                          <td className="px-1 truncate max-w-36">{localizedAuthReason(e.reason, t)}</td>
+                          <td className="px-1 truncate max-w-20">{localizedHeader(e.sfs, t)}</td>
+                          <td className="px-1 truncate max-w-36">{e.origin || t('Not provided')}</td>
+                          <td className="px-1 truncate max-w-36">{e.host || t('Not provided')}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </SettingsCard>
+          )}
+
+          {sessionId && (tools.kind === 'webterm') && (
+            <SettingsCard
+              title={t('Last picture of a page')}
+              actions={(
+                <Button
+                  variant="outline"
+                  onClick={() => setScreenshotNonce((n) => n + 1)}
+                  disabled={screenshot.status === 'loading' || !config.baseUrl}
+                >
+                  {t('Refresh')}
+                </Button>
+              )}
+            >
+              {screenshot.status === 'loading' && (
+                <p className="text-sm text-muted-foreground">{t('Loading…')}</p>
+              )}
+              {screenshot.status === 'none' && (
+                <p className="text-sm text-muted-foreground">
+                  <SentenceWithCode text="The agent has not taken a screenshot yet. Run {code} and refresh." code="WebTerminalScreenshot" />
+                </p>
+              )}
+              {screenshot.status === 'ok' && screenshot.objectUrl && (
+                /* eslint-disable-next-line @next/next/no-img-element */
+                <img
+                  src={screenshot.objectUrl}
+                  alt={t('Last picture of a page')}
+                  className="max-w-full rounded-lg border border-border bg-black"
+                />
+              )}
+              {screenshot.status === 'error' && (
+                <PlainError>{localizedDiagnostic(screenshot.error, t)}</PlainError>
+              )}
+            </SettingsCard>
+          )}
+
+          {/* WT-N-3+N-4 P2 — Pushcut webhook routing.
+           *  Only renders once daemon is reachable so we don't probe NEXUS
+           *  endpoints before the user has configured baseUrl. */}
+          {(pushcut.status !== 'idle' || health.status === 'ok') && (
+            <SettingsCard
+              data-testid="pushcut-section"
+              title={t('Photos from the iPhone Shortcut')}
+              lead={<>{t('Which conversation a photo sent by the Pushcut Shortcut goes to.')} <code className="rounded bg-muted px-1">{PUSHCUT_BINDING_CHANNEL}</code></>}
+              actions={(
+                <Button
+                  variant="outline"
+                  onClick={refreshBindings}
+                  disabled={pushcut.status === 'loading' || !config.baseUrl}
+                  data-testid="pushcut-refresh"
+                >
+                  {t('Refresh')}
+                </Button>
+              )}
+            >
+              {pushcut.status === 'loading' && (
+                <p className="text-sm text-muted-foreground">{t('Loading…')}</p>
+              )}
+              {pushcut.status === 'nexus-missing' && (
+                <p className="text-sm text-muted-foreground">
+                  <SentenceWithCode text="NEXUS endpoints are unreachable. Start {code} to enable secret and binding management." code="elanous nexus" />
+                </p>
+              )}
+              {pushcut.status === 'error' && (
+                <PlainError raw={pushcut.error}>{t('Could not read this. Press Refresh to try again.')}</PlainError>
+              )}
+              {(pushcut.status === 'ok' || pushcut.secretRef) && (
+                <>
+                  {/* Secret — rotate UX. The plaintext is only available
+                    * right after rotate; subsequent loads show ref only. */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-medium">{t('Shared secret')}</span>
+                      <Button
+                        variant="outline"
+                        onClick={() => { void handleRotateSecret(); }}
+                        disabled={rotating || !config.baseUrl}
+                        data-testid="pushcut-rotate-secret"
+                      >
+                        {rotating ? t('Making…') : t('Make a new secret')}
+                      </Button>
+                    </div>
+                    {pushcut.secretRef && (
+                      <p className="font-mono text-[11px] text-muted-foreground">
+                        {pushcut.secretRef} · {PUSHCUT_SECRET_ID}
+                      </p>
+                    )}
+                    {pushcut.pendingSecretValue && (
+                      <div className="text-xs text-amber-700 dark:text-amber-300">
+                        <p className="font-semibold">{t('Copy it now. It is shown only once.')}</p>
+                        <code
+                          className="my-1 block select-all break-all rounded-lg bg-muted p-2 font-mono text-[11px] text-foreground"
+                          data-testid="pushcut-secret-value"
+                        >
+                          {pushcut.pendingSecretValue}
+                        </code>
+                        <p>{t('Paste it into the «elanous-camera» Shortcut on the iPhone, in the header')} <code className="rounded bg-muted px-1">X-Pushcut-Sig</code></p>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Bindings list — token → sessionId mapping. */}
+                  <div className="space-y-2 border-t border-border pt-3">
+                    <p className="text-sm font-medium">{t('Bindings (token → conversation)')}</p>
+                    {(pushcut.bindings?.length ?? 0) === 0 && pushcut.status === 'ok' && (
+                      <p className="text-xs text-muted-foreground">{t('None yet. Add one below.')}</p>
+                    )}
+                    {pushcut.bindings && pushcut.bindings.length > 0 && (
+                      <ul className="divide-y divide-border" data-testid="pushcut-bindings-list">
+                        {pushcut.bindings.map((b) => (
+                          <li key={b.key} className="flex items-center gap-2 py-2">
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-sm">{b.label ?? t('No name')}</div>
+                              <div className="truncate font-mono text-[11px] text-muted-foreground">
+                                {b.key.length > 16 ? `${b.key.slice(0, 8)}…${b.key.slice(-4)}` : b.key} → {b.sessionId ?? t('not set')}
+                              </div>
+                            </div>
+                            <Button
+                              variant="outline"
+                              onClick={() => { void handleDeleteBinding(b.key); }}
+                              disabled={busyBinding === b.key}
+                              data-testid={`pushcut-delete-${b.key}`}
+                            >
+                              {busyBinding === b.key ? t('Removing…') : t('Remove')}
+                            </Button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+
+                    {/* Add-binding form */}
+                    <div className="grid gap-2 sm:grid-cols-3">
+                      <Labelled label={t('Token')}>
+                        <Input
+                          value={newToken}
+                          onChange={(e) => setNewToken(e.target.value)}
+                          data-testid="pushcut-add-token"
+                        />
+                      </Labelled>
+                      <Labelled label={t('Conversation id')}>
+                        <Input
+                          value={newSessionId}
+                          placeholder={sessionId ? `${sessionId.slice(0, 12)}…` : ''}
+                          onChange={(e) => setNewSessionId(e.target.value)}
+                          data-testid="pushcut-add-session"
+                        />
+                      </Labelled>
+                      <Labelled label={t('Name')}>
+                        <Input
+                          value={newLabel}
+                          placeholder="iPhone 15"
+                          onChange={(e) => setNewLabel(e.target.value)}
+                          data-testid="pushcut-add-label"
+                        />
+                      </Labelled>
+                    </div>
                     <Button
-                      size="sm"
+                      variant="outline"
                       onClick={() => { void handleAddBinding(); }}
                       disabled={busyBinding === '__new__' || !newToken.trim()}
                       data-testid="pushcut-add-submit"
                     >
-                      {busyBinding === '__new__' ? 'Saving…' : 'Add'}
+                      {busyBinding === '__new__' ? t('Saving…') : t('Add')}
                     </Button>
                   </div>
-                </div>
-              </>
-            )}
-          </div>
-          <p className="text-[10px] text-muted-foreground">
-            Channel: <code className="rounded bg-muted px-1">{PUSHCUT_BINDING_CHANNEL}</code> · powered by NEXUS subsystem registry (PR τ #1698) + secret backend (PR σ #1696). Webhook receiver lands in a follow-up daemon-side PR.
-          </p>
-        </section>
-      )}
-
-      {/* Phase 3 anchor — `/setup/done` link cards 도착 지점 (ios).
-          Web Push + connect token = mobile companion setup 묶음. */}
-      <div id="ios" className="scroll-mt-8" aria-hidden />
-      {/* Service Worker Phase 3 — Web Push notifications. */}
-      {pushNotif.supported && (
-        <section className="space-y-3" data-testid="webpush-section">
-          <h2 className="text-sm font-medium">Notifications</h2>
-          <div className="rounded-md border border-border bg-card p-3 text-xs space-y-2">
-            <div className="flex items-center gap-2">
-              <span
-                className={`inline-block h-2 w-2 rounded-full ${
-                  pushNotif.cachedId
-                    ? 'bg-emerald-500'
-                    : pushNotif.permission === 'denied'
-                      ? 'bg-rose-500'
-                      : 'bg-muted-foreground'
-                }`}
-                aria-hidden
-              />
-              <span className="font-medium">
-                {pushNotif.cachedId ? 'Subscribed' : pushNotif.permission === 'denied' ? 'Permission denied' : 'Not subscribed'}
-              </span>
-              {pushNotif.cachedLabel && (
-                <span className="ml-auto font-mono text-[10px] text-muted-foreground">
-                  {pushNotif.cachedLabel}
-                </span>
-              )}
-            </div>
-            {pushNotif.permission === 'denied' && (
-              <p className="text-[10px] text-muted-foreground">
-                Browser/iOS denied notification permission. Enable in Settings → Safari → Notifications, then reload.
-              </p>
-            )}
-            {pushError && (
-              <p className="text-[10px] text-rose-500 break-all" data-testid="webpush-error">{pushError}</p>
-            )}
-            <div className="flex flex-wrap gap-2">
-              {!pushNotif.cachedId && (
-                <Button
-                  size="sm"
-                  onClick={() => { void handleEnableNotifications(); }}
-                  disabled={pushBusy || !config.baseUrl || pushNotif.permission === 'denied'}
-                  data-testid="webpush-enable"
-                >
-                  {pushBusy ? 'Enabling…' : 'Enable notifications'}
-                </Button>
-              )}
-              {pushNotif.cachedId && (
-                <>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => { void handleDisableNotifications(); }}
-                    disabled={pushBusy}
-                    data-testid="webpush-disable"
-                  >
-                    {pushBusy ? 'Disabling…' : 'Disable'}
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => { void handleTestNotification(); }}
-                    disabled={pushBusy || !config.baseUrl}
-                    data-testid="webpush-test"
-                  >
-                    Send test
-                  </Button>
                 </>
               )}
-            </div>
-            <p className="text-[10px] text-muted-foreground">
-              {t('Push notifications arrive even when the PWA is closed, for example when an agent turn or recording ends. On iOS 16.4+, they require a home-screen-installed PWA (Pushcut is the fallback).')}
-            </p>
-          </div>
-        </section>
-      )}
+            </SettingsCard>
+          )}
 
-      <section className="space-y-3">
-        <h2 className="text-sm font-medium">Appearance</h2>
-        <div className="flex flex-wrap gap-2">
-          {PWA_THEMES.map((t) => (
-            <Button
-              key={t}
-              variant={t === theme ? 'default' : 'outline'}
-              size="sm"
-              onClick={() => setTheme(t)}
-            >
-              {THEME_LABELS[t]}
-            </Button>
-          ))}
+          {/* R-OCR.4.3 (2026-05-09) — camera-notes pipeline metrics. Polls
+              GET /v1/metrics/notes-from-image every 10s; collector resets
+              on daemon restart (no persistence at this phase). */}
+          <NotesMetricsCard />
+          {/* T1.B — Advanced setup map (NEXUS native vs wizard 분업 안내). Read-only reference. */}
+          <AdvancedSetupMap />
+          <BuildInfoCard />
         </div>
-      </section>
-
-      <MermaidThemeSelector />
-
-      {/* Phase 3 (2026-05-19) — Persona description editor.
-          id="personas" anchor 가 본 카드 자체에 있음 (PersonaCard 내부 section).
-          v2: list + description text only. Hermes PR #27572 채택 시 ⚗ Auto
-          describer + orchestrator picker 가 본 카드 위에 land. */}
-      <PersonaCard />
-
-      {/* T1.B — Advanced setup map (NEXUS native vs wizard 분업 안내).
-       *  Read-only reference. v2 (ROADMAP §9.1) 에서 dynamic detection 화. */}
-      <AdvancedSetupMap />
-
-      {/* T4.D — Generate connect token (다른 머신 elanous nexus connect 용). */}
-      <ConnectTokenCard />
-
-      <BuildInfoCard />
-    </div>
+      </details>
+    </PageFrame>
   );
 }

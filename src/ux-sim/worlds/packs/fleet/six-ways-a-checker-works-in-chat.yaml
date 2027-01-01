@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SIX-WAYS-A-CHECKER-WORKS-IN-CHAT
+    module: src/ux-sim/sim-world/fleet/six-ways-a-checker-works-in-chat.ts

@@ -1,3 +1,5 @@
+import { readerDecision, readChangedFiles, type ChangedFile } from '../reader-hold/index.js';
+import { holdForReading } from '../fleet-conductor/light-repair.js';
 // GREEN-HANDS at HQ: what stands in a goal, how it is asked, and how a new text of a cell is looked at before it goes onto the board. Every door is a process
 // of its own that uses the commands which are there: `harness ask`, `release checklist set | add | evidence add`, `land hold`.
 import { spawn } from 'node:child_process';
@@ -9,9 +11,11 @@ import { redactSecretText } from '../../debug/secret-redaction.js';
 import { gitAt } from '../../git-fs/smart-run.js';
 import { elanousInvocation, spawnElanousSync } from '../../instance/spawn-elanous.js';
 import { startedHere } from '../../version/node-script.js';
+import { quotation } from '../../worker/goal-quotation.js';
 import { loadRunLedger, runLedgerDir } from '../../self-implement/run-ledger.js';
 import { promiseRows, promiseScenes, readProofRecords } from '../cell-proof/index.js';
 import { queuedGoalWrites } from '../fleet-conductor/goal-queue.js';
+import { extractAnswerMarker } from '../fleet-conductor/harvest-outcomes.js';
 import { contractRowsState, copiedRows } from '../goal-contract/copied-rows.js';
 import { contractDocumentBlock, parseGoalContract, type GoalContract } from '../goal-contract/index.js';
 import { policiesDir } from '../ops-values/reader.js';
@@ -54,7 +58,7 @@ export function goalOf(g: HandGoal, cards: readonly HandCard[], f: GoalFacts): {
   const sceneFiles = (c: GoalContract | null): string[] => c ? promiseScenes(c).map(s => /^[ -]*module: *(\S+)/mu.exec(show(`src/ux-sim/worlds/packs/${s}.yaml`))?.[1] ?? `${s} (main has no sheet for it)`) : [];
   const code = (list: typeof cells): string => { let out = ''; const done = new Set<string>(); for (const { card } of list) for (const a of card.at) { const [, file, line] = /^(.+):(\d+)$/u.exec(a) ?? []; if (!file || a.startsWith('goal:') || done.has(a)) continue; done.add(a); const t = show(file); if (!t || out.length >= ROOM) continue;
     const lines = around(t, Number(line)).slice(0, ROOM - out.length);   // only the lines are cut; the fence below them is always closed: an open one hides ## CONTRACT and the fleet refuses the goal
-    out += [``, `### ${file}, around line ${line}`, '```', lines, '```', ``].join('\n');
+    out += ['', `### ${file}, around line ${line} (a backtick of the file is shown as ')`, quotation(lines), ''].join('\n');
   } return out; };
   const part = ({ card, cell, contract }: (typeof cells)[number], full = true): string => {
     const prs = contract ? [...new Set([...f.view.of(cell).prs, ...f.view.named.get(cell.id) ?? []])] : [], red = proofs.get(cell.id), change = full && g.kind !== 'text' ? landedCode(f.repo, f.main, prs, ROOM) : null;
@@ -105,7 +109,8 @@ ${named(id, { ...e, core: take.map((x, i) => { const mine = whole.filter((_, n) 
   const one = whole[0]!, own = one.contract!, about = `${part(one)}\n## The code it points at\n${code([one]) || '\nThe reader pointed at lines of the promise only.\n'}`;
   if (g.kind === 'product') {
     const id = `PROMISE-KEPT-${one.cell.id}`, proof = { kind: 'sim' as const, ref: `${device}/${id}`, status: 'new' as const };
-    return { id, text: `${head(`The code does what ${one.cell.id} promised`, 'its work landed.', 'a core promise is not kept by the code of main. One reader said so, and a reader of another company was asked to show that this is wrong and could not.', 'repair the product in one place and let the scene look at the promised result.')}${about}
+    const findingsBlock = g.findings?.length ? `\n## Product findings from scene runs\n${g.findings.map(x => `- ${x}`).join('\n')}\n` : '';
+    return { id, text: `${head(`The code does what ${one.cell.id} promised`, 'its work landed.', 'a core promise is not kept by the code of main. One reader said so, and a reader of another company was asked to show that this is wrong and could not.', 'repair the product in one place and let the scene look at the promised result.')}${about}${findingsBlock}
 ## What to do
 
 1. Check the claim in the code of today first. If it is wrong, change no product code: let the scene show the promised result, and say so in the pull request. If the promise is out of date, change nothing and write «PAST:» with the line that replaced it.
@@ -150,7 +155,8 @@ export function newTextNo(cell: NamedCell, next: readonly { readonly id: string;
   for (const c of old ? core(old) : []) { if (drops.includes(c.id)) continue; if (!rows.has(c.id)) return `${c.id} is gone: the promise got smaller`; if (c.security4 !== 'unknown' && rows.get(c.id) !== c.security4) return `${c.id}: its security mark changed`; }
   const own = parsed.get(cell.id) ?? (next.length === 1 ? parsed.get(next[0]!.id) : undefined);
   if (old && next.length > 1) for (const c of core(old)) {
-    if (!own || !core(own).some(r => r.id === c.id)) return `${c.id}: the old line said «${c.claim}»; the new text does not keep it in the cell itself`;
+    const now = own && core(own).find(r => r.id === c.id);
+    if (!now) return `${c.id}: the old line said «${c.claim}»; the new text does not keep it in the cell itself`;
   }
   if (old) for (const row of [...core(old).map(r => ({ id: r.id, text: r.claim, core: true })), ...old.edges.map(r => ({ id: r.id, text: r.case, core: false }))]) {
     const line = row.text;
@@ -174,12 +180,22 @@ export function newTextNo(cell: NamedCell, next: readonly { readonly id: string;
   return old && next.length === 1 && JSON.stringify(promiseRows(old).map(r => [r.id, r.text])) === JSON.stringify(promiseRows(read(next[0]!.contract)!).map(r => [r.id, r.text])) ? 'the text did not change' : null;
 }
 
-export interface HandAsk { readonly root: string; readonly main: string; readonly goal: HandGoal; readonly cards: readonly HandCard[]; readonly texts: readonly NewText[]; /** the goal of the fleet, written already */ readonly file?: string; readonly minutes: number }
-interface DoorIo { readonly run: (args: readonly string[]) => { readonly status: number | null; readonly out: string; readonly err: string }; readonly reader: (text: string) => Promise<ReaderEnd | null> }
+export interface HandAsk { readonly root: string; readonly main: string; readonly repo?: string; readonly goal: HandGoal; readonly cards: readonly HandCard[]; readonly texts: readonly NewText[]; /** the goal of the fleet, written already */ readonly file?: string; readonly minutes: number }
+interface DoorIo { readonly changed?: (pr: number) => readonly ChangedFile[] | null; readonly hold?: (pr: number, reason: string) => void; readonly run: (args: readonly string[]) => { readonly status: number | null; readonly out: string; readonly err: string }; readonly reader: (text: string) => Promise<ReaderEnd | null> }
 /** What a door does, one command after the other. */
 export async function runHandDoor(a: HandAsk, io: DoorIo): Promise<Exclude<HandSaid, 'runs'>> {
   const g = a.goal, no: Record<string, string> = {}, tail = (r: ReturnType<DoorIo['run']>): string => redactSecretText((r.err || r.out).trim().split('\n').at(-1) ?? '').slice(0, 200) || `ended with ${r.status}`;
-  if (g.kind === 'hold') { const r = io.run(['land', 'hold', String(g.prs![0]), '--by', 'OP', '--reason', 'DIRECTOR reads it first: it touches money, secrets, permissions, deletion or customer data']); return r.status === 0 ? {} : { cut: `#${g.prs![0]} is not on hold: ${tail(r)}` }; }
+  if (g.kind === 'hold') {
+    const pr = g.prs![0]!; let files: readonly ChangedFile[] | null = null;
+    try { files = io.changed?.(pr) ?? null; } catch { /* retry after holding */ }
+    const decision = readerDecision(files);
+    if (!decision.hold) return {};
+    try {
+      if (io.hold) io.hold(pr, decision.reason);
+      else { const r = io.run(['land', 'hold', String(pr), '--by', 'OP', '--reason', decision.reason]); if (r.status !== 0) return { cut: `#${pr} is not on hold: ${tail(r)}` }; }
+    } catch (e) { return { cut: `#${pr} is not on hold: ${String(e)}` }; }
+    return decision.retry ? { cut: decision.reason } : {};
+  }
   if (g.kind === 'evidence') { for (const c of a.cards) for (const n of c.next.match(/#\d{3,6}/gu) ?? []) { const r = io.run(['release', 'checklist', 'evidence', 'add', c.cell, n]); if (r.status !== 0) no[c.cell] = tail(r); } return { no }; }
   if (g.kind === 'bind') {
     for (const t of a.texts) {
@@ -191,7 +207,7 @@ export async function runHandDoor(a: HandAsk, io: DoorIo): Promise<Exclude<HandS
       const reply = end.reply ?? end.summary, sameCompany = actual.includes(t.makerCompany);
       const said = /"less"\s*:\s*(true|false)/u.exec(reply ?? '')?.[1]; if (said !== 'false') { no[t.cell] = said ? `another reader says that it promises less: ${short(/"why"\s*:\s*"([^"]*)/u.exec(reply!)?.[1] ?? '', 160)}` : 'nobody read the new text'; continue; }
       // The new cells first: the old one gives a part away only when that part has a place.
-      for (const f of [...t.files.filter(f => f.title), ...t.files.filter(f => !f.title)]) { const r = io.run(f.title ? ['release', 'checklist', 'add', f.cell, f.title, '--priority', 'P1', '--contract', f.file, '--source', `split from ${t.cell} by green-hands`] : ['release', 'checklist', 'set', f.cell, '--contract', f.file, '--reason', 'green-hands: the card of its triage, read by a new conversation']); if (r.status !== 0) { no[t.cell] = tail(r); break; } }
+      for (const f of [...t.files.filter(f => f.title), ...t.files.filter(f => !f.title)]) { const r = io.run(f.title ? ['release', 'checklist', 'add', f.cell, f.title, '--made-by', 'green-hands', '--priority', 'P1', '--contract', f.file, '--source', `split from ${t.cell} by green-hands`] : ['release', 'checklist', 'set', f.cell, '--contract', f.file, '--reason', 'green-hands: the card of its triage, read by a new conversation']); if (r.status !== 0) { no[t.cell] = tail(r); break; } }
       if (!no[t.cell]) put(join(textsDir(a.root), `${t.cell}.bound.json`), JSON.stringify({ at: Date.now(), after: t.files.find(f => !f.title)!.file, parts: t.files.filter(f => f.title).map(f => f.cell), reader: actual, models: end.answeredBy?.map(b => b.model), sameCompany }));
     }
     return { no };
@@ -236,12 +252,12 @@ export function liveHands(o: LiveHands): HandsPorts {
     const cell = o.board.find(c => c.id === card.cell), id = /^LAND-REPAIR-(\d+)(?:-|$)/u.exec(card.cell)?.[1];
     const text = [cell?.title, cell?.body, cell?.evidence, ...(read(cell?.contract) ? promiseRows(read(cell?.contract)!).map(r => r.text) : [])].filter(Boolean).join(' ');
     const refs = [...new Set([...text.matchAll(/#(\d+)\b/gu)].map(m => m[1]!))];
-    const pr = id ?? (refs.length === 1 && /(?:\b(?:land|landed|merge|merged|close|closed)\b|착지|병합|닫)/iu.test(text) ? refs[0] : undefined);
+    const pr = id ?? (refs.length === 1 && /(?:\b(?:land(?:ed)?|merg(?:e|ed)|clos(?:e|ed))\b|착지|병합|닫)/iu.test(text) ? refs[0] : undefined);
     return pr && (o.landed(Number(pr)) || o.closed?.(Number(pr))) ? { ...card, endedPr: Number(pr) } : card;
   }), promise: cell => promises.get(cell) ?? null, elsewhere: o.elsewhere, landed: o.landed, stands: t => t.files.every(f => existsSync(f.file)),
     start: (g, cards, waiting) => {
       let file: string | undefined; if (g.kind === 'text' || g.kind === 'scene' || g.kind === 'shared' || g.kind === 'product') { const goal = goalOf(g, cards, o); if ('no' in goal) throw new Error(goal.no); put(file = join(dir, `${g.id}-${goal.id}.md`), goal.text); }
-      put(at(g.id, 'ask'), JSON.stringify({ root: o.root, main: o.main, goal: g, cards, texts: waiting, ...(file ? { file } : {}), minutes: o.minutes } satisfies HandAsk));
+      put(at(g.id, 'ask'), JSON.stringify({ root: o.root, main: o.main, repo: o.repo, goal: g, cards, texts: waiting, ...(file ? { file } : {}), minutes: o.minutes } satisfies HandAsk));
       const pid = (o.spawn ?? ((from, to) => { const run = elanousInvocation(['node-script', SCRIPT, from, to], { stateDir: o.root }), child = spawn(run.command, run.args, { detached: true, stdio: 'ignore', env: { ...run.env, ELANOUS_TRACK: 'OP' } }); child.unref(); return child.pid; }))(at(g.id, 'ask'), at(g.id, 'answer'));
       if (pid === undefined) throw new Error('the process did not start'); put(at(g.id, 'pid'), String(pid));
     },
@@ -251,9 +267,13 @@ export function liveHands(o: LiveHands): HandsPorts {
     },
     asked: (run): Asked => {
       const g = byRun(run); if (!g) return queuedGoalWrites(o.fleet.dir).some(x => x.op === 'launch' && (x.row as { askRunId?: string }).askRunId === run) ? { state: 'runs', why: 'it waits in the line' } : { state: 'ended', why: 'the fleet does not know this goal any more' };
-      const envelope = (loadRunLedger(run, runLedgerDir(o.root)) ?? []).filter(x => x.event === 'fleet-result').at(-1)?.data.envelope as { sessionId?: string; answeredBy?: { provider: string; model: string }[] } | undefined;
+      const envelope = (loadRunLedger(run, runLedgerDir(o.root)) ?? []).filter(x => x.event === 'fleet-result').at(-1)?.data.envelope as { sessionId?: string; answeredBy?: { provider: string; model: string }[]; reply?: string; summary?: string } | undefined;
       const makerCompany = envelope?.answeredBy?.length ? readerCompany(answeredProvider(envelope.answeredBy.at(-1)!)) : null;
-      return { ...(envelope?.sessionId ? { makerSessionId: envelope.sessionId } : {}), ...(makerCompany ? { makerCompany } : {}), state: g.status === 'done' ? 'done' : ['failed', 'card', 'carded'].includes(g.status) ? 'ended' : 'runs', ...(g.pr ? { pr: g.pr } : {}), ...(g.commit ? { commit: g.commit.head } : {}), why: short(g.why ?? '', 200) };
+      const state = g.status === 'done' ? 'done' : ['failed', 'card', 'carded'].includes(g.status) ? 'ended' : 'runs';
+      const findingMax = (() => { try { return (parse(readFileSync(join(policiesDir(), 'fleet-conductor.yaml'), 'utf8')) as { autopsy?: { finding_max_chars?: number } }).autopsy?.finding_max_chars ?? 2000; } catch { return 2000; } })();
+      const product = state === 'done' && !g.pr && !g.commit ? extractAnswerMarker(envelope?.reply ?? '', 'PRODUCT', findingMax) ?? extractAnswerMarker(envelope?.summary ?? '', 'PRODUCT', findingMax) ?? extractAnswerMarker(g.why ?? '', 'PRODUCT', findingMax) : null;
+      const past = state === 'done' && !g.pr && !g.commit ? extractAnswerMarker(envelope?.reply ?? '', 'PAST', findingMax) ?? extractAnswerMarker(envelope?.summary ?? '', 'PAST', findingMax) ?? extractAnswerMarker(g.why ?? '', 'PAST', findingMax) : null;
+      return { ...(envelope?.sessionId ? { makerSessionId: envelope.sessionId } : {}), ...(makerCompany ? { makerCompany } : {}), state, ...(g.pr ? { pr: g.pr } : {}), ...(g.commit ? { commit: g.commit.head } : {}), ...(product ? { product } : {}), ...(past ? { past } : {}), why: short(g.why ?? '', 200) };
     },
     text: (commit, cell, drops) => {
       const show = (file: string): string | null => { const r = git(['show', `${commit}:${file}`]); return r.status === 0 ? r.stdout : null; }, own = show(textFile(cell)); if (own === null) return { no: 'no text was written for it' };
@@ -278,6 +298,8 @@ if (startedHere(import.meta)) void (async () => {
   try {
     const a = JSON.parse(readFileSync(from, 'utf8')) as HandAsk;
     said = await runHandDoor(a, {
+      changed: pr => { const { runGhCliWithResult } = require('../../git-fs/gh-cli.js') as typeof import('../../git-fs/gh-cli.js'); return readChangedFiles(pr, args => runGhCliWithResult(args, { cwd: a.repo ?? process.cwd(), timeoutMs: 60_000 })); },
+      hold: (pr, reason) => holdForReading(a.root, pr, reason),
       run: args => { const r = spawnElanousSync(args, { stateDir: a.root, encoding: 'utf8', timeout: 5 * MIN, maxBuffer: 16 * 1024 * 1024 }); return { status: r.status, out: String(r.stdout ?? ''), err: String(r.stderr ?? r.error?.message ?? '') }; },
       reader: async text => {
         // the wait: both reading places of HQ are taken, and a place that gets free wakes nobody

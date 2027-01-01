@@ -4,7 +4,7 @@
     "supervisors/GOAL-MAIN-RED-DDBB3752DF99-PROOF": {
       "expect": "green",
       "greenSince": "MAIN-RED-DDBB3752DF99",
-      "reason": "The resource-facts load-order test passes and its stale historical version fails; the unnamed ratchet refusal remains unattributed."
+      "reason": "The resource-facts load-order test and main ratchet checks pass on main; removing the get.ts repair or introducing a ratchet violation on get.ts returns exit code 1."
     }
   }
 }

@@ -40,6 +40,8 @@ mock.module('@/components/terminal/ghostty/terminal', () => ({
     open() {}
     write(data: string) { writes.push(data); }
     onData(fn: (data: string) => void) { inputHandlers.push(fn); return { dispose() {} }; }
+    onMenu() { return { dispose() {} }; }
+    onCopied() { return { dispose() {} }; }
     dispose() {}
   },
 }));

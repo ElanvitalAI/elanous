@@ -23,7 +23,7 @@ export const EXEMPT_FILES: ReadonlySet<string> = new Set(['graphs/policies/llm/c
 export const GUIDANCE = '모델 id 문자열 금지 — graphs/policies/llm/catalog.yaml 에 두고 src/kit/resource-facts/llm-catalog.ts 의 catalogModelId(<슬롯>) · catalogRouteModelId(<경로>) · 정책 YAML 은 { route: <경로> } 로';
 
 /** The model id families we run (the CEO's list, 12-03). One match per line is one count. */
-export const MODEL_ID = /gpt-6\.1-sol|gpt-6\.1-terra|gpt-6-luna|gpt-6-astra|gemini-4-|glm-5\.3|grok-4\.7|claude-(?:opus|haiku|sonnet)|opus-4|gpt-5\./;
+export const MODEL_ID = /gpt-6\.1-sol|gpt-6\.1-terra|gpt-6-luna|gpt-6-astra|gemini-4-|glm-5\.[3-9]|grok-4\.7|claude-(?:opus|haiku|sonnet)|opus-4|gpt-5\./;
 
 export interface Baseline { schema: 1; counts: Record<string, number> }
 

@@ -20,19 +20,29 @@ import { writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { ALLOWED_TERM_NAMES, getPty, listPty, ptyAvailable, startPty, unregisterPty } from '../../pty-shell/registry.js';
+import { ALLOWED_TERM_NAMES, getPty, listPty, ptyAvailable, resolveSpawnShape, startPty, unregisterPty } from '../../pty-shell/registry.js';
 // listPty is imported above — re-exported here via dispatchPtyShellList so
 // callers don't need to reach into pty-shell/registry.ts.
 import { truncateOutput } from '../../output-truncation.js';
 import { requestConfirmation } from '../../hitl/confirm.js';
 import { debug } from '../../debug/log.js';
 import { harnessCommandWriteReject, resolveHarnessBoundary } from '../../harness/harness-write-boundary.js';
+import { resolveBwrapPath } from '../../shell-primitive/sandbox.js';
+import { handFileGuard, handFilesShut, standsBehindHandFiles } from '../../shell-primitive/hand-files.js';
+import { HAND_HELD } from '../../browser-shared/hand-hold.js';
 import { getHarnessSpace } from '../../harness/harness-space.js';
 import { writePtyWithOutcome } from '../../pty-shell/pty-write-outcome.js';
 import { observeCodingAgentSubmit, registerDirectCodingAgentPty } from './pty-coding-agent-observation.js';
+import { isShellLine } from '../../platform/default-shell.js';
+import { isPowerShell, lineShellArgs, lineShellWords, windowsLineShell } from '../../platform/windows-line-shell.js';
+import { takeAgreedDelete } from '../../shell-primitive/folder-delete.js';
+import { massKillRefusal, massKillTrap } from '../../shell-primitive/mass-kill-trap.js';
+import { wideSearchRefusal, wideSearchTrap } from '../../shell-primitive/wide-search-trap.js';
 import { findSshHost, listSshHosts, type SshHost } from '../../ssh/ssh-hosts.js';
 
 const ptyBoundaryWorkdirs = new Map<string, string>();
+/** Terminals that began while the person's stop held, with its files shut. */
+const handGuarded = new WeakSet<object>();
 
 /** ⛔ 자연 종료·외부 unregister 경로에는 훅이 없다 — `kill` 로만 지우면 항목이 남는다
  *  (무인 리뷰 should-fix). 레지스트리에서 사라졌거나 죽은 PTY 의 항목을 걷어낸다.
@@ -56,15 +66,16 @@ export function buildPtyShellStartTool(): LLMToolSpec {
     description:
       'Spawn a long-running process under a PTY. Returns a process_id you use with PtyShellPoll/PtyShellSend/PtyShellKill. ' +
       'Use for REPLs (python, node, bun), dev servers, or watch processes — anything where Bash\'s one-shot model is wrong. ' +
+      'A command that runs and ends (python3 -c, sips, a script, a file conversion) goes to Bash, not here. ' +
       'Max 8 concurrent. Auto-killed when the skill returns unless detach:true.',
     parameters: {
       type: 'object',
       properties: {
-        cmd: { type: 'string', description: 'Command to execute. Plain executable path runs directly; anything with shell metacharacters wraps in `sh -c`.' },
+        cmd: { type: 'string', description: 'Command to execute. Plain executable path runs directly; anything with shell metacharacters ' + (process.platform === 'win32' ? `is a shell line. ${lineShellWords()}` : 'wraps in `sh -c`.') },
         args: { type: 'array', items: { type: 'string' }, description: 'Args passed positionally (only honored when cmd is a plain executable).' },
         workdir: { type: 'string', description: 'cwd for the spawned process.' },
         env: { type: 'object', description: 'Env vars merged into process.env.' },
-        shell: { type: 'string', description: 'Override $SHELL when wrapping in sh -c.' },
+        shell: { type: 'string', description: process.platform === 'win32' ? 'Full path of the shell for a shell line, instead of the one named under cmd.' : 'Override $SHELL when wrapping in sh -c.' },
         cols: { type: 'integer', description: 'PTY column width. Default 80.' },
         rows: { type: 'integer', description: 'PTY row height. Default 24.' },
         detach: { type: 'boolean', description: 'When true, survive past skill return. Default false.' },
@@ -146,6 +157,8 @@ async function defaultApprover(
   return res.answer;
 }
 
+export const TERMINAL_POWERSHELL_NOBODY_ASKED = 'This line was NOT run: here it opens in PowerShell, and that needs a yes from the person of this computer, in their own chat. Nobody could be asked. Do not try another way. Say what is left to do.';
+
 export async function dispatchPtyShellStart(
   rawArgs: Record<string, unknown>,
   opts: PtyDispatchOpts = {},
@@ -161,7 +174,22 @@ export async function dispatchPtyShellStart(
   if (!ptyAvailable()) {
     throw new Error('PtyShell tools unavailable — node-pty not installed');
   }
-  const spawn = resolvePtyStartSpawn(args);
+  const line = process.platform === 'win32' && args.sshHost === undefined && isShellLine(args.cmd, args.args?.length ?? 0) ? windowsLineShell(args.shell) : null;
+  // PowerShell runs a line only after a yes to exactly this line, as in the PowerShell tool: a question that nobody may have seen is none.
+  const askHere = opts.requireApproval === true && opts.failOpen !== true;
+  if (line) debug.log('pty.shell', 'line-shell', { kind: line.kind });
+  if (line && isPowerShell(line.kind)) {
+    const kill = massKillTrap(args.cmd), wide = wideSearchTrap(args.cmd, args.workdir ?? process.cwd());
+    if (kill) return { output: massKillRefusal(kill) };
+    if (wide) return { output: wideSearchRefusal(wide, 'PowerShell') };
+    if (!takeAgreedDelete(args.cmd) && !askHere) return { output: TERMINAL_POWERSHELL_NOBODY_ASKED };
+  }
+  const wanted = line ? { cmd: line.path, args: lineShellArgs(line, args.cmd) } : resolvePtyStartSpawn(args), shut = handFilesShut();
+  // While the person's stop holds, the terminal and all it starts cannot write the files of the stop.
+  const guard = shut ? handFileGuard(process.platform, resolveBwrapPath) : [];
+  const { file, args: words } = resolveSpawnShape({ ...wanted, shell: args.shell });
+  const behind = standsBehindHandFiles([file, ...words], guard);
+  const spawn = guard.length && !behind ? { cmd: guard[0]!, args: [...guard.slice(1), file, ...words] } : wanted;
   if (opts.requireApproval) {
     const approver = opts.approver
       ?? ((req) => defaultApprover(req, { failOpen: opts.failOpen }));
@@ -184,6 +212,7 @@ export async function dispatchPtyShellStart(
     term: args.term,
     accessMode: 'auto',
   });
+  if (behind || spawn !== wanted) handGuarded.add(handle);
   registerDirectCodingAgentPty(handle, args.cmd, args.args);
   const yieldMs = Math.min(args.yield_time_ms ?? DEFAULT_YIELD_MS, MAX_YIELD_MS);
   await sleep(yieldMs);
@@ -258,6 +287,8 @@ export async function dispatchPtyShellSend(rawArgs: Record<string, unknown>): Pr
   const handle = getPty(args.process_id);
   if (!handle) throw new Error(`unknown process_id ${args.process_id}`);
   if (!handle.isAlive()) throw new Error(`process ${handle.id} already exited (${handle.exitCode})`);
+  // A terminal from before the stop is not shut in: nothing is typed there until the person goes on.
+  if (handFilesShut() && !handGuarded.has(handle)) return { output: HAND_HELD, submitNormalized: false };
   const workdir = ptyBoundaryWorkdirs.get(handle.id);
   // ⛔ start 와 **대칭**이어야 한다(무인 리뷰 must-fix). start 는 경계를 못 구하면 메타데이터를
   //    안 심고 그대로 **허용**하는데, send 가 `getHarnessSpace()` 만 보고 거부하면 같은 상황에서

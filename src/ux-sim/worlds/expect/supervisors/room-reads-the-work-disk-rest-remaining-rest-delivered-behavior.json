@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ROOM-READS-THE-WORK-DISK-REST-REMAINING-REST-DELIVERED-BEHAVIOR": {
+      "expect": "green",
+      "reason": "Covers remaining delivered work-disk behavior (DISK_FREE_KB fallback/broken-symlink/failed-df, localDiskFreeMb invalid/broken-symlink, runHandWtAge independent rootMode vs fleetMode & negative freeMb rejection) while pinning existing ROOM-READS-THE-WORK-DISK behavior.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

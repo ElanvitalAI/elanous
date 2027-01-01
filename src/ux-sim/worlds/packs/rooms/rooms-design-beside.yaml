@@ -1,0 +1,5 @@
+schema: 1
+world: rooms
+scenarios:
+  - id: ROOMS-DESIGN-BESIDE
+    module: src/ux-sim/sim-world/rooms/ROOMS-DESIGN-BESIDE.ts

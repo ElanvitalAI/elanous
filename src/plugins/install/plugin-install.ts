@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { studioActions } from '../../actions/studio-declaration.js';
+import { copyBack, noteKept, noteShipped, type BroughtBack } from './kept-files.js';
 import { recordStudioInstall } from '../../kit/studio-measures/installs.js';
 import { nativeFilePath, platformPaths } from '../../platform/win-path.js';
 import { readMarketTgz } from '../../market/tgz.js';
@@ -1045,6 +1047,10 @@ async function installPluginInternal(spec: string, opts: InstallOptions, context
     catch (error) { fail('io', `loop agent bundle failed: ${error instanceof Error ? error.message : String(error)}`); }
     const loaded = loadPluginManifestFromDir(join(stage, 'package'), { id: source.expectedName ?? basename(spec) });
     const manifest: PluginManifest = loaded.manifest;
+    if (manifest.studioActions !== undefined && manifest.studio) {
+      try { studioActions(manifest.studioActions, manifest.studio.id, manifest.studio.name.en, manifest.id); }
+      catch (error) { fail('io', error instanceof Error ? error.message : 'actions: invalid declaration'); }
+    }
     if (isRootRequest && manifest.studio) context.rootStudio = manifest.studio.id;
     if (!NAME.test(manifest.id) || !VERSION.test(manifest.version)) fail('io', 'invalid plugin name or version');
     if (source.expectedName && (manifest.id !== source.expectedName || manifest.version !== source.expectedVersion)) fail('conflict', 'market name or version differs from manifest');
@@ -1220,6 +1226,8 @@ async function installPluginInternal(spec: string, opts: InstallOptions, context
           throw error;
         }
         context.createdPacks.push(...movedPackIdentities);
+        // Without this note a later removal still keeps the folder; it only cannot say which files are the person's.
+        try { noteShipped(root, item); } catch (error) { debug.log('plugin.install', 'shipped-note', { plugin: name, error: String(error) }); }
         return item;
       } catch (error) {
         for (const path of moved.reverse()) {
@@ -1395,8 +1403,21 @@ export function removePlugin(name: string, root = elanousStateRoot()): number {
     // LOOP-AGENTS-AS-PLUGINS P3: the removed packages' loop agents leave the registry (retired · history kept · never ticked)
     for (const entry of moved) { try { retirePluginLoopAgents(root, entry.temporary, new Date(), entry.original); } catch { /* fail-open: the row stays live until the next register */ } }
     // Retain the removed tree so files created in it remain the person's property.
+    try { noteKept(root, name, quarantine, entries.map((entry, index) => ({ market: entry.market, version: entry.version, dir: String(index) })), new Date().toISOString()); }
+    catch (error) { debug.log('plugin.install', 'kept-note', { plugin: name, error: String(error) }); }
     return entries.length;
   });
 }
 
+/** Copy the files a person made in an earlier install into the newest installed edition. */
+export function bringBackPluginFiles(name: string, root = elanousStateRoot()): BroughtBack {
+  if (!NAME.test(name)) fail('io', `invalid plugin name: ${name}`);
+  return withLedgerLock(root, () => {
+    const newest = listInstalledPlugins(root).filter(item => item.name === name).sort((a, b) => compareSemver(b.version, a.version))[0];
+    if (!newest) fail('io', `plugin is not installed: ${name}`);
+    return copyBack(root, name, newest.path, path => assertInstallParents(root, path), new Date().toISOString());
+  });
+}
+
+export { keptFiles } from './kept-files.js';
 export * from './plugin-gap.js';

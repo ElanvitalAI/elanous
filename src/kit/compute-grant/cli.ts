@@ -18,7 +18,7 @@ import { appendAudit, appendAuditSafe } from '../audit-ledger/index.js';
 import { GrantFiles } from './files.js';
 import { adoptSeat, previewCode, readSeats, redeemCode, releaseSeat, runOnSeat, seatBadge, seatsFile, untilLocal, type SeatEntry } from './client.js';
 import { applyClassBrain, brainStatePath, undoClassBrain, type BrainResult, type BrainSetupDeps } from './brain-setup.js';
-import { endOfDay, loadGrantPolicy, localTime, missingManagementKeyMessage, parseMoney, pickClassModel, parseShareInput, parseUsd, usd, usdKrw, type GrantPolicy, type LlmKeyProviderSpec } from './policy.js';
+import { endOfDay, holdMicros, loadGrantPolicy, localTime, missingManagementKeyMessage, parseMoney, pickClassModel, parseShareInput, parseUsd, usd, usdKrw, type GrantPolicy, type LlmKeyProviderSpec } from './policy.js';
 import { configureMeshySeat, applyClassLlm, localCodexDeps, undoClassLlm, type ClassLlmSetup, type CodexSetupDeps } from './codex-setup.js';
 import { mintSheet, writeSecretFile, openRouterKeysClient, DEFAULT_WORKSPACE, syncGrantKeys, withdrawKeys, type LlmKeysClient } from './llm-keys.js';
 import type { GrantRow } from './store.js';
@@ -28,6 +28,7 @@ import { applyClaudeCode, toolPlan, undoClaudeCode } from './tool-connect.js';
 import { qrPng, qrText } from './qr.js';
 import { buildInstructorSessions, makeGrantRelay } from './relay.js';
 import { expectSpot, spotStatus, revokeSpot } from './spot.js';
+import { settleUnfinishedRuns } from './run-line.js';
 import { serveGrantRelay } from './relay-peer.js';
 import { registerRunpodGpuCommands } from '../runpod-gpu/cli.js';
 import { GrantStore } from './store.js';
@@ -344,8 +345,8 @@ case "$user" in *[!a-zA-Z0-9_-]*|'') echo 'unsafe user' >&2; exit 1;; esac
 sudo apt-get update
 sudo apt-get install -y curl caddy
 curl -fsSL https://github.com/ElanvitalAI/elanous/releases/latest/download/install.sh | bash -s -- --prefix "$HOME/.local/share/elanous" --yes --no-setup --no-modify-path
-mkdir -p "$HOME/.config/elanous"
-cat > "$HOME/.config/elanous/grant-relay.yaml" <<'ELN_OVERLAY'
+mkdir -p "$HOME/.elanous"
+cat > "$HOME/.elanous/grant-relay.yaml" <<'ELN_OVERLAY'
 relay:
   bind: ${policy.relay.bind}
   port: ${policy.relay.port}
@@ -361,7 +362,7 @@ Wants=network-online.target
 Type=simple
 User=$user
 Environment=HOME=$HOME
-Environment=ELANOUS_GRANT_RELAY_LOCAL=$HOME/.config/elanous/grant-relay.yaml
+Environment=ELANOUS_GRANT_RELAY_LOCAL=$HOME/.elanous/grant-relay.yaml
 ExecStart=$HOME/.local/share/elanous/bin/elanous grant serve
 Restart=on-failure
 [Install]
@@ -722,21 +723,30 @@ export function registerGrantCommands(program: Command): void {
   });
 
   g.command('seat-limit').description('Manage per-seat spending limits')
-    .command('set <grant> <amount> [budget]')
+    .command('set <grant> [amount] [budget]')
     .description('Set the limit for future runs and new keys and optionally the grant budget (USD or KRW)')
-    .action((grantId: string, amount: string, budget?: string) => {
+    .option('--per-seat <amount>', 'per-seat limit (USD or KRW)')
+    .option('--budget <amount>', 'grant budget (USD or KRW)')
+    .action((grantId: string, amount: string | undefined, budget: string | undefined, o) => {
+      if ((amount !== undefined && o.perSeat !== undefined) || (budget !== undefined && o.budget !== undefined)) return fail('Do not mix positional and option values for the same limit');
+      const perSeat = o.perSeat ?? amount;
+      const grantBudget = o.budget ?? budget;
+      if (perSeat === undefined) return fail('--per-seat is required');
       const policy = loadGrantPolicy();
       const store = openStore();
       try {
         const grant = store.grant(grantId);
         if (!grant) throw new Error('Unknown grant');
-        const per = parseMoney(amount, policy.display.krwPerUsd);
+        const per = parseMoney(perSeat, policy.display.krwPerUsd);
         const spec = policy.llmKeys[grant.provider];
         if (spec && per > spec.maxPerSeatMicros) throw new Error('Amount exceeds the provider seat limit');
         const { change, total, previous } = store.setSeatLimit(grantId, per,
-          budget === undefined ? undefined : parseMoney(budget, policy.display.krwPerUsd));
+          grantBudget === undefined ? undefined : parseMoney(grantBudget, policy.display.krwPerUsd));
         out(`change ${change} · per seat ${usd(per)} · budget ${usd(total)} · existing keys keep their limits`);
-        out(`Undo: eln grant seat-limit set ${grantId} ${previous.per_seat_micros / 1e6} ${previous.budget_micros / 1e6}`);
+        const undoLimits = o.perSeat !== undefined
+          ? `--per-seat ${previous.per_seat_micros / 1e6} --budget ${previous.budget_micros / 1e6}`
+          : `${previous.per_seat_micros / 1e6} ${previous.budget_micros / 1e6}`;
+        out(`Undo: eln grant seat-limit set ${grantId} ${undoLimits}`);
       } catch (error) {
         store.close();
         return fail((error as Error).message);
@@ -1000,6 +1010,7 @@ export function registerGrantCommands(program: Command): void {
     .action(async (o) => {
       const policy = loadGrantPolicy();
       const store = openStore();
+      settleUnfinishedRuns(store, (id) => { const job = policy.jobs[id]; return job ? holdMicros(job) : 0; }); // before the sweep: a run that only waited cost nothing
       const swept = store.sweepStaleHolds(Math.max(...Object.values(policy.jobs).map((j) => j.maxSeconds), 60) * 1000 + 120_000);
       const files = new GrantFiles(store.db, join(effectiveInstanceRoot(), 'compute-grant', 'files'), () => policy.files); // GRANT-MESHY-GLB-KEEP
       const expired = files.sweep();
@@ -1013,7 +1024,7 @@ export function registerGrantCommands(program: Command): void {
       const relay = makeGrantRelay({
         orgMembers: () => orgMembers ??= openMemberServerStore(),
         spot: { url: relayUrlHere, token: async () => (await getSecretAsync('brain-relay')) ?? null },
-        store, policy: () => policy, adapters: { runpod: runpodAdapter(), meshy: meshyAdapter(), higgsfield: higgsfieldAdapter(), 'runpod-serverless': runpodServerlessAdapter({ host: policy.runpodServerlessHost }) }, llm,
+        store, policy: () => policy, adapters: { runpod: runpodAdapter(), meshy: meshyAdapter({ maxConcurrent: policy.line?.lanes.meshy?.atOnce }), higgsfield: higgsfieldAdapter(), 'runpod-serverless': runpodServerlessAdapter({ host: policy.runpodServerlessHost }) }, llm,
         keyFor: async (grant) => (await getSecretAsync(grant.secret_ref)) ?? null,
         // set below from the socket (any client-sent value is overwritten) · behind a proxy all callers share one address
         peer: (req) => req.headers.get('x-eln-peer') || null,

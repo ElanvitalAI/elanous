@@ -24,7 +24,7 @@ hand.mkdir(parents=True, exist_ok=True)
 (hq / 'pregate.py').write_text('fixture pregate tool\n')
 (hq / 'promise-check.py').write_text('fixture promise tool\n')
 events = []
-p.load_host_admission = lambda: (('fake-hand',), ('fake-hand',), {})
+p.load_host_admission = lambda *_: (('fake-hand',), ('fake-hand',), {})
 p.check_identity = lambda *args: None
 p.resolve_pr_from_head = lambda head: 1
 p.output = lambda argv: json.dumps({'state': 'OPEN', 'headRefName': 'scene', 'baseRefOid': 'b' * 40}) if 'gh' in argv else ''

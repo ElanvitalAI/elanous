@@ -29,8 +29,8 @@ test('workflow.brand = Weave (en) · 위브 (ko) · other locales fall back to e
 
 test('the /workflows screen and its publish panel draw the brand key, not «Workflows»', () => {
   const unconfigured = renderToStaticMarkup(<WorkflowsPanel />);
-  expect(unconfigured).toContain(`>${workflowBrand()}</h2>`);
-  expect(unconfigured).toContain(workflowText('workflow.unconfigured'));
+  expect(unconfigured).toContain(`>${workflowBrand('en')}</h2>`);
+  expect(unconfigured).toContain(workflowText('workflow.unconfigured', 'en'));
   expect(unconfigured).not.toMatch(/Workflows|워크플로/u);
   const publish = renderToStaticMarkup(<WorkflowPublishPanel yaml={'nodes: []\n'} baseUrl="http://127.0.0.1:1" onClose={() => {}} />);
   expect(publish).toContain(`aria-label="${workflowText('workflow.publish')}"`);
@@ -44,7 +44,7 @@ afterAll(() => {
   if (previousAct === undefined) delete globals.IS_REACT_ACT_ENVIRONMENT; else globals.IS_REACT_ACT_ENVIRONMENT = previousAct;
 });
 
-test('connected /workflows: the header says 위브 and a new draft asks for the 위브 name', async () => {
+test('connected /workflows: the header says Weave and a new draft asks for the Weave name', async () => {
   globals.IS_REACT_ACT_ENVIRONMENT = true;
   globals.window = {
     matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
@@ -65,12 +65,12 @@ test('connected /workflows: the header says 위브 and a new draft asks for the 
     renderer = create(<NexusProvider client={client} queryClient={queryClient}><WorkflowsPanel /></NexusProvider>);
   });
   const text = (node: { children: unknown[] }): string => node.children.map((c) => typeof c === 'string' ? c : text(c as { children: unknown[] })).join('');
-  expect(text(renderer.root.findByType('h1'))).toBe('위브');
+  expect(text(renderer.root.findByType('h1'))).toBe('Weave');
   await act(async () => { renderer.root.findAllByType('button').find((b) => b.children.includes('+ New'))!.props.onClick(); });
   await act(async () => { renderer.root.findByType(WorkflowCreateModal).props.onApply('name: weekly\nnodes: []\n', 'weekly'); });
   const labels = renderer.root.findAllByType('label').map(text);
-  expect(labels).toContain(workflowText('workflow.nameField'));
-  expect(labels.join(' ')).toContain('위브 이름');
+  expect(labels).toContain(workflowText('workflow.nameField', 'en'));
+  expect(labels.join(' ')).toContain('Weave name');
   await act(async () => { renderer.unmount(); });
   queryClient.clear();
 });

@@ -10,11 +10,12 @@
  * 새 세션 생성만(원본 불변). 설계: 내부 문서 `DESIGN-live-session-management-2026-07-09`.
  */
 import {
+  findMissingChats,
   listSessions,
   loadSession,
   forkSessionById,
   deleteSession,
-  HARNESS_SESSION_ORIGIN,
+  restoreMissingChats,
   isHarnessSessionOrigin,
   type SessionMeta,
 } from '../../session/index.js';
@@ -23,11 +24,24 @@ import { loadProjectContextPolicy, type ProjectContextPolicy } from '../../proje
 import { sessionRoot, updateSessionMeta } from '../../session/index.js';
 import { defaultSessionStore } from '../../session/session-store.js';
 import { debug } from '../../debug/log.js';
+import { turnRunsIn, turnWaitsIn } from '../../acp/running-turns.js';
+import { listedTitle, toolRow } from '../../session/chat-title.js';
+import { systemChat } from '../../session/whose-chat.js';
+import { inShort, offeredAsk, readShared } from '../../share/shared-thing.js';
+import { keptShelf, madeIn } from '../../boot/attachment-keep.js';
+import { forAnotherDevice, transcriptForAnotherDevice } from '../../session/leaves-the-computer.js';
+
+const deviceText = (content: string): string => forAnotherDevice({ role: 'user', ts: '', content }).content;
 import { checkAuth, relayHostSessionReadRouteAllowed, relayHostSessionWriteRouteAllowed, relayHostWebChatMember } from './meta-auth.js';
 import type { MetaApiOpts } from './meta-api-opts.js';
 import { deleteMemberSession, isMemberSessionId, renameMemberSession, sessionOwnedByMember } from './webchat-session-owner.js';
+import { chatIsHere, lastLooked, readDraft, readPlace, writeDraft, writePlace } from '../../session/continuity.js';
+import { parseDraft, type DraftAnswer } from '../../maturity/draft-follows.js';
+import { parsePlace } from '../../maturity/read-place.js';
+import lastOpens from '../../../graphs/policies/chat-last-opens.yaml';
 import { jsonResponse } from './json-response.js';
 import { defaultChatEventBus } from './chat-event-bus.js';
+import { endKept } from '../../win-powershell/kept.js';
 import { abortActiveChatTurns } from './chat-turn-lifecycle.js';
 
 /** active(대화중) 판정 임계 — updatedAt 이 10분 내면 최근 대화중으로 표시. */
@@ -47,17 +61,29 @@ export interface SessionStoreCard {
   updatedAt: string;
   messageCount: number;
   forkedFromId?: string;
+  /** The bot whose answer is the last one; none when Elanous itself answered last. */
+  answeredBy?: string;
+  /** The chat began with a thing shared without a word of the person's own: its kind, the name it came with, its picture in the attachment store, and the offered question that was asked about it. */
+  shared?: { kind: string; title: string; picture?: string; size?: number; asked?: string };
+  /** An Automation of the person began it. */
+  automation?: true;
+  /** The computer's own work, not a chat of the person: given only when it is asked for. */
+  system?: true;
   /** 마지막 user/assistant 메시지 요약(≤120자). */
   preview: string;
+  /** An answer is being written in this process now, whichever device asked; after a new start nobody writes. */
+  turn: 'running' | 'waiting-for-you' | null;
   /** updatedAt 이 최근(<10m) — "대화중" 뱃지. */
   active: boolean;
 }
 
-function toCard(m: SessionMeta, preview: string, nowMs: number): SessionStoreCard {
+type Said = Pick<SessionStoreCard, 'preview' | 'answeredBy' | 'shared'> & { asked: readonly string[] };
+
+function toCard(m: SessionMeta, { preview, answeredBy, shared, asked }: Said, nowMs: number): SessionStoreCard {
   const ageMs = Math.max(0, nowMs - Date.parse(m.updatedAt));
   return {
     id: m.id,
-    title: m.title,
+    title: listedTitle(m.title, asked),
     source: m.source,
     ...(m.origin ? { origin: m.origin } : {}),
     ...(m.sourceKind ? { sourceKind: m.sourceKind } : {}),
@@ -67,21 +93,41 @@ function toCard(m: SessionMeta, preview: string, nowMs: number): SessionStoreCar
     updatedAt: m.updatedAt,
     messageCount: m.messageCount,
     ...(m.forkedFromId ? { forkedFromId: m.forkedFromId } : {}),
+    ...(answeredBy ? { answeredBy } : {}),
+    ...(shared ? { shared } : {}),
+    ...(m.begunBy === 'automation' ? { automation: true as const } : {}),
+    ...(systemChat(m) ? { system: true as const } : {}),
+    turn: turnWaitsIn(m.id) ? 'waiting-for-you' : turnRunsIn(m.id) || defaultChatEventBus().isTurnActive?.(m.id) ? 'running' : null,
     preview,
     active: Number.isFinite(ageMs) && ageMs <= ACTIVE_MS,
   };
 }
 
-function lastPreview(id: string): string {
+/** The first line of a chat, when it is a shared thing without own words of the person. */
+function beganWith([first, next]: readonly unknown[]): SessionStoreCard['shared'] {
+  const read = typeof first === 'string' ? readShared(first) : null, thing = read?.things[0];
+  if (!thing || (read.said && !offeredAsk(read.said))) return undefined;
+  const asked = read.said || (typeof next === 'string' && offeredAsk(next) ? next.trim() : '');
+  const picture = thing.file?.type.startsWith('image/') ? thing.file : undefined;
+  return { kind: thing.kind, title: thing.title, ...(picture ? { picture: picture.id, size: picture.size } : {}), ...(asked ? { asked } : {}) };
+}
+
+const FIRST_ROWS = 6; // not-policy: a name is among the first things said, or nowhere
+
+function lastSaid(id: string): Said {
   try {
     const loaded = loadSession(id);
-    if (!loaded) return '';
-    const last = loaded.messages
-      .filter((x) => x.role === 'user' || x.role === 'assistant')
+    if (!loaded) return { preview: '', asked: [] };
+    const messages = transcriptForAnotherDevice(loaded.messages);
+    const last = messages
+      .filter((x) => x.role === 'assistant' || (x.role === 'user' && !toolRow(x.content)))
       .slice(-1)[0];
-    return (last?.content ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    const answer = messages.filter((x) => x.role === 'assistant').at(-1);
+    const asked = messages.filter((x) => x.role === 'user').slice(0, FIRST_ROWS).map((x) => x.content);
+    const shared = beganWith(asked.slice(0, 2));
+    return { asked, ...(shared ? { shared } : {}), preview: inShort(last?.content ?? '').replace(/\s+/g, ' ').trim().slice(0, 120), ...(answer?.botTurnOwner ? { answeredBy: answer.botTurnOwner } : {}) };
   } catch {
-    return '';
+    return { preview: '', asked: [] };
   }
 }
 
@@ -147,24 +193,42 @@ export function handleSessionsStoreList(req: Request, opts: MetaApiOpts): Respon
   // 하니스 자식 세션(origin:'harness')은 기본 숨김 — includeHarness=1 로 포함.
   // 신분이 없는 옛 세션은 사람 대화로 본다(숨기지 않음). 제목 문면으로 판정하지 않는다.
   const includeHarness = url.searchParams.get('includeHarness') === '1';
+  // CHAT-LIST-ONLY-MINE — the computer's own work is counted (`system`) and given only when it is asked for: `system=only`, or `system=all` with the rest.
+  const kept = includeOperational || includeHarness ? 'all' : url.searchParams.get('system');
+  // One conversation, whosever it is: the head of an open chat names it with the words of the list.
+  const only = url.searchParams.get('id');
   const projectId = url.searchParams.get('projectId');
   const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 100, 1), 300);
   const nowMs = Date.now();
 
-  let metas = listSessions({
-    ...(scope === 'owner' ? { limit: 600 } : {}),
-    ...(projectId !== null ? { projectId } : {}),
-    ...(includeOperational ? {} : { excludeSourceKinds: ['scheduled'] }),
-    ...(includeHarness ? {} : { excludeOrigins: [HARNESS_SESSION_ORIGIN] }),
-  }); // 이미 updatedAt DESC
-  if (!includeHarness) metas = metas.filter((m) => !isHarnessSessionOrigin(m.origin));
+  let metas = listSessions(projectId !== null ? { projectId } : {}); // 이미 updatedAt DESC
+  // The owner's own question (`system`, `id`, the count) sees every record; a member, or who names one of the two kinds, does not see the other.
+  if (scope !== 'owner' || includeOperational || includeHarness) {
+    metas = metas.filter((m) => (includeOperational || m.sourceKind !== 'scheduled') && (includeHarness || !isHarnessSessionOrigin(m.origin)));
+  }
   if (!includeEmpty) metas = metas.filter((m) => m.messageCount > 0);
+  // CHATS-LAST-CHAT-OPENS — what a page asks that is opened from the start: only the name of one chat, or none.
+  if (scope === 'owner' && url.searchParams.get('last') === '1') {
+    const mine = new Set(metas.filter((m) => !systemChat(m)).map((m) => m.id));
+    return jsonResponse({ ok: true, last: lastLooked(sessionRoot(), nowMs - lastOpens.recent_ms, (id) => mine.has(id)) }, 200);
+  }
   // 회원 스코프: 자기 소유 세션만(소유자 기록 없는 옛 세션 제외 · fail-closed).
   if (scope !== 'owner') metas = metas.filter((m) => sessionOwnedByMember(m, scope.memberId));
+  let system = 0;
+  if (scope === 'owner' && only !== null) metas = metas.filter((m) => m.id === only);
+  else if (scope === 'owner') {
+    const mine = metas.filter((m) => !systemChat(m));
+    system = metas.length - mine.length;
+    if (kept !== 'all') metas = kept === 'only' ? metas.filter(systemChat) : mine;
+  }
   metas = metas.slice(0, limit);
 
-  const sessions = metas.map((m) => toCard(m, lastPreview(m.id), nowMs));
-  return jsonResponse({ ok: true, sessions, total: sessions.length, ts: new Date(nowMs).toISOString() }, 200);
+  const sessions = metas.map((m) => {
+    const card = toCard(m, lastSaid(m.id), nowMs);
+    return { ...card, title: deviceText(card.title), preview: deviceText(card.preview),
+      ...(card.shared ? { shared: { ...card.shared, title: deviceText(card.shared.title), ...(card.shared.asked ? { asked: deviceText(card.shared.asked) } : {}) } } : {}) };
+  });
+  return jsonResponse({ ok: true, sessions, total: sessions.length, ...(system ? { system } : {}), ts: new Date(nowMs).toISOString() }, 200);
 }
 
 /** GET /v1/sessions/store/:id — 세션 transcript(meta + messages). */
@@ -183,7 +247,9 @@ export function handleSessionsStoreGet(req: Request, id: string, opts: MetaApiOp
     if (new URL(req.url).searchParams.get('ifExists') === '1') return jsonResponse({ ok: true, exists: false, messages: [] }, 200);
     return jsonResponse({ ok: false, error: 'not_found' }, 404);
   }
-  return jsonResponse({ ok: true, exists: true, meta: loaded.meta, messages: loaded.messages }, 200);
+  // CHATS-READ-PLACE-FOLLOWS: with the messages, so that the chat opens there at once and does not move under the reader's eyes.
+  const place = scope === 'owner' ? readPlace(sessionRoot(), id) : null;
+  return jsonResponse({ ok: true, exists: true, meta: { ...loaded.meta, title: deviceText(loaded.meta.title) }, messages: transcriptForAnotherDevice(loaded.messages, (picture) => madeIn(keptShelf(sessionRoot()), `chat:${id}`, picture)), ...(place && { place }) }, 200);
 }
 
 /** POST /v1/sessions/store/:id/fork — 히스토리 복사 새 세션(원본 불변·forkedFromId 링크).
@@ -224,8 +290,8 @@ export async function handleSessionsStoreFork(
     {
       ok: true,
       id: forked.meta.id,
-      meta: forked.meta,
-      ...(forked.draft !== undefined ? { draft: forked.draft } : {}),
+      meta: { ...forked.meta, title: deviceText(forked.meta.title) },
+      ...(forked.draft !== undefined ? { draft: typeof forked.draft === 'string' ? deviceText(forked.draft) : forked.draft } : {}),
       ...(beforeUser !== undefined ? { beforeUser } : {}),
       ...(forked.changedFiles?.length ? { changedFiles: forked.changedFiles } : {}),
     },
@@ -275,6 +341,29 @@ export async function handleSessionsStorePlace(
       running: Number.isFinite(ageMs) && ageMs <= ACTIVE_MS,
     },
   }, 200);
+}
+
+/** GET · PUT /v1/sessions/store/:id/continuity — CHATS-DRAFT-FOLLOWS: the words the person has not sent yet, for their next device; a PUT with
+ *  `place` says where they stopped reading (CHATS-READ-PLACE-FOLLOWS). The owner only. */
+export async function handleSessionsStoreContinuity(req: Request, id: string, opts: MetaApiOpts): Promise<Response> {
+  if (!checkAuth(req, opts)) return jsonResponse({ error: 'unauthorized' }, 401);
+  const root = sessionRoot(), here = chatIsHere(root, id);
+  const say = (kept: boolean): Response => {
+    const draft = here ? readDraft(root, id) : null;
+    return jsonResponse({ here, kept, draft: draft ? { ...draft, text: deviceText(draft.text) } : null } satisfies DraftAnswer, 200);
+  };
+  if (req.method === 'GET') return say(false);
+  let body: unknown;
+  try { body = await req.json(); } catch { return jsonResponse({ ok: false, error: 'invalid_json' }, 400); }
+  if (body !== null && typeof body === 'object' && 'place' in body) {
+    const place = parsePlace(body.place);
+    if (!place) return jsonResponse({ ok: false, error: 'invalid_place' }, 400);
+    if (here) writePlace(root, id, place);
+    return say(here);
+  }
+  const draft = parseDraft(body, Date.now());
+  if (!draft) return jsonResponse({ ok: false, error: 'invalid_draft' }, 400);
+  return say(here && writeDraft(root, id, draft) !== null);
 }
 
 /** PATCH /v1/sessions/store/:id — project membership and/or session title; leave transcript and other meta untouched. */
@@ -384,6 +473,7 @@ export function handleSessionsStoreDelete(req: Request, id: string, opts: MetaAp
           opts.abortSession?.(id);
         },
         () => {
+          endKept(id);
           defaultChatEventBus().closeSession(id);
           try { opts.history?.forget(id); } catch { /* fail-soft observer cleanup */ }
         },
@@ -398,7 +488,7 @@ export function handleSessionsStoreDelete(req: Request, id: string, opts: MetaAp
   try { opts.abortSession?.(id); } catch { /* fail-soft */ }
   try { opts.history?.forget(id); } catch { /* fail-soft */ }
   const deleted = deleteSession(id); // on-disk(index+jsonl) 제거
-  if (deleted) defaultChatEventBus().closeSession(id);
+  if (deleted) { endKept(id); defaultChatEventBus().closeSession(id); }
   return jsonResponse({ ok: true, id, deleted }, 200);
 }
 
@@ -443,4 +533,21 @@ export async function handleSessionsStoreAppend(req: Request, id: string, opts: 
   process.once('exit', once);
   void ends.then(once, once);
   return jsonResponse({ ok: true, waits: true }, 200);
+}
+
+/** GET /v1/sessions/store/missing — count omitted chat files without modifying the list.
+ *  POST /v1/sessions/store/missing — restore omitted non-program chat files into index.json. */
+export function handleSessionsStoreMissing(req: Request, opts: MetaApiOpts, root?: string): Response {
+  if (!checkAuth(req, opts)) return jsonResponse({ error: 'unauthorized' }, 401);
+  if (req.method === 'GET') {
+    const res = findMissingChats(root);
+    if (!res.ok) return jsonResponse({ ok: false, error: res.error }, 500);
+    return jsonResponse({ ok: true, count: res.count }, 200);
+  }
+  if (req.method === 'POST') {
+    const res = restoreMissingChats(root);
+    if (!res.ok) return jsonResponse({ ok: false, error: res.error }, 500);
+    return jsonResponse({ ok: true, restored: res.restored, count: res.count }, 200);
+  }
+  return jsonResponse({ error: 'method-not-allowed' }, 405);
 }

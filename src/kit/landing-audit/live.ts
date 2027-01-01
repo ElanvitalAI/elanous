@@ -6,6 +6,8 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { noticeExpiries, type ExpiryMail } from '../ops-values/expiry-notice.js';
 import { dirname, join } from 'node:path';
+import { mainLandRates, oldHoldActs } from './observations.js';
+import type { OutputIo } from '../stage-capacity/output.js';
 import { liveLandRepo } from '../../land-graph/land-repo.js';
 import { cardAssignments, cardKey, healOwnerlessCards } from '../immune/card-ownerless.js';
 import { pipelineBoard } from '../stage-capacity/live.js';
@@ -134,6 +136,7 @@ export async function installedRunner(): Promise<ActRunner> {
 
 export interface RunAuditOptions {
   readonly stateRoot: string; readonly nowMs: number; readonly run: ActRunner | null; readonly policy?: AuditPolicy;
+  readonly output?: Pick<OutputIo, 'git'>;
   /** every act of the audit in one call (acts-run.ts) · absent = `run`, one at a time */
   readonly runAll?: (budgetMs: number) => ActsRunner;
   /** head → its remote branch (default: prBranchAt on `repoDir`) */
@@ -149,9 +152,9 @@ export interface RunAuditOptions {
 /** One line an hour of the operating values that end or ended. It never stops the audit. */
 function opsExpiry(o: RunAuditOptions): Pick<AuditRow, 'ops_expiry'> {
   try {
-    const { lines } = noticeExpiries(o.stateRoot, new Date(o.nowMs), o.expiryMail ?? ((key, to, body, deadlineAt, informational) => {
+    const { lines } = noticeExpiries(o.stateRoot, new Date(o.nowMs), o.expiryMail ?? ((key, to, body, deadlineAt, informational, urgent) => {
       const post = msgStoreMail('LANDING-AUDIT');
-      return informational ? post.accept(key, to, body) != null : post.accept(key, to, body, { actionRequired: true, deadlineAt }) != null;
+      return informational ? post.accept(key, to, body) != null : post.accept(key, to, body, { actionRequired: true, deadlineAt, ...(urgent ? { priority: 1 } : {}) }) != null;
     }));
     return lines.length ? { ops_expiry: lines } : {};
   } catch (error) { return { ops_expiry: { error: String(error).slice(0, 300) } }; }
@@ -176,7 +179,7 @@ export function runAudit(o: RunAuditOptions): AuditRow | { reason: string } {
   const lg = join(o.stateRoot, 'land-graph');
   const trainPath = join(lg, 'train.jsonl'); const ledgerPath = join(lg, 'ledger.jsonl');
   if (!existsSync(trainPath) && !existsSync(ledgerPath)) return { reason: 'ledger-absent' };
-  const pipeline = pipelineBoard(o.stateRoot, o.nowMs);
+  let pipeline = pipelineBoard(o.stateRoot, o.nowMs);
   const tail = (p: string) => (existsSync(p) ? readTailRows(p, policy.tail_bytes) : []);
   const trainRows = tail(trainPath); let ledgerRows = tail(ledgerPath);
   if (o.run) healOwnerlessCards(o.stateRoot, ledgerRows, o.nowMs, o.run, policy.act_timeout_ms);
@@ -186,10 +189,20 @@ export function runAudit(o: RunAuditOptions): AuditRow | { reason: string } {
   const map = loadLiaisonMap();
   const prev = readAudits(o.stateRoot);
   const lastAt = prev.length ? Date.parse(prev[prev.length - 1]!.at) : NaN;
+  const landsPerHour = mainLandRates(o.nowMs, policy, o.output);
+  if (pipeline) pipeline = { ...pipeline, stages: pipeline.stages.map(stage => {
+    if (stage.id !== 'land') return stage;
+    const value = landsPerHour && landsPerHour.unknown === 0 ? landsPerHour.train : null;
+    const below = value === null || stage.target === null ? null : value < stage.target;
+    return { ...stage, label: 'Land (train)', value, throughputPerHour: value, below,
+      red: below === false ? false : below === null || stage.queue === null || stage.queueNeed === null ? null : stage.queue >= stage.queueNeed,
+      starved: below === true && stage.queue === 0,
+      why: landsPerHour ? `Main lands/h: ${landsPerHour.total}; train ${landsPerHour.train}; hand ${landsPerHour.hand}; unknown ${landsPerHour.unknown}. Train lane target only.` : 'Main history unreadable; train lane unmeasured.' };
+  }) };
   const results = repairResults(o.stateRoot, prev, o.nowMs, WINDOW_MS(policy) / 2);
   const open = policy.told ? openPrs(o) : null;
   const told = policy.told ? { told: toldWithoutRepair(o.stateRoot, o.nowMs, policy.told, open && new Set(open.map(p => p.number))) } : {};
-  const audit = { pipeline, ...told, ...auditLanding({
+  const audit = { pipeline, landsPerHour, ...told, ...auditLanding({
     rows, excluded, results, waits: waitDoors([...trainRows, ...ledgerRows], o.nowMs, WINDOW_MS(policy), policy.waits), prev, nowMs: o.nowMs, policy,
     observed: observeLedgerReceivers(o.stateRoot, o.nowMs, policy.window_min, policy.tail_bytes),
     ...(Number.isFinite(lastAt) ? { actedPrs: actedPrsSince(trainRows, ledgerRows, lastAt) } : {}),
@@ -201,6 +214,7 @@ export function runAudit(o: RunAuditOptions): AuditRow | { reason: string } {
       return existsSync(p) ? (o.nowMs - statSync(p).mtimeMs) / 60_000 : null; // not-policy: unit conversion
     },
   }) };
+  audit.acts = [...audit.acts, ...oldHoldActs(o.stateRoot, o.nowMs, policy, prev)];
   // {branch}: resolved per act · unknown = skipped and recorded (rc null · why), never run without it
   // a door that failed the last audits for one cause is not knocked on again, but for its probe — doors.ts
   const before = prev.at(-1)?.doors ?? [];
@@ -211,19 +225,22 @@ export function runAudit(o: RunAuditOptions): AuditRow | { reason: string } {
   const wanted = audit.acts.filter(a => !skipped.has(a) && a.argv.includes('{branch}'));
   const find = o.branchOf ? null : liveBranches(o, wanted.flatMap(a => (a.pr === null ? [] : [a.pr])), policy.act_timeout_ms);
   for (const a of wanted) {
-    const given = a.head ? o.branchOf?.(a.head) : null;
-    const at = given ? { branch: given } : find && a.pr !== null && a.head ? find(a.pr, a.head) : { why: `branch-unknown: no remote branch at ${(a.head ?? '').slice(0, 12) || 'no head'}` };
+    let given: string | null | undefined = null;
+    let err: string | null = null;
+    try { given = a.head ? o.branchOf?.(a.head) : null; }
+    catch (error) { err = `branch-unreadable: ${String(error)}`; }
+    const at = given ? { branch: given } : err ? { why: err } : find && a.pr !== null && a.head ? find(a.pr, a.head) : { why: `branch-unknown: no remote branch at ${(a.head ?? '').slice(0, 12) || 'no head'}` };
     if ('branch' in at) (a as { argv: readonly string[] }).argv = a.argv.map(x => (x === '{branch}' ? at.branch : x));
     else { a.rc = null; a.out = at.why; skipped.add(a); }
   }
   if (o.run) {
     for (const a of audit.acts) {
-      if (!skipped.has(a) && a.act === 'repair-one') {
+      if (!skipped.has(a) && a.act === 'repair-one' && a.argv[0] === 'repair-wake') {
         const r = wakeRepairLane(o.stateRoot, a.pr, a.head, audit.at);
         a.rc = r.rc; a.out = r.out;
       }
     }
-    const one = o.run; const tried = audit.acts.filter(a => !skipped.has(a) && a.act !== 'repair-one');
+    const one = o.run; const tried = audit.acts.filter(a => !skipped.has(a) && !(a.act === 'repair-one' && a.argv[0] === 'repair-wake'));
     const all: ActsRunner = o.runAll?.(policy.acts_budget_ms) ?? ((argvs, ms) => argvs.map(argv => one(argv, ms)));
     const got = all([...audit.succession, ...tried].map(a => a.argv), policy.act_timeout_ms); // who takes over comes first: there are at most a few
     for (const [i, x] of audit.succession.entries()) x.rc = got[i]?.rc;

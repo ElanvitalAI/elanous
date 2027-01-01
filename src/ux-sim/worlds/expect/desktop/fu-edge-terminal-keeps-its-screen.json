@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/FU-EDGE-TERMINAL-KEEPS-ITS-SCREEN": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "Reconnect edge scene proves pre-replacement keys are dropped, Windows top-origin output is moved into scrollback, and canceled late answers do not paint."
+    }
+  }
+}

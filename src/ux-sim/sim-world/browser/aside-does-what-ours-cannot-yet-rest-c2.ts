@@ -63,6 +63,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
     setBrowserContract(contract);
     const oldRoot = process.env.ELANOUS_SESSION_ROOT;
+    // Only the scripted brain of this scene answers, also in a run that puts the fake brain everywhere (--test).
+    const oldMode = process.env.ELANOUS_LLM_MODE;
+    process.env.ELANOUS_LLM_MODE = 'real';
     process.env.ELANOUS_SESSION_ROOT = join(dir, 'sessions');
     const browserTool = BROWSER_CONTRACT_RUNTIMES.find((r) => r.id === 'browser_act')!;
 
@@ -141,6 +144,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       setBrowserContract(null);
       if (oldRoot === undefined) delete process.env.ELANOUS_SESSION_ROOT;
       else process.env.ELANOUS_SESSION_ROOT = oldRoot;
+      if (oldMode === undefined) delete process.env.ELANOUS_LLM_MODE;
+      else process.env.ELANOUS_LLM_MODE = oldMode;
     }
   },
 }];

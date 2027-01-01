@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-F2B4AE3A-4165-1-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-28 CASE-REPAIR-F2B4AE3A-4165-1-REST-C1",
+      "reason": "Real placement and seat-wait retain bounded held goal IDs in repair and doctor action and evidence fields; no-detail reasons identify affected goals and explain missing failure detail."
+    }
+  }
+}

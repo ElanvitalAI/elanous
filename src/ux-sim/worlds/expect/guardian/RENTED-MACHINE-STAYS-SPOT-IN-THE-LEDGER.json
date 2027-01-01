@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/RENTED-MACHINE-STAYS-SPOT-IN-THE-LEDGER": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "The clouds say which machine is a spot; the ledger keeps that, so a rented machine that is told to leave is not read as a fixed server."
+    }
+  }
+}

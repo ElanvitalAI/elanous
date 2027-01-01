@@ -34,6 +34,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { startNexusHttpServer } from '../src/nexus/api/http-server.js';
+import { handlePromptStreamPost } from '../src/nexus/api/meta-api.js';
+import { abortActiveChatTurns } from '../src/nexus/api/chat-turn-lifecycle.js';
 import { NexusEventBus } from '../src/nexus/api/event-bus.js';
 import { createNexusState } from '../src/nexus/state/state.js';
 import { TabRegistry } from '../src/nexus/state/tab-registry.js';
@@ -377,52 +379,39 @@ describe('POST /v1/prompt/stream — SSE routing + wire contract', () => {
   });
 
   test('B-3: client disconnect (ReadableStream cancel) triggers daemon abort signal', async () => {
-    let abortObserved = false;
+    // Legacy name retained for recovery tracking. Since #41788 a passive
+    // disconnect detaches; only explicit session cancellation aborts the turn.
+    let entered!: (signal: AbortSignal) => void;
+    const turnEntered = new Promise<AbortSignal>((resolve) => { entered = resolve; });
+    let finished!: () => void;
+    const turnFinished = new Promise<void>((resolve) => { finished = resolve; });
     spyOn(coreTurnModule, 'runCoreTurn').mockImplementation(async (ctx) => {
-      // Wait for the abort to fire — the daemon's per-turn signal is
-      // forwarded to ctx.signal. If the cancel handler aborts it,
-      // we observe it here. Time-bound the wait so a misconfigured
-      // wire doesn't hang the test.
-      const start = Date.now();
-      while (Date.now() - start < 500) {
-        if (ctx.signal.aborted) {
-          abortObserved = true;
-          break;
-        }
-        await new Promise((r) => setTimeout(r, 10));
+      entered(ctx.signal);
+      if (!ctx.signal.aborted) {
+        await new Promise<void>((resolve) => ctx.signal.addEventListener('abort', () => resolve(), { once: true }));
       }
-      return {
-        stopReason: ctx.signal.aborted ? 'aborted' : 'end_turn',
-        finalText: '',
-      };
+      finished();
+      return { stopReason: 'aborted', finalText: '' };
     });
 
-    const fix = makeFixture();
-    const history = new DaemonSessionHistory();
-    const srv = startNexusHttpServer({
-      ...fix,
-      eventBus: fix.bus,
-      startPort: uniquePort(),
-      metaApi: { noAuth: true, history },
+    const request = new Request('http://localhost/v1/prompt/stream', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ sessionId: 'sess-cancel', userText: 'x' }),
     });
+    const response = await handlePromptStreamPost(request, { noAuth: true, history: new DaemonSessionHistory() });
+    expect(response.status).toBe(200);
+    const signal = await turnEntered;
     try {
-      const ac = new AbortController();
-      const fetchPromise = fetch(`${srv.url}/v1/prompt/stream`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ sessionId: 'sess-cancel', userText: 'x' }),
-        signal: ac.signal,
-      });
-      // Give the server a moment to start the stream + enter
-      // runCoreTurn before we abort the fetch.
-      await new Promise((r) => setTimeout(r, 50));
-      ac.abort();
-      // Drain any error from the aborted fetch (don't care).
-      try { await fetchPromise; } catch { /* expected */ }
-      // Give the server time to observe the cancel and run cleanup.
-      await new Promise((r) => setTimeout(r, 100));
-      expect(abortObserved).toBe(true);
-    } finally { srv.stop(); }
+      const reader = response.body!.getReader();
+      await reader.cancel();
+      expect(signal.aborted).toBe(false);
+      abortActiveChatTurns('sess-cancel');
+      await turnFinished;
+      expect(signal.aborted).toBe(true);
+    } finally {
+      abortActiveChatTurns('sess-cancel');
+    }
   });
 
   test('emits a terminal `error` event with turn_failed payload when runCoreTurn throws', async () => {
@@ -911,6 +900,9 @@ describe('POST /v1/prompt/stream — SSE routing + wire contract', () => {
           'WebSearch',
           'Plan',
           'MarkStepDone',
+          'NotesSearch',
+          'NotesRead',
+          'PlacesNear',
         ]);
       } finally { srv.stop(); }
     });

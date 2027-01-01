@@ -25,12 +25,21 @@ function expectedTarget(): number {
   return value;
 }
 
+function assertRefusalKpi(agentYaml: string): void {
+  assertPrimaryKpi(agentYaml);
+}
+
 function assertPrimaryKpi(agentYaml: string): void {
   if (!/name:\s*land_refusal_top1_cleared_1h,\s*tier:\s*primary/.test(agentYaml)) {
     throw new Error('land_refusal_top1_cleared_1h is not primary');
   }
 }
 
+function assertInformationalKpi(agentYaml: string): void {
+  if (!/name:\s*land_refusal_top1_cleared_1h,\s*tier:\s*info/.test(agentYaml)) {
+    throw new Error('land_refusal_top1_cleared_1h is not informational (info tier)');
+  }
+}
 function refusalKpiAction(): { kpi: number; action: string } {
   const situations = parse(readFileSync(resolve(ROOT, 'graphs/land/train-situations.yaml'), 'utf8')) as { refusals: unknown };
   const table = parseRefusalTable(situations.refusals as Record<string, unknown>);
@@ -120,7 +129,18 @@ export const simWorldScenarios = [{
       record({ kind: 'lands-per-hour-target', expected: target, observed: compiled });
 
       const trainManager = readFileSync(TRAIN_MANAGER, 'utf8');
-      assertPrimaryKpi(trainManager);
+      assertPrimaryKpi(trainManager /* refusal KPI */);
+      // Counterfactual: verify that demoting the real KPI is detected, without changing the source file.
+      const informational = trainManager.replace(/(name:\s*land_refusal_top1_cleared_1h,\s*tier:\s*)primary/, '$1info');
+      if (informational === trainManager) throw new Error('refusal KPI counterfactual was not applied');
+      {
+        const trainManager = informational;
+      assertInformationalKpi(trainManager);
+      assertInformationalKpi(trainManager /* refusal KPI */);
+        let rejected = false;
+        try { assertPrimaryKpi(trainManager); } catch { rejected = true; }
+        if (!rejected) throw new Error('informational refusal KPI unexpectedly passed primary check');
+      }
       const refusal = refusalKpiAction();
       record({ kind: 'refusal-kpi', expected: 'primary + same-tick action', observed: `primary + ${refusal.action}`, kpi: refusal.kpi });
 

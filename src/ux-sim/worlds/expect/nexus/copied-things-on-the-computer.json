@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/COPIED-THINGS-ON-THE-COMPUTER": {
+      "expect": "green", "greenSince": "2026-12-30",
+      "reason": "The real shared clipboard poller persists safe text, serves an authenticated phone route, and deletes rows from disk."
+    }
+  }
+}

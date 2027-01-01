@@ -6,7 +6,8 @@
 // Recovery: unverified PC execution consumes approval and asks for inspection; it is never retried.
 // The ledger supplies the carrier, VM and base name. A task may write result-diffs.json in its working directory.
 // Only validated explicit text diffs, a verified outcome and script digest leave the guest.
-import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';
+import { writePs1File } from '../platform/win-ps1-write.js';
 import { tmpdir } from 'node:os';
 import { extname, join } from 'node:path';
 import { spawnSync, type SpawnSyncOptions } from 'node:child_process';
@@ -19,6 +20,7 @@ import {
   baseSnapshot, carrierSh, guest, prlRun, prlTarget, prlVmLock, type CarrierSh, type PrlRun,
 } from '../land-graph/win-scenario-prlctl-transport.js';
 import type { SelectedVmHost } from './cross-os-one-mac.js';
+import { psQuote } from '../platform/ps-quote.js';
 import { applyToRealPc, runReversibly, type ReversibleCard, type ReversibleDeps, type RiskyTask } from './reversible-computer.js';
 
 export type FileGuestTarget = { host: string; vm: string; snapshot: string };
@@ -199,8 +201,8 @@ export function executeVerifiedScriptOnPc(body: string, deps: {
   const dir = mkdtempSync(join(tmpdir(), 'rtcu-pc-'));
   const taskPath = join(dir, 'task.ps1');
   try {
-    writeFileSync(taskPath, `\uFEFF${body}`, { mode: 0o600 });
-    const command = `$ErrorActionPreference='Stop'; & '${taskPath.replace(/'/g, "''")}'; if (!$? -or $LASTEXITCODE) { exit 1 }`;
+    writePs1File(taskPath, body, 'w', 0o600);
+    const command = `$ErrorActionPreference='Stop'; & ${psQuote(taskPath)}; if (!$? -or $LASTEXITCODE) { exit 1 }`;
     const run = deps.spawn ?? spawnSync;
     const result = run(deps.pwsh ?? policy.prl.pwsh, ['-NoProfile', '-NonInteractive', '-EncodedCommand',
       Buffer.from(command, 'utf16le').toString('base64')], {

@@ -109,6 +109,20 @@ async function assertUnixSocketDisconnect(closeMode: 'reset' | 'normal-close'): 
 }
 
 describe('HAND-CODEX-REMOTE-SHADOW', () => {
+  test('remote TUI receives only policy-named Elanous values and customer settings', () => {
+    let env: NodeJS.ProcessEnv | undefined;
+    const spawnImpl = ((_file: unknown, _args: unknown, options: { env: NodeJS.ProcessEnv }) => {
+      env = options.env;
+      return mockChild();
+    }) as unknown as typeof import('node:child_process').spawn;
+    spawnCodexRemoteTui({ codexBinary: '/fake/codex', socketPath: '/tmp/test.sock', spawnImpl,
+      env: { ELANOUS_NEW_PRIVATE: 'no', ELANOUS_REMOTE_CODEX_ACCESS_ONLY: '1', ANTHROPIC_API_KEY: 'no', OPENAI_API_KEY: 'own', GITHUB_TOKEN: 'customer' } });
+    expect(env?.ELANOUS_NEW_PRIVATE).toBeUndefined();
+    expect(env?.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(env?.ELANOUS_REMOTE_CODEX_ACCESS_ONLY).toBe('1');
+    expect(env?.OPENAI_API_KEY).toBeUndefined();
+    expect(env?.GITHUB_TOKEN).toBe('customer');
+  });
   test('uses an explicit Unix socket for app-server and the same socket for remote TUI', () => {
     expect(buildCodexRemoteSideTabArgs('/tmp/codex-session.sock')).toEqual({
       appServerArgs: ['app-server', '--listen', 'unix:///tmp/codex-session.sock', '-c', 'features.code_mode_host=false'],

@@ -1,0 +1,26 @@
+{
+  "type": "document",
+  "id": "backup-region",
+  "vendor": "gcp",
+  "title": "백업과 지역",
+  "source": "https://docs.cloud.google.com/sql/docs/postgres/backup-recovery/backups",
+  "sources": [
+    {
+      "url": "https://docs.cloud.google.com/sql/docs/postgres/backup-recovery/backups",
+      "read": "2026-12-29T18:54:21Z"
+    },
+    {
+      "url": "https://docs.cloud.google.com/sql/docs/postgres/backup-recovery/pitr",
+      "read": "2026-12-29T18:59:40Z"
+    },
+    {
+      "url": "https://docs.cloud.google.com/architecture/dr-scenarios-planning-guide",
+      "read": "2026-12-29T18:53:54Z"
+    },
+    {
+      "url": "https://docs.cloud.google.com/storage/docs/locations",
+      "read": "2026-12-29T18:54:50Z"
+    }
+  ],
+  "body": "필요: 지우거나 고장 나도 되살리고, 자료가 있어야 할 나라에 둔다.\n내 컴퓨터: 매일 다른 디스크나 회원 저장 공간에 한 벌 더 두고, 한 달에 한 번 실제로 되살려 본다.\nGoogle Cloud: Cloud SQL 자동 백업과 시점 복구, 파일은 버킷의 지움 보호. 한국 사람이 쓰면 서울 지역을 먼저 본다.\n고르는 기준: 두 숫자를 먼저 정한다: 얼마나 오래 멈춰도 되는가, 얼마만큼의 자료를 잃어도 되는가. 작을수록 비싸고 복잡하다.\n비용을 움직이는 것: 보관하는 백업 양과 기간, 이중화한 자원, 지역 사이로 옮기는 데이터.\n자주 틀리는 것: 되살려 본 적이 없다. 백업을 원본과 같은 계정·같은 프로젝트에만 둔다. 시점 복구는 새 인스턴스로 되살아나니 앱이 보는 주소를 바꾸는 절차가 필요하다. 이중화는 잘못 지운 것을 되돌리지 못한다.\n되돌아오기: 정기적으로 표준 덤프와 파일을 내 컴퓨터로도 받아 둔다. 떠날 때 그대로 쓴다.\n결정과 반증: 하루치를 잃어도 되면 여러 지역 구성은 넣지 않는다."
+}

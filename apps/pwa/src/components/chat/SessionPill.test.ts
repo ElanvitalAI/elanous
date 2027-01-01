@@ -175,4 +175,13 @@ describe('대화 화면 문면과 기존 동작', () => {
     await act(async () => tree!.root.findAllByType('button').find((b) => b.children.includes('Delete'))!.props.onClick());
     expect(confirms).toBe(1);
   });
+
+  it('the delete box names the chat as the list does: its title, else its last words, without marks and without the kind of screen', async () => {
+    const chat = { ...currentSession, origin: 'cli', lastMsgPreview: 'This is **KILN CAFE** today' } as typeof currentSession;
+    for (const [title, name] of [['kiln-cafe.png', 'kiln-cafe.png'], [undefined, 'This is KILN CAFE today']] as const) {
+      await act(async () => { tree = create(createElement(SessionDeleteConfirm, { open: true, session: chat, title, onCancel: () => {}, onConfirm: () => {} })); });
+      expect(tree!.root.findByProps({ 'data-elanous-delete-name': true }).children).toEqual([name]);
+      expect(renderedText(tree!)).not.toMatch(/\*\*|cli/);
+    }
+  });
 });

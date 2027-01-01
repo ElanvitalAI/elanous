@@ -1,0 +1,6 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: AN-OPEN-PULL-REQUEST-KEEPS-ITS-GOAL
+    module: src/ux-sim/sim-world/fleet/AN-OPEN-PULL-REQUEST-KEEPS-ITS-GOAL.ts
+    tools: [git, bash]

@@ -21,3 +21,12 @@ test('the proof is registered in both SimKit engines', () => inRoot(async root =
     stateRoot: root, runId: 'snapshot-tools', expectBaseFile: null, isolate: 'inline' });
   expect(result.scenarios.map(s => s.verdict)).toEqual(['pass', 'pass']);
 }), 60_000);
+for (const only of ['SUBAGENT-VERB-VERIFY-L1', 'PROMISE-KEPT-SUBAGENT-VERB-VERIFY-L1']) {
+  test(`enterprise ${only} retains both review proofs`, () => inRoot(async root => {
+    const result = await runSimWorlds({ worldId: 'enterprise', seed: 1, engine: 'both', only,
+      stateRoot: root, runId: 'review-proofs', expectBaseFile: null, isolate: 'inline' });
+    expect(result.scenarios.map(s => ({ verdict: s.verdict, reason: s.observedReason, diff: s.diffFirstLine }))).toEqual([
+      { verdict: 'pass', reason: null, diff: null }, { verdict: 'pass', reason: null, diff: null },
+    ]);
+  }), 90_000);
+}

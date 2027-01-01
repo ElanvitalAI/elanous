@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-F4C4125490A1DD07A64D-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-F4C4125490A1DD07A64D-REST-REMAINING",
+      "reason": "Late land worker P1 escalation after 30m without duplicate answers and handoff clearing pass on both engines."
+    }
+  }
+}

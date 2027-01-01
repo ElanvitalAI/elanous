@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ONE-FILE-FROM-WINDOWS-TO-THE-MAC": {
+      "expect": "green",
+      "greenSince": "ONE-FILE-FROM-WINDOWS-TO-THE-MAC",
+      "reason": "The shipped screen entry makes one table in a played Windows and saves or opens it on this Mac; a changed file, a stop between the parts, a stop before opening, a taken name and a failure open nothing, and Windows returns to its snapshot."
+    }
+  }
+}

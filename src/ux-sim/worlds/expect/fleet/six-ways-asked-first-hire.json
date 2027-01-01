@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ASKED-FIRST-HIRE": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The shipped comparison entry is exercised with fictional debate members and a fictional judge, including a wrong-cost judgment; this is not a live subscription result."
+    }
+  }
+}

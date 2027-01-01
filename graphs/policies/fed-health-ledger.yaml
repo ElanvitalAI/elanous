@@ -41,6 +41,13 @@ classes:
     owner: RUN-DOCTOR
     action: "조율자 계약 위반 — 해당 조율자 틱·계약 KPI 를 재고 멈춘 손·루프를 되살린다 · 같은 꼴 3회면 구조 칸"
     due_min: 60
+  # VALUE-END-IS-ASKED (12-30): these letters went to the chief of staff as routine and nobody answered. They stay in the box of the seat they name.
+  - id: ops-value-ending
+    match: ['ops-value-ending:']
+    severity: P1
+    owner: OP
+    action: "Answer the letter for each value: keep (set it again with a new --until) or let go"
+    due_min: 120
   - id: resource-saturation
     match: ['host-overload', 'slot-pressure', 'hq-cpu', 'guardian-ladder-exhausted', 'resource-saturation']
     severity: P1

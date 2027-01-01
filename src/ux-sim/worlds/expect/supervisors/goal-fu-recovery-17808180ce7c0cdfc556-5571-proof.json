@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-17808180CE7C0CDFC556-5571-PROOF": {
+      "expect": "green",
+      "reason": "Repair placement time is charged to the actual selected goal, and ordinary work consumes the reserved remaining seat.",
+      "greenSince": "2026-12-30 FU-RECOVERY-17808180CE7C0CDFC556-5571"
+    }
+  }
+}

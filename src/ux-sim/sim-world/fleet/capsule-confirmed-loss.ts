@@ -22,6 +22,7 @@ export async function runNext(root: string, next: string, goal: string) {
   const observed: { before: string | null; after: string | null; commands: number } = { before: null, after: null, commands: 0 };
   try {
     const driver = createChildHarnessFleetDriver({ ...realChildHarnessHost, git, prExists: () => true }, { afterDone: null, rulesGatePolicy: null, salvagePushPolicy: null, shipToHqPolicy: null, spotCheckpointPolicy: null,
+      env: { ...process.env, ELANOUS_UNIVERSE_HEAD_SHA: undefined, ELANOUS_UNIVERSE_PATCH_HASH: undefined },
       runBody: async body => {
         const head = /`git merge --ff-only ([0-9a-f]{40})`/.exec(body.goal)?.[1];
         if (!head) return { state: 'blocked', turns: 1, sessionId: null, reply: '', reason: 'resume command missing' };

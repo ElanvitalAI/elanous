@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-EFE8CC27D1672D427058-19883-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-FU-RECOVERY-EFE8CC27D1672D427058-19883-PROOF",
+      "reason": "The shipped CLI starts and the guest readiness scenario reports independent prerequisites, a 15000 ms AI deadline, and an away device's recorded location."
+    }
+  }
+}

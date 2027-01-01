@@ -133,7 +133,10 @@ test('machine apply CLI prints reviewable dry-run plan and aggregates package fa
     registerMachineApplyFromCaptureCommand(program.command('apply'), {
       platform: () => 'macos',
       root: false,
-      run: () => { calls += 1; return { status: 7 }; },
+      run: (command, args) => {
+        calls += 1;
+        return { status: command === 'brew' && args.length === 1 && args[0] === '--version' ? 0 : 7 };
+      },
       out: { log: value => output.push(value) },
       err: { error: value => errors.push(value) },
       setExitCode: code => exits.push(code),

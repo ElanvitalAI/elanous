@@ -106,6 +106,7 @@ export interface ReportIn {
   readonly candidate: Pick<BrainCandidate, 'id' | 'provider'> & { readonly account?: string | null };
   readonly result: { readonly ok: true } | { readonly ok: false; readonly error: string };
   readonly consumer: string;
+  readonly loginHash?: string | null;
   /** The error is what a finished body wrote about its whole work: only the part its brain call answered may hold the account. */
   readonly fromBody?: true;
 }
@@ -165,7 +166,11 @@ export class BrainDoor {
     if (!policy) return { ok: false, role: input.role, host, refused: `brain-door.yaml invalid: ${errors.join(' · ')}`, skipped: [], allOut: false };
     const v = this.ensure(policy);
     const ask: BrainAsk = { role: input.role, host, candidates: input.candidates ?? this.candidatesFor(input.role), ...(input.tried ? { tried: input.tried } : {}), ...(input.needs ? { needs: input.needs } : {}), ...(input.running ? { running: input.running } : {}), ...(input.inBody ? { inBody: input.inBody } : {}), ...(input.admit ? { admit: input.admit } : {}), nowMs: this.io.now() };
-    const choice = brainFor(ask, { ...v.facts, book: v.book }, policy);
+    const choice = brainFor(ask, {
+      ...v.facts,
+      book: v.book,
+      ...(this.io.leasedAccount ? { leasedAccount: (h: string, p: string) => this.io.leasedAccount!(h, p, ask.nowMs) } : {}),
+    }, policy);
     for (const c of ask.candidates) {
       const gone = renamedPool(c, v.facts.usage);
       if (gone && !this.renamed.has(`${gone.provider}:${gone.pool}`)) { this.renamed.add(`${gone.provider}:${gone.pool}`); log('usage-pool-renamed', gone, 'warn'); }
@@ -225,7 +230,7 @@ export class BrainDoor {
     const said = r.result.ok ? null : r.fromBody ? brainCallError(r.result.error) : r.result.error;
     // A refusal names its account. That one is held: not the vendor, and not the account that was asked for when another was refused.
     const account = (said ? codexRefusedAccount(said) : null) ?? r.candidate.account;
-    const base = { at, by: 'brain-door', host, provider: r.candidate.provider, route: r.candidate.id, consumer: r.consumer.slice(0, 120), ...(account ? { account } : {}) };
+    const base = { at, by: 'brain-door', host, provider: r.candidate.provider, route: r.candidate.id, consumer: r.consumer.slice(0, 120), ...(r.loginHash !== undefined ? { loginHash: r.loginHash } : {}), ...(account ? { account } : {}) };
     let fact: BrainFact; let out: { class: HoldClass | 'ok'; resetAt: string | null };
     if (r.result.ok) { fact = { event: 'brain-observed', ...base, fact: 'ok' }; out = { class: 'ok', resetAt: null }; }
     else {
@@ -249,7 +254,7 @@ export class BrainDoor {
     return out;
   }
 
-  private heldBy(policy: BrainDoorPolicy, host: string, provider: string, account: string): { cls: string; reason: string }[] {
+  private heldBy(policy: BrainDoorPolicy, host: string, provider: string, account: string): { cls: string; reason: string; cell: string }[] {
     const v = this.ensure(policy);
     return holdsOf(v.book, policy, host, provider, account, this.io.now(), { ...v.facts, book: v.book });
   }
@@ -284,7 +289,7 @@ export class BrainDoor {
   }
 
   /** Every live hold of (provider, account) on this host now, newest first, with its class. Memory only. */
-  holdsNow(host: string, provider: string, account: string): { cls: string; reason: string }[] {
+  holdsNow(host: string, provider: string, account: string): { cls: string; reason: string; cell: string }[] {
     const { policy } = this.policy();
     if (!policy) return [];
     return this.heldBy(policy, host, provider, account);
@@ -297,10 +302,15 @@ export class BrainDoor {
     return this.heldBy(policy, host, provider, account)[0]?.reason ?? null;
   }
 
+  /** The hold written for this account itself. A hold of the whole provider holds every account alike and says nothing about one of them. */
+  ownHoldNow(host: string, provider: string, account: string): string | null {
+    return this.holdsNow(host, provider, account).find(h => h.cell === account)?.reason ?? null;
+  }
+
   /** Record a sign-in check (probe). `account` = one named account of the provider on this host (REVIEW-TERRA-LOCAL-SLOT) ·
    *  absent = the provider as a whole ('*'). */
-  signin(host: string, provider: string, signedIn: boolean, by: string, account?: string, login?: string | null): string | null {
-    const fact: BrainFact = { event: 'brain-observed', at: new Date(this.io.now()).toISOString(), by, host, provider, fact: 'signin', signedIn, ...(account ? { account } : {}), ...(login ? { login } : {}) };
+  signin(host: string, provider: string, signedIn: boolean, by: string, account?: string, login?: string | null, loginHash?: string | null): string | null {
+    const fact: BrainFact = { event: 'brain-observed', at: new Date(this.io.now()).toISOString(), by, host, provider, fact: 'signin', signedIn, ...(account ? { account } : {}), ...(login ? { login } : {}), ...(loginHash ? { loginHash } : {}) };
     let error: string | null = null;
     try { this.io.append(fact); } catch (e) { error = String(e).slice(0, 160); log('append-failed', { error }, 'warn'); }
     if (this.tail) foldBrainFacts([fact], this.tail.book);
@@ -425,7 +435,8 @@ export function liveDoorIo(stateRoot?: string, readRoot?: string): DoorIo {
         for (const [brain, w] of Object.entries(pack?.acpWindows ?? {})) caps[`${usageOf(policy, brain)}:*`] = w.capPercent;
         for (const [p, pp] of Object.entries(pack?.providers ?? {})) for (const [a, ap] of Object.entries(pp.accounts)) caps[toUsage(`${p}:${a}`)] = ap.capPercent;
       } catch { /* the default cap */ }
-      try { for (const r of mix.livePacing(nowMs)?.rows ?? []) pace[toUsage(r.id)] = { state: r.state, endMs: r.endMs, ratio: r.pace }; } catch { /* unknown pace */ }
+      try { for (const r of mix.livePacing(nowMs)?.rows ?? []) pace[toUsage(r.id)] = { state: r.state, endMs: r.endMs, ratio: r.pace }; }
+      catch (e) { if (e instanceof mix.MixLoadError) throw e; /* unknown pace */ }
       const state = (() => { try { return rs.readRouterState(readRoot ?? (require('../../instance/resolve.js') as typeof import('../../instance/resolve.js')).effectiveInstanceRoot()); } catch { return { health: {}, alarms: {} }; } })();
       const installedAtMs = newestInstallMs();
       return {
@@ -440,6 +451,7 @@ export function liveDoorIo(stateRoot?: string, readRoot?: string): DoorIo {
           }
           return rs.accountPolicyVeto({ provider: routeProvider, accounts: c.accounts.length ? c.accounts : ['default'], engine: c.id, model: c.model, cost: c.billing === 'subscription' ? 'subscription' : 'credits' });
         },
+        demoted: (c: BrainCandidate) => rs.accountDemoted({ provider: c.provider, accounts: c.accounts }),
         loginBan: (provider, login) => loginBan(provider, login, nowMs),
         routeDown: (id: string) => {
           if (!routePolicy?.routes[id]) return null;

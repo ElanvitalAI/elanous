@@ -25,7 +25,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const test = runProofTest(repo, testPath, ctx.universeRoot);
     if (test.status !== 0 || !test.stderr.includes('1 pass'))
       return simWorldFailure('C1: CLEAR-FU proof test did not pass', `${test.stdout}\n${test.stderr}`);
-    // Use an isolated real mail store and the production TC intake and cell-writing door.
+    // Use an isolated real mail store and the production TC intake.
     const state = join(ctx.universeRoot, 'mail-to-hand');
     const bin = join(state, 'bin');
     mkdirSync(bin, { recursive: true });
@@ -54,9 +54,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const first = intakeOrganMail(spec, 'tc', state, new Date(), port);
       const second = intakeOrganMail(spec, 'tc', state, new Date(), port);
       const rows = listChecklist('0.4.25', state).items.filter(i => i.id === 'TC-MAIL-490294');
-      const row = rows[0];
-      if (first.routed?.['fleet-goal'] !== 1 || second.read !== 0 || rows.length !== 1 || row?.owner !== 'TC' || row.priority !== 'P1' || row.status !== 'yellow' || !row.body?.includes(message) || !row.doneCriterion?.includes(message) || row.doneProof?.command !== 'eln sim run supervisors/TC-MAIL-490294 --cell TC-MAIL-490294')
-        return simWorldFailure('U1: mail did not become one durable hand cell', JSON.stringify({ first, second, rows, ledger: readFileSync(prescriptionsPath(state, 'tc'), 'utf8') }));
+      // One cell per cause (MAIL-CELL-BY-CAUSE): a mail whose cause no rule names makes no cell. It is written down once, open, with an owner.
+      const ledger = readFileSync(prescriptionsPath(state, 'tc'), 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l) as Record<string, unknown>);
+      const mine = ledger.filter(r => r.id === 'tc:mail#490294');
+      if (first.read !== 1 || first.routed?.['fleet-goal'] !== 1 || second.read !== 0 || second.rows.length !== 0 || rows.length !== 0
+        || mine.length === 0 || mine.length !== ledger.length || mine.some(r => r.status !== 'open' || r.mail !== 490294 || !r.actor || r.why !== 'cause not known')
+        || !mine.some(r => r.receipt === true))
+        return simWorldFailure('U1: mail of unknown cause was not kept once, open and with an owner', JSON.stringify({ first, second, rows, ledger }));
     } finally {
       if (prev.state === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = prev.state;
       if (prev.source === undefined) delete process.env.ELANOUS_STATE_DIR_SOURCE; else process.env.ELANOUS_STATE_DIR_SOURCE = prev.source;

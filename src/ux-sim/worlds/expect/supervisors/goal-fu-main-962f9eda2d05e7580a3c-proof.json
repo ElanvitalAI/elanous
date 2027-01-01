@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-962F9EDA2D05E7580A3C-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29 FU-MAIN-962F9EDA2D05E7580A3C",
+      "reason": "A lost capsule is retried with its file pin and its open PR is harvested."
+    }
+  }
+}

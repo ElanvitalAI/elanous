@@ -85,14 +85,14 @@ function validateAppId(appId: unknown): string {
 }
 
 function validateOpaqueId(value: unknown, field: string): string {
-  if (typeof value !== 'string' || !OPAQUE_ID.test(value) || /(?:sk-|xai-|ghp_|gho_|github_pat_|AKIA|AIza|xoxb-)/i.test(value)) {
+  if (typeof value !== 'string' || !OPAQUE_ID.test(value) || /(?:sk-|xai-|ghp_|gho_|github_pat_|AKIA|AIza|\bAQ\.[A-Za-z0-9_-]{16,}|xoxb-)/i.test(value)) {
     throw new Error(`invalid app lifecycle ${field}`);
   }
   return value;
 }
 
 function validateVersion(value: unknown, field: string): string {
-  if (typeof value !== 'string' || !VERSION_ID.test(value) || /(?:sk-|xai-|ghp_|gho_|github_pat_|AKIA|AIza|xoxb-)/i.test(value)) {
+  if (typeof value !== 'string' || !VERSION_ID.test(value) || /(?:sk-|xai-|ghp_|gho_|github_pat_|AKIA|AIza|\bAQ\.[A-Za-z0-9_-]{16,}|xoxb-)/i.test(value)) {
     throw new Error(`invalid app lifecycle ${field}`);
   }
   return value;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate/TYPE-CHECK-SLOT-LIFECYCLE": {
+      "expect": "green",
+      "reason": "The type-check adapter books and releases a shared ledger place and refuses unavailable or unreadable books.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ONE-LEFT-MENU": {
+      "expect": "green",
+      "reason": "One left menu on every page of the app window, and the browser as a page of its own.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-PRODUCT-PROMISE-FC5FB616-22542-1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Installer-owned entries in the prefix-private cache retain the current and previous archives."
+    }
+  }
+}

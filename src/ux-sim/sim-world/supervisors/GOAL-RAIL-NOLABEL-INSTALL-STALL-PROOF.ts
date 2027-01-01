@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { parse as parseYaml } from 'yaml';
 import { resourceFacts } from '../../../kit/resource-facts/facts.js';
 import { triggerEventLedgerPath } from '../../../loops/trigger-events.js';
 import { openTriggerRegistry, readTriggerDecl, registerTrigger, setTriggerStage } from '../../../loops/trigger-registry.js';
@@ -102,6 +103,27 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         return simWorldFailure(String(error), 'rail label, dispatch or installation invariant failed');
       } finally { s.close(); }
     }
+    // Keep each request in its own registry so cooldown and earlier fires cannot answer it.
+    for (const [data, missing] of [
+      [['actor=REL'], 'why'], [['actor=REL', 'why='], 'why'],
+      [['why=repair'], 'actor'], [['why=repair', 'actor='], 'actor'],
+      [['why=repair', 'actor=  '], 'actor'],
+    ] as const) {
+      const s = scene(ctx.universeRoot);
+      try {
+        const r = spawnSync(s.cliStub, ['loop', 'trigger', 'emit', 'rail.now', '--data', 'caller=replay', ...data], { env: s.env, encoding: 'utf8' });
+        assert.equal(r.status, 1, `expected refusal for ${missing}; observed ${r.status}: ${r.stderr}`);
+        assert.deepEqual(s.rows().map(({ topic, caller, missing }) => [topic, caller, missing]), [['rail-emit-unlabeled', 'replay', missing]]);
+      } catch (error) { return simWorldFailure(String(error), 'rail refusal invariant failed'); }
+      finally { s.close(); }
+    }
+    try {
+      const policy = parseYaml(readFileSync(join(root, 'graphs/policies/graph-adoption.yaml'), 'utf8'));
+      const exemptions = policy?.references?.allow;
+      // Check the actual exemption list, including legacy script variants.
+      assert.ok(Array.isArray(exemptions), 'expected graph-adoption exemptions array');
+      assert.deepEqual(exemptions.filter((entry: { script?: string }) => /(?:^|\/)rail-now(?:-1127)?\.sh$/u.test(entry.script ?? '')), [], 'expected no rail-now.sh exemptions');
+    } catch (error) { return simWorldFailure(String(error), 'graph adoption invariant failed'); }
     return { ok: true };
   },
 }];

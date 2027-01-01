@@ -212,11 +212,11 @@ export function mixBodyFallback(factors: Readonly<Record<string, number>>): Reco
 }
 
 export function liveFallbackWeights(): Record<string, number> | null {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const mix = require('../kit/resource-facts/llm-mix.js') as typeof import('../kit/resource-facts/llm-mix.js');
   try {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const mix = require('../kit/resource-facts/llm-mix.js') as typeof import('../kit/resource-facts/llm-mix.js');
     return mixBodyFallback(mix.livePacing()?.factors ?? {});
-  } catch { return null; }
+  } catch (e) { if (e instanceof mix.MixLoadError) throw e; return null; }
 }
 
 type Snap = Map<string, string>;

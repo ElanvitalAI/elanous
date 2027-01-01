@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/ONE-BAD-ROW-KEEPS-ITS-WORLD": {
+      "expect": "green",
+      "greenSince": "ONE-BAD-ROW-KEEPS-ITS-WORLD",
+      "reason": "A scene that two files name is left out alone, a declared copy loads, the list of scenes is read once, and no world of this tree refuses a row."
+    }
+  }
+}

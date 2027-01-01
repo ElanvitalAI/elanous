@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MAIN-CHECK-SEES-EVERY-GATE": {
+      "expect": "green",
+      "reason": "The main verifier runs on an available gate when other gates are stopped by disk holds.",
+      "greenSince": "0.4.33"
+    }
+  }
+}

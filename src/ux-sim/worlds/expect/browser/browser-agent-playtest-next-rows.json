@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-AGENT-PLAYTEST-NEXT-ROWS": {
+      "expect": "green",
+      "greenSince": "SCENE-AUTHOR-151D4CF5385777ABD7804315",
+      "reason": "A reproduced playtest bug creates one cell with replay steps, and a repeated finding does not create another."
+    }
+  }
+}

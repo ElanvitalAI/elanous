@@ -37,7 +37,7 @@ export interface RelayPeerInfo {
   mainListening: boolean;
   running: number;
   parkedKeys: string[];
-  occupancy: { backend: Record<string, number>; payer: Record<string, number>; capsule?: Record<string, number> };
+  occupancy: { backend: Record<string, number>; payer: Record<string, number>; capsule?: Record<string, number>; groups?: Record<string, Record<string, number>> };
   updatedAt: string;
 }
 

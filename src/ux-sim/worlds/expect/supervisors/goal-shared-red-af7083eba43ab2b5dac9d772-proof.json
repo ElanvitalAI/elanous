@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-AF7083EBA43AB2B5DAC9D772-PROOF": {
+      "expect": "green",
+      "reason": "Final heavy-remote base retry and stderr are observed.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

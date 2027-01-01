@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAPSULE-PUSH-CHECK-ALL-BODIES": {
+      "expect": "green",
+      "reason": "The child harness rechecks an unchecked nested worktree head.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

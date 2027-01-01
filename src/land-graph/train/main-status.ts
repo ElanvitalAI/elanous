@@ -49,7 +49,7 @@ export function mainStatus(root: string, now: Date, head: string) {
   const summary = [webSummary, start && `Main cannot start with root packages since ${start.since ?? start.at}; last good ${start.broken?.after ?? 'unknown'}.`].filter(Boolean).join('\n') || undefined;
   // A moved tip excuses an old GREEN only for a while: 21 empty checks in 23 min were filed as «info» and nobody heard (12-22 14:14).
   const overdue = age >= defaultSilenceSourcesPolicy().sources.mainRed.silenceMin;
-  const movedGreen = !overdue && sha.test(head) && sha.test(row?.head ?? '') && row?.head !== head && row?.status === 'green'
+  const movedGreen = age >= 0 && !overdue && sha.test(head) && sha.test(row?.head ?? '') && row?.head !== head && row?.status === 'green'
     && !!row.checkedAt && Number.isFinite(Date.parse(row.checkedAt)) && !row.failingChecks?.length && !row.redSince;
   return { row, age, limit, status, checkStatus, web, start, summary, stale: checkStatus === 'stale', movedGreen, overdue, path };
 }

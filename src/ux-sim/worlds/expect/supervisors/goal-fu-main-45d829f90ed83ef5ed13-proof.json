@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-45D829F90ED83EF5ED13-PROOF": {
+      "expect": "green",
+      "reason": "The real research turn dispatches all three synthetic fanout angles and the no-options regression passes.",
+      "greenSince": "0.4.34"
+    }
+  }
+}

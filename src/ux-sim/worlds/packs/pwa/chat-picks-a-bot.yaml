@@ -1,0 +1,5 @@
+schema: 1
+world: pwa
+scenarios:
+  - id: CHAT-PICKS-A-BOT
+    module: src/ux-sim/sim-world/pwa/chat-picks-a-bot.ts

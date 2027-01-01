@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-SEE-WHO-SAYS-WHAT": {
+      "expect": "green",
+      "greenSince": "2026-12-29 SIX-WAYS-SEE-WHO-SAYS-WHAT",
+      "reason": "The six Union patterns send member observations to the chat feedback adapter."
+    }
+  }
+}

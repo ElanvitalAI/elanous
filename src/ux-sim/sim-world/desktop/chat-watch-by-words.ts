@@ -2,11 +2,11 @@ import { strict as assert } from 'node:assert';
 import { join } from 'node:path';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { elanousStateRoot } from '../../../autopilot/state-paths.js';
-import { getElanousConfigDirOverride } from '../../../elanous-config-dir.js';
 import { createDaemonRunTurn, DaemonSessionHistory } from '../../../boot/daemon-runtime.js';
 import type { AcpTurnContext } from '../../../acp/server.js';
 import { createSession, loadSession } from '../../../session/index.js';
 import { createWatchPromise } from '../../../kit/watch-promise/index.js';
+import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -16,8 +16,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const env = { ELANOUS_STATE_DIR: ctx.universeRoot, ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_CONFIG_DIR: ctx.universeRoot,
       ELANOUS_SESSION_ROOT: join(ctx.universeRoot, 'sessions'), ELANOUS_TEST_FAKE_LLM: '1', ELANOUS_TEST_FAKE_LLM_RESPONSE: 'Done.' };
     const saved = Object.fromEntries([...Object.keys(env), 'ELANOUS_TEST_FAKE_LLM_TOOL_CALL'].map(k => [k, process.env[k]]));
-    Object.assign(process.env, env);
+    const previousConfig = getElanousConfigDirOverride();
+    const previousSource = getElanousConfigDirOverrideSource();
     try {
+      setElanousConfigDir(ctx.universeRoot, 'flag');
+      Object.assign(process.env, env);
       const session = createSession();
       const other = createSession();
       const run = createDaemonRunTurn(new DaemonSessionHistory(), { tools: 'chat', toolCwd: ctx.universeRoot });
@@ -38,6 +41,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const target = 'https://example.invalid/status';
       const added = await say('Tell me when this page changes', { verb: 'add', target });
       const stateRoot = getElanousConfigDirOverride() ?? ctx.universeRoot;
+      assert.equal(stateRoot, ctx.universeRoot, 'chat watch must use the scenario universe, not an inherited config directory');
       assert.equal(elanousStateRoot(), stateRoot, 'explicit config directory must take precedence over the state stamp');
       const watchDir = join(stateRoot, 'watch-promises');
       const savedWatch = readdirSync(watchDir).filter(name => name.endsWith('.jsonl'))
@@ -73,6 +77,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ctx.recorder.event('simkit.metric', { tasks: 4, completed: 4 });
       return { ok: true };
     } finally {
+      if (previousConfig === undefined) resetElanousConfigDir(); else setElanousConfigDir(previousConfig, previousSource);
       for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
     }
   },

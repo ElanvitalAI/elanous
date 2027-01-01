@@ -3,3 +3,7 @@ keys:
   failure-inbox.yaml#fleet_mass_share_min_count: { type: int, min: 1, max: 1000, owner: RUN-DOCTOR, reach: headquarters }
   failure-inbox.yaml#fleet_mass_share_percent: { type: number, min: 1, max: 100, owner: RUN-DOCTOR, reach: headquarters }
   failure-inbox.yaml#fleet_mass_lost_minutes: { type: number, min: 1, max: 100000, owner: RUN-DOCTOR, reach: headquarters }
+  failure-inbox.yaml#captain.groups_at_once: { type: int, min: 1, max: 16, owner: RUN-DOCTOR, reach: headquarters }
+  failure-inbox.yaml#captain.no_cause_again_min: { type: int, min: 120, max: 20160, owner: RUN-DOCTOR, reach: headquarters }
+  failure-inbox.yaml#sweep_new_goals_per_hour: { type: int, min: 0, max: 1000, owner: RUN-DOCTOR, reach: headquarters }
+  failure-inbox.yaml#sweep_over_max: { type: int, min: 0, max: 5000, owner: RUN-DOCTOR, reach: headquarters }

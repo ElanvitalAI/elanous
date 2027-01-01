@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-2BC9A9BF26A6F3EBA896-22894-PROOF": {
+      "expect": "green",
+      "reason": "Staged renames commit while genuine commit errors abort.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

@@ -1,0 +1,12 @@
+schema: 1
+world: nexus
+proof_seeds: [1, 2, 3]
+fixture:
+  main_branch: main
+  feature_branch: feat/blue-header
+  broken_branch: broken-fix
+  build_timeout_ms: 5000
+  poll_ms: 25
+scenarios:
+  - id: APPS-BUILD-ON-PUSH
+    module: src/ux-sim/sim-world/nexus/APPS-BUILD-ON-PUSH.ts

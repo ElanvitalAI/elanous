@@ -71,6 +71,7 @@ async function runHealCase(baseDir: string, mode: CaseMode) {
           'native=ok',
           'pty_spawn=ok',
           'disk_free_kb=209715200',
+          'root_free_kb=314572800',   // since #61925 a server says its root disk too; without it the played server is never ready
           'mem_total_kb=33554432',
           'brain_auth=ok',
           'work_tree=true',

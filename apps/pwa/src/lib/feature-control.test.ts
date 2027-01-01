@@ -96,6 +96,16 @@ test('a silent command in a shell that looks idle is not closed without a questi
   expect(step('claude', true).result.ok).toBe(true);
 });
 
+test('a shell the service started already is joined by its id, and nothing else counts as one', () => {
+  let made = 0;
+  const ids = (terminalIds: unknown[]) => pageFeatureStep(one, { feature: 'terminal', verb: 'open', args: { terminalIds } }, { ...context(), mint: (kind) => `${kind}-${++made}` }).next!.cells
+    .filter((cell) => !one.cells.some((old) => old.id === cell.id)).map((cell) => (cell.kind === 'terminal' ? cell.terminalId : '')).sort();
+  expect(ids(['split-a1', 'split-b2'])).toEqual(['split-a1', 'split-b2']);
+  expect(ids(['../x', 7])).not.toContain('../x');
+  // and it goes away by the same id, alone
+  expect(pageFeatureStep(one, { feature: 'terminal', verb: 'close', args: { ids: ['split-1'], confirm: true } }, context())).toMatchObject({ end: ['split-1'], result: { ok: true, closed: 1 } });
+});
+
 test('Close on a card ends the terminals that answer opened, not the ones before or after', async () => {
   let n = 0;
   const idle = { get: () => ({ state: 'done', reason: '', commandRunning: false }) } as unknown as ReturnType<typeof context>['statuses'];

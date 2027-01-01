@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-0C44C91D29E693371B40-6769-PROOF": {
+      "expect": "green",
+      "reason": "The recorded capacity state reaches the real desk tick and advances through recheck and escalation.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

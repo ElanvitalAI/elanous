@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/RULE-NOTICE-OPENS-MY-LINK": {
+      "expect": "green",
+      "greenSince": "RULE-NOTICE-OPENS-MY-LINK",
+      "reason": "The real rule, notice door and automations page open only the owner's address once; unsafe addresses are refused."
+    }
+  }
+}

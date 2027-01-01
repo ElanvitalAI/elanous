@@ -5,7 +5,7 @@ import { wip1Decide } from '../../../seat/seat-assign-wip1.js';
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'SEAT-POOL-IDLE-IGNORES-WIP',
+  id: 'SEAT-POOL-IDLE-IGNORES-WIP-SUPERVISORS',
   title: 'An idle pane holding a writer lease leaves the hand pool until the hold expires',
   async run(ctx) {
     const start = Date.parse('2026-12-06T12:00:00Z');

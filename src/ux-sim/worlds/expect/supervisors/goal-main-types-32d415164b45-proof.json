@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-32D415164B45-PROOF": {
+      "expect": "green",
+      "reason": "Release cut scene compiles without TS1117 and executes the real cut path.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

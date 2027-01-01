@@ -42,12 +42,12 @@ export interface OverlapPolicy {
   readonly shareTtlMs?: number;
   /** Maximum elapsed time for the detached overlap calculation. */
   readonly workerTimeoutMs?: number;
-  /** HOT-FILE-SPLIT-FROM-OVERLAP (hot-split.ts) — when a file hot day after day becomes a split refactor cell */
+  /** HOT-FILE-SPLIT-FROM-OVERLAP (hot-split.ts) — when a file hot day after day is written down */
   readonly hotFileSplit: HotFileSplitPolicy;
 }
 export interface HotFileSplitPolicy {
   readonly windowDays: number; readonly levels: readonly Level[]; readonly minWeightSum: number; readonly minDays: number; readonly minPairs: number;
-  readonly owner: string; readonly priority: 'P0' | 'P1' | 'P2'; readonly maxCellsPerTick: number; readonly maxPairs?: number; readonly foldBytes?: number;
+  readonly maxCellsPerTick: number; readonly maxPairs?: number; readonly foldBytes?: number;
 }
 export const OVERLAP_POLICY_PATH = join(import.meta.dir, 'policy.yaml');
 
@@ -70,21 +70,19 @@ export function parseOverlapPolicy(text: string): OverlapPolicy {
     fetchHeadsMax: pos(y.fetch_heads_max, 'fetch_heads_max'), gitTimeoutMs: pos(y.git_timeout_ms, 'git_timeout_ms'),
     ...(typeof y.share_ttl_ms === 'number' && Number.isFinite(y.share_ttl_ms) && y.share_ttl_ms > 0 ? { shareTtlMs: y.share_ttl_ms } : {}),
     ...(y.worker_timeout_ms === undefined ? {} : { workerTimeoutMs: pos(y.worker_timeout_ms, 'worker_timeout_ms') }),
-    hotFileSplit: parseHotFileSplit(y.hot_file_split, pos, word),
+    hotFileSplit: parseHotFileSplit(y.hot_file_split, pos),
   };
 }
-function parseHotFileSplit(v: unknown, pos: (v: unknown, k: string) => number, word: (v: unknown, k: string) => string): HotFileSplitPolicy {
+function parseHotFileSplit(v: unknown, pos: (v: unknown, k: string) => number): HotFileSplitPolicy {
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('feature-overlap policy: hot_file_split required');
   const h = v as Record<string, unknown>;
   const k = (x: string) => `hot_file_split.${x}`;
   const int = (x: unknown, key: string): number => { const n = pos(x, key); if (!Number.isInteger(n)) throw new Error(`feature-overlap policy: ${key} must be a whole number`); return n; };
   const levels = h.levels;
   if (!Array.isArray(levels) || !levels.length || levels.some(l => l !== 'medium' && l !== 'strong')) throw new Error(`feature-overlap policy: ${k('levels')} must list medium and/or strong`);
-  const priority = word(h.priority, k('priority'));
-  if (priority !== 'P0' && priority !== 'P1' && priority !== 'P2') throw new Error(`feature-overlap policy: ${k('priority')} must be P0|P1|P2`);
   return {
     windowDays: int(h.window_days, k('window_days')), levels: [...new Set(levels as Level[])], minWeightSum: pos(h.min_weight_sum, k('min_weight_sum')),
-    minDays: int(h.min_days, k('min_days')), minPairs: int(h.min_pairs, k('min_pairs')), owner: word(h.owner, k('owner')), priority,
+    minDays: int(h.min_days, k('min_days')), minPairs: int(h.min_pairs, k('min_pairs')),
     maxCellsPerTick: int(h.max_cells_per_tick, k('max_cells_per_tick')),
     ...(h.max_pairs === undefined ? {} : { maxPairs: int(h.max_pairs, k('max_pairs')) }),
     ...(h.fold_bytes === undefined ? {} : { foldBytes: int(h.fold_bytes, k('fold_bytes')) }),

@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/APPS-LOG-FIX-THIS": {
+      "expect": "green",
+      "reason": "The app page displays kept log lines and prepares a masked unsent repair draft.",
+      "greenSince": "2026-12-31",
+      "productFiles": ["apps/pwa/src/components/my-apps/AppPage.tsx", "apps/pwa/src/components/my-apps/tabs/logs.tsx", "src/app-card/routes.ts"]
+    }
+  }
+}

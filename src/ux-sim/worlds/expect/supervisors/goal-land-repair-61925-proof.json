@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61925-PROOF": {
+      "expect": "green",
+      "reason": "The work and root disk probes keep independent readings, including unknowns.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

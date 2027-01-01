@@ -37,6 +37,7 @@ import { noIdleHandLine, wip1Decide, type CellActivity, type HeldCell, type Wip1
 import type { AreaFit } from '../kit/seat-area/index.js';
 import { extractDataPointer, formatDataPointerLine } from '../kit/cell-data-pointer/index.js';
 import type { WriterHold } from '../kit/work-pull/index.js';
+import { competingWriters, type RepairYieldPolicy } from '../kit/work-pull/repair-cells.js';
 import { isOpFaceSeat } from './director-seat.js';
 
 export const ASSIGN_DUE_MS = 30 * 60_000;
@@ -134,6 +135,8 @@ export interface SeatAssignDeps {
   /** Open PRs and recent main commits touching any of these paths. FAIL-CLOSED (CELL-PR-LINK-READ-BY-ASSIGN-REST-FAIL-CLOSED):
    *  a throw = the PR list is unknown — the assignment is blocked («writer-check-unknown») unless a human passes --force. */
   readonly writers: (paths: readonly string[]) => readonly WriterRow[];
+  /** LAND-REPAIR-HAND-POOL — the repair cell prefix (kit/work-pull/repair-cells loadRepairYieldPolicy) · absent = every live PR competes. */
+  readonly repairCells?: () => RepairYieldPolicy | undefined;
   readonly assign: (version: string, cellId: string, seat: string, options: { actor: string; reason: string; force?: boolean }) => { readonly from: string | null; readonly outcome: 'assigned' | 'same' };
   readonly post: (mail: { from: string; to: string; body: string; kind: string; intent: 'request'; doneWhen: string; deadlineAt: string; refs: string[] }) => { readonly id: number };
   readonly wake: (seat: string, mailId: number, from: string) => Promise<{ readonly result: string; readonly reason?: string }>;
@@ -533,7 +536,11 @@ async function assignToHand(context: {
       log('seat.assign.force-past-unknown-writers', { seat, cellId: cell.item.id, actor, why: writerCheck });
     }
   }
-  const blocking = writers.filter(w => w.live && w.seat !== seat && !(continuingPr && w.kind === 'pr' && w.ref === `#${continuingPr}`));
+  // LAND-REPAIR-HAND-POOL — one rule (kit/work-pull competingWriters): the PR under repair (#N of LAND-REPAIR-N) is the cell's
+  // subject, never a competing writer · every other live PR still refuses.
+  let repairCells: RepairYieldPolicy | undefined;
+  try { repairCells = deps.repairCells?.(); } catch { repairCells = undefined; }
+  const blocking = competingWriters(writers, seat, cell.item.id, repairCells).filter(w => !(continuingPr && w.kind === 'pr' && w.ref === `#${continuingPr}`));
   const forcedPast = blocking.length && input.force ? blocking.map(w => `${w.seat ?? 'unattributed'} ${w.ref}`).join(' · ') : '';
   if (forcedPast) log('seat.assign.force-past-writer', { seat, cellId, actor, writers: blocking.map(w => w.ref) });
   if (blocking.length && !input.force) {

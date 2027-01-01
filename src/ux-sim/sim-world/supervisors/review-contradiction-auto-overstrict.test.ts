@@ -22,7 +22,11 @@ test('opposite config key claims in non-adjacent rounds delegate immediately', (
 test('unrelated, repeated, same-round and missing history keep existing outcomes', () => {
   const p = loadInterRoundPolicy();
   const judge = (rounds: ReturnType<typeof round>[]) => triageRound({ pr: 45172, rounds }, p, new Date('2026-12-11T00:00:00Z'));
-  expect(judge([round('a', 'Keep `config.key` in the configuration')])).toBeNull();
+  expect(judge([])).toBeNull();
+  const first = judge([round('a', 'Keep `config.key` in the configuration')]);
+  expect(first?.verdict).toBe('continue');
+  expect(first?.findings[0]?.class).toBe('core');
+  expect(first?.facts.repeated).toBe(0);
   expect(judge([round('a', 'Keep `config.key` in the configuration'), round('b', 'Keep `config.key` in the configuration')])?.verdict).toBe('continue');
   expect(judge([round('a', 'Keep `other.key` in the configuration'), round('b', 'Delete `config.key` from the configuration')])?.verdict).toBe('continue');
   expect(judge([round('a', 'another finding'), round('b', 'Keep `config.key` in the configuration', 'Delete `config.key` from the configuration')])?.verdict).toBe('continue');

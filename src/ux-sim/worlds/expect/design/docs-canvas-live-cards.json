@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-CANVAS-LIVE-CARDS": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The shipped map renders the requirements and a sequence diagram, updates the picture after an edit, and refuses unsafe external content. Other live-card requirements remain open."
+    }
+  }
+}

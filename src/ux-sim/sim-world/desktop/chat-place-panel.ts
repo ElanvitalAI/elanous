@@ -1,6 +1,8 @@
 // CHAT-PLACE-PANEL: one panel shows where the chat works — its folder, instructions, memory, results and running work.
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { createRequire } from 'node:module';
+import { JSDOM } from 'jsdom';
 import { appendMessage, createSession, loadSession } from '../../../session/index.js';
 import { ProjectStore } from '../../../project/project-store.js';
 import { loadProjectContextPolicy } from '../../../project/project-context.js';
@@ -42,6 +44,49 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     check('place names the memory folder', main.body.place?.memory, policy.contextFolder);
     check('place names the result rows', main.body.place?.results, 1);
     check('place marks running work', main.body.place?.running, true);
+    // Mount the real panel against the real place handler; only the network and navigation are played.
+    const pwa = createRequire(new URL('../../../../apps/pwa/package.json', import.meta.url));
+    const React = pwa('react');
+    const { createRoot } = pwa('react-dom/client');
+    const { ChatPlacePanel } = pwa('../../apps/pwa/src/components/chat/ChatPlacePanel.tsx');
+    const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'http://localhost/app/chat/?embed=desktop' });
+    const destinations: string[] = [];
+    const window = new Proxy(dom.window, { get(target, key) {
+      if (key === 'location') return { href: dom.window.location.href, search: dom.window.location.search, assign: (url: string) => destinations.push(url) };
+      return Reflect.get(target, key, target);
+    } });
+    const globals = ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Event', 'IS_REACT_ACT_ENVIRONMENT'] as const;
+    const saved = globals.map(key => Object.getOwnPropertyDescriptor(globalThis, key));
+    const values = [window, dom.window.document, { language: 'en-US' }, dom.window.HTMLElement, dom.window.Node, dom.window.Event, true];
+    globals.forEach((key, i) => Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: values[i] }));
+    const client = { fetchJson: async (path: string) => {
+      const match = /^\/v1\/sessions\/store\/([^/]+)\/place$/u.exec(path);
+      if (!match) throw new Error(`unexpected request: ${path}`);
+      const result = await place(decodeURIComponent(match[1]!));
+      return result.body;
+    } };
+    const host = dom.window.document.getElementById('root')!;
+    const screen = createRoot(host);
+    try {
+      await React.act(async () => { screen.render(React.createElement(ChatPlacePanel, { sessionId: withFolder.id, client, projectId: project.id })); });
+      const panels = host.querySelectorAll('details[data-place-panel]');
+      const panel = panels[0] as HTMLDetailsElement | undefined;
+      check('screen has exactly one folder line', panels.length, 1);
+      check('folder line starts closed', panel?.open, false);
+      check('closed line names folder in screen language', panel?.querySelectorAll('summary').length === 1 ? panel.querySelector('summary')?.textContent : null, 'Folder of this chat · proj');
+      const summary = panel?.querySelector('summary');
+      await React.act(async () => { summary?.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })); });
+      check('pressing the line opens it', panel?.open, true);
+      const address = panel?.querySelector<HTMLButtonElement>('[data-place-line="folder"]');
+      check('open line shows folder address', address?.textContent, folder);
+      check('open line shows message count', panel?.querySelector('[data-place-line="messages"]')?.textContent, '1 messages');
+      await React.act(async () => { address?.click(); });
+      check('folder address opens its project in the same pane', destinations, [`/app/project/?id=${encodeURIComponent(project.id)}&embed=desktop`]);
+    } finally {
+      await React.act(async () => { screen.unmount(); });
+      globals.forEach((key, i) => saved[i] ? Object.defineProperty(globalThis, key, saved[i]!) : delete (globalThis as Record<string, unknown>)[key]);
+      dom.window.close();
+    }
     const bare = createSession({ title: 'chat without a folder' }, root);
     const empty = await place(bare.id);
     check('folder-less chat is not an error', empty.status, 200);

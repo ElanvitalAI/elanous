@@ -10,8 +10,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'Preserved Node shim assertions and same-head landing decision',
   async run(ctx) {
     try {
-      // The repair merge itself must contain both original heads, even if later commits follow it.
-      checkParents();
+      // The history of the old pull request is not asked for: a landing squashes it, so main never holds that commit.
       const launcher = ctx.readProduct('bin/elanous.cjs');
       assert.match(launcher, /ELANOUS_INSTALL_YES/);
       assert.match(launcher, /BUN_INSTALL/);
@@ -43,9 +42,3 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     } catch (error) { return simWorldFailure('PR 59314 landing proof failed', String(error)); }
   },
 }];
-
-function checkParents(): void {
-  for (const parent of ['86d7ae4976af', 'e603b1930fa4']) {
-    execFileSync('git', ['merge-base', '--is-ancestor', parent, 'HEAD']);
-  }
-}

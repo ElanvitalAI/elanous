@@ -17,7 +17,7 @@
 # Node kinds: observe (intake · adapt) · decision (hot · route · pick · owner · after-red — rules) · git (merge · push) · agent = code (known ·
 # revert-scan · side · failure · lesson · card) · LLM (llm · fixup) · supervisors (intent · ask-owner — req/v1) · gate (verify) · subgraph (autopsy@1) · hitl (needs-human).
 # Code = src/land-graph/smart-merge/ (plan.ts pure · body.ts handlers · live.ts ports) · numbers = graphs/policies/smart-merge-graph.yaml ·
-# patterns = src/kit/smart-merge/policy.yaml · CLI = `eln land smart-merge-graph <pr>`. Supervisor = TRAIN-MANAGER (A of landing).
+# patterns = src/kit/smart-merge/policy.yaml · CLI = `eln land smart-merge-graph <pr>`. Supervisor = RECOVERY (RUN-DOCTOR; PR repair).
 
 apiVersion: elanous.dev/graph/v2
 graph:
@@ -28,7 +28,7 @@ graph:
 cap: L3
 push_to_pr: true
 supervisors:
-  - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [ reroute, repair, hitl ] }
+  - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [ reroute, repair, hitl ] }
 entry: intake
 terminal: [ done, queued, skipped, aside, needs-human ]
 terminal_status: { done: done, queued: done, skipped: done, aside: done, needs-human: failed }

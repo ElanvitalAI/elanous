@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: REPAIR-DIFF-IS-READ-WHOLE
+    module: src/ux-sim/sim-world/fleet/REPAIR-DIFF-IS-READ-WHOLE.ts

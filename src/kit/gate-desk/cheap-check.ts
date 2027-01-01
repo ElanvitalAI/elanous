@@ -9,7 +9,7 @@ import { changedLinesTested } from './changed-lines.js';
 import { carryReceipt } from '../receipt-carry/index.js';
 import { RATCHET_TIMEOUT_JS, twoHostRatchetTimeout } from './ratchet-timeout.js';
 
-export const testJob = (kind: string) => kind === 'pregate-light' || kind === 'cheap-check';
+export const testJob = (kind: string) => kind === 'pregate-light' || kind === 'cheap-check' || kind === 'main-suite' || kind === 'main-hourly';
 
 /** A measured cheap-check answers only an ordinary same-head/current-base pregate.
  * Explicit re-gates and unreadable/torn evidence always go through the normal executor. */
@@ -192,69 +192,114 @@ export function cheapChecks(store: DeskStore, kinds: JobKinds, main: string,
 }
 
 /** How many of the tests a PR reaches this run measured. `cut` = the far ones were left to the checks after landing. */
-export type CheapSelection = { tests: number; of: number; cut: boolean; /** tests whose group was still running when the check's time for them ended */ late?: string[] };
+export type CheapSelection = { tests: number; of: number; cut: boolean; /** tests whose group was still running when the check's time for them ended */ late?: string[]; /** all tests omitted by the budget/cap */ omitted?: string[] };
 const selectionOf = (v: any): CheapSelection | null => v && typeof v.cut === 'boolean' && Number.isInteger(v.tests) && Number.isInteger(v.of)
-  ? { tests: v.tests, of: v.of, cut: v.cut, ...(Array.isArray(v.late) && v.late.length && v.late.every((p: unknown) => typeof p === 'string') ? { late: v.late as string[] } : {}) } : null;
+  ? { tests: v.tests, of: v.of, cut: v.cut, ...(Array.isArray(v.late) && v.late.length && v.late.every((p: unknown) => typeof p === 'string') ? { late: v.late as string[] } : {}), ...(Array.isArray(v.omitted) && v.omitted.length && v.omitted.every((p: unknown) => typeof p === 'string') ? { omitted: v.omitted as string[] } : {}) } : null;
 
 /** PRs whose far tests were not run before landing, for the wide check after it. One row per PR head. */
-export type WideCheckDue = { pr: number; head: string; main: string; tests: number; of: number; at: string; late?: string[];
-  status?: 'confirmed' | 'red'; checkedMain?: string; checkedAt?: string; failingFiles?: string[] };
-const wideCheckPath = (stateRoot: string) => join(stateRoot, 'gate-desk', 'wide-check-due.jsonl');
-export function wideCheckDue(stateRoot: string): WideCheckDue[] {
-  const path = wideCheckPath(stateRoot), rows = new Map<string, WideCheckDue>();
-  if (existsSync(path)) for (const line of readFileSync(path, 'utf8').split('\n').filter(Boolean)) {
-    try { const row = JSON.parse(line) as WideCheckDue; rows.set(`${row.pr} ${row.head}`, row); } catch { /* a torn last line */ }
+export type WideCheckStatus = 'due' | 'verified' | 'confirmed' | 'red';
+export type WideCheckDue = {
+  pr: number; head: string; main: string; tests: number; of: number; at: string;
+  late?: string[]; omitted?: string[];
+  status?: WideCheckStatus; closedAt?: string; checkedMain?: string;
+  failingFiles?: string[]; omittedFailingFiles?: string[];
+  boardCellId?: string; prCommented?: boolean; wideJobKey?: string;
+};
+export const wideCheckPath = (stateRoot: string) => join(stateRoot, 'gate-desk', 'wide-check-due.jsonl');
+function isWideCheckDue(value: unknown): value is WideCheckDue {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const row = value as Record<string, unknown>;
+  if (!Number.isInteger(row.pr) || typeof row.head !== 'string' || !row.head || typeof row.main !== 'string' || !row.main
+    || !Number.isInteger(row.tests) || !Number.isInteger(row.of) || typeof row.at !== 'string' || !row.at) return false;
+  if (row.status !== undefined && row.status !== 'due' && row.status !== 'verified' && row.status !== 'confirmed' && row.status !== 'red') return false;
+  for (const key of ['late', 'omitted', 'failingFiles', 'omittedFailingFiles'] as const) {
+    if (row[key] !== undefined && (!Array.isArray(row[key]) || !row[key].every(item => typeof item === 'string'))) return false;
   }
-  return [...rows.values()];
+  for (const key of ['closedAt', 'checkedMain', 'boardCellId', 'wideJobKey'] as const) {
+    if (row[key] !== undefined && typeof row[key] !== 'string') return false;
+  }
+  if (row.prCommented !== undefined && typeof row.prCommented !== 'boolean') return false;
+  return true;
+}
+export function wideCheckRecords(stateRoot: string): { ok: true; rows: WideCheckDue[] } | { ok: false; error: string } {
+  const path = wideCheckPath(stateRoot), rows = new Map<string, WideCheckDue>();
+  if (!existsSync(path)) return { ok: true, rows: [] };
+  let raw: string;
+  try { raw = readFileSync(path, 'utf8'); }
+  catch (e) { return { ok: false, error: `could not read wide-check-due.jsonl: ${e instanceof Error ? e.message : String(e)}` }; }
+  for (const [index, line] of raw.split('\n').entries()) {
+    if (!line) continue;
+    try {
+      const parsed: unknown = JSON.parse(line);
+      if (!isWideCheckDue(parsed)) throw new Error('invalid row');
+      rows.set(`${parsed.pr} ${parsed.head}`, parsed);
+    } catch {
+      return { ok: false, error: `could not parse wide-check-due.jsonl line ${index + 1}` };
+    }
+  }
+  return { ok: true, rows: [...rows.values()] };
+}
+export function wideCheckDue(stateRoot: string): WideCheckDue[] {
+  const res = wideCheckRecords(stateRoot);
+  if (!res.ok) throw Error(res.error);
+  return res.rows.filter(r => !r.status || r.status === 'due');
+}
+/** 12-29: every row carried the names of all 11,000 tests a hub change reaches (576 KB). The file grew by 155 MB a day to 335 MB, and each cheap check read
+ *  it whole. The counts say how many were left; the row names the first ones, the receipt of the check names all. */
+const NAMED = 200; // not-policy: enough names to begin with, about 10 KB a row
+const long = (row: WideCheckDue): boolean => (row.late?.length ?? 0) > NAMED || (row.omitted?.length ?? 0) > NAMED;
+const fewNames = (row: WideCheckDue): WideCheckDue => long(row) ? { ...row, ...(row.late ? { late: row.late.slice(0, NAMED) } : {}), ...(row.omitted ? { omitted: row.omitted.slice(0, NAMED) } : {}) } : row;
+function writeWideChecks(stateRoot: string, rows: readonly WideCheckDue[]): void {
+  const path = wideCheckPath(stateRoot), tmp = `${path}.${randomUUID()}.tmp`;
+  try { writeFileSync(tmp, rows.map(r => JSON.stringify(fewNames(r))).join('\n') + '\n'); renameSync(tmp, path); }
+  finally { rmSync(tmp, { force: true }); }
 }
 export function noteWideCheck(store: DeskStore, stateRoot: string, job: Pick<Job, 'params'>, receipt: Record<string, unknown> | undefined, now: number): void {
   const s = selectionOf(receipt?.selection);
   if (!s?.cut) return;
-  const row: WideCheckDue = { pr: Number(job.params.pr), head: job.params.head!, main: job.params.main!, tests: s.tests, of: s.of, at: new Date(now).toISOString(), ...(s.late ? { late: s.late } : {}) };
+  const row: WideCheckDue = fewNames({ pr: Number(job.params.pr), head: job.params.head!, main: job.params.main!, tests: s.tests, of: s.of, at: new Date(now).toISOString(), ...(s.late ? { late: s.late } : {}), ...(s.omitted ? { omitted: s.omitted } : {}) });
   store.withLock('wide-check-due', () => {
-    if (wideCheckDue(stateRoot).some(r => r.pr === row.pr && r.head === row.head)) return;
+    const existing = wideCheckRecords(stateRoot);
+    if (!existing.ok) throw Error(existing.error);
+    if (existing.rows.some(long)) writeWideChecks(stateRoot, existing.rows);
+    if (existing.rows.some(r => r.pr === row.pr && r.head === row.head)) return;
     mkdirSync(dirname(wideCheckPath(stateRoot)), { recursive: true });
     appendFileSync(wideCheckPath(stateRoot), JSON.stringify(row) + '\n');
   });
 }
 
-/** Close only rows with an independently verified landing commit in the completed sweep's ancestry.
- * The ledger is replaced atomically under the same lock used by the writer; malformed rows stop the update. */
-export function closeWideChecks(store: DeskStore, stateRoot: string, repo: string, check: {
-  main: string; at: string; startedAt: string; failingFiles: readonly string[];
-}, landings: readonly { pr: number; head: string; commit: string }[]): number {
-  const sha = /^[a-f0-9]{40}$/u;
-  if (!sha.test(check.main) || !Number.isFinite(Date.parse(check.at)) || !Number.isFinite(Date.parse(check.startedAt))
-    || !Array.isArray(check.failingFiles) || check.failingFiles.some(f => typeof f !== 'string' || !f)) throw Error('Invalid full check');
-  return store.withLock('wide-check-due', () => {
-    const path = wideCheckPath(stateRoot);
-    if (!existsSync(path)) return 0;
-    const lines = readFileSync(path, 'utf8').split('\n').filter(Boolean);
-    const rows = lines.map(line => {
-      const row = JSON.parse(line) as WideCheckDue;
-      if (!Number.isSafeInteger(row.pr) || row.pr < 1 || !sha.test(row.head) || !Number.isFinite(Date.parse(row.at))) throw Error('Invalid wide-check row');
-      return row;
-    });
-    let closed = 0;
-    for (const row of rows) {
-      if (row.status || Date.parse(row.at) > Date.parse(check.startedAt)) continue;
-      const commits = landings.filter(l => l.pr === row.pr && l.head === row.head && sha.test(l.commit));
-      let covered = false;
-      for (const landing of commits) {
-        const result = spawnSync('git', ['merge-base', '--is-ancestor', landing.commit, check.main], { cwd: repo, encoding: 'utf8' });
-        if (result.status === 0) { covered = true; break; }
-        if (result.status !== 1) throw Error(`Cannot verify landing ancestry: ${result.stderr}`);
-      }
-      if (!covered) continue;
-      row.status = check.failingFiles.length ? 'red' : 'confirmed'; row.checkedMain = check.main; row.checkedAt = check.at;
-      row.failingFiles = [...new Set(check.failingFiles)].sort(); closed++;
-    }
-    if (closed) {
-      const tmp = `${path}.${randomUUID()}.tmp`;
-      try { writeFileSync(tmp, rows.map(r => JSON.stringify(r)).join('\n') + '\n'); renameSync(tmp, path); }
-      finally { rmSync(tmp, { force: true }); }
-    }
-    return closed;
+/** The nightly run read a main that holds these PRs: a row whose tests it measured has nothing left to ask. The row of a PR that is not in it stays,
+ *  and so does one that names a test the night got no answer for, so a later night can still name the PR when that test fails. */
+export function dropWideChecks(store: DeskStore, stateRoot: string, landed: ReadonlySet<number>, unanswered: ReadonlySet<string>): void {
+  store.withLock('wide-check-due', () => {
+    const result = wideCheckRecords(stateRoot);
+    if (!result.ok) throw Error(result.error);
+    const rows = result.rows, kept = rows.filter(r => (r.status && r.status !== 'due') || !landed.has(r.pr) || [...r.omitted ?? [], ...r.late ?? []].some(f => unanswered.has(f)));
+    if (kept.length < rows.length) writeWideChecks(stateRoot, kept);
+  });
+}
+
+/** COPIES-ARE-A-FOLLOW-UP: what a PR copied, or exports for nobody, holds no landing. One row per pair of places says it, whatever number of checks sees it. */
+export interface CopyFollowUp { readonly kind: 'copy' | 'unused export'; readonly name: string; readonly here: string; readonly there?: string; readonly pr: number; readonly head: string; readonly at: string }
+export const copiesFollowUpPath = (stateRoot: string) => join(stateRoot, 'land-graph', 'copies-follow-up.jsonl');
+const placeless = (place: string): string => place.replace(/:\d+(?:-\d+)?$/u, '');   // the lines move with every edit, the pair does not
+const pairOf = (r: Pick<CopyFollowUp, 'kind' | 'name' | 'here' | 'there'>): string => JSON.stringify([r.kind, r.name, ...[r.here, r.there ?? ''].map(placeless).sort()]);
+export function noteCopies(store: DeskStore, stateRoot: string, job: Pick<Job, 'params'>, receipt: Record<string, unknown> | undefined, now: number): void {
+  const qc = receipt?.copiesAndDeadCode as Partial<Extract<import('../quality/copies-and-dead-code.js').CopiesAndDeadCodeComparison, { kind: 'measured' }>> | undefined;
+  if (qc?.kind !== 'measured' || !job.params.pr || !job.params.head) return;
+  const by = { pr: Number(job.params.pr), head: job.params.head, at: new Date(now).toISOString() };
+  const found: CopyFollowUp[] = [
+    ...(qc.addedDuplicates ?? []).map(d => ({ kind: 'copy' as const, name: d.name, here: `${d.file}:${d.startLine}-${d.endLine}`, there: `${d.otherFile}:${d.otherStartLine}-${d.otherEndLine}`, ...by })),
+    ...(qc.addedUnusedExports ?? []).map(u => ({ kind: 'unused export' as const, name: u.name, here: `${u.file}:${u.line}`, ...by })),
+  ];
+  if (!found.length) return;
+  store.withLock('copies-follow-up', () => {
+    const path = copiesFollowUpPath(stateRoot), known = new Set<string>();
+    if (existsSync(path)) for (const line of readFileSync(path, 'utf8').split('\n')) try { if (line) known.add(pairOf(JSON.parse(line) as CopyFollowUp)); } catch { /* a torn row names no pair: it is written again */ }
+    const fresh = found.filter(r => { const pair = pairOf(r); return !known.has(pair) && !!known.add(pair); });
+    if (!fresh.length) return;
+    mkdirSync(dirname(path), { recursive: true });
+    appendFileSync(path, fresh.map(r => JSON.stringify(r) + '\n').join(''));
   });
 }
 
@@ -299,20 +344,21 @@ export function cheapResult(job: Job, rc: number, stdout: string, stderr = ''): 
     const coverage = c && Number.isSafeInteger(c.covered) && Number.isSafeInteger(c.total) && c.total > 0 && c.covered >= 0 && c.covered <= c.total && c.percent === Math.round(10000 * c.covered / c.total) / 100 ? c : null;
     const qc = row.copiesAndDeadCode;
     const copiesLine = qc?.kind === 'measured' && qc.main && qc.head
-      ? `Copies and dead code: duplicates ${qc.main.duplicates}->${qc.head.duplicates}, unusedExports ${qc.main.unusedExports}->${qc.head.unusedExports}, total ${qc.main.total}->${qc.head.total}`
+      ? [`Copies and dead code: duplicates ${qc.main.duplicates}->${qc.head.duplicates}, unusedExports ${qc.main.unusedExports}->${qc.head.unusedExports}, total ${qc.main.total}->${qc.head.total}`,
+        ...(Array.isArray(qc.reportLines) ? qc.reportLines : [])].join('\n')
       : qc?.kind === 'unavailable' ? `Copies and dead code: unavailable (${qc.reason})` : '';
     return { rc, outTail: [row.failures.join('\n'), coverage ? `Changed executable lines tested: ${coverage.percent}% (${coverage.covered}/${coverage.total})` : 'Changed executable lines tested: unmeasured', copiesLine].filter(Boolean).join('\n'), receipt: { head: row.head, main: row.main, failures: row.failures, verdict: rc ? 'RED' : 'GREEN',
-      ...(selectionOf(row.selection) ? { selection: selectionOf(row.selection) } : {}), ...(redTestProof(row.redTest) ? { redTest: redTestProof(row.redTest) } : {}), ...(unsteady.length ? { unsteady } : {}), ...(qc ? { copiesAndDeadCode: qc } : {}), changedLines: coverage } };
+      ...(selectionOf(row.selection) ? { selection: selectionOf(row.selection) } : {}), ...(redTestProof(row.redTest) ? { redTest: redTestProof(row.redTest) } : {}), ...(unsteady.length ? { unsteady } : {}), ...(qc ? { copiesAndDeadCode: qc } : {}), ...(row.known && typeof row.known === 'object' ? { known: row.known } : {}), changedLines: coverage } };
   } catch { return invalid; }
 }
 
 // Executed inside gate-remote's disposable checkout. Keep policy outside the candidate tree.
-export function cheapScript({ head, main, only, skip_coverage, group_size }: Job['params'], policy: PregateRatchet, probe = false, /** the test this PR's goal repairs: also run, and on main too */ redTest: string | null = null) {
-  // NEW-RATCHET-ALONE: «gained <files>» = only the always-run tests main gained since this head's GREEN, on the merged tree; that GREEN answers the rest.
-  // «near <tests>» = only the tests next to the change that the GREEN it goes by did not run, or that read what main changed since.
-  const gained = /^(?:gained|near) /.test(only ?? '');
+export function cheapScript({ head, main, only, skip_coverage, group_size, known, branch }: Job['params'], policy: PregateRatchet, probe = false, /** the test this PR's goal repairs: also run, and on main too */ redTest: string | null = null, wide = false, lane: 'gate-desk' | 'manual-tool' = 'gate-desk') {
+  // Gained and near checks only run tests not covered by the prior GREEN.
+  // WAITING-RED-IS-ASKED: a `known` check runs the files of tests that were red on main elsewhere, and answers for each test by name.
+  const gained = /^(?:gained|near|known) /.test(only ?? '');
   const skipCoverage = skip_coverage === '1', groupSize = Math.max(1, Math.min(8, Math.floor(Number(group_size) || 8)));
-  return 'const {head,main,only,gained,policy,probe,redTest,skipCoverage,groupSize}=' + JSON.stringify({ head, main, only: only?.split(' ').slice(1), gained, policy: gained ? { ...policy, tests: [] } : policy, probe, redTest: gained ? null : redTest, skipCoverage, groupSize }) + ';\n' + RATCHET_TIMEOUT_JS + '\nconst changedLinesTested = ' + changedLinesTested.toString() + ';\n' + String.raw`
+  return 'const {head,main,only,gained,policy,probe,redTest,skipCoverage,groupSize,wide,lane,known,branch}=' + JSON.stringify({ branch: branch ?? '', known: known ? JSON.parse(known) : null, head, main, only: only?.split(' ').slice(1), gained, policy: gained ? { ...policy, tests: [] } : policy, probe, redTest: gained ? null : redTest, skipCoverage, groupSize, wide, lane }) + ';\n' + RATCHET_TIMEOUT_JS + '\nprocess.env.ELANOUS_HEAVY_WORK_LANE = lane;\nconst changedLinesTested = ' + changedLinesTested.toString() + ';\n' + String.raw`
 const {createHash} = require('node:crypto');
 const {existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync} = require('node:fs');
 const {tmpdir} = require('node:os');
@@ -321,6 +367,7 @@ const {pathToFileURL} = require('node:url');
 const began = Date.now();
 const step = name => writeSync(2, '__CHEAP_STEP__ ' + name + '\n');
 let workItem = '', selection, proof, slow = new Map(), timeouts = [], unsteady = []; // slow = test that only ran out of its own time → what it said
+const knownFiles = new Set((known ?? []).map(n => n.split(' > ')[0])); let knownSaid = null;
 const seen = new Map(), redFile = redTest?.split(' > ')[0]; // seen = every test case of the last run of its file
 let coverageIncomplete = false, measuredCoverage, copiesAndDeadCode = null;
 const coverageReports = [], measuredFiles = new Set(); let changedDiff = '';
@@ -334,7 +381,7 @@ const runFor = async (argv, ms) => {
   const p = Bun.spawn(argv, {env: {...process.env, NO_COLOR:'1', ELANOUS_GATE_BASE_SHA:main, ...(workItem ? {ELANOUS_REVIEW_WORK_ITEM:workItem} : {})}, stdout:'pipe', stderr:'pipe'});
   const out = new Response(p.stdout).text(), err = new Response(p.stderr).text();
   let timer;
-  const late = await Promise.race([p.exited.then(() => false), new Promise(done => { timer = setTimeout(() => done(true), ms); })]);
+  const late = await Promise.race([p.exited.then(() => false), ...(ms === Infinity ? [] : [new Promise(done => { timer = setTimeout(() => done(true), ms); })])]);
   clearTimeout(timer);
   if (late) {
     const rows = run(['ps','-axo','pid=,ppid=']).out.trim().split('\n').map(l => l.trim().split(/\s+/).map(Number)), tree = [p.pid];
@@ -352,7 +399,7 @@ const git = (...args) => {
   return r.out.trim();
 };
 function report(failures) {
-  writeSync(1, JSON.stringify({head,main,failures,selection,redTest:proof,timeouts,changedLines: measuredCoverage === undefined ? (coverageIncomplete ? null : changedLinesTested(changedDiff, coverageReports)) : measuredCoverage,...(copiesAndDeadCode ? {copiesAndDeadCode} : {}),...(unsteady.length ? {unsteady} : {})}) + '\n');
+  writeSync(1, JSON.stringify({head,main,failures,selection,redTest:proof,timeouts,changedLines: measuredCoverage === undefined ? (coverageIncomplete ? null : changedLinesTested(changedDiff, coverageReports)) : measuredCoverage,...(copiesAndDeadCode ? {copiesAndDeadCode} : {}),...(unsteady.length ? {unsteady} : {}),...(knownSaid ? {known:knownSaid} : {})}) + '\n');
   process.exit(Number(failures.length + timeouts.length > 0));
 }
 if (probe) report([]);
@@ -365,10 +412,11 @@ if (merge.rc) {
   throw Error(merge.err);
 }
 const changed = git('diff','--cached','--name-only','--diff-filter=ACMRD','-z',main).split('\0').filter(Boolean);
-// This checkout is detached, so rules-contract cannot read the branch. As in the pregate, the PR's one review record names the work item;
-// with none or several the test stays without a name and reports the unreviewed rule itself.
+// This checkout is detached, so rules-contract cannot read the branch. As in the pregate, the PR's one review record names the work item.
+// Of several, the one of the PR's own branch does: a branch that took others in carries their records too. Else the test stays
+// without a name and reports the unreviewed rule itself.
 const records = changed.filter(p => existsSync(p)).map(p => /^\.rules\/reviews\/(.+)\.md$/.exec(p)).filter(Boolean);
-if (records.length === 1) try { workItem = decodeURIComponent(records[0][1]); } catch {}
+try { const names = records.map(r => decodeURIComponent(r[1])); workItem = names.length === 1 ? names[0] : names.find(n => n === branch) ?? ''; } catch {}
 const tests = new Set(changed.filter(p => /\.(test|spec)\.[cm]?[jt]sx?$/.test(p)));
 for (const path of changed) {
   const sibling = path.replace(/\.[cm]?[jt]sx?$/, '.test.ts');
@@ -432,9 +480,10 @@ changedDiff = git('diff','--cached','--no-ext-diff','--no-prefix','--unified=0',
 git('-c','user.name=gate','-c','user.email=gate@invalid','commit','--allow-empty','-qm','cheap-check');
 const merged = git('rev-parse','HEAD');
 /** The failures of these files, or null when ms ended first. */
-async function measure(paths, ms) {
+async function measure(paths, ms, beside = false) {
   const files = paths.filter(p => existsSync(p)).map(p => './'+p);
   if (paths.includes(redFile)) seen.clear();
+  for (const p of paths) if (knownFiles.has(p)) for (const name of [...seen.keys()]) if (name.startsWith(p + ' > ')) seen.delete(name); // the last run counts
   const failed = [];
   if (files.length) {
     // The console mixes the tests' own output with bun's: a test that prints a «(fail)» line or runs bun itself was counted as a failure
@@ -456,8 +505,8 @@ async function measure(paths, ms) {
     const ran = new Set(cases.filter(m => !outside(m)).map(m => attr(m[1], 'file'))), stray = cases.filter(outside).map(m => attr(m[1], 'file'));
     for (const file of stray) ran.has(file) ? failed.push(file + ' > error outside any test') : loaded.delete(file);
     const strayed = failed.length;
-    for (const [, tag, body = ''] of cases.filter(m => !outside(m) && attr(m[1], 'file') === redFile)) {
-      const name = [redFile, ...attr(tag, 'classname').split(' > ').reverse(), attr(tag, 'name')].filter(Boolean).join(' > ');
+    for (const [, tag, body = ''] of cases.filter(m => !outside(m) && (attr(m[1], 'file') === redFile || knownFiles.has(attr(m[1], 'file'))))) {
+      const name = [attr(tag, 'file'), ...attr(tag, 'classname').split(' > ').reverse(), attr(tag, 'name')].filter(Boolean).join(' > ');
       const now = /<(?:failure|error)\b/.test(body) ? 'fail' : /<skipped\b/.test(body) ? 'skip' : 'pass';
       if (seen.get(name) !== 'fail') seen.set(name, now === 'pass' && seen.get(name) === 'skip' ? 'skip' : now); // one name used twice is only as good as its worst
     }
@@ -475,7 +524,7 @@ async function measure(paths, ms) {
     failed.push(...unloaded.map(p => p + ' > did not load'));
     for (const file of files) measuredFiles.add(file);
     const ratchetFailures = failed.filter(f => policy.tests.some(p => new Bun.Glob(p).match(f.split(' > ')[0])));
-    for (const said of ratchetTestTimeoutEvidence(log, ratchetFailures)) slow.set(said.slice(0, said.lastIndexOf(' (')), said);
+    if (!beside) for (const said of ratchetTestTimeoutEvidence(log, ratchetFailures, xml)) slow.set(said.slice(0, said.lastIndexOf(' (')), said);
   }
   return failed;
 }
@@ -509,13 +558,32 @@ const fixed = [...tests].filter(p => existsSync(p)), began1 = Date.now();
 // Keep each unbounded measurement (including the main recheck) in a fresh Bun process.
 // Every group still uses the same failure/summary validation; an interrupted group cannot pass.
 async function measureGroups(paths) {
-  const failed = [];
-  for (let i = 0; i < paths.length; i += groupSize) failed.push(...await measure(paths.slice(i, i + groupSize)));
+  const failed = [], alone = [], waiting = paths.slice();
+  // CHECKS-SIDE-BY-SIDE: each file in a fresh process, policy.atOnce of them at a time. One after the other these files (68 rules and the PR's
+  // own) took 11 to 12.5 of the desk's 15 minutes on five checks that then ended without an answer (12-29). A failure beside others is not an answer yet:
+  // that file runs again alone, as every file did before, and only that run counts. The next try after too much memory (groupSize 1) runs one at a time.
+  const lanes = groupSize === 1 ? 1 : Math.max(1, policy.atOnce ?? 1);
+  if (lanes === 1) { for (const path of waiting) failed.push(...await measure([path])); return failed; }
+  await Promise.all(Array.from({length: lanes}, async () => {
+    for (let path; (path = waiting.shift()) !== undefined;) {
+      if (path === redFile) { alone.push(path); continue; } // its cases are kept for the proof: one clean run
+      try { if ((await measure([path], Infinity, true)).length) alone.push(path); }
+      catch { alone.push(path); }
+    }
+  }));
+  for (const path of alone) failed.push(...await measure([path]));
   return failed;
 }
 step('fixed');
 const failedTests = await measureGroups(fixed);
-let onMain = 2 * (Date.now() - began1) * new Set(failedTests.map(f => f.split(' > ')[0])).size / Math.max(1, fixed.length);
+if (known) {
+  const flat = s => s.trim().replace(/\s+/g, ' '), answers = new Map([...seen].map(([name, said]) => [flat(name), said])), broken = f => failedTests.includes(f + ' > did not load') || failedTests.includes(f + ' > error outside any test');
+  knownSaid = Object.fromEntries(known.map(name => [name, answers.get(flat(name)) ?? (broken(name.split(' > ')[0]) ? 'fail' : 'absent')]));
+  coverageIncomplete = true;
+  report([]);
+}
+// The second run on main is one file after the other, so its share is counted as if the first had been too.
+let onMain = 2 * (Date.now() - began1) * (groupSize === 1 ? 1 : Math.max(1, policy.atOnce ?? 1)) * new Set(failedTests.map(f => f.split(' > ')[0])).size / Math.max(1, fixed.length);
 const spent = () => Date.now() - began + onMain;
 const queue = nearest.filter(p => !tests.has(p)), late = [];
 step('affected');
@@ -526,7 +594,7 @@ while (queue.length && !(spent() > (policy.affectedBudgetSec ?? Infinity) * 1000
   failedTests.push(...failed);
   if (failed.length) onMain += 2 * (Date.now() - t0);
 }
-if (queue.length || late.length) selection = {tests: selection.tests - queue.length - late.length, of: selection.of, cut: true, late: [...late, ...queue]};
+if (queue.length || late.length) selection = {tests: selection.tests - queue.length - late.length, of: selection.of, cut: true, late: [...late, ...queue], omitted: [...queue, ...late]};
 if (queue.length || late.length || skipCoverage) coverageIncomplete = true;
 // Coverage is an advisory second run: an instrumented failure or timeout cannot change the check's result.
 if (!coverageIncomplete && measuredFiles.size) {
@@ -534,12 +602,14 @@ if (!coverageIncomplete && measuredFiles.size) {
   const dir = join(tmpdir(), 'cheap-coverage-' + crypto.randomUUID());
   try {
     const files = [...measuredFiles], end = Date.now() + 15000;
-    for (let i = 0; i < files.length; i += groupSize) {
+    for (const file of files) {
       const remaining = end - Date.now();
       if (remaining <= 0) { coverageIncomplete = true; break; }
-      const r = await runFor(['bun','test','--coverage','--coverage-reporter=lcov','--coverage-dir',dir,...files.slice(i, i + groupSize)], remaining);
+      const r = await runFor(['bun','test','--coverage','--coverage-reporter=lcov','--coverage-dir',dir,file], remaining);
       if (!r || r.rc !== 0) { coverageIncomplete = true; break; }
-      coverageReports.push(readFileSync(join(dir, 'lcov.info'), 'utf8'));
+      const lcov = join(dir, 'lcov.info');
+      // A test with no instrumented sources need not produce an lcov file.
+      if (existsSync(lcov)) { coverageReports.push(readFileSync(lcov, 'utf8')); rmSync(lcov); }
     }
   } catch { coverageIncomplete = true; /* unavailable coverage is unmeasured, never a gate failure */ }
   finally { rmSync(dir, {recursive:true, force:true}); }
@@ -554,8 +624,8 @@ if (!gained && existsSync(resolve('src/kit/quality/copies-and-dead-code.ts'))) {
       copiesAndDeadCode = { kind: 'unavailable', reason: qc.reason };
       published.push('Copies and dead code check unavailable: ' + qc.reason);
     } else {
-      copiesAndDeadCode = { kind: 'measured', main: qc.main, head: qc.head, addedDuplicates: qc.addedDuplicates, addedUnusedExports: qc.addedUnusedExports, totalIncreased: qc.totalIncreased, ok: qc.ok, unparsedOnMain: qc.unparsedOnMain };
-      if (!qc.ok) published.push(...qc.reportLines);
+      copiesAndDeadCode = { kind: 'measured', main: qc.main, head: qc.head, addedDuplicates: qc.addedDuplicates, addedUnusedExports: qc.addedUnusedExports, totalIncreased: qc.totalIncreased, ok: qc.ok, reportLines: qc.reportLines, unparsedOnMain: qc.unparsedOnMain };
+      // COPIES-ARE-A-FOLLOW-UP: a copied block or an unused export is no fault a person meets. The receipt names it, the landing goes on.
     }
   } catch (e) {
     const reason = e && e.message ? e.message : String(e);

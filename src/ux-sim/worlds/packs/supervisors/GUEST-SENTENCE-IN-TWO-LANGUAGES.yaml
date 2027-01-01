@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GUEST-SENTENCE-IN-TWO-LANGUAGES
+    module: src/ux-sim/sim-world/supervisors/GUEST-SENTENCE-IN-TWO-LANGUAGES.ts

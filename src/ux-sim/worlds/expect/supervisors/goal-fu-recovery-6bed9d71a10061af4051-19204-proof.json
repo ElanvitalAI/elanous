@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-6BED9D71A10061AF4051-19204-PROOF": {
+      "expect": "green",
+      "reason": "The historical test-green outcome is not filed as a failure, while a real failure is retained once.",
+      "greenSince": "2026-12-30 FU-RECOVERY-6BED9D71A10061AF4051-19204"
+    }
+  }
+}

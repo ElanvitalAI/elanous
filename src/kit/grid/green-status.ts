@@ -1,3 +1,5 @@
+import type { RedWait } from '../gate-desk/red-wait.js';
+import { countBookkeeping, type BookkeepingCount, type BookkeepingRow } from '../judge-queue/bookkeeping.js';
 // `eln green status`: what the green command (./green-command.ts) wrote into its files, for a person. Files only: no git, no server, no brain. A number
 // nobody wrote down is null («모름»), never 0. Also here: the record of the seeds that must be clean before more than one chunk may run.
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
@@ -52,6 +54,8 @@ export interface GreenStatus {
   /** the looks of green-triage@1 in the last day · null = there was none, or nobody can tell */ readonly triage: TriageNumbers | null;
   /** the work behind the cards (green-hands@1) · null = there was none yet, or nobody can tell */ readonly hands: { readonly goals: Readonly<Record<string, number>>; readonly ended: number; readonly back: number; readonly why: string; readonly reading: readonly string[]; readonly folder: string } | null;
   /** the four numbers of green-prepare@1; new green is above */ readonly prepare: { readonly readyHour: number; readonly stock: number; readonly running: number; readonly idle: number; readonly idleBy: Readonly<Partial<Record<Need, number>>>; readonly people: number; readonly age: number; readonly why: string | null; /** hours since somebody looked at the tests that the repair cells of main name · null = never */ readonly testsHours: number | null } | null;
+  readonly bookkeeping: BookkeepingCount | null;
+  /** scenes that wait after reds at the same head (gate-desk/red-wait.ts) */ readonly redWaits?: { readonly n: number; readonly newHead: number; readonly oldest: { readonly cell: string; readonly since: string } | null } | null;
   /** what stops new chunks */ readonly stops: readonly string[]; /** what could not be read, and why */ readonly unknown: readonly string[];
 }
 export interface StatusSources { readonly root: string; /** has the stamps */ readonly stampRoot: string; readonly now: number; readonly history: () => readonly ChecklistHistory[]; readonly cells?: () => readonly { readonly status: string; readonly evidence?: string }[]; readonly values: () => { readonly width: number; readonly plan_min: number } }
@@ -59,7 +63,7 @@ export interface StatusSources { readonly root: string; /** has the stamps */ re
 const SAID: readonly (readonly [RegExp, string])[] = [
   [/^width stops new chunks|^stop switch|^width 0/u, '폭이 0 이라 멈춰 있습니다'], [/^hour money limit/u, '한 시간 돈 한도에 닿았습니다'], [/^day money limit/u, '하루 돈 한도에 닿았습니다'],
   [/^HQ load limit/u, '본부가 바빠서 기다립니다'], [/^no brain has room/u, '두뇌에 남은 자리가 없습니다'], [/^false cell needs a cause/u, '거짓이 나온 칸의 까닭을 아직 모릅니다'],
-  [/^(?:value|ledger) unreadable: (.*)/u, '운영 값이나 장부를 읽을 수 없습니다($1)'], [/^cannot read: (.*)/u, '자료를 읽을 수 없습니다($1)'], [/^no cell is left to prove/u, '재어 볼 칸이 없습니다'], [/^no server has room/u, '빈 서버가 없습니다'], [/^no body of this graph prepares cells yet/u, '준비하는 몸이 아직 붙지 않았습니다'], [/^no cell is left that a body here can prepare/u, '준비할 칸이 없습니다'], [/^(\d+) of (\d+) second readings gave/u, '다시 본 $2칸 가운데 $1칸의 처분이 달라 멈췄습니다'], [/^start facts are unavailable/u, '시작해도 되는지 볼 자료가 없습니다'],
+  [/^(?:value|ledger) unreadable: (.*)/u, '운영 값이나 장부를 읽을 수 없습니다($1)'], [/^cannot read: (.*)/u, '자료를 읽을 수 없습니다($1)'], [/^no cell is ready to be lent; (\d+) wait, most often: (.*)/u, '지금 빌려줄 칸이 없습니다. $1칸이 기다립니다($2)'], [/^no cell is ready to be lent/u, '지금 빌려줄 칸이 없습니다'], [/^no cell is left to prove/u, '재어 볼 칸이 없습니다'], [/^no server has room/u, '빈 서버가 없습니다'], [/^no body of this graph prepares cells yet/u, '준비하는 몸이 아직 붙지 않았습니다'], [/^no cell is left that a body here can prepare/u, '준비할 칸이 없습니다'], [/^(\d+) of (\d+) second readings gave/u, '다시 본 $2칸 가운데 $1칸의 처분이 달라 멈췄습니다'], [/^start facts are unavailable/u, '시작해도 되는지 볼 자료가 없습니다'],
   [/^(\d+) of the (\d+) cells this step needs were lent/u, '이 단계에 필요한 $2칸 가운데 $1칸을 빌려줬습니다'], [/^no false cell, and (\d+) of (\d+) cells.*/u, '거짓 없이 $2칸 가운데 $1칸이 끝났습니다'], [/^(\d+) of (\d+) cells came to an end.*/u, '$2칸 가운데 $1칸이 끝났습니다'],
   [/^chunk (\S+) called (.*) proven, and another server did not/u, '묶음 $1 의 $2 이(가) 거짓이라 한 단계 내렸습니다'], [/^(\d+) of (\d+) servers went away.*/u, '서버 $2대 가운데 $1대가 한꺼번에 사라져 한 단계 내렸습니다'], [/^a chunk of this step had a false cell/u, '이 단계에서 거짓이 나왔습니다'],
 ];
@@ -73,6 +77,16 @@ export function greenStatus(s: StatusSources): GreenStatus {
   const unknown: string[] = [], grid = join(s.root, 'loop-agents/grid');
   const ask = <T>(name: string, read: () => T): T | null => { try { return read(); } catch (e) { unknown.push(`${name}: ${causeOf(e)}`); return null; } };
   const json = <T>(path: string): T => JSON.parse(readFileSync(path, 'utf8')) as T, num = (...n: unknown[]): void => { if (!n.every(x => typeof x === 'number' && Number.isFinite(x) && x >= 0)) throw new Error('a number is missing'); };
+  const bookkeepingPath = join(s.root, 'loop-agents/judge-butler/last-tick.json');
+  const bookkeeping = existsSync(bookkeepingPath) ? ask('서류만 기다리는 칸', () => {
+    const report = json<{ partial?: boolean; bookkeeping?: BookkeepingRow[] }>(bookkeepingPath);
+    if (report.partial || !Array.isArray(report.bookkeeping)) throw new Known('판정 집사의 온전한 기록이 없음');
+    return countBookkeeping(report.bookkeeping);
+  }) : null;
+  const redWaits = existsSync(bookkeepingPath) ? ask('빨강 뒤에 기다리는 장면', () => {
+    const rows = json<{ redWaits?: readonly RedWait[] }>(bookkeepingPath).redWaits; if (!Array.isArray(rows)) throw new Known('마지막 바퀴가 적지 않음');
+    return { n: rows.length, newHead: rows.filter(r => r.until === null).length, oldest: rows[0] ? { cell: rows[0].cell, since: rows[0].since } : null };
+  }) : null;
   const values = ask('운영 값', () => { const v = s.values(); num(v.width, v.plan_min); return v; });
   const plan = ask('총괄의 마지막 바퀴', () => { const p = json<GreenPlan>(join(grid, 'green-command-plan.json')); num(p.at, p.step); if (typeof p.why !== 'string' || !Array.isArray(p.chunks)) throw new Error('broken'); if (p.seen) num(p.seen.yellow, p.seen.parts, p.seen.proven, ...Object.values(p.seen.branches)); return p; });
   // A plan of a stopped round has step 0: the step itself is in the book then.
@@ -116,7 +130,7 @@ export function greenStatus(s: StatusSources): GreenStatus {
   const stops: string[] = []; if (values?.width === 0) stops.push('폭이 0 이라 멈춰 있습니다'); if (!values) stops.push('운영 값을 읽을 수 없습니다');
   if (planOld) stops.push(`총괄의 마지막 바퀴가 ${planAge}분 전이라 낡았습니다`);
   if (plan && !plan.chunks.length) { const why = plain(plan.why); if (!stops.includes(why)) stops.push(why); }
-  return { at: s.now, step, stepWhy: plan?.stepWhy ? plain(plan.stepWhy) : null, width: values?.width ?? null, planAge, planOld, yellow: plan?.seen?.yellow ?? null, branches: plan?.seen?.branches ?? null, captains, grades, newGreen, stamps, staleCells: plan?.seen ? plan.seen.branches['stale-stamp'] ?? 0 : null, money, scenes, prepare, hands, triage, stops, unknown };
+  return { at: s.now, step, stepWhy: plan?.stepWhy ? plain(plan.stepWhy) : null, width: values?.width ?? null, planAge, planOld, yellow: plan?.seen?.yellow ?? null, branches: plan?.seen?.branches ?? null, captains, grades, newGreen, stamps, staleCells: plan?.seen ? plan.seen.branches['stale-stamp'] ?? 0 : null, money, scenes, prepare, hands, triage, bookkeeping, redWaits, stops, unknown };
 }
 
 const NAMES: Readonly<Record<Branch, string>> = { person: '사람이 정할 것', 'copied-rows': '글이 베껴진 것', landing: '착지를 기다림', 'new-scene': '장면이 없음', 'fix-scene': '장면을 고쳐야 함', 'find-lines': '아직 안 잼', 'write-list': '부분표가 없음', 'stale-stamp': '도장이 낡음', receipt: '영수가 필요함', waits: '그 밖에 기다림' };
@@ -150,6 +164,8 @@ export function statusText(s: GreenStatus): string {
     ...(s.prepare && (s.prepare.testsHours === null || s.prepare.testsHours >= 24) ? [`main 시험을 새로 본 사람이 없음: ${s.prepare.testsHours === null ? '기록이 없습니다' : `마지막은 ${s.prepare.testsHours}시간 전입니다`}. 그동안 고장 칸(FU-MAIN)은 닫히지 않습니다`] : []),
     ...(s.triage ? [triageText(s.triage)] : []),
     ...(s.hands ? [handsText(s.hands)] : []),
+    ...(s.redWaits ? [`같은 장면이 두 번 빨강이라 기다림: ${s.redWaits.n} (새 head 를 기다림 ${s.redWaits.newHead})${s.redWaits.oldest ? ` · 가장 오래된 것 ${s.redWaits.oldest.cell}, ${new Date(Date.parse(s.redWaits.oldest.since) + 9 * 3_600_000).toISOString().slice(5, 16).replace('T', ' ')} 부터` : ''}`] : []),
+    ...(s.bookkeeping ? [`서류만 기다리는 칸: ${s.bookkeeping.total} (번호 ${s.bookkeeping.causes.number.length}: ${s.bookkeeping.causes.number.join(', ') || '없음'} · 후속 ${s.bookkeeping.causes['follow-up'].length}: ${s.bookkeeping.causes['follow-up'].join(', ') || '없음'} · 주소 ${s.bookkeeping.causes.address.length}: ${s.bookkeeping.causes.address.join(', ') || '없음'})`] : []),
     `새 묶음을 막는 것: ${s.stops.join(' / ') || (s.planAge === null ? '모름' : '없음')}`,
     ...(s.unknown.length ? [`모르는 것: ${s.unknown.join(' / ')}`] : []),
   ].join('\n');

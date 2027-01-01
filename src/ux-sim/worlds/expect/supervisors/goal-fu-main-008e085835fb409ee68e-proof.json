@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-008E085835FB409EE68E-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "The doctor and release scenes pass using valid synthetic state, and the conductor harvests the open repair PR."
+    }
+  }
+}

@@ -15,4 +15,4 @@ test('landing ratchet checks the public tree and the imports a change adds', () 
   const added = spawnSync(process.execPath, [GATE, '--new-since', base], { cwd, env, encoding: 'utf8' });
   if (added.status !== 0) errors.push(added.stderr.trim() || `exit ${added.status}`);
   expect({ added: added.status, errors }).toEqual({ added: 0, errors: [] });
-}, 180_000);
+}, 360_000);

@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: SCANS-GET-THEIR-NAMES-C3
+    module: src/ux-sim/sim-world/desktop/scans-get-their-names-c3.ts

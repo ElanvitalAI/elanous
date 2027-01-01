@@ -1,0 +1,66 @@
+# HOME-LEDGER (stair 1 of «one root» · the CEO, 2027-01-01: «everything Elanous makes lives under one Elanous folder … or at least a
+# list of every folder that was touched»). ONE reader: src/kit/home-ledger/index.ts (parseHomeLedgerPolicy). Change a value here.
+#
+# S: 718 entries lay directly in the homes of the four own machines on 01-01; 381 were ours and outside ~/elanous, and nothing said who
+#    made which. The guardian's home-tidy sees only Elanous git checkouts older than a day.
+# C: nobody counted, so nobody saw it grow; a maker can be named only while its process still runs.
+# Q: what is outside the root on each own machine, who made it, and what is new?
+# A: every pass of the HEAL server steps lists the top of each own machine's home (one cheap listing; the process table only for a
+#    machine that shows a new name), keeps ONE ledger at HQ and tells the maker (or `tell_unknown`) once for each new entry.
+#    It counts and tells; it never moves, removes or refuses anything.
+version: 1
+
+# The one switch (ops value home-ledger.yaml#on). 0 = the step answers «off» and reads no machine.
+on: 0
+
+# Which machines are read: classes of guardian/host-room-table roomClass. `local` = our own machines (HQ included).
+classes: [local]
+# One listing may take this long; a machine that does not answer keeps its rows untouched (no answer is never «gone»).
+probe_ms: 20000
+# The process table and the commits of new git folders: only for a machine with a new name, and only this long.
+detail_ms: 45000
+
+# An entry counts as new for this many hours after it was made.
+new_window_h: 24
+# Lines per pass at most; what is over goes into one line to `tell_unknown`.
+lines_per_pass: 12
+# Who is told when no maker can be named, and who signs the lines.
+tell_unknown: OP
+from: HEAL
+
+# The person's own folders: never ours, no line, not counted. Exact names.
+person:
+  - Applications
+  - Desktop
+  - Documents
+  - Downloads
+  - Library
+  - Movies
+  - Music
+  - Pictures
+  - Public
+  - Obsidian
+  - obsidian
+  - Parallels
+  - Developer
+  - OrbStack
+# Files and folders other tools keep in a home: no line, not counted. Patterns over the whole name (the host layout's tool folders
+# and its root are allowed before these are asked).
+vendor:
+  - '^\.(zsh|bash|zcompdump|zprofile|profile|vim|p10k|oh-my-zsh|terminfo|lesshst|python_history|node_repl_history|gitconfig|DS_Store|Trash|CFUserTextEncoding|CF)'
+  - '^\.(claude\.json|cursor|opencode|agents|aside|azure|gsutil|kube|boto|gnupg|cargo|rustup|gradle|m2|android|swiftpm|homebrew|matplotlib|dotnet|aspnet|biome|hyperframes|thumbnails|atuin|terraform\.d|dart|pub-cache|pytest_cache|cloudflared|npmrc|lmstudio|docker)'
+# A name that carries its maker. First match wins; `maker` may use $1.
+name_rules:
+  - { match: '^\.?op-', maker: OP }
+  - { match: '^tmp-op-', maker: OP }
+  - { match: '(?:^|[-_])(?:hand|HAND)-?(\d+)(?:[-_.]|$)', maker: 'HAND-$1' }
+  - { match: '^(?:opc|tf)-', maker: OPC }
+  - { match: '^opt-', maker: OPT }
+  - { match: '^tc-', maker: TC }
+  - { match: '^fleet-', maker: fleet }
+# A process that works inside a new entry names its maker when it, or a process that started it, works under one of these folders of
+# the home: the next folder name is the owner (seat folders, hand folders, leased work folders).
+owner_roots:
+  - elanous-hq/seats
+  - elanous-hq/hands
+  - elanous/work

@@ -23,6 +23,7 @@ import { join } from 'node:path';
 import { isReady, liveLease, loadLeases, loadReservation, READY_MAX_AGE_DAYS, receipt, saveLeases, type Lease } from './burst.js';
 import { resourceFacts, type ReadOptions } from '../kit/resource-facts/facts.js';
 import { readAbsent, withAbsentOverlay } from '../kit/res-organs/index.js';
+import { loadReadinessContract } from '../kit/host-readiness/contract.js';
 import { loadCapacityPolicy as loadFactsCapacityPolicy } from '../kit/resource-facts/capacity.js';
 
 export type HostKind = 'local' | 'lan' | 'cloud';
@@ -34,6 +35,8 @@ export interface HostSpec {
   leasable?: boolean; notLeasableWhy?: string;
   /** 1-minute load average (discovered). */
   load1?: number | null;
+  /** Memory free now (a fresh reading, less what running work holds) · absent = not measured, or a machine that is off. Never in the cache. */
+  freeGiB?: number;
   source: 'ledger' | 'default' | 'discovered' | 'config'; discoveredAt?: string | null;
 }
 export interface CapacityPolicy {
@@ -116,12 +119,14 @@ export function loadCatalog(root: string, world?: ReadOptions): HostSpec[] {
  * 세 얼굴: 관측 = `eln res catalog` (why · load) / 판단 근거 = the registry row (state · registryHealth · load1/loadAt) / 수복과 인계 =
  * the guardian's health-tick writes the row back to ready → the host is leasable again on the next read.
  */
-export function withRegistryFacts(h: HostSpec, f: { state?: string; health?: string; registryHealth?: string; load1?: number | null; loadAt?: string | null } | undefined,
-  nowMs: number, loadMaxAgeMin: number): HostSpec | null {
-  if (h.kind === 'cloud') return h;
+export function withRegistryFacts(row: HostSpec, f: { state?: string; health?: string; registryHealth?: string; load1?: number | null; loadAt?: string | null;
+  memAvailGb?: number | null; factsAt?: string | null; heldGiB?: number } | undefined, nowMs: number, loadMaxAgeMin: number): HostSpec | null {
   const ageMin = (iso: string | null | undefined) => { const t = iso ? Date.parse(iso) : NaN; return Number.isFinite(t) ? (nowMs - t) / 60_000 : null; };
   const fresh = (iso: string | null | undefined) => { const a = ageMin(iso); return a !== null && a >= 0 && a <= loadMaxAgeMin; };
-  if (!f) return h;
+  // LEASE-COUNTS-FREE-MEMORY: a 64 GB machine at work was leased as «64 GB free» (12-26, 12-27). Bodies grow after the reading, so what they hold is off too.
+  const free = typeof f?.memAvailGb === 'number' && fresh(f.factsAt) ? Math.max(0, Math.floor(Math.min(f.memAvailGb, row.ramGiB - (f.heldGiB ?? 0)))) : null;
+  const h = free === null ? row : { ...row, freeGiB: free };
+  if (!f || h.kind === 'cloud') return h;
   if (f.state && f.state !== 'active') return null;
   const badRegistry = ['down', 'unreachable', 'retired'].includes(f.registryHealth ?? '');
   const down = f.health === 'unhealthy' || f.health === 'reserved' || badRegistry;
@@ -138,12 +143,19 @@ export function catalogLoadMaxAgeMin(configured: number | undefined, policyMax: 
   return typeof configured === 'number' && Number.isFinite(configured) && configured >= 0 ? Math.min(configured, cap) : cap;
 }
 
+/** Memory the running bodies of a host hold by policy; an unreadable policy holds nothing, the reading still counts. */
+function heldBy(): (running: Readonly<Record<string, number>> | undefined) => number {
+  let gib: Readonly<Record<string, number>> = {};
+  try { gib = loadReadinessContract().placement?.actions['fleet-goal']?.body_gib ?? {}; } catch { /* the reading alone */ }
+  return running => Object.entries(running ?? {}).reduce((sum, [body, n]) => sum + n * (gib[body === 'mission' ? 'codex-mission' : body] ?? 0), 0);
+}
+
 function loadCatalogWithRegistry(root: string, { registry, eligible }: ReturnType<typeof burstCatalogHosts>, nowMs = Date.now(), facts = true): HostSpec[] {
   const cache = readJson<HostSpec[]>(catalogPath(root), []);
   const cfg = readJson<{ policy?: CapacityPolicy; hosts?: Array<Partial<HostSpec> & { host: string }> }>(configPath(root), {});
   const byHost = new Map(cache.map(h => [h.host, h]));
   const maxAge = catalogLoadMaxAgeMin(cfg.policy?.loadMaxAgeMin);
-  const catalog: HostSpec[] = [];
+  const catalog: HostSpec[] = []; const held = facts ? heldBy() : () => 0;
   for (const f of registry.values()) {
     const host = f.host;
     const cached = byHost.get(host);
@@ -156,7 +168,7 @@ function loadCatalogWithRegistry(root: string, { registry, eligible }: ReturnTyp
     if (!facts) { catalog.push(h); continue; }
     if (override) h.source = 'config';
     if (!(h.ramGiB > 0 && h.cpu > 0) || (cloud && !(h.ratePerHourUsd > 0))) continue;
-    const row = withRegistryFacts(h, f, nowMs, maxAge);
+    const row = withRegistryFacts(h, { ...f, heldGiB: held(f.bodyRoom?.running) }, nowMs, maxAge);
     if (row) catalog.push(row);
   }
   return withAbsentOverlay(catalog, readAbsent(root)).sort((a, b) => a.host.localeCompare(b.host));
@@ -218,6 +230,9 @@ export function planCapacity(root: string, req: CapacityRequest, now: Date, cata
   return planCapacityWithState(req, now, catalog, policy, loadLeases(root), loadReservation(root), h => isReady(root, h, READY_MAX_AGE_DAYS, now));
 }
 
+/** What a request can have there: the free memory where it was measured, else the size. */
+const roomGiB = (h: HostSpec): number => h.freeGiB ?? h.ramGiB;
+
 /** Same RES sizing policy with explicitly supplied state, for isolated replay. */
 export function planCapacityWithState(req: CapacityRequest, _now: Date, catalog: HostSpec[], policy: CapacityPolicy,
   leases: ReturnType<typeof loadLeases>, rv: ReturnType<typeof loadReservation>, ready: (host: string) => boolean): CapacityDecision {
@@ -230,6 +245,7 @@ export function planCapacityWithState(req: CapacityRequest, _now: Date, catalog:
   for (const h of catalog) {
     if (h.leasable === false) { rejected.push({ host: h.host, why: h.notLeasableWhy ?? 'not leasable' }); continue; }
     if (h.ramGiB < req.ramGiB) { rejected.push({ host: h.host, why: `${h.ramGiB} GB too small` }); continue; }
+    if (roomGiB(h) < req.ramGiB) { rejected.push({ host: h.host, why: `${roomGiB(h)} GB free now of ${h.ramGiB}: too small` }); continue; }
     if (req.cpu && h.cpu < req.cpu) { rejected.push({ host: h.host, why: `${h.cpu} cpu < ${req.cpu}` }); continue; }
     const open = liveLease(leases, h.host);
     if (open) { rejected.push({ host: h.host, why: `leased (${open.id} ${open.state})` }); continue; }
@@ -258,7 +274,7 @@ export function planCapacityWithState(req: CapacityRequest, _now: Date, catalog:
   const picks = ok.slice(0, req.count);
   const estUsd = round2(picks.reduce((s, p) => s + p.rate * req.ttlMin / 60, 0));
   const budgetUsd = req.budgetUsd ?? policy.cloudBudgetUsd;
-  const reasons = picks.map(p => `${p.host} ${p.spec.type ? `${p.spec.type} ` : ''}${p.spec.ramGiB} GB ${tierWhy(p)}${p.rate ? `, $${p.rate.toFixed(2)}/h` : ', $0'}`);
+  const reasons = picks.map(p => `${p.host} ${p.spec.type ? `${p.spec.type} ` : ''}${p.spec.freeGiB == null ? '' : `${p.spec.freeGiB} of `}${p.spec.ramGiB} GB ${tierWhy(p)}${p.rate ? `, $${p.rate.toFixed(2)}/h` : ', $0'}`);
   reasons.push(...notes);
   if (estUsd > 0 && (budgetUsd == null || estUsd > budgetUsd)) {
     const card = `[RES · CEO cost] ${want} → ${picks.map(p => p.host).join('+')} est $${estUsd.toFixed(2)} `
@@ -306,8 +322,8 @@ function tierWhy(p: Candidate): string {
 }
 function largestFree(catalog: HostSpec[], rejected: Rejection[]): string {
   const bad = new Set(rejected.filter(r => !/too small|cpu </.test(r.why)).map(r => r.host));
-  const free = catalog.filter(h => h.leasable !== false && !bad.has(h.host)).sort((a, b) => b.ramGiB - a.ramGiB)[0];
-  return free ? `${free.host} ${free.ramGiB} GB` : 'none';
+  const free = catalog.filter(h => h.leasable !== false && !bad.has(h.host)).sort((a, b) => roomGiB(b) - roomGiB(a))[0];
+  return free ? `${free.host} ${roomGiB(free)} GB` : 'none';
 }
 function suggestType(gib: number): string {
   return Object.entries(INSTANCE_SPECS).filter(([, s]) => s.ramGiB >= gib).sort((a, b) => a[1].ramGiB - b[1].ramGiB)[0]?.[0] ?? 'a larger instance';

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-09B97AA15663E88D7189-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The real persona CLI creates and edits one loadable YAML and rejects a duplicate."
+    }
+  }
+}

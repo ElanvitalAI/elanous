@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-RED-C9B46D64BCD0-PROOF": {
+      "expect": "green",
+      "greenSince": "MAIN-RED-C9B46D64BCD0",
+      "reason": "The PWA static-generation test passes on main with 19 pass and 0 fail; restoring the parent version of the c9b46d64bc node_modules guard returns the app-local dependency test to 18 pass and 1 fail."
+    }
+  }
+}

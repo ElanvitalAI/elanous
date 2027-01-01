@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/CLEAR-WORLDS-170504C16B13": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Nightly scene checks preserve unmeasured packs and clean results."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-06D4CF5295E4670B76D9-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Focused recovery test and synthetic conductor failure and open-PR harvest"
+    }
+  }
+}

@@ -3,7 +3,7 @@
   "entries": {
     "land/DESK-NAMES-THE-FULL-SERVER-REST-U1": {
       "expect": "green",
-      "reason": "The shipped desk command reports host-a at capacity, keeps the extra request queued without assignment, and preserves four running seats.",
+      "reason": "The desk reports every fitting server at capacity and leaves the extra request queued without assigning a host.",
       "greenSince": "2026-12-26"
     }
   }

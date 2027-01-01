@@ -79,7 +79,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       git(tree, '-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid', 'commit', '-qm', 'another repair');
       const unknown = spawnSync('sh', ['-c', push], { cwd: tree, encoding: 'utf8' });
       assert.notEqual(unknown.status, 0, 'a missing main ref must not become an empty diff');
-      assert.match(unknown.stderr, /outside target 4\/3/);
+      assert.match(unknown.stderr, /outside target 4\/3: outside-a, outside-b, outside-c, outside-d/);
+      assert.doesNotMatch(unknown.stderr, /outside target 4\/3: main-file/);
+      const retry = spawnSync('sh', ['-c', push], { cwd: tree, encoding: 'utf8' });
+      assert.notEqual(retry.status, 0, 'the same refusal must survive a retry');
+      assert.match(retry.stderr, /outside target 4\/3: outside-a, outside-b, outside-c, outside-d/);
+      // A repair that also changes main-file has five outside-target files (#67155).
+      writeFileSync(join(tree, 'main-file'), 'changed by repair');
+      git(tree, 'add', 'main-file');
+      git(tree, '-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid', 'commit', '-qm', 'change main file');
+      {
+        const unknown = spawnSync('sh', ['-c', push], { cwd: tree, encoding: 'utf8' });
+        assert.notEqual(unknown.status, 0, 'five outside-target files must be refused');
+        // The repair also changed main-file, which is outside the target (#63826).
+        assert.match(unknown.stderr, /outside target 5\/3: main-file, outside-a, outside-b, outside-c, outside-d/);
+      }
       assert.equal(readFileSync(join(meta, 'capsule-hooks/repair-base'), 'utf8').trim(), pin);
       assert.equal(git(seed, 'ls-remote', remote, 'refs/heads/' + proposal).split(/\s+/)[0], mergedHead);
       return { ok: true };

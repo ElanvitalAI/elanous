@@ -3,6 +3,7 @@
  * (`llm.openrouter.fallbackModel`) before the provider chain (11-18: the chain's next stop was spent codex).
  * Through the real `runCoreTurn` → `streamLLMWithTools` loop; only the provider (the outside world) is fake.
  */
+import { GLM_MODEL, GLM_OPENROUTER_MODEL } from '../kit/resource-facts/glm-model.js';
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import { debug } from '../debug/log.js';
 import * as surfaceModule from '../session-runtime/index.js';
@@ -103,30 +104,30 @@ function openrouterByModel(silentModel: string, answer: string): { provider: LLM
 
 describe('ELN-SEAT-TURN-HARD-CAP ③ same-provider OpenRouter model fallback', () => {
   test('a silent OpenRouter model → the configured other OpenRouter model answers; the chain (grok) is never asked', async () => {
-    const router = openrouterByModel('z-ai/glm-5.3', '다른 OR 모델의 답');
+    const router = openrouterByModel(`z-ai/${GLM_MODEL}`, '다른 OR 모델의 답');
     PROVIDERS.openrouter = router.provider;
     const grok = answeringGrok('불리면 안 되는 공급자');
     PROVIDERS.grok = grok.provider;
     useChain(['grok'], 80, 'openrouter/openai/gpt-6-luna');
     const result = await runCoreTurn(ctx(router.provider), { stallSeat: 'QSEAT', stallMailer: async (mail) => { mails.push(mail); } });
     expect(result.finalText).toBe('다른 OR 모델의 답');
-    expect(router.models).toEqual(['z-ai/glm-5.3', 'openai/gpt-6-luna']);
+    expect(router.models).toEqual([`z-ai/${GLM_MODEL}`, 'openai/gpt-6-luna']);
     expect(grok.calls()).toBe(0);
   }, 5_000);
 
   test('no fallbackModel configured → the provider chain as before (grok answers)', async () => {
-    const router = openrouterByModel('z-ai/glm-5.3', 'unused');
+    const router = openrouterByModel(`z-ai/${GLM_MODEL}`, 'unused');
     PROVIDERS.openrouter = router.provider;
     const grok = answeringGrok('체인의 답');
     PROVIDERS.grok = grok.provider;
     useChain(['grok'], 80);
     const result = await runCoreTurn(ctx(router.provider), { stallSeat: 'QSEAT', stallMailer: async (mail) => { mails.push(mail); } });
     expect(result.finalText).toBe('체인의 답');
-    expect(router.models).toEqual(['z-ai/glm-5.3']);
+    expect(router.models).toEqual([`z-ai/${GLM_MODEL}`]);
   }, 5_000);
 
   test('the other model is silent too → taken once only, then the chain', async () => {
-    const router = openrouterByModel('z-ai/glm-5.3', 'unused');
+    const router = openrouterByModel(`z-ai/${GLM_MODEL}`, 'unused');
     const twoSilent: LLMProvider = { ...router.provider, async *streamChat(messages, opts) {
       const model = String(opts?.model);
       if (model === 'openai/gpt-6-luna') {
@@ -146,36 +147,44 @@ describe('ELN-SEAT-TURN-HARD-CAP ③ same-provider OpenRouter model fallback', (
     useChain(['grok'], 80, 'openrouter/openai/gpt-6-luna');
     const result = await runCoreTurn(ctx(twoSilent), { stallSeat: 'QSEAT', stallMailer: async (mail) => { mails.push(mail); } });
     expect(result.finalText).toBe('마지막 체인의 답');
-    expect(router.models).toEqual(['z-ai/glm-5.3', 'openai/gpt-6-luna']);
+    expect(router.models).toEqual([`z-ai/${GLM_MODEL}`, 'openai/gpt-6-luna']);
   }, 5_000);
 
   test('helper: malformed or same-model configuration gives no same-provider step', () => {
-    expect(openrouterSameProviderFallbackModel('z-ai/glm-5.3', 'openrouter/openai/gpt-6-luna')).toBe('openai/gpt-6-luna');
-    expect(openrouterSameProviderFallbackModel('z-ai/glm-5.3', 'openrouter/z-ai/glm-5.3')).toBe(null);
-    // 19:0x pair: a luna turn falls back to the provider default (glm-5.3), and glm to luna.
-    expect(openrouterSameProviderFallbackModel('openai/gpt-6-luna', 'openrouter/openai/gpt-6-luna', 'z-ai/glm-5.3')).toBe('z-ai/glm-5.3');
-    expect(openrouterSameProviderFallbackModel('z-ai/glm-5.3', 'openrouter/z-ai/glm-5.3', 'z-ai/glm-5.3')).toBe(null);
-    expect(openrouterSameProviderFallbackModel('z-ai/glm-5.3', 'openai/gpt-6-luna')).toBe(null);
-    expect(openrouterSameProviderFallbackModel('z-ai/glm-5.3', undefined)).toBe(null);
+    expect(openrouterSameProviderFallbackModel(`z-ai/${GLM_MODEL}`, 'openrouter/openai/gpt-6-luna')).toBe('openai/gpt-6-luna');
+    expect(openrouterSameProviderFallbackModel(`z-ai/${GLM_MODEL}`, GLM_OPENROUTER_MODEL)).toBe(null);
+    // 19:0x pair: a luna turn falls back to the provider default (the default GLM), and glm to luna.
+    expect(openrouterSameProviderFallbackModel('openai/gpt-6-luna', 'openrouter/openai/gpt-6-luna', `z-ai/${GLM_MODEL}`)).toBe(`z-ai/${GLM_MODEL}`);
+    expect(openrouterSameProviderFallbackModel(`z-ai/${GLM_MODEL}`, GLM_OPENROUTER_MODEL, `z-ai/${GLM_MODEL}`)).toBe(null);
+    expect(openrouterSameProviderFallbackModel(`z-ai/${GLM_MODEL}`, 'openai/gpt-6-luna')).toBe(null);
+    expect(openrouterSameProviderFallbackModel(`z-ai/${GLM_MODEL}`, undefined)).toBe(null);
   });
 
-  test('order: GLM subscription 429 (plan limit) → OpenRouter glm-5.3 → silent → OpenRouter luna answers', async () => {
+  test('order: GLM subscription 429 (plan limit) → OpenRouter default GLM → silent → OpenRouter luna answers', async () => {
     const glmSubscription: LLMProvider = {
-      name: 'glm', defaultModel: 'glm-5.3', available: () => true,
+      name: 'glm', defaultModel: GLM_MODEL, available: () => true,
       async *chat() { yield 'unused'; },
       // eslint-disable-next-line require-yield
       async *streamChat() {
         throw Object.assign(new Error('429 {"error":{"code":"1308","message":"Usage limit reached for 5 hour"}}'), { status: 429 });
       },
     };
-    const router = openrouterByModel('z-ai/glm-5.3', 'OR luna 의 답');
+    const router = openrouterByModel(`z-ai/${GLM_MODEL}`, 'OR luna 의 답');
     PROVIDERS.openrouter = router.provider;
     const grok = answeringGrok('불리면 안 되는 공급자');
     PROVIDERS.grok = grok.provider;
     useChain(['openrouter'], 80, 'openrouter/openai/gpt-6-luna');
-    const result = await runCoreTurn(ctx(glmSubscription), { stallSeat: 'QSEAT', stallMailer: async (mail) => { mails.push(mail); } });
-    expect(result.finalText).toBe('OR luna 의 답');
-    expect(router.models).toEqual(['z-ai/glm-5.3', 'openai/gpt-6-luna']);
-    expect(grok.calls()).toBe(0);
+    // This scenario explicitly permits the fake paid fallback, as required for test processes.
+    const priorPaidFallback = process.env.ELANOUS_PAID_FALLBACK;
+    process.env.ELANOUS_PAID_FALLBACK = '1';
+    try {
+      const result = await runCoreTurn(ctx(glmSubscription), { stallSeat: 'QSEAT', stallMailer: async (mail) => { mails.push(mail); } });
+      expect(result.finalText).toBe('OR luna 의 답');
+      expect(router.models).toEqual([`z-ai/${GLM_MODEL}`, 'openai/gpt-6-luna']);
+      expect(grok.calls()).toBe(0);
+    } finally {
+      if (priorPaidFallback === undefined) delete process.env.ELANOUS_PAID_FALLBACK;
+      else process.env.ELANOUS_PAID_FALLBACK = priorPaidFallback;
+    }
   }, 5_000);
 });

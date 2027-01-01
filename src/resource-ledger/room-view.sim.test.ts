@@ -11,7 +11,13 @@ import {
   slotLeaseRecords, type ResourceLedgerEvent, type SlotLeaseRequest,
 } from './resource-ledger.js';
 import { lastRoomViewRead, readRoomLedgerView, readWorldView, resetRoomViewMemory, roomViewMemoPath } from './room-view.js';
-import { liveWorkNextDisk } from '../kit/work-pull/host-disk.js';
+import { liveWorkNextDisk, workNextDiskSnapshot } from '../kit/work-pull/host-disk.js';
+
+test('an unread local work disk is not replaced by a ledger reading', () => {
+  const actors = [{ kind: 'host' as const, host: 'machine', meta: { diskGc: { freeMbNow: 123456 } } }];
+  expect(workNextDiskSnapshot('machine', actors, 20480, null).freeMb).toBeNull();
+  expect(workNextDiskSnapshot('machine', actors, 20480).freeMb).toBe(123456);
+});
 import type { WorldLedgerEvent } from './world-ledger-events.js';
 import { finishWorld, foldWorld } from './world-registry.js';
 

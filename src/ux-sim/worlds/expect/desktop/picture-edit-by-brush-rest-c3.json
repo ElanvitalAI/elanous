@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PICTURE-EDIT-BY-BRUSH-REST-C3": {
+      "expect": "green",
+      "reason": "The real brush workflow shows the cost before proxy execution and does not save or upload after refusal or proxy failure.",
+      "greenSince": "2026-12-26"
+    },
+    "desktop/PROMISE-KEPT-PICTURE-EDIT-BY-BRUSH-REST-C3": {
+      "expect": "green",
+      "reason": "The shipped brush workflow shows cost first and restores the old picture after refusal, write failure, or upload failure.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

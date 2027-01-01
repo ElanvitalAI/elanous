@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-REPORTS-SCREEN-CONNECTIONS": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Connected and away list status through the real door; notice and restart timestamp remain unfinished."
+    }
+  }
+}

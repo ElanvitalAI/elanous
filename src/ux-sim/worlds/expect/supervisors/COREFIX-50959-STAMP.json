@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/COREFIX-50959-STAMP": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "A busy ready stamp remains pending and the next tick stamps the same head."
+    }
+  }
+}

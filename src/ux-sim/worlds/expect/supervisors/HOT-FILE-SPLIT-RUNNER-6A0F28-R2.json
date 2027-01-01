@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-RUNNER-6A0F28-R2": {
+      "expect": "green",
+      "reason": "A shell node reports its output and wakes the idle listener once. A dry run never wakes it.",
+      "greenSince": "2026-12-18"
+    }
+  }
+}

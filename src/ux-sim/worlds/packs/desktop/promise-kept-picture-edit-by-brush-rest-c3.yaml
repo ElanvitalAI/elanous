@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PROMISE-KEPT-PICTURE-EDIT-BY-BRUSH-REST-C3
+    module: src/ux-sim/sim-world/desktop/PROMISE-KEPT-PICTURE-EDIT-BY-BRUSH-REST-C3.ts

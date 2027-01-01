@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { parseGraphTemplateYaml } from '../../../self-implement/graph-yaml.js';
 import { cellIdOf, ledgerPaths, readRows, readSweepState, type CellBoard, type Finding } from './findings.js';
-import { detectLive, readLive, type ElanLedgerReading } from './live.js';
+import { detectLive, readLive, readLoopReading, type ElanLedgerReading } from './live.js';
 import { ELAN_SIM_SWEEP_POLICY_FILE, loadSweepPolicy, severityOf } from './policy.js';
 import { actionlessOf, readLayers, recordSweep, sweepLive, sweepReplay, sweepScenes, sweepTui, writeLayer, type LayerResult } from './sweep.js';
 import { detectTui, readTui, screenHash, type PaneSnapshot } from './tui.js';
@@ -30,8 +30,65 @@ const MAP_BODIES = new Set(['TC', 'UX', 'MK', 'OP', 'COS', 'BRD', 'DSP']);
 const ctx = { hasBody: (a: string) => MAP_BODIES.has(a), prevSizes: {}, now: NOW };
 
 describe('live detectors — the 12-12 audit yardsticks as code', () => {
+  test('effective level respects overrides and broken levels are partial', () => {
+    const root = mkdtempSync(join(tmpdir(), 'sweep-level-'));
+    try {
+      const home = join(root, 'loop-agents', 'sample');
+      const pkg = join(root, 'graphs', 'loop-agents', 'sample');
+      mkdirSync(home, { recursive: true }); mkdirSync(pkg, { recursive: true });
+      writeFileSync(join(pkg, 'agent.yaml'), 'identity: { address: SAMPLE }\nlevels: { start: off }\n');
+      writeFileSync(join(home, 'cases.jsonl'), JSON.stringify({ at: '2026-12-01T00:00:00Z', kind: 'tick' }) + '\n');
+      const run = () => sweepLive(P, { stateRoot: root, repoRoot: root, map: null, prev: readSweepState('/nonexistent'), now: NOW });
+      expect(shapes(run().findings)).toEqual([]);
+      writeFileSync(join(home, 'level.json'), '{"level":"live","by":"OP"}');
+      expect(shapes(run().findings)).toEqual(['SAMPLE|stalled']);
+      writeFileSync(join(home, 'level.json'), '{"level":"off","by":"OP"}');
+      expect(shapes(run().findings)).toEqual([]);
+      writeFileSync(join(home, 'level.json'), '{');
+      const unreadable = run();
+      expect(unreadable.status).toBe('partial');
+      expect(unreadable.why).toContain('agent level unreadable');
+      expect(shapes(unreadable.findings)).toEqual([]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+  test('only a nonempty reason on the same breach tick explains zero actions', () => {
+    const root = mkdtempSync(join(tmpdir(), 'sweep-reason-'));
+    try {
+      const home = join(root, 'loop-agents', 'agent');
+      mkdirSync(home, { recursive: true });
+      const tick = { at: NOW.toISOString(), kind: 'tick', why: 'KPI 위반 · 행동 0/0' };
+      writeFileSync(join(home, 'cases.jsonl'), [
+        tick,
+        { ...tick, extra: { noActionReason: '  ' } },
+        { ...tick, extra: { noActionReason: 0 } },
+        { ...tick, extra: { noActionReason: 'No evidence to classify' } },
+        { at: NOW.toISOString(), kind: 'voice', extra: { noActionReason: 'unrelated' } },
+      ].map(x => JSON.stringify(x)).join('\n') + '\n');
+      const reading = readLive(root, root, P, NOW)[0]!;
+      expect(reading.breachTicks).toBe(4);
+      expect(reading.breachZeroTicks).toBe(3);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
   test('the live reader and recorder write one row for each audit shape', () => {
     expect(runLiveSweepAudit().keys).toEqual(expectedAuditKeys);
+  });
+
+  test('retired home separates its writer from the absorber and unattributed history', () => {
+    const root = mkdtempSync(join(tmpdir(), 'sweep-writer-'));
+    try {
+      const rows = [undefined, 'NEW-OWNER', 'OLD-OWNER'].map(writer => ({ at: NOW.toISOString(), kind: 'tick', ...(writer ? { extra: { writer } } : {}) }));
+      writeFileSync(join(root, 'cases.jsonl'), rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+      const r = readLoopReading(root, 'old-owner', 'OLD-OWNER', true, P, NOW);
+      expect(r.ticks).toBe(3);
+      expect(r.retiredOwnedTicks).toBe(1);
+      expect(r.unknownWriterTicks).toBe(1);
+      const result = sweepLive(P, { stateRoot: root, map: null, prev: readSweepState('/nonexistent'), now: NOW, readings: [r] });
+      expect(result.status).toBe('partial');
+      expect(result.why).toContain('old-owner: 1');
+      const confirmed = { ...r, retiredOwnedTicks: P.live.zombie.minTicks };
+      expect(shapes(detectLive([confirmed], ctx, P))).toContain('OLD-OWNER|zombie');
+      expect(shapes(detectLive([{ ...r, retiredOwnedTicks: 0 }], ctx, P))).not.toContain('OLD-OWNER|zombie');
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   test('an unreadable organ ledger is named as unknown', () => {
@@ -119,7 +176,7 @@ describe('live detectors — the 12-12 audit yardsticks as code', () => {
       writeFileSync(policyPath, stringifyYaml(policy));
       const home = join(root, 'loop-agents', 'legacy');
       mkdirSync(home, { recursive: true });
-      writeFileSync(join(home, 'cases.jsonl'), JSON.stringify({ at: NOW.toISOString(), kind: 'tick' }) + '\n');
+      writeFileSync(join(home, 'cases.jsonl'), JSON.stringify({ at: NOW.toISOString(), kind: 'tick', why: 'KPI 위반 · 행동 0/0' }) + '\n');
       const result = sweepLive(loadSweepPolicy(policyPath), {
         stateRoot: root, repoRoot: REPO, map: null, prev: readSweepState('/nonexistent'), now: NOW,
       });
@@ -128,6 +185,46 @@ describe('live detectors — the 12-12 audit yardsticks as code', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  test('healthy quiet ticks with 0 KPI breaches do not report tick-no-action', () => {
+    const fs = detectLive([
+      reading({ id: 'macrophage', address: 'MACROPHAGE', ticks: 45, actions: 0, breachTicks: 0, breachZeroTicks: 0 }),
+      reading({ id: 'unread-breach', address: 'UNREAD', ticks: 45, actions: 0, breachTicks: null, breachZeroTicks: null }),
+    ], ctx, P);
+    expect(fs).toEqual([]);
+  });
+
+  test('an unread breach or action count on a loop reading is reported as «?» (partial) and never silent', () => {
+    const r = sweepLive(P, {
+      stateRoot: '/x',
+      map: null,
+      prev: readSweepState('/nonexistent'),
+      now: NOW,
+      readings: [
+        reading({ id: 'macrophage', address: 'MACROPHAGE', ticks: 45, actions: 0, breachTicks: 0, breachZeroTicks: 0 }),
+        reading({ id: 'unread-breach', address: 'UNREAD', ticks: 45, actions: 0, breachTicks: null, breachZeroTicks: null }),
+      ],
+    });
+    expect(r.findings).toEqual([]);
+    expect(r.status).toBe('partial');
+    expect(r.seen.unknown).toBe(1);
+    expect(r.why).toContain('«?»');
+    expect(r.why).toContain('unread-breach');
+    expect(r.why).not.toContain('macrophage');
+
+    const unreadAction = sweepLive(P, {
+      stateRoot: '/x',
+      map: null,
+      prev: readSweepState('/nonexistent'),
+      now: NOW,
+      readings: [
+        reading({ id: 'unread-actions', address: 'UNREAD-ACTIONS', ticks: 45, actions: null, breachTicks: 0, breachZeroTicks: 0 }),
+      ],
+    });
+    expect(unreadAction.status).toBe('partial');
+    expect(unreadAction.seen.unknown).toBe(1);
+    expect(unreadAction.why).toContain('unread-actions');
   });
 
   test('edge — a ledger longer than read_tail_mb whose tail contains an out-of-order older row is «?» (no false «행동 0») · the layer says partial', () => {
@@ -208,6 +305,17 @@ describe('TUI layer — what a person sees on the pane (read only)', () => {
     // the window rotates by the hour: the panes past max_panes are read in the next sweeps
     const later = readTui({ ls: () => ls, read: () => 'quiet' }, P, new Date(3_600_000))!;
     expect(later.snaps.map(s => s.pane)).toContain(`p${P.tui.maxPanes}`);
+  });
+
+  test('next TUI checks the composer rather than submitted conversation', () => {
+    const s = snap('dsp-clean');
+    const screen = '│ › submitted question │\n❯ unsent draft';
+    const result = detectTui([{ ...s, text: screen }], {}, new Set(), P, NOW);
+    const finding = result.findings.find(item => item.shape === 'tui-unsent-input');
+    expect(finding?.evidence).toContain('unsent draft');
+    expect(finding?.evidence).not.toContain('submitted question');
+    const empty = detectTui([{ ...s, text: '│ › submitted question │\n❯ ' }], {}, new Set(), P, NOW);
+    expect(empty.findings.some(item => item.shape === 'tui-unsent-input')).toBe(false);
   });
 
   test('the unsent-input pattern itself leaves an empty box alone, cursor or not (the policy regex, not only the stripped path)', () => {

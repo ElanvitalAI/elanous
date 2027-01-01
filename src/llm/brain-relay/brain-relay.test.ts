@@ -8,6 +8,7 @@ import { RelayAdmission } from './admission';
 import { liveRelayRef, loadRelayPolicy, parseHqRelayRef, parseRelayPolicy, relayBrainFor, relayRefOf, RELAY_OFF, type RelayPolicy } from './policy';
 import { readRelayUrl, relayPinFacts } from './serve-facts';
 import { startBrainRelay } from './serve';
+import { makeBrainRelayHandler } from './server';
 import { accountPinFor, relayPin } from '../../kit/fleet-conductor/graph-nodes';
 import { loadFleetConductorPolicy } from '../../kit/fleet-conductor/graph-nodes';
 import { isJsonRpcRequestError } from '../../acp/acp-client-link';
@@ -196,4 +197,124 @@ describe('BRAIN-DOOR — one brain door for every body (policy contract)', () =>
     expect(relayBrainFor({ ...p, backends: { ...p.backends, claude: { ...p.backends.claude!, enabled: false } } }, 'self-implement', false).model).toBe('hq:codex');
     expect(parseRelayPolicy({ hq_relay: { backends: {}, bodies: { 'self-implement': 'sometimes' } } }).errors.join(' ')).toContain('hq_relay.bodies.self-implement');
   });
+});
+
+describe('RELAY-SEATS-PER-HOST-GROUP', () => {
+  test('policy parses max_sessions_by_host_group and rejects invalid entries', () => {
+    const live = loadRelayPolicy(join(ROOT, 'graphs/policies/llm/mix.yaml'));
+    expect(live.errors).toEqual([]);
+    expect(live.policy.backends.agy?.maxSessionsByHostGroup).toEqual({ spot: 3 });
+
+    const bad = parseRelayPolicy({
+      hq_relay: { backends: { agy: { route: 'relay.agy', payer: 'agy', max_sessions: 6, max_sessions_by_host_group: { spot: -1 } } } },
+    }, 'm.yaml');
+    expect(bad.errors.join(' | ')).toContain('m.yaml hq_relay.backends.agy.max_sessions_by_host_group.spot');
+  });
+
+  test('admission caps spot hosts while fixed hosts use remaining seats even with a spot waiter queued', async () => {
+    const p = policy({ queueWaitSec: 5 }, { agy: 6 });
+    const withGroup: RelayPolicy = {
+      ...p,
+      backends: { agy: { ...p.backends.agy!, maxSessionsByHostGroup: { spot: 3 } } },
+    };
+    const a = new RelayAdmission(withGroup);
+    const heldSpot = await Promise.all(['s1', 's2', 's3'].map(c => a.admit('agy', c, undefined, { hostGroup: 'spot' })));
+    expect(heldSpot.every(r => r.ok)).toBe(true);
+    expect(await a.admit('agy', 's4', undefined, { queue: false, hostGroup: 'spot' })).toMatchObject({ ok: false, refusal: 'saturated' });
+    const queuedSpot = a.admit('agy', 's5', undefined, { hostGroup: 'spot' });
+    // A fixed host is not blocked even while a spot waiter is queued.
+    const heldFixed = await Promise.all(['f1', 'f2', 'f3'].map(c => a.admit('agy', c, undefined, { queue: false, hostGroup: 'fixed' })));
+    expect(heldFixed.every(r => r.ok)).toBe(true);
+    if (heldSpot[0]?.ok) heldSpot[0].release();
+    const gotSpot = await queuedSpot;
+    expect(gotSpot.ok).toBe(true);
+    if (gotSpot.ok) gotSpot.release();
+    for (const r of [...heldSpot.slice(1), ...heldFixed]) if (r.ok) r.release();
+  });
+
+  test('admission does not bypass group cap when hostGroup is null or unknown, protecting fixed seats', async () => {
+    const p = policy({ queueWaitSec: 0 }, { agy: 6 });
+    const withGroup: RelayPolicy = {
+      ...p,
+      backends: { agy: { ...p.backends.agy!, maxSessionsByHostGroup: { spot: 3 } } },
+    };
+    const a = new RelayAdmission(withGroup);
+    const heldNull = await Promise.all(['u1', 'u2'].map(c => a.admit('agy', c, undefined, { queue: false, hostGroup: null })));
+    const heldUnknown = await a.admit('agy', 'u3', undefined, { queue: false, hostGroup: 'unknown' });
+    expect(heldNull.every(r => r.ok)).toBe(true);
+    expect(heldUnknown.ok).toBe(true);
+    // 4th unknown/null request must be refused (3/3 spot-equivalent cap reached), leaving 3 seats for fixed.
+    expect(await a.admit('agy', 'u4', undefined, { queue: false, hostGroup: null })).toMatchObject({ ok: false, refusal: 'saturated' });
+    const heldFixed = await Promise.all(['f1', 'f2', 'f3'].map(c => a.admit('agy', c, undefined, { queue: false, hostGroup: 'fixed' })));
+    expect(heldFixed.every(r => r.ok)).toBe(true);
+    for (const r of [...heldNull, heldUnknown, ...heldFixed]) if (r.ok) r.release();
+  });
+
+  test('handler caps known spotKey and ledger-failure/unregistered peers at spot cap so fixed seats stay protected', async () => {
+    const p = policy({ queueWaitSec: 0 }, { agy: 6 });
+    const withGroup: RelayPolicy = {
+      ...p,
+      backends: { agy: { ...p.backends.agy!, maxSessionsByHostGroup: { spot: 3 } } },
+    };
+    const gates: Array<() => void> = [];
+    const provider = {
+      name: 'acp:agy',
+      defaultModel: 'agy:',
+      available: () => true,
+      async *streamChat() {
+        await new Promise<void>(resolve => gates.push(resolve));
+        yield { type: 'text' as const, delta: 'ok' };
+        yield { type: 'finish' as const, reason: 'stop' };
+      },
+    };
+    const relay = makeBrainRelayHandler({
+      policy: () => withGroup,
+      admission: new RelayAdmission(withGroup),
+      token: () => 'main-token',
+      spotKey: (bearer) => (bearer === 'spot-secret' ? { backends: ['agy'] } : null),
+      hostGroup: (peer) => {
+        if (peer === '100.64.20.1' || peer === '100.64.20.2' || peer === '100.64.20.3') return 'fixed';
+        if (peer === '100.64.99.1') throw new Error('ledger unreadable');
+        return null; // unregistered peer
+      },
+      tailnetPeer: (req) => req.headers.get('x-peer'),
+      refOf: (b) => (withGroup.backends[b] ? { ref: `${b}:sim`, provider: b } : null),
+      provider: () => provider as never,
+      endSession: () => 1,
+      record: () => {},
+    });
+    const send = async (peer: string, capsule: string, bearer = 'main-token') => {
+      const res = await relay.handle(new Request('http://127.0.0.1/v1/brain/relay', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${bearer}`, 'x-peer': peer },
+        body: JSON.stringify({ capsule, backend: 'agy', waits: true, messages: [{ role: 'user', content: 'hi' }] }),
+      }));
+      const reader = res.body?.getReader();
+      if (reader) await reader.read();
+      return { status: res.status, finish: async () => { while (reader && !(await reader.read()).done) { /* drain */ } } };
+    };
+    // 2 known-spot-key requests (with ledger throwing) + 2 unregistered peer requests → only 3 admitted, 4th refused!
+    const r1 = await send('100.64.99.1', 's1', 'spot-secret');
+    const r2 = await send('100.64.99.1', 's2', 'spot-secret');
+    const r3 = await send('100.64.88.1', 'u1', 'main-token');
+    const r4 = await send('100.64.88.2', 'u2', 'main-token');
+    const fixed = await Promise.all(['100.64.20.1', '100.64.20.2', '100.64.20.3'].map((ip, i) => send(ip, `f${i}`)));
+    while (gates.length) gates.shift()!();
+    await Promise.all([r1, r2, r3, r4, ...fixed].map(r => r.finish()));
+    expect([r1.status, r2.status, r3.status, r4.status]).toEqual([200, 200, 200, 429]);
+    expect(fixed.map(r => r.status)).toEqual([200, 200, 200]);
+  });
+});
+
+test('host-group seats include another relay generation', async () => {
+  const p = policy({ queueWaitSec: 0 }, { agy: 6 });
+  const withGroup: RelayPolicy = { ...p, backends: { agy: { ...p.backends.agy!, maxSessionsByHostGroup: { spot: 3 } } } };
+  const a = new RelayAdmission(withGroup, { peerOccupancy: () => ({ backend: { agy: 2 }, payer: {}, groups: { agy: { spot: 2 } } }) });
+  const spot = await a.admit('agy', 'spot1', undefined, { queue: false, hostGroup: 'spot' });
+  expect(spot.ok).toBe(true);
+  expect(await a.admit('agy', 'spot2', undefined, { queue: false, hostGroup: 'spot' })).toMatchObject({ ok: false, refusal: 'saturated' });
+  const fixed = await a.admit('agy', 'fixed', undefined, { queue: false, hostGroup: 'fixed' });
+  expect(fixed.ok).toBe(true);
+  if (spot.ok) spot.release();
+  if (fixed.ok) fixed.release();
 });

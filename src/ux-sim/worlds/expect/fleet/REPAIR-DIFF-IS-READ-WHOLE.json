@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/REPAIR-DIFF-IS-READ-WHOLE": {
+      "expect": "green",
+      "greenSince": "2026-12-28 REPAIR-DIFF-IS-READ-WHOLE",
+      "reason": "A repair whose merge of main has more than 2 MB of unrelated names is shipped because the landing-rule diff is path-limited; a landing-rule change remains refused, and size, time, and git failures name their causes."
+    }
+  }
+}

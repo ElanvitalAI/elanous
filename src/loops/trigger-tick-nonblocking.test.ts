@@ -13,6 +13,8 @@ import { join } from 'node:path';
 import type { Database } from 'bun:sqlite';
 import { psProcessStartMs } from '../harness/harness-stop.js';
 import { createBody, type WatchersCheckDeps } from '../loop-agent/bodies/watchers-check.js';
+import { withPolicies } from '../loop-agent/policy-context.js';
+import { readGraphFile } from '../graph-v2/graph-document.js';
 import { finishLaunch, launchAlive, listLaunches, loadRunTimeoutPolicy, parseRunTimeoutPolicy, pinRoot, runLaunchChild, runTimeoutSec, stopLaunch, triggerLagRows,
   type LaunchRow, type RunTimeoutPolicy } from './trigger-launch.js';
 import { listFires, openTriggerRegistry, registerTrigger, tickTriggers, type TickEvent, type TriggerDecl, type TriggerLauncher,
@@ -239,7 +241,7 @@ for (const seed of [1, 2, 3, 4, 5]) {
   }, SLOW_HOST_TEST_MS);
 }
 
-test('watchers roll-up: per-trigger lag line ⊕ a late trigger (past its timeout) is a subject', () => {
+test('watchers roll-up: per-trigger lag line ⊕ a late trigger (past its timeout) is a subject', async () => {
   const base = mkdtempSync(join(tmpdir(), 'ttick-watch-')); dirs.push(base);
   const db: Database = openTriggerRegistry(join(base, 'state'));
   try {
@@ -251,8 +253,9 @@ test('watchers roll-up: per-trigger lag line ⊕ a late trigger (past its timeou
     expect(rows.map(r => [r.graphId, r.inFlightSec, r.launchDelaySec, r.late])).toEqual([['sim-gate-desk', null, 12, false], ['sim-land-triage', 995, 5, true]]);
     const deps: WatchersCheckDeps = { beats: () => [{ name: 'trigger-tick', at: now.toISOString(), saw: 1, everyMin: 2 }], sourceHead: () => null,
       cardIds: () => [], triggerIds: () => new Set(), triggerLags: () => rows };
-    const obs = createBody({ stateRoot: base } as never, deps).observe({ now } as never) as unknown as { kpi: number; subjects: Array<{ id: string; summary: string }>; facts: string[] };
-    expect(obs.facts).toContain('트리거 지연 1/2: sim-gate-desk 마지막 done · 발사 지연 12s · sim-land-triage 실행 16m35s/15m00s · 발사 지연 5s');
+    const policy = (readGraphFile(join(import.meta.dir, '../../graphs/triggers/watchers-check-agent.yaml')) as { body: { policies: Record<string, number> } }).body.policies;
+    const obs = await withPolicies(policy, async () => createBody({ stateRoot: base } as never, deps).observe({ now } as never));
+    expect(obs.facts).toContain('트리거 지연 1/2: sim-land-triage 실행 16m35s/15m00s · 발사 지연 5s');
     expect(obs.subjects.find(s => s.id === 'trigger:sim-land-triage')!.summary).toBe('owner=unassigned; action=repair trigger timeout · 지연 · sim-land-triage 실행 16m35s/15m00s · 발사 지연 5s · 레지스트리가 타임아웃에 멈추고 주인 카드');
   } finally { db.close(); }
 });

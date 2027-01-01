@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: FU-RECOVERY-2BC9A9BF26A6F3EBA896-22894-C1
+    module: src/ux-sim/sim-world/supervisors/FU-RECOVERY-2BC9A9BF26A6F3EBA896-22894-C1.ts

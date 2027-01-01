@@ -102,8 +102,9 @@ describe('PersonaCard — mount surface', () => {
     });
     await act(async () => { root.findByType('form').props.onSubmit({ preventDefault() {} }); });
     expect(calls).toEqual(['새 소라']);
-    expect(root.findByProps({ role: 'status' }).children.join('')).toBe('새 소라 인격이 생성되었습니다.');
-    expect(root.findByProps({ role: 'alert' }).children.join('')).toContain('인격 목록 새로고침 실패: connection lost');
+    expect(root.findByProps({ role: 'status' }).children.join('')).toBe('새 소라 is ready.');
+    expect(root.findByProps({ role: 'alert' }).findByType('p').children.join('')).toBe('The list could not be read again. Press Refresh.');
+    expect(root.findByProps({ role: 'alert' }).findByType('code').children.join('')).toBe('connection lost');
     expect(root.findByProps({ id: 'persona-new-name' }).props.value).toBe('');
     expect(root.findByType('form').findByType('button').props.disabled).toBe(true);
     await act(async () => { root.findByType('form').props.onSubmit({ preventDefault() {} }); });
@@ -222,7 +223,7 @@ describe('PersonaCard — mount surface', () => {
       await root.findByType('form').props.onSubmit({ preventDefault() {} });
     });
     expect(calls).toEqual(['list', 'presets', 'create:sora:새 소라', 'list']);
-    expect(root.findByProps({ role: 'status' }).children.join('')).toBe('새 소라 인격이 생성되었습니다.');
+    expect(root.findByProps({ role: 'status' }).children.join('')).toBe('새 소라 is ready.');
     expect(root.findByProps({ 'data-testid': 'persona-row-sora-new' })).toBeDefined();
     const name = root.findByProps({ 'data-testid': 'persona-display-name-mira' });
     const description = root.findByProps({ 'data-testid': 'persona-description-mira' });

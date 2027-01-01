@@ -76,6 +76,11 @@ export const VOICE_COSTS = {
     kind: 'stt',
     usdPerMinAudio: 0.0058,
   },
+  // Live Eyes voice time, per minute (graphs/policies/live-eyes.yaml).
+  'gpt-live-1.2': {
+    kind: 'stt',
+    usdPerMinAudio: 0.05,
+  },
   // ElevenLabs Flash v2.5 TTS — premium tier read-back.
   // $0.0000200 per character (~$20 per 1M chars) · 2026-04 verified.
   'elevenlabs-tts-flash-v2.5': {

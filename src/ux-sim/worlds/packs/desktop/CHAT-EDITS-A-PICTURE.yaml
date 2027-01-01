@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: CHAT-EDITS-A-PICTURE
+    module: src/ux-sim/sim-world/desktop/CHAT-EDITS-A-PICTURE.ts

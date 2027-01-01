@@ -1,0 +1,26 @@
+# HQ-DOOR — the outside door of a headquarters (src/hq-door). Whether it stands open and who has a finger there is in the owner-only file
+# hq-door.json of the config folder, never here.
+schema: 1
+# One sign-in with the company account. After that both steps are asked again.
+session_ms: 43200000
+# Not used for so long: the finger alone is asked again.
+idle_ms: 1800000
+# How often the last use of an open sign-in is written down, so that it stays over a restart of the door.
+note_ms: 60000
+# A question to the finger works once and this long; a sign-in that is not followed by a finger ends after the same time.
+finger_ms: 120000
+# The one-time code for a new device.
+join_ms: 600000
+# How many questions, sign-ins and sessions may wait at once: a crowd at the door does not fill the memory.
+waiting_most: 200
+sessions_most: 20
+# Tries at the door in one minute, all callers together.
+tries_a_minute: 30
+body_characters: 16384
+member_server_ms: 8000
+# How soon the running door follows a change of the file (switched off, a device ended).
+look_ms: 2000
+# The company sign-in: the only page whose form may bring a one-time ticket, and where the door sends a person.
+sign_in_page: https://elanous.ai/members/#hq-door
+# How long the door waits before it dials the relay again.
+dial_again_ms: 5000

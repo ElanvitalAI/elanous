@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/SHARE-OFFERS-WHAT-FITS": {
+      "expect": "green",
+      "reason": "Share offers match action declarations and start a turn",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

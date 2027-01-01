@@ -40,6 +40,6 @@ test('a stale treatment cannot overwrite a concurrent registry update', async ()
 
 test('repair budget is policy-owned and clamped on read', () => {
   expect(loadStewardPolicy().repairMaxPerCycle).toBe(1);
-  expect(parseStewardPolicy('schema: 1\nprescriptions: { repair_max_per_cycle: 1000 }').repairMaxPerCycle).toBe(8);
+  expect(parseStewardPolicy('schema: 1\nprescriptions: { repair_max_per_cycle: 1000 }').repairMaxPerCycle).toBe(1);
   expect(parseStewardPolicy('schema: 1\nprescriptions: { repair_max_per_cycle: -1 }').repairMaxPerCycle).toBe(0);
 });

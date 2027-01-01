@@ -1,3 +1,4 @@
+import { GLM_OPENROUTER_MODEL } from '../kit/resource-facts/glm-model.js';
 import { describe, it, expect, spyOn } from 'bun:test';
 import { enhancePrompt, parseEnhanceJson, extractChecklistFallback, selectEnhanceLlm, selectPlanningLlm } from './enhance.js';
 import { defaultGoalAuthorDeps } from '../self-implement/goal-author.js';
@@ -27,6 +28,12 @@ describe('enhance — authoring model and effort selection', () => {
   };
   const env = { ELANOUS_PR_REVIEW_MODEL: 'legacy-review' };
 
+  it('uses the customer local model for authoring when no role model is named', () => {
+    const config = { ...configFor({}), roleModels: {}, roleModelTiers: {}, llm: { provider: 'local' as const, model: 'customer-albatross' } };
+    expect(selectEnhanceLlm({ config }, {}).model).toBe('local:customer-albatross');
+    expect(selectEnhanceLlm({ config }, { ELANOUS_PROMPT_ENHANCE_MODEL: 'explicit-choice' }).model).toBe('explicit-choice');
+  });
+
   it('opts > env > planning config > legacy defaults independently, with exact sources', () => {
     const config = configFor({ model: 'gpt-6-sol', effort: 'medium' });
     expect(selectEnhanceLlm({ config }, env)).toEqual({ model: 'gpt-6-sol', effort: 'medium', modelSource: 'config-role', effortSource: 'config-role' });
@@ -55,9 +62,9 @@ describe('enhance — authoring model and effort selection', () => {
 
   it('Pod child fallback keeps the provider choice and reason in authoring and grounding selections', () => {
     const config = configFor({ model: 'gpt-6-sol' });
-    const podEnv = { ELANOUS_PROMPT_ENHANCE_MODEL: 'openrouter/z-ai/glm-5.3', ELANOUS_PROMPT_ENHANCE_MODEL_RELAY: 'pod', ELANOUS_PROMPT_ENHANCE_MODEL_SOURCE: 'fallback-child', ELANOUS_PROMPT_ENHANCE_MODEL_FALLBACK_REASON: 'quota-exhausted', ELANOUS_PROMPT_ENHANCE_REQUESTED_MODEL: 'gpt-6-sol', ELANOUS_PROMPT_ENHANCE_REQUESTED_SOURCE: 'config-role' };
+    const podEnv = { ELANOUS_PROMPT_ENHANCE_MODEL: GLM_OPENROUTER_MODEL, ELANOUS_PROMPT_ENHANCE_MODEL_RELAY: 'pod', ELANOUS_PROMPT_ENHANCE_MODEL_SOURCE: 'fallback-child', ELANOUS_PROMPT_ENHANCE_MODEL_FALLBACK_REASON: 'quota-exhausted', ELANOUS_PROMPT_ENHANCE_REQUESTED_MODEL: 'gpt-6-sol', ELANOUS_PROMPT_ENHANCE_REQUESTED_SOURCE: 'config-role' };
     expect(selectEnhanceLlm({ config }, podEnv).modelSource).toBe('fallback-child');
-    expect(selectPlanningLlm(podEnv, config)).toEqual({ model: 'openrouter/z-ai/glm-5.3', effort: 'high', modelSource: 'fallback-child', fallbackReason: 'quota-exhausted', requestedModel: 'gpt-6-sol', requestedSource: 'config-role' });
+    expect(selectPlanningLlm(podEnv, config)).toEqual({ model: GLM_OPENROUTER_MODEL, effort: 'high', modelSource: 'fallback-child', fallbackReason: 'quota-exhausted', requestedModel: 'gpt-6-sol', requestedSource: 'config-role' });
   });
 
   it('the disabled path calls no LLM and records no model selection', async () => {
@@ -206,6 +213,12 @@ describe('parseEnhanceJson', () => {
   });
 });
 
+// Use a deterministic local provider so role resolution reaches the mocked network boundary.
+function localConfig() {
+  const config = getUserConfig();
+  return { ...config, roleLlm: { ...config.roleLlm, planning: {} }, llm: { ...config.llm, provider: 'local' as const, baseUrl: 'http://127.0.0.1:11434' } };
+}
+
 describe('enhance — LLM usage 관측', () => {
   it('usage 이벤트마다 원값을 기록하고 결과 텍스트를 유지한다', async () => {
     const stream = spyOn(llm, 'streamLLM').mockImplementation(async (_messages, _onChunk, opts) => {
@@ -215,7 +228,7 @@ describe('enhance — LLM usage 관측', () => {
     });
     const log = spyOn(debug, 'log').mockImplementation(() => undefined);
     try {
-      const result = await enhancePrompt('keep this raw prompt', { model: 'usage-model' });
+      const result = await enhancePrompt('keep this raw prompt', { model: 'usage-model', config: localConfig() });
       expect(result.enhancedBy).toBe('llm');
       expect(result.enhanced).toContain('keep this raw prompt');
       const usageLogs = log.mock.calls.filter((call) => call[0] === 'llm.usage' && call[1] === 'llm-usage');
@@ -649,7 +662,7 @@ describe('enhance — first-token time observation (G13)', () => {
     });
     const log = spyOn(debug, 'log').mockImplementation(() => undefined);
     try {
-      await enhancePrompt('raw ask', { model: 'ttft-model', now: () => clock.shift() ?? 99_999 });
+      await enhancePrompt('raw ask', { model: 'ttft-model', config: localConfig(), now: () => clock.shift() ?? 99_999 });
       const ttft = log.mock.calls.filter((call) => call[0] === 'prompt-enhance.stream' && call[1] === 'first-token');
       expect(ttft.map((call) => call[2])).toEqual([{ model: 'ttft-model', ttftMs: 250 }]);
     } finally { log.mockRestore(); stream.mockRestore(); }
@@ -659,7 +672,9 @@ describe('enhance — first-token time observation (G13)', () => {
     const stream = spyOn(llm, 'streamLLM').mockResolvedValue('');
     const log = spyOn(debug, 'log').mockImplementation(() => undefined);
     try {
-      await enhancePrompt('raw ask', { model: 'ttft-model' });
+      const result = await enhancePrompt('raw ask', { model: 'ttft-model', config: localConfig() });
+      expect(stream).toHaveBeenCalledTimes(1);
+      expect(result.enhancedBy).toBe('fallback');
       expect(log.mock.calls.some((call) => call[1] === 'first-token')).toBe(false);
     } finally { log.mockRestore(); stream.mockRestore(); }
   });

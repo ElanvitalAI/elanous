@@ -21,7 +21,7 @@ test('land repair proof is registered, tests-only, and green on both SimKit engi
   expect(table.entries[`supervisors/${id}`]).toEqual({
     expect: 'green',
     greenSince: `2026-12-26 ${id}`,
-    reason: 'Changes: tests only — reruns existing liaison-map ownership and TRAIN-MANAGER action-door checks; no production behavior or action path is added.',
+    reason: 'Changes: tests only — reruns existing liaison-map ownership and TRAIN-MANAGER action-door checks; no production behavior or action path is added. Existing liaison and landing door scenes remain enforced, including foreign door refusal at both sender gates.',
   });
 
   const stateRoot = mkdtempSync(join(tmpdir(), 'land-repair-58137-proof-'));

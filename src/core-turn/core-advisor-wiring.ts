@@ -59,7 +59,8 @@ export function streamLlmAdvisorClient(signal?: AbortSignal): AdvisorClient {
 }
 
 export function coreAdvisorForGoalLoop(input: { readonly userText: string; readonly signal?: AbortSignal; readonly env?: NodeJS.ProcessEnv;
-  readonly readAccounts?: (provider: string) => ReturnType<typeof readAccountWindowSnapshot> }): CoreAdvisor | undefined {
+  readonly readAccounts?: (provider: string) => ReturnType<typeof readAccountWindowSnapshot>;
+  readonly onceRegistry?: Set<string> }): CoreAdvisor | undefined {
   const runId = (input.env ?? process.env).ELANOUS_RUN_ID?.trim();
   if (!runId) return undefined;
   try {
@@ -81,6 +82,7 @@ export function coreAdvisorForGoalLoop(input: { readonly userText: string; reado
         : (() => { let read = false; let cached: ReturnType<typeof readAccountWindowSnapshot>;
           return () => { if (!read) { read = true; cached = readAccountWindowSnapshot(provider, { forceShadow: true }); } return cached; }; })(),
       ...(mode === 'on' ? { client: streamLlmAdvisorClient(input.signal) } : {}),
+      ...(input.onceRegistry ? { onceRegistry: input.onceRegistry } : {}),
       record: (record) => { void recordWorkRouteDecision(record); },
       onError: (moment, error) => {
         debug.log('harness.route-decision', 'advisor-failed', { runId, moment, error: error instanceof Error ? error.name : 'unknown' }, { level: 'warn' });

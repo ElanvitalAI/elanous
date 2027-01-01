@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-59005-PROOF": {
+      "expect": "green",
+      "greenSince": "POST-LAND-CORE-59005",
+      "reason": "The captain uses an explicitly isolated rehearsal port; failed rehearsals refuse the live step. Default production wiring remains outstanding."
+    }
+  }
+}

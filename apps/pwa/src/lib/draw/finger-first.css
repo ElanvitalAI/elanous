@@ -1,0 +1,14 @@
+/* FINGER-FIRST — every Excalidraw of ours is drawn on with a finger: targets of 44 px, no page scroll and no window drag under it. */
+.elanous-draw { touch-action: none; overscroll-behavior: contain; -webkit-app-region: no-drag; -webkit-user-select: none; user-select: none; }
+.elanous-draw .excalidraw { --default-button-size: 2.75rem; --lg-button-size: 2.75rem; }
+.elanous-draw .excalidraw .color-picker__button, .elanous-draw .excalidraw .buttonList label { min-width: 2.75rem; min-height: 2.75rem; }
+.elanous-draw .excalidraw .buttonList { flex-wrap: wrap; }
+/* Five colours and the chosen one in a row, each large enough for a finger. */
+.elanous-draw .excalidraw .color-picker-container { grid-template-columns: 1fr 1.25rem 2.75rem; }
+.elanous-draw .excalidraw .App-menu__left { width: 19.5rem; }
+.elanous-draw .excalidraw .mobile-misc-tools-container .ToolIcon, .elanous-draw .excalidraw .mobile-misc-tools-container .ToolIcon__icon { width: 2.75rem; height: 2.75rem; }
+.elanous-draw .excalidraw .dropdown-menu-item { min-height: 2.75rem; height: auto; }
+.elanous-draw .excalidraw .library-menu-browse-button { display: none; }
+.elanous-draw .excalidraw.excalidraw-container, .elanous-draw .excalidraw { --ui-font: var(--font-sans), system-ui, sans-serif; }
+/* The sheet over the chat is for one quick sketch: no shelf of shapes and no help of the package in front of it. */
+.elanous-draw-sheet .excalidraw .sidebar-trigger, .elanous-draw-sheet .excalidraw .help-icon, .elanous-draw-sheet .excalidraw .ToolIcon__lock { display: none; }

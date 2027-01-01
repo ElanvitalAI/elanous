@@ -25,12 +25,14 @@ import type { ChecklistAddInput, ChecklistItem } from '../release-loop/checklist
 import { loadGeneratorCaps, type GeneratorCaps } from '../kit/generator-caps/index.js';
 import { readJsonlTailCached, type TailCursor } from '../kit/incremental-tail/index.js';
 import { planAutoCell, type AutoCellPolicy } from './auto-cell.js';
-import { matchMerged, type MergedLink } from './cell-link.js';
-import { acquireLock, landHome, type PrInfo } from './land-graph.js';
+import { cellsOfScenes, matchMerged, type MergedLink } from './cell-link.js';
+import type { PrInfo } from './land-graph.js';
+import { acquireLock, landHome } from './land-lock.js';
 import { ownAutoRows, WAITING_ROWS } from './auto-cell-rows.js';
 import type { GoalContract } from '../kit/goal-contract/index.js';
 
-export interface MergedPr extends PrInfo { mergedAt: string }
+export interface MergedPr extends PrInfo { mergedAt: string;
+  /** The scenes («world/ID») this change brought to main · null = they could not be read: the change is looked at again, not written off. */ scenes?: readonly string[] | null }
 export type DoneWhen = { kind: 'sign' } | { kind: 'security' } | { kind: 'missing'; missing: readonly string[] } | null;
 
 export interface SweepDeps {
@@ -58,6 +60,12 @@ export interface SweepDeps {
   lookbackMin?: number;
   /** Explicit window start (backfill) — overrides the cursor. */
   since?: string;
+  /** Only the links by scene, at most this many cells: nothing else of the window is written, registered or told. */
+  byScene?: number;
+  /** When a cell was first written down; without it nothing is linked by its scene. */
+  madeAt?(id: string): string | undefined;
+  /** With `byScene`: only these cells. */
+  only?: readonly string[];
   /** CELL-LINK-SWEEP-BUDGET (12-10): wall-clock budget for the per-PR loop (live = cell-auto.yaml sweep.budget_sec · absent = none). Past it the sweep
    *  stops, keeps the cursor at the last PR it finished and leaves the rest to the next wake (`deferred`). */
   budgetMs?: number;
@@ -154,6 +162,10 @@ async function sweepOnce(d: SweepDeps): Promise<SweepReport> {
       items = items.map(i => i.id === cell.id ? { ...i, contract, body: (i.body ?? '').replace(`\n${WAITING_ROWS}`, '') } : i);
     } catch { /* keep the durable waiting marker and try on the next sweep */ }
   };
+  const only = d.only ? new Set(d.only) : null;
+  const bound = new Set(d.byScene === undefined ? [] : [...pipelineCellsByPr(readSweepRows(d.stateRoot))].flatMap(([pr, cells]) => cells.map(id => `${id} ${pr}`)));
+  // The scenes that open cells wait for, read once: most changes of a long window brought none of them.
+  const wanted = new Set(d.byScene === undefined ? [] : items.flatMap(i => (i.status === 'yellow' && (!only || only.has(i.id)) ? (i.contract?.core ?? []).map(c => c.proof?.ref) : [])));
   let deferred = 0;
   for (const [idx, pr] of merged.entries()) {
     if (performance.now() - startedMs >= budgetMs) { deferred = merged.length - idx; break; }
@@ -165,21 +177,36 @@ async function sweepOnce(d: SweepDeps): Promise<SweepReport> {
     }
     const alreadyAttached = items.find(i => i.source === `PR #${pr.number}` && i.body?.includes(WAITING_ROWS) && new RegExp(`(?<![0-9])#${pr.number}(?![0-9])`).test(i.evidence ?? ''));
     if (!d.since && alreadyAttached) { await tryRows(pr, alreadyAttached); continue; }
-    const m = matchMerged(pr, items);
+    let board = items;
+    if (d.byScene !== undefined) {
+      if (!pr.scenes?.some(id => wanted.has(id))) continue;
+      // A number that somebody else wrote on the cell says nothing about whose work it is, so it does not stand in the way of the link.
+      const late = new Set(cellsOfScenes(pr, items, d.madeAt).filter(id => (!only || only.has(id)) && !bound.has(`${id} ${pr.number}`)));
+      if (!late.size) continue;
+      board = items.map(i => (late.has(i.id) ? { ...i, evidence: '' } : i));
+    }
+    const m = matchMerged(pr, board, d.madeAt);
+    if (d.byScene !== undefined) {
+      if (m.action !== 'attach' || !m.attach.every(a => a.basis === 'scene')) continue;
+      if (only && !m.attach.every(a => only.has(a.id))) continue;
+      if (rows.reduce((n, r) => n + r.cells.length, 0) + m.attach.length > d.byScene) break;
+    }
     const row: SweepRow = { pr: pr.number, mergedAt: pr.mergedAt, action: m.action, cells: [...m.attach.map(a => a.id), ...m.cited, ...m.green] };
     if (m.attach.length) row.basis = [...new Set(m.attach.map(a => a.basis))].join(',');
     if (m.unknown.length) row.unknown = m.unknown;
     if (m.action === 'attach' && !d.dry) {
       const failed: string[] = [];
       for (const a of m.attach) {
+        if (new RegExp(`(?<![0-9])#${pr.number}(?![0-9])`, 'u').test(items.find(i => i.id === a.id)?.evidence ?? '')) continue; // its number stands there already
         try { d.attach(cl.version, a.id, pr.number); } catch (e) { failed.push(`${a.id}: ${String(e).slice(0, 80)}`); continue; }
         const cell = items.find(i => i.id === a.id);
         items = items.map(i => (i.id === a.id ? { ...i, evidence: `${i.evidence ? `${i.evidence}\n` : ''}#${pr.number}` } : i));
-        if (cell?.owner) toJudge.push({ id: a.id, owner: cell.owner, row });
+        if (cell?.owner && d.byScene === undefined) toJudge.push({ id: a.id, owner: cell.owner, row });
       }
       if (failed.length) { row.action = 'attach-failed'; row.why = failed.join(' · '); }
     }
-    if ((m.action === 'unmatched' || m.action === 'unregistered') && policy && d.register) {
+    if (m.action === 'unmatched' && pr.scenes === null) { row.action = 'attach-failed'; row.why = 'its scenes could not be read'; }
+    else if ((m.action === 'unmatched' || m.action === 'unregistered') && policy && d.register) {
       // CELLLESS-PR-AUTO-CELL — idempotent on the PR number: a cell this PR already auto-registered (source «PR #N») is reused.
       const mine = items.find(i => i.source === `PR #${pr.number}`);
       const plan = mine ? null : planAutoCell(pr, items, policy, m.unknown);

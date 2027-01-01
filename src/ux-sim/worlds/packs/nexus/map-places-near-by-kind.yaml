@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: MAP-PLACES-NEAR-BY-KIND
+    module: src/ux-sim/sim-world/nexus/map-places-near-by-kind.ts

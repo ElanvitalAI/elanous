@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-CE780B55-23061-1-C4": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "CASE-REPAIR-CE780B55-23061-1-C4: preserves existing cancelled, deferred-cancellation, and shipping outcomes on the deadline-cancellation path."
+    }
+  }
+}

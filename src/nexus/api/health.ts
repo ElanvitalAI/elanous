@@ -136,6 +136,8 @@ export function handleHealth(
   }
   return jsonResponse({
     ok: true,
+    // Windows and the Ubuntu inside it share one port: the switch between them asks who answers.
+    platform: process.platform,
     browserApprovalPublicKey: browserApprovalPublicKey(),
     nexusVersion: state.nexusVersion,
     phase: state.phase,

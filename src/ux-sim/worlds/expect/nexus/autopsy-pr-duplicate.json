@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/AUTOPSY-PR-DUPLICATE": {
+      "expect": "green",
+      "reason": "Supply refill recognizes active PRs with English cell declarations and preserves the eligibility of unrelated cells.",
+      "greenSince": "2026-12-12 AUTOPSY-PR-DUPLICATE"
+    }
+  }
+}

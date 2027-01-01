@@ -1,0 +1,4 @@
+schema: 1
+world: judge
+scenarios:
+  - { id: JUDGE-OWN-CPU-SHARE, module: src/ux-sim/sim-world/judge/JUDGE-OWN-CPU-SHARE.ts }

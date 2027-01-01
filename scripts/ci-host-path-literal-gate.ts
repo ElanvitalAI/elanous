@@ -10,14 +10,23 @@
  *   bun run scripts/ci-host-path-literal-gate.ts --update   # re-snapshot after moving callers to kit/host-paths (refuses any growth)
  *   bun run scripts/ci-host-path-literal-gate.ts --update --init   # first snapshot only (no allowlist file yet)
  */
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { existsSync, lstatSync, realpathSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { readResourceLedger, resourceLedgerPath } from '../src/resource-ledger/resource-ledger.js';
+import { foldWorld } from '../src/resource-ledger/world-registry.js';
+import { maskHostPathComments } from './host-path-comments.js';
+import { HOST_SHAPES, hostPattern } from './ratchets/host-literals-new.js';
+import { DEFAULT_HOSTS, DEFAULT_WARM_POOL_QUOTAS } from '../src/kit/resource-facts/defaults.js';
+import { createHash } from 'node:crypto';
+import { readWorldActors } from '../src/kit/resource-facts/facts.js';
+import { roomViewMemoPath } from '../src/resource-ledger/room-view.js';
 
 const ROOT = join(import.meta.dir, '..');
 const BASELINE_FILE = 'scripts/host-path-literal-baseline.txt';
 const SCAN_DIRS = ['src', 'scripts', 'graphs', 'bin'] as const;
 const EXT = /\.(?:ts|mjs|js|sh|ya?ml)$/;
-const SKIP_FILE = /\.(?:test|spec)\.(?:ts|mjs|js)$/;
+const SKIP_FILE = /\.(?:test|spec|test-fixture)\.(?:ts|mjs|js)$/;
 const SKIP_DIR = new Set(['node_modules', 'fixtures', '__fixtures__', 'dist', 'out']);
 
 /** Simulation scenarios and their fixture data deliberately contain synthetic host paths. */
@@ -38,12 +47,17 @@ export function isCommentOnlyLine(line: string): boolean {
   return t.startsWith('//') || t.startsWith('#') || t.startsWith('*') || t.startsWith('/*');
 }
 
-export function scanHostPathSource(source: string): Hit[] {
+export function scanHostPathSource(source: string, file = 'source.ts'): Hit[] {
   const out: Hit[] = [];
-  source.split('\n').forEach((line, i) => {
-    if (isCommentOnlyLine(line)) return;
+  HOME_LITERAL.lastIndex = 0;
+  const hasLiteral = HOME_LITERAL.test(source);
+  HOME_LITERAL.lastIndex = 0;
+  if (!hasLiteral) return out;
+  const original = source.split('\n');
+  maskHostPathComments(source, file).split('\n').forEach((line, i) => {
+    if (file === 'source.ts' && /^\s*#/.test(line)) return;
     // One hit per literal (not per line) — a second literal on an allowlisted line is growth too.
-    for (const _ of line.matchAll(HOME_LITERAL)) out.push({ lineNumber: i + 1, line: line.trim().slice(0, 160) });
+    for (const _ of line.matchAll(HOME_LITERAL)) out.push({ lineNumber: i + 1, line: original[i]!.trim().slice(0, 160) });
   });
   return out;
 }
@@ -57,13 +71,163 @@ export function scanHostPaths(root = ROOT): Map<string, Hit[]> {
       if (isSimulationFixture(relative(root, path))) continue;
       if (entry.isDirectory()) walk(path);
       else if (entry.isFile() && EXT.test(entry.name) && !SKIP_FILE.test(entry.name)) {
-        const hits = scanHostPathSource(readFileSync(path, 'utf8'));
+        const hits = scanHostPathSource(readFileSync(path, 'utf8'), path);
         if (hits.length) entries.set(relative(root, path), hits);
       }
     }
   };
   for (const d of SCAN_DIRS) if (existsSync(join(root, d))) walk(join(root, d));
   return entries;
+}
+
+/** Count occurrences matching the existing registered-name and host-shape vocabulary, not arbitrary DNS names. */
+const METRIC_NAMES = [...DEFAULT_HOSTS.map(h => h.host), ...Object.keys(DEFAULT_WARM_POOL_QUOTAS)]
+  .map(host => host.slice(host.lastIndexOf('@') + 1).toLowerCase())
+  .filter(n => n.length >= 3 && /^[a-z0-9][a-z0-9-]*$/.test(n)).sort();
+// Counts are comparable only with the same scope version and committed vocabulary.
+const METRIC_PATTERN = hostPattern(METRIC_NAMES);
+const METRIC_ID = `v9-${createHash('sha256').update(METRIC_PATTERN.source).digest('hex').slice(0, 12)}`;
+
+type HostMetric = { pattern: RegExp; id: string };
+
+function registryHostName(raw: string): string {
+  let name = raw.slice(raw.lastIndexOf('@') + 1).toLowerCase();
+  if (name.includes('://')) {
+    try { name = new URL(name).hostname.toLowerCase(); }
+    catch { throw new Error('invalid hostname in host registry'); }
+  } else name = name.replace(/:\d+$/, '');
+  if (!/^[a-z0-9][a-z0-9._-]{0,62}$/i.test(name)) throw new Error('invalid hostname in host registry');
+  return name;
+}
+
+function liveHostMetric(): HostMetric {
+  const ledger = process.env.RESOURCE_FACTS_LEDGER ?? resourceLedgerPath();
+  if (!existsSync(ledger)) throw new Error(`Host registry ledger missing: ${ledger}`);
+  const { actors, warning } = readWorldActors(ledger);
+  if (!actors || warning) throw new Error(`Host registry unreadable: ${warning ?? 'unknown'}`);
+  const names = new Set<string>();
+  // The host actor owns the registry row when both host and VM actors exist.
+  // Do not let a stale VM row resurrect a retired host or its old aliases.
+  const rows = new Map<string, (typeof actors)[number]>();
+  for (const actor of actors) {
+    if (actor.kind !== 'host' && actor.kind !== 'vm') continue;
+    const host = actor.host ?? (actor.id.startsWith(`${actor.kind}:`) ? actor.id.slice(actor.kind.length + 1) : undefined);
+    if (!host) throw new Error(`Host registry entry has no hostname: ${actor.id}`);
+    const key = registryHostName(host);
+    const previous = rows.get(key);
+    if (!previous || (actor.kind === 'host' && previous.kind !== 'host')) rows.set(key, actor);
+  }
+  for (const actor of rows.values()) {
+    if (!('registered' in actor) || actor.registered !== true || actor.meta?.registryState === 'retired' || actor.meta?.registryState === 'removed') continue;
+    const host = actor.host ?? actor.id.slice(actor.kind.length + 1);
+    const tags = Array.isArray(actor.meta?.tags) ? actor.meta.tags : [];
+    const aliases = tags.filter((tag): tag is string => typeof tag === 'string' && tag.startsWith('cloud-name:')).map(tag => tag.slice('cloud-name:'.length));
+    for (const raw of [host, ...aliases]) {
+      const name = registryHostName(raw);
+      const existing = name.match(METRIC_PATTERN);
+      if (!existing || existing[0].length !== name.length) names.add(name);
+    }
+  }
+  if (!names.size) return { pattern: METRIC_PATTERN, id: METRIC_ID };
+  const literals = [...names].sort().map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const dynamic = `(?<![a-z0-9_-])(?:[a-z0-9-]+\\.)*(?:${literals.join('|')})(?![a-z0-9_.-])`;
+  const pattern = new RegExp(`${dynamic}|${METRIC_PATTERN.source}`, 'i');
+  return { pattern, id: `v4-${createHash('sha256').update(pattern.source).digest('hex').slice(0, 12)}` };
+}
+
+export function countHostNames(root = ROOT, pattern = liveHostMetric().pattern, ledgerPath?: string): number {
+  if (!statSync(root).isDirectory()) throw new Error(`Not a directory: ${root}`);
+  const all = new RegExp(pattern.source, `${pattern.flags}g`);
+  const realRoot = realpathSync(root);
+  const excludedTargets = new Set([
+    join(realRoot, 'src/kit/resource-facts/defaults.ts'),
+    join(realRoot, 'graphs/policies/host-registry.yaml'),
+    ...(ledgerPath ? [resolve(ledgerPath)] : []),
+  ].map(path => existsSync(path) ? realpathSync(path) : path));
+  let count = 0;
+  const files: string[] = [];
+  const checks: Array<() => void> = [];
+  const watch = (path: string, link = false): (() => void) => {
+    const get = link ? lstatSync : statSync;
+    const before = get(path);
+    const check = () => {
+      const after = get(path);
+      if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size
+        || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) throw new Error(`source changed during scan: ${path}`);
+    };
+    checks.push(check);
+    return check;
+  };
+  watch(root);
+  const walk = (dir: string): void => {
+    watch(dir);
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === '.git' || SKIP_DIR.has(entry.name) || entry.name === 'testdata' || entry.name === 'vendor') continue;
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (entry.isFile() || entry.isSymbolicLink()) files.push(relative(root, path).split('\\').join('/'));
+    }
+  };
+  // Ignore generated and machine-local files in a checkout, while keeping new untracked source files visible.
+  const listGitFiles = () => execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'],
+    { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const gitFiles = existsSync(join(root, '.git')) ? listGitFiles() : undefined;
+  if (gitFiles !== undefined) files.push(...gitFiles.split('\0').filter(Boolean));
+  else walk(root);
+  for (const rel of files) {
+    if ((ledgerPath && [resolve(ledgerPath), resolve(roomViewMemoPath(ledgerPath))].includes(resolve(root, rel))) || isSimulationFixture(rel) || /^(?:docs|evidence|artifacts|graph-runs)\//.test(rel)
+      || /(^|\/)(?:test|tests|__tests__|fixtures|__fixtures__|testdata|node_modules|vendor)\//.test(rel)
+      || /\.(?:test|spec|test-fixture|sim\.fixtures)\.[^.]+$/i.test(rel)
+      || (/\.(?:md|mdx|markdown|rst|adoc|txt)$/i.test(rel) && !rel.startsWith('.rules/') && !rel.startsWith('graphs/policies/'))
+      || /\.(?:png|jpe?g|gif|webp|ico|pdf|woff2?|ttf|otf|mp4|zip|gz|lock)$/i.test(rel)
+      || rel === 'src/kit/resource-facts/defaults.ts' || rel === 'graphs/policies/host-registry.yaml') continue;
+    const path = join(root, rel);
+    const entry = lstatSync(path);
+    watch(path, true);
+    const target = realpathSync(path);
+    if (excludedTargets.has(target)) continue;
+    const targetRel = relative(realRoot, target);
+    if (targetRel === '..' || targetRel.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`) || isAbsolute(targetRel)) throw new Error(`source link escapes root: ${rel}`);
+    if (entry.isSymbolicLink()) {
+      const info = statSync(path);
+      if (info.isDirectory()) {
+        for (let parent = dirname(path); ; parent = dirname(parent)) {
+          if (realpathSync(parent) === target) throw new Error(`cyclic source link: ${rel}`);
+          if (resolve(parent) === resolve(root)) break;
+        }
+        walk(path);
+        continue;
+      }
+      if (!info.isFile()) throw new Error(`unsupported special source link: ${rel}`);
+    } else if (!entry.isFile()) continue;
+    const checkFile = watch(path);
+    const bytes = readFileSync(path);
+    checkFile();
+    const ps1 = /\.ps1$/i.test(rel);
+    let source: string;
+    if (ps1 && bytes.length >= 2 && ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff))) {
+      if ((bytes.length - 2) % 2 !== 0) throw new Error(`invalid UTF-16 PowerShell file: ${rel}`);
+      const text = bytes.subarray(2);
+      source = (bytes[0] === 0xfe ? Buffer.from(text).swap16() : text).toString('utf16le');
+    } else {
+      const sourceFile = /\.(?:[cm]?[jt]sx?|sh|bash|zsh|ps1|py|rb|go|rs|swift|java|kt|cs|c|h|cpp|hpp|ya?ml|toml|json|md|mdx|markdown|rst|adoc|txt)$/i.test(rel);
+      if (bytes.includes(0)) {
+        if (sourceFile) throw new Error(`unsupported source encoding: ${rel}`);
+        continue;
+      }
+      if (sourceFile) {
+        try { source = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+        catch { throw new Error(`unsupported source encoding: ${rel}`); }
+      } else source = bytes.toString('utf8');
+    }
+    if (pattern.test(source)) {
+      const content = rel.startsWith('.rules/') || /\.(?:md|mdx|markdown|rst|adoc|txt)$/i.test(rel) ? source : maskHostPathComments(source, path);
+      count += [...content.matchAll(all)].length;
+    }
+  }
+  for (const check of checks) check();
+  if (gitFiles !== undefined && listGitFiles() !== gitFiles) throw new Error('source file list changed during scan');
+  return count;
 }
 
 /** Only the changed files (the self gate's argv) — same rules as the whole-tree walk. */
@@ -76,7 +240,7 @@ export function scanChangedHostPaths(root: string, files: readonly string[]): Ma
     if (rel.split('/').some(seg => SKIP_DIR.has(seg))) continue;
     const abs = join(root, rel);
     if (!existsSync(abs)) continue;
-    const hits = scanHostPathSource(readFileSync(abs, 'utf8'));
+    const hits = scanHostPathSource(readFileSync(abs, 'utf8'), rel);
     if (hits.length) entries.set(rel, hits);
   }
   return entries;
@@ -107,6 +271,8 @@ export function renderHostPathBaseline(entries: Map<string, number>): string {
 export type HostPathGateIo = {
   args?: readonly string[];
   cwd?: string;
+  /** Resource ledger override for isolated worlds; the CLI uses RESOURCE_FACTS_LEDGER or the normal state root. */
+  ledgerPath?: string;
   scan?: () => Map<string, Hit[]>;
   loadBaseline?: () => Map<string, number>;
   writeBaseline?: (entries: Map<string, number>) => void;
@@ -142,6 +308,7 @@ export function runHostPathLiteralGate(io: HostPathGateIo = {}): number {
         return 1;
       }
     }
+    // ps1-encoding: not-ps1 host path baseline text file
     (io.writeBaseline ?? ((e) => writeFileSync(join(root, BASELINE_FILE), renderHostPathBaseline(e))))(counts);
     log(`host-path-literal-gate: baseline updated — ${counts.size} files`);
     return 0;
@@ -166,4 +333,73 @@ export function runHostPathLiteralGate(io: HostPathGateIo = {}): number {
   return 0;
 }
 
-if (import.meta.main) process.exit(runHostPathLiteralGate({ args: process.argv.slice(2) }));
+export function runHostLiteralMetricsGate(io: HostPathGateIo = {}): number {
+  if (!io.args?.includes('--changed-files')) {
+    const log = io.log ?? console.log;
+    const error = io.error ?? console.error;
+    const root = io.cwd ?? ROOT;
+    const ledger = io.ledgerPath ?? (process.env.RESOURCE_FACTS_LEDGER?.trim() || resourceLedgerPath());
+    let pattern = METRIC_PATTERN;
+    let metricId = METRIC_ID;
+    try {
+      // The registry is a world-actor ledger, not the host-registry.yaml schema. Never turn a missing ledger into an empty registry.
+      const before = statSync(ledger);
+      if (!before.isFile() || before.size === 0) throw new Error('empty or non-file registry');
+      const rows = foldWorld(readResourceLedger(ledger), new Date()).actors.filter(a => a.kind === 'host' || a.kind === 'vm');
+      const after = statSync(ledger);
+      if (before.ino !== after.ino || before.size !== after.size || before.mtimeMs !== after.mtimeMs) throw new Error('registry changed while reading');
+      if (!rows.length || rows.some(a => !a.host)) throw new Error('empty or incomplete host registry');
+      const owners = new Map<string, (typeof rows)[number]>();
+      for (const row of rows) {
+        const key = registryHostName(row.host!);
+        const previous = owners.get(key);
+        if (!previous || (row.kind === 'host' && previous.kind !== 'host')) owners.set(key, row);
+      }
+      const actors = [...owners.values()].filter(a => a.registered && a.meta?.registryState !== 'retired' && a.meta?.registryState !== 'removed');
+      if (!actors.length) throw new Error('empty or incomplete host registry');
+      const aliases = actors.flatMap(a => Array.isArray(a.meta?.tags)
+        ? a.meta.tags.filter((tag): tag is string => typeof tag === 'string' && tag.startsWith('cloud-name:')).map(tag => registryHostName(tag.slice('cloud-name:'.length)))
+        : []);
+      const names = [...new Set([...METRIC_NAMES, ...actors.map(a => registryHostName(a.host!)), ...aliases])].sort();
+      const escaped = names.sort((a, b) => b.length - a.length || a.localeCompare(b)).map(n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+      const source = `(?<![a-z0-9._-])(?:${[...escaped, ...HOST_SHAPES].join('|')})(?![a-z0-9._-])`;
+      pattern = new RegExp(source, 'iu');
+      metricId = `v10-${createHash('sha256').update(`${pattern.source}/${pattern.flags}`).digest('hex').slice(0, 12)}`;
+    } catch (cause) {
+      log(`host-name-literal-registry: not-measured — ${cause instanceof Error ? cause.message : String(cause)}`);
+      if (cause instanceof Error && cause.message === 'invalid hostname in host registry') return 1;
+    }
+    let count: number;
+    try {
+      if (!io.ledgerPath && process.env.RESOURCE_FACTS_LEDGER) {
+        const metric = liveHostMetric();
+        pattern = metric.pattern;
+        metricId = metric.id;
+      }
+      count = countHostNames(root, pattern, ledger);
+    }
+    catch (cause) {
+      error('host-name-literal-coverage: not-measured — file scan failed');
+      error(`host-name-literal-metric: scan failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+      return 1;
+    }
+    log('host-name-literal-coverage: not-measured — live registry vocabulary and complete file coverage are not established');
+    log(`registered-host-name-literal-count: ${count}`);
+    log(`registered-host-name-literal-metric: ${metricId}`);
+    let baseline: unknown;
+    try { baseline = JSON.parse(readFileSync(join(root, 'scripts/host-name-literal-baseline.json'), 'utf8')); }
+    catch { error('host-name-literal-metric: baseline missing or invalid'); return 1; }
+    if (!baseline || typeof baseline !== 'object' || !('metric' in baseline) || !('count' in baseline) || !('owner' in baseline)
+      || baseline.metric !== metricId || !Number.isSafeInteger(baseline.count) || (baseline.count as number) < 0
+      || typeof baseline.owner !== 'string' || !/^[A-Z][A-Z0-9_-]*$/.test(baseline.owner)) {
+      error('host-name-literal-metric: incompatible or invalid baseline'); return 1;
+    }
+    if (count > (baseline.count as number)) {
+      error(`host-name-literal-increase: owner=${baseline.owner} baseline=${baseline.count} current=${count} increase=${count - (baseline.count as number)}`);
+      return 1;
+    }
+  }
+  return runHostPathLiteralGate(io);
+}
+
+if (import.meta.main) process.exit(runHostLiteralMetricsGate({ args: process.argv.slice(2) }));

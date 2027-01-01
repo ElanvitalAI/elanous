@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/GOAL-POST-LAND-SCORER-SETTLES-SECURITY4-PROOF": {
+      "expect": "green",
+      "greenSince": "POST-LAND-SCORER-SETTLES-SECURITY4",
+      "reason": "The judge simulation device registers and runs the post-land scorer settlement scene."
+    }
+  }
+}

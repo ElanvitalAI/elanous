@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-60926-PROOF": {
+      "expect": "green",
+      "greenSince": "REBUILD-PR-60926",
+      "reason": "Unnamed start-limit outcomes retain original reason and goal/batch/host identifiers without false repetition, while a single carded unnamed failure still retries via sendGoal."
+    }
+  }
+}

@@ -7,7 +7,7 @@ import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 const id = 'FU-MAIN-4085BA951614558F10FD';
 const file = 'scripts/ci-typecheck-changed.test.ts';
-const filter = '승격 PWA 검사는|혼합 변경은|JSX .tsx optional|승격 기준 진단을|승격은 기준';
+const filter = '승격 PWA 검사는|혼합 변경은|JSX .tsx optional|refused baseline slot is unmeasured rather than a confirmed regression|승격은 기준';
 const repo = resolve(import.meta.dir, '../../../..');
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{

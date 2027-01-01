@@ -8,6 +8,7 @@ import {
   decideMapReduce, loadMapReducePolicy, reduceRows, runMapReduceMap, splitShards, type MapReducePorts, type MapResult,
   type ReduceStrategy, type ShardRun,
 } from '../worker/map-reduce.js';
+import { rightsOf, type MemberRights } from '../worker/local-member.js';
 import type { ChildResult, OverflowHost, SubagentEnvelope } from '../worker/subagent-scale-out.js';
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -37,13 +38,14 @@ function runArgv(argv: readonly string[], signal?: AbortSignal): Promise<ChildRe
 }
 
 /** The live ports (default · no shadow). */
-export async function liveMapReducePorts(): Promise<MapReducePorts> {
+/** `rights` = those of the graph that calls. Work of a graph that is not ours stays on this machine and starts no command. */
+export async function liveMapReducePorts(rights: MemberRights = 'look'): Promise<MapReducePorts> {
   const { liveSubagentCeiling, loadSubagentScaleOutPolicy } = await import('../worker/subagent-scale-out.js');
   const { captureLiveUniverse } = await import('../worker/remote-universe.js');
   const overflow = await import('../worker/subagent-overflow.js');
   const nested = Number(process.env.ELANOUS_SUBAGENT_DEPTH ?? '0') >= 1;
   const o = loadSubagentScaleOutPolicy().overflow;
-  const port = nested ? null : overflow.activeSubagentOverflow() ?? overflow.createLiveSubagentOverflow({ timeoutMs: o.remoteTimeoutMin * 60_000 });
+  const port = nested || rights !== 'ours' ? null : overflow.activeSubagentOverflow() ?? overflow.createLiveSubagentOverflow({ timeoutMs: o.remoteTimeoutMin * 60_000 });
   let snapshot: readonly OverflowHost[] = [];
   try { snapshot = port ? await port.hosts() : []; } catch { snapshot = []; }
   const live: Record<string, number> = {};
@@ -56,10 +58,9 @@ export async function liveMapReducePorts(): Promise<MapReducePorts> {
     },
     hosts: () => snapshot.map((h) => ({ ...h, freeSlots: Math.max(0, h.freeSlots - (live[h.name] ?? 0)) })),
     runLocal: async (env: SubagentEnvelope, signal?: AbortSignal) => {
-      if (env.argv) return runArgv(env.argv, signal);
-      const { dispatchAgent } = await import('../skills/tools/agent.js');
-      const r = await dispatchAgent({ description: env.description, prompt: env.prompt, subagent_type: env.subagentType, run_in_background: false }, { awaitResult: true, ...(signal ? { signal } : {}) });
-      return { ok: true, output: r.output };
+      if (env.argv) return rights === 'ours' ? runArgv(env.argv, signal) : { ok: false, output: 'not started: a graph that does not come with Elanous starts no command here' };
+      const { runLocalMember } = await import('../worker/local-member.js');
+      return runLocalMember(env, rights, signal);
     },
     runRemote: async (env, host, target, signal, capture) => {
       if (!port) throw new Error('no overflow port');
@@ -69,7 +70,7 @@ export async function liveMapReducePorts(): Promise<MapReducePorts> {
   };
 }
 
-export function createMapReduceMapHandler(ports: () => MapReducePorts | Promise<MapReducePorts> = liveMapReducePorts): InProcessHandler {
+export function createMapReduceMapHandler(ports: (rights: MemberRights) => MapReducePorts | Promise<MapReducePorts> = liveMapReducePorts): InProcessHandler {
   return async (context: InProcessHandlerContext) => {
     const raw = (context.nodeInput ?? context.input ?? {}) as Record<string, unknown>;
     const policy = loadMapReducePolicy();
@@ -81,7 +82,7 @@ export function createMapReduceMapHandler(ports: () => MapReducePorts | Promise<
     }
     const reduceAs = (typeof raw.reduce === 'string' ? raw.reduce : policy.reduce.default) as ReduceStrategy;
     const map = await runMapReduceMap({
-      shards: split.shards, run, ports: await ports(), policy,
+      shards: split.shards, run, ports: await ports(rightsOf(context.ourRun)), policy,
       ...(context.signal ? { signal: context.signal } : {}),
       ...(typeof raw.description === 'string' ? { description: raw.description } : {}),
       onProgress: (p) => {

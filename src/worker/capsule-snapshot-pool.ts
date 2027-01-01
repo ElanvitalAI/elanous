@@ -51,6 +51,9 @@ function linkDependencies(modules: string, tree: string, links: Record<string, s
   visit(modules, destination, '');
 }
 
+/** A lock of its own. The cleanup of old work folders holds `pool.lock` while it measures every one of them, and it touches no snapshot.
+ *  12-29: on one server it held it for 17 minutes, and every body that needed a snapshot was refused after five. */
+export const SNAPSHOT_LOCK = 'snapshots.lock';
 const rootOf = (stateRoot: string) => fs.join(stateRoot, 'capsule-ws');
 const validSha = (sha: string) => { if (!/^[a-f0-9]{40}$/.test(sha)) throw Error('Expected a pinned commit SHA'); };
 export function capsuleWorkspaceRows(stateRoot = elanousStateRoot()): CapsuleWorkspaceRow[] {
@@ -71,7 +74,7 @@ export function createSnapshotPool(source: CapsuleSnapshotSource, owner: string,
   const root = rootOf(stateRoot);
   const value = (key: string) => opsNumber(`capsule-snapshot-pool.yaml#${key}`, stateRoot);
   const locked = async <T>(fn: () => Promise<T>): Promise<T> => {
-    const unlock = await fs.lock(fs.join(root, 'pool.lock'), value('lock_wait_ms'), value('lock_poll_ms'));
+    const unlock = await fs.lock(fs.join(root, SNAPSHOT_LOCK), value('lock_wait_ms'), value('lock_poll_ms'));
     try { return await fn(); } finally { unlock(); }
   };
   const save = (row: CapsuleWorkspaceRow) => fs.atomic(fs.join(root, 'rows', `${row.id}.json`), row);
@@ -120,7 +123,7 @@ export function createSnapshotPool(source: CapsuleSnapshotSource, owner: string,
   const reconcile = async (head: string, cut: string, queued: readonly string[]) => {
     [head, cut, ...queued].forEach(validSha);
     return locked(async () => {
-      const wanted = new Set([head, cut, ...queued.slice(0, value('warm_count'))]);
+      const wanted = new Set([head, cut]);
       for (const s of snapshotInventory(stateRoot, head, cut).snapshots) if (s.evictable && !wanted.has(s.sha)) fs.remove(fs.join(root, 'snap', s.sha));
       // Dependencies remain pinned by every surviving snapshot, even one awaiting recovery.
       const collectDependencies = () => {

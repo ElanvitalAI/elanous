@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { join } from 'node:path';
 import { failures, isHealFailure, sweepFailures } from '../../../kit/failure-inbox/index.js';
+import { failingFile } from '../../../kit/failure-inbox/close-evidence.js';
 import { loadIncidentPolicy, raise, readIncidents } from '../../../kit/incident/index.js';
 import { resourceFacts } from '../../../kit/resource-facts/index.js';
 import { closeRequest, loadRailPolicy, openRequest } from '../../../kit/stage-ledger/rail.js';
@@ -40,18 +41,37 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.equal(lines.length, 0, 'two canaries are still at work');
     text = Object.fromEntries(hosts.map(h => [h, PUSH]));
     for (const [sha, host, n] of started.splice(0)) await observeCanary(root, sha!, host!, Number(n), ports);
+    await sweepFailures(root);
     const heal = ours().filter(isHealFailure), repair = ours().filter(f => !isHealFailure(f));
+    // Tests only: origin/main's fleet-canary.ts reportProbe (lines 709-713) records each cause,
+    // and failure-inbox/index.ts classify assigns repair failures to RECOVERY (line 512).
+    // The PR body must state this too: a source comment does not satisfy the proof-only gate.
+    // Keep independent promises in the same walk so one failure does not hide another.
+    const cases = [
+      { part: 'E1.1 같은 까닭 두 건', event: repair.map(f => f.count), expect: [2] },
+      { part: 'E1.2 서버 탓 전달', event: heal.map(f => f.owner), expect: ['HEAL', 'HEAL'] },
+      { part: 'U1.2 실제 수확 알림', event: lines, expect: [['DIRECTOR', `카나리 0/3 · 설치 ${first.slice(0, 12)} · S2/host/unreachable (four) · S8/ship/push-refused 2건 (two, three)`]] },
+    ];
+    const errors = cases.flatMap(({ part, event, expect }) =>
+      JSON.stringify(event) === JSON.stringify(expect) ? [] : [`${part}: expected ${JSON.stringify(expect)}, observed ${JSON.stringify(event)}`]);
+    if (errors.length) throw Error(errors.join('\u2028'));
     assert.ok(heal.length >= 1 && heal.every(f => f.signature!.includes('unreachable')), 'the server goes to HEAL');
-    assert.deepEqual(repair.map(f => [f.kind, f.count, f.ref]), [['other', 2, 'fleet-canary']], 'one cause, one record, counted');
+    assert.deepEqual(repair.map(f => [f.kind, f.count, f.ref]), [['test', 2, 'fleet-canary']], 'one cause, one record, counted');
+    assert.equal(failingFile(repair[0]!), null, 'a canary cause is not a failing test file');
+    assert.ok(heal.every(f => f.kind === 'host'), 'server failures keep the host kind');
     assert.match(repair[0]!.evidence!, /cannot lock ref/);
     assert.equal(lines.length, 1);
     assert.equal(lines[0]![0], 'DIRECTOR');
     assert.match(lines[0]![1]!, /^카나리 0\/3 · 설치 a{12} · .*unreachable \(\w+\) · .* 2건 \(\w+, \w+\)$/);
     assert.deepEqual(open(), ['fleet-canary-host-unreachable'], 'the incident has the name of its cause, not of its install');
-    await sweepFailures(root);
     assert.equal(ours().find(f => f.id === repair[0]!.id)!.owner, 'RECOVERY');
     await settleCanary(root, first, ports);
     assert.deepEqual([lines.length, ours().find(f => f.id === repair[0]!.id)!.count], [1, 2], 'nothing is said twice');
+    assert.deepEqual(ours().map(f => f.id).sort(), [...heal, ...repair].map(f => f.id).sort(), 'replaying settlement preserves every failure identity');
+    assert.deepEqual(ours().map(f => f.count).sort(), [1, 1, 2], 'replaying settlement preserves the count of each failure');
+    await sweepFailures(root);
+    assert.deepEqual(ours().filter(f => !isHealFailure(f)).map(f => [f.id, f.owner, f.count]), [[repair[0]!.id, 'RECOVERY', 2]], 'repeated routing keeps the same counted repair');
+    assert.deepEqual(ours().filter(isHealFailure).map(f => f.owner), ['HEAL', 'HEAL'], 'repeated routing keeps both host failures with HEAL');
 
     // 2. The process of one observing probe dies, so its install never has three results: a later install says so. A refused letter is sent again.
     const pass = (sha: string, n: number, observed: boolean) => { const db = canaryLedger(root); try {
@@ -71,6 +91,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     await settleCanary(root, third, ports);
     assert.deepEqual(lines.slice(1).map(l => l[1]), [`카나리 2/3 · 설치 ${'b'.repeat(12)} · 결과 없음 (-)`, `카나리 3/3 · 설치 ${'e'.repeat(12)}`, `카나리 3/3 · 설치 ${'c'.repeat(12)}`]);
     assert.deepEqual(open(), [], 'the newest build that passes all three closes them');
+    await settleCanary(root, third, ports);
+    assert.equal(lines.length, 4, 'replaying the completed newest install sends no duplicate notification');
+    assert.deepEqual(open(), [], 'replaying settlement does not reopen resolved incidents');
     ctx.recorder.step('canary-fail-reaches-its-owner');
     return { ok: true };
   },

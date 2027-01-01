@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: MAP-PLACE-BOOK-KNOWS-BUILDINGS
+    module: src/ux-sim/sim-world/nexus/map-place-book-knows-buildings.ts

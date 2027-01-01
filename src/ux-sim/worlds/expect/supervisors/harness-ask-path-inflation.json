@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "entries": {
-    "supervisors/HARNESS-ASK-PATH-INFLATION": {
+    "supervisors/HARNESS-ASK-PATH-INFLATION-SUPERVISORS": {
       "expect": "green",
       "greenSince": "2026-12-14",
       "reason": "Five authored targets pass with file-specific read and write limits."

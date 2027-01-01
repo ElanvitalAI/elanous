@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LEDGER-DECIDES-WITHOUT-A-COPY
+    module: src/ux-sim/sim-world/supervisors/LEDGER-DECIDES-WITHOUT-A-COPY.ts

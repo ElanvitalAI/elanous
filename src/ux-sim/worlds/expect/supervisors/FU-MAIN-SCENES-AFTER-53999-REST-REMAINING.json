@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-SCENES-AFTER-53999-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-31 FU-MAIN-SCENES-AFTER-53999-REST-REMAINING",
+      "reason": "HOT-FILE-SPLIT-ELAN-SIM-SIM-TEST-C09C76 remains pinned, split module structural receipts (line counts, reference graph, 0 cycles) are recorded, and DSP-LINT-REFUSED passes at the real elan-sim door."
+    }
+  }
+}

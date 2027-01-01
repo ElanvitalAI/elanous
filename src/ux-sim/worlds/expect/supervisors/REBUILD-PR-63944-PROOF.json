@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-63944-PROOF": {
+      "expect": "green",
+      "reason": "The existing saved-mail chat scene exercises both formats and their boundaries.",
+      "greenSince": "2026-12-31",
+      "productFiles": [
+        "src/boot/daemon-tools/read.ts",
+        "src/extractors-mail.ts",
+        "src/extractors-msg.ts",
+        "src/extractors-mail-rtf.ts"
+      ]
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WORKSPACE-COMPANY-FIRST": {
+      "expect": "green",
+      "reason": "A company workspace has members, roles, a vault, a spending limit and a record, and the same one answers every studio. A member sees only the role, and a removed member is refused at the next question.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

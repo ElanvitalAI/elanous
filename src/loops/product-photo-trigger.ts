@@ -3,7 +3,7 @@ import { constants, readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { open, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { dispatchGraphTriggerRun, type DispatchGraphTriggerRunInput } from './graph-trigger-dispatch.js';
+import type { dispatchGraphTriggerRun, DispatchGraphTriggerRunInput } from './graph-trigger-dispatch.js';
 
 /** Read the chosen folder from the existing storyboard policy. An absent selection never scans. */
 export function productPhotoFolder(policyPath: string): string | undefined {
@@ -59,7 +59,8 @@ export async function dispatchProductPhotos(options: {
   const results = [];
   for (const input of options.prepare ? await options.prepare(inputs) : inputs) {
     if (options.beforeDispatch && !(await options.beforeDispatch(input))) continue;
-    results.push(await (options.dispatch ?? dispatchGraphTriggerRun)(input, {
+    const dispatch = options.dispatch ?? (await import('./graph-trigger-dispatch.js')).dispatchGraphTriggerRun;
+    results.push(await dispatch(input, {
       registryRoot: options.registryRoot, stateRoot: options.stateRoot, graphRunOptions: options.graphRunOptions,
     }));
   }

@@ -50,6 +50,19 @@ test('split /now scans read independent core and operational sources', () => {
   expect(operations.events).toEqual([]);
 });
 
+test('contextNow answer keeps its observation timestamp as structured data', () => {
+  const answer = contextNow({ topic: 'typed-context' }, {
+    now: () => new Date(at),
+    version: () => '0.3.11',
+    checklist: version => ({ version, released: '', dev: '', items: [], history: [] }),
+    decisions: () => [],
+    seatEntries: () => [],
+    events: () => [],
+    ...noOperations,
+  });
+  expect(answer.at).toBe(at);
+});
+
 test('ASK-OP bundle selects required cells with source and read time, within limit', () => {
   const snapshot: ContextNowAnswer = { at, topic: null, guide: [], events: [], facts: [
     { kind: 'version', version: '0.2.39', source: 'elanous://release/0.2.39/checklist' },
@@ -620,10 +633,17 @@ test('authenticated HTTP and chat runtime return the same JSON from isolated rel
     const response = await run(request({ authorization: 'Bearer owner-token' }));
     expect(response?.status).toBe(200);
     const http = await response?.json();
-    const chat = await runtime.run({ topic: 'K6' }, { surface: 'skill' });
+    const chat = await runtime.run({ topic: 'K6' }, { surface: 'skill' }) as ContextNowAnswer;
+    // Each surface samples the clock independently; parity covers everything except the observation minute.
+    const { at: httpAt, ...httpContent } = http;
+    const { at: chatAt, ...chatContent } = chat;
+    const { at: toolAt, ...toolContent } = await core.dispatch('context_now', { topic: 'K6' }) as ContextNowAnswer;
+    for (const observedAt of [httpAt, chatAt, toolAt]) {
+      expect(observedAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\.000Z$/);
+    }
     // CTX5B: the daemon answer always names its audience (operator → hiddenCount 0); chat/tool surfaces return the bare answer.
-    expect(http).toEqual({ ...chat, audience: 'operator', hiddenCount: 0 });
-    expect(await core.dispatch('context_now', { topic: 'K6' })).toEqual(chat);
+    expect(httpContent).toEqual({ ...chatContent, audience: 'operator', hiddenCount: 0 });
+    expect(toolContent).toEqual(chatContent);
     expect(http.facts.map((fact: { kind: string }) => fact.kind)).toEqual(['cell', 'seat']);
     expect(http.events).toHaveLength(1);
     expect(http.guide).toHaveLength(1);

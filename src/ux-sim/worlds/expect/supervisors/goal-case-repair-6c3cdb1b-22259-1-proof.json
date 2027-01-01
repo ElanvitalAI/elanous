@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-6C3CDB1B-22259-1-PROOF": {
+      "expect": "green",
+      "reason": "Discovery and activation enforce the restricted studio boundary and recover failed updates.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

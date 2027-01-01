@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/ELAN-ASK-RUN-620CB6A0-633E-4C62-8637-670E8F420480-C2": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The existing Windows receipt planning scene remains green."
+    }
+  }
+}

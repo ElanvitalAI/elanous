@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: QUEUED-CHECKS-KEEP-SPOTS
+    module: src/ux-sim/sim-world/supervisors/queued-checks-keep-spots.ts

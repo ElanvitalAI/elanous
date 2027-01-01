@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63244-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real app card offers selected error lines as a draft without sending."
+    }
+  }
+}

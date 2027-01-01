@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-LINE-IS-READ-THEN-SHOWN": {
+      "expect": "green",
+      "greenSince": "GUEST-LINE-IS-READ-THEN-SHOWN",
+      "reason": "A real device on the real door, the real planner rule, the shipped graph and the real page of the guest book, with a made-up model."
+    }
+  }
+}

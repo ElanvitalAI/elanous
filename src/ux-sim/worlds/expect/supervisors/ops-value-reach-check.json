@@ -3,7 +3,7 @@
   "entries": {
     "supervisors/OPS-VALUE-REACH-CHECK": {
       "expect": "green",
-      "reason": "Partial evidence only: known launch reach metadata and malformed reach refusal; full cell is not yet complete.",
+      "reason": "OPS-VALUE-REACH-CHECK and REMAINING-U1 synthetic checks: reach declarations, named refusals (undeclared, unlisted launch, server body reading headquarters-only), and HQ-to-empty-host launch propagation.",
       "greenSince": "OPS-VALUE-REACH-CHECK partial"
     }
   }

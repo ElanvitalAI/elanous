@@ -1,0 +1,30 @@
+# Settings › Docker on Windows (apps/desktop/src/container-engine.ts): what the person is told before the press, and the clocks.
+# Nothing here starts by itself: every step begins with the person's press.
+version: 1
+# What is fetched and what stays on disk, in MB. engine = Docker's own package list and a new Windows 11 (2026-12-30: 85 / 356).
+# linux = Ubuntu, seen on that Windows (about 800 MB; its file alone is 418 MB). wsl = Microsoft's file for x64 (3.0.5: 368 MB).
+# Disk: free space of C: on a clean Windows 11 before and after each step (2026-12-30: WSL 2189, Ubuntu 1708, engine 535; 4.4 GB in all).
+sizes:
+  engine: { download_mb: 85, disk_mb: 540 }
+  linux: { download_mb: 800, disk_mb: 1710 }
+  wsl: { download_mb: 370, disk_mb: 2190 }
+# Measured on the same Windows: WSL 63 s, Ubuntu 69 s, engine 34 s. Rounded up, because a line at home is slower.
+usual_minutes: { wsl: 2, linux: 3, engine: 1 }
+distribution: Ubuntu
+linux_user: elanous
+# Windows stops Ubuntu 10 to 20 seconds after its last program (measured 2026-12-30). The look at running apps must stay rarer than
+# that, or the look itself would keep Ubuntu on for somebody who runs no app.
+watch:
+  list_ms: 10000
+  apps_ms: 30000
+hold:
+  check_seconds: 10
+  engine_wait_seconds: 90
+card:
+  progress_ms: 2000
+timeouts:
+  look_ms: 60000
+  address_ms: 1500
+  windows_ms: 1800000
+  linux_ms: 3600000
+  restart_seconds: 5

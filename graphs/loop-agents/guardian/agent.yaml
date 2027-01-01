@@ -44,7 +44,9 @@ rights: { profile: coordinator, also: [rights.yaml] }
 # GUARDIAN-CAPACITY-DOOR (대표 12-01 «요구사항을 던지면 늘려줘야 · 머신 현황도 알고 있어야»): a mail to GUARDIAN with a door ref
 # (res:status · res:gate:<n> · res:need · res:release:<host>) is executed in the same tick through the rights above and answered with
 # the receipt — no LLM turn (kit/mail-act-door · own-inbox.ts) · money = graphs/policies/res-budget.yaml (over → one OP card).
-doors: [graphs/policies/doors/resource.yaml, graphs/policies/doors/guardian-levers.yaml]
+# ELAN-SIM-TRIAD-DOOR (대표 12-13 07:5x «3인방이 정식으로 진단과 수정에»): sim:verify:<INC-…> = 저장된 합성 장면을 다시 돌려 verify 행
+# (처방 verified 의 실행 영수 · graphs/policies/doors/sim.yaml) · 진단은 `eln sim elan auto --from-incident <key> --post --by GUARDIAN`.
+doors: [graphs/policies/doors/resource.yaml, graphs/policies/doors/guardian-levers.yaml, graphs/policies/doors/sim.yaml]
 supervisor:
   duty: escalation-parent   # FEDERATION-YAML-1201 (대표 12-01 20:5x): L0 = OP — resource-supervision now names GUARDIAN itself (org map default), so it resolved to its own L0 · 돈 카드 = OP
   # CORE D18 — the graphs this agent supervises are the top-level `supervises:` (one place · lint checks the pair)
@@ -113,6 +115,7 @@ policies:   # tier ① — the only numbers (src/guardian-agent/def.ts gp() · c
   sub_tick_budget_sec: 60   # GUARDIAN-V4: one sub's tick is bounded by this — past it only that sub is marked failed (the body and the others go on)
   sub_retry_max: 1   # GUARDIAN-V4: a sub that threw / ran out of budget is retried this many times in the same tick, then it is an incident
   sub_detached: 1   # GUARDIAN-V4 / LOOP-V4-WAVE2-GUARDIAN: 1 = the due subs leave the pulse as detached child jobs (`eln loop guardian sub <id>`) and are harvested next pulse · 0 = inline
+  pulse_cases_tail_bytes: 65536 # Bounded case ledger scan; follow-up of #57921.
   pulse_run_max_sec: 1200   # Maximum wall time for one pulse.
   pulse_budget_sec: 240   # GUARDIAN-PULSE-BUDGET: past this no further sub or brain turn starts this pulse (deferred → due next pulse) · the trigger node kills at 600 s (graphs/triggers/recipes.yaml guardian-pulse) — 240 + one running sub + two brain turns (brain_timeout_sec) stays under it
   pulse_mail_end_sec: 480   # answering mail, with the commands an answer runs, ends this long after the pulse began: the trigger node kills the pulse at 600 s
@@ -365,6 +368,15 @@ kpis:
   - { name: host_load_per_cpu, organ: supply, consumer: GUARDIAN, tier: info, at_most: $policies.host_load_per_cpu_max, unit: "load/ncpu" }
   - { name: ops_install_lag_min, organ: body, consumer: GUARDIAN, by_graph: rail-on-condition, tier: info, at_most: $policies.ops_install_lag_min, unit: min }
   - { name: hq_cpu_s_per_h, organ: supply, consumer: GUARDIAN, tier: info, at_most: $policies.hq_cpu_budget_seconds_per_hour, unit: "CPU-s/h" }
+  - { name: queued_while_room_min, organ: supply, consumer: GUARDIAN, gap: GUARDIAN-IDLE-WHILE-QUEUED, tier: info, at_most: 0, unit: "분" }
+  - { name: local_load_spread, organ: supply, consumer: GUARDIAN, gap: GUARDIAN-IDLE-WHILE-QUEUED, tier: info, at_most: 1, unit: "비율" }
+  - { name: cap_demand_fill_ratio, organ: supply, consumer: GUARDIAN, gap: CAP-VIEW-WORLD-HOST, tier: info, at_least: 0, unit: "비율" }
+  - { name: warm_idle_share, organ: capacity, consumer: GUARDIAN, gap: CAP-VIEW-WORLD-HOST, tier: info, at_most: 1, unit: "비율" }
+  - { name: unready_admissions, organ: supply, consumer: GUARDIAN, gap: CAP-VIEW-WORLD-HOST, tier: info, at_most: 0, unit: "호스트" }
+  - { name: spot_share_paid_hours, organ: supply, consumer: GUARDIAN, gap: CAP-VIEW-WORLD-HOST, tier: info, at_most: 1, unit: "비율" }
+  - { name: vm_spend_month_pace, organ: supply, consumer: GUARDIAN, gap: CAP-VIEW-WORLD-HOST, tier: info, at_most: 1, unit: "비율" }
+  - { name: fixed_vm_count, organ: supply, consumer: GUARDIAN, gap: CAP-VIEW-WORLD-HOST, tier: info, at_most: 0, unit: "VM" }
+  - { name: local_first_violations, organ: supply, consumer: GUARDIAN, gap: CAP-VIEW-WORLD-HOST, tier: info, at_most: 0, unit: "건" }
   - { name: orphans_over_2h, organ: hygiene, consumer: GUARDIAN, tier: info, at_most: $policies.orphans_over_2h_max, unit: "개" }
   - { name: host_baseline_drift, organ: hygiene, consumer: GUARDIAN, gap: GUARDIAN-LOAD-REBALANCE, tier: info, at_most: $policies.host_baseline_drift_max, unit: "항목" }   # STATE-CONVERGE 기준선관
   - { name: supply_lag_min, organ: supply, consumer: GUARDIAN, gap: GUARDIAN-LOAD-REBALANCE, tier: info, at_most: $policies.supply_lag_max_min, unit: "분" }   # PIPELINE-RNR: 공급 지연(COS desired 상한 → stage-slots 관측 cap) · 측정 = 상황판 pipelineSupplyLagMaxMin
@@ -444,6 +456,9 @@ supervises:
   - { graph: hq-backup-chain-tail, file: triggers/hq-backup-chain-tail.yaml, kpis: [] }
   - { graph: latest-refresh, file: triggers/latest-refresh.yaml, kpis: [] }
   - { graph: member-signup-digest, file: triggers/member-signup-digest.yaml, kpis: [] }
+  - { graph: ios-build-check, file: triggers/ios-build-check.yaml, kpis: [] }
+  - { graph: mac-helper-check, file: triggers/mac-helper-check.yaml, kpis: [] }
+  - { graph: members-watch, file: triggers/members-watch.yaml, kpis: [] }
   - { graph: rail-on-condition, kpis: [] }
   - { graph: spot-checkpoint, kpis: [] }
   - { graph: cos-capacity, file: ops/cos-capacity.yaml, kpis: [] } # Registers the COS inspector if absent.
@@ -519,7 +534,8 @@ supervises:
   - { graph: guardian-pod-pool-gate, file: ops/guardian-pod-pool-gate.yaml, kpis: [unnormalized_cases] }   # GUARDIAN-POD-POOL-GATE-WIRE (12-17) · 은퇴한 pool-gate.py 대체 · RED 멤버 :0 · 초록 복귀 · 공유 config 잠금 CAS
   # ── HQ-STANDBY-READINESS-GRAPH (대표 12-01 08:4x «본부 이사 점검 태세») — 대기 본부 준비도 ⊕ 주간 전환 연습 (each graph names loop:guardian@1 back) ──
   - { graph: hq-standby, kpis: [subs_kpi_breached] }                 # 대기 본부 준비도 6칸 → 상황판 «대기 본부» ⊕ 사건 hq-standby-not-ready
-  - { graph: hq-standby-drill, kpis: [subs_kpi_breached] }           # 대기 본부 계획 전환 연습(일 05:30) → DRILL.tsv
+  - { graph: hq-standby-drill, kpis: [subs_kpi_breached] }           # 대기 본부 계획 전환 연습(일 15:00) → DRILL.tsv
+  - { graph: hq-restore-trial, kpis: [subs_kpi_breached] }           # 매일 백업 사본을 일요일 07:30 에 실제로 풀어 본다 → loops/hq-restore-trial/trials.jsonl
   - { graph: hq-golden-daily, kpis: [subs_kpi_breached] }            # 본부 골든 이미지 하루 1회(05:10) → golden-ledger.tsv (DR-GOLDEN-IMAGE)
   - { graph: cred-vault-sync, kpis: [subs_kpi_breached] }            # DR 자격 묶음 30분 동기(GCS ⊕ 거울 · 실패=실패) → cred-state/status.json (POST-LAND-CORE-45959)
   - { graph: hq-unhealthy, kpis: [unnormalized_cases] }   # HQ-MAINT-EVENT-TRIGGER (hq.unhealthy · scope host · 감독 GUARDIAN)
@@ -941,6 +957,31 @@ subs:   # GUARDIAN-LOAD-REBALANCE (CEO 12-09 14:2x «조력자가 너무 많으�
               to: OP
               body: "[수호자·열쇠지기 · 원격 임대 만료] {id} — {facts.deadLeases|join:,}{?act.line: · {act.line|slice:200}}. 만료 임대는 그 호스트의 키 해석을 닫아 매 턴을 실패시킨다 — 허용 목록에 없으면 `eln secret lease <ENV> --to {id}` 의 허용 여부는 OP 결정."
               log: "remote-lease {id}"
+        watched-lease-live:   # LEASE-SPEAKS-BEFORE-IT-ENDS — every static lease in HQ's ledger whose computer is in service, tab host or not
+          rows: watched-lease
+          normal_if: { status: [ok] }
+          why: "{facts.why}{?act.ran: · {act.line|slice:160}}"
+          act: { action: lease-renew, when: { facts: { near: [near] } }, retry_min: $policies.remote_cred_retry_min, mark: "lease-renew:{id}", normalizes: true }
+          cards:
+            - action: remote-cred-card
+              when: { facts: { near: [near] } }
+              after_failed_act: true
+              every_h: $policies.remote_cred_card_every_h
+              mark: "lease-ending:{id}"
+              key: "guardian-lease-ending:{id}:{day}"
+              ref: key
+              to: OP
+              body: "[GUARDIAN · a key lease is about to end] {id}: {facts.deadLeases|join:, } ends at {facts.endsAt} and its renewal did not work{?act.line: ({act.line|slice:200})}. Renew it at HQ with `eln secret lease <ENV> --to {id} --renew`, or take it back with `eln secret lease revoke`."
+              log: "lease-ending {id}"
+            - action: remote-cred-card
+              when: { facts: { past: [past] } }
+              every_h: $policies.remote_cred_card_every_h
+              mark: "lease-ended:{id}"
+              key: "guardian-lease-ended:{id}:{day}"
+              ref: key
+              to: OP
+              body: "[GUARDIAN · a key lease has ended] {id}: {facts.ended|join:, } (since {facts.endsAt}). Nothing renews it by itself any more. Renew it at HQ with `eln secret lease <ENV> --to {id} --renew` if this computer still needs the key, or take it back with `eln secret lease revoke`."
+              log: "lease-ended {id}"
         secret-exposure:
           rows: exposure   # the secret-exposure scan (shadow) — a row is gone when the scan no longer sees it
           normal_if: { status: [ok] }
@@ -993,6 +1034,11 @@ subs:   # GUARDIAN-LOAD-REBALANCE (CEO 12-09 14:2x «조력자가 너무 많으�
         normal: "no remote tab host holds an expired (or inside remote_lease_renew_before_h) static lease — a lapsed lease fails its key resolver closed"
         normalize: [lease-renew]
         out_of_policy: "the lease is not allow-listed for that host (eln secret lease refuses) — whether it may go there is OP's decision"
+        escalate: { to: OP, sla_min: $policies.remote_cred_retry_min }
+      - id: watched-lease-live   # LEASE-SPEAKS-BEFORE-IT-ENDS
+        normal: "no static lease in HQ's ledger for a computer in service has ended or ends within remote_lease_renew_before_h, whether or not that computer is a tab host"
+        normalize: [lease-renew]
+        out_of_policy: "the renewal was refused or the lease had already ended — whether the computer still needs the key is OP's decision; a lease that ended is never issued again by itself"
         escalate: { to: OP, sla_min: $policies.remote_cred_retry_min }
       - id: secret-exposure
         normal: "no secret-shaped string in logs · decisions · context"
@@ -1375,6 +1421,8 @@ voice:   # tier ③ — one LLM turn only when spoken to (eln loop agent guardia
       - "guardian-owner-account-dup:" # 주인 계정 중복 (보안)
       - "guardian-remote-cred:"       # 원격 자격 미러 (보안)
       - "guardian-remote-lease:"      # 원격 비밀 임대 허용 목록 (보안)
+      - "guardian-lease-ending:"      # a key lease about to end, renewal refused (security · beside guardian-remote-lease)
+      - "guardian-lease-ended:"       # a key lease that ended (security)
       - "guardian-fuel-dry:"          # 경로 가능 계정 0 (돈)
       - "guardian-fuel-floor:"        # 바닥 소진 (돈)
       - "guardian-vm-cred:"           # VM 시작 = 자격·권한 실패 (보안)

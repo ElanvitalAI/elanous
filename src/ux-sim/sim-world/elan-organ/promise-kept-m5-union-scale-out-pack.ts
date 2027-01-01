@@ -12,6 +12,11 @@ const EXPECTED_SCENES = [
   'M5-UNION-LESSON',
 ] as const;
 
+// Count identities, not receipt entries; blank identities cannot identify a member.
+export function distinctMemberIds(entries: readonly { part?: string }[]): string[] {
+  return [...new Set(entries.map(entry => entry.part).filter((id): id is string => typeof id === 'string' && id.trim().length > 0))];
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'PROMISE-KEPT-M5-UNION-SCALE-OUT-PACK',
@@ -61,16 +66,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const row = rows[0];
       const parts = row?.details?.parts ?? [];
       const partHosts = [...new Set(parts.map(p => p.host).filter((h): h is string => typeof h === 'string' && h.length > 0))];
+      const partIds = distinctMemberIds(parts);
       const members = row?.details?.aggregate?.members ?? [];
       const memberHosts = [...new Set(members.map(m => m.host).filter((h): h is string => typeof h === 'string' && h.length > 0))];
+      const memberIds = distinctMemberIds(members);
 
       const receiptOk = rows.length === 1
         && row?.status === 'PASS'
         && typeof row?.host === 'string' && row.host.length > 0
         && parts.length >= 5
+        && partIds.length >= 5
         && parts.every(p => typeof p.host === 'string' && p.host.length > 0)
         && partHosts.length >= 2
         && members.length >= 5
+        && memberIds.length >= 5
         && members.every(m => typeof m.host === 'string' && m.host.length > 0)
         && memberHosts.length >= 2;
 
@@ -80,8 +89,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         receipts: rows.length,
         host: row?.host ?? null,
         parts: parts.length,
+        partIds,
         partHosts,
         members: members.length,
+        memberIds,
         memberHosts,
       });
       ctx.recorder.event('simkit.metric', {
@@ -94,7 +105,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       if (!receiptOk) {
         return simWorldFailure(
           'union-scale-out receipt missing N>=5 members across >=2 distinct hosts',
-          JSON.stringify({ receipts: rows.length, host: row?.host, parts: parts.length, partHosts, members: members.length, memberHosts }),
+          JSON.stringify({ receipts: rows.length, host: row?.host, parts: parts.length, partIds, partHosts, members: members.length, memberIds, memberHosts }),
         );
       }
       return { ok: true };

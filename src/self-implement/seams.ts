@@ -1,3 +1,4 @@
+import { selectCommitFiles, topLeftovers } from '../worker/commit-file-selector.js';
 import { findGitDir } from '../git-fs/locate.js';
 // self-implement 실 seam 어댑터 (2026-07-19 · P1) — 오케스트레이터의 각 단계를 실제
 // 재사용 함수에 연결한다. 미션 plan/build 코드 무접촉(함수만 호출·조사 실측).
@@ -92,7 +93,8 @@ import { GoalRunStore, type GoalPriorRuns } from './goal-run-store.js';
 import { addedExportedFunctionParameters, removedExportedSymbols, requiredExportFieldsAdded } from '../../scripts/ci-typecheck-changed.js';
 import { TSC_HEAP_MB, assessTypecheckExecution, classifyTypecheckErrors, diffTypecheckDiagnostics, promotedConsumersFromDiff, readTestTypecheckBaseline, resolveTypecheckConfig, type MissingTypecheckGateConfig, type ResolvedTypecheckConfig, type TypecheckError, type TypecheckExecutionResult, type TypecheckNoInspectionReason } from '../typecheck-ratchet.js';
 import { loadFleetPoolPolicy } from '../worker/fleet-pool.js';
-import { hostCheckGb, withTscSlot } from '../kit/tsc-radius/live.js';
+import { hostCheckGb, loadTscRadiusPolicy, resolveCompiler, withTscSlot } from '../kit/tsc-radius/live.js';
+import { TYPES_NOT_CHECKED_END } from '../kit/receipt/types-answer.js';
 import { nestCapReached, childNestEnv, nestInfo } from '../agent/nest-depth.js';
 import { harnessBoundaryEnv, harnessBoundaryRequestsEnv, harnessBoundaryResponsesEnv, harnessSpaceEnv, getHarnessSpace, normalizeSpaceId, getHarnessRunId, resolveRunIdentity } from '../harness/harness-space.js';
 import { debug } from '../debug/log.js';
@@ -702,7 +704,7 @@ export function stagedConflictMarkerFiles(cwd: string): string[] {
 /** worktree 변경을 브랜치에 커밋(add -A + commit). 커밋/PR 은 하니스 Deployer 가 소유(#4815 버그B) —
  *  자식(goal-loop)은 파일만 남기므로, 이 커밋이 브랜치를 실제로 '준비'시킨다. PR-open(원격 push)은
  *  별개의 HITL 게이트. 'nothing to commit' 은 무해(경고만). */
-export function commitWorktree(cwd: string, message: string): { ok: boolean; out: string } {
+export function commitWorktree(cwd: string, message: string, task?: { /** the words of the task: a new file at the top that they name ships, any other is left out and named */ readonly goal?: string }): { ok: boolean; out: string; leftOut?: string[] } {
   // A test can read a freshly written policy before Git ever tracks it. Keep that
   // source in the capsule, including when a local ignore rule hides it from add -A.
   const policyDir = join(cwd, 'graphs', 'policies');
@@ -715,15 +717,41 @@ export function commitWorktree(cwd: string, message: string): { ok: boolean; out
     .filter(Boolean)
     .filter(isElanousRuntimeArtifactPath)
     .filter((path) => !git(cwd, ['check-ignore', '-q', path]).ok);
-  const exclude = untrackedRuntimeArtifacts.map((path) => `:(exclude,literal)${path}`);
+  let selected: ReturnType<typeof selectCommitFiles>;
+  try {
+    selected = selectCommitFiles(args => { const r = git(cwd, [...args]); if (!r.ok) throw Error('git file selection failed'); return r.stdout; });
+    if (selected.resetPaths.length) {
+      const reset = git(cwd, ['reset', '-q', 'HEAD', '--', ...selected.resetPaths.map(p => `:(top,literal)${p}`)]);
+      if (!reset.ok) throw Error('git unstage exclusions failed');
+    }
+  } catch (error) { return { ok: false, out: `REFUSE commit: ${String(error)}` }; }
+  const exclude = [...untrackedRuntimeArtifacts.map((path) => `:(exclude,literal)${path}`), ...selected.pathspecs];
   const staged = git(cwd, ['add', '-A', '--', ...exclude]);
   if (!staged.ok) return { ok: false, out: `REFUSE commit: git add failed: ${staged.out}` };
+  // Recheck the index after add so a file appearing during staging is never committed.
+  try {
+    const post = selectCommitFiles(args => { const r = git(cwd, [...args]); if (!r.ok) throw Error('git file selection failed'); return r.stdout; });
+    if (post.resetPaths.length && !git(cwd, ['reset', '-q', 'HEAD', '--', ...post.resetPaths.map(p => `:(top,literal)${p}`)]).ok) throw Error('git unstage exclusions failed');
+    for (const item of post.excluded) if (!selected.excluded.includes(item)) selected.excluded.push(item);
+  } catch (error) { return { ok: false, out: `REFUSE commit: ${String(error)}` }; }
   // ⛔ 위 목록은 «스냅샷»이라 경합에 진다 — `.elanous-child-liveness.hb` 는 ***5초마다*** 쓰이므로
   //    `ls-files` 와 `add -A` «사이»에 생기면 그대로 담힌다.
   //    📏 2026-09-21: 그래서 #19300·#19302 를 넣고도 빈 저장소 PR 에 또 들어갔다.
   //    ⇒ 사전 제외가 아니라 ***사후 조건***으로 막는다 — 경합이 구조적으로 없어진다.
   //    ⭐ `--diff-filter=A` 라 «새로 들어온 것»만 문다 — 이미 추적 중이던 경로는 그대로 남는다.
   unstageElanousRuntimeArtifacts(cwd);
+  // TOP-LEFTOVERS: what the body left at the top and the goal does not name stays in the folder and out of the commit. Never in
+  // silence: the answer names each one, and so does the run's record. Checked on the staged additions, after the add, like the line above.
+  const stagedNew = git(cwd, ['diff', '--cached', '--name-only', '--diff-filter=A', '-z']).out.split('\0').filter(Boolean);
+  const left = topLeftovers(stagedNew, git(cwd, ['ls-tree', '--name-only', '-z', 'HEAD']).out.split('\0').filter(Boolean), task?.goal);
+  if (left.paths.length) {
+    const reset = git(cwd, ['reset', '-q', '--', ...left.paths.map(p => `:(top,literal)${p}`)]);
+    if (!reset.ok) return { ok: false, out: `REFUSE commit: could not leave out what is new at the top (${left.names.join(', ')}): ${reset.out}` };
+    debug.log('self-implement', 'commit.left-out-at-top', { names: left.names, files: left.paths.length }, { level: 'warn' });
+  }
+  const leftSaid = left.names.length
+    ? `\nLEFT OUT of the commit, still in the folder: ${left.names.join(', ')} — new at the top of the repository and not named in the goal. A text or evidence for the pull request belongs in the pull request, a document in docs/, scratch work in the temp folder. If the task needs one of them at the top, the goal must name it.`
+    : '';
   const missingPolicies = policyFiles.filter((path) => !git(cwd, ['ls-files', '--error-unmatch', '--', path]).ok);
   if (missingPolicies.length) return { ok: false, out: `REFUSE commit: policy YAML absent from index: ${missingPolicies.join(', ')}` };
   // SMART-MERGE-GRAPH (대표 12-04 06:50 · #42378): a child must never commit conflict markers — a bad main merge left
@@ -744,7 +772,7 @@ export function commitWorktree(cwd: string, message: string): { ok: boolean; out
   if (!commit.ok && !/nothing to commit/.test(commit.out)) {
     debug.log('self-implement', 'commit.warn', { out: commit.out.slice(0, 300) }, { level: 'warn' });
   }
-  return commit;
+  return { ...commit, out: commit.out + (selected.excluded.length ? `\nExcluded ${selected.excluded.join('; ')}` : '') + leftSaid, ...(left.names.length ? { leftOut: left.names } : {}) };
 }
 
 // Scene registrations are resolved from the repair worktree, never from the supervising checkout.
@@ -871,22 +899,34 @@ export function childTypecheckEnv(base: NodeJS.ProcessEnv = process.env): NodeJS
   return { ...base, NODE_OPTIONS: `${nodeOptions} --max-old-space-size=${TSC_HEAP_MB}`.trim() };
 }
 
-export function runChildTypecheck(cwd: string, cmd: string, args: string[]): TypecheckExecutionResult {
+const CHILD_TYPECHECK_LIMIT_MS = 180_000; // not-policy: the limit this check has always had
+export function runChildTypecheck(cwd: string, cmd: string, args: string[], limitMs = CHILD_TYPECHECK_LIMIT_MS, compiler: 'tsc' | 'tsgo' | 'bun' = 'tsc'): TypecheckExecutionResult {
   const startedAt = Date.now();
   const budgetMb = loadFleetPoolPolicy().bodies['child-harness'].rssMb;
   const env = childTypecheckEnv();
   const log = (line: string) => debug.log('typecheck.gate', 'slot', { line });
   const result = withTscSlot('affected', 'child-harness', () => {
-    const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout: 180_000, maxBuffer: 32 * 1024 * 1024, env });
-    return { out: `${r.stdout ?? ''}${r.stderr ?? ''}`, status: r.status, signal: r.signal, error: r.error, durationMs: Date.now() - startedAt };
-  }, log, 'tsc', 'required', { reservationGb: hostCheckGb() ?? budgetMb / 1024 }); // where bodies hold seats, a check takes its own size beside them
+    const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', timeout: limitMs, maxBuffer: 32 * 1024 * 1024, env });
+    return { out: `${r.stdout ?? ''}${r.stderr ?? ''}`, status: r.status, signal: r.signal, error: r.error, durationMs: Date.now() - startedAt,
+      ...((r.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' ? { limitMs } : {}) }; // `timeout` above is what sets this code here
+  }, log, compiler, 'required', { reservationGb: hostCheckGb() ?? budgetMb / 1024 }); // where bodies hold seats, a check takes its own size beside them
   return 'refused' in result
     ? { out: '', status: null, signal: null, error: new Error(`TSC slot refused: ${result.refused}`), durationMs: Date.now() - startedAt }
     : result;
 }
 
+/** The fast compiler the landing check uses, when this tree has it (graphs/policies/tsc-radius-compiler.yaml). 12-31: `bunx tsc` needs about 180 s for the
+ *  whole program, the limit above is 180 s, and 14 of 20 runs of one failure case lost their check to it. */
+function fastChildTypecheck(cwd: string, limitMs: number): ((tree: string) => ChangedFileTypecheckRunner) | null {
+  try {
+    const { compiler, script } = resolveCompiler(cwd, loadTscRadiusPolicy());
+    if (compiler.name !== 'tsgo') return null;
+    return tree => (_cmd, args) => runChildTypecheck(tree, process.execPath, [script, ...args.slice(1)], limitMs, script.endsWith('bun-check.ts') ? 'bun' : 'tsgo');
+  } catch (error) { debug.log('typecheck.gate', 'fast-compiler-unread', { error: String(error).slice(0, 200) }, { level: 'warn' }); return null; } // not-policy: one log line
+}
+
 /** Run the same project against the fork point in an isolated, dependency-linked worktree. */
-export function mergeBaseDiagnostics(cwd: string, config: string, files: readonly string[] = []): TypecheckError[] | null {
+export function mergeBaseDiagnostics(cwd: string, config: string, files: readonly string[] = [], runner: (tree: string) => ChangedFileTypecheckRunner = tree => (cmd, args) => runChildTypecheck(tree, cmd, args)): TypecheckError[] | null {
   const base = defaultBranchRef(cwd);
   if (!base) return null;
   const fork = git(cwd, ['merge-base', 'HEAD', base]);
@@ -904,7 +944,7 @@ export function mergeBaseDiagnostics(cwd: string, config: string, files: readonl
     if (!existsSync(join(dir, config))) return null;
     scopedConfig = writeScopedTypecheckConfig(dir, config, files);
     debug.log('typecheck.gate', 'base-diagnostics', { config, scopedConfigUsed: scopedConfig !== null });
-    const assessment = assessTypecheckExecution(runChildTypecheck(dir, 'bunx', ['tsc', '--noEmit', '-p', scopedConfig?.config ?? config]));
+    const assessment = assessTypecheckExecution(runner(dir)('bunx', ['tsc', '--noEmit', '-p', scopedConfig?.config ?? config]));
     return assessment.executed ? assessment.diagnostics : null;
   } catch {
     return null;
@@ -918,13 +958,31 @@ export function mergeBaseDiagnostics(cwd: string, config: string, files: readonl
 /** ★ #2 변경파일 스코프 tsc 게이트(2026-07-21) — 스코프 bun test 가 놓칠 수 있는 tsc-깨짐(F1: 변경 소스에
  *  대응 테스트가 안 바뀌면 그 파일이 컴파일 안 됨·"0 tests" 거짓 green)을 결정론 차단한다. `bunx tsc --noEmit`
  *  을 돌려 **변경 파일 경로**의 에러만 센다(레포 baseline 에러는 무시=false-positive 방지). 변경 .ts 없으면 skip. */
+type ChangedFileTypecheck = { passed: boolean; executed: boolean; checked: number; errors: number; exempted: number; noInspectionReason: TypecheckNoInspectionReason | null; log: string;
+  /** Nothing is red, and what is missing was ended at our own limit: the types are not measured here. */ unfinishedMs?: number };
 export function changedFileTypecheck(
   cwd: string,
   changedTsFiles: readonly string[],
-  run: ChangedFileTypecheckRunner = (cmd, args) => runChildTypecheck(cwd, cmd, args),
+  run?: ChangedFileTypecheckRunner,
   gateConfig: ResolvedTypecheckConfig | MissingTypecheckGateConfig | null = resolveTypecheckConfig(cwd),
-  baseDiagnostics: BaseDiagnostics = mergeBaseDiagnostics,
-): { passed: boolean; executed: boolean; checked: number; errors: number; exempted: number; noInspectionReason: TypecheckNoInspectionReason | null; log: string } {
+  baseDiagnostics?: BaseDiagnostics,
+  limitMs = CHILD_TYPECHECK_LIMIT_MS,
+): ChangedFileTypecheck {
+  const once = (runner: ChangedFileTypecheckRunner, base: BaseDiagnostics) => changedFileTypecheckWith(cwd, changedTsFiles, runner, gateConfig, base);
+  if (run) return once(run, baseDiagnostics ?? mergeBaseDiagnostics);
+  const fast = fastChildTypecheck(cwd, limitMs), first = fast ? once(fast(cwd), baseDiagnostics ?? ((tree, config, files) => mergeBaseDiagnostics(tree, config, files, fast))) : null;
+  if (first?.passed) return first;
+  const confirmed = once((cmd, args) => runChildTypecheck(cwd, cmd, args, limitMs), baseDiagnostics ?? mergeBaseDiagnostics);
+  // A red of the fast one is confirmed by the other. When that one does not finish, the red stands: never «not measured».
+  return first && first.errors > 0 && !confirmed.executed ? first : confirmed;
+}
+function changedFileTypecheckWith(
+  cwd: string,
+  changedTsFiles: readonly string[],
+  run: ChangedFileTypecheckRunner,
+  gateConfig: ResolvedTypecheckConfig | MissingTypecheckGateConfig | null,
+  baseDiagnostics: BaseDiagnostics,
+): ChangedFileTypecheck {
   const norm = (f: string): string => f.replace(/^\.\//, '').trim();
   const changed = new Set(changedTsFiles.map(norm).filter((f) => /\.[cm]?tsx?$/.test(f) && !/\.d\.ts$/.test(f)));
   if (changed.size === 0) {
@@ -1116,7 +1174,9 @@ export function changedFileTypecheck(
   }, { level: passed && promotionWarnings.length === 0 ? 'info' : 'warn' });
   const exempted = exemptedErrors.length;
   const executed = executions.every((candidate) => candidate.executed) && (!pwaChanged.size || pwaExecution?.executed === true);
+  const missing = executions.filter((candidate) => !candidate.executed), unfinishedMs = Math.max(0, ...missing.map((candidate) => candidate.limitMs ?? 0));
   return {
+    ...(failing.length === 0 && missing.length > 0 && missing.every((candidate) => candidate.limitMs) && (!pwaChanged.size || pwaExecution) ? { unfinishedMs } : {}),
     passed, executed, checked: checkedFiles.size, errors: failing.length, exempted, noInspectionReason: null,
     log: [
       ...new Set(executions.map((candidate) => candidate.failureLog).filter(Boolean)),
@@ -1232,6 +1292,8 @@ export interface DefaultSeamsOptions {
   /** Capsule simulation supplies the environment the driver gave its child and records the actual test command. */
   repairGateEnv?: Readonly<Record<string, string | undefined>>;
   repairRunCmd?: RunCmd;
+  /** The own limit of one type check of the gate (a scene shortens it). */
+  typecheckLimitMs?: number;
   /** Existing platform gate runners; injected only by focused seam tests. */
   runAndroidUnitTestGate?: (io: { args: readonly string[]; cwd: string }) => number;
   runIosUnitTestGate?: (io: { args: readonly string[]; cwd: string }) => number;
@@ -1445,7 +1507,19 @@ export function resolveGateComparisonBase(cwd: string, recordedBase?: string): G
   if (base) {
     const fork = git(cwd, ['merge-base', 'HEAD', base]);
     const ref = sha(fork.ok ? fork.out.trim().split('\n')[0] ?? '' : '');
-    if (ref) return { ref, source: 'merge-base' };
+    if (ref) {
+      // A worker's stale, diverged main can fork before the actual worktree base. Do not
+      // charge that already-landed history to this run, but retain later main forks.
+      const recorded = recordedBase?.trim() ?? '';
+      if (recorded && git(cwd, ['merge-base', '--is-ancestor', ref, recorded]).ok &&
+          git(cwd, ['merge-base', '--is-ancestor', recorded, 'HEAD']).ok &&
+          !git(cwd, ['merge-base', '--is-ancestor', recorded, base]).ok) {
+        const commit = git(cwd, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${recorded}^{commit}`]);
+        const resolved = sha(commit.ok ? commit.out.trim() : '');
+        if (resolved) return { ref: resolved, source: 'worktree-base' };
+      }
+      return { ref, source: 'merge-base' };
+    }
   }
   const reason = base ? 'merge-base-failed' as const : 'default-branch-missing' as const;
   const recorded = recordedBase?.trim() ?? '';
@@ -1996,7 +2070,7 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
       return mergeMainIntoWorktreeWithLlm(worktreePath, mergeTarget);
     },
     // ★ G2 — mergeMain 전 impl 변경 커밋(merge 는 clean tree 요구). commitWorktree 재사용(nothing-to-commit 무해).
-    commitWork: (cwd, message) => { commitWorktree(cwd, message); },
+    commitWork: (cwd, message, task) => { commitWorktree(cwd, message, task); },
     gateWorktreeBehindMain: async (cwd) => gateWorktreeBehindMain(cwd),
 
     createWorktree: async ({ branch, base, runId, goalId, goalFile, goalTitle, goalDescription, goalDescriptionSource }) => {
@@ -2309,11 +2383,11 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
             const report = buildImplementReport(res.transcript, { ...(bootReason ? { bootReason } : {}), changed, toolCalls: res.toolCalls, reached: res.reachedCompletion, timedOut: res.timedOut, ...(res.ptyId ? { ptyId: res.ptyId } : {}) });
             const exitTag = formatImplementExitTag({ ...exitFacts, reached: res.reachedCompletion });
             return {
-              ok: changed && !res.timedOut && !res.supervisorGone,
+              ok: changed && !res.timedOut && !res.supervisorGone && res.childTerminal?.name !== 'failed',
               ...(completionDisposition ? { completionDisposition } : {}),
               // ★ I-9 — 두 갈래가 **같은 조립기**를 쓴다(갈래마다 짜면 한쪽만 정직해진다).
               ...report,
-              summary: `${res.supervisorGone ? `${res.supervisorGone}\n\n` : ''}${!changed && exhaustedBudget(res.transcript) ? budgetMarker + ' ' : ''}${report.summary}${exitTag ? ` [${exitTag}]` : ''}`,
+              summary: `${res.supervisorGone ? `${res.supervisorGone}\n\n` : ''}${res.childTerminal?.name === 'failed' ? `Child incomplete: ${res.childTerminal.reason}\n\n` : ''}${!changed && exhaustedBudget(res.transcript) ? budgetMarker + ' ' : ''}${report.summary}${exitTag ? ` [${exitTag}]` : ''}`,
               toolCalls: res.toolCalls,
               terminalStatus: { reached: res.reachedCompletion, changed, toolCalls: res.toolCalls, timedOut: res.timedOut },
             };
@@ -2711,7 +2785,7 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
       }
       // ★ #2(2026-07-21) — 변경파일 스코프 tsc 를 gate 에 편입. 스코프 bun test 가 컴파일 안 한 변경 소스의
       //   tsc-깨짐(F1 refFacts 미정의)을 결정론 차단. 변경 전체(.ts·테스트 포함)를 tsc 로 검사(변경 경로만 카운트).
-      const tc = changedFileTypecheck(cwd, changedAll);
+      const tc = changedFileTypecheck(cwd, changedAll, undefined, undefined, undefined, o.typecheckLimitMs);
       debug.log('self-implement', 'gate.tsc', { checked: tc.checked, passed: tc.passed, errors: tc.errors, exempted: tc.exempted, noInspectionReason: tc.noInspectionReason }, { level: tc.passed ? 'info' : 'warn' });
       const policy = await (o.runHarnessPolicyGates ?? runHarnessPolicyGates)({ cwd, changedFiles: changedAll });
       debug.log('self-implement', 'gate.policy', {
@@ -2750,7 +2824,7 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
       //   `tc`(변경파일 tsc) **전에** 실행해서, tsc 가 깨져 **최종 게이트가 실패한 런에도**
       //   base 를 다시 돌리고 `gate.log` 를 바꿨다 ⇒ *"게이트 실패 경로 무변경"* 경계 위반.
       //   ⇒ 조건을 최종 판정과 같은 식으로 묶는다.
-      let gatePassed = !comparisonFailureReason && !unmeasuredPostsync && integrityPassed && tc.passed && policy.passed && expose.passed && (dependencyGate?.passed ?? true);
+      let gatePassed = !comparisonFailureReason && !unmeasuredPostsync && integrityPassed && (tc.passed || !!tc.unfinishedMs) && policy.passed && expose.passed && (dependencyGate?.passed ?? true);
       let changedTestEvidenceNote = '';
       const verifyIdentity = gateVerifyIdentity(ctx?.runId);
       if (gatePassed && scope.skipTestStep) {
@@ -2979,9 +3053,13 @@ export function defaultSeams(o: DefaultSeamsOptions = {}): SelfImplementSeams {
       const dependencyCacheNote = dependencyGate?.pwaBuildCache === 'hit'
         ? `\n\n[dependency-change: pwa-build] PASS (cache=hit key=${dependencyGate.pwaBuildCacheKey?.slice(0, 16)}) — 같은 입력으로 성공한 빌드를 재사용했다.`
         : '';
+      // Everything else passed and only our own limit ended the type check: the work is handed over with that said, its pull request's check answers the types.
+      const typesNotChecked = gatePassed && !tc.passed && !!tc.unfinishedMs;
+      if (typesNotChecked) debug.log('self-implement', 'gate.types-not-checked', { limitMs: tc.unfinishedMs, checked: tc.checked }, { level: 'warn' });
       return {
-        passed: gatePassed,
-        log: `${baseLog}${policyFailureLog}${dependencyFailureLog}${dependencyUnmeasuredNote}${dependencyCacheNote}${comparisonFailureLog}${baselineNote}${verifyByBreakingNote}${changedTestEvidenceNote}${scopeNote}${uncoveredNote}${pulledInRelatedTestsNote}${callerOverflowNote}${routeLookupNote}${expose.log ? `\n\n${expose.log}` : ''}`,
+        passed: gatePassed && !typesNotChecked,
+        ...(typesNotChecked ? { deferredToPrCheck: true as const, typesNotChecked: { limitMs: tc.unfinishedMs! } } : {}),
+        log: `${typesNotChecked ? `${TYPES_NOT_CHECKED_END}\n` : ''}${baseLog}${policyFailureLog}${dependencyFailureLog}${dependencyUnmeasuredNote}${dependencyCacheNote}${comparisonFailureLog}${baselineNote}${verifyByBreakingNote}${changedTestEvidenceNote}${scopeNote}${uncoveredNote}${pulledInRelatedTestsNote}${callerOverflowNote}${routeLookupNote}${expose.log ? `\n\n${expose.log}` : ''}`,
         testStepExecuted: !testStepSkipped && testStep !== undefined && !testStep.skipped,
         scopeReason,
         comparisonBaseStatus: observationChanges.comparisonBaseStatus,

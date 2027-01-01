@@ -22,12 +22,13 @@ import { FIRST_RUN_PROVIDER_MENU_PROMPT, formatProviderMenu, orderProviderChoice
 import {
   FIRST_RUN_PROVIDER_SETUP_MENU_CHOICES,
   FIRST_RUN_PROVIDER_SETUP_MENU_HEADING,
+  FIRST_RUN_PROVIDER_SETUP_MENU_KO,
   FIRST_RUN_PROVIDER_SETUP_MENU_MAX_MISSES,
 } from '../cli/setup-keys.js';
 import { spawnElanousSync } from '../instance/spawn-elanous.js';
 import { createFakeBins, utilLinuxScript, type FakeBinCall } from './fake-bin.js';
 /** English provider chooser and Korean fresh-install chooser headings. */
-export const FIRST_RUN_MENU_MARKERS = [FIRST_RUN_PROVIDER_MENU_PROMPT, FIRST_RUN_PROVIDER_SETUP_MENU_HEADING] as const;
+export const FIRST_RUN_MENU_MARKERS = [FIRST_RUN_PROVIDER_MENU_PROMPT, FIRST_RUN_PROVIDER_SETUP_MENU_HEADING, FIRST_RUN_PROVIDER_SETUP_MENU_KO.heading] as const;
 
 /** Count menu renders independently of the selected user-facing locale. */
 export function countFirstRunMenuRenders(output: string): number {
@@ -37,7 +38,7 @@ export function countFirstRunMenuRenders(output: string): number {
 }
 /** Fixed provider-chooser choice line, taken from the production renderer. */
 export const FIRST_RUN_MENU_CHOICES = formatProviderMenu(orderProviderChoices());
-export const FIRST_RUN_MENU_CHOICE_MARKERS = [FIRST_RUN_MENU_CHOICES, FIRST_RUN_PROVIDER_SETUP_MENU_CHOICES] as const;
+export const FIRST_RUN_MENU_CHOICE_MARKERS = [FIRST_RUN_MENU_CHOICES, FIRST_RUN_PROVIDER_SETUP_MENU_CHOICES, FIRST_RUN_PROVIDER_SETUP_MENU_KO.choices] as const;
 /** Line `runFirstRun` prints before a fresh install has to pick a provider. */
 export const FIRST_RUN_SETUP_HINT = 'eln setup llm 으로 고르세요';
 /** Misses the parser must reject: out of range, exponent, and full-width digits. */

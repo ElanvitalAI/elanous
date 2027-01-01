@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-64711-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Phone text transformations and chosen buttons work together; empty answers retain input and tool-free turns refuse tool calls."
+    }
+  }
+}

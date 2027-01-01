@@ -1,0 +1,4 @@
+# Maximum original bytes in a single file and total bytes in the JSON download.
+version: 1
+single_file_bytes: 16777216
+download_bytes: 134217728

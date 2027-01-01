@@ -19,6 +19,10 @@ shim:
   # An answer about one pull request keeps GitHub's tag: asked again later it costs no request while nothing changed. Such a file lives this long after its
   # last use, so a question that comes back every half hour is still free.
   read_cache_tagged_prune_sec: 21600
+  # `gh pr view | list | create | edit | close | comment` go out as REST calls with the same output, while GraphQL rests: GitHub refused it, or its
+  # counter is at the read floor (kit/gh-proxy/pr-verbs-rest.ts). Not always: REST alone was at 214 of 5,000 at 11:00 on 12-23.
+  # true = always REST · false = plain gh, as before 12-23.
+  pr_verbs_over_rest: when_graphql_rests
 
 mirror:
   # The refresher fetches GitHub into the mirror at most once per this window (a second trigger inside it is a no-op).

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-D010036F7F9DF71A126DF8E7-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Partial publication pauses for approval and resumes without a second publish."
+    }
+  }
+}

@@ -18,7 +18,7 @@ function run(looks: readonly (readonly [min: number, held: readonly Held[] | nul
 
 test('every cause gets its own step in one tick, the largest first, and what waits rightly gets none', () => {
   const all = [...held('small', 1), ...held('big', 5), ...held('none', 2), ...held('rightly', 9)];
-  expect(run([[0, all], [10, all]]).said).toEqual([`big:first:2 none:${REPAIR}:0 small:first:1`, '-']);
+  expect(run([[0, all], [10, all]]).said).toEqual([`big:first:2 none:${REPAIR}:2 small:first:1`, '-']);
 });
 
 test('two steps that change the same thing do not run side by side', () => {
@@ -34,7 +34,20 @@ test('a step is judged by its own cause: one falls and goes on, the other is tak
 
 test('the next way is tried on the same thing before its repair opens', () => {
   const one = held('big', 1);
-  expect(run([0, 30, 31, 61, 62, 100].map(m => [m, one] as const)).said).toEqual(['big:first:1', 'undo big:first', 'big:second:1', 'undo big:second', `big:${REPAIR}:0`, '-']);
+  expect(run([0, 30, 31, 61, 62, 100].map(m => [m, one] as const)).said).toEqual(['big:first:1', 'undo big:first', 'big:second:1', 'undo big:second', `big:${REPAIR}:1`, '-']);
+});
+
+test('repair and doctor retain the bounded oldest held goal IDs', () => {
+  const all = held('none', 3);
+  const row = nextFlowSteps(all, 1, null, p, ways, at(0)).row;
+  const repair = nextFlowSteps(all, 1, { ...row, repairs: { none: 0 } }, p, ways, at(0)).steps[0]!;
+  const doctor = nextFlowSteps(all, 1, { ...row, repairs: { none: 2 } }, p, ways, at(0)).steps[0]!;
+  expect(repair.way).toBe(REPAIR);
+  expect(doctor.way).toBe(DOCTOR);
+  expect(repair.ids).toEqual(['none-2', 'none-1']);
+  expect(doctor.ids).toEqual(['none-2', 'none-1']);
+  expect(repair.heldIds).toEqual(['none-2', 'none-1']);
+  expect(doctor.heldIds).toEqual(['none-2', 'none-1']);
 });
 
 test('what waits was not read: nothing is judged and nothing is done', () => {
@@ -46,5 +59,5 @@ test('what waits was not read: nothing is judged and nothing is done', () => {
 test('a cause that outlives two repairs goes to RUN-DOCTOR once; when it ends the count starts again', () => {
   const none = held('none', 1);
   const r = run([[0, none], [360, none], [720, none], [1080, none], [1440, none], [1450, []], [1460, none]]);
-  expect(r.said).toEqual([`none:${REPAIR}:0`, `none:${REPAIR}:0`, `none:${DOCTOR}:0`, '-', '-', '-', `none:${REPAIR}:0`]);
+  expect(r.said).toEqual([`none:${REPAIR}:1`, `none:${REPAIR}:1`, `none:${DOCTOR}:1`, '-', '-', '-', `none:${REPAIR}:1`]);
 });

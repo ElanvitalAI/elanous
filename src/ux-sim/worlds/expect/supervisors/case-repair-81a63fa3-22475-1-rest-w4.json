@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-81A63FA3-22475-1-REST-W4": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The registered land batch scene exercises the repair and preserves its earlier checks."
+    }
+  }
+}

@@ -4,7 +4,7 @@
  * The rehearsal runs it in the session that later runs the release (the 0.4.21 and 0.4.23 Mac installers were lost to a check that
  * passed in every other session). Nothing is built, notarized or published.
  */
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { desktopReleasePolicy } from './desktop-build-node.js';
@@ -82,6 +82,20 @@ export async function runMacSignCheckCli(
     if (code !== null) {
       if (code !== 0 && receiptPath && !existsSync(receiptPath)) {
         writeMacSignCheckReceipt(receiptPath, 'fail', new Error(`Mac signing check exited ${code} without a receipt`), deps.secrets);
+      }
+      if (code === 0 && receiptPath) {
+        let successfulReceipt = false;
+        try {
+          const receipt: unknown = JSON.parse(readFileSync(receiptPath, 'utf8'));
+          successfulReceipt = !!receipt && typeof receipt === 'object' && !Array.isArray(receipt)
+            && (receipt as { outcome?: unknown }).outcome === 'ok';
+        } catch { /* a missing or broken child receipt is not success */ }
+        if (!successfulReceipt) {
+          const error = new Error('Mac signing check exited 0 without a successful receipt');
+          logError(`[desktop-mac-sign-check] ${error.message}`);
+          writeMacSignCheckReceipt(receiptPath, 'fail', error, deps.secrets);
+          return 1;
+        }
       }
       return code;
     }

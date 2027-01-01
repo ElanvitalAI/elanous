@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: A-SERVER-THAT-STAYS-COSTS-NO-ROUND
+    module: src/ux-sim/sim-world/fleet/A-SERVER-THAT-STAYS-COSTS-NO-ROUND.ts

@@ -52,6 +52,29 @@ async function runGateLaunch(root: string, opts: {
   }
 }
 
+async function runNonDeskLaunch(root: string, opts: {
+  prices: Record<string, number>;
+}) {
+  const w = spotWorld(root, {
+    now: NOW,
+    offerIds: OFFER_IDS,
+    prices: opts.prices,
+    scores: { 'aws-spot-c8g-2xl-a': 5, 'aws-spot-m7g-2xl-a': 5, 'aws-spot-r7g-2xl-a': 1 },
+    stageSlots: () => ({ stages: { judge: { queueDepth: 6 } } }),
+    deskRows: () => [],
+  });
+  const baseDeps = w.deps.bind(w);
+  w.deps = (): SpotDeps => ({ ...baseDeps(), ratesTsv: () => RATES_TSV });
+
+  try {
+    await w.walk('guardian-spot-workers', w.deps());
+    const launches = w.calls.filter(c => c.startsWith('launch:')).map(c => c.split(':')[2]);
+    return { launches, events: w.events(), stages: w.fleet().workers.map(worker => worker.stage) };
+  } finally {
+    w.restoreEnv();
+  }
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
     id: 'SPOT-RANK-BY-DESK-SLOT',
@@ -124,6 +147,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         return { ok: false, reason: 'expected the plain price order without desk slots', diff: JSON.stringify(plain) };
       }
 
+      // Case 5b: guardian walk under non-desk stage demand keeps plain price order and selects 0-slot 16 GB when cheapest.
+      const nonDesk = await runNonDeskLaunch(join(ctx.universeRoot, 'non-desk'), {
+        prices: { 'aws-spot-c8g-2xl-a': 0.10, 'aws-spot-m7g-2xl-a': 0.14, 'aws-spot-r7g-2xl-a': 0.16 },
+      });
+      if (nonDesk.launches[0] !== 'aws-spot-c8g-2xl-a') {
+        return { ok: false, reason: 'expected aws-spot-c8g-2xl-a first under non-desk stage demand', diff: `expected=aws-spot-c8g-2xl-a observed=${JSON.stringify(nonDesk.launches)}` };
+      }
+      if (nonDesk.stages[0] !== 'judge') {
+        return { ok: false, reason: 'expected the first non-desk launch to serve the judge stage', diff: JSON.stringify(nonDesk.stages) };
+      }
+
       // Case 6: a 32 GB offer with a measured history does not outrank a cheaper 64 GB one without.
       const history = { id: 'aws-spot-m7g-2xl-a', provider: 'aws', region: base.region, zone: base.zone, type: base.type, usd: 0.14, status: 'known' as const,
         evictionsPerDay: 0, coldStartP50Min: 12, lostHours: 0, usefulHourUsd: 0.15 };
@@ -145,6 +179,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         sixtyFirst: sixtyCheaperPerSlot.launches[0],
         thirtyFirst: thirtyCheaperPerSlot.launches[0],
         onlyZeroLaunches: onlyZeroInStock.launches,
+        nonDeskFirst: nonDesk.launches[0],
+        nonDeskStage: nonDesk.stages[0],
       });
       return { ok: true };
     },

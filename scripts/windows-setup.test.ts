@@ -3,6 +3,7 @@ import { expect, test } from 'bun:test';
 import { tmpdir } from 'node:os';
 import { mkdtempSync, readdirSync, rmSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { KIT_RUNS, wslConf } from '../src/ux-sim/sim-world/desktop/win-wsl-keeps-own-ubuntu.js';
 
 // The Windows lab setup kit runs through `irm <url> | iex` on customer PCs (12-02 · DESKTOP-WIN-WSL-WIZARD).
 // Measured on a bare Windows 11 Hyper-V guest; these checks keep the properties that run depended on.
@@ -136,7 +137,7 @@ test('outside causes stop the run with a code: low disk space joins build, virtu
   // «stopping here» is already the desktop's fail line (the step fails with the kit's own sentence, not a spinner).
   const policy = readFileSync(join(import.meta.dir, '../graphs/policies/desktop-first-run.yaml'), 'utf8');
   expect(policy).toMatch(/fail_match: "stopping here\|/);
-  expect(policy).toContain('{ match: "Installing PowerShell 7", percent: 7, label: "Installing PowerShell 7 (≈1 min)" }');
+  expect(policy).toContain('{ match: "Installing PowerShell 7", percent: 7, label: "Installing PowerShell 7 (≈1 min)"');
 });
 
 test('check.json gives the desktop its final table (WSL, Ubuntu, PowerShell, Elanous) and the blocked codes', () => {
@@ -166,6 +167,25 @@ test.skipIf(!powershell)('actual PowerShell: the real kit with only winget, wsl.
   expect(result.stdout.toString().trim().split(/\r?\n/)).toEqual(['ok missing-then-installed', 'ok winget-fails-twice', 'ok already-installed', 'ok path-file-7-runtime-6', 'ok path-file-6-runtime-7', 'ok path-alias-0-runtime-7']);
   expect(result.exitCode).toBe(0);
 }, 60_000); // 출처: 12-14 Windows test PC — five kit runs of the PowerShell 7 harness took ~10 s under Windows PowerShell 5.1
+
+test.skipIf(!powershell)('actual PowerShell: an Ubuntu the person already had gets no new user and no installation over it', () => {
+  const result = Bun.spawnSync([
+    powershell!, '-NoProfile', '-NonInteractive', '-File', join(import.meta.dir, 'windows-setup-ubuntu.test.ps1'),
+    '-KitPath', join(import.meta.dir, 'windows-setup.ps1'),
+  ]);
+  expect(result.stderr.toString()).toBe('');
+  expect(result.stdout.toString().trim().split(/\r?\n/)).toEqual(KIT_RUNS.map((name) => `ok ${name}`));
+}, 60_000);
+
+test('/etc/wsl.conf keeps the lines of the person, and one copy of it from before the first run', () => {
+  const home = mkdtempSync(join(tmpdir(), 'wsl-conf-'));
+  try {
+    const before = '[network]\nhostname = mine\n[user]\ndefault=kim\n';
+    const conf = wslConf(before, home);
+    expect(conf.after).toBe(`${before}[boot]\nsystemd=true\n`);
+    expect(conf.kept).toBe(before);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+});
 
 test('the disk check reads the volume WSL installs to (the profile), and PATH pwsh is always asked its own version', () => {
   expect(kit).toContain('if ($env:LOCALAPPDATA) { $root = [IO.Path]::GetPathRoot($env:LOCALAPPDATA) }');

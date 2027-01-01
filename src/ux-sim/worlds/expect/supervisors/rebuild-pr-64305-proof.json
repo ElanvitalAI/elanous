@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-64305-PROOF": {
+      "expect": "green",
+      "greenSince": "REBUILD-PR-64305-PROOF",
+      "reason": "The catalog template projects its map-reduce call and the existing synthetic pile scene exercises its original boundaries."
+    }
+  }
+}

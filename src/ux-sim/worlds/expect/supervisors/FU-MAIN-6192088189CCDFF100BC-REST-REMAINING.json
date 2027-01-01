@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-6192088189CCDFF100BC-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-6192088189CCDFF100BC-REST-REMAINING",
+      "reason": "Pre-aborted prompts reject before core execution or history writes while normal prompts still run."
+    }
+  }
+}

@@ -6,7 +6,7 @@ import product from '../../../graphs/policies/atelier-product.yaml';
 import { parseGrantPolicy } from '../compute-grant/policy.js';
 import { meshyAdapter } from '../compute-grant/providers.js';
 import { glbBytes } from '../booth-studio-gpu/convert.js';
-import { resolveGpuSource, runOnSeat, type SeatEntry } from '../compute-grant/client.js';
+import { resolveGpuSource, runInLine, runTaken, seatFetch, type LineOptions, type SeatEntry } from '../compute-grant/client.js';
 import type { Gen3dAvailability, Gen3dEngine, Gen3dResult, Gen3dStage } from './contract.js';
 
 export type MeshyContext = {
@@ -19,7 +19,8 @@ export type MeshyContext = {
 };
 type MeshyOptions = MeshyContext & {
   outPath(stage: Gen3dStage): string;
-  fetch?: Parameters<typeof runOnSeat>[3];
+  fetch?: Parameters<typeof runInLine>[3];
+  sleep?: LineOptions['sleep'];
 };
 
 const policy = pack.meshy;
@@ -112,9 +113,10 @@ export function meshyEngine(opts: MeshyOptions): Gen3dEngine<MeshyContext> {
     id: 'meshy',
     etaSeconds: meshyEtaSeconds,
     availability: meshyAvailability,
-    async generate(photo, { refHeightM }, { signal, onStage }): Promise<Gen3dResult> {
+    async generate(photo, { refHeightM }, { signal, onStage, onWait }): Promise<Gen3dResult> {
       let costMicros = 0;
       let asset: Extract<Gen3dResult, { ok: true }>;
+      let taken: (() => Promise<void>) | undefined;
       try {
         signal.throwIfAborted();
         if (!photo.length || photo.length > pack.gen3d.max_photo_mb * unitsPerMega
@@ -145,9 +147,13 @@ export function meshyEngine(opts: MeshyOptions): Gen3dEngine<MeshyContext> {
           glb = (await readModel(response, route.key)).glb;
         } else {
           if (route.kind !== 'grant') return { ok: false, reason: 'connect' };
-          const run = await runOnSeat(route.seat, policy.seat_job, input,
-            (url, init) => doFetch(url, { ...init, signal: requestSignal, redirect: 'error' }));
+          // each request has its own limit; the time in the line belongs to nobody's
+          const run = await runInLine(route.seat, policy.seat_job, input,
+            (url, init) => (opts.fetch ?? seatFetch)(url, { ...init, signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]), redirect: 'error' }),
+            { signal, onPlace: onWait, sleep: opts.sleep });
           signal.throwIfAborted();
+          if (!run) return { ok: false, reason: 'provider' };
+          if (run.run) taken = () => runTaken(route.seat, run.run!, opts.fetch);
           if (!run.ok && run.code === 'provider-credit-out') return creditOut();
           if (!run.ok) return { ok: false, reason: ['seat-cap-reached', 'budget-exhausted'].includes(run.code) ? 'budget' : 'provider' };
           const cost = Math.round(Number(String(run.cost ?? '').replace(/^\$/, '')) * unitsPerMega);
@@ -162,7 +168,7 @@ export function meshyEngine(opts: MeshyOptions): Gen3dEngine<MeshyContext> {
         const path = opts.outPath('quality');
         await publish(glb, path, signal);
         // The relay does not report face counts. The placement renderer measures the loaded geometry.
-        asset = { ok: true, glb: path, faces: 0, source: route.kind === 'atelier' ? 'own-key' : 'seat', stage: 'quality', costMicros };
+        asset = { ok: true, glb: path, faces: 0, source: route.kind === 'atelier' ? 'own-key' : 'seat', stage: 'quality', costMicros, taken };
       } catch {
         return { ok: false, reason: signal.aborted ? 'cancelled' : 'provider', costMicros };
       }

@@ -9,3 +9,9 @@ scenarios:
     module: src/ux-sim/sim-world/fleet/subagent-relay-live.ts
   - id: SUBAGENT-RELAY-LIVE-OFF
     module: src/ux-sim/sim-world/fleet/subagent-relay-live.ts
+  - id: SUBAGENT-RELAY-LIVE-ESCALATES
+    module: src/ux-sim/sim-world/fleet/subagent-relay-live.ts
+  - id: SUBAGENT-RELAY-LIVE-UNSAFE-PARK
+    module: src/ux-sim/sim-world/fleet/subagent-relay-live.ts
+  - id: SUBAGENT-RELAY-LIVE-UNSAFE-RESTORE
+    module: src/ux-sim/sim-world/fleet/subagent-relay-live.ts

@@ -171,10 +171,10 @@ export function liveCapacityDoorPorts(p: CapacityDoorPolicy, o: { review?: () =>
 
 /** Consecutive scale-up refusals keyed by the requested capability (or lane for untagged requests).
  * A repeated response to the same request is not a second refusal. Grants reset only their own purpose. */
-export function capacityRefusalStreaks(rows: readonly import('../gate-desk/capacity.js').CapRow[], nowMs: number, p: { count: number; windowMin: number }): Array<{ lane: string; purpose: string; refused: number; requestId: string; whys: string[] }> {
+export function capacityRefusalStreaks(rows: readonly import('../gate-desk/capacity.js').CapRow[], nowMs: number, p: { count: number; windowMin: number }): Array<{ lane: string; purpose: string; refused: number; requestId: string; asked?: string; whys: string[] }> {
   const requests = new Map(rows.filter((r): r is import('../gate-desk/capacity.js').RequestRow => r.type === 'request').map(r => [r.id, r]));
   const seen = new Set<string>();
-  const streaks = new Map<string, { lane: string; purpose: string; refused: number; requestId: string; whys: string[] }>();
+  const streaks = new Map<string, { lane: string; purpose: string; refused: number; requestId: string; asked?: string; whys: string[] }>();
   const responses = rows.filter((r): r is import('../gate-desk/capacity.js').ResponseRow => r.type === 'response' && r.requestKind === 'scale-up')
     .slice().sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   for (const r of responses) {
@@ -186,7 +186,7 @@ export function capacityRefusalStreaks(rows: readonly import('../gate-desk/capac
     // Readiness has its own lane threshold and daily card. Keep the raw refusal in the ledger for deskAsk.
     if (r.decision !== 'refused' || r.refusalClass === 'spot-held-readiness') { streaks.delete(purpose); continue; }
     const prior = streaks.get(purpose);
-    streaks.set(purpose, { lane: r.lane, purpose, requestId: r.requestId, refused: (prior?.refused ?? 0) + 1, whys: [...new Set([...(prior?.whys ?? []), r.why])] });
+    streaks.set(purpose, { lane: r.lane, purpose, requestId: r.requestId, refused: (prior?.refused ?? 0) + 1, asked: req?.why, whys: [...new Set([...(prior?.whys ?? []), r.why])] });
   }
   return [...streaks.values()].filter(s => s.refused >= p.count);
 }
@@ -201,12 +201,12 @@ export function planRefusalEscalation(
   const total = (infra: boolean) => landTop.reduce((sum, r) =>
     sum + ((r.cls === 'infra') === infra && typeof r.n === 'number' && Number.isFinite(r.n) && r.n > 0 ? r.n : 0), 0);
   const infra = total(true), other = total(false);
-  return streaks.map(({ purpose, requestId, refused, whys }) => {
+  return streaks.map(({ purpose, requestId, refused, asked, whys }) => {
     const supplied = readyRequests.has(requestId);
     const verdict = infra > 0 && infra >= other ? 'infra-red' : supplied ? 'supplied' : 'supply-failed';
     const detail = `${purpose} · ${refused} consecutive capacity refusals · infra-RED ${infra}/${infra + other} · `
       + (supplied ? 'Worker ready. Inspect infrastructure failures.' : 'No ready worker. Check guardian spot offers, quota and onboarding.')
-      + ' ' + whys.join(' | ').slice(0, 240);
+      + (asked ? ` Asked for: ${asked.slice(0, 200)}.` : '') + ' ' + whys.join(' | ').slice(0, 240);
     return { purpose, requestId, verdict, supplied, card: verdict === 'supplied' ? null :
       { key: `capacity-refusal-${supplied ? verdict : 'supply-failed'}:${purpose}:${day}`, detail } };
   });

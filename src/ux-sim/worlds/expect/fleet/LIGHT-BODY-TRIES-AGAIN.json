@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/LIGHT-BODY-TRIES-AGAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "A repair that one light turn could not finish is offered to a light body again after a rest.",
+      "redReason": "one failed light turn leaves a repair to two servers for ever while the others stand empty"
+    }
+  }
+}

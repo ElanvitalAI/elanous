@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canonicalizeForBoundary } from '../src/harness/harness-write-boundary.js';
+import { __setProtectedZonesPolicyForTesting, loadProtectedZonesPolicy } from '../src/harness/protected-zones.js';
 import { dispatchBash } from '../src/skills/tools/index.js';
 import { dispatchRunShell } from '../src/skills/tools/shell.js';
 import { dispatchPtyShellSend, dispatchPtyShellStart } from '../src/skills/tools/pty.js';
@@ -29,6 +30,11 @@ beforeEach(() => {
   outside = join(root, 'human-tree');
   mkdirSync(boundary);
   mkdirSync(outside);
+  // #42718 protects declared zones, not every path outside the worktree.
+  __setProtectedZonesPolicyForTesting({
+    ...loadProtectedZonesPolicy(),
+    zones: [{ id: 'test-human-tree', kind: 'path', paths: [`${canonicalizeForBoundary(outside)}/**`], hint: 'test protected tree' }],
+  });
   process.env[HARNESS_SPACE_ENV] = 'self-implement';
   process.env[HARNESS_BOUNDARY_ENV] = boundary;
   ptyWrites = 0;
@@ -45,6 +51,7 @@ afterEach(() => {
   if (savedDebugMirror) debug.enable(); else debug.disable();   // 전역 미러 상태 복구(위 주석)
   resetForTesting();
   setPtyAdapterForTesting(null);
+  __setProtectedZonesPolicyForTesting(null);
   for (const key of ENV_KEYS) {
     const value = savedEnv[key];
     if (value === undefined) delete process.env[key];
@@ -60,23 +67,41 @@ describe('harness shell write boundary', () => {
       `echo blocked > ${humanFile}`,
       `dd of=${humanFile} if=/dev/zero count=0`,
       `sed -i s/x/y/ ${humanFile}`,
-      `python3 -c "open('${humanFile}', 'w')"`,
       `/usr/bin/git -C ${outside} branch forbidden`,
       `git -C ${outside} update-ref refs/heads/forbidden HEAD`,
       `echo blocked | tee ${humanFile}`,
       `pwd; rm ${humanFile}`,
-      `echo "$(python3 -c \"open('${humanFile}', 'w')\")"`,
       `find ${outside} -delete`,
       `find ${outside} -exec rm -f {} +`,
-      `OUT=${humanFile}; echo blocked > "$OUT"`,
-      `echo ~`,
     ];
     for (const command of commands) {
       const result = await dispatchBash({ command }, { cwd: boundary });
-      expect(result.exitCode).toBe(1);
-      expect(result.output).toContain('격리');
+      expect({ command, exitCode: result.exitCode }).toEqual({ command, exitCode: 1 });
+      expect(result.output).toContain('보호 구역 쓰기 거부');
       expect(result.output).toContain(boundary);
     }
+  });
+
+  test('allows an opaque command and records the policy decision', async () => {
+    debug.enable();
+    debug.clear();
+    const humanFile = join(outside, 'opaque.txt');
+    const result = await dispatchBash({ command: `python3 -c "open('${humanFile}', 'w')"` }, { cwd: boundary });
+    expect(result.exitCode).toBe(0);
+    expect(existsSync(humanFile)).toBe(true);
+    expect(debug.events(100).some((entry) => entry.category === 'harness.boundary' && entry.event === 'opaque-allow')).toBe(true);
+    const nestedFile = join(outside, 'nested.txt');
+    const nested = await dispatchBash({ command: `echo "$(python3 -c \"open('${nestedFile}', 'w')\")"` }, { cwd: boundary });
+    expect(nested.exitCode).toBe(0);
+    expect(existsSync(nestedFile)).toBe(true);
+    const variableFile = join(outside, 'variable.txt');
+    const variable = await dispatchBash({ command: `OUT=${variableFile}; echo blocked > "$OUT"` }, { cwd: boundary });
+    expect(variable.exitCode).toBe(0);
+    expect(readFileSync(variableFile, 'utf8')).toBe('blocked\n');
+    const home = await dispatchBash({ command: 'echo ~' }, { cwd: boundary });
+    if (process.env.HOME === undefined) throw new Error('HOME is required to test shell expansion');
+    expect(home.exitCode).toBe(0);
+    expect(home.output.trim()).toBe(process.env.HOME);
   });
 
   // ⛔ 회귀 고정 — 초판은 `bash`·`sh`·`zsh` 를 READ_ONLY 목록에 넣어 인터프리터 한 겹만 씌우면
@@ -95,21 +120,21 @@ describe('harness shell write boundary', () => {
     ]) {
       const result = await dispatchBash({ command }, { cwd: boundary });
       expect(result.exitCode).toBe(1);
-      expect(result.output).toContain('격리');
+      expect(result.output).toContain('보호 구역 쓰기 거부');
     }
   });
 
   test('still allows a read-only payload behind an interpreter', async () => {
     const result = await dispatchBash({ command: `sh -c 'git -C ${outside} status'` }, { cwd: boundary });
-    expect(result.output).not.toContain('격리 경계');
+    expect(result.output).not.toContain('보호 구역 쓰기 거부');
   });
 
   // `-c` 가 없으면 낼 명령을 못 보므로 **cwd 축**으로 판정한다 — 경계 안 셸은 살리고 밖은 막는다.
   test('judges an interpreter without -c by its cwd', async () => {
     const inside = await dispatchPtyShellStart({ cmd: 'sh', args: [], workdir: boundary, yield_time_ms: 1 });
-    expect(inside.output).not.toContain('격리 경계');
+    expect(inside.output).not.toContain('보호 구역 쓰기 거부');
     const outsideShell = await dispatchPtyShellStart({ cmd: 'sh', args: [], workdir: outside, yield_time_ms: 1 });
-    expect(outsideShell.output).toContain('격리 경계');
+    expect(outsideShell.output).toContain('보호 구역 쓰기 거부');
   });
 
   // ⛔ 회귀 — `--git-dir` 은 refs 가 사는 곳이다. 무시하면 경계 안 cwd 로 판정돼 사람 트리 ref 를 고친다.
@@ -139,7 +164,7 @@ describe('harness shell write boundary', () => {
     ]) {
       const result = await dispatchBash({ command }, { cwd: boundary });
       expect(result.exitCode).toBe(1);
-      expect(result.output).toContain('격리 경계 밖 쓰기 거부');
+      expect(result.output).toContain('보호 구역 쓰기 거부');
     }
   });
 
@@ -169,17 +194,17 @@ describe('harness shell write boundary', () => {
       "echo '~'",
     ]) {
       const result = await dispatchBash({ command }, { cwd: boundary });
-      expect(result.output).not.toContain('격리 경계');
+      expect(result.output).not.toContain('보호 구역 쓰기 거부');
     }
   });
 
   test('allows read-only git -C outside the boundary but rejects mutations there', async () => {
     const read = await dispatchBash({ command: `git -C ${outside} status` }, { cwd: boundary });
     expect(read.exitCode).toBe(128);
-    expect(read.output).not.toContain('격리 경계');
+    expect(read.output).not.toContain('보호 구역 쓰기 거부');
     const mutation = await dispatchBash({ command: `git -C ${outside} branch forbidden` }, { cwd: boundary });
     expect(mutation.exitCode).toBe(1);
-    expect(mutation.output).toContain('격리 경계 밖 쓰기 거부');
+    expect(mutation.output).toContain('보호 구역 쓰기 거부');
   });
 
   test('records rejected shell writes with target, boundary, and entry point', async () => {
@@ -195,28 +220,28 @@ describe('harness shell write boundary', () => {
   test('rejects RunShell git -C and direct file targets before execution', async () => {
     const humanFile = join(outside, 'human.txt');
     await expect(dispatchRunShell({ command: ['git', '-C', outside, 'branch', 'forbidden'], cwd: boundary }))
-      .rejects.toThrow('격리 경계 밖 쓰기 거부');
+      .rejects.toThrow('보호 구역 쓰기 거부');
     await expect(dispatchRunShell({ command: ['dd', `of=${humanFile}`, 'if=/dev/zero', 'count=0'], cwd: boundary }))
-      .rejects.toThrow('격리 경계 밖 쓰기 거부');
+      .rejects.toThrow('보호 구역 쓰기 거부');
   });
 
   test('rejects mutable git remote and worktree operands outside the boundary', async () => {
     const outsideWorktree = join(outside, 'new-worktree');
     await expect(dispatchRunShell({ command: ['git', '-C', outside, 'remote', 'add', 'origin', 'x'], cwd: boundary }))
-      .rejects.toThrow('격리 경계 밖 쓰기 거부');
+      .rejects.toThrow('보호 구역 쓰기 거부');
     await expect(dispatchRunShell({ command: ['git', '-C', boundary, 'worktree', 'add', outsideWorktree, 'HEAD'], cwd: boundary }))
-      .rejects.toThrow('격리 경계 밖 쓰기 거부');
+      .rejects.toThrow('보호 구역 쓰기 거부');
     expect(existsSync(outsideWorktree)).toBe(false);
   });
 
   test('rejects PTY start and send writes outside the isolated worktree', async () => {
     const start = await dispatchPtyShellStart({ cmd: 'git', args: ['-C', outside, 'branch', 'forbidden'], workdir: boundary, yield_time_ms: 1 });
-    expect(start.output).toContain('격리 경계 밖 쓰기 거부');
+    expect(start.output).toContain('보호 구역 쓰기 거부');
     const pty = await dispatchPtyShellStart({ cmd: 'sh', args: [], workdir: boundary, yield_time_ms: 1 });
     const processId = pty.output.match(/process_id=([^\s]+)/)?.[1];
     expect(processId).toBeDefined();
     const sent = await dispatchPtyShellSend({ process_id: processId!, input: `echo blocked > ${join(outside, 'sent.txt')}\n`, yield_time_ms: 1 });
-    expect(sent.output).toContain('격리');
+    expect(sent.output).toContain('보호 구역 쓰기 거부');
     expect(ptyWrites).toBe(0);
     expect(existsSync(join(outside, 'sent.txt'))).toBe(false);
   });
@@ -226,7 +251,7 @@ describe('harness shell write boundary', () => {
     expect(() => dispatchGitCommit(
       { message: 'blocked', files: ['x.ts'] },
       { cwd: outside, runner: () => { invoked = true; return { stdout: '', stderr: '', status: 0 }; } },
-    )).toThrow('격리 경계 밖 쓰기 거부');
+    )).toThrow('보호 구역 쓰기 거부');
     expect(invoked).toBe(false);
   });
 

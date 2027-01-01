@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/FLEET-UNFINISHED-CHECK-ASKED-AGAIN": {
+      "expect": "green",
+      "reason": "FOCUSED_RESULT_INCOMPLETE is asked again once per head on another server without counting as a PR red and logs pregate-asked-again; a second unfinished run creates a repair goal naming it; MAIN_MERGE_CONFLICT routes through the clash-repair path respecting placement.clash_repairs_max; head movement checks only the new head.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

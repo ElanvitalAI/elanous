@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/DOOR-LETS-NOBODY-NEW-IN-WITH-GUESTS": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Guest-day refusal and keyed reconnection through the real door."
+    }
+  }
+}

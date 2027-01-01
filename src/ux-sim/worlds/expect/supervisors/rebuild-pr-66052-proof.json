@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-66052-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The real installer retains current and previous owned cache entries, removes obsolete owned entries, preserves foreign and unknown entries, and reports cleanup failures."
+    }
+  }
+}

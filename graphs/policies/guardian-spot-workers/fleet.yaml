@@ -17,6 +17,9 @@ fleet:
     # SPOT-JOIN-GRACE (12-21 05:18Z aws6 replacement retired 5 min after ready while fleet placement was 0 for a readiness incident):
     # a worker ready less than this is neither idle nor the budget-shrink pick. Ledger key (ops-value) — never a PR to change it.
     join_grace_min: 45
+  # CEO 1 January 11:46: no rule that always holds a spot, and no needless coming and going either. Every ordinary way out asks these four; waiting work
+  # keeps only the spots it needs once the free seats are used. A spot at fault, or one the cloud takes back, is not meant here.
+  leave: { idle_h: 2, life_h: 3, per_h: 2, keep: 8 }   # hours without work · least hours of life · ends in one hour · spots that always stay
   quarantine_running_min: 30         # explicit off + observed still running for this long → owner-only termination
   replace_daily_max: 4               # spots that are not ready (a full disk) and leave while work waits, in 24 h; above it demand keeps them again
   max_life_h: 12                     # retired at the first window with no lease, batch or desk job after this (SPOT-LIFE-RETIRE-BUSY) · never mid-lease

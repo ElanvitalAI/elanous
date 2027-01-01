@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LAND-62579-ROOM-DISK-REST
+    module: src/ux-sim/sim-world/supervisors/land-62579-room-disk-rest.ts

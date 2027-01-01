@@ -1,13 +1,24 @@
+import { connectWords } from './device-connect';
+import { screenWords } from './screen-words';
+import { FINGER_AGAIN_WORDS, whereAsked } from './finger-needed';
+
 export interface GraphApproval {
   graphId: string;
   runId: string;
   nodeId: string;
   message: string;
   since: string;
+  /** Known question expiry, not the time the run began. */
+  dueAt?: string;
+  priceBeforeOrder?: 'unknown';
   path: string[];
   recent: Array<{ nodeId: string; ok: boolean; outcome?: string; summary?: string }>;
+  /** Not said = it cannot be taken back. */
+  irreversible?: boolean;
   /** EV10d — a «게시 대기» feed draft (only for feed-preview approvals). */
   feed?: FeedDraft;
+  /** A question of headquarters' own graphs: for operations, not waiting for the owner. */
+  operations?: true;
 }
 
 export interface FeedSlide { image: string; caption: string; include: boolean }
@@ -63,7 +74,10 @@ export function needsConnectToken(error: unknown): boolean {
 
 export function graphApprovalErrorText(error: unknown, action: GraphApprovalAction = 'decide'): string {
   if (error instanceof GraphApprovalsApiError) {
-    if (error.status === 401 || error.status === 403) return `${ACTION_WORD[action]} 이 기기를 데몬에 연결해야 합니다 — 설정 › 데몬 연결 › 연결 토큰 칸에 토큰을 넣어 주세요.`;
+    if (error.message === 'finger-needed-stopped') return ''; // the person stopped it
+    if (error.message === 'finger-needed-again') return screenWords(FINGER_AGAIN_WORDS, true);
+    if (error.message === 'finger-needed') return '되돌릴 수 없는 일이라 폰의 페이지에서는 허락할 수 없어요. 엘라누스 앱이나 컴퓨터에서 답해 주세요.';
+    if (error.status === 401 || error.status === 403) return `${ACTION_WORD[action]} 이 기기를 연결해야 해요. ${screenWords(connectWords()[1], true)}`;
     if (error.status === 404) return '이 실행을 찾지 못했습니다. 목록을 다시 확인해 주세요.';
     if (error.status === 409) return '이미 결정된 실행입니다. 목록을 다시 확인해 주세요.';
     if (error.status === 400) return '결정 내용을 확인한 뒤 다시 시도해 주세요.';
@@ -92,9 +106,12 @@ export function createGraphApprovalsApi(opts: { baseUrl?: string; fetchImpl?: ty
     return body as T;
   }
   return {
-    list: () => call<{ items: GraphApproval[] }>(PATH),
+    /** `operations` adds the questions of headquarters' own graphs, marked; only the headquarters page asks for them. */
+    list: (operations = false) => call<{ items: GraphApproval[] }>(operations ? `${PATH}?for=operations` : PATH),
+    /** The owner's list, with these questions read now: the walk over all runs may not have seen them yet. One request, however many. */
+    listWith: (names: readonly { readonly graphId: string; readonly runId: string }[]) => call<{ items: GraphApproval[] }>(names.length ? `${PATH}?names=${names.map((one) => `${encodeURIComponent(one.graphId)}/${encodeURIComponent(one.runId)}`).join(',')}` : PATH),
     decide: (graphId: string, runId: string, decision: GraphApprovalDecision) => call<{ graphId: string; runId: string; decision: GraphApprovalDecision }>(
-      `${PATH}/${encodeURIComponent(graphId)}/${encodeURIComponent(runId)}`, { method: 'POST', body: JSON.stringify({ decision }) },
+      `${PATH}/${encodeURIComponent(graphId)}/${encodeURIComponent(runId)}`, { method: 'POST', body: JSON.stringify({ decision, ...whereAsked() }) },
     ),
     /** EV10d «수정 저장» — overwrites the run's draft; the approval stays pending. */
     saveFeedDraft: (graphId: string, runId: string, edit: FeedEdit) => call<{ graphId: string; runId: string; feed: FeedDraft }>(

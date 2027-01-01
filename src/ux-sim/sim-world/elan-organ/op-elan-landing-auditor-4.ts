@@ -24,7 +24,7 @@ function world(root: string, answer: ActRunner) {
     return readAudits(root).at(-1)!;
   };
   const said = (a: ReturnType<typeof audit>, act = 'repair-one') => a.acts.filter(x => x.act === act).map(x => `${x.pr} ${x.rc} ${(x.out ?? '').split(/[ :]/u)[0]}`).sort().join(', ');
-  return { audit, said, told, open: () => readIncidents(incidents).filter(i => i.state !== 'resolved').map(i => `${i.owner} ${i.key}`).join(', ') };
+  return { audit, said, latest: () => readAudits(root).at(-1)!, told, open: () => readIncidents(incidents).filter(i => i.state !== 'resolved').map(i => `${i.owner} ${i.key}`).join(', ') };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -33,6 +33,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const wrong = (what: string, seen: unknown) => ({ ok: false as const, diff: `${what}: ${JSON.stringify(seen)}` });
     const repairGoal = (argv: readonly string[]) => argv.slice(0, 3).join(' ') === 'autopilot goal repair';
+    const expectedObserved = {
+      COS: { state: 'not-landed', ledger: 'cos/intake.jsonl', ageMin: null, prescription: false },
+      OP: { state: 'not-landed', ledger: 'elan/organs/op/ceo-ticks.jsonl', ageMin: null },
+    };
+    const observedFailure = (what: string, audit: { observed?: unknown }) =>
+      JSON.stringify(audit.observed) === JSON.stringify(expectedObserved) ? null : wrong(`${what} expected ${JSON.stringify(expectedObserved)}`, audit.observed);
 
     // 1. Some repairs go through and one cause stays: only the PR that met it is held back, the others are still ordered.
     const mixed = world(join(ctx.universeRoot, 'mixed'), argv => (repairGoal(argv) ? (argv[3] === '204' ? { rc: 5, out: 'cell-waiting: nobody runs it' } : { rc: 0, out: 'first in the repair lane' }) : { rc: 0, out: 'posted' }));
@@ -45,6 +51,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ctx.recorder.event('op.landing-door-mixed', { seen, open: mixed.open() });
     if (JSON.stringify(seen) !== JSON.stringify(['204 5 cell-waiting, 211 0 first', '204 5 cell-waiting, 212 0 first', '204 null door-stopped, 213 0 first'])) return wrong('mixed', seen);
     if (mixed.open() !== 'TC landing-audit-door:repair-goal:cell-waiting' || mixed.told.length !== 1) return wrong('mixed incident', { open: mixed.open(), told: mixed.told });
+    const mixedObserved = observedFailure('mixed observed ledger receivers', mixed.latest()!);
+    if (mixedObserved) return mixedObserved;
 
     // 2. Decision for RED-ON-MAIN-AFTER-53795: the scene is out of date, not the
     // product broken. PR 53795 deliberately changed the promise: doors.ts:openAsks
@@ -62,6 +70,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const back = at(130 + 7 * 60);
     ctx.recorder.event('op.landing-door-silent', { steps, back });
     if (back !== ' | repaired,repaired,repaired | ' || silent.told.length !== 1) return wrong('the answer', { back, told: silent.told });
+    const silentObserved = observedFailure('silent observed ledger receivers', silent.latest()!);
+    if (silentObserved) return silentObserved;
 
     // 3. A full inbox answers rc 0 and delivers nothing: told again the next hour, then stopped, and open again when it takes mail.
     let full = true;
@@ -71,6 +81,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (JSON.stringify(mails) !== JSON.stringify(['201 0 receiver', '201 0 receiver', '201 null door-stopped']) || !inbox.open().includes('author-notice:receiver-saturated-run-doctor')) return wrong('full inbox', { mails, open: inbox.open() });
     full = false;
     const taken = notice(8);
+    const observed = observedFailure('full inbox observed ledger receivers', inbox.latest()!);
+    if (observed) return observed;
     return taken === '201 0 posted' && !inbox.open().includes('author-notice') ? { ok: true } : wrong('inbox open again', { taken, open: inbox.open() });
   },
 }];

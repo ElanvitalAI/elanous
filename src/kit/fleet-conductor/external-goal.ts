@@ -24,13 +24,13 @@ import { debug } from '../../debug/log.js';
 import { dropConductorLock, takeConductorLock } from './conductor-lock.js';
 import { dropGoalQueue, queuedGoalWrites, queueGoalWrite, waitingGoals } from './goal-queue.js';
 import { endTurn, tryTurn, turnHolder } from './turn.js';
-import { readConductorLedger } from './ledger-file.js';
 import { landRepairUnitOf } from '../elan-organ/form-source.js';
+import type { WaysGiven } from './tries.js';
 import type { LaunchWait } from './launch-wait.js';
 import type { FleetCollect, FleetOpResult, FleetSpawnRequest, FleetSpawnResult, WorkerFleet, WorkerFleetPolicy } from '../../worker/fleet.js';
 import { readLargeJson } from '../large-json.js';
 import { openGoals, packGoals } from './goal-text-store.js';
-import { mergeAcceptedGoalRows } from './ledger-file.js';
+import { mergeAcceptedGoalRows, readConductorLedger, writeConductorLedger } from './ledger-file.js';
 import type { GoalRow } from './graph-nodes.js';
 
 export interface ExternalGoal {
@@ -61,6 +61,7 @@ export interface Row {
   contract?: GoalContract;
   /** ELAN-REPAIR-GOAL-CONTRACT-MISSING: the Elans that joined this goal (another consumer's stop must not cancel it under them) */
   joiners?: string[];
+  /** The other ways bodies were given for a cause that stays red: a new attempt goes on from them. */ sameCause?: WaysGiven;
   /** Terminal snapshots indexed by the repair attempt in its worker handle. */
   previousRepairs?: Pick<Row, 'at' | 'status' | 'why' | 'pr' | 'summary' | 'cls' | 'host' | 'wait'>[];
   /** the owner stopped while joiners still waited — the last joiner to leave cancels the goal (when it is not placed yet) */
@@ -172,7 +173,7 @@ export function takeRepair(goals: Record<string, Row>, w: RepairWrite): { at: 'j
   const triedBrains = sameRefusal && prior.repairBrain
     ? [...new Set([...(prior.triedBrains ?? []), prior.repairBrain])]
     : undefined;
-  goals[w.id] = { ...w.row, attempts: prior?.attempts ?? 0, previousRepairs, ...(triedBrains?.length ? { triedBrains } : {}) };
+  goals[w.id] = { ...w.row, attempts: prior?.attempts ?? 0, previousRepairs, ...(triedBrains?.length ? { triedBrains } : {}), ...(prior?.sameCause ? { sameCause: prior.sameCause } : {}) };
   return { at: 'written', id: w.id, attempt: previousRepairs.length };
 }
 
@@ -216,7 +217,9 @@ export function retireContractlessRepairRows(goals: Readonly<Record<string, Repa
 }
 
 /** What only this cell can answer: the case at its edge, and the event that shows it on the shipped path. Its caller knows both. */
-export interface OwnRows { readonly edge: string; readonly event: string }
+/** A goal that ends no recorded red owes no «red without the change»; its writer names a real boundary, or none. */
+export const NO_RED_NAMED = 'The request names no boundary and no recorded red that this change ends';
+export interface OwnRows { readonly edge?: string; readonly event: string; /** why there is no edge */ readonly noEdge?: string; /** the recorded red this goal ends */ readonly red?: string }
 const oneLine = (s: string): string => s.replace(/\s+/gu, ' ').trim().slice(0, 400); // not-policy: length of one contract row
 
 /** What a goal is about, from its own words: the PRs of a triage batch, the evidence after «(data only)», or the lines that are more
@@ -233,7 +236,7 @@ export function goalSubject(text: string, triage?: readonly Pick<Park, 'pr' | 'h
  *  shape as a repair cell's: core ⊕ edge ⊕ synthetic event all name the goal's planned proof scene (status new — the capsule writes it). */
 export function elanGoalContract(id: string, done: string, own: OwnRows): GoalContract {
   // CONTRACT-ROWS-OF-ITS-OWN: until 12-23 every cell got the same two sentences about the conductor, so no scene of its change could prove them.
-  if (!own.edge.trim() || !own.event.trim()) throw new Error(`${id} has no edge and event of its own; the writer of this cell adds them, then it is asked again`);
+  if (!own.edge?.trim() && !own.noEdge?.trim() || !own.event.trim()) throw new Error(`${id} has no edge and event of its own; the writer of this cell adds them, then it is asked again`);
   // Scene ids are upper case. A union names its units `make-1`, and the launch lint refused every one of them.
   const name = id.toUpperCase().replace(/[^A-Z0-9]+/gu, '-').replace(/^-+|-+$/gu, '') || 'UNIT';
   const scene = { kind: 'sim' as const, ref: `supervisors/GOAL-${name}-PROOF`, status: 'new' as const };
@@ -241,7 +244,8 @@ export function elanGoalContract(id: string, done: string, own: OwnRows): GoalCo
     contract: 'goal-contract@1',
     core: [{ id: 'C1', claim: done, security4: 'none', proof: scene }],
     sim: { device: 'supervisors', status: 'exists' },
-    edges: [{ id: 'E1', case: oneLine(own.edge), expect: 'pinned', proof: scene }],
+    ...(own.red?.trim() ? { repairs_red: oneLine(own.red) } : {}),
+    ...(own.edge?.trim() ? { edges: [{ id: 'E1', case: oneLine(own.edge), expect: 'pinned' as const, proof: scene }] } : { edges: [], fault_without_edge: oneLine(own.noEdge!) }),
     universe: [{ id: 'U1', universe: 'test', event: oneLine(own.event), proof: scene }],
   };
 }
@@ -274,7 +278,7 @@ export function withConductorLock<T>(dir: string, runId: string, now: Date, stal
       openGoals(dir, ledger.goals as unknown as Record<string, GoalRow>);
       const value = fn(ledger);
       const goals = mergeAcceptedGoalRows(path, ledger.goals as unknown as Record<string, GoalRow>);
-      writeJson(path, { ...ledger, goals: packGoals(dir, goals) });
+      writeConductorLedger(path, { ...ledger, goals: packGoals(dir, goals) });
       return { ok: true, value };
     } finally { endTurn(turn); }
   } finally { dropConductorLock(dir, runId); }
@@ -295,7 +299,7 @@ export function goalOutcome(row: { status: string; pr?: number | null; why?: str
 }
 
 /** A WorkerFleet over the conductor ledger — only spawn · collect · stop · steer are meaningful (the capsule lives on another host). */
-export function conductorOverflowFleet(o: { dir: string; staleMin: number; policy: WorkerFleetPolicy; world: string; version: string; now?: () => Date; runId?: string; repair?: OverflowRepair }): WorkerFleet & { enqueue(req: FleetSpawnRequest, triage?: Park[]): FleetSpawnResult } {
+export function conductorOverflowFleet(o: { dir: string; staleMin: number; policy: WorkerFleetPolicy; world: string; version: string; now?: () => Date; runId?: string; repair?: OverflowRepair }): WorkerFleet & { goalIdFor(req: FleetSpawnRequest): string; enqueue(req: FleetSpawnRequest, triage?: Park[]): FleetSpawnResult } {
   const now = o.now ?? (() => new Date());
   const runId = o.runId ?? `elan-overflow-${process.pid}`;
   const mine = new Set<string>();
@@ -307,6 +311,12 @@ export function conductorOverflowFleet(o: { dir: string; staleMin: number; polic
   const unsupported = (what: string): FleetOpResult => ({ ok: false, refused: `${what}: the capsule runs on a conductor host` });
   return {
     policy: o.policy,
+    goalIdFor(req) {
+      const params = req.params as Record<string, unknown> | undefined;
+      const askRunId = typeof params?.askRunId === 'string' && params.askRunId ? params.askRunId : undefined;
+      const unit = o.repair && !askRunId ? landRepairUnitOf(req.goal ?? '') : null;
+      return askRunId ? elanGoalId('ask', askRunId) : unit ? `${o.repair!.prefix}${unit.pr}` : elanGoalId(String(params?.elan ?? req.owner ?? 'elan'), (req.goal ?? '').split('\n')[0]!.slice(0, 40));
+    },
     async spawn(req) { return this.enqueue(req); },
     enqueue(req: FleetSpawnRequest, triage?: Park[]): FleetSpawnResult {
       const elan = String((req.params as Record<string, unknown> | undefined)?.elan ?? req.owner ?? 'elan');
@@ -321,8 +331,8 @@ export function conductorOverflowFleet(o: { dir: string; staleMin: number; polic
       // ELAN-REPAIR-GOAL-CONTRACT-MISSING: a land repair unit is the PR's one repair goal (the repair kind · its id · its contract) —
       // written `routed`, so the conductor's write node gives it the repair template (the capsule starts on the PR head)
       const repairUnit = o.repair && !askRunId ? landRepairUnitOf(text) : null;
-      const id = askRunId ? elanGoalId('ask', askRunId) : repairUnit ? `${o.repair!.prefix}${repairUnit.pr}` : elanGoalId(elan, unit);
-      const done = triage ? 'Classify every assigned PR at its exact head and return evidence to PR-LEAD' : repairUnit ? o.repair!.done(repairUnit.pr, repairUnit.cls) : 'the PR is open, its pregate is green and the train can take it';
+      const id = this.goalIdFor(req);
+      const done = triage ? 'Classify every assigned PR at its exact head and return evidence to PR-LEAD' : repairUnit ? o.repair!.done(repairUnit.pr, repairUnit.cls) : typeof params?.done === 'string' && params.done.trim() ? params.done : 'the PR is open, its pregate is green and the train can take it';
       const goal: ExternalGoal = { id, title: text.split('\n')[0]!.slice(0, 160), goal: text, done, priority: 'P0', world: o.world, version: o.version };
       const delegated = typeof params?.delegatedByRecipe === 'string' ? params.delegatedByRecipe : null;
       const why = delegated ? `elan ${elan} delegated by recipe ${delegated}` : `elan overflow — ${elan}: the world host has no organ slot (ELAN-CODE-BODY-PLACEMENT)`;
@@ -333,7 +343,7 @@ export function conductorOverflowFleet(o: { dir: string; staleMin: number; polic
         const needs = !askRunId && 'error' in contractFromDocument(text), subject = needs ? goalSubject(text, triage) : '';
         if (needs && !subject) return { refused: `«${unit}» is only a name; ${elan} sends it again with the finding or the target in the goal text` };
         const contract = needs ? elanGoalContract(id, done, {
-          edge: `The change is taken out again: ${subject}`, event: `The shipped path is used after the change: ${subject}` }) : undefined;
+          noEdge: NO_RED_NAMED, event: `The shipped path is used after the change: ${subject}` }) : undefined;
         return {
           row: { id, version: goal.version, kind: triage ? 'pr-triage' : 'implement', external: true, world: goal.world, priority: goal.priority, title: goal.title, done: goal.done, route: 'goal',
             why, status: 'verified', attempts: priorAttempts, at: current.toISOString(),

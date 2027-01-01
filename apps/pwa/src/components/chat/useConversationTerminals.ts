@@ -19,6 +19,7 @@ import {
 import { centerTerminalPolicy, loadCenterTerminalState, saveCenterTerminalState } from '@/lib/center-terminal-split';
 import { newSplitTerminalId } from '@/components/terminal/pane-split-state';
 import { cellLayoutPolicy, requestOpenTerminal } from '@/lib/cell-layout';
+import { samePane } from '@/lib/desktop-work-embed';
 import { DESKTOP_TERMINAL_LAUNCHERS_PATH, DESKTOP_TERMINAL_STATUS_PATH } from '../../../../../src/maturity/desktop-terminal-launchers';
 
 interface ConversationTerminalOptions {
@@ -73,7 +74,7 @@ export function useConversationTerminals({
     onSelect?.();
     const url = new URL('/app/chat/', window.location.href);
     if (projectId) url.searchParams.set('project', projectId);
-    window.location.assign(projectDesktopUrl(url, false, desktopMode === 'terminal' ? 'terminal' : null));
+    window.location.assign(samePane(projectDesktopUrl(url, false, desktopMode === 'terminal' ? 'terminal' : null)));
   };
   const newTerminal = () => {
     window.dispatchEvent(new CustomEvent(TERMINAL_PANES_EVENT, { detail: { action: 'new' } }));
@@ -97,7 +98,7 @@ export function useConversationTerminals({
     const state = loadCenterTerminalState(storage, center, projectId);
     saveCenterTerminalState(storage, center, projectId, { ...state, open: true, terminalId: state.terminalId ?? (layout ? paneLeaves(layout.root)[0]?.terminalId ?? null : null) });
     onSelect?.();
-    window.location.assign(projectId ? `/app/chat/?project=${encodeURIComponent(projectId)}` : '/app/chat/');
+    window.location.assign(samePane(projectId ? `/app/chat/?project=${encodeURIComponent(projectId)}` : '/app/chat/'));
   };
   // DESKTOP-AGENT-DROPDOWN — the agent menu: the policy's launchers at once, the daemon's installed / signed-in answer after.
   const [agentMenu, setAgentMenu] = useState(false);

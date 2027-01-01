@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LIVE-EYES-PHONE-JOINS-REST-OPEN": {
+      "expect": "red",
+      "reason": "The available device fixture does not yet exercise phone joining, person identity, microphone handoff, or phone network loss.",
+      "redReason": "second concurrent offer is rejected as busy"
+    }
+  }
+}

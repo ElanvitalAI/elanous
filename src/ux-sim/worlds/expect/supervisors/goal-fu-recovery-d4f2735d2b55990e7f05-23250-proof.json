@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-D4F2735D2B55990E7F05-23250-PROOF": {
+      "expect": "green",
+      "reason": "Undo measurement goals carry a Markdown level-1 heading and legacy UNDO-MEASURE-* goals retain their board title so HQ ship opens a PR instead of refusing.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/ASK-ME-AGAIN-LATER": {
+      "expect": "green",
+      "greenSince": "REQ-505",
+      "reason": "Two questions are deferred through the notices route; the earlier deadline is enforced and the evening question rings once while still waiting."
+    }
+  }
+}

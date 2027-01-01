@@ -94,7 +94,7 @@ test('after the first run only what ARRIVED since the last head is read (head..r
   const old = line(sha('e'), 60 * 24 * 60, 'old commit (#77)');
   t.d.git = (args) => { t.gitCalls.push(args); return args[0] === 'rev-parse' ? { ok: true, lines: [HEAD] } : { ok: true, lines: [old] }; };
   outOfTrainTick(policy, t.d, NOW);
-  expect(t.gitCalls[1]).toEqual(['log', `${sha('8')}..${policy.ref}`, '--first-parent', '--format=%H%x09%ct%x09%s']);
+  expect(t.gitCalls[1]).toEqual(['log', `${sha('8')}..${policy.ref}`, '--first-parent', '--format=%H%x09%ct%x09%s%x09%cn']);
   outOfTrainTick(policy, t.d, later(policy.graceMin + 1));
   expect(t.posts).toEqual([`out-of-train:${sha('e')}`]);
 });
@@ -151,4 +151,36 @@ test('acts per tick are capped — the rest stay pending for the next tick', () 
   expect(r.acts).toHaveLength(3);
   expect(r.facts.some(f => f.includes('5건 다음 틱'))).toBe(true);
   expect(t.state().pending).toHaveLength(5);
+});
+
+test('version commits are exempt only when changing version files only; alert includes who and server or not known', () => {
+  const bodies: string[] = [];
+  const t = doors({
+    git: (args) => {
+      if (args[0] === 'rev-parse') return { ok: true, lines: [HEAD] };
+      if (args[0] === 'diff-tree') {
+        const target = args[args.length - 1];
+        if (target === sha('1')) return { ok: true, lines: ['package.json', 'server.json', 'integrations/acp-registry/elanous/agent.json', 'release/0.4.31-draft.md'] };
+        if (target === sha('2')) return { ok: true, lines: ['package.json', 'src/extra.ts'] };
+        return { ok: false, why: 'no diff' };
+      }
+      return {
+        ok: true,
+        lines: [
+          `${sha('1')}\t${Math.floor((NOW - 50 * 60_000) / 1000)}\tversion: 0.4.31-dev.0 (#60358)\trelease-bot`,
+          `${sha('2')}\t${Math.floor((NOW - 50 * 60_000) / 1000)}\tversion: 0.4.32-dev.0\tcharlie`,
+          `${sha('3')}\t${Math.floor((NOW - 50 * 60_000) / 1000)}\thotfix: direct push`,
+        ],
+      };
+    },
+    alert: (key, _to, body) => { t.posts.push(key); bodies.push(body); return 'sent'; },
+    landingServer: (c) => c.sha === sha('2') ? 'build-1' : null,
+  });
+  outOfTrainTick(policy, t.d, NOW);
+  outOfTrainTick(policy, t.d, later(policy.graceMin + 1));
+  expect(t.posts).toEqual([`out-of-train:${sha('2')}`, `out-of-train:${sha('3')}`]);
+  expect(bodies[0]).toContain('who charlie');
+  expect(bodies[0]).toContain('server build-1');
+  expect(bodies[1]).toContain('who not known');
+  expect(bodies[1]).toContain('server not known');
 });

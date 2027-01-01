@@ -38,6 +38,7 @@ import {
 import { noteNarrowingAction } from './search-loop-guard.js';
 import { resolveReadPathArg } from '../../agent/read-args.js';
 import { resolvePathWithPolicy, type PathPolicy } from '../../agent/path-policy.js';
+import { readPowerPoint } from '../../extractors-pptx.js';
 
 // ── Size budgets ──
 // Goal: large-enough defaults that typical source files / JSON blobs
@@ -171,6 +172,14 @@ export async function dispatchRead(
     throw new Error(`Read: file too large (${formatBytes(st.size)} > 1 GiB cap) — use Bash with head/tail/sed for targeted inspection`);
   }
 
+  if (/\.pptx$/i.test(resolved)) {
+    const text = readPowerPoint(resolved);
+    const lines = text ? text.split('\n') : [];
+    const offset = clampInt(args.offset, 1, 1, Number.MAX_SAFE_INTEGER);
+    const limit = clampInt(args.limit, debug.enabled ? DEFAULT_LIMIT_WHEN_DEBUG : DEFAULT_LIMIT, 1, MAX_LIMIT);
+    const selected = lines.slice(offset - 1, offset - 1 + limit);
+    return { output: selected.map((line, i) => `${String(offset + i).padStart(LINE_NUMBER_WIDTH)}\t${line}`).join('\n'), linesRead: selected.length, totalLines: lines.length, totalBytes: st.size, truncated: offset - 1 + selected.length < lines.length, kind: 'text' };
+  }
   const kind = classify(resolved);
 
   if (kind === 'image') {

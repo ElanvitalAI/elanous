@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/RED-SCENE-WAITS-LONGER": {
+      "expect": "green",
+      "greenSince": "RED-SCENE-WAITS-LONGER",
+      "reason": "A scene that is red on main is measured again after twice as long each time, a day at the most; a change of the scene itself, its promise or its landings ends the wait, a change of the files all scenes share does not, and a hold of the judge keeps its own count."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-FB9A7CE399C0285A8B50-23261-PROOF": {
+      "expect": "green",
+      "reason": "The scene runs AgentCheckpoint through an interrupted step, deletes the workspace copy, and independently checks restoration and the resume receipt.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

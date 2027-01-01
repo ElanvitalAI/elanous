@@ -1,0 +1,5 @@
+schema: 1
+world: pwa
+scenarios:
+  - id: APPW-QUESTION-REST-MOBILE-CARD
+    module: src/ux-sim/sim-world/pwa/appw-question-rest-mobile-card.ts

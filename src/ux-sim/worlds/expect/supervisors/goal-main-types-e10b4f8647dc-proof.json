@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-E10B4F8647DC-PROOF": {
+      "expect": "green",
+      "reason": "The informational test notice supplies its required stable thread and both incident and capacity paths preserve it.",
+      "greenSince": "2026-12-29",
+      "productFiles": ["src/kit/cos-capacity/index.ts", "src/kit/incident/live.ts", "src/kit/cos-capacity/supervisor.ts", "src/kit/cos-capacity/info-response-fixture.ts"]
+    }
+  }
+}

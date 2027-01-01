@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65780-PROOF": {
+      "expect": "green",
+      "reason": "The real workflow validator and graph projection preserve calls and subworkflows and reject blank calls.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

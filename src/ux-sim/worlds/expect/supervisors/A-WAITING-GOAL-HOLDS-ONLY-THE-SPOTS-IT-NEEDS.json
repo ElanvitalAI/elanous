@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/A-WAITING-GOAL-HOLDS-ONLY-THE-SPOTS-IT-NEEDS":{"expect":"green","reason":"Waiting goals hold only the spots they need after the free seats; the others leave slowly.","greenSince":"2027-01-01"}}}

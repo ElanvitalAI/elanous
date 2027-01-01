@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-A3285CC67FE31BEBBC45-21337-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Repairs naming a valid cause elsewhere are not filed as fleet:outcome failures; broken, empty, and unknown failures are filed once."
+    },
+    "supervisors/GOAL-LAND-REPAIR-65257-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Recovery failure records and condition receipts work together."
+    }
+  }
+}

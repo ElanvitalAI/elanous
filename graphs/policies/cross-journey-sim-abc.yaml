@@ -71,12 +71,20 @@ morning:
   graph:
     apiVersion: elanous.dev/graph/v2
     graph: { id: morning-brief, version: 1.0.0, layer: flow, purpose: Deliver the morning feed summary to Rooms }
-    entry: deliver
+    entry: approve
     nodes:
+      - id: approve
+        type: hitl
+        with: { approval: 'Approve sending the morning summary' }
+        hitl:
+          options:
+            - { key: y, exit: deliver }
+            - { key: N, exit: failed, default: true }
       - id: deliver
         type: notify
         requires: notify.channel@1
         with: { kind: notify, text: '$input.summary' }
     edges:
+      - { from: approve, on: outcome, map: { deliver: deliver, failed: failed } }
       - { from: deliver, on: outcome, map: { ok: done, fail: failed, failed: failed } }
     terminal: [done, failed]

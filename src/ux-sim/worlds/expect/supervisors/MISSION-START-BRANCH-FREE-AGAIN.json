@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MISSION-START-BRANCH-FREE-AGAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Real mission run command against isolated git and mission state, with a simulated live body."
+    }
+  }
+}

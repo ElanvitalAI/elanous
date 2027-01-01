@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-62841-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31 REBUILD-PR-62841-PROOF",
+      "reason": "Lost members are excluded from chat answers and recovery preserves the original boundaries."
+    }
+  }
+}

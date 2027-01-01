@@ -2,6 +2,9 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { publishedPageQrDataUrl } from '@/lib/published-page-qr';
+import { PageFrame } from '@/components/shell/PageFrame';
+import { PlainError } from '@/components/shell/PlainError';
+import { Button } from '@/components/ui/button';
 import type { MiniBoardCard } from '@/lib/mini-board-projection';
 import type { MemberMiniBoardApi, VerifiedMemberOwner } from '@/lib/member-mini-board-api';
 import { MEMBER_WEBCHAT_LABEL, MEMBER_WEBCHAT_PATH } from '@/lib/member-webchat-entry';
@@ -163,6 +166,7 @@ export function MemberMiniBoardScreen({ api }: { api: MemberMiniBoardApi | null 
   const [versions, setVersions] = useState<AppVersionHistoryItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [detail, setDetail] = useState<string | null>(null);
   const [refreshedAt, setRefreshedAt] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const refresh = useCallback(() => setRefreshKey((value) => value + 1), []);
@@ -217,7 +221,10 @@ export function MemberMiniBoardScreen({ api }: { api: MemberMiniBoardApi | null 
         setCards([]);
         setBriefings([]);
         setVersions([]);
-        setError(cause instanceof Error ? cause.message : String(cause));
+        // Only a sentence of our own is said in the open; a program's words are folded under it.
+        const said = cause instanceof Error && /[가-힣]/u.test(cause.message) ? cause.message : null;
+        setError(said ?? '보드를 불러오지 못했습니다. 인터넷 연결을 보고 다시 시도해 주세요.');
+        setDetail(!said ? String(cause) : cause instanceof Error && typeof cause.cause === 'string' ? cause.cause : null);
       }
     }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
@@ -230,10 +237,10 @@ export function MemberMiniBoardScreen({ api }: { api: MemberMiniBoardApi | null 
 
   if (!api) return <main className="mx-auto max-w-3xl p-8"><p role="status">회원 보드 연결 설정을 확인해 주세요.</p></main>;
   if (!owner && loading) return <main className="mx-auto max-w-3xl p-8"><p role="status">회원 세션과 본인 앱 소유권을 확인하고 있습니다…</p></main>;
-  if (!owner) return <main className="mx-auto max-w-3xl p-8">
-    {error && <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm">{error}</p>}
-    <p className="mt-4 text-sm text-muted-foreground">로그인한 회원 본인만 보드를 확인할 수 있습니다.</p>
-  </main>;
+  if (!owner) return <main><PageFrame title="내 보드" lead="로그인한 회원 본인만 보드를 확인할 수 있습니다."
+    actions={<Button type="button" variant="outline" onClick={refresh}>다시 시도</Button>}>
+    {error && <PlainError raw={detail}>{error}</PlainError>}
+  </PageFrame></main>;
   const installedVersionId = resolveInstalledVersionId(versions);
   return <MemberMiniBoardView briefings={briefings} cards={cards} versions={versions} installedVersionId={installedVersionId}
     refreshedAt={refreshedAt} loading={loading} error={error} onRefresh={refresh} onTakeDown={api.takeDownApp} />;

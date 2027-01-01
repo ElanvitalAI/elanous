@@ -1,0 +1,5 @@
+schema: 1
+world: design
+scenarios:
+  - id: DOCS-EXCALIDRAW-DRAFT-SURVIVES
+    module: src/ux-sim/sim-world/design/DOCS-EXCALIDRAW-DRAFT-SURVIVES.ts

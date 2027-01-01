@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/CHATS-RUNNING-MARK-FROM-SERVER-REST-OPEN-C2-APPROVAL-STATE": {
+      "expect": "green",
+      "greenSince": "CHATS-RUNNING-MARK-FROM-SERVER-REST-OPEN-2",
+      "reason": "Two clients read approval and completion through the session route and picker conversion."
+    }
+  }
+}

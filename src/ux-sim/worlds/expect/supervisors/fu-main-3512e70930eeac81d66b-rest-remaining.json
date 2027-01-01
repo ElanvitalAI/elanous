@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-3512E70930EEAC81D66B-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-30 (focused test passes on main)",
+      "reason": "The real pack composition preserves the shipped caps and derives synthetic caps from both stop lines."
+    }
+  }
+}

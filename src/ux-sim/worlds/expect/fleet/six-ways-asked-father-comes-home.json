@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ASKED-FATHER-COMES-HOME": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The comparison entry carries the fictional homecoming through three handoff members, then compares against one fictional answer with a blind scripted judge; the live subscription evidence is recorded separately."
+    }
+  }
+}

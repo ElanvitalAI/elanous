@@ -3,7 +3,7 @@
   "entries": {
     "supervisors/GOAL-MAIN-TYPES-18004CBD2C5B-PROOF": {
       "expect": "green",
-      "reason": "The real supervisor scenario must return a Promise and complete successfully.",
+      "reason": "Partial evidence: the supervisor and recovery paths run and the two land proof files have no TypeScript diagnostics; the remaining original diagnostic inventory is not established.",
       "greenSince": "2026-12-26"
     }
   }

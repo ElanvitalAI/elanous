@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SHARED-RED-D010036F7F9DF71A126DF8E7-REST-OPEN": {
+      "expect": "green",
+      "reason": "Partial publication waits for approval and resumes without a second publish.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

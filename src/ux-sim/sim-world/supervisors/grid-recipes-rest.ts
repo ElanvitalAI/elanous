@@ -9,7 +9,7 @@ import { envelopeId, parseEnvelope } from '../../../kit/grid/envelope.js';
 import { envelopeFromRecipe, listGridRecipes, makeRecipeChunk, readGridRecipe } from '../../../kit/grid/recipes.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
-const EXPECTED_RECIPES = ['authoring', 'green', 'implementation', 'research', 'review', 'triage'] as const;
+const EXPECTED_RECIPES = ['authoring', 'facts', 'green', 'implementation', 'research', 'review', 'triage'] as const;
 const TRIAGE_ORDER = ['leave out', 'measure', 'land', 'close', 'repair', 'left'] as const;
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{

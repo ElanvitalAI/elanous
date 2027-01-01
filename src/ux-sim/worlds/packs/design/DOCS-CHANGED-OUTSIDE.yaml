@@ -1,0 +1,7 @@
+schema: 1
+world: design
+scenarios:
+  - id: DOCS-CHANGED-OUTSIDE
+    module: src/ux-sim/sim-world/design/DOCS-CHANGED-OUTSIDE.ts
+    packages:
+      - apps/pwa

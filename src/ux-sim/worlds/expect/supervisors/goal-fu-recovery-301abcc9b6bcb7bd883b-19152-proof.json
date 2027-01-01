@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-301ABCC9B6BCB7BD883B-19152-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30 FU-RECOVERY-301ABCC9B6BCB7BD883B-19152",
+      "reason": "Repair capsules use their explicit PR comparison base even when main moved during dispatch."
+    }
+  }
+}

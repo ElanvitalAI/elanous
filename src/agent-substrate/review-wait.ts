@@ -11,7 +11,7 @@ import { codeRevision } from '../version/code-revision.js';
 const EX_TEMPFAIL = 75;
 const SERVE = join(import.meta.dir, 'review-wait-serve.ts');
 /** One review's own values: the shared process must never keep the first caller's. */
-const PER_REVIEW = ['ELANOUS_REVIEW_SLOT_TOKEN', 'ELANOUS_REVIEW_LOOP_HEAD', 'ELANOUS_REVIEW_FLEET_HOST', 'ELANOUS_REVIEW_LOOP_MIX'];
+const PER_REVIEW = ['ELANOUS_REVIEW_SLOT_TOKEN', 'ELANOUS_REVIEW_LOOP_HEAD', 'ELANOUS_REVIEW_FLEET_HOST', 'ELANOUS_REVIEW_LOOP_MIX', 'ELANOUS_REVIEW_OVERLOAD_EXCLUDED'];
 
 export type WaitFrame = { out: string } | { err: string } | { code: number };
 export interface WaitRequest { readonly argv: string[]; readonly env: Record<string, string | undefined> }

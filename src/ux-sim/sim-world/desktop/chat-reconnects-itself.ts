@@ -179,7 +179,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
               async () => { toolRuns += 1; return 'ok'; },
               new AbortController().signal,
             );
-            await dispatch('Bash', { command: 'echo ok' }, { callId: 'approval-1' } as never);
+            // Reaches another program, so it is asked about; a harmless command runs without a question. The scene never runs it.
+            await dispatch('Bash', { command: 'osascript -e beep' }, { callId: 'approval-1' } as never);
             await turn.push('Approved');
             return;
           }
@@ -244,11 +245,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         await nexus1.stop();
         peer1.close();
 
-        // #54130: cut-off answer stays on screen with "The answer was cut off" (not "Answer failed")
-        await until(() => bubbles().includes('assistant~Half'), 'cut-off answer did not stay marked incomplete');
+        // #54130: the answer so far stays on the screen, and it is not called a failure.
+        const nextUp = 'The connection was lost. Connecting again. You need not ask again.';
+        await until(() => textNodes().includes(nextUp), `#54130: the page does not say that it connects again: ${JSON.stringify(textNodes().slice(-8))}`);
         const cutWords = textNodes();
-        assert.ok(cutWords.some((t) => t.includes('Half')), '#54130: cut-off answer text disappeared');
-        assert.ok(cutWords.includes('The answer was cut off'), '#54130: missing "The answer was cut off" status');
+        assert.ok(bubbles().includes('assistant…Half') && cutWords.some((t) => t.includes('Half')), '#54130: cut-off answer text disappeared');
         assert.ok(!cutWords.includes('Answer failed'), '#54130: cut-off answer showed "Answer failed"');
 
         // Update store with the finished answer + missed Q2/A2 while disconnected, then start nexus2.
@@ -268,7 +269,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         await until(() => acpConnects > connectsBeforeRestart, 'C1: chat page did not reopen connection by itself');
         const expectedCaughtUp = ['user:Q0', 'assistant:Approved', 'user:Q1', 'assistant:Half and whole', 'user:Q2', 'assistant:A2'];
         await until(() => JSON.stringify(bubbles()) === JSON.stringify(expectedCaughtUp),
-          `C1: expected ${JSON.stringify(expectedCaughtUp)}, got ${JSON.stringify(bubbles())}`);
+          `C1: expected ${JSON.stringify(expectedCaughtUp)}, got ${JSON.stringify(bubbles())}`, 12_000);
 
         // E2: previously answered approval card does NOT come back after reconnect.
         assert.equal(sheet().request, null, 'E2: answered approval card came back as pending');
@@ -296,12 +297,47 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         let releaseE1!: () => void;
         const e1Hold = new Promise<void>((resolve) => { releaseE1 = resolve; });
         releases.push(releaseE1);
+        let holdOwn!: () => void;
+        const ownStarted = new Promise<void>((resolve) => { holdOwn = resolve; });
+        let releaseOwn!: () => void;
+        const ownHold = new Promise<void>((resolve) => { releaseOwn = resolve; });
+        releases.push(releaseOwn);
+        const runs: string[] = [];
+        const gates = new Map<string, { begun: Promise<void>; begin(): void; hold: Promise<void>; release(): void }>();
+        const gate = (name: string) => {
+          let row = gates.get(name);
+          if (!row) {
+            let begin!: () => void, release!: () => void;
+            const begun = new Promise<void>((resolve) => { begin = resolve; }), hold = new Promise<void>((resolve) => { release = resolve; });
+            gates.set(name, row = { begun, begin, hold, release });
+            releases.push(release);
+          }
+          return row;
+        };
         const nexus4 = await startNexus(async (turn) => {
+          runs.push(turn.userText);
+          if (turn.userText === 'long-break') {
+            await turn.push('One');
+            gate('one').begin();
+            await gate('one').hold;
+            await turn.push(' two');
+            gate('two').begin();
+            await gate('two').hold;
+            await turn.push(' three');
+          }
+          if (turn.userText === 'sent-while-cut') await turn.push('Went once');
+          if (turn.userText === 'thinking') { gate('thinking').begin(); await gate('thinking').hold; }
           if (turn.userText === 'still-writing') {
             await turn.push('Still writ');
             holdE1();
             await e1Hold;
             await turn.push('ing');
+          }
+          if (turn.userText === 'asked-and-left') {
+            await turn.push('Begun');
+            holdOwn();
+            await ownHold;
+            await turn.push(' and done');
           }
         });
         const peer4 = otherClient.connectAcp({ sessionId });
@@ -335,14 +371,86 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         ]);
         assert.equal(finalBubbles.filter((b) => b.includes('Still')).length, 1, 'E1: answer must continue in one bubble');
 
+        // The person asks, leaves the app and comes back: the phone cut the connection, the service goes on and has the answer.
+        // The page asks its own question again and reads the store: the answer stands there once, and the turn runs once.
+        await act(async () => { void tree!.root.findByType(ChatInput).props.onSubmit('asked-and-left'); });
+        await ownStarted;
+        await until(() => bubbles().includes('assistant…Begun'), 'left: the own answer did not start');
+        store.set(sessionId, [
+          ...store.get(sessionId)!,
+          { role: 'assistant', content: 'Still writing' },
+          { role: 'user', content: 'asked-and-left' },
+          { role: 'assistant', content: 'Begun and done' },
+        ]);
+        const connectsBeforeWaking = acpConnects;
+        for (const ws of [...activeSockets]) ws.close();
+        await until(() => acpConnects > connectsBeforeWaking, 'left: the page did not connect again');
+        await act(async () => { await wait(200); });
+        releaseOwn();
+        const afterWaking = [...finalBubbles, 'user:asked-and-left', 'assistant:Begun and done'];
+        await until(() => JSON.stringify(bubbles()) === JSON.stringify(afterWaking),
+          `left: expected the answer once, got ${JSON.stringify(bubbles())}`);
+
+        // A break that outlasts the first new try: the service goes on, the page says so, and nothing is given back to be sent again.
+        const box = () => JSON.stringify(tree!.root.findByType(ChatInput).props.prefill ?? null);
+        const before = box();
+        const away = () => { const handler = currentHandler; currentHandler = null; for (const ws of [...activeSockets]) ws.close(); return () => { currentHandler = handler; windowTarget.dispatchEvent(new Event('online')); }; };
+        await act(async () => { void tree!.root.findByType(ChatInput).props.onSubmit('long-break'); });
+        await gate('one').begun;
+        await until(() => bubbles().includes('assistant…One'), 'break: the answer did not start');
+        let back = away();
+        await until(() => textNodes().includes(nextUp), `break: the page does not say that it connects again: ${JSON.stringify(textNodes().slice(-8))}`);
+        gate('one').release();
+        await gate('two').begun;
+        assert.ok(bubbles().includes('assistant…One'), `break: the answer was given up: ${JSON.stringify(bubbles())}`);
+        assert.equal(box(), before, 'break: the words were laid in the box to be sent again');
+        back();
+        await until(() => bubbles().includes('assistant…One two'), `break: the answer does not go on where it is: ${JSON.stringify(bubbles())}`, 9000);
+        assert.ok(!textNodes().includes(nextUp), 'break: the page still says that it is cut off');
+        gate('two').release();
+        await until(() => bubbles().includes('assistant:One two three'), `break: the end is missing: ${JSON.stringify(bubbles())}`);
+        assert.equal(bubbles().filter((b) => b.includes('One')).length, 1, 'break: the answer stands twice');
+
+        // Sent into a line that is lost: it goes once, when the line is back.
+        back = away();
+        await act(async () => { await wait(30); void tree!.root.findByType(ChatInput).props.onSubmit('sent-while-cut'); });
+        await until(() => textNodes().includes(nextUp), 'while cut: the page does not say that it connects again');
+        back();
+        await until(() => bubbles().includes('assistant:Went once'), `while cut: ${JSON.stringify(bubbles())}`, 9000);
+
+        // The service is started anew before a word of the answer: the page does not run the question a second time by itself.
+        await act(async () => { void tree!.root.findByType(ChatInput).props.onSubmit('thinking'); });
+        await gate('thinking').begun;
+        await nexus4.stop();
+        const runsBefore = [...runs];
+        const nexus5 = await startNexus(async (turn) => { runs.push(turn.userText); if (turn.userText === 'half-an-answer') { await turn.push('Part'); gate('part').begin(); await gate('part').hold; } });
+        windowTarget.dispatchEvent(new Event('online'));
+        await until(() => !bubbles().some((b) => b.startsWith('assistant…')), `anew: still waiting: ${JSON.stringify(bubbles())}`, 9000);
+        await act(async () => { await wait(200); });
+        assert.deepEqual(runs, runsBefore, 'anew: the question was run a second time by itself');
+        assert.deepEqual(['long-break', 'sent-while-cut', 'thinking'].map((q) => runs.filter((one) => one === q).length), [1, 1, 1], 'a question ran more than once');
+        assert.ok(textNodes().includes('thinking'), 'anew: the words are gone from the page');
+
+        // The same after a part of the answer: the part stays, and it says that it was cut off, not that the AI failed.
+        await act(async () => { void tree!.root.findByType(ChatInput).props.onSubmit('half-an-answer'); });
+        await gate('part').begun;
+        await until(() => bubbles().includes('assistant…Part'), 'half: the answer did not start');
+        await nexus5.stop();
+        clearHalfAnswer(sessionId);
+        const nexus6 = await startNexus(async (turn) => { runs.push(turn.userText); });
+        windowTarget.dispatchEvent(new Event('online'));
+        await until(() => bubbles().includes('assistant~Part'), `half: ${JSON.stringify(bubbles())}`, 9000);
+        assert.ok(textNodes().includes('The answer was cut off') && !textNodes().includes('Answer failed'), `half: ${JSON.stringify(textNodes().slice(-10))}`);
+        assert.equal(runs.filter((one) => one === 'half-an-answer').length, 1, 'half: it was run a second time');
+
         ctx.recorder.event('chat.reconnects-itself', {
           seed: ctx.seed,
           acpConnects,
           toolRuns,
-          bubbles: finalBubbles,
+          bubbles: afterWaking,
         });
 
-        await nexus4.stop();
+        await nexus6.stop();
         return { ok: true };
       } catch (error) {
         return { ok: false, diff: error instanceof Error ? error.message : String(error) };

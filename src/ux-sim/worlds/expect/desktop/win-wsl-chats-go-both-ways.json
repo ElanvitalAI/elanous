@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-WSL-CHATS-GO-BOTH-WAYS": {
+      "expect": "green",
+      "greenSince": "WIN-WSL-CHATS-GO-BOTH-WAYS",
+      "reason": "Chats, pictures and a 10 MB chat go from Windows to Ubuntu and back through the switch itself. Deleted ones stay deleted, one that went on in both places is there twice by name, one that cannot be moved is named, and a cut move goes on."
+    }
+  }
+}

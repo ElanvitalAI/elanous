@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63656-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Isolated orchestrator test shards supply their own test state provenance to child processes."
+    }
+  }
+}

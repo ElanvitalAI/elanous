@@ -24,6 +24,8 @@ export function spotNodeProof(root: string) {
     writeFileSync(key, 'fixture'); writeFileSync(key + '.pub', 'fixture');
     const stub = (name: string, body: string) => writeFileSync(join(home, name), '#!/bin/bash\n' + body + '\n', { mode: 0o755 });
     stub('eln', `echo "export $4='fixture'"`);
+    // The launch also fetches a DERP map; use its offline fallback, not the live network.
+    stub('curl', 'exit 1');
     stub('aws', `case "$2" in
       cp) cat >/dev/null ;;
       presign) echo fixture ;;
@@ -39,7 +41,7 @@ export function spotNodeProof(root: string) {
     if (!step) throw Error('AWS user-data missing Node before tailnet join');
     const pin = { ...p.providers.aws.node, ...p.providers.aws.node.architectures.arm64 };
     stub('uname', 'echo aarch64');
-    const apt = boot.split('# BEGIN spot-node')[0]!.match(/^PK=(.*)$[^]*install -y -qq \$PK /m)?.[1]?.replaceAll('\\ ', ' ').split(' ') ?? [];
+    const apt = boot.split('# BEGIN spot-node')[0]!.match(/^PK=(.*)$[^]*install -y --allow-downgrades -qq \$PK /m)?.[1]?.replaceAll('\\ ', ' ').split(' ') ?? [];
     // SPOT-PREP-TOOLS-PINNED (#56186) pins PK entries as name=version.
     if (!hasPinnedPackages(pin.apt, apt)) throw Error('missing Node dependencies before install');
     if (!step.includes(pin.target) || !step.includes(pin.url) || !step.includes(pin.sha256)) throw Error('missing policy pin');
@@ -77,9 +79,10 @@ export function spotNodeProof(root: string) {
     const { contract, errors: contractErrors } = parseReadinessContract(readFileSync(readinessContractPath(), 'utf8'));
     if (!policy || !contract) throw Error([...policyErrors, ...contractErrors].join('; '));
     const admitted = (node: string) => {
-      const readiness = judgeReadiness({ gate_runtime: 'ok', gate_role: 'ok', gate_mirror: 'ok', pty_spawn: 'ok',
+      // GATE-MIRROR-MAIN-IS-FRESH: the mirror also says which main it holds and since when.
+      const readiness = judgeReadiness({ gate_runtime: 'ok', gate_role: 'ok', gate_mirror: 'ok', gate_mirror_main: 'a'.repeat(40), gate_mirror_main_epoch: '100', gate_mirror_now: '110', pty_spawn: 'ok',
         data_disk: 'ok', unheld: 'ok', tailnet_name: 'ok', root_free_kb: String(policy.minFreeGb * 1048576), node, bun: 'ok', git: 'ok', tailnet: 'ok', native: 'ok', epoch: '0', repo: home, modules: home,
-        disk_free_kb: String(policy.minFreeGb * 1048576), mem_total_kb: String(policy.minTotalGb * 1048576) }, policy, 0);
+        disk_free_kb: String(policy.minFreeGb * 1048576), mem_total_kb: String(policy.minTotalGb * 1048576) }, policy, 0, undefined, { hqVersion: '0.0.0', maxPatchLag: contract.maxPatchLag, mirrorMaxMainAgeS: contract.mirrorMaxMainAgeS });
       return eligibility({ host, roles: ['gate'], paid: true, paidApproved: true, hq: false, health: 'healthy', priority: 0, ncpu: null,
         diskFreeMb: null, note: null, source: 'ledger', preemptible: true, state: 'active', registryHealth: 'ready',
         readiness: { ...readiness, at: new Date(0).toISOString() } }, 'pregate', undefined, { policy, done: null, contract }, 0).ok;

@@ -13,6 +13,13 @@ function safeId(value: unknown): string | null {
   return SAFE_ID.test(trimmed) ? trimmed : null;
 }
 
+/** A frame's id is made from its name, in any language. Here no board is at hand to ask, so a path or a control sign is refused. */
+function safeFrameId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return /^[^\p{Cc}\p{Cs}/\\]{1,128}$/u.test(trimmed) && !trimmed.includes('..') ? trimmed : null;
+}
+
 function safeProjectId(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
@@ -42,7 +49,7 @@ function linkFromHref(raw: string): string | null {
 
   if (parsed.pathname === '/design/canvas') {
     const boardId = safeId(parsed.searchParams.get('board'));
-    const frameId = safeId(parsed.searchParams.get('frame'));
+    const frameId = safeFrameId(parsed.searchParams.get('frame'));
     if (!boardId || !frameId) return null;
     return buildDesignLink(boardId, frameId, projectId);
   }
@@ -70,7 +77,7 @@ function linkFromFacts(facts: Record<string, unknown>): string | null {
     const rawFrame = facts.frameId ?? facts.frame_id;
     let frameId: string | null = null;
     if (rawFrame !== undefined && rawFrame !== null && String(rawFrame).trim() !== '') {
-      frameId = safeId(rawFrame);
+      frameId = safeFrameId(rawFrame);
       if (!frameId) return null;
     }
     const rawProject = facts.projectId ?? facts.project_id;

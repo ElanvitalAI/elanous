@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-CASE-REPAIR-56952F00-13339-1-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-case-repair-56952f00-13339-1-proof.ts

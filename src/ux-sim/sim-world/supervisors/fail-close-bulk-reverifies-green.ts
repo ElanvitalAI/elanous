@@ -114,9 +114,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         check(ledgerAfterBulk.goals['FU-RECOVERY-' + passA].status === 'done', 'Bulk close must retire passA goal');
         check(ledgerAfterBulk.goals['FU-RECOVERY-' + passB].status === 'done', 'Bulk close must retire passB goal');
 
-        // 3. Re-closing already-closed rows refuses cleanly without corrupting state
+        // 3. The same close again finishes one that stopped half way: it says closed and writes nothing more
+        const closedOnce = readFileSync(inboxPath, 'utf8');
         const repeatRes = await bulkCloseFailures([passA], 'test green ' + goodReceipt, false, root, now, deps);
-        check(repeatRes[0]!.status === 'refused' && /already closed/i.test(repeatRes[0]!.error ?? ''), 'Repeat bulk close must be refused');
+        check(repeatRes[0]!.status === 'closed' && readFileSync(inboxPath, 'utf8') === closedOnce, `Repeat bulk close must change nothing (observed: ${repeatRes[0]!.status})`);
+        const otherProof = await bulkCloseFailures([passA], 'test green ' + join(root, 'another.json'), false, root, now, deps);
+        check(otherProof[0]!.status === 'refused' && /already closed/i.test(otherProof[0]!.error ?? ''), 'A closed row takes no other proof');
 
         // 4. Single-item closeFailure uses the same verification and rejects arbitrary text
         await mustReject(
@@ -160,6 +163,29 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         for (const id of [failCase, skipCase, missingInReceipt, missingNameOnRow, nonTestRow, offMainRow]) {
           check(openIds.has(id), `Refused row ${id} must remain open`);
         }
+
+        // 7b. A name its file no longer has: only the whole file green on two servers on one main ends it
+        const whole = (host: string, over: object = {}) => ({ file: 'src/a.test.ts', main: mainSha, host, rc: 0, cases: { 'src/a.test.ts > other': 'pass', 'src/a.test.ts > off': 'skip' }, ...over });
+        const wholeReceipt = join(root, 'whole.json');
+        const tryWhole = async (...rows: object[]) => {
+          writeFileSync(wholeReceipt, JSON.stringify(rows));
+          return (await bulkCloseFailures([missingInReceipt], 'test green ' + wholeReceipt, false, root, now, deps))[0]!.status;
+        };
+        for (const [label, ...rows] of [
+          ['one server', whole('runner-1'), whole('runner-1')],
+          ['a red run', whole('runner-1'), whole('runner-2', { rc: 1 })],
+          ['no word how the run ended', whole('runner-1'), whole('runner-2', { rc: undefined })],
+          ['a red case', whole('runner-1'), whole('runner-2', { cases: { 'src/a.test.ts > other': 'fail' } })],
+          ['two mains', whole('runner-1'), whole('runner-2', { main: sideSha })],
+        ] as const) check(await tryWhole(...rows) === 'refused', `A name that is gone must stay open: ${label}`);
+        check(await tryWhole(whole('runner-1'), whole('runner-2')) === 'closed', 'A name that is gone must close when its whole file is green on two servers');
+
+        // 7c. A name a worker wrote in backticks, with a remark behind it, is still that test; without its folder it names no file
+        const marked = ['src/a.test.ts` > `suite > other` — red on main too', 'src/a.test.ts` > suite > other', 'src/a.test.ts > suite > other` — not mine', 'src/a.test.ts` > `suite > red` — x', 'a.test.ts` > suite > other'].map(ref => addTest(ref));
+        writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: ledgerGoals, batches: {}, pregates: {} }));
+        writeFileSync(wholeReceipt, JSON.stringify(['runner-1', 'runner-2'].map(host => whole(host, { rc: 1, cases: { 'src/a.test.ts > suite > other': 'pass', 'src/a.test.ts > suite > red': 'fail' } }))));
+        const ended = (await bulkCloseFailures(marked, 'test green ' + wholeReceipt, false, root, now, deps)).map(r => r.status).join(',');
+        check(ended === 'closed,closed,closed,refused,refused', `A marked test name must end by its own test (observed: ${ended})`);
 
         // 8. CLI close-bulk documents test green <receipt>
         const program = new Command();

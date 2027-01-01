@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BODY-WRAP-FRONT-FOLDER": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The real body-wrap graph repairs a folder preparation refusal once and continues through work to done."
+    }
+  }
+}

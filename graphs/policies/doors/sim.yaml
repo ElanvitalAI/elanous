@@ -1,0 +1,15 @@
+# 시뮬 문 (ELAN-SIM-TRIAD-DOOR · 0.4.13 P0 · 대표 12-13 07:5x «3인방(COS·GUARDIAN·OP)이 정식으로 진단과 수정에»)
+# 우편 ref(구조화 필드)로 부르는 길 — COS·GUARDIAN agent.yaml `doors:` 에 걸린다(kit/mail-act-door · 에이전트 전용 TS 0).
+# 사건 키는 ':' 를 품어 argv 슬롯(평문 토큰)에 못 온다 → 우편 문은 «저장된 불변 장면 이름(INC-….<sha8>)» 로 검증만 연다(진단 하나 = 장면 하나 · 처방 parent 보존).
+# 진단(--from-incident)은 회의 노드·목소리가 CLI 로 직접 부른다(조율자 프로필 eln 허용). 숫자·경로 = graphs/policies/sim-door.yaml.
+door:
+  id: sim
+  owner: OP
+  sla_min: 10
+  intents:
+    verify:
+      ref: 'sim:verify:'          # sim:verify:<INC-…>.<sha8> = 진단 하나가 저장한 불변 장면 이름(영수 door.sceneName) → 같은 장면 재실행 → verify 행
+      arg: scene
+      describe: "수정 검증 — 저장된 합성 장면을 다시 돌려 GREEN 이면 verify pass 행(처방 verified 의 실행 영수)"
+      run:
+        - { label: 시뮬 검증, argv: [eln, sim, elan, auto, --verify, '{arg}', --json, --post, --by, '{from}'] }

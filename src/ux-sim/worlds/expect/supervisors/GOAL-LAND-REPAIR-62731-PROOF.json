@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62731-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Room previews rotate and authorized cleanup runs on short servers."
+    }
+  }
+}

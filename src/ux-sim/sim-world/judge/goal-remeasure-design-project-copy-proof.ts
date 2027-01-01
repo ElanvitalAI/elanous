@@ -74,7 +74,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         for (let i = 0; i < 40 && !navigated; i++) await renderer.act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
       }
       const copyId = new URLSearchParams(navigated.split('?')[1] ?? '').get('project');
-      check('C1 navigation to copied project', Boolean(copyId && copyId !== project.id && navigated.startsWith('/design?project=')), true);
+      check('C1 navigation to copied project', Boolean(copyId && copyId !== project.id && navigated.startsWith('/app/design/?project=')), true);
       const copyRoot = join(root, 'Source copy (2)');
       const copied = createDesignStore({ projectRoot: copyRoot });
       const response = await client.fetchResponse(`/v1/design/boards?project=${encodeURIComponent(copyId ?? '')}`);

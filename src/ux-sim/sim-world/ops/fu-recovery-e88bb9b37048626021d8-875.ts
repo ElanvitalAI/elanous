@@ -62,7 +62,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(store.list('RECOVERY').length, 0);
     } finally { store.close(); }
 
-    await closeFailure(row.id, 'test green synthetic-capsule-lost-recovery', root, now + 2);
+    await closeFailure(row.id, 'PR merged #42', root, now + 2);
     // The same lost batch observed again after the triage close (the 12-22 backfill re-sweep):
     // no second row, no repair cell, the closed incident stays closed.
     runBodyCaptains({ stateRoot: root, now: new Date(now + 30_000), census: null });
@@ -77,7 +77,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const closed = rows[0]!;
     assert.equal(closed.status, 'closed');
     assert.equal(closed.owner, 'RUN-DOCTOR');
-    assert.equal(closed.proof, 'test green synthetic-capsule-lost-recovery');
+    assert.equal(closed.proof, 'PR merged #42');
     assert.equal(classified, 0, 'Re-observation after close must not invoke generic RECOVERY classification');
 
     const storeAfter = openMsgStore(join(root, 'msg', 'messages.db'));

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINMAC-SAME-APP-COMPARED": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Synthetic app observations identify one missing word and one clipped control, mark both content images, ignore chrome, and preserve unavailable measurements."
+    },
+    "desktop/WINMAC-DOCUMENT-LOOKS-THE-SAME": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Synthetic Mac and Windows PDFs name only differing page pairs, preserve the original digest, and report page-count and Windows-open failures explicitly."
+    }
+  }
+}

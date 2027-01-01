@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PROMISE-KEPT-NEXUS-PORT-31415-PROBE-REST-C2
+    module: src/ux-sim/sim-world/supervisors/promise-kept-nexus-port-31415-probe-rest-c2.ts
+  - id: GOAL-LAND-REPAIR-64277-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-land-repair-64277-proof.ts

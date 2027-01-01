@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-39A0D9049AD3-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "MAIN-TYPES-39A0D9049AD3: src/loops/rail-caller-failure.test.ts registers the shadow rail via legacy schedule without type escapes, setTriggerStage keeps 'live' | 'retired', and tsgo reports 0 diagnostics."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: SWITCHED-OFF-NAMES-ITS-DATE
+    module: src/ux-sim/sim-world/land/switched-off-names-its-date.ts

@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"desktop/MAIL-FILE-IS-READ":{"expect":"green","greenSince":"MAIL-FILE-IS-READ scene","reason":"Mail content and metadata reach Read through the attachment event and approval-gated chat path.","productFiles":["src/boot/daemon-tools/read.ts","src/extractors-mail.ts","src/extractors-msg.ts","src/extractors-mail-rtf.ts"]}}}

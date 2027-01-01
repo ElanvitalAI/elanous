@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/NO-TERMINAL-IS-NOT-NO-WORK": {
+      "expect": "green",
+      "reason": "A failed terminal check on our own machine closes only the lanes that name it; a rented server is replaced as before.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

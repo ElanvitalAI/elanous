@@ -9,6 +9,7 @@ import { fleetMissionCheckoutScript } from '../../../kit/fleet-conductor/index.j
 import { proposalGoalText } from '../../../kit/fleet-conductor/foreign-pr.js';
 import { loadFleetConductorPolicy, missionLaunchScript, nodeHarvest, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { failures } from '../../../kit/failure-inbox/index.js';
+import { nodePrBook } from '../../../kit/fleet-conductor/pr-book.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-FLEET-PROPOSAL-WRONG-BASE-PROOF', title: 'Fleet repair diffs and draft lanes',
@@ -46,15 +47,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const scene = (id: string) => `mkdir -p src/ux-sim/sim-world/fleet src/ux-sim/worlds/packs/fleet src/ux-sim/worlds/expect/fleet
           touch src/ux-sim/sim-world/fleet/${id}.ts src/ux-sim/sim-world/fleet/${id}.sim.test.ts
           touch src/ux-sim/worlds/packs/fleet/${id}.yaml src/ux-sim/worlds/expect/fleet/${id.toLowerCase()}.json`;
-      for (const mode of ['stale', 'outside', 'cap', 'scenes', 'named', 'moved-outside', 'merged-outside', 'scene', 'moved', 'merged', 'normal']) {
-        const accepted = ['scene', 'moved', 'merged', 'normal'].includes(mode);
-        if (['moved', 'merged', 'normal'].includes(mode)) git('push', '-q', remote, ':refs/heads/' + proposal);
+      // `stale`: the body went back to the PR's own head, without the newer main. Its files are counted from where the PR left main (#63826),
+      // and files the PR never named are refused there as anywhere (`stale-outside`).
+      for (const mode of ['stale-outside', 'outside', 'cap', 'scenes', 'named', 'moved-outside', 'merged-outside', 'scene', 'moved', 'merged', 'normal', 'stale']) {
+        const accepted = ['scene', 'moved', 'merged', 'normal', 'stale'].includes(mode);
+        if (['moved', 'merged', 'normal', 'stale'].includes(mode)) git('push', '-q', remote, ':refs/heads/' + proposal);
         const work = join(root, mode);
         mkdirSync(work);
         const script = missionLaunchScript({ pathEnv: '', work, checkout, guard, command: `
           test -f fresh && test -f target || exit 2
           gh() { echo "$@" > "$w/opened"; }
-          ${mode === 'stale' ? 'git checkout -q --detach "$repair_head"' : ''}
+          ${mode.startsWith('stale') ? 'git checkout -q --detach "$repair_head"' : ''}
           ${mode.endsWith('outside') ? 'touch a b c d' : mode === 'cap' ? 'touch $(seq 1 61)' : 'echo fixed >> target'}
           ${['scene', 'scenes', 'named'].includes(mode) ? scene('GOAL-LAND-REPAIR-7-PROOF') : ''}
           ${mode === 'scenes' ? scene('ANOTHER-SCENE') : ''}
@@ -98,6 +101,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert(readFileSync(join(root, 'scenes/diff-refused'), 'utf8').includes('outside target 4/3'));
       assert(readFileSync(join(root, 'moved-outside/diff-refused'), 'utf8').includes('outside target 4/3'));
       assert(readFileSync(join(root, 'named/diff-refused'), 'utf8').includes('outside target 4/3'));
+      assert(readFileSync(join(root, 'stale-outside/diff-refused'), 'utf8').includes('outside target 4/3: a, b, c, d'));
       assert(readFileSync(join(root, 'merged-outside/diff-refused'), 'utf8').includes('outside target 4/3: a, b, c, d'));
       // The refusal must name the outside files, or the repair body guesses (FAIL-STRUCT-848375CF862547E30756-1920).
       assert(readFileSync(join(root, 'outside/diff-refused'), 'utf8').includes('outside target 4/3: a, b, c, d'));
@@ -113,13 +117,20 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const ports: Partial<ConductorPorts> = {
         hosts: () => ['sim'], proposalSnapshot: () => [pr, { ...pr, number: 9, title: 'Manual change' }],
         alertOversize: n => !!alerts.push(n), closeProposal: n => !!closed.push(n),
-        prView: () => ({ ...pr, head, branch: proposal }),
+        prView: () => ({ ...pr, head, branch: proposal, base: policy.ship.base ?? 'main' }),
+        // source: #65960 — a proposal is closed only when its measured diff exceeds the 60-file cap.
+        // source: graphs/policies/fleet-conductor.yaml#foreign_pr.file_cap
+        repairFacts: (_target) => {
+          const fileCount = Math.max(61, policy.foreignPr.fileCap + 1);
+          return { files: Array.from({ length: fileCount }, (_, i) => `changed-${i}`), conflict: false };
+        },
         readMission: () => ({ status: 'failed', summary: 'repair-diff-refused ' + readFileSync(join(root, 'outside/diff-refused'), 'utf8') }),
       };
       nodeHarvest({ dir, policy, runId: 'sim', now: new Date(), ports: ports as ConductorPorts });
       const refusalLine = failures(root)[0]?.line ?? '';
       assert(refusalLine.includes('outside target 4/3'));
       assert(refusalLine.includes(': a, b, c, d'), 'repair refusal names the outside paths');
+      await nodePrBook({ dir, policy, runId: 'sim', now: new Date(), ports: ports as ConductorPorts });
       assert.deepEqual(alerts, [8, 9]); assert.deepEqual(closed, [8]);
       const goal = { files: ['target'] };
       assert.equal(fileBlocker([pr], new Map())(goal), undefined);

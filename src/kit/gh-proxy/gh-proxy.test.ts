@@ -63,6 +63,8 @@ describe('gh-proxy policy', () => {
   test('the shipped YAML parses', () => {
     const p = proxyPolicy();
     expect(p.shim.readCacheSec).toBe(20);
+    expect(p.shim.readCacheTaggedPruneSec).toBe(21600);
+    expect(p.shim.prVerbsOverRest).toBe('when_graphql_rests');
     expect(p.mirror.refreshMinIntervalSec).toBe(60);
     expect(p.mirror.refspecs).toEqual(['+refs/heads/*:refs/heads/*', '+refs/tags/*:refs/tags/*', '+refs/pull/*/head:refs/pull/*/head']);
   });
@@ -204,13 +206,13 @@ describe('the transparent door', () => {
     const { gh, gov, env, tick } = setup();
     const opts = { env, cwd: '/x', governor: gov, policy: proxyPolicy(), commonDir: () => null };
     const a = capture(); const b = capture(); const c = capture();
-    expect(await runGhDoor(['pr', 'view', '7', '--json', 'state'], { ...opts, io: a })).toBe(0);
+    expect(await runGhDoor(['pr', 'view', '7', '--json', 'reviewDecision'], { ...opts, io: a })).toBe(0);
     tick(5_000);
-    expect(await runGhDoor(['pr', 'view', '7', '--json', 'state'], { ...opts, io: b })).toBe(0);
+    expect(await runGhDoor(['pr', 'view', '7', '--json', 'reviewDecision'], { ...opts, io: b })).toBe(0);
     tick(21_000);
-    expect(await runGhDoor(['pr', 'view', '7', '--json', 'state'], { ...opts, io: c })).toBe(0);
+    expect(await runGhDoor(['pr', 'view', '7', '--json', 'reviewDecision'], { ...opts, io: c })).toBe(0);
     expect([a.o, b.o, c.o]).toEqual(['view 7\n', 'view 7\n', 'view 7\n']);
-    expect(gh.calls()).toEqual(['pr view 7 --json state', 'pr view 7 --json state']);
+    expect(gh.calls()).toEqual(['pr view 7 --json reviewDecision', 'pr view 7 --json reviewDecision']);
   });
 
   test('exit codes and stderr pass through; a failure is never cached; writes are never cached', async () => {

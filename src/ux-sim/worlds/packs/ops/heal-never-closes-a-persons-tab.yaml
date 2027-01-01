@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: HEAL-NEVER-CLOSES-A-PERSONS-TAB
+    module: src/ux-sim/sim-world/ops/heal-never-closes-a-persons-tab.ts

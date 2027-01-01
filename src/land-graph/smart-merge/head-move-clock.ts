@@ -173,7 +173,7 @@ export async function tickHeadMoves(d: LandDeps, io: HeadMoveTickIo): Promise<He
       const busy = (p: PrInfo): boolean => boarded.has(p.number) || landing.has(p.number) ||
         !!(p.headMove !== 'CONFLICTING' ? land.vetoFor(d, holds, p) : moveVeto({ veto: h => land.vetoFor(d, h, p), holds, pr: p, headAt: io.headAt, now }));
       const latest = new Map(history(d.stateRoot).map(r => [r.pr, r])), held = (p: PrInfo): boolean => !!holds[String(p.number)];
-      const line = prs.filter(p => eligibleMove(p, true) && rank.wanted(p) && !(latest.get(p.number)?.head === p.head && latest.get(p.number)?.cell));
+      const line = prs.filter(p => (eligibleMove(p, true) || (eligibleMove(p, true, true) && order.green(p))) && rank.wanted(p) && !(latest.get(p.number)?.head === p.head && latest.get(p.number)?.cell));
       const count = (f: (p: PrInfo) => boolean): number => line.filter(f).length;
       waiting = line.length;
       waitingByRank = { reviewed: count(p => !p.draft && !held(p) && rank.category(p) === 0), ready: count(p => !p.draft && !held(p) && rank.category(p) === 1), held: count(p => !p.draft && held(p)), draft: count(p => p.draft) };

@@ -104,6 +104,12 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
     },
   }));
 
+  // Moved servers are all kept for the landing checks only while enough of those wait and nothing else does (#54540).
+  mkdirSync(join(root, 'gate-desk'), { recursive: true });
+  writeFileSync(join(root, 'gate-desk', 'last-scale.json'), JSON.stringify({
+    lanes: [{ lane: 'cheap-check', queued: 40, running: 0 }, { lane: 'pregate', queued: 0, running: 0 }],
+  }));
+
   const prevState = process.env.ELANOUS_STATE_DIR;
   const prevLedger = process.env.RESOURCE_FACTS_LEDGER;
   process.env.ELANOUS_STATE_DIR = root;

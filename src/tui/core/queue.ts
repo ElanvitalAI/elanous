@@ -49,9 +49,9 @@ export const PASSIVE_RESULT_IDLE_WAKE_MS = 120_000;
 /**
  * SEAT-REPLY-DELTA-ONLY ② ⊕ SEAT-MAIL-PASSIVE-DEFAULT — passive seat mail (P2) on an idle seat waits at most this long for
  * its siblings: every passive mail that arrived inside the window rides ONE digest turn (or the next action turn, whichever
- * comes first). 10 min (SIM-STEWARD-AB-1125): passive is now the default for status · notice · reply · routine request mail.
+ * comes first). Explicit steward digest windows retain their own policy.
  */
-export const INFO_MAIL_IDLE_BATCH_MS = 10 * 60_000;
+export const INFO_MAIL_IDLE_BATCH_MS = 60_000;
 
 
 const defaultQueueLog: NextTuiQueueLog = (event, data) => debug.log('queue', event, data);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPARE-FILE-RESTORE-GUARDS": {
+      "expect": "green",
+      "reason": "Encrypted spare files reject wrong words and unsafe restores while the first computer answers or the backup is older than seven days.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

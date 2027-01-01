@@ -97,4 +97,24 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const want = ['0:land/plain-name', '0:land/S58-008-SCENES', '0:land/S58-009-SCENES', '1:land/S1', '1:', '1:'];
     return JSON.stringify(got) === JSON.stringify(want) ? { ok: true } : { ok: false, reason: 'the focused stage of a PR of scenes differs', diff: JSON.stringify({ got, want }) };
   },
+}, {
+  id: 'EMPTY-TEST-IS-NO-TEST',
+  title: 'A change whose tests are all empty has no test; one that compares, asserts, judges through a scene or is skipped here has one',
+  async run() {
+    const product = ['src/land-graph/product.ts', 'export const changed = 1;\n'] as const, neighbour = ['src/land-graph/other.test.ts', "import { expect, test } from 'bun:test';\ntest('other', () => { expect(1).toBe(1); });\n"] as const;
+    const refused = (text: string, ...more: ReadonlyArray<readonly [string, string]>) => {
+      const p = light([product, ['src/land-graph/product.test.ts', text], ...more]);
+      return p.steps.find(s => s.name === 'focused')?.exit === 0 ? p.failure === 'no-focused-stage' : `the tests did not run: ${JSON.stringify(p.steps)}`;
+    };
+    const got = {
+      empty: refused('\n'), comparesNothing: refused("import { test } from 'bun:test';\ntest('works', () => {});\n"),
+      compares: refused("import { expect, test } from 'bun:test';\nimport { changed } from './product.js';\ntest('works', () => { expect(changed).toBe(1); });\n"),
+      asserts: refused("import { test } from 'bun:test';\nimport assert from 'node:assert';\ntest('works', () => { assert.equal(1, 1); });\n"),
+      throughAScene: refused("import { test } from 'bun:test';\nimport { judge } from './judge.js';\ntest('works', () => judge());\n", ['src/land-graph/judge.ts', 'export const judge = () => {};\n']),
+      skippedHere: refused("import { test } from 'bun:test';\ntest.skip('only on a Mac', () => {});\n"),
+      besideARealOne: refused('\n', neighbour),
+    };
+    const want = { empty: true, comparesNothing: true, compares: false, asserts: false, throughAScene: false, skippedHere: false, besideARealOne: false };
+    return JSON.stringify(got) === JSON.stringify(want) ? { ok: true } : { ok: false, reason: 'an empty test stands for the test of the change, or a real one does not', diff: JSON.stringify({ got, want }) };
+  },
 }];

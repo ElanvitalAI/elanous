@@ -1,0 +1,51 @@
+# QUALITY@1 (QUALITY-ONE-SUBGRAPH). A graph that builds code includes this unit instead of its own checks:
+#   { node_id: quality, kind: subgraph, recipe: none, call: quality@1, max_visits: 1, budget: { inner_steps: 8 },
+#     contract: { inputs: [head, base], tools: read-only, outputs: [result, evidence] },
+#     input: { head: '$implement.result.head', base: '$implement.result.base' } }
+#
+# IN   head, base   the commit the work reached and the commit it began at (40 hex)
+# OUT  result       { verdict, steps: { findings|tested|breaks|unsteady: { status: good|bad|unmeasured, why, n? } }, unmeasured: [step], why }
+#      done         (the verdict `good`) every step that could be measured is good (an unmeasured one is named in `unmeasured`)
+#      repair       at least one step found something: the caller sends a repair goal. It does not hold the landing.
+#      unmeasured   no step could be measured at all: the unit says so and judges nothing
+#      failed       the unit itself broke (a fan-out child needs `done` and `failed`; no step ever ends there by being unmeasured)
+#
+#   look → [findings · tested · breaks · unsteady] side by side → join → verdict
+# A step that cannot be measured says so and holds nothing else: it always ends `ok`, so the join waits for the others and never fails.
+# The inside is the same for every caller; what each measures is behind the ports (src/kit/quality/index.ts).
+# Check: a graph that builds code and does not include this unit is red (src/kit/quality, test/quality-in-code-building-graphs.test.ts).
+
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: quality
+  version: 1.0.0
+  layer: unit
+  purpose: Measure the code a graph built in four ways side by side and give one verdict
+cap: L3
+entry: look
+terminal: [ done, repair, unmeasured, failed ]
+unit:
+  inputs: [ head, base ]
+  outputs: [ result, evidence ]
+  exits: [ done, repair, unmeasured, failed ]
+nodes:
+  - { id: look, type: agent, recipe: 'handler:quality-look', max_visits: 1, contract: { inputs: [ head, base ], tools: none, outputs: [ outcome, result, evidence ] } }
+  - { id: findings, type: agent, recipe: 'handler:quality-findings', max_visits: 1, contract: { inputs: [ head, base ], tools: read-only, outputs: [ outcome, result, evidence ] } }
+  - { id: tested, type: agent, recipe: 'handler:quality-tested', max_visits: 1, contract: { inputs: [ head, base ], tools: read-only, outputs: [ outcome, result, evidence ] } }
+  - { id: breaks, type: agent, recipe: 'handler:quality-breaks', max_visits: 1, contract: { inputs: [ head, base ], tools: read-only, outputs: [ outcome, result, evidence ] } }
+  - { id: unsteady, type: agent, recipe: 'handler:quality-unsteady', max_visits: 1, contract: { inputs: [ head, base ], tools: read-only, outputs: [ outcome, result, evidence ] } }
+  - { id: join, type: gate, max_visits: 1, needs: [ findings, tested, breaks, unsteady ] }
+  - { id: verdict, type: agent, recipe: 'handler:quality-verdict', max_visits: 1, contract: { inputs: [ head, base ], tools: none, outputs: [ outcome, result, evidence ] } }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
+  - { id: repair, type: gate, max_visits: 1 }
+  - { id: unmeasured, type: gate, max_visits: 1 }
+edges:
+  - from: look
+    on: outcome
+    branches:
+      ok: [ findings, tested, breaks, unsteady ]
+    join: join
+    reason: look is the one entry of the unit; the four measurements start from it together and each reads the request itself
+  - { from: join, on: outcome, map: { ok: verdict, fail: verdict, error: verdict } }
+  - { from: verdict, on: outcome, map: { good: done, repair: repair, unmeasured: unmeasured } }

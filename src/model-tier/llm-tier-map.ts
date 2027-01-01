@@ -26,6 +26,7 @@
 import type { LLMProviderName, ReasoningLevel } from '../user-config/types.js';
 import { OPENGATEWAY_DEFAULT_MODEL } from '../llm/opengateway-models.js';
 import type { ModelTier } from './types.js';
+import { GLM_LABEL, GLM_MODEL, GLM_OPENROUTER_MODEL, GLM_PRICE_WORDS } from '../kit/resource-facts/glm-model.js';
 
 export interface LlmTierSpec {
   /** Provider-side model id (forwarded to LLMConfig.model when the
@@ -352,10 +353,10 @@ const QWEN: TierMap = {
 const GLM: TierMap = {
   // ⭐ 2026-09-25: 최신 세대 이름으로(glm-4-* · 5.1 은 낡았다 · OpenRouter 목록 glm-5.3*). ⚠️ 여전히 wip — 실행은 OpenRouter 경로.
   budget:   { model: 'glm-5.3-flash',        label: 'GLM 5.3 Flash',         rationale: 'Fast · cheap',        status: 'wip' },
-  balanced: { model: 'glm-5.3',          label: 'GLM 5.3',           rationale: 'Default',             status: 'wip' },
-  better:   { model: 'glm-5.3',         label: 'GLM 5.3',          rationale: 'Higher quality',      status: 'wip' },
-  best:     { model: 'glm-5.3',            label: 'GLM 5.3',  rationale: 'Best · GLM-5.1 flagship', status: 'wip' },
-  loaded:   { model: 'glm-5.3', reasoningLevel: 'high', label: 'GLM 5.3 · reasoning high', rationale: 'Loaded · deep multi-step', status: 'wip' },
+  balanced: { model: GLM_MODEL, label: GLM_LABEL, rationale: 'Default', status: 'wip' },
+  better:   { model: GLM_MODEL, label: GLM_LABEL, rationale: 'Higher quality', status: 'wip' },
+  best:     { model: GLM_MODEL, label: GLM_LABEL, rationale: 'Best · GLM flagship', status: 'wip' },
+  loaded:   { model: GLM_MODEL, reasoningLevel: 'high', label: `${GLM_LABEL} · reasoning high`, rationale: 'Loaded · deep multi-step', status: 'wip' },
 };
 
 // 2026-07-15 정비 — 구 grok-3 사다리(stale) → grok-4.x 라인업(omni-crawl). catalog/·model-alias 와 정합.
@@ -401,9 +402,8 @@ const GROK: TierMap = {
 //   kimi·qwen·glm 의 «첫 실제 경로». 사다리는 이름 기억이 아니라 ***실물 `/api/v1/models` 사실***로 골랐다
 //   (2026-09-23 실측 · 전 칸 `tools`·`reasoning` 지원 · 가격 $/MTok 입력/출력):
 //     budget   qwen3.8-flash      0.15/0.47  1M
-//     balanced glm-5.3            0.039/4.8  1.05M   ← 기본(OPENROUTER_MODEL)
+//     balanced GLM(경로 or-glm)   값은 catalog.yaml          ← 기본(OPENROUTER_MODEL)
 //     별도 모델 glm-5.3-flash     가격·창 미측정 (0으로 기록하지 않는다)
-//   📏 OP 10-10 OpenRouter 실측: GLM-5.3 입력 $0.039/MTok · 출력 $4.8/MTok · 창 1.05M.
 //     better   qwen3.8-max-0902   2/6        1M
 //     best     kimi-k3            3/15       1.05M
 //   ⚠️ GLM 가격 갱신·flash 단가 미측정으로 가격순 주장은 보류한다. 가격·창은 늙는다 — 카탈로그(`openrouter/*` 폴드)가 canonical.
@@ -412,7 +412,7 @@ const GROK: TierMap = {
 //      kimi·glm 이 «덜» 생각한다(필드 없음이 최대). 그래서 옮기지 않았다 — 리서치 문서 §9.
 const OPENROUTER: TierMap = {
   budget:   { model: 'openrouter/qwen/qwen3.8-flash',     label: 'Qwen 3.8 Flash (OpenRouter)',   rationale: 'Fast · cheap · 1M ctx',            status: 'shipping' },
-  balanced: { model: 'openrouter/z-ai/glm-5.3',           label: 'GLM 5.3 (OpenRouter)',          rationale: 'Default · $0.039/$4.8 per MTok · 1.05M ctx', status: 'shipping' },
+  balanced: { model: GLM_OPENROUTER_MODEL, label: `${GLM_LABEL} (OpenRouter)`, rationale: `Default · ${GLM_PRICE_WORDS} · 1.05M ctx`, status: 'shipping' },
   better:   { model: 'openrouter/qwen/qwen3.8-max-0902',  label: 'Qwen 3.8 Max (OpenRouter)',     rationale: 'Higher quality',                   status: 'shipping' },
   best:     { model: 'openrouter/moonshotai/kimi-k3',     label: 'Kimi K3 (OpenRouter)',          rationale: 'Best · Kimi flagship',             status: 'shipping' },
   loaded:   { model: 'openrouter/moonshotai/kimi-k3', reasoningLevel: 'high', label: 'Kimi K3 · reasoning high (OpenRouter)', rationale: 'Loaded · deep multi-step', status: 'shipping' },
@@ -466,6 +466,13 @@ const OPENROUTER_EXPLICIT_MODELS: Readonly<Record<string, LlmTierSpec>> = {
     model: 'openrouter/upstage/solar-pro4',
     label: 'Solar Pro 4 (OpenRouter)',
     rationale: 'Solar-only complex judgment and implementation',
+    status: 'shipping',
+  },
+  // Still answered to whoever names it: the ladder above holds the default only.
+  'z-ai/glm-5.3': {
+    model: 'openrouter/z-ai/glm-5.3',
+    label: 'GLM 5.3 (OpenRouter)',
+    rationale: 'The GLM before the current one',
     status: 'shipping',
   },
   'z-ai/glm-5.3-flash': {

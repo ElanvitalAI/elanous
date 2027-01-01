@@ -1,0 +1,11 @@
+id: disk.look
+title: Find what uses space in my profile
+description: Find large profile folders and files. The largeOld flag means at least 1 GiB and 365 days old.
+kind: read
+response: envelope
+input:
+  type: object
+  properties:
+    timeLimitSeconds: { type: number, exclusiveMinimum: 0 }
+run:
+  ps: scripts/win-actions/disk.ps1

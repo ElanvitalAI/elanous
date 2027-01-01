@@ -10,6 +10,11 @@
       "expect": "green",
       "reason": "30 of the 240 red pregates of 12-22..12-23 were PRs of scenes whose file name has a capital letter: no scene ran and the train never saw them.",
       "greenSince": "2026-12-23 SCENE-PR-FINDS-ITS-PACK"
+    },
+    "land/EMPTY-TEST-IS-NO-TEST": {
+      "expect": "green",
+      "reason": "bun ends with exit 0 for an empty test file, so the gate took it for the test of the change (measured 12-30).",
+      "greenSince": "2026-12-30 EMPTY-TEST-IS-NO-TEST"
     }
   }
 }

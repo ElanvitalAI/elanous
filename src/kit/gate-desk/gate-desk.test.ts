@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { cancelStaleHeadJobs, collect, deskRepeatDiagnosis, dispatchOnce, fileDeskStore, finish, infraHostObservation, isInfraOutcome, launchKey, launchZeroIncidents, nextLaunchZero, parseJobKinds, requeueBusy, submit } from './index.js';
-import { recordTestStageSignal, runPregateLightJob, runPrFactsJob } from './live.js';
+import { recordTestStageSignal, runPregateLightJob, commitsToSend, runPrFactsJob } from './live.js';
 import { readStageSignals, stageSignalsPath } from '../stage-slots/live.js';
 import { findSameHeadPregateReceipt, readPregateReceipt } from '../receipt/index.js';
 import { planTick, runTick, type ButlerPorts, type ButlerView, type DeskPort } from '../../judge-butler/body.js';
@@ -14,14 +14,16 @@ import { makeInputFp, prFactsJobParams } from '../pr-facts/envelope.js';
 import { PR_FACTS_BEGIN, PR_FACTS_END } from '../pr-facts/worker.js';
 import { fileMemory } from '../../judge-butler/memory.js';
 import { simWorldScenarios } from '../../ux-sim/sim-world/land/ready-head-always-has-a-check-rest-c2.js';
+import { runSimWorlds } from '../../ux-sim/sim-world/kernel.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 const kinds = parseJobKinds(readFileSync(resolve(import.meta.dir, '../../../graphs/policies/job-kinds.yaml'), 'utf8'));
 
 test('shipped kinds: pr-repair, review-repair, pregate-light, cheap-check, pr-facts, land-facts, e4-evidence, sim-scene, land-run, land-finisher, risk-dryrun, offload-run with their dedupe fields', () => {
-  expect([...kinds.kinds.keys()]).toEqual(['pr-repair', 'review-repair', 'pregate-light', 'receipt-probe', 'cheap-check', 'pr-facts', 'land-facts', 'e4-evidence', 'sim-scene', 'land-run', 'land-finisher', 'risk-dryrun', 'offload-run']);
-  expect([...kinds.kinds.values()].map((k) => `${k.id}:${k.wired}:${k.room}`)).toEqual(['pr-repair:true:lane', 'review-repair:true:lane', 'pregate-light:true:lane', 'receipt-probe:true:lane', 'cheap-check:true:lane', 'pr-facts:true:lane', 'land-facts:true:lane', 'e4-evidence:true:lane', 'sim-scene:true:lane', 'land-run:true:requester', 'land-finisher:true:requester', 'risk-dryrun:true:requester', 'offload-run:true:lane']);
+  expect([...kinds.kinds.keys()]).toEqual(['pr-repair', 'review-repair', 'pregate-light', 'receipt-probe', 'cheap-check', 'wide-check', 'main-suite', 'main-hourly', 'pr-facts', 'land-facts', 'e4-evidence', 'sim-scene', 'land-run', 'land-finisher', 'risk-dryrun', 'offload-run']);
+  expect([...kinds.kinds.values()].map((k) => `${k.id}:${k.wired}:${k.room}`)).toEqual(['pr-repair:true:lane', 'review-repair:true:lane', 'pregate-light:true:lane', 'receipt-probe:true:lane', 'cheap-check:true:lane', 'wide-check:true:lane', 'main-suite:true:lane', 'main-hourly:true:lane', 'pr-facts:true:lane', 'land-facts:true:lane', 'e4-evidence:true:lane', 'sim-scene:true:lane', 'land-run:true:requester', 'land-finisher:true:requester', 'risk-dryrun:true:requester', 'offload-run:true:lane']);
+  expect(kinds.kinds.get('wide-check')!.dedupe).toEqual(['pr', 'head']);
   expect(kinds.kinds.get('review-repair')!.dedupe).toEqual(['pr', 'head']);
   expect(kinds.kinds.get('pr-repair')!.dedupe).toEqual(['pr', 'head']);
   expect(kinds.kinds.get('land-facts')!.dedupe).toEqual(['pr', 'head', 'fp']);
@@ -33,6 +35,8 @@ test('shipped kinds: pr-repair, review-repair, pregate-light, cheap-check, pr-fa
   expect(kinds.kinds.get('land-finisher')!.dedupe).toEqual(['batch']);
   expect(kinds.kinds.get('land-run')!.dedupe).toEqual(['pr', 'head', 'n', 'retry']);
   expect(kinds.kinds.get('cheap-check')!.dedupe).toEqual(['pr', 'head', 'main']);
+  expect(kinds.kinds.get('main-suite')!.dedupe).toEqual(['night', 'piece']);
+  expect(kinds.kinds.get('main-suite')!.priority).toBe(5);
   expect(kinds.kinds.get('pregate-light')!.dedupe).toEqual(['pr', 'head', 'main?']);
   expect(kinds.kinds.get('pregate-light')!.lane).toBe('pregate');
   expect(kinds.kinds.get('pregate-light')!.hostRegistry).toBe(true);
@@ -64,7 +68,8 @@ test('e4-evidence requires a registry host; sim-scene may use any capable room h
   const dir = mkdtempSync(join(tmpdir(), 'gate-desk-kit-')); dirs.push(dir);
   const store = fileDeskStore(dir, () => 0);
   submit(store, kinds, { kind: 'e4-evidence', by: 'JUDGE-BUTLER', params: { cell: 'C-1', build: 'abc', version: '0.4.3' } }, 0);
-  submit(store, kinds, { kind: 'sim-scene', by: 'JUDGE-BUTLER', params: { world: 'w', scene: 's', pr: '1', head: 'h' } }, 0);
+  // A registered scene: the desk places none whose world it cannot read, for it cannot know the tools it needs.
+  submit(store, kinds, { kind: 'sim-scene', by: 'JUDGE-BUTLER', params: { world: 'judge', scene: 'JUDGE-ROUND-ENDS-ITSELF', pr: '1', head: 'h' } }, 0);
   const r = dispatchOnce(store, kinds, { nowMs: 1, runnerHost: 'hq', alive: () => true, kill: () => {}, launch: () => 7,
     room: () => [{ host: 'vm1', free: 1, tags: ['capability:userns'] }, { host: 'vm3', free: 1, tags: ['capability:userns'] }], registryHosts: () => new Set(['vm3']) });
   expect(r.launched.map((l) => `${l.kind}@${l.host}`).sort()).toEqual(['e4-evidence@vm3', 'sim-scene@vm1']);
@@ -583,6 +588,61 @@ test('GATE-DESK-INFRA-REQUEUE: land-run (no infra_requeue) and an old infra outc
   expect(store.read(old.job.key)!.status).toBe('failed');
 });
 
+test('ONE-ROOM: closed host losses stay local; open and unknown room losses remain conflicts', () => {
+  const now = Date.parse('2026-12-15T02:32:00Z');
+  const sample = (room: Array<{ host: string; free: number }>) => {
+    const root = mkdtempSync(join(tmpdir(), 'one-room-')); dirs.push(root);
+    const store = fileDeskStore(join(root, 'gate-desk'), () => now);
+    const add = (pr: string, host: string, why: string, status: 'failed' | 'lost' = 'lost') => {
+      const job = submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr, head: pr.padEnd(40, 'a') } }, now - 120_000).job;
+      store.write({ ...job, host, status, endedAt: new Date(now - 60_000).toISOString(), result: { rc: null, why } });
+    };
+    add('1', 'a', 'past timeout 15m + grace');
+    add('2', 'a', 'remote host overload', 'failed');
+    add('3', 'b', 'past timeout 15m + grace');
+    add('4', 'a', 'infra push-failed', 'failed');
+    submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: '5', head: 'e'.repeat(40) } }, now - 1000);
+    const report = dispatchOnce(store, kinds, { nowMs: now, runnerHost: 'hq', alive: () => true, kill: () => {}, launch: () => 42,
+      room: lane => lane === 'pregate' ? room : [] });
+    expect(recordTestStageSignal(store, report, root, now, 8)).toBe(true);
+    return (readStageSignals(stageSignalsPath(root)) as Array<{ hostLoss?: Record<string, number>; refused: Record<string, number> }>).at(-1)!;
+  };
+  const closed = sample([{ host: 'b', free: 3 }]);
+  expect(closed.hostLoss).toEqual({ a: 2 });
+  expect(closed.refused).toEqual({ 'pregate-timeout': 1 });
+  const unknown = sample([]);
+  expect(unknown.hostLoss).toBeUndefined();
+  expect(unknown.refused).toEqual({ 'pregate-timeout': 2, 'host-overload': 1 });
+});
+
+test('GOAL-LAND-REPAIR-61595-PROOF runs on both simulation engines', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'repair-61595-'));
+  try {
+    const result = await runSimWorlds({ worldId: 'supervisors', only: 'GOAL-LAND-REPAIR-61595-PROOF', engine: 'both', stateRoot: root, runId: 'proof', seed: 1, expectBaseFile: null, isolate: 'inline' });
+    expect(result.scenarios.map(row => [row.engine, row.verdict, row.diffFirstLine])).toEqual([
+      ['legacy', 'pass', null],
+      ['graph', 'pass', null],
+    ]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 60_000);
+
+test('ONE-ROOM: liveDispatch reads pregate room even when no pregate-light jobs are queued', () => {
+  const { liveDispatch } = require('./live.js') as typeof import('./live.js');
+  const now = Date.parse('2026-12-15T02:32:00Z');
+  const root = mkdtempSync(join(tmpdir(), 'one-room-live-')); dirs.push(root);
+  const store = fileDeskStore(join(root, 'gate-desk'), () => now);
+  for (const [pr, host, why, status] of [['1', 'a', 'past timeout 15m + grace', 'lost'], ['2', 'a', 'remote host overload', 'failed']] as const) {
+    const job = submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr, head: pr.padEnd(40, 'a') } }, now - 120_000).job;
+    store.write({ ...job, host, status, endedAt: new Date(now - 60_000).toISOString(), result: { rc: null, why } });
+  }
+  liveDispatch(root, now, { room: lane => lane === 'pregate' ? [{ host: 'b', free: 3 }] : [], laneCap: () => 8, launch: () => 42 });
+  const row = (readStageSignals(stageSignalsPath(root)) as Array<{ hostLoss?: Record<string, number>; refused: Record<string, number> }>).at(-1)!;
+  expect(row.hostLoss).toEqual({ a: 2 });
+  expect(row.refused).toEqual({});
+});
+
 test('GATE-DESK-INFRA-REQUEUE: the test-stage signal does not read an infra outcome as host-overload / pregate-timeout', () => {
   const stateRoot = mkdtempSync(join(tmpdir(), 'gate-desk-infra-sig-')); dirs.push(stateRoot);
   const store = fileDeskStore(join(stateRoot, 'gate-desk'), () => 0);
@@ -601,6 +661,58 @@ test('GATE-DESK-INFRA-REQUEUE: the test-stage signal does not read an infra outc
   expect(rows.at(-1)?.refused).toEqual({ 'host-overload': 1, 'pregate-timeout': 1 });
 });
 
+test('ONE-ROOM closed host losses are local; open and unknown room losses remain global', () => {
+  const root = mkdtempSync(join(tmpdir(), 'one-room-')); dirs.push(root);
+  const now = Date.parse('2026-12-15T02:32:00Z');
+  const store = fileDeskStore(join(root, 'gate-desk'), () => now);
+  for (const [pr, host, why] of [['101', 'a', 'timeout'], ['102', 'a', 'timeout'], ['103', 'a', 'overload'], ['104', 'b', 'timeout'], ['105', 'a', 'infra push-failed']] as const) {
+    const job = submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr, head: pr.padEnd(40, 'a') } }, now - 120_000).job;
+    store.write({ ...job, host, status: 'failed', endedAt: new Date(now - 60_000).toISOString(), result: { rc: null, why } });
+  }
+  const report = { at: new Date(now).toISOString(), reaped: [], launched: [], queued: {}, running: 0, room: { pregate: 1 }, removed: 0 };
+  expect(recordTestStageSignal(store, report, root, now, 8, { a: 'overloaded' })).toBe(true);
+  const row = readStageSignals(stageSignalsPath(root)).at(-1) as { hostLoss: Record<string, number>; refused: Record<string, number> };
+  expect(row.hostLoss).toEqual({ a: 3 });
+  expect(row.refused).toEqual({ 'pregate-timeout': 1 });
+  const other = mkdtempSync(join(tmpdir(), 'one-room-unknown-')); dirs.push(other);
+  expect(recordTestStageSignal(store, report, other, now, 8, {})).toBe(true);
+  const unknown = readStageSignals(stageSignalsPath(other)).at(-1) as { hostLoss?: Record<string, number>; refused: Record<string, number> };
+  expect(unknown.hostLoss).toBeUndefined();
+  expect(unknown.refused).toEqual({ 'pregate-timeout': 3, 'host-overload': 1 });
+});
+
+test('ONE-ROOM: only a known closed host loses its own failed pregates', () => {
+  for (const [room, expected, hostLoss] of [
+    [{ A: 0, B: 2 }, { 'pregate-timeout': 1, 'host-overload': 1 }, { A: 2 }],
+    [{ A: 1, B: 2 }, { 'pregate-timeout': 2, 'host-overload': 2 }, {}],
+    [{}, { 'pregate-timeout': 2, 'host-overload': 2 }, {}],
+  ] as const) {
+    const root = mkdtempSync(join(tmpdir(), 'one-room-')); dirs.push(root);
+    const now = Date.parse('2026-12-15T02:32:00Z');
+    const store = fileDeskStore(join(root, 'gate-desk'), () => now);
+    const mk = (pr: string, host: string, status: 'lost' | 'failed', why: string) => {
+      const job = submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr, head: pr.padEnd(40, 'f') } }, now - 120_000).job;
+      store.write({ ...job, host, status, result: { rc: null, why }, endedAt: new Date(now - 60_000).toISOString() });
+    };
+    mk('101', 'A', 'lost', 'past timeout 15m + grace');
+    mk('102', 'A', 'failed', 'remote host overload');
+    mk('103', 'B', 'lost', 'past timeout 15m + grace');
+    mk('104', 'B', 'failed', 'remote host overload');
+    mk('105', 'A', 'failed', 'infra push-failed rc=128');
+    const report = { at: new Date(now).toISOString(), reaped: [], launched: [], queued: {}, running: 0, room: { pregate: 2 }, removed: 0 };
+    expect(recordTestStageSignal(store, report, root, now, 8, room)).toBe(true);
+    const rows = readStageSignals(stageSignalsPath(root)) as Array<{ refused: Record<string, number>; hostLoss?: Record<string, number> }>;
+    expect(rows.at(-1)?.refused).toEqual(expected);
+    expect(rows.at(-1)?.hostLoss ?? {}).toEqual(hostLoss);
+    const { stageSlotsTick } = require('../stage-slots/index.js') as typeof import('../stage-slots/index.js');
+    const { liveStageSlotsPolicy } = require('../stage-slots/live.js') as typeof import('../stage-slots/live.js');
+    const hosts = ['A', 'B'].map(host => ({ host, ok: true, why: '', capacity: null, active: 0 }));
+    const tick = stageSlotsTick({ now, policy: liveStageSlotsPolicy(), hosts: [], testHosts: hosts, ghShareLeft: 1,
+      prev: { stages: { test: { cap: 8 } } }, signalRows: rows });
+    expect((tick.snapshot.stages.test as { cap: number }).cap).toBe(Object.keys(hostLoss).length ? 8 : 6);
+  }
+});
+
 test('GATE-DESK-INFRA-REQUEUE: a real red is not requeued and timeout submit still respects max_attempts', () => {
   const dir = mkdtempSync(join(tmpdir(), 'gate-desk-infra-red-')); dirs.push(dir);
   const store = fileDeskStore(dir, () => 0);
@@ -615,6 +727,13 @@ test('GATE-DESK-INFRA-REQUEUE: a real red is not requeued and timeout submit sti
   store.write({ ...store.read(sub2.job.key)!, status: 'lost', attempt: 2, result: { rc: null, why: 'past timeout 15m + grace' } });
   expect(submit(store, kinds, { kind: 'pregate-light', by: 'OP', params: { pr: '2', head: 'c'.repeat(40) } }, 5_000).requeued).toBe(false);
   expect(dispatchOnce(store, kinds, { ...deps, nowMs: 6_000 }).infraRequeued?.map(x => x.key)).toEqual([sub2.job.key]);
+});
+
+test('a facts job sends the pull request commits this computer holds', () => {
+  const head = 'a'.repeat(40), old = 'b'.repeat(40);
+  expect(commitsToSend([head, old], () => true)).toEqual([head, old]);
+  expect(commitsToSend([head, old], sha => sha === head)).toEqual([head]);
+  expect(commitsToSend([head, head, undefined, 'none', '--all'], () => true)).toEqual([head]);
 });
 
 test('pr-facts accepts a measured remote block, requeues infra and fences stale publication', () => {

@@ -3,3 +3,5 @@ world: elan
 scenarios:
   - id: ELAN-SIM-WEAVE-PLAY-LINK
     module: src/ux-sim/sim-world/elan/elan-sim-weave-play-link.ts
+  - id: PROMISE-KEPT-ELAN-SIM-WEAVE-PLAY-LINK
+    module: src/ux-sim/sim-world/elan/PROMISE-KEPT-ELAN-SIM-WEAVE-PLAY-LINK.ts

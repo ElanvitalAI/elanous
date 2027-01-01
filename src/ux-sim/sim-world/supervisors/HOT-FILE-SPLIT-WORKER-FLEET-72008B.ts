@@ -84,8 +84,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     deepStrictEqual(loadSalvagePushPolicy(root), salvage, 'U1 salvage policy: expected inline and split values to match');
     deepStrictEqual(loadRepairTargetPolicy(root), repair, 'U1 repair policy: expected inline and split values to match');
     ctx.recorder.event('capsule-policy', { pollMs: wait.pollMs, timeoutMin: gate.timeoutMin });
-    // Baseline from wc -l at 2202127a6a. Keep the existing completion assertion.
-    equal(lines < 312, true, `C1 worker-fleet.yaml line count: expected fewer than 312, observed ${lines}`);
+    // Compare like-for-like: retain the current root's comments and unrelated sections,
+    // replacing only the four extracted references with their inlined policy blocks.
+    let inlinedSource = source;
+    for (const key of ['background_wait', 'rules_gate', 'salvage_push', 'repair_target']) {
+      const reference = `    ${key}: ${driver[key]}\n`;
+      equal(inlinedSource.split(reference).length, 2, `C1 ${key}: expected one reference, observed ${inlinedSource.split(reference).length - 1}`);
+      const block = stringify({ [key]: inline[key] }).split('\n').filter((line, i, all) => i < all.length - 1).map(line => `    ${line}\n`).join('');
+      inlinedSource = inlinedSource.replace(reference, block);
+    }
+    const inlinedLines = inlinedSource.split('\n').length - 1;
+    equal(lines < inlinedLines, true, `C1 worker-fleet.yaml line count: expected split ${lines} < inlined ${inlinedLines}, observed ${lines} >= ${inlinedLines}`);
     return { ok: true };
   },
 }];

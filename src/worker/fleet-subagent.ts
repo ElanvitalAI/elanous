@@ -10,6 +10,7 @@ import type { FleetDriver } from './fleet.js';
 import { buildWorkerBrief, resolveBriefPolicy } from './worker-brief.js';
 import { relaySubagentPort, type RelayPorts } from './subagent-relay.js';
 import { screenTail } from './fleet-hand.js';
+import { NoProgressGuard } from './no-progress-guard.js';
 import { debug } from '../debug/log.js';
 import { recordSubagentAutopsy, subagentAutopsyPort, type SubagentAutopsyFacts, type SubagentAutopsyPort } from './subagent-autopsy.js';
 
@@ -60,8 +61,14 @@ export function createSubagentFleetDriver(port: SubagentPort, autopsy?: Subagent
       entry.done = run.done.then((r) => r, (error: unknown) => ({ ok: false, text: error instanceof Error ? error.message : String(error) }))
         .then(async (result) => {
           let r = result;
-          try { if (scope) r = scope.finish(result.ok, result.text); }
-          finally { await scope?.release(); }
+          try {
+            await scope?.release();
+          } catch (error: unknown) {
+            if (!scope) throw error;
+            const text = error instanceof Error ? error.message : String(error);
+            r = scope.finish(false, text);
+          }
+          if (scope && r === result) r = scope.finish(result.ok, result.text);
           if (!r.ok) {
             try {
               recordSubagentAutopsy(run.id, { level: 'unknown', refusedTools: null,
@@ -117,8 +124,12 @@ export function agentRegistrySubagentPort(registry: AgentRegistry, base: Omit<Ag
     supportsStaticReview: true,
     spawn({ goal, label, staticReview }) {
       const options = staticReview ? staticReviewAgentOptions(base, staticReview) : base;
-      const handle = registry.spawn({ ...options, prompt: goal, label });
-      const done = collectAgentText(handle.events).then((text) => ({ ok: true, text }), (error: unknown) => ({ ok: false, text: error instanceof Error ? error.message : String(error) }));
+      const progress = new NoProgressGuard(label), dispatch = options.dispatchTool;
+      let id = '';
+      const handle = registry.spawn({ ...options, prompt: goal, label,
+        ...(dispatch ? { dispatchTool: (name, args, signal) => progress.run(name, args, () => dispatch(name, args, signal), () => registry.abort(id)) } : {}) });
+      id = handle.task.id;
+      const done = collectAgentText(handle.events).then((text) => ({ ok: true, text }), (error: unknown) => ({ ok: false, text: progress.stopped ?? (error instanceof Error ? error.message : String(error)) }));
       return { id: handle.task.id, done, autopsy: {
         level: 'unknown', brain: base.definition.model ?? null,
         refusedTools: null, promotionReason: null,

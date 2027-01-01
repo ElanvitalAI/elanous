@@ -11,7 +11,7 @@ export interface OfficeHumanCard {
   id: string;
   runId: string;
   status: 'needs-human' | 'resolved';
-  targets: { pc: string; step: string; reason: HumanReason; expiresAt: number }[];
+  targets: { pc: string; step: string; reason: HumanReason; expiresAt: number; handoffId: string }[];
   // The one-thing card contract, using i18n keys rather than customer-specific product text.
   blocked: NonNullable<OutputCard['blocked']>;
 }
@@ -28,7 +28,7 @@ export interface OfficeWindowsPorts {
   now?(): number;
   schedule?(callback: () => void, ms: number): () => void;
 }
-type Pending = { step: OfficeStep; reason: HumanReason; expiresAt: number; cancel: () => void; checking: boolean };
+type Pending = { step: OfficeStep; reason: HumanReason; expiresAt: number; handoffId: string; cancel: () => void; checking: boolean };
 
 /** Production step entry port. One instance belongs to one run and one user/org scope. */
 export function createOfficeWindowsStepRunner(runId: string, ports: OfficeWindowsPorts) {
@@ -42,7 +42,7 @@ export function createOfficeWindowsStepRunner(runId: string, ports: OfficeWindow
     return () => clearTimeout(timer);
   });
   const pending = new Map<string, Pending>();
-  const started = new Set<string>();
+  const started = new Map<string, Promise<WindowsStepResult>>();
   const busy = new Set<string>();
   const key = (step: OfficeStep) => JSON.stringify([step.pc, step.step]);
   let hadCard = false;
@@ -51,7 +51,7 @@ export function createOfficeWindowsStepRunner(runId: string, ports: OfficeWindow
     hadCard = true;
     ports.upsertCard({ id: `office-human:${runId}`, runId,
       status: pending.size ? 'needs-human' : 'resolved',
-      targets: [...pending.values()].map(p => ({ pc: p.step.pc, step: p.step.step, reason: p.reason, expiresAt: p.expiresAt })),
+      targets: [...pending.values()].map(p => ({ pc: p.step.pc, step: p.step.step, reason: p.reason, expiresAt: p.expiresAt, handoffId: p.handoffId })),
       blocked: { what: text(policy.i18n.why), humanAction: text(policy.i18n.action) },
     });
   };
@@ -67,7 +67,7 @@ export function createOfficeWindowsStepRunner(runId: string, ports: OfficeWindow
   const accept = (step: OfficeStep, result: WindowsStepResult) => {
     if (result.status === 'done') { ports.transition(step, 'done'); return; }
     const id = key(step);
-    const item: Pending = { step, reason: result.reason, expiresAt: now() + ttl, cancel: () => {}, checking: false };
+    const item: Pending = { step, reason: result.reason, expiresAt: now() + ttl, handoffId: crypto.randomUUID(), cancel: () => {}, checking: false };
     pending.set(id, item);
     item.cancel = schedule(() => expire(id, item), ttl);
     ports.transition(step, `paused:${result.reason}`);
@@ -77,22 +77,29 @@ export function createOfficeWindowsStepRunner(runId: string, ports: OfficeWindow
     async run(step: OfficeStep) {
       if (step.ref.run !== runId) throw new Error('Office run mismatch');
       const id = key(step);
-      if (started.has(id)) return; // Duplicate deliveries cannot execute the step twice.
+      const original = started.get(id);
+      if (original) return original; // Duplicate deliveries observe the original outcome.
       // No later step may pass a pending UAC step on the same PC.
       if (busy.has(step.pc) || [...pending.values()].some(p => p.step.pc === step.pc)) throw new Error('PC awaits human action');
-      started.add(id);
       busy.add(step.pc);
-      ports.transition(step, 'running');
-      try { accept(step, await ports.execute(step)); }
-      catch (error) { ports.transition(step, 'failed'); throw error; }
-      finally { busy.delete(step.pc); }
+      const execution = Promise.resolve().then(async () => {
+        try {
+          ports.transition(step, 'running');
+          const result = await ports.execute(step);
+          accept(step, result);
+          return result;
+        } catch (error) { ports.transition(step, 'failed'); throw error; }
+        finally { busy.delete(step.pc); }
+      });
+      started.set(id, execution);
+      return execution;
     },
     /** Called only by the office job's authenticated reply handler; this is not Windows consent. */
-    async humanActed(reply: { runId: string; pc: string; step: string }) {
+    async humanActed(reply: { runId: string; pc: string; step: string; handoffId: string }) {
       if (reply.runId !== runId) return false;
       const id = key({ ...reply, ref: { run: runId, graph: '', node: '' } });
       const item = pending.get(id);
-      if (!item || item.checking) return false;
+      if (!item || item.handoffId !== reply.handoffId || item.checking) return false;
       if (now() >= item.expiresAt) { expire(id, item); return false; }
       item.checking = true;
       let ready = false;

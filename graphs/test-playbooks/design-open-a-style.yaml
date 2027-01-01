@@ -1,0 +1,17 @@
+schema: recipe@1
+kind: test
+id: design-open-a-style
+title: { en: Open a style in the design, ko: 디자인에서 스타일 열기 }
+why: A person opens a style in Design, sees its name, colours and a sample, and goes back.
+area: design
+machines: [mac, windows]
+needs: { app: same-commit, sign_in: none }
+inputs: {}
+steps:
+  - { id: open, do: app.open, expect: { visible: { mark: desktop.rail.design } }, within_s: 20 }
+  - { id: design, do: click, target: { mark: desktop.rail.design }, expect: { visible: { mark: design.home.themes.start } }, within_s: 15 }
+  - { id: open-style, do: click, target: { mark: design.home.themes.start }, expect: { visible: { mark: design.studio.title }, not_empty: true }, within_s: 15 }
+  - { id: sample, do: look, expect: { visible: { mark: design.studio.frame } } }
+  - { id: colours, do: look, expect: { visible: { mark: design.studio.colour } } }
+  - { id: back, do: click, target: { mark: design.studio.leave }, expect: { visible: { mark: design.home } }, within_s: 15, shot: true }
+always: [ { do: app.close } ]

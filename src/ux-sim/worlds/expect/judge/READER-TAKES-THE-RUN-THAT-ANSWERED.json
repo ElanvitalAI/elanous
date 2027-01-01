@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/READER-TAKES-THE-RUN-THAT-ANSWERED": {
+      "expect": "green",
+      "greenSince": "READER-TAKES-THE-RUN-THAT-ANSWERED",
+      "reason": "The judge, the reader and the store take the same run of a cell: the newest one that gave an answer."
+    }
+  }
+}

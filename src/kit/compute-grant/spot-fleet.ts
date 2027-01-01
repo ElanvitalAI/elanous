@@ -8,8 +8,8 @@ import { loadSpotCheckpointPolicy, spotCheckpointPolicyPath } from '../../worker
 import { loadFleetConductorPolicy, type BatchGoalRow } from '../fleet-conductor/graph-nodes.js';
 import { parseBatchOut, shipBranchOf } from '../fleet-conductor/index.js';
 import { WORK_LIMITS_ENV } from '../../worker/work-limits.js';
-import { bundleHash, gitText } from './spot-hq.js';
-import { receiveBundle, type Assignment } from './spot-run.js';
+import { bundleHash, gitText, lendSource } from './spot-hq.js';
+import { receiveBundle, takeHeads, type Assignment } from './spot-run.js';
 
 type FleetAssignment = Assignment & {
   brainToken: string; upload: string; save: string; resume: string;
@@ -28,9 +28,7 @@ async function upload(url: string, file: string, signal: AbortSignal, send: Send
 
 export function fetchFleetSource(repo: string, file: string, job: Pick<Assignment, 'id' | 'main' | 'head'>) {
   const git = (...args: string[]) => gitText(repo, args);
-  const source = 'refs/spot/' + job.id + '/';
-  git('fetch', '--no-tags', file, source + job.main + ':refs/remotes/origin/main',
-    ...(job.main === job.head ? [] : [source + job.head + ':refs/spot/base']));
+  takeHeads(repo, file, job.id, [...new Set([job.main, job.head])], h => h === job.main ? 'refs/remotes/origin/main' : 'refs/spot/base');
   if (git('rev-parse', 'origin/main') !== job.main ||
       (job.main !== job.head && git('rev-parse', 'refs/spot/base') !== job.head)) throw Error('Invalid spot base');
 }
@@ -48,6 +46,7 @@ export async function runFleetAssignment(input: Assignment, signal: AbortSignal,
   try {
     await receiveBundle(job.bundle_url, file, job.sha256, signal, send);
     gitText(dir, ['init', repo]);
+    lendSource(repo, job);
     fetchFleetSource(repo, file, job);
     const policy = loadFleetConductorPolicy();
     const checkpoint = loadSpotCheckpointPolicy(spotCheckpointPolicyPath(join(import.meta.dir, '../../..'))).capsule;
@@ -90,7 +89,7 @@ export async function runFleetAssignment(input: Assignment, signal: AbortSignal,
         signal.throwIfAborted();
         if (r.code !== 0 || mission.blocked) throw Error('Spot mission incomplete');
         await mission.publish();
-      } finally { mission.release(); }
+      } finally { await mission.release(); }
     } else {
       installBrainToken(job.brainToken, token);
       installed = true;

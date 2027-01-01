@@ -18,9 +18,7 @@ import type { LedgerRow } from '../../land-graph/land-graph.js';
 import { adaptPlan, parseSmartMergeGraphPolicy, type LedgerRow as Merge } from '../../land-graph/smart-merge/plan.js';
 import { noteRepairWake, readRepairWake } from '../smart-merge/repair-lane.js';
 import { putRuntimePin, readRuntimePins } from '../lane-pins/index.js';
-import { prepareOverlapWalk, liveHotSplitIo } from '../feature-overlap/live.js';
-import { loadOverlapPolicy } from '../feature-overlap/index.js';
-import { hotSplitCandidates, hotSplitCell, readHotSplitRows } from '../feature-overlap/hot-split.js';
+import { prepareOverlapWalk } from '../feature-overlap/live.js';
 import { fileReviewLedgerStore, projectReviewLedger } from '../stage-ledger/review.js';
 import { openCore } from '../review-loop/proof.js';
 import { publishPathDemand, readCapabilityDemand } from '../stage-capacity/capability-demand.js';
@@ -39,8 +37,10 @@ const limit = (n: number, max = Number.MAX_SAFE_INTEGER) => {
 const top = limit(p.top);
 const trigger = readTriggerDecl('graphs/triggers/flow-council.yaml', repo);
 const period = limit(Number(trigger.cron?.match(/^\*\/(\d+)/)?.[1]), 60) * MINUTE;
-const { policy } = loadCouncil();
-const rows = <T>(path: string): T[] => existsSync(path) ? tailRows(path, policy.meeting.tail_bytes) as T[] : [];
+// Conflict scans do not need the headquarters council policy; load it only for operations that do.
+let cachedPolicy: ReturnType<typeof loadCouncil>['policy'] | undefined;
+const councilPolicy = () => cachedPolicy ??= loadCouncil().policy;
+const rows = <T>(path: string): T[] => existsSync(path) ? tailRows(path, councilPolicy().meeting.tail_bytes) as T[] : [];
 const home = (root: string) => join(root, 'flow-council');
 const ledger = (root: string) => join(home(root), 'decisions.jsonl');
 const json = (path: string) => existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
@@ -72,19 +72,19 @@ function signals(root: string, now: number) {
   return { hits: [...hits], prior, blocked, dirty, merges, rate };
 }
 
-type Target = { file?: string; prs?: number[]; pr?: number; head?: string; cell?: string; version?: string | null };
+type Target = { file?: string; prs?: number[]; pr?: number; head?: string; cell?: string };
 type Decision = { runId?: string; executed?: boolean; kind: string; owner: string; at: string; deadline: string; target: Target; error?: string; cannotTell?: string; misses: number; rationale?: string };
 /** `outside` replaces git and the clock only (a test, or a measured rerun). */
 type Outside = Partial<Parameters<typeof prepareOverlapWalk>[0]> & { left?: () => number };
 function reservations(stateRoot: string, nowMs: number, outside: Outside = {}) {
-  const end = Date.now() + limit(p.map_ms, policy.meeting.source_timeout_ms);
+  const end = Date.now() + limit(p.map_ms, councilPolicy().meeting.source_timeout_ms);
   const walk = prepareOverlapWalk({ ...outside, stateRoot, nowMs, fetch:false, onBudget:'skip' },outside.left ?? (() => end - Date.now()));
   return walk.finish(walk.cars.map(car => car.measure()));
 }
 export function gather(root: string, now: number, live = reservations(root, now), recipe?: Awaited<ReturnType<typeof tune>>, scanFailed = false) {
   const conflictScan = scanFailed ? null : readConflictScanSummary(root);
   const { blocked, dirty, merges, rate, hits } = signals(root, now);
-  const { map, version, unmeasured, unread } = live;
+  const { map, unmeasured, unread } = live;
   const cannotTell = unread && unread.heads > unread.of * Number(p.unread_share_max) ? `${unread.heads} of ${unread.of} PRs were not read` : '';
   publishPathDemand(root, now, map.nodes);
   const path = landTrainQueuePath(root);
@@ -107,7 +107,7 @@ export function gather(root: string, now: number, live = reservations(root, now)
   ];
   const meetings = rows<{table: StageRow[]; red: string}>(join(councilHome(root),'minutes.jsonl'));
   const table = meetings.at(-1)?.table ?? [];
-  const pipeline = minutesLine(table, chairDecision(policy, table, meetings.slice(0,-1), now));
+  const pipeline = minutesLine(table, chairDecision(councilPolicy(), table, meetings.slice(0,-1), now));
   const latch = adaptPlan(merges, parseSmartMergeGraphPolicy(yaml('smart-merge-graph')), [], now);
   const options: Record<string,Target> = {};
   const pins = readRuntimePins(root,now);
@@ -120,8 +120,6 @@ export function gather(root: string, now: number, live = reservations(root, now)
     const cell = pair.find(n => !n.pr && n.cell)?.cell;
     if (cell && /^[\w.-]+$/.test(cell) && !holdsCovering(readHolds(root,new Date(now)),cell,new Date(now)).length) options['assign-hold'] ??= { cell };
   }
-  const split = hotSplitCandidates(readHotSplitRows(root),loadOverlapPolicy().hotFileSplit,now)[0];
-  if (split && version) options['split-agree'] = { file: split.file, version };
   const pending = readRepairWake(root)?.prs.map(w => ({...w})) ?? [];
   for (const {pr,head} of refusals) {
     if (!dirty.has(pr) || !churn.has(blocked.get(pr)?.cls ?? '') || !map.nodes.some(n => n.pr === pr && n.head === head)) continue;
@@ -153,7 +151,7 @@ export function gather(root: string, now: number, live = reservations(root, now)
 }
 
 function execute(root: string, d: Decision) {
-  const { file, prs, cell, pr, head, version } = d.target;
+  const { file, prs, cell, pr, head } = d.target;
   const now = Date.parse(d.at);
   if (file && prs) {
     if (readRuntimePins(root,now).some(pin => pin.file === file)) throw Error('Lane already pinned');
@@ -162,14 +160,6 @@ function execute(root: string, d: Decision) {
     addHold(root,{ owner:d.owner, cells:[cell], by:'TC', reason:'Flow council overlap', unlock:'Next flow council', ttlMs:Date.parse(d.deadline)-now },{ now:new Date(now) });
   } else if (pr && head) {
     if (!noteRepairWake(root,{ pr,head,at:d.at,freshness:true })) throw Error('Repair already requested');
-  } else if (file && version) {
-    const io = liveHotSplitIo({stateRoot:root,version,map:new Error('Already measured')});
-    const policy = loadOverlapPolicy().hotFileSplit, history = io.readRows();
-    const c = hotSplitCandidates(history,policy,now).find(x => x.file === file);
-    if (!c) throw Error('Split no longer eligible');
-    const item = hotSplitCell(history,c,policy);
-    io.addCell(item);
-    io.append({kind:'registered',at:d.at,file,cell:item.id,owner:item.owner,weight:c.heat.weight,days:c.heat.days,pairs:c.heat.pairs});
   } else throw Error('No eligible target');
 }
 

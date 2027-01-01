@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-ASK-RUN-FE0AE757-6CCE-48CE-8A4D-940000005123-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "ELAN-ASK-RUN-FE0AE757-6CCE-48CE-8A4D-940000005123-REST-OPEN",
+      "reason": "Hue button starts a drink with the place, coalesces five fast presses into one coffee, toggles pause on all screens on long press, and names unknown buttons in eln home hue."
+    }
+  }
+}

@@ -58,9 +58,13 @@ function affectedByBoth(git: Git, a: Side & { head: string }, b: Side & { head: 
     }
   };
   overlay(b.head, ['src', 'scripts', 'test', ...right], pinned);
-  const own = a.files.filter(source);
+  const own = left;
   for (const file of own) blobs.delete(file);
   overlay(a.head, own);
+  // A deleted PR source still has importers: retain main's version as a conservative graph root.
+  // If it is absent there too, keep the existing unread result rather than guessing.
+  const deleted = own.filter(file => !blobs.has(file));
+  if (deleted.length) overlay(b.head, deleted);
   if ([...left, ...right].some(p => !blobs.has(p))) return null;
   // Bound cold reads by the same byte budget as gate snapshots.
   const { cutSnapshotBatches } = require('../../../scripts/release-loop/gate-cut-snapshot.js') as typeof import('../../../scripts/release-loop/gate-cut-snapshot.js');

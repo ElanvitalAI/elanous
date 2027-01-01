@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-EACH-SIDE-HAS-ITS-STAND-REST-C1-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-29 SIX-WAYS-EACH-SIDE-HAS-ITS-STAND-REST-C1-REST-REMAINING partial",
+      "reason": "The real debate requests a strongest supported case from each side and delivers both synthetic answers before the chair decides; live model quality is not measured."
+    }
+  }
+}

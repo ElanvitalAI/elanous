@@ -347,7 +347,8 @@ describe('REVIEW-TRIAGE-CORE-LABEL-NOT-LOWERED — carried with an r1 evaluation
   });
 
   test('an r1-edge rejection stays delegated when the same claim is re-raised with a core label in the triage tick', () => {
-    const claim = 'notify() 는 두 틱이 동시에 실행되면 알림 순서가 바뀔 수 있다.';
+    // R1-EDGE-KEEPS-SECURITY-AND-CORE-FAMILIES: an ordinary claim (no security class, no core family, no security-4 file).
+    const claim = '알림 문구의 표기가 화면마다 다르다.';
     const finding = `앞 지적(직전 head must #1): [core concurrency] ${claim}`;
     const r1 = { isCore: () => false, edgeCls: () => 'edge' };
     const t = triageFindings({
@@ -358,6 +359,24 @@ describe('REVIEW-TRIAGE-CORE-LABEL-NOT-LOWERED — carried with an r1 evaluation
     expect(t.findings[0]).toMatchObject({ cls: 'edge', rule: 'carry-r1-edge' });
     expect(t.verdict).toBe('delegate');
     expect(t.blocking).toEqual([]);
+  });
+
+  test('an r1 edge class that is itself blocking does not override the current core classification', () => {
+    const claim = 'notify() 는 두 틱이 동시에 실행되면 알림 순서가 바뀔 수 있다.';
+    const finding = `앞 지적(직전 head must #1): [core concurrency] ${claim}`;
+    const r1 = { isCore: () => false, edgeCls: () => 'core' };
+    const t = triageFindings({ findings: [finding], prior: { must: [claim], same: () => true }, r1 }, policy);
+    expect(t.findings[0]).toMatchObject({ cls: 'core' });
+    expect(t.verdict).toBe('repair');
+  });
+
+  test('a core family (concurrency) re-raised with a core label stays core even when r1 rejected it as an edge', () => {
+    const claim = 'notify() 는 두 틱이 동시에 실행되면 알림 순서가 바뀔 수 있다.';
+    const finding = `앞 지적(직전 head must #1): [core concurrency] ${claim}`;
+    const r1 = { isCore: () => false, edgeCls: () => 'edge' };
+    const t = triageFindings({ findings: [finding], prior: { must: [claim], same: () => true }, r1 }, policy);
+    expect(t.findings[0]?.cls).toBe('core');
+    expect(t.verdict).not.toBe('delegate');
   });
 });
 

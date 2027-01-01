@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SCREEN-HAND-SHELL-ROUNDTRIP": {
+      "expect": "red",
+      "reason": "DESKTOP-GIVES-THE-SCREEN-HAND-REST-REMAINING-3: scaffolded by eln sim new — make the scene real, then flip to green (greenSince).",
+      "redReason": "scaffold: scene not implemented"
+    }
+  }
+}

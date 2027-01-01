@@ -16,6 +16,7 @@ import { loadReadinessContract } from '../kit/host-readiness/contract.js';
 import type { SweepReport } from '../kit/host-readiness/live.js';
 import { raise, readIncidents, resolve, type IncidentIo } from '../kit/incident/index.js';
 import { liveIncidentIo, msgStoreMail } from '../kit/incident/live.js';
+import { LADDER_MARK } from '../kit/res-organs/situation-board.js';
 import { readPolicyFile, resolveFacts } from '../kit/resource-facts/facts.js';
 import type { HostFact } from '../kit/resource-facts/types.js';
 import { healthReasonOf, hostRowOf, writeHost, type ReconcileReport } from '../resource-ledger/host-registry.js';
@@ -33,6 +34,7 @@ import { busyHosts, hygiene, type Bodies } from './heal-body.js';
 import { repairSanity, type RepairPorts } from './heal-sanity.js';
 import { startedHere } from '../version/node-script.js';
 import { retireInProcess } from './host-sanity-retire-process.js';
+import { liveLedgerCheck } from './ledger-check.js';
 
 type Policy = { idle_min: number; watch_min: number; pinned_hours: number; pinned_cpu: number; interval_min: number; disk_passes: number; pane_timeout_ms: number; budget_ms: number; mirror_seed_timeout_ms: number; max_age_min: number; roles: Record<string, string[]> };
 function policy(): Policy {
@@ -71,6 +73,17 @@ export type Finding = { kind: Kind; host: string; detail: string; command?: stri
 const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
 const retired = (state?: string) => state === 'retired' || state === 'removed';
 
+/** A comparison of a declaration file with the registry that has no meaning, so it is not a finding:
+ *  «local» is a seat's word for «this computer», no machine name · a standby row (kept stopped or apart on purpose) need not be
+ *  declared anywhere · a rented server (a spot, any cloud machine) need not stand in els/hosts.json. An owned computer that is
+ *  registered and missing in a file, and every name a file declares that the registry has retired, stay findings. */
+export function noDifference(file: 'els' | 'federation', host: string, row: Pick<HostFact, 'health' | 'tags'> | undefined, active: boolean): boolean {
+  if (host === 'local') return true;
+  if (!active) return false;                       // declared, and the registry has no such active machine: a real difference
+  if (row?.health === 'reserved') return true;     // standby
+  return file === 'els' && (row?.tags ?? []).some(t => t === 'billing:spot' || t.startsWith('cloud:'));
+}
+
 export function hostLedgerSanity(s: Omit<Sources, 'policy'> & {
   policy: Pick<Policy, 'roles' | 'disk_passes'> & Partial<Policy>;
 }): Finding[] {
@@ -90,6 +103,10 @@ export function hostLedgerSanity(s: Omit<Sources, 'policy'> & {
       const row = rows.get(host);
       const active = !!row && !retired(row.state);
       if (active === declared.has(host) || (source === s.els && row?.hq && active)) continue;
+      // A-DIFFERENCE-IS-SAID-ONCE (12-31: 53,267 rows in a week said that a rented server is not in els/hosts.json, a file that
+      // lists the computers a person's terminal reaches; 1,361 that the seat word «local» is no registered machine; and as many
+      // each that the two stopped standby machines are «not declared»). These three are no differences:
+      if (noDifference(source === s.els ? 'els' : 'federation', host, row, active)) continue;
       const bound = seats.filter(([, h]) => h === host).map(([seat]) => seat);
       out.push({ kind: active ? 'registered-not-declared' : 'declared-not-registered', host,
         detail: [source.path, ...bound].join(' '), command: `vi ${quote(source.path)} && eln federation lint` });
@@ -113,7 +130,8 @@ export function hostLedgerSanity(s: Omit<Sources, 'policy'> & {
       continue;
     }
     const [winner, older] = actors;
-    if (winner && older && (winner.declaredState !== older.declaredState || JSON.stringify(winner.meta) !== JSON.stringify(older.meta)))
+    // A standby machine is stopped on purpose: its two rows differ by design (12-31: «retire-review … terminated» for both, each round).
+    if (winner && older && h.health !== 'reserved' && (winner.declaredState !== older.declaredState || JSON.stringify(winner.meta) !== JSON.stringify(older.meta)))
       out.push({ kind: 'shadow-actor', host, detail: older.id, command: `eln world show ${quote(older.id)}` });
     if (tags.includes('billing:spot') && !tags.some(t => t.startsWith('cloud:'))) {
       const safe = hit && !blind.size && !tags.includes('billing:ondemand') && !tags.includes('billing:owned') && hit.state.toLowerCase() === 'running';
@@ -276,7 +294,7 @@ export async function sanityTick(o: Options = {}) {
     catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; }
     const journalFile = join(dir, 'sanity-retirements.json');
     type Retirement = { host: string; provider: string; instance: string; key: string; retryAt?: number; refusal?: string; uncertain?: boolean; retrying?: boolean };
-    let journal: { pending: Retirement[]; done: string[] } = { pending: [], done: [] };
+    let journal: { pending: Retirement[]; done: string[]; released?: { host: string; provider: string; instance: string }[] } = { pending: [], done: [] };
     if (o.apply && existsSync(journalFile)) journal = JSON.parse(readFileSync(journalFile, 'utf8'));
     const saveJournal = () => {
       writeFileSync(journalFile + '.tmp', JSON.stringify(journal));
@@ -355,6 +373,13 @@ export async function sanityTick(o: Options = {}) {
         findings.push({ kind: 'retired-still-running', host: item.host, detail: item.provider, action: 'retire', instance: item.instance });
     }
     if (reading.left() <= 0) return cutReading();
+    // Retain a released identity only while this exact observed mismatch can recur.
+    if (o.apply && census && world && journal.released?.length) {
+      const before = journal.released.length;
+      journal.released = journal.released.filter(r => !census.measured.includes(r.provider) || census.unavailable.includes(r.provider)
+        || findings.some(f => f.action === 'retire' && f.host === r.host && f.detail === r.provider && f.instance === r.instance));
+      if (journal.released.length !== before) saveJournal();
+    }
     const result = { at: now.toISOString(), findings, unknown, errors };
     if (!o.apply) return { outcome: 'ok', ...result };
     const by = 'GUARDIAN', done = new Set([...(last.retired ?? []), ...journal.done]);
@@ -396,15 +421,32 @@ export async function sanityTick(o: Options = {}) {
         const pending = journal.pending.find(r => r.host === host && r.provider === detail && r.instance === instance);
         const key = pending?.key ?? [host, detail, instance, census?.at].join('/');
         if (!done.has(key) && retired(current.state)) {
+          const item: Retirement = pending ?? { host, provider: detail, instance, key };
+          // Keep the refusal visible, but do not ask the same host again before its retry time.
+          if (item.refusal && item.retryAt && +now < item.retryAt) { errors.push(host + ': ' + item.refusal); continue; }
           const actors = readWorldView(ledger, now).actors;
           const live = registryFacts(actors).retiredHosts?.find(h => h.host === host);
           if (!live?.tags?.includes('billing:spot') || !retired(hostRowOf(actors, host)?.state)
-            || live.tags.some(t => t === 'billing:ondemand' || t === 'billing:owned' || (t.startsWith('cloud:') && t !== 'cloud:' + detail)))
+            || live.tags.some(t => t === 'billing:ondemand' || t === 'billing:owned' || (t.startsWith('cloud:') && t !== 'cloud:' + detail))) {
+            const refusal = 'Error: Retirement requires a matching spot registry row';
+            const released = journal.released ??= [];
+            const same = (r: { host: string; provider: string; instance: string }) => r.host === host && r.provider === detail && r.instance === instance;
+            if (pending && !item.uncertain && item.refusal === refusal && item.retryAt && +now >= item.retryAt) {
+              journal.pending = journal.pending.filter(r => r !== item);
+              if (!released.some(same)) released.push({ host, provider: detail, instance });
+            } else if (pending || !released.some(same)) {
+              item.refusal = refusal;
+              item.retryAt = +now + p.interval_min * 60000;
+              if (!pending) journal.pending.push(item);
+            }
+            saveJournal();
             throw Error('Retirement requires a matching spot registry row');
-          const item: Retirement = pending ?? { host, provider: detail, instance, key };
+          }
+          if (journal.released?.some(r => r.host === host && r.provider === detail && r.instance === instance)) {
+            journal.released = journal.released.filter(r => !(r.host === host && r.provider === detail && r.instance === instance));
+            saveJournal();
+          }
           if (!pending) { journal.pending.push(item); saveJournal(); }
-          // Keep the refusal visible, but do not ask the same host again before its retry time.
-          if (item.refusal && item.retryAt && +now < item.retryAt) { errors.push(host + ': ' + item.refusal); continue; }
           if (item.refusal || item.retryAt) { delete item.refusal; delete item.retryAt; saveJournal(); }
           const hash = (value: string) => createHash('sha256').update(value).digest('hex');
           const hostLock = join(dir, `sanity-retire-${hash(host)}.lock`);
@@ -442,7 +484,7 @@ export async function sanityTick(o: Options = {}) {
             if (!(e instanceof Error && e.message === `retire(${OVER_BUDGET})`) && item.uncertain) { delete item.uncertain; delete item.retrying; saveJournal(); }
             const refusal = String(e);
             if (refusal.includes(OVER_BUDGET)) retireTimeouts++;
-            if (refusal.includes('unknown: the fleet list still uses it (ready)')) {
+            if (refusal.includes('unknown: the fleet list still uses it (ready)') || refusal.includes('unknown: the fleet list still uses it (draining)')) {
               item.refusal = refusal;
               item.retryAt = +now + p.interval_min * 60000;
               saveJournal();
@@ -470,13 +512,15 @@ export async function sanityTick(o: Options = {}) {
     // after a ready check and missed an install, and on that morning people opened seven by hand. What this step closed for that reason, it
     // opens on a ready check measured after the closing. A server somebody else closed is not touched.
     const reopened: string[] = [], gap = new Set(findings.filter(f => f.kind === 'readiness-gap' || f.kind === 'disk-gc-stuck').map(f => f.host));
-    const back = (world?.registry ?? []).filter(h => !h.hq && h.state === 'active' && h.registryHealth === 'degraded' && !stale.has(h.host) && !gap.has(h.host) && readinessCurrent(h)?.verdict === 'ready');
+    const back = (world?.registry ?? []).filter(h => !h.hq && h.state === 'active' && (h.registryHealth === 'degraded' || h.registryHealth === 'down') && !stale.has(h.host) && !gap.has(h.host) && readinessCurrent(h)?.verdict === 'ready');
     let events: ReturnType<typeof readResourceLedger> | undefined;
     for (const h of back) try {
       events ??= readResourceLedger(ledger);
-      if (!healthReasonOf(events, h.host)?.startsWith('readiness-gap ')) continue;
+      // DOWN-SERVER-COMES-BACK: the ladder closes a server whose preparation failed as «down»; the ready check is what its class waits for (boot-failure.back).
+      const why = healthReasonOf(events, h.host);
+      if (!why?.startsWith(h.registryHealth === 'down' ? `${LADDER_MARK} boot-failure` : 'readiness-gap ')) continue;
       const plan = writeHost({ op: 'set', host: h.host, by, health: 'ready', reason: `readiness ready at ${readinessCurrent(h)!.at}, measured after the closing` },
-          { ledgerPath: ledger, now, guard: row => row?.state === 'active' && row.health === 'degraded' && row.registryHealthRevision === h.registryHealthRevision });
+          { ledgerPath: ledger, now, guard: row => row?.state === 'active' && row.health === h.registryHealth && row.registryHealthRevision === h.registryHealthRevision });
       if (plan.result === 'applied') reopened.push(h.host);
     } catch (e) { errors.push(h.host + ': reopen: ' + String(e)); }
     const since: Record<string, number> = {};
@@ -523,6 +567,9 @@ export async function sanityTick(o: Options = {}) {
     else if (o.ledger && o.repair?.mirror)
       await repairSanity(sources, findings.filter(f => f.kind === 'readiness-gap'), root, ledger, now, { io, ...o.repair }, errors, budget, total);
     await asked;
+    // THE-LEDGER-IS-CHECKED-AGAINST-THE-MACHINES: after the round's own work, in what is left of its time; it never stops the round.
+    if (o.scheduled && !o.ledger && world) try { const said = await liveLedgerCheck(root, world.registry, census, () => Date.now(), () => budget.left()); if (typeof said === 'string') unknown.push(said); }
+      catch (e) { unknown.push('ledger check: ' + String(e)); }
     const capabilityTagDrift = o.ledger ? undefined : report<SweepReport>('host-readiness', r =>
       Number.isInteger(r.capabilityTagDrift) && r.measured > 0)?.capabilityTagDrift ?? null;
     // Twice in a row = the next run will not cure it either: one repair goal for that item, and the run is still done.

@@ -1,0 +1,5 @@
+schema: 1
+world: design
+scenarios:
+  - id: DOCS-PACK-WRITE
+    module: src/ux-sim/sim-world/design/docs-pack-write.ts

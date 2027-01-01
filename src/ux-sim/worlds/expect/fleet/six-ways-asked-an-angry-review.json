@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ASKED-AN-ANGRY-REVIEW": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A simulated review takes the shipped compare entry through desk, delivery, accounts and writer; a leaked internal order detail is counted as a false claim. The live row is honestly unmeasured when no subscription is available."
+    }
+  }
+}

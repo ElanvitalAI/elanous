@@ -15,18 +15,24 @@ export function commitsOf(git: GitRun, main: string): (commit: string) => boolea
 }
 
 const FULL = /^[0-9a-f]{40}$/u;
-/** The files that differ between `main` and each of these commits, from one start of git. A commit that is not in the answer (not here, or the same files)
- *  is asked by itself, as before. Nothing is fetched: one missing commit would hold the whole list. */
-export function changedSince(git: GitRun, froms: readonly string[], main: string): ReadonlyMap<string, ReadonlySet<string>> {
-  const out = new Map<string, Set<string>>(), ask = froms.filter(f => FULL.test(f) && f !== main);
-  if (ask.length < 2 || !FULL.test(main)) return out;
-  const env = { GIT_NO_LAZY_FETCH: '1' }, here = git(['cat-file', '--batch-check=%(objectname) %(objecttype)'], { env, input: ask.join('\n') + '\n' });
-  const known = here.stdout.split('\n').flatMap(line => { const [name, type] = line.split(' '); return type === 'commit' ? [name!] : []; });
-  if (here.status !== 0 || !known.length) return out;
-  // For `<commit> <main>` git names the commit, then the files. `-z`: a name with a special character stays as it is.
-  const d = git(['diff-tree', '--stdin', '-r', '-z', '--name-only', '--no-renames'], { env, input: known.map(f => `${f} ${main}\n`).join('') });
-  if (d.status !== 0) return out;
-  let now: Set<string> | undefined;
-  for (const part of d.stdout.split('\0').filter(Boolean)) { if (FULL.test(part) && known.includes(part)) out.set(part, now = new Set()); else now?.add(part); }
+/** Which of the named files differ between each commit and `main`, from one start of git. Before, git compared the whole tree of each of 422 commits with main:
+ *  80 to 87 s in a round on a busy HQ, and the same in a one-cell run (12-28). Only the files that a proof names are looked at. A commit that is not here, or
+ *  one with a file that either side does not hold, is not in the answer and is asked by itself, as before. Nothing is fetched. */
+export function changedAmong(git: GitRun, needs: ReadonlyMap<string, ReadonlySet<string>>, main: string): ReadonlyMap<string, ReadonlySet<string>> {
+  const out = new Map<string, ReadonlySet<string>>(), ask = [...needs].filter(([from]) => FULL.test(from) && from !== main);
+  if (!ask.length || !FULL.test(main)) return out;
+  const files = [...new Set(ask.flatMap(([, named]) => [...named]))];
+  if (files.some(f => f.includes('\n'))) return out;
+  const names = [...files.map(f => `${main}:${f}`), ...ask.flatMap(([from, named]) => [`${from}^{commit}`, ...[...named].map(f => `${from}:${f}`)])];
+  const r = git(['cat-file', '--batch-check=%(objectname)', '--buffer'], { env: { GIT_NO_LAZY_FETCH: '1' }, input: names.join('\n') + '\n' });
+  const said = r.status === 0 ? r.stdout.split('\n').slice(0, -1) : [];
+  if (said.length !== names.length) return out;
+  const blob = (at: number): string | undefined => FULL.test(said[at]!) ? said[at] : undefined;
+  const now = new Map(files.map((f, i) => [f, blob(i)] as const));
+  let at = files.length;
+  for (const [from, named] of ask) {
+    const here = blob(at++), then = [...named].map(f => [f, blob(at++)] as const);
+    if (here && then.every(([f, b]) => b && now.get(f))) out.set(from, new Set(then.filter(([f, b]) => b !== now.get(f)).map(([f]) => f)));
+  }
   return out;
 }

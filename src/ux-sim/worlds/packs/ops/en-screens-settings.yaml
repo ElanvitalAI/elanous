@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: EN-SCREENS-SETTINGS
+    module: src/ux-sim/sim-world/ops/en-screens-settings.ts

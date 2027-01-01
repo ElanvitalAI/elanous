@@ -171,7 +171,7 @@ test('WSL developer profile includes unattended installer and native-build prere
   for (const name of ['build-essential', 'curl', 'python3-venv', 'unzip']) {
     expect(wsl.packages.find(item => item.name === name)).toMatchObject({ manager: 'apt-get', presence: 'would-install' });
   }
-  for (const name of ['docker-ce', 'docker-ce-cli', 'containerd.io', 'docker-buildx-plugin']) {
+  for (const name of ['docker-ce', 'docker-ce-cli', 'containerd.io', 'docker-buildx-plugin', 'docker-compose-plugin']) {
     expect(wsl.packages.find(item => item.name === name)).toMatchObject({ manager: 'apt-get', presence: 'would-install' });
   }
   expect(wsl.operations.map(item => item.id)).toContain('wsl-docker-engine');

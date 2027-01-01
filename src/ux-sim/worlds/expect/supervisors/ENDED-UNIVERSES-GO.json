@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ENDED-UNIVERSES-GO": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "A test universe that ended two hours ago goes when the next run starts. Its receipt stays, a red one keeps its logs, a running one is not touched."
+    }
+  }
+}

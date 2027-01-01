@@ -15,10 +15,10 @@ const MAIN = 'a'.repeat(40);
 const head = (n: number) => String(n).padStart(40, 'b');
 const PASSED = ['base', 'gate_role', 'impl_role', 'unheld', 'disk', 'gate_runtime', 'gate_mirror', 'pty_spawn', 'data_disk'];
 
-function server(host: string, priority: number, at: string, ready: boolean) {
+function server(host: string, priority: number, at: string, ready: boolean, role = 'gate') {
   const cap = { ok: true, at, last_pass: at, probe: 'synthetic', detail: 'passed' };
   return { event: 'world-actor', at, by: 'loop:guardian', actor: { id: `host:${host}`, kind: 'host', mode: 'owner', registered: true, host, owner: 'RES', meta: {
-    health: 'healthy', roles: ['gate'], tags: ['role:gate', 'billing:fixed', 'capability:gate-mirror'], priority, paid: false, paidApproved: true, preemptible: false,
+    health: 'healthy', roles: [role], tags: [`role:${role}`, 'billing:fixed', 'capability:gate-mirror'], priority, paid: false, paidApproved: true, preemptible: false,
     ncpu: 16, load1: 0.5, loadAt: at, memAvailGb: 64, diskFreeMb: 100_000,
     readiness: ready ? { verdict: 'ready', at, passed: PASSED, failed: [] } : { verdict: 'not-ready', at, passed: PASSED.filter(p => p !== 'data_disk'), failed: ['data_disk'] },
     capability: { base: cap, gate_runtime: cap, gate_mirror: cap, pty_spawn: cap, data_disk: { ...cap, ok: ready } },
@@ -26,7 +26,9 @@ function server(host: string, priority: number, at: string, ready: boolean) {
   } } };
 }
 
-interface World { servers: string[]; notReady?: string[]; runningOn?: Record<string, number>; waiting: number; receipts: number; count: 'fresh' | 'old' | 'none' }
+interface World { servers: string[]; notReady?: string[]; runningOn?: Record<string, number>; waiting: number; receipts: number; count: 'fresh' | 'old' | 'none' | object;
+  /** Hand servers: they take landing checks too and never belong to the split. */ hands?: string[];
+  /** Comparisons of the hand line that wait among the landing checks. */ comparisons?: number }
 interface Seen { open: string[]; landing: string[]; receipts: string[]; both: string[]; busy: string[]; waitingReceipts: number }
 
 /** One pass of the shipped desk on a synthetic incident. The count that the split reads is written by the shipped scale tick. */
@@ -39,7 +41,7 @@ async function onePass(w: World): Promise<Seen> {
   try {
     process.env.ELANOUS_STATE_DIR = root; process.env.RESOURCE_FACTS_LEDGER = ledger;
     const now = Date.now(), at = new Date(now).toISOString();
-    writeFileSync(ledger, w.servers.map((h, i) => JSON.stringify(server(h, 10 + i, at, !w.notReady?.includes(h)))).join('\n') + '\n');
+    writeFileSync(ledger, w.servers.map((h, i) => JSON.stringify(server(h, 10 + i, at, !w.notReady?.includes(h)))).concat((w.hands ?? []).map((h, i) => JSON.stringify(server(h, 90 + i, at, true, 'hand')))).join('\n') + '\n');
     const snap = stageSlotsSnapshotPath(root); mkdirSync(dirname(snap), { recursive: true });
     writeFileSync(snap, JSON.stringify({ at, stages: { test: { cap: 12, hostOrder: w.servers }, 'cheap-check': { cap: 8, hostOrder: [] } } }));
     forget();
@@ -52,8 +54,10 @@ async function onePass(w: World): Promise<Seen> {
       store.write({ ...job, status: 'running', host, startedAt: at, updatedAt: at, runner: { host: 'another-headquarters', pid: null } } as unknown as Job);
     }
     for (let i = 0; i < w.waiting; i++) submit(store, kinds, { kind: 'cheap-check', by: 'land-train', params: { pr: String(++pr), head: head(pr), main: MAIN } }, now);
+    for (let i = 0; i < (w.comparisons ?? 0); i++) submit(store, kinds, { kind: 'cheap-check', by: 'hand-line', params: { pr: String(++pr), head: head(pr), main: MAIN } }, now);
     for (let i = 0; i < w.receipts; i++) submit(store, kinds, { kind: 'pregate-light', by: 'hand-line', params: { pr: String(++pr), head: head(pr) } }, now);
-    if (w.count !== 'none') {
+    if (typeof w.count === 'object') writeFileSync(join(root, 'gate-desk', 'last-scale.json'), JSON.stringify(w.count));
+    else if (w.count !== 'none') {
       const report = liveScaleTick(root, { nowMs: now });
       if (w.count === 'old') writeFileSync(join(root, 'gate-desk', 'last-scale.json'), JSON.stringify({ ...report, at: new Date(now - 30 * 60_000).toISOString() }));
     }
@@ -110,6 +114,23 @@ export async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenari
   // No landing check: every server but the one for the next takes receipts.
   const free = await onePass({ servers, waiting: 0, receipts: 40, count: 'fresh' });
   if (!free.receipts.length || free.receipts.includes(servers[0]!)) return fail('idle-servers-are-not-lent', free);
+  // 2026-12-29 00:24Z, the desk's own count: 14 usable servers, 10 landing checks ran, 50 waited and 48 of those were comparisons, which start one at a
+  // time. 700 light checks had two servers, both full, while the landing checks left 16 seats empty.
+  const seats = [[1, 1], [0, 2], [2, 0], [0, 2], [0, 1], [0, 2], [1, 1], [0, 1], [0, 1], [1, 1], [1, 0], [1, 1], [1, 0]];
+  const gates = Array.from({ length: 14 }, (_, i) => `gate-${String(i + 1).padStart(2, '0')}`), hands = ['hand-1', 'hand-2', 'hand-3', 'hand-4'];
+  const row = (n: number[]) => ({ running: n[0], free: n[1] });
+  const counted = (comparing: number) => ({ at: new Date().toISOString(), lanes: [
+    { lane: 'cheap-check', queued: 50, comparing, running: 10, capRoom: 22, hosts: Object.fromEntries([...seats.map((n, i) => [gates[i], row(n)]), ...[[0, 1], [0, 2], [1, 0], [1, 0]].map((n, i) => [hands[i], row(n)])]) },
+    { lane: 'pregate', queued: 696, running: 2, hosts: { [gates[13]!]: row([1, 0]) } }] });
+  const morning = await onePass({ servers: gates, hands, waiting: 0, receipts: 1, count: counted(48) });
+  if (morning.open.length !== 8) return fail('comparisons-keep-servers', morning);
+  // The same line of real landing checks keeps what it needs: only two are left.
+  const real = await onePass({ servers: gates, hands, waiting: 0, receipts: 1, count: counted(0) });
+  if (real.open.length !== 2) return fail('real-landing-checks-lose-servers', real);
+  // The shipped desk, its own count: the comparisons wait, the real landing checks start and more than two servers take light checks.
+  const mixed = await onePass({ servers: gates, hands: [], runningOn: { [gates[0]!]: 1 }, waiting: 2, comparisons: 48, receipts: 40, count: 'fresh' });
+  if (distinct(mixed.receipts) <= 2 || mixed.landing.length < 2 || mixed.both.length) return fail('comparisons-in-line', mixed);
+  ctx.recorder.event('land.comparisons-keep-no-server', { morning, real, mixed });
   // One server: it has the landing check.
   const one = await onePass({ servers: ['only'], waiting: 1, receipts: 1, count: 'fresh' });
   if (one.receipts.length || one.landing.join() !== 'only') return fail('the-only-server-left-the-landing', one);

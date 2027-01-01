@@ -55,10 +55,31 @@ function Invoke-ElanousWindowsSetup([string] $Mode) {
 
   function Log([string] $Text) {
     $line = '{0} {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Text
-    Add-Content -LiteralPath $logPath -Value $line -ErrorAction SilentlyContinue
+    Add-Content -LiteralPath $logPath -Value $line -Encoding UTF8 -ErrorAction SilentlyContinue
   }
   function Say([string] $Text) { Write-Host $Text; Log $Text }
   function Step([string] $Text) { Write-Host ''; Write-Host ('== ' + $Text) -ForegroundColor Cyan; Log ('== ' + $Text) }
+
+  # Native tools can append UTF-8 and the Windows ANSI code page to the same captured stream.
+  function Read-NativeText([string] $Path) {
+    try { $bytes = [IO.File]::ReadAllBytes($Path) } catch { return '' }
+    $utf8 = New-Object System.Text.UTF8Encoding -ArgumentList $false, $true
+    $ansi = [Text.Encoding]::GetEncoding([cultureinfo]::CurrentCulture.TextInfo.ANSICodePage)
+    $result = New-Object System.Text.StringBuilder
+    $line = New-Object System.IO.MemoryStream
+    try {
+      foreach ($byte in $bytes) {
+        if ($byte -eq 10) {
+          try { $text = $utf8.GetString($line.ToArray()) } catch { $text = $ansi.GetString($line.ToArray()) }
+          [void]$result.Append($text).Append("`n")
+          $line.SetLength(0)
+        } else { $line.WriteByte($byte) }
+      }
+      try { $text = $utf8.GetString($line.ToArray()) } catch { $text = $ansi.GetString($line.ToArray()) }
+      [void]$result.Append($text)
+      return $result.ToString().TrimStart([char]0xfeff)
+    } finally { $line.Dispose() }
+  }
 
   # Run a native program with a timeout; stdout and stderr are captured to files (no PowerShell quoting of output).
   # -Console keeps this window's stdin: `wsl --install` given an empty stdin only turned the features on and never
@@ -98,8 +119,8 @@ function Invoke-ElanousWindowsSetup([string] $Mode) {
     }
     if ($dots) { Write-Host '' }
     $process.WaitForExit()
-    $o = [string](Get-Content -LiteralPath $out -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)
-    $e = [string](Get-Content -LiteralPath $err -Raw -Encoding UTF8 -ErrorAction SilentlyContinue)
+    $o = Read-NativeText $out
+    $e = Read-NativeText $err
     $o = $o -replace "`0", ''
     $e = $e -replace "`0", ''
     Log ("  exit {0}" -f $process.ExitCode)
@@ -148,6 +169,8 @@ function Invoke-ElanousWindowsSetup([string] $Mode) {
     disk = 'Please free up disk space on the drive that holds your user profile: WSL, Ubuntu and the tools need about {0} GB free.'
     restarts = 'Please check that WSL can be installed on this PC (wsl --install, then wsl --version) - it stayed missing after two restarts.'
     winget = 'Please allow App Installer (winget) on this PC, or install PowerShell 7 from https://aka.ms/powershell (Microsoft.PowerShell).'
+    ubuntu = 'The Ubuntu that was already on this PC was left as it is. Please open it once and check that it starts with an ordinary Linux user (not root; small letters, digits, _ or -), then run the setup again.'
+    drives = 'Ubuntu does not show the Windows drives under /mnt, where Elanous reads its files. Take root and enabled out of [automount] in /etc/wsl.conf, run wsl --shutdown, then run the setup again.'
   }
   # Free space the WSL steps need on the system drive (Ubuntu download and unpack, base tools, Elanous).
   $minFreeGb = 8
@@ -175,6 +198,30 @@ function Invoke-ElanousWindowsSetup([string] $Mode) {
   }
   function Find-Distro {
     return @(Get-Distros | Where-Object { $_.Name -ieq $distro }) | Select-Object -First 1
+  }
+  # The Ubuntu of the person is never taken for a new one. `wsl -l -v` ends with an error both when it fails and when there is
+  # no distribution at all, so Windows' own list (this account's registry) decides: its key name is the GUID of one
+  # registration. '' = not there, $null = the list could not be read.
+  function Get-DistroId {
+    $list = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss'
+    try {
+      if (-not (Test-Path $list)) { return '' }
+      foreach ($key in @(Get-ChildItem -LiteralPath $list -ErrorAction Stop)) {
+        if ((Get-ItemProperty -LiteralPath $key.PSPath -ErrorAction Stop).DistributionName -ieq $distro) { return [string]$key.PSChildName }
+      }
+      return ''
+    } catch { Log "WSL list in the registry not read: $($_.Exception.Message)"; return $null }
+  }
+  # The Ubuntu this kit installed itself: its GUID, kept beside the log, so it still counts after the Windows restart.
+  # An Ubuntu that is removed and installed again has another GUID and is the person's.
+  function Test-OwnDistro([string] $Id) {
+    $kept = "$(Get-Content -LiteralPath (Join-Path $stateDir 'own-distro.txt') -TotalCount 1 -ErrorAction SilentlyContinue)".Trim()
+    return [bool]($Id -and $kept -eq $Id)
+  }
+  function Stop-OnUbuntu([string] $Why, [string] $Hint = $it.ubuntu) {
+    $script:ElanousKitBlocked += $Hint
+    Say "$Why - stopping here."
+    Invoke-Check
   }
   # Windows reports a pending restart here after the WSL features are turned on. It is read only right after this
   # script enabled them, or when WSL fails to start - so an unrelated pending Windows Update never loops restarts.
@@ -236,6 +283,7 @@ function Invoke-ElanousWindowsSetup([string] $Mode) {
     }
     $result = Run 'winget.exe' (@('install', '--id', $Id, '-e', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity') + $Extra) 1800
     if ($result.Code -eq 0) { return $null }
+    foreach ($line in ($result.Err -split "`r?`n")) { if ($line.Length) { Say $line } }
     return "winget exit $($result.Code)"
   }
 
@@ -479,8 +527,8 @@ echo "version=$ver"
       if ($PSVersionTable.PSEdition -eq 'Core') {
         $hash = (Get-FileHash -LiteralPath $kitFile -Algorithm SHA256).Hash
       } else { $hash = & $sha256 $kitFile }
-      $pathWord = "'" + ($kitFile -replace "'", "''") + "'"
-      $logWord = "'" + ($logPath -replace "'", "''") + "'"
+      $pathWord = "'" + ($kitFile -replace "['\u2018-\u201b]", '$0$0') + "'"
+      $logWord = "'" + ($logPath -replace "['\u2018-\u201b]", '$0$0') + "'"
       $run = "`$k = $pathWord; `$exists = Test-Path -LiteralPath `$k; `$cmdlet = `$PSVersionTable.PSEdition -eq 'Core'; if (`$exists -and !`$cmdlet -and ((& { $sha256 } `$k) -eq '$hash')) { & `$k } elseif (`$exists -and `$cmdlet -and (Get-FileHash -LiteralPath `$k -Algorithm SHA256).Hash -eq '$hash') { & `$k } else { `$t = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'; Add-Content -LiteralPath $logWord -Value @((`$t + ' Elanous lab setup - resume'), (`$t + ' The local setup kit changed after the restart was scheduled - stopping here. Open Elanous to run setup again.')) }"
       Log ('resume runs the local kit ' + $kitFile + ' sha256 ' + $hash)
     }
@@ -639,15 +687,25 @@ echo "version=$ver"
     New-ItemProperty -Path $consentKey -Name 'UbuntuInsightsConsent' -Value 0 -PropertyType DWord -Force -ErrorAction SilentlyContinue | Out-Null
     Log 'ubuntu insights consent preset to 0'
   }
+  $distroId = Get-DistroId
   $found = Find-Distro
+  if (-not $found -and $distroId -ne '') {
+    # The two lists do not say the same: one more try, then stop. Installing here could meet the person's own Ubuntu.
+    Start-Sleep -Seconds 3
+    $distroId = Get-DistroId
+    $found = Find-Distro
+    if (-not $found -and $distroId -ne '') { Stop-OnUbuntu "Windows did not give the list of its Linux systems, so it is not known whether $distro is there. Nothing was installed"; return }
+  }
   if (-not $found) {
     if ($freeGb -ge 0 -and $freeGb -lt $minFreeGb) { $script:ElanousKitBlocked += $it.disk; Say "Not enough free disk space for $distro ($freeGb GB free, $minFreeGb GB needed) - stopping here."; Invoke-Check; return }
     Say "Installing $distro... this downloads about 1 GB."
     $install = Run 'wsl.exe' @('--install', '-d', $distro, '--no-launch') 3600
+    $added = $install.Code -eq 0
     $found = Find-Distro
     if (-not $found) {
       # Retry without the Store instead of invoking the distribution's interactive launcher.
       $install = Run 'wsl.exe' @('--install', '-d', $distro, '--no-launch', '--web-download') 3600
+      $added = $added -or $install.Code -eq 0
       $found = Find-Distro
     }
     if (-not $found -and (Get-RebootPending) -and ($isAdmin -or $isSystem)) { Say 'Windows still has to restart to finish WSL.'; Request-Restart; return }
@@ -658,12 +716,11 @@ echo "version=$ver"
       Say "$distro could not be installed: $why"
       Invoke-Check; return
     }
+    $distroId = Get-DistroId
+    # Ours = it was not there before, and wsl.exe itself said that it installed it (it says ERROR_ALREADY_EXISTS otherwise).
+    if ($added -and $distroId) { Set-Content -LiteralPath (Join-Path $stateDir 'own-distro.txt') -Value $distroId -Encoding ASCII; Log "installed by this kit: $distro $distroId" }
   }
-  if ($found.Version -ne 2) {
-    Say "Converting $distro to WSL 2..."
-    Run 'wsl.exe' @('--set-version', $distro, '2') 1800 | Out-Null
-  }
-  Run 'wsl.exe' @('--set-default', $distro) 60 | Out-Null
+  $own = Test-OwnDistro $distroId
   $boot = Run 'wsl.exe' @('-d', $distro, '-u', 'root', '--exec', '/bin/true') 600
   if ($boot.Code -ne 0 -and (Get-RebootPending) -and ($isAdmin -or $isSystem)) { Say 'Windows still has to restart to finish WSL.'; Request-Restart; return }
   if ($boot.Code -ne 0) {
@@ -672,13 +729,34 @@ echo "version=$ver"
     Say "$distro does not start: $why"
     Invoke-Check; return
   }
+  # Who opens it, before anything in it changes. The distribution's own default user wins (Ubuntu's first-run user is kept in
+  # the registry, not in wsl.conf). A user is made only in an Ubuntu this kit installed itself.
+  $existing = ''
+  foreach ($try in 1..2) {
+    $ask = Run 'wsl.exe' @('-d', $distro, '--exec', 'id', '-un') 120
+    if ($ask.Code -eq 0) { $existing = "$($ask.Out -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1)".Trim() }
+    if ($existing) { break }
+    if ($try -eq 1) { Start-Sleep -Seconds 3 }
+  }
+  if (-not $existing) { Stop-OnUbuntu "$distro did not say which user it opens with. Nothing in it was changed"; return }
+  if ($existing -cne 'root' -and $existing -cmatch '^[a-z_][a-z0-9_-]{0,31}$') { $linuxUser = $existing }
+  elseif ($existing -ceq 'root' -and $own) { $linuxUser = Get-LinuxUserName }
+  elseif ($existing -ceq 'root') { Stop-OnUbuntu "The $distro that was already on this PC opens as root, without an ordinary Linux user. Nothing in it was changed"; return }
+  else { Stop-OnUbuntu "The $distro that was already on this PC opens as '$existing'. Setup can only use a name in small letters, digits, _ and -. Nothing in it was changed"; return }
+  # The app hands its own package over as /mnt/c/... An Ubuntu with the drives elsewhere got the public release instead, and the
+  # settings could not be copied (12-30, a wsl.conf with another automount root).
+  $drives = '/mnt/' + $env:SystemRoot.Substring(0, 1).ToLowerInvariant() + $env:SystemRoot.Substring(2).Replace('\', '/')
+  if ((Run 'wsl.exe' @('-d', $distro, '-u', 'root', '--exec', 'test', '-d', $drives) 120).Code -ne 0) {
+    Stop-OnUbuntu "$distro does not show the Windows drives under /mnt. Nothing in it was changed" $it.drives; return
+  }
+  if ($found.Version -ne 2) {
+    Say "Converting $distro to WSL 2..."
+    Run 'wsl.exe' @('--set-version', $distro, '2') 1800 | Out-Null
+  }
+  Run 'wsl.exe' @('--set-default', $distro) 60 | Out-Null
   Say "$distro is ready."
 
   Step '3/7 Linux user'
-  # The distribution's own default user wins (Ubuntu's first-run user is kept in the registry, not in wsl.conf).
-  $existing = ((Run 'wsl.exe' @('-d', $distro, '--exec', 'id', '-un') 120).Out -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 1)
-  if ($existing) { $existing = $existing.Trim() }
-  $linuxUser = if ($existing -and $existing -ne 'root' -and $existing -match '^[a-z_][a-z0-9_-]{0,31}$') { $existing } else { Get-LinuxUserName }
   $userScript = @'
 set -e
 u=__USER__
@@ -690,6 +768,8 @@ if ! id -u "$u" >/dev/null 2>&1; then
   chmod 0440 "/etc/sudoers.d/90-elanous-$u"
 fi
 usermod -aG sudo "$u" 2>/dev/null || true
+# The file as it was before Elanous, once: a later run never replaces that copy.
+if [ -e /etc/wsl.conf ] && [ ! -e /etc/wsl.conf.before-elanous ]; then cp -p /etc/wsl.conf /etc/wsl.conf.before-elanous; fi
 touch /etc/wsl.conf
 awk -v u="$u" '
   function flush() { if (sec == "boot" && !b) { print "systemd=true"; b = 1 } if (sec == "user" && !d) { print "default=" u; d = 1 } }

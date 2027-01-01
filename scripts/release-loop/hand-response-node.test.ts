@@ -72,7 +72,7 @@ test('rehearsal retry preserves the failed stamp under a reason suffix before ti
 
 test('rehearsal retry restores its archived stamp when the tick fails', async () => {
   const action = 'rla-rehearsal-retry';
-  const env = { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: JSON.stringify(context(action, approved(action, {
+  const env = { NODE_ENV: 'test' as const, ELANOUS_GRAPH_CONTEXT: JSON.stringify(context(action, approved(action, {
     version: '0.3.7', step: 'hard-5h', reason: 'pod-member-missing',
   }))), ELANOUS_STATE_DIR: '/tmp/test-state' };
   let restored: [string, string] | undefined;
@@ -197,6 +197,7 @@ test('focused verification only sends introduced test paths to aws1', () => {
 
 test('rail and Nexus actions are explicit-host, approval-gated, and use the prescribed launchd command', () => {
   const rail = planHandResponseAction('rla-rail-now', context('rla-rail-now', approved('rla-rail-now', { hosts: ['aws1', 'gcp2'] })), {
+    NODE_ENV: 'test',
     ELANOUS_HQ_OP_TOOLS_DIR: '/hq/op-tools',
   });
   expect(rail).toMatchObject({ command: 'eln', args: ['loop', 'trigger', 'emit', 'rail.now', '--data',
@@ -229,7 +230,7 @@ test('simulation injects every command and never calls the real process runner',
   console.log = (line?: unknown) => outputs.push(String(line ?? ''));
   try {
     for (const [action, nodeInput] of actions) {
-      const env = { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: JSON.stringify(context(action, nodeInput)), ELANOUS_HQ_OP_TOOLS_DIR: '/hq/op-tools', ELANOUS_STATE_DIR: '/tmp/state' };
+      const env = { NODE_ENV: 'test' as const, ELANOUS_GRAPH_CONTEXT: JSON.stringify(context(action, nodeInput)), ELANOUS_HQ_OP_TOOLS_DIR: '/hq/op-tools', ELANOUS_STATE_DIR: '/tmp/state' };
       const code = await runHandResponseNode(action, env, {
         platform: 'darwin', uid: 501,
         archiveStamp: (source, destination) => expect(destination).toBe(`${source}.sim`),
@@ -246,7 +247,7 @@ test('simulation injects every command and never calls the real process runner',
 test('unapproved operations remain plan-only and malformed approval does not dispatch', async () => {
   let invoked = false;
   const action = 'rla-nexus-restart';
-  const env = { NODE_ENV: 'test', ELANOUS_GRAPH_CONTEXT: JSON.stringify(context(action)) };
+  const env = { NODE_ENV: 'test' as const, ELANOUS_GRAPH_CONTEXT: JSON.stringify(context(action)) };
   const priorLog = console.log;
   console.log = () => {};
   try {

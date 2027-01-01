@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-REFUSAL-THAT-LANDS-BY-ITSELF-MAKES-NO-CELL": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "A refusal for a missing or old check gets its repair cell only when it still stands after 6 hours (a day at most with new heads); a conflict gets it at once, and between cut and publication the cell stands on the next board only."
+    }
+  }
+}

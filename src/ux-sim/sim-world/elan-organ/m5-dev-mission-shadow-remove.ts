@@ -129,11 +129,20 @@ const scenario: SimWorldScenario = {
     const supervisorCounts: number[] = [];
     const registeredCells: string[] = [];
     for (const repeated of [false, true]) {
-      await runOrganTick(spec, root, facts, now);
-      const idleAt = new Date(now.getTime() + spec.dissolve.idleMin * 60_000 + 1);
-      const end = await runOrganTick(spec, root, facts, idleAt);
-      if (end.note?.unitsDone.length !== 0) {
-        return simWorldFailure(`expected 0 unitsDone on idle dissolve, got ${JSON.stringify(end.note?.unitsDone)}`);
+      const start = new Date(now.getTime() + (repeated ? spec.budget.wallMin * 60_000 + 2 : 0));
+      const generationFacts = { ...facts, pending: [{ id: unitId, since: start.toISOString() }] };
+      await runOrganTick(spec, root, generationFacts, start);
+      const idleAt = new Date(start.getTime() + spec.dissolve.idleMin * 60_000 + 1);
+      const idle = await runOrganTick(spec, root, generationFacts, idleAt);
+      if (idle.state.phase !== 'active' || idle.note !== null
+          || !idle.moves.some(m => m.kind === 'progress-check')
+          || idle.moves.some(m => ['stop', 'kill', 'dissolve'].includes(m.kind))) {
+        return simWorldFailure(`expected idle progress check without stopping live work, got ${JSON.stringify(idle)}`);
+      }
+      const wallAt = new Date(start.getTime() + spec.budget.wallMin * 60_000 + 1);
+      const end = await runOrganTick(spec, root, generationFacts, wallAt);
+      if (end.note?.unitsDone.length !== 0 || end.note.reason !== `wall budget ${spec.budget.wallMin}m`) {
+        return simWorldFailure(`expected 0 unitsDone on wall dissolve, got ${JSON.stringify(end.note)}`);
       }
       const gaps = readMissingOrgans(root).filter(g => g.organ === spec.supervisor.ref);
       supervisorCounts.push(gaps.length);

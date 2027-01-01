@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/STEPS-IN-THE-FIRST-CELL": { "expect": "green", "reason": "Two pieces that a body leaves open are rows of its own cell, each with a scene of its own; one body gets them when the first pull request is on main, and the judge does not sign before both are proven.", "greenSince": "STEPS-IN-THE-FIRST-CELL" },
+    "fleet/STEPS-IN-THE-FIRST-CELL-C2": { "expect": "green", "reason": "A split of three steps makes no cell: the bodies get step 1, 2 and 3 in this order, each when the one before is on main, and the last one also gets what no piece names.", "greenSince": "STEPS-IN-THE-FIRST-CELL" },
+    "fleet/STEPS-IN-THE-FIRST-CELL-C3": { "expect": "green", "reason": "What stays open a second time is one question in the cell and one letter, and no body goes until the line is taken out; a piece about money keeps its strictness; a cell that is closed sends the words to the owner of the cards.", "greenSince": "STEPS-IN-THE-FIRST-CELL" },
+    "fleet/STEPS-IN-THE-FIRST-CELL-C4": { "expect": "green", "reason": "The edges and events that each piece of a split names stand on the cell, reach the body of that piece and the last judgement; a condition whose row was changed on the cell still reaches its body.", "greenSince": "STEPS-IN-THE-FIRST-CELL" }
+  }
+}

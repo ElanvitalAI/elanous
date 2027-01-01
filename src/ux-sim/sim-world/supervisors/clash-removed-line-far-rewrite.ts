@@ -14,7 +14,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const state = join(ctx.universeRoot, `far-${ctx.seed}`), worlds: GitWorld[] = []; let heard = 0;
     const relay = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(req) { // not-policy: any free port
       const raw = await req.text(), told = /keeps a rewritten form/u.test(raw); if (told) heard++;
-      const text = /You decide one thing/u.test(raw) ? 'KEPT' : raw.includes('count(picked') ? `${TABLE}\ncount(picked, now);\n` : told ? `${TABLE}\n` : `${MINE}\n${TABLE}\n`;
+      const text = /Reply with one line: KEPT, or LOST/u.test(raw) ? 'KEPT' : raw.includes('count(picked') ? `${TABLE}\ncount(picked, now);\n` : told ? `${TABLE}\n` : `${MINE}\n${TABLE}\n`;
       return new Response([{ admitted: {} }, { event: { type: 'text', delta: text } }, { done: true }].map(f => JSON.stringify(f)).join('\n') + '\n', { headers: { 'content-type': 'application/x-ndjson' } });
     } });
     const solve = clashSolver(state, relay.port!, worlds);

@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: SHARE-OFFERS-WHAT-FITS
+    module: src/ux-sim/sim-world/nexus/share-offers-what-fits.ts

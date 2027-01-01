@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-D91CF8E4E0B8B2668C5C4755-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The Agent tool redispatches an offline worker to the next host and completes the task once."
+    }
+  }
+}

@@ -13,6 +13,6 @@ ticks:
   - measures: { facts_age_min: 1 }
 expect:
   - { tick: 1, kind: acted, row: prescribe, none: true }
-  - { tick: 2, kind: acted, row: prescribe, to: JUDGE-BUTLER, count: 1 }
+  - { tick: 2, kind: acted, row: prescribe, to: REVIEW-LOOP, count: 1 }
   - { tick: 3, kind: acted, row: rx-verified, none: true }
-  - { tick: 4, kind: acted, row: rx-verified, to: JUDGE-BUTLER, count: 1 }
+  - { tick: 4, kind: acted, row: rx-verified, to: REVIEW-LOOP, count: 1 }

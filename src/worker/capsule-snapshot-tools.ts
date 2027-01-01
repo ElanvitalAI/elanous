@@ -7,6 +7,8 @@ import { isAbsolute, relative, resolve } from 'node:path';
 import isolationPolicy from '../../graphs/policies/capsule-isolation.yaml';
 import type { LLMToolSpec } from '../llm/tool-spec.js';
 
+/** Names the read-only copy to a child process that may only read: its command line gives these tools and no other. */
+export const READS_ENV = 'ELANOUS_READS_COPY';
 const limits = isolationPolicy.snapshot_tools;
 const text = { type: 'string' as const };
 const count = { type: 'integer' as const, minimum: 0 };
@@ -31,6 +33,11 @@ function page(lines: readonly string[], from = 0, limit = limits.max_lines, resu
 }
 const whole = (value: unknown): number | undefined => typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined;
 
+/** The whole tool set of a body that only answers. Any other call gets the refusal as a value it can read. */
+export const copyTools = (root: string) => ({ specs: [...snapshotToolSpecs], dispatch: async (name: string, args: Record<string, unknown>): Promise<unknown> => {
+  try { return runSnapshotTool(root, name, args) ?? { error: `${name} is refused: this body reads files inside its copy of the repository and does nothing else` }; }
+  catch (error) { return { error: `${name} found nothing: ${String(error instanceof Error ? error.message : error).slice(0, 200)}` }; }
+} });
 /** Returns null when the call must be refused: unknown tool, bad argument, or a path outside the snapshot. */
 export function runSnapshotTool(root: string, name: string, args: Record<string, unknown>): string | null {
   const base = realpathSync(root);

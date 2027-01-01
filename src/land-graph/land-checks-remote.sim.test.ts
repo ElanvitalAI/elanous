@@ -97,10 +97,10 @@ test('gcp4 full (7 tsc · 21 GB free) → the next land tsc is NOT piled on — 
 
 test('six concurrent lands against two hosts: each host holds at most its RAM cap — the rest wait (no-free-slot), none piles on', () => {
   const hosts = ['gcp4', 'aws1'];
-  // gcp4 125 GB → cap 12 · aws1 32 GB → cap 1 · each started tsc takes 9 GB of MemAvailable
+  // gcp4 125 GB → cap 12 · aws1 64 GB with 28 GB free → room for 1 · each started tsc takes 9 GB of MemAvailable
   const running: Record<string, number> = { gcp4: 10, aws1: 0 };
   const avail: Record<string, number> = { gcp4: 30, aws1: 28 };
-  const total: Record<string, number> = { gcp4: 125, aws1: 32 };
+  const total: Record<string, number> = { gcp4: 125, aws1: 64 };
   const w = world(new Set());
   w.io.probe = (host) => ({ status: 0, stdout: probeOut(total[host]!, avail[host]!, running[host]!, 0) });
   const origSsh = w.io.ssh;

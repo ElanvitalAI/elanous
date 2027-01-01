@@ -11,6 +11,7 @@ import { brainFor, loadBrainDoorPolicy, type BrainAsk, type BrainCandidate } fro
 import { capsuleReady, capsuleRouteProbe } from '../../../kit/brain-door/capsule-ready.js';
 import { applyCliUniverseFlags } from '../../../cli/universe-flags.js';
 import { resolveDefaultProvider } from '../../../llm.js';
+import { GROK_SUBSCRIPTION_BASE_URL } from '../../../grok/credential.js';
 import { ZAI_CODING_PLAN_URL } from '../../../llm/zai-coding-plan.js';
 import { createChildHarnessFleetDriver, realChildHarnessHost, type ChildHarnessHost } from '../../../worker/fleet-child-harness.js';
 import { loadWorkerFleetPolicy } from '../../../worker/fleet.js';
@@ -70,7 +71,7 @@ function writeSyntheticCredentials(home: string): void {
 async function launchAndBootLive(
   baseDir: string,
   pin: Record<string, string>,
-  opts: { credential?: boolean; fake?: boolean; liveReply?: boolean } = {},
+  opts: { credential?: boolean; fake?: boolean; liveReply?: boolean; grokSignin?: boolean } = {},
 ): Promise<{ mode?: string; url?: string; providerName?: string; available?: boolean; reply?: string; class?: string; error?: string; dispatchError?: string }> {
   mkdirSync(baseDir, { recursive: true });
   const home = mkdtempSync(join(baseDir, 'capsule-live-'));
@@ -81,6 +82,12 @@ async function launchAndBootLive(
   mkdirSync(cacheDir, { recursive: true });
   mkdirSync(repo, { recursive: true });
   if (opts.credential !== false) writeSyntheticCredentials(home);
+  if (opts.grokSignin) {
+    mkdirSync(join(home, '.grok'), { recursive: true });
+    writeFileSync(join(home, '.grok', 'auth.json'), JSON.stringify({ 'https://auth.x.ai::synthetic': {
+      key: 'synthetic-grok-token', expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+    } }));
+  }
   const gitEnv = { ...process.env, HOME: home };
   execFileSync('git', ['-C', repo, 'init', '-q', '-b', 'main'], { env: gitEnv });
   execFileSync('git', ['-C', repo, '-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'base'], { env: gitEnv });
@@ -283,17 +290,34 @@ async function scene(id: string, ctx?: SimWorldScenarioContext) {
     check((await launchAndBootLive(baseDir, env, { credential: true, fake: true })).class === 'brain', 'Shipped launch with fake LLM must refuse');
     return;
   }
-  check((await boot(env)).mode === 'real', 'Policy-selected API route must boot live');
-  const glmLive = await launchAndBootLive(baseDir, env, { liveReply: true });
+  const codex = available.find(b => b.provider === policy.placement.account.provider)!;
+  const grok = available.find(b => b.provider === 'grok')!;
+  check(grok, 'Mix must provide a grok route');
+  const grokEnv = capsuleLaunchEnv(policy, { account: null, why: 'synthetic grok route',
+    env: { ELANOUS_LLM_PROVIDER: grok.provider!, ELANOUS_LLM_MODEL: grok.model } }, false);
+  const codexEnv = { ...env, ELANOUS_LLM_PROVIDER: codex.provider!, ELANOUS_LLM_MODEL: codex.model,
+    ELANOUS_LLM_MODE: 'real', ELANOUS_CODEX_ACCOUNT: 'team', ELANOUS_REMOTE_CODEX_ACCESS_ONLY: '1' };
+  // Each launch has its own home, repository and credentials; none depends on another route.
+  const results = await Promise.allSettled([
+    boot(env), launchAndBootLive(baseDir, env, { liveReply: true }), boot(codexEnv),
+    launchAndBootLive(baseDir, codexEnv, { liveReply: true }),
+    launchAndBootLive(baseDir, grokEnv, { grokSignin: true, liveReply: true }),
+  ] as const);
+  const value = <T>(result: PromiseSettledResult<T>): T => {
+    if (result.status === 'rejected') throw result.reason;
+    return result.value;
+  };
+  const [glmBoot, glmLive, codexBoot, codexLive, grokLive] = [
+    value(results[0]), value(results[1]), value(results[2]), value(results[3]), value(results[4]),
+  ];
+  check(glmBoot.mode === 'real', 'Policy-selected API route must boot live');
   check(glmLive.mode === 'real' && glmLive.providerName === 'glm' && glmLive.available === true && glmLive.reply === 'synthetic-glm-ok',
     `Shipped launch with zai key and glm route must boot live brain: ${JSON.stringify(glmLive)}`);
-  const codex = available.find(b => b.provider === policy.placement.account.provider)!;
-  check((await boot({ ...env, ELANOUS_LLM_PROVIDER: codex.provider!, ELANOUS_LLM_MODEL: codex.model,
-    ELANOUS_LLM_MODE: 'real', ELANOUS_CODEX_ACCOUNT: 'team', ELANOUS_REMOTE_CODEX_ACCESS_ONLY: '1' })).mode === 'real', 'Codex mirror route must boot live');
-  const codexLive = await launchAndBootLive(baseDir, { ...env, ELANOUS_LLM_PROVIDER: codex.provider!, ELANOUS_LLM_MODEL: codex.model,
-    ELANOUS_LLM_MODE: 'real', ELANOUS_CODEX_ACCOUNT: 'team', ELANOUS_REMOTE_CODEX_ACCESS_ONLY: '1' }, { liveReply: true });
-  check(codexLive.mode === 'real' && codexLive.providerName === 'openai-codex' && codexLive.available === true,
+  check(codexBoot.mode === 'real', 'Codex mirror route must boot live');
+  check(codexLive.mode === 'real' && codexLive.providerName === 'openai-codex' && codexLive.available === true && codexLive.reply === 'synthetic-codex-ok',
     `Shipped launch with codex mirror must boot live brain: ${JSON.stringify(codexLive)}`);
+  check(grokLive.mode === 'real' && grokLive.providerName === 'grok' && grokLive.available === true && grokLive.reply === 'synthetic-grok-ok',
+    `Signed-in grok route must launch and answer live: ${JSON.stringify(grokLive)}`);
   check((await boot({ ...env, ELANOUS_LLM_PROVIDER: codex.provider!, ELANOUS_LLM_MODEL: codex.model,
     ELANOUS_CODEX_ACCOUNT: 'team', ELANOUS_REMOTE_CODEX_ACCESS_ONLY: '1' }, false)).class === 'brain', 'Access-only flag without a mirror must refuse');
   const relay = { ...env, ELANOUS_LLM_PROVIDER: available.find(b => b.provider === 'grok')!.provider!, ELANOUS_LLM_MODEL: 'hq:fixture',
@@ -351,13 +375,23 @@ if (import.meta.main && process.argv.includes('--boot')) {
     if (process.argv.includes('--live-reply')) {
       const provider = resolveDefaultProvider(process.env.ELANOUS_LLM_MODEL);
       let reply = '';
-      if (provider.name === 'glm' || provider.name === 'acp:hq') {
+      if (['glm', 'acp:hq', 'grok', 'openai-codex'].includes(provider.name)) {
         const origFetch = globalThis.fetch;
         globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
           const reqUrl = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
           if (reqUrl === ZAI_CODING_PLAN_URL) {
             const sse = 'data: {"choices":[{"delta":{"content":"synthetic-glm-ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n';
             return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+          }
+          if (reqUrl === `${GROK_SUBSCRIPTION_BASE_URL}/chat/completions`) {
+            const headers = new Headers(init?.headers);
+            if (headers.get('authorization') !== 'Bearer synthetic-grok-token') throw Error('Grok did not use the synthetic subscription');
+            return new Response('data: {"choices":[{"delta":{"content":"synthetic-grok-ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
+          }
+          if (reqUrl === 'https://chatgpt.com/backend-api/codex/responses') {
+            const headers = new Headers(init?.headers);
+            if (headers.get('authorization') !== 'Bearer synthetic-access') throw Error('Codex did not use the synthetic mirror');
+            return new Response('data: {"type":"response.output_text.delta","delta":"synthetic-codex-ok"}\n\ndata: {"type":"response.completed","response":{"usage":{"input_tokens":1,"output_tokens":1}}}\n\n', { headers: { 'content-type': 'text/event-stream' } });
           }
           if (reqUrl.startsWith('http://127.0.0.1:')) return origFetch(input, init);
           throw Error(`Unexpected network call in sim: ${reqUrl}`);

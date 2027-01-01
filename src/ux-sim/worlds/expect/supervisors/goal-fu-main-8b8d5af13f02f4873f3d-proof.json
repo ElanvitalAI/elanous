@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-8B8D5AF13F02F4873F3D-PROOF": {
+      "expect": "green",
+      "reason": "release graph records vault note before later ops-upgrade results in its run ledger",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-REVIEW-ASK-AND-ANSWER": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The documents route records people and version, and rejects stale approvals."
+    }
+  }
+}

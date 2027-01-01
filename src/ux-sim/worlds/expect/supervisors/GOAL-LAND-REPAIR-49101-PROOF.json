@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-49101-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Pregate TSC room resolves mixed-case host facts and clears proof-only refusal with a product change."
+    }
+  }
+}

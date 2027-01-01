@@ -15,6 +15,13 @@ export function registerActiveChatTurn(sessionId: string, controller: AbortContr
   };
 }
 
+/** Answers being written over HTTP now. */
+export function activeChatTurns(): number {
+  let count = 0;
+  for (const turns of activeTurns.values()) count += turns.size;
+  return count;
+}
+
 export function abortActiveChatTurns(sessionId: string): void {
   const turns = activeTurns.get(sessionId);
   if (!turns) return;

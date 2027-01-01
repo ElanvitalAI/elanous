@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PLAYBOOK-TWICE-WRONG-OPENS-A-REPAIR
+    module: src/ux-sim/sim-world/desktop/playbook-twice-wrong-opens-a-repair.ts

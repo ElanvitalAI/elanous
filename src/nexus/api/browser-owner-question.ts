@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { debug } from '../../debug/log.js';
 import { CARD_PLAIN_REF } from '../../decisions/decision-cards.js';
 import { DecisionLedger, type DecisionEntry } from '../../decisions/decision-ledger.js';
-import { OWNER_QUESTION_CARD_AGENT, OWNER_QUESTION_PATH, ownerQuestionText, parseOwnerQuestion, type OwnerAnswer } from '../../browser-shared/owner-question.js';
+import { OWNER_QUESTION_CARD_AGENT, OWNER_QUESTION_EXPIRED, OWNER_QUESTION_PATH, ownerQuestionText, parseOwnerQuestion, type OwnerAnswer } from '../../browser-shared/owner-question.js';
 import policyPack from '../../../graphs/policies/desktop-browser-policy.js';
 import { jsonResponse } from './json-response.js';
 
@@ -39,7 +39,7 @@ function reached(ledger: DecisionLedger, id: string): boolean {
 export function ownerAnswer(entry: DecisionEntry, sent: boolean): OwnerAnswer {
   if (entry.status === 'open') return { answer: 'wait', sent };
   const by = entry.decidedBy;
-  const inTime = !!entry.dueAt && !!entry.decidedAt && Date.parse(entry.decidedAt) <= Date.parse(entry.dueAt);
+  const inTime = !!entry.dueAt && !!entry.decidedAt && Date.parse(entry.decidedAt) < Date.parse(entry.dueAt);
   const allowed = entry.status === 'decided' && entry.choice !== undefined && entry.choice !== 'z' && by?.kind === 'human' && PRESSED_ON.has(by.via ?? '') && inTime;
   const selected = allowed ? entry.options.find((option) => option.key === entry.choice)?.consequence : undefined;
   return { answer: selected ?? (allowed ? 'allow' : 'deny'), sent };
@@ -62,8 +62,8 @@ export async function handleOwnerQuestion(req: Request, deps: OwnerQuestionDeps)
     }
     const text = ownerQuestionText(question);
     const options = question.choices?.length
-      ? [...question.choices.map((choice, index) => ({ key: String.fromCharCode(97 + index), label: choice.label, consequence: choice.id })), { key: 'z', label: text.no, consequence: 'deny' }]
-      : [{ key: 'a', label: text.open, consequence: 'allow' }, ...(question.allowAlways === false ? [] : [{ key: 'c', label: text.always, consequence: 'allow-always' }]), { key: 'b', label: text.no, consequence: 'deny' }];
+      ? [...question.choices.map((choice, index) => ({ key: String.fromCharCode(97 + index), label: choice.label, consequence: choice.id })), { key: 'z', label: text.no, consequence: 'deny', refuses: true as const }]
+      : [{ key: 'a', label: text.open, consequence: 'allow' }, ...(question.allowAlways === false ? [] : [{ key: 'c', label: text.always, consequence: 'allow-always' }]), { key: 'b', label: text.no, consequence: 'deny', refuses: true as const }];
     const card = ledger.raise({
       title: text.title, category: 'other', raisedBy: { agent: OWNER_QUESTION_CARD_AGENT },
       scqa: { s: text.detail, c: text.note },
@@ -80,6 +80,10 @@ export async function handleOwnerQuestion(req: Request, deps: OwnerQuestionDeps)
   try { entry = id ? ledger.show(id) : null; } catch { /* no such card */ }
   // Only the cards of this door: the state of any other decision is not told here.
   if (!entry || entry.raisedBy.agent !== OWNER_QUESTION_CARD_AGENT) return jsonResponse({ error: 'not-found' }, 404);
+  if (req.method === 'GET' && entry.status === 'open' && (!entry.dueAt || !Number.isFinite(Date.parse(entry.dueAt)) || Date.parse(entry.dueAt) <= now)) {
+    try { entry = ledger.withdraw(entry.id, OWNER_QUESTION_EXPIRED); } catch { entry = ledger.show(entry.id); }
+    deps.hurry?.();
+  }
   if (req.method === 'GET') return jsonResponse(ownerAnswer(entry, reached(ledger, entry.id)));
   if (req.method !== 'DELETE') return jsonResponse({ error: 'method-not-allowed' }, 405);
   if (entry.status === 'open') {

@@ -23,8 +23,13 @@ import {
 import type {
   Detected, FirstRunPolicy, HealthAnswer, KitCheckRowId, KitCheckStatus, KitCliPackage, KitEnvCheck, KitResult, KitRun, RunResult, SignInProcess,
 } from './first-run-setup.js';
+import {
+  buildOnboardingDoctorTable, fixOnboardingDoctorReport, runOnboardingDoctor, type DoctorRun, type OnboardingDoctorTable,
+} from './startup-diagnostics.js';
 import { runAdminTask, setupTaskName, type SchedulerProcess } from './win-schtask-elevate.js';
 import { windowsToWslPath } from './wsl-path.js';
+import { psQuote } from '../../../src/platform/ps-quote.js';
+import { limitedModeLocale } from '../../../src/ui/windows-limited-mode.js';
 
 /** Windows environment variable names that may hold an API key (the CLI inside WSL keeps only catalogued ones). */
 export function keyLikeEnvNames(env: Readonly<Record<string, string | undefined>>): string[] {
@@ -55,6 +60,11 @@ export function parseTaskRunning(stdout: string): boolean {
   return stdout.trim() === 'Running';
 }
 
+/** Registered and waiting for its trigger. A finished one is disabled or gone. */
+export function parseTaskWaiting(stdout: string): boolean {
+  return ['Ready', 'Queued'].includes(stdout.trim());
+}
+
 /** The Windows ANSI code page for a locale, as a WHATWG encoding label (what PowerShell 5.1's Add-Content writes). */
 export function ansiEncodingFor(locale: string): string {
   const l = locale.toLowerCase();
@@ -65,10 +75,20 @@ export function ansiEncodingFor(locale: string): string {
   return 'windows-1252';
 }
 
-/** The kit log as text: UTF-8 when it is valid UTF-8, otherwise the ANSI code page of this PC's locale. */
+/** A log may contain lines appended by both PowerShell 5.1 and UTF-8 writers. */
 export function decodeKitLog(bytes: Uint8Array, locale = Intl.DateTimeFormat().resolvedOptions().locale): string {
-  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { /* not UTF-8 */ }
-  try { return new TextDecoder(ansiEncodingFor(locale)).decode(bytes); } catch { return new TextDecoder('utf-8').decode(bytes); }
+  const utf8 = new TextDecoder('utf-8', { fatal: true });
+  let ansi: TextDecoder;
+  try { ansi = new TextDecoder(ansiEncodingFor(locale)); } catch { ansi = new TextDecoder('utf-8'); }
+  const lines: string[] = [];
+  let start = 0;
+  for (let i = 0; i <= bytes.length; i++) {
+    if (i < bytes.length && bytes[i] !== 10) continue;
+    const line = bytes.subarray(start, i);
+    try { lines.push(utf8.decode(line)); } catch { lines.push(ansi.decode(line)); }
+    start = i + 1;
+  }
+  return lines.join('\n');
 }
 
 /** Map today's Windows connection to the first-run state (and how the kit must run). */
@@ -87,21 +107,24 @@ function kitLogMessage(line: string): string {
 }
 
 /** Progress / outcome from the kit's log text. */
-export function readKitLog(policy: FirstRunPolicy, text: string): { percent: number; activity?: string; restart: boolean; failed: string | null; done: boolean } {
+export function readKitLog(policy: FirstRunPolicy, text: string, locale?: string): { percent: number; activity?: string; restart: boolean; failed: string | null; done: boolean; checked?: true } {
   const kit = policy.windowsKit;
   let percent = 0;
   let activity: string | undefined;
   let restart = false;
   let failed: string | null = null;
   let done = false;
+  let checked = false;
+  const korean = limitedModeLocale(locale ?? 'en') === 'ko';
   for (const raw of text.split(/\r?\n/)) {
     const line = kitLogMessage(raw);
-    for (const mark of kit.progress) if (mark.percent > percent && mark.match.test(line)) { percent = mark.percent; activity = mark.label ?? activity; }
+    for (const mark of kit.progress) if (mark.percent > percent && mark.match.test(line)) { percent = mark.percent; activity = (korean ? mark.labelKo : undefined) ?? mark.label ?? activity; }
+    if (kit.resumedCheckMatch?.test(line)) checked = true;
     if (kit.restartMatch.test(line)) restart = true;
     if (kit.failMatch.test(line)) failed = line;
     if (kit.doneMatch.test(line)) { done = true; restart = false; }
   }
-  return { percent, ...(activity ? { activity } : {}), restart: restart && !done, failed, done };
+  return { percent, ...(activity ? { activity } : {}), restart: restart && !done, failed, done, ...(checked ? { checked } : {}) };
 }
 
 /** PowerShell arguments for the desktop-owned setup process. */
@@ -109,7 +132,7 @@ export function windowsKitArgs(scriptPath: string, elevate: boolean): string[] {
   const inner = `-NoProfile -ExecutionPolicy Bypass -NonInteractive -File "${scriptPath}"`;
   return elevate
     // One UAC prompt. Wait for the hidden process so its log outcome is complete.
-    ? ['-NoProfile', '-NonInteractive', '-Command', `try { $p = Start-Process -FilePath powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '${inner.replaceAll("'", "''")}'; exit $p.ExitCode } catch { Write-Output 'UAC-DECLINED'; exit 1223 }`]
+    ? ['-NoProfile', '-NonInteractive', '-Command', `try { $p = Start-Process -FilePath powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList ${psQuote(inner)}; exit $p.ExitCode } catch { Write-Output 'UAC-DECLINED'; exit 1223 }`]
     : ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-NonInteractive', '-File', scriptPath];
 }
 
@@ -240,8 +263,12 @@ export interface WindowsHostDeps {
   wslPresence?: () => ReturnType<typeof measureWslPresence>;
   /** Is the kit's resume task running right now (after the WSL restart)? */
   resumeRunning?: () => Promise<boolean>;
+  /** Is that task registered but not started yet (Windows starts it some seconds after the desktop shows)? */
+  resumeWaiting?: () => Promise<boolean>;
   /** Start the kit (elevated through UAC, or as the person); resolves when that process ends. */
   launchKit?: (scriptPath: string, elevate: boolean) => Promise<{ code: number | null; declined: boolean }>;
+  /** Run the native Windows CLI (for `doctor --onboarding --json`). */
+  runNativeCli?: DoctorRun;
   sleep?: (ms: number) => Promise<void>;
   fetchImpl?: typeof fetch;
 }
@@ -303,18 +330,19 @@ export function createWindowsHost(deps: WindowsHostDeps) {
   // The task's State enum, not `schtasks` text: schtasks prints the status in the Windows language («실행 중» on a Korean
   // Windows — measured 12-03 on the Azure VM, where the app started a second kit beside the resumed one).
   const taskState = `(Get-ScheduledTask -TaskName '${deps.policy.windowsKit.resumeTask}' -ErrorAction SilentlyContinue).State`;
-  const resumeRunning = deps.resumeRunning ?? (() => new Promise<boolean>((resolve) => {
+  const askTask = (parse: (stdout: string) => boolean) => () => new Promise<boolean>((resolve) => {
     // WIN-POLICY-PATH-BAKED: a PowerShell that cannot even be resolved is «no resumed kit», like a failed query — never a
     // rejected detect (12-17: the throw here left the first run on «Checking this computer…» for good).
     try {
       spawnWindowsPowerShell((file, args, env) => execFile(file, args, { env, windowsHide: true, timeout: 15_000 }, (error, stdout) => { // 출처: #42315 — Get-ScheduledTask answers in ~1-2 s; 15 s for a loaded PC
-        resolve(!error && parseTaskRunning(String(stdout)));
+        resolve(!error && parse(String(stdout)));
       }), ['-NoProfile', '-NonInteractive', '-Command', taskState], env, 'powershell.exe');
     } catch (error) {
       console.log(`[desktop] first-run: resume task check failed: ${error instanceof Error ? error.message : String(error)}`);
       resolve(false);
     }
-  }));
+  });
+  const resumeRunning = deps.resumeRunning ?? askTask(parseTaskRunning);
 
   const launchKit = deps.launchKit ?? (async (scriptPath: string, elevate: boolean) => {
     const admin = elevate ? await launchAdminKit(scriptPath) : undefined;
@@ -422,21 +450,21 @@ export function createWindowsHost(deps: WindowsHostDeps) {
     async runKit(run: KitRun): Promise<KitResult> {
       mkdirSync(kitDir, { recursive: true });
       const startBytes = readLogBytes();
-      const start = decodeKitLog(startBytes);
+      const start = decodeKitLog(startBytes, deps.locale);
       // Following a resumed kit: judge from its own run (its header line), which may have started — or ended — before the app opened.
       let before = run.mode === 'attach' ? Math.max(0, start.lastIndexOf('Elanous lab setup')) : start.length;
       let seen = before;
       let previous = startBytes;
       const follow = () => {
         const bytes = readLogBytes();
-        const text = decodeKitLog(bytes);
+        const text = decodeKitLog(bytes, deps.locale);
         // Compare bytes: decoding an incomplete multibyte character can change after an append.
         if (bytes.length < previous.length || !bytes.subarray(0, previous.length).equals(previous)) { before = 0; seen = 0; }
         previous = bytes;
         for (const line of text.slice(seen).split(/\r?\n/)) if (line.trim()) run.onLine(line);
         seen = text.length;
         const currentRun = text.slice(before);
-        const state = readKitLog(deps.policy, currentRun);
+        const state = readKitLog(deps.policy, currentRun, deps.locale);
         if (state.percent) run.onProgress(state.percent, state.activity);
         return { ...state, text: currentRun };
       };
@@ -486,7 +514,7 @@ export function createWindowsHost(deps: WindowsHostDeps) {
       }
       const state = follow();
       if (run.mode !== 'attach' && launchSucceeded && !state.failed && state.restart) {
-        return { ok: false, restartPending: true, detail: reopens
+        return { ok: false, restartPending: true, reopens, detail: reopens
           ? 'Windows needs to restart to finish WSL. After you sign in, Elanous opens again and continues setup.'
           : 'Windows needs to restart to finish WSL. After you sign in, open Elanous from the desktop to continue setup.' };
       }
@@ -562,7 +590,38 @@ export function createWindowsHost(deps: WindowsHostDeps) {
     /** Setup finished: the one-time reopen is no longer needed (a PC that never restarted keeps no RunOnce value). */
     async clearReopen(): Promise<void> { await reg(reopenRegArgs(null)); },
 
+    resumeWaiting: deps.resumeWaiting ?? (deps.resumeRunning ? async () => false : askTask(parseTaskWaiting)),
+
     kitLogAge(): number | null { try { return Date.now() - statSync(logPath).mtimeMs; } catch { return null; } },
+
+    /** Run `eln doctor --onboarding --json` on Windows native and inside WSL (when available) to build the progress table. */
+    async onboardingDoctor(nativeRun: DoctorRun | undefined = deps.runNativeCli): Promise<OnboardingDoctorTable> {
+      const wslRun: DoctorRun = (args) => this.runCli(args, { timeoutMs: deps.policy.windowsKit.timeoutMs });
+      const [nativeReport, wslReport] = await Promise.all([
+        nativeRun ? runOnboardingDoctor(nativeRun, 'native') : Promise.resolve(null),
+        runOnboardingDoctor(wslRun, 'wsl'),
+      ]);
+      return buildOnboardingDoctorTable(nativeReport, wslReport, { wslAvailable: wslReport !== null });
+    },
+
+    /** Fix failing onboarding doctor checks on the chosen side (`native` or `wsl`) and return the refreshed table. */
+    async fixOnboardingDoctor(
+      side: 'native' | 'wsl',
+      _rowId?: string,
+      nativeRun: DoctorRun | undefined = deps.runNativeCli,
+    ): Promise<OnboardingDoctorTable> {
+      if (side === 'native') {
+        if (nativeRun) await fixOnboardingDoctorReport(nativeRun, 'native');
+      } else {
+        const lookup = await findDistro();
+        if (lookup.kind === 'present') {
+          await fixOnboardingDoctorReport((args) => this.runCli(args, { timeoutMs: deps.policy.windowsKit.timeoutMs }), 'wsl');
+        } else if (nativeRun) {
+          await fixOnboardingDoctorReport(nativeRun, 'native');
+        }
+      }
+      return this.onboardingDoctor(nativeRun);
+    },
   };
 }
 

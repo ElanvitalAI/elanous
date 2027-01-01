@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-66107-PROOF": {
+      "expect": "green",
+      "reason": "Ended owners no longer explain retained failed copies, while retention boundaries remain intact.",
+      "greenSince": "REBUILD-PR-66107-PROOF"
+    }
+  }
+}

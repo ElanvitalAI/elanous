@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-B65F51D9F008-PROOF": {
+      "expect": "green",
+      "reason": "The real host path test typechecks and the gate accepts a relative path and rejects a host path.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-5EBA6202-18699-1-PROOF": {
+      "expect": "green",
+      "reason": "Repair spawn refusal preserves git merge stdout/stderr diagnostics, retains a fallback when both streams are empty, and preserves the original error when cleanup fails.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-62838-PROOF": {
+      "expect": "green",
+      "greenSince": "REBUILD-PR-62838-PROOF",
+      "reason": "Exercise the existing guest readiness scenarios, including independent failures, timeout and the read-only live door boundary."
+    }
+  }
+}

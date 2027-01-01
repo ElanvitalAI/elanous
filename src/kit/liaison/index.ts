@@ -18,6 +18,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
 import { accountableOf, derivedSubscribers, parseRnr, type Rnr } from './rnr.js';
+import { isServerBody, opsNumber } from '../ops-values/reader.js';
 import { aExecutionSituationLine, type AExecutionKpiSummary } from './a-execution-kpi.js';
 
 export const LIAISON_MAP_PATH = join(import.meta.dir, '../../../graphs/policies/liaison-map.yaml');
@@ -163,8 +164,7 @@ export function parseLiaisonMap(text: string, path = LIAISON_MAP_PATH): { map: L
     const w = obj(r.want);
     for (const bound of ['at_most', 'at_least']) {
       const ref = w[bound];
-      if (typeof ref === 'string' && ref.startsWith('director-catch.yaml#')) {
-        const { opsNumber } = require('../ops-values/reader.js') as typeof import('../ops-values/reader.js');
+      if (typeof ref === 'string' && ref.startsWith('director-catch.yaml#') && !isServerBody()) {
         w[bound] = opsNumber(ref);
       }
       if (typeof ref === 'string' && ref.startsWith('hand-triage.yaml#')) {
@@ -323,6 +323,12 @@ export const originRef = (host: string, id: number): string => `origin:${host}:$
 export interface Situation {
   readonly at: string;
   readonly readyToClaimPerH?: number | null;
+  readonly seatAndGoalMin?: number | null;
+  readonly capGapResolveRatio?: number | null;
+  /** BRD's primary KPI: cells the conductor can place now (supply-refill's own tick) · null = unmeasured */
+  readonly placeableRosterDepth?: number | null;
+  /** GUARDIAN's primary KPI: goal-minutes per hour without a seat (its room-flow.json) · null = unmeasured */
+  readonly goalRoomWaitMin?: number | null;
   /** SUPPLY-KPI-PICKABLE-PER-IDLE — BRD's control KPI: the conductor-pickable goals ÷ idle bodies (kit/supply-pickable) · null = unmeasured */
   readonly pickablePerIdle?: number | null;
   readonly pickableGoals?: number | null;

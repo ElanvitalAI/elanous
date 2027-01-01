@@ -12,6 +12,7 @@ import { flipNextReleaseMarkers, foldPreLandedNotes, renderReleaseNotes } from '
 import { emitNodeResult, lastResult, nodeOutput, readGraphContext, type GraphContext } from './node-verdict.js';
 import { reusableTui, withTuiOutcome } from './tui-node-checks.js';
 import { releaseCutRecord } from './release-cut-record.js';
+import { catalogRouteModelId } from '../../src/kit/resource-facts/llm-catalog.js';
 
 interface DocsResult {
   outcome: 'ok' | 'error';
@@ -112,7 +113,7 @@ function llmForEnglish(line: string, llmSpawn: LlmSpawn = spawnSync, env: NodeJS
   ].join('\n');
   const result = llmSpawn(process.execPath, [llmCliPath(env), 'llm', '--json', prompt], {
     // Pin the approved translation model for this child only; do not mutate the operator's config.
-    cwd: process.cwd(), env: { ...process.env, ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: 'z-ai/glm-5.3' },
+    cwd: process.cwd(), env: { ...process.env, ELANOUS_LLM_PROVIDER: 'openrouter', ELANOUS_LLM_MODEL: catalogRouteModelId('or-glm') },
     encoding: 'utf8', timeout: 60_000, maxBuffer: 1024 * 1024,
   });
   if (result.error || result.status !== 0) throw new Error(`llm failed: ${result.error?.message ?? result.stderr ?? result.stdout}`);

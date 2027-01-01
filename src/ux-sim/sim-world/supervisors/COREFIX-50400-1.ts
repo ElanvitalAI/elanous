@@ -10,6 +10,7 @@ import {
 import { runDesktopWinSign, type WinSignCommandRunner } from '../../../../scripts/release-loop/desktop-win-sign-node.js';
 import type { GraphContext } from '../../../../scripts/release-loop/node-verdict.js';
 import type { SimWorldScenario } from '../types.js';
+import { readGraphFile } from '../../../graph-v2/graph-document.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'COREFIX-50400-1',
@@ -30,7 +31,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       publicRepo: 'fixture/release',
     }));
 
-    const graph = parse(readFileSync(new URL('../../../../graphs/release/release-loop.yaml', import.meta.url), 'utf8')) as {
+    const graph = readGraphFile(new URL('../../../../graphs/release/release-loop.yaml', import.meta.url)) as {
       graph_id: string;
       edges: Array<{ from: string; map?: Record<string, string> }>;
     };

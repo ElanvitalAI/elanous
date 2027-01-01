@@ -34,6 +34,8 @@ export interface RotationCandidate {
   readonly resetCreditAvailability?: 'available' | 'unavailable' | 'unknown';
   /** A known revoked grant or 401 must never be selected for a new run. */
   readonly unhealthy?: boolean;
+  /** Held here for a while because of its own failures. The collector turns it into `unhealthy` only while another account is free. */
+  readonly held?: boolean;
   /** Rejection reason when the owner mirror cannot supply usable credentials. */
   readonly mirrorRejected?: string;
 }

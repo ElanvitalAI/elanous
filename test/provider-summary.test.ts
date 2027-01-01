@@ -178,8 +178,11 @@ describe('inspectActiveProvider', () => {
     process.env.XAI_API_KEY = 'env-xai';
     const cfg = baseConfig();
     const info = inspectActiveProvider(cfg);
-    expect(info.provider).toBe('auto:grok');
-    expect(info.auth).toBe('apikey');
+    // Grok's native route requires a subscription; an env key alone must not select a paid route.
+    expect(info.provider).toBe('auto');
+    expect(info.model).toBe('(none)');
+    expect(info.auth).toBe('none');
+    expect(info.authDetail).toBe('no provider configured — run `elanous setup` or set an API-key env var');
   });
 
   test('local provider with baseUrl', () => {

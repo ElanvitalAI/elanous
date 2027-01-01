@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-ROOM-HANGS-THE-NEWEST-DRAWING": {
+      "expect": "green",
+      "greenSince": "ELAN-ROOM-HANGS-THE-NEWEST-DRAWING",
+      "reason": "The real door delivers the current drawing list to an Apple TV."
+    }
+  }
+}

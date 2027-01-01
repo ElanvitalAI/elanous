@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-SEARCH-VIA-BRAIN-TOOL": {
+      "expect": "green",
+      "reason": "Research reaches a paid provider through the grant relay, not a local worker provider.",
+      "greenSince": "2026-12-29 SPOT-SEARCH-VIA-BRAIN-TOOL"
+    }
+  }
+}

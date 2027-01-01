@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { parse } from 'yaml';
 import { getSecretAsync } from '../nexus/config/secrets/index.js';
 import { policiesDir } from '../kit/ops-values/reader.js';
+import { meetingLinkIn } from './meeting-link.js';
 import type { CalendarEvent, CalendarFreeSlot, CalendarClash, ReadScheduleFn, ReadScheduleResult } from '../secretary/first-run.js';
 
 interface CalendarPolicy { watch: { fetchTimeoutMs: number }; secretaryFirstRun: { defaultWorkingHours: string; maxCalendarChars: number } }
@@ -14,7 +15,7 @@ interface RecurrenceRule {
   byDay: Array<{ weekday: number; ordinal?: number }>; byMonthDay: number[]; byMonth: number[]; weekStart: number;
 }
 interface ParsedEvent {
-  index: number; uid: string; title: string; location?: string; start: IcsDate; end: IcsDate; status?: string;
+  index: number; uid: string; title: string; location?: string; url?: string; joinUrl?: string; mapUrl?: string; start: IcsDate; end: IcsDate; status?: string;
   recurrenceId?: IcsDate; rrule?: RecurrenceRule; recurrenceText?: string; exdates: Set<string>;
 }
 interface MaterializedEvent extends CalendarEvent { wholeDay?: boolean; _startMs: number; _endMs: number }
@@ -104,7 +105,11 @@ function materialize(base: ParsedEvent, source: ParsedEvent, start: IcsDate, end
   const fromDay = localDateKey(new Date(lower), zone), localDay = localDateKey(start.date, zone);
   return {
     id: `${base.uid || base.index}:${start.key}`, title: source.title,
-    ...(source.location ? { location: source.location } : {}), start: start.date.toISOString(), end: new Date(endMs).toISOString(),
+    ...(source.location ? { location: source.location } : {}),
+    ...(source.url ? { url: source.url } : {}),
+    ...(source.joinUrl ? { joinUrl: source.joinUrl } : {}),
+    ...(source.mapUrl ? { mapUrl: source.mapUrl } : {}),
+    start: start.date.toISOString(), end: new Date(endMs).toISOString(),
     ...(localDay <= fromDay ? { day: 'today' as const } : localDay === addLocalDays(fromDay, 1) ? { day: 'tomorrow' as const } : {}),
     ...(start.wholeDay ? { wholeDay: true } : {}), _startMs: start.date.getTime(), _endMs: endMs,
   };
@@ -173,6 +178,39 @@ function parseProperty(line: string): IcsProperty {
 
 function plainText(value: string | undefined): string | undefined { return value?.replace(/\\([nN\\;,])/g, (_all, one: string) => one.toLowerCase() === 'n' ? ' ' : one).trim(); }
 
+function safeHttpUrl(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isMapUrl(urlHref: string): boolean {
+  try {
+    const { hostname, pathname } = new URL(urlHref);
+    return hostname === 'maps.apple.com' || hostname === 'maps.google.com' || ((hostname === 'www.google.com' || hostname === 'google.com') && /^\/maps(?:\/|$)/u.test(pathname));
+  } catch {
+    return false;
+  }
+}
+
+function extractJoinUrl(props: IcsProperty[], location: string | undefined, description: string | undefined): string | undefined {
+  const fields = [['X-GOOGLE-CONFERENCE', 'CONFERENCE', 'URL'].map((name) => props.find((item) => item.name === name)?.value), [location, description]];
+  return meetingLinkIn(fields.flat()) ?? undefined;
+}
+
+function extractMapUrl(location: string | undefined): string | undefined {
+  const trimmed = location?.trim();
+  if (!trimmed) return undefined;
+  const asUrl = safeHttpUrl(trimmed);
+  if (asUrl) return isMapUrl(asUrl) ? asUrl : undefined;
+  if (/^https?:\/\//iu.test(trimmed)) return undefined;
+  return `https://maps.apple.com/?q=${encodeURIComponent(trimmed)}`;
+}
+
 function parseEvent(lines: string[], index: number, calendarTimeZone: string, personTimeZone: string): ParsedEvent | null {
   const props = lines.map(parseProperty), startProp = props.find((item) => item.name === 'DTSTART'); if (!startProp) return null;
   const start = parseIcsDate(startProp, calendarTimeZone, personTimeZone); if (!start) return null;
@@ -182,7 +220,11 @@ function parseEvent(lines: string[], index: number, calendarTimeZone: string, pe
   for (const prop of props.filter((item) => item.name === 'EXDATE')) for (const value of prop.value.split(',')) { const date = parseIcsDate({ ...prop, value }, calendarTimeZone, personTimeZone); if (date) exdates.add(date.key); }
   const recurrenceProp = props.find((item) => item.name === 'RECURRENCE-ID'), recurrenceId = recurrenceProp ? parseIcsDate(recurrenceProp, calendarTimeZone, personTimeZone) : undefined;
   const title = plainText(props.find((item) => item.name === 'SUMMARY')?.value) || 'Untitled event', location = plainText(props.find((item) => item.name === 'LOCATION')?.value);
-  return { index, uid, title, ...(location ? { location } : {}), start, end, status: props.find((item) => item.name === 'STATUS')?.value.toUpperCase(), ...(recurrenceId ? { recurrenceId } : {}), ...(rrule ? { rrule } : {}), ...(rruleText && !rrule ? { recurrenceText: rruleText } : {}), exdates };
+  const description = plainText(props.find((item) => item.name === 'DESCRIPTION')?.value);
+  // Of the entry's text only the address of the meeting goes on: these entries also reach the lists of the secretary.
+  const url = meetingLinkIn([...['URL', 'X-GOOGLE-CONFERENCE', 'CONFERENCE'].map((name) => props.find((item) => item.name === name)?.value), location, description]);
+  const joinUrl = extractJoinUrl(props, location, description), mapUrl = extractMapUrl(location);
+  return { index, uid, title, ...(location ? { location } : {}), ...(url ? { url } : {}), ...(joinUrl ? { joinUrl } : {}), ...(mapUrl ? { mapUrl } : {}), start, end, status: props.find((item) => item.name === 'STATUS')?.value.toUpperCase(), ...(recurrenceId ? { recurrenceId } : {}), ...(rrule ? { rrule } : {}), ...(rruleText && !rrule ? { recurrenceText: rruleText } : {}), exdates };
 }
 
 function parseIcsDate(prop: IcsProperty, calendarTimeZone: string, personTimeZone: string): IcsDate | null {

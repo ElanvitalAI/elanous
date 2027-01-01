@@ -61,7 +61,7 @@ describe('essential dashboard catalog', () => {
     ].map(name => ({ name, description: name, parameters: { type: 'object' } }));
     const expected = [
       'Glob', 'Grep', 'Read', 'ListDir', 'Edit', 'Write',
-      'Agent', 'AgentOutput', 'AgentReply', 'AgentStop', 'AgentList',
+      'Agent', 'AgentOutput', 'AgentReply', 'AgentStop', 'AgentSend', 'AgentList',
       // ⭐ 고정 목록(`ESSENTIAL_NATIVE_RULE_IDS`)에 들어온 순서 그대로 적는다.
       //    RunDevHarness is explicit-only; the isolated empty config above asserts its default absence.
       //    ⛔ `SelfOrchestrate` 는 «은퇴»했다 — `src/self-dev/entrance-registry.ts` 가

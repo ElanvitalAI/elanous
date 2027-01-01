@@ -9,8 +9,8 @@
 // 세 얼굴: 관측 = the row live.ts writes (desired.jsonl ⊕ latest.json) / 판단 근거 = this fold over the policy / 수복과 인계 = the doctor's
 //   prescription (front red → stage owner) ⊕ the organs' self-breach levers ⊕ the council Rx rows.
 
-export type StageId = 'supply' | 'hands' | 'impl' | 'pregate' | 'review' | 'train' | 'land' | 'judge' | 'rail-install';
-export const STAGE_IDS: readonly StageId[] = ['supply', 'hands', 'impl', 'pregate', 'review', 'judge', 'train', 'land', 'rail-install'];
+export type StageId = 'supply' | 'hands' | 'impl' | 'pregate' | 'review' | 'train' | 'cheap-check' | 'land' | 'judge' | 'rail-install';
+export const STAGE_IDS: readonly StageId[] = ['supply', 'hands', 'impl', 'pregate', 'review', 'judge', 'train', 'cheap-check', 'land', 'rail-install'];
 export type RateId = 'train_success' | 'review_pass' | 'pregate_green' | 'pr_lands' | 'hand_pr_cycle_h';
 const RATE_IDS: readonly RateId[] = ['train_success', 'review_pass', 'pregate_green', 'pr_lands', 'hand_pr_cycle_h'];
 
@@ -337,15 +337,15 @@ export function stageTargets(landTarget: number, rates: Readonly<Record<RateId, 
 
 const queueOf = (r: StageReadings, id: StageId): number | null => ({
   supply: r.handsLive !== null && r.handsWorking !== null ? Math.max(0, r.handsLive - r.handsWorking) : null,
-  judge: r.flow?.judge?.queue ?? null, 'rail-install': r.flow?.['rail-install']?.queue ?? null,
+  judge: r.flow?.judge?.queue ?? null, 'cheap-check': r.flow?.['cheap-check']?.queue ?? null, 'rail-install': r.flow?.['rail-install']?.queue ?? null,
   hands: r.claimable, impl: r.flow?.impl?.queue ?? r.handsWorking, pregate: r.pregateWaiting, review: r.reviewWaiting ?? null,
   train: r.trainQueue ?? null, land: r.trainQueue ?? null,
 } as const)[id];
 const queueAgeOf = (r: StageReadings, id: StageId): number | null => {
   if (id === 'pregate') return r.pregateOldestMin ?? null;
   if (id === 'review') return r.reviewOldestMin ?? null;
-  if (id === 'judge') {
-    const waits = r.flow?.judge?.waits;
+  if (id === 'judge' || id === 'cheap-check') {
+    const waits = r.flow?.[id]?.waits?.filter(x => Number.isFinite(x) && x >= 0);
     return waits?.length ? Math.max(...waits) : null;
   }
   return null;
@@ -358,7 +358,7 @@ const queueAgeOf = (r: StageReadings, id: StageId): number | null => {
 const trainLoadedPerHour = (r: StageReadings): number | null =>
   r.trainTakenPerHour === null ? r.landsPerHour : r.landsPerHour === null ? r.trainTakenPerHour : Math.max(r.trainTakenPerHour, r.landsPerHour);
 const valueOf = (r: StageReadings, id: StageId): number | null => ({
-  judge: r.flow?.judge?.throughput ?? null, 'rail-install': r.flow?.['rail-install']?.throughput ?? null,
+  judge: r.flow?.judge?.throughput ?? null, 'cheap-check': null, 'rail-install': r.flow?.['rail-install']?.throughput ?? null,
   supply: r.claimable, hands: r.handsWorking, impl: r.submitsPerHour, pregate: r.pregateGreensPerHour,
   review: r.reviewResultsPerHour, train: trainLoadedPerHour(r), land: r.landsPerHour,
 } as const)[id];
@@ -390,7 +390,7 @@ export function foldStageTable(r: StageReadings, landTarget: number, p: StageCap
   const { targets: planned, demand, ceiling: expansionCeiling, rework } = capacityPlan(landTarget, rates, p, r.handsLive);
   const basis = (id: StageId): string => id === 'impl' ? ` · 새 PR 중 착지하는 몫 ${rateSays(rates.pr_lands)}${rates.pr_lands.source === 'measured' && r.window.prsRead ? ` · 최근 닫힌 PR ${r.window.prsRead}건 가운데` : ''}`
     : id === 'pregate' ? ` · 필요한 검사 시도 ${checkTries(planned.pregate, rates)}/h = 통과 ${planned.pregate} ÷ 통과율 ${rateSays(rates.pregate_green)}` : '';
-  const targets = { ...planned, judge: r.flow?.judge?.hourlyTarget ?? landTarget, 'rail-install': p.board.railTarget };
+  const targets = { ...planned, judge: r.flow?.judge?.hourlyTarget ?? landTarget, 'cheap-check': null, 'rail-install': p.board.railTarget };
   const stages: StageRow[] = p.stages.map(s => {
     const value = valueOf(r, s.id);
     const target = targets[s.id];
@@ -434,7 +434,7 @@ export function foldStageTable(r: StageReadings, landTarget: number, p: StageCap
       running, room, overload, pressureShare, waitP50Min, waitP90Min: percentile(.9),
       throughputPerHour: stock ? sample?.throughput ?? null : value, targetPerHour: stock ? targets.impl : target, lever: p.board.doors[s.id],
       queue, queueNeed, queueAgeMin, red, starved, ...(unreachable ? { unreachable } : {}),
-      why: `${blocked ? `Test-run capacity: ${checks.unmeasured}/${checks.total} train checks unmeasured` : target === null && !pressure ? `${s.label} 목표 미측정${split}` : pressure ? `Pregate queue ${queue} + running ${running ?? '?'} exceeds room ${room}` : unknownPressure && red === null ? 'Pregate pressure unmeasured' : value === null ? `${s.label} 미측정${split}` : `${s.label} ${round1(value)}${below ? ' < ' : ' ≥ '}${ceiling ?? target} ${s.unit}${split} · ${q}${starved ? ' (굶주림)' : ''}`}${because}`, ...(causes ? { causes } : {}) };
+      why: `${blocked ? `Test-run capacity: ${checks.unmeasured}/${checks.total} train checks unmeasured` : target === null && !pressure ? (s.id === 'cheap-check' ? `${s.label}: waiting ${queue ?? '?'} · oldest ${queueAgeMin ?? '?'} min · throughput unmeasured` : `${s.label} 목표 미측정${split}`) : pressure ? `Pregate queue ${queue} + running ${running ?? '?'} exceeds room ${room}` : unknownPressure && red === null ? 'Pregate pressure unmeasured' : value === null ? `${s.label} 미측정${split}` : `${s.label} ${round1(value)}${below ? ' < ' : ' ≥ '}${ceiling ?? target} ${s.unit}${split} · ${q}${starved ? ' (굶주림)' : ''}`}${because}`, ...(causes ? { causes } : {}) };
   }).map(row => ({ ...row, why: row.why + basis(row.id) }));
   const land = stages.find(s => s.id === 'land')!;
   let verdict: StageTable['verdict'];
@@ -450,7 +450,7 @@ export function foldStageTable(r: StageReadings, landTarget: number, p: StageCap
     // the front-most stage below its target with its queue piled (12-18 hole ⑧) · a below stage whose throughput or queue is unmeasured
     // in front of it holds the verdict · a starved stage (below · empty queue) is not red — its cause is upstream
     for (const s of stages) {
-      if ((s.id === 'judge' || s.id === 'rail-install') && !s.red) continue;
+      if ((s.id === 'judge' || s.id === 'rail-install' || s.id === 'cheap-check') && !s.red) continue;
       if (s.value === null || s.red === null) { held ??= s.id; continue; }
       if (s.red) { front = s; break; }
     }
@@ -542,15 +542,20 @@ export function foldStageTable(r: StageReadings, landTarget: number, p: StageCap
 }
 
 /** The organ's flow read (self-breach door) from the table · null = no such KPI for the actor. */
-export function organFlow(t: StageTable, actor: string, kpi: string): { kpi: string; dir: 'at_least' | 'at_most'; value: number | null; target: number; held?: string; front?: 'land' } | null {
+export function organFlow(t: StageTable, actor: string, kpi: string): { kpi: string; dir: 'at_least' | 'at_most'; value: number | null; target: number; held?: string; front?: 'land'; frontHeld?: true } | null {
   const k = t.organs.find(o => o.actor === actor.toUpperCase() && o.kpi === kpi);
   // suppressed (an earlier stage is the front red) = unmeasured for the door → act 0
   // r1n Ⓒ①: a KPI the table could not judge (breached null — unmeasured value · unmeasured queue · suppressed) reaches the door as
   // unmeasured (value null → the door acts 0), never as its raw value
   if (!k || k.target === null) return null;
+  // A measured implementation rate with an unknown target cannot rule out upstream pressure from missing PR counts.
+  // Preserve the independent train shortfall path when implementation itself has no reading.
+  const impl = t.stages.find(s => s.id === 'impl');
+  if (t.verdict.state === 'held' && t.rates.pr_lands.samples === null && impl?.value != null && impl.target === null && k.actor === 'TRAIN-MANAGER' && k.kpi === 'train_throughput')
+    return { kpi: k.kpi, dir: k.dir, value: null, target: k.target, held: `unmeasured:${t.verdict.unmeasured.join(',')}` };
   // QW-3: the reason a KPI reaches the door unjudged rides along (the door's held row) · a judged KPI has no held field (shape unchanged)
   return k.breached === null ? { kpi: k.kpi, dir: k.dir, value: null, target: k.target, held: k.suppressed ?? (k.value === null ? 'unmeasured' : 'queue unmeasured') }
-    : { kpi: k.kpi, dir: k.dir, value: k.value, target: k.target, ...(t.verdict.front === 'land' && k.actor === 'TRAIN-MANAGER' && k.kpi === 'train_throughput' ? { front: 'land' as const } : {}) };
+    : { kpi: k.kpi, dir: k.dir, value: k.value, target: k.target, ...(k.actor === 'TRAIN-MANAGER' && k.kpi === 'train_throughput' ? (t.verdict.front === 'land' ? { front: 'land' as const } : t.verdict.state === 'held' ? { frontHeld: true as const } : {}) : {}) };
 }
 
 function handSupplyLine(t: StageTable, output: OrganKpi): string {

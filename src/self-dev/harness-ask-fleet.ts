@@ -131,7 +131,9 @@ export function planAskFleet(input: AskFleetPlanInput): AskFleetPlan {
 export function askedRowsOf(dir: string, requestId: string): AskedRow[] {
   const l = JSON.parse(readFileSync(join(dir, 'ledger.json'), 'utf8')) as { goals: Record<string, { status: string; requestId?: string; batch?: string; pr?: number | null; attempts?: number; triedHosts?: string[] }>;
     batches: Record<string, { goals: string[]; state: string }> };
-  const ran = new Set(Object.values(l.batches).filter(b => b.state !== 'refused').flatMap(b => b.goals));
-  return Object.entries(l.goals).filter(([, g]) => g.requestId === requestId)
+  const mine = Object.entries(l.goals).filter(([, g]) => g.requestId === requestId);
+  const { withEnded } = require('../kit/fleet-conductor/ended-batches.js') as typeof import('../kit/fleet-conductor/ended-batches.js');
+  const ran = new Set(Object.values(withEnded(dir, l.batches, { goals: new Set(mine.map(([id]) => id)) })).filter(b => b.state !== 'refused').flatMap(b => b.goals));
+  return mine
     .map(([id, g]) => ({ status: g.status, started: ran.has(id) || !!g.batch || (g.attempts ?? 0) > 0 || (g.triedHosts?.length ?? 0) > 0, pr: g.pr ?? null }));
 }

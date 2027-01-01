@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/UML-LIBRARY-SHAPES": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real Excalidraw converter and group-resize engine preserve the class and six relation presets."
+    }
+  }
+}

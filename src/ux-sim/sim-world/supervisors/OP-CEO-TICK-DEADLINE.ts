@@ -3,7 +3,7 @@
 // Live 12-18 04:46~ KST: every fire ended `timed out after 180000 ms` · zero rows · the same heal re-persisted itself (OP-CEO-TICK-TIMEOUT-1218).
 // The REAL entry point: buildLiveTick (the live wiring · op-mandate/live.ts) → runCeoTick, the same ports the recipe's main builds.
 // Fakes: only the external CLIs (eln spawn · ps · lsof · git · the revive child) and the monotonic clock — synthetic events.
-//   C1  hang   every call burns its whole bound → no call starts past the deadline · 1 ceo-ticks row · the decision row · verify = done
+//   C1  hang   every call burns its whole bound → no call starts past the deadline · 1 ceo-ticks row · the decision row · unstarted revive fails verification
 //   E1  remove the worktree remove door starts at ≥ 20 s left (130 000 ms elapsed) and is deferred «act-budget» one ms later — no half-cut checkout
 //   E2  spent  under 2 s left no call starts (rows are still written) · probe: exactly 2 s left still starts the one read
 //   U1  mutation  the deadline disabled (a clock that never advances) makes the same checker report violations — the scene is not vacuous
@@ -86,8 +86,9 @@ async function drive(ctx: SimWorldScenarioContext, mode: Mode, frozenClock: bool
   if (!decisions.some(line => JSON.parse(line).key === 'breach:JUDGE-BUTLER')) violations.push(`${mode}: no decision-ledger row for breach:JUDGE-BUTLER`);
   const judge = verifyTick(root, live.mandate, nowMs + elapsed, 15);
   const status = graph.edges.find((e: { from: string }) => e.from === 'verify').map[String(judge.outcome)];
-  const wantStatus = mode === 'spent' || mode === 'probe' ? 'failed' : 'done';
+  const wantStatus = 'failed';
   if (status !== wantStatus) violations.push(`${mode}: verify → ${String(status)} (${judge.outcome})`);
+  if (mode === 'hang' && judge.why !== 'door revive rc null') violations.push(`hang: unexpected verify reason ${String(judge.why)}`);
   return { mode, violations, calls, elapsed, rows: rows.length, decisions: decisions.length, status };
 }
 

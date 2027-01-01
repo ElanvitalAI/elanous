@@ -3,7 +3,7 @@
 // queued reviewer only) over the REAL policies (review-r1-eval.yaml · review-finding-triage.yaml · review-inter-round.yaml):
 //   core   r1 FAIL (core 2 ⊕ edge 3: scene · reject · cell) → one evaluation row · the saved must list = the 2 cores · one PR comment
 //          for the rejected edge → r2 (core 1 fixed, core 2 open, a new finding) = FAIL on core 2 only · the new finding never blocks
-//          → r3 (core 2 fixed, another new finding) = PASS (the land door) · the delta prior list of r3 is the open r1 core only
+//          → r3 (core 2 fixed, another new finding) = no must, «warn» (the land door) · the delta prior list of r3 is the open r1 core only
 //   cap    past the round cap: an open r1 core admits the round with no person · every r1 core closed = refused «no review needed»
 //   req    an r1 core that conflicts with an existing test is flagged for a requirement decision (not a repair round)
 //   event  the status file the directive sweep reads carries FAIL rounds p90 ⊕ the edge reject ratio
@@ -21,7 +21,8 @@ const CORE1 = '두 틱이 동시에 실행되어 같은 칸을 중복 실행한�
 const CORE2 = '재시작 뒤 대기 파일이 덮어써져 이전 결과가 유실된다';
 const SCENE = '장면을 추가해 재시작 경로를 확인해야 한다';
 const REJECT = 'README 문구가 바뀐 동작을 설명하지 않는다';
-const CELL = '운영 경로에 연결되지 않는다';
+// «not connected to the real path» is a core today (review-finding-triage.yaml: the change does not work where it ships); the rest of a big goal is a cell.
+const CELL = '완료 조건 셋 가운데 둘째를 충족하지 못한다';
 const REQUIREMENT = '#45580 시험(Running 에 묶이지 않음)과 충돌한다 — 상태 전이가 깨진다';
 const head = (c: string) => c.repeat(40);
 const fail = (reason: string, detail: unknown): SimWorldScenarioOutcome => ({ ok: false, reason, diff: JSON.stringify(detail).slice(0, 4000) });
@@ -73,22 +74,25 @@ export async function runOnce(): Promise<SimWorldScenarioOutcome> {
     if (comments.length !== 1 || !comments[0]!.includes(REJECT) || comments[0]!.includes(SCENE)) return fail('rejected edge comment missing or wrong', comments);
     if (!r1.printed.includes('r1 평가') || !r1.printed.includes('리젝')) return fail('the hand saw no r1 evaluation', r1.printed);
     // The r1 head reviewed again: the saved evaluation applies — no second evaluation, no second reject comment (#46362 terra r1 #1).
-    const again = await reviewRound(root, pr, { head: head('a'), review: verdictFail([CORE1, CORE2, SCENE, REJECT, CELL]) }, comments);
+    // An unchanged head with open musts is asked only about those musts, so the reviewer answers one by one;
+    // the row names an open core as the prior finding and as the carried one — every must is an r1 core, no edge comes back.
+    const again = await reviewRound(root, pr, { head: head('a'), review: delta(['DELTA-FINDING 1: OPEN | wait.ts:12 unchanged', 'DELTA-FINDING 2: OPEN | wait.ts:12 unchanged'], [SCENE, REJECT, CELL]) }, comments);
+    const againMust = (again.saved?.mustFix ?? []) as string[];
     if ((again.saved?.r1Door as { mode?: string } | undefined)?.mode !== 'r1-repeat' || JSON.stringify(again.saved?.r1Eval) !== JSON.stringify(r1.saved.r1Eval)
-      || JSON.stringify(again.saved?.mustFix) !== JSON.stringify([CORE1, CORE2]) || comments.length !== 1)
-      return fail('a re-review of the r1 head re-evaluated or commented again', { saved: again.saved, comments, errors: again.errors });
-    // r2: core 1 fixed · core 2 open · a new correctness finding (no r1 core) → FAIL on core 2 only.
-    const r2 = await reviewRound(root, pr, { head: head('b'), review: delta(['DELTA-FINDING 1: FIXED', 'DELTA-FINDING 2: OPEN | wait.ts:12 still overwrites'], ['[NEW-CORRECTNESS] 새 응답 경로에서 다른 결과가 유실된다']) }, comments);
+      || [CORE1, CORE2].some(c => !againMust.some(m => m.includes(c))) || againMust.some(m => !m.includes(CORE1) && !m.includes(CORE2)) || comments.length !== 1)
+      return fail('a re-review of the r1 head re-evaluated or commented again', { door: again.saved?.r1Door, must: againMust, sameEval: JSON.stringify(again.saved?.r1Eval) === JSON.stringify(r1.saved.r1Eval), comments, errors: again.errors });
+    // r2: core 1 fixed · core 2 open · a new finding the reviewer does not tie to this change ([NEW-CORRECTNESS] would make it a core of its own, #47161) → FAIL on core 2 only.
+    const r2 = await reviewRound(root, pr, { head: head('b'), review: delta(['DELTA-FINDING 1: FIXED', 'DELTA-FINDING 2: OPEN | wait.ts:12 still overwrites'], ['다른 화면에서 결과가 유실된다']) }, comments);
     const g2 = r2.saved?.r1Gate as { open?: string[]; closed?: string[]; late?: unknown[] } | undefined;
     if (r2.saved?.verdict !== 'fail' || g2?.open?.length !== 1 || g2.closed?.length !== 1 || g2.late?.length !== 1)
       return fail('r2 gate should fail on the one open r1 core only', { saved: r2.saved, errors: r2.errors, intents: r2.intents });
-    if ((r2.saved.mustFix as string[]).some(m => m.includes('새 응답 경로'))) return fail('a new finding blocked r2', r2.saved.mustFix);
-    // r3: core 2 fixed · another new finding → PASS (every r1 core closed) · the prior list shown = the open r1 core only.
-    const r3 = await reviewRound(root, pr, { head: head('c'), review: delta(['DELTA-FINDING 1: FIXED'], ['[NEW-DATA-LOSS] 다른 파일이 덮어써진다']) }, comments);
+    if ((r2.saved.mustFix as string[]).some(m => m.includes('다른 화면'))) return fail('a new finding blocked r2', r2.saved.mustFix);
+    // r3: core 2 fixed · another new finding → no must left (every r1 core closed) and «warn», because that new finding stays as an edge · the prior list shown = the open r1 core only.
+    const r3 = await reviewRound(root, pr, { head: head('c'), review: delta(['DELTA-FINDING 1: FIXED'], ['다른 파일이 덮어써진다']) }, comments);
     const intent = r3.intents.at(-1) ?? '';
     if (!intent.includes(CORE2) || intent.includes(CORE1)) return fail('r3 prior list is not the open r1 core only', intent);
-    if (r3.saved?.verdict !== 'pass' || r3.saved.modelVerdict !== 'fail' || (r3.saved.mustFix as string[]).length !== 0)
-      return fail('r3 should pass with every r1 core closed', { saved: r3.saved, errors: r3.errors });
+    if (r3.saved?.verdict !== 'warn' || r3.saved.modelVerdict !== 'fail' || (r3.saved.mustFix as string[]).length !== 0)
+      return fail('r3 should let the PR through with every r1 core closed', { saved: r3.saved, errors: r3.errors });
     const rows = ledger(root);
     if (rows.filter(r => r.kind === 'r1-eval').length !== 1 || rows.filter(r => r.kind === 'round').length !== 4) return fail('ledger rows', rows);
     if (comments.length !== 1) return fail('the reject comment is once per PR', comments);
@@ -172,9 +176,9 @@ export async function runStatusEvent(): Promise<SimWorldScenarioOutcome> {
     const statusPath = join(root, p.status);
     if (!existsSync(statusPath)) return fail('status file not written', ledger(root));
     const s = JSON.parse(readFileSync(statusPath, 'utf8')) as Record<string, unknown>;
-    // The reviewer said FAIL; the delta round recomputed PASS (every r1 core FIXED) — the row keeps the reviewer's own verdict (#46362 terra r1 #4).
+    // The reviewer said FAIL; the delta round recomputed «warn» (every r1 core FIXED, an edge still open) — the row keeps the reviewer's own verdict (#46362 terra r1 #4).
     const second = JSON.parse(readFileSync(join(root, 'review-results', `pr-46299-${head('b').slice(0, 12)}.json`), 'utf8')) as Record<string, unknown>;
-    if (second.verdict !== 'pass' || second.modelVerdict !== 'fail') return fail('modelVerdict is not the reviewer verdict', { verdict: second.verdict, modelVerdict: second.modelVerdict });
+    if (second.verdict !== 'warn' || (second.mustFix as string[]).length !== 0 || second.modelVerdict !== 'fail') return fail('modelVerdict is not the reviewer verdict', { verdict: second.verdict, modelVerdict: second.modelVerdict });
     if (s.cleared_prs !== 1 || s.fail_rounds_p90 !== 1 || s.edge_reject_ratio !== 0.5 || s.pre_land_security_waits !== null)
       return fail('status values', s);
     return { ok: true };
@@ -182,7 +186,7 @@ export async function runStatusEvent(): Promise<SimWorldScenarioOutcome> {
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
-  { id: 'REVIEW-R1-EVAL-ONCE', title: 'The first FAIL is evaluated once; later rounds only check the r1 cores; new findings never block', run: runOnce },
+  { id: 'REVIEW-R1-EVAL-ONCE', title: 'The first FAIL is evaluated once; later rounds only check the r1 cores; a new finding not tied to the change never blocks', run: runOnce },
   { id: 'REVIEW-R1-EVAL-ONCE-CAP', title: 'Past the round cap a round is admitted only while an r1 core is open', run: runCap },
   { id: 'REVIEW-R1-EVAL-ONCE-REQUIREMENT', title: 'An r1 core that conflicts with an existing test asks for a requirement decision', run: runRequirement },
   { id: 'REVIEW-R1-EVAL-ONCE-EVENT', title: 'The status file carries FAIL rounds p90 and the edge reject ratio', run: runStatusEvent },

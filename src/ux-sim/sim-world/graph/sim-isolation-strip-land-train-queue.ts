@@ -100,6 +100,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           untouched: readFileSync(sentinel, 'utf8') === marker });
       }
       ctx.recorder.event('sim.land-queue-isolation', { inherited, observed });
+      const bad = observed.filter(x => x.exit !== 0 || !x.isolated || !x.restored || !x.untouched);
+      if (inherited.length || bad.length) return { ok: false, diff: `expected no inherited LAND_TRAIN_ keys and isolated, restored, untouched CLI runs; observed ${JSON.stringify({ inherited, bad })}` };
       const ok = inherited.length === 0 && observed.every((x) => x.exit === 0 && x.isolated && x.restored && x.untouched);
       return ok ? { ok: true } : { ok: false, diff: JSON.stringify({ inherited, observed }) };
     } finally {

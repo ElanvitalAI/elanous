@@ -15,6 +15,8 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 /** A data-only model script. It cannot replace the simulation's provider fence. */
 export interface FakeModelScene {
   ordinaryTool: string;
+  /** This scene models a final, tool-free response rather than a tool workflow. */
+  toolFree?: boolean;
   provisionalTimeoutMs?: number;
   discoverOrdinaryTool?: boolean;
   steps: readonly LLMStreamEvent[];
@@ -22,6 +24,18 @@ export interface FakeModelScene {
   resultInterpolation?: { step: number; field: string; marker: string };
 }
 const fakeModelScene = new AsyncLocalStorage<FakeModelScene>();
+const fixtureProvider = new AsyncLocalStorage<ReadonlySet<LLMProvider>>();
+/** Trust one explicitly supplied test fixture only for the duration of its test operation. */
+export function withTestFixtureProvider<T>(provider: LLMProvider, run: () => T): T {
+  if (!testFakeLlmUniverse()) throw new Error('test fixture provider requires a test universe');
+  return fixtureProvider.run(new Set([...(fixtureProvider.getStore() ?? []), provider]), run);
+}
+// Trust fake routers and explicitly scoped fixtures by identity, never by provider name.
+const fakeRouterProviders = new WeakSet<LLMProvider>();
+export function isSimFakeRouterProvider(provider: LLMProvider | undefined): boolean {
+  return !!provider && (fakeRouterProviders.has(provider) || fixtureProvider.getStore()?.has(provider) === true) && !fakeModelScene.getStore()
+    && !(process.env.ELANOUS_TEST_FAKE_LLM === '1' && process.env.ELANOUS_TEST_FAKE_LLM_AS_PROVIDER === '1');
+}
 export function withFakeModelScene<T>(scene: FakeModelScene, run: () => T): T {
   return fakeModelScene.run(scene, run);
 }
@@ -393,7 +407,7 @@ export const testFakeLlmProvider: LLMProvider = {
     if (scene) {
       const tools = (_opts?.tools ?? []).map(tool => tool.name);
       scene.requests.push({ tools, messages: structuredClone(messages) });
-      if (!tools.includes(scene.ordinaryTool)) {
+      if (!scene.toolFree && !tools.includes(scene.ordinaryTool)) {
         if (scene.discoverOrdinaryTool && tools.includes('ToolSearch') && !messages.some(message => message.role === 'assistant' && Array.isArray(message.content) && message.content.some(block => block.type === 'tool_use' && block.name === 'ToolSearch'))) {
           yield { type: 'tool_call', id: 'discover', name: 'ToolSearch', args: { query: `select:${scene.ordinaryTool}` } };
           return;
@@ -916,7 +930,7 @@ function openSimRouter(options: SimLlmRouterOptions, env: NodeJS.ProcessEnv): Si
       }
     }
 
-    return {
+    const nodeProvider: LLMProvider = {
       name: `sim-llm:${nodeId}:${mode}`,
       defaultModel: mode === 'fake' ? fakeProvider.defaultModel : options.sharedCredentialProvider?.defaultModel ?? fakeProvider.defaultModel,
       available: () => mode === 'fake' || mode === 'replay' || (mode === 'auto' && (recordings.size > 0 || canCallReal()))
@@ -926,6 +940,8 @@ function openSimRouter(options: SimLlmRouterOptions, env: NodeJS.ProcessEnv): Si
       },
       streamChat: run,
     };
+    if (mode === 'fake') fakeRouterProviders.add(nodeProvider);
+    return nodeProvider;
   }
 
   function forChild() {

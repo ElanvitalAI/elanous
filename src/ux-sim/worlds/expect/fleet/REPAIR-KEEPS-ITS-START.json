@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/REPAIR-KEEPS-ITS-START": {
+      "expect": "green",
+      "greenSince": "2026-12-30 REPAIR-KEEPS-ITS-START",
+      "reason": "A repair whose starter ended before its answer was in the ledger is pushed from the merge HQ had sent; a note for another head or one that cannot be read counts for nothing."
+    }
+  }
+}

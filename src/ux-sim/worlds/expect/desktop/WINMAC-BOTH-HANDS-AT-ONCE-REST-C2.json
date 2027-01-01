@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINMAC-BOTH-HANDS-AT-ONCE-REST-C2": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A dependent part consumes matching result bytes and never starts on a digest mismatch; the parent scenario stays green."
+    }
+  }
+}

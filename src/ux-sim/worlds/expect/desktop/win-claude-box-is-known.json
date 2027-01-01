@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-CLAUDE-BOX-IS-KNOWN": {
+      "expect": "green",
+      "greenSince": "WIN-CLAUDE-BOX-IS-KNOWN",
+      "reason": "Claude Code on Windows is known by the frame of its box, so a second order goes in only when the box is empty."
+    }
+  }
+}

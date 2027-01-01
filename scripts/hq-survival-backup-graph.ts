@@ -24,6 +24,10 @@ export interface ResolvedBackupPlan {
   pruneSegments: string[];
   /** Seconds without a successful t2 before exactly one incident is opened. Absent when the graph does not set it. */
   t2SuccessLimitSec: number | null;
+  /** The large copy is left out while the load per core is over `ratio` and the last good one is younger than `whileFreshSec`. */
+  t2YieldsToLoad: { ratio: number; whileFreshSec: number } | null;
+  /** Work folders below the HQ root whose assistant notes travel with t2. */
+  assistantNotesOf: string[];
   targets: BackupTarget[];
 }
 
@@ -73,7 +77,7 @@ function readOptionalText(filePath: string): string | null {
   }
 }
 
-function resolveStandbyHost(srcDir: string | undefined, repoRoot: string): string {
+function resolveStandbyHost(srcDir: string | undefined, repoRoot: string, slot?: 'warm' | 'cloud'): string {
   if (!srcDir) return '';
   const federationYaml = readOptionalText(join(srcDir, 'federation.yaml'));
   const leaseCacheJson = readOptionalText(join(srcDir, 'hq', 'local.json'));
@@ -81,9 +85,23 @@ function resolveStandbyHost(srcDir: string | undefined, repoRoot: string): strin
   if (!standbyPolicyYaml) return '';
   try {
     const order = parseHqStandbyPolicy(standbyPolicyYaml).standbyOrder;
-    return standbyOf(parseHqDeclaration(federationYaml, leaseCacheJson), order) ?? '';
+    return standbyOf(parseHqDeclaration(federationYaml, leaseCacheJson), slot ? [slot, ...order] : order) ?? '';
   } catch {
     return '';
+  }
+}
+
+/** The folders of the current and the previous board, as the pointer file names them. A pointer that cannot be read adds none and says so. */
+export function boardDirPaths(srcDir: string | undefined): string[] {
+  const pointer = srcDir ? join(srcDir, 'release', 'current-board.json') : '';
+  if (!pointer || !existsSync(pointer)) return [];
+  try {
+    const board = JSON.parse(readFileSync(pointer, 'utf8')) as { current?: unknown; previous?: unknown };
+    const versions = [board.current, board.previous].filter((v): v is string => typeof v === 'string' && /^[0-9][0-9A-Za-z.-]*$/u.test(v));
+    return [...new Set(versions)].map((v) => `release/${v}`);
+  } catch (error) {
+    process.stderr.write(`backup: release/current-board.json is unreadable, no board folder is copied: ${String(error)}\n`);
+    return [];
   }
 }
 
@@ -141,7 +159,7 @@ export function buildBackupPlan(
     }
   }
 
-  return { peer, t1Sqlite, t1Paths, t2Sqlite, t2Paths, pruneSegments, t2SuccessLimitSec: null, targets };
+  return { peer, t1Sqlite, t1Paths, t2Sqlite, t2Paths, pruneSegments, t2SuccessLimitSec: null, t2YieldsToLoad: null, assistantNotesOf: [], targets };
 }
 
 /** Loads the guardian backup graph from an explicit graph file or `graphs/policies/hq-survival-backup.yaml`. */
@@ -166,16 +184,34 @@ export function loadGuardianBackupPlan(options: {
     throw new Error('Backup graph t2_success_limit_sec must be a non-negative integer');
   }
 
+  const top = (parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}) as { standby_slot?: unknown; t2_yields_to_load?: { ratio?: unknown; while_fresh_sec?: unknown }; assistant_notes_of?: unknown };
+  const slot = top.standby_slot, busy = top.t2_yields_to_load, notes = top.assistant_notes_of ?? [];
+  if (slot !== undefined && slot !== 'warm' && slot !== 'cloud') throw new Error('Backup graph standby_slot must be warm or cloud');
+  const positive = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n) && n > 0;
+  if (busy !== undefined && !(positive(busy?.ratio) && positive(busy?.while_fresh_sec))) throw new Error('Backup graph t2_yields_to_load needs a positive ratio and while_fresh_sec');
+  if (!Array.isArray(notes) || notes.some((n) => typeof n !== 'string' || !/^[\w][\w./-]*$/u.test(n) || n.includes('..'))) throw new Error('Backup graph assistant_notes_of must list folders below the HQ root');
+  const boardTier = parsed && typeof parsed === 'object' ? (parsed as { board_dirs?: unknown }).board_dirs : undefined;
+  if (boardTier !== undefined && boardTier !== 't1' && boardTier !== 't2') throw new Error('Backup graph board_dirs must be t1 or t2');
+
   const entries = normalizeGraphEntries(parsed);
   if (!entries.some((entry) => entry.tags.includes('backup'))) {
     throw new Error('Backup graph has no backup entries');
   }
-  const standbyHost = resolveStandbyHost(options.srcDir, repoRoot);
-  const plan = { ...buildBackupPlan(entries, { standbyHost, pruneSegments: rawPrune }), t2SuccessLimitSec };
+  if (boardTier) entries.push(...boardDirPaths(options.srcDir).map((path) => ({ host: 'standby', path, tags: ['backup', boardTier, 'path'] })));
+  const standbyHost = resolveStandbyHost(options.srcDir, repoRoot, slot);
+  const plan = { ...buildBackupPlan(entries, { standbyHost, pruneSegments: rawPrune }), t2SuccessLimitSec, assistantNotesOf: notes as string[],
+    t2YieldsToLoad: busy ? { ratio: busy.ratio as number, whileFreshSec: busy.while_fresh_sec as number } : null };
   if (plan.targets.length === 0) {
     throw new Error('Backup graph has no backup targets after pruning');
   }
   return plan;
+}
+
+/** The one file every reader of the mirror looks at (relative to the HQ root), as hq-backup-chain.yaml names it. */
+function mirrorLedger(repoRoot: string): string {
+  const text = readOptionalText(join(repoRoot, 'graphs', 'policies', 'hq-backup-chain.yaml'));
+  const path = text ? (parse(text) as { mirror?: { ledger?: unknown } })?.mirror?.ledger : undefined;
+  return typeof path === 'string' && !path.startsWith('/') && !path.includes('..') ? path : '';
 }
 
 function parseCliArgs(argv: readonly string[]): { format: 'tsv' | 'json'; srcDir?: string; graphFile?: string } {
@@ -211,6 +247,9 @@ if (import.meta.main) {
       ['T2_PATHS', plan.t2Paths.join(' ')],
       ['PRUNE_SEGMENTS', plan.pruneSegments.join(' ')],
       ['T2_SUCCESS_LIMIT_SEC', plan.t2SuccessLimitSec === null ? '' : String(plan.t2SuccessLimitSec)],
+      ['T2_YIELDS', plan.t2YieldsToLoad ? `${plan.t2YieldsToLoad.ratio} ${plan.t2YieldsToLoad.whileFreshSec}` : ''],
+      ['ASSISTANT_NOTES_OF', plan.assistantNotesOf.join(' ')],
+      ['LEDGER', mirrorLedger(resolve(join(dirname(import.meta.path), '..')))],
     ];
     for (const [k, v] of rows) {
       process.stdout.write(`${k}\t${v}\n`);

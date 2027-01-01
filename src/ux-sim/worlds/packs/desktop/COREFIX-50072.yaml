@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: COREFIX-50072
+    module: src/ux-sim/sim-world/desktop/COREFIX-50072.ts
+    packages: [apps/desktop]

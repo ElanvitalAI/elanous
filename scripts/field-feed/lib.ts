@@ -108,7 +108,7 @@ export function screenshot(html: string, out: string): void {
 
 export function markSvg(size: number): string {
   const paths = [...readFileSync(join(ENGINE, 'brand', 'elanous-mark-on-dark.svg'), 'utf8').matchAll(/<path d="([^"]*)"/g)].map((m) => m[1]);
-  return `<svg width="${size}" height="${size}" viewBox="150 150 724 724">${paths.map((d) => `<path d="${d}" fill="#F2F1EE"/>`).join('')}<circle cx="512" cy="512" r="76" fill="#E95047"/></svg>`;
+  return `<svg width="${size}" height="${size}" viewBox="150 150 724 724">${paths.map((d, i) => `<path d="${d}" fill="${i ? '#F2F1EE' : '#E95047'}"/>`).join('')}</svg>`;
 }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');

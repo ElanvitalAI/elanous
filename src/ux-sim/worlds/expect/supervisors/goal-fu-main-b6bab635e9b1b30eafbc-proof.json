@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-B6BAB635E9B1B30EAFBC-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "A failed landing opens one incident and sends one notice to the writer or coordinator across retries."
+    }
+  }
+}

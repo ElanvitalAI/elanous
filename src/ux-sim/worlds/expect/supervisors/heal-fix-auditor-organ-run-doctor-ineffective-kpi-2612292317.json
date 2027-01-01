@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-AUDITOR-ORGAN-RUN-DOCTOR-INEFFECTIVE-KPI-2612292317": {
+      "expect": "green",
+      "greenSince": "2026-12-29 admission fairness partial evidence",
+      "reason": "A waiting PR stays visible while another PR's retry runs; bounded expiry and incident replay are not covered."
+    },
+    "supervisors/GOAL-LAND-REPAIR-63326-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29 admission fairness repair",
+      "reason": "The real retry queue admits an unrelated retry while preserving the waiting failure."
+    }
+  }
+}

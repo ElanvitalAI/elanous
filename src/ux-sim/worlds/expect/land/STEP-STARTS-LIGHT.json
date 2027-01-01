@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/STEP-STARTS-LIGHT": {
+      "expect": "green",
+      "reason": "12-28: each step of a landing loaded 3,424 files to learn one path and took 2.5 s before its first command. It loads what it needs; answers, ledger, rights and time limits are the ones of before.",
+      "greenSince": "2026-12-28 STEP-STARTS-LIGHT"
+    }
+  }
+}

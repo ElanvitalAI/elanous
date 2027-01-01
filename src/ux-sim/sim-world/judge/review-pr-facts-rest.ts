@@ -22,6 +22,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'REVIEW-PR-FACTS-REST', title: 'A review goes on over REST when our GraphQL budget is spent, and names the budget when nothing can be read',
   async run(ctx) {
     const prev = process.env.ELANOUS_STATE_DIR, configDir = getElanousConfigDirOverride(), configSource = getElanousConfigDirOverrideSource();
+    const previousPlaced = process.env.ELANOUS_REVIEW_PLACED, previousOutbox = process.env.ELANOUS_REVIEW_OUTBOX;
     const round = async (name: string, view: Answer, rest: Answer | (() => Answer), tip = HEAD, mix = false, handed?: Record<string, unknown>) => {
       const root = join(ctx.universeRoot, name); rmSync(root, { recursive: true, force: true }); mkdirSync(root, { recursive: true });
       const outbox = join(root, 'outbox');
@@ -59,6 +60,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     try {
       const over = await round('over-rest', REFUSED, said(pull));
       deepStrictEqual([over.asked, over.reviewed, over.savedHead, over.said], [1, true, HEAD, '']);
+      says('over-rest uses REST without GraphQL', [over.restReads, over.views], [1, 0]);
       const both = await round('both-refused', REFUSED, { status: GOVERNOR_EXIT, stdout: '', stderr: '[gh-governor] HOLD api' });
       deepStrictEqual([both.asked, both.reviewed, both.why, both.savedHead], [0, false, 'github-budget-refused', null]);
       ok(both.said.includes('GraphQL budget 1001/1000') && !both.said.includes('source branch'), both.said);
@@ -80,6 +82,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       for (const [name, view] of Object.entries({ healthy: said({}), limited: { status: 1, stdout: '', stderr: 'GraphQL: API rate limit already exceeded for user ID 101.\n' }, burst: { status: 1, stdout: '', stderr: 'GraphQL: You have exceeded a secondary rate limit.' } })) {
         const r = await round(`rest-first-${name}`, view, said(pull));
         says(name, [r.asked, r.reviewed, r.savedHead, r.views], [1, true, HEAD, 0]);
+        says(`${name} REST-first`, [r.restReads, r.views], [1, 0]);
       }
       // GitHub failing on both roads is not a spent budget.
       const failed = await round('failed', down, down);
@@ -93,18 +96,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const each = await round('asks-each-time', said(live), REFUSED);
       ok(each.views > own.views + 1, `without it: ${each.views}`);
       const sent = await round('handed', said(live), REFUSED, HEAD, false, { at: Date.now(), view: live });
-      // One live question, for the head after the diff: REST first, refused here, then GraphQL.
-      says('handed', [sent.asked, sent.reviewed, sent.views, sent.restReads], [1, true, 1, 1]);
+      // A valid handed package is reused in a placed review without a live REST or GraphQL read.
+      says('handed', [sent.asked, sent.reviewed, sent.views, sent.restReads], [1, true, 0, 0]);
       const pushed = await round('handed-then-push', said(live), REFUSED, HEAD, false, { at: Date.now(), view: { ...live, headRefOid: 'b'.repeat(40) } });
-      says('pushed', [pushed.asked, pushed.reviewed, pushed.views], [1, true, 2]);
+      says('pushed', [pushed.asked, pushed.reviewed, pushed.views], [0, false, 0]);
       const old = await round('handed-too-old', said(live), REFUSED, HEAD, false, { at: Date.now() - 11 * 60_000, view: live });
-      says('too old', [old.reviewed, old.views], [true, 2]);
+      says('too old', [old.reviewed, old.views], [false, 0]);
       // GitHub's hourly REST limit is a spent budget too: the loop does not count that run and starts the review again by itself.
       const spent = await round('rest-limit', REFUSED, { status: 1, stdout: '', stderr: 'gh: API rate limit exceeded for user ID 101. (HTTP 403)' });
       says('rest limit', [spent.asked, spent.refusal], [0, 'github-budget-refused']);
+      says('rest limit tried both roads on each retry', [spent.restReads, spent.views], [4, 4]);
+      ok(/GitHub reads are refused/i.test(`${spent.said} ${spent.refusal}`), `REST limit reason missing: ${spent.said}`);
       return { ok: true };
     } finally {
-      delete process.env.ELANOUS_REVIEW_PLACED; delete process.env.ELANOUS_REVIEW_OUTBOX;
+      if (previousPlaced === undefined) delete process.env.ELANOUS_REVIEW_PLACED; else process.env.ELANOUS_REVIEW_PLACED = previousPlaced;
+      if (previousOutbox === undefined) delete process.env.ELANOUS_REVIEW_OUTBOX; else process.env.ELANOUS_REVIEW_OUTBOX = previousOutbox;
       if (configDir === undefined) resetElanousConfigDir(); else setElanousConfigDir(configDir, configSource);
       if (prev === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = prev;
     }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINMAC-LIVE-TWO-SCREENS": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The owner sees each computer's latest picture and plain step, stale Windows is marked old, and one stop blocks both."
+    }
+  }
+}

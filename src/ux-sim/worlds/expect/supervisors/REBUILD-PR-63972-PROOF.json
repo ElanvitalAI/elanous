@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-63972-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Rebuilds PR #63972 («이 폰으로 할 수 있는 것» /quick/what): one page that is true for this phone and this computer."
+    }
+  }
+}

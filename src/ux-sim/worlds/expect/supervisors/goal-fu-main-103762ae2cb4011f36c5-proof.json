@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-103762AE2CB4011F36C5-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28 SCENE-AUTHOR-D224CB84A1E0F6DCF74BDF91",
+      "reason": "Pre-repair self-implement-pod.test.ts reproduces the supervise option failure, repaired main passes it, and podSelfImplementSpawn propagates hostSupervised into the Pod Job script."
+    }
+  }
+}

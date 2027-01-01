@@ -29,6 +29,7 @@ fields:
   contact.postal_code: { ko: 우편번호, en: Postal code, max: 20 }
   contact.address: { ko: 주소, en: Address, max: 300 }
   contact.address_detail: { ko: 상세주소, en: Address detail, max: 200 }
+  contact.birth_date: { ko: 생일 (예. 1990-01-31), en: Date of birth (1990-01-31), max: 10 }
   company.name: { ko: 회사명, en: Company name, max: 120 }
   company.department: { ko: 부서, en: Department, max: 100 }
   company.business_number: { ko: 사업자등록번호, en: Business number, max: 30 }

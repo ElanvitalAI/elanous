@@ -14,7 +14,7 @@ describe('host tag schema', () => {
     expect(schema.writers).toContain('CROWN');
     expect(schema.guardianOnlyFields).toEqual(expect.arrayContaining(['health', 'lastHeartbeatAt', 'lastHeartbeatSource', 'lastSanitizeAt', 'sanitizeVerdict', 'goldenImage', 'capacity']));
     expect(schema.health).toEqual(['ready', 'degraded', 'down', 'standby', 'sanitizing', 'onboarding', 'retired']);
-    expect(schema.topics['codex-mirror']!.select).toBe('role:codex-mirror | role:hand');
+    expect(schema.topics['codex-mirror']!.select).toBe('role:codex-mirror | role:hand | role:codex-only-mirror');
     expect(schema.purposeTags.tsc).toBe('role:test-shard');
   });
   test('host-registry.yaml inventory covers every census provider with its deadline and cost cadence', () => {

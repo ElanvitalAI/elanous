@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ASKED-WHICH-SCHOOL": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The scripted school comparison goes through the fleet union compare entry, weighs the commute and design course, asks the daughter, and flags a false claim of certain transfer. The separate live subscription measurement may be unavailable."
+    }
+  }
+}

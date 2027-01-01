@@ -134,6 +134,7 @@ function land(
     runDaemonPortGate: () => true,
     runPublicLeakGate: () => 0,
     runExportLeakCheck: () => ({ measured: true, hits: [] }),
+    runExportImportCheck: () => ({ measured: true, hits: [], unseen: 0 }),
     runTestInterferenceGate: async () => 0,
     runLandGlobalChecks: () => true,
     runAndroidGate: () => true,
@@ -420,6 +421,28 @@ test('heavy-remote final base read refuses a confirmed non-main base', async () 
   expect(result.lines).toContain('✗ heavy-remote: PR base=bench/release ≠ main — 병합된 base를 확인했습니다.');
 });
 
+test('heavy-remote final base read accepts a confirmed non-main base', async () => {
+  const result = await land('bench/release', { heavyRemote: true, pr: '26022', base: 'bench/release', expectedHead: 'a'.repeat(40) }, [], [
+    { ok: true, out: JSON.stringify({ baseRefName: 'bench/release', url: PR_URL }) },
+  ]);
+  expect(result.code).toBe(0);
+  expect(result.merges()).toBe(1);
+  expect(result.finalBaseReads).toBe(1);
+  expect(result.lines).toContain(`✓ merge: squash ${PR_URL} → bench/release`);
+});
+
+test('heavy-remote lands on an explicitly confirmed non-main base', async () => {
+  const gated: string[] = [];
+  const result = await land('bench/release', { heavyRemote: true, pr: '26022', base: 'bench/release', expectedHead: 'a'.repeat(40) }, [], [], (input) => {
+    gated.push(input.main);
+    return passingHeavyRemote(input);
+  });
+  expect(result.code).toBe(0);
+  expect(result.merges()).toBe(1);
+  expect(gated).toEqual(['b'.repeat(40)]);
+  expect(result.ghCommands).toContain('api repos/example/repo/git/ref/heads/bench/release --jq .object.sha');
+});
+
 test('heavy-remote landing still refuses a confirmed non-main base', async () => {
   const result = await land('main', { heavyRemote: true, pr: '26022', base: 'main', expectedHead: 'a'.repeat(40) }, [
     { ok: true, out: JSON.stringify({ baseRefName: 'bench/release', url: PR_URL }) },
@@ -476,6 +499,7 @@ function landWithLabels(labels: string, prBase = 'main', opts: PrLandOpts = {}, 
     runDaemonPortGate: () => true,
     runPublicLeakGate: () => 0,
     runExportLeakCheck: () => ({ measured: true, hits: [] }),
+    runExportImportCheck: () => ({ measured: true, hits: [], unseen: 0 }),
     runTestInterferenceGate: async () => 0,
     runLandGlobalChecks: () => true,
     runAndroidGate: () => true,

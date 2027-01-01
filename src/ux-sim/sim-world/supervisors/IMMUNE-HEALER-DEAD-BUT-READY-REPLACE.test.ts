@@ -32,7 +32,7 @@ test('gorilla mid-batch → one replacement, memory demotion, storm guard and OP
       const ago = (minutes: number) => new Date(+now - minutes * 60_000).toISOString();
       const at = ago(3);
       const loaded = loadFleetConductorPolicy(undefined, root);
-      const policy = { ...loaded, yield: { ...loaded.yield, explorationShare: 0 } };
+      const policy = { ...loaded, yield: { ...loaded.yield, capsuleShare: 0 } }; // 출처: 내부 문서 `SIMKIT` §4 — fixture turns the capsule share off for deterministic placement (was explorationShare)
       const id = 'G1';
       const attempts = 1; // 출처: 내부 문서 `WORKER-CONTRACT` · one running mission before host loss
       const goal = { id, status: 'placed', batch: 'old', host: down.host, version: '0.4.24', kind: 'implement',

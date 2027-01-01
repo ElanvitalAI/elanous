@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-49167-PROOF": {
+      "expect": "green",
+      "reason": "Smart merge is supervised by RECOVERY and overlapping landings enter pre-rebase repair.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

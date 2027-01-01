@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/WAKE-BY-MAIL-CONFIRMED-AFTER-START": {
+      "expect": "green",
+      "greenSince": "WAKE-BY-MAIL-CONFIRMED-AFTER-START",
+      "reason": "Mail remains open through refusal and restart until its turn starts."
+    }
+  }
+}

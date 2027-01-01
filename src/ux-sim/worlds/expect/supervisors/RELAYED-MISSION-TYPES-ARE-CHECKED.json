@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELAYED-MISSION-TYPES-ARE-CHECKED": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The relay publishes only the exact commit checked on its mission server and retains retryable failures."
+    }
+  }
+}

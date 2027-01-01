@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/PAID-HOLDS-WITHOUT-GUARDIAN": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "While the guardian stands still the hourly and the daily paid limit are measured from the spending record, the next paid start over a limit is refused with one notice, without a readable record no new paid run begins, and subscriptions and a customer's own key still go."
+    }
+  }
+}

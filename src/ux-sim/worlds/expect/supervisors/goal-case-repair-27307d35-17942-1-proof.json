@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-27307D35-17942-1-PROOF": {
+      "expect": "green",
+      "reason": "Each gateway repair verification mismatch carries its specific diagnostic through refusal and recorded ship failure; valid tickets continue to the ship port.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

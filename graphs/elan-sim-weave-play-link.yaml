@@ -1,0 +1,22 @@
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: elan-sim-weave-play-link
+  version: 1.0.0
+  layer: flow
+  purpose: Elan simulation preview through Weave Play
+cap: L3
+entry: elan
+terminal: [done, failed]
+runner_inputs: [ask, context, prior]
+nodes:
+  - id: elan
+    type: subgraph
+    call: elan:mission@^1
+    max_visits: 1
+    contract: { inputs: [ask, context, prior], tools: none, outputs: [result, evidence] }
+    with:
+      goal: preview one Elan node without executing it
+  - { id: done, type: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [] } }
+  - { id: failed, type: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [] } }
+edges:
+  - { from: elan, on: outcome, map: { done: done, failed: failed }, reason: 'Terminal status must wait for the preview mission outcome' }

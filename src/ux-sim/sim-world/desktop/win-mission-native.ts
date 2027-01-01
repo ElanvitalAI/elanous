@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { runAgentMission, resolveBackend, setAgentMissionTimingForTest, terminateMissionProcessTree } from '../../../agent-mission/driver.js';
 import type { PtyHandle } from '../../../pty-shell/registry.js';
 import type { SimWorldScenario } from '../types.js';
+import { llmAccountsViewYaml } from '../../../kit/resource-facts/llm-pack.js';
 
 // Only filesystem access is mapped into the private cwd. The PTY must receive the original drive path.
 async function exercise(name: 'codex' | 'claude' | 'agy', mode: 'installed' | 'missing' | 'stop' | 'darwin') {
@@ -28,6 +29,7 @@ async function exercise(name: 'codex' | 'claude' | 'agy', mode: 'installed' | 'm
       memory: false, resources: 'off', enhance: false, commit: false, maxRounds: 1,
       evidence: { kind: 'doc', dirRel: '.', glob: /^hello\.txt$/ }, screensDir: join(process.cwd(), 'screens'),
     }, {
+      codexModel: account => { assert.equal(account, 'team'); return 'fixture-model'; },
       filesystemRoot: path => { assert.equal(path, workdir); return root; },
       platform: mode === 'darwin' ? 'darwin' : 'win32',
       which: (tool: string) => mode !== 'missing' && tool === name + '.cmd' ? cmd : null,
@@ -39,6 +41,10 @@ async function exercise(name: 'codex' | 'claude' | 'agy', mode: 'installed' | 'm
       emitWorkerEvent(event) { if (event.kind === 'result') receipts.push(event.ok); },
       startPty(opts) {
         assert.equal(opts.workdir, workdir);
+        if (name === 'codex') {
+          assert.equal(opts.env?.CODEX_HOME, join(process.cwd(), 'codex-team'));
+          assert.equal(opts.env?.ELANOUS_CODEX_ACCOUNT, 'team');
+        }
         argv = [opts.cmd!, ...opts.args ?? []];
         let alive = true;
         return {
@@ -73,7 +79,7 @@ async function exercise(name: 'codex' | 'claude' | 'agy', mode: 'installed' | 'm
       assert.deepEqual(receipts, [false]);
     } else {
       assert.equal(argv[0], mode === 'darwin' ? 'codex' : cmd);
-      if (name === 'codex') assert.deepEqual(argv.slice(1, 4), ['--yolo', '-c', 'check_for_update_on_startup=false']);
+      if (name === 'codex') assert.deepEqual(argv.slice(1, 6), ['-m', 'fixture-model', '--yolo', '-c', 'check_for_update_on_startup=false']);
       if (mode === 'stop') {
         assert.equal(result.reason, 'aborted');
         assert.deepEqual(stops, ['tree:43210:true', 'pty']);
@@ -110,10 +116,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [main, edges].map(
   async run(ctx) {
     const root = mkdtempSync(join(tmpdir(), 'win-mission-'));
     try {
+      const login = join(root, 'codex-team');
+      mkdirSync(login);
+      writeFileSync(join(login, 'auth.json'), '{}');
+      writeFileSync(join(root, 'pack.yaml'), llmAccountsViewYaml());
       const child = Bun.spawnSync({
         cmd: [process.execPath, import.meta.path, '--fixture', id], cwd: root,
         env: { ...process.env, HOME: root, USERPROFILE: root, CODEX_HOME: join(root, 'codex'),
-          ELANOUS_STATE_DIR: join(root, 'state'), ELANOUS_STATE_DIR_SOURCE: 'explicit' },
+          ELANOUS_STATE_DIR: join(root, 'state'), ELANOUS_STATE_DIR_SOURCE: 'explicit',
+          LLM_ACCOUNT_POLICY_PACK: join(root, 'pack.yaml'), LLM_ACCOUNT_POLICY_OVERLAY: join(root, 'overlay.yaml'),
+          RESOURCE_FACTS_LEDGER: join(root, 'events.jsonl'), ELANOUS_CODEX_ACCOUNT: 'team', ELANOUS_CODEX_ACCOUNT_HOME: login },
       });
       assert.equal(child.exitCode, 0, child.stderr.toString());
       const rows = JSON.parse(child.stdout.toString().trim().split('\n').at(-1)!);

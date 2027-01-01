@@ -61,6 +61,35 @@ export function hasFieldReelFile(file: string): boolean {
   }
 }
 
+function hasMp4VideoSample(file: string): boolean {
+  const data = readFileSync(file);
+  let videoHandler = false;
+  let sampleCount = false;
+  let mediaData = false;
+  const containers = new Set(['moov', 'trak', 'mdia', 'minf', 'stbl', 'edts', 'dinf', 'udta']);
+  const walk = (start: number, end: number): void => {
+    let offset = start;
+    while (offset + 8 <= end) {
+      const size32 = data.readUInt32BE(offset);
+      const type = data.toString('ascii', offset + 4, offset + 8);
+      const header = size32 === 1 ? 16 : 8;
+      const size = size32 === 1
+        ? Number(data.readBigUInt64BE(offset + 8))
+        : size32 === 0 ? end - offset : size32;
+      if (size < header || offset + size > end) return;
+      const payload = offset + header;
+      if (type === 'hdlr' && payload + 12 <= offset + size && data.toString('ascii', payload + 8, payload + 12) === 'vide') videoHandler = true;
+      if (type === 'stsz' && payload + 12 <= offset + size && data.readUInt32BE(payload + 8) > 0) sampleCount = true;
+      if (type === 'stz2' && payload + 12 <= offset + size && data.readUInt32BE(payload + 8) > 0) sampleCount = true;
+      if (type === 'mdat' && offset + size > payload) mediaData = true;
+      if (containers.has(type)) walk(payload, offset + size);
+      offset += size;
+    }
+  };
+  walk(0, data.length);
+  return videoHandler && sampleCount && mediaData;
+}
+
 /** Publish only a reel with a decodable video frame, not merely valid-looking MP4 boxes.
  *  렌더 완료 때 한 번만 부른다 — 첫 영상 프레임 하나만 읽는다(`-read_intervals %+#1`) · 긴 영상도 출력이 작다. */
 export function isValidFieldReelFile(file: string): boolean {
@@ -75,7 +104,11 @@ export function isValidFieldReelFile(file: string): boolean {
     };
     return probe.streams?.some((stream) => stream.codec_type === 'video') === true
       && probe.frames?.some((frame) => frame.media_type === 'video') === true;
-  } catch {
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      try { return hasMp4VideoSample(file); }
+      catch { return false; }
+    }
     return false;
   }
 }

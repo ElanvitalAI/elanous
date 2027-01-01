@@ -191,6 +191,8 @@ CLAUDE.local.md
 
 # ci-typecheck-changed 임시 gate tsconfig(실행 중 생성 — 추적 금지)
 tsconfig.gate-roots.*.json
+tsconfig.gate-desktop.*.json
+tsconfig.gate-source.*.json
 tsconfig.pwa-env-roots.*.json
 
 # Generated internal docs map; regenerated on build/pack.
@@ -205,3 +207,19 @@ src/cli/fixtures/land-graph-receipts/**/*.swept
 
 # Pull request text that a hand writes for itself; it goes into the pull request, not into the repository.
 /*.pr.md
+**/.elanous*/auth.json*
+**/.elanous*/config.json*
+**/.elanous*/secrets.json*
+*.json.kept
+*.json.unreadable-*
+
+# What a graph writes while it runs in a checkout. The delivery of a goal commits every file that is not ignored: 54 such records reached main (#63473).
+/graph-runs/
+
+# Written by prepack into the package and taken away by postpack. In the repository it names a wrong commit and makes every install «-dirty».
+/src/version/packed-revision.json
+**/.elanous*/relay/**
+**/relay/*-key
+**/relay/*-key.json
+**/relay/*-identity
+**/relay/*-identity.json

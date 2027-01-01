@@ -8,7 +8,7 @@ import { loadFleetDecomposePolicy, type SubCell } from '../../../worker/fleet-de
 import type { SimWorldScenario } from '../types.js';
 
 // Fake the board CLI and host only. The conductor owns every ledger transition, including the duplicate check.
-export async function splitFixture(root: string, host: (goals: readonly BatchGoalRow[]) => Promise<string>) {
+export async function splitFixture(root: string, host: (goals: readonly BatchGoalRow[]) => Promise<string>, stopOnAutopsy = false) {
   const dir = mkdtempSync(join(root, 'conductor-'));
   const board = new Map<string, BoardItem>();
   const trace: string[] = [];
@@ -28,8 +28,9 @@ export async function splitFixture(root: string, host: (goals: readonly BatchGoa
   };
   const d: ConductorDeps = { dir, now: new Date('2026-12-17T10:00:00Z'), runId: 'split', policy: loadFleetConductorPolicy(), ports };
   const policy = loadFleetDecomposePolicy();
+  const stop = new AbortController();
   const worker = await liveFleetDecomposePorts({
-    repo: root, eln: [], policy: { ...policy, fanOut: { ...policy.fanOut, noSlotWaitSec: 0 } },
+    signal: stop.signal, repo: root, eln: [], policy: { ...policy, fanOut: { ...policy.fanOut, noSlotWaitSec: 0 } },
     ledger: async (args, contract) => {
       const id = args[3]!;
       const field = (key: string) => args[args.indexOf(key) + 1]!;
@@ -59,8 +60,11 @@ export async function splitFixture(root: string, host: (goals: readonly BatchGoa
         nodeHarvest(d);
         nodeAutopsy(d);
         reply = null;
-        return readLedger(d).goals[id];
+        const harvested = readLedger(d).goals[id];
+        if (stopOnAutopsy && harvested?.status === 'autopsy') stop.abort();
+        return harvested;
       }
+      if (row?.status === 'autopsy' && stopOnAutopsy) { stop.abort(); return row; }
       if (row && !['placed', 'done', 'card', 'carded', 'failed'].includes(row.status)) throw new Error(`Unexpected ${id} state: ${row.status}`);
       if (board.get(id)?.priority && !row) throw new Error(`No route for ${id}`);
       return row;

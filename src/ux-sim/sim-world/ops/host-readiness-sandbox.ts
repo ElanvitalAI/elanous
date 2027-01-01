@@ -118,7 +118,7 @@ export const sandboxSsh = (machines: Record<string, Machine>, env: (m: Machine) 
   const startMs = Date.now(); const m = machines[host];
   if (!m) { res({ status: 255, stdout: '', stderr: `ssh: Could not resolve hostname ${host}`, startMs, endMs: Date.now() }); return; }
   // This sandbox has one filesystem and no real tailnet, mirror or dispatcher.
-  let stdout = 'data_disk=ok\ntailnet_name=ok\nremote_peer=ok\ngate_mirror=ok\ngate_mirror_main=0123456789abcdef0123456789abcdef01234567\ngate_mirror_main_epoch=1700000000\ngate_mirror_now=1700000001\npty_spawn=ok\n'; let stderr = '';
+  let stdout = 'data_disk=ok\ntailnet_name=ok\nremote_peer=ok\ngate_mirror=ok\ngate_mirror_main=0123456789abcdef0123456789abcdef01234567\ngate_mirror_main_epoch=1700000000\ngate_mirror_now=1700000001\n'; let stderr = '';
   const c = spawn('bash', ['-c', script], { cwd: m.home, env: env(m) });
   const t = setTimeout(() => c.kill('SIGTERM'), timeoutMs);
   c.stdout.on('data', (b: Buffer) => { stdout += String(b); }); c.stderr.on('data', (b: Buffer) => { stderr += String(b); });

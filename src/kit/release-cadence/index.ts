@@ -9,7 +9,7 @@
 //   관측 = parsed cadence snapshot + resolved clock (rehearsalAt · hardRehearsalAt · cutAt · autoSurgeryAt · goAt · publishAt)
 //   판단 근거 = graphs/policies/release-cadence.yaml (strict schema + ordering invariants)
 //   수복과 인계 = missing/malformed/unordered YAML throws loudly (fail-closed · zero silent defaults)
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 
@@ -299,10 +299,17 @@ export function parseReleaseCadencePolicy(text: string): ReleaseCadencePolicy {
   };
 }
 
+const cadencePolicyCache = new Map<string, { mtimeMs: number; size: number; value: ReleaseCadencePolicy }>();
+
 /** Load and validate graphs/policies/release-cadence.yaml. Throws loudly on missing or malformed files. */
 export function loadReleaseCadencePolicy(path = releaseCadencePolicyPath()): ReleaseCadencePolicy {
   if (!existsSync(path)) throw new Error(`release-cadence policy missing: ${path}`);
-  return parseReleaseCadencePolicy(readFileSync(path, 'utf8'));
+  const st = statSync(path);
+  const cached = cadencePolicyCache.get(path);
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached.value;
+  const value = parseReleaseCadencePolicy(readFileSync(path, 'utf8'));
+  cadencePolicyCache.set(path, { mtimeMs: st.mtimeMs, size: st.size, value });
+  return value;
 }
 
 /**

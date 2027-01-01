@@ -41,6 +41,8 @@ export interface FleetBatchPolicy {
    *  is a code capsule. */
   /** RAIL-CANARY-SHORT: this batch is one probe goal (probeBatchPolicy). */
   readonly probe?: true;
+  /** Every goal of this batch answers in words (wordsBatchPolicy). */
+  readonly words?: true;
   readonly lightBodies?: { readonly kinds: readonly string[]; readonly capsuleRssMb: number };
 }
 
@@ -168,7 +170,7 @@ export interface BatchSlots {
  *  16 GiB → 3 · 32 GiB → 8 with the policy's 450 + 3100 MiB and 4096 MiB reserve. CPU: (cores − load) ÷ cores per capsule. */
 export function batchSlots(host: BatchHost, policy: FleetBatchPolicy, llmSlots: number | null = null, deliverable: string | null = null): BatchSlots {
   const light = deliverable !== null && !!policy.lightBodies?.kinds.includes(deliverable);
-  const perCapsuleMb = light ? policy.lightBodies!.capsuleRssMb : policy.capsuleRssMb + policy.testPeakMb;
+  const perCapsuleMb = light ? policy.lightBodies!.capsuleRssMb : policy.words ? policy.lightBodies?.capsuleRssMb ?? policy.capsuleRssMb : policy.capsuleRssMb + policy.testPeakMb;
   const usableRamMb = Math.max(0, host.totalRamMb === null ? host.freeRamMb - policy.osReserveMb : Math.min(host.totalRamMb - policy.osReserveMb, host.freeRamMb));
   const ramSlots = Math.floor(usableRamMb / perCapsuleMb);
   // FLEET-GATE-RESERVE (12-06 msb1 load 108–128 on 32 cores: 16 nested decompose batches each saw idle cores — gates timed out):
@@ -177,10 +179,16 @@ export function batchSlots(host: BatchHost, policy: FleetBatchPolicy, llmSlots: 
   const cpuSlots = Math.floor(Math.max(0, host.cpus - reserve - Math.max(0, host.load1 ?? 0)) / policy.cpuPerCapsule);
   const llm = llmSlots === null ? null : Math.max(0, Math.floor(llmSlots));
   // a light body waits on a model, not on this host's cores — the load never gates it (RAM · llm still do)
-  const candidates: [SlotLimit, number][] = [['ram', ramSlots], ...(light || policy.probe ? [] : [['cpu', cpuSlots] as [SlotLimit, number]]), ...(llm === null ? [] : [['llm', llm] as [SlotLimit, number]])];
+  const candidates: [SlotLimit, number][] = [['ram', ramSlots], ...(light || policy.words || policy.probe ? [] : [['cpu', cpuSlots] as [SlotLimit, number]]), ...(llm === null ? [] : [['llm', llm] as [SlotLimit, number]])];
   let [limitedBy, slots] = candidates[0]!;
   for (const [k, n] of candidates.slice(1)) if (n < slots) { limitedBy = k; slots = n; }
   return { slots, ramSlots, cpuSlots, llmSlots: llm, limitedBy, perCapsuleMb, usableRamMb };
+}
+
+/** WORDS-DO-NOT-WAIT-FOR-A-CORE. The rule of a light body was never asked by the door that starts bodies on a server: it did not say what its goals give. 12-29: a member that only read and
+ *  answered, 62 s of work, waited 8 minutes for a free core on a server with 25 GB free, and another one 10 minutes. A batch with one goal that writes code keeps waiting for cores. */
+export function wordsBatchPolicy(policy: FleetBatchPolicy, bodies: readonly { readonly ok: boolean; readonly code?: boolean }[]): FleetBatchPolicy {
+  return bodies.length > 0 && bodies.every(b => b.ok && b.code === false) ? { ...policy, words: true } : policy;
 }
 
 /** Subagents use the pool's in-process price; code goals additionally reserve the existing test peak. */

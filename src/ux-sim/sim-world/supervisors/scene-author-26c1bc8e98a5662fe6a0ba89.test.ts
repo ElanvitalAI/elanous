@@ -82,19 +82,22 @@ test(`supervisors/${SLUG} fails when a scene file keeps the BRD name but carries
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 60_000);
 
-test(`supervisors/${SLUG} rejects an oversized split test module`, async () => {
+test(`supervisors/${SLUG} rejects a moved block that comes back, and a test that stands twice`, async () => {
   const dir = mkdtempSync(join(tmpdir(), 'sim-hot-split-size-'));
   try {
     const source = join(root, 'src/ux-sim/elan-sim');
     for (const file of ['elan-sim.sim.test.ts', 'elan-sim.worlds.test.ts', 'elan-sim.cli.test.ts', 'elan-sim.detectors.test.ts', 'elan-sim.negative.test.ts']) {
       copyFileSync(join(source, file), join(dir, file));
     }
-    // not-policy: enough lines to exceed the scene's existing 200-line split limit.
-    appendFileSync(join(dir, 'elan-sim.sim.test.ts'), '\n'.repeat(200));
     const scenario = { ...simWorldScenarios[0]!, run: brdSplitScene(defaultScenes, dir) };
-    const { result } = await runOn('graph', scenario);
-    expect(result.ok).toBe(false);
-    expect((result as { reason?: string }).reason).toContain('must be shorter after split');
+    const hot = join(dir, 'elan-sim.sim.test.ts');
+    const before = readFileSync(hot, 'utf8');
+    appendFileSync(hot, "\ndescribe('ELAN-SIM-M0 · negative and honest cases', () => {});\n");
+    const back = await runOn('graph', scenario);
+    expect(back.result).toMatchObject({ ok: false, reason: 'each block the split moved must stand in its own module only' });
+    writeFileSync(hot, `${before}\ntest('incident clock survives a current ledger longer than the tail before rotation', () => {});\n`);
+    const twice = await runOn('graph', scenario);
+    expect(twice.result).toMatchObject({ ok: false, reason: 'no test may stand in two of the split modules' });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 60_000);
 

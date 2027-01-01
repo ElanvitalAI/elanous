@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-LAST-SENT-THUMBNAIL": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The real talk, frame producer and thumbnail use the two frames observed at the fake sender boundary."
+    }
+  }
+}

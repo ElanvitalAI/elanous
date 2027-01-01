@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64877-PROOF": {
+      "expect": "green",
+      "reason": "The shipped rehearsal commands and guest restoration must work together.",
+      "greenSince": "2026-12-31T00:00:00.000Z"
+    }
+  }
+}

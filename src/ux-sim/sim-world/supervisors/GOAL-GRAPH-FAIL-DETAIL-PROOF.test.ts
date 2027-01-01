@@ -22,7 +22,7 @@ test('a wave whose approved build was replaced ends with that cause on the run, 
   };
   const run = await runGraph(resolve(import.meta.dir, '../../../../graphs/triggers/els-update-all.yaml'), { runId: 'detail-1', quiet: true, deps: { root,
     runBash: async body => {
-      const step = /update-all-graph-node\.ts" (\w+)/.exec(body)?.[1] as UpdateAllStep;
+      const step = /node-script src\/els\/update-all-graph-node\.ts (\w+)/.exec(body)?.[1] as UpdateAllStep;
       return { stdout: JSON.stringify({ step, ...await runUpdateAllStep(step, ports) }) + '\n', stderr: '', exitCode: 0 };
     } } });
   expect(run.path).toEqual(['actor', 'install', 'report', 'failed']);

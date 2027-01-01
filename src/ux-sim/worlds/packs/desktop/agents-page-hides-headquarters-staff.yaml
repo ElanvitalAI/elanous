@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: AGENTS-PAGE-HIDES-HEADQUARTERS-STAFF
+    module: src/ux-sim/sim-world/desktop/agents-page-hides-headquarters-staff.ts

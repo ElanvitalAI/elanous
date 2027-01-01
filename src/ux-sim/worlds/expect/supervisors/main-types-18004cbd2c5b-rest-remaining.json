@@ -3,7 +3,7 @@
   "entries": {
     "supervisors/MAIN-TYPES-18004CBD2C5B-REST-REMAINING": {
       "expect": "green",
-      "reason": "Partial evidence: the delivered proof remains runnable, its three files typecheck with real dependencies, and unrelated failures remain unresolved; the remaining diagnostic list is unavailable.",
+      "reason": "Partial evidence: existing repaired paths and synthetic unrelated failures are checked; the delivered proof remains runnable, its three files typecheck with real dependencies, and the full original diagnostic inventory is unavailable.",
       "greenSince": "2026-12-26"
     }
   }

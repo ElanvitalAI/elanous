@@ -46,27 +46,40 @@ test('recorded disagreement: main stalls on hung red host while repaired train l
     const base = parseLandTrainPolicy(loadLandTrainPolicyFile());
     const policy = { ...base, check: { ...base.check, shards: ['ratchet' as const], avoidHosts: [], hostUnmeasuredBench: { after: 2, windowMin: 45 } } };
     const car: Car = { pr: 49476, head: 'b'.repeat(40), files: ['src/other.ts'], changedLines: 1, priorRefusals: 0, receipt: 'green' };
-    async function replay(pool: typeof ratchetPool, name: string) {
+    async function replay(pool: typeof ratchetPool, name: string, observeStall: boolean) {
       const used: string[] = [];
+      let markStarted!: () => void;
+      let release!: () => void;
+      const started = new Promise<void>(resolve => { markStarted = resolve; });
+      const blocked = new Promise<void>(resolve => { release = resolve; });
+      let landed = false;
       const check = createTrainCheck({ now: () => now, ledger: () => {}, check: async () => { throw Error('unexpected'); }, shards: {
         pool: async () => [{ host: 'aws11', spot: false }, { host: 'aws3', spot: false }],
         ratchetPool: cars => pool(paths, policy, cars, facts.hosts, ['aws11', 'aws3']),
-        run: async (_, host) => { used.push(host.host); if (host.host === 'aws11') return await new Promise<never>(() => {}); return { verdict: 'green', detail: 'passed' }; },
+        run: async (_, host) => {
+          used.push(host.host);
+          if (host.host === 'aws11') { markStarted(); await blocked; }
+          return { verdict: 'green', detail: 'passed' };
+        },
       } }, policy);
       const run = runLandTrain([car], { now: () => now, main: async () => main, ledger: () => {},
         build: async (_, cars) => ({ commit: car.head, merged: [...cars], conflicts: [] }),
         check: (commit, baseMain, cars, opts) => check(commit, baseMain, cars, opts.isolation),
-        land: async () => ({ landed: true, detail: 'fake merge' }), predictor: () => ({ cars: {}, paths: {} }),
+        land: async () => { landed = true; return { landed: true, detail: 'fake merge' }; }, predictor: () => ({ cars: {}, paths: {} }),
       }, policy, { root: join(root, name) });
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const result = await Promise.race([run, new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 300); })]).finally(() => { if (timer) clearTimeout(timer); });
-      return { result, used };
+      const first = observeStall ? await Promise.race([started.then(() => 'started'), run.then(() => 'finished')]) : undefined;
+      const landedBeforeRelease = landed;
+      release();
+      const result = await run;
+      return { result, used, first, landedBeforeRelease };
     }
-    const old = await replay(baseline, 'old');
-    expect(old.result).toBeNull();
+    const old = await replay(baseline, 'old', true);
+    expect(old.first).toBe('started');
+    expect(old.landedBeforeRelease).toBe(false);
     expect(old.used).toEqual(['aws11']);
-    const repaired = await replay(ratchetPool, 'new');
-    expect(repaired.result?.landed.map(c => c.pr)).toEqual([49476]);
+    expect(old.result.landed.map(c => c.pr)).toEqual([49476]);
+    const repaired = await replay(ratchetPool, 'new', false);
+    expect(repaired.result.landed.map(c => c.pr)).toEqual([49476]);
     expect(repaired.used).toEqual(['aws3']);
   } finally { Date.now = oldNow; rmSync(root, { recursive: true, force: true }); }
 }, 30000);

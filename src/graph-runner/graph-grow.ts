@@ -56,7 +56,7 @@ export function growthDecision(input: Parameters<GrowthProposer>[0], proposal: G
     scqa: { s: `Graph ${input.graph.graphId}, node ${input.nodeId}, outcome ${input.outcome} has no mapped growth edge.`,
       c: `Proposed node: ${summary}; command SHA-256: ${commandDigest ?? 'unresolved'}; reason: ${proposal.reason}`.slice(0, 240) },
     options: [{ key: 'a', label: '승인', consequence: `Apply proposed node ${proposal.node.nodeId} and continue the run` },
-      { key: 'b', label: '거절', consequence: 'Keep the original fallback route' }],
+      { key: 'b', label: '거절', consequence: 'Keep the original fallback route', refuses: true }],
     recommendation: { skipped: true, reason: 'Side-effect recipe requires a human decision' },
     ...(command || approval ? { pendingQuestion: [approval ? `Approval recipe: ${approval}` : undefined,
       command ? `Proposed command (${commandDigest}):\n${command.command}` : undefined].filter(Boolean).join('\n') } : {}),

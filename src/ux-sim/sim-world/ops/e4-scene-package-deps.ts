@@ -44,11 +44,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     mkdirSync(origin, { recursive: true });
     git(origin, 'init', '-q', '-b', 'main');
     write(origin, 'apps/desktop/package.json', '{"name":"d"}\n');
+    write(origin, 'apps/pwa/package.json', '{"name":"p"}\n');
+    write(origin, 'src/ux-sim/sim-world/w/a.ts', "import { join } from 'node:path';\n"); // no page
+    write(origin, 'src/ux-sim/sim-world/w/page.ts', "import { draw } from './draw.js';\n"); // a page, through its helper
+    write(origin, 'src/ux-sim/sim-world/w/draw.ts', "import { ChatInput } from '../../../../apps/pwa/src/ChatInput.js';\n");
     write(origin, 'src/ux-sim/worlds/packs/w/a.yaml', 'schema: 1\nworld: w\nscenarios:\n  - id: PLAIN\n    module: src/ux-sim/sim-world/w/a.ts\n');
     git(origin, 'add', '.'); git(origin, 'commit', '-q', '-m', 'main');
     git(origin, 'checkout', '-q', '-b', 'pr');
     write(origin, 'src/ux-sim/worlds/packs/w/a.yaml', 'schema: 1\nworld: w\nscenarios:\n  - id: PLAIN\n    module: src/ux-sim/sim-world/w/a.ts\n'
-      + '  - id: NEEDS-PKG\n    module: src/ux-sim/sim-world/w/b.ts\n    packages: [apps/desktop]\n  - id: TYPO\n    module: src/ux-sim/sim-world/w/c.ts\n    packages: [apps/deskotp]\n');
+      + '  - id: NEEDS-PKG\n    module: src/ux-sim/sim-world/w/b.ts\n    packages: [apps/desktop]\n  - id: TYPO\n    module: src/ux-sim/sim-world/w/c.ts\n    packages: [apps/deskotp]\n  - id: PAGE\n    module: src/ux-sim/sim-world/w/page.ts\n');
     git(origin, 'add', '.'); git(origin, 'commit', '-q', '-m', 'pr head');
     const head = git(origin, 'rev-parse', 'HEAD');
     git(origin, 'update-ref', 'refs/pull/7/head', head);
@@ -84,6 +88,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return { ok: false, diff: `declared at head: outcome ${needs.outcome?.kind ?? needs.thrown} · install line ${JSON.stringify(line)}` };
     const plain = dispatch('PLAIN');
     if (plain.outcome?.kind !== 'ran' || plain.script.includes(INSTALL_MARK)) return { ok: false, diff: `undeclared scene: ${plain.outcome?.kind ?? plain.thrown} · install line present=${plain.script.includes(INSTALL_MARK)}` };
+    // 12-30: 9 cells whose scenes draw a page of the app without saying so were sent out 29 times in four hours and measured nothing.
+    const page = dispatch('PAGE'), pageLine = page.script.split('\n').find((l) => l.includes(INSTALL_MARK)) ?? '';
+    if (page.outcome?.kind !== 'ran' || !pageLine.includes("cd 'apps/pwa'")) return { ok: false, diff: `scene that draws a page: ${page.outcome?.kind ?? page.thrown} · install line ${JSON.stringify(pageLine)}` };
     const typo = dispatch('TYPO');
     if (typo.outcome !== null || typo.sshCalls !== 0 || !typo.thrown?.includes('장면 패키지 선언 오류') || !typo.thrown.includes('apps/deskotp/package.json'))
       return { ok: false, diff: `broken declaration: outcome ${JSON.stringify(typo.outcome)} · ssh ${typo.sshCalls} · ${typo.thrown} — expected a refusal naming apps/deskotp before any host` };

@@ -20,7 +20,8 @@ export interface RoleRule { readonly use: string | null; readonly grade: string 
   /** a brain whose sign-in was never measured on the host is not offered */ readonly signinRequired?: boolean;
   /** a job that may run for a long time: a nearly full account takes it last */ readonly long?: boolean;
   /** routes of `order` whose account thinks only as a session HQ holds (its login never leaves HQ) */ readonly relayOnly?: readonly string[];
-  /** codex `model_reasoning_effort` for the work of this role (absent = the CLI's own) */ readonly codexEffort?: string }
+  /** codex `model_reasoning_effort` for the work of this role (absent = the CLI's own) */ readonly codexEffort?: string;
+  /** route id → the effort a repair body asks of that model when nobody chose one (absent = the model's own default) */ readonly modelEffort?: Readonly<Record<string, string>> }
 export interface BrainDoorPolicy {
   readonly owner: string;
   /** catalog provider → usage provider ⊕ sign-in check. */
@@ -105,9 +106,11 @@ export function parseBrainDoorPolicy(text: string, file = 'brain-door.yaml'): { 
     if ([use, grade, order?.length].filter(Boolean).length !== 1) { errors.push(`${file}: roles.${r}: exactly one of use | grade | order`); continue; }
     const effort = x.codex_effort;
     if (effort !== undefined && !CODEX_EFFORTS.includes(effort as string)) { errors.push(`${file}: roles.${r}.codex_effort: one of ${CODEX_EFFORTS.join(' | ')}`); continue; }
+    const modelEffort = obj(x.model_effort);
+    if (x.model_effort !== undefined && (!Object.keys(modelEffort).length || Object.values(modelEffort).some(e => !CODEX_EFFORTS.includes(e as string)))) { errors.push(`${file}: roles.${r}.model_effort: a map of route id to ${CODEX_EFFORTS.join(' | ')}`); continue; }
     const relayOnly = strs(x.relay_only);
     if (x.relay_only !== undefined && !relayOnly.length) { errors.push(`${file}: roles.${r}.relay_only: a list of route ids`); continue; }
-    roles[r] = { use, grade, order, relayOnly, overPaceLast: x.over_pace_last === true, signinRequired: x.signin_required === true, fit: x.rank === 'fit', long: x.long === true, ...(effort ? { codexEffort: effort as string } : {}) };
+    roles[r] = { use, grade, order, relayOnly, overPaceLast: x.over_pace_last === true, signinRequired: x.signin_required === true, fit: x.rank === 'fit', long: x.long === true, ...(effort ? { codexEffort: effort as string } : {}), ...(x.model_effort !== undefined ? { modelEffort: modelEffort as Record<string, string> } : {}) };
   }
   const ft = obj(doc.fit), sc = obj(ft.success);
   const families = Object.fromEntries(Object.entries(obj(ft.families)).map(([k, v]) => [k, { has: strs(obj(v).has), never: strs(obj(v).never) }]));

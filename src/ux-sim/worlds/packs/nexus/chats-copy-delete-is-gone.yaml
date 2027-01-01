@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: CHATS-COPY-DELETE-IS-GONE
+    module: src/ux-sim/sim-world/nexus/chats-copy-delete-is-gone.ts

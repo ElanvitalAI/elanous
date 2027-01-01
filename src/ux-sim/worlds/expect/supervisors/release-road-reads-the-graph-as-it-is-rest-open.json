@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELEASE-ROAD-READS-THE-GRAPH-AS-IT-IS-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Gate identity reads both graph forms; recovery and regression inventory remain unmeasured."
+    }
+  }
+}

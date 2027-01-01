@@ -13,6 +13,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const unknown = join(cache, '@T@unknown@@@1');
     mkdirSync(unknown, { recursive: true }); mkdirSync(home, { recursive: true });
     writeFileSync(join(unknown, 'package.json'), '{broken');
+    const incomplete = join(cache, '@T@incomplete@@@1');
+    mkdirSync(incomplete, { recursive: true });
+    writeFileSync(join(incomplete, 'package.json'), JSON.stringify({ name: 'elanous' }));
     const bins = join(root, 'bin'); mkdirSync(bins, { recursive: true });
     symlinkSync(process.execPath, join(bins, 'bun'));
     const archive = packageFixture(root, '1.0.0');
@@ -22,6 +25,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (run.status !== 0) return { ok: false, reason: 'install failed', diff: `${run.status}: ${run.stderr}` };
     if (!existsSync(join(unknown, 'package.json'))) return { ok: false, reason: 'unknown entry removed', diff: unknown };
     if (!run.stderr.includes(`Unrecognized Bun cache entry retained: ${unknown}`)) return { ok: false, reason: 'unknown entry not named', diff: run.stderr };
+    if (!existsSync(join(incomplete, 'package.json'))) return { ok: false, reason: 'incomplete entry removed', diff: incomplete };
+    if (!run.stderr.includes(`Unrecognized Bun cache entry retained: ${incomplete}`)) return { ok: false, reason: 'incomplete entry not named', diff: run.stderr };
     const history = join(root, 'prefix', 'cache-archive-history.json');
     const hash = (file: string) => createHash('sha512').update(readFileSync(file)).digest('hex');
     const first = hash(archive);

@@ -11,7 +11,7 @@ const DEFECTIVE = 'defective-host';
 const GOOD = 'good-host';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'PREGATE-INFRA-RED-RERUN',
+  id: 'PREGATE-INFRA-RED-RERUN-SUPERVISORS',
   title: 'An infra RED / ERROR lane reruns the same head on another host; a code RED stays refused',
   async run(ctx) {
     const run = spawnSync('python3', ['-B', fixture, ctx.universeRoot], { encoding: 'utf8' });
@@ -26,8 +26,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // control: a RED that judged the code is still refused with zero dispatches
     const refused = (pair?: AttemptPair) => !!pair &&
       pair.attempt1.rc === 1 && pair.attempt1.dispatches.length === 0;
+    // FOCUSED-INCOMPLETE-IS-NOT-MEASURED: «the focused tests gave no complete result» is not a verdict about the head.
+    // Once: asked again on the other server, and its green counts. Twice: the second asking ran on the other server and was no
+    // green; the third starts nothing and is a red of its own. With another failed step beside it: a real red, refused as before.
+    const twice = outcomes['incomplete-twice'] as (AttemptPair & { attempt2?: Attempt }) | undefined;
+    const neverEnds = !!twice?.attempt2 && twice.attempt1.rc === 1 && twice.attempt1.dispatches.join(',') === GOOD &&
+      twice.attempt2.rc === 1 && twice.attempt2.dispatches.length === 0;
     if (reruns(outcomes['error-lane']) && reruns(outcomes['outputless-red']) &&
-        refused(outcomes['code-red'])) return { ok: true };
+        refused(outcomes['code-red']) &&
+        reruns(outcomes['incomplete-then-green']) && neverEnds && refused(outcomes['incomplete-and-a-real-failure'])) return { ok: true };
     return { ok: false, reason: 'infra-red rerun contract mismatch', diff: run.stdout };
   },
 }];

@@ -17,7 +17,7 @@ afterEach(async () => {
   for (const k of keys) { const d = saved[k]; if (d) Object.defineProperty(globalThis, k, d); else delete (globalThis as Record<string, unknown>)[k]; }
 });
 
-test('rendered card: range holds 1.125 and reads 112.5% by default, follows a change, and Reset brings both back', async () => {
+test('rendered card: range holds 1 and reads 100% by default, follows a change, and Reset brings both back', async () => {
   const p = uiScalePolicy();
   const dom = new JSDOM('<!doctype html><html><body><div id="r"></div></body></html>', { url: 'http://localhost/' });
   for (const k of keys) Object.defineProperty(globalThis, k, { configurable: true, writable: true, value: k === 'window' ? dom.window : k === 'navigator' ? { userAgent: 'Mozilla/5.0 Electron/38.0.0' } : (dom.window as unknown as Record<string, unknown>)[k] });
@@ -36,10 +36,10 @@ test('rendered card: range holds 1.125 and reads 112.5% by default, follows a ch
   expect(input().min).toBe(String(p.min));
   expect(input().max).toBe(String(p.max));
   expect(input().step).toBe(String(p.step));
-  expect(p.defaultScale).toBe(1.125);
-  expectRangeValue('1.125');
-  expect(label()).toBe('112.5%');
-  expect(doc.documentElement.style.fontSize).toBe('112.5%');
+  expect(p.defaultScale).toBe(1);
+  expectRangeValue('1');
+  expect(label()).toBe('100%');
+  expect(doc.documentElement.style.fontSize).toBe('100%');
   await act(async () => {
     const el = input();
     Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(el, '1.3');
@@ -49,8 +49,8 @@ test('rendered card: range holds 1.125 and reads 112.5% by default, follows a ch
   expect(label()).toBe('130%');
   expect(doc.documentElement.style.fontSize).toBe('130%');
   await act(async () => { doc.querySelector<HTMLButtonElement>('[data-el="ui-scale-reset"]')!.click(); });
-  expectRangeValue('1.125');
-  expect(label()).toBe('112.5%');
-  expect(doc.documentElement.style.fontSize).toBe('112.5%');
+  expectRangeValue('1');
+  expect(label()).toBe('100%');
+  expect(doc.documentElement.style.fontSize).toBe('100%');
   expect(dom.window.localStorage.getItem(p.storageKey)).toBeNull();
 });

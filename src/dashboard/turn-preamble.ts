@@ -43,7 +43,7 @@ import { isNativeStructureEnabledForProvider, resolveActiveProvider } from '../u
 import { measureInputLagTurnStart } from '../tui/input-lag-probe.js';
 import { resolveModelContextWindow } from '../models/context-window.js';
 import { buildInstalledSkillCatalogMessage, type InstalledSkillSummary } from './skill-catalog-preamble.js';
-import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
+import { effectiveInstanceRoot, prodInstanceRoot, sameInstanceRoot } from '../instance/resolve.js';
 import { buildSelfHealthLine, type InstalledRecord, type SelfHealthErrors } from '../pty-shell/tui-run-state.js';
 import type { PtyBuildIdentity } from '../pty-shell/pty-manifest.js';
 
@@ -147,7 +147,7 @@ export function preambleSyncBlockMs(
 ): number {
   if (preambleSyncBlockOverrideMs !== null) return Math.max(0, preambleSyncBlockOverrideMs);
   const raw = env[PREAMBLE_SYNC_BLOCK_ENV];
-  if (!raw || instanceRoot() === prodInstanceRoot()) return 0;
+  if (!raw || sameInstanceRoot(instanceRoot(), prodInstanceRoot())) return 0;
   const ms = Number(raw);
   return Number.isFinite(ms) && ms > 0 ? ms : 0;
 }

@@ -37,8 +37,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       down = false; audit(end - 3600000); audit(end - 1800000);
       const got = messages();
       assert.equal(got.length, 1, 'one warning to the owner');
-      assert.equal(got[0]!.body.includes('fleet-conductor.yaml#yield.subagent_share goes back from 0.5 to 0 at 2099-01-01T20:00:00.000Z'), true, 'warning contains key, expiry and fallback');
-      assert.equal(got[0]!.body.includes('\n'), false, 'warning is one line');
+      assert.equal(got[0]!.body.includes('fleet-conductor.yaml#yield.subagent_share = 0.5 · ends 2099-01-01T20:00:00.000Z · it goes to 0 by itself'), true, 'warning contains key, expiry and fallback');
+      assert.equal(got[0]!.body.split('\n').filter(l => l.includes(`${key} = `)).length, 1, 'one line for one value');
       // A rejected no-head sign retry with a changed body must be a new row.
       const order = store.post({ from: 'OP', to: 'JUDGE-BUTLER', kind: 'request', body: 'Sign the initial order',
         refs: ['act:judge-sign', 'cell:EXPIRY-SIGN-RETRY', 'code:no-scene'] });

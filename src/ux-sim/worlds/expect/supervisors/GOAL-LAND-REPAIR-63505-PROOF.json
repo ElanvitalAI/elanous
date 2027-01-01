@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63505-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real page and daemon keep the key out of refusals, identify the missing key home and refuse a second live opening."
+    }
+  }
+}

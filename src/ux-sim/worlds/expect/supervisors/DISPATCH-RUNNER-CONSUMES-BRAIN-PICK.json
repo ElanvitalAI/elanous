@@ -2,6 +2,6 @@
   "schema": 1,
   "entries": {
     "supervisors/GOAL-REPAIR-48655-PROOF": {"expect":"green","greenSince":"REPAIR-48655","reason":"A listed retry reports the persisted assignment without leasing waiting work."},
-    "supervisors/DISPATCH-RUNNER-CONSUMES-BRAIN-PICK": {"expect":"green","greenSince":"DISPATCH-RUNNER-CONSUMES-BRAIN-PICK","reason":"TC requests a lease beyond routine demand, reports no room and leaves routine leases unattributed."}
+    "supervisors/DISPATCH-RUNNER-CONSUMES-BRAIN-PICK": {"expect":"green","greenSince":"DISPATCH-RUNNER-CONSUMES-BRAIN-PICK","reason":"TC does not dispatch generic cells; its front red reaches DSP's fleet line and a body starts it, while security review still starts."}
   }
 }

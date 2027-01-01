@@ -5,7 +5,7 @@
 //   <path>.yaml                   a pack shard file (packs/<world>/x.yaml) or a monolithic sim-world-<world>.yaml
 //   <shard|SCENE-ID> [--world w]  search w or all worlds; ambiguous names require a world.
 // Pure over the pack directory: no scene module is imported here.
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { loadSimWorldPack } from '../sim-world/pack-loader.js';
@@ -21,7 +21,7 @@ export interface SimKitPackRef {
 }
 
 type Stamped<T> = { readonly stamp: string; readonly value: T };
-type WorldScenes = { readonly ordered: readonly string[]; readonly ids: ReadonlySet<string> };
+type WorldScenes = { readonly ordered: readonly string[]; readonly ids: ReadonlySet<string>; readonly typeCheck: ReadonlySet<string> };
 type ShardScenes = { readonly world: string; readonly ids: readonly string[] };
 
 const worldsMemo = new Map<string, Stamped<readonly string[]>>();
@@ -69,10 +69,16 @@ function worldScenes(world: string, packRoot: string, rootStamp: string): WorldS
     packStamp(join(packRoot, 'packs', world)), packStamp(join(packRoot, 'expect', world))].join('|');
   const previous = worldMemo.get(key);
   if (previous?.stamp === stamp) return previous.value;
-  const ordered = Object.freeze(loadSimWorldPack(world, packRoot).scenarios.map(row => row.id));
-  const value = { ordered, ids: new Set(ordered) };
+  const rows = loadSimWorldPack(world, packRoot).scenarios;
+  const ordered = Object.freeze(rows.map(row => row.id));
+  const value = { ordered, ids: new Set(ordered), typeCheck: new Set(rows.filter(row => row.typeCheck === true).map(row => row.id)) };
   worldMemo.set(key, { stamp, value });
   return value;
+}
+
+/** The scenes of a world whose pack row says that they run a type check. */
+export function declaredTypeCheckScenes(world: string, packRoot = DEFAULT_SIM_WORLD_PACK_ROOT): ReadonlySet<string> {
+  return worldScenes(world, packRoot, packStamp(packRoot)).typeCheck;
 }
 
 function shardSceneIds(file: string): ShardScenes {
@@ -91,11 +97,30 @@ function shardSceneIds(file: string): ShardScenes {
   return scenes;
 }
 
+// A shard file is named only by its exact spelling: on a case-insensitive disk (macOS) existsSync would let a scene id
+// such as RTCU-X find packs/<other world>/rtcu-x.yaml, and the run then refused it as ambiguous («0 scene»).
+const listMemo = new Map<string, { stamp: string; value: ReadonlySet<string> }>();
+function shardNamed(world: string, name: string, packRoot: string): string | null {
+  const dir = join(packRoot, 'packs', world);
+  if (!existsSync(dir)) return null;
+  const stamp = packStamp(dir), previous = listMemo.get(dir);
+  const names = previous?.stamp === stamp ? previous.value : new Set(readdirSync(dir));
+  if (previous?.stamp !== stamp) listMemo.set(dir, { stamp, value: names });
+  return names.has(`${name}.yaml`) ? join(dir, `${name}.yaml`) : null;
+}
+function sceneIn(world: string, name: string, packRoot: string, rootStamp: string, ref: string): SimKitPackRef | null {
+  return worldScenes(world, packRoot, rootStamp).ids.has(name) ? { ref, world, scenes: [name], kind: 'scene' } : null;
+}
+function shardIn(world: string, name: string, packRoot: string, ref: string): SimKitPackRef | null {
+  const shard = shardNamed(world, name, packRoot);
+  return shard ? { ref, world, scenes: shardSceneIds(shard).ids, kind: 'shard' } : null;
+}
+// «world/NAME»: a shard of exactly that name runs whole when it holds the scene NAME (a family: the scene with its edges) or when
+// the world has no scene NAME. A shard of that name that lacks the scene NAME is somebody else's: the scene runs alone
+// (main 12-29: board cells named «supervisors/ID» while packs/supervisors/ID.yaml held other scenes only).
 function inWorld(world: string, name: string, packRoot: string, rootStamp: string, ref: string): SimKitPackRef | null {
-  const shard = join(packRoot, 'packs', world, `${name}.yaml`);
-  if (existsSync(shard)) return { ref, world, scenes: shardSceneIds(shard).ids, kind: 'shard' };
-  if (worldScenes(world, packRoot, rootStamp).ids.has(name)) return { ref, world, scenes: [name], kind: 'scene' };
-  return null;
+  const shard = shardIn(world, name, packRoot, ref), scene = sceneIn(world, name, packRoot, rootStamp, ref);
+  return shard && (shard.scenes.includes(name) || !scene) ? shard : scene;
 }
 
 export function resolveSimKitPackRef(ref: string, options: { readonly world?: string; readonly packRoot?: string } = {}): SimKitPackRef {
@@ -139,8 +164,12 @@ export function resolveSimKitPackRef(ref: string, options: { readonly world?: st
     if (scenes.length === 0) throw new Error(`simkit: world ${ref} has no scenes`);
     return { ref, world: ref, scenes, kind: 'world' };
   }
-  const candidates = (options.world !== undefined ? [options.world] : worlds)
-    .map((world) => inWorld(world, ref, packRoot, rootStamp, ref)).filter((hit): hit is SimKitPackRef => hit !== null);
+  // A bare name: the worlds that hold the scene NAME (alone, or in its own family shard) win over a world whose shard of that
+  // name holds other scenes only; a shard name is matched only by its exact spelling.
+  const scope = options.world !== undefined ? [options.world] : worlds;
+  const hits = scope.map((world) => inWorld(world, ref, packRoot, rootStamp, ref)).filter((hit): hit is SimKitPackRef => hit !== null);
+  const own = hits.filter((hit) => hit.scenes.includes(ref));
+  const candidates = own.length > 0 ? own : hits;
   if (candidates.length === 1) return candidates[0]!;
   if (candidates.length === 0) throw new Error(`simkit: no world, pack shard or scene named ${ref}${options.world ? ` in ${options.world}` : ''}`);
   throw new Error(`simkit: ${ref} is ambiguous — ${candidates.map((hit) => `${hit.world}/${ref}`).join(', ')}; pass --world`);

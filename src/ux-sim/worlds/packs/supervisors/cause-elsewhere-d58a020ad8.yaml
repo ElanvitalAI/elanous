@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CAUSE-ELSEWHERE-D58A020AD8
+    module: src/ux-sim/sim-world/supervisors/cause-elsewhere-d58a020ad8.ts

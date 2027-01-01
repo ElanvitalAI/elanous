@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-KEPT-AND-OPENED-AGAIN-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "SIX-WAYS-KEPT-AND-OPENED-AGAIN-REST-OPEN",
+      "reason": "Saved runs reopen, repeat through the CLI, survive termination and redact member secrets."
+    }
+  }
+}

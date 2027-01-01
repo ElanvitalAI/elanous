@@ -1,0 +1,6 @@
+version: action@1
+id: keep
+title: { ko: 갈무리, en: Keep }
+icon: tray.and.arrow.down
+kind: keep
+run: { do: keep }

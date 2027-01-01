@@ -35,7 +35,7 @@ export interface LandChecksPolicy {
   sshConnectTimeoutSec: number; copyTimeoutSec: number;
   timeoutSec: { tsc: number; isolation: number };
   /** Per-host heavy-check slots from RAM (graphs/policies/land-checks-remote.yaml `slots:`) · absent = no slot gate. */
-  slots?: { ratchetPerHost?: number; ratchetInstallSec?: number; memReserveGb: number; memReserveGateSpotGb?: number; boxGb?: number; memGb: { tsc: number; isolation: number; ratchet?: number; /** the train's gates without the types */ gates?: number }; waitSec?: number; pollSec?: number; probeCacheSec?: number };
+  slots?: { ratchetPerHost?: number; ratchetInstallSec?: number; memReserveGb: number; memReserveGateSpotGb?: number; boxGb?: number; /** THIRD-CHECK-PLACE: what a check needs beside one at its heaviest */ beside?: { gb: number; coresEach: number }; memGb: { tsc: number; isolation: number; ratchet?: number; /** the train's gates without the types */ gates?: number }; waitSec?: number; pollSec?: number; probeCacheSec?: number };
 }
 export interface RemoteIo {
   createBundle(tree: string, pr: string, head: string, main: string): string | null;
@@ -100,6 +100,9 @@ export const reserveGbFor = (slots: NonNullable<LandChecksPolicy['slots']>, host
 
 export interface SlotVerdict { readonly ok: boolean; readonly why: string; readonly cap: number | null; readonly running: number | null }
 
+/** TYPE-CHECK-BIG-HOST: a whole type check and the server's own work do not fit together in this much memory, whatever is free at the moment. */
+const TSC_SMALL_HOST_GB = 32; // not-policy: a size of machine, not a tuning value
+
 /**
  * Pure. May one more `kind` check start on this host? cap = floor((MemTotal − reserve) / per-check GB) heavy checks at once
  * (tsc and isolation share the RAM: running = both counts, weighted by their GB) and MemAvailable must hold one more.
@@ -115,6 +118,7 @@ export function slotVerdictFromParsed(kind: LandCheckKind | 'ratchet' | 'gates',
   const cost = slots.memGb[kind] ?? slots.memGb.tsc;
   const cap = Math.max(0, Math.floor(capGb / cost));
   const running = tscN + isoN;
+  if (kind === 'tsc' && totalGb <= TSC_SMALL_HOST_GB) return { ok: false, why: `mem total ${Math.round(totalGb)} GB, a type check needs a server above ${TSC_SMALL_HOST_GB} GB`, cap: 0, running };
   if (usedGb + cost > capGb) return { ok: false, why: `slots full: ${tscN} tsc ⊕ ${isoN} isolation ≈ ${Math.round(usedGb)} GB of ${Math.round(capGb)} GB`, cap, running };
   if (availGb < memFloorGb(kind, slots, hostKind)) return { ok: false, why: `mem available ${Math.round(availGb)} GB < ${cost} + ${reserveGb} reserve`, cap, running };
   return { ok: true, why: `slot ${running + 1}/${cap}`, cap, running };
@@ -407,6 +411,8 @@ export function parseLandChecksPolicy(text: string): LandChecksPolicy {
   const optional = (value: unknown, key: string): number | undefined => value === undefined ? undefined : positive(value, key);
   const gateSpotReserve = optional(sr.mem_reserve_gate_spot_gb, 'slots.mem_reserve_gate_spot_gb');
   if (gateSpotReserve !== undefined && gateSpotReserve > positive(sr.mem_reserve_gb, 'slots.mem_reserve_gb')) throw new Error('invalid slots.mem_reserve_gate_spot_gb');
+  const besideGb = optional(sr.beside_gb, 'slots.beside_gb'), besideCores = optional(sr.beside_cores_each, 'slots.beside_cores_each');
+  if ((besideGb === undefined) !== (besideCores === undefined)) throw new Error('invalid slots.beside_gb: it goes with slots.beside_cores_each');
   const waitSec = optional(sr.wait_sec, 'slots.wait_sec'); const pollSec = optional(sr.poll_sec, 'slots.poll_sec');
   const probeCacheSec = optional(sr.probe_cache_sec, 'slots.probe_cache_sec');
   const limit = optional(sr.ratchet_per_host, 'slots.ratchet_per_host');
@@ -415,6 +421,7 @@ export function parseLandChecksPolicy(text: string): LandChecksPolicy {
   const sourceDirs = remote?.source_dirs;
   if (!Array.isArray(sourceDirs) || !sourceDirs.length || sourceDirs.some(d => typeof d !== 'string' || !/^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*$/.test(d) || d.split('/').some((part: string) => part === '.' || part === '..'))) throw new Error('invalid land_remote.source_dirs');
   return { sourceDirs, sshConnectTimeoutSec, copyTimeoutSec, timeoutSec, slots: { memReserveGb: positive(sr.mem_reserve_gb, 'slots.mem_reserve_gb'), ...(sr.box_gb === undefined ? {} : { boxGb: Math.floor(positive(sr.box_gb, 'slots.box_gb')) }), ...(gateSpotReserve !== undefined ? { memReserveGateSpotGb: gateSpotReserve } : {}),
+    ...(besideGb !== undefined && besideCores !== undefined ? { beside: { gb: besideGb, coresEach: besideCores } } : {}),
     ...(limit === undefined ? {} : { ratchetPerHost: Math.min(1, Math.ceil(limit)) }),
     ...(install === undefined ? {} : { ratchetInstallSec: Math.max(1, Math.min(Math.floor(install), timeoutSec.isolation)) }),
     memGb: { ...(m.gates === undefined ? {} : { gates: positive(m.gates, 'slots.mem_gb.gates') }), ...(m.ratchet === undefined ? {} : { ratchet: Math.max(1, positive(m.ratchet, 'slots.mem_gb.ratchet')) }),
@@ -614,7 +621,7 @@ export function runRemoteCheck(kind: LandCheckKind, input: { pr: string; head: s
     if (tried.length && tried.every(t => t.status === 'skipped')) {
       const waited = Math.max(0, Math.round((io.now() - started) / 1000));
       // only a host measured full is «no-free-slot» · an unread probe = the probe (runner code) is the defect · else unreachable
-      const full = tried.some(t => t.why?.startsWith('slots full') || t.why?.startsWith('mem available'));
+      const full = tried.some(t => t.why?.startsWith('slots full') || t.why?.startsWith('mem '));
       const reason = full ? 'no-free-slot' : tried.some(t => t.why === 'slots unmeasured') ? 'slots-unmeasured' : 'no-reachable-host';
       return finish('', 'unmeasured', `${prefix}_PREFLIGHT result=unmeasured reason=${reason}${waited ? ` waited=${waited}s` : ''}`, []);
     }

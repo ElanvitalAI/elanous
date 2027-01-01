@@ -78,6 +78,7 @@ test.each([[1800, 5_000, 16_000], [0, 1_000_000, 3_700_000]])('the live door say
 echo "$1 $2" >> '${root}/calls'\necho 'gh: API rate limit exceeded for user ID 1 (HTTP 403)' >&2\nexit 1\n`);
     chmodSync(join(bin, 'gh'), 0o755);
     const child = spawnSync(process.execPath, ['-e', `import { canaryGh } from ${JSON.stringify(join(import.meta.dir, '../../../worker/fleet-canary.ts'))};
+      let now = Date.now(); Date.now = () => now++;
       const wait = () => { try { canaryGh(${JSON.stringify(root)}, 10000, ['pr','close','7']); return null; } catch (e) { return e.retryAfterMs ?? 0; } };
       console.log(JSON.stringify([wait(), wait()]));`],
       { encoding: 'utf8', env: { ...process.env, PATH: bin + delimiter + process.env.PATH, ELN_GH_REAL: join(bin, 'gh'), ELANOUS_STATE_DIR: state, ELANOUS_STATE_DIR_SOURCE: 'explicit' } });

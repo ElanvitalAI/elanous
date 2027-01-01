@@ -59,12 +59,22 @@ interface Entry {
   lastOutputAt: number;
   /** What this shell printed while it was registered: its name, how much, and the newest part of it. */
   printed: Printed;
+  /** How far each writer's numbered letters have come (`takeTypedPiece`). */
+  typed: Map<string, number>;
+  noteTyped?: ShellBefore['noteTyped'];
 }
 
 interface Printed { shell: string; at: number; kept: KeptOutput; off: () => void }
 
-function countOutput(pt: PreviewTerminal): Printed {
-  const printed: Printed = { shell: randomUUID(), at: 0, kept: new KeptOutput(MISSED), off: () => {} };
+/** A shell that lives in a keeper of its own (phone-shell.ts): what it printed before, and who hears how far the letters came. */
+export interface ShellBefore {
+  shell: string; at: number; before: string; text: string; typed: Readonly<Record<string, number>>;
+  noteTyped: (writer: string, n: number) => void;
+}
+
+function countOutput(pt: PreviewTerminal, past?: ShellBefore): Printed {
+  const printed: Printed = past ? { shell: past.shell, at: past.at, kept: KeptOutput.from(MISSED, past.before, past.text), off: () => {} }
+    : { shell: randomUUID(), at: 0, kept: new KeptOutput(MISSED), off: () => {} };
   printed.off = pt.addRawOutputTap((chunk) => { printed.at += chunk.length; printed.kept.push(chunk); });
   return printed;
 }
@@ -132,6 +142,7 @@ export function registerPreviewTerminalForWebTap(
   sessionId: string,
   terminalId: string,
   handle: PreviewTapServerHandle,
+  past?: ShellBefore,
 ): () => void {
   let entry = entries.get(pt);
   const firstRegisteredAt = entry?.firstRegisteredAt;
@@ -151,7 +162,7 @@ export function registerPreviewTerminalForWebTap(
     entry.sessions.delete(sessionId);
   }
   // Before the session's own tap: the count is right when that tap sends.
-  const printed = entry?.printed ?? countOutput(pt);
+  const printed = entry?.printed ?? countOutput(pt, past);
   const batch = batchOutput((data) => {
     if (debug.enabled) {
       debug.log('webterm.tap', 'chunk', {
@@ -165,6 +176,9 @@ export function registerPreviewTerminalForWebTap(
     const e = entries.get(pt);
     if (e) e.lastOutputAt = Date.now();
     batch.push(chunk);
+    // els took a part of a pasted picture and the page waits for that word to send the next (TERMINAL-PICTURE-ROAD). Held back with
+    // a stream's output (up to max_batch_ms), it made 5 MB take 8 s instead of 1.
+    if (chunk.includes('\u001b]7717;got;')) batch.flush();
   });
   const off = (): void => { offTap(); batch.flush(); };
   // WT-S-3 — register through PaneFactory so capture engine /
@@ -197,6 +211,8 @@ export function registerPreviewTerminalForWebTap(
       firstRegisteredAt: registeredAt,
       lastOutputAt: registeredAt,
       printed,
+      typed: new Map(Object.entries(past?.typed ?? {})),
+      noteTyped: past?.noteTyped,
     };
     entries.set(pt, entry);
   } else {
@@ -259,11 +275,16 @@ export function endPreviewTerminalForWebTap(pt: PreviewTerminal, code: number | 
   for (const tap of taps) tap.end(code ?? -1);
 }
 
+/** Hand every attached session its queued output before a terminal operation. */
+export function flushPreviewTerminalTaps(pt: PreviewTerminal): void {
+  for (const tap of entries.get(pt)?.sessions.values() ?? []) tap.flush();
+}
+
 /** The screen as it is now, with everything the shell has printed until this call handed to the viewers first. */
 export function paintPreviewTerminalNow(sessionId: string, terminalId: string): Promise<string> {
   const pt = lookupPreviewTerminal(sessionId, terminalId);
   if (!pt) return Promise.resolve('');
-  for (const tap of entries.get(pt)?.sessions.values() ?? []) tap.flush();
+  flushPreviewTerminalTaps(pt);
   return pt.paintNow();
 }
 
@@ -280,16 +301,24 @@ export function shellOfPreviewTerminal(pt: PreviewTerminal): { shell?: string; a
 export async function attachPreviewTerminal(
   pt: PreviewTerminal,
   readUpTo: { shell: string; at: number } | null,
-): Promise<{ shell?: string; at?: number; missed?: string; snapshot?: string }> {
+  /** The page can take the text that scrolled up and the screen in one piece (`screen`) instead of the bare rows. */
+  whole = false,
+): Promise<{ shell?: string; at?: number; missed?: string; snapshot?: string; screen?: string; offer?: string }> {
   const printed = entries.get(pt)?.printed;
   if (!printed) return { snapshot: await screenOrNothing(pt.renderNow()) };
   const { shell, at, kept } = printed;
-  if (readUpTo?.shell !== shell || readUpTo.at > at) return { shell, at, snapshot: await screenOrNothing(pt.renderNow()) };
   const text = kept.text();
+  // A painted screen does not say that an els behind it takes pictures (TERMINAL-PICTURE-ROAD): its last word goes along.
+  // eslint-disable-next-line no-control-regex
+  const offer = /\u001b\]7717;here;[0-9a-f]{16};\d+\u0007$/.exec(text.slice(-64))?.[0];
+  if (readUpTo?.shell !== shell || readUpTo.at > at) {
+    const screen = whole ? screenOrNothing(pt.screenNow(kept.modesNow())) : undefined;
+    return { shell, at, snapshot: await screenOrNothing(pt.renderNow()), ...(screen ? { screen: await screen } : {}), ...(offer ? { offer } : {}) };
+  }
   const from = at - text.length;
   if (readUpTo.at >= from) return { shell, at, missed: text.slice(readUpTo.at - from) };
   const before = kept.before();
-  return { shell, at, missed: `${before}${text}${await screenOrNothing(pt.paintNow())}` };
+  return { shell, at, missed: `${before}${text}${await screenOrNothing(pt.paintNow())}${offer ?? ''}` };
 }
 
 /** Test/diagnostic — number of currently registered PreviewTerminals. */
@@ -310,6 +339,27 @@ export function lookupPreviewTerminal(
   }
   return null;
 }
+
+const WRITERS_KEPT = 32; // not-policy: a shell has a few writers at a time; the oldest one is forgotten
+
+/**
+ * A phone that lost its line cannot know whether its last letters arrived. It numbers what it types, asks at the next attach how
+ * far they came, and sends the rest again. A piece that is already in the shell is not written a second time, also when the old
+ * line hands it over late.
+ */
+export function takeTypedPiece(pt: PreviewTerminal, writer: string, n: number): boolean {
+  const entry = entries.get(pt), typed = entry?.typed;
+  if (!typed) return true;
+  const last = typed.get(writer) ?? 0;
+  if (n <= last) return false;
+  typed.delete(writer);
+  typed.set(writer, n);
+  entry.noteTyped?.(writer, n);
+  if (typed.size > WRITERS_KEPT) typed.delete(typed.keys().next().value!);
+  return true;
+}
+
+export function typedUpTo(pt: PreviewTerminal, writer: string): number { return entries.get(pt)?.typed.get(writer) ?? 0; }
 
 /** Return each shell registered under this ID, with its attached session IDs. */
 export function findPreviewTerminalsById(terminalId: string): Array<{ pt: PreviewTerminal; sessionIds: string[] }> {

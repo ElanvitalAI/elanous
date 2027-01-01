@@ -203,6 +203,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       assert.equal(landed.result.acceptance?.mergeSha, landed.expectedHead);
       assert.equal(landed.result.hosts, 2);
       assert.equal(landed.result.members.length, 5);
+      // Two different kinds of body took part in this one landed change: four members of one kind and the reviewer of another.
+      assert.deepEqual(landed.result.members.map(m => m.body).sort(), ['claude-acp', 'codex', 'codex', 'codex', 'codex']);
       const landedRow = landed.receipts.find(r => r.kind === 'union-impl');
       assert.equal(landedRow?.status, 'PASS');
       assert.equal(landedRow?.pr, 50413);

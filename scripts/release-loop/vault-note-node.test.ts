@@ -167,13 +167,14 @@ test('publication writes its real release.json shape and the vault note uses its
   const out = join(root, 'prepared-publication');
   const dist = join(out, 'dist');
   mkdirSync(dist, { recursive: true });
-  writeFileSync(join(dist, 'SHA256SUMS'), '');
+  writeFileSync(join(dist, 'elanous.tgz'), 'release fixture artifact\n');
+  writeFileSync(join(dist, 'SHA256SUMS'), '967a2d0db54507878af3d9b8c3be85e857200526893e9eedb6ff35a9fbd19858  elanous.tgz\n');
   const notesFile = join(out, 'notes.md');
   writeFileSync(notesFile, '# Release notes\n');
   const manifest: ReleaseManifest = {
     version, tag: `v${version}`, prerelease: false, publicRepo: 'ElanvitalAI/elanous', sourceRef: 'origin/main',
     sourceCommit: '8cd885efe701bf47c1df020c32ccd17e31cd4a25', publicCommit: 'b'.repeat(40),
-    publicDir: out, distDir: dist, files: [], webUi: true, e2e: { ran: false }, preparedAt: '2026-10-04T08:00:00.000Z',
+    publicDir: out, distDir: dist, files: [{ name: 'elanous.tgz', sha256: '967a2d0db54507878af3d9b8c3be85e857200526893e9eedb6ff35a9fbd19858', bytes: 25 }], webUi: true, e2e: { ran: false }, preparedAt: '2026-10-04T08:00:00.000Z',
   };
   writeFileSync(join(out, 'release.json'), JSON.stringify(manifest));
   const runPublish: Runner = (command, args) => {

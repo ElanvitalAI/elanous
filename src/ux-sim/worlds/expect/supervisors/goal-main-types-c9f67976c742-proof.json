@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-C9F67976C742-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The comparison CLI runs with fake subscriptions and the focused compiler probe finds neither recorded implicit-any parameter diagnostic."
+    }
+  }
+}

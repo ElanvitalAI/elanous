@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OUR-REPAIR-BODY-EFFORT": {
+      "expect": "green",
+      "reason": "A repair body of ours asks the newest GLM for high effort on both roads, a chosen effort wins, and the older GLM and a person's own session are asked as before.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

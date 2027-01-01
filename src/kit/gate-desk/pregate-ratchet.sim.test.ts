@@ -22,10 +22,10 @@ const SHIPPED = loadPregateRatchet();
 /** the shipped policy narrowed to the one glob the throwaway checkout carries (scripts/ratchets/*.test.ts) */
 const ONLY_RATCHETS: PregateRatchet = { ...SHIPPED!, tests: ['scripts/ratchets/*.test.ts'] };
 
-interface Payload { failure: string | null; grade: string; steps: { name: string; exit: number; sec?: number; missing?: string[]; baseline?: string }[];
+interface Payload { failure: string | null; grade: string; notMeasured?: string[]; steps: { name: string; exit: number; sec?: number; missing?: string[]; baseline?: string }[];
   ratchetBaseline?: { newRed?: string[]; preexisting?: string[]; grown?: Record<string, string[]>; differs?: string[]; error?: string } }
 
-function pregate(prFile: string, ratchet: PregateRatchet | null, withRatchet = true, extraRatchet?: [string, string], siblingTest = false, mainThen?: Record<string, string>): Payload {
+function pregate(prFile: string, ratchet: PregateRatchet | null, withRatchet = true, extraRatchet?: [string, string], siblingTest = false, mainThen?: Record<string, string>, more: { files: readonly string[]; branch: string } = { files: [], branch: '' }): Payload {
   const repo = mkdtempSync(join(tmpdir(), 'pregate-ratchet-'));
   try {
     const git = (...a: string[]) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -42,7 +42,7 @@ function pregate(prFile: string, ratchet: PregateRatchet | null, withRatchet = t
     if (extraRatchet) put(extraRatchet[0], extraRatchet[1]);
     git('add', '-A'); git('commit', '-qm', 'base');
     git('update-ref', 'refs/remotes/origin/main', git('rev-parse', 'HEAD'));
-    put(prFile, 'export const changed = 1;\n');
+    for (const file of [prFile, ...more.files]) put(file, 'export const changed = 1;\n');
     if (siblingTest) put(prFile.replace(/\.[cm]?[jt]sx?$/u, '.test.ts'), "import { expect, test } from 'bun:test';\ntest('covers the change', () => { expect(1).toBe(1); });\n");
     git('add', '-A'); git('commit', '-qm', 'pr');
     if (mainThen) { // main moved on after the PR branched
@@ -53,7 +53,8 @@ function pregate(prFile: string, ratchet: PregateRatchet | null, withRatchet = t
       git('checkout', '-q', '--detach', pr);
     }
     let out = '';
-    try { out = execFileSync(process.execPath, ['-e', buildPregateLightScript(ratchet)], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
+    try { out = execFileSync(process.execPath, ['-e', buildPregateLightScript(ratchet, null, [], [], {}, more.branch)], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, ELANOUS_REVIEW_WORK_ITEM: undefined, GITHUB_HEAD_REF: undefined } }); } // the server that checks a PR names that PR's own record: it is not this story's
     catch (e) { out = String((e as { stdout?: string }).stdout ?? ''); }
     const m = /__GATE_DESK_PREGATE_BEGIN__\r?\n(.+)\r?\n__GATE_DESK_PREGATE_END__/u.exec(out);
     if (!m?.[1]) throw new Error(`no pregate receipt: ${out.slice(-400)}`);
@@ -97,6 +98,17 @@ describe('TRAIN-RATCHET-BEFORE-BOARD (shipped pregate-light.yaml · real pregate
       "test('work item', () => { expect(process.env.ELANOUS_REVIEW_WORK_ITEM).toBe('OP/rules-touch'); });", ''].join('\n')];
     const named = pregate('.rules/reviews/OP%2Frules-touch.md', ONLY_RATCHETS, false, probe);
     expect([named.failure, named.steps.map((s) => [s.name, s.exit])]).toEqual([null, [['diff-check', 0], ['public-imports', 0], ['ratchet', 0]]]);
+  });
+
+  test('⑤b of several review records the one of the PR\'s own branch names the work item, and no other does', () => {
+    // Each probe is red on main, where no name is given: a step that is green by itself and not for «red on main too» saw the right name.
+    const named = (branch: string, want: string) => pregate('.rules/reviews/capsule%2Fother.md', ONLY_RATCHETS, false, ['scripts/ratchets/work-item.test.ts', [
+      "import { expect, test } from 'bun:test';",
+      `test('work item', () => { expect(process.env.ELANOUS_REVIEW_WORK_ITEM ?? '').toBe('${want}'); });`, ''].join('\n')], false, undefined,
+    { files: ['.rules/reviews/OP%2Frules-touch.md', '.rules/reviews/fleet%2Ftaken-in.md'], branch }).steps.find((s) => s.name === 'ratchet');
+    expect(named('OP/rules-touch', 'OP/rules-touch')).toMatchObject({ exit: 0 });
+    expect(named('OP/rules-touch', 'OP/rules-touch')?.baseline).toBeUndefined();
+    expect(named('OP/no-record', 'fleet/taken-in')?.baseline).toBe('preexisting-only');
   });
 
   test('④ fail closed: the policy asks for a ratchet and none of its tests is in the checkout → RED ratchet-missing (never a silent GREEN)', () => {
@@ -177,13 +189,13 @@ describe('a ratchet main already fails', () => {
     expect([p.failure, step(p)?.exit]).toEqual([null, 0]);
   });
 
-  test('main got a new required ratchet after the PR branched → the merged tree has it; a PR that conflicts with main is RED for the conflict', () => {
+  test('main got a new required ratchet after the PR branched → the merged tree has it; a PR that conflicts with main is RED for the conflict and goes no further', () => {
     const added = 'scripts/ratchets/added-on-main.test.ts', ratchet = { ...ONLY_RATCHETS, tests: [...ONLY_RATCHETS.tests, added] };
     const onMain = { [added]: "import { expect, test } from 'bun:test';\ntest('new rule', () => expect(1).toBe(1));\n" };
     const clean = pregate('docs/notes.md', ratchet, true, undefined, false, onMain);
     expect([clean.failure, step(clean)?.exit, step(clean)?.missing]).toEqual([null, 0, undefined]);
     const conflict = pregate('docs/notes.md', ratchet, true, undefined, false, { ...onMain, 'docs/notes.md': 'written on main too\n' });
-    expect([conflict.failure, step(conflict)?.exit, step(conflict)?.missing]).toEqual(['merge-main', 1, [added]]);
+    expect([conflict.failure, step(conflict), conflict.notMeasured]).toEqual(['merge-main', undefined, ['public-imports', 'ratchet']]);
   });
 });
 

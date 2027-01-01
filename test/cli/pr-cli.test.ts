@@ -4768,22 +4768,31 @@ describe('public-export-leak at landing (LEAK1)', () => {
   });
 
   it('--allow-public-leak with a reason warns; clean files land; unmeasured public files block', () => {
-    const allowed = io();
-    expect(exportLeakBlock(['src/a.test.ts'], () => ({ measured: true, hits: [hit] }), true, allowed.out)).toBe(true);
-    expect(allowed.error).toEqual([]);
-    expect(allowed.log.join('\n')).toContain('src/a.test.ts:3 · ceo-mark');
-    const clean = io();
-    expect(exportLeakBlock(['src/a.ts'], () => ({ measured: true, hits: [] }), false, clean.out)).toBe(true);
-    expect(clean.log[0]).toContain('✓ public-export-leak');
-    const unmeasured = io();
-    expect(exportLeakBlock(['src/a.ts'], () => { throw new Error('boom'); }, false, unmeasured.out)).toBe(false);
-    expect(unmeasured.error[0]).toContain('못 쟀다 — 막는다');
-    expect(unmeasured.error[0]).toContain('bun scripts/public-export.ts --leak-check --json --all --files');
-    const timeout = io();
-    expect(exportLeakBlock(['scripts/x.sh'], () => ({ measured: false, hits: [], detail: 'timeout' }), false, timeout.out)).toBe(false);
-    expect(timeout.error[0]).toContain('못 쟀다 — 막는다');
-    const none = io();
-    expect(exportLeakBlock([], () => { throw new Error('must not run'); }, false, none.out)).toBe(true);
+    // The real export selector must see a small, controlled repository rather than scan the entire checkout.
+    const cwd = mkdtempSync(join(tmpdir(), 'pr-leak-selector-'));
+    try {
+      mkdirSync(join(cwd, 'release'));
+      writeFileSync(join(cwd, 'release/public-export.yaml'), 'include: ["src/**", "scripts/**"]\nexclude: ["src/private/**"]\nreplace: {}\n');
+      const allowed = io();
+      expect(exportLeakBlock(['src/a.test.ts'], () => ({ measured: true, hits: [hit] }), true, allowed.out, cwd)).toBe(true);
+      expect(allowed.error).toEqual([]);
+      expect(allowed.log.join('\n')).toContain('src/a.test.ts:3 · ceo-mark');
+      const clean = io();
+      expect(exportLeakBlock(['src/a.ts'], () => ({ measured: true, hits: [] }), false, clean.out, cwd)).toBe(true);
+      expect(clean.log[0]).toContain('✓ public-export-leak');
+      const unmeasured = io();
+      expect(exportLeakBlock(['src/a.ts'], () => { throw new Error('boom'); }, false, unmeasured.out, cwd)).toBe(false);
+      expect(unmeasured.error[0]).toContain('못 쟀다 — 막는다');
+      expect(unmeasured.error[0]).toContain('bun scripts/public-export.ts --leak-check --json --all --files');
+      const timeout = io();
+      expect(exportLeakBlock(['scripts/x.sh'], () => ({ measured: false, hits: [], detail: 'timeout' }), false, timeout.out, cwd)).toBe(false);
+      expect(timeout.error[0]).toContain('못 쟀다 — 막는다');
+      const privateFile = io();
+      expect(exportLeakBlock(['src/private/a.ts'], () => ({ measured: false, hits: [], detail: 'timeout' }), false, privateFile.out, cwd)).toBe(true);
+      expect(privateFile.log[0]).toContain('공개 대상 변경 없음');
+      const none = io();
+      expect(exportLeakBlock([], () => { throw new Error('must not run'); }, false, none.out, cwd)).toBe(true);
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
 
   it('allows only a documented hit line or its preceding comment, and logs paths/rules without source text', () => {
@@ -4857,7 +4866,7 @@ describe('public-export-leak at landing (LEAK1)', () => {
     const cwd = mkdtempSync(join(process.cwd(), '.pr-land-real-export-'));
     try {
       for (const dir of ['scripts', 'release', 'skills/old', 'catalog', 'src/video-pipeline', 'src/util', 'src/cli', 'src/ux-sim']) mkdirSync(join(cwd, dir), { recursive: true });
-      for (const file of ['scripts/public-export.ts', 'scripts/skill-boundary.ts', 'scripts/open-core-boundary.ts', 'src/util/spawn-sync-output.ts', 'src/cli/stdout-json.ts', 'src/ux-sim/secret-canary.ts']) {
+      for (const file of ['scripts/public-export.ts', 'scripts/skill-boundary.ts', 'scripts/open-core-boundary.ts', 'src/util/spawn-sync-output.ts', 'src/cli/stdout-json.ts', 'src/ux-sim/secret-canary.ts', 'src/closed-folder.ts']) {
         copyFileSync(join(process.cwd(), file), join(cwd, file));
       }
       writeFileSync(join(cwd, 'release/public-export.yaml'), 'include: ["scripts/**", "skills/**"]\nexclude: []\nreplace: {}\nskills: core\n');

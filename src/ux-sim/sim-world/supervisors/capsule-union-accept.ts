@@ -51,7 +51,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = modes.map(mode => 
         const sha = (++serial).toString(16).padStart(40, '0');
         deliveries.set(`refs/heads/${unit.branch}`, sha);
         return { state: 'finished', envelope: { id: String(serial), goal: unit.goal, lane: '', workerId: String(serial), left: [],
-          state: 'done', summary: 'done', pid: serial,
+          state: 'done', summary: 'done', pid: serial, reply: 'Synthetic member findings.',
           measurement: { driver: 'child-harness', rss_mb: 1024, minutes: 60, source: 'synthetic' },
           answeredBy: [{ provider: world.bodies[unit.goal.includes(': review.') ? 1 : 0]!, model: unit.brain! }], selectedBrain: { name: unit.brain!, model: unit.brain!, provider: world.bodies[unit.goal.includes(': review.') ? 1 : 0]!, billing: 'subscription' },
           code: { kind: 'CODE', branch: unit.branch!, base: unit.base!, head: sha, files: ['change.ts'],
@@ -97,7 +97,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = modes.map(mode => 
     if (mode === 'QUEUE') { assert.equal(result.status, 'QUEUED'); assert.equal(result.next, 'queue'); assert.equal(attempts, 0); }
     if (mode === 'VERIFY') { assert.equal(result.verbs.find(r => r.role === 'verify' && r.ok)?.ladderLevel, 1); assert.ok(brains.includes(`${world.brain}-1`)); }
     if (mode === 'RECLAIM') assert.ok(fenced);
-    assert.equal(calls.filter(c => c[0] === 'merge').length, mode === 'QUEUE' ? 0 : 5);
+    assert.equal(calls.filter(c => c[0] === 'merge').length, mode === 'QUEUE' ? 0 : 2);
     ctx.recorder.event('union.acceptance', { mode, prs, lands, status: result.status, members: result.members });
     }
     return { ok: true };

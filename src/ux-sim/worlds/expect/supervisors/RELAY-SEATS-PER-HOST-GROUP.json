@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELAY-SEATS-PER-HOST-GROUP": {
+      "expect": "green",
+      "greenSince": "RELAY-SEATS-PER-HOST-GROUP",
+      "reason": "With 6 agy seats and a spot cap of 3, 5 concurrent spot requests and 3 concurrent fixed requests admit 3 spot and all 3 fixed."
+    }
+  }
+}

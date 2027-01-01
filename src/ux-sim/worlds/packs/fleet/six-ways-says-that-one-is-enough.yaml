@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SIX-WAYS-SAYS-THAT-ONE-IS-ENOUGH
+    module: src/ux-sim/sim-world/fleet/six-ways-says-that-one-is-enough.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-E2C889FAA1AAA23A8789-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-E2C889FAA1AAA23A8789-REST-REMAINING",
+      "reason": "The real createPrFactsPort keeps one main-independent queued job for 30 untouched and 3 overlapped PRs across 10 main/build moves, checks overlap on every move, and creates no cancellations."
+    }
+  }
+}

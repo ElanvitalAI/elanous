@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-EA73B668A2E1004BA4FF-20556-PROOF": {
+      "expect": "green",
+      "reason": "A conflict-seeded repair shipment retains the pinned main and the repair changes.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

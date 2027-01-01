@@ -24,7 +24,7 @@ describe('installTelegramService', () => {
   const fakeFs = (initial: Record<string, string> = {}) => {
     const files = { ...initial }; const ran: string[] = [];
     return { files, ran, deps: {
-      exists: (p: string) => p in files, readFile: (p: string) => files[p]!, writeFile: (p: string, t: string) => { files[p] = t; },
+      exists: (p: string) => p in files, readFile: (p: string) => { if (!(p in files)) throw Object.assign(new Error('missing'), { code: 'ENOENT' }); return files[p]!; }, writeFile: (p: string, t: string) => { files[p] = t; },
       mkdir: () => {}, chmod: () => {}, rename: (a: string, b: string) => { files[b] = files[a]!; delete files[a]; },
       run: (c: string, a: string[]) => { ran.push(`${c} ${a.join(' ')}`); return { status: 0, stderr: '' }; },
     } };
@@ -44,11 +44,20 @@ describe('installTelegramService', () => {
     expect(f.files[file.path]).toBe(file.content);
     expect(f.ran).toEqual([`launchctl bootout gui/501/com.elanous.telegram`, `launchctl bootstrap gui/501 ${file.path}`]);
   });
+  test('a failed bootstrap remains an error', () => {
+    const f = fakeFs();
+    f.deps.run = (c, a) => { f.ran.push(`${c} ${a.join(' ')}`); return { status: a[0] === 'bootstrap' ? 5 : 0, stderr: 'permission denied' }; };
+    const r = installTelegramService(file, 'standalone', 501, f.deps);
+    expect(r.ok).toBe(false);
+    expect(r.reason).toContain('permission denied');
+    expect(f.ran).toEqual([`launchctl bootout gui/501/com.elanous.telegram`, `launchctl bootstrap gui/501 ${file.path}`]);
+  });
   test('a different existing file is backed up, not overwritten in place', () => {
-    const f = fakeFs({ [file.path]: 'old' });
+    const old = file.content.replace('/m/elanous.mjs', '/old/elanous.mjs');
+    const f = fakeFs({ [file.path]: old });
     const r = installTelegramService(file, 'standalone', 501, f.deps);
     expect(r.backup).toBeDefined();
-    expect(f.files[r.backup!]).toBe('old');
+    expect(f.files[r.backup!]).toBe(old);
     expect(f.files[file.path]).toBe(file.content);
   });
 });

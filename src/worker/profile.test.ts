@@ -218,4 +218,31 @@ describe('the ONE stall signal — stale heartbeat signals once per episode', ()
     expect(s1.signals.map((p) => p.id)).toEqual(['HAND-17']);
     expect(stallSignals(profiles, s1.seen).signals).toEqual([]);
   });
+
+  test('a working seat-tab past heartbeat_stale_min does not stall (FU-RECOVERY-5788C7ECD394302009A2-1329); explicit stalled still does', () => {
+    const profiles = workerProfiles({ now: NOW, policy, hands: [], registry: [
+      row({ id: 'worker-pdedeaf86', actualState: 'working', updatedAt: new Date(NOW - 45 * 60_000).toISOString() }),
+      row({ id: 'worker-pstalled1', actualState: 'stalled', updatedAt: new Date(NOW - 60_000).toISOString() }),
+    ] });
+    expect(profiles.map((p) => [p.id, p.body, p.state, p.stalled])).toEqual([
+      ['worker-pdedeaf86', 'seat-tab', 'working', false],
+      ['worker-pstalled1', 'seat-tab', 'stalled', true],
+    ]);
+  });
+
+  test('working cli, shell, and browser bodies past heartbeat_stale_min do not stall; explicit stalled still does', () => {
+    const staleAt = new Date(NOW - 45 * 60_000).toISOString();
+    const profiles = workerProfiles({ now: NOW, policy, hands: [], registry: [
+      row({ id: 'cli-1', kind: 'cli', actualState: 'working', updatedAt: staleAt }),
+      row({ id: 'shell-1', kind: 'shell', actualState: 'working', updatedAt: staleAt }),
+      row({ id: 'browser-1', kind: 'browser', actualState: 'working', updatedAt: staleAt }),
+      row({ id: 'cli-stalled', kind: 'cli', actualState: 'stalled', updatedAt: staleAt }),
+    ] });
+    expect(profiles.map((p) => [p.id, p.body, p.state, p.stalled])).toEqual([
+      ['cli-1', 'cli', 'working', false],
+      ['shell-1', 'shell', 'working', false],
+      ['browser-1', 'browser', 'working', false],
+      ['cli-stalled', 'cli', 'stalled', true],
+    ]);
+  });
 });

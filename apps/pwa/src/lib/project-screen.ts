@@ -4,6 +4,7 @@
 // («Read: <file>» evidence), the outputs (Artifacts) and the Elan organs that work in it. An organ belongs to the project when the
 // receptor recorded it reading the project's context — the same evidence the screen shows, never a name match.
 // Pure helpers + typed fetches; app/project/page.tsx renders. User-facing text is English.
+import { inEnglish, type Words } from './screen-words';
 import { bytesToBase64 } from './project-knowledge';
 
 type Fetcher = (path: string, init?: RequestInit) => Promise<Response>;
@@ -47,10 +48,10 @@ export function projectConversations<S extends { readonly id: string; readonly p
 }
 
 /** One «Read recently» row: who read (a conversation's title · an organ's title) and the evidence lines. */
-export function readRows(reads: readonly ContextReadView[], chatTitle: (id: string) => string | null, organTitle: (id: string) => string | null): Array<{ key: string; who: string; at: string; evidence: readonly string[] }> {
+export function readRows(reads: readonly ContextReadView[], chatTitle: (id: string) => string | null, organTitle: (id: string) => string | null, say: Words = inEnglish): Array<{ key: string; who: string; at: string; evidence: readonly string[] }> {
   return reads.map((r, i) => ({
     key: `${r.at}-${r.ref}-${i}`,
-    who: r.by === 'chat' ? `Chat · ${chatTitle(r.ref) ?? 'a conversation'}` : `Organ · ${organTitle(r.ref) ?? r.ref}`,
+    who: r.by === 'chat' ? `${say('Chat')} · ${chatTitle(r.ref) ?? say('a conversation')}` : `${say('Organ')} · ${organTitle(r.ref) ?? r.ref}`,
     at: r.at,
     evidence: r.evidence,
   }));
@@ -85,20 +86,20 @@ export async function addContextFiles<F extends { name: string }>(files: readonl
 }
 
 /** The one line the screen says after adding files (partial success included). */
-export function addFilesLine(r: { added: readonly string[]; failed: { name: string; message: string } | null }): { kind: 'info' | 'error'; text: string } {
-  const done = r.added.length === 0 ? '' : r.added.length === 1 ? `Added ${r.added[0]} to the context folder.` : `Added ${r.added.length} files to the context folder.`;
+export function addFilesLine(r: { added: readonly string[]; failed: { name: string; message: string } | null }, say: Words = inEnglish): { kind: 'info' | 'error'; text: string } {
+  const done = r.added.length === 0 ? '' : r.added.length === 1 ? say('Added {name} to the context folder.', { name: r.added[0]! }) : say('Added {count} files to the context folder.', { count: r.added.length });
   if (!r.failed) return { kind: 'info', text: done };
   return { kind: 'error', text: done ? `${done} ${r.failed.message}` : r.failed.message };
 }
 
 /** Read a JSON list endpoint: the value, or an error line naming what could not be read (never an empty list in disguise). */
-export async function readList<T>(fetcher: Fetcher, path: string, what: string): Promise<{ ok: true; value: T } | { ok: false; error: string }> {
+export async function readList<T>(fetcher: Fetcher, path: string, what: string, say: Words = inEnglish): Promise<{ ok: true; value: T } | { ok: false; error: string }> {
   try {
     const res = await fetcher(path);
-    if (!res.ok) return { ok: false, error: `Could not read ${what} (${res.status}).` };
+    if (!res.ok) return { ok: false, error: say('Could not read {what} ({status}).', { what: say(what), status: res.status }) };
     return { ok: true, value: await res.json() as T };
   } catch {
-    return { ok: false, error: `Could not read ${what}. Check the connection to Elanous.` };
+    return { ok: false, error: say('Could not read {what}. Check the connection to Elanous.', { what: say(what) }) };
   }
 }
 

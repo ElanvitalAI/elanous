@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-LITERAL-COUNT-METRIC-REST-C2": {
+      "expect": "green",
+      "greenSince": "2026-12-29 HOST-LITERAL-COUNT-METRIC-REST-C2",
+      "reason": "Resource ledger decisions and fleet placements or dispatches on retired hosts are counted independently; broken input remains unknown and literal counting remains intact."
+    }
+  }
+}

@@ -15,7 +15,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { foldAllocations, since, usdOf } from '../../allocation/fold.js';
-import { readResourceLedger } from '../../resource-ledger/resource-ledger.js';
+import { readResourceLedger, resourceLedgerPath } from '../../resource-ledger/resource-ledger.js';
 
 export interface VmBudgetPolicy {
   readonly currency: string;
@@ -136,20 +136,12 @@ export function readMonthlyVmSpendKrw(stateRoot: string, now: Date, policy: VmBu
       });
     total += sumMonthlyVmSpendKrw(rows, now, policy);
   }
-  try {
-    const monthStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
-    const events = readResourceLedger(stateRoot);
-    const rows = since(foldAllocations(events, now), monthStart);
-    for (const row of rows) {
-      if (row.resource.type === 'host') {
-        const costUsd = usdOf(row);
-        if (Number.isFinite(costUsd) && costUsd > 0) {
-          total += costUsd * policy.krwPerUsd;
-        }
-      }
-    }
-  } catch {
-    // Resource ledger absent in isolated test roots -> rely on vm-spend.jsonl
+  // A house without this ledger has no rows. One that cannot be read throws: an unknown spend is not zero, and the guard then refuses.
+  const events = readResourceLedger(resourceLedgerPath(stateRoot));
+  for (const row of since(foldAllocations(events, now), Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1))) {
+    if (row.resource.type !== 'host') continue;
+    const costUsd = usdOf(row);
+    if (Number.isFinite(costUsd) && costUsd > 0) total += costUsd * policy.krwPerUsd;
   }
   return total;
 }

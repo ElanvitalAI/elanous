@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-26D40D9521DED6619766-7202-PROOF": {
+      "expect": "green",
+      "reason": "The recorded dispatch reason follows the capacity recovery steps and produces an owner notification line; runner delivery remains untested.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

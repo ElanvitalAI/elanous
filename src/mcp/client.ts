@@ -571,6 +571,8 @@ export interface McpClientOpts {
   bearerTokenEnv?: string;
   /** Resolve a secret reference at request time; never log the result. */
   resolveBearerToken?: () => Promise<string | undefined>;
+  /** Do not go where the address points on to: the request, and the key in it, stay with the address that was named. */
+  refuseRedirects?: boolean;
   /** Initial notification subscriber for server-emitted JSON-RPC notifications (e.g. notifications/resources/updated). */
   onNotification?: McpNotificationHandler;
   /** Clock factory for notification timestamps (DI for tests). */
@@ -659,6 +661,7 @@ export class McpClient {
     oauthRedirectUri?: string;
     bearerTokenEnv?: string;
     resolveBearerToken?: () => Promise<string | undefined>;
+    refuseRedirects: boolean;
     now: () => number;
   };
   private readonly notificationHandlers = new Set<McpNotificationHandler>();
@@ -725,6 +728,7 @@ export class McpClient {
       oauthRedirectUri: opts.oauthRedirectUri,
       bearerTokenEnv: opts.bearerTokenEnv?.trim() || undefined,
       resolveBearerToken: opts.resolveBearerToken,
+      refuseRedirects: opts.refuseRedirects === true,
       now: opts.now ?? Date.now,
     };
     if (opts.onNotification) {
@@ -1373,7 +1377,12 @@ export class McpClient {
           headers,
           body,
           signal: controller.signal,
+          ...(this.opts.refuseRedirects ? { redirect: 'manual' as const } : {}),
         });
+        if (this.opts.refuseRedirects && res.status >= 300 && res.status < 400) {
+          try { void res.body?.cancel(); } catch { /* already closed */ }
+          throw this.notMcp('the address points on to another address, which is not followed');
+        }
         const session = res.headers.get('mcp-session-id');
         if (session) this.sessionId = session;
         const contentType = res.headers.get('content-type');

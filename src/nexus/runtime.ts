@@ -44,6 +44,11 @@ export interface NexusRuntimeMeta {
   sourceHead?: string;
   /** The Windows app's service in one script (src/version/service-file.ts) · absent = the source files. */
   oneFile?: true;
+  serviceFileFallback?: true;
+}
+
+export function serviceFileStatusLine(runtime: Pick<NexusRuntimeMeta, 'serviceFileFallback'>): string | undefined {
+  return runtime.serviceFileFallback ? '  service   running from source (service file ended early three times; cause may be unknown)' : undefined;
 }
 
 export function writeNexusRuntime(meta: NexusRuntimeMeta): void {

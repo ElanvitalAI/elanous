@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GRAPH-RUNNER-REPAIR-MUTATION-EVIDENCE
+    module: src/ux-sim/sim-world/supervisors/graph-runner-repair-mutation-evidence.ts

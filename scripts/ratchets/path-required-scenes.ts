@@ -1,14 +1,14 @@
 /** Shared by pregate focused and RATCHET_PREFLIGHT. Directory prefixes end in /.
  * --changed-from accepts NUL- or newline-separated paths: feed it `git diff -z --name-only` so non-ASCII paths are never C-quoted. */
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { validatePatternEntry } from './always-ratchets.js';
 
 export const PATH_REQUIRED_SCENES_POLICY_PATH = 'graphs/policies/path-required-scenes.yaml';
 interface Rule { id: string; paths: string[]; scenes: string[] }
 interface Pending { scene: string; cell: string; on_missing: 'skip-until-present' }
-interface Policy { schema: 1; rules: Rule[]; pending?: Pending[] }
+interface Policy { schema: 1; rules: Rule[]; pending?: Pending[]; policy_scenes?: { max_scenes: number; timeout_sec: number } }
 
 function validateScene(scene: string): void {
   if (typeof scene !== 'string' || scene.includes('*') || !scene.endsWith('.test.ts')) {
@@ -22,6 +22,10 @@ export function parsePathRequiredScenesPolicy(text: string): Policy {
   if (policy?.schema !== 1 || !Array.isArray(policy.rules) || !policy.rules.length ||
       (policy.pending !== undefined && !Array.isArray(policy.pending))) {
     throw new Error('Expected schema 1, nonempty rules and optional pending list');
+  }
+  if (policy.policy_scenes !== undefined && (!Number.isSafeInteger(policy.policy_scenes.max_scenes) || policy.policy_scenes.max_scenes < 1 ||
+      !Number.isSafeInteger(policy.policy_scenes.timeout_sec) || policy.policy_scenes.timeout_sec < 1)) {
+    throw new Error('Expected positive policy scene count and timeout');
   }
   const ids = new Set<string>();
   const scenes = new Set<string>();
@@ -73,6 +77,54 @@ export function resolveRequiredScenes(policy: Policy, changed: readonly string[]
   return { matched, tests: [...tests].sort(), skipped: [...skipped].sort() };
 }
 
+export function inventoryPolicyScenes(root: string, changed: readonly string[], limit: number) {
+  const walk = (dir: string): string[] => {
+    const entries = readdirSync(join(root, dir), { withFileTypes: true });
+    return entries.flatMap(entry => {
+      const path = `${dir}/${entry.name}`;
+      if (entry.isSymbolicLink()) throw new Error(`Symlink in inventory: ${path}`);
+      return entry.isDirectory() ? walk(path) : entry.isFile() ? [path] : [];
+    });
+  };
+  const changedPolicies = [...new Set(changed.filter(p => /^graphs\/policies\/(?!.*(?:^|\/)\.\.?\/)[A-Za-z0-9_./-]+$/u.test(p)))];
+  if (!changedPolicies.length) return { references: {} as Record<string, string[]>, selected: [] as string[], omitted: [] as string[] };
+  const policies = [...new Set([...walk('graphs/policies'), ...changedPolicies])];
+  const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const mentions = (text: string, path: string) => [path, basename(path)].some(name =>
+    new RegExp(`(^|[^A-Za-z0-9_.\\/-])${escape(name)}(?=$|[^A-Za-z0-9_.\\/-])`, 'u').test(text));
+  const candidates = walk('src/ux-sim/sim-world').filter(p => p.endsWith('.ts')).flatMap(path => {
+    const text = readFileSync(join(root, path), 'utf8');
+    if (!changedPolicies.some(p => mentions(text, p))) return [];
+    return [{ path, count: policies.filter(p => mentions(text, p)).length }];
+  }).sort((a, b) => a.count - b.count || a.path.localeCompare(b.path, 'en'));
+  // A file that several scenes share is no scene itself: no pack names it, and there is nothing to run.
+  const references = policySceneReferences(root, candidates.map(c => c.path).filter(path => !path.endsWith('.test.ts')));
+  const scenes = candidates.filter(c => c.path.endsWith('.test.ts') || references[c.path]!.length);
+  return { references: Object.fromEntries(scenes.slice(0, limit).filter(c => references[c.path]).map(c => [c.path, references[c.path]!])), selected: scenes.slice(0, limit).map(c => c.path), omitted: scenes.slice(limit).map(c => c.path) };
+}
+
+function policySceneReferences(root: string, selected: readonly string[]): Record<string, string[]> {
+  const refs: Record<string, string[]> = Object.fromEntries(selected.map(p => [p, []]));
+  if (!selected.length) return refs;
+  const walk = (dir: string): string[] => readdirSync(join(root, dir), { withFileTypes: true }).flatMap(e => {
+    const p = `${dir}/${e.name}`;
+    if (e.isSymbolicLink()) throw new Error(`Symlink in scene packs: ${p}`);
+    return e.isDirectory() ? walk(p) : e.isFile() && p.endsWith('.yaml') ? [p] : [];
+  });
+  for (const file of walk('src/ux-sim/worlds/packs')) {
+    const pack = parse(readFileSync(join(root, file), 'utf8')) as { world?: unknown; scenarios?: unknown };
+    if (typeof pack?.world !== 'string' || !Array.isArray(pack.scenarios)) continue;
+    for (const row of pack.scenarios) {
+      if (typeof row?.module === 'string' && refs[row.module] && typeof row.id === 'string' &&
+          /^[A-Za-z0-9_.-]+$/.test(pack.world) && /^[A-Za-z0-9_.-]+$/.test(row.id)) {
+        refs[row.module]!.push(`${pack.world}/${row.id}`);
+      }
+    }
+  }
+  for (const path of selected) refs[path] = [...new Set(refs[path])].sort();
+  return refs;
+}
+
 // Only ENOENT is pending-eligible. Reject symlinks even when their target is absent.
 function scenePresent(root: string, scene: string): boolean {
   let current = root;
@@ -104,7 +156,11 @@ export function runPathRequiredScenesCli(
     const source = PATH_REQUIRED_SCENES_POLICY_PATH;
     const policy = parsePathRequiredScenesPolicy(readFileSync(join(root, source), 'utf8'));
     const result = resolveRequiredScenes(policy, changed, scene => scenePresent(root, scene));
-    if (mode === '--json') io.log(JSON.stringify({ schema: policy.schema, source, ...result }, null, 2));
+    if (mode === '--json') {
+      if (!policy.policy_scenes && changed.includes(PATH_REQUIRED_SCENES_POLICY_PATH)) throw new Error('The policy scene limits must not be removed');
+      const policyScenes = policy.policy_scenes ? inventoryPolicyScenes(root, changed, policy.policy_scenes.max_scenes) : undefined;
+      io.log(JSON.stringify({ schema: policy.schema, source, ...result, ...(policyScenes ? { policyScenes: { ...policyScenes, omittedCount: policyScenes.omitted.length, timeoutSec: policy.policy_scenes!.timeout_sec } } : {}) }, null, 2));
+    }
     else for (const test of result.tests) io.log(test);
     return 0;
   } catch (error) {

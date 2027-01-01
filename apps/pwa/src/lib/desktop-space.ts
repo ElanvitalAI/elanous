@@ -1,5 +1,6 @@
 import { parse } from 'yaml';
 import modesPack from '../../../../graphs/policies/desktop-modes.yaml';
+import panelsPack from '../../../../graphs/policies/desktop-panels-layout.yaml';
 
 export type DesktopSpace = 'chat' | 'terminal';
 type StorageLike = Pick<Storage, 'getItem' | 'setItem'>;
@@ -12,6 +13,7 @@ const pack = (typeof modesPack === 'string' ? parse(modesPack) : modesPack) as {
   modes?: { default?: unknown; storage_key?: unknown; toggle_key?: unknown; transition_ms?: unknown; chat_height_ratio?: unknown; chat_min_height_px?: unknown; chat_max_height_ratio?: unknown; right_width_ratio?: unknown; right_min_width_px?: unknown; right_fold_window_px?: unknown };
 };
 const config = pack.modes;
+const tabLine = ((typeof panelsPack === 'string' ? parse(panelsPack) : panelsPack) as { right?: { strip_height_px?: unknown } }).right?.strip_height_px;
 function isRatio(value: unknown): value is number {
   return typeof value === 'number' && value > 0 && value < 1;
 }
@@ -22,12 +24,15 @@ if (!isSpace(config?.default) || typeof config.storage_key !== 'string' || !conf
   || typeof config.toggle_key !== 'string' || !config.toggle_key.startsWith('Ctrl+') || !config.toggle_key.slice('Ctrl+'.length)) {
   throw new Error('desktop-layout policy: invalid modes configuration');
 }
+if (typeof tabLine !== 'number' || !(tabLine > 0)) throw new Error('desktop-panels-layout: right.strip_height_px must be a number above 0');
 
 export const desktopSpacePolicy = {
   transitionMs: config.transition_ms,
   chatHeightRatio: config.chat_height_ratio,
   chatMinHeightPx: config.chat_min_height_px,
   chatMaxHeightRatio: config.chat_max_height_ratio,
+  /** The side panel's own tab line; the desktop draws it (the same number in the same file). */
+  panelTabLinePx: tabLine,
   rightWidthRatio: config.right_width_ratio,
   rightMinWidthPx: config.right_min_width_px,
   rightFoldWindowPx: config.right_fold_window_px,

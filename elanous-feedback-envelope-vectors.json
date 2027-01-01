@@ -14,7 +14,8 @@
     "media.image",
     "media.video",
     "organ.run",
-    "media.job"
+    "media.job",
+    "union.progress"
   ],
   "vectors": [
     {

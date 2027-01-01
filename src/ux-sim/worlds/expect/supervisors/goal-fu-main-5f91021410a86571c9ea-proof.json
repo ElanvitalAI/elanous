@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-5F91021410A86571C9EA-PROOF": {
+      "expect": "green",
+      "greenSince": "SCENE-AUTHOR-B44DFB399DA2618DAE676999",
+      "reason": "A diverged baseline triggers exactly one full review with the current reason and compare path."
+    }
+  }
+}

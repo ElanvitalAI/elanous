@@ -149,13 +149,15 @@ function refusalOf(log: string | null): { marker: string; max: number } | null {
 }
 
 /** Settle running jobs: dead pid / too old → pass (receipt on file) or failed. Returns the jobs that just finished. */
-export function settle(book: FinishBook, d: Pick<FinishDeps, 'alive' | 'hasReceipt' | 'now' | 'stateRoot' | 'executionProof' | 'readLog'> & { headNow?(pr: number): string | undefined }): FinishJob[] {
+export function settle(book: FinishBook, d: Pick<FinishDeps, 'alive' | 'hasReceipt' | 'now' | 'stateRoot' | 'executionProof' | 'readLog'> & { headNow?(pr: number): string | undefined;
+  /** The open-PR list was not whole and does not hold this PR: its head is not known, so what needs the head waits for the next tick. */ headUnknown?(pr: number): boolean }): FinishJob[] {
   const done: FinishJob[] = [];
   const nowMs = d.now().getTime();
   for (const j of Object.values(book.jobs)) {
     if (j.state === 'resolving') {
       // A timeout does not stop a capsule: never retry while its process is still alive.
       if (typeof j.pid === 'number' && d.alive(j.pid)) continue;
+      if (d.headUnknown?.(j.pr)) continue;
       j.settledAt = d.now().toISOString();
       const now = d.headNow?.(j.pr);
       if (now && now !== j.head) { j.state = 'refreshed'; j.newHead = now; j.why = `LLM capsule resolved → ${now.slice(0, 12)} (pregate decides)`; }
@@ -168,6 +170,7 @@ export function settle(book: FinishBook, d: Pick<FinishDeps, 'alive' | 'hasRecei
     const old = nowMs - Date.parse(j.at) > FINISH_JOB_MAX_MS;
     const alive = typeof j.pid === 'number' && d.alive(j.pid);
     if (alive) continue; // A receipt or timeout does not stop a still-live writer.
+    if (j.rawMissing && !old && d.headUnknown?.(j.pr)) continue;
     const liveHead = d.headNow?.(j.pr);
     const proof = j.rawMissing && !old && liveHead === j.head ? d.executionProof?.(j) : null;
     const verified = j.rawMissing ? proof?.exit === 0 && proof.receiptBound && (j.need !== 'baseline' || proof.baseline) && (j.kind !== 'pregate-retry' || !proof.tscTimeout) : receipt;

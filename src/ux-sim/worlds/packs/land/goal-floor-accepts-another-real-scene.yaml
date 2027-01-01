@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: GOAL-FLOOR-ACCEPTS-ANOTHER-REAL-SCENE
+    module: src/ux-sim/sim-world/land/goal-floor-accepts-another-real-scene.ts

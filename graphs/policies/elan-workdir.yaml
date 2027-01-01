@@ -113,14 +113,18 @@ host_layout:
   dirs:
     repo: repo
     universes: universes
+    # Owner first (the CEO, 2027-01-01 «one Elanous folder, everything spreads below it» · OP 08:30): everything an owner makes lies
+    # under work/<owner>/ — a job folder work/<owner>/<id>, and the four fixed names worktrees · tmp · logs · out, which no job may take.
     work: work/<owner>/<id>
-    worktrees: worktrees/<owner>/<id>
-    evidence: evidence/<owner>/<id>
+    worktrees: work/<owner>/worktrees/<id>
+    evidence: work/<owner>/out/<id>
     outbox: outbox
     cache: cache/<id>
     hq: hq/<id>
-    tmp: tmp/<owner>
+    tmp: work/<owner>/tmp
     quarantine: _quarantine/<id>
+  # On HQ the person's Design project ~/Elanous/Design is the same folder as <root>/Design (the Mac's file system ignores case): it
+  # stays where it is and belongs to the person; no kind resolves to it.
   # The literal ratchet permits root and tool_dotdirs. Existing federation paths remain
   # in the baseline, but federation_roots does not authorize new literals.
   tool_dotdirs: [.elanous, .claude, .codex, .grok, .gemini, .local, .cache, .config, .bun, .npm, .nvm, .pyenv, .ssh, .aws, .docker, .orbstack]
@@ -133,4 +137,10 @@ host_layout:
     universes: ~/.elanous-remote-universes
     hq/state: ~/.elanous-hqstate
     hq/holder: ~/.elanous-hq-holder
+    hq/mirror: ~/.elanous-hqstate-mirror
+    hq/survival-stage: ~/.elanous-hq-survival-stage
+    hq/standby: ~/elanous-hq-standby
+    hq/host: ~/.elanous-hq/host
+    hq/seen-generation: ~/.elanous-hq/seen-generation
     outbox: ~/outbox
+    cache/docker-fleet: ~/.docker-fleet

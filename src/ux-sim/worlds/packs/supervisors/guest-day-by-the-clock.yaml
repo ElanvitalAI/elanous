@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GUEST-DAY-BY-THE-CLOCK
+    module: src/ux-sim/sim-world/supervisors/GUEST-DAY-BY-THE-CLOCK-ENTRY.ts

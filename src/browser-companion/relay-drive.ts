@@ -64,7 +64,7 @@ export class RelayDriveConsent {
       dueAt: new Date(expires).toISOString(),
       options: [
         { key: 'a', label: 'Approve once', consequence: 'Allow this operation once.' },
-        { key: 'b', label: 'Decline', consequence: 'Leave the tab as it is.' },
+        { key: 'b', label: 'Decline', consequence: 'Leave the tab as it is.', refuses: true },
       ],
       recommendation: { skipped: true, reason: 'Only you can authorize use of your signed-in tab.' },
     });

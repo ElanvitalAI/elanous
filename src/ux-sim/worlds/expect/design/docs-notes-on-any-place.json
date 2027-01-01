@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-NOTES-ON-ANY-PLACE": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The document route retains quote and element anchors as their files change."
+    }
+  }
+}

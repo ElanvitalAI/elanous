@@ -219,7 +219,7 @@ export async function landGraphAgentTick(d: LandDeps, ports: LandTickPorts, card
         ...(res.reaped ?? []).filter(r => r.action !== 'would-close').map(r => ({ v: 1 as const, at, agent: c.id, status: (r.action === 'closed' ? 'acted' : 'failed') as 'acted' | 'failed', action: 'close-stale', target: `pr:#${r.pr}`, what: `${r.action} #${r.pr}`, why: r.why, before: 'open · stale', after: r.action === 'closed' ? 'closed' : null, evidence: [`pr:#${r.pr}`], undo: r.action === 'closed' ? `gh pr reopen ${r.pr}` : null, source: 'tick' as const, by: c.address })),
       ]);
     } catch { /* fail-soft */ }
-    ports.memory.appendCase({ at, kind: 'tick', subject: `landed ${res.landed.length}`, why: `ready ${kpi.ready}/${kpi.judged} · lands/h ${kpi.landsLastHour ?? '?'} · breaches ${v.breaches.length}`, refs: res.landed.map(n => `pr:#${n}`), extra: { started, supervisedBy: l0Of(c, names.l0Fallback) } });
+    ports.memory.appendCase({ at, kind: 'tick', subject: `landed ${res.landed.length}`, why: `ready ${kpi.ready}/${kpi.judged} · lands/h ${kpi.landsLastHour ?? '?'} · breaches ${v.breaches.length}`, refs: res.landed.map(n => `pr:#${n}`), extra: { started, supervisedBy: l0Of(c, names.l0Fallback), writer: c.address } });
   }
   return report;
 }

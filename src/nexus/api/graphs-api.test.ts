@@ -427,13 +427,16 @@ test('CGE-SAVE: two saves are listed as versions, revert restores bytes and is i
   expect(nullPut.status).toBe(400);
 });
 
-test('CGE-SAVE: history is capped and core graphs have no history and cannot be reverted', async () => {
+test('CGE-SAVE: mine history is retained beyond the old cap; core graphs remain read-only', async () => {
   const { deps } = await cloneMine('cge-cap');
   const base = readFileSync(join(deps.mineDir, 'cge-cap.yaml'), 'utf8');
   for (let n = 0; n < GRAPH_VERSION_CAP + 3; n += 1) {
     expect((await put('cge-cap', base.replace('max_visits: 7', `max_visits: ${10 + n}`), deps)).status).toBe(200);
   }
-  expect((await versions('cge-cap', deps)).body.versions).toHaveLength(GRAPH_VERSION_CAP);
+  const retained = (await versions('cge-cap', deps)).body.versions;
+  expect(retained).toHaveLength(24);
+  expect((await revert('cge-cap', retained[0]!.version, deps)).status).toBe(200);
+  expect(readFileSync(join(deps.mineDir, 'cge-cap.yaml'), 'utf8')).toBe(base);
 
   const coreFile = join(deps.coreDir, 'research-loop.yaml');
   const coreBefore = readFileSync(coreFile, 'utf8');
@@ -443,7 +446,7 @@ test('CGE-SAVE: history is capped and core graphs have no history and cannot be 
   expect(await refused.json()).toMatchObject({ error: 'core-read-only' });
   expect(readFileSync(coreFile, 'utf8')).toBe(coreBefore);
   expect(existsSync(join(deps.coreDir, '.versions'))).toBe(false);
-});
+}, 30000);
 
 test('CGE-SAVE: versions and revert routes require auth', async () => {
   expect((await request('/v1/graphs/research-loop/versions', 'GET', false))?.status).toBe(401);

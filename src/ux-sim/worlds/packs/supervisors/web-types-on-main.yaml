@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: WEB-TYPES-ON-MAIN
+    module: src/ux-sim/sim-world/supervisors/web-types-on-main.ts
+  - id: GOAL-LAND-REPAIR-61970-PROOF
+    module: src/ux-sim/sim-world/supervisors/web-types-on-main.ts
+  - id: GOAL-LAND-REPAIR-62051-PROOF
+    module: src/ux-sim/sim-world/supervisors/web-types-on-main.ts

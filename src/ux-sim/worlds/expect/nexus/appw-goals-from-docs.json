@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPW-GOALS-FROM-DOCS": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The file planning stage reads a versioned snapshot of project documents."
+    }
+  }
+}

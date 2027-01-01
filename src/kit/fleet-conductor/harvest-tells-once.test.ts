@@ -2,6 +2,8 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { failures } from '../failure-inbox/index.js';
+import { failureLine } from './harvest-outcomes.js';
 import { nodeHarvest, tellUnnamed, type ConductorDeps, type Ledger } from './graph-nodes.js';
 import { rig } from '../../ux-sim/sim-world/fleet/spot-edge-conductor.js';
 
@@ -54,4 +56,53 @@ test('TELL-ONLY-THE-NEW-FAILURES: the harvest itself leaves a long history alone
     expect(heard).not.toContain('beta');
     expect(heard).not.toContain('gamma');
   } finally { w.end(); }
+});
+
+test('NON-DIAGNOSTIC-REPORTED-REASON: "ok" failed outcomes split by body detail instead of grouping as fleet:reason:["ok",...], while meaningful reasons keep fleet:reason', () => {
+  const root = mkdtempSync(join(tmpdir(), 'harvest-ok-reason-'));
+  try {
+    const dir = join(root, 'loop-agents', 'fleet-conductor');
+    const r = rig(dir, 'G', () => false, {
+      readBatch: () => JSON.stringify({
+        plan: { slots: { slots: 5 } },
+        envelopes: [
+          { id: 'G1', state: 'failed', reason: 'ok', body: 'subagent', stage: 'S10', summary: 'incomplete merge', reply: 'incomplete merge' },
+          { id: 'G2', state: 'failed', reason: 'ok', body: 'subagent', stage: 'S10', summary: 'proof-only refusal', reply: 'proof-only refusal' },
+          { id: 'G3', state: 'failed', reason: 'ok', body: 'subagent', stage: 'S10', summary: 'incomplete merge', reply: 'incomplete merge' },
+          { id: 'G4', state: 'failed', reason: 'merge-conflict', body: 'subagent', stage: 'S10', summary: 'conflict alpha', reply: 'conflict alpha' },
+          { id: 'G5', state: 'failed', reason: 'merge-conflict', body: 'subagent', stage: 'S10', summary: 'conflict beta', reply: 'conflict beta' },
+        ],
+      }),
+    });
+    const initial = JSON.parse(readFileSync(join(dir, 'ledger.json'), 'utf8'));
+    const template = initial.goals.G;
+    const ids = ['G1', 'G2', 'G3', 'G4', 'G5'];
+    const goals = Object.fromEntries(ids.map(id => [id, { ...template, id, title: id, status: 'placed', batch: 'b1', host: r.hosts[0] }]));
+    const batches = { b1: { id: 'b1', host: r.hosts[0], goals: ids, state: 'placed', at: now.toISOString(), executionPath: 'subagent' } };
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches, pregates: {} }));
+    nodeHarvest(r.d(now), undefined, new Set(['b1']));
+
+    const rows = failures(root);
+    expect(rows.some(row => row.signature?.startsWith('fleet:reason:["ok"'))).toBe(false);
+    expect(rows.find(row => row.signature === 'fleet:body:["incomplete merge","unclassified","subagent"]')?.count).toBe(2);
+    expect(rows.find(row => row.signature === 'fleet:body:["proof-only refusal","unclassified","subagent"]')?.count).toBe(1);
+    expect(rows.find(row => row.signature === 'fleet:reason:["merge-conflict","unclassified","subagent"]')?.count).toBe(2);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('A-FAILURE-SAYS-WHAT-FAILED: a split opens no record, and a body that changed nothing is filed by what it was asked for', () => {
+  const w = world([batch('split', 1, 'alpha'), batch('none', 1, 'beta')]);
+  try {
+    w.l.batches.split!.outcomes![0]!.reason = 'decompose G-split: split into 3 pieces → HQ writes and places them';
+    w.l.batches.none!.outcomes![0]!.reason = 'incomplete blocked · done without artifact: there is no commit and no changed file to ship (subagent completed)';
+    w.l.goals['G-none'] = { done: 'The page shows the error' } as never;
+    tellUnnamed(w.d, w.l);
+    expect(failures(join(w.d.dir, '..', '..')).map(r => r.line)).toEqual(['G-none changed nothing · asked for: The page shows the error']);
+  } finally { w.end(); }
+});
+
+test('A-FAILURE-LINE-KEEPS-REPORTED-DETAIL: a no-artifact failure names the request without inventing a tool result', () => {
+  const reason = 'incomplete blocked · done without artifact: there is no commit and no changed file to ship (subagent completed)';
+  expect(failureLine({ goal: 'G-65757', reason }, 'Repair the sealed pregate')).toBe('G-65757 changed nothing · asked for: Repair the sealed pregate');
+  expect(failureLine({ goal: 'G-65757', reason: `${reason} · last reply: waiting for decision` }, 'Repair the sealed pregate')).toBe('G-65757 changed nothing · asked for: Repair the sealed pregate · last reply: waiting for decision');
 });

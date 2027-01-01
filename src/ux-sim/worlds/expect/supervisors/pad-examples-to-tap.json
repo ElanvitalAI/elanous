@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PAD-EXAMPLES-TO-TAP": {
+      "expect": "green",
+      "greenSince": "PAD-EXAMPLES-TO-TAP",
+      "reason": "The real device door sends permitted examples and starts the selected sentence."
+    }
+  }
+}

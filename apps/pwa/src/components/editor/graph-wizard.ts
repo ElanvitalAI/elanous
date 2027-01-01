@@ -9,9 +9,9 @@ export type WizardClient = { graphWizard(body: GraphWizardRequest, opts?: { sign
 export type WizardTurn = { role: 'user' | 'assistant'; text: string };
 
 export const WIZARD_EXAMPLES: readonly string[] = [
-  '매일 아침 AI 뉴스 요약해서 텔레그램으로',
-  'PR 리뷰하고 문제 없으면 머지',
-  '조사해서 표로 정리하고 내가 승인하면 게시',
+  'Every morning, sum up the AI news and send it to Telegram',
+  'Review the PR and merge it when nothing is wrong',
+  'Look into it, put it in a table, and publish it when I approve',
 ];
 
 /** How many past turns go with each request (contract: «the last ~10»). */

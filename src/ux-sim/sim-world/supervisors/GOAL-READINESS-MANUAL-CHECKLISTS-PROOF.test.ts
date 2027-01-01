@@ -26,7 +26,9 @@ test('the manual is exactly the generated section and kind selection is strict',
 const good = {
   epoch: '1', tailnet: 'ok', git: 'git', node: 'v' + policy.nodeMinMajor + '.0', bun: '1', repo: '/r', native: 'ok',
   disk_free_kb: '209715200', mem_total_kb: '67108864', root_free_kb: '209715200',
-  data_disk: 'ok', tailnet_name: 'ok', gate_runtime: 'ok', gate_mirror: 'ok', pty_spawn: 'ok', remote_peer: 'ok',
+  data_disk: 'ok', tailnet_name: 'ok', gate_runtime: 'ok', gate_mirror: 'ok',
+  gate_mirror_main: '0123456789abcdef0123456789abcdef01234567', gate_mirror_main_epoch: '1000', gate_mirror_now: '1001',
+  pty_spawn: 'ok', remote_peer: 'ok',
   work_tree: 'true', origin_url: 'https://example.invalid/repo.git', git_name: 'sim', git_email: 'sim@example.invalid', gh: 'ok', codex: 'ok', brain_login: 'ok',
   gh_auth: 'ok', pod_host: 'ok', docker_bytes: String(contract.podMinGb! * 1073741824), brain_auth: 'ok', desktop: 'ok', eln_version: '1.0.0',
 };
@@ -38,14 +40,18 @@ async function scene(lane: string, fault = '', active = contract, fixed = false,
       : fault === 'impl_role' ? ['role:gate'] : fault === 'gate_role' ? ['role:hand'] : undefined });
   const stdout = Object.entries(good).map(([key, value]) => key + '=' + (fault === key ? '' : value)).join('\n');
   const rows: ReadinessRow[] = [];
-  await sweepReadiness({ policy, done: null, hosts: [h], now: () => new Date(1000), role: { hqVersion: good.eln_version, maxPatchLag: contract.maxPatchLag },
+  await sweepReadiness({ policy, done: null, hosts: [h], now: () => new Date(1000), role: { hqVersion: good.eln_version, maxPatchLag: contract.maxPatchLag, mirrorMaxMainAgeS: contract.mirrorMaxMainAgeS },
     ssh: async () => ({ status: 0, stdout, stderr: '', startMs: 1000, endMs: 1000 }),
     writeRows: batch => rows.push(batch[0]!.row) });
   expect(rows).toHaveLength(1);
+  if (lane === 'pregate' && !fixed && !paidFixed && (fault === 'root_free_kb' || fault === '')) {
+    if (fault === 'root_free_kb') expect(rows[0]!.passed).not.toContain('root_disk');
+    else expect(rows[0]!.passed).toContain('root_disk');
+  }
   return readinessBlocks({ ...h, readiness: rows[0] }, lane, policy, null, active, 1000);
 }
 for (const [lane, id, fault = id, fixed = false, paidFixed = false] of [
-  ['pregate', 'root_disk', 'root_free_kb'], ['pregate', 'data_disk', 'data_disk', false, true], ['pregate', 'unheld'], ['pregate', 'tailnet_name'],
+  ['pregate', 'disk', 'root_free_kb'], ['pregate', 'data_disk', 'data_disk', false, true], ['pregate', 'unheld'], ['pregate', 'tailnet_name'],
   ['pregate', 'gate_mirror'], ['pregate', 'gate_role'], ['tsc', 'pty_spawn'], ['ta-launch', 'impl_role', 'impl_role', true],
   ['ta-launch', 'worker_identity', 'remote_peer'], ['ta-launch', 'git_identity', 'git_name'], ['ta-launch', 'eln_version'],
   ['ta-launch', 'work_tree', 'origin_url'],

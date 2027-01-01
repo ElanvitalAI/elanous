@@ -10,6 +10,7 @@ import type { GraphContext } from './node-verdict.js';
 import { runTrafficNode } from './traffic-node.js';
 import { applyReleaseTrafficEvent, trafficOptionsFromConfig, type TrafficFile } from './traffic-transition.js';
 import { readWorldPhase, recordWorldPhaseFact, worldPhaseRailRefusal } from '../../src/world-phase/index.js';
+import { readGraphFile } from '../../src/graph-v2/graph-document.js';
 
 const GRAPH = join(import.meta.dir, '../../graphs/release/release-loop.yaml');
 const RECIPES = join(import.meta.dir, '../../graphs/release/recipes.yaml');
@@ -18,7 +19,7 @@ const RECIPES = join(import.meta.dir, '../../graphs/release/recipes.yaml');
 setDefaultTimeout(60_000);
 
 test('named release graph lowers traffic after gate and restores it only after verify succeeds', async () => {
-  const graph = parseYaml(readFileSync(GRAPH, 'utf8')) as {
+  const graph = readGraphFile(GRAPH) as {
     nodes: Array<{ node_id: string; kind: string; recipe?: string; needs?: string[] }>;
     edges: Array<{ from: string; on: string; map: Record<string, string>; branches?: Record<string, string[]>; join?: string; warning_branches?: string[] }>;
   };

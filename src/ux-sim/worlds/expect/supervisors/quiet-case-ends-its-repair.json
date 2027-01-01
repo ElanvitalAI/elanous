@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/QUIET-CASE-ENDS-ITS-REPAIR": {
+      "expect": "green",
+      "reason": "Quiet closure retires repaired goals while protected, silent, recurring and racing cases are preserved.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

@@ -52,7 +52,8 @@ export async function childHarness(root: string, goal: string, print: { out?: st
     scratch = env.TMPDIR ?? '';
     const code = `await Bun.write(${JSON.stringify(seen)}, JSON.stringify(process.argv.slice(1))); console.error(${JSON.stringify(print.err ?? '')}); console.log(${JSON.stringify(print.out ?? '')});`;
     return spawn(process.execPath, ['-e', code, ...argv], { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
-  } }, { afterDone: null, rulesGatePolicy: null, shipToHqPolicy: null, salvagePushPolicy: null });
+  } }, { afterDone: null, rulesGatePolicy: null, shipToHqPolicy: null, salvagePushPolicy: null,
+    env: { ...process.env, ELANOUS_UNIVERSE_HEAD_SHA: undefined, ELANOUS_UNIVERSE_PATCH_HASH: undefined } });
   const workdir = resolveElanWorkdirContract({ ...currentElanWorkdirFacts({ run: 'child', repo }), universe: 'sim', stateRoot: join(root, 'state'), configDir: join(root, 'config'), prodRoot: join(root, 'prod'), stateDirSource: 'sim' }, loadElanWorkdirPolicy());
   try {
     const r = await runFleetBatch({ goals: [{ id: 'child', goal, isolationTags: ['verb:make'] }], kind: 'child-harness', params: { repo, workdir, ...params }, owner: 'sim', fleet: createWorkerFleet({ store, drivers: [driver] }),

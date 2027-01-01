@@ -222,9 +222,12 @@ describe('direct land execution boundary', () => {
     const hqDeps = holderDeps();
     const runtime = resolve(import.meta.dir, '../..');
     const graph = join(runtime, 'graphs/ops/direct-land.yaml');
+    const oldGraph = join(mkTemp('dl-old-graph-'), 'direct-land.yaml');
+    writeFileSync(oldGraph, oldFormText(readFileSync(graph, 'utf8'), graph));
+    writeFileSync(join(oldGraph, '..', 'recipes.yaml'), readFileSync(join(runtime, 'graphs/ops/recipes.yaml')));
     const policy = loadOpsWorkPolicy();
-    const guards = ['name-diff-base', 'fetch-main', 'base-main', 'stale-base-revert', 'name-diff-main', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check', 'squash-message', 'go'];
-    for (const failing of [null, ...guards]) {
+    const guards = ['name-diff-base', 'fetch-main', 'base-main', 'stale-base-revert', 'shared-guard-reach', 'name-diff-main', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check', 'squash-message', 'go'];
+    for (const graphFile of [graph, oldGraph]) for (const failing of [null, ...guards]) {
       const root = mkTemp('dl-graph-');
       const calls: string[] = [];
       const writes: string[] = [];
@@ -245,10 +248,10 @@ describe('direct land execution boundary', () => {
           vars: { stateRoot: root, seatState: join(root, 'seat-state'), runtime }, raise: () => 'opened', pidAlive: () => true });
         return { stdout: `${JSON.stringify(result)}\n`, stderr: '', exitCode: 0 };
       } } as never;
-      const result = await runGraph(graph, { quiet: true, input: { pr: '41811', head: headSha, reason: 'test', extra: '/tmp/test' }, deps });
+      const result = await runGraph(graphFile, { quiet: true, input: { pr: '41811', head: headSha, reason: 'test', extra: '/tmp/test' }, deps });
       if (failing === null) {
         expect(result.status).toBe('done');
-        expect(calls).toEqual(['name-diff-base', 'fetch-main', 'base-main', 'stale-base-revert', 'name-diff-main', 'batch-receipt', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check', 'squash-message', 'go', 'merge', 'post-fetch']);
+        expect(calls).toEqual(['name-diff-base', 'fetch-main', 'base-main', 'stale-base-revert', 'shared-guard-reach', 'name-diff-main', 'batch-receipt', 'ratchet-preflight', 'tsc-preflight', 'isolation', 'waiver', 'hold-check', 'squash-message', 'go', 'merge', 'post-fetch']);
         expect(writes).toEqual([`pr merge 41811 --squash --match-head-commit ${headSha} --body feat: add pr 41811\n\nPR: #41811\n\nSeat: -\nRuntime: -\nModel: -\nLand-Path: -`]);
       } else {
         expect(result.status).toBe('failed');
@@ -257,7 +260,7 @@ describe('direct land execution boundary', () => {
         expect(writes).toEqual([]);
       }
     }
-  });
+  }, 30000);
 
   test('head and base gates refuse before any merge write', () => {
     const { repo, headSha } = setupPrRepo(41806);

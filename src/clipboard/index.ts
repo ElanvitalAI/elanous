@@ -8,8 +8,9 @@
 // a native `readClipboardImage` for speed, but the osascript route is the
 // fallback path they also keep — and it's plenty fast for a TUI paste flow.
 
+import { createHash } from 'node:crypto';
 import { redactSecretText } from '../debug/secret-redaction.js';
-import { windowsPowerShellEnv } from '../platform/win-powershell-child.cjs';
+import { spawnWindowsPowerShell } from '../platform/win-powershell-child.cjs';
 import { existsSync, readdirSync, statSync, unlinkSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
@@ -196,6 +197,75 @@ export function isClipboardWriteSupported(): boolean {
  *  terminals cap lower; 75KB is the widely-safe practical cap. */
 export const OSC52_TEXT_BYTE_LIMIT = 75_000;
 
+/** The REST hand-off cap is shared by text and binary clipboard payloads. */
+export const CROSS_OS_CLIPBOARD_BYTE_LIMIT = 1_000_000; // not-policy: clipboard protocol payload bound
+
+export type CrossOsClipboardKind = 'text' | 'image';
+export interface CrossOsClipboardPayload {
+  readonly kind: CrossOsClipboardKind;
+  readonly bytes: Uint8Array;
+  readonly digest: string;
+}
+
+/** Build a verified, bounded clipboard payload for the Windows-to-Mac REST hand-off. */
+export function createCrossOsClipboardPayload(kind: CrossOsClipboardKind, bytes: Uint8Array): CrossOsClipboardPayload | null {
+  if (bytes.byteLength === 0 || bytes.byteLength > CROSS_OS_CLIPBOARD_BYTE_LIMIT) return null;
+  return { kind, bytes: new Uint8Array(bytes), digest: createHash('sha256').update(bytes).digest('hex') };
+}
+
+/** Verify a received payload before it is offered to the Mac paste path. */
+export function verifyCrossOsClipboardPayload(payload: CrossOsClipboardPayload): boolean {
+  return payload.bytes.byteLength > 0
+    && payload.bytes.byteLength <= CROSS_OS_CLIPBOARD_BYTE_LIMIT
+    && /^[a-f0-9]{64}$/.test(payload.digest)
+    && createHash('sha256').update(payload.bytes).digest('hex') === payload.digest;
+}
+
+export interface CrossOsClipboardRest {
+  post(payload: CrossOsClipboardPayload): Promise<CrossOsClipboardPayload>;
+  clearGuest(): Promise<boolean>;
+}
+export type CrossOsClipboardResult =
+  | { readonly status: 'pasted'; readonly payload: CrossOsClipboardPayload }
+  | { readonly status: 'empty'; readonly reason: 'nothing-selected' }
+  | { readonly status: 'refused'; readonly reason: 'invalid-payload' | 'too-large' | 'guest-cleanup-failed' };
+
+/**
+ * Copy Windows content over the REST hand-off and return it for the Mac paste
+ * path. This deliberately never reads or writes either operating system's
+ * clipboard: the caller owns the user's clipboard and the isolated guest
+ * cleanup. A missing selection is a no-op, not an empty clipboard payload.
+ */
+export async function copyClipboardAcrossRest(
+  source: { readonly selected: boolean; readonly kind: CrossOsClipboardKind; readonly bytes: Uint8Array },
+  rest: CrossOsClipboardRest,
+): Promise<CrossOsClipboardResult> {
+  const clearGuest = async (): Promise<boolean> => {
+    try { return (await rest.clearGuest()) === true; } catch { return false; }
+  };
+  if (!source.selected) return (await clearGuest())
+    ? { status: 'empty', reason: 'nothing-selected' }
+    : { status: 'refused', reason: 'guest-cleanup-failed' };
+  if (source.bytes.byteLength > CROSS_OS_CLIPBOARD_BYTE_LIMIT) return (await clearGuest())
+    ? { status: 'refused', reason: 'too-large' }
+    : { status: 'refused', reason: 'guest-cleanup-failed' };
+  const payload = createCrossOsClipboardPayload(source.kind, source.bytes);
+  if (!payload) return (await clearGuest())
+    ? { status: 'refused', reason: 'invalid-payload' }
+    : { status: 'refused', reason: 'guest-cleanup-failed' };
+  try {
+    const received = await rest.post(payload);
+    const valid = received.kind === payload.kind && received.digest === payload.digest && verifyCrossOsClipboardPayload(received);
+    const cleared = await clearGuest();
+    if (!cleared) return { status: 'refused', reason: 'guest-cleanup-failed' };
+    if (!valid) return { status: 'refused', reason: 'invalid-payload' };
+    return { status: 'pasted', payload: received };
+  } catch {
+    if (!(await clearGuest())) return { status: 'refused', reason: 'guest-cleanup-failed' };
+    return { status: 'refused', reason: 'invalid-payload' };
+  }
+}
+
 export interface ClipboardEnv {
   /** Running inside an SSH session (SSH_CLIENT / SSH_CONNECTION set). */
   readonly ssh: boolean;
@@ -281,6 +351,12 @@ function readClipboardMode(): 'auto' | 'local' | 'osc52' | 'file' | 'off' {
   const raw = (process.env['ELANOUS_CLIPBOARD_MODE'] ?? '').toLowerCase().trim();
   if (raw === 'local' || raw === 'osc52' || raw === 'file' || raw === 'off') return raw;
   return 'auto';
+}
+
+/** Write only to this computer's clipboard, never to a terminal or a file. */
+export async function writeClipboardText(text: string): Promise<boolean> {
+  if (redactSecretText(text) !== text) return false;
+  return writeLocalTool(text);
 }
 
 async function writeLocalTool(text: string): Promise<boolean> {
@@ -404,12 +480,99 @@ function pickClipboardReader(): { cmd: string; args: string[] } | null {
   return { cmd: 'xclip', args: ['-selection', 'clipboard', '-o'] };
 }
 
+export const MAC_CONCEALED_CLIPBOARD_TYPES = ['org.nspasteboard.ConcealedType', 'org.nspasteboard.TransientType'] as const;
+export const WIN_CONCEALED_CLIPBOARD_TYPE = 'ExcludeClipboardContentFromMonitorProcessing';
+
+export function hasConcealedClipboardType(types: readonly string[]): boolean {
+  return types.some((t) =>
+    t === MAC_CONCEALED_CLIPBOARD_TYPES[0] ||
+    t === MAC_CONCEALED_CLIPBOARD_TYPES[1] ||
+    t === WIN_CONCEALED_CLIPBOARD_TYPE);
+}
+
+/** Read the platform pasteboard change count when available (macOS NSPasteboard.changeCount). */
+export async function readClipboardChangeCount(timeoutMs = 1500): Promise<number | null> {
+  if (process.platform !== 'darwin') return null;
+  try {
+    const res = await runOsascriptWithLanguage('JavaScript', 'ObjC.import("AppKit"); $.NSPasteboard.generalPasteboard.changeCount.js', timeoutMs);
+    if (res.code !== 0) return null;
+    const count = Number.parseInt(res.stdout, 10);
+    return Number.isFinite(count) ? count : null;
+  } catch {
+    return null;
+  }
+}
+
+function runOsascriptWithLanguage(lang: 'AppleScript' | 'JavaScript', script: string, timeoutMs = 5000): Promise<{ stdout: string; code: number }> {
+  return new Promise((resolve, reject) => {
+    const args = lang === 'JavaScript' ? ['-l', 'JavaScript', '-e', script] : ['-e', script];
+    const child = spawn('osascript', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    // Bound the wait for osascript so a stalled clipboard query cannot hang its caller.
+    const timer = setTimeout(() => {
+      child.kill();
+      reject(new Error(`osascript timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+    child.stdout.on('data', (d) => { stdout += d.toString(); });
+    child.stderr.on('data', (d) => { stderr += d.toString(); });
+    child.on('error', (err) => { clearTimeout(timer); reject(err); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (code !== 0 && stderr) stdout += stderr;
+      resolve({ stdout: stdout.trim(), code: code ?? 0 });
+    });
+  });
+}
+
+/** Concealed/transient clipboard flavors are intentionally not read into history.
+ * Reads the pasteboard type list on macOS and Windows to filter concealed/transient items. */
+export async function isClipboardConcealed(timeoutMs = 1500): Promise<boolean> {
+  if (process.platform === 'darwin') {
+    try {
+      const script = 'ObjC.import("AppKit"); const t = $.NSPasteboard.generalPasteboard.types; JSON.stringify(t ? ObjC.deepUnwrap(t) : []);';
+      const res = await runOsascriptWithLanguage('JavaScript', script, timeoutMs);
+      if (res.code !== 0) return false;
+      const types = JSON.parse(res.stdout) as unknown;
+      return Array.isArray(types) && hasConcealedClipboardType(types.filter((v): v is string => typeof v === 'string'));
+    } catch {
+      return false;
+    }
+  }
+  if (process.platform === 'win32') {
+    return new Promise((resolve) => {
+      try {
+        const cmd = 'Add-Type -AssemblyName System.Windows.Forms; $d = [System.Windows.Forms.Clipboard]::GetDataObject(); if ($d) { $d.GetFormats() }';
+        const child = spawnWindowsPowerShell((file, args, env) => spawn(file, args, { env, stdio: ['ignore', 'pipe', 'ignore'] }), ['-NoProfile', '-Command', cmd]);
+        let buf = '';
+        const timer = setTimeout(() => { try { child.kill(); } catch { /* ignore */ } resolve(false); }, timeoutMs);
+        child.stdout.on('data', (d: Buffer) => { buf += d.toString(); });
+        child.on('error', () => { clearTimeout(timer); resolve(false); });
+        child.on('close', (code) => {
+          clearTimeout(timer);
+          if (code !== 0) { resolve(false); return; }
+          const types = buf.split(/\r?\n/u).map((s) => s.trim()).filter(Boolean);
+          resolve(hasConcealedClipboardType(types));
+        });
+      } catch {
+        resolve(false);
+      }
+    });
+  }
+  return false;
+}
+
+// Whether a copy is marked as hidden is also read together with its text in ./hidden.ts.
+// This plain reader is retained only for platforms without the helper.
+
 export async function readClipboardText(timeoutMs = 1500): Promise<string | null> {
   const tool = pickClipboardReader();
   if (!tool) return null;
   return new Promise((resolve) => {
     try {
-      const child = spawn(tool.cmd, tool.args, { env: windowsPowerShellEnv(tool.cmd), stdio: ['ignore', 'pipe', 'ignore'] });
+      const child = process.platform === 'win32'
+        ? spawnWindowsPowerShell((file, args, env) => spawn(file, args, { env, stdio: ['ignore', 'pipe', 'ignore'] }), tool.args)
+        : spawn(tool.cmd, tool.args, { stdio: ['ignore', 'pipe', 'ignore'] });
       let buf = '';
       const timer = setTimeout(() => { try { child.kill(); } catch { /* ignore */ } resolve(null); }, timeoutMs);
       child.stdout.on('data', (d: Buffer) => { buf += d.toString(); });

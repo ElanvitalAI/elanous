@@ -60,7 +60,7 @@ test('supervisors/GOAL-SPOT-RETIRE-ONLY-WITHOUT-DEMAND-PROOF · demand holds exp
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('supervisors/GOAL-SPOT-RETIRE-ONLY-WITHOUT-DEMAND-PROOF · explicit census exclusions remain unmeasured and revoke on evidence', async () => {
+test('supervisors/GOAL-SPOT-RETIRE-ONLY-WITHOUT-DEMAND-PROOF · explicit census exclusions remain unmeasured, and evidence is reported', async () => {
   const root = mkdtempSync(join(tmpdir(), 'census-scope-proof-'));
   try {
     const schema = loadHostTagSchema(), now = new Date('2026-12-21T12:00:00Z');
@@ -75,17 +75,27 @@ test('supervisors/GOAL-SPOT-RETIRE-ONLY-WITHOUT-DEMAND-PROOF · explicit census 
     const inventory = JSON.parse(readFileSync(join(root, 'host-registry/reconcile/inventory.json'), 'utf8'));
     expect(inventory.excluded).toEqual(schema.reconcile.inventory!.excluded);
     expect(inventory.costReport.complete).toBe(false); // Excluded is never measured zero cost.
+    // GUARDIAN-RECONCILE-CENSUS-BLIND-SCOPE (12-25): a blind cloud outside the reconcile providers is reported and does not fail the round.
+    const reportedBlind = async (provider: string) => {
+      expect((await reconcileStep(root, deps)).outcome).toBe('ok');
+      expect(verifyStep(root, +now).outcome).toBe('ok');
+      const { incidents, costReport } = JSON.parse(readFileSync(join(root, 'host-registry/reconcile/inventory.json'), 'utf8'));
+      expect(incidents.filter((i: { kind: string }) => i.kind === 'census-blind').map((i: { provider: string }) => i.provider)).toEqual([provider]);
+      expect(costReport?.complete ?? false).toBe(false); // no figure at all while a cloud is blind
+    };
     for (const provider of providers) {
       active.push({ host: `sim-${provider}`, tags: [`cloud:${provider}`], roles: [], paid: true, paidApproved: false,
         hq: false, health: 'unknown', priority: 0, ncpu: null, note: null, source: 'ledger' });
-      expect((await reconcileStep(root, deps)).outcome).toBe('fail');
-      expect(verifyStep(root, +now).outcome).toBe('fail');
+      await reportedBlind(provider);
       active.length = 0;
       census.unavailable = [provider];
-      expect((await reconcileStep(root, deps)).outcome).toBe('fail');
-      expect(verifyStep(root, +now).outcome).toBe('fail');
+      await reportedBlind(provider);
       census.unavailable = [];
     }
+    // A cloud the reconcile must measure still fails the round.
+    census.unavailable = [schema.reconcile.providers[0]!];
+    expect((await reconcileStep(root, deps)).outcome).toBe('fail');
+    expect(verifyStep(root, +now).outcome).toBe('fail');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

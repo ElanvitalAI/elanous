@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/GOAL-SHARED-RED-8FEC710B9EF21B0F63109DCA-PROOF":{"expect":"green","greenSince":"2026-12-30","reason":"Mine history retains and restores saves beyond the former cap; core history remains a separate piece."}}}

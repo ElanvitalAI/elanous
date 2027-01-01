@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ONE-FINISHED-PACKAGE": {
+      "expect": "green",
+      "greenSince": "2027-01-01 ONE-FINISHED-PACKAGE",
+      "reason": "A machine the value names installs the package HQ made, after its checksum was read there, and builds no screen. Any other machine, a damaged package and a package HQ did not keep go the old way. The shipped value names nobody."
+    }
+  }
+}

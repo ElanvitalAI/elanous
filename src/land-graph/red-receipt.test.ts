@@ -24,6 +24,8 @@ describe('redVerdict', () => {
     expect(redVerdict({ red: { failed: [step('changed-tsc', 124), step('focused', 1)] } })).toEqual({ kind: 'tsc-timeout', tscTimeout: true, focusedRed: true, other: [] });
     expect(redVerdict({ red: { failed: [step('merge-main', 1)] } })).toEqual({ kind: 'merge-conflict', tscTimeout: false, focusedRed: false, other: [] });
     expect(redVerdict({ red: { failed: [], failure: 'launcher-exit-before-dispatch' } })).toEqual({ kind: 'launcher-infra', tscTimeout: false, focusedRed: false, other: [] });
+    // a step that was killed or ran out of time on a loaded server measured nothing
+    expect(redVerdict({ red: { failed: [{ name: 'focused', exit: 1 }], failure: 'HOST_LOAD_LOAD:FOCUSED_NEW_FAILURE' } })?.kind).toBe('launcher-infra');
     expect(redVerdict({ red: { failed: [step('infra-error', 1)] } })).toEqual({ kind: 'infra-only', tscTimeout: false, focusedRed: false, other: [] });
     expect(redVerdict({ red: { failed: [step('rules-and-ratchets', 1)] } })).toEqual({ kind: 'other', tscTimeout: false, focusedRed: false, other: ['rules-and-ratchets=1'] });
     expect(redVerdict({ red: { failed: [] } })).toEqual({ kind: 'other', tscTimeout: false, focusedRed: false, other: ['no failed step recorded'] });

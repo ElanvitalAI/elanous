@@ -1,6 +1,6 @@
 // HOT-FILE-SPLIT-FROM-OVERLAP — the test universe (synthetic E4): five sets of PRs over seven days overlap (medium / strong) on
-// the same hot file → ONE split cell (owner TC · window weight · feature pairs) · a split event → before/after with a decrease ·
-// the failure paths: map unreadable → judgment-failed receipt · cell write fails → failure receipt, no registered row · an empty
+// the same hot file → ONE row (window weight · feature pairs) and no cell · a split event → before/after with a decrease ·
+// the failure paths: map unreadable → judgment-failed receipt · the row cannot be written → failure receipt · an empty
 // map → no registered row. Expected values are literals counted from how the universe is built (rule 11).
 import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { parseLivenessPolicy } from '../pin-liveness/index.js';
 import { acquireTickLock } from '../tick-lock/index.js';
 import { buildOverlapMap, loadOverlapPolicy, parseOverlapPolicy, type FeatureNode, type OverlapMap } from './index.js';
-import { appendHotSplitRow, fileHeat, foldHotSplitLedger, heatRows, hotSplitCandidates, hotSplitCellId, hotSplitEvent, hotSplitTick, loadSplitReceiptPolicy, parseSplitReceiptPolicy, readHotSplitRows, splitStructureReceipt, windowHeat, type HotSplitCell, type HotSplitIo, type HotSplitRow } from './hot-split.js';
+import { appendHotSplitRow, fileHeat, foldHotSplitLedger, heatRows, hotSplitCandidates, hotSplitCellId, hotSplitEvent, hotSplitTick, loadSplitReceiptPolicy, parseSplitReceiptPolicy, readHotSplitRows, splitStructureReceipt, windowHeat, type HotSplitIo, type HotSplitRow } from './hot-split.js';
 import { readSimWorldExpectTable } from '../../ux-sim/sim-world/expect-load.js';
 import { liveHotSplitIo } from './live.js';
 
@@ -30,7 +30,7 @@ fetch_heads_max: 10
 git_timeout_ms: 30000
 `;
 // 출처: #40886 (FEATURE-OVERLAP-MAP literal policy) ⊕ HOT-FILE-SPLIT-FROM-OVERLAP hot_file_split block (src/kit/feature-overlap/policy.yaml)
-const HOT_SPLIT_RULES = 'hot_file_split: { window_days: 7, levels: [medium, strong], min_weight_sum: 1.5, min_days: 3, min_pairs: 2, owner: TC, priority: P2, max_cells_per_tick: 2 }\n';
+const HOT_SPLIT_RULES = 'hot_file_split: { window_days: 7, levels: [medium, strong], min_weight_sum: 1.5, min_days: 3, min_pairs: 2, max_cells_per_tick: 2 }\n';
 const POLICY = parseOverlapPolicy(BASE + HOT_SPLIT_RULES);
 const HS = POLICY.hotFileSplit;
 const LIVE = parseLivenessPolicy(`schema: pin-liveness-policy/1
@@ -98,31 +98,30 @@ const set = (a: number, level: 'medium' | 'strong', files: string[], atMs: numbe
 const mapOf = (nodes: FeatureNode[], atMs: number): OverlapMap => buildOverlapMap(nodes, POLICY, LIVE, atMs, (a, b) => (a.files[0] && b.files.includes(a.files[0]) ? [a.files[0]] : null));
 
 function universe() {
-  const rows: HotSplitRow[] = []; const cells: HotSplitCell[] = []; const logs: Array<{ event: string; data: Record<string, unknown> }> = [];
+  const rows: HotSplitRow[] = []; const logs: Array<{ event: string; data: Record<string, unknown> }> = [];
   let map: OverlapMap | Error = { at: '', nodes: [], edges: [], suspects: [], ended: [] };
-  let failCell: string | null = null;
+  let failRow: string | null = null;
   const io: HotSplitIo = {
     readMap() { if (map instanceof Error) throw map; return map; },
     readRows: () => [...rows],
-    append: (r) => { rows.push(r); },
-    addCell: (c) => { if (failCell) throw new Error(failCell); cells.push(c); },
+    append: (r) => { if (failRow) throw new Error(failRow); rows.push(r); },
     log: (event, data) => { logs.push({ event, data: { ...data } }); },
   };
-  return { rows, cells, logs, io, setMap: (m: OverlapMap | Error) => { map = m; }, failCells: (why: string | null) => { failCell = why; } };
+  return { rows, logs, io, setMap: (m: OverlapMap | Error) => { map = m; }, failRows: (why: string | null) => { failRow = why; } };
 }
 
 describe('hot-split — policy', () => {
-  test('hot_file_split is required and validated · the shipped policy carries a 7-day window owned by TC', () => {
+  test('hot_file_split is required and validated · the shipped policy carries a 7-day window', () => {
     expect(() => parseOverlapPolicy(BASE)).toThrow(/hot_file_split required/);
     expect(() => parseOverlapPolicy(BASE + HOT_SPLIT_RULES.replace('[medium, strong]', '[weak]'))).toThrow(/levels/);
     expect(() => parseOverlapPolicy(BASE + HOT_SPLIT_RULES.replace(', max_cells_per_tick: 2', ''))).toThrow(/max_cells_per_tick/);
     const shipped = loadOverlapPolicy().hotFileSplit;
-    expect([shipped.windowDays, shipped.owner, shipped.levels.join(',')]).toEqual([7, 'TC', 'medium,strong']);
+    expect([shipped.windowDays, shipped.levels.join(',')]).toEqual([7, 'medium,strong']);
   });
 });
 
 describe('hot-split — five sets of PRs over seven days on one hot file (test universe)', () => {
-  test('→ one split cell (owner TC · window weight · pairs) · a split event → before/after decreases', () => {
+  test('→ one row (window weight · pairs) · a split event → before/after decreases', () => {
     const u = universe();
     // five sets on days 0 · 1 · 3 · 4 · 6 (strong on 1 and 4) · a cold file overlaps once (day 0) · two ticks a day
     const sets: Array<[number, number, 'medium' | 'strong']> = [[0, 101, 'medium'], [1, 103, 'strong'], [3, 105, 'medium'], [4, 107, 'strong'], [6, 109, 'medium']];
@@ -136,20 +135,13 @@ describe('hot-split — five sets of PRs over seven days on one hot file (test u
     }
     // the second tick of a day adds no heat row (a day keeps its max · never inflated)
     expect(u.rows.flatMap(r => (r.kind === 'heat' ? [`${r.file === HOT ? 'hot' : 'cold'}:${r.weight}`] : []))).toEqual(['cold:0.49', 'hot:0.49', 'hot:2.43', 'hot:0.49', 'hot:2.43', 'hot:0.49']);
-    // registered once, on day 3 (3 days · 0.49 + 2.43 + 0.49 = 3.41 ≥ 1.5 · 3 pairs) · days 4 and 6: one open cell per file
+    // registered once, on day 3 (3 days · 0.49 + 2.43 + 0.49 = 3.41 ≥ 1.5 · 3 pairs) · days 4 and 6: one row per file
     const id = hotSplitCellId(HOT);
     expect(id).toMatch(/^HOT-FILE-SPLIT-DIGEST-[0-9A-F]{6}$/);
     expect(registered).toEqual([`3:${id}`]);
-    expect(u.cells.length).toBe(1);
-    const cell = u.cells[0]!;
-    expect([cell.owner, cell.priority, cell.dispatchKind, cell.doneProof.universe, cell.doneProof.command]).toEqual(['TC', 'P2', 'code', 'test', 'bun test src/kit/feature-overlap/hot-split.test.ts']);
-    expect(cell.title).toBe(`핫파일 분리 리팩터 — ${HOT} (7일 겹침 무게 3.41 · 3일 · 기능 쌍 3)`);
-    expect(cell.doneCriterion).toContain('책임 단위');
-    expect(cell.doneCriterion).not.toContain('무게가 분리 전');
-    expect(cell.body).toContain('겹친 기능 쌍: #101 × #102 · #103 × #104 · #105 × #106');
     const reg = u.rows.filter(r => r.kind === 'registered');
-    expect(reg).toEqual([{ kind: 'registered', at: new Date(T0 + 3 * DAY + 10 * HOUR).toISOString(), file: HOT, cell: id, owner: 'TC', weight: 3.41, days: 3, pairs: ['#101 × #102', '#103 × #104', '#105 × #106'] }]);
-    expect(u.logs.filter(l => l.event === 'registered').map(l => [l.data.cell, l.data.owner, l.data.weight])).toEqual([[id, 'TC', 3.41]]);
+    expect(reg).toEqual([{ kind: 'registered', at: new Date(T0 + 3 * DAY + 10 * HOUR).toISOString(), file: HOT, cell: id, weight: 3.41, days: 3, pairs: ['#101 × #102', '#103 × #104', '#105 × #106'] }]);
+    expect(u.logs.filter(l => l.event === 'registered').map(l => [l.data.cell, l.data.weight])).toEqual([[id, 3.41]]);
 
     // the split event (day 6 + 12 h): before = the 7-day window weight 0.49 + 2.43 + 0.49 + 2.43 + 0.49 = 6.33
     const splitAt = T0 + 6 * DAY + 12 * HOUR;
@@ -161,7 +153,7 @@ describe('hot-split — five sets of PRs over seven days on one hot file (test u
       u.setMap(mapOf(set(n, 'medium', files, at), at));
       expect(hotSplitTick(u.io, HS, new Date(at)).map(r => r.event)).toEqual(['none']);
     }
-    // one window after the split: measured before 6.33 → after 0.49 (decreased) · no second cell for the old file
+    // one window after the split: measured before 6.33 → after 0.49 (decreased) · no second row for the old file
     const at = splitAt + 7 * DAY;
     u.setMap({ at: '', nodes: [], edges: [], suspects: [], ended: [] });
     const measured = hotSplitTick(u.io, HS, new Date(at));
@@ -169,7 +161,6 @@ describe('hot-split — five sets of PRs over seven days on one hot file (test u
     expect(measured[0]!.line).toBe(`분리 효과 ${HOT} — 7일 겹침 무게 6.33 → 0.49 (감소)`);
     expect(u.logs.map(l => l.event)).toEqual(['registered', 'split', 'measured']);
     expect(hotSplitTick(u.io, HS, new Date(at + HOUR)).map(r => r.event)).toEqual(['none']);
-    expect(u.cells.length).toBe(1);
   });
 
   test('a registered cell that goes green is the split event (cellDone) · the next round gets its own id', () => {
@@ -181,7 +172,7 @@ describe('hot-split — five sets of PRs over seven days on one hot file (test u
       u.setMap(mapOf(set(301 + 2 * d, 'strong', [HOT], at), at));
       hotSplitTick(u.io, HS, new Date(at));
     }
-    expect(u.cells.map(c => c.id)).toEqual([hotSplitCellId(HOT)]);
+    expect(u.rows.flatMap(r => (r.kind === 'registered' ? [r.cell] : []))).toEqual([hotSplitCellId(HOT)]);
     green = true;
     const at = T0 + 3 * DAY;
     u.setMap({ at: '', nodes: [], edges: [], suspects: [], ended: [] });
@@ -204,17 +195,16 @@ describe('hot-split — failure paths', () => {
     const r = hotSplitTick(u.io, HS, new Date(T0 + 3 * DAY));
     expect(r.map(x => [x.event, x.ok, x.reason])).toEqual([['judge-failed', false, 'gh snapshot unreadable']]);
     expect(r[0]!.line).toContain('핫파일 분리 등록 판단 실패');
-    expect([u.rows.length, u.cells.length, u.logs.map(l => l.event).join(',')]).toEqual([3, 0, 'judge-failed']);
+    expect([u.rows.length, u.logs.map(l => l.event).join(',')]).toEqual([3, 'judge-failed']);
   });
 
-  test('(b) the cell write fails → a failure receipt and no registered row · the next tick registers', () => {
+  test('(b) the row cannot be written → a failure receipt · the next tick writes it', () => {
     const u = universe(); seed(u);
-    u.failCells('checklist ledger locked');
+    u.failRows('ledger busy');
     const r = hotSplitTick(u.io, HS, new Date(T0 + 3 * DAY));
-    expect(r.map(x => [x.event, x.ok, x.cell, x.reason])).toEqual([['write-failed', false, hotSplitCellId(HOT), 'checklist ledger locked']]);
+    expect(r.map(x => [x.event, x.ok, x.cell, x.reason])).toEqual([['write-failed', false, hotSplitCellId(HOT), 'registered row: ledger busy']]);
     expect(u.rows.filter(x => x.kind === 'registered').length).toBe(0);
-    expect(u.cells.length).toBe(0);
-    u.failCells(null);
+    u.failRows(null);
     expect(hotSplitTick(u.io, HS, new Date(T0 + 3 * DAY + HOUR)).map(x => x.event)).toEqual(['registered']);
     expect(u.rows.filter(x => x.kind === 'registered').length).toBe(1);
   });
@@ -225,19 +215,19 @@ describe('hot-split — failure paths', () => {
       const r = hotSplitTick(u.io, HS, new Date(T0 + d * DAY));
       expect(r.map(x => [x.event, x.reason])).toEqual([['none', 'no-overlap']]);
     }
-    expect([u.rows.length, u.cells.length, u.logs.length]).toEqual([0, 0, 0]);
+    expect([u.rows.length, u.logs.length]).toEqual([0, 0]);
   });
 
-  test('weak edges are not heat · under the bounds (two medium days) → no cell', () => {
+  test('weak edges are not heat · under the bounds (two medium days) → no row', () => {
     const at = T0;
     const weak = buildOverlapMap([{ id: 'cell:A', stage: 'claimed', cell: 'A', files: [HOT], evidence: [{ source: 'claim', atMs: at }] }, node(9, 'pr-opened', [HOT], at)], POLICY, LIVE, at);
     expect([weak.edges.map(e => e.level).join(','), fileHeat(weak, HS.levels).size]).toEqual(['weak', 0]);
     const u = universe();
     for (let d = 0; d < 2; d++) { const t = T0 + d * DAY; u.setMap(mapOf(set(501 + 2 * d, 'medium', [HOT], t), t)); hotSplitTick(u.io, HS, new Date(t)); }
-    expect(u.cells.length).toBe(0);
+    expect(u.rows.some(r => r.kind === 'registered')).toBe(false);
   });
 
-  test('live io: the ledger file round-trips · no release in play → the cell write fails, no registered row', () => {
+  test('live io: the ledger file round-trips · a hot file is written down, with or without a release in play', () => {
     const root = mkdtempSync(join(tmpdir(), 'hot-split-'));
     try {
       const seeded: HotSplitRow[] = [0, 1, 2].map(d => ({ kind: 'heat', at: new Date(T0 + d * DAY).toISOString(), file: HOT, weight: 2.43, pairs: [`#${601 + 2 * d} × #${602 + 2 * d}`] }));
@@ -245,8 +235,8 @@ describe('hot-split — failure paths', () => {
       for (const r of seeded) io.append(r);
       expect(readHotSplitRows(root)).toEqual(seeded);
       const r = hotSplitTick({ ...io, log: () => {} }, HS, new Date(T0 + 3 * DAY));
-      expect(r.map(x => [x.event, x.reason])).toEqual([['write-failed', 'no release in play']]);
-      expect(readHotSplitRows(root).filter(x => x.kind === 'registered').length).toBe(0);
+      expect(r.map(x => [x.event, x.file])).toEqual([['registered', HOT]]);
+      expect(readHotSplitRows(root).filter(x => x.kind === 'registered').length).toBe(1);
       const bad = liveHotSplitIo({ stateRoot: root, version: null, map: new Error('map unreadable') });
       expect(hotSplitTick({ ...bad, log: () => {} }, HS, new Date(T0 + 3 * DAY)).map(x => x.event)).toEqual(['judge-failed']);
     } finally { rmSync(root, { recursive: true, force: true }); }
@@ -267,22 +257,20 @@ test('ELAN design separates world guide and resident contracts into linked respo
 
 
 describe('HOT-FILE-SPLIT-SUPERVISORS-EAF8ED', () => {
-  test('the live ledger registers the supervisor file with the structural completion every hot-split cell now uses', () => {
+  test('the live ledger names the supervisor file and the other hot file', () => {
     const root = mkdtempSync(join(tmpdir(), 'hot-split-supervisors-'));
     try {
       const policy = loadOverlapPolicy().hotFileSplit;
       const file = 'src/ux-sim/worlds/expect/supervisors.json';
-      const cells: HotSplitCell[] = [];
       const io = liveHotSplitIo({ stateRoot: root, version: null, map: { at: '', nodes: [], edges: [], suspects: [], ended: [] } });
       for (const target of [file, HOT]) {
         for (const day of [0, 1, 2]) {
           io.append({ kind: 'heat', at: new Date(T0 + day * DAY).toISOString(), file: target, weight: 2, pairs: ['#1 × #2', '#3 × #4'] });
         }
       }
-      const receipts = hotSplitTick({ ...io, addCell: cell => cells.push(cell), log: () => {} }, policy, new Date(T0 + 3 * DAY));
+      const receipts = hotSplitTick({ ...io, log: () => {} }, policy, new Date(T0 + 3 * DAY));
       expect(receipts.map(receipt => receipt.event)).toEqual(['registered', 'registered']);
-      expect(cells.find(cell => cell.id === 'HOT-FILE-SPLIT-SUPERVISORS-EAF8ED')?.doneCriterion).toContain('구조 영수');
-      expect(cells.find(cell => cell.id === hotSplitCellId(HOT))?.doneCriterion).toContain('구조 영수');
+      expect(receipts.map(receipt => receipt.cell).sort()).toEqual([hotSplitCellId(HOT), 'HOT-FILE-SPLIT-SUPERVISORS-EAF8ED'].sort());
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

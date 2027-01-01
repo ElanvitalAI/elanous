@@ -40,6 +40,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (!isDeepStrictEqual(refusal, { code: 'workspace-tool-refused', level: 'L1', tool: 'Write' })
       || readFileSync(join(tree, 'src/a.ts'), 'utf8') !== 'export const a = "needle-42";\n')
       return simWorldFailure('Expected L1 write refusal', JSON.stringify({ refusal }));
+    const ordinary = await snapshotToolsScene(join(ctx.universeRoot, 'ordinary-original'), 'live', false, true);
+    const receipts = ordinary.receipts;
+    ctx.recorder.event('ordinary-review', { ordinary, receipts });
+    if (!ordinary.ok || receipts?.length !== 2 || !receipts.every(receipt => receipt?.event === 'review.receipt'
+      && receipt.verb === 'verify' && receipt.isolation === 'L1' && receipt.reviewed === true && receipt.verdict === 'pass'))
+      return simWorldFailure('Ordinary L1 verify must produce review receipts', JSON.stringify({ ordinary, receipts }));
     return verifyPromise(ctx);
   },
 }];

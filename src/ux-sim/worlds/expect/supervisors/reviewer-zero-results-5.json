@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEWER-ZERO-RESULTS-5": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The open zero-result alert remains open on unreviewed results and closes after a reviewed result arrives."
+    }
+  }
+}

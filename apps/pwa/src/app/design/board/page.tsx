@@ -6,7 +6,6 @@
 import { Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { DesignHome } from '@/components/design/DesignHome';
-import { DesignTabs } from '@/components/design/DesignTabs';
 import { DesignBoardScreen } from '@/components/design/DesignBoardScreen';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { canvasHref } from '@/lib/design/board-flow-view';
@@ -25,7 +24,6 @@ function DesignBoardRoute() {
   const runId = params.get('runId') || undefined;
   return (
     <div>
-      <DesignTabs active="board" />
       {id ? <SelectedBoard key={JSON.stringify([id, runId])} id={id} runId={runId} /> : <DesignHome />}
     </div>
   );

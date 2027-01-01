@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: STOP-NEVER-WAITS-FOR-THE-SERVICE
+    module: src/ux-sim/sim-world/nexus/stop-never-waits-for-the-service.ts

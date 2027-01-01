@@ -119,6 +119,8 @@ export interface CellSpec {
   /** Terminal cells: the daemon PTY (a `split-…` id) and what runs in it (null = the picker shows, no PTY yet). */
   readonly terminalId?: string;
   readonly launcher?: string | null;
+  /** The service started this shell for a team: the tile joins it and never starts a program by itself. */
+  readonly joined?: boolean;
   /** Split from this terminal cell, right or below it. */
   readonly split?: { readonly target: string; readonly direction: 'right' | 'down' };
   /** App cells: which app, its name, where it runs (an https address · checked when read back) and the devices allowed. */
@@ -655,7 +657,7 @@ export function writeCellState(state: CellState): string {
   return JSON.stringify({
     cells: state.cells.map((c) => ({
       id: c.id, kind: c.kind, ...(c.empty ? { empty: true } : {}), ...(c.poppedOut ? { poppedOut: true } : {}),
-      ...(c.terminalId ? { terminalId: c.terminalId, launcher: c.launcher ?? null, ...(c.split ? { split: c.split } : {}) } : {}),
+      ...(c.terminalId ? { terminalId: c.terminalId, launcher: c.launcher ?? null, ...(c.joined ? { joined: true } : {}), ...(c.split ? { split: c.split } : {}) } : {}),
       ...(c.kind === 'app' && c.app ? { app: c.app } : {}),
       ...(c.kind === 'screen' && c.screen ? { screen: c.screen } : {}),
     })),
@@ -680,7 +682,7 @@ export function readCellState(text: string | null, policy: DesktopCellLayoutPoli
     if (cells.length >= policy.cells.maxCells) break;
     seen.add(c.id);
     const terminal = c.kind === 'terminal' && typeof c.terminalId === 'string' && ID_RE.test(c.terminalId)
-      ? { terminalId: c.terminalId, launcher: isLauncherId(c.launcher) ? c.launcher : null }
+      ? { terminalId: c.terminalId, launcher: isLauncherId(c.launcher) ? c.launcher : null, ...(c.joined === true ? { joined: true } : {}) }
       : {};
     const app = c.kind === 'app' ? readAppCell(c.app) : undefined;
     if (c.kind === 'app' && !app) continue; // an app cell that does not say what to run is dropped

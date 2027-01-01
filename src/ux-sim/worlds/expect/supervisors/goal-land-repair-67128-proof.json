@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-67128-PROOF": {
+      "expect": "green",
+      "reason": "Spot requests converge and existing guardian host records remain available.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

@@ -30,6 +30,16 @@ describe('parseQuestionRequest — happy path', () => {
     expect(r.req.questions[0]!.options).toHaveLength(2);
   });
 
+  test('preserves a valid deadline and recommended option', () => {
+    const shape = okShape();
+    shape.expiresAt = '2026-12-29T20:00:00.000Z';
+    (shape.questions as any[])[0].recommendedIndex = 1;
+    const result = parseQuestionRequest(shape);
+    if (!result.ok) throw new Error(result.reason);
+    expect(result.req.expiresAt).toBe('2026-12-29T20:00:00.000Z');
+    expect(result.req.questions[0]!.recommendedIndex).toBe(1);
+  });
+
   test('includeOther defaults to true', () => {
     const r = parseQuestionRequest(okShape());
     if (r.ok !== true) throw new Error();

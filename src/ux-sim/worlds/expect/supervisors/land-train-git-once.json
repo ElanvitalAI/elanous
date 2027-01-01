@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-TRAIN-GIT-ONCE": {
+      "expect": "green",
+      "reason": "SCENE-AUTHOR-042B396ED5DBD88EA1BDAEFD: repeated train git checks of the same commit reuse the first answer without another git call, while a changed HEAD asks again",
+      "greenSince": "0.4.33"
+    }
+  }
+}

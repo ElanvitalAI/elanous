@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/EXCEL-REPORT-HAS-A-CALLER": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Windows action door reads and writes through a fake PowerShell and preserves the original workbook."
+    }
+  }
+}

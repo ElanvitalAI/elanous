@@ -158,7 +158,7 @@ export async function runTrainGateOnHost(input: TrainGateInput, runner: GateRemo
           changedFiles: input.changedFiles,
           deletedFiles: input.deletedFiles ?? [],
           scenarioTests,
-        })], installPwa: true, hostCap, ...(payloadFiles ? { payloadFiles } : {}),
+        })], installPwa: true, box: null, hostCap, ...(payloadFiles ? { payloadFiles } : {}),
       }, runner);
       outcome = mergeReturnedReceipts(outcome, receiptPath);
     } catch (error) {

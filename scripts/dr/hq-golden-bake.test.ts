@@ -285,7 +285,7 @@ describe('G4 bake + existing standby', () => {
   const seedStandby = () => writeFileSync(log, 'compute instances create hq-cloud --zone z\n');
   test('a stopped pre-G4 standby gets the hq-dr-restore SA and the startup-script/role metadata before it starts', () => {
     seedStandby();
-    const r = runScript(UP_SCRIPT, [], { FAKE_VM_SA: 'elanous-ops-automation@pearlplaygroud.iam.gserviceaccount.com', DR_HQ_DIR_NAME: 'elanous-hq' });
+    const r = runScript(UP_SCRIPT, [], { FAKE_VM_SA: 'elanous-ops-automation@example-project.iam.gserviceaccount.com', DR_HQ_DIR_NAME: 'elanous-hq' });
     expect(r.rc).toBe(0);
     expect(r.last.ready).toBe(true);
     const sa = r.calls.indexOf('instances set-service-account hq-cloud');
@@ -294,7 +294,7 @@ describe('G4 bake + existing standby', () => {
     expect(sa).toBeGreaterThan(-1); // 출처: 내부 문서 `HQ-STANDBY-SWITCH` (indexOf found)
     expect(md).toBeGreaterThan(sa);
     expect(start).toBeGreaterThan(md);
-    expect(r.calls).toContain('--service-account hq-dr-restore@pearlplaygroud.iam.gserviceaccount.com');
+    expect(r.calls).toContain('--service-account hq-dr-restore@example-project.iam.gserviceaccount.com');
     expect(r.calls).toMatch(/add-metadata hq-cloud .*elanous-role=hq-cloud-hq.*--metadata-from-file startup-script=\S*hq-cloud-startup\.sh/);
   });
   test('a standby whose metadata update fails is not ready and is not started', () => {
@@ -322,7 +322,7 @@ describe('hq-cloud-up.sh readiness', () => {
   test('G4: a new VM gets the hq-dr-restore SA, the startup-script and the mirrored role attribute', () => {
     const r = runScript(UP_SCRIPT, ['--image', 'elanous-hq-golden-x'], { DR_HQ_DIR_NAME: 'elanous-hq' });
     expect(r.rc).toBe(0);
-    expect(r.calls).toContain('--service-account hq-dr-restore@pearlplaygroud.iam.gserviceaccount.com');
+    expect(r.calls).toContain('--service-account hq-dr-restore@example-project.iam.gserviceaccount.com');
     expect(r.calls).toContain('elanous-role=hq-cloud-hq');
     expect(r.calls).toContain('elanous-hq-dir=elanous-hq');
     expect(r.calls).toMatch(/--metadata-from-file startup-script=\S*hq-cloud-startup\.sh/);
@@ -355,7 +355,7 @@ describe('hq-cloud-up.sh readiness', () => {
     const r = runScript(UP_SCRIPT, ['--image', 'elanous-hq-golden-x'], { DR_HQ_DIR_NAME: 'elanous-hq', GOLDEN_USER: 'u1' });
     expect(r.rc).toBe(0);
     expect(r.last).toMatchObject({ ready: true, tailnet: 'hq-cloud' });
-    expect(r.calls).toContain('join hq-cloud pearlplaygroud asia-northeast3-a u1 elanous-hq');
+    expect(r.calls).toContain('join hq-cloud example-project asia-northeast3-a u1 elanous-hq');
   });
   test('DR-GOLDEN-DAILY-REVIVE: a missing join hook is not ready (never «pending» and ready)', () => {
     const r = runScript(UP_SCRIPT, ['--image', 'elanous-hq-golden-x'], { DR_TAILNET_JOIN: join(dir, 'no-join') });
@@ -378,7 +378,7 @@ describe('hq-cloud-up.sh readiness', () => {
   test('the warm standby VM runs as the restore identity, not the creator SA (DR-1213 G1)', () => {
     const r = runScript(UP_SCRIPT, ['--provision', '--image', 'elanous-hq-golden-x']);
     expect(r.rc).toBe(0);
-    expect(r.calls).toMatch(/instances create hq-cloud .*--service-account hq-dr-restore@pearlplaygroud\.iam\.gserviceaccount\.com/);
+    expect(r.calls).toMatch(/instances create hq-cloud .*--service-account hq-dr-restore@example-project\.iam\.gserviceaccount\.com/);
     writeFileSync(log, ''); // Each independent creation starts with an empty fake cloud.
     const otherProject = runScript(UP_SCRIPT, ['--provision', '--image', 'elanous-hq-golden-x'], { DR_GCP_PROJECT: 'other-project' });
     expect(otherProject.rc).toBe(0);

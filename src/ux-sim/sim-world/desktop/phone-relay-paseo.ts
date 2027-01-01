@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SimWorldScenario } from '../types.js';
+import { matchTempToken } from '../../../auth/temp-tokens.js';
 import { ensureAdminToken } from '../../../auth/token-store.js';
 import { registerPwaInstance } from '../../../cli/pwa-registry.js';
 import { resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
@@ -45,7 +46,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         handleRequest(request) { seenAuth = request.headers.get('authorization') ?? undefined; return new Response('ok-from-host'); },
       });
 
-      const expectedAuth = `Bearer ${ensureAdminToken({ configDir })}`;
+      const owner = ensureAdminToken({ configDir });
       writeFileSync(join(configDir, 'config.json'), JSON.stringify({
         nexus: { relay: { enabled: true, url: `ws://127.0.0.1:${relay.port}` } },
       }));
@@ -55,13 +56,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       }, { registryPath: join(configDir, 'pwa-registry.json') });
       const issue = (...flags: string[]) => spawnElanousSync([
         '--config-dir', configDir, 'phone', 'link', '--no-qr', ...flags,
-      ], { stateDir: configDir, env: { NODE_ENV: 'test', HOME: root, PATH: process.env.PATH }, encoding: 'utf8', timeout: 10000 });
-      const issued = issue();
+      ], { stateDir: configDir, env: { NODE_ENV: 'test', HOME: join(root, 'home'), PATH: process.env.PATH }, encoding: 'utf8', timeout: 10000 });
+      const issued = issue('--relay'); // whatever this test computer has of a private network
       const line = issued.stdout?.toString().split(/\r?\n/).find(s => s.startsWith('elanous://connect?'));
-      if (issued.status !== 0 || !line) return { ok: false, diff: `phone link failed (exit ${issued.status})` };
+      if (issued.status !== 0 || !line) return { ok: false, diff: `phone link failed (exit ${issued.status}): ${issued.stderr?.toString().trim().split('\n')[0]?.slice(0, 200)}` };
       const link = new URL(line).searchParams;
       const token = link.get('token');
       if (!token || !link.get('relay') || !link.get('key')) return { ok: false, diff: 'incomplete CLI relay link' };
+      // The phone gets a key that ends within a day, never the key of the owner.
+      if (token === owner || !matchTempToken(token)) return { ok: false, diff: 'the relay link does not carry a key of its own' };
+      const expectedAuth = `Bearer ${token}`;
       const conflict = issue('--simulator', '--relay');
       if (conflict.status !== 1 || !conflict.stderr.includes('--simulator') || !conflict.stderr.includes('--relay')
         || conflict.stdout.includes('elanous://connect?')) return { ok: false, diff: 'expected simulator/relay conflict' };

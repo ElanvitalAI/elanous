@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-FLEET-CARD-IS-TAKEN-BY-THE-DOOR": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Cards for a hand reach the real board with a proof line, and cause cells promise the observed before and after."
+    }
+  }
+}

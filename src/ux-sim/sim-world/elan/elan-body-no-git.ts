@@ -1,4 +1,4 @@
-// SIM-WORLD elan · ELAN-BODY-NO-GIT-WORKDIR — the single-machine user's path (12-04 installed build aws2: from a plain folder every KD
+// SIM-WORLD elan · ELAN-BODY-NO-GIT-WORKDIR — the single-machine user's path (12-04 installed build aws2: from a plain folder every demo
 // and research-brief body was refused «run inside a git checkout», and the same refusal spent all 10 runs without telling anyone).
 //   ELAN-BODY-NO-GIT: a document Elan in a plain folder (no .git anywhere) grows its body in its own contract dir on the real
 //     child-harness driver — git is never called, the envelope is delivered; only a code (PR) body still needs a checkout.

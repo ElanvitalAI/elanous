@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-FC5432349F60-PROOF": {
+      "expect": "green",
+      "reason": "Capacity admission compiles and its real admission tests pass.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

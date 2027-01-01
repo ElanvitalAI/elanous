@@ -25,7 +25,7 @@ export function TidyEdge({ id, data, selected, markerEnd, style, interactionWidt
       {route.label && (
         <EdgeLabelRenderer>
           <div data-testid={`edge-label-${route.from}-${route.to}`} data-edge-family={route.family} data-edge-requires={(route.requires ?? []).join(',')}
-            className="nodrag nopan pointer-events-none absolute whitespace-nowrap rounded-full border px-1.5 font-mono text-[12px] leading-[18px]"
+            className="nodrag nopan pointer-events-none absolute whitespace-nowrap rounded-full border px-1.5 font-mono text-xs leading-[18px]"
             style={{
               transform: `translate(-50%, -50%) translate(${route.label.x}px, ${route.label.y}px)`,
               width: route.label.width,
@@ -54,7 +54,7 @@ export function RunExitPill({ route, runExit }: { route: Pick<RoutedEdge, 'label
   const at = runExitAnchor(route);
   return (
     <div data-testid={`edge-run-exit-${route.from}-${route.to}`}
-      className="nodrag nopan pointer-events-none absolute whitespace-nowrap rounded bg-primary/15 px-1 font-mono text-[10px] text-primary"
+      className="nodrag nopan pointer-events-none absolute whitespace-nowrap rounded bg-primary/15 px-1 font-mono text-[11px] text-primary"
       style={{ transform: `translate(-50%, 0) translate(${at.x}px, ${at.y}px)` }}>
       ⟶ {runExit}
     </div>

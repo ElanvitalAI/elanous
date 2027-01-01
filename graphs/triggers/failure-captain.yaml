@@ -1,0 +1,38 @@
+# FAILURE-CASES-GET-A-CAPTAIN: RECOVERY's repair captain. Every 10 minutes on the HQ: when open mass cases or goals under `cause-first` have no
+# repair at work, one captain groups them by cause, one elan takes each group, another checks its answer, and only a confirmed cause becomes an
+# ordinary fleet goal. With nothing to do the round ends without a brain. One round at a time; what it leaves is on the failure rows.
+# Limits: graphs/policies/failure-inbox.yaml captain. See it: eln fail ls --cases.
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: failure-captain
+  version: 1.0.0
+  layer: flow
+  purpose: Repeated failures are repaired by a captain and several elans
+cap: L3
+supervisors:
+  - { ref: 'loop:run-doctor@1', role: primary, scope: run, authority: [ repair, hitl ] }
+loop:
+  title: Repair captain (repeated failures, one cause, one checked repair goal)
+  root: 판정국
+  managed_by: trigger-registry
+  description: >-
+    Groups the open repeated failures by cause, finds and checks each cause against main, and sends one fleet goal for each. A landed repair closes its cases and frees the goals behind them.
+  owner: RUN-DOCTOR
+  scope: hq
+  trigger:
+    cron: '4,14,24,34,44,54 * * * *'
+  goal:
+    kind: file-mtime
+    path: '{stateRoot}/failure-captain.json'
+  failure:
+    goal_deadline_min: 70 # recipe failure-captain-round 65 min plus margin
+    max_attempts: 1
+    backoff_sec: [ 120 ]
+entry: round
+terminal: [ done, failed ]
+nodes:
+  - { id: round, type: agent, recipe: 'cmd:failure-captain-round', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
+edges:
+  - { from: round, on: outcome, map: { ok: done, idle: done, busy: done, fail: failed, error: failed } }

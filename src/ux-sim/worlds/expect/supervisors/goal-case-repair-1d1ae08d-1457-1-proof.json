@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-1D1AE08D-1457-1-PROOF": {
+      "expect": "green",
+      "reason": "Current Main RED evidence reaches the episode and repair, then closes on green.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

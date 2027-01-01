@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-57B7083110-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "CAUSE-ELSEWHERE-57B7083110-REST-OPEN",
+      "reason": "Unspecified mode returns the completed answer; explicit background still returns a ticket."
+    }
+  }
+}

@@ -2,13 +2,18 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import { useWords } from '@/lib/screen-words';
+import { askWhereTo } from '@/lib/share-into';
+import { receivedItems } from '@/lib/share-received';
 import { useDaemon } from '@/components/providers/DaemonProvider';
 import { takeSharedPayload, acknowledgeSharedPayloadFiles, markSharedPayloadProgress, readSharedPayloadProgress, readSharedPayloadReceipt, withSharedPayloadLock, ShareLockUnavailableError } from '@/lib/share-target-store';
-import { saveSharedScraps, ScrapsUnavailableError, type SavedScrapReceipt } from '@/lib/share-scraps';
+import { keptHere, saveSharedScraps, ScrapsUnavailableError, type SavedScrapReceipt } from '@/lib/share-scraps';
 
-type State = { phase: 'loading' | 'saving' | 'saved' | 'failed'; message: string; saved: string[]; failed: string[] };
+type State = { phase: 'loading' | 'choosing' | 'sent' | 'saving' | 'saved' | 'failed'; message: string; saved: string[]; failed: string[] };
 
-async function verifiedSavedArticle(baseUrl: string, id: string): Promise<SavedScrapReceipt | null> {
+async function verifiedSavedArticle(baseUrl: string, id: string, daemonToken?: string): Promise<SavedScrapReceipt | null> {
+  const kept = await keptHere({ baseUrl, daemonToken }, id);
+  if (kept) return kept;
   const response = await fetch(new URL('/v1/scraps', baseUrl), { credentials: 'include' });
   if (!response.ok) return null;
   const value: unknown = await response.json();
@@ -19,8 +24,24 @@ async function verifiedSavedArticle(baseUrl: string, id: string): Promise<SavedS
     && /^https?:\/\//.test(scrap.raw.url) ? scrap : null;
 }
 
+/** Opens the share window for what arrived. It stays on the phone until it was sent or kept. False: this page has no such window. */
+async function whereTo(id: string, say: (phase: 'choosing' | 'sent' | 'failed', message: string) => void): Promise<boolean> {
+  const payload = await takeSharedPayload(id, { drain: false }).catch(() => null);
+  const items = payload && !payload.missingFiles?.length ? receivedItems(payload) : [];
+  if (!payload || !items.length) { say('failed', '공유 내용을 찾지 못했습니다. 다시 공유해 주세요.'); return true; }
+  say('choosing', '어디로 보낼지 골라 주세요. 고르기 전에는 이 기기에만 있어요.');
+  return askWhereTo({ items, id, sent: (how) => {
+    void acknowledgeSharedPayloadFiles(id, payload.fileKeys).catch(() => undefined);
+    const url = new URL(window.location.href); url.searchParams.delete('shared'); window.history.replaceState(window.history.state, '', url);
+    say('sent', how === 'kept' ? '갈무리했어요.' : '보냈어요.');
+  } });
+}
+
 export default function ShareReceivedPage() {
   const { config, sessionId } = useDaemon();
+  const t = useWords();
+  // SHARE-INTO-CHAT-AND-ROOM — the person says where it goes; «Saved» is one of the places (`to=scrap` keeps it at once, as before).
+  const [scrap, setScrap] = useState(false);
   const [state, setState] = useState<State>({ phase: 'loading', message: '공유 내용을 읽는 중…', saved: [], failed: [] });
   const [shareId, setShareId] = useState<string | null>(null);
   const [article, setArticle] = useState<SavedScrapReceipt | null>(null);
@@ -49,13 +70,13 @@ export default function ShareReceivedPage() {
     setShareId(id);
     if (!id && savedId && config.baseUrl) {
       setArticle(null);
-      void verifiedSavedArticle(config.baseUrl, savedId).then((receipt) => {
+      void verifiedSavedArticle(config.baseUrl, savedId, config.token).then((receipt) => {
         if (!mounted.current || !active) return;
         setArticle(receipt);
         setState(receipt
-          ? { phase: 'saved', message: '스크랩에 저장했습니다.', saved: ['링크'], failed: [] }
-          : { phase: 'failed', message: '회원 스크랩을 찾지 못했습니다.', saved: [], failed: [] });
-      }).catch(() => { if (mounted.current && active) setState({ phase: 'failed', message: '회원 스크랩을 불러오지 못했습니다.', saved: [], failed: [] }); });
+          ? { phase: 'saved', message: '갈무리했습니다.', saved: ['링크'], failed: [] }
+          : { phase: 'failed', message: '갈무리한 것을 찾지 못했습니다.', saved: [], failed: [] });
+      }).catch(() => { if (mounted.current && active) setState({ phase: 'failed', message: '갈무리한 것을 불러오지 못했습니다.', saved: [], failed: [] }); });
       return () => { active = false; };
     }
     if (id && !config.baseUrl) {
@@ -67,6 +88,11 @@ export default function ShareReceivedPage() {
       else if (inFlight.current !== id || inFlightScope.current !== scope) pendingScope.current = scope;
       return () => { active = false; };
     }
+    if (!scrap && query.get('to') !== 'scrap') {
+      void whereTo(id, (phase, message) => { if (mounted.current && active) setState({ phase, message, saved: [], failed: [] }); })
+        .then((opened) => { if (!opened && mounted.current && active) setScrap(true); }); // no window on this page: kept as before, nothing is lost
+      return () => { active = false; };
+    }
     inFlight.current = id;
     inFlightScope.current = scope;
     void (async () => {
@@ -75,14 +101,14 @@ export default function ShareReceivedPage() {
         const payload = await takeSharedPayload(id, { drain: false });
         if (!payload) throw new Error('공유 내용을 찾지 못했습니다. 다시 공유해 주세요.');
         if (payload.missingFiles?.length) throw new Error(`공유 파일을 읽지 못했습니다: ${payload.missingFiles.join(', ')}. 다시 공유해 주세요.`);
-        if (mounted.current && currentScope.current === scope) setState({ phase: 'saving', message: '스크랩에 저장하는 중…', saved: [], failed: [] });
+        if (mounted.current && currentScope.current === scope) setState({ phase: 'saving', message: '갈무리하는 중…', saved: [], failed: [] });
         const completed = new Set(await readSharedPayloadProgress(id));
         const priorReceipt = completed.has('url') ? await readSharedPayloadReceipt(id, 'url') : null;
         // Legacy progress stored only a marker. Replaying the same idempotency key
         // recovers the server's persisted ID without creating another scrap.
         if (completed.has('url') && !priorReceipt) completed.delete('url');
-        let articleReceipt = priorReceipt ? await verifiedSavedArticle(config.baseUrl, priorReceipt.id) : null;
-        if (priorReceipt && !articleReceipt) throw new Error('현재 회원의 저장된 스크랩을 찾지 못했습니다.');
+        let articleReceipt = priorReceipt ? await verifiedSavedArticle(config.baseUrl, priorReceipt.id, config.token) : null;
+        if (priorReceipt && !articleReceipt) throw new Error('현재 회원이 갈무리한 것을 찾지 못했습니다.');
         const result = await saveSharedScraps(payload, {
           baseUrl: config.baseUrl,
           daemonToken: config.token,
@@ -103,7 +129,7 @@ export default function ShareReceivedPage() {
         }
         if (mounted.current && currentScope.current === scope) setState({
           phase: result.failed.length ? 'failed' : 'saved',
-          message: result.failed.length ? '일부 스크랩을 저장하지 못했습니다. 다시 시도할 수 있습니다.' : '스크랩에 저장했습니다.',
+          message: result.failed.length ? '일부를 갈무리하지 못했습니다. 다시 시도할 수 있습니다.' : '갈무리했습니다.',
           saved: result.saved, failed: result.failed,
         });
         });
@@ -124,10 +150,10 @@ export default function ShareReceivedPage() {
       }
     })();
     return () => { active = false; };
-  }, [config.baseUrl, config.token, retry, sessionId]);
+  }, [config.baseUrl, config.token, retry, scrap, sessionId]);
 
   return <main className="mx-auto flex w-full max-w-lg flex-col gap-4 px-5 py-12">
-    <h1 className="text-2xl font-semibold">공유 스크랩</h1>
+    <h1 className="text-2xl font-semibold">{state.phase === 'choosing' || state.phase === 'sent' ? '엘라누스로 보내기' : '갈무리'}</h1>
     <p role="status">{state.message}</p>
     {state.saved.length > 0 && <p className="text-sm text-muted-foreground">저장됨: {state.saved.join(', ')}</p>}
     {state.phase === 'saved' && article?.raw.url && <section aria-label="저장한 기사" data-scrap-id={article.id} className="rounded-lg border p-4">
@@ -136,9 +162,10 @@ export default function ShareReceivedPage() {
     </section>}
     {state.failed.length > 0 && <ul className="list-disc pl-5 text-sm text-destructive">{state.failed.map((item) => <li key={item}>{item}</li>)}</ul>}
     <div className="flex gap-3">
+      {state.phase === 'choosing' && <button type="button" data-el="share.received.choose" onClick={retrySave} className="min-h-12 w-full rounded-lg bg-primary px-4 text-base text-primary-foreground sm:w-auto">{t('Choose where it goes')}</button>}
       {state.phase === 'failed' && <button type="button" onClick={retrySave} className="rounded-md bg-primary px-4 py-2 text-primary-foreground">다시 시도</button>}
-      {state.phase === 'saved' && <Link href={article ? `/scraps?selected=${encodeURIComponent(article.id)}` : '/scraps'} className="rounded-md bg-primary px-4 py-2 text-primary-foreground">저장한 스크랩 보기</Link>}
-      {(state.phase === 'failed' || state.phase === 'saved') && <Link href={state.phase === 'failed' && shareId ? `/chat?shared=${encodeURIComponent(shareId)}` : '/chat'} className="rounded-md border px-4 py-2">채팅으로</Link>}
+      {state.phase === 'saved' && <Link href={article ? `/scraps?selected=${encodeURIComponent(article.id)}` : '/scraps'} className="rounded-md bg-primary px-4 py-2 text-primary-foreground">갈무리 보기</Link>}
+      {(state.phase === 'failed' || state.phase === 'saved' || state.phase === 'sent') && <Link href={state.phase === 'failed' && shareId ? `/chat?shared=${encodeURIComponent(shareId)}` : '/chat'} className="rounded-md border px-4 py-2">채팅으로</Link>}
     </div>
   </main>;
 }

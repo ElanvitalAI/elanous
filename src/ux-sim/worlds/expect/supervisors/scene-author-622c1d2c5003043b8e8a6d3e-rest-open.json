@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-AUTHOR-622C1D2C5003043B8E8A6D3E-REST-OPEN": {
+      "expect": "red",
+      "reason": "The existing real notes-public case does not block a note without a Windows measurement table; the named supervisor entry and revert contract are unproven.",
+      "redReason": "missing Windows measurement table did not block the public note"
+    }
+  }
+}

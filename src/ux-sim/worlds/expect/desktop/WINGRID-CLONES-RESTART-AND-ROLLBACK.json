@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINGRID-CLONES-RESTART-AND-ROLLBACK": {
+      "expect": "green",
+      "greenSince": "2026-12-21 WINGRID-CLONES-RESTART-AND-ROLLBACK",
+      "reason": "Office CLI on a synthetic carrier overlaps readiness, retains four snapshots after one member fails twice, and exercises rollback and restart."
+    }
+  }
+}

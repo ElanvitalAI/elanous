@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-F81FE916FACBCAA23C7C-1880-PROOF": {
+      "expect": "green",
+      "reason": "A failed capsule is placed again and its open PR harvested.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

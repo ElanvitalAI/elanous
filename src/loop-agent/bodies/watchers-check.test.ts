@@ -128,6 +128,35 @@ describe('watchers-check sim: a KPI roll-up — the registry refires, this agent
     const r = await tickAgent(h.card, h.body, h.ports, T0);
     expect(r.kpi).toBeNull(); expect(r.acted).toEqual([]);
   });
+  test('retired -agent trigger ids exclude both the v2 card and its loop:<id> beat (#66138)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'wc-retired-agent-'));
+    const card = graphCard('watchers-check-agent');
+    const memory = fileAgentMemory(root, card.id, card.supervisor);
+    const posts: Array<{ key: string; to: string; body: string }> = [];
+    const ports: AgentPorts = {
+      memory, post(key, to, body) { posts.push({ key, to, body }); return posts.length; },
+      beat: () => {}, speak: () => {}, llm: null,
+    };
+    const t = T0.getTime();
+    const deps: WatchersCheckDeps = {
+      beats: () => [
+        beat('trigger-tick', t - M, 2),
+        beat('release-graph-tick', t - M, 2),
+        beat('res-patrol', t - M, 5),
+        beat('loop:brd', t - M, 10),
+        beat('loop:admin', t - 90 * M, 1440),
+      ],
+      sourceHead: () => null,
+      cardIds: () => ['brd', 'admin', 'rail-canary'],
+      triggerIds: () => new Set(['brd-agent']),
+      retiredIds: () => new Set(['admin-agent', 'rail-canary-agent']),
+    };
+    const body = createBody({ stateRoot: root, card }, deps);
+    const r = await tickAgent(card, body, ports, T0);
+    expect(r.kpi).toBe(0);
+    expect(r.kpiOk).toBe(true);
+    expect(r.acted).toEqual([]);
+  });
 });
 
 function fakeLlm(): VoiceLlm {

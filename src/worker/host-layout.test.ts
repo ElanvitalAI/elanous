@@ -65,6 +65,12 @@ describe('host layout resolver', () => {
     expect(hostPath('universes')).toBe('~/.elanous-remote-universes');
     expect(hostPath('hq', { id: 'state' })).toBe('~/.elanous-hqstate');
     expect(hostPath('hq', { id: 'holder' })).toBe('~/.elanous-hq-holder');
-    expect(hostPath('evidence', { owner: 'HAND-11', id: 'pr1' })).toBe('~/elanous/evidence/HAND-11/pr1');
+    expect(hostPath('evidence', { owner: 'HAND-11', id: 'pr1' })).toBe('~/elanous/work/HAND-11/out/pr1');
+    // owner first: everything of one owner lies under work/<owner>/, and a job may not take a fixed folder's name
+    expect(hostPath('worktrees', { owner: 'OP', id: 'pr7' })).toBe('~/elanous/work/OP/worktrees/pr7');
+    expect(hostPath('tmp', { owner: 'OP' })).toBe('~/elanous/work/OP/tmp');
+    expect(hostPath('work', { owner: 'OP', id: 'one-root' })).toBe('~/elanous/work/OP/one-root');
+    expect(() => hostPath('work', { owner: 'OP', id: 'tmp' })).toThrow(/fixed folder/);
+    expect(() => hostPath('worktrees', { id: 'pr7' })).toThrow(/in order/);
   });
 });

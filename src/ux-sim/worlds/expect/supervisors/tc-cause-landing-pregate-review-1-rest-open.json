@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-CAUSE-LANDING-PREGATE-REVIEW-1-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Synthetic audit and desk paths retain review behavior; live audits remain separately measured"
+    }
+  }
+}

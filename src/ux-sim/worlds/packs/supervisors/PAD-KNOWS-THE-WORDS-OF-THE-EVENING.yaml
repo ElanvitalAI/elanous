@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PAD-KNOWS-THE-WORDS-OF-THE-EVENING
+    module: src/ux-sim/sim-world/supervisors/PAD-KNOWS-THE-WORDS-OF-THE-EVENING.ts

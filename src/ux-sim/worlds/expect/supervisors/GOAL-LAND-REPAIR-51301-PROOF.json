@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-51301-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "The repaired brain-door head pins main conflicts and pregate red, then lands once from a same-head green receipt."
+    }
+  }
+}

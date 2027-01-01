@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-76F41C79AA": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The chat entry routes typed steering to the active two-computer run."
+    }
+  }
+}

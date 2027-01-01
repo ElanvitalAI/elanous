@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64143-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-64143-PROOF",
+      "reason": "BRD measures first-try PR share including commit outcomes, excludes human/authority blockers, returns null on unreadable ledgers, and win office commands register cleanly with main."
+    }
+  }
+}

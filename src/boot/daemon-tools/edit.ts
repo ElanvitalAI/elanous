@@ -39,6 +39,7 @@ import { debug } from '../../debug/log.js';
 import { getSessionBoundary } from '../../session/working-dir.js';
 
 import { resolveSafe } from './path-guard.js';
+import { handFileReject } from '../../shell-primitive/hand-files.js';
 import { ToolSafetyError, type DaemonToolDispatchCtx } from './types.js';
 
 export const EDIT_MAX_BYTES = 10 * 1024 * 1024; // 10 MB — parity with Read
@@ -123,6 +124,8 @@ export async function dispatchEdit(
     }
   }
   const safe = resolveSafe(args.file_path, ctx.cwd);
+  const hands = handFileReject(safe); // the files of the person's stop
+  if (hands) throw new ToolSafetyError('sensitive', hands);
   const stat = await fsp.stat(safe);
   if (!stat.isFile()) {
     throw new ToolSafetyError('path-traversal', `${args.file_path} is not a regular file`);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/REST-CATCH-UP": {
+      "expect": "green",
+      "greenSince": "REST-CATCH-UP",
+      "reason": "Ended goals on the list take their open conditions, ten a round, and each gets one open cell; a goal that runs again, ended with another head, named its rest or has a next body is passed over with the reason."
+    }
+  }
+}

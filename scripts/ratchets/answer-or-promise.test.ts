@@ -18,7 +18,10 @@ const AT_ONCE: Readonly<Record<string, string>> = {
   'src/cli/member-key-token-cli.ts': 'an operator at the old file; refuses where the member database is set',
   'src/nexus/members/member-connect-deletion-child.ts': 'a second process of a test, on the old file',
   'src/relay/relay-self-enroll-fixture.ts': 'a fixture of a test, on the old file',
-  'src/nexus/members/cloud-secret-vault.ts': NOBODY, 'src/nexus/members/member-file-secure-open.ts': NOBODY, 'src/nexus/members/member-file-space.ts': NOBODY,
+  'src/nexus/members/cloud-secret-vault.ts': NOBODY,
+  'src/nexus/members/member-files-store.ts': 'files of members beside the old file; members-api.ts makes it only where the member database is not set',
+  'src/nexus/members/member-file-secure-open.ts': 'the quota ledger of member-files-store.ts',
+  'src/nexus/members/member-file-space.ts': 'the folder and its bytes for member-files-store.ts',
 };
 
 test('MEMBER-SERVER-WAITS: shipped code that takes the store as answering at once is on a list, and the uncalled ones stay uncalled', () => {

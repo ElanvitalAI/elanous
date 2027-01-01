@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BLOCKED-IS-NOT-AN-ANSWER": {
+      "expect": "green",
+      "greenSince": "0.4.32 BLOCKED-IS-NOT-AN-ANSWER",
+      "reason": "When every provider refuses, a program that asked gets an error and stores nothing; a person who reads the answer still sees why."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CHILD-HARNESS-UNION-MEMBER-RECEIPTS": {
+      "expect": "green",
+      "reason": "Child harness carries CHILD-HARNESS-UNION-MEMBER slices and receipts with preserved association; non-Linux runner is recorded as not-measured.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

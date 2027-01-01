@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: OFFICE-RETRY-STARTS-AT-THE-FAILED-STAGE
+    module: src/ux-sim/sim-world/ops/office-retry-starts-at-the-failed-stage.ts

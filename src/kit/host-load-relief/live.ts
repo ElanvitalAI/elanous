@@ -11,9 +11,9 @@ import { auditReap, killExact, readLocalRegistry, remoteRegistry, runShell, with
 import { activeHolds, activeHostClamps, readClamps, readHostClamps, releaseHold, releaseHostClamps, releaseStageClamps, writeClamp, writeHold, writeHostClamp } from '../res-organs/index.js';
 import { parseReliefPolicy, PROC_TABLE_CMD, runHostLoadRelief, type ReliefHostIn, type ReliefPolicy, type ReliefPorts, type ReliefResult, type ReliefRow, type ReliefState } from './index.js';
 
-export const RELIEF_POLICY_FILE = 'host-load-relief.yaml';
+import { reliefHome, RELIEF_POLICY_FILE } from './paths.js';
+export { reliefHome, RELIEF_POLICY_FILE } from './paths.js';
 export const reliefPolicyPath = (): string => resolve(import.meta.dir, '../../../graphs/policies', RELIEF_POLICY_FILE);
-export const reliefHome = (stateRoot: string): string => join(stateRoot, 'loop-agents', 'guardian');
 export const reliefStatePath = (stateRoot: string): string => join(reliefHome(stateRoot), 'host-load-relief.json');
 export const reliefLedgerPath = (stateRoot: string): string => join(reliefHome(stateRoot), 'host-load-relief.jsonl');
 /** The marker every drain this organ writes carries — release lifts only rows with it. */

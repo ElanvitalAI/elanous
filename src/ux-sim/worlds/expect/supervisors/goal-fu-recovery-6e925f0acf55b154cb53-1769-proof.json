@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-6E925F0ACF55B154CB53-1769-PROOF": {
+      "expect": "red",
+      "reason": "The deployed trigger command and its failure evidence have not been supplied; the runtime-root fixture alone cannot prove recovery.",
+      "redReason": "actual deployed trigger command and failure evidence unavailable"
+    }
+  }
+}

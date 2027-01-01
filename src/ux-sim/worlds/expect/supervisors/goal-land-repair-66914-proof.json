@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66914-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-66914",
+      "reason": "Default and background execution coexist with remote overflow admission and completion."
+    }
+  }
+}

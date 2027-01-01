@@ -46,6 +46,9 @@ body:
     heartbeat_every_min: 5
     subject_lost_ticks: 3
     recent_min: 1440
+    latest_late_firings: 3
+    no_action_reason_max_chars: 600 # Bound repeated breach detail in each tick's case row.
+    cases_rotate_mb: 30 # Rotate before the sweep's 40 MiB limit; archives retain all case rows.
 entry: tick
 terminal: [ done, failed ]
 nodes:

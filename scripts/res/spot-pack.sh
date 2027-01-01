@@ -5,6 +5,8 @@
 #   spot-pack.sh boot  <user data file> <commit> <source checkout> → the boot lines for that offer (stdin) · fetch before the firewall closes the bucket
 #   spot-pack.sh make  <host> <bucket> <region> <commit> <source checkout> <signed for s> <keep days> → {"pack","bytes"}
 #   spot-pack.sh ensure <bucket> <region> <commit> <source checkout> <signed for s> <keep days> <host…> → one pack for every kind among the hosts
+# A host written «reserved:<name>» gets no other work. It makes a pack only when no page is built or tested on it, one at a time (12-29: the last
+# arm server was reserved, and for 19 hours no arm pack was made and nobody saw it).
 # The box of a pack is the CPU kind and the libc version: compiled modules run on that kind only. HQ makes no pack and carries none.
 # A pack holds no login and no key: files named like one, and text that looks like one outside the committed source, refuse it.
 # The URLs are secrets: never print them elsewhere.
@@ -12,7 +14,8 @@ set -u -o pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 die() { echo "spot pack: $*" >&2; exit 1; }
 s3() { timeout 60 aws s3 "$@" --region "$region" --only-show-errors; }
-list() { timeout 30 aws s3api list-objects-v2 --bucket "$bucket" --prefix spot-source/pack- --region "$region" --query 'Contents[].[LastModified,Key]' --output text 2>/dev/null; }
+kinds() { list | sed -nE 's#^([0-9][^[:space:]]*)[[:space:]]+spot-source/pack-([a-z0-9_]+-[0-9.]+)-([0-9a-f]{40})-.*#kind \2 \1 \3#p' | sort -k3,3 | awk '{r[$2]=$0} END {for (k in r) print r[k]}'; }   # the newest pack of each kind of machine
+list() { timeout 45 aws s3api list-objects-v2 --bucket "$bucket" --prefix spot-source/pack- --region "$region" --query 'Contents[].[LastModified,Key]' --output text 2>/dev/null; }
 rsh() { local t=$1; shift; timeout "$t" ssh -o BatchMode=yes -o ConnectTimeout=10 "$@"; }
 want_ok() { [[ $bucket =~ ^[a-z0-9.-]+$ && $region =~ ^[a-z0-9-]+$ && $want =~ ^[0-9a-f]{40}$ ]] || die "bad arguments"; }
 mode=${1:?mode}; shift
@@ -25,7 +28,7 @@ offer)
   sort -r <<<"$rows" | while read -r _ k; do
     [[ $k =~ ^spot-source/pack-([a-z0-9_]+-[0-9.]+)-$want-([a-f0-9]{64})[.]tar[.]zst$ && $seen != *" ${BASH_REMATCH[1]} "* ]] || continue
     box=${BASH_REMATCH[1]} sum=${BASH_REMATCH[2]}; seen+="$box "
-    url=$(timeout 30 aws s3 presign "s3://$bucket/$k" --expires-in "$signS" --region "$region" 2>/dev/null) || continue
+    url=$(timeout 30 aws s3 presign "s3://$bucket/$k" --expires-in "$signS" --region "$region" 2>/dev/null) || exit 1
     jq -nc --arg b "$box" --arg u "$url" --arg s "$sum" '{box:$b,url:$u,sha256:$s}'
   done | jq -sc . ;;
 
@@ -54,6 +57,7 @@ BOOT
 
 make)
   host=$1 bucket=$2 region=$3 want=$4 src=$5 signS=$6 keepD=$7; want_ok
+  spare=; [[ $host != reserved:* ]] || { spare=reserved; host=${host#reserved:}; }
   [[ $src =~ ^[A-Za-z0-9._/-]+$ && $src != *..* && $signS$keepD =~ ^[0-9]+$ ]] || die "bad arguments"
   box=$(rsh 20 "$host" 'echo "$(uname -m)-$(getconf GNU_LIBC_VERSION | cut -d" " -f2)"') && [[ $box =~ ^[a-z0-9_]+-[0-9.]+$ ]] || die "$host does not say what machine it is"
   rows=$(list) || die "the bucket could not be read"
@@ -64,7 +68,7 @@ make)
   trap 'rmdir "$lock" 2>/dev/null' EXIT
   # The kinds of secret are the golden image's own list.
   pats=$(sed -n "s/^  '[a-z-]*:\(.*\)'\$/\1/p" "$HERE/../dr/golden-secret-scan.sh"); [[ $(wc -l <<<"$pats") -ge 5 ]] || die "the list of secret kinds could not be read"
-  out=$(rsh 600 "$host" "bash -s -- $want $src" < <(printf 'read -r -d "" pats <<'"'PATS'"'\n%s\nPATS\n' "$pats"; cat "$HERE/spot-pack-make.sh")) \
+  out=$(rsh 600 "$host" "bash -s -- $want $src $spare" < <(printf 'read -r -d "" pats <<'"'PATS'"'\n%s\nPATS\n' "$pats"; cat "$HERE/spot-pack-make.sh")) \
     || die "$host: $(sed -n 's/^why //p' <<<"$out" | tail -1 | grep . || echo "no answer in time")"
   read -r _ sum bytes < <(grep '^made ' <<<"$out"); [[ $sum =~ ^[a-f0-9]{64}$ && $bytes =~ ^[0-9]+$ ]] || die "$host gave no pack"
   key=spot-source/pack-$box-$want-$sum.tar.zst
@@ -81,14 +85,18 @@ make)
   jq -nc --arg b "$box" --argjson n "$bytes" '{pack:"made",box:$b,bytes:$n}' ;;
 
 ensure)
-  args=("${@:1:6}") want=$3; shift 6; done=' ' kinds= missing=
+  args=("${@:1:6}") bucket=$1 region=$2 want=$3; shift 6; done=' ' kinds= missing= spare= late=; kinds
   for host in "$@"; do
-    box=$(rsh 20 "$host" 'echo "$(uname -m)-$(getconf GNU_LIBC_VERSION | cut -d" " -f2)"' 2>/dev/null) || { missing=1; echo "$host does not answer"; continue; }
+    box=$(rsh 20 "${host#reserved:}" 'echo "$(uname -m)-$(getconf GNU_LIBC_VERSION | cut -d" " -f2)"' 2>/dev/null) || { [[ $host == reserved:* ]] && late+=" ${host#reserved:}" || missing=1; echo "$host does not answer"; continue; }
     [[ $done != *" $box "* ]] || continue
-    said=$(bash "$0" make "$host" "${args[@]}" 2>&1) && [[ $said != *"being made"* ]] && done+="$box "; kinds+=" $box"
+    said=$(bash "$0" make "$host" "${args[@]}" 2>&1) && [[ $said != *"being made"* ]] && done+="$box "
+    if [[ $host == reserved:* ]]; then spare+=" $box"; else kinds+=" $box"; fi
     printf '%s %s\n' "$host" "$(tail -n 1 <<<"$said" | cut -c1-300)"
   done
   for box in $kinds; do [[ $done == *" $box "* ]] || missing=1; done
+  for box in $spare; do [[ $done == *" $box "* ]] || late+=" $box"; done
+  # A reserved server that is busy holds nobody up: the other kinds have theirs, and it is asked again.
+  kinds; [[ -z $late ]] || echo "later$late"
   [[ -n $missing || $done == ' ' ]] || echo "all $want" ;;
 *) die "unknown mode: $mode" ;;
 esac

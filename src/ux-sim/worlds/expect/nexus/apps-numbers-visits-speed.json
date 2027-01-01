@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-NUMBERS-VISITS-SPEED": {
+      "expect": "green",
+      "greenSince": "APPS-NUMBERS-VISITS-SPEED",
+      "reason": "The real app host records local request totals, error rates, response-time percentiles, daily-salted visitor hashes, and strips visitor addresses and query text before retention."
+    }
+  }
+}

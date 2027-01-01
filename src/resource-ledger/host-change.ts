@@ -180,6 +180,17 @@ export function lastPower(events: readonly AnyEvent[], host: string): WorldHostC
   return changeRows(events).filter(r => r.host === host && isPower(r.change)).sort((a, b) => whenOf(a) - whenOf(b) || Date.parse(a.at) - Date.parse(b.at)).at(-1) ?? null;
 }
 
+/** Pure: is a deletion of this host in the ledger that was WRITTEN at or after `since` (the time of what is taken as known), with no
+ *  start after it? The deletion counts by the time its row was written, not by the time it says the thing happened. A start brings
+ *  the machine back only when it was written after the deletion AND happened after it: a start that is merely reported late (it
+ *  happened before the machine was deleted) does not. */
+export function writtenGoneSince(events: readonly AnyEvent[], host: string, since: string): boolean {
+  const rows = changeRows(events).filter(r => r.host === host && isPower(r.change));
+  const gone = rows.filter(r => r.change === 'deleted').sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).at(-1);
+  if (!gone || Date.parse(gone.at) < Date.parse(since)) return false;
+  return !rows.some(r => r.change === 'started' && Date.parse(r.at) > Date.parse(gone.at) && whenOf(r) > whenOf(gone));
+}
+
 /** Pure: change rows newest first (and the cognition rows each received) — what `eln world host changes` prints. */
 export function changeLog(events: readonly AnyEvent[], host?: string, limit = 30): Array<{ change: WorldHostChangeEvent; cognition: WorldHostCognitionEvent[] }> {
   const cog = cognitionRows(events);
@@ -284,6 +295,12 @@ export function detectPowerDrift(input: {
         input: { ...common, origin: 'baseline', source: 'loop:guardian', reason: `reconcile: first observation — ${inst ? `${inst.name} ${inst.state}` : 'no instance'} in ${s.provider}`, key: `${s.host}|${observed}|baseline` } });
       continue;
     }
+    // A-DELETION-WRITTEN-DOWN-IS-KNOWN (12-31: three machines the clouds had deleted were found «deleted, but the last record says
+    // stopped» at every round for up to eight days, 287 rounds in a row, and each time answered «already recorded»). The deletion
+    // was in the ledger, but under the time the cloud's own audit gave it, which is older than the record it contradicts; so the
+    // «newest by when it happened» stayed the older state. A deletion that was written down after what is known is the last word,
+    // until a start is recorded after it.
+    if (observed === 'deleted' && writtenGoneSince(input.events, s.host, known.at)) continue;
     out.push({ host: s.host, provider: s.provider, observed, known, origin: 'out-of-band', instance: inst,
       input: { ...common, origin: 'out-of-band', source: 'out-of-band', reason: `reconcile: ${inst ? `${inst.name} is ${inst.state}` : 'no instance'} in ${s.provider} but the last record says ${known.change} (${known.from} ${known.at})`, key: `${s.host}|${observed}|oob|${known.at}` } });
   }

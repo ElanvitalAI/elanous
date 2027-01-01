@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-28C7E606F905465A4103-20305-PROOF": {
+      "expect": "green",
+      "reason": "The recorded no-artifact answer is handed to a cause goal and the original repair waits; actual PR and pregate status are not measured.",
+      "greenSince": "FU-RECOVERY-28C7E606F905465A4103-20305"
+    }
+  }
+}

@@ -1,0 +1,5 @@
+# Public accessibility tree recordings
+
+Recorded in headless Chrome on 2026-12-26 UTC, without signing in or entering any data. Each JSON file includes its source URL and recording date. `nodesGzipBase64` is UTF-8 JSON compressed with gzip and base64 encoded to keep the fixtures small text files. Each row stores `[nodeId, parentId, childIds, backendDOMNodeId, ignored, role, name, properties]`; null means absent. Nodes and their order are retained, while CDP fields unused by the snapshot formatter (including form values) are omitted. The `Example` recording supplies the small-page edge.
+
+The named task on each large page is to find the reading view and open View history, using the recorded Views navigation region. The scene replays the captured AX tree and node identities at the CDP boundary; geometry, document identity and mouse delivery are simulated. It checks the shipped action's references and dispatched clicks, not live website navigation. `estimatedTokens` is the product's snapshot-text heuristic, not provider billing; full snapshots can hit the product's line cap.

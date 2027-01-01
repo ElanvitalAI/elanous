@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-0541CC771827A12F0EB6-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The registered behavior-table device and existing Elan device scenarios run through the simulator."
+    }
+  }
+}

@@ -80,7 +80,7 @@ describe('RESOURCE-READINESS-CONTRACT', () => {
   });
 
   const policy = loadReadinessPolicy();
-  const baseLines = { origin_url: 'https://example.invalid/repo.git', root_free_kb: '209715200', tailnet_name: 'ok', unheld: 'ok', gate_role: 'ok', gate_mirror: 'ok', gate_mirror_main: 'a'.repeat(40), gate_mirror_main_epoch: '1000', gate_mirror_now: '1001',
+  const baseLines = { server_bun: policy.serverBunVersion, origin_url: 'https://example.invalid/repo.git', root_free_kb: '209715200', tailnet_name: 'ok', unheld: 'ok', gate_role: 'ok', gate_mirror: 'ok', gate_mirror_main: 'a'.repeat(40), gate_mirror_main_epoch: '1000', gate_mirror_now: '1001',
     impl_role: 'ok', worker_identity: 'ok', pty_spawn: 'ok', gh_auth: 'ok', brain_login: 'ok', gate_runtime: 'ok', gh: 'ok', codex: 'ok', epoch: '1', tailnet: 'ok', bun: '1.3', node: 'v26.1.0', git: 'git 2', repo: '/r', head_epoch: '1', modules: '/r', native: 'ok', disk_free_kb: String(200 * 1048576), mem_total_kb: String(32 * 1048576) };
   const role = { hqVersion: '0.4.22-dev.0', maxPatchLag: shipped.contract!.maxPatchLag, mirrorMaxMainAgeS: shipped.contract!.mirrorMaxMainAgeS };
   const host = (lines: Record<string, string>): ReadinessHostFact => {
@@ -117,6 +117,18 @@ describe('RESOURCE-READINESS-CONTRACT', () => {
     expect(block(f, 'release-prepare')).toBeNull();
   });
 
+  test('at the jump from 0.4 to 0.5 a server one release away keeps its work, installed before the HQ or after it', () => {
+    const lane = (hqVersion: string, eln_version: string) => {
+      const j = judgeReadiness({ ...baseLines, work_tree: 'true', git_name: 'w', git_email: 'w@x', eln_version }, policy, 1, 1, { ...role, hqVersion });
+      return laneBlocks({ passed: j.passed }, 'hand-placement', shipped.contract);
+    };
+    expect(lane('0.5.1', '0.4.34-dev.0')).toBeNull();
+    expect(lane('0.5.2-dev.0', '0.4.34-dev.0')).toBeNull();
+    expect(lane('0.4.34-dev.0', '0.5.2-dev.0')).toBeNull();
+    expect(lane('0.5.2-dev.0', '0.4.32')).toContain('eln_version');
+    expect(lane('0.6.1-dev.0', '0.5.2')).toContain('eln_version');
+  });
+
   test('an unmeasured role check (HQ version unknown) holds like a failed one', () => {
     const unknownHq = { hqVersion: null, maxPatchLag: role.maxPatchLag };
     const j = judgeReadiness({ ...baseLines, work_tree: 'true', git_name: 'w', git_email: 'w@x', eln_version: '0.4.22' }, policy, 1, 1, unknownHq);
@@ -144,7 +156,7 @@ describe('SPOT-FIXED-READINESS-DIFF', () => {
   const policy = loadReadinessPolicy();
   const now = Date.parse('2026-12-21T10:00:00Z');
   const ago = (s: number) => new Date(now - s * 1000).toISOString();
-  const ready = (at: string) => ({ verdict: 'ready' as const, at, failed: [], passed: ['base', 'gate_runtime', 'gate_role', 'gate_mirror', 'pty_spawn', 'root_disk', 'data_disk', 'unheld', 'tailnet_name'] });
+  const ready = (at: string) => ({ verdict: 'ready' as const, at, failed: [], passed: ['base', 'server_bun', 'gate_runtime', 'gate_role', 'gate_mirror', 'pty_spawn', 'root_disk', 'data_disk', 'unheld', 'tailnet_name'] });
   const spot = (at: string, registryHealth?: string): ReadinessHostFact => ({ host: 'spot-a', preemptible: true, readiness: ready(at), ...(registryHealth ? { registryHealth } : {}) });
   const fixed = (at: string): ReadinessHostFact => ({ host: 'vm-fixed', preemptible: false, paid: true, readiness: ready(at) });
 
@@ -201,5 +213,13 @@ describe('SPOT-READINESS-REPLACE', () => {
     expect(Object.keys(r).sort()).toEqual(['spot-gone', 'spot-old']);
     expect(r['spot-old']).toContain('not-ready');
     expect(readinessReplaceOf([{ host: 'spot-old', preemptible: true, readiness: notReady(ago(after + 1)) }], null, null, now)).toEqual({});
+  });
+
+  test('a server whose only fault is another Bun is repaired first: replaced after the failed rounds of the policy, not for its age', () => {
+    const rounds = loadReadinessPolicy().serverBunRepairFailuresBeforeReplace;
+    const row = (serverBunRepairFailures: number, failed = ['server_bun']) => [{ host: 'spot-bun', preemptible: true, readiness: { ...notReady(ago(after + 1)), failed, serverBunRepairFailures } }];
+    expect(readinessReplaceOf(row(rounds - 1), null, c, now)).toEqual({});
+    expect(readinessReplaceOf(row(rounds), null, c, now)['spot-bun']).toContain('server_bun repair failed');
+    expect(readinessReplaceOf(row(0, ['node', 'server_bun']), null, c, now)['spot-bun']).toContain('not-ready');
   });
 });

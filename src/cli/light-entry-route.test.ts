@@ -61,6 +61,13 @@ describe('light CLI entry routing', () => {
     expect(selectLightCliRoute(['tasks', '-h'])).toBe('tasks');
     expect(selectLightCliRoute(['tasks', 'hand', '--help'])).toBe('tasks');
     expect(selectLightCliRoute(['pty', 'list'])).toBe('pty');
+    expect(selectLightCliRoute(['side', '--help'])).toBe('side-help');
+    expect(selectLightCliRoute(['side', '-h'])).toBe('side-help');
+    expect(selectLightCliRoute(['side'])).toBeUndefined();
+    expect(selectLightCliRoute(['side', 'widget', 'ls'])).toBe('side-widget-ls');
+    expect(selectLightCliRoute(['side', 'widget', 'ls', '--help'])).toBeUndefined();
+    expect(selectLightCliRoute(['side', 'widget', 'ls', 'extra'])).toBeUndefined();
+    expect(selectLightCliRoute(['side', 'widget', 'add', 'files'])).toBeUndefined();
     expect(selectLightCliRoute(['side', 'ls'])).toBe('side');
     expect(selectLightCliRoute(['side', 'new', '--ws', 'w'])).toBe('side');
     expect(selectLightCliRoute(['side', 'attach'])).toBeUndefined();

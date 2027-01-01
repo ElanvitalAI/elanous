@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TEST-RUN-LEAVES-REAL-SERVICE-ALONE": {
+      "expect": "green",
+      "greenSince": "TEST-RUN-LEAVES-REAL-SERVICE-ALONE",
+      "reason": "Install, uninstall and the daily update from a work folder say one line and leave the person's service file and service program alone on Linux and macOS; a person's own install still writes and starts it."
+    }
+  }
+}

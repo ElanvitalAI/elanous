@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-DESIGN-NOTES": {
+      "expect": "green",
+      "reason": "Live remarks become notes at their selected places, can be reviewed and taken back, and leave the drawing unchanged.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

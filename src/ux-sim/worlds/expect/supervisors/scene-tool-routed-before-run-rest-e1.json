@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-TOOL-ROUTED-BEFORE-RUN-REST-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "A declared missing tool is answered before the scene module loads, and the delivered inventory check stays."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PASS-WRITES-ONCE": {
+      "expect": "green",
+      "reason": "PASS-WRITES-ONCE: six reservations are one write of the ledger, made before the turn is given back and before a body is sent; an error keeps what was reserved and a cut process sent nothing.",
+      "greenSince": "2026-12-30T11:30:00.000Z"
+    }
+  }
+}

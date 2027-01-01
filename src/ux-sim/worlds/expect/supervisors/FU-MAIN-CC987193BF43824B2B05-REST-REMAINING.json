@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-CC987193BF43824B2B05-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The real source-copy ratchet passes and receipt paths and reading retain their literal contract."
+    }
+  }
+}

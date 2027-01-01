@@ -23,6 +23,9 @@ import { podSkillsDigest, readSkillEnvFiles, resolvePodSkills } from './pod-skil
 import { buildPodJobManifest } from './pod-job-spec.js';
 import { podSourceScript, type PodSource } from './pod-source-receive.js';
 import { podProvenanceMetadata, type PodProvenance } from './pod-provenance.js';
+import { hostPath } from '../../worker/host-layout.js';
+
+const podOutboxDir = (): string => `$HOME/${hostPath('outbox').slice(2)}`;
 import { seedMirrorOnce, type MirrorSeedResult } from './pod-mirror-seed.js';
 import { GATE_VOLUME_REF_MOUNT_PATH, type GateExternalVolumeExpectations, type GateExternalVolumeKind, type GateExternalVolumeRef } from './pod-gate-volume-ref.js';
 import {
@@ -462,25 +465,25 @@ elanous_isolation_gate || exit 1`;
 }
 
 /** Export the command's log store into the existing outbox return channel without changing the command exit status. */
-const COMMAND_LOG_EXPORT = `if mkdir -p "$HOME/outbox/pod-logs" && elanous --test="$HOME/.elanous-test" logs --instance prod --since 12h --limit 20000 --json --json-data > "$HOME/outbox/pod-logs/logs.jsonl"; then
-  logs_size=$(( $(wc -c < "$HOME/outbox/pod-logs/logs.jsonl") ))
+const COMMAND_LOG_EXPORT = `if mkdir -p "${podOutboxDir()}/pod-logs" && elanous --test="$HOME/.elanous-test" logs --instance prod --since 12h --limit 20000 --json --json-data > "${podOutboxDir()}/pod-logs/logs.jsonl"; then
+  logs_size=$(( $(wc -c < "${podOutboxDir()}/pod-logs/logs.jsonl") ))
   if [ "$logs_size" -gt 5242880 ]; then
-    tail -c 5242880 "$HOME/outbox/pod-logs/logs.jsonl" | tail -n +2 > "$HOME/outbox/pod-logs/logs.jsonl.tail" && mv -f "$HOME/outbox/pod-logs/logs.jsonl.tail" "$HOME/outbox/pod-logs/logs.jsonl"
-    printf 'ELANOUS_POD_LOGS_TRUNCATED %s %s\\n' "$logs_size" "$(( $(wc -c < "$HOME/outbox/pod-logs/logs.jsonl") ))"
+    tail -c 5242880 "${podOutboxDir()}/pod-logs/logs.jsonl" | tail -n +2 > "${podOutboxDir()}/pod-logs/logs.jsonl.tail" && mv -f "${podOutboxDir()}/pod-logs/logs.jsonl.tail" "${podOutboxDir()}/pod-logs/logs.jsonl"
+    printf 'ELANOUS_POD_LOGS_TRUNCATED %s %s\\n' "$logs_size" "$(( $(wc -c < "${podOutboxDir()}/pod-logs/logs.jsonl") ))"
   fi
 else
   logs_rc=$?
-  rm -f "$HOME/outbox/pod-logs/logs.jsonl"
+  rm -f "${podOutboxDir()}/pod-logs/logs.jsonl"
   printf 'ELANOUS_POD_LOGS_UNAVAILABLE export-exit-%s\\n' "$logs_rc"
 fi`;
 
 /** 기존 Job 과 같은 `~/outbox` 조각 형식(`ELANOUS_POD_ARTIFACT`). 원장 회수는 하지 않는다. */
 const ARTIFACT_EMIT = `set -o pipefail
 artifact_bytes=0
-if [ -d "$HOME/outbox" ]; then
+if [ -d "${podOutboxDir()}" ]; then
   while IFS= read -r -d '' file; do
     [ -f "$file" ] && [ ! -L "$file" ] || continue
-    relative=\${file#"$HOME/outbox/"}
+    relative=\${file#"${podOutboxDir()}/"}
     size=$(( $(wc -c < "$file") ))
     if [ "$size" -gt 5242880 ] || [ $((artifact_bytes + size)) -gt 20971520 ]; then
       printf 'ELANOUS_POD_ARTIFACT_SKIPPED %s %s\\n' "$relative" "$size"
@@ -497,7 +500,7 @@ if [ -d "$HOME/outbox" ]; then
     else
       printf 'ELANOUS_POD_ARTIFACT_SKIPPED %s %s\\n' "$relative" "$size"
     fi
-  done < <(find "$HOME/outbox" -type f -print0 | while IFS= read -r -d '' f; do printf '%s\\t%s\\0' "$(( $(wc -c < "$f") ))" "$f"; done | LC_ALL=C sort -z -t $'\\t' -k1,1n -k2 | while IFS= read -r -d '' row; do printf '%s\\0' "\${row#*$'\\t'}"; done)
+  done < <(find "${podOutboxDir()}" -type f -print0 | while IFS= read -r -d '' f; do printf '%s\\t%s\\0' "$(( $(wc -c < "$f") ))" "$f"; done | LC_ALL=C sort -z -t $'\\t' -k1,1n -k2 | while IFS= read -r -d '' row; do printf '%s\\0' "\${row#*$'\\t'}"; done)
 fi`;
 
 export interface PodCommandJobInput {
@@ -625,7 +628,7 @@ function bashSingleQuote(value: string): string {
 }
 
 function gateVolumeRefPreflightShell(script: string): string {
-  return `mkdir -p "$HOME/outbox"; { bun -e ${bashSingleQuote(script)} 2>&1 | tee -a "$HOME/outbox/external-volume-ref.log"; pipeline=(\${PIPESTATUS[@]}); rc=\${pipeline[0]}; log_rc=\${pipeline[1]}; [ "$log_rc" -eq 0 ] || exit 5; [ "$rc" -eq 0 ] || exit "$rc"; }`;
+  return `mkdir -p "${podOutboxDir()}"; { bun -e ${bashSingleQuote(script)} 2>&1 | tee -a "${podOutboxDir()}/external-volume-ref.log"; pipeline=(\${PIPESTATUS[@]}); rc=\${pipeline[0]}; log_rc=\${pipeline[1]}; [ "$log_rc" -eq 0 ] || exit 5; [ "$rc" -eq 0 ] || exit "$rc"; }`;
 }
 
 function assertGateProvenanceException(gate: boolean | undefined, provenance: Partial<PodProvenance> | undefined,

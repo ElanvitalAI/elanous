@@ -10,7 +10,7 @@
 set -u
 MD=http://metadata.google.internal/computeMetadata/v1/instance/attributes
 md(){ curl -fsS -m 5 -H 'Metadata-Flavor: Google' "$MD/$1" 2>/dev/null; }
-U=${DR_STARTUP_USER:-$(md elanous-user)}; U=${U:-user}
+U=${DR_STARTUP_USER:-$(md elanous-user)}; U=${U:-example_user}
 HQD=${DR_STARTUP_HQ_DIR:-$(md elanous-hq-dir)}; HQD=${HQD:-elanous-hq}
 H=${DR_STARTUP_HOME:-/home/$U}
 ROLE=${DR_STARTUP_ROLE-$(md elanous-role)}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-481421": {
+      "expect": "green",
+      "reason": "Partial evidence: the available message summary enters real TC intake and remains open without inventing a cause; the original message's full boundaries and incident resolution are not established.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

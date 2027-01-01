@@ -10,7 +10,14 @@ for (const scene of simWorldScenarios) test(scene.title, async () => {
   finally { rmSync(root, { recursive: true, force: true }); }
 }, 120_000);
 
-import { completeCodeReceipt, CODE_RECEIPT } from '../../../worker/code-deliverable.js';
+import { completeCodeReceipt, CODE_RECEIPT, keepCodeDeliverable } from '../../../worker/code-deliverable.js';
+
+test('make refuses an unreadable commit count', () => {
+  const base = 'a'.repeat(40), head = 'b'.repeat(40);
+  const receipt = { kind: 'CODE', branch: 'member', base, head, files: ['change.ts'], tests: { head, command: 'test', exitCode: 0, receipt: 'passed' } };
+  const git = (args: readonly string[]) => args[0] === 'rev-list' ? 'unknown' : args[0] === 'diff' ? 'change.ts\0' : head;
+  expect(() => keepCodeDeliverable(receipt, base, git)).toThrow('CODE has no commits');
+});
 import { existsSync, readFileSync } from 'node:fs';
 
 test('receipt only follows a green result for the requested scene at an unchanged clean head', async () => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-58433-C2": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Runs the merge scene's rollback and fleet canary proofs through the contract entry."
+    }
+  }
+}

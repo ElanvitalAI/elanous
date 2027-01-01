@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65533-PROOF": {
+      "expect": "green",
+      "greenSince": "PR #65533 repair",
+      "reason": "runTick notifies device owners once per 24h with waiting deviceTopics and since timestamps while keeping main's freshFacts failure attribution."
+    }
+  }
+}

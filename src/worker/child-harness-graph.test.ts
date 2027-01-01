@@ -1,8 +1,11 @@
 // CHILD-HARNESS-RUNS-GRAPH — pure parts: policy parse · argv fill · end parse · judge · node-kind distribution. Literal expectations.
 import { expect, test } from 'bun:test';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
-  childHarnessEngineFor, fillGraphRuntimeArgv, judgeGraphRunEnd, nodeKindDistribution, nodeKindLine, parseChildHarnessEngineSettings, parseGraphRunEnd,
-  prRefInReply, requireDoneArtifact,
+  attachUnionMemberReceipt, childHarnessEngineFor, fillGraphRuntimeArgv, judgeGraphRunEnd, nodeKindDistribution, nodeKindLine, parseChildHarnessEngineSettings, parseGraphRunEnd,
+  prRefInReply, requireDoneArtifact, readGraphRunFailure,
 } from './child-harness-graph.js';
 
 const TERMINALS = { 'pr-opened': 'done', merged: 'done', 'gate-failed': 'failed' } as const;
@@ -68,4 +71,39 @@ test('done needs its artifact: not done / not required → unchanged · exists �
   expect(requireDoneArtifact(done, 'pr', '7', () => null).reason).toBe('ok · PR 7 unverified');
   expect(requireDoneArtifact(done, 'pr', '7', () => false)).toMatchObject({ state: 'blocked', reason: 'done without artifact: PR 7 not found (ok)' });
   expect(requireDoneArtifact(done, 'pr', null, () => true)).toMatchObject({ state: 'blocked', reason: 'done without artifact: no PR named (ok)' });
+});
+
+test('attachUnionMemberReceipt preserves member-to-receipt association and syncs blocked artifact status', () => {
+  const done = { state: 'done' as const, turns: 1, sessionId: 's1', reply: 'ok', reason: 'terminal pr-opened (done)' };
+  const member = { captain: 'captain', lease: 'lease-1', unit: 'slice-1', verb: 'make', ladderLevel: 3 };
+  expect(attachUnionMemberReceipt(done, undefined, { receipt: 'si-1', kind: 'graph' })).toEqual(done);
+  const withGraph = attachUnionMemberReceipt(done, member, { receipt: ' si-1 ', kind: 'graph' });
+  expect(withGraph.member).toEqual(member);
+  expect(withGraph.memberReceipt).toEqual({ member, receipt: 'si-1', kind: 'graph', status: 'done' });
+  const emptyReceipt = attachUnionMemberReceipt(done, member, { receipt: '   ' });
+  expect(emptyReceipt.memberReceipt).toEqual({ member, receipt: null, kind: 'none', status: 'done' });
+  const blocked = requireDoneArtifact(withGraph, 'pr', null, () => true);
+  expect(blocked.state).toBe('blocked');
+  expect(blocked.memberReceipt).toEqual({ member, receipt: 'si-1', kind: 'graph', status: 'blocked' });
+});
+
+test('ledger retains redacted multiline no-diff explanation and never invents one', () => {
+  const root = mkdtempSync(join(tmpdir(), 'graph-failure-'));
+  try {
+    const dir = join(root, 'graph-runs', 'pipeline');
+    mkdirSync(dir, { recursive: true });
+    const read = (error: string) => {
+      writeFileSync(join(dir, 'run.json'), JSON.stringify({ nodes: [{ nodeId: 'implement', ok: false, error }] }));
+      return readGraphRunFailure(root, 'pipeline', 'run', { implement: 'agent' });
+    };
+    const token = 'sk-abcdefghijklmnopqrstuvwxyz1234567890';
+    const result = read(`implement-abort=no-diff · aborted: [상한 2000자 — 앞부분 20자 생략]\ntool output ${token}\nThe body found an incompatible interface.`);
+    expect(result).toContain('The body found an incompatible interface.');
+    expect(result).not.toContain(token);
+    expect(read('implement-abort=no-diff · aborted: no changes')).toBe('failed node implement (agent): implement-abort=no-diff · aborted: no changes');
+    // source: graphs/policies/fleet-conductor.yaml autopsy.no_change_answer_max_chars
+    expect(read(`implement-abort=no-diff · aborted: ${'x'.repeat(5000)}`)!.length).toBeLessThanOrEqual('failed node implement (agent): '.length + 4000);
+    expect(read('')).toBe('failed node implement (agent): no error recorded');
+    expect(read('other failure\nsecond line')).toBe('failed node implement (agent): other failure');
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

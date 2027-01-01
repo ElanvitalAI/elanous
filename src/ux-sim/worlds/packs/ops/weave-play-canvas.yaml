@@ -1,5 +1,5 @@
 schema: 1
 world: ops
 scenarios:
-  - id: WEAVE-PLAY-CANVAS
+  - id: WEAVE-PLAY-CANVAS-OPS
     module: src/ux-sim/sim-world/ops/weave-play-canvas.ts

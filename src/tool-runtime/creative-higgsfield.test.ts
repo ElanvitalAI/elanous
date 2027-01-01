@@ -89,10 +89,12 @@ test('Marketing Studio quotes through its own API and enhancement commands canno
 test('owner MCP, local chat and daemon chat publish the seven tools', async () => {
   const result = await handleMcpRequest({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
   const listed = result.result as { tools: { name: string }[] };
-  for (const specs of [listed.tools, buildSharedAppTools().specs, toolSurface('chat').specs]) {
+  for (const specs of [listed.tools, buildSharedAppTools().specs]) {
     expect(specs.map(tool => tool.name).filter(name => name.startsWith('creative_')).sort())
       .toEqual([...toolNames].sort());
   }
+  expect(toolSurface('chat').specs.map(tool => tool.name).filter(name => name.startsWith('creative_')).sort())
+    .toEqual([...toolNames, 'creative_widget_generate'].sort());
   await expect(buildSharedAppTools().dispatch('creative_account', {}, {
     surface: 'tui', requestOrigin: 'external-agent',
   })).rejects.toThrow('available only to its owner');

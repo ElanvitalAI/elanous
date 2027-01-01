@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-F95317B813579CB5F650-21287-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-RECOVERY-F95317B813579CB5F650-21287",
+      "reason": "repairsItself calls onHq({}) without NODE_ENV and passes typecheck and runtime checks."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-64134-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A short push-to-talk press must preserve the running job and its response."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PLAYBOOK-CLONE-STARTS-CLEAN
+    module: src/ux-sim/sim-world/desktop/playbook-clone-starts-clean.ts

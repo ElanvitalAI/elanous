@@ -10,8 +10,12 @@ export type StewardAsk = (prompt: string, role: 'classify' | 'planning') => Prom
 export interface ClassifiedIssue { issue: string; rung: Rung; why: string; hitlReason?: HitlReason; duplicateOf?: string; capability?: 'new-capability' | 'existing-capability' }
 export interface CapabilityInventory { graphs: readonly string[]; plugins: readonly string[]; commands: readonly string[] }
 
+const capabilityInventoryCache = new Map<string, CapabilityInventory>();
+
 /** Read installed names, not promises in documentation. The caller can supply a test-instance root. */
 export function installedCapabilities(root: string = resolve(import.meta.dir, '../..')): CapabilityInventory {
+  const cached = capabilityInventoryCache.get(root);
+  if (cached) return cached;
   const files = (dir: string): string[] => {
     try { return readdirSync(dir, { withFileTypes: true }).flatMap(entry => entry.isDirectory()
       ? files(join(dir, entry.name)) : entry.isFile() && /\.ya?ml$/.test(entry.name) ? [join(dir, entry.name)] : []); }
@@ -36,7 +40,9 @@ export function installedCapabilities(root: string = resolve(import.meta.dir, '.
   // An unconfigured test instance cannot start the CLI. Unknown commands must not be treated as installed.
   const commands = help.status === 0
     ? [...help.stdout.matchAll(/^\s{2}(?!-)([\w:-]+)(?:\s|$)/gm)].map(match => match[1]!) : [];
-  return { graphs, plugins, commands };
+  const inventory = { graphs, plugins, commands };
+  capabilityInventoryCache.set(root, inventory);
+  return inventory;
 }
 export interface IssuePlan { issue: string; priority: number; dependsOn: string[]; owner?: string }
 

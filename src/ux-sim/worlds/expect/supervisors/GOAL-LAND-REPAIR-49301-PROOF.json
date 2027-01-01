@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-49301-PROOF": {
+      "expect": "green",
+      "reason": "The real isolation gate passes; synthetic landing ticks refuse missing, stale, conflicting and red evidence and land once with a same-head green receipt. A live pregate receipt remains separate evidence.",
+      "greenSince": "LAND-REPAIR-49301"
+    }
+  }
+}

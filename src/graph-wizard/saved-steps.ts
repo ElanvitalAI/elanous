@@ -112,7 +112,8 @@ export function wizardRecipesFor(yaml: string, steps: Record<string, WizardNodeS
   try { raw = parseYaml(yaml) as typeof raw; } catch { return {}; }
   const nodes = (raw?.nodes ?? [])
     .map((node) => ({ nodeId: String(node?.node_id ?? ''), recipe: typeof node?.recipe === 'string' ? node.recipe : '' }))
-    .filter((node) => node.recipe.startsWith('cmd:') && steps[node.nodeId]?.step);
+    .filter((node) => (node.recipe.startsWith('cmd:') && steps[node.nodeId]?.step)
+      || node.recipe.startsWith('approval:'));
   if (!nodes.length) return {};
   const text = bin === undefined ? recipesYamlFor(nodes, steps) : recipesYamlFor(nodes, steps, bin);
   const parsed = parseYaml(text) as unknown;

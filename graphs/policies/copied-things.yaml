@@ -1,0 +1,6 @@
+# COPIED-THINGS-ON-THE-COMPUTER (REQ-A04 · SCR-10)
+# Retention and size policy for persistent computer clipboard history.
+version: 1
+days: 7
+most: 300
+longest_characters: 20000

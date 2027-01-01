@@ -21,12 +21,12 @@ test('node groups put workflow tasks and harness steps on one palette without lo
   const plugin: GraphKindEntry = { graph: 'harness', kind: 'p:custom', description: 'custom', plugin: 'p', core: false };
   const groups = graphEditorNodeGroups([harness, plugin, workflow]);
   expect(GRAPH_EDITOR_NODE_GROUPS.map(({ graph, label }) => ({ graph, label }))).toEqual([
-    { graph: 'workflow', label: '작업 노드' },
-    { graph: 'harness', label: '실행 단계 노드' },
+    { graph: 'workflow', label: 'Work nodes' },
+    { graph: 'harness', label: 'Run step nodes' },
   ]);
   expect(groups).toEqual([
-    { graph: 'workflow', label: '작업 노드', kinds: [workflow], known: [workflow], fallback: false },
-    { graph: 'harness', label: '실행 단계 노드', kinds: [harness, plugin], known: [harness, plugin], fallback: false },
+    { graph: 'workflow', label: 'Work nodes', kinds: [workflow], known: [workflow], fallback: false },
+    { graph: 'harness', label: 'Run step nodes', kinds: [harness, plugin], known: [harness, plugin], fallback: false },
   ]);
   expect(groups[1]?.kinds[1]).toBe(plugin);
 });
@@ -34,7 +34,7 @@ test('node groups put workflow tasks and harness steps on one palette without lo
 test('node groups fall back independently to existing core graph kinds', () => {
   const workflow: GraphKindEntry = { graph: 'workflow', kind: 'p:task', description: 'plugin task', plugin: 'p', core: false };
   const groups = graphEditorNodeGroups([workflow]);
-  expect(groups[0]).toEqual({ graph: 'workflow', label: '작업 노드', kinds: [workflow], known: [workflow], fallback: false });
+  expect(groups[0]).toEqual({ graph: 'workflow', label: 'Work nodes', kinds: [workflow], known: [workflow], fallback: false });
   expect(groups[1]?.fallback).toBe(true);
   expect(groups[1]?.kinds.map((entry) => entry.kind)).toEqual([...CORE_GRAPH_KINDS]);
   expect(groups[1]?.kinds.every((entry) => entry.graph === 'harness' && entry.plugin === null && entry.core)).toBe(true);

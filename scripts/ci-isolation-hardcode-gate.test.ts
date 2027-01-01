@@ -293,7 +293,9 @@ describe('ci-isolation-hardcode-gate on the real tree (pr land full-tree mode)',
     });
     expect(result.exitCode).toBe(0);
     expect(result.stderr.toString()).toBe('');
-    expect(result.stdout.toString()).toContain('[isolation-gate] PASS');
+    const stdout = result.stdout.toString();
+    expect(stdout).toContain('[isolation-gate] scanned ');
+    expect(stdout).toContain('[isolation-gate] PASS');
   }, WHOLE_TREE_SCAN_TIMEOUT_MS);
 });
 

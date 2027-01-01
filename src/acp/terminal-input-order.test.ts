@@ -2,13 +2,16 @@
 import { afterEach, expect, test } from 'bun:test';
 import * as acp from '@agentclientprotocol/sdk';
 import { connect as dial, createServer, type AddressInfo } from 'node:net';
+import { mkdirSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { cellFoldersFile, takeCellFolder, writeCellFolders } from '../desktop-overview/cells-after-update.js';
 import { DaemonClient } from '../../apps/pwa/src/lib/daemon-client';
 import { createTerminalInputSender } from '../../apps/pwa/src/components/terminal/terminal-input-sender';
 import { createWsBridge } from '../boot/ws-bridge.js';
 import type { PreviewTerminal } from '../preview/terminal.js';
 import { createInProcessAcpBridge } from '../tui-client/acp-transport-local.js';
-import { __resetPreviewTapRegistry, findPreviewTerminalsById } from '../web-terminal/preview-tap-registry.js';
+import { __resetPreviewTapRegistry, findPreviewTerminalsById, registerPreviewTerminalForWebTap } from '../web-terminal/preview-tap-registry.js';
 import { parseElanousTermEnvelope } from './elanous-extensions.js';
 import { runAcpServer } from './server.js';
 import type { AcpConnectionHandler } from './transport/index.js';
@@ -53,17 +56,43 @@ async function daemon(shell?: PreviewTerminal) {
       terminalId, getPeerId: () => 'app', log: (_event, { dropped }) => { lost.push(dropped); },
     });
     await wait(0);
+    const ask = (method: string, params: Record<string, unknown>) => client.agent.request(method, { sessionId, terminalId, ...params }) as Promise<Record<string, unknown>>;
     const destroy = () => client.agent.request('terminal/destroy', { sessionId, terminalId });
-    return { type: (text: string) => { for (const key of text) sender.push(key); }, close, lost, destroy };
+    return { sessionId, type: (text: string) => { for (const key of text) sender.push(key); }, close, lost, destroy, ask };
   };
 }
 
 function standInShell() {
   let typed = '';
-  const shell = { isAlive: true, pid: 1, cols: 80, rows: 24, start() {}, stop() {}, render: () => '', resize() {}, addRawOutputTap: () => () => {}, write: (data: string) => { typed += data; } };
+  const shell = { isAlive: true, pid: 1, cols: 80, rows: 24, start() {}, stop() {}, render: () => '', renderNow: async () => '', resize() {}, addRawOutputTap: () => () => {}, write: (data: string) => { typed += data; } };
   return { shell: shell as unknown as PreviewTerminal, typed: () => typed };
 }
 const text = (name: string, n: number) => Array.from({ length: n }, (_, i) => `${name}${i};`).join('');
+
+test('resize flushes queued output for every attached session before changing size', async () => {
+  const taps = new Set<(data: string) => void>();
+  const order: string[] = [];
+  let failResize = false;
+  const shell = { ...standInShell().shell,
+    addRawOutputTap(cb: (data: string) => void) { taps.add(cb); return () => taps.delete(cb); },
+    resize() { order.push('resize'); if (failResize) throw new Error('resize failed'); },
+  } as unknown as PreviewTerminal;
+  const connect = await daemon(shell);
+  const first = await connect('t');
+  const second = await connect('t');
+  for (const [session, label] of [[first.sessionId, 'one'], [second.sessionId, 'two']] as const) {
+    registerPreviewTerminalForWebTap(shell, session, 't', {
+      async terminalOutput(_session, _terminal, data) { order.push(`${label}:${data}`); return true; },
+    });
+  }
+  const emit = (data: string) => { for (const tap of [...taps]) tap(data); };
+  emit('first'); emit('queued');
+  expect(await first.ask('terminal/resize', { cols: 100, rows: 30 })).toEqual({ delivered: true, cols: 100, rows: 30 });
+  expect(order).toEqual(['one:first', 'two:first', 'one:queued', 'two:queued', 'resize']);
+  expect(await first.ask('terminal/resize', { terminalId: 'missing', cols: 100, rows: 30 })).toEqual({ delivered: false, reason: 'unknown_terminal' });
+  failResize = true;
+  expect(await first.ask('terminal/resize', { cols: 100, rows: 30 })).toEqual({ delivered: false, reason: 'Error: resize failed' });
+});
 
 test('a thousand keys typed without waiting arrive once each and in order', async () => {
   const s = standInShell(); const app = await (await daemon(s.shell))('t1');
@@ -136,4 +165,52 @@ test('the page\'s own connection over a slow socket: keys leave without waiting 
   while (s.typed().length < all.length && Date.now() - t < 10_000) await wait(5); // 출처: a bound for a broken run only; a good one is done within 1.5 s
   const took = Date.now() - t; expect(s.typed()).toBe(all); expect(took < 1500).toBe(true); // 출처: #53572 — 150 keys, each waiting for its answer over 2 x 50 ms, take 15 s
   await wait(150); expect(lost).toEqual([]); sender.dispose(); page.close();
+});
+
+test('after an update the shell of the same cell starts in the folder it was in, and says so once', async () => {
+  const config = mkdtempSync(join(tmpdir(), 'cells-after-update-')), folder = join(config, 'work');
+  mkdirSync(folder);
+  writeCellFolders({ 'split-kept': folder }, cellFoldersFile(config));
+  const before = process.env.ELANOUS_STATE_DIR;
+  process.env.ELANOUS_STATE_DIR = config;
+  try {
+    expect(takeCellFolder('split-other')).toBeNull();
+    const started: string[] = [];
+    const stop = new AbortController();
+    let accept!: AcpConnectionHandler;
+    const ready = new Promise<void>((resolve) => {
+      const server = runAcpServer({ shutdownSignal: stop.signal, extMethodAllowlist: ['terminal/'],
+        createWebTerminal: (opts) => { started.push(opts.cwd); return standInShell().shell; },
+        transportFactory: async (onPeer) => { accept = onPeer; resolve(); return { kind: 'in-process', address: 'cells://', close: async () => {} }; } });
+      closers.push(async () => { stop.abort(); await server; });
+    });
+    await ready;
+    const bridge = createInProcessAcpBridge();
+    const gone = Promise.resolve(accept({ ...bridge.a, peerId: 'cells', close: () => bridge.a.writable.close() }));
+    const client = acp.client({ name: 'app' }).connect(acp.ndJsonStream(bridge.b.writable, bridge.b.readable));
+    closers.push(async () => { client.close(); await bridge.b.writable.close(); await gone; });
+    await client.agent.request(acp.methods.agent.initialize, { protocolVersion: 1, clientCapabilities: {} });
+    const { sessionId } = await client.agent.request(acp.methods.agent.session.new, { cwd: tmpdir(), mcpServers: [] });
+    const open = (terminalId: string) => client.agent.request('terminal/spawn', { sessionId, terminalId, cwd: tmpdir() });
+    expect(await open('split-kept')).toMatchObject({ status: 'spawned', afterUpdate: true });
+    expect((await open('split-new') as { afterUpdate?: boolean }).afterUpdate).toBeUndefined();
+    expect(started).toEqual([folder, tmpdir()]);
+  } finally { if (before === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = before; }
+});
+
+test('letters of a phone that lost its line come once: the shell says how far they came, and a late copy is not written', async () => {
+  const { shell, typed } = standInShell();
+  const connect = await daemon(shell);
+  const before = await connect('t');
+  await before.ask('terminal/input', { data: 'ab', writer: 'phone', n: 2 });
+  await before.ask('terminal/input', { data: 'c', writer: 'phone', n: 3 });
+  const after = await connect('t');
+  const answer = await after.ask('terminal/spawn', { readUpTo: null, writer: 'phone' });
+  expect(answer).toMatchObject({ status: 'attached', typed: 3 });
+  // The answer to 3 was lost, so the phone sends what came after it; the old line hands its copy over late.
+  await after.ask('terminal/input', { data: 'd', writer: 'phone', n: 4 });
+  expect(await before.ask('terminal/input', { data: 'd', writer: 'phone', n: 4 })).toEqual({ delivered: true, bytes: 0 });
+  await after.ask('terminal/input', { data: 'e', writer: 'other', n: 1 });
+  await after.ask('terminal/input', { data: 'f' });
+  expect(typed()).toBe('abcdef');
 });

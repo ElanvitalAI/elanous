@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "project/CHATS-DROPPED-BY-AN-OLDER-VERSION-COME-BACK-C1": {
+      "expect": "green",
+      "reason": "Settings shows omitted non-program chat count in one line with a Show again button that restores them while excluding program/automatic/deleted chats.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

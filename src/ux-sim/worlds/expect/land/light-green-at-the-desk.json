@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/LIGHT-GREEN-AT-THE-DESK": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "The real question, receipt folder, carry judgement, desk store and value ledger; the receipt text and what the hand line holds are given."
+    }
+  }
+}

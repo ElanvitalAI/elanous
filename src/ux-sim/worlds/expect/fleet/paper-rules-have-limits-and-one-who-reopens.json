@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/PAPER-RULES-HAVE-LIMITS-AND-ONE-WHO-REOPENS": {
+      "expect": "green",
+      "reason": "Paper-rule calls use saved workspace limits, missing limits fail closed, and only an authenticated person can reopen rules.",
+      "greenSince": "2026-12-31",
+      "productFiles": [
+        "plugins/finance/README.md"
+      ]
+    }
+  }
+}

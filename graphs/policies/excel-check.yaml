@@ -1,0 +1,11 @@
+# Maximum displayed findings per check; totals remain untruncated.
+error_values: 100
+numeric_text: 100
+incomplete_sum: 100
+constant_formula: 100
+duplicate_rows: 100
+text_date: 100
+future_date: 100
+hidden_content: 100
+# A date this many years ahead of the current UTC year looks unusual.
+future_years: 10

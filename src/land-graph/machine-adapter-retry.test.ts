@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { policy } from './machine-bundles.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,22 +9,29 @@ import { machineDoors } from './machine-live.js';
 import type { measureWindows } from './win-receipt-runner.js';
 
 const item = { key: 'mac/42/head', topic: 'mac', number: 42, head: 'b'.repeat(40), files: [], title: '' };
-test('missing Mac tool is recorded and capped, not reported as success', async () => {
+test('a missing Mac tool is no attempt: the check waits, and its first real attempt is attempt 1', async () => {
   const root = mkdtempSync(join(tmpdir(), 'mac-no-tool-'));
   try {
-    let clock = Date.parse('2026-12-23T00:00:00Z');
-    const input = { root, repo: process.cwd(), now: () => clock } as Parameters<typeof measureWindows>[0];
+    const input = { root, repo: process.cwd(), now: () => Date.parse('2026-12-23T00:00:00Z') } as Parameters<typeof measureWindows>[0];
     const measure = machineDoors(input).measure;
-    for (let i = 0; i < 5; i++) { expect(await measure('mac', [item])).toEqual({}); clock += 300_000; }
+    for (let i = 0; i < 5; i++) expect(await measure('mac', [item])).toEqual({});
+    expect([adapterJournal(root), join(root, 'msg')].map(existsSync)).toEqual([false, false]);
+    // Attempts an older version spent without the tool are not held against the check.
+    mkdirSync(landHome(root), { recursive: true });
+    const old = [1, 2, 3].flatMap(attempt => ['interrupted', 'adapter-missing'].map(reason => ({ key: item.key, at: '2026-12-22T00:00:00.000Z', attempt, reason })));
+    writeFileSync(adapterJournal(root), old.map(r => JSON.stringify(r)).join('\n') + '\n');
+    writeFileSync(join(root, policy.adapter), `#!/bin/sh\necho '{"mac/42/head":"pass"}'\n`, { mode: 0o755 });
+    expect(await measure('mac', [item])).toEqual({ 'mac/42/head': 'pass' });
     const rows = readFileSync(adapterJournal(root), 'utf8').trim().split('\n').map(line => JSON.parse(line));
-    expect(rows.filter(r => r.reason === 'adapter-missing').map(r => r.attempt)).toEqual([1, 2, 3]);
-    expect(rows.find(r => r.reason === 'adapter-missing' && r.attempt === 3).handoff).toBe('Machine unavailable · OP waiver required');
+    expect(rows.at(-1)).toMatchObject({ attempt: 1, result: 'pass' });
+    expect(existsSync(join(root, 'msg'))).toBe(false);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 test('unreadable adapter journal fails closed rather than starting fresh', async () => {
   const root = mkdtempSync(join(tmpdir(), 'mac-unread-journal-'));
   try {
     mkdirSync(adapterJournal(root), { recursive: true });
+    writeFileSync(join(root, policy.adapter), '#!/bin/sh\n', { mode: 0o755 });
     const input = { root, repo: process.cwd() } as Parameters<typeof measureWindows>[0];
     await expect(machineDoors(input).measure('mac', [item])).rejects.toThrow('Cannot read machine adapter journal');
   } finally { rmSync(root, { recursive: true, force: true }); }
@@ -47,6 +54,7 @@ test('broken adapter journal fails closed instead of starting fresh', async () =
   try {
     mkdirSync(landHome(root), { recursive: true });
     writeFileSync(adapterJournal(root), '{broken\n');
+    writeFileSync(join(root, policy.adapter), '#!/bin/sh\n', { mode: 0o755 });
     const input = { root, repo: process.cwd() } as Parameters<typeof measureWindows>[0];
     await expect(machineDoors(input).measure('mac', [item])).rejects.toThrow();
   } finally { rmSync(root, { recursive: true, force: true }); }

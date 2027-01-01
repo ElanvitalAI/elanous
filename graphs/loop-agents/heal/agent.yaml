@@ -17,8 +17,8 @@ done_when: [Every repair has fresh capability evidence or an explicit handoff]
 never_auto: [Bypass a failed probe, Spend outside GUARDIAN policy]
 policies: policies.yaml
 kpis:
-  - { name: immune_self_heal_rate, at_least: $policies.gap_resolve_min, unit: ratio, from: { file: last-tick.json, path: immune_self_heal_rate } }
   - { name: cap_gap_resolve_ratio, tier: primary, at_least: $policies.gap_resolve_min, unit: ratio, from: { file: last-tick.json, path: cap_gap_resolve_ratio } }
+  - { name: immune_self_heal_rate, tier: info, at_least: $policies.gap_resolve_min, unit: ratio, from: { file: last-tick.json, path: immune_self_heal_rate } }
   - { name: cap_gap_age_p50_min, at_most: $policies.gap_age_max_min, unit: min, from: { file: last-tick.json, path: cap_gap_age_p50_min } }
   - { name: host_recovery_minutes, at_most: $policies.recovery_max_min, unit: min, from: { file: last-tick.json, path: host_recovery_minutes } }
   - { name: ready_return_ratio, at_least: $policies.ready_return_min, unit: ratio, from: { file: last-tick.json, path: ready_return_ratio } }

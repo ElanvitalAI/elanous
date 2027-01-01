@@ -44,6 +44,9 @@ test('app promotion requires a fresh passing receipt bound to the current source
     expect(await promoteAppToLive(input, { ...deps, currentFingerprint: () => '0'.repeat(64) })).toEqual({ outcome: 'rejected', reason: 'app-invalid' });
     snapshot = { ...snapshot, receipts: [{ ...receipt, outcome: 'failed' }] };
     expect(await promoteAppToLive(input, deps)).toEqual({ outcome: 'rejected', reason: 'simulation-failed' });
+    snapshot = { ...snapshot, status: 'failed', receipts: [receipt] };
+    expect(await promoteAppToLive(input, deps)).toEqual({ outcome: 'rejected', reason: 'simulation-failed' });
+    snapshot = { ...snapshot, status: 'passed' };
     snapshot = { ...snapshot, receipts: [receipt], events: [] };
     expect(await promoteAppToLive(input, deps)).toEqual({ outcome: 'rejected', reason: 'receipt-stale' });
     snapshot = { ...snapshot, receipts: [{ ...receipt, createdAt: new Date(now.getTime() - 60_000).toISOString() }], events: matchingEvents };
@@ -54,6 +57,15 @@ test('app promotion requires a fresh passing receipt bound to the current source
     const promoted = await promoteAppToLive(input, deps);
     expect(promoted).toEqual({ outcome: 'promoted', appId: 'demo-app', fingerprint, receiptId: receipt.id, runId: receipt.runId });
     expect(lifecycle.snapshot('demo-app')?.status).toBe('live');
+    lifecycle.appendEvent(createAppLifecycleEvent({ appId: 'demo-app', action: 'paused', environment: 'live', actor: 'user' }));
+    expect((await promoteAppToLive(input, deps)).outcome).toBe('promoted');
+    expect(lifecycle.snapshot('demo-app')?.status).toBe('live');
+    lifecycle.appendEvent(createAppLifecycleEvent({ appId: 'demo-app', action: 'trashed', environment: 'live', actor: 'user' }));
+    expect(await promoteAppToLive(input, deps)).toEqual({ outcome: 'rejected', reason: 'operation-failed' });
+    expect(lifecycle.snapshot('demo-app')?.status).toBe('trashed');
+    lifecycle.appendEvent(createAppLifecycleEvent({ appId: 'demo-app', action: 'purged', environment: 'live', actor: 'user' }));
+    expect(await promoteAppToLive(input, deps)).toEqual({ outcome: 'rejected', reason: 'operation-failed' });
+    expect(lifecycle.snapshot('demo-app')?.status).toBe('purged');
     host.deploy('demo-app', 'v1');
     expect(host.fetch('demo-app.app.sim.invalid', '/').status).toBe(200);
   } finally {

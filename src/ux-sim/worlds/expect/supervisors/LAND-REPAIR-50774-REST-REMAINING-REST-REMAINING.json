@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-50774-REST-REMAINING-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The earlier landing simulation and the live registry ratchet must both pass.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

@@ -5,9 +5,11 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useDaemon } from '@/components/providers/DaemonProvider';
+import { useWords } from '@/lib/screen-words';
 import { VaultApi, type VaultTag } from '@/lib/vault-api';
 
 export function VaultTagsPanel({ onPickTag }: { onPickTag: (tag: string) => void }) {
+  const t = useWords();
   const { client } = useDaemon();
   const api = useMemo(() => new VaultApi(client), [client]);
   const [tags, setTags] = useState<VaultTag[]>([]);
@@ -21,22 +23,22 @@ export function VaultTagsPanel({ onPickTag }: { onPickTag: (tag: string) => void
   }, [api]);
   useEffect(() => { void load(); }, [load]);
 
-  const shown = filter ? tags.filter(t => t.tag.toLowerCase().includes(filter.toLowerCase())) : tags;
+  const shown = filter ? tags.filter(row => row.tag.toLowerCase().includes(filter.toLowerCase())) : tags;
 
   return (
     <div className="flex h-full flex-col">
       <div className="border-b border-border p-2">
-        <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="태그 필터…" className="w-full rounded border border-border bg-background px-2 py-1 text-xs" />
+        <input value={filter} onChange={(e) => setFilter(e.target.value)} aria-label={t('Find a tag')} placeholder={t('Find a tag')} className="h-8 w-full rounded-lg border border-input bg-card px-2.5 text-sm" />
       </div>
       <div className="flex-1 overflow-auto p-1">
-        {loading ? <p className="p-2 text-xs text-muted-foreground">불러오는 중…</p> :
-          shown.length === 0 ? <p className="p-2 text-xs text-muted-foreground">태그 없음</p> :
+        {loading ? <p className="p-2 text-xs text-muted-foreground">{t('Loading…')}</p> :
+          shown.length === 0 ? <p className="p-2 text-xs text-muted-foreground">{t('No tags.')}</p> :
             <ul className="space-y-0.5">
-              {shown.map((t) => (
-                <li key={t.tag}>
-                  <button onClick={() => onPickTag(t.tag)} className="flex w-full items-center justify-between rounded px-2 py-1 text-left text-xs hover:bg-muted">
-                    <span className="truncate">#{t.tag}</span>
-                    <span className="ml-2 shrink-0 rounded bg-muted px-1.5 text-[10px] text-muted-foreground">{t.count}</span>
+              {shown.map((row) => (
+                <li key={row.tag}>
+                  <button onClick={() => onPickTag(row.tag)} className="flex w-full items-center justify-between rounded px-2 py-1 text-left text-xs hover:bg-muted">
+                    <span className="truncate">#{row.tag}</span>
+                    <span className="ml-2 shrink-0 rounded bg-muted px-1.5 text-[11px] text-muted-foreground">{row.count}</span>
                   </button>
                 </li>
               ))}

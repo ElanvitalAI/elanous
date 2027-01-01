@@ -45,14 +45,14 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
   const boards = new Map<string, Array<{ id: string; priority: string }>>([
     ['0.4.10', [{ id: 'CUR-A', priority: 'P1' }, { id: 'CUR-B', priority: 'P1' }]],
     ['0.4.11', [{ id: 'N1', priority: 'P0' }]], ['0.4.12', []]]);
-  let stock = 10; let sitAt: string | null = null;
+  let stock = 10; let flow = 18; let sitAt: string | null = null;
   const calls: string[] = []; let llmCalls = 0;
   const llmN = (): number => llmCalls; // read through a call — the LLM fake bumps it inside tickAgent (no TS literal narrowing)
   const llm: VoiceLlm = { async complete() { llmCalls += 1; return { text: ASK, model: 'fake/sim' }; } };
   const deps: RightsTurnDeps = {
     spec: () => rightsTurnSpecOf('brd'),
     table: ref => loadRights(ref),
-    measure: key => (key === 'readyToClaimPerH' ? 18 : key === 'readyCells' ? stock : null),
+    measure: key => (key === 'readyToClaimPerH' ? flow : key === 'readyCells' ? stock : null),
     situation: () => '', situationAt: () => sitAt, tabLive: () => false, context: () => null, llm: () => llm,
     ports: {
       record: (kind, subject) => { calls.push(`record ${kind} ${subject}`); return 'case:rights:sim'; },
@@ -90,7 +90,7 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
   boards.get('0.4.11')!.push({ id: 'N2', priority: 'P1' }); boards.get('0.4.12')!.push({ id: 'N3', priority: 'P1' });
 
   const t6 = await tick(6);
-  if (t6.acted.length !== 1 || !t6.acted[0]!.startsWith('next-lever:lever:ask-dsp:')) return fail('T+6: turn cools → next lever ask-dsp (first breach candidate)', { acted: t6.acted, deferred: t6.deferred, planned: t6.planned });
+  if (t6.kpiOk !== false || t6.planned !== 1 || t6.acted.length !== 1 || !t6.acted[0]!.startsWith('next-lever:lever:ask-dsp:')) return fail('T+6: breach and turn cooldown → one planned and executed ask-dsp lever', { kpiOk: t6.kpiOk, acted: t6.acted, deferred: t6.deferred, planned: t6.planned });
   if (!ticks[1]!.calls.some(c => c.startsWith('mail DSP request [BRD · 배정 요청]'))) return fail('T+6: the lever mails DSP one ask', ticks[1]!.calls);
   if (llmN() !== 1) return fail('T+6: a lever uses no LLM', { llmCalls });
 
@@ -103,8 +103,10 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
   const t18 = await tick(18);
   if (t18.acted.length !== 1 || !t18.acted[0]!.startsWith('rights-turn:') || llmN() !== 2) return fail('T+18: the turn again on the 15-min ACCEL cadence (the lever pull did not stamp the turn · no card cooldown 30)', { acted: t18.acted, deferred: t18.deferred, llmCalls });
 
-  const breachNoAct = ticks.filter(t => t.r.kpiOk === false && t.r.acted.length === 0).length;
-  if (breachNoAct / ticks.length > 0.3) return fail('breach ∧ act 0 ratio must be ≤ 30%', { breachNoAct, ticks: ticks.length });
+  const breachedTicks = ticks.filter(t => t.r.kpiOk === false);
+  const breachNoAct = breachedTicks.filter(t => t.r.acted.length === 0).length;
+  // source: 내부 문서 `SIMKIT` (cell done-when: breach-with-zero-actions ≤ 30%)
+  if (!breachedTicks.length || breachNoAct / breachedTicks.length > 0.3) return fail('synthetic breach ∧ act 0 ratio must be ≤ 30%', { breachNoAct, breaches: breachedTicks.length });
 
   // nothing applicable (working board has no ready cell · stock meets the target) → no lever, no fake act
   boards.set('0.4.10', []); stock = 40;
@@ -131,9 +133,15 @@ async function scene(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutc
   sitAt = at(190 - 45).toISOString();
   const tStale = await tick(190);
   if (tStale.planned !== 0 || tStale.acted.length !== 0 || tStale.kpi !== null) return fail('s②: stale situation (45 min > 30) → kpi unknown · plan []', { planned: tStale.planned, acted: tStale.acted, kpi: tStale.kpi });
+  // The repeated unchanged actions above park the turn for a day (src/loop-agent/runtime.ts PARK_RETRY_H).
+  // A fresh read must not bypass that safety gate; after it expires the turn can retry.
+  flow = 19;
   sitAt = at(200 - 5).toISOString();
   const tFresh = await tick(200);
-  if (tFresh.kpi !== 18 || tFresh.acted.length !== 1) return fail('s②: a fresh snapshot reads the flow again and acts', { kpi: tFresh.kpi, acted: tFresh.acted });
+  if (tFresh.kpi !== 19 || tFresh.acted.length !== 0) return fail('s②: fresh flow is read without bypassing the parked turn', { kpi: tFresh.kpi, acted: tFresh.acted });
+  sitAt = at(1600 - 5).toISOString(); // source: src/loop-agent/runtime.ts PARK_RETRY_H
+  const tRetry = await tick(1600);
+  if (tRetry.kpi !== 19 || tRetry.acted.length !== 1) return fail('s②: the parked turn retries after expiry', { kpi: tRetry.kpi, acted: tRetry.acted });
 
   ctx.recorder.event('brd-next-lever', { leverAsks: asks.map(a => a.min), breachNoAct: `${breachNoAct}/${ticks.length - 1}`, levers: [t6.acted[0], t12.acted[0]] });
   return { ok: true };

@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileDeskStore } from '../../../kit/gate-desk/index.js';
 import { collectLocalFacts } from '../../../kit/pr-facts/local-batch.js';
-import { signingCache } from '../../../kit/pr-facts/sign-cache.js';
+import { sceneIndexStamp, signingCache } from '../../../kit/pr-facts/sign-cache.js';
 import type { CollectorDeps } from '../../../judge-butler/collector.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -21,7 +21,7 @@ const dir=process.argv[2], head='b'.repeat(40), prs=[201,202], metaFile=join(dir
 const scene='SC1341-NEW-REGISTRATION', world=process.argv[3] === 'move' ? 'ops' : 'supervisors', path='src/ux-sim/worlds/packs/'+world+'/example.yaml';
 if (!existsSync(metaFile)) writeFileSync(metaFile, JSON.stringify({201:{head,files:[path],body:''},202:{head,files:['src/other.ts'],body:''}}));
 const open=()=>({cache:signingCache(dir,()=>1,()=>{},{file:join(dir,'sign.json'),epoch:()=> 'rules',inactiveRefreshTicks:100,scenes:simSceneIndex}),sources:{cacheDir:dir,merged:new Map(prs.map(pr=>[pr,head])),landedHead:()=>null,mergedHead:()=>head,prMeta:()=>null,security:()=>[],receipt:()=>null}});
-const deps={store:fileDeskStore(join(dir,'desk')),open,metaFile,repo:dir,budgetMs:60000,restMax:0,mirror:()=>({head:()=>head,paths:()=>null,delta:()=>null,ownChange:(pr)=>{appendFileSync(join(dir,'reads'),String(pr)+'\\n');return pr===201?'diff --git a/'+path+' b/'+path+'\\n+  - id: '+scene+'\\n':'+other';}})};
+const deps={store:fileDeskStore(join(dir,'desk')),open,metaFile,repo:dir,budgetMs:60000,restMax:0,mirror:()=>({main:()=>head,head:()=>head,paths:()=>null,delta:()=>null,ownChange:(pr)=>{appendFileSync(join(dir,'reads'),String(pr)+'\\n');return pr===201?'diff --git a/'+path+' b/'+path+'\\n+  - id: '+scene+'\\n':'+other';}})};
 const stats=collectLocalFacts(deps,prs); const {cache,sources}=open();
 console.log(JSON.stringify({registered:simSceneIndex().get(scene) ?? null,stats,reads:readFileSync(join(dir,'reads'),'utf8').trim().split('\\n'),first:cache.cached(201,sources),other:cache.cached(202,sources)}));
 `;
@@ -30,6 +30,13 @@ export const simWorldScenarios: SimWorldScenario[] = [{
   id: 'JUDGE-FACTS-OWN-CHANGE-ONCE', title: 'Read each merged PR own change once per head',
   async run(ctx) {
     const failures: string[] = [];
+    const index = new Map([['EXAMPLE', 'supervisors']]);
+    const originalStamp = sceneIndexStamp(index);
+    index.set('EXAMPLE', 'ops');
+    const movedStamp = sceneIndexStamp(index);
+    index.set('ANOTHER', 'supervisors');
+    const addedStamp = sceneIndexStamp(index);
+    if (originalStamp === movedStamp || movedStamp === addedStamp) failures.push('scene index stamp did not reflect a moved or added scene in the same map');
     const table = [
       { part: 'C1.1', event: 'repeat', expect: 'one computation and cached facts' },
       { part: 'C1.2', event: 'ledger', expect: 'updated ledger and other PR preserved' },
@@ -86,7 +93,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
         return { cache, sources };
       };
       const deps = { store: fileDeskStore(join(dir, 'desk')), open, metaFile, repo: dir, budgetMs: 60_000, restMax: 0,
-        mirror: () => ({ head: () => head, paths: () => null, delta: () => null, ownChange: (pr: number) => { reads.push(pr); return `+change ${pr}`; } }) };
+        mirror: () => ({ main: () => head, head: () => head, paths: () => null, delta: () => null, ownChange: (pr: number) => { reads.push(pr); return `+change ${pr}`; } }) };
       const facts = (pr: number) => { const { cache, sources } = open(); return cache.cached(pr, sources); };
       collectLocalFacts(deps, prs);
       const before = [facts(201), facts(202)];
@@ -120,7 +127,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
           sources: { cacheDir: repeatDir, merged: new Map([[201, head]]), landedHead: () => null, mergedHead: () => head, prMeta: () => null, security: () => [], receipt: () => null } satisfies CollectorDeps,
         });
         const repeatDeps = { store: fileDeskStore(join(repeatDir, 'desk')), open: reopen, metaFile: repeatMeta, repo: repeatDir, budgetMs: 60_000, restMax: 0,
-          mirror: () => ({ head: () => head, paths: () => null, delta: () => null, ownChange: (pr: number) => { computations.push(pr); return `diff --git a/${path} b/${path}\n+${scene}\n`; } }) };
+          mirror: () => ({ main: () => head, head: () => head, paths: () => null, delta: () => null, ownChange: (pr: number) => { computations.push(pr); return `diff --git a/${path} b/${path}\n+${scene}\n`; } }) };
         collectLocalFacts(repeatDeps, [201]);
         const warm = reopen(); const first = warm.cache.cached(201, warm.sources);
         const rawDir = join(repeatDir, 'own-change', createHash('sha256').update(repeatDir).digest('hex'));
@@ -148,7 +155,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
       return { cache, sources };
     };
     let failRead = false;
-    const mirror = () => ({ head: () => head, paths: () => null, delta: () => null, ownChange: (pr: number) => { reads.push(pr); return failRead ? null : '+ordinary change'; } });
+    const mirror = () => ({ main: () => head, head: () => head, paths: () => null, delta: () => null, ownChange: (pr: number) => { reads.push(pr); return failRead ? null : '+ordinary change'; } });
     const deps = { store, open, metaFile, repo: root, budgetMs: 60_000, restMax: 0, mirror };
     collectLocalFacts(deps, prs);
     collectLocalFacts(deps, prs);
@@ -188,10 +195,21 @@ export const simWorldScenarios: SimWorldScenario[] = [{
       const sources: CollectorDeps = { cacheDir: badRoot, merged: new Map([[103, head]]), landedHead: () => head, prMeta: () => null, security: () => [], receipt: () => null };
       return { cache, sources };
     };
-    const badDeps = { ...deps, metaFile: badMeta, open: badOpen, mirror: () => ({ head: () => head, paths: () => null, delta: () => null, ownChange: () => { calls++; return calls === 1 ? null : '+recovered'; } }) };
+    const badDeps = { ...deps, metaFile: badMeta, open: badOpen, repo: badRoot, mirror: () => ({ main: () => head, head: () => head, paths: () => null, delta: () => null, ownChange: () => { calls++; return calls === 1 ? null : '+recovered'; } }) };
+    const oldDir = join(badRoot, 'own-change', createHash('sha256').update(badRoot).digest('hex'));
+    mkdirSync(oldDir, { recursive: true });
+    const oldFile = join(oldDir, `103-${head}.json`);
+    writeFileSync(oldFile, JSON.stringify({ version: 2, pr: 103, head, main: head, text: '+old original' }));
+    utimesSync(oldFile, old, old);
     const failed = collectLocalFacts(badDeps, [103]);
     const recovered = collectLocalFacts(badDeps, [103]);
     if (failed.published !== 0 || recovered.published !== 1 || calls !== 2) failures.push(`legacy failed read retry: expected published 0 then 1 and 2 calls, observed ${JSON.stringify({ failed, recovered, calls })}`);
+    const cache = signingCache(badRoot, () => 1, () => {}, { inactiveRefreshTicks: 100 });
+    const sources: CollectorDeps = { merged: new Map([[103, head]]), landedHead: () => head, prMeta: () => null, receipt: () => null, security: () => [] };
+    const facts = { pr: 103, merged: true, landedHead: head, ledgerHead: head, files: ['src/c.ts'], receipt: null, securityFindings: [], binding: null };
+    cache.begin(103)(facts, true);
+    cache.begin(103)({ ...facts, diffReadFailed: true }, false);
+    if (cache.tier(103, sources) !== 'active') failures.push('failed refresh must leave the next attempt active');
     if (failures.length) { console.error(failures.join('\u2028')); return { ok: false, diff: failures.join('\u2028') }; }
     return { ok: true };
   },

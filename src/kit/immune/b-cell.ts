@@ -1,10 +1,19 @@
 import { createHash } from 'node:crypto';
-import { antibodyLineage, maturationHistory, type MaturationStep } from './memory-ledger.js';
+import { antibodyLineage, antibodyRepairCell, ensureAntibodyRepairCell, maturationHistory, type AntibodyRepairCellBoard, type AntibodyRepairCellPolicy, type MaturationStep } from './memory-ledger.js';
 import { signatureKey, type AntigenSignature, type MemoryRow } from './types.js';
+import type { ChecklistAddInput } from '../../release-loop/checklist.js';
 
 export interface AntibodyPolicy {
   apiVersion: 'elanous/immune@1';
-  antibody: { treatments_min: number; window_days: number; maturity_max: number; owner: string; cell: string; files: string[] };
+  antibody: {
+    treatments_min: number;
+    window_days: number;
+    maturity_max: number;
+    owner: string;
+    cell: string;
+    files: string[];
+    repair_cell?: AntibodyRepairCellPolicy;
+  };
 }
 export interface TreatmentCase { eventId: string; signature: AntigenSignature; at: string; evidence: string }
 export interface FleetGoal { id: string; goal: string; files: string[]; cell: string }
@@ -13,7 +22,7 @@ export interface AntibodyInput { signature: AntigenSignature; why: string; cases
 export interface AntibodyRecipe { contract: string; files: string[]; cell: string }
 /** Owner handoff when an antibody at maturity_max still recurs. */
 export interface HitlBundle { status: 'hitl'; reason: 'antibody-maturity-exhausted'; key: string; previousGoalId: string; recipe: AntibodyRecipe | null; failureEvidence: TreatmentCase[]; history: MaturationStep[]; nextAction: string }
-export interface AntibodyDecision { goals: FleetGoal[]; events: AntibodyEvent[]; hitlCandidate: boolean; hitl?: HitlBundle }
+export interface AntibodyDecision { goals: FleetGoal[]; events: AntibodyEvent[]; hitlCandidate: boolean; hitl?: HitlBundle; repairCell?: ChecklistAddInput }
 
 const CONTRACT = 'Implement and verify an effective repair, policy, or treatment recipe with focused tests and documented evidence. Preserve Treg checks.';
 
@@ -53,12 +62,15 @@ export function designAntibody({ signature, why, cases7d, bMemory, now, policy }
   const history: MaturationStep[] = latest ? [...maturationHistory(latest), { stage, goalId: id, previousGoalId: previous, at: now, failureEvidence: recurrence }] : [];
   const fleetGoal: FleetGoal = { id, goal, files: [...p.files], cell: p.cell };
   const memory: MemoryRow = { kind: 'b-memory', key, at: now, body: { status: 'open', stage, goalId: id, signature, recipe, history, ...(latest ? { previousGoalId: previous, recurrence } : {}), ...(variantOf ? { variantOf } : {}), evidence } };
-  return { goals: [fleetGoal], events: [{ domain: `immune-${signature.zone}`, id, subject: `Antibody ${key}`, owner: p.owner, slaMin: 60, by: p.owner, why, meta: { memory } }], hitlCandidate: false };
+  const repairPolicy: AntibodyRepairCellPolicy = p.repair_cell ?? { title: '항체 = 구조 수리 칸 자동', liaison_map_organ: 'GUARDIAN' };
+  const repairCell = antibodyRepairCell(signature, repairPolicy);
+  return { goals: [fleetGoal], events: [{ domain: `immune-${signature.zone}`, id, subject: `Antibody ${key}`, owner: p.owner, slaMin: 60, by: p.owner, why, meta: { memory } }], hitlCandidate: false, repairCell };
 }
 
 /** I/O is supplied by the caller; producing a command does not launch a fleet. */
-export function writeAntibodyGoals(goals: readonly FleetGoal[], path: string, write: (path: string, data: string) => void): string {
+export function writeAntibodyGoals(goals: readonly FleetGoal[], path: string, write: (path: string, data: string) => void, repairCell?: ChecklistAddInput, board?: AntibodyRepairCellBoard): string {
   if (!path.trim() || path.includes('\0')) throw new Error('Invalid goals path');
+  if (repairCell && board) ensureAntibodyRepairCell(repairCell, board);
   write(path, `${JSON.stringify(goals, null, 2)}\n`);
   return `eln fleet batch --goals-file '${path.replace(/'/g, "'\\''")}'`;
 }

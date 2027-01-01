@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CODEX-RUN-USE-READ-DURING-A-STEP-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "0.4.34",
+      "reason": "CODEX-RUN-USE-READ-DURING-A-STEP-REST-OPEN: reads account usage during running steps and enforces the general line for accounts without their own line"
+    }
+  }
+}

@@ -180,7 +180,7 @@ const RX_LEVERS_BY_ACTOR: Record<string, readonly string[]> = {
 };
 const SELF_LEVERS_BY_ACTOR: Record<string, readonly string[]> = {
   'TRAIN-MANAGER': ['land-order-pin', 'land-repair-lane', 'land-stack-rebind'],
-  'JUDGE-BUTLER': ['landed-review-core-request', 'judge-scene-request', 'judge-scene-author', 'judge-evidence-rerequest', 'judge-defect-bundle'],
+  'JUDGE-BUTLER': ['landed-review-core-request', 'judge-scene-request', 'judge-evidence-rerequest', 'judge-defect-bundle'],
   DSP: ['idle-hand-claim-for'],
   'RUN-DOCTOR': ['assigner-relaunch'],
   'REVIEW-LOOP': ['review-queued-refire', 'reviewer-swap'],

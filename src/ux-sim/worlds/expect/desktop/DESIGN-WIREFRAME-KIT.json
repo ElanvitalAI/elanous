@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DESIGN-WIREFRAME-KIT": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "A phone frame gets top bar, search, card list and bottom tabs by four presses without overlap or overflow; three Shift-selected layers align and space evenly with one-step undo; canvas-ask teaches add-part for wireframes; narrow frames (<320) keep parts inside."
+    }
+  }
+}

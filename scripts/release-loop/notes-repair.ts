@@ -6,9 +6,10 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { effectiveInstanceRoot } from '../../src/instance/resolve.js';
 import { getProviderForConfig, type LLMMessage } from '../../src/llm.js';
 import { getUserConfig } from '../../src/user-config.js';
+import { GLM_OPENROUTER_MODEL } from '../../src/kit/resource-facts/glm-model.js';
 import type { GraphContext } from './node-verdict.js';
 
-export const REPAIR_MODEL = 'openrouter/z-ai/glm-5.3';
+export const REPAIR_MODEL = GLM_OPENROUTER_MODEL;
 export type Translator = (line: string, model: string) => Promise<string>;
 export type RepairResult = { text: string; translatedLines: number[]; error?: string };
 
@@ -77,7 +78,7 @@ export const glmTranslator: Translator = async (line, model) => {
   const config = getUserConfig();
   const llmConfig = notesRepairLlmConfig(config, model);
   const provider = getProviderForConfig(llmConfig, model);
-  if (provider.name !== 'openrouter' || !provider.available()) throw new Error('OpenRouter credentials unavailable for openrouter/z-ai/glm-5.3');
+  if (provider.name !== 'openrouter' || !provider.available()) throw new Error(`OpenRouter credentials unavailable for ${model}`);
   const messages: LLMMessage[] = [
     { role: 'system', content: 'Translate the supplied single public release-note line into concise idiomatic English. Return only the translation. Preserve markdown structure, meaning, punctuation, and every placeholder exactly.' },
     { role: 'user', content: line },

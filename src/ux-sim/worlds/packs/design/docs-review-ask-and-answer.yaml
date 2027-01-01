@@ -1,0 +1,5 @@
+schema: 1
+world: design
+scenarios:
+  - id: DOCS-REVIEW-ASK-AND-ANSWER
+    module: src/ux-sim/sim-world/design/docs-review-ask-and-answer.ts

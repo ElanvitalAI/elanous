@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CLASH-ANSWER-APPLY-FU": {
+      "expect": "green",
+      "reason": "A late answer is completed by the real finishHeadMoveJob path; the next round advances both pull request heads and writes no reservation-lost ledger row.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

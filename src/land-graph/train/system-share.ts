@@ -2,10 +2,12 @@ import type { LandReceipt, TrainPorts } from './body.js';
 import { FAST_CHECKS } from './fast-lane.js';
 import type { Car } from './plan.js';
 
-/** LAND-SYSTEM-SHARE: one writer per PR while the hand line is still open. Both lines read the same ledger value and split on the
- *  PR number, so neither needs a lease on the other. 0 = the system only records its verdict · 100 = the hand line is off. */
+/** LAND-SYSTEM-SHARE: one writer per PR while the hand line is still open. Both lines read the same ledger value.
+ *  SYSTEM-FIRST-HAND-ONLY-AFTER-A-SET-TIME: a PR number says nothing about the PR. Any share above 0 means the system may take
+ *  every PR it is otherwise allowed to land, including numbers that end in 99 and 01 alike. 0 is the switch that turns system
+ *  landing off. The key stays `land-train.yaml#system_share_pct`: the check servers follow that value and are not changed here. */
 export const SHARE_KEY = 'land-train.yaml#system_share_pct';
-export const systemOwns = (pr: number, sharePct: number): boolean => pr % 100 < sharePct;
+export const systemOwns = (pr: number, sharePct: number): boolean => Number.isSafeInteger(pr) && pr > 0 && Number.isFinite(sharePct) && sharePct > 0;
 
 /** SYSTEM-LANDS-NAMED-KINDS: inside its share the system lands only the kinds of change named in `land-train.yaml#system_lands.named`.
  *  What is not named waits for a person, so a rule the system does not know yet is never skipped in silence. */
@@ -82,4 +84,4 @@ export const judgedWhy = (why: string): boolean => why.startsWith(SHADOW_WHY) ||
 export const shadowWakes = (why: string, pr: number, sharePct: number, named: readonly string[] = [], left = 0, fleetLeft = 0): boolean =>
   why === FLEET_LEFT_WHY ? fleetLeft > 0 && sharePct > 0 :
   why.startsWith(LEFT_WHY) ? left > 0 && systemOwns(pr, sharePct) :
-  why.startsWith(PERSON_WHY) ? why.slice(PERSON_WHY.length).split(' ').every(kind => named.includes(kind)) : why.startsWith(SHADOW_WHY) && systemOwns(pr, sharePct);
+  why.startsWith(PERSON_WHY) ? why.slice(PERSON_WHY.length).split(' ').every(kind => named.includes(kind)) : why.startsWith(SHADOW_WHY) && systemOwns(pr, sharePct); // share above 0 reaches every number; 0 does not

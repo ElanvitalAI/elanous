@@ -5,6 +5,7 @@ import { createWorkerRunner } from '../../../kit/hq-query-gate/worker-client.js'
 import { FALLBACK_HQ_GATE_POLICY } from '../../../kit/hq-query-gate/index.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 import { measureLiveGate } from './hq-gate-work-next-live.js';
+import { simWorldScenarios as queuedWalkScenarios } from './COREFIX-48043.js';
 import { remoteHandWrapper } from '../../../kit/remote-hand/index.js';
 import { hostPath, hostPathAbsolute } from '../../../worker/host-layout.js';
 import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource } from '../../../elanous-config-dir.js';
@@ -73,6 +74,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ctx.recorder.event('walk-recovered', { elapsed: recoveredElapsed, code: recovered.code, events: events.length });
       if (recovered.code !== 0) return simWorldFailure(`recovered lane returned non-zero code: ${JSON.stringify(recovered)}`);
       if (recoveredElapsed >= 500 || events.filter(e => e === 'walk-timeout').length !== 1 || events.filter(e => e === 'walk-busy').length !== 1) return simWorldFailure(`recovered lane expected a prompt answer without another incident: elapsed=${recoveredElapsed} events=${events}`);
+      // Exercise the shipped gate while a second work-next is already queued.
+      // Keep its FIFO, fallback CLI and fixtures separate from the checks below.
+      const queuedRoot = join(ctx.universeRoot, 'queued-work-next');
+      mkdirSync(queuedRoot, { recursive: true });
+      const queued = await queuedWalkScenarios[0]!.run({ ...ctx, universeRoot: queuedRoot });
+      if (!queued.ok) return simWorldFailure(`queued work-next real gate: ${queued.diff}`);
+      ctx.recorder.event('queued-work-next-verified', { ok: true });
       const mailFailure = await measureMailFallback(ctx.universeRoot);
       if (mailFailure) return simWorldFailure(mailFailure);
       const savedState = process.env.ELANOUS_STATE_DIR;

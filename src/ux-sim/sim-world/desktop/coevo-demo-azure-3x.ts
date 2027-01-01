@@ -33,7 +33,10 @@ function buildAttempt(root: string, run: string, seed: number, opts?: { secretFr
     return {
       instruction: { say, app },
       ref: { graph: id, run, node: 'hand' },
-      cardDeps: { host, focus: { current: () => app } },
+      cardDeps: {
+        provider: async () => ({ ok: true, outcome: 'done', result: { lines: recording.lines } }),
+        host, focus: { current: () => app },
+      },
       replayInput: {
         storeDir, store, driver, recording, seed,
         motionFrame: { app, width: 1, height: 1, pixels, regions: [{ kind: 'field', role: 'password', rect: [0, 0, 1, 1] }] },

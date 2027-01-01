@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: VALUE-END-IS-ASKED-ONCE, module: src/ux-sim/sim-world/supervisors/VALUE-END-IS-ASKED.ts }
+  - { id: VALUE-KEPT-UNTIL-ANSWERED, module: src/ux-sim/sim-world/supervisors/VALUE-END-IS-ASKED.ts }
+  - { id: OLD-AND-OFF-VALUES-END, module: src/ux-sim/sim-world/supervisors/VALUE-END-IS-ASKED.ts }
+  - { id: ENDED-VALUE-NAMED-BESIDE-ITS-REFUSALS, module: src/ux-sim/sim-world/supervisors/VALUE-END-IS-ASKED.ts }

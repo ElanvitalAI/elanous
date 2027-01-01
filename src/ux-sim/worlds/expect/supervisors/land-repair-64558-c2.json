@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-64558-C2": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-64558-1",
+      "reason": "Runs the unprobed capability proof through the contract scene."
+    }
+  }
+}

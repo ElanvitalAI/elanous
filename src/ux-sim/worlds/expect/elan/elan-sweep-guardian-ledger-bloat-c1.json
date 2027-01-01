@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SWEEP-GUARDIAN-LEDGER-BLOAT-C1": {
+      "expect": "green",
+      "reason": "The existing guardian scene exercises the signal writer and live patrol, including positive detection of historical bloat.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

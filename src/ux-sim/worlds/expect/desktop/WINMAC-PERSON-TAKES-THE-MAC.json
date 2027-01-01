@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINMAC-PERSON-TAKES-THE-MAC": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The Mac yields before input while a person is active, Windows completes, and the Mac resumes only after quiet time with an unchanged job window; closed-window and longest-wait edges remain deferred."
+    }
+  }
+}

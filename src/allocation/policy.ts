@@ -1,5 +1,7 @@
 // ALLOCATION-BUDGET policy — budgets are data on the lease ledger (`alloc-budget-policy` rows written by OP · RES · GUARDIAN);
 // the values below are only the fallback when no such row exists yet (OPS «운영 config 최소화 · 기본값은 코드로»).
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import type { AllocBudgetPolicy, AllocBudgetPolicyEvent, AllocPurposeKind } from './alloc-events.js';
 import { ALLOC_PURPOSE_KINDS } from './alloc-events.js';
 import { loadOpsPolicyPack } from '../definitions/ops-policy.js';
@@ -95,4 +97,167 @@ export const kstDay = (now: Date): string => new Date(now.getTime() + 9 * 3_600_
 export function inCutWindow(policy: AllocBudgetPolicy, now: Date): boolean {
   const m = kstMinutes(now); const s = minutes(policy.cutWindow.start); const e = minutes(policy.cutWindow.end);
   return s <= e ? m >= s && m < e : m >= s || m < e;
+}
+
+export interface CutReserveResult {
+  readonly reservePct: number;
+  readonly unreadable: boolean;
+  readonly alert?: string;
+}
+
+export interface CutReserveInput {
+  readonly rows: readonly {
+    readonly id: string;
+    readonly purpose: { readonly kind: string };
+    readonly state: string;
+    readonly grantedAt?: string;
+    readonly releasedAt?: string;
+    readonly resource: { readonly type: string; readonly provider?: string };
+  }[];
+  readonly snap: {
+    readonly accounts: readonly { readonly provider: string; readonly usedPercent: number | null; readonly leftUsd?: number; readonly status: string }[];
+  } | null;
+  readonly provider?: string;
+  /** Optional direct reader of release subscription use % (0-100); null/undefined/throw = unreadable. */
+  readonly readReleaseUsePct?: () => number | null | undefined;
+  /** Key (or ledger path) for persisting last-known reserve across unreadable reads and process restarts. */
+  readonly stateKey?: string;
+}
+
+interface CutReserveProviderState {
+  lastReservePct: number;
+  cutStarts: Record<string, number>;
+  measurement?: 'alone' | 'not measured alone';
+  accountFigurePct?: number;
+}
+type CutReserveStateMap = Record<string, CutReserveProviderState>;
+
+const cutReserveStateMem = new Map<string, CutReserveStateMap>();
+
+function stateFilePath(stateKey?: string): string | null {
+  if (!stateKey || (!stateKey.includes('/') && !stateKey.includes('\\'))) return null;
+  return join(dirname(stateKey), 'cut-reserve-state.json');
+}
+
+function loadCutReserveState(stateKey?: string): CutReserveStateMap {
+  const memKey = stateKey ?? '__default__';
+  const file = stateFilePath(stateKey);
+  if (file && existsSync(file)) {
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8')) as CutReserveStateMap;
+      if (parsed && typeof parsed === 'object') {
+        cutReserveStateMem.set(memKey, parsed);
+        return parsed;
+      }
+    } catch { /* fall back to in-memory state */ }
+  }
+  const existing = cutReserveStateMem.get(memKey);
+  if (existing) return existing;
+  const fresh: CutReserveStateMap = {};
+  cutReserveStateMem.set(memKey, fresh);
+  return fresh;
+}
+
+function saveCutReserveState(stateKey: string | undefined, state: CutReserveStateMap): void {
+  const memKey = stateKey ?? '__default__';
+  cutReserveStateMem.set(memKey, state);
+  const file = stateFilePath(stateKey);
+  if (!file) return;
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+    writeFileSync(tmp, JSON.stringify(state));
+    renameSync(tmp, file);
+  } catch { /* non-fatal: in-memory state remains valid */ }
+}
+
+function readSnapProviderUsedPct(snap: CutReserveInput['snap'], provider: string): number | null {
+  const p = normalizeProvider(provider);
+  const ok = (snap?.accounts ?? []).filter(a => normalizeProvider(a.provider) === p && a.status === 'ok');
+  if (p === 'openrouter') return ok.length ? (ok.some(a => (a.leftUsd ?? 1) > 0) ? 0 : 100) : null;
+  const used = ok.map(a => a.usedPercent).filter((u): u is number => typeof u === 'number' && Number.isFinite(u));
+  if (!used.length) return null;
+  return p === 'zai' ? Math.max(...used) : Math.min(...used);
+}
+
+/** Record the provider's baseline usedPercent when a cut (release/publishing) allocation is granted. */
+export function noteCutStart(stateKey: string | undefined, provider: string, cutId: string, usedPct: number | null): void {
+  if (usedPct === null || !Number.isFinite(usedPct)) return;
+  const prov = normalizeProvider(provider);
+  const state = loadCutReserveState(stateKey);
+  const entry = state[prov] ?? (state[prov] = { lastReservePct: 0, cutStarts: {} });
+  if (entry.cutStarts[cutId] === undefined) {
+    entry.cutStarts[cutId] = usedPct;
+    saveCutReserveState(stateKey, state);
+  }
+}
+
+/**
+ * Capacity (%) reserved for publishing (`purpose: 'cut'`), determined by actual subscription usage
+ * rather than a fixed wall-clock window. When no release is running, reserve is 0 at any hour.
+ * When usage cannot be read, the last known reserve stays and an owner alert is returned.
+ */
+export function cutReservePct(input: CutReserveInput): CutReserveResult {
+  const prov = input.provider ? normalizeProvider(input.provider) : '_default';
+  const state = loadCutReserveState(input.stateKey);
+  const entry = state[prov] ?? (state[prov] = { lastReservePct: 0, cutStarts: {} });
+
+  const activeCuts = input.rows.filter(
+    r => r.purpose.kind === 'cut'
+      && (r.state === 'active' || r.state === 'expired')
+      && r.resource.type === 'llm'
+      && (!input.provider || normalizeProvider(r.resource.provider ?? '') === prov),
+  );
+
+  if (activeCuts.length === 0) {
+    if (entry.lastReservePct !== 0 || Object.keys(entry.cutStarts).length > 0 || entry.measurement !== undefined || entry.accountFigurePct !== undefined) {
+      entry.lastReservePct = 0;
+      entry.cutStarts = {};
+      delete entry.measurement;
+      delete entry.accountFigurePct;
+      saveCutReserveState(input.stateKey, state);
+    }
+    return { reservePct: 0, unreadable: false };
+  }
+
+  if (input.readReleaseUsePct) {
+    let raw: number | null | undefined;
+    let failed = false;
+    try { raw = input.readReleaseUsePct(); } catch { failed = true; }
+    if (failed || raw === null || raw === undefined || typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+      return {
+        reservePct: entry.lastReservePct,
+        unreadable: true,
+        alert: `release use unreadable for ${prov}; keeping last reserve ${entry.lastReservePct}% (owner: OP)`,
+      };
+    }
+    const pct = Math.max(0, Math.min(100, Math.round(raw * 10) / 10));
+    const changed = entry.lastReservePct !== pct || entry.measurement !== 'alone' || entry.accountFigurePct !== undefined;
+    entry.lastReservePct = pct;
+    entry.measurement = 'alone';
+    delete entry.accountFigurePct;
+    if (changed) saveCutReserveState(input.stateKey, state);
+    return { reservePct: pct, unreadable: false };
+  }
+
+  const used = input.provider ? readSnapProviderUsedPct(input.snap, prov) : null;
+  if (used === null) {
+    return {
+      reservePct: entry.lastReservePct,
+      unreadable: true,
+      alert: `release use unreadable for ${prov}; keeping last reserve ${entry.lastReservePct}% (owner: OP)`,
+    };
+  }
+
+  // Account-wide snapshot delta conflates non-ledger work with release usage; keep last per-release reserve
+  // and report the account figure separately instead of attributing account growth to the release.
+  const changed = entry.measurement !== 'not measured alone' || entry.accountFigurePct !== used;
+  entry.measurement = 'not measured alone';
+  entry.accountFigurePct = used;
+  if (changed) saveCutReserveState(input.stateKey, state);
+  return {
+    reservePct: entry.lastReservePct,
+    unreadable: true,
+    alert: `release use not measured alone for ${prov}; account figure ${used}% (owner: OP)`,
+  };
 }

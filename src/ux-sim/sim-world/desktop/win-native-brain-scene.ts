@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcessWithoutNullStreams, type SpawnOptions } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PassThrough } from 'node:stream';
@@ -25,6 +25,8 @@ import { setElanousConfigDir } from '../../../elanous-config-dir.js';
 import { userConfigPath } from '../../../user-config.js';
 import { TEST_USER_HOME_ENV, TEST_USER_HOME_PID_ENV } from '../../../instance/resolve.js';
 import { CODEX_API_BASE_URL } from '../../../oauth/codex.js';
+import { assertAuthStoreIsSafeUnderTest, setOperatingAuthStorePathsForTest } from '../../../oauth/store.js';
+import { prodInstanceRoot } from '../../../instance/resolve.js';
 import { CODEX_DEFAULT_MODEL, codexOAuthAvailable } from '../../../llm.js';
 import { SUBSCRIPTION_BRAIN_REF } from '../../../llm/acp-llm/backends.js';
 import { runSignInEvents, stdinAnswers } from '../../../onboarding/subscription-sign-in-events.js';
@@ -276,6 +278,11 @@ async function runNativeBrain(root: string, edges: boolean) {
   });
   setElanousConfigDir(join(root, 'state'));
   setTestStateRoot(null);
+  // The OS account belongs to the sandbox, not the simulated Windows user.
+  // Model its operating store inside the universe and keep the guard active.
+  const operatingStore = join(prodInstanceRoot(join(root, 'operating-home')), 'auth.json');
+  setOperatingAuthStorePathsForTest([operatingStore]);
+  assert.throws(() => assertAuthStoreIsSafeUnderTest(operatingStore), /operating auth store/);
   const running = setup.start();
   try {
     await Promise.race([listReady.promise, running.then(() => { throw new Error(setup.logText().join('\n')); })]);
@@ -303,12 +310,13 @@ async function runNativeBrain(root: string, edges: boolean) {
       const list = setup.snapshot().aiList;
       assert.equal(list?.continueTo, 'no-ai');
       const missing = list?.rows.find((row) => row.id === 'codex');
-      assert.deepEqual(missing?.actions, ['sign-in', 'key']);
+      assert.deepEqual(missing?.actions, ['key']);
+      assert.deepEqual(list?.rows.find((row) => row.id === 'chatgpt-elanous')?.actions, ['sign-in']);
       assert.equal(missing?.installUrl, undefined);
       assert.equal(missing?.connected, false);
       assert.equal(existsSync(wrapper), false);
-      const cancelled = setup.answerAiSignIn('codex');
-      assert.equal(setup.snapshot().aiList?.busy, 'codex');
+      const cancelled = setup.answerAiSignIn('chatgpt-elanous');
+      assert.equal(setup.snapshot().aiList?.busy, 'chatgpt-elanous');
       assert.equal(await Promise.race([browserOpened.promise, cancelled.then(() => null)]), BROWSER_URL);
       browserActions.shift()!(false);
       await cancelled;
@@ -319,14 +327,16 @@ async function runNativeBrain(root: string, edges: boolean) {
       // The app-server fixture is needed for the subsequent verification/turn, not OAuth.
       installCodex();
       await setup.retry('brain');
-      assert.deepEqual(setup.snapshot().aiList?.rows.find((row) => row.id === 'codex')?.actions, ['sign-in', 'key']);
+      assert.deepEqual(setup.snapshot().aiList?.rows.find((row) => row.id === 'codex')?.actions, ['key']);
+      assert.deepEqual(setup.snapshot().aiList?.rows.find((row) => row.id === 'chatgpt-elanous')?.actions, ['sign-in']);
     }
     browserOpened = Promise.withResolvers<string>();
-    const signIn = setup.answerAiSignIn('codex');
+    const signIn = setup.answerAiSignIn('chatgpt-elanous');
     assert.equal(await Promise.race([browserOpened.promise, signIn.then(() => null)]), BROWSER_URL);
     browserActions.shift()!(true);
     await signIn;
-    assert.equal(setup.snapshot().aiList?.rows.find((row) => row.id === 'codex')?.connected, true);
+    assert.equal(setup.snapshot().aiList?.rows.find((row) => row.id === 'codex-cli')?.connected, true);
+    assert.equal(setup.snapshot().aiList?.rows.find((row) => row.id === 'codex')?.connected, false);
     const savedConfig = JSON.parse(readFileSync(userConfigPath(), 'utf8'));
     assert.equal(savedConfig.onboarding?.completed, true);
     assert.equal(savedConfig.llm?.provider, 'openai-codex');
@@ -370,7 +380,10 @@ async function runNativeBrain(root: string, edges: boolean) {
       await running;
     } finally {
       try { await globalAcpAgentManager().dispose(); }
-      finally { await daemon?.release(); }
+      finally {
+        try { await daemon?.release(); }
+        finally { setOperatingAuthStorePathsForTest(undefined); }
+      }
     }
   }
 }
@@ -379,6 +392,8 @@ async function runScene(ctx: SimWorldScenarioContext, edges: boolean): Promise<S
   // Preferred Codex resolution is cached for the daemon lifetime. Each seed
   // gets a fresh process so it can resolve its own fixture from PATH.
   const receipt = join(ctx.universeRoot, 'native-brain-result.json');
+  const errorReceipt = join(ctx.universeRoot, 'native-brain-error.txt');
+  rmSync(errorReceipt, { force: true });
   const worker = Bun.spawn([process.execPath, fileURLToPath(import.meta.url), ctx.universeRoot, edges ? 'edges' : 'chat'], {
     cwd: ctx.universeRoot,
     env: {
@@ -391,7 +406,10 @@ async function runScene(ctx: SimWorldScenarioContext, edges: boolean): Promise<S
   const [exitCode, stdout, stderr] = await Promise.all([
     worker.exited, new Response(worker.stdout).text(), new Response(worker.stderr).text(),
   ]);
-  assert.equal(exitCode, 0, stdout + stderr);
+  if (exitCode !== 0) {
+    const detail = existsSync(errorReceipt) ? readFileSync(errorReceipt, 'utf8') : stderr || stdout || 'no worker output';
+    assert.fail(`Native brain worker exited ${exitCode}: ${detail.replace(/\s*\n\s*/g, ' ')}\n${stderr}${stdout}`);
+  }
   const { name, data } = JSON.parse(readFileSync(receipt, 'utf8')) as Awaited<ReturnType<typeof runNativeBrain>>;
   ctx.recorder.event(name, data);
   return { ok: true };
@@ -400,8 +418,14 @@ async function runScene(ctx: SimWorldScenarioContext, edges: boolean): Promise<S
 if (import.meta.main) {
   const [, , root, mode] = process.argv;
   assert.ok(root && (mode === 'edges' || mode === 'chat'));
-  const result = await runNativeBrain(root, mode === 'edges');
-  writeFileSync(join(root, 'native-brain-result.json'), JSON.stringify(result));
+  try {
+    const result = await runNativeBrain(root, mode === 'edges');
+    writeFileSync(join(root, 'native-brain-result.json'), JSON.stringify(result));
+    process.exit(0);
+  } catch (error) {
+    writeFileSync(join(root, 'native-brain-error.txt'), error instanceof Error ? error.stack ?? error.message : String(error));
+    throw error;
+  }
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [

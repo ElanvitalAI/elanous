@@ -1,0 +1,30 @@
+name: find-the-cause-together
+description: |
+  Find the cause together: investigate a question using several papers or tables.
+
+_meta:
+  template:
+    title: 왜 이렇게 됐는지 같이 찾기
+    description: Find the cause together using two to five papers or tables
+    tags: [research, evidence, cause]
+
+nodes:
+  - id: input
+    manualTrigger:
+      description: 무슨 일이 있었는지, 언제부터인지, 문서나 표 2~5개와 궁금한 질문을 입력해 주세요.
+
+  - id: investigate
+    call: union:group-chat@^1
+    arguments: |
+      다음 질문과 자료를 검토해 주세요. 외부로 전송하지 말고 제공된 자료만 사용하세요.
+      무슨 일이 있었는지, 언제부터인지, 문서나 표가 2~5개인지 확인하세요.
+      빠진 입력이 있거나 자료가 2~5개가 아니면 필요한 입력을 요청하세요.
+      자료에서 뒷받침되는 가능한 원인 하나만 제시하고, 서로 다른 자료 두 개 이상에서
+      정확한 인용과 문서명 및 쪽·행 등 찾을 수 있는 위치를 함께 제시하세요.
+      그 바로 아래에 원인에 반대되는 근거와 불확실성을 적고 시도할 일 하나를 제안하세요.
+      두 자료의 근거가 충분하지 않으면 원인을 지어내지 말고 무엇이 부족한지 밝히세요.
+      자료나 인용, 위치를 만들어 내지 마세요.
+
+      질문과 자료:
+      $ARGUMENTS
+    depends_on: [input]

@@ -35,7 +35,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     liveHead = head;
     await intake.sweep();
     await intake.sweep();
-    assert.match(queue.snapshot().trim(), /^50856\|.*head=bbbbbbbbbbbb receipt=50856-bbbbbbbbbbbb-new$/);
+    assert.match(queue.snapshot().trim(), /^50856\|p1 green-intake head=bbbbbbbbbbbb receipt=50856-bbbbbbbbbbbb-new green=\d{4}-\d{2}-\d{2}T\d{2}:\d{2}Z$/);
     return { ok: true };
   },
 }];

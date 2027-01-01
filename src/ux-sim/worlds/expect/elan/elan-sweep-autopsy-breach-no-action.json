@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SWEEP-AUTOPSY-BREACH-NO-ACTION": {
+      "expect": "green",
+      "reason": "Historical finding and measured no-action reasons are checked through the patrol.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

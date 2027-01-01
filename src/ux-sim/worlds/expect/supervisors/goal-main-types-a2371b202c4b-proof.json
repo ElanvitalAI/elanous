@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-A2371B202C4B-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The source-build reserve path rejects an invalid contract and the source-build test has no TS18048 diagnostics."
+    }
+  }
+}

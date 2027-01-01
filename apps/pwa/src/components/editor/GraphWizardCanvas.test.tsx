@@ -116,6 +116,20 @@ describe('GRAPH-WIZARD chat ↔ real canvas', () => {
     }
   });
 
+  test('box selection updates the chat range without selecting outside nodes', async () => {
+    const { root, seen } = setup([]);
+    await act(async () => { root.root.findByProps({ 'aria-label': 'AI agent 노드 추가' }).props.onClick(); });
+    await act(async () => { root.root.findByProps({ 'aria-label': 'AI agent 노드 추가' }).props.onClick(); });
+    await act(async () => { root.root.findByProps({ 'aria-label': 'AI agent 노드 추가' }).props.onClick(); });
+    const flow = () => root.root.findByType(ReactFlow);
+    expect(flow().props.selectionOnDrag).toBe(true);
+    const ids = seen.context!.graph.nodes.map(node => node.id);
+    await act(async () => { flow().props.onNodesChange([{ type: 'select', id: ids[0], selected: true }, { type: 'select', id: ids[1], selected: true }, { type: 'select', id: ids[2], selected: false }]); });
+    expect(seen.context!.selectedNodeIds).toEqual([ids[0], ids[1]]);
+    expect(flow().props.nodes.find((node: { id: string }) => node.id === ids[2]).selected).toBe(false);
+    act(() => { root.unmount(); });
+  });
+
   test('unit card click opens its breadcrumb and group box while the folded view rejects edits', async () => {
     let graph = emptyGraph('unit-demo');
     graph = addNode(graph, { kind: 'agent', id: 'plan' }).graph;
@@ -130,7 +144,7 @@ describe('GRAPH-WIZARD chat ↔ real canvas', () => {
     const flow = root.root.findByType(ReactFlow);
     expect(flow.props.nodes.some((node: { id: string }) => node.id === 'group:work')).toBe(true);
     expect(root.root.findByProps({ 'aria-label': '그래프 id' }).props.disabled).toBe(true);
-    const paletteButton = root.root.findByProps({ 'aria-label': 'agent 노드 추가' });
+    const paletteButton = root.root.findByProps({ 'aria-label': 'AI agent 노드 추가' });
     expect(paletteButton.props.disabled).toBe(true);
     act(() => { paletteButton.props.onClick(); });
     expect(current!.graph.nodes).toHaveLength(3);

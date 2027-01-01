@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-FINISHED-BATCH-GIVES-ITS-SEAT-BACK": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "A shell that opens while its body's turn ends is ended too. The batch command ends by itself after its result. HQ takes a whole result that is older than five minutes also while the program lives; a fresh or cut one is still running."
+    }
+  }
+}

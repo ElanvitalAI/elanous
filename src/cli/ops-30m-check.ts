@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
-import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
+import { effectiveInstanceRoot, prodInstanceRoot, sameInstanceRoot } from '../instance/resolve.js';
 import { readOpChecklistGreen } from '../release-loop/checklist-readonly.js';
 export { readOpChecklistGreen } from '../release-loop/checklist-readonly.js';
 
@@ -137,7 +137,7 @@ function command(file: string, args: string[], cwd?: string, env?: NodeJS.Proces
 export function loadOpThirtyMinuteSources(): OpThirtyMinuteSources {
   const stateRoot = effectiveInstanceRoot();
   const fixture = isAbsolute(stateRoot) ? join(resolve(stateRoot), 'fixtures', 'op-30m-sources.json') : null;
-  if (resolve(stateRoot) !== resolve(prodInstanceRoot())) {
+  if (!sameInstanceRoot(stateRoot, prodInstanceRoot())) {
     if (fixture && existsSync(fixture)) return JSON.parse(readFileSync(fixture, 'utf8')) as OpThirtyMinuteSources;
     throw new Error('isolated OP 30-minute check requires sources fixture inside ELANOUS_STATE_DIR');
   }

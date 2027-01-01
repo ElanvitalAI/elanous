@@ -98,7 +98,7 @@ describe('#7333 A0 — dispatch is pairable from the call site', () => {
     //    that it is always populated, so the type's weakness cannot rot into
     //    an actually-absent field without a red test.
     expect(typeof r.cid).toBe('string');
-    expect(r.cid!.length).toBeGreaterThan(0);
+    expect(r.cid).toMatch(/^\S+$/);
 
     // ② and it is not a fresh id — it is the one in the log stream. This is
     //    the whole contract: a returned id that did not match would be worse
@@ -126,7 +126,7 @@ describe('#7333 A0 — dispatch is pairable from the call site', () => {
     expect(noToolTask?.prompt).toContain(
       'No tools are available; if a request requires reading files or executing commands, report that as unavailable rather than guessing.',
     );
-    const noToolLine = debug.tail(40).find(line => line.includes('[agent.spawn]') && line.includes(noTool.cid!));
+    const noToolLine = debug.tail(40).find(line => line.includes('[agent.spawn] dispatch') && line.includes(noTool.cid!));
     expect(noToolLine).toContain('"noTools":true');
 
     debug.clear();
@@ -140,7 +140,7 @@ describe('#7333 A0 — dispatch is pairable from the call site', () => {
     );
     const toolBearingTask = globalAgentRegistry.get(toolBearing.taskId);
     expect(toolBearingTask?.prompt).not.toContain('No tools are available;');
-    const toolBearingLine = debug.tail(40).find(line => line.includes('[agent.spawn]') && line.includes(toolBearing.cid!));
+    const toolBearingLine = debug.tail(40).find(line => line.includes('[agent.spawn] dispatch') && line.includes(toolBearing.cid!));
     expect(toolBearingLine).toContain('"noTools":false');
   });
 
@@ -223,6 +223,7 @@ describe('#7333 A0 — dispatch is pairable from the call site', () => {
 
   test('pairs sequential isolated default and explicit names with their cids', async () => {
     const names: string[] = [];
+    const worktreeLines: string[] = [];
     worktreeRun = async ({ name }) => {
       names.push(name);
       return { path: `/tmp/${name}`, branch: `agent/${name}` };
@@ -230,17 +231,23 @@ describe('#7333 A0 — dispatch is pairable from the call site', () => {
     debug.enable();
     debug.clear();
 
-    const launch = (name?: string) => dispatchAgent(
-      {
-        description: `isolated ${name ?? 'default'} worker`,
-        prompt: `inspect ${names.length}`,
-        subagent_type: 'value-investor',
-        isolation: 'worktree',
-        ...(name ? { name } : {}),
-        run_in_background: false,
-      },
-      { provider: fakeProvider([[{ type: 'text', delta: 'ok' }]]), resolveAgentDef: () => stubDef },
-    );
+    const launch = async (name?: string) => {
+      const result = await dispatchAgent(
+        {
+          description: `isolated ${name ?? 'default'} worker`,
+          prompt: `inspect ${names.length}`,
+          subagent_type: 'value-investor',
+          isolation: 'worktree',
+          ...(name ? { name } : {}),
+          run_in_background: false,
+        },
+        { provider: fakeProvider([[{ type: 'text', delta: 'ok' }]]), resolveAgentDef: () => stubDef },
+      );
+      const line = debug.tail(40).find(entry => entry.includes('[agent.spawn] worktree') && entry.includes(result.cid!));
+      expect(line).toBeDefined();
+      worktreeLines.push(line!);
+      return result;
+    };
     const defaultFirst = await launch();
     const defaultSecond = await launch();
     const explicitFirst = await launch('research/name!');
@@ -258,7 +265,6 @@ describe('#7333 A0 — dispatch is pairable from the call site', () => {
     ]);
     expect(new Set(names).size).toBe(names.length);
 
-    const worktreeLines = debug.tail(80).filter(line => line.includes('[agent.spawn] worktree'));
     expect(worktreeLines).toHaveLength(4);
     for (const result of [defaultFirst, defaultSecond, explicitFirst, explicitSecond]) {
       expect(worktreeLines.some(line => line.includes(result.cid!))).toBe(true);

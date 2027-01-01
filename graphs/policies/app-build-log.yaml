@@ -1,0 +1,5 @@
+# Build-log size limits in bytes; overrides are clamped to this range.
+version: 1
+min_bytes: 512
+default_bytes: 65536
+max_bytes: 1048576

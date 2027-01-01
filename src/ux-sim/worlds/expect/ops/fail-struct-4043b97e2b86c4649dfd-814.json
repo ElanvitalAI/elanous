@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/FAIL-STRUCT-4043B97E2B86C4649DFD-814": {
+      "expect": "green",
+      "greenSince": "2026-12-22 FAIL-STRUCT-4043B97E2B86C4649DFD-814",
+      "reason": "HEAL restores data_disk on fixed test-shard hosts, remeasures B-SHARD capability availability, and closes the repeated failure without recurrence."
+    }
+  }
+}

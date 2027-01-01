@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import computerUsePolicy from '../../../graphs/policies/computer-use.yaml';
 
 export type MacRun = (file: string, args: string[]) => { status: number | null; stdout: string };
@@ -35,7 +34,7 @@ export function guestRequest(say: string): { ask: string } | null {
   return { ask: stripped || trimmed };
 }
 
-/** Observe the Mac without sending input to it: hash-only clipboard, idle time, and front app. */
+/** Observe the Mac without reading clipboard contents or sending input to it. */
 export function macWatch(run: MacRun): MacWatch {
   const sends = 0;
 
@@ -55,9 +54,10 @@ export function macWatch(run: MacRun): MacWatch {
   return {
     front,
     clipboardHash(): string {
-      const res = safeRun('pbpaste', []);
-      if (res.status !== 0) return '';
-      return createHash('sha256').update(res.stdout).digest('hex');
+      // NSPasteboard.changeCount observes all formats without fetching any clipboard data.
+      const res = safeRun('osascript', ['-l', 'JavaScript', '-e', 'ObjC.import("AppKit"); $.NSPasteboard.generalPasteboard.changeCount.js']);
+      const value = res.stdout.trim();
+      return res.status === 0 && /^(0|[1-9]\d*)$/.test(value) && Number.isSafeInteger(Number(value)) ? value : '';
     },
     personActive(): boolean {
       const idle = safeRun('ioreg', ['-c', 'IOHIDSystem']);

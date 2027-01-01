@@ -1,0 +1,4 @@
+schema: 1
+# Opening Elanous from the start opens the chat the person looked at last, on whichever device, when that was no longer ago than this.
+# Else it opens an empty new chat (src/session/continuity.ts, CHATS-LAST-CHAT-OPENS).
+recent_ms: 14400000

@@ -10,9 +10,9 @@ import { elanousInvocation } from '../../instance/spawn-elanous.js';
 import { addItem, listChecklist } from '../../release-loop/checklist.js';
 import { evidencePrRefs } from '../../release-loop/green-triage.js';
 import { startedHere } from '../../version/node-script.js';
-import { contractHash, promiseScenes, readProofRecords, type CellProof } from '../cell-proof/index.js';
+import { asksForRun, contractHash, promiseScenes, readProofRecords, speakingProofs, type CellProof } from '../cell-proof/index.js';
 import { recordCellProofs, type DoorAnswer } from '../cell-proof/door.js';
-import { askAgain, breakProposalCurrent, proveAsk } from '../cell-proof/prove.js';
+import { askAgain, breakProposalCurrent, proveAsk, takenBackNow } from '../cell-proof/prove.js';
 import { readPrepareBook } from './green-prepare.js';
 import type { Loan } from '../cell-proof/unmeasured.js';
 import type { GoalContract } from '../goal-contract/index.js';
@@ -22,17 +22,27 @@ import { bindPlannedScenes } from '../requirement-judge/contract-evidence.js';
 import { sceneModule } from '../requirement-judge/sim-evidence-scenes.js';
 import { proofView, stateMark, type ProofView } from './green-needs.js';
 import type { BoardCell } from './green-state-live.js';
+import { cellReviewArgs } from './cell-reviews.js';
 import { AWAY, type VerifyCell, type VerifyPorts } from './green-verify.js';
 
 const SCRIPT = 'src/kit/grid/green-verify-live.ts', MARGIN = 60_000;   // not-policy: the door ends before the round gives it up
-export interface Ask { readonly kind: 'prove' | 'read'; readonly host: string; readonly cells: readonly string[]; readonly version: string; readonly repo: string; readonly stampRoot: string; readonly root?: string; readonly limitMs: number }
+export interface Ask { readonly kind: 'prove' | 'read' | 'review'; readonly host: string; readonly cells: readonly string[]; readonly version: string; readonly repo: string; readonly stampRoot: string; readonly root?: string; readonly limitMs: number }
 interface Said { readonly lines: readonly unknown[]; readonly cut?: string }
 const put = (path: string, value: unknown): void => { writeFileSync(`${path}.${process.pid}.tmp`, JSON.stringify(value)); renameSync(`${path}.${process.pid}.tmp`, path); };
 const get = <T>(path: string): T | null => { try { return JSON.parse(readFileSync(path, 'utf8')) as T; } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null; throw e; } };
 
 /** Yellow cells whose scenes stand on main, with what the sealed store says about each. Before them the cells that were signed without a new run and were not
  *  measured since, the oldest first. */
-export function verifyCells(o: { readonly board: readonly BoardCell[]; readonly repo: string; readonly main: string; readonly stampRoot: string; readonly organ: (cell: string) => string; readonly loans: readonly Pick<Loan, 'cell' | 'at' | 'main'>[]; readonly proposals?: Readonly<Record<string, { readonly promise: string; readonly main: string; readonly breaks: readonly unknown[]; readonly mainText?: Readonly<Record<string, string>>; readonly why?: string }>>;
+/** The newest landing of each pull request, as `eln sim prove-ask` finds it: the subject ends with (#n), or it is the merge of #n. `log` = `%H %P %s` of main. */
+function landingLines(log: string): ReadonlyMap<number, string> {
+  const landed = new Map<number, string>();
+  for (const line of log.split('\n')) { const pr = Number(/\(#(\d+)\)\s*$/u.exec(line)?.[1] ?? / Merge pull request #(\d+)\b/u.exec(line)?.[1]); if (pr && !landed.has(pr)) landed.set(pr, line); }
+  return landed;
+}
+
+const sceneFileOf = (ref: string): string | null => { const [world, scene] = ref.split('/'); return sceneModule(world, scene ?? ''); };
+
+export function verifyCells(o: { /** where a scene stands (absent = the packs) */ readonly sceneFile?: (ref: string) => string | null;  readonly board: readonly BoardCell[]; readonly repo: string; readonly main: string; readonly stampRoot: string; readonly organ: (cell: string) => string; readonly loans: readonly (Pick<Loan, 'cell' | 'at' | 'main'> & { readonly kind?: string })[]; readonly proposals?: Readonly<Record<string, { readonly promise: string; readonly main: string; readonly breaks: readonly unknown[]; readonly mainText?: Readonly<Record<string, string>>; readonly why?: string }>>;
   /** the look of this round, when somebody made it already · the cells that need nothing else before it (absent = every one) */ readonly view?: ProofView; readonly ready?: ReadonlySet<string>;
   /** the holds that name a cell now, as one word: when a person takes a hold away, a held cell is a new question and is measured at once */ readonly holds?: (cell: string) => string;
   /** the last round the judge finished and its word about a cell ('' = not named) · undefined = no finished round is known */ readonly judge?: (cell: string) => { readonly at: number; readonly why: string } | undefined }): VerifyCell[] {
@@ -40,18 +50,22 @@ export function verifyCells(o: { readonly board: readonly BoardCell[]; readonly 
   // A scene that measures nothing said so: asking again brings the same, and the judge takes the signature back when its time is over.
   const dull = (cell: string, since: string): boolean => { const p = records.filter((r): r is CellProof => r.kind === 'proof' && r.cell === cell).at(-1); return p?.outcome === 'scene-does-not-measure' && (p.at ?? '') > since; };
   const lent = [...o.loans].sort((a, b) => a.at < b.at ? -1 : 1).flatMap((l): VerifyCell[] => {
-    const c = o.board.find(x => x.id === l.cell); if (c?.status !== 'green' || !c.contract || round.measured(l.cell, l.at, l.main) || dull(l.cell, l.at)) return [];
-    return [{ cell: c.id, promise: contractHash(bindPlannedScenes(c.contract as GoalContract, c.id)), organ: o.organ(c.id), lent: true, state: { state: 'waits', next: 'prove', why: `signed ${l.at} without a new run` } }];
+    const c = o.board.find(x => x.id === l.cell); if (c?.status !== 'green' || !c.contract || round.measured(l.cell, l.at, l.main, l.kind === 'behind') || dull(l.cell, l.at)) return [];
+    return [{ cell: c.id, promise: contractHash(bindPlannedScenes(c.contract as GoalContract, c.id)), organ: o.organ(c.id), lent: true, state: { state: 'waits', next: 'prove', why: `signed ${l.at} ${l.kind === 'behind' ? 'by the receipt of its pull request' : 'without a new run'}` } }];
   });
   // What brings the most first: a cell nobody measured yet whose landing changed the product, then one that was proven and only moved on main, then one that could not be
   // measured, then the rest. 12-26: with the moved ones in front the doors proved 134 to 198 cells an hour and 7 to 10 of them for the first time.
-  const rank = (c: VerifyCell): number => c.state.state === 'waits' ? c.state.why.startsWith('the scene proof could not be measured') ? 2 : 1 : c.organ ? 0 : 3;
+  const rank = (c: VerifyCell): number => c.state.state === 'waits' ? c.state.why.startsWith('the scene proof could not be measured') ? 2 : 1 : asksForRun(c.state) && c.state.state === 'refused' ? 1 : c.organ ? 0 : 3;
+  let landings: ReadonlyMap<number, string> | undefined;
   const yellow = o.board.filter(c => c.status === 'yellow' && c.contract).flatMap(c => {
     const { contract, prs, state } = view.of(c), wants = promiseScenes(contract); if (!wants.length || wants.some(s => !scenes.has(s))) return [];
     const proposal = o.proposals?.[c.id], hasBreak = !!proposal && proposal.promise === contractHash(contract) && breakProposalCurrent(o.repo, o.main, wants, proposal);
-    if (!o.organ(c.id) && (state.state === 'none' || state.state === 'waits' && state.next === 'prove') && !hasBreak) return [];
+    if (!o.organ(c.id) && asksForRun(state) && !hasBreak) return [];
+    // The same question on the same files has its answer: another scene, another change or a break comes first.
+    const breaks = hasBreak ? proposal.breaks as CellProof['breaks'] : undefined;
+    const answered = asksForRun(state) && round.answered(c.id, contract, () => { const taken = takenBackNow({ ...(c as Parameters<typeof proveAsk>[0]), ...(breaks ? { breaks } : {}) }, evidencePrRefs(c.evidence ?? ''), o.repo, o.main, o.sceneFile ?? sceneFileOf, pr => (landings ??= landingLines(gitAt(o.repo)(['log', '--first-parent', '--format=%H %P %s', o.main]).stdout)).get(pr)); return typeof taken === 'string' ? undefined : taken.landing; }, breaks);
     // Without a pull request there is no change to take back: such a cell would only fill a door.
-    return !prs.length && (state.state === 'none' || state.state === 'waits' && state.next === 'prove') ? [] : [{ cell: c.id, promise: contractHash(contract), organ: o.organ(c.id), state, mark: stateMark(prs, state), landings: `${prs.join(' ')}${o.holds ? ` holds ${o.holds(c.id)}` : ''}`, ...(o.judge?.(c.id) ? { judge: o.judge(c.id)! } : {}), ...(o.ready && !o.ready.has(c.id) ? { first: true as const } : {}) }];
+    return !prs.length && asksForRun(state) ? [] : [{ cell: c.id, promise: contractHash(contract), organ: o.organ(c.id), state, mark: stateMark(prs, state), landings: `${prs.join(' ')}${o.holds ? ` holds ${o.holds(c.id)}` : ''}`, ...(o.judge?.(c.id) ? { judge: o.judge(c.id)! } : {}), ...(answered || o.ready && !o.ready.has(c.id) ? { first: true as const } : {}) }];
   });
   return [...lent, ...yellow.sort((a, b) => rank(a) - rank(b))];
 }
@@ -67,7 +81,7 @@ export function judgeWords(root: string): (cell: string) => { readonly at: numbe
   return cell => Number.isFinite(at) ? { at, why: said.get(cell) ?? '' } : undefined;
 }
 
-export function liveVerifyDoors(o: { readonly dir: string; readonly version: string; readonly repo: string; readonly stampRoot: string; readonly board: () => readonly BoardCell[] }): Pick<VerifyPorts, 'prove' | 'read' | 'said' | 'record'> {
+export function liveVerifyDoors(o: { readonly dir: string; readonly version: string; readonly repo: string; readonly stampRoot: string; readonly board: () => readonly BoardCell[] }): Pick<VerifyPorts, 'prove' | 'read' | 'said' | 'record'> & { readonly review: (id: string, cell: string, limitMs: number) => void } {
   mkdirSync(o.dir, { recursive: true });
   const at = (id: string, kind: string): string => join(o.dir, `${id}.${kind}.json`);
   const start = (id: string, ask: Pick<Ask, 'kind' | 'host' | 'cells' | 'limitMs'>): void => {
@@ -76,7 +90,7 @@ export function liveVerifyDoors(o: { readonly dir: string; readonly version: str
     if (child.pid === undefined) throw new Error('the process did not start'); child.unref(); put(at(id, 'pid'), child.pid);
   };
   return {
-    prove: (id, host, cells, limitMs) => start(id, { kind: 'prove', host, cells, limitMs }), read: (id, cell, limitMs) => start(id, { kind: 'read', host: '', cells: [cell], limitMs }),
+    prove: (id, host, cells, limitMs) => start(id, { kind: 'prove', host, cells, limitMs }), read: (id, cell, limitMs) => start(id, { kind: 'read', host: '', cells: [cell], limitMs }), review: (id, cell, limitMs) => start(id, { kind: 'review', host: '', cells: [cell], limitMs }),
     said: id => {
       const got = get<Said>(at(id, 'answer')); if (got) return got;
       const pid = get<number>(at(id, 'pid')); if (pid === null) return { lines: [], cut: 'the door did not start' };
@@ -88,7 +102,7 @@ export function liveVerifyDoors(o: { readonly dir: string; readonly version: str
       const own = lines.flatMap(l => { const r = l as { kind?: string; cell?: string; stored?: boolean; verdict?: string }; return r.kind !== 'proof' && r.stored === true ? [{ cell: String(r.cell), kind: 'reading', stored: true as const, outcome: String(r.verdict) }] : []; });
       // A proving door stores its answers itself, at its end (storedByDoor): the round only takes in what the store said.
       const door = storedByDoor(lines); if (door) return door;
-      return own.length ? own : recordCellProofs(lines, { repo: o.repo, root: o.stampRoot, now: () => new Date(), cell: id => board.find(c => c.id === id) as never, register: input => { addItem(o.version, input); }, onBoard: id => o.board().some(c => c.id === id) });
+      return own.length ? own : recordCellProofs(lines, { repo: o.repo, root: o.stampRoot, now: () => new Date(), cell: id => board.find(c => c.id === id) as never, register: input => { addItem(o.version, { ...input, origin: input.origin ?? { by: 'generator', generator: 'green-verify', purpose: 'work' } }); }, onBoard: id => o.board().some(c => c.id === id) });
     },
   };
 }
@@ -96,8 +110,10 @@ export function liveVerifyDoors(o: { readonly dir: string; readonly version: str
 /** One command of our own at HQ; the last line that is JSON is its answer. */
 function ourOwn(args: readonly string[], a: Ask): { readonly line?: Record<string, unknown>; readonly why: string } {
   const run = elanousInvocation([...args], { stateDir: a.stampRoot }), r = spawnSync(run.command, run.args, { cwd: a.repo, env: run.env, encoding: 'utf8', timeout: a.limitMs - MARGIN, maxBuffer: 1 << 26 });
-  const line = jsonLines(r.stdout ?? '').at(-1); return { ...(line ? { line } : {}), why: r.status === 0 ? 'it gave no answer' : redactSecretText(r.stderr || String(r.error ?? `rc ${r.status}`)).trim().split('\n').at(-1)!.slice(0, 200) };
+  const line = jsonLines(r.stdout ?? '').at(-1) ?? firstOfList(r.stdout ?? ''); return { ...(line ? { line } : {}), why: r.status === 0 ? 'it gave no answer' : redactSecretText(r.stderr || String(r.error ?? `rc ${r.status}`)).trim().split('\n').at(-1)!.slice(0, 200) };
 }
+/** `self review --json` says a list, with one entry for one cell. */
+const firstOfList = (text: string): Record<string, unknown> | undefined => { const last = text.trim().split('\n').at(-1) ?? ''; if (!last.startsWith('[')) return undefined; try { return (JSON.parse(last) as Record<string, unknown>[])[0]; } catch { return undefined; } };
 export const jsonLines = (text: string): Record<string, unknown>[] => text.split('\n').flatMap(l => { if (!l.startsWith('{')) return []; try { return [JSON.parse(l) as Record<string, unknown>]; } catch { return []; } });
 /** What one server is told: one ask after the other, and a cell that fails holds no other. */
 export const proveCommand = (asks: readonly unknown[]): string => `d=$(mktemp -d) || exit 1; trap 'rm -rf "$d"' EXIT; printf %s '${Buffer.from(asks.map(a => JSON.stringify(a)).join('\n') + '\n').toString('base64')}' | base64 -d > "$d/asks"; while IFS= read -r a; do printf '%s' "$a" > "$d/ask.json"; eln sim prove-cell --ask "$d/ask.json" --json </dev/null || true; done < "$d/asks"`;
@@ -193,9 +209,7 @@ export const liveDoorHq: DoorHq = {
     const head = git('rev-parse', '--verify', 'refs/remotes/origin/main^{commit}'), main = head.status === 0 ? head.stdout.trim() : '';
     if (!main) return { lines, asks, cut: 'the commit of main cannot be read' };
     const log = git('log', '--first-parent', '--format=%H %P %s', main); if (log.status !== 0) return { lines, asks, cut: 'the history of main cannot be read' };
-    // The newest landing of each pull request, as `eln sim prove-ask` finds it: the subject ends with (#n), or it is the merge of #n.
-    const landed = new Map<number, string>();
-    for (const line of log.stdout.split('\n')) { const pr = Number(/\(#(\d+)\)\s*$/u.exec(line)?.[1] ?? / Merge pull request #(\d+)\b/u.exec(line)?.[1]); if (pr && !landed.has(pr)) landed.set(pr, line); }
+    const landed = landingLines(log.stdout);
     const board = new Map(listChecklist(a.version).items.map(item => [item.id, item])), last = new Map<string, CellProof>();
     for (const r of readProofRecords(a.stampRoot)) if (r.kind === 'proof') last.set(r.cell, r);
     const prepare = a.root ? readPrepareBook(a.root) : undefined;
@@ -203,7 +217,7 @@ export const liveDoorHq: DoorHq = {
       const cell = board.get(id); if (!cell) { cut = `${id} is not on the board of ${a.version}`; continue; }
       const proposal = prepare?.proposals?.[id], contract = cell.contract ? bindPlannedScenes(cell.contract as GoalContract, id) : null;
       const currentProposal = proposal && contract && proposal.promise === contractHash(contract) && breakProposalCurrent(a.repo, main, promiseScenes(contract), proposal) ? proposal : undefined;
-      const fresh = proveAsk({ ...(cell as Parameters<typeof proveAsk>[0]), ...(currentProposal ? { breaks: currentProposal.breaks } : {}) }, a.version, evidencePrRefs(cell.evidence ?? ''), a.repo, main, ref => { const [world, scene] = ref.split('/'); return sceneModule(world, scene ?? ''); }, pr => landed.get(pr));
+      const fresh = proveAsk({ ...(cell as Parameters<typeof proveAsk>[0]), ...(currentProposal ? { breaks: currentProposal.breaks } : {}) }, a.version, evidencePrRefs(cell.evidence ?? ''), a.repo, main, sceneFileOf, pr => landed.get(pr));
       // proved before and only other lines moved since: the server runs main alone
       if (typeof fresh === 'string') lines.push({ cell: id, ask: null, cause: fresh }); else asks.push(askAgain(fresh, last.get(id), a.repo) as unknown as Record<string, unknown>);
     } catch (e) { cut = short(e); }
@@ -212,13 +226,16 @@ export const liveDoorHq: DoorHq = {
   sync: (a, asks, execute) => syncMeasuredMain(a, asks, execute),
   record: (a, lines) => {
     const board = (): ReturnType<typeof listChecklist>['items'] => listChecklist(a.version).items, now = board();
-    return recordCellProofs(lines, { repo: a.repo, root: a.stampRoot, now: () => new Date(), cell: id => now.find(c => c.id === id) as never, register: input => { addItem(a.version, input); }, onBoard: id => board().some(c => c.id === id) });
+    return recordCellProofs(lines, { repo: a.repo, root: a.stampRoot, now: () => new Date(), cell: id => now.find(c => c.id === id) as never, register: input => { addItem(a.version, { ...input, origin: input.origin ?? { by: 'generator', generator: 'green-verify', purpose: 'work' } }); }, onBoard: id => board().some(c => c.id === id) });
   },
 };
 
+/** The door that reviews one cell on today's main. The command writes its record itself. */
+const reviewDoor = (a: Ask, own: typeof ourOwn): Said => { const got = own(cellReviewArgs(a.cells[0]!), a); return got.line ? { lines: [got.line] } : { lines: [], cut: got.why }; };
 export function runDoor(a: Ask, execute: typeof execOnHost = execOnHost, own: typeof ourOwn = ourOwn, hq: DoorHq = liveDoorHq): Said {
+  if (a.kind === 'review') return reviewDoor(a, own);
   if (a.kind === 'read') {
-    const proof = readProofRecords(a.stampRoot).filter((r): r is CellProof => r.kind === 'proof' && r.cell === a.cells[0]).at(-1); if (!proof) return { lines: [], cut: 'no proof stands in the store' };
+    const proof = speakingProofs(readProofRecords(a.stampRoot)).get(a.cells[0]!); if (!proof) return { lines: [], cut: 'no proof stands in the store' };
     const file = join(a.stampRoot, `verify-${process.pid}.json`); writeFileSync(file, JSON.stringify(proof), { mode: 0o600 });
     try { const got = own(['sim', 'verify-cell', a.cells[0]!, '--proof', file, '--version', a.version, '--json'], a); return got.line ? { lines: [got.line] } : { lines: [], cut: got.why }; } finally { rmSync(file, { force: true }); }
   }

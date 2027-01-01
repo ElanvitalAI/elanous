@@ -1,0 +1,6 @@
+# LANDED-SISTERS (DIRECTOR 2026-12-29): one cell is often worked on twice. When one attempt lands, the other stays open and clashes with main.
+# After each landing the open PRs of the same cell are compared with main and what is left of them is written down. Nothing is closed here.
+every_sec: 120        # one pass at most this often
+window_h: 168         # landings this old still answer for an open sister
+compare_max: 6        # sisters read in one pass, the newest landing first
+lines_shown: 3        # missing lines named in one finding

@@ -1,0 +1,18 @@
+schema: recipe@1
+kind: test
+id: bots-ask-one
+title: { en: Ask a bot in the chat, ko: 채팅에서 봇에게 묻기 }
+why: A person mentions the first bot in the chat and gets an answer under its name.
+area: chat
+machines: [mac, windows]
+needs: { app: same-commit, sign_in: none }
+inputs: { question: { default: "What can you do?" } }
+steps:
+  - { id: open, do: app.open, expect: { visible: { role: textbox, name: "Message Elanous · :help for commands" } }, within_s: 20 }
+  - { id: at, do: type, target: { role: textbox, name: "Message Elanous · :help for commands" }, text: "@", expect: { visible: { mark: chat.bot.option } }, within_s: 10 }
+  - { id: choose, do: click, target: { mark: chat.bot.option }, expect: { visible: { role: button, name: "Remove bot recipient" } } }
+  - { id: ask, do: type, target: { role: textbox, name: "Message Elanous · :help for commands" }, text: "${question}", expect: { visible: { role: textbox, name: "Message Elanous · :help for commands" } } }
+  - { id: send, do: press, keys: Enter, expect: { contains: "${question}" } }
+  - { id: answer, do: wait, expect: { visible: { mark: chat-answer }, not_empty: true }, within_s: 30 }
+  - { id: named, do: look, expect: { visible: { mark: chat.answer.bot }, not_empty: true }, shot: true }
+always: [ { do: app.close } ]

@@ -16,12 +16,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   resolveDefaultProvider, inferProviderFromModel, isModelCompatible,
-  PROVIDERS,
+  NoLlmProviderAvailableError, PROVIDERS,
 } from '../src/llm';
 import * as codexOwnerMirror from '../src/oauth/codex-owner-mirror';
 import { saveTokens } from '../src/oauth/store';
 import { saveUserConfig, buildUserConfig, resetUserConfig } from '../src/user-config';
 import { setElanousConfigDir, resetElanousConfigDir } from '../src/elanous-config-dir';
+import { _resetKeyCacheForTests } from '../src/config';
+import { TEST_USER_HOME_ENV, TEST_USER_HOME_PID_ENV } from '../src/instance/resolve';
 
 interface CapturedLogRecord {
   category?: string;
@@ -29,27 +31,46 @@ interface CapturedLogRecord {
   data?: Record<string, unknown>;
 }
 
+const CLEARED_ENV_KEYS = [
+  'XAI_API_KEY', 'GROK_API_KEY', 'GROK_CODE_XAI_API_KEY',
+  'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY',
+  'LOCAL_LLM_URL', 'OPENROUTER_API_KEY',
+  'TIMELYROUTER_BASE_URL', 'TIMELYROUTER_MODEL', 'TIMELYROUTER_API_KEY',
+  'ELANOUS_TEST_FAKE_LLM', 'ELANOUS_TEST_FAKE_LLM_AS_PROVIDER',
+  'ELANOUS_UX_SIM_RUN_ID', 'ELANOUS_SIM_UNIVERSE',
+  'ELANOUS_LLM_PROVIDER', 'ELANOUS_LLM_MODEL',
+  'ELANOUS_REMOTE_CODEX_ACCESS_ONLY',
+  'ELANOUS_POD_CREDENTIAL_URL', 'ELANOUS_POD_CREDENTIAL_TOKEN',
+] as const;
+
 const saved: Record<string, string | undefined> = {};
 let root: string;
 let cfgPath: string;
 
 beforeEach(() => {
   // Test routing against fixture credentials, independently of the fake default
-  // and the host's fallback account store. No provider request is made.
+  // (including gate pod ELANOUS_TEST_FAKE_LLM=1), host key cache, and fallback account store.
+  // No provider request is made.
   saved.ELANOUS_LLM_MODE = process.env.ELANOUS_LLM_MODE;
   process.env.ELANOUS_LLM_MODE = 'real';
   spyOn(codexOwnerMirror, 'codexAccountReadStorePath').mockImplementation(path => path);
   root = mkdtempSync(join(tmpdir(), 'skill-provider-'));
   setElanousConfigDir(join(root, 'elanous'));
   cfgPath = join(root, 'elanous', 'config.json');
-  for (const k of ['XAI_API_KEY', 'GROK_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'LOCAL_LLM_URL']) {
+  for (const k of CLEARED_ENV_KEYS) {
     saved[k] = process.env[k];
     delete process.env[k];
   }
-  saved.XDG_CONFIG_HOME = process.env.XDG_CONFIG_HOME;
-  saved.CODEX_HOME = process.env.CODEX_HOME;
+  for (const k of ['XDG_CONFIG_HOME', 'CODEX_HOME', 'ELANOUS_KEY_CACHE_DIR', 'ELANOUS_KEEP_ENV_KEYS', TEST_USER_HOME_ENV, TEST_USER_HOME_PID_ENV] as const) {
+    saved[k] = process.env[k];
+  }
   process.env.XDG_CONFIG_HOME = root;
   process.env.CODEX_HOME = join(root, 'codex-home');
+  process.env.ELANOUS_KEY_CACHE_DIR = join(root, 'key-cache');
+  process.env.ELANOUS_KEEP_ENV_KEYS = '1';
+  process.env[TEST_USER_HOME_ENV] = root;
+  process.env[TEST_USER_HOME_PID_ENV] = String(process.pid);
+  _resetKeyCacheForTests();
   resetUserConfig();
 });
 afterEach(() => {
@@ -58,6 +79,7 @@ afterEach(() => {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   }
+  _resetKeyCacheForTests();
   resetElanousConfigDir();
   rmSync(root, { recursive: true, force: true });
   resetUserConfig();
@@ -209,8 +231,8 @@ describe('resolveDefaultProvider — config wins over env', () => {
 
   test('config auto + env XAI only → grok', () => {
     process.env.XAI_API_KEY = 'xai-env';
-    const p = resolveDefaultProvider();
-    expect(p.name).toBe('grok');
+    expect(PROVIDERS.grok!.available()).toBe(false);
+    expect(() => resolveDefaultProvider()).toThrow(NoLlmProviderAvailableError);
   });
 
   test('config auto + explicit model hint → honors prefix match', () => {

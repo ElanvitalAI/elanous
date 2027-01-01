@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-11B8E0787EBE431D3935-20766-PROOF": {
+      "expect": "green",
+      "reason": "Runner refuses the retired config environment before executing a scene.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

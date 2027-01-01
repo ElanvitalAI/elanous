@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-WEAVE-FROM-TALK": {
+      "expect": "green",
+      "reason": "An empty talk tells the voice no work has finished and starts no job; the draft and save gate remain unimplemented.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

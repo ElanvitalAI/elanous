@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-MAIN-TYPES-BEB515B81B99-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The shipped cut scenarios retain their required identifiers and saved cuts run through the conductor."
+    }
+  }
+}

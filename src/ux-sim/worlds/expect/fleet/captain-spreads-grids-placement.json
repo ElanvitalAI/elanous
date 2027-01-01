@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CAPTAIN-SPREADS-GRIDS-PLACEMENT": {
+      "expect": "green",
+      "reason": "ELAN-ASK-RUN-E49849FA-AC23-4299-B132-83B549B2BD2C-3: placement prefers local, then spot, then fixed, and a zero-room request records its reason.",
+      "greenSince": "2027-01-01T00:00:00.000Z"
+    }
+  }
+}

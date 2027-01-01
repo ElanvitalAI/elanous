@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-DEF130BF42-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Real gate measures an affected baseline without a generated config and preserves full-mode failure"
+    },
+    "supervisors/GOAL-LAND-REPAIR-65407-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Real gate preserves affected and full-mode results with partial environment overrides"
+    }
+  }
+}

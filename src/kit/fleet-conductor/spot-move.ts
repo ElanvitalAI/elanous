@@ -21,7 +21,7 @@ import { defaultGraphsDir } from '../../self-implement/graph-templates.js';
 import { copyHosts, noteCopy } from './mission-copy.js';
 import { claimGoal, noteMoved, pruneMoved, releaseGoal, isUnsure, noteUnsure } from './moved-goals.js';
 
-export interface MovePolicy { readonly loopSec: number; readonly handoverSec: number; readonly saveSec: number; readonly retrySec: number; readonly afterSec: number; readonly turnSec: number; readonly lineSec: number; readonly silentSec: number; readonly restart: number; readonly perHour: readonly number[]; readonly goodToWiden: number; readonly aws?: CloudLinePolicy }
+export interface MovePolicy { readonly loopSec: number; readonly handoverSec: number; readonly saveSec: number; readonly retrySec: number; readonly afterSec: number; readonly turnSec: number; readonly lineSec: number; readonly silentSec: number; readonly relaySec: number; readonly restart: number; readonly perHour: readonly number[]; readonly goodToWiden: number; readonly aws?: CloudLinePolicy }
 export interface SpotNotice { readonly noticeAt: string; readonly goneBy: string; readonly provider?: string }
 /** One running body of a server: a mission is stopped and copied by HQ's question, a capsule does both itself. */
 export interface SpotBody { readonly batch: string; readonly goal: string; readonly missionId?: string }
@@ -246,10 +246,15 @@ export async function moveServer(fresh: () => ConductorDeps, p: MovePolicy, host
     const copied = waiting.filter(b => { const c = readCheckpointState(d).goals[b.goal]; return !b.mission && !!c?.base && c.host === host && Date.parse(c.at) >= Date.parse(readLedger(d).batches[b.batch]?.at ?? ''); }).map(b => b.goal);
     if (copied.length || told().length || off || over || late) {
       copiedSec ??= sec();
-      const quick = await startBeside({ ...d, now: new Date(clock()) }, host, [...new Set([...copied, ...told(), ...wrote.filter(w => neverStarted(w.text, w.goal)).map(w => w.goal)])], said, sec);
+      const ready = copied.filter(id => bodyStopped(readCheckpointState(d).goals[id]?.reason) || off);
+      const quick = await startBeside({ ...d, now: new Date(clock()) }, host, [...new Set([...ready, ...told(), ...wrote.filter(w => neverStarted(w.text, w.goal)).map(w => w.goal)])], said, sec);
       handed.push(...quick.handed); placed.push(...quick.placed);
       for (const id of quick.placed) { const row = timings.get(id); if (row) row.placed ??= sec(); }
       if (!open().length) break;
+      // A copied body is not ready to move until it stopped or its server went off.
+      if (!late && !told().length && !off && copied.length && !wrote.some(w => neverStarted(w.text, w.goal))) {
+        endUrgent(start);
+      } else {
       askUrgent(start);   // kept until the turn was ours
       // short, then the way beside the round is tried again: a goal that another run held a moment ago, or a seat that is free now
       const r = await withTurn(start, Math.min(p.turnSec, p.retrySec * 5) * 1000, () => {
@@ -265,6 +270,7 @@ export async function moveServer(fresh: () => ConductorDeps, p: MovePolicy, host
       if (r.ok) endUrgent(start);
       if (r.ok && r.value) { handed.push(...r.value.moved); placed.push(...r.value.placed); for (const id of r.value.placed) { const row = timings.get(id); if (row) row.placed ??= sec(); } }
       else event(d, { kind: 'spot-move', step: 'ledger-busy', host, sec: sec(), ...(r.ok ? {} : { holder: r.late }) });
+      }
     }
     if (!open().length || late && clock() > Date.parse(notice.goneBy) + p.afterSec * 1000) break;
     // a body needs a moment to stop, and a minute node can hold the ledger

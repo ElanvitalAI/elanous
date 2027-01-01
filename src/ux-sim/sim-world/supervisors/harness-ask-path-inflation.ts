@@ -81,7 +81,7 @@ async function observeLaunch(ctx: SimWorldScenarioContext, askText: string, decl
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
-    id,
+    id: `${id}-SUPERVISORS`,
     title: 'Authored list and file-specific limits allow first-run implementation',
     async run(ctx) {
       const ask = [

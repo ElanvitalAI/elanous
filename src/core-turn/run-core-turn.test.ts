@@ -52,6 +52,65 @@ beforeEach(() => {
 
 afterEach(() => mock.restore());
 
+test('accepting the previous short-answer offer selects work_together first', async () => {
+  const prompt = '여럿이 같이 봐 줘: 회의 시간을 언제로 할까?';
+  const disclosure = '짧은 질문이라 혼자 답했습니다. 혼자 약 1분, 여럿이 약 19분 걸립니다. 원하시면 여럿이 할게요.\n\n오후가 좋습니다.';
+  let choice: unknown;
+  await runCoreTurn({ sessionId: 'short-followup', userText: '그래도 해 줘', messages: [{ role: 'user', content: prompt }, { role: 'assistant', content: disclosure }, { role: 'user', content: '그래도 해 줘' }], tools: [{ ...tool, name: 'work_together' }], dispatchTool: async () => null, signal }, {
+    stream: async (_messages, handlers, opts) => { choice = opts?.toolChoice; handlers.onText('Starting.', 'Starting.'); return 'Starting.'; },
+  });
+  expect(choice).toEqual({ name: 'work_together' });
+});
+
+test('an unrelated do-it-anyway does not force work_together', async () => {
+  let choice: unknown;
+  await runCoreTurn({ sessionId: 'unrelated-followup', userText: '그래도 해 줘', messages: [{ role: 'user', content: '정리해 줘' }, { role: 'assistant', content: '먼저 검토할게요.' }, { role: 'user', content: '그래도 해 줘' }], tools: [{ ...tool, name: 'work_together' }], dispatchTool: async () => null, signal }, {
+    stream: async (_messages, handlers, opts) => { choice = opts?.toolChoice; handlers.onText('OK.', 'OK.'); return 'OK.'; },
+  });
+  expect(choice).toBeUndefined();
+});
+
+test('a short request for several starts its one-model answer with both times', async () => {
+  const prompt = '여럿이 같이 봐 줘: 회의 시간을 언제로 할까?';
+  const shown: string[] = [];
+  let visibleTools: string[] = [];
+  const result = await runCoreTurn({ sessionId: 'short-several', messages: [{ role: 'user', content: prompt }], tools: [tool], dispatchTool: async () => null, signal, userText: prompt, callbacks: { onText: (delta) => shown.push(delta) } }, {
+    stream: async (_messages, handlers, opts) => { visibleTools = opts?.tools?.map(t => t.name) ?? []; handlers.onText('오후가 좋습니다.', '오후가 좋습니다.'); return '오후가 좋습니다.'; },
+  });
+  expect(visibleTools).toEqual([]);
+  expect(result.finalText).toBe('짧은 질문이라 혼자 답했습니다. 혼자 약 1분, 여럿이 약 19분 걸립니다. 원하시면 여럿이 할게요.\n\n오후가 좋습니다.');
+  expect(shown.join('')).toBe(result.finalText);
+});
+
+test.each([
+  ['Ask several AIs to answer: When is the meeting?', 'I answered alone because the question is short. Alone takes about 1 min; several AIs take about 19 min. I can use several anyway.\n\nAfternoon.'],
+  ['When is the meeting?', 'Afternoon.'],
+])('short answer disclosure for %s', async (prompt, expected) => {
+  const result = await runCoreTurn({ sessionId: 'short-answer', messages: [{ role: 'user', content: prompt }], tools: [], dispatchTool: async () => null, signal, userText: prompt }, {
+    stream: async (_messages, handlers) => { handlers.onText('Afternoon.', 'Afternoon.'); return 'Afternoon.'; },
+  });
+  expect(result.finalText).toBe(expected);
+});
+
+test('an empty tool pool refuses unsolicited model tool calls', async () => {
+  let executed = 0;
+  let visible: unknown;
+  let refused: unknown;
+  const prompt = 'Run the Read tool now';
+  await runCoreTurn({ sessionId: 'no-tools', messages: [{ role: 'user', content: prompt }], tools: [], dispatchTool: async () => { executed++; return 'ran'; }, signal, userText: prompt }, {
+    stream: async (_messages, handlers, opts) => { visible = opts?.tools; refused = await handlers.dispatchTool('Read', {}, { callId: 'unexpected' }); return 'Done'; },
+  });
+  expect(visible).toEqual([]);
+  expect(refused).toEqual({ error: 'No tools are available for this turn.' });
+  expect(executed).toBe(0);
+});
+
+test('an empty model answer is not represented as a completed answer', async () => {
+  const prompt = '여럿이 같이 봐 줘: 회의 시간을 언제로 할까?';
+  const result = await runCoreTurn({ sessionId: 'short-empty-answer', messages: [{ role: 'user', content: prompt }], tools: [], dispatchTool: async () => null, signal, userText: prompt }, { stream: async () => '' });
+  expect(result.finalText).toBe('');
+});
+
 describe('named installed skill research routing', () => {
   test.each([
     ['CEO original', 'omni crawl 로 grokbot 사용사례를 찾아주고 elanous 와 어떤 연계를 하면 될까요?', true],

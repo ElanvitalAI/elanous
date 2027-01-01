@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-64877-C2": {
+      "expect": "green",
+      "greenSince": "2027-01-01 LAND-REPAIR-64877-1",
+      "reason": "The correction receipt proof runs through the contract scene reference."
+    }
+  }
+}

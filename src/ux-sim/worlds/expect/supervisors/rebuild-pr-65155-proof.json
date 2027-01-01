@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-65155-PROOF": {
+      "expect": "green",
+      "reason": "The phone page sends on a press and preserves the secret and denied-read boundaries.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

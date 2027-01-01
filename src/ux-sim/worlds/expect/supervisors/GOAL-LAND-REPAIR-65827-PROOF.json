@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65827-PROOF": {
+      "expect": "green",
+      "reason": "PR #65827: isolated plugin discovery/activation, static metadata inspection, and studio boundary.",
+      "greenSince": "0.4.34"
+    }
+  }
+}

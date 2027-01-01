@@ -1,0 +1,6 @@
+schema: 1
+world: nexus
+proof_seeds: [1, 2, 3]
+scenarios:
+  - id: APPS-PROTECT-BOTS
+    module: src/ux-sim/sim-world/nexus/apps-protect-bots.ts

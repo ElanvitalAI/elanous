@@ -11,7 +11,7 @@
 // r1e (the incident ladder): the flow verdict enters supervisorTick's own breach judgement BEFORE it decides — ④ with a breach
 // already open (since 2 h · past escalate_after_min 90) and the control KPI held, the 8/30 tick keeps the breach open («ongoing»)
 // and cards the L0 (kpi-breach:train-manager:<since>) · ⑤ an unmeasured flow does not resolve it · ⑥ lands 31 → «recovered».
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runKpiRollup, type RollupSpec } from '../../../kit/kpi/rollup.js';
 import { decideSet, showReport } from '../../../kit/op-phase/index.js';
@@ -36,6 +36,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       land: null, hands: null, frozen: null, readyCells: null, awaitingPregate: null,
     }, situationDir(root), { resourceLedger: join(root, 'empty-resource-ledger.jsonl') });
     situation(8);
+    // train-manager also declares land_refusal_top1_cleared_1h as a primary KPI; keep it measured and met so this scenario isolates lands_per_hour.
+    const home = join(root, 'loop-agents', 'train-manager');
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, 'train-supervision.json'), JSON.stringify({ at: now.toISOString(), kpi: { land_refusal_top1_cleared_1h: 1 } }));
     const standing = standingTargets().landsPerHour;
     // ① no phase row: the YAML base is the target
     const before = coordinatorKpi('train-manager', 'TRAIN-MANAGER', root, now);
@@ -58,7 +62,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // stateRoot · the real card ⊕ agent.yaml ⊕ supervisorTick ⊕ the real train-manager body — only the outside is stubbed: mail/bus
     // ports, the body's gh/PR list (no open PRs), the inbox pass, speakers, node runners. Its control KPI holds (churn 0 in an empty
     // land ledger) · the flow line misses (8 < 30) → last-tick.json kpiOk false · the KPI rollup reads 위반.
-    const home = join(root, 'loop-agents', 'train-manager');
     const mailed: string[] = []; const printed: string[] = [];
     const ports: Partial<CoordinatorTickPorts> = {
       stateRoot: root, now,

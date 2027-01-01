@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-AUTHOR-C5E317736340EB556D29089C-REST-OPEN": {
+      "expect": "green",
+      "reason": "The real runner requeues a busy job and the dispatch verdict stays visible without repair.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

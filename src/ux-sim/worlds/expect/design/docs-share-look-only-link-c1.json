@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-SHARE-LOOK-ONLY-LINK-C1": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The owner creates a selected document link, reads only the selection, and ends it."
+    }
+  }
+}

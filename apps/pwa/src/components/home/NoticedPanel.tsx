@@ -5,6 +5,8 @@
 // Use writes it into the target project's memory («What Elanous knows here»); Ignore is learned; Show opens the evidence.
 
 import { useState } from 'react';
+import { useWords } from '@/lib/screen-words';
+import { ProblemLine } from '@/components/shell/ProblemLine';
 import { noticedEvidence, noticedHeadline, type HomeNoticed } from '@/lib/desktop-home';
 
 export interface NoticedPanelProps {
@@ -23,42 +25,40 @@ export interface NoticedPanelProps {
 }
 
 export function NoticedPanel({ items, source, ok, busy, error, used, onUse, onIgnore, initiallyShown }: NoticedPanelProps) {
+  const t = useWords();
   const [shown, setShown] = useState<ReadonlySet<string>>(initiallyShown ?? new Set());
   const toggle = (id: string) => setShown((prev) => { const next = new Set(prev); if (!next.delete(id)) next.add(id); return next; });
   return (
-    <section aria-label="Noticed across your projects" data-elanous-home-noticed>
-      <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Noticed across your projects</h2>
-      {!ok ? <p className="text-sm text-muted-foreground">Suggestions could not load.</p>
+    <section aria-label={t('Noticed across your projects')} data-elanous-home-noticed className="space-y-2">
+      <h2 className="text-sm font-semibold">{t('Noticed across your projects')}</h2>
+      {!ok ? <p className="text-sm text-muted-foreground">{t('Suggestions could not load.')}</p>
         : items.length === 0 ? (
           <p className="text-sm text-muted-foreground">
-            {source === null ? 'Nothing yet — this Elanous does not look across projects.' : 'Nothing noticed yet.'}
+            {t(source === null ? 'Nothing yet — this Elanous does not look across projects.' : 'Nothing noticed yet.')}
           </p>
         ) : (
           <ul className="space-y-2">
             {items.map((item) => (
-              <li key={item.id} data-elanous-home-noticed-card={item.id} className="rounded-[10px] border border-border bg-card p-3">
-                <p className="text-sm font-medium">{noticedHeadline(item)}</p>
+              <li key={item.id} data-elanous-home-noticed-card={item.id} className="rounded-lg border border-border bg-card p-4">
+                <p className="text-sm font-medium">{noticedHeadline(item, t)}</p>
                 <p className="mt-0.5 text-sm">{item.proposal}</p>
-                <p data-elanous-noticed-evidence className="mt-0.5 text-xs text-muted-foreground">{noticedEvidence(item)}</p>
+                <p data-elanous-noticed-evidence className="mt-0.5 text-xs text-muted-foreground">{noticedEvidence(item, t)}</p>
                 {shown.has(item.id) && (
                   <blockquote data-elanous-noticed-excerpt className="mt-2 border-l-2 border-border pl-2 text-xs text-muted-foreground">{item.evidence.excerpt}</blockquote>
                 )}
                 <div className="mt-2 flex flex-wrap gap-2">
-                  {used?.has(item.id) ? <span role="status" className="text-xs text-muted-foreground">Added to {item.targetProject.name}</span> : (
+                  {used?.has(item.id) ? <span role="status" className="text-xs text-muted-foreground">{t('Added to {project}', { project: item.targetProject.name })}</span> : (
                     <button type="button" disabled={busy !== null || !item.targetProject.id} onClick={() => onUse(item.id)}
-                      title={item.targetProject.id ? undefined : `${item.targetProject.name} is not an open project`}
-                      className="rounded-md border border-primary px-2.5 py-1 text-xs text-foreground disabled:opacity-40">Use in {item.targetProject.name}</button>
+                      title={item.targetProject.id ? undefined : t('{project} is not an open project', { project: item.targetProject.name })}>{t('Use in {project}', { project: item.targetProject.name })}</button>
                   )}
-                  <button type="button" aria-expanded={shown.has(item.id)} onClick={() => toggle(item.id)}
-                    className="rounded-md border border-border px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground">{shown.has(item.id) ? 'Hide' : 'Show'}</button>
-                  <button type="button" disabled={busy !== null} onClick={() => onIgnore(item.id)}
-                    className="rounded-md border border-border px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground">Ignore</button>
+                  <button type="button" aria-expanded={shown.has(item.id)} onClick={() => toggle(item.id)}>{t(shown.has(item.id) ? 'Hide' : 'Show')}</button>
+                  <button type="button" disabled={busy !== null} onClick={() => onIgnore(item.id)}>{t('Ignore')}</button>
                 </div>
               </li>
             ))}
           </ul>
         )}
-      {error && <p role="alert" className="mt-2 text-xs text-destructive">{error}</p>}
+      {error && <ProblemLine said="It could not be done. Try again." raw={error} />}
     </section>
   );
 }

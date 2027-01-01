@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-51390-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A remote probe and mission selection use account-specific recent success without offering absent or stale accounts."
+    }
+  }
+}

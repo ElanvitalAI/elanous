@@ -1,0 +1,5 @@
+schema: 1
+world: green-grid
+scenarios:
+  - id: GREEN-PLAN-NAMES-WHY
+    module: src/ux-sim/sim-world/green-grid/GREEN-PLAN-NAMES-WHY.ts

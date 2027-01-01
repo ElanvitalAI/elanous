@@ -1,3 +1,4 @@
+import { GLM_MODEL } from '../../../kit/resource-facts/glm-model.js';
 import { expect, test } from 'bun:test';
 import { ElnLlmUnavailableError, elnComplete, elnLlmMode, elnSummarize, elnTranslate } from './eln-llm.js';
 
@@ -26,11 +27,11 @@ test('live mode posts an OpenAI-compatible chat completion with the injected key
     seen.push({ url, auth: new Headers(init.headers).get('authorization'), body: JSON.parse(String(init.body)) });
     return Response.json({ choices: [{ message: { content: ' Hello ' } }] });
   }) as unknown as typeof fetch;
-  const env = { ELN_LLM_BASE_URL: 'https://openrouter.ai/api/v1/', ELN_LLM_MODEL: 'z-ai/glm-5.3', ELN_LLM_API_KEY: KEY };
+  const env = { ELN_LLM_BASE_URL: 'https://openrouter.ai/api/v1/', ELN_LLM_MODEL: `z-ai/${GLM_MODEL}`, ELN_LLM_API_KEY: KEY };
   expect(await elnTranslate('안녕하세요', 'English', 'Korean', { env, fetcher })).toBe('Hello');
   expect(seen[0]!.url).toBe('https://openrouter.ai/api/v1/chat/completions');
   expect(seen[0]!.auth).toBe(`Bearer ${KEY}`);
-  expect(seen[0]!.body.model).toBe('z-ai/glm-5.3');
+  expect(seen[0]!.body.model).toBe(`z-ai/${GLM_MODEL}`);
   expect(JSON.stringify(seen[0]!.body)).not.toContain(KEY);
   expect(JSON.stringify(seen[0]!.body)).toContain('from Korean into English');
 });

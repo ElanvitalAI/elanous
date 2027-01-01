@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PRL-TRANSIENT-GETRETCODE-AGAIN": {
+      "expect": "green",
+      "greenSince": "PRL-TRANSIENT-GETRETCODE-AGAIN",
+      "reason": "The measured GetRetCode invalid-argument response is retried for a read-only guest check, bounded on exhaustion, and never retries a mutating guest exec."
+    }
+  }
+}

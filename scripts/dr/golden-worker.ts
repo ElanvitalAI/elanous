@@ -3,7 +3,7 @@ import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
 import { parse } from 'yaml';
-import { serverBunPolicy } from '../../src/kit/server-bun/index.js';
+import { serverBunPolicy, serverBunShell } from '../../src/kit/server-bun/index.js';
 import { loadReadinessPolicy, READINESS_CHECKS, probeScript, judgeReadiness, parseProbe } from '../../src/kit/host-readiness/index.js';
 import { laneBlocks, loadReadinessContract } from '../../src/kit/host-readiness/contract.js';
 import { loadCloudVmHandReadyPolicy, loadSourceTreePolicy } from '../../src/kit/remote-hand/cloud-vm-ready.js';
@@ -126,6 +126,8 @@ export function workerSetup(staged: string) {
     'cd "$S"; test -f .git/elanous-source-tree-managed; full "$S"',
     `test "$(git config remote.origin.url)" = ${source.origin}`,
     'test "$(git rev-parse --is-shallow-repository)" = false',
+    // The pinned, checksum-verified Bun first. A machine that keeps another one is set up to its end: the readiness check closes it and repairs it.
+    `( ${serverBunShell(serverBunPolicy())}\n) || echo 'server Bun: not the pinned one'`,
     'bun install --frozen-lockfile',
     `bun add --no-save --trust ${packages.join(' ')}`,
     `sha256sum ${source.lockFile} | cut -d' ' -f1 > ${source.installStamp}`,
@@ -171,7 +173,7 @@ export function checkImage(output: string, tip: number, version: string, now = D
   // An image is no server at work: what is asked of it counts from the first one on, not after two servers passed it.
   const asked = { ...policy, required: new Set([...policy.required, ...READINESS_CHECKS.filter(id => policy.when?.[id]?.includes('bake'))]) };
   const row = judgeReadiness(p, asked, Math.abs(now / 1000 - Number(p.epoch)), tip,
-    { hqVersion: version, maxPatchLag: contract.maxPatchLag }, 'bake');
+    { hqVersion: version, maxPatchLag: contract.maxPatchLag, mirrorMaxMainAgeS: contract.mirrorMaxMainAgeS }, 'bake');
   const failed: string[] = [...row.failed];
   const sceneTools = ['typst', 'pwsh'] as const;
   for (const tool of sceneTools) if (row.toolchain?.tools[tool] !== true) failed.push(`scene tool: ${tool}`);
@@ -181,7 +183,8 @@ export function checkImage(output: string, tip: number, version: string, now = D
     // The image has no pool assignment or dispatch peer until registration.
     const lanes = new Map([[lane, new Set([...contract.lanes.get(lane)!].filter(id => !contract.registryChecks?.has(id)))]]);
     const why = laneBlocks(row, lane, { ...contract, lanes });
-    if (why) failed.push(why);
+    // What each check read: «not passed» alone hid for three days that the check had been given no limit.
+    if (why) failed.push([why, ...row.checks.filter(c => !c.ok && lanes.get(lane)!.has(c.id)).map(c => `${c.id}: ${c.value}`)].join(' · '));
   }
   if (p.git_name !== identity!.name || p.git_email !== identity!.email) failed.push('capsule identity');
   if (p.worker_layout !== 'ok') failed.push('worker layout');

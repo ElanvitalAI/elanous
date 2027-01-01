@@ -12,7 +12,7 @@ import { parsePromptOutputSpec, type PromptOutputSpec } from '../prompt-output.j
 /** MAIN-THREAD-BUDGET: `main_thread` = the node's main-thread budget — past budget_ms the command becomes a sub-thread (main-thread.ts). */
 export type CommandRecipe = { command: string; dry_run_command?: string; timeout_ms?: number; main_thread?: { budget_ms: number; sub_timeout_ms: number; start_next?: boolean } };
 /** GRAPH-LLM-JSON-OUTPUT — `output` declares the reply JSON (prompt-output.ts); without it the reply is stored as text. */
-export type PromptRecipe = { prompt: string; output?: PromptOutputSpec };
+export type PromptRecipe = { prompt: string; output?: PromptOutputSpec; llmRoute?: string };
 /** In-process recipe. Nodes call it as `handler:<name>`; it must not be rejected while parsing sibling command recipes. */
 export type HandlerRecipe = { handler: string; timeout_ms?: number };
 export type Recipe = CommandRecipe | PromptRecipe | HandlerRecipe | ({ approval: string; irreversible?: boolean } & Partial<CommandRecipe>);
@@ -131,10 +131,11 @@ export function recipesFor(path: string, recipeSource: string): Record<string, R
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`invalid recipe: ${id}`);
     const item = raw as Record<string, unknown>;
     if (Object.hasOwn(item, 'prompt')) {
-      if (typeof item.prompt !== 'string' || !item.prompt.trim() || Object.keys(item).some(key => key !== 'prompt' && key !== 'output')) throw new Error(`invalid recipe: ${id}`);
+      if (typeof item.prompt !== 'string' || !item.prompt.trim() || (item.llm_route !== undefined && (typeof item.llm_route !== 'string' || !/^[^:\s]+:[^:\s]+$/.test(item.llm_route))) ||
+        Object.keys(item).some(key => !['prompt', 'output', 'llm_route'].includes(key))) throw new Error(`invalid recipe: ${id}`);
       const output = item.output === undefined ? undefined : parsePromptOutputSpec(item.output);
       if (typeof output === 'string') throw new Error(`invalid recipe: ${id}: ${output}`);
-      recipes[id] = { prompt: item.prompt, ...(output ? { output } : {}) };
+      recipes[id] = { prompt: item.prompt, ...(output ? { output } : {}), ...(typeof item.llm_route === 'string' ? { llmRoute: item.llm_route } : {}) };
     } else if (Object.hasOwn(item, 'approval')) {
       if (typeof item.approval !== 'string' || !item.approval.trim() ||
         (item.command !== undefined && (typeof item.command !== 'string' || !item.command.trim())) ||

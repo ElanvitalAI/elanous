@@ -4,7 +4,7 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { runFedKpiCli } from '../../../fed-state/fed-cli.js';
-import { closeFailure, failures, recordFailure, recordHealResult } from '../../../kit/failure-inbox/index.js';
+import { failures, recordFailure, recordHealResult } from '../../../kit/failure-inbox/index.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
@@ -48,7 +48,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         incident('automatic'); // duplicate report counts once
         recordHealResult(root, automatic, +now, 'host ready synthetic receipt', '', 2);
         const explicit = incident('explicit');
-        await closeFailure(explicit, 'test green operator receipt', root, +now);
+        // A person's close: the close door now asks for a real test receipt (close-evidence.ts), which a host incident has none of,
+        // so the closed row is written as the store holds it, like the legacy row below. Only the count is measured here.
+        appendFileSync(join(root, 'failure-inbox.jsonl'), JSON.stringify({
+          ...failures(root).find(r => r.id === explicit), status: 'closed', closed: +now, owner: 'OP', proof: 'operator receipt', closureSource: 'explicit',
+        }) + '\n');
         const legacy = incident('legacy');
         appendFileSync(join(root, 'failure-inbox.jsonl'), JSON.stringify({
           ...failures(root).find(r => r.id === legacy), status: 'closed', closed: +now,

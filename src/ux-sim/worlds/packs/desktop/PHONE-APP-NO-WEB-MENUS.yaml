@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: PHONE-APP-NO-WEB-MENUS
+    module: src/ux-sim/sim-world/desktop/PHONE-APP-NO-WEB-MENUS.ts

@@ -66,6 +66,7 @@ async function drive(root: string, event: Event): Promise<Observation> {
         const row = jobs.admin('result', { id: key }) as SpotResult;
         return missing || event === 'requirement' ? { ...row, expired: true } : row;
       },
+      cancel() {},
       download() { throw Error('Browser jobs cannot download a bundle'); },
     };
     async function cli(local: boolean) {

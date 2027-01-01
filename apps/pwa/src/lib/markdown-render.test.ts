@@ -15,7 +15,7 @@ describe('MARKDOWN_REMARK_PLUGINS', () => {
   });
 
   it('contains remark-gfm — table / strikethrough / autolink / task list 지원', () => {
-    expect(MARKDOWN_REMARK_PLUGINS).toContain(remarkGfm);
+    expect(MARKDOWN_REMARK_PLUGINS).toContainEqual([remarkGfm, { singleTilde: false }]);
   });
 
   it('is non-empty (consumer ReactMarkdown 이 빈 array 도 받지만 의도적 shape)', () => {

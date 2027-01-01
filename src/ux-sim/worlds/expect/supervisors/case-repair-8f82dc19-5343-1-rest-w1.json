@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-8F82DC19-5343-1-REST-W1": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Repeated saved cuts retain their reasons and checkpoint pairings; each individual end reason, category and checkpoint head remains in the repair inbox."
+    },
+    "supervisors/GOAL-LAND-REPAIR-61553-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A bounded machine end survives a saved cut and reaches the repair inbox."
+    },
+    "supervisors/GOAL-LAND-REPAIR-61477-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Saved cut reasons survive the real conductor and appear in the repair inbox."
+
+    }
+  }
+}

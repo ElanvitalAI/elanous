@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: FU-RECOVERY-2545E3278DCBB9DC7ACD-20345-REST-OPEN
+    module: src/ux-sim/sim-world/supervisors/fu-recovery-2545e3278dcbb9dc7acd-20345-rest-open.ts

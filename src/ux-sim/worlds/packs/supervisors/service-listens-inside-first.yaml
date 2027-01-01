@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SERVICE-LISTENS-INSIDE-FIRST
+    module: src/ux-sim/sim-world/supervisors/service-listens-inside-first.ts

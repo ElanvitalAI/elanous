@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/EVENT-RULE-ADDRESS-STAYS-PRIVATE": {
+      "expect": "green",
+      "greenSince": "EVENT-RULE-ADDRESS-STAYS-PRIVATE",
+      "reason": "The real router, door and approval list with made-up callers, notices and work."
+    }
+  }
+}

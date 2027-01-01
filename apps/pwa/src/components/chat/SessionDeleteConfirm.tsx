@@ -8,10 +8,13 @@ import { useEffect } from 'react';
 import { Trash2 } from 'lucide-react';
 import type { SessionSummary } from '@/lib/sessions-service';
 import { useWords } from '@/lib/screen-words';
+import { conversationTitle } from './conversation-list-labels';
 
 export interface SessionDeleteConfirmProps {
   open: boolean;
   session: SessionSummary | null;
+  /** The name this chat has in the list; the box names it the same way. */
+  title?: string;
   onCancel: () => void;
   onConfirm: () => void;
   busy?: boolean;
@@ -22,6 +25,7 @@ export interface SessionDeleteConfirmProps {
 export function SessionDeleteConfirm({
   open,
   session,
+  title,
   onCancel,
   onConfirm,
   busy,
@@ -45,7 +49,7 @@ export function SessionDeleteConfirm({
 
   if (!open || !session) return null;
 
-  const preview = session.lastMsgPreview ?? t('(empty conversation)');
+  const name = title || session.lastMsgPreview ? conversationTitle(session, title) : t('(empty conversation)');
 
   return (
     <div
@@ -63,15 +67,8 @@ export function SessionDeleteConfirm({
           <Trash2 className="mt-0.5 h-5 w-5 shrink-0 text-rose-500" aria-hidden />
           <div className="min-w-0 space-y-2">
             <h2 className="text-base font-semibold">{t('Delete conversation')}</h2>
-            <p className="truncate font-mono text-xs text-muted-foreground">
-              "{preview}"
-            </p>
+            <p data-elanous-delete-name className="line-clamp-2 text-sm font-medium">{name}</p>
             <p className="text-xs text-muted-foreground">
-              {session.origin && (
-                <span className="rounded bg-muted px-1.5 py-0.5 font-mono uppercase mr-1.5">
-                  {session.origin}
-                </span>
-              )}
               {t('{count} messages', { count: session.msgCount })}
             </p>
             <p className="text-sm">

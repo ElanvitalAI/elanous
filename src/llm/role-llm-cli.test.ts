@@ -151,6 +151,12 @@ test('config roleLlm.planning invalid effort only drops effort and preserves the
 });
 
 describe('resolveRoleLlm 사다리', () => {
+  test('local role defaults use the customer configured model', () => {
+    const config = { ...resolverTestConfig(), roleModels: {}, roleModelTiers: {}, roleLlm: {} };
+    for (const role of ['planning', 'review', 'classify'] as const) {
+      expect(resolveRoleLlm(role, { config, env: {} }).model).toBe('local:test-resolver-model');
+    }
+  });
   test('flag 가 config·기본을 이긴다 ⊕ source 를 말한다', () => {
     const r = resolveRoleLlm('planning', { config: resolverTestConfig(), overrides: { planning: { provider: 'grok', tier: 'best' } } });
     expect(r.provider).toBe('grok');

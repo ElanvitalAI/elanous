@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-KIND-DECLARED": {
+      "expect": "green",
+      "reason": "Four declared app kinds load and appear on cards with their actions; unknown kinds are refused with the known kinds.",
+      "greenSince": "2026-12-30 APPS-KIND-DECLARED"
+    }
+  }
+}

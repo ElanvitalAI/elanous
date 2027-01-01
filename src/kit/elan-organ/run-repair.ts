@@ -16,6 +16,7 @@ import type { ActionResult, BodyCtx, PlannedAction, Subject } from '../../loop-a
 import type { RedGate, RunDoctorDeps, Diagnosis } from '../../loop-agent/bodies/run-doctor.js';
 import type { Report } from '../failure-inbox/index.js';
 import type { FleetFailure } from '../fleet-conductor/doctor-triage.js';
+import { UNNAMED } from '../fleet-conductor/failure-causes.js';
 import type { HandStall } from '../hand-stall/index.js';
 import type { LoopFault } from '../../loop-agent/bodies/loop-exceptions.js';
 
@@ -105,7 +106,7 @@ export function repairQueue(root: string, deps: RunDoctorDeps) {
     // A cause that needs a repair becomes one record in the failure inbox, whose sweep opens one goal for it. It was a mail: of 119 in one
     // day none was answered (12-23).
     const repair = (item: string, signature: string, at: number, line: string, report: Report, target = item) =>
-      add('run-escalate', item, signature, at, () => { if (!deps.openRepair) return false; deps.openRepair(line, { ...report, evidence: `${item} · ${signature}` }, ctx.now); return true; }, target);
+      add('run-escalate', item, signature, at, () => { if (!deps.openRepair) return false; deps.openRepair(line, { ...report, evidence: [`${item} · ${signature}`, report.evidence].filter(Boolean).join(' · ') }, ctx.now); return true; }, target);
     // Not the pull request's fault: the server's, and HEAL reads server faults from the same inbox.
     const hostFault = (item: string, signature: string, g: RedGate) =>
       repair(item, signature, g.at, `gate host fault: ${signature}`, { kind: 'host', ref: g.host || 'gate', signature });
@@ -121,12 +122,30 @@ export function repairQueue(root: string, deps: RunDoctorDeps) {
           done: `HQ takes the answer of ${f.goal} or ends the goal with its reason. What HQ said: ${f.reason.slice(0, 300)}. A regression scene shows it.` });
         continue;
       }
+      const fleetEvidence = `goal=${f.goal} batch=${f.batch} host=${f.host} cause=${f.cause} reason=${f.reason}`;
+      const escalateUnnamed = (line: string) => {
+        const signature = `unnamed @${f.batch} on ${f.host}`;
+        repair(item, signature, f.at, line, {
+          kind: 'loop', ref: `fleet-failure:${f.goal}:${f.batch}:${f.host}`, signature, evidence: fleetEvidence,
+          done: `Investigate the unnamed outcome for ${f.goal} on ${f.host}; original reason: ${f.reason.slice(0, 300)}. A regression scene shows it.`,
+        });
+      };
+      // A start-limit hold still needs an actionable owner when the body named no cause. It is not proof of repetition.
+      if (f.startLimit && f.cause === UNNAMED) {
+        escalateUnnamed(`Fleet goal ${f.goal} reached its start limit with an unnamed outcome; investigate the original failure`);
+        continue;
+      }
       // No way = a person decides. A split and a missing earlier cell are the conductor's own moves.
       if (!f.way || f.way === 'split' || f.way === 'prerequisite') continue;
       // The same try a third time ends the same way, whoever gave the first two.
-      if ((f.way === 'again' && f.times > 1) || f.before.some(b => b.cause === f.cause) || f.before.length >= waysMax) {
+      if (f.way !== 'done' && ((f.way === 'again' && f.times > 1) || f.before.some(b => b.cause === f.cause) || f.before.length >= waysMax)) {
+        if (f.cause === UNNAMED) {
+          escalateUnnamed(`Fleet goal ${f.goal} failed without a named cause; investigate the original failure`);
+          continue;
+        }
         repair(item, `${f.cause} again`, f.at, `Fleet goals end twice with the same cause: ${f.cause}`, { kind: 'loop', ref: `fleet-cause:${f.cause}`, signature: f.cause,
-          done: `No fleet goal ends with «${f.cause}» for a fault of the fleet itself: ${f.action}. A regression scene shows it.` });
+          evidence: `batch:${f.batch}${f.reason?.trim() ? ` · outcome reason: ${f.reason.trim()}` : ''}`,
+          done: `Investigate the repeated «${f.cause}» outcome and address any confirmed fault. Suggested action: ${f.action}. A regression scene shows it.` });
         continue;
       }
       add(f.way === 'done' ? 'run-cancel-stale' : 'run-relaunch', item, `${f.cause} → ${f.way} @${f.batch}`, f.at, () => { if (!deps.sendGoal || (f.way === 'done' && !deps.claimDone?.(f))) return false; deps.sendGoal(f, ctx.now); return true; });
@@ -243,6 +262,9 @@ export function repairQueue(root: string, deps: RunDoctorDeps) {
     // Keep overflow in the checkpoint, without spending the tick re-reading a full ledger per capped plan.
     const room = new Map([...doors].map(([id, door]) => [id, actDoorHourCap(door) - (used.get(id) ?? 0)]));
     const admitted = queue.filter(p => {
+      // An in-flight head remains visible in the checkpoint, but must not consume
+      // a tick or door slot that another head can use. Recheck at execution too.
+      if (p.waiting?.()) return false;
       const n = room.get(p.action) ?? 0;
       room.set(p.action, n - 1);
       return n > 0;

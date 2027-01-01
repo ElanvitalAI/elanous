@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/WEEKLY-ROLLUP-IS-DECLARED-AGAIN": {
+      "expect": "green",
+      "reason": "Shipped Weave graphs load and missing capability grants are denied.",
+      "greenSince": "WEEKLY-ROLLUP-IS-DECLARED-AGAIN"
+    }
+  }
+}

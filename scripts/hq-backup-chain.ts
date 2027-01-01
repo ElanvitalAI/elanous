@@ -260,7 +260,7 @@ export function catchUpFrom(plan: RestorePlan): Array<{ path: string; tier: Tier
 }
 
 /**
- * The LATEST a copy destination may carry: only links that are really on it (G2-①: the pearlplaygroud copy pointed at a tail it
+ * The LATEST a copy destination may carry: only links that are really on it (G2-①: the example-project copy pointed at a tail it
  * never received). held = what this destination actually holds; timestamps follow the held ids.
  */
 export interface Held { full: string | null; incr: string[]; tail: string | null; full_at?: string; incr_at?: string; tail_at?: string }
@@ -373,7 +373,7 @@ const writeJson = (f: string, v: unknown) => { mkdirSync(dirname(f), { recursive
 function loadPolicy(): ChainPolicy {
   const p = parseChainPolicy(readFileSync(POLICY_FILE, 'utf8'));
   // test universe: «local:<record>[,local:<secondary full copy>]»
-  // `local:<dir>` · the 2nd+ take full only (a copy like s3) unless suffixed `@chain` (a whole-chain copy like the pearlplaygroud bucket)
+  // `local:<dir>` · the 2nd+ take full only (a copy like s3) unless suffixed `@chain` (a whole-chain copy like the example-project bucket)
   if (DEST_OVERRIDE?.startsWith('local:')) p.destinations = DEST_OVERRIDE.split(',').map((d, i) => { const chain = d.endsWith('@chain'); return { id: i ? `override${i}` : 'override', kind: 'local' as const, uri: d.slice(6).replace(/@chain$/, ''), enabled: true, kinds: i && !chain ? (['full'] as LinkKind[]) : KINDS }; });
   return p;
 }

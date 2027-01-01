@@ -70,6 +70,12 @@ kinds:
     when: 'the graph starts bodies: when one is cut in the middle, its work goes on in the next one (moved · waits · fresh · person)'
     avoid: 'a second way to save and go on, or a start before the old body is over'
     example: '{ node_id: handover, kind: subgraph, recipe: none, call: handover@1, max_visits: 3 }'
+  - kind: quality@1
+    source: unit
+    group: unit
+    when: 'the graph builds code: the result is measured side by side (new findings · changed lines tested · the test catches a break · unsteady tests) and joined to one verdict (good · repair · unmeasured)'
+    avoid: 'a check of its own, or a step that cannot be measured holding the others'
+    example: '{ node_id: quality, kind: subgraph, recipe: none, call: quality@1, max_visits: 1 }'
   - kind: recover@1
     source: unit
     group: unit

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "rooms/SIX-WAYS-A-ROOM-GIVES-ONE-ANSWER-REST-C1": {
+      "expect": "green",
+      "greenSince": "SIX-WAYS-A-ROOM-GIVES-ONE-ANSWER-REST-C1",
+      "reason": "The real room route gathers three contributions and asks for one answer identifying differences; a single bot still answers."
+    }
+  }
+}

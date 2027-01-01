@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-49799D318A10EC9850FE8448-PROOF": {
+      "expect": "green",
+      "greenSince": "SHARED-RED-49799D318A10EC9850FE8448",
+      "reason": "Seed 3 pins the missing recovery row and exercises the real recovery and review loop while preserving unrelated PR facts."
+    }
+  }
+}

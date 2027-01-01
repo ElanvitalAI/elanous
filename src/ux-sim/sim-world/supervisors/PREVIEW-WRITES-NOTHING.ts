@@ -47,7 +47,8 @@ function workFolders(home: string, start: number): Command {
   return { dirs: [hand, batch(1), old], swap: batch(2), later: () => batch(3), run: async (apply, minutes) => {
     const now = () => new Date(start + minutes * MIN);
     const r = await said(() => handWorktreeAgeGc({ json: true, apply, allowedBy: 'host-room.yaml#clean=1', fleetBelowGb: String(LINE_GB), hqHost: 'sim-hq' }, { home, root: join(home, 'elanous-hq/hands'), host: 'sim-worker', source: { openHeads: () => new Set(), cwds: () => [] },
-      deps: { ...liveHandWtAgeDeps, now, freeMb: () => FREE_MB, busyPaths: () => [] } }));
+      deps: { ...liveHandWtAgeDeps, now, freeMb: () => FREE_MB, busyPaths: () => [],
+        heldAtHq: (state, commit) => { liveHandWtAgeDeps.heldAtHq!(state, commit); return true; } } })); // HQ holds everything here; asking it is the real step, and it writes nothing either
     same('refused', r.refused, undefined);
     return [...r.removed, ...r.sourceWorktrees.flatMap((x: { removed: string[] }) => x.removed)].map((p: string) => p.replace('(dry) ', ''));
   } };
@@ -56,7 +57,7 @@ function workFolders(home: string, start: number): Command {
 function testFolders(home: string, start: number): Command {
   const tmp = join(home, 'tmp'), make = (name: string) => plain(join(tmp, `elanous-test-${name}`), 'a.txt');
   return { dirs: [make('one'), make('two')], swap: make('swap'), later: () => make('later'), run: async (apply, minutes) => {
-    const r = await said(() => testFoldersCommand({ json: true, apply }, { stateRoot: join(home, '.elanous'), policy: { ...loadTestFolderPolicy(), roots: [tmp] },
+    const r = await said(() => testFoldersCommand({ json: true, apply }, { stateRoot: join(home, '.elanous'), policy: { ...loadTestFolderPolicy(), roots: [tmp], work_roots: [], sim_roots: [] },
       deps: { now: () => start + minutes * MIN, uid: process.getuid!(), inUse: () => '', freeBytes: () => 0 } }));
     same('refused', r.refused, undefined);
     return r.folders;

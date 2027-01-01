@@ -106,17 +106,21 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       || (carriedRun.triaged.get(UNMATCHED_46166.pr) ?? [])[0]?.rule !== 'carry-over')
       return { ok: false, reason: 'full-rereview-carry-rule', diff: JSON.stringify({ bare: bare.triaged.get(UNMATCHED_46166.pr), carried: carriedRun.triaged.get(UNMATCHED_46166.pr) }) };
     // OP 12-14 20:5x ⊕ 대표 19:0x — a PR with the hand door's r1 evaluation: a carried must blocks only as an r1 core. A rejected r1 edge
-    // the reviewer carries again as OPEN — even one naming a core family (a race) — is delegated · the carried r1 core blocks.
+    // the reviewer carries again as OPEN is delegated · the carried r1 core blocks. R1-EDGE-KEEPS-SECURITY-AND-CORE-FAMILIES (12-30): a
+    // rejected claim that a core family names (a race) is no longer passed — it is core.
     const rejected = '`notify()` 는 두 틱이 동시에 실행되면 알림 순서가 바뀔 수 있다.';
+    const plain = '알림 문구의 표기가 화면마다 다르다.';
     const r1core = UNMATCHED_46166.findings[0]!;
-    const r1Eval = { core: [r1core], edges: [{ text: rejected, cls: 'edge', disposition: 'reject' }] };
-    const edgeBack: TriageSample = { pr: 99016, expect: 'delegate', findings: [`앞 지적(직전 head must #2): ${rejected}`] };
+    const r1Eval = { core: [r1core], edges: [{ text: rejected, cls: 'edge', disposition: 'reject' }, { text: plain, cls: 'edge', disposition: 'reject' }] };
+    const edgeBack: TriageSample = { pr: 99016, expect: 'repair', findings: [`앞 지적(직전 head must #2): ${rejected}`] };
     const coreBack: TriageSample = { pr: 99017, expect: 'repair', findings: [`앞 지적(직전 head must #1): ${r1core}`] };
-    const withR1 = await runTriageTick([edgeBack, coreBack], { r1Eval: { [edgeBack.pr]: r1Eval, [coreBack.pr]: r1Eval }, r1Overlap: 0.6 });
+    const plainBack: TriageSample = { pr: 99018, expect: 'delegate', findings: [`앞 지적(직전 head must #3): ${plain}`] };
+    const withR1 = await runTriageTick([edgeBack, coreBack, plainBack], { r1Eval: { [edgeBack.pr]: r1Eval, [coreBack.pr]: r1Eval, [plainBack.pr]: r1Eval }, r1Overlap: 0.6 });
     const rules = (pr: number) => (withR1.triaged.get(pr) ?? []).map(f => `${f.cls}:${f.rule}`);
-    if (withR1.verdict.get(edgeBack.pr) !== 'delegate' || !withR1.waived.includes(edgeBack.pr) || rules(edgeBack.pr)[0] !== 'edge:carry-r1-edge'
+    if (withR1.verdict.get(plainBack.pr) !== 'delegate' || !withR1.waived.includes(plainBack.pr) || rules(plainBack.pr)[0] !== 'edge:carry-r1-edge'
+      || withR1.verdict.get(edgeBack.pr) === 'delegate' || withR1.waived.includes(edgeBack.pr) || !rules(edgeBack.pr)[0]?.startsWith('core:core#')
       || withR1.verdict.get(coreBack.pr) !== 'repair' || rules(coreBack.pr)[0] !== 'core:carry-r1-core')
-      return { ok: false, reason: 'r1-carry-rule', diff: JSON.stringify({ edge: rules(edgeBack.pr), core: rules(coreBack.pr), v: [...withR1.verdict], waived: withR1.waived }) };
+      return { ok: false, reason: 'r1-carry-rule', diff: JSON.stringify({ edge: rules(edgeBack.pr), plain: rules(plainBack.pr), core: rules(coreBack.pr), v: [...withR1.verdict], waived: withR1.waived }) };
     // without r1Eval (an old PR) the carried rejected-edge text keeps the old rule: carried → core (here: the concurrency family).
     const old = await runTriageTick([edgeBack]);
     if (old.verdict.get(edgeBack.pr) === 'delegate' || old.waived.length) return { ok: false, reason: 'r1-absent-old-rule', diff: JSON.stringify(old.triaged.get(edgeBack.pr)) };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-B0476861603494030E2A-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28 SCENE-AUTHOR-9DDD5AFC9C0D69D659D16F2D",
+      "reason": "Real CLI side --help and --help screens show the confirmed description verbatim without old tail and include rtcu, win, and stage."
+    }
+  }
+}

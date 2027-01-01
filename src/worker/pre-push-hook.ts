@@ -1,6 +1,6 @@
 // Standalone Bun hook copied to the capsule host. Git supplies the proposed object ids on stdin.
 // No background worker. The ledger survives agent restarts and the pending feedback is cleared only by green.
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -21,9 +21,27 @@ if (process.argv.length > 3 && existsSync(file('previous'))) {
     env: { ...process.env, ELANOUS_PUSH_CHECK_CHAIN: [...chain, import.meta.dir].join('\n') } });
   if (prior.status !== 0) process.exit(1);
 }
-const { fileCap, extraFiles, errors, repairs, ratchetGuides, repairRemote, repoUrl, fetchTimeoutS, installTimeoutS, pushTypecheckTimeoutS, gitLocationEnvKeys } = JSON.parse(readFileSync(file('settings.json'), 'utf8'));
+const { fileCap, extraFiles, errors, repairs, ratchetGuides, repairRemote, repoUrl, fetchTimeoutS, installTimeoutS, pushTypecheckTimeoutS, gitLocationEnvKeys, beforePushListS, beforePushHalves = 1 } = JSON.parse(readFileSync(file('settings.json'), 'utf8'));
+const beforePushList = Number(beforePushListS) > 0 ? Number(beforePushListS) : 0;   // an older settings file names none: the list is not run
 for (const key of gitLocationEnvKeys ?? []) delete process.env[key];
 const git = (...args: string[]) => execFileSync('git', args, { encoding: 'utf8' }).trim();
+// Git path lists can exceed the child-process pipe buffer; a private temporary file keeps the complete list.
+const gitPaths = (...args: string[]) => {
+  const dir = mkdtempSync(join(tmpdir(), 'elanous-repair-diff-'));
+  try {
+    const stdout = join(dir, 'stdout'); const stderr = join(dir, 'stderr');
+    const out = openSync(stdout, 'w');
+    try {
+      const err = openSync(stderr, 'w');
+      try {
+        const result = spawnSync('git', args, { stdio: ['ignore', out, err] });
+        if (result.error) throw result.error;
+        if (result.status !== 0) throw Object.assign(new Error(`git diff failed: ${result.status ?? result.signal}`), { stderr: readFileSync(stderr, 'utf8') });
+      } finally { closeSync(err); }
+    } finally { closeSync(out); }
+    return readFileSync(stdout, 'utf8').split('\0').filter(Boolean);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+};
 const ledger = existsSync(file('ledger-path')) ? readFileSync(file('ledger-path'), 'utf8') : file('events.jsonl');
 const feedback = file('feedback');
 const checker = 'scripts/ci-typecheck-changed.ts';
@@ -45,13 +63,25 @@ function refuse(head: string, output: string, kind = 'pre-push-tsc-red', fixable
   const lines = output.trim().split(/\r?\n/).filter(line => !line.startsWith('(pass)'));
   const failed = lines.filter(line => /error TS\d+/.test(line) || line.startsWith('(fail)'));
   const thrown = lines.filter(line => /^error: |timed out after \d+/.test(line));
-  const diagnostics = [...new Set([...failed, ...thrown])];
+  // Harvested ratchet rows carry the assertion body in `said`; keep that body instead of reducing it to the `(fail)` headline.
+  // Passing rows were removed above, and the existing `errors` slice still bounds the refusal and persisted feedback.
+  const diagnostics = kind === 'harvest-autopsy'
+    ? [...new Set([...failed.slice(0, 1), ...lines.filter(line => line.trim() && !line.startsWith('bun ') && !line.startsWith('test '))])]
+    : [...new Set([...failed, ...thrown])];
   const attempt = existsSync(ledger) ? readFileSync(ledger, 'utf8').trim().split('\n').length + 1 : 1;
+  const unmeasuredLines = lines.filter(line => line.includes('tsc-baseline-unmeasured'));
+  const unmeasuredResourceShortage = /slot 없음|baseline compiler slot|heap out of memory|Ineffective mark-compacts|힙 부족|ENOSPC|기준 임시 공간을 만들 수 없다|timed out/i.test(unmeasuredLines.join('\n'));
   const message = [
-    kind + ' — push refused.',
-    ...(diagnostics.length ? diagnostics : lines).slice(0, errors),
+    kind + ' — push refused.' + (kind === 'repair-test-lost' ? ' ' + (lines[0] ?? '') : ''),
+    ...(kind === 'pre-push-tsc-unmeasured' ? unmeasuredLines : diagnostics.length ? diagnostics : lines).slice(0, errors),
     ...Object.entries(ratchetGuides).filter(([name]) => lines.join('\n').toUpperCase().includes(name)).map(([name, guide]) => name + ': ' + guide),
-    fixable && attempt <= repairs ? 'Fix these errors, commit and retry the push.' : 'Repair budget spent. Hand off the diagnostics.',
+    kind === 'pre-push-PUBLIC-EXPORT-unmeasured'
+      ? 'Public export was not measured. Retry the push or hand off the process diagnostics above.'
+      : kind === 'pre-push-tsc-unmeasured'
+      ? (unmeasuredResourceShortage
+        ? 'Baseline comparison was not measured. Retry when compiler resources are available or hand off the reason.'
+        : 'Baseline comparison was not measured. Inspect the baseline compiler output above or hand off the reason.')
+      : fixable && attempt <= repairs ? 'Fix these errors, commit and retry the push.' : 'Repair budget spent. Hand off the diagnostics.',
   ].join('\n');
   mkdirSync(dirname(ledger), { recursive: true });
   appendFileSync(ledger, JSON.stringify({ kind, at: new Date(), head, attempt, message }) + '\n');
@@ -148,13 +178,13 @@ async function checkPublicExport(base: string, head: string): Promise<void> {
   // refused head, collect the remaining diagnostics with an empty table. refuse() exits.
   if (diagnostics.length) process.env.ELANOUS_EXPORT_REDACTIONS = devNull;
   const report = exportLeakCheck(files, root);
-  if (!report.measured) diagnostics.push('PUBLIC-EXPORT check failed: ' + report.detail);
   for (const hit of report.hits) {
     if (hit.marker !== 'skill-boundary' || files.includes(hit.file)) {
       diagnostics.push(`${hit.file}:${hit.line} ${hit.marker}`);
     }
   }
-  if (diagnostics.length) throw new Error(diagnostics.join('\n'));
+  if (diagnostics.length) throw new Error(diagnostics.join('\n') + (!report.measured ? '\nPUBLIC-EXPORT check unmeasured: ' + report.detail : ''));
+  if (!report.measured) throw Object.assign(new Error('PUBLIC-EXPORT check unmeasured: ' + report.detail), { unmeasured: true });
 }
 
 // MAIN-RED-IS-NOT-THE-GOALS (12-23: a rule that another landing had broken on main refused a finished goal, and the goal spent a repair on it).
@@ -186,19 +216,42 @@ for (const head of heads) {
       const target = readFileSync(file('repair-head'), 'utf8').trim();
       try {
         if (!/^[a-f0-9]{40}$/.test(target)) throw Error('invalid repair head');
-        const main = existsSync(file('repair-base')) ? readFileSync(file('repair-base'), 'utf8').trim() : git('rev-parse', 'refs/remotes/origin/main');
+        const hasPin = existsSync(file('repair-base'));
+        const pinned = hasPin ? readFileSync(file('repair-base'), 'utf8').trim() : git('rev-parse', 'refs/remotes/origin/main');
         const ancestry = (ancestor: string, label: string) => {
           const result = spawnSync('git', ['merge-base', '--is-ancestor', ancestor, head], { encoding: 'utf8' });
-          if (result.status === 1) throw Error(`${label} is not an ancestor of the proposed head`);
+          if (result.status === 1) throw Error(`${label} is not an ancestor of the proposed head` +
+            (label === 'repair target' && /^[a-f0-9]{40}$/.test(pinned)
+              ? `. The pinned repair base is (${pinned}). Restore this base to the proposed head's history, for example by merging it into the repair checkout, then commit and retry; keep the repair target in the history too. Restore the repair checkout containing both the repair target and pinned base ${pinned}, or merge that base into the repair before retrying; resolve conflicts without rewriting the repair target.`
+              : ''));
           if (result.status !== 0 || result.error) throw Error(`could not check ${label} ancestry (git status ${result.status ?? 'unknown'})`);
+          return true;
         };
-        ancestry(main, 'pinned repair base');
-        ancestry(target, 'repair target');
+        const intact = ancestry(target, 'repair target');
+        // An explicit launch pin lets us compare against the actual fork even if main moved.
+        // Without one, a main outside the repair history cannot establish that comparison.
+        if (!hasPin) {
+          const check = spawnSync('git', ['merge-base', '--is-ancestor', pinned, head], { encoding: 'utf8' });
+          if (check.error || (check.status !== 0 && check.status !== 1))
+            throw Error(`could not check pinned repair base ancestry (git status ${check.status ?? 'unknown'})`);
+          if (check.status === 1) {
+            const launch = git('merge-base', head, pinned);
+            const refuseBaseMoved = (base: string) => refuse(head,
+              `Current main is outside the repair history and no launch base was pinned (merge-base ${base.slice(0, 12)}); merge or rebase onto main and retry.`,
+              'repair-base-moved', false);
+            if (intact) refuseBaseMoved(launch);
+            throw Error('pinned repair base is not an ancestor of the proposed head');
+          }
+        }
+        // The dispatched main may have moved after the PR forked. Compare to the main the PR actually
+        // descends from, not a later commit the repair was never built on. Missing history fails closed.
+        const main = git('merge-base', pinned, target);
+        if (!/^[a-f0-9]{40}$/.test(main)) throw Error('could not resolve repair base');
         // Pin both ends, including non-HEAD refspecs. Preserve whitespace and newlines in paths.
-        git('diff', '--stat', main + '...' + head);
         // Keep the original pin for the target, but exclude newer main commits already merged into the repair.
         // An unavailable, unrelated or unmerged tracking ref must never replace the pinned comparison.
-        let comparison = main;
+        // When tracking refs are absent, exclude the pinned main history already in the repair.
+        let comparison = git('merge-base', pinned, head);
         for (const ref of [`refs/remotes/${repairRemote}/main`, 'refs/remotes/origin/main']) try {
           const tracked = git('rev-parse', '--verify', ref);
           // The shared ref goes on while the body works, so what counts is how far the repair took main in, not where main is now
@@ -208,14 +261,16 @@ for (const head of heads) {
           comparison = taken;
           break;
         } catch { /* try the next ref or retain the pin */ }
-        const paths = (base: string, tip: string) => new Set(execFileSync('git',
-          ['diff', '--no-renames', '--name-only', '-z', base + '...' + tip], { encoding: 'utf8' }).split('\0').filter(Boolean));
+        const paths = (base: string, tip: string) => new Set(gitPaths('diff', '--no-renames', '--name-only', '-z', base + '...' + tip));
         const changed = paths(comparison, head), allowed = paths(main, target);
         // The task asks for one proof scene, and one scene is always four files: pack, expect, scene and scene test, all of one world and
         // one name. The first new pack names them; one new file in each of the four places is the evidence. Anything else, also a file of
         // that name in another folder or a second one in the same place, counts as outside work.
-        const added = execFileSync('git', ['diff', '--no-renames', '--name-only', '--diff-filter=A', '-z', main + '...' + head], { encoding: 'utf8' })
-          .split('\0').filter(path => path.startsWith('src/ux-sim/') && !allowed.has(path));
+        // New means new to the main this repair was built on. Counted from the older fork point of the PR, a scene that landed in between
+        // looks new too, and a change of it would pass as this repair's own proof.
+        const builtOn = spawnSync('git', ['merge-base', '--is-ancestor', pinned, head]).status === 0 ? pinned : main;
+        const added = gitPaths('diff', '--no-renames', '--name-only', '--diff-filter=A', '-z', builtOn + '...' + head, '--', 'src/ux-sim/')
+          .filter(path => path.startsWith('src/ux-sim/') && !allowed.has(path));
         const pack = added.map(path => /^src\/ux-sim\/worlds\/packs\/([^/]+)\/([^/]+)\.yaml$/.exec(path)).find(Boolean);
         const [world, id] = [pack?.[1], pack?.[2]?.toLowerCase()];
         const evidence = new Set(!pack ? [] : [[`src/ux-sim/worlds/packs/${world}/`, '.yaml'], [`src/ux-sim/worlds/expect/${world}/`, '.json'],
@@ -229,8 +284,10 @@ for (const head of heads) {
         if (existsSync(file('pr-tests'))) try {
           const { lostTest } = await import(pathToFileURL(readFileSync(file('pr-tests'), 'utf8')).href) as typeof import('../kit/fleet-conductor/lost-test.js');
           const show = (rev: string, path: string) => { const r = spawnSync('git', ['show', `${rev}:${path}`], { encoding: 'utf8', maxBuffer: 1 << 26 }); return r.status === 0 ? r.stdout : null; };
-          const edited = execFileSync('git', ['diff', '--no-renames', '--name-only', '-z', target, head], { encoding: 'utf8' }).split('\0').filter(path => changed.has(path) || allowed.has(path));
-          lost = lostTest(show, { from: target, head, main: comparison, base: main }, edited);
+          const edited = gitPaths('diff', '--no-renames', '--name-only', '-z', target, head).filter(path => changed.has(path) || allowed.has(path));
+          // the files of one folder of one commit: a gone test whose twin main holds under another case is not lost (lost-test.ts)
+          const names = (rev: string, dir: string) => { const r = spawnSync('git', ['ls-tree', '--name-only', '-z', rev, ...(dir ? ['--', dir + '/'] : [])], { encoding: 'utf8', maxBuffer: 1 << 26 }); if (r.status !== 0) throw Error('the folder could not be listed'); return r.stdout.split('\0').filter(Boolean); };
+          lost = lostTest(show, { from: target, head, main: comparison, base: main }, edited, names);
         } catch (error) { console.error('repair-test-lost: could not be read here, HQ asks again before it pushes: ' + String(error).split('\n')[0]); }
       } catch (error) {
         // Keep Git's diagnostic: the command alone cannot distinguish a missing merge base from other failures.
@@ -244,8 +301,11 @@ for (const head of heads) {
     const base = resolveMainBase(head);
     // External projects without the repo gate can still push non-TypeScript changes.
     const manifest = 'release/public-export.yaml';
-    const hasExport = existsSync(manifest) || Boolean(git('ls-tree', '--name-only', base, '--', manifest));
-    if (!hasExport && !existsSync(checker) && !git('diff', '--name-only', base, head, '--', '*.ts', '*.tsx', '*.mts', '*.cts')) continue;
+    // A checkout with the checker can decide the no-diff case without probing the base manifest.
+    const hasChecker = existsSync(checker);
+    const hasExport = (!hasChecker || base !== head)
+      && (existsSync(manifest) || Boolean(git('ls-tree', '--name-only', base, '--', manifest)));
+    if (!hasChecker && !hasExport && !git('diff', '--name-only', base, head, '--', '*.ts', '*.tsx', '*.mts', '*.cts')) continue;
     if (git('rev-parse', 'HEAD') !== head || git('status', '--porcelain', '--untracked-files=all')) {
       refuse(head, 'Check out the proposed commit and clean the working tree before pushing.');
     }
@@ -253,7 +313,10 @@ for (const head of heads) {
     if (base === head) continue;
     if (hasExport) {
       try { await checkPublicExport(base, head); }
-      catch (error) { refuse(head, error instanceof Error ? error.message : String(error), 'pre-push-PUBLIC-EXPORT-red'); }
+      catch (error) {
+        const unmeasured = !!error && typeof error === 'object' && 'unmeasured' in error && error.unmeasured === true;
+        refuse(head, error instanceof Error ? error.message : String(error), unmeasured ? 'pre-push-PUBLIC-EXPORT-unmeasured' : 'pre-push-PUBLIC-EXPORT-red', !unmeasured);
+      }
     }
     if (backup.has(head)) continue;
     // The type check reads only this commit against this base, so a commit that passed once is not checked again for another branch.
@@ -263,16 +326,49 @@ for (const head of heads) {
     // CHILD-HARNESS-HARVEST-PR: the same host gate protects pushes and ship-to-captain refs.
     const ratchets = 'scripts/ratchets/always-ratchets.test.ts';
     const isolation = 'scripts/ci-isolation-hardcode-gate.ts';
+    // BODY-RUNS-THE-REFUSING-RATCHETS: a checkout that has the list of files to run before a push runs that list (the rules contract is
+    // one of them), by the program both roads share. The test of the list's own resolver refused nobody and stays with the server's step.
+    // At the fleet's push (--ship) nobody is left to mend a red of these files, and a thrown shipment is finished work lost on a server
+    // (12 in 48 hours to 12-31): the commit ships, the red is written beside the check for the fleet to name, and the server's step and
+    // its repair goal take it from there. A body's own push is refused as before: there the body reads the message.
+    const beforePush = 'scripts/ratchets/before-push-check.ts';
+    // Who pushes: the fleet (its hand-over check `--ship`, or its own push of a body's commit, which says so in the environment) or the body.
+    const byFleet = process.argv.includes('--ship') || process.env.ELANOUS_PUSH_BY_FLEET === '1';
+    const shipNamed = (names: string[]) => { writeFileSync(file('ratchets-red'), JSON.stringify({ head, names }) + '\n'); console.error(`ratchets-red: ${head} is shipped with ${names.length} red rules check(s) named.`); };
+    let listRan = false;
+    if (existsSync(beforePush) && beforePushList > 0) {
+      const ran = spawnSync('bun', [beforePush, '--base', base, '--halves', String(beforePushHalves), '--timeout-s', String(beforePushList)], { encoding: 'utf8', env: { ...process.env, ELANOUS_GATE_BASE_SHA: base } });
+      const line = [ran.stdout, ran.stderr].join('\n').split(/\r?\n/).reverse().find(l => l.startsWith('BEFORE_PUSH_RATCHETS '));
+      let answer: { state?: string; reds?: { test?: string; said?: string }[]; why?: string } | null = null;
+      try { answer = line ? JSON.parse(line.slice('BEFORE_PUSH_RATCHETS '.length)) : null; } catch { answer = null; }
+      const mark = file('ratchets-red');
+      rmSync(mark, { force: true });
+      if (answer?.state === 'red' && Array.isArray(answer.reds)) {
+        const names = answer.reds.map(r => String(r.test ?? '')).filter(Boolean);
+        if (byFleet) shipNamed(names);
+        else refuse(head, ['bun ' + beforePush, ...answer.reds.flatMap(r => ['(fail) ' + String(r.test ?? ''), String(r.said ?? '')])].join('\n'), 'harvest-autopsy');
+      } else if (answer?.state !== 'green') console.error(`ratchets-not-measured: ${String(answer?.why ?? 'the check gave no answer').slice(0, 200)}`);
+      // green, or not measured: neither refuses; the server's step measures every file again
+      listRan = answer?.state === 'green' || answer?.state === 'red';
+    }
     if (existsSync(ratchets) || existsSync(isolation) || git('ls-tree', '--name-only', base, '--', ratchets, isolation)) {
       const at = mkdtempSync(join(tmpdir(), 'push-base-'));
       process.on('exit', () => rmSync(at, { recursive: true, force: true }));   // refuse() ends the process
-      for (const args of [['test', ratchets, 'test/rules-contract.test.ts'], ['run', isolation]]) {
+      // Without the list, retain both legacy checks when the ratchet file exists; a missing list must not silently skip it.
+      for (const args of [...(listRan ? [] : [['test', ...(existsSync(ratchets) ? [ratchets] : []), 'test/rules-contract.test.ts']]), ['run', isolation]]) {
         const junit = join(at, 'head.xml'), tests = args[0] === 'test';
         const checked = tests ? testRun(args, junit, base) : spawnSync('bun', args, { encoding: 'utf8', env: { ...process.env, ELANOUS_GATE_BASE_SHA: base } });
         if (checked.status === 0 && !checked.error) continue;
         if (tests && !checked.error && !checked.signal && await redOnBase(base, args, at, said(checked, junit))) {
           appendFileSync(file('red-on-base'), verdict + '\n');
           console.error(`red-on-base: the push of ${head} goes on, the same tests fail on ${base}.`);
+          continue;
+        }
+        // The list could not be measured here (a slow server, an older checkout) and the rules contract was asked alone: at the fleet's
+        // push its red ships named too, by the names of the failing tests. Finished work is not thrown away in exactly the slow case.
+        if (byFleet && tests) {
+          const failing = [...[checked.stdout, checked.stderr].join('\n').matchAll(/^\(fail\) (.+?)(?: \[[\d.]+m?s\])?\s*$/gm)].map(m => 'test/rules-contract.test.ts > ' + m[1]!);
+          shipNamed(failing.length ? failing : ['test/rules-contract.test.ts (red, and its failing test could not be read)']);
           continue;
         }
         refuse(head, [args.join(' '), checked.stderr, checked.stdout, checked.error?.message, checked.signal].filter(Boolean).join('\n'), 'harvest-autopsy');
@@ -309,7 +405,11 @@ for (const head of heads) {
       continue;
     }
     if (run.status === 0 || String(run.stderr).includes('FAIL — 타입 에러가 있다')) answered();   // errors found are the body's work; «not measured» is not
-    if (run.status !== 0 || run.error) refuse(head, [run.stderr, run.stdout, run.error?.message, run.signal].filter(Boolean).join('\n'));
+    if (run.status !== 0 || run.error) {
+      const output = [run.stderr, run.stdout, run.error?.message, run.signal].filter(Boolean).join('\n');
+      const unmeasured = output.includes('tsc-baseline-unmeasured');
+      refuse(head, output, unmeasured ? 'pre-push-tsc-unmeasured' : 'pre-push-tsc-red', !unmeasured);
+    }
     appendFileSync(file('typecheck-passed'), verdict + '\n');
   } catch (error) { refuse(head, String(error)); }
 }

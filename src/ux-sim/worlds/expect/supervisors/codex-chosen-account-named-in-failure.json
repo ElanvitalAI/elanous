@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CODEX-CHOSEN-ACCOUNT-NAMED-IN-FAILURE": {
+      "expect": "green",
+      "greenSince": "CODEX-CHOSEN-ACCOUNT-NAMED-IN-FAILURE",
+      "reason": "Unnamed codex turns propagate the selected account into failure reporting so timeouts hold only that account, concurrent calls keep separate accounts, and unknown/quota/policy failures keep wide holds."
+    }
+  }
+}

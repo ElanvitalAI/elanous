@@ -35,6 +35,12 @@ export function loadUnionPolicy(): UnionPolicy {
   if (!p.bodyKinds || !Object.keys(p.bodyKinds).length || Object.values(p.bodyKinds).some(id => !ids.has(id))) throw new Error('Union body kind has no picker manifest id');
   return p;
 }
+export interface AloneRules { files: number; piece: number; room: number; minutes: number; pattern_minutes: Record<string, number> }
+export function loadAloneRules(): AloneRules {
+  const a = (readPolicy('union-spec.yaml') as { alone?: AloneRules }).alone;
+  if (!a || ![a.files, a.piece, a.room, a.minutes, ...Object.values(a.pattern_minutes ?? {})].every(n => Number.isFinite(n) && n > 0)) throw new Error('Invalid union policy: alone');
+  return a;
+}
 export const pickerLevel = (level: Level, policy = loadUnionPolicy()): number => policy.levels[level];
 function choices(input: unknown, allowed: string[]): string[] {
   let best = 3, first = -1;

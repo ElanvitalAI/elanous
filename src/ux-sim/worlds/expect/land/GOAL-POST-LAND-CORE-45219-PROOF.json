@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-45219-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-13 POST-LAND-CORE-45219",
+      "reason": "The PWA bundle guard reports direct and reachable test-device crossings, retains transitive violations, and excludes unrelated edges."
+    }
+  },
+  "offenders": [
+    "apps/pwa/src/entry.ts → ../../../src/direct.js",
+    "apps/pwa/src/test-devices/reached.ts → ../../../../src/reached.js",
+    "src/reached.ts → ./transitive.js"
+  ]
+}

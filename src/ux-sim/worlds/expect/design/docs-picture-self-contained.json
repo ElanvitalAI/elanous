@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-PICTURE-SELF-CONTAINED": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "ELAN-ASK-RUN-20B2386B-3251-48C0-B0C5-25F6E56AFB58-1: drawingPicture() exports a self-contained SVG with inlined Korean font glyphs and embedded picture data URLs, with no external addresses."
+    }
+  }
+}

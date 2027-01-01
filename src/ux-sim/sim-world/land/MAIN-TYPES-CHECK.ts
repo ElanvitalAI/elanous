@@ -13,6 +13,7 @@ import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 const TSGO = `#!/bin/bash
 [ -e "$HOME/broken" ] && { echo Killed; exit 137; }
+[[ " $* " == *" --listFiles "* ]] && find "$PWD/src" "$PWD/node_modules" -type f && echo "$PWD/node_modules/lib/other.ts"
 grep -rn BAD src | sed -E 's/^([^:]+):([0-9]+):.*BAD (.*)$/\\1(\\2,1): error TS2322: \\3/' | grep . && exit 2
 exit 0
 `;
@@ -96,11 +97,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const small = sent() < 1_000_000, tip = git('rev-parse', 'HEAD');
     rmSync(mirror, { recursive: true }); const none = await io.check(tip) ?? 'refused';
     execFileSync('git', ['init', '-q', '--bare', mirror]); const empty = await io.check(tip) ?? 'refused';
+    const counted = readFileSync(mainTypesLog(root), 'utf8').trim().split('\n').map(l => { const r = JSON.parse(l) as { rc?: number; files?: number }; return `${r.rc ?? '-'}/${r.files ?? '-'}`; });
     const copy = { small, none, empty, smallAfter: sent() < 1_000_000 };
     const log = readFileSync(mainTypesLog(root), 'utf8').trim().split('\n').map(l => { const r = JSON.parse(l) as { verdict: string; errors?: number; prs?: (number | null)[] }; return `${r.verdict}/${r.errors ?? '-'}/${r.prs?.join() ?? '-'}`; });
-    const got = { first, broke, rows, early, died, keptOpen, full, blind, kept, second, twoBundles, half, fixed, left, worded, log, copy };
+    const got = { first, broke, rows, early, died, keptOpen, full, blind, kept, second, twoBundles, half, fixed, left, worded, log, copy, counted };
     ctx.recorder.event('main-types', got);
-    const ok = copy.small && copy.none === 'refused' && copy.empty === 'refused' && copy.smallAfter && first.rounds === 1 && first.open === 0 && broke === 'new-errors' && rows.length === 1 && !!rows[0]!.ref?.startsWith('main-types:') && !!rows[0]!.goalId?.startsWith('MAIN-TYPES-')
+    const ok = counted.join(' ') === '2/3 2/3 -/- -/- -/- -/- 2/5 2/5 2/5 1/-' && copy.small && copy.none === 'refused' && copy.empty === 'refused' && copy.smallAfter && first.rounds === 1 && first.open === 0 && broke === 'new-errors' && rows.length === 1 && !!rows[0]!.ref?.startsWith('main-types:') && !!rows[0]!.goalId?.startsWith('MAIN-TYPES-')
       && rows[0]!.line.includes('src/a.ts') && !!rows[0]!.why?.includes('src/a.ts: error TS2322: wrong kind') && !rows[0]!.why.includes('an old') && !!rows[0]!.done?.includes('Main has none of these errors')
       && early === 'skipped' && died === 'unmeasured' && full === 'unmeasured' && keptOpen === 1 && fixed === 'same' && left === 0 && blind.join() === 'unmeasured,skipped,unmeasured,skipped' && kept === 1 && second === 'new-errors' && twoBundles === 2 && half === 1 && worded.join() === 'same,bun-9.9.9,tsgo,tsgo'
       && log.join(' ') === 'same/1/ new-errors/2/2 unmeasured/-/- unmeasured/-/- unmeasured/-/- unmeasured/-/- new-errors/3/2 same/2/ same/1/ same/1/' && !existsSync(join(root, 'land-rail', 'main-status.json'));

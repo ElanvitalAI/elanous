@@ -98,6 +98,13 @@ describe('Aside driver', () => {
     expect(res.session).toEqual({ provider: 'aside', isolation: 'human', profile: 'prof-test', ownership: 'agent-tab', foreignTabs: null });
     expect(existsSync(res.screenshotPath!)).toBe(true);
   });
+  test('a failed or timed-out Aside process cannot turn a printed result into success', async () => {
+    for (const [exitCode, timedOut, code] of [[1, false, 'provider-error'], [null, true, 'timeout'], [null, false, 'provider-error']] as const) {
+      const f = fakeExec({ exitCode, timedOut, stdout: mark({ ok: true, url: 'https://a.test/', title: 'T', text: 'body', shotB64: PNG_1PX }) });
+      const d = createAsideDriver({ provider: 'aside', command: 'aside', profile: 'p', account: null, exec: f.exec, which: () => 'x' });
+      expect(await d.visit(req(tmp())).then(() => 'ok', (e) => e.code)).toBe(code);
+    }
+  });
   test('a success line cannot hide a timed out or failed Aside process', async () => {
     const success = mark({ ok: true, url: 'https://example.test/', title: 'T', text: 'body', shotB64: PNG_1PX });
     for (const [result, code] of [[{ stdout: success, exitCode: null, timedOut: true }, 'timeout'], [{ stdout: success, exitCode: 1 }, 'provider-error']] as const) {

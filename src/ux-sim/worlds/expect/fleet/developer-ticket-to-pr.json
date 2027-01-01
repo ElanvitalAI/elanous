@@ -5,6 +5,11 @@
       "expect": "green",
       "greenSince": "2026-12-24 DEVELOPER-TICKET-TO-PR partial",
       "reason": "Partial: observed check results survive the PR body log excerpt; external issue delivery and clarification remain unimplemented."
+    },
+    "fleet/PROMISE-KEPT-DEVELOPER-TICKET-TO-PR": {
+      "expect": "green",
+      "greenSince": "2026-12-31 FU-RECOVERY-66C9075C1B81126E97DA-22071",
+      "reason": "The orchestrator runs an external repository check and opens a simulated PR with the measured result."
     }
   }
 }

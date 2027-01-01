@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { liveDeskStore } from '../../../kit/gate-desk/live.js';
 import { mailAddressesOverrideFile } from '../../../kit/mail-door/addresses.js';
 import { defaultMsgStorePath, openMsgStore } from '../../../msg/msg-store.js';
-import { KIND_RUNNERS } from '../../../loop-agent/v3/kind-runners.js';
+import { gateDeskScaleWith } from '../../../loop-agent/v3/kind-runners.js';
 import { agentHome } from '../../../loop-agent/memory.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -34,8 +34,9 @@ export async function gateDeskMailboxScene(requester = 'TC', universeRoot?: stri
       mail.post({ ...request, kind: 'info' });
       mail.post({ ...request, to: 'ALL', kind: 'bulletin' });
       const scale = mail.post({ ...request, body: 'scale-up 요청', refs: [] });
+      const runTick = gateDeskScaleWith({ boundary: { room: () => [], laneCap: () => null, launch: () => null } });
       const tick = async () => {
-        await KIND_RUNNERS['gate-desk.scale']!({ stateRoot });
+        await runTick({ stateRoot });
         const unread = mail.list('GATE-DESK').map(m => m.id);
         if (mail.messageStatus(oldAddress, duplicate.id) !== 'acked') unread.push(duplicate.id);
         return {

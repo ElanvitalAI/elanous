@@ -1,84 +1,51 @@
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
-import { spawn, spawnSync } from 'node:child_process';
+// The nightly desk replaced clear-sweep in #62957; keep this proof on its real submission and dispatch paths.
+import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { advance, checkResults, clearHosts, readPiece, type Piece } from '../../../land-graph/train/clear-sweep.js';
+import { dispatchOnce, fileDeskStore, parseJobKinds, type RoomHost } from '../../../kit/gate-desk/index.js';
+import { mainSuitePass, parseMainSuitePolicy } from '../../../kit/gate-desk/main-suite.js';
+import { readPiece } from '../../../land-graph/train/piece-report.js';
 import { decodeRemoteRun } from '../../../self-implement/gate-remote.js';
-import type { HostFact } from '../../../kit/resource-facts/types.js';
-import type { SimWorldScenario } from '../types.js';
+import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'CLEAR-SUITE-LARGE-HOST',
-  title: 'Clear suite shards wait for large hosts',
+  title: 'Suite shards use large hosts and retain interrupted test filenames',
   async run(ctx) {
-    const facts = [
-      { host: 'small-mac', tags: ['os:macos', 'billing:owned'], guardian: { capacity: { memGb: 32 } } },
-      { host: 'large-mac', tags: ['os:macos', 'billing:owned'], guardian: { capacity: { memGb: 64 } } },
-      { host: 'large-server', paid: true, tags: ['os:linux', 'billing:fixed'], guardian: { capacity: { memGb: 256 } } },
-      { host: 'spot', preemptible: true, tags: ['os:linux', 'billing:spot'], spotProfile: { tailnetIp: null, ramGiB: 64 } },
-      { host: 'unknown', guardian: {} },
-    ] as unknown as HostFact[];
-    const pieces = (): Piece[] => Array.from({ length: 3 }, (_, index) => ({ check: 'suite', index, of: 3, state: 'queued', tries: 0 }));
-    const makeRun = () => ({ at: '2026-12-23T00:00:00.000Z', main: 'abc', batch: { outcome: 'ok' }, pieces: pieces() });
-    const launched: string[] = [];
-    let available = ['small-mac', 'large-mac', 'large-server', 'spot', 'unknown'];
-    const ports = {
-      hosts: (p: Piece, main: string) => clearHosts(p, main, { placement: () => available, facts: () => facts }),
-      launch: (p: Piece) => { launched.push(p.host!); return { state: 'running' as const }; },
-      poll: () => ({ kind: 'pending' as const, why: 'running' }),
-      collected: () => {},
+    const heading = 'src/first.test.ts:\n(pass) first\ntest/current.test.tsx:\n';
+    const timeout = readPiece(decodeRemoteRun({ rc: 97, stdout: '', stderr: heading + '\n__GATE_REMOTE_INFRA=run-timeout\n' }, 'abc', 'large-server', 1));
+    const memory = readPiece(decodeRemoteRun({ rc: 125, stdout: '', stderr: heading + '\nCHECK_BOX_MEMORY limit exceeded\n' }, 'abc', 'large-server', 1));
+    const missing = readPiece(decodeRemoteRun({ rc: 97, stdout: '', stderr: 'test/incomplete.test.ts: trailing text\n__GATE_REMOTE_INFRA=run-timeout\n' }, 'abc', 'large-server', 1));
+    ctx.recorder.event('interrupted-files', { timeout, memory, missing });
+    if (timeout.state !== 'unknown' || timeout.why !== 'remote-run-timeout; test file: test/current.test.tsx')
+      return simWorldFailure(`timeout did not retain the active file: ${JSON.stringify(timeout)}`);
+    if (memory.state !== 'unknown' || !memory.why?.includes('test file: test/current.test.tsx'))
+      return simWorldFailure(`memory interruption did not retain the active file: ${JSON.stringify(memory)}`);
+    if (missing.state !== 'unknown' || missing.why !== 'remote-run-timeout; test file: unknown')
+      return simWorldFailure(`broken heading guessed a filename: ${JSON.stringify(missing)}`);
+
+    const policies = resolve(import.meta.dir, '../../../../graphs/policies');
+    const kinds = parseJobKinds(readFileSync(join(policies, 'job-kinds.yaml'), 'utf8'));
+    // source: #55479 — three shards on mixed hosts, and wait without a large host.
+    const policy = { ...parseMainSuitePolicy(readFileSync(join(policies, 'main-suite.yaml'), 'utf8')), pieces: 3 };
+    const now = Date.parse('2026-12-30T13:00:00.000Z');
+    const ports = { main: () => 'a'.repeat(40), files: () => [], landed: () => new Set<number>(), board: () => { throw Error('unexpected board read'); }, unfinished: () => {} };
+    const exercise = (name: string, room: RoomHost[]) => {
+      const root = join(ctx.universeRoot, name), store = fileDeskStore(join(root, 'gate-desk'), () => now);
+      mainSuitePass(store, kinds, policy, ports, root, now);
+      mainSuitePass(store, kinds, policy, ports, root, now);
+      const submitted = store.list().filter(job => job.kind === 'main-suite');
+      const dispatched = dispatchOnce(store, kinds, { nowMs: now, runnerHost: 'sim', alive: () => true, kill: () => {}, launch: () => 7,
+        room: () => room, registryHosts: () => new Set(room.map(host => host.host)) });
+      return { submitted: submitted.length, launched: dispatched.launched.map(job => job.host), queued: store.list().filter(job => job.kind === 'main-suite' && job.status === 'queued').length };
     };
-    const now = new Date('2026-12-23T00:00:00.000Z');
-    const run = makeRun();
-    advance(run, ctx.universeRoot, ports, now);
-    ctx.recorder.event('placements', { launched });
-    if (launched.length !== 3 || launched.filter(h => h === 'small-mac' || h === 'large-mac').length !== 0 || launched.some(h => !['large-server', 'spot'].includes(h)))
-      return { ok: false, diff: `Expected 3 large-host placements and 0 Macs; got ${JSON.stringify(launched)}` };
-    available = ['small-mac', 'large-mac', 'unknown'];
-    const waiting = makeRun();
-    advance(waiting, ctx.universeRoot, ports, now);
-    if (waiting.pieces.some(p => p.state !== 'queued') || launched.length !== 3)
-      return { ok: false, diff: 'Expected all shards to wait when no large host is available' };
-    // A real Bun test stalls after its file heading. Kill the real suite stream, then feed its retained output
-    // through the same remote decoder and collector used for a supervisor timeout and a memory-box kill.
-    const dir = join(ctx.universeRoot, 'test');
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, 'stalled.test.ts'), "import { test } from 'bun:test'; test('stalls', async () => { await new Promise(() => {}); });\n");
-    const modulePath = resolve(import.meta.dir, '../../../land-graph/train/clear-sweep.ts');
-    symlinkSync(resolve(import.meta.dir, '../../../../scripts'), join(ctx.universeRoot, 'scripts'));
-    symlinkSync(resolve(import.meta.dir, '../../../../node_modules'), join(ctx.universeRoot, 'node_modules'));
-    const command = `import {runPiece} from ${JSON.stringify(modulePath)}; await runPiece('suite', 0, 1);`;
-    for (const args of [['init', '-q'], ['add', 'test/stalled.test.ts']]) {
-      const git = spawnSync('git', args, { cwd: ctx.universeRoot });
-      if (git.status !== 0) return { ok: false, diff: `Cannot set up test checkout: git ${args[0]} failed` };
-    }
-    const output = await new Promise<string>((resolveOutput, reject) => {
-      const child = spawn('bun', ['-e', command], { cwd: ctx.universeRoot, detached: true, stdio: ['ignore', 'ignore', 'pipe'] });
-      let text = '';
-      const timer = setTimeout(() => { try { process.kill(-child.pid!, 'SIGKILL'); } catch {} reject(Error('test file heading was not observed')); }, 15000);
-      child.stderr.on('data', (chunk: Buffer) => {
-        text += chunk.toString();
-        if (text.includes('test/stalled.test.ts:\n')) { try { process.kill(-child.pid!, 'SIGKILL'); } catch {} }
-      });
-      child.on('error', reject);
-      child.on('close', () => { clearTimeout(timer); resolveOutput(text); });
-    });
-    const timeoutOutcome = decodeRemoteRun({ rc: 97, stdout: '', stderr: output + '\n__GATE_REMOTE_INFRA=run-timeout\n' }, 'abc', 'large-server', 1);
-    const memoryOutcome = decodeRemoteRun({ rc: 125, stdout: '', stderr: output + '\nCHECK_BOX_MEMORY limit exceeded\n' }, 'abc', 'large-server', 1);
-    const timeout = readPiece(timeoutOutcome);
-    const memory = readPiece(memoryOutcome);
-    ctx.recorder.event('interrupted-files', { timeout, memory });
-    if (timeout.state !== 'unknown' || !timeout.why?.includes('test file: test/stalled.test.ts'))
-      return { ok: false, diff: `Timeout must identify test/stalled.test.ts: ${JSON.stringify(timeout)}` };
-    if (memory.state !== 'unknown' || !memory.why?.includes('test file: test/stalled.test.ts'))
-      return { ok: false, diff: `Memory interruption must identify test/stalled.test.ts: ${JSON.stringify(memory)}` };
-    for (const outcome of [timeoutOutcome, memoryOutcome]) {
-      const cut = makeRun();
-      cut.pieces = [{ check: 'suite', index: 0, of: 1, state: 'running', tries: 3, id: 'abc', host: 'large-server', startedAt: now.toISOString() }];
-      advance(cut, ctx.universeRoot, { ...ports, poll: () => outcome }, now);
-      const result = checkResults(cut, undefined).suite!;
-      if (result.outcome !== 'unknown' || !result.unknown?.[0]?.includes('test file: test/stalled.test.ts'))
-        return { ok: false, diff: `Collected interruption must retain its file: ${JSON.stringify(result)}` };
-    }
+    // source: #55479 — a 32GB Mac with 30GB currently free must still be ineligible.
+    const mac = { host: 'small-mac', free: 1, memAvailGb: 30, memTotalGb: 32 };
+    const waiting = exercise('wait', [mac, { host: 'unknown-host', free: 1, memAvailGb: 100 }]);
+    const mixed = exercise('mixed', [mac, { host: 'large-server-a', free: 1, memAvailGb: 100, memTotalGb: 128 }, { host: 'large-server-b', free: 1, memAvailGb: 100, memTotalGb: 128 }, { host: 'spot-64gb', free: 1, memAvailGb: 50, memTotalGb: 64 }]);
+    ctx.recorder.event('placements', { waiting, mixed });
+    if (waiting.submitted !== 3 || waiting.launched.length !== 0 || waiting.queued !== 3 || mixed.submitted !== 3 || mixed.queued !== 0 ||
+        JSON.stringify([...mixed.launched].sort()) !== JSON.stringify(['large-server-a', 'large-server-b', 'spot-64gb']))
+      return simWorldFailure(`small Mac must not run a suite shard: ${JSON.stringify({ waiting, mixed })}`, 'small Mac must not run a suite shard');
     return { ok: true };
   },
 }];

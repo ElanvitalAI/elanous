@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-6B9813D0BC": {
+      "expect": "green",
+      "reason": "The real self-review CLI retries an oversized input on the same lane with context reduction before any fallback lane.",
+      "greenSince": "2027-01-04"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-406B21D854699BBF07AD-19244-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Supply KPI and capsule harvest placement paths both pass in one isolated simulation."
+    }
+  }
+}

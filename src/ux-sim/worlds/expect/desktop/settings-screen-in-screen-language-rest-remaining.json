@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SETTINGS-SCREEN-IN-SCREEN-LANGUAGE-REST-REMAINING": {
+      "expect": "green",
+      "reason": "Nested settings cards follow live screen language changes.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

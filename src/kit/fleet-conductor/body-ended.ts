@@ -8,6 +8,7 @@
 // nobody reads, is met by the clock (max_wait_min of graphs/triggers/fleet-conductor.yaml) as before.
 import { linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { resultSaid } from './batch-read.js';
 import { appendTriggerEvent, triggerEventLedgerPath } from '../../loops/trigger-events.js';
 
 export const BODY_ENDED_TOPIC = 'fleet.body-ended';
@@ -23,6 +24,7 @@ export function endedScript(rows: readonly PlacedBody[], workOf: (id: string) =>
     // The end mark is written before its process goes, so a process that is gone without one was ended from outside. It waited for the clock
     // before (12-24: a server's keeper ended bodies there, and nothing said so).
     if (b.executionPath !== 'mission' && !b.missionId && !b.adopted) return `if [ -f ${w}/batch.rc ]; then echo ${b.id} ${old(`${w}/batch.rc`)}
+elif ${resultSaid(`${w}/batch.out`)} && [ -s ${w}/batch.pid ]; then echo ${b.id} ${old(`${w}/batch.out`)}
 elif [ -s ${w}/batch.pid ]; then p=$(cat ${w}/batch.pid); case "$p" in *[!0-9]*|'') ;; *) kill -0 "$p" 2>/dev/null || [ -f ${w}/batch.rc ] || echo ${b.id} ;; esac
 fi`;
     return `m='${b.missionId ?? ''}'; e=; [ -n "$m" ] || m=$(sed -n 's/.*"missionId": *"\\([0-9a-fA-F-]*\\)".*/\\1/p' ${w}/receipt.json 2>/dev/null | head -n 1)

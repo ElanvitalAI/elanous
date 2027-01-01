@@ -3,7 +3,7 @@
   "entries": {
     "supervisors/FLEET-BATCH-READY-NO-WORKREPO": {
       "expect": "green",
-      "reason": "Batch prepares and verifies a missing checkout before placement; spot catchup creates the same checkout, with failure recovery and cleanup.",
+      "reason": "Batch distinguishes missing checkouts from unreachable or mismatched hosts, prepares and verifies them using the canonical remote without credentials, records failures and skips to the next host. Spot catchup uses the same checkout, with failure recovery and cleanup; no shadow mode exists.",
       "greenSince": "2026-12-26",
       "productFiles": [
         "scripts/res/spot-actuator.sh",

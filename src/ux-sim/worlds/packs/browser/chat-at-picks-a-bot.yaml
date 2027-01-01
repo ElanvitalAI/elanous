@@ -1,0 +1,5 @@
+schema: 1
+world: browser
+scenarios:
+  - id: CHAT-AT-PICKS-A-BOT
+    module: src/ux-sim/sim-world/browser/CHAT-AT-PICKS-A-BOT.ts

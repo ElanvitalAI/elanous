@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64128-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-64128",
+      "reason": "Baseline dependency copies are cleaned and a land tick accepts only one green same-head receipt."
+    }
+  }
+}

@@ -35,6 +35,7 @@ test('evidence refs: #N · PR #N · (#N) · pull/N; html entities and path segme
 });
 
 test('board PR references are deduplicated and still require a merge log entry', () => {
+  expect(evidencePrRefs('the colour #2563EB and #171717, and #46597 · #46598@abc #46599에서')).toEqual([171717, 46597, 46598, 46599]);
   expect(evidencePrRefs('#123 pr:46595 merged:46596@abcdef pr:123')).toEqual([123, 46595, 46596]);
   const result = triageGreen('0.4.16', [cell('LANDED', 'pr:39933'), cell('OPEN', 'merged:39999@abcdef')], {
     merged: parseMergeLog(FAKE_GIT_LOG), greenLanes: [],

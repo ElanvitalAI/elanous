@@ -49,7 +49,8 @@ export async function retryRecovery(root: string) {
   await nodeWrite(d);
   nodeVerify(d);
   assert.equal(nodePlace(d).outcome, 'placed');
-  assert.deepEqual(sent.map(g => g.files), [['src/fixture-loop.ts']]);
+  // It is written again before it is sent, and a goal of product files is given its test then (SPLIT-PIECE-GETS-ITS-TEST).
+  assert.deepEqual(sent.map(g => g.files), [['src/fixture-loop.ts', 'src/fixture-loop.test.ts']]);
   assert.deepEqual(nodeHarvest(d).queued, [42]);
   assert.equal(readLedger(d).goals[id]?.pr, 42);
   assert.match(sent[0]!.goal, /"line":"Synthetic tick failed","ref":"fixture-loop","evidence":"run=fixture-42"/);

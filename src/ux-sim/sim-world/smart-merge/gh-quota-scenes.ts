@@ -17,6 +17,7 @@ import type { SnapshotRun } from '../../../kit/gh-governor/open-pr-snapshot.js';
 import { gitLocalPatch, readOpenPrs, type SharedOpenPr } from '../../../pr-tool/census.js';
 import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
 import { GH_GOV_DEVICE, type GhGovDevice } from './gh-governor-scenes.js';
+import { ghPrVerbsScene } from './gh-pr-verbs-scene.js';
 
 const REPO = resolve(import.meta.dir, '../../../..');
 const T0 = Date.parse('2026-12-03T21:10:00.000Z'); // 06:10 KST — the measured exhaustion
@@ -177,6 +178,7 @@ export const ghQuotaScenarios: readonly SimWorldScenario[] = [
       } finally { d.disposeAll(); }
     },
   },
+  ghPrVerbsScene,
   {
     id: 'SM-GH-PR-VIEW-SNAPSHOT',
     title: 'GH-PRVIEW-LOCAL-1206: gh pr view --json from the shared snapshot (0 GitHub) · head from git ls-remote · stale → one refresh for every reader · actor budget spent (governor REFUSES the read) → a land/pregate still gets head·branch from the stale snapshot ⊕ git',

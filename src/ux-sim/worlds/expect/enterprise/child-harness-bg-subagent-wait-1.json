@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "entries": {
-    "enterprise/CHILD-HARNESS-BG-SUBAGENT-WAIT-1": {
+    "enterprise/CHILD-HARNESS-BG-SUBAGENT-WAIT-1-ENTERPRISE": {
       "expect": "green",
       "reason": "The shipped capsule waits for both children and reports overdue work in one follow-up.",
       "greenSince": "2026-12-20"

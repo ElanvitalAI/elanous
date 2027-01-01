@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-FREE-LIMITS-LOCAL": {
+      "expect": "green",
+      "reason": "Real app-card route shows local free-plan usage and publication choices before confirmation, including server-unavailable labeling.",
+      "greenSince": "2027-01-01 APPS-FREE-LIMITS-LOCAL"
+    }
+  }
+}

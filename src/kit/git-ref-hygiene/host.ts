@@ -1,7 +1,7 @@
 // Runs on the host that owns the Git common directory. Keep this module
 // dependency-free so the heartbeat can send the same code to remote hosts.
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, copyFileSync, existsSync, linkSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -50,6 +50,8 @@ export interface HygieneRow {
   /** how many names a day may go now · commits of earlier deletions that the forge does not hold any more: this pass deletes nothing */
   limit?: number;
   wrong?: string[];
+  /** settings of branches that are gone: how many sections this pass took out of the config, or why it took none */
+  gone_branch_settings?: number | string;
 }
 
 const lines = (out: string) => out.trim().split('\n').filter(Boolean);
@@ -70,6 +72,68 @@ function countLooseRefs(commonGitDir: string): number {
   return count;
 }
 
+/** What git itself writes to follow a branch. A section with any other key was written by a person or a program: it stays. */
+const TRACKING_KEYS = new Set(['remote', 'merge', 'rebase', 'vscode-merge-base']);
+/** Names under these say that somebody keeps the branch's work; however they spell it, its settings stay. */
+const KEPT_WORK = ['refs/elanous/reaped', 'refs/op-keep', 'refs/op-clash'];
+
+/**
+ * `update-ref` deletes a branch and leaves its «[branch …]» section, and every start of git reads the whole file: at the HQ on 12-29 it
+ * held 7,047 sections, 5,918 of them of branches that were gone, and one question cost 17 ms of CPU where 7 are enough.
+ * The new text is written and compared first; git's own lock (config.lock) is held only for the last look and the rename. A file somebody
+ * changed in between, or a lock that is held, leaves everything as it is: the next pass comes tomorrow. Returns the count, or why none.
+ */
+export function dropGoneBranchSettings(common: string, git: (args: string[]) => string, stamp: string): number | string {
+  const file = join(common, 'config'), lock = `${file}.lock`, draft = `${file}.hygiene-${process.pid}`;
+  const text = readFileSync(file, 'utf8');
+  if (/\\\r?\n/u.test(text)) return 'a value goes on over two lines: left as it is';
+  /** Every branch that exists or is checked out, unborn or in the middle of a rebase too. Folded: one disk calls OP/x and op/x the same. */
+  const living = (): Set<string> => {
+    const names = lines(git(['for-each-ref', '--format=%(refname)', 'refs/heads/']));
+    const trees = join(common, 'worktrees');
+    for (const dir of [common, ...(existsSync(trees) ? readdirSync(trees).map(name => join(trees, name)) : [])]) {
+      for (const head of ['HEAD', 'rebase-merge/head-name', 'rebase-apply/head-name']) {
+        try { names.push(readFileSync(join(dir, head), 'utf8').trim().replace(/^ref: /u, '')); } catch (error) {
+          if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+        }
+      }
+    }
+    return new Set(names.map(name => name.replace(/^refs\/heads\//u, '').toLowerCase()));
+  };
+  const alive = living(), kept = git(['for-each-ref', '--format=%(refname)', ...KEPT_WORK]).toLowerCase(), gone = new Set<string>();
+  const next = text.split(/^(?=\[)/mu).filter(section => {
+    const name = /^\[branch "([^"\\]+)"\]\r?\n/u.exec(section)?.[1];
+    if (!name || alive.has(name.toLowerCase()) || [name, name.replaceAll('/', '_'), name.replaceAll('/', '-')].some(form => kept.includes(form.toLowerCase()))) return true;
+    if (!lines(section).slice(1).every(line => TRACKING_KEYS.has(line.split('=')[0]!.trim().toLowerCase()))) return true;
+    gone.add(name);
+    return false;
+  }).join('');
+  if (!gone.size) return 0;
+  const settings = (path: string) => git(['config', '--file', path, '--null', '--list']).split('\0');
+  const ofGone = (setting: string) => gone.has(/^branch\.([^\n]*)\.[^.\n]+(?:\n|$)/u.exec(setting)?.[1] ?? '');
+  let locked = false;
+  try {
+    writeFileSync(draft, next, { flag: 'wx', flush: true });
+    chmodSync(draft, statSync(file).mode & 0o777);
+    if (JSON.stringify(settings(file).filter(setting => !ofGone(setting))) !== JSON.stringify(settings(draft))) return 'the other settings would change: left as it is';
+    try { linkSync(draft, lock); locked = true; } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      return 'somebody else is writing the config: left for the next pass';
+    }
+    const now = living();
+    if (readFileSync(file, 'utf8') !== text || [...gone].some(name => now.has(name.toLowerCase()))) return 'the config or a branch changed meanwhile: left for the next pass';
+    const copies = 'config.before-hygiene-', copy = join(common, copies + stamp);
+    copyFileSync(file, copy);
+    renameSync(lock, file);
+    locked = false;
+    for (const name of readdirSync(common)) if (name.startsWith(copies) && join(common, name) !== copy) rmSync(join(common, name)); // the last copy is enough
+    return gone.size;
+  } finally {
+    if (locked) rmSync(lock, { force: true });
+    rmSync(draft, { force: true });
+  }
+}
+
 function repositorySlug(url: string, host: string): string | undefined {
   const ssh = url.match(/^[^@]+@([^:]+):(.+)$/u);
   const parsed = URL.canParse(url) ? new URL(url) : undefined;
@@ -78,6 +142,10 @@ function repositorySlug(url: string, host: string): string | undefined {
   if (!/^[\w.-]+\/[\w.-]+$/u.test(slug)) throw new Error('Invalid forge repository name');
   return slug;
 }
+
+/** A fetch starts programs of its own. The time limit ends only the one it started: on 12-31 four `git index-pack` of cut-off fetches worked on for up to
+ *  five hours on one server, with 24 GB. So the fetch gets a process group, and all of it ends with the limit. */
+const WHOLE_GROUP = 'set -m; "$@" & group=$!; trap \'kill -TERM -- "-$group" 2>/dev/null; exit 143\' TERM INT HUP; wait "$group"';
 
 /** Where a pass picks up: repositories an earlier try finished today, when to begin no other one, and each row as soon as it is there. */
 export interface PickUp { done?: readonly string[]; until?: number; each?: (row: HygieneRow) => void }
@@ -94,7 +162,8 @@ export function convergeGitHost(policy: GitHygienePolicy, now: number, home = ho
   const converge = (role: string, spec: GitHygienePolicy['repos'][string], repo: string): HygieneRow[] => {
     const row: HygieneRow = { role, repo, status: 'ok', refs_before: null, refs_after: null, fetch_ms: null, git_refs_over_budget: null };
     function run(command: string, args: string[], input?: string, missing = false): string {
-      const result = spawnSync(command, args, { cwd: repo, input, env, encoding: 'utf8',
+      const [program, given] = args.includes('fetch') ? ['bash', ['-c', WHOLE_GROUP, 'git-hygiene', command, ...args]] as const : [command, args] as const;
+      const result = spawnSync(program, given, { cwd: repo, input, env, encoding: 'utf8',
         timeout: policy.transport.command_timeout_ms, maxBuffer: policy.transport.max_output_bytes });
       if (result.status === 0 || (missing && result.status === 1)) return result.stdout;
       // Git and gh error output can contain credential-bearing remote URLs.
@@ -365,7 +434,15 @@ export function convergeGitHost(policy: GitHygienePolicy, now: number, home = ho
       if (folds) deletions = deletions.filter(({ name }) => !files.has(name.toLowerCase()) && files.add(name.toLowerCase()));
       deletions = deletions.slice(0, droppedBudget);
       row.deleted = deletions.map(ref => ref.name);
-      if (look) return [row];
+      if (look) {
+        const preview = join(common, 'elanous-git-hygiene-preview.json');
+        const draft = `${preview}.${process.pid}.tmp`;
+        try {
+          writeFileSync(draft, JSON.stringify(deletions.map(({ name, oid }) => ({ name, oid }))));
+          renameSync(draft, preview);
+        } finally { rmSync(draft, { force: true }); }
+        return [row];
+      }
       writeFileSync(join(common, 'elanous-git-hygiene-only-here.json'), JSON.stringify(onlyHere.map(({ name, oid }) => ({ name, oid }))));
       // The way back, written before anything goes: git update-ref <name> <oid> (after a fetch of the oid when it was pruned).
       wayBack.push(...deletions);
@@ -393,6 +470,9 @@ export function convergeGitHost(policy: GitHygienePolicy, now: number, home = ho
       }
       row.refs_after = refs().length;
       saveAges();
+      // Last, and by itself: the names are done, whatever happens to their settings.
+      try { row.gone_branch_settings = dropGoneBranchSettings(common, git, new Date(now).toISOString().replace(/[^0-9TZ]/gu, '')); }
+      catch (error) { row.gone_branch_settings = 'could not: ' + (error as Error).message; }
     } catch (error) {
       row.status = 'error';
       row.incident = (error as Error).message;

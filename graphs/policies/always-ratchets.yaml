@@ -16,3 +16,29 @@ tests:
   - apps/pwa/src/components/shell/sidebar-nav-items.test.ts
   - apps/desktop/test/electron-builder-studio-mcp.test.ts
   - src/kit/union-spec/union-spec-ratchet.test.ts
+  # 12-30: two landed PRs each added a command `win office add`; together `eln --help` and `eln sim run` did not start. Builds the whole command tree (3 s).
+  - src/cli-command-tree.test.ts
+# BODY-RUNS-THE-REFUSING-RATCHETS (12-31): the part of the suite a fleet body's own commit is checked with before it is shipped
+# (inside its turn, and once more by the push hook in its checkout). On 30 December 12 of 33 red fleet drafts were red on these
+# files, and in 48 hours they stood behind 278 refusals of the server's step. Chosen by measurement on a check server, each file
+# alone: only files that refused at least five pull requests in 48 hours or stood behind a red fleet draft, that judge the
+# change's own tree or diff, and that need nothing a body's checkout lacks; together 62 s (the rules contract 30 s of it).
+# Left out though they refused: public-tree-import (29 s), ops-value-reach (8 s), host-path-literals (60 s), and release-build-gate
+# and the web app's side-menu test, which need the build and the web app's packages. One file per entry, each one of `tests:` above.
+before_push:
+  - test/rules-contract.test.ts
+  - scripts/ratchets/path-case-twins.test.ts
+  - scripts/ratchets/top-level-files.test.ts
+  - scripts/ratchets/sim-pack-no-duplicate-scene.test.ts
+  - scripts/ratchets/wait-lines-reason.test.ts
+  - scripts/ratchets/policy-constants.test.ts
+  - scripts/ratchets/policy-constants-mergebase.test.ts
+  - scripts/ratchets/no-shadow-stage.test.ts
+  - src/instance/state-dir-provenance-ratchet.test.ts
+  - scripts/ratchets/module-relative-policy.test.ts
+  - scripts/ratchets/setinterval-hidden-sched.test.ts
+  - scripts/ratchets/ops-values-yaml-only.test.ts
+  - scripts/ratchets/closed-folder-stays-home.test.ts
+  - scripts/ratchets/desktop-carries-no-grid.test.ts
+  - scripts/ratchets/test-interference-patterns.test.ts
+  - scripts/ratchets/policy-unread-numbers.test.ts

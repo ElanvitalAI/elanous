@@ -77,7 +77,8 @@ async function runHttpReadySigintProbe(phase: 'restore' | 'share import', root: 
     cwd: root, stdout: 'ignore', stderr: 'pipe',
     env: { HOME: root, PATH: process.env.PATH, ELANOUS_STATE_DIR: root, ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_CONFIG_DIR: root },
   });
-  const timer = setTimeout(() => child.kill('SIGKILL'), 25_000);
+  // Allow contended child startup; the cleanup budget itself remains policy-checked. source: #65016
+  const timer = setTimeout(() => child.kill('SIGKILL'), 120_000);
   try {
     const [code, log] = await Promise.all([child.exited, new Response(child.stderr).text()]);
     const ok = log.includes('HTTP ready during ' + phase)
@@ -135,7 +136,8 @@ async function slowParallelSigintProbe(root: string) {
     cwd: root, stdout: 'ignore', stderr: 'pipe',
     env: { HOME: root, PATH: process.env.PATH, ELANOUS_STATE_DIR: root, ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_CONFIG_DIR: root },
   });
-  const timer = setTimeout(() => child.kill('SIGKILL'), 25_000);
+  // Allow contended child startup; the cleanup budget itself remains policy-checked. source: #65016
+  const timer = setTimeout(() => child.kill('SIGKILL'), 120_000);
   try {
     const [code, log] = await Promise.all([child.exited, new Response(child.stderr).text()]);
     const match = /SIGINT cleanup (\w+)(?: budget exceeded)? (\d+)ms.*guardian=(\d+)ms\(([^)]+)\).*share=(\d+)ms\(([^)]+)\).*stores=\d+ms\(ok\)/.exec(log);
@@ -238,6 +240,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         && failed.exits.join() === '1' && !failed.closed && failed.lines.join().includes('db close failed')
         && bootRestore.ok && bootShare.ok && strictClear.ok && guardStages.ok;
       if (!slowParallel.ok) return { ok: false, diff: `expected SIGINT clean parallel drains; observed ${JSON.stringify(slowParallel)}`, reason: 'SIGINT exit codes, overlap and timings' };
+      if (!ok) return { ok: false, diff: `expected clean SIGINT exit 0 with bounded parallel drains, failed store close exit 1, and successful boot and guard probes; observed ${JSON.stringify({ clean, failed, bootRestore, bootShare, strictClear, guardStages })}`, reason: 'SIGINT exit codes, overlap and timings' };
       return { ok, diff: ok ? '' : JSON.stringify({ clean, failed, bootRestore, bootShare, strictClear, guardStages }), reason: 'SIGINT exit codes, overlap and timings' };
     } finally {
       rmSync(root, { recursive: true, force: true });

@@ -1,0 +1,6 @@
+schema: 1
+world: pwa
+scenarios:
+  - id: APPS-LOG-FIX-THIS-REST-U1
+    module: src/ux-sim/sim-world/pwa/apps-log-fix-this-rest-u1.ts
+    packages: [apps/pwa]   # the scene loads the real app page — an isolated checkout must install apps/pwa

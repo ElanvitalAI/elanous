@@ -278,4 +278,19 @@ export const GLOBAL_SWITCHES: SwitchSpec[] = [
     restartTabs: [],
     pwaPreferred: true,
   },
+  {
+    id: 'global.nexus.pwa.httpHost',
+    scope: 'global',
+    kind: 'string',
+    label: 'PWA HTTP bind host',
+    description:
+      'NEXUS HTTP API bind interface (`127.0.0.1` for local-only, `0.0.0.0` for LAN / Tailscale / container). '
+      + 'New installations default to `127.0.0.1`; existing installations preserve `0.0.0.0`.',
+    default: '127.0.0.1',
+    validate: (v) =>
+      typeof v === 'string' && v.trim().length > 0 ? null : 'must be a non-empty host string',
+    hotApplicable: false,
+    restartTabs: [],
+    pwaPreferred: false,
+  },
 ];

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/PROMISE-KEPT-INSTALL-LEAVES-N": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Post-install cache cleanup retains current and previous distinct builds, preserves unrelated/unrecognized entries and active work, and covers install.sh, install.ps1, and self-update."
+    }
+  }
+}

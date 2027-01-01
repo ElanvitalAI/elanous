@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: KPI-HEART-COUNTS-RIGHT, module: src/ux-sim/sim-world/supervisors/KPI-HEART-COUNTS-RIGHT.ts }

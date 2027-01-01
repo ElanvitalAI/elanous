@@ -6,12 +6,17 @@ import { clashSolver } from './clash-line-takes-all.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 const USE = "import { limit } from './limit';\nimport { pin } from './vault/secrets';\nexport const twice = (): number => limit * 2;\nexport namespace WithPin {\nexport const twice = (): number => limit * 2 * pin / pin;\n}\n";
+const PLAIN_USE = "import { limit } from './limit';\nexport const twice = (): number => limit * 2;\n";
 const TEST = "import { expect, test } from 'bun:test';\nimport { twice } from './use';\n\ntest('it doubles', () => {\n  expect(twice()).toBe(8);\n});\n\ntest('it waits', async () => {\n  await expect(Promise.resolve(twice())).resolves.toBe(8);\n});\n";
+const SIMPLE_USE = "import { limit } from './limit';\nexport const twice = (): number => limit * 2;\n";
+const SIMPLE_TEST = "import { expect, test } from 'bun:test';\nimport { twice } from './simple-use';\ntest('simple use doubles', () => { expect(twice()).toBe(8); });\n";
 type Edit = { path: string; find: string; replace: string };
 /** What the follow-up brain writes for each pull request of this scene. */
 const EDITS: Record<number, Edit[]> = { // not-policy: fixture pull request numbers
   1: [{ path: 'src/use.ts', find: 'limit * 2;', replace: 'limit() * 2;' },
-    { path: 'src/use.ts', find: 'limit * 2 * pin / pin', replace: 'limit() * 2 * pin / pin' }], // adapts both exports to main's change
+    { path: 'src/use.ts', find: 'limit * 2 * pin / pin', replace: 'limit() * 2 * pin / pin' },
+    { path: 'src/simple-use.ts', find: 'limit * 2', replace: 'limit() * 2' }], // adapts all uses to main's change
+  7: [{ path: 'src/use.ts', find: 'limit * 2', replace: 'limit() * 2' }],                       // the original consumer without the secret dependency
   2: [{ path: 'src/use.test.ts', find: 'expect(twice()).toBe(8)', replace: 'expect(twice()).toBe(NaN)' }],                      // asks less of the test
   3: [{ path: 'src/use.test.ts', find: "test('it doubles'", replace: "test.skip('it doubles'" }], // lets the test not run
   4: [{ path: 'src/use.test.ts', find: '  expect(twice()).toBe(8);\n', replace: '' }],           // takes the check out
@@ -42,7 +47,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const own = { 'story.txt': 'alpha author beta\n', 'src/use.ts': USE, 'src/use.test.ts': TEST };
       // main also changed a file of secrets that the branch imports: its lines are never part of what the brain is shown
       const main = { 'story.txt': 'alpha main fix beta\n', 'src/limit.ts': 'export const limit = (): number => 4;\n', 'src/vault/secrets.ts': 'export const pin = 2; // main-secret-line\n' };
-      const run = async (n: number) => await solve(n, base, own, main) as Told;
+      const run = async (n: number) => await solve(n, base, n === 1 ? { ...own, 'src/simple-use.ts': SIMPLE_USE, 'src/simple-use.test.ts': SIMPLE_TEST } : own, main) as Told;
 
       const mended = await run(1);
       assert.equal(mended.result?.outcome, 'merged', JSON.stringify(mended.result));
@@ -64,6 +69,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.deepEqual(fixes, [1, 2, 3, 4, 6, 5], 'one follow-up edit is asked for each red merge, never a second');
       assert.equal(sawSecret, 0, 'what main changed in a file of secrets is never shown, though the branch imports it');
       assert.equal(sawMain, fixes.length, 'the brain is shown what main changed in the file the branch imports');
+      {
+        const mended = await solve(7, base, { ...own, 'src/use.ts': PLAIN_USE }, main) as Told;
+        assert.equal(mended.result?.outcome, 'merged', JSON.stringify(mended.result));
+        assert.match(mended.receipt!.mainPatch, /^\+export const twice = \(\): number => limit\(\) \* 2;$/mu, 'the edit is in what goes up');
+        assert.ok(mended.receipt!.resolutions.some(r => r.path === 'src/use.ts' && r.type === 'fixup'), JSON.stringify(mended.receipt!.resolutions));
+      }
       ctx.recorder.event('clash-follow-up-on-the-server', { pushed: 1, refused: 4, stillRed: 1 }); // not-policy: the fixtures above
       return { ok: true };
     } catch (e) { return simWorldFailure(String(e)); }

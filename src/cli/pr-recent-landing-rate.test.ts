@@ -140,6 +140,7 @@ const baseDeps: PrLandDeps = {
   runTypecheckGate: () => true,
   runIsolationGate: () => true,
   runExportLeakCheck: () => ({ measured: true, hits: [] }),
+  runExportImportCheck: () => ({ measured: true, hits: [], unseen: 0 }),
   isInteractive: () => false,
   // Every real gate and lookup is stubbed: unstubbed, they scanned the real repository and called gh, taking ~3 s per
   // landing test and timing out under gate-pod load (0.2.9 cut · introduced, 13/1 intermittently).

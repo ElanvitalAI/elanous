@@ -10,14 +10,20 @@ function safeErrorText(text: string): string {
 /** A failed turn's public receipt and the next useful action. */
 export function nextTuiErrorCard(
   error: string,
-  authFailureKind?: 'codex-auth-missing' | 'codex-auth-failed' | 'codex-owner-auth-failed' | 'glm-auth-missing' | 'llm-unset',
+  authFailureKind?: 'codex-auth-missing' | 'codex-auth-failed' | 'codex-owner-auth-failed' | 'glm-auth-missing' | 'llm-unset' | 'codex-headquarters-unconfirmed',
+  locale: 'ko' | 'en' = 'en',
 ): string[] {
+  // The one failure every new person can meet, before anything is connected: said in their language.
+  if (authFailureKind === 'llm-unset' && locale === 'ko') {
+    return ['✘ 아직 연결된 AI 가 없습니다.', '  Ctrl+Q 로 나가서 `elanous onboarding sign-in` 을 입력하면 ChatGPT, Claude, Google 구독으로 연결합니다 (API 키는 `elanous setup keys`). 다시 와서 ↑ 를 누르면 쓴 말이 그대로 있습니다.'];
+  }
   const authDetails = {
     'codex-auth-missing': 'Codex authentication is not ready.',
     'codex-auth-failed': 'Codex authentication failed.',
     'codex-owner-auth-failed': 'Codex authentication failed on the owner host (refresh and account fallback both failed).',
     'glm-auth-missing': 'GLM authentication is not ready.',
     'llm-unset': 'No LLM is set up yet.',
+    'codex-headquarters-unconfirmed': error.trim(),
   } as const;
   const safe = safeErrorText(error);
   const detail = authFailureKind ? authDetails[authFailureKind] :
@@ -25,6 +31,7 @@ export function nextTuiErrorCard(
   return [
     `✘ ${detail}`,
     authFailureKind === 'llm-unset' ? '  Next: run `elanous onboarding sign-in` (ChatGPT · Claude · Google subscription, no API key) or `elanous setup keys` → ↑ recall input → Enter resend'
+      : authFailureKind === 'codex-headquarters-unconfirmed' ? '  ↑ recall input → Enter resend in a minute · or choose another subscription with /provider'
       : authFailureKind ? '  Check /provider · renew auth → ↑ recall input → Enter resend'
       : '  ↑ recall input → Enter resend · check /provider · /resume to continue',
   ];

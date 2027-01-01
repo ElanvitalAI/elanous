@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/REMIND-ME-AT": {
+      "expect": "green",
+      "reason": "Phone-targeted reminders follow local time across travel, restart and daylight saving.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-DOCTOR-STAGING-SWEEP-LOCK": {
+      "expect": "green",
+      "greenSince": "2026-12-30 SCENE-AUTHOR-AE5380177D60E6B563B4BDAD",
+      "reason": "doctor python repair holds <stage>.lock exclusively (Windows FileShare.None / POSIX flock); sweep deletes staging only after acquiring <stage>.lock exclusively, preserves worker/process-held staging with full-path warning, cleans up after release or crash, preserves folders without locks, and never judges by PID/run-ID."
+    }
+  }
+}

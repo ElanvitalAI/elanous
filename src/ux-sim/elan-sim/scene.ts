@@ -6,7 +6,7 @@ import { parse as parseYaml } from 'yaml';
 import type { AlarmKind, TraceRow } from './detectors.js';
 
 export const ELAN_SIM_SCENE_SCHEMA = 'elan-sim-scene@1';
-export const EXPECT_KINDS = ['acted', 'refused', 'no-action-refused', 'card', 'mail', 'tick-stop', 'incident', 'alarm', 'behavior'] as const;
+export const EXPECT_KINDS = ['acted', 'refused', 'no-action-refused', 'card', 'mail', 'bell', 'tick-stop', 'incident', 'alarm', 'behavior'] as const;
 export type ExpectKind = typeof EXPECT_KINDS[number];
 const ALARMS: readonly AlarmKind[] = ['pingpong', 'silence', 'runaway', 'deadlock'];
 const BRAINS = ['stub', 'replay', 'live'] as const;
@@ -25,8 +25,10 @@ export interface SceneTick {
   readonly brain: readonly string[] | null;
   /** TC-ELAN-ACTS-ON-MAIL: mail delivered to the Elan's address this tick (it stays unread until the Elan acks it). */
   readonly mail?: readonly SceneMail[];
+  readonly detections?: readonly SceneDetection[];
 }
-export interface SceneMail { readonly id: number; readonly from: string; readonly kind?: string; readonly body: string }
+export interface SceneDetection { readonly key: string; readonly by: string; readonly owner: string; readonly detail: string }
+export interface SceneMail { readonly id: number; readonly from: string; readonly kind?: string; readonly body: string; readonly refs?: readonly string[] }
 export interface SceneExpect {
   readonly tick: number | null;
   readonly kind: ExpectKind;
@@ -70,7 +72,7 @@ export interface ElanSimScene {
 }
 
 const SCENE_KEYS = new Set(['schema', 'id', 'title', 'agent', 'brain', 'cassette', 'start', 'tick_min', 'overlay', 'ticks', 'trace', 'expect', 'assumptions', 'world', 'known_defect']);
-const TICK_KEYS = new Set(['wake', 'measures', 'boards', 'tabs', 'context', 'situation', 'brain', 'mail', 'note']);
+const TICK_KEYS = new Set(['wake', 'measures', 'boards', 'tabs', 'context', 'situation', 'brain', 'mail', 'detections', 'note']);
 const ID_RE = /^[A-Z][A-Z0-9-]{1,79}$/u;
 export const AGENT_RE = /^(?:organ:)?[a-z][a-z0-9-]{0,62}$/u;
 // Windows cannot make a folder with «:» in its name, and the package that ships these scenes is unpacked there.
@@ -176,16 +178,23 @@ export function parseElanSimScene(text: string, where = 'scene'): { scene: ElanS
       else brainAnswers = t.brain.map(a => (typeof a === 'string' ? a : JSON.stringify(a)));
     }
     if (t.wake !== undefined && typeof t.wake !== 'boolean') errors.push(`${at}.wake must be true | false`);
+    let detections: SceneDetection[] | undefined;
+    if (t.detections !== undefined) {
+      const ok = Array.isArray(t.detections) && t.detections.every(d => isObj(d) && typeof d.key === 'string' && /^[A-Za-z][A-Za-z0-9._:-]{0,199}$/u.test(d.key) && typeof d.by === 'string' && ADDR_RE.test(d.by) && typeof d.owner === 'string' && ADDR_RE.test(d.owner) && typeof d.detail === 'string');
+      if (!ok) errors.push(`${at}.detections must be a list of {key, by, owner, detail}`);
+      else detections = (t.detections as Record<string, unknown>[]).map(d => ({ key: d.key as string, by: d.by as string, owner: d.owner as string, detail: d.detail as string }));
+    }
     let mail: SceneMail[] | undefined;
     if (t.mail !== undefined) {
       const ok = Array.isArray(t.mail) && t.mail.every(m => isObj(m) && Number.isSafeInteger(m.id) && (m.id as number) > 0 && typeof m.from === 'string' && ADDR_RE.test(m.from)
-        && typeof m.body === 'string' && (m.kind === undefined || typeof m.kind === 'string'));
-      if (!ok) errors.push(`${at}.mail must be a list of {id (positive integer), from (an address), kind?, body}`);
-      else mail = (t.mail as Record<string, unknown>[]).map(m => ({ id: m.id as number, from: m.from as string, body: m.body as string, ...(typeof m.kind === 'string' ? { kind: m.kind } : {}) }));
+        && typeof m.body === 'string' && (m.kind === undefined || typeof m.kind === 'string')
+        && (m.refs === undefined || (Array.isArray(m.refs) && m.refs.every(r => typeof r === 'string'))));
+      if (!ok) errors.push(`${at}.mail must be a list of {id (positive integer), from (an address), kind?, body, refs?}`);
+      else mail = (t.mail as Record<string, unknown>[]).map(m => ({ id: m.id as number, from: m.from as string, body: m.body as string, ...(typeof m.kind === 'string' ? { kind: m.kind } : {}), ...(Array.isArray(m.refs) ? { refs: m.refs as string[] } : {}) }));
     }
     ticks.push({
       wake: t.wake !== false, measures, ...(boards !== undefined ? { boards } : {}), tabs, context,
-      situation: typeof t.situation === 'string' ? t.situation : null, brain: brainAnswers, ...(mail ? { mail } : {}),
+      situation: typeof t.situation === 'string' ? t.situation : null, brain: brainAnswers, ...(mail ? { mail } : {}), ...(detections ? { detections } : {}),
     });
   });
 

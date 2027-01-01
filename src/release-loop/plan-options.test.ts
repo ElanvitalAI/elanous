@@ -1,16 +1,16 @@
 import { expect, test } from 'bun:test';
-import { releaseSteps } from './release-graph-exec.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { simWorldScenarios } from '../ux-sim/sim-world/supervisors/goal-land-repair-66541-proof.js';
+import type { SimWorldScenarioContext } from '../ux-sim/sim-world/types.js';
 
-test('release plan options expose the repository and cut worktree paths to the cut command', () => {
-  const files = { notesFile: '/tmp/release/notes.md', prepDir: '/tmp/release/prepared' };
-  const clock = { rehearsalAt: '2026-12-24T00:00:00Z', cutAt: '2026-12-24T01:00:00Z', publishAt: '2026-12-24T02:00:00Z' };
-  const release = releaseSteps('0.4.27', clock, files, {
-    repo: '/tmp/release/repo',
-    worktree: '/tmp/release/cut',
-    railHqHost: null,
-    pregateHosts: [],
-  });
-  const cut = release.find(step => step.id === 'cut');
-  expect(cut?.cmd).toContain('/tmp/release/repo');
-  expect(cut?.cmd).toContain('/tmp/release/cut');
+test('cut and rehearsal execute in a disposable repository at the named worktree paths', async () => {
+  const universeRoot = mkdtempSync(join(tmpdir(), 'cut-command-'));
+  try {
+    const result = await simWorldScenarios[0]!.run({ universeRoot, recorder: { event() {} } } as unknown as SimWorldScenarioContext);
+    expect(result).toEqual({ ok: true });
+  } finally {
+    rmSync(universeRoot, { recursive: true, force: true });
+  }
 });

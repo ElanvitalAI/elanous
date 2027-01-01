@@ -17,7 +17,7 @@ test('train records measured overlap, keeps unknown facts null, and never scans 
     const git = (...args: string[]) => execFileSync('git', ['-C', w.paths.repo, '-c', 'user.name=sim', '-c', 'user.email=sim@example.test', ...args], { encoding: 'utf8' }).trim();
     const base = git('rev-parse', 'HEAD^');
     git('checkout', '-qb', 'main-moved', base);
-    writeFileSync(join(w.paths.repo, 'b.ts'), 'export const b = 2;\n');
+    writeFileSync(join(w.paths.repo, 'b.ts'), 'export const b = 1;\n');
     git('add', 'b.ts'); git('commit', '-qm', 'main change');
     const main = git('rev-parse', 'HEAD'); git('update-ref', 'refs/remotes/origin/main', main);
     w.d.receipt = () => ({ dir: join(root, 'receipt'), head: w.head, base, mtimeMs: Date.now() - 1000, host: 'sim', focused: [], rawDir: '', focusedExit: 0 });

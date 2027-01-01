@@ -1,8 +1,14 @@
 import { expect, test } from 'bun:test';
 import { PROPOSE_SCHEDULE_SPEC } from '../../domains/chat-schedule.js';
+import { REMIND_ME_SPEC } from '../../domains/remind-me.js';
 import { resolveTurnRoutePin } from './turn-route-pin.js';
 
 const pin = (line: string, context = {}) => resolveTurnRoutePin(line, [PROPOSE_SCHEDULE_SPEC], undefined, context);
+
+test('counting inventory before a reminder routes to scheduling', () => {
+  const decision = resolveTurnRoutePin('매일 9시에 재고를 세고 주문하라고 알려 줘', [REMIND_ME_SPEC, PROPOSE_SCHEDULE_SPEC]);
+  expect(decision).toMatchObject({ tool: { name: 'propose_schedule' }, mode: 'force', reason: 'schedule-ask' });
+});
 
 test('a full schedule line forces the schedule tool and skips web research', () => {
   expect(pin('매주 월요일 9시에 부스 준비 상황을 정리해 줘')).toMatchObject({ mode: 'force', skipsResearch: true, reason: 'schedule-ask' });

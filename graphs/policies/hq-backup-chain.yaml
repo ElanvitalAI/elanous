@@ -39,7 +39,8 @@ mirror:
     idle_seconds: [60, 1, 300]
     attempts: [3, 1, 5]
     notify_ms: [30000, 1000, 60000]
-    timeout_ms: [600000, 1000, 900000]
+    timeout_ms: [1200000, 1000, 1800000] # 12-28: the small copy took 159 s in the middle and 985 s at most
+    scheduled_ms: [3600000, 1000, 5400000] # 01-01: the scheduled small copy; after each large one it lays 390,000 files anew (3,362 s on a busy standby)
     backoff_ms: [60000, 1000, 900000]
     max_backoff_ms: [3600000, 60000, 86400000]
     load_ratio: [3, 0.1, 4] # the periodic copy completes on the standby at 2.0 (12-22: 64 on 32 cores)
@@ -70,12 +71,12 @@ destinations:
     uri: gs://elanous-ops-hq-dr
     enabled: true
     kinds: [full, incr, tail]
-  # G2 (총괄 장면 ② e2e 12-13 12:47): the cloud HQ VM's SA lives in pearlplaygroud and the org policy keeps it out of the
-  # elanous-ops bucket — a full copy of the chain (LATEST · tools too) goes to a pearlplaygroud dual-region bucket; restore reads
+  # G2 (총괄 장면 ② e2e 12-13 12:47): the cloud HQ VM's SA lives in example-project and the org policy keeps it out of the
+  # elanous-ops bucket — a full copy of the chain (LATEST · tools too) goes to a example-project dual-region bucket; restore reads
   # the first destination whose LATEST.json it can open.
   - id: gcs-pearl
     kind: gcs
-    uri: gs://pearlplaygroud-hq-dr
+    uri: gs://example-project-hq-dr
     enabled: true
     kinds: [full, incr, tail]
   - id: s3-ops

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-ANSWER-STARTS-EARLY": {
+      "expect": "green",
+      "reason": "The answer begins together with the look-outside decision and is held back until it is there.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

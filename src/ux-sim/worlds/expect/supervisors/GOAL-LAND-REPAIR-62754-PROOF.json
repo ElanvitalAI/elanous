@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62754-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real shell approval gate asks for dangerous Windows commands and leaves inert quoted text alone."
+    }
+  }
+}

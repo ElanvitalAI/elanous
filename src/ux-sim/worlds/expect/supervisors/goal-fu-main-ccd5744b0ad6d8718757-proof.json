@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-CCD5744B0AD6D8718757-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The recovery scene exercises ELS and body captains with a synthetic PTY."
+    }
+  }
+}

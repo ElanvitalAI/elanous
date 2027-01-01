@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-407D8199DE77D19C04AE-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A closed recording is retained against another seat, saved by its own seat, and each request receives one answer."
+    }
+  }
+}

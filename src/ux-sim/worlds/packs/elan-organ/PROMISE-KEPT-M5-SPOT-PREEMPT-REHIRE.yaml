@@ -1,0 +1,5 @@
+schema: 1
+world: elan-organ
+scenarios:
+  - id: PROMISE-KEPT-M5-SPOT-PREEMPT-REHIRE
+    module: src/ux-sim/sim-world/elan-organ/PROMISE-KEPT-M5-SPOT-PREEMPT-REHIRE.ts

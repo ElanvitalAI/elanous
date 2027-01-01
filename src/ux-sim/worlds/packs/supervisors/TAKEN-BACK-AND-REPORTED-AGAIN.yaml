@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: TAKEN-BACK-AND-REPORTED-AGAIN
+    module: src/ux-sim/sim-world/supervisors/TAKEN-BACK-AND-REPORTED-AGAIN.ts

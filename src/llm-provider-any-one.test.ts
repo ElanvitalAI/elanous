@@ -139,7 +139,7 @@ test('source wiring: both self-orchestrate launch checks pass the configured pro
   // This narrow source assertion protects the two private CLI callsites; behavior
   // of the normalized provider chain and launch budget is exercised above.
   const source = await Bun.file(new URL('./index.ts', import.meta.url)).text();
-  const wiredChecks = source.match(/normalizeFallbackChain\(launchPolicy\.llm\?\.fallbackChain,\s*launchPolicy\.llm\?\.provider\)/g) ?? [];
+  const wiredChecks = source.match(/effectiveFallbackChain\(launchPolicy\.llm\?\.fallbackChain,\s*launchPolicy\.llm\?\.provider\)/g) ?? [];
   expect(wiredChecks).toHaveLength(2);
 });
 
@@ -197,6 +197,11 @@ test('OpenRouter-only TUI, research, and mock Pod child keep the configured prov
       const research = await runResearchQuestionLadder('Explain a mock research topic.', {
         initialProvider: provider,
         allowOutputSkill: false,
+        researchFanoutWorker: async (angle) => ({
+          text: `Mock research for ${angle.id}`,
+          sources: [{ url: `https://example.org/${angle.id}` }],
+          verified: true,
+        }),
         routeOutput: (input) => routeResearchOutput({ ...input, skills: [] }),
         invokeAxes: async (axes) => ({
           plan: [],

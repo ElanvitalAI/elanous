@@ -2,6 +2,7 @@ import { test, expect } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { TYPE_CHECKER_FALLBACK } from '../tsc-radius/live.js';
 import { buildPregateLightScript, runPregateLightJob } from './live.js';
 
 // Source: #45676 receipt fixture. The in-process transport returns immediately.
@@ -43,5 +44,23 @@ test('other failing stages are bounded and cannot write outside the receipt dire
       if (stage === 'ratchet') expect(readFileSync(join(receipt.rawDir, 'ratchet.raw'), 'utf8')).toBe(expectedTail);
       else expect(Object.keys(receipt.rawSha256)).toEqual([]);
     }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a server that checks with the earlier type checker is named in the answer and in the events of the desk', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pregate-checker-'));
+  try {
+    const head = 'c'.repeat(40), line = `${TYPE_CHECKER_FALLBACK} the small checker is not at its place`;
+    const answer = (key: string, changedTscRaw: string) => {
+      const job = { schema: 1, key, kind: 'pregate-light', by: 'test', params: { pr: '1', head }, status: 'running' as const, attempt: 1, submittedAt: '', queuedAt: '', updatedAt: '', host: `server-${key}` };
+      const payload = { head, grade: 'L2', focused: [], steps: [{ name: 'changed-tsc', exit: 0 }], changedTscRaw };
+      return runPregateLightJob(job, { stateRoot: dir, seatState: dir, timeoutMs: fixtureTimeoutMs, ratchet: null, ensureCommit: () => ({ ok: true }), runRemote: () => ({ kind: 'done', rc: 0, stdout: `__GATE_DESK_PREGATE_BEGIN__\n${JSON.stringify(payload)}\n__GATE_DESK_PREGATE_END__`, stderr: '' }) }) as { rc: number; outTail: string };
+    };
+    const old = answer('old', `start\n${line}\nend`), small = answer('small', 'start\nend');
+    expect([old.rc, small.rc]).toEqual([0, 0]);
+    expect(old.outTail).toContain(`${line} · server-old`);
+    expect(small.outTail).not.toContain(TYPE_CHECKER_FALLBACK);
+    const events = readFileSync(join(dir, 'gate-desk/events.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as { ev: string; host?: string }).filter(e => e.ev === 'old-type-checker');
+    expect(events.map(e => e.host)).toEqual(['server-old']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

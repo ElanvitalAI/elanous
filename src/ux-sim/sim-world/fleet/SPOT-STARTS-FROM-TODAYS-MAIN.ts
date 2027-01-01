@@ -27,15 +27,15 @@ function world(root: string, most?: number) {
   const starts: { main: string; base?: string }[] = [];
   const start = (base?: string) => { if (git(at('host'), ['remote', 'get-url', 'origin']).startsWith('/')) git(at('host'), ['fetch', '-q', 'origin', 'main']); starts.push({ main: git(at('host'), ['rev-parse', 'origin/main']).trim(), ...(base ? { base } : {}) }); };
   const ports = {
-    freshMain: (host: string, heads: readonly string[]) => liveFreshMain(host, heads, policy, at('hq')),
+    freshMain: (host: string, heads: readonly string[], main?: string) => liveFreshMain(host, heads, policy, at('hq'), main),
     launchMission: () => { start(); return { ok: true, id: 'm-1' }; }, readMission: () => ({ status: 'running', id: 'm-1' }),
     launch: (_h: string, _b: string, goals: readonly { base?: string }[]) => { start(goals[0]!.base); return { ok: true, detail: 'launched' }; },
   } as unknown as ConductorPorts;
   const d: ConductorDeps = { now: new Date('2026-12-24T00:00:00Z'), dir, runId: 'sim', policy, ports };
-  const launch = async (id: string, kind: 'mission' | 'subagent', head = now, market = 'spot', result = 'CHILD_RESULT') => {
+  const launch = async (id: string, kind: 'mission' | 'subagent', head = now, market = 'spot', result = 'CHILD_RESULT', checked?: string) => {
     const goal = `${id}: repair it. Failure data: {"head":"${head}"}\n${result} ${id} done`;
     const job = { ticket: { id: 't', run: 'sim', pid: 1, at: '' }, batchId: `b-${starts.length}`, host: HOST, market, recovered: [], pinWhy: 'sim', ...(kind === 'mission'
-      ? { missionArgs: { host: HOST, batchId: 'b', goal, launch: {}, repairPr: null, guard: null } } : { capsuleArgs: { host: HOST, batchId: 'b', goals: [{ id, goal }], env: {}, kind } }) } as unknown as LaunchJob;
+      ? { missionArgs: { host: HOST, batchId: 'b', goal, launch: {}, repairPr: null, guard: null } } : { capsuleArgs: { host: HOST, batchId: 'b', goals: [{ id, goal, ...(checked ? { base: checked } : {}) }], env: {}, kind } }), ...(checked ? { main: checked } : {}) } as unknown as LaunchJob;
     return (await runLaunchJob(d, job)).result;
   };
   const events = (): Row[] => { const p = join(dir, 'events.jsonl'); return existsSync(p) ? readFileSync(p, 'utf8').trim().split('\n').map(x => JSON.parse(x) as Row) : []; };
@@ -90,6 +90,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const later = await rounds(at('later'), false, 15); assert.deepEqual([later.asked, later.row.mainMissing?.n], [4, 2], later.log.slice(-1500));
     const two = missedAgain(missedAgain(undefined, new Date(0), 60, 'one'), new Date(1), 60, 'one');
     assert.deepEqual([spotsLackMain(two, new Date(2), 60, 'one'), spotsLackMain(two, new Date(2), 60, 'two'), missedAgain(two, new Date(2), 60, 'two').n], [true, false, 1]);
+    // E7 the goal was checked on a main that landed after HQ's last fetch: that commit goes to the host, not the one fetched last (12-30: three spots
+    // refused at 03:01). When it cannot be sent, the body starts from the main that is there. A base somebody asked for is left as it is.
+    const newer = (name: string, most?: number) => { const w = world(at(name), most), landed = w.commit('landed after the fetch'); git(w.at('hq'), ['fetch', '-q', w.at('seed'), 'main']); return { ...w, landed }; };
+    const n = newer('checked'); await n.launch('FU-MAIN-N', 'subagent', n.now, 'spot', 'CHILD_RESULT', n.landed); await n.launch('SOME-CELL', 'subagent', n.now, 'spot', 'CHILD_RESULT', n.landed);
+    assert.deepEqual([n.starts, n.copy()], [[{ main: n.landed, base: n.landed }, { main: n.landed, base: n.landed }], n.landed]);
+    const m = newer('checked-big', 1); await m.launch('SOME-CELL', 'subagent', m.now, 'spot', 'CHILD_RESULT', m.landed); assert.deepEqual(m.starts, [{ main: m.old, base: m.old }]);
     // E3 a copy with a commit of its own is never written over.
     const g = world(at('own')); git(g.at('seed'), ['checkout', '-q', '--detach', g.old]); const own = g.commit('of its own'); git(g.at('seed'), ['push', '-q', g.at('copy.git'), 'HEAD:main']);
     await g.launch('SOME-CELL', 'mission'); assert.equal(g.copy(), own); assert.match(String(g.events()[0]?.why), /not on the main of HQ/);

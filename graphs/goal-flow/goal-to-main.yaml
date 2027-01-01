@@ -24,7 +24,11 @@ gates:
 supervisors:
   - { ref: 'loop:train-manager@1', role: primary, scope: run, authority: [ repair, add-node, hitl ], requires: [ elanous.dev/arg ] }
 nodes:
-  - { id: implement, type: agent, recipe: 'handler:flow-implement', max_visits: 1 }
+  - { id: implement, type: agent, recipe: 'handler:flow-implement', max_visits: 36, emits: [fleet.spot-reclaim, fleet.quota-limit, fleet.install, fleet.host-disconnect, fleet.human-stop] }
+  - { id: pick-body, type: agent, recipe: 'handler:flow-pick-body', max_visits: 36, subscribes: [{ event: fleet.spot-reclaim, action: reroute }, { event: fleet.quota-limit, action: reroute }] }
+  - { id: wait-old-body, type: gate, recipe: 'handler:flow-wait-old-body', max_visits: 36, subscribes: [{ event: fleet.host-disconnect, action: reroute }] }
+  - { id: keep-body, type: observe, recipe: 'handler:flow-keep-body', max_visits: 36, subscribes: [{ event: fleet.install, action: reroute }] }
+  - { id: harvest-cleanup, type: gate, recipe: 'handler:flow-harvest-cleanup', max_visits: 1, subscribes: [{ event: fleet.human-stop, action: reroute }] }
   - { id: merge-state, type: gate, recipe: 'handler:flow-merge-state', max_visits: 12 }
   - { id: checks, type: gate, recipe: 'handler:flow-checks', max_visits: 12 }
   - { id: types, type: gate, recipe: 'handler:flow-types', max_visits: 12 }
@@ -42,7 +46,11 @@ nodes:
   - { id: person, type: gate, max_visits: 1 }
   - { id: failed, type: gate, max_visits: 1 }
 edges:
-  - { from: implement, on: outcome, map: { ok: merge-state, already: done, red: person, fail: failed } }
+  - { from: implement, on: outcome, map: { ok: merge-state, already: done, spot-reclaim: pick-body, quota-limit: pick-body, host-disconnect: wait-old-body, install: keep-body, human-stop: harvest-cleanup, stopped: person, red: person, fail: failed } }
+  - { from: pick-body, on: outcome, map: { ok: implement, stopped: person, red: person, fail: failed } }
+  - { from: wait-old-body, on: outcome, map: { ok: pick-body, wait: wait-old-body, stopped: person, red: person, fail: failed } }
+  - { from: keep-body, on: outcome, map: { ok: implement, red: person, fail: failed } }
+  - { from: harvest-cleanup, on: outcome, map: { ok: person, red: person, fail: failed } }
   - { from: merge-state, on: outcome, map: { ok: checks, red: decide, moved: merge-state, landed: confirm, fail: failed } }
   - { from: checks, on: outcome, map: { ok: types, red: replan, moved: merge-state, landed: confirm, fail: failed } }
   - { from: types, on: outcome, map: { ok: proofs, red: replan, moved: merge-state, landed: confirm, fail: failed } }

@@ -24,7 +24,7 @@ test('Scene 6 reads actual PNG and PDF bytes from the same S1 source root and gr
   const sourceCommit = process.env.ABSORB_H12_SOURCE_COMMIT ?? 'a'.repeat(40);
   const article = { ...createNexusScrapsRouteOptions(root, async () => ({ title: '나훈아 예매', content: [
     '# 기사 상세', '[매일경제 스타투데이 권성미 인턴기자]',
-    '동시 접속 폭주, 중복 예매, 공정 대기열이 쟁점이다.', 'smk92419@mk.co.kr', '댓글정책',
+    '동시 접속 폭주, 중복 예매, 공정 대기열이 쟁점이다.', 'reporter@news.example', '댓글정책',
   ].join('\n\n') })), resolveOwner: async () => ({ memberId }) };
   try {
     const post = await handleScraps(new Request('https://nexus.test/v1/scraps', { method: 'POST',

@@ -1,4 +1,5 @@
 // Exercise the real land tick and real desk store; only the PR service and clock are fake.
+import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { dispatchOnce, fileDeskStore, parseJobKinds } from '../../../kit/gate-desk/index.js';
@@ -11,6 +12,38 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'READY-HEAD-ALWAYS-HAS-A-CHECK-REST-C1',
   title: 'A moved ready head gets one check on the first look',
   async run(ctx) {
+    {
+    const root = join(ctx.universeRoot, 'land');
+    const now = () => new Date('2026-12-27T00:00:00Z');
+    const kinds = parseJobKinds(readFileSync(join(import.meta.dir, '../../../../graphs/policies/job-kinds.yaml'), 'utf8'));
+    const store = fileDeskStore(join(root, 'desk'), () => +now());
+    const rehome = rehomeDesk(store, kinds, 1, () => ({ stranded: false, why: 'available' }), () => +now());
+    const prs: PrInfo[] = [
+      { number: 101, head: 'b'.repeat(40), base: 'main', state: 'OPEN', draft: false, title: 'moved', author: 'TC', files: ['src/a.ts'] },
+      { number: 102, head: 'c'.repeat(40), base: 'main', state: 'OPEN', draft: false, title: 'moved too', author: 'TC', files: ['src/b.ts'] },
+      { number: 103, head: 'e'.repeat(40), base: 'main', state: 'OPEN', draft: false, title: 'unreceipted', author: 'TC', files: ['src/c.ts'] },
+    ];
+    const deps: LandDeps = {
+      now, stateRoot: root, mode: 'live', slots: 0, listPrs: async () => prs,
+      prNow: async n => prs.find(p => p.number === n) ?? null,
+      receipt: () => null, olderReceiptHead: n => n === 101 || n === 102 ? 'a'.repeat(40) : null,
+      focused: () => ({ pass: 1, fail: 0 }), security: () => [],
+      land: async () => ({ rc: 0, text: '' }), post: () => {}, record: () => {}, rehome,
+    };
+    const first = await tickLand(deps);
+    assert.deepEqual(first.rehome?.outcomes.filter(o => o.action === 'requested').map(o => [o.pr, o.head]),
+      [[101, 'b'.repeat(40)], [102, 'c'.repeat(40)]], 'C1: first look requests both moved heads beyond the cap');
+    assert.equal(first.rehome?.outcomes.find(o => o.pr === 103)?.action, 'capped', 'E1: unreceipted heads still respect the cap');
+    const second = await tickLand(deps);
+    assert.equal(second.rehome?.requested, 1, 'E1: capped unreceipted head is requested on the next look');
+    assert.equal(store.list().filter(j => j.params.pr === '101' && j.params.head === 'b'.repeat(40)).length, 1, 'C1: one durable job for the current head');
+    prs[0]!.head = 'd'.repeat(40);
+    const third = await tickLand(deps);
+    assert.deepEqual(third.rehome?.outcomes.filter(o => o.action === 'requested').map(o => [o.pr, o.head]),
+      [[101, 'd'.repeat(40)]], 'C1: another move requests its new head in that look');
+    assert.equal(store.list().filter(j => j.params.pr === '101').length, 2, 'C1: one job per distinct head');
+    ctx.recorder.event('checks', { first: first.rehome?.requested, second: second.rehome?.requested, third: third.rehome?.requested });
+    }
     const root = ctx.universeRoot, org = join(root, 'federation.yaml');
     writeFileSync(org, 'org:\n  duties:\n    landing: TC\n    veto: JUD\n');
     const now = Date.parse('2026-12-09T13:00:00Z');

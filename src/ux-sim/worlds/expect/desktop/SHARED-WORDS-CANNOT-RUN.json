@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SHARED-WORDS-CANNOT-RUN": {
+      "expect": "green",
+      "reason": "What a shared picture says runs nothing where nobody can be asked: the file stays, no coding AI starts, the answer still describes the picture.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

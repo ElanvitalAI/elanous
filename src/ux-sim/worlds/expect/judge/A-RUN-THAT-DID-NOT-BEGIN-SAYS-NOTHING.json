@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/A-RUN-THAT-DID-NOT-BEGIN-SAYS-NOTHING": {
+      "expect": "green",
+      "greenSince": "A-RUN-THAT-DID-NOT-BEGIN-SAYS-NOTHING",
+      "reason": "A run that ended before the scene began is not measured at the landing, without the change and on main; old records are read the same way."
+    }
+  }
+}

@@ -1,3 +1,4 @@
+import { psQuote } from '../platform/ps-quote.js';
 import { spawnWindowsPowerShell } from '../platform/win-powershell-child.cjs';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -300,9 +301,13 @@ function parseClaudeConfig(
 export interface ClaudeDesktopDoctorRow {
   id: 'claude-desktop';
   status: 'ok' | 'fixable' | 'manual' | 'unknown';
+  tier?: 'required' | 'optional';
+  guide?: string;
   evidence: string;
   remedy?: string;
 }
+
+const CLAUDE_DESKTOP_GUIDE = 'https://claude.ai/download';
 
 export function formatClaudeDesktopDoctorRow(probe: ClaudeDesktopProbeResult): ClaudeDesktopDoctorRow {
   if (probe.unmeasured) {
@@ -316,6 +321,8 @@ export function formatClaudeDesktopDoctorRow(probe: ClaudeDesktopProbeResult): C
     return {
       id: 'claude-desktop',
       status: 'manual',
+      tier: 'optional',
+      guide: CLAUDE_DESKTOP_GUIDE,
       evidence: 'not installed',
       ...(probe.human ? { remedy: probe.human } : {}),
     };
@@ -351,6 +358,7 @@ export function formatClaudeDesktopDoctorRow(probe: ClaudeDesktopProbeResult): C
     return {
       id: 'claude-desktop',
       status: 'fixable',
+      tier: 'optional',
       evidence,
       ...(probe.human ? { remedy: probe.human } : {}),
     };
@@ -359,6 +367,8 @@ export function formatClaudeDesktopDoctorRow(probe: ClaudeDesktopProbeResult): C
     return {
       id: 'claude-desktop',
       status: 'manual',
+      tier: 'optional',
+      guide: CLAUDE_DESKTOP_GUIDE,
       evidence,
       ...(probe.human ? { remedy: probe.human } : {}),
     };
@@ -367,12 +377,14 @@ export function formatClaudeDesktopDoctorRow(probe: ClaudeDesktopProbeResult): C
     return {
       id: 'claude-desktop',
       status: 'unknown',
+      tier: 'optional',
       evidence,
     };
   }
   return {
     id: 'claude-desktop',
     status: 'ok',
+    tier: 'optional',
     evidence,
   };
 }
@@ -481,11 +493,10 @@ function detectWindowsVersion(
     return msixVersion;
   }
   if (installPath) {
-    const escaped = installPath.replace(/'/g, "''");
     const res = spawnWindowsPowerShell(exec, [
       '-NoProfile',
       '-Command',
-      `(Get-Item '${escaped}').VersionInfo.ProductVersion`,
+      `(Get-Item ${psQuote(installPath)}).VersionInfo.ProductVersion`,
     ]);
     const ver = res.status === 0 ? res.stdout?.trim() : undefined;
     if (ver) return ver;

@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PUSH-NAMES-ITS-BRANCH
+    module: src/ux-sim/sim-world/supervisors/push-names-its-branch.ts
+  - id: PUSH-JUDGED-WITHOUT-ALL-ANSWERS
+    module: src/ux-sim/sim-world/supervisors/push-names-its-branch.ts

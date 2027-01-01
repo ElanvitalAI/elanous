@@ -47,7 +47,11 @@ export function detectTui(snaps: readonly PaneSnapshot[], prev: Readonly<Record<
     if (p.tui.stuckBadges.includes(s.state) && !out.some(x => x.subject === s.pane && x.shape === 'tui-stall-suspect')) {
       out.push(f(p, s.elan, 'tui-stall-suspect', s.pane, `${where}: els 상태 ${s.state}`));
     }
-    const unsent = lines.map(l => p.tui.unsentInput.exec(l)).find(m => m);
+    // The next TUI renders its active composer as the last ❯ line; earlier ›
+    // lines are submitted conversation, not drafts.
+    const nextComposer = lines.filter(line => /^\s*❯(?:\s|$)/u.test(line)).at(-1);
+    const inputLines = nextComposer === undefined ? lines : [nextComposer.trimStart()];
+    const unsent = inputLines.map(l => p.tui.unsentInput.exec(l)).find(m => m);
     if (unsent) out.push(f(p, s.elan, 'tui-unsent-input', s.pane, `${where} 입력창에 보내지 않은 글: «${unsent[1]!.trim().slice(0, 120)}»`));
     const hash = screenHash(s.text);
     const memo = prev[s.pane]?.hash === hash ? prev[s.pane]! : { hash, since: now.toISOString() };

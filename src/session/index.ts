@@ -23,12 +23,13 @@
 // DIFFERENT sessions). Telegram maps chat_id → sessionId, CLI maps
 // active → sessionId — no crossover.
 
+import { offeredAsk, readShared, saidWith } from '../share/shared-thing.js';
 import {
-  existsSync, mkdirSync, readFileSync, writeFileSync, appendFileSync,
+  existsSync, mkdirSync, readFileSync, writeFileSync,
   renameSync, unlinkSync, readdirSync, rmdirSync, statSync, copyFileSync,
   lstatSync, realpathSync,
 } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import {
   deriveSessionTitleFromContent,
   deriveSessionTitleFromJsonlFile,
@@ -39,8 +40,23 @@ import { join, dirname, isAbsolute, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { InputSourceKind } from '../input/input-source-kind.js';
 import { resolveInstanceName } from '../instance-identity.js';
-import { getElanousConfigDirOverride } from '../elanous-config-dir.js';
+import { resolveSeatIdentity } from '../seat/seat-identity.js';
+import { sessionRoot } from './session-root.js';
+export { sessionRoot };
 import { isInHarnessSpace } from '../harness/harness-space.js';
+import { keepAttachments, keptShelf, releaseAttachments } from '../boot/attachment-keep.js';
+import {
+  appendChatLine,
+  countMissingChats,
+  readChatList,
+  replaceChat,
+  restoreMissingChatsInList,
+  writeChatList,
+  type MissingChatsResult,
+  type RestoreMissingChatsResult,
+} from './chat-list-file.js';
+import { forgetContinuity } from './continuity.js';
+import { forgetHeld } from '../acp/held-messages.js';
 import { recordSessionObservation } from './session-observation.js';
 import { telegramEndpointKey, discordEndpointKey, telegramOldPathTarget } from './session-endpoint-key.js';
 import { truncateBeforeNthUser } from '../acp/session-fork.js';
@@ -96,57 +112,6 @@ export function resolveCreateSessionOrigin(
 }
 
 // ── Paths ────────────────────────────────────────────────────────────
-
-export function sessionRoot(): string {
-  // Test seam — the store roots at homedir (XDG 거부), so a test that
-  // drives the production dispatcher (default `root`) can't isolate via
-  // XDG and would otherwise read/write the REAL ~/.elanous/sessions.
-  // ELANOUS_SESSION_ROOT lets such a test point the whole store at a temp
-  // dir. Prod never sets it, so behavior is unchanged.
-  const override = process.env.ELANOUS_SESSION_ROOT?.trim();
-  if (override) return override;
-  // --config-dir selects the parent TUI universe before it creates a session.
-  // The REPL child receives that same root as ELANOUS_STATE_DIR; without this
-  // branch the parent writes to ~/.elanous while the child reads elsewhere.
-  const configDir = getElanousConfigDirOverride()?.trim();
-  if (configDir) return join(configDir, 'sessions');
-  // ELANOUS_STATE_DIR — the unified isolated-state knob (sessions +
-  // acp-sessions + surface_events + codex-threads under one dir). Lets a
-  // process like `elanous telegram-test` keep ALL mutable state separate
-  // from the production daemon while still reusing the prod config.
-  const stateDir = process.env.ELANOUS_STATE_DIR?.trim();
-  if (stateDir) return join(stateDir, 'sessions');
-  // ⚠️ 안전망 (2026-07-24) — 격리를 잊은 `bun test` 가 운영 스토어를 만지는 걸 차단.
-  // 위 XDG 거부(2026-07-09)가 테스트 2개의 격리를 **조용히 무력화**해 ~1500개 픽스처
-  // 세션이 운영 스토어에 쌓인 뒤에야 발견됐다 — #5246(PTY 매니페스트) 과 같은 결함의
-  // 세션 판본. skip 이 아니라 **redirect** 인 이유: 세션은 write-only 인 PTY 매니페스트와
-  // 달리 read-back 이 있어 skip 하면 의미가 깨진다. 리다이렉트하면 격리를 잊은 테스트도
-  // 그대로 통과하되 운영 스토어만 안 건드린다. 명시 `root` 인자를 넘기는 테스트는 애초에
-  // 이 함수를 안 탄다. 설계=내부 문서 `PLAN-self-cognition-observability-surgery-2026-07-24` §2
-  if (process.env.NODE_ENV === 'test') return testSessionRootFallback();
-  // 2026-07-09 — 세션 저장소를 ~/.elanous/ config 디렉토리로 일원화(대표 지시 · XDG 거부 ·
-  // ~/.elanous/ 루트 일원화 방침). legacy(~/.local/share/elanous/sessions)는 1회 이관.
-  // (object storage 백업은 후속 연구.)
-  return join(homedir(), '.elanous', 'sessions');
-}
-
-/** 격리를 안 건 테스트 런의 세션 폴백 루트 — 프로세스(pid) 스코프라 같은 런 안에서는
- *  read-back 이 일관된다. 첫 사용 시 1회만 관측을 남겨 "어느 테스트가 규율을 빠뜨렸나"를
- *  추적 가능하게 한다(제1원칙 — 조용한 폴백은 또 다른 침묵이다). */
-let testFallbackRoot: string | undefined;
-function testSessionRootFallback(): string {
-  if (testFallbackRoot) return testFallbackRoot;
-  testFallbackRoot = join(tmpdir(), `elanous-test-sessions-${process.pid}`);
-  try {
-    const { debug } = require('../debug/log.js') as typeof import('../debug/log.js');
-    debug.log('session.store', 'test-root-redirect', {
-      pid: process.pid,
-      root: testFallbackRoot,
-      why: 'NODE_ENV=test without ELANOUS_SESSION_ROOT/ELANOUS_STATE_DIR',
-    });
-  } catch { /* 관측 실패가 격리를 막지 않는다 */ }
-  return testFallbackRoot;
-}
 
 /** legacy XDG 세션 경로(이관 소스). */
 function legacySessionRoot(): string {
@@ -225,6 +190,8 @@ export function isSessionSource(value: unknown): value is SessionSource {
     || value === 'unknown';
 }
 
+export type ChatBegunBy = 'automation' | 'program' | 'seat';
+
 export interface SessionMeta {
   id: string;
   createdAt: string;
@@ -252,12 +219,22 @@ export interface SessionMeta {
    *  write-through(elanous-session-N) 세션을 목록에서 "PWA"로 구분하기 위해.
    *  `harness` = 하니스 자식이 만든 세션(기존 칸에 신분 값을 채움). */
   origin?: string;
+  /** Who began it when no person did: an Automation of the person (its result is theirs), a program, or a seat of a
+   *  headquarters. Absent = a person, or a record from before 0.4.33. */
+  begunBy?: ChatBegunBy;
+  /** A program's one call may go after this many days without use (program-chats.ts). None: it never goes by itself.
+   *  Any other hand than the call's own writing ends it for good: a name, a place, a bot, a second line, a channel, a chat made from it. */
+  keptDays?: number;
   /** 이 세션을 **생성한 elanous 인스턴스** 이름(prod · test:<repo> …·LF7 로그 `instance`
    *  컬럼과 동일 유도). 멀티 인스턴스(글로벌 데몬 + 폴더별 --test)가 세션을 공유/연합
    *  조회할 때 출처 구분·필터용. 인스턴스 정체성 = ELANOUS_STATE_DIR(config-dir/worktree
    *  아님). ~/.elanous 공유 스토어 세션은 전부 'prod'. append 는 이 값을 보존(생성자 귀속).
    *  구 세션엔 부재(tolerant read) — 미상 = 필터 비매치. */
   originInstance?: string;
+  /** Named only after a shared thing that came without a word, or with a question the page offered: the first own words of the person rename it, unless somebody did before. */
+  titleOfThing?: string;
+  /** The name before a short one was made (name-chat.ts). It is made once; this is the way back. */
+  titleBefore?: string;
   /** Project association, omitted for sessions without an assigned project (including legacy records). */
   projectId?: string;
   /** For telegram-sourced sessions; undefined for cli. */
@@ -271,6 +248,8 @@ export interface SessionMeta {
   personaId?: string;
   /** Optional persona selected for this conversation's replies (not resident identity). */
   chatPersonaId?: string;
+  /** The bot this conversation belonged to before its messages carried their owner («» = none). Written once. */
+  oldHistoryBotId?: string;
   /** Telegram session-key used for lookup by chat, e.g.
    *  `telegram:8799226199:dm:123:0` (bot-scoped) or legacy
    *  `telegram:dm:123:0`. Constructed once at create time. */
@@ -294,6 +273,8 @@ export interface SessionMeta {
   /** WEBCHAT-SESSION-HISTORY-PERSIST — 이 세션을 연 웹채팅 회원 memberId. 회원 자격은
    *  이 값이 자기 것인 세션만 보고 이어 간다. 없음 = 소유자 미기록(회원에게 안 보임). */
   ownerMemberId?: string;
+  /** CHAT-LIST-SURVIVES-A-POWER-CUT — this row was built from the chat's file alone, so nobody knows whether a member wrote in it. It never goes away. */
+  ownerUnknown?: true;
 }
 
 /** Runtime channel attachments. Each key is optional; presence means
@@ -374,6 +355,10 @@ export function parseMessageSource(value: unknown): MessageSource | undefined {
 }
 
 export interface SerializedMessage {
+  /** Display-only service notice, never model output. */
+  chatNotice?: true;
+  /** Bot owning the turn that produced this history entry. */
+  botTurnOwner?: string;
   /** Complete runtime-generated check text, separate from the answer. */
   finalAnswerCheckText?: string;
   role: 'user' | 'assistant' | 'system' | 'tool';
@@ -404,8 +389,11 @@ export interface SerializedMessage {
   replyDeltaFull?: string;
   /** A fixed public failure marker persisted after a failed turn; partial reply text stays private. */
   replyFailure?: boolean;
+  /** FAILED-ANSWER-STAYS — why this answer did not come, in one short kind (src/acp/turn-failure.ts). The row stands where the answer would
+   *  be, so a page read again says it; the model never sees it. */
+  answerFailure?: string;
   /** Trusted Next TUI preflight kind; arbitrary provider error text never sets this. */
-  replyFailureKind?: 'codex-auth-missing' | 'codex-auth-failed' | 'codex-owner-auth-failed' | 'glm-auth-missing' | 'llm-unset';
+  replyFailureKind?: 'codex-auth-missing' | 'codex-auth-failed' | 'codex-owner-auth-failed' | 'glm-auth-missing' | 'llm-unset' | 'codex-headquarters-unconfirmed';
   /** Per-turn stable identifier. Auto-populated by `appendMessage` when the
    *  caller omits it (SAM S0 seed · M1.2 narrow). The wire format stays a
    *  bare 26-char ULID; external inputs should pass through `asTurnUri()`
@@ -497,6 +485,9 @@ export interface CreateSessionOpts {
   /** Protocol path declared by the creator; omitted rather than inferred. */
   transport?: SessionTransport;
   sourceKind?: InputSourceKind;
+  begunBy?: ChatBegunBy;
+  /** A program's one call may go after this many days without use (program-chats.ts). None: it never goes by itself. */
+  keptDays?: number;
   forkedFromId?: string;
   tgChatId?: number;
   tgThreadId?: number;
@@ -541,21 +532,21 @@ export function defaultSessionSourceKind(
 function ensureRoots(root: string): void {
   if (root === sessionRoot()) migrateLegacySessions();  // 기본 경로 접근 시만
   mkdirSync(root, { recursive: true });
-  mkdirSync(dirname(activeFile()), { recursive: true });
 }
 
 function readIndex(root: string = sessionRoot()): SessionMeta[] {
   if (root === sessionRoot()) migrateLegacySessions();  // 기본 경로 접근 시만(테스트 tmp root 제외)
-  const p = indexPath(root);
-  if (!existsSync(p)) return [];
-  try {
-    const raw = JSON.parse(readFileSync(p, 'utf-8'));
-    if (!Array.isArray(raw)) return [];
-    return raw.filter((m): m is SessionMeta =>
-      m && typeof m === 'object' && typeof m.id === 'string');
-  } catch {
-    return [];
-  }
+  return readChatList(root, (work) => withIndexLock(root, work)); // «could not read» is never «no chats» (chat-list-file.ts)
+}
+
+/** The lock of the list. All work under it is synchronous, so a call inside a call of this process already has it. */
+const indexLocksHeld = new Set<string>();
+function withIndexLock<T>(root: string, action: () => T): T {
+  if (indexLocksHeld.has(root)) return action();
+  return withDirLock(join(root, '.index.lock'), INDEX_LOCK_TIMEOUT_MS, () => {
+    indexLocksHeld.add(root);
+    try { return action(); } finally { indexLocksHeld.delete(root); }
+  });
 }
 
 // 여러 프로세스(`elanous ask` 동시 실행 등)가 같은 목록을 «읽고-고치고-통째로 쓰기» 한다.
@@ -563,14 +554,21 @@ function readIndex(root: string = sessionRoot()): SessionMeta[] {
 // (10-01 MK 재현: 고정 `index.json.tmp` → 한쪽 ENOENT · 덮어쓰기로 남의 세션이 목록에서 사라짐).
 function writeIndex(entries: SessionMeta[], root: string = sessionRoot(), removed: Iterable<string> = []): void {
   ensureRoots(root);
-  const p = indexPath(root);
-  withDirLock(join(root, '.index.lock'), INDEX_LOCK_TIMEOUT_MS, () => {
+  withIndexLock(root, () => {
     const mine = new Set(entries.map((m) => m.id));
     const gone = new Set(removed);
     const peers = readIndex(root).filter((m) => !mine.has(m.id) && !gone.has(m.id));
-    const tmp = `${p}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-    writeFileSync(tmp, JSON.stringify([...peers, ...entries], null, 2) + '\n', 'utf-8');
-    renameSync(tmp, p);
+    writeChatList(root, [...peers, ...entries]);
+  });
+}
+
+/** Chats whose files came from the other side of this PC (chats-between-sides.ts) get their rows, in the order of their last word. */
+export function listArrivedChats(rows: readonly SessionMeta[], root: string = sessionRoot()): void {
+  ensureRoots(root);
+  withIndexLock(root, () => {
+    const ids = new Set(rows.map((meta) => meta.id));
+    writeChatList(root, [...rows, ...readIndex(root).filter((meta) => !ids.has(meta.id))]
+      .sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0)));
   });
 }
 
@@ -581,22 +579,21 @@ export function updateSessionMeta(
   id: string,
   mutate: (meta: SessionMeta) => void,
   root: string = sessionRoot(),
-  opts: { bubble?: boolean } = {},
+  /** `bubble`: words were written in it. Every other change is somebody's hand on this chat: it no longer goes by itself. */
+  opts: { bubble?: boolean; /** Not flushed: a tool's line inside a turn. */ loose?: boolean } = {},
 ): SessionMeta | null {
   ensureRoots(root);
-  const p = indexPath(root);
-  return withDirLock(join(root, '.index.lock'), INDEX_LOCK_TIMEOUT_MS, () => {
+  return withIndexLock(root, () => {
     const idx = readIndex(root);
     const pos = idx.findIndex((m) => m.id === id);
     if (pos < 0) return null;
     const meta = { ...idx[pos] };
     mutate(meta);
+    if (!opts.bubble) delete meta.keptDays;
     idx.splice(pos, 1);
     if (opts.bubble) idx.unshift(meta);
     else idx.splice(pos, 0, meta);
-    const tmp = `${p}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-    writeFileSync(tmp, JSON.stringify(idx, null, 2) + '\n', 'utf-8');
-    renameSync(tmp, p);
+    writeChatList(root, idx, !opts.loose);
     return meta;
   });
 }
@@ -654,6 +651,9 @@ export function _clearSessionListenersForTest(): void {
 
 // ── Public API ───────────────────────────────────────────────────────
 
+/** Who began a new conversation, when the caller does not say: a terminal opened in the place of a seat is that seat's. */
+const begunByOf = (opts: CreateSessionOpts, source: SessionSource): ChatBegunBy | undefined => opts.begunBy ?? (source === 'tui' && resolveSeatIdentity({ cwd: process.cwd() }) ? 'seat' : undefined);
+
 export function createSession(opts: CreateSessionOpts = {}, root: string = sessionRoot()): SessionMeta {
   ensureRoots(root);
   const now = new Date().toISOString();
@@ -666,6 +666,7 @@ export function createSession(opts: CreateSessionOpts = {}, root: string = sessi
     ? `telegram:${opts.tgBotId ? opts.tgBotId + ':' : ''}${opts.tgThreadId != null ? 'group' : 'dm'}:${opts.tgChatId}:${opts.tgThreadId ?? 0}`
     : undefined;
   const origin = resolveCreateSessionOrigin(opts.origin);
+  const begunBy = begunByOf(opts, source);
   const meta: SessionMeta = {
     id,
     createdAt: now,
@@ -678,6 +679,8 @@ export function createSession(opts: CreateSessionOpts = {}, root: string = sessi
     ...(opts.transport ? { transport: opts.transport } : {}),
     sourceSource,
     sourceKind,
+    ...(begunBy ? { begunBy } : {}),
+    ...(opts.keptDays !== undefined ? { keptDays: opts.keptDays } : {}),
     forkedFromId: opts.forkedFromId,
     ...(origin ? { origin } : {}),
     originInstance: resolveInstanceName(),
@@ -689,7 +692,8 @@ export function createSession(opts: CreateSessionOpts = {}, root: string = sessi
     tgSessionKey,
   };
   writeFileSync(sessionFile(id, root), '', 'utf-8');
-  const idx = readIndex(root);
+  const idx = readIndex(root), parent = opts.forkedFromId ? idx.find((m) => m.id === opts.forkedFromId) : undefined;
+  if (parent) delete parent.keptDays; // somebody went on from it, also when the new chat is deleted later
   idx.unshift(meta);
   writeIndex(idx, root);
   // Tier 1 Phase 3 — fire AFTER on-disk write so listeners reading
@@ -709,10 +713,13 @@ export function adoptSession(id: string, opts: CreateSessionOpts = {}, root: str
   const idx = readIndex(root);
   const existing = idx.find((m) => m.id === id);
   if (existing) return existing; // 멱등 — 이미 채택됨
+  const parent = opts.forkedFromId ? idx.find((m) => m.id === opts.forkedFromId) : undefined;
+  if (parent) delete parent.keptDays;
   const now = new Date().toISOString();
   const source: SessionSource = opts.source ?? 'cli';
   const sourceSource: NonNullable<SessionMeta['sourceSource']> = opts.source === undefined ? 'default' : 'declared';
   const origin = resolveCreateSessionOrigin(opts.origin);
+  const begunBy = begunByOf(opts, source);
   const meta: SessionMeta = {
     id,
     createdAt: now,
@@ -724,6 +731,8 @@ export function adoptSession(id: string, opts: CreateSessionOpts = {}, root: str
     source,
     ...(opts.transport ? { transport: opts.transport } : {}),
     sourceSource,
+    ...(begunBy ? { begunBy } : {}),
+    ...(opts.keptDays !== undefined ? { keptDays: opts.keptDays } : {}),
     sourceKind: opts.sourceKind ?? defaultSessionSourceKind(source),
     ...(opts.forkedFromId ? { forkedFromId: opts.forkedFromId } : {}),
     ...(origin ? { origin } : {}),
@@ -759,9 +768,8 @@ export function createOwnedSession(
   const realRoot = realpathSync(root);
   const file = join(realRoot, `${id}.jsonl`);
   if (dirname(resolve(file)) !== realRoot) return null;
-  const p = indexPath(root);
   let created = false;
-  const meta = withDirLock(join(root, '.index.lock'), INDEX_LOCK_TIMEOUT_MS, (): SessionMeta | null => {
+  const meta = withIndexLock(root, (): SessionMeta | null => {
     const idx = readIndex(root);
     const existing = idx.find((m) => m.id === id);
     if (existing) return existing;
@@ -789,9 +797,7 @@ export function createOwnedSession(
     };
     if (!existsSync(file)) writeFileSync(file, '', { encoding: 'utf-8', flag: 'wx' });
     idx.unshift(fresh);
-    const tmp = `${p}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-    writeFileSync(tmp, JSON.stringify(idx, null, 2) + '\n', 'utf-8');
-    renameSync(tmp, p);
+    writeChatList(root, idx);
     created = true;
     return fresh;
   });
@@ -829,6 +835,9 @@ export function forkSessionFromHistory(
   return loadSession(meta.id, root)!;
 }
 
+/** A line somebody said, not what a tool gave back. */
+export const ownLine = (row: Pick<SerializedMessage, 'role' | 'content'>): boolean => row.role === 'user' && !(typeof row.content === 'string' && row.content.startsWith('[tool_result'));
+
 export function appendMessage(
   id: string,
   msg: SerializedMessage,
@@ -845,24 +854,32 @@ export function appendMessage(
   const line = JSON.stringify(enriched) + '\n';
 
   // OP-LONG-SESSION-COMPACT-LOCK: serialize per-session file writes across processes.
-  // Fail-closed: on timeout, SessionLockTimeoutError throws before appendFileSync ever runs.
+  // Fail-closed: on timeout, SessionLockTimeoutError throws before the line is written.
   const meta = withSessionLock(id, root, () => {
     if (!existsSync(file)) throw new Error(`session not found: ${id}`);
-    appendFileSync(file, line, 'utf-8');
+    const safe = msg.role !== 'tool'; // the person's line and the answer are on the disk; what a tool said between them goes along with the answer
+    appendChatLine(file, line, safe);
 
     // Bubble to front of index so listSessions returns newest-first.
     const updated = updateSessionMeta(id, (m) => {
       m.updatedAt = msg.ts || new Date().toISOString();
       m.messageCount = m.messageCount + 1;
+      if (m.keptDays !== undefined && ownLine(msg) && (loadSession(id, root)?.messages.filter(ownLine).length ?? 0) > 1) delete m.keptDays; // somebody went on
       // Auto-title on first non-empty user message (SESSION-TITLE-NEW-SESSION-SENTINEL).
-      if (isPlaceholderSessionTitle(m.title) && msg.role === 'user') {
-        const derived = deriveSessionTitleFromContent(msg.content);
+      if (msg.role === 'user' && (isPlaceholderSessionTitle(m.title) || (m.titleOfThing !== undefined && m.titleOfThing === m.title))) {
+        const shared = typeof msg.content === 'string' ? readShared(msg.content) : null, said = shared ? shared.said : msg.content;
+        const offered = typeof said === 'string' && offeredAsk(said), wordless = shared !== null && (shared.said === '' || offered);
+        const derived = (wordless || offered) && m.titleOfThing !== undefined ? null : deriveSessionTitleFromContent(wordless ? saidWith('', shared.things) : msg.content);
         if (derived) m.title = derived;
+        if (derived && wordless) m.titleOfThing = derived;
+        else if (derived) delete m.titleOfThing;
       }
-    }, root, { bubble: true });
+    }, root, { bubble: true, loose: !safe });
     if (!updated) throw new Error(`session missing from index: ${id}`);
     return updated;
   });
+  // SHARED-FILES-OUTLIVE-A-RESTART — what the person attached stays as long as this conversation does.
+  if (msg.role === 'user' && typeof msg.content === 'string') keepAttachments(keptShelf(root), `chat:${id}`, msg.content);
 
   // Tier 1 Phase 3 — fire AFTER on-disk write + index update + lock release.
   // Listeners (daemon-mirror) read the just-appended message + meta
@@ -900,9 +917,7 @@ export function rewriteSessionMessages(
     const body = messages
       .map(m => JSON.stringify(m.turn_id !== undefined ? m : { ...m, turn_id: mintTurnUri() }))
       .join('\n');
-    const tmp = `${file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-    writeFileSync(tmp, body ? body + '\n' : '', 'utf-8');
-    renameSync(tmp, file);
+    replaceChat(file, body ? body + '\n' : '');
 
     const meta = updateSessionMeta(id, (m) => {
       m.messageCount = messages.length;
@@ -1111,6 +1126,16 @@ export function listSessions(opts: ListSessionsOpts = {}, root: string = session
   });
 }
 
+export function findMissingChats(root: string = sessionRoot()): MissingChatsResult {
+  if (root === sessionRoot()) migrateLegacySessions();
+  return countMissingChats(root);
+}
+
+export function restoreMissingChats(root: string = sessionRoot()): RestoreMissingChatsResult {
+  if (root === sessionRoot()) migrateLegacySessions();
+  return restoreMissingChatsInList(root, (work) => withIndexLock(root, work));
+}
+
 const RESIDENT_SESSION_LOCK_STALE_MS = 30_000;
 const RESIDENT_SESSION_LOCK_TIMEOUT_MS = 5_000;
 
@@ -1181,6 +1206,9 @@ export function deleteSession(
   return withSessionLock(id, root, () => {
     const file = sessionFile(id, root);
     if (existsSync(file)) unlinkSync(file);
+    releaseAttachments(keptShelf(root), [`chat:${id}`]);
+    forgetContinuity(root, [id]);
+    forgetHeld(root, [id]);
     const idx = readIndex(root);
     const before = idx.length;
     const next = idx.filter(m => m.id !== id);
@@ -1205,25 +1233,24 @@ export function deleteOwnedSession(
   const realRoot = realpathSync(root);
   const file = join(realRoot, `${id}.jsonl`);
   if (dirname(resolve(file)) !== realRoot || isSymlink(file)) return false;
-  const index = indexPath(root);
-  return withDirLock(join(root, '.index.lock'), INDEX_LOCK_TIMEOUT_MS, () => {
+  return withIndexLock(root, () => {
     const rows = readIndex(root);
     const pos = rows.findIndex((row) => row.id === id);
     if (pos < 0 || rows[pos]?.ownerMemberId !== ownerMemberId) return false;
     beforeDelete?.();
     const heldFile = existsSync(file) ? `${file}.${process.pid}.${randomUUID().slice(0, 8)}.deleting` : null;
     if (heldFile) renameSync(file, heldFile);
-    const temp = `${index}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
     try {
       rows.splice(pos, 1);
-      writeFileSync(temp, JSON.stringify(rows, null, 2) + '\n', 'utf-8');
-      renameSync(temp, index);
+      writeChatList(root, rows);
     } catch (error) {
-      try { unlinkSync(temp); } catch { /* no temp after rename */ }
       if (heldFile) renameSync(heldFile, file);
       throw error;
     }
     if (heldFile) unlinkSync(heldFile);
+    releaseAttachments(keptShelf(root), [`chat:${id}`]);
+    forgetContinuity(root, [id]);
+    forgetHeld(root, [id]);
     if (getActiveSessionId() === id) clearActiveSessionId();
     afterDelete?.();
     return true;
@@ -1242,6 +1269,9 @@ export function deleteSessions(ids: string[], root: string = sessionRoot()): num
     const file = sessionFile(id, root);
     if (existsSync(file)) unlinkSync(file);
   }
+  releaseAttachments(keptShelf(root), [...set].map((id) => `chat:${id}`));
+  forgetContinuity(root, set);
+  forgetHeld(root, set);
   const idx = readIndex(root);
   const next = idx.filter(m => !set.has(m.id));
   const removed = idx.length - next.length;
@@ -1475,6 +1505,7 @@ export function attachTelegramBinding(
     ...(meta.bindings ?? {}),
     telegram: { chatId, ...(threadId != null ? { threadId } : {}) },
   };
+  delete meta.keptDays;
   idx[pos] = meta;
   writeIndex(idx, root);
   autoSubscribeOldPath(sessionId, root);   // C1 — attach = 서피스 합류 → 자동 구독
@@ -1506,6 +1537,7 @@ export function attachDiscordBinding(
     ...(meta.bindings ?? {}),
     discord: { channelId, ...(guildId ? { guildId } : {}) },
   };
+  delete meta.keptDays;
   idx[pos] = meta;
   writeIndex(idx, root);
   autoSubscribeOldPath(sessionId, root);   // C1 — attach = 서피스 합류 → 자동 구독
@@ -1605,6 +1637,7 @@ export function setCliBinding(
     }
     const meta = idx[pos];
     meta.bindings = { ...(meta.bindings ?? {}), cli: true };
+    delete meta.keptDays;
     idx[pos] = meta;
   } else {
     const meta = idx[pos];
@@ -1694,6 +1727,7 @@ export function subscribeSession(
   };
   if (rejoined) subs[existingPos] = entry; else subs.push(entry);
   meta.bindings = { ...(meta.bindings ?? {}), subscribers: subs };
+  delete meta.keptDays; // it is open on a screen
   idx[pos] = meta;
   writeIndex(idx, root);
   reverseAdd(key, sessionId);

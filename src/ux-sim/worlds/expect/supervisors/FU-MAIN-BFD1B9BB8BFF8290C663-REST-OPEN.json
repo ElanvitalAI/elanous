@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/FU-MAIN-BFD1B9BB8BFF8290C663-REST-OPEN":{"expect":"green","greenSince":"2026-12-23","reason":"The existing real TUI waiting-turn CPU scene remains under the policy limit."}}}

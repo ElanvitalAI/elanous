@@ -13,7 +13,7 @@ export function recoveryPolicy(raw: any) {
     if (![value, min, max].every(Number.isFinite) || min <= 0 || max < min) throw new Error(`Invalid mirror policy: ${key}`);
     return Math.min(max, Math.max(min, value));
   };
-  return { attempts: bounded('attempts'), timeoutMs: bounded('timeout_ms'), notifyMs: bounded('notify_ms'), backoffMs: bounded('backoff_ms'),
+  return { attempts: bounded('attempts'), timeoutMs: bounded('timeout_ms'), scheduledMs: bounded('scheduled_ms'), notifyMs: bounded('notify_ms'), backoffMs: bounded('backoff_ms'),
     maxBackoffMs: bounded('max_backoff_ms'), loadRatio: bounded('load_ratio'), overloadChecks: bounded('overload_checks'),
     nice: bounded('nice'), idleSeconds: bounded('idle_seconds'), factsMs: bounded('facts_ms'), tags: p.standby_tags as string[] };
 }
@@ -135,7 +135,7 @@ if (import.meta.main) {
   const raw = Bun.YAML.parse(readFileSync(process.env.HQ_CHAIN_POLICY ?? join(import.meta.dir, '../graphs/policies/hq-backup-chain.yaml'), 'utf8')) as any;
   const p = recoveryPolicy(raw);
   if (process.argv[2] === '--copy') {
-    const result = await boundedCopy(join(import.meta.dir, 'hq-survival-backup.sh'), process.env, p.timeoutMs, process.argv[3] || 'scheduled', true);
+    const result = await boundedCopy(join(import.meta.dir, 'hq-survival-backup.sh'), process.env, p.scheduledMs, process.argv[3] || 'scheduled', true);
     if (result.reason) console.error(result.reason);
     process.exitCode = result.code;
   } else console.log(`${p.nice} ${p.idleSeconds}`);

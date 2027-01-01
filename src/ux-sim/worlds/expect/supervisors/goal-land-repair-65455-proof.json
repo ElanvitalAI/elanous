@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65455-PROOF": {
+      "expect": "green",
+      "greenSince": "#65455",
+      "reason": "The recovery proof exercises both gate evidence and notification recovery."
+    }
+  }
+}

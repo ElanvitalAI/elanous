@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-A158D73D50278A2C20C27364-PROOF": {
+      "expect": "green",
+      "greenSince": "SHARED-RED-A158D73D50278A2C20C27364",
+      "reason": "The seed 2 recovery replay pins the missing row, moves review_waiting and preserves an unrelated pull request."
+    }
+  }
+}

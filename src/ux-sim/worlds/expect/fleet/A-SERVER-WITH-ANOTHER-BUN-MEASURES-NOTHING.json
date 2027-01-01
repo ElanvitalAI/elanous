@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-SERVER-WITH-ANOTHER-BUN-MEASURES-NOTHING": {
+      "expect": "green",
+      "reason": "A server running another Bun is held out of work.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ONE-SENTENCE-IS-ENOUGH": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The chat entry builds and runs all six ways with scripted bodies and measurements, and refuses missing inputs before launch."
+    }
+  }
+}

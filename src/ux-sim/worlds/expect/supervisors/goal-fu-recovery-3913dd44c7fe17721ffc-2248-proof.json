@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-3913DD44C7FE17721FFC-2248-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FU-RECOVERY-3913DD44C7FE17721FFC-2248",
+      "reason": "A faithful repair whose main moved while it ran is refused repair-base-moved — naming which side moved and prescribing the rebase — instead of the old repair-diff blame; an unmoved repair still passes, and reverting the move-aware refusal re-blames the diff."
+    }
+  }
+}

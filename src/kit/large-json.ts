@@ -15,9 +15,9 @@ export function letGo(characters: number): void {
 }
 
 /** `JSON.parse(readFileSync(path, 'utf8'))`, and the text is given back. Throws as they do. */
-export function readLargeJson<T = any>(path: string): T {
+export function readLargeJson<T = any>(path: string, seen?: (text: string) => void): T {
   let size = 0;
-  const parse = (): T => { const text = readFileSync(path, 'utf8'); size = text.length; return JSON.parse(text) as T; };
+  const parse = (): T => { const text = readFileSync(path, 'utf8'); size = text.length; seen?.(text); return JSON.parse(text) as T; };
   const value = parse();
   letGo(size);
   return value;

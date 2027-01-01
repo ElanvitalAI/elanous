@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-19A97ACA5353219E93F1-19570-PROOF": {
+      "expect": "green",
+      "reason": "The formerly missing studio scene exercises installation, listing, refusal, execution and removal",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

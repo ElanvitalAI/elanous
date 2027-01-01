@@ -406,7 +406,12 @@ export function _resetDebugForwarderForTest(): void { forwarder = undefined; }
 
 // ── debugLog — 기존 시그니처 불변 (호출처 350곳 무수정) ────────────────
 
+/** PHONE-DIARY — in the phone app a few of these names become rows of its diary, also where this log itself is off. */
+let pageTap: ((category: string, data: unknown) => void) | null = null;
+export function setPageTap(tap: ((category: string, data: unknown) => void) | null): void { pageTap = tap; }
+
 export function debugLog(category: string, snapshot?: unknown): void {
+  try { pageTap?.(category, snapshot); } catch { /* the page goes on */ }
   if (!enabled) return;
   if (typeof console === 'undefined') return;
   const ts = new Date().toISOString();

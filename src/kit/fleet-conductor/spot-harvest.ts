@@ -38,7 +38,7 @@ export function harvestGateway(repo: string, batch: string, host: string, port: 
     if (!paths.length || paths.some(path => !allowed(path)))
       throw Error('Outside assigned paths');
     git('update-ref', 'refs/spot/verified/' + batch, head);
-    return JSON.stringify({ envelopes: [{ id: goal.id, state: 'done', summary: 'CAPSULE_SHIP ' + goal.id + ' branch=' + branch + (job.kind === 'land-repair' ? ' base=' + job.head + ' tip=' + head : '') }] });
+    return JSON.stringify({ envelopes: [{ id: goal.id, state: 'done', summary: 'CAPSULE_SHIP ' + goal.id + ' branch=' + branch + ' head=' + head + (job.kind === 'land-repair' ? ' base=' + job.head + ' tip=' + head : '') }] });
   } finally {
     rmSync(dir, { recursive: true, force: true });
     git('update-ref', '-d', quarantine);

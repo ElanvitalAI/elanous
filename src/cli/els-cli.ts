@@ -21,9 +21,9 @@ import { elsSkillText, type SkillVerb } from '../els/skill.js';
 import { formatPaneStatus, UNRECOGNISED_PROMPT, type PaneStatus } from '../els/pane-status.js';
 import { execFile, spawn, spawnSync } from 'node:child_process';
 import { statSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
-import { effectiveInstanceRoot, prodInstanceRoot } from '../instance/resolve.js';
+import { effectiveInstanceRoot, prodInstanceRoot, sameInstanceRoot } from '../instance/resolve.js';
 import { createLoopFactsSource } from '../els/loop-agents.js';
 import { nexusRootDir } from '../nexus/paths.js';
 import { WorkerRegistryStore } from '../nexus/worker-registry/store.js';
@@ -53,6 +53,8 @@ import { attachRemote } from '../els/remote-attach-client.js';
 import { copyText } from '../els/pane-selection.js';
 import { parseTileGrid, TILE_GRIDS } from '../els/tile-view.js';
 import { requestEls } from '../els/client.js';
+import { createPictureReceiver, type PictureReceiver } from '../els/picture-road/receiver.js';
+import { saveAttachmentBlob } from '../boot/attachment-store.js';
 import { stateDirSourceForChild } from '../agent/identity-env.js';
 import { AUTO_ACTING_FALLBACKS, AUTO_ACTING_SEAT } from '../els/baton.js';
 import { readPipedStdin } from './piped-stdin.js';
@@ -75,7 +77,7 @@ import { listPtyManifestRowsStrict, stampPtyManifestSeat } from '../pty-shell/pt
 import { requestRemotePtyControl } from '../pty-shell/pty-control-ipc.js';
 import { desiredSha } from '../nexus/host-registry/desired-sha.js';
 import { liveLandRepo } from '../land-graph/land-repo.js';
-import { readInstalledIdentity } from './self-update.js';
+const loadSelfUpdate = () => require('./self-update.js') as typeof import('./self-update.js');
 import type { PaneState } from '../els/space.js';
 import { askHitlOnTerminal, controlledDo, controlledInput, journalControl, registerChannelCommands, registerFanoutCommands } from '../els/control-cli.js';
 import { prepareOpUpdate, readStandingApproval, revokeStandingApproval, standingApprovalPath, writeStandingApproval } from '../els/update-all-op-approval.js';
@@ -192,7 +194,7 @@ export function buildUpdateAllDeps(o: {
       const target = o.approvedTarget;
       const status = await prepareOpUpdate({
         target,
-        installedCommit: () => readInstalledIdentity().installedCommit,
+        installedCommit: () => loadSelfUpdate().readInstalledIdentity().installedCommit,
         containsTarget: (targetSha, installedSha) => {
           const root = liveLandRepo().root;
           return root !== null && spawnSync('git', ['-C', root, 'merge-base', '--is-ancestor', targetSha, installedSha], { timeout: 5_000, stdio: 'ignore' }).status === 0;
@@ -207,7 +209,7 @@ export function buildUpdateAllDeps(o: {
       });
       o.onInstallStatus?.(status);
     },
-    target: () => ({ desired: desiredSha(), installed: readInstalledIdentity().installedCommit }),
+    target: () => ({ desired: desiredSha(), installed: loadSelfUpdate().readInstalledIdentity().installedCommit }),
     list: async () => {
       const fed = federation(); // Derives and syncs targets before binding the execution snapshot.
       listedRegistry = loadHostRegistry(registryPath);
@@ -317,7 +319,7 @@ function updatePreviewAsk(approvedTarget: string | undefined): () => Promise<boo
     const answer = await federation().list();
     if (answer.exitCode !== 0) throw new Error('Seat list unavailable');
     const listing = JSON.parse(answer.message) as Parameters<typeof updatePreview>[0];
-    const identity = readInstalledIdentity();
+    const identity = loadSelfUpdate().readInstalledIdentity();
     return (await askHitlOnTerminal(HITL_TIMEOUT_MS)(updatePreview(listing, identity.installedVersion, identity.installedCommit, approvedTarget ?? ''))) === 'approve';
   };
 }
@@ -343,7 +345,7 @@ async function runLocalOnlyUpdateAll(o: { sender: () => string | null; approvedT
       // UNIDENTIFIED-TABS-OWNER: seatless stale eln tabs open `unidentified-tab-stale` incidents (owner = liaison-map update-all owner).
       for (const line of recordUnidentifiedTabIncidents(result.rows, liveUpdateAllIncidentDoor(elanousStateRoot())).lines) process.stderr.write(`els update-all: ${line}\n`);
       if (!o.json && installStatus) process.stderr.write(`${updateInstallProgress(installStatus, result.requested)}\n`);
-      if (o.json) process.stdout.write(`ELS_UPDATE_ALL_RESULT=${JSON.stringify({ ...result, desired: result.pinnedSha ?? desiredSha(), installed: result.pinnedSha ?? readInstalledIdentity().installedCommit })}\n`);
+      if (o.json) process.stdout.write(`ELS_UPDATE_ALL_RESULT=${JSON.stringify({ ...result, desired: result.pinnedSha ?? desiredSha(), installed: result.pinnedSha ?? loadSelfUpdate().readInstalledIdentity().installedCommit })}\n`);
       else process.stdout.write(`${result.reason ? `els update-all: ${updateAllReasonText(result.reason, o.sender(), process.cwd())}\n` : ''}${updateSummary(result.rows)}\n${updateResultsTable(result.rows)}\n`);
       if (!result.ok) process.exitCode = 1;
     } catch (error) {
@@ -352,7 +354,7 @@ async function runLocalOnlyUpdateAll(o: { sender: () => string | null; approvedT
     }
   };
   const door = await liveRailDoor({ kind: 'update-all', door: 'els update-all --local-only', actor: o.sender() ?? null, target: o.approvedTarget ?? null },
-    async () => { await run(); const rc = typeof process.exitCode === 'number' ? process.exitCode : 0; return { value: rc, rc, target: readInstalledIdentity().installedCommit || null }; });
+    async () => { await run(); const rc = typeof process.exitCode === 'number' ? process.exitCode : 0; return { value: rc, rc, target: loadSelfUpdate().readInstalledIdentity().installedCommit || null }; });
   if (door.refused) { process.exitCode = 1; process.stderr.write(`els update-all: rail ledger refused: ${door.reason}${door.incidentKey ? ` · incident ${door.incidentKey}` : ''}\n`); }
 }
 
@@ -418,7 +420,7 @@ function supervisorDeps(): SupervisorDeps {
   const stateRoot = elanousStateRoot();
   return {
     stateRoot,
-    isDefaultState: stateRoot === prodInstanceRoot(),
+    isDefaultState: sameInstanceRoot(stateRoot, prodInstanceRoot()),
     platform: process.platform,
     paths: supervisorPaths(stateRoot),
     serveCommand: serveCommandFor({ prefixEnv: process.env.ELANOUS_INSTALL_PREFIX, home: homedir(), exists: existsSync, execPath: process.execPath, entry: process.argv[1] }),
@@ -643,6 +645,14 @@ export function registerElsCommands(program: Command): void {
       const rows = readLines(elanousStateRoot());
       emit({ exitCode: 0, message: options.json ? JSON.stringify(rows) : lineText(rows) });
     });
+  side.command('ui').description('Check side panel UI templates')
+    .command('lint <files...>').description('Lint UI screen or component files')
+    .action(async (files: string[]) => {
+      const { runUiLint } = attachApp();
+      const result = runUiLint(files);
+      (result.code === 0 ? process.stdout : process.stderr).write(`${result.out}\n`);
+      process.exitCode = result.code;
+    });
   const panel = side.command('side').description('Change the right panel of the attached els screen');
   const changePanel = (raw: unknown): Promise<void> | void => {
     const command = sideCommand(raw);
@@ -658,11 +668,13 @@ export function registerElsCommands(program: Command): void {
   side.option('--list', 'print the panes as lines instead of opening the screen (also what a pipe gets)');
   side.option('--side', 'open with the side list shown (remembered for next time)');
   side.option('--no-side', 'open with the side list hidden (remembered for next time)');
+  side.option('--on <computer>', 'open the els screen of another computer over ssh; comes back by itself when the connection was lost');
   side.option('--skill', 'print the usage guide for coding agents (markdown) and exit');
   // ELS-SKILL: the last line of `els --help` points agents at the guide.
   side.addHelpText('after', '\nAgents: run `els --skill` for the usage guide (verbs, rules, what not to do).');
-  side.action(async (options: { list?: boolean; side?: boolean; skill?: boolean }) => {
+  side.action(async (options: { list?: boolean; side?: boolean; skill?: boolean; on?: string }) => {
     if (options.skill) { process.stdout.write(elsSkillText(skillVerbs(side))); return; }
+    if (options.on !== undefined) { process.exitCode = await (await import('../els/on-computer.js')).runElsOn(options.on); return; }
     // A second full screen inside an els pane would be a frame in a frame: say so (rc 1) before anything is started.
     if (!options.list && process.stdin.isTTY && process.stdout.isTTY && insideElsPane(process.env, elsSocketPath())) { emit({ exitCode: 1, message: NESTED_ELS_MESSAGE }); return; }
     const ready = await ensureServer(supervisorDeps());
@@ -842,7 +854,7 @@ export function registerElsCommands(program: Command): void {
       if (typeof http === 'string') { emit({ exitCode: 2, message: http }); return; }
       if (worktreeServeEntry(process.argv[1])) {
         const entry = process.argv[1] ?? '';
-        if (elanousStateRoot() === prodInstanceRoot()) {
+        if (sameInstanceRoot(elanousStateRoot(), prodInstanceRoot())) {
           emit({ exitCode: 1, message: `els serve: refusing to run the production els server from a worktree build (${entry}) — install first, then serve (출처: #133752 ①)` });
           process.exitCode = 1;
           return;
@@ -2129,7 +2141,7 @@ async function runAppView(sidebar: boolean | undefined, initialPane?: string, ti
   const command = elanousCommandFor({ prefixEnv: process.env.ELANOUS_INSTALL_PREFIX || process.env.ELANOUS_HOME, home: homedir(), exists: existsSync, execPath: process.execPath, entry: process.argv[1] });
   const [executable, ...entryArgs] = command;
   const prepare = (sha: string): Promise<boolean> => new Promise(resolve => {
-    if (!executable) { resolve(false); return; }
+    if (!executable || pictures?.busy()) { resolve(false); return; }   // a picture on its way is no idle view
     execFile(executable, [...entryArgs, '--version'], { timeout: policy.timeoutMs }, (error, stdout) =>
       resolve(!error && stdout.trim().split(/\s+/u).at(-1) === sha));
   });
@@ -2150,6 +2162,19 @@ async function runAppView(sidebar: boolean | undefined, initialPane?: string, ti
   };
   // ELS-SLOW-LINE-LATEST-FRAME: one write at a time, confirmed by the terminal itself — nothing piles up in ssh.
   const line = openSlowLine((event, data) => debug.log('els', event, data));
+  // TERMINAL-PICTURE-ROAD: only for a person on another computer. Here a pasted picture is already a file of this computer.
+  const pictures: PictureReceiver | undefined = process.env.SSH_CONNECTION ? createPictureReceiver({
+    computer: hostname(),
+    write: (text) => { process.stdout.write(text + pictures!.offer); },
+    save: async (blob, filename) => {
+      const saved = await saveAttachmentBlob({ blob, filename, from: 'terminal' });
+      if (!saved.ok) throw new Error(`${saved.reason} ${saved.detail ?? ''}`);
+      return saved.entry.path;
+    },
+    target: () => app.pasteTarget(),
+    paste: (target, path) => app.pastePath(target, path),
+    log: (event, data) => debug.log('els', event, data),
+  }) : undefined;
   const app = attachApp().createAttachApp({
     // SIDETAB-LOOP-AGENTS-UNDER-SPACE: the side list's heartbeat rows read the trigger registry (cached ≥10 s, read-only).
     loopFacts: createLoopFactsSource(`${effectiveInstanceRoot()}/graph-trigger-registry.db`),
@@ -2180,7 +2205,7 @@ async function runAppView(sidebar: boolean | undefined, initialPane?: string, ti
     },
     // ELS-FIRST-RUN-FU3 ② · ELS-APP-RENDER-SINGLE-FRAME: an unchanged screen writes nothing; otherwise only the changed
     // rows, as one write inside a DEC 2026 synchronized update.
-    write: createAppFrameWriter((text) => { process.stdout.write(text); }, line),
+    write: createAppFrameWriter((text) => { process.stdout.write(pictures ? text + pictures.offer : text); }, line),
     size: () => ({ cols: process.stdout.columns || 80, rows: process.stdout.rows || 24 }),
     cwd: process.cwd(),
     buildLabel: ownBuildLabel(),
@@ -2201,7 +2226,9 @@ async function runAppView(sidebar: boolean | undefined, initialPane?: string, ti
     ...(tile ? { tile } : { stageWatch: orchestrationStageWatch }),
   });
   const onKey = (chunk: Buffer): void => {
-    const text = decodeKeys(chunk);
+    const decoded = decodeKeys(chunk);
+    const text = pictures ? pictures.keys(decoded) : decoded;
+    if (!text) return;
     const typed = line ? line.keys(text, (late) => app.key(late)) : text;
     if (typed) app.key(typed);
   };
@@ -2216,6 +2243,7 @@ async function runAppView(sidebar: boolean | undefined, initialPane?: string, ti
   const unpublish = line ? publishLine(elanousStateRoot(), line, process.env.SSH_CONNECTION ? 'els over ssh' : 'els here', (error) => debug.log('els', 'line-publish-failed', { error: String(error) })) : undefined;
   void app.start(initialPane);
   return app.done.then(async ({ code, message, relaunch }) => {
+    await pictures?.leave(2_000);
     await line?.settle(1_000);
     unpublish?.();
     process.stdin.off('data', onKey);

@@ -24,3 +24,18 @@
     - src/ux-sim/sim-world/supervisors/review-loop*
   tests:
     - src/ux-sim/sim-world/supervisors/review-loop.test.ts
+# The road the clock starts every night (release-rocket). 12-31 #65586: a repair changed a file the release reads, and none of the
+# release's own tests ran before it landed. About 40 seconds on a server. scripts/land-global-checks.ts holds the same six files.
+- inputs:
+    - scripts/announce-loop/**
+    - src/release-loop/**
+    - graphs/release-rocket/**
+    - graphs/policies/release-*.yaml
+    - src/cli/release-graph-cli*.ts
+  tests:
+    - src/release-loop/release-graph-exec.test.ts
+    - src/release-loop/release-graph-quick-surgery.test.ts
+    - src/cli/release-graph-cli.test.ts
+    - src/release-loop/cut-commit.test.ts
+    - src/release-loop/desktop-before-publish.test.ts
+    - src/release-loop/release-notes-brain.sim.test.ts

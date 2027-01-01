@@ -7,10 +7,10 @@ function memoryStorage(seed: Record<string, string> = {}) {
   return { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => { map.set(k, v); }, removeItem: (k: string) => { map.delete(k); }, map };
 }
 
-test('policy comes from the desktop layout pack and makes the default larger than 1', () => {
+test('policy comes from the desktop layout pack and starts at 100 %', () => {
   const p = uiScalePolicy();
-  // 출처: #44153 DESKTOP-UI-SCALE — the default enlarges (> 100%), graphs/policies/desktop-layout.yaml ui_scale.default
-  expect(p.defaultScale).toBeGreaterThan(1);
+  // 출처: DESIGN.md «Typography» — 14 px text at 100 % (the CEO 12-28: the letters were too large at 112.5 %).
+  expect(p.defaultScale).toBe(1);
   expect(p.min).toBeLessThan(p.defaultScale);
   expect(p.max).toBeGreaterThan(p.defaultScale);
   expect(p.storageKey).toContain('uiScale');

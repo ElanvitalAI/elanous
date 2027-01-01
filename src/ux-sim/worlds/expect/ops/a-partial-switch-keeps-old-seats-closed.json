@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/A-PARTIAL-SWITCH-KEEPS-OLD-SEATS-CLOSED": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Heartbeat establishes federation scope before partial promotion."
+    }
+  }
+}

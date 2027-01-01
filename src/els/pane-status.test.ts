@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { paneStateFromScreen } from '../maturity/desktop-overview.js';
 import { formatPaneStatus, paneStatus } from './pane-status.js';
 
 // ELS-PANE-STATUS literals: screens as the els server's PTY renders them (eln working row · prompt · exited · no PTY).
@@ -124,4 +125,17 @@ test('shell echoes cannot raise a block, and a program can ask without an agent 
       { state: 'blocked', waitsFor: 'question', reason: 'screen: Which destination?' },
     ]);
   }
+});
+
+test('Codex asking about its own update is a question of its own: nobody types into it, and it is no approval', () => {
+  const read = (rows: string[]) => paneStatus({ pane: 'c', alive: true, exited: false, screen: rows.join('\n'), lastOutputAt: now - 90_000, now, kind: 'codex' });
+  const menu = ['  Update available · 0.173.0 → 0.180.0', '  Release notes: https://github.com/openai/codex/releases/latest', '', '› 1. Update now (runs `brew upgrade --cask codex`)', '  2. Skip', '  3. Skip until next version', '', '  enter continue · esc skip'];
+  // «approval» keeps every machine from typing; `asksUpdate` is the word for the person.
+  expect(read(menu)).toMatchObject({ state: 'blocked', waitsFor: 'approval', asksUpdate: true });
+  expect(paneStateFromScreen(read(menu), false).state).toBe('asks-update');
+  // The same words in a talk, and a real approval, stay what they are.
+  const run = ['  Would you like to run the following command?', '', '› 1. Yes', '  2. No', '', '  enter to confirm · esc to cancel'];
+  expect(paneStateFromScreen(read(run), false).state).toBe('needs-approval');
+  expect(read(['Update available is what the file says.', ...run]).asksUpdate).toBeUndefined();
+  expect(read(['  Update available · 0.173.0 → 0.180.0', '', '› Ask Codex to do anything']).asksUpdate).toBeUndefined();
 });

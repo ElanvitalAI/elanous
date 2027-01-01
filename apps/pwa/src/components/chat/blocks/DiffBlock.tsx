@@ -14,8 +14,8 @@ type Block = Extract<ChatBlock, { kind: 'tool_diff' }>;
 type HunkLine = Block['hunks'][number]['lines'][number];
 
 const LINE_TONE: Record<HunkLine['kind'], string> = {
-  add: 'bg-emerald-500/10 text-emerald-300',
-  del: 'bg-rose-500/10 text-rose-300',
+  add: 'bg-success/10 text-success',
+  del: 'bg-destructive/10 text-destructive',
   ctx: 'text-muted-foreground',
 };
 
@@ -73,16 +73,16 @@ export function DiffBlock({ block, preview = false }: { block: Block; preview?: 
         <span aria-hidden="true">⌥</span>
         <span className="font-semibold truncate">{block.filePath}</span>
         {block.language && (
-          <span className="text-[10px] text-muted-foreground">
+          <span className="text-[11px] text-muted-foreground">
             ·{block.language}
           </span>
         )}
-        <span className="ml-auto flex items-center gap-1.5 text-[10px]">
+        <span className="ml-auto flex items-center gap-1.5 text-[11px]">
           {adds > 0 && (
-            <span className="text-emerald-300">+{adds}</span>
+            <span className="text-success">+{adds}</span>
           )}
           {dels > 0 && (
-            <span className="text-rose-300">-{dels}</span>
+            <span className="text-destructive">-{dels}</span>
           )}
           <span className="text-muted-foreground">
             {hunkCount} hunk{hunkCount === 1 ? '' : 's'}
@@ -105,7 +105,7 @@ export function DiffBlock({ block, preview = false }: { block: Block; preview?: 
               data-elanous-hunk-index={hi}
               className="border-t border-border/40 first:border-t-0"
             >
-              <div className="px-2 py-0.5 text-[10px] text-muted-foreground bg-muted/30">
+              <div className="px-2 py-0.5 text-[11px] text-muted-foreground bg-muted/30">
                 @@ -{hunk.oldStart},{hunk.oldLines} +{hunk.newStart},
                 {hunk.newLines} @@
               </div>

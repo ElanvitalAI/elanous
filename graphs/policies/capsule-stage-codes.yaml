@@ -19,7 +19,7 @@ codes:
     host/fetch-lock: 'fetch lock|shallow\.lock|cannot lock ref'
     host/unreachable: 'not[- ]ready|unreachable or unavailable'
   S3:
-    launch/spot-refused: 'spot launch refused: (Error: )?(head-mismatch|invalid implement base)'
+    launch/spot-refused: 'spot launch refused: (Error: )?(head-mismatch|invalid implement base|repair target #[0-9]+: the PR could not be read)'
     launch/contract-refused: 'contract-refused'
     launch/entrance-missing: 'ELANOUS_HARNESS_ENTRANCE missing'
     launch/env-dropped: 'env dropped'

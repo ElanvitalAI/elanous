@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SILENT-TURN-CLOCKS": {
+      "expect": "green",
+      "reason": "Synthetic relay turns survive legacy clocks and obey the policy deadline.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

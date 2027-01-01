@@ -5,6 +5,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { DaemonContext } from '@/components/providers/DaemonProvider';
 import { _resetSessionsServiceSingletonForTest, getSessionsService } from '@/lib/sessions-service';
+import { LeftMenuContext } from '@/lib/left-menu';
 import { ChatConversationList } from './ChatConversationList';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -34,7 +35,7 @@ const cards = [
 ];
 const projects = [{ id: 'alpha', name: 'alpha-site' }, { id: 'beta', name: 'beta-api' }];
 
-async function mount(search: string, stored: Record<string, string> = {}) {
+async function mount(search: string, stored: Record<string, string> = {}, menu = false, facts = { projects, cards }) {
   const store = new Map(Object.entries(stored));
   const assigned: string[] = [];
   const patched: string[] = [];
@@ -53,7 +54,7 @@ async function mount(search: string, stored: Record<string, string> = {}) {
   }) });
   window.addEventListener('elanous:terminal-panes', (event) => events.push({ type: event.type, detail: (event as CustomEvent).detail }));
   const client = { fetchJson: async (path: string) => {
-    if (path === '/v1/projects') return { projects };
+    if (path === '/v1/projects') return { projects: facts.projects };
     if (path === '/v1/usage') return { ok: true, rows: [] };
     if (path === '/v1/desktop/terminal-status') return { terminals: [
       { terminalId: 'split-c', alive: true, lastOutputAt: Date.now() },
@@ -61,23 +62,45 @@ async function mount(search: string, stored: Record<string, string> = {}) {
       { terminalId: 'split-a', alive: true, lastOutputAt: Date.now() - 60_000 },
       { terminalId: 'split-e', alive: false, lastOutputAt: 0 },
     ] };
-    return { sessions: cards };
+    return { sessions: facts.cards };
   }, fetchResponse: async (path: string, init?: RequestInit) => {
+    if (path.startsWith('/v1/events')) return new Response(new ReadableStream()); // the live line stays open and says nothing
     patched.push(`${init?.method ?? 'GET'} ${path} ${String(init?.body ?? '')}`);
     return new Response('{"ok":true}', { status: 200, headers: { 'content-type': 'application/json' } });
   }, sessionStoreEventsUrl: () => '' };
   const selected: string[] = [];
   const daemon = { client: client as never, config: { baseUrl: '', token: '', provider: '' }, sessionId: 'b1', setSessionId: (id: string) => selected.push(id), setConfig: () => {} };
-  await act(async () => { tree = create(<DaemonContext.Provider value={daemon}><ChatConversationList /></DaemonContext.Provider>); });
+  await act(async () => { tree = create(<DaemonContext.Provider value={daemon}><LeftMenuContext.Provider value={menu ? { open: true, listPlace: null, footPlace: null } : null}><ChatConversationList {...(menu ? { desktopMode: 'chat' as const } : {})} /></LeftMenuContext.Provider></DaemonContext.Provider>); });
   await act(async () => { await getSessionsService(client as never).forceRefresh(); });
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-  return { store, assigned, selected, events, patched };
+  return { store, assigned, selected, events, patched, refresh: async () => { await act(async () => { await getSessionsService(client as never).forceRefresh(); }); } };
 }
 
 const groupSections = () => tree!.root.findAll((node) => node.type === 'section' && node.props['data-elanous-chat-group'] !== undefined);
 const titlesIn = (section: ReturnType<typeof groupSections>[number]) =>
   section.findAll((node) => node.type === 'span' && node.props.className === 'block truncate text-sm font-medium').map((node) => node.children.join(''));
 const button = (label: string) => tree!.root.find((node) => node.type === 'button' && node.props['aria-label'] === label);
+
+test('project status follows live turns rather than recent messages', async () => {
+  const liveCards: Array<(typeof cards)[number] & { turn?: 'running' | 'waiting-for-you' | null }> = cards.map((card) => ({ ...card, turn: null }));
+  const { refresh } = await mount('?project=beta', {}, true, { projects, cards: liveCards });
+  const status = (name: string) => groupSections().find((section) => section.props['aria-label'] === name)!
+    .find((node) => node.props['data-elanous-project-status'] !== undefined).props['data-elanous-project-status'];
+  expect(status('alpha-site')).toBe('idle');
+  liveCards[0]!.turn = 'running';
+  await refresh();
+  expect(status('alpha-site')).toBe('working');
+  liveCards[1]!.turn = 'running';
+  liveCards[0]!.turn = null;
+  await refresh();
+  expect(status('alpha-site')).toBe('working');
+  liveCards[1]!.turn = 'waiting-for-you';
+  await refresh();
+  expect(status('alpha-site')).toBe('Needs your answer');
+  liveCards[1]!.turn = null;
+  await refresh();
+  expect(status('alpha-site')).toBe('idle');
+});
 
 test('on a project page the project leads and stays open; chats are newest first under each project', async () => {
   await mount('?project=beta');
@@ -197,15 +220,26 @@ test('DESKTOP-AGENT-DROPDOWN: New terminal shows the agent menu at once (icons, 
   expect(tree!.root.findAll((n) => n.props['data-agent-menu'] !== undefined).length).toBe(0);
 });
 
-test('DESKTOP-AGENT-DROPDOWN: the menu takes 1–5, Enter (the last pick) and Esc', async () => {
+test('DESKTOP-AGENT-DROPDOWN: the menu takes its number keys, Enter (the last pick) and Esc', async () => {
   const { events } = await mount('?project=beta');
   const open = async () => act(async () => tree!.root.find((n) => n.type === 'button' && n.props['data-new-terminal-menu-button'] !== undefined).props.onClick());
   const key = async (k: string) => act(async () => tree!.root.find((n) => n.props['data-agent-menu'] !== undefined).props.onKeyDown({ key: k, metaKey: false, ctrlKey: false, altKey: false, preventDefault() {} }));
+  await open();
+  const items = tree!.root.findAll((n) => n.type === 'button' && n.props['data-agent-menu-item'] !== undefined);
+  expect(items.map((item) => [item.props['data-agent-menu-item'], item.props.disabled, item.findAllByType('kbd').map((kbd) => kbd.children.join(''))])).toEqual([
+    ['claude', false, ['1']], ['codex', false, ['2']], ['agy', true, []], ['eln', false, ['3']], ['shell', false, ['4']],
+  ]);
+  await key('1');
+  await open(); await key('2');
+  await open(); await key('3');
   await open(); await key('4');
-  await open(); await key('Escape');
+  await open(); await key('5'); // no fifth installed launcher: keep the menu open and dispatch nothing
+  expect(events.map((e) => (e.detail as { launcher?: string }).launcher)).toEqual(['claude', 'codex', 'eln', 'shell']);
+  expect(tree!.root.findAll((n) => n.props['data-agent-menu'] !== undefined).length).toBe(1);
+  await key('Escape');
   expect(tree!.root.findAll((n) => n.props['data-agent-menu'] !== undefined).length).toBe(0);
   await open(); await key('Enter'); // nothing remembered in this test storage → the first installed one (Claude Code)
-  expect(events.map((e) => (e.detail as { launcher?: string }).launcher)).toEqual(['eln', 'claude']);
+  expect(events.map((e) => (e.detail as { launcher?: string }).launcher)).toEqual(['claude', 'codex', 'eln', 'shell', 'claude']);
 });
 
 // DESKTOP-NEW-PROJECT (§5g) — «New project» sits under New terminal; a chat's ⋯ menu moves it to another project.
@@ -223,4 +257,24 @@ test('a chat moves to another project from its menu (PATCH projectId) and regrou
   expect(groupSections().map((s) => [s.props['aria-label'], titlesIn(s)])).toEqual([
     ['beta-api', []], ['alpha-site', ['Alpha pricing', 'Alpha landing page', 'Beta bug triage']], ['No project', ['Loose question']],
   ]);
+});
+
+test('in the left menu every conversation is one whole line, the head is one row, and the search opens from its icon', async () => {
+  await mount('', {}, true, { projects: [], cards: cards.filter((card) => card.id === 'n1') });
+  const all = (test: (props: Record<string, unknown>) => boolean) => tree!.root.findAll((node) => typeof node.type === 'string' && test(node.props));
+  expect(all((props) => props['data-elanous-chat-scroll'] !== undefined)[0]!.props.style).toEqual({ height: 'round(down, 100%, 28px)' });
+  const chat = all((props) => String(props.title ?? '').startsWith('Loose question · '))[0]!;
+  expect(chat.props.className).toContain('h-7');
+  expect(chat.props.title).toContain('1 messages');
+  // «No project» alone has no line of its own; the group keeps its name for a screen reader.
+  expect(groupSections().map((s) => s.props['aria-label'])).toEqual(['No project']);
+  expect(all((props) => props['aria-label'] === 'Collapse No project')).toHaveLength(0);
+  const field = () => all((props) => props.type === 'search');
+  expect(field()).toHaveLength(0);
+  await act(async () => button('Search chats').props.onClick());
+  expect(field()).toHaveLength(1);
+  await act(async () => field()[0]!.props.onChange({ target: { value: 'nothing like it' } }));
+  expect(all((props) => String(props.title ?? '').startsWith('Loose question'))).toHaveLength(0);
+  await act(async () => button('Search chats').props.onClick());
+  expect(all((props) => String(props.title ?? '').startsWith('Loose question'))).toHaveLength(1);
 });

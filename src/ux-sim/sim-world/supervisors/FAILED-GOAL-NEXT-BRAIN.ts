@@ -64,7 +64,10 @@ async function runConductorWorld(
     id: goalId, title: goalId, version: 'sim', kind: 'implement', world: 'ops', priority: 'P0',
     route: 'goal', done: '', why: '', status: 'verified', attempts: 0, at: now.toISOString(), triedHosts: [], goal: 'Edit.',
   };
-  writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { [goalId]: goal }, batches: {}, pregates: {} }));
+  // A single failed goal is not a fleet-wide outage: include prior fleet work in the
+  // denominator so the mass-case hold does not mask this scene's brain retry.
+  const batches = { history: { id: 'history', state: 'done', goals: Array.from({ length: 10 }, (_, i) => `past-${i}`) } };
+  writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { [goalId]: goal }, batches, pregates: {} }));
   writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: 'sim-run', paths: { local: { implement: capsule ? 'capsule' : 'mission' }, spot: { implement: 'mission' } }, limited: {} }));
 
   const launchedMissions: string[] = [];

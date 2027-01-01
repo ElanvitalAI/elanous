@@ -1,15 +1,19 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { opsNumber } from '../../kit/ops-values/reader.js';
 import { readJson, writeJsonAtomic } from '../../kit/homeostasis/ledger.js';
 
 /** MAIN-WEB-BUILD-CHECK: the web screen is built from a clean copy of main, because no landing check builds it on the gate hosts.
  *  On 12-22 main could not build it from 07:23 KST and a new host's install was the first to say so, six hours later. */
+/** One server's red of one commit. `log` = its last lines and the state of the server · `unmeasured` = our clock ended the build on that server: that says nothing about the commit. */
+export interface BuildRed { host: string; at: string; seconds: number; log: string; unmeasured?: true }
+/** What is known of `head` before this round, and who hears a first red. */
+export interface BuildAsk { before?: readonly BuildRed[]; red?(red: BuildRed): void }
 export interface WebBuildIo {
   /** Files between two commits; null = the range cannot be read. */
   changed(from: string, to: string): string[] | null;
   /** Build `head` from a clean copy on a gate host. Undefined = it did not run (no host, no connection, timeout). */
-  build(head: string): Promise<{ rc: number; out: string; startFailures?: { host: string; error: string; command?: string }[] } | undefined>;
+  build(head: string, ask?: BuildAsk): Promise<{ rc: number; out: string; reds?: BuildRed[]; startFailures?: { host: string; error: string; command?: string }[] } | undefined>;
   /** First-parent landings, oldest first, excluding the good commit. */
   commits?(from: string, to: string): { commit: string; title: string }[] | null;
   /** Whether the landings between the two let the screen reach files it did not reach before; null when it cannot be read. */
@@ -17,7 +21,7 @@ export interface WebBuildIo {
   clock(): Date;
 }
 /** `broken`: the last time main could not build its screen: after `after` (the last one that built) or from `from` (the first seen red), up to `until`. */
-export interface WebBuildRow { startFailures?: { host: string; error: string; command?: string }[]; commit: string; at: string; ok: boolean; /** when it first failed */ since?: string; broken?: { after?: string; from?: string; until?: string }; first?: { commit: string; pr: number | null }; between?: { good: string; bad: string } }
+export interface WebBuildRow { /** the servers that said red of `commit` */ reds?: BuildRed[]; /** the commit whose red opened `broken` */ opened?: string; startFailures?: { host: string; error: string; command?: string }[]; commit: string; at: string; ok: boolean; /** when it first failed */ since?: string; broken?: { after?: string; from?: string; until?: string }; first?: { commit: string; pr: number | null }; between?: { good: string; bad: string } }
 /** MAIN-DESKTOP-BUILD-CHECK: the desktop program is built beside the web screen, into a row of its own. On 12-24 main could not build it and
  *  nothing said so. Servers do not install it, so its row never changes what the rail installs; the release cut reads it. */
 export type MainBuild = 'web' | 'desktop' | 'start';
@@ -51,19 +55,19 @@ export function desktopBuilt(root: string, sha: string, isAncestor: (older: stri
 export function webBuildDue(root: string, head: string, io: Pick<WebBuildIo, 'changed' | 'clock' | 'reaches'>, what: MainBuild = 'web'): boolean {
   const last = readJson<WebBuildRow>(webBuildPath(root, what));
   if (!last?.commit) return true;
-  if (last.commit === head) return false;
+  const waited = +io.clock() - Date.parse(last.at) >= opsNumber('main-red.yaml#web_build_min', root) * 60_000;
+  if (last.commit === head) return !last.ok && waited; // a red is asked once more: its green closes the range again
   const files = io.changed(last.commit, head);
   if (what === 'start') return !files || files.some(f => /^(?:src|bin|scripts|graphs|apps)\/|^package\.json$|^bun\.lock$/u.test(f));
   if (!files || files.some(f => (what === 'desktop' ? /^apps\/desktop\//u : /^apps\/(?:pwa|desktop)\//u).test(f))) return true;
   const shared = files.some(f => /^(?:src|scripts|graphs)\/|^package\.json$|^bun\.lock$/u.test(f));
   if (what === 'desktop') return shared;
-  const waited = +io.clock() - Date.parse(last.at) >= opsNumber('main-red.yaml#web_build_min', root) * 60_000;
   return shared && (!last.ok || waited || io.reaches?.(last.commit, head) === true);
 }
 
 const WEB_BUILD_DONE = 'Make the web screen of main build again: `bun install --frozen-lockfile --cwd apps/pwa && cd apps/pwa && bun run build` ends with 0. '
   + 'Repair what the web screen imports, and do not take the screen out of the build. Add the case to a *.test.ts beside the file you repair. If it already builds on main, say so with the commit.';
-const DESKTOP_BUILD_DONE = 'Make the desktop program of main build again: `bun install --frozen-lockfile && bun install --frozen-lockfile --cwd apps/desktop && cd apps/desktop && bun run build:main` ends with 0 in a clean copy. '
+const DESKTOP_BUILD_DONE = 'Make the desktop program of main build again: `bun install --frozen-lockfile && bun install --frozen-lockfile --cwd apps/desktop && cd apps/desktop && bun run build:main && bun scripts/boot-smoke.ts dist/main.js` ends with 0 in a clean copy. '
   + 'Repair what the desktop program imports or its list of dependencies, and do not take the feature out of the program. Add the case to a *.test.ts beside the file you repair. If it already builds on main, say so with the commit.';
 const BUILDS = {
   web: { what: 'web-build', line: 'Main cannot build the web screen', built: 'web screen builds at ', done: WEB_BUILD_DONE },
@@ -75,11 +79,76 @@ const KILLED = 128; // not-policy: shell exits from signals are unmeasured
 let search: Promise<void> | undefined;
 /** The search for the first bad landing that runs now, for a caller that needs its end. */
 export const firstBadSearch = (): Promise<void> => search ?? Promise.resolve();
-const running = { web: false, desktop: false, start: false }, retryAt = { web: 0, desktop: 0, start: 0 };
+const running = { web: false, desktop: false, start: false }, retryAt = new Map<string, number>();
+type UnmeasuredBuildState = { since: string; head: string; notifiedAt?: string };
+const unmeasuredBuildPath = (root: string, what: MainBuild) => join(root, 'land-rail', `${what}-build-unmeasured.json`);
+
+/** RED-NEEDS-TWO-SERVERS. 1 January 12:32: one busy server needed more than five minutes for the screen, twice. Its time-out was written as «main
+ *  cannot build», and an install was refused; the same commit built on another server. One red is a question, not an answer: it stands here with the
+ *  server, its seconds and its last lines, and the next server is asked. A server that ran out of time has measured nothing. */
+export const buildAskedPath = (root: string, what: MainBuild) => join(root, 'land-rail', `${what}-build-asked.json`);
+const askedAgain = (root: string, what: MainBuild, head: string): BuildRed[] => { const row = readJson<{ commit: string; reds: BuildRed[] }>(buildAskedPath(root, what)); return row?.commit === head ? row.reds : []; };
+const REDS = 2, ASK = 3, LOG_LINES = 15; // not-policy: two different servers say red; after three without a verdict the round ends
+/** Only a clock of ours counts as «the server had no time»: `timeout` (exit 124), or the line with which the screen builder ends its own last attempt
+ *  (apps/pwa/scripts/static-generation.ts). A word such as ETIMEDOUT or ENOMEM inside the output proves nothing: a real fault can carry it. */
+const OUR_CLOCK = 124, BUILDER_ENDED = /^(?:error: )?PWA screen build attempt \d+ timed out after \d+ms; keeping /mu; // not-policy: the exit code of coreutils `timeout`
+const ranOut = (verdict: { rc: number; out: string }): boolean => verdict.rc === OUR_CLOCK || BUILDER_ENDED.test(verdict.out);
+export const redConfirmed = (reds: readonly BuildRed[]): boolean => {
+  return new Set(reds.filter(r => !r.unmeasured).map(r => r.host)).size >= REDS;
+};
+
+/** Ask the servers in order until one builds the commit, or enough different ones say it does not. Undefined = neither happened. */
+export async function buildOnPool(hosts: readonly string[], runOnHost: (host: string) => Promise<{ out: string }>, ask: BuildAsk = {}): Promise<{ rc: number; out: string; reds?: BuildRed[] } | undefined> {
+  const reds = [...ask.before ?? []], said = (host: string) => reds.some(r => r.host === host && !r.unmeasured), all = [...new Set(hosts)], started = reds.length;
+  for (const host of [...all.filter(h => !said(h)), ...all.filter(said)]) {
+    if (reds.length - started >= ASK) break;
+    try {
+      const from = Date.now(), verdict = webBuildVerdict((await runOnHost(host)).out);
+      if (!verdict || verdict.rc >= KILLED) continue;
+      if (verdict.rc === 0) return verdict;
+      if (said(host)) continue; // the same server again confirms nothing
+      const red: BuildRed = { host, at: new Date().toISOString(), seconds: Math.round((Date.now() - from) / 1000), log: verdict.out.trim().split('\n').slice(-LOG_LINES).join('\n').slice(-2000), ...(ranOut(verdict) ? { unmeasured: true as const } : {}) };
+      reds.push(red);
+      ask.red?.(red);
+      if (redConfirmed(reds)) return { ...verdict, out: `${reds.filter(r => !r.unmeasured).map(r => r.host).join(', ')} say red. ${verdict.out}`, reds };
+    } catch { /* try the next server in the pool */ }
+  }
+  return undefined;
+}
+
+async function noteUnmeasuredBuild(root: string, what: MainBuild, head: string, now: Date): Promise<void> {
+  if (what === 'start') return;
+  const file = unmeasuredBuildPath(root, what), at = now.toISOString();
+  const prior = readJson<UnmeasuredBuildState>(file);
+  const since = prior?.since ?? at;
+  let notifiedAt = prior?.notifiedAt;
+  const limitMs = opsNumber('main-red.yaml#build_unmeasured_min', root) * 60_000;
+  if (!notifiedAt && +now - Date.parse(since) >= limitMs) {
+    try {
+      const { openMsgStore } = await import('../../msg/msg-store.js'), { appendOnce } = await import('../../msg/append-once.js');
+      mkdirSync(join(root, 'msg'), { recursive: true });
+      const mail = openMsgStore(join(root, 'msg', 'messages.db'));
+      try {
+        appendOnce(mail, `main-${what}-unmeasured:${since}`, () => ({
+          from: 'TRAIN-MANAGER', to: 'OP', intent: 'alert', needsAck: true, refs: [`main-${what}-build`],
+          body: askedAgain(root, what, head).length
+            ? `The ${what} build of ${head.slice(0, 12)} has no verdict since ${since}: ${askedAgain(root, what, head).map(r => `${r.host} ${r.unmeasured ? 'ran out of time' : 'said red alone'} (${r.seconds} s)`).join(', ')}. Main is not called broken. The last lines: ${buildAskedPath(root, what)}`
+            : `No server answered for the ${what} build of main since ${since} (head ${head.slice(0, 12)}).`,
+        }));
+        notifiedAt = at;
+      } finally { mail.close(); }
+    } catch (error) { console.error(`Main ${what} build unmeasured OP alert will retry`, error); }
+  }
+  mkdirSync(join(root, 'land-rail'), { recursive: true });
+  writeJsonAtomic(file, { since, head, ...(notifiedAt ? { notifiedAt } : {}) } satisfies UnmeasuredBuildState);
+}
+
 /** One build of each at a time, beside the main check and never in its lock: a red build must not hold landings back. */
 export async function checkMainWebBuild(root: string, head: string, io: WebBuildIo, what: MainBuild = 'web'): Promise<'skipped' | 'unmeasured' | 'green' | 'red'> {
-  if (running[what] || +io.clock() < retryAt[what]) return 'skipped';
+  const retryKey = `${root}:${what}`;
+  if (running[what] || +io.clock() < (retryAt.get(retryKey) ?? 0)) return 'skipped';
   if (!webBuildDue(root, head, io, what)) {
+    rmSync(unmeasuredBuildPath(root, what), { force: true });
     // Nothing the desktop program is made from changed, so this commit builds as the last one did: the release cut may take it.
     const last = readJson<WebBuildRow>(webBuildPath(root, what));
     if (what === 'desktop' && last?.ok && last.commit !== head) writeJsonAtomic(webBuildPath(root, what), { ...last, commit: head } satisfies WebBuildRow);
@@ -87,15 +156,28 @@ export async function checkMainWebBuild(root: string, head: string, io: WebBuild
   }
   running[what] = true;
   try {
-    const run = await io.build(head);
-    retryAt[what] = run || what === 'start' ? 0 : +io.clock() + 10 * 60_000;
-    if (!run || (what === 'start' && run.rc >= KILLED)) return 'unmeasured';
+    const before = askedAgain(root, what, head), heard = [...before];
+    const run = await io.build(head, { before, red: red => {
+      heard.push(red);
+      mkdirSync(join(root, 'land-rail'), { recursive: true });
+      writeJsonAtomic(buildAskedPath(root, what), { commit: head, state: redConfirmed(heard) ? 'red' : 'asked again', reds: heard });
+    } });
+    if (run?.rc === 0 && heard.length) writeJsonAtomic(buildAskedPath(root, what), { commit: head, state: 'builds elsewhere', reds: heard });
+    retryAt.set(retryKey, run || what === 'start' ? 0 : +io.clock() + 10 * 60_000);
+    if (!run || (what === 'start' && run.rc >= KILLED)) {
+      await noteUnmeasuredBuild(root, what, head, io.clock());
+      return 'unmeasured';
+    }
+    rmSync(unmeasuredBuildPath(root, what), { force: true });
     const ok = run.rc === 0;
     mkdirSync(join(root, 'land-rail'), { recursive: true });
     const last = readJson<WebBuildRow>(webBuildPath(root, what)), at = io.clock().toISOString();
     const prior = last ? brokenRange(last) : undefined;
-    const broken = ok ? prior && { until: head, ...prior } : last && !last.ok ? prior : last ? { after: last.commit } : { from: head };
-    const row: WebBuildRow = { commit: head, at, ok, ...(what === 'start' && run.startFailures ? { startFailures: run.startFailures } : {}), ...(ok ? {} : { since: last && !last.ok ? last.since ?? last.at : at }), ...(broken ? { broken } : {}),
+    // The very commit whose red opened the range builds: there never was one.
+    const neverBroken = ok && !!last && !last.ok && last.opened === head;
+    const broken = neverBroken ? undefined : ok ? prior && { until: head, ...prior } : last && !last.ok ? prior : last ? { after: last.commit } : { from: head };
+    const opened = ok ? undefined : last && !last.ok ? last.opened : head;
+    const row: WebBuildRow = { commit: head, at, ok, ...(opened ? { opened } : {}), ...(!ok && run.reds ? { reds: run.reds } : {}), ...(what === 'start' && run.startFailures ? { startFailures: run.startFailures } : {}), ...(ok ? {} : { since: last && !last.ok ? last.since ?? last.at : at }), ...(broken ? { broken } : {}),
       ...(!ok && last && !last.ok && last.first ? { first: last.first } : {}),
       ...(!ok && last && !last.ok && last.between ? { between: last.between } : {}) };
     writeJsonAtomic(webBuildPath(root, what), row);
@@ -153,14 +235,17 @@ export const RUN_ON_MAIN_COPY = [
 export const WEB_BUILD_SCRIPT = [
   'export PATH="$HOME/.bun/bin:$PATH"; d=$(mktemp -d /tmp/web-build.XXXXXX) || exit 0; trap \'rm -rf "$d"\' EXIT; cd "$d" || exit 0',
   'tar xf - && git init -q . && bun install --frozen-lockfile >i.log 2>&1 && bun install --frozen-lockfile --cwd apps/pwa >>i.log 2>&1 || { tail -5 i.log; exit 0; }',
-  'cd apps/pwa && bun run build >../../b.log 2>&1; rc=$?; [ $rc = 0 ] && [ ! -s out/index.html ] && rc=1; tail -40 ../../b.log; echo "WEB_BUILD rc=$rc"',
+  'cd apps/pwa && bun run build >../../b.log 2>&1; rc=$?; [ $rc = 0 ] && [ ! -s out/index.html ] && rc=1; tail -40 ../../b.log; [ $rc = 0 ] || echo "SERVER $(uptime) · $(free -m 2>/dev/null | sed -n 2p) · $(df -m . | tail -1)"; echo "WEB_BUILD rc=$rc"',
 ].join('\n');
 
 /** A list of dependencies that does not match its lock file is main's own fault and a red build; any other failed download is no verdict. */
 export const DESKTOP_BUILD_SCRIPT = [
   'export PATH="$HOME/.bun/bin:$PATH" ELECTRON_SKIP_BINARY_DOWNLOAD=1; d=$(mktemp -d /tmp/desktop-build.XXXXXX) || exit 0; trap \'rm -rf "$d"\' EXIT; cd "$d" || exit 0',
   'tar xf - && git init -q . && bun install --frozen-lockfile >i.log 2>&1 && bun install --frozen-lockfile --cwd apps/desktop >>i.log 2>&1 || { tail -5 i.log; grep -q "lockfile had changes" i.log && echo "DESKTOP_BUILD rc=1"; exit 0; }',
-  'cd apps/desktop && bun run build:main >../../b.log 2>&1; rc=$?; [ $rc = 0 ] && [ ! -s dist/main.js ] && rc=1; tail -40 ../../b.log; echo "DESKTOP_BUILD rc=$rc"',
+  'cd apps/desktop && bun run build:main >../../b.log 2>&1; rc=$?; [ $rc = 0 ] && [ ! -s dist/main.js ] && rc=1; tail -40 ../../b.log',
+  // A real build then starts the program once and stops when it does not load (12-29: two hours of main that compiled and could not ship).
+  // A server without Node or without the system libraries of a window program (12-29: libatk), or a start cut off by the clock, says nothing about the program.
+  'if [ $rc = 0 ]; then bun scripts/boot-smoke.ts dist/main.js >../../s.log 2>&1; grep "^\\[boot-smoke\\] FAIL" ../../s.log | grep -vqE "runtime missing|no load mark \\(exit SIG|error while loading shared libraries" && rc=1; tail -5 ../../s.log; fi; [ $rc = 0 ] || echo "SERVER $(uptime) · $(free -m 2>/dev/null | sed -n 2p) · $(df -m . | tail -1)"; echo "DESKTOP_BUILD rc=$rc"',
 ].join('\n');
 
 /** A fresh root-only install and three real entry points. A missing host answer has no verdict. */

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-BOARDS-AS-TABS": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The shipped page lists boards and files, opens board tabs, and shows each frame using the same SVG as picture export; the studio link retains the project."
+    }
+  }
+}

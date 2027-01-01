@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "cli/APPS-CLI-LS-RM-UNDO": {
+      "expect": "green",
+      "reason": "The shipped CLI lists two member app cards; undo remains unfinished.",
+      "greenSince": "2026-12-29 APPS-CLI-LS-RM-UNDO partial"
+    }
+  }
+}

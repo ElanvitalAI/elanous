@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINMAC-CHAT-STEERING-ROUTE": {
+      "expect": "red",
+      "reason": "WINMAC-CHAT-STEERING-ROUTE: scaffolded by eln sim new — make the scene real, then flip to green (greenSince).",
+      "redReason": "scaffold: scene not implemented"
+    }
+  }
+}

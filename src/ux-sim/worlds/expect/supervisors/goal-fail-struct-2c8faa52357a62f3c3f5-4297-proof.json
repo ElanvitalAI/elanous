@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-2C8FAA52357A62F3C3F5-4297-PROOF": {
+      "expect": "green",
+      "reason": "No-change asks whether the goal is already true or impossible.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

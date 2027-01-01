@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SIX-WAYS-SAYS-THAT-ONE-IS-ENOUGH-REST-REMAINING
+    module: src/ux-sim/sim-world/fleet/six-ways-says-that-one-is-enough-rest-remaining.ts

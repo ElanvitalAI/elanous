@@ -1,0 +1,5 @@
+schema: 1
+world: pwa
+scenarios:
+  - id: CHOOSE-WHAT-STANDS-ON-MY-BUTTONS
+    module: src/ux-sim/sim-world/pwa/choose-what-stands-on-my-buttons.ts

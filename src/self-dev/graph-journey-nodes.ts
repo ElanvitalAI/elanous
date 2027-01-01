@@ -46,6 +46,7 @@ export const JOURNEY_NODE_IDS = [
   'cell-review',      // DEV-REVIEW-COMMON — 칸 완료조건 검토(cell-review@1 subgraph · 손 경로 work next 와 같은 부품)
   'pre-impl',         // DEV-REVIEW-COMMON — 구현 전 핵심/엣지 쪼개기(pre-impl@1 subgraph)
   'post-impl',        // DEV-REVIEW-COMMON — 첫 게이트 뒤 판정선 재확인(post-impl@1 subgraph · 손 경로 첫 pregate)
+  'prove-impl',       // GOAL-CONTRACT §4.2 — 구현 뒤 게이트 앞 장면 증명(prove-impl@1 subgraph)
   'stopped',
 ] as const;
 export type JourneyNodeId = typeof JOURNEY_NODE_IDS[number];

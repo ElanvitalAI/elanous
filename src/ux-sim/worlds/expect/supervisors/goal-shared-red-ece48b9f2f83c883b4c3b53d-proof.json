@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-ECE48B9F2F83C883B4C3B53D-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The real CLI coding profile and its named check retain the expected tools with Plan enabled."
+    }
+  }
+}

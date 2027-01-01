@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: JUDGE-COLLECT-CONTENDED-WALK
+    module: src/ux-sim/sim-world/judge/judge-collect-contended-walk.ts

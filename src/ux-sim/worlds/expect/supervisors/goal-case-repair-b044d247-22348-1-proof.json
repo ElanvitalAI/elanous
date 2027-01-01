@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-B044D247-22348-1-PROOF": {
+      "expect": "green",
+      "reason": "Generated and legacy undo goals ship with titles; unrelated goals are refused.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

@@ -1,3 +1,5 @@
+/** Said on every question whose yes lasts longer than one press. */
+export const TASK_YES = 'A yes counts for opening, reading and choosing on this site during this job. Sending, paying and deleting still ask each time.';
 export { BROWSER_CHAT_APPROVAL_TIMEOUT_MS } from './browser-chat-approval-policy.js';
 // English source, Korean beside it; shared by the app, daemon and screen-words.
 export const BROWSER_APPROVAL_KO: Readonly<Record<string, string>> = {
@@ -13,6 +15,13 @@ export const BROWSER_APPROVAL_KO: Readonly<Record<string, string>> = {
   'Let Elanous open {host}?': '엘라누스가 {host} 을(를) 열어도 될까요?',
   'Which browser box should sign in to {host}?': '{host}에 로그인할 브라우저 상자를 고르세요.',
   'None of these': '이 중 없음',
+  'All tabs of the AI are in use. Which one may be closed?': 'AI 가 쓰는 탭이 모두 찼어요. 어느 탭을 닫을까요?',
+  'It wants to open {host}. The tab you pick is closed; its address is kept.': '{host} 를 열려고 해요. 고른 탭은 닫히고 주소는 남아요.',
+  'waits for you': '직접 하실 차례', 'has something filled in': '적은 내용 있음', 'still busy': '아직 일하는 중', 'signed in': '로그인됨',
+  'Which saved sign-in should Elanous use for {host}?': '{host} 에 저장된 로그인이 여러 개예요. 어느 것으로 들어갈까요?',
+  'Choose a saved sign-in': '저장된 로그인 고르기',
+  'The AI sees neither the names of the accounts nor the passwords.': 'AI 는 계정 이름도 비밀번호도 보지 않습니다.',
+  'Nothing is filled in until you answer. The same question is on the computer; one answer is enough.': '답하기 전에는 아무것도 적지 않습니다. 컴퓨터에도 같은 물음이 있고, 한 곳에서만 답하면 됩니다.',
   'It is working on {sites} and asked for another site.': '지금 {sites} 에서 일하고 있고, 다른 사이트를 열려고 합니다.',
   'Open this site': '이 사이트 열기',
   'Nothing opens until you answer. The same question is on the computer; one answer is enough.': '답하기 전에는 열지 않습니다. 컴퓨터에도 같은 물음이 있고, 한 곳에서만 답하면 됩니다.',
@@ -29,6 +38,7 @@ export const BROWSER_APPROVAL_KO: Readonly<Record<string, string>> = {
   'The file selector belongs to another site.': '파일 고르는 칸이 다른 사이트의 것입니다. 파일을 전달하지 않았습니다.',
   'The page did not accept the dropped file.': '페이지가 파일을 받지 않았습니다.',
   'Payment actions need the person. No file was given.': '결제와 관련된 버튼은 직접 눌러 주세요. 파일을 전달하지 않았습니다.',
+  'Automatic download refused.': '자동 다운로드를 거부했습니다.',
   'Download timed out.': '다운로드 시간이 초과되었습니다.',
   'Download stopped.': '다운로드가 중단되었습니다.',
   'The file content or size is not allowed.': '이 파일의 내용이나 크기는 허용되지 않습니다.',
@@ -49,7 +59,8 @@ export const BROWSER_APPROVAL_KO: Readonly<Record<string, string>> = {
   'Print…': '인쇄…', 'Reopen Closed Tab': '닫은 탭 다시 열기', 'Developer Tools': '개발자 도구',
   'Site settings': '사이트 설정', 'Task Manager': '작업 관리자',
 
-  'New Tab': '새 탭', 'New Window': '새 창', 'Find in Page': '페이지에서 찾기',
+  'New Tab': '새 탭', 'New Window': '새 창', 'New Private Window': '새 비공개 창', 'Find in Page': '페이지에서 찾기',
+  'Put the browser beside the chat or the terminal': '브라우저를 대화나 터미널 옆에 두기',
   'Show Bookmarks': '북마크 보기', 'Bookmark This Page': '이 페이지 북마크',
   'History': '방문 기록', 'Downloads': '다운로드', 'Site Settings': '사이트 설정',
   'A signed-in page contains text that appears in this address.': '로그인한 페이지의 글자가 이 주소에 들어 있습니다.',
@@ -68,15 +79,20 @@ export const BROWSER_APPROVAL_KO: Readonly<Record<string, string>> = {
   'No approval card is open now. When the person asks again, click again and a new card appears.': '지금 열린 승인 카드는 없습니다. 사용자가 다시 말하면 다시 클릭해 새 카드를 띄우세요.',
   'The page changed. Nothing was clicked. Ask again.': '페이지 주소가 바뀌었습니다. 클릭하지 않았습니다. 다시 확인해 주세요.',
   'The button changed. Nothing was clicked. Ask again.': '버튼이 바뀌었습니다. 클릭하지 않았습니다. 다시 확인해 주세요.',
+  'Something else on the page lies over the button. Nothing was clicked. Close that first.': '버튼 위를 페이지의 다른 것이 덮고 있어 클릭하지 않았습니다. 덮은 것을 먼저 닫아 주세요.',
   'The fields changed. Nothing was clicked. Ask again.': '입력 값이 바뀌었습니다. 클릭하지 않았습니다. 다시 확인해 주세요.',
   'The page, button or fields changed. Nothing was clicked. Ask again.': '페이지, 버튼 또는 입력 값이 바뀌었습니다. 클릭하지 않았습니다. 다시 확인해 주세요.',
   'The approval expired. Nothing was clicked.': '승인 시간이 지났습니다. 클릭하지 않았습니다.',
   'This approval is closed. Nothing was clicked.': '이미 끝난 승인입니다. 클릭하지 않았습니다.',
   'The action was declined. Nothing was clicked.': '작업을 거절하셨습니다. 클릭하지 않았습니다.',
+  'Not saved.': '저장하지 않았습니다',
+  'The action is finished. Do not ask again unless the person requests it again.': '작업이 끝났습니다. 사용자가 다시 요청하지 않으면 다시 묻지 마세요.',
   'The action was stopped. Nothing was clicked.': '작업이 중단되었습니다. 클릭하지 않았습니다.',
   'The action could not be verified. Nothing was clicked.': '작업을 확인할 수 없어 클릭하지 않았습니다.',
   'The approval reply could not be verified. Nothing was clicked. Ask again.': '승인 응답을 확인할 수 없어 클릭하지 않았습니다. 다시 확인해 주세요.',
   'The click result could not be received. Check the page before asking again; do not repeat this click.': '클릭 결과를 받지 못했습니다. 다시 클릭하지 말고 먼저 페이지를 확인해 주세요.',
+  'The button was pressed, and the page then needed the person, who has it now. Do not press it again.': '버튼을 눌렀고, 그다음 화면은 직접 하시도록 넘겼습니다. 다시 누르지 마세요.',
+  'The button was pressed, but what came after it is not known. Look at the page; do not press it again.': '버튼은 눌렀지만 그 뒤를 확인하지 못했습니다. 다시 누르지 말고 페이지를 확인해 주세요.',
   'The person has this page now. Nothing was clicked.': '이 화면은 직접 하시도록 넘겼습니다. 클릭하지 않았습니다.',
   'An approval button in the chat is required. Nothing was clicked.': '대화의 승인 버튼을 눌러야 합니다. 클릭하지 않았습니다.',
   'The button or attached files cannot be pinned. Nothing was clicked. Ask again.': '버튼 또는 첨부 파일을 고정할 수 없어 클릭하지 않았습니다. 다시 확인해 주세요.',
@@ -94,6 +110,7 @@ export const BROWSER_APPROVAL_KO: Readonly<Record<string, string>> = {
   'Username': '사용자 이름', 'Password': '비밀번호',
   'Saved sign-in filled.': '저장된 로그인 정보를 입력했습니다.',
   'Not sent': '전송하지 않음',
+  'Waiting for you': '답을 기다립니다',
   'Waiting for the chat approval': '대화 승인 대기',
   'Approved in the chat': '대화에서 승인됨',
   'Declined in the chat': '대화에서 거절됨',
@@ -109,6 +126,11 @@ export const BROWSER_APPROVAL_KO: Readonly<Record<string, string>> = {
   'The job waits here and continues once the browser shows that sign-in is complete.': '브라우저에서 로그인이 끝난 것이 확인되면 작업이 이어집니다.',
   'I finished and pressed Done': '로그인하고 «완료»를 눌렀습니다',
   'Run this action?': '이 작업을 실행할까요?',
+  'Nothing opens until you answer, here or on the computer. A yes also counts for reading and choosing on this site during this job.': '여기나 컴퓨터에서 답하기 전에는 아무것도 열리지 않습니다. 허락하면 이 일을 하는 동안 이 사이트에서 읽기와 고르기도 다시 묻지 않습니다.',
+  'and {count} more': '외 {count}개',
+  'Press «{button}» on {site}?': '{site}에서 «{button}»을(를) 눌러도 될까요?',
+  'Press «{button}» on {site}? It sends what is filled in.': '{site}에서 «{button}»을(를) 눌러 입력한 내용을 보내도 될까요?',
+  'A yes counts for opening, reading and choosing on this site during this job. Sending, paying and deleting still ask each time.': '허락하면 이 일을 하는 동안 이 사이트에서 열기·읽기·고르기는 다시 묻지 않습니다. 보내기·결제·삭제는 매번 묻습니다.',
   'Tool: {tool}': '도구: {tool}',
   'Details': '자세히',
   'Time left: {seconds}s': '남은 시간: {seconds}초',
@@ -135,9 +157,188 @@ export const BROWSER_APPROVAL_KO: Readonly<Record<string, string>> = {
   'Until {time}': '{time}까지',
   'Wait ended. Take a new snapshot before continuing; do not repeat a previous press.': '대기가 끝났습니다. 이전 버튼을 다시 누르지 말고 새 화면을 확인한 뒤 계속해 주세요.',
   'Site': '사이트', 'Button': '버튼', 'Fields': '입력 값', 'Filled': '입력됨', 'Empty': '비어 있음',
+
+  // DESKTOP-BROWSER-DIALOGS-KOREAN — the remaining «asking windows» and the stall bar, in Korean too.
+  'End this agent tab?': '이 에이전트 탭을 끝낼까요?',
+  'This closes the tab and stops the agent’s current browser work, including any handoff.': '탭을 닫고 에이전트의 지금 브라우저 작업(인계 포함)을 멈춥니다.',
+  'End': '끝내기', 'Continue once': '한 번만 계속',
+  'Review permissions for {name}': '{name} 권한 검토',
+  'HIGH-RISK PERMISSIONS: {list}': '위험도 높은 권한: {list}',
+  'These permissions can expose browsing data or change pages.': '이 권한은 탐색 기록을 노출하거나 페이지를 바꿀 수 있습니다.',
+  'Other requested permissions: {list}': '그 외 요청한 권한: {list}',
+  'No permissions requested.': '요청한 권한이 없습니다.',
+  'Install only if you trust this extension.': '이 확장을 신뢰할 때만 설치하세요.',
+  'Install Extension': '확장 설치',
+  'That folder has no manifest.json': '그 폴더에 manifest.json이 없습니다',
+  'Cannot add it: {reason}': '추가할 수 없습니다: {reason}',
+  'Packaged extensions require Manifest V3': '패키지 확장은 Manifest V3여야 합니다',
+  'Could not copy the extension': '확장을 복사하지 못했습니다',
+  'Extension installation cancelled': '확장 설치가 취소되었습니다',
+  'Could not review extension permissions — nothing was added': '확장 권한을 검토하지 못했습니다 — 아무것도 추가하지 않았습니다',
+  '{name} could not be loaded in this browser': '{name} 확장을 이 브라우저에서 불러오지 못했습니다',
+  'Make an editable design from this window?': '이 창으로 편집 가능한 디자인을 만들까요?',
+  'Only this window will be read. No input or picture will be taken.': '이 창의 모습만 읽습니다. 입력이나 그림은 가져가지 않습니다.',
+  'Import window': '창 가져오기',
+  'Stay signed in to {host}?': '{host} 에 계속 로그인해 둘까요?',
+  'Shortly before your sign-in ends, Elanous opens {host} once in the background to keep it going. It only reads: it never presses or sends anything. Turn it off any time under Stay Signed In in the browser menu.': '로그인이 끝나기 조금 전에 엘라누스가 {host} 을(를) 백그라운드에서 한 번 열어 로그인을 이어 줍니다. 읽기만 할 뿐 누르거나 보내지는 않습니다. 브라우저 메뉴의 «계속 로그인»에서 언제든 끌 수 있습니다.',
+  'No Thanks': '괜찮아요', 'Stay Signed In': '계속 로그인',
+  'Your consent was not recorded.': '동의 기록을 남기지 못했습니다.',
+  'Bring your {host} sign-in from {label}?': '{label} 의 {host} 로그인을 가져올까요?',
+  'Only {host} cookies are copied — nothing else from {label}, and the agent never sees them.': '{host} 쿠키만 복사합니다 — {label} 의 다른 것은 가져오지 않고, 에이전트가 쿠키를 보는 일도 없습니다.',
+  "macOS may then ask for your login password to unlock {label}'s cookies.": '그다음 macOS가 {label} 쿠키를 풀기 위해 로그인 암호를 물을 수 있습니다.',
+  'Bring it over': '가져오기',
+  'Choose folder for agent downloads': '에이전트 내려받기 폴더 고르기',
+  'Choose Folder': '폴더 선택',
+  'Allow agent downloads': '에이전트 내려받기 허용',
+  'Let Elanous save {list} files from {host} to {folder}?': '엘라누스가 {host} 의 {list} 파일을 {folder} 에 저장해도 될까요?',
+  'Only files from {origin} (up to {count} files, {mb} MB max) will be saved for this task.': '이 작업에서는 {origin} 의 파일만(최대 {count}개 · 최대 {mb} MB) 저장됩니다.',
+  'Allow for this run': '이번 작업에 허용',
+  'No agent task is running here. Start one, then allow its downloads.': '여기에 실행 중인 에이전트 작업이 없습니다. 먼저 작업을 시작한 뒤 내려받기를 허용해 주세요.',
+  'That task changed while you were choosing. Allow downloads again if you still want them.': '고르는 동안 작업이 바뀌었습니다. 아직 필요하면 내려받기를 다시 허용해 주세요.',
+  'Agent downloads allowed from {host} for this task': '이 작업에 대해 {host} 에서의 내려받기를 허용했습니다',
+  'Fill {code} from Messages': '메시지의 {code} 코드를 채우기',
+  'Let Elanous read verification codes from Messages?': '엘라누스가 메시지 앱에서 인증 코드를 읽어도 될까요?',
+  'Let Elanous read verification codes from your connected sources?': '엘라누스가 연결한 출처에서 인증 코드를 읽어도 될까요?',
+  'When a page asks for a verification code, Elanous looks only at {source} from the last {minutes} minutes and offers the code for that field. The code goes into the page — never to the agent, the chat or a log.': '페이지가 인증 코드를 요구하면 엘라누스는 최근 {minutes}분 안의 {source} 만 살펴보고 그 칸에 코드를 채워 줍니다. 코드는 페이지로만 가고 에이전트·대화·기록에는 남지 않습니다.',
+  'messages from the member relay, connected mail, or Messages': '멤버 릴레이·연결한 메일·메시지 앱의 메시지',
+  'texts': '메시지 앱의 문자',
+  'Let Elanous read verification codes from Messages': '엘라누스가 메시지 앱에서 인증 코드를 읽게 하기',
+  'macOS keeps Messages private. Turn on Elanous in System Settings › Privacy & Security › Full Disk Access, then reopen Elanous. Only verification codes from the last few minutes are used, and only to fill the field you are on.': 'macOS는 메시지 앱을 보호합니다. 시스템 설정 › 개인정보 보호 및 보안 › 전체 디스크 접근에서 엘라누스를 켠 뒤 엘라누스를 다시 여세요. 최근 몇 분 안의 인증 코드만, 지금 있는 칸을 채우는 데만 씁니다.',
+  'Open System Settings': '시스템 설정 열기',
+  'Allow': '허용', 'OK': '확인',
+  'Image': '그림', 'selected': '선택한 파일', 'Count': '개수', 'Max MB': '최대 MB',
+  'Let Elanous save files from {host} to {folder}?': '엘라누스가 {host} 의 파일을 {folder} 에 저장해도 될까요?',
+  'Choose file types and how many files this task may save (up to 30 minutes).': '이 작업이 저장할 파일 종류와 개수를 고르세요(최대 30분).',
+  'The Elanous browser will be signed in to {host} like your {label} profile «{name}».': '엘라누스 브라우저가 {label} 프로필 «{name}» 처럼 {host} 에 로그인된 상태가 됩니다.',
+  'Could not save the extension list — nothing was added': '확장 목록을 저장하지 못했습니다 — 아무것도 추가하지 않았습니다',
+  'Filled the verification code from the relay': '릴레이의 인증 코드를 채웠습니다.',
+  'Filled the verification code from Messages': '메시지 앱의 인증 코드를 채웠습니다.',
+  'The code did not fit this field — type it in': '이 칸에는 코드가 맞지 않습니다. 직접 입력해 주세요.',
+  // The capture warning comes from graphs/policies/vault-sidechannel.yaml `warning` (captureWarning).
+  'Microphone, camera, screen sharing or recording may be active. Pause capture before entering a secret, or confirm to continue.': '마이크·카메라·화면 공유 또는 녹화가 켜져 있을 수 있습니다. 암호 입력 전에는 캡처를 멈추거나, 확인하고 계속하세요.',
+
+  // DESKTOP-BROWSER-DIALOGS-KOREAN — the toolbar strip's own descriptions (its title attributes) and the
+  // page-menu takeover question, shared with words.js so the strip and the pane agree word for word.
+  'Stop the agent and drive this tab yourself': '에이전트를 멈추고 이 탭을 직접 조작하기',
+  'Stop the agent driving this space': '이 자리를 조작하는 에이전트 멈추기',
+  'Give the tab back to the agent': '탭을 에이전트에게 돌려주기',
+  'Reload the page that crashed': '멈춘 페이지 새로 고침',
+  'Bring your sign-in for this site over from your everyday browser': '매일 쓰는 브라우저에서 이 사이트의 로그인을 가져오기',
+  'Use this page with Elanous — memory, documents, commands, builds, Elans': '이 페이지를 엘라누스로 — 기억·문서·명령·빌드·엘란',
+  'Pick an element and attach it to the chat': '요소를 골라 대화에 붙이기',
+  'Pop out into its own window (Ctrl/Cmd+Shift+O)': '별도 창으로 분리 (Ctrl/Cmd+Shift+O)',
+  'Extensions — install, turn on/off, see what each can do here': '확장 — 설치·켜기/끄기, 여기서 하는 일 보기',
+  'Bookmark this page (Cmd/Ctrl+D)': '이 페이지 북마크 (Cmd/Ctrl+D)',
+  'Keep this page in Saved (Cmd/Ctrl+Shift+K)': '이 페이지 갈무리하기 (Cmd/Ctrl+Shift+K)',
+  'More — new tab, new window, copy address, find, zoom, history, downloads': '더 보기 — 새 탭·새 창·주소 복사·찾기·확대·기록·다운로드',
+  'Play the browser tour': '브라우저 둘러보기 재생',
+  'Let the AI use this browser and this computer again': 'AI 가 이 브라우저와 이 컴퓨터를 다시 쓰게 합니다',
+  'Let the agent take over — it goes on from this page': 'AI 에게 맡기기 — 이 페이지에서 AI 가 이어서 합니다',
+  'Close browser': '브라우저 닫기',
+  'Close this notice': '이 알림 닫기',
+  'New tab (Cmd/Ctrl+T)': '새 탭 (Cmd/Ctrl+T)',
+  'Previous match': '이전 일치',
+  'Next match': '다음 일치',
+  'Close find (Esc)': '찾기 닫기 (Esc)',
+  'Show Agent activity in drawer': '서랍에서 AI 활동 보기',
+  'Take over this agent tab before using the page menu?': '페이지 메뉴를 쓰기 전에 이 에이전트 탭을 직접 조작할까요?',
 };
+
+// DESKTOP-BROWSER-DIALOGS-KOREAN — note words. The toolbar note (`state.note`) is pushed from many
+// modules with interpolated English; each entry is the source template and its Korean form, with
+// `{slot}` placeholders that appear in the same order in both. Plain keys are exact matches.
+const BROWSER_NOTE_PATTERNS: ReadonlyArray<readonly [string, string]> = [
+  ["Browser space snapshot is damaged; existing space was not restored.", "브라우저 자리 스냅샷이 손상되어 기존 자리를 복원하지 않았습니다."],
+  ["Design previews open only on a local preview server", "디자인 미리보기는 로컬 미리보기 서버에서만 열립니다"],
+  ["Sign-in needs you. Open the Elanous browser to continue.", "로그인에 당신이 필요합니다. 계속하려면 엘라누스 브라우저를 여세요"],
+  ["Handed back to the agent", "에이전트에게 돌려줬습니다"],
+  ["Tokens copied", "토큰을 복사했습니다"],
+  ["Open the site first", "먼저 사이트를 여세요"],
+  ["Could not open your browser", "브라우저를 열지 못했습니다"],
+  ["Copied the address", "주소를 복사했습니다"],
+  ["No closed tabs to reopen", "다시 열 닫은 탭이 없습니다"],
+  ["History cleared", "기록을 지웠습니다"],
+  ["Open the chat to draft your request.", "요청 초안을 쓰려면 대화를 여세요"],
+  ["Could not save the extension list — nothing changed", "확장 목록을 저장하지 못했습니다 — 바뀐 것이 없습니다"],
+  ["Extension is not approved by enterprise policy.", "확장이 조직 정책으로 승인되지 않았습니다."],
+  ["Extension on", "확장 켜짐"],
+  ["Extension off", "확장 꺼짐"],
+  ["Adding the extension from the Chrome Web Store…", "크롬 웹 스토어에서 확장을 가져오는 중…"],
+  ["Could not download it from the Chrome Web Store", "크롬 웹 스토어에서 가져오지 못했습니다"],
+  ["Password fields are not shared with the chat", "암호 칸은 대화에 공유되지 않습니다"],
+  ["Could not inspect the clicked element", "누른 요소를 살펴보지 못했습니다"],
+  ["Connection is not private — certificate verification failed", "안전하지 않은 연결 — 인증서 확인이 실패했습니다"],
+  ["Could not load protected page", "보호 페이지를 불러오지 못했습니다"],
+  ["Open a chat to attach this", "이것을 붙이려면 대화를 여세요"],
+  ["Agent pages reach the chat through their receipts", "에이전트 페이지는 영수증으로 대화에 갑니다"],
+  ["Only web pages can be sent to the chat", "웹 페이지만 대화에 보낼 수 있습니다"],
+  ["Could not read this page", "이 페이지를 읽지 못했습니다"],
+  ["Pick an element on this page first", "먼저 이 페이지에서 요소를 고르세요"],
+  ["Pick an element first", "먼저 요소를 고르세요"],
+  ["Design is not available in this window", "이 창에서는 디자인을 쓸 수 없습니다"],
+  ["Colors copied", "색을 복사했습니다"],
+  ["Font copied", "글꼴을 복사했습니다"],
+  ["CSS copied", "CSS를 복사했습니다"],
+  ["Picked for Design", "디자인으로 골랐습니다"],
+  ["Copied — paste into the chat", "복사했습니다 — 대화에 붙여 넣으세요"],
+  ["Could not read that element", "그 요소를 읽지 못했습니다"],
+  ["This version cannot pop the browser out", "이 버전은 브라우저를 분리할 수 없습니다"],
+  ["Sign-in window closed — press Done when finished", "로그인 창이 닫혔습니다 — 끝나면 «완료»를 누르세요"],
+  ["Close the small window first — then press Done", "작은 창을 먼저 닫아 주세요 — 그다음 «완료»를 누르세요"],
+  ["The small window is closed — press Done to go on", "작은 창이 닫혔습니다 — 이어서 하려면 «완료»를 누르세요"],
+  ["The AI fills this page in its own tab. What you wrote here stays.", "AI 는 이 페이지를 자기 탭에서 채웁니다. 여기에 쓰신 내용은 그대로 둡니다."],
+  ["This version cannot open another browser window", "이 버전은 브라우저 창을 더 열 수 없습니다"],
+  ["Hand the tab to the person to download a file.", "파일을 내려받으려면 탭을 직접 하기로 넘기세요."],
+  ["This file type isn't allowed here. Take over to download it yourself.", "이 파일 종류는 여기서 허용되지 않습니다. 직접 하기로 내려받으세요."],
+  ["{host} crashed", "{host} 이(가) 멈췄습니다"],
+  ["Blocked: {scheme}:", "차단됨: {scheme}:"],
+  ["Blocked: {scheme}", "차단됨: {scheme}"],
+  ["Blocked link: {scheme}:", "차단된 링크: {scheme}:"],
+  ["Zoom {percent}%", "확대 {percent}%"],
+  ["At most {count} tabs — close one first", "탭은 최대 {count}개 — 먼저 하나를 닫으세요"],
+  ["Saved {name}", "{name}을(를) 저장했습니다"],
+  ["Removed {name}", "{name} 제거함"],
+  ["{name} is off the list but {reason}", "{name} 은(는) 목록에서 빠졌지만 {reason}"],
+  ["The extension {reason}", "확장이 {reason}"],
+  ["is still running and will be stopped as soon as possible. Quitting Elanous stops it now.", "지금 실행 중이라 곧 멈춥니다. 엘라누스를 끄면 지금 멈춥니다."],
+  ["Saved {name} to Downloads/{folder}", "{name} 을(를) Downloads/{folder} 에 저장했습니다"],
+  ["Downloading {name}", "{name} 받는 중"],
+  ["Download {state}", "다운로드 {state}"],
+  ["Could not save {name} — try again", "{name} 을(를) 저장하지 못했습니다 — 다시 시도하세요"],
+  ["Your sign-in to {host} is ending — sign in again when you need it", "{host} 로그인이 곧 끝납니다 — 필요하면 다시 로그인하세요"],
+  ["{label} · approved — thank you", "{label} · 승인됐습니다 — 감사합니다"],
+  ["{label} needs you — open the browser to continue ({detail})", "{label} 에 당신이 필요합니다 — 브라우저에서 계속하세요 ({detail})"],
+  ["No {kind} on the picked element", "고른 요소에 {kind} 없음"],
+  ["Attached {selector} to the chat", "{selector} 을(를) 대화에 붙였습니다"],
+];
+const noteRegexCache = new Map<string, RegExp>();
+function noteRegex(key: string): RegExp {
+  let re = noteRegexCache.get(key);
+  if (!re) {
+    const source = key.replace(/\{(\w+)\}/g, '\u0000$1\u0000').replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\u0000(\w+)\u0000/g, '([\\s\\S]+?)');
+    re = new RegExp(`^${source}$`);
+    noteRegexCache.set(key, re);
+  }
+  return re;
+}
+export function browserNoteWords(text: string, locale = 'en'): string {
+  if (!text || !/^ko(?:$|[-_])/i.test(locale)) return text;
+  const exact = BROWSER_APPROVAL_KO[text] ?? BROWSER_NOTE_PATTERNS.find(([key]) => key === text)?.[1];
+  if (exact !== undefined) return exact;
+  for (const [key, koText] of BROWSER_NOTE_PATTERNS) {
+    if (!key.includes('{')) continue;
+    const match = noteRegex(key).exec(text);
+    if (!match) continue;
+    const slots = key.match(/\{(\w+)\}/g) ?? [];
+    let out = koText;
+    slots.forEach((slot, i) => { out = out.replace(slot, match[i + 1] ?? ''); });
+    return out;
+  }
+  return text;
+}
 export function browserApprovalWords(text: string, locale = 'en'): string {
-  return /^ko(?:$|[-_])/i.test(locale) ? BROWSER_APPROVAL_KO[text] ?? text : text;
+  if (!/^ko(?:$|[-_])/i.test(locale)) return text;
+  return BROWSER_APPROVAL_KO[text] ?? browserNoteWords(text, locale);
 }
 export function browserBoxRefusalWords(code: string, locale = 'en'): string {
   const text = code === 'bad-name' ? 'This browser box name is not allowed.'

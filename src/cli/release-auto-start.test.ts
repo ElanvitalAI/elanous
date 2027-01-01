@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, expect, spyOn, test } from 'bun:test';
 import { Command } from 'commander';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,6 +11,10 @@ import { registerReleaseCommands } from './release-cli.js';
 
 const version = '0.2.8';
 let root = '';
+// The run's freshness check compares with origin/main, which moves while a branch waits: the tests name their own checkout as the cut.
+const cutBefore = process.env.ELANOUS_TEST_RELEASE_CLI_FRESHNESS_BASE;
+beforeAll(() => { process.env.ELANOUS_TEST_RELEASE_CLI_FRESHNESS_BASE = 'HEAD'; });
+afterAll(() => { if (cutBefore === undefined) delete process.env.ELANOUS_TEST_RELEASE_CLI_FRESHNESS_BASE; else process.env.ELANOUS_TEST_RELEASE_CLI_FRESHNESS_BASE = cutBefore; });
 const current = () => new Date(Date.now() - 60_000).toISOString();
 function setup(cutAt = current()) {
   root = mkdtempSync(join(tmpdir(), 'release-auto-start-cli-'));
@@ -180,7 +184,7 @@ function writeRunningGraph(runId: string, runVersion: string, startedAt: string)
   const dir = join(root, 'graph-runs', 'release-loop');
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, `${runId}.json`), JSON.stringify({ graphId: 'release-loop', runId, status: 'running', pid: process.pid,
-    pidStartedAt: new Date(psProcessStartMs(process.pid)!).toISOString(), startedAt, path: [], nodes: [],
+    pidStartedAt: new Date(psProcessStartMs(process.pid)!).toISOString(), startedAt, path: [], nodes: [], executed: 0,
     input: { version: runVersion } }));
 }
 

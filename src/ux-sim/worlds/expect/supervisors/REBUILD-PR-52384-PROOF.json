@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/REBUILD-PR-52384-PROOF":{"expect":"green","greenSince":"2026-12-27","reason":"Fleet slot and body cost boundaries remain protected."}}}

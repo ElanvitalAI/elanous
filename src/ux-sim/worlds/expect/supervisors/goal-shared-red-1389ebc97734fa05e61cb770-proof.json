@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-1389EBC97734FA05E61CB770-PROOF": {
+      "expect": "green",
+      "reason": "The shared PWA maturity check passes on the existing pages.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

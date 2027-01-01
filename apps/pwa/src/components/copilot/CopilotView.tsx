@@ -316,7 +316,7 @@ function TimelineRow({ row }: { row: CopilotTimelineRow }) {
       <span className="font-medium">{from}</span>
       <span className="text-muted-foreground"> → </span>
       <span className="font-medium">{to}</span>
-      <span className="ml-1 rounded bg-muted px-1 text-[10px] uppercase text-muted-foreground">{KIND_WORD[row.kind]} · {row.part}</span>
+      <span className="ml-1 rounded bg-muted px-1 text-[11px] uppercase text-muted-foreground">{KIND_WORD[row.kind]} · {row.part}</span>
       <span className="block whitespace-pre-wrap break-words text-xs text-muted-foreground">{row.text.length > 400 ? `${row.text.slice(0, 400)}…` : row.text}</span>
     </li>
   );

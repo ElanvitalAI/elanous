@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61810-PROOF": {
+      "expect": "green",
+      "reason": "503 read recovery through the generated remote hand wrapper",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

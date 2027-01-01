@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REVIEW-LOOP-READS-OPEN-FIRST-SHARE": {
+      "expect": "green",
+      "greenSince": "2026-12-31 REVIEW-LOOP-READS-OPEN-FIRST",
+      "reason": "Twenty open GREEN heads and twenty older landed asks share eight places six to two; before, all eight went to landed ones."
+    },
+    "supervisors/REVIEW-LOOP-READS-OPEN-FIRST-ONE-PLACE": {
+      "expect": "green",
+      "greenSince": "2026-12-31 REVIEW-LOOP-READS-OPEN-FIRST",
+      "reason": "The count of starts since the last landed one is kept from round to round, so the share also holds with one place a round."
+    },
+    "supervisors/REVIEW-LOOP-READS-OPEN-FIRST-NONE-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31 REVIEW-LOOP-READS-OPEN-FIRST",
+      "reason": "An empty side gives its places to the other: eight landed readings start."
+    },
+    "supervisors/REVIEW-LOOP-READS-OPEN-FIRST-LONG-QUEUE": {
+      "expect": "green",
+      "greenSince": "2026-12-31 REVIEW-LOOP-READS-OPEN-FIRST",
+      "reason": "The time to measure waits is spent in the same order as the starts, so a GREEN head behind 300 older asks is reached."
+    },
+    "supervisors/REVIEW-LOOP-READS-OPEN-FIRST-SECOND-READING": {
+      "expect": "green",
+      "greenSince": "2026-12-31 REVIEW-LOOP-READS-OPEN-FIRST",
+      "reason": "A repaired head that only waits for its delta reading is the shortest way to a landing, so it starts first among the open ones."
+    }
+  }
+}

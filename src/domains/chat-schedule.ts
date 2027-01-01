@@ -19,7 +19,7 @@ const projectId = (s: string): boolean => /^[a-z0-9][a-z0-9-]*$/i.test(s);
 
 export const PROPOSE_SCHEDULE_SPEC: LLMToolSpec = {
   name: 'propose_schedule',
-  description: 'Use when someone asks in chat to schedule an automation, for example "every morning" or "매일 아침 9시에". Ask for a time if it is missing. Leave timezone out unless the person names one: the zone of this computer is used. This tool needs a title, an organ mission or prompt, and a five-field recurring cron rule. It returns a confirmation card and next runs; nothing is registered or runs until the person presses Set. While nobody is there a prompt Automation can only read, search and answer in the chat; if the request needs more (a file changed, something sent, bought or deleted), say that before they press Set and offer a version that only reports. That button reads «예약하기» on a Korean screen: name it in the language of the conversation. One-off requests such as "in two hours" or a past time cannot be represented by this recurring scheduler: explain that rather than making a recurring schedule.',
+  description: 'Use when someone asks in chat to schedule an automation, for example "every morning" or "매일 아침 9시에". Ask for a time if it is missing. Leave timezone out unless the person names one: the zone of this computer is used. This tool needs a title, an organ mission or prompt, and a five-field recurring cron rule. It returns a confirmation card and next runs; nothing is registered or runs until the person presses Set. While nobody is there a prompt Automation can only read, search and answer in the chat; if the request needs more (a file changed, something sent, bought or deleted), say that before they press Set and offer a version that only reports. That button reads «예약하기» on a Korean screen: name it in the language of the conversation. One-off requests such as "in two hours" or a past time cannot be represented by this recurring scheduler: a reminder for one date and time is remind_me when that tool is here; otherwise explain that rather than making a recurring schedule.',
   parameters: { type: 'object', properties: {
     title: { type: 'string' },
     action: { type: 'object', description: 'Either {kind:"organ",organ,mission,project?} or {kind:"prompt",text}.' },
@@ -48,13 +48,18 @@ export function proposeSchedule(args: Record<string, unknown>, now = new Date())
     safeAction = { kind: 'prompt', text: action.text.trim() };
   }
   const fields = rule.split(/\s+/);
-  if (fields.length !== 5 || !/^\d{1,2}$/.test(fields[0]!) || !/^\d{1,2}$/.test(fields[1]!) || fields[2] !== '*' || fields[3] !== '*' || !/^([0-6]|\*)$/.test(fields[4]!) || Number(fields[0]) > 59 || Number(fields[1]) < p.min_hour || Number(fields[1]) > p.max_hour) return { error: 'Use a daily or weekly cron rule within the policy hours (minute hour * * weekday).' };
+  const weekday = fields[4] ?? '';
+  const range = /^([0-6])-([0-6])$/.exec(weekday);
+  const validWeekday = /^([0-6]|\*)$/.test(weekday) || (range !== null && Number(range[1]) <= Number(range[2]));
+  if (fields.length !== 5 || !/^\d{1,2}$/.test(fields[0]!) || !/^\d{1,2}$/.test(fields[1]!) || fields[2] !== '*' || fields[3] !== '*' || !validWeekday || Number(fields[0]) > 59 || Number(fields[1]) < p.min_hour || Number(fields[1]) > p.max_hour) return { error: 'Use a daily or weekly cron rule within the policy hours (minute hour * * weekday).' };
   const upcoming = nextRuns(rule, now, p.next_runs, { timeZone: timezone });
   if (upcoming.length !== p.next_runs) return { error: 'Rule has no valid upcoming runs.' };
   const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-  const humanRule = `Every ${fields[4] === '*' ? 'day' : days[Number(fields[4])]} ${fields[1]!.padStart(2, '0')}:${fields[0]!.padStart(2, '0')} ${timezone === 'Asia/Seoul' ? 'KST' : timezone}`;
+  const dayLabel = weekday === '*' ? 'day' : range ? `${days[Number(range[1])]}–${days[Number(range[2])]}` : days[Number(weekday)];
+  const humanRule = `Every ${dayLabel} ${fields[1]!.padStart(2, '0')}:${fields[0]!.padStart(2, '0')} ${timezone === 'Asia/Seoul' ? 'KST' : timezone}`;
   const conversation = typeof args.conversation === 'string' && /^[\w:.-]{1,200}$/.test(args.conversation) ? args.conversation : undefined;
-  const id = createHash('sha256').update(JSON.stringify({ title, safeAction, rule, timezone })).digest('hex').slice(0, 20);
+  // The same work asked in two rooms is two Automations: each answers in its own room.
+  const id = createHash('sha256').update(JSON.stringify({ title, safeAction, rule, timezone, ...(conversation?.startsWith('room:') ? { conversation } : {}) })).digest('hex').slice(0, 20);
   return { proposal: { id, title, action: safeAction, rule, timezone, humanRule, nextRuns: upcoming, actionSummary: safeAction.kind === 'organ' ? `${safeAction.organ}: ${safeAction.mission}` : safeAction.text, ...(conversation ? { conversation } : {}) } };
 }
 
@@ -69,6 +74,7 @@ export function confirmSchedule(args: Record<string, unknown>, deps: ConfirmSche
   if ('error' in proposed) return Promise.resolve(proposed);
   const { proposal } = proposed;
   const replaces = typeof args.replaces === 'string' ? args.replaces : null;
+  const card = typeof args.card === 'string' && /^[0-9a-f]{20}$/.test(args.card) ? args.card : undefined;
   const active = pending.get(proposal.id);
   if (active) return active;
   const work = (async (): Promise<{ id: string } | { error: string }> => {
@@ -91,7 +97,7 @@ export function confirmSchedule(args: Record<string, unknown>, deps: ConfirmSche
     const db = (deps.openDb ?? openSchedulesDb)();
     try {
       // Pressed twice: it is set already, and its missed times stay as they are.
-      const id = onClock?.enabled ? onClock.id : setChatClockJob(db, { automationId: proposal.id, title: proposal.title, prompt, rule: proposal.rule, timezone: proposal.timezone, session_id: proposal.conversation ?? null, organ: proposal.action.kind === 'organ' });
+      const id = onClock?.enabled ? onClock.id : setChatClockJob(db, { automationId: proposal.id, title: proposal.title, prompt, rule: proposal.rule, timezone: proposal.timezone, session_id: proposal.conversation ?? null, organ: proposal.action.kind === 'organ', ...(card ? { card } : {}) });
       for (const row of [...old, ...(changed && changed.id !== id && !old.includes(changed) ? [changed] : [])]) {
         const gone = await dispatch({ action: 'delete', id: row.id }) as { error?: string };
         if (!gone.error) continue;

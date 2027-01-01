@@ -15,7 +15,7 @@ import { hqStandbyDrill, hqStandbyReady } from '../../../loops/trigger-nodes.js'
 import { loadIncidentPolicy, readIncidents, type IncidentIo, type IncidentNotice } from '../../../kit/incident/index.js';
 import { kitIncidentPorts } from '../../../hq/standby-readiness-live.js';
 import { loadHqReadinessPolicy } from '../../../hq/standby-policy.js';
-import { hqStandbyRow, type HqDrillIo, type HqLagAlertState, type HqReadinessIo, type HqReadinessRecord } from '../../../hq/standby-readiness.js';
+import { hqStandbyRow, runDrill, type HqDrillIo, type HqLagAlertState, type HqReadinessIo, type HqReadinessRecord } from '../../../hq/standby-readiness.js';
 import { agentSituationTail } from '../../../kit/liaison/agent-situation.js';
 import { situationBlock, SITUATION_FILE } from '../../../kit/liaison/index.js';
 import type { SimWorldScenario, SimWorldScenarioOutcome } from '../types.js';
@@ -60,8 +60,9 @@ function fakeReadinessIo(world: World, stateRoot: string, io: IncidentIo, mails:
   };
 }
 
-const PROMOTE_OUT = ['1 restore mirror ok', 'universe=/tmp/hqsim-abc123', `2 lease holder ${PEER}`, '3 msg post+readback rc=0 found=1',
-  '4 checklist status 0.4.3 items=2 green=2', 'mirror_age=3m'].join('\n');
+// The lines as OP/tools/hq-switch-sim.sh prints them: seconds, step, then its fields; the first line carries two of them.
+const PROMOTE_OUT = ['   0s  0 start                            universe=/tmp/hqsim-abc123 mirror_age=3m', '  24s  1 restore copy                      11G', '  61s  3 msg post+readback                rc=0 found=1',
+  '  88s  4 checklist status                 0.4.3 items=2 green=2', `  95s  6 lease acquire(local arbiter)      holder ${PEER} generation 1`].join('\n');
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
@@ -125,13 +126,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         r = await tick('hq-standby.yaml');
         if (r.verdict !== 'ready' || r.lag !== 'recover' || r.incident !== 'resolved' || open() !== 0) return fail('green-resolve', `③ ${JSON.stringify(r)} open ${open()}`);
         if (sent() !== 2 || mails[1] !== '[hq-backup ✅] standby-host 거울 지연 회복 5분') return fail('recovery-line', `③ mails ${JSON.stringify(mails)}`);
-        if (r.line !== '대기 본부 standby-host: 거울 지연 5분 · 무결성 13/13 · lint 0 · 자격 agy✓ claude✓ codex✓ · 승격 도구 ✓(promote --partial) · 마지막 연습 2일 전 → 준비됨') return fail('green-line', `③ ${String(r.line)}`);
+        if (r.line !== '대기 본부 standby-host: 거울 지연 5분 · 무결성 13/13 · lint 0 · 본부 없이 되는 두뇌 agy 예 · claude 예 · codex 예 · 승격 도구 ✓(promote --partial) · 마지막 연습 2일 전 → 준비됨') return fail('green-line', `③ ${String(r.line)}`);
         rows.push({ step: 3, red: r.red, lag: r.lag, incident: r.incident });
         // ④ the last OK drill 9 days old (> 7) → red 연습 only · a new incident naming 연습
         world.now = at(seed, 12, 9, 40); world.drill = drillOk(at(seed, 3, 9, 40)); // Sat 12 Dec 09:40 · last OK drill Thu 3 Dec 09:40
         r = await tick('hq-standby.yaml');
         if (JSON.stringify(r.red) !== '["연습"]' || r.incident !== 'opened' || open() !== 1) return fail('drill-red', `④ ${JSON.stringify(r)}`);
-        const want4 = '대기 본부 standby-host: 거울 지연 5분 · 무결성 13/13 · lint 0 · 자격 agy✓ claude✓ codex✓ · 승격 도구 ✓(promote --partial) · 마지막 연습 9일 전 → 안 됨(연습)';
+        const want4 = '대기 본부 standby-host: 거울 지연 5분 · 무결성 13/13 · lint 0 · 본부 없이 되는 두뇌 agy 예 · claude 예 · codex 예 · 승격 도구 ✓(promote --partial) · 마지막 연습 9일 전 → 안 됨(연습)';
         if (r.line !== want4) return fail('drill-line', `④ ${String(r.line)}`);
         const inc = readIncidents(io).find(i => i.key === 'hq-standby-not-ready' && i.state !== 'resolved');
         if (!inc || !inc.meta.detail.startsWith('대기 본부 standby-host 안 됨: 연습 · ')) return fail('drill-incident', `④ detail ${inc?.meta.detail ?? '(none)'}`);
@@ -164,7 +165,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         if (JSON.stringify(fired) !== '["Sun 05:30"]' || promotes !== 1) return fail('drill-trigger', `⑥ fired ${JSON.stringify(fired)} promotes ${promotes}`);
         const wantDrill = `${stamp(at(seed, 13, 5, 30))}\tOK\t18\t25\tstandby=standby-host mirror_age=3m write=0 1 lease=1 return_rows=1 checklist=0.4.3 items=2 green=2`;
         if (drillRows.length !== 1 || drillRows[0] !== wantDrill) return fail('drill-row', `⑥ ${JSON.stringify(drillRows)}`);
-        rows.push({ step: 6, fired, promotes });
+        // ⑥b a way back that does not start says so in words, in both ledgers and in the mail; the readiness keeps the last good drill.
+        const failRows: string[] = [], failLedger: string[] = [], before = mails.length;
+        const bad = runDrill({ ...drillIo!, promote: () => PROMOTE_OUT.replace('universe=', 'world='), clockMs: () => 0,
+          appendDrill: row => { failRows.push(row); }, appendLedger: row => { failLedger.push(row); } }, world.now);
+        const words = 'way_back=«not started: the takeover named no test world»';
+        if (bad.result !== 'FAIL' || !failRows[0]?.includes(words) || !failLedger[0]?.includes(words) || !mails[before]?.includes('not started')) return fail('drill-way-back', `⑥b ${JSON.stringify({ failRows, failLedger, mail: mails[before] })}`);
+        mails.length = before;
+        rows.push({ step: 6, fired, promotes, wayBack: words });
         // ⑦ after the drill (DRILL.tsv fed back) → 연습 green again · every part green → the incident resolves
         world.drill = `ts\tresult\tpromote_s\treturn_s\tdetail\n${drillRows[0]}\n`; world.now = at(seed, 13, 5, 40);
         r = await tick('hq-standby.yaml');

@@ -113,7 +113,7 @@ export function loadGatePoolZeroPrecheckPolicy(
 }
 
 export const defaultKubectlRunner: KubectlRunner = (args, timeoutMs) => {
-  const res = spawnSync('kubectl', [...args], {
+  const res = spawnSync('kubectl', [...args], { maxBuffer: 16 * 1024 * 1024,
     encoding: 'utf8',
     timeout: timeoutMs,
   });

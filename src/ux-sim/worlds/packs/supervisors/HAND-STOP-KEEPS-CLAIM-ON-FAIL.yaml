@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: HAND-STOP-KEEPS-CLAIM-ON-FAIL, module: src/ux-sim/sim-world/supervisors/HAND-STOP-KEEPS-CLAIM-ON-FAIL.ts }

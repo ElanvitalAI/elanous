@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: ELAN-SIM-ELS-KEY-3-SIM-SIDE-TAB
+    module: src/ux-sim/sim-world/supervisors/elan-sim-els-key-3-sim-side-tab.ts

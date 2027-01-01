@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { rebalanceHostPools } from './host-pools.js';
 import { resetResourceFactsCache } from '../kit/resource-facts/facts.js';
-import { resetHostTagSchemaCache } from '../kit/resource-facts/host-tags.js';
+import { loadHostTagSchema, resetHostTagSchemaCache } from '../kit/resource-facts/host-tags.js';
 import { hostRowOf } from '../resource-ledger/host-registry.js';
 import { readResourceLedger, recordWorldEvents, resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
 import type { WorldActorEvent } from '../resource-ledger/world-ledger-events.js';
@@ -29,7 +29,10 @@ test('an overloaded row without explicit registry health loses one pool tag and 
       // no registryHealth here: the row reads as ready (registryHealthOf), like rows written before the field existed
       actor: { id: `host:${host}`, kind: 'host', mode: 'owner', registered: true, owner: 'GUARDIAN', host, meta: { roles, health: 'healthy', registryState: 'active', priority: i, ncpu: 8, load1, factsAt: at } } } as WorldActorEvent);
     recordWorldEvents([actor('old-dual', ['gate', 'hand'], 15, 1), actor('calm-gate', ['gate'], 1, 2), actor('calm-hand', ['hand'], 1, 3)], ledgerPath);
-    const tick = rebalanceHostPools({ apply: true, now });
+    // One look is enough here: how long a load must last is walked in A-ROLE-IS-NOT-LOST-BY-ONE-READING.
+    const shipped = loadHostTagSchema();
+    const schema = { ...shipped, hostPools: (shipped.hostPools ?? []).map(({ overloadAfterMin: _after, ...p }) => p) };
+    const tick = rebalanceHostPools({ apply: true, now, schema });
     expect(tick.moves.map(m => `${m.kind}:${m.host}`)).toEqual(['overlap:old-dual']);
     expect(tick.results.map(r => r.result)).toEqual(['applied']);
     const row = hostRowOf(foldWorld(readResourceLedger(ledgerPath), now).actors, 'old-dual')!;

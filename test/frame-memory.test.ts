@@ -125,8 +125,8 @@ describe('createFrameMemoryConsumer (debounce + dedup)', () => {
   });
 });
 
-describe('record → recall integration (real surface_events + FTS)', () => {
-  it('a summarized frame is written to surface_events and retrieved by elanous self recall', () => {
+describe('record → signal integration (real surface_events + FTS)', () => {
+  it('a summarized frame is stored as a signal and excluded from elanous self recall', () => {
     const db = openSurfaceEventsDb(join(mkdtempSync(join(tmpdir(), 'p5-recall-')), 'se.db'));
     try {
       const consumer = createFrameMemoryConsumer({ record: (i) => recordSelfEvent(db, i), now: () => 1000 });
@@ -135,14 +135,18 @@ describe('record → recall integration (real surface_events + FTS)', () => {
         text: '⏺ Edit(quokkafile.ts)\nbuilding QUOKKATOKEN feature',
       });
       const hits = recallSelfEvents(db, 'QUOKKATOKEN', { limit: 5 });
-      expect(hits.length).toBeGreaterThan(0);
-      expect(hits[0]!.summary).toContain('QUOKKATOKEN');
-      expect(hits[0]!.summary).toContain('Edit(quokkafile.ts)');
-      expect(hits[0]!.surface).toBe('ext:tui-observe');
+      expect(hits).toEqual([]);
+      const signals = db.query('SELECT surface, kind, summary, refs FROM signals').all() as Array<{
+        surface: string; kind: string; summary: string; refs: string;
+      }>;
+      expect(signals).toHaveLength(1);
+      expect(signals[0]!.summary).toBe('tui:9: Edit(quokkafile.ts) · building QUOKKATOKEN feature');
+      expect(signals[0]!.surface).toBe('ext:tui-observe');
+      expect(signals[0]!.kind).toBe('frame');
       // refs stores POINTERS (surfaceId/instance/frameAt), not a frame blob.
-      const refs = JSON.parse(hits[0]!.refs ?? '{}') as { surfaceId?: string; frameAt?: number };
-      expect(refs.surfaceId).toBe('tui:9');
-      expect(refs.frameAt).toBe(500);
+      expect(JSON.parse(signals[0]!.refs)).toEqual({ surfaceId: 'tui:9', instance: 'test:x', frameAt: 500 });
+      expect(db.query('SELECT id FROM events').all()).toEqual([]);
+      expect(db.query('SELECT id FROM events_fts').all()).toEqual([]);
     } finally {
       db.close();
     }

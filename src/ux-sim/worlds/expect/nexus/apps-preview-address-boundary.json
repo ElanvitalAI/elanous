@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-PREVIEW-ADDRESS-BOUNDARY": {
+      "expect": "green",
+      "reason": "Expired preview capabilities refuse access across resource boundaries.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

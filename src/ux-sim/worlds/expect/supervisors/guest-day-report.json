@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-DAY-REPORT": {
+      "expect": "green",
+      "reason": "Stored guest outcome counts contain no guest wording; full retained report remains open.",
+      "greenSince": "GUEST-DAY-REPORT"
+    }
+  }
+}

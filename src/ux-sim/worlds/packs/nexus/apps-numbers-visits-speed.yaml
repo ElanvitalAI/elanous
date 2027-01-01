@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: APPS-NUMBERS-VISITS-SPEED
+    module: src/ux-sim/sim-world/nexus/apps-numbers-visits-speed.ts

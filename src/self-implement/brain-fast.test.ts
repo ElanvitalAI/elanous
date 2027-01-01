@@ -6,10 +6,10 @@ import { decideInterventionStep } from './intervention-step.js';
 import { calculateBrainTimeoutMs, runHeadlessGoalLoopPty } from './headless-elanous-driver.js';
 import { getProviderForConfig, streamLLM, type LLMProvider } from '../llm.js';
 import { lookupLlmTierSpec } from '../model-tier/llm-tier-map.js';
-import { mkdtempSync, rmSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { saveTokens } from '../oauth/store.js';
+import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../elanous-config-dir.js';
 import { withFakeFetchDevice } from '../ux-sim/fake-fetch.js';
 
 const logs: Array<{ category: string; event: string; data: Record<string, unknown> }> = [];
@@ -26,6 +26,23 @@ afterEach(() => {
   setUserConfigOverlay(null);
   clearLaunchRoleLlmOverrides();
 });
+
+// These two provider-wiring tests use synthetic providers/fetch, never a live network.
+// Isolate their resolver from ambient simulation fences and restore every switch afterwards.
+async function withSyntheticProvider<T>(run: () => Promise<T>): Promise<T> {
+  const keys = ['ELANOUS_LLM_MODE', 'ELANOUS_TEST_FAKE_LLM', 'ELANOUS_TEST_FAKE_LLM_AS_PROVIDER', 'ELANOUS_UX_SIM_RUN_ID', 'ELANOUS_SIM_UNIVERSE'] as const;
+  const saved = keys.map((key) => process.env[key]);
+  try {
+    for (const key of keys) delete process.env[key];
+    process.env.ELANOUS_LLM_MODE = 'real';
+    return await run();
+  } finally {
+    keys.forEach((key, index) => {
+      if (saved[index] === undefined) delete process.env[key];
+      else process.env[key] = saved[index];
+    });
+  }
+}
 
 const observation = {
   screen: 'working', state: 'working' as const, step: 0, changed: true, sameScreenMs: 0,
@@ -76,18 +93,24 @@ test('explicit caller provider conflicting with classify provider is rejected be
     .toThrow('brain provider conflict: caller=anthropic, classify=grok');
 });
 
-test('budget brain routes through getProviderForConfig with reasoning off despite high configured effort', async () => {
+test('budget brain routes through getProviderForConfig with reasoning off despite high configured effort', async () => withSyntheticProvider(async () => {
   const dir = mkdtempSync(join(tmpdir(), 'brain-fast-codex-'));
+  const priorConfigDir = getElanousConfigDirOverride();
+  const priorConfigSource = getElanousConfigDirOverrideSource();
   const priorXdg = process.env.XDG_CONFIG_HOME;
   const priorCodexHome = process.env.CODEX_HOME;
   const priorAccount = process.env.ELANOUS_CODEX_ACCOUNT;
   try {
+    setElanousConfigDir(dir);
     process.env.XDG_CONFIG_HOME = dir;
     process.env.ELANOUS_CODEX_ACCOUNT = 'brain-fast';
     process.env.CODEX_HOME = join(dir, 'codex');
     mkdirSync(process.env.CODEX_HOME, { recursive: true });
-    saveTokens('openai-codex:brain-fast', { accessToken: 'test-token', refreshToken: 'test-refresh', expiresAt: Date.now() + 86_400_000 },
-      { mirrorCodex: false, codexHome: process.env.CODEX_HOME });
+    // This is a read-only synthetic auth fixture, not an OAuth store-write test.
+    writeFileSync(join(dir, 'auth.json'), JSON.stringify({ version: 1, providers: {
+      'openai-codex:brain-fast': { tokens: { accessToken: 'test-token', refreshToken: 'test-refresh', expiresAt: null },
+        codexHome: process.env.CODEX_HOME, lastRefresh: '2026-01-01T00:00:00.000Z' },
+    } }));
     setUserConfigOverlay((config) => ({ ...config, roleLlm: undefined, llm: {
       ...config.llm, provider: 'openai-codex', model: 'gpt-6-sol',
       reasoningLevel: 'high', codexReasoning: { effort: 'high', summary: 'auto' },
@@ -110,6 +133,8 @@ test('budget brain routes through getProviderForConfig with reasoning off despit
       expect(fetchDevice.calls()).toHaveLength(bodies.length);
     });
   } finally {
+    resetElanousConfigDir();
+    if (priorConfigDir !== undefined) setElanousConfigDir(priorConfigDir, priorConfigSource);
     if (priorXdg === undefined) delete process.env.XDG_CONFIG_HOME;
     else process.env.XDG_CONFIG_HOME = priorXdg;
     if (priorCodexHome === undefined) delete process.env.CODEX_HOME;
@@ -118,7 +143,7 @@ test('budget brain routes through getProviderForConfig with reasoning off despit
     else process.env.ELANOUS_CODEX_ACCOUNT = priorAccount;
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}));
 
 test('classify explicit flag or config role wins over the budget tier', async () => {
   setUserConfigOverlay((config) => ({ ...config, roleLlm: { classify: { provider: 'anthropic', model: 'configured-model' } }, llm: { ...config.llm, provider: 'openai-codex' } }));
@@ -262,7 +287,7 @@ test('injected brainTimeoutMs still wins, logs a timed failure, and polling cont
   }));
 });
 
-test('streamLLM outcome carries a numeric duration and retains provider/status/kind', async () => {
+test('streamLLM outcome carries a numeric duration and retains provider/status/kind', async () => withSyntheticProvider(async () => {
   const provider: LLMProvider = {
     name: 'brain-test', defaultModel: 'test-model', available: () => true,
     chat: async function* () { yield 'answer'; },
@@ -270,4 +295,4 @@ test('streamLLM outcome carries a numeric duration and retains provider/status/k
   expect(await streamLLM([{ role: 'user', content: 'hello' }], () => {}, { provider })).toBe('answer');
   expect(logs.filter(({ category, event }) => category === 'llm' && event === 'outcome').map(({ data }) => data))
     .toEqual([expect.objectContaining({ provider: 'brain-test', status: 'ok', kind: 'streamLLM', durationMs: expect.any(Number) })]);
-});
+}));

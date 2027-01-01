@@ -4,11 +4,14 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { parse } from 'yaml';
 import { debug } from '../debug/log.js';
 import type { LLMProvider } from '../llm.js';
+import { atLeast } from '../worker/work-limits.js';
+import { failureMark } from './failure-mark.js';
 import type { AgentTask } from './types.js';
 
 export type FailureKind = 'tool-error' | 'test-red' | 'quota' | 'auth' | 'timeout' | 'crash';
 export class SubagentFailure extends Error {
-  constructor(readonly kind: FailureKind, message: string) { super(message); }
+  /** `detail` = what exactly failed: tells the same failure from another one with the same message. */
+  constructor(readonly kind: FailureKind, message: string, readonly detail = message) { super(message); }
 }
 export function classifyFailure(error: unknown): FailureKind {
   if (error instanceof SubagentFailure) return error.kind;
@@ -19,7 +22,7 @@ export function classifyFailure(error: unknown): FailureKind {
   if (/\btest[s]? (?:RED|failed)\b/i.test(text)) return 'test-red';
   return /tool.*(?:error|failed)/i.test(text) ? 'tool-error' : 'crash';
 }
-export interface RecoveryPolicy { attempts: number; backoffMs: number; maxBackoffMs: number; timeoutMs: number; settleMs: number; maxTurns: number; receiptChars: number }
+export interface RecoveryPolicy { attempts: number; backoffMs: number; maxBackoffMs: number; timeoutMs: number; settleMs: number; receiptChars: number }
 export function loadRecoveryPolicy(): RecoveryPolicy {
   const raw = parse(readFileSync(new URL('../../graphs/policies/subagent-recovery.yaml', import.meta.url), 'utf8'));
   const n = (key: string, min: number, max: number) => {
@@ -27,7 +30,7 @@ export function loadRecoveryPolicy(): RecoveryPolicy {
     return Math.min(max, Math.max(min, Math.trunc(raw[key])));
   };
   return { attempts: n('attempts', 1, 10), backoffMs: n('backoff_ms', 0, 60_000),
-    maxBackoffMs: n('max_backoff_ms', 0, 300_000), timeoutMs: n('timeout_ms', 1, 86_400_000), settleMs: n('settle_ms', 1, 60_000), maxTurns: n('max_turns', 1, 256), receiptChars: n('receipt_chars', 256, 1_048_576) };
+    maxBackoffMs: n('max_backoff_ms', 0, 300_000), timeoutMs: atLeast(n('timeout_ms', 1, 86_400_000) / 60_000, 'body_wall_min') * 60_000, settleMs: n('settle_ms', 1, 60_000), receiptChars: n('receipt_chars', 256, 1_048_576) };
 }
 export interface RecoveryBrain { provider: LLMProvider; model?: string }
 export interface RecoveryHandoff {
@@ -66,12 +69,13 @@ export async function recoverSubagent(task: AgentTask, initial: RecoveryBrain,
   const policy = ports.policy;
   let brain = initial;
   const excluded = new Set<string>();
+  let failure = '', same = 0;
   const record = (action: string, data: Record<string, unknown> = {}) => {
     const row = { taskId: task.id, action, ...data };
     debug.log('agent.recovery', 'decision', row);
     try { ports.record?.(row); } catch { /* observer failure must not replay completed work */ }
   };
-  for (let attempt = 1; attempt <= policy.attempts; attempt++) {
+  for (let attempt = 1; ; attempt++) {
     signal.throwIfAborted();
     const controller = new AbortController();
     const attemptSignal = AbortSignal.any([signal, controller.signal]);
@@ -103,7 +107,11 @@ export async function recoverSubagent(task: AgentTask, initial: RecoveryBrain,
       record('failed', { attempt, kind });
       if (unsettled) { record('needs-human', { attempt, kind, reason: 'attempt still active' }); throw error; }
       task.messages.push({ role: 'user', content: `[Recovery: ${kind}, attempt ${attempt}] Inspect existing work and tool results before continuing. Do not replay completed side effects. Repair and verify the task.` });
-      if (attempt === policy.attempts) {
+      // A new failure means the work moved. The same one, `attempts` times in a row, goes up a level.
+      const now = failureMark(`${kind}: ${error instanceof SubagentFailure ? error.detail : error instanceof Error ? error.message : String(error)}`);
+      same = now === failure ? same + 1 : 1;
+      failure = now;
+      if (same >= policy.attempts) {
         record('escalate', { attempt, kind, from: 'L2', to: 'L3' });
         if (!ports.escalate) {
           record('needs-human', { reason: 'L3 workspace handoff unavailable' });
@@ -129,7 +137,7 @@ export async function recoverSubagent(task: AgentTask, initial: RecoveryBrain,
         brain = next;
         record('switch-brain', { attempt, provider: brain.provider.name, model: brain.model });
       }
-      const delayMs = Math.min(policy.maxBackoffMs, policy.backoffMs * 2 ** (attempt - 1));
+      const delayMs = Math.min(policy.maxBackoffMs, policy.backoffMs * 2 ** Math.min(attempt - 1, 30));
       record(kind === 'crash' ? 'resume' : 'retry', { attempt, kind, delayMs });
       try { await (ports.wait ?? ((ms, s) => sleep(ms, undefined, { signal: s })))(delayMs, signal); }
       catch (waitError) { record(signal.aborted ? 'cancelled' : 'needs-human', { attempt, reason: 'backoff interrupted' }); throw waitError; }
@@ -139,5 +147,4 @@ export async function recoverSubagent(task: AgentTask, initial: RecoveryBrain,
       if (onAbort) attemptSignal.removeEventListener('abort', onAbort);
     }
   }
-  throw new Error('Recovery attempts exhausted');
 }

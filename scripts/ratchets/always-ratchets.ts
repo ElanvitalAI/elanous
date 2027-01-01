@@ -8,6 +8,7 @@
  *
  * Usage:
  *   bun scripts/ratchets/always-ratchets.ts --list      # resolved repo-relative test files
+ *   bun scripts/ratchets/always-ratchets.ts --list --before-push  # the part of them a body runs on its own commit (before_push:)
  *   bun scripts/ratchets/always-ratchets.ts --patterns  # raw policy entries
  *   bun scripts/ratchets/always-ratchets.ts --json      # structured policy + resolved files
  *   bun scripts/ratchets/always-ratchets.ts --per-test-timeout-ms  # bun --timeout for the suite (pregate-light.yaml)
@@ -105,6 +106,42 @@ export function parseAlwaysRatchetsPolicy(yamlText: string): string[] {
     throw new Error('ALWAYS_RATCHETS_POLICY_INVALID: tests list is empty');
   }
   return patterns;
+}
+
+/** BODY-RUNS-THE-REFUSING-RATCHETS (12-31): the files of the suite that a body runs on its own commit before the fleet ships it —
+ *  the `before_push:` list of the same policy file. Each entry is one file (no glob) and must be one of the suite's own files, so
+ *  the server's step always runs what the body ran. No such list (an older checkout) = an empty one. */
+export function parseBeforePushPolicy(yamlText: string): string[] {
+  let inList = false;
+  const files: string[] = [];
+  for (const rawLine of yamlText.split(/\r?\n/)) {
+    const stripped = stripInlineComment(rawLine);
+    if (!stripped) continue;
+    if (!/^\s/.test(rawLine)) { inList = stripped === 'before_push:'; continue; }
+    if (!inList) continue;
+    const itemMatch = /^\s*-\s+(.+)$/.exec(rawLine);
+    if (!itemMatch) throw new Error(`ALWAYS_RATCHETS_POLICY_INVALID: malformed before_push entry ${JSON.stringify(rawLine)}`);
+    const value = validatePatternEntry(unquoteScalar(stripInlineComment(itemMatch[1]!)));
+    if (!FILE_RE.test(value)) throw new Error(`ALWAYS_RATCHETS_POLICY_INVALID: before_push takes one file per entry, no glob (${value})`);
+    if (files.includes(value)) throw new Error(`ALWAYS_RATCHETS_POLICY_INVALID: duplicate before_push entry ${value}`);
+    files.push(value);
+  }
+  return files;
+}
+
+/** The before-push files of a checkout, in the order of the policy. A file that the suite does not run is refused: the list is a
+ *  part of the suite, never a second one. */
+export function resolveBeforePushTests(repoRoot: string): string[] {
+  const policyFile = join(repoRoot, ALWAYS_RATCHETS_POLICY_PATH);
+  let text: string;
+  try { text = readFileSync(policyFile, 'utf8'); }
+  catch (error) { throw new Error(`ALWAYS_RATCHETS_POLICY_MISSING: ${ALWAYS_RATCHETS_POLICY_PATH} (${error instanceof Error ? error.message : String(error)})`); }
+  const files = parseBeforePushPolicy(text);
+  if (!files.length) return [];
+  const suite = new Set(resolveAlwaysRatchetTests(repoRoot, parseAlwaysRatchetsPolicy(text)));
+  const outside = files.filter(f => !suite.has(f));
+  if (outside.length) throw new Error(`ALWAYS_RATCHETS_POLICY_INVALID: before_push names files the suite does not run: ${outside.join(', ')}`);
+  return files;
 }
 
 export function loadAlwaysRatchetPatterns(repoRoot: string): string[] {
@@ -271,6 +308,10 @@ export function runAlwaysRatchetsCli(
     const patterns = loadAlwaysRatchetPatterns(repoRoot);
     if (mode === '--patterns') {
       for (const p of patterns) io.log(p);
+      return 0;
+    }
+    if (mode === '--list' && argv[1] === '--before-push') {
+      for (const t of resolveBeforePushTests(repoRoot)) io.log(t);
       return 0;
     }
     const tests = resolveAlwaysRatchetTests(repoRoot, patterns);

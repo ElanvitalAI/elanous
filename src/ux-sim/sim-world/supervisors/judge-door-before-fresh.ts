@@ -1,6 +1,7 @@
 // JUDGE-DOOR-BEFORE-FRESH-1 — C1 E1 door skips fresh facts while other inputs retain behavior.
 // Drives real runTick in ctx.universeRoot:
 // verifies door-held cells make 0 freshFacts calls while non-door cells (signable, changed evidence, expired hold) retain existing behavior.
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { PrCellBinding } from '../../../land-graph/cell-link.js';
 import { runTick, type ButlerPorts, type ButlerView } from '../../../judge-butler/body.js';
@@ -41,7 +42,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
             status: 'yellow',
             owner: 'SIM-H',
             evidence: `#${prDoor} merged`,
-            doneCriterion: '장면 SM-GH-MIRROR-STALE-FALLBACK seed 1~5 × legacy/graph',
+            doneCriterion: 'Run the JUDGE-EVIDENCE-ACCEPT-SIM-RUN simulation with seeds 1–5 on legacy and graph.',
             updatedAt: new Date(t0).toISOString(),
             updatedBy: 'SIM-H',
           },
@@ -137,6 +138,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         answerHand: () => null,
         escalateHand: () => null,
         simSummaries: () => [],
+        // #51530: model the cited head containing the actual scene, not an absent source reader.
+        simSourceAt: (head, path, pr) => head === hDoor && pr === prDoor && path === 'src/ux-sim/sim-world/supervisors/judge-evidence-accept-sim-run.ts'
+          ? readFileSync(new URL('./judge-evidence-accept-sim-run.ts', import.meta.url), 'utf8') : null,
       };
 
       const viewAt = (nowMs: number): ButlerView => ({
@@ -172,7 +176,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         calls: [readyId],
         signed: [],
         status: 'yellow',
-        cases: [['verify-failed', 'sign', 'freshFacts read failed']],
+        cases: [['verify-failed', readyId, 'freshFacts read failed']],
       };
       if (JSON.stringify(failure) !== JSON.stringify(expectedFailure)) {
         return fail('fresh-failure-parity-mismatch', JSON.stringify({ failure, expectedFailure }));
@@ -197,7 +201,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         tick2FreshCalls: [],
       };
       if (JSON.stringify(obs) !== JSON.stringify(want)) {
-        return fail('judge-door-before-fresh-mismatch', JSON.stringify({ obs, want }));
+        return fail('judge-door-before-fresh-mismatch', JSON.stringify({ obs, want, refused: r1.signRefused, notSigned: r1.notSigned, partial: r1.partial }));
       }
       return { ok: true };
     },

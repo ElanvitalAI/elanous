@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-9D9F8E91B056955C1E65-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-30 (hand-disk.sim.test.ts passes on main)",
+      "reason": "Exercises sweepHandDisk, writeHostFacts, and hostsFor('pregate') directly including duplicate host deduplication, hold/reserve, and recovery, and verifies src/guardian-agent/hand-disk.sim.test.ts passes."
+    }
+  }
+}

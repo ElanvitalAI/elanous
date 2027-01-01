@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64966-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Real WATCH replays preserve stale council retries while limiting stagnant PR inventory wakes."
+    }
+  }
+}

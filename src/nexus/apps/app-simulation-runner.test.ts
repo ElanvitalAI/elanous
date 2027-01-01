@@ -195,6 +195,22 @@ test('registered app runner rejects unknown apps without invoking the CLI', asyn
   expect(calls).toBe(0);
 });
 
+test('version comparison cannot be silently skipped when the current contract is missing', async () => {
+  const previousContractManifest: AppManifest = {
+    apiVersion: 'elanous.app/v0', slug: 'demo-app', title: 'Demo',
+    roles: { owner: { via: 'nexus-session' } },
+    actions: { summarize: { builtin: 'summarize', output: { text: 'text' } } },
+  };
+  let executed = false;
+  await expect(runAppSimulation({
+    appSlug: 'demo-app', scenarios: [{ name: 'version', steps: [], expect: [] }], previousContractManifest,
+  }, async () => {
+    executed = true;
+    return { result: scenarioReceipt('demo-app'), evidence: { events: [], tableRows: {}, screenText: '' } };
+  })).rejects.toThrow('current app contract is required for version comparison');
+  expect(executed).toBe(false);
+});
+
 test('APP-API-CONTRACT-CHECK-WIRE: simulation runner consumes recorded API calls and fails closed on contract mismatch', async () => {
   const contractManifest: AppManifest = {
     apiVersion: 'elanous.app/v0',
@@ -213,16 +229,20 @@ test('APP-API-CONTRACT-CHECK-WIRE: simulation runner consumes recorded API calls
 
   // 1) Matching captured API calls pass and attach apiContractCheck receipt.
   const okRecorder = createAppApiCallRecorder();
-  const okHandler = okRecorder.capture(async (req) => {
+  const captureRole = (role: string) => okRecorder.capture(async (req) => {
+    if (role !== 'owner') return Response.json({ error: 'forbidden' }, { status: 403 });
     const pathname = new URL(req.url).pathname;
     if (pathname === '/rpc/listNotes') return Response.json({ rows: [] }, { status: 200 });
     return Response.json({ ok: true, text: 'summary' }, { status: 200 });
-  }, 'owner');
+  }, role);
   const passedRun = await runAppSimulation(
     { appSlug: 'demo-app', scenarios: [scenario], contractManifest },
     async () => {
-      await okHandler(new Request('http://demo-app.app.localhost/rpc/listNotes', { method: 'POST' }));
-      await okHandler(new Request('http://demo-app.app.localhost/actions/summarize', { method: 'POST' }));
+      for (const role of ['owner', 'anon', '__undeclared_role__']) {
+        const handler = captureRole(role);
+        await handler(new Request('http://demo-app.app.localhost/rpc/listNotes', { method: 'POST' }));
+        await handler(new Request('http://demo-app.app.localhost/actions/summarize', { method: 'POST' }));
+      }
       return {
         result: scenarioReceipt('demo-app'),
         evidence: { events: [], tableRows: {}, screenText: '', apiCalls: okRecorder.calls() },
@@ -230,7 +250,21 @@ test('APP-API-CONTRACT-CHECK-WIRE: simulation runner consumes recorded API calls
     },
   );
   expect(passedRun.passed).toBe(true);
-  expect(passedRun.scenarios[0]?.apiContractCheck).toMatchObject({ ok: true, checkedCalls: 2, mismatches: [] });
+  expect(passedRun.scenarios[0]?.apiContractCheck).toMatchObject({ ok: true, checkedCalls: 6, mismatches: [] });
+  const missingRun = await runAppSimulation(
+    { appSlug: 'demo-app', scenarios: [scenario], contractManifest },
+    async () => ({ result: scenarioReceipt('demo-app'), evidence: { events: [], tableRows: {}, screenText: '' } }),
+  );
+  expect(missingRun.passed).toBe(false);
+  expect(missingRun.scenarios[0]?.apiContractCheck?.ok).toBe(false);
+  expect(missingRun.scenarios[0]?.failedExpectations).toContain('api-contract-incomplete-role-matrix');
+  const incompleteRun = await runAppSimulation(
+    { appSlug: 'demo-app', scenarios: [scenario], contractManifest },
+    async () => ({ result: scenarioReceipt('demo-app'), evidence: { events: [], tableRows: {}, screenText: '', apiCalls: [] } }),
+  );
+  expect(incompleteRun.passed).toBe(false);
+  expect(incompleteRun.scenarios[0]?.apiContractCheck?.ok).toBe(false);
+  expect(incompleteRun.scenarios[0]?.failedExpectations).toContain('api-contract-incomplete-role-matrix');
 
   // 2) Contract mismatch (missing output field) fails the simulation run and downgrades its receipt.
   const badRecorder = createAppApiCallRecorder();
@@ -253,4 +287,38 @@ test('APP-API-CONTRACT-CHECK-WIRE: simulation runner consumes recorded API calls
   });
   expect(failedRun.scenarios[0]?.failedExpectations.some((e) => e.startsWith('api-contract-mismatch:'))).toBe(true);
   expect(failedRun.scenarios[0]?.result.receipts[0]?.outcome).toBe('failed');
+});
+
+test('declared app simulation with rpc/actions does not require full role-matrix apiCalls', async () => {
+  const manifest = {
+    apiVersion: 'elanous.app/v0',
+    slug: 'voice-notes',
+    title: 'Voice notes',
+    roles: { owner: { via: 'nexus-session' } },
+    rpc: { addNote: { sql: 'INSERT INTO notes (id, title) VALUES (:id, :title)', allow: ['owner'] } },
+    simulate: {
+      scenarios: [{ name: 'add-note', steps: [{ rpc: 'addNote', as: 'owner' }], expect: [{ table: 'notes', rows: 1 }] }],
+    },
+  };
+  const result = await runDeclaredAppSimulation({ manifest }, async (args) => {
+    if (args[2] === 'create-yaml') {
+      const world = parseYaml(readFileSync(args[3]!, 'utf8')) as { world: string };
+      return { status: 0, stdout: JSON.stringify({ id: world.world }) };
+    }
+    if (args[2] === 'run') {
+      return {
+        status: 0,
+        stdout: JSON.stringify({
+          pass: true,
+          devices: ['fake-clock'],
+          appSimulation: scenarioReceipt('voice-notes'),
+          appSimulationEvidence: { events: ['rpc.addNote.completed'], tableRows: { notes: 1 }, screenText: '' },
+          externalNetworkEvents: [],
+        }),
+      };
+    }
+    return { status: 0, stdout: '' };
+  });
+  expect(result.passed).toBe(true);
+  expect(result.scenarios[0]?.failedExpectations).toEqual([]);
 });

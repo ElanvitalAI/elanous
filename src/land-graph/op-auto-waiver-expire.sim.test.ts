@@ -91,13 +91,13 @@ describe('OP-AUTO-WAIVER-EXPIRE: the 11-03 absence delegation (history · pinned
   });
 });
 
-describe('CROWN-ABSENCE-DELEGATION-1215: the live row (crown 12-15 11:5x «제 부재중 리뷰 면제») — same scope, a bounded window', () => {
-  test('the shipped row is a crown grant with a bounded window (never open-ended) and an approvedBy named by its id', () => {
+describe('CROWN-ABSENCE-DELEGATION-1215 · STANDING-DELEGATION-1230: the live row (crown 12-30 17:06 «무기한 연장») — same scope', () => {
+  test('the shipped row is a crown grant and an approvedBy named by its id · only a standing one is longer than a month', () => {
     const d = live();
-    expect(d.id).toMatch(/^crown-\d{4}-\d{4}-absence$/);
+    expect(d.id).toMatch(/^crown-\d{4}-\d{4}-(?:absence|standing)$/);
     const span = Date.parse(d.expiresAt) - Date.parse(d.grantedAt);
     expect(span).toBeGreaterThan(0);
-    expect(span).toBeLessThanOrEqual(31 * 24 * HOUR);
+    if (!d.id.endsWith('-standing')) expect(span).toBeLessThanOrEqual(31 * 24 * HOUR);
     expect(absenceApprovedBy(d)).toBe(`OP(${CROWN} ${d.id} 부재 위임)`);
     expect(absenceApprovedBy(d)).not.toContain('11-03');
   });
@@ -111,7 +111,7 @@ describe('CROWN-ABSENCE-DELEGATION-1215: the live row (crown 12-15 11:5x «제 �
   test('inside the window the gates stay: security-4 path contact (pre-land security mode) · held marks', () => {
     const sec4 = reviewAdmission(pr45320({ now: IN_NOW(), postLand: false, files: ['src/auth/session.ts'] }), shipped());
     expect(sec4).toMatchObject({ admit: false, cls: 'review-required' });
-    expect(!sec4.admit && sec4.why).toContain('security-4');
+    expect(!sec4.admit && sec4.why).toMatch(/security-4|review-first path/);
     expect(reviewAdmission(pr45320({ now: IN_NOW(), labels: ['hold:review'] }), shipped())).toMatchObject({ admit: false, cls: 'held' });
     expect(reviewAdmission(pr45320({ now: IN_NOW(), title: 'x [verification · do-not-land]' }), shipped())).toMatchObject({ admit: false, cls: 'held' });
     expect(reviewAdmission(pr45320({ now: IN_NOW(), landHold: 'OP hold' }), shipped())).toMatchObject({ admit: false, cls: 'held' });

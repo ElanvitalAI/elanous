@@ -62,13 +62,14 @@ describe('IMPLEMENT-LOOP-RECIPES-HANDLERS (W4 4e)', () => {
       'cell-review->cell-review@1',
       'post-impl->post-impl@1',
       'pre-impl->pre-impl@1',
+      'prove-impl->prove-impl@1',
       'recover->recover@1',
     ]);
     expect(handlerNodes).toHaveLength(template.nodes.length - callNodes.length);
 
-    // Every declared subgraph call (`recover@1`, `cell-review@1`, `pre-impl@1`, `post-impl@1`) validates cleanly against disk units.
+    // Every declared subgraph call (`recover@1`, `cell-review@1`, `pre-impl@1`, `post-impl@1`, `prove-impl@1`) validates cleanly against disk units.
     const units = validateUnitCalls(template, IMPLEMENT_LOOP_PATH);
-    expect([...units.keys()].sort()).toEqual(['cell-review', 'post-impl', 'pre-impl', 'recover']);
+    expect([...units.keys()].sort()).toEqual(['cell-review', 'post-impl', 'pre-impl', 'prove-impl', 'recover']);
 
     // Core 8 pipeline nodes match graphs/units/si-pipeline/si-pipeline.yaml (`handler:si-<node>`).
     const siDoc = readGraphFile(SI_PIPELINE_PATH) as {

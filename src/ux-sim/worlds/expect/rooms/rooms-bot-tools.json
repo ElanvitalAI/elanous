@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "rooms/ROOMS-BOT-TOOLS": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "On the real page and program a bot in the owner's room changes the shared drawing at the person's own sentence and one press takes it back; a drawing that was not named, and a command, are asked first on a card only the owner answers; another bot's words start nothing; two hands on one thing leave both versions; what would be done is in no room, and the turn is in no chat list."
+    }
+  }
+}

@@ -114,18 +114,29 @@ export function openPostLandRepairs(p: PostLandRepairPorts, now: Date): PostLand
   return save({ unmeasured: null, failed: bad.length, celled, missing, opened, unread: unreadPrs, unreviewed, tornRows });
 }
 
+/** What such a cell promises: one line for each finding, in the words of the review. The board refuses a machine's cell that does not say
+ *  what is true when it is good again (12-31: 9 landed heads with a failed review stood without a cell). */
+export function repairPromise(pr: number, findings: readonly string[]): { claims: string[]; doneCriterion: string } {
+  const all = findings.map(f => `This finding of the review of #${pr} no longer holds on main, seen through the real entrance: ${f.replace(/\s+/gu, ' ').trim()}`);
+  // A promise has at most four core rows (principles-lint core-edge-proof): the last one carries the rest.
+  const claims = all.length > 4 ? [...all.slice(0, 3), all.slice(3).join(' · ')] : all; // not-policy: the shape of a goal contract
+  return { claims, doneCriterion: all.join('\n') };
+}
+
 function repairCellInput(b: { pr: number; head: string } & LandedReview): Parameters<RepairCellDeps['add']>[1] {
   const id = idOf(b.pr), proof = { kind: 'sim', ref: `land/GOAL-${id}-PROOF`, status: 'new' } as const;
+  const promise = repairPromise(b.pr, [...new Set([...b.findings, ...b.security])]);
   return {
-    id, source: `PR #${b.pr}`, dispatchKind: 'code', priority: 'P0',
+    id, source: `PR #${b.pr}`, dispatchKind: 'code', priority: 'P0', origin: { by: 'generator', generator: 'post-land-core', purpose: 'work' },
     title: `Repair what the review of landed PR #${b.pr} found`,
     body: [`#${b.pr} is on main and its review of ${b.head} ended FAIL. Read each line on current main first: close it with the commit that repaired it, or repair it.`,
       ...(b.cut ? [`The review file of this head is gone and the ledger may have cut these lines. Where one ends in the middle, read the review comment on #${b.pr}.`] : []),
       '', ...b.findings.map(f => `- ${f}`),
       ...(b.security.length ? ['', 'Security findings (the repair is reviewed before it lands):', ...b.security.map(f => `- ${f}`)] : [])].join('\n'),
+    doneCriterion: promise.doneCriterion,
     contract: {
       contract: 'goal-contract@1', sim: { device: 'land', status: 'exists' },
-      core: [{ id: 'C1', claim: `What the review of #${b.pr} reported no longer happens through the real entrance`, security4: b.security.length ? 'unknown' : 'none', proof }],
+      core: promise.claims.map((claim, i) => ({ id: `C${i + 1}`, claim, security4: b.security.length ? 'unknown' as const : 'none' as const, proof })),
       edges: [{ id: 'E1', case: 'Inputs outside the reported failures keep their current results', expect: 'fixed', proof }],
       universe: [{ id: 'U1', universe: 'test', event: `Reproduce the reported failures of #${b.pr} with synthetic inputs`, proof }],
     },

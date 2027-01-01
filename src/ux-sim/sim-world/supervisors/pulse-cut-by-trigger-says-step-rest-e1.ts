@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { installCliShutdown, needsCliWatchdog, runCliWatchdog } from '../../../cli/cli-shutdown.js';
-import { runGuardianPulseTurn } from '../../../kit/guardian-pulse/pulse-turn.js';
+import { readPulseStep, runGuardianPulseTurn } from '../../../kit/guardian-pulse/pulse-turn.js';
 import { liveLauncher } from '../../../loops/trigger-cli.js';
 import { openTriggerRegistry, registerTrigger, tickTriggers, type TriggerTickDeps } from '../../../loops/trigger-registry.js';
 import { psProcessStartMs } from '../../../harness/harness-stop.js';
@@ -12,7 +12,9 @@ import type { SimWorldScenario } from '../types.js';
 const entry = fileURLToPath(import.meta.url);
 async function child() {
   const root = process.env.PULSE_TEST_ROOT!;
-  if (needsCliWatchdog(process.argv.slice(2))) return runCliWatchdog({ pulseScene: { root, capSec: process.env.PULSE_TEST_HOLD === '1' ? 30 : 3 } });
+  // The trigger's cut must come first in both cases.
+  // With a cap near the pulse's own length a busy server lets the watchdog cut the pulse before it ends.
+  if (needsCliWatchdog(process.argv.slice(2))) return runCliWatchdog({ pulseScene: { root, capSec: 60 } });
   installCliShutdown(process.argv.slice(2));
   await runGuardianPulseTurn(root, async step => {
     step('synthetic-step');
@@ -22,11 +24,15 @@ async function child() {
   });
   if (process.env.PULSE_TEST_HOLD !== '1') {
     writeFileSync(join(root, 'pulse-finished'), 'finished');
-    // Model CLI cleanup after the pulse lock has already been released.
-    await Bun.sleep(5000);
+    // Model CLI cleanup after the pulse lock has already been released: still at it when the trigger cuts.
+    await Bun.sleep(30_000);
   }
 }
 
+/** The pulse stands where the trigger may cut it: its step is written (a file that exists can still be half written), or the pulse is over. */
+export function cutBoundaryReady(root: string, hold: boolean): boolean {
+  return hold ? readPulseStep(root) === 'synthetic-step' : existsSync(join(root, 'pulse-finished'));
+}
 export async function exercise(root: string, hold: boolean) {
   mkdirSync(join(root, 'loop-agents', 'guardian'), { recursive: true });
   const child = Bun.spawn([process.execPath, entry, 'loop', 'guardian', 'pulse'], {
@@ -54,10 +60,10 @@ export async function exercise(root: string, hold: boolean) {
       goal: { kind: 'file-mtime', path: '{stateRoot}/missing-goal' }, goalDeadlineMin: 5, maxAttempts: 2, backoffSec: [30], cutoverAfter: 0, staleAfterMin: 30 }, { now: new Date(clock - 60_000) });
     const first = await tickTriggers(db, deps);
     if (!first.some(event => event.event === 'launched')) throw new Error(`trigger failed to launch: ${JSON.stringify(first)}`);
-    const marker = join(root, hold ? 'loop-agents/guardian/pulse-step.json' : 'pulse-finished');
-    const limit = Date.now() + 2500;
-    while (!existsSync(marker) && Date.now() < limit) await Bun.sleep(5);
-    if (!existsSync(marker)) throw new Error('pulse did not reach cut boundary');
+    const limit = Date.now() + 45000;
+    const ready = () => cutBoundaryReady(root, hold);
+    while (!ready() && Date.now() < limit) await Bun.sleep(5);
+    if (!ready()) throw new Error('pulse did not reach cut boundary');
     clock += 301_000;
     const events = await tickTriggers(db, deps);
     stop = events.find(event => event.event === 'run-timeout')?.detail ?? `missing timeout: ${JSON.stringify(events)}`;

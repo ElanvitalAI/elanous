@@ -58,7 +58,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(store.list('RECOVERY').length, 0);
     } finally { store.close(); }
 
-    await closeFailure(row.id, 'test green synthetic-capsule-recovery', root, now + 2);
+    const closeReason = 'RUN-DOCTOR resolved lost capsule batch';
+    await closeFailure(row.id, 'PR merged #42', root, now + 2, {
+      pr: (n) => ({ number: n, state: 'MERGED', mergedAt: '2026-12-22T00:00:01Z', body: '' }),
+      reason: closeReason,
+    });
     const registeredAfterClose: string[] = [];
     await sweepFailures(root, now + 3, {
       brain: async () => { classified++; return 'P0 long STRUCTURAL'; },
@@ -68,7 +72,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const closed = failures(root).find(r => r.id === row.id)!;
     assert.equal(closed.status, 'closed');
     assert.equal(closed.owner, 'RUN-DOCTOR');
-    assert.equal(closed.proof, 'test green synthetic-capsule-recovery');
+    assert.equal(closed.proof, `PR merged #42 · reason: ${closeReason}`);
 
     ctx.recorder.event('body-capsule-lost-routed', { owner: row.owner, status: row.status, closed: closed.status });
     return { ok: true };

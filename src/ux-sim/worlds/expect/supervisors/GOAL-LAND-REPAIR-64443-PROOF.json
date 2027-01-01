@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64443-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-64443",
+      "reason": "The real away card and notice ledger retain acknowledgement, cutoff and refresh behaviour together."
+    }
+  }
+}

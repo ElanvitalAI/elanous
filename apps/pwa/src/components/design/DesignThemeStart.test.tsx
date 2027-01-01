@@ -3,11 +3,12 @@ import { act } from 'react';
 import { parseHTML } from 'linkedom';
 
 const calls: { path: string; body: any }[] = [];
+let code = true;
 const available = Array.from({ length: 52 }, (_, i) => ({ id: `theme-${i}` }));
 const roles = { primary: '#123456', secondary: '#456789', accent: '#abcdef', surface: '#ffffff', text: '#000000' };
 mock.module('@/nexus/hooks/use-nexus-context', () => ({ useOptionalNexusClient: () => ({}) }));
 mock.module('@/nexus/hooks/use-design-check', () => ({
-  useDesignCheck: () => ({ data: { ok: true, directions: { declared: null, available } } }),
+  useDesignCheck: () => ({ data: code ? { ok: true, directions: { declared: null, available } } : { ok: false, blockedOn: 'no-repository' } }),
   useSetDesignDirection: () => ({ isError: false, isPending: false, mutate: () => {} }),
   describePickFailure: () => '', groupDirections: (rows: unknown[]) => ({ systems: rows, themes: [] }),
 }));
@@ -21,7 +22,7 @@ mock.module('@/components/providers/DaemonProvider', () => ({ useOptionalDaemon:
     return Response.json({ ok: true, palettes: [{ name: 'Work', roles }] });
   },
 } }) }));
-mock.module('./DirectionCards', () => ({ DirectionCards: (props: { available: readonly { id: string }[] }) => <ol>{props.available.map((row) => <li key={row.id}>{row.id}</li>)}</ol> }));
+mock.module('./DirectionCards', () => ({ DirectionCards: (props: { available: readonly { id: string }[]; onPick?: unknown; onStart?: (id: string) => void }) => <ol data-pick={String(Boolean(props.onPick))}>{props.available.map((row) => <li key={row.id} data-start={row.id} onClick={() => props.onStart?.(row.id)}>{row.id}</li>)}</ol> }));
 const globals = { window: globalThis.window, document: globalThis.document, navigator: globalThis.navigator,
   HTMLElement: globalThis.HTMLElement, Node: globalThis.Node, Event: globalThis.Event,
   location: globalThis.location, act: (globalThis as any).IS_REACT_ACT_ENVIRONMENT };
@@ -66,11 +67,24 @@ test('palette renders English and Korean according to the app language', async (
 test('the home offers every theme, a few first', async () => {
   const root = createRoot(document.getElementById('root')!);
   await act(async () => root.render(<DesignThemeStart />));
-  expect(document.querySelectorAll('li')).toHaveLength(6);
+  expect(document.querySelectorAll('li')).toHaveLength(3);
   await press('[data-el="design.home.themes.all"]');
   expect(document.querySelectorAll('li')).toHaveLength(52);
   expect(document.querySelector('[aria-label="Saved palettes"]')).toBeNull();
   await act(async () => root.unmount());
+});
+
+test('without code to write to, the same themes come from the boards, and one starts a document', async () => {
+  code = false;
+  const { client } = (await import('@/components/providers/DaemonProvider')).useOptionalDaemon()!;
+  const root = createRoot(document.getElementById('root')!), started: unknown[] = [];
+  await act(async () => root.render(<DesignThemeStart boards={client} onStart={(theme) => { started.push([theme.id, theme.swatch.bg, theme.swatch.accent]); }} />));
+  expect(document.querySelectorAll('li')).toHaveLength(3);
+  expect(document.querySelector('ol')!.getAttribute('data-pick')).toBe('false');
+  await press('[data-start="theme-1"]');
+  expect(started).toEqual([['theme-1', '#ffffff', '#ff0000']]);
+  await act(async () => root.unmount());
+  code = true;
 });
 
 test('the board applies any theme with one press, and saves and loads the person\'s own colors', async () => {

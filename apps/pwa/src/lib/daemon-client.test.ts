@@ -1149,6 +1149,33 @@ describe('DaemonClient.connectAcp lifecycle leases', () => {
     expect(socket.sent).toHaveLength(2);
   });
 
+  it('a callback held by two leases hears each frame once and stays until the last one lets go', async () => {
+    const client = makeClient();
+    const turn = client.connectAcp({ sessionId: 'shared-callback' });
+    const socket = MockWebSocket.instances[0]!;
+    const heard: unknown[] = [];
+    const receive = (frame: { params?: unknown }) => { heard.push(frame.params); };
+    const say = (n: number) => { socket.dispatchEvent(new MessageEvent('message', { data: `${JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: n })}\n` })); };
+    socket.open();
+    turn.on('sessionUpdate', receive);
+    turn.onAny(receive);
+    say(1);
+    // The page leaves the chat and comes back, twice, while the answer runs.
+    for (const n of [2, 3]) {
+      const page = client.connectAcp({ sessionId: 'shared-callback' });
+      const off = page.on('sessionUpdate', receive);
+      page.onAny(receive);
+      say(n);
+      if (n === 3) { off(); off(); }
+      page.close();
+    }
+    say(4);
+    expect(heard).toEqual([1, 1, 2, 2, 3, 3, 4, 4]); // each frame once for its kind, once for «any»
+    turn.close();
+    say(5);
+    expect(heard).toHaveLength(8);
+  });
+
   it('isolates throwing state consumers so terminal cleanup and other leases still complete', async () => {
     const client = makeClient();
     const first = client.connectAcp({ sessionId: 'throwing-state-consumer' });

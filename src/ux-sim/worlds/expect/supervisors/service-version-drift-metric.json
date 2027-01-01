@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SERVICE-VERSION-DRIFT-METRIC": {
+      "expect": "green",
+      "greenSince": "2026-12-30 SERVICE-VERSION-DRIFT-METRIC",
+      "reason": "Resident service and trigger-runner startup versions and times are compared with current versions; dashboard and audit expose version drift 2 and pin current versions to version drift 0.",
+      "doneWhen": "Prove SERVICE-VERSION-DRIFT-METRIC with synthetic events at the real entry point in src/ux-sim/sim-world/supervisors/SERVICE-VERSION-DRIFT-METRIC.ts"
+    },
+    "supervisors/PROMISE-KEPT-SERVICE-VERSION-DRIFT-METRIC": {
+      "expect": "green",
+      "greenSince": "2026-12-30 PROMISE-KEPT-SERVICE-VERSION-DRIFT-METRIC",
+      "reason": "The shipped resident pulse returns versionDrift for stale and current service facts, preserves unknown build reads, and the contract audit carries the same product field.",
+      "doneWhen": "Run PROMISE-KEPT-SERVICE-VERSION-DRIFT-METRIC through runPulseElan for seeds 1..3 and observe versionDrift in the returned pulse and audit."
+    }
+  }
+}

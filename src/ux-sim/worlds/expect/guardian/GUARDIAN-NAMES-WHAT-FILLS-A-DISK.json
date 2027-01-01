@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/GUARDIAN-NAMES-WHAT-FILLS-A-DISK": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "Every review of the machines has the servers under their disk line read and names the kind that grew; it deletes nothing, and the pulse runs one review, not two."
+    }
+  }
+}

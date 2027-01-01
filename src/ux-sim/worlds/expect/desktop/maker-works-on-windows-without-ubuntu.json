@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/MAKER-WORKS-ON-WINDOWS-WITHOUT-UBUNTU": {
+      "expect": "green",
+      "reason": "Partial evidence only: unsafe handoff names and a missing artifacts folder are refused, and a settled answer survives a missing stream delta; Windows completion remains unmeasured.",
+      "greenSince": "MAKER-WORKS-ON-WINDOWS-WITHOUT-UBUNTU"
+    }
+  }
+}

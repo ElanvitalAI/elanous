@@ -18,6 +18,7 @@
 import { DaemonClient } from './daemon-client';
 import { SessionsStoreApi, type SessionStoreCard } from './sessions-store-api';
 import { debugLog } from './debug';
+import { subscribeLiveEvents } from './live-events';
 
 export type SessionOrigin = 'cli' | 'pwa' | 'tg' | 'dc';
 
@@ -25,8 +26,12 @@ export interface SessionSummary {
   id: string;
   msgCount: number;
   lastTurnAt: string;
+  title?: string;
   lastMsgPreview?: string;
   origin?: SessionOrigin;
+  /** An answer is being written on that computer now, whichever device asked. */
+  running?: boolean;
+  turn?: 'running' | 'waiting-for-you' | null;
 }
 
 export interface SessionsServiceOpts {
@@ -59,15 +64,18 @@ export function cardToSummary(card: SessionStoreCard): SessionSummary {
     id: card.id,
     msgCount: card.messageCount,
     lastTurnAt: card.updatedAt,
+    ...(card.title ? { title: card.title } : {}),
     ...(preview ? { lastMsgPreview: preview } : {}),
     ...(origin ? { origin } : {}),
+    ...(card.turn !== undefined ? { turn: card.turn, running: card.turn !== null } : {}),
   };
 }
 
 export class SessionsService {
   private readonly api: SessionsStoreApi;
   private cache: SessionSummary[] = [];
-  private listError = false;
+  private listError: false | 'away' | 'failed' = false;
+  private receivedList = false;
   private listeners = new Set<() => void>();
   /** Reference count of subscribers requesting "active" polling
    *  (e.g. picker mount). 0 = idle. */
@@ -77,9 +85,12 @@ export class SessionsService {
   private currentIntervalMs: number | null = null;
   /** In-flight fetch promise so concurrent callers dedupe. */
   private inFlight: Promise<void> | null = null;
-  private es: EventSource | null = null;
+  private leaveLine: (() => void) | null = null;
   private sseDebounce: ReturnType<typeof setTimeout> | null = null;
   private disposed = false;
+  private eventVersion = 0;
+  private turnEvents = new Map<string, { version: number; turn: SessionSummary['turn'] }>();
+  private refreshAgain = false;
 
   constructor(
     private readonly client: DaemonClient,
@@ -100,8 +111,13 @@ export class SessionsService {
 
   /** Distinguish a failed list read from a successful empty list. */
   hasListError(): boolean {
-    return this.listError;
+    return this.listError !== false;
   }
+
+  /** Nobody answered at all: Elanous is being opened again (an update, a move between Windows and Ubuntu). The list asks again by itself. */
+  isAway(): boolean { return this.listError === 'away'; }
+
+  hasReceivedList(): boolean { return this.receivedList; }
 
   /** Begin background polling at the configured idle cadence + SSE
    *  push 채널. Multiple starts are idempotent.
@@ -166,6 +182,7 @@ export class SessionsService {
     if (this.inFlight) return this.inFlight;
     const p = this.fetchAndStore().finally(() => {
       this.inFlight = null;
+      if (this.refreshAgain && !this.disposed) { this.refreshAgain = false; void this.forceRefresh(); }
     });
     this.inFlight = p;
     return p;
@@ -201,26 +218,32 @@ export class SessionsService {
   /** 라이브 세션 SSE(S3a) — session.created/updated 를 coalesce 해 silent
    *  refresh. 실패/미지원이면 조용히 폴링만으로 동작(폴백). */
   private openEventStream(): void {
-    if (this.es || this.disposed) return;
-    if (typeof EventSource === 'undefined') return;
-    const url = this.client.sessionStoreEventsUrl();
-    if (!url) return;
-    try {
-      const es = new EventSource(url);
-      const onSession = (): void => {
+    if (this.leaveLine || this.disposed) return;
+    this.leaveLine = subscribeLiveEvents(this.client, {
+      topics: ['session.'],
+      onBack: () => { if (this.inFlight) this.refreshAgain = true; else void this.forceRefresh(); },
+      onEvent: (block) => {
+        if (!/^event: ?session\.(created|updated)$/m.test(block)) return;
+        try {
+          const data = block.split('\n').filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trimStart()).join('\n');
+          const detail = JSON.parse(data)?.detail;
+          if (typeof detail?.sessionId === 'string' && (detail.turn === 'running' || detail.turn === 'waiting-for-you' || detail.turn === null)) {
+            const turn = detail.turn as SessionSummary['turn'];
+            const running = turn !== null;
+            this.turnEvents.set(detail.sessionId, { version: ++this.eventVersion, turn });
+            const index = this.cache.findIndex((s) => s.id === detail.sessionId);
+            if (index >= 0 && this.cache[index]!.turn !== turn) {
+              this.cache = this.cache.map((s, i) => i === index ? { ...s, running, turn } : s);
+              for (const fn of this.listeners) try { fn(); } catch { /* one listener cannot hold news */ }
+            }
+          }
+        } catch { /* malformed news must not change the last known state */ }
         if (this.sseDebounce) clearTimeout(this.sseDebounce);
         this.sseDebounce = setTimeout(() => {
-          void this.forceRefresh();
+          if (this.inFlight) this.refreshAgain = true; else void this.forceRefresh();
         }, SSE_DEBOUNCE_MS);
-      };
-      es.addEventListener('session.created', onSession);
-      es.addEventListener('session.updated', onSession);
-      // 서버가 event 명 없이 보내면 onmessage 로도 수신.
-      es.onmessage = onSession;
-      this.es = es;
-    } catch {
-      this.es = null;
-    }
+      },
+    });
   }
 
   private closeEventStream(): void {
@@ -228,22 +251,31 @@ export class SessionsService {
       clearTimeout(this.sseDebounce);
       this.sseDebounce = null;
     }
-    this.es?.close();
-    this.es = null;
+    this.leaveLine?.();
+    this.leaveLine = null;
   }
 
   private async fetchAndStore(): Promise<void> {
+    const version = this.eventVersion;
     try {
       const body = await this.api.list();
       if (body?.ok === false) throw new Error('Session store reported a list failure');
-      const cards = Array.isArray(body?.sessions) ? body.sessions : [];
-      const next = cards.map(cardToSummary);
-      const recovered = this.listError;
+      if (!Array.isArray(body?.sessions)) throw new Error('Session store returned no list');
+      const cards = body.sessions;
+      const first = !this.receivedList;
+      this.receivedList = true;
+      const next = cards.map((card) => {
+        const summary = cardToSummary(card);
+        const event = this.turnEvents.get(card.id);
+        return event && event.version > version ? { ...summary, turn: event.turn, running: event.turn !== null } : summary;
+      });
+      for (const [id, event] of this.turnEvents) if (event.version <= version) this.turnEvents.delete(id);
+      const recovered = this.listError !== false;
       this.listError = false;
       // Skip notify when shape is identical (cheap stringify check —
       // list 가 작아 cost 무시할 만함). 빈번한 idle poll 시 React
       // re-render 폭발 방지.
-      if (sameShape(this.cache, next) && !recovered) return;
+      if (sameShape(this.cache, next) && !recovered && !first) return;
       this.cache = next;
       for (const fn of this.listeners) {
         try { fn(); } catch { /* listener must not break poll loop */ }
@@ -251,8 +283,9 @@ export class SessionsService {
     } catch (err) {
       debugLog('webterm.sessions.fetch.error', { err: String(err) });
       // Keep stale cache, but never present a failed read as a successful empty list.
-      if (!this.listError) {
-        this.listError = true;
+      const how = err instanceof TypeError ? 'away' : 'failed'; // the browser's word for «no answer»
+      if (this.listError !== how) {
+        this.listError = how;
         for (const fn of this.listeners) {
           try { fn(); } catch { /* listener must not break poll loop */ }
         }
@@ -270,8 +303,10 @@ function sameShape(a: SessionSummary[], b: SessionSummary[]): boolean {
       x.id !== y.id ||
       x.msgCount !== y.msgCount ||
       x.lastTurnAt !== y.lastTurnAt ||
+      x.title !== y.title ||
       x.lastMsgPreview !== y.lastMsgPreview ||
-      x.origin !== y.origin
+      x.origin !== y.origin ||
+      x.running !== y.running || x.turn !== y.turn
     ) {
       return false;
     }

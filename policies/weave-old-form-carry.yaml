@@ -1,0 +1,5 @@
+# Reader-only shipped words and files that are declarations rather than runnable graphs.
+readerGraphFields: [target_seconds, metadata, limits]
+nonGraphs:
+  - video/evas-shorts-pipeline.declaration.yaml
+  - templates/sched-graph-skeleton.yaml

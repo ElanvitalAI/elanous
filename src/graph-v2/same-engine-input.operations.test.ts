@@ -75,13 +75,18 @@ describe('WEAVE-SAME-ENGINE-INPUT operations graphs', () => {
       const oldText = execFileSync('git', ['show', `${commit}^:${file}`], { encoding: 'utf8' });
       const movedText = execFileSync('git', ['show', `${commit}:${file}`], { encoding: 'utf8' });
       const curText = readFileSync(file, 'utf8');
+      // Subsequent deliberate changes: #60952 (shared PR metadata), #61208 (avoid redundant fetch).
+      const baselineText = file === 'graphs/ops/direct-land.yaml'
+        ? execFileSync('git', ['show', `9eab9af011dcc8bae6d809415fdb4a5726c13f01:${file}`], { encoding: 'utf8' })
+        : movedText;
       expect(sameEngineInput(oldText, movedText, { trustedRecipes: true }), `${file}@${commit}`).toEqual([]);
-      expect(sameEngineInput(movedText, curText, { trustedRecipes: true }), `${file}@cur`).toEqual([]);
+      expect(sameEngineInput(baselineText, curText, { trustedRecipes: true }), `${file}@cur`).toEqual([]);
       const oldT = parseOldForm(oldText, '<old>', { trustedRecipes: true }).template!;
       const movedT = lowerGraphV2(movedText, { label: '<moved>', trustedRecipes: true }).template!;
+      const baselineT = lowerGraphV2(baselineText, { label: '<baseline>', trustedRecipes: true }).template!;
       const curT = lowerGraphV2(curText, { label: '<cur>', trustedRecipes: true }).template!;
       expect(canonicalGraphJson(stripV2(movedT)), `${file}@${commit}`).toBe(canonicalGraphJson(stripV2(oldT)));
-      expect(canonicalGraphJson(stripV2(curT)), `${file}@cur`).toBe(canonicalGraphJson(stripV2(movedT)));
+      expect(canonicalGraphJson(stripV2(curT)), `${file}@cur`).toBe(canonicalGraphJson(stripV2(baselineT)));
     }
   });
 

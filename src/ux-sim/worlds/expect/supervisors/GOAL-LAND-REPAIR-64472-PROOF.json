@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64472-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Phone confirmations honor the default, caller duration, cap and non-owner path."
+    }
+  }
+}

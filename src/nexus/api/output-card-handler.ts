@@ -20,6 +20,7 @@ import { debug } from '../../debug/log.js';
 import { keepWeavePreview } from '../../rtcu/screen-ledger-preview.js';
 import { keepWeaveDraft } from '../../graph-v2/author/chat-weave.js';
 import { screenRunRecipeDraft } from '../../rtcu/recipe-weave.js';
+import { readLiveComputerUseScenario } from '../../graph-runner/capability-providers/computer-use-scenario.js';
 
 export const OUTPUT_CARD_ACTION_PATH = '/v1/rtcu/output-card/action';
 const STATUSES = new Set(['done', 'failed', 'needs-human']);
@@ -209,15 +210,15 @@ export async function handleOutputCardActionPost(
           if (row) recipeId = (JSON.parse(row.payload) as { recipeId?: string }).recipeId;
         } finally { db.close(); }
       }
-      let yaml: string | undefined;
-      if (recipeId) {
+      let yaml = readLiveComputerUseScenario(dirname(root), { graphId: card.ref.graph, runId: card.ref.run, nodeId: card.ref.node });
+      if (!yaml && recipeId) {
         const store = await openRecipeStore(storeDir);
         const recipe = store.load(recipeKey(card.title, card.app));
         if (!recipe || recipe.id !== recipeId) return jsonResponse({ error: 'refused', reason: 'The recipe for this run is unavailable.' }, 409);
         const safe = screenRunRecipeDraft(recipe);
         if ('error' in safe) return jsonResponse({ error: 'refused', reason: safe.error }, 409);
         yaml = safe.yaml;
-      } else {
+      } else if (!yaml) {
         if (!/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(card.ref.run)) return jsonResponse({ error: 'refused', reason: 'Invalid screen run.' }, 409);
         const directHand = join(dirname(root), 'computer-use', 'hand-runs', card.ref.run);
         const partRun = existsSync(join(directHand, 'ledger.jsonl'))

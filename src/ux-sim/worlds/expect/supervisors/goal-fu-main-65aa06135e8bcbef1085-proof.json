@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-65AA06135E8BCBEF1085-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29 FU-MAIN-65AA06135E8BCBEF1085",
+      "reason": "Solo TS7053/TS18004 ripple blames culprit once with train.main-probe trace; probe failures, lost hold rows, and re-offered culprit heads are never read as success."
+    }
+  }
+}

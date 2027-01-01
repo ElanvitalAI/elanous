@@ -74,10 +74,10 @@ phase:
     executed:   { file: '{stateRoot}/gate-desk/events.jsonl', path: [], jsonl: true, count: { where: { ev: launched }, window_min: 60 } }
     failed:     { file: '{stateRoot}/gate-desk/events.jsonl', path: [], jsonl: true, count: { where: { ev: failed }, window_min: 60 } }
 kpis:
-  - { name: body_end_to_verdict_min, at_most: $policies.verdict_target_min, unit: "분", from: kpi.body_end_to_verdict_min }
-  - { name: lanes_over_target, at_most: $policies.lanes_over_target_max, unit: "줄", from: kpi.lanesOverTarget }
-  - { name: pending_requests, at_most: $policies.pending_requests_max, unit: "건", from: kpi.pendingRequests }
-  - { name: pregate_waiting, at_most: $policies.pregate_waiting_max, unit: "PR" }   # 측정 = 상황판 awaitingPregate(liaison-map kpi_tree pregate)
+  - { name: pregate_waiting, tier: primary, at_most: $policies.pregate_waiting_max, unit: "PR" }   # 측정 = 상황판 awaitingPregate(liaison-map kpi_tree pregate)
+  - { name: body_end_to_verdict_min, tier: info, at_most: $policies.verdict_target_min, unit: "분", from: kpi.body_end_to_verdict_min }
+  - { name: lanes_over_target, tier: info, at_most: $policies.lanes_over_target_max, unit: "줄", from: kpi.lanesOverTarget }
+  - { name: pending_requests, tier: info, at_most: $policies.pending_requests_max, unit: "건", from: kpi.pendingRequests }
 never_auto: &never
   - "임대·VM 기동·반납을 직접 집행 (→ 수호자 응답)"
   - "예산·서명 계획 상한 바꾸기 (사람 · RES-PLANNER → 수호자 서명)"

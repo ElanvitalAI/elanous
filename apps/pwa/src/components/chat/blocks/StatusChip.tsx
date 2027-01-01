@@ -50,7 +50,7 @@ export function StatusChip({ block }: { block: Block }) {
         {glyph}
       </span>
       <span className="font-semibold">{block.agentId}</span>
-      <span className="uppercase tracking-wide text-[10px] text-muted-foreground">
+      <span className="uppercase tracking-wide text-[11px] text-muted-foreground">
         {block.status}
       </span>
       {block.lastEvent && (

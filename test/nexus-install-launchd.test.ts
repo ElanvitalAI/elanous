@@ -174,12 +174,39 @@ describe('installLaunchd · platform guard', () => {
 });
 
 describe('installLaunchd · happy path', () => {
+  test('reads the fallback plist through the injected reader when launchctl omits its path', async () => {
+    const reads: string[] = [];
+    const res = await installLaunchd({
+      platformOverride: 'darwin', uid: 501, plistDir, noStart: true,
+      env: { HOME: '/test-home' },
+      runCli: makeStubRunCli({ launchctl: () => ({ exitCode: 0, stdout: 'state = running', stderr: '' }) }),
+      readPlist: (path) => {
+        reads.push(path);
+        return '<plist><dict><key>EnvironmentVariables</key><dict><key>HOME</key><string>/test-home</string></dict></dict></plist>';
+      },
+    });
+    expect(reads).toEqual([joinPath(plistDir, `${LAUNCHD_LABEL}.plist`)]);
+    expect(res.outcome).toBe('installed');
+  });
+
+  test('an unreadable loaded service is left untouched', async () => {
+    const calls: string[][] = [];
+    const res = await installLaunchd({
+      platformOverride: 'darwin', uid: 501, plistDir,
+      runCli: makeStubRunCli({ launchctl: (cmd) => { calls.push(cmd); return { exitCode: 0, stdout: 'state = running', stderr: '' }; } }),
+      readPlist: () => null,
+    });
+    expect(res.outcome).toBe('error');
+    expect(existsSync(joinPath(plistDir, `${LAUNCHD_LABEL}.plist`))).toBe(false);
+    expect(calls.map(c => c[1])).toEqual(['print']);
+  });
+
   test('writes the plist + invokes launchctl bootstrap (default)', async () => {
     const calls: string[][] = [];
     const stub = makeStubRunCli({
       launchctl: (cmd) => {
         calls.push(cmd);
-        return { exitCode: 0, stdout: '', stderr: '' };
+        return cmd[1] === 'print' ? { exitCode: 113, stdout: '', stderr: '' } : { exitCode: 0, stdout: '', stderr: '' };
       },
     });
     const res = await installLaunchd({
@@ -205,7 +232,7 @@ describe('installLaunchd · happy path', () => {
   test('--no-start writes the plist but skips bootstrap', async () => {
     const calls: string[][] = [];
     const stub = makeStubRunCli({
-      launchctl: (cmd) => { calls.push(cmd); return { exitCode: 0, stdout: '', stderr: '' }; },
+      launchctl: (cmd) => { calls.push(cmd); return { exitCode: cmd[1] === 'print' ? 113 : 0, stdout: '', stderr: '' }; },
     });
     const res = await installLaunchd({
       platformOverride: 'darwin',
@@ -294,7 +321,7 @@ describe('installLaunchd · happy path', () => {
   test('idempotent — second install bootouts the previous unit before bootstrap', async () => {
     const calls: string[][] = [];
     const stub = makeStubRunCli({
-      launchctl: (cmd) => { calls.push(cmd); return { exitCode: 0, stdout: '', stderr: '' }; },
+      launchctl: (cmd) => { calls.push(cmd); return { exitCode: cmd[1] === 'print' && !existsSync(joinPath(plistDir, `${LAUNCHD_LABEL}.plist`)) ? 113 : 0, stdout: '', stderr: '' }; },
     });
     const a = await installLaunchd({ platformOverride: 'darwin', uid: 501, plistDir, runCli: stub });
     expect(a.outcome).toBe('installed');
@@ -512,7 +539,7 @@ describe('uninstallLaunchd', () => {
       uid: 501,
       plistDir,
       noStart: true,
-      runCli: makeStubRunCli({ launchctl: () => ({ exitCode: 0, stdout: '', stderr: '' }) }),
+      runCli: makeStubRunCli({ launchctl: () => ({ exitCode: 113, stdout: '', stderr: '' }) }),
     });
     const calls: string[][] = [];
     const stub = makeStubRunCli({

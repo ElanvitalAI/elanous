@@ -11,7 +11,7 @@ import { ChatPanel } from '@/components/chat/ChatPanel';
 import { TopBar } from './TopBar';
 import { DaemonContext } from '@/components/providers/DaemonProvider';
 import { DaemonClient } from '@/lib/daemon-client';
-import { ThemeProvider, PWA_THEMES as THEMES } from '@/components/providers/ThemeProvider';
+import { ThemeProvider, PWA_THEMES as THEMES, THEME_LABELS } from '@/components/providers/ThemeProvider';
 import { COMPACT_MAX_WIDTH } from '@/lib/compact-mode';
 import { AppRouterContext } from 'next/dist/shared/lib/app-router-context.shared-runtime';
 import { PathnameContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime';
@@ -82,33 +82,32 @@ describe('CompactTopBar', () => {
     act(() => header.findAllByType('button')[1]!.props.onClick());
     const sheet = renderer!.root.findByProps({ role: 'dialog' });
     expect(sheet.findAllByType('button')).toHaveLength(15);
-    expect(sheet.findAllByType('a')).toHaveLength(2);
-    expect(sheet.findAllByType('button').filter((button) => button.props.title === 'click to copy')).toHaveLength(1);
-    expect(sheet.findAllByType('button').filter((button) => THEMES.some((name) => button.findAllByType('span').some((span) => span.children.includes(name))))).toHaveLength(THEMES.length);
+    expect(sheet.findAllByType('a')).toHaveLength(1);
+    expect(sheet.findAllByType('button').filter((button) => button.props.title === 'Copy')).toHaveLength(1);
+    expect(sheet.findAllByType('button').filter((button) => THEMES.some((name) => button.findAllByType('span').some((span) => span.children.includes(THEME_LABELS[name]))))).toHaveLength(THEMES.length);
     expect(sheet.findAllByType('button').filter((button) => button.props['aria-label'] === 'Close sheet')).toHaveLength(1);
-    expect(sheet.findAllByType('button').filter((button) => button.props['aria-label'] === 'Share capture')).toHaveLength(1);
-    expect(sheet.findAllByType('a').filter((link) => link.props['aria-label'] === 'voice')).toHaveLength(1);
-    const settings = sheet.findAllByType('button').filter((button) => button.props['aria-label'] === 'settings');
+    expect(sheet.findAllByType('button').filter((button) => button.props['aria-label'] === 'Picture of this screen')).toHaveLength(1);
+    const settings = sheet.findAllByType('button').filter((button) => button.props['aria-label'] === 'Quick settings');
     expect(settings).toHaveLength(1);
     expect(settings[0]!.props['aria-expanded']).toBe(true);
-    expect(sheet.findAllByType('button').filter((button) => button.props.title === 'click to copy')).toHaveLength(1);
-    expect(sheet.findAllByType('button').filter((button) => button.props.title === 'click to copy')[0]!.findAllByType('span').some((span) => span.children.includes('session-1'))).toBe(true);
+    expect(sheet.findAllByType('button').filter((button) => button.props.title === 'Copy')).toHaveLength(1);
+    expect(sheet.findAllByType('button').filter((button) => button.props.title === 'Copy')[0]!.findAllByType('span').some((span) => span.children.includes('session-1'))).toBe(true);
     expect(sheet.findAllByType('span').some((span) => span.children.includes('codex'))).toBe(true);
     expect(sheet.findAllByType('a').filter((link) => link.props.href === '/settings')).toHaveLength(1);
     for (const name of THEMES) {
-      expect(sheet.findAllByType('button').filter((button) => button.findAllByType('span').some((span) => span.children.includes(name)))).toHaveLength(1);
+      expect(sheet.findAllByType('button').filter((button) => button.findAllByType('span').some((span) => span.children.includes(THEME_LABELS[name])))).toHaveLength(1);
     }
     const wakeLock = sheet.findAllByType('button').filter((button) => button.props.title === 'Keep the screen awake');
     expect(wakeLock).toHaveLength(1);
     act(() => wakeLock[0]!.props.onClick());
     expect(sheet.findAllByType('button').filter((button) => button.props.title === 'Let the screen sleep')).toHaveLength(1);
-    const theme = sheet.findAllByType('button').find((button) => button.findAllByType('span').some((span) => span.children.includes('catppuccin-latte')))!;
+    const theme = sheet.findAllByType('button').find((button) => button.findAllByType('span').some((span) => span.children.includes(THEME_LABELS['catppuccin-latte'])))!;
     act(() => theme.props.onClick());
     expect(store.get('elanous.pwa.theme')).toBe('catppuccin-latte');
     act(() => settings[0]!.props.onClick());
-    expect(sheet.findAllByType('button').filter((button) => button.props.title === 'click to copy')).toHaveLength(0);
+    expect(sheet.findAllByType('button').filter((button) => button.props.title === 'Copy')).toHaveLength(0);
     act(() => settings[0]!.props.onClick());
-    expect(sheet.findAllByType('button').filter((button) => button.props.title === 'click to copy')).toHaveLength(1);
+    expect(sheet.findAllByType('button').filter((button) => button.props.title === 'Copy')).toHaveLength(1);
     expect(sheet.findAllByType('button').some((button) => button.children.includes('Wide view'))).toBe(true);
     const wideButton = sheet.findAllByType('button').find((button) => button.children.includes('Wide view'))!;
     act(() => wideButton.props.onClick());
@@ -221,7 +220,7 @@ describe('CompactTopBar', () => {
     const wide = renderer!.root.findByProps({ role: 'dialog' }).findAllByType('button').find((b) => b.children.includes('Wide view'))!;
     act(() => wide.props.onClick());
     expect(renderer!.root.findByType(TopBar).findAllByType('button').some((b) => b.props.title === 'Let the screen sleep')).toBe(false);
-    const settings = renderer!.root.findByType(TopBar).findAllByType('button').find((b) => b.props['aria-label'] === 'settings')!;
+    const settings = renderer!.root.findByType(TopBar).findAllByType('button').find((b) => b.props['aria-label'] === 'Quick settings')!;
     act(() => settings.props.onClick());
     expect(renderer!.root.findByType(TopBar).findAllByType('button').some((b) => b.props.title === 'Let the screen sleep')).toBe(true);
     expect(releases).toBe(0);
@@ -239,10 +238,13 @@ describe('CompactTopBar', () => {
     const config = { baseUrl: '', token: '', provider: '' };
     const daemon = { config, client: new DaemonClient(config), sessionId: 'session-1', setSessionId() {}, setConfig() {} };
     act(() => { renderer = create(createElement(DaemonContext.Provider, { value: daemon },
-      createElement(ThemeProvider, null, createElement(CompactTopBar, { onToggleSidebar() {}, sidebarOpen: false, setWide() {}, activity: { kind: 'error', message: 'connection lost' } })))); });
+      createElement(ThemeProvider, null, createElement(CompactTopBar, { onToggleSidebar() {}, sidebarOpen: false, setWide() {}, activity: { kind: 'error', message: 'connection lost' }, studios: createElement('p', { 'data-studios': 'list' }) })))); });
+    expect(renderer!.root.findAllByProps({ 'data-studios': 'list' })).toHaveLength(0);
     expect(renderer!.root.findByType('header').findAllByProps({ 'data-elanous-component': 'topbar-activity' })).toHaveLength(0);
     act(() => renderer!.root.findByType('header').findAllByType('button')[1]!.props.onClick());
     expect(renderer!.root.findByProps({ role: 'dialog' }).findAllByProps({ 'data-elanous-component': 'topbar-activity' })).toHaveLength(1);
+    // the studios had a row of their own above the page; in the short bar they are in the sheet
+    expect(renderer!.root.findByProps({ role: 'dialog' }).findAllByProps({ 'data-studios': 'list' })).toHaveLength(1);
   });
 
   test('retained terminal screen names its route without adding a second header row', async () => {

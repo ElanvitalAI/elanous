@@ -228,6 +228,10 @@ function livePorts(c: LiveCtx, o: { readonly post: ((key: string, to: string, bo
       const lv = require('../../guardian-agent/live.js') as typeof import('../../guardian-agent/live.js');
       const hs = require('../../guardian-agent/hosts.js') as typeof import('../../guardian-agent/hosts.js');
       const pick = hs.pickHost(o.probes.filter(p => p.host !== host));
+      const { recordHostDispatch } = require('../resource-facts/host-spread.js') as typeof import('../resource-facts/host-spread.js');
+      if (pick.host && !recordHostDispatch(pick.host, 'host-heal-route-away', { stateRoot: c.stateRoot, nowMs: c.now.getTime() })) {
+        return { ok: false, detail: 'host selection could not be recorded' };
+      }
       try {
         mkdirSync(dirname(lv.routePath(c.stateRoot)), { recursive: true });
         writeFileSync(lv.routePath(c.stateRoot), JSON.stringify({ ...pick, why: `host-heal route-away ${host} · ${pick.why}`, at: c.now.toISOString() }));

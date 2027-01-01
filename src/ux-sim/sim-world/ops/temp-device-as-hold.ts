@@ -33,8 +33,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const targetBin = join(targetRoot, 'bin');
     mkdirSync(targetBin, { recursive: true });
     writeFileSync(join(targetBin, 'elanous'), '#!/bin/sh\n[ "$1 $2" = "federation lint" ] && echo "[]"\n', { mode: 0o700 });
+    writeFileSync(join(targetBin, 'eln'), '#!/bin/sh\necho "[]"\n', { mode: 0o700 }); // the backup asks it about the declaration, not the program of this machine
     const targetConfig = join(targetRoot, '.elanous-hqcfg');
     mkdirSync(targetConfig);
+    // A standby has its own configuration; the move refuses a host that has none from either side.
+    mkdirSync(join(targetRoot, '.elanous-hqstate'), { recursive: true }); writeFileSync(join(targetRoot, '.elanous-hqstate', 'config.json'), '{}\n', { mode: 0o600 });
     writeFileSync(join(targetConfig, 'config.json'), JSON.stringify({ hq: { hostName: target } }));
 
     // The operator runs tier-1 sync before the move. Local mode uses real staging and mirror application with no SSH.
@@ -42,7 +45,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       cwd: source,
       env: {
         NODE_ENV: 'test',
-        PATH: process.env.PATH,
+        PATH: `${targetBin}:${process.env.PATH}`,
         HQ_BACKUP_SRC: '.',
         HQ_BACKUP_HQ: '.',
         HQ_BACKUP_LOCAL_MODE: '1',

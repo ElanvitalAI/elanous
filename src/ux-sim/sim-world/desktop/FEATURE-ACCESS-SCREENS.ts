@@ -1,4 +1,5 @@
 // Exercises the shipped predicate, menu, market and an isolated copy of the command entry.
+import { mayUseFeature as tableDecides } from '../../../members/feature-access-rules.js';
 import { closeSync, cpSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -53,7 +54,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const publicRail = renderToStaticMarkup(createElement(DesktopRail, railProps));
       const companyRail = renderToStaticMarkup(createElement(DesktopRail, { ...railProps, viewer: company }));
       check(!publicRail.includes('desktop.rail.chats'), 'hidden desktop rail row');
-      check(companyRail.includes('desktop.rail.chats') && (companyRail.includes('Not yet public') || companyRail.includes('공개 전')), 'company desktop rail badge');
+      check(companyRail.includes('desktop.rail.chats') && !companyRail.includes('Not yet public') && !companyRail.includes('coming soon'), 'company desktop rail has the row and no closed-function label');
+      // Nothing said by a member server: the table decides, so voice, voice notes, Atelier and the free canvas stand for every viewer.
+      for (const who of [{}, { member: true }, company]) check(['voice', 'voice-notes', 'atelier-studio', 'design/canvas'].every((id) => tableDecides(id, who).allowed), 'nothing said closes nothing');
       check(mayUseFeature('chat', company).allowed && mayUseFeature('chat', company).state === 'hidden', 'company sees the hidden state');
       check(!mayUseFeature('chat', { paidOpen: false }).allowed && !mayUseFeature('chat', { paidOpen: true }).allowed, 'hidden is independent of paid switch');
       row.state = original;

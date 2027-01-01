@@ -22,6 +22,15 @@ for (const [label, shared, decision] of [
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 60000);
 
+test('synthetic provider ignores an inherited brain receipt', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'ladder-brain-'));
+  try {
+    const r = await runLadderBatch(root, [{ goal: 'Analyze the work item.', verb: 'watch',
+      brainEnv: { ELANOUS_LLM_MODEL: 'proof-invalid-model', ELANOUS_LLM_PROVIDER: 'proof-invalid-provider' } }], () => undefined);
+    expect(r.result.envelopes.map(e => e.state)).toEqual(['done']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60000); // source: src/ux-sim/sim-world/fleet/capsule-isolation-ladder.test.ts
+
 test('explicit isolation floor is the workspace decision in the ledger and event', async () => {
   const root = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'ladder-floor-'));
   try {
@@ -33,6 +42,16 @@ test('explicit isolation floor is the workspace decision in the ledger and event
     expect(r.result.envelopes[0]?.state).toBe('done');
   } finally { rmSync(root, { recursive: true, force: true }); }
 }, 60000);
+test('source writer records and releases each snapshot including CoW', async () => {
+  const root = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'ladder-cow-lease-'));
+  try {
+    expect(await ladderScene(root, 'source-writer')).toMatchObject({
+      ok: true, counts: [0, 1, 1, 1], folders: 1, leases: 3, releases: 3,
+      states: ['done', 'done', 'done'],
+    });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 60000); // source: src/ux-sim/sim-world/fleet/capsule-isolation-ladder.test.ts
+
 for (const name of ladderCases) test(`capsule ladder ${name}`, async () => {
   const root = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'ladder-'));
   try { expect(await ladderScene(root, name)).toMatchObject({ ok: true }); }

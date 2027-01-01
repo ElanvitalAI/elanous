@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GRAPH-RUNNER-TRAIN-RAW-ROW-REBOARD": {
+      "expect": "green",
+      "reason": "A locked refusal settlement preserves a same-PR push appended during resolution.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

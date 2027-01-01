@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SPOT-STUCK-THINK-NO-ANSWER-E5AFFC-PROOF": {
+      "expect": "green",
+      "reason": "Failed remote think commands are not successful answers; incident repair remains unproven.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

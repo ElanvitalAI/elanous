@@ -51,7 +51,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ctx.recorder.event('ladder.start', { off: off.length, one: one.map(a => a[0]), all: all.map(a => a[0]).sort() });
       assert.deepEqual([off, one.map(a => a[0]), all.map(a => a[0]).sort()], [[], ['sim-d'], ['sim-a', 'sim-b', 'sim-c', 'sim-d', 'sim-e', 'sim-f']]);
       // the pass is started and collected, not waited for, and it is told the server's own line with the margin the hold ends at
-      const below = Number(/--last --detach --hq-host sim-hq --fleet-below-gb (\d+)/u.exec(one[0]![1])?.[1]), p = loadRoomPolicy();
+      const below = Number(/--last --detach --allowed-by \S+ --hq-host sim-hq --fleet-below-gb (\d+)/u.exec(one[0]![1])?.[1]), p = loadRoomPolicy();
       assert.equal(below, Math.ceil(p.classes.fixed.act_gb * p.release_ratio));
       assert.deepEqual(await started('sim-ok'), []);
 

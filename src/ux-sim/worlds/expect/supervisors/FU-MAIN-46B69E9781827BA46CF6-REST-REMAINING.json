@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-46B69E9781827BA46CF6-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-46B69E9781827BA46CF6-REST-REMAINING",
+      "reason": "Two spoofed prompts retain transport identity, one answer per request, and the existing control audit."
+    }
+  }
+}

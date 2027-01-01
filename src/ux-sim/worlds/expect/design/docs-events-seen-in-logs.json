@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-EVENTS-SEEN-IN-LOGS": {
+      "expect": "green",
+      "reason": "Document lifecycle requests are recorded once in elanous logs without document text.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

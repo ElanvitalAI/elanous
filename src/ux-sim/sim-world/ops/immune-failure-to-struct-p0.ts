@@ -84,6 +84,14 @@ async function exercisePromises(ctx: Parameters<SimWorldScenario['run']>[0]) {
     for (let n = 2; n < min; n++) recordFailure(line, report, root, now + 4000 + n);
     await sweep(now + 5000);
     check('repeat promoted existing local cell', [row().structCell, row().verdict, items().length, items()[0]?.priority], [row().cell, 'STRUCTURAL', 1, 'P0']);
+    check('threshold keeps the original failure and one linked P0',
+      [failures(root).map(r => [r.id, r.count]), items().map(c => [c.id, c.priority]), row().structCell],
+      [[[id, min]], [[goal.id, 'P0']], goal.id]);
+    const extra = recordFailure(line, report, root, now + 5500);
+    await sweep(now + 5600);
+    check('repeat after promotion creates no duplicate',
+      [extra, failures(root).length, row().count, row().structCell, items().map(c => c.id)],
+      [id, 1, min + 1, goal.id, [goal.id]]);
     // The conductor and merge observer are external to the inbox. Supply their landed PR facts, not the close result.
     const pr = 12345;
     const ledger = readLedger({ dir });

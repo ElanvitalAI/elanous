@@ -178,7 +178,9 @@ const CASES: Record<string, (x: ReturnType<typeof world>) => Promise<unknown>> =
   // edge: the same two commits asked about a file and about a root it reads are two questions
   'OWN-AND-ROOTS': async x => {
     const ask = (file: string, root: string) => landOverlap({ files: [file], roots: [root], head: x.user.head }, { files: x.type.files!, head: x.type.head }, x.git as never).verdict;
-    const own = ask('src/user.ts', 'src/base.ts'), root = ask('src/base.ts', 'src/user.ts'); return (own === 'overlapping' && root === 'disjoint') || { own, root }; },
+    const own = ask('src/user.ts', 'src/base.ts'), root = ask('src/base.ts', 'src/user.ts');
+    const independent = ask('src/base.ts', 'src/base.ts'), missing = ask('src/base.ts', 'src/own-1.ts');
+    return (own === 'overlapping' && root === 'overlapping' && independent === 'disjoint' && missing === 'touching') || { own, root, independent, missing }; },
   'ASKED-AGAIN': async x => { const first = pair(x.user, x.type, x.git), a = x.count(), again = pair(x.user, x.type, x.git), b = x.count();
     return (first.verdict === 'overlapping' && JSON.stringify(first) === JSON.stringify(again) && a > 0 && b === 0) || { first, a, b }; },
   // edge: the files could not be read: that is no answer, so it is asked again and never remembered

@@ -69,13 +69,25 @@ function buildCellInput(shot: Shot, cellId: string, briefGoal?: string): Checkli
   const subject = cleanLine(briefGoal?.trim() || shot.action || shot.id, cfg.maxTitleLen);
   const reasons = capture.reasons.slice(0, cfg.maxReasons).map((r, i) => `${i + 1}. ${cleanLine(r, cfg.maxReasonLen)}`);
   const truncated = capture.reasons.length > cfg.maxReasons ? `\n(+${capture.reasons.length - cfg.maxReasons} more reasons truncated)` : '';
+  const claim = `Signed recipe saved in store for shot ${shot.id}${capture.recipeKey ? ` (${capture.recipeKey})` : ''}`;
+  // This scene is work for the assignee, not evidence that the recipe already exists.
+  const sceneId = createHash('sha256').update(cellId).digest('hex').slice(0, 16).toUpperCase();
+  const proof = { kind: 'sim', ref: `desktop/GOAL-STORYBOARD-RECIPE-${sceneId}-PROOF`, status: 'new' } as const;
   return {
     id: cellId,
     title: cleanLine(`Record recipe for storyboard shot ${shot.id}: ${subject}`, cfg.maxTitleLen),
     kind: cfg.kind,
     dispatchKind: cfg.dispatchKind,
+    origin: { by: 'generator', generator: 'storyboard-recipe-request', purpose: 'work' },
     priority: cfg.priority,
-    doneCriterion: `Signed recipe saved in store for shot ${shot.id}${capture.recipeKey ? ` (${capture.recipeKey})` : ''}`,
+    doneCriterion: claim,
+    contract: {
+      contract: 'goal-contract@1', goal: cellId, sim: { device: 'desktop', status: 'exists' },
+      core: [{ id: 'C1', claim, security4: 'unknown', proof }],
+      edges: [{ id: 'E1', case: 'A missing, invalid or unsigned recipe is not accepted as a saved signed recipe', expect: 'pinned', proof }],
+      universe: [{ id: 'U1', universe: 'test', event: `Exercise the signed recipe store for shot ${shot.id}`, proof }],
+      live_proof: [{ kind: 'server', what: `Verify the signed recipe for shot ${shot.id} in its actual store` }],
+    },
     body: [
       briefGoal?.trim() ? `Storyboard brief: ${cleanLine(briefGoal, cfg.maxReasonLen)}` : null,
       `Shot: ${shot.id} (${shot.dur_s}s)`,
@@ -107,7 +119,7 @@ export function requestRecipeCellForShot(
   const version = options.boardVersion ?? checklistDevVersion();
   const created = withConfigRoot(options.configRoot, () => {
     if (listChecklist(version).items.some(item => item.id === cellId)) return false;
-    try { addItem(version, input); return true; }
+    try { addItem(version, { ...input, origin: { by: 'generator', generator: 'storyboard-recipe-request', purpose: 'work' } }); return true; }
     catch (error) {
       if (error instanceof CliUserError && (error.message.includes('이미 있는 칸') || error.message.includes('다른 판에 이미 있는 칸'))) return false;
       throw error;

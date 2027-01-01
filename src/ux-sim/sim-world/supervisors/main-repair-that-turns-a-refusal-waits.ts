@@ -30,6 +30,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.equal(run('ordinary', 'expect(cart).not.toContain(apple);', 'expect(cart).toContain(apple);').ok, true);
     assert.equal(run('other-goal', old, positive, 'OTHER-1').ok, true);
     assert.equal(run('stricter', old, `${old}\nexpect(pod).not.toContain(otherSecret);`).ok, true);
+    const keyAbsent = 'expect(grokPod).not.toContain(openRouterSecret);';
+    const keyPresent = 'expect(grokPod).toContain(openRouterSecret);';
+    const fifth = run('grok-key', keyAbsent, keyPresent);
+    assert.equal(fifth.ok, false, 'a main repair must not ship the Grok pod key reversal');
+    if (fifth.ok) throw Error('Grok pod key reversal shipped');
+    assert.ok(fifth.detail.includes(keyAbsent), 'the hold must identify the old refusal');
+    assert.ok(fifth.detail.includes(keyPresent), 'the hold must identify the new permission');
     ctx.recorder.event('main-repair-stop', { checked: true });
     return { ok: true };
   },

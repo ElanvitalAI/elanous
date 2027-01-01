@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/OPEN-FINDINGS-CLOSED-REPAIR-NO-ROOM-NOT-COUNTED": {
+      "expect": "green",
+      "greenSince": "2026-12-26 REPAIR-NO-ROOM-NOT-COUNTED",
+      "reason": "The owner retains non-room refusals across a room handoff and recovers a missing marker from the card; the placement handoff remains verified."
+    }
+  }
+}

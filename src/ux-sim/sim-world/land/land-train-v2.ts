@@ -4,7 +4,7 @@
 //            no brain the v1 heuristic decides (deterministic fallback).
 // Done when: a culprit goes through autopsy@1, one lesson line is written and a later car on the same path rides with a lower p.
 // Done when: security review PASS boards · FAIL blocks its head (LAND-TRAIN-HOLD-REVIEW-REQUIRED 12-05) · a real security-4 defect is a stacked-fix
-//            HOLD · a security car with no review door reaches the human node (the run ends awaiting approval) · a review with no
+//            HOLD · a security car with no review door is left out with its reason (no person is asked) · a review with no
 //            verdict (reviewer down) is transport: the car parks with a backoff, no card (LAND-TRAIN-EDGE-HOLD-NO-HOTLOOP).
 // Done when: the train manager preserves train size after main-red in the run ledger and moves shards off a failing host.
 // Done when: train k+1's check starts on «main ⊕ k»; it is reused when k lands exactly, rebuilt when k is red (seeds 1..3).
@@ -41,7 +41,7 @@ interface WorldOpts {
   /** shards on spot hosts are preempted */ preemptSpot?: boolean;
   history?: Record<string, unknown>[];
   security?: Record<number, ReviewResult>;
-  /** security cars but no review door at all (the human node's one case: nothing can decide) */
+  /** security cars but no review door at all (nothing can decide: the car is left out) */
   noReviewDoor?: boolean;
 }
 
@@ -226,13 +226,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   },
   {
     id: 'LAND-TRAIN-V2-HUMAN-ONLY-UNRESOLVED',
-    title: 'a security car nothing can review (no review door) reaches the human node after the rest has landed',
+    title: 'a security car nothing can review (no review door) is left out with its reason after the rest has landed, and no person is asked',
     async run(ctx) {
       const queue = [car(1301, ['src/auth/x.ts']), car(1302, ['src/plain/y.ts'])];
-      const { res } = await run(ctx, queue, { security: { 1301: { verdict: 'none', securityFindings: [], findings: [] } }, noReviewDoor: true });
+      const { res, ledger } = await run(ctx, queue, { security: { 1301: { verdict: 'none', securityFindings: [], findings: [] } }, noReviewDoor: true });
       ctx.recorder.event('human', brief(res));
-      if (res.status !== 'awaiting-approval' || prs(res.landed) !== '1302' || prs(res.human) !== '1301' || res.path.at(-1) !== 'ask')
-        return fail('human node misused', 'run pauses at ask with 1301 for a person after 1302 landed', brief(res));
+      const reason = ledger.find(e => e.event === 'train.human' && e.pr === 1301)?.why, park = res.sentBack.find(s => s.pr === 1301)?.park;
+      if (res.status !== 'done' || prs(res.landed) !== '1302' || prs(res.human) !== '1301' || !reason || park?.backoff !== true)
+        return fail('unresolved car misused', 'the run ends with 1302 landed, 1301 held with its reason and nobody asked', { ...brief(res), reason, park });
       return { ok: true };
     },
   },

@@ -289,7 +289,7 @@ export function layerPaint(board: DesignBoard, layer: DesignLayer): LayerPaint {
   return {
     fill: v.fill, color: layer.style?.color ?? board.themeTokens[layer.tokenRefs.foreground ?? ''] ?? framePaint(board).color,
     radius: v.radius ?? themeRadius(board, layer.kind), padding: v.padding, fontFamily: v.fontFamily ?? themeFont(board),
-    fontWeight: v.fontWeight ?? (layer.kind === 'button' ? 500 : 400), fontSize, lineHeight: Math.round(fontSize * 1.5),
+    fontWeight: v.fontWeight ?? (layer.kind === 'button' ? 500 : 400), fontSize, lineHeight: layer.style?.lineHeight ?? Math.round(fontSize * 1.5),
     text: !layer.children?.length && SHOWS_TEXT.has(layer.kind) ? layerDisplayText(layer) : null,
     singleLine: true,
   };

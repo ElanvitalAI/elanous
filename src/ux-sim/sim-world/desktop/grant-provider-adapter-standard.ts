@@ -119,7 +119,7 @@ export const simWorldScenarios = [{
         const path = new URL(url).pathname;
         if (path === api.uploadPath) return Response.json({ upload_url: api.apiBase + '/put', public_url: api.apiBase + '/photo' });
         if (init.method === 'PUT') return new Response(null);
-        if (path === api.video.path) {
+        if (path === api.seatVideo.path) {
           submits++;
           return Response.json({ request_id: jobRef, status_url: api.apiBase + status, status: 'queued' });
         }
@@ -128,7 +128,7 @@ export const simWorldScenarios = [{
         return limited();
       },
     });
-    const input = { image_b64: 'iVBORw0KGgo=', prompt: 'pan', seconds: api.video.defaultSeconds };
+    const input = { image_b64: 'iVBORw0KGgo=', prompt: 'pan', seconds: api.seatVideo.defaultSeconds };
     const accepted = await adapter.run(video, { key, jobRef, deadlineMs: video.maxSeconds * 1000, input });
     check('Higgsfield status 429 polls the same accepted job and settles once at timeout',
       submits === 1 && polls === api.maxPolls && !accepted.ok && accepted.detail === 'poll-timeout'
@@ -140,6 +140,11 @@ export const simWorldScenarios = [{
       relayed.status === 502 && relayed.body.error.message === 'poll-timeout' && relayed.body.request_id === jobRef
       && relayed.audit[0]?.costMicros === holdMicros(video) && relayed.committed === holdMicros(video)
       && relayed.retryCode === 'seat-cap-reached' && submits === 2);
+    const bodyHasKey = JSON.stringify(relayed.body).includes(key);
+    const auditHasKey = JSON.stringify(relayed.audit).includes(key);
+    check(`relay body key exposure: expected false, observed ${bodyHasKey}`, !bodyHasKey);
+    check(`relay audit key exposure: expected false, observed ${auditHasKey}`, !auditHasKey);
+    check(`relay audit detail: expected poll-timeout, observed ${relayed.audit[0]?.detail}`, relayed.audit[0]?.detail === 'poll-timeout');
     check(`relay settlement: expected ${priceMicros} micro-USD, observed audit ${relayed.audit[0]?.costMicros} and committed ${relayed.committed}`,
       video.usdPerRun !== null && relayed.audit[0]?.costMicros === priceMicros && relayed.committed === priceMicros);
 
@@ -151,7 +156,7 @@ export const simWorldScenarios = [{
         const path = new URL(url).pathname;
         if (path === api.uploadPath) return Response.json({ upload_url: api.apiBase + '/put', public_url: api.apiBase + '/photo' });
         if (init.method === 'PUT') return new Response(null);
-        if (path === api.video.path) {
+        if (path === api.seatVideo.path) {
           recoverySubmits++;
           return Response.json({ request_id: jobRef, status_url: api.apiBase + status, status: 'queued' });
         }
@@ -172,7 +177,7 @@ export const simWorldScenarios = [{
         const path = new URL(url).pathname;
         if (path === api.uploadPath) return Response.json({ upload_url: api.apiBase + '/put', public_url: api.apiBase + '/photo' });
         if (init.method === 'PUT') return new Response(null);
-        if (path === api.video.path) { rejectedSubmits++; return limited(); }
+        if (path === api.seatVideo.path) { rejectedSubmits++; return limited(); }
         rejectedPolls++;
         throw new Error('unexpected provider request');
       },

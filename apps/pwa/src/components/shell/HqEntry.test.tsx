@@ -25,4 +25,24 @@ test('the step into the headquarters is lost: the person gets the button, and no
   await act(async () => { await new Promise((done) => setTimeout(done, 80)); }); // longer than the limit above
   expect(state()).toBe('in'); expect(tree!.root.findAllByType('a').map((link) => link.props.href)).toEqual(['/app/']);
   expect(went).toHaveLength(1); expect(asked).toBe(1);
+  // Sent here by the outside address on a device that came in before: no button in between.
+  await act(async () => tree!.unmount()); location.hash = '#in';
+  await act(async () => { tree = create(createElement(HqEntry, { stepLimitMs: 40 })); });
+  expect(went).toEqual(['/app/', '/app/']);
+});
+
+test('the first time from the outside address: it hears once that this road is open, and only from a headquarters that let the browser in', async () => {
+  const kept = new Map<string, string>(), went: string[] = [];
+  const localStorage = { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => { kept.set(key, value); }, removeItem: (key: string) => { kept.delete(key); } };
+  const location = { hash: '#go', pathname: '/app/hq/', search: '', origin: 'https://hq.test', replace: (to: string) => { went.push(to); } };
+  const put = (name: string, value: unknown) => Object.defineProperty(globalThis, name, { configurable: true, value });
+  put('localStorage', localStorage); put('window', Object.assign(new EventTarget(), { localStorage, location, history: { replaceState: () => { location.hash = ''; } } }));
+  const { HqEntry: fresh } = await import('./HqEntry?first' as './HqEntry') as typeof import('./HqEntry');
+  put('fetch', async () => Response.json({ token: 'elt_made-up', door: 'https://hq.example.app' }));
+  await act(async () => { tree = create(createElement(fresh, { stepLimitMs: 40 })); });
+  expect(went).toEqual(['https://hq.example.app/#near']);
+  const { HqEntry: unknown } = await import('./HqEntry?second' as './HqEntry') as typeof import('./HqEntry');
+  await act(async () => tree!.unmount()); location.hash = '#go'; kept.clear(); put('fetch', async () => Response.json({ error: 'device-not-approved' }, { status: 403 }));
+  await act(async () => { tree = create(createElement(unknown, { stepLimitMs: 40 })); });
+  expect(went).toHaveLength(1); expect(tree!.root.findByType('main').props['data-elanous-hq-entry']).toBe('device');
 });

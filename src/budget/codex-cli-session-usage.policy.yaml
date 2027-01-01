@@ -1,0 +1,5 @@
+schema: 1
+sqliteBusyTimeoutMs: 5000
+loginHashLength: 16
+lookbackDays: 30
+creditDropMinDelta: 0.0001

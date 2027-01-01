@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64995-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The real gate handles a diverged worker and distinguishes a failed comparison from an empty change set."
+    }
+  }
+}

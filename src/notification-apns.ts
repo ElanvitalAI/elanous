@@ -61,6 +61,8 @@ export interface ApnsTransportOpts {
    *  updates use 'background'; Live Activity uses 'liveactivity'. The
    *  payload builder can override per-send via the `pushType` arg. */
   defaultPushType?: 'alert' | 'background' | 'liveactivity' | 'voip' | 'complication';
+  /** Apple stops trying after this long; absent = Apple decides. */
+  expiresAfterS?: number;
   /** Test seam — defaults to Date.now. */
   now?: () => number;
   /** Test seam — defaults to opening a real http/2 session. Tests
@@ -75,6 +77,8 @@ export interface Http2SessionLike {
   request(headers: Record<string, string | number>): Http2StreamLike;
   close?(): void;
   destroyed?: boolean;
+  /** Apple said goodbye: what runs may end, nothing new may start. */
+  closed?: boolean;
 }
 
 export interface Http2StreamLike {
@@ -179,13 +183,13 @@ export function createApnsTransport(opts: ApnsTransportOpts): ApnsTransport {
   }
 
   function ensureSession(): Http2SessionLike {
-    if (session && !session.destroyed) return session;
+    if (session && !session.destroyed && !session.closed) return session;
     session = http2Connect(host, APNS_PORT);
     return session;
   }
 
   return {
-    async send(token, payload) {
+    async send(token, payload, one) {
       // APNs requires hex device tokens (no whitespace · no colons).
       if (!/^[0-9a-fA-F]+$/.test(token)) {
         return { ok: false, reason: `invalid device token shape: ${token.slice(0, 8)}…` };
@@ -196,9 +200,11 @@ export function createApnsTransport(opts: ApnsTransportOpts): ApnsTransport {
         ':method': 'POST',
         ':path': `/3/device/${token}`,
         authorization: `bearer ${jwt}`,
-        'apns-topic': opts.bundleId,
+        'apns-topic': defaultPushType === 'liveactivity' ? `${opts.bundleId}.push-type.liveactivity` : opts.bundleId,
         'apns-push-type': defaultPushType,
         'apns-priority': payload.aps['interruption-level'] === 'passive' ? 5 : 10,
+        ...(opts.expiresAfterS ? { 'apns-expiration': Math.floor(now() / 1000) + opts.expiresAfterS } : {}),
+        ...(one?.collapseId ? { 'apns-collapse-id': one.collapseId } : {}),
         'content-type': 'application/json',
         'content-length': Buffer.byteLength(body),
       });
@@ -232,5 +238,8 @@ export function createApnsTransport(opts: ApnsTransportOpts): ApnsTransport {
 }
 
 function defaultHttp2Connect(host: string, port: number): Http2SessionLike {
-  return connect(`https://${host}:${port}`) as unknown as Http2SessionLike;
+  const session = connect(`https://${host}:${port}`);
+  // Without a listener a broken connection ends the whole process; every request hears of it on its own stream.
+  session.on('error', () => undefined);
+  return session as unknown as Http2SessionLike;
 }

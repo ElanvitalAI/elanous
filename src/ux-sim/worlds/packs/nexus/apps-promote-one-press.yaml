@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: APPS-PROMOTE-ONE-PRESS
+    module: src/ux-sim/sim-world/nexus/apps-promote-one-press.ts

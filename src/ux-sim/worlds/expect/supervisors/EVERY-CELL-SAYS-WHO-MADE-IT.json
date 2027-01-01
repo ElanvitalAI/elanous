@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/EVERY-CELL-SAYS-WHO-MADE-IT": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "A cell keeps the name of the machine that made it on every later board; a person and a writer without a name are told apart; the makers are counted by one command."
+    }
+  }
+}

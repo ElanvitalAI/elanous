@@ -5,6 +5,7 @@ import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   ...desktopScenarios[0]!,
+  id: 'DESKTOP-PROMOTE-TO-ORGAN-SUPERVISORS',
   async run(ctx) {
     const result = await desktopScenarios[0]!.run(ctx);
     if (!result.ok) return result;

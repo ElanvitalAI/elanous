@@ -88,23 +88,24 @@ test('structured environment cause reaches GUARDIAN through the real plan-to-mai
 });
 
 // HAND-RAISE-SEMANTICS (대표 11-30 16:3x): a DEPENDENCY_WAIT is not a person — els reads ⏳ (graphs/policies/seat-marks.yaml); the
-// ✋ mail still goes to the coordinator, and the seat resumes when that ✋ is answered (src/tui/blocked-resume.ts).
+// The historical test name says TC; AUTHOR-RESOLVE (#41200) routes this fixed-answer ✋ to COS instead.
 test('a hand enters ⏸ Blocked: 1 alert to its coordinator TC within 5 s · els shows ⏳ (waits on a seat, not a person) in sidebar and els --list', () => {
   const r = rig();
   const t0 = performance.now();
   r.bridge.busy(true);
   r.gc.noteTurnEnded({ lines: ['stopping'], plan: planWire('blocked', 'PR #40001 must land first', 'DEPENDENCY_WAIT') });
   r.bridge.busy(false);
-  const tc = r.inbox('TC');
+  const cos = r.inbox('COS');
   expect(performance.now() - t0).toBeLessThan(5_000);
-  expect(tc.length).toBe(1);
-  expect(tc[0]!.from).toBe('TC-H-CX-1');
-  expect(tc[0]!.body).toBe('[✋ NEED HUMAN · TC-H-CX-1] PR #40001 must land first · 원하는 것: 이 막힘을 풀 결정·입력 (답장하면 그대로 재개) · 선택지: 재개/중단/다른 방법');
+  expect(r.inbox('TC').length).toBe(0);
+  expect(cos.length).toBe(1);
+  expect(cos[0]!.from).toBe('TC-H-CX-1');
+  expect(cos[0]!.body).toBe('[✋ NEED HUMAN · TC-H-CX-1] PR #40001 must land first · 원하는 것: 이 막힘을 풀 결정·입력 (답장하면 그대로 재개) · 선택지: 재개/중단/다른 방법');
   expect(r.notices.at(-1)).toBe('⏸ Blocked: PR #40001 must land first — a person is needed · any key resumes');
   expect(r.board()).toMatch(/TC-H-CX-1\s+BLOCKED\s+DEPENDENCY_WAIT/);
   expect(r.sidebar()).toContain('⚪⏳ TC-H-CX-1');
   expect(r.cliList()).toContain('⚪⏳ TC-H-CX-1');
-  console.log(`[receipt] coordinator-mail ms=${(performance.now() - t0).toFixed(1)} to=TC from=${tc[0]!.from} id=${tc[0]!.id} intent=${tc[0]!.intent}`);
+  console.log(`[receipt] fixed-answer-mail ms=${(performance.now() - t0).toFixed(1)} to=COS from=${cos[0]!.from} id=${cos[0]!.id} intent=${cos[0]!.intent}`);
   console.log(`[receipt] board: ${r.board().split('\n')[1]}`);
   console.log(`[receipt] sidebar: ${r.sidebar().split('\n').find((l) => l.includes('TC-H-CX-1'))!.trim()}`);
   r.done();

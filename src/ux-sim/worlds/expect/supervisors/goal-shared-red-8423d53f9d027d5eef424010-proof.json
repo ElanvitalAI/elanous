@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-8423D53F9D027D5EEF424010-PROOF": {
+      "expect": "green",
+      "reason": "The real landing path bounds unreadable final base reads and preserves the completed merge.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-62770-PROOF": {
+      "expect": "green",
+      "greenSince": "REBUILD-PR-62770-PROOF",
+      "reason": "Synthetic local bridge pairing, timeout, and discovery and credential boundaries."
+    }
+  }
+}

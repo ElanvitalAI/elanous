@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CASE-HOLDS-ITS-KIND-KEEPS-WORK-REST-OPEN": {
+      "expect": "red",
+      "reason": "The placement path still sends multiple goals of an open mass case kind; remaining contract lines are not yet covered.",
+      "redReason": "only one goal of the open case kind is placed"
+    }
+  }
+}

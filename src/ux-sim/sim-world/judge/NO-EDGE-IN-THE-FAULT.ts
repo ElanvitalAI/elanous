@@ -44,10 +44,12 @@ want('undo puts the edge back', at(FAULT).edges.length === 1 && at(FAULT).fault_
 console.log(failures.join('\u2028'));
 `;
 
-const judged = withSceneProofs(async ({ green, yellow, rows }) => {
+const judged = withSceneProofs(async ({ green, rows, want }) => {
   const two = rows().filter(row => row.row !== 'E1');
   await green('fault-without-an-edge', { instead: { fault_without_edge: 'The record names no boundary' }, readers: [two, two] });
-  await yellow('its-event-is-not-seen', /gap|not seen|U1/u, { instead: { fault_without_edge: 'The record names no boundary' }, readers: [two.map(row => row.row === 'U1' ? { ...row, seen: false, hole: 'critical' as const, text: 'the event does not come' } : row), two] });
+  // Since 12-30 an event that nobody saw is a line at the cell, no cell of its own; a promise that nobody saw still stops the cell (GREEN-BY-SCENE-PROOF).
+  const unseen = await green('its-event-is-not-seen', { instead: { fault_without_edge: 'The record names no boundary' }, readers: [two.map(row => row.row === 'U1' ? { ...row, seen: false, hole: 'critical' as const, text: 'the event does not come' } : row), two] });
+  want('the event that nobody saw stands at the cell', !unseen.added.length && unseen.holes.some(hole => hole.includes('the event does not come')), unseen);
 });
 
 const run: SimWorldScenario['run'] = async ctx => {

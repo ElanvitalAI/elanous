@@ -617,6 +617,14 @@ function refuseSpotLogin(host: string): void {
   if (spot) throw new Error(`${host}: a spot host receives no subscription login`);
 }
 
+/** CODEX-ONLY-MIRROR: a server that has its own Grok or Claude login keeps it, whichever command asked. A test universe without seat state
+ *  is not judged by this machine's real registry (the rule of refuseSpotLogin); an unreadable registry cannot clear a host. */
+function refuseCodexOnly(host: string, codexOnly?: (host: string) => boolean): void {
+  if (!codexOnly && isUnderTestRunner(process.env) && !process.env.ELANOUS_SEAT_STATE) return;
+  const { isCodexOnlyHost, CODEX_ONLY_TAG } = require('../kit/resource-facts/codex-only-host.js') as typeof import('../kit/resource-facts/codex-only-host.js');
+  if ((codexOnly ?? isCodexOnlyHost)(host)) throw new Error(`${host}: this server receives Codex only (${CODEX_ONLY_TAG})`);
+}
+
 /** Install one HQ-selected Grok access token over SSH stdin; never copy refresh or other scopes. */
 export function installRemoteGrokAccess(
   target: ParentHostConfig,
@@ -629,6 +637,7 @@ export function installRemoteGrokAccess(
     throw new Error('invalid Grok access mirror');
   }
   refuseSpotLogin(target.host);
+  refuseCodexOnly(target.host);
   const payload = JSON.stringify({ key: mirror.key, expires_at: mirror.expiresAt });
   const code = [
     'const fs=require("node:fs"),path=require("node:path"),os=require("node:os");',
@@ -763,10 +772,11 @@ export function installRemoteCodexCliMirror(
 
 /** Install Grok and Claude subscription access beside the Codex snapshot. The remote never receives refresh credentials. */
 export function installRemoteProviderAccessMirrors(target: ParentHostConfig, mirrors: readonly ProviderAccessMirror[], ssh: SshRunner = defaultSshRunner,
-  policy: Pick<ProviderAccessMirrorPolicy, 'mirrorProviders'> = loadProviderAccessMirrorPolicy()): void {
+  policy: Pick<ProviderAccessMirrorPolicy, 'mirrorProviders'> = loadProviderAccessMirrorPolicy(), codexOnly?: (host: string) => boolean): void {
   const home = MIRROR_PROVIDERS.filter(p => !policy.mirrorProviders.includes(p));
   if (!mirrors.length && !home.length) return;
   refuseSpotLogin(target.host);
+  refuseCodexOnly(target.host, codexOnly);
   // The one door every copy goes through: what the policy keeps home is refused here too, whoever built the list.
   const kept = mirrors.filter(m => !policy.mirrorProviders.includes(m.provider)).map(m => m.provider);
   if (kept.length) throw new Error(`${kept.join(', ')} login stays on the owner host (codex-mirror-grok-policy.yaml mirrorProviders)`);

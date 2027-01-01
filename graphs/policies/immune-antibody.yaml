@@ -5,5 +5,9 @@ antibody:
   maturity_max: 3
   owner: GUARDIAN
   cell: immune
+  repair_cell:
+    title: "항체 = 구조 수리 칸 자동"
+    liaison_map_organ: GUARDIAN
+    owner: null
   files:
     - src/kit/immune

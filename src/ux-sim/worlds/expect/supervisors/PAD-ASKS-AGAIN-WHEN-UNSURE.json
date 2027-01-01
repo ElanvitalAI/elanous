@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PAD-ASKS-AGAIN-WHEN-UNSURE": {
+      "expect": "green",
+      "greenSince": "PAD-ASKS-AGAIN-WHEN-UNSURE",
+      "reason": "Below the set certainty the words stay with «네, 이대로» and «다시 말하기»; a sure sentence is sent at once.",
+      "productFiles": [
+        "apps/stage-devices/apple/Sources/StageLight/Sure.swift",
+        "apps/stage-devices/apple/Pad/SureCard.swift",
+        "apps/stage-devices/apple/Pad/Ear.swift"
+      ]
+    }
+  }
+}

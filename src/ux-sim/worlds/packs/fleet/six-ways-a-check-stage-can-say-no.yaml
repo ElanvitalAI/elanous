@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SIX-WAYS-A-CHECK-STAGE-CAN-SAY-NO
+    module: src/ux-sim/sim-world/fleet/six-ways-a-check-stage-can-say-no.ts

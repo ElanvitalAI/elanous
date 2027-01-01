@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/RAIL-SECURITY-CARD-NO-DEFAULT":{"expect":"green","reason":"Security approvals expire without installation and reject incomplete votes.","greenSince":"2026-12-28"}}}

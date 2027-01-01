@@ -9,12 +9,16 @@ import { fileDeskStore, parseJobKinds } from '../../../kit/gate-desk/index.js';
 import type { GoalContract } from '../../../kit/goal-contract/index.js';
 import type { runGhCliWithResult } from '../../../git-fs/gh-cli.js';
 import { fleetFacts } from '../../../kit/pr-facts/fleet.js';
+import { readFirst, triedFacts } from '../../../kit/pr-facts/facts-reader.js';
 import { judgeMirror } from '../../../kit/pr-facts/judge-mirror.js';
 import { collectLocalFacts, mergedPrsAtOnce } from '../../../kit/pr-facts/local-batch.js';
+import { readMetaPr } from '../../../kit/pr-facts/meta-batch.js';
 import { signingCache } from '../../../kit/pr-facts/sign-cache.js';
+import { evidencePrRefs } from '../../../release-loop/green-triage.js';
 import type { SimSummaryIn } from '../../../kit/requirement-judge/sim-evidence.js';
 import { lintAgentDir } from '../../../loop-agent/v3/agent-yaml.js';
 import { withPolicies } from '../../../loop-agent/policy-context.js';
+import { quotingReader } from '../judge/SCENE-READ-WHERE-IT-STANDS.js';
 import type { SimWorldScenario } from '../types.js';
 
 const REPO = resolve(import.meta.dir, '../../../..');
@@ -73,7 +77,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
       const cache = signingCache(home, () => undefined, () => {}, { file: join(home, 'sign-cache.json'), epoch: () => 'rules', scenes: () => scenes, inactiveRefreshTicks: 2 });
       const sources: CollectorDeps = { signingCache: cache, cacheDir: home, merged: new Map(prs.map(pr => [pr, base])),
         landedHead: pr => (pr === 47004 ? heads.get(47004)! : null),
-        mergedHead: pr => (JSON.parse(readFileSync(metaFile, 'utf8')) as Record<string, { head?: string }>)[pr]?.head ?? null,
+        mergedHead: pr => readMetaPr(metaFile, pr)?.head ?? null,
         prMeta: () => { throw new Error('a tick never reads metadata itself'); }, cells: [...cells.values()].map(c => ({ id: c.id })), security: () => [],
         contractReview: () => ({ reviewCoreClear: true, securityClear: true }),
         receipt: (pr, head) => ({ head, dir: `PREGATE-GREEN/${pr}-${head.slice(0, 12)}-simhost`, focusedFiles: 1, focused: { pass: 9, fail: 0 }, grade: 'L2', focusedExit: 0, focusedList: [OWN] }) };
@@ -113,7 +117,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
         freshFacts: c => read([Number(/#(\d+)/.exec(c.evidence!)![1])], false, 'cache-only'),
         enqueueFacts: more => { collectLocalFacts({ store, open, metaFile, repo: origin, budgetMs, restMax: 10, mirror, merged, perCall: 2 }, [...pending, ...more, ...due]); },
         decomposeCriterion: async (_id, text) => ({ trusted: true, requirements: [{ id: 'R1', text, classification: 'must' }] }),
-        judgeCriterion: async input => ({ trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({ id: q.id, classification: 'must' as const, fulfilled: true, evidenceIds: [input.evidence[0]!.id], reason: 'seeded' })) }),
+        judgeCriterion: async input => input.sceneReview ? quotingReader(input) : ({ trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({ id: q.id, classification: 'must' as const, fulfilled: true, evidenceIds: [input.evidence[0]!.id], reason: 'seeded' })) }),
         simSummaries: () => summaries, prSimSummaries: () => [], simSourceAt: (_h, path) => readFileSync(join(REPO, path), 'utf8'),
         expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null,
       };
@@ -142,9 +146,9 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     const busyHome = join(root, 'busy'), busyMeta = join(busyHome, 'pr-meta.json');
     mkdirSync(busyHome, { recursive: true }); writeFileSync(busyMeta, readFileSync(metaFile));
     const busy = collectLocalFacts({ store, open: openAt(busyHome, busyMeta), metaFile: busyMeta, repo: origin, budgetMs: 1, restMax: 10, merged, perCall: 2, now: () => clock,
-      mirror: batch => { if (!batch.includes(47006)) clock = 10; return mirror(batch); } }, prs);
+      mirror: batch => { if (batch.length && !batch.includes(47006)) clock = 10; return mirror(batch); } }, prs);
     if (!restAsked.slice(beforeBusy).includes(47006)) return { ok: false, diff: `a busy pass asked GitHub nothing: ${JSON.stringify(busy)}` };
-    // GitHub answers slower than the whole budget and the caller hands over the same list every time, with a PR in front that never
+    // GitHub answers slower than the whole budget and each round makes the judge's first list anew from the same cells, with a PR in front that never
     // reads (47001: its cached head is not the pull ref). Each pass sends out one lock chunk of either kind and the end is reached.
     const slowHome = join(root, 'slow'), slowMeta = join(slowHome, 'pr-meta.json');
     mkdirSync(slowHome, { recursive: true });
@@ -155,7 +159,8 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     for (let n = 0; n < 4; n++) {
       const done = out();
       collectLocalFacts({ store, open: slowOpen, metaFile: slowMeta, repo: origin, budgetMs: 100, restMax: 10, mirror, perCall: 2, chunk: 1, now: () => slow,
-        merged: batch => { slow += 300; slowAsked.push([...batch]); return merged(batch); } }, prs);
+        merged: batch => { slow += 300; slowAsked.push([...batch]); return merged(batch); } },
+        readFirst(prs.map(cell), new Set(prs), evidencePrRefs, triedFacts(slowHome)));
       passes.push(out().filter(pr => !done.includes(pr)));
     }
     ctx.recorder.event('judge.facts.slow', { passes, slowAsked });

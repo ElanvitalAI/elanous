@@ -17,7 +17,8 @@ import { readLandingFreeze, landingFreezeMessage, type LandingFreeze } from '../
 import { effectiveInstanceRoot, prodInstanceRoot } from '../../src/instance/resolve.js';
 import { debug } from '../../src/debug/log.js';
 import { releaseReadiness } from './release-readiness.js';
-import { latestPublishedPreviousVersion, runUnattendedRelease, type UnattendedReleaseDeps } from './unattended-release.js';
+import { latestPublishedPreviousVersion } from '../../src/release-loop/release-settings.js';
+import { runUnattendedRelease, type UnattendedReleaseDeps } from './unattended-release.js';
 import { gitIgnoredExportFiles, loadExportConfig, run as runPublicExport, selectExportFiles } from '../public-export.js';
 import { SPAWN_SYNC_MAX_BUFFER } from '../../src/util/spawn-sync-output.js';
 import { defaultRemoteRun, NODE_REGISTRY, parsePodPool, registryImageRef } from '../../src/task-orchestrator/surfaces/pod-pool.js';

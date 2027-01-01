@@ -5,6 +5,8 @@ import { MISSION_WORKBENCH_PATH } from '../../../../../src/nexus/api/rest-route-
 import type { MissionWorkbenchSession } from '../../../../../src/els/mission-workbench-types';
 import type { DaemonClient } from '@/lib/daemon-client';
 import { MissionTerminal } from './MissionTerminal';
+import { COMPUTER_ONLY, isComputerOnly } from '@/lib/computer-only';
+import { useWords } from '@/lib/screen-words';
 
 type Session = MissionWorkbenchSession & { workerKind?: string };
 
@@ -16,6 +18,7 @@ function MissionCard({ mission, client, refresh }: {
   const [detailed, setDetailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const t = useWords();
 
   const [preview, setPreview] = useState('');
   const path = MISSION_WORKBENCH_PATH + '?' + new URLSearchParams({
@@ -51,8 +54,8 @@ function MissionCard({ mission, client, refresh }: {
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ pane: mission.pane, approvalId, approved }),
       });
-    } catch {
-      setError('Could not answer this approval. Check whether it was already answered.');
+    } catch (failure) {
+      setError(isComputerOnly(failure) ? COMPUTER_ONLY : 'Could not answer this approval. Check whether it was already answered.');
     } finally {
       refresh();
       setBusy(false);
@@ -65,7 +68,7 @@ function MissionCard({ mission, client, refresh }: {
       <button type="button" aria-pressed={!detailed} onClick={() => setDetailed(false)}>Simple</button>
       <button type="button" aria-pressed={detailed} onClick={() => setDetailed(true)}>Detailed</button>
     </div>
-    {error && <p role="alert">{error}</p>}
+    {error && <p role="alert">{error === COMPUTER_ONLY ? t(error) : error}</p>}
     <ol className="space-y-1" aria-label="Mission steps">
       {mission.steps.map((step, index) => <li key={index}
         aria-current={mission.currentStep === index + 1 ? 'step' : undefined}>
@@ -106,7 +109,8 @@ export function MissionWorkbench({ client, onClose }: { client: DaemonClient; on
   const [missions, setMissions] = useState<Session[]>();
   const [selection, setSelection] = useState('');
   const [revision, setRevision] = useState(0);
-  const [failed, setFailed] = useState(false);
+  const [failed, setFailed] = useState<false | 'refresh' | 'computer'>(false);
+  const t = useWords();
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
@@ -116,8 +120,8 @@ export function MissionWorkbench({ client, onClose }: { client: DaemonClient; on
         if (controller.signal.aborted) return;
         setMissions(next.missions);
         setFailed(false);
-      } catch {
-        if (!controller.signal.aborted) setFailed(true);
+      } catch (failure) {
+        if (!controller.signal.aborted) setFailed(isComputerOnly(failure) ? 'computer' : 'refresh');
       } finally {
         if (!controller.signal.aborted) timer = setTimeout(() => void load(), 2_000);
       }
@@ -132,7 +136,7 @@ export function MissionWorkbench({ client, onClose }: { client: DaemonClient; on
       <h1 className="text-lg font-semibold">Mission workbench</h1>
       <button type="button" onClick={onClose}>Back to terminals</button>
     </div>
-    {failed && <p role="alert">Could not refresh missions.</p>}
+    {failed && <p role="alert">{failed === 'computer' ? t(COMPUTER_ONLY) : 'Could not refresh missions.'}</p>}
     {mission
       ? <>
         {missions && missions.length > 1 && <select aria-label="Mission" value={mission.pane}

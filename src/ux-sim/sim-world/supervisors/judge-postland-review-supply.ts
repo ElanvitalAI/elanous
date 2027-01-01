@@ -32,14 +32,15 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     const policies = lintAgentDir(join(REPO, 'graphs/loop-agents/judge-butler'), { triggersDir: join(REPO, 'graphs/triggers') }).compiled?.policies ?? {};
     const live = livePostLandReviews(root);
     let collected = 0, ticks = 0;
-    const tick = async (policy = { openMax: 15, perTick: 10 }) => {
-      const memory = join(root, `memory-${++ticks}`); mkdirSync(memory, { recursive: true });
+    const tick = async (policy = { openMax: 15, perTick: 10 }, late?: string) => {
+      const memory = join(root, late ?? `memory-${++ticks}`); mkdirSync(memory, { recursive: true });
       const ports = {
         memory: fileMemory(memory), merged: new Set(all), clockMs: () => T0, sign: () => { throw new Error('nothing here is signable'); },
         readCell: (id: string) => cells.find(c => c.id === id) ?? null, freshFacts: () => facts, enqueueFacts: () => { collected++; },
         postLandReviews: { ...live, policy }, expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null,
       } as unknown as ButlerPorts;
-      const view: ButlerView = { now: new Date(T0), version: '0.4.24', cells, prFacts: facts, holds: [], blocks: [], hands: [], signDeadlineMs: T0 + policies.tick_sign_min_sec! * 1000 };
+      const view: ButlerView = { now: new Date(T0), version: '0.4.24', cells, prFacts: facts, holds: [], blocks: [], hands: [], signDeadlineMs: T0 + policies.tick_sign_min_sec! * 1000,
+        ...(late ? { reportDeadlineMs: T0 } : {}) };
       return (await withPolicies(policies, () => runTick(view, ports))).postLandReviews;
     };
     // What the review loop reads: the requests it will serve.
@@ -52,15 +53,18 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     const done = served[0]!;
     writeFileSync(join(root, 'review-results', `pr-${done.pr}-${done.head.slice(0, 12)}.json`), JSON.stringify({ reviewed: true, verdict: 'PASS', headCommit: done.head }));
     const after = await tick(), prs = waits().map(w => w.pr);
-    ctx.recorder.event('judge.postland-reviews', { first, second, full, after, served: served.map(w => w.pr) });
+    // 12-31: signing used every round to its end, so the asks were put off for ever (150 landed PRs nobody had asked about). Put off once, they go in the next round.
+    const room = { openMax: 20, perTick: 10 }, late = [await tick(room, 'late'), await tick(room, 'late')];
+    ctx.recorder.event('judge.postland-reviews', { first, second, full, after, late: late.map(x => x?.asked.length ?? null), served: served.map(w => w.pr) });
     const bad = (why: string) => ({ ok: false as const, diff: `${why}: ${JSON.stringify({ first, second, full, after, prs })}` });
     if (first?.wanted !== 31 || first.asked.length !== 10 || served.length !== 10) return bad('first tick');
     if (served.some(w => w.scope !== 'core' || !w.postLand || w.head !== headOf(w.pr))) return bad('request is not a post-land core review of the landed head');
     if (!served.some(w => w.pr === 48043) || !served.some(w => w.pr === 48001)) return bad('the newest PR and the longest wait take turns');
     if (second?.asked.length !== 5 || full?.asked.length !== 0 || full.open !== 15) return bad('open cap');
     if (after?.open !== 14 || after.asked.length !== 1) return bad('a finished review frees room');
+    if (late[0] || late[1]?.asked.length !== 5) return bad(`rounds without time left: ${JSON.stringify(late)}`);
     if (prs.some(pr => [48040, 48041, 48042].includes(pr)) || new Set(prs).size !== prs.length) return bad('a FAIL, a clear review or an unproven fix was asked again');
-    if (collected !== 4) return bad('facts collection skipped');
+    if (collected !== 5) return bad('facts collection skipped');
     const shipped = readFileSync(join(REPO, 'src/judge-butler/live.ts'), 'utf8').includes('postLandReviews: livePostLandReviews(stateRoot)');
     return shipped && live.policy.openMax >= live.policy.perTick ? { ok: true } : bad('live wiring');
   },

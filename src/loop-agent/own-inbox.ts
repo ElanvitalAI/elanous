@@ -185,6 +185,14 @@ export function pendingOwnMail(store: MsgStore, address: string, nowMs: number, 
   const names = JSON.stringify(addresses);
   const sharedFilter = shared !== upSeat(address) ? `AND (m.recipient != ? OR EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(m.refs_json) THEN m.refs_json ELSE '[]' END) WHERE value = 'voice:judge-butler'))` : '';
   let page = opts.page ?? tickInboxPage(store, addresses, opts.afterId, opts.afterId !== undefined);
+  if (page) {
+    const retries = store.db.query(`SELECT r.message_id AS id FROM msg_receipts r
+      WHERE r.reason = 'request-cells:retry' AND r.recipient IN (SELECT value FROM json_each(?))
+      AND NOT EXISTS (SELECT 1 FROM msg_message_acks k WHERE k.message_id = r.message_id AND k.recipient = r.recipient)
+      ORDER BY r.id LIMIT ?`).all(names, max) as Array<{ id: number }>;
+    page = { ...page, ids: [...new Set([...page.ids, ...retries.map(r => r.id)])] };
+  }
+
   if (!tickHasTime()) return [];
   if (page) {
     const retries = store.db.query(`SELECT r.message_id AS id FROM msg_inbox_durable_retries r
@@ -196,6 +204,7 @@ export function pendingOwnMail(store: MsgStore, address: string, nowMs: number, 
   }
   const rows = store.db.query(`SELECT m.id FROM ${page ? inboxPageFrom : 'msg_messages m'} WHERE m.recipient IN (SELECT value FROM json_each(?))
     AND m.sender NOT IN (SELECT value FROM json_each(?)) AND (m.created_at >= ? OR EXISTS
+      (SELECT 1 FROM msg_receipts retry WHERE retry.message_id = m.id AND retry.recipient = m.recipient AND retry.reason = 'request-cells:retry') OR EXISTS
       (SELECT 1 FROM msg_inbox_durable_retries retry WHERE retry.message_id = m.id AND retry.recipient = m.recipient))
     ${sharedFilter}
     AND ${INBOX_KIND_ALLOWED}
@@ -461,6 +470,7 @@ async function answerOne(d: OwnInboxDeps, m: Message, out: OwnInboxReport): Prom
   if (!tickHasTime()) { out.deferred = true; return; }
   if (dr?.retry) { out.failed.push(m.id); return; }
   if (isDurableInboxRetry(d.store, m) && !dr) { out.failed.push(m.id); return; }
+
   // Without a namespace-specific explanation the rejection receipt stands alone.
   if (ref?.owned === false && !dr) {
     receipt(d.store, m.id, m.to, 'delivered');
@@ -539,6 +549,7 @@ async function answerBundled(d: OwnInboxDeps, g: readonly Message[], out: OwnInb
     if (!tickHasTime()) { out.deferred = true; return; }
     if (dr?.retry) { out.failed.push(m.id); continue; }
     if (!dr && isDurableInboxRetry(d.store, m)) { out.failed.push(m.id); continue; }
+
     if (!dr) { voiceMails.push(m); continue; }
     receipt(d.store, m.id, m.to, 'delivered');
     try {
@@ -1065,6 +1076,7 @@ export function disposeInboxBacklog(d: DisposeInboxDeps): DisposeInboxReport {
     FROM ${d.tickPage ? inboxPageFrom : 'msg_messages m'}
     WHERE m.recipient IN (${marks}) AND m.sender NOT IN (${marks})
       AND ${INBOX_KIND_ALLOWED}
+      AND NOT EXISTS (SELECT 1 FROM msg_receipts retry WHERE retry.message_id = m.id AND retry.recipient = m.recipient AND retry.reason = 'request-cells:retry')
       AND NOT EXISTS (SELECT 1 FROM msg_message_acks k WHERE k.message_id = m.id AND k.recipient = m.recipient)
     ORDER BY m.id DESC LIMIT ?`)
     .all(...addresses, ...(d.tickPage ? [JSON.stringify(d.tickPage.ids)] : []), ...addresses, ...addresses, retainedKinds(addresses), d.tickPage ? classifyMax + 1 : classifyMax) as Array<{ id: number; answered: number }>;

@@ -1,5 +1,6 @@
 /** Deterministic, offline GCP capacity alternatives. Every rate is synthetic. */
 import { createHash } from 'node:crypto';
+import { buildCloudExitSummary, type CloudExitEntry } from '../../graph-runner/architecture-output/cloud-leave-list.js';
 
 type Row = Record<string, unknown>;
 export type CapacityTier = 'small' | 'medium' | 'large';
@@ -20,6 +21,9 @@ export interface TieredPlan {
   monthlySimUsd: number;
   costStatus: 'synthetic-only';
   design: Row;
+  exitSummary: readonly CloudExitEntry[];
+  hardParts: readonly string[];
+  hardPartWarning: string | null;
 }
 
 // Source: fixed test-world rates, chosen solely to exercise cost arithmetic. These are not GCP prices.
@@ -204,8 +208,9 @@ export function buildTieredDesigns(raw: unknown): { requirementHash: string; pla
           smallInstances, mediumInstances, gkeNodes, gkeVcpu, gkeGib },
         realGcpCalls: 0 }, // Source: offline simulation has no Google Cloud invocation.
     };
+    const exit = buildCloudExitSummary('gcp', nodes);
     return { tier, id: `${digest.slice(0, 12)}-${tier}`, services: services[tier], monthlySimUsd,
-      costStatus: 'synthetic-only', design };
+      costStatus: 'synthetic-only', design, exitSummary: exit.entries, hardParts: exit.hardParts, hardPartWarning: exit.hardPartWarning };
   });
   return { requirementHash: digest, plans, realGcpCalls: 0 }; // Source: offline design generator contains no cloud call.
 }

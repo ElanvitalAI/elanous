@@ -4,7 +4,9 @@ import { dirname, join } from 'node:path';
 import { registerSimCommands } from '../../../cli/sim-cli.js';
 import { resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
 import { gitAt, SMART_MERGE_IDENTITY } from '../../../git-fs/smart-run.js';
-import type { CellProof, ProveAsk } from '../../../kit/cell-proof/index.js';
+import { cellProofRound, type CellProof, type ProveAsk } from '../../../kit/cell-proof/index.js';
+import { proveAsk, proveCell, validateBreaks } from '../../../kit/cell-proof/prove.js';
+import { needOf } from '../../../kit/grid/green-needs.js';
 import type { GoalContract } from '../../../kit/goal-contract/index.js';
 import type { SceneRun } from '../../../kit/undo-records/measure.js';
 import { addItem, listChecklist, setItem } from '../../../release-loop/checklist.js';
@@ -151,6 +153,45 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
       const unmeasurable = await runCli<{ cell: string; cannot: string }>(true, ['prove-ask', UNMEASURABLE, '--version', VERSION, '--json']);
       same('unmeasurable case explains why', [unmeasurable.exitCode, unmeasurable.out.cannot], [3, 'no pull request of the cell changed a product file on main']);
+
+      const core = 'src/kit/new-core.ts';
+      const main = land('New core and scene (#1021)', { [core]: 'export const sends = 1;\n// documentation\n', [SCENE]: "import { sends } from '../../../kit/new-core.js';\n" });
+      const sceneFile = () => SCENE;
+      const ask = proveAsk({ id: 'ADD-ONLY', contract }, VERSION, [1021], repo, main, sceneFile);
+      const expected = `the pull requests of the cell only added product files (${core}); name 1–3 lines of them, or of the place that calls them, in breaks`;
+      // The scene was already present in this repository; only the core is new.
+      same('add-only answer', ask, expected);
+      const facts = { id: 'ADD-ONLY', prs: [1021], landed: [1021], unbound: [], own: true, scenes: [REF], missing: [], product: false, live: false };
+      same('add-only goes to measure', needOf({ ...facts, state: { state: 'waits', why: expected } }), ['measure', 'its landing only added product files; propose a break in them']);
+      same('sensitive stays on trace', needOf({ ...facts, sensitive: true, state: { state: 'waits', why: expected } })[0], 'trace');
+      same('sensitive add-only keeps old door', proveAsk({ id: 'SENSITIVE', contract, sensitive: true }, VERSION, [1021], repo, main, sceneFile), 'no pull request of the cell changed a product file on main');
+      same('no product landing keeps answer', proveAsk({ id: 'NONE', contract }, VERSION, [1020], repo, main, sceneFile), 'no pull request of the cell changed a product file on main');
+      const breaks = [{ file: core, from: 'sends = 1', to: 'sends = 2' }];
+      const brokenAsk = proveAsk({ id: 'ADD-ONLY', contract, breaks }, VERSION, [1021], repo, main, sceneFile);
+      if (typeof brokenAsk === 'string') failures.push(`break ask: ${brokenAsk}`);
+      else {
+        same('non-behaviour break refused', !!validateBreaks(repo, { ...brokenAsk, breaks: [{ file: core, from: '// documentation', to: '// other' }] }), true);
+        const proof = proveCell(brokenAsk, { repo, now: () => Date.now(), wallMs: 120000, run: at => ({ status: text(at, core).includes('sends = 1') ? 'green' : 'red', firstRedLine: 'expected one send, got two', runId: 'r', numbers: {} }) });
+        same('new core break proves scene', [proof.outcome, proof.with.every(r => r.green), proof.without.some(r => !r.green && !r.crash), proof.onmain.every(r => r.green)], ['proved', true, true, true]);
+      }
+
+      const mixedCore = 'src/kit/mixed-core.ts';
+      const mixedMain = land('Mixed landing (#1022)', { [SEND]: 'small edit\n', [mixedCore]: 'export const value = 1;\n', [SCENE]: "import { value } from '../../../kit/mixed-core.js';\n" });
+      const mixedAsk = proveAsk({ id: 'MIXED', contract }, VERSION, [1022], repo, mixedMain, sceneFile);
+      if (typeof mixedAsk === 'string') failures.push(`mixed ask: ${mixedAsk}`);
+      else {
+        const mixedProof = proveCell(mixedAsk, { repo, now: () => Date.now(), wallMs: 120000, run: () => ({ status: 'green', firstRedLine: '', runId: 'r', numbers: {} }) });
+        same('mixed take-back stays green', mixedProof.outcome, 'scene-does-not-measure');
+        writeFileSync(proofFile, JSON.stringify(mixedProof) + '\n');
+        const stored = await runCli<{ stored: boolean }>(true, ['cell-proof', '--file', proofFile, '--version', VERSION, '--json']);
+        // The door requires the cell on the board before it accepts a proof.
+        same('unknown mixed cell refused', stored.out.stored, false);
+        addItem(VERSION, { id: 'MIXED', title: 'Mixed landing', priority: 'P1', doneCriterion: 'Measures new core', contract });
+        const accepted = await runCli<{ stored: boolean }>(true, ['cell-proof', '--file', proofFile, '--version', VERSION, '--json']);
+        same('mixed proof stored', accepted.out.stored, true);
+        const state = cellProofRound(repo, mixedMain, () => store)('MIXED', contract, [1022], () => false);
+        same('mixed landing gets break road', needOf({ ...facts, product: true, state }), ['measure', 'its landing only added product files; propose a break in them']);
+      }
 
       ctx.recorder.event('fu-edge-cell-measured', {
         firstRuns: first.runs,

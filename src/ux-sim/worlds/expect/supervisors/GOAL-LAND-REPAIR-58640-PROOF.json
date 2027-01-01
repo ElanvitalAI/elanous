@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58640-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-58640",
+      "reason": "The landing tick refuses missing, stale, conflict, red and unreviewed receipts, then reads and lands the repaired head exactly once from a green same-head receipt."
+    }
+  }
+}

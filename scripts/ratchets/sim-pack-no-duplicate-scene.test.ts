@@ -5,6 +5,7 @@ import { dirname, resolve } from 'node:path';
 import { parse } from 'yaml';
 import { runGitCommand } from '../../src/git-fs/runner.js';
 import { formatDupResolution, resolveDupScenes } from '../../src/ux-sim/sim-world/pack-dup-resolve.js';
+import { simPackRefusals } from '../../src/ux-sim/sim-world/pack-loader.js';
 import { DEFAULT_SIM_WORLD_PACK_ROOT } from '../../src/ux-sim/sim-world/world-registry.js';
 
 const repo = resolve(import.meta.dir, '../..');
@@ -24,6 +25,9 @@ test('changed sim registrations have a single owner across all packs', () => {
     git('ls-files', '--others', '--exclude-standard', '-z', '--', scope),
   ].flatMap(raw => raw.split('\0')).filter(file => /\.(yaml|json|ts)$/u.test(file));
   if (!paths.length) return;
+  const changed = new Set(paths.map(file => resolve(repo, file)));
+  // ONE-BAD-ROW-KEEPS-ITS-WORLD: a row that the loader refuses never lands (two expect files that name one scene passed here on 12-28).
+  expect(simPackRefusals(DEFAULT_SIM_WORLD_PACK_ROOT, changed)).toEqual([]);
   // SIM-DUP-SCENE-DRAFT-SUPERSEDE: each line names the verdict the repair lane acts on (drop-registration · supersede · rename)
-  expect(resolveDupScenes(DEFAULT_SIM_WORLD_PACK_ROOT, new Set(paths.map(file => resolve(repo, file)))).map(formatDupResolution)).toEqual([]);
+  expect(resolveDupScenes(DEFAULT_SIM_WORLD_PACK_ROOT, changed).map(formatDupResolution)).toEqual([]);
 }, policy.ratchet.per_test_timeout_sec * 1000);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-59965-PROOF": {
+      "expect": "green",
+      "reason": "The desktop fixture typecheck tolerates relocated known diagnostics without accepting unrelated errors.",
+      "greenSince": "0.4.29"
+    }
+  }
+}

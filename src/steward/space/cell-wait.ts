@@ -48,9 +48,13 @@ export interface WaitFacts {
 
 const escape = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+// One cell is asked of every open PR in a row: its pattern is made once, not once a PR.
+let lastToken: { cellId: string; token: RegExp } | undefined;
+
 /** Does this PR carry this cell? The cell id as a whole token (case-insensitive) in the title or the branch. */
 export function prNamesCell(pr: Pick<WaitPr, 'title' | 'branch'>, cellId: string): boolean {
-  const token = new RegExp(`(^|[^A-Za-z0-9-])${escape(cellId)}($|[^A-Za-z0-9-])`, 'i');
+  if (lastToken?.cellId !== cellId) lastToken = { cellId, token: new RegExp(`(^|[^A-Za-z0-9-])${escape(cellId)}($|[^A-Za-z0-9-])`, 'i') };
+  const { token } = lastToken;
   return token.test(pr.title) || token.test(pr.branch);
 }
 

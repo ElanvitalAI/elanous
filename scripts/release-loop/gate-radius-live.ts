@@ -170,12 +170,12 @@ export function gateRepoDigestProbeRequest(registry: string, image: string, comm
   return { url, acceptHeader, command: `curl -fsS --max-time 8 -D - -o /dev/null -H ${shellQuote(acceptHeader)} ${shellQuote(url)}` };
 }
 
-function probeGateRepoDigest(member: ReturnType<typeof parsePodPool>[number], image: string, commit: string): string | null {
+function probeGateRepoDigest(member: ReturnType<typeof parsePodPool>[number], image: string, commit: string, remoteRun = defaultRemoteRun): string | null {
   const registry = member.registry ?? NODE_REGISTRY;
   const request = gateRepoDigestProbeRequest(registry, image, commit);
   if (!request) return null;
   const result = member.sshHost
-    ? defaultRemoteRun(member.sshHost, request.command)
+    ? remoteRun(member.sshHost, request.command)
     : spawnSync('curl', ['-fsS', '--max-time', '8', '-D', '-', '-o', '/dev/null', '-H', request.acceptHeader, request.url],
       { encoding: 'utf8', timeout: 10_000, maxBuffer: SPAWN_SYNC_MAX_BUFFER });
   return result.status === 0 ? parseGateRepoDigestResponse(result.stdout) : null;
@@ -190,10 +190,10 @@ function gateRegistryHostImage(member: ReturnType<typeof parsePodPool>[number], 
 }
 
 /** Read the dependency-layer identity from the exact pinned image's OCI config label. */
-function probeGateBaseImageDigest(member: ReturnType<typeof parsePodPool>[number], imageRef: string): string | null {
+function probeGateBaseImageDigest(member: ReturnType<typeof parsePodPool>[number], imageRef: string, remoteRun = defaultRemoteRun): string | null {
   const format = '{{index .Config.Labels "elanous.base-image-digest"}}';
   const command = `docker image inspect ${shellQuote(imageRef)} --format '${format}'`;
-  const result = member.sshHost ? defaultRemoteRun(member.sshHost, command)
+  const result = member.sshHost ? remoteRun(member.sshHost, command)
     : spawnSync('docker', ['image', 'inspect', imageRef, '--format', format],
       { encoding: 'utf8', timeout: 10_000, maxBuffer: SPAWN_SYNC_MAX_BUFFER });
   const value = result.status === 0 ? result.stdout.trim() : '';
@@ -231,7 +231,7 @@ export function preflightGateImageDigest(pool: string, commit?: string): string 
 }
 
 /** Probe each candidate's exact gate image/runtime and deterministic environment without a Kubernetes Job. */
-export function preflightGateExecutionIdentity(pool: string, env: NodeJS.ProcessEnv, commit?: string, expectedImageDigest?: string): GatePodExecutionIdentity | null {
+export function preflightGateExecutionIdentity(pool: string, env: NodeJS.ProcessEnv, commit?: string, expectedImageDigest?: string, remoteRun = defaultRemoteRun): GatePodExecutionIdentity | null {
   try {
     if (!commit || !SHA.test(commit)) return null;
     const image = podCommandImageFor([], true);
@@ -241,19 +241,19 @@ export function preflightGateExecutionIdentity(pool: string, env: NodeJS.Process
     const expectedEnvFingerprint = gateEnvFingerprint(env);
     const script = "const {createHash}=require('node:crypto');const keys=['ELANOUS_TEST_FAKE_LLM','LANG','LC_ALL','TZ'];const e=Object.fromEntries(keys.sort().map(k=>[k,process.env[k]??'']));const envFingerprint=createHash('sha256').update(JSON.stringify(e)).digest('hex');console.log(JSON.stringify({bunVersion:Bun.version,platform:process.platform,architecture:process.arch,envFingerprint,baseImageDigest:process.env.ELANOUS_GATE_BASE_IMAGE_DIGEST??''}));";
     const rows = members.map((member): GatePodExecutionIdentity | null => {
-      const imageDigest = probeGateRepoDigest(member, image, commit);
+      const imageDigest = probeGateRepoDigest(member, image, commit, remoteRun);
       if (!imageDigest || !DIGEST.test(imageDigest) || (expectedImageDigest && imageDigest !== expectedImageDigest)) return null;
       const registry = member.registry ?? NODE_REGISTRY;
       const port = /:(\d+)$/.exec(registry)?.[1];
       if (!port) return null;
       const imageName = image.startsWith('elanous-harness-lite:') ? 'elanous-harness-lite' : 'elanous-harness';
       const pinnedImage = `localhost:${port}/${imageName}@${imageDigest}`;
-      const baseImageDigest = probeGateBaseImageDigest(member, pinnedImage);
+      const baseImageDigest = probeGateBaseImageDigest(member, pinnedImage, remoteRun);
       if (!baseImageDigest) return null;
       const args = ['run', '--rm', '--pull=never', '--network=none', ...Object.entries({ ...baseline,
         ELANOUS_GATE_BASE_IMAGE_DIGEST: baseImageDigest }).flatMap(([key, value]) => ['-e', `${key}=${value}`]), '--entrypoint', 'bun', pinnedImage, '-e', script];
       const result = member.sshHost
-        ? defaultRemoteRun(member.sshHost, `docker ${args.map(shellQuote).join(' ')}`)
+        ? remoteRun(member.sshHost, `docker ${args.map(shellQuote).join(' ')}`)
         : spawnSync('docker', args, { encoding: 'utf8', timeout: 30_000, maxBuffer: SPAWN_SYNC_MAX_BUFFER });
       if (result.status !== 0) return null;
       try {

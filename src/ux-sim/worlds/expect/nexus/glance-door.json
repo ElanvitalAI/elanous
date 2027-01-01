@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/GLANCE-DOOR": {
+      "expect": "green",
+      "reason": "Owner route returns only the currently supported private glance fields.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

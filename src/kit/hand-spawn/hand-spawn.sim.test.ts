@@ -2,15 +2,30 @@
 // Expectations are independent literals (seat names, paths, refusal words) — never rebuilt from the product's own helpers.
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, test } from 'bun:test';
 import {
   codexAccountCandidates, federationWithHand, federationWithoutHand, handsModelsFrom, hostCap, launchScript, loadHandSpawnPolicy, loadHandsModels, nextHandName,
   parseHandSpawnPolicy, resolveModel,
 } from './index.js';
 import { spawnHand, stopHand, type PaneRow, type RunResult, type SpawnDeps, type WorkRow } from './live.js';
+import { holdCanaryProbe } from '../../worker/canary-probe-hold.js';
 import { summarizeReleaseForHandStop } from '../hand-release/live.js';
 import { releaseHand, type HandReleaseDeps, type HandReleasePolicy } from '../hand-release/index.js';
 import { parse } from 'yaml';
+
+test('direct hand spawn refuses a host under a canary probe hold', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hand-canary-hold-'));
+  const w = world({ probe: { codex: codexOk } });
+  const release = holdCanaryProbe(root, 'mbp', Date.now() + 60_000);
+  try {
+    const result = await spawnHand({ host: 'mbp', model: 'luna', claimWaitMin: 0 }, policy, hands,
+      { ...w.deps, healthRoot: root }, () => '', () => 'true');
+    expect(result.outcome).toBe('refused');
+    expect(result.line).toContain('canary probe hold');
+    expect(w.calls.some(call => call[1] === 'new')).toBe(false);
+  } finally { release(); rmSync(root, { recursive: true, force: true }); }
+});
 
 const live = loadHandSpawnPolicy();
 // The codex CLI is off the live hand list (12-02 21:1x); the codex launch path is still code — these sims re-list it for luna · terra.
@@ -39,7 +54,7 @@ spaces:
       - HAND-L1   # first luna
 `;
 
-interface Probe { shellKeyEnv?: string[]; cores?: number; memMb?: number; claude?: Record<string, unknown>; codex?: Record<string, unknown>; agy?: Record<string, unknown> }
+interface Probe { shellKeyEnv?: string[]; cores?: number; memMb?: number; cliVersion?: string; claude?: Record<string, unknown>; codex?: Record<string, unknown>; agy?: Record<string, unknown> }
 const probeLine = (p: Probe) => `HANDSPAWN-PROBE ${JSON.stringify({ platform: 'darwin', home: '/Users/u', cores: p.cores ?? 18, memMb: p.memMb ?? 131072, eln: true, shellKeyEnv: p.shellKeyEnv ?? [], ...p })}`;
 const codexOk = { bin: true, version: 'codex-cli 0.173.0', accounts: { team: { home: true, tokens: true, apiKey: false }, third: { home: true, tokens: true, apiKey: false }, default: { home: true, tokens: true, apiKey: false } } };
 const claudeOk = { bin: true, loggedIn: true, authMethod: 'claude.ai', apiProvider: 'firstParty', subscriptionType: null, settingsKeyEnv: [], apiKeyHelper: false };
@@ -105,6 +120,25 @@ function world(w: World) {
   };
   return { deps, calls, sleeps, logs, closed, released, preps, typed, supplied, setFed: (t: string) => { fed = t; }, reg: () => reg, fed: () => fed, setSeat: (s: string) => { lastSeat = s; } };
 }
+
+test('hand rechecks a canary hold acquired during remote preparation', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'hand-canary-prep-'));
+  const w = world({ probe: { cliVersion: '1.2.3', codex: codexOk } });
+  let release: (() => void) | undefined;
+  try {
+    const run: SpawnDeps['run'] = (argv, stdin, timeout) => {
+      const result = w.deps.run(argv, stdin, timeout);
+      if (stdin?.includes('HANDSPAWN-PREP-OK')) release = holdCanaryProbe(root, 'mbp', Date.now() + 60_000);
+      return result;
+    };
+    const result = await spawnHand({ host: 'mbp', model: 'luna', runtime: 'codex', claimWaitMin: 0 }, policy, hands,
+      { ...w.deps, healthRoot: root, run }, () => '', () => 'true');
+    expect(w.preps.length).toBe(1);
+    expect(result.outcome).toBe('refused');
+    expect(result.line).toContain('canary probe hold');
+    expect(w.calls.some(call => call[1] === 'new')).toBe(false);
+  } finally { release?.(); rmSync(root, { recursive: true, force: true }); }
+});
 
 describe('HAND-SPAWN-CLI pure parts', () => {
   test('next free name skips registry rows, aliases and federation seats', () => {
@@ -228,6 +262,23 @@ spaces:
 });
 
 describe('HAND-SPAWN-CLI sim — spawn', () => {
+  test('a hold starting during hand preparation refuses before els new', async () => {
+    const root = mkdtempSync(`${tmpdir()}/hand-canary-prep-`);
+    const w = world({ probe: { codex: codexOk } });
+    const run = w.deps.run;
+    let release: (() => void) | undefined;
+    const deps = { ...w.deps, canaryRoot: root, run(argv: readonly string[], input?: string, timeout?: number) {
+      const result = run(argv, input, timeout);
+      if (input?.includes('HANDSPAWN-PREP-OK')) release = holdCanaryProbe(root, 'mbp', Date.now() + 60_000);
+      return result;
+    } };
+    try {
+      const result = await spawnHand({ host: 'mbp', model: 'luna', runtime: 'codex' }, policy, hands, deps, () => '', () => 'true');
+      expect(result.outcome).toBe('refused');
+      expect(result.line).toContain('canary probe hold');
+      expect(w.calls.some(c => c[1] === 'new')).toBe(false);
+    } finally { release?.(); rmSync(root, { recursive: true, force: true }); }
+  });
   test('luna on mbp: auto account by pace → HAND-L2 opened, registered, declared, first claim seen', async () => {
     const w = world({ probe: { codex: codexOk } });
     w.setSeat('HAND-L2');
@@ -351,6 +402,35 @@ describe('HAND-SPAWN-CLI sim — stop', () => {
     const d = parse(w.fed()) as { seats: Record<string, unknown>; spaces: { HND: { seats: string[] } } };
     expect(Object.keys(d.seats)).toEqual(['HAND-L1']);
     expect(d.spaces.HND.seats).toEqual(['HAND-L1']);
+  });
+
+  test('when releaseCell fails, stopHand returns failed and keeps the pane, registry row, and federation declaration for retry', async () => {
+    const w = world({ probe: { codex: codexOk } });
+    w.setSeat('HAND-L2');
+    const r = await spawnHand({ host: 'mbp', model: 'luna', claimWaitMin: 1 }, policy, hands, w.deps, () => '', () => 'true');
+    expect(r.outcome).toBe('spawned');
+    w.deps.panes = async () => [{ address: 'mbp:w1/t2/p3', host: 'mbp', seat: 'HAND-L2', kind: 'codex', working: false }];
+    let releaseResult = 'release exit 2';
+    w.deps.releaseCell = async (seat, cell) => { w.released.push(`${seat}:${cell}`); return releaseResult; };
+
+    const failStop = await stopHand({ seat: 'HAND-L2' }, policy, w.deps);
+    expect(failStop.outcome).toBe('failed');
+    expect(failStop.released).toBe('release exit 2');
+    expect(w.closed).toEqual([]);
+    expect(w.reg().some((x) => x.address === 'HAND-L2')).toBe(true);
+    const dFail = parse(w.fed()) as { seats: Record<string, unknown>; spaces: { HND: { seats: string[] } } };
+    expect('HAND-L2' in dFail.seats).toBe(true);
+    expect(dFail.spaces.HND.seats).toContain('HAND-L2');
+
+    releaseResult = 'already-released (unchanged)';
+    const retryStop = await stopHand({ seat: 'HAND-L2' }, policy, w.deps);
+    expect(retryStop.outcome).toBe('stopped');
+    expect(w.released).toEqual(['HAND-L2:CELL-A', 'HAND-L2:CELL-A']);
+    expect(w.closed).toEqual(['mbp:w1/t2/p3']);
+    expect(w.reg().some((x) => x.address === 'HAND-L2')).toBe(false);
+    const dRetry = parse(w.fed()) as { seats: Record<string, unknown>; spaces: { HND: { seats: string[] } } };
+    expect(Object.keys(dRetry.seats)).toEqual(['HAND-L1']);
+    expect(dRetry.spaces.HND.seats).toEqual(['HAND-L1']);
   });
 
   test('summarizeReleaseForHandStop distinguishes already-released (ledger unchanged) from true partial release and errors', () => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-4B818E222241A3EFF33B-PROOF": {
+      "expect": "green",
+      "reason": "Readiness detects shared core.bare pollution without flagging a bare hub.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

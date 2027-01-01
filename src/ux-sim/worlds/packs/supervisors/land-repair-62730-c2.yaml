@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LAND-REPAIR-62730-C2
+    module: src/ux-sim/sim-world/supervisors/land-repair-62730-c2.ts

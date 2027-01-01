@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-A7612731B565C8065269-22153-PROOF": {
+      "expect": "green",
+      "reason": "Goal proof delegates to the real outside-studio process-wall scene.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

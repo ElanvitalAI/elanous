@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62663-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The native Windows mission scenarios run through the real driver with simulated external processes."
+    }
+  }
+}

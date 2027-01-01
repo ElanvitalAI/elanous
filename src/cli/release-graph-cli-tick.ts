@@ -1,6 +1,8 @@
 /** Scheduled dispatch, live admission and stage signals for release graph tick. */
 import type { Command } from 'commander';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+/** The file the release agent wakes on: the executor tick's runs, written only when they differ (graphs/loop-agents/release-rocket/agent.yaml). */
+export const RUNS_CHANGED_FILE = 'runs-changed.json';
 import { join } from 'node:path';
 import { readBoardRecord } from '../release-loop/current-board.js';
 import { openNextSchedule, scheduleIncident } from '../release-loop/next-board-schedule.js';
@@ -144,9 +146,10 @@ export async function scheduleGraphTick(input: {
     if (left > 0 && left <= opsNumber('release-cadence.yaml#primary.cut_look_ahead_minutes', stateRoot) * 60_000) {
       try {
         await claimScheduledGraphAction({ path: claimPath, version, cutAt, phase: 'cut-look', run: async () => {
+          const { formatLeftBehind } = await import('../release-loop/cut-commit.js');
           const from = d.cutCommit!(now, version);
           d.post('OP', 'wait' in from ? 'alert' : 'info', 'wait' in from ? `🔴 release graph ${version}: with main as it is, the cut at ${cutAt} would wait: ${from.wait}`
-            : `release graph ${version}: the cut at ${cutAt} would take ${from.sha.slice(0, 12)}, ${from.behind} commits behind main. Its web screen and desktop program build.${from.named ? ` ${from.named.by} named it.` : ''}${from.passedOver ? ` Not the one that was named: ${from.passedOver}.` : ''}`);
+            : `release graph ${version}: the cut at ${cutAt} would take ${from.sha.slice(0, 12)}, ${from.behind} commits behind main. Its web screen and desktop program build.${from.named ? ` ${from.named.by} named it.` : ''}${from.passedOver ? ` Not the one that was named: ${from.passedOver}.` : ''}${formatLeftBehind(from)}`);
         } });
       } catch (error) { d.post('OP', 'alert', `🔴 release graph ${version}: the look before the cut failed: ${String(error).slice(0, 200)}`); }
     }
@@ -231,7 +234,15 @@ export function registerGraphTick(
         }
         mkdirSync(join(stateRoot, 'release-graph'), { recursive: true });
         // Goal file for the trigger registry (file-mtime): proves the tick ran this window.
-        writeFileSync(join(stateRoot, 'release-graph', 'last-tick.json'), `${JSON.stringify({ at: d.now().toISOString(), runs: results.map(r => ({ version: r.version, mode: r.mode, events: r.events.length, done: r.done, hardStop: r.hardStop })) })}\n`);
+        const runsNow = results.map(r => ({ version: r.version, mode: r.mode, events: r.events.length, done: r.done, hardStop: r.hardStop }));
+        writeFileSync(join(stateRoot, 'release-graph', 'last-tick.json'), `${JSON.stringify({ at: d.now().toISOString(), runs: runsNow })}\n`);
+        // RELEASE-AGENT-WOKEN-BY-CHANGE: last-tick.json is written at every tick (its time proves the tick ran, and the watchdog reads its age), so an
+        // agent that wakes on it woke every two minutes for `runs: []` (456 of 456 rounds on 12-30). What the agent wakes on is this second file:
+        // the same runs, written only when they differ from what is there.
+        const changedFile = join(stateRoot, 'release-graph', RUNS_CHANGED_FILE), runsText = JSON.stringify(runsNow);
+        let runsBefore: string | null = null;
+        try { runsBefore = JSON.stringify((JSON.parse(readFileSync(changedFile, 'utf8')) as { runs?: unknown }).runs); } catch { /* not there yet, or unreadable: written now */ }
+        if (runsBefore !== runsText) writeFileSync(changedFile, `${JSON.stringify({ at: d.now().toISOString(), runs: runsNow })}\n`);
         const beat = deps.heartbeat ?? (await import('../kit/heartbeat/index.js')).beatSafe;
         beat({ name: 'release-graph-tick', saw: results.length, everyMin: 5, last: d.now().toISOString() });
         out({ outcome: scheduleOutcome === 'red' ? 'red' : 'ok', ok: scheduleOutcome !== 'red', scheduleOutcome, runs: results.map(r => ({ version: r.version, mode: r.mode, events: r.events.map(e => `${e.kind}${e.step ? `:${e.step}` : ''}`), done: r.done, hardStop: r.hardStop })) }, o.json);

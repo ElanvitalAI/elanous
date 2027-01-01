@@ -1,3 +1,4 @@
+import { GLM_MODEL, GLM_OPENROUTER_MODEL } from './kit/resource-facts/glm-model.js';
 import { describe, expect, test } from 'bun:test';
 import profileData from './llm-model-profiles.json';
 import { resolveModelProfile } from './llm-model-profiles';
@@ -19,7 +20,7 @@ describe('static model profiles (no provider calls)', () => {
   test('provider transport wrappers and case do not change the selected profile', () => {
     expect(resolveModelProfile('openrouter/openrouter/grok/grok-4.7')?.name).toBe('Grok 4.7');
     expect(resolveModelProfile(' OPENROUTER/QWEN/QWEN3.8-FLASH ')?.name).toBe('Qwen 3.8');
-    expect(resolveModelProfile('openrouter/z-ai/glm-5.3')?.name).toBe('GLM 5.3');
+    expect(resolveModelProfile(GLM_OPENROUTER_MODEL)?.name).toBe('GLM 5.3 · 5.4');
     expect(resolveModelProfile('openrouter/deepseek/deepseek-v3.2')?.name).toBe('DeepSeek V3.2');
     expect(resolveModelProfile('upstage/solar-pro3')?.name).toBe('Solar Pro 3');
     expect(resolveModelProfile('grok/grok-4.7:preview')?.name).toBe('Grok 4.7');
@@ -54,8 +55,8 @@ describe('static model profiles (no provider calls)', () => {
     expect(resolveModelProfile('grok/grok-4.7')?.timeouts.idle_chunk_s).toBe(300);
     expect(resolveModelProfile('qwen/qwen3.8-flash')?.sampling.temperature).toBe(0.55);
     expect(resolveModelProfile('qwen/qwen3.8-flash')?.timeouts.idle_chunk_s).toBe(180);
-    expect(resolveModelProfile('z-ai/glm-5.3')?.sampling.temperature).toBe(1);
-    expect(resolveModelProfile('z-ai/glm-5.3')?.reasoning.can_disable).toBeNull();
+    expect(resolveModelProfile(`z-ai/${GLM_MODEL}`)?.sampling.temperature).toBe(1);
+    expect(resolveModelProfile(`z-ai/${GLM_MODEL}`)?.reasoning.can_disable).toBeNull();
     expect(resolveModelProfile('deepseek/deepseek-v3.2')?.timeouts.idle_chunk_s).toBe(600);
     expect(resolveModelProfile('deepseek/deepseek-v3.2')?.reasoning.echo_reasoning_content).toBeNull();
     for (const profile of MODEL_PROFILES) {

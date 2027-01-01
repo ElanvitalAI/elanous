@@ -32,8 +32,8 @@ describe('Elan stage page helpers', () => {
   });
 
   test('status words, kind badge, motion preference', () => {
-    expect(['running', 'needs-you', 'rework', 'failed', 'done', 'down', 'joining', 'idle'].map((s) => tileStatusWord(s as never).label))
-      .toEqual(['Working', 'Needs you', 'Rework', 'Failed', 'Done', 'Down', 'Joining', 'Idle']);
+    expect(['running', 'needs-you', 'rework', 'failed', 'stopped', 'done', 'down', 'joining', 'idle'].map((s) => tileStatusWord(s as never).label))
+      .toEqual(['Working', 'Needs you', 'Rework', 'Failed', 'Stopped', 'Done', 'Down', 'Joining', 'Idle']);
     expect(tileStatusWord('rework').dot).toBe('need');
     expect(nodeKindWord({ nodeKind: 'llm', nodeKindDerived: false })).toBe('LLM');
     expect(nodeKindWord({ nodeKind: 'decision', nodeKindDerived: true })).toBe('Decision*');

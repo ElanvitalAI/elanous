@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-A7612731-22153-1-REST-W3": {
+      "expect": "green",
+      "reason": "Outside code cannot enter the host when the restricted studio boundary is unavailable; declarations remain listed.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

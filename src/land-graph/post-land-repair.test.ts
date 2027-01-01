@@ -1,8 +1,9 @@
+import { loadPrinciplesPolicy, machineCellLacks } from '../kit/principles-lint/index.js';
 import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { failedReviews, landedReview, postLandRepairStatus, readPostLandRepair, runPostLandRepairs } from './post-land-repair.js';
+import { failedReviews, landedReview, postLandRepairStatus, readPostLandRepair, runPostLandRepairs, repairPromise } from './post-land-repair.js';
 
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -61,4 +62,15 @@ test('a ledger row without a readable PR is counted, and words the ledger may ha
   const seen = failedReviews(r, new Set([7, 8]));
   expect([seen.prs, [...seen.torn], seen.tornRows]).toEqual([[7, 8], [8], 1]);
   expect(landedReview(r, 7, 'a'.repeat(40), () => ({ verdict: 'fail', securityFindings: [], mustFix: ['cut he'] }))).toMatchObject({ cut: true, findings: ['cut he'] });
+});
+
+test('the board takes the cell of a landed fail: it says each finding and when it is good again', () => {
+  const rule = loadPrinciplesPolicy().rules.find(r => r.check === 'machine-cell')!, promise = repairPromise(7, ['One failed\n mission stops all', 'The clock is wrong']);
+  const cell = { origin: { by: 'generator', generator: 'post-land-core', purpose: 'work' }, dispatchKind: 'code', body: '- One failed mission stops all' } as const;
+  expect(promise.claims).toHaveLength(2);
+  expect(promise.claims[0]).toContain('One failed mission stops all');
+  const many = repairPromise(7, ['a', 'b', 'c', 'd', 'last one']).claims;
+  expect([many.length, many[3]!.includes('last one')]).toEqual([4, true]);
+  expect(machineCellLacks({ ...cell, doneCriterion: promise.doneCriterion }, rule)).toBeNull();
+  expect(machineCellLacks(cell, rule)).toContain('does not say what is true');
 });

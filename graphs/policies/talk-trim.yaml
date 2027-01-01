@@ -1,0 +1,179 @@
+# MOTION-TRIMS-TALK-BY-WORDS — a film in which somebody talks is made shorter by its words («군더더기 말을 빼고 자막을 넣어 줘»).
+# The rules of method (cut only at the edge of a word, 30-200 ms left, 30 ms fades, subtitles last and on the new film's time, words kept
+# per source) follow browser-use/video-use (MIT). The code is our own: src/video-pipeline/recipes/talk-trim.ts.
+version: 1
+listen:
+  command: whisper
+  # The first one that is on this computer already is used. When none is, the person is asked before `download` is fetched, once.
+  models:
+    - { name: turbo, file: large-v3-turbo.pt, megabytes: 1618 }
+    - { name: medium, file: medium.pt, megabytes: 1528 }
+    - { name: small, file: small.pt, megabytes: 484 }
+  download: turbo
+  args: [--output_format, json, --word_timestamps, 'True', --fp16, 'False', --verbose, 'False', --condition_on_previous_text, 'False']
+  # Whisper leaves fillers out unless it is shown some. Used only when the language of the film was said.
+  prompts:
+    ko: '음, 어, 그, 저기, 이제, 뭐, 그러니까 음... 어... 말한 그대로 적습니다.'
+    en: 'Um, uh, er, so, like, you know, um... uh... Written down word for word.'
+  quiet_db: -38
+  quiet_least_ms: 120
+  minutes_least: 15
+  minutes_per_film_minute: 6
+words:
+  # Where the sound says otherwise, the sound is right: whisper lets a word begin up to a second early, in the pause before it.
+  drift_ms: 400
+  inner_quiet_ms: 250
+  sound_least_ms: 80
+cuts:
+  edge_least_ms: 30
+  edge_most_ms: 200
+  after_word_ms: 120
+  before_word_ms: 80
+  alone_pause_ms: 250
+  long_silence_ms: 1000
+  repeat_words_most: 4
+  repeat_letters_least: 3
+  gain_least_ms: 150
+  rows_most: 60
+fillers:
+  # Uncertain words: ticked only when they stand alone between two pauses, otherwise offered.
+  ko: [음, 어, 그, 저, 저기, 이제, 뭐, 막, 그니까, 그러니까, 인제, 에, 아, 으, 으음, 흠, 어후]
+  en: [um, uh, er, erm, hmm, mm, ah, so, like, well]
+picture:
+  fade_ms: 30
+  codec: { name: libx264, args: [-preset, medium, -crf, '18', -pix_fmt, yuv420p] }
+  codec_ten_bit: { name: libx265, args: [-preset, medium, -crf, '20', -pix_fmt, yuv420p10le, -tag:v, hvc1] }
+  sound: [-c:a, aac, -b:a, 192k]
+  minutes_least: 15
+  minutes_per_film_minute: 10
+  length_slack_ms: 250
+  other_folder: Downloads # in the home of the person: for a film attached in the chat, or one whose folder takes no file
+subtitles:
+  letters_most: 22
+  letters_most_wide: 44 # letters that are half as wide (Latin)
+  seconds_most: 4
+  seconds_least: 1 # a shorter one takes the next words in, also over a pause that was cut
+  pause_breaks_ms: 500
+  linger_ms: 250
+  height_share: 0.052 # of the shorter side
+  bottom_share: 0.07
+  letter_drawers: [/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg, /usr/local/opt/ffmpeg-full/bin/ffmpeg] # used when the usual ffmpeg has no `ass`
+  fonts: { darwin: Apple SD Gothic Neo, win32: Malgun Gothic, linux: Noto Sans CJK KR }
+films: [.mp4, .mov, .m4v, .mkv, .webm, .avi]
+# The line of a person that makes this tool ready at once and starts no web research.
+line:
+  things: [영상, 동영상, 비디오, 필름, 촬영본, video, film, footage, clip, .mp4, .mov, .m4v, .mkv, .webm]
+  asks: [군더더기, 추임새, 더듬, 말버릇, 빈 구간, 침묵, 무음 구간, 말 사이, 자막을 넣, 자막 넣, 자막을 달, 자막 달, 자막도, filler, silences, silence, stammer, ums, subtitles, captions]
+  questions: [어떻게, 무엇, 뭐야, 추천, 앱 만들, 사이트 만들, how do, how to, what is, which, recommend]
+  max_chars: 400
+  note:
+    ko: '사람이 자기 영상의 말을 다듬어 달라고 한다. film_trim 을 바로 부른다. 표와 «네» 는 그 도구가 카드로 묻는다: 미리 말로 묻지 않는다. 파일이 어디 있는지 모르면 그것만 묻는다.'
+    en: 'The person wants the talk of their own film made tidier. Call film_trim at once: it shows the table and asks for the yes on a card, so do not ask before. Only when the place of the file is not known, ask for that.'
+say:
+  ko:
+    why: { filler: 군더더기, silence: 긴 침묵, repeat: 되풀이한 시작, sound: 말로 읽히지 않은 소리 }
+    header: 영상 다듬기
+    title: '«{name}» {was} → {now} ({less} 짧아짐). ✓ 표시한 {ticked}곳을 자릅니다. 원본은 그대로 두고 새 파일을 만듭니다.'
+    title_none: '«{name}» {was}. 스스로 자를 만큼 확실한 곳은 없습니다. 원본은 그대로 둡니다.'
+    row: '{n}. {from}  {why}{words}  -{gain}초'
+    lead: '«{name}» {was}. 줄을 누르면 자를지 말지 바뀝니다. 원본은 그대로 두고 새 파일을 만듭니다.'
+    tally: '✓ {count}곳을 잘라 {length}초 짧아집니다.'
+    quote: ' «{words}»'
+    offered: '□ 는 뜻이 있는 말일 수 있어 자르지 않고 보여만 드립니다.'
+    offered_rows: '처음부터 비어 있던 줄은 필요한 곳일 수 있어 고르지 않았습니다.'
+    stuck: '옆의 말에 바로 붙어 있어 깨끗이 자를 수 없는 {count}곳은 그대로 둡니다.'
+    more: '이 밖에 {count}곳이 더 있습니다. 이번에는 자르지 않습니다.'
+    subtitles: '자막: 새 영상의 시간에 맞춰 화면에 넣습니다.'
+    subtitles_track: '자막: 이 컴퓨터의 ffmpeg 은 글자를 화면에 새기지 못해, 켜고 끌 수 있는 자막으로 넣습니다.'
+    subtitles_none: '자막: 넣지 않습니다.'
+    how: '바꾸려면 직접 적는 칸에 번호를 쓰세요. 예: «2, 5 빼고», «7 추가».'
+    yes: 네, 표대로
+    yes_means: ✓ 표시한 곳만 자르고 새 영상을 만듭니다.
+    only: 자막만 넣기
+    only_means: 아무 데도 자르지 않고 자막만 넣은 새 영상을 만듭니다.
+    no: 아니요
+    no_means: 아무것도 만들지 않습니다.
+    model_title: '말을 받아쓰려면 받아쓰기 모델을 이 컴퓨터에 한 번 받아야 합니다({size}GB, 무료). 받은 뒤에는 인터넷 없이 되고, 영상은 밖으로 나가지 않습니다. 받을까요?'
+    model_yes: 네, 받기
+    model_yes_means: 한 번 받고 바로 영상을 듣습니다.
+    listening: '이 컴퓨터에서 영상을 듣고 있습니다({was}). 영상 길이만큼 걸릴 수 있습니다.'
+    making: '새 영상을 만들고 있습니다.'
+    done: '새 영상을 만들었습니다: {path}'
+    file_mark: 다듬음
+    problems:
+      no-file: '그 자리에 영상 파일이 없습니다: {path}'
+      not-a-film: '영상으로 읽을 수 없는 파일입니다. 아무것도 자르지 않았습니다.'
+      not-attached: '이 대화에 붙인 파일이 아니라서 열지 않았습니다. 파일을 다시 붙여 주세요.'
+      no-ffmpeg: '이 컴퓨터에 ffmpeg 이 없어 영상을 열 수 없습니다. 아무것도 자르지 않았습니다. 설치: {install}'
+      no-listener: '이 컴퓨터에 받아쓰기 프로그램(whisper)이 없어 말의 시각을 알 수 없습니다. 아무것도 자르지 않았고, 영상을 밖으로 보내지도 않았습니다. 설치: {install}'
+      listener-failed: '받아쓰기 프로그램(whisper)이 이 컴퓨터에서 돌지 않았습니다. 아무것도 자르지 않았습니다.'
+      no-model: '받아쓰기 모델이 이 컴퓨터에 없습니다({size}GB, 무료). 받지 않아서 아무것도 자르지 않았습니다.'
+      no-sound: '이 영상에는 소리가 없습니다. 말의 시각을 알 수 없어 아무것도 자르지 않았습니다.'
+      no-speech: '이 영상에서 말을 찾지 못했습니다. 아무것도 자르지 않았습니다.'
+      no-words: '말은 있지만 낱말마다의 시각을 얻지 못했습니다. 아무것도 자르지 않았습니다.'
+      nothing: '자를 곳이 없습니다. 새 파일은 만들지 않았습니다.'
+      not-asked: '이 자리에는 표를 보고 답할 사람이 없습니다. 아무것도 자르지 않았습니다.'
+      refused: '자르지 않았습니다. 원본은 그대로입니다.'
+      unclear: '적어 주신 말에서 번호를 읽지 못했습니다. 아무것도 자르지 않았습니다.'
+      changed: '표를 만든 뒤에 영상 파일이 바뀌었습니다. 아무것도 자르지 않았습니다.'
+      stopped: '멈췄습니다. 새 파일은 남기지 않았고 원본은 그대로입니다.'
+      too-long: '정해 둔 시간 안에 끝나지 않아 멈췄습니다. 새 파일은 남기지 않았습니다.'
+      failed: '새 영상을 만들지 못했습니다. 만들다 만 파일은 지웠고 원본은 그대로입니다.'
+      owner-only: '영상 다듬기는 이 컴퓨터 주인의 대화에서만 합니다.'
+  en:
+    why: { filler: filler, silence: long silence, repeat: repeated start, sound: sound without words }
+    header: Trim film
+    title: '«{name}» {was} → {now} ({less} shorter). The {ticked} places with ✓ are cut. The original stays; a new file is made.'
+    title_none: '«{name}» {was}. Nothing is certain enough to be cut without you. The original stays.'
+    row: '{n}. {from}  {why}{words}  -{gain}s'
+    lead: '«{name}» {was}. Press a row to cut it or to keep it. The original stays; a new file is made.'
+    tally: '✓ {count} cut, {length}s shorter.'
+    quote: ' «{words}»'
+    offered: '□ may be a word with a meaning: it is only shown, not cut.'
+    offered_rows: 'Rows that were empty from the start may be needed, so they were not chosen.'
+    stuck: '{count} places touch the word beside them, cannot be cut cleanly and stay.'
+    more: 'There are {count} more places. They are not cut this time.'
+    subtitles: 'Subtitles: put into the picture, on the time of the new film.'
+    subtitles_track: 'Subtitles: the ffmpeg of this computer cannot draw letters into the picture, so they are added as a track that can be switched on and off.'
+    subtitles_none: 'Subtitles: none.'
+    how: 'To change it, write numbers in the field for your own answer, for example «without 2, 5» or «add 7».'
+    yes: Yes, as shown
+    yes_means: Cuts only the places with ✓ and makes a new film.
+    only: Only subtitles
+    only_means: Cuts nothing and makes a new film with subtitles.
+    no: 'No'
+    no_means: Makes nothing.
+    model_title: 'To write down the words, this computer needs a listening model once ({size} GB, free). After that it works without the internet, and the film never leaves this computer. Fetch it?'
+    model_yes: Yes, fetch it
+    model_yes_means: Fetches it once and then listens to the film.
+    listening: 'Listening to the film on this computer ({was}). This can take as long as the film.'
+    making: 'Making the new film.'
+    done: 'The new film: {path}'
+    file_mark: trimmed
+    problems:
+      no-file: 'There is no film at that place: {path}'
+      not-a-film: 'This file cannot be read as a film. Nothing was cut.'
+      not-attached: 'This file was not attached in this chat, so it was not opened. Please attach it again.'
+      no-ffmpeg: 'This computer has no ffmpeg, so the film cannot be opened. Nothing was cut. Install it with: {install}'
+      no-listener: 'This computer has no program that writes down speech (whisper), so the time of each word is not known. Nothing was cut and the film was not sent anywhere. Install it with: {install}'
+      listener-failed: 'The program that writes down speech (whisper) did not run on this computer. Nothing was cut.'
+      no-model: 'The listening model is not on this computer ({size} GB, free). It was not fetched, so nothing was cut.'
+      no-sound: 'This film has no sound. The time of each word is not known, so nothing was cut.'
+      no-speech: 'No speech was found in this film. Nothing was cut.'
+      no-words: 'There is speech, but no time for each word. Nothing was cut.'
+      nothing: 'There is nothing to cut. No new file was made.'
+      not-asked: 'Nobody can see the table and answer here. Nothing was cut.'
+      refused: 'Nothing was cut. The original is as it was.'
+      unclear: 'No number could be read in what you wrote. Nothing was cut.'
+      changed: 'The film changed after the table was made. Nothing was cut.'
+      stopped: 'Stopped. No new file was left and the original is as it was.'
+      too-long: 'It did not end in the time set for it and was stopped. No new file was left.'
+      failed: 'The new film could not be made. The unfinished file is gone and the original is as it was.'
+      owner-only: 'A film is trimmed only in the chat of the owner of this computer.'
+install:
+  ffmpeg: { darwin: brew install ffmpeg, win32: winget install Gyan.FFmpeg, linux: sudo apt-get install -y ffmpeg }
+  whisper: { darwin: brew install openai-whisper, win32: py -m pip install -U openai-whisper, linux: pipx install openai-whisper }
+# How numbers typed on the card are read: the words that follow or stand before them.
+numbers:
+  leave: [빼, 제외, 말고, 남기, 남겨, 두고, 놔, 살려, 자르지, without, except, keep, leave, skip, not]
+  add: [추가, 넣, 더하, 더해, 도 잘라, 포함, add, also, include, plus]

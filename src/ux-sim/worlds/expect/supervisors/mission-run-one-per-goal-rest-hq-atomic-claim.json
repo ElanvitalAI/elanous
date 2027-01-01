@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MISSION-RUN-ONE-PER-GOAL-REST-HQ-ATOMIC-CLAIM": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "HQ relay workers use durable claims; unknown goal or branch conflicts conservatively with known identities in that dimension."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/POWERSHELL-KOREAN-STAYS-KOREAN": {
+      "expect": "green",
+      "greenSince": "2026-12-26 POWERSHELL-KOREAN-STAYS-KOREAN",
+      "reason": "PowerShell text uses UTF-8 streams and decodes mixed Korean output line by line."
+    }
+  }
+}

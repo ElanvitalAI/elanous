@@ -78,7 +78,8 @@ for (const done of [false, true]) test('review re-entry defers while the ' + (do
 
 test('a full review share defers a sibling independently of single flight', async () => {
   const { deps, fire, decl } = scene(8);
-  expect(deps.tickStages?.get(decl.graphId)).toEqual({ name: 'review', max: 1 }); // source: #48570 single-flight share per owner
+  const expectedShare = { name: 'review', max: 1, ownCpuGroup: true }; // Source: #48570 single-flight share per owner; #61499 own CPU group
+  expect(deps.tickStages?.get(decl.graphId)).toEqual(expectedShare);
   deps.tickStages = tickLoadPolicy(() =>
     'stage_shares:\n  review: { graphs: [review-loop-agent, peer], max_children: 1 }').stages;
   expect(await fire('peer')).toContainEqual(expect.objectContaining({ event: 'launched' }));

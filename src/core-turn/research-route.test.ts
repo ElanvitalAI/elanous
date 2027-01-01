@@ -438,7 +438,7 @@ test('unconfirmed entry × plan failure: «README 요약해줘» and «안녕» 
     const turn = realLadderTurn(text, async () => 'not json');
     const result = await turn.run;
     expect(result.finalText).toBe('ordinary answer');
-    expect(ordinaryCalls).toBe(1);
+    expect(ordinaryCalls).toBe(2); // the one that began with the plan is put away: this answer carries one more instruction
     expect(turn.queries).toEqual([]);
     expect(routeEvents()).toEqual([expect.objectContaining({ route: 'skipped', by: 'fallback', reason: 'plan-failed' })]);
   }

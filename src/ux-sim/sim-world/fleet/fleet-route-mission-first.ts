@@ -80,15 +80,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run(ctx) {
     const loaded = loadFleetConductorPolicy();
     ctx.recorder.step('Place one batch of the same goals under the live policy');
-    const live = place(join(ctx.universeRoot, 'live'), loaded);
+    // The draw is measured with the switch open; the shipped policy keeps it closed (exploration_share 0) and draws no capsule at all.
+    const drawing = { ...loaded, yield: { ...loaded.yield, explorationShare: 0.05 } };
+    const shipped = place(join(ctx.universeRoot, 'shipped'), loaded);
+    const live = place(join(ctx.universeRoot, 'live'), drawing);
     ctx.recorder.step('Place the same batch under the revert (forced_capsule true · exploration 0.15)');
     const reverted = place(join(ctx.universeRoot, 'revert'),
-      { ...loaded, yield: { ...loaded.yield, forcedCapsule: true, explorationShare: 0.15 } });
+      { ...loaded, yield: { ...loaded.yield, forcedCapsule: true, capsuleShare: 0.15 } });
     ctx.recorder.step('Place the same batch plus an ask planned on a door-less host (mixed queue)');
-    const mixed = place(join(ctx.universeRoot, 'mixed'), loaded, true);
+    const mixed = place(join(ctx.universeRoot, 'mixed'), drawing, true);
     const share = (p: Placement): number => p.missionGoals / (p.missionGoals + p.capsuleGoals);
     const checks = {
-      livePolicy: loaded.yield.forcedCapsule === false && loaded.yield.explorationShare === 0.05,
+      livePolicy: loaded.yield.forcedCapsule === false && loaded.yield.capsuleShare === 0.05,
+      shippedDrawsNone: loaded.yield.explorationShare === 0 && shipped.missionGoals === 20 && shipped.capsuleGoals === 0 && shipped.waiting === 10,
       // 20 door hosts: 1 exploration capsule (1 in 20) + 19 missions · 10 door-less hosts: nothing placed
       liveMissionFirst: live.missionGoals === 19 && live.capsuleGoals === 1 && live.doorlessCapsuleGoals === 0 && share(live) === 0.95,
       liveDoorlessWait: live.waiting === 10 && live.held >= 10,

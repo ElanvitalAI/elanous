@@ -4,7 +4,11 @@ import { join } from 'node:path';
 import { gitAt } from '../../../git-fs/smart-run.js';
 import { loadReceiptIdentityPolicy, ownIdentity } from '../../../kit/receipt-identity/index.js';
 import { appendLedger, type PrInfo } from '../../../land-graph/land-graph.js';
-import { createLiveReviewHold } from '../../../land-graph/review-hold.js';
+import { createLiveReviewHold, loadReviewHoldPolicy } from '../../../land-graph/review-hold.js';
+import { SCENE_ABSENCE_WINDOW } from '../scene-absence-window.js';
+
+// The scene's clock lies inside an absence delegation; it states that window itself (scenes read no wall-clock window).
+const sceneWindowPolicy = () => ({ ...loadReviewHoldPolicy(), absenceDelegation: SCENE_ABSENCE_WINDOW });
 import { winStore } from '../../../land-graph/win-real-machine.js';
 import { pendingWindows, runOnce, runnerJournal, runnerPolicy } from '../../../land-graph/win-receipt-runner.js';
 import type { SimWorldScenario } from '../types.js';
@@ -21,7 +25,7 @@ export async function exerciseRunner(root: string, junitCount?: (script: string,
     return id.ok ? id.patchId : null;
   };
   let clock = Date.parse('2026-12-15T13:25:00Z');
-  const gate = createLiveReviewHold({ stateRoot: root, configRoot: root, accept: () => true, postLand: () => true,
+  const gate = createLiveReviewHold({ policy: sceneWindowPolicy, stateRoot: root, configRoot: root, accept: () => true, postLand: () => true,
     nowIso: () => new Date(clock).toISOString(), winPatchId: patch,
     carries: () => ({ same: false, unmeasured: false, reason: 'fixture' }) });
   const store = winStore(root, patch);

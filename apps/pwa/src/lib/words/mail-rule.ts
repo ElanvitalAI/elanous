@@ -1,0 +1,15 @@
+export const MAIL_RULE_KO: Readonly<Record<string, string>> = {
+  'When a named mail arrives': '지정한 메일이 오면',
+  'Gmail is read-only. Only matching messages are opened.': 'Gmail은 읽기만 해요. 조건에 맞는 메일만 열어요.',
+  'Gmail connected': 'Gmail을 연결했어요',
+  'Connect Gmail': 'Gmail 연결',
+  'Connect another Gmail': '다른 Gmail 연결',
+  'A mail in this sender’s name came {time}. Google could not confirm the sender, so it was not taken.': '{time}에 이 보낸 사람 이름으로 메일이 왔지만, 구글이 보낸 사람을 확인하지 못해 받지 않았어요.',
+  'Which mailbox?': '어느 메일함인가요?',
+  'Only mails that come after the rule is on count.': '규칙을 켠 뒤에 온 메일만 봐요.',
+  'The mailbox cannot be read since {time}.': '{time}부터 메일함을 읽지 못하고 있어요.',
+  'Sender email': '보낸 사람 이메일',
+  'Subject word': '제목의 단어',
+  'Value name (optional)': '값 이름 (선택)',
+  'Line prefix (optional)': '줄의 시작 글자 (선택)',
+};

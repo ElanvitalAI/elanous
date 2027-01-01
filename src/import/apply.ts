@@ -8,6 +8,7 @@ import { withConnectedSource } from '../skills/connect.js';
 import type { SkillSource } from '../user-config/types.js';
 import type { ImportItem, ImportPlan } from './plan.js';
 import { guardConfigWrite } from '../kit/config-overwrite-guard/index.js';
+import { jsonObject, keptPathOf, writeKept } from '../storage/kept-file.js';
 
 export type ImportMode = 'ref' | 'link' | 'copy';
 export const IMPORT_MODES: readonly ImportMode[] = ['ref', 'link', 'copy'];
@@ -111,10 +112,10 @@ export function applyImport(plan: ImportPlan, opts: { mode?: ImportMode; pick?: 
 export function undoImport(importRoot: string): ImportManifest | null {
   const manifest = readImportManifest(importRoot);
   if (!manifest) return null;
-  if (manifest.backup === null) rmSync(manifest.configPath, { force: true });
+  if (manifest.backup === null) { rmSync(manifest.configPath, { force: true }); rmSync(keptPathOf(manifest.configPath), { force: true }); }
   else {
     guardConfigWrite(manifest.configPath, manifest.backup, { intent: 'restore', what: 'undo an import (restore config bytes)' });
-    writeFileSync(manifest.configPath, manifest.backup);
+    writeKept(manifest.configPath, manifest.backup, jsonObject, { mode: 0o600 });
   }
   for (const path of manifest.created) rmSync(path, { recursive: true, force: true });
   rmSync(manifestPath(importRoot), { force: true });

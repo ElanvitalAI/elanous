@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-STATE-OF-EACH-DOCUMENT-C2": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The document screen shows review and notifies once after an approved edit through the real route."
+    }
+  }
+}

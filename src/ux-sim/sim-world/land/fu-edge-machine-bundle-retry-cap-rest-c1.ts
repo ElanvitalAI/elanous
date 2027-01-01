@@ -14,11 +14,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const root = ctx.universeRoot, repo = join(root, 'repo'), home = join(root, 'carrier-home');
     mkdirSync(repo, { recursive: true }); mkdirSync(home, { recursive: true });
     const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=sim', '-c', 'user.email=sim@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: repo, encoding: 'utf8' }).trim();
+    // ps1-encoding: not-ps1 put creates only TypeScript fixture files
     const put = (file: string, text: string) => { mkdirSync(dirname(join(repo, file)), { recursive: true }); writeFileSync(join(repo, file), text); };
     git('init', '-q'); put('src/ux-sim/simkit/run.ts', 'export {}'); git('add', '.'); git('commit', '-qm', 'base');
     git('update-ref', 'refs/remotes/origin/main', 'HEAD'); const base = git('rev-parse', 'HEAD');
     put('src/platform/win-device.ts', 'export const device = true;'); put('src/platform/win-device.test.ts', 'test');
     git('add', '.'); git('commit', '-qm', 'native'); const head = git('rev-parse', 'HEAD');
+    // ps1-encoding: not-ps1 fixture POSIX adapter executable
     const adapter = join(root, policy.adapter); writeFileSync(adapter, '#!/bin/sh\nexit 1\n'); chmodSync(adapter, 0o755);
     const item = { key: 'windows/201/' + head, topic: 'windows', number: 201, head, files: ['src/platform/win-device.ts'], title: 'native' };
     const p = runnerPolicy(), carrier = 'carrier-win-sim', vm = 'win11-sim', snap = 'eln-base-sim';
@@ -51,9 +53,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const capRoot = join(root, 'cap'); mkdirSync(capRoot);
     const count = join(capRoot, 'attempts');
     const capAdapter = join(capRoot, policy.adapter);
+    // ps1-encoding: not-ps1 fixture POSIX adapter executable
     writeFileSync(capAdapter, `#!/bin/sh\necho attempt >> '${count}'\necho '{}'\n`); chmodSync(capAdapter, 0o755);
     let clock = Date.parse('2026-12-23T01:00:00Z');
-    const capDoors = machineDoors({ root: capRoot, repo, now: () => clock } as Parameters<typeof measureWindows>[0]);
+    const capDoors = machineDoors({ root: capRoot, repo, now: () => clock, hosts: input.hosts } as Parameters<typeof measureWindows>[0]);
     for (let n = 0; n < 5; n++) { await capDoors.measure('windows', [item]); clock += 300_000; }
     const attempts = readFileSync(count, 'utf8').trim().split('\n').length;
     const capRows = readFileSync(adapterJournal(capRoot), 'utf8').trim().split('\n').map(line => JSON.parse(line));

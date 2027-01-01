@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-96576A7330ABD61EB72C-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-96576A7330ABD61EB72C-REST-REMAINING",
+      "reason": "The actual session catalog retains its exact members, deduplicates registrations, and exposes grounding only when registered."
+    }
+  }
+}

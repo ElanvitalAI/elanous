@@ -31,6 +31,9 @@ class FakeElement {
   parentElement: FakeElement | null = null;
   className = '';
   value = '';
+  selectionStart = 0;
+  selectionEnd = 0;
+  private compStart = 0;
   readOnly = false;
   width = 0;
   height = 0;
@@ -53,15 +56,33 @@ class FakeElement {
     return { left: 0, top: 0, width: parseFloat(this.style.width ?? '0'), height: parseFloat(this.style.height ?? '0') };
   }
   fire(type: string, init: Record<string, unknown> = {}): { prevented: boolean } {
+    if (type === 'compositionstart') {
+      this.compStart = this.selectionStart;
+    } else if (type === 'input' && init.inputType === 'insertText' && !init.isComposing) {
+      this.value += String(init.data ?? '');
+      this.selectionStart = this.selectionEnd = this.value.length;
+    } else if (type === 'input' && init.isComposing) {
+      this.value = this.value.slice(0, this.compStart) + String(init.data ?? '');
+      this.selectionStart = this.selectionEnd = this.value.length;
+    } else if (type === 'compositionend') {
+      this.value = this.value.slice(0, this.compStart) + String(init.data ?? '');
+      this.selectionStart = this.selectionEnd = this.value.length;
+    }
     const state = { prevented: false };
     const event = { type, defaultPrevented: false, preventDefault: () => { state.prevented = true; event.defaultPrevented = true; }, ...init };
-    for (const fn of this.listeners.get(type) ?? []) fn(event);
+    for (const fn of [...(this.ownerDocument.listeners.get(type) ?? [])]) fn(event);
+    for (const fn of [...(this.listeners.get(type) ?? [])]) fn(event);
     return state;
   }
 }
 
 class FakeDocument {
+  readonly listeners = new Map<string, Listener[]>();
+  readonly body: FakeElement;
+  constructor() { this.body = new FakeElement('body', this); }
   createElement(tag: string): FakeElement { return new FakeElement(tag, this); }
+  addEventListener(type: string, fn: Listener): void { (this.listeners.get(type) ?? this.listeners.set(type, []).get(type)!).push(fn); }
+  removeEventListener(type: string, fn: Listener): void { this.listeners.set(type, (this.listeners.get(type) ?? []).filter(l => l !== fn)); }
 }
 
 const key = (k: string, code: string, mods: Partial<Record<'ctrlKey' | 'altKey' | 'shiftKey' | 'metaKey', boolean>> = {}) =>

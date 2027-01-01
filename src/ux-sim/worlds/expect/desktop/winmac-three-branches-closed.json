@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINMAC-THREE-BRANCHES-CLOSED": {
+      "expect": "green",
+      "reason": "Partial evidence: shared physical result files cannot count as two parts. The total and retry workflow remains unfinished.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

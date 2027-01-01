@@ -1,0 +1,5 @@
+schema: 1
+world: graph
+scenarios:
+  - id: ELAN-ASK-RUN-3ACC56E2-E75B-4FDB-88EF-D7286A8176EC-3-REST-REMAINING
+    module: src/ux-sim/sim-world/graph/elan-ask-run-3acc56e2-e75b-4fdb-88ef-d7286a8176ec-3-rest-remaining.ts

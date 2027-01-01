@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: GOAL-LAND-REPAIR-64264-PROOF, module: src/ux-sim/sim-world/fleet/SIX-WAYS-EACH-SIDE-HAS-ITS-STAND.ts }

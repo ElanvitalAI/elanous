@@ -1,6 +1,7 @@
 // JUDGE-NOT-OVERSTRICT (11-28) — the doneCriterion gate of #40661 keeps its one legitimate power (refuse a must that the evidence
 // contradicts, cited) and loses the rest (refuse on doubt). 대표 OPS-RULES §판정·증거 (11-22) «같은 head 영수 + focused exit 0 충분 ·
 // 미재현 추론 = FU» ⊕ §33·§35 (11-21). Literal expectations (rule 11) · the LLM is the only fake.
+import { GLM_MODEL, GLM_OPENROUTER_MODEL } from '../kit/resource-facts/glm-model.js';
 import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -30,14 +31,14 @@ describe('judge LLM routing — explicit · ≥ terra class · never GLM', () =>
     expect(judgeLlmRoute(readJudgeLlmPolicy(), cfg('openai-codex'))).toEqual({ ok: true, provider: 'openai-codex', model: 'gpt-6.1-terra', tier: 'better', reasoning: 'medium' });
   });
   test('GLM provider → refused before any call (→ the fallback, never a GLM judgment)', () => {
-    expect(judgeLlmRoute(readJudgeLlmPolicy(), cfg('glm'))).toEqual({ ok: false, why: 'judge LLM routed to forbidden glm/glm-5.3 («glm» · 리뷰·판정 GLM 금지)' });
+    expect(judgeLlmRoute(readJudgeLlmPolicy(), cfg('glm'))).toEqual({ ok: false, why: `judge LLM routed to forbidden glm/${GLM_MODEL} («glm» · 리뷰·판정 GLM 금지)` });
   });
-  test('a policy asking for a lower tier is clamped to min_tier (openrouter balanced = z-ai/glm-5.3 never reached)', () => {
+  test('a policy asking for a lower tier is clamped to min_tier (openrouter balanced = default GLM never reached)', () => {
     const p = readJudgeLlmPolicy(policyFile('version: 1\njudge_llm:\n  role: audit\n  tier: balanced\n  min_tier: better\n  forbid: []\n'));
     expect(p.tier).toBe('better'); expect(p.forbid).toEqual(['glm', 'zai', 'z-ai', 'zhipu']); // the GLM ban cannot be dropped by data
     expect(judgeLlmRoute(p, cfg('openrouter'))).toEqual({ ok: true, provider: 'openrouter', model: 'openrouter/qwen/qwen3.8-max-0902', tier: 'better', reasoning: 'medium' });
     const glmOnOr = readJudgeLlmPolicy(policyFile('version: 1\njudge_llm:\n  role: audit\n  tier: balanced\n  min_tier: balanced\n'));
-    expect(judgeLlmRoute(glmOnOr, cfg('openrouter'))).toEqual({ ok: false, why: 'judge LLM routed to forbidden openrouter/openrouter/z-ai/glm-5.3 («glm» · 리뷰·판정 GLM 금지)' });
+    expect(judgeLlmRoute(glmOnOr, cfg('openrouter'))).toEqual({ ok: false, why: `judge LLM routed to forbidden openrouter/${GLM_OPENROUTER_MODEL} («glm» · 리뷰·판정 GLM 금지)` });
   });
 });
 

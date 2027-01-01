@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-48406FD7EA": {
+      "expect": "green",
+      "reason": "Both scanner tests check a real port without requiring incidental identifier or filename hits.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

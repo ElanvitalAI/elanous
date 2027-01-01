@@ -9,7 +9,8 @@ import { openFeatureWindow } from '@/lib/feature-card';
 import { useKorean } from '@/lib/screen-words';
 import { StudioList, type StudioRow } from './StudioList';
 
-export function StudioSwitcher() {
+/** `inline`: a word in the top bar whose list opens over the page, instead of a row of its own. */
+export function StudioSwitcher({ inline = false }: { inline?: boolean } = {}) {
   const { client } = useDaemon();
   const korean = useKorean();
   const [studios, setStudios] = useState<StudioRow[] | null>(null);
@@ -53,10 +54,12 @@ export function StudioSwitcher() {
       ? (korean ? `이 판의 앱에는 «${name}» 화면이 아직 없습니다.` : `This version of the app has no ${name} screen yet.`)
       : (korean ? `«${name}» 스튜디오가 열리지 않았습니다. 한 번 더 눌러 주세요.` : `${name} did not open. Press it again.`));
   };
-  return <details ref={list} className="border-b px-3 py-2 text-sm" onToggle={event => { if (event.currentTarget.open) void load(); }}>
-    <summary>{korean ? '스튜디오' : 'Studios'}</summary>
+  return <details ref={list} className={inline ? 'relative shrink-0' : 'border-b px-3 py-2 text-sm'} onToggle={event => { if (event.currentTarget.open) void load(); }}>
+    <summary className={inline ? 'cursor-pointer list-none rounded-md px-2 py-1 text-muted-foreground hover:bg-accent hover:text-foreground' : undefined}>{korean ? '스튜디오' : 'Studios'}</summary>
+    <div className={inline ? 'absolute left-0 top-full z-50 mt-1 max-h-[70dvh] min-w-56 overflow-auto rounded-md border border-border bg-popover p-2 text-sm shadow-lg' : undefined}>
     {error && <p role="alert">{korean ? '스튜디오를 불러오지 못했습니다. 이 목록을 다시 열면 한 번 더 불러옵니다.' : 'Could not load studios. Open this list again to retry.'}</p>}
     {studios && <StudioList studios={studios} korean={korean} onOpen={(studio) => { void open(studio); }} onGet={() => go('/space/market')} />}
     {notOpened && <p role="alert">{notOpened}</p>}
+    </div>
   </details>;
 }

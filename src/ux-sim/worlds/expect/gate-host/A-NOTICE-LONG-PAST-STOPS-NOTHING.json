@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate-host/A-NOTICE-LONG-PAST-STOPS-NOTHING": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The supervisor of a check on a server stops the check for a «being taken away» notice only until the policy's time after the notice's «gone by»; a notice long past that stops nothing and is said once in the run's output; a notice that holds, or whose time cannot be read, stops the run as before."
+    }
+  }
+}

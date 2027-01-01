@@ -65,12 +65,18 @@ const callRows = () => { sink.flush(); return store.query({ categories: ['llm.ca
 const echoTool: LLMToolSpec = { name: 'echo', description: 'echo', parameters: { type: 'object', properties: { value: { type: 'string' } }, required: ['value'] } };
 /** One tool-loop turn: the turn budget is the number of scripted steps, which is the one echo tool. */
 const ONE_TURN = [echoTool].length;
+let initialProvider: LLMProvider;
+let skipProviders: string[];
 const run = (opts: Record<string, unknown> = {}) => streamLLMWithTools(
   [{ role: 'user', content: 'hello' }],
   { onText: () => {}, dispatchTool: async () => 'ok' },
-  { tools: [echoTool], maxTurns: ONE_TURN, ...opts },
+  { tools: [echoTool], maxTurns: ONE_TURN, initialProvider, skipProviders, ...opts },
 );
 const stage = (first: LLMProvider, second: LLMProvider) => {
+  // A host's logged-in subscriptions and secret store must not choose or join this scripted turn.
+  initialProvider = first.available() ? first : second;
+  skipProviders = [...Object.keys(PROVIDERS), 'acp:claude', 'acp:agy'].filter(name =>
+    name !== initialProvider.name && name !== 'anthropic' && name !== 'gemini');
   setUserConfigOverlay((config) => ({ ...config, llm: { ...config.llm, provider: 'auto' } }));
   PROVIDERS.grok = first;
   PROVIDERS.anthropic = second;
@@ -87,12 +93,25 @@ describe('mismatch warn through the real streamLLMWithTools path', () => {
   });
 
   it('fallback: the first provider fails, the second is called, and exactly one mismatch warn follows that attempt in the stored log', async () => {
-    stage(transportProvider('grok', 'first.example.test', 'fail'), transportProvider('anthropic', 'second.example.test', 'ok'));
+    // grok is a subscription brain (GROK-NATIVE-PRIMARY #42243) and never falls back to an API-key provider;
+    // test fallback mismatch logging with an API-key pair (anthropic -> gemini) while grok is unavailable.
+    stage({ ...transportProvider('grok', 'unused.example.test', 'ok'), available: () => false }, transportProvider('anthropic', 'first.example.test', 'fail'));
+    PROVIDERS.gemini = transportProvider('gemini', 'second.example.test', 'ok');
     await run();
     const rows = callRows();
     const parsed = rows.map(row => ({ event: row.event, level: row.level, data: JSON.parse(row.data as string) as Record<string, unknown> }));
-    expect(parsed.map(row => `${row.event}:${row.data.provider}`)).toEqual(['attempt:grok', 'attempt:anthropic', 'mismatch:anthropic']);
-    expect(parsed.at(-1)).toMatchObject({ level: 'warn', data: { requestedProvider: 'grok', provider: 'anthropic', requestedBy: 'stream-llm-with-tools' } });
+    expect(parsed.map(row => `${row.event}:${row.data.provider}`)).toEqual(['attempt:anthropic', 'attempt:gemini', 'mismatch:gemini']);
+    expect(parsed.at(-1)).toMatchObject({ level: 'warn', data: { requestedProvider: 'anthropic', provider: 'gemini', requestedBy: 'stream-llm-with-tools' } });
+    expect(hosts).toEqual(['first.example.test', 'second.example.test']);
+  });
+
+  it('ignores a different provider becoming available during the scripted fallback', async () => {
+    stage({ ...transportProvider('grok', 'unexpected.example.test', 'ok'), available: () => false }, transportProvider('anthropic', 'first.example.test', 'fail'));
+    PROVIDERS.grok = transportProvider('grok', 'unexpected.example.test', 'ok');
+    PROVIDERS.gemini = transportProvider('gemini', 'second.example.test', 'ok');
+    await run();
+    const rows = callRows();
+    expect(rows.map(row => `${row.event}:${JSON.parse(row.data as string).provider}`)).toEqual(['attempt:anthropic', 'attempt:gemini', 'mismatch:gemini']);
     expect(hosts).toEqual(['first.example.test', 'second.example.test']);
   });
 

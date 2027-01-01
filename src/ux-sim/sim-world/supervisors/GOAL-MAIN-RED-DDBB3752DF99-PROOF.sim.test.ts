@@ -13,5 +13,16 @@ test('resource facts load-order repair passes and the stale test fails in an iso
   const events: { kind: string; data: unknown }[] = [];
   const ctx = { recorder: { event: (kind: string, data: unknown) => events.push({ kind, data }) } } as unknown as SimWorldScenarioContext;
   expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
-  expect(events).toEqual([{ kind: 'facts-load.proof', data: { greenStatus: 0, redStatus: 1 } }]);
+  expect(events).toEqual([
+    { kind: 'facts-load.proof', data: { greenStatus: 0, redStatus: 1 } },
+    {
+      kind: 'main-ratchet.proof',
+      data: {
+        mainRatchetStatus: 0,
+        removedGetRepairStatus: 1,
+        ratchetRedStatus: 1,
+        requiredScenes: ['apps/desktop/scripts/boot-smoke.test.ts'],
+      },
+    },
+  ]);
 }, 120_000);

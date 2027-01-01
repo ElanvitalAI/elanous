@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/WEAVE-PLAY-LADDER-LIVE-FIRST-FIRE": {
+      "expect": "green",
+      "greenSince": "2026-12-30 WEAVE-PLAY-LADDER-LIVE-FIRST-FIRE-1",
+      "reason": "The live first firing is held for a person, external-effect confirmation and rollback receipt are declared, and only a synthetic test-universe injection is accepted."
+    }
+  }
+}

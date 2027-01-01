@@ -1,3 +1,4 @@
+import { GLM_MODEL, GLM_OPENROUTER_MODEL } from '../../kit/resource-facts/glm-model.js';
 import { describe, expect, spyOn, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { debug } from '../../debug/log.js';
@@ -12,7 +13,7 @@ import { describePlan, run as runSecretScript, zaiPodSecretManifest } from '../.
 // ZAI-POD-CHILD (0.2.24) — glm 자식 Pod = Z.ai GLM Coding Plan. 본보기 = pod-bedrock-child.test.ts.
 // ⛔ 운영 자격·실 kubectl 을 읽지 않는다: Secret·Job 목록은 가짜 kubectl 로만 흉내 낸다.
 const SENTINEL = 'zai-key-value-must-never-appear';
-const OR_FALLBACK = 'openrouter/z-ai/glm-5.3';
+const OR_FALLBACK = GLM_OPENROUTER_MODEL;
 
 function capture(secretKeys: string[] | null, activeJobs: number | null = 0) {
   const applied: Array<Record<string, any>> = [];
@@ -44,7 +45,7 @@ async function spawnGlm(secretKeys: string[] | null, o: { active?: number | null
   let result;
   try {
     result = await podSelfImplementSpawn({
-      ...podLaunchProviderOptions('glm', { grokApiKeyOptIn: false }), childModel: 'glm-5.3', childProviderExplicit: true,
+      ...podLaunchProviderOptions('glm', { grokApiKeyOptIn: false }), childModel: GLM_MODEL, childProviderExplicit: true,
       env: { ZAI_API_KEY: SENTINEL }, openrouterGhToken: () => 'gh-test', kubectl: run.kubectl, sleep: async () => {},
       readKeyCache: (n: string) => (n === 'OPENROUTER_API_KEY' ? 'sk-or-test' : undefined),
       zaiSettings: () => ({ overage: o.overage ?? 'stop', maxConcurrent: o.maxConcurrent ?? 3 }),
@@ -80,24 +81,24 @@ describe('ZAI-POD-CHILD — glm child Pods on the Z.ai GLM Coding Plan', () => {
     expect(JSON.parse(secret.stringData['llm-fallback-config.json']).llm.fallbackChain).toEqual(['codex-rotate', 'zai']);
     expect(JSON.stringify(run.applied)).not.toContain(SENTINEL);
   });
-  test('the one list (launch gate ⊕ Pod) admits glm; the child gets --child-llm-provider glm (default model glm-5.3)', () => {
+  test('the one list (launch gate ⊕ Pod) admits glm; the child gets --child-llm-provider glm (default model default GLM)', () => {
     expect(POD_CHILD_PROVIDERS).toContain('glm');
     expect(podChildProviderOf('glm')).toBe('glm');
     expect(podChildProviderLaunchRefusal('pod', 'glm')).toBeUndefined();
     expect(podNamedChildProvider('glm', { grokSubscription: false, grokApiKey: false })).toEqual({ provider: 'glm' });
     expect(podLaunchProviderOptions('glm', { grokApiKeyOptIn: false })).toEqual({ account: 'glm', provider: 'glm' });
     expect(podChildLlmArgs({ provider: 'glm', childModel: 'glm-5.3-flash', childProviderExplicit: true })).toEqual(['--child-llm-provider', 'glm', '--child-llm-model', 'glm-5.3-flash']);
-    expect(podChildLlmArgs({ provider: 'glm', childProviderExplicit: true })).toEqual(['--child-llm-provider', 'glm', '--child-llm-model', 'glm-5.3']);
+    expect(podChildLlmArgs({ provider: 'glm', childProviderExplicit: true })).toEqual(['--child-llm-provider', 'glm', '--child-llm-model', GLM_MODEL]);
   });
 
   test('inside the Pod: `self implement --child-llm-provider glm` is a known provider and ZAI_API_KEY reaches the goal-loop child', () => {
-    expect(resolveImplementationChildModel('glm', 'glm-5.3').resolvedId).toBe('glm-5.3');
+    expect(resolveImplementationChildModel('glm', GLM_MODEL).resolvedId).toBe(GLM_MODEL);
     expect(resolveImplementationChildModel('glm', 'glm-5.3-flash').resolvedId).toBe('glm-5.3-flash');
     expect(() => resolveImplementationChildModel('glm', 'glm-9')).toThrow('--child-llm-model 알 수 없음');
     const saved = process.env.ZAI_API_KEY;
     process.env.ZAI_API_KEY = SENTINEL;
     try {
-      expect(childLlmSelectionEnv({ provider: 'glm', model: 'glm-5.3', source: 'flag' })).toEqual(expect.objectContaining({ ELANOUS_LLM_PROVIDER: 'glm', ZAI_API_KEY: SENTINEL }));
+      expect(childLlmSelectionEnv({ provider: 'glm', model: GLM_MODEL, source: 'flag' })).toEqual(expect.objectContaining({ ELANOUS_LLM_PROVIDER: 'glm', ZAI_API_KEY: SENTINEL }));
       expect(childLlmSelectionEnv({ provider: 'openrouter', model: OR_FALLBACK, source: 'flag' })).not.toHaveProperty('ZAI_API_KEY');
     } finally { if (saved === undefined) delete process.env.ZAI_API_KEY; else process.env.ZAI_API_KEY = saved; }
   });

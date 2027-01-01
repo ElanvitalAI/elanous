@@ -613,7 +613,7 @@ export function applyMachineWslProfile(input: {
   }
   const aptPackages = aptOperations.filter(operation => operation.kind === 'install')
     .flatMap(operation => operation.packages ?? []);
-  const installPackages = aptPackages.filter(name => !dockerEngineReady || !['docker-ce', 'docker-ce-cli', 'containerd.io', 'docker-buildx-plugin'].includes(name))
+  const installPackages = aptPackages.filter(name => !dockerEngineReady || !['docker-ce', 'docker-ce-cli', 'containerd.io', 'docker-buildx-plugin', 'docker-compose-plugin'].includes(name))
     .filter(name => !hasDockerEngineStep || dockerEngineReady || name !== 'curl');
   if (installPackages.some(name => !/^[A-Za-z0-9@+._-]+$/.test(name))) throw new Error('WSL apt package name is invalid');
   const elnSteps = input.plan.operations.filter(operation => operation.id === 'wsl-eln-install' || operation.id === 'wsl-eln-version-check');
@@ -632,7 +632,7 @@ export function applyMachineWslProfile(input: {
     succeeded += 1;
   }
   if (aptOperations.length) {
-    const needsAptRefresh = aptOperations.some(operation => operation.id.endsWith('-apt-refresh')) || installPackages.some(name => ['docker-ce', 'docker-ce-cli', 'containerd.io', 'docker-buildx-plugin'].includes(name));
+    const needsAptRefresh = aptOperations.some(operation => operation.id.endsWith('-apt-refresh')) || installPackages.some(name => ['docker-ce', 'docker-ce-cli', 'containerd.io', 'docker-buildx-plugin', 'docker-compose-plugin'].includes(name));
     if (!needsAptRefresh && !installPackages.length) {
       // A healthy Docker Desktop integration satisfies the engine without replacing its WSL shim.
     } else {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-234476B6D506CF3BEFF4-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-30 (existing regression passes on main)",
+      "reason": "Operational policy and one warning are checked directly; the isolated CLI regression test checks actual launch planning and refusal paths."
+    }
+  }
+}

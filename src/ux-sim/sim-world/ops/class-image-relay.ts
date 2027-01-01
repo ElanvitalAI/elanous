@@ -33,10 +33,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const policy = loadGrantPolicy();
       const surface = policy.llmKeys['openrouter-relay']!.surfaces.openai!;
       assert.ok(surface.image);
+      // One picture uses up the whole share, and the share is the smallest one that opens the pictures.
+      const share = surface.image.fromPerSeatMicros ?? 39_000;
       const route = '/llm/openai/' + surface.image.path;
       const grant = store.createGrant({
         label: 'Class', provider: 'openrouter-relay', secretRef: 'fixture', allow: ['llm-key'],
-        expiresAt: '2027-01-04T14:59:59Z', budgetMicros: 1_000_000, perSeatMicros: 39_000, runsPerHour: 0, concurrent: 0,
+        expiresAt: '2027-01-04T14:59:59Z', budgetMicros: share * 2, perSeatMicros: share, runsPerHour: 0, concurrent: 0,
       });
       const code = store.share(grant.id, 1, null).code;
       const keys: ProviderKeyInfo[] = [];
@@ -55,8 +57,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const calls: Request[] = [];
       const llm = makeLlmRelay({ ...deps, fetch: async (url, init) => {
         calls.push(new Request(url, init));
-        keys[0]!.usageUsd += 0.039;
-        return Response.json({ data: [{ b64_json: png }], usage: { cost: 0.039 } });
+        keys[0]!.usageUsd += share / 1e6;
+        return Response.json({ data: [{ b64_json: png }], usage: { cost: share / 1e6 } });
       } });
       const relay = makeGrantRelay({ ...deps, llm, adapters: {}, keyFor: async () => null, peer: () => 'fixture' });
       const via = async (url: string, init?: RequestInit) => relay.handle(new Request(url, init));
@@ -112,7 +114,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       keys[0]!.disabled = true;
       await syncGrantKeys(store, client, grant.id, now());
       const [charged] = store.keys(grant.id, { seatId: seat.seat });
-      assert.equal(charged?.final_usage_micros, 39_000);
+      assert.equal(charged?.final_usage_micros, share);
       await refuse(route, '', 402, 'seat-cap-reached', 'You have used your share of the class credit.');
       store.revokeGrant(grant.id);
       await refuse(route, '', 403, 'grant-revoked', 'The class session has ended.');

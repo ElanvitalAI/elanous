@@ -302,12 +302,15 @@ export function unsignedResourcePlans(rows: readonly PhaseRow[]): ResourcePlanRo
 
 export const rowId = (type: string, at: string, salt = ''): string => `${type}-${at.replace(/[-:.TZ]/gu, '').slice(0, 14)}${salt ? `-${salt}` : ''}`;
 
+/** A row this version reads; foreign rows are skipped. */
+export const isPhaseRow = (r: PhaseRow | null): r is PhaseRow => !!r && r.v === 1 && typeof r.type === 'string' && typeof r.at === 'string';
+
 /** Parse ledger text (one JSON row per line · torn / foreign lines skipped). */
 export function parseLedger(text: string): PhaseRow[] {
   const out: PhaseRow[] = [];
   for (const l of text.split('\n')) {
     if (!l.trim()) continue;
-    try { const r = JSON.parse(l) as PhaseRow; if (r && r.v === 1 && typeof r.type === 'string' && typeof r.at === 'string') out.push(r); } catch { /* torn line */ }
+    try { const r = JSON.parse(l) as PhaseRow; if (isPhaseRow(r)) out.push(r); } catch { /* torn line */ }
   }
   return out;
 }

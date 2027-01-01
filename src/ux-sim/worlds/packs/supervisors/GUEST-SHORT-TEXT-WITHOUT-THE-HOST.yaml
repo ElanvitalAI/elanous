@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GUEST-SHORT-TEXT-WITHOUT-THE-HOST
+    module: src/ux-sim/sim-world/supervisors/GUEST-SHORT-TEXT-WITHOUT-THE-HOST.ts

@@ -15,7 +15,7 @@ import { contractRows } from './green-rows.js';
 import { selectLocked, type LockedCell } from './green-measure.js';
 import { greenState, type CellFact, type GreenFacts, type PartFact, type RowFact, type State } from './green-state.js';
 
-export interface BoardCell { readonly id: string; readonly status: string; readonly evidence?: string; readonly contract?: unknown }
+export interface BoardCell { readonly id: string; readonly status: string; readonly body?: string; readonly evidence?: string; readonly contract?: unknown }
 export interface GreenSources {
   readonly repo: string; /** full commit of main */ readonly main: string; /** has the holds and the last look of the judge */ readonly stateRoot: string; /** has the stamps */ readonly stampRoot: string; /** this reader's own memory */ readonly memory: string;
   readonly board: () => readonly BoardCell[]; /** the locked part lists, one cell in a line */ readonly locked: string;

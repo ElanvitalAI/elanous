@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readGraphConfig } from './release-graph-cli.js';
-import { releaseRehearsalRemoteHost } from '../../scripts/release-loop/unattended-release.js';
+import { releaseRehearsalRemoteHost } from '../release-loop/rehearsal.js';
 
 describe('release.graph tail hosts', () => {
   test('reads pregateHost · pagesHost · railHosts next to cli · cwd', () => {

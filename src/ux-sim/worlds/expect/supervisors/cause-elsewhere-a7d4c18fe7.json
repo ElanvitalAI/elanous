@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-A7D4C18FE7": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Judge stage capacity follows the required policy and other defaults stay pinned."
+    },
+    "supervisors/GOAL-LAND-REPAIR-65812-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Judge decisions use the new baseline and retain existing shard limits."
+    }
+  }
+}

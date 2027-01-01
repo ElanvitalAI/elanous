@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-954590DEC15470E3A29F-3751-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-RECOVERY-954590DEC15470E3A29F-3751",
+      "reason": "A closed PR's baseline-failing-focused incident resolves before its deadline; open and unknown PRs remain unresolved."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-PAGE-WINDOW-IN-SIGHT": {
+      "expect": "green",
+      "reason": "The address search opened by the AI's press comes up for the person; the filled page is the one in sight.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

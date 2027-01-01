@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: MORE-READERS-KNOW-THE-HOUSE
+    module: src/ux-sim/sim-world/ops/more-readers-know-the-house.ts

@@ -24,7 +24,13 @@ export function listHostWorkspaces(configDir = getElanousConfigDir()): HostWorks
 }
 
 export interface HostDoorDeps { list?: (q: HostFilter) => HostRow[]; get?: (id: string) => HostRow | null; write?: (s: string) => void; layout?: HostLayout; home?: string }
-const line = (r: HostRow) => [r.id, r.provider, r.lifecycle, r.health, r.registryHealth ?? '-', r.state, r.serving ? 'serving' : '-', r.costPerHourUsd ?? '-', r.roles.join(','), r.source].join('\t');
+const maintenanceLabel = (r: HostRow): string => {
+  const m = r.maintenance;
+  if (!m) return '-';
+  if (!m.windowEnd) return `Not placed${m.reason ? `: ${m.reason}` : ': reason unknown'}`;
+  return Number.isFinite(Date.parse(m.windowEnd)) ? `Maintenance: returns ${m.windowEnd}` : 'Maintenance: return time unknown';
+};
+const line = (r: HostRow) => [r.id, r.provider, r.lifecycle, r.health, r.registryHealth ?? '-', r.state, r.serving ? 'serving' : '-', r.costPerHourUsd ?? '-', r.roles.join(','), r.source, maintenanceLabel(r)].join('\t');
 
 export function registerHostDoor(program: Command, deps: HostDoorDeps = {}): void {
   const write = deps.write ?? ((s: string) => console.log(s));
@@ -42,7 +48,7 @@ export function registerHostDoor(program: Command, deps: HostDoorDeps = {}): voi
     .option('--json')
     .action((o: { provider?: string; lifecycle?: string; role?: string; ledgerOnly?: boolean; all?: boolean; json?: boolean }) => {
       const rows = (deps.list ?? hostList)({ provider: o.provider, lifecycle: o.lifecycle as HostLifecycle | undefined, role: o.role, ledgerOnly: o.ledgerOnly, all: o.all });
-      write(o.json ? JSON.stringify(rows) : ['ID\tPROVIDER\tLIFECYCLE\tHEALTH\tREGISTRY\tSTATE\tSERVING\tUSD/H\tROLES\tSOURCE', ...rows.map(line)].join('\n'));
+      write(o.json ? JSON.stringify(rows) : ['ID\tPROVIDER\tLIFECYCLE\tHEALTH\tREGISTRY\tSTATE\tSERVING\tUSD/H\tROLES\tSOURCE\tPLACEMENT', ...rows.map(line)].join('\n'));
     });
   host.command('get <id>').description('host@1 한 행').option('--json')
     .action((id: string, o: { json?: boolean }) => {
@@ -50,6 +56,10 @@ export function registerHostDoor(program: Command, deps: HostDoorDeps = {}): voi
       if (!r) { write(o.json ? 'null' : `host ${id} — 원장에 없음`); process.exitCode = 1; return; }
       write(o.json ? JSON.stringify(r) : line(r));
     });
+  // HOME-LEDGER: what lies outside the root on the own machines (kit/home-ledger). Without --tick it reads HQ's ledger only.
+  host.command('outside').description('Entries outside the Elanous root on our own machines: the last count per machine and the open rows with their makers · --tick = read the machines now (the HEAL step)')
+    .option('--tick', 'read every own machine once, write the ledger and tell the makers of new entries').option('--json')
+    .action(async (o: { tick?: boolean; json?: boolean }) => { process.exitCode = await (await import('../kit/home-ledger/run.js')).runHomeLedgerCli(o, write); });
   // HOST-LAYOUT-YAML: the read door for the host layout (graphs/policies/elan-workdir.yaml host_layout) — every shell · ssh line ·
   // brief asks here instead of naming a home directory. Read only: it prints the path, it never creates it.
   host.command('path <kind>').description(`호스트 편제 경로 — kind(${HOST_LAYOUT_KINDS.join('|')}) 의 정본 경로 · 읽기 전용`)

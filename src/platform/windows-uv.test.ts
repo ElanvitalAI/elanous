@@ -1,9 +1,11 @@
 import { afterEach, expect, test } from 'bun:test';
 import { heldFirstInstall, refusedFirstInstall } from '../ux-sim/sim-world/desktop/win-arm-python-walk.js';
 import { createHash } from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import { Worker } from 'node:worker_threads';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { buildOnboardingReport } from '../cli/doctor-onboarding.js';
 import { applyDoctorFixes, planDoctorFixes } from '../cli/doctor-fix.js';
 import { resolvePython } from '../python/resolve-python.js';
@@ -18,7 +20,7 @@ function fixture() {
   const root = join(home, '.local', 'share', 'elanous', 'python');
   const venv = join(root, 'venv');
   const uv = join(root, 'uv', '0.12.18', 'uv.exe');
-  const env: NodeJS.ProcessEnv = { NODE_ENV: 'test', LANG: 'ko', PATH: '' };
+  const env: NodeJS.ProcessEnv = { NODE_ENV: 'test', LANG: 'ko', PATH: '', XDG_DATA_HOME: join(home, '.local', 'share') };
   const host = { home, env, exists: existsSync, platform: 'win32' as const };
   const row = () => buildOnboardingReport({ ...host, run: () => null }, { tools: [], pathDirs: [] }).env.find(r => r.id === 'python');
   return { host, row, venv, uv };
@@ -252,7 +254,10 @@ test('WIN-DOCTOR-FIX-ROW-ISOLATION: a locked staging folder is a warning, not an
   };
   const staging = () => readdirSync(parent).filter(n => n.startsWith('.venv-staging-'));
   const locked = (dir: Parameters<typeof rmSync>[0], opts?: Parameters<typeof rmSync>[1]) => {
-    if (String(dir).includes('.venv-staging-')) throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+    if (String(dir).includes('.venv-staging-')) {
+      rmSync(join(String(dir), 'Scripts'), { recursive: true, force: true });
+      throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+    }
     rmSync(dir, opts);
   };
   const first = windowsPython({ ...host, run, removeStaging: locked }).repair();
@@ -270,6 +275,108 @@ test('WIN-DOCTOR-FIX-ROW-ISOLATION: a locked staging folder is a warning, not an
   expect(staging()).toEqual([]);
 });
 
+test('staging sweep preserves similarly named user data with a sibling lock', () => {
+  const { host, venv } = fixture();
+  const userData = join(dirname(venv), '.venv-staging-userdata');
+  mkdirSync(userData, { recursive: true });
+  writeFileSync(join(userData, 'important.txt'), 'user data');
+  writeFileSync(`${userData}.lock`, '');
+  const impostor = join(dirname(venv), '.venv-staging-impostor');
+  mkdirSync(impostor);
+  writeFileSync(join(impostor, 'important.txt'), 'other user data');
+  writeFileSync(`${impostor}.lock`, '');
+  writeFileSync(join(dirname(impostor), `.elanous-staging-owner-${basename(impostor)}`), 'not an owner');
+  const repair = windowsPython({ ...host, run: () => null });
+  expect(repair.venv).toBe(venv);
+  expect(existsSync(userData)).toBe(true);
+  expect(existsSync(`${userData}.lock`)).toBe(true);
+  expect(readFileSync(join(userData, 'important.txt'), 'utf8')).toBe('user data');
+  const result = repair.repair();
+  expect(result.warning).toContain(userData);
+  expect(result.warning).toContain(impostor);
+  expect(readFileSync(join(userData, 'important.txt'), 'utf8')).toBe('user data');
+  expect(existsSync(`${userData}.lock`)).toBe(true);
+  expect(readFileSync(join(impostor, 'important.txt'), 'utf8')).toBe('other user data');
+});
+
+test('staging sweep preserves a stage locked by another worker in the same process', async () => {
+  const { host, venv } = fixture();
+  const stage = join(dirname(venv), '.venv-staging-thread');
+  mkdirSync(stage, { recursive: true });
+  writeFileSync(join(dirname(stage), `.elanous-staging-owner-${basename(stage)}`), 'elanous-windows-python-staging-v1');
+  writeFileSync(join(stage, 'payload'), 'active worker');
+  writeFileSync(`${stage}.lock`, '');
+  const file = join(host.home, 'worker.ts');
+  writeFileSync(file, `import { parentPort, workerData } from 'node:worker_threads'; import { lockStage } from ${JSON.stringify(join(import.meta.dir, 'windows-uv-lock.ts'))}; const release = lockStage(workerData, false); if (!release) throw new Error('lock failed'); parentPort!.postMessage('ready'); parentPort!.once('message', () => { release(); parentPort!.close(); });`);
+  const worker = new Worker(file, { workerData: stage });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('worker lock timed out')), 5000);
+      worker.once('error', reject);
+      worker.once('message', message => { clearTimeout(timer); message === 'ready' ? resolve() : reject(new Error('worker lock failed')); });
+    });
+    windowsPython({ ...host, run: () => null }).repair();
+    expect(readFileSync(join(stage, 'payload'), 'utf8')).toBe('active worker');
+    const exited = new Promise<void>(resolve => worker.once('exit', () => resolve()));
+    worker.postMessage('release');
+    await exited;
+    windowsPython({ ...host, run: () => null }).repair();
+    expect(existsSync(stage)).toBe(false);
+  } finally {
+    await worker.terminate();
+  }
+});
+
+test('staging sweep recovers after a process dies during partial removal', () => {
+  const { host, venv } = fixture();
+  const stage = join(dirname(venv), '.venv-staging-interrupted');
+  mkdirSync(stage, { recursive: true });
+  writeFileSync(join(dirname(stage), `.elanous-staging-owner-${basename(stage)}`), 'elanous-windows-python-staging-v1');
+  writeFileSync(join(stage, 'payload'), 'partial');
+  writeFileSync(`${stage}.lock`, '');
+  const module = join(import.meta.dir, 'windows-uv.ts');
+  const script = `import { windowsPython } from ${JSON.stringify(module)}; import { existsSync, readdirSync, rmSync } from 'node:fs'; import { join } from 'node:path'; windowsPython({home:${JSON.stringify(host.home)},env:{NODE_ENV:'test',LANG:'en',PATH:''},exists:existsSync,run:()=>null,removeStaging:(dir)=>{ for (const name of readdirSync(dir)) rmSync(join(dir,name),{recursive:true,force:true}); process.exit(44); }}).repair();`;
+  const child = spawnSync(process.execPath, ['-e', script], { timeout: 5000 });
+  expect(child.status).toBe(44);
+  expect(existsSync(stage)).toBe(true);
+  windowsPython({ ...host, run: () => null }).repair();
+  expect(existsSync(stage)).toBe(false);
+  expect(existsSync(`${stage}.lock`)).toBe(false);
+  expect(existsSync(join(dirname(stage), `.elanous-staging-owner-${basename(stage)}`))).toBe(false);
+});
+
+test('staging sweep preserves a stage locked by another process until it exits', async () => {
+  const { host, venv } = fixture();
+  const stage = join(dirname(venv), '.venv-staging-worker');
+  mkdirSync(stage, { recursive: true });
+  writeFileSync(join(dirname(stage), `.elanous-staging-owner-${basename(stage)}`), 'elanous-windows-python-staging-v1');
+  writeFileSync(join(stage, 'payload'), 'active');
+  writeFileSync(`${stage}.lock`, '');
+  const lockModule = join(import.meta.dir, 'windows-uv-lock.ts');
+  const script = `import { lockStage } from ${JSON.stringify(lockModule)}; const release = lockStage(${JSON.stringify(stage)}, false); if (!release) process.exit(2); console.log('ready'); process.stdin.resume(); process.stdin.on('end', () => { release(); process.exit(0); });`;
+  const child = spawn(process.execPath, ['-e', script], { stdio: ['pipe', 'pipe', 'pipe'] });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('worker lock timed out')), 5000);
+      child.once('error', reject);
+      child.once('exit', code => reject(new Error(`worker exited before ready: ${code}`)));
+      child.stdout.once('data', data => { clearTimeout(timeout); String(data).includes('ready') ? resolve() : reject(new Error('worker did not acquire lock')); });
+    });
+    windowsPython({ ...host, run: () => null }).repair();
+    expect(readFileSync(join(stage, 'payload'), 'utf8')).toBe('active');
+    const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
+    child.kill();
+    await exited;
+    windowsPython({ ...host, run: () => null }).repair();
+    expect(existsSync(stage)).toBe(false);
+    windowsPython({ ...host, run: () => null }).repair();
+    expect(existsSync(stage)).toBe(false);
+  } finally {
+    child.stdin.end();
+    if (child.exitCode === null) child.kill();
+  }
+});
+
 test('WIN-DOCTOR-STAGING-SWEEP-LOCK: abandoned staging is swept but an unmarked directory is preserved', () => {
   const { host, venv } = fixture();
   const parent = dirname(venv);
@@ -277,6 +384,7 @@ test('WIN-DOCTOR-STAGING-SWEEP-LOCK: abandoned staging is swept but an unmarked 
   const unmarked = join(parent, '.venv-staging-unmarked');
   mkdirSync(abandoned, { recursive: true });
   mkdirSync(unmarked);
+  writeFileSync(join(parent, `.elanous-staging-owner-${basename(abandoned)}`), 'elanous-windows-python-staging-v1');
   writeFileSync(`${abandoned}.lock`, '');
   windowsPython({ ...host, run: () => null }).repair();
   expect(existsSync(abandoned)).toBe(false);

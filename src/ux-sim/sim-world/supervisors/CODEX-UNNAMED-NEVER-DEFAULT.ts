@@ -1,4 +1,5 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { workerScript } from '../../../orchestration/backends.js';
 import { dirname, join } from 'node:path';
 import { applyCodexCliHome, type LiveCodexHomePorts } from '../../../agent-mission/codex-cli-home.js';
 import { getElanousConfigDirOverride, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
@@ -80,6 +81,14 @@ async function run(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcom
         check('child', () => rotatedCodexChild(process.env), storeRefusal, 'unnamed default refusal'),
         check('CLI', () => applyCodexCliHome({ ...process.env }), e => e instanceof Error && e.message === 'Codex launch refused: no eligible account — policy denied or verified login unavailable', 'no eligible account refusal'),
       ].filter(Boolean);
+      // If the worker forgets to select a home, codex would see this host login.
+      mkdirSync(join(liveRoot, '.codex'), { recursive: true });
+      writeFileSync(join(liveRoot, '.codex', 'auth.json'), JSON.stringify({ auth_mode: 'chatgpt', tokens: { access_token: accessToken } }));
+      const workerDir = join(liveRoot, 'worker');
+      const job = { id: 'synthetic', prompt: 'synthetic prompt', title: 'synthetic', round: 1, worker: { id: 'synthetic', kind: 'codex', role: 'test' } } as Parameters<typeof workerScript>[0];
+      const workerFailure = check('workerScript', () => workerScript(job, workerDir, process.env), storeRefusal, 'unnamed default refusal before script creation');
+      if (workerFailure) liveFailures.push(workerFailure);
+      if (existsSync(join(workerDir, 'synthetic.sh'))) liveFailures.push('workerScript: expected no launch script; observed synthetic.sh');
       const livePinned = withCodexAccountOverride('default', () => resolveCodexAccountForRun(process.env).name);
       if (livePinned !== 'default') liveFailures.push(`explicit: expected default; observed ${livePinned}`);
       if (liveFailures.length) return { ok: false, reason: 'live-default-only-host', diff: liveFailures.join('\n') };

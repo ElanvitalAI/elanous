@@ -33,7 +33,11 @@ export interface BindingContext {
  *  By the list, not the context: the judge-butler builds a context for each PR around the one list it read. */
 interface BoardIndex { readonly size: number; readonly board: BoardIds;
   /** A whole run of digits in the evidence → its cells, in board order. {@link ownEvidenceCite} only ever cites a whole run. */
-  readonly cites: ReadonlyMap<string, BindingContext['cells'][number][]>; readonly sources: ReadonlyMap<string, string[]> }
+  readonly cites: ReadonlyMap<string, BindingContext['cells'][number][]>; readonly sources: ReadonlyMap<string, string[]>;
+  /** The names the board's cells had before, asked once for each ledger snapshot (`trail`): it was every cell again for every PR
+   *  (12-29: 4,258 PRs against 7,000 cells, 39 s of the judge's round). */
+  former?: { readonly trail: NonNullable<BindingContext['trail']>; readonly names: FormerNames | null } }
+interface FormerNames { readonly aliases: ReadonlyMap<string, string>; readonly names: ReadonlyArray<BindingContext['cells'][number] | { readonly id: string }>; readonly board: BoardIds }
 const indexes = new WeakMap<BindingContext['cells'], BoardIndex>();
 function indexOf(cells: BindingContext['cells']): BoardIndex {
   const kept = indexes.get(cells);
@@ -47,6 +51,17 @@ function indexOf(cells: BindingContext['cells']): BoardIndex {
   const made: BoardIndex = { size: cells.length, board: boardIds(cells), cites, sources };
   indexes.set(cells, made);
   return made;
+}
+
+/** Former name → the cell's name now, with the board that knows both. null = no cell was renamed. */
+function formerNames(index: BoardIndex, cells: BindingContext['cells'], trail: BindingContext['trail']): FormerNames | null {
+  if (!trail) return null;
+  if (index.former?.trail === trail) return index.former.names;
+  const aliases = new Map<string, string>();
+  for (const cell of cells) for (const oldId of trail(cell.id)?.previousIds ?? []) aliases.set(oldId, cell.id);
+  const names = [...cells, ...Array.from(aliases.keys(), id => ({ id }))];
+  index.former = { trail, names: aliases.size ? { aliases, names, board: boardIds(names) } : null };
+  return index.former.names;
 }
 
 /** The PR's binding to the release's cells, or null when its body was not read yet. Pure (over the context). */
@@ -63,15 +78,11 @@ export function bindingOf(pr: number, meta: PrMetaIn | null | undefined, ctx: Bi
   }
   // Landed PR text and sweep rows are immutable. Match their original names, then
   // resolve each basis to the current ID using the same ledger snapshot as the evidence.
-  const aliases = new Map<string, string>();
-  if (ctx.trail) for (const cell of ctx.cells) {
-    for (const oldId of ctx.trail(cell.id)?.previousIds ?? []) aliases.set(oldId, cell.id);
-  }
-  const names = aliases.size ? [...ctx.cells, ...Array.from(aliases.keys(), id => ({ id }))] : ctx.cells;
-  const binding = prCellBinding({ title: meta.title ?? '', body: meta.body, headRef: meta.headRef ?? null }, names,
-    [...(ctx.pipeline?.(pr) ?? []), ...(index.sources.get(`PR #${pr}`) ?? [])], evidence, aliases.size ? undefined : index.board);
-  if (!aliases.size) return binding;
-  const current = (ids: readonly string[]) => [...new Set(ids.map(id => aliases.get(id) ?? id))];
+  const former = formerNames(index, ctx.cells, ctx.trail);
+  const binding = prCellBinding({ title: meta.title ?? '', body: meta.body, headRef: meta.headRef ?? null }, former?.names ?? ctx.cells,
+    [...(ctx.pipeline?.(pr) ?? []), ...(index.sources.get(`PR #${pr}`) ?? [])], evidence, former?.board ?? index.board);
+  if (!former) return binding;
+  const current = (ids: readonly string[]) => [...new Set(ids.map(id => former.aliases.get(id) ?? id))];
   return { ...binding, declared: current(binding.declared), title: current(binding.title),
     branch: current(binding.branch), pipeline: current(binding.pipeline) };
 }
@@ -100,14 +111,25 @@ export function receiptNameBindsPrHead(name: string, pr: number, head: string | 
  *  shape. The head may differ from the landed head; whether that receipt still stands for it is the carry rule's
  *  (src/kit/smart-merge/delta.ts carryProof), never this parser's. Pure. */
 export function receiptNameParts(name: string, pattern = '{pr}-{head12}'): { readonly pr: number; readonly head12: string } | null {
+  const { re, order } = nameForm(pattern);
+  const m = re.exec(name);
+  if (!m || order.length !== 2) return null;
+  const pr = Number(m[order.indexOf('pr') + 1]); const head12 = m[order.indexOf('head12') + 1]!.toLowerCase();
+  return Number.isSafeInteger(pr) && pr > 0 ? { pr, head12 } : null;
+}
+
+const nameForms = new Map<string, { readonly re: RegExp; readonly order: ReadonlyArray<'pr' | 'head12'> }>();
+/** A pattern is made into its regular expression once: the judge asks it of 16,000 run names for each cell (12-29). */
+function nameForm(pattern: string) {
+  const known = nameForms.get(pattern);
+  if (known) return known;
   const esc = (t: string) => t.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
   const parts = pattern.split(/(\{pr\}|\{head12\})/u);
   const order: Array<'pr' | 'head12'> = [];
   const re = parts.map(t => (t === '{pr}' ? (order.push('pr'), '(\\d+)') : t === '{head12}' ? (order.push('head12'), '([0-9a-f]{12})') : esc(t))).join('');
-  const m = new RegExp(`^${re}(?:-|$)`, 'iu').exec(name);
-  if (!m || order.length !== 2) return null;
-  const pr = Number(m[order.indexOf('pr') + 1]); const head12 = m[order.indexOf('head12') + 1]!.toLowerCase();
-  return Number.isSafeInteger(pr) && pr > 0 ? { pr, head12 } : null;
+  const form = { re: new RegExp(`^${re}(?:-|$)`, 'iu'), order };
+  nameForms.set(pattern, form);
+  return form;
 }
 
 // ── live facts (read-only) — the same files the butler reads ────────────────────────────────────────────────────────────

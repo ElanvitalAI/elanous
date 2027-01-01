@@ -239,14 +239,18 @@ function checkedPrivateDirectory(path: string): void {
     throw new Error('unsafe warm prepare lock directory');
 }
 
-const prepareLockLib = process.platform === 'linux' || process.platform === 'darwin'
-  ? dlopen(process.platform === 'linux' ? 'libc.so.6' : 'libSystem.B.dylib', {
-    flock: { args: ['int', 'int'], returns: 'int' },
-    [process.platform === 'linux' ? '__errno_location' : '__error']: { args: [], returns: 'ptr' },
-  }) : null;
-const prepareFlock: WarmPrepareFlock | null = prepareLockLib?.symbols.flock ?? null;
-const prepareErrnoLocation = prepareLockLib?.symbols[process.platform === 'linux' ? '__errno_location' : '__error'];
-const readPrepareErrno = (): number => (prepareErrnoLocation ? read.i32(prepareErrnoLocation() as Pointer) : -1);
+// Opened when a lock is first needed: this file is read at every start of the command, which almost never takes one.
+let prepareLock: { flock: WarmPrepareFlock | null; errno: () => number } | undefined;
+function osLock(): { flock: WarmPrepareFlock | null; errno: () => number } {
+  if (prepareLock) return prepareLock;
+  if (process.platform !== 'linux' && process.platform !== 'darwin') return prepareLock = { flock: null, errno: () => -1 };
+  const errno = process.platform === 'linux' ? '__errno_location' : '__error';
+  const lib = dlopen(process.platform === 'linux' ? 'libc.so.6' : 'libSystem.B.dylib', {
+    flock: { args: ['int', 'int'], returns: 'int' }, [errno]: { args: [], returns: 'ptr' },
+  });
+  const location = lib.symbols[errno];
+  return prepareLock = { flock: lib.symbols.flock ?? null, errno: () => (location ? read.i32(location() as Pointer) : -1) };
+}
 const LOCK_EX = 2;
 const LOCK_NB = 4;
 const LOCK_UN = 8;
@@ -271,7 +275,7 @@ async function withPrepareLease<T>(candidate: WarmWorkerCandidate, directory: st
     while (!acquired) {
       if (signal?.aborted) throw new Error('warm prepare lock wait cancelled');
       if (flock(fd, LOCK_EX | LOCK_NB) === 0) { acquired = true; break; }
-      const errno = readPrepareErrno();
+      const errno = osLock().errno();
       // EWOULDBLOCK/EAGAIN: Linux 11, Darwin 35. EINTR is safe to retry.
       if (errno !== 11 && errno !== 35 && errno !== 4)
         throw new Error(`warm prepare flock failed (errno ${errno})`);
@@ -419,9 +423,9 @@ export class WarmPodProvider {
     this.fetcher = options.fetch ?? fetch;
     this.now = options.now ?? Date.now;
     // An omitted option keeps the platform binding; an explicit false/null declares flock unsupported.
-    this.prepareFlock = options.prepareFlock === undefined ? prepareFlock
+    this.prepareFlock = options.prepareFlock === undefined ? osLock().flock
       : options.prepareFlock === false ? null : options.prepareFlock;
-    this.quarantineStateFlock = prepareFlock;
+    this.quarantineStateFlock = osLock().flock;
   }
 
   private async control(path: string, credential: string, body?: Record<string, unknown>): Promise<{ status: number; value: any }> {

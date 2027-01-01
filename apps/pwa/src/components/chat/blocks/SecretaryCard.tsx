@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useWords } from '@/lib/screen-words';
-import type { SecretaryCard as SecretaryCardData, SecretaryGuessedSettings } from '../../../../../../src/secretary/first-run-types';
+import type { CalendarEvent, SecretaryCard as SecretaryCardData, SecretaryGuessedSettings } from '../../../../../../src/secretary/first-run-types';
 
 export interface SecretaryCardProps {
   initial: SecretaryCardData;
@@ -64,6 +64,8 @@ export function SecretaryCard({
     );
   }
 
+  const nextMeetingId = (card.today.find((ev) => !ev.wholeDay) ?? card.today[0])?.id;
+
   return (
     <div className="space-y-2 rounded-lg border border-border p-3 text-sm" data-el="secretary.card">
       <div className="font-semibold">{words('Today')}</div>
@@ -71,12 +73,51 @@ export function SecretaryCard({
         <p className="text-muted-foreground">{words('No events today')}</p>
       ) : (
         <ul className="space-y-1">
-          {card.today.map((ev) => (
-            <li key={ev.id} className="flex justify-between gap-2">
-              <span>{ev.title}</span>
-              <span className="text-xs text-muted-foreground">{ev.start}</span>
-            </li>
-          ))}
+          {card.today.map((ev) => {
+            const isNext = ev.id === nextMeetingId;
+            const links = eventLinks(ev);
+            return (
+              <li
+                key={ev.id}
+                data-el={isNext ? 'secretary.nextMeeting' : undefined}
+                className={isNext ? 'flex flex-nowrap items-center justify-between gap-2 whitespace-nowrap' : 'flex items-center justify-between gap-2'}
+              >
+                {isNext ? (
+                  <span className="min-w-0 flex-1 truncate">{ev.title}</span>
+                ) : (
+                  <details className="min-w-0 flex-1" data-el="secretary.eventDetails">
+                    <summary className="cursor-pointer break-words"><span>{ev.title}</span></summary>
+                    <p className="text-xs text-muted-foreground">{ev.start} – {ev.end}</p>
+                  </details>
+                )}
+                <span className="flex shrink-0 items-center gap-2">
+                  {links.joinUrl && (
+                    <a
+                      href={links.joinUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-el={isNext ? 'secretary.nextMeeting.join' : undefined}
+                      className="text-xs font-medium text-primary underline"
+                    >
+                      {words('Join')}
+                    </a>
+                  )}
+                  {links.mapUrl && (
+                    <a
+                      href={links.mapUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-el={isNext ? 'secretary.nextMeeting.map' : undefined}
+                      className="text-xs font-medium text-primary underline"
+                    >
+                      {words('Map')}
+                    </a>
+                  )}
+                  <span className="text-xs text-muted-foreground">{ev.start}</span>
+                </span>
+              </li>
+            );
+          })}
         </ul>
       )}
 
@@ -177,6 +218,37 @@ export function SecretaryCard({
       </div>
     </div>
   );
+}
+
+function safeHttpUrl(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function isMapUrl(urlHref: string): boolean {
+  try {
+    const { hostname, pathname } = new URL(urlHref);
+    return hostname === 'maps.apple.com' || hostname === 'maps.google.com' || ((hostname === 'www.google.com' || hostname === 'google.com') && /^\/maps(?:\/|$)/u.test(pathname));
+  } catch {
+    return false;
+  }
+}
+
+function eventLinks(ev: CalendarEvent): { joinUrl?: string; mapUrl?: string } {
+  const joinUrl = safeHttpUrl(ev.joinUrl);
+  const directMap = safeHttpUrl(ev.mapUrl);
+  if (directMap) return { joinUrl, mapUrl: directMap };
+  const loc = ev.location?.trim();
+  if (!loc) return { joinUrl };
+  const locUrl = safeHttpUrl(loc);
+  if (locUrl) return { joinUrl: joinUrl ?? (isMapUrl(locUrl) ? undefined : locUrl), ...(isMapUrl(locUrl) ? { mapUrl: locUrl } : {}) };
+  if (/^https?:\/\//iu.test(loc)) return { joinUrl };
+  return { joinUrl, mapUrl: `https://maps.apple.com/?q=${encodeURIComponent(loc)}` };
 }
 
 function buildSecretaryMailDraftForBrowser(input: { to: string; subject: string; body: string }): { mailtoUrl: string; sent: false } {

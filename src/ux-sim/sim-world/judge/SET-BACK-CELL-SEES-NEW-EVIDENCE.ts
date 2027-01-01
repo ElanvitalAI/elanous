@@ -46,7 +46,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
       if (change === 'head') facts = factsOf(sha('b'), 'one');
       check(`${form}, signatures after a change of ${change}`, change === 'nothing' || form === 'saved without its evidence' ? 0 : 1, await tick());
     }
-    // A cell with sealed undo records: a receipt that the system asked for again proves nothing new about it.
+    // A sealed undo baseline does not hide a new receipt or other new evidence.
     const repo = join(ctx.universeRoot, 'repo'), scene = 'judge/SIM-PROOF', product = 'src/a.ts';
     const git = (...args: string[]) => { const r = gitAt(repo)([...SMART_MERGE_IDENTITY, ...args]); if (r.status !== 0) throw new Error(r.stderr); return r.stdout.trim(); };
     const files = { [product]: 'export const kept = true;\n', 'src/ux-sim/sim-world/judge/SIM-PROOF.ts': 'export const seen = 1;\n',
@@ -77,7 +77,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
         const repair = factsOf(sha('c'), 'one', pr + 1); facts = new Map([...facts, ...repair]);
         cell = { ...cell, evidence: `#${pr} merged\n#${pr + 1} merged` };
       }
-      check(`sealed, signatures after ${change}`, change === 'a new repair pull request' || change === 'only a new sealed record' ? 1 : 0, await tick());
+      check(`sealed, signatures after ${change}`, change === 'only a new receipt' || change === 'a new repair pull request' || change === 'only a new sealed record' ? 1 : 0, await tick());
     }
     ctx.recorder.event('judge.setback.reopened', { failures: fails.length });
     return fails.length ? { ok: false, diff: fails.join('. ') } : { ok: true };

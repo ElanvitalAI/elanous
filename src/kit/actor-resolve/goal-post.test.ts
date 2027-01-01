@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { loadActorResolvePolicy, type ElanCaps } from './index.js';
@@ -41,6 +41,18 @@ describe('goal-post recruitment', () => {
     expect(r.filter(x => x.topic === p.genesis.topic)).toHaveLength(1);
     expect((r.find(x => x.topic === 'goal-recruitment')?.recruitment as { actor: string; kpi: { target: number } }).actor).toBe('ONE');
     expect((r.find(x => x.topic === 'goal-recruitment')?.recruitment as { kpi: { target: number } }).kpi.target).toBe(0);
+  });
+  test('recruitment and expiry currently produce signals and escalation, not organ or memory artifacts', () => {
+    const { root, path } = fixture({ ...goal(), roles: [{ role: 'captain', verbs: ['act'], doors: ['door'] }] });
+    try {
+      expect(recruitGoalPosts(root, p, caps, at, vital)).toEqual({ resolved: 1, gaps: 0, expired: 0 });
+      expect(rows(path).filter(x => x.topic === 'goal-recruitment')).toHaveLength(1);
+      expect(recruitGoalPosts(root, p, caps, new Date('2026-12-09T11:00:00Z'), vital)).toEqual({ resolved: 0, gaps: 0, expired: 1 });
+      const lp = loadElanLedgerPolicy();
+      expect(readRx(rxPath(root, 'op', {}, lp))).toHaveLength(1);
+      const files = readdirSync(root, { recursive: true }).map(String);
+      expect(files.filter(file => /(^|\/)(organ\.yaml|swarm-memory\.jsonl)$/.test(file))).toEqual([]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
   test('identical goals from distinct posts retain separate idempotent gaps', () => {
     const { root, path } = fixture();

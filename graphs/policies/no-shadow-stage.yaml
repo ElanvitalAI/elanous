@@ -1,12 +1,10 @@
 # NO-SHADOW-STAGE — the only place a built-in shadow stage may stay (scripts/ratchets/no-shadow-stage.ts · land-global-checks).
 # CEO 11-29 21:0x «쉐도우는 하지 마세요. 충분한 시뮬월드 테스트 통하고 바로 실전으로» · 14:0x «그림자 모드 웬만해서는 만들지
 # 마세요. 켜는 것을 까먹게 되고, 실전으로 체크하는 게 낫습니다». A new graph · trigger · kit · TS default with a shadow stage is
-# refused unless its file is a row here with a reason and an expiry date. An expired row is refused (go live or renew with a
-# new reason); a row whose file has no finding left is refused as stale (delete it). The list only shrinks.
-#
-# Row = { path, reason, expires: YYYY-MM-DD }. Reasons name the class that keeps a unit for the CEO's call:
-#   돈 (VM · credits · launches) · 보안 (secrets · boundary · auth) · 삭제 (reap · close · kill · prune) · 발행 (release) ·
-#   타 작업 중 (another agent is turning it live in its own PR) · 설정 손잡이 (the stage lives in operator config, already live).
+# New disabled or shadow mappings require reason, activate_at (ISO 8601 date/time with timezone), and canary in the
+# same mapping or an exceptions row with exact path and where (for example, "live: 0"). Previously existing mappings
+# are pinned in no-shadow-stage-baseline.json; do not add entries. Expired plans warn rather than block landing.
+# Legacy shadow exceptions retain their reason and expires fields until their owners provide activation plans.
 schema: 1
 exceptions:
   - { path: graphs/ops/guardian.yaml, expires: 2026-12-13, reason: "live 미구현 — GUARD-ONE-a manual executor (guardian-cli throws on live · live would run every cron job instead of crontab) · the guardian loop agent is live · 삭제 후보" }

@@ -1,0 +1,5 @@
+schema: 1
+world: design
+scenarios:
+  - id: DESIGN-EXPORT-ANY-LANGUAGE
+    module: src/ux-sim/sim-world/design/design-export-any-language.ts

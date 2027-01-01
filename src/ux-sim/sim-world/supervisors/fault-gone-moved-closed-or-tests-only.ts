@@ -20,6 +20,7 @@ const git = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=sim', '-
 const writeRepoFile = (rel, content) => { const p = join(repo, rel); mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, content); };
 const commitFile = (rel, content, msg) => { writeRepoFile(rel, content); git('add', rel); git('commit', '-q', '-m', msg); return git('rev-parse', 'HEAD'); };
 
+process.env.GIT_COMMITTER_DATE = new Date(Date.now() + 3_600_000).toISOString(); // this main is newer than the cells below
 git('init', '-q', '-b', 'main');
 // Base files on main
 writeRepoFile('src/new-moved.test.ts', "import { describe, test, expect } from 'bun:test';\ndescribe('suite', () => { test('moved case', () => { expect(1).toBe(1); }); });\n");
@@ -159,7 +160,7 @@ const why1 = k => res1.find(r => r.cell === id(k))?.why ?? 'missing';
 
 want('moved test closes as done and names both files', at(0).status === 'done' && at(0).evidence.includes('src/old-moved.test.ts') && at(0).evidence.includes('src/new-moved.test.ts') && at(0).evidence.includes('not a green cell'), [at(0).status, at(0).evidence]);
 want('ambiguous moved test stays yellow and names both files', at(1).status === 'yellow' && why1(1).includes('src/dup-a.test.ts') && why1(1).includes('src/dup-b.test.ts'), [at(1).status, why1(1)]);
-want('missing moved test stays yellow and explains', at(2).status === 'yellow' && /no other test file/.test(why1(2)), [at(2).status, why1(2)]);
+want('missing moved test stays yellow and explains', at(2).status === 'yellow' && /no commit was found that took it away/.test(why1(2)), [at(2).status, why1(2)]);
 want('closed unmerged PR closes as done, never green', at(3).status === 'done' && at(3).evidence.includes('#101 closed without landing'), [at(3).status, at(3).evidence]);
 want('open PR stays yellow', at(4).status === 'yellow' && /#102 is still open/.test(why1(4)), [at(4).status, why1(4)]);
 want('unreadable PR stays yellow', at(5).status === 'yellow' && /#103.*could not be read/.test(why1(5)), [at(5).status, why1(5)]);

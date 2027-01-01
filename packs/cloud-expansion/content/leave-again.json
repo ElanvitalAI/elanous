@@ -1,0 +1,80 @@
+{
+  "type": "document",
+  "id": "leave-again",
+  "vendor": "gcp",
+  "title": "떠나거나 되돌아오기",
+  "source": "https://cloud.google.com/exit-cloud",
+  "sources": [
+    {
+      "url": "https://cloud.google.com/exit-cloud",
+      "read": "2026-12-29T18:59:46Z"
+    },
+    {
+      "url": "https://docs.cloud.google.com/sql/docs/postgres/import-export",
+      "read": "2026-12-29T18:54:44Z"
+    }
+  ],
+  "body": "필요: 값이 안 맞거나 필요가 끝나면 내 컴퓨터로 돌아온다.\n내 컴퓨터: 처음의 내 컴퓨터 설계가 그대로 남아 있어야 한다. 클라우드판은 그 옆의 한 벌이다.\nGoogle Cloud: 컨테이너 이미지, 표준 PostgreSQL 덤프, 파일 내려받기로 나온다. Google은 완전히 떠날 때 나가는 데이터 값을 덜어 주는 신청 절차를 두고 있다.\n고르는 기준: 부품마다 돌아오는 난이도를 적는다: 쉬움(컨테이너·표준 데이터베이스·파일), 보통(로그인·줄·기록), 어려움(그 회사만의 데이터베이스와 권한 모양).\n비용을 움직이는 것: 나가는 데이터, 두 곳을 함께 돌리는 기간, 사람 손.\n자주 틀리는 것: 떠나는 신청을 하지 않고 먼저 자료를 옮긴다(신청과 기간 조건이 있다). 옮긴 뒤 옛 자원을 지우지 않는다. 비밀 값을 그대로 다시 쓴다.\n되돌아오기: 순서: 되살리기 시험 → 새 쓰기 멈춤 → 마지막 한 벌 옮김 → 주소 바꿈 → 며칠 지켜봄 → 옛 자원 지움.\n결정과 반증: 어려움으로 적힌 부품이 하나라도 있으면 고르기 전에 사람에게 말한다.",
+  "exit_guidance": {
+    "database-server": {
+      "difficulty": "hard",
+      "export_how": "Export and reshape vendor-specific database records into standard PostgreSQL/SQLite tables"
+    },
+    "sign-in": {
+      "difficulty": "hard",
+      "export_how": "Remap cloud-specific IAM roles and permissions to local app roles"
+    },
+    "database-server-vendor-specific": {
+      "difficulty": "easy",
+      "export_how": "Export standard PostgreSQL dump (pg_dump) and restore to local PostgreSQL"
+    },
+    "files": {
+      "difficulty": "easy",
+      "export_how": "Download files to a local folder (calculate egress transfer first)"
+    },
+    "static-site": {
+      "difficulty": "easy",
+      "export_how": "Download static site files and serve them from the app or web server"
+    },
+    "worker": {
+      "difficulty": "easy",
+      "export_how": "Export worker container image and run alongside the app"
+    },
+    "scheduled-job": {
+      "difficulty": "easy",
+      "export_how": "Export job container image and schedule with the system scheduler"
+    },
+    "service": {
+      "difficulty": "easy",
+      "export_how": "Export container image and run the same container locally or on a joined computer"
+    },
+    "queue": {
+      "difficulty": "middle",
+      "export_how": "Drain or export pending messages and move to a database task table"
+    },
+    "cache": {
+      "difficulty": "easy",
+      "export_how": "No durable state to export; replace with local Redis container or process memory"
+    },
+    "sign-in-vendor-specific": {
+      "difficulty": "middle",
+      "export_how": "Export user directory and switch to a local sign-in library"
+    },
+    "secrets": {
+      "difficulty": "middle",
+      "export_how": "Rotate secrets and store names in the Elanous vault (never reuse cloud secrets)"
+    },
+    "logs": {
+      "difficulty": "middle",
+      "export_how": "Export log archive and switch to rotating local log files"
+    },
+    "address": {
+      "difficulty": "easy",
+      "export_how": "Switch DNS or use the Elanous link address directly"
+    },
+    "realtime": {
+      "difficulty": "middle",
+      "export_how": "Move connection handling back into the app process"
+    }
+  }
+}

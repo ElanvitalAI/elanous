@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/LAUNCH-BURST-SPACED":{"expect":"green","greenSince":"2026-12-22","reason":"32 overdue launches drain across ticks with at most five starts in each rolling ten seconds and seven in thirteen."}}}

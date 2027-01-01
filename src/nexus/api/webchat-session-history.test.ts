@@ -338,6 +338,7 @@ describe('회원 웹채팅 턴 — 세션 소유', () => {
     spyOn(coreTurnModule, 'runCoreTurn').mockResolvedValue({ stopReason: 'end_turn', finalText: 'late' });
     try {
       await runDaemonPromptTurn({
+        nobodyToAsk: false,
         history: new DaemonSessionHistory({ diskDir: root }),
         request: {
           sessionId: id, userText: 'late user write', userContent: null,

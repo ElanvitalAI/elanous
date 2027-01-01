@@ -1,4 +1,4 @@
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -18,15 +18,30 @@ function fixture(root: string) {
   return { repo, head: git(repo, ['rev-parse', 'HEAD']).trim() };
 }
 
+// Isolate the legacy checkout from the host: the default may point to a real fleet repository.
 async function warmScene(root: string) {
   const { repo, head } = fixture(root);
   git(repo, ['commit', '-q', '--allow-empty', '-m', 'moving main']);
   const mirror = join(root, 'mirror.git'), checkout = join(root, 'fleet');
   git(root, ['clone', '-q', '--bare', repo, mirror]);
   const conductor = loadFleetConductorPolicy();
-  execFileSync('bash', ['-c', fleetCheckoutScript({ ...conductor, placement: { ...conductor.placement, remoteRepo: checkout } }, mirror, head)], { env: process.env });
+  execFileSync('bash', ['-c', fleetCheckoutScript({ ...conductor, placement: { ...conductor.placement, remoteRepo: checkout } }, mirror, head, join(root, 'no-legacy-repo'))], { env: process.env });
   check(git(checkout, ['rev-parse', 'HEAD']).trim() === head, 'bootstrap followed moving main');
   check(git(checkout, ['rev-parse', '--git-common-dir']).trim() === mirror, 'bootstrap duplicated warm store');
+  // Other work holds the checkout lock: a finished checkout is used at once, one that is still being written is waited for.
+  for (const f of ['a.txt', 'z.txt']) writeFileSync(join(repo, f), f);
+  git(repo, ['add', '-A']); git(repo, ['commit', '-q', '-m', 'files']); const full = git(repo, ['rev-parse', 'HEAD']).trim(), filled = join(root, 'filled.git'), used = join(root, 'used');
+  git(root, ['clone', '-q', '--bare', repo, filled]);
+  const begin = () => spawnSync('bash', ['-c', `${fleetCheckoutScript({ ...conductor, placement: { ...conductor.placement, remoteRepo: used } }, filled, full, join(root, 'no-legacy-repo'))}\npwd`], { encoding: 'utf8', timeout: 4000 }).status;
+  // Two pieces of work begin at once on a server without the checkout: one makes it, the other waits and uses it.
+  const bin = join(root, 'counted'), made = join(root, 'made.log'), realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim(); mkdirSync(bin);
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\ncase "$*" in "worktree add "*) echo add >> '${made}'; sleep 1;; esac\nexec '${realGit}' "$@"\n`, { mode: 0o755 });
+  const both = await Promise.all([0, 1].map(() => Bun.spawn(['bash', '-c', fleetCheckoutScript({ ...conductor, placement: { ...conductor.placement, remoteRepo: used } }, filled, full, join(root, 'no-legacy-repo'))], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, stdout: 'ignore', stderr: 'ignore' }).exited));
+  check(both.join() === '0,0' && readFileSync(made, 'utf8') === 'add\n', `two starts at once made the checkout ${readFileSync(made, 'utf8').split('add').length - 1} times, ends ${both.join()}`);
+  check(begin() === 0, 'the first start made no checkout'); mkdirSync(`${used}.checkout-lock`);
+  check(begin() === 0, 'a finished checkout stood in line behind other work');
+  rmSync(join(used, 'z.txt')); check(begin() !== 0, 'a checkout that is still being written was used');
+  rmSync(`${used}.checkout-lock`, { recursive: true });
   let argvSeen: readonly string[] = [], bodyHead = '';
   const host = { ...realChildHarnessHost, prExists: () => true, start: (argv: readonly string[], cwd: string) => {
     argvSeen = argv; bodyHead = git(cwd, ['rev-parse', 'HEAD']).trim();
@@ -136,7 +151,7 @@ async function concurrentScene(root: string) {
   const marker = join(root, 'entered');
   const program = join(root, 'child.ts');
   writeFileSync(program, `import { withCapsuleBase } from ${JSON.stringify(helper)};
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { writeFileSync, existsSync, unlinkSync } from 'node:fs';
 const [repo, head, worktree, marker] = process.argv.slice(2);
 const git = (cwd, args) => execFileSync('git', ['-C', cwd, ...args], {encoding:'utf8'});
@@ -178,7 +193,7 @@ withCapsuleBase(repo, head, null, (cwd, args) => execFileSync('git', ['-C', cwd,
     const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
     writeFileSync(join(bin, 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(log)}\nexec ${JSON.stringify(realGit)} "$@"\n`, { mode: 0o755 });
     const policy = loadFleetConductorPolicy();
-    const script = fleetCheckoutScript({ ...policy, placement: { ...policy.placement, remoteRepo: checkout } }, mirror, head);
+    const script = fleetCheckoutScript({ ...policy, placement: { ...policy.placement, remoteRepo: checkout } }, mirror, head, join(root, 'no-legacy-repo'));
     const bootstrap = Bun.spawn(['bash', '-c', script], { env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, stdout: 'pipe', stderr: 'pipe' });
     await Bun.sleep(700);
     const calls = existsSync(log) ? readFileSync(log, 'utf8') : '';

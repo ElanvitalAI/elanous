@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: STAGE-SLOTS-TEST-ONE-ROOM-REST-REMAINING
+    module: src/ux-sim/sim-world/supervisors/stage-slots-test-one-room-rest-remaining.ts

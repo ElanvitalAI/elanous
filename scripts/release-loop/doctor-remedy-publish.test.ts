@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { findPart, importKit, kidOf, repairPolicy, verifyManifest, type RepairPart } from '../../apps/desktop/src/doctor-remedy.js';
 import { holdPublicCopy } from '../../src/release-loop/public-hold.js';
-import { mergeManifest, notPublic, packageVersion, publishConfig, signManifest, upload, writeKit } from './doctor-remedy-publish.js';
+import { mergeManifest, notPublic, packageVersion, publishConfig, readLive as publisherReadLive, signManifest, upload, writeKit } from './doctor-remedy-publish.js';
+import { publishConfig as retentionPublishConfig, readLive as retentionReadLive } from './release-retention.js';
 
 const roots: string[] = [];
 afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }); });
@@ -18,6 +19,11 @@ const pem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
 const bytes = Buffer.from('cache');
 const part = (pkg: string): RepairPart => ({ id: `cli-deps-cache-${pkg.slice(0, 12)}`, kind: 'cli-deps-cache', symptom: 'FIRSTRUN_DEPS_MISSING',
   name: 'elanous-deps-cache.tgz', sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.length, match: { package_sha256: pkg }, min_app_version: '0.4.19' });
+
+test('retention and publisher use the same manifest readers', () => {
+  expect(publishConfig).toBe(retentionPublishConfig);
+  expect(publisherReadLive).toBe(retentionReadLive);
+});
 
 test('publish config: our bucket under /feed/ (served by updates.elanous.ai) and a GitHub prerelease tag, no customer words', () => {
   const { publish, policy } = publishConfig();
@@ -108,4 +114,56 @@ test('the version is read from the package', () => {
   const d = dir(); mkdirSync(join(d, 'package')); writeFileSync(join(d, 'package/package.json'), '{"version":"1.2.3"}');
   expect(Bun.spawnSync(['tar', '-czf', join(d, 'p.tgz'), '-C', d, 'package']).exitCode).toBe(0);
   expect(packageVersion(join(d, 'p.tgz'))).toBe('1.2.3');
+});
+
+test('public readback rejects a signed manifest larger than the client limit', async () => {
+  const { verifyPublicPart } = await import('./doctor-remedy-publish.js');
+  const expected = part('f'.repeat(64));
+  const manifest = signManifest(mergeManifest(null, expected, kid, 'now', 5), pem);
+  const policy = { ...repairPolicy(), manifestMaxBytes: 1, trustedKeys: [{ kid, spki }], mirrors: [{ id: 'cdn', base: 'https://cdn.test/' }] };
+  const fetcher = (async (url: string) => url.endsWith('manifest.json')
+    ? new Response(JSON.stringify(manifest)) : new Response(bytes)) as typeof fetch;
+  await expect(verifyPublicPart(policy, expected, manifest.sequence, fetcher, async () => {})).rejects.toThrow('manifest too large');
+});
+
+test('public readback supports a stream with only the standard reader', async () => {
+  const { verifyPublicPart } = await import('./doctor-remedy-publish.js');
+  const expected = part('1'.repeat(64));
+  const policy = { ...repairPolicy(), trustedKeys: [{ kid, spki }], mirrors: [{ id: 'cdn', base: 'https://cdn.test/' }] };
+  const manifest = signManifest(mergeManifest(null, expected, kid, 'now', 5), pem);
+  let reads = 0;
+  const fetcher = (async (url: string) => url.endsWith('manifest.json') ? new Response(JSON.stringify(manifest)) : {
+    ok: true, body: { getReader: () => ({ read: async () => ++reads === 1 ? { done: false, value: bytes } : { done: true }, releaseLock: () => {} }) },
+  }) as typeof fetch;
+  await verifyPublicPart(policy, expected, 1, fetcher, async () => {});
+  expect(reads).toBe(2);
+});
+
+test('a release part is signed, read from the public list, and its public bytes match', async () => {
+  const { verifyPublicPart } = await import('./doctor-remedy-publish.js');
+  const pkg = 'd'.repeat(64), expected = part(pkg);
+  const policy = { ...repairPolicy(), trustedKeys: [{ kid, spki }], mirrors: [{ id: 'cdn', base: 'https://cdn.test/' }] };
+  const manifest = signManifest(mergeManifest(null, expected, kid, 'now', 5), pem);
+  const calls: string[] = [];
+  const fetcher = (async (url: string) => { calls.push(url); return url.endsWith('manifest.json')
+    ? new Response(JSON.stringify(manifest)) : new Response(bytes); }) as typeof fetch;
+  await verifyPublicPart(policy, expected, manifest.sequence, fetcher, async () => {});
+  expect(calls).toEqual(['https://cdn.test/manifest.json', `https://cdn.test/${expected.sha256}-${expected.name}`]);
+  expect(verifyManifest(manifest, policy.trustedKeys).parts[0]?.match?.package_sha256).toBe(pkg);
+  // Bun's Fetch type includes the optional preconnect member; this mock intentionally implements only the callable fetch surface.
+  // @ts-expect-error the test double deliberately omits Bun's optional fetch.preconnect member.
+  await expect(verifyPublicPart(policy, expected, manifest.sequence, (async () => new Response('bad', { status: 503 })) as typeof fetch, async () => {})).rejects.toThrow('readback failed');
+  await expect(verifyPublicPart(policy, part('e'.repeat(64)), manifest.sequence, fetcher, async () => {})).rejects.toThrow('absent');
+});
+
+test('history keeps each signed generation immutable and detects competing writers', async () => {
+  const { saveManifestHistory } = await import('./doctor-remedy-publish.js');
+  const first = signManifest(mergeManifest(null, part('a'.repeat(64)), kid, 't0', 5), pem);
+  const snapshots = new Map<string, string>();
+  const io = { read: async (name: string) => snapshots.get(name) ?? null, create: async (name: string, body: string) => { if (snapshots.has(name)) throw new Error('conflict'); snapshots.set(name, body); } };
+  await saveManifestHistory(first, io);
+  await saveManifestHistory(first, io);
+  expect([...snapshots.keys()]).toEqual(['history/manifest-1.json']);
+  const competing = { ...first, signature: 'different' };
+  await expect(saveManifestHistory(competing, io)).rejects.toThrow('conflicting');
 });

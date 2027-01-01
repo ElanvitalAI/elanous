@@ -1,4 +1,5 @@
 // SIM-WORLD supervisors · FAMILY-SPLIT-DROP (0.4.7 P1) — seeds 1–5 × legacy+graph replay equality.
+import { GLM_OPENROUTER_MODEL } from '../../../kit/resource-facts/glm-model.js';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -47,7 +48,7 @@ describe('FAMILY-SPLIT-DROP sim-world verification', () => {
           expect(evidence.seatExplorationForcedSynthesis).toBe(false);
           expect(evidence.cap12Rejected).toBe(true);
           expect(evidence.models).toHaveLength(2);
-          for (const [index, [model, family]] of [['gpt-6.1-terra', 'gpt'], ['openrouter/z-ai/glm-5.3', 'open-weight']].entries()) {
+          for (const [index, [model, family]] of [['gpt-6.1-terra', 'gpt'], [GLM_OPENROUTER_MODEL, 'open-weight']].entries()) {
             const record = evidence.models[index];
             expect(record.model).toBe(model);
             expect(record.family).toBe(family);

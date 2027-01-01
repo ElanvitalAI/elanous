@@ -3,3 +3,5 @@ world: supervisors
 scenarios:
   - id: GOAL-MAIN-TYPES-95E86DF7FE7B-PROOF
     module: src/ux-sim/sim-world/supervisors/goal-main-types-95e86df7fe7b-proof.ts
+  - id: GOAL-MAIN-TYPES-95E86DF7FE7B-TYPED-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-main-types-95e86df7fe7b-proof.ts

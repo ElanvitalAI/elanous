@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-65891-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Both desktop and ops entry points run the canonical device frames scene."
+    }
+  }
+}

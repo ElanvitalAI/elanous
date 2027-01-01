@@ -17,7 +17,7 @@ version: 1
 
 # Where the cloud HQ VM lives (the start-only SA cannot list — a wrong zone is a refused describe, never a guess).
 vm:
-  project: pearlplaygroud
+  project: example-project
   zone: asia-northeast3-a
   # Control-host gcloud dir holding only the start-only SA (custom role hqCloudStarter = compute.instances.start/get on that VM).
   gcloud_config: .config/elanous-dr/gcloud

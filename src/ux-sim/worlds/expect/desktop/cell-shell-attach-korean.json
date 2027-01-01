@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CELL-SHELL-ATTACH-KOREAN": {
+      "expect": "green",
+      "reason": "Real CellShell and FileAttachButton render literal Korean and English button names and titles.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

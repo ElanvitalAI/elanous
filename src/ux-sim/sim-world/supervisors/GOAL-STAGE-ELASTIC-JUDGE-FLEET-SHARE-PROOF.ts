@@ -43,8 +43,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       recordWorldEvents(hosts.map(({ host }) => ({ event: 'world-actor' as const, at: new Date(now).toISOString(), by: 'GUARDIAN',
         actor: { id: 'host:' + host, kind: 'host' as const, mode: 'owner' as const, host,
           meta: { ncpu: 32, load1: 0, loadAt: new Date(now).toISOString(), factsAt: new Date(now).toISOString(), memAvailGb: 128, diskFreeMb: 65536 } } })), env.RESOURCE_FACTS_LEDGER);
+      const checks = [...liveReadinessGate().contract!.checks.keys()];
       liveWriteRows(hosts.map(({ host }) => ({ host, row: { at: new Date(now).toISOString(), verdict: 'ready' as const,
-        failed: [], passed: [...liveReadinessGate().contract!.checks.keys()], repoLagH: 0, kind: 'relay' as const } })), env.RESOURCE_FACTS_LEDGER, new Date(now));
+        failed: [], passed: checks, repoLagH: 0, kind: 'relay' as const } })), env.RESOURCE_FACTS_LEDGER, new Date(now));
       resetResourceFactsCache();
       const home = join(root, 'loop-agents/judge-butler');
       mkdirSync(home, { recursive: true });
@@ -69,7 +70,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const store = liveDeskStore(root), kinds = loadJobKinds();
       for (const [i, row] of queue.entries()) {
         const request: Parameters<typeof submit>[2] = { by: 'JUDGE-BUTLER', ...(i % 2
-          ? { kind: 'sim-scene', params: { cell: row.cell, world: 'worker', scene: 'RTU-CACHE-LRU', pr: '43001', head } }
+          ? { kind: 'sim-scene', params: { cell: row.cell, world: 'worker', scene: 'RTU-CACHE-LRU', pr: '43001', head, required_tools: '' } }
           : { kind: 'e4-evidence', params: { cell: row.cell, version: 'test', build: head } }) };
         submit(store, kinds, request, now);
         assert.ok(submit(store, kinds, request, now).reused);
@@ -80,7 +81,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(fleet.cap, 80);
       assert.equal(fleet.bodies[0]?.host, 'z-owned');
       const launched: string[] = [];
-      const dispatch = () => liveDispatch(root, now, { room, launch: job => { launched.push(job.host!); return process.pid; } });
+      const dispatch = () => liveDispatch(root, now, { room, spotSignal: () => undefined, sceneTools: job => {
+        assert.equal(job.params.world, 'worker');
+        assert.equal(job.params.scene, 'RTU-CACHE-LRU');
+        assert.equal(job.params.head, head);
+        return [];
+      }, launch: job => { launched.push(job.host!); return process.pid; } });
       const first = dispatch();
       // #49845: the desk bounds concurrency even when the fleet has more bodies.
       const admissionCap = Math.min(queue.length, fleet.cap, kinds.desk.admission?.laneCap ?? fleet.cap);

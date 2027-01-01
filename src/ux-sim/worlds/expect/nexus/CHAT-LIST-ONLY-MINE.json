@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/CHAT-LIST-ONLY-MINE": {
+      "expect": "green",
+      "greenSince": "CHAT-LIST-ONLY-MINE",
+      "reason": "The real store, list door and clock turn; made up: the words and the AI."
+    }
+  }
+}

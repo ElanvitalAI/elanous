@@ -5,7 +5,7 @@ import { listAllLoops, listLoops, loopStatus, runLoop, runLoopCron, setLoopEnabl
 import { checkLoops, countLoopStates, entriesFromRegistry, LOOP_STATES, notifyOwners, observeLoopCheck, pruneJudgment, pruneText, publishJsonAtomic, type RegistryAdapterDeps } from './checker.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { verifyLoopPackage } from './package/verify.js';
-import { loopActivity } from './activity.js';
+import { registerActivityCommand } from './activity-cli.js';
 import { registerTriggerCommands } from './trigger-cli.js';
 import { enterMailDoor } from '../kit/mail-door/index.js';
 
@@ -48,19 +48,7 @@ export function registerLoopCommands(program: Command, checkerDeps: RegistryAdap
       const missing = unregisteredCronLoops(entries, registryOpts);
       if (missing.length) console.log(`미등록 ${missing.length}: ${missing.map(row => `${row.id} (${row.command})`).join(', ')}`);
     }));
-  loop.command('activity').description('Read loop and seat activity in a time window (default: last 24h)')
-    .option('--since <duration-or-date>', 'Start of window: duration (e.g. 24h) or ISO date', '24h')
-    .option('--json', 'Print JSON')
-    .action((opts: { since: string; json?: boolean }) => handle(async () => {
-      const activity = loopActivity({ since: opts.since, root: checkerDeps.root ?? effectiveInstanceRoot() });
-      if (opts.json) { await output(activity, true); return; }
-      console.log(`Loop activity ${activity.since} → ${activity.until}`);
-      console.log(`${activity.nodes.length} nodes · ${activity.edges.length} edges`);
-      console.log('Nodes (id · state · events · last activity)');
-      for (const node of activity.nodes) console.log(`${node.id} · ${node.state ?? '—'} · ${node.events} · ${node.lastAt ?? '—'}`);
-      console.log('Edges (from → to · kind · count · last activity)');
-      for (const edge of activity.edges) console.log(`${edge.from} → ${edge.to} · ${edge.kind} · ${edge.count} · ${edge.lastAt}`);
-    }));
+  registerActivityCommand(loop, checkerDeps.root);
   loop.command('status [id]').option('--all', 'Check all registered loops')
     .option('--json', 'Print JSON').option('--notify', 'Queue late/failing loops for their owners')
     .option('--prune', 'Judge idle retire · unregistered cleanup · sibling folding · alive ≤ 25')

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/QUICK-TEXTS-ONE-STORE": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Owner HTTP store persistence, expansion, legacy migration, secret refusal, and local chat token handling; cross-surface UI and disk/log absence are not yet proven."
+    }
+  }
+}

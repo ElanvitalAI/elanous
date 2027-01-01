@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58128-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "The desktop device runs its retained scenes and the landing train retries with a same-head receipt."
+    }
+  }
+}

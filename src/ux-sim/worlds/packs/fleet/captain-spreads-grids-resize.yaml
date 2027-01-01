@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: CAPTAIN-SPREADS-GRIDS-RESIZE
+    module: src/ux-sim/sim-world/fleet/captain-spreads-grids-resize.ts

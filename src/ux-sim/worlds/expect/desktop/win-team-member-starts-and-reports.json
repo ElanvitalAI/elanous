@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-TEAM-MEMBER-STARTS-AND-REPORTS": {
+      "expect": "green",
+      "greenSince": "WIN-TEAM-MEMBER-STARTS-AND-REPORTS",
+      "reason": "The start line, the report hook and the program list of a team member have a form for Windows, and a folder name never becomes a command."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-9EDB143E79DDD4919E5661A0-PROOF": {
+      "expect": "green",
+      "greenSince": "SHARED-RED-9EDB143E79DDD4919E5661A0",
+      "reason": "The real HQ relay path executes a structured tool call, preserves unrelated changes, and keeps an unnamed no-tool response as a failure."
+    }
+  }
+}

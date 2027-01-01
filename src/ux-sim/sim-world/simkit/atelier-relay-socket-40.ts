@@ -370,7 +370,7 @@ export async function runRelaySocket40(opts: RelaySocket40Options = {}): Promise
             seatsPath: dev.seatsPath,
             imagePath: dev.imagePath,
             prompt: `Tour camera socket-${dev.device}`,
-            seconds: higgsfieldPolicy.video.defaultSeconds,
+            seconds: higgsfieldPolicy.seatVideo.defaultSeconds,
             outDir: dev.outDir,
             fetch: trackedFetch,
           }),

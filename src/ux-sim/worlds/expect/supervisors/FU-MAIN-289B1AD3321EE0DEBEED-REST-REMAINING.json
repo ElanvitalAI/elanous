@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-289B1AD3321EE0DEBEED-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-289B1AD3321EE0DEBEED-REST-REMAINING",
+      "reason": "The original fleet lead proof runs successfully with synthetic inputs."
+    }
+  }
+}

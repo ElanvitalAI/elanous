@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-EA86B739-5347-1-REST-W2-REST-PRIOR-CELL-SCOPE": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "Partial evidence: the prior release-hold scene stays green; the full prior cell contract remains unavailable."
+    }
+  }
+}

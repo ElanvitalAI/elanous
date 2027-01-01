@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-RED-NOT-READ-IS-LOOKED-AT-ONCE-MORE": {
+      "expect": "green",
+      "greenSince": "A-RED-NOT-READ-IS-LOOKED-AT-ONCE-MORE",
+      "reason": "A check row of an open pull request that ended «its red on <server> can no longer be read» is read once more, once a head: a real red becomes a repair goal, an unfinished check is measured again on another server; a closed pull request, another kind of error and a red that is still not readable stay ended."
+    }
+  }
+}

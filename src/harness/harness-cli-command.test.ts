@@ -5020,7 +5020,7 @@ describe('recordHarnessPodStop — AUT-POD-EXIT-UNCLASSIFIED wiring', () => {
     expect(tail.every((line) => Array.from(line).length <= 240)).toBe(true);
   });
 
-  test('② an already classified reason (no-launch) writes the same stop line as before — no podExitClass, no tail', () => {
+  test('② no-launch with no incident says unknown — no podExitClass, no tail', () => {
     const runId = uniqueRunId('nolaunch');
     const output = 'Error: ENOSPC: no space left on device';
     const { entries, write } = capture();
@@ -5033,7 +5033,7 @@ describe('recordHarnessPodStop — AUT-POD-EXIT-UNCLASSIFIED wiring', () => {
     expect(entries[0]!.data).toEqual({
       class: 'launch-failed',
       site: 'pod-exit',
-      cause: 'Pod exit 1: no-launch — 풀·컨텍스트·SSH 연결을 확인하거나 `--substrate local` 로 명시하라',
+      cause: 'Pod exit 1: no-launch — reason: unknown; waited: unknown',
       evidenceRef: `logs:harness.pod/exit-classified:${runId}`,
       nextMove: 'Check Pod launch gate and pool, then relaunch',
     });

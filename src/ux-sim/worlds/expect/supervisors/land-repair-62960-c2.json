@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-62960-C2": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-66331",
+      "reason": "Runs the repaired union resolution scene through the contract entry."
+    }
+  }
+}

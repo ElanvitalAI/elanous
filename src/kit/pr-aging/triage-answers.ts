@@ -5,6 +5,9 @@
 // PR-TRIAGE-COUNT-FINISHES (12-23): 70 s gave 44 of 1,101 PRs, and every install that touched a rule dropped them all, so no count ended for 31 h
 // and the run that readies finished drafts never started. A count no longer waits for the last PR: with its time used up it takes the answer
 // given under the older rules, leaves out a PR that has none, and says how many. What acts on an answer re-reads the live gate first.
+// READY-PRS-GET-THEIR-TURN (12-28): drafts were asked first, and every install made all their answers old, so the time went into asking drafts
+// again whose facts had not changed: 556 ready PRs had no usable answer, 494 of them for more than 6 h. Now the kept answers are read first
+// (`standing`), the time goes to the PRs that have none, and only what is left of it renews answers given under older rules.
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -50,7 +53,10 @@ export function rulesVersion(root: string, paths: readonly string[]): string {
 }
 
 /** Thrown for one PR: the time is used up and nothing was ever answered about it as it is now. */
-export class TriageUnanswered extends Error {}
+export class TriageUnanswered extends Error {
+  /** `unread` = it was asked and could not be read: it waits its turn behind those never asked as they are now */
+  constructor(id: string, readonly unread = false) { super(id); }
+}
 
 /** `unread` = the answer could not be read: it stands only until this count has seen every PR, so the count can get past it. */
 interface Row { key: string; /** what it rests on, without the rules */ rests?: string; at: number; said: Record<string, unknown>; unread?: true }
@@ -58,6 +64,7 @@ interface Row { key: string; /** what it rests on, without the rules */ rests?: 
 export class TriageAnswers {
   private readonly rows: Record<string, Row>;
   private readonly used = new Set<string>();
+  private keptOnly = false;
   /** answers computed by this run */
   asked = 0;
   /** answers taken over from older rules or past their age */
@@ -75,14 +82,21 @@ export class TriageAnswers {
     this.used.add(id);
     const age = this.o.now - (row?.at ?? 0);
     if (row?.key === key && (!row.unread || (this.o.spent && !this.o.acts)) && age >= 0 && age < this.o.maxAgeHours * 3_600_000 && 'v' in (row.said ?? {})) return row.said.v as T;
-    if (this.spent) {
+    if (this.keptOnly || this.spent) {
       if (row?.rests === under && !row.unread && age >= 0 && 'v' in (row.said ?? {})) { this.older++; return row.said.v as T; }
-      throw new TriageUnanswered(id);
+      throw new TriageUnanswered(id, row?.unread === true);
     }
     const v = ask();
     this.asked++;
     this.rows[id] = { key, rests: under, at: this.o.now, said: { v }, ...(keep(v) ? {} : { unread: true as const }) };
     return v;
+  }
+
+  /** What `read` gives without asking anything new: `TriageUnanswered` when an answer is missing · `old` = one was given under older rules or is past its age. */
+  standing<T>(read: () => T): { value: T; old: boolean } {
+    const before = this.older;
+    this.keptOnly = true;
+    try { const value = read(); return { value, old: this.older > before }; } finally { this.keptOnly = false; this.older = before; }
   }
 
   /** Whose turn it is to be asked: the PR never answered first, then the oldest answer. */
@@ -125,4 +139,11 @@ export function keptReview<P extends { readonly number: number; readonly head: s
 export function elapsedBudget(limitMs: number, clock: () => number = () => performance.now()): () => boolean {
   const started = clock();
   return () => clock() - started > limitMs;
+}
+
+/** The same, from the first new answer on (`TriageAnswers.spent` asks only after one). Reading what is kept took 39 s for 1,532 open PRs (12-28),
+ *  as long as most of the count's time: it is the same reading whether it comes before the questions or after them. */
+export function askingBudget(limitMs: number, clock?: () => number): () => boolean {
+  let left: (() => boolean) | undefined;
+  return () => (left ??= elapsedBudget(limitMs, clock))();
 }

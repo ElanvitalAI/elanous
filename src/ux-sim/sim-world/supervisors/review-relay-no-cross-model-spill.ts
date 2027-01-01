@@ -160,7 +160,7 @@ function isDeferred(placed: Awaited<ReturnType<typeof placement>>, code: string)
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: ID,
+  id: `${ID}-SUPERVISORS`,
   title: 'An agy review waits for retry while the Terra relay route is free',
   async run({ recorder }) {
     const relay = relayFixture();

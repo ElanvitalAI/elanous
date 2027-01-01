@@ -38,7 +38,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const [job] = desk.list();
     if (job?.params.cell !== 'CASE-0' || job.status !== 'queued') return simWorldFailure('Wrong evidence job');
     if ((await tick([goal])).alert?.count !== 2) return simWorldFailure('Queued evidence still needs a host');
-    desk.write({ ...job, status: 'running' });
+    desk.write({ ...job, status: 'running', host: 'worker', startedAt: new Date(now).toISOString() });
     if ((await tick([goal])).alert?.count !== 2) return simWorldFailure('Running evidence already has a host');
     if (finish(desk, job.key, job.attempt, { rc: 0 }, now)?.status !== 'done') return simWorldFailure('Missing receipt');
     if ((await tick([goal])).alert?.count !== 2) return simWorldFailure('Completed evidence needs no host');

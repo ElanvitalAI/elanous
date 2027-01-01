@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-49105-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "The merged #49105 path keeps main's exact readiness pins and resumes the same managed checkout after an interrupted native install."
+    }
+  }
+}

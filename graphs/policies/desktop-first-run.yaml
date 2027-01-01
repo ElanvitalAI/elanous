@@ -71,6 +71,11 @@ desktop_first_run:
     again_args: [onboarding, sign-in, --events, --again]
     # A person signing in in the pane (Claude/ChatGPT pages) — the sign-in's own login timeout is 15 min.
     timeout_ms: 1200000
+    # A row's sign-in never locks the list (12-30, a clean Windows 11: a row waited 14 minutes with no way out).
+    # No page was handed to the browser after this long: the row says so and offers «취소» (and «로그인 페이지 열기» once a page is known).
+    page_wait_ms: 20000
+    # A wait nobody finished ends by itself after this long, with «다시 시도».
+    wait_end_ms: 300000
   # DESKTOP-MEMBER-RESTORE (대표 12-06 13:4x·13:5x): «Sign in to Elanous to restore your keys and settings?» — asked once, first.
   # Google opens in the system browser because Google may refuse embedded browsers. Legacy sign-in and policy links
   # remain in the built-in browser. The member session is handed to `eln secret backup session save` on stdin.
@@ -150,6 +155,8 @@ desktop_first_run:
   retries:
     # Automatic retries of a failed step before the step shows «Retry» and the fallback commands appear.
     automatic: 1
+    # A download step that failed without internet looks this often whether it is back, then goes on by itself.
+    offline_probe_ms: 4000
   log:
     # Lines kept for «Show log» (sanitized: no URL query strings, no token-like runs, no KEY=value).
     max_lines: 400
@@ -171,22 +178,25 @@ desktop_first_run:
     # Under %LOCALAPPDATA% (the kit's own state folder · Elanous\setup-kit).
     log_file: setup.log
     resume_task: ElanousSetupResume
+    # After the restart Windows starts that task some seconds after the desktop shows (12-29 clean Windows 11: about 8 s). The app,
+    # open before it, waits this long while the task is registered and has not started.
+    resume_start_ms: 180000
     poll_ms: 1000
     # Ceiling for one kit run (WSL download, Ubuntu, base tools, Elanous) on a slow line; a restart in between is not counted.
     timeout_ms: 3600000
     # The kit's own step headers (`== n/7 …`).
     progress:
-      - { match: "== 1/7", percent: 5, label: "Checking Windows and WSL" }
-      - { match: "Installing PowerShell 7", percent: 7, label: "Installing PowerShell 7 (≈1 min)" }
-      - { match: "Installing WSL", percent: 10, label: "Installing WSL (≈4 min)" }
-      - { match: "WSL is ready", percent: 25, label: "WSL is ready" }
-      - { match: "== 2/7", percent: 30, label: "Installing Ubuntu (≈3 min)" }
-      - { match: "== 3/7", percent: 42, label: "Creating your Linux user" }
-      - { match: "== 4/7", percent: 48, label: "Installing base tools: git, Node.js, Python (≈4 min)" }
-      - { match: "== 5/7", percent: 65, label: "Installing the Codex and Antigravity command-line tools (≈2 min)" }
-      - { match: "== 6/7", percent: 75, label: "Installing Elanous in Ubuntu (≈3 min)" }
-      - { match: "elanous-ready", percent: 95, label: "Elanous is installed — starting it" }
-      - { match: "== 7/7", percent: 97, label: "Final checks" }
+      - { match: "== 1/7", percent: 5, label: "Checking Windows and WSL", label_ko: "Windows 와 WSL 을 확인하고 있어요" }
+      - { match: "Installing PowerShell 7", percent: 7, label: "Installing PowerShell 7 (≈1 min)", label_ko: "PowerShell 7 을 설치하고 있어요 (1분쯤)" }
+      - { match: "Installing WSL", percent: 10, label: "Installing WSL (≈4 min)", label_ko: "WSL 을 설치하고 있어요 (4분쯤)" }
+      - { match: "WSL is ready", percent: 25, label: "WSL is ready", label_ko: "WSL 이 준비됐어요" }
+      - { match: "== 2/7", percent: 30, label: "Installing Ubuntu (≈3 min)", label_ko: "Ubuntu 를 내려받아 설치하고 있어요 (3분쯤)" }
+      - { match: "== 3/7", percent: 42, label: "Creating your Linux user", label_ko: "Linux 사용자를 만들고 있어요" }
+      - { match: "== 4/7", percent: 48, label: "Installing base tools: git, Node.js, Python (≈4 min)", label_ko: "기본 도구를 설치하고 있어요: git, Node.js, Python (4분쯤)" }
+      - { match: "== 5/7", percent: 65, label: "Installing the Codex and Antigravity command-line tools (≈2 min)", label_ko: "Codex 와 Antigravity 명령줄 도구를 설치하고 있어요 (2분쯤)" }
+      - { match: "== 6/7", percent: 75, label: "Installing Elanous in Ubuntu (≈3 min)", label_ko: "Ubuntu 안에 Elanous 를 설치하고 있어요 (3분쯤)" }
+      - { match: "elanous-ready", percent: 95, label: "Elanous is installed — starting it", label_ko: "Elanous 를 설치했고, 켜고 있어요" }
+      - { match: "== 7/7", percent: 97, label: "Final checks", label_ko: "마지막으로 확인하고 있어요" }
     restart_match: "Windows restarts in 60 seconds|Restart Windows; setup continues|Windows still has to restart"
     fail_match: "stopping here|too old for WSL|turned off by a company policy|virtualization is off|needs an administrator|Elanous step failed|^check Elanous FAIL"
     done_match: '^elanous-ready(?:\s|$)'

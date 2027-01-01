@@ -64,8 +64,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const typo = source.replace('recipe: handler:', 'recip: handler:');
       const typoResult = lowerGraphV2(typo);
       results.unknown = typoResult.errors.some(e => e.path.endsWith('/recip') && e.message.includes('recipe'));
-      const imported = lowerGraphV2(typo, { sourceNamespace: 'foreign', trustedRecipes: true });
-      results.importer = !!imported.template?.nodes[0]?.ext && JSON.stringify(imported.template.nodes[0].ext).includes('recip');
+      // A graph from another tool keeps its unknown word as data. A word that carries a call to a command is refused, not kept (#56018).
+      const from = { sourceNamespace: 'foreign', trustedRecipes: true }, imported = lowerGraphV2(source.replace('recipe: handler:', 'colour: blue\n    recipe: handler:'), from);
+      results.importer = JSON.stringify(imported.template?.nodes[0]?.ext ?? '').includes('"colour":"blue"') && lowerGraphV2(typo, from).errors.some(e => e.path.endsWith('/foreign.unmapped'));
       const member = `apiVersion: elanous.dev/graph/v2\ngraph: { id: scene-member, version: 1.0.0, layer: flow, purpose: old }\nentry: lock\nnodes:\n  - id: lock\n    type: kit:trigger-lock\n    mystery: ignored\n    with: { trigger: scene-member, home: '${root}', releaseImmediately: true }\nedges:\n  - { from: lock, on: acquired, to: done }\nterminal: [done]\n`;
       const memberFile = join(root, 'member', 'saved.yaml'); writeFileSync(memberFile, member);
       const old = await runGraph(memberFile, { deps: { root } });

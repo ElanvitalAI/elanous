@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse } from 'yaml';
-import { listGraphRuns } from '../../../graph-runner/runner.js';
+import { decideGraphApproval, listGraphRuns, runGraph } from '../../../graph-runner/runner.js';
 import { openTriggerRegistry, registerTrigger, triggerDeclDefaults } from '../../../loops/trigger-registry.js';
 import { dispatchSlackGraphEvent } from '../../../slack/slack-channel.js';
-import type { SlackNotifyDevice } from '../../../slack/slack-notify.js';
+import { slackNotifyRegistry, type SlackNotifyDevice } from '../../../slack/slack-notify.js';
 import type { SimWorldScenario } from '../types.js';
 
 export async function slackJourney(root: string, approve = true) {
@@ -19,8 +19,14 @@ loop:
   stage: live
   trigger: { events: [surface.slack.message] }
 allow: { capabilities: [notify] }
-entry: first
+entry: approve
 nodes:
+  - id: approve
+    type: hitl
+    hitl:
+      options:
+        - { key: y, exit: approved }
+        - { key: N, exit: rejected, default: true }
   - id: first
     type: notify
     requires: notify.channel@1
@@ -30,6 +36,7 @@ nodes:
     requires: notify.channel@1
     with: { channel: slack, text: Released, dedupKey: release-1 }
 edges:
+  - { from: approve, on: outcome, map: { approved: first, rejected: failed } }
   - { from: first, on: outcome, map: { done: retry, failed: failed } }
   - { from: retry, on: outcome, map: { done: done, failed: failed } }
 terminal: [done, failed]
@@ -59,12 +66,22 @@ terminal: [done, failed]
     conversation: '1.0', replyThreadTs: '1.0' };
   await dispatchSlackGraphEvent(message, root, device);
   await dispatchSlackGraphEvent(message, root, device);
+  const paused = listGraphRuns(root).runs;
+  assert.equal(paused.length, 1);
+  assert.equal(paused[0]!.status, 'awaiting-approval');
+  assert.deepEqual(events, []);
+  decideGraphApproval(paused[0]!.graphId, paused[0]!.runId, 'approved', 'U1', root);
+  await runGraph(file, {
+    resumeRunId: paused[0]!.runId,
+    quiet: true,
+    deps: { root, capabilityProviders: slackNotifyRegistry(root, message, device) },
+  });
   const runs = listGraphRuns(root).runs;
   assert.equal(runs.length, 1);
   assert.deepEqual(events, ['dm U1', 'ask D1 Allow workflow slack-reply to send notifications to Slack channel C1 now and in future?',
     ...(approve ? ['post C1 1.0 Released'] : [])]);
   assert.equal(runs[0]!.status, approve ? 'done' : 'failed');
-  if (approve) assert.deepEqual(runs[0]!.path, ['first', 'retry', 'done']);
+  if (approve) assert.deepEqual(runs[0]!.path, ['approve', 'first', 'retry', 'done']);
   return events;
 }
 

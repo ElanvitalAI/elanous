@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-BA485038552CEF92FC63-20557-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-RECOVERY-BA485038552CEF92FC63-20557",
+      "reason": "Malformed search responses do not count as completed empty searches."
+    }
+  }
+}

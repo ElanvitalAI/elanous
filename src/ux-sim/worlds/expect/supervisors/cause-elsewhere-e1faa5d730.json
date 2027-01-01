@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-E1FAA5D730": {
+      "expect": "green",
+      "reason": "Weekday ranges produce correct previews and existing rules remain valid",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

@@ -1,0 +1,33 @@
+# BROWSER-VAULT-FILLS-SIGN-IN — when the person's own words brought the browser to a site (src/browser-shared/person-named-site.ts).
+# A saved sign-in is used without a question only then, or when the person has that site open in a tab of their own.
+# Missing here = one question more, never a fill more.
+min_name_chars: 3 # «x» or «hi» in a sentence says nothing about x.com
+kept_words: 20 # the person's last lines of one conversation, so that «go on» still means the site named before
+kept_chars: 3000
+kept_conversations: 200
+# Names people say that are not in the address.
+names:
+  네이버: naver.com
+  구글: google.com
+  지메일: google.com
+  gmail: google.com
+  유튜브: google.com
+  youtube: google.com
+  카카오: kakao.com
+  깃허브: github.com
+  깃헙: github.com
+  쿠팡: coupang.com
+  노션: notion.so
+  인스타그램: instagram.com
+  인스타: instagram.com
+  페이스북: facebook.com
+  링크드인: linkedin.com
+  아마존: amazon.com
+  슬랙: slack.com
+  피그마: figma.com
+  넷플릭스: netflix.com
+  배민: baemin.com
+  토스: toss.im
+# Under these every name before them is another owner.
+two_level: [co.kr, or.kr, go.kr, ac.kr, re.kr, ne.kr, pe.kr, co.uk, org.uk, ac.uk, gov.uk, co.jp, ne.jp, or.jp, ac.jp, com.au, net.au, org.au, com.br, co.nz, com.cn, com.tw, com.hk, com.sg, co.in, com.mx, com.tr]
+shared: [github.io, gitlab.io, vercel.app, netlify.app, pages.dev, workers.dev, web.app, firebaseapp.com, herokuapp.com, onrender.com, fly.dev, notion.site, tistory.com, blogspot.com, wordpress.com, myshopify.com, azurewebsites.net, cloudfront.net, amazonaws.com]

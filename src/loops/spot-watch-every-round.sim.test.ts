@@ -6,10 +6,10 @@ import { defaultConditionProbes } from './trigger-conditions.js';
 import { loadRunTimeoutPolicy, runLaunchChild } from './trigger-launch.js';
 import { openTriggerRegistry, registerTrigger, tickTriggers, type TriggerTickDeps } from './trigger-registry.js';
 
-const EVERY_ROUND = ['guardian-spot-watch', 'spot-checkpoint', 'four-hour-clear-sweep', 'host-registry-reconcile', 'hq-standby',
+const EVERY_ROUND = ['guardian-spot-watch', 'spot-checkpoint', 'host-registry-reconcile', 'hq-standby',
   'cron-mirror-freshness-watch-cdf4', 'cron-ops-health-check-436d'];
 
-test('ten calm minutes: the watches of spots, copies, main, machines, mirrors and the standby run in every one, an ordinary loop with the same results does not', async () => {
+test('ten calm minutes: the watches of spots, copies, machines, mirrors and the standby run in every one, an ordinary loop with the same results does not', async () => {
   const root = mkdtempSync(join(tmpdir(), 'spot-every-round-')), t0 = Date.UTC(2026, 11, 23, 6, 0);
   const db = openTriggerRegistry(root);
   let now = new Date(t0);

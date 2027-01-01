@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-E69DCA3479D6303346DDE466-PROOF": {
+      "expect": "green",
+      "reason": "Runtime import closure and unrelated changes are checked.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

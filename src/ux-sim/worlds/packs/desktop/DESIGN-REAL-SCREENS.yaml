@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: DESIGN-REAL-SCREENS
+    module: src/ux-sim/sim-world/desktop/DESIGN-REAL-SCREENS.ts
+    packages: [apps/pwa]

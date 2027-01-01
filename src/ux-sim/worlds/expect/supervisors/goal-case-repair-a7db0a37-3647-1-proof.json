@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-A7DB0A37-3647-1-PROOF": {
+      "expect": "green",
+      "greenSince": "CASE-REPAIR-A7DB0A37-3647-1",
+      "reason": "The real canary command keeps its row and surfaces failed and unmeasured reasons to the bash node."
+    }
+  }
+}

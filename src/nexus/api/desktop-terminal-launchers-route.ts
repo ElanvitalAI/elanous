@@ -3,13 +3,16 @@
 // login-shell environment the PTY starts with, src/preview/terminal.ts). The picker greys out the rest with their install line.
 // Antigravity availability includes the shared startup probe.
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse as parseYaml } from 'yaml';
 import { agyBinPolicy } from '../../acp/agy-bin-policy.js';
 import { resolveAgyBinPath, type ResolveAcpBinPathOpts } from '../../acp/client.js';
 import { debug } from '../../debug/log.js';
+import { runtimeRoot } from '../../instance/cli-bin.js';
 import { getCapturedEnv } from '../../shell-env-bootstrap.js';
+import { installPrefixOf } from '../../version/stale-install.js';
 import {
   launcherStatuses,
   parseDesktopTerminalLaunchers,
@@ -47,6 +50,14 @@ export async function resolveDesktopAgy(
   }
 }
 
+/** The elanous command beside this very service, by its full path: a person who has only the app need not have it on the shell's PATH.
+ *  null = a checkout, or Windows, where els has no screen. */
+export function ownElanous(root: string = runtimeRoot.shipped(), platform: NodeJS.Platform = process.platform, exists: (path: string) => boolean = existsSync): string | null {
+  const prefix = platform === 'win32' ? undefined : installPrefixOf(root), path = prefix && join(prefix, 'bin', 'elanous');
+  // Control characters would be interpreted as keystrokes by the terminal.
+  return path && !/[\x00-\x1f\x7f-\x9f]/.test(path) && exists(path) ? path : null;
+}
+
 export interface DesktopTerminalLaunchersDeps {
   readonly authorize: (req: Request) => boolean;
   readonly policy: () => DesktopTerminalLaunchers;
@@ -55,6 +66,8 @@ export interface DesktopTerminalLaunchersDeps {
   /** The system the pane's shell runs on (default: this daemon's own). */
   readonly platform?: NodeJS.Platform;
   readonly agyOptions?: ResolveAcpBinPathOpts;
+  /** default: ownElanous. */
+  readonly elanous?: () => string | null;
   /** DESKTOP-SPLIT-AGENT-PICK — launcher id → signed in (launcherSignIn). Absent or failing = not known (null). */
   readonly signIn?: () => Promise<Readonly<Record<string, boolean | null>>>;
   /** SSH-TERMINAL-ONE-PRESS — the computers a terminal can open on (names only). Absent or failing = none. */
@@ -90,7 +103,7 @@ export async function handleDesktopTerminalLaunchers(req: Request, deps: Desktop
       ...launcher,
       resolvedPath: agy?.resolvedPath ?? null,
       ...(agy?.gatekeeperHeld && launcher.gatekeeperMessage ? { blockedReason: launcher.gatekeeperMessage } : {}),
-    } : launcher);
+    } : launcher.id === 'eln' ? { ...launcher, resolvedPath: (deps.elanous ?? ownElanous)() } : launcher);
   const body: DesktopTerminalLaunchersBody = { launchers, sshHosts: await asked };
   return Response.json(body, { headers: { 'cache-control': 'no-store' } });
 }

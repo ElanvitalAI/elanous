@@ -77,7 +77,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
     for (const run of ['owned-1', 'owned-2']) {
       const cleanup = ownedRows.filter(row => row.run === run && row.node === 'cleanup');
       if (cleanup.length !== 5 || JSON.stringify(cleanup.map(r => r.resource).sort()) !== JSON.stringify(expected)
-        || cleanup.some(row => row.outcome !== 'retained' || row.code !== 'ownership-unavailable' || !row.why?.includes('recheck')))
+        || cleanup.some(row => row.outcome !== 'retained' || row.code !== (row.resource === 'folder' ? 'pr-not-ended' : 'ownership-unavailable') || !row.why?.includes('recheck')))
         return { ok: false, reason: `${run} did not retain all five resources with an unconfirmed ownership reason`, diff: JSON.stringify(cleanup) };
     }
     if (!existsSync(worktree) || !existsSync(keyFile))

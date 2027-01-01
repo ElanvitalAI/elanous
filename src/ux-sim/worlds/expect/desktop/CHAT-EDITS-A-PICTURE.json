@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-EDITS-A-PICTURE": {
+      "expect": "green",
+      "reason": "A shared picture is changed at the person's own ChatGPT or Google account into a new one of this chat; without an account, with a seller's mark or for another chat's file no maker is asked and nothing is promised.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

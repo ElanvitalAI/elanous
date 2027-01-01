@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/ELAN-ASK-RUN-653F7074-7E07-46ED-88EE-F0F87D3C3451-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The real train queue and individual lane dispatch concurrent cars and respect the existing barrier scenarios."
+    }
+  }
+}

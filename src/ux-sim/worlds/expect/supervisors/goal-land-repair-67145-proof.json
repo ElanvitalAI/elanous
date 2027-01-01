@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-67145-PROOF": {
+      "expect": "green",
+      "reason": "The shipped TA trigger runs in a test universe and restores its state provenance.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

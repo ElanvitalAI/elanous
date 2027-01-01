@@ -1,0 +1,10 @@
+id: files.tidy-plan
+title: Tidy my Downloads — show a plan (only files directly in the folder; its folders, unfinished downloads, hidden files and shortcuts stay). Show the person the groups and what stays, then files.tidy with the planId
+kind: read
+input:
+  type: object
+  required: [path]
+  properties:
+    path: { type: string }
+run:
+  ts: src/win-actions/files-tidy.ts

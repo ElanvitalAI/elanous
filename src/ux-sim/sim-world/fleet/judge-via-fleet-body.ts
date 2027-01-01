@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { runTick, type ButlerPorts } from '../../../judge-butler/body.js';
+import { judgeButlerTickWith, type JudgeButlerTickIo } from '../../../loop-agent/v3/kind-runners.js';
 import { fileMemory } from '../../../judge-butler/memory.js';
+import { loadCards } from '../../../judge-butler/cards.js';
 import { collect, finish, sceneTransportPending, submit } from '../../../kit/gate-desk/index.js';
 import { liveDeskStore, liveDispatch, loadJobKinds, runPrFactsJob } from '../../../kit/gate-desk/live.js';
 import { prFactsJobParams } from '../../../kit/pr-facts/envelope.js';
@@ -12,6 +14,7 @@ import { writeHost } from '../../../resource-ledger/host-registry.js';
 import { liveWriteRows } from '../../../kit/host-readiness/live.js';
 import { liveReadinessGate } from '../../../kit/host-readiness/index.js';
 import { resetResourceFactsCache } from '../../../kit/resource-facts/index.js';
+import { resetOpsValuesMemo, setOpsValue } from '../../../kit/ops-values/live.js';
 import { recordWorldEvents, resourceLedgerPath } from '../../../resource-ledger/resource-ledger.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
@@ -26,23 +29,34 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     try {
       const by = 'JUDGE-BUTLER', head = 'a'.repeat(40), version = 'test';
       const hosts = Array.from({ length: 10 }, (_, i) => ({ host: 'body-' + i, free: 1 }));
+      // Keep the ten-body recovery checks above, then add enough healthy bodies to exercise the policy ceiling.
+      const scaleHosts = [...hosts, ...Array.from({ length: 70 }, (_, i) => ({ host: 'body-' + (i + hosts.length), free: 1 }))];
       // A paid body must not cancel its own demand when it boots.
       writeFileSync(env.RESOURCE_FACTS_POLICY, JSON.stringify({
-        hosts: Object.fromEntries(hosts.map(({ host }) => [host, { paid: true, paidApproved: true }])),
+        hosts: Object.fromEntries(scaleHosts.map(({ host }) => [host, { paid: true, paidApproved: true }])),
       }));
-      for (const { host } of hosts) {
+      for (const { host } of scaleHosts) {
         assert.equal(writeHost({ op: 'add', host, by: 'GUARDIAN', health: 'ready', reason: 'SimKit',
           addTags: ['role:hand', 'billing:spot', 'capability:userns'] }, { ledgerPath, now: new Date(now - 1) }).result, 'applied');
       }
-      recordWorldEvents(hosts.map(({ host }) => ({ event: 'world-actor' as const, at: new Date(now).toISOString(), by: 'GUARDIAN',
+      recordWorldEvents(scaleHosts.map(({ host }) => ({ event: 'world-actor' as const, at: new Date(now).toISOString(), by: 'GUARDIAN',
         actor: { id: 'host:' + host, kind: 'host' as const, mode: 'owner' as const, host,
-          meta: { ncpu: 32, load1: 0, loadAt: new Date(now).toISOString(), memAvailGb: 128, diskFreeMb: 65536 } } })), ledgerPath);
-      liveWriteRows(hosts.map(({ host }) => ({ host, row: { at: new Date(now).toISOString(), verdict: 'ready' as const,
-        failed: [], passed: [...liveReadinessGate().contract!.checks.keys()], repoLagH: 0, kind: 'relay' as const } })), ledgerPath, new Date(now));
+          meta: { ncpu: 128, load1: 0, loadAt: new Date(now).toISOString(), memAvailGb: 128, diskFreeMb: 65536 } } })), ledgerPath);
+      const checks = [...liveReadinessGate().contract!.checks.keys()];
+      liveWriteRows(scaleHosts.map(({ host }) => ({ host, row: { at: new Date(now).toISOString(), verdict: 'ready' as const,
+        failed: [], passed: checks, repoLagH: 0, kind: 'relay' as const } })), ledgerPath, new Date(now));
       resetResourceFactsCache();
       const kinds = loadJobKinds(), store = liveDeskStore(root);
       const dispatch = (count: number) => liveDispatch(root, now, {
         room: lane => lane === 'hand-placement' ? hosts.slice(0, count) : [],
+        laneCap: () => 80,
+        spotSignal: () => undefined, // No external spot drains in this universe.
+        sceneTools: job => {
+          assert.equal(job.params.world, 'worker');
+          assert.equal(job.params.scene, 'RTU-CACHE-LRU');
+          assert.equal(job.params.head, head);
+          return [];
+        },
         launch: () => process.pid,
       });
       const scene = (cell: string) => ({ cell, world: 'worker', scene: 'RTU-CACHE-LRU', pr: '43001', head });
@@ -131,19 +145,64 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.deepEqual([...new Set(active.map(j => j.kind))].sort(), ['e4-evidence', 'sim-scene']);
       assert.equal(new Set(active.map(j => j.host)).size, hosts.length);
       assert.ok(active.every(j => j.judgeBody && j.host?.startsWith('body-')));
+      // The original ten-body checks remain above; scale-out is a separate admission pass over the same desk.
+      for (const job of store.list()) store.remove(job.key);
+      for (let i = 0; i < 80; i++) {
+        submit(store, kinds, { by, kind: i % 2 ? 'sim-scene' : 'e4-evidence', params: i % 2
+          ? scene('SCALE-' + i) : { cell: 'SCALE-' + i, version, build: head } }, now - (299 * 60_000));
+      }
+      const admission = await setOpsValue({ key: 'job-kinds.yaml#desk.admission.lane_cap', value: '80', by: 'GUARDIAN', why: 'judge fleet capacity scene' }, { stateRoot: root, now: new Date(now) });
+      assert.equal(admission.ok, true, JSON.stringify(admission));
+      resetOpsValuesMemo();
+      const scaled = liveDispatch(root, now, {
+        room: lane => lane === 'hand-placement' ? scaleHosts : [],
+        laneCap: () => 80,
+        spotSignal: () => undefined,
+        sceneTools: job => { assert.equal(job.params.world, 'worker'); assert.equal(job.params.scene, 'RTU-CACHE-LRU'); assert.equal(job.params.head, head); return []; },
+        launch: () => process.pid,
+      });
+      const fleetBodies = scaleHosts.length;
+      assert.equal(fleetBodies, 80, `expected 80 healthy fleet bodies, observed ${fleetBodies}`);
+      assert.equal(scaled.running, 80, `expected concurrency to reach policy cap 80, observed ${scaled.running}`);
       const home = join(root, 'loop-agents/judge-butler');
       mkdirSync(home, { recursive: true });
+      const runnerMemory = fileMemory(join(root, 'runner-memory'));
+      const runnerState = runnerMemory.readState();
+      runnerMemory.writeState({ ...runnerState, judgeQueue: { since: Object.fromEntries(queue.map(row => [row.cell, row.since])), wake: {} } });
+      const demandCells = queue.map(row => ({ id: row.cell, title: row.cell, status: 'yellow' as const, evidence: '#43001 merged', owner: 'TC', doneCriterion: 'focused tests pass on the landed head' }));
+      const demandFacts = new Map([[43001, { ...facts.get(43001)!, binding: { ...facts.get(43001)!.binding, declared: demandCells.map(cell => cell.id) } }]]);
+      let view = { now: new Date(now), version, cells: demandCells, prFacts: demandFacts, holds: [], blocks: [], hands: [], signDeadlineMs: null };
+      const runnerIo: JudgeButlerTickIo = {
+        nowMs: () => now, processStartMs: () => now, early: () => ({}), compiled: () => null,
+        lock: () => ({ held: false, release() {} }) as never, cards: () => loadCards(), voiceLlm: () => null,
+        phaseBegin: () => null, recovery: () => null, smart: async () => null, inboxPass: (() => null) as never,
+        beat: () => {}, liveWaitCells: async () => null, journalRollup: async () => null, l0: () => 'OP',
+        liveContext: () => ({ view, ports: { memory: runnerMemory, merged: new Set(), readCell: (id: string) => demandCells.find(cell => cell.id === id) ?? null,
+          freshFacts: () => new Map(), decomposeCriterion: async () => ({ trusted: true, requirements: [] }),
+          judgeCriterion: async () => ({ trusted: true, policyVersion: 'sim', requirements: [] }),
+          expireHolds: () => [], answerHand: () => null, escalateHand: () => null, post: () => null,
+          desk: ports.desk }, inbox: null, store: null, stateRoot: root, close() {} }) as never,
+      };
+      const producedTick = await judgeButlerTickWith(runnerIo)({ stateRoot: root });
+      const produced = JSON.parse(readFileSync(join(home, 'last-tick.json'), 'utf8')) as { queue?: unknown[] };
+      assert.ok(Array.isArray(produced.queue), 'runTick must produce last-tick.json before demand is measured');
       const forecast = (rows: typeof queue) => {
-        writeFileSync(join(home, 'last-tick.json'), JSON.stringify({ at: new Date(now).toISOString(), queue: rows }));
+        view = { ...view, cells: rows.map(row => ({ id: row.cell, title: row.cell, status: 'yellow' as const, evidence: rows.length ? '#43001 merged' : '', owner: 'TC', doneCriterion: 'focused tests pass on the landed head' })) };
+        runnerMemory.writeState({ ...runnerMemory.readState(), judgeQueue: { since: Object.fromEntries(rows.map(row => [row.cell, row.since])), wake: {} } });
         const judge = measureStageSlots({ now, stateRoot: root, review: null, landActiveTick: null }).snapshot.stages.judge!;
         const extra = demandExtra({ stages: { judge } }, loadSpotPolicy())?.extra;
+        assert.equal(judge.queueDepth, rows.length, `expected runTick queue depth ${rows.length}, observed ${judge.queueDepth}`);
         ctx.recorder.event('judge.forecast', { judge, extra });
         return [judge.localRoom, judge.queueDepth, judge.oldestAgeMin, judge.cap, extra];
       };
       assert.deepEqual(forecast(queue), [0, 300, 299, 80, 80]);
       for (const job of store.list()) store.remove(job.key);
+      view = { ...view, cells: [] };
+      await judgeButlerTickWith(runnerIo)({ stateRoot: root });
       assert.deepEqual(forecast([]), [0, 0, null, 0, 0]);
-      ctx.recorder.event('judge.concurrency', { running: full.running });
+      assert.equal(scaled.running, 80, `expected concurrency to reach policy cap 80, observed ${scaled.running}`);
+      assert.equal(producedTick.acted, false);
+      ctx.recorder.event('judge.concurrency', { running: full.running, policyCap: 80 });
       return { ok: true };
     } catch (error) {
       return simWorldFailure(String(error).replace(/\s+/g, ' '));

@@ -128,9 +128,10 @@ export async function listDesktopPanes(): Promise<DesktopPaneSource[]> {
     const pt = findPreviewTerminalsById(entry.terminalId).find((m) => m.pt.isAlive)?.pt ?? findPreviewTerminalsById(entry.terminalId)[0]?.pt;
     let lines: string[] | undefined;
     try { lines = pt ? pt.renderForLLM().split('\n') : undefined; } catch { lines = undefined; }
-    const commandRunning = entry.isAlive ? commandRunningFor(work, pidOf(entry.terminalId)) : undefined;
+    const shellPid = entry.isAlive ? pidOf(entry.terminalId) : 0;
+    const commandRunning = entry.isAlive ? commandRunningFor(work, shellPid) : undefined;
     return { terminalId: entry.terminalId, cwd: pt?.cwd ?? null, alive: entry.isAlive, lastOutputAt: entry.lastOutputAt, lines,
-      ...(commandRunning === undefined ? {} : { commandRunning }) };
+      ...(commandRunning === undefined ? {} : { commandRunning }), ...(shellPid > 0 ? { shellPid } : {}) };
   });
 }
 
@@ -149,14 +150,14 @@ export function newDesktopPaneId(now = Date.now()): string {
 /** The session the Overview's own panes are registered under until the chat page attaches. */
 const OVERVIEW_SESSION = 'desktop-overview';
 
-export async function spawnDesktopPane(opts: { cwd: string; command: string }): Promise<string> {
+export async function spawnDesktopPane(opts: { cwd: string; command: string; /** Else the person's own shell. */ shell?: { readonly path: string; readonly args: readonly string[] } }): Promise<string> {
   const { PreviewTerminal } = await import('../preview/terminal.js');
   const { registerPreviewTerminalForWebTap, unregisterPreviewTerminalForWebTap } = await import('../web-terminal/preview-tap-registry.js');
   const terminalId = newDesktopPaneId();
   const env = desktopPaneSpawnEnv(terminalId);
   const pt: InstanceType<typeof PreviewTerminal> = new PreviewTerminal({
     cols: 120, rows: 32, cwd: opts.cwd, termName: 'xterm-256color', useRegistry: true,
-    ...(env ? { env } : {}),
+    ...(env ? { env } : {}), ...(opts.shell ? { shell: opts.shell.path, shellArgs: opts.shell.args } : {}),
     onExit: () => { try { unregisterPreviewTerminalForWebTap(pt); } catch { /* best effort */ } },
   });
   pt.start();

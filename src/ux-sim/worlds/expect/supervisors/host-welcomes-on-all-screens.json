@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-WELCOMES-ON-ALL-SCREENS": {
+      "expect": "green",
+      "reason": "Door delivers a transient greeting to connected screens.",
+      "greenSince": "2026-12-30",
+      "productFiles": [
+        "apps/stage-devices/tv/home/gallery.js",
+        "apps/stage-devices/tv/home/home.js",
+        "apps/stage-devices/tv/home/near.js"
+      ]
+    }
+  }
+}

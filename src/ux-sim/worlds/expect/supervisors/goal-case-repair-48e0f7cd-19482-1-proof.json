@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-48E0F7CD-19482-1-PROOF": {
+      "expect": "green",
+      "reason": "The client receives a safe, actionable scope refusal.",
+      "greenSince": "0.4.34"
+    }
+  }
+}

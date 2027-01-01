@@ -120,10 +120,11 @@ train:
   # TRAIN-PASSED-OVER-GOES-FIRST (12-23: in 24 h 127 PRs stood back three times or more for a car with a file of theirs, half of them for
   # over 3.5 h): after this many picks a PR rides ahead of the others, and nobody who shares a file with it boards before it. none = off.
   passed_over_max: 3
-  # TRAIN-WAKES-WHILE-IT-PICKS (12-23): a PR whose check has just ended boards before the others · after this many of them one of the others does.
+  # TRAIN-WAKES-WHILE-IT-PICKS (12-23): a PR whose check has just ended enters the look before the others · after this many of them one of the others does.
+  # When leverage is present it orders the resolved window; without scores the woken ordering also applies to boarding.
   woken_in_a_row: 2
   # FRESH-GREEN-FIRST (12-24): a GREEN goes stale: none of those younger than 2 h conflicted with main, 74 % of those older than 12 h did. After must-land
-  # and p0 PRs, this many of the newest GREEN are looked at, then one of the oldest. 0 = the order of the queue, as before.
+  # and p0 PRs, this many of the newest GREEN are looked at, then one of the oldest. Freshness selects the window, not its boarding order. 0 = queue-order look.
   fresh_first: 5
 
 # TRAIN-VERIFY-RECEIPT-TRANSIENT (12-08 18:15 KST 실측 · train.jsonl): GREEN 7칸 열차(#44054 외 6)가 착지 직전 재검증에서 20초 안에

@@ -189,7 +189,7 @@ describe('refusalFromLog (REVIEW-REFUSAL-NOT-REVIEWER)', () => {
     expect(countsSameHeadRun('waiver-needed')).toBe(false);
     expect(st.headRuns?.[k]?.n).toBe(3);
     const H2 = 'b'.repeat(40);
-    const p = planReviewTick({ now: new Date('2027-01-01T01:00:00Z'), state: st, runStates: new Map(), hasResult: () => false, free: 4, policy,
+    const p = planReviewTick({ now: new Date('2027-01-01T00:01:00Z'), state: st, runStates: new Map(), hasResult: () => false, free: 4, policy,
       waits: [{ pr: 21, head: H, since: '2027-01-01T00:00:00Z' }, { pr: 22, head: H2, since: '2027-01-01T00:00:00Z' }],
       decide: (pr: number) => pickReviewer(dec(pr, 'terra'), new Set()) });
     expect(p.steps.map(s => s.target)).toEqual([`22@${H2.slice(0, 12)}`]);

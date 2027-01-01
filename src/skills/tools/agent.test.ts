@@ -20,10 +20,30 @@ import {
   type AgentToolResult,
 } from './agent.js';
 import { globalAgentRegistry } from '../../agent/registry.js';
+import { globalTaskNotificationQueue } from '../../agent/task-notification.js';
 import { SessionCache } from '../../session/cache.js';
 import type { AgentDefinition } from '../../agent/types.js';
 import { liveSubagentCeiling } from '../../worker/subagent-scale-out.js';
 import type { LLMMessage, LLMProvider, LLMStreamEvent } from '../../llm.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { simWorldScenarios } from '../../ux-sim/sim-world/supervisors/goal-shared-red-41366ff7a501c42b216ddd07-proof.js';
+import type { SimWorldScenarioContext } from '../../ux-sim/sim-world/types.js';
+import { simWorldScenarios as fanoutProof } from '../../ux-sim/sim-world/supervisors/goal-shared-red-abb7416614df17190682dfeb-proof.js';
+
+test('fanout proof runs with the simulation provider fence', async () => {
+  const previous = process.env.ELANOUS_SIM_UNIVERSE;
+  process.env.ELANOUS_SIM_UNIVERSE = '1';
+  try {
+    const result = await fanoutProof.find(scene => scene.id === 'GOAL-LAND-REPAIR-63701-PROOF')!.run({ recorder: { event() {} } } as unknown as SimWorldScenarioContext);
+    expect(result).toEqual({ ok: true });
+  } finally {
+    if (previous === undefined) delete process.env.ELANOUS_SIM_UNIVERSE;
+    else process.env.ELANOUS_SIM_UNIVERSE = previous;
+  }
+// source: #63701 — the scene has bounded waits for background cleanup.
+}, 15000);
 
 function fakeProvider(turns: LLMStreamEvent[][]): LLMProvider {
   let call = 0;
@@ -94,23 +114,73 @@ afterEach(() => {
   globalAgentRegistry.clear();
 });
 
+test('the repair proof models a root session when invoked by a subagent', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agent-proof-'));
+  const previousDepth = process.env.ELANOUS_SUBAGENT_DEPTH;
+  process.env.ELANOUS_SUBAGENT_DEPTH = '1';
+  try {
+    const scene = simWorldScenarios.find(item => item.id === 'GOAL-LAND-REPAIR-63629-PROOF');
+    expect(scene).toBeDefined();
+    const result = await scene!.run({ universeRoot: root } as SimWorldScenarioContext);
+    expect(result).toEqual({ ok: true });
+    expect(process.env.ELANOUS_SUBAGENT_DEPTH).toBe('1');
+  } finally {
+    if (previousDepth === undefined) delete process.env.ELANOUS_SUBAGENT_DEPTH;
+    else process.env.ELANOUS_SUBAGENT_DEPTH = previousDepth;
+    rmSync(root, { recursive: true, force: true });
+  }
+// source: #63629 — the scene's subprocess timeout must fit inside the test timeout.
+}, 35000);
+
+test('the repair proof keeps the simulation provider fence enabled', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agent-proof-sim-'));
+  const previous = process.env.ELANOUS_SIM_UNIVERSE;
+  process.env.ELANOUS_SIM_UNIVERSE = '1';
+  try {
+    const scene = simWorldScenarios.find(item => item.id === 'GOAL-LAND-REPAIR-63629-PROOF');
+    expect(scene).toBeDefined();
+    expect(await scene!.run({ universeRoot: root } as SimWorldScenarioContext)).toEqual({ ok: true });
+    expect(process.env.ELANOUS_SIM_UNIVERSE).toBe('1');
+  } finally {
+    if (previous === undefined) delete process.env.ELANOUS_SIM_UNIVERSE;
+    else process.env.ELANOUS_SIM_UNIVERSE = previous;
+    rmSync(root, { recursive: true, force: true });
+  }
+// source: #63629 — the scene subprocess has its own timeout.
+}, 35000);
+
+test('addressed background completions survive repeated registry resets', async () => {
+  globalAgentRegistry.clear();
+  globalAgentRegistry.clear();
+  for (let i = 0; i < 2; i++) {
+    const result = await dispatchAgent({ description: `reset ${i}`, prompt: `reset ${i}`, run_in_background: true }, {
+      provider: fakeProvider([[{ type: 'text', delta: 'reset completion' }]]),
+      parentSessionId: 'reset-notification-test', resolveAgentDef: () => stubDef,
+    });
+    await waitFor(() => globalTaskNotificationQueue.has(result.taskId), 'notification after reset', 2000);
+    const notices = globalTaskNotificationQueue.drainForParentSession('reset-notification-test');
+    expect(notices.map(notice => [notice.taskId, notice.output])).toEqual([[result.taskId, 'reset completion']]);
+  }
+});
+
 describe('Agent-tool cap helpers', () => {
   test('turn default and ceiling come from graphs/policies/worker-capability.yaml (CAPSULE-RUN-TO-COMPLETION)', () => {
-    expect(agentToolDefaultMaxTurns()).toBe(200);
-    expect(agentToolMaxTurnsCeiling()).toBe(400);
+    expect(agentToolDefaultMaxTurns()).toBe(Infinity);
+    expect(agentToolMaxTurnsCeiling()).toBe(Infinity);
+    expect(AGENT_TOOL_BACKGROUND_FANOUT_CEILING).toBe(8);
     // UNIFIED-FLEET-POOL: host-sized by the fleet pool's in-process body (RAM · CPU) — no floor 11, no cap 24, liveness floor 1
-    expect(AGENT_TOOL_BACKGROUND_FANOUT_CEILING).toBe(liveSubagentCeiling().ceiling);
+    expect(AGENT_TOOL_BACKGROUND_FANOUT_CEILING).toBe(Math.min(8, liveSubagentCeiling().ceiling));
     expect(AGENT_TOOL_BACKGROUND_FANOUT_CEILING).toBeGreaterThanOrEqual(1);
   });
 
   test('resolveAgentToolMaxTurns defaults, honours, and clamps', () => {
-    expect(resolveAgentToolMaxTurns(undefined)).toBe(200);
+    expect(resolveAgentToolMaxTurns(undefined)).toBe(Infinity);
     expect(resolveAgentToolMaxTurns(7)).toBe(7);
     expect(resolveAgentToolMaxTurns(80)).toBe(80); // 12-02 msb1: an 80 request was cut to 50
-    expect(resolveAgentToolMaxTurns(9999)).toBe(400);
+    expect(resolveAgentToolMaxTurns(9999)).toBe(9999);
     expect(resolveAgentToolMaxTurns(0)).toBe(1);
-    expect(resolveAgentToolMaxTurns(Number.NaN)).toBe(200);
-    expect(resolveAgentToolMaxTurns('20')).toBe(200);
+    expect(resolveAgentToolMaxTurns(Number.NaN)).toBe(Infinity);
+    expect(resolveAgentToolMaxTurns('20')).toBe(Infinity);
   });
 
   test('stripAgentToolForOneLevelNesting drops Agent and keeps the rest', () => {
@@ -168,18 +238,18 @@ describe('Agent-tool cap helpers', () => {
 });
 
 describe('dispatchAgent — helpers on the existing path', () => {
-  test('max_turns still clamps through resolveAgentToolMaxTurns', async () => {
+  test('max_turns is the number asked for; none asked is no limit', async () => {
     const provider = fakeProvider([[{ type: 'text', delta: 'k' }]]);
     const over = await dispatchAgent(
       { description: 'd', prompt: 'p', max_turns: 9999 },
       { provider, resolveAgentDef: () => stubDef },
     );
-    expect(over.maxTurns).toBe(400);
+    expect(over.maxTurns).toBe(9999);
     const def = await dispatchAgent(
       { description: 'd2', prompt: 'p2' },
       { provider: fakeProvider([[{ type: 'text', delta: 'k' }]]), resolveAgentDef: () => stubDef },
     );
-    expect(def.maxTurns).toBe(200);
+    expect(def.maxTurns).toBe(Infinity);
   });
 
   test('first child may call Agent; its grandchild cannot recurse', async () => {
@@ -282,11 +352,11 @@ describe('dispatchAgent — background fan-out ceiling on the production path', 
     const opts = { provider: gatedProvider(calls, releases), sessionCache, resolveAgentDef: () => stubDef };
     try {
       for (let i = 0; i < AGENT_TOOL_BACKGROUND_FANOUT_CEILING; i++) {
-        await dispatchAgent({ description: `queued setup ${i}`, prompt: `queued setup ${i}` }, opts);
+        await dispatchAgent({ description: `queued setup ${i}`, prompt: `queued setup ${i}`, run_in_background: true }, opts);
       }
       await waitFor(() => calls.count === AGENT_TOOL_BACKGROUND_FANOUT_CEILING, 'eight workers started');
       const ninth = await Promise.race([
-        dispatchAgent({ description: 'queued ninth', prompt: 'queued ninth' }, opts),
+        dispatchAgent({ description: 'queued ninth', prompt: 'queued ninth', run_in_background: true }, opts),
         new Promise<'blocked'>(resolve => setTimeout(() => resolve('blocked'), 100)),
       ]);
       expect(ninth).not.toBe('blocked');
@@ -315,10 +385,10 @@ describe('dispatchAgent — background fan-out ceiling on the production path', 
     const opts = { provider: gatedProvider(calls, releases), sessionCache, resolveAgentDef: () => stubDef };
     try {
       for (let i = 0; i < AGENT_TOOL_BACKGROUND_FANOUT_CEILING; i++) {
-        await dispatchAgent({ description: `cancel setup ${i}`, prompt: `cancel setup ${i}` }, opts);
+        await dispatchAgent({ description: `cancel setup ${i}`, prompt: `cancel setup ${i}`, run_in_background: true }, opts);
       }
       await waitFor(() => calls.count === AGENT_TOOL_BACKGROUND_FANOUT_CEILING, 'eight workers started');
-      const queued = await dispatchAgent({ description: 'cancel queued', prompt: 'cancel queued' }, opts);
+      const queued = await dispatchAgent({ description: 'cancel queued', prompt: 'cancel queued', run_in_background: true }, opts);
       const terminal: string[] = [];
       const subscription = globalAgentRegistry.onTaskDone(task => {
         if (task.id === queued.taskId) terminal.push(task.state);
@@ -388,7 +458,7 @@ describe('dispatchAgent — background fan-out ceiling on the production path', 
     // ── one worker terminals → its slot re-opens for the SAME prompt ──
     releases[0]!();
     await waitFor(
-      () => globalAgentRegistry.list().some(t => t.background === true && t.state === 'done'),
+      () => globalAgentRegistry.get(launches[0]!.taskId!)?.state === 'done',
       'a background worker reached a terminal state (state=done)',
     );
     const liveAfterTerminal = countLiveBackgroundFanout(globalAgentRegistry.list());

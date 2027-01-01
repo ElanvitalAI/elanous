@@ -24,6 +24,13 @@ import { bodyHandler } from './body-handler.js';
 import { unboundReady } from '../kit/spot-ready/index.js';
 import { unboundHandover } from '../kit/handover/index.js';
 import { releasePublishedHandler } from './release-published-handler.js';
+import { guestBookKeep } from '../exec-requests/guest-book.js';
+import { guestTranslationKeep } from '../exec-requests/guest-translation.js';
+import { guestWordsCheck } from '../exec-requests/guest-words.js';
+import { guestToastWrite } from '../exec-requests/guest-toast.js';
+import { guestPostersWrite } from '../exec-requests/guest-posters.js';
+import { guestDrawingKeep } from '../exec-requests/guest-drawing.js';
+import { unboundQuality } from '../kit/quality/index.js';
 import { verbOnHandTabHandler } from './verb-on-hand-tab.js';
 import { motionProvenanceVerifyHandler, motionProvenanceWriteHandler } from '../ad-pipeline/provenance.js';
 
@@ -42,6 +49,8 @@ export interface InProcessHandlerContext {
   readonly artifactDir?: string;
   /** Authenticated owner supplied by the execution host, never copied from graph input. */
   readonly verifiedOwnerId?: string;
+  /** Project folder selected by the trusted app-build host, never by graph or model input. */
+  readonly planningDocumentFolder?: string;
   /** Node-scoped resolved secret values; never copied into graph input or ledger output. */
   readonly secrets?: Readonly<Record<string, string>>;
   /** Contract identifiers lowered from graph-v2 node requires. */
@@ -78,6 +87,8 @@ export interface InProcessHandlerContext {
     inputSha256: string;
     outputSha256: string;
   }> | undefined;
+  /** Trusted host question surface for this graph invocation; never taken from graph input. */
+  readonly askPlanningQuestion?: (request: import('../ask-user-question/types.js').AskUserQuestionRequest, signal?: AbortSignal) => Promise<import('../ask-user-question/types.js').AskUserQuestionResult>;
   /** Providers may stop work when a contract execution deadline is reached. */
   readonly signal?: AbortSignal;
   /** A code node may publish only the event kinds declared in its YAML `emits` allowlist. */
@@ -209,6 +220,12 @@ export function evaluateSiPilotGate(
 
 /** Production in-process handlers registered by default when a run does not pass an explicit registry override. */
 export function defaultProductionInProcessHandlers(): InProcessHandlerRegistry {
+  // Keep the union implementation off the desktop import graph. The graph runner
+  // loads it only when a union node is actually executed.
+  const unionUnitHandler: InProcessHandler = async context => {
+    const module = require(['.', 'runner', 'union-unit.js'].join('/')) as typeof import('./runner/union-unit.js');
+    return module.unionUnitHandler(context);
+  };
   return {
     'ta-execute': taExecuteHandler,
     'ta-remember': taRememberHandler,
@@ -230,6 +247,7 @@ export function defaultProductionInProcessHandlers(): InProcessHandlerRegistry {
     'organ-unit': organUnitHandler,
     // WEAVE-ELAN-NODE — a weave node `call: elan:<template>@^1` (runner/elan-unit.ts · one task Elan through the template door)
     'elan-unit': elanUnitHandler,
+    'union-unit': unionUnitHandler,
     // WEAVE-SWARM-MAP — the reduce after a swarm map (graphs/units/swarm-reduce.yaml · presets in graphs/policies/swarm-reduce.yaml)
     'swarm-reduce': swarmReduceHandler,
     'run-recover-decide': runRecoverHandler,
@@ -240,8 +258,21 @@ export function defaultProductionInProcessHandlers(): InProcessHandlerRegistry {
     ...unboundReady,
     // HANDOVER@1 — graphs/units/handover.yaml. A graph with bodies brings its own ports (kit/handover handoverHandlers); without them it waits and says so
     ...unboundHandover,
+    // QUALITY@1 — graphs/units/quality.yaml. A graph that builds code brings its own ports (kit/quality qualityHandlers); without them every step says it is not measured
+    ...unboundQuality,
     // HETERO-M2-BODY-HANDLER — a node picks its body (codex · claude · agy · claude-acp · child-harness · elanous) through one door
     body: bodyHandler,
+    // graphs/home/guest-book.yaml — one line of a guest, kept only after it was read
+    'guest-book-keep': guestBookKeep,
+    'guest-words-check': guestWordsCheck,
+    // graphs/home/guest-drawing.yaml — a picture as plain shapes, kept as a file
+    'guest-drawing-keep': guestDrawingKeep,
+    // graphs/home/guest-translation.yaml — one sentence in two languages
+    'guest-translation-keep': guestTranslationKeep,
+    // graphs/home/guest-toast.yaml — many members write one toast. Whoever runs a request brings the model (guestToastHandlers); without one it says so
+    'guest-toast-write': guestToastWrite(),
+    // graphs/home/guest-posters.yaml — ten posters of one wish; the model comes in the same way
+    'guest-posters-write': guestPostersWrite(),
     'verb-on-hand-tab': verbOnHandTabHandler,
     'motion-provenance-write': motionProvenanceWriteHandler,
     'motion-provenance-verify': motionProvenanceVerifyHandler,

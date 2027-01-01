@@ -1,0 +1,11 @@
+# The locked copy of a person's own chats in their space at the member server (src/session/locked-copy.ts, `eln chat-copy`).
+# closed: only a member server on this very machine (127.0.0.1, a test server with made-up members) is spoken to.
+# DIRECTOR opens the real member server by changing this word on a commit DIRECTOR names (12-30): the server needs the place chats/ and its DELETE first.
+member_server: closed
+# One request to the files door. Source: the same door for design documents waits this long (design-sync.yaml).
+request_timeout_ms: 120000
+# «Off» was said and the server did not let go of everything: the service tries again at its own wake.
+wake_every_ms: 300000
+# The wait doubles from the first to the longest.
+off_retry_first_wait_ms: 300000
+off_retry_longest_wait_ms: 21600000

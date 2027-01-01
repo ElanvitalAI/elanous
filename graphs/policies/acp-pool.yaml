@@ -16,3 +16,8 @@ rss_read_shared_ms: 10000
 # RELAY-SAYS-WHY: raise one alarm when this many failed answers share a reason within this window (ms).
 failure_burst_window_ms: 60000
 failure_burst_threshold: 10
+
+# ONEOFF-QUESTIONS-OWN-STORE (12-29): the brain relay's Gemini processes keep their conversations in `~/.gemini/<prefix>-<day the relay
+# started>`, not in the store of the person. That store is loaded whole by every process and grows by 620 conversations an hour.
+# Empty = the usual store. Nothing here deletes a store.
+relay_store_prefix: antigravity-oneoff

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/A-TEST-STILL-RED-IS-WORKED-ON-AGAIN": {
+      "expect": "green",
+      "greenSince": "A-TEST-STILL-RED-IS-WORKED-ON-AGAIN",
+      "reason": "A completed repair returns only for a complete two-server red on main after its landing."
+    }
+  }
+}

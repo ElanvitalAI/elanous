@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-WISH-WAITS-FOR-THE-INTERNET-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Device wishes that fail while the internet is away retry once when it returns, time out after ten minutes, and survive restart."
+    }
+  }
+}

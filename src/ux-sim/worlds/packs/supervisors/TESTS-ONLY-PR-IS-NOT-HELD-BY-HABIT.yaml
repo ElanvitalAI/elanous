@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: TESTS-ONLY-PR-IS-NOT-HELD-BY-HABIT, module: src/ux-sim/sim-world/supervisors/TESTS-ONLY-PR-IS-NOT-HELD-BY-HABIT.ts }

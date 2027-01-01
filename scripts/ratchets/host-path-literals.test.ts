@@ -123,3 +123,30 @@ test('policy roots and cache producer are accepted', () => {
   expect(findHostPathLiterals(diff("const paths = ['~/elanous/work', '$HOME/.claude/config']"), ['elanous', '.claude'])).toEqual([]);
   expect(runHostPathLiteralsGate({ diff: diff("hostPath('cache',{id:'new-bench'})"), log: quiet })).toBe(0);
 });
+
+test('only a removed legacy literal can move into the canonical current layout', () => {
+  const policy = 'graphs/policies/elan-workdir.yaml';
+  const caller = 'scripts/old.sh';
+  const before = 'host_layout:\n  current:\n    repo: ~/fleet-repo\n';
+  const after = before + '    hq/stage: ~/.old-stage\n';
+  const files = { [policy]: { before, after }, [caller]: { before: 'WORK="${WORK:-$HOME/.old-stage}"\n', after: 'WORK="$(host_path)"\n' } };
+  expect(findHostPathLiterals('', [], files)).toEqual([]);
+  expect(findHostPathLiterals('', [], { [policy]: files[policy]! })).toHaveLength(1);
+  expect(findHostPathLiterals('', [], { ...files, [caller]: { before: files[caller]!.before, after: files[caller]!.before } })).toHaveLength(1);
+  expect(findHostPathLiterals('', [], { ...files, [policy]: { before, after: after.replace('.old-stage', '.new-stage') } })).toHaveLength(1);
+  expect(findHostPathLiterals('', [], { ...files, [policy]: { before, after: after + '    hq/other: ~/.old-stage\n' } })).toHaveLength(1);
+  expect(findHostPathLiterals('', [], { ...files, 'scripts/new.sh': { before: '', after: 'cd "$HOME/.old-stage"\n' } })).toHaveLength(1);
+});
+
+test('a changed file of more than 1 MB is read, and a new path in it is still found', () => {
+  const root = mkdtempSync(join(tmpdir(), 'host-path-big-')), git = (...args: string[]) => spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@invalid', ...args], { cwd: root, encoding: 'utf8' });
+  try {
+    for (const dir of ['src', 'graphs/policies']) mkdirSync(join(root, dir), { recursive: true });
+    writeFileSync(join(root, 'graphs/policies/elan-workdir.yaml'), 'host_layout:\n  root: ~/.elanous\n');
+    const big = `// ${'x'.repeat(1_200_000)}\n`; writeFileSync(join(root, 'src/big.ts'), big);
+    git('init', '-q', '-b', 'main'); git('add', '.'); git('commit', '-qm', 'base');
+    const said: string[] = [], look = (after: string) => { writeFileSync(join(root, 'src/big.ts'), after); return runHostPathLiteralsGate({ cwd: root, base: 'main', log: line => { said.push(line); } }); };
+    expect([look(`${big}export const a = 1;\n`), said.at(-1)]).toEqual([0, 'host-path-literals: ok']);
+    expect(look(`${big}export const a = '~/new-bench/x';\n`)).toBe(1); expect(said.at(-1)).toContain('src/big.ts:2');
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

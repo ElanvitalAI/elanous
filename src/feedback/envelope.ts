@@ -49,6 +49,7 @@ export type FeedbackKind =
   | 'media.image' //       MCP / generation 결과 그림. src + mediaType, 선택적 alt.
   | 'media.video' //       MCP / generation 결과 동영상. src, 선택적 posterSrc.
   | 'organ.run'
+  | 'union.progress'
   | 'media.job'; //        MCP generation job 진행. jobId + mediaKind + status.
 
 export interface OrganRunReceipt {
@@ -319,6 +320,7 @@ export type FeedbackEnvelope =
   | (FeedbackEnvelopeBase & { kind: 'media.image'; payload: MediaImagePayload })
   | (FeedbackEnvelopeBase & { kind: 'media.video'; payload: MediaVideoPayload })
   | (FeedbackEnvelopeBase & { kind: 'organ.run'; payload: { receipt: OrganRunReceipt; result?: Record<string, unknown> } })
+  | (FeedbackEnvelopeBase & { kind: 'union.progress'; payload: { members: { name: string; words: string }[]; open: string[] } })
   | (FeedbackEnvelopeBase & { kind: 'media.job'; payload: MediaJobPayload });
 
 // ── Validation gates ─────────────────────────────────────────────────
@@ -339,6 +341,7 @@ export const FEEDBACK_KINDS: readonly FeedbackKind[] = [
   'media.video',
   'media.job',
   'organ.run',
+  'union.progress',
 ] as const;
 
 const FEEDBACK_KIND_SET: ReadonlySet<string> = new Set(FEEDBACK_KINDS);

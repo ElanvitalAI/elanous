@@ -57,7 +57,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       append: row => appendHotSplitRow(universeRoot, row),
       readMap: () => ({ nodes: [], edges: [] }),
       cellDone: id => id === cell,
-      addCell: () => { throw new Error('Unexpected registration'); },
       log: (event, data) => recorder.event(event, data),
     };
     const tick = (time: string) => hotSplitTick(io, policy, new Date(time));

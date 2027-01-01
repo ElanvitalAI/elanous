@@ -72,6 +72,37 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   title: 'The full desk reports no available seat and leaves the request queued',
   async run(ctx) {
     try {
+      const multiHostResult = await (async () => {
+      const root = join(ctx.universeRoot, 'desk-fixture'), ledger = join(root, 'world.jsonl'), now = Date.now();
+      const keys = ['ELANOUS_STATE_DIR', 'ELANOUS_STATE_DIR_SOURCE', 'RESOURCE_FACTS_LEDGER'];
+      const saved = Object.fromEntries(keys.map(k => [k, process.env[k]]));
+      const override = getElanousConfigDirOverride(), source = getElanousConfigDirOverrideSource();
+      setElanousConfigDir(root);
+      process.env.ELANOUS_STATE_DIR = root; process.env.ELANOUS_STATE_DIR_SOURCE = 'explicit'; process.env.RESOURCE_FACTS_LEDGER = ledger;
+      try {
+        for (const host of ['server-a', 'server-b']) writeHost({ op: 'add', host, health: 'ready', by: 'GUARDIAN', reason: 'sim' }, { ledgerPath: ledger, now: new Date(now) });
+        const store = liveDeskStore(root), kinds = loadJobKinds();
+        for (const [host, count] of [['server-a', 2], ['server-b', 2]] as const) for (let i = 0; i < count; i++) {
+          const job = submit(store, kinds, { kind: 'pregate-light', by: 'sim', params: { pr: String(host === 'server-a' ? i + 10 : i + 20), head: String(i + 1).repeat(40) } }, now).job;
+          store.write({ ...job, status: 'running', host, startedAt: new Date(now).toISOString() });
+        }
+        const waiting = submit(store, kinds, { kind: 'pregate-light', by: 'sim', params: { pr: '99', head: 'a'.repeat(40) } }, now).job;
+        mkdirSync(join(root, 'gate-desk'), { recursive: true });
+        writeFileSync(capacityLedgerPath(root), JSON.stringify({ v: 1, id: 'room', type: 'room', at: new Date(now).toISOString(), by: 'GUARDIAN', why: 'sim', lanes: { pregate: ['server-a', 'server-b'].map(host => ({ host, slots: 2, freeSlots: 2, leaseId: host, grantedAt: new Date(now).toISOString(), expiresAt: null })) } }) + '\n');
+        let output = ''; const original = process.stdout.write;
+        try {
+          process.stdout.write = ((chunk: string | Uint8Array) => { output += String(chunk); return true; }) as typeof process.stdout.write;
+          const program = new Command(); registerJobCommands(program); await program.parseAsync(['node', 'eln', 'job', 'dispatch']);
+        } finally { process.stdout.write = original; }
+        const after = store.read(waiting.key);
+        ctx.recorder.event('desk-answer', { output, status: after?.status, host: after?.host });
+        if (after?.status !== 'queued' || after.host !== undefined) return simWorldFailure(`U1 expected queued without an assigned host, observed: ${JSON.stringify(after)}`);
+        if (!output.includes('server-a busy (2 slots; 2/2 used)') || !output.includes('server-b busy (2 slots; 2/2 used)')) return simWorldFailure(`C1 expected both full hosts and counts, observed: ${output.trim()}`);
+        if (!output.includes('launched 0 · reaped 0 · running 4 · queued pregate-light 1')) return simWorldFailure(`E1 expected the existing waiting behavior, observed: ${output.trim()}`);
+        return { ok: true as const };
+      } finally { if (override) setElanousConfigDir(override, source); else resetElanousConfigDir(); for (const key of keys) { if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key]; } }
+      })();
+      if (!multiHostResult.ok) return multiHostResult;
       const commandOutput = await proveDeskCommand(join(ctx.universeRoot, 'command-proof'));
       ctx.recorder.event('desk.dispatch-command', { output: commandOutput });
       const now = 1700000000000, store = fileDeskStore(deskRoot(ctx.universeRoot), () => now), kinds = loadJobKinds();
@@ -97,15 +128,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(cli.stdout.trim(), `${extra.key} · e4-evidence · queued · try 1 · by test`);
       {
         const result = { ...actualReport, waiting: actualReport.waiting?.map(wait => ({ ...wait, why: wait.why?.replace(', no seat available', '') })) };
-        assert.equal(result.waiting?.find(row => row.key === extra.key)?.why, 'room-0, host-a busy (4 slots; 4/4 used)');
+        assert.equal(result.waiting?.find(row => row.key === extra.key)?.why, 'host-a: room-0 (available 0, need 1), host-a busy (4 slots; 4/4 used)');
       }
       // C1/U1: a real request gets an explicit full-seat answer and no assignment.
       {
         const result = { ...actualReport, waiting: actualReport.waiting?.map(wait => ({ ...wait, why: wait.why?.replace(' (4 slots; 4/4 used)', ' (4 slots)').replace(', no seat available', '') })) };
-        assert.equal(result.waiting?.find(row => row.key === extra.key)?.why, 'room-0, host-a busy (4 slots)');
+        assert.equal(result.waiting?.find(row => row.key === extra.key)?.why, 'host-a: room-0 (available 0, need 1), host-a busy (4 slots)');
       }
-      assert.equal(report.waiting?.find(w => w.key === extra.key)?.why, 'room-0, host-a busy (4 slots), no seat available');
-      assert.equal(actualReport.waiting?.find(w => w.key === extra.key)?.why, 'room-0, host-a busy (4 slots; 4/4 used), no seat available');
+      assert.equal(report.waiting?.find(w => w.key === extra.key)?.why, 'host-a: room-0 (available 0, need 1), host-a busy (4 slots), no seat available');
+      assert.equal(actualReport.waiting?.find(w => w.key === extra.key)?.why, 'host-a: room-0 (available 0, need 1), host-a busy (4 slots; 4/4 used), no seat available');
       assert.equal(saved?.status, 'queued');
       assert.equal(saved?.host, undefined);
       assert.equal(result.launched.length, 0);
@@ -124,8 +155,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         const actualReport = dispatchOnce(originStore, kinds, { nowMs: now, runnerHost: 'hq', room: () => [{ host: 'host-a', free: 4, slotCap: 4, tags: ['capability:userns'] }], registryHosts: () => new Set(['host-a']), launch: () => { launches++; return 1; }, alive: () => true, kill: () => {} });
         const report = { ...actualReport, waiting: actualReport.waiting?.map(wait => ({ ...wait, why: wait.why?.replace(' (4 slots; 4/4 used)', ' (4 slots)') })) };
         const actual = originStore.read(job.key);
-        assert.equal(report.waiting?.find(w => w.key === job.key)?.why, 'room-0, host-a busy (4 slots), no seat available');
-        assert.equal(actualReport.waiting?.find(w => w.key === job.key)?.why, 'room-0, host-a busy (4 slots; 4/4 used), no seat available');
+        assert.equal(report.waiting?.find(w => w.key === job.key)?.why, 'host-a: room-0 (available 0, need 1), host-a busy (4 slots), no seat available');
+        assert.equal(actualReport.waiting?.find(w => w.key === job.key)?.why, 'host-a: room-0 (available 0, need 1), host-a busy (4 slots; 4/4 used), no seat available');
         assert.equal(launches, 0);
         assert.equal(actual?.status, 'queued');
         assert.equal(actual?.host, undefined);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-SCENARIO-UIA-TREE-TIME-LIMIT": {
+      "expect": "green",
+      "reason": "A stalled optional UIA tree leaves a masked failure frame and FAIL receipt within the watchdog limit.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

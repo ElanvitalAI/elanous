@@ -53,7 +53,7 @@ export async function exerciseWorkflowPlayOperator() {
   try {
     await act(async () => { tree = create(<NexusProvider client={client} queryClient={queries}><WorkflowsPanel weaveDraftId="draft-1" GraphComponent={() => <></>} /></NexusProvider>); });
     await flush();
-    const customer = { buttons: buttons().length, draft: tree.root.findAllByProps({ 'aria-label': 'graph.yaml v2 초안' }).length };
+    const customer = { buttons: buttons().length, draft: tree.root.findAllByProps({ 'aria-label': 'Draft of graph.yaml v2' }).length };
     await keys();
     const customerKeyRequests = requests;
     operator = true; await refresh();

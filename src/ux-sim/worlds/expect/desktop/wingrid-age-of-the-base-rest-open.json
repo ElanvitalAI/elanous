@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINGRID-AGE-OF-THE-BASE-REST-OPEN": {
+      "expect": "green",
+      "reason": "Office status preserves snapshot provenance and reports a proven base build change.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

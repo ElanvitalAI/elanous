@@ -30,7 +30,7 @@ test('Settings sits at the bottom of the rail and Chat at the top', () => {
 });
 
 test('live strip, camera, microphone and the approvals bar are hidden until advanced; unknown chrome stays', () => {
-  for (const id of ['topbar.activity', 'topbar.share-capture', 'topbar.voice', 'chat.approvals']) {
+  for (const id of ['topbar.activity', 'topbar.share-capture', 'chat.approvals']) {
     expect(desktopChromeShown(tree, id, { advanced: false })).toBe(false);
     expect(desktopChromeShown(tree, id, { advanced: true })).toBe(true);
   }

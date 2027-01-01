@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-D59531EC-3785-1-REST-C1": {
+      "expect": "green",
+      "reason": "Owner-imposed holds do not create repair work and prevent landing on repeated ticks until cleared.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

@@ -5,6 +5,7 @@
 // or the declaration) and install exactly those packages — a scene that declares nothing installs nothing.
 // Fail closed: an unreadable pack, an unknown ref or a declared directory without a package.json at that commit is a
 // declaration error with its reason (never a silent «no packages», never an infra requeue).
+import { posix } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 
 /** A repo-relative package directory (two or more segments · never the repo root · no `..` · no shell syntax). */
@@ -23,6 +24,21 @@ const WORLDS = 'src/ux-sim/worlds';
 export type GitRead = (args: readonly string[]) => { status: number | null; stdout: string };
 export type ScenePackagesAt = { readonly packages: readonly string[] } | { readonly error: string };
 
+/** The pages' own packages. S: a scene that loads a page of the app needs them, and its row must say so. C (12-30): 9 cells whose rows did not were sent out 29 times
+ *  in four hours and measured nothing («tool missing: pages packages»). A: the scene and the helpers it loads already say it, by the page they load. */
+const PAGES_DIR = 'apps/pwa', LOADS_A_PAGE = /['"`](?:\.\.\/)+apps\/pwa\//u, HELPER = /(?:from\s+|import\s*\(?\s*)['"](\.\.?\/[^'"]+)['"]/gu;
+const HELPERS_READ = 24; // not-policy: a scene names its pages itself or in one of its first helpers
+function loadsAPage(show: (path: string) => string | null, module: string): boolean {
+  const seen = new Set<string>(), next = [module];
+  while (next.length && seen.size < HELPERS_READ) {
+    const path = next.shift()!; if (seen.has(path)) continue;
+    seen.add(path);
+    const text = show(path); if (text === null) continue;
+    if (LOADS_A_PAGE.test(text)) return true;
+    for (const m of text.matchAll(HELPER)) { const to = posix.join(posix.dirname(path), m[1]!).replace(/\.js$/u, ''); if (to.startsWith('src/ux-sim/sim-world/')) next.push(/\.tsx?$/u.test(to) ? to : `${to}.ts`); }
+  }
+  return false;
+}
 const SHA40 = /^[0-9a-f]{40}$/u;
 const IDENT = /^[A-Za-z0-9][A-Za-z0-9_-]*$/u;
 
@@ -50,7 +66,7 @@ export function scenePackagesAtCommit(git: GitRead, commit: string, ref: string)
   const candidates = grep(name, [`${WORLDS}/sim-world-${world}.yaml`, `${WORLDS}/packs/${world}/`]);
   if (candidates === null) return { error: `git grep failed reading world ${world} packs at ${commit.slice(0, 12)}` };
   const packPaths = [...new Set([...(show(shardPath) !== null ? [shardPath] : []), ...candidates.filter((p) => p.endsWith('.yaml'))])];
-  const rows: Array<{ id: string; packages: unknown; file: string }> = [];
+  const rows: Array<{ id: string; packages: unknown; module: unknown; file: string }> = [];
   const shardScenes: string[] = [];
   for (const path of packPaths) {
     const text = show(path);
@@ -60,7 +76,7 @@ export function scenePackagesAtCommit(git: GitRead, commit: string, ref: string)
     if (!doc || doc.world !== world || !Array.isArray(doc.scenarios)) return { error: `pack ${path} is not a world ${world} pack at ${commit.slice(0, 12)}` };
     for (const row of doc.scenarios as Array<Record<string, unknown> | null>) {
       if (!row || typeof row.id !== 'string') return { error: `pack ${path} has a row without an id` };
-      rows.push({ id: row.id, packages: row.packages, file: path });
+      rows.push({ id: row.id, packages: row.packages, module: row.module, file: path });
       if (path === shardPath) shardScenes.push(row.id);
     }
   }
@@ -83,6 +99,7 @@ export function scenePackagesAtCommit(git: GitRead, commit: string, ref: string)
       if (git(['cat-file', '-e', `${commit}:${dir}/package.json`]).status !== 0) return { error: `${row.id} declares ${dir} but ${dir}/package.json is not in ${commit.slice(0, 12)} (${row.file})` };
       out.add(dir);
     }
+    if (typeof row.module === 'string' && show(`${PAGES_DIR}/package.json`) !== null && loadsAPage(show, row.module)) out.add(PAGES_DIR);
   }
   return { packages: [...out].sort() };
 }

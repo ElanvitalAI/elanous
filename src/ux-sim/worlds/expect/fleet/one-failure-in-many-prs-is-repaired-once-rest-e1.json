@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ONE-FAILURE-IN-MANY-PRS-IS-REPAIRED-ONCE-REST-E1": {
+      "expect": "green",
+      "reason": "Two pull requests touching one failed test share one repair after the file lane clears.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

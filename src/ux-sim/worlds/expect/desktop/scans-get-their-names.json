@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/SCANS-GET-THEIR-NAMES": {
+      "expect": "green",
+      "greenSince": "SCANS-GET-THEIR-NAMES",
+      "reason": "The partial action asks before model reading, previews text-verified names, rejects unsupported fields and distinguishes unreadable and textless files. Renaming and undo are not yet implemented."
+    }
+  }
+}

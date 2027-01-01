@@ -58,6 +58,7 @@ triage:
   same_failure_again_hours: 6 # DIRECTOR 12-24: then one more try, or as soon as another build runs: the cause may have been our own tool
   lead_batch_size: 5
   lead_waiting_max: 6                # PR-LEAD goals that may stand in the fleet's line at once while other goals wait there; 0 = only into free room
+  conflict_repair_waiting_max: 6     # Reopened conflict repairs allowed in the conductor line at once; 0 = no reopening
   on_main_closes_max: 20             # closes by its lines on main, or of one commit opened twice, until somebody read them; 0 = none
   cleanup_stale_hours: 12
   room_max_age_min: 30

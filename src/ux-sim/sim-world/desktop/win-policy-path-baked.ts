@@ -6,9 +6,10 @@
 // is a failed row with its cause and «Fix»; «Fix» checks this computer again and the run goes on.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, resolve, win32 } from 'node:path';
+import { parse as parseYaml } from 'yaml';
 import { FirstRunSetup, parseFirstRunPolicy, type Detected, type SetupDeps } from '../../../../apps/desktop/src/first-run-setup.js';
 import { createWindowsHost } from '../../../../apps/desktop/src/first-run-win.js';
 import type { SimWorldScenario } from '../types.js';
@@ -27,7 +28,7 @@ function tree(dir: string, source: string, policyText?: string): void {
   writeFileSync(join(dir, 'graphs/policies/shell-profiles.yaml'), policyText ?? readFileSync(join(repo, 'graphs/policies/shell-profiles.yaml'), 'utf8'));
   // WIN-PWSH7-CHILD-FIRST: the module also embeds (bundle) or reads (plain Node) the pwsh runtime lock beside it.
   copyFileSync(join(repo, 'graphs/policies/win-pwsh-runtime.lock.yaml'), join(dir, 'graphs/policies/win-pwsh-runtime.lock.yaml'));
-  symlinkSync(join(repo, 'node_modules'), join(dir, 'node_modules'), 'dir'); // the `yaml` package the plain-Node branch needs
+  symlinkSync(join(repo, 'node_modules'), join(dir, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir'); // the `yaml` package the plain-Node branch needs
 }
 
 const plantedPolicy = () => readFileSync(join(repo, 'graphs/policies/shell-profiles.yaml'), 'utf8')
@@ -42,7 +43,7 @@ const legacyOf = (run: Run) => (JSON.parse(run.stdout.trim()) as { legacy: strin
  * policy it embedded in all three.
  */
 export async function relocatedBundlePolicy(node: string, source = join(repo, 'src/platform/win-powershell-child.cjs'), parent = tmpdir()): Promise<{ baked: boolean; deleted: Run; planted: Run; garbage: Run }> {
-  const root = mkdtempSync(join(parent, 'win-policy-baked-'));
+  const root = realpathSync(mkdtempSync(join(parent, 'win-policy-baked-')));
   try {
     const build = join(root, 'build-host');
     tree(build, source);
@@ -50,9 +51,13 @@ export async function relocatedBundlePolicy(node: string, source = join(repo, 's
     const out = join(root, 'out');
     const result = await Bun.build({ entrypoints: [join(build, 'entry.mjs')], outdir: out, target: 'node' });
     assert.equal(result.success, true);
-    const baked = readFileSync(join(out, 'entry.js'), 'utf8').includes(join(build, 'src/platform'));
+    const bakedDir = join(build, 'src/platform');
+    const bundleText = readFileSync(join(out, 'entry.js'), 'utf8');
+    const baked = bundleText.includes(bakedDir) || bundleText.includes(JSON.stringify(bakedDir).slice(1, -1));
     const installed = join(root, 'Programs', 'Elanous', 'resources', 'app-dist');
     mkdirSync(installed, { recursive: true });
+    // Mirror apps/desktop/package.json ("type": "module") so plain Node loads the ESM bundle regardless of Node version or ancestor package.json.
+    writeFileSync(join(installed, 'package.json'), '{"type":"module"}\n');
     renameSync(join(out, 'entry.js'), join(installed, 'main.js'));
     const run = (): Run => { const r = spawnSync(node, [join(installed, 'main.js')], { encoding: 'utf8', cwd: root }); return { status: r.status, stdout: r.stdout, stderr: r.stderr }; };
     const baked_policy = join(build, 'graphs/policies/shell-profiles.yaml');
@@ -70,7 +75,7 @@ export async function relocatedBundlePolicy(node: string, source = join(repo, 's
 
 /** Branch 2: plain unbundled Node beside the policy file (repository · npm postinstall) reads THAT file. */
 export function plainNodePolicy(node: string, parent = tmpdir()): Run {
-  const root = mkdtempSync(join(parent, 'win-policy-plain-'));
+  const root = realpathSync(mkdtempSync(join(parent, 'win-policy-plain-')));
   try {
     tree(root, join(repo, 'src/platform/win-powershell-child.cjs'), plantedPolicy());
     const r = spawnSync(node, ['-e', `const child = require(${JSON.stringify(join(root, 'src/platform/win-powershell-child.cjs'))}); ${LEGACY}`], { encoding: 'utf8', cwd: root });
@@ -145,10 +150,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // branch 3 · a relocated bundle: the embedded policy even when the baked folder holds another or broken policy
     const parent = ctx.universeRoot || tmpdir();
     const c1 = await relocatedBundlePolicy(node, undefined, parent);
+    const canonical = parseYaml(readFileSync(join(repo, 'graphs/policies/shell-profiles.yaml'), 'utf8'));
+    const expectedLegacy = win32.join('C:\\Windows', canonical.profiles.powershell.locations[0].path);
     assert.equal(c1.baked, true, 'the bundler still bakes the build folder — the fix must not depend on it');
     for (const [name, run] of Object.entries({ deleted: c1.deleted, planted: c1.planted, garbage: c1.garbage })) {
+      assert.equal(run.status, 0, `${name}: expected Node exit 0 with embedded policy; observed exit ${run.status}${run.stderr.includes('ENOENT') ? ' (ENOENT)' : ''}`);
       assert.equal(run.status, 0, `${name}: ${run.stderr}`);
       assert.match(legacyOf(run), /System32\\WindowsPowerShell/, name);
+      assert.equal(legacyOf(run), expectedLegacy, `${name}: relocated Node bundle must use the canonical embedded policy`);
     }
     // branch 2 · plain unbundled Node: the file beside the module
     const plain = plainNodePolicy(node, parent);

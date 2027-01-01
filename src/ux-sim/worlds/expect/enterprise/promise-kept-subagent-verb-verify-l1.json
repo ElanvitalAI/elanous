@@ -4,7 +4,7 @@
     "enterprise/PROMISE-KEPT-SUBAGENT-VERB-VERIFY-L1": {
       "expect": "green",
       "greenSince": "2026-12-26",
-      "reason": "Ordinary L1 verify produces receipts from one pinned read-only snapshot and refuses writes."
+      "reason": "Ordinary verify requests return pinned L1 review receipts from one shared read-only snapshot and refuse writes."
     }
   }
 }

@@ -107,12 +107,13 @@ globalThis.fetch = (url, init) => relay.handle(new Request(url, init));
     return { ok: false, reason: 'tree-cli', diff: JSON.stringify({ exitCode: cli.exitCode, stdout: cli.stdout, stderr: cli.stderr }) };
   }
   const installed = readFileSync(join(hostHome, '.local', 'share', 'elanous', 'bin', 'elanous'), 'utf8');
-  const overlay = readFileSync(join(hostHome, '.config', 'elanous', 'grant-relay.yaml'), 'utf8');
+  const overlay = readFileSync(join(hostHome, '.elanous', 'grant-relay.yaml'), 'utf8');
   const unit = readFileSync(join(hostRoot, 'etc', 'systemd', 'system', 'elanous-grant-relay.service'), 'utf8');
   const caddy = readFileSync(join(hostRoot, 'etc', 'caddy', 'elanous-sites', 'grant-relay.caddy'), 'utf8');
   const caddyMain = readFileSync(join(hostRoot, 'etc', 'caddy', 'Caddyfile'), 'utf8');
   const actions = readFileSync(join(hostRoot, 'actions'), 'utf8');
   if (installed !== 'installed' || !overlay.includes(`public_base: https://${domain}`) || !unit.includes('grant serve') ||
+      !unit.includes(`Environment=ELANOUS_GRANT_RELAY_LOCAL=${hostHome}/.elanous/grant-relay.yaml`) ||
       !caddy.includes('reverse_proxy') || !caddyMain.includes('\nimport /etc/caddy/elanous-sites/*.caddy\n') ||
       !actions.includes('systemctl enable --now elanous-grant-relay.service') || !actions.includes('systemctl reload caddy.service')) {
     return { ok: false, reason: 'host-artifacts', diff: JSON.stringify({ installed, overlay, unit, caddy, caddyMain, actions }) };

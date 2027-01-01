@@ -62,7 +62,7 @@ describe('registry P2 arbiter 집행', () => {
     h.write('abc');                                  // 기본 actor='human'
     expect(writes).toEqual(['abc']);
     expect(log.mock.calls.filter(([category, event]) => category === 'pty.control' && event === 'write'))
-      .toEqual([['pty.control', 'write', { ptyId: h.id, actor: 'human', mode: 'write', bytes: 3 }]]);
+      .toEqual([['pty.control', 'write', { ptyId: h.id, actor: 'human', mode: 'write' }]]);
     log.mockRestore();
     unregisterPty(h.id);
   });

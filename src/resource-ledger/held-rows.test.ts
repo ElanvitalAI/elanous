@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { appendFileSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { compactPolicyPath, compactResourceLedger, parseCompactPolicy } from './compact.js';
 import { join } from 'node:path';
 import { ledgerTestRoot } from '../ux-sim/sim-world/ops/ledger-test-root.js';
@@ -13,6 +13,13 @@ import type { WorldActorEvent } from './world-ledger-events.js';
 const scratch = ledgerTestRoot();
 const at = '2026-01-01T00:00:00.000Z';
 const row = (meta: Record<string, unknown>, time = at): WorldActorEvent => ({ event: 'world-actor', at: time, by: 'loop:heal/readiness', actor: { id: 'host:sim', kind: 'host', mode: 'owner', meta } });
+/** One allocation that ended long ago: a compaction moves its three rows. */
+const who = { kind: 'seat', id: 'SIM', source: 'env:ELANOUS_TRACK', chain: [] };
+const allocation = [
+  { event: 'alloc.reserve', at, id: 'old', who, purpose: { kind: 'work' }, resource: { type: 'llm', provider: 'codex' }, amount: {}, ttlMs: 3600000, consumer: 'test' },
+  { event: 'alloc.grant', at, id: 'old', resource: { type: 'llm', provider: 'codex' }, expiresAt: at, mode: 'granted', reason: 'test', alerts: [] },
+  { event: 'alloc.release', at, id: 'old', by: 'test', usage: { basis: 'caller' } },
+];
 
 test('measurement-only updates are held while ledger readers see the latest host', () => {
   const dir = mkdtempSync(join(scratch, 'held-rows-'));
@@ -248,12 +255,6 @@ test('compaction keeps the held file and the overlaid world unchanged', () => {
     const ledger = join(dir, 'events.jsonl');
     recordWorldEventsWith(ledger, () => [row({ load1: 1 })]);
     recordWorldEventsWith(ledger, () => [row({ load1: 2 }, '2026-01-01T00:01:00.000Z')]);
-    const who = { kind: 'seat', id: 'SIM', source: 'env:ELANOUS_TRACK', chain: [] };
-    const allocation = [
-      { event: 'alloc.reserve', at, id: 'old', who, purpose: { kind: 'work' }, resource: { type: 'llm', provider: 'codex' }, amount: {}, ttlMs: 3600000, consumer: 'test' },
-      { event: 'alloc.grant', at, id: 'old', resource: { type: 'llm', provider: 'codex' }, expiresAt: at, mode: 'granted', reason: 'test', alerts: [] },
-      { event: 'alloc.release', at, id: 'old', by: 'test', usage: { basis: 'caller' } },
-    ];
     appendFileSync(ledger, allocation.map(event => `${JSON.stringify(event)}\n`).join(''));
     const now = new Date('2026-12-06T06:00:00.000Z');
     const before = readWorldView(ledger, now), held = readHeldRows(ledger);
@@ -263,6 +264,56 @@ test('compaction keeps the held file and the overlaid world unchanged', () => {
     expect(readHeldRows(ledger)).toEqual(held);
     expect(readWorldView(ledger, now)).toEqual(before);
     expect(foldWorld(readResourceLedgerShared(ledger), now)).toEqual(before);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a failure right after the exchange loses no row, says so, and the next run puts the held rows in place', () => {
+  for (const meanwhile of ['nothing', 'a newer measurement', 'a small ledger'] as const) {
+    const dir = mkdtempSync(join(scratch, 'held-exchange-'));
+    try {
+      const ledger = join(dir, 'events.jsonl'), now = new Date('2026-12-06T06:00:00.000Z');
+      recordWorldEventsWith(ledger, () => [row({ load1: 1, diskFreeGb: 9 })]);
+      recordWorldEventsWith(ledger, () => [row({ load1: 2, diskFreeGb: 8 }, '2026-01-01T00:01:00.000Z')]);
+      const old = allocation.map(event => JSON.stringify(event));
+      appendFileSync(ledger, [...old, old[0]].map(line => `${line}\n`).join(''));   // one row stands twice
+      const lines = (file: string) => readFileSync(file, 'utf8').split('\n').filter(Boolean);
+      const before = lines(ledger).sort(), held = readHeldRows(ledger);
+      expect(held).toHaveLength(1);
+      const policy = { ...parseCompactPolicy(readFileSync(compactPolicyPath(), 'utf8')), minBytes: 0 };
+      const broken = compactResourceLedger(ledger, policy, now, { exchanged: () => { throw new Error('disk full'); } });
+      expect(broken).toMatchObject({ outcome: 'compacted', heldRows: 'not written', why: 'exchanged, held rows not written: disk full', movedRows: 4 });
+      expect(lines(broken.segment!)).toHaveLength(4);
+      expect([...lines(broken.segment!), ...lines(ledger)].sort()).toEqual(before);   // each row as often as before
+      expect(readHeldRows(ledger)).toEqual(held);   // readers see them while they wait
+      const newer = meanwhile === 'a newer measurement';
+      if (newer) recordWorldEventsWith(ledger, () => [row({ load1: 3 }, '2026-01-01T00:02:00.000Z')]);
+      const next = compactResourceLedger(ledger, meanwhile === 'a small ledger' ? { ...policy, minBytes: 1e9 } : policy, now);
+      expect(next).toMatchObject({ outcome: meanwhile === 'a small ledger' ? 'skipped' : 'nothing', heldRows: 'written' });
+      expect(readWorldView(ledger, now).actors[0]!.meta).toMatchObject({ load1: newer ? 3 : 2, diskFreeGb: 8 });
+      expect([...lines(broken.segment!), ...lines(ledger)].sort()).toEqual(before);
+      expect(readdirSync(dir).filter(name => name.includes('.next') || name.includes('.tmp'))).toEqual([]);
+      expect(compactResourceLedger(ledger, policy, now).heldRows).toBeUndefined();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+test('held rows that cannot be prepared stop the run before the exchange: the ledger stays the same file', () => {
+  const dir = mkdtempSync(join(scratch, 'held-prepare-'));
+  try {
+    const ledger = join(dir, 'events.jsonl'), now = new Date('2026-12-06T06:00:00.000Z');
+    recordWorldEventsWith(ledger, () => [row({ load1: 1 })]);
+    recordWorldEventsWith(ledger, () => [row({ load1: 2 }, '2026-01-01T00:01:00.000Z')]);
+    appendFileSync(ledger, allocation.map(event => `${JSON.stringify(event)}\n`).join(''));
+    const state = () => [readFileSync(ledger, 'utf8'), statSync(ledger).ino, readHeldRows(ledger)];
+    const before = state(), blocked = `${ledger}.held.json.next`;
+    const policy = { ...parseCompactPolicy(readFileSync(compactPolicyPath(), 'utf8')), minBytes: 0 };
+    const report = compactResourceLedger(ledger, policy, now, { beforeLock: () => mkdirSync(blocked) });   // a folder there: the write fails for real
+    expect(report.outcome).toBe('error');
+    expect(state()).toEqual(before);
+    expect(readdirSync(join(dir, 'archive'))).toEqual([]);
+    rmSync(blocked, { recursive: true });
+    expect(compactResourceLedger(ledger, policy, now)).toMatchObject({ outcome: 'compacted', heldRows: 'written', movedRows: 3 });
+    expect(readHeldRows(ledger)).toEqual(before[2] as WorldActorEvent[]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

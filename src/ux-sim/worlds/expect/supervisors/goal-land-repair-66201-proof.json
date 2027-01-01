@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66201-PROOF": {
+      "expect": "green",
+      "reason": "PR #66201 staged-absent and unmatched pathspec handling works alongside main's staged rename and commit-failure handling.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

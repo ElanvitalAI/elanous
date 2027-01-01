@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-61764-PROOF": {
+      "expect": "green",
+      "reason": "Removed studio files are shown on the named computer and restored through the real market path.",
+      "greenSince": "2026-12-31 REBUILD-PR-61764-PROOF"
+    }
+  }
+}

@@ -1,6 +1,7 @@
 import { directoryLease } from '../version/directory-lease.js';
 import { holdService } from '../process/service-hold.js';
 import { getElanousConfigDir } from '../elanous-config-dir.js';
+import { tryAdvisoryFileLock } from '../storage/advisory-file-lock.js';
 import { installedCopy, ownBunToMoveTo } from '../nexus/install/own-bun.js';
 import { compiledCliPolicy } from '../version/compiled-cli-build.js';
 import { writePs1File } from '../platform/win-ps1-write.js';
@@ -16,6 +17,7 @@ import { defaultServicePlistPath } from '../hq/transfer.js';
 import { readPwaBuildMarkerCommit, staticExportProblem } from './pwa-build.js';
 import { spawnWindowsPowerShell, userShell, type ShellAdapterDeps } from '../platform/default-shell.js';
 import { loadOnboardingPolicy } from './doctor-onboarding.js';
+import type { DoctorContract } from './doctor-contract.js';
 import { envLiteral } from '../platform/env-literal.js';
 import { elanousStateRoot } from '../autopilot/state-paths.js';
 import { getUserConfig } from '../user-config/reader.js';
@@ -332,7 +334,36 @@ async function kickDocsIndexAfterInstall(result: SelfUpdateResult, prefix: strin
 
 /** DOCTOR-CONTRACT-CLI-TRIGGER (T3): 새 판이 깔렸으면 그 판의 `bin/elanous doctor --upgrade --json` 을 분리 자식으로 «시작»만 한다 —
  *  차이 판단은 새 판 자식이 자기 계약으로 한다(구판 계약으로 미리 거르지 않음 · 차이 없으면 자식이 바로 끝남) · 실패해도 갱신 결과는 바뀌지 않는다(다음 데몬 기동 T2 가 잇는다). */
-export interface DoctorUpgradeHook { configDir?: string; spawn?: (command: string, args: string[]) => Promise<void>; live?: boolean; exists?: (path: string) => boolean }
+export interface DoctorUpgradeHook {
+  configDir?: string;
+  spawn?: (command: string, args: string[]) => Promise<void>;
+  live?: boolean;
+  platform?: NodeJS.Platform;
+  exists?: (path: string) => boolean;
+  /** Contract read from the newly installed release; tests use this to stand in for its shipped module. */
+  contract?: DoctorContract;
+}
+
+async function installedDoctorContract(prefix: string, hook: DoctorUpgradeHook): Promise<DoctorContract | undefined> {
+  if (hook.contract) return hook.contract;
+  const roots = [join(prefix, 'current')];
+  try {
+    const record = JSON.parse(readFileSync(join(prefix, 'install.json'), 'utf8')) as { versionDir?: unknown };
+    if (typeof record.versionDir === 'string') roots.unshift(resolve(prefix, record.versionDir));
+  } catch { /* the child remains the authority when the install record is unavailable */ }
+  for (const root of roots) {
+    for (const extension of ['.ts', '.js']) {
+      const modulePath = join(root, 'src', 'cli', `doctor-contract${extension}`);
+      if (!existsSync(modulePath)) continue;
+      try {
+        const module = await import(modulePath) as { loadDoctorContract?: () => DoctorContract };
+        if (module.loadDoctorContract) return module.loadDoctorContract();
+      } catch { /* an unreadable new contract must not be hidden by the old release */ }
+    }
+  }
+  return undefined;
+}
+
 export async function kickDoctorUpgradeAfterInstall(result: SelfUpdateResult, prefix: string, kick?: (prefix: string) => void | Promise<void>,
   hook: DoctorUpgradeHook = {}): Promise<void> {
   if (result.exitCode !== 0 || !result.installedVersion) return;
@@ -342,11 +373,13 @@ export async function kickDoctorUpgradeAfterInstall(result: SelfUpdateResult, pr
       import('./doctor-contract-kick.js'), import('../knowledge/docs-index-refresh.js'), import('../elanous-config-dir.js')]);
     const command = join(prefix, 'bin', 'elanous');
     if (!(hook.exists ?? existsSync)(command)) return;
-    // the installing process is the OLD release: the new release's own contract decides what is pending (#47783 r1 must ②)
-    await kickDoctorUpgrade('after-update', { configDir: hook.configDir ?? getElanousConfigDir(), precheck: false,
-      ...(hook.live !== undefined ? { live: hook.live } : {}),
+    // The installer is the OLD release. When the NEW contract is readable, precheck it here so an up-to-date install launches no child;
+    // if it is not readable, leave the decision to the new child rather than letting the old contract hide a new difference.
+    const contract = await installedDoctorContract(prefix, hook);
+    await kickDoctorUpgrade('after-update', { configDir: hook.configDir ?? getElanousConfigDir(), ...(contract ? { contract } : { precheck: false }),
+      ...(hook.live !== undefined ? { live: hook.live } : {}), ...(hook.platform !== undefined ? { platform: hook.platform } : {}),
       spawnDetached: args => (hook.spawn ?? defaultSpawnDetached)(command, [...args]) });
-  } catch { /* 계약 이행 킥 실패가 갱신을 막지 않는다 — 데몬 기동이 잇는다 */ }
+  } catch { /* contract/kick failure never changes the update result — daemon start retries it */ }
 }
 
 /** 갱신 함수가 끝나기 전에 걸어 둔 색인 킥(spawn 시작)을 기다린다 — CLI 가 process.exit 하기 전에 자식이 떠 있게. */
@@ -769,6 +802,22 @@ export function installDevBuild(_checkout: string, commit: string, deps: DevInst
   }
 }
 
+/** RAIL-WAIT-TRAIN-MERGE-IDLE: the rail waits for a merge before it builds, and the build takes minutes, so the switch can fall into the
+ *  next merge. It waits once more here, and the train is kept out only while `run` runs. A machine without a train has no lock file and
+ *  waits for nothing; a merge that does not end within the limit does not stop the install. */
+export function switchBetweenMerges(lockFile: string, run: () => void, limitMs = 30_000 /* not-policy: the same limit as the rail's own wait */): 'no-train' | 'between' | 'limit' {
+  if (!existsSync(lockFile)) { run(); return 'no-train'; }
+  const deadline = Date.now() + limitMs;
+  let unlock: (() => void) | null = null;
+  try {
+    // wait-reason: one merge attempt holds the lock; the kernel drops it when its holder ends.
+    while (!(unlock = tryAdvisoryFileLock(lockFile)) && Date.now() < deadline) Bun.sleepSync(50);
+  } catch (error) { debug.log('self-update', 'merge-lock-unreadable', { lockFile, error: String(error) }); }
+  if (!unlock) debug.log('self-update', 'switch-beside-a-merge', { lockFile, limitMs });
+  try { run(); } finally { unlock?.(); }
+  return unlock ? 'between' : 'limit';
+}
+
 function installLocked(root: string, commit: string, deps: DevInstallDeps, receipt: string, stage: string) {
   const sha12 = commit.trim().toLowerCase().slice(0, 12);
   if (!/^[0-9a-f]{12}$/.test(sha12)) throw new Error(`dev 설치 커밋이 12자가 아님: ${commit}`);
@@ -850,12 +899,16 @@ function installLocked(root: string, commit: string, deps: DevInstallDeps, recei
   };
   // ps1-encoding: not-ps1 version install JSON
   writeFileSync(join(root, versionDir, 'install.json'), `${JSON.stringify(record, null, 2)}\n`);
+  // ps1-encoding: not-ps1 self-update receipt JSON
   writeFileSync(receipt, JSON.stringify(record, null, 2) + '\n');
   if (staged) {
     try { deps.compileAhead?.(root, versionName); } catch (error) { debug.log('compiled-cli', 'before-switch-failed', { versionName, error: String(error) }); }
-    relinkInstallCurrent(root, versionName);
   }
-  renameSync(receipt, join(root, 'install.json'));
+  // Everything slow is done: only the switch itself and its record stand between two merges.
+  switchBetweenMerges(process.env.LAND_TRAIN_LOCK ?? join(elanousStateRoot(), 'land-graph', 'land.lk'), () => {
+    if (staged) relinkInstallCurrent(root, versionName);
+    renameSync(receipt, join(root, 'install.json'));
+  });
   return { versionName, versionDir, previous, record, pwa };
 }
 
@@ -1314,6 +1367,10 @@ function startedThroughCurrent(dir: string, entries: ReadonlyArray<{ name: strin
   return [...held];
 }
 
+/** When a version was made. Its changed date says nothing: each compile deletes `compiled/` from every other version, and on 12-29 01:29 that made 49 old
+ *  versions of one spot young again (64 kept, 47 GB). A disk that keeps no birth time tells the changed date. */
+const madeAt = (s: { birthtimeMs: number; mtimeMs: number; ctimeMs: number }): number => s.birthtimeMs > 0 ? s.birthtimeMs : Math.max(s.mtimeMs, s.ctimeMs);
+
 /**
  * OLD-INSTALLS-GO: a dev install on a server without a Nexus never cleaned up (minim5, 12-24: 204 versions, 370 GB). It keeps this version, the one
  * before it, the newest proven one that is here, every one younger than `keepHours`, and every one a process uses. The oldest go first, `most` a time.
@@ -1322,7 +1379,7 @@ export function pruneDevVersions(plan: { current: string; previous: string; prov
   listProcesses?: ProcessListing, scanProcess?: ProcessScan, through?: ProcessListing, processState?: ProcessState, recheck = false, remove?: (path: string) => void): VersionPruneOutcome {
   const deadline = plan.deadline ?? Infinity;
   const entries = readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory() && VERSION_DIR_NAME.test(d.name))
-    .map((d) => { const s = statSync(join(dir, d.name)); return { name: d.name, at: Math.max(s.mtimeMs, s.ctimeMs), born: s.birthtimeMs }; });
+    .map((d) => { const s = statSync(join(dir, d.name)); return { name: d.name, born: madeAt(s) }; });
   const all = entries.map((e) => e.name), none = (skipped: string): VersionPruneOutcome => ({ removed: [], kept: all, skipped });
   if (!all.includes(plan.current) || !all.includes(plan.previous)) return none('this version or the one before it is not in the folder');
   const proven = plan.proven.filter((sha) => /^[0-9a-f]{40}$/.test(sha)).map((sha) => all.find((name) => name.endsWith(`-${sha.slice(0, 12)}`))).find((name) => name !== undefined);
@@ -1330,17 +1387,17 @@ export function pruneDevVersions(plan: { current: string; previous: string; prov
   const held = startedThroughCurrent(dir, entries, Date.now(), through);
   if (!held) return none('the processes could not be read');
   const young = (plan.now ?? Date.now()) - plan.keepHours * 3_600_000;
-  const old = entries.filter((e) => ![plan.current, plan.previous, proven, ...held].includes(e.name) && e.at < young).sort((a, b) => a.at - b.at);
+  const old = entries.filter((e) => ![plan.current, plan.previous, proven, ...held].includes(e.name) && e.born < young).sort((a, b) => a.born - b.born);
   // One that a process uses must not take the place of one that can go.
   const valid = recheck ? (name: string) => {
     const record = readInstallRecord(dirname(dir));
     if (versionDirName(record?.versionDir) !== plan.current || versionDirName(record?.previous) !== plan.previous) return false;
     const fresh = readdirSync(dir, { withFileTypes: true }).filter(d => d.isDirectory() && VERSION_DIR_NAME.test(d.name))
-      .map(d => { const s = statSync(join(dir, d.name)); return { name: d.name, at: Math.max(s.mtimeMs, s.ctimeMs), born: s.birthtimeMs }; });
+      .map(d => { const s = statSync(join(dir, d.name)); return { name: d.name, born: madeAt(s) }; });
     const proof = plan.proven.filter(sha => /^[0-9a-f]{40}$/.test(sha)).map(sha => fresh.find(e => e.name.endsWith(`-${sha.slice(0, 12)}`))?.name).find(Boolean);
     const inUse = startedThroughCurrent(dir, fresh, Date.now(), through);
     return !!proof && !!inUse && ![plan.current, plan.previous, proof, ...inUse].includes(name)
-      && !!fresh.find(e => e.name === name && e.at < (plan.now ?? Date.now()) - plan.keepHours * 3_600_000);
+      && !!fresh.find(e => e.name === name && e.born < (plan.now ?? Date.now()) - plan.keepHours * 3_600_000);
   } : undefined;
   return pruneUnusedVersions(dir, { removed: old.map((e) => e.name), kept: all.filter((name) => !old.some((e) => e.name === name)) }, listProcesses, scanProcess, processState, plan.most, deadline, valid, remove);
 }
@@ -1883,15 +1940,19 @@ async function runReleaseUpdateCore(options: ReleaseUpdateOptions, deps: Release
   };
   if (isTailnet(source) && !isTailnet(base)) return fail(2, '내부 설치본을 공개 기준으로 바꾸지 않는다');
   const windows = (deps.os ?? platform()) === 'win32';
+  let checkedVersion: string | null = null;
   if (!version) {
     let installed: string | null = null;
     try {
       const raw: unknown = JSON.parse(readFileSync(join(prefix, 'install.json'), 'utf8'));
-      if (typeof raw === 'object' && raw !== null && 'version' in raw && typeof raw.version === 'string') {
-        installed = normalizeReleaseSemver(raw.version);
+      if (typeof raw === 'object' && raw !== null && 'version' in raw && raw.version != null && raw.version !== '') {
+        installed = typeof raw.version === 'string' ? normalizeReleaseSemver(raw.version) : null;
+        if (!installed) return fail(1, 'Cannot determine the installed version; leaving the installation unchanged.');
       }
     } catch { /* missing or unreadable install.json */ }
     const offered = installed ? await resolveLatestReleaseVersion(base, windows, deps) : null;
+    checkedVersion = offered;
+    if (installed && !offered) return fail(1, 'Cannot determine the latest release; leaving the installed version unchanged.');
     if (installed && offered && Bun.semver.order(offered, installed) < 0) {
       const locale = detectLocale(deps.env ?? process.env);
       return fail(2, locale === 'ko'
@@ -1969,7 +2030,7 @@ async function runReleaseUpdateCore(options: ReleaseUpdateOptions, deps: Release
   } catch { /* shadow observation cannot change the install decision */ }
   try { debug.log('self-update.rail-safe', 'shadow', railSafe); } catch { /* shadow observation never changes update decisions */ }
   try {
-    const env = envLiteral({ ELANOUS_VERSION: version ?? '', ELANOUS_INSTALL_SOURCE: '', ELANOUS_RELEASE_BASE: base });
+    const env = envLiteral({ ELANOUS_VERSION: version ?? checkedVersion ?? '', ELANOUS_INSTALL_SOURCE: '', ELANOUS_RELEASE_BASE: base });
     let install: ReturnType<typeof run>;
     if (windows) {
       // WIN-UPDATE-FILE-LOCK: verify the Windows daemon stopped within the policy budget before touching any file.
@@ -2111,6 +2172,12 @@ function installPrefixForCliRoot(cliRoot: string, exists: (path: string) => bool
   return basename(parent) === 'versions' && exists(join(resolve(parent, '..'), 'install.json')) ? resolve(parent, '..')
     : basename(holder) === 'current' && exists(join(parent, 'install.json')) ? parent
     : exists(join(holder, 'install.json')) ? holder : null;
+}
+
+function isDesktopOwned(cliRoot: string, exists: (path: string) => boolean, readText: (path: string) => string = (p) => readFileSync(p, 'utf8')): boolean {
+  const prefix = installPrefixForCliRoot(cliRoot, exists);
+  try { return !!prefix && JSON.parse(readText(join(prefix, 'install.json'))).owner === 'desktop-app'; }
+  catch { return false; }
 }
 
 /** Output only; never uses a title to decide whether to install. */
@@ -2399,10 +2466,7 @@ export async function runUpdateForInstallation(
     //   ⇒ source 가 http(s) 면 릴리스 · 로컬 경로면 그 체크아웃으로 git 갱신 · 못 읽으면 멈춘다(추측하지 않는다).
     const source = readInstallSource(cliRoot, exists, deps.readText);
     // New desktop installs explicitly record ownership; older bundled installs recorded only the package path.
-    const prefix = installPrefixForCliRoot(cliRoot, exists);
-    let appOwned = false;
-    try { appOwned = !!prefix && JSON.parse((deps.readText ?? ((p: string) => readFileSync(p, 'utf8')))(join(prefix, 'install.json'))).owner === 'desktop-app'; } catch { /* unknown ownership is not proof */ }
-    if (appOwned) {
+    if (isDesktopOwned(cliRoot, exists, deps.readText)) {
       const result: SelfUpdateResult = { exitCode: 0, installedVersion: null, decision: null, restarted: false,
         reason: 'Update from the app: Elanous → Check for Updates… / 앱에서 업데이트: Elanous → 업데이트 확인…' };
       const out = deps.checkout?.out ?? console;
@@ -2576,7 +2640,8 @@ async function runSelfUpdateCore(options: SelfUpdateOptions, deps: SelfUpdateDep
       const stalePwaOut = presentPwaOut && pwaMarker !== head.stdout.trim() && (pwaMarker !== '' || servablePwaOut);
       const hadPwaOut = stalePwaOut && servablePwaOut;
       let carryInstalledPwa = false;
-      if (!options.skipPwaBuild && (!presentPwaOut || stalePwaOut)) {
+      // ONE-FINISHED-PACKAGE: a given package brings this commit's screen; install.sh checks it and refuses a wrong one.
+      if (!options.skipPwaBuild && !process.env.ELANOUS_INSTALL_PACKAGE && (!presentPwaOut || stalePwaOut)) {
         const commit = head.stdout.trim().slice(0, 12);
         const started = Date.now();
         let ok = false;
@@ -2881,7 +2946,7 @@ export async function runUpdateThroughRailLedger(
   if (!options.from && !options.catchUp && !options.auto) {
     const cliRoot = resolve(deps.cliRoot ?? resolve(import.meta.dir, '../..'));
     const source = readInstallSource(cliRoot, deps.exists ?? existsSync, deps.readText);
-    if (isDesktopAppInstallSource(source)) return runUpdateForInstallation(options, deps);
+    if (isDesktopOwned(cliRoot, deps.exists ?? existsSync, deps.readText) || isDesktopAppInstallSource(source)) return runUpdateForInstallation(options, deps);
   }
   const { liveRailDoor } = await import('../kit/stage-ledger/rail-live.js');
   const kind = selfUpdateLedgerKind(options);

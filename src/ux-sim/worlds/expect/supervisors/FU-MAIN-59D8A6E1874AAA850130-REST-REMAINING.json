@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-59D8A6E1874AAA850130-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-59D8A6E1874AAA850130-REST-REMAINING",
+      "reason": "The Node entry tests actually run, and both package commands map to the real launcher."
+    }
+  }
+}

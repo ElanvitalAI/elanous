@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/CONNECT-BOTS-HOME": {
+      "expect": "green",
+      "reason": "The Bots page creates a writer and controls bot turn admission.",
+      "greenSince": "2026-12-30",
+      "productFiles": ["apps/pwa/src/app/bots/page.tsx"]
+    }
+  }
+}

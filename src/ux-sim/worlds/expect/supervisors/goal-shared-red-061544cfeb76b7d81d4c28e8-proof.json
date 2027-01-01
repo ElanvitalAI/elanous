@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-061544CFEB76B7D81D4C28E8-PROOF": {
+      "expect": "green",
+      "reason": "Authenticated HTTP and chat runtime return identical JSON from isolated release, decision, seat and context ledgers with no cross-ledger leak.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

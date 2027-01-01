@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-DAY-REHEARSAL-BY-ITSELF": {
+      "expect": "green",
+      "greenSince": "GUEST-DAY-REHEARSAL-BY-ITSELF",
+      "reason": "The real device door and runner carry all 25 fictional guest sentences, while completion cleanup removes rehearsal requests, book entries and drawings and leaves concurrent real work alone."
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-63889-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "A measured full disk must prevent office clone creation."
+    },
+    "supervisors/GOAL-FU-RECOVERY-68BC83DE5012288482BB-22263-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The recovery proof must measure and refuse a full disk."
+    }
+  }
+}

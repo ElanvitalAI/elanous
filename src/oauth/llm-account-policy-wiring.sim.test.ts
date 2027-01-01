@@ -11,7 +11,7 @@ import { setOverride } from '../kit/resource-facts/llm-override.js';
 import { recordLlmPolicyEvent } from '../resource-ledger/resource-ledger.js';
 import { readCodexCreditAccounts } from './codex-credit-accounts.js';
 import { resolveCodexQuotaPolicy } from './codex-quota-policy.js';
-import { accountPolicyVeto } from '../llm-route/route-store.js';
+import { accountDemoted, accountPolicyVeto } from '../llm-route/route-store.js';
 import { llmAccountsViewYaml } from '../kit/resource-facts/llm-pack.js';
 
 // LLM-ROUTING-POLICY-PACK: the repo pack = graphs/policies/llm/ — its llm-accounts view as one scratch file
@@ -103,6 +103,15 @@ describe('chain · route veto · child chain', () => {
     expect(accountPolicyVeto({ provider: 'codex', accounts: ['default'], engine: 'terra', model: 'gpt-6.1-terra', cost: 'credits' })).toContain('openai-codex:default skipped');
     expect(readCodexCreditAccounts(() => undefined).names).toEqual(['default']);
     expect(llmAccountDecision().accounts.find(a => a.account === 'default')!.rotateAtPercent).toBe(0);
+  });
+  test('demote: only a word of a person or the guardian puts an account last, and it is no veto', () => {
+    const route = (...accounts: string[]) => ({ provider: 'codex', accounts, engine: 'terra', model: 'gpt-6.1-terra', cost: 'subscription' as const });
+    expect(accountDemoted(route('fourth'))).toBe(false);
+    setOverride({ by: 'OP', scope: 'openai-codex:fourth', action: 'demote', why: 'slow answers' });
+    expect([accountDemoted(route('fourth')), accountDemoted(route('team')), accountDemoted(route('team', 'fourth')), accountDemoted(route())]).toEqual([true, false, false, false]);
+    expect(accountPolicyVeto(route('fourth'))).toBeNull();
+    setOverride({ by: 'OP', scope: 'openai-codex:fourth', action: 'skip', why: 'out for a while' });
+    expect(accountPolicyVeto(route('fourth'))).toContain('skipped');
   });
   test('a policy leaving no step: effectiveFallbackChain = [] (never the legacy default)', () => {
     writeFileSync(join(dir, 'overlay.yaml'), 'fallback: [codex-credits]\nproviders:\n  openai-codex:\n    accounts:\n      default: { credits: false }\n');

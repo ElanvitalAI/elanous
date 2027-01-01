@@ -7,7 +7,8 @@ import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { parse as parseYaml } from 'yaml';
 import { availableParallelism, loadavg } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { overMemory } from '../land-graph/check-box.js';
+import { checkBox, overMemory, type CheckBox } from '../land-graph/check-box.js';
+import { loadLandChecksPolicy } from '../land-graph/land-checks-remote.js';
 import { debug } from '../debug/log.js';
 import { scenePackageInstallLine } from '../ux-sim/sim-world/scene-packages.js';
 import { SPAWN_SYNC_MAX_BUFFER } from '../util/spawn-sync-output.js';
@@ -198,7 +199,16 @@ export function decideGateDispatch(input: { flags: Pick<GateRemoteFlags, 'remote
 export const SLOT_DIR = '/tmp/elanous-gate-remote-slots';
 const BUSY = '__GATE_REMOTE_BUSY';
 const HEARTBEAT = '__GATE_REMOTE_HEARTBEAT=';
-interface SupervisorPolicy { wall_limit_seconds: number; ready_attempts: number; ready_interval_seconds: number; poll_interval_seconds: number; term_grace_seconds: number; cleanup_margin_seconds: number }
+/** The exit code of the notice reader that means «read, and its time is long past». Any other code = the notice stands. */
+const NOTICE_IS_PAST = 42;
+/** A run's stderr line when its server holds a «being taken away» notice whose time is long past: `<marker><host>`. */
+export const NOTICE_PAST = '__GATE_REMOTE_NOTICE_PAST=';
+/** The server a run named as holding such a leftover notice, or null. */
+export function noticePastHost(stderr: string): string | null {
+  const m = new RegExp(`^${NOTICE_PAST}(\\S*)$`, 'mu').exec(stderr);
+  return m ? m[1] || 'unknown' : null;
+}
+interface SupervisorPolicy { wall_limit_seconds: number; ready_attempts: number; ready_interval_seconds: number; poll_interval_seconds: number; term_grace_seconds: number; cleanup_margin_seconds: number; notice_past_seconds: number }
 const supervisorPolicy = (parseYaml(readFileSync(join(import.meta.dir, 'gate-remote-supervise.policy.yaml'), 'utf8')) as { production: SupervisorPolicy }).production;
 if (!supervisorPolicy || Object.values(supervisorPolicy).some(value => typeof value !== 'number' || !Number.isFinite(value) || value <= 0) || !Number.isSafeInteger(supervisorPolicy.ready_attempts)) throw new Error('invalid gate remote supervisor policy');
 const REMOTE_RUN_LIMIT_SECONDS = supervisorPolicy.wall_limit_seconds;
@@ -233,7 +243,7 @@ export function hostSlotScript(cap: number, dir = SLOT_DIR, tools: readonly Slot
  *  a silent test is running; runOnRemote removes only these transport lines from the tool's stderr. */
 export function remoteSupervisorScript(
   limitSeconds = REMOTE_RUN_LIMIT_SECONDS,
-  timing: { pollIntervalSeconds?: number; termGraceSeconds?: number; readyAttempts?: number; readyIntervalSeconds?: number; cleanupMarginSeconds?: number } = {},
+  timing: { pollIntervalSeconds?: number; termGraceSeconds?: number; readyAttempts?: number; readyIntervalSeconds?: number; cleanupMarginSeconds?: number; noticePastSeconds?: number } = {},
 ): string {
   const limit = Number.isSafeInteger(limitSeconds) && limitSeconds > 0 ? limitSeconds : REMOTE_RUN_LIMIT_SECONDS;
   const pollInterval = Number.isFinite(timing.pollIntervalSeconds) && (timing.pollIntervalSeconds ?? 0) > 0 ? timing.pollIntervalSeconds! : SUPERVISOR_POLL_INTERVAL_SECONDS;
@@ -241,6 +251,7 @@ export function remoteSupervisorScript(
   const readyAttempts = Number.isSafeInteger(timing.readyAttempts) && (timing.readyAttempts ?? 0) > 0 ? timing.readyAttempts! : supervisorPolicy.ready_attempts;
   const readyInterval = Number.isFinite(timing.readyIntervalSeconds) && (timing.readyIntervalSeconds ?? 0) > 0 ? timing.readyIntervalSeconds! : supervisorPolicy.ready_interval_seconds;
   const margin = Number.isFinite(timing.cleanupMarginSeconds) && (timing.cleanupMarginSeconds ?? 0) > 0 ? timing.cleanupMarginSeconds! : supervisorPolicy.cleanup_margin_seconds;
+  const noticePast = Number.isFinite(timing.noticePastSeconds) && (timing.noticePastSeconds ?? 0) > 0 ? timing.noticePastSeconds! : supervisorPolicy.notice_past_seconds;
   const grace = Math.min(termGrace, limit / 4);
   const cleanupMargin = Math.min(margin, limit / 4);
   const workBudget = limit - grace - cleanupMargin;
@@ -293,6 +304,12 @@ export function remoteSupervisorScript(
     // Shell job-death diagnostics must stay out of the remote RC transport.
     '} 2>/dev/null',
     'timeout() { : > "$W/supervisor-timeout"; stop_child; exit 124; }',
+    // A-NOTICE-LONG-PAST-STOPS-NOTHING (1 January: on msb1 a «park» notice of 31 December 10:25, gone by 10:30, was never taken
+    // away because the command that wrote it was cut. For 20 hours every check there ended «interrupted» within three minutes:
+    // 510 checks of six kinds.) A machine that still runs this long after it should be gone is not being taken away. A notice
+    // without a readable time stands as before. Only the one exit code that means «read, and long past» lets the run go on: no perl
+    // (127), no Time::Local (2), a file that cannot be opened, any other failure = the notice stands, so a real one is never missed.
+    `notice_stands() { [ -s "$HOME/.elanous/spot/notice.json" ] || return 1; perl -MTime::Local -e 'local $/; open(my $f, "<", $ARGV[0]) or exit 0; my $t = <$f>; exit 0 unless $t =~ /"goneBy"\\s*:\\s*"(\\d{4})-(\\d\\d)-(\\d\\d)T(\\d\\d):(\\d\\d):(\\d\\d)/; exit(time - timegm($6, $5, $4, $3, $2 - 1, $1) > $ARGV[1] ? ${NOTICE_IS_PAST} : 0)' "$HOME/.elanous/spot/notice.json" ${noticePast}; [ $? -eq ${NOTICE_IS_PAST} ] && return 1; return 0; }`,
     'finish_worker() { [ ! -f "$W/supervisor-timeout" ] || timeout; rc=$(cat "$W/worker-rc"); stop_child; trap - HUP INT TERM EXIT; exit "$rc"; }',
     'trap \'[ ! -f "$W/supervisor-timeout" ] || timeout; : > "$W/supervisor-infra"; stop_child; exit 125\' HUP INT TERM',
     'trap \'stop_child\' EXIT',
@@ -364,7 +381,9 @@ export function remoteSupervisorScript(
     '[ ! -f "$W/supervisor-timeout" ] || timeout',
     'if [ "$ready" -eq 0 ] && kill -0 "$child" 2>/dev/null; then : > "$W/supervisor-infra"; stop_child; exit 125; fi',
     'while kill -0 "$child" 2>/dev/null; do',
-    '  if [ -s "$HOME/.elanous/spot/notice.json" ]; then : > "$W/infra_interrupted"; stop_child; exit 125; fi',
+    '  if notice_stands; then : > "$W/infra_interrupted"; stop_child; exit 125; fi',
+    // a notice that is long past stops nothing; the run says once that it lies there
+    `  if [ -s "$HOME/.elanous/spot/notice.json" ] && [ ! -f "$W/notice-past" ]; then : > "$W/notice-past"; printf "\\n${NOTICE_PAST}%s\\n" "$(hostname 2>/dev/null)" >&2 || true; fi`,
     '  if [ -f "$W/worker-rc" ]; then finish_worker; fi',
     '  if ! has_time "$(remaining_time)"; then timeout; fi',
     '  if ! kill -0 "$GATE_REMOTE_SSH_SHELL" 2>/dev/null; then : > "$W/supervisor-infra"; stop_child; exit 125; fi',
@@ -510,13 +529,16 @@ export interface RemoteRunOptions {
   /** Files the remote run needs from this machine (e.g. the private export redaction table): sent over ssh stdin, written
    *  mode 600 inside the scratch directory, exposed to the tool via `env`, removed with it. Never on argv. */
   payloadFiles?: PayloadFile[];
+  /** REMOTE-RUN-HAS-ITS-BOX: absent = the memory box of every other check (land-checks-remote.yaml slots) · null = none, for a gate
+   *  that spreads its own shards over the server's free memory. */
+  box?: CheckBox | null;
 }
 
 export interface PayloadFile { env: string; content: string }
 export type RemoteArgv = string[] | ((sha: (ref: string) => string) => string[]);
 
 /** Build the remote shell script (exported for tests). Every setup failure ends in an INFRA marker, the tool's rc in an RC marker. */
-export function remoteScript(input: { mirror: string; commit: string; fetchShas: string[]; mainSha?: string; argv: string[]; installPwa: boolean; installPackages?: readonly string[]; stableCheckout?: boolean; payloadFiles?: PayloadFile[]; repositoryIdentity?: string; hostCap?: number; slotDir?: string; runLimitSeconds?: number }): string {
+export function remoteScript(input: { mirror: string; commit: string; fetchShas: string[]; mainSha?: string; argv: string[]; installPwa: boolean; installPackages?: readonly string[]; stableCheckout?: boolean; payloadFiles?: PayloadFile[]; repositoryIdentity?: string; hostCap?: number; slotDir?: string; runLimitSeconds?: number; box?: CheckBox | null }): string {
   const mirror = input.mirror.startsWith('~/') ? `"$HOME"/${quote(input.mirror.slice(2))}` : quote(input.mirror);
   const fetches = input.fetchShas.map((sha) => `refs/elanous/gate/${sha}:refs/elanous/gate/${sha}`).join(' ');
   const payloads = (input.payloadFiles ?? []).filter((file) => /^[A-Z_][A-Z0-9_]*$/.test(file.env));
@@ -529,6 +551,8 @@ export function remoteScript(input: { mirror: string; commit: string; fetchShas:
   const ghRepo = githubRepository(input.repositoryIdentity);
   const ghRepoEnv = ghRepo ? `GH_REPO=${quote(ghRepo)} ` : '';
   const repositoryIdentityEnv = input.repositoryIdentity ? `ELANOUS_GATE_REPOSITORY_IDENTITY=${quote(input.repositoryIdentity)} ` : '';
+  const BOX = '__GATE_REMOTE_BOX__';
+  if (input.box?.program.split('\n').includes(BOX)) throw new Error('memory box contains its delimiter');
   // One brace group: sh parses the whole script off stdin before running anything, so no child can swallow the rest of it.
   // The work itself is written to "$W/run.sh" and runs under a host slot lock.
   const RUN = '__GATE_REMOTE_RUN__';
@@ -582,7 +606,8 @@ export function remoteScript(input: { mirror: string; commit: string; fetchShas:
     ...(input.installPackages ?? []).map(scenePackageInstallLine),
     // A scratch universe: the remote run never touches the host's operational ~/.elanous state.
     'mkdir -p "$W/state" || infra scratch',
-    `${payloadEnv}${ghRepoEnv}${repositoryIdentityEnv}ELANOUS_STATE_DIR="$W/state" ELANOUS_GATE_REMOTE_CHILD=1 ${input.argv.map(quote).join(' ')} </dev/null`,
+    // The box asks the server's own memory book, so the scratch universe is set inside it.
+    `${input.box ? `sh "$W/box" ${input.box.args.map(quote).join(' ')} env ` : ''}${payloadEnv}${ghRepoEnv}${repositoryIdentityEnv}ELANOUS_STATE_DIR="$W/state" ELANOUS_GATE_REMOTE_CHILD=1 ${input.argv.map(quote).join(' ')} </dev/null`,
     // The marker always starts on its own line, whatever the tool's stderr ended with; the parser strips that newline.
     `rc=$?; printf '\\n%s%s\\n' '${RC}' "$rc" >&2; printf '%s\\n' "$rc" > "$W/result-rc" 2>/dev/null || :`,
     'exit 0',
@@ -616,6 +641,7 @@ export function remoteScript(input: { mirror: string; commit: string; fetchShas:
     'command -v perl >/dev/null 2>&1 && command -v ps >/dev/null 2>&1 || infra supervisor-tool',
     'GATE_REMOTE_SSH_SHELL=$$; export GATE_REMOTE_SSH_SHELL',
     ...payloadLines,
+    ...(input.box ? [`cat > "$W/box" <<'${BOX}' || infra box`, input.box.program.replace(/\n$/, ''), BOX] : []),
     `cat > "$W/run.sh" <<'${RUN}' || infra run-script`,
     ...work,
     RUN,
@@ -766,7 +792,7 @@ export function prepareRemoteRun(opts: RemoteRunOptions, runner: GateRemoteRunne
   const push: ExecResult = rest.length ? pushGateRefs(runner, { repo: opts.repo, host: opts.host, mirror: opts.mirror, pushTarget, shas: rest }) : { rc: 0, stdout: '', stderr: '' };
   if (push.rc !== 0 || push.error) return { kind: 'infra', stage: 'push', rc: push.rc, stderr: push.stderr || push.error || '', reason: `push-failed rc=${push.rc}: ${(push.stderr || push.error || '').trim().split('\n').slice(-2).join(' | ')}` };
   const sshTimeoutMs = opts.timeoutMs ?? 120 * 60_000;
-  const script = remoteScript({ mirror: opts.mirror, commit, fetchShas: shas, mainSha, argv, installPwa: opts.installPwa ?? false, ...(opts.installPackages?.length ? { installPackages: opts.installPackages } : {}), stableCheckout: opts.stableCheckout, payloadFiles: opts.payloadFiles, repositoryIdentity, hostCap: opts.hostCap, slotDir: opts.slotDir,
+  const script = remoteScript({ mirror: opts.mirror, commit, fetchShas: shas, mainSha, argv, installPwa: opts.installPwa ?? false, ...(opts.installPackages?.length ? { installPackages: opts.installPackages } : {}), stableCheckout: opts.stableCheckout, payloadFiles: opts.payloadFiles, repositoryIdentity, box: detached ? null : opts.box === undefined ? checkBox(loadLandChecksPolicy().slots) : opts.box, hostCap: opts.hostCap, slotDir: opts.slotDir,
     runLimitSeconds: Math.min(REMOTE_RUN_LIMIT_SECONDS, Math.max(1, Math.floor((detached ? sshTimeoutMs : sshTimeoutMs - 30_000) / 1000))) });
   return { kind: 'prepared', script, commit, sshTimeoutMs, started };
 }
@@ -808,6 +834,7 @@ export function decodeRemoteRun(run: SshResult, commit: string, host: string, ms
   const tail = /^\n__GATE_REMOTE_RC=(\d{1,3})\n$/.exec(stderrBytes.subarray(marker).toString('utf8'));
   const rc = tail ? Number(tail[1]) : NaN;
   if (!(rc >= 0 && rc <= 255)) return { kind: 'infra', stage: 'rc-unparsed', rc: run.rc, stderr: stderrText, reason: 'rc-unparsed' };
+  if (over && rc === 125) return { kind: 'infra', stage: 'memory', rc, stderr: stderrText, reason: over }; // the box inside the run
   if (stepWasKilled({ exit: rc })) return { kind: 'infra', stage: 'killed', rc, stderr: stderrText, reason: `remote-killed (exit ${rc})` };
   // The tool's stderr is exactly what came before the marker line.
   return { kind: 'ran', rc, stdout: stdoutBytes, stderr: stderrBytes.subarray(0, marker), commit, host, ms };
@@ -1150,7 +1177,7 @@ export async function dispatchHeavyCheck(opts: DispatchOptions, deps: DispatchDe
     let outcome: RemoteRunOutcome;
     for (;;) {
       try {
-        outcome = runOnRemote({ repo: opts.repo, host, mirror: settings.mirror, argv: opts.remoteArgv, refs: opts.refs, ...(opts.commit !== undefined ? { commit: opts.commit } : {}), installPwa: opts.installPwa, payloadFiles: opts.payloadFiles, stableCheckout: opts.stableCheckout, hostCap }, deps.runner);
+        outcome = runOnRemote({ repo: opts.repo, host, mirror: settings.mirror, argv: opts.remoteArgv, refs: opts.refs, ...(opts.commit !== undefined ? { commit: opts.commit } : {}), installPwa: opts.installPwa, payloadFiles: opts.payloadFiles, stableCheckout: opts.stableCheckout, box: null, hostCap }, deps.runner);
       } catch (error) {
         outcome = { kind: 'infra', reason: `exception: ${error instanceof Error ? error.message : String(error)}` };
       }

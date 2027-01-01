@@ -2,9 +2,10 @@
 // before and after the reviewer runs. Pure.
 //   • a PR with main merged into it → the reviewed diff is merge-base(base, head)..head (`eln self review` does this
 //     itself since REVIEW-ACCEPT-MERGE-MAIN; no refusal here);
-//   • a delta re-review whose diff is over the reviewer budget → not a refusal: a full re-review of the PR's own change
+//   • a delta re-review whose diff is over the reviewer budget, or whose base is no longer valid → a full re-review of the PR's own change, once
 //     (a true range-diff path in `self review` is a follow-up; until then the full review is the honest fallback);
 //   • the PR head moved while the reviewer ran → the result is not a verdict for the new head: re-queue, never record.
+import { refusalWantsFull } from '../kit/review-loop/full-request.js';
 
 export type ReviewDiffPath = 'full' | 'merge-base' | 'delta' | 'full-rereview';
 export interface ReviewStartFacts {
@@ -48,7 +49,7 @@ export function judgeReviewEnd(f: ReviewEndFacts): { action: ReviewEndAction; wh
     return { action: 'record', why: `verdict ${r.verdict ?? '?'} for ${f.headAtStart.slice(0, 12)}` };
   }
   if (r?.refusal && /head.*(?:changed|mismatch)|identity/u.test(`${r.refusal} ${r.deltaRefusal ?? ''}`)) return { action: 'requeue', why: `identity refusal ${r.refusal} — re-queued` };
-  if (r?.refusal && /delta-diff-over/u.test(r.deltaRefusal ?? '')) return { action: 'retry-full', why: `delta over budget (${r.deltaRefusal}) — full re-review` };
+  if (r?.refusal && refusalWantsFull(r.refusal)) return { action: 'retry-full', why: `${/delta-diff-over/u.test(r.deltaRefusal ?? '') ? 'delta over budget' : r.refusal} (${r.deltaRefusal ?? 'no reason given'}) — full re-review` };
   if (r?.refusal) return { action: 'stop', why: `reviewer refused before the model: ${r.refusal}${r.deltaRefusal ? ` (${r.deltaRefusal})` : ''}` };
   return { action: 'retry-other-route', why: f.text.trim().split('\n').slice(-1)[0]?.slice(0, 200) || 'no result' };
 }

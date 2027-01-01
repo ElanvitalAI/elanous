@@ -88,7 +88,7 @@ export function RunsListPanel({
       <div className="flex items-center gap-2 border-b border-border px-3 py-2">
         <History className="h-3.5 w-3.5 text-text-tertiary" />
         <span className="text-xs font-medium">Recent runs</span>
-        <span className="text-[10px] text-text-tertiary">({counts.all})</span>
+        <span className="text-[11px] text-text-tertiary">({counts.all})</span>
         <div className="ml-auto flex items-center gap-1">
           {(['all', 'running', 'done', 'failed', 'orphaned'] as StatusFilter[]).map((f) => (
             <FilterChip
@@ -138,7 +138,7 @@ function FilterChip({
     <button
       type="button"
       onClick={onClick}
-      className={`rounded-md px-1.5 py-0.5 text-[10px] transition-colors ${
+      className={`rounded-md px-1.5 py-0.5 text-[11px] transition-colors ${
         active ? 'bg-primary/15 text-primary ring-1 ring-primary/30' : 'text-text-tertiary hover:bg-surface-elevated'
       }`}
     >
@@ -172,7 +172,7 @@ function RunRow({
             <GitBranch className="h-3 w-3 shrink-0 text-text-tertiary" />
             <span className="truncate font-medium">{run.workflowName}</span>
           </div>
-          <div className="flex items-center gap-2 text-[9px] text-text-tertiary">
+          <div className="flex items-center gap-2 text-[11px] text-text-tertiary">
             <span className="font-mono">{run.runId.slice(0, 22)}</span>
             <span>·</span>
             <span>{formatAge(run.startedAt)}</span>
@@ -185,7 +185,7 @@ function RunRow({
           </div>
         </div>
         <span
-          className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-medium uppercase ring-1 ${STATUS_TONE[run.status]}`}
+          className={`shrink-0 rounded px-1.5 py-0.5 text-[11px] font-medium uppercase ring-1 ${STATUS_TONE[run.status]}`}
         >
           {STATUS_LABEL[run.status]}
         </span>

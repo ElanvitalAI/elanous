@@ -503,7 +503,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     await mountSpaceInsideShell({
       userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Electron/37.2.0 Chrome/138.0.0.0 Safari/537.36',
       snapshot,
-      async runChecks({ doc, act, settle }) {
+      async runChecks({ doc, window, act, settle }) {
+        // The palette chip is shown in Full view; exercise the shell's real view switch.
+        await act(() => { window.dispatchEvent(new window.Event('elanous:desktop-view-toggle')); });
+        await settle();
         const header = doc.querySelector('header');
         const rawRailLinks = [...doc.querySelectorAll('aside nav a')].map((a) => a.getAttribute('href') ?? '');
         const railLinks = rawRailLinks.map((href) => href.replace(/^\/app(?=\/)/, '').replace(/\/+$/, '').split('?')[0]!.replace(/\/+$/, ''));

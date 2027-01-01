@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DESIGN-PICTURES-MANY": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The shipped board page takes several dropped pictures over the real board door: upright, beside each other, one undo, refusals named, iPhone photos with and without a reader."
+    }
+  }
+}

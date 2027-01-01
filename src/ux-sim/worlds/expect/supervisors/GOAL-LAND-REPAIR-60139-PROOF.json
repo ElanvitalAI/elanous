@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-60139-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-60139",
+      "reason": "Both merged browser behaviors pass; a same-head green receipt permits landing, while merge conflict, focused failure, and stale receipt are refused."
+    }
+  }
+}

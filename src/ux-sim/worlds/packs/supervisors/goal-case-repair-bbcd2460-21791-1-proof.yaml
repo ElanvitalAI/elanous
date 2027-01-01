@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-CASE-REPAIR-BBCD2460-21791-1-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-case-repair-bbcd2460-21791-1-proof.ts

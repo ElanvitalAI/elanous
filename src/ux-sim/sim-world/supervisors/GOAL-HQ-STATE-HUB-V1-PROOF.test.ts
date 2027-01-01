@@ -7,12 +7,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { agentHome } from '../../../loop-agent/memory.js';
 import { readAgents } from '../../../kit/supervisor-index/owners.js';
-import { prodInstanceRoot } from '../../../instance/resolve.js';
 import { spawnElanousSync } from '../../../instance/spawn-elanous.js';
 import { liveHqGatePolicy } from '../../../kit/hq-query-gate/index.js';
 
 test('HQ-STATE-HUB-V1 | internal reads, incremental feed, fresh CLI parity, loss of nexus', async () => {
-  const home = mkdtempSync(join(tmpdir().length > 60 ? '/tmp' : tmpdir(), 'hub-')), root = prodInstanceRoot(home);
+  const home = mkdtempSync(join(tmpdir().length > 60 ? '/tmp' : tmpdir(), 'hub-')), root = join(home, 'state');
   mkdirSync(join(root, 'els'), { recursive: true });
   mkdirSync(join(root, 'cos'));
   // A never-ticked row derives "since" from the wall clock. Pin every row to a real tick.
@@ -27,6 +26,8 @@ test('HQ-STATE-HUB-V1 | internal reads, incremental feed, fresh CLI parity, loss
   // Keep the synthetic ELS socket alive after the HTTP listener stops. The sync caller blocks this test thread.
   const host = Bun.spawn([process.execPath, '-e', `
     import { handleHqQuery } from './src/kit/hq-query-gate/serve.ts';
+    import { setElanousConfigDir } from './src/elanous-config-dir.ts';
+    setElanousConfigDir(process.env.ELANOUS_STATE_DIR, 'flag');
     import { elsSocketPath } from './src/els/protocol.ts';
     Bun.listen({unix:elsSocketPath(), socket:{data(s) {
       s.end(JSON.stringify({exitCode:0,message:JSON.stringify({workspaces:[],tabs:[],panes:[]})})+'\\n');
@@ -51,7 +52,7 @@ test('HQ-STATE-HUB-V1 | internal reads, incremental feed, fresh CLI parity, loss
       for (const arg of args) url.searchParams.append('a', arg);
       return fetch(url);
     };
-    const run = (args: string[], off = '') => spawnElanousSync(args, { stateDir: root, encoding: 'utf8',
+    const run = (args: string[], off = '') => spawnElanousSync(['--config-dir', root, ...args], { stateDir: root, encoding: 'utf8',
       env: { ...env, ELANOUS_HQ_GATE_OFF: off } });
     for (const args of [['work','claim'], ['decisions','raise'], ['release','checklist','set']])
       expect((await ask(args)).status).toBe(409);

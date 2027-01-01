@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-PWSH-BUNDLED-REVERSION-PROOF": {
+      "expect": "green",
+      "greenSince": "ELAN-ASK-RUN-CF6CDC89-2489-4A0D-BC32-2CFFF62DEB68-2",
+      "reason": "The real bundled runtime doctor accepts a valid signature and rejects an absent signature answer."
+    }
+  }
+}

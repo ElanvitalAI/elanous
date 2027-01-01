@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/VAULT-ITEM-SYNC": {
+      "expect": "red",
+      "reason": "Partial proof only: the current service is exercised on two synthetic computers, but the full section 9 contract is not yet measured.",
+      "redReason": "section 9 scenarios 1-13 are not fully measured"
+    }
+  }
+}

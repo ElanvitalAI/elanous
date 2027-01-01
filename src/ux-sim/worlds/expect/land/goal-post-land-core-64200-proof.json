@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-64200-PROOF": {
+      "expect": "green",
+      "greenSince": "POST-LAND-CORE-64200",
+      "reason": "memoryStop goals resume on a larger server alongside unrelated goals while non-memoryStop mass-case goals remain held by same-failure."
+    }
+  }
+}

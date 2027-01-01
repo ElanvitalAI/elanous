@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-63702-PROOF": {
+      "expect": "green",
+      "reason": "Save button edits preview while storing bookings requires confirmation.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

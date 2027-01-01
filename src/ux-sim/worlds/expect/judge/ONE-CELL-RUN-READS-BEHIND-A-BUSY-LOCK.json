@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/ONE-CELL-RUN-READS-BEHIND-A-BUSY-LOCK": {
+      "expect": "green",
+      "greenSince": "ONE-CELL-RUN-READS-BEHIND-A-BUSY-LOCK",
+      "reason": "A one-cell run of the judge answers from the saved rows while another program holds their lock; an unknown pull request stays unknown."
+    }
+  }
+}

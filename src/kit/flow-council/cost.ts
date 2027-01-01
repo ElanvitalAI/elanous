@@ -9,7 +9,7 @@ import { elanousStateRoot } from '../../autopilot/state-paths.js';
 import { openTriggerRegistry, requestFire } from '../../loops/trigger-registry.js';
 import { raise, type RaiseInput } from '../incident/index.js';
 import { liveIncidentIo, msgStoreMail } from '../incident/live.js';
-import { liveDeps, nodeExecution, nodePlace, readLedger, ledgerReadState, releaseLock, takeLock, type ConductorDeps } from '../fleet-conductor/graph-nodes.js';
+import { liveDeps, nodeExecution, nodePlace, readLedger, ledgerReadState, takeWhole, type ConductorDeps } from '../fleet-conductor/graph-nodes.js';
 import { MINUTE } from '../pipeline-council/index.js';
 import { loadCouncil, tailRows } from '../pipeline-council/node.js';
 import { opsNumber } from '../ops-values/reader.js';
@@ -17,8 +17,8 @@ import type { StageRow } from '../stage-capacity/index.js';
 import type { CostOrder } from './cost-order.js';
 
 const hour = 60 * MINUTE, day = 24 * hour;
-const bytes = loadCouncil().policy.meeting.tail_bytes;
-const tail = <T>(file: string) => existsSync(file) ? tailRows(file, bytes) as T[] : [];
+let tailBytes: number | undefined;
+const tail = <T>(file: string) => existsSync(file) ? tailRows(file, tailBytes ??= loadCouncil().policy.meeting.tail_bytes) as T[] : [];
 const read = <T>(file: string): T | undefined => existsSync(file) ? JSON.parse(readFileSync(file,'utf8')) : undefined;
 type Row = { host: string; at: number; tier: string; rate: number; usd: number; minutes: number; idle: number;
   slotMinutes: number; harvests: number; greens: number; lands: number; churn: number };
@@ -179,8 +179,9 @@ export function costTick(root: string, now: number, period: number, stages: read
   if (acting) { writeFileSync(file+'.tmp',JSON.stringify(state)); renameSync(file+'.tmp',file); }
   let action = 'observe';
   if (acting && (impl.length && backlog || pregate.length && waiting('pregate'))) {
-    if (impl.length && verified && binding?.id !== 'pregate' && takeLock(d).ok) {
-      try { nodeExecution(d); action = nodePlace(d).outcome; } finally { releaseLock(d); }
+    const lock = impl.length && verified && binding?.id !== 'pregate' ? takeWhole(d) : null;
+    if (lock?.ok) {
+      try { nodeExecution(d); action = nodePlace(d).outcome; } finally { lock.done(); }
     }
     if (action !== 'placed') {
       const db = openTriggerRegistry(root);

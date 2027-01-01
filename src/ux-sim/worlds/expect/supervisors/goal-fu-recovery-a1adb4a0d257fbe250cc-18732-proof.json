@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-A1ADB4A0D257FBE250CC-18732-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The registered phone scene runs the real screen-entry approval path."
+    }
+  }
+}

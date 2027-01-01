@@ -57,6 +57,19 @@ function world(summary: string, work: boolean) {
 const DONE = 'work done\nCHILD_RESULT CELL pr=none head=abc\nCAPSULE_SHIP CELL branch=fleet/cell head=abc';
 const SPLIT = 'spans several areas\nCHILD_RESULT CELL pr=none head=abc needs-decompose several areas\nCAPSULE_SHIP CELL branch=fleet/cell head=abc';
 
+test('HQ stores the newly published branch and finished commit in its ship receipt', async () => {
+  const w = world(DONE, true);
+  const finished = git(w.checkout, 'rev-parse', 'fleet/cell');
+  const occupied = git(w.checkout, 'rev-parse', 'main');
+  git(w.checkout, 'push', '-q', 'origin', 'main:refs/heads/fleet/cell');
+  w.state.gh = null;
+  await w.tick(0);
+  expect(w.goal().ship).toMatchObject({ branch: `fleet/cell-${finished}`, head: finished, pr: 77 });
+  expect(git(w.origin, 'rev-parse', 'refs/heads/fleet/cell')).toBe(occupied);
+  expect(git(w.origin, 'rev-parse', `refs/heads/fleet/cell-${finished}`)).toBe(finished);
+  expect(w.state.made).toBe(1);
+}, 60_000);
+
 test('C1 · HQ without gh spends no try, tells one owner, and the goal ships by itself when gh is back', async () => {
   const w = world(DONE, true), ticks = w.policy.ship.retryMax + 2;
   for (let n = 0; n < ticks; n++) await w.tick(n);

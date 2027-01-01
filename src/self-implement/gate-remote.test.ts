@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
+import { afterAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -21,7 +21,7 @@ const HEAD = 'a'.repeat(40);
 const MAIN = 'b'.repeat(40);
 const dirs: string[] = [];
 const slotDir = () => { const d = mkdtempSync(join(tmpdir(), 'gate-remote-slots-')); dirs.push(d); return d; };
-afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+afterAll(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 
 function fakeRunner(opts: { dirty?: boolean; push?: number; ssh?: SshResult | (() => SshResult); object?: 'commit' | 'tree' | 'missing'; origin?: string } = {}): GateRemoteRunner & { calls: string[][]; scripts: string[] } {
   const calls: string[][] = [];
@@ -57,7 +57,7 @@ const TEST_SUPERVISOR_OUTER_TIMEOUT_MS = 6_000;
 const sink = () => { const out: string[] = []; const err: string[] = []; return { out, err, write: { out: (t: string | Uint8Array) => { out.push(typeof t === 'string' ? t : Buffer.from(t).toString()); }, err: (t: string | Uint8Array) => { err.push(typeof t === 'string' ? t : Buffer.from(t).toString()); } } }; };
 
 // The light pregate runs this suite inside a remote gate child (ELANOUS_GATE_REMOTE_CHILD=1); dispatch tests drop that marker.
-const withoutRemoteChild = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => { const { ELANOUS_GATE_REMOTE_CHILD: _child, ...rest } = env; return rest; };
+const withoutRemoteChild = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => { const { ELANOUS_GATE_REMOTE_CHILD: _child, TSC_BASE_REF: _baseRef, ...rest } = env; return rest; };
 
 describe('live remote spawn transport contracts', () => {
   test.each([
@@ -1571,7 +1571,7 @@ describe('entry-point wiring (spawned, no remote work)', () => {
         meta: { roles: ['gate'], health: 'healthy', registryHealth: 'ready', diskFreeMb: 100000, readiness: { verdict: 'ready', at: new Date().toISOString(), failed: [], passed: ['base', 'gate_runtime', 'root_disk', 'data_disk', 'tailnet_name', 'unheld', 'gate_role', 'gate_mirror', 'pty_spawn', 'impl_role', 'worker_identity'] } } } }) + '\n');
     return path;
   }
-  const run = (args: string[]) => spawnSync('bun', args, { cwd: repoRoot, encoding: 'utf8', env: { ...process.env, NODE_ENV: 'test', ELANOUS_GATE_REMOTE_CHILD: '' } });
+  const run = (args: string[]) => spawnSync('bun', args, { cwd: repoRoot, encoding: 'utf8', env: { ...withoutRemoteChild(process.env), NODE_ENV: 'test' } });
   test('ci-typecheck-changed: --remote and --local are parsed (combined = refused, rc 2); other arguments still refused', () => {
     const both = run(['run', 'scripts/ci-typecheck-changed.ts', '--remote', '--local']);
     expect(both.status).toBe(2);
@@ -1590,18 +1590,25 @@ describe('entry-point wiring (spawned, no remote work)', () => {
     const scratch = slotDir();
     spawnSync('git', ['init', '-q'], { cwd: scratch });
     spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '--allow-empty', '-m', 'init'], { cwd: scratch });
-    // Drop the remote-child marker: when this suite itself runs inside a remote gate, it would (correctly) skip dispatch.
-    const { ELANOUS_GATE_REMOTE_CHILD: _child, ...inherited } = process.env;
-    const env = { ...inherited, NODE_ENV: 'test', ELANOUS_STATE_DIR: join(scratch, '.state') };
+    // Drop remote-gate markers (ELANOUS_GATE_REMOTE_CHILD, TSC_BASE_REF): when this suite runs inside a remote gate,
+    // it would otherwise skip dispatch or resolve the forwarded SHA instead of failing on missing origin/main.
+    const env = { ...withoutRemoteChild(process.env), NODE_ENV: 'test', ELANOUS_STATE_DIR: join(scratch, '.state') };
     mkdirSync(join(env.ELANOUS_STATE_DIR, 'release', 'gate-host-reservations'), { recursive: true });
     mkdirSync(join(scratch, '.elanous-test', 'release', 'gate-host-reservations'), { recursive: true });
     // The CLI writes its test-universe state here on startup; untracked, it would make the preflight stop at dirty-tree first.
     writeFileSync(join(scratch, '.git', 'info', 'exclude'), '.elanous-test/\nlog/\n.state/\n');
-    const tsc = spawnSync('bun', [join(repoRoot, 'scripts/ci-typecheck-changed.ts'), '--remote', 'msb1'], { cwd: scratch, encoding: 'utf8', env });
+    const runTsc = (extraEnv: NodeJS.ProcessEnv = {}) => spawnSync('bun', [join(repoRoot, 'scripts/ci-typecheck-changed.ts'), '--remote', 'msb1'], {
+      cwd: scratch, encoding: 'utf8', env: { ...env, ...extraEnv },
+    });
+    const tsc = runTsc();
     expect(tsc.stderr).toContain('[tsc-gate] ⛔ 원격 판정 실패 원인 [base-env]');
     expect(tsc.stderr).toContain('merge-base(HEAD, origin/main) 을 이 트리에서 풀 수 없다');
     expect(tsc.stderr).toContain('msb1 를 띄우지 않는다');
     expect(tsc.status).toBe(2);
+    const missingBaseSha = runTsc({ TSC_BASE_REF: '6ef0a00577c05a3f67c30343e6a92a1ca14c3ff9' });
+    expect(missingBaseSha.stderr).toContain('[tsc-gate] ⛔ 원격 판정 실패 원인 [base-env]');
+    expect(missingBaseSha.stderr).toContain('TSC_BASE_REF=6ef0a00577c05a3f67c30343e6a92a1ca14c3ff9 를 이 트리에서 sha 로 풀 수 없다');
+    expect(missingBaseSha.status).toBe(2);
     await withFakeBins({ kubectl: { stdout: '{"items":[]}' } }, async (fakeBins) => {
       const { ELANOUS_GATE_REMOTE_CHILD: _child, ...inherited } = fakeBins.env;
       const gate = spawnSync('bun', [join(repoRoot, 'bin/elanous.mjs'), '--test', 'self', 'gate', '--changed', '--base', 'HEAD', '--remote', 'msb1'], {

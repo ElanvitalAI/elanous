@@ -67,17 +67,17 @@ export async function backendForReference(cdp: Cdp, ref: unknown): Promise<numbe
  * DOM.resolveNode receives the approval world's context as well, preserving isolated pinning.
  */
 export function referenceCdp(cdp: Cdp, backendNodeId: number): Cdp {
+  const ownWorld = async (): Promise<number> => {
+    const tree = await cdp('Page.getFrameTree');
+    const frameId = (tree.frameTree as { frame?: { id?: string } } | undefined)?.frame?.id;
+    if (!frameId) throw stale();
+    const world = await cdp('Page.createIsolatedWorld', { frameId, worldName: 'elanous-references', grantUniveralAccess: false });
+    if (typeof world.executionContextId !== 'number') throw stale();
+    return world.executionContextId;
+  };
   const wrapped: Cdp = async (method, params = {}) => {
     if (method !== 'Runtime.evaluate') return cdp(method, params);
-    let contextId = params.contextId;
-    if (contextId === undefined) {
-      const tree = await cdp('Page.getFrameTree');
-      const frameId = (tree.frameTree as { frame?: { id?: string } } | undefined)?.frame?.id;
-      if (!frameId) throw stale();
-      const world = await cdp('Page.createIsolatedWorld', { frameId, worldName: 'elanous-references', grantUniveralAccess: false });
-      contextId = world.executionContextId;
-      if (typeof contextId !== 'number') throw stale();
-    }
+    const contextId = params.contextId ?? await ownWorld();
     const resolved = await cdp('DOM.resolveNode', { backendNodeId, executionContextId: contextId }).catch(error => {
       if (error instanceof BrowserActionError) throw error;
       throw stale();
@@ -102,8 +102,13 @@ export function referenceCdp(cdp: Cdp, backendNodeId: number): Cdp {
       return response;
     } finally { await cdp('Runtime.releaseObject', { objectId }).catch(() => {}); }
   };
+  withoutElement.set(wrapped, async (expression) => cdp('Runtime.callFunctionOn', { executionContextId: await ownWorld(), functionDeclaration: `function () { return (${expression}); }`, returnByValue: true }));
   return bindBrowserReferenceOwner(wrapped, owners.get(cdp) ?? cdp);
 }
+const withoutElement = new WeakMap<Cdp, (expression: string) => Promise<Record<string, unknown>>>();
+/** Reads the world an element was pinned in, also after a press took that element out of the page. */
+export const evaluateBeside = (cdp: Cdp, expression: string): Promise<Record<string, unknown>> =>
+  withoutElement.get(cdp)?.(expression) ?? cdp('Runtime.evaluate', { expression, returnByValue: true });
 export async function prepareBrowserTarget(cdp: Cdp, args: { selector?: unknown; ref?: unknown; position?: unknown }, allowPosition = false): Promise<{ cdp: Cdp; selector: string; backendNodeId?: number; point?: { x: number; y: number } }> {
   if (args.position !== undefined && !allowPosition) throw new BrowserActionError('bad-request', 'Pass exactly one of ref or selector.');
   if ([args.ref, args.selector, args.position].filter(value => value !== undefined).length !== 1) throw new BrowserActionError('bad-request', 'Pass exactly one of ref, selector or position.');
@@ -171,7 +176,12 @@ export async function pictureStamp(cdp: Cdp): Promise<{ stamp: string; viewportW
         if (boxes.length > ${interactionPolicy.screenshot_geometry_nodes}) throw new Error('Page geometry exceeds the screenshot safety limit');
         if (element.shadowRoot) walk(element.shadowRoot);
         if (element.tagName === 'IFRAME' || element.tagName === 'FRAME') {
-          try { const doc = element.contentDocument; if (doc && doc.location.origin === location.origin) walk(doc); } catch {}
+          let doc;
+          try {
+            const child = element.contentDocument;
+            if (child && (child.location.origin === location.origin || (child.location.href === 'about:blank' && child.defaultView.top.location.origin === location.origin))) doc = child;
+          } catch {}
+          if (doc) { boxes.push([doc.defaultView.scrollX, doc.defaultView.scrollY]); walk(doc); }
         }
       }
     };
@@ -215,7 +225,7 @@ export async function backendForPosition(cdp: Cdp, position: unknown): Promise<{
       if (['IFRAME', 'FRAME'].includes(__elanousPointTarget.tagName)) {
         try {
           const doc = __elanousPointTarget.contentDocument;
-          if (!doc || doc.location.origin !== location.origin) return null;
+          if (!doc || !(doc.location.origin === location.origin || (doc.location.href === 'about:blank' && doc.defaultView.top.location.origin === location.origin))) return null;
           const r = __elanousPointTarget.getBoundingClientRect(); x -= r.left + __elanousPointTarget.clientLeft; y -= r.top + __elanousPointTarget.clientTop;
           __elanousPointTarget = doc.elementFromPoint(x, y); continue;
         } catch { return null; }

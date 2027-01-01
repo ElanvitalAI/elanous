@@ -37,7 +37,9 @@ test('eln member connect starts approval and reaches the existing verified TUI c
       output: { log: line => output.push(line), error: line => output.push(line) }, exit: code => exits.push(code) });
     await program.parseAsync(['member', 'connect'], { from: 'user' });
     expect(exits).toEqual([0]);
-    expect(calls).toHaveLength(4);
+    // The last one: this computer asks for the member's keys as soon as it is connected.
+    expect(calls.map(url => new URL(url).pathname)).toEqual(['/v1/members/connect/start', '/v1/members/connect/poll',
+      '/v1/members/app-slot/exchange', '/v1/members/owner', '/v1/member/keys']);
     expect(readdirSync(root)).toEqual(['member-session.json']);
     expect(JSON.parse(readFileSync(join(root, 'member-session.json'), 'utf8'))).toMatchObject({
       sessionToken: 'aps_synthetic_member_a', appSlug: 'member-a-app',

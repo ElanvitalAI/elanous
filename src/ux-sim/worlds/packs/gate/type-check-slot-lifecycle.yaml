@@ -1,0 +1,5 @@
+schema: 1
+world: gate
+scenarios:
+  - id: TYPE-CHECK-SLOT-LIFECYCLE
+    module: src/ux-sim/sim-world/gate/type-check-slot-lifecycle.ts

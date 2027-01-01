@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-4DD2FF4C92-REST-OPEN": {
+      "expect": "green",
+      "reason": "Partial evidence: preview list, protected refs and deletion recovery; approval is not covered.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

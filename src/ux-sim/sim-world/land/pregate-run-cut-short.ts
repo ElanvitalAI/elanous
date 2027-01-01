@@ -1,5 +1,5 @@
-// RUN-CUT-SHORT-IS-NO-GREEN — 12-23 #49665: a timer a test had left ended bun with exit 0 while a later file was still running. The light
-// pregate read the exit code alone, so files that never ran counted as passed. Real: the light pregate script, git, bun test over a small
+// RUN-CUT-SHORT-IS-NO-GREEN — 12-23 #49665: a timer a test had left ended bun with exit 0 while a later test was still running. The light
+// pregate read the exit code alone, so tests that never ran counted as passed. Real: the light pregate script, git, bun test over a small
 // tracked repository. Replaced: the type checker (always passes).
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
@@ -16,11 +16,11 @@ export function lightPregate(root: string, cut: boolean): Said {
   const commit = (say: string) => { git('add', '-A'); git('commit', '-qm', say); return git('rev-parse', 'HEAD'); };
   git('init', '-qb', 'main'); git('config', 'user.name', 'SimKit'); git('config', 'user.email', 'simkit@example.invalid');
   put('scripts/ci-typecheck-changed.ts', 'process.exit(0);\n');
-  put('src/z.test.ts', "import { test } from 'bun:test';\ntest('late', () => {});\n");
+  put('src/z.test.ts', "import { expect, test } from 'bun:test';\ntest('late', () => { expect(1).toBe(1); });\n");
   git('update-ref', 'refs/remotes/origin/main', commit('base'));
-  // the PR brings the test that leaves the timer, so main's own run of the other file ends well
-  put('src/a.test.ts', `import { test } from 'bun:test';\ntest('early', () => { ${cut ? 'setTimeout(() => process.exit(0), 50);' : ''} });\n`);
-  put('src/z.test.ts', "import { test } from 'bun:test';\ntest('late', async () => { await Bun.sleep(1_000); });\n");
+  // Each file runs in its own process, so the timer cuts the test that follows it in the same file; main has no such file.
+  put('src/a.test.ts', `import { expect, test } from 'bun:test';\ntest('early', () => { expect(1).toBe(1); ${cut ? 'setTimeout(() => process.exit(0), 50);' : ''} });\ntest('next', async () => { await Bun.sleep(1_000); expect(1).toBe(1); });\n`);
+  put('src/z.test.ts', "import { expect, test } from 'bun:test';\ntest('late', async () => { await Bun.sleep(1_000); expect(1).toBe(1); });\n");
   commit('pr'); git('checkout', '-q', '--detach');
   let out = '';
   try { out = execFileSync(process.execPath, ['-e', buildPregateLightScript(null)], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
@@ -32,8 +32,9 @@ export function lightPregate(root: string, cut: boolean): Said {
 
 export function redOf(root: string): string | null {
   const whole = lightPregate(root, false), cut = lightPregate(root, true);
-  if (whole.failure !== null || !/across 2 files/u.test(whole.focusedRaw)) return `a run that reached its end is not green: ${JSON.stringify(whole).slice(0, 600)}`;
-  if (/^Ran \d+ tests? across/mu.test(cut.focusedRaw)) return 'the staged run was not cut short';
+  const ends = (said: Said) => said.focusedRaw.match(/^Ran \d+ tests? across 1 file/gmu)?.length ?? 0;
+  if (whole.failure !== null || ends(whole) !== 2) return `a run that reached its end is not green: ${JSON.stringify(whole).slice(0, 600)}`;
+  if (ends(cut) !== 1 || !cut.focusedRaw.includes('(pass) early') || cut.focusedRaw.includes('(pass) next')) return `the staged run was not cut short in its first file: ${cut.focusedRaw.slice(0, 600)}`;
   if (cut.failure !== 'focused' || !cut.focusedBaseline?.error?.includes('did not reach its end')) return `a run cut short with exit 0 counted as passed: ${JSON.stringify(cut).slice(0, 600)}`;
   return null;
 }

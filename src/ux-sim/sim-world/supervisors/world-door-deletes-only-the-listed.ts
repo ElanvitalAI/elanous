@@ -45,7 +45,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(existsSync(boundary), false, 'W1 at 60 minutes may be removed');
       assert.equal(existsSync(locked), true, 'W2 locked remains after expiry');
       const source = readFileSync(new URL('../../../guardian-agent/guardian-cli.ts', import.meta.url), 'utf8');
-      assert.ok(source.includes("import('../kit/reap/listed-first.js')") && source.includes('nowMs, list, githubList'), 'W3 guardian uses existing list guard');
+      // The list is opened in one place since #57095: the door calls the shared reclaim, and that opens the list and passes it on.
+      const shared = readFileSync(new URL('../../../kit/res-organs/world-rows-live.ts', import.meta.url), 'utf8');
+      const reclaim = shared.slice(shared.indexOf('export function runPolicyWorktreeReclaim(')).split('\n}\n')[0]!;
+      assert.ok(source.includes('wl.runPolicyWorktreeReclaim(stateRoot()') && reclaim.includes("require('../reap/listed-first.js')") && reclaim.includes('openDeletionList(') && /\blist\b/.test(reclaim), 'W3 guardian uses existing list guard');
       ctx.recorder.event('guardian-door', { checks: 'C1 W1 W2 W3' });
       return { ok: true };
     } catch (error) { return simWorldFailure(String(error)); }

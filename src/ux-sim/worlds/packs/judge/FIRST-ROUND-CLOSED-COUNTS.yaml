@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: FIRST-ROUND-CLOSED-COUNTS
+    module: src/ux-sim/sim-world/judge/FIRST-ROUND-CLOSED-COUNTS.ts

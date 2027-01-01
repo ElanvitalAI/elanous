@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: BRAIN-REASON-IS-PROBED-AGAIN
+    module: src/ux-sim/sim-world/supervisors/BRAIN-REASON-IS-PROBED-AGAIN.ts

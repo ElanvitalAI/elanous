@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64033-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-64033",
+      "reason": "The guest transport round-trips empty and nonempty files, rejects corrupt or failed reads, and restores the VM snapshot."
+    }
+  }
+}

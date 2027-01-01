@@ -1,0 +1,30 @@
+{
+  "type": "document",
+  "id": "database",
+  "vendor": "gcp",
+  "title": "데이터베이스를 어디에 둘까",
+  "source": "https://docs.cloud.google.com/sql/docs/postgres/introduction",
+  "sources": [
+    {
+      "url": "https://docs.cloud.google.com/sql/docs/postgres/introduction",
+      "read": "2026-12-29T18:53:44Z"
+    },
+    {
+      "url": "https://docs.cloud.google.com/firestore/native/docs/overview",
+      "read": "2026-12-29T18:53:46Z"
+    },
+    {
+      "url": "https://docs.cloud.google.com/sql/docs/postgres/high-availability",
+      "read": "2026-12-29T18:54:23Z"
+    },
+    {
+      "url": "https://docs.cloud.google.com/run/docs/configuring/max-instances",
+      "read": "2026-12-29T18:59:38Z"
+    },
+    {
+      "url": "https://cloud.google.com/firestore/pricing",
+      "read": "2026-12-29T19:04:23Z"
+    }
+  ],
+  "body": "필요: 예약·주문·회원처럼 잃으면 안 되는 표를 저장한다.\n내 컴퓨터: 파일 하나짜리 데이터베이스(SQLite)로 시작하고, 여러 프로그램이 동시에 쓰면 PostgreSQL을 컨테이너로 둔다.\nGoogle Cloud: Cloud SQL의 PostgreSQL이 첫 후보다. 문서 모양의 자료를 여러 기기에 바로바로 맞춰야 하면 Firestore.\n고르는 기준: 표 사이의 관계와 여러 줄을 한꺼번에 고치는 일이 있으면 Cloud SQL. 쓰는 양이 들쭉날쭉하고 관계가 단순하면 Firestore.\n비용을 움직이는 것: Cloud SQL은 켜 둔 시간·크기·저장·백업, 이중화하면 대략 두 벌 값. Firestore는 읽기·쓰기·지우기 횟수와 저장량.\n자주 틀리는 것: 앱이 0으로 줄어드니 데이터베이스도 값이 없다고 본다(Cloud SQL은 켜 둔 동안 계속 든다). 앱 인스턴스가 늘어 접속 수를 넘긴다: 앱의 최대 인스턴스 수와 접속 묶음을 함께 정한다. 이중화를 백업으로 여긴다.\n되돌아오기: Cloud SQL은 표준 PostgreSQL 덤프로 내보낸다. Firestore로 가면 자료 모양을 다시 만들어야 하니 돌아오는 값이 크다.\n결정과 반증: 한 대의 디스크와 매일 백업으로 충분하면 옮기지 않는다."
+}

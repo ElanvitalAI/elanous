@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { formatBrowserJobTable, loadBrowserJobRows, runBrowserJobs, saveBrowserJobRows, type JobBodyAdapter } from './jobs-runner.js';
+import { browserJobsLimits } from './jobs-adapter.js';
 
 test('a successful action without independent evidence is not done', async () => {
   let closed = 0;
@@ -88,4 +89,29 @@ test('Ctrl+C while a box is still being made closes that box when it arrives', a
   arrive();
   await Bun.sleep(0);
   expect(closed).toBe(1);
+});
+
+test('the side-by-side table preserves a measured body and omits unavailable metrics', async () => {
+  const measured: JobBodyAdapter = { async createBox() { return {
+    async perform(_job, _signal, count) { count.step(); count.ask(); },
+    async evidence() { return { summary: 'Project Cedar: 7 open and 3 completed.' }; },
+    async close() {},
+  }; } };
+  const [elanous, aside] = await Promise.all([
+    runBrowserJobs({ body: 'elanous', job: 'summary', limitMs: browserJobsLimits.jobMs, adapter: measured }),
+    runBrowserJobs({ body: 'aside', job: 'summary', limitMs: browserJobsLimits.jobMs, adapter: { unavailableReason: 'browser unavailable', async createBox() { return null; } } }),
+  ]);
+  const tableRow = formatBrowserJobTable([...elanous, ...aside]).split('\n').find(line => line.startsWith('summary |'));
+  expect(tableRow).toMatch(/^summary \| done; \d+ms; 1 steps; 1 asks; result verified \| not measured; browser unavailable$/);
+});
+
+test('an unavailable body is rendered without fake measurements', async () => {
+  const rows = await runBrowserJobs({
+    body: 'aside',
+    job: 'summary',
+    limitMs: browserJobsLimits.jobMs,
+    adapter: { unavailableReason: 'browser unavailable', async createBox() { return null; } },
+  });
+  const summary = formatBrowserJobTable(rows).split('\n').find(line => line.startsWith('summary |'));
+  expect(summary).toBe('summary | not measured | not measured; browser unavailable');
 });

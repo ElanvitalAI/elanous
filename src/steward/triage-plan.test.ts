@@ -155,3 +155,16 @@ test('installed graph names come from both forms, wherever the id stands in the 
     expect([...installedCapabilities(root).graphs].sort()).toEqual(['old-form', 'weave-form']);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test('installed capability inventory is reused for repeated reads of one root', () => {
+  const root = mkdtempSync(join(tmpdir(), 'triage-inventory-cache-'));
+  try {
+    mkdirSync(join(root, 'graphs'));
+    writeFileSync(join(root, 'graphs', 'one.yaml'), 'graph_id: one\n');
+    const first = installedCapabilities(root);
+    writeFileSync(join(root, 'graphs', 'two.yaml'), 'graph_id: two\n');
+    const second = installedCapabilities(root);
+    expect(second).toBe(first);
+    expect([...second.graphs]).toEqual(['one']);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

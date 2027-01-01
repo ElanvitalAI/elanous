@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MISSION-RUN-ONE-PER-GOAL-REST-HQ-ATOMIC-CLAIM-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The HQ relay claim uses an atomic shared goal-and-branch lock; one active claim wins and a competing claim is refused."
+    }
+  }
+}

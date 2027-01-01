@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SWEEP-LAND-STEWARD-ZOMBIE": {
+      "expect": "green",
+      "reason": "Known writers are attributed; historical ticks remain explicitly unknown.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

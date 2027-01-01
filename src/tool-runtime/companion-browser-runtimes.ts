@@ -5,6 +5,8 @@
 // agent what the person must do (start the hub, pair, share the tab, or take the step themselves).
 
 import { pageResult } from '../browser-shared/page-trust.js';
+import { HAND_HELD, handHold } from '../browser-shared/hand-hold.js';
+import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -51,6 +53,7 @@ const ACTION: Record<CompanionBrowserToolName, string> = {
 export async function callCompanion(name: CompanionBrowserToolName, args: Record<string, unknown>): Promise<Record<string, unknown>> {
   const hub = readHubDiscovery(deps.home());
   if (!hub) return { ok: false, code: 'hub-not-running', error: NOT_RUNNING, output: NOT_RUNNING };
+  if (name !== 'companion_browser_state' && handHold(effectiveInstanceRoot()).held) return { ok: false, code: 'refused', error: HAND_HELD, output: HAND_HELD };
   const timeoutMs = parseCompanionPolicy().hub.requestTimeoutMs + 2000;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CHECK-FOLDER-GETS-TODAYS-PACKAGES": {
+      "expect": "green",
+      "greenSince": "CHECK-FOLDER-GETS-TODAYS-PACKAGES",
+      "reason": "The hourly install renews the packages that all check folders of a server share, from the frozen lock file only, never while a check works with them, and says so when a server stays behind."
+    }
+  }
+}

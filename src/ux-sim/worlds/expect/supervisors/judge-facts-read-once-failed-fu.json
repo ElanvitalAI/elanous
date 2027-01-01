@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/JUDGE-FACTS-READ-ONCE-FAILED-FU": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "An expired original is retried after a failed read and scene stamps track world changes."
+    }
+  }
+}

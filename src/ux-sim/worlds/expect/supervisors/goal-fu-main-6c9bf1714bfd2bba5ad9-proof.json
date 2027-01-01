@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-6C9BF1714BFD2BBA5AD9-PROOF": {
+      "expect": "green",
+      "reason": "runAgentMission with codexBackend falls back to legacy home pick when LLM_ACCOUNT_POLICY_PACK points to a non-existent pack file and refuses launch when the pack is unset or exists with null revision (FU-MAIN-6C9BF1714BFD2BBA5AD9).",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

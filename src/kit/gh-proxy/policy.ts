@@ -4,8 +4,12 @@ import { readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
 
+export const WHEN_GRAPHQL_RESTS = 'when_graphql_rests';
+
 export interface GhProxyPolicy {
-  readonly shim: { readonly readCacheSec: number; readonly readCacheWaitSec: number; readonly readCacheMaxBytes: number; readonly readCachePruneSec: number; readonly readCacheTaggedPruneSec: number };
+  readonly shim: { readonly readCacheSec: number; readonly readCacheWaitSec: number; readonly readCacheMaxBytes: number; readonly readCachePruneSec: number; readonly readCacheTaggedPruneSec: number;
+    /** GH-PR-VERBS-REST: `pr view · list · create · edit · close · comment` go out as REST calls: always, only while GraphQL rests, or never. Absent = never. */
+    readonly prVerbsOverRest?: boolean | typeof WHEN_GRAPHQL_RESTS };
   readonly mirror: {
     readonly refreshMinIntervalSec: number; readonly refreshesPerTick: number; readonly staleFallbackMin: number;
     readonly fetchTimeoutSec: number; readonly refspecs: readonly string[];
@@ -31,6 +35,7 @@ export function parseGhProxyPolicy(text: string): GhProxyPolicy {
       readCacheSec: num('shim', 'read_cache_sec', 0), readCacheWaitSec: num('shim', 'read_cache_wait_sec', 0),
       readCacheMaxBytes: num('shim', 'read_cache_max_bytes'), readCachePruneSec: num('shim', 'read_cache_prune_sec'),
       readCacheTaggedPruneSec: num('shim', 'read_cache_tagged_prune_sec'),
+      prVerbsOverRest: v?.shim?.pr_verbs_over_rest === WHEN_GRAPHQL_RESTS ? WHEN_GRAPHQL_RESTS : v?.shim?.pr_verbs_over_rest === true,
     },
     mirror: {
       refreshMinIntervalSec: num('mirror', 'refresh_min_interval_sec'), refreshesPerTick: num('mirror', 'refreshes_per_tick'),

@@ -147,7 +147,7 @@ export function liveRelayBackends(door: Door): { id: string; provider: string; r
 
 /** The next HQ relay session for a turn whose brain had no room: the brain door's order and reasons, only over the relay's own brains. */
 export function nextRelayBrain(tried: readonly { id: string; why: string }[],
-  door: Door = (require('../brain-door/index.js') as typeof import('../brain-door/index.js')).liveBrainDoor(), relays: readonly { id: string; provider: string; route?: string }[] = liveRelayBackends(door), host?: string): { id: string; why: string } | null { // eslint-disable-line @typescript-eslint/no-require-imports
+  door: Door = (require('../brain-door/index.js') as typeof import('../brain-door/index.js')).liveBrainDoor(), relays: readonly { id: string; provider: string; route?: string }[] = liveRelayBackends(door), host?: string, open?: readonly string[]): { id: string; why: string } | null { // eslint-disable-line @typescript-eslint/no-require-imports
   const { policy } = door.policy();
   if (!policy) return null;
   // The relay picks the account itself, by the same account policy the door judges here — so an account route stands for the relay's
@@ -156,7 +156,7 @@ export function nextRelayBrain(tried: readonly { id: string; why: string }[],
   const candidates = door.candidatesFor(MISSION_ROLE).flatMap((c): BrainCandidate[] => {
     if (c.unresolved) return [];
     return relays.flatMap((r): BrainCandidate[] => {
-      if (r.provider !== c.provider) return [];
+      if (r.provider !== c.provider || open && !open.includes(r.id)) return [];
       const actual = r.route ? catalogCandidate(policy, r.route) : null;
       if (actual && (actual.model !== c.model || (actual.pool ?? null) !== (c.pool ?? null))) return [];
       return [{ ...c, relayOnly: false, id: r.id, route: r.route ?? c.route ?? c.id, ...(actual ? { model: actual.model, pool: actual.pool } : {}) }];

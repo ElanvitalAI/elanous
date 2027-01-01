@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-943467F0F8320A251414-4164-PROOF": {
+      "expect": "green",
+      "reason": "Placement names each file-lane blocker and lets unrelated work launch.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

@@ -65,28 +65,50 @@ export function writeUndoStore(stateRoot: string, rows: readonly RowParts[], rec
  *  the same main, and their scenes share most helpers. C (12-26): each answer started git anew for the whole list of main and for every file: 5 to 14 s a
  *  line at HQ, 130 s a door, and the round that stored them was cut before it opened the next door. */
 const COMMITS_KEPT = 4;   // not-policy: mains one process looks at; the oldest goes first
-interface CommitSeen { paths?: string[]; readonly objects: Map<string, Buffer>; readonly greps: Map<string, string[]> }
+type PackRow = { id?: string; module?: string };
+type SceneImport = { readonly spec: string; readonly path: string | undefined };
+interface CommitSeen { /** path → object id, in the order of the commit */ tracked?: ReadonlyMap<string, string>; readonly objects: Map<string, Buffer>; readonly greps: Map<string, string[]>; readonly packs: Map<string, readonly string[]>; readonly rows: Map<string, readonly PackRow[]>; readonly imports: Map<string, readonly SceneImport[]> }
 const commitsSeen = new Map<string, CommitSeen>();
 function seenAt(repo: string, commit: string): CommitSeen {
   const key = `${repo}\0${commit}`; let seen = commitsSeen.get(key);
-  if (!seen) { seen = { objects: new Map(), greps: new Map() }; commitsSeen.set(key, seen); if (commitsSeen.size > COMMITS_KEPT) commitsSeen.delete(commitsSeen.keys().next().value!); }
+  if (!seen) { seen = { objects: new Map(), greps: new Map(), packs: new Map(), rows: new Map(), imports: new Map() }; commitsSeen.set(key, seen); if (commitsSeen.size > COMMITS_KEPT) commitsSeen.delete(commitsSeen.keys().next().value!); }
   return seen;
 }
 
-/** Hash only committed git objects; uncommitted checkout contents are never evidence. */
-export function currentHashes(repo: string, commit: string, scene: string, productFiles: readonly string[], options?: { readonly omitUnreadableProducts?: boolean; /** an import of types alone runs nothing: the named file is not part of the scene */ readonly skipTypeImports?: boolean }): Current {
+type HashOptions = { readonly omitUnreadableProducts?: boolean; /** an import of types alone runs nothing: the named file is not part of the scene */ readonly skipTypeImports?: boolean };
+const SCENE = /^([\w-]+)\/([\w-]+)$/u;
+/** The committed files of one commit. S: a round of the green command asks for the scene files of hundreds of cells. C (12-29): each file and each search of
+ *  the packs was a git start of its own, 230 a minute at HQ. A: files are asked for together, and the small packs of a world are read once and searched here. */
+function filesOf(repo: string, commit: string) {
   if (!/^[a-f0-9]{40,64}$/u.test(commit)) throw new Error('commit must be a full object id');
   const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 32 * 1024 * 1024 });
-  const memo = seenAt(repo, commit), paths = memo.paths ??= git('ls-tree', '-r', '--name-only', commit).split('\n').filter(Boolean);
-  const tracked = new Set(paths);
-  const object = (path: string) => {
-    if (!tracked.has(path) || path.startsWith('/') || normalize(path).startsWith('..')) throw new Error(`missing git object: ${path}`);
-    let data = memo.objects.get(path);
-    if (!data) { data = execFileSync('git', ['-C', repo, 'show', `${commit}:${path}`], { stdio: ['ignore', 'pipe', 'pipe'] }); memo.objects.set(path, data); }
-    return data;
+  const memo = seenAt(repo, commit), tracked = memo.tracked ??= new Map(git('ls-tree', '-r', commit).split('\n').flatMap(l => { const tab = l.indexOf('\t'); return tab < 0 ? [] : [[l.slice(tab + 1), l.slice(0, tab).split(' ')[2]!] as const]; }));
+  /** Reads all of these that were not read yet, with one start of git: by object id, because git walks the whole tree again for every name (4,261 packs: 1.9 s of a core by name, 0.1 s by id). */
+  const load = (files: Iterable<string>): void => {
+    const want = [...new Set(files)].filter(p => tracked.has(p) && !memo.objects.has(p)); if (!want.length) return;
+    const out = execFileSync('git', ['-C', repo, 'cat-file', '--batch', '--buffer'], { input: want.map(p => `${tracked.get(p)}\n`).join(''), stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 1024 * 1024 * 1024 });
+    let at = 0;
+    for (const path of want) {
+      const end = out.indexOf(10, at), size = Number(/^[0-9a-f]{40,64} blob (\d+)$/u.exec(out.toString('utf8', at, end))?.[1]);
+      if (end < 0 || !Number.isInteger(size) || out[end + 1 + size] !== 10) throw new Error(`missing git object: ${path}`);
+      memo.objects.set(path, out.subarray(end + 1, end + 1 + size)); at = end + size + 2;
+    }
   };
-  const [world, id, extra] = scene.split('/');
-  if (!world || !id || extra || !/^[\w-]+$/u.test(world) || !/^[\w-]+$/u.test(id)) throw new Error(`invalid scene: ${scene}`);
+  const object = (path: string): Buffer => {
+    if (!tracked.has(path) || path.startsWith('/') || normalize(path).startsWith('..')) throw new Error(`missing git object: ${path}`);
+    load([path]); return memo.objects.get(path)!;
+  };
+  /** The pack files of a world that hold one of these texts, in the order of the commit. */
+  const packsWith = (world: string, texts: readonly string[]): string[] => {
+    let packs = memo.packs.get(world);
+    if (!packs) { packs = [...tracked.keys()].filter(p => (p.startsWith(`src/ux-sim/worlds/packs/${world}/`) || p === `src/ux-sim/worlds/sim-world-${world}.yaml`) && /\.ya?ml$/u.test(p)); load(packs); memo.packs.set(world, packs); }
+    return packs.filter(p => { const data = object(p); return texts.some(t => data.includes(t)); });
+  };
+  const rowsOf = (pack: string): readonly PackRow[] => {
+    let rows = memo.rows.get(pack);
+    if (!rows) { rows = (parse(object(pack).toString('utf8')) as { scenarios?: PackRow[] } | null)?.scenarios ?? []; memo.rows.set(pack, rows); }
+    return rows;
+  };
   const resolveSceneImport = (fromPath: string, spec: string): string | undefined => {
     if (!spec.startsWith('.')) return undefined;
     const target = posix.normalize(posix.join(posix.dirname(fromPath), spec));
@@ -94,6 +116,44 @@ export function currentHashes(repo: string, commit: string, scene: string, produ
     const base = /\.[cm]?[jt]s$/u.test(target) ? target.replace(/\.[cm]?[jt]s$/u, '') : target;
     return [target, `${base}.ts`, `${base}.tsx`, `${base}.mts`, `${target}/index.ts`].find(p => tracked.has(p));
   };
+  const importsOf = (path: string, skipTypes: boolean): readonly SceneImport[] => {
+    const key = `${skipTypes}\0${path}`; let found = memo.imports.get(key);
+    if (!found) {
+      const text = object(path).toString('utf8'), info = ts.preProcessFile(skipTypes ? text.replace(/^import type\b[^;]*;/gmu, '') : text, true, true);
+      found = [...info.importedFiles, ...info.referencedFiles].filter(r => r.fileName.startsWith('.') && posix.normalize(posix.join(posix.dirname(path), r.fileName)).startsWith('src/ux-sim/')).map(r => ({ spec: r.fileName, path: resolveSceneImport(path, r.fileName) }));
+      memo.imports.set(key, found);
+    }
+    return found;
+  };
+  /** Reads these modules and everything they import, one start of git for each step away from them. */
+  const loadWalk = (modules: Iterable<string>, skipTypes: boolean): void => {
+    const seen = new Set<string>(); let level = [...new Set(modules)].filter(p => tracked.has(p));
+    while (level.length) {
+      load(level); for (const p of level) seen.add(p);
+      level = [...new Set(level.flatMap(p => importsOf(p, skipTypes)).flatMap(i => i.path && !seen.has(i.path) ? [i.path] : []))];
+    }
+  };
+  return { git, memo, tracked, load, object, packsWith, rowsOf, resolveSceneImport, importsOf, loadWalk };
+}
+/** Reads the files of many scenes together, before they are asked for one by one. It answers nothing: what a scene is made of is said by {@link currentHashes}. */
+export function readScenesAhead(repo: string, commit: string, scenes: readonly string[], options?: HashOptions): void {
+  const named = scenes.flatMap(s => { const m = SCENE.exec(s); return m ? [{ world: m[1]!, id: m[2]! }] : []; }); if (!named.length) return;
+  const at = filesOf(repo, commit), modules = new Set<string>();
+  for (const world of new Set(named.map(n => n.world))) {
+    const ids = new Set(named.flatMap(n => n.world === world ? [n.id] : []));
+    for (const pack of at.packsWith(world, [''])) {
+      if (!(at.object(pack).toString('utf8').match(/[\w-]+/gu) ?? []).some(word => ids.has(word))) continue;
+      try { for (const row of at.rowsOf(pack)) if (row.id && row.module && ids.has(row.id)) modules.add(row.module); } catch { /* the scene that needs this pack says so itself */ }
+    }
+  }
+  at.loadWalk(modules, !!options?.skipTypeImports);
+}
+
+/** Hash only committed git objects; uncommitted checkout contents are never evidence. */
+export function currentHashes(repo: string, commit: string, scene: string, productFiles: readonly string[], options?: HashOptions): Current {
+  const { git, memo, tracked, load, object, packsWith, rowsOf, resolveSceneImport, importsOf, loadWalk } = filesOf(repo, commit);
+  const [world, id, extra] = scene.split('/');
+  if (!world || !id || extra || !/^[\w-]+$/u.test(world) || !/^[\w-]+$/u.test(id)) throw new Error(`invalid scene: ${scene}`);
   const grepFiles = (patterns: readonly string[], pathspecs: readonly string[]): string[] => {
     if (!patterns.length || !pathspecs.length) return [];
     const args = ['grep', '-l', '-F', ...patterns.flatMap(p => ['-e', p]), commit, '--', ...pathspecs], asked = args.join('\0'), known = memo.greps.get(asked);
@@ -104,13 +164,12 @@ export function currentHashes(repo: string, commit: string, scene: string, produ
     const found = out.split('\n').filter(Boolean).map(p => p.slice(commit.length + 1)); memo.greps.set(asked, found);
     return found;
   };
-  const matchingPacks = grepFiles([id], [`src/ux-sim/worlds/packs/${world}/`, `src/ux-sim/worlds/sim-world-${world}.yaml`]).filter(p => /\.ya?ml$/u.test(p));
+  const matchingPacks = packsWith(world, [id]);
   const modules = new Set<string>();
   const sceneFiles: Record<string, string> = {};
   const digest = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
   for (const pack of matchingPacks) {
-    const data = parse(object(pack).toString('utf8')) as { scenarios?: { id?: string; module?: string }[] } | null;
-    for (const row of data?.scenarios ?? []) if (row.id === id && row.module) {
+    for (const row of rowsOf(pack)) if (row.id === id && row.module) {
       modules.add(row.module);
       sceneFiles[`${pack}#${id}`] = digest(JSON.stringify(row)); // the settings of this scene, not of its neighbours in the same pack
     }
@@ -127,11 +186,10 @@ export function currentHashes(repo: string, commit: string, scene: string, produ
       const candidates = new Set(hits);
       const stems = hits.map(h => posix.basename(h).replace(/\.[cm]?[jt]sx?$/u, '')).filter(Boolean);
       for (const caller of grepFiles(stems, ['src/ux-sim/']).filter(p => /\.[cm]?[jt]sx?$/u.test(p) && !/\.test\.[cm]?[jt]sx?$/u.test(p))) candidates.add(caller);
-      const packFiles = grepFiles([...candidates], [`src/ux-sim/worlds/packs/${world}/`, `src/ux-sim/worlds/sim-world-${world}.yaml`]).filter(p => /\.ya?ml$/u.test(p));
+      const packFiles = packsWith(world, [...candidates]);
       const moduleRows = new Map<string, { pack: string; row: { id?: string; module?: string } }[]>();
       for (const pack of packFiles) {
-        const data = parse(object(pack).toString('utf8')) as { scenarios?: { id?: string; module?: string }[] } | null;
-        for (const row of data?.scenarios ?? []) if (row.module && candidates.has(row.module) && tracked.has(row.module)) {
+        for (const row of rowsOf(pack)) if (row.module && candidates.has(row.module) && tracked.has(row.module)) {
           const list = moduleRows.get(row.module) ?? [];
           list.push({ pack, row });
           moduleRows.set(row.module, list);
@@ -243,20 +301,15 @@ export function currentHashes(repo: string, commit: string, scene: string, produ
   if (modules.size !== 1) throw new Error(`scene ${scene}: expected one module, found ${modules.size}`);
   const visit = (path: string): void => {
     if (sceneFiles[path]) return;
-    const content = object(path);
-    sceneFiles[path] = digest(content);
-    const text = content.toString('utf8');
-    const info = ts.preProcessFile(options?.skipTypeImports ? text.replace(/^import type\b[^;]*;/gmu, '') : text, true, true);
-    for (const ref of [...info.importedFiles, ...info.referencedFiles]) {
-      if (!ref.fileName.startsWith('.')) continue;
-      if (!posix.normalize(posix.join(posix.dirname(path), ref.fileName)).startsWith('src/ux-sim/')) continue;
-      const resolved = resolveSceneImport(path, ref.fileName);
-      if (!resolved) throw new Error(`unresolved scene import: ${path} -> ${ref.fileName}`);
-      visit(resolved);
+    sceneFiles[path] = digest(object(path));
+    for (const ref of importsOf(path, !!options?.skipTypeImports)) {
+      if (!ref.path) throw new Error(`unresolved scene import: ${path} -> ${ref.spec}`);
+      visit(ref.path);
     }
   };
+  loadWalk(modules, !!options?.skipTypeImports);
   visit([...modules][0]!);
-  const product: Record<string, string> = {};
+  const product: Record<string, string> = {}; load(productFiles);
   for (const path of [...new Set(productFiles)].sort()) {
     try { product[path] = digest(object(path)); }
     catch (error) { if (!options?.omitUnreadableProducts) throw error; }

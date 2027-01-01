@@ -23,11 +23,13 @@ export function headSceneTools(repo: string) {
   return (job: { params: Record<string, string> }): readonly string[] => {
     const { head, world, scene } = job.params;
     if (!/^[a-f0-9]{40}$/u.test(head ?? '') || !world || !scene) throw new Error('scene head or identity unavailable');
-    let files = filesByHead.get(head);
+    if (!isValidSimWorldId(world)) throw new Error('invalid scene world');
+    const key = `${head}/${world}`;
+    let files = filesByHead.get(key);
     if (!files) {
-      files = headPackFiles(repo, head, { sceneRegistry }) ?? undefined;
+      files = headPackFiles(repo, head, { sceneRegistry }, world) ?? undefined;
       if (!files) throw new Error('scene registry absent at head');
-      filesByHead.set(head, files);
+      filesByHead.set(key, files);
     }
     return sceneToolsAtPack(join(HEAD_ROOT, sceneRegistry), world, scene, files);
   };

@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: SAY-TO-A-BOT-IN-ONE-BREATH
+    module: src/ux-sim/sim-world/nexus/say-to-a-bot-in-one-breath.ts

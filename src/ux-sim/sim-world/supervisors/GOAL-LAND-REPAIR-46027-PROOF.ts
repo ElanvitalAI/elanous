@@ -16,7 +16,11 @@ const run: SimWorldScenario['run'] = async ({ universeRoot, recorder }) => {
   deps.deskJobs = () => Array.from({ length: queued }, () => ({ status: 'queued', updatedAt: at }));
   deps.newWorkHold = () => null;
   const slots = deps.policy.demand.slotsPerWorker;
-  const deskRows: CapRow[] = [{
+  // The lane asked before and its lease pool had nothing: that is what makes the pressure «sustained».
+  const earlier = { v: 1, type: 'request', id: 'earlier', at: '2026-12-13T08:07:00Z', by: 'sim', why: '08:07Z desk backlog replay', kind: 'scale-up', lane: 'test-run', slots,
+    reason: { queued, oldestAgeMin: 0, estMin: 0, targetMin: 0, running: 0, room: 0, needSlots: slots }, ttlMin: 10, expiresAt: at } as const;
+  const deskRows: CapRow[] = [earlier, { v: 1, type: 'response', id: 'earlier-answer', at: '2026-12-13T08:08:00Z', by: 'GUARDIAN', why: 'no lease could be given',
+    requestId: 'earlier', requestKind: 'scale-up', lane: 'test-run', decision: 'refused', grantedSlots: 0, hosts: [], leaseIds: [], costEstKrw: 0 } as CapRow, {
     v: 1, type: 'request', id: 'request', at, by: 'sim', why: '08:17Z desk backlog replay',
     kind: 'scale-up', lane: 'test-run', slots,
     reason: { queued, oldestAgeMin: 0, estMin: 0, targetMin: 0, running: 0, room: 0, needSlots: slots },

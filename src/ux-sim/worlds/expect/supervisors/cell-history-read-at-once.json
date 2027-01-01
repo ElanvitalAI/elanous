@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CELL-HISTORY-READ-AT-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "A stored 60-cell history is read once while a writer holds the ledger."
+    }
+  }
+}

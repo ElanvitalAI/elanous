@@ -5,6 +5,11 @@
       "expect": "green",
       "greenSince": "2026-12-28",
       "reason": "Replay proves stage-train rest holds during rest_min, automatically expires after 60m without manual release, links wake to affected PR 201, and advances the other 66 PRs in the same queue while PR 201 loop-backoff expires automatically."
+    },
+    "supervisors/HEAL-FIX-TRAIN-MANAGER-STAGE-TRAIN-2612271350-INTAKE-BACKOFF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "An identified intake failure receives a finite backoff; 67 later entries board and the failed entry boards at expiry. The aggregate stage prescription itself does not identify a PR."
     }
   }
 }

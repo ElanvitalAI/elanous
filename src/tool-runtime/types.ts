@@ -120,6 +120,8 @@ export interface ToolRuntimeContext {
    *  absent when dispatch doesn't have a session context (e.g.
    *  CLI / startup script use). */
   sessionId?: string;
+  /** What the person wrote in this turn. */
+  userText?: string;
   /** Session that originated this execution when it was delegated through another runtime session. */
   originSessionId?: string;
   /** Server-verified owner principal. Never derive this from session source, tool args, or a client-declared origin. */

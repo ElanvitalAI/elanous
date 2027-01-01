@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66018-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01 LAND-REPAIR-66018",
+      "reason": "The real judge tick retains door checks and failure handling while closing missing evidence and replaying the same tick."
+    }
+  }
+}

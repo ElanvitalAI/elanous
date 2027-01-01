@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-938A63252520A4EC5D252BB6-PROOF": {
+      "expect": "green",
+      "reason": "The shared route-pin census passes and reports every production runCoreTurn caller with its origin.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

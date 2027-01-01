@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-NO-PAID-KEY": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "A proven spot and the next host of the proven image receive hand while requesting only their headquarters relay lease."
+    }
+  }
+}

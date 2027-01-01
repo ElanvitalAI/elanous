@@ -51,7 +51,7 @@ goal: |-
   Its r1 review FAILED with the core findings below (the waiver triage's blocking findings; edge findings were already rejected).
   Fix ONLY these core findings on this branch: no edge cases, no refactor, no new scope · keep the PR's goal and its contract.
   Add or adjust the focused test that pins each fix (start with {test}) · run only the focused tests of the files you change.
-  No shadow mode.
+  No shadow mode. The proof scene runs the repaired behaviour through the product's own functions. It never asks git for a commit or a merge of this branch: the pull request lands as one new commit, so that one never reaches main.
 
   Core findings:
   {findings}

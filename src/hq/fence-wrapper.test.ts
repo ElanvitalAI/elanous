@@ -4,12 +4,19 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSy
 import { hostname, tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { installHqFenceWrapper, renderHqFenceWrapper, repositoryWorktreeCdWarning, resolveHqFenceBun } from './fence-wrapper.js';
+import { testCliBootRefusal } from '../instance/test-cli-boot.js';
 import { hqHeartbeat } from './hq.js';
 import { fileLeaseStore, serializeLease } from './lease.js';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 function root() { const dir = mkdtempSync(join(tmpdir(), 'hq-fence-wrapper-')); roots.push(dir); return dir; }
+
+test('explicit test root keeps an installed wrapper command out of operational settings', () => {
+  const dir = root();
+  const configDir = join(dir, 'test-settings');
+  expect(testCliBootRefusal(['bun', 'entry', `--test=${configDir}`, '--config-dir', configDir], { NODE_ENV: 'test', HOME: dir }, 'entry')).toBeUndefined();
+});
 
 test('installed entrypoint only, missing/broken symlink fails once with rc 1, never uses a repository worktree', () => {
   const dir = root();
@@ -114,6 +121,54 @@ test.skipIf(!REAL_TIMEOUT)('FENCE-LIGHT fast path: a fresh «this host holds» c
   expect(result.status, String(result.stderr)).toBe(0);
   expect(readFileSync(fx.payload, 'utf8')).toBe('2');
   expect(fx.bunCalls()).toEqual([]);
+});
+
+test.skipIf(!REAL_TIMEOUT)('FENCE-LIGHT legacy wrapper: unset FL_HOST_FILE and FL_SEEN resolve via host path and fail closed when unreadable', () => {
+  const fx = lightFixture();
+  // Rebuild wrapper without FL_HOST_FILE / FL_SEEN (simulating a pre-migration installed wrapper)
+  const legacyBody = readFileSync(fx.wrapper, 'utf8')
+    .replace(/^FL_HOST_FILE=.*\n/m, '')
+    .replace(/^FL_SEEN=.*\n/m, '');
+  writeFileSync(fx.wrapper, legacyBody, { mode: 0o755 });
+  const cliCalls = join(fx.dir, 'legacy-cli-calls');
+  const pkgBun = join(fx.dir, 'bun');
+  writeFileSync(pkgBun, `#!/bin/sh
+if [ "$2" = "host" ] && [ "$3" = "path" ]; then
+  if [ "\${FAIL_HOST_PATH:-0}" = "1" ]; then exit 1; fi
+  case "$6" in
+    host) echo '~/.elanous-hq/host'; exit 0 ;;
+    seen-generation) echo '~/.elanous-hq/seen-generation'; exit 0 ;;
+  esac
+fi
+echo "$*" >> '${cliCalls}'
+exit "\${BUN_RC:-0}"
+`, { mode: 0o755 });
+
+  fx.local({ holder: 'mbp', generation: 2, confirmedAt: nowS(), ttlSeconds: 1500 });
+  fx.cache(freshLine(2));
+  writeFileSync(join(fx.home, '.elanous-hq', 'seen-generation'), '1\n');
+
+  const ok = fx.run('cron', `printf %s "$ELANOUS_HQ_GENERATION" > '${fx.payload}'`);
+  expect(ok.status, String(ok.stderr)).toBe(0);
+  expect(readFileSync(fx.payload, 'utf8')).toBe('2');
+  expect(existsSync(cliCalls)).toBe(false);
+
+  // Newer seen-generation must still block fast path even when resolved from legacy wrapper
+  rmSync(fx.payload);
+  writeFileSync(join(fx.home, '.elanous-hq', 'seen-generation'), '3\n');
+  const blocked = fx.run('cron', `printf %s "$ELANOUS_HQ_GENERATION" > '${fx.payload}'`);
+  expect(blocked.status, String(blocked.stderr)).toBe(0);
+  expect(existsSync(fx.payload)).toBe(false);
+  expect(readFileSync(cliCalls, 'utf8')).toContain('hq fence --role cron');
+
+  // Unresolvable host path fails closed to CLI without running payload
+  writeFileSync(join(fx.home, '.elanous-hq', 'seen-generation'), '1\n');
+  fx.env.FAIL_HOST_PATH = '1';
+  const failClosed = fx.run('cron', `echo ran > '${fx.payload}'`);
+  delete fx.env.FAIL_HOST_PATH;
+  expect(failClosed.status, String(failClosed.stderr)).toBe(0);
+  expect(existsSync(fx.payload)).toBe(false);
+  expect(readFileSync(cliCalls, 'utf8').trim().split('\n')).toHaveLength(2);
 });
 
 test.skipIf(!REAL_TIMEOUT)('SAFETY fail-closed: every unusable cache falls back to the installed CLI check and never runs the payload from the file', () => {
@@ -370,7 +425,7 @@ test('dry-run leaves wrapper untouched; yes creates mode 0755, backs up original
 
 test('isolated HOME: real installed entry, no elanous on PATH — a failing fence lands one owner alert through the entry', () => {
   const dir = root();
-  const configDir = join(dir, '.elanous');
+  const configDir = join(dir, 'test-settings');
   const repoRoot = join(import.meta.dir, '../..');
   const repoEntry = join(repoRoot, 'bin', 'elanous.mjs');
   // ~/.local/share/elanous/current/node_modules/elanous -> this checkout, so the installed entry really exists.
@@ -383,7 +438,7 @@ test('isolated HOME: real installed entry, no elanous on PATH — a failing fenc
   const path = `${bunOnly}${delimiter}/usr/bin${delimiter}/bin`;
   const env = { ...process.env, HOME: dir, PATH: path, ELANOUS_STATE_DIR: configDir };
   expect(spawnSync('/bin/sh', ['-c', 'command -v elanous'], { env, encoding: 'utf8' }).status).not.toBe(0);
-  const args = [repoEntry, '--test', '--config-dir', configDir, 'hq', 'fence-wrapper', 'install'];
+  const args = [repoEntry, `--test=${configDir}`, '--config-dir', configDir, 'hq', 'fence-wrapper', 'install'];
   const preview = spawnSync(process.execPath, args, { env, encoding: 'utf8', timeout: 60_000 });
   expect(preview.status, preview.stderr).toBe(0);
   expect(preview.stdout).toContain('hq-fence proposed:');

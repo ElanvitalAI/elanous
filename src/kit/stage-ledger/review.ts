@@ -380,6 +380,7 @@ export interface ReviewStageEntry extends ReviewProof {
   /** TRAIN-REVIEW-ASK-ORDER: when the land train last asked for this head (its latest `requested` row via land-train) · null = never.
    *  Kept apart from updatedAt — a later result of an OLDER head must not hide the train's newer ask (#43148 review). */
   readonly trainAskedAt?: string | null;
+  readonly unknownReread?: boolean;
   /** Checkout selected by the train, preserved through assignment and results. */
   readonly trainRepo?: string | null;
   /** Requested delta base for this exact PR and head. */
@@ -477,6 +478,7 @@ export function projectReviewLedger(rows: readonly StageRow[]): ReviewLedgerProj
         // now (`${hq.root}/latest`) — the review loop resolves it on ITS host (kit/host-paths), never the writer's home.
         ? { trainRepo: portableByLayout(strOrNull(meta.trainRepo)!) } : prev?.trainRepo ? { trainRepo: prev.trainRepo } : {}),
       trainAskedAt: state === 'requested' && strOrNull(meta.via) === 'land-train' ? row.at : prev?.trainAskedAt ?? null,
+      unknownReread: state === 'requested' ? (meta.unknownReread === true || (prev?.state === 'requested' && prev.unknownReread === true)) : prev?.unknownReread,
     };
     entries.set(subject, next);
   }
@@ -497,6 +499,8 @@ export interface ReviewIo {
   readonly policy: ReviewStagePolicy;
   /** Optional directory for legacy `review-results/` projections (written ONLY from ledger entries). */
   readonly resultsDir?: string;
+  /** Optional policy view for isolated scenarios. */
+  readonly unknownCountReread?: number;
   /** Process liveness check for mid-review restart / stale recovery. */
   readonly pidAlive?: (pid: number) => boolean;
 }
@@ -552,6 +556,25 @@ function appendTransition(
     if (input.rejectIfActive && cur && isEntryActive(cur, now.getTime(), io.policy.slot.staleMin, io.pidAlive)) {
       return { ok: false, reason: `already-reviewing (${cur.reviewer ?? 'unknown'} · state=${cur.state})`, existing: cur };
     }
+    // The train asks only when admission requests another reading. Keep the decision and
+    // count under the ledger lock so concurrent asks cannot open two attempts.
+    let unknownReread = false;
+    if (input.state === 'requested' && input.via === 'land-train' && cur?.state === 'result'
+      && cur.verdict?.toLowerCase() === 'fail'
+      && ((cur.must.length > 0 && cur.must.every(isUnparsedFailPlaceholder))
+        || (cur.must.length === 0 && !cur.findings && !cur.securityReviewed))) {
+      let allowance = io.unknownCountReread;
+      if (allowance === undefined) {
+        try { allowance = (require('../../land-graph/review-hold.js') as typeof import('../../land-graph/review-hold.js')).loadReviewHoldPolicy().unknownCountReread ?? 0; }
+        catch { allowance = 0; }
+      }
+      const reads = new Set(read.rows.filter(r => r.subject === subject && r.phase === 'result' && r.meta?.reviewed === true
+        && String(r.meta?.verdict ?? '').toLowerCase() === 'fail'
+        && ((Array.isArray(r.meta?.must) && r.meta.must.length > 0 && r.meta.must.every(isUnparsedFailPlaceholder))
+          || ((!Array.isArray(r.meta?.must) || r.meta.must.length === 0) && !r.meta?.findings && r.meta?.securityReviewed !== true)))
+        .map(r => r.id)).size;
+      unknownReread = reads > 0 && reads <= allowance;
+    }
     if (input.state === 'requested' && cur && (cur.state === 'requested' || cur.state === 'assigned' || cur.state === 'running' || cur.state === 'result' || cur.state === 'consumed')) {
       // Idempotent request unless the previous active run crashed/stalled and needs recovery.
       if (cur.state === 'assigned' || cur.state === 'running') {
@@ -569,10 +592,7 @@ function appendTransition(
         // REVIEW-LEDGER-WRITE-GAP-FU ②: a gap row is not a review — a new request after it opens a NEW id (never the gap's)
         && !(cur.state === 'result' && cur.gap)
         // One unknown-count result is not a completed review. Count distinct attempts while holding the ledger lock.
-        && !(input.via === 'land-train' && cur.state === 'result' && cur.verdict?.toLowerCase() === 'fail'
-          && ((cur.must.length > 0 && cur.must.every(isUnparsedFailPlaceholder))
-            || (cur.must.length === 0 && !cur.findings && !cur.securityReviewed))
-          && new Set(read.rows.filter(r => r.subject === subject && r.phase === 'result' && r.meta?.reviewed === true).map(r => r.id)).size === 1)
+        && !unknownReread
         && !(input.via === 'land-train' && cur.state === 'requested' && input.refreshAfterMs !== undefined
           && now.getTime() - Date.parse(cur.trainAskedAt ?? cur.requestedAt) >= input.refreshAfterMs)) {
         // JUD-KINGDOM-LOOP-TAKEOVER: a scoped (security-4) request on a head that is still only requested, or whose last result reviewed
@@ -594,7 +614,7 @@ function appendTransition(
       path: pathOf(io.policy.paths, { via: input.via }),
       subject,
       ...(input.outcome ? { outcome: input.outcome } : {}),
-      meta: { state: input.state, via: input.via, pr: input.pr, head: input.head.toLowerCase(), ...input.meta },
+      meta: { state: input.state, via: input.via, pr: input.pr, head: input.head.toLowerCase(), ...input.meta, ...(unknownReread || (input.state === 'requested' && cur?.state === 'requested' && cur.unknownReread) ? { unknownReread: true } : {}) },
     };
 
     const written = io.store.append(row);

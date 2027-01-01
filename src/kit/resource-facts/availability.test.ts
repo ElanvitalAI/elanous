@@ -42,6 +42,15 @@ describe('availabilityStep (pure)', () => {
     expect(availabilityStep({ health: 'unhealthy', unreachableSince: '2026-12-03T05:00:00.000Z' }, true, null, new Date('2026-12-04T09:00:00.000Z'), TEN))
       .toEqual({ health: 'healthy', unreachableSince: null, note: null });
   });
+  test('resource facts use the guardian work-disk capacity', () => {
+    const f = resolveFacts({
+      actors: [{ id: 'host-cap-a', kind: 'host', host: 'cap-a', declaredState: 'on', state: 'active', reason: null, meta: { health: 'healthy', factsAt: '2026-12-03T05:00:00.000Z', load1: 1, ncpu: 16, leases: 0, diskFreeMb: 183_000 } }],
+      policy: POLICY,
+      now: new Date('2026-12-03T05:01:00.000Z'),
+    });
+    expect(f.hosts.find(h => h.host === 'cap-a')?.diskFreeMb).toBe(183_000);
+  });
+
   test('a host never seen is not vouched for while dark · threshold 0 = at once', () => {
     expect(availabilityStep(null, false, null, new Date('2026-12-03T05:00:00.000Z'), TEN).health).toBe('unhealthy');
     expect(availabilityStep({ health: 'healthy' }, false, null, new Date('2026-12-03T05:00:00.000Z'), { unreachableAfterMin: 0, tailnetStatusTtlSec: 0 }).health).toBe('unhealthy');

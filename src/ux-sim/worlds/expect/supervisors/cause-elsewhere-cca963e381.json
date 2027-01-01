@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-CCA963E381": {
+      "expect": "green",
+      "reason": "Worker test entry is independent of inherited depth while real child nesting remains refused",
+      "greenSince": "2026-12-30"
+    },
+    "supervisors/GOAL-LAND-REPAIR-65005-PROOF": {
+      "expect": "green",
+      "reason": "Worker tests run independently of inherited depth and real nested launches remain refused",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

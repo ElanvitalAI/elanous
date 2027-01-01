@@ -595,7 +595,9 @@ describe('ELAN-GAP-DSP-DA7ED0B044989470 recover-stopped-hand', () => {
       wake: () => 'wake failed (pane missing)',
     });
     const t2 = await tickAgent(h2.card, body2, h2.ports, T0);
-    expect(t2.acted).toContain('recover-stopped-hand:READY-NO-HOLD@HAND-NO-WAKE');
+    expect(t2.failed).toContain('recover-stopped-hand:READY-NO-HOLD@HAND-NO-WAKE');
+    expect(h2.memory.cases(200).some(row => row.kind === 'act-failed' && row.why.includes('wake failed'))).toBe(true);
+    expect(t2.acted).not.toContain('recover-stopped-hand:READY-NO-HOLD@HAND-NO-WAKE');
     expect(hinted2).toEqual([]);
     rmSync(h.root, { recursive: true, force: true });
     rmSync(h2.root, { recursive: true, force: true });
@@ -733,8 +735,8 @@ describe('DIGEST-REF: a parked card wakes nobody · no mail-seen readback', () =
         wake: (_s, _c, id) => { woken.push(id); return 'woke'; },
       });
       const t = await tickAgent(h.card, body, h.ports, T0);
-      expect(t.acted).toContain('recover-stopped-hand:READY-P@HAND-PARKED');
-      const line = h.memory.cases(200).filter(c => c.kind === 'act' && c.subject.startsWith('recover-stopped-hand')).map(c => c.why).join('\n');
+      expect(answer === 'digest:41' ? t.failed.some(s => s.includes('HAND-PARKED')) : t.acted.includes('recover-stopped-hand:READY-P@HAND-PARKED')).toBe(true);
+      const line = h.memory.cases(200).filter(c => (c.kind === 'act' || c.kind === 'act-failed') && c.subject.startsWith('recover-stopped-hand')).map(c => c.why).join('\n');
       if (answer === 'digest:41') {
         expect([woken, hinted]).toEqual([[], []]);
         expect(line).toContain('mail parked (digest:41) · no wake');

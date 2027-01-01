@@ -12,11 +12,15 @@ export interface LaneHost {
   readonly capacity: number | null;
   /** Active host-slot leases. */
   readonly active: number;
+  /** False when the seat ledger could not be read. */
+  readonly seatsReadable?: boolean;
   readonly handActive?: number;
   readonly testReserve?: number;
   /** The guardian's last 1-min load and core count for the host (world registry host facts) · absent / null = unmeasured. */
   readonly load1?: number | null;
   readonly ncpu?: number | null;
+  /** Guardian's per-host load-line override, when set. */
+  readonly overloadLine?: number | null;
   readonly ramGb?: number | null;
 }
 export interface LanePlan {
@@ -48,7 +52,8 @@ export const measuredRoom = (h: LaneHost, headroom: number | null, unmeasuredSha
 type LaneRoomPolicy = Pick<RemoteLanePolicy, 'slotsPerHost'> & Partial<Pick<RemoteLanePolicy, 'ramGbPerSlot' | 'coresPerSlot' | 'headroom' | 'unmeasuredCpuShare' | 'unmeasuredSlotsPerHost' | 'roomBasis' | 'overloadLine'>> & { testReserve?: boolean };
 export const hostRoom = (h: LaneHost, p: LaneRoomPolicy): number => {
   if (!h.ok) return 0;
-  const capacity = p.roomBasis === 'capacity' && typeof p.overloadLine === 'number' ? { overloadLine: p.overloadLine } : null;
+  const line = h.overloadLine ?? p.overloadLine;
+  const capacity = p.roomBasis === 'capacity' && typeof line === 'number' && Number.isFinite(line) ? { overloadLine: line } : null;
   const measured = measuredRoom(h, p.headroom ?? null, p.unmeasuredCpuShare ?? null, capacity);
   const unmeasured = p.headroom == null || typeof h.ncpu !== 'number' || !Number.isFinite(h.ncpu) || h.ncpu <= 0
     || typeof h.load1 !== 'number' || !Number.isFinite(h.load1);

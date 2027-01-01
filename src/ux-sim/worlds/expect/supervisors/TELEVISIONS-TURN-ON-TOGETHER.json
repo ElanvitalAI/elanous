@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TELEVISIONS-TURN-ON-TOGETHER": {
+      "expect": "green",
+      "greenSince": "TELEVISIONS-TURN-ON-TOGETHER",
+      "reason": "Fictional televisions connect through the real device door and the real secret store."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/TYPES-ALONE-MAKE-NO-PROOF-OLD": {
+      "expect": "green",
+      "greenSince": "0.4.33",
+      "reason": "A comment and an optional field in a shared scene file leave a proof standing and the receipt says so; one changed constant, a file that does not compile and a change of the scene itself still ask for a new run."
+    }
+  }
+}

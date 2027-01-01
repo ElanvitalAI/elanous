@@ -1,0 +1,5 @@
+version: action@1
+id: next-meeting
+title: { ko: 다음 일정, en: Next meeting }
+kind: look
+run: { do: next-meeting }

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GUEST-WISH-HAS-AN-END
+    module: src/ux-sim/sim-world/supervisors/GUEST-WISH-HAS-AN-END.ts

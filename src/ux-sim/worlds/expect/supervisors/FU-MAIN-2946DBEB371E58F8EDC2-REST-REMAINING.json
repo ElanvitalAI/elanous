@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-2946DBEB371E58F8EDC2-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Real maintenance events and resource-facts routing exclude draining and maintenance hosts, preserve pool rows and return no duplicate host for repeated actor input."
+    }
+  }
+}

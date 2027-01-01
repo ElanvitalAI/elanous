@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/ELAN-ASK-RUN-A825D0EB-A0F2-455F-BF1A-092D5E37E062-REST-OPEN": {
+      "expect": "green",
+      "reason": "Reachable owner computers' running work is listed and stopped where it runs, only same-owner computers are asked, silent computers are named with their last seen time, and main behavior is preserved.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

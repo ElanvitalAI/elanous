@@ -235,7 +235,11 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
   }
 
   // a world scene: the runner drives shared machinery (trigger registry · audit · …) on the checkout's own policy (worlds/index.ts)
-  const world = await worldRunner(scene.agent);
+  // A world runner is selected by an explicit `world:` mapping. Tick-only scenes for
+  // an agent that also owns a world runner still use that agent's real body/binder.
+  // This keeps synthesized door scenes on the M0 tick door while world scenes retain
+  // their strict missing-mapping refusal below.
+  const world = scene.world !== null || all.length === 0 ? await worldRunner(scene.agent) : null;
   if (world) {
     if (all.length) return finish({ ...head, kind: null, verdict: 'error', reason: `${scene.agent} 는 세계 장면 — ticks 대신 world: 매핑`, ...empty }, [], scene);
     if (!scene.world) return finish({ ...head, kind: null, verdict: 'error', reason: `${scene.agent} 세계 장면에 world: 매핑이 없다`, ...empty }, [], scene);
@@ -353,7 +357,7 @@ export async function* elanSimSteps(scene: ElanSimScene, opts: ElanSimRunOptions
               summary = scale.text ?? '';
               value = graphBinder.worldKpi();
             } else if (guardian) {
-              const report = await guardian(now);
+              const report = await guardian(now, t.detections);
               summary = `guardian pulse: ${report.kpi.length} KPI rows`;
               // The guardian's aggregate facet is not the first declared KPI.
               value = null;

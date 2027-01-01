@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64862-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Both the direct facts recipe and the fleet union command run and verify their results."
+    }
+  }
+}

@@ -21,6 +21,9 @@ import { join } from 'node:path';
 import { parseKnowhowItems, selectTopK, splitKnowhow, type KnowhowItem } from '../seat-loop/seat-knowhow.js';
 import { emptyPolicy, type Policy } from './card.js';
 import { RENAMED_LOOP_AGENTS } from './seats.js';
+import { withFileLockSync } from '../storage/file-lock.js';
+import { randomUUID } from 'node:crypto';
+import { statSync } from 'node:fs';
 
 export const AGENT_LEVELS = ['live', 'L1', 'shadow', 'off'] as const;
 export type AgentLevel = typeof AGENT_LEVELS[number];
@@ -214,6 +217,8 @@ export interface AgentState {
   lostIncident?: string | null;
   /** SUPERVISOR-JOURNAL-DEFECTS: `${action}:${target}` → consecutive failures · since · parked at (no retry until the re-check). */
   failStreak?: Record<string, { n: number; since: string; parkedAt?: string; last?: string }>;
+  /** Unverified successful actions awaiting a later readable subject observation. */
+  uncheckedActions?: Record<string, { action: string; target: string; snapshot: string; pendingAt?: string; times: string[]; parkedAt?: string }>;
   /** Body-owned «since when» marks (a condition's first tick · cleared when it ends) — e.g. dsp's idle-floor clock. */
   marks?: Record<string, string>;
   /** MAIL-CAPS-IMPORTANCE: voice dedupe keys inside the policy window (kit/mail-importance) — the only refusal. */
@@ -235,6 +240,29 @@ export interface KnowhowMeta { version: number; seedHash: string | null; history
 /** Lessons: at most this many active; unused for DECAY_DAYS → decayed. */
 export const LESSON_CAP = 30;
 export const LESSON_DECAY_DAYS = 30;
+/** Rotate an overfull live case ledger intact. A rename is the commit: a crash before it leaves the
+ * original, and a crash after it leaves the archive. Writers use the same cross-process lock. */
+export function rotateCaseLedger(root: string, maxBytes: number): void {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) throw new Error('cases_rotate_mb must define a positive byte limit');
+  mkdirSync(root, { recursive: true });
+  withFileLockSync(join(root, 'cases.lock'), () => {
+    const file = join(root, 'cases.jsonl');
+    let size: number;
+    try { size = statSync(file).size; } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+      throw error;
+    }
+    if (size < maxBytes) return;
+    const archive = join(root, 'cases-archive');
+    mkdirSync(archive, { recursive: true });
+    const sequence = readdirSync(archive).reduce((max, name) => {
+      const match = /^r-(\d+)-/u.exec(name);
+      return match ? Math.max(max, Number(match[1])) : max;
+    }, 0) + 1;
+    renameSync(file, join(archive, `r-${String(sequence).padStart(16, '0')}-${randomUUID()}.jsonl`));
+  }, { staleMs: Infinity, breakDeadHolder: true });
+}
+
 /** Same outcome pattern this many times within PATTERN_WINDOW_DAYS → a candidate lesson. */
 export const PATTERN_REPEAT = 3;
 export const PATTERN_WINDOW_DAYS = 7;
@@ -317,8 +345,24 @@ export function fileAgentMemory(stateRoot: string, id: string, supervisor: strin
       if (s.voiceDigest !== undefined) s.voiceDigest = kept;
       if (nextOverflowMeta) s.voiceDigestOverflow = nextOverflowMeta; else delete s.voiceDigestOverflow;
     },
-    appendCase(c) { ensure(); appendFileSync(p('cases.jsonl'), `${JSON.stringify(c)}\n`); },
-    cases(limit = 200) { return readJsonl<AgentCase>(p('cases.jsonl'), limit); },
+    appendCase(c) {
+      ensure();
+      // All file-memory writers share the lock, including CLI writers that have no card policy.
+      withFileLockSync(p('cases.lock'), () => appendFileSync(p('cases.jsonl'), `${JSON.stringify(c)}\n`), { staleMs: Infinity, breakDeadHolder: true });
+    },
+    cases(limit = 200) {
+      if (!existsSync(root)) return [];
+      return withFileLockSync(p('cases.lock'), () => {
+        const archive = p('cases-archive');
+        const names = existsSync(archive) ? readdirSync(archive).filter(name => name.endsWith('.jsonl')) : [];
+        const legacy = names.filter(name => !/^r-\d+-/u.test(name));
+        legacy.sort((a, b) => statSync(join(archive, a)).mtimeMs - statSync(join(archive, b)).mtimeMs || a.localeCompare(b));
+        const ordered = names.filter(name => /^r-\d+-/u.test(name)).sort();
+        const files = [...legacy, ...ordered].map(name => join(archive, name)).concat(p('cases.jsonl'));
+        const rows = files.flatMap(file => readJsonl<AgentCase>(file, limit));
+        return rows.slice(-limit);
+      }, { staleMs: Infinity, breakDeadHolder: true });
+    },
     lessons() {
       // judge-butler's legacy rows {at, cell, text, from} read as active L0 lessons.
       return readJsonl<Partial<Lesson> & { cell?: string }>(p('lessons.jsonl'), 500).map((l, i) => ({

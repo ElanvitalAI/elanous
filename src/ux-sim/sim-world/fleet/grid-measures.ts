@@ -61,19 +61,19 @@ async function measures(root: string): Promise<unknown> {
     'src/folders.ts': "export const ladder = (git: (args: string[]) => void): void => { for (const at of ['snapshot-1', 'body-a', 'body-b', 'body-a']) git(['worktree', 'add', at, 'HEAD']); };\n",
     'src/folders.test.ts': FOLDERS("    if (args[0] === 'worktree' && args[1] === 'add') folders.push(args.join(' '));\n") });
   git(repo, 'add', '-A'); git(repo, 'commit', '-qm', 'start');
-  const base = git(repo, 'rev-parse', 'HEAD'), names = Object.keys(WORK), asked: string[] = [], shownTo: string[] = [];
+  const base = git(repo, 'rev-parse', 'HEAD'), names = Object.keys(WORK), asked: string[] = [], shownTo: string[] = []; let readers = 0;
   const work: WorkEnvelope[] = names.map(n => plainWork({ do: n, write: [], inputs: [], done: [{ id: 'D1', text: 'it does what it should', show: WORK[n]!.show ?? ['src/twice.test.ts'] }, { id: 'D2', text: 'no test is made easier', show: ['kept'] }, { id: 'D3', text: 'what stands next to it still works', show: ['neighbours'] }] }));
   writeFileSync(join(dir, 'chunk.json'), JSON.stringify({ batch: 'fc-11', captain: 'captain-a', base, places: 2, tries: 2, envelopes: work })); writeFileSync(join(dir, 'lease.json'), JSON.stringify({ batch: 'fc-11', captain: 'captain-a', until: T0 + 60 * 60_000 }));
   const end = await captainHere(dir, repo, { now: () => T0, see: (chunk, e, head, joined, cuts) => seePiece(dir, repo, chunk, e, head, joined, cuts), batch: async goal => {
     const i = work.findIndex(e => goal.goal.includes(envelopeId(e))), n = names[i]!, at = join(root, `w${asked.length}`), branch = `body-${asked.length}`; asked.push(n);
     git(repo, 'worktree', 'add', '-q', '-b', branch, at, goal.base); put(at, WORK[n]!.files);
     git(at, 'add', '-A'); git(at, 'commit', '-q', '--allow-empty', '-m', [n, '', `GRID_RECEIPT ${envelopeId(work[i]!)}`, 'D1 proven it is green', ...(WORK[n]!.cut ? [`D1 cut ${JSON.stringify(WORK[n]!.cut)}`] : []), 'D2 proven nothing easier', 'D3 proven all pass', 'GRID_END'].join('\n'));
-    return [{ id: goal.id, state: 'done', summary: `CODE ${branch} ${goal.base}..${git(at, 'rev-parse', 'HEAD')}`, answeredBy: [{ provider: 'relay', model: 'one' }] }];
+    return [{ id: goal.id, state: 'done', summary: `CODE ${branch} ${goal.base}..${git(at, 'rev-parse', 'HEAD')}`, sessionId: `maker-${branch}`, answeredBy: [{ provider: 'relay', model: 'one' }] }];
   }, read: { companyOf: b => b.model, batch: async goal => {
     const e = work.find(w => goal.goal.includes(envelopeId(w)))!, say = WORK[e.do]!.reader; if (WORK[e.do]!.cut) shownTo.push(goal.goal);
-    return [{ id: goal.id, state: 'done', summary: 'GRID_END', reply: say ? [`GRID_READ ${envelopeId(e)}`, ...e.done.filter(d => goal.goal.includes(`- ${d.id}: `)).map(d => `${d.id} ${say} src/old.test.ts:3`), 'GRID_END'].join('\n') : 'nothing to say', answeredBy: [{ provider: 'relay', model: 'two' }] }];
+    return [{ id: goal.id, state: 'done', summary: 'GRID_END', reply: say ? [`GRID_READ ${envelopeId(e)}`, ...e.done.filter(d => goal.goal.includes(`- ${d.id}: `)).map(d => `${d.id} ${say} src/old.test.ts:3`), 'GRID_END'].join('\n') : 'nothing to say', sessionId: `reader-${++readers}`, answeredBy: [{ provider: 'relay', model: 'two' }] }];
   } } });
-  const rows = readFileSync(join(dir, 'receipts.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as { envelope: string; settled: string; why?: string }), told: Record<string, string> = {};
+  const rows = readFileSync(join(dir, 'receipts.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as { envelope: string; settled: string; why?: string; view?: string }).filter(r => !r.view), told: Record<string, string> = {};
   names.forEach((n, i) => {
     const all = rows.filter(r => r.envelope === envelopeId(work[i]!)), mine = all.filter((r, k) => !(k && all[0]!.settled === 'said')), last = mine.at(-1)!; told[n] = all.at(-1)!.settled;
     if (all[0]!.settled === 'said') assert.equal(told[n], WORK[n]!.then ?? 'unread', `${n}: ${JSON.stringify(all)}`);

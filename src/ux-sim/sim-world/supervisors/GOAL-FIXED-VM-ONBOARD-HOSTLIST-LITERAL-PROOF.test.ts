@@ -27,9 +27,9 @@ test('no literal host arrays in onboard or guardian selection, including inline 
   const read = (path: string) => readFileSync(join(import.meta.dir, '../../..', path), 'utf8');
   const cli = read('cli/res-cli.ts').split("res.command('onboard ")[1]!.split('\n    });')[0]!;
   const driver = read('res-graphs/onboard-door.ts');
-  expect(literalLists(driver)).toEqual(["['catchup', 'auth', 'smoke']"]);
-  expect(literalLists(read('guardian-agent/hosts.ts'))).toEqual(["['utf-8', 'euc-kr']"]);
-  for (const code of [cli, read('kit/resource-facts/sweep-hosts.ts'), read('kit/resource-facts/availability-pulse.ts')])
+  expect(literalLists(driver)).toEqual(["['gate', 'test']", "['versions']"]);
+  expect(literalLists(read('guardian-agent/hosts.ts'))).toEqual([]);
+  for (const code of [cli, read('guardian-agent/hosts.ts'), read('kit/resource-facts/sweep-hosts.ts'), read('kit/resource-facts/availability-pulse.ts')])
     expect(literalLists(code)).toEqual([]);
   expect(literalLists('new Set(["' + crypto.randomUUID() + '"])')).toHaveLength(1);
 });

@@ -1,3 +1,4 @@
+import { detectLocale } from '../../expression/locale.js';
 import type { SerializedMessage } from '../../session/index.js';
 import { redactSecretText } from '../../debug/log.js';
 import { continueBanner, continueLabel, dimContinueBanner } from './continue-banner.js';
@@ -418,7 +419,7 @@ function messageLines(
   if (display?.kind === 'internal-input') return systemTurnLines(display.origin, columns);
   if (display?.kind === 'folded') return [...wrapLine(`  ${display.line}`, columns), ''];
   if (message.role === 'assistant' && message.replyFailure === true) {
-    return [...nextTuiErrorCard(message.content, message.replyFailureKind)
+    return [...nextTuiErrorCard(message.content, message.replyFailureKind, detectLocale() === 'ko' ? 'ko' : 'en')
       .flatMap((line) => wrapLine(line, columns)), ''];
   }
   const lines: string[] = [];

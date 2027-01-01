@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-65670-PROOF": {
+      "expect": "green",
+      "reason": "The real chat turn preserves the counting request and selects scheduling.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

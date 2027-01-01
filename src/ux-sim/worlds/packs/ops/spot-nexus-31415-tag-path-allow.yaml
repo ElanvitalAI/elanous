@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: SPOT-NEXUS-TAG-PATH-ALLOW
+    module: src/ux-sim/sim-world/ops/spot-nexus-31415-tag-path-allow.ts

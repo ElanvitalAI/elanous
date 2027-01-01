@@ -62,6 +62,14 @@ mingit-sh:
 webterm:
   login_shells: [zsh, bash, fish, sh, dash, ksh]
   login_args: [-l, -i]
+  # Windows PowerShell 5.1 refuses every script on a new PC, and npm puts each of its programs there as a script: `codex`, `claude`
+  # and `npm` typed in a tile of ours ended in a red page. This line opens our own tile, and what is started in it, with the rule
+  # PowerShell 7 always has (RemoteSigned: one's own scripts run, one from the internet needs a signature). Nothing of the PC is
+  # changed. A choice the person made (Restricted, AllSigned …) stays, and a company's policy stands above this by itself.
+  powershell_5_scripts: >-
+    if (-not $env:PSExecutionPolicyPreference -and -not ('HKEY_CURRENT_USER', 'HKEY_LOCAL_MACHINE' | Where-Object {
+    [Microsoft.Win32.Registry]::GetValue($_ + '\SOFTWARE\Microsoft\PowerShell\1\ShellIds\Microsoft.PowerShell', 'ExecutionPolicy', $null)
+    })) { $env:PSExecutionPolicyPreference = 'RemoteSigned' }
   powershell_utf8: [-NoExit, -Command, '[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)']
 
 powershell_child:

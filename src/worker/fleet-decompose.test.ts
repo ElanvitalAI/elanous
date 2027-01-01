@@ -139,9 +139,9 @@ describe('verifyPlan', () => {
     expect(verifyPlan({ subcells: [s('P-1', ['a.ts', 'b.ts']), s('P-2', ['b.ts'])] }, policy).reasons).toEqual(['P-1 and P-2 both write b.ts with no order (add depends_on)']);
     expect(verifyPlan({ subcells: [s('P-1', ['a.ts', 'b.ts']), s('P-2', ['b.ts'], ['P-1'])] }, policy).ok).toBe(true);
   });
-  test('more than two files · two done-when clauses · no sim line', () => {
+  test('many files are fine · two done-when clauses · no sim line', () => {
     const v = verifyPlan({ subcells: [s('P-1', ['a.ts', 'b.ts', 'c.ts']), s('P-2', ['d.ts'], [], { doneWhen: 'x passes; y passes', sim: '' })] }, policy);
-    expect(v.reasons).toEqual(['P-1: 3 files > 2', 'P-2: more than one done-when clause', 'P-2: no sim line («eln sim new <world>/<SCENE-ID> …»)']);
+    expect(v.reasons).toEqual(['P-2: more than one done-when clause', 'P-2: no sim line («eln sim new <world>/<SCENE-ID> …»)']);
   });
 });
 

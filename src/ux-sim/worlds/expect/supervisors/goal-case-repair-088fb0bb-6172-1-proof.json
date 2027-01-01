@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-088FB0BB-6172-1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28 GOAL-CASE-REPAIR-088FB0BB-6172-1-PROOF",
+      "reason": "Lane-cap holds report structured diagnostics and only affected-lane room evidence."
+    }
+  }
+}

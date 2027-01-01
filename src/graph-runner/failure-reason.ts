@@ -17,7 +17,7 @@ import { redactSecretText } from '../debug/secret-redaction.js';
 export const NO_REASON = 'no-reason';
 
 export interface FailureNodeRecord {
-  readonly nodeId: string; readonly ok: boolean; readonly output?: unknown; readonly error?: string; readonly reason?: string;
+  readonly nodeId: string; readonly ok: boolean; readonly exit?: number | null; readonly output?: unknown; readonly error?: string; readonly reason?: string;
   readonly failure?: { readonly message?: string };
 }
 
@@ -57,10 +57,12 @@ const repeatReason = (before: readonly FailureNodeRecord[], target: FailureNodeR
  */
 export function failedRunReason(nodes: readonly FailureNodeRecord[], terminal: string): string {
   const before = nodes.filter(n => n.nodeId !== terminal);
-  const bad = [...before].reverse().find(n => !n.ok);
+  const bad = [...nodes].reverse().find(n => !n.ok);
   if (bad) {
     const why = nodeFailureText(bad);
-    return why ? repeatReason(before, bad, why) : `${NO_REASON}: node ${bad.nodeId} failed without a reason`;
+    const diagnostic = why ? redactSecretText(why.split(/\r?\n/u)[0]!).slice(0, 500) : '';
+    const exit = typeof bad.exit === 'number' ? ` (exit ${bad.exit})` : '';
+    return diagnostic ? `${repeatReason(nodes, bad, diagnostic)}${exit}` : `${NO_REASON}: node ${bad.nodeId} failed${exit} without a reason`;
   }
   // no failing record: the node before the terminal routed here by its outcome (e.g. {"outcome":"fail"} with exit 0)
   const last = before.at(-1);

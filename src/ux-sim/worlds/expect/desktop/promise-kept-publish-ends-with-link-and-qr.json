@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PROMISE-KEPT-PUBLISH-ENDS-WITH-LINK-AND-QR": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "MemberMiniBoardScreen renders the live link, QR code, phone-width iframe and Take it down button from real board and deploy APIs, asks to sign in when unauthenticated, and closes the address on take-down."
+    }
+  }
+}

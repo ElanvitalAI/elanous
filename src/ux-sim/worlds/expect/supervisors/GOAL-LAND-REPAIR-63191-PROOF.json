@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63191-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Both playbook routes remain available and a paired run retains comparisons and refuses missing resources."
+    }
+  }
+}

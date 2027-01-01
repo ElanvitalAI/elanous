@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-52775-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-52775",
+      "reason": "The backpressure local-launch-context scene preserves both local and sealed checks; the landing tick requires a green same-head receipt and refuses missing, stale, conflict, or red results."
+    }
+  }
+}

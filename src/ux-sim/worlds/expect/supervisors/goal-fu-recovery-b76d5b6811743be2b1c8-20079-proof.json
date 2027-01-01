@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-B76D5B6811743BE2B1C8-20079-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "GOAL-FU-RECOVERY-B76D5B6811743BE2B1C8-20079-PROOF: Split child worktree-completed with CAPSULE_KEPT resolves kept head and verifies proof shards"
+    },
+    "supervisors/GOAL-LAND-REPAIR-64413-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Split-child proof verification remains correct after the type repair"
+    }
+  }
+}

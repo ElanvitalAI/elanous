@@ -3,3 +3,12 @@ world: supervisors
 scenarios:
   - id: CANARY-RUNS-ONE-LIGHT-CHECK
     module: src/ux-sim/sim-world/supervisors/canary-runs-one-light-check.ts
+fixture:
+  completedGreen:
+    code: 0
+    stdout: "light check passed\n"
+    stderr: ''
+  completedRed:
+    code: 1
+    stdout: ''
+    stderr: "light check failed\nsecondary error\n"

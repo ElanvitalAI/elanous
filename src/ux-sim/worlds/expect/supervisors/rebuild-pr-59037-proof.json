@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-59037-PROOF": {
+      "expect": "green",
+      "reason": "Proves work-pull all-active-versions board walk, coordinator hold, one-cell board lookup, and alias block/release against real checklist ledgers.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

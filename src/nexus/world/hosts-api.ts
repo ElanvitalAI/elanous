@@ -9,7 +9,7 @@ export function handleHostRegistryGet(url: URL): Response {
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const rf = require('../../kit/resource-facts/index.js') as typeof import('../../kit/resource-facts/index.js');
-    const f = rf.resourceFacts();
+    const f = rf.resourceFacts({ fresh: true });
     // The same rule hostsByTag keeps: a paid VM nobody approved is never handed to a consumer.
     const rows = [...f.hosts, ...(f.retiredHosts ?? [])].filter(h => url.searchParams.get('all') === '1' || !h.paid || h.paidApproved).map(h => ({ ...h, tags: h.tags ?? [], state: h.state ?? 'active', registryHealth: h.registryHealth ?? 'ready' }));
     const picked = url.searchParams.get('all') === '1' ? rows : rf.selectFrom(rows, url.searchParams.get('tag') ?? '', rf.tryHostTagSchema());

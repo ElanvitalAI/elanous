@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65868-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31 GOAL-LAND-REPAIR-65868-PROOF",
+      "reason": "A substantive debate closes with the chair when budget permits; a shorter budget preserves the undecided result and member positions."
+    }
+  }
+}

@@ -62,9 +62,9 @@ export async function proveFailStruct801(root: string, repairEnabled = true) {
     stdout: [
       'tailnet=ok', 'bun=1.3.4', 'node=v25.8.2', 'git=git version 2.43.0',
       'repo=/synthetic', 'modules=/synthetic', 'native=' + box.native,
-      'disk_free_kb=209715200', 'mem_total_kb=33554432',
+      'disk_free_kb=209715200', 'root_free_kb=314572800', 'mem_total_kb=33554432',
       'work_tree=true', 'origin_url=https://example.invalid/sim.git', 'git_name=sim', 'git_email=sim@example.invalid',
-      'remote_peer=ok', 'brain_login=ok', 'brain_auth=ok', 'eln_version=0.4.24', 'gate_runtime=ok',
+      'remote_peer=ok', 'brain_login=ok', 'brain_auth=ok', 'gh=ok', 'codex=ok', 'eln_version=0.4.24', 'gate_runtime=ok',
       'gate_mirror=ok', 'gate_mirror_main=' + 'a'.repeat(40), 'gate_mirror_main_epoch=' + (+now / 1000),
       'gate_mirror_now=' + (+now / 1000), 'pty_spawn=ok', ...(box.dataDisk ? ['data_disk=ok'] : []),
       'epoch=' + (+now / 1000),
@@ -72,6 +72,8 @@ export async function proveFailStruct801(root: string, repairEnabled = true) {
   });
   const ssh = async (_host: string, script: string): Promise<SshResult> => {
     if (!script.startsWith('set -e\n')) return probe();
+    // The disk repair (#56109) mounts a named volume. This server has none, so it changes nothing here.
+    if (!script.includes('bun install')) return { status: 1, stdout: '', stderr: 'no volume', startMs: +now, endMs: +now };
     repairs.push(script);
     if (box.repairAnswer === 'timeout') throw Error('ssh timed out');
     if (box.repairAnswer === 'exit') return { status: 1, stdout: '', stderr: 'bun install failed', startMs: +now, endMs: +now };
@@ -138,7 +140,7 @@ export async function proveFailStruct801(root: string, repairEnabled = true) {
   const repairScript = repairs.at(-1)!;
   assert(repairScript.includes('cd "$R"') && repairScript.includes('bun install --frozen-lockfile'), 'fixed-kit must reinstall the probed checkout');
   assert.equal(box.native, 'ok', 'the remeasure must see the repaired native modules');
-  // The base-only bundle closes on that remeasure. No command repairs a missing data disk: those gaps stay open with only data_disk left.
+  // The base-only bundle closes on that remeasure. The server has no volume to mount: those gaps stay open with only data_disk left.
   assert.equal(repairedTick.resolved, 1, 'only the base-only gap closes');
   assert.equal(baseRow().status, 'closed');
   assert(baseRow().proof?.startsWith(`host ready ${HOST}/${BASE_BUNDLE}`), `proof names its own bundle: ${baseRow().proof}`);

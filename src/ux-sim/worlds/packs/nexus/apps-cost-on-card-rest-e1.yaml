@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: APPS-COST-ON-CARD-REST-E1
+    module: src/ux-sim/sim-world/nexus/apps-cost-on-card-rest-e1.ts

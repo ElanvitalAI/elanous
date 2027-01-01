@@ -1,20 +1,20 @@
 // kit/feature-overlap/hot-split — HOT-FILE-SPLIT-FROM-OVERLAP: the same file hot on the overlap map day after day is a coupling
-// smell → ONE file-split refactor cell (owner from policy.yaml · evidence = the window's overlap weight ⊕ the feature pairs).
+// smell, written down once in this kit's own ledger (evidence = the window's overlap weight ⊕ the feature pairs). It makes no cell.
 //
 // S: the map (index.ts) is recomputed every tick and stored nowhere — orchestrator.ts or kit/mail-route/digest.ts can carry
 //    medium / strong pairs every day of a week and no one sees the pattern, only today's pairs.
-// C: «record-only» (medium) was meant to feed the structural moves; the file-split refactor cell was one of them and never came.
+// C: until 12-31 each such file became a cell of the release board: work about our own files, not a fault with a sentence.
 // A: an append-only heat ledger on the feature-overlap state root (<stateRoot>/feature-overlap/hot-split.jsonl):
 //      heat       per tick, per file: the sum of its medium/strong edge weights ⊕ the pairs (deduped per day: a day keeps its max)
-//      registered the split cell this kit registered (cell · owner · window weight · days · pairs)
+//      registered a file over the bounds (the name of its split · window weight · days · pairs) · before 12-31 also a cell of that name
 //      split      the split event (the cell went green, or an injected event) ⊕ the window weight before it
 //      measured   one window after the split: the weight before / after → decreased or not
 //    A file qualifies when, since its last split and inside window_days, its day weights sum ≥ min_weight_sum over ≥ min_days
-//    days with ≥ min_pairs different feature pairs, and it has no open registration (one open split cell per file).
+//    days with ≥ min_pairs different feature pairs, and it has no open registration (one per file until a split).
 //
 // 세 얼굴: 관측 = the ledger rows ⊕ the receipts (logs.db `feature-overlap.hot-split` · registered · judge-failed · write-failed ·
-//          split · measured) / 판단 근거 = policy.yaml hot_file_split (window · levels · bounds · owner · priority) / 수복과 인계 =
-//          the registered cell (owner TC · the board's door · `eln work next` picks it up) · a failure receipt (no row written).
+//          split · measured) / 판단 근거 = policy.yaml hot_file_split (window · levels · bounds) / 수복과 인계 = the row with the file,
+//          its weight and its pairs, for whoever plans a split · a failure receipt (no row written).
 // Pure except the ports: `hotSplitTick(io, policy, now)` does no I/O of its own (live.ts / the train manager fill the io).
 import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -28,14 +28,11 @@ import { OVERLAP_POLICY_PATH, type HotFileSplitPolicy, type OverlapMap } from '.
 /** logs.db category of every receipt. */
 export const HOT_SPLIT_LOG = 'feature-overlap.hot-split';
 export const HOT_SPLIT_CELL_PREFIX = 'HOT-FILE-SPLIT-';
-export const HOT_SPLIT_GENERATOR = 'feature-overlap.hot-split';
-/** The registered cell's synthetic E4 proof (principles-lint live-wait-done: a code cell closes on a test universe). */
-export const HOT_SPLIT_PROOF_COMMAND = 'bun test src/kit/feature-overlap/hot-split.test.ts';
 const DAY_MS = 86_400_000;
 
 export type HotSplitRow =
   | { readonly kind: 'heat'; readonly at: string; readonly file: string; readonly weight: number; readonly pairs: readonly string[] }
-  | { readonly kind: 'registered'; readonly at: string; readonly file: string; readonly cell: string; readonly owner: string; readonly weight: number; readonly days: number; readonly pairs: readonly string[] }
+  | { readonly kind: 'registered'; readonly at: string; readonly file: string; readonly cell: string; /** rows before 12-31 */ readonly owner?: string; readonly weight: number; readonly days: number; readonly pairs: readonly string[] }
   | { readonly kind: 'split'; readonly at: string; readonly file: string; readonly cell: string | null; readonly before: number; readonly why: string }
   | { readonly kind: 'measured'; readonly at: string; readonly file: string; readonly cell: string | null; readonly before: number; readonly after: number; readonly decreased: boolean };
 
@@ -181,7 +178,7 @@ function byFile(rows: readonly HotSplitRow[]): Map<string, HotSplitRow[]> {
 
 const lastSplitMs = (rows: readonly HotSplitRow[], file: string): number =>
   rows.reduce((m, r) => (r.kind === 'split' && r.file === file ? Math.max(m, Date.parse(r.at)) : m), Number.NEGATIVE_INFINITY);
-/** The open registrations: registered after the file's last split (one open split cell per file). */
+/** The open registrations: registered after the file's last split (one per file). */
 export function openRegistrations(rows: readonly HotSplitRow[]): Array<Extract<HotSplitRow, { kind: 'registered' }>> {
   const splits = byFile(rows.filter(r => r.kind === 'split'));
   return rows.filter((r): r is Extract<HotSplitRow, { kind: 'registered' }> => r.kind === 'registered' && Date.parse(r.at) > lastSplitMs(splits.get(r.file) ?? [], r.file));
@@ -198,37 +195,13 @@ export function hotSplitCandidates(rows: readonly HotSplitRow[], policy: HotFile
     .slice(0, policy.maxCellsPerTick);
 }
 
-// ── the cell ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+// ── the name ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** The cell id of a file's split: readable stem ⊕ a path hash (two digest.ts in different dirs stay apart) ⊕ the round. */
+/** The name of a file's split (the id of its cell, for the cells made before 12-31): readable stem ⊕ a path hash (two digest.ts in different dirs stay apart) ⊕ the round. */
 export function hotSplitCellId(file: string, round = 1): string {
   const stem = basename(file, extname(file)).toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'FILE';
   const hash = createHash('sha256').update(file).digest('hex').slice(0, 6).toUpperCase();
   return `${HOT_SPLIT_CELL_PREFIX}${stem}-${hash}${round > 1 ? `-R${round}` : ''}`;
-}
-
-/** The board cell (the shape of release-loop ChecklistAddInput · the live io hands it to checklist addItem). */
-export interface HotSplitCell {
-  readonly id: string; readonly title: string; readonly owner: string; readonly priority: 'P0' | 'P1' | 'P2'; readonly dispatchKind: 'code';
-  readonly body: string; readonly doneCriterion: string; readonly doneProof: { readonly universe: 'test'; readonly command: string }; readonly source: string;
-  readonly origin: { readonly by: 'generator'; readonly generator: string; readonly purpose: 'work' };
-}
-export function hotSplitCell(rows: readonly HotSplitRow[], c: HotSplitCandidate, policy: HotFileSplitPolicy): HotSplitCell {
-  const round = rows.filter(r => r.kind === 'registered' && r.file === c.file).length + 1;
-  const w = c.heat.weight.toFixed(2);
-  return {
-    id: hotSplitCellId(c.file, round),
-    title: `핫파일 분리 리팩터 — ${c.file} (${policy.windowDays}일 겹침 무게 ${w} · ${c.heat.days}일 · 기능 쌍 ${c.heat.pairs.length})`,
-    owner: policy.owner, priority: policy.priority, dispatchKind: 'code',
-    body: [`결합 냄새: 겹침 지도가 ${c.file} 를 ${policy.windowDays}일 중 ${c.heat.days}일 뜨겁게 봤다(강·중 겹침 무게 합 ${w} ≥ ${policy.minWeightSum}).`,
-      `일별 무게: ${Object.entries(c.heat.byDay).sort().map(([d, x]) => `${d} ${x.toFixed(2)}`).join(' · ')}`,
-      `겹친 기능 쌍: ${c.heat.pairs.join(' · ')}`,
-      '할 일: 이 파일을 기능별 파일(또는 등록부형)로 나눠 서로 다른 기능이 같은 파일을 고치지 않게 한다. 칸이 green 이 되면 분리 사건으로 기록되고 한 창 뒤 무게 before→after 영수가 남는다.'].join('\n'),
-    doneCriterion: `${c.file} 를 책임 단위 모듈 둘 이상으로 분리(동작 불변)하고 테스트와 구조 영수(줄 수 · 참조 그래프 · 순환 0)로 증명한다 — 겹침 무게 before→after는 분리 후 한 창 뒤 별도 측정`,
-    doneProof: { universe: 'test', command: HOT_SPLIT_PROOF_COMMAND },
-    source: `[auto:${HOT_SPLIT_GENERATOR}] ${c.file} · ${policy.windowDays}d weight ${w} · days ${c.heat.days} · pairs ${c.heat.pairs.join(', ')}`,
-    origin: { by: 'generator', generator: HOT_SPLIT_GENERATOR, purpose: 'work' },
-  };
 }
 
 // ── the tick ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -239,8 +212,6 @@ export interface HotSplitIo {
   /** the heat ledger — throws = unreadable */
   readRows(): HotSplitRow[];
   append(row: HotSplitRow): void;
-  /** the board's cell door — throws = the registry write failed (→ a failure receipt · no registered row) */
-  addCell(cell: HotSplitCell): void;
   /** the split event of a registered cell: true = done (green) · false / null = not yet / unknown. Absent = injected splits only. */
   cellDone?(cell: string): boolean | null;
   /** one logs.db event per receipt (debug.log(HOT_SPLIT_LOG, event, data)) — never throws into the tick */
@@ -249,7 +220,7 @@ export interface HotSplitIo {
 export type HotSplitEvent = 'registered' | 'judge-failed' | 'write-failed' | 'split' | 'measured' | 'none';
 export interface HotSplitReceipt {
   readonly event: HotSplitEvent; readonly at: string; readonly ok: boolean; readonly line: string;
-  readonly file?: string; readonly cell?: string | null; readonly owner?: string;
+  readonly file?: string; readonly cell?: string | null;
   readonly weight?: number; readonly days?: number; readonly pairs?: readonly string[];
   readonly before?: number; readonly after?: number; readonly decreased?: boolean; readonly reason?: string;
 }
@@ -272,8 +243,8 @@ export function hotSplitEvent(io: Pick<HotSplitIo, 'readRows' | 'append' | 'log'
 }
 
 /**
- * One tick: record this map's heat · turn a done split cell into a split event · measure splits one window old · register the
- * files over the bounds. Every failure is a receipt; a failed judgment writes nothing, a failed cell write leaves no row.
+ * One tick: record this map's heat · turn a done split cell into a split event · measure splits one window old · write down the
+ * files over the bounds. Every failure is a receipt; a failed judgment writes nothing.
  */
 export function hotSplitTick(io: HotSplitIo, policy: HotFileSplitPolicy, now: Date): HotSplitReceipt[] {
   const at = now.toISOString(); const nowMs = now.getTime();
@@ -313,18 +284,13 @@ export function hotSplitTick(io: HotSplitIo, policy: HotFileSplitPolicy, now: Da
   // registration
   const cands = hotSplitCandidates(rows, policy, nowMs);
   for (const c of cands) {
-    const cell = hotSplitCell(rows, c, policy);
-    try { io.addCell(cell); }
-    catch (e) {
-      out.push(emit(io, { event: 'write-failed', at, ok: false, file: c.file, cell: cell.id, weight: c.heat.weight, days: c.heat.days, pairs: c.heat.pairs, reason: msg(e),
-        line: `핫파일 분리 칸 등록 실패 ${cell.id} (${c.file}) — ${msg(e)} · 등록 행 없음 · 다음 틱에 다시` }));
-      continue;
-    }
-    const row: HotSplitRow = { kind: 'registered', at, file: c.file, cell: cell.id, owner: cell.owner, weight: c.heat.weight, days: c.heat.days, pairs: c.heat.pairs };
+    const cell = hotSplitCellId(c.file, rows.filter(r => r.kind === 'registered' && r.file === c.file).length + 1);
+    const seen = { file: c.file, cell, weight: c.heat.weight, days: c.heat.days, pairs: c.heat.pairs };
+    const row: HotSplitRow = { kind: 'registered', at, ...seen };
     try { io.append(row); rows = [...rows, row]; }
-    catch (e) { out.push(emit(io, { event: 'write-failed', at, ok: false, file: c.file, cell: cell.id, reason: `registered row: ${msg(e)}`, line: `칸 ${cell.id} 은 등록됐으나 원장 행 기록 실패 — ${msg(e)}` })); continue; }
-    out.push(emit(io, { event: 'registered', at, ok: true, file: c.file, cell: cell.id, owner: cell.owner, weight: c.heat.weight, days: c.heat.days, pairs: c.heat.pairs,
-      line: `핫파일 분리 칸 ${cell.id} 등록 → ${cell.owner} · ${c.file} · ${policy.windowDays}일 겹침 무게 ${c.heat.weight.toFixed(2)} (${c.heat.days}일) · 쌍 ${c.heat.pairs.join(' · ')}` }));
+    catch (e) { out.push(emit(io, { event: 'write-failed', at, ok: false, ...seen, reason: `registered row: ${msg(e)}`, line: `핫파일 기록 실패 ${c.file} — ${msg(e)} · 다음 틱에 다시` })); continue; }
+    out.push(emit(io, { event: 'registered', at, ok: true, ...seen,
+      line: `핫파일 ${c.file} 기록 (칸은 만들지 않음) · ${policy.windowDays}일 겹침 무게 ${c.heat.weight.toFixed(2)} (${c.heat.days}일) · 쌍 ${c.heat.pairs.join(' · ')}` }));
   }
   if (!out.length) out.push(emit(io, { event: 'none', at, ok: true, reason: rows.some(r => r.kind === 'heat') ? 'under-threshold' : 'no-overlap', line: '핫파일 분리 후보 없음' }));
   return out;

@@ -201,6 +201,9 @@ res-window-done:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/res-graphs/res-nodes.ts window-done'
   timeout_ms: 30000 # One goal ledger line.
 # BOARD-STEWARD (src/steward/board · steward:BOARD · OP-direct). One federation board: rank · cut list · health · cards.
+gone-faults-tick:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/release-loop/gone-fault-tick.ts"'
+  timeout_ms: 480000 # 12-29: one write to the board took 5 to 15 s, and three visits in a row were ended at 90 s. gone-faults.yaml write_seconds + its largest file (25 cells).
 board-steward-tick:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/steward/board/nodes.ts"'
   timeout_ms: 90000 # Checklist read + els panes + one gh release view (each fails open).
@@ -222,9 +225,16 @@ host-room:
 host-room-list:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/guardian/host-room.ts --list'
   timeout_ms: 180000 # one slow list on one server (110 s at most)
+disk-grow:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/guardian/disk-grow.ts'
+  timeout_ms: 400000 # one server: two minutes of the cloud changing the disk, and twice the file system there
+# HOME-LEDGER (src/kit/home-ledger): one listing of each own machine's home, one ledger at HQ. Off = one line «not counted».
+home-ledger:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" host outside --tick'
+  timeout_ms: 120000 # one listing per own machine at once (20 s) and, only where a new name shows, one process table (45 s)
 heal-servers:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/guardian/heal-servers.ts" host-room guardian-host-sanity "host-room-list?"'
-  timeout_ms: 440000 # the longest of the three limits, and the time to say so
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/guardian/heal-servers.ts" host-room guardian-host-sanity "host-room-list?" "disk-grow?" "home-ledger?"'
+  timeout_ms: 440000 # the longest of the four limits, and the time to say so
 guardian-host-sanity:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/guardian/host-sanity.ts'
   timeout_ms: 420000 # readiness wave, inventory, and bounded body probes
@@ -617,6 +627,9 @@ host-recovered-react-verify:
   command: 'bun "$ELANOUS_GRAPH_DIR/../loop-agents/guardian/nodes/host-recovered.ts" verify'
   timeout_ms: 30000 # one file read.
 # ORGANS-LIVE-FROM-SOURCE (graphs/triggers/land-repair-organ.yaml · src/kit/elan-organ/form-source.ts · organ-run-nodes.ts) — No shadow mode.
+failure-captain-round:
+  command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/failure-inbox/captain-run.ts'
+  timeout_ms: 3900000 # failure-inbox.yaml captain.round_min 50 plus one last turn and the start.
 land-repair-organ-run:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" node-script src/kit/elan-organ/organ-run-nodes.ts begin land-repair && bun "$ELANOUS_GRAPH_DIR/../../bin/elanous.mjs" elan organs --run land-repair --json'
   # begin prints its own outcome line: a begin that fails is the node's last JSON ({outcome: error} → autopsy) — the previous run's ok is never read
@@ -728,22 +741,6 @@ rail-on-landing:
 guardian-machine-sweep:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/res-graphs/machine-trigger.ts"'
   timeout_ms: 5100000 # Leave five minutes inside the lifecycle deadline for failure handling.
-clear-sweep-batch:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/land-graph/train/clear-sweep.ts" batch'
-  timeout_ms: 600000
-clear-sweep-checks:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/land-graph/train/clear-sweep.ts" checks'
-  timeout_ms: 900000 # starts or collects pieces on gate hosts and returns; it never waits for one
-clear-sweep-review:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/land-graph/train/clear-sweep.ts" review'
-  timeout_ms: 600000
-clear-sweep-judge:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/land-graph/train/clear-sweep.ts" judge'
-  timeout_ms: 600000
-clear-sweep-report:
-  command: 'bun "$ELANOUS_GRAPH_DIR/../../src/land-graph/train/clear-sweep.ts" report'
-  timeout_ms: 600000
-
 director-catch:
   command: 'bun "$ELANOUS_GRAPH_DIR/../../src/kit/director-catch/live.ts"'
   timeout_ms: 150000

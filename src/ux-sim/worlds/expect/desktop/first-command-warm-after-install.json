@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/FIRST-COMMAND-WARM-AFTER-INSTALL": {
+      "expect": "red",
+      "reason": "Main at #55989 removed the bounded CLI cache preparation, so this scene records the missing behavior until the installer calls the real helper.",
+      "redReason": "warm-cli-cache.cjs is missing"
+    }
+  }
+}

@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { isInsideOpsRoot } from '../../../instance/test-write-guard.js';
 import { judgeCellInput, type ChecklistItem } from '../../../release-loop/checklist.js';
+import { contractHash, writeProofRecord, type SceneResult } from '../../../kit/cell-proof/index.js';
 import type { GoalContract } from '../../../kit/goal-contract/index.js';
 import type { StageRow } from '../../../kit/stage-ledger/index.js';
 import type { CellReviewRecord } from '../../../agent-substrate/cell-review-record.js';
@@ -44,6 +45,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{ id: ID,
       const put = (path: string, text: string) => { mkdirSync(dirname(join(repo, path)), { recursive: true }); writeFileSync(join(repo, path), text); };
       const commit = (message: string) => { git('add', '.'); git('commit', '-qm', message); return git('rev-parse', 'HEAD'); };
       git('init', '-qb', 'main'); git('config', 'user.name', 'Scene'); git('config', 'user.email', 'scene@example.invalid');
+      put('src/ux-sim/worlds/packs/supervisors/settled-formula-one.yaml', 'schema: 1\nworld: supervisors\nscenarios:\n  - id: SETTLED-FORMULA-ONE\n    module: src/ux-sim/sim-world/supervisors/settled-formula-one.ts\n');
+      put('src/ux-sim/sim-world/supervisors/settled-formula-one.ts', "if (loans.length) throw new Error('no loan without a free host');\n");
       put('base.txt', 'base\n'); const base = commit('base');
       const landings: { pr: number; landing: string; head: string }[] = [];
       for (const pr of [101, 102, 103]) {
@@ -111,8 +114,8 @@ writeFileSync(join(root,'rows.json'),JSON.stringify(listChecklist('0.4.27',root)
       command('good');
       const rowLines = ['ROW C1: kept src/kit/requirement-judge/contract-evidence.ts:1', 'ROW E1: kept src/ordinary-102.ts:1', 'ROW U1: kept src/ordinary-103.ts:1'];
       const oldLines = [1, 2, 3].map(n => `OLD ${n}: gone ${fileFor(100 + n)}:1`).join('\n');
-      const exercise = (name: string, rows: string[], verdict = 'VERDICT: PASS\nMUST-FIX: none\nSHOULD-FIX: none') => {
-        const state = join(root, `rows-${name}`); cpSync(seed, state, { recursive: true });
+      const exercise = (name: string, rows: string[], verdict = 'VERDICT: PASS\nMUST-FIX: none\nSHOULD-FIX: none', prepare?: (state: string) => void) => {
+        const state = join(root, `rows-${name}`); cpSync(seed, state, { recursive: true }); prepare?.(state);
         const capture = join(state, 'capture.jsonl');
         const response = [verdict, ...rows, oldLines].join('\n');
         const out = spawnElanousSync([`--test=${state}`, '--config-dir', state, 'self', 'review', '--cell', 'CELL', '--model', 'gpt-6-sol', '--save', 'cell', '--json'],
@@ -139,6 +142,13 @@ writeFileSync(join(root,'rows.json'),JSON.stringify(listChecklist('0.4.27',root)
       equal('broken.reversed-condition-in-question', true, broken.prompt.includes('if (!free) return \"loan\"'));
       equal('broken.command', 0, broken.out.status); equal('broken.clear', false, brokenResult?.clear); equal('broken.blocking', true, brokenResult?.blocking);
       equal('broken.reason', true, brokenResult?.reasons.join(' ').includes('The main condition is reversed.'));
+      // The scene of the cell and what it said stand beside the code, and the record says so.
+      equal('no-scene.not-in-question', false, kept.prompt.includes('The scene of this cell, as it ran'));
+      const ran = (green: boolean, line = ''): SceneResult => ({ scene: 'supervisors/SETTLED-FORMULA-ONE', green, crash: false, line, seconds: 1 });
+      const shown = exercise('with-scene', rowLines, undefined, state => writeProofRecord(state, { v: 1, kind: 'proof', cell: 'CELL', version: '0.4.27', contractHash: contractHash(contract), pr: 101, commit: landings[0]!.landing, parent: base, main, scenes: ['supervisors/SETTLED-FORMULA-ONE'],
+        reverted: [fileFor(101)], kept: [], with: [ran(true)], without: [ran(false, 'a loan stood without a free host')], onmain: [ran(true)], outcome: 'proved', cause: '', seconds: 1, askHash: 'a', at: '2026-12-31T00:00:00.000Z' }));
+      equal('with-scene.question', [true, true], [shown.prompt.includes('red: a loan stood without a free host'), shown.prompt.includes('no loan without a free host')]);
+      equal('with-scene.record', ['2026-12-31T00:00:00.000Z', undefined], [shown, kept].map(x => (JSON.parse(readFileSync(join(x.state, 'review-results', x.saved[0]!), 'utf8')) as CellReviewRecord).sceneShown));
       const invalid: Record<string, string[]> = {
         missing: rowLines.slice(1), doubled: [...rowLines, rowLines[0]!], extra: [...rowLines, 'ROW X1: kept src/ordinary-102.ts:1'],
         malformed: ['ROW C1: broken src/ordinary-102.ts:1', ...rowLines.slice(1)],

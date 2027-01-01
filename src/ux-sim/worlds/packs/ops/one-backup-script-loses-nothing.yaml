@@ -1,0 +1,4 @@
+schema: 1
+world: ops
+scenarios:
+  - { id: ONE-BACKUP-SCRIPT-LOSES-NOTHING, module: src/ux-sim/sim-world/ops/one-backup-script-loses-nothing.ts, tools: [bash, rsync, python3] }

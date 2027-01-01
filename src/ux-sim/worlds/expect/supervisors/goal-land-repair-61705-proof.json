@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61705-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-61705",
+      "reason": "Both incident replays exercise the stale council recovery path."
+    }
+  }
+}

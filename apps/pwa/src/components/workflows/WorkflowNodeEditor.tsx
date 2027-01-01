@@ -291,7 +291,7 @@ export function WorkflowNodeEditor({
     <div className="border-t border-border bg-surface-elevated">
       <header className="flex items-center justify-between px-3 py-2">
         <div className="flex items-center gap-2">
-          <span className="rounded bg-surface px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-text-tertiary">
+          <span className="rounded bg-surface px-1.5 py-0.5 text-[11px] uppercase tracking-wide text-text-tertiary">
             {node ? nodeBadgeLabel(node, variant) : variant}
           </span>
           <span className="font-mono text-xs text-text-primary">{nodeId}</span>
@@ -477,7 +477,7 @@ function Field({
 }) {
   return (
     <label className={`flex flex-col gap-1 ${full ? 'md:col-span-2' : ''}`}>
-      <span className="text-[10px] uppercase tracking-wide text-text-tertiary">{label}</span>
+      <span className="text-[11px] uppercase tracking-wide text-text-tertiary">{label}</span>
       {children}
     </label>
   );
@@ -508,7 +508,7 @@ function DependsOnPicker({
             key={id}
             type="button"
             onClick={() => toggle(id)}
-            className={`rounded-md border px-2 py-0.5 font-mono text-[10px] transition-colors ${
+            className={`rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors ${
               active
                 ? 'border-accent bg-accent/15 text-accent'
                 : 'border-border text-text-tertiary hover:bg-surface'

@@ -82,7 +82,7 @@ test('a green batch pregate alone never readies a clock-stopped PR', async () =>
 
 test('mission resume refuses a PR that moved from the saved commit', () => {
   const script = fleetMissionCheckoutScript(loadFleetConductorPolicy(), 50005, undefined, undefined, head);
-  expect(script).toContain('git fetch -q origin pull/50005/head');
+  expect(script).toContain('fetch -q origin pull/50005/head');
   expect(script).toContain(`test "$repair_head" = '${head}' || { fleet_unlock; exit 1; }`);
   expect(script.indexOf('test "$repair_head"')).toBeLessThan(script.indexOf('git worktree add'));
   expect(() => fleetMissionCheckoutScript(loadFleetConductorPolicy(), 50005, undefined, undefined, 'not-a-head')).toThrow();
@@ -445,7 +445,10 @@ test('3: an idle place tick adds no clock-only ledger write', () => {
     const file = join(dir, 'ledger.json'); writeFileSync(file, JSON.stringify({ goals: {}, batches: {}, pregates: {} }));
     const rename = spyOn(fs, 'renameSync');
     const d = { dir, now: new Date('2026-12-24T06:00:00Z'), runId: 'test', policy: loadFleetConductorPolicy(), ports: { hosts: () => [] } as unknown as ConductorPorts };
-    try { nodePlace(d); expect(rename.mock.calls.filter(call => call[1] === file)).toHaveLength(2); } finally { rename.mockRestore(); }
+    try {
+      nodePlace(d); expect(rename.mock.calls.filter(call => call[1] === file)).toHaveLength(1);
+      nodePlace(d); expect(rename.mock.calls.filter(call => call[1] === file)).toHaveLength(1);
+    } finally { rename.mockRestore(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

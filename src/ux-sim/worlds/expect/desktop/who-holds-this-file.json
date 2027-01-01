@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WHO-HOLDS-THIS-FILE": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The shipped Windows action identifies a holder, reports no holder, and reads the share owner file."
+    }
+  }
+}

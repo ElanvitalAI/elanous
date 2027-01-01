@@ -6,14 +6,17 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import vaultSyncPolicy from '../../graphs/policies/vault-sync.yaml';
+import memberVaultSyncPolicy from '../../graphs/policies/member-vault-sync.yaml';
 import { acquireLockAsync } from '../storage/file-lock.js';
 import { makeVaultItem, openVaultItem, vaultNameMark, type SecretHistoryAnswer, type SecretSyncAnswer, type SecretSyncAsk, type SecretSyncChange, type SecretSyncChoice,
   type VaultCard, type VaultChooseRequest, type VaultComputer, type VaultDoorError, type VaultEpoch, type VaultHistoryAnswer, type VaultHistoryRequest, type VaultItem, type VaultItemRow, type VaultMovedAnswer,
   type VaultMovedRequest, type VaultOtherAnswer, type VaultOtherRequest, type VaultPullAnswer, type VaultPullRequest, type VaultWaitAnswer, type VaultWaitRequest,
-  type VaultWriteAnswer, type VaultWriteRequest } from '../members/vault-items.js';
+  type VaultSetAnswer, type VaultSetRequest, type VaultWriteAnswer, type VaultWriteRequest } from '../members/vault-items.js';
 import { isMemberSyncId, isSiteSignInId, signInOf } from './secret-sync-names.js';
 import { openName, readState, sealName, valueMark, writeState, type SyncEntry } from './secret-sync-state.js';
 
+/** How long the server keeps a value after another took its place: from «until» back to when that was. */
+const KEPT_MS = (memberVaultSyncPolicy as unknown as { readonly version_days: number }).version_days * 86_400_000;
 const policy = vaultSyncPolicy as unknown as { readonly pull_limit: number; readonly full_fetch_after_hours: number; readonly tries: number; readonly ask_from_missing: number };
 /** Nothing was ever synced here and the server did not say that it could be: a screen stays silent about it. */
 export const NOT_STARTED = 'not-started';
@@ -27,6 +30,7 @@ export interface SecretSyncWire {
   write(request: VaultWriteRequest, key: string): Said<VaultWriteAnswer>;
   other(request: VaultOtherRequest, key: string): Said<VaultOtherAnswer>;
   choose(request: VaultChooseRequest, key: string): Said<VaultWriteAnswer>;
+  set(request: VaultSetRequest, key: string): Said<VaultSetAnswer>;
   history(request: VaultHistoryRequest): Said<VaultHistoryAnswer>;
   wait(request: VaultWaitRequest): Said<VaultWaitAnswer>;
   moved(request: VaultMovedRequest, key: string): Said<VaultMovedAnswer>;
@@ -136,6 +140,17 @@ export function createSecretSyncService(input: SecretSyncServiceInput): SecretSy
     return { epoch: page.epoch, number: page.number, full: from === 0, forgotBefore: page.forgotBefore, moved: page.moved !== null, present, others, names, refused };
   }
 
+  /** The account name on each side of a website sign-in, so that a person can tell the two apart. The password is told to nobody. */
+  const withAccounts = (ask: readonly SecretSyncAsk[], view: View, here: ReadonlyMap<string, string>): SecretSyncAsk[] => ask.map(one => {
+    const account = [...view.names, ...here.keys()].find(part => isSiteSignInId(part) && signInOf(part) === signInOf(one.name) && /:username(?:-|$)/u.test(part));
+    if (!isSiteSignInId(one.name) || !account) return one;
+    const server = view.present.get(account)?.value, waits = view.others.get(account) ?? [];
+    return { ...one, choices: one.choices.map(choice => {
+      const theirs = waits.find(row => row.row.computer.id === choice.computer.id)?.value, said = choice.id === 'here' ? here.get(account) : choice.id === 'server' || choice.id === 'removed' ? server : theirs ?? server;
+      return said ? { ...choice, account: said } : choice;
+    }) };
+  });
+
   const choicesOf = (name: string, here: string | undefined, seen: Seen | undefined, others: readonly Other[]): SecretSyncChoice[] => {
     const list: SecretSyncChoice[] = [], marks = new Set<string>(), hereMark = valueMark(secret, here), self = [...others, ...seen ? [seen] : []].find(one => one.mark === hereMark)?.row;
     const add = (id: string, mark: string, value: string | undefined, at: string, computer: VaultItemRow['computer']) => { if (!marks.has(mark)) { marks.add(mark); list.push({ id, here: mark === hereMark, deleted: value === undefined, computer, at, last4: last4(name, value) }); } };
@@ -145,6 +160,10 @@ export function createSecretSyncService(input: SecretSyncServiceInput): SecretSy
     for (const other of others) add(other.id, other.mark, other.value, other.row.at, other.row.computer);
     return list;
   };
+
+  /** What waited here was answered on another computer: the server went on, and this value no longer waits. */
+  const answered = (entry: SyncEntry | undefined, hereMark: string, known: Seen, others: readonly Other[], round: string): boolean =>
+    entry?.offered?.value === hereMark && entry.offered.round === round && known.row.number > entry.offered.number && !others.some(other => other.mark === hereMark);
 
   /** One pass over all keys. Throws `Again` when another computer was quicker; what was done until then is kept. */
   async function pass(view: View, count: Count, changed: ReadonlySet<string>, envelope: SecretSyncEnvelope | null): Promise<{ ask: SecretSyncAsk[]; refused: { name: string; reason: string }[] }> {
@@ -159,23 +178,47 @@ export function createSecretSyncService(input: SecretSyncServiceInput): SecretSy
     const gone = Object.entries(items).map(([mark, entry]) => ({ mark, entry, name: openName(secret, entry.name) })).filter(one => one.entry.value !== valueMark(secret, undefined) && !listed.has(one.name) && !changed.has(one.name));
     const doubtful = new Set((lost ? [] : new Set(gone.map(one => signInOf(one.name))).size >= policy.ask_from_missing ? gone : gone.filter(one => one.entry.gone)).map(one => one.name));
     for (const { mark, entry, name } of gone) if (doubtful.has(name)) items[mark] = { ...entry, gone: true };
+    // The server has this sign-in as a whole, and the app was closed while its parts were written here.
+    for (const row of state.bringing ?? []) {
+      const name = openName(secret, row.name), seen = view.present.get(name);
+      if (row.round !== round || !seen || seen.row.number < row.number || valueMark(secret, await local.get(name)) !== row.was) continue;
+      if (seen.value === undefined) await local.remove(name); else await local.set(name, seen.value);
+      items[markOf(name)] = { number: seen.row.number, round, value: seen.mark, name: row.name };
+    }
     let settled = false;
     const note = (name: string, how: SecretSyncChange['how']) => { if (!count.changed.some(row => row.name === name && row.how === how)) count.changed.push({ name, how }); };
     const settle = (name: string, number: number, value: string) => { items[markOf(name)] = { number, round, value, name: items[markOf(name)]?.name ?? sealName(secret, name) }; };
     const item = (name: string, value: string | undefined, seen: number, more: { kind?: VaultItem['kind']; prior?: number } = {}) => makeVaultItem(card, { name, epoch: round, seen, ...(value === undefined ? { deleted: true } : { value }), ...more });
-    /** Sends what this computer has. False: the server has no room for it, and it stays here. */
-    const send = async (name: string, value: string | undefined, seen: number, prior?: number): Promise<boolean> => {
-      const locked = await item(name, value, seen, prior === undefined ? {} : { kind: 'carry', prior }), answer = await twice(key => door.write({ item: locked }, key));
-      if (!refusal(answer)) {
-        settle(name, answer.number, valueMark(secret, value));
-        count.sent++; if (prior !== undefined) count.restored = (count.restored ?? 0) + 1;
-        note(name, 'sent');
-        return true;
-      }
+    const NO_ROOM: ReadonlySet<string> = new Set(['vault-full', 'vault-too-large']);
+    const sent = (name: string, number: number, value: string | undefined, prior?: number): void => {
+      settle(name, number, valueMark(secret, value));
+      count.sent++; if (prior !== undefined) count.restored = (count.restored ?? 0) + 1;
+      note(name, 'sent');
+    };
+    const waits = (name: string, hereMark: string, number: number): void => { // An empty value is one no computer can have, so a key that was never settled here stays unsettled.
+      items[markOf(name)] = { ...items[markOf(name)] ?? { number: 0, round, value: valueMark(secret, ''), name: sealName(secret, name) }, offered: { value: hereMark, number, round } };
+    };
+    /** The changed parts of a website sign-in go up together, after all of them were looked at: another computer sees the whole of it or nothing. */
+    const together = new Map<string, { readonly name: string; readonly item: VaultItem; readonly done: (saved: { readonly number?: number }) => void }[]>();
+    const add = (name: string, item: VaultItem, done: (saved: { readonly number?: number }) => void): void => { const one = signInOf(name); together.set(one, [...together.get(one) ?? [], { name, item, done }]); };
+    /** Sends what this computer has. When the server has no room for it, it stays here. */
+    const send = async (name: string, value: string | undefined, seen: number, prior?: number): Promise<void> => {
+      const locked = await item(name, value, seen, prior === undefined ? {} : { kind: 'carry', prior });
+      if (isSiteSignInId(name)) return add(name, locked, saved => sent(name, saved.number!, value, prior));
+      const answer = await twice(key => door.write({ item: locked }, key));
+      if (!refusal(answer)) return sent(name, answer.number, value, prior);
       if (answer.error === 'vault-changed') throw new Again();
-      if (answer.error !== 'vault-full' && answer.error !== 'vault-too-large') throw new Refused(answer);
+      if (!NO_ROOM.has(answer.error)) throw new Refused(answer);
       refused.push({ name, reason: answer.error });
-      return false;
+    };
+    const sendTogether = async (): Promise<void> => {
+      for (const parts of together.values()) {
+        const answer = await twice(key => door.set({ entries: parts.map(({ item }) => ({ item, close: [] })) }, key));
+        if (!refusal(answer)) { for (const [at, part] of parts.entries()) part.done(answer.saved[at]!); continue; }
+        if (answer.error === 'vault-changed') throw new Again();
+        if (NO_ROOM.has(answer.error)) { for (const { name } of parts) refused.push({ name, reason: answer.error }); continue; }
+        if (answer.error !== 'vault-choose-first') throw new Refused(answer);
+      }
     };
     /** Takes over what the server has, unless the person changed the key here in this moment. */
     const take = async (name: string, here: string | undefined, seen: Seen, how?: 'returned'): Promise<void> => {
@@ -184,6 +227,28 @@ export function createSecretSyncService(input: SecretSyncServiceInput): SecretSy
       else { await local.set(name, seen.value); count.received++; note(name, how ?? 'received'); }
       settle(name, seen.row.number, seen.mark);
     };
+    /** The name, the password and the code of one account are one thing: changed here and changed there is one question for all of it,
+     *  also when the two sides changed different parts. Until it is answered none of them travels alone. */
+    const torn = new Set<string>(), mine = new Set<string>(), theirs = new Set<string>();
+    for (const name of names) {
+      if (!isSiteSignInId(name) || blocked.has(name) || doubtful.has(name)) continue;
+      const known = view.present.get(name), entry = items[markOf(name)], here = await local.get(name), hereMark = valueMark(secret, here), one = signInOf(name);
+      if (here === '' || here === undefined && (listed.has(name) || lost && !changed.has(name)) || known?.mark === hereMark) continue;
+      if (known && answered(entry, hereMark, known, view.others.get(name) ?? [], round)) continue;
+      if (entry ? hereMark !== entry.value : here !== undefined) mine.add(one);
+      if (known && !(entry && (entry.round !== round || known.mark === entry.value))) theirs.add(one);
+    }
+    for (const one of mine) if (theirs.has(one)) torn.add(one);
+    if (torn.size && !view.full) throw new Again(); // the question needs every part
+    // A part that only this computer has gets an empty line first: then it waits like the others, and the answer reaches it too.
+    let opened = false;
+    for (const name of names) {
+      if (!torn.has(signInOf(name)) || view.present.has(name) || blocked.has(name) || !await local.get(name)) continue;
+      const empty = await item(name, undefined, 0), answer = await twice(key => door.write({ item: empty }, key));
+      if (refusal(answer) && answer.error !== 'vault-changed') throw new Refused(answer);
+      opened = true;
+    }
+    if (opened) throw new Again();
     try {
       for (const name of [...names].sort()) {
         if (blocked.has(name)) continue;
@@ -197,7 +262,9 @@ export function createSecretSyncService(input: SecretSyncServiceInput): SecretSy
         // Named but not readable (a locked keychain, a refused prompt): no deletion, and nothing is known about its value. The next run looks again.
         if (here === undefined && listed.has(name)) { refused.push({ name, reason: UNREADABLE }); continue; }
         let clash: SecretSyncAsk['why'] | null = null;
-        if (!known) {
+        const held = known && torn.has(signInOf(name)) && hereMark !== known.mark && !missing && !(here === undefined && doubtful.has(name));
+        if (held) clash = here === undefined ? 'deleted-here' : known.value === undefined ? 'deleted-there' : 'both-changed';
+        else if (!known) {
           if (entry && !view.full) { // the server has what it had
             if (touched && !missing && !(here === undefined && doubtful.has(name))) await send(name, here, entry.number);
             else if (here === undefined && touched) throw new Again(); // everything is needed to bring it back
@@ -213,34 +280,49 @@ export function createSecretSyncService(input: SecretSyncServiceInput): SecretSy
           else if (missing) await take(name, here, known, 'returned');
           else if (here === undefined && doubtful.has(name)) clash = 'gone-here';
           else if (ahead && (row.item.epoch !== round || row.item.kind === 'carry')) await send(name, here, row.number, entry.number);
-          else if (entry?.offered?.value === hereMark && entry.offered.round === round && row.number > entry.offered.number && !others.some(other => other.mark === hereMark)) await take(name, here, known);
+          else if (answered(entry, hereMark, known, others, round)) await take(name, here, known);
           else if (!touched && !ahead) await take(name, here, known);
           else if (entry && entry.round === round && entry.number === row.number) await send(name, here, row.number);
           else if (entry && known.mark === entry.value) await send(name, here, row.number);
           else clash = here === undefined ? 'deleted-here' : known.value === undefined ? 'deleted-there' : 'both-changed';
-          if (clash && !(here === undefined && doubtful.has(name)) && !others.some(other => other.mark === hereMark)) {
-            const kept = await item(name, here, row.number, { kind: 'other' }), answer = await twice(key => door.other({ item: kept }, key));
-            if (refusal(answer) && answer.error === 'vault-changed') throw new Again();
-            if (refusal(answer) && answer.error !== 'vault-choose-first') throw new Refused(answer);
-            // An empty value is one no computer can have, so a key that was never settled here stays unsettled.
-            if (!refusal(answer)) items[markOf(name)] = { ...items[markOf(name)] ?? { number: 0, round, value: valueMark(secret, ''), name: sealName(secret, name) }, offered: { value: hereMark, number: row.number, round } };
+        }
+        if (known && clash) {
+          const { row } = known;
+          if (!(here === undefined && doubtful.has(name)) && !others.some(other => other.mark === hereMark)) {
+            const kept = await item(name, here, row.number, { kind: 'other' });
+            if (isSiteSignInId(name)) add(name, kept, () => waits(name, hereMark, row.number));
+            else {
+              const answer = await twice(key => door.other({ item: kept }, key));
+              if (refusal(answer) && answer.error === 'vault-changed') throw new Again();
+              if (refusal(answer) && answer.error !== 'vault-choose-first') throw new Refused(answer);
+              if (!refusal(answer)) waits(name, hereMark, row.number);
+            }
           }
         }
         const mine = clash ? here : await local.get(name), choices = clash || others.some(other => other.mark !== (known?.mark ?? hereMark)) ? choicesOf(name, mine, known, others) : [];
         if (choices.length > 1) ask.push({ name, why: clash ?? 'both-changed', choices });
       }
+      await sendTogether();
       settled = true;
     } finally {
       const pending = !settled || ask.length > 0 || refused.length > 0;
       // Keys that are not settled keep their old line, so the next run sees the same question again.
       writeState(file, { version: 1, round, cursor: view.number, pending, fullAt: view.full ? now().toISOString() : state.fullAt, items }, input.fsync);
     }
-    return { ask, refused };
+    const here = new Map<string, string>();
+    for (const name of names) if (ask.length && isSiteSignInId(name)) { const value = await local.get(name); if (value) here.set(name, value); }
+    return { ask: withAccounts(ask, view, here), refused };
   }
 
   /** The keys of the sealed backup go up one by one; the backup itself stays where it is. */
   async function unpack(envelope: SecretSyncEnvelope, view: View | null): Promise<void> {
     let round = view?.epoch.id ?? null;
+    // A backup without a key (only sign-ins here): one write of no round is refused, never kept, and opens the vault for the pass.
+    if (!view && !Object.keys(envelope.entries).length) {
+      const locked = await makeVaultItem(card, { name: 'first', value: 'first', epoch: 'first', seen: 0 }), answer = await twice(key => door.write({ item: locked }, key));
+      if (refusal(answer) && answer.error !== 'vault-changed') throw new Refused(answer);
+      return;
+    }
     for (const [name, value] of Object.entries(envelope.entries)) {
       if (view?.present.has(name)) continue; // another computer was here first, and the pass compares it
       for (let tries = 0; ; tries++) {
@@ -284,47 +366,99 @@ export function createSecretSyncService(input: SecretSyncServiceInput): SecretSy
   }
 
   /** Writes a value the person picked, closes the ones that waited, and brings it here. */
-  async function put(name: string, pick: (view: View, here: string | undefined) => Promise<{ value: string | undefined } | null>, close: boolean): Promise<SecretSyncAnswer> {
+  async function put(name: string, pick: (view: View, here: string | undefined) => Promise<{ value: string | undefined } | null>, close: boolean,
+    rest: (view: View) => Promise<ReadonlyMap<string, string | undefined> | null> = async () => new Map()): Promise<SecretSyncAnswer> {
+    const changed: SecretSyncChange[] = [];
     try {
-      const here = await local.get(name);
-      if (here === undefined && (await local.list()).includes(name)) return said('blocked', { reason: UNREADABLE, refused: [{ name, reason: UNREADABLE }] });
-      const view = await look(true), picked = view && await pick(view, here);
-      if (!view || !picked) return said('blocked', { reason: 'choice-gone', refused: [{ name, reason: 'choice-gone' }] });
-      const seen = view.present.get(name), value = picked.value;
-      const locked = await makeVaultItem(card, { name, epoch: view.epoch.id, seen: seen?.row.number ?? 0, ...(value === undefined ? { deleted: true } : { value }) });
-      const answer = await twice<VaultWriteAnswer>(key => close ? door.choose({ item: locked, close: (view.others.get(name) ?? []).map(other => other.id) }, key) : door.write({ item: locked }, key));
+      const listed = await local.list(), locked = (one: string, here: string | undefined) => here === undefined && listed.includes(one);
+      const first = await local.get(name);
+      if (locked(name, first)) return said('blocked', { reason: UNREADABLE, refused: [{ name, reason: UNREADABLE }] });
+      const view = await look(true), picked = view && await pick(view, first), others = view && picked && await rest(view);
+      if (!view || !picked || !others) return said('blocked', { reason: 'choice-gone', refused: [{ name, reason: 'choice-gone' }] });
+      const parts: { readonly part: string; readonly value: string | undefined; readonly here: string | undefined; readonly entry: VaultSetRequest['entries'][number] }[] = [];
+      for (const [part, value] of [[name, picked.value] as const, ...others]) {
+        const here = await local.get(part);
+        let seen = view.present.get(part)?.row.number ?? 0;
+        if (locked(part, here)) return said('blocked', { reason: UNREADABLE, refused: [{ name: part, reason: UNREADABLE }] });
+        if (value === undefined && !seen) {
+          if (here === undefined) continue;
+          // It would go away here and be nowhere. A part of a sign-in is sent by the next run, and then the person can say it again; a key alone goes up once first, so that it can be brought back.
+          if (others.size) return said('blocked', { reason: 'choice-gone', refused: [{ name: part, reason: 'choice-gone' }] });
+          const kept = await makeVaultItem(card, { name: part, epoch: view.epoch.id, seen, value: here }), saved = await twice<VaultWriteAnswer>(key => door.write({ item: kept }, key));
+          if (refusal(saved)) { if (saved.error === 'vault-changed') return run(); throw new Refused(saved); }
+          seen = saved.number;
+        }
+        const item = await makeVaultItem(card, { name: part, epoch: view.epoch.id, seen, ...(value === undefined ? { deleted: true } : { value }) });
+        parts.push({ part, value, here, entry: { item, close: close ? (view.others.get(part) ?? []).map(other => other.id) : [] } });
+      }
+      const [only] = parts;
+      if (!only) return run();
+      const answer = parts.length > 1 ? await twice<VaultSetAnswer>(key => door.set({ entries: parts.map(({ entry }) => entry) }, key))
+        : await twice<VaultWriteAnswer>(key => close ? door.choose(only.entry, key) : door.write({ item: only.entry.item }, key));
       if (refusal(answer)) { if (answer.error === 'vault-changed') return run(); throw new Refused(answer); }
-      const state = readState(file), mark = markOf(name);
-      if (await local.get(name) === here) { if (value === undefined) { if (here !== undefined) await local.remove(name); } else if (value !== here) await local.set(name, value); }
-      writeState(file, { ...state, pending: true, items: { ...state.items, [mark]: { number: answer.number, round: answer.epoch.id, value: valueMark(secret, value), name: sealName(secret, name) } } }, input.fsync);
-      return run([], { sent: 0, received: 0, removed: 0, restored: null, changed: [{ name, how: value === undefined ? 'removed' : 'returned' }] });
-    } catch (error) { return said('offline', failed(error)); }
+      const round = answer.epoch.id, numbers = 'saved' in answer ? answer.saved.map(row => row.number!) : [answer.number], state = readState(file);
+      if (parts.length > 1) writeState(file, { ...state, pending: true, bringing: parts.map(({ part, here }, at) => ({ name: sealName(secret, part), number: numbers[at]!, round, was: valueMark(secret, here) })) }, input.fsync);
+      const items = { ...state.items };
+      for (const [at, { part, value, here }] of parts.entries()) {
+        if (await local.get(part) === here) { if (value === undefined) { if (here !== undefined) await local.remove(part); } else if (value !== here) await local.set(part, value); }
+        items[markOf(part)] = { number: numbers[at]!, round, value: valueMark(secret, value), name: sealName(secret, part) };
+        changed.push({ name: part, how: value === undefined ? 'removed' : 'returned' });
+      }
+      writeState(file, { ...state, pending: true, bringing: undefined, items }, input.fsync);
+      return run([], { sent: 0, received: 0, removed: 0, restored: null, changed });
+    } catch (error) { return said('offline', { changed, ...failed(error) }); }
+  }
+
+  /** The other parts of a website sign-in at the time of that version: for each, what was longest beside it: a value, or none. Only those that are different now.
+   *  A value that only waited for an answer was never in use: it comes back with what the same computer had waiting, and never beside a value that was in use. */
+  async function asItWas(name: string, version: string): Promise<Map<string, string | undefined>> {
+    interface Line { readonly id: string; readonly value: string | undefined; readonly at: number; readonly end: number; readonly waited?: string }
+    const view = await look(true), { earlier } = await must(door.history({})), lines = new Map<string, Line[]>();
+    const keep = (part: string, line: Line) => { lines.set(part, [...lines.get(part) ?? [], line]); };
+    for (const row of earlier) {
+      const opened = await openVaultItem(card, row.item, 'earlier').catch(() => null);
+      if (opened && signInOf(opened.name) === signInOf(name)) keep(opened.name, { id: row.id, value: opened.value, at: Date.parse(row.at), end: Date.parse(row.until) - KEPT_MS, ...(row.item.kind === 'other' ? { waited: row.computer.id } : {}) });
+    }
+    for (const [part, live] of view?.present ?? []) {
+      if (signInOf(part) === signInOf(name)) keep(part, { id: '', value: live.value, at: Date.parse(live.row.at), end: Infinity });
+    }
+    const back = lines.get(name)?.find(row => row.id === version), found = new Map<string, string | undefined>();
+    if (!back) return found;
+    const from = Math.max(back.at, Date.now() - KEPT_MS); // what ended before that is kept nowhere, and nothing is concluded from it
+    for (const [part, line] of lines) {
+      if (part === name) continue;
+      const beside = (waited: string | undefined) => line.filter(row => row.waited === waited).map(row => ({ row, both: Math.min(row.end, back.end) - Math.max(row.at, from) })).filter(one => one.both > 0).sort((a, b) => b.both - a.both);
+      const used = beside(undefined).filter(one => one.row.value !== undefined), none = Math.min(back.end, Date.now()) - from - used.reduce((all, one) => all + one.both, 0);
+      // A part that was not there for most of that time (a code added later) goes away again; it stays among the earlier ones.
+      const then = (back.waited === undefined ? undefined : beside(back.waited)[0]?.row) ?? (used[0] && used[0].both >= none ? used[0].row : { value: undefined });
+      if (then.value !== view?.present.get(part)?.value) found.set(part, then.value);
+    }
+    return found;
   }
 
   return {
     sync: changed => lock(async () => oneQuestion(await run(changed))).catch((error: unknown) => said('offline', failed(error))),
-    choose: (name, choice) => lock(async () => {
-      let from: string | undefined;
-      const pick = (one: string, id: string) => put(one, async (view, here) => {
-        const seen = view.present.get(one), other = view.others.get(one)?.find(row => row.id === id);
-        from ??= id === 'server' ? seen?.row.computer.id : other?.row.computer.id;
-        return id === 'here' ? { value: here } : id === 'server' && seen ? { value: seen.value } : id === 'removed' && !seen ? { value: undefined } : other ? { value: other.value } : null;
-      }, true);
-      let answer = await pick(name, choice);
-      // The other parts of the same sign-in follow the same computer; a part that cannot stays a question of its own.
-      for (const row of answer.ask.filter(row => row.name !== name && signInOf(row.name) === signInOf(name))) {
-        const same = choice === 'here' ? row.choices.find(one => one.id === 'here') : row.choices.find(one => one.id !== 'here' && one.computer.id === from) ?? row.choices.find(one => one.id === choice);
-        if (!same) continue;
-        const next = await pick(row.name, same.id);
-        answer = { ...next, changed: [...answer.changed, ...next.changed] };
-        if (next.state !== 'synced') break;
+    choose: (name, choice) => lock(async () => oneQuestion(await put(name, async (view, here) => {
+      const seen = view.present.get(name), other = view.others.get(name)?.find(row => row.id === choice);
+      return choice === 'here' ? { value: here } : choice === 'server' && seen ? { value: seen.value } : choice === 'removed' && !seen ? { value: undefined } : other ? { value: other.value } : null;
+    }, true, async view => {
+      // The whole sign-in follows the one answer, or nothing changes: a part of another computer could join the name of one account to the password of another.
+      const whole = new Map<string, string | undefined>(), picked = view.others.get(name)?.find(row => row.id === choice);
+      if (!isSiteSignInId(name)) return whole;
+      for (const part of new Set([...view.names, ...await local.list()])) {
+        if (part === name || signInOf(part) !== signInOf(name)) continue;
+        const seen = view.present.get(part), waits = view.others.get(part) ?? [], theirs = picked && waits.find(row => row.row.computer.id === picked.row.computer.id), here = await local.get(part);
+        // Nothing of that computer waits here: this part was the same there as on the server, unless the server went on after it asked.
+        if (picked && !theirs && seen && Date.parse(seen.row.at) > Date.parse(picked.row.at)) return null;
+        const value = choice === 'here' ? here : theirs ? theirs.value : seen?.value;
+        if (value !== here || value !== seen?.value || waits.length) whole.set(part, value);
       }
-      return oneQuestion(answer);
-    }).catch((error: unknown) => said('offline', failed(error))),
+      return whole;
+    }))).catch((error: unknown) => said('offline', failed(error))),
     restore: (name, version) => lock(async () => oneQuestion(await put(name, async () => {
       const row = (await must(door.history({ mark: markOf(name) }))).earlier.find(one => one.id === version);
       return row ? { value: (await openVaultItem(card, row.item, 'earlier')).value } : null;
-    }, false))).catch((error: unknown) => said('offline', failed(error))),
+    }, false, async () => isSiteSignInId(name) ? asItWas(name, version) : new Map()))).catch((error: unknown) => said('offline', failed(error))),
     history: name => lock(async (): Promise<SecretHistoryAnswer> => {
       try {
         const view = await look(true), { earlier } = await must(door.history(name === undefined ? {} : { mark: markOf(name) })), found = new Map<string, SecretHistoryAnswer['items'][number]>();

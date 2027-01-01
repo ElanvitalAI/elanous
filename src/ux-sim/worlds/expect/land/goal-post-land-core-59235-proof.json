@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-59235-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25",
+      "reason": "503 read-only recovery uses stale snapshots and the shared bounded SSH fallback; 403 and ambiguous writes remain refused."
+    }
+  }
+}

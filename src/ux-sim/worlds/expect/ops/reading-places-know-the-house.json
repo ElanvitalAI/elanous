@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/READING-PLACES-KNOW-THE-HOUSE": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Places that only read know the operating house by its folder, whichever path a run was given; no other place changes its answer."
+    }
+  }
+}

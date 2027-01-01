@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-LAND-REPAIR-63388-PROOF
+    module: src/ux-sim/sim-world/supervisors/heal-fix-auditor-organ-review-loop-ineffective-kpi-2612292317.ts
+  - id: HEAL-FIX-AUDITOR-ORGAN-REVIEW-LOOP-INEFFECTIVE-KPI-2612292317
+    module: src/ux-sim/sim-world/supervisors/heal-fix-auditor-organ-review-loop-ineffective-kpi-2612292317.ts

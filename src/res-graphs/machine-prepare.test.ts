@@ -48,6 +48,23 @@ test('no name for its commits, no brain: each says so', async () => {
   expect(await g.work.think('m')).toBe('no brain answered: connect ECONNREFUSED');
   expect(await guest({ identity: true, brain: '{"ok":false,"error":"relay full: tried a:payer-at-cap"}' }).work.think('m')).toBeNull();
 });
+test('no configured brain is not a passed think step', async () => {
+  const work = liveRealWork({ brain: () => null, repoDir: '.', hqRepo: () => '.', timeoutMs: Infinity,
+    ssh: async () => { throw new Error('must not ask without a brain'); } });
+  expect(await work.think('m')).toContain('no brain answered');
+});
+
+test('a required note read that fails is reported, not passed', async () => {
+  const work = liveRealWork({ brain: () => 'one', repoDir: '.', hqRepo: () => '.', timeoutMs: Infinity,
+    ssh: async () => ({ status: 1, stdout: '', stderr: 'required read failed', startMs: 0, endMs: 0 }) });
+  expect(await work.store('m')).toContain('required read failed');
+});
+
+test('a broken command cannot turn a stale successful brain answer into success', async () => {
+  const work = liveRealWork({ hqRepo: () => '', repoDir: '$HOME/source/repo', brain: () => 'one', timeoutMs: Infinity,
+    ssh: async () => ({ status: 1, stdout: '{"ok":true}', stderr: 'command failed', startMs: 0, endMs: 0 }) });
+  expect(await work.think('m')).toBe('no brain answered: command failed');
+});
 test('a graph that includes the unit without its own ports lets nothing in', async () => {
   const ctx = { input: { host: 'm', kind: 'pod', roles: ['test'] }, nodeInput: { needs: ['test'], repairs: 0 }, outputs: {} } as never;
   const said = await unboundReady['spot-ready-detect']!(ctx) as { outcome: string; result: { stop: { code: string } } };

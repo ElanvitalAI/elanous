@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64559-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01 LAND-REPAIR-64559",
+      "reason": "PR #64559 merges cleanly with main, AGENT-PATTERNS-ONE-CONTRACT and CAUSE-ELSEWHERE-C2D5042545 pass, and proofOnly accepts the justified tests-only body."
+    }
+  }
+}

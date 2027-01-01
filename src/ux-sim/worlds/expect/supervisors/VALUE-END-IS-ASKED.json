@@ -1,0 +1,5 @@
+{ "schema": 1, "entries": {
+  "supervisors/VALUE-END-IS-ASKED-ONCE": { "expect": "green", "greenSince": "VALUE-END-IS-ASKED", "reason": "One letter for a seat names every value that ends, in its own box, a day and again two hours before." },
+  "supervisors/VALUE-KEPT-UNTIL-ANSWERED": { "expect": "green", "greenSince": "VALUE-END-IS-ASKED", "reason": "A marked value stays until a seat answers; paid members, unmarked values and values of loops end at their time." },
+  "supervisors/OLD-AND-OFF-VALUES-END": { "expect": "green", "greenSince": "VALUE-END-IS-ASKED", "reason": "A row older than the rule and a value that switches something off end at their time, and the work starts again." },
+  "supervisors/ENDED-VALUE-NAMED-BESIDE-ITS-REFUSALS": { "expect": "green", "greenSince": "VALUE-END-IS-ASKED", "reason": "A jump of one refusal within minutes of a value's end names that value." } } }

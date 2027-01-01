@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-AUTHOR-BECE15D909A568303847C0F5-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "The registered scene enters the real FU-MAIN conductor proof with synthetic events and inherits its literal checks; the landed proof and literal newest-repair selection both pass."
+    }
+  }
+}

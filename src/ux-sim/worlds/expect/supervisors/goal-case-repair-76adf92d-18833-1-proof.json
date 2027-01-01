@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-76ADF92D-18833-1-PROOF": {
+      "expect": "green",
+      "reason": "CASE-REPAIR-76ADF92D-18833-1: unconfirmed test-result-unavailable does not assert environment deficit without independent evidence",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

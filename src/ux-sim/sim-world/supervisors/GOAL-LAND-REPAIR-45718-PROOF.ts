@@ -6,7 +6,7 @@
 //      real own-inbox pass) and the automatic tick does NOT run (no supervisor tick record · the automatic mail still waits) ·
 //      last-tick.json = talk served.
 //      The next tick (nothing to talk) runs the body.
-//   ② listed v3 (bottleneck-doctor · no goal.yaml): the same talk-first turn before the listed walk (must #2 · the card-less door).
+//   ② listed v3 (gate-desk · no goal.yaml; bottleneck-doctor, used here before, is retired): the same talk-first turn before the listed walk (must #2 · the card-less door).
 //   ③ the inbox pass throws after the automatic tick ran → the tick result stays (best-effort mail · must #4).
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -89,13 +89,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     ctx.recorder.event('card.inbox-throws', { thrown, keep });
     if (!thrown || !('level' in thrown) || thrown.error || !('level' in keep)) return fail('an inbox failure must not turn the tick into a failure (best-effort mail)', { thrown, keep });
 
-    // ② listed v3 door (bottleneck-doctor has agent.yaml only)
-    const doctor = 'BOTTLENECK-DOCTOR';
+    // ② listed v3 door (gate-desk has agent.yaml only)
+    const doctor = 'GATE-DESK';
     auto(doctor);
     const questionId = say(doctor, '병목 어디야?');
     let automatic = 0;
     const inboxAgents: string[] = [];
-    const listed = await tick('bottleneck-doctor', {
+    const listed = await tick('gate-desk', {
       ...base,
       loadCard: () => null,
       talkStore: open,
@@ -107,13 +107,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         },
       }),
       listedVoice: () => async () => ({ reply: '부하 정상', refs: [], folded: false }),
-      listedRunners: { 'bottleneck-doctor.diagnose': async () => { automatic++; throw new Error('unexpected automatic turn'); } } });
-    const listedDisk = lastTick('bottleneck-doctor');
+      listedRunners: { 'gate-desk.scale': async () => { automatic++; throw new Error('unexpected automatic turn'); } } });
+    const listedDisk = lastTick('gate-desk');
     const mail = open();
     try {
       const answers = mail.list('CROWN', 0, 50).filter(m => m.from === doctor && m.replyTo === questionId);
       ctx.recorder.event('listed.talk-first', { listed, listedDisk, automatic, answers: answers.length });
-      if (inboxAgents.length !== 1 || inboxAgents[0] !== 'bottleneck-doctor')
+      if (inboxAgents.length !== 1 || inboxAgents[0] !== 'gate-desk')
         return fail('listed door: the live inbox pass must open the isolated mailbox once', { inboxAgents, questionId, answers });
       if (answers.length !== 1 || !answers[0]?.body.includes('부하 정상') || mail.list('OP', 0, 50).some(m => m.from === doctor))
         return fail('listed door: only the human mail gets a linked answer', { questionId, answers });

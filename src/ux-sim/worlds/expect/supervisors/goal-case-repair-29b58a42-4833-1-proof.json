@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-29B58A42-4833-1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24 CASE-REPAIR-29B58A42-4833-1",
+      "reason": "Room-zero capacity waits preserve dispatch and exclusion evidence while progressing through both capacity steps before repair."
+    }
+  }
+}

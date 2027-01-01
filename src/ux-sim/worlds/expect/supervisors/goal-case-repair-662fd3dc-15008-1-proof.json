@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-662FD3DC-15008-1-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Unmeasured exporter results and measured leaks refuse with distinct diagnostics."
+    }
+  }
+}

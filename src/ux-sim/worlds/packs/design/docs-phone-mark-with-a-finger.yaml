@@ -1,0 +1,5 @@
+schema: 1
+world: design
+scenarios:
+  - id: DOCS-PHONE-MARK-WITH-A-FINGER
+    module: src/ux-sim/sim-world/design/docs-phone-mark-with-a-finger.ts

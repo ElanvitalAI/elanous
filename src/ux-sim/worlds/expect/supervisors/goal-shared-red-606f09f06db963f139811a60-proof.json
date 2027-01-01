@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-606F09F06DB963F139811A60-PROOF": {
+      "expect": "green",
+      "greenSince": "SHARED-RED-606F09F06DB963F139811A60",
+      "reason": "The real landing orchestration gates and lands the confirmed branch and refuses a retarget."
+    }
+  }
+}

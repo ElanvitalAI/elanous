@@ -20,7 +20,7 @@ loop:
   managed_by: trigger-registry
   description: "TA 런 → 착지 PR 비율 ≥ ta_land_rate_min · 막힌 꼴마다 처방 · 같은 꼴 반복은 상류 칸(TC)"
   owner: TC # exception cards (no tick · goal missed) and the KPI breach card — TC is run-doctor's L0 (landing)
-  trigger: { cron: '23 * * * *' } # hourly: measureFinish reads three gh PR lists (GitHub budget) — the death classes change slower
+  trigger: { cron: '23 * * * *', stale_after_min: 60 } # source: graphs/triggers/ta-land-rate.yaml#body — retain the latest window for its 60-minute heartbeat
   goal: { kind: file-mtime, path: '{stateRoot}/loop-agents/ta-land-rate/last-tick.json' }
   failure: { goal_deadline_min: 20, max_attempts: 2, backoff_sec: [ 120 ] }
 body:

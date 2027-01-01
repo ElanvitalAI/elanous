@@ -1,0 +1,26 @@
+# 한마디로 부탁한 통역 한 줄 — 읽어 보고, 보여도 되는 말이면 한국어와 영어로 나란히 화면에 띄운다.
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: guest-translation
+  version: 1.0.0
+  layer: flow
+  purpose: 한 문장을 한국어와 영어로 옮기기
+cap: L3
+loop:
+  title: 한 문장 통역
+  description: 손님이 말한 한 문장을 한국어와 영어로 옮겨 큰 화면에 나란히 보여 준다. 화면에 올려도 되는 말인지 먼저 읽는다. 긴 글, 문서, 다른 나라 말에는 쓰지 않는다
+  exec_request: true
+  brief_at_device: true # 손님이 화면 앞에서 기다린다
+  inputs: [ ask ]
+  trigger:
+    events: [ manual ]
+entry: read
+terminal: [ done, failed ]
+nodes:
+  - { id: read, type: prompt, recipe: 'prompt:guest-translate', max_visits: 1 }
+  - { id: keep, type: gate, recipe: 'handler:guest-translation-keep', max_visits: 1 }
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
+edges:
+  - { from: read, on: outcome, map: { ok: keep, fail: failed, error: failed } }
+  - { from: keep, on: outcome, map: { done: done, fail: failed, error: failed } }

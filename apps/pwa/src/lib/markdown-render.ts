@@ -4,6 +4,7 @@
  */
 
 import remarkGfm from 'remark-gfm';
+import type { PluggableList } from 'unified';
 
 interface MdNode { type: string; value?: string; children?: MdNode[] }
 
@@ -43,4 +44,30 @@ export function remarkCjkStrong() {
   return (tree: MdNode) => { strongInText(tree); };
 }
 
-export const MARKDOWN_REMARK_PLUGINS = [remarkGfm, remarkCjkStrong];
+/** One «~» is a range («1~10명, 3~5일»), never a line through the words: only «~~» strikes out. */
+export const MARKDOWN_REMARK_PLUGINS: PluggableList = [[remarkGfm, { singleTilde: false }], remarkCjkStrong];
+
+const plain = (node: MdNode): string => node.type === 'break' ? '\n' : node.value ?? (node.children ?? []).map(plain).join('');
+const wide = (line: string): number => [...line].reduce((sum, letter) => sum + (letter > '\u10ff' ? 2 : 1), 0);
+/** Long text broken at a page width (an e-mail, a README): every line but the last is nearly full, and one stops inside a sentence. */
+function wrappedText(text: string): boolean {
+  const lines = text.split('\n').slice(0, -1).map((line) => line.trimEnd());
+  return lines.every((line) => wide(line) >= 60 && wide(line) <= 100) && lines.some((line) => !/[.!?:;。…)]$/.test(line)); // not-policy: the usual page widths of wrapped text
+}
+function breakLines(node: MdNode, inside: boolean): void {
+  if (!node.children) return;
+  const here = inside || (node.type === 'paragraph' && !wrappedText(plain(node)));
+  node.children = node.children.flatMap((child): MdNode[] => {
+    if (here && child.type === 'text' && child.value?.includes('\n')) {
+      return child.value.split('\n').flatMap((line, at): MdNode[] => [...at ? [{ type: 'break' }] : [], ...line ? [{ type: 'text', value: line }] : []]);
+    }
+    breakLines(child, here);
+    return [child];
+  });
+}
+/** CHAT-LINES-STAY-LINES — one letter, address line or verse per line stays so in a chat; Markdown alone runs them together.
+ *  Lists, tables and code have their own lines and are not touched. */
+export function remarkLineBreaks() {
+  return (tree: MdNode) => { breakLines(tree, false); };
+}
+export const CHAT_REMARK_PLUGINS: PluggableList = [...MARKDOWN_REMARK_PLUGINS, remarkLineBreaks];

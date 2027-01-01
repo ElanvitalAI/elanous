@@ -60,6 +60,8 @@ export interface CoordinatorTickPorts {
   readonly now: Date;
   /** Optional isolated lever devices for simulation; live ticks use the production devices. */
   readonly selfBreachLevers?: typeof import('../kit/elan-organ/self-breach-act.js').liveSelfLevers;
+  /** External repair-board device, injectable for isolated simulations. */
+  readonly repairGoalDevice?: import('../kit/elan-organ/rx-levers-live.js').RepairGoalDevice;
   /** graphs/loop-agents/<id>/goal.yaml (null = no v2 card) */
   loadCard(id: string): AgentCard | null;
   /** the agent's live ports (mail · bus · incidents · llm · heartbeat …) */
@@ -231,6 +233,8 @@ async function runCoordinatorTickCliInner(args: { readonly id: string; readonly 
   const p: CoordinatorTickPorts = { ...liveCoordinatorTickPorts(), ...ports };
   const { id } = args; const o = { json: args.json };
   const { stateRoot, now, print } = p;
+  const { beginAgentTickResult } = await import('./trigger-tick-receipt.js');
+  const finishReceipt = beginAgentTickResult(stateRoot, id);
   const card = p.loadCard(id);
   // RUN-DOCTOR-ACT-ZERO: one tick per agent home, including a v3-only agent. The listed door used to return
   // before the lock, so a second tick ran while the first still held the home (state.json read before write,
@@ -278,7 +282,7 @@ async function runCoordinatorTickCliInner(args: { readonly id: string; readonly 
   // run_timeout · per_graph `<id>-agent` else default_sec) is stale: the skip fails the run (the registry's retry ⊕ owner card)
   // and GUARDIAN gets ONE card per stuck holder (pid ⊕ start).
   const tick = await tickLock.runLockedTick(home, async () => {
-  try { const rl = await import('../kit/elan-organ/rx-levers-live.js'); rxSummary = rl.subRxAtDoor(stateRoot, id, home, now, undefined, undefined, undefined, p.selfBreachLevers); rxLine = rl.rxDoorLine(rxSummary); } catch { /* fail-open */ }
+  try { const rl = await import('../kit/elan-organ/rx-levers-live.js'); rxSummary = rl.subRxAtDoor(stateRoot, id, home, now, undefined, undefined, undefined, p.selfBreachLevers, p.repairGoalDevice); rxLine = rl.rxDoorLine(rxSummary); } catch { /* fail-open */ }
   if (!card) {
     // JUDGE-BUTLER-V3-LISTED: the shared v3 door — agent.yaml body.entry_node kind → its runner (the bespoke door is an alias)
     const v3 = await listedOf(id, stateRoot);
@@ -403,6 +407,7 @@ async function runCoordinatorTickCliInner(args: { readonly id: string; readonly 
         body: `[${id}] tick 잠금 주인 pid ${h.pid} 가 ${Math.round(h.ageSec / 60)}분째(실행 한도 ${Math.round((staleSec ?? 0) / 60)}분 초과) 틱을 끝내지 못함 — 그 사이 트리거 실행은 모두 건너뜀. 정확한 pid(시작 ${h.startedAt}) 확인 후 처치` });
     },
   });
+  finishReceipt?.('skipped' in tick);
   if ('skipped' in tick) {
     print(tick, o.json, `${id} tick skipped because a tick is already running${tick.holder ? ` (pid ${tick.holder.pid} · ${tick.holder.ageSec}s)` : ''}${tick.stale ? ' — stale holder past its run timeout' : ''}.`);
     if (tick.stale) p.setExitCode(1);

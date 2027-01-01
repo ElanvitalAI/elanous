@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "cli/APPS-KIND-STATIC-REST-OPEN": {
+      "expect": "green",
+      "reason": "The CLI rejects private files, offers an index, and previews and publishes a static site through the generated app publisher.",
+      "greenSince": "2026-12-30 APPS-KIND-STATIC-REST-OPEN"
+    }
+  }
+}

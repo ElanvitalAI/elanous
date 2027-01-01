@@ -2,7 +2,7 @@
 // The queue is PR|note, with no per-line clock on legacy and automatic retries. Never
 // infer a fresh admission from a file mtime (another PR can rewrite the entire queue).
 import { readJsonlTail, type JsonlTailState } from '../../kit/incremental-tail/index.js';
-import { queueDropFile } from './queue-drop.js';
+import { queueDropFile as queueDropPath } from './queue-drop-path.js'; import { queueDropFile as queueDropMainFile } from './queue-drop-file.js';
 import type { TrainReservations } from './upgrade-handoff.js';
 
 interface Fact { pr: number; head: string; at: number }
@@ -45,11 +45,13 @@ function book(file: string, culprit: boolean) {
 
 export function boardingVerdicts(ledger: string, queue: string): BoardingVerdicts {
   const culprits = book(ledger, true);
-  const drops = book(queueDropFile(queue), false);
+  const drops = book(queueDropPath(queue), false);
+  const mainDrops = book(queueDropMainFile(queue), false);
   return () => {
     const culprit = culprits();
     const dropped = drops();
-    return (pr, car) => culprit(pr, car) ? 'culprit' : dropped(pr, car) ? 'dropped' : undefined;
+    const mainDropped = mainDrops();
+    return (pr, car) => culprit(pr, car) ? 'culprit' : dropped(pr, car) || mainDropped(pr, car) ? 'dropped' : undefined;
   };
 }
 

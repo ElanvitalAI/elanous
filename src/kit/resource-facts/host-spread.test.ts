@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { HostProbe } from '../../guardian-agent/hosts.js';
@@ -93,6 +93,16 @@ describe('FLEET-HOST-HQ-SEEN-GATE', () => {
 });
 
 describe('PREGATE-HOST-SPREAD', () => {
+  test('refuses a host when its dispatch decision cannot be recorded', () => {
+    const stateRoot = mkTemp('host-pick-record-failure-');
+    mkdirSync(join(stateRoot, 'resource-facts', 'host-pick-dispatch.jsonl'), { recursive: true });
+    const picked = pickHost('test-run', {
+      stateRoot, facts: makeFacts([hostFact('gate-a')]), leaseFull: new Set(), inflight: {}, capacities: {},
+      probe: host => ({ host, reachable: true, load1: 1, ncpu: 16 }),
+    });
+    expect(picked.host).toBeNull();
+    expect(picked.why).toContain('record');
+  });
   test('pregate skips a host reserved by the disk-pressure hold', () => {
     const facts = makeFacts([hostFact('minih', { health: 'reserved', note: 'disk pressure' }), hostFact('gate-b')]);
     const result = pickHost('pregate', {

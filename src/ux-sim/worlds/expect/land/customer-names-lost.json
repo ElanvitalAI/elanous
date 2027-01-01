@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/CUSTOMER-NAMES-LOST": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "CUSTOMER-NAMES-LOST: a list of customer names that was here and is gone holds no landing, is told once a day, and lets nothing go public."
+    }
+  }
+}

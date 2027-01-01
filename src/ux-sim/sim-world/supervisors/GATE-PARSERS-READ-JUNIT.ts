@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { ratchetTestTimeoutEvidence } from '../../../kit/gate-desk/ratchet-timeout.js';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadFleetConductorPolicy, nodePregate, readLedger, type ConductorDeps, type PregateRow } from '../../../kit/fleet-conductor/graph-nodes.js';
@@ -80,10 +82,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     );
 
     const parsedIds = parseFailures(assertWorktreeLog, assertWorktreeJunit);
+    const timeoutRaw = 'src/a.test.ts:\n(fail) saves [1ms]\n  ^ this test timed out after 1ms.\nsrc/b.test.ts:\n'
+      + inner + '(fail) saves [1ms]\n  ^ this test timed out after 1ms.\n';
+    const timeoutEvidence = ratchetTestTimeoutEvidence(timeoutRaw, ['src/a.test.ts > saves', 'src/b.test.ts > saves'], timeoutJunit);
+    const noMissingJunitEvidence = ratchetTestTimeoutEvidence(timeoutRaw, ['src/a.test.ts > saves', 'src/b.test.ts > saves'], '');
+    const search = spawnSync('git', ['grep', '-n', 'closing' + 'ListRows', '--', '.'], { encoding: 'utf8' });
+    const helperAbsent = search.status === 1;
     const got = {
       pregateState: ledger.pregates['525']?.state,
       pregateTimeoutRetry: ledger.pregates['525']?.timeoutRetry ?? false,
       parsedIds,
+      timeoutEvidence,
+      noMissingJunitEvidence,
+      helperAbsent,
       introduced: report.failures.filter(f => f.attribution === 'introduced').map(f => f.name),
       preexisting: report.failures.filter(f => f.attribution === 'preexisting').map(f => f.name),
     };
@@ -91,6 +102,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       pregateState: 'queued',
       pregateTimeoutRetry: true,
       parsedIds: ['src/a.test.ts > saves', 'src/b.test.ts > saves'],
+      timeoutEvidence: ['src/a.test.ts > saves (0.001s; limit 0.001s)', 'src/b.test.ts > saves (0.001s; limit 0.001s)'],
+      noMissingJunitEvidence: [],
+      helperAbsent: true,
       introduced: ['src/b.test.ts > saves'],
       preexisting: ['src/a.test.ts > saves'],
     };

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-3FCD840B13B6BB2BFC00-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "The first GraphQL miss is retried before the origin fallback; the retry supplies the repository."
+    }
+  }
+}

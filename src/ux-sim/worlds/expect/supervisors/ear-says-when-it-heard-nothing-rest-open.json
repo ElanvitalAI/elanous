@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/EAR-SAYS-WHEN-IT-HEARD-NOTHING-REST-OPEN": {
+      "expect": "green",
+      "reason": "The real push-to-talk path gives no-words feedback within one second, preserves exact late words, and rejects short presses.",
+      "greenSince": "2026-12-30 EAR-SAYS-WHEN-IT-HEARD-NOTHING-REST-OPEN"
+    }
+  }
+}

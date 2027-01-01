@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-JOB-SCHEDULED": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "APPS-JOB-SCHEDULED: validates app.yaml jobs, executes isolated RPC/action jobs on schedule, handles failures/overlaps/missed/stopped apps, and renders Scheduled Jobs tab with Run once."
+    }
+  }
+}

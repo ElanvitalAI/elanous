@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-AUTHOR-FE0327B493422B9E62E0050B-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The open failure is measured through openRows and the previously shipped scene still passes."
+    }
+  }
+}

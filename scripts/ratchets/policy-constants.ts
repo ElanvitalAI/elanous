@@ -197,7 +197,7 @@ export function runPolicyConstantsGate(out: { args?: readonly string[]; baseRef?
   // The caller's selected comparison base, not a frozen historical pin, is the authority for PR growth.
   if (out.baseRef && changed) {
     try {
-      const git = (...args: string[]) => execFileSync('git', args, { cwd: out.cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: out.cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 256 * 1024 * 1024 });
       const base = out.baseRef === 'HEAD' ? git('rev-parse', '--verify', 'HEAD').trim() : git('merge-base', out.baseRef, 'HEAD').trim();
       const violations: string[] = [];
       for (const file of changed) {

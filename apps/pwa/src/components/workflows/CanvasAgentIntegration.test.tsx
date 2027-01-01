@@ -28,7 +28,7 @@ test('workbench editor expands the real API projection and its resolved unit', a
     writeFileSync(join(agent, 'agent.yaml'), 'apiVersion: elanous/loop-agent@3\nmode: resident\naudience: product\nidentity: { id: sample }\nelan: {}\nsupervises: [{ graph: flow, file: triggers/flow.yaml }]\n');
     writeFileSync(join(root, 'triggers', 'flow.yaml'), 'nodes: [{ node_id: start, kind: subgraph, call: entry@1 }, { node_id: done, kind: gate }]\nedges: [{ from: start, to: done }]\n');
     writeFileSync(join(root, 'triggers', 'units', 'entry.yaml'), readFileSync('graphs/units/entry/entry.yaml', 'utf8'));
-    const response = handleDesktopElanCards(new Request('http://device'), { agentsDir: join(root, 'agents'), stateRoot: root, authorize: () => true });
+    const response = handleDesktopElanCards(new Request('http://device'), { agentsDir: join(root, 'agents'), stateRoot: root, authorize: () => true, ownerProof: () => true, federation: true });
     const result = await response.json();
     expect(response.status).toBe(200);
     expect(result.cards.map((card: { id: string; audience: string }) => [card.id, card.audience])).toEqual([['sample', 'product']]);
@@ -59,7 +59,7 @@ test('widget@1 resolves identity.id from the real API when the directory differs
     const dir = join(root, 'agents', 'folder');
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'agent.yaml'), 'apiVersion: elanous/loop-agent@3\nmode: resident\nidentity: { id: agent }\nelan: {}\nsupervises: []\n');
-    const response = handleDesktopElanCards(new Request('http://device'), { agentsDir: join(root, 'agents'), stateRoot: root, authorize: () => true });
+    const response = handleDesktopElanCards(new Request('http://device'), { agentsDir: join(root, 'agents'), stateRoot: root, authorize: () => true, ownerProof: () => true, federation: true });
     expect(response.status).toBe(200);
     const result = await response.json();
     expect(result.cards[0].id).toBe('folder');
@@ -119,7 +119,7 @@ test('the Workbench canvas cell (desktop cell kind canvas) draws and expands the
     writeFileSync(join(agent, 'agent.yaml'), 'apiVersion: elanous/loop-agent@3\nmode: resident\naudience: product\nidentity: { id: sample }\nelan: {}\nsupervises: [{ graph: flow, file: triggers/flow.yaml }]\n');
     writeFileSync(join(root, 'triggers', 'flow.yaml'), 'nodes: [{ node_id: start, kind: subgraph, call: entry@1 }, { node_id: done, kind: gate }]\nedges: [{ from: start, to: done }]\n');
     writeFileSync(join(root, 'triggers', 'units', 'entry.yaml'), readFileSync('graphs/units/entry/entry.yaml', 'utf8'));
-    const result = await handleDesktopElanCards(new Request('http://device'), { agentsDir: join(root, 'agents'), stateRoot: root, authorize: () => true }).json();
+    const result = await handleDesktopElanCards(new Request('http://device'), { agentsDir: join(root, 'agents'), stateRoot: root, authorize: () => true, ownerProof: () => true, federation: true }).json();
     const daemon = { config: { baseUrl: 'http://device', token: '' }, client: { fetchJson: async () => result } };
     const client = createNexusClient({ baseUrl: 'http://device', fetchImpl: (async () => Response.json({})) as unknown as typeof fetch });
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -147,4 +147,45 @@ test('the canvas cell of a person without Elan cards shows the Weave editor, not
   });
   expect(JSON.stringify(tree.toJSON())).toContain('weave editor');
   await act(async () => { tree.unmount(); });
+});
+
+test('standalone Weave catalog restores HQ cards only with Advanced, from the real route', async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  const root = mkdtempSync(join(tmpdir(), 'canvas-standalone-'));
+  const previousWindow = globalThis.window;
+  let advanced = false;
+  let listener: (() => void) | undefined;
+  Object.assign(globalThis, { window: {
+    localStorage: { getItem: (key: string) => key === 'elanous.desktop.advanced' && advanced ? '1' : null },
+    addEventListener: (event: string, fn: () => void) => { if (event === 'elanous:nav-prefs') listener = fn; },
+    removeEventListener() {},
+  } });
+  let tree: ReactTestRenderer | undefined;
+  try {
+    for (const [id, audience] of [['staff', 'hq'], ['personal', 'product']]) {
+      const dir = join(root, 'agents', id);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'agent.yaml'), `apiVersion: elanous/loop-agent@3\nmode: resident\naudience: ${audience}\nidentity: { id: ${id} }\nelan: {}\nsupervises: []\n`);
+    }
+    const paths: string[] = [];
+    const daemon = { config: { baseUrl: 'http://device', token: '' }, client: { fetchJson: async (path: string) => {
+      paths.push(path);
+      return handleDesktopElanCards(new Request(`http://device${path}`), { agentsDir: join(root, 'agents'), stateRoot: root, authorize: () => true, ownerProof: () => false, federation: false }).json();
+    } } };
+    const client = createNexusClient({ baseUrl: 'http://device', fetchImpl: (async () => Response.json({})) as unknown as typeof fetch });
+    await act(async () => { tree = create(<DaemonContext.Provider value={daemon as never}><NexusProvider client={client} queryClient={new QueryClient()}><CanvasCell /></NexusProvider></DaemonContext.Provider>); });
+    expect(paths).toEqual(['/v1/desktop/elan-cards?view=catalog']);
+    expect(tree!.root.findAllByProps({ 'data-canvas-agent': 'personal' })).toHaveLength(1);
+    expect(tree!.root.findAllByProps({ 'data-canvas-agent': 'staff' })).toHaveLength(0);
+    await act(async () => { advanced = true; listener?.(); });
+    expect(tree!.root.findAllByProps({ 'data-canvas-agent': 'staff' })).toHaveLength(1);
+    await act(async () => { advanced = false; listener?.(); });
+    expect(tree!.root.findAllByProps({ 'data-canvas-agent': 'staff' })).toHaveLength(0);
+  } finally {
+    if (tree) await act(async () => tree!.unmount());
+    if (previousWindow === undefined) delete (globalThis as { window?: unknown }).window;
+    else Object.assign(globalThis, { window: previousWindow });
+    rmSync(root, { recursive: true, force: true });
+    delete (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+  }
 });

@@ -1,17 +1,17 @@
 {
   "schema": 1,
   "entries": {
-    "supervisors/BOTTLENECK-DOCTOR-RX-ROW-AND-PROBES": {
+    "supervisors/BOTTLENECK-DOCTOR-RX-ROW-AND-PROBES-SUPERVISORS": {
       "expect": "green",
       "greenSince": "2026-12-14",
       "reason": "Landing impact selects the review hold and the idle cache carries the sample timestamp."
     },
-    "supervisors/BOTTLENECK-DOCTOR-RX-ROW-AND-PROBES-EDGES": {
+    "supervisors/BOTTLENECK-DOCTOR-RX-ROW-AND-PROBES-SUPERVISORS-EDGES": {
       "expect": "green",
       "greenSince": "2026-12-14",
       "reason": "A steady desk preserves the lone pregate red without a prescription, and an idle timeout leaves other probes measured."
     },
-    "supervisors/BOTTLENECK-DOCTOR-RX-ROW-AND-PROBES-EVENT": {
+    "supervisors/BOTTLENECK-DOCTOR-RX-ROW-AND-PROBES-SUPERVISORS-EVENT": {
       "expect": "green",
       "greenSince": "2026-12-14",
       "reason": "The doctor tick issues a review prescription and retains the original delivery recipient when the same tick is retried."

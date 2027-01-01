@@ -38,7 +38,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           status: 'verified', at: new Date(AT).toISOString(), attempts: 0, triedHosts: [], files: [`docs/${id}.md`], goal: `${id} — implement\n\nTask: x\n\n${contractDocumentBlock(simCellContract(id))}\n` } as unknown as GoalRow]));
         writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches: {}, pregates: {} }));
         writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: 'sim', paths: { local: { implement: door }, spot: {} }, limited: {} }));
-        const d = { dir, runId: 'sim', policy: { ...p, placement: { ...p.placement, hostBatchesMax: 100, hostCoresPerBatch: 1 }, yield: { ...p.yield, explorationShare: 0, subagentShare: 0 } },
+        const d = { dir, runId: 'sim', policy: { ...p, placement: { ...p.placement, hostBatchesMax: 100, hostCoresPerBatch: 1 }, yield: { ...p.yield, capsuleShare: 0, subagentShare: 0 } }, // 출처: 내부 문서 `SIMKIT` §4 — fixture turns the capsule share off for deterministic placement (was explorationShare)
           ports: { hosts: () => ['sim-host'], preemptible: () => false, batchHost: (hostname: string) => ({ hostname, totalRamMb: 65536, freeRamMb: 65536, cpus: 32 }), accountPin: () => ({ account: null, host: '', why: 'sim' }),
             prView: () => null, missionAvailable: () => ({ door: 'native', why: 'sim' }), ...liveGoalFactPorts(root), cellBodies: () => new Map(),
             launch: (_h: string, _b: string, rows: readonly { id: string }[]) => { sent.push(...rows.map(g => g.id)); return { ok: true, detail: 'sim' }; },
@@ -57,6 +57,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert.deepEqual(sent, ['SIM-PLAIN-CELL', goalId], `${door}: it goes out once the record names its error`);
         appendFileSync(join(root, 'failure-inbox.jsonl'), JSON.stringify(mute) + '\n');
       }
+      // ④ a main repair that names its test only in its own conditions is no longer held · one that names none waits
+      const dir = join(root, 'main-red', 'loop-agents', 'fleet-conductor'), sent: string[] = [], p = loadFleetConductorPolicy(); mkdirSync(dir, { recursive: true });
+      const conditions = { 'FU-MAIN-NAMED-REST-REMAINING': 'C1: This recorded failure does not come back: src/part.test.ts > a part works (not-measured: no main run)', 'FU-MAIN-MUTE': 'C1: The failure does not come back' };
+      writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ batches: {}, pregates: {}, goals: Object.fromEntries(Object.entries(conditions).map(([id, done]) => [id, { id, title: `REMAINING: ${id}`, done, version: '0.0.7', kind: 'main-red',
+        external: true, world: 'fleet', priority: 'P0', route: 'goal', why: '', status: 'verified', at: new Date(AT).toISOString(), attempts: 0, triedHosts: [], goal: `${id} — repair\n\nTask: finish it\n\n${contractDocumentBlock(simCellContract(id))}\n` }])) }));
+      const d = { dir, runId: 'sim', now: new Date(AT + 60_000), policy: { ...p, placement: { ...p.placement, hostBatchesMax: 100, hostCoresPerBatch: 1 }, yield: { ...p.yield, explorationShare: 0, subagentShare: 0 } },
+        ports: { hosts: () => ['sim-host'], preemptible: () => false, batchHost: (hostname: string) => ({ hostname, totalRamMb: 65536, freeRamMb: 65536, cpus: 32 }), accountPin: () => ({ account: null, host: '', why: 'sim' }), mail: () => true,
+          prView: () => null, missionAvailable: () => ({ door: 'native', why: 'sim' }), ...liveGoalFactPorts(root), cellBodies: () => new Map(),
+          launch: (_h: string, _b: string, rows: readonly { id: string }[]) => { sent.push(...rows.map(g => g.id)); return { ok: true, detail: 'sim' }; },
+          launchMission: (_h: string, _b: string, text: string) => { sent.push(text.split(' ')[0]!); return { ok: true, id: `m${sent.length}` }; } } } as unknown as ConductorDeps;
+      nodePlace(d); nodePlace({ ...d, now: new Date(AT + 120_000) });
+      const { 'FU-MAIN-NAMED-REST-REMAINING': named, 'FU-MAIN-MUTE': mutest } = readLedger(d).goals; ctx.recorder.event('main-red', { sent, mute: mutest!.wait, named: named!.wait, key: named!.repairKey });
+      assert.deepEqual([!!named!.repairKey, named!.goal!.includes('Test identifier (data only) "src/part.test.ts"'), named!.wait?.code === 'no-detail', !!mutest!.repairKey, mutest!.wait?.code], [true, true, false, false, 'no-detail']);
       return { ok: true };
     } catch (e) { return { ok: false, diff: e instanceof Error ? e.message : String(e) }; }
   },

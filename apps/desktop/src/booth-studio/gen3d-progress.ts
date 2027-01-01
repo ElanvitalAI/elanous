@@ -44,7 +44,9 @@ export type Model = typeof gen3dPolicy.preview.model;
 export type ProgressUpdate =
   | { type: 'preview-ready' | 'quality-ready'; bytes: Uint8Array; cold?: boolean; faces?: number }
   | { type: 'preview-failed'; etaSeconds?: number }
-  | { type: 'quality-failed' };
+  | { type: 'quality-failed' }
+  /** a place in the class line · none = this one's turn has come */
+  | { type: 'waiting'; place?: { ahead: number; seconds: number } };
 export type Progress = {
   requestId: string;
   stage: 'card' | 'preview' | 'quality' | 'failed';
@@ -53,6 +55,7 @@ export type Progress = {
   cold: boolean;
   bytes?: Uint8Array;
   etaSeconds?: number;
+  line?: { ahead: number; readyAt: number };
 };
 
 export function createGen3dProp(requestId: string, now: number, cold = true): Progress {
@@ -60,8 +63,11 @@ export function createGen3dProp(requestId: string, now: number, cold = true): Pr
 }
 
 export function reduceGen3dProp(state: Progress, requestId: string, event: ProgressUpdate, now: number): Progress {
-  if (requestId !== state.requestId || !event.type.startsWith(state.phase)) return state;
+  if (requestId !== state.requestId || (event.type !== 'waiting' && !event.type.startsWith(state.phase))) return state;
   switch (event.type) {
+    case 'waiting':
+      if (event.place) return { ...state, line: { ahead: event.place.ahead, readyAt: now + event.place.seconds * 1000 } }; // Source: SI seconds-to-milliseconds conversion
+      return state.line ? { ...state, line: undefined, startedAt: now } : state; // the clock of the making starts at its turn
     case 'preview-ready':
       return { ...state, stage: 'preview', phase: 'quality', startedAt: now, bytes: event.bytes, cold: event.cold === true };
     case 'preview-failed':
@@ -82,6 +88,10 @@ export function remainingSeconds(state: Progress, now: number): number | null {
 }
 
 export function gen3dStatus(state: Progress, now: number) {
+  if (state.line && state.phase !== 'done') {
+    const minutes = Math.max(1, Math.ceil((state.line.readyAt - now) / 60_000)); // Source: SI minutes-to-milliseconds conversion · never «0 minutes» while waiting
+    return { key: state.line.ahead > 0 ? 'status.gen3dLine' : 'status.gen3dLineNext', seconds: null, ahead: state.line.ahead, minutes };
+  }
   const seconds = remainingSeconds(state, now);
   if (seconds === 0) return { key: 'status.gen3dLonger', seconds }; // Source: countdown switches to longer-wait status at zero
   if (seconds !== null) {
@@ -170,7 +180,7 @@ export async function handleGen3dGenerate(
 
 export function handleGen3dConfirm(
   state: PropState, floor: StudioState['dims'],
-  asset: { id: string; name: string; bounds: PropBounds; faces: number }, heightM: number,
+  asset: { id: string; name: string; bounds: PropBounds; faces: number; insteadOf?: string }, heightM: number,
 ) {
   return handlePropEvent({ type: 'booth.prop.requested', action: { type: 'add', ...asset, heightM } }, state, floor);
 }

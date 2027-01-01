@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-PULSE-CUT-BY-TRIGGER-SAYS-STEP-REST-E1-REST-C1": {
+      "expect": "green",
+      "reason": "The existing E1 cut checks stay pinned, and a pulse that exits naturally before the cut writes no timeout row.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

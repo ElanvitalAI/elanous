@@ -3,3 +3,5 @@ world: fleet
 scenarios:
   - id: DEVELOPER-TICKET-TO-PR
     module: src/ux-sim/sim-world/fleet/developer-ticket-to-pr.ts
+  - id: PROMISE-KEPT-DEVELOPER-TICKET-TO-PR
+    module: src/ux-sim/sim-world/fleet/promise-kept-developer-ticket-to-pr.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-ABF8219652C602546BF4-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The reversible computer fixture typechecks with its required product reader and retains the existing runtime behavior."
+    }
+  }
+}

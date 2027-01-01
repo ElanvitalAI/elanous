@@ -148,7 +148,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     if (op?.escalationTo !== 'OP' || op.escalationStep !== 2) {
       return simWorldFailure(`COS/GUARDIAN rung did not climb to OP: ${op?.escalationTo}`);
     }
-    await closeFailure(opened.id, 'test green synthetic-installer-row', inbox, NOW + 31 * 60_000);
+    await closeFailure(opened.id, 'PR merged #42', inbox, NOW + 31 * 60_000);
 
     ctx.recorder.event('immune.installer-rows', {
       rows: ROWS.length, detectedAt: DETECTED_AT['queue.car-stuck'], memory: 'hit', llmCalls, grade: 'auto',

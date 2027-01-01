@@ -25,7 +25,8 @@ export async function runLightCli(route: LightCliRoute): Promise<void> {
   }
   const hasRootInstanceFlag = args.some(arg => ['--test', '--config-dir', '--test-state-dir', '--state-dir']
     .some(flag => arg === flag || arg.startsWith(`${flag}=`)));
-  if (testLiveRequested() || hasRootInstanceFlag || process.env.ELANOUS_STATE_DIR || process.env.ELANOUS_TEST_FAKE_LLM === '1') {
+  if (testLiveRequested() || hasRootInstanceFlag || process.env.ELANOUS_STATE_DIR || process.env.ELANOUS_TEST_FAKE_LLM === '1'
+    || (route === 'loop-activity' && process.env.ELANOUS_CAPSULE_PROD_DISPATCH === '1')) {
     const { applyCliUniverseFlags } = await import('./cli/universe-flags.js');
     applyCliUniverseFlags();
   }

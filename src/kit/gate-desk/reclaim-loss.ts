@@ -34,7 +34,7 @@ function kstDayBounds(day: string): { startMs: number; endMs: number } {
  */
 export function readReclaimLosses(store: Pick<DeskStore, 'root'>, day = kstDay()): ReclaimLossSummary {
   const { startMs, endMs } = kstDayBounds(day);
-  const text = eventsSince(join(store.root, 'events.jsonl'), startMs);
+  const text = eventsSince(join(store.root, 'events.jsonl'), startMs, undefined, 'placement');
   const seen = new Set<string>();
   const byKind: Record<string, number> = {};
   const byHost: Record<string, number> = {};

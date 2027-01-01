@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-3078742FB22D1876E9033445-PROOF": {
+      "expect": "green",
+      "reason": "The real LAND-REPAIR-62173 scene observes child state provenance while unrelated changes remain intact.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: HQ-HOLDS-IT-BEFORE-A-FOLDER-GOES, module: src/ux-sim/sim-world/supervisors/HQ-HOLDS-IT-BEFORE-A-FOLDER-GOES.ts }

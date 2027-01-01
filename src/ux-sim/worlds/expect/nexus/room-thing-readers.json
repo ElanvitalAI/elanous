@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/ROOM-THING-READERS": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Reads played Hue lamps and screens by room, excluding security devices and naming the unreachable lamp.",
+      "redReason": "screen reader and security-device exclusion not implemented"
+    }
+  }
+}

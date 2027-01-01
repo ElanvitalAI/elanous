@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINMAC-ONE-TIMELINE": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Host-clock observations order both computers and the file handoff; stopped and single-computer cards remain honest."
+    }
+  }
+}

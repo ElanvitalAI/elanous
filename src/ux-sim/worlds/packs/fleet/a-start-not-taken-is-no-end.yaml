@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: A-START-NOT-TAKEN-IS-NO-END
+    module: src/ux-sim/sim-world/fleet/a-start-not-taken-is-no-end.ts

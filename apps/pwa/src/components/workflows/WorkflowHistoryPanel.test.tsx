@@ -81,8 +81,8 @@ test('workflow history entry stays in the selected workflow bottom action row an
 
   expect(historyView?.[0]).toMatch(/onLoad=\{\(yaml\) => \{\s*setDraftYaml\(yaml\);\s*setEditorMode\('yaml'\);\s*\}\}/);
   expect(historyView?.[0]).not.toContain('handleSave');
-  expect(bottomActions?.[0]).toMatch(/\{selectedName && !creatingNew && \([\s\S]*?onClick=\{\(\) => \{? ?(?:setShowPublish\(false\); )?setShowHistory\(true\);? ?\}?\}[\s\S]*?이전 판/);
-  expect(bottomActions?.[0].indexOf('이전 판')).toBeLessThan(bottomActions?.[0].indexOf('Delete') ?? 0);
+  expect(bottomActions?.[0]).toMatch(/\{selectedName && !creatingNew && \([\s\S]*?onClick=\{\(\) => \{? ?(?:setShowPublish\(false\); )?setShowHistory\(true\);? ?\}?\}[\s\S]*?Earlier versions/);
+  expect(bottomActions?.[0].indexOf('Earlier versions')).toBeLessThan(bottomActions?.[0].indexOf('Delete') ?? 0);
 });
 
 test('workflow editor entry loads a previous version into its draft without saving', async () => {
@@ -116,7 +116,7 @@ test('workflow editor entry loads a previous version into its draft without savi
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   await act(async () => renderer.root.findByProps({ title: 'demo.yaml' }).props.onClick());
   const findButton = (label: string) => renderer.root.findAllByType('button').find((button) => button.children.includes(label))!;
-  await act(async () => findButton('이전 판').props.onClick());
+  await act(async () => findButton('Earlier versions').props.onClick());
   expect(getWorkflowHistory).toHaveBeenCalledWith('demo');
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
   await act(async () => findButton('불러오기').props.onClick());

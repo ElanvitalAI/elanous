@@ -1,4 +1,4 @@
-# WIN-LEASE-RUNNER-BOOTSTRAP (RTCU 12-17) — turn a fresh leased Windows VM (Azure run-command · SYSTEM) into a Skydive runner host:
+﻿# WIN-LEASE-RUNNER-BOOTSTRAP (RTCU 12-17) — turn a fresh leased Windows VM (Azure run-command · SYSTEM) into a Skydive runner host:
 # OpenSSH server (key only · the runner's own public key) · a dedicated auto-logon test account (its password is made here, in the VM,
 # and never leaves it) · CPython 3.12 x64 venv with the hashed runner requirements at the policy path · Windows Update paused.
 # Throwaway VM only: the lease stop deletes the whole resource group (잔재 0). Windows PowerShell 5.1 — no pwsh 7 assumed.

@@ -37,7 +37,7 @@ export function MissionTerminal({ client, path }: { client: DaemonClient; path: 
     return () => { controller.abort(); clearTimeout(timer); terminal.dispose(); };
   }, [client, path]);
 
-  return <div className="min-h-64 flex-1 overflow-auto bg-black" aria-label="Live mission terminal">
+  return <div className="min-h-64 flex-1 overflow-auto bg-[var(--term-bg,#000)]" aria-label="Live mission terminal">
     {status && <p className="p-2 text-white" role="status">{status}</p>}
     <div ref={host} className="h-[32rem] min-w-[50rem]" />
   </div>;

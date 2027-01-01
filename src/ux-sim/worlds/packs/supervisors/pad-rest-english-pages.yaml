@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PAD-REST-ENGLISH-PAGES
+    module: src/ux-sim/sim-world/supervisors/pad-rest-english-pages.ts

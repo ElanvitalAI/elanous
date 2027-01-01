@@ -1,0 +1,6 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: NARROW-CHAT-ONE-ROW
+    module: src/ux-sim/sim-world/desktop/NARROW-CHAT-ONE-ROW.ts
+    packages: [apps/pwa]

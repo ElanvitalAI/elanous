@@ -26,12 +26,16 @@ test('server choices and current value render as radios; selecting cost saves co
   const radios = tree!.root.findAllByType('input');
   expect(radios.map((radio) => radio.props.value)).toEqual(snapshot.choices.map((choice) => choice.value));
   expect(radios.find((radio) => radio.props.value === 'quality')?.props.checked).toBe(true);
-  expect(tree!.root.findAllByType('legend')[0]?.children.join('')).toContain('품질');
+  expect(tree!.root.findAllByType('legend')[0]?.children.join('')).toContain('Careful answers');
+  expect(tree!.root.findAllByType('label').map((label) => label.findAllByType('span')[1]!.children.join(''))).toEqual(['Quick answers', 'Normal answers', 'Careful answers', 'All the way']);
+  expect(JSON.stringify(tree!.toJSON())).toContain('도구를 적게 사용');
   await act(async () => { radios[0]!.props.onChange(); });
   expect(tree!.root.findAllByType('input')[0]?.props.checked).toBe(true);
   await act(async () => { tree!.root.findByProps({ type: 'button' }).props.onClick(); });
   expect(calls).toEqual(['cost']);
-  expect(tree!.root.findAllByType('legend')[0]?.children.join('')).toContain('비용');
+  expect(tree!.root.findAllByType('legend')[0]?.children.join('')).toContain('Quick answers');
+  await act(async () => { tree!.update(createElement(AnswerDepthCard as (props: { client: AnswerDepthClient; namesOnly: boolean }) => ReturnType<typeof AnswerDepthCard>, { client, namesOnly: true })); });
+  expect(JSON.stringify(tree!.toJSON())).not.toContain('도구를 적게 사용');
   await act(async () => { tree!.unmount(); });
 });
 
@@ -43,7 +47,9 @@ test('server reason is displayed when saving fails', async () => {
   let tree: ReturnType<typeof create>;
   await act(async () => { tree = create(createElement(AnswerDepthCard as (props: { client: AnswerDepthClient }) => ReturnType<typeof AnswerDepthCard>, { client })); });
   await act(async () => { tree!.root.findByProps({ type: 'button' }).props.onClick(); });
-  expect(tree!.root.findByProps({ role: 'alert' }).children.join('')).toBe('서버 거부');
+  const alert = tree!.root.findAll(node => node.type === 'div' && node.props.role === 'alert')[0]!;
+  expect(alert.findByType('p').children.join('')).toBe('Could not read or save the answer depth. Try again in a moment.');
+  expect(alert.findByType('code').children.join('')).toBe('서버 거부');
   await act(async () => { tree!.unmount(); });
 });
 

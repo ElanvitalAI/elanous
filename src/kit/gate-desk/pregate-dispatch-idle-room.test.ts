@@ -24,6 +24,6 @@ test('the tick respects the remaining lane budget and explains every hold', asyn
     expect(r.launched).toHaveLength(2);
     expect(r.queued).toHaveLength(8);
     expect(r.waiting.map(w => w.key).sort()).toEqual(r.queued);
-    expect(r.waiting.every(w => w.why === 'lane cap')).toBe(true);
+    expect(r.waiting.every(w => w.code === 'lane cap' && w.laneCap?.lane === 'pregate' && w.laneCap.cap === 6 && w.laneCap.occupiedSlots === 6 && w.laneCap.remainingBudget === 0 && w.laneCap.requiredSlots === 1 && w.why === 'lane cap (lane=pregate; cap=6; occupied slots=6; remaining budget=0; required slots=1)')).toBe(true);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

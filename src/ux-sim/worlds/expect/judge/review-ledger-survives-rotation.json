@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-LEDGER-SURVIVES-ROTATION": {
+      "expect": "green",
+      "greenSince": "REVIEW-LEDGER-SURVIVES-ROTATION",
+      "reason": "The real review ledger retains prior open and passing reviews across rotation, and a torn rotated file fails to read."
+    }
+  }
+}

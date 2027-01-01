@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-66370ECB-19153-1-PROOF": {
+      "expect": "green",
+      "reason": "The no-artifact failure line keeps the recorded decision and available tool result without inventing a tool failure.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

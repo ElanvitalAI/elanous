@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-866B4F5A0378494DE1E4-1698-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23 FAIL-STRUCT-866B4F5A0378494DE1E4-1698",
+      "reason": "Non-mirror hosts clean stale invalid Codex CLI mirrors without wiping other providers, lock-only cli-mirror dirs read absent, and failed cleanups still record failures."
+    }
+  }
+}

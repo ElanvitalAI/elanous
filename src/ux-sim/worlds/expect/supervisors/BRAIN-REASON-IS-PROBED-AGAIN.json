@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/BRAIN-REASON-IS-PROBED-AGAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "Partial evidence for BRAIN-REASON-HEALS-ITSELF: a signed-out brain is refused by name and the next look brings it back. Safe repairs and one alert for each reason are not shown."
+    }
+  }
+}

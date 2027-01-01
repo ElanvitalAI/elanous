@@ -2,8 +2,9 @@
 // S: 12-23 nine fixed servers run and five are wanted. C: turning the count down must not power off four at once, cut a running check,
 //    or lose files that exist only on a server. Q: does the count fall one server at a time, and go back up when checks wait again?
 import assert from 'node:assert/strict';
+import { inspect } from 'node:util';
 import { join } from 'node:path';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync, unlinkSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { setOpsValue } from '../../../kit/ops-values/door.js';
 import { resourceFacts } from '../../../kit/resource-facts/facts.js';
@@ -36,15 +37,15 @@ async function world(root: string, target: number, ordered = 6) {
   for (const host of [...names, 'spot-1']) {
     const n = names.indexOf(host) + 1;
     assert.equal(writeHost({ host, op: 'add', kind: 'vm', health: 'ready', by: 'loop:guardian', reason: 'sim', addTags: ['role:gate', n ? 'billing:ondemand' : 'billing:spot'],
-      ...(n && n <= ordered ? { capacity: { wind_down_order: n } } : {}) }, { ledgerPath }).result, 'applied');
+      ...(n && n <= ordered ? { capacity: { wind_down_order: n } } : {}) }, { ledgerPath }).result, 'applied', "check writeHost({ host, op: 'add', kind: 'vm', health: 'ready', by: 'loop:guardian', reason: 'sim', addTags: ['role:gate', n ? 'billing:ondemand' : 'billing:spot'], ...(n && n <= ordered ? { capacity: { wind_down_order: n } } : {}) }, { ledgerPath }).result");
     cloud['i-' + host] = 'running';
   }
   editFactsPolicy(policyFile, rows => { for (const host of names) rows[host] = { paid: true, paidApproved: true, roles: ['gate'] }; rows['spot-1'] = { paid: true, paidApproved: true, preemptible: true, roles: ['gate'] }; });
-  if (target) assert.equal((await setOpsValue({ key: 'machine-lifecycle.yaml#wind_down_to', value: target, by: 'OP', why: 'SimKit' }, { stateRoot: root })).ok, true);
+  if (target) assert.equal((await setOpsValue({ key: 'machine-lifecycle.yaml#wind_down_to', value: target, by: 'OP', why: 'SimKit' }, { stateRoot: root })).ok, true, "check (await setOpsValue({ key: 'machine-lifecycle.yaml#wind_down_to', value: target, by: 'OP', why: 'SimKit' }, { stateRoot: root })).ok");
   const run = async (_bin: string, ...args: string[]) => {
     const id = args[args.indexOf('--instance-ids') + 1]!; aws.push(`${args[1]} ${args[1] === 'wait' ? args[2] : id}`);
     if (args[1] === 'stop-instances') {
-      assert.ok(!s.busy.has(id.slice(2)), 'powered off while busy');
+      assert.ok(!s.busy.has(id.slice(2)), "check !s.busy.has(id.slice(2))" + ': ' + String('powered off while busy'));
       cloud[id] = 'stopped';
     }
     return JSON.stringify(args[1] === 'describe-instance-types' ? { InstanceTypes: [{ InstanceStorageSupported: false }] }
@@ -64,7 +65,7 @@ async function world(root: string, target: number, ordered = 6) {
         await windDown(root, d, hosts(), [], windDownDoors(d, run));
         most = Math.max(most, closed().length - before);
         // One server at most is closed without being off yet.
-        assert.ok(closed().length - names.filter(h => cloud['i-' + h] === 'stopped').length <= 1, 'more than one server leaving at once');
+        assert.ok(closed().length - names.filter(h => cloud['i-' + h] === 'stopped').length <= 1, "check closed().length - names.filter(h => cloud['i-' + h] === 'stopped').length <= 1" + ': ' + String('more than one server leaving at once'));
       }
       return most;
     },
@@ -72,25 +73,30 @@ async function world(root: string, target: number, ordered = 6) {
 }
 
 /** The search itself, on real repositories in a home of its own (12-23: 1,700 checkouts, a bare repository, folders inside /tmp). */
-function searchFinds(root: string): string[] {
+function searchFinds(root: string): { repositories: string[]; files: string[] } {
   const home = join(root, 'home'), env = { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@a', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@a' };
-  const git = (cwd: string, ...args: string[]) => { const r = spawnSync('git', ['-C', cwd, ...args], { env, encoding: 'utf8' }); assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`); };
+  const git = (cwd: string, ...args: string[]) => { const r = spawnSync('git', ['-C', cwd, ...args], { env, encoding: 'utf8' }); assert.equal(r.status, 0, "check r.status" + ': ' + String(`git ${args.join(' ')}: ${r.stderr}`)); };
   mkdirSync(join(home, 'origin'), { recursive: true });
   git(join(home, 'origin'), 'init', '-q', '-b', 'main'); git(join(home, 'origin'), 'commit', '-q', '--allow-empty', '-m', 'base');
   git(join(home, 'origin'), 'remote', 'add', 'origin', '.'); git(join(home, 'origin'), 'fetch', '-q', 'origin');
   const clone = (at: string, ...more: string[]) => git(home, 'clone', '-q', ...more, join(home, 'origin'), join(home, at));
   clone('clean'); clone('work/a/deep/edited'); clone('work/committed'); clone('bare.git', '--mirror'); clone('node_modules/not-asked');
   writeFileSync(join(home, 'work/a/deep/edited/new.txt'), 'x'); writeFileSync(join(home, 'node_modules/not-asked/new.txt'), 'x');
+  writeFileSync(join(home, 'outside.txt'), 'only here');
   git(join(home, 'work/committed'), 'commit', '-q', '--allow-empty', '-m', 'mine');
   git(join(home, 'work/committed'), 'push', '-q', join(home, 'bare.git'), 'HEAD:refs/heads/mine');
   git(join(home, 'clean'), 'worktree', 'add', '-q', '-b', 'side', join(home, 'clean/.trees/side')); writeFileSync(join(home, 'clean/.trees/side/new.txt'), 'x');
   const script = askOnlyHere('2026-12-23T13:00:00Z').replace(' /tmp /var/tmp /mnt /data /srv', '');
   const ask = () => readOnlyHere(spawnSync('bash', ['-c', script], { env, encoding: 'utf8' }));
-  assert.equal(ask(), null, 'the first ask starts the search and has no answer');
+  assert.equal(ask(), null, "check ask()" + ': ' + String('the first ask starts the search and has no answer'));
   let found = ask();
   for (let i = 0; !found && i < 200; i++) { spawnSync('sleep', ['0.1']); found = ask(); }
-  assert.ok(found, 'the search never finished');
-  return found.map(f => f.slice(f.lastIndexOf('/home/') + 6)).sort();
+  assert.ok(found, "check found" + ': ' + String('the search never finished'));
+  const relative = (f: string) => f.slice(f.lastIndexOf('/home/') + 6);
+  return {
+    repositories: found.filter(f => !f.startsWith('FILE ')).map(relative).sort(),
+    files: found.filter(f => f.startsWith('FILE ')).map(relative).sort(),
+  };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -104,42 +110,89 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const early = (await a.pass(HOUR - PASS), a.closed().length), most = await a.pass(4 * HOUR);
       const midway = a.off().length;
       await a.pass(16 * HOUR);
-      assert.deepEqual({ early, most, off: a.off(), closed: a.closed().length }, { early: 0, most: 1, off: [1, 2, 3, 4].map(name), closed: FIXED - TARGET });
-      assert.ok(midway > 0 && midway < FIXED - TARGET, `not gradual: ${midway} after five hours`);
-      assert.deepEqual(a.fleet().filter(x => x.endedAt).map(x => x.why), Array(FIXED - TARGET).fill('powered off, disk kept'));
-      assert.ok(![...a.aws, ...a.w.calls].some(c => /terminate|delete/u.test(c)), 'something was deleted');
+      assert.deepEqual({ early, most, off: a.off(), closed: a.closed().length }, { early: 0, most: 1, off: [1, 2, 3, 4].map(name), closed: FIXED - TARGET }, "check { early, most, off: a.off(), closed: a.closed().length }");
+      assert.ok(midway > 0 && midway < FIXED - TARGET, "check midway > 0 && midway < FIXED - TARGET" + ': ' + String(`not gradual: ${midway} after five hours`));
+      assert.deepEqual(a.fleet().filter(x => x.endedAt).map(x => x.why), Array(FIXED - TARGET).fill('powered off, disk kept'), "check a.fleet().filter(x => x.endedAt).map(x => x.why)");
+      assert.ok(![...a.aws, ...a.w.calls].some(c => /terminate|delete/u.test(c)), "check ![...a.aws, ...a.w.calls].some(c => /terminate|delete/u.test(c))" + ': ' + String('something was deleted'));
 
       // C2 off by default, and a server without an order is never chosen
       const b = await make('default', 0), c = await make('no-order', TARGET, 0);
       await b.pass(6 * HOUR); await c.pass(6 * HOUR);
-      assert.deepEqual([b.closed(), c.closed()], [[], []]);
+      assert.deepEqual([b.closed(), c.closed()], [[], []], "check [b.closed(), c.closed()]");
 
       // C3 a busy server is closed and never powered off; when checks wait again it goes back to work
       const e = await make('busy', TARGET); e.s.busy.add(name(1));
       await e.pass(5 * HOUR);
-      assert.deepEqual([e.closed(), e.off()], [[name(1)], []]);
+      assert.deepEqual([e.closed(), e.off()], [[name(1)], []], "check [e.closed(), e.off()]");
       e.s.queue = 75; await e.pass(PASS);
-      assert.deepEqual([e.closed(), e.off()], [[], []]);
+      assert.deepEqual([e.closed(), e.off()], [[], []], "check [e.closed(), e.off()]");
 
       // C4 files that exist only there: one message, still on, until a person has read the list
       const f = await make('files', TARGET); f.s.files[name(1)] = 'ONLY\tcommits\t/work/a\n';
       await f.pass(6 * HOUR);
-      assert.deepEqual([f.asked, f.off(), f.closed()], [['wind-down:' + name(1)], [], [name(1)]]);
+      assert.deepEqual([f.asked, f.off(), f.closed()], [['wind-down:' + name(1)], [], [name(1)]], "check [f.asked, f.off(), f.closed()]");
       writeHost({ host: name(1), op: 'set', by: 'loop:guardian', reason: 'read', capacity: { wind_down_files_read: 1 } }, { ledgerPath: f.d.worldLedgerPath });
       await f.pass(PASS);
-      assert.deepEqual(f.off(), [name(1)]);
+      assert.deepEqual(f.off(), [name(1)], "check f.off()");
+
+      // Acknowledging an ordinary file is not a verified off-host copy.
+      const ordinary = await make('ordinary-files', TARGET);
+      ordinary.s.files[name(1)] = 'FILE\t9\t/tmp/note.txt\n';
+      await ordinary.pass(6 * HOUR);
+      assert.deepEqual([ordinary.asked, ordinary.off()], [['wind-down:' + name(1)], []], "check [ordinary.asked, ordinary.off()]");
+      writeHost({ host: name(1), op: 'set', by: 'loop:guardian', reason: 'read', capacity: { wind_down_files_read: 1 } }, { ledgerPath: ordinary.d.worldLedgerPath });
+      await ordinary.pass(PASS);
+      assert.deepEqual(ordinary.off(), [], "check ordinary.off()");
+
+      const unreadable = await make('unreadable-path', TARGET);
+      unreadable.s.files[name(1)] = 'ERROR\tunreadable\t/home/user/private\n';
+      await unreadable.pass(6 * HOUR);
+      assert.deepEqual([unreadable.asked, unreadable.off()], [['wind-down:' + name(1)], []], "check [unreadable.asked, unreadable.off()]");
+      writeHost({ host: name(1), op: 'set', by: 'loop:guardian', reason: 'read', capacity: { wind_down_files_read: 1 } }, { ledgerPath: unreadable.d.worldLedgerPath });
+      await unreadable.pass(PASS);
+      assert.deepEqual(unreadable.off(), [], "check unreadable.off()");
+
+      // Exercise the real asynchronous search through windDown, including a retry in the same attempt.
+      const real = await make('real-search', TARGET, 1);
+      const home = join(ctx.universeRoot, 'real-search-home'); mkdirSync(home, { recursive: true });
+      const env = { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@a', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@a' };
+      const git = (...args: string[]) => { const r = spawnSync('git', args, { cwd: home, env, encoding: 'utf8' }); assert.equal(r.status, 0, "check r.status" + ': ' + String(r.stderr)); };
+      // The remote is another computer: inside the searched home it would be a bare repository with commits that are only here.
+      const remote = join(ctx.universeRoot, 'real-search-remote.git');
+      git('init', '-q', '--bare', remote); git('clone', '-q', remote, 'checkout');
+      writeFileSync(join(home, 'checkout', 'tracked.txt'), 'tracked');
+      git('-C', 'checkout', 'add', 'tracked.txt'); git('-C', 'checkout', 'commit', '-q', '-m', 'initial'); git('-C', 'checkout', 'push', '-q', 'origin', 'HEAD');
+      const note = join(home, 'note.txt'); writeFileSync(note, 'only here');
+      real.d.readiness!.ssh = async (_host, command) => {
+        const r = spawnSync('bash', ['-c', command.replace(' /tmp /var/tmp /mnt /data /srv', '')], { env, encoding: 'utf8' });
+        return { status: r.status, stdout: r.stdout, stderr: r.stderr, startMs: 0, endMs: 0 };
+      };
+      for (let i = 0; i < 100 && !real.asked.length; i++) { await real.pass(PASS); await new Promise(resolve => setTimeout(resolve, 50)); }
+      assert.deepEqual([real.asked, real.off()], [['wind-down:' + name(1)], []], "check [real.asked, real.off()]");
+      unlinkSync(note);
+      for (let i = 0; i < 100 && !real.off().length; i++) { await real.pass(PASS); await new Promise(resolve => setTimeout(resolve, 50)); }
+      assert.deepEqual(real.off(), [name(1)], "check real.off()" + ': ' + String('removed file is re-searched and a clean remote checkout does not block power-off'));
 
       // C5 an unread line, or spots that did no checks: nobody leaves
       const g = await make('unread', TARGET), h = await make('no-spots', TARGET); g.s.queue = null; h.s.onSpots = false;
       await g.pass(6 * HOUR); await h.pass(6 * HOUR);
-      assert.deepEqual([g.closed(), h.closed()], [[], []]);
+      assert.deepEqual([g.closed(), h.closed()], [[], []], "check [g.closed(), h.closed()]");
 
       // C6 the search: what is only here is named, a finished checkout and installed packages are not
       const found = searchFinds(join(ctx.universeRoot, 'search'));
-      assert.deepEqual(found, ['bare.git (commits)', 'clean (changes)', 'clean/.trees/side (changes)', 'work/a/deep/edited (changes)', 'work/committed (commits)'], JSON.stringify(found));
+      assert.deepEqual(found.repositories, ['bare.git (commits)', 'clean (changes)', 'clean/.trees/side (changes)', 'work/a/deep/edited (changes)', 'work/committed (commits)'], "check found.repositories");
+      assert.ok(found.files.includes('outside.txt (9 bytes)'), "check found.files.includes('outside.txt (9 bytes)')" + ': ' + String(JSON.stringify(found.files)));
+      assert.ok(!found.files.some(file => file.includes('node_modules/not-asked/')), "check !found.files.some(file => file.includes('node_modules/not-asked/'))" + ': ' + String(JSON.stringify(found.files)));
       ctx.recorder.event('machine.wind-down', { off: a.off(), afterFiveHours: midway });
       return { ok: true };
-    } catch (error) { return simWorldFailure(String(error)); }
+    } catch (error) {
+      if (error instanceof assert.AssertionError) {
+        // The kernel and receipt retain only the first line; escape embedded newlines in both values.
+        const value = (v: unknown) => JSON.stringify(inspect(v, { depth: null, maxArrayLength: null, maxStringLength: null, breakLength: Infinity }));
+        return simWorldFailure(`${error.message.split('\n')[0]}: expected ${value(error.expected)}, observed ${value(error.actual)}\n${String(error)}`);
+      }
+      return simWorldFailure(String(error));
+    }
     finally { for (const x of worlds.reverse()) x.w.restoreEnv(); }
   },
 }];

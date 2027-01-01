@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: PROMISE-KEPT-JUDGE-COLLECT-CHANGED-ONLY
+    module: src/ux-sim/sim-world/judge/promise-kept-judge-collect-changed-only.ts

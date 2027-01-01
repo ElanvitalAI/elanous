@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { useWords } from '@/lib/screen-words';
+import { SettingsCard } from './SettingsCard';
 
 /**
  * 빌드 정보 카드 (2026-07-08) — 우하단 fixed 배너를 Settings 정식 카드로 이관.
@@ -23,6 +25,7 @@ function fmtKst(iso: string): string {
 }
 
 export function BuildInfoCard() {
+  const t = useWords();
   const [daemon, setDaemon] = useState<{ startedAt: number; sha: string } | null>(null);
 
   useEffect(() => {
@@ -43,28 +46,24 @@ export function BuildInfoCard() {
   const mismatch = !!daemonSha && !!buildSha && daemonSha !== buildSha;
 
   return (
-    <section className="space-y-3 rounded-2xl border border-border bg-card p-4">
-      <div>
-        <h2 className="text-base font-semibold">빌드 정보</h2>
-        <p className="text-xs text-muted-foreground">배포 최신 여부 판별 — 새로고침 후 시각/SHA 가 안 바뀌면 옛 캐시.</p>
-      </div>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <div className="rounded-xl bg-muted/40 p-3">
-          <div className="text-[11px] uppercase tracking-wide text-muted-foreground">PWA 프론트 빌드</div>
-          <div className="mt-1 font-mono text-sm">
+    <SettingsCard title={t('Build information')} lead={t('If these do not change after you reload, the window still shows an old copy.')}>
+      <dl className="grid gap-x-4 gap-y-1 text-sm sm:grid-cols-2">
+        <div>
+          <dt className="text-xs text-muted-foreground">{t('This window was built')}</dt>
+          <dd className="font-mono text-xs">
             {BUILD_TIME ? fmtKst(BUILD_TIME) : '—'}
             {buildSha ? ` · ${buildSha}` : ''}
-          </div>
+          </dd>
         </div>
-        <div className="rounded-xl bg-muted/40 p-3">
-          <div className="text-[11px] uppercase tracking-wide text-muted-foreground">데몬(백엔드) 시작</div>
-          <div className={`mt-1 font-mono text-sm ${mismatch ? 'text-amber-500' : ''}`}>
+        <div>
+          <dt className="text-xs text-muted-foreground">{t('The daemon started')}</dt>
+          <dd className={`font-mono text-xs ${mismatch ? 'text-amber-700 dark:text-amber-400' : ''}`}>
             {daemon ? fmtKst(new Date(daemon.startedAt).toISOString()) : '…'}
             {daemonSha ? ` · ${daemonSha}` : ''}
-          </div>
-          {mismatch && <div className="mt-1 text-[11px] text-amber-500">프론트/데몬 SHA 불일치 — 재빌드·재시작 필요</div>}
+          </dd>
         </div>
-      </div>
-    </section>
+      </dl>
+      {mismatch && <p className="text-xs text-amber-700 dark:text-amber-400">{t('The window and the daemon are of different builds. Restart Elanous.')}</p>}
+    </SettingsCard>
   );
 }

@@ -1,0 +1,4 @@
+schema: 1
+world: land
+scenarios:
+  - { id: PROOF-GOAL-MEETS-NO-PRODUCT-CHECK, module: src/ux-sim/sim-world/land/proof-goal-meets-no-product-check.ts }

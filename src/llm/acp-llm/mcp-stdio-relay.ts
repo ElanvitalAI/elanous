@@ -32,6 +32,21 @@ async function forward(line: string): Promise<void> {
   }
 }
 
+// Lines being forwarded now: the helper ends between them, never in the middle of an answer.
+let forwarding = 0;
+let over = false;
+const endWhenIdle = (): void => { if (over && !forwarding) process.exit(0); };
+
+/** The agent may leave this process running after the conversation is closed. The bridge says when it is over (204), or no longer knows
+ *  this route (401: it closed before we asked). Any other answer says nothing about the conversation: stay, stdin's end is still the end. */
+async function endWithConversation(): Promise<void> {
+  try {
+    const res = await fetch(`${url}/closed`, { headers: { Authorization: `Bearer ${token}` }, timeout: false } as RequestInit); // held open on purpose
+    over = res.status === 204 || res.status === 401;
+    endWhenIdle();
+  } catch { /* the bridge is gone; the agent closes stdin */ }
+}
+
 let buffer = '';
 process.stdin.on('error', () => process.exit(1));
 process.stdout.on('error', () => process.exit(1));
@@ -43,9 +58,10 @@ process.stdin.on('data', (chunk: Buffer) => {
     buffer = buffer.slice(index + 1);
     index = buffer.indexOf('\n');
     // Calls may overlap (parallel tool calls): each is forwarded on its own.
-    if (line) void forward(line);
+    if (line) { forwarding++; void forward(line).finally(() => { forwarding--; endWhenIdle(); }); }
   }
 });
 process.stdin.on('end', () => process.exit(0));
+if (url) void endWithConversation();
 
 export {};

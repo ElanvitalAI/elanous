@@ -20,6 +20,9 @@ import { railHeld } from '../../../loops/rail-held.js';
 import { runLanding } from '../../../loops/rail-landing-node.js';
 import { triggerEventLedgerPath } from '../../../loops/trigger-events.js';
 import { canaryLedger } from '../../../worker/fleet-canary-ledger.js';
+import { railCanaryNode } from '../../../worker/rail-canary-nodes.js';
+import type { Ports as CanaryPorts } from '../../../worker/fleet-canary.js';
+import { defaultProductionInProcessHandlers } from '../../../graph-runner/in-process-registry.js';
 import { listFires, openTriggerRegistry, readTriggerDecl, registerTrigger, setTriggerStage, tickTriggers } from '../../../loops/trigger-registry.js';
 
 const root = resolve(import.meta.dir, '../../../..');
@@ -37,7 +40,9 @@ export function mainCheck(dir: string, status: string, head: string) {
   writeFileSync(path, JSON.stringify({ head, at: '2026-12-22T00:00:00Z', since: {}, passed: [...passed, head] }));
 }
 export function scene(remotes = 0, verified = true, universeRoot?: string) {
-  const dir = mkdtempSync(join(universeRoot ?? (isInsideOpsRoot(tmpdir()) ? '/tmp' : tmpdir()), 'rail-landing-'));
+  const baseRoot = universeRoot ?? (isInsideOpsRoot(tmpdir()) ? '/tmp' : tmpdir());
+  mkdirSync(baseRoot, { recursive: true });
+  const dir = mkdtempSync(join(baseRoot, 'rail-landing-'));
   const repo = join(dir, 'repo.git'), vars = { stateRoot: dir, seatState: join(dir, 'seat') };
   const io = { stateRoot: dir, policy: loadIncidentPolicy().policy! };
   mkdirSync(repo);
@@ -74,7 +79,7 @@ export function scene(remotes = 0, verified = true, universeRoot?: string) {
     const db = openTriggerRegistry(dir, root);
     try { return listFires(db, id); } finally { db.close(); }
   };
-  async function tick(m: number, options: { rail?: Partial<import('../../../cli/rail-ledger-cli.js').RailLedgerCliDeps>; fetchFail?: boolean; updateFail?: boolean; regular?: boolean; unknown?: boolean; partial?: boolean; hqFail?: string; beforeFetch?: () => void; onInstall?: () => void | Promise<void>; phase?: 'gate-window' | 'publish'; releaseStep?: () => Promise<string | null>; sleep?: (ms: number) => Promise<void> } = {}) {
+  async function tick(m: number, options: { canary?: CanaryPorts; rail?: Partial<import('../../../cli/rail-ledger-cli.js').RailLedgerCliDeps>; fetchFail?: boolean; updateFail?: boolean; regular?: boolean; unknown?: boolean; partial?: boolean; hqFail?: string; beforeFetch?: () => void; onInstall?: () => void | Promise<void>; phase?: 'gate-window' | 'publish'; releaseStep?: () => Promise<string | null>; sleep?: (ms: number) => Promise<void> } = {}) {
     const phase = options.regular ? 'dev-normal' : options.phase ?? 'gate-window';
     const shell: ShellPort = async (body, o) => {
       const ok = { rc: 0, stdout: '', stderr: '', timedOut: false };
@@ -94,9 +99,9 @@ export function scene(remotes = 0, verified = true, universeRoot?: string) {
       registerRailLedgerCommand(program);
       const run = program.commands[0]!.commands.find(c => c.name() === 'run')!;
       let rc = 2;
-      const stderr: string[] = [];
+      const stderr: string[] = [], stdout: string[] = [];
       run.action(async (argv, opts) => {
-        rc = await railLedgerRun(argv, { stateRoot: dir, host, env, err: line => stderr.push(line), now: () => now,
+        rc = await railLedgerRun(argv, { stateRoot: dir, host, env, out: line => stdout.push(line), err: line => stderr.push(line), now: () => now,
           releaseStep: options.releaseStep ?? (async () => null), ...(options.sleep ? { sleep: options.sleep } : {}), installedCommit: () => options.unknown ? null : info.commit,
           worldPhase: () => ({ phase, source: 'ledger', rules: loadWorldPhasePolicy().phases[phase] }),
           readWorldFacts: () => world, installHost: async ({ sha, env, host: target }) => {
@@ -109,7 +114,7 @@ export function scene(remotes = 0, verified = true, universeRoot?: string) {
       });
       await program.parseAsync(args, { from: 'user' });
       results.push(rc);
-      return { ...ok, rc, stderr: stderr.join('\n') };
+      return { ...ok, rc, stdout: stdout.join('\n'), stderr: stderr.join('\n') };
     };
     now = at(m);
     const db = openTriggerRegistry(dir, root);
@@ -124,9 +129,10 @@ export function scene(remotes = 0, verified = true, universeRoot?: string) {
       for (const only of options.regular ? ['rail'] : ['rail-on-condition', 'rail']) await tickTriggers(db, {
         vars, now: () => now, probes: { ...defaultConditionProbes(), facts, now: () => now },
         runGraph: async (decl, input, runId) => {
-          const state = await runGraph(resolve(root, decl.file), { input, runId, quiet: true, deps: { root: dir, inProcessHandlers: healthyRailHandlers,
+          const state = await runGraph(resolve(root, decl.file), { input, runId, quiet: true, deps: { root: dir,
+            inProcessHandlers: options.canary ? { ...defaultProductionInProcessHandlers(), 'rail-canary': railCanaryNode(dir, options.canary) } : healthyRailHandlers,
             runBash: async (body, opts) => {
-              const env = { ...opts.env, PATH: process.env.PATH, ELANOUS_STATE_DIR: dir, ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_SEAT_STATE: vars.seatState };
+              const env = { ...opts.env, NODE_ENV: opts.env?.NODE_ENV ?? process.env.NODE_ENV, PATH: process.env.PATH, ELANOUS_STATE_DIR: dir, ELANOUS_STATE_DIR_SOURCE: 'explicit', ELANOUS_SEAT_STATE: vars.seatState };
               const { ctx, doc } = readStepContext(env);
               if (!body.includes('rail-on-landing') && !body.includes('ops-work/step.ts')) throw new Error(body);
               const result = body.includes('rail-on-landing') ? runLanding(input, now, info, io)
@@ -134,11 +140,13 @@ export function scene(remotes = 0, verified = true, universeRoot?: string) {
               return { stdout: JSON.stringify(result), stderr: '', exitCode: 0 };
             } } });
           // The played canary is green (healthyRailHandlers): its ledger says so for the builds this scene installed.
-          const canaries = canaryLedger(dir);
-          try { for (const c of calls) {
-            canaries.query("UPDATE installs SET fact='fleet-canary-open' WHERE installSha=?").run(c.sha);
-            canaries.query("INSERT OR IGNORE INTO results VALUES (?, 'implement-1', '{\"reason\":\"ok\"}')").run(c.sha);
-          } } finally { canaries.close(); }
+          if (!options.canary) {
+            const canaries = canaryLedger(dir);
+            try { for (const c of calls) {
+              canaries.query("UPDATE installs SET fact='fleet-canary-open' WHERE installSha=?").run(c.sha);
+              canaries.query("INSERT OR IGNORE INTO results VALUES (?, 'implement-1', '{\"reason\":\"ok\"}')").run(c.sha);
+            } } finally { canaries.close(); }
+          }
           // File goals and cooldowns use mtime. Keep new writes on the same synthetic clock as the tick.
           for (const file of [done, join(dir, 'ops-graphs/rail.checked')]) {
             if (existsSync(file) && readFileSync(file, 'utf8').includes(runId)) utimesSync(file, now, now);

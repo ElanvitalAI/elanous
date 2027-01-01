@@ -506,7 +506,8 @@ export async function dispatchAskUserQuestion(
   ));
   const height = Math.min(
     Math.max(12, rows - 4),
-    10 + maxOptionRows + 2,   // other-mode adds 2
+    10 + maxOptionRows + 2   // other-mode adds 2
+      + Math.max(...parsed.req.questions.map((q) => q.question.split('\n').length - 1)),
   );
   const bounds = {
     row: Math.max(1, Math.floor((rows - height) / 2)),

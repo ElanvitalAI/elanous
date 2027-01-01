@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "release/RELEASE-LATE-BY-USUAL-TIME": {
+      "expect": "green",
+      "greenSince": "RELEASE-LATE-BY-USUAL-TIME",
+      "reason": "A silent release step is judged by its own time in earlier releases; a real stop is still told in the same minute."
+    }
+  }
+}

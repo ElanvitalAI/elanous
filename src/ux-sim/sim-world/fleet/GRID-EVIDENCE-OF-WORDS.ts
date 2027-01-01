@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { captainHere, goalOf } from '../../../kit/grid/captain-live.js';
-import { answerEvidence } from '../../../kit/grid/evidence.js';
+import { answerEvidence, answerLimit } from '../../../kit/grid/evidence.js';
 import { envelopeId, parseEnvelope, toBody } from '../../../kit/grid/envelope.js';
 import { envelope, plainWork } from './grid-work-envelope.js';
 import type { SimWorldScenario } from '../types.js';
@@ -42,7 +42,7 @@ async function run(root: string) {
     if (item === wrong && n === 2) { assert.match(g.goal, /facts.txt:2/u); assert.match(g.goal, /quoted.*line here/u); }
     const evidence = item === wrong && n === 1 ? 'facts.txt:1 const name = "head"; facts.txt:2 wrong' : item === short ? 'facts.txt:3 xy' : item === empty ? 'facts.txt:4 blank' : item === legacy ? 'facts.txt:1 const old = "base";' : 'facts.txt:1 const name = "head"; facts.txt:2 `quoted` line here';
     const line = item === unsure ? 'D1 not-measured could not inspect' : item === undone ? 'D1 not-done unfinished' : `D1 proven ${evidence}`;
-    return [{ id: g.id, state: 'done', summary: '', reply: `GRID_RECEIPT ${envelopeId(item)}\n${line}\nanswer Report ghp_0123456789abcdefghijklmnopqrstuvwxyzAB ${'x'.repeat(3000)}\nGRID_END` }];
+    return [{ id: g.id, state: 'done', summary: '', reply: `GRID_RECEIPT ${envelopeId(item)}\n${line}\nanswer Report ghp_0123456789abcdefghijklmnopqrstuvwxyzAB ${'x'.repeat(answerLimit())}\nGRID_END` }];
   } };
   const first = await captainHere(dir, repo, ports); assert.equal(asked, 1); assert.equal(first.stuck, 1); assert.equal(first.answered, 1);
   assert.match(first.left.find(x => x.envelope === envelopeId(far))!.why, new RegExp(absent)); rmSync(join(dir, 'receipts.jsonl')); asked = 0;
@@ -60,7 +60,7 @@ async function run(root: string) {
   assert.equal(of(wrong)[0].settled, 'again'); assert.match(of(wrong)[0].why, /facts.txt:2/u); assert.equal(calls.wrong, 2); assert.equal(of(wrong)[1].settled, 'answered');
   // 4. Unmeasured stays unmeasured, and free text is bounded and redacted in the receipt.
   assert.equal(of(unsure)[0].settled, 'said'); assert.equal(of(unsure)[0].answer[0].state, 'not-measured'); assert.equal(of(undone)[0].answer[0].state, 'not-done');
-  assert.ok(of(good)[0].words.startsWith('Report ')); assert.ok(of(good)[0].words.length <= 2000); assert.ok(!of(good)[0].words.includes('ghp_0123456789abcdefghijklmnopqrstuvwxyzAB'));
+  assert.ok(of(good)[0].words.startsWith('Report ')); assert.ok(of(good)[0].words.length <= answerLimit()); assert.ok(!of(good)[0].words.includes('ghp_0123456789abcdefghijklmnopqrstuvwxyzAB'));
   return { rows: [
     { point: 1, quoted: of(good)[0].settled, short: of(short)[0].settled, empty: of(empty)[0].settled },
     { point: 2, head: of(good)[0].settled, missing: absent, bodiesAskedBeforeRefusal: 0 },

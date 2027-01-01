@@ -1,0 +1,11 @@
+version: 1
+# MAP-CARD-IN-THE-CHAT — where the pictures of the map come from, whose name stands on the card, and the limits of a card.
+# Terms of this source (read 2026-12-31): https://operations.osmfoundation.org/policies/tiles/ — name visible, no loading in
+# advance, no offline copies, the page's address is sent along, no promise of service. Another source is a change of these lines.
+tile_url: https://tile.openstreetmap.org/{z}/{x}/{y}.png
+attribution: © OpenStreetMap contributors
+attribution_url: https://www.openstreetmap.org/copyright
+max_places: 12
+max_bytes: 32768
+single_place_zoom: 16
+fit_padding_px: 36

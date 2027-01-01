@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-A85750D6CA51C62C1402440C-PROOF": {
+      "expect": "green",
+      "greenSince": "SHARED-RED-A85750D6CA51C62C1402440C",
+      "reason": "The existing provenance proof runs the named ratchet and verifies that an isolated regression fails without modifying the checkout."
+    }
+  }
+}

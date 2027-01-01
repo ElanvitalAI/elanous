@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57576-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The merged stage-slots and review-loop scenes pass and the landing graph accepts #57576 on a simulated same-head receipt."
+    }
+  }
+}

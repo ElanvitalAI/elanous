@@ -3,3 +3,5 @@ world: desktop
 scenarios:
   - id: TERMINALS-SPLIT-SIMPLY-REST-C3
     module: src/ux-sim/sim-world/desktop/terminals-split-simply-rest-c3.ts
+    packages: [apps/pwa]
+    tools: [sh, cat]

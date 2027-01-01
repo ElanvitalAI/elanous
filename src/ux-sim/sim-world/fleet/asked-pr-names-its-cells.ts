@@ -18,7 +18,7 @@ const SCENE = 'src/ux-sim/sim-world/fleet/one.ts', PRODUCT = 'src/kit/one.ts';
 const cellsOf = (name: string): string[] => [`${name}-ONE-CELL`, `${name}-TWO-CELL`];
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'ASKED-PR-NAMES-ITS-CELLS', title: 'The pull request of an asked goal names the cells it was asked for, and says «tests only» when its commit holds only scenes',
+  id: 'ASKED-PR-NAMES-ITS-CELLS', title: 'The pull request of an asked goal names the cells it was asked for, and says «tests only» when it asked for scenes and its commit holds only scenes',
   async run(ctx) {
     const root = ctx.universeRoot, origin = join(root, 'origin.git'), hq = join(root, 'hq'), host = join(root, 'host'), hop = join(root, 'hop');
     mkdirSync(root, { recursive: true }); git(root, 'init', '-q', '--bare', '-b', 'main', origin); git(root, 'clone', '-q', origin, host); git(host, 'checkout', '-q', '-B', 'main');
@@ -42,14 +42,15 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const bound = CELLS.filter(id => JSON.stringify(prCellBinding({ title: '', body }, CELLS.map(x => ({ id: x })) as never)).includes(id));
       return { sent: sent.ok ? 'open' : sent.detail, bound, scenesOnly: proofAsks({ body, names: CELLS, cells: CELLS.map(id => ({ id, kind: 'code', owner: null })), exemptKinds: [], exemptIds: /^NONE$/ }) === null };
     };
+    // A goal says on a line of its own that it asks for scenes only, and its heading names the scene: that sentence is what the pull request says (#65171). Without a heading there is no pull request.
     const got = {
-      scenes: await ship('SCENES', '# The scenes of 2 cells look at what they promise', [SCENE]),
-      product: await ship('MIXED', '# The scenes of 2 cells look at what they promise', [SCENE, PRODUCT]),
+      scenes: await ship('SCENES', '# The scene fleet/ONE looks at what it promises\n\nAsks for: scenes only', [SCENE]),
+      product: await ship('MIXED', '# The scene fleet/ONE looks at what it promises\n\nAsks for: scenes only', [SCENE, PRODUCT]),
       repair: await ship('REPAIR', '# The faults a review named are gone', [SCENE]),
       plain: await ship('PLAIN', 'Implement PLAIN', [SCENE], false),
     };
     ctx.recorder.event('asked-pr', got);
-    const want = { scenes: { sent: 'open', bound: cellsOf('SCENES'), scenesOnly: true }, product: { sent: 'open', bound: cellsOf('MIXED'), scenesOnly: false }, repair: { sent: 'open', bound: cellsOf('REPAIR'), scenesOnly: false }, plain: { sent: 'open', bound: [], scenesOnly: false } };
+    const want = { scenes: { sent: 'open', bound: cellsOf('SCENES'), scenesOnly: true }, product: { sent: 'open', bound: cellsOf('MIXED'), scenesOnly: false }, repair: { sent: 'open', bound: cellsOf('REPAIR'), scenesOnly: false }, plain: { sent: 'Goal heading is missing; pull request creation refused.', bound: [], scenesOnly: false } };
     return JSON.stringify(got) === JSON.stringify(want) ? { ok: true } : simWorldFailure(JSON.stringify({ got, want }));
   },
 }];

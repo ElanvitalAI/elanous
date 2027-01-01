@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/APPS-LOG-FIX-THIS-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Partial: the chat app card passes selected error lines and its own version to the draft callback without sending; standalone Apps and the composer are not covered."
+    }
+  }
+}

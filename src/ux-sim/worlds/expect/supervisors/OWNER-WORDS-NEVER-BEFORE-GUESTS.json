@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/OWNER-WORDS-NEVER-BEFORE-GUESTS": {
+      "expect": "green",
+      "greenSince": "OWNER-WORDS-NEVER-BEFORE-GUESTS",
+      "reason": "The wall is cleared when guests come, a mixed look is never sent, and a missing guest file does not end the evening."
+    }
+  }
+}

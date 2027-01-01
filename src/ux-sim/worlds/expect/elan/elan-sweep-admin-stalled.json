@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SWEEP-ADMIN-STALLED": {
+      "expect": "green",
+      "reason": "The patrol respects ADMIN's effective off level while retaining stale-tick detection for live agents.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

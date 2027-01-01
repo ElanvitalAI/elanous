@@ -1,0 +1,7 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: ANSWER-ON-A-NEAR-SCREEN
+    module: src/ux-sim/sim-world/nexus/answer-on-a-near-screen.ts
+  - id: SPOKEN-RESULT-FORGOTTEN-BY-A-SCREEN-THAT-LEFT
+    module: src/ux-sim/sim-world/nexus/answer-on-a-near-screen.ts

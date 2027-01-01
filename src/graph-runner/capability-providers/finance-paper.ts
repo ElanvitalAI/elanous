@@ -19,10 +19,13 @@ export function createFinancePaperRegistry(root = effectiveStateRoot()) {
   });
   registry = registerGraphCapabilityProviderDeclaration(registry, {
     id: 'finance-paper-rule', provides: ['finance.paper-rule@1'], tier: 'free',
-    async invoke({ nodeInput }) {
+    async invoke(context) {
       try {
-        const input = nodeInput as { rule?: unknown; event?: unknown; limits?: unknown; action?: unknown; reopen?: unknown };
+        const input = context.nodeInput as { rule?: unknown; event?: unknown; limits?: unknown; action?: unknown; reopen?: unknown };
         if (input.action === 'reopen' || input.reopen === true) {
+          if (!context.verifiedOwnerId || context.verifiedOwnerId.trim().length === 0) {
+            return { ok: false, outcome: 'failed', error: 'Reopening paper rules requires explicit human approval' };
+          }
           return { ok: true, outcome: 'done', result: reopenPaperRules(root) };
         }
         return { ok: true, outcome: 'done', result: recordPaperRule(root, input.rule, input.event, input.limits) };

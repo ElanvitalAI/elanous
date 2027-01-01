@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-990549868A5DF9522517-PROOF": {
+      "expect": "green",
+      "reason": "Recovery test and real conductor retry and harvest paths pass in a synthetic universe.",
+      "greenSince": "0.4.31"
+    }
+  }
+}

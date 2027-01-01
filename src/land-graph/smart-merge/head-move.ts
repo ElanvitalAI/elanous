@@ -45,15 +45,22 @@ export function linkHeadMoveCell(root: string, row: Event, cell: string, at: num
   if (row.cell !== cell) record(root, { ...row, at, cell });
 }
 
-export function eligibleMove(p: PrInfo, allowDraft = false) {
+/** `green` = this head has a green receipt. A proposal of the fleet is first its harvest's work (a draft, then its way to main); one that is ready, stands on main
+ *  and is green clashes like every other pull request (1 January: #66016 was passed over in each landing round and nobody merged main into it). */
+export function eligibleMove(p: PrInfo, allowDraft = false, green = false) {
   return p.state === 'OPEN' && (allowDraft || !p.draft) && p.base === 'main' && !p.crossRepo && !!p.headRef && p.headRef !== p.base &&
-    !!p.headMove && !/^fleet proposal for #\d+$/i.test(p.title.trim());
+    !!p.headMove && (!/^fleet proposal for #\d+$/i.test(p.title.trim()) || (green && !p.draft));
 }
 
 /** CLASH-LIMIT-IS-NOT-A-TRY: a try in which a brain was away because its plan stood at its limit says nothing about the clash (12-26: the first plan was at its
  *  cap for a day, and heads were given up after three such tries). It waits like every refusal, and it does not count toward giving up. */
 export const lostToLimit = (r: Pick<Event, 'why' | 'said'>): boolean => /payer-at-cap|account-banned|at its (?:usage )?(?:cap|limit)|nobody else could check it/u.test(`${r.why ?? ''} ${r.said ?? ''}`);
 const GIVEN_UP = 'given up after ';
+/** GIVEN-UP-CLASH-ASKED-ONCE. A head given up before comes back with every new version of the solver, because the new version may solve it. It had three
+ *  tries each time: in the four days to 12-31 the first of them solved 27 of 481, the second and third together 11 of 566, and 219 of the last 376
+ *  tries were such heads. So the new version is asked once. A new head was solved in 43 % of its first tries, 11 % of the second and 5 % of the third: it
+ *  gets two answers. A try in which nobody judged the clash (no server measured it, a machine error) is no answer; it counts toward the turns in all. */
+const NO_ANSWER = /^(?:not measured|checks-unmeasured|Error\b)/u;
 const terminal = (r: Event) => ['success', 'retry', 'clash', 'skip', 'returned'].includes(r.event);
 // A worker and a desk collector may race after runner loss. Only one terminal wins.
 function end(root: string, base: Pick<Event, 'pr' | 'head' | 'observed'>, event: Event['event'], at: number, extra: Partial<Event> = {}) {
@@ -87,7 +94,7 @@ export function queueHeadMoves(root: string, prs: PrInfo[], now: number, moving:
   busy: (p: PrInfo) => boolean, submit: (p: PrInfo, observed: number, main?: string | null, green?: boolean) => string | null, main: string | null = null,
   green: (p: PrInfo) => boolean = () => false, priority: (p: PrInfo) => number = () => 0, // not-policy: equal rank when no board is supplied
   /** places free now · given, only that many are looked for, in order of rank: the two questions below read git for each one (CLASH-SHORT-TURN) */ free = Infinity, rank: (p: PrInfo) => number = () => 0, allowDraft = false) {
-  const candidates = prs.filter(p => eligibleMove(p, allowDraft));
+  const candidates = prs.filter(p => eligibleMove(p, allowDraft) || (eligibleMove(p, allowDraft, true) && green(p)));
   if (!candidates.length && !existsSync(file(root))) return;
   const policy = loadSmartMergeGraphPolicy(), repairing = fleetRepairs(root, now);   // a fleet repair pushes to the same branch: one at a time
   const rows = history(root), latest = new Map(rows.map(r => [r.pr, r]));
@@ -109,9 +116,10 @@ export function queueHeadMoves(root: string, prs: PrInfo[], now: number, moving:
     if (waiting.length >= near) break;
     if (moving.has(p.number) || repairing.has(p.number)) continue;
     const last = latest.get(p.number), same = last?.head === p.head;
-    const tries = !same ? 0 : rows.filter(r => r.pr === p.number && r.head === p.head && r.stamp === solverStamp() && r.event === 'retry' && !r.rejection && !lostToLimit(r)).length;
+    const spent = !same ? [] : rows.filter(r => r.pr === p.number && r.head === p.head && r.stamp === solverStamp() && r.event === 'retry' && !r.rejection && !lostToLimit(r));
+    const noMore = spent.length >= policy.headMoveTurnsMax || spent.filter(r => !NO_ANSWER.test(r.why ?? '')).length >= (last?.revived ? 1 : policy.headMoveTriesMax);
     // given up although a limit took one of its tries: it comes back into the line
-    const back = same && last.event === 'clash' && !!last.why?.startsWith(GIVEN_UP) && tries < policy.headMoveTriesMax && (last.stamp !== solverStamp() || rows.some(r => r.pr === p.number && r.head === p.head && r.stamp === solverStamp() && r.event === 'retry' && lostToLimit(r)));
+    const back = same && last.event === 'clash' && !!last.why?.startsWith(GIVEN_UP) && !noMore && (last.stamp !== solverStamp() || rows.some(r => r.pr === p.number && r.head === p.head && r.stamp === solverStamp() && r.event === 'retry' && lostToLimit(r)));
     const over = same && !back && (last.event === 'clash' || last.event === 'success' || (last.event === 'skip' && last.main === main));
     if (over && free !== Infinity) continue; // the short clock asks nothing of it; the land tick still marks it as this line's own, below
     if (busy(p)) continue;
@@ -125,8 +133,8 @@ export function queueHeadMoves(root: string, prs: PrInfo[], now: number, moving:
       const delay = Math.min(policy.headMoveBackoffMaxMin, policy.headMoveCooldownMin * 2 ** Math.min(failures - 1, 30)) * 60_000;
       // the same head refused this often is not solved by asking again: the row ends its turn here, and the repair lane's own row on this
       // head makes the one repair cell. A new head starts over.
-      if (last.event === 'retry' && tries >= policy.headMoveTriesMax) {
-        record(root, { ...last, event: 'clash', at: now, why: `${GIVEN_UP}${policy.headMoveTriesMax} tries: ${last.why ?? '?'}`.slice(0, 300) });
+      if (last.event === 'retry' && noMore) {
+        record(root, { ...last, event: 'clash', at: now, why: `${GIVEN_UP}${spent.length} ${spent.length === 1 ? 'try' : 'tries'}: ${last.why ?? '?'}`.slice(0, 300) });
         continue;
       }
       if (!main || over || (!last.rejection && last.event !== 'returned' && now - last.at < delay)) continue;
@@ -158,7 +166,7 @@ export async function runHeadMoveJob(root: string, want: PrInfo, observed: numbe
     const p = await readPr(want.number);
     if (!p) why = 'PR gone or unreadable';
     else if (p.head !== want.head || p.headRef !== want.headRef) why = 'head moved';
-    else if (!eligibleMove(p, want.draft)) why = 'ineligible';
+    else if (!eligibleMove(p, want.draft, true)) why = 'ineligible'; // the line chose it: a proposal is there only with its green receipt
     else if (veto(p)) why = 'vetoed';
     else await run(p);
   } catch (e) { why = `worker failed: ${e}`; throw e; }
@@ -197,7 +205,7 @@ function toLandingOwner(root: string, at: number): (line: string, evidence: stri
 export function handoffFailed(root: string, p: PrInfo, observed: number, why: string, at: number, signal: (line: string, evidence: string) => void = toLandingOwner(root, at)): boolean {
   const row = endOf(root, p, observed);
   if (!row) return true; // no row to keep it on: nothing to try again for
-  const handoffTries = (row.handoffTries ?? 0) + 1, over = handoffTries >= loadSmartMergeGraphPolicy().headMoveTriesMax;
+  const handoffTries = (row.handoffTries ?? 0) + 1, over = handoffTries >= loadSmartMergeGraphPolicy().headMoveTurnsMax;
   record(root, { ...row, at, handoffTries, ...(over ? { needsPerson: why.slice(0, 300) } : {}) }); // not-policy: length of a reason
   if (over && !row.needsPerson) try { signal(`#${p.number} needs a person: its removed-line repair could not be started`, `${p.head.slice(0, 12)} · ${why.slice(0, 200)}`); } catch { /* observation only */ } // not-policy: length of a reason
   return over;

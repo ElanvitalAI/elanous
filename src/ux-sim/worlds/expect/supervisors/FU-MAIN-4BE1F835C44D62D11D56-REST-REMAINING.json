@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/FU-MAIN-4BE1F835C44D62D11D56-REST-REMAINING":{"expect":"green","greenSince":"2026-12-29","reason":"A legacy light receipt waits for one same-head re-gate and existing train behavior remains intact."}}}

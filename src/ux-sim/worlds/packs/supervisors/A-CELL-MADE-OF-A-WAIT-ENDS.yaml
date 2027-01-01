@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: A-CELL-MADE-OF-A-WAIT-ENDS, module: src/ux-sim/sim-world/supervisors/A-CELL-MADE-OF-A-WAIT-ENDS.ts }

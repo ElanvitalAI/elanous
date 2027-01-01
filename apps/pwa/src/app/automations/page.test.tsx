@@ -38,7 +38,7 @@ const MINE = { id: 'chat-abc', name: 'workflow run chat-schedule-abc', state: 'l
 
 test('shows the person\'s automations by title and readable time; the rest is folded', async () => {
   await mount(async () => ({ schedules: [MINE, { id: 'nightly', name: 'nightly backup', state: 'live', next: [], automation: null }, { id: 'old', name: 'old check', state: 'stale', next: [], automation: null }, { id: 'gone', name: 'gone', state: 'off', next: [], automation: null }] }));
-  expect(asked).toEqual(['/v1/schedules?includeOff=1']);
+  expect([...asked].sort()).toEqual(['/v1/event-rules', '/v1/schedules?includeOff=1']);
   const text = el('automations.list')!.textContent!;
   expect(text).toContain('Booth reportEvery Monday 9:00 AM');
   expect(text).toContain('Next: Monday, December 28 at 9:00 AM');

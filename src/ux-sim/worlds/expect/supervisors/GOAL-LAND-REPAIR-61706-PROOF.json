@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61706-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-61706",
+      "reason": "The real mission entry rejects unreasoned overlaps, records intentional overlaps, and restores state provenance."
+    }
+  }
+}

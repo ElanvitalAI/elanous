@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: READY-RULES-TO-START
+    module: src/ux-sim/sim-world/nexus/READY-RULES-TO-START.ts

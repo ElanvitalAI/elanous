@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CODEX-CLI-MISSION-USAGE-LEDGER": {
+      "expect": "green",
+      "greenSince": "CODEX-CLI-MISSION-USAGE-LEDGER",
+      "reason": "Codex CLI mission and session collector record host, account alias, login hash, model, tokens, and credit delta once per fixture, alert on credit drops, and omit emails, account IDs, and conversation text."
+    }
+  }
+}

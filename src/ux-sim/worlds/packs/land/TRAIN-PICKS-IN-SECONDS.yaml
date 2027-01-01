@@ -1,0 +1,9 @@
+schema: 1
+world: land
+scenarios:
+  - id: TRAIN-PICKS-IN-SECONDS
+    module: src/ux-sim/sim-world/land/TRAIN-PICKS-IN-SECONDS.ts
+  - id: TRAIN-PICKS-IN-SECONDS-FROM-A-CHECKOUT
+    module: src/ux-sim/sim-world/land/TRAIN-PICKS-IN-SECONDS.ts
+  - id: TRAIN-PICKS-IN-SECONDS-NEVER-STALE
+    module: src/ux-sim/sim-world/land/TRAIN-PICKS-IN-SECONDS.ts

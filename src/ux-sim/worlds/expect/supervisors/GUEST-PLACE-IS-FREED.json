@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-PLACE-IS-FREED": {
+      "expect": "green",
+      "greenSince": "GUEST-PLACE-IS-FREED",
+      "reason": "A wish taken back, waiting or at work, and one that fails leave no place empty: the next guest begins at once."
+    }
+  }
+}

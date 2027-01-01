@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/CHATS-DRAFT-FOLLOWS": {
+      "expect": "green",
+      "greenSince": "CHATS-DRAFT-FOLLOWS",
+      "reason": "The real store, draft door and box rules; made up: the devices, the wire and the words."
+    }
+  }
+}

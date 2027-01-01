@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/LANDED-COMMIT-IS-THE-PROOF": {
+      "expect": "green",
+      "greenSince": "LANDED-COMMIT-IS-THE-PROOF",
+      "reason": "Where the landed head conflicts with main, the landing commit is measured and named; the cell's own scene must be green on today's main, and guarded cells keep today's way."
+    }
+  }
+}

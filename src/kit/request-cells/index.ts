@@ -50,6 +50,7 @@ function requestedTsvs(body: string) {
   return new Set(Array.from(body.matchAll(/(?:^|[\s(«'"`=])(\/[^\s»'"`)]+\.tsv)\b/g), x => x[1]!));
 }
 
+
 export function requestCellsDoor(address: string, root: string, now: Date) {
   let p: ReturnType<typeof policy>;
   try { p = policy(); } catch (error) {
@@ -71,6 +72,8 @@ export function requestCellsDoor(address: string, root: string, now: Date) {
     } catch {
       return { citeInRefsOnly: true, reply: 'No changes. Resend a readable TSV with a pr column within the size limit.', refs: ['request-cells:tsv'] };
     }
+    if (!prs.size) return { citeInRefsOnly: true,
+      reply: 'No changes. Resend a TSV with at least one valid PR number in the pr column.', refs: ['request-cells:tsv'] };
     // A failed board read/write must leave the mail pending instead of falling through to the voice.
     try {
       const version = readBoardPointer();
@@ -79,22 +82,39 @@ export function requestCellsDoor(address: string, root: string, now: Date) {
       if (!version || !snapshot || !limits || now.getTime() - snapshot.fetchedAt > limits.staleMaxSec * 1000
         || snapshot.skipped?.some(x => prs.has(x.number))) return pending;
       const open = new Map(snapshot.prs.filter(x => !x.state || x.state === 'OPEN').map(x => [x.number, x]));
-      const cells = new Map(listChecklist(version).items.map(x => [x.id, x]));
+      const board = listChecklist(version);
+      const cells = new Map(board.items.map(x => [x.id, x]));
+      const releaseReason = `Release coordinator hold for ${m.from} request msg:${m.id}`;
+      const clearedIds = new Set(board.history.filter(x => x.field === 'claim' && x.to === null && x.reason === releaseReason).map(x => x.id));
+      const reopenReason = `Open PR requested in msg:${m.id}`;
+      const reopened = new Set(board.history.filter(x => x.field === 'status' && x.to === 'yellow' && x.reason === reopenReason).map(x => x.id));
+      const conflicts = [...prs].filter(pr => open.has(pr) && (['green', 'done'].includes(cells.get(p.prefix + pr)?.status ?? '') || reopened.has(p.prefix + pr))).sort((a, b) => a - b);
       const additions: ChecklistAddInput[] = [];
-      let cleared = 0, existing = 0, skipped = 0;
+      let cleared = 0, existing = 0, registered = 0, skipped = 0;
       for (const pr of [...prs].sort((a, b) => a - b)) {
+        if (conflicts.includes(pr)) {
+          const row = cells.get(p.prefix + pr);
+          if (row && (row.status === 'green' || row.status === 'done')) {
+            setItemIfSnapshot(version, row.id, { status: 'yellow', reason: reopenReason }, address, row);
+          }
+          const owner = row?.owner?.trim().toUpperCase().split(/[/:]/)[0];
+          if (owner && row?.owner && !row.writer && p.clear.includes(owner)) {
+            const result = unassignItem(version, row.id, { actor: address, expectedWriterlessOwner: row.owner, reason: releaseReason });
+            if (result.outcome === 'unassigned') cleared++;
+          } else if (row && clearedIds.has(row.id) && !row.owner) cleared++;
+          continue;
+        }
         const info = open.get(pr);
         if (!info) { skipped++; continue; }
         const id = p.prefix + pr;
         const row = cells.get(id);
         if (row) {
-          if (row.status === 'green' || row.status === 'done') {
-            setItemIfSnapshot(version, id, { status: 'yellow', reason: `Open PR requested in msg:${m.id}` }, address, row);
-          }
+          if (row.source === `msg:${m.id}`) { registered++; continue; }
+          if (clearedIds.has(id) && !row.owner) { cleared++; continue; }
           const owner = row.owner?.trim().toUpperCase().split(/[/:]/)[0];
           if (owner && row.owner && !row.writer && p.clear.includes(owner)) {
             const result = unassignItem(version, id, { actor: address, expectedWriterlessOwner: row.owner,
-              reason: `Release coordinator hold for ${m.from} request msg:${m.id}` });
+              reason: releaseReason });
             if (result.outcome === 'unassigned') { cleared++; continue; }
           }
           existing++;
@@ -112,7 +132,7 @@ export function requestCellsDoor(address: string, root: string, now: Date) {
         const previous = process.env.ELANOUS_TRACK;
         try {
           process.env.ELANOUS_TRACK = address;
-          const result = addItems(version, additions);
+          const result = addItems(version, additions.map(cell => ({ ...cell, origin: cell.origin })));
           if (result.errors.length) {
             debug.log('request-cells', 'add-refused', { mail: m.id, version, first: result.errors[0] });
             return pending;
@@ -122,7 +142,8 @@ export function requestCellsDoor(address: string, root: string, now: Date) {
           else process.env.ELANOUS_TRACK = previous;
         }
       }
-      return { citeInRefsOnly: true, reply: `registered ${additions.length} · cleared ${cleared} · existing ${existing} · skipped ${skipped}`,
+      const conflictReply = conflicts.length ? ` · conflict: completed repair ${conflicts.map(pr => p.prefix + pr).join(', ')} has an open PR; request a new repair cell from the coordinator.` : '';
+      return { citeInRefsOnly: true, reply: `registered ${registered + additions.length} · cleared ${cleared} · existing ${existing} · skipped ${skipped}${conflictReply}`,
         refs: [`request-cells:${version}:${m.id}`] };
     } catch (error) {
       debug.log('request-cells', 'pending', { mail: m.id, error: String(error) });

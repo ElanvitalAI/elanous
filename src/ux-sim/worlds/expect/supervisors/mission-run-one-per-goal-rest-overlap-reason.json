@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MISSION-RUN-ONE-PER-GOAL-REST-OVERLAP-REASON": {
+      "expect": "green",
+      "greenSince": "2026-12-29 MISSION-RUN-ONE-PER-GOAL-REST-OVERLAP-REASON",
+      "reason": "Overlaps without an explicit non-empty reason are rejected; intentional overlaps with a non-empty reason are allowed and recorded."
+    }
+  }
+}

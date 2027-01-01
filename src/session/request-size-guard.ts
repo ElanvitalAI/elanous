@@ -1,3 +1,4 @@
+import { doneSoFar, holdsDoneList } from '../compact/done-so-far.js';
 import { recoverToolOutputChunk } from '../compact/archive.js';
 import type { LLMToolSpec } from '../llm/tool-spec.js';
 // TUI-TOKEN-GUARD-WIRE — shared request-size guard (#32254 cap).
@@ -401,7 +402,7 @@ function trimCurrentTurnToolPairs(
   messages: readonly LLMMessage[],
   measure: (messages: LLMMessage[]) => number,
   targetChars: number,
-  opts: { sessionId: string; dir: string; keepTail: number },
+  opts: { sessionId: string; dir: string; keepTail: number; listOf: (dropped: readonly LLMMessage[]) => string },
 ): Promise<{ messages: LLMMessage[]; reason: string; dropped: number } | null> {
   const currentUserIndex = currentUserTextIndex(messages as LLMMessage[]);
   if (currentUserIndex < 0) return Promise.resolve(null);
@@ -464,7 +465,8 @@ function trimCurrentTurnToolPairs(
   const dir = opts.dir;
   const build = (candidateDrop: Set<number>): { messages: LLMMessage[]; marker: string; archived: Array<{ index: number; message: LLMMessage }> } => {
     const archived = [...candidateDrop].sort((a, b) => a - b).map(index => ({ index, message: messages[index]! }));
-    const marker = `${TRIM_MARKER_PREFIX}${archived.length} completed tool message(s) · ${JSON.stringify(archived).length.toLocaleString('en-US')} chars · saved to: ${archiveReferencePath(sessionId, dir)}] Re-run a tool or read the archive if you need them.`;
+    const done = opts.listOf(archived.map(entry => entry.message));
+    const marker = `${TRIM_MARKER_PREFIX}${archived.length} completed tool message(s) · ${JSON.stringify(archived).length.toLocaleString('en-US')} chars · saved to: ${archiveReferencePath(sessionId, dir)}] Re-run a tool or read the archive if you need them.${done ? `\n${done}` : ''}`;
     const compacted: LLMMessage[] = [];
     for (let i = 0; i < messages.length; i++) {
       compacted.push(messages[i]!);
@@ -495,6 +497,17 @@ export async function trimOldestMessages(
   opts: { sessionId?: string; archiveEnabled?: boolean; archiveDir?: string; keepTail?: number } = {},
 ): Promise<{ messages: LLMMessage[]; reason: string; dropped: number } | null> {
   if (opts.archiveEnabled === false) return null;
+  // The steps already done stay as a list in the marker, unless nothing fits with it: a list never costs the turn.
+  return await trimOldestWith(messages, measure, targetChars, opts, doneSoFar) ?? trimOldestWith(messages, measure, targetChars, opts, () => '');
+}
+
+async function trimOldestWith(
+  messages: readonly LLMMessage[],
+  measure: (messages: LLMMessage[]) => number,
+  targetChars: number,
+  opts: { sessionId?: string; archiveDir?: string; keepTail?: number },
+  listOf: (dropped: readonly LLMMessage[]) => string,
+): Promise<{ messages: LLMMessage[]; reason: string; dropped: number } | null> {
   const sessionId = opts.sessionId ?? 'default';
   const dir = opts.archiveDir ?? getDefaultArchiveDir();
   const cuts = trimCutPoints(messages, opts.keepTail ?? 2);
@@ -502,7 +515,8 @@ export async function trimOldestMessages(
     const markerFor = (cut: number): string => {
       const dropped = messages.slice(0, cut).filter(message => message.role !== 'system');
       const chars = JSON.stringify(dropped).length;
-      return `${TRIM_MARKER_PREFIX}${dropped.length} message(s) · ${chars.toLocaleString('en-US')} chars · saved to: ${archiveReferencePath(sessionId, dir)}] Ask for them or read the archive if you need them.`;
+      const done = listOf(dropped);
+      return `${TRIM_MARKER_PREFIX}${dropped.length} message(s) · ${chars.toLocaleString('en-US')} chars · saved to: ${archiveReferencePath(sessionId, dir)}] Ask for them or read the archive if you need them.${done ? `\n${done}` : ''}`;
     };
     // Monotone: a later cut drops more. Binary search the first cut that fits.
     const fits = (cut: number) => measure(trimmedAt(messages, cut, markerFor(cut))) <= targetChars;
@@ -526,7 +540,7 @@ export async function trimOldestMessages(
   // Single-turn tool loops put the current user prompt near the front, so the
   // historical prefix cut cannot reach their completed tool rounds. Only this
   // fallback may discard those rounds, pair-safely, and it archives first.
-  return trimCurrentTurnToolPairs(messages, measure, targetChars, { sessionId, dir, keepTail: opts.keepTail ?? 2 });
+  return trimCurrentTurnToolPairs(messages, measure, targetChars, { sessionId, dir, keepTail: opts.keepTail ?? 2, listOf });
 }
 
 
@@ -567,7 +581,7 @@ export async function shrinkOverCapMessages(
   type Cand = { index: number; block?: number; kind: 'tool' | 'text'; size: number; raw: string; toolUseId?: string };
   const candidates: Cand[] = [];
   out.forEach((message, index) => {
-    if (protectedIndex(index)) return;
+    if (protectedIndex(index) || holdsDoneList(message)) return;
     if (typeof message.content === 'string') {
       if (message.content.length >= FLOOR_STUB_MIN_CHARS) candidates.push({ index, kind: 'text', size: message.content.length, raw: message.content });
       return;

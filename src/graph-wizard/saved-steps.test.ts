@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { handleGraphsCreate, handleGraphsGet, handleGraphsPut } from '../nexus/api/graphs-api.js';
 import { handleGraphRunRoute, type GraphRunView } from '../graph-runner/graph-run-api.js';
+import { decideGraphApproval, runGraph } from '../graph-runner/runner.js';
 import { defaultGraphsDir } from '../self-implement/graph-templates.js';
 import { parseWizardSteps, readWizardSteps, savedStepsFile, wizardRecipesFor } from './saved-steps.js';
 
@@ -33,6 +34,26 @@ const STEPS = {
   collect: { label: '뉴스 수집', step: 'web-search', arg: "오늘 AI 뉴스'; touch PWNED; echo '", retries: 2 },
   summarize: { label: '뉴스 요약', step: 'summarize', arg: '핵심 5줄' },
   gone: { label: '지워진 노드', step: 'llm' },
+};
+
+const APPROVAL_YAML = `graph_id: approved-publish-mine
+version: 1
+entry_node: collect
+terminal_nodes: [done, failed]
+nodes:
+  - { node_id: collect, kind: agent, recipe: 'cmd:collect', max_visits: 1 }
+  - { node_id: approve, kind: hitl, recipe: 'approval:approve', max_visits: 1 }
+  - { node_id: publish, kind: agent, recipe: 'cmd:publish', max_visits: 1 }
+  - { node_id: done, kind: gate, recipe: none, max_visits: 1 }
+  - { node_id: failed, kind: gate, recipe: none, max_visits: 1 }
+edges:
+  - { from: collect, on: outcome, map: { ok: approve, fail: failed } }
+  - { from: approve, on: outcome, map: { ok: publish, fail: failed } }
+  - { from: publish, on: outcome, map: { ok: done, fail: failed } }
+`;
+const APPROVAL_STEPS = {
+  collect: { step: 'custom', arg: 'collect' },
+  publish: { step: 'custom', arg: 'publish' },
 };
 
 function dirs() {
@@ -112,6 +133,49 @@ describe('GRAPH-WIZARD-SAVE-RECIPES', () => {
     expect(created.status).toBe(500);
     expect(existsSync(join(mineDir, 'ai-news-mine.yaml'))).toBe(false);
   });
+
+  test('approved saved wizard graph runs the real command after approval and never bypasses the gate', async () => {
+    const { root, mineDir } = dirs();
+    const deps = { coreDir: defaultGraphsDir(), mineDir };
+    const bin = join(root, 'fake-elanous');
+    const published = join(root, 'published');
+    writeFileSync(bin, `#!/bin/sh\nif [ "$5" = publish ]; then printf '%s\\n' "$5" >> '${published}'; fi\nprintf '{"outcome":"ok"}\\n'\n`);
+    chmodSync(bin, 0o755);
+    process.env.ELANOUS_WIZARD_BIN = bin;
+    await handleGraphsCreate(new Request('http://localhost/v1/graphs', { method: 'POST', body: JSON.stringify({
+      id: 'approved-publish-mine', yaml: APPROVAL_YAML, steps: APPROVAL_STEPS,
+    }) }), deps);
+    const recipesFile = join(root, 'editor-recipes.yaml');
+    writeFileSync(recipesFile, 'approve:\n  approval: "Publish?"\n');
+    const runDeps = { root, mineDir, recipesFile };
+    const started = handleGraphRunRoute('POST', '/v1/graphs/approved-publish-mine/run', runDeps)!;
+    expect(started.status).toBe(202);
+    const { runId } = await started.json() as { runId: string };
+    let view: GraphRunView | null = null;
+    // source: 내부 문서 `SIMKIT`
+    for (let i = 0; i < 200; i++) {
+      view = await handleGraphRunRoute('GET', `/v1/graphs/approved-publish-mine/runs/${runId}`, runDeps)!.json() as GraphRunView;
+      if (view.status === 'awaiting-approval') break;
+      await Bun.sleep(25); // reason: the API starts the real runner asynchronously
+    }
+    expect(view?.status).toBe('awaiting-approval');
+    expect(view?.path).toEqual(['collect', 'approve']);
+    expect(existsSync(published)).toBe(false);
+    decideGraphApproval('approved-publish-mine', runId, 'approved', 'human', root);
+    await runGraph(join(root, 'graph-run-work', 'approved-publish-mine', runId, 'graph.yaml'), {
+      resumeRunId: runId, deps: { root }, quiet: true,
+    });
+    // source: 내부 문서 `SIMKIT`
+    for (let i = 0; i < 200; i++) {
+      view = await handleGraphRunRoute('GET', `/v1/graphs/approved-publish-mine/runs/${runId}`, runDeps)!.json() as GraphRunView;
+      if (view.status === 'done' || view.status === 'failed') break;
+      await Bun.sleep(25); // reason: the resumed graph status is read through the real API
+    }
+    expect(view?.status).toBe('done');
+    expect(view?.path).toEqual(['collect', 'approve', 'publish', 'done']);
+    expect(readFileSync(published, 'utf8')).toBe('publish\n');
+  // source: 내부 문서 `SIMKIT`
+  }, 30000);
 
   test('«저장 → 실행»: the saved wizard graph runs its own steps; the argument reaches the step as one literal value', async () => {
     const { root, mineDir } = dirs();

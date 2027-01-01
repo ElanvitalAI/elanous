@@ -130,7 +130,11 @@ phase:   # OP 국면 원장 구독 (칸 OP-PHASE-LEDGER · 내부 문서 `OP-PHA
 # FEDERATION-HOMEOSTASIS (대표 12-05 crown 7911): tier: primary = 이 주인이 책임지는 «흐름» 주 KPI(liaison-map actors.<주소>.primary_kpi 와 같다) ·
 # tier: info = 옛 재고·생존 KPI(지우지 않고 정보 줄로) · source: pending = 측정원이 아직 없다(note = 누가 짓나 · 꾸미지 않는다).
 kpis:
-  - { name: ready_to_claim_per_hour, consumer: BRD, tier: primary, at_least: $policies.ready_to_claim_per_hour_min, unit: "칸/h", source: situation }
+  - { name: placeable_roster_depth, consumer: BRD, tier: primary, at_least: 40, unit: "칸", source: roster-depth }  # graphs/policies/roster-depth.yaml#placeable_roster_depth
+  - { name: roster_total, consumer: BRD, tier: info, at_least: 250, unit: "칸", source: roster-depth }
+  - { name: time_below_floor_min, consumer: BRD, tier: info, at_most: 0, unit: "분", source: roster-depth }
+  - { name: basics_per_feature, consumer: BRD, tier: info, at_least: 2, unit: "칸", source: roster-depth }
+  - { name: ready_to_claim_per_hour, consumer: BRD, tier: info, at_least: $policies.ready_to_claim_per_hour_min, unit: "칸/h", source: situation }
   - { name: pickable_per_idle, consumer: BRD, tier: info, at_least: $policies.pickable_per_idle_min, unit: "cells/host", source: situation }
   - { name: ready_cells, consumer: BRD, target_note: "목표 = 다음 2h 소화 예보(DSP ready_digest_per_hour × 2) — 지금 숫자(20)는 국면 손잡이 하한일 뿐 · 예보 연동 = BRD-READY-FORECAST · 모자라면 SUPPLY-AUTO-PULL-NEXT-VERSIONS(다음·다다음 판 당겨오기)", tier: info, at_least: $policies.ready_cells_min, unit: "칸" }
   - { name: oldest_p0_age_min, consumer: BRD, tier: info, at_most: $policies.oldest_p0_age_max_min, unit: "분", source: pending, note: "열린 P0 칸 최고령 · 측정원 = BRD-KPI-FLOW-NOT-STOCK" }

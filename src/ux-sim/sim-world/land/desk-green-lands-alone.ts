@@ -34,22 +34,22 @@ async function young(root: string, ageMin: number, on: string) {
   return { verdict: r.verdict, left: r.unmeasured ?? null, waits: Object.keys(r.waiting ?? {}) };
 }
 
-/** #175 is outside the share, #102 brings a kind a person lands, #103 cannot be read. The share then grows to 100. */
+/** #175 is outside the share while it is off, #102 brings a kind a person lands, #103 cannot be read. The share then turns on. */
 async function own() {
   let share = 60, round = 0; const lines: QueueLine[] = [175, 102, 103, 101].map(pr => ({ pr, note: 'sim' })), rides: number[][] = [], rows: Record<string, unknown>[] = [];
   const base = parseLandTrainPolicy(loadLandTrainPolicyFile()), policy = () => ({ ...base, systemSharePct: share });
   await serveQueue({
     queue: { read: () => [...lines], take: prs => { for (const pr of prs) { const i = lines.findIndex(l => l.pr === pr); if (i >= 0) lines.splice(i, 1); } }, requeue: back => { lines.unshift(...back); } },
-    notOurs: c => c.pr === 103 ? 'the changed files of it cannot be read' : notOurs(c, share, () => c.pr === 102 ? ['protected'] : [], () => 1),
+    notOurs: c => c.pr === 103 ? 'the changed files of it cannot be read' : notOurs(c, c.pr === 175 && share < 100 ? 0 : share, () => c.pr === 102 ? ['protected'] : [], () => 1),
     resolve: async prs => ({ cars: prs.map(car), skipped: [] }), currentPolicy: policy,
     runTrain: async cars => { rides.push(cars.map(c => c.pr).sort()); return { ...emptyTrainResult(), status: 'done', landed: cars.map(c => ({ pr: c.pr, head: c.head, train: 0 })) }; },
     ledger: r => { rows.push(r); }, now: () => round * 30_000, wait: async () => { await new Promise(r => setTimeout(r, 1)); if (++round === 4) share = 100; }, stop: () => round >= 12,
   }, policy());
-  const parked = rows.filter(r => r.event === 'train.parked').map(r => `${r.pr} ${String(r.why).split(':')[0]}`).sort();
+  const parked = [...new Set(rows.filter(r => r.event === 'train.parked').map(r => `${r.pr} ${String(r.why).split(':')[0]}`))].sort();
   return { rides, parked, left: lines.map(l => l.pr) };
 }
 
-/** LOOKS-AT-ITS-OWN: a look reads two PRs. Three of the hand line stand in front of two of the system and one that waits for a person. The worker is
+/** LOOKS-AT-ITS-OWN: a look reads two PRs. While the share is off, three stand in front of two of the system and one that waits for a person. The worker is
  *  replaced: what it set aside stays aside for that head and is not even read. A new head of it, a read by DIRECTOR, and the hand line's PRs once the share is 100, are looked at. */
 async function looks() {
   let share = 60, read = false; const base = parseLandTrainPolicy(loadLandTrainPolicyFile()), policy = { ...base, intake: { ...base.intake, window: 2 } }, heads = new Map([[102, HEAD]]), head = (pr: number) => heads.get(pr) ?? HEAD;
@@ -58,13 +58,13 @@ async function looks() {
     let round = 0; const looked: number[][] = [], from = rows.length;
     await serveQueue({
       queue: { read: () => [...lines], take: prs => { for (const pr of prs) { const i = lines.findIndex(l => l.pr === pr); if (i >= 0) lines.splice(i, 1); } }, requeue: back => { lines.unshift(...back); } },
-      notOurs: c => notOurs(c, share, () => c.pr === 102 ? ['protected'] : [], () => 1), outside: pr => !systemOwns(pr, share), recentTimedParks: () => lastTimedParks(rows.map(r => JSON.stringify(r)).join('\n')),
+      notOurs: c => notOurs(c, [175, 176, 177].includes(c.pr) && share < 100 ? 0 : share, () => c.pr === 102 ? ['protected'] : [], () => 1), outside: pr => !systemOwns(pr, [175, 176, 177].includes(pr) && share < 100 ? 0 : share), recentTimedParks: () => lastTimedParks(rows.map(r => JSON.stringify(r)).join('\n')),
       resolve: async prs => { looked.push([...prs]); return { cars: prs.map(pr => ({ ...car(pr), head: head(pr) })), skipped: [] }; }, currentPolicy: () => ({ ...policy, systemSharePct: share }),
       headsNow: prs => new Map(prs.map(pr => [pr, head(pr)])), readNow: () => read,
       runTrain: async cars => ({ ...emptyTrainResult(), status: 'done', landed: cars.map(c => ({ pr: c.pr, head: c.head, train: 0 })) }),
       ledger: r => { rows.push({ at: new Date().toISOString(), ...r }); }, now: () => round * 30_000, wait: async () => { await new Promise(r => setTimeout(r, 1)); round++; }, stop: () => round >= rounds,
     }, { ...policy, systemSharePct: share });
-    const mine = rows.slice(from); return { look: looked[0] ?? [], aside: mine.filter(r => r.event === 'train.parked').map(r => r.pr), rode: mine.filter(r => r.event === 'train.take').flatMap(r => r.prs as number[]) };
+    const mine = rows.slice(from); return { look: looked[0] ?? [], theirs: mine.filter(r => r.event === 'train.hand-line-waits').map(r => r.waiting), aside: mine.filter(r => r.event === 'train.parked').map(r => r.pr), rode: mine.filter(r => r.event === 'train.take').flatMap(r => r.prs as number[]) };
   };
   out.first = await life(); out.replaced = await life();
   heads.set(102, OLDER); lines[lines.findIndex(l => l.pr === 102)] = { pr: 102, note: `p1 head=${OLDER.slice(0, 12)}` }; out.newHead = await life();
@@ -118,8 +118,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
   }, { now: { verdict: 'green', left: 'types and build: left to the checks after landing', waits: [] }, old: { verdict: 'unmeasured', left: null, waits: ['1'] }, two: null, newRule: null, off: null }),
   scene('ONLY-ITS-OWN-ARE-MEASURED', 'A PR the system may not land takes no check and waits; one it cannot read goes on; the share reaches the first one and it rides', () => own(),
     { rides: [[101, 103], [175]], parked: ['102 person', '175 shadow'], left: [102] }),
-  scene('LOOKS-AT-ITS-OWN', 'The hand line\'s PRs take no place in a look, and what waits for a person is not looked at again by the next worker', () => looks(),
-    { first: { look: [102, 101], aside: [102], rode: [101, 103] }, replaced: { look: [], aside: [], rode: [] }, newHead: { look: [102], aside: [102], rode: [] }, read: [102], larger: [175, 176, 177] }),
+  scene('LOOKS-AT-ITS-OWN', 'The hand line\'s PRs take no place in a look and one row names them, and what waits for a person is not looked at again by the next worker', () => looks(),
+    { first: { look: [102, 101], theirs: [[175, 176, 177]], aside: [102], rode: [101, 103] }, replaced: { look: [], theirs: [[175, 176, 177]], aside: [], rode: [] }, newHead: { look: [102], theirs: [[175, 176, 177]], aside: [102], rode: [] }, read: [102], larger: [175, 176, 177] }),
   scene('HOLD-LIFTED-WAKES', 'A PR behind a hold is read when the hold is lifted and rides at once; one whose review failed is read once more, not at each look', () => lifted(),
     { held: [0, 3], failed: [0, 1], rode: ['101 in round 3'] }),
   scene('TRAIN-MAIN-MOVED-ELSEWHERE', 'At the merge main has moved: on other files the PR of the train lands, on its own file or unreadable it is measured again', async root =>

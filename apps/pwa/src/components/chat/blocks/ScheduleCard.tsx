@@ -8,16 +8,18 @@ import { workflowText } from '../../../../../../src/ui/workflow-brand';
 import { momentText, repeatText, zoneText } from '../../../../../../src/domains/schedule-words';
 import type { ScheduleProposal } from '../../../../../../src/domains/chat-schedule-types';
 
-type Listed = { id: string; enabled: boolean; command_full?: string };
+type Listed = { id: string; enabled: boolean; command_full?: string; card?: string; cron?: string | null };
 const LIST = { method: 'POST', body: JSON.stringify({ action: 'list' }) };
 
-/** A time changed on the card gives the proposal another id. The card keeps the changed one, so a reopened chat finds its automation. */
+/** A time changed on the card gives the proposal another id. The card keeps the changed one, so a reopened chat shows it at once;
+ *  the list (its `card`) has the truth for every device. */
 const changedKey = (initial: ScheduleProposal) => `elanous.schedule-card.${initial.id}`;
 function lastChanged(initial: ScheduleProposal): ScheduleProposal {
   try { return JSON.parse(localStorage.getItem(changedKey(initial)) ?? 'null') as ScheduleProposal | null ?? initial; } catch { return initial; }
 }
 
-export function ScheduleCard({ initial }: { initial: ScheduleProposal }) {
+/** `onChanged`: it was set, changed or stopped here (a room shows how many are on). */
+export function ScheduleCard({ initial, onChanged }: { initial: ScheduleProposal; onChanged?: () => void }) {
   const { client } = useDaemon();
   const korean = useKorean();
   const words = useWords();
@@ -41,10 +43,16 @@ export function ScheduleCard({ initial }: { initial: ScheduleProposal }) {
   // A reopened chat draws this card again: what was set is read back from the automation list, so Stop is still here.
   useEffect(() => {
     let gone = false;
-    void readList().then(rows => {
-      const mine = rows.find(row => row.command_full?.includes(`chat-schedule-${proposal.id}`));
+    void readList().then(async rows => {
+      const mine = rows.find(row => row.card === initial.id) ?? rows.find(row => row.command_full?.includes(`chat-schedule-${proposal.id}`));
       if (gone || !mine) return;
       setScheduleId(mine.id); setStopped(!mine.enabled);
+      // Its time was changed on another device.
+      if (mine.cron && mine.cron !== proposal.rule) {
+        const now = await client.fetchJson<{ proposal?: ScheduleProposal }>('/v1/schedules/propose', { method: 'POST', body: JSON.stringify({ ...body(proposal), rule: mine.cron }) });
+        if (gone) return;
+        if (now.proposal) { setProposal(now.proposal); setTime(now.proposal.humanRule.match(/\d\d:\d\d/)?.[0] ?? time); }
+      }
     }).catch(() => { /* The card still works as a new proposal; Set gives back the same automation. */ });
     return () => { gone = true; };
     // Only when the card is drawn; after that its own buttons keep it right.
@@ -52,9 +60,9 @@ export function ScheduleCard({ initial }: { initial: ScheduleProposal }) {
   }, [client]);
   /** Set, Start again, or a new time for one that is set (`replaces`). It counts as set only when the service gave its id back. */
   const register = async (p: ScheduleProposal, replaces?: string): Promise<void> => {
-    const result = await client.fetchJson<{ id?: string; error?: string }>('/v1/schedules/confirm', { method: 'POST', body: JSON.stringify({ ...body(p), ...(replaces ? { replaces } : {}) }) });
+    const result = await client.fetchJson<{ id?: string; error?: string }>('/v1/schedules/confirm', { method: 'POST', body: JSON.stringify({ ...body(p), card: initial.id, ...(replaces ? { replaces } : {}) }) });
     if (result.error || !result.id) { setError(words('It could not be set: {why}', { why: words(result.error || 'no answer from Elanous') })); return; }
-    setProposal(p); setScheduleId(result.id); setStopped(false); setEditing(false);
+    setProposal(p); setScheduleId(result.id); setStopped(false); setEditing(false); onChanged?.();
     try { localStorage.setItem(changedKey(initial), JSON.stringify(p)); } catch { /* no storage: the card works, but a reopened chat shows the first time */ }
     try { await readList(); } catch { /* It is set; the count is optional. */ }
   };
@@ -71,7 +79,7 @@ export function ScheduleCard({ initial }: { initial: ScheduleProposal }) {
     try {
       const result = await client.fetchJson<{ error?: string; disabled?: string }>('/v1/schedules/action', { method: 'POST', body: JSON.stringify({ action: 'disable', id: scheduleId }) });
       if (result.error || !result.disabled) setError(words('It could not be changed: {why}', { why: words(result.error || 'no answer from Elanous') }));
-      else { setStopped(true); setEditing(false); await readList().catch(() => setActiveCount(null)); }
+      else { setStopped(true); setEditing(false); onChanged?.(); await readList().catch(() => setActiveCount(null)); }
     } catch (e) { setError(words('It could not be changed: {why}', { why: said(e) })); }
     finally { setBusy(false); }
   };

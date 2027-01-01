@@ -182,7 +182,7 @@ test('dev-mission dry-run: the body is the harness graph (ta-journey · run-doct
 });
 
 // a tick that only watches a live organ keep working is a wait — it spends no tick budget; the wall budget bounds the wait
-// (12-04 KD run5: child harnesses still working when 40 wait ticks × 20 s ran out → «budget: ticks 40 ≥ 40» with 77 wall minutes left)
+// (12-04 demo run5: child harnesses still working when 40 wait ticks × 20 s ran out → «budget: ticks 40 ≥ 40» with 77 wall minutes left)
 test('ELAN-WAIT-TICKS: a first organ that works 60 min (180 wait ticks > ticks_max 120) still ends done inside wall_min 240', async () => {
   const R = rig(() => 'approved', false, 60);
   try {

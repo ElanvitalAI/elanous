@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dispatchOnce, fileDeskStore, isInfraOutcome, jobRequiredTools, submit, type Job, type RoomHost } from './index.js';
-import { loadJobKinds, missingToolWhy, pregateUnmeasuredWhy, runPregateLightJob } from './live.js';
+import { loadJobKinds, liveSceneTools, missingToolWhy, pregateUnmeasuredWhy, runPregateLightJob } from './live.js';
 import { judgeReadiness, loadReadinessPolicy, parseProbe, readinessRowOf } from '../host-readiness/index.js';
 
 const HEAD = 'd'.repeat(40);
@@ -58,7 +58,7 @@ test('judgeReadiness records toolchain facts without quarantining hosts missing 
 
   const ok = judgeReadiness(parse({ tool_ffmpeg: 'ok' }), policy, 0, 1700000000);
   expect(ok.verdict).toBe('ready');
-  expect(ok.toolchain?.tools).toMatchObject({ node: true, bun: true, git: true, ffmpeg: true });
+  expect(ok.toolchain?.tools).toMatchObject({ node: true, bun: true, git: true, ffmpeg: true, typst: false, pwsh: false });
 
   const noFfmpeg = judgeReadiness(parse({ tool_ffmpeg: 'missing' }), policy, 0, 1700000000);
   expect(noFfmpeg.verdict).toBe('ready');
@@ -135,15 +135,33 @@ test('desk waiting reason names a fully reserved slot pool but not an ineligible
       const actualWhy = result.waiting?.find(w => w.key === queued.key)?.why;
       {
         const why = actualWhy?.replace(' (4 slots; 4/4 used)', ' (4 slots)');
-        expect(why).toBe(variant === 'full' ? 'room-0, host-a busy (4 slots), no seat available' : 'room-0');
+        expect(why).toBe(variant === 'full' ? 'host-a: room-0 (available 0, need 1), host-a busy (4 slots), no seat available' : 'host-a: room-0 (available 0, need 1)');
       }
       {
         const why = actualWhy?.replace(', no seat available', '');
-        expect(why).toBe(variant === 'full' ? 'room-0, host-a busy (4 slots; 4/4 used)' : 'room-0');
+        expect(why).toBe(variant === 'full' ? 'host-a: room-0 (available 0, need 1), host-a busy (4 slots; 4/4 used)' : 'host-a: room-0 (available 0, need 1)');
       }
-      expect(actualWhy).toBe(variant === 'full' ? 'room-0, host-a busy (4 slots; 4/4 used), no seat available' : 'room-0');
+      expect(actualWhy).toBe(variant === 'full' ? 'host-a: room-0 (available 0, need 1), host-a busy (4 slots; 4/4 used), no seat available' : 'host-a: room-0 (available 0, need 1)');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
+});
+
+test('remote-held full pool keeps the compact busy reason while measured local work names usage', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'desk-full-remote-'));
+  try {
+    const now = 1_700_000_000_000, kinds = loadJobKinds(), store = fileDeskStore(dir, () => now), queued = submit(store, kinds, { kind: 'e4-evidence', by: 'test', params: { cell: 'waiting', version: 'sim', build: 'sim' } }, now).job;
+    for (let i = 0; i < 4; i++) {
+      const job = submit(store, kinds, { kind: 'e4-evidence', by: 'test', params: { cell: `C${i}`, version: 'sim', build: 'sim' } }, now).job;
+      store.write({ ...job, status: 'running', host: 'host-a', startedAt: new Date(now).toISOString(), remoteRun: { id: `remote-${i}`, delta: null } });
+    }
+    const result = dispatchOnce(store, kinds, {
+      nowMs: now, runnerHost: 'hq', room: () => [{ host: 'host-a', free: 4, slotCap: 4, tags: ['capability:userns'] }],
+      registryHosts: () => new Set(['host-a']), launch: () => 1, alive: () => false, kill: () => {}, poll: () => null,
+      runStates: () => new Map(store.open().filter(j => j.status === 'running').map(j => [j.key, 'running' as const])),
+    });
+    expect(result.waiting?.find(w => w.key === queued.key)?.why).toBe('room-0, host-a busy (4 slots), no seat available');
+    expect(result.launched).toEqual([]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('full and unread hosts both appear in the waiting reason', () => {
@@ -156,10 +174,28 @@ test('full and unread hosts both appear in the waiting reason', () => {
     }
     const queued = submit(store, kinds, { kind: 'e4-evidence', by: 'test', params: { cell: 'waiting', version: 'sim', build: 'sim' } }, now).job;
     const result = dispatchOnce(store, kinds, { nowMs: now, runnerHost: 'hq', room: () => [{ host: 'host-a', free: 4, slotCap: 4, tags: ['capability:userns'] }], registryHosts: () => new Set(['host-a', 'host-b']), launch: () => 1, alive: () => true, kill: () => {} });
-    expect(result.waiting?.find(w => w.key === queued.key)?.why).toBe('room-0, host-a busy (4 slots; 4/4 used), host-b seats unread, no seat available');
+    expect(result.waiting?.find(w => w.key === queued.key)?.why).toBe('host-a: room-0 (available 0, need 1), host-a busy (4 slots; 4/4 used), host-b seats unread, no seat available');
     expect(result.launched).toEqual([]);
     expect(store.read(queued.key)?.status).toBe('queued');
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('closed, busy and unread registry hosts have distinct waiting reasons without a launch', () => {
+  for (const reason of ['overloaded', 'room-0'] as const) {
+    const dir = mkdtempSync(join(tmpdir(), 'desk-closed-reason-'));
+    try {
+      const now = 1_700_000_000_000, kinds = loadJobKinds(), store = fileDeskStore(dir, () => now);
+      for (let i = 0; i < 4; i++) {
+        const job = submit(store, kinds, { kind: 'e4-evidence', by: 'test', params: { cell: `running-${i}`, version: 'sim', build: 'sim' } }, now).job;
+        store.write({ ...job, status: 'running', host: 'host-a', startedAt: new Date(now).toISOString() });
+      }
+      const queued = submit(store, kinds, { kind: 'e4-evidence', by: 'test', params: { cell: 'waiting', version: 'sim', build: 'sim' } }, now).job;
+      const result = dispatchOnce(store, kinds, { nowMs: now, runnerHost: 'hq', room: () => [{ host: 'host-a', free: 4, slotCap: 4, tags: ['capability:userns'] }], roomClosed: () => ({ 'host-b': reason }), registryHosts: () => new Set(['host-a', 'host-b', 'host-c']), launch: () => 1, alive: () => true, kill: () => {} });
+      expect(result.launched).toEqual([]);
+      expect(store.read(queued.key)?.status).toBe('queued');
+      expect(result.waiting?.find(w => w.key === queued.key)?.why).toBe(`room-0, host-a busy (4 slots; 4/4 used), host-b ${reason}, host-c seats unread, no seat available`);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
 });
 
 test('missing or unreadable spawned binary ends as infra naming the tool, while file ENOENT stays RED', () => {
@@ -196,5 +232,58 @@ test('missing or unreadable spawned binary ends as infra naming the tool, while 
     expect(why).toContain('ffmpeg');
     expect(isInfraOutcome({ status: 'failed', result: { rc: null, why } })).toBe(true);
     expect(existsSync(join(dir, 'RES', 'evidence', 'PREGATE-RED', `46280-${HEAD.slice(0, 12)}-minim5`))).toBe(false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('scene placement uses build declarations and fails closed when unavailable', () => {
+  const { gitAt } = require('../../git-fs/smart-run.js') as typeof import('../../git-fs/smart-run.js');
+  const { sceneToolsAtCommit } = require('../../ux-sim/sim-world/scene-tools.js') as typeof import('../../ux-sim/sim-world/scene-tools.js');
+  const root = join(import.meta.dir, '../../..');
+  const git = gitAt(root);
+  const head = git(['rev-parse', 'HEAD']).stdout.trim();
+  const dir = mkdtempSync(join(tmpdir(), 'scene-route-'));
+  try {
+    const now = 1_700_000_000_000;
+    const store = fileDeskStore(dir, () => now);
+    const kinds = loadJobKinds();
+    submit(store, kinds, { kind: 'sim-scene', by: 'test', params: { world: 'graph', scene: 'WEAVE-TEMPLATE-MD-OUTPUTS', pr: '101', head } }, now);
+    const absent: RoomHost = { host: 'absent', free: 9, tags: ['capability:userns'], toolchain: { typst: false } };
+    const present: RoomHost = { host: 'present', free: 2, tags: ['capability:userns'], toolchain: { typst: true } };
+    const deps = { nowMs: now, runnerHost: 'hq', room: () => [absent], launch: () => 1, alive: () => true, kill: () => {}, sceneTools: () => sceneToolsAtCommit(args => git(args), head, 'graph/WEAVE-TEMPLATE-MD-OUTPUTS') };
+    const waiting = dispatchOnce(store, kinds, deps);
+    expect(waiting.launched).toEqual([]);
+    expect(waiting.waiting?.[0]?.why).toContain('missing tool: typst');
+    const placed = dispatchOnce(store, kinds, { ...deps, nowMs: now + 1, room: () => [absent, present] });
+    expect(placed.launched.map(j => j.host)).toEqual(['present']);
+    expect(sceneToolsAtCommit(args => git(args), '0'.repeat(40), 'graph/WEAVE-TEMPLATE-MD-OUTPUTS')).toEqual({ error: expect.stringContaining('not in the repo') });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('scoped scene dispatch fetches an absent PR head before reading tools', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'scene-fetch-'));
+  try {
+    const now = 1_700_000_000_000;
+    const store = fileDeskStore(dir, () => now);
+    const kinds = loadJobKinds();
+    const head = 'a'.repeat(40);
+    submit(store, kinds, { kind: 'sim-scene', by: 'test', params: { world: 'graph', scene: 'SCENE', pr: '101', head, version: '1', cell: 'C1' } }, now);
+    let available = false;
+    const calls: string[] = [];
+    const git = (args: readonly string[]) => {
+      calls.push(args.join(' '));
+      if (args[0] === 'fetch') { available = true; return { status: 0, stdout: '', stderr: '' }; }
+      if (args[0] === 'cat-file') return { status: available ? 0 : 1, stdout: '', stderr: '' };
+      if (args[0] === 'grep') return { status: 0, stdout: `${head}:src/ux-sim/worlds/sim-world-graph.yaml\n`, stderr: '' };
+      if (args[0] === 'show' && args[1]?.endsWith('sim-world-graph.yaml')) return { status: 0, stdout: 'world: graph\nscenarios:\n  - id: SCENE\n    tools: [typst]\n', stderr: '' };
+      return { status: 1, stdout: '', stderr: '' };
+    };
+    const report = dispatchOnce(store, kinds, { nowMs: now, runnerHost: 'hq', room: () => [{ host: 'ready', free: 2, tags: ['capability:userns'], toolchain: { typst: true } }], launch: () => 1, alive: () => true, kill: () => {}, sceneTools: job => liveSceneTools(job, git) });
+    expect(report.launched.map(j => j.host)).toEqual(['ready']);
+    expect(calls).toContain('fetch -q origin pull/101/head');
+    const job = store.list()[0]!;
+    expect(liveSceneTools(job, () => ({ status: 1, stdout: '', stderr: 'offline' }))).toEqual({ error: 'fetch PR 101 head failed' });
+    const fetches = calls.filter(call => call.startsWith('fetch ')).length;
+    expect(liveSceneTools(job, git)).toEqual({ tools: ['typst'] });
+    expect(calls.filter(call => call.startsWith('fetch '))).toHaveLength(fetches);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

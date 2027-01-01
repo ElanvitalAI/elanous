@@ -11,8 +11,8 @@
 // git half of the live port (fetch → push · never forced) with the PR number as a literal (no GitHub). Live by default — no shadow mode.
 import { nodeShipRound } from '../../../kit/fleet-conductor/ship-round.js';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { loadFleetConductorPolicy, nodeHarvest, nodePlace, readLedger, shippedOf, type BatchGoalRow, type ConductorDeps, type ConductorPorts, type GoalRow } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { writeGoal } from '../../../kit/fleet-conductor/index.js';
 import { endAfterShip, loadShipToHqPolicy, shipLocal } from '../../../worker/capsule-ship-to-hq.js';
@@ -152,5 +152,27 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     for (const check of checks) ctx.recorder.event('spot-ship-via-hq.check', check);
     const failed = checks.find(c => !c.ok);
     return failed ? { ok: false, diff: `${failed.reason} — ${JSON.stringify(r).slice(0, 1500)}`, reason: failed.reason } : { ok: true };
+  },
+}, {
+  id: 'RUN-RECORDS-STAY-WITH-THE-BODY',
+  title: 'A body that ran a graph in its checkout delivers only its change',
+  async run(ctx) {
+    const policy = loadShipToHqPolicy(workerFleetPolicyPath()), end = { state: 'done' as const, turns: 1, sessionId: null, reply: '', reason: 'done' };
+    const deliver = (name: string, committed: boolean) => {
+      const repo = join(ctx.universeRoot, name), put = (path: string, text: string) => { mkdirSync(dirname(join(repo, path)), { recursive: true }); writeFileSync(join(repo, path), text); };
+      put('.gitignore', readFileSync(join(import.meta.dir, '../../../../.gitignore'), 'utf8'));   // the file every checkout of a body has
+      git(repo, ['init', '-q']); git(repo, ['add', '-A']); git(repo, ['commit', '-q', '-m', 'main']);
+      const baseSha = git(repo, ['rev-parse', 'HEAD']).trim();
+      git(repo, ['update-ref', 'refs/remotes/origin/main', baseSha]);
+      put('src/change.ts', 'export const changed = true;\n');
+      if (committed) { git(repo, ['add', 'src']); git(repo, ['commit', '-q', '-m', 'the change']); }
+      for (const file of ['run.json', 'run.events.jsonl', 'run.json.graph/graph.yaml']) put(`graph-runs/supply-refill/${file}`, '{}\n');
+      const s = shipLocal({ id: name, goalId: 'CELL', goal: 'CELL', baseSha, end, policy, git: args => git(repo, [...args]) });
+      if (!s.head) return { files: [s.line], commits: 'none' };
+      return { files: git(repo, ['diff', '--name-only', baseSha, s.head!]).trim().split('\n'), commits: git(repo, ['rev-list', '--count', `${baseSha}..${s.head}`]).trim() };
+    };
+    const got = { committed: deliver('committed', true), left: deliver('left', false) }, one = { files: ['src/change.ts'], commits: '1' };
+    ctx.recorder.event('run-records', got);
+    return eq(got, { committed: one, left: one }) ? { ok: true } : { ok: false, reason: 'the records of a run went out with the change', diff: JSON.stringify(got) };
   },
 }];

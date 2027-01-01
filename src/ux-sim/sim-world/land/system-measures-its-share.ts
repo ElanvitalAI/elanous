@@ -128,7 +128,7 @@ const CASES: Record<string, (root: string) => Promise<unknown>> = {
   async passedOver(root) {
     const out: Record<string, unknown> = {};
     for (const kind of ['desk', 'full', 'red', 'no result', 'pregate runs', 'person']) {
-      const w = await desk(join(root, kind.replace(' ', '-')), false, { [OLD]: kind === 'person' ? 'src/land-graph/one.ts' : 'docs/notes/old.md' }), base = w.main(), head = w.heads.get(OLD)!, asked: string[] = []; w.clash(OLD, false, `PR ${OLD}\n`);
+      const w = await desk(join(root, kind.replace(' ', '-')), false, { [OLD]: kind === 'person' ? 'src/land-graph/one.ts' : 'docs/notes/old.md' }), base = w.main(), head = w.heads.get(OLD)!, asked: string[] = []; w.clash(OLD, false, `${kind === 'person' ? '// ' : ''}PR ${OLD}\n`);
       w.deps.receipt = ((n: number, h: string) => n === OLD && h === head ? { dir: join(w.dir, 'has'), head, base, host: 'sim', focused: [], rawDir: w.dir } : null) as never;
       const job = (status: string) => ({ key: 'pregate-light-sim', pr: OLD, head, status, rc: null }), rehome = { perTickMax: 5, stranded: () => ({ stranded: false }),
         open: () => kind === 'pregate runs' ? job('running') : null, submit: () => { asked.push('pregate'); return { action: 'requested', key: 'pregate-light-sim' }; } };

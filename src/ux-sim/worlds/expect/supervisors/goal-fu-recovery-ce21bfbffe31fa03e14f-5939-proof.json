@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-CE21BFBFFE31FA03E14F-5939-PROOF": {
+      "expect": "green",
+      "reason": "The recorded capacity verdict asks for room, rechecks and tells the server owner without a failure.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

@@ -31,6 +31,6 @@ export function reviewerRecordLine(reviewer: { provider: string; model: string }
   const provider = reviewer ? name(reviewer.provider) : '';
   const model = reviewer ? name(reviewer.model) : '';
   // A credential-shaped "name" is dropped whole (fail-safe: the line says none/unknown, never the value).
-  const safe = (value: string): string => value.split('/').some((part) => /^(?:sk-|ghp_|gho_|github_pat_|xox|AIza|Bearer)/i.test(part) || /[A-Za-z0-9]{32,}/.test(part)) ? 'unknown' : value;
+  const safe = (value: string): string => value.split('/').some((part) => /^(?:sk-|ghp_|gho_|github_pat_|xox|AIza|AQ\.|Bearer)/i.test(part) || /[A-Za-z0-9]{32,}/.test(part)) ? 'unknown' : value;
   return provider && model ? `reviewer=${safe(provider)}/${safe(model)}` : 'reviewer=none';
 }

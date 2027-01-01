@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: REBUILD-PR-61023-PROOF
+    module: src/ux-sim/sim-world/supervisors/goal-case-repair-4a50956e-6087-1-proof.ts

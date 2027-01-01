@@ -1,5 +1,0 @@
-schema: 1
-world: desktop
-scenarios:
-  - id: DESIGN-DEVICE-FRAMES-UI
-    module: src/ux-sim/sim-world/ops/design-device-frames-ui.ts

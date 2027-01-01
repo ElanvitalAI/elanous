@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-5B0DA096-4915-1-PROOF": {
+      "expect": "green",
+      "reason": "Dispatch carries placement rejection evidence even when event or snapshot fails.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

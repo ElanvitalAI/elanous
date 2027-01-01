@@ -20,7 +20,7 @@
 //   bun scripts/ratchets/test-interference-patterns.ts <file…>         # 그 파일만 판정(착지 범위용)
 //   bun scripts/ratchets/test-interference-patterns.ts --update-allowlist   # 허용 목록을 지금 전수로 다시 쓴다
 
-import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, lstatSync, writeFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import * as ts from 'typescript';
 
@@ -53,13 +53,12 @@ const PREFILTER = /import\(|chdir|process\.env|unmount|execPath/;
 export function listTestFiles(root = REPO_ROOT): string[] {
   const out: string[] = [];
   const walk = (dir: string) => {
-    let names: string[];
-    try { names = readdirSync(dir); } catch { return; }
+    const names = readdirSync(dir);
     for (const name of names) {
       if (name.startsWith('.') || SKIP_DIRS.has(name)) continue;
       const full = join(dir, name);
-      let st;
-      try { st = statSync(full); } catch { continue; }
+      const st = lstatSync(full);
+      if (st.isSymbolicLink()) continue;
       if (st.isDirectory()) walk(full);
       else if (TEST_FILE.test(name)) out.push(relative(root, full).split(sep).join('/'));
     }
@@ -288,8 +287,7 @@ export function scanSource(text: string, file: string): Violation[] {
 export function scanFiles(files: readonly string[], root = REPO_ROOT): Violation[] {
   const out: Violation[] = [];
   for (const file of files) {
-    let text: string;
-    try { text = readFileSync(join(root, file), 'utf8'); } catch { continue; }
+    const text = readFileSync(join(root, file), 'utf8');
     out.push(...scanSource(text, file));
   }
   return out;
@@ -361,7 +359,7 @@ if (import.meta.main) {
     const result = judge(scanFiles(scanned), parseAllowlist(readFileSync(ALLOWLIST_PATH, 'utf8')), scope);
     for (const v of result.fresh) console.log(formatViolation(v));
     if (result.stale.length) console.log(`[test-interference] ${result.stale.length} allowlist entries shrank — tighten with: ${UPDATE_COMMAND}`);
-    console.log(`[test-interference] scanned ${scanned.length} test files · new violations ${result.fresh.length} (${Math.round(performance.now() - started)}ms)`);
+    console.log(`[test-interference] checked at ${new Date().toISOString()} · scanned ${scanned.length} test files · new violations ${result.fresh.length} (${Math.round(performance.now() - started)}ms)`);
     process.exitCode = result.fresh.length ? 1 : 0;
   }
 }

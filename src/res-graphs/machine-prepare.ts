@@ -5,7 +5,6 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { runGraph } from '../graph-runner/runner.js';
 import { liveSsh, type SshPort } from '../kit/host-readiness/live.js';
 import { readyHandlers, type ReadyAsk, type ReadyExit, type ReadyPorts, type ReadyResult } from '../kit/spot-ready/index.js';
 
@@ -17,6 +16,8 @@ export async function prepareMachine(root: string, ask: ReadyAsk, ports: ReadyPo
   let end: (ReadyResult & { exit: ReadyExit }) | undefined;
   let broke = '';
   try {
+    // Watching fleet state must not load the graph runner until a machine is actually prepared.
+    const { runGraph } = await import('../graph-runner/runner.js');
     const run = await runGraph(GRAPH, { quiet: true, deps: { root, startedBy: 'machine-prepare', inProcessHandlers: {
       'machine-pick': async () => ({ ok: true, outcome: 'ok', result: { laters: 0, ...ask } }),
       ...readyHandlers({ ...ports, record: row => { end = row; return ports.record(row); } }),
@@ -51,12 +52,12 @@ export function liveRealWork(o: { ssh: SshPort; hqRepo: () => string; repoDir: s
   return {
     async think(host) {
       const brain = o.brain();
-      if (!brain) return null;   // HQ serves no brain: nothing to ask, and no machine is at fault
+      if (!brain) return 'no brain answered: HQ has no configured relay brain';  // No answer is not evidence that the hand can think.
       const r = await o.ssh(host, `${ENV}\neval cd ${quote(o.repoDir)}\neln brain relay try ${quote(brain)} --json`, o.timeoutMs);
       let answer: { ok?: boolean; error?: string } = {};
       try { answer = JSON.parse(r.stdout.trim().split('\n').at(-1) ?? ''); } catch { /* it said nothing */ }
       // «full» comes from the relay itself: the way there works.
-      return answer.ok || /payer-at-cap|full/u.test(answer.error ?? '') ? null : `no brain answered: ${answer.error ?? said(r)}`;
+      return r.status === 0 && (answer.ok === true || /payer-at-cap|full/u.test(answer.error ?? '')) ? null : `no brain answered: ${answer.error ?? said(r)}`;
     },
     async commit(host) {
       const r = await o.ssh(host, `${ENV}\ndir=${quote(o.repoDir)}\n${COMMIT}`, o.timeoutMs);

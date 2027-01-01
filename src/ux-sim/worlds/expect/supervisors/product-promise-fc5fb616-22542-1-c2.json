@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PRODUCT-PROMISE-FC5FB616-22542-1-C2": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "C2 post-install cache retention and safety guarantees, guardian/PROMISE-KEPT-INSTALL-LEAVES-N registration, and E1 prior proof preservation verified."
+    }
+  }
+}

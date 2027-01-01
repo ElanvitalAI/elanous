@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/A-REAL-RUN-ON-MAIN-PROVES-A-GONE-FAULT": {
+      "expect": "green",
+      "greenSince": "A-REAL-RUN-ON-MAIN-PROVES-A-GONE-FAULT",
+      "reason": "A finished run of the same test on two servers signs the row that says the red test is gone. A missing, renamed, skipped, unfinished, weakened, older or unsealed run does not, and a guarded cell stays as it was."
+    }
+  }
+}

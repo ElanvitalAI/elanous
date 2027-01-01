@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { capacityRouteOrder, loadCapacityPolicy, memGb, parseCapacityPolicy, rankHostsByCapacity, type CapacityPolicy } from './capacity';
+import { capacityRouteOrder, loadCapacityPolicy, localDiskFreeMb, memGb, parseCapacityPolicy, rankHostsByCapacity, rootDiskFreeMb, type CapacityPolicy } from './capacity';
 import { hostsFor } from './route';
 import type { HostFact, ResourceFacts } from './types';
 
@@ -51,4 +51,27 @@ describe('HOST-CAPACITY-ORDER (12-04 07:13 «pregate/preflight host = current lo
   test('probe free-RAM line: KB → GB · empty or junk = unread', () => {
     expect([memGb('95367431'), memGb(''), memGb(undefined), memGb('n/a'), memGb('0')]).toEqual([91, null, null, null, null]);
   });
+
+  test('work-directory disk is batch capacity and root disk remains a separate reading', () => {
+    const free = (path: string) => path.endsWith('/fleet-work') ? 183_000 : 51_000;
+    expect(localDiskFreeMb('/synthetic', free)).toBe(183_000);
+    expect(rootDiskFreeMb(free)).toBe(51_000);
+    expect(rootDiskFreeMb(path => { expect(path).toBe('/'); throw new Error('unreadable'); })).toBeNull();
+  });
+});
+
+test('this computer\'s free memory is read like a server\'s: a Mac\'s inactive pages count, and a failed reading falls back', async () => {
+  const { localMemAvailGb, MEM_AVAIL_KB } = await import('./capacity.js');
+  // HQ on 31 December: about 2.6 GB of «free» pages, 55 GB inactive. The shell line answers the sum in KB.
+  expect(localMemAvailGb(() => String(Math.round((157851 + 3359818 + 7484) * 16384 / 1024)) + '\n', () => 157851 * 16384)).toBe(54);
+  // what the old way said for the same computer
+  expect(Math.round(157851 * 16384 / 2 ** 30)).toBe(2);
+  // unread, empty or thrown: the old number, never nothing
+  expect(localMemAvailGb(() => undefined, () => 8 * 2 ** 30)).toBe(8);
+  expect(localMemAvailGb(() => '', () => 8 * 2 ** 30)).toBe(8);
+  expect(localMemAvailGb(() => { throw new Error('no shell'); }, () => 8 * 2 ** 30)).toBe(8);
+  // the real reading on the computer the test runs on is a number of GB, not less than its «free» pages alone
+  const real = localMemAvailGb();
+  expect(Number.isFinite(real) && real >= 0).toBe(true);
+  expect(MEM_AVAIL_KB).toContain('Pages inactive');
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-720BA92DDBCA30EC96EC-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-720BA92DDBCA30EC96EC-REST-REMAINING",
+      "reason": "The real git diff refusal regression and duplicate condition answers are checked."
+    }
+  }
+}

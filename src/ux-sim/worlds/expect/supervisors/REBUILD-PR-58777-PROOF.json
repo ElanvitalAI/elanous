@@ -4,7 +4,11 @@
     "supervisors/REBUILD-PR-58777-PROOF": {
       "expect": "green",
       "reason": "The existing land scene and synthetic bridge boundaries preserve isolated preload modules and IPC behavior.",
-      "greenSince": "REBUILD-PR-58777"
+      "greenSince": "REBUILD-PR-58777",
+      "productFiles": [
+        "apps/desktop/src/credit-redeem/preload.ts",
+        "apps/desktop/src/member-preload.ts"
+      ]
     }
   }
 }

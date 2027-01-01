@@ -27,16 +27,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       copyFileSync(resolve('src/worker/pre-push-hook.ts'), join(hook, 'pre-push-hook.ts'));
       writeFileSync(join(hook, 'settings.json'), JSON.stringify({fileCap: 60, extraFiles: 3, errors: 10, repairs: 2, ratchetGuides: {}, repairRemote: 'origin', repoUrl: '', fetchTimeoutS: 1, installTimeoutS: 1, pushTypecheckTimeoutS: 1}));
       writeFileSync(join(hook, 'repair-head'), target);
-      const run = (pin: string) => {
+      const run = (pin: string, pr: string = target) => {
+        writeFileSync(join(hook, 'repair-head'), pr);
         writeFileSync(join(hook, 'repair-base'), pin);
         const p = spawnSync('bun', [join(hook, 'pre-push-hook.ts')], {cwd: repo, input: `refs/heads/repair ${head} refs/heads/repair ${'0'.repeat(40)}\n`, encoding: 'utf8'});
         assert.equal(p.status, 1);
         return readFileSync(join(hook, 'diff-refused'), 'utf8');
       };
-      const negative = run(main);
-      assert(negative.includes('pinned repair base is not an ancestor of the proposed head'));
+      const negative = run(base, main);
+      assert(negative.includes('repair target is not an ancestor of the proposed head'));
       const unreadable = run('f'.repeat(40));
-      assert(unreadable.includes('could not check pinned repair base ancestry'));
+      assert(unreadable.includes('git merge-base'));
       ctx.recorder.event('repair.ancestry', { negative, unreadable });
       const cell = 'FU-RECOVERY-B24E49D9C85E338560A7-2219';
       const opened = await recoveryProof(root, 'OPEN', cell);

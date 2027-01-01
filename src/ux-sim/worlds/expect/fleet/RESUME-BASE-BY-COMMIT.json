@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/RESUME-BASE-BY-COMMIT": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "Work saved from a stopped body starts again on another server by its commit, which headquarters has.",
+      "redReason": "headquarters asks for the branch of the other server, refuses the goal on every tick and the offered server stands empty"
+    },
+    "fleet/CASE-HOLD-ENDS": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "A goal of an open failure case waits only as long as one cause may hold it, and saved work goes on at once.",
+      "redReason": "a case nobody repairs holds its goals for ever"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/POST-LAND-CORE-58518-REST-E1": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Preserve ordinary main land parsing and the existing post-land proof, pin the four delivered PR #58518 supervisor mail repairs (E1), and verify synthetic non-reported inputs retain their current intakeOrganMail results (C1/U1)."
+    }
+  }
+}

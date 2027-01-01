@@ -25,7 +25,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     for (const c of cases) {
       const root = join(ctx.universeRoot, c.name);
       const dir = loadPipelineCheckPolicy().sources.paths.conductor_dir!.replace('{stateRoot}', root);
-      reportTests(root, 'pregate', now, ['src/seed.test.ts > seed']);
+      reportTests(root, 'pregate', now, ['src/kit/fleet-conductor/execution-yield.test.ts > seed']   /* a file that main has: a name main never had belongs to a branch */);
       await knownTestTick(root, now);
       const file = join(dir, 'ledger.json');
       const ledger = JSON.parse(readFileSync(file, 'utf8')) as { goals: Record<string, GoalRow>; batches: Record<string, unknown> };
@@ -36,7 +36,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       let body = c.body, notes = 0, attempts = 0, mails = 0;
       const noteCells: string[] = [], mailTargets: string[] = [];
       const ordinary: string[] = [], missions: string[] = [];
-      writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: 'sim', paths: { local: { 'main-red': 'mission' }, spot: {} }, limited: {} }));
+      writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: 'sim', paths: { local: { 'main-red': 'mission', implement: 'capsule' }, spot: {} }, limited: {} }));
       const unexpected = (): never => { throw Error('unexpected placement port'); };
       const ports: ConductorPorts = {
         boards: unexpected, throughput: unexpected, boardList: unexpected, boardSet: unexpected, brain: unexpected,
@@ -51,7 +51,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         mail: (key, _from, to) => { attempts++; mailTargets.push(`${key}:${to}`); if (c.retry && attempts === 1) return false; mails++; return true; },
         launch: (_host: string, _batch: string, goals: readonly { goal?: string }[]) => { ordinary.push(JSON.stringify(goals)); return { ok: true, detail: 'started' }; },
       };
-      const deps = { dir, now, policy: loadFleetConductorPolicy(), ports, runId: 'sim' };
+      const shipped = loadFleetConductorPolicy();
+      // The day's shares draw the kind of body; this world names it, for it asks what is said and not by whom.
+      const policy = { ...shipped, yield: { ...shipped.yield, forcedCapsule: true } };
+      const deps = { dir, now, policy, ports, runId: 'sim' };
       nodePlace(deps);
       const before = { notes, attempts, mails, launches: missions.length + ordinary.length };
       nodePlace({ ...deps, now: new Date(+now + 60_000) });

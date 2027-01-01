@@ -127,10 +127,10 @@ export async function authorGoal(input: AuthorInput): Promise<Authored> {
 }
 
 /** What the body reads next to its goal. */
-export const authorWords = (a: Pick<Authored, 'lines' | 'notes'>): string => [
+export const authorWords = (a: Pick<Authored, 'lines' | 'notes'>, dir?: string): string => [
   ...(a.notes.length ? ['Before you start:', ...a.notes.map(n => `- ${n}`)] : []),
   ...(a.lines.length ? ['What must be true at the end. The fleet checks it line by line:', ...a.lines.map(l => `- ${l.id}: ${l.text}`),
-    `Name the proof of each line in ${SELF_CHECK}, next to \`run\`: "conditions":{"${a.lines[0]!.id}":{"file":"<the scene or test>","assert":"<exact text of the assertion that holds it>"}}. When the code shows that a line itself is wrong, give {"wrong":"<what in the code contradicts it, with file:line>","instead":"<the line as it should be>"}.`] : []),
+    `Name the proof of each line in ${dir ? join(dir, SELF_CHECK) : SELF_CHECK}, next to \`run\`: "conditions":{"${a.lines[0]!.id}":{"file":"<the scene or test>","assert":"<exact text of the assertion that holds it>"}}. When the code shows that a line itself is wrong, give {"wrong":"<what in the code contradicts it, with file:line>","instead":"<the line as it should be>"}.`] : []),
 ].join('\n');
 
 export interface WrongLine { readonly line: DoneLine; readonly why: string; readonly instead: string }
@@ -157,7 +157,7 @@ export function readConditions(dir: string, lines: readonly DoneLine[], read: (f
     if (why) whys.set(line.id, why);
   }
   if (wrong) return { no: `condition-wrong: ${wrong.line.id} «${wrong.line.text}» · ${wrong.why}`, wrong, proofs, open: whys };
-  return { proofs, open: whys, no: open.length ? `conditions: ${open.length} of ${lines.length} lines have no proof. Do the work of these lines only, and prove each:\n${open.join('\n')}\n${authorWords({ lines, notes: [] })}` : null };
+  return { proofs, open: whys, no: open.length ? `conditions: ${open.length} of ${lines.length} lines have no proof. Do the work of these lines only, and prove each:\n${open.join('\n')}\n${authorWords({ lines, notes: [] }, dir)}` : null };
 }
 
 /** A line changes once, and only when a brain of another company agrees. null = changed; else why it stays. */

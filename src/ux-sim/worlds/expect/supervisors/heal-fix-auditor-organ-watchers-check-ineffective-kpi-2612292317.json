@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-AUDITOR-ORGAN-WATCHERS-CHECK-INEFFECTIVE-KPI-2612292317": {
+      "expect": "green",
+      "reason": "The supplied unknown readings do not open an ineffective repair; a separately injected PR-scoped recovery isolates and expires while preserving its incident.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

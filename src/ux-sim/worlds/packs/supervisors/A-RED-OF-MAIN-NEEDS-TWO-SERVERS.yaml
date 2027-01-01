@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: A-RED-OF-MAIN-NEEDS-TWO-SERVERS, module: src/ux-sim/sim-world/supervisors/A-RED-OF-MAIN-NEEDS-TWO-SERVERS.ts }

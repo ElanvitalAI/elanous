@@ -1,5 +1,4 @@
 import { describe, expect, test } from 'bun:test';
-import { createHash } from 'node:crypto';
 import { guestRequest, macWatch } from './ask-guest.js';
 
 describe('guestRequest', () => {
@@ -24,23 +23,24 @@ describe('guestRequest', () => {
 });
 
 describe('macWatch', () => {
-  test('clipboardHash returns sha256 hex and never raw clipboard text', () => {
-    const secret = 'sensitive-mac-clipboard-text';
-    const expected = createHash('sha256').update(secret).digest('hex');
-    const watch = macWatch((file) => {
-      if (file === 'pbpaste') return { status: 0, stdout: secret };
-      return { status: 1, stdout: '' };
+  test('clipboard change number observes pictures without reading clipboard content', () => {
+    const calls: string[] = [];
+    let change = 0;
+    const watch = macWatch((file, args) => {
+      calls.push([file, ...args].join(' '));
+      return { status: 0, stdout: `${change}\n` };
     });
-
-    const hash = watch.clipboardHash();
-    expect(hash).toBe(expected);
-    expect(hash).not.toContain(secret);
-    expect(hash).toHaveLength(64);
+    expect(watch.clipboardHash()).toBe('0');
+    change = 1; // A picture replaced the clipboard; the contents never cross the boundary.
+    expect(watch.clipboardHash()).toBe('1');
+    expect(calls.every(call => call.includes('changeCount') && !call.includes('pbpaste'))).toBe(true);
   });
 
-  test('clipboardHash returns empty string when pbpaste fails', () => {
-    const watch = macWatch(() => ({ status: 1, stdout: 'ignored' }));
-    expect(watch.clipboardHash()).toBe('');
+  test('clipboard change number returns unknown on failed or malformed reads', () => {
+    for (const answer of [{ status: 1, stdout: '0' }, { status: 0, stdout: '' }, { status: 0, stdout: '1x' }, { status: 0, stdout: '-1' }]) {
+      expect(macWatch(() => answer).clipboardHash()).toBe('');
+    }
+    expect(macWatch(() => { throw Error('timeout'); }).clipboardHash()).toBe('');
   });
 
   test('personActive reads idle time from ioreg and front app from lsappinfo', () => {

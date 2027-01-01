@@ -9,9 +9,9 @@
 import { simCli } from '../ux-sim/in-process-cli.js';
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 
 const WORKTREE = resolve(import.meta.dir, '../..');
 const scratch = mkdtempSync(join(tmpdir(), 'tp-cwd-e4-'));
@@ -25,7 +25,7 @@ const ghDir = join(scratch, 'fake-bin');
 const ghLog = join(scratch, 'gh.log');
 const entry = join(code, 'bin', 'elanous.mjs');
 
-// The scratch holds a full copy of the tree (node_modules included) — removing it can take longer than bun's 5 s hook default on a loaded host.
+
 afterAll(() => rmSync(scratch, { recursive: true, force: true }), 120_000);
 
 function originMain(dir: string): boolean {
@@ -52,12 +52,21 @@ function git(cwd: string, args: string[], dates?: string): string {
 }
 
 function copyCodeTree(): void {
-  const cloned = spawnSync('/bin/cp', ['-cR', WORKTREE, code], { encoding: 'utf8' });
-  if (cloned.status !== 0) {
-    const plain = spawnSync('/bin/cp', ['-R', WORKTREE, code], { encoding: 'utf8' });
-    if (plain.status !== 0) throw new Error(`cp code tree: ${cloned.stderr || plain.stderr}`);
+  // Copy the actual working files, not ignored runtime state that may be changing or unreadable.
+  const files = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: WORKTREE, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+  if (files.status !== 0) throw new Error(`list code tree: ${files.stderr || files.error?.message}`);
+  const directories = new Set<string>();
+  for (const file of files.stdout.split('\0').filter(Boolean)) {
+    const source = join(WORKTREE, file);
+    if (!existsSync(source)) continue; // A tracked file may have been deleted in the working tree.
+    const destination = join(code, file);
+    const parent = dirname(destination);
+    if (!directories.has(parent)) { mkdirSync(parent, { recursive: true }); directories.add(parent); }
+    if (lstatSync(source).isSymbolicLink()) symlinkSync(readlinkSync(source), destination);
+    else copyFileSync(source, destination, constants.COPYFILE_FICLONE);
   }
-  rmSync(join(code, '.git'), { recursive: true, force: true });
+  // Dependencies are external to the code tree; never copy a live node_modules directory.
+  symlinkSync(join(WORKTREE, 'node_modules'), join(code, 'node_modules'), 'dir');
 }
 
 function childEnv(elanousRepo?: string): NodeJS.ProcessEnv {

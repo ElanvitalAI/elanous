@@ -1,4 +1,4 @@
-// DESKTOP-ELAN-STAGE ⇄ Work (대표 12-04 06:37 «엘란 무대 중 오른쪽에 아티팩트 선반과 칸반도 같이») — the KD real4 run replayed
+// DESKTOP-ELAN-STAGE ⇄ Work (대표 12-04 06:37 «엘란 무대 중 오른쪽에 아티팩트 선반과 칸반도 같이») — the demo real4 run replayed
 // into a test-universe daemon surface (the real work-canvas HTTP handler ⊕ organ event store ⊕ artifacts ledger) and watched by
 // BOTH sides the way the pages watch it: the stage folds each events page with its reducer, the Work page re-reads the board
 // and the shelf on the same wake. After every page the two must tell the same story:

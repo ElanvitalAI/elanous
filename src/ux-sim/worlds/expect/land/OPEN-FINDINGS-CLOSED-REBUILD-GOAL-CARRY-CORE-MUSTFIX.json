@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/OPEN-FINDINGS-CLOSED-REBUILD-GOAL-CARRY-CORE-MUSTFIX": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "The repair run carries the complete current legacy review into the reconciled rebuild."
+    }
+  }
+}

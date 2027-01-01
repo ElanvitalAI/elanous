@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-3AAAA6FFDE847D14A6D7-20212-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Focused landing guards pass; a stale receipt is rejected, a fresh receipt lands once, and an unreadable publication remote is refused."
+    }
+  }
+}

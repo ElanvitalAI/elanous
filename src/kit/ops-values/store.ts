@@ -1,14 +1,24 @@
-// OPS-VALUES-LEDGER-DOORS — the ledger: two tables in the nexus world ledger file ({stateRoot}/nexus/world.db · the same sqlite the
+// OPS-VALUES-LEDGER-DOORS — the ledger: operating values, audit events and phase signatures in the nexus world ledger file ({stateRoot}/nexus/world.db · the same sqlite the
 // GUARDIAN/OP/대표 desired rows live in). ops_values = the current value per key · ops_value_events = every set / unset / rejected write
 // (who · why · until · previous value) — the audit trail. rev = the event seq of the last set/unset (monotonic across all keys).
 // Own tables (CREATE IF NOT EXISTS) — the world store's own migration (user_version) is untouched.
 import { Database } from 'bun:sqlite';
 import { existsSync, mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { basename, dirname } from 'node:path';
+import { signDesiredWrite, verifyDesiredWriter } from '../../nexus/world/guard.js';
 import { worldDbPath } from '../../nexus/world/store.js';
 import type { OpsValue, OpsValueRow } from './index.js';
 
 export const opsLedgerPath = worldDbPath;
+
+/** Resolve the only permitted phase key from the same cap policy as decideSet.
+ * Keep phase dependencies off the ordinary throughput reader path. */
+export function phaseHandBudgetKey(): string {
+  const { livePhasePolicy } = require('../op-phase/live.js') as typeof import('../op-phase/live.js');
+  const cap = livePhasePolicy().budgetCaps.find(c => c.key === 'hands_usd_day');
+  if (!cap) throw new Error('missing hands_usd_day cap');
+  return basename(cap.file) + '#' + cap.path.join('.');
+}
 
 export interface OpsEventRow {
   readonly seq: number;
@@ -29,7 +39,10 @@ export interface OpsEventRow {
 }
 
 /** The audit fields a write carries beside by · why · until. */
-export interface OpsAuditMeta { readonly before?: OpsValue | null; readonly after?: OpsValue | null; readonly ref?: string | null; readonly previous?: OpsValueRow | null }
+/** The column `ends` holds the row's own number, below zero when its writer said it may end. Any other number was left there by an earlier write of the key (an
+ *  older program does not know the column): such a row, and an empty column, ends at its time. */
+const endsOf = (rev: number, ends: number | null | undefined): { ends?: boolean } => ends === rev ? { ends: false } : ends === -rev ? { ends: true } : {};
+export interface OpsAuditMeta { readonly before?: OpsValue | null; readonly after?: OpsValue | null; readonly ref?: string | null; readonly previous?: OpsValueRow | null; readonly ends?: boolean }
 
 const WAL_RETRIES = 40;   // not-policy: 40 × 25 ms = 1 s for a racing opener to finish its own WAL switch
 const WAL_RETRY_MS = 25;  // not-policy: see WAL_RETRIES
@@ -42,18 +55,20 @@ function migrate(db: Database): void {
     try { db.run('PRAGMA journal_mode = WAL;'); break; }
     catch (e) { if (!/locked|busy/iu.test(String(e)) || attempt >= WAL_RETRIES) break; Bun.sleepSync(WAL_RETRY_MS); }
   }
-  // the only migration: create both tables, idempotent, under one BEGIN IMMEDIATE (two processes opening a fresh ledger serialise)
+  // the only migration: create the tables, idempotent, under one BEGIN IMMEDIATE (two processes opening a fresh ledger serialise)
   db.transaction(() => {
   db.run(`CREATE TABLE IF NOT EXISTS ops_values (
     key TEXT PRIMARY KEY, value TEXT NOT NULL, rev INTEGER NOT NULL, written_by TEXT NOT NULL, why TEXT NOT NULL, until TEXT, set_at TEXT NOT NULL)`);
   db.run(`CREATE TABLE IF NOT EXISTS ops_value_events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL, type TEXT NOT NULL CHECK (type IN ('set', 'unset', 'rejected')),
     value TEXT, prev TEXT, written_by TEXT NOT NULL, why TEXT NOT NULL, until TEXT, error TEXT, at TEXT NOT NULL)`);
+  db.run('CREATE TABLE IF NOT EXISTS ops_phase_signatures (rev INTEGER PRIMARY KEY, signature TEXT NOT NULL)');
   // OPS-VALUE-AUDIT-WHY: before · after · ref columns (additive · nullable — an older writer's INSERT still works)
   const cols = new Set((db.query('PRAGMA table_info(ops_value_events)').all() as { name: string }[]).map(c => c.name));
   for (const c of ['before', 'after', 'ref', 'signed']) if (!cols.has(c)) db.run(`ALTER TABLE ops_value_events ADD COLUMN ${c} TEXT`);
   const valueCols = new Set((db.query('PRAGMA table_info(ops_values)').all() as { name: string }[]).map(c => c.name));
   if (!valueCols.has('previous')) db.run('ALTER TABLE ops_values ADD COLUMN previous TEXT');
+  if (!valueCols.has('ends')) db.run('ALTER TABLE ops_values ADD COLUMN ends INTEGER');
   }).immediate();
 }
 
@@ -61,7 +76,7 @@ const j = (v: unknown): string | null => v === null || v === undefined ? null : 
 const pj = (s: string | null): OpsValue | null => { if (s === null) return null; try { return JSON.parse(s) as OpsValue; } catch { return null; } };
 
 export class OpsValueStore {
-  private constructor(private readonly db: Database) {}
+  private constructor(private readonly db: Database, private readonly stateRoot: string) {}
 
   /** Open (create) the ledger tables. `readonly` = never create the file (a reader on a host without a ledger). */
   static open(stateRoot: string, opts: { readonly?: boolean } = {}): OpsValueStore | null {
@@ -73,12 +88,12 @@ export class OpsValueStore {
       db.run('PRAGMA busy_timeout = 3000;');
       const has = db.query(`SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name IN ('ops_values', 'ops_value_events')`).get() as { n: number };
       if (has.n < 2) { db.close(); return null; }
-      return new OpsValueStore(db);
+      return new OpsValueStore(db, stateRoot);
     }
     mkdirSync(dirname(path), { recursive: true });
     const db = new Database(path, { create: true });
     migrate(db);
-    return new OpsValueStore(db);
+    return new OpsValueStore(db, stateRoot);
   }
 
   close(): void { this.db.close(); }
@@ -93,8 +108,42 @@ export class OpsValueStore {
   }
 
   current(): OpsValueRow[] {
-    const rows = this.db.query('SELECT * FROM ops_values ORDER BY key').all() as { key: string; value: string; rev: number; written_by: string; why: string; until: string | null; set_at: string; previous?: string | null }[];
-    return rows.map(r => ({ key: r.key, value: pj(r.value) as OpsValue, rev: r.rev, by: r.written_by, why: r.why, until: r.until, setAt: r.set_at, ...(r.previous ? { previous: JSON.parse(r.previous) as OpsValueRow } : {}) }));
+    // A read-only host may still have the original two-table schema.
+    const hasSignatures = this.db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ops_phase_signatures'").get();
+    const sql = hasSignatures
+      ? 'SELECT v.*, s.signature FROM ops_values v LEFT JOIN ops_phase_signatures s USING (rev) ORDER BY v.key'
+      : 'SELECT *, NULL AS signature FROM ops_values ORDER BY key';
+    const currentRows = (() => {
+      const rows = this.db.query('SELECT * FROM ops_values ORDER BY key').all() as { key: string; value: string; rev: number; written_by: string; why: string; until: string | null; set_at: string; previous?: string | null; ends?: number | null }[];
+      return rows.map(r => ({ key: r.key, value: pj(r.value) as OpsValue, rev: r.rev, by: r.written_by, why: r.why, until: r.until, setAt: r.set_at, ...(r.previous ? { previous: JSON.parse(r.previous) as OpsValueRow } : {}), ...endsOf(r.rev, r.ends) }));
+    })();
+    const previousByRev = new Map(currentRows.map(r => [r.rev, r.previous])), ends = new Map(currentRows.map(r => [r.rev, r.ends]));
+    const rows = this.db.query(sql).all() as {
+      key: string; value: string; rev: number; written_by: string; why: string; until: string | null; set_at: string; signature: string | null;
+    }[];
+    const result: OpsValueRow[] = [];
+    for (const r of rows) {
+      const row = { key: r.key, value: pj(r.value) as OpsValue, rev: r.rev, by: r.written_by, why: r.why, until: r.until, setAt: r.set_at, ...(!r.signature && previousByRev.get(r.rev) ? { previous: previousByRev.get(r.rev) } : {}), ...(ends.get(r.rev) === undefined ? {} : { ends: ends.get(r.rev)! }) };
+      if (!r.signature) { result.push(row); continue; }
+      try {
+        if (row.key !== phaseHandBudgetKey()) continue;
+        verifyDesiredWriter(this.stateRoot, { by: row.by, signature: r.signature }, row);
+        const previous = previousByRev.get(r.rev);
+        result.push({ ...row, ...(previous ? { previous } : {}), signature: r.signature });
+      } catch { /* Invalid signature or missing key: never promote a deferred value. */ }
+    }
+    return result;
+  }
+
+  /** Bind the signature to the allocated event revision. A missing writer key rolls back the nested write. */
+  setPhaseBudget(key: string, value: number, by: string, why: string, until: string | null, setAt: string): number {
+    return this.db.transaction(() => {
+      if (key !== phaseHandBudgetKey()) throw new Error('unexpected phase budget key');
+      const rev = this.set(key, value, by, why, until, setAt);
+      const signature = signDesiredWrite(this.stateRoot, by, { key, value, rev, by, why, until, setAt });
+      this.db.query('INSERT INTO ops_phase_signatures (rev, signature) VALUES (?, ?)').run(rev, signature);
+      return rev;
+    })();
   }
 
   get(key: string): OpsValueRow | null { return this.current().find(r => r.key === key) ?? null; }
@@ -106,8 +155,8 @@ export class OpsValueStore {
       this.db.query('INSERT INTO ops_value_events (key, type, value, prev, written_by, why, until, at, before, after, ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .run(key, 'set', j(value), j(prev?.value ?? null), by, why, until, at, j(meta.before !== undefined ? meta.before : prev?.value ?? null), j(meta.after ?? value), meta.ref ?? null);
       const seq = (this.db.query('SELECT last_insert_rowid() AS s').get() as { s: number }).s;
-      this.db.query('INSERT INTO ops_values (key, value, rev, written_by, why, until, set_at, previous) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, rev = excluded.rev, written_by = excluded.written_by, why = excluded.why, until = excluded.until, set_at = excluded.set_at, previous = excluded.previous')
-        .run(key, j(value)!, seq, by, why, until, at, j(meta.previous));
+      this.db.query('INSERT INTO ops_values (key, value, rev, written_by, why, until, set_at, previous, ends) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, rev = excluded.rev, written_by = excluded.written_by, why = excluded.why, until = excluded.until, set_at = excluded.set_at, previous = excluded.previous, ends = excluded.ends')
+        .run(key, j(value)!, seq, by, why, until, at, j(meta.previous), meta.ends ? -seq : seq);
       return seq;
     })();
   }

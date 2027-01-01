@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SIM-PR-INVENTORY-EVENTS-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "Synthetic PR inventory events E1-E9 (800 open PRs, agent keep labels, BRD triage stall takeover, review-must resubmit gate, stale-head job autocancel, GraphQL budget snapshot fallback, single-lane readiness exclusion, open-cell age repair, and initial-pregate/ready/receipt-reuse order) pass against real organs and go RED when each repair is switched off."
+    }
+  }
+}

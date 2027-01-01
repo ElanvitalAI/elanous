@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-ASK-RUN-D2FB53AB-6DEB-4642-A743-DF5995B878DA-C3": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Completed light-check inputs and the existing canary scene are available."
+    }
+  }
+}

@@ -104,7 +104,8 @@ function prepare(root: string, c: Case) {
   };
   const files = (): string[] => {
     const branch = r.launches[0]?.goals[0]?.base ?? '';
-    return branch.startsWith('park/') ? git(w.next, ['ls-tree', '--name-only', branch]).split('\n').filter(f => f && f !== 'README.md') : [];
+    // saved work is named by its commit since RESUME-BASE-BY-COMMIT; its branch stands only on the server that ran it
+    return /^[0-9a-f]{40}$/u.test(branch) ? git(w.next, ['ls-tree', '--name-only', branch]).split('\n').filter(f => f && f !== 'README.md') : [];
   };
   const events = (): Array<{ kind: string; [k: string]: unknown }> => existsSync(join(r.dir, 'events.jsonl')) ? readFileSync(join(r.dir, 'events.jsonl'), 'utf8').trim().split('\n').map(x => JSON.parse(x) as { kind: string }) : [];
   // no commit that reached HQ or the next server ever held a key or a login
@@ -274,7 +275,7 @@ function heard(root: string, said: string, rc: number): string {
   return 'status' in r ? r.status : r.answered ? 'answered' : 'silent';
 }
 const words: ReadonlyArray<readonly [string, number, string]> = [['{}', 0, 'answered'], ['{"status":"unknown"}', 0, 'answered'], ['not json', 0, 'answered'], ['', 1, 'answered'],
-  ['', 255, 'silent'], ['{"status":"running"}', 0, 'running'], ['{"status":"cancelled"}', 0, 'failed']];
+  ['', 255, 'silent'], ['{"status":"running"}', 0, 'running'], ['{"status":"cancelled"}', 0, 'cancelled']];   // an official cancel is no failure (#55319)
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-RECLAIMED-BODY-GOES-ON-PROOF', title: 'The work of a server that was taken back goes on once, on another server, from the copy HQ has',

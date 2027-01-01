@@ -38,7 +38,7 @@ export async function measureLiveGate(root: string, afterFallbackCheck?: (port: 
     const normal = await gate.handle(new Request(url));
     const normalBody = await normal.text();
     const normalMs = Date.now() - startNormal;
-    if (normal.status !== 200 || normal.headers.get('x-eln-source') === null || normalMs >= 4000 || events.length !== 0) return `normal work-next expected gate 200 under 4000ms and no timeout events; observed status=${normal.status} source=${normal.headers.get('x-eln-source')} elapsed=${normalMs} events=${events} body=${normalBody}`;
+    if (normal.status !== 200 || !normal.headers.get('x-eln-source') || normalMs >= 4000 || events.length !== 0) return `normal work-next expected gate 200 under 4000ms and no timeout events; observed status=${normal.status} source=${normal.headers.get('x-eln-source')} elapsed=${normalMs} events=${events} body=${normalBody}`;
     // Force a new worker so the journal read occurs in the running walk, not a warmed cache.
     runner.close();
     const mk = Bun.spawnSync(['mkfifo', journal]);

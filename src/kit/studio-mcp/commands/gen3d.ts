@@ -16,7 +16,7 @@ const config = policy as {
 export type Gen3dRunnerResult =
   | { glb: Uint8Array; engine: 'runpod' | 'meshy'; source: 'own-key' | 'seat'; left?: string }
   | { glb_path: string; engine: 'runpod' | 'meshy'; source: 'own-key' | 'seat'; seconds?: number; left?: string }
-  | { refused: Gen3dRefusal; detail?: string; request_id?: string };
+  | { refused: Gen3dRefusal; detail?: string; request_id?: string; minutes?: number };
 
 export type Gen3dRecoverResult =
   | { glb_path: string; engine: 'runpod' | 'meshy'; source: 'own-key' | 'seat'; seconds?: number; left?: string }
@@ -58,13 +58,14 @@ export const gen3d: StudioCommand = {
     },
   },
   async run(ctx, args) {
-    const refuse = (reason: string, id?: string) => {
+    const refuse = (reason: string, id?: string, minutes?: number) => {
       if (reason === 'provider-credit-out') return { code: reason, message: product.code_entry.refusals[ctx.locale ?? 'en'][reason] };
       const code = Object.hasOwn(config.refusals, reason) ? reason : 'engine-unavailable';
       return {
         code,
         message: config.refusals[code]![ctx.locale ?? 'en'],
         ...(typeof id === 'string' && requestIdPattern.test(id) ? { request_id: id } : {}),
+        ...(minutes ? { about_minutes: minutes } : {}),
       };
     };
     const { image_path, request_id, prompt, quality = studioMcpPolicy.default_quality, out_dir } = args;
@@ -112,7 +113,7 @@ export const gen3d: StudioCommand = {
             out_dir: directory,
           }, signal);
       signal.throwIfAborted();
-      if ('refused' in result) return refuse(result.refused, result.request_id);
+      if ('refused' in result) return refuse(result.refused, result.request_id, 'minutes' in result && typeof result.minutes === 'number' ? result.minutes : undefined);
       let glb_path: string;
       if ('glb_path' in result) {
         if (!(await hasGltfMagic(result.glb_path))) {

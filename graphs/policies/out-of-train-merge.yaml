@@ -17,3 +17,11 @@ seen_max: 2000           # the acted-on SHA memory keeps only the newest this ma
 # subjects that are not landings by design (exact prefixes · no regex)
 exempt_subject_prefixes:
   - "Revert \""
+# release graph version commits (exempt only when BOTH subject matches AND every changed file is a version file)
+exempt_version_commits:
+  subject_pattern: '^version:\s*(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\s+\(#\d{1,7}\))?$'
+  allowed_files:
+    - '^package\.json$'
+    - '^server\.json$'
+    - '^integrations/acp-registry/elanous/agent\.json$'
+    - '^release/(?:next|(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?-draft)\.md$'

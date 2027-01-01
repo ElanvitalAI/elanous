@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-AC0B7574-24042-1-PROOF": {
+      "expect": "green",
+      "greenSince": "CASE-REPAIR-AC0B7574-24042-1",
+      "reason": "Lost-network retry keeps worker A busy until reconnection, lets B complete after lease expiry, and rejects A's stale result."
+    }
+  }
+}

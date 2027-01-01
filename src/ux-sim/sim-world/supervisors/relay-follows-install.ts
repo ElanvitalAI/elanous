@@ -220,7 +220,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       strictEqual(relayBaseline(ports, home, stateDir, installRoot).resident, true, 'resident --hq must report current after swap');
       ctx.recorder.event('c1.busy-relay-replaced', { tookMs: now - start, gen: 2 });
 
-      // C2: install changing ledger/rule schema (age = 1s, busy = true) triggers immediate replacement bypassing 24h deferral
+      // A new build at age 1s is replaced without a simulated-clock delay.
+      // This fixture changes build identity only; it does not establish a ledger or rule change.
       now += 1_000;
       const c2Start = now;
       target = { version: '0.4.29', commit: 'schema0003' };
@@ -230,6 +231,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       strictEqual(inst2.ok, true, inst2.detail);
       strictEqual(inst2.gen, 3);
       ok(now - c2Start < 1_800_000, 'schema-changing install must replace immediately');
+      strictEqual(now, c2Start, 'replacement must not defer or poll on the simulated clock');
       strictEqual(relayBaseline(ports, home, stateDir, installRoot).resident, true, 'resident --hq must report current for schema install');
       ctx.recorder.event('c2.schema-install-immediate', { tookMs: now - c2Start, gen: inst2.gen });
 

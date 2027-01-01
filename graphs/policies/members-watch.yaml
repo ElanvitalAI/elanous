@@ -1,0 +1,12 @@
+# MEMBERS-WATCH — headquarters looks at the member server once an hour: is there a fresh snapshot of its disk, and is there room on it.
+# Run by graphs/triggers/members-watch.yaml. Reads only; no name, address or row of a member is read.
+version: 1
+source: { instance: elanous-members, project: example-project, zone: asia-northeast3-a, timeout_sec: 60 }
+# The daily snapshot is made near 02:45 KST; six hours late is a fault.
+snapshot_max_age_hours: 30
+# The server takes no new file of a member below `stop`; `warn` comes well before.
+disk_free_warn_gib: 14
+disk_free_stop_gib: 8
+notify:
+  kind: op-report
+  again_after_hours: 24 # the same fault is said once a day, and at once when it comes back

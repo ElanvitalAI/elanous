@@ -43,3 +43,11 @@ addressDoorAskMs: 60000
 addressDoorTimeoutMs: 2000
 # The managed relay serves its own name under the public domain (member-personal-space.yaml public_domain).
 defaultRelayUrl: wss://relay.elanous.app/host
+# The member server as a browser names it. Only its page may send a person to the person's own address with a ticket in a form.
+memberOrigin: https://api.elanous.ai
+arrivalBodyBytes: 4096
+arrivalBodyMs: 5000
+# Where «try again» on the page of an address leads: sign in, then on to the person's own address.
+signInPageUrl: https://elanous.ai/members/#go
+# The one page a person's glasses open. What stands behind «#» in its links never leaves the glasses.
+glassesPageUrl: https://elanous-glass.vercel.app/

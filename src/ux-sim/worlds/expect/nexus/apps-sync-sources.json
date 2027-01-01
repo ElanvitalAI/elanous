@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-SYNC-SOURCES": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Source snapshots refuse databases and logs by name before upload. This is partial evidence for APPS-SYNC-SOURCES."
+    },
+    "nexus/APPS-SYNC-SOURCES-C1": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "A source revision is restored on a second computer with both immutable versions and a previewable export."
+    },
+    "nexus/APPS-SYNC-SOURCES-C2": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Secret-like text, databases, and logs are rejected before upload with the excluded filename in the notice."
+    },
+    "nexus/APPS-SYNC-SOURCES-C3": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The conflict proposal preserves local and upstream source values and requires a build choice."
+    }
+  }
+}

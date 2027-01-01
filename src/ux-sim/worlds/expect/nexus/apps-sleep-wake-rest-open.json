@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-SLEEP-WAKE-REST-OPEN": {
+      "expect": "green",
+      "reason": "Idle app sleeps with no process, card reports asleep (자는 중), and concurrent visits wake the app once and all succeed.",
+      "greenSince": "APPS-SLEEP-WAKE-REST-OPEN"
+    }
+  }
+}

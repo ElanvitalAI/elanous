@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-2A45E10C5C2A5F9569F2-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "The actual draft sweep command reports an injected gh failure without a stack and exits non-zero in human and JSON modes."
+    }
+  }
+}

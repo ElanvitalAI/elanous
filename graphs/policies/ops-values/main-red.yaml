@@ -1,5 +1,9 @@
 keys:
+  main-red.yaml#lane_tests_per_refresh: { type: int, min: 1, max: 40, owner: TRAIN-MANAGER, wider: up, reach: headquarters }
+  main-red.yaml#second_server_tests: { type: int, min: 0, max: 40, owner: TRAIN-MANAGER, reach: headquarters, wider: up }
+  main-red.yaml#build_unmeasured_min: { type: int, min: 5, max: 240, owner: TRAIN-MANAGER, reach: headquarters }
   main-red.yaml#start_servers_max: { type: int, min: 2, max: 20, owner: TRAIN-MANAGER, reach: headquarters }
   main-red.yaml#start_step_sec: { type: int, min: 5, max: 120, owner: TRAIN-MANAGER, reach: headquarters }
   main-red.yaml#start_install_sec: { type: int, min: 10, max: 300, owner: TRAIN-MANAGER, reach: headquarters }
   main-red.yaml#start_silent_min: { type: int, min: 10, max: 1440, owner: TRAIN-MANAGER, reach: headquarters }
+  main-red.yaml#repair_branch_names_max: { type: int, min: 1, max: 10000, owner: TRAIN-MANAGER, reach: headquarters }

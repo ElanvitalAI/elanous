@@ -3,6 +3,7 @@
 import argparse
 from datetime import date
 import errno
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,11 +12,93 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from urllib.parse import unquote
 
-from render_app_docs import ENGINE, check_dependencies, python_310, run_script
+from render_app_docs import ENGINE, check_dependencies, gate_off, pdf_page_count, python_310, run_script
 
 STYLES = ("business", "practical", "insight")
 METADATA = ("title", "subtitle", "author", "series", "date")
+PICTURES = (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp")
+PICTURE = re.compile(r'!\[([^\]]*)\]\(\s*(<[^>]*>|[^)\s]+)(\s+"[^"]*")?\s*\)')
+PICTURE_BY_NAME = re.compile(r'!\[([^\]]*)\](?:\[([^\]]*)\])?(?![\[(])')
+PICTURE_NAMED = re.compile(r'^ {0,3}\[([^\]]+)\]:\s*(<[^>]*>|\S+)', re.M)
+
+
+def keep_picture(real, assets):
+    """The picture's own file in the book: named after its content, so the same picture is one file on every run, and a
+    file that already stands there with other bytes (the person's own) is never written over."""
+    data = real.read_bytes()
+    stem = "pic-" + hashlib.sha256(data).hexdigest()[:16]
+    assets.mkdir(parents=True, exist_ok=True)
+    for n in range(1, 1000):
+        target = assets / f"{stem}{'' if n == 1 else f'-{n}'}{real.suffix.lower()}"
+        if not target.exists():
+            target.write_bytes(data)
+            return target.name
+        if target.is_file() and target.read_bytes() == data:
+            return target.name
+    raise ValueError("Book assets folder holds too many files with one picture's name")
+
+
+def place_pictures(markdown, folder, assets):
+    """Pictures beside the manuscript go into the book's own assets folder, and their references follow the engine's rule
+    (`../assets/<file>`, alone in a paragraph after the block they stood in). Only a real file inside the manuscript's
+    folder is taken: no link that leads out of it, no absolute path, no address from the internet. `![text][id]` is read
+    as well. Returns the new text and the names of pictures not found. (The receipt key in bookforge-app-docs.ts reads
+    the same references by the same rule: keep the two in step.)"""
+    from markdown_it import MarkdownIt
+
+    root = folder.resolve()
+    lines = markdown.split("\n")
+    copied, missing = {}, []
+    named = {name.strip().casefold(): target for name, target in PICTURE_NAMED.findall(markdown)}
+
+    def local(target):
+        if re.match(r"[A-Za-z][A-Za-z0-9+.-]*:", target) or target.startswith(("//", "/", "\\")):
+            return None
+        try:
+            real = (root / unquote(target)).resolve()
+            return real if real.is_file() and real.is_relative_to(root) and real.suffix.lower() in PICTURES else None
+        except (OSError, ValueError):
+            return None
+
+    spans, block = [], None
+    for token in MarkdownIt("commonmark").parse(markdown):
+        if token.level == 0 and token.map:
+            block = token.map
+        if token.type == "inline" and token.map and any(child.type == "image" for child in token.children or []):
+            spans.append((token.map, block[1] if block else token.map[1]))
+    after = {}
+    for (start, end), block_end in reversed(spans):
+        lifted = []
+
+        def place(alt, target, title):
+            target = target.strip("<>")
+            real = local(target)
+            if not real:
+                name = unquote(target).replace("\\", "/").split("?")[0].rstrip("/").split("/")[-1] or target
+                if name not in missing:
+                    missing.append(name)
+                return ""
+            if real not in copied:
+                copied[real] = keep_picture(real, assets)
+            lifted.append(f"![{alt}](../assets/{copied[real]}{title or ''})")
+            return ""
+
+        def by_name(match):
+            target = named.get((match[2] or match[1]).strip().casefold())
+            return place(match[1], target, "") if target else match[0]
+
+        text = PICTURE.sub(lambda match: place(match[1], match[2], match[3]), "\n".join(lines[start:end]))
+        text = PICTURE_BY_NAME.sub(by_name, text)
+        kept = text.split("\n")
+        lines[start:end] = (kept + [""] * (end - start))[:max(end - start, len(kept))]
+        after[block_end] = lifted + after.get(block_end, [])
+    for at in sorted(after, reverse=True):
+        if after[at]:
+            lines[at:at] = ["", *"\n\n".join(after[at]).split("\n"), ""]
+    missing.reverse()
+    return "\n".join(lines), missing
 
 
 def split_manuscript(markdown, style):
@@ -72,12 +155,16 @@ def write_json(path, data):
 def prepare_book(project, source, request, engine):
     outline = project / "outline.json"
     style = request["style"]
-    chapters = split_manuscript(source.read_text(encoding="utf-8-sig"), style) if source else None
+    missing = []
+    chapters = None
+    if source:
+        text, missing = place_pictures(source.read_text(encoding="utf-8-sig"), source.parent, project / "assets")
+        chapters = split_manuscript(text, style)
     if chapters and not outline.is_file():
         code, detail = run_script(
             "scaffold.py", project, "--style", style, "--length", "short", "--images", "none",
             "--title", request.get("title") or chapters[0][0]["title"],
-            "--subtitle", request.get("subtitle", ""), "--author", request.get("author") or "ElanvitalAI",
+            "--subtitle", request.get("subtitle", ""), *(("--author", request["author"]) if request.get("author") else ()),
             "--date", request.get("date") or date.today().isoformat()[:7],
             engine=engine, timeout=30)
         if code:
@@ -91,8 +178,9 @@ def prepare_book(project, source, request, engine):
     metadata["series"] = request.get("series") or metadata["title"]
     if not metadata.get("publisher") or metadata["publisher"].casefold() == "bookforge":
         metadata["publisher"] = metadata["series"]
+    # No author given: the book carries no name at all (never ours, never the engine's).
     if not metadata.get("author") or metadata["author"].casefold() == "bookforge":
-        metadata["author"] = "ElanvitalAI"
+        metadata.pop("author", None)
     metadata["style"] = style
     metadata["bookforge_credit"] = ""
     for key, value in list(metadata.items()):
@@ -103,6 +191,7 @@ def prepare_book(project, source, request, engine):
         for entry, content in chapters:
             (project / "chapters" / entry["file"]).write_text(content, encoding="utf-8")
         write_json(outline, {"chapters": [entry for entry, _ in chapters]})
+    return missing
 
 
 def qc_report(project, result):
@@ -113,9 +202,23 @@ def qc_report(project, result):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def render_book(project, engine, result):
+def render_book(project, engine, result, retained_project=None):
     pdf = project / "final" / f"{project.name}.pdf"
     pdf.unlink(missing_ok=True)
+    if gate_off():
+        # Made, not checked: build only. The file must open as a PDF and hold at least one page for every chapter.
+        code, detail = run_script("build.py", project, engine=engine)
+        if code:
+            raise ValueError("Bookforge build failed: " + detail)
+        draft = project / "draft" / "book.pdf"
+        pages = pdf_page_count(draft) if draft.is_file() else 0
+        chapters = len(json.loads((project / "outline.json").read_text(encoding="utf-8")).get("chapters", []))
+        if pages < max(1, chapters):
+            raise ValueError(f"Bookforge PDF holds {pages} pages for {chapters} chapters")
+        pdf.parent.mkdir(exist_ok=True)
+        shutil.copyfile(draft, pdf)
+        result.update(unchecked=True, pdf=str(pdf), pages=pages)
+        return
 
     def build_and_check():
         (project / "gate-report.json").unlink(missing_ok=True)
@@ -138,7 +241,16 @@ def render_book(project, engine, result):
             match = re.match(r"^(G[\d]+[\w-]*)\b", detail)
             if match:
                 failed.add(match[1])
-        raise ValueError("Bookforge QC failed. Failing gates: " + (", ".join(sorted(failed)) or "unavailable"))
+        message = "Bookforge QC failed. Failing gates: " + (", ".join(sorted(failed)) or "unavailable")
+        pages = sorted({int(match.group(1)) for detail in report.get("fails", [])
+                        if (match := re.match(r"^G7-TAIL:\s*p(\d+)\b", detail))})
+        if pages:
+            message += ". G7-TAIL affects " + ", ".join(f"page {page}" for page in pages)
+            draft = project / "draft" / "book.pdf"
+            if draft.is_file():
+                message += f"; retained draft PDF: {(retained_project or project) / 'draft' / 'book.pdf'}"
+            message += "."
+        raise ValueError(message)
 
     if report.get("final") != str(pdf) or not pdf.is_file():
         raise ValueError("Bookforge QC passed but the final PDF is missing")
@@ -167,7 +279,9 @@ def render_existing(project, request, engine, result):
         metadata = original.copy()
         metadata.setdefault("series", request.get("series") or original.get("title") or request.get("title") or project.name)
         metadata.setdefault("bookforge_credit", "")
-        render_metadata = {"title": project.name, "author": "ElanvitalAI", **metadata}
+        render_metadata = {"title": project.name, **metadata}
+        if not render_metadata.get("author") or str(render_metadata["author"]).casefold() == "bookforge":
+            render_metadata.pop("author", None)
         for key in METADATA:
             if key not in metadata and request.get(key):
                 render_metadata[key] = request[key]
@@ -176,10 +290,10 @@ def render_existing(project, request, engine, result):
 
         staged_result = result.copy()
         try:
-            render_book(staged, engine, staged_result)
+            render_book(staged, engine, staged_result, retained_project=project)
         finally:
             draft = staged / "draft" / "book.pdf"
-            if not staged_result["ok"] and draft.is_file():
+            if not staged_result["ok"] and not staged_result.get("unchecked") and draft.is_file():
                 retained = project / "draft" / draft.name
                 retained.parent.mkdir(exist_ok=True)
                 draft.replace(retained)
@@ -200,7 +314,10 @@ def render_existing(project, request, engine, result):
         if metadata != original:
             write_json(project / "book.json", metadata)
         pdf.replace(final_pdf)
-        result.update(ok=True, pdf=str(final_pdf), pages=staged_result["pages"])
+        if staged_result.get("unchecked"):
+            result.update(unchecked=True, pdf=str(final_pdf), pages=staged_result["pages"])
+        else:
+            result.update(ok=True, pdf=str(final_pdf), pages=staged_result["pages"])
 
 
 def render(request, engine=ENGINE):
@@ -247,7 +364,9 @@ def render(request, engine=ENGINE):
             if existing:
                 render_existing(project, request, engine, result)
             else:
-                prepare_book(project, manuscript, request, engine)
+                missing = prepare_book(project, manuscript, request, engine)
+                if missing:
+                    result["missing_pictures"] = missing
                 render_book(project, engine, result)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, subprocess.TimeoutExpired) as error:
         result["why"] = str(error)

@@ -2,7 +2,7 @@
 // from the product's constants). One temp state root per test · the shipped graphs/policies/op-phase.yaml and the shipped
 // guardian / train-manager / gate-desk / dsp / judge-butler / brd agent.yaml phase blocks · LLM 0 · no mail out (the incident kit writes into the temp root).
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTestStateRoot } from '../../nexus/paths.js';
@@ -337,6 +337,18 @@ describe('C안 — RES-PLANNER plan · GUARDIAN signature · COS bound', () => {
     expect(out.row.facts!.find(f => f.name === '자원 계획(서명)')!.value.startsWith(plan.id)).toBe(true);
     // ACCEL headroom already 0.75 = the signed cap → no GUARDIAN step plan above it
     expect(out.row.plans!.some(p => (p.knobs.GUARDIAN?.scale_headroom ?? 0) > 0.75)).toBe(false);
+  });
+  test('a second question parses only the rows that are new', () => {
+    const row = (id: string, more: object = {}) => ({ v: 1, id, type: 'capacity', at: new Date(T0).toISOString(), ...more });
+    mkdirSync(join(root, 'op-phase'), { recursive: true });
+    writeFileSync(phaseLedgerPath(root), [row('a'), row('foreign', { v: 2 }), row('b')].map(r => JSON.stringify(r)).join('\n') + '\n');
+    const first = readRows(root), parse = JSON.parse, seen: string[] = [];
+    expect(first.map(r => (r as { id: string }).id)).toEqual(['a', 'b']);
+    first.pop(); // the list belongs to who asked
+    appendFileSync(phaseLedgerPath(root), JSON.stringify(row('c')) + '\n');
+    JSON.parse = ((text: string, revive?: never) => { seen.push(text); return parse(text, revive); }) as typeof JSON.parse;
+    try { expect(readRows(root).map(r => (r as { id: string }).id)).toEqual(['a', 'b', 'c']); } finally { JSON.parse = parse; }
+    expect(seen).toEqual([JSON.stringify(row('c'))]);
   });
   test('readRows is torn-line safe', () => {
     mkdirSync(join(root, 'op-phase'), { recursive: true });

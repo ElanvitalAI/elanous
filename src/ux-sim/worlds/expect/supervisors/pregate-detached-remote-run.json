@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-49160-PROOF": {
+      "expect": "green",
+      "reason": "Lost launch acknowledgement and incomplete polls preserve one attempt until a complete receipt is durable.",
+      "greenSince": "2026-12-21 GOAL-LAND-REPAIR-49160-PROOF"
+    }
+  }
+}

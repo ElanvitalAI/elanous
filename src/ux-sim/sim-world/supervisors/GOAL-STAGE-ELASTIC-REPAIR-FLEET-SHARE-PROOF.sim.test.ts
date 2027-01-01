@@ -51,7 +51,7 @@ test('RECOVERY leases local first, expands onto native spots with age and releas
         return { status: 'done', summary: `CHILD_RESULT ${id} pr=${pr} head=${head(pr)}` };
       },
     };
-    const d = { dir, now, runId, ports: ports as ConductorPorts, policy: { ...policy, yield: { ...policy.yield, explorationShare: 0 } } };
+    const d = { dir, now, runId, ports: ports as ConductorPorts, policy: { ...policy, yield: { ...policy.yield, capsuleShare: 0 } } }; // 출처: 내부 문서 `SIMKIT` §4 — fixture turns the capsule share off for deterministic placement (was explorationShare)
     const decisions = () => readFileSync(join(dir, 'events.jsonl'), 'utf8').trim().split('\n')
       .map(line => JSON.parse(line)).filter(e => e.kind === 'place-tick').map(e => e.repair);
     nodePlace(d);

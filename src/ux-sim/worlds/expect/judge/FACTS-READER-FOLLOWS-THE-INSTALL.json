@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/FACTS-READER-FOLLOWS-THE-INSTALL": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "A facts reader that finds another build installed starts the reader of that build once for the same state; a reader without work, the installed build and a checkout start nobody."
+    }
+  }
+}

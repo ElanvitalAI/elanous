@@ -17,7 +17,10 @@ const sweep = (hosts: string[], now: Date, path: string, ask: (h: string) => Han
   sweepHandDisk(hosts, { isLocal: () => false, actorOf: (h) => ({ id: `${isPaid(h) ? 'vm' : 'host'}:${h}`, kind: isPaid(h) ? 'vm' : 'host' }), now, path, ask });
 // only the scene's own hosts: the machine running the test may add its own configured hosts (aws2 adds msb1 · 12-05 pregate)
 const SCENE = new Set(['minim5', 'mbp', 'minih']);
-const routed = (path: string, at: Date) => hostsFor('pregate', { facts: resolveFacts({ actors: foldWorld(readResourceLedger(path), at).actors, policy: null, now: at }) }).filter(h => SCENE.has(h)).sort();
+const routed = (path: string, at: Date) => hostsFor('pregate', {
+  facts: resolveFacts({ actors: foldWorld(readResourceLedger(path), at).actors, policy: { hosts: { minim5: { roles: ['gate'] }, mbp: { roles: ['gate'] }, minih: { roles: ['gate'] } } }, now: at }),
+  nowMs: +at, probe: up,
+}).filter(h => SCENE.has(h)).sort();
 const meta = (path: string, at: Date, id: string) => foldWorld(readResourceLedger(path), at).actors.find(a => a.id === id)?.meta ?? {};
 const pass = (freeMbAfter: number): HandWtAgeReceipt => ({ schema: 'hand-wt-age-receipt/1', at: '2026-12-05T08:31:00.000Z', root: '/Users/x/elanous-hq/hands', apply: true, mode: 'pressure',
   cutoff: '2026-12-04T20:31:00.000Z', freeMbBefore: 116, freeMbAfter, freedBytes: (freeMbAfter - 116) * 1024 * 1024, trees: 41, removed: ['t1', 't2', 't3', 't4'], salvaged: ['t2'], kept: { busy: 2 }, caches: [] });

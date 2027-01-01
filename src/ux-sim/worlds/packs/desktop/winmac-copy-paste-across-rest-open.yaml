@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WINMAC-COPY-PASTE-ACROSS-REST-OPEN
+    module: src/ux-sim/sim-world/desktop/winmac-copy-paste-across-rest-open.ts

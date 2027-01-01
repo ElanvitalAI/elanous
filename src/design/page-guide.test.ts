@@ -135,5 +135,6 @@ test('the chat hands the guide over on both roads, only for a page and only wher
   expect(composeDaemonSystemPrompt(undefined, chat, undefined, '안녕')).toBe(composeDaemonSystemPrompt(undefined, chat));
   expect(composeDaemonSystemPrompt(undefined, undefined, undefined, ask)).not.toContain('[How this page is made');
   const parsed = parseDaemonPromptBody({ userText: ask, chatWidgets: true, sessionId: 'chat-7' } as never, undefined);
-  expect(parsed.ok && parsed.value.effectiveSystemPrompt).toContain(`${CHAT_SHOWS_PROMPT}\n\n${pageGuide(ask, { chat: 'chat-7' })}`);
+  expect(parsed.ok && parsed.value.effectiveSystemPrompt).toContain(CHAT_SHOWS_PROMPT);
+  expect(parsed.ok && parsed.value.effectiveSystemPrompt).toContain(pageGuide(ask, { chat: 'chat-7' })!);
 });

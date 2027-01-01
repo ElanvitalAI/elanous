@@ -75,6 +75,7 @@ export const compactSchedule = (r: ScheduleRow) => {
     last_exit: r.last_exit ?? null,
     last_duration_ms: r.last_duration_ms ?? null,
     last_error: lastError === null ? null : lastError.slice(0, 120),
+    ...(r.source === 'chat' && r.raw?.startsWith('card ') ? { card: r.raw.slice(5) } : {}),
     ...(commandTruncated ? { command_truncated: true } : {}),
     ...(lastErrorTruncated ? { last_error_truncated: true } : {}),
     ...(executionHistoryUnavailable ? { execution_history_available: false } : {}),

@@ -12,7 +12,7 @@ const graph = parse(readFileSync(join(import.meta.dir, '../../graphs/release/rel
 test('release event is emitted only after successful npm publication', async () => {
   const edge = graph.edges.find((e: { from: string }) => e.from === 'npm-publish');
   expect(edge.map).toEqual({ ok: 'release-published-event', fail: 'traffic-failed-restore', error: 'traffic-failed-restore' });
-  const node = graph.nodes.find((n: { node_id: string }) => n.node_id === 'release-published-event');
+  const node = graph.nodes.find((n: { id: string }) => n.id === 'release-published-event');
   expect(node.recipe).toBe('handler:release-published');
   expect(node.emits).toEqual(['release.published']);
   const root = mkdtempSync(join(tmpdir(), 'release-published-'));

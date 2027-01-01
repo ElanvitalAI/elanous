@@ -48,6 +48,7 @@ describe('confirm.ts audit emission — race winner', () => {
     };
     const r = await requestConfirmation({
       prompt: 'Approve workflow X?',
+      detail: 'private detail',
       channels: [fast, slow],
       requestId: 'req-1',
       agentKind: 'workflow',
@@ -60,7 +61,8 @@ describe('confirm.ts audit emission — race winner', () => {
     expect(audits[0].requestId).toBe('req-1');
     expect(audits[0].channel).toBe('pushcut');
     expect(audits[0].answer).toBe(true);
-    expect(audits[0].prompt).toBe('Approve workflow X?');
+    expect(audits[0].prompt).toBe('[redacted]');
+    expect(audits[0].detail).toBeUndefined();
     expect(audits[0].agentKind).toBe('workflow');
     expect(audits[0].runId).toBe('run-99');
     expect(audits[0].elapsedMs).toBeGreaterThanOrEqual(0);
@@ -90,7 +92,8 @@ describe('confirm.ts audit emission — fallback paths', () => {
       cancel() {},
     };
     const r = await requestConfirmation({
-      prompt: 'Q',
+      prompt: 'private question',
+      detail: 'private detail',
       channels: [ch],
       requestId: 'req-fail',
       timeoutMs: 60_000, // long enough that all-failed wins first
@@ -101,6 +104,8 @@ describe('confirm.ts audit emission — fallback paths', () => {
     expect(audits[0].channel).toBe('all-failed');
     expect(audits[0].requestId).toBe('req-fail');
     expect(audits[0].answer).toBe(false);
+    expect(audits[0].prompt).toBe('[redacted]');
+    expect(audits[0].detail).toBeUndefined();
   });
 
   it('emits "timeout" when the race times out', async () => {

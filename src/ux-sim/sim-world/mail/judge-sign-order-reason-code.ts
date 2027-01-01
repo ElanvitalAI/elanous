@@ -15,7 +15,7 @@ import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'JUDGE-SIGN-ORDER-REASON-CODE',
-  title: 'Repeated judge refusals open one upstream cell and return coded receipts without reply mail',
+  title: 'Repeated judge refusals are counted by their code, make no cell, and return coded receipts without reply mail',
   async run(ctx) {
     const root = mkdtempSync(join(ctx.universeRoot, 'sign-orders-'));
     const previous = getElanousConfigDirOverride(), source = getElanousConfigDirOverrideSource();
@@ -35,7 +35,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         simSummaries: () => [],
         simSourceAt: (_head, path) => readFileSync(new URL('../../../../' + path, import.meta.url), 'utf8'),
       };
-      const counts: number[] = [], receipts: string[] = [];
+      const counts: number[] = [], told: number[] = [], receipts: string[] = [];
       for (const n of [1, 2, 3, 4, 4]) {
         const id = `ORDER-${n}`, pr = 41200 + n;
         const repeat = cells.has(id), head = String(n).repeat(40);
@@ -51,9 +51,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           prFacts: facts, blocks: [], holds: [], hands: [] }, { ...ports, merged: new Set(facts.keys()) }));
         const receipt = store.listReceipts({ messageId: order.id }).find(r => r.state === 'rejected' && r.source === 'loop-agent');
         receipts.push(receipt?.reason ?? '');
-        const board = listChecklist(version).items;
-        counts.push(board.length);
-        if (board.some(c => c.owner || !c.id.includes('NO-SCENE')) || receipt?.reason !== `code:no-scene ${id}`
+        counts.push(listChecklist(version).items.length); told.push(report.repeatedRefusals?.['no-scene']?.count ?? 0);
+        if (receipt?.reason !== `code:no-scene ${id}`
           || mailVoiceInbox(store).pending(Date.now()).length || (repeat && (before.fresh !== fresh || before.mail !== mail
             || !report.signRefused.some(r => r.cell === id && r.carriedMin != null)))) {
           return { ok: false, reason: 'order-outcome', diff: JSON.stringify({ counts, receipts, before, fresh, mail, refused: report.signRefused }) };
@@ -81,8 +80,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         refs: ['act:judge-sign', 'cell:ORDER-4', 'code:no-scene', `head:${'5'.repeat(40)}`] }, { dedupe: true });
       if (changed.deduped) return { ok: false, reason: 'new-head-suppressed', diff: JSON.stringify(changed) };
       const cases = memory.cases().filter(c => c.kind === 'door-block' || c.kind === 'sign-refused');
-      if (counts.join() !== '0,0,1,1,1' || cases.length !== 4 || cases.some(c => c.code !== 'no-scene')) {
-        return { ok: false, reason: 'upstream-count', diff: JSON.stringify({ counts, receipts, cases, windows: memory.readState().refusalWindows }) };
+      if (counts.join() !== '0,0,0,0,0' || told.join() !== '0,0,3,4,4' || cases.length !== 4 || cases.some(c => c.code !== 'no-scene')) {
+        return { ok: false, reason: 'upstream-count', diff: JSON.stringify({ counts, told, receipts, cases, windows: memory.readState().refusalWindows }) };
       }
       const ordinary = store.post({ from: 'OP', to: BUTLER_SEAT, kind: 'request', body: 'What changed?', refs: ['cell:X'] });
       const green = store.post({ from: 'OP', to: BUTLER_SEAT, kind: 'request', body: 'Check green', refs: ['act:judge-sign', 'cell:GREEN'] });
@@ -96,9 +95,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       }
       const completed: CellIn[] = [{ id: 'ORDER-4', status: 'done', title: 'Completed' }, { id: 'GREEN', status: 'green', title: 'Green' }];
       const orders = ports.signOrders!;
-      const tick = (now: number, addUpstream = orders.addUpstream, target = version) =>
-        withPolicies(policies, () => runTick({ version: target, now: new Date(now), cells: completed,
-          prFacts: new Map(), blocks: [], holds: [], hands: [] }, { ...ports, signOrders: { ...orders, addUpstream } }));
+      const tick = (now: number) =>
+        withPolicies(policies, () => runTick({ version, now: new Date(now), cells: completed,
+          prFacts: new Map(), blocks: [], holds: [], hands: [] }, ports));
       const now = Date.now();
       await tick(now);
       for (const msg of [ordinary, question]) {
@@ -118,20 +117,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       for (let i = 1; i <= policy.threshold; i++) {
         store.post({ from: 'OP', to: BUTLER_SEAT, kind: 'request', body: `Check missing ${i}`, refs: ['act:judge-sign', `cell:MISSING-${i}`] });
       }
-      let attempts = 0;
-      const fail = () => { attempts++; throw new Error('Checklist unavailable'); };
-      await tick(now, fail);
-      const later = now + policy.windowMs + 1;
-      await tick(later, fail);
-      const writes: string[][] = [];
-      const recover: typeof orders.addUpstream = (...args) => { writes.push(args); return orders.addUpstream(...args); };
-      await tick(later + 1, recover, '9.9.10');
-      await tick(later + 2, recover, '9.9.10');
-      const upstream = listChecklist(version).items.filter(c => c.id.includes('UP-OTHER-'));
-      if (attempts !== 2 || writes.length !== 1 || writes[0]?.join() !== [version, 'other', `MISSING-${policy.threshold}`].join()
-        || upstream.length !== 1 || upstream[0]?.owner) {
-        return { ok: false, reason: 'registration-recovery', diff: JSON.stringify({ attempts, writes, upstream }) };
-      }
+      const seen = await tick(now), later = await tick(now + policy.windowMs + 1), other = seen.repeatedRefusals?.other;
+      if (other?.count !== policy.threshold || other.cell !== `MISSING-${policy.threshold}` || later.repeatedRefusals || listChecklist(version).items.length)
+        return { ok: false, reason: 'repeated-refusals', diff: JSON.stringify({ seen: seen.repeatedRefusals, later: later.repeatedRefusals, cells: listChecklist(version).items.map(c => c.id) }) };
       return { ok: true };
     } finally {
       store.close();

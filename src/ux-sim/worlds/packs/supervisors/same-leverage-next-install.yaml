@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SAME-LEVERAGE-NEXT-INSTALL
+    module: src/ux-sim/sim-world/supervisors/same-leverage-next-install.ts

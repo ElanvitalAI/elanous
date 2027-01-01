@@ -20,7 +20,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const breaks = () => submitFailure(name, { kind: 'test', ref: name, goalId, by: 'LAND' }, root);
       const has = (version: string) => listChecklist(version).items.some(i => i.id === goalId);
       const first = await breaks(), made = has(board);
-      await closeFailure(first.id, 'test green receipt-1', root);
+      await closeFailure(first.id, 'PR merged #42', root);
       moveMany([goalId], board, 'archive-sim', 'OP', undefined, undefined, 'finished');
       const parked = [has(board), has('archive-sim')];
       const second = await breaks(), row = failures(root).find(r => r.id === second.id)!;

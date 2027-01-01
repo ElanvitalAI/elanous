@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ENDED-RUN-FOLDERS-GO": {
+      "expect": "green",
+      "greenSince": "2026-12-30 ENDED-RUN-FOLDERS-GO",
+      "reason": "On a rented server a finished fleet folder goes with its own debug logs, and web builds older than a day go; a result, a key-like name, an unsaved file, a person's folder, a running one and the newest five builds stay, and the shipped state starts nothing."
+    }
+  }
+}

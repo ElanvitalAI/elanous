@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63402-PROOF": {
+      "expect": "green",
+      "reason": "Microphone hold and video pause work together through the real talk controller.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

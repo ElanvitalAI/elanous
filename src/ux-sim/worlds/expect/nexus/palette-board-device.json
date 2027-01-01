@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/NEXUS-PALETTE-BOARD-DEVICE": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Builds an isolated Nexus board store and drives the shipped palette screen through the real board API."
+    }
+  }
+}

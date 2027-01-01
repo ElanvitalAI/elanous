@@ -1,0 +1,5 @@
+version: action@1
+id: translate-text
+title: { ko: 번역, en: Translate }
+kind: ask
+run: { transform: { ko: 'Translate the text to Korean if it is not Korean, otherwise to English. Return only the translation.', en: 'Translate the text to English if it is not English, otherwise to Korean. Return only the translation.' } }

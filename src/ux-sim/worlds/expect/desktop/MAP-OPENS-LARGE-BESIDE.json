@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/MAP-OPENS-LARGE-BESIDE": {
+      "expect": "green",
+      "greenSince": "2026-01-06",
+      "reason": "The map opens beside the chat, replaces another map, and returns the previous place."
+    }
+  }
+}

@@ -8,6 +8,7 @@ const scenarios: Array<{ id: string; title: string; run: () => Array<[string, un
     const base = lightingRig('exhibition-hall', small), spot = lightingRig('evening-spot', small);
     return [
       ['exhibition hall', base.ok && [base.rig.hemisphere.sky, base.rig.hemisphere.ground, base.rig.hemisphere.intensity, base.rig.sun.color, base.rig.sun.intensity, base.rig.spots.length], ['#ffffff', '#cfc8bd', 1.15, '#fff6e8', 1.5, 2]],
+      ['hall environment and notes', base.ok && [base.rig.exposure, base.rig.environment, base.rig.surroundings, base.rig.signs, base.notes], [1, 0.42, 0.92, 0.2, []]],
       ['hall spot details', base.ok && base.rig.spots.map(s => [s.panelId, s.position, s.target, s.color, s.intensity, s.angleDeg, s.penumbra, s.distanceM]), [
         ['back', [0, 2.8, -0.75], [0, 1.25, -1.448], '#fff1da', 5, 48, 0.9, 4.5],
         ['fascia', [0, 2.8, 0.75], [0, 2.35, 1.502], '#fff1da', 5, 48, 0.9, 4.5],

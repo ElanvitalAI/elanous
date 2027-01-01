@@ -1,4 +1,7 @@
 import { loadavg } from 'node:os';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { acquireLockSync } from '../../storage/file-lock.js';
 import { listTriggers, openTriggerRegistry, requestFire } from '../../loops/trigger-registry.js';
 import { listChecklist, setItem } from '../../release-loop/checklist.js';
 import { liveWorkingVersion } from '../../release-loop/working-version.js';
@@ -40,11 +43,18 @@ export function liveSurgery(root: string, p: Limits, by: string, load = () => lo
       return true;
     },
     repair(cell, urgent) {
-      const version = liveWorkingVersion().version, prefix = cell.id.replace(/\d+$/, '');
-      const open = listChecklist(version).items.find(i => i.id.startsWith(prefix) && /^\d+$/.test(i.id.slice(prefix.length)) && (i.status === 'yellow' || i.status === 'red'));
-      if (!open) { register(root, cell); return cell.id; }
-      if (urgent && open.priority !== 'P0') setItem(version, open.id, { priority: 'P0' }, 'OP');
-      return open.id;
+      const locks = join(root, 'locks');
+      mkdirSync(locks, { recursive: true });
+      const release = acquireLockSync(join(locks, 'director-catch-repair.lock'), { breakDeadHolder: true, staleMs: 3_600_000 });
+      try {
+        const version = liveWorkingVersion().version, prefix = cell.id.replace(/\d+$/, '');
+        const open = listChecklist(version).items.find(i => i.id.startsWith(prefix) && /^\d+$/.test(i.id.slice(prefix.length)) && (i.status === 'yellow' || i.status === 'red'));
+        if (!open) { register(root, cell); return cell.id; }
+        if ((urgent && open.priority !== 'P0') || (cell.disposition === 'block' && open.disposition !== 'block')) {
+          setItem(version, open.id, { ...(urgent ? { priority: 'P0' as const } : {}), ...(cell.disposition === 'block' ? { disposition: 'block' as const } : {}) }, 'OP');
+        }
+        return open.id;
+      } finally { release(); }
     },
     settled: async () => (await Promise.all(writes)).filter((e): e is { key: string; said: string } => e !== null),
   };

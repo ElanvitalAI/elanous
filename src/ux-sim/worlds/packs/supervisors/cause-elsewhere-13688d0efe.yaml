@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: CAUSE-ELSEWHERE-13688D0EFE
+    module: src/ux-sim/sim-world/supervisors/cause-elsewhere-13688d0efe.ts
+    typeCheck: true

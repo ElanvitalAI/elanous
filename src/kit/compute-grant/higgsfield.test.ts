@@ -24,7 +24,7 @@ test('relay declares a runnable fixed-price video job and keeps its video link',
 
 const api = loadHiggsfieldPolicy();
 const key = 'fake-video-key-for-echo-tests';
-const input = { image_b64: 'iVBORw0KGgo=', prompt: 'Slow pan', seconds: api.video.defaultSeconds };
+const input = { image_b64: 'iVBORw0KGgo=', prompt: 'Slow pan', seconds: api.seatVideo.defaultSeconds };
 const ctx = { key, jobRef: 'fixture', deadlineMs: job.maxSeconds * 1000, input };
 
 test('signed PUT has no key, submit uses policy, polling returns only the three seat fields', async () => {
@@ -40,7 +40,7 @@ test('signed PUT has no key, submit uses policy, polling returns only the three 
     headers.push(path === '/put' ? auth === null : auth === 'Key ' + key);
     if (path === api.uploadPath) return Response.json({ upload_url: base + '/put', public_url: base + '/photo' });
     if (path === '/put' && init.body instanceof Blob && init.body.type === 'image/png') return new Response(null);
-    if (path === api.video.path) {
+    if (path === api.seatVideo.path) {
       payload = JSON.parse(String(init.body));
       return Response.json({ request_id: 'req', status_url: base + status, status: 'queued' });
     }
@@ -53,9 +53,9 @@ test('signed PUT has no key, submit uses policy, polling returns only the three 
   expect(input.seconds).toBe(10);
   expect(r).toMatchObject({ ok: true, costMicros: 400_000 });
   expect(r.costMicros).toBe(holdMicros(job));
-  expect(calls).toEqual(['POST ' + api.uploadPath, 'PUT /put', 'POST ' + api.video.path, 'GET ' + status]);
+  expect(calls).toEqual(['POST ' + api.uploadPath, 'PUT /put', 'POST ' + api.seatVideo.path, 'GET ' + status]);
   expect(headers.every(Boolean)).toBe(true);
-  expect(payload).toEqual({ image_url: base + '/photo', prompt: input.prompt, duration: input.seconds, resolution: api.video.resolution });
+  expect(payload).toEqual({ image_url: base + '/photo', prompt: input.prompt, duration: input.seconds, resolution: api.seatVideo.resolution });
 
   const legacy = { ...job };
   delete legacy.durations;
@@ -114,7 +114,7 @@ test('late poll, echoed video URL and echoed request id are never delivered', as
       if (init.method === 'PUT') return new Response(null);
       const path = new URL(url).pathname;
       if (path === api.uploadPath) return Response.json({ upload_url: api.apiBase + '/put', public_url: api.apiBase + '/input' });
-      if (path === api.video.path) return Response.json({
+      if (path === api.seatVideo.path) return Response.json({
         status: 'queued', request_id: mode === 'id' ? key : 'req',
         status_url: api.apiBase + api.statusPrefix + 'req' + api.statusSuffix,
       });

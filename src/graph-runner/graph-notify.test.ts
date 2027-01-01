@@ -58,6 +58,24 @@ test('collects opted-in node and pending approval from persisted runs without ch
   expect(existsSync(ledgerPath)).toBe(false);
 });
 
+test('a graph in the new form tells the same, and a file that an agent left beside a run is not a run', () => {
+  const { root, graphsDir, statePath } = fixture();
+  const before = collectGraphEvents({ root, graphsDir });
+  writeFileSync(join(graphsDir, 'notice.yaml'), `apiVersion: elanous.dev/graph/v2
+graph: { id: notice, version: 1.0.0, layer: flow, purpose: Notices }
+entry: announce
+terminal: [done]
+nodes:
+  - { id: announce, type: agent, notify: { on: success } }
+  - { id: gate, type: hitl, hitl: { options: [{ key: y, exit: approved }, { key: N, exit: rejected, default: true }] }, notify: true }
+edges:
+  - { from: announce, on: outcome, map: { ok: gate, fail: done, error: done } }
+  - { from: gate, on: outcome, map: { approved: done, rejected: done } }
+`);
+  writeFileSync(`${statePath}.agent-tick.json`, '{}');
+  expect(collectGraphEvents({ root, graphsDir })).toEqual(before);
+});
+
 async function runGraphNotifyCommand(root: string, dryRun = false) {
   return simCli(['graph', 'notify', ...(dryRun ? ['--dry-run'] : []), '--graphs-dir', join(root, 'graphs')], {
     // A non-repository cwd: the CLI's real decision ledger would otherwise walk the host repo's origin/main reflog.

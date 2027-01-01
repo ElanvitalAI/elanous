@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: READINESS-ROUND-ENDS-BEFORE-ITS-CUT
+    module: src/ux-sim/sim-world/supervisors/readiness-round-ends-before-its-cut.ts

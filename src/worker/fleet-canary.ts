@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
+import { takeHostSeat } from '../kit/resource-facts/host-seat.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -27,6 +28,7 @@ import { liveBatchRemote, type LiveBatchRemoteSeams } from './fleet-batch-remote
 import { classifyCapsuleStage, type CapsuleCode } from './capsule-stage.js';
 import { canaryTrail } from './fleet-canary-trail.js';
 import { bulkHeld, canaryLedger, queueCanary, installingHosts, hostKey } from './fleet-canary-ledger.js';
+import { holdCanaryProbe } from './canary-probe-hold.js';
 import { loadOpsRegistry, opsNumber } from '../kit/ops-values/reader.js';
 import { debug } from '../debug/log.js';
 import { redactSecretText } from '../debug/secret-redaction.js';
@@ -220,7 +222,16 @@ async function checkElnBesideTest(host: string, seams: LiveBatchRemoteSeams | un
   }
 }
 
-async function probe(installSha: string, host: string, spot: boolean, template: ReturnType<typeof policy>['goals'][number], n: number,
+async function probe(root: string, installSha: string, host: string, spot: boolean, template: ReturnType<typeof policy>['goals'][number], n: number,
+  file: string, prefix: string, facts: ResourceFacts, ports: Ports, lateMs = 0, renew: () => boolean = () => true, giveWay?: () => boolean) {
+  const p = policy(ports.canaryPolicy);
+  const until = Date.now() + (loadFleetBatchPolicy().goalTimeoutMin + p.prWaitMin + p.observeMin) * 60_000;
+  const release = holdCanaryProbe(root, host, until);
+  try { return await probeWithHold(installSha, host, spot, template, n, file, prefix, facts, ports, lateMs, renew, giveWay); }
+  finally { release(); }
+}
+
+async function probeWithHold(installSha: string, host: string, spot: boolean, template: ReturnType<typeof policy>['goals'][number], n: number,
   file: string, prefix: string, facts: ResourceFacts, ports: Ports, lateMs = 0, renew: () => boolean = () => true, giveWay?: () => boolean) {
   const start = Date.now(), suffix = installSha.slice(0, 12) + '-' + n, stop = new AbortController();
   const branch = prefix + suffix, goal = template.kind + '-' + suffix, byTest = template.body === 'subagent';
@@ -260,6 +271,18 @@ async function probe(installSha: string, host: string, spot: boolean, template: 
         throw Error(why + ': ' + refusalDetail(r.stderr, r.stdout));
       }
       return args.includes('-z') ? r.stdout : r.stdout.trim();
+    };
+    const tryGit = (args: string[]) => {
+      own();
+      const r = runGitCommand(repo, args, { timeout: ship.timeoutSec * 1000,
+        env: { ...process.env, GIT_INDEX_FILE: index, GIT_SSH_COMMAND: ship.gitSsh } });
+      return r.status === 0 ? r.stdout.trim() : null;
+    };
+    const headMismatch = (check: string, fields: Record<string, string>) => {
+      const info = Object.entries(fields)
+        .map(([k, v]) => `${k}=${redactSecretText(v.replace(/\s+/g, ' ').trim()) || 'none'}`)
+        .join(' ');
+      return Error(`head-mismatch [${check}] ${info}`);
     };
     const call = device?.gh ?? ((args: string[], canary?: CanaryPublication) => canaryGh(repo, ship.timeoutSec * 1000, args, canary));
     // CANARY-PR-WAITS-LIMIT: GitHub refused both PR opens of the 12-22 19:27 install and 25 min of finished work counted as «not measured».
@@ -323,17 +346,49 @@ test('probe', async () => expect(await Bun.file('${file}').text()).toBe('${suffi
       // A killed harvest can leave a pending draft or the final verified marker.
       // Rebuild the exact trees and check every parent, including the full install SHA.
       git(['fetch','--no-tags','--no-write-fetch-head',ship.remote,existing]);
-      const matches = (commit: string, parent: string, blob: string) =>
-        git(['show','-s','--format=%P%n%T%n%B',commit]) === [parent,probeTree(parent,blob),title].join('\n');
+      const commitMeta = (commit: string) => {
+        const out = tryGit(['show', '-s', '--format=%P%n%T%n%B', commit]);
+        if (!out) return null;
+        const [parent = '', tree = '', ...body] = out.split('\n');
+        return { parent, tree, body: body.join('\n').trim() };
+      };
+      const matches = (commit: string, parent: string, blob: string) => {
+        const expectedTree = probeTree(parent, blob);
+        const meta = commitMeta(commit);
+        return !!meta && meta.parent === parent && meta.tree === expectedTree && meta.body === title;
+      };
+      const verifyDraftCommit = (check: string, commit: string, parent: string, blob: string) => {
+        const expectedTree = probeTree(parent, blob);
+        const meta = commitMeta(commit);
+        if (meta && meta.parent === parent && meta.tree === expectedTree && meta.body === title) return;
+        const observedBlob = tryGit(['rev-parse', `${commit}:${file}`]) ?? 'missing';
+        throw headMismatch(check, {
+          commit,
+          expectedParent: parent,
+          observedParent: meta?.parent ?? 'missing',
+          expectedTree,
+          observedTree: meta?.tree ?? 'missing',
+          expectedBlob: blob,
+          observedBlob,
+          ...(meta && meta.body !== title ? { expectedTitle: title, observedTitle: meta.body } : {}),
+        });
+      };
       if (pending && matches(existing,installSha,pending)) {
         base = existing;
         await draft(existing, true);
       } else {
         if (pending) {
           base = git(['show','-s','--format=%P',existing]);
-          if (!/^[a-f0-9]{40}$/.test(base) || !matches(base,installSha,pending)) throw Error('head-mismatch');
+          if (!/^[a-f0-9]{40}$/.test(base)) {
+            throw headMismatch('existing-draft-pending-parent-format', {
+              commit: existing,
+              expectedParent: '40-hex',
+              observedParent: base || 'none',
+            });
+          }
+          verifyDraftCommit('existing-draft-pending-parent', base, installSha, pending);
         }
-        if (!matches(existing,base,git(['hash-object','-w','--stdin'],want))) throw Error('head-mismatch');
+        verifyDraftCommit('existing-draft-verified-commit', existing, base, git(['hash-object','-w','--stdin'],want));
         await draft(existing, true);
         sha = existing;
         resumed = true;
@@ -374,12 +429,44 @@ test('probe', async () => expect(await Bun.file('${file}').text()).toBe('${suffi
         if (!receipt || receipt[1] !== goal || receipt[2]!.includes('..') || (pr && receipt[4] !== base)) throw Error('HQ ship failed');
         expected = receipt[3]!;
         git(['fetch','--no-write-fetch-head',host + ':' + placement.remoteRepo.replace(/^~\//,''),'refs/heads/' + receipt[2] + ':' + ref]);
-      } else { detail = e.summary.slice(-300); return; }
+      } else { detail = redactSecretText(e.summary).slice(-300); return; }
     }
     {
       const head = git(['rev-parse',ref]), blob = git(['hash-object','--stdin'], want);
-      if ((!queued && (!/^(?:[a-f0-9]{12}|[a-f0-9]{40})$/.test(expected) || !head.startsWith(expected))) || git(['rev-parse',head + ':' + file]) !== blob ||
-          (!pr && git(['rev-parse',head + '^']) !== installSha) || git(['diff','--name-only',base,head]) !== file) throw Error('head-mismatch');
+      if (!queued && (!/^(?:[a-f0-9]{12}|[a-f0-9]{40})$/.test(expected) || !head.startsWith(expected))) {
+        throw headMismatch('harvested-receipt-commit', {
+          expectedCommit: expected || 'none',
+          observedCommit: head,
+        });
+      }
+      const observedBlob = tryGit(['rev-parse', `${head}:${file}`]) ?? 'missing';
+      if (observedBlob !== blob) {
+        throw headMismatch('harvested-probe-blob', {
+          commit: head,
+          path: file,
+          expectedBlob: blob,
+          observedBlob,
+        });
+      }
+      if (!pr) {
+        const observedParent = tryGit(['rev-parse', `${head}^`]) ?? 'missing';
+        if (observedParent !== installSha) {
+          throw headMismatch('harvested-parent', {
+            commit: head,
+            expectedParent: installSha,
+            observedParent,
+          });
+        }
+      }
+      const changedPaths = git(['diff', '--name-only', base, head]).split('\n').map(s => s.trim()).filter(Boolean);
+      if (changedPaths.length !== 1 || changedPaths[0] !== file) {
+        throw headMismatch('harvested-changed-paths', {
+          commit: head,
+          base,
+          expectedPaths: file,
+          observedPaths: changedPaths.join(',') || 'none',
+        });
+      }
       if (pr && git(['ls-remote','--heads',ship.remote,'refs/heads/' + branch]).split('\t')[0] !== base) throw Error('head-moved');
       sha = await publish(base, blob);
     }
@@ -407,7 +494,7 @@ test('probe', async () => expect(await Bun.file('${file}').text()).toBe('${suffi
       // Close the SSH channel now, before the row waits for the gating probe: the host stops the work when it closes.
       if (isLate) stop.abort(gaveWay ? 'the next install is due' : 'observing canary is late');
     } else await work;
-  } catch (error) { detail = String(error); code = classifyCapsuleStage(detail); }
+  } catch (error) { detail = redactSecretText(String(error)); code = classifyCapsuleStage(detail); }
   finally {
     clearTimeout(late);
     clearTimeout(asking);
@@ -458,7 +545,7 @@ async function nextInstallDue(root: string, installSha: string, ports: Ports, in
 function canaryHosts(root: string, facts: ResourceFacts, failed: readonly { host: string }[] = [], got?: readonly string[]) {
   const fenced = installingHosts(root), out = new Set(railLeaveOut(root).map(hostKey)), has = got && new Set(got.map(hostKey));
   const able = facts.hosts.filter(h => !fenced.has(hostKey(h.host)) && !out.has(hostKey(h.host)) && (!has || has.has(hostKey(h.host))) && h.source === 'ledger' && !h.hq && h.health === 'healthy' &&
-    !failed.some(f => f.host === h.host) && !newWorkHold(h.host, facts) && eligibility(h,'hand-placement').ok).sort((a,b) => a.priority - b.priority);
+    !failed.some(f => f.host === h.host) && !newWorkHold(h.host, facts) && eligibility(h,'hand-placement',undefined,undefined,undefined,{ stateRoot: root }).ok).sort((a,b) => a.priority - b.priority);
   const order = capacityRouteOrder(able, loadCapacityPolicy(undefined, { stateRoot: root }), Date.now());
   const at = new Map(order.map((host,i) => [host,i]));
   const took = canaryMinutes(root), step = (h: string) => Math.round((took.get(hostKey(h)) ?? took.get('') ?? 0) / 5);
@@ -487,6 +574,12 @@ function roomFor(hosts: ResourceFacts['hosts'], batchPolicy: ReturnType<typeof l
   return { free: !!free.length, hosts: free.length ? free : hosts.filter(h => hostHasSlots(h, probeBatchPolicy(batchPolicy, [{ probe: true }]))) };
 }
 
+/** The probe an install waits for gets its host to itself while it asks for a slot and starts: 12-23 it stood in line behind tests for 7 minutes. */
+async function seated<T>(root: string, host: string, run: () => Promise<T>): Promise<T> {
+  const leave = takeHostSeat(root, 'canary', host, Date.now() + opsNumber('fleet-canary.yaml#bulk_open.hold_min', root) * 60_000);
+  try { return await run(); } finally { leave(); }
+}
+
 // Preflight is evidence only. The graph still requires a verified result for this exact request.
 // CANARY-STARTS-BEFORE-SLOW-SERVER: on 12-23 14 servers were ready and one took over 10 minutes. The first look found no room, and nobody
 // looked again. While the install goes on (`over` says no) it looks again as more servers get ready.
@@ -501,7 +594,8 @@ export async function probeAfterHQ(root: string, id: string, sha: string, ports:
     let { facts, h } = look();
     while (!h && !over()) { await (ports.sleep ?? Bun.sleep)(batchPolicy.pollMs); ({ facts, h } = look()); }
     if (!h) return;
-    const row = await probe(sha,h.host,!!h.preemptible,p.goals[0]!,1,p.file,p.prefix,facts,ports,0,undefined,await nextInstallDue(root, sha, ports));
+    const due = await nextInstallDue(root, sha, ports), at = h;
+    const row = await seated(root, at.host, () => probe(root,sha,at.host,!!at.preemptible,p.goals[0]!,1,p.file,p.prefix,facts,ports,0,undefined,due));
     db.query('INSERT OR REPLACE INTO probes VALUES (?,?)').run(id,JSON.stringify(row));
   } finally { db.close(); }
 }
@@ -559,7 +653,7 @@ export async function harvestCanary(root: string, id: string, ports: Ports = {})
       const placed = short ? [] : hosts.map((h,k) => ({ h, i: k + (useFirst ? 1 : 0) }));
       const giveWay = await nextInstallDue(root, installSha, ports, entry.endedAt);
       const runs = useFirst ? [{ i: 0, run: Promise.resolve(first!) }] : placed.filter(r => p.gates.includes(r.i))
-        .map(({ h, i }) => ({ i, run: probe(installSha,h.host,!!h.preemptible,p.goals[i]!,i+1,p.file,p.prefix,facts,ports,0,renew,giveWay) }));
+        .map(({ h, i }) => ({ i, run: seated(root, h.host, () => probe(root,installSha,h.host,!!h.preemptible,p.goals[i]!,i+1,p.file,p.prefix,facts,ports,0,renew,giveWay)) }));
       // CANARY-OBSERVE-LETS-GO: an observe probe lives in its own process. In this one it kept the rail's runner alive, and the next
       // install waited for it («previous tick running», 12-22 19:12). A sim device stays in this process.
       const gate = new Promise<void>(resolve => { gated = resolve; });
@@ -595,7 +689,7 @@ export async function harvestCanary(root: string, id: string, ports: Ports = {})
         const other = others.find(h => !placed.some(q => q.h === h)) ?? others[0];
         // The lease is still this harvest's own, or another one has taken over and starts its own probes.
         if (other && renew()) {
-          row = await probe(installSha,other.host,!!other.preemptible,p.goals[i]!,i+1,p.file,p.prefix,facts,ports,0,renew,giveWay);
+          row = await seated(root, other.host, () => probe(root,installSha,other.host,!!other.preemptible,p.goals[i]!,i+1,p.file,p.prefix,facts,ports,0,renew,giveWay));
           if (row.stage !== 'unmeasured' && row.reason !== 'ok' && !p.regressions.has(row.reason)) await report(row);
         }
         return row;
@@ -709,7 +803,7 @@ type ProbeRow = Pick<ObservedRow, 'installSha' | 'host' | 'goal' | 'stage' | 're
 async function reportProbe(root: string, r: ProbeRow, p: Policy) {
   const { submitFailure } = await import('../kit/failure-inbox/index.js');
   const host = p.environment.has(r.reason);
-  await submitFailure(`Fleet canary ${r.installSha} ${r.stage}/${r.reason} on ${r.host}`, { kind: host ? 'host' : 'other', ref: host ? r.host ?? undefined : 'fleet-canary',
+  await submitFailure(`Fleet canary ${r.installSha} ${r.stage}/${r.reason} on ${r.host}`, { kind: host ? 'host' : 'test', ref: host ? r.host ?? undefined : 'fleet-canary',
     by: 'fleet-canary', signature: `fleet-canary:${r.stage}/${r.reason}`, evidence: `${r.goal} on ${r.host}: ${String(r.detail ?? '').slice(-600)}` }, root);
 }
 const measured = (r: ObservedRow) => r.stage !== 'unmeasured' && r.reason !== NOT_LAUNCHED.reason;
@@ -773,7 +867,7 @@ export async function observeCanary(root: string, installSha: string, host: stri
   const row = target && !hostHasSlots(target)
     ? { kind: 'fleet-canary', installSha, host, spot: !!target.preemptible, goal: goal.kind + '-' + installSha.slice(0, 12) + '-' + n,
         stage: 'unmeasured', reason: 'observe/not-measured', owner: 'OP', sha: null, pr: null, ms: 0, detail: 'host has 0 free slots' }
-    : await probe(installSha,host,!!target?.preemptible,goal,n,p.file,p.prefix,facts,ports,p.observeMin * 60_000);
+    : await probe(root,installSha,host,!!target?.preemptible,goal,n,p.file,p.prefix,facts,ports,p.observeMin * 60_000);
   // Observe rows land only after the gating rows (the harvest fence reads «any result» as terminal). started = the harvest's lease
   // until it writes them; 0 or 1 afterwards.
   await (gate ?? (async () => {

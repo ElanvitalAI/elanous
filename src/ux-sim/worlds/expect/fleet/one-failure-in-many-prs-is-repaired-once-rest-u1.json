@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ONE-FAILURE-IN-MANY-PRS-IS-REPAIRED-ONCE-REST-U1": {
+      "expect": "green",
+      "reason": "Three open PRs with one failing name start one repair.",
+      "greenSince": "0.4.33"
+    }
+  }
+}

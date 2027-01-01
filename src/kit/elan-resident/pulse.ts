@@ -27,6 +27,7 @@ export interface PulseElanInput {
 }
 export interface PulseElanResult {
   readonly kpi: number | null; readonly facts: readonly string[];
+  readonly versionDrift?: ElanObservation['versionDrift'];
   readonly incidents: ReadonlyArray<{ readonly key: string; readonly owner: string; readonly detail: string }>;
   readonly picks: readonly PlannedAction[];
 }
@@ -57,7 +58,7 @@ export async function runPulseElan(spec: ElanResidentSpec, deps: ElanOrganDeps, 
   const picks = wrapped.plan(obs, ctx);
   writeJson(sp, st);
   writeJson(pulseElanPicksPath(stateRoot, input.agentId), { at: input.now.toISOString(), picks });
-  return { kpi: obs.kpi, facts: obs.facts, incidents: (obs.incidents ?? []).map(i => ({ key: i.key, owner: i.owner, detail: i.detail })), picks };
+  return { kpi: obs.kpi, facts: obs.facts, versionDrift: obs.versionDrift, incidents: (obs.incidents ?? []).map(i => ({ key: i.key, owner: i.owner, detail: i.detail })), picks };
 }
 
 /** The next pulse takes the stored picks once (the file is emptied) · older than `maxAgeMin` = dropped (the world moved). */

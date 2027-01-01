@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-KIND-WORKER": {
+      "expect": "green",
+      "reason": "A service enqueues work completed by its restarted worker, retries expired claims, deduplicates safely, sets aside repeated failures, and renders remaining/failed counts on the card.",
+      "greenSince": "2026-12-31 APPS-KIND-WORKER"
+    }
+  }
+}

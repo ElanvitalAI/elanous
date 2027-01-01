@@ -1,0 +1,3 @@
+keys:
+  # The Mac that compiles the iPhone app after each change. Empty = off.
+  ios-build-check.yaml#host: { type: string, owner: OP, reach: headquarters }

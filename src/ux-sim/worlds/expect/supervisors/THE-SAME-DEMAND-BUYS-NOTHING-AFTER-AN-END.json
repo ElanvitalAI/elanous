@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/THE-SAME-DEMAND-BUYS-NOTHING-AFTER-AN-END":{"expect":"green","reason":"Waiting work buys only the machines it still needs after the free seats.","greenSince":"2027-01-01"}}}

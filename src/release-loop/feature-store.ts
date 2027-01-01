@@ -12,6 +12,7 @@ import type { readHqLease } from '../hq/hq.js';
 // read (`release checklist status` · `work next` · `work who`) loads this store, but only the fenced write path reads the
 // lease — require it there, so a board read never pays for the HQ move machinery.
 const hqLease = () => require('../hq/hq.js') as typeof import('../hq/hq.js');
+import { isOpFaceSeat } from '../seat/director-seat.js';
 import { devVersion, mergeRolloverEvidence, withoutDispatchSkipLine, type Checklist, type ChecklistHistory, type ChecklistItem } from './checklist.js';
 
 export function validateVersion(version: string): void {
@@ -50,6 +51,8 @@ export function releasedVersion(ledgerRoot = releaseLedgerRoot()): string {
 }
 const walWait = new Int32Array(new SharedArrayBuffer(4));
 const SCHEMA_COLUMNS: Record<string, readonly string[]> = {
+  features: ['maker'],
+  machine_refusals: ['times'],
   imported_versions: ['json_hash', 'imported_at'],
   events: ['reason', 'generation'],
   assignments: ['priority', 'predecessors', 'deadline_version', 'ceo_minutes', 'ceo_date', 'accelerator', 'refs', 'dispatch_kind', 'known_issue', 'body', 'done_criterion', 'source', 'done_proof', 'goal_contract', 'data_pointer', 'reserve'],
@@ -82,22 +85,24 @@ const readOnlyLedgers = new WeakSet<Database>();
 function refuseAnotherHouse(path: string): never {
   throw new CliUserError(`운영 칸 원장에 쓰지 않는다: ${path} · 이 실행의 상태 폴더는 ${effectiveInstanceRoot()} 다. 그 폴더의 원장에 쓰려면 --config-dir ${effectiveInstanceRoot()} 로 실행한다`);
 }
-function open(root = releaseLedgerRoot()): Database {
-  const path = join(root, 'release', 'features.sqlite');
-  if (anotherHouse(root)) {
+function open(root = releaseLedgerRoot(), memory = false): Database {
+  const path = memory ? ':memory:' : join(root, 'release', 'features.sqlite');
+  if (!memory && anotherHouse(root)) {
     if (!existsSync(path)) refuseAnotherHouse(path); // opening would create it
     const db = new Database(path, { readonly: true, strict: true }); // as it is: no index, column or mode is changed
     db.exec('PRAGMA busy_timeout = 10000');
     readOnlyLedgers.add(db);
     return db;
   }
-  assertNotTestWritingOps(path, 'open the checklist ledger');
-  mkdirSync(dirname(path), { recursive: true });
+  if (!memory) {
+    assertNotTestWritingOps(path, 'open the checklist ledger');
+    mkdirSync(dirname(path), { recursive: true });
+  }
   const db = new Database(path, { create: true, strict: true });
   try {
-    chmodSync(path, 0o600);
+    if (!memory) chmodSync(path, 0o600);
     db.exec('PRAGMA busy_timeout = 10000');
-    if ((db.query('PRAGMA journal_mode').get() as { journal_mode: string }).journal_mode !== 'wal') {
+    if (!memory && (db.query('PRAGMA journal_mode').get() as { journal_mode: string }).journal_mode !== 'wal') {
       // First open may race another process initializing the same database; journal_mode needs an exclusive lock.
       for (let attempt = 0; ; attempt++) {
         try { db.exec('PRAGMA journal_mode = WAL'); break; }
@@ -123,7 +128,10 @@ function open(root = releaseLedgerRoot()): Database {
       const eventColumns = db.query('PRAGMA table_info(events)').all() as Array<{ name: string }>;
       if (!eventColumns.some((column) => column.name === 'reason')) db.exec('ALTER TABLE events ADD COLUMN reason TEXT');
       if (!eventColumns.some((column) => column.name === 'generation')) db.exec('ALTER TABLE events ADD COLUMN generation INTEGER');
+      const featureColumns = db.query('PRAGMA table_info(features)').all() as Array<{ name: string }>;
+      if (!featureColumns.some((column) => column.name === 'maker')) db.exec('ALTER TABLE features ADD COLUMN maker TEXT');
       db.exec('CREATE TABLE IF NOT EXISTS release_schedules (version TEXT PRIMARY KEY, cut_at TEXT NOT NULL, land_by TEXT, updated_at TEXT NOT NULL, updated_by TEXT NOT NULL)');
+      db.exec('CREATE TABLE IF NOT EXISTS machine_refusals (maker TEXT NOT NULL, id TEXT NOT NULL, version TEXT NOT NULL, title TEXT NOT NULL, why TEXT NOT NULL, times INTEGER NOT NULL, first_at TEXT NOT NULL, last_at TEXT NOT NULL, PRIMARY KEY (maker, id))');
       db.exec('CREATE TABLE IF NOT EXISTS feature_renames (old_id TEXT PRIMARY KEY, new_id TEXT NOT NULL, renamed_at TEXT NOT NULL, renamed_by TEXT NOT NULL)');
       const assignmentColumns = db.query('PRAGMA table_info(assignments)').all() as Array<{ name: string }>;
       for (const [name, sql] of [['priority', 'TEXT'], ['predecessors', 'TEXT'], ['deadline_version', 'TEXT'], ['ceo_minutes', 'INTEGER'], ['ceo_date', 'TEXT'], ['accelerator', 'INTEGER'], ['refs', 'TEXT'], ['dispatch_kind', 'TEXT'], ['known_issue', 'TEXT'], ['body', 'TEXT'], ['done_criterion', 'TEXT'], ['source', 'TEXT'], ['done_proof', 'TEXT'], ['goal_contract', 'TEXT'], ['data_pointer', 'TEXT'], ['reserve', 'INTEGER']] as const) {
@@ -165,6 +173,38 @@ export function assignedVersions(root = releaseLedgerRoot()): string[] {
   const db = open(root);
   try { return (db.query('SELECT DISTINCT version FROM assignments ORDER BY version').all() as Array<{ version: string }>).map(({ version }) => version); }
   finally { db.close(); }
+}
+
+/** Who made the cells that first appeared in a span of time, and what became of them (the newest board of each cell counts). A cell of before this was
+ *  recorded, or one whose writer gave no name, stands under «not named». `refused`: the cells the door turned away in that time (one that is offered again and
+ *  again counts once). */
+export interface MakerCount { readonly maker: string; readonly made: number; readonly green: number; readonly done: number; readonly open: number; readonly refused: number }
+export function makerCounts(fromIso: string, toIso: string, root = releaseLedgerRoot()): MakerCount[] {
+  if (!existsSync(join(root, 'release', 'features.sqlite'))) return [];
+  const db = open(root);
+  try {
+    const rows = db.query(`SELECT maker, COUNT(*) AS made, SUM(status = 'green') AS green, SUM(status = 'done') AS done, SUM(status IN ('yellow', 'red')) AS open FROM (
+      SELECT COALESCE(f.maker, 'not named') AS maker, (SELECT a.status FROM assignments a WHERE a.feature_id = f.id ORDER BY a.updated_at DESC, a.rowid DESC LIMIT 1) AS status
+      FROM features f WHERE f.created_at >= ? AND f.created_at < ?) GROUP BY maker ORDER BY made DESC, maker`).all(fromIso, toIso) as Omit<MakerCount, 'refused'>[];
+    const refused = new Map((db.query('SELECT maker, COUNT(*) AS n FROM machine_refusals WHERE last_at >= ? AND last_at < ? GROUP BY maker').all(fromIso, toIso) as { maker: string; n: number }[]).map(r => [r.maker, r.n]));
+    return [...rows, ...[...refused.keys()].filter(maker => !rows.some(r => r.maker === maker)).map(maker => ({ maker, made: 0, green: 0, done: 0, open: 0 }))]
+      .map(r => ({ ...r, refused: refused.get(r.maker) ?? 0 }));
+  } finally { db.close(); }
+}
+
+export interface MachineRefusal { readonly maker: string; readonly id: string; readonly version: string; readonly title: string; readonly why: string; readonly times: number; readonly first_at: string; readonly last_at: string }
+export function machineRefused(row: { maker: string; id: string; version: string; title: string; why: string; at: string }, root = releaseLedgerRoot()): void {
+  const db = open(root);
+  try {
+    db.query(`INSERT INTO machine_refusals (maker, id, version, title, why, times, first_at, last_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?)
+      ON CONFLICT(maker, id) DO UPDATE SET times = times + 1, last_at = excluded.last_at, why = excluded.why, title = excluded.title, version = excluded.version`)
+      .run(row.maker, row.id, row.version, row.title.slice(0, 400), row.why.slice(0, 1200), row.at, row.at); // not-policy: length of a stored text
+  } finally { db.close(); }
+}
+export function machineRefusals(fromIso: string, root = releaseLedgerRoot()): MachineRefusal[] {
+  if (!existsSync(join(root, 'release', 'features.sqlite'))) return [];
+  const db = open(root);
+  try { return db.query('SELECT * FROM machine_refusals WHERE last_at >= ? ORDER BY last_at DESC, id').all(fromIso) as MachineRefusal[]; } finally { db.close(); }
 }
 
 /** WORK-PULL-CROSS-VERSION-PREDECESSOR: feature_id -> status across all versions in SQLite (green/done wins if completed on any version). */
@@ -279,7 +319,7 @@ function dataPointerOf(raw: string | number | null | undefined): ChecklistItem['
   } catch { return undefined; }
 }
 function items(db: Database, version: string): ChecklistItem[] {
-  const rows = db.query(`SELECT f.id, COALESCE(a.title_override, f.title) AS title, a.owner, a.kind, a.dispatch_kind, a.priority, a.predecessors, a.deadline_version, a.ceo_minutes, a.ceo_date, a.accelerator, a.reserve, a.refs, a.status, a.disposition, a.evidence, a.known_issue, a.body, a.done_criterion, a.done_proof, a.goal_contract, a.data_pointer, a.source, a.updated_at, a.updated_by
+  const rows = db.query(`SELECT f.id, COALESCE(a.title_override, f.title) AS title, a.owner, a.kind, a.dispatch_kind, a.priority, a.predecessors, a.deadline_version, a.ceo_minutes, a.ceo_date, a.accelerator, a.reserve, a.refs, a.status, a.disposition, a.evidence, a.known_issue, a.body, a.done_criterion, a.done_proof, a.goal_contract, a.data_pointer, a.source, a.updated_at, a.updated_by, f.maker
     FROM assignments a JOIN features f ON f.id = a.feature_id WHERE a.version = ? ORDER BY a.rowid`).all(version) as Array<Record<string, string | number | null>>;
   return rows.map((r) => {
     const evidence = [r.evidence, ...evidenceRefs(db, version, r.id as string)].filter((value) => value !== null).join('\n');
@@ -296,7 +336,7 @@ function items(db: Database, version: string): ChecklistItem[] {
       ...(r.evidence !== null || evidence ? { evidence } : {}), ...(r.known_issue !== null ? { knownIssue: r.known_issue as string } : {}),
       ...(r.body !== null ? { body: r.body as string } : {}), ...(r.done_criterion !== null ? { doneCriterion: r.done_criterion as string } : {}), ...(doneProofOf(r.done_proof) ? { doneProof: doneProofOf(r.done_proof)! } : {}), ...(r.goal_contract != null ? { contract: JSON.parse(r.goal_contract as string) as ChecklistItem['contract'] } : {}), ...(dataPointer ? { dataPointer } : {}), ...(r.source !== null ? { source: r.source as string } : {}),
       ...(r.disposition !== null ? { disposition: r.disposition as ChecklistItem['disposition'] } : {}),
-      updatedAt: r.updated_at as string, updatedBy: r.updated_by as string };
+      ...(r.maker != null ? { maker: r.maker as string } : {}), updatedAt: r.updated_at as string, updatedBy: r.updated_by as string };
   });
 }
 // Keep the append-only history cursor and the current assignments in the same SQLite snapshot.
@@ -324,7 +364,7 @@ function snapshot(db: Database, version: string, released: string, dev: string):
 function putItem(db: Database, version: string, item: ChecklistItem): void {
   const feature = db.query('SELECT title FROM features WHERE id = ?').get(item.id) as { title: string } | null;
   if (!feature && db.query('SELECT 1 FROM feature_renames WHERE old_id = ?').get(item.id)) throw new CliUserError(`Cell id was already renamed: ${item.id}`);
-  if (!feature) db.query('INSERT INTO features (id, title, owner, kind, created_at) VALUES (?, ?, ?, ?, ?)').run(item.id, item.title, item.owner ?? null, item.kind ?? null, item.updatedAt);
+  if (!feature) db.query('INSERT INTO features (id, title, owner, kind, created_at, maker) VALUES (?, ?, ?, ?, ?, ?)').run(item.id, item.title, item.owner ?? null, item.kind ?? null, item.updatedAt, item.maker ?? null);
   // features.owner/kind follow the latest assignment so details() and the checklist never disagree after a set.
   else if (item.owner !== undefined || item.kind !== undefined) db.query('UPDATE features SET owner = COALESCE(?, owner), kind = COALESCE(?, kind) WHERE id = ?').run(item.owner ?? null, item.kind ?? null, item.id);
   db.query(`INSERT INTO assignments (feature_id, version, status, disposition, evidence, title_override, owner, kind, dispatch_kind, priority, predecessors, deadline_version, ceo_minutes, ceo_date, accelerator, reserve, refs, known_issue, body, done_criterion, done_proof, goal_contract, data_pointer, source, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -346,7 +386,7 @@ function ledgerLeftAt(db: Database, id: string, version: string): string | null 
   return times.length ? times.sort().at(-1)! : null;
 }
 
-function importOnDb(db: Database, version: string): boolean {
+function importOnDb(db: Database, version: string, preview = false): boolean {
   const previous = db.query('SELECT json_hash FROM imported_versions WHERE version = ?').get(version) as { json_hash: string | null } | null;
   const path = jsonPath(version);
   if (!existsSync(path)) {
@@ -430,6 +470,7 @@ function importOnDb(db: Database, version: string): boolean {
     record(db, version, { at: new Date().toISOString(), by: item.updatedBy, id: item.id, field: 'reimport', from: current, to: incoming, released: data.released, dev: data.dev });
   }
   db.query('UPDATE imported_versions SET json_hash = ?, imported_at = ? WHERE version = ?').run(hash, new Date().toISOString(), version);
+  if (preview) return false;
   const ledgerWon = ledgerWonIds.length;
   debug.log('release.features', 'reimported', { version, changed: changed.length - added, added, ledgerWon, notReadded: leftIds.length });
   // Two separate lines: what was taken from the old build's JSON, and where the JSON differs but the ledger is newer
@@ -852,8 +893,8 @@ export function rename(oldId: string, newId: string, by: string, released = rele
   const db = open();
   try {
     const result = transaction(db, () => {
-      const oldFeature = db.query('SELECT id, title, owner, kind, created_at FROM features WHERE id = ?').get(fromId) as
-        { id: string; title: string; owner: string | null; kind: string | null; created_at: string } | null;
+      const oldFeature = db.query('SELECT id, title, owner, kind, created_at, maker FROM features WHERE id = ?').get(fromId) as
+        { id: string; title: string; owner: string | null; kind: string | null; created_at: string; maker: string | null } | null;
       if (!oldFeature) {
         const prior = db.query('SELECT new_id FROM feature_renames WHERE old_id = ?').get(fromId) as { new_id: string } | null;
         if (prior) throw new CliUserError(`Cell ${fromId} was already renamed → ${prior.new_id}`);
@@ -866,7 +907,7 @@ export function rename(oldId: string, newId: string, by: string, released = rele
       }
       const at = new Date().toISOString();
       const versions = (db.query('SELECT version FROM assignments WHERE feature_id = ? ORDER BY version').all(fromId) as Array<{ version: string }>).map((row) => row.version);
-      db.query('INSERT INTO features (id, title, owner, kind, created_at) VALUES (?, ?, ?, ?, ?)').run(toId, oldFeature.title, oldFeature.owner, oldFeature.kind, oldFeature.created_at);
+      db.query('INSERT INTO features (id, title, owner, kind, created_at, maker) VALUES (?, ?, ?, ?, ?, ?)').run(toId, oldFeature.title, oldFeature.owner, oldFeature.kind, oldFeature.created_at, oldFeature.maker);
       db.query('UPDATE assignments SET feature_id = ?, updated_at = ?, updated_by = ? WHERE feature_id = ?').run(toId, at, by, fromId);
       db.query('UPDATE events SET feature_id = ? WHERE feature_id = ?').run(toId, fromId);
       db.query('UPDATE evidence SET feature_id = ? WHERE feature_id = ?').run(toId, fromId);
@@ -953,13 +994,60 @@ export function cellOwners(ids: readonly string[], root: string = releaseLedgerR
   } finally { db?.close(); }
 }
 
+/** When each of these cells was first written down, on any board. A ledger that cannot be read knows none. */
+export function cellsMadeAt(ids: readonly string[], root: string = releaseLedgerRoot()): Map<string, string> {
+  const path = join(root, 'release', 'features.sqlite');
+  if (!ids.length || !existsSync(path)) return new Map();
+  let db: Database | undefined;
+  try {
+    db = new Database(path, { readonly: true, strict: true });
+    db.exec('PRAGMA busy_timeout = 250');
+    const ask = db.query('SELECT created_at FROM features WHERE id = ?');
+    return new Map(ids.flatMap(id => { const r = ask.get(id) as { created_at: string | null } | null; return r?.created_at ? [[id, r.created_at] as const] : []; }));
+  } catch (error) {
+    debug.log('release.checklist', 'cells-made-at-read-failed', { message: String(error) }, { level: 'warn' });
+    return new Map();
+  } finally { db?.close(); }
+}
+
+/** What these cells ask for on their newest board: the text, the done-when and the core claims. A cell whose words cannot be read is left out. */
+export function cellAsks(ids: readonly string[], root: string = releaseLedgerRoot()): Map<string, { body: string; claims: string[] }> {
+  const path = join(root, 'release', 'features.sqlite'), out = new Map<string, { body: string; claims: string[] }>();
+  if (!ids.length || !existsSync(path)) return out;
+  let db: Database | undefined;
+  try {
+    db = new Database(path, { readonly: true, strict: true });
+    db.exec('PRAGMA busy_timeout = 250');
+    const ask = db.query('SELECT body, done_criterion AS done, goal_contract AS contract FROM assignments WHERE feature_id = ? ORDER BY updated_at DESC LIMIT 1');
+    for (const id of ids) {
+      const row = ask.get(id) as { body: string | null; done: string | null; contract: string | null } | null;
+      if (!row) continue;
+      const core = row.contract ? (JSON.parse(row.contract) as { core?: { claim?: unknown }[] }).core ?? [] : [];
+      out.set(id, { body: row.body ?? '', claims: [...(row.done ? [row.done] : []), ...core.map(c => String(c?.claim ?? ''))] });
+    }
+  } catch (error) {
+    debug.log('release.checklist', 'cell-asks-read-failed', { message: String(error) }, { level: 'warn' });
+  } finally { db?.close(); }
+  return out;
+}
+
 /** Versions of the requested cells, in the same newest-first order as history(). */
 export function historyVersions(ids: readonly string[]): Map<string, string[]> {
   const out = new Map<string, string[]>();
   if (!ids.length) return out;
-  importLegacyAll();
-  const db = open();
+  const root = releaseLedgerRoot(), path = join(root, 'release', 'features.sqlite');
+  // Never migrate or import into the shared ledger during a placement read. Replay pending imports on a private snapshot.
+  let db = existsSync(path) ? new Database(path, { readonly: true, strict: true }) : open(root, true);
   try {
+    const versions = anotherHouse(root) ? [] : legacyVersions();
+    const hashes = versions.length ? new Map((db.query('SELECT version, json_hash FROM imported_versions').all() as Array<{ version: string; json_hash: string | null }>).map(row => [row.version, row.json_hash])) : new Map<string, string | null>();
+    if (versions.some(version => hashes.get(version) !== jsonHash(readFileSync(jsonPath(version))))) {
+      const copy = Database.deserialize(db.serialize(), { strict: true });
+      db.close();
+      db = copy;
+      db.exec('PRAGMA foreign_keys = ON');
+      for (const version of versions) importOnDb(db, version, true);
+    }
     const rows = db.query('SELECT feature_id, version FROM events WHERE feature_id IN (SELECT value FROM json_each(?)) ORDER BY at DESC, seq DESC')
       .all(JSON.stringify([...new Set(ids)])) as Array<{ feature_id: string; version: string }>;
     for (const row of rows) {
@@ -1004,6 +1092,53 @@ export function trails(ids: readonly string[], root?: string): Map<string, { wri
         if (row.field === 'writer') { const w = to && typeof to === 'object' ? (to as { seat?: unknown }).seat : null; if (typeof w === 'string' && !t.writers.includes(w)) t.writers.push(w); continue; }
         const s = seat(to)?.split('/')[0]?.trim();
         if (s && !t.claimants.includes(s)) t.claimants.push(s);
+      }
+    }
+  } finally { db.close(); }
+  return out;
+}
+
+/** The words a seat that acts as OP begins its own reading of a cell with (`eln butler read`). Any other line it writes is no reading. */
+export const OP_READING_MARK = '[op-reading] ';
+
+export interface JudgeHistoryMark {
+  takenBack?: { readonly at: string; readonly by: string; readonly from: string; readonly to: string; readonly reason?: string };
+  opReading?: { readonly at: string; readonly by: string; readonly text: string };
+}
+
+/** Batch-read across all versions: latest green/done -> non-green take-back and latest OP evidence reading per cell. */
+export function judgeHistoryMarks(ids: readonly string[], root?: string): Map<string, JudgeHistoryMark> {
+  const out = new Map<string, JudgeHistoryMark>();
+  const want = [...new Set(ids)];
+  if (!want.length) return out;
+  importLegacyAll();
+  const db = open(root);
+  try {
+    for (let i = 0; i < want.length; i += 400) {
+      const chunk = want.slice(i, i + 400);
+      const rows = db.query(`SELECT * FROM events WHERE feature_id IN (${chunk.map(() => '?').join(',')}) AND field IN ('status', 'evidence', 'evidence.add') ORDER BY at, seq`).all(...chunk) as EventRow[];
+      for (const row of rows) {
+        const entry = out.get(row.feature_id) ?? {};
+        out.set(row.feature_id, entry);
+        if (row.field === 'status') {
+          const from = decode(row.from);
+          const to = decode(row.to);
+          const by = (row.by ?? '').trim();
+          if ((from === 'green' || from === 'done') && to !== 'green' && to !== 'done' && by && by.toUpperCase() !== 'JUDGE-BUTLER') {
+            entry.takenBack = { at: row.at, by, from: String(from), to: String(to), ...(row.reason ? { reason: row.reason } : {}) };
+          }
+          continue;
+        }
+        if ((row.field === 'evidence' || row.field === 'evidence.add') && isOpFaceSeat(row.by)) {
+          const from = decode(row.from);
+          const to = decode(row.to);
+          const raw = row.field === 'evidence.add'
+            ? (typeof to === 'string' ? to.trim() : '')
+            : (typeof to === 'string' ? (typeof from === 'string' && to.startsWith(from) ? to.slice(from.length).trim() : to.trim()) : '');
+          if (raw.startsWith(OP_READING_MARK)) {
+            entry.opReading = { at: row.at, by: row.by.trim().toUpperCase(), text: raw };
+          }
+        }
       }
     }
   } finally { db.close(); }

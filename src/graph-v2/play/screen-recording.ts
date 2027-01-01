@@ -141,6 +141,12 @@ export function screenActionProvider(recordings: readonly ScreenRecording[], sta
   };
 }
 
+/** The first picture of a recorded run, for a Play in which no step showed the screen. Nothing runs for it. */
+export function screenPreviewOutput(node: string, rec?: ScreenRecording): PlayOutput[] {
+  return rec && !recordingProblem(rec) ? [{ kind: 'design', node, contract: SCREEN_ACTION_CONTRACT,
+    title: `${node} · ${PLAN_PREVIEW_LABEL}`, body: `data:image/jpeg;base64,${rec.frames[0]}` }] : [];
+}
+
 /** Read a stored recordings sidecar (`<store>/play/<graph>.screen.json` — a JSON list). Throws on a malformed row. */
 export function parseScreenRecordings(text: string): ScreenRecording[] {
   const raw: unknown = JSON.parse(text);

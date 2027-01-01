@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PUBLIC-NEW-FILES-SEEN-BEFORE-CUT": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Cut preparation lists new public candidates absent from the previous release marker, gates unreviewed src/rtcu and apps/desktop files without blocking the cut, surfaces corrupt markers, and gitignores temporary gate tsconfig files."
+    }
+  }
+}

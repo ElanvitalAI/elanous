@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-IMAGE-CHECKLIST": {
+      "expect": "green",
+      "greenSince": "SPOT-IMAGE-CHECKLIST",
+      "reason": "Bake checks the readiness checklist and login files before promotion, rejecting failed candidates and keeping the prior family image."
+    }
+  }
+}

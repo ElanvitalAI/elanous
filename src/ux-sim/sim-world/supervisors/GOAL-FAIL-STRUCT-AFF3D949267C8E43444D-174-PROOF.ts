@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { failures } from "../../../kit/failure-inbox/index.js";
 import { loadReadinessPolicy } from "../../../kit/host-readiness/index.js";
 import { sweepReadiness } from "../../../kit/host-readiness/live.js";
+import { brainProbe, liveApply } from "../../../kit/host-readiness/normalize.js";
 import { brainLoginProbe, CODEX_LEASE_REMOTE_DIR } from "../../../secret/codex-cli-mirror.js";
 import type { SimWorldScenario } from "../types.js";
 
@@ -40,6 +41,33 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const expected = "Selected Codex mirror lease: ready (local check only); native account equivalence and active users not verified.";
     if (rows[0]?.evidence !== expected) return { ok: false, diff: `Expected ${expected}; got ${rows[0]?.evidence ?? "no evidence"}` };
     recorder.event("lease-evidence", { count: rows[0]?.count, evidence: rows[0]?.evidence });
+    for (const enabled of [true, false]) {
+      const root = join(universeRoot, enabled ? "repair-enabled" : "repair-disabled");
+      const worker = join(root, "worker"), lease = join(worker, CODEX_LEASE_REMOTE_DIR), tools = join(worker, "bin");
+      mkdirSync(join(worker, ".codex"), { recursive: true });
+      mkdirSync(join(lease, "codex-default"), { recursive: true });
+      mkdirSync(tools, { recursive: true });
+      writeFileSync(join(tools, "codex"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      writeFileSync(join(worker, ".codex", "auth.json"), "{}\n");
+      writeFileSync(join(lease, "auth.json"), JSON.stringify({ providers: { "openai-codex": { source: "mirror", tokens, lease: { kind: "oauth", provider: "codex", leaseId: "synthetic", owner: "owner", issuedAt: now, expiresAt: now + 3600000 } } } }));
+      writeFileSync(join(lease, "codex-default", "auth.json"), JSON.stringify({ auth_mode: "chatgpt", tokens: { access_token: "synthetic" } }));
+      const eligible = { ...host, state: "active" as const };
+      const env = { ...process.env, HOME: worker, SHELL: "/bin/sh", CODEX_HOME: join(lease, "codex-default"), ELANOUS_CODEX_ACCOUNT: "", PATH: `${tools}:${process.env.PATH}` };
+      const ssh = async (_host: string, script: string) => {
+        const command = script.includes("M=$(node -e") ? script : `printf 'os=Linux\\nepoch=${Math.floor(now / 1000)}\\ntailnet=ok\\n'; ${brainLoginProbe}; ${brainProbe(eligible)}`;
+        const out = spawnSync("sh", ["-c", command], { encoding: "utf8", env });
+        return { status: out.status, startMs: now, endMs: now, stderr: out.stderr, stdout: out.stdout };
+      };
+      const policy = loadReadinessPolicy();
+      const apply = liveApply(policy, ssh, worker, root);
+      const repeat = () => sweepReadiness({ inboxRoot: root, policy, done: null, hosts: [eligible], now: () => new Date(now), writeRows: written => written.length, ssh, ...(enabled ? { apply } : {}) });
+      await repeat();
+      await repeat();
+      const observed = failures(root).filter(row => row.ref === eligible.host && row.line.includes("native Codex login present"));
+      if (enabled && observed.length !== 0) return { ok: false, diff: `Repair enabled: expected 0 native Codex login failure rows; observed ${observed.length}, counts ${observed.map(row => row.count).join(",")}` };
+      if (!enabled && (observed.length !== 1 || observed[0]?.count !== 2)) return { ok: false, diff: `Repair disabled: expected 1 native Codex login failure row with count 2; observed ${observed.length}, counts ${observed.map(row => row.count).join(",")}` };
+      recorder.event("recurrence", { enabled, rows: observed.length, counts: observed.map(row => row.count) });
+    }
     return { ok: true };
   },
 }];

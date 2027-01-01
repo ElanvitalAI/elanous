@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65688-PROOF": {
+      "expect": "green",
+      "reason": "The release simulation reads the cut node from its graph and rejects missing transitions.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

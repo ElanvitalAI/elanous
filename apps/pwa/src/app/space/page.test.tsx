@@ -278,8 +278,8 @@ test('MARKET-CORE-GOAL-TAB: opens Goal tab, runs one-line goals through TA graph
     return key ? (el as unknown as Record<string, Record<string, unknown>>)[key] : undefined;
   };
   const setFieldValue = (el: HTMLInputElement | HTMLSelectElement, value: string) => {
-    const onChange = reactPropsOf(el)?.onChange as ((ev: { target: { value: string } }) => void) | undefined;
-    if (onChange) onChange({ target: { value } });
+    const onChange = reactPropsOf(el)?.onChange as ((ev: { target: { value: string }; currentTarget: { value: string }; nativeEvent: Event }) => void) | undefined;
+    if (onChange) onChange({ target: { value }, currentTarget: { value }, nativeEvent: new window.Event('change') as unknown as Event });
     else el.dispatchEvent(new window.Event('change', { bubbles: true }));
   };
   const submitForm = (form: HTMLFormElement) => {

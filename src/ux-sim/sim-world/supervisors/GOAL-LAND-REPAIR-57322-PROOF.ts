@@ -22,12 +22,25 @@ function runFocusedCleanupTest(testTmp: string, cwd: string): void {
   } finally { rmSync(testTmp, { recursive: true, force: true }); }
 }
 
+function runFocusedCleanupTestObserved(testTmp: string, cwd: string): { status: number | null; stdout: string; stderr: string } {
+  mkdirSync(testTmp, { recursive: true });
+  try {
+    const test = spawnSync(process.execPath, ['test', resolve(import.meta.dir, 'CLEAN-UP-YIELDS-TO-THE-INSTALL.test.ts')], {
+      cwd, env: { ...process.env, TMPDIR: testTmp, TMP: testTmp, TEMP: testTmp }, encoding: 'utf8', timeout: 120_000,
+    });
+    return { status: test.status, stdout: test.stdout, stderr: test.stderr };
+  } finally { rmSync(testTmp, { recursive: true, force: true }); }
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-LAND-REPAIR-57322-PROOF',
   title: 'Cleanup recovery and landing reads the repaired head review',
   async run(ctx) {
     // The merge commit is the authoritative record of #57322's added assertions.
     const testSource = readFileSync(resolve(import.meta.dir, '../../../cli/self-update.test.ts'), 'utf8');
+    const baselineCommit = 'b12872dfabfdc5684fa01f30e2c890be1c15f7dc';
+    const baseline = spawnSync('git', ['show', `${baselineCommit}:src/cli/self-update.test.ts`], { encoding: 'utf8' });
+    assert.equal(baseline.status, 0, `#57322 assertion baseline unavailable: ${baseline.stderr || baseline.error || ''}`);
     const originalTest = `  test('does not delete interrupted deletion folders when the daemon version is unknown', () => {
     const root = mkdtempSync(join(tmpdir(), 'elanous-prune-interrupted-'));
     const interrupted = join(root, '.deleting-old-copy');
@@ -38,7 +51,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       expect(existsSync(interrupted)).toBe(true);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });`;
+    assert.ok(baseline.stdout.includes(originalTest), '#57322 baseline assertion missing');
     assert.ok(testSource.includes(originalTest), '#57322 original test changed');
+    assert.equal(testSource.match(/test\('does not delete interrupted deletion folders when the daemon version is unknown'/g)?.length, 1,
+      '#57322 original assertion duplicated');
     const testTmp = join(ctx.universeRoot, 'cleanup-test-tmp');
     const failureRoot = join(ctx.universeRoot, 'cleanup-test-failure');
     const failedTmp = join(failureRoot, 'cleanup-test-tmp');
@@ -52,7 +68,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const retry = await existing[0]!.run({ ...ctx, universeRoot: failureRoot });
       assert.equal(retry.ok, true, JSON.stringify(retry));
     } finally { rmSync(failureRoot, { recursive: true, force: true }); }
-    runFocusedCleanupTest(testTmp, ctx.universeRoot);
+    const focused = runFocusedCleanupTestObserved(testTmp, ctx.universeRoot);
+    assert.equal(focused.status, 0, `C1 focused test failed: ${focused.stderr || focused.stdout}`);
+    assert.match(`${focused.stdout}\n${focused.stderr}`, /3 pass\s+0 fail/, 'C1 focused test did not report all assertions passing');
     const cleanup = await existing[0]!.run(ctx);
     assert.equal(cleanup.ok, true, JSON.stringify(cleanup));
     const root = join(ctx.universeRoot, 'landing-57322');
@@ -75,6 +93,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         reviewer: model, model, reviewed: true, verdict, must: verdict === 'fail' ? ['cleanup remains broken'] : [], securityFindings: [] }).ok, true);
     }
     assert.deepEqual(readLandReviewLive(root, 57322, head), { verdict: 'warn', securityFindings: [] });
+    assert.notEqual(readLandReviewLive(root, 57322, head)?.verdict, 'fail', 'repaired head review must not fail');
     assert.equal(readLandReviewLive(root, 57322, 'f'.repeat(40)), null);
     const hold = createLiveReviewHold({ stateRoot: root, configRoot: root, accept: r => acceptReviewRecord(r).ok,
       carries: () => ({ same: false, unmeasured: false, reason: 'different-head' }) });

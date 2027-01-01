@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-WSL-KEEPS-OWN-UBUNTU": {
+      "expect": "green",
+      "greenSince": "2026-12-30 WIN-WSL-KEEPS-OWN-UBUNTU",
+      "reason": "An Ubuntu the setup did not install gets no new user, no other default user and no installation over it when id or the list fails, when it opens as root or as Kim.Lee; wsl.conf keeps its lines and one copy."
+    }
+  }
+}

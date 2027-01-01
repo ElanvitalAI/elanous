@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: EXCEL-FINDS-WHAT-IS-WRONG
+    module: src/ux-sim/sim-world/desktop/excel-finds-what-is-wrong.ts

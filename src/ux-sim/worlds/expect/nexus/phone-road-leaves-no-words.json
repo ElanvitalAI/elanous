@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/PHONE-ROAD-LEAVES-NO-WORDS": {
+      "expect": "green",
+      "greenSince": "PHONE-ROAD-LEAVES-NO-WORDS",
+      "reason": "Share, Saved, quick texts, actions, notices and event rules are opened with taken and refused input; no word of the person is in a log line. The chat itself and attachments are not walked."
+    }
+  }
+}

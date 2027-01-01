@@ -7,6 +7,8 @@
 //   S4 (12-21 gate host) the official pregate guard missing → out of pregate (OFFICIAL_GUARD_MISSING) · other lanes unchanged · restored → back
 //   S5 the root fix: the REAL spot catch-up (scripts/res/spot-actuator.sh version · catchupArg from the shipped spot policy) on a fresh
 //      identity-less worker (fake ssh = a shell in that worker's HOME) sets the policy commit identity → the next probe admits it
+//   S6 the version line jumps (0.4.33 is followed by 0.5.1): a server one release away, installed before or after the HQ, keeps the hand lane;
+//      one release more, or a line that no jump joins, stays out
 //   M1 mutation: the contract taken away (null) → the S1 host would enter release-prepare — the gate, not luck, holds it
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
@@ -24,6 +26,7 @@ function machine(root: string, guardFiles: readonly string[]): { home: string; c
   const co = join(home, 'source', 'elanous-agent'); mkdirSync(co, { recursive: true });
   const env = { ...process.env, HOME: home, GIT_CONFIG_GLOBAL: join(home, '.gitconfig'), GIT_CONFIG_NOSYSTEM: '1' };
   spawnSync('git', ['init', '-q', co], { env });
+  spawnSync('git', ['-C', co, 'remote', 'add', 'origin', 'https://example.invalid/repo.git'], { env });
   const bin = join(home, '.bun', 'bin'); mkdirSync(bin, { recursive: true });
   for (const f of guardFiles) { mkdirSync(dirname(join(home, f)), { recursive: true }); writeFileSync(join(home, f), ''); }
   // The probe checks tool presence. Keep the simulated worker independent of the runner's PATH.
@@ -33,12 +36,13 @@ function machine(root: string, guardFiles: readonly string[]): { home: string; c
   return { home, co, eln };
 }
 
-function measure(m: { home: string }, policy: ReadinessPolicy, maxPatchLag: number): ReadinessHostFact {
+function measure(m: { home: string }, policy: ReadinessPolicy, maxPatchLag: number, hqVersion = HQ_VERSION): ReadinessHostFact {
   // system PATH only — this machine's own installed elanous must not answer for the sandbox host
   const env = { NODE_ENV: 'test' as const, PATH: '/usr/bin:/bin', HOME: m.home, GIT_CONFIG_GLOBAL: join(m.home, '.gitconfig'), GIT_CONFIG_NOSYSTEM: '1', LANG: 'C' };
   const out = spawnSync('sh', ['-c', probeScript(policy)], { env, encoding: 'utf8' });
   const j = judgeReadiness({ ...parseProbe(out.stdout), root_free_kb: '209715200', tailnet_name: 'ok', unheld: 'ok',
-    gate_role: 'ok', gate_mirror: 'ok', pty_spawn: 'ok', impl_role: 'ok', worker_identity: 'ok' }, policy, 0, null, { hqVersion: HQ_VERSION, maxPatchLag });
+    // the mirror's main is one second old: its age is GATE-MIRROR-MAIN-IS-FRESH's question, not this scene's
+    gate_role: 'ok', gate_mirror: 'ok', gate_mirror_main: 'a'.repeat(40), gate_mirror_main_epoch: '1000', gate_mirror_now: '1001', pty_spawn: 'ok', impl_role: 'ok', worker_identity: 'ok' }, policy, 0, null, { hqVersion, maxPatchLag, mirrorMaxMainAgeS: loadReadinessContract().mirrorMaxMainAgeS });
   return { host: 'spot-sim', readiness: { verdict: j.verdict, at: new Date().toISOString(), failed: j.failed, passed: j.passed } };
 }
 
@@ -74,7 +78,9 @@ export function resourceReadinessScene(root: string) {
     JSON.stringify({ gitIdentity: offer.gitIdentity, aptPackages: [] })], { encoding: 'utf8', env: { ...process.env, HOME: hqHome, PATH: `${stub}:${process.env.PATH ?? ''}` }, timeout: 60_000 }); // 출처: R-TST36 장면 한도(fake ssh 즉답)
   const after = measure(w, policy, contract.maxPatchLag);
   const s5 = { actuator: act.status, out: `${act.stdout}${act.stderr}`.slice(-300), before: lanes(before)['release-prepare'], after: lanes(after)['release-prepare'], identity: offer.gitIdentity ?? null };
-  return { s1: lanes(s1), s2: lanes(s2), s3: lanes(s3), s4: lanes(s4), s4back: lanes(s4back), s5, mutant, rows: { s1: s1.readiness, s2: s2.readiness, s3: s3.readiness } };
+  const hand = (hq: string, server: string) => { m.eln(server); return lanes(measure(m, policy, contract.maxPatchLag, hq))['hand-placement']; };
+  const s6 = { atCut: hand('0.5.1', '0.4.34-dev.0'), behind: hand('0.5.2-dev.0', '0.4.34-dev.0'), ahead: hand('0.4.34-dev.0', '0.5.2-dev.0'), tooOld: hand('0.5.2-dev.0', '0.4.33'), otherLine: hand('0.6.1-dev.0', '0.5.2') };
+  return { s1: lanes(s1), s2: lanes(s2), s3: lanes(s3), s4: lanes(s4), s4back: lanes(s4back), s5, s6, mutant, rows: { s1: s1.readiness, s2: s2.readiness, s3: s3.readiness } };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
@@ -94,6 +100,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         [`S4 other lanes admitted: ${JSON.stringify(r.s4)}`, Object.entries(r.s4).every(([l, v]) => l === 'pregate' || v === null)],
         [`S4 guard restored → pregate admitted: ${r.s4back.pregate}`, r.s4back.pregate === null],
         [`S5 real catch-up sets the identity: rc ${r.s5.actuator} · before ${r.s5.before} · after ${r.s5.after} · ${r.s5.out}`, r.s5.actuator === 0 && !!r.s5.before?.includes('git_identity') && r.s5.after === null && !!r.s5.identity],
+        [`S6 at the jump of the line a server one release away works on: ${JSON.stringify(r.s6)}`, r.s6.atCut === null && r.s6.behind === null && r.s6.ahead === null],
+        [`S6 further away or on a line no jump joins, it is held: ${JSON.stringify(r.s6)}`, !!r.s6.tooOld?.includes('eln_version') && !!r.s6.otherLine?.includes('eln_version')],
         [`M1 contract removed → the fleet lane admits the S1 host: ${r.mutant}`, r.mutant === null],
       ];
       const bad = want.filter(([, ok]) => !ok).map(([d]) => d);

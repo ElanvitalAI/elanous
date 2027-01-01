@@ -1,4 +1,4 @@
-// DESKTOP-ELAN-STAGE — the stage reducer over the real KD run (real4 · 170 organ-event@1 lines, 12-03 15:58–16:13 UTC) and
+// DESKTOP-ELAN-STAGE — the stage reducer over the real demo run (real4 · 170 organ-event@1 lines, 12-03 15:58–16:13 UTC) and
 // synthetic lines for what that run never did (scale-out · Pod down · autopsy · a burst). Literal expectations (rule 11): the
 // policy below is a literal of its own, not the YAML, so a YAML edit cannot move these numbers.
 import { describe, expect, test } from 'bun:test';

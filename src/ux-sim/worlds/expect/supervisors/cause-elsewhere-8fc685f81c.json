@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-8FC685F81C": {
+      "expect": "green",
+      "greenSince": "2027-01-01 CAUSE-ELSEWHERE-8FC685F81C",
+      "reason": "The raw graph uses id and type and the production-runner notes repair fixture passes on main."
+    },
+    "supervisors/GOAL-LAND-REPAIR-67331-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01 GOAL-LAND-REPAIR-67331-PROOF",
+      "reason": "The repaired release notes path passes through the registered production-runner fixture with main's graph shape."
+    }
+  }
+}

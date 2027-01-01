@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63337-PROOF": {
+      "expect": "green",
+      "reason": "The live talk hides the keys page and preserves filtered names.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

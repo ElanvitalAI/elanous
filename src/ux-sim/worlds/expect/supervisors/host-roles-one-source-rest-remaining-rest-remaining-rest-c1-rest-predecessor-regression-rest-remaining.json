@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOST-ROLES-ONE-SOURCE-REST-REMAINING-REST-REMAINING-REST-C1-REST-PREDECESSOR-REGRESSION-REST-REMAINING": {
+      "expect": "green",
+      "reason": "Migration marker and fresh host registry role removal",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

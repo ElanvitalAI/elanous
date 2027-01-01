@@ -42,6 +42,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       ];
       let available = hosts;
       const h = harness({ reviews: [] });
+      delete h.deps.cpuMs; // the real count of this process
       const gh = h.deps.gh;
       h.deps.gh = (args, timeout) => {
         if (args[0] === 'pr' && args.includes('--json')) {
@@ -78,11 +79,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.match(prompt, /neighboringProof/);
       assert.equal(returned[0]?.reviewed, true);
       assert.equal(sent.some(s => /own-account.*(?:token|password)|\.credentials|\.claude|\.codex/u.test(s)), false);
-      const cpu = h.emitted.find(row => row.event === 'review.context-cpu');
-      assert.equal(cpu?.data.pr, '5601');
+      // The cost of the preparation stands on the review's own `start` row: a review adds no event of its own for evidence.
+      const start = h.emitted.find(row => row.event === 'start')?.data;
+      assert.equal(start?.pr, '5601');
+      assert.ok(Number.isFinite(start?.contextCpuMs) && Number(start?.contextCpuMs) > 0, 'the preparation has no CPU number');
+      assert.ok(start?.contextHost, 'the preparation names no host');
       available = [hosts[0]!];
       assert.equal(await run(), 0); assert.equal(localRuns, 1); assert.equal(releaseCount, 1);
-      ctx.recorder.event('remote-first', { remoteRuns, localRuns, releaseCount, result: returned[0]?.reviewed, cpu: cpu?.data });
+      ctx.recorder.event('remote-first', { remoteRuns, localRuns, releaseCount, result: returned[0]?.reviewed, cpuMs: start?.contextCpuMs });
       return { ok: true };
     } catch (error) { return simWorldFailure(error instanceof Error ? (error.stack ?? error.message).replace(/\n/g, ' | ') : String(error), 'remote-first preparation'); }
     finally { if (prev === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = prev; }

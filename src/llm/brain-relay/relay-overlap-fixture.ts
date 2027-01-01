@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { policiesDir } from '../../kit/ops-values/reader.js';
 import type { LLMMessage, LLMStreamEvent } from '../types';
 import { _resetRelayClientForTest, makeHqRelayProvider, RelayFailure } from './client';
+import { liveRelayPolicy } from './policy';
 import { generationProof, provesGeneration, readAllPeers, writeCurrentGen, writePeerInfo } from './resident';
 
 export const TOKEN = 'sim-relay-token-overlap-test';
@@ -28,6 +29,7 @@ export function freePort(): Promise<number> {
 export function makePack(dir: string, maxSessions = 2) { // 출처: #53159 RELAY-OVERLAP-HANDOVER test pack default capacity
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'catalog.yaml'), readFileSync(join(policiesDir(), 'llm/catalog.yaml'), 'utf8'));
+  const turnTimeoutSec = liveRelayPolicy().policy.turnTimeoutSec;
   writeFileSync(
     join(dir, 'mix.yaml'),
     [
@@ -37,7 +39,7 @@ export function makePack(dir: string, maxSessions = 2) { // 출처: #53159 RELAY
       '  order: [claude]',
       '  queue_wait_sec: 0',
       '  full_retry_sec: 1',
-      '  turn_timeout_sec: 30',
+      `  turn_timeout_sec: ${turnTimeoutSec}`,
       '  tool_result_wait_sec: 30',
       '  cooldown_sec: 60',
       '  per_capsule_max: 2',

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RELEASE-NIGHT-ALARMS-OWN-SLOT": {
+      "expect": "green",
+      "reason": "Synthetic release-night trigger and graph execution under a saturated ordinary queue.",
+      "greenSince": "SCENE-AUTHOR-0F0FA0141F5DAC785481747C"
+    }
+  }
+}

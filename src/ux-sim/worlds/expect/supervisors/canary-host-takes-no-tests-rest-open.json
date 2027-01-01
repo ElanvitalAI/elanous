@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CANARY-HOST-TAKES-NO-TESTS-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "CANARY-HOST-TAKES-NO-TESTS-REST-OPEN",
+      "reason": "The placement time governs expiry and grid carry refuses a newly held host before starting work."
+    }
+  }
+}

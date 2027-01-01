@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FAIL-CLOSE-SAYS-WHY": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "An unrelated merged PR needs an explanation preserved in the failure, while an already linked repair does not."
+    }
+  }
+}

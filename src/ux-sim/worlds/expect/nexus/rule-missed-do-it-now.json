@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/RULE-MISSED-DO-IT-NOW": {
+      "expect": "green",
+      "greenSince": "RULE-MISSED-DO-IT-NOW",
+      "reason": "The owner entry retries late and unanswered events through the real runner and approval door."
+    }
+  }
+}

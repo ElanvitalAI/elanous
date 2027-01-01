@@ -1,0 +1,13 @@
+id: files.who-holds
+title: Find which programs hold a file
+kind: read
+input:
+  type: object
+  required: [path]
+  properties:
+    path:
+      type: string
+      minLength: 1
+  additionalProperties: false
+run:
+  ps: scripts/win-actions/files-who-holds.ps1

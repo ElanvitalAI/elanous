@@ -1,3 +1,4 @@
+import { isSound, savedCall, SavedNotHere, SavedProblem, saveThing, type SavedPiece, type SaveInput } from './saved-client';
 import type { SharedPayload } from './share-target-store';
 
 type ScrapKind = 'text' | 'web' | 'x' | 'youtube' | 'voice' | 'video' | 'photo';
@@ -14,7 +15,7 @@ function urlKind(value: string): ScrapKind {
   return 'web';
 }
 
-function sharedUrl(payload: SharedPayload): string | null {
+export function sharedUrl(payload: SharedPayload): string | null {
   const explicit = payload.url.trim();
   if (explicit) {
     try {
@@ -49,6 +50,50 @@ async function responseJson(response: Response, label: string): Promise<Record<s
   return value as Record<string, unknown>;
 }
 
+const PICTURE = /\.(png|jpe?g|webp|gif)$/i;
+/** A phone may hand a picture over without saying what it is; its name says it. */
+const asPicture = (file: File): File => {
+  const end = file.type ? null : PICTURE.exec(file.name)?.[1]?.toLowerCase();
+  return end ? new File([file], file.name, { type: `image/${end === 'jpg' ? 'jpeg' : end}` }) : file;
+};
+
+/** SAVED-THINGS — a person's own computer keeps it in 갈무리. `rest` = the files 갈무리 cannot hold yet (video, a kind of picture or
+ *  sound it does not read): they go the members' way below. null = this server keeps nothing for its owner, so everything goes that way. */
+async function keepHere(payload: SharedPayload, options: Parameters<typeof saveSharedScraps>[1], request: ShareFetch): Promise<{ result: ShareScrapResult; rest: ReadonlySet<number> } | null> {
+  if (!options.daemonToken) return null;
+  const config = { baseUrl: options.baseUrl, token: options.daemonToken };
+  try { await savedCall(config, '?limit=1', {}, request); } catch { return null; }
+  const result: ShareScrapResult = { saved: [], failed: [] }, rest = new Set<number>(), url = sharedUrl(payload), explicit = sharedUrl({ ...payload, text: '' });
+  const words = [payload.title, payload.text, ...(explicit ? [] : [payload.url])].map((part) => part.trim()).filter(Boolean).join('\n\n');
+  const parts: [string, string, SaveInput, number?][] = [
+    ...(url ? [['url', '링크', { address: url, title: payload.title.trim() || undefined, quote: payload.text.replace(url, '').trim() || undefined, door: 'share' }] as [string, string, SaveInput]] : words ? [['text', '텍스트', { text: words, door: 'share' }] as [string, string, SaveInput]] : []),
+    ...payload.files.map((file, index) => [`file:${index}`, file.name || `파일 ${index + 1}`, { file: asPicture(file), door: 'share' }, index] as [string, string, SaveInput, number]),
+  ];
+  if (!parts.length) throw new Error('공유 내용이 비었습니다.');
+  for (const [key, label, input, index] of parts) {
+    if (options.completedKeys?.has(key)) continue;
+    if (input.file && !/^(?:image|text)\//.test(input.file.type) && !/\.(?:txt|md)$/i.test(input.file.name) && !isSound(input.file)) {
+      if (mediaKind(input.file)) rest.add(index!); else result.failed.push(`${label}: 지원하지 않는 파일 형식입니다.`);
+      continue;
+    }
+    try {
+      const { thing } = await saveThing(config, input, request);
+      await options.onSaved?.(key, { id: thing.id, kind: thing.kind === 'video' ? 'youtube' : thing.kind === 'picture' ? 'photo' : thing.kind === 'sound' ? 'voice' : thing.kind === 'note' ? 'text' : thing.kind === 'x' ? 'x' : 'web', raw: { ...(thing.address ? { url: thing.address } : {}) } });
+      result.saved.push(label);
+    } catch (error) { if (error instanceof SavedNotHere) return null; if (index !== undefined && error instanceof SavedProblem && ['not-a-picture', 'not-a-sound'].includes(error.why)) { rest.add(index); continue; } result.failed.push(`${label}: ${error instanceof Error ? error.message : String(error)}`); }
+  }
+  return { result, rest };
+}
+
+/** The one just kept, asked for again by its id (a reload, a second try). */
+export async function keptHere(options: { baseUrl: string; daemonToken?: string; fetcher?: ShareFetch }, id: string): Promise<SavedScrapReceipt | null> {
+  if (!options.daemonToken) return null;
+  try {
+    const { thing } = await savedCall<{ thing: SavedPiece }>({ baseUrl: options.baseUrl, token: options.daemonToken }, `/thing?id=${encodeURIComponent(id)}`, {}, options.fetcher);
+    return thing.address ? { id: thing.id, kind: thing.kind === 'video' ? 'youtube' : thing.kind === 'x' ? 'x' : 'web', raw: { url: thing.address, text: thing.title } } : null;
+  } catch { return null; }
+}
+
 /** Browser member cookie identifies the owner; never send memberId in the scrap body. */
 export async function saveSharedScraps(
   payload: SharedPayload,
@@ -56,6 +101,9 @@ export async function saveSharedScraps(
 ): Promise<ShareScrapResult> {
   const request = options.fetcher ?? fetch;
   const base = new URL(options.baseUrl || window.location.origin);
+  const here = await keepHere(payload, options, request);
+  if (here && !here.rest.size) return here.result;
+  const left = (index: number): boolean => !here || here.rest.has(index);
   let members: Record<string, unknown>;
   try {
     const membersResponse = await request(new URL('/v1/members', base), { credentials: 'include' });
@@ -66,11 +114,11 @@ export async function saveSharedScraps(
   const member = members.member as { id?: unknown } | undefined;
   const appSlot = members.appSlot as { appSlug?: unknown } | undefined;
   if (typeof member?.id !== 'string') throw new ScrapsUnavailableError('회원 세션을 확인할 수 없습니다.');
-  if (payload.files.some((file) => mediaKind(file) !== null)
+  if (payload.files.some((file, index) => left(index) && mediaKind(file) !== null)
     && (!options.daemonToken || typeof appSlot?.appSlug !== 'string')) {
     throw new ScrapsUnavailableError('미디어 업로드 인증이 준비되지 않았습니다.');
   }
-  const result: ShareScrapResult = { saved: [], failed: [] };
+  const result: ShareScrapResult = here?.result ?? { saved: [], failed: [] };
   const post = async (key: string, kind: ScrapKind, raw: ScrapRaw, label: string): Promise<void> => {
     if (options.completedKeys?.has(key)) return;
     try {
@@ -78,7 +126,7 @@ export async function saveSharedScraps(
         method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json', 'Idempotency-Key': `${payload.id}:${key}` },
         body: JSON.stringify({ kind, source: 'pwa', raw }),
       });
-      if ([401, 404, 405, 503].includes(response.status)) throw new ScrapsUnavailableError(`스크랩 저장 경로가 준비되지 않았습니다 (${response.status}).`);
+      if ([401, 404, 405, 503].includes(response.status)) throw new ScrapsUnavailableError(`갈무리할 곳이 준비되지 않았습니다 (${response.status}).`);
       const saved = await responseJson(response, label);
       if (typeof saved.id !== 'string' || !saved.id) throw new Error(`${label} 저장 ID가 없습니다.`);
       await options.onSaved?.(key, { id: saved.id, kind, raw });
@@ -97,16 +145,17 @@ export async function saveSharedScraps(
     catch { return false; }
   }));
   const linkText = hasAdditionalUrl ? payload.title.trim() : text;
-  if (url) await post('url', urlKind(url), { url, ...(linkText ? { text: linkText } : {}) }, '링크');
-  else if (text) await post('text', 'text', { text }, '텍스트');
-  if (hasAdditionalUrl) {
+  // The link and the words are in 갈무리 already when it keeps things here.
+  if (url && !here) await post('url', urlKind(url), { url, ...(linkText ? { text: linkText } : {}) }, '링크');
+  else if (text && !here) await post('text', 'text', { text }, '텍스트');
+  if (hasAdditionalUrl && !here) {
     const additionalText = [payload.text, ...(explicitHttpUrl ? [] : [payload.url])].map((part) => part.trim()).filter(Boolean).join('\n\n');
     await post('text', 'text', { text: additionalText }, '추가 링크가 있는 텍스트');
   }
   for (const [index, file] of payload.files.entries()) {
     const label = file.name || `파일 ${index + 1}`;
     const key = `file:${index}`;
-    if (options.completedKeys?.has(key)) continue;
+    if (options.completedKeys?.has(key) || !left(index)) continue;
     if (file.type.startsWith('text/') || /\.(?:txt|md)$/i.test(file.name)) {
       await post(key, 'text', { text: await file.text() }, label);
       continue;

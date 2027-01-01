@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/TERMINAL-LOG-SCAN-BOUNDED": {
+      "expect": "green",
+      "reason": "The activity poll excludes old frames, uses a bounded timestamp index and responds over HTTP with more than a million log rows.",
+      "greenSince": "2026-12-30 SCENE-AUTHOR-9562BFB38CBC619121CCB860"
+    }
+  }
+}

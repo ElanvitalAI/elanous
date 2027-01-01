@@ -43,7 +43,7 @@ export function raiseCrownDigestCard(stateRoot: string, items: readonly CrownDig
     scqa: { s: 'CEO 원문을 소화했습니다', c: '승인된 초안만 버스에 게시합니다', q: '이 초안을 게시합니까?', a: '표시된 초안을 승인하거나 거절합니다' },
     options: [
       { key: 'a', label: '승인', consequence: '표시된 초안을 버스에 게시' },
-      { key: 'b', label: '거절', consequence: '게시하지 않음' },
+      { key: 'b', label: '거절', consequence: '게시하지 않음', refuses: true },
     ],
     recommendation: { option: 'a', why: '원문과 초안을 확인한 뒤 승인합니다' },
     raisedBy: { agent: 'COS' }, refs: [ref, ...items.map(i => `bus:${i.sourceId}`)], pendingQuestion: payload,

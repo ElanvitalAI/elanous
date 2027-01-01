@@ -1,0 +1,18 @@
+# Repeated failures: the lead has grouped them by cause; one worker finds the cause of each group and a second one, in a conversation of its own, checks it.
+# Read-only bodies: they answer with text, and only a confirmed cause becomes a goal of the fleet (src/kit/failure-inbox/captain.ts).
+# A worker is asked again there, with the reason, so the union itself never retries.
+apiVersion: elanous/v1
+kind: Union
+metadata: { name: failure-repair, version: 1, open: [/spec/bodies], fixed: [/spec/output, /spec/budgets, /spec/topology/map/maxShards] }
+spec:
+  goal: Replaced by the round.
+  scope: { paths: [.], risk: low }
+  bodies:
+    elan: { needs: { verbs: [research], level: L1, brain: deep }, only: [subagent] }
+    checker: { needs: { verbs: [verify], level: L2a, brain: deep }, only: [subagent] }
+  topology:
+    pattern: orchestrator-workers
+    map: { body: elan, over: { items: [replaced by the groups] }, shardSize: 1, maxShards: 60, prompt: "{shard}" }
+    reduce: { body: checker, strategy: concat }
+  failure: { retry: 0, ladderUp: 0 }
+  output: { kind: report }

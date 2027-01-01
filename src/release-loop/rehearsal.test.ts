@@ -84,12 +84,15 @@ function publicExportLeakCheckout(fileName: string, exclude: string[] = [], incl
   mkdirSync(join(checkout, 'scripts'));
   mkdirSync(join(checkout, 'src', 'util'), { recursive: true });
   mkdirSync(join(checkout, 'src', 'ux-sim'), { recursive: true });
+  mkdirSync(join(checkout, 'src', 'kit'), { recursive: true });
   writeFileSync(join(checkout, 'release', 'public-export.yaml'), `include: [${JSON.stringify(include)}]\nexclude: ${JSON.stringify(exclude)}\nreplace: {}\n`);
   writeFileSync(join(checkout, relativePath), `private ${mark} value\n`);
   copyFileSync(resolve(import.meta.dir, '../..', 'scripts', 'public-export.ts'), join(checkout, 'scripts', 'public-export.ts'));
   symlinkSync(resolve(import.meta.dir, '../..', 'scripts', 'skill-boundary.ts'), join(checkout, 'scripts', 'skill-boundary.ts'));
   symlinkSync(resolve(import.meta.dir, '../..', 'src', 'util', 'spawn-sync-output.ts'), join(checkout, 'src', 'util', 'spawn-sync-output.ts'));
   symlinkSync(resolve(import.meta.dir, '../..', 'src', 'ux-sim', 'secret-canary.ts'), join(checkout, 'src', 'ux-sim', 'secret-canary.ts'));
+  symlinkSync(resolve(import.meta.dir, '../..', 'src', 'kit', 'customer-name-guard'), join(checkout, 'src', 'kit', 'customer-name-guard'), 'dir');
+  symlinkSync(resolve(import.meta.dir, '../..', 'src', 'closed-folder.ts'), join(checkout, 'src', 'closed-folder.ts'));
   symlinkSync(resolve(import.meta.dir, '../..', 'node_modules'), join(checkout, 'node_modules'), 'dir');
   spawnSync('git', ['init', '-q'], { cwd: checkout });
   spawnSync('git', ['add', 'release/public-export.yaml', relativePath], { cwd: checkout });
@@ -412,6 +415,8 @@ test('a gate launch with no JSON appends its cause to an already created empty e
   setElanousConfigDir(root);
   process.env.PATH = `${bin}:${priorPath}`;
   h.deps.hardGate = undefined;
+  h.deps.hardGateIdentity = () => null;
+  h.deps.hardGateGraphPins = () => null;
   try {
     await runRehearsalTick({ ledgerRoot: root, checkout, apply: true }, h.deps);
     const result = stamp(root, 'hard-5h');
@@ -437,6 +442,8 @@ test('stdout-only gate error and ID-less regression leave their verdict in evide
       setElanousConfigDir(root);
       process.env.PATH = `${bin}:${priorPath}`;
       h.deps.hardGate = undefined;
+      h.deps.hardGateIdentity = () => null;
+      h.deps.hardGateGraphPins = () => null;
       h.deps.git = args => ({ rc: 0, stdout: args[0] === 'rev-parse' ? 'a'.repeat(40) : '' });
       await runRehearsalTick({ ledgerRoot: root, checkout, apply: true }, h.deps);
       const result = stamp(root, 'hard-5h');

@@ -15,8 +15,22 @@ import { runPlay, type SessionUpdate } from './WeavePlayControl';
 import {
   activeSet, canvasStatusOf, changedWith, continueRequest, designOutputView, elanSimUnlinked, edgeRowsSorted, INVARIANT_LABELS, liveEditDraft, OUTPUT_TAB_LABEL,
   outputTabs, passRateText, pickOutputTab, resultOf, setDiffLines, setYaml, tabOf, terminalWorkbenchCell, webSandboxFrame, type LiveEditDraft, type OutputTab, type WeavePlaySession,
-  liveRunGate, screenActionBadgeOf, SCREEN_ACTION_BADGE_LABEL,
+  liveRunGate, screenActionBadgeOf, SCREEN_ACTION_BADGE_LABEL, failedPlaySteps,
 } from './weave-play-model';
+
+export function WeavePlayFailures({ steps, selection }: { steps: PlayResult['steps']; selection?: { node: string } | null }) {
+  const [selected, setSelected] = useState<string | null>(null);
+  useEffect(() => { if (selection) setSelected(selection.node); }, [selection]);
+  const failures = failedPlaySteps(steps);
+  const current = failures.find(failure => failure.node === selected);
+  if (!failures.length) return null;
+  return <section aria-label="Failed steps" data-el="weave.play.failures">
+    <h3 className="font-semibold">Failed steps</h3>
+    {failures.map(failure => <button key={failure.node} type="button" data-el="weave.play.failure"
+      className="mr-2 text-red-700 underline" onClick={() => setSelected(failure.node)}>{failure.node}</button>)}
+    {current && <p data-el="weave.play.failure.reason">{current.reason ?? 'No error was recorded.'}</p>}
+  </section>;
+}
 
 /** WEAVE-PLAY-OUTPUT-TERMINAL — ANSI stripped · monospace · last N lines (policy) · [전체]. The Workbench terminal cell
  *  renders the same `terminalWorkbenchCell` adapter. */
@@ -24,7 +38,7 @@ export function TerminalOutput({ output }: { output: PlayOutput }) {
   const [expanded, setExpanded] = useState(false);
   const { view } = terminalWorkbenchCell(output, WEAVE_PLAY_OUTPUT_POLICY.terminalTailLines, expanded);
   return <div data-el="weave.play.output.terminal.cell">
-    {view.hidden > 0 && <div className="text-[10px] text-muted-foreground">{view.hidden} lines hidden · Last {view.lines.length} lines</div>}
+    {view.hidden > 0 && <div className="text-[11px] text-muted-foreground">{view.hidden} lines hidden · Last {view.lines.length} lines</div>}
     <pre data-el="weave.play.output.terminal" data-empty={view.empty ? 'true' : undefined} className="max-h-48 overflow-auto rounded bg-black p-2 font-mono text-[11px] whitespace-pre text-green-200">{expanded ? view.full : view.lines.join('\n')}</pre>
     {view.canExpand && <button type="button" data-el="weave.play.output.terminal.full" aria-expanded={expanded}
       className="mt-1 text-[11px] underline" onClick={() => setExpanded((v) => !v)}>{expanded ? 'Last ' + WEAVE_PLAY_OUTPUT_POLICY.terminalTailLines + ' lines' : 'All'}</button>}
@@ -99,9 +113,9 @@ function ScreenActionGate({ output }: { output: PlayOutput }) {
   const gate = liveRunGate(badge);
   return <>
     <span data-el="weave.play.output.screen-action.badge" data-badge={badge} title="증명으로 세지 않음"
-      className="ml-1 rounded-full bg-sky-500/15 px-1.5 py-px text-[10px] font-semibold">{SCREEN_ACTION_BADGE_LABEL[badge]}</span>
+      className="ml-1 rounded-full bg-sky-500/15 px-1.5 py-px text-[11px] font-semibold">{SCREEN_ACTION_BADGE_LABEL[badge]}</span>
     <button type="button" disabled={gate.locked} title={gate.reason} data-el="weave.play.output.screen-action.live"
-      className="ml-1 rounded border border-border px-1.5 py-px text-[10px] disabled:opacity-50">live 실행 · {gate.reason}</button>
+      className="ml-1 rounded border border-border px-1.5 py-px text-[11px] disabled:opacity-50">live 실행 · {gate.reason}</button>
   </>;
 }
 
@@ -118,7 +132,7 @@ export function WeavePlayOutputs({ outputs, graph = null }: { outputs: readonly 
       {outputs.filter((o) => tabOf(o) === tab).map((o, i) => <div key={`${o.node}-${i}`}>
         <div className="mb-0.5 text-[11px] text-muted-foreground">{o.title} · <span className="font-mono">{o.node}</span>{o.contract ? ` · ${o.contract}` : ''}
           {elanSimUnlinked(graph, o.node) && <span data-el="weave.play.output.elan-sim-unlinked" title="엘란·기관 노드는 엘란 시뮬이 돌립니다(M2) — M0 은 가정 세트 스텁 출력"
-            className="ml-1 rounded-full bg-amber-500/15 px-1.5 py-px text-[10px] font-semibold text-amber-800 dark:text-amber-300">엘란 시뮬 미연결</span>}
+            className="ml-1 rounded-full bg-amber-500/15 px-1.5 py-px text-[11px] font-semibold text-amber-800 dark:text-amber-300">엘란 시뮬 미연결</span>}
           <ScreenActionGate output={o} /></div>
         <OutputBody output={o} />
       </div>)}
@@ -164,12 +178,13 @@ function NewKey({ onAdd, disabled }: { onAdd: (key: string) => void; disabled: b
   </span>;
 }
 
-export function WeavePlayPanel({ session, client, graph, onSession, onStatus }: {
+export function WeavePlayPanel({ session, client, graph, onSession, onStatus, failureSelection }: {
   session: WeavePlaySession;
   client: WeavePlayClient;
   graph: CanvasGraph | null;
   onSession: SessionUpdate;
   onStatus: (status: Record<string, NodeRunStatus> | undefined) => void;
+  failureSelection?: { node: string } | null;
 }): React.ReactNode {
   const result = resultOf(session.phase);
   const phase = session.phase;
@@ -274,6 +289,7 @@ export function WeavePlayPanel({ session, client, graph, onSession, onStatus }: 
         <h3 className="mb-1 font-semibold">출력{session.shown ? <> · 엣지 플레이 <span className="font-mono">{session.shown.playId}</span>{' '}
           <button type="button" data-el="weave.play.show-main" onClick={showMain} className="underline">본 플레이로</button></> : ''}</h3>
         {shown.advice && <p role="note" className="mb-2 text-sm">{shown.advice}</p>}
+        <WeavePlayFailures key={shown.playId} steps={shown.steps} selection={failureSelection} />
         <WeavePlayOutputs outputs={shown.outputs} graph={graph} />
       </div>
       {result && result.status === 'paused' && draft && !session.shown && <div className="min-w-[16rem] flex-1">

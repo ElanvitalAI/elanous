@@ -237,6 +237,8 @@ export type { PluginTaskContribution } from './task-types.js';
 
 export interface PluginManifest extends Partial<CapabilityDiscoveryMetadata> {
   studio?: StudioDeclaration;
+  /** Raw declarations are validated by the installer before publication. */
+  studioActions?: unknown;
   id: string;
   name: string;
   version: string;
@@ -408,6 +410,7 @@ export function parsePluginManifest(
     ...(description ? { description } : {}),
     ...(discovery ?? {}),
     ...(studio ? { studio } : {}),
+    ...(studio && (raw.actions !== undefined || extension.actions !== undefined) ? { studioActions: raw.actions !== undefined && extension.actions !== undefined ? null : raw.actions !== undefined ? raw.actions : extension.actions } : {}),
     main,
     activationEvents,
     contributes,
@@ -426,7 +429,7 @@ function objectOrEmpty(value: unknown, label: string): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-function parseElanousExtension(value: unknown): { contributes: Record<string, unknown>; capabilities?: unknown; requires?: unknown; studio?: unknown } {
+function parseElanousExtension(value: unknown): { contributes: Record<string, unknown>; capabilities?: unknown; requires?: unknown; studio?: unknown; actions?: unknown } {
   const extensions = objectOrEmpty(value, 'extensions');
   const extension = objectOrEmpty(extensions['ai.elanous'], 'extensions["ai.elanous"]');
   const contributes = objectOrEmpty(extension.contributes, 'extensions["ai.elanous"].contributes');
@@ -439,6 +442,7 @@ function parseElanousExtension(value: unknown): { contributes: Record<string, un
     capabilities: extension.capabilities,
     requires: extension.requires,
     studio: extension.studio,
+    actions: extension.actions,
   };
 }
 

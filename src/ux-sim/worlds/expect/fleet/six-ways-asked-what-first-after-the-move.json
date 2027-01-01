@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ASKED-WHAT-FIRST-AFTER-THE-MOVE": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The fictional comparison through the shipped entry tests the school's address-proof dependency returning to the office and an out-of-hours visit being judged false. The actual subscription comparison is recorded separately and may be not measured."
+    }
+  }
+}

@@ -9,7 +9,7 @@ import { snapshotPath } from '../../../kit/gh-governor/open-pr-snapshot.js';
 import { systemDoor, systemTakes, trainPolicyReader, resolveCars } from '../../../land-graph/train/live.js';
 import { droppedHeadOf, parseQueueDrops, queueDropFile, queueDropReader, dropQueueLine } from '../../../land-graph/train/queue-drop.js';
 import { regateRepairs } from '../../../land-graph/train/regate-repair.js';
-import { fileQueueStore } from '../../../land-graph/train/queue.js';
+import { fileQueueStore, landTrainQueuePath } from '../../../land-graph/train/queue.js';
 import { landOwned } from '../../../land-graph/train/system-share.js';
 import { world, serve } from './canary-doors.js';
 import { OpsValueStore } from '../../../kit/ops-values/store.js';
@@ -40,6 +40,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     const output: string[] = [], cli = new Command('land');
     registerLandTrainCommand(cli, { paths: () => paths, print: line => output.push(line) });
     await cli.parseAsync(['train', 'takes', `${pr}@${head.slice(0, 12)}`], { from: 'user' });
+    // The maker hears of it at the first question and not again; the running train hands it on.
+    await cli.parseAsync(['train', 'takes', `${pr}@${head.slice(0, 12)}`], { from: 'user' });
+    const told = landTrainQueuePath(stateRoot), toldRows = readFileSync(queueDropFile(told), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    assert.deepEqual(toldRows.map(r => [r.pr, r.head, r.by, r.why]), [[pr, head, 'TRAIN', reason]], 'one row for the head');
+    const letters: string[] = [];
+    await regateRepairs(stateRoot, told, fileQueueStore(told), () => {}, Date.now, { owner: () => 'TC', send: async (owner, rs) => { letters.push(`${owner} #${rs[0]!.pr} ${rs[0]!.cls}`); } }).flush();
+    assert.deepEqual(letters, [`TC #${pr} ${reason}`], 'the maker is told once');
     const result = await landOwned({ systemSharePct: () => 0, proofOnly: () => systemDoor(paths, { pr, head }, current).proof, ledger: row => rows.push(row), land: async () => { merges++; return { landed: true, detail: 'merged' }; } },
       { pr, head, files: files.map(f => f.path), changedLines: 1, priorRefusals: 0, receipt: 'sim' } as never, { main: head, commit: head, checks: 'sim' } as never);
     const resolved = await resolveCars([pr], paths, w.deps);
@@ -143,8 +150,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
     return !a && !b ? { ok: true } : simWorldFailure(JSON.stringify({ a, b }));
   } },
   { id: 'PROOF-ONLY-UNREAD', title: 'What is not known stops nobody', async run() {
-    assert.equal(proofFacts('/missing', 'a'.repeat(40), { number: 1, headRefOid: 'a'.repeat(40), title: 'CODE-1', files: [] }), null);
-    assert.ok(proofFacts('/missing', 'a'.repeat(40), { number: 1, headRefOid: 'a'.repeat(40), title: 'CODE-1', body: '', files: [] }));
+    assert.equal(proofFacts('/missing', 'a'.repeat(40), { number: 1, headRefOid: 'a'.repeat(40), title: 'CODE-1', files: [] }, facts), null);
+    assert.ok(proofFacts('/missing', 'a'.repeat(40), { number: 1, headRefOid: 'a'.repeat(40), title: 'CODE-1', body: '', files: [] }, facts));
     const results = [proofOnly([], facts), proofOnly(files, { ...facts, cells: [] }), proofOnly(files, { ...facts, names: [], cells: [] })];
     return results.every(r => r === null) ? { ok: true } : simWorldFailure(JSON.stringify(results));
   } },

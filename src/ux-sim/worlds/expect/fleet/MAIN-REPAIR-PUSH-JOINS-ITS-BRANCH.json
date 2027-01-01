@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/MAIN-REPAIR-PUSH-JOINS-ITS-BRANCH": {
+      "expect": "green",
+      "greenSince": "2026-12-28 MAIN-REPAIR-PUSH-JOINS-ITS-BRANCH",
+      "reason": "Finished repairs preserve earlier branches and work."
+    }
+  }
+}

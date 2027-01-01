@@ -1,0 +1,52 @@
+{
+  "maxBlockBytes": 8192,
+  "cloudRequest": {
+    "names": ["cloud", "클라우드", "gcp", "google cloud", "구글 클라우드", "구글클라우드", "aws", "아마존 웹 서비스", "아마존웹서비스", "에이더블유에스", "azure", "애저", "vercel", "버셀", "cloudflare", "클라우드플레어"],
+    "negations": ["without cloud", "no cloud", "not cloud", "without the cloud", "클라우드 말고", "클라우드 없이", "클라우드 제외", "클라우드 사용하지", "클라우드 쓰지"],
+    "outsideAccess": ["put it on a server", "deploy.{0,40}server", "server deployment", "access.{0,60}outside", "outside.{0,60}access", "open.{0,60}outside", "서버.{0,30}(?:배포|올려|설치)", "외부.{0,30}(?:접속|접근|열)", "(?:접속|접근).{0,30}외부"],
+    "offer": "Outside access would require a reachable network address and appropriate security settings, which can be arranged if you choose."
+  },
+  "stageCards": {
+    "assumptions": [
+      "system-design-baseline-01",
+      "system-design-scale-levels-01",
+      "system-design-data-model-01"
+    ],
+    "architecture": [
+      "system-design-baseline-01",
+      "system-design-scale-levels-01",
+      "system-design-data-model-01"
+    ],
+    "file-plan": [
+      "system-design-baseline-01",
+      "system-design-scale-levels-01",
+      "system-design-data-model-01"
+    ]
+  },
+  "conditionalCards": [
+    {
+      "pattern": "순간\\s*폭주|오픈\\s*(?:직후|시간|런)|opening\\s*rush|traffic\\s*spike",
+      "stages": [
+        "assumptions",
+        "architecture",
+        "file-plan"
+      ],
+      "cards": [
+        "component-queue",
+        "component-cache"
+      ]
+    },
+    {
+      "pattern": "(?=.*(?:선착순|예매|ticket|seat))(?=.*(?:순간\\s*폭주|오픈|개장|opening|rush|traffic\\s*spike))",
+      "stages": [
+        "assumptions",
+        "architecture",
+        "file-plan"
+      ],
+      "cards": [
+        "cache-cold-start-01",
+        "hold-with-expiry-01"
+      ]
+    }
+  ]
+}

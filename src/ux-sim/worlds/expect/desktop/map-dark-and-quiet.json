@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/MAP-DARK-AND-QUIET": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "MAP-DARK-AND-QUIET: the shipped chat map uses the app-owned light/dark palette, Korean-first names with original-name fallback, and repaints when page theme changes."
+    }
+  }
+}

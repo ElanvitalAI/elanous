@@ -1,7 +1,7 @@
 schema: 1
 world: supervisors
 scenarios:
-  - id: HARNESS-ASK-PATH-INFLATION
+  - id: HARNESS-ASK-PATH-INFLATION-SUPERVISORS
     module: src/ux-sim/sim-world/supervisors/harness-ask-path-inflation.ts
   - id: HARNESS-ASK-PATH-INFLATION-EDGES
     module: src/ux-sim/sim-world/supervisors/harness-ask-path-inflation.ts

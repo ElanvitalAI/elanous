@@ -4,7 +4,7 @@ import { liveGoalBrief } from '../op-phase/goal-live.js';
 import type { VoiceLlm } from '../../loop-agent/runtime.js';
 import { join } from 'node:path';
 import type { PaneRow, RegistryWorkerRow } from './discovery.js';
-import { appendJsonl, fileReceipt, missingOrgansPath, pickOutcomesPath, writeContractFile, type ElanOrganDeps } from './index.js';
+import { appendJsonl, fileReceipt, missingOrgansPath, pickOutcomesPath, residentVersionDriftMetric, writeContractFile, type ElanOrganDeps } from './index.js';
 
 /** The judge LLM of `model`: an ACP ref (`agy:…` · `claude:…`) runs on the vendor's ACP CLI (llm.ts getProvider) · anything else is
  *  a uses.yaml loop-voice grade or a route id (role-llm agentVoiceLlm — the same pacing · pay conditions · fallbacks inside the
@@ -62,6 +62,7 @@ export function liveElanOrganDeps(agentId: string, stateRoot: string, existence:
       },
     },
     build: liveBuildFacts,
+    versionDrift: (_component, build) => residentVersionDriftMetric(stateRoot, build),
     // ELAN-DECISION-TEMPLATE — an owner the judge names must be a liaison-map actor (an address with a body to hand it to).
     owners: () => {
       const { loadLiaisonMap } = require('../liaison/index.js') as typeof import('../liaison/index.js');

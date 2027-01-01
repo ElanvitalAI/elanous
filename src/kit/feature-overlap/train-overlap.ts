@@ -87,7 +87,7 @@ export type TrainSnapshot = Pick<LiveOverlapOpts, 'gitSnapshot'> & {
 };
 
 /** HOT-FILE-SPLIT-FROM-OVERLAP: the map this tick computed (or why it could not be read) → the heat ledger · split events ·
- *  the split refactor cell (kit/feature-overlap/hot-split.ts · receipts in logs.db). Never throws into the tick. */
+ *  a row for each hot file, never a cell (kit/feature-overlap/hot-split.ts · receipts in logs.db). Never throws into the tick. */
 export function hotSplit(stateRoot: string, policy: OverlapPolicy, map: OverlapMap | Error, version: string | null, nowMs: number): void {
   try {
     const live = require('../../kit/feature-overlap/live.js') as typeof import('../../kit/feature-overlap/live.js');

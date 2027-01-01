@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { runSimWorlds } from '../../ux-sim/sim-world/kernel.js';
+
 import { emptyGraphCapabilityRegistry, dispatchGraphContract,
   registerGraphCapabilityContract, registerGraphCapabilityProviderDeclaration } from '../capabilities.js';
 import { lowerGraphV2 } from '../../graph-v2/lower.js';
@@ -12,6 +14,17 @@ import { createSourceBuildRegistry } from './source-build.js';
 import type { InProcessHandlerContext } from '../in-process-registry.js';
 import { APP_BUILD_RICH_CONTRACTS, bindRichPlanningContext, preserveBuildFailureReasons,
   createRichSourceBuildWithApprovalRegistry, registerAppBuildRichTraversal } from './app-build-rich-traversal.js';
+
+test('the rubric retry and current interview assumptions work together', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'land-repair-65140-'));
+  try {
+    const result = await runSimWorlds({ stateRoot: root, runId: 'land-repair-65140', worldId: 'supervisors', only: 'GOAL-LAND-REPAIR-65140-PROOF', seed: 1, engine: 'both', isolate: 'inline', expectBaseFile: null });
+    expect(result.ok).toBe(true);
+    expect(result.scenarios.map(row => [row.engine, row.actual, row.verdict])).toEqual([
+      ['legacy', 'pass', 'pass'], ['graph', 'pass', 'pass'],
+    ]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}, 120_000); // source: #65140
 
 test('shipped app build registry supplies owner-bound catalog wrappers', async () => {
   const registry = createRichSourceBuildWithApprovalRegistry();
@@ -107,6 +120,23 @@ test('a source collector cannot promote a mismatched lane or private URL into pl
   expect(tampered).toMatchObject({ ok: false, outcome: 'failed' });
 });
 
+test('reflection retries do not reuse reasons after document or run changes', async () => {
+  const registry = registerAppBuildRichTraversal(emptyGraphCapabilityRegistry());
+  const run = (markdown: string, runId: string, seedRequested: boolean) => dispatchGraphContract(
+    APP_BUILD_RICH_CONTRACTS.reflection,
+    { ...context({}, { architecture: output({ architecture: { markdown, sections: {}, testStrategy: [] } }) }, 'architecture-reflection'),
+      runId, input: { ask: ASK, seedRequested }, graphInput: { ask: ASK, seedRequested } }, registry);
+  const first = await run('## context\nNo diagrams.', 'review-one', true);
+  const repeated = await run('## context\nNo diagrams.', 'review-one', false);
+  expect((first.result as { reasons: string[] }).reasons).toContain('seed-test-missing');
+  expect((repeated.result as { reasons: string[] }).reasons).not.toContain('seed-test-missing');
+  expect((repeated.result as { reasons: string[] }).reasons).toContain('diagrams: expected Mermaid blocks, observed none');
+  const changed = await run('## context\n```mermaid\ngraph TD\nA-->B\n```', 'review-one', false);
+  expect((changed.result as { reasons: string[] }).reasons).not.toContain('diagrams: expected Mermaid blocks, observed none');
+  const otherRun = await run('## context\nNo diagrams.', 'review-two', false);
+  expect((otherRun.result as { reasons: string[] }).reasons).toContain('diagrams: expected Mermaid blocks, observed none');
+}, 20_000); // source: #65140
+
 test('architecture reflection returns a bounded rework outcome for missing synthetic seed coverage', async () => {
   const registry = registerAppBuildRichTraversal(emptyGraphCapabilityRegistry());
   const sections = Object.fromEntries(['context', 'dataModel', 'api', 'sequences', 'deployment', 'security', 'tradeOffs', 'operations']
@@ -123,7 +153,8 @@ test('architecture reflection returns a bounded rework outcome for missing synth
   expect((reflected.result as { reasons: string[] }).reasons).toContain('seed-test-missing');
   const accepted = await dispatchGraphContract(APP_BUILD_RICH_CONTRACTS.reflection,
     context({}, { architecture: output({ architecture: { ...architecture, testStrategy: [{ kind: 'seed' }] } }) }, 'architecture-reflection'), registry);
-  expect(accepted.outcome).toBe('done');
+  expect(accepted.outcome).toBe('rework');
+  expect((accepted.result as { reasons: string[] }).reasons).not.toContain('seed-test-missing');
 });
 
 test('failure causes remain distinct and repair notes carry only diagnostic hashes', async () => {
@@ -410,4 +441,20 @@ test.each([
     const lastFinding = state.nodes.filter(node => node.nodeId === 'classify-verify').at(-1);
     expect(JSON.parse(String(lastFinding?.output)).result.cause).toBe('fatal');
   } finally { rmSync(failedRoot, { recursive: true, force: true }); }
+});
+
+test('reflection checks real document substance, deciding cards and only retries once', async () => {
+  const registry = registerAppBuildRichTraversal(emptyGraphCapabilityRegistry());
+  const names = ['context', 'dataModel', 'api', 'sequences', 'deployment', 'security', 'tradeOffs', 'operations'];
+  const architecture = { markdown: names.map(name => `## ${name}\n`).join('\n'), sections: Object.fromEntries(names.map(name => [name, ''])) };
+  const assumptions = { interviewSelections: { audience: 'link', storage: 'records', payments: 'no', availability: 'on' } };
+  const outputs = { assumptions: output(assumptions), architecture: output({ architecture }) };
+  const first = await dispatchGraphContract(APP_BUILD_RICH_CONTRACTS.reflection, context({}, outputs, 'architecture-reflection'), registry);
+  expect(first.outcome).toBe('rework');
+  const reasons = (first.result as { reasons: string[] }).reasons;
+  expect(reasons.some(reason => reason.startsWith('score:'))).toBe(true);
+  expect(reasons.some(reason => reason.includes('card:system-design-storage-engine-01'))).toBe(true);
+  const second = await dispatchGraphContract(APP_BUILD_RICH_CONTRACTS.reflection,
+    context({}, { ...outputs, 'architecture-reflection': first }, 'architecture-reflection'), registry);
+  expect(second).toMatchObject({ ok: true, outcome: 'done', result: { status: 'review-needed' } });
 });

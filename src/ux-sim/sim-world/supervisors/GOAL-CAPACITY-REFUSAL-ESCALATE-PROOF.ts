@@ -129,8 +129,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           write(ledger, Array.from({ length: 6 }, (_, i) => pair(i - 5)).flat());
           world.tick(1);
           await world.walk(graph);
-          equal(notices.length, 1, JSON.stringify(notices));
-          match(notices[0]!, /capacity-refusal-supply-failed:capability:userns:/);
+          deepStrictEqual(notices, []); // GUARDIAN owns its own detection: the ledger is the notification, not self-mail.
+          equal(readIncidents(io)[0]?.key, 'capacity-refusal-supply-failed:capability:userns:2026-12-16');
         } else {
           ok(Object.values(world.registry).some(r => Array.isArray(r.tags) && r.tags.includes(tag)));
         }

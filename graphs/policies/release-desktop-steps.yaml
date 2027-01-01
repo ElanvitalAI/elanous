@@ -8,10 +8,13 @@ steps:
   - { id: desktop-build, needs: [prepare], minutes: 20 }
   - { id: desktop-win-sign, needs: [prepare], minutes: 28 }
   - { id: desktop-win-feed-stage, needs: [desktop-win-sign], minutes: 1 }
-  - { id: desktop-feed-publish, needs: [publish, desktop-win-feed-stage], minutes: 2, public: true }
+  - { id: desktop-feed-publish, needs: [publish, desktop-win-feed-stage, install-parts], minutes: 2, public: true }
   - { id: desktop-mac-feed, needs: [publish, desktop-build], minutes: 3, public: true }
 # A version before this one keeps the order its cut was made with.
 early_from: 0.4.27
+# INSTALL-PART-READY-BEFORE-PUBLISH: from this version the ready folder a new Windows PC unpacks is made (16 minutes) while the release still
+# waits for its hour, and `publish` is followed by its upload alone. A cut before this version keeps its one step after `publish`.
+part_ready_from: 0.4.33
 steps_before:
   - { id: desktop-build, needs: [verify], minutes: 20 }
   - { id: desktop-win-sign, needs: [desktop-build], minutes: 10 }

@@ -64,6 +64,13 @@ export function fromVersion(state: VersionState, sha: string, floor: string | un
   return at >= 0 && at <= from;
 }
 
+/** The oldest build HQ installed that holds `fix`, counted back from the last one · null = not even the last one holds it. */
+export function oldestBuildWith(installs: readonly string[], holds: (sha: string) => boolean): string | null {
+  let found: string | null = null;
+  for (const sha of installs) { if (!holds(sha)) break; found = sha; }
+  return found;
+}
+
 /** A finished trial that delivered nothing: the cause that counts against the version, or null when every goal ended for a reason that is
  *  not the version's (the host went away, the brain is out of quota, nothing was started). An unknown cause counts. */
 export function trialFault(b: VersionWork, notVersion: (outcome: { reason: string; failureClass?: string }) => boolean): string | null {

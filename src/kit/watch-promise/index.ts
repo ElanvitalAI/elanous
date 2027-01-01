@@ -165,9 +165,13 @@ export function createWatchPromise(deps: {
       message: `I'll keep checking every ${row.every} min and tell you when it changes.` };
   }
 
-  function save(path: string, row: WatchRow, observation?: Observation) {
-    withFileLockSync(`${path}.lock`, () => {
-      writeRows(path, readRows(path).map(current => current.id === row.id ? row : current), policy.maxObservations, observation);
+  /** False = the person stopped this watch (or it is gone) since the patrol read it. Their stop stays. */
+  function save(path: string, row: WatchRow, observation?: Observation): boolean {
+    return withFileLockSync(`${path}.lock`, () => {
+      const rows = readRows(path);
+      if (!rows.some(current => current.id === row.id && current.status === 'active')) return false;
+      writeRows(path, rows.map(current => current.id === row.id ? row : current), policy.maxObservations, observation);
+      return true;
     });
   }
 
@@ -180,16 +184,19 @@ export function createWatchPromise(deps: {
     const quiet = policy.isQuiet(now);
     const commit = (path: string, row: WatchRow, observation?: Observation) => {
       if (!lock.stillHeld()) throw new Error('Watch patrol lost its lock');
-      save(path, row, observation);
+      const saved = save(path, row, observation);
+      if (!saved) debug.log('watch.promise', 'stopped-meanwhile', { id: row.id, owner: row.owner });
+      return saved;
     };
     try {
       for (const file of readdirSync(root).filter(name => name.endsWith('.jsonl'))) {
         const path = join(root, file);
-        for (const row of readRows(path)) {
-          if (row.status !== 'active') continue;
+        for (const { id } of readRows(path)) {
+          // Read again for each watch: a check of the one before may have taken long enough for a stop.
+          const row = readRows(path).find(current => current.id === id);
+          if (row?.status !== 'active') continue;
           if (!row.pending && row.until <= at) {
-            commit(path, { ...row, status: 'expired' });
-            counts.expired++;
+            if (commit(path, { ...row, status: 'expired' })) counts.expired++;
             continue;
           }
           if (quiet) continue;
@@ -210,7 +217,7 @@ export function createWatchPromise(deps: {
               digest.update('probe-failed');
             }
             const observation: Observation = { type: 'observation', id: row.id, at, matched, digest: digest.digest('hex').slice(0, 12) };
-            commit(path, row, observation);
+            if (!commit(path, row, observation)) continue;
             counts.observations.push(observation.id);
             debug.log('watch.promise', 'observation', observation);
           }
@@ -241,8 +248,7 @@ export function createWatchPromise(deps: {
             }
             delete row.pending;
             row.status = outcome === 'changed' ? 'fired' : 'handoff';
-            commit(path, { ...row, decisionId });
-            counts[row.status]++;
+            if (commit(path, { ...row, decisionId })) counts[row.status]++;
           }
         }
       }

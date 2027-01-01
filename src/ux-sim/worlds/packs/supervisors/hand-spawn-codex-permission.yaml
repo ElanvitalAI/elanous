@@ -1,4 +1,4 @@
 schema: 1
 world: supervisors
 scenarios:
-  - { id: HAND-SPAWN-CODEX-PERMISSION, module: src/ux-sim/sim-world/supervisors/hand-spawn-codex-permission.ts }
+  - { id: HAND-SPAWN-CODEX-PERMISSION-SUPERVISORS, module: src/ux-sim/sim-world/supervisors/hand-spawn-codex-permission.ts }

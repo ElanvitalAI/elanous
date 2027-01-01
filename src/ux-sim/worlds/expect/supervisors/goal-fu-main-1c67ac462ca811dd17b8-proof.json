@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-1C67AC462CA811DD17B8-PROOF": {
+      "expect": "green",
+      "reason": "Host loss is re-placed on another host and the union publishes exactly once.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

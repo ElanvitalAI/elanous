@@ -3,6 +3,8 @@ id: JUDGE-BUTLER-UNOWNED-HOLD
 agent: judge-butler
 start: '2026-12-12T00:00:00Z'
 brain: stub
+# Repeat before the unrelated 30-minute no-green alert is due.
+tick_min: 5
 ticks:
   - context:
       judge-view: &view

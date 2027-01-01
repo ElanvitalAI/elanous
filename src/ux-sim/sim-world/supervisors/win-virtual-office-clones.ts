@@ -18,8 +18,12 @@ export function officeFixture(root: string, scenario: typeof cases[number], cras
   const calls: string[][] = [], vms = new Map<string, string>(existsSync(disk) ? JSON.parse(readFileSync(disk, 'utf8')) : [['sim-base', 'base'], ['sim-unrelated', 'unrelated']]);
   const ids = new Map<string, string>(existsSync(disk + '.ids') ? JSON.parse(readFileSync(disk + '.ids', 'utf8')) : [...vms.keys()].map(name => [name, randomUUID()]));
   const persist = () => { writeFileSync(disk, JSON.stringify([...vms])); writeFileSync(disk + '.ids', JSON.stringify([...ids])); };
+  // Keep an in-process carrier mutation durable so the lock's cross-process reload cannot erase it.
+  const setId = ids.set.bind(ids);
+  ids.set = (name, id) => { setId(name, id); writeFileSync(disk + '.ids', JSON.stringify([...ids])); return ids; };
   const die = () => process.kill(process.pid, 'SIGKILL');
   let lost = false, held = scenario === 'busy', repaired = false;
+  const sharing = new Map<string, { clipboard: string; view: string }>();
   const policy = officePolicy();
   const d: OfficeDeps = {
     root, base: 'sim-base', baseSnapshot: 'sim-base-snapshot', policy,
@@ -27,15 +31,27 @@ export function officeFixture(root: string, scenario: typeof cases[number], cras
       if (held) throw Error('vm-busy');
       const lock = join(root, 'lock');
       try { mkdirSync(lock); } catch { throw Error('vm-busy'); }
+      // Other processes may have changed the fake carrier while this one waited.
+      if (existsSync(disk)) { vms.clear(); for (const [name, state] of JSON.parse(readFileSync(disk, 'utf8'))) vms.set(name, state); }
+      if (existsSync(disk + '.ids')) { ids.clear(); for (const [name, id] of JSON.parse(readFileSync(disk + '.ids', 'utf8'))) ids.set(name, id); }
       held = true; return { unlock() { held = false; rmSync(lock, { recursive: true }); } };
     },
-    freeGb: () => scenario === 'low-ram' ? 0 : 3 * policy.per_vm_gb,
+    places: { path: join(root, 'places.json') },
+    // The add scenarios grow the office to five PCs; provide that much simulated capacity.
+    freeGb: () => scenario === 'low-ram' ? 0 : 5 * policy.per_vm_gb + policy.keepFreeMb / 1024,
+    diskFreePct: () => 100,
     run(args) {
       calls.push(args);
       const [op, target] = args, vm = [...ids].find(([, id]) => id === target)?.[0] ?? target;
       if (op === 'snapshot-list') return { status: 0, stdout: JSON.stringify({ 'sim-snapshot-id': { name: 'sim-base-snapshot' } }) };
       if (op === 'snapshot' && vm === 'sim-base') throw Error('Base snapshot mutation');
+      if (op === 'list' && args[1] === '-i' && args[2] === '-j') {
+        const s = sharing.get(args[3]!) ?? { clipboard: 'on', view: 'window' };
+        return { status: 0, stdout: JSON.stringify([{ 'Miscellaneous Sharing': { 'Shared clipboard mode': s.clipboard }, 'Startup and Shutdown': { 'Startup view': s.view } }]) };
+      }
       if (op === 'list' && args[1] === '-i') return { status: 0, stdout: `ID: {${ids.get(args[2]!)}}` };
+      if (op === 'set' && args.includes('--clipboard')) return { status: 1, stdout: '', stderr: 'unrecognized option --clipboard' };
+      if (op === 'set' && args.includes('--clipboard-mode') && args.includes('--startup-view')) sharing.set(target!, { view: args[args.indexOf('--startup-view') + 1]!, clipboard: args[args.indexOf('--clipboard-mode') + 1]! });
       if (op === 'status' && crash === 'after-record') die();
       if (op === 'clone' && crash === 'before-work') die();
       if (lost) { lost = false; return { status: null, stdout: '', timedOut: true }; }
@@ -119,8 +135,8 @@ if (process.env.OFFICE_SINK === 'broken') mock.module(${JSON.stringify(join(impo
   () => ({ registerStandaloneLogSink: async () => { throw Error('synthetic log store failure'); } }));
 await import(${JSON.stringify(join(import.meta.dir, '../../../../bin/elanous.mjs'))});`);
   const args = (dir: string, action: string) => ['--test=' + join(dir, 'state'), 'win', 'office', action, '--carrier', 'sim-carrier', ...(action === 'up' ? ['--n', '3'] : [])];
-  // A user's CLI has no NODE_ENV; under `test` the product deliberately opens no log store.
-  const env: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: undefined };
+  // A user's CLI is not in test mode; under `test` the product deliberately opens no log store.
+  const env: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'development' };
   const options = (dir: string, crash = '') => ({ bin: preload, stateDir: join(dir, 'state'), cwd: join(import.meta.dir, '../../../..'), env: { ...env, OFFICE_FIXTURE: dir, OFFICE_CRASH: crash } });
   const run = (dir: string, action: string, crash = '') => spawnElanousSync(args(dir, action), { ...options(dir, crash), encoding: 'utf8', timeout: 30000 });
   // A failed setup rolls back cleanly, yet a later process still reports why, and its journal rows are queryable logs.

@@ -34,7 +34,7 @@ test('PIN-AND-MISSION-RESULT C1: a DSP row with a pin reaches the capsule batch 
     writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { [goal.id]: goal }, batches: {} }));
     writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: 'sim', paths: { local: { implement: 'capsule' }, spot: {} }, limited: {} }));
     const loaded = loadFleetConductorPolicy();
-    const policy = { ...loaded, yield: { ...loaded.yield, explorationShare: 0 } };
+    const policy = { ...loaded, yield: { ...loaded.yield, capsuleShare: 0 } }; // 출처: 내부 문서 `SIMKIT` §4 — fixture turns the capsule share off for deterministic placement (was explorationShare)
     let sent: readonly BatchGoalRow[] = [];
     const ports = basePorts({
       missionAvailable: () => missionDoorFor({ nativeLogin: false, relayCli: false, relayEnabled: false, relayUrl: null }),
@@ -58,7 +58,7 @@ test('PIN-AND-MISSION-RESULT C2: the native mission prompt names the CHILD_RESUL
     writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { [goal.id]: goal }, batches: {} }));
     writeFileSync(join(dir, 'execution.json'), JSON.stringify({ run: 'sim', paths: { local: { implement: 'mission' }, spot: {} }, limited: {} }));
     const loaded = loadFleetConductorPolicy();
-    const policy = { ...loaded, yield: { ...loaded.yield, explorationShare: 0 } };
+    const policy = { ...loaded, yield: { ...loaded.yield, capsuleShare: 0 } }; // 출처: 내부 문서 `SIMKIT` §4 — fixture turns the capsule share off for deterministic placement (was explorationShare)
     let prompt = '';
     const ports = basePorts({
       missionAvailable: () => missionDoorFor({ nativeLogin: true, relayCli: false, relayEnabled: false, relayUrl: null }),

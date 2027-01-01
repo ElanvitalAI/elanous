@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: EXCEL-SUMMARY-BY-GROUP
+    module: src/ux-sim/sim-world/desktop/excel-summary-by-group.ts

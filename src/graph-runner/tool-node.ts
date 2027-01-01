@@ -42,6 +42,8 @@ export interface GraphToolMcpInvocation {
 export type GraphToolFetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
 export interface GraphToolNodeDeps {
+  /** Replace a plugin invocation at the boundary (used by Play, never by normal runs). */
+  simulate?: (input: ExecuteGraphToolNodeInput) => Promise<InProcessHandlerResult>;
   readonly receiptRollupAfterArchive?: (day: string) => void;
   readonly fetch?: GraphToolFetch;
   readonly runBash?: WorkflowDeps['runBash'];
@@ -497,6 +499,8 @@ export async function executeGraphToolNode(input: ExecuteGraphToolNodeInput): Pr
   if (!entry || entry.core || !entry.run) {
     return { ok: false, outcome: 'fail', error: `unknown declarative tool kind '${entry?.kind ?? ''}'` };
   }
+
+  if (deps?.simulate) return deps.simulate(input);
 
   const inputs: Record<string, unknown> =
     input.nodeInput && typeof input.nodeInput === 'object' && !Array.isArray(input.nodeInput)

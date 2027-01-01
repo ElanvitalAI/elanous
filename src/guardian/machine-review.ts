@@ -8,8 +8,8 @@
 //    the reason on its registry row, the window (highest load per core, lowest free memory, from the pulse's own samples), the work it
 //    finished (fleet conductor ⊕ gate desk events), what waited for lack of room (stage-slots), and one decision.
 //    The guardian itself only adds or removes the tag of the implementation pool (host-registry.yaml host_pools) on a local machine
-//    that is in another pool (a special role with spare room), through writeHost. A local machine with roles outside the pools is a
-//    card; one with no fleet role at all is left alone. An idle spot is given back by the spot graph's own idle rule (guardian-spot-workers · fleet.idle_min): the row
+//    of the fleet that has room, whatever its other role (CEO 12-28), through writeHost. The headquarters, laptops, test machines, a
+//    machine with work of its own and one with no fleet role are left alone. An idle spot is given back by the spot graph's own idle rule (guardian-spot-workers · fleet.idle_min): the row
 //    names it, and a spot still idle at the next review becomes a card. An idle fixed machine is a card to OP — never a stop.
 //    The next review measures each earlier act: checks on that machine waiting longer than the line → the tag is taken back, the row
 //    says «undone: checks slower» with both numbers, and the same act is held for hold_after_undo_min.
@@ -18,10 +18,13 @@
 //          the next review undoes what made checks slower · everything else is one card to OP.
 import { closeSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import { join } from 'node:path';
+import { parse } from 'yaml';
+import { debug } from '../debug/log.js';
+import { readDiskLooks, shortOfDisk } from './disk-look.js';
 import { hostCostClass } from '../kit/resource-facts/cost-class.js';
 import { loadHostTagSchema, type HostTagSchema } from '../kit/resource-facts/host-tags.js';
 import type { HostFact } from '../kit/resource-facts/types.js';
-import { opsNumber } from '../kit/ops-values/reader.js';
+import { opsNumber, policiesDir } from '../kit/ops-values/reader.js';
 import { fileAgentMemory } from '../loop-agent/memory.js';
 import { liveRegistryFacts, writeHost, type HostRow, type HostWrite, type HostWritePlan } from '../resource-ledger/host-registry.js';
 import { resourceLedgerPath } from '../resource-ledger/resource-ledger.js';
@@ -125,6 +128,8 @@ export interface MachineReviewRow {
   reason: string;
   undo?: string;
   result?: string;
+  /** Only on a server under its disk line: what the last reading of its disk says (disk-look.ts). */
+  disk?: string;
 }
 /** Stage → what stood in its queue and how much room it had at the review (stage-slots). */
 export type WaitingSummary = Record<string, { queueDepth: number | null; room: number | null }>;
@@ -147,6 +152,8 @@ export interface MachineReviewInput {
   workMeasured?: boolean;
   registryReason: string | null;
   checkWaitMin: number | null;
+  /** Why this machine never gets implementation work, however idle it is. */
+  keepOut?: string | null;
 }
 export interface MachineReviewPolicy { reviewEveryMin: number; maxGapMin: number; idleRatio: number; checkWaitRiseMaxMin: number; holdAfterUndoMin: number; cardEveryMin: number }
 export interface MachineReviewPorts {
@@ -172,7 +179,7 @@ export function reviewMachines(now: Date, previous: MachineReviewState, input: r
   if (!Number.isFinite(ms) || ![policy.reviewEveryMin, policy.maxGapMin, policy.idleRatio, policy.checkWaitRiseMaxMin, policy.holdAfterUndoMin].every(Number.isFinite)
     || policy.reviewEveryMin <= 0 || policy.maxGapMin <= 0 || policy.idleRatio < 0 || policy.checkWaitRiseMaxMin < 0 || policy.holdAfterUndoMin < 0 || !(policy.cardEveryMin >= 0)) throw new Error('invalid machine review policy');
   if (Number.isFinite(prior) && (ms < prior || ms - prior < policy.reviewEveryMin * 60_000)) return { ran: false, state: previous };
-  const tag = schema.hostPools?.find(p => p.id === 'implementation')?.tag;
+  const pool = schema.hostPools?.find(p => p.id === 'implementation'), tag = pool?.tag;
   const role = tag?.startsWith('role:') ? tag.slice(5) : null;
   const has = (h: HostFact): boolean => !!role && ((h.roles as readonly string[] | undefined)?.includes(role) || !!h.tags?.includes(tag!));
   const pending = [...(previous.pending ?? [])], holds = { ...(previous.holds ?? {}) }, idleSpots: Record<string, string> = {}, rows: MachineReviewRow[] = [];
@@ -184,9 +191,6 @@ export function reviewMachines(now: Date, previous: MachineReviewState, input: r
     if (!ports.card(h, row)) return 'card refused';
     carded[h.host] = now.toISOString(); return 'card sent';
   };
-  // The pools other than implementation (host-registry.yaml host_pools): a machine in one of them has a special role and may lend room.
-  const otherPoolTags = (schema.hostPools ?? []).filter(p => p.tag !== tag).map(p => p.tag);
-  const inOtherPool = (h: HostFact): boolean => otherPoolTags.some(t => !!h.tags?.includes(t) || (t.startsWith('role:') && !!(h.roles as readonly string[] | undefined)?.includes(t.slice(5))));
   const ordered = [...input].sort((a, b) => hostCostClass(a.host) - hostCostClass(b.host) || a.host.host.localeCompare(b.host.host));
   for (const item of ordered) {
     const h = item.host;
@@ -219,7 +223,9 @@ export function reviewMachines(now: Date, previous: MachineReviewState, input: r
         } else { row.reason = `kept: the role added at ${act.at} did not slow checks; ${detail}; work placed=${item.work.placed} finished=${item.work.finished ?? 'unmeasured'}`; pending.splice(pending.indexOf(act), 1); }
         continue;
       }
-      if (!window.idle) continue;
+      // A local machine need not stand still to have room: it may work on implementation up to the load at which that pool takes a machine back.
+      const spare = row.cost === 'local' && !!pool && window.maxLoadPerCore !== null && window.maxLoadPerCore <= pool.returnLoad;
+      if (!window.idle && !spare) continue;
       // Without readable event files nobody knows whether a paid machine worked: no give-back and no card on that ground.
       if (row.cost !== 'local' && item.workMeasured === false) { row.decision = 'unmeasured'; row.reason = 'work unmeasured: the event files could not be read'; continue; }
       if (row.cost === 'spot') {
@@ -237,14 +243,12 @@ export function reviewMachines(now: Date, previous: MachineReviewState, input: r
         row.decision = 'replace'; row.reason = `idle fixed machine for ${policy.reviewEveryMin} min (load/core max=${window.maxLoadPerCore}); a person decides, no stop and no purchase`;
         row.result = card(live, row); continue;
       }
-      // A local machine that kept its special role and had spare room the whole window lends it — light check work does not change that.
+      // CEO 12-28: an idle server gets implementation, and the local ones are used to the most. Every local machine of the fleet takes it, whatever
+      // its other role. Left out: the headquarters, a machine without any fleet role, and the ones named in `keepOut` (laptops and test machines).
       if (!role || !tag || h.hq || has(live)) continue;
-      if (!(live.roles ?? []).length && !inOtherPool(live)) { row.reason = 'no fleet role on this machine: left alone'; continue; }
-      if (!inOtherPool(live)) {
-        // A role outside the pools is not the guardian's to give: one card with the numbers.
-        row.decision = 'add role'; row.reason = `idle for ${policy.reviewEveryMin} min (load/core max=${window.maxLoadPerCore}, free GB min=${window.minFreeMemoryGb}) with roles ${[...(live.roles ?? [])].join(',')} outside the pools; a person decides`;
-        row.result = card(live, row); continue;
-      }
+      if (item.keepOut) { row.reason = `left alone: ${item.keepOut}`; continue; }
+      if (!(live.roles ?? []).length && !live.tags?.some(t => t.startsWith('role:'))) { row.reason = 'no fleet role on this machine: left alone'; continue; }
+      if ((live.registryHealth ?? 'ready') !== 'ready') { row.reason = `left alone: the machine is ${live.registryHealth}, not ready`; continue; }
       row.decision = 'add role';
       row.reason = `spare room for ${policy.reviewEveryMin} min: load/core max=${window.maxLoadPerCore}, free GB min=${window.minFreeMemoryGb}, work placed=${item.work.placed} finished=${item.work.finished ?? 'unmeasured'}; roles ${[...(live.roles ?? [])].join(',') || '-'} have no ${role}`;
       row.undo = `remove ${tag}`;
@@ -298,6 +302,10 @@ export interface MachineReviewDeps {
   readonly waiting?: () => WaitingSummary;
   readonly post?: (key: string, to: string, body: string) => number | null;
   readonly schema?: HostTagSchema;
+  /** The machines the ledger keeps for tests or only to look at (with the machine that carries them). */
+  readonly testMachines?: () => readonly { readonly id: string; readonly carrier?: string }[];
+  /** Starts the reading of the disks of the servers that are short; it is not waited for, so the next review shows it. */
+  readonly lookAtDisks?: (hosts: readonly HostFact[]) => unknown;
 }
 
 function liveWaiting(root: string): WaitingSummary {
@@ -306,6 +314,26 @@ function liveWaiting(root: string): WaitingSummary {
     const num = (v: unknown): number | null => typeof v === 'number' && Number.isFinite(v) ? v : null;
     return Object.fromEntries(Object.entries(doc.stages ?? {}).map(([stage, s]) => [stage, { queueDepth: num(s.queueDepth), room: num(s.room) }]));
   } catch { return {}; }
+}
+
+/** Laptops, test machines, Windows machines and machines with a role of their own (guardian-idle-capacity.yaml `review_never_lent_roles`) are not
+ *  lent. When the list of test machines cannot be read, no machine is lent: a person's laptop could be among them. */
+function keptOut(root: string, deps: MachineReviewDeps): (h: HostFact) => string | null {
+  const own = (parse(readFileSync(join(policiesDir(), 'guardian-idle-capacity.yaml'), 'utf8')) as { review_never_lent_roles?: unknown }).review_never_lent_roles;
+  if (!Array.isArray(own) || !own.every(r => typeof r === 'string')) throw new Error('guardian-idle-capacity.yaml: review_never_lent_roles must be a list of roles');
+  let test: Set<string> | null = null;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const rows = (deps.testMachines ?? (() => (require('../kit/test-machines/index.js') as typeof import('../kit/test-machines/index.js')).openTestMachines({ root }).list()))();
+    test = new Set(rows.flatMap(r => [r.id, ...(r.carrier ? [r.carrier] : [])]));
+  } catch (e) { debug.log('guardian.machine-review', 'test machines not readable', { error: String(e) }); }
+  return h => {
+    if (!test) return 'the list of test machines could not be read';
+    if (test.has(h.host)) return 'a laptop or test machine';
+    if (h.tags?.some(t => t === 'os:windows' || t === 'platform:windows')) return 'a Windows machine';
+    const role = own.find(r => (h.roles as readonly string[] | undefined)?.includes(r) || h.tags?.includes(`role:${r}`));
+    return role ? `it is the ${role} machine` : null;
+  };
 }
 
 /** The guardian pulse's step: keep this pulse's samples, and once per window review every machine. The record is a section of the guardian's own state file. */
@@ -338,7 +366,8 @@ export function runMachineReview(root: string, now: Date, probes: readonly Probe
   const schema = deps.schema ?? loadHostTagSchema();
   const by = schema.guardianWriters[0] ?? 'GUARDIAN';
   const write = deps.write ?? ((w: HostWrite, guard: (row: HostRow | null) => boolean) => writeHost(w, { now, schema, ledgerPath: resourceLedgerPath(root), guard: row => guard(row) }));
-  const input = active.map(h => ({ host: h, samples: samples[h.host] ?? [], work: work[h.host]!, workMeasured, registryReason: h.note ?? null, checkWaitMin: waits.get(h.host) ?? null }));
+  const keepOut = keptOut(root, deps);
+  const input = active.map(h => ({ host: h, keepOut: keepOut(h), samples: samples[h.host] ?? [], work: work[h.host]!, workMeasured, registryReason: h.note ?? null, checkWaitMin: waits.get(h.host) ?? null }));
   let again: Map<string, HostFact> | null = null;
   const reviewed = reviewMachines(now, previous, input, schema, deps.waiting ? deps.waiting() : liveWaiting(root), policy, {
     // One second read of the registry, taken when the first row is judged: a machine that left meanwhile is not in it. The tag write
@@ -356,6 +385,11 @@ export function runMachineReview(root: string, now: Date, probes: readonly Probe
     card: (h, row) => (deps.post ?? (() => null))(`guardian-machine-review:${h.host}:${now.toISOString().slice(0, 13)}`, 'OP',
       `[수호자 · 기계 회고] ${h.host} (${row.cost}) — ${row.decision}: ${row.reason} · 일 placed=${row.work.placed} finished=${row.work.finished ?? '미측정'} · 사람 결정: 유지 / 교체 / 반납`) !== null,
   });
+  try {
+    const looks = readDiskLooks(root)?.hosts ?? {}, short = new Set(shortOfDisk(root, now, active));
+    for (const row of reviewed.state.rows) if (short.has(row.host)) row.disk = looks[row.host] ? `${looks[row.host]!.said} (read ${looks[row.host]!.at})` : 'under its disk line, not read yet';
+    if (short.size) deps.lookAtDisks?.(active);
+  } catch (e) { debug.log('guardian.disk-look', 'failed', { error: String(e) }); }
   const fresh = mem.readState() as typeof state;
   fresh.machineReview = reviewed.state; fresh.machineReviewSamples = samples; mem.writeState(fresh);
   return reviewed;

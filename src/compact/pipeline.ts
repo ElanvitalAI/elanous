@@ -16,6 +16,7 @@ import {
   recordAutoCompactFailure,
   recordAutoCompactSuccess,
 } from './auto-state.js';
+import { doneSoFar } from './done-so-far.js';
 import { runVerifyProbe } from './verify-probe.js';
 import { truncateProportional } from './truncate-proportional.js';
 import {
@@ -158,10 +159,13 @@ export async function runCompactPipeline(
           if (isHumanUserMessage(m) && i >= keepFrom) keptPositions.push(anchorCount + i);
         });
         const preservedUsers = keptPositions.map(p => layer2.messages[p]!);
+        // The steps themselves, beside the model's words about them.
+        const done = doneSoFar(messages.slice(anchorCount, effectiveSliceUntil)); // the untrimmed answers say how each step ended
+        const summaryText = done ? `${summary.summary}\n${done}` : summary.summary;
         const summaryContent =
           transferred > 0
-            ? `<context_summary>\n${summary.summary}\n${USER_BUDGET_TRANSFER_MARKER} 가장 오래된 user 메시지 ${transferred}건이 원문 예산(${budget}자) 초과로 이 요약으로 이관됐다.\n</context_summary>`
-            : `<context_summary>\n${summary.summary}\n</context_summary>`;
+            ? `<context_summary>\n${summaryText}\n${USER_BUDGET_TRANSFER_MARKER} 가장 오래된 user 메시지 ${transferred}건이 원문 예산(${budget}자) 초과로 이 요약으로 이관됐다.\n</context_summary>`
+            : `<context_summary>\n${summaryText}\n</context_summary>`;
         const summaryMsg: LLMMessage = {
           role: 'system',
           content: summaryContent,

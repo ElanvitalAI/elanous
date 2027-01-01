@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { createGraphEventBus } from '../../src/graph-runner/graph-events.js';
-import { runGraph } from '../../src/graph-runner/runner.js';
+import { decideGraphApproval, runGraph } from '../../src/graph-runner/runner.js';
 import { gateTriageShadowFromContext } from './gate-triage-node.js';
 import { runGateRepairNode as invokeGateRepairNode, validateRepairPrInspection, type GateRepairNodeDeps } from './gate-repair-node.js';
 import { readGraphContext, type GraphContext } from './node-verdict.js';
@@ -525,6 +525,7 @@ test('RLA rehearsal incident SIM-B uses release.gate.failed ARG append and same-
   let repairLandEventsConsumed = 0;
   let receiptAuditVisits = 0;
   const repairPrLifecycle: string[] = [];
+  const unrelatedPr = { number: 80422, headRefName: 'feature/unrelated', head: 'c'.repeat(40), files: ['src/unrelated.ts'] };
   const gateExecutionIds: string[] = [];
   const measuredGateShas: string[] = [];
   const triageGateExecutionIds: string[] = [];
@@ -642,6 +643,8 @@ test('RLA rehearsal incident SIM-B uses release.gate.failed ARG append and same-
           process.env.ELANOUS_STATE_DIR = root;
           resetEffectiveInstanceRoot();
           let timeout: ReturnType<typeof setTimeout> | undefined;
+          const previousTrainRunner = process.env.ELANOUS_TRAIN_RUNNER;
+          process.env.ELANOUS_TRAIN_RUNNER = '1';
           try {
             const landCode = await runPrLand({ body: 'RLA gate repair SIM-B landing.' }, {
               prodFreezeRoot: join(root, 'freeze'),
@@ -655,7 +658,7 @@ test('RLA rehearsal incident SIM-B uses release.gate.failed ARG append and same-
                 if (command === 'git' && args[0] === 'remote') return { ok: true, out: args[1] === 'get-url' ? 'https://github.com/joosung80/elanous-agent.git' : 'origin' };
                 if (command === 'git' && args[0] === 'diff') return { ok: true, out: '' };
                 if (command === 'gh' && args[0] === 'pr' && args[1] === 'view') {
-                  if (args.includes('title,headRefOid,baseRefName,mergedAt,mergeCommit')) return { ok: true, out: JSON.stringify({
+                  if (args.includes('title,body,labels,headRefOid,baseRefName,mergedAt,mergeCommit')) return { ok: true, out: JSON.stringify({
                     title: `RLA-GATE-REPAIR ${runId} 0.3.6: src/release/test.ts`, headRefOid: 'd'.repeat(40), baseRefName: 'main',
                     mergedAt: '2026-11-07T00:00:00Z', mergeCommit: { oid: 'f'.repeat(40) },
                   }) };
@@ -679,12 +682,15 @@ test('RLA rehearsal incident SIM-B uses release.gate.failed ARG append and same-
               runAndroidGate: () => true,
               runIosGate: () => true,
               runPwaGate: () => true,
-              listOpenPrs: () => [],
+              listOpenPrs: () => [unrelatedPr],
               out: { log: () => {}, error: () => {} },
               manager: {
                 findPrForBranchOutcome: () => ({ status: 'NOT_FOUND' }),
                 upsertPr: () => ({ ok: true, url: `https://github.com/joosung80/elanous-agent/pull/${prNumber}`, reused: false }),
-                mergePrOutcome: () => ({ ok: true, kind: 'merged' }),
+                mergePrOutcome: (url: string) => {
+                  expect(url).toBe(`https://github.com/joosung80/elanous-agent/pull/${prNumber}`);
+                  return { ok: true, kind: 'merged' };
+                },
               } as never,
             });
             expect(landCode).toBe(0);
@@ -694,6 +700,8 @@ test('RLA rehearsal incident SIM-B uses release.gate.failed ARG append and same-
             })]);
           } finally {
             if (timeout) clearTimeout(timeout);
+            if (previousTrainRunner === undefined) delete process.env.ELANOUS_TRAIN_RUNNER;
+            else process.env.ELANOUS_TRAIN_RUNNER = previousTrainRunner;
             if (previousStateDir === undefined) delete process.env.ELANOUS_STATE_DIR;
             else process.env.ELANOUS_STATE_DIR = previousStateDir;
             resetEffectiveInstanceRoot();
@@ -718,18 +726,19 @@ test('RLA rehearsal incident SIM-B uses release.gate.failed ARG append and same-
     }
     const recognizedCommand = [
       'version-node.ts release --no-prebuild --json',
-      'version-node.ts release --json', 'release-readiness.ts', 'traffic-node.ts traffic-cut-start', 'node-verdict.ts cutoff',
+      'version-node.ts release --json', 'release-readiness.ts', 'traffic-prep-node.ts', 'traffic-node.ts traffic-cut-start', 'node-verdict.ts cutoff',
       'checklist-gate-node.ts', 'regression-suite-node.ts', 'docs-node.ts --json', 'export-check-node.ts', 'gate-node.ts --json',
       'emergency-publish-switch-sim.ts', 'gate-file-receipt-audit-node.ts',
       'gate-triage-node.ts', 'gate-repair-node.ts',
       'traffic-node.ts traffic-gate-passed', 'mac-smoke-node.ts', 'node-verdict.ts pwa',
-      'prepare-node.ts', 'upgrade-node.ts', 'docs-node.ts --json', 'known-issues-node.ts',
+      'prepare-node.ts', 'packed-service-node.ts', 'upgrade-node.ts', 'docs-node.ts --json', 'known-issues-node.ts',
       'check-node.ts --json', 'auto-approve-node.ts', 'publish-node.ts', 'npm-publish-node.ts',
       'traffic-node.ts traffic-npm-published', 'docs-land-node.ts', 'version-node.ts dev-bump --json', 'verify-node.ts',
       'traffic-node.ts traffic-verify-complete', 'vault-note-node.ts', 'draft.ts --graph',
       'ops-upgrade-node.ts', 'traffic-node.ts traffic-failed-restore', 'cloud-elastic-node.ts approval-check',
       'cloud-elastic-node.ts join', 'cloud-elastic-node.ts leave', 'gate-cutover-switch-node.ts',
-      'pwa-formal-update-node.ts',
+      'pwa-formal-update-node.ts', 'desktop-build-node.ts', 'desktop-win-sign-node.ts',
+      'desktop-assets-upload-node.ts', 'desktop-feed-release-node.ts', 'release-outside-update-check-node.ts', 'release-showcase.ts',
     ].some((marker) => body.includes(marker));
     if (!recognizedCommand) throw new Error(`unexpected release graph command in SIM-B: ${body}`);
     if (body.includes('gate-cutover-switch-node.ts')) {
@@ -741,13 +750,21 @@ test('RLA rehearsal incident SIM-B uses release.gate.failed ARG append and same-
   try {
     mkdirSync(join(root, 'release', '0.3.5'), { recursive: true });
     await Bun.write(join(root, 'release', '0.3.5', 'release.json'), JSON.stringify({ sourceCommit: 'd'.repeat(40) }));
-    const state = await runGraph(graphPath, {
-      runId,
+    const options = {
       pinChildUniverse: true,
       input: { version: '0.3.6', previousVersion: '0.3.5' },
       eventBus: bus,
       deps: { root, runBash },
-    });
+    };
+    const afterWake = await runGraph(graphPath, { ...options, runId });
+    expect(afterWake.status).toBe('awaiting-approval');
+    expect(afterWake.pending?.nodeId).toBe('approve-win-signed-upload');
+    expect(gateVisits).toBe(2);
+    expect(repairVisits).toBe(1);
+    expect(afterWake.adaptiveGateNodeAppends).toHaveLength(1);
+    expect(afterWake.runId).toBe(runId);
+    decideGraphApproval('release-loop', runId, 'approved', 'OP', root);
+    const state = await runGraph(graphPath, { ...options, resumeRunId: runId });
     const repairNode = state.path.find((nodeId) => /^gate-repair-[a-f0-9]{12}$/.test(nodeId));
     expect(state.status).toBe('done');
     expect(state.path).toContain('gate-triage');
@@ -795,9 +812,11 @@ test('RLA rehearsal incident SIM-B uses release.gate.failed ARG append and same-
       data: { version: '0.3.6', sourceOutcome: 'fail', gate: { outcome: 'regression' }, triage: { classification: 'regression' },
         visitState: { gate: 1, gateTriage: 1 } } });
     expect(commands.some((body) => body.includes('gate-repair-node.ts'))).toBe(true);
+    expect(unrelatedPr).toEqual({ number: 80422, headRefName: 'feature/unrelated', head: 'c'.repeat(40), files: ['src/unrelated.ts'] });
     console.log(JSON.stringify({ scenario: scenario.id, status: state.status, path: state.path,
       event: events[0]?.type, appendCount: state.adaptiveGateNodeAppends?.length, gateVisits, repairVisits,
-      gateExecutionIds, mode: 'live', processRestart: false, resumeCli: false, externalPublish: false, externalCloud: false }));
+      gateExecutionIds, mode: 'live', processRestart: false, resumeCli: false, externalPublish: false, externalCloud: false,
+      unrelatedPr }));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

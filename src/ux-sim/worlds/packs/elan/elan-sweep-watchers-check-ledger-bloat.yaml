@@ -1,0 +1,5 @@
+schema: 1
+world: elan
+scenarios:
+  - id: ELAN-SWEEP-WATCHERS-CHECK-LEDGER-BLOAT
+    module: src/ux-sim/sim-world/elan/elan-sweep-watchers-check-ledger-bloat.ts

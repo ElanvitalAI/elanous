@@ -167,6 +167,11 @@ export function resolveGraphUnit(call: string, callerPath: string, cache?: Index
     const { resolveElanUnit } = require('../graph-runner/runner/elan-unit.js') as typeof import('../graph-runner/runner/elan-unit.js');
     return resolveElanUnit(call, callerPath);
   }
+  // Keep Union execution out of browser and desktop bundles until a Union call is resolved.
+  if (call.startsWith('union:')) {
+    const module = require(['..', 'graph-runner', 'runner', 'union-unit.js'].join('/')) as typeof import('../graph-runner/runner/union-unit.js');
+    return module.resolveUnionUnit(call, callerPath);
+  }
   const [id, requested] = call.split('@');
   const repo = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
   const directories = [join(dirname(callerPath), 'units'), dirname(callerPath), join(repo, 'graphs', 'units'), join(getElanousConfigDir(), 'graphs', 'units')];

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-64558-UNPROBED-CAPS-OK": {
+      "expect": "green",
+      "reason": "Unprobed capabilities report native success while WSL requirements remain explicit.",
+      "greenSince": "LAND-REPAIR-64558-1"
+    }
+  }
+}

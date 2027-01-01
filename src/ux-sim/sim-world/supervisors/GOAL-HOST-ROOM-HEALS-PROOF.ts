@@ -44,9 +44,9 @@ function world(root: string, paid = false, tags: string[] = []) {
     },
     takes: (purpose: RoutePurpose, host = 'sim-a') => { const a = eligibility(facts().find(f => f.host === host)!, purpose, undefined, { policy: null, done: null } as never, now);
       if (!a.ok && !a.why.startsWith('short of room')) throw Error(`${host} refuses ${purpose} for another reason: ${a.why}`); return a.ok; },
-    mail: () => { const m = openMsgStore(join(root, 'msg/messages.db')); try { return m.list('OP', 0, 50).map(x => x.body).join('\n'); } finally { m.close(); } },
+    mail: () => { const m = openMsgStore(join(root, 'msg/messages.db')); try { return m.list('DIRECTOR', 0, 50).map(x => x.body).join('\n'); } finally { m.close(); } },
     cases: () => failures(root).filter(f => f.by === ROOM_BY),
-    mails: () => { const m = openMsgStore(join(root, 'msg/messages.db')); try { return m.list('OP', 0, 50).length; } finally { m.close(); } } };
+    mails: () => { const m = openMsgStore(join(root, 'msg/messages.db')); try { return m.list('DIRECTOR', 0, 50).length; } finally { m.close(); } } };
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -164,9 +164,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
 
       // E5 the mail after a clean-up says what its receipt shows, not that nothing was deleted
       //    12-23 18:37: the numbers were of an earlier run, read as the new one's, and the clean-up was switched off for it. They carry their own time.
-      await k.pass(30, { free: 35, total: 242 }, { free: 200, total: 242 }, 1);
+      await k.pass(150, { free: 35, total: 242 }, { free: 200, total: 242 }, 1);
       ctx.recorder.event('room.mail', { off: w.mail(), on: k.mail() });
-      assert.ok(w.mail().includes('Nothing was deleted.') && !k.mail().includes('Nothing was deleted') && k.mail().includes('clean-up there (2026-12-22T15:00:00.000Z) removed 1 work folders'));
+      assert.ok(w.mail().includes('nothing was deleted') && !k.mail().includes('nothing was deleted') && k.mail().includes('has no result since the shortage began'));
 
       // E7 12-23 09:17: three cloud servers marked as our own were held to the line of a local Mac, and 177 landing checks waited. A cloud
       //    server is one however it is billed: 74 and 54 GB are enough, 36 is not. A machine that says nothing of a cloud keeps the higher line.

@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SIX-WAYS-QUESTIONS-WITHOUT-CODE-GO-OUT
+    module: src/ux-sim/sim-world/fleet/six-ways-questions-without-code-go-out.ts

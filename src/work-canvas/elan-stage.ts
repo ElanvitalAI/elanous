@@ -43,7 +43,7 @@ export function brainOf(line: StageLine): { route: string; model: string | null 
   const b = obj(line.brain);
   if (b && str(b.route)) return { route: b.route as string, model: str(b.model) };
   if (typeof line.brain === 'string' && line.brain) return { route: line.brain, model: null };
-  // node.progress notes of the KD driver end in «(acp:<agent> · <family>:<model>)».
+  // node.progress notes of the demo driver end in «(acp:<agent> · <family>:<model>)».
   const note = str(line.note);
   if (!note || !note.endsWith(')')) return null;
   const open = note.lastIndexOf('(');
@@ -311,8 +311,10 @@ export function reduceStage(prev: StageState, line: StageLine, policy: StagePoli
     case 'node.failed': {
       const id = elanOf(line);
       if (!id) break;
-      put(id, { status: 'failed', until: at, lastLine: cut(text, max) });
       who = id;
+      // Ended by the person's stop: nothing went wrong, and what it had said stays. The step it was at is called failed after that.
+      if (line.stopped === true || tiles[id]?.status === 'stopped') { put(id, { status: 'stopped', until: at }); break; }
+      put(id, { status: 'failed', until: at, lastLine: cut(text, max) });
       effect({ kind: 'ripple', to: id, red: true, color: policy.colors.fail });
       break;
     }

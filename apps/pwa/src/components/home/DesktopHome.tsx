@@ -18,6 +18,9 @@ import { stageHomeChatSubmit } from '@/lib/home-chat-submit';
 import { DESKTOP_MENU_TREE } from '@/lib/desktop-menu-tree';
 import { CapsuleStop } from './CapsuleStop';
 import { messagesEn as capsuleText } from '../../../../../src/expression/i18n/messages.en';
+import { PageFrame } from '@/components/shell/PageFrame';
+import { ProblemLine } from '@/components/shell/ProblemLine';
+import { useWords } from '@/lib/screen-words';
 import { StatusDot } from './StatusDot';
 import { NoticedPanel } from './NoticedPanel';
 import {
@@ -29,6 +32,7 @@ import {
   healthWarnings,
   routeHint,
   sinceLabel,
+  stepLabel,
   summaryLine,
   workingNow,
   workSession,
@@ -42,21 +46,23 @@ const HOME = DESKTOP_MENU_TREE.home;
 type HomeWithGraphUsage = HomeBody & { graphKindUsage?: { unreadable: number; error?: string; runs: { graphId: string; runId: string; kindDistribution?: { counts: Record<string, number>; other: Record<string, number> } | null; kindUsage: { total: number; hiddenDecision: { detected: boolean; branches: { from: string; to: string }[] } } }[] } };
 
 export function GraphKindUsagePanel({ usage }: { usage?: HomeWithGraphUsage['graphKindUsage'] }) {
-  if (!usage) return null;
-  return <section aria-label="Graph node kinds">
-    <h2>Graph node kinds</h2>
-    {usage.error && <p>Graph run source unavailable.</p>}
-    {usage.unreadable > 0 && <p>Some graph runs could not be read.</p>}
-    <ul>{usage.runs.map(({ graphId, runId, kindUsage, kindDistribution }) => <li key={`${graphId}/${runId}`}>
-      {graphId} / {runId}: {kindDistribution ? Object.entries(kindDistribution.counts).map(([kind, count]) => `${kind} ${count}`).join(' · ') : 'kind distribution unavailable'} · total {kindUsage.total}
-      {kindDistribution && Object.keys(kindDistribution.other).length > 0 && ` · other: ${Object.entries(kindDistribution.other).map(([kind, count]) => `${kind} ${count}`).join(', ')}`}
-      {kindUsage.hiddenDecision.detected && ` · conditional branch without decision node (${kindUsage.hiddenDecision.branches.map(branch => `${branch.from} → ${branch.to}`).join(', ')})`}
+  const t = useWords();
+  if (!usage || (!usage.error && usage.unreadable === 0 && usage.runs.length === 0)) return null;
+  return <section aria-label="Graph node kinds"><details className="text-xs text-muted-foreground">
+    <summary>{t('Graph node kinds')}</summary>
+    {usage.error && <p>{t('Graph run source unavailable.')}</p>}
+    {usage.unreadable > 0 && <p>{t('Some graph runs could not be read.')}</p>}
+    <ul className="mt-1 space-y-1">{usage.runs.map(({ graphId, runId, kindUsage, kindDistribution }) => <li key={`${graphId}/${runId}`}>
+      {graphId} / {runId}: {kindDistribution ? Object.entries(kindDistribution.counts).map(([kind, count]) => `${kind} ${count}`).join(' · ') : t('kind distribution unavailable')} · {t('total {n}', { n: kindUsage.total })}
+      {kindDistribution && Object.keys(kindDistribution.other).length > 0 && ` · ${t('other: {kinds}', { kinds: Object.entries(kindDistribution.other).map(([kind, count]) => `${kind} ${count}`).join(', ') })}`}
+      {kindUsage.hiddenDecision.detected && ` · ${t('conditional branch without decision node ({branches})', { branches: kindUsage.hiddenDecision.branches.map(branch => `${branch.from} → ${branch.to}`).join(', ') })}`}
     </li>)}</ul>
-  </section>;
+  </details></section>;
 }
 
 export function DesktopHome() {
   const { client, config, daemonAvailable, setSessionId } = useDaemon();
+  const t = useWords();
   const officeSource = useMemo(() => officeDataSource(client), [client]);
   const [doctorState, setDoctorState] = useState<DoctorState>('healthy');
   const wasAvailable = useRef(false);
@@ -144,7 +150,7 @@ export function DesktopHome() {
   const reach = doctorState === 'needs-you' || loadError !== null
     ? 'refused' as const
     : body ? 'answered' as const : 'loading' as const;
-  const health = useMemo(() => healthStrip(doctorState === 'healthy' ? body : null, usage, HOME.lowSubscriptionPercent, reach), [body, usage, doctorState, loadError, reach]);
+  const health = useMemo(() => healthStrip(doctorState === 'healthy' ? body : null, usage, HOME.lowSubscriptionPercent, reach, t), [body, usage, doctorState, reach, t]);
   const working = body ? workingNow(body) : [];
   const hint = routeHint(projects, sessions, picked, now, HOME.routeRecentMs, activeRef.current);
 
@@ -209,74 +215,70 @@ export function DesktopHome() {
     window.addEventListener('hashchange', focusDecision);
     return () => window.removeEventListener('hashchange', focusDecision);
   }, [body]);
+  // A heading stands only over something: with nothing to decide and nothing at work, the line under the greeting says it.
+  const partlyRead = !!body && (!body.working.workers.ok || !body.working.elans.ok);
+  const needsShown = doctorState === 'checking' || doctorState === 'needs-you' || (!!body && !body.needsYou.ok) || cards.length > 0 || decideError !== null;
+  const workingShown = partlyRead || working.length > 0;
+  const noticedShown = !!body && (!body.noticed.ok || body.noticed.items.length > 0 || noticedError !== null);
   return (
-    <div data-elanous-desktop-home className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-6 py-10">
-      <header>
-        <h1 className="text-[26px] font-semibold tracking-tight">{greeting(new Date(now).getHours())}</h1>
-        <p data-elanous-home-summary className="mt-1 text-sm text-muted-foreground">
-          {body ? summaryLine(body, healthWarnings(health)) : loadError ? 'Elanous is not answering right now.' : 'Looking at what is going on…'}
-        </p>
-      </header>
-
-      <OfficeDesktopEntry source={officeSource} />
-      <section aria-label="Composer" className="rounded-[14px] border border-border bg-card p-3">
+    <div data-elanous-desktop-home>
+    <PageFrame title={t(greeting(new Date(now).getHours()))}
+      lead={<span data-elanous-home-summary>{body ? summaryLine(body, healthWarnings(health), t) : loadError ? t('Elanous is not answering right now.') : '\u00a0'}</span>}>
+      <section aria-label={t('Composer')} className="rounded-lg border border-border bg-card p-3">
         <div className="flex items-end gap-2">
-          <textarea aria-label="Ask, build, or run anything" value={text} rows={2} onChange={(event) => setText(event.target.value)}
+          <textarea aria-label={t('Ask, build, or run anything')} value={text} rows={2} onChange={(event) => setText(event.target.value)}
             onKeyDown={(event) => {
               if (event.key !== 'Enter' || event.shiftKey || event.altKey ||
                   event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
               event.preventDefault();
               if (!event.repeat) send();
             }}
-            placeholder="Ask, build, or run anything…" className="min-h-[3rem] flex-1 resize-none bg-transparent text-[15px] outline-none placeholder:text-muted-foreground" />
-          <button type="button" aria-label="Send" disabled={!text.trim() || (picked != null && !projects.some((project) => project.id === picked))} onClick={send}
-            className="rounded-lg bg-primary p-2 text-primary-foreground disabled:opacity-40"><ArrowUp className="h-4 w-4" /></button>
+            placeholder={t('Ask, build, or run anything…')} className="min-h-12 flex-1 resize-none bg-transparent text-sm outline-none focus-visible:outline-none" />
+          <button type="button" aria-label={t('Send')} disabled={!text.trim() || (picked != null && !projects.some((project) => project.id === picked))} onClick={send}
+            className="inline-flex size-8 items-center justify-center rounded-md bg-primary text-primary-foreground"><ArrowUp className="size-4" /></button>
         </div>
-        <div data-elanous-home-route className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-          <span>Goes to</span>
-          <select aria-label="Destination" value={picked === undefined ? (hint.projectId ?? '') : (picked ?? '')}
+        <div data-elanous-home-route className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <span>{t('Goes to')}</span>
+          <select aria-label={t('Destination')} value={picked === undefined ? (hint.projectId ?? '') : (picked ?? '')}
             onChange={(event) => {
               minValidLoadSeq.current = loadSeq.current;
               setPicked(event.target.value === '' ? null : event.target.value);
             }}
-            className="rounded border border-border bg-background px-1.5 py-0.5 text-xs text-foreground">
-            <option value="">Chat</option>
-            {picked != null && !projects.some((project) => project.id === picked) && <option value={picked} disabled>Unavailable project</option>}
+            className="h-6 rounded-md border border-input bg-card px-1 text-xs text-foreground">
+            <option value="">{t('Chat')}</option>
+            {picked != null && !projects.some((project) => project.id === picked) && <option value={picked} disabled>{t('Unavailable project')}</option>}
             {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
           </select>
-          <span>— {hint.reason}</span>
-          <span className="ml-auto">Enter to send</span>
+          <span>{t(hint.reason)}</span>
+          <span className="ml-auto">{t('Enter to send')}</span>
         </div>
-        {sendError && <p role="alert" className="mt-2 text-xs text-destructive">Could not open Chat. Try sending again.</p>}
+        {sendError && <p role="alert" className="mt-2 text-xs text-destructive">{t('Could not open Chat. Try sending again.')}</p>}
       </section>
 
-      <section aria-label="Needs you" data-elanous-home-needs>
-        <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Needs you</h2>
-        {doctorState === 'checking' && <p role="status" className="mb-2 text-sm text-muted-foreground">Checking the Elanous background service…</p>}
+      {needsShown && <section aria-label={t('Needs you')} data-elanous-home-needs className="space-y-2">
+        <h2 className="text-sm font-semibold">{t('Needs you')}</h2>
+        {doctorState === 'checking' && <p role="status" className="text-sm text-muted-foreground">{t('Checking the Elanous background service…')}</p>}
         {doctorState === 'needs-you' && (
-          <div data-elanous-doctor-card role="alert" className="mb-2 rounded-[10px] border border-border bg-card p-3">
-            <p className="text-sm font-medium">Elanous could not restore its connection</p>
-            <p className="mt-1 text-xs text-muted-foreground">Restart Elanous or check the background service, then reopen Home.</p>
+          <div data-elanous-doctor-card role="alert" className="rounded-lg border border-border bg-card p-4">
+            <p className="text-sm font-medium">{t('Elanous could not restore its connection')}</p>
+            <p className="mt-1 text-xs text-muted-foreground">{t('Restart Elanous or check the background service, then reopen Home.')}</p>
           </div>
         )}
-        {!body ? null : !body.needsYou.ok ? (
-          <p className="text-sm text-muted-foreground">Decisions could not load.</p>
-        ) : cards.length === 0 ? (
-          doctorState === 'needs-you' ? null : <p className="text-sm text-muted-foreground">Nothing needs you.</p>
-        ) : (
+        {body && !body.needsYou.ok && <p className="text-sm text-muted-foreground">{t('Decisions could not load.')}</p>}
+        {body?.needsYou.ok && cards.length > 0 && (
           <ul className="space-y-2">
             {cards.slice(0, HOME.needsYouMax).map((item) => (
-              <li key={item.id} id={`decision-${item.id}`} data-elanous-home-card className="rounded-[10px] border border-border bg-card p-3">
+              <li key={item.id} id={`decision-${item.id}`} data-elanous-home-card className="rounded-lg border border-border bg-card p-4">
                 <div className="flex items-start gap-2">
-                  <span className="mt-1.5"><StatusDot status="need" /></span>
+                  <StatusDot status="need" className="mt-2" />
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-medium">{item.title}</p>
-                    {item.why && <p className="mt-0.5 text-xs text-muted-foreground">{item.why}</p>}
+                    {item.why && <p className="mt-1 text-xs text-muted-foreground">{item.why}</p>}
                     <div className="mt-2 flex flex-wrap gap-2">
                       {item.options.map((option) => (
                         <button key={option.id} type="button" disabled={busy !== null} onClick={() => void choose(item.id, option.id)}
-                          className={`rounded-md border px-2.5 py-1 text-xs ${option.id === item.recommended ? 'border-primary text-foreground' : 'border-border text-muted-foreground hover:text-foreground'}`}>
-                          {option.label}{option.id === item.recommended ? ' · suggested' : ''}
+                          className={`min-h-8 rounded-md border bg-card px-3 text-[13px] font-medium hover:bg-muted ${option.id === item.recommended ? 'border-primary' : 'border-input'}`}>
+                          {option.label}{option.id === item.recommended ? ` · ${t('suggested')}` : ''}
                         </button>
                       ))}
                     </div>
@@ -284,22 +286,22 @@ export function DesktopHome() {
                 </div>
               </li>
             ))}
-            {cards.length > HOME.needsYouMax && <li className="text-xs text-muted-foreground">+{cards.length - HOME.needsYouMax} more</li>}
+            {cards.length > HOME.needsYouMax && <li className="text-xs text-muted-foreground">{t('+{n} more', { n: cards.length - HOME.needsYouMax })}</li>}
           </ul>
         )}
-        {decideError && <p role="alert" className="mt-2 text-xs text-destructive">{decideError}</p>}
-      </section>
+        {decideError && <ProblemLine said="Your choice was not saved. Try again." raw={decideError} />}
+      </section>}
 
-      <section aria-label="Working now" data-elanous-home-working>
-        <h2 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Working now</h2>
-        {!body ? null : !body.working.workers.ok && !body.working.elans.ok ? (
-          <p className="text-sm text-muted-foreground">Workers and Elans could not load.</p>
+      {workingShown && body && <section aria-label={t('Working now')} data-elanous-home-working className="space-y-2">
+        <h2 className="text-sm font-semibold">{t('Working now')}</h2>
+        {!body.working.workers.ok && !body.working.elans.ok && working.length === 0 ? (
+          <p className="text-sm text-muted-foreground">{t('Workers and Elans could not load.')}</p>
         ) : working.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{!body.working.workers.ok || !body.working.elans.ok ? 'Some activity could not be loaded.' : 'No tasks yet.'}</p>
+          <p className="text-sm text-muted-foreground">{t('Some activity could not be loaded.')}</p>
         ) : (
-          <ul className="divide-y divide-border rounded-[10px] border border-border bg-card">
+          <ul className="divide-y divide-border rounded-lg border border-border bg-card">
             {working.slice(0, HOME.workingMax).map((item) => (
-              <li key={`${item.kind}:${item.id}`} className="flex items-center gap-2 px-3 py-2 text-[13.5px]">
+              <li key={`${item.kind}:${item.id}`} className="flex min-h-10 items-center gap-2 px-4 py-1 text-sm">
                 <StatusDot status={item.step === 'stopped' ? 'idle' : item.needsYou ? 'need' : 'running'} />
                 {workSession(item, sessions) ? (
                   <button type="button" className="min-w-0 flex-1 truncate text-left underline-offset-2 hover:underline focus-visible:underline" onClick={() => {
@@ -309,34 +311,40 @@ export function DesktopHome() {
                     window.location.assign('/app/chat/');
                   }}>{item.title}</button>
                 ) : <span className="min-w-0 flex-1 truncate">{item.title}</span>}
-                <span className="shrink-0 text-xs text-muted-foreground">{item.step === 'stopped' ? capsuleText.capsuleStopped : item.step}</span>
+                <span className="shrink-0 text-xs text-muted-foreground">{item.step === 'stopped' ? t(capsuleText.capsuleStopped) : stepLabel(item.step, t)}</span>
                 {item.kind === 'worker' && <CapsuleStop id={item.id} client={client} onStopped={() => setBody(current => current ? {
                   ...current, working: { ...current.working, workers: { ...current.working.workers,
                     items: current.working.workers.items.map(row => row.id === item.id ? { ...row, step: 'stopped', needsYou: false } : row),
                   } },
                 } : current)} />}
-                <span className="shrink-0 rounded border border-border px-1.5 text-[11px] text-muted-foreground">{item.body}</span>
-                <span className="w-10 shrink-0 text-right text-xs text-muted-foreground">{sinceLabel(item.since, now)}</span>
+                <span className="shrink-0 rounded-full bg-muted px-2 text-[11px] text-muted-foreground">{t(item.body)}</span>
+                <span className="min-w-10 shrink-0 text-right text-xs text-muted-foreground">{sinceLabel(item.since, now, t)}</span>
                 {item.watch && (
-                  <a href={`/app${item.watch}`} data-elanous-home-watch={item.id} className="shrink-0 rounded-md border border-border px-2 py-0.5 text-xs font-medium hover:bg-muted">Watch</a>
+                  <a href={`/app${item.watch}`} data-elanous-home-watch={item.id} className="shrink-0 text-xs font-medium text-link hover:underline">{t('Watch')}</a>
                 )}
               </li>
             ))}
-            {working.length > HOME.workingMax && <li className="px-3 py-2 text-xs text-muted-foreground">+{working.length - HOME.workingMax} more</li>}
+            {working.length > HOME.workingMax && <li className="px-4 py-2 text-xs text-muted-foreground">{t('+{n} more', { n: working.length - HOME.workingMax })}</li>}
           </ul>
         )}
-      </section>
+      </section>}
+
+      {body && (noticedShown ? <NoticedPanel items={body.noticed.items} source={body.noticed.source} ok={body.noticed.ok} busy={busy} error={noticedError}
+        used={noticedUsed} onUse={(id) => void actNoticed(id, 'use')} onIgnore={(id) => void actNoticed(id, 'ignore')} />
+        : (needsShown || workingShown) && <section aria-label={t('Noticed across your projects')} data-elanous-home-noticed className="text-xs text-muted-foreground">
+          {t(body.noticed.source === null ? 'Nothing yet — this Elanous does not look across projects.' : 'Nothing noticed yet.')}</section>)}
 
       <GraphKindUsagePanel usage={body?.graphKindUsage} />
 
-      {body && <NoticedPanel items={body.noticed.items} source={body.noticed.source} ok={body.noticed.ok} busy={busy} error={noticedError}
-        used={noticedUsed} onUse={(id) => void actNoticed(id, 'use')} onIgnore={(id) => void actNoticed(id, 'ignore')} />}
-
-      <footer aria-label="Health" data-elanous-home-health className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border pt-3 text-xs text-muted-foreground">
-        {health.map((item) => (
-          <span key={item.id} className="flex items-center gap-1.5"><StatusDot status={item.status} />{item.label}</span>
-        ))}
-      </footer>
+      <div className="flex flex-wrap items-center gap-3 border-t border-border pt-3">
+        <footer aria-label="Health" data-elanous-home-health className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+          {health.map((item) => (
+            <span key={item.id} className="flex items-center gap-1.5"><StatusDot status={item.status} />{item.label}</span>
+          ))}
+        </footer>
+        <OfficeDesktopEntry source={officeSource} />
+      </div>
+    </PageFrame>
     </div>
   );
 }

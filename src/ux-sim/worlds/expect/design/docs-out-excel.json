@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-OUT-EXCEL": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "A requirements document exports typed, filterable workbook tables."
+    }
+  }
+}

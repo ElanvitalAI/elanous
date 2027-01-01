@@ -6,8 +6,7 @@
 //     · uv 0.12.18(정적 musl) → `uv python install 3.12` (python-build-standalone) 가 glibc 2.26 에서도 돈다(ssl·sqlite·venv).
 //     · 그 파이썬으로 requirements 9개가 `pip --prefer-binary` 로 설치·import 된다(없으면 AL2 에서 sdist 빌드로 실패).
 //   🌐 codex Linux 바이너리 = 정적 musl(openai/codex#41312 · #36160) · ripgrep 15.x 부터 aarch64 musl 도 배포.
-// ⛔ 버전·다이제스트를 «고정»한다 — 최신을 따라가지 않는다(공급망). codex 는 릴리스에 sha256 이 없어(sigstore 만)
-//    2026-09-25 에 받아 계산한 값을 박았다 · rg·uv 는 공식 `.sha256` 과 대조해 일치(MATCH)를 확인했다.
+// ⛔ 버전·다이제스트를 «고정»한다 — 최신을 따라가지 않는다(공급망). codex 는 릴리스 정책에서 읽는다.
 // ⛔ 제3자 저장소(COPR·GetPageSpeed 등)를 붙이지 않는다 — 원 저자(GitHub 릴리스)의 산출만.
 // 이 모듈은 부작용을 주입받는다(run·파일) — 시험은 가짜 run 으로 누른다.
 
@@ -16,6 +15,8 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { parse } from 'yaml';
+import { runtimeRoot } from '../instance/cli-bin.js';
 import { managedPythonRoot } from '../python/resolve-python.js';
 
 export type LinuxArch = 'x86_64' | 'aarch64';
@@ -32,6 +33,26 @@ export interface StaticToolSpec {
   checkArgs?: readonly string[] | null;
 }
 
+/** The release version and all archive digests are one runtime policy. Fail closed on invalid policy. */
+export function doctorCodexPolicy(): { version: string; sha256: Record<LinuxArch, string>; host_sha256: Record<LinuxArch, string> } {
+  const policy = parse(readFileSync(join(runtimeRoot(), 'graphs/policies/doctor-codex.yaml'), 'utf8'));
+  if (!policy || typeof policy.version !== 'string' || !/^\d+\.\d+\.\d+$/.test(policy.version) ||
+      ![policy.sha256, policy.host_sha256].every((s) => s && ['x86_64', 'aarch64'].every((a) => typeof s[a] === 'string' && /^[a-f0-9]{64}$/.test(s[a])))) {
+    throw new Error('Invalid doctor codex release policy');
+  }
+  return policy;
+}
+
+function codexSpec(host = false): StaticToolSpec {
+  const policy = doctorCodexPolicy();
+  const name = host ? 'codex-code-mode-host' : 'codex';
+  return { name, version: policy.version,
+    url: (arch) => `https://github.com/openai/codex/releases/download/rust-v${policy.version}/${name}-${arch}-unknown-linux-musl.tar.gz`,
+    member: (arch) => `${name}-${arch}-unknown-linux-musl`,
+    sha256: host ? policy.host_sha256 : policy.sha256,
+    ...(host ? { checkArgs: null } : {}) };
+}
+
 export const STATIC_TOOLS: Record<StaticToolName, StaticToolSpec> = {
   rg: {
     name: 'rg',
@@ -43,30 +64,8 @@ export const STATIC_TOOLS: Record<StaticToolName, StaticToolSpec> = {
       aarch64: '800b1e7206afe799dfb5a6901f23147cfaabe0e52210538100f61e86e1740915',
     },
   },
-  codex: {
-    name: 'codex',
-    version: '0.156.1',
-    url: (arch) => `https://github.com/openai/codex/releases/download/rust-v0.156.1/codex-${arch}-unknown-linux-musl.tar.gz`,
-    member: (arch) => `codex-${arch}-unknown-linux-musl`,
-    sha256: {
-      x86_64: 'aff46539a83aff86e3c62c592bce2c50d95391f9df289afaf03a50c01d14533d',
-      aarch64: '558e12aaa6dacb335ec47240bf9721db8a54746806d64f01185a403f44f79b72',
-    },
-  },
-  // 🩸 2026-09-25 L2 실측: codex 0.156 은 셸 도구를 «짝 바이너리» `codex-code-mode-host`(codex 옆)로 돌린다.
-  //   릴리스 tarball 엔 codex 본체만 있어 `--version` 은 통과하고 실제 작업은 「shell tool failed to start」로 실패했다.
-  //   ⇒ codex 를 깔면 이것도 «같이» 깐다(doctor-fix static-tools). brew cask 판은 실제 경로 옆에 이미 있다.
-  'codex-code-mode-host': {
-    name: 'codex-code-mode-host',
-    version: '0.156.1',
-    url: (arch) => `https://github.com/openai/codex/releases/download/rust-v0.156.1/codex-code-mode-host-${arch}-unknown-linux-musl.tar.gz`,
-    member: (arch) => `codex-code-mode-host-${arch}-unknown-linux-musl`,
-    sha256: {
-      x86_64: 'a929daa9f6a0bddc00c0c9e6402df117b125acd96f9d554f6c99c32c7e66c608',
-      aarch64: '40198138b03798ffa8c0da4c827a8ca5896774ea104b7110c2a2c0c7560cbe94',
-    },
-    checkArgs: null,
-  },
+  get codex() { return codexSpec(); },
+  get 'codex-code-mode-host'() { return codexSpec(true); },
   // 🩸 2026-09-25: 배포판 gh 가 낡으면(Ubuntu 24.04 apt = 2.45.0) 하니스 PR 생성이 실패한다(doctor-readiness GH_MIN_VERSION).
   //   공식 릴리스 체크섬 파일(gh_2.101.0_checksums.txt)과 대조한 값을 고정했다. 릴리스 아키 이름은 amd64/arm64.
   gh: {

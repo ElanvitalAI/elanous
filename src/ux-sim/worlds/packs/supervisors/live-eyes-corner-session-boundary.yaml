@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LIVE-EYES-CORNER-SESSION-BOUNDARY
+    module: src/ux-sim/sim-world/supervisors/live-eyes-corner-session-boundary.ts
+  - id: GOAL-LAND-REPAIR-64297-PROOF
+    module: src/ux-sim/sim-world/supervisors/live-eyes-corner-session-boundary.ts

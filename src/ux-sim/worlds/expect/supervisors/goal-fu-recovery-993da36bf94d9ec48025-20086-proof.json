@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-993DA36BF94D9EC48025-20086-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "FU-RECOVERY-993DA36BF94D9EC48025-20086: Verifies supervisors/PROMISE-KEPT-MAC-SIGN-KEYCHAIN-PROBE-0421 is registered and passes runDesktopBuild and probeMacSigning checks."
+    }
+  }
+}

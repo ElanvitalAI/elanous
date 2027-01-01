@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/RECOVERY-ED73-SCENE-LETS-THE-CLOCK-RUN": {
+      "expect": "green",
+      "greenSince": "2026-12-31 RECOVERY-ED73-SCENE-LETS-THE-CLOCK-RUN",
+      "reason": "The nexus revival enters the real trigger during an overlapping pass, writes the CEO ledger and recovers; failed launches respect the retry window."
+    }
+  }
+}

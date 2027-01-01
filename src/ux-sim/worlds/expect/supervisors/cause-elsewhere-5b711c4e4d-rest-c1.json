@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-5B711C4E4D-REST-C1": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The real gate accepts immutable simulation expectations without exempting executable port literals."
+    },
+    "supervisors/GOAL-LAND-REPAIR-65458-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The work-item review matches the real rule source while the daemon gate retains its protections."
+    }
+  }
+}

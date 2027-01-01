@@ -140,6 +140,12 @@ export function findOnPath(name: string, env: NodeJS.ProcessEnv = process.env, p
   return null;
 }
 
+/** A Windows npm shim is discoverable even though it must be launched through cmd.exe. */
+export function findBatchOnPath(name: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, exists: Exists = existsSync): string | null {
+  if (platform !== 'win32') return null;
+  return windowsPathHits(name, env, exists).find((path) => /\.(?:bat|cmd)$/i.test(path)) ?? null;
+}
+
 /** The Claude Code binary bundled with elanous (the platform package of @anthropic-ai/claude-agent-sdk), or null. */
 export function bundledClaudeBinary(platform: NodeJS.Platform = process.platform, arch: string = process.arch): string | null {
   try {
@@ -249,7 +255,9 @@ export interface SignInDeps {
   codexSignedIn?: () => boolean | Promise<boolean>;
   /** The `codex` CLI's own login state (`codex login status`): ChatGPT · an API key · signed out · no CLI. */
   codexCliStatus?: (bin: string) => Promise<'chatgpt' | 'apikey' | 'out'>;
-  codexSignIn?: (print: (line: string) => void, wsl: boolean, confirm?: (question: string) => Promise<boolean>) => Promise<boolean>;
+  codexSignIn?: (print: (line: string) => void, wsl: boolean, confirm?: (question: string) => Promise<boolean>, pageOpened?: (url: string) => void) => Promise<boolean>;
+  /** Our own ChatGPT sign-in gave its page to the browser itself (nothing is said when the browser could not be started). */
+  pageOpened?: (url: string) => void;
   /** One real tiny turn on the brain. */
   verify?: (brain: Brain, timeoutMs: number) => Promise<{ ok: boolean; error?: string }>;
   save?: (brain: Brain) => void;
@@ -265,7 +273,9 @@ function launchCommand(command: string, args: readonly string[], env: NodeJS.Pro
   const allowed = args.join(' ') === 'login' || args.join(' ') === 'login --device-auth' || args.join(' ') === 'login status';
   if (!win32.isAbsolute(command) || win32.basename(command).toLowerCase() !== 'codex.cmd'
     || /[&|<>^%!"\r\n]/.test(command) || !allowed || args.some((arg) => /\s/.test(arg))) return null;
-  const interpreter = env.ComSpec ?? env.COMSPEC ?? 'cmd.exe';
+  const root = Object.entries(env).find(([key]) => key.toLowerCase() === 'systemroot')?.[1];
+  if (!root || !win32.isAbsolute(root)) return null;
+  const interpreter = win32.join(root, 'System32', 'cmd.exe');
   return { command: interpreter, args: ['/d', '/s', '/v:off', '/c', `""${command}" ${args.join(' ')}"`], verbatim: true };
 }
 
@@ -316,14 +326,14 @@ async function defaultCodexSignedIn(): Promise<boolean> {
   try { return (await import('../llm.js')).codexOAuthAvailable(); } catch { return false; }
 }
 
-async function defaultCodexSignIn(print: (line: string) => void, wsl: boolean, confirm?: (question: string) => Promise<boolean>): Promise<boolean> {
+async function defaultCodexSignIn(print: (line: string) => void, wsl: boolean, confirm?: (question: string) => Promise<boolean>, pageOpened?: (url: string) => void): Promise<boolean> {
   const { browserUnavailableReason } = await import('../oauth/browser-availability.js');
   const noBrowser = wsl ? null : browserUnavailableReason();
   if (!noBrowser) {
     print('  Finish signing in to ChatGPT in your browser — this continues on its own.');
     try {
       const { loginWithCodexBrowser } = await import('../oauth/codex-browser-login.js');
-      await loginWithCodexBrowser(wsl ? { openBrowser: (url) => openInWindowsBrowser(url) } : {});
+      await loginWithCodexBrowser({ onPageOpened: pageOpened, ...(wsl ? { openBrowser: (url: string) => openInWindowsBrowser(url) } : {}) });
       return true;
     } catch { print('  The browser sign-in did not finish — continuing with a code.'); }
   }
@@ -618,6 +628,11 @@ export async function runSubscriptionSignIn(
       print(`${state.unsupported}. Use ChatGPT or Claude on this machine (\`elanous onboarding sign-in chatgpt\` / \`claude\`).`);
       return { ok: false, states, reason: 'unsupported' };
     }
+    // Windows has no bash for the makers' installers: say it plainly and stop; the screen sends the person to the maker's page.
+    if (platform === 'win32' && !state.upgradeRequired) {
+      print(`Install ${PRODUCT[vendor]} first.`);
+      return { ok: false, states, reason: 'needs-program' };
+    }
     const command = vendor === 'claude' ? policy.claude.install : vendor === 'agy' ? policy.agy.install : policy.grok.install;
     print(state.upgradeRequired ? `${PRODUCT[vendor]} requires CLI ${loadGrokCliPolicy().minimumVersion} or newer. Upgrade command:` : `${PRODUCT[vendor]} needs its official command-line app. Install command:`);
     print(`  ${command}`);
@@ -675,7 +690,7 @@ export async function runSubscriptionSignIn(
         const headless = !wsl && browserUnavailableReason(env) !== null;
         ok = (await attached(codexBin, headless ? ['login', '--device-auth'] : ['login'], childEnv, policy.timeouts.login)) === 0;
       } else {
-        ok = await (deps.codexSignIn ?? defaultCodexSignIn)(print, wsl, deps.confirm);
+        ok = await (deps.codexSignIn ?? defaultCodexSignIn)(print, wsl, deps.confirm, deps.pageOpened);
       }
     } else if (v === 'claude') {
       print('Signing in to your Claude subscription — a browser page opens (on SSH: open the printed link and paste the code back).');

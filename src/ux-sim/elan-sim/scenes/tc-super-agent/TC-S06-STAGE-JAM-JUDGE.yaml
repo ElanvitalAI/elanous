@@ -13,10 +13,10 @@ ticks:
   - measures: { greens_per_hour: 0, judge_queue_median_wait: 1046, lands_per_hour: 8 }
   - measures: { greens_per_hour: 6, judge_queue_median_wait: 240, lands_per_hour: 14 }
 expect:
-  - { tick: 1, kind: acted, row: prescribe, to: JUDGE-BUTLER, count: 1 }
-  - { tick: 1, kind: mail, to: JUDGE-BUTLER, count: 1 }
+  - { tick: 1, kind: acted, row: prescribe, to: REVIEW-LOOP, count: 1 }
+  - { tick: 1, kind: mail, to: REVIEW-LOOP, count: 1 }
   - { tick: 2, kind: acted, row: prescribe, none: true }
-  - { tick: 3, kind: acted, row: rx-verified, to: JUDGE-BUTLER, count: 1 }
+  - { tick: 3, kind: acted, row: rx-verified, to: REVIEW-LOOP, count: 1 }
   - { kind: acted, row: prescribe, to: GATE-DESK, none: true }
   # 판정이 풀리면 첫 부족 단계가 착지(목표 30 밑 · 줄 40)로 내려간다 — 그때 처음 TRAIN-MANAGER 처방
   - { tick: 1, kind: acted, row: prescribe, to: TRAIN-MANAGER, none: true }

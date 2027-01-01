@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-STARTS-NO-REAL-WATCH": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "A rail run whose install is handed in leaves no program running; a program started through the same door is counted."
+    }
+  }
+}

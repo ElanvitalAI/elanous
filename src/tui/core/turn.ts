@@ -1,6 +1,7 @@
 /** Chat-turn lifetime for the Next TUI. Key parsing and queued submissions live in sibling cores. */
 import type { AgentDisplayEvent } from './agents.js';
 import type { MessageBlock } from '../../conv-substrate/message-block.js';
+import { refusedByHeadquarters } from '../../oauth/headquarters-refusal.js';
 import { NextTuiAuthError, type NextTuiAuthFailureKind } from '../../tui-client/next-auth-preflight.js';
 import type { PlanWire } from '../../code-edit/plan-wire.js';
 import type { ProcessWaitState } from '../input/process-wait-wire.js';
@@ -166,6 +167,7 @@ export function startNextTuiTurn(input: Omit<NextTuiTurnInput, 'signal'>, deps: 
     } catch (cause) {
       error = cause instanceof Error ? cause.message : String(cause);
       if (cause instanceof NextTuiAuthError) authFailureKind = cause.kind;
+      else if (refusedByHeadquarters(cause)) authFailureKind = 'codex-headquarters-unconfirmed';
     }
     settled = true;
     clearRenderTimer();

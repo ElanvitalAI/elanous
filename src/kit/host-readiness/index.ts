@@ -28,7 +28,7 @@ import { parse } from 'yaml';
 import { readGraphFile } from '../../graph-v2/graph-document.js';
 import { onboardKindOf, parseOnboardDone, type OnboardDone, type OnboardKind } from '../onboard-done/index.js';
 import { billingTier, isSpotFact, workerMarket } from '../resource-facts/spot-fact.js';
-import { DISK_FREE_KB } from '../resource-facts/capacity.js';
+import { WORK_DISK_FREE_KB } from '../resource-facts/capacity.js';
 import { NOT_READY } from '../resource-facts/host-tags.js';
 import { loadRoomPolicy, stopGb, type RoomPolicy } from '../../guardian/host-room-table.js';
 import { missingCapabilities, laneBlocks, laneRequires, lifecycleBlocks, loadReadinessContract, notReadyRemedy, PROBES, resourceKindOf, type HostKind, type NotReadyRemedy, type ReadinessContract, type RoleCheckId } from './contract.js';
@@ -36,8 +36,9 @@ import { missionScratchProbe } from '../../agent-mission/mission-scratch.js';
 import { clampOpsNumber, withOpsValuesText } from '../ops-values/reader.js';
 import { behindMain, mainCopyProbe, type MainCopyPolicy, type MainLine } from './main-copy.js';
 import { SOURCE_MANAGED_DIR_CHECK, SOURCE_MANAGED_MARK_CHECK } from '../remote-hand/cloud-vm-ready.js';
+import { serverBunPolicy } from '../server-bun/index.js';
 
-export const READINESS_CHECKS = ['tailnet', 'bun', 'node', 'git', 'repo', 'repo_fresh', 'node_modules', 'disk', 'memory', 'clock', 'mirror_clean', 'source_managed', 'source_whole', 'history_whole'] as const;
+export const READINESS_CHECKS = ['tailnet', 'bun', 'server_bun', 'node', 'git', 'repo', 'repo_fresh', 'node_modules', 'disk', 'memory', 'clock', 'mirror_clean', 'source_managed', 'source_whole', 'history_whole'] as const;
 export type ReadinessCheckId = typeof READINESS_CHECKS[number] | OfficeCheckId | 'ssh' | RoleCheckId | 'gh' | 'codex' | 'platform' | 'defender' | 'long_paths' | 'claude' | 'agy';
 export type ReadinessVerdict = 'ready' | 'not-ready';
 export type ReadinessMoment = 'bake' | 'start' | 'sweep';
@@ -47,7 +48,7 @@ export interface ReadinessPolicy {
   readonly office?: OfficeReadinessPolicy;
   readonly windows?: { readonly required: ReadonlySet<ReadinessCheckId>; readonly purposes: readonly string[] };
   readonly gate: { readonly on: boolean; readonly purposes: readonly string[]; readonly requireRow: { readonly relay: boolean; readonly permanent: boolean; readonly registryHealth: readonly string[] } };
-  readonly sweep: { readonly recoveryDebounceS: number; readonly concurrency: number; readonly probeTimeoutS: number; readonly startWithinS: number; readonly endsWithinS: number; readonly askAgainAfterS: number; readonly cleanupTimeoutS: number; readonly pathPrefix: string };
+  readonly sweep: { readonly alarmFile?: string; readonly recoveryDebounceS: number; readonly concurrency: number; readonly probeTimeoutS: number; readonly startWithinS: number; readonly endsWithinS: number; readonly askAgainAfterS: number; readonly cleanupTimeoutS: number; readonly pathPrefix: string; readonly verdictHoldS?: number };
   readonly capabilityAge?: ReadinessContract['capabilityAge'];
   readonly lifecycle?: ReadinessContract['lifecycle'];
   readonly sweepIntervalMs?: number;
@@ -55,6 +56,8 @@ export interface ReadinessPolicy {
   readonly roleChecks?: Record<string, string[]>;
   readonly required: ReadonlySet<ReadinessCheckId>;
   readonly when?: Readonly<Partial<Record<ReadinessCheckId, readonly ReadinessMoment[]>>>;
+  readonly serverBunVersion: string;
+  readonly serverBunRepairFailuresBeforeReplace: number;
   readonly nodeMinMajor: number;
   readonly maxRepoLagH: number;
   /** The copy of main on a rented worker: brought up to date past the first two numbers, no work past the last. */
@@ -69,7 +72,10 @@ export interface ReadinessPolicy {
   readonly scratchMaxMiB: number;
   /** the line of a machine nobody has classed yet: an image, a new server. A known host has its own (`withDiskLine`). */
   readonly minFreeGb: number;
+  /** A machine of our own that starts no terminal still takes the work that needs none (NO-TERMINAL-IS-NOT-NO-WORK). A rented one is replaced. */
+  readonly terminalByLane?: boolean;
   readonly room: RoomPolicy;
+  readonly dataMount?: string;
   readonly minTotalGb: number;
   readonly maxSkewS: number;
 }
@@ -82,6 +88,8 @@ export interface ToolchainFacts {
 /** The readiness row GUARDIAN writes on a host (world registry meta.readiness). */
 export interface ReadinessRow {
   readonly repoLagH?: number;
+  /** Consecutive failed server Bun repair rounds, on the existing readiness row. */
+  readonly serverBunRepairFailures?: number;
   readonly probeHealthRevision?: number;
   readonly verdict: ReadinessVerdict;
   readonly at: string;
@@ -139,6 +147,10 @@ export function parseReadinessPolicy(text: string, room: RoomPolicy = loadRoomPo
   if (repoPaths.some(p => !WORD.test(p) || p.includes('..'))) errors.push('checks.repo.paths: relative words only');
   if (native.some(p => !WORD.test(p))) errors.push('checks.node_modules.native: module names only');
   const scratch = (key: string) => clampOpsNumber('host-readiness.yaml#checks.disk.' + key, num(ck('disk')[key], key, errors, -Infinity));
+  const rawDataMount = ck('disk').data_mount;
+  if (rawDataMount !== undefined && (typeof rawDataMount !== 'string' || !/^\/[A-Za-z0-9._/-]*$/u.test(rawDataMount) || rawDataMount.split('/').includes('..')))
+    errors.push('checks.disk.data_mount: absolute path required');
+  const dataMount = typeof rawDataMount === 'string' ? rawDataMount : '/data';
   const platforms = isObj(j.platforms) ? j.platforms : {};
   const win = isObj(platforms.windows) ? platforms.windows : {};
   const winChecks = strs(win.required);
@@ -154,10 +166,13 @@ export function parseReadinessPolicy(text: string, room: RoomPolicy = loadRoomPo
     scratchHours: scratch('mission_scratch_stale_hours'), scratchMaxMiB: scratch('mission_scratch_max_mib'),
     gate: { on: g.on === true, purposes: strs(g.purposes), requireRow: { relay: rr.relay === true, permanent: rr.permanent === true, registryHealth: strs(rr.registry_health) } },
     sweep: {
+      ...(typeof sw.alarm_file === 'string' && /^[a-zA-Z0-9_-]+(?:\/[a-zA-Z0-9_.-]+)*$/u.test(sw.alarm_file) && !sw.alarm_file.split('/').includes('..') && { alarmFile: sw.alarm_file }),
       recoveryDebounceS: sw.recovery_debounce_s === undefined ? 120
         : Math.min(3600, Math.max(1, Math.floor(num(sw.recovery_debounce_s, 'sweep.recovery_debounce_s', errors)))),
-      concurrency: Math.max(1, Math.floor(num(sw.concurrency, 'sweep.concurrency', errors, 1))), probeTimeoutS: num(sw.probe_timeout_s, 'sweep.probe_timeout_s', errors, 1), askAgainAfterS: num(sw.ask_again_after_s, 'sweep.ask_again_after_s', errors, 1), endsWithinS: num(sw.ends_within_s, 'sweep.ends_within_s', errors, 1), startWithinS: num(sw.start_within_s, 'sweep.start_within_s', errors, 1), cleanupTimeoutS: num(sw.cleanup_timeout_s, 'sweep.cleanup_timeout_s', errors, 1), pathPrefix },
+      concurrency: Math.max(1, Math.floor(num(sw.concurrency, 'sweep.concurrency', errors, 1))), probeTimeoutS: num(sw.probe_timeout_s, 'sweep.probe_timeout_s', errors, 1), askAgainAfterS: num(sw.ask_again_after_s, 'sweep.ask_again_after_s', errors, 1), verdictHoldS: num(sw.verdict_hold_s, 'sweep.verdict_hold_s', errors, 1), endsWithinS: num(sw.ends_within_s, 'sweep.ends_within_s', errors, 1), startWithinS: num(sw.start_within_s, 'sweep.start_within_s', errors, 1), cleanupTimeoutS: num(sw.cleanup_timeout_s, 'sweep.cleanup_timeout_s', errors, 1), pathPrefix },
     required, when,
+    serverBunVersion: serverBunPolicy().version,
+    serverBunRepairFailuresBeforeReplace: serverBunPolicy().repairFailuresBeforeReplace,
     nodeMinMajor: num(ck('node').min_major, 'checks.node.min_major', errors, 1),
     maxRepoLagH: required.has('repo_fresh')
       ? Math.min(8760, Math.max(1, num(ck('repo_fresh').max_lag_h, 'checks.repo_fresh.max_lag_h', errors, -Infinity))) : Infinity,
@@ -166,6 +181,7 @@ export function parseReadinessPolicy(text: string, room: RoomPolicy = loadRoomPo
       stopMin: num(ck('repo_fresh').stop_min, 'checks.repo_fresh.stop_min', errors, 1) } }),
     repoPaths, native, gateRuntimeFiles, toolchainBinaries,
     minFreeGb: room.classes.fixed.stop_gb, room,
+    dataMount,
     minTotalGb: num(ck('memory').min_total_gb, 'checks.memory.min_total_gb', errors),
     maxSkewS: num(ck('clock').max_skew_s, 'checks.clock.max_skew_s', errors, 1),
   };
@@ -195,8 +211,11 @@ export function probeScript(p: ReadinessPolicy, tags: readonly string[] = [], al
   const native = p.native.map(m => `(cd "$M" && node -e "require('${m}');" >/dev/null 2>&1) || X="$X,${m}"`).join('; ');
   return [
     `PATH="${p.sweep.pathPrefix}:$PATH"; export PATH`,
+    // zsh ends the whole probe at a pattern that matches no file; bash keeps the pattern. 12-29: no Mac answered past such a line for two days.
+    '[ -z "$ZSH_VERSION" ] || setopt nonomatch',
     'echo "os=$(uname -s)"; echo "arch=$(uname -m)"',
     'echo "bun=$(bun --version 2>/dev/null | head -1)"',
+    'echo "server_bun=$("$HOME/.bun/bin/bun" --version 2>/dev/null | head -1)"',
     'echo "node=$(node --version 2>/dev/null | head -1)"',
     'echo "git=$(git --version 2>/dev/null | head -1)"',
     'if command -v tailscale >/dev/null 2>&1; then tailscale status >/dev/null 2>&1 && echo tailnet=ok || echo tailnet=down; elif [ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]; then /Applications/Tailscale.app/Contents/MacOS/Tailscale status >/dev/null 2>&1 && echo tailnet=ok || echo tailnet=down; else echo tailnet=absent; fi',
@@ -217,7 +236,8 @@ export function probeScript(p: ReadinessPolicy, tags: readonly string[] = [], al
     // RESOURCE-READINESS-CONTRACT role checks (judged by the contract's probe registry · a lane asks for them by name)
     'if [ -n "$R" ]; then echo "work_tree=$(git -C "$R" rev-parse --is-inside-work-tree 2>/dev/null)"; echo "origin_url=$(git -C "$R" remote get-url origin 2>/dev/null | head -1)"; echo "git_name=$(git -C "$R" config user.name 2>/dev/null | head -1)"; echo "git_email=$(git -C "$R" config user.email 2>/dev/null | head -1)"; fi',
     // Values that belong to one tree but sit in the config every worktree shares: something wrote there from outside its own repository
-    'if [ -n "$R" ]; then C="$(git -C "$R" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/config"; P=; [ -n "$(git config --file "$C" --get core.worktree 2>/dev/null)" ] && P="$P,core.worktree"; if [ "$(git config --file "$C" --type=bool --get core.bare 2>/dev/null)" = true ]; then case "$C" in */.git/config) M=1;; *) M=; [ -e "$R/.git" ] && [ "$(git -C "$R" rev-parse --path-format=absolute --git-dir 2>/dev/null)/config" = "$C" ] && M=1;; esac; { [ -n "$M" ] || [ "$(git config --file "$C" --type=bool --get extensions.worktreeConfig 2>/dev/null)" = true ]; } && P="$P,core.bare"; fi; echo "git_shared_stray=${P#,}"; fi',
+    // A separate git directory has no reliable reverse pointer: only a configured checkout proves it is not a bare hub.
+    `if [ -n "$R" ]; then C="$(git -C "$R" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)/config"; P=; [ -n "$(git config --file "$C" --get core.worktree 2>/dev/null)" ] && P="$P,core.worktree"; if [ "$(git config --file "$C" --type=bool --get core.bare 2>/dev/null)" = true ]; then case "$C" in */.git/config) B=1;; *) B=; { [ -e "$R/.git" ] && [ "$(git -C "$R" rev-parse --path-format=absolute --git-dir 2>/dev/null)/config" = "$C" ]; } && B=1; for d in ${p.repoPaths.map(d => `"$HOME/${d}"`).join(' ')}; do [ -e "$d/.git" ] && [ "$(git -C "$d" rev-parse --path-format=absolute --git-dir 2>/dev/null)/config" = "$C" ] && B=1; done;; esac; { [ -n "$B" ] || [ "$(git config --file "$C" --type=bool --get extensions.worktreeConfig 2>/dev/null)" = true ]; } && P="$P,core.bare"; fi; echo "git_shared_stray=\${P#,}"; fi`,
     ...[missionLaunchProbe, ...also,
       // A spot's relay is measured with its brain login (normalize.ts brainProbe). A fixed host can hold a relay session too.
       ...(tags.includes('billing:spot') ? [] : ['eln brain relay status --json >/dev/null 2>&1 && echo relay_session=ok']),
@@ -230,7 +250,7 @@ export function probeScript(p: ReadinessPolicy, tags: readonly string[] = [], al
     ...resourceProbes.filter(probe => probe !== missionLaunchProbe).map(probe => probe === brainLoginProbe && tags.includes('brain:grok') ? grokLoginProbe() : probe),
     missionScratchProbe(p.scratchHours),
     'echo "disk_percent=$(df -Pk "$HOME" 2>/dev/null | awk \'NR==2 {print int($5)}\')"',
-    `echo "disk_free_kb=$(${DISK_FREE_KB})"`,
+    `echo "disk_free_kb=$(${WORK_DISK_FREE_KB})"`,
     'if [ -r /proc/meminfo ]; then echo "mem_total_kb=$(awk \'/^MemTotal:/ {print $2}\' /proc/meminfo)"; else echo "mem_total_kb=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 0) / 1024 ))"; fi',
     'echo "sudo=$(sudo -n true 2>/dev/null && echo yes || echo no)"',
     'wait',
@@ -267,6 +287,8 @@ export function judgeReadiness(probe: Record<string, string>, p: ReadinessPolicy
     r('ssh', probe.epoch !== undefined, probe.epoch !== undefined ? 'answered' : 'no probe answer'),
     r('tailnet', probe.tailnet === 'ok', probe.tailnet || 'unmeasured'),
     r('bun', !!probe.bun, probe.bun || 'missing'),
+    // Only a measured other version closes a server. An unread one is neither passed nor failed: a server is not taken out of work for a gap in a reading.
+    { ...r('server_bun', probe.server_bun === p.serverBunVersion, `${probe.server_bun || 'unmeasured'} (required ${p.serverBunVersion})`), required: requiredAt('server_bun') && !!probe.server_bun },
     r('node', major !== null && major >= p.nodeMinMajor, probe.node ? `${probe.node} (min ${p.nodeMinMajor})` : 'missing'),
     r('git', !!probe.git, probe.git || 'missing'),
     r('mirror_clean', probe.mirror_clean === 'ok', probe.mirror_clean || 'unknown'),
@@ -286,7 +308,7 @@ export function judgeReadiness(probe: Record<string, string>, p: ReadinessPolicy
     // (the probe used to print nothing when node_modules was absent, and the lane then treated it as unmeasured).
     // The native list is for POSIX gate hosts, not the separate Windows base policy.
     // Require the PTY probe only when native dependencies are required by the policy.
-    ...(p.required.has('node_modules') && p.native.includes('node-pty') && (!p.windows || p.required !== p.windows.required) ? [{ ...r('pty_spawn', probe.pty_spawn === 'ok', probe.pty_spawn || 'unmeasured (node_modules or node-pty missing)'), required: true }] : []),
+    ...(p.required.has('node_modules') && p.native.includes('node-pty') && (!p.windows || p.required !== p.windows.required) ? [{ ...r('pty_spawn', probe.pty_spawn === 'ok', probe.pty_spawn || 'unmeasured (node_modules or node-pty missing)'), required: !p.terminalByLane }] : []),
     r('disk', free !== null && free / 1048576 >= p.minFreeGb, free !== null ? `${Math.round(free / 1048576)} GB free (min ${p.minFreeGb})` : 'unmeasured'),
     r('memory', mem !== null && mem / 1048576 >= p.minTotalGb, mem !== null ? `${Math.round(mem / 1048576)} GB (min ${p.minTotalGb})` : 'unmeasured'),
     r('clock', skewS !== null && skewS <= p.maxSkewS, skewS !== null ? `${Math.round(skewS)} s skew (max ${p.maxSkewS})` : 'unmeasured'),
@@ -365,7 +387,7 @@ export function readinessCurrent(f: Pick<ReadinessHostFact, 'readiness' | 'regis
 /** DISK-LADDER-ONE-TABLE: a host needs the free disk its class needs (host-room.yaml), not one number for all. 12-24: a Mac with 22 GB left was
  *  judged against 30 GB while its class stops at 50. A host that failed on it passes again a little above the line. */
 export const withDiskLine = (p: ReadinessPolicy, f: ReadinessHostFact): ReadinessPolicy =>
-  ({ ...p, minFreeGb: stopGb({ paid: f.paid ?? false, preemptible: f.preemptible, tags: f.tags }, p.room, !!f.readiness?.failed.includes('disk')) });
+  ({ ...p, terminalByLane: !f.paid && !f.preemptible && !isSpotFact(f), minFreeGb: stopGb({ paid: f.paid ?? false, preemptible: f.preemptible, tags: f.tags }, p.room, !!f.readiness?.failed.includes('disk')) });
 
 /** What a host's row says about its health while its current readiness is «not-ready» · null = nothing. The row said «healthy» for an hour on
  *  12-24 while the same row's readiness said «not-ready: disk». Read back by its first words, so only this reason is lifted. */
@@ -444,6 +466,9 @@ export function hostKindOf(f: ReadinessHostFact, done: OnboardDone | null): Host
   return resourceKindOf(tier ? tier === 'spot' : relay, tier ? tier === 'fixed' : f.paid);
 }
 
+/** Why a rented server goes only when no work runs on it: it computes well, only its Bun is another one. */
+export const SERVER_BUN_REPLACE = 'server_bun repair failed';
+
 /** SPOT-READINESS-REPLACE · pure: the hosts whose kind's lifecycle says «replace» (spot-vm) and whose CURRENT readiness says so —
  *  not-ready for ≥ replace_after_min (the row's `at` = when that verdict was first written · an unchanged verdict is not rewritten) or
  *  a reclaim registry health → host → why. guardian-spot-workers returns them and its launch side refills the demand. */
@@ -455,7 +480,13 @@ export function readinessReplaceOf(hosts: readonly ReadinessHostFact[], done: On
     if (!l || l.onNotReady !== 'replace') continue;
     if (f.registryHealth && l.reclaimHealth.includes(f.registryHealth)) { out[f.host] = `${kind} registry health ${f.registryHealth} (reclaimed or going away)`; continue; }
     const r = readinessCurrent(f);
-    if (!r || r.verdict !== 'not-ready' || l.replaceAfterMin === undefined) continue;
+    if (!r || r.verdict !== 'not-ready') continue;
+    if (r.failed.length === 1 && r.failed[0] === 'server_bun') { // everything else is well: it is repaired first, however long it is not ready
+      if ((r.serverBunRepairFailures ?? 0) >= serverBunPolicy().repairFailuresBeforeReplace)
+        out[f.host] = `${SERVER_BUN_REPLACE} ${r.serverBunRepairFailures} times (${r.reason ?? 'version mismatch'})`;
+      continue;
+    }
+    if (l.replaceAfterMin === undefined) continue;
     const ageMin = (nowMs - Date.parse(r.notReadySince ?? r.at)) / 60_000;
     if (Number.isFinite(ageMin) && ageMin >= l.replaceAfterMin) out[f.host] = `${kind} not-ready ${Math.floor(ageMin)}m ≥ ${l.replaceAfterMin}m (${r.failed.join(',') || 'not-ready'})`;
   }
@@ -485,7 +516,8 @@ function baseBlocks(f: ReadinessHostFact, purpose: string, p: ReadinessPolicy, d
   // of the machine that came back; the onboard door lifts the health once the fresh probe ⊕ one real job passed
   if (f.registryHealth && p.gate.requireRow.registryHealth.includes(f.registryHealth)) return `readiness held (registry health ${f.registryHealth} · earlier verdicts void until re-onboarded)`;
   const r = readinessCurrent(f);
-  if (r) return r.verdict === 'ready' ? null : `readiness ${r.verdict}${r.failed.length ? `: ${r.failed.join(',')}` : ''}`;
+  // A ready row from before a check was added stays ready: the next sweep measures the new check.
+  if (r) return r.verdict === 'ready' ? null : `readiness ${r.verdict}${r.failed.length ? `: ${r.failed.join(',')}` : ''}${r.reason ? ` (${r.reason})` : ''}`;
   if (f.readiness) return `readiness void (measured ${f.readiness.at} · before the registry health changed at ${f.registryHealthAt} — a fresh probe decides)`;
   const kind = done ? onboardKindOf(f, done).kind : (isSpotFact(f) ? 'relay' : 'permanent');
   if (kind === 'relay' ? p.gate.requireRow.relay : p.gate.requireRow.permanent) return `readiness unmeasured (new ${kind} host · GUARDIAN readiness sweep pending)`;
@@ -507,6 +539,7 @@ export function readinessRowOf(v: unknown): ReadinessRow | undefined {
   const toolchain = tcTools ? { tools: tcTools, ...(tcErrors && Object.keys(tcErrors).length ? { errors: tcErrors } : {}) } : undefined;
   return { verdict, ...(typeof v.repoLagH === 'number' && { repoLagH: v.repoLagH }), at: v.at,
     ...(typeof v.notReadySince === 'string' ? { notReadySince: v.notReadySince } : {}),
+    ...(typeof v.serverBunRepairFailures === 'number' && Number.isSafeInteger(v.serverBunRepairFailures) && v.serverBunRepairFailures >= 0 ? { serverBunRepairFailures: v.serverBunRepairFailures } : {}),
     failed: strs(v.failed), ...(Array.isArray(v.passed) ? { passed: strs(v.passed) } : {}), ...(v.kind === 'relay' || v.kind === 'permanent' ? { kind: v.kind } : {}),
     ...(typeof v.probeHealthRevision === 'number' ? { probeHealthRevision: v.probeHealthRevision } : {}),
     ...(typeof v.reason === 'string' ? { reason: v.reason } : {}),
@@ -541,7 +574,8 @@ const UNREAD_RETRY_MS = 60_000; // not-policy: the gate's own memory lasts as lo
 const sceneToolsByFiles = new WeakMap<PackFiles, Map<string, SceneInventory & { at: number }>>();
 export function sceneToolInventory(packRoot = DEFAULT_SIM_WORLD_PACK_ROOT, files: PackFiles = diskPackFiles): SceneInventory {
   const root = resolve(packRoot);
-  const revision = arguments.length < 2 && !runsFromCheckout() ? installedBuildMetadata()?.commit : undefined;
+  const installedRevision = arguments.length < 2 ? installedBuildMetadata()?.commit : undefined;
+  const revision = installedRevision && !runsFromCheckout() ? installedRevision : undefined;
   const state = process.env.ELANOUS_STATE_DIR?.trim() || effectiveInstanceRoot();
   const cachePath = revision ? join(state, 'scene-tool-inventory.json') : undefined;
   const key = JSON.stringify([root, revision, cachePath]);

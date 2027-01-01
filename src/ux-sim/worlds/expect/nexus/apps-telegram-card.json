@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-TELEGRAM-CARD": {
+      "expect": "green",
+      "reason": "Invalid callback tokens are refused instead of changed",
+      "greenSince": "APPS-TELEGRAM-CARD partial button validation"
+    }
+  }
+}

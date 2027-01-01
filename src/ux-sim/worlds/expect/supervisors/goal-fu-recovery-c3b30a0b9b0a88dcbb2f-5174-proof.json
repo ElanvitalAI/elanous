@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-C3B30A0B9B0A88DCBB2F-5174-PROOF": {
+      "expect": "green",
+      "reason": "The reported busy-host verdict uses capacity actions and preserves unrelated errors.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

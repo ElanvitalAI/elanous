@@ -112,17 +112,21 @@ test('a reason never grants a carry · a reason that denies the baseline withhol
   for (const reason of [...affirm, ...deny]) {
     waive(++pr, reason); // no key → refused, whatever the wording
     expect(decide(pr)).toBe('missing');
-    waive(++pr, reason, true); // key, no runner baseline row → refused
+    ++pr;
+    if (deny.includes(reason)) expect(() => waive(pr, reason, true)).toThrow('--reason');
+    else waive(pr, reason, true);
     expect(decide(pr)).toBe('missing');
     await measureFailures(root, f, ++pr, ['A']);
-    waive(pr, reason, true); // key + runner baseline row → carry only when the reason does not deny the baseline
-    expect(decide(pr)).toBe(affirm.includes(reason) ? 'waived' : 'missing');
+    if (deny.includes(reason)) expect(() => waive(pr, reason, true)).toThrow('--reason');
+    else waive(pr, reason, true);
+    expect(decide(pr)).toBe(affirm.includes(reason) ? 'waived' : 'receipt-fail');
     if (deny.includes(reason)) {
       expect(carryReceipt({ repo: f.repo, stateRoot: root, pr, kind: 'win', oldHead: f.oldHead, newHead: f.newHead,
         waiverReason: reason, baseline: true })).toMatchObject({ verdict: 'rerun', why: expect.stringContaining('denies baseline') });
     }
   }
-  expect(readLedger(root).filter(row => row.event === 'receipt.carried')).toHaveLength(affirm.length);
+  // Two affirmative waivers and six underlying failure receipts carry; no denied waiver does.
+  expect(readLedger(root).filter(row => row.event === 'receipt.carried')).toHaveLength(8);
   await measureFailures(root, f, ++pr, ['A']);
   expect(() => waive(pr, '', true)).toThrow('--by / --reason'); // empty reason = unreadable (presence check), refused at write
   expect(decide(pr)).toBe('receipt-fail'); // the runner's failure row stands; nothing waived
@@ -153,12 +157,13 @@ test('deniesBaseline reads English post-negation · the waiver carry is refused'
   let pr = 100;
   for (const reason of post) { // store reasons forbid «:» (safeReason) — «baseline: no» is the pure-reader row above
     await measureFailures(root, f, ++pr, ['A']);
-    store.write({ pr, head: f.oldHead, result: 'waived', by: 'OP', reason, check, baseline: true });
-    expect([reason, store.decide({ number: pr, head: f.newHead, check, files: ['setup.ps1'] })]).toEqual([reason, 'missing']);
+    expect(() => store.write({ pr, head: f.oldHead, result: 'waived', by: 'OP', reason, check, baseline: true })).toThrow('--reason');
+    expect([reason, store.decide({ number: pr, head: f.newHead, check, files: ['setup.ps1'] })]).toEqual([reason, 'receipt-fail']);
     expect(carryReceipt({ repo: f.repo, stateRoot: root, pr, kind: 'win', oldHead: f.oldHead, newHead: f.newHead, waiverReason: reason, baseline: true }))
       .toMatchObject({ verdict: 'rerun', why: expect.stringContaining('denies baseline') });
   }
-  expect(readLedger(root).filter(row => row.event === 'receipt.carried')).toHaveLength(0);
+  // Each refused waiver leaves its measured failure available to carry.
+  expect(readLedger(root).filter(row => row.event === 'receipt.carried')).toHaveLength(12);
 }));
 
 test('winStore carries failures and only baseline OP waivers, retaining the original reason', () => fixture(async (f, root) => {

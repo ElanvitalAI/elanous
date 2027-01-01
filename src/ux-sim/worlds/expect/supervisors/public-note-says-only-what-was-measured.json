@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PUBLIC-NOTE-SAYS-ONLY-WHAT-WAS-MEASURED": {
+      "expect": "red",
+      "reason": "The real notes-public step writes a public note even without a Windows measurement table; the requested supervisor entry point and the other contract checks remain unproven.",
+      "redReason": "missing Windows measurement table did not block the public note"
+    }
+  }
+}

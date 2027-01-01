@@ -16,7 +16,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     try {
       const now = new Date(), epoch = Math.floor(+now / 1000);
       const good = ['os=Linux', 'arch=aarch64', 'bun=1.3.4', 'node=v26.0.0', 'git=git version 2.43.0', 'tailnet=ok', 'repo=/work', 'modules=/work', 'native=ok', 'pty_spawn=ok',
-        'disk_free_kb=209715200', 'mem_total_kb=33554432', 'epoch=' + epoch, 'head_epoch=' + epoch].join('\n');
+        'disk_free_kb=209715200', 'root_free_kb=314572800', 'mem_total_kb=33554432', 'epoch=' + epoch, 'head_epoch=' + epoch].join('\n');
       const hosts = ['a', 'b', 'c', 'd'].map(fact);
       const callChecks: string[][] = [];
       const sweep = async (broken: readonly string[]) => {

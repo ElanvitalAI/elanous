@@ -45,7 +45,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
 
       // 4) The render gate refuses a forged yes (a yes with no green scene never reaches a surface).
       try {
-        assertYesBackedByGreen([{ ability: 'repl', oursScene: null, green: false, shownAsYes: true }]);
+        assertYesBackedByGreen([{ name: 'repl', ability: 'repl', command: 'aside.repl', oursScene: null, green: false, shownAsYes: true }]);
         return simWorldFailure('render gate accepted a yes without a green scene', 'repl forged yes accepted');
       } catch {
         // refused as required

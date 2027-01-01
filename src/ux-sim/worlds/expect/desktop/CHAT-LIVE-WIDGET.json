@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-LIVE-WIDGET": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "A calculator in an answer is drawn with its first value, its sums follow the value without another call to the AI, and a formula that is not arithmetic stays code."
+    }
+  }
+}

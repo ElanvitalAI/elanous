@@ -3,11 +3,12 @@
 // SimWorldScenarioContext (src/ux-sim/sim-world/types.ts) without updating the five *.test.ts callers (TS2741).
 // The scene drives the real path: an in-process focused TypeScript check of those five files with the
 // repository's own compiler options (the same route goal-clear-typecheck-d855fe84820d uses), plus the same
-// product entry the five tests now use (productReader over the repo checkout), checked against an independent
-// literal digest. No child process, so the OS sandbox does not nest.
+// product entry the five tests now use (productReader over the repo checkout), checked against
+// the file's own bytes. No child process, so the OS sandbox does not nest.
 import assert from 'node:assert/strict';
 import ts from 'typescript';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { productReader } from '../product-files.js';
 import { simWorldFailure, type SimWorldRecorder, type SimWorldScenario } from '../types.js';
@@ -21,10 +22,10 @@ const FILES = [
   'src/worker/fleet-decompose.test.ts',
 ] as const;
 
-// W3: the digest of a real product file is an independent literal (computed outside this scene), never a value the scene wrote.
 // productReader refuses paths under src/ux-sim/ by contract, so the file is a real product source the kernel also serves.
 const PRODUCT_FILE = 'src/kit/undo-records/seal.ts';
-const PRODUCT_FILE_SHA256 = '06bfda1e229e93aa90df4c15f5a6f58c801632a32d2d4bee3b1f0d0df4a13a44';
+/** The bytes on disk, read here without the reader under test. No pinned digest: it went stale with the file's next change. */
+const productFileSha256 = (): string => createHash('sha256').update(readFileSync(resolve(import.meta.dir, '../../../..', PRODUCT_FILE))).digest('hex');
 
 /** A recorder that keeps what readProduct recorded, so the scene can assert the real entry ran and hashed the file. */
 function collectingRecorder(sink: { events: unknown[] }): SimWorldRecorder {
@@ -60,19 +61,19 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       }
 
       // 2. W3: through the same real product entry the five tests now use — productReader(repo root, recorder, seen) —
-      //    with only the recorder faked (a plain collector, no device). The value it checks is a literal digest.
+      //    with only the recorder faked (a plain collector, no device). The value it checks is the digest of the file on disk.
       const repoRoot = resolve(import.meta.dir, '../../../..');
       const seen = new Set<string>();
       const sink = { events: [] as unknown[] };
       const readProduct = productReader(repoRoot, collectingRecorder(sink), seen);
       const text = readProduct(PRODUCT_FILE);
       const digest = createHash('sha256').update(text).digest('hex');
-      assert.equal(digest, PRODUCT_FILE_SHA256, `readProduct must return the real product file bytes, observed digest ${digest}`);
+      assert.equal(digest, productFileSha256(), `readProduct must return the real product file bytes, observed digest ${digest}`);
       assert.deepEqual([...seen], [PRODUCT_FILE], 'the seen set records exactly the product file the tests read');
       const recorded = sink.events[0] as { path?: unknown; sha256?: unknown };
       assert.ok(recorded && typeof recorded === 'object', 'recorder got the product.read event');
       assert.equal(recorded.path, PRODUCT_FILE);
-      assert.equal(recorded.sha256, PRODUCT_FILE_SHA256, 'the recorder hash equals the independent literal');
+      assert.equal(recorded.sha256, productFileSha256(), 'the recorder hash equals that of the file on disk');
 
       // 3. W4: a broken readProduct source (file missing from the checkout) reports the raw error, never a zero.
       const broken = productReader(repoRoot, collectingRecorder({ events: [] }), new Set());
@@ -84,7 +85,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.ok(!/0|passed|done/u.test(rawFailure), 'the failure text is raw, not a success-shaped value');
 
       ctx.recorder.event('main-types.repaired', {
-        diagnostics: 0, product: PRODUCT_FILE, productSha256: PRODUCT_FILE_SHA256, brokenSource: 'reported-with-raw-error',
+        diagnostics: 0, product: PRODUCT_FILE, productSha256: productFileSha256(), brokenSource: 'reported-with-raw-error',
       });
       return { ok: true as const };
     } catch (error) {

@@ -26,6 +26,9 @@ afterEach(async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = originals.actEnvironment;
 });
 
+/** What a browser hands to a field: the same element as target and as currentTarget. */
+const typed = (value: string) => ({ target: { value }, currentTarget: { value }, nativeEvent: new Event('change') });
+
 async function render(sessionId: string) {
   const daemon = { config: { baseUrl: 'https://api.example.test', token: '', provider: '' }, sessionId,
     setConfig: () => {}, setSessionId: () => {} } as unknown as NonNullable<import('react').ContextType<typeof DaemonContext>>;
@@ -49,7 +52,7 @@ test('member switch, failed reload and logout never expose previous member notes
   await render('session-a');
   expect(host.textContent).toContain('A만의 기록');
   expect(host.textContent).toContain('A만의 폴더');
-  expect([...host.querySelectorAll('ol li')].map((node) => node.textContent).some((text) => text?.includes('0:00 · 음성'))).toBe(true);
+  expect([...host.querySelectorAll('ol li')].map((node) => node.textContent).some((text) => text?.includes('0:00 · Voice'))).toBe(true);
   const newFolderInput = host.querySelector('input') as HTMLInputElement;
   newFolderInput.value = 'A만의 새 폴더 이름';
   expect(newFolderInput.value).toBe('A만의 새 폴더 이름');
@@ -61,10 +64,11 @@ test('member switch, failed reload and logout never expose previous member notes
   expect(host.textContent).not.toContain('A만의 기록');
   expect(host.textContent).not.toContain('A만의 폴더');
   await act(async () => rejectNext(new Error('offline')));
-  expect(host.textContent).toContain('offline');
+  expect(host.textContent).toContain('The voice notes could not be read.');
+  expect(host.textContent).not.toContain('offline');
   expect(host.textContent).not.toContain('A만의 기록');
   await render('');
-  expect(host.textContent).toContain('회원 로그인이 필요합니다.');
+  expect(host.textContent).toContain('Sign in as a member to see your voice notes.');
   expect(host.textContent).not.toContain('A만의 폴더');
   expect((host.querySelector('input') as HTMLInputElement).value).toBe('');
 });
@@ -85,13 +89,13 @@ test('explicit export sends the selected voice note to the configured vault fold
     return new Response(JSON.stringify(body), { status: 200 });
   }) as typeof fetch;
   await render('session-a');
-  const button = [...host.querySelectorAll('button')].find((node) => node.textContent === 'Obsidian에 내보내기');
+  const button = [...host.querySelectorAll('button')].find((node) => node.textContent === 'Send to Obsidian');
   expect(button).toBeDefined();
   await act(async () => { button!.click(); });
   const exportCall = calls.find((call) => call.path === '/v1/scraps/a1b2c3d4e5f60718/export');
   expect(exportCall?.method).toBe('POST');
   expect(JSON.parse(exportCall!.body!)).toEqual({ vaultId: 'configured', vaultRelativeFolder: 'Voice Notes' });
-  expect(host.textContent).toContain('Obsidian에 내보냄 · Members/hashed/Voice Notes/a1b2c3d4e5f60718.md');
+  expect(host.textContent).toContain('Sent to Obsidian: Members/hashed/Voice Notes/a1b2c3d4e5f60718.md');
 });
 
 test('new folder onChange state clears on member switch and again on logout', async () => {
@@ -109,9 +113,9 @@ test('new folder onChange state clears on member switch and again on logout', as
   let tree!: import('react-test-renderer').ReactTestRenderer;
   await rendererAct(async () => { tree = createRenderer(page('session-a')); });
   const folderInput = () => tree.root.findAllByType('input').find((input) => input.props.maxLength === 80)!;
-  const createButton = () => tree.root.findAllByType('button').find((button) => button.children.includes('만들기'))!;
+  const createButton = () => tree.root.findAllByType('button').find((button) => button.children.includes('Make'))!;
   const beforeSwitch = folderInput();
-  await rendererAct(async () => beforeSwitch.props.onChange({ target: { value: 'A만의 새 폴더' } }));
+  await rendererAct(async () => beforeSwitch.props.onChange(typed('A만의 새 폴더')));
   expect(folderInput().props.value).toBe('A만의 새 폴더');
   expect(createButton().props.disabled).toBe(false);
 
@@ -119,7 +123,7 @@ test('new folder onChange state clears on member switch and again on logout', as
   expect(folderInput()).not.toBe(beforeSwitch);
   expect(folderInput().props.value).toBe('');
   expect(createButton().props.disabled).toBe(true);
-  await rendererAct(async () => folderInput().props.onChange({ target: { value: 'B만의 새 폴더' } }));
+  await rendererAct(async () => folderInput().props.onChange(typed('B만의 새 폴더')));
   expect(folderInput().props.value).toBe('B만의 새 폴더');
   expect(createButton().props.disabled).toBe(false);
 
@@ -127,4 +131,15 @@ test('new folder onChange state clears on member switch and again on logout', as
   expect(folderInput().props.value).toBe('');
   expect(createButton().props.disabled).toBe(true);
   await act(async () => tree.unmount());
+});
+
+test('a service that does not answer is said in plain words with a way on', async () => {
+  let calls = 0;
+  globalThis.fetch = (async () => { calls += 1; return new Response('Service Unavailable', { status: 503 }); }) as unknown as typeof fetch;
+  await render('session-a');
+  expect(host.querySelector('[role="status"]')?.textContent).toBe('The voice notes could not be read. Check that Elanous is running, then press Try again.');
+  expect(host.textContent).not.toContain('503');
+  const before = calls;
+  await act(async () => { [...host.querySelectorAll('button')].find((button) => button.textContent === 'Try again')!.click(); await Bun.sleep(5); });
+  expect(calls).toBeGreaterThan(before);
 });

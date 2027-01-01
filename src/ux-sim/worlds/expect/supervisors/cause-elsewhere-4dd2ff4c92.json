@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-4DD2FF4C92": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Partial evidence: preview and deletion preserve protected refs and the deletion recovery record; approval and preview-list persistence are not covered."
+    }
+  }
+}

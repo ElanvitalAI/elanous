@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-7CBBB45C-22334-1-PROOF": {
+      "expect": "green",
+      "reason": "Generated and legacy scene goals ship with valid titles; unsafe fallback is refused.",
+      "greenSince": "CASE-REPAIR-7CBBB45C-22334-1"
+    }
+  }
+}

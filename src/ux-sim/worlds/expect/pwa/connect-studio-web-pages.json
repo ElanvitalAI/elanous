@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/CONNECT-STUDIO-WEB-PAGES": {
+      "expect": "green",
+      "reason": "The running studio route renders every public declaration with its picture and install link, while hidden and company declarations have no page.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

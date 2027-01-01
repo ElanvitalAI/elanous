@@ -146,7 +146,11 @@ function promotionRunner(store: LeaseStore, fault: HqMoveFault, fixture: MirrorF
     run(host, script) {
       const transport = runtime.ssh.ssh(host, script, 120_000);
       if (transport.rc !== 0) return { status: transport.rc, stdout: '', stderr: transport.output };
-      if (script.includes('promote lock held')) return { status: 0, stdout: 'port=31416 available', stderr: '' };
+      if (script.includes('promote lock held')) {
+        const port = /-iTCP:(\d+) -sTCP:LISTEN/.exec(script)?.[1];
+        return port ? { status: 0, stdout: `port=${port} available`, stderr: '' }
+          : { status: 2, stdout: '', stderr: 'promotion port probe missing' };
+      }
       if (script.includes('index.html present')) return { status: 0, stdout: 'index.html present', stderr: '' };
       if (script.includes('codex mcp list')) return { status: 0, stdout: 'MCP entries=3', stderr: '' };
       if (script.includes('hq promote --help')) return { status: 0, stdout: `host=${TARGET}`, stderr: '' };
@@ -163,7 +167,11 @@ function promotionRunner(store: LeaseStore, fault: HqMoveFault, fixture: MirrorF
         if (!body) return { status: 2, stdout: '', stderr: 'target config Python body missing' };
         return runtime.runPython(body, fixture.targetHome, pythonEnv(script));
       }
-      if (script.includes('nexus run')) return { status: 0, stdout: 'health=200 port=31416 pid=81 listener_pid=81', stderr: '' };
+      if (script.includes('nexus run')) {
+        const port = /nexus run --port (\d+)/.exec(script)?.[1];
+        return port ? { status: 0, stdout: `health=200 port=${port} pid=81 listener_pid=81`, stderr: '' }
+          : { status: 2, stdout: '', stderr: 'promotion nexus port missing' };
+      }
       if (script.includes('steward mode rescue')) return { status: 0, stdout: '{"mode":"rescue"}', stderr: '' };
       if (script.includes('promote.lock')) return { status: 0, stdout: '', stderr: '' };
       return { status: 2, stdout: '', stderr: `unexpected simulated promotion command: ${script.slice(0, 80)}` };

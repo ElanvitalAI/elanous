@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-2D227344-19086-1-REST-W5": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "critique-run.sh runs green-critic.ts on command output while preserving the wrapped command exit code without mixing critic rc."
+    }
+  }
+}

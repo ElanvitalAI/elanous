@@ -19,16 +19,42 @@ export function takeTicket(place: Pick<Location, 'hash' | 'pathname' | 'search'>
   return ticket;
 }
 
-export async function comeIn(ticket: string, fetchImpl: typeof fetch = fetch): Promise<'in' | EntryRefusal> {
-  let response: Response;
+let door: string | null = null;
+/** The headquarters' outside address, as the headquarters itself named it with the last key. */
+export const outsideDoor = (): string | null => door;
+
+/** A device of the owner's own is remembered by the headquarters: it comes back in without the company sign-in. */
+export const comeBack = (fetchImpl: typeof fetch = fetch): Promise<'in' | EntryRefusal> => comeIn(undefined, fetchImpl);
+
+const knock = (body: object, fetchImpl: typeof fetch): Promise<Response> =>
+  fetchImpl(DOOR, { method: 'POST', cache: 'no-store', credentials: 'same-origin', headers: { ...PAGE, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+
+/** A new device of the owner's own: what the QR says, and the number that his phone shows too. null = this headquarters cannot ask his phone now. */
+export async function askThePhone(fetchImpl: typeof fetch = fetch): Promise<{ link: string; number: string; until: number } | null> {
   try {
-    response = await fetchImpl(DOOR, { method: 'POST', cache: 'no-store', credentials: 'omit', headers: { ...PAGE, 'content-type': 'application/json' }, body: JSON.stringify({ ticket }) });
-  } catch { return 'unreachable'; }
-  const body = await response.json().catch(() => null) as { token?: unknown; error?: unknown } | null;
+    const response = await knock({ ask: true }, fetchImpl), body = await response.json() as { link?: unknown; number?: unknown; until?: unknown };
+    return response.status === 200 && typeof body.link === 'string' && /^https:\/\/[a-z0-9.-]+\/#let=hql_[A-Za-z0-9_-]{43}$/.test(body.link) && /^\d{3}$/.test(String(body.number)) && typeof body.until === 'number'
+      ? { link: body.link, number: String(body.number), until: body.until } : null;
+  } catch { return null; }
+}
+/** `waiting`: no finger yet, or the line broke for a moment. */
+export async function phoneAnswered(fetchImpl: typeof fetch = fetch): Promise<'in' | 'waiting' | 'over'> {
+  try {
+    const response = await knock({ wait: true }, fetchImpl);
+    return response.status === 200 ? (await entered(response) === 'in' ? 'in' : 'over') : response.status === 202 || response.status >= 500 ? 'waiting' : 'over';
+  } catch { return 'waiting'; }
+}
+
+export async function comeIn(ticket: string | undefined, fetchImpl: typeof fetch = fetch): Promise<'in' | EntryRefusal> {
+  try { return await entered(await knock({ ticket }, fetchImpl)); } catch { return 'unreachable'; }
+}
+async function entered(response: Response): Promise<'in' | EntryRefusal> {
+  const body = await response.json().catch(() => null) as { token?: unknown; error?: unknown; door?: unknown } | null;
   if (response.status === 200 && typeof body?.token === 'string' && /^elt_[A-Za-z0-9_-]+$/.test(body.token)) {
     saveDaemonConfig({ baseUrl: window.location.origin, token: body.token });
     clearSetupScope();
     localStorage.setItem(MARK, '1');
+    door = typeof body.door === 'string' && /^https:\/\/[a-z0-9.-]+$/.test(body.door) ? body.door : null;
     return 'in';
   }
   const why: Readonly<Record<string, EntryRefusal>> = { 'device-not-approved': 'device', 'not-an-operator': 'not-operator', 'no-ticket': 'not-operator',
@@ -47,5 +73,5 @@ export async function leave(fetchImpl: typeof fetch = fetch): Promise<void> {
   const { token } = loadDaemonConfig();
   saveDaemonConfig({ token: '' });
   localStorage.removeItem(MARK);
-  if (token.startsWith('elt_')) await fetchImpl(DOOR, { method: 'DELETE', credentials: 'omit', keepalive: true, headers: { ...PAGE, authorization: `Bearer ${token}` } }).catch(() => undefined);
+  if (token.startsWith('elt_')) await fetchImpl(DOOR, { method: 'DELETE', credentials: 'same-origin', keepalive: true, headers: { ...PAGE, authorization: `Bearer ${token}` } }).catch(() => undefined);
 }

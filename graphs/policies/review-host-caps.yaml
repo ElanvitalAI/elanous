@@ -64,6 +64,10 @@ placement:
     route_purposes: [review, hand-placement]   # role:review spots ⊕ the hand spots (they hold the brain-relay lease)
     cap: 2                                     # review bodies at once on one relay host with no POOL-CAPS review_cap row
     backends: { claude-acp: claude, gemini-acp: agy, terra: codex }
+    # REVIEW-RELAY-ON-PERMANENT (12-23): backend → reviews at once that permanent hosts with a brain-relay lease send over the relay
+    # instead of their own sign-in, so an account signed in on HQ only pays for them. Below the backend's hq_relay max_sessions: the
+    # fleet thinks on the same sessions. A backend not listed, or 0 = own sign-in only.
+    permanent: { codex: 2 }
   # REVIEW-ROOM-OWN-LOGIN (12-22): the review route held two hosts, both over the load line → 0 review room while signed-in hand
   # hosts sat free. A permanent host on these routes takes a review with its own sign-in (the brain door names the account).
   # cap also covers a host that joined after the POOL-CAPS review_cap table was written (its raise door needs an existing row).

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "entries": {
-    "supervisors/DESKTOP-DATA-EL-IDS": {
+    "supervisors/DESKTOP-DATA-EL-IDS-SUPERVISORS": {
       "expect": "green",
       "greenSince": "2026-12-12 DESKTOP-DATA-EL-IDS-1",
       "reason": "lintDataElBoard reports exactly the seeded missing and duplicate data-el paths on 8 desktop boards per seed (expected paths derived from construction), passes 4 clean boards, and counts a blank desktop region id as missing."

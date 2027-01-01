@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-58963-PROOF": {
+      "expect": "green",
+      "greenSince": "REBUILD-PR-58963",
+      "reason": "Runs the existing synthetic automatic and manual rollback proof, including rollback boundaries and delivered spot canary harvest order."
+    }
+  }
+}

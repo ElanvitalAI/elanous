@@ -16,7 +16,7 @@ import type { ChildHarnessHost } from '../../../worker/fleet-child-harness.js';
 import type { SimWorldScenario } from '../types.js';
 import { loadFleetConductorPolicy, nodeHarvest, nodePlace, readLedger, type ConductorDeps, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 
-export async function capsuleScene(root: string, overlap: boolean, scale?: { count: number; serial?: boolean }, overlay = false, fresh?: { failFetch?: boolean; explicitBase?: boolean }, prOrigin = 'https://example.invalid/repo', isolationLevel?: 'L2a' | 'L2b', refusePr = false, document?: { level: 'L1' | 'L2a'; artifact: 'empty' | 'broken' | 'valid' }) {
+export async function capsuleScene(root: string, overlap: boolean, scale?: { count: number; serial?: boolean }, overlay = false, fresh?: { failFetch?: boolean; explicitBase?: boolean }, prOrigin = 'https://example.invalid/repo', isolationLevel?: 'L2a' | 'L2b', refusePr = false, document?: { level: 'L1' | 'L2a'; artifact: 'empty' | 'broken' | 'valid' }, noChange = false) {
   const env: Record<string, string | undefined> = {
     ELANOUS_LLM_MODE: 'fake', ELANOUS_TEST_FAKE_LLM_TOOL_CALL: JSON.stringify({ when: 'Update', name: 'Write', args: {} }),
     ELANOUS_TEST_FAKE_LLM_RESPONSE: 'The requested change is complete and ready for handoff.',
@@ -99,10 +99,14 @@ export async function capsuleScene(root: string, overlap: boolean, scale?: { cou
             await barrier;
             active--;
           }
+          if (noChange) return 'nothing changed';
           const file = scale && !scale.serial ? `result-${Number(id) - 1}.txt` : 'shared.txt';
           if (body.overlay) return buildCliAgentTools(undefined, undefined, body.cwd, undefined, body.overlay).dispatch('Write', { file_path: file, content: `agent-${id}\n` });
           writeFileSync(join(body.cwd, file), `agent-${id}\n`); return 'written'; } };
     }, host, { rulesGatePolicy: null, afterDone: null, shipToHqPolicy: null, spotCheckpointPolicy: null }, overlay ? { acquireSnapshot: async () => ({ root: snapshot, release() {} }) } : {});
+    const refs: string[] = [];
+    const spawn = driver.spawn.bind(driver);
+    driver.spawn = async (...args) => { const started = await spawn(...args); refs.push(started.ref); return started; };
     const fleet = createWorkerFleet({ store, drivers: [driver] });
     const workdir = resolveElanWorkdirContract({ ...currentElanWorkdirFacts({ run: 'capsule-proof', repo }),
       universe: 'sim', stateRoot: join(root, 'state'), configDir: join(root, 'config'), prodRoot: join(root, 'prod'),
@@ -116,7 +120,8 @@ export async function capsuleScene(root: string, overlap: boolean, scale?: { cou
       host: { hostname: 'synthetic', totalRamMb: scale ? 65536 : 16384, freeRamMb: scale ? 65536 : 16384, cpus: 8 },
       policy: { ...loadFleetBatchPolicy(), refuseLocalOnHq: false }, sleep: () => Bun.sleep(1),
     });
-    return { peak, result, timeline, worktrees, artifacts, drafts, requests, childStarts, newest, originalBase, bases, mainReads, head: git(repo, ['rev-parse', 'HEAD']).trim(),
+    const handoffs = refs.map(ref => driver.handoff?.(ref) ?? null);
+    return { peak, result, timeline, worktrees, artifacts, handoffs, drafts, requests, childStarts, newest, originalBase, bases, mainReads, head: git(repo, ['rev-parse', 'HEAD']).trim(),
       left: worktrees.filter(existsSync), original: readFileSync(join(repo, 'shared.txt'), 'utf8'),
       agents: registry.list().map(t => ({ cwd: t.cwd, state: t.state })) };
   } finally {
@@ -155,7 +160,14 @@ const startsAtMain: SimWorldScenario = {
     const replies = JSON.stringify({ plan: { slots: { slots: 4 } }, envelopes: [{ ...cut.result.envelopes[0]!, id: 'away' }, { id: 'ran', state: 'failed', summary: 'the test failed', left: [] }] });
     const dm = { ...d, dir: mixed, ports: { ...ports, readBatch: () => replies } as ConductorPorts };
     await nodeHarvest(dm); const both = readLedger(dm).goals;
+    // One commit of main that was not there is not a dead server: it stays in placement. A second one soon after takes it out for the cooldown.
+    const again = join(ctx.universeRoot, 'again', 'fleet-conductor'); mkdirSync(again, { recursive: true });
+    writeFileSync(join(again, 'ledger.json'), JSON.stringify({ pregates: {}, goals: { away: { ...row('away'), batch: 'n' } },
+      batches: { ...Object.fromEntries(Object.entries(after.batches).filter(([id]) => id === 'b')), n: { id: 'n', host: 'pad-1', goals: ['away'], at, state: 'placed', account: null, executionPath: 'capsule', hostClass: 'local' } } }));
+    const da = { ...d, dir: again, ports: { ...ports, readBatch: () => JSON.stringify({ plan: { slots: { slots: 4 } }, envelopes: [{ ...cut.result.envelopes[0]!, id: 'away' }] }) } as ConductorPorts };
+    await nodeHarvest(da); const second = readLedger(da).hostHolds ?? {};
     const checks = {
+      firstNotHeld: !after.hostHolds?.['pad-1'], secondHeld: second['pad-1']?.why.includes('main could not be fetched') === true,
       newest: fresh.bases.length === 3 && fresh.bases.every(b => b === fresh.newest) && fresh.newest !== fresh.originalBase,
       sharedKept: fresh.head === fresh.originalBase,
       refused: cut.bases.length === 0 && cut.result.envelopes.every(e => e.state === 'refused' && e.refusal === 'main-unavailable'),

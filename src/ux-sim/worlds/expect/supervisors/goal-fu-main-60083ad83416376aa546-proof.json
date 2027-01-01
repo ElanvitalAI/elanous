@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-60083AD83416376AA546-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-25 #SCENE-AUTHOR-5C387B85A389820B56EF2B69",
+      "reason": "The real findSilentTurnClockViolations entry point accepts the allowlisted policy clock, reproduces the pinned relay-overlap fixture failure as a literal, and rejects the disabling mutation.",
+      "row": {
+        "syntheticCases": 3,
+        "mutation": "unallowlisted clock expression is rejected"
+      }
+    }
+  }
+}

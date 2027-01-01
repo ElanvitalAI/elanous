@@ -15,7 +15,8 @@
  *    A failure at any step marks ready.json 'failed' and returns an incident-shaped result (fail-closed · no partial ledger).
  *    els/hosts.json stays person-edited (src/els/hosts.ts header): the receipt prints the human line instead of writing it.
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { redactSecretText } from '../debug/secret-redaction.js';
 import { dirname, join } from 'node:path';
 import { withFileLockSync } from '../storage/file-lock.js';
 import { fileURLToPath } from 'node:url';
@@ -172,21 +173,37 @@ export async function onboardHostAsync(root: string, host: string, input: { requ
     now: Date;
     /** Absent = no test is run (test universe). */ smokePr?: string;
     spot?: boolean;
+    /** HQ-local directory for complete failed-step diagnostics. */
+    outputRoot?: string;
     commitRegister?: (detection: Detection, register: OnboardRegister) => Promise<void>;
   } & OnboardSafety): Promise<OnboardOutcome> {
-  return walk(onboardSteps(root, host, input, opts.now, opts.smokePr, opts, opts.spot), opts);
+  return walk(onboardSteps(root, host, input, opts.now, opts.smokePr, opts, opts.spot), { ...opts, spot: opts.spot ?? input.requester === 'guardian-spot', outputRoot: opts.outputRoot ?? root });
 }
 
 type AsyncDoor = Parameters<typeof onboardHostAsync>[3];
+function saveFailureOutput(opts: AsyncDoor, host: string, step: string, result: ActResult): void {
+  if (!opts.spot || !opts.outputRoot || !/^[a-z0-9][a-z0-9._-]{0,62}$/u.test(host)) return;
+  const dir = join(opts.outputRoot, 'onboard-output');
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // DIRECTOR 12-29: the auth step handles leased keys and sign-ins, so even its masked output is not kept — only that it
+  // failed and its exit code. Every other step's output passes the shared secret masking before it reaches the disk.
+  const row = step === 'auth'
+    ? { step, at: opts.now.toISOString(), status: result.status, note: `auth step failed, exit code ${result.status ?? 'none'}` }
+    : { step, at: opts.now.toISOString(), status: result.status, stdout: redactSecretText(result.stdout), stderr: redactSecretText(result.stderr) };
+  appendFileSync(join(dir, `${host}.jsonl`), `${JSON.stringify(row)}\n`, { mode: 0o600 });
+}
 /** Answers what the steps ask for, one after another. */
 async function walk<T>(steps: Generator<StepAsk, T, ActResult>, opts: AsyncDoor): Promise<T> {
   let next = steps.next();
   while (!next.done) {
     const request = next.value;
     if ('source' in request) {
-      // Never synchronous here: it held every other machine of the process for a clone each (12-23 14:47: 57, 61, 49 and 44 s in a row).
-      try { next = steps.next(sourceResult(await (opts.sourceTree ?? (h => sanitizeSourceTreeAsync(h, 'linux')))(request.source))); }
-      catch (error) { next = steps.next({ status: 1, stdout: '', stderr: String(error) }); }
+      // Never synchronous here: it held every other machine of the process for a clone each.
+      try {
+        const check = await (opts.sourceTree ?? (h => sanitizeSourceTreeAsync(h, 'linux')))(request.source);
+        if (!check.ok && check.failureOutput) saveFailureOutput(opts, request.source, 'source_tree_fresh', check.failureOutput);
+        next = steps.next(sourceResult({ ...check, failureOutput: undefined }));
+      } catch (error) { next = steps.next({ status: 1, stdout: '', stderr: String(error) }); }
       continue;
     }
     if (!Array.isArray(request)) {
@@ -200,14 +217,17 @@ async function walk<T>(steps: Generator<StepAsk, T, ActResult>, opts: AsyncDoor)
       continue;
     }
     const [step, h, lease] = request;
-    next = steps.next(await opts.actuate(step, h, lease));
+    const result = await opts.actuate(step, h, lease);
+    if (result.status !== 0) saveFailureOutput(opts, h, step, result);
+    next = steps.next(result);
   }
   return next.value;
 }
 
 /** The same steps one by one, for a graph that decides itself what follows a stop (graphs/units/spot-ready.yaml). */
 export function preparationSteps(root: string, host: string, input: { requester: string; reason: string }, opts: AsyncDoor) {
-  const p = preparation(root, host, input, opts.now, opts.smokePr, opts, opts.spot ?? input.requester === 'guardian-spot');
+  opts = { ...opts, spot: opts.spot ?? input.requester === 'guardian-spot', outputRoot: opts.outputRoot ?? root };
+  const p = preparation(root, host, input, opts.now, opts.smokePr, opts, opts.spot!);
   return {
     detect: () => walk(p.detect(), opts), source: () => walk(p.sanitize(), opts), versions: () => walk(p.work('catchup'), opts),
     logins: () => walk(p.work('auth'), opts), check: () => walk(p.work('smoke'), opts), register: () => walk(p.register(), opts),
@@ -262,8 +282,10 @@ function preparation(root: string, host: string, input: { requester: string; rea
   let detection: Detection | null = null;
   const stop = (step: OnboardStep, rc: number, reason: string, tail?: string): StepStop => ({ step, rc, reason, ...(tail !== undefined ? { tail } : {}) });
   const incident = ({ step, rc, reason, tail }: StepStop): OnboardOutcome => {
-    markReady(root, h, 'failed', `onboard ${runId} · ${step} exit ${rc}: ${reason.slice(0, 300)}`, now);
-    receipt(root, { kind: 'onboard-incident', host: h, runId, step, exit: rc, reason: reason.slice(0, 300) }, now);
+    // The cause stands in the last line: a long text keeps its start and its end.
+    const said = reason.length <= 300 ? reason : `${reason.slice(0, 90)} … ${reason.trimEnd().slice(-207)}`; // not-policy: length of one ledger field
+    markReady(root, h, 'failed', `onboard ${runId} · ${step} exit ${rc}: ${said}`, now);
+    receipt(root, { kind: 'onboard-incident', host: h, runId, step, exit: rc, reason: said }, now);
     appendOnboardLedger(root, { host: h, at: now.toISOString(), outcome: 'incident', requester: input.requester, reason: input.reason, step, rc, ...(detection ? { detection } : {}) });
     return { outcome: 'incident', host: h, step, rc, reason, ...(tail !== undefined ? { tail } : {}) };
   };

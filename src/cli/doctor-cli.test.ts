@@ -85,6 +85,89 @@ function options(overrides: Parameters<typeof runDoctor>[0] = {}) {
   };
 }
 
+test('doctor retains host tier advice alongside optional Claude Desktop in text and JSON', async () => {
+  const claudeDesktop = {
+    installed: false, flavor: 'none' as const, installPath: null, version: null,
+    configPaths: [], activeConfigPath: null, configStatus: 'missing' as const,
+    mcpServers: [], thirdParty: { configured: false, provider: null, baseUrlHost: null },
+    plaintextKeyOnDisk: false, plaintextKeySources: [], signedInEvidence: 'not-signed-in' as const,
+  };
+  const run = async (...args: string[]) => {
+    const lines: string[] = [];
+    const program = new Command().exitOverride();
+    registerDoctorCommand(program, {
+      ...options({
+        platform: 'darwin', readiness: undefined, claudeDesktop,
+        fetchHealth: () => null, readInstallPrefix: () => null, codeRevision: () => undefined,
+        probeHostEnvironment: () => ({ substrate: null, docker: null, kubernetes: null,
+          memory: { totalBytes: 8 * 1024 ** 3, availableBytes: 4 * 1024 ** 3, source: 'simulation' }, engines: ['podman'] }),
+      }),
+      out: { log: line => lines.push(line) }, setExitCode: () => {},
+    });
+    await program.parseAsync(['doctor', ...args], { from: 'user' });
+    return lines.join('\n');
+  };
+  const human = await run();
+  expect(human).toContain('Backend tier: T1');
+  expect(human).toContain('Existing engines: podman');
+  expect(human).toMatch(/Optional tools|선택 도구/);
+  expect(human).not.toContain('claude-desktop: manual');
+  const json = JSON.parse(await run('--json'));
+  expect(json.backendTier).toMatchObject({ tier: 'T1', engines: ['podman'] });
+  expect(json.readiness.items).toContainEqual(expect.objectContaining({ id: 'claude-desktop', status: 'manual', tier: 'optional' }));
+});
+
+test('Windows doctor keeps Rust alongside folded optional Claude Desktop', async () => {
+  const pc = windows('clean');
+  const claudeDesktop = {
+    installed: false, flavor: 'none' as const, installPath: null, version: null,
+    configPaths: [], activeConfigPath: null, configStatus: 'missing' as const,
+    mcpServers: [], thirdParty: { configured: false, provider: null, baseUrlHost: null },
+    plaintextKeyOnDisk: false, plaintextKeySources: [], signedInEvidence: 'not-signed-in' as const,
+  };
+  const run = async (...args: string[]) => {
+    const lines: string[] = [];
+    const program = new Command().exitOverride();
+    registerDoctorCommand(program, {
+      ...options({ platform: 'win32', readiness: { platform: 'win32', claudeDesktop } }),
+      home: pc.deps.home, readdir: () => [], onboardingDeps: pc.rustHost.probe,
+      out: { log: line => lines.push(line) }, setExitCode: () => {},
+    });
+    await program.parseAsync(['doctor', ...args], { from: 'user' });
+    return lines.join('\n');
+  };
+  const human = await run();
+  expect(human).toContain('Rust not measured');
+  expect(human).toMatch(/Optional tools|선택 도구/);
+  expect(human).not.toContain('claude-desktop: manual');
+  const json = JSON.parse(await run('--json'));
+  expect(json.rust).toMatchObject({ status: 'info', summary: 'Rust not measured', optional: true });
+  expect(json.readiness.items).toContainEqual(expect.objectContaining({ id: 'claude-desktop', status: 'manual', tier: 'optional' }));
+});
+
+test('Windows doctor preserves the Rust row in human and JSON reports', async () => {
+  const pc = windows('clean');
+  const human: string[] = [];
+  const humanProgram = new Command().exitOverride();
+  registerDoctorCommand(humanProgram, {
+    ...options({ platform: 'win32', readiness: { platform: 'win32' } }),
+    home: pc.deps.home, readdir: () => [], onboardingDeps: pc.rustHost.probe,
+    out: { log: line => human.push(line) }, setExitCode: () => {},
+  });
+  await humanProgram.parseAsync(['doctor'], { from: 'user' });
+  expect(human.join('\\n')).toContain('Rust not measured');
+
+  const json: string[] = [];
+  const jsonProgram = new Command().exitOverride();
+  registerDoctorCommand(jsonProgram, {
+    ...options({ platform: 'win32', readiness: { platform: 'win32' } }),
+    home: pc.deps.home, readdir: () => [], onboardingDeps: pc.rustHost.probe,
+    out: { log: line => json.push(line) }, setExitCode: () => {},
+  });
+  await jsonProgram.parseAsync(['doctor', '--json'], { from: 'user' });
+  expect(JSON.parse(json.at(-1)!).rust).toMatchObject({ status: 'info', summary: 'Rust not measured', optional: true });
+});
+
 test('Windows doctor never offers or installs Rust without --add rust', async () => {
   const pc = windows('clean');
   const calls: string[] = [];
@@ -243,7 +326,7 @@ describe('doctor CLI', () => {
         smokeCheck: () => false,
       });
       expect(failed.ok).toBe(false);
-      expect(failedAttempts).toBe(4);
+      expect(failedAttempts).toBe(1);
       expect(existsSync(join(nextPrefix, `bootstrap-ready-${version}`))).toBe(false);
       const third = runBootstrap({ home, env, readiness, commandExists: () => false,
         installStaticTool: (name) => { installed.push(name); return { ok: true, detail: 'installed' }; },
@@ -2359,6 +2442,7 @@ await program.parseAsync(['doctor', '--fix', '--yes', '--json'], { from: 'user' 
         calls.push('gh-auth');
         return 1;
       },
+      ghVersion: () => { throw new Error('gh version unavailable'); },
       checkPythonEnv: () => null,
       platform: 'darwin',
     }));
@@ -2516,12 +2600,26 @@ esac
     expect(lines.join('\n')).toContain('install rg manually');
   });
   test('catalog harness commands and readiness agree on missing rg and codex', () => {
+    const catalogAvailability = new Map([
+      ['gh', true],
+      ['rg', false],
+      ['codex', false],
+      ['node', true],
+    ]);
+    const probes = new Map<string, number>();
     const report = runDoctor(options({
       readiness: undefined,
       platform: 'linux',
       readFile: (path) => path === '/repo/.env.example' ? example
         : path === '/repo/catalog/external-commands.yaml' ? readFileSync('catalog/external-commands.yaml', 'utf8') : '',
-      commandExists: (name) => name === 'gh',
+      // The first probe is the catalog snapshot. A second probe deliberately flips the result;
+      // readiness must consume that snapshot instead of observing a different host state.
+      commandExists: (name) => {
+        const count = probes.get(name) ?? 0;
+        probes.set(name, count + 1);
+        const measured = catalogAvailability.get(name) ?? false;
+        return count === 0 ? measured : !measured;
+      },
       ghAuthStatus: () => 0,
       listAuthProviders: () => [],
       probeBuildToolchain: () => ({ make: true, cxx20: true }),
@@ -2534,6 +2632,33 @@ esac
     expect(report.readiness?.items.find((entry) => entry.id === 'gh-auth')?.status).toBe('ok');
     expect(report.readiness?.items.find((entry) => entry.id === 'harness-tools'))
       .toMatchObject({ status: 'manual', evidence: expect.stringContaining('rg and codex missing') });
+    expect(probes.get('rg')).toBe(1);
+    expect(probes.get('codex')).toBe(1);
+  });
+
+  test('unknown catalog probes stay unmeasured and fall back to one live readiness probe', () => {
+    const probes: string[] = [];
+    const report = runDoctor(options({
+      readiness: undefined,
+      platform: 'linux',
+      readFile: (path) => path === '/repo/.env.example' ? example
+        : path === '/repo/catalog/external-commands.yaml' ? readFileSync('catalog/external-commands.yaml', 'utf8').replace(
+          /(  - name: rg\n    tier: harness)/,
+          '$1\n    probe: future-probe',
+        )
+        : path === '/repo/catalog/resources.yaml' ? readFileSync('catalog/resources.yaml', 'utf8') : '',
+      commandExists: (name) => { probes.push(name); return name === 'gh' || name === 'rg' || name === 'codex'; },
+      ghAuthStatus: () => 0,
+      listAuthProviders: () => [],
+      probeBuildToolchain: () => ({ make: true, cxx20: true }),
+      checkPythonEnv: () => null,
+      readInstallPrefix: () => null,
+      fetchHealth: () => null,
+    }));
+    expect(report.externalCommands.filter((entry) => entry.tier === 'harness').map((entry) => [entry.name, entry.status]))
+      .toEqual([['gh', 'found'], ['rg', 'unknown-probe'], ['codex', 'found']]);
+    expect(report.readiness?.items.find((entry) => entry.id === 'harness-tools')?.evidence).not.toContain('rg missing');
+    expect(probes.filter((name) => name === 'rg')).toHaveLength(1);
   });
 
   test('runtime PATH probes do not mark codex ready when its node interpreter is absent', () => {

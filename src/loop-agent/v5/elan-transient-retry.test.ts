@@ -12,7 +12,7 @@ import { minimalWorld } from './world.js';
 const root = resolve(import.meta.dir, '../../..');
 const push503 = 'git push origin HEAD: fatal: unable to access https://github.com/org/repo/: The requested URL returned error: 503';
 
-async function run(results: { ok: boolean; summary: string }[], opts: { organBudget?: number; stopOnRetry?: boolean; collectRefusal?: string } = {}) {
+async function run(results: { ok: boolean; summary: string }[], opts: { organBudget?: number; stopOnRetry?: boolean; stopInPause?: boolean; collectRefusal?: string; items?: string[]; checks?: string[]; judge?: ElanDeps['judge'] } = {}) {
   resetElanWorldCache();
   const dir = mkdtempSync(join(tmpdir(), 'elan-retry-test-'));
   let clock = Date.parse('2026-12-03T05:00:00Z');
@@ -33,7 +33,7 @@ async function run(results: { ok: boolean; summary: string }[], opts: { organBud
       const index = times.length;
       times.push(clock);
       const result = results[index] ?? results[results.length - 1]!;
-      if (!opts.collectRefusal) setTimeout(() => emit({ kind: 'result', ...result }), 0);
+      if (!opts.collectRefusal && !opts.stopInPause) setTimeout(() => emit({ kind: 'result', ...result }), 0);
       return { ref: `ref-${index}`, registryId: `organ:retry-${index}`, adopt: false };
     },
     async collect() {
@@ -57,13 +57,13 @@ async function run(results: { ok: boolean; summary: string }[], opts: { organBud
       locations: { repo: join(dir, 'repo'), train: 'sim-train', gate: 'sim-gate' },
     }),
     memoryPort: () => null, secrets: () => null, skills: () => null, env: { PATH: '/bin' }, now,
-    sleep: async ms => { if (opts.stopOnRetry && logs.some(l => l.event === 'elan.organ.retry')) handleForStop?.stop('test stop'); clock += ms; await new Promise(r => setTimeout(r, 1)); },
+    sleep: async ms => { if (opts.stopInPause && times.length) { setTimeout(() => handleForStop?.stop('the chat was stopped'), 5); return new Promise(() => {}); } if (opts.stopOnRetry && logs.some(l => l.event === 'elan.organ.retry')) handleForStop?.stop('test stop'); clock += ms; await new Promise(r => setTimeout(r, 1)); },
     ledger: () => ledger,
     log: (event, data) => { logs.push({ event, data, time: clock }); if (event === 'elan.organ.retry') retryRows.push(...ledger.list()); }, holder: 'test',
-    judge: async (_check, ctx) => ({ ok: ctx.result.ok, evidence: ctx.result.summary }),
+    judge: opts.judge ?? (async (_check, ctx) => ({ ok: ctx.result.ok, evidence: ctx.result.summary })),
   };
   try {
-    const handle = await startElan({ goal: 'repair push', doneWhen: ['probe:pr-ready'], owner: 'test' }, deps);
+    const handle = await startElan({ goal: 'repair push', doneWhen: opts.checks ?? ['probe:pr-ready'], ...(opts.items ? { items: opts.items } : {}), owner: 'test' }, deps);
     if ('refused' in handle) throw new Error(handle.refused);
     handleForStop = handle;
     const result = await handle.done;
@@ -159,4 +159,41 @@ test('collect refusal stops the live organ and fails without retry for permanent
   expect(logs.filter(l => l.event === 'elan.organ.retry')).toEqual([]);
   expect(result.verdict).toBe('failed');
   expect(result.units[0]!.evidence).toContain('subagent collect: permission denied');
+});
+
+
+test('two parts retain their results and each done-when judgment in one envelope', async () => {
+  const seen: string[] = [];
+  const { result } = await run([{ ok: true, summary: 'first output' }, { ok: true, summary: 'second output' }], {
+    items: ['first', 'second'], checks: ['condition A', 'condition B'],
+    judge: async (check, ctx) => { seen.push(`${ctx.unit}:${check}`); return { ok: true, evidence: `checked ${check} for ${ctx.unit}` }; },
+  });
+  expect(result.verdict).toBe('done');
+  expect(seen).toEqual(['first:condition A', 'first:condition B', 'second:condition A', 'second:condition B']);
+  expect(result.units).toEqual([
+    { unit: 'first', done: true, evidence: 'checked condition A for first · checked condition B for first', result: 'first output', checks: [
+      { check: 'condition A', ok: true, evidence: 'checked condition A for first' }, { check: 'condition B', ok: true, evidence: 'checked condition B for first' }] },
+    { unit: 'second', done: true, evidence: 'checked condition A for second · checked condition B for second', result: 'second output', checks: [
+      { check: 'condition A', ok: true, evidence: 'checked condition A for second' }, { check: 'condition B', ok: true, evidence: 'checked condition B for second' }] },
+  ]);
+});
+
+test('judge exceptions do not stop later checks or turn unknown into success', async () => {
+  const { result } = await run([{ ok: true, summary: 'candidate' }], { checks: ['first', 'second'], judge: async check => {
+    if (check === 'first') throw Error('checker unavailable');
+    return { ok: true, evidence: 'second checked' };
+  } });
+  expect(result.verdict).toBe('failed');
+  expect(result.units[0]!.checks).toEqual([
+    { check: 'first', ok: null, evidence: 'judge failed: Error: checker unavailable' },
+    { check: 'second', ok: true, evidence: 'second checked' },
+  ]);
+});
+
+test('a stop does not wait for the end of a pause, and the body that runs is stopped', async () => {
+  const { result, times, stopped } = await run([], { stopInPause: true });
+  expect(times).toHaveLength(1);
+  expect(stopped).toEqual(['ref-0']);
+  expect(result.verdict).toBe('failed');
+  expect(result.reason).toContain('stopped: the chat was stopped');
 });

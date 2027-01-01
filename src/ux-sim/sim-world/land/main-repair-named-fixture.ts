@@ -38,3 +38,13 @@ export function world(root: string, mode: 'test' | 'product' | 'deleted' | 'stal
   const refuse = (body = BODY, changes = files, jobs: readonly Job[] = [job], gitRun: GitRun = gitAt(cwd)) => redTestRefusal(goal, ['scene:supervisors/GOAL-SIM-MAIN-PROOF'], { number: 7, head, body }, changes, jobs, validCheapReceipt, gitRun);
   return { cwd, head, main, job, goal, files, refuse };
 }
+
+/** Independent input for a repair entry: each history starts with an empty conductor ledger. */
+export function repairEntryInput(root: string, mode: 'changed' | 'none-found') {
+  const repository = world(root, mode === 'changed' ? 'test' : 'product');
+  const state = join(root, 'state');
+  const ledger = join(state, 'loop-agents', 'fleet-conductor');
+  mkdirSync(ledger, { recursive: true });
+  writeFileSync(join(ledger, 'ledger.json'), JSON.stringify({ goals: {}, batches: {}, pregates: {} }));
+  return { repository, state, ledger, failure: TEST };
+}

@@ -3,9 +3,12 @@
 // Q: do the old ones go, and does every version that something can still need stay?
 // A: this version, the one before, the newest proven one, the young ones and the ones in use stay; without HQ's word on proof nothing goes.
 import { strict as assert } from 'node:assert';
-import { existsSync, mkdirSync, readdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pruneDevVersions, PROVEN_VERSIONS_ENV, runUpdateThroughRailLedger } from '../../../cli/self-update.js';
+import { work } from '../../../cli/dev-cleanup-worker.js';
+import { spotRoomTold, spotShortOfRoom } from '../../../kit/resource-facts/spot-room.js';
+import { loadRoomPolicy } from '../../../guardian/host-room-table.js';
 import { createRailInstallDevice } from '../../../kit/stage-ledger/rail-world-install.js';
 import { spawnElanousBun } from '../../../instance/spawn-elanous.js';
 import type { SimWorldScenario } from '../types.js';
@@ -56,6 +59,26 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.equal(old.left(), '1235a');
     } finally { long.kill(); await long.exited; }
 
+    // 12-29, one spot: 64 versions stayed, 47 GB. A compile deletes `compiled/` from every other version, so all of them had a changed date of minutes ago.
+    // The age counts from when a version was made.
+    const touched = house('touched', '1a5'), born = Date.now();
+    await new Promise(done => setTimeout(done, 1500));
+    const mark = join(touched.versions, name('1'), 'compiled'); mkdirSync(mark); rmdirSync(mark);
+    assert.ok(statSync(join(touched.versions, name('1'))).mtimeMs > born + 1000);
+    assert.deepEqual(pruneDevVersions({ ...rule, keepHours: 1, proven: [sha('5')], now: born + HOUR + 500 }, touched.versions).removed, [name('1')]);
+
+    // `most` spares a server with room (or one that is no spot); a spot short of disk goes on until it has room.
+    const passes = (told: string | undefined, freeGb: number[]) => {
+      const box = house(`room-${told}-${freeGb.length}`, '1234'); let deleted = 0;
+      work({ root: box.root, current: name('4'), previous: name('3'), proven: [], keepHours: 12, most: 1, maxMs: 60_000 },
+        () => ({ removed: [`v${++deleted}`], kept: [] }), dir => spotShortOfRoom(dir, { ELANOUS_SPOT_ROOM_GB: told }, () => freeGb[Math.min(deleted, freeGb.length - 1)]!));
+      return deleted;
+    };
+    assert.equal(passes(undefined, [5]), 1);
+    assert.equal(passes('40', [60]), 1);
+    assert.equal(passes('40', [27, 30, 34, 38, 41]), 4);
+    assert.deepEqual([spotRoomTold({ preemptible: true, tags: [] }, loadRoomPolicy(ctx.universeRoot).classes.spot.act_gb), spotRoomTold({ preemptible: false, tags: ['billing:owned'] }, 40), spotRoomTold(undefined, 40)], [[`ELANOUS_SPOT_ROOM_GB=${loadRoomPolicy(ctx.universeRoot).classes.spot.act_gb}`], [], []]);
+
     // C2 the install reports success before it starts the separate clean-up.
     const two = house('two'), checkout = join(ctx.universeRoot, 'checkout'), next = 'b';
     mkdirSync(join(checkout, 'scripts'), { recursive: true }); writeFileSync(join(checkout, 'scripts/install.sh'), '# fixture\n');
@@ -90,11 +113,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // C3 HQ tells the other servers which versions are proven, and not itself.
     const told: Record<string, string | undefined> = {};
     const device = createRailInstallDevice('hq', undefined, { origin: async () => '/src', run: async (host, argv) => {
-      if (argv[0] === 'env') told[host] = argv.find(a => a.startsWith(`${PROVEN_VERSIONS_ENV}=`)) ?? 'not told';
+      if (argv[0] === 'env') { told[host] = argv.find(a => a.startsWith(`${PROVEN_VERSIONS_ENV}=`)) ?? 'not told'; if (argv.includes('ELANOUS_SPOT_ROOM_GB=40')) told[host] += ' · short under 40 GB'; }
       return argv[0] === 'eln' || argv.includes('rev-parse') ? sha(next) : '';
-    } }, { proven: () => [sha('2'), sha('1')] });
-    for (const host of ['hq', 'server']) assert.ok((await device({ host, sha: sha(next), env: {} })).ok, host);
-    assert.deepEqual(told, { hq: 'not told', server: `${PROVEN_VERSIONS_ENV}=${sha('2')},${sha('1')}` });
+    } }, { proven: () => [sha('2'), sha('1')], room: host => host === 'spot' ? ['ELANOUS_SPOT_ROOM_GB=40'] : [] });
+    for (const host of ['hq', 'server', 'spot']) assert.ok((await device({ host, sha: sha(next), env: {} })).ok, host);
+    assert.deepEqual(told, { hq: 'not told', server: `${PROVEN_VERSIONS_ENV}=${sha('2')},${sha('1')}`, spot: `${PROVEN_VERSIONS_ENV}=${sha('2')},${sha('1')} · short under 40 GB` });
     ctx.recorder.event('old.installs', { left: one.left(), told });
     return { ok: true };
   },

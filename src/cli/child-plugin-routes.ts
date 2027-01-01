@@ -139,7 +139,11 @@ export interface ChildPluginRuntimeOptions {
   /** The hosting turn's abort signal for this dispatch (daemon chat turn). A cancelled turn then stops the
    *  graph run and ends an approval wait as `turn-cancelled`. Hosts without one keep the old behaviour. */
   resolveSignal?: () => AbortSignal | undefined;
+  /** Trusted session affinity for the app planning question surface. */
+  resolveSessionId?: () => string | undefined;
   requestConfirmation?: (prompt: string) => Promise<boolean>;
+  /** Host-scoped structured interview channel; absent for unattended runs. */
+  requestPlanningQuestion?: (request: import('../ask-user-question/types.js').AskUserQuestionRequest, signal?: AbortSignal) => Promise<import('../ask-user-question/types.js').AskUserQuestionResult>;
   /** Like requestConfirmation but says WHY it is not approved; only `declined` is a refusal, the rest leave the node waiting. */
   requestDecision?: (prompt: string, signal?: AbortSignal, options?: { readonly timeoutMs?: number }) => Promise<ApprovalOutcome>;
   /** The host's owner publish-approval screen (the URL travels as a structured field; `prompt` is the plain-text fallback). */
@@ -152,6 +156,8 @@ export interface ChildPluginRuntimeOptions {
   /** APP-BUILD-LOCAL-PATH — local hosts (Next TUI · agent CLI) only: app_build without a member connection
    *  builds in a workspace under this directory. The daemon never sets it. */
   localAppBuildCwd?: () => string;
+  /** Trusted host working directory used to resolve the active registered project, never a tool argument. */
+  appBuildProjectCwd?: () => string;
   /** Test seam for the local app build. */
   localAppBuild?: (args: Record<string, unknown>) => Promise<unknown>;
   /** Safe run-scoped progress for the owning Next TUI; raw runner diagnostics stay private. */
@@ -296,8 +302,20 @@ export function createChildPluginRoutes(options: ChildPluginRuntimeOptions = {})
         ...(approvalRegistry ? { appSlug: owner.appSlug } : {}),
         ...(args.ask === undefined && route.defaultAsk ? { ask: route.defaultAsk } : {}),
         context: { ...inputContext, memberId: owner.id } };
+      let selectedRegistry = approvalRegistry ?? route.deps?.capabilityProviders;
+      if (approvalRegistry && options.appBuildProjectCwd && selectedRegistry && 'providers' in selectedRegistry) {
+        const { suggestProjectForFolder } = await import('../project/project-store.js');
+        const folder = suggestProjectForFolder(options.appBuildProjectCwd())?.primaryFolder;
+        if (folder) selectedRegistry = { ...selectedRegistry, providers: selectedRegistry.providers.map(provider =>
+          provider.id === 'source-planning' ? { ...provider, invoke: context => provider.invoke(context.requires === 'source-planning.file-plan@1'
+            ? { ...context, planningDocumentFolder: folder } : context) } : provider) };
+      }
+      const interviewRegistry = options.requestPlanningQuestion && selectedRegistry && 'providers' in selectedRegistry
+        ? { ...selectedRegistry, providers: selectedRegistry.providers.map(provider => ({
+          ...provider, invoke: (context: import('../graph-runner/in-process-registry.js').InProcessHandlerContext) => provider.invoke({ ...context, askPlanningQuestion: options.requestPlanningQuestion }),
+        })) } : selectedRegistry;
       const priorNodeLifecycle = route.deps?.nodeLifecycle;
-      const deps = { ...route.deps, ...(approvalRegistry ? { capabilityProviders: approvalRegistry } : {}),
+      const deps = { ...route.deps, ...(interviewRegistry ? { capabilityProviders: interviewRegistry } : {}),
         nodeLifecycle: async (event: import('../graph-runner/runner.js').GraphNodeLifecycleEvent) => {
         try { await priorNodeLifecycle?.(event); }
         finally { progress.observe(event); }
@@ -305,8 +323,9 @@ export function createChildPluginRoutes(options: ChildPluginRuntimeOptions = {})
         const { buildCliWorkflowDeps } = await import('./workflow.js');
         return buildCliWorkflowDeps().callLLM({ prompt });
       }) };
-      const state = await runGraph(graphFile, { runId, input, verifiedOwnerId: owner.id, quiet: true,
-        ...(dispatchContext?.signal ? { signal: dispatchContext.signal } : {}), deps });
+      const { withInterviewSession } = await import('../graph-runner/app-build/interview-surface.js');
+      const state = await withInterviewSession(options.resolveSessionId?.(), () => runGraph(graphFile, { runId, input, verifiedOwnerId: owner.id, quiet: true,
+        ...(dispatchContext?.signal ? { signal: dispatchContext.signal } : {}), deps }));
       const ordinaryPending = state.status === 'awaiting-approval'
         && realpathSync(graphFile) === realpathSync(ordinaryAppBuildFile);
       if (ordinaryPending) {

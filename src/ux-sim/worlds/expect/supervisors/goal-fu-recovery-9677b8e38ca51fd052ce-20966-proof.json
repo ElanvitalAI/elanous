@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-9677B8E38CA51FD052CE-20966-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Approved board identities reject substituted boards, remain scoped, and are removed on revocation."
+    }
+  }
+}

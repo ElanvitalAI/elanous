@@ -31,7 +31,7 @@ interface PlacedBatch { batch: string[]; kind?: 'child-harness' | 'subagent'; go
 async function placedWrap(root: string, ids: readonly string[]): Promise<PlacedBatch> {
   const dir = join(root, 'state', 'loop-agents', 'fleet-conductor'), now = new Date('2026-12-22T00:00:00.000Z'), p = loadFleetConductorPolicy(); mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ batches: {}, pregates: {}, goals: Object.fromEntries(ids.map(id => [id, { id, title: id, done: '', version: 'sim', kind: 'implement', world: 'fleet', priority: 'P0',
-    route: 'goal', why: '', status: 'verified', at: now.toISOString(), attempts: 0, triedHosts: [], goal: 'Make the part in src/part.ts and check it with src/part.test.ts.', isolationTags: ['verb:make'], files: [`docs/${id}.md`] }])) }));
+    route: 'goal', why: '', status: 'verified', at: now.toISOString(), attempts: 0, triedHosts: [], goal: 'Make the part in src/part.ts and check it with src/part.test.ts.', isolationTags: ['verb:make', 'kind:code'], files: [`docs/${id}.md`] }])) }));
   const sent: PlacedBatch[] = [];
   const ports: Partial<ConductorPorts> = { hosts: () => ['pad'], batchHost: hostname => ({ hostname, totalRamMb: 65536, freeRamMb: 65536, cpus: 32 }), typecheckSlot: () => true, githubLogin: () => true, accountPin: () => ({ account: null, why: 'synthetic' }), mail: () => true,
     cellBodies: () => new Map(ids.map(id => [id, `Cell ${id} body: Make docs/${id}.md. Implement ${id} in src/part.ts`])),
@@ -63,11 +63,10 @@ export async function codeMemberScene(root: string, kind: 'to-hq' | 'child-to-hq
       "if (require('node:fs').readFileSync('test/part.ts', 'utf8').includes('bad')) { console.error('test/part.ts(1,7): error TS2322: bad part'); process.exit(1); }\n");
   }
   if (kind === 'push-red') {
-    // Subagent types are checked elsewhere; exercise the still-local push ratchet instead.
-    mkdirSync(join(repo, 'scripts/ratchets'), { recursive: true });
-    writeFileSync(join(repo, 'scripts/ratchets/always-ratchets.test.ts'), "import { test, expect } from 'bun:test'; import { existsSync, readFileSync } from 'node:fs'; test('TS2322 bad part', () => expect(existsSync('test/part.ts') && readFileSync('test/part.ts', 'utf8').includes('bad')).toBe(false));\n");
-    writeFileSync(join(repo, 'test/rules-contract.test.ts'), "import { test, expect } from 'bun:test'; test('rules', () => expect(true).toBe(true));\n");
-    writeFileSync(join(repo, 'scripts/ci-isolation-hardcode-gate.ts'), 'process.exit(0);\n');
+    // Subagent types are checked elsewhere; exercise the still-local isolation gate instead (#65104). // Subagent types are checked elsewhere; exercise the local fallback gate instead.
+    writeFileSync(join(repo, 'scripts/ci-isolation-hardcode-gate.ts'), "if (require('node:fs').existsSync('test/part.ts') && require('node:fs').readFileSync('test/part.ts', 'utf8').includes('bad')) { console.error('TS2322 bad part'); process.exit(1); }\n"); writeFileSync(join(repo, 'test/rules-contract.test.ts'), "import { test, expect } from 'bun:test'; import { existsSync, readFileSync } from 'node:fs'; test('TS2322 bad part', () => expect(existsSync('test/part.ts') && readFileSync('test/part.ts', 'utf8').includes('bad')).toBe(false));\n");
+    // Fleet pushes ship ratchet reds for later repair; isolation refusals still exercise same-session push repair.
+    writeFileSync(join(repo, 'scripts/ci-isolation-hardcode-gate.ts'), "const fs = require('node:fs'); if (fs.existsSync('test/part.ts') && fs.readFileSync('test/part.ts', 'utf8').includes('bad')) { console.error('test/part.ts(1,7): error TS2322: bad part'); process.exit(1); }\n");
   }
   const check = kind.endsWith('-check') || kind === 'push-wrap-check-never';
   if (check) { // A small product with its scene runner: one scene calls the product, the other only itself.
@@ -133,11 +132,13 @@ export async function codeMemberScene(root: string, kind: 'to-hq' | 'child-to-hq
   if (modeBefore === 'fake') delete process.env.ELANOUS_LLM_MODE;
   // A sim process keeps every brain but its own out: this one is told what to say. The first place of «wrong-line» is not there, the second is.
   const asked = join(root, 'asked.jsonl'), askedBefore = process.env.ELANOUS_TEST_FAKE_LLM_CAPTURE;
+  const wrapBefore = process.env[WRAP_ENV];
   if (kind.startsWith('on-main')) Object.assign(process.env, { ELANOUS_TEST_FAKE_LLM_CAPTURE: asked, ELANOUS_TEST_FAKE_LLM_RESPONSE: `It is there.\nalready-on-main: test/part${kind === 'on-main' ? '' : '{step}'}:1` });
   try {
     if (mixed) {
       for (const [key, value] of [['body-wrap.yaml#live', '1'], ['body-wrap.yaml#only_goal', 'member:subagent'], ['capsule-isolation.yaml#capsule.isolation.max_subagent_level', '3']] as const) { const r = await setOpsValue({ key, value, by: 'OP', why: 'sim', untilMs: Date.now() + 60_000 }, { stateRoot: join(root, 'state') }); if (!r.ok) throw new Error(r.error); }
       placed = await placedWrap(root, ['member', 'next']);
+      if (placed.env[WRAP_ENV]) process.env[WRAP_ENV] = placed.env[WRAP_ENV];
     }
     const others: string[] = [];
     const options = { askBrain: async (prompt: string, _ms: number, other: boolean) => { if (other) others.push(prompt); return other ? 'AGREE: the code keeps the order' : null; }, rulesGatePolicy: null, afterDone: null, shipToHqPolicy: kind.startsWith('ship-') || kind.endsWith('to-hq') ? loadShipToHqPolicy(join(policiesDir(), 'worker-fleet.yaml')) : null,
@@ -294,7 +295,7 @@ export async function codeMemberScene(root: string, kind: 'to-hq' | 'child-to-hq
         && prompts[2]!.includes('stays green without «fix»') && prompts[2]!.includes('and «stuck»') && reply.includes(`${refused}${refused}check ok (red without each cut) → rejudge ok → commit ok`) && reply.includes('push ok → pr ok'), ...facts2 };
       if (kind === 'push-wrap-lines-check') return { ok: delivered && !!reported && envelope.state === 'done' && prompts.length === 3 && prompts[0]!.includes('D3: the items come back in the reverse order') && prompts[1]!.includes('2 of 3 lines have no proof') && !prompts[1]!.includes('- D1: each item of the list gets its own answer (')
         && prompts[2]!.includes('The condition D3 is now: The items after a bad one') && others.length === 2 && others[1]!.includes('Assertion in src/part.test.ts')
-        && /author before \(3 conditions kept, 0 calls.+check refused line-open → rejudge open \(D1 named, D2 open, D3 open\) → triage again \(line-open\) → decide repair line-open → repair ok line-open → check refused condition-wrong → rejudge open \(D1 named, D2 named, D3 open\) → triage criteria \(condition-wrong: D3 .+?\) → decide repair condition-wrong → repair ok condition-wrong → author ok .+→ check ok \(red without each cut\) → rejudge ok \(D1 met, D2 met, D3 met.*?\) .+→ push ok → pr ok/u.test(reply), others, ...facts2 };
+        && /author before \(3 conditions kept, 0 calls.+check refused line-open → rejudge open \(D1 named, D2 open, D3 open\) → triage again \(line-open\) → decide repair line-open → repair ok line-open → check refused condition-wrong → rejudge open \(D1 named, D2 named, D3 open\) → triage criteria \(condition-wrong: D3 .+?\) → decide repair condition-wrong → repair ok condition-wrong → author ok .+→ check ok \(red without each cut\) → rejudge ok \(D1 unseen, D2 unseen, D3 unseen, no other brain looked at 3 of 3.*?\) .+→ push ok → pr ok/u.test(reply), others, ...facts2 };
       if (kind === 'push-wrap-check-never') return { ok: delivered && left && envelope.state === 'failed' && prompts.length === 3 && /check refused self-check → rejudge open → triage again \(.+?\) → decide limit self-check$/u.test(reply) && !!envelope.summary?.includes('the self-check did not pass'), ...facts2 };
       // The change that was checked is not the one that would be pushed: it is checked again.
       if (kind === 'push-wrap-moved-check') return { ok: delivered && !!reported && envelope.state === 'done' && prompts.length === 3 && prompts[1]!.includes('TS2322') && prompts[2]!.includes('self-check: ')
@@ -348,7 +349,8 @@ export async function codeMemberScene(root: string, kind: 'to-hq' | 'child-to-hq
     if (kind === 'pr-no-change') return { ok: prompts.length === 1, ...facts };
     if (kind === 'ship-cut') {
       const saved = git(repo, ['for-each-ref', '--format=%(refname)', 'refs/elanous-checkpoint/']).trim();
-      return { ok: envelope.state !== 'done' && !!saved && git(repo, ['show', `${saved}:test/part`]) === 'base\nhalf\n', saved, ...facts };
+      const checkpoint = 'refs/elanous-checkpoint/member';
+      return { ok: envelope.state !== 'done' && saved.split('\n').includes(checkpoint) && git(repo, ['show', `${checkpoint}:test/part`]) === 'base\nhalf\n', saved, ...facts };
     }
     if (kind === 'ship-early-end') return { ok: prompts.length === 2 && again.includes('no commit and no changed file to ship') && !!envelope.summary?.includes('CAPSULE_SHIP'), ...facts };
     // A body that says it is blocked is not done, and its commit does not leave the host.
@@ -368,7 +370,7 @@ export async function codeMemberScene(root: string, kind: 'to-hq' | 'child-to-hq
     if (kind === 'child-early-end') return { ok: envelope.state === 'done' && told && prompts.length === 2 && prompts[1]!.includes('the delivery is not complete') && prompts[1]!.includes('--session S1') && envelope.code?.branch === 'member', told, second: prompts[1], ...facts };
     if (kind === 'early-end') return { ok: envelope.state === 'done' && told && prompts.length === 2 && prompts[1]!.includes('not delivered yet') && envelope.code?.branch === 'member' && !envelope.left.length, told, ...facts };
     return { ok: envelope.state === 'failed' && prompts.length > 1 && prompts.length <= cap + 2 && !!envelope.summary?.includes("the body's last line"), told, cap, ...facts };
-  } finally { delete process.env.ONLY_THE_PARENT_HAS_THIS; if (modeBefore !== undefined) process.env.ELANOUS_LLM_MODE = modeBefore; if (askedBefore === undefined) delete process.env.ELANOUS_TEST_FAKE_LLM_CAPTURE; else process.env.ELANOUS_TEST_FAKE_LLM_CAPTURE = askedBefore; if (saidBefore === undefined) delete process.env.ELANOUS_TEST_FAKE_LLM_RESPONSE; else process.env.ELANOUS_TEST_FAKE_LLM_RESPONSE = saidBefore; store.close(); setTestStateRoot(previous ?? null); }
+  } finally { delete process.env.ONLY_THE_PARENT_HAS_THIS; if (modeBefore !== undefined) process.env.ELANOUS_LLM_MODE = modeBefore; if (askedBefore === undefined) delete process.env.ELANOUS_TEST_FAKE_LLM_CAPTURE; else process.env.ELANOUS_TEST_FAKE_LLM_CAPTURE = askedBefore; if (saidBefore === undefined) delete process.env.ELANOUS_TEST_FAKE_LLM_RESPONSE; else process.env.ELANOUS_TEST_FAKE_LLM_RESPONSE = saidBefore; if (wrapBefore === undefined) delete process.env[WRAP_ENV]; else process.env[WRAP_ENV] = wrapBefore; store.close(); setTestStateRoot(previous ?? null); }
 }
 /** Cut in the middle. The rest of the list stands in the sibling kinds: a refused push, the same cause twice, no result, a false and a true «blocked». */
 const CUT: readonly string[] = ['push-wrap-broken', 'push-wrap-broken-file', 'push-wrap-tools-out', 'push-wrap-conflict', 'push-wrap-brain-limit', 'push-wrap-child-dies'];

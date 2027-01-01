@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-C8DF8FB1-19081-1-PROOF": {
+      "expect": "green",
+      "greenSince": "CASE-REPAIR-C8DF8FB1-19081-1",
+      "reason": "Harvest selects and ships the complete receipt, never a truncated branch, while retaining a bounded summary."
+    }
+  }
+}

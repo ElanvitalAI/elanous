@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63168-PROOF": {
+      "expect": "green",
+      "reason": "The real butler tick reports the simulated yellow-to-green checklist transition in its persisted KPI.",
+      "greenSince": "GOAL-LAND-REPAIR-63168-PROOF"
+    }
+  }
+}

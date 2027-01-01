@@ -29,6 +29,7 @@ async function install(mode: 'present' | 'missing' | 'blocked', lines = installe
   // This scenario exercises installer output, not the external Bun remedy catalog.
   const runtime = join(home, 'Elanous', 'runtime', 'bun', bunPin.trim());
   mkdirSync(runtime, { recursive: true });
+  // ps1-encoding: not-ps1 fixture bun.exe executable
   writeFileSync(join(runtime, 'bun.exe'), 'fixture');
   const commands: string[] = [];
   const progress: number[] = [];

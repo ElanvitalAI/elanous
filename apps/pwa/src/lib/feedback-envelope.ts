@@ -27,6 +27,7 @@ export const FEEDBACK_KINDS = [
   'media.video',
   'media.job',
   'organ.run',
+  'union.progress',
 ] as const;
 
 export type FeedbackKind = (typeof FEEDBACK_KINDS)[number];

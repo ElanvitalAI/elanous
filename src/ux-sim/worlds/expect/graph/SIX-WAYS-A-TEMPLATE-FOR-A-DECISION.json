@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/SIX-WAYS-A-TEMPLATE-FOR-A-DECISION": {
+      "expect": "green",
+      "greenSince": "SIX-WAYS-A-TEMPLATE-FOR-A-DECISION",
+      "reason": "A picked decision template asks for missing sides before launching bodies and returns one supported decision."
+    }
+  }
+}

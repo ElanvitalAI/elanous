@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-60287-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28 GOAL-LAND-REPAIR-60287-PROOF",
+      "reason": "PR #60287 merged origin/main cleanly, dropped duplicate desktop/ATELIER-EXPORT-PROVENANCE-MATCH registration, and passes ops/ATELIER-EXPORT-PROVENANCE-MATCH plus sim-pack ratchets."
+    }
+  }
+}

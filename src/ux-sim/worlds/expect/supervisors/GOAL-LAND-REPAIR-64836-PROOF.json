@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64836-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The desk stays isolated while normal lane reads keep their default hosts."
+    }
+  }
+}

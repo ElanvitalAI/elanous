@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HAND-STOP-KEEPS-CLAIM-ON-FAIL": {
+      "expect": "green",
+      "greenSince": "HAND-STOP-KEEPS-CLAIM-ON-FAIL",
+      "reason": "Stopping a hand keeps its seat record and claim for retry when cell release fails, and an unmeasured spot hand-work count is not treated as idle."
+    }
+  }
+}

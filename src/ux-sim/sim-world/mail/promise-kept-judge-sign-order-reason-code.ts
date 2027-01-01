@@ -52,8 +52,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           simSourceAt: (_head, path) => readFileSync(new URL('../../../../' + path, import.meta.url), 'utf8'),
         };
 
-        // C1: N-1 refusals create 0 upstream cells; N and N+1 create 1 owner-empty upstream cell deduplicated by code.
-        const upstreamCounts: number[] = [];
+        // C1: no number of refusals makes a cell; from the limit on, the round tells how often the code refused.
+        const told: number[] = [];
         for (let i = 1; i <= policy.threshold + 1; i++) {
           const id = `C1-CELL-${i}`;
           const pr = 42000 + i;
@@ -66,18 +66,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           });
           const order = store.post({ from: 'OP', to: BUTLER_SEAT, kind: 'request', body: `Sign ${id}`, refs: ['act:judge-sign', `cell:${id}`] });
           assert.equal(ports.signOrders!.pending().some(o => o.id === order.id), true, 'C1 order queued for JUDGE-BUTLER');
-          await withPolicies(policies, () => runTick({
+          const report = await withPolicies(policies, () => runTick({
             version, now: new Date(), cells: [...cells.values()], prFacts: facts, blocks: [], holds: [], hands: [],
           }, { ...ports, merged: new Set(facts.keys()) }));
           const rejected = store.listReceipts({ messageId: order.id }).find(r => r.state === 'rejected');
           assert.ok(rejected?.reason && policy.codes.some(([key]) => rejected.reason!.startsWith(`code:${key} `)), `C1 refusal carries policy reason code, got ${rejected?.reason ?? 'none'}`);
-          const upstream = listChecklist(version).items.filter(item => item.id.includes('NO-SCENE'));
-          assert.equal(upstream.every(item => !item.owner), true, 'C1 upstream cell owner must be empty');
-          upstreamCounts.push(upstream.length);
+          assert.deepEqual(listChecklist(version).items.map(item => item.id), [], 'C1 a refusal makes no cell');
+          told.push(report.repeatedRefusals?.['no-scene']?.count ?? 0);
         }
-        assert.deepEqual(upstreamCounts.slice(0, policy.threshold - 1), new Array(policy.threshold - 1).fill(0), 'C1 N-1 refusals create no upstream cell');
-        assert.deepEqual(upstreamCounts.slice(policy.threshold - 1), [1, 1], 'C1 N and N+1 refusals create exactly one upstream cell');
-        ctx.recorder.event('C1-threshold', { upstreamCounts });
+        assert.deepEqual(told, [...new Array(policy.threshold - 1).fill(0), policy.threshold, policy.threshold + 1], 'C1 the round tells the number from the limit on');
+        ctx.recorder.event('C1-threshold', { told });
 
         // U1 & C1: repeated sign orders for the same cell and code are refused at send on all paths (dedupe true, omitted, false).
         const targetCell = 'SEND-REFUSE-CELL';

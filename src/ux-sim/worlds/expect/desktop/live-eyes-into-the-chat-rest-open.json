@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-INTO-THE-CHAT-REST-OPEN": {
+      "expect": "green",
+      "reason": "Partial evidence: disconnected transport ends the talk, retains received ordered words in memory and releases the microphone once; chat persistence is not covered.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

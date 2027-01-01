@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/ONE-CELL-RUNS-ARE-NO-ROUND": {
+      "expect": "green",
+      "greenSince": "ONE-CELL-RUNS-ARE-NO-ROUND",
+      "reason": "The refresh of an unchanged pull request is counted in full rounds; a one-cell run does not bring it forward."
+    }
+  }
+}

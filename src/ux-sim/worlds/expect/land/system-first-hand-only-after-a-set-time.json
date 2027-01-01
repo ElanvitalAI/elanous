@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/SYSTEM-FIRST-HAND-ONLY-AFTER-A-SET-TIME": {
+      "expect": "green",
+      "reason": "The real share door, hand-back book, desk and train ledger; GitHub, the check program and the land command are given.",
+      "greenSince": "2026-12-26"
+    }
+  }
+}

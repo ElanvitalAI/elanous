@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/EDGE-FINDING-READ-BY-TWO": {
+      "expect": "green",
+      "greenSince": "EDGE-FINDING-READ-BY-TWO",
+      "reason": "A finding its reviewer called an edge becomes a follow-up cell when two conversations call it rare; core findings, guarded cells, doubt and an undo keep the hold."
+    }
+  }
+}

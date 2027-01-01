@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HOST-LITERAL-COUNT-METRIC-REST-C2-REST-REMAINING-REST-REMAINING-REST-REMAINING
+    module: src/ux-sim/sim-world/supervisors/host-literal-count-metric-rest-c2-rest-remaining-rest-remaining-rest-remaining.ts

@@ -1,0 +1,4 @@
+schema: 1
+world: land
+scenarios:
+  - { id: THE-INSTALLED-DOOR-FINDS-TESTS-AT-HQ, module: src/ux-sim/sim-world/land/THE-INSTALLED-DOOR-FINDS-TESTS-AT-HQ.ts }

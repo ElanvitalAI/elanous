@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module';
 import { afterAll, beforeEach, expect, test } from 'bun:test';
+import '@/lib/testing/button-library-first';
 import { createReactHookHarness } from '@/lib/testing/react-hook-harness';
 import { readMermaidThemePreference, writeMermaidThemePreference } from './mermaid-theme';
 import { setMermaidLoaderForTest } from './MermaidDiagram';

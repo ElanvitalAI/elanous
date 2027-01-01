@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SPOT-LAUNCH-ONE-DOOR-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "KPI capacity and fleet conductor write concurrent request rows; guardian-spot-workers coalesces them into one spot launch decision and consumes the whole window once."
+    }
+  }
+}

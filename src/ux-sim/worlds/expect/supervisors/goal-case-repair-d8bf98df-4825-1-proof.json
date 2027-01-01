@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-D8BF98DF-4825-1-PROOF": {
+      "expect": "green",
+      "reason": "Dispatch reports host-specific rejection evidence and preserves the capacity wait.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

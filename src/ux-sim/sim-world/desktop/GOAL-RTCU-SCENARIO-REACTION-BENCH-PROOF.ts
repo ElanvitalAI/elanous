@@ -52,11 +52,11 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       '| provider | OS | speed tier | stage latency ms (mean) | misjudgments | completed / trials | unmeasured |',
       '|---|---|---|---|---|---|---|',
       '| alpha | macOS | fast | notice: 20, act: 30030 | 3 | 2/3 | 0 |',
-      '| beta | Windows | standard | notice: 5, act: 30 | 1 | 1/3 | 측정 불가 (1) |',
+      '| beta | Windows | standard | notice: 5, act: 30 | 1 | 1/2 | 측정 불가 (1) |',
     ].join('\n');
     if (table !== expected)
       return simWorldFailure(`expected ${JSON.stringify(expected)}; observed ${JSON.stringify(table)}`, 'Render the comparison from the receipts');
-    if (table !== expected) return simWorldFailure(table, 'Exclude missing values from means but retain the trial denominator');
+    if (table !== expected) return simWorldFailure(table, 'Exclude missing values from means but count only measured trials');
 
     // Vary one grouping key at a time. A wholly unmeasured group has no numeric result.
     const baseline = { provider: 'alpha', os: 'macOS', speedTier: 'fast' };

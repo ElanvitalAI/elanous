@@ -1,26 +1,23 @@
-graph_id: op-pulse
-version: 1
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: op-pulse
+  version: 1.0.0
+  layer: flow
+  purpose: OP structural pulse
+cap: L3
 # KPI-OWNERS (대표 11-29 16:2x · D18): the one supervisor accountable for what this detector sees — OP 구조 박동 — 연방 맥박 (missing_heartbeats).
 # Its agent.yaml supervises: names this graph back · a detector without an owner is refused at register (src/loops/trigger-cli.ts).
 supervisors:
-  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [repair, hitl] }
+  - { ref: 'loop:guardian@1', role: primary, scope: run, authority: [ repair, hitl ] }
 loop:
   title: OP structural pulse
   root: 조율자
   managed_by: trigger-registry
   description: >-
-    Replaces OP's pinned standing goal («씨앗 두 문서»). The phase (build · pre-cut · release-window · post-release ·
-    demo-freeze · night · burst) picks a rhythm row from op-pulse.rhythm.yaml (cadence · targets · levers · beat).
-    Fires when the phase changes (at once), when the phase cadence elapsed, or when a CEO crown line carries urgency
-    urgent/all-in. The measure step (no LLM) writes the pulse table and routes: a gap, a phase change or a burst entry →
-    ONE internal OP turn (origin pulse, via the pulse inbox — not a mail, not a wake); all green → one heartbeat line,
-    no turn. Done-when = the pulse ledger has the window's goal line (all green, or beat mails verified by
-    `eln pulse verify`). Live from the first tick (no shadow stage · CEO 11-29); the legacy path is the pinned standing goal (marker).
-    The independent op-hourly-retro trigger drafts at minute 11. If both requests are pending when OP opens
-    the pulse turn, the hourly retro prompt rides that turn.
+    Replaces OP's pinned standing goal («씨앗 두 문서»). The phase (build · pre-cut · release-window · post-release · demo-freeze · night · burst) picks a rhythm row from op-pulse.rhythm.yaml (cadence · targets · levers · beat). Fires when the phase changes (at once), when the phase cadence elapsed, or when a CEO crown line carries urgency urgent/all-in. The measure step (no LLM) writes the pulse table and routes: a gap, a phase change or a burst entry → ONE internal OP turn (origin pulse, via the pulse inbox — not a mail, not a wake); all green → one heartbeat line, no turn. Done-when = the pulse ledger has the window's goal line (all green, or beat mails verified by `eln pulse verify`). Live from the first tick (no shadow stage · CEO 11-29); the legacy path is the pinned standing goal (marker). The independent op-hourly-retro trigger drafts at minute 11. If both requests are pending when OP opens the pulse turn, the hourly retro prompt rides that turn.
   owner: OP
   # Retire the old registry row on upgrade.
-  absorbs: [op-retro]
+  absorbs: [ op-retro ]
   trigger:
     condition:
       predicate: { kind: pulse-due, rhythm: op-pulse.rhythm.yaml } # relative = beside this graph (graphs/triggers/)
@@ -38,19 +35,19 @@ loop:
   failure:
     goal_deadline_min: 20
     max_attempts: 2
-    backoff_sec: [300]
+    backoff_sec: [ 300 ]
   legacy:
     # The pinned «상시 목표» (seed docs) — OP clears it after cutover: eln seat goal-done OP '씨앗 두 문서' --from CLAUDE-OP --reason 'op-pulse live'.
     kind: marker
     path: '{seatState}/OP/tools/.graph-cutover/op-pulse'
-entry_node: measure
-terminal_nodes: [done, failed]
+entry: measure
+terminal: [ done, failed ]
 nodes:
-  - node_id: measure
-    kind: agent
+  - id: measure
+    type: agent
     recipe: 'cmd:trigger-pulse-measure'
     max_visits: 1
-    input:
+    with:
       rhythm: op-pulse.rhythm.yaml
       # OP-PULSE-MEASURE-WRITER (12-04 02:58Z–08:56Z every measure killed at the recipe's 120 s on gcp1 load ~90 · the verdict
       # row came last and was lost → `eln fed kpi` landed/h 0). Soft deadlines under the hard kill (recipes.yaml timeout_ms):
@@ -60,13 +57,13 @@ nodes:
       budget:
         total_ms: 70000
         throughput_ms: 45000
-  - node_id: turn
-    kind: agent
+  - id: turn
+    type: agent
     recipe: 'cmd:trigger-pulse-turn'
     max_visits: 1
-    input: {}
-  - { node_id: done, kind: gate, max_visits: 1 }
-  - { node_id: failed, kind: gate, max_visits: 1 }
+    with: {}
+  - { id: done, type: gate, max_visits: 1 }
+  - { id: failed, type: gate, max_visits: 1 }
 edges:
   - { from: measure, on: outcome, map: { turn: turn, green: done, fail: failed, error: failed } }
   - { from: turn, on: outcome, map: { ok: done, fail: failed, error: failed } }

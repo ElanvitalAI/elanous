@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { checkPluginOnlyRatchet, compareInventory, scanCoreFeatureIdentifiers, type PluginOnlyBaseline } from '../../../../scripts/plugin-only-ratchet.js';
@@ -16,6 +17,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-MAIN-RED-4CEF30044148-PROOF',
   title: 'Plugin-only ratchet detects the historical direct-land identity regression',
   async run(ctx) {
+    const suite = 'PLUGIN-ONLY-RATCHET — 신규 실행 코드와 기능 식별자 하드코딩은 동결 목록만 허용';
+    const test = 'plugins 코드 파일과 src 기능 식별자는 기준선에서 늘지 않는다';
+    const command = ['test', 'test/rules-contract.test.ts', '--test-name-pattern', `${suite} ${test}`];
+    const run = spawnSync(process.execPath, command, { cwd: root, encoding: 'utf8', timeout: 180_000, env: { ...process.env, FORCE_COLOR: '0' } });
+    const output = (run.stdout ?? '') + (run.stderr ?? '');
+    const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim();
+    ctx.recorder.event('ratchet.named-test', { head, command, status: run.status, error: run.error?.message, output });
+    if (run.status !== 0 || !output.includes(`(pass) ${suite} > ${test}`) || !/\b1 pass\b/.test(output) || !/\b0 fail\b/.test(output)) {
+      return simWorldFailure(`Expected named PLUGIN-ONLY-RATCHET test to pass once on checkout ${head}; observed status=${run.status}, error=${run.error?.message ?? 'none'}\n${output}`);
+    }
     const current = checkPluginOnlyRatchet(root);
     ctx.recorder.event('ratchet.current', { violations: current });
     if (current.length) return simWorldFailure(`Current ratchet failed: ${JSON.stringify(current)}`);

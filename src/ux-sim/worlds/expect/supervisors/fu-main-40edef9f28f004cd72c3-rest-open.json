@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-40EDEF9F28F004CD72C3-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The shipped ops scene runs green and duplicate desktop registration remains absent."
+    }
+  }
+}

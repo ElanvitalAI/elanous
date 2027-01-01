@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: SIX-WAYS-A-HANDOVER-KEEPS-WHAT-IS-DONE
+    module: src/ux-sim/sim-world/fleet/six-ways-a-handover-keeps-what-is-done.ts

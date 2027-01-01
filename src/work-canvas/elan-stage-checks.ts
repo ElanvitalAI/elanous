@@ -7,7 +7,7 @@ export function checkKey(c: { readonly id?: string | null; readonly label: strin
 }
 
 /** Pure: the checks one organ line carries, in the ONE checklist shape — every line kind that speaks of checks folds here, so
- *  the stage and the Work board read them the same way: `consistency-check` (checks[] · the copilot bridge, the KD replay) ·
+ *  the stage and the Work board read them the same way: `consistency-check` (checks[] · the copilot bridge, the demo replay) ·
  *  `checks.declared` (ELAN-STAGE-LIVE-RUN mission folder: every check, not checked yet) · `check.result` (one check's result).
  *  null = the line is not about checks. */
 export function checkItemsOf(line: { readonly type?: unknown; readonly [k: string]: unknown }): StageCheckItem[] | null {

@@ -248,6 +248,7 @@ describe('streamLLMWithTools provider fallback', () => {
     const result = await streamLLM(
       [{ role: 'user', content: 'boot initial screen' }],
       (delta) => chunks.push(delta),
+      { personReads: true },
     );
 
     expect(calls).toEqual(['grok']);
@@ -366,6 +367,7 @@ describe('streamLLMWithTools provider fallback', () => {
         chunks.push({ delta, full });
         expect(rendered).toBe(full);
       },
+      { personReads: true },
     );
 
     expect(calls).toEqual(['grok']);
@@ -409,6 +411,7 @@ describe('streamLLMWithTools provider fallback', () => {
     const result = await streamLLM(
       [{ role: 'user', content: 'boot initial screen' }],
       (delta) => chunks.push(delta),
+      { personReads: true },
     );
 
     expect(calls).toEqual(['grok', 'anthropic', 'gemini', 'local']);
@@ -480,6 +483,7 @@ describe('streamLLMWithTools provider fallback', () => {
     const result = await streamLLM(
       [{ role: 'user', content: 'boot initial screen' }],
       () => {},
+      { personReads: true },
     );
 
     expect(calls).toEqual(['grok', 'anthropic', 'gemini', 'local']);

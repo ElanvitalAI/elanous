@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63803-PROOF": {
+      "expect": "green",
+      "greenSince": "GOAL-LAND-REPAIR-63803-PROOF",
+      "reason": "The collector budget recovery scene executes through the real collector."
+    },
+    "supervisors/FU-MAIN-89130149D7B5F1C853F2-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "FU-MAIN-89130149D7B5F1C853F2-REST-REMAINING",
+      "reason": "The real collector rotates unfinished PRs after the hard budget without duplicate reads, while soft-budget carrying remains intact."
+    }
+  }
+}

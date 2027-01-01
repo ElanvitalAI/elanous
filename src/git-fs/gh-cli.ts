@@ -2,6 +2,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { CanaryPublication } from '../kit/pr-steward/fleet-canary.js';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { debug } from '../debug/log.js';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { appendLedger, GH_DOOR_ENV, governGhRun, governGhRunAsync, governorWho, ledgerWho, liveGhGovernorDeps, type GovernorDeps, type RawGhRun } from '../kit/gh-governor/index.js';
@@ -9,9 +11,12 @@ import { landTrainStampDecision, landTrainStampLine } from '../kit/gh-governor/l
 import { injectPrCreateAttribution, resolveAuthorFingerprint } from '../kit/land-attribution/index.js';
 import { planPrCreateSupersede, readCachedOpenPrs, type FingerprintPrInput } from '../kit/pr-aging/dup-supersede.js';
 import { appendGateRow, gateRowOf, liveCreateGatePolicy, planPrCreateGate } from '../kit/pr-steward/create-gate.js';
+import { injectPrCreateScreenProof, type CaptureDevice } from '../worker/pr-screen-proof.js';
 import { writeCliStderr } from './cli-stderr.js';
 import { localGhAnswer, snapshotFileOpenPrs } from '../kit/gh-proxy/local-answer.js';
 import { snapshotViewPrs } from '../kit/gh-proxy/view-prs.js';
+import { liveGhProxyPolicy } from '../kit/gh-proxy/policy.js';
+import { liveJq, prRestAnswer, prRestPlan, prVerbsGoRest, type PrRestPlan, type RestRun } from '../kit/gh-proxy/pr-verbs-rest.js';
 
 const LF = 0x0a;
 const MAX_GH_RETRY_ATTEMPTS = 3;
@@ -190,7 +195,7 @@ export function ghReadFolder(args: readonly string[], env: NodeJS.ProcessEnv = p
 }
 
 /** Where one gh child runs: cwd / env (GH_REPO) / timeout / binary (the land graph's LAND_GRAPH_GH test shim). */
-export interface GhRunOptions { singleAttemptActor?: string; caller?: string; canary?: CanaryPublication; cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; bin?: string }
+export interface GhRunOptions { singleAttemptActor?: string; caller?: string; canary?: CanaryPublication; screenProofDevice?: CaptureDevice; cwd?: string; env?: NodeJS.ProcessEnv; timeoutMs?: number; bin?: string }
 
 /** The governor of this process (kit/gh-governor · graphs/policies/gh-governor.yaml) · null = policy unreadable → pass-through. */
 export function liveGhGovernor(): GovernorDeps | null {
@@ -228,6 +233,14 @@ function createGateAnswer(args: string[], author: { runtime: string | null; run:
 }
 
 /** Executes gh through the governed retry gateway and returns its raw stdout with outcome metadata. */
+/** GH-PR-VERBS-REST: the REST form of one `gh pr …` for this gateway · null = plain gh. A named binary (a test's fake gh) keeps its argv.
+ *  Not through the shim's read cache, as before: landing compares live heads here, and a 20 s old head would land the wrong commit. */
+const restPlanOf = (args: readonly string[], opts: Pick<GhRunOptions, 'bin' | 'cwd'>, governor: GovernorDeps | null): PrRestPlan | null =>
+  !opts.bin && prVerbsGoRest(liveGhProxyPolicy()?.shim.prVerbsOverRest, governor)
+    ? prRestPlan(args, { jq: liveJq, read: f => readFileSync(resolve(opts.cwd ?? process.cwd(), f), 'utf8') }) : null;
+type GovernedRun = RawGhRun & { refused?: 'cooldown' | 'budget' };
+const restRun = (r: GovernedRun): RestRun => ({ status: r.status ?? 1, stdout: r.stdout, stderr: r.stderr });
+
 /** One gh call through the governed door as text: stdout (utf8) · throws (exit code ⊕ stderr head) when gh failed. */
 export function ghDoorText(args: readonly string[], timeoutMs: number): string {
   const r = runGhCliWithResult([...args], { timeoutMs });
@@ -287,20 +300,47 @@ export function runGhCliWithResult(args: string[], given: GhRunOptions = {}): Gh
   const prSupersede = supersedeStateRoot
     ? planPrCreateSupersede(prAttribution.args, cachedOpenPrs)
     : { args: prAttribution.args, cleanup: () => {}, injected: false, supersedes: [] as number[], fingerprint: null };
-  const effectiveArgs = prSupersede.args;
-  // A cold view goes through the governor, but must not wait indefinitely for the child.
   const timeoutMs = opts.timeoutMs ?? (args[0] === 'pr' && args[1] === 'view' && governor
     ? governor.policy.snapshot.waitForRefresherSec * 1000 : undefined);
+  const once = (argv: string[]): GovernedRun => governGhRun(governor, argv, () => {
+    const result = spawnSync(opts.bin ?? 'gh', argv, { maxBuffer: Infinity, ...(opts.cwd ? { cwd: opts.cwd } : {}), env: doorEnv(opts.env), ...(timeoutMs ? { timeout: timeoutMs } : {}) });
+    return { stdout: asBuffer(result.stdout), stderr: Buffer.concat([asBuffer(result.stderr), result.error ? Buffer.from(String(result.error)) : Buffer.alloc(0)]), status: result.status };
+  });
+  const prScreenProof = isPrCreate
+    ? injectPrCreateScreenProof(prSupersede.args, {
+        cwd: opts.cwd ?? process.cwd(),
+        env,
+        ...(opts.screenProofDevice ? { device: opts.screenProofDevice } : {}),
+        gh: argv => {
+          const r = once(argv);
+          return { ok: (r.status ?? 1) === 0 && !r.refused, stdout: r.stdout.toString('utf8'), stderr: r.stderr.toString('utf8') };
+        },
+      })
+    : { args: prSupersede.args, cleanup: () => {}, attached: false, proof: null, reason: 'not-pr-create' };
+  let effectiveArgs = prScreenProof.args;
+  if (prScreenProof.attached && prScreenProof.verifyBeforeCreate && !prScreenProof.verifyBeforeCreate().ok) {
+    effectiveArgs = prSupersede.args;
+  }
   let last: RawGhRun & { refused?: 'cooldown' | 'budget' } = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), status: null };
   try {
     for (let attempt = 1; attempt <= MAX_GH_RETRY_ATTEMPTS; attempt++) {
-      last = governGhRun(governor, effectiveArgs, () => {
-        const result = spawnSync(opts.bin ?? 'gh', effectiveArgs, { maxBuffer: Infinity, ...(opts.cwd ? { cwd: opts.cwd } : {}), env: doorEnv(opts.env), ...(timeoutMs ? { timeout: timeoutMs } : {}) });
-        return { stdout: asBuffer(result.stdout), stderr: Buffer.concat([asBuffer(result.stderr), result.error ? Buffer.from(String(result.error)) : Buffer.alloc(0)]), status: result.status };
-      });
+      const plan = restPlanOf(effectiveArgs, opts, governor);
+      let answer: RestRun | null = null; let refused: GovernedRun['refused'];
+      if (plan) {
+        const done: RestRun[] = [];
+        try {
+          for (let argv = plan.next(done); argv; argv = plan.next(done)) {
+            const r = once(argv); refused = r.refused; done.push(restRun(r));
+            if (r.status !== 0) break;
+          }
+        } finally { plan.cleanup(); }
+        answer = prRestAnswer(plan, done);
+      }
+      last = answer ? { ...answer, ...(refused ? { refused } : {}) } : once(effectiveArgs);
       if (opts.singleAttemptActor || !shouldRetry(effectiveArgs, attempt, last)) break;
     }
   } finally {
+    prScreenProof.cleanup();
     prSupersede.cleanup();
     prAttribution.cleanup();
   }
@@ -349,7 +389,20 @@ export async function runGhCliWithResultAsync(args: string[], given: Pick<GhRunO
   }
   let last: RawGhRun & { refused?: 'cooldown' | 'budget' } = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), status: null };
   for (let attempt = 1; attempt <= MAX_GH_RETRY_ATTEMPTS; attempt++) {
-    last = await governGhRunAsync(governor, args, () => spawnGh(args, opts.cwd, opts.timeoutMs));
+    const once = (argv: string[]): Promise<GovernedRun> => governGhRunAsync(governor, argv, () => spawnGh(argv, opts.cwd, opts.timeoutMs));
+    const plan = restPlanOf(args, opts, governor);
+    let answer: RestRun | null = null; let refused: GovernedRun['refused'];
+    if (plan) {
+      const done: RestRun[] = [];
+      try {
+        for (let argv = plan.next(done); argv; argv = plan.next(done)) {
+          const r = await once(argv); refused = r.refused; done.push(restRun(r));
+          if (r.status !== 0) break;
+        }
+      } finally { plan.cleanup(); }
+      answer = prRestAnswer(plan, done);
+    }
+    last = answer ? { ...answer, ...(refused ? { refused } : {}) } : await once(args);
     if (opts.singleAttempt || !shouldRetry(args, attempt, last)) break;
   }
   return ghResult(args, last.stdout, stampNote.length ? Buffer.concat([stampNote, last.stderr]) : last.stderr, last.status, last.refused);

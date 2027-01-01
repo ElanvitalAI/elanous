@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-62297-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "WorkPictureOffer is restored in WorkPicture.swift and wired in WorkRoot.swift so iPhone screenshot notifications offer and attach screenshots to chat while preserving manual attachScreen and failure banner behaviour."
+    }
+  }
+}

@@ -3,11 +3,24 @@ import { join } from 'node:path';
 import { expect, test } from 'bun:test';
 import { MERMAID_THEME_PREFERENCES, readMermaidThemePreference, writeMermaidThemePreference } from '../vault/mermaid-theme';
 
+test('settings routes screen options through the availability gate only', () => {
+  const source = readFileSync(join(import.meta.dir, 'SettingsPanel.tsx'), 'utf8');
+  expect(source).toContain('<ScreenSettingsCards desktop={desktop} daemonAvailable={daemonAvailable === true} />');
+  expect(source).not.toContain('<ScreenCommandCard />');
+  expect(source).not.toContain('<SkydivePermissionsCard />');
+});
+
 // The full SettingsPanel has daemon-backed cards; check the chat card's real JSX mount here.
 test('settings mounts the automatic-routing card', () => {
   const source = readFileSync(join(import.meta.dir, 'SettingsPanel.tsx'), 'utf8');
   expect(source).toContain("import { ChatRoutingCard } from './ChatRoutingCard'");
   expect(source).toContain('<ChatRoutingCard />');
+});
+
+test('the connect token stands under Advanced only, and not in the Simple view', () => {
+  const source = readFileSync(join(import.meta.dir, 'SettingsPanel.tsx'), 'utf8');
+  expect(source.split('<ConnectTokenCard />')).toHaveLength(2);
+  expect(source.indexOf('{!simple && <ConnectTokenCard />}')).toBeGreaterThan(source.indexOf('<details id="advanced"'));
 });
 
 test('settings wires all Mermaid choices to the shared persisted preference', () => {

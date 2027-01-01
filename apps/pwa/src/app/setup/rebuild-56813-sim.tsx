@@ -46,7 +46,7 @@ export async function exerciseSignupAndSetup(): Promise<void> {
         let setup!: ReturnType<typeof create>;
         await act(async () => { setup = create(<NexusProvider client={client}><SetupDonePage /></NexusProvider>); await Promise.resolve(); });
         const html = JSON.stringify(setup.toJSON());
-        assert.match(html, locale === 'ko' ? /곧장 chat 으로/u : /Go straight to chat/u);
+        assert.match(html, locale === 'ko' ? /바로 대화하기/u : /Go straight to chat/u);
         if (locale === 'en') assert.doesNotMatch(html, /[가-힣]/u);
         assert.match(html, new RegExp(`chat.fastPath=${fastPath}`));
         assert.equal(setup.root.findByProps({ 'data-testid': 'setup-done-link-channels' }).props.href, '/settings#channels');

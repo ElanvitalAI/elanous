@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SWEEP-CLAUDE-OP-TUI-UNSENT-INPUT-C1": {
+      "expect": "green",
+      "reason": "The submitted subscription-start draft is cleared before the patrol reads CLAUDE-OP.",
+      "greenSince": "2027-01-01",
+      "greenReason": "patrol reports zero CLAUDE-OP|tui-unsent-input rows"
+    }
+  }
+}

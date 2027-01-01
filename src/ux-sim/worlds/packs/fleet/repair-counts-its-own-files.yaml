@@ -13,3 +13,7 @@ scenarios:
     module: src/ux-sim/sim-world/fleet/repair-counts-its-own-files.ts
   - id: REPAIR-COUNTS-ITS-OWN-FILES-GOES-ON
     module: src/ux-sim/sim-world/fleet/repair-counts-its-own-files.ts
+  - id: REPAIR-COUNTS-ITS-OWN-FILES-SCENES-ONLY
+    module: src/ux-sim/sim-world/fleet/repair-counts-its-own-files.ts
+  - id: REPAIR-COUNTS-ITS-OWN-FILES-EVERY-ROAD
+    module: src/ux-sim/sim-world/fleet/repair-counts-its-own-files.ts

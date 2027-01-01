@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/APPLE-SCREENS-SAY-INTERNET-AWAY": {
+      "expect": "green",
+      "greenSince": "APPLE-SCREENS-SAY-INTERNET-AWAY",
+      "reason": "The real door delivers network transitions to paired devices, including one joining during an outage."
+    }
+  }
+}

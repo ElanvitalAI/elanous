@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-AE69156995": {
+      "expect": "green",
+      "reason": "The real RunPod suite passes with unavailable host signing.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

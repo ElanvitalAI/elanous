@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-2D227344-19086-1-REST-W1": {
+      "expect": "green",
+      "reason": "Given multiple ordinary scenes ready to run, runSimKit executes them concurrently without waiting for a pending type-check gate.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/POWERSHELL-TOOL-IN-CHAT": {
+      "expect": "green",
+      "greenSince": "POWERSHELL-TOOL-IN-CHAT",
+      "reason": "A PowerShell script with quotes, dollar signs, Korean and several lines arrives unchanged by standard input; output, exit code and version come back; a mistake says where; an endless script leaves no process."
+    }
+  }
+}

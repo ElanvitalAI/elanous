@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: BRAIN-HOLD-NAMES-LOGIN
+    module: src/ux-sim/sim-world/supervisors/brain-hold-names-login.ts

@@ -111,7 +111,7 @@ export async function carryProof(root: string) {
         tick++;
         if (mode === 'head' && tick === 2) cards[0] = moved;
         for (const job of store.list()) {
-          if (job.status === 'queued') store.write({ ...job, status: 'running' });
+          if (job.status === 'queued') store.write({ ...job, status: 'running', host: 'sim-host' });
           if (now() - Date.parse(job.queuedAt) !== 360_000) continue;
           const rc = Number(mode === 'red');
           const path = join(dir, job.key + '.json');

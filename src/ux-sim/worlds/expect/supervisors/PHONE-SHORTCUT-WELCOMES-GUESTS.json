@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PHONE-SHORTCUT-WELCOMES-GUESTS": {
+      "expect": "green",
+      "greenSince": "PHONE-SHORTCUT-WELCOMES-GUESTS",
+      "reason": "The host phone's greeting reaches both displays through the real device door.",
+      "productFiles": [
+        "apps/stage-devices/apple/Pad/Greet.swift"
+      ]
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TC-MAIL-482783": {
+      "expect": "green",
+      "greenSince": "2026-12-28 TC-MAIL-482783",
+      "reason": "TC intake records synthetic msg:482783 once in the TC prescription ledger with the pinned HAND-28 boundary, sends one receipt reply to DSP, and stays idempotent on replay."
+    }
+  }
+}

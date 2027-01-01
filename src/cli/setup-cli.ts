@@ -29,6 +29,7 @@ import { SERVICE_KEY_CATALOG, type ServiceKeyCatalogEntry } from '../setup/llm-e
 import { serviceKeyStatus } from '../setup/service-keys.js';
 import { detectProviders } from '../llm/provider-detect.js';
 import { isCodexStoreKey } from '../oauth/codex-account.js';
+import { legacyXdgElanousDir } from '../storage/legacy-elanous-dir-migrate.js';
 import { inspectCodexHomePath } from '../oauth/store.js';
 import { DEFAULT_PLUGIN_GROUP, defaultPluginStatuses } from '../plugins/install/plugin-install.js';
 import type { DefaultPluginStatus } from '../plugins/install/plugin-install.js';
@@ -148,7 +149,7 @@ function formatCodexHomeIssueSymptom(issues: readonly CodexHomeIssue[]): string 
 function readElanousAuthJson(home: string, exists: (path: string) => boolean, readFile: (path: string) => string): unknown {
   const primary = join(home, '.elanous', 'auth.json');
   if (exists(primary)) return readJson(primary, exists, readFile);
-  return readJson(join(home, '.config', 'elanous', 'auth.json'), exists, readFile);
+  return readJson(join(legacyXdgElanousDir(home), 'auth.json'), exists, readFile);
 }
 
 function setupStepsWithIssues(deps: SetupCliDeps): { steps: SetupStep[]; codexHomeIssues: CodexHomeIssue[] } {

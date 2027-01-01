@@ -48,6 +48,8 @@ type AnyFn = (...args: any[]) => any;
 
 const wrap = <F extends AnyFn>(fn: F): F => {
   const wrappedFn = ((...args: unknown[]) => fn(...withCurrentEnv(args))) as F;
+  // This is still the real transport, not a fake; let the test-write guard follow it.
+  Object.defineProperty(wrappedFn, Symbol.for('elanous.test.real-child-transport'), { value: fn });
   // execFile/exec carry Bun's custom promisify adapter, which returns { stdout, stderr }.
   // Without it, promisify(execFile) resolves to stdout alone and gitAsync loses the diff.
   const custom = (fn as F & { [promisify.custom]?: AnyFn })[promisify.custom];

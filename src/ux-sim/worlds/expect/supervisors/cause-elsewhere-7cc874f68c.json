@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-7CC874F68C": {
+      "expect": "green",
+      "reason": "The original TC mail scene recognizes the cause and files its expected fleet goal through the shipped tick door.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

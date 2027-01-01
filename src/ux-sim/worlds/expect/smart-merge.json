@@ -157,6 +157,11 @@
       "greenSince": "2026-12-23 GH-GRAPHQL-REFUSAL-KEEPS-REST",
       "reason": "GitHub refuses one GraphQL call while its counter has calls left: GraphQL alone rests 15 s, REST goes on and a review still learns its author; refused again rests 30 s, answered forgets it; a secondary limit holds both; the ledger keeps GitHub's words"
     },
+    "smart-merge/SM-GH-PR-VERBS-OVER-REST": {
+      "expect": "green",
+      "greenSince": "2026-12-23 GH-PR-VERBS-REST",
+      "reason": "GitHub refuses GraphQL: view, list, create, edit, close and comment answer through REST as gh prints them; forty readers of one PR ask once; a refused write is sent once; only what REST cannot say stays with gh"
+    },
     "smart-merge/SM-GH-MIRROR-20FETCH": {
       "expect": "green",
       "greenSince": "2026-11-28 GH-PROXY-LAYER",

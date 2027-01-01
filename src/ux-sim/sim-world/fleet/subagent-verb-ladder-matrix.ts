@@ -67,9 +67,13 @@ export async function runMatrixRow(ctx: SimWorldScenarioContext, row: MatrixRow)
       && (isL3 || observed?.levels[0] === row.level)
       && observed?.result.envelopes.length === 1
       && observed.result.envelopes[0]?.state === (isL3 ? 'refused' : 'done')
-      && observed.folders.length === (row.level === 'L2b' ? 1 : 0)
-      && observed.leases === (row.level === 'L1' || row.level === 'L2a' ? 1 : 0)
+      && observed.folders.length === 0
+      && observed.cowFolders.length === (row.level === 'L2b' ? 1 : 0)
+      && observed.cowFolders.every(folder => folder !== observed!.repo)
+      && observed.leases === (row.level === 'L1' || row.level === 'L2a' || row.level === 'L2b' ? 1 : 0)
       && observed.leases === observed.releases
+      && observed.cowLeases === (row.level === 'L2b' ? 1 : 0)
+      && observed.cowLeases === observed.cowReleases
       && placements.join(',') === 'in-process' && note.body === 'in-process' && pool.snapshot().notifications === 1;
     ctx.recorder.event('verb-ladder', { row: row.id, rows, placements, note, levels: observed?.levels });
     return ok ? { ok: true } : { ok: false, reason: 'verb isolation mismatch', diff: JSON.stringify({ row: row.id, rows, observed, placements, note }) };

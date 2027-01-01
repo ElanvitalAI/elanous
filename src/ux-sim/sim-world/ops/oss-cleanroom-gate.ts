@@ -86,7 +86,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       if (!provenance.ok || provenance.entries.length !== 56) {
         return {
           ok: false,
-          diff: `provenance expected ok=true and 56 entries, got ok=${provenance.ok} entries=${provenance.entries.length}`,
+          diff: `provenance expected ok=true and 56 entries, got ok=${provenance.ok} entries=${provenance.entries.length}. Each entry is a licence decision: a new one is read by a person, then change the number here in the same PR.`,
           reason: 'provenance record incomplete',
         };
       }

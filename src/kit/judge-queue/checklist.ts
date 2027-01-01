@@ -14,9 +14,9 @@ export function tickChecklist(version: string, load = listChecklist, write = set
     if (item) byId.set(id, item);
     else byId.delete(id);
   }
-  const sign: ButlerPorts['sign'] = (id, evidence, expected, attribution, commit) => {
+  const sign: ButlerPorts['sign'] = (id, evidence, expected, attribution, commit, read) => {
     // The whole board is asked inside the write: another cell may have taken this cell's row since the tick read it.
-    commit(() => refresh(id, write(version, id, { status: 'green', evidence }, BUTLER_SEAT, expected as Parameters<typeof write>[4], attribution, board => refuseCopiedRowsAt(id, board))));
+    commit(() => refresh(id, write(version, id, { status: 'green', evidence }, BUTLER_SEAT, expected as Parameters<typeof write>[4], attribution, board => refuseCopiedRowsAt(id, board, read))));
   };
   const append: NonNullable<ButlerPorts['simLinks']>['append'] = (cell, line) => {
     refresh(cell.id, write(version, cell.id, { evidence: `${cell.evidence}\n${line}` }, BUTLER_SEAT,

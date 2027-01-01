@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/RULE-ONLY-WHEN": {
+      "expect": "green",
+      "greenSince": "RULE-ONLY-WHEN",
+      "reason": "The shipped event rules API applies all saved conditions before ringing and records why an event was skipped."
+    }
+  }
+}

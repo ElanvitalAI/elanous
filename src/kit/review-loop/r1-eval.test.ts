@@ -137,6 +137,13 @@ describe('r1Status — the directive sweep reads it', () => {
     { at: '2026-12-14T10:40:00Z', kind: 'round', pr: 2, head: 'w', modelVerdict: 'pass', verdict: 'pass', gated: true, open: 0 },
     { at: '2026-12-01T10:00:00Z', kind: 'round', pr: 3, head: 'old', modelVerdict: 'fail', verdict: 'fail', gated: false },
   ];
+  test('a PR let through with an open edge («warn») counts as cleared; one that still fails does not', () => {
+    const warned: LedgerRow[] = [...rows,
+      { at: '2026-12-14T10:00:00Z', kind: 'round', pr: 4, head: 'e', modelVerdict: 'fail', verdict: 'fail', gated: false },
+      { at: '2026-12-14T10:30:00Z', kind: 'round', pr: 4, head: 'f', modelVerdict: 'fail', verdict: 'warn', gated: true, open: 0, late: 1 },
+      { at: '2026-12-14T10:30:00Z', kind: 'round', pr: 5, head: 'g', modelVerdict: 'fail', verdict: 'fail', gated: false }];
+    expect(r1Status(warned, p, now, null).cleared_prs).toBe(3);
+  });
   test('FAIL rounds p90 over cleared PRs · edge reject ratio · land stats', () => {
     const land = [
       { at: '2026-12-14T10:31:00Z', event: 'decision', action: 'refuse', cls: 'review-must-fix', pr: 1, head: 'b' },

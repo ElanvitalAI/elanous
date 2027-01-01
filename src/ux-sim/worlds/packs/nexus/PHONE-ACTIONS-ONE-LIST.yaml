@@ -1,0 +1,13 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: PHONE-ACTIONS-ONE-LIST
+    module: src/ux-sim/sim-world/nexus/PHONE-ACTIONS-ONE-LIST.ts
+  - id: PHONE-ACTION-ASKS-IN-A-NEW-CHAT
+    module: src/ux-sim/sim-world/nexus/PHONE-ACTIONS-ONE-LIST.ts
+  - id: PHONE-ACTION-KEEPS-ONCE
+    module: src/ux-sim/sim-world/nexus/PHONE-ACTIONS-ONE-LIST.ts
+  - id: PHONE-ACTION-SAYS-THE-STATE
+    module: src/ux-sim/sim-world/nexus/PHONE-ACTIONS-ONE-LIST.ts
+  - id: PHONE-ACTION-NEEDS-THE-FINGER
+    module: src/ux-sim/sim-world/nexus/PHONE-ACTIONS-ONE-LIST.ts

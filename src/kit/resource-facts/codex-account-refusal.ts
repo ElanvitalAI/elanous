@@ -15,6 +15,8 @@ import { debug } from '../../debug/log.js';
 const CODEX = 'openai-codex';
 /** Layers whose skip is a ban, not a ranking hint (levels and phases only re-order accounts). */
 const BAN_LAYERS: ReadonlySet<string> = new Set(['CEO', 'OP', 'RES', 'GUARDIAN', 'safety']);
+/** Said by a person or the guardian, not by a level or a phase. */
+export const isBanLayer = (layer: string): boolean => BAN_LAYERS.has(layer);
 /** Layers of the shipped pack and its rules — everything else is an override somebody set. */
 const RULE_LAYERS: ReadonlySet<string> = new Set(['pack', 'phase', 'level']);
 

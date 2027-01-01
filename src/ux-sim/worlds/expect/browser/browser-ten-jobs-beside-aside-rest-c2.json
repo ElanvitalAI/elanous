@@ -4,7 +4,7 @@
     "browser/BROWSER-TEN-JOBS-BESIDE-ASIDE-REST-C2": {
       "expect": "green",
       "greenSince": "2026-12-27 BROWSER-TEN-JOBS-BESIDE-ASIDE-REST-C2",
-      "reason": "The real comparison report keeps ten rows and adjacent browser columns, including missing observations for either body."
+      "reason": "The real comparison report keeps ten rows and adjacent browser columns, including missing observations for either body. The browser jobs comparison table also shows both bodies side by side and says not measured for a missing body."
     }
   }
 }

@@ -39,7 +39,7 @@ export async function exercise(root: string) {
   await exited.exited;
   const jobs = Array.from({ length: 12 }, (_, i) => {
     const { job } = submit(store, kinds, { kind: 'pregate-light', by: card.address, params: { pr: String(i + 100), head: reds[0]!.head } }, old);
-    store.write({ ...job, status: 'running', runner: { host: hostname(), pid: exited.pid }, ...(i === 10 ? { updatedAt: new Date(now).toISOString() } : {}),
+    store.write({ ...job, status: 'running', host: hostname(), runner: { host: hostname(), pid: exited.pid }, ...(i === 10 ? { updatedAt: new Date(now).toISOString() } : {}),
       ...(i === 11 ? { remoteRun: { id: 'detached', delta: null } } : {}) });
     return job.key;
   });

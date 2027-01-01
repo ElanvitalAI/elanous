@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SPOT-FAILED-HOLD-FOR-LOOK
+    module: src/ux-sim/sim-world/supervisors/spot-failed-hold-for-look.ts
+  - id: SPOT-FAILED-OUTPUT-KEEPS-NO-KEY
+    module: src/ux-sim/sim-world/supervisors/spot-failed-hold-for-look.ts

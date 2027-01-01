@@ -102,6 +102,9 @@ export async function runPipelineCouncilWorld(scene: ElanSimScene, ctx: WorldCon
       const now = start + i * HOUR;
       const io = {
         ...liveIo,
+        output: undefined,
+        acts: undefined,
+        actingBody: undefined,
         now: () => now,
         readSources: async () => readingsFor(now, signal),
         capacity: () => ['sim: capacity'],

@@ -8,12 +8,14 @@ import { runUnionPipeline, runUnionTeam, type TeamPorts } from './teammates.js';
 import { runMapReduceMap, type ShardRow } from '../../worker/map-reduce.js';
 import { runPattern, type PatternPorts } from './run.js';
 import { runUnionDocument } from './document.js';
+import { expectedTime } from './choose.js';
 import { pickUnionPoolBody } from './map-reduce.js';
 
 /** Map shards of one Union document as pieces of one grid chunk on lent seats. A finished piece stays when its body is gone. */
 export async function runUnionGridChunk(spec: UnionSpec, port: UnionLaunchPort,
   options: { resolved?: { items?: unknown[]; groups?: unknown[] }; signal?: AbortSignal } = {}) {
   const plan = compileUnionMap(spec, options.resolved);
+  if (plan.topology.pattern === 'map-reduce' && plan.topology.map.measure) throw new Error('Common measure is not supported by grid chunks');
   const union = loadUnionMapPolicy();
   const book: ShardRow[] = [];
   const lent = new Set<string>();
@@ -79,12 +81,12 @@ function observeLaunchPort(
 ): UnionLaunchPort {
   return {
     ...mapPort,
-    ...(mapPort.launchPool ? { async launchPool(pool: string, env: Parameters<NonNullable<UnionLaunchPort['launchPool']>>[1], signal?: AbortSignal) {
+    ...(mapPort.launchPool ? { async launchPool(pool: string, env: Parameters<NonNullable<UnionLaunchPort['launchPool']>>[1], signal?: AbortSignal, name?: string, lifecycle?: { waiting(): void; started(): void }) {
       const id = env.taskId;
       await emit('member.joined', { member: { id, name: id } });
       await emit('node.started', { elan: id, node: id });
       try {
-        const result = await mapPort.launchPool!(pool, env, signal);
+        const result = await mapPort.launchPool!(pool, env, signal, name, lifecycle);
         await emit(result.ok ? 'node.done' : 'node.failed', { elan: id, node: id });
         return result;
       } catch (error) {
@@ -110,10 +112,10 @@ function observeLaunchPort(
 
 export async function startShippedUnion(spec: UnionSpec, root: string, port: UnionLaunchPort | TeamPorts,
   options: { resolved?: { items?: unknown[]; groups?: unknown[] }; signal?: AbortSignal; check?: PatternPorts['check'] } = {}) {
-  return runUnionWeave(spec, root, port, options);
+  return executeShippedUnion(spec, root, port, options);
 }
 
-export async function runUnionWeave(spec: UnionSpec, root: string, port: UnionLaunchPort | TeamPorts,
+async function executeShippedUnion(spec: UnionSpec, root: string, port: UnionLaunchPort | TeamPorts,
   options: { resolved?: { items?: unknown[]; groups?: unknown[] }; signal?: AbortSignal; check?: PatternPorts['check'] } = {}) {
   const pattern = spec.spec.topology.pattern;
   if (['sequential', 'orchestrator-workers', 'handoff', 'generator-verifier', 'group-chat', 'blackboard'].includes(pattern)) {
@@ -123,14 +125,14 @@ export async function runUnionWeave(spec: UnionSpec, root: string, port: UnionLa
       'union-pattern': async ctx => {
         if (!ctx.emitEvent) throw new Error('Union stage ledger unavailable');
         const emit = (type: string, data: Record<string, unknown>) => ctx.emitEvent!('stage.event', { type, ...data });
-        await emit('organ.formed', { title: spec.metadata.name });
+        await emit('organ.formed', { title: spec.metadata.name, expected: expectedTime(pattern) });
         const observed = observeLaunchPort(mapPort, emit);
         const patternPorts: PatternPorts = {
           now: observed.now, signal: options.signal, check: options.check, record() {},
-          async launch({ needs, task }, signal) {
+          async launch({ needs, task }, signal, lifecycle) {
             const entry = Object.entries(spec.spec.bodies).find(([, pool]) => pool.needs === needs);
             if (!entry) throw new Error('Unknown Union pool');
-            if (observed.launchPool) return observed.launchPool(entry[0], task, signal);
+            if (observed.launchPool) return observed.launchPool(entry[0], task, signal, undefined, lifecycle);
             try {
               const pick = pickUnionPoolBody(spec, entry[0], observed.manifest(), observed.policy, observed.ledger(), observed.now(), loadUnionMapPolicy());
               observed.picked(pick, task.taskId);
@@ -138,8 +140,8 @@ export async function runUnionWeave(spec: UnionSpec, root: string, port: UnionLa
             } finally { await observed.release(task.taskId); }
           },
         };
-        const result = await runUnionDocument(spec, patternPorts);
-        return { ok: true, outcome: result.record.endReason, result: result.record, evidence: { pattern, plan: result.plan } };
+        const result = await runUnionDocument(spec, { ...patternPorts, book: { root } });
+        return { ok: true, outcome: result.record.endReason, result: { ...result.record, ...(result.final ? { final: result.final } : {}) }, evidence: { pattern, plan: result.plan, final: result.final } };
       },
     } } });
   }
@@ -208,3 +210,6 @@ export async function runUnionWeave(spec: UnionSpec, root: string, port: UnionLa
     },
   } } });
 }
+
+/** Compatibility export for callers migrating to the shipped entry. */
+export { executeShippedUnion as runUnionWeave };

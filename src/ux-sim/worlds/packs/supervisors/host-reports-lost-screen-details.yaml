@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HOST-REPORTS-LOST-SCREEN-DETAILS
+    module: src/ux-sim/sim-world/supervisors/host-reports-lost-screen-details.ts

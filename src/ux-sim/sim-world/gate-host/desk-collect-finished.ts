@@ -74,7 +74,48 @@ async function askTogether(root: string): Promise<{ polled: number[]; ssh: numbe
 }
 
 const scene = (id: string, title: string, run: SimWorldScenario['run']): SimWorldScenario => ({ id, title, run });
+/** The night of 12-28 at one server: it takes a check at 15:10, gives no answer from `quietFrom` and answers again from `backAt`. HQ looks every four minutes through its real
+ *  collector and desk pass. Every word sent to the server is kept, with its answer decided by the clock. */
+function silentServer(root: string, o: { quietFrom: string; backAt: string; hqCut?: boolean }) {
+  const at = (hm: string): number => Date.parse(`2026-12-28T${hm}:00Z`), QUIET = 'spot-quiet', OTHER = 'spot-other', id = '1'.repeat(32), kinds = loadJobKinds();
+  let now = at('15:10'); const store = fileDeskStore(deskRoot(root), () => now), sent: string[] = [], log: string[] = [];
+  const { job } = submit(store, kinds, { kind: 'pregate-light', by: 'sim', params: { pr: '1', head: '1'.repeat(40) } }, now);
+  store.write({ ...job, status: 'running', host: QUIET, startedAt: new Date(now).toISOString(), remoteRun: { id, delta: null } });
+  if (o.hqCut) { mkdirSync(join(root, 'loop-agents', 'guardian'), { recursive: true }); writeFileSync(join(root, 'loop-agents', 'guardian', 'hq-network.json'), JSON.stringify({ since: new Date(now).toISOString() })); }
+  const answers = (): boolean => now < at(o.quietFrom) || now >= at(o.backAt);
+  const runner = { local() { throw Error('no local command'); }, ssh: (host: string, script: string) => {
+    sent.push(`${host} ${script}`);
+    return answers() ? { rc: 0, stdout: 'running\n', stderr: '' } : { rc: 255, stdout: '', stderr: 'Operation timed out' };
+  } };
+  const collect = (attempt: number) => runJobOnce(root, job.key, () => now, { expectedAttempt: attempt, pregateBoundary: { runner: runner as never, seatState: root, pull: false }, onPregateLightDone() {} });
+  let polls: number[] = [];
+  for (; now <= at('15:30'); now += 4 * 60_000) {
+    polls = [];
+    dispatchOnce(store, kinds, { nowMs: now, runnerHost: hostname(), alive: () => false, kill: () => { throw Error('something was ended'); }, loadPerCore: () => 0,
+      room: () => [{ host: QUIET, free: 4 }, { host: OTHER, free: 4 }], runStates: jobs => new Map(jobs.flatMap(j => j.host === QUIET && answers() ? [[j.key, 'running'] as const] : [])),
+      poll: j => { polls.push(j.attempt); return 70_000; }, launch: () => 70_001 });
+    for (const attempt of polls) collect(attempt);
+    const row = store.read(job.key)!;
+    log.push(`${new Date(now).toISOString().slice(11, 16)} ${row.attempt} ${row.host ?? '-'}`);
+    if (row.attempt > 1) break;
+  }
+  // Now the quiet server speaks again: its collector of the first attempt, and its result.
+  const before = JSON.stringify(store.read(job.key));
+  if (store.read(job.key)!.attempt > 1) { collect(1); finish(store, job.key, 1, { rc: 0 }, now); }
+  const events = readFileSync(join(store.root, 'events.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as { ev: string; reason?: string; host?: string });
+  return { log, took: events.filter(e => e.ev === 'infra_interrupted').map(e => `${e.reason} ${e.host}`), lateChanged: JSON.stringify(store.read(job.key)) !== before,
+    done: events.filter(e => e.ev === 'done').length, avoids: store.read(job.key)!.params.avoid_hosts ?? '', touched: sent.filter(s => /\b(kill|rm|unlink|rmdir)\b/u.test(s)).length };
+}
+
 export const simWorldScenarios: readonly SimWorldScenario[] = [
+  scene('DESK-TAKES-BACK-FROM-A-SILENT-SERVER', 'A check whose server has not answered for some minutes goes to another server once; a short silence, a server that is back and a cut at HQ take nothing back', async ({ universeRoot, recorder }) => {
+    const r = { silent: silentServer(join(universeRoot, 'silent'), { quietFrom: '15:14', backAt: '16:00' }), blink: silentServer(join(universeRoot, 'blink'), { quietFrom: '15:14', backAt: '15:17' }),
+      back: silentServer(join(universeRoot, 'back'), { quietFrom: '15:14', backAt: '15:26' }), hqCut: silentServer(join(universeRoot, 'cut'), { quietFrom: '15:14', backAt: '16:00', hqCut: true }) };
+    recorder.event('desk-pass', r);
+    const stays = [r.blink, r.back, r.hqCut].every(s => s.took.length === 0 && s.log.length === 6 && s.log.every(l => l.endsWith('1 spot-quiet')));
+    return { ok: stays && JSON.stringify(r.silent) === JSON.stringify({ log: ['15:10 1 spot-quiet', '15:14 1 spot-quiet', '15:18 1 spot-quiet', '15:22 1 spot-quiet', '15:26 2 spot-other'],
+      took: ['host-silent spot-quiet'], lateChanged: false, done: 0, avoids: 'spot-quiet', touched: 0 }), diff: JSON.stringify(r) };
+  }),
   scene('DESK-COLLECT-FINISHED', 'Forty-eight ended checks whose pids other processes now have do not stop the desk from collecting a finished one', async ({ universeRoot, recorder }) => {
     const cap = loadJobKinds().desk.admission!.laneCap;
     const r = collectorsStarted(universeRoot, { state: 'ended', n: cap + 16 });

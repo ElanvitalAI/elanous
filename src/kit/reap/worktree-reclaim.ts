@@ -19,6 +19,7 @@ import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, closeSync, constants, ftruncateSync, fsyncSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
+import { lsofBin } from './lsof.js';
 import { foldersInUse, personalPath, plainPath, seenPath } from './seen-path.js';
 import { markFolderCommitOutcome, recordFolderCommitBeforeRemove, removedFoldersLedgerPath } from './removed-commit-ledger.js';
 
@@ -79,7 +80,7 @@ export const commandPaths = (ps: string): string[] => [...new Set(ps.split(/[\s=
 export function processCwds(_strict = false): string[] | null {
   const ps = spawnSync('ps', ['-axww', '-o', 'pid=', '-o', 'command='], { encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
   if (ps.status !== 0 || !ps.stdout) return null;
-  const r = spawnSync('lsof', ['-nP', '-Fn'], { encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync(lsofBin(), ['-nP', '-Fn'], { encoding: 'utf8', timeout: 30_000, maxBuffer: 64 * 1024 * 1024 });
   if (r.status !== 0 || r.error) return null;
   const otherCommands = ps.stdout.split('\n').filter(line => Number(/^\s*(\d+)\s/u.exec(line)?.[1]) !== process.pid).join('\n');
   return [...String(r.stdout ?? '').split('\n').filter(l => l.startsWith('n/')).map(l => l.slice(1)), ...commandPaths(otherCommands).map(p => seenPath(p))]; // lsof names real places already; a command line may name a link
@@ -118,7 +119,11 @@ export interface ReclaimRun { readonly repoGit?: string; readonly salvaged?: rea
 // build or a debug run writes again may go that way; anything else keeps the tree until someone looks.
 const REGENERABLE = new Set(['node_modules', 'dist', '.next', '__pycache__', '.elanous-test']);
 export const regenerableIgnored = (rel: string): boolean => rel.split('/').some(part => REGENERABLE.has(part)) || /\.tsbuildinfo$/u.test(rel);
-/** Ignored files that are neither regenerable nor a debug log (first few) · null = unreadable (the tree is kept). */
+/** The logs our own programs write beside a checkout, by their place and their names (debug/log.ts, mss/logging/retention.ts). A log that somebody
+ *  wrote as a result has another name or lies elsewhere: it is work, whatever it ends in. */
+const OWN_LOG = /^(?:log|\.elanous\/debug)\/(?:debug|chat|retention)-\d+(?:\.\d+)*\.log$/u;
+export const isOwnDebugLog = (rel: string): boolean => OWN_LOG.test(rel);
+/** Ignored files that are neither regenerable nor a debug log of ours (first few) · null = unreadable (the tree is kept). */
 export function ignoredWork(tree: string, statusIgnored: string): string[] | null {
   const found: string[] = [];
   const walk = (rel: string): void => {
@@ -126,7 +131,7 @@ export function ignoredWork(tree: string, statusIgnored: string): string[] | nul
     const st = lstatSync(join(tree, rel));
     if (st.isSymbolicLink()) return; // a link holds nothing of its own (`log/latest`)
     if (st.isDirectory()) { for (const n of readdirSync(join(tree, rel))) walk(join(rel, n)); return; }
-    if (!regenerableIgnored(rel) && !/\.log$/u.test(rel)) found.push(rel);
+    if (!regenerableIgnored(rel) && !OWN_LOG.test(rel)) found.push(rel);
   };
   try {
     for (const l of statusIgnored.split('\0')) if (l.startsWith('!! ')) walk(l.slice(3).replace(/\/$/u, ''));
@@ -156,6 +161,10 @@ export interface ReclaimWorktreesInput {
     readonly gitTimeoutMs: number;
     readonly pathPatterns: readonly string[];
     readonly openHeads: ReadonlySet<string> | null;
+    /** HQ said it holds this commit. Given: a checkout goes only when HQ holds its commit, and when no ignored file needs a look. */
+    readonly heldAtHq?: (commit: string) => boolean;
+    /** the commits it does not hold yet, for HQ to be asked about */
+    readonly onLacks?: (commit: string) => void;
   };
   /** Optional merged PR head SHAs (`PR head ⊂ merged`) in addition to `origin/main` ancestry/content. */
   readonly mergedHeads?: ReadonlySet<string>;
@@ -347,7 +356,16 @@ function reclaimWorktreesLocked(i: ReclaimWorktreesInput): ReclaimRun {
       const now = judgeWorktree({ ...t, inUse: inUse(readCwds(), t), dirty: false, merged: true }, i.nowMs, policy);
       if (!now.reclaim) { kept[now.why] = (kept[now.why] ?? 0) + 1; continue; }
     }
+    let atHq = true;
+    if (i.source?.heldAtHq) {
+      const ig = git(t.path, ['status', '--porcelain', '-z', '--ignored'], i.source.gitTimeoutMs, true);
+      const work = ig.ok ? ignoredWork(t.path, ig.out) : null;
+      if (work === null || work.length) { kept['ignored files to look at'] = (kept['ignored files to look at'] ?? 0) + 1; continue; }
+      atHq = i.source.heldAtHq(t.head!);
+      if (!atHq) i.source.onLacks?.(t.head!);
+    }
     const listed = !i.list || i.list.named(t.path);
+    if (!atHq) { kept['HQ does not hold it yet'] = (kept['HQ does not hold it yet'] ?? 0) + 1; continue; }
     if (!i.apply) { removed.push(`(dry) ${t.path}`); continue; }
     if (!listed) { kept['not listed before'] = (kept['not listed before'] ?? 0) + 1; continue; }
     if (i.source) {

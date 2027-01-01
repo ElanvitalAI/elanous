@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate/NO-ROOM-IS-MEASURED-ELSEWHERE": {
+      "expect": "green",
+      "reason": "A scene that found no place for its type check goes to another server and is no failure; a scene that really failed stays one.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

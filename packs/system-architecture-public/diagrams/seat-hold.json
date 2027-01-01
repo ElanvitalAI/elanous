@@ -1,0 +1,48 @@
+{
+  "title": "두 사람과 한 좌석",
+  "card": "hold-with-expiry-01",
+  "nodes": [
+    {
+      "id": "SVC-first",
+      "name": "첫 번째 사람",
+      "runs": "external"
+    },
+    {
+      "id": "SVC-second",
+      "name": "두 번째 사람",
+      "runs": "external"
+    },
+    {
+      "id": "SVC-hold",
+      "name": "만료되는 좌석 홀드",
+      "runs": "native"
+    },
+    {
+      "id": "SVC-ledger",
+      "name": "좌석 원장",
+      "runs": "native"
+    }
+  ],
+  "edges": [
+    {
+      "from": "SVC-first",
+      "to": "SVC-hold",
+      "label": "홀드 요청"
+    },
+    {
+      "from": "SVC-second",
+      "to": "SVC-hold",
+      "label": "같은 좌석 요청"
+    },
+    {
+      "from": "SVC-hold",
+      "to": "SVC-ledger",
+      "label": "한 건만 확정"
+    },
+    {
+      "from": "SVC-ledger",
+      "to": "SVC-hold",
+      "label": "만료 뒤 다시 사용"
+    }
+  ]
+}

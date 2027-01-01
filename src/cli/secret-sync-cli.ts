@@ -8,7 +8,7 @@ import { elanousStateRoot } from '../autopilot/state-paths.js';
 import type { SecretHistoryAnswer, SecretSyncAnswer, VaultDoorError } from '../members/vault-items.js';
 import { memberBaseUrl } from './secret-backup-cli.js';
 import { memberVaultSyncContext, type SecretBackupDeps, type SecretBackupOptions } from './secret-backup-service.js';
-import { isMemberSyncId } from './secret-sync-names.js';
+import { isMemberSyncId, withoutOpenSignUps } from './secret-sync-names.js';
 import { createSecretSyncService, NOT_STARTED, type SecretSyncService, type SecretSyncWire } from './secret-sync-service.js';
 
 export interface SecretSyncCliDeps extends SecretBackupDeps {
@@ -64,9 +64,9 @@ async function serviceOf(value: SecretSyncCliOptions, deps: SecretSyncCliDeps, s
     const said = answer.value && typeof answer.value === 'object' ? answer.value as Partial<VaultDoorError> : {};
     return { ...said, error: typeof said.error === 'string' ? said.error : `vault-http-${answer.status}` };
   };
-  const door = Object.fromEntries(['pull', 'write', 'other', 'choose', 'history', 'wait', 'moved'].map(name => [name, (body: unknown, key?: string) => ask(name, body, key)])) as unknown as SecretSyncWire;
+  const door = Object.fromEntries(['pull', 'write', 'other', 'choose', 'set', 'history', 'wait', 'moved'].map(name => [name, (body: unknown, key?: string) => ask(name, body, key)])) as unknown as SecretSyncWire;
   return createSecretSyncService({ computer: { id: 'here', name: hostname().replace(/\.local$/, '') || 'computer' }, card: context.card, identityFile: options.identityFile, door, envelope: context.envelope, ...(deps.now ? { now: deps.now } : {}), ...(deps.fsyncIdentity ? { fsync: deps.fsyncIdentity } : {}),
-    local: { list: async () => (await deps.listSecrets()).filter(isMemberSyncId), get: deps.getSecret, set: async (id, secret) => { await deps.setSecret(id, secret); }, remove: async id => { await deps.removeSecret(id); } } });
+    local: { list: async () => withoutOpenSignUps(await deps.listSecrets()).filter(isMemberSyncId), get: deps.getSecret, set: async (id, secret) => { await deps.setSecret(id, secret); }, remove: async id => { await deps.removeSecret(id); } } });
 }
 
 /** Why there is no service: the words of the backup, as a state. */

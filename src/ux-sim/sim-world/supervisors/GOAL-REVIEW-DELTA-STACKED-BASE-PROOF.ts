@@ -53,8 +53,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const prompts: string[] = [];
     const review = await reviewPullRequest({ prDiff: pending.rangeDiff, deltaReview: true, phaseIntent: 'stack', inputCapBytes: cap },
       async prompt => { prompts.push(prompt); return 'VERDICT: PASS'; });
-    if (!review.reviewed || prompts.length < 2 || prompts.some(p => Buffer.byteLength(p) > cap || !p.includes('split review')) || bytes >= cap)
-      return { ok: false, diff: 'byte split or delta cap' };
+    // Each part tells the reviewer that it is one of several and that the rest is in the PR.
+    const part = (p: string, i: number) => p.includes(`PR diff 를 ${prompts.length}조각으로 나눈 것 중 ${i + 1}번째 조각`);
+    if (!review.reviewed || prompts.length < 2 || !prompts.every((p, i) => Buffer.byteLength(p) <= cap && part(p, i)) || bytes >= cap)
+      return { ok: false, diff: `byte split or delta cap: ${JSON.stringify({ cap, bytes, reviewed: review.reviewed, prompts: prompts.map((p, i) => [Buffer.byteLength(p), part(p, i)]) })}` };
     // A missing compare object must result in a measured full review, with its reason.
     const previous = process.env.ELANOUS_STATE_DIR;
     process.env.ELANOUS_STATE_DIR = ctx.universeRoot;

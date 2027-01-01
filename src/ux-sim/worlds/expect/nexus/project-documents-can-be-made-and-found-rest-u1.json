@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/PROJECT-DOCUMENTS-CAN-BE-MADE-AND-FOUND-REST-U1": {
+      "expect": "green",
+      "greenSince": "PROJECT-DOCUMENTS-CAN-BE-MADE-AND-FOUND-REST-U1",
+      "reason": "A synthetic project's documents open in the shipped document tabs."
+    }
+  }
+}

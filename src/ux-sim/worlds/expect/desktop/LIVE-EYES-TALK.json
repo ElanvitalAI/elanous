@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-TALK": {
+      "expect": "green",
+      "reason": "A live talk answers, hands work away, stops at once and ends at its limits, without a paid call.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

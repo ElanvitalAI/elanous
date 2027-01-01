@@ -3,7 +3,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PrInfo } from './land-graph.js';
-import { landOrder as rank, loadLandPolicy, parseLandPolicy, pinOrder, policyOrder, trainOrderOf } from './lane-order.js';
+import { churnVictims, landOrder as rank, loadLandPolicy, parseLandPolicy, pinOrder, policyOrder, trainOrderOf } from './lane-order.js';
 import { landOrder, orderBasis, type LedgerRow } from './land-graph.js';
 import { agentLandDeps } from '../loop-agent/v3/land-graph-kind.js';
 
@@ -14,6 +14,13 @@ const pr = (n: number, files: string[]): PrInfo => ({ number: n, head: `h${n}`, 
 test('the lane-order module owns ranking and the land graph exposes the same function', () => {
   expect(rank).toBe(landOrder);
   expect(rank([pr(8, ['a']), pr(2, ['b'])], [], 0).map(p => p.number)).toEqual([8, 2]);
+});
+
+test('churn order counts repeated refusal decisions once and sees current-head decisions', () => {
+  const now = Date.parse('2026-11-27T10:00:00Z');
+  const old: LedgerRow = { at: '2026-11-27T09:30:00Z', mode: 'live', pr: 1, head: 'old', event: 'decision', action: 'refuse', cls: 'merge-conflict', why: 'conflict' };
+  expect([...churnVictims([pr(1, ['a'])], [old, { ...old }], now)]).toEqual([[1, 1]]);
+  expect([...churnVictims([pr(1, ['a'])], [old, { ...old, head: 'h1', action: 'skip' }], now)]).toEqual([]);
 });
 
 describe('land-steward policy pack — lane order', () => {

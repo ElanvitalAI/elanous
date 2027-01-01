@@ -1,0 +1,365 @@
+{
+  "source": {
+    "tool": "photocraft-cli",
+    "version": "0.24.6",
+    "commit": "3d66f4ef4",
+    "release_zip_sha256": "5550efeeae6c8998746de67816a5ad5d350a0ac9db20456f6da773810fbf530a",
+    "full_dump_sha256": "54c1bd06077acfd3538bf5a43718b797923a64132bb8e0e6a8bf30892a441838",
+    "command": "photocraft-cli commands --json"
+  },
+  "commands": [
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "file.export.quickExport",
+      "label": "Quick Export",
+      "menu": [],
+      "needsDocument": true,
+      "params": "{\"path\":str? (required unless Export Preferences › Location is \"sameFolder\" and the document is saved)} → {path, format, bytes, warnings}",
+      "shortcut": null
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "file.placeEmbedded",
+      "label": "Place Embedded…",
+      "menu": [
+        "File"
+      ],
+      "needsDocument": true,
+      "params": "{\"path\":str,\"scale\":%? (default: fit when larger than the canvas),\"fit\":bool? (default: Preferences > General > Resize Image During Place),\"smartObject\":bool? (default: Preferences > General > Always Create Smart Objects When Placing),\"center\":[x,y]?,\"centerOnSelection\":bool=false (as File > Place Embedded: centre on a hard-edged rectangular selection, over center, and remove the selection in the same step),\"approveHighMemory\":bool=false (explicitly approve high memory usage),\"frame\":id|false? (default: selected frame)}",
+      "shortcut": null
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "filter.blur.gaussianBlur",
+      "label": "Gaussian Blur…",
+      "menu": [
+        "Filter",
+        "Blur"
+      ],
+      "needsDocument": true,
+      "params": "{\"radius\":0.1..1000=1}",
+      "shortcut": null
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "filter.sharpen.unsharpMask",
+      "label": "Unsharp Mask…",
+      "menu": [
+        "Filter",
+        "Sharpen"
+      ],
+      "needsDocument": true,
+      "params": "{\"amount\":1..500=50,\"radius\":0.1..1000=1,\"threshold\":0..255=0}",
+      "shortcut": null
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "image.adjustments.blackWhite",
+      "label": "Black & White…",
+      "menu": [
+        "Image",
+        "Adjustments"
+      ],
+      "needsDocument": true,
+      "params": "{\"reds\":-200..300=40,\"yellows\":-200..300=60,\"greens\":-200..300=40,\"cyans\":-200..300=60,\"blues\":-200..300=20,\"magentas\":-200..300=80,\"tint\":bool=false,\"tintColor\":\"#rrggbb\"}",
+      "shortcut": "Cmd+Alt+Shift+B"
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "image.adjustments.brightnessContrast",
+      "label": "Brightness/Contrast…",
+      "menu": [
+        "Image",
+        "Adjustments"
+      ],
+      "needsDocument": true,
+      "params": "{\"brightness\":-150..150=0,\"contrast\":-50..100=0,\"legacy\":bool=false}",
+      "shortcut": null
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "image.adjustments.desaturate",
+      "label": "Desaturate",
+      "menu": [
+        "Image",
+        "Adjustments"
+      ],
+      "needsDocument": true,
+      "params": "{\"target\":\"pixels\"|\"mask\"|{\"color\":i}|{\"colors\":[i,…]}?=Channels panel target,\"layer\":id|name?=active}",
+      "shortcut": "Cmd+Shift+U"
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "image.adjustments.exposure",
+      "label": "Exposure…",
+      "menu": [
+        "Image",
+        "Adjustments"
+      ],
+      "needsDocument": true,
+      "params": "{\"exposure\":-20..20=0,\"offset\":-0.5..0.5=0,\"gamma\":0.01..9.99=1}",
+      "shortcut": null
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "image.adjustments.hueSaturation",
+      "label": "Hue/Saturation…",
+      "menu": [
+        "Image",
+        "Adjustments"
+      ],
+      "needsDocument": true,
+      "params": "{\"hue\":-180..180=0,\"saturation\":-100..100=0,\"lightness\":-100..100=0,\"colorize\":bool=false,\"reds\":json,\"yellows\":json,\"greens\":json,\"cyans\":json,\"blues\":json,\"magentas\":json} (per range {\"hue\",\"saturation\",\"lightness\",\"range\":[4 hue degrees]}; colorize: hue 0..360, saturation 0..100)",
+      "shortcut": "Cmd+U"
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "image.adjustments.invert",
+      "label": "Invert",
+      "menu": [
+        "Image",
+        "Adjustments"
+      ],
+      "needsDocument": true,
+      "params": "{}",
+      "shortcut": "Cmd+I"
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "image.adjustments.photoFilter",
+      "label": "Photo Filter…",
+      "menu": [
+        "Image",
+        "Adjustments"
+      ],
+      "needsDocument": true,
+      "params": "{\"filter\":\"warming85|warmingLBA|warming81|cooling80|coolingLBB|cooling82|red|orange|yellow|green|cyan|blue|violet|magenta|sepia|deepRed|deepBlue|deepEmerald|deepYellow|underwater\",\"color\":\"#rrggbb\",\"density\":0..100=25,\"preserveLuminosity\":bool=true}",
+      "shortcut": null
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "image.adjustments.vibrance",
+      "label": "Vibrance…",
+      "menu": [
+        "Image",
+        "Adjustments"
+      ],
+      "needsDocument": true,
+      "params": "{\"vibrance\":-100..100=0,\"saturation\":-100..100=0,\"temperature\":-100..100=0,\"tint\":-100..100=0,\"useLegacy\":bool=false} (useLegacy: the older Vibrance and Saturation method; adjustment layers only, Image > Adjustments always uses it)",
+      "shortcut": null
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "image.autoColor",
+      "label": "Auto Color",
+      "menu": [
+        "Image"
+      ],
+      "needsDocument": true,
+      "params": "{}",
+      "shortcut": "Cmd+Shift+B"
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "image.autoContrast",
+      "label": "Auto Contrast",
+      "menu": [
+        "Image"
+      ],
+      "needsDocument": true,
+      "params": "{}",
+      "shortcut": "Cmd+Alt+Shift+L"
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "image.autoTone",
+      "label": "Auto Tone",
+      "menu": [
+        "Image"
+      ],
+      "needsDocument": true,
+      "params": "{}",
+      "shortcut": "Cmd+Shift+L"
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "image.canvasSize",
+      "label": "Canvas Size…",
+      "menu": [
+        "Image"
+      ],
+      "needsDocument": true,
+      "params": "{\"width\":number,\"height\":number,\"units\":\"px|percent\"=\"px\" (percent uses each current side; relative percent adds that share, so -50 halves a side),\"relative\":bool=false,\"anchor\":\"topLeft|top|topRight|left|center|right|bottomLeft|bottom|bottomRight\"=\"center\",\"extensionColor\":\"background|foreground|white|black|gray|transparent|#rrggbb\"=\"background\"}",
+      "shortcut": null
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "image.crop",
+      "label": "Crop",
+      "menu": [
+        "Image"
+      ],
+      "needsDocument": true,
+      "params": "{\"x\":px,\"y\":px,\"width\":px,\"height\":px,\"angle\":-3600..3600=0,\"deleteCroppedPixels\":bool=true,\"contentAware\":bool=false,\"targetWidth\":px,\"targetHeight\":px,\"resolution\":ppi,\"resample\":\"bicubic|bilinear|nearest|lanczos|preserveDetails\"=\"bicubic\"} → {x,y,width,height,documentWidth,documentHeight,resolution} (x/y/width/height, all four or none: without them the selection's bounds are cropped to; targetWidth/targetHeight, both or neither: the cropped area is resampled to exactly that size, as Image Size, in the same undo step; resolution: the document's new ppi; deleteCroppedPixels false: the pixels past the frame are kept and, unless contentAware, the Background becomes a normal layer, \"Layer 0\", so an extension is transparent on every layer (with contentAware the Background stays); contentAware: the Crop tool's Fill › Content-Aware Fill uses surrounding pixels to fill areas uncovered by a rotated or extending crop. The fill targets the Background, or the active pixel layer if there is no Background. With Delete Cropped Pixels on, it also targets a separate active pixel layer if it is visible and unlocked.)",
+      "shortcut": null
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "image.imageRotation.180",
+      "keywords": "Rotate Canvas, Image Rotation",
+      "label": "180°",
+      "menu": [
+        "Image",
+        "Image Rotation"
+      ],
+      "needsDocument": true,
+      "params": "{}",
+      "shortcut": null
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "image.imageRotation.90ccw",
+      "keywords": "Rotate Canvas, Image Rotation",
+      "label": "90° Counter Clockwise",
+      "menu": [
+        "Image",
+        "Image Rotation"
+      ],
+      "needsDocument": true,
+      "params": "{}",
+      "shortcut": null
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "image.imageRotation.90cw",
+      "keywords": "Rotate Canvas, Image Rotation",
+      "label": "90° Clockwise",
+      "menu": [
+        "Image",
+        "Image Rotation"
+      ],
+      "needsDocument": true,
+      "params": "{}",
+      "shortcut": null
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "image.imageRotation.flipCanvasHorizontal",
+      "label": "Flip Canvas Horizontal",
+      "menu": [
+        "Image",
+        "Image Rotation"
+      ],
+      "needsDocument": true,
+      "params": "{}",
+      "shortcut": null
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "image.imageRotation.flipCanvasVertical",
+      "label": "Flip Canvas Vertical",
+      "menu": [
+        "Image",
+        "Image Rotation"
+      ],
+      "needsDocument": true,
+      "params": "{}",
+      "shortcut": null
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "image.imageSize",
+      "label": "Image Size…",
+      "menu": [
+        "Image"
+      ],
+      "needsDocument": true,
+      "params": "{\"width\":number,\"height\":number,\"units\":\"px|pt\"=\"px\" (points use the document's current resolution),\"percent\":%? (both sides; an explicit side wins),\"resolution\":ppi,\"keepPrintSize\":bool=false (with only a resolution: resample the pixels to keep the print size),\"scaleStyles\":bool=true (scale layer effects with the pixels),\"resample\":\"automatic|preserveDetails|bicubicSmoother|bicubicSharper|bicubicAutomatic|bicubic|nearest|bilinear|lanczos|none\"=\"bicubic\"} → {width,height} (the document's size after the command; \"none\" changes the resolution only)",
+      "shortcut": null
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "image.rotation.arbitrary",
+      "keywords": "Rotate Canvas, Image Rotation",
+      "label": "Arbitrary…",
+      "menu": [
+        "Image",
+        "Image Rotation"
+      ],
+      "needsDocument": true,
+      "params": "{\"angle\":-359.99..359.99=0,\"direction\":\"cw|ccw\"=\"cw\",\"interpolation\":\"bicubic|bilinear|nearest\" (absent: Preferences › General › Image Interpolation; its not-measured variants resample as bicubic)}",
+      "shortcut": null
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "image.trim",
+      "label": "Trim…",
+      "menu": [
+        "Image"
+      ],
+      "needsDocument": true,
+      "params": "{\"basedOn\":\"transparent|topLeft|bottomRight\"=\"transparent\",\"top\":bool=true,\"bottom\":bool=true,\"left\":bool=true,\"right\":bool=true}",
+      "shortcut": null
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "layer.removeBackground",
+      "label": "Remove Background",
+      "menu": [],
+      "needsDocument": true,
+      "params": "{\"layer\":id?,\"sampleAllLayers\":bool=false,\"refine\":bool=true} → {layer,bounds} (adds a layer mask from Select Subject; the Background becomes a normal layer)",
+      "shortcut": null
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "select.subject",
+      "label": "Subject",
+      "menu": [
+        "Select"
+      ],
+      "needsDocument": true,
+      "params": "{\"sampleAllLayers\":bool=false,\"mode\":\"replace|add|subtract|intersect\"=\"replace\"} (samples the selected layer; the composite when no pixel layer is selected)",
+      "shortcut": null
+    },
+    {
+      "disabledReason": "no document open",
+      "enabled": false,
+      "id": "type.create",
+      "label": "New Type Layer",
+      "menu": [
+        "Layer",
+        "New"
+      ],
+      "needsDocument": true,
+      "params": "{\"x\":px,\"y\":px (baseline anchor of point text),\"text\":str,\"box\":[x,y,w,h]? (paragraph text),\"name\":str?,\"align\":\"left|center|right|justify…\"?,\"orientation\":\"horizontal|vertical\"=\"horizontal\",\"aboveSelected\":bool? (point text above several selected ungrouped layers), …character keys: \"font\",\"size\":pt=12,\"color\",…}",
+      "shortcut": null
+    }
+  ]
+}

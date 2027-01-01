@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from 'bun:test';
 import { Command } from 'commander';
 import { debug } from '../debug/log.js';
-import { authorizePrLandDirectMerge, registerPrCommands, runPrLand } from './pr-cli.js';
+import { authorizePrLandDirectMerge, registerPrCommands, runPrLand, type PrLandDeps } from './pr-cli.js';
 
 test('PR-LAND-TRAIN-ONLY-GUARD: a seat direct merge is refused before any landing side effect', async () => {
   const priorTrack = process.env.ELANOUS_TRACK;
@@ -121,4 +121,66 @@ test('eln pr lineage returns unknown on unreadable data and sets a failing exit 
     supersedes: { status: 'unknown', value: null } });
   expect(f.writes).toEqual([]);
   expect(f.exitCode).toBe(1);
+});
+
+function planningDeps(status: 'ok EMPTY' | 'FAILED', output: string[], errors: string[], upserts: string[], failUpsert = false): PrLandDeps {
+  return {
+    manager: {
+      findPrForBranchOutcome: () => ({ status, url: null }),
+      upsertPr: () => {
+        upserts.push('upsert');
+        return failUpsert
+          ? { ok: false, reason: 'gh', detail: 'planning failed' }
+          : { ok: true, url: 'https://github.com/example/repo/pull/1', reused: false };
+      },
+    } as unknown as NonNullable<PrLandDeps['manager']>,
+    currentBranch: () => 'feature/item',
+    resolveBase: () => 'origin/main',
+    run: (command, args) => {
+      if (command === 'git' && args[0] === 'remote' && args.length === 1) return { ok: true, out: 'origin\n' };
+      if (command === 'git' && args[0] === 'remote' && args[1] === 'get-url') return { ok: true, out: 'https://github.com/example/repo.git\n' };
+      return { ok: true, out: '' };
+    },
+    listUnfinishedRuns: () => [],
+    queryRunningRuns: () => { throw new Error('observation unavailable'); },
+    listOpenPrs: () => [],
+    runTypecheckGate: () => true,
+    runIsolationGate: () => true,
+    runMockModuleRestoreGate: () => true,
+    runModelHardcodeGate: () => true,
+    runDaemonPortGate: () => true,
+    runPublicLeakGate: () => 0,
+    runExportLeakCheck: () => ({ measured: true, hits: [] }),
+    runExportImportCheck: () => ({ measured: true, hits: [], unseen: 0 }),
+    runAndroidGate: () => true,
+    runIosGate: () => true,
+    runPwaGate: () => true,
+    out: { log: line => output.push(line), error: line => errors.push(line) },
+  };
+}
+
+test('PR land rejects a repository-read failure and a later invocation succeeds', async () => {
+  const observed: string[] = [];
+  const errors: string[] = [];
+  const upserts: string[] = [];
+  const failed = await runPrLand({ hold: true }, planningDeps('FAILED', observed, errors, upserts));
+  const planned = await runPrLand({ hold: true }, planningDeps('ok EMPTY', observed, errors, upserts));
+  expect(failed).toBe(1);
+  expect(planned).toBe(0);
+  expect(errors).toContain('✗ plan: repository read failed (FAILED). PR creation/merge planning cannot continue.');
+  expect(observed.some(line => line.includes('✓ upsert-ready:'))).toBe(true);
+  expect(upserts).toEqual(['upsert']);
+});
+
+test('PR land rejects an unplannable PR and a later invocation succeeds', async () => {
+  const observed: string[] = [];
+  const errors: string[] = [];
+  const upserts: string[] = [];
+  const failed = await runPrLand({ hold: true }, planningDeps('ok EMPTY', observed, errors, upserts, true));
+  const planned = await runPrLand({ hold: true }, planningDeps('ok EMPTY', observed, errors, upserts));
+  expect(failed).toBe(1);
+  expect(planned).toBe(0);
+  expect(errors).toContain('✗ upsert-ready: gh: planning failed');
+  expect(observed.some(line => line.includes('✓ upsert-ready:'))).toBe(true);
+  expect(upserts).toEqual(['upsert', 'upsert']);
 });

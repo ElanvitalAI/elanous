@@ -8,6 +8,8 @@ import type { GraphRunState } from '../runner-types.js';
 import {
   graphRunAlive,
   graphRunPath,
+  findGraphRunWithReader,
+  lookupGraphRunsWithReader,
   isDecisionClaim,
   latestGraphRunWithReader,
   listGraphRunsWithReader,
@@ -110,6 +112,65 @@ describe('RUNNER-SPLIT-STATE-STORE (src/graph-runner/runner/state-store.ts)', ()
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  test('named lookup shares listing validation and handles invalid or missing names', () => {
+    const root = mkdtempSync(join(tmpdir(), 'named-run-'));
+    try {
+      const state = makeState(root, 'demo', 'r.decision', '2026-12-01T10:00:00.000Z');
+      persistGraphRun(state);
+      let reads = 0;
+      const reader = (_g: string, _r: string, _root: string, raw?: string) => {
+        reads++;
+        if (raw === undefined) throw new Error('expected existing bytes');
+        return JSON.parse(raw) as GraphRunState;
+      };
+      expect(findGraphRunWithReader('demo', 'r.decision', reader, root)?.runId).toBe('r.decision');
+      expect(reads).toBe(1);
+      expect(findGraphRunWithReader('demo', '../bad', reader, root)).toBeNull();
+      expect(findGraphRunWithReader('demo', 'missing', reader, root)).toBeNull();
+      writeFileSync(state.statePath, '{broken');
+      expect(findGraphRunWithReader('demo', 'r.decision', reader, root)).toBeNull();
+      expect(listGraphRunsWithReader(reader, root).unreadable).toBe(1);
+      writeFileSync(state.statePath, JSON.stringify({ ...state, runId: 'other' }));
+      expect(findGraphRunWithReader('demo', 'r.decision', reader, root)).toBeNull();
+      expect(listGraphRunsWithReader(reader, root).unreadable).toBe(1);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test('scoped lookup preserves exact precedence, ambiguity and scoped unreadable counts', () => {
+    const root = mkdtempSync(join(tmpdir(), 'scoped-runs-'));
+    try {
+      for (const [graph, id] of [['one', 'run'], ['two', 'run'], ['one', 'run-long'], ['two', 'next-a'], ['one', 'next-b'], ['other', 'unrelated']]) {
+        persistGraphRun(makeState(root, graph!, id!, '2026-12-01T10:00:00.000Z'));
+      }
+      const bad = makeState(root, 'other', 'next-bad', '2026-12-01T10:00:00.000Z');
+      persistGraphRun(bad);
+      writeFileSync(bad.statePath, '{broken');
+      const seen: string[] = [];
+      const reader = (graph: string, id: string, _root: string, raw?: string) => {
+        seen.push(`${graph}/${id}`);
+        return JSON.parse(raw!) as GraphRunState;
+      };
+      const exact = lookupGraphRunsWithReader(reader, root, { runId: 'run', prefix: true });
+      expect(exact.runs.map(r => `${r.graphId}/${r.runId}`)).toEqual(['one/run', 'two/run']);
+      expect(exact.unreadable).toBe(0);
+      expect(seen.sort()).toEqual(['one/run', 'two/run']);
+      seen.length = 0;
+      const prefix = lookupGraphRunsWithReader(reader, root, { runId: 'next', prefix: true });
+      expect(prefix.runs.map(r => `${r.graphId}/${r.runId}`)).toEqual(['one/next-b', 'two/next-a']);
+      expect(prefix.unreadable).toBe(1);
+      expect(seen.sort()).toEqual(['one/next-b', 'two/next-a']);
+      seen.length = 0;
+      const scoped = lookupGraphRunsWithReader(reader, root, { graphId: 'one' });
+      expect(scoped.runs.map(r => r.runId)).toEqual(['next-b', 'run', 'run-long']);
+      expect(scoped.unreadable).toBe(0);
+      expect(seen.every(name => name.startsWith('one/'))).toBe(true);
+      const all = listGraphRunsWithReader(reader, root);
+      expect(scoped.runs).toEqual(all.runs.filter(r => r.graphId === 'one'));
+      expect(all.unreadable).toBe(1);
+      expect(lookupGraphRunsWithReader(reader, root, { runId: '../bad', prefix: true })).toEqual({ runs: [], unreadable: 0 });
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   test('graphRunAlive and isDecisionClaim preserve exact runner semantics', () => {

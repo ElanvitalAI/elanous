@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-74CE464EE81FD8662E69548E-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The production release graph preserves the passing notes route and repairs a failed check; the named regressions pass."
+    }
+  }
+}

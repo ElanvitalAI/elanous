@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate/TYPE-CHECK-SCENE-CLASSIFICATION": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "ELAN-ASK-RUN-AF4205E5-1E3B-4246-AF78-FB06C508A845-1: classifier identifies declared type-program scenes and createProgram/tsc/tsgo sources without classifying ordinary scenes as type checks."
+    }
+  }
+}

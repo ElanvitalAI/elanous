@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-53442-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The real registry selector uses the last reading only within its inclusive policy window and for the same ledger, and routing sees that reading."
+    }
+  }
+}

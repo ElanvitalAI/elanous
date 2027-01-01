@@ -1,0 +1,216 @@
+rules:
+- id: signin-private
+  when:
+    audience:
+    - self
+  choose:
+    sign_in: none
+  limits: Early stage
+  cost:
+  - traffic
+  leave_when: Measure whether the current form still meets the requirements.
+  why:
+    ko: 혼자 사용하는 앱에는 별도 로그인이 필요하지 않습니다.
+    en: Private use does not require a separate sign-in.
+  card: system-design-baseline-01
+- id: signin-link
+  when:
+    audience:
+    - link
+  choose:
+    sign_in: link
+  limits: Early stage
+  cost:
+  - traffic
+  leave_when: Measure whether the current form still meets the requirements.
+  why:
+    ko: 초대받은 사람은 링크로 접근하지만 신원 확인은 별도로 필요합니다.
+    en: A link lets invited people find the app; it is not identity verification.
+  card: system-design-baseline-01
+- id: signin-public-open
+  when:
+    audience:
+    - public
+    storage:
+    - none
+    - records
+  choose:
+    sign_in: none
+  limits: Early stage
+  cost:
+  - traffic
+  leave_when: Measure whether the current form still meets the requirements.
+  why:
+    ko: 공개 정보는 로그인 없이 접근할 수 있습니다.
+    en: Public information can be accessed without sign-in.
+  card: system-design-baseline-01
+- id: signin-public-private
+  when:
+    audience:
+    - public
+    storage:
+    - personal
+    - sensitive
+  choose:
+    sign_in: members
+  limits: Early stage
+  cost:
+  - traffic
+  leave_when: Measure whether the current form still meets the requirements.
+  why:
+    ko: 개인 기록에는 회원 접근이 필요합니다.
+    en: Personal records require member access.
+  card: system-design-baseline-01
+- id: database-none
+  when:
+    storage:
+    - none
+  choose:
+    database: none
+  limits: Early stage
+  cost:
+  - traffic
+  leave_when: Measure whether the current form still meets the requirements.
+  why:
+    ko: 저장할 기록이 없으면 데이터베이스가 필요하지 않습니다.
+    en: An app with no stored records needs no database.
+  card: system-design-baseline-01
+- id: database-file
+  when:
+    storage:
+    - records
+    - personal
+    - sensitive
+  choose:
+    database: file
+  limits: Early stage
+  cost:
+  - storage
+  leave_when: Measure whether the current form still meets the requirements.
+  why:
+    ko: 기록을 이 컴퓨터의 파일에 보관합니다.
+    en: A file keeps records on the local computer.
+  card: system-design-storage-engine-01
+- id: form-page
+  when:
+    storage:
+    - none
+    money:
+    - 'no'
+  choose:
+    form: one-page
+    queue: false
+    cache: false
+  limits: Early stage
+  cost:
+  - traffic
+  leave_when: Measure whether the current form still meets the requirements.
+  why:
+    ko: 기록과 결제가 없으면 한 페이지로 시작합니다.
+    en: A single page is the smallest form without stored records or payments.
+  card: system-design-baseline-01
+- id: form-records
+  when:
+    storage:
+    - records
+    - personal
+    - sensitive
+    money:
+    - 'no'
+  choose:
+    form: service-file
+    queue: false
+    cache: false
+  limits: Single writing computer
+  cost:
+  - storage
+  - traffic
+  leave_when: More than one computer must write, or the app must be open while the computer is off.
+  why:
+    ko: 네이티브 서비스 하나가 파일에 기록을 저장합니다.
+    en: A native service with one file stores the records.
+  card: system-design-baseline-01
+- id: form-payment
+  when:
+    money:
+    - 'yes'
+  choose:
+    form: service-worker
+    queue: false
+    cache: false
+  limits: Early stage
+  cost:
+  - traffic
+  - outside-account
+  leave_when: Measure payment confirmation failures and availability while the computer is off.
+  why:
+    ko: 네이티브 서비스와 작업자가 결제 확인을 처리합니다.
+    en: A native service and worker handle payment confirmation.
+  card: system-design-baseline-01
+- id: step-native
+  when:
+    availability:
+    - while-on
+    money:
+    - 'no'
+  choose:
+    step: a
+    place: own-computer
+    always_on: false
+  limits: Early stage
+  cost:
+  - traffic
+  leave_when: The app must be open while the computer is off.
+  why:
+    ko: 컴퓨터가 켜져 있는 동안 이 컴퓨터에서 실행합니다.
+    en: The app runs natively on this computer while it is on.
+  card: system-design-baseline-01
+- id: step-always
+  when:
+    availability:
+    - always
+  choose:
+    step: c
+    place: joined-computer
+    always_on: true
+  limits: Early stage
+  cost:
+  - traffic
+  leave_when: Measure whether the joined computer meets the required availability.
+  why:
+    ko: 다른 연결된 컴퓨터에서 앱을 계속 열 수 있습니다.
+    en: Another joined computer can keep the app open.
+  card: system-design-baseline-01
+- id: step-payment
+  when:
+    availability:
+    - while-on
+    money:
+    - 'yes'
+  choose:
+    step: c
+    place: joined-computer
+    always_on: true
+  limits: Early stage
+  cost:
+  - traffic
+  leave_when: Measure whether the joined computer meets payment availability needs.
+  why:
+    ko: 결제 확인에는 항상 켜진 연결 컴퓨터가 필요합니다.
+    en: Payment confirmation needs an always-on joined computer.
+  card: system-design-baseline-01
+- id: refuse-public-sensitive-local
+  when:
+    audience: [public]
+    storage: [sensitive]
+    availability: [while-on]
+    money: ['no']
+  choose:
+    refuse: true
+  limits: Public sensitive information needs protections beyond the local-only form
+  cost: []
+  leave_when: Choose a supported form with appropriate protections.
+  why:
+    ko: 공개 민감 정보에는 로컬 전용 형식보다 더 강한 보호가 필요합니다.
+    en: Public sensitive information needs protections beyond the local-only form.
+  card: system-design-baseline-01

@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/DELETED-CHAT-TAKES-ITS-FILES": {
+      "expect": "green",
+      "reason": "The shipped conversation store removes the first upload and the kept copy with the last chat that uses them, and the 30-day sweep takes only uploads this service took in itself and nobody uses.",
+      "productFiles": [
+        "src/boot/attachment-keep.ts",
+        "src/boot/attachment-store.ts"
+      ],
+      "greenSince": "2026-12-29"
+    }
+  }
+}

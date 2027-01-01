@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66339-PROOF": {
+      "expect": "green",
+      "reason": "A sequential Union accepts parts and passes its answer to the next Elan goal.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

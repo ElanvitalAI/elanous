@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-D8D9913327": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "test/preload-isolation.ts clears inherited ELANOUS_SUBAGENT_DEPTH so ordinary Agent tests are not refused launches."
+    },
+    "supervisors/GOAL-LAND-REPAIR-64785-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The child root has explicit provenance and inherited subagent depth is isolated."
+    }
+  }
+}

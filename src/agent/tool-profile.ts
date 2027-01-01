@@ -29,11 +29,11 @@ import { debug } from '../debug/log.js';
 /** 추가 묶음 — 코딩 기본에서 빠지고 «고르면 더해지는» 도구들. 접두 ⊕ 정확한 이름. */
 export const TOOL_EXTRA_GROUPS = {
   finance: { prefixes: ['finance_', 'conatus_'], names: [] as string[] },
-  ops: { prefixes: [] as string[], names: ['schedule_manage', 'watch_promise', 'author_weave', 'session_manage', 'autopilot_missions', 'ops_status', 'se_build', 'mission_decide', 'app_deploy'] },
+  ops: { prefixes: [] as string[], names: ['schedule_manage', 'watch_promise', 'remind_me', 'film_trim', 'author_weave', 'session_manage', 'autopilot_missions', 'ops_status', 'se_build', 'mission_decide', 'app_deploy'] },
   /** 판·자리·결정 운영 — 코딩 일에는 안 쓴다. */
   admin: { prefixes: ['release_'], names: ['coo_admin', 'ops_seats', 'decisions_pending', 'proact_meter'] },
   /** 기억 저장(#36659)·회수·관측 — 저장은 공통 턴 몫이지 코딩 자식 몫이 아니다. */
-  recall: { prefixes: [] as string[], names: ['memory_save', 'memory_recall', 'fact_check', 'self_recall', 'context_now', 'logs_query'] },
+  recall: { prefixes: [] as string[], names: ['memory_save', 'memory_recall', 'fact_check', 'self_recall', 'context_now', 'logs_query', 'app_code', 'app_fix'] },
   /** 스킬 목록·실행. */
   skills: { prefixes: [] as string[], names: ['elanous_skills_list', 'skill_exec'] },
   /** 서브에이전트 — ⚠️ 기본에서 빼도 완주율이 안 떨어지는지는 아직 안 쟀다(SMALL-MODEL-BENCH 가 잰다). 신호·ToolSearch 로 되살린다. */
@@ -64,7 +64,7 @@ export const SITUATIONAL_GROUP_SIGNALS: Record<ToolExtraGroup, RegExp> = {
   finance: /금융|주식|종목|주가|시세|매매|포트폴리오|포지션|투자|백테스트|13F|재무|finance_|conatus|stock|ticker|portfolio|backtest|trading/i,
   ops: /스케줄|크론|예약 실행|자동 실행|매주|오토파일럿|미션 결정|운영 상태|schedule_manage|autopilot|ops_status|mission_decide|cron|automation/i,
   admin: /release_(status|change)|coo_admin|ops_seats|decisions_pending|proact_meter|판 칸|칸 근거|칸 상태|체크리스트 칸|checklist (set|status)|결정 대기|자리 현황/i,
-  recall: /memory_recall|fact_check|self_recall|context_now|logs_query|기억 조회|기억을 (찾|조회|회수)|자기 이력|사실 확인|팩트 ?체크/i,
+  recall: /memory_recall|fact_check|self_recall|context_now|logs_query|app_code|app_fix|기억 조회|기억을 (찾|조회|회수)|자기 이력|사실 확인|팩트 ?체크/i,
   skills: /elanous_skills_list|skill_exec|스킬(을)? 실행|스킬 목록|run (a|the) skill/i,
   subagent: /서브\s?에이전트|하위\s?에이전트|sub-?agents?|에이전트를 (띄|병렬)|병렬 에이전트|Agent(Output|Reply|Stop|List)\b|Agent 도구/i,
 };

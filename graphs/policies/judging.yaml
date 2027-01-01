@@ -198,6 +198,7 @@ pr_facts_cache:
   local_total_sec: 1800
   landed_text_refresh_min: 60 # source: #55043
   landed_text_refresh_max: 20 # source: #55043
+  sim_notes_fresh_min: 30 # source: #40971 — how old the scene summaries read from a PR's text and comments may be (src/kit/pr-facts/sim-notes.ts)
 
 # SC-2828: independent stale-record remeasurement capacity for the judge.
 undo_remeasure:

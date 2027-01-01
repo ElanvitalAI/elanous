@@ -1,0 +1,13 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: TRAIN-SERVE-RESTART-DRAIN-ONLY-C1
+    module: src/ux-sim/sim-world/supervisors/TRAIN-SERVE-RESTART-DRAIN-ONLY.ts
+  - id: TRAIN-SERVE-RESTART-DRAIN-ONLY-C2
+    module: src/ux-sim/sim-world/supervisors/TRAIN-SERVE-RESTART-DRAIN-ONLY.ts
+  - id: TRAIN-SERVE-RESTART-DRAIN-ONLY-C3
+    module: src/ux-sim/sim-world/supervisors/TRAIN-SERVE-RESTART-DRAIN-ONLY.ts
+  - id: TRAIN-SERVE-RESTART-DRAIN-ONLY-E1
+    module: src/ux-sim/sim-world/supervisors/TRAIN-SERVE-RESTART-DRAIN-ONLY.ts
+  - id: TRAIN-SERVE-RESTART-DRAIN-ONLY-U1
+    module: src/ux-sim/sim-world/supervisors/TRAIN-SERVE-RESTART-DRAIN-ONLY.ts

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-56109-PROOF": {
+      "expect": "green",
+      "reason": "Host repair behaviors survive the merge and landing refuses missing, stale, red, or conflicting receipts before accepting a same-head green receipt.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

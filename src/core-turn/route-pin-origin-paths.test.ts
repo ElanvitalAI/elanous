@@ -156,6 +156,7 @@ describe('daemon prompt door (nexus /prompt → runDaemonPromptTurn)', () => {
   ] as const)('source %s', async (label, source, origin, forced) => {
     door = `daemon:${label}`;
     await runDaemonPromptTurn({
+      nobodyToAsk: false,
       history: new DaemonSessionHistory(),
       request: { sessionId: `origin-daemon-${label}`, userText: AUTO_TURN, userContent: null, source: source as never, effectiveSystemPrompt: undefined, tools: null },
       toolSurface: { kind: 'chat', specs: TOOLS, dispatch: async () => ({ ok: true }) },

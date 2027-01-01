@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/ELAN-ASK-RUN-74952610-EA98-4A21-A64B-8095EBE3ECCC-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Partial only: synthetic board findings reach synthesis; an unavailable judge leaves a comparison unjudged; and the shipped comparison entry persists a synthetic six-point row. This does not prove a final timeline, live judge accuracy, or a subscription-backed comparison."
+    }
+  }
+}

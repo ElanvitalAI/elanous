@@ -81,6 +81,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
 
       try {
         const layoutPath = '../../../../apps/pwa/src/components/chat/ChatLayout.tsx';
+        const panelPath = '../../../../apps/pwa/src/components/chat/ChatPanel.tsx';
         const inputPath = '../../../../apps/pwa/src/components/chat/ChatInput.tsx';
         const historyPath = '../../../../apps/pwa/src/components/chat/ChatHistory.tsx';
         const queuePath = '../../../../apps/pwa/src/components/chat/ChatQueueChips.tsx';
@@ -88,6 +89,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const providerPath = '../../../../apps/pwa/src/components/providers/DaemonProvider.tsx';
         const debugPath = '../../../../apps/pwa/src/lib/debug.ts';
         const { ChatLayout } = await import(layoutPath);
+        const { ChatPanel } = await import(panelPath);
         const { ChatInput } = await import(inputPath);
         const { ChatHistory } = await import(historyPath);
         const { ChatQueueChips } = await import(queuePath);
@@ -156,7 +158,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
               setSessionId: setSid,
               setConfig: () => {},
             };
-            return React.createElement(DaemonContext.Provider, { value: daemon }, React.createElement(ChatLayout));
+            // The own-chat contract uses the actual panel, which owns conversation remounts.
+            const Component = ctx.scenarioId === 'FIRST-LINE-IS-SENT-IN-ITS-OWN-CHAT' ? ChatPanel : ChatLayout;
+            return React.createElement(DaemonContext.Provider, { value: daemon }, React.createElement(Component));
           };
 
           await act(async () => { tree = create(React.createElement(Wrapper)); });
@@ -278,13 +282,39 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
             `expected shown=[], stop=0, goalCards=1; got shown=${JSON.stringify(e2.shown())}, stop=${e2.stopButtons().length}, goalCards=${e2.goalCards().length}`,
           );
         }
+        await e2.switchSession('session-2');
+        if (e2.goalCards().length !== 0 || e2.streams.length !== 0) {
+          return simWorldFailure('completed-card-isolation', 'expected no goal card or send in the other chat');
+        }
+        await e2.switchSession('session-1');
+        if (e2.goalCards().length !== 1 || e2.goalCards()[0].props.goal !== 'make a page' || e2.streams.length !== 0) {
+          return simWorldFailure('completed-card-return', 'expected exactly one original goal card and no sends after returning');
+        }
+        ctx.recorder.event('check.completed-card-return', { ok: true });
+        const pendingGoal = await mountConversation();
+        await pendingGoal.submit('make a page');
+        await pendingGoal.switchSession('session-2');
+        await pendingGoal.answer({ kind: 'goal', doneWhen: [], deliverable: 'page.html' });
+        if (pendingGoal.goalCards().length !== 0 || pendingGoal.streams.length !== 0) {
+          return simWorldFailure('pending-goal-isolation', 'expected no goal card or send in the other chat');
+        }
+        await pendingGoal.switchSession('session-1');
+        if (pendingGoal.goalCards().length !== 1 || pendingGoal.goalCards()[0].props.goal !== 'make a page' || pendingGoal.streams.length !== 0) {
+          return simWorldFailure('pending-goal-return', 'expected one goal card and no automatic send in its original chat');
+        }
         const iso = await mountConversation();
         await iso.submit('make a page');
         await iso.switchSession('session-2');
-        if (iso.signal()?.aborted !== true || iso.shown().length !== 0 || iso.streams.length !== 0) {
+        if (ctx.scenarioId === 'FIRST-LINE-IS-SENT-IN-ITS-OWN-CHAT') {
+          await iso.answer({ kind: 'chat' });
+          if (iso.streams.length !== 1 || iso.streams[0]?.sessionId !== 'session-1' || iso.streams[0]?.userText !== 'make a page') {
+            return simWorldFailure(`expected the first line sent once to session-1; got ${JSON.stringify(iso.streams)}`, 'early-leave-send-not-implemented');
+          }
+        }
+        if (ctx.scenarioId !== 'FIRST-LINE-IS-SENT-IN-ITS-OWN-CHAT' && (iso.signal()?.aborted !== false || iso.shown().length !== 0 || iso.streams.length !== 0)) {
           return simWorldFailure(
             'E2-session-switch-isolation',
-            `expected aborted=true, shown=[], streams=0; got aborted=${iso.signal()?.aborted}, shown=${JSON.stringify(iso.shown())}, streams=${iso.streams.length}`,
+            `expected aborted=false, shown=[], streams=0; got aborted=${iso.signal()?.aborted}, shown=${JSON.stringify(iso.shown())}, streams=${iso.streams.length}`,
           );
         }
         ctx.recorder.event('check.e2', { ok: true });

@@ -15,9 +15,15 @@ export function createDashboardSessionRuntimeFeedback(
   deps: DashboardSessionRuntimeFeedbackDeps,
 ): (envelope: FeedbackEnvelope) => void {
   const firstEmittedAtByBlockId = new Map<string, number | null>();
+  const lastListByBlockId = new Map<string, readonly string[]>();
 
   return (envelope) => {
-    const lines = envelope.asciiFallback.filter(line => line.trim().length > 0);
+    const given = envelope.asciiFallback.filter(line => line.trim().length > 0);
+    // An update brings the whole list again; this screen can only add, so it adds what changed.
+    const before = envelope.phase === 'update' ? lastListByBlockId.get(envelope.blockId) : undefined;
+    if (envelope.phase === 'update') lastListByBlockId.set(envelope.blockId, given);
+    const lines = before ? given.filter(line => !before.includes(line)) : given;
+    if (before && lines.length === 0) return;
     const renderState = lines.length > 0 ? 'rendered' : 'empty-ascii-fallback';
     const hasFirstEnvelope = firstEmittedAtByBlockId.has(envelope.blockId);
     const emittedAt = Number.isFinite(envelope.emittedAt) ? envelope.emittedAt : null;

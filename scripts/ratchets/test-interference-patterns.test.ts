@@ -6,7 +6,9 @@
 // 착지 단위로 막으려면 바뀐 시험 파일만 넘겨 부른다: `bun scripts/ratchets/test-interference-patterns.ts <files…>`.
 
 import { describe, expect, setDefaultTimeout, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   ALLOWLIST_PATH, UPDATE_COMMAND, formatViolation, judge, listTestFiles, parseAllowlist, renderAllowlist, scanFiles, scanSource,
   type InterferenceForm,
@@ -14,6 +16,18 @@ import {
 
 // 전수 스캔은 실측 ≈3s(minih · 시험 파일 ≈6,000) — 차가운 게이트 Pod 여유를 둔다.
 setDefaultTimeout(120_000);
+
+test('listTestFiles skips dangling symlinks and keeps ordinary tests', () => {
+  const root = mkdtempSync(join(tmpdir(), 'interference-list-'));
+  try {
+    writeFileSync(join(root, 'ordinary.test.ts'), '');
+    symlinkSync('missing', join(root, 'latest'));
+    symlinkSync('.', join(root, 'cycle'));
+    expect(listTestFiles(root)).toEqual(['ordinary.test.ts']);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 const forms = (src: string, file = 'fake/sample.test.ts') => scanSource(src, file).map((v) => v.form);
 
@@ -213,7 +227,7 @@ describe('래칫 — 허용 목록', () => {
     const violations = scanFiles(files);
     const elapsedMs = Math.round(performance.now() - started);
     const result = judge(violations, parseAllowlist(readFileSync(ALLOWLIST_PATH, 'utf8')));
-    console.log(`[test-interference] scanned ${files.length} test files · sites ${violations.length} · new ${result.fresh.length} · shrank ${result.stale.length} · ${elapsedMs}ms`);
+    console.log(`[test-interference] checked at ${new Date().toISOString()} · scanned ${files.length} test files · sites ${violations.length} · new ${result.fresh.length} · shrank ${result.stale.length} · ${elapsedMs}ms`);
     if (result.stale.length) console.log(`[test-interference] 허용 목록이 줄었다 — 조여라: ${UPDATE_COMMAND}`);
     // ⛔ «아무것도 안 보고» 통과하지 않는다 — 시험 파일을 실제로 셌다.
     expect(files.length).toBeGreaterThan(1000);

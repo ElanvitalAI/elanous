@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63894-PROOF": {
+      "expect": "green",
+      "reason": "Phone and other channel waits coexist through the real confirmation and question functions.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

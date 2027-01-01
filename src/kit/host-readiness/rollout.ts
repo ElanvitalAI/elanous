@@ -21,6 +21,7 @@ export function rollout(policy: ReadinessPolicy, contract: ReadinessContract, do
     return [...ids].filter(id => {
       // Mirror is a launch precondition, not a new capability to shadow: without it
       // the remote push fails before any gate work runs, including during canary bootstrap.
+      if (id === 'server_bun' && scope === 'required') return true;
       if (id === 'gate_mirror' && ['cheap-check', 'pregate', 'full-gate', 'tsc', 'test-run', 'spot-shard'].includes(scope)) return true;
       if (contract.established?.[scope]?.includes(id)) return true;
       const count = new Set(live.filter(h => (!machine || h.kind === scope) && h.passed.includes(id)).map(h => h.host)).size;

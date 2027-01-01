@@ -19,9 +19,9 @@ export function judgeGuards(d: Record<string, unknown>): Guards | undefined {
 // Only scene work consumes runner slots. Local signatures, mail and ledger writes can drain without one.
 export function judgeCap(id: string, guards: Guards, demand: number, room: number, used = 0) {
   const { floor, ceiling } = guards;
-  const heavy = id === 'judge-scene-request' || id === 'judge-scene-author';
+  const heavy = id === 'judge-scene-request';
   const wanted = heavy ? Math.min(demand, room) : demand + (id === 'judge-sign' ? used : 0);
-  const cap = demand > 0 ? Math.min(ceiling, Math.max(floor, wanted)) : 0;
+  const cap = Math.min(ceiling, Math.max(floor, demand > 0 ? wanted : 0));
   return { id, demand, room, used, floor, ceiling, cap };
 }
 
@@ -32,7 +32,9 @@ export function judgeRoom(home: string): number {
   } catch { return 0; }
 }
 
-export function authorRows(tick: TickReport) {
+/** Refused because a scene of the promise is not on main. No machine makes a cell of it: the refusal stands at the cell, and the grid counts it under «write-scene».
+ *  Asking for a run of a scene that is not there would bring nothing, so these cells are no demand for runs. */
+function unregisteredRows(tick: TickReport) {
   // The short queue reason can be clipped before the supply suffix.
   const refused = new Map(tick.signRefused?.map(r => [r.cell, r.why]));
   return (tick.scaleQueue ?? []).filter(r => r.lane === 'evidence' && r.reason === 'sign-refused' &&
@@ -44,15 +46,21 @@ export function judgeDemand(root: string) {
   const home = butlerHome(root);
   const room = judgeRoom(home);
   const demand = new Map<string, number>();
+  let readable = false;
   try {
     const tick = JSON.parse(readFileSync(join(home, 'last-tick.json'), 'utf8')) as TickReport;
-    const authors = new Set(authorRows(tick).map(r => r.cell));
+    if (tick.queue !== undefined && !Array.isArray(tick.queue)) throw new Error('judge queue unreadable');
+    const unregistered = new Set(unregisteredRows(tick).map(r => r.cell));
     const rows = (judgeEvidenceQueue(tick) ?? []).filter(r => r.lane === 'evidence' && typeof r.cell === 'string');
-    demand.set('judge-scene-author', authors.size);
-    demand.set('judge-scene-request', rows.filter(r => !authors.has(r.cell) && causeOf(r.why) === 'scene').length);
+    demand.set('judge-scene-request', rows.filter(r => !unregistered.has(r.cell) && causeOf(r.why) === 'scene').length);
     demand.set('judge-review-core-request', rows.filter(r => causeOf(r.why) === 'review-core').length);
     demand.set('judge-rerequest', rows.length);
     demand.set('judge-defect-bundle', defectGroups(rows).length);
+    readable = true;
   } catch { demand.clear(); }
-  return (id: string, guards: Guards, used: number) => judgeCap(id, guards, demand.get(id) ?? 0, room, used);
+  return (id: string, guards: Guards, used: number) => {
+    const budget = judgeCap(id, guards, demand.get(id) ?? 0, room, used);
+    // An unreadable queue is not evidence of an empty queue: retain the fail-closed hold.
+    return readable ? budget : { ...budget, cap: 0 };
+  };
 }

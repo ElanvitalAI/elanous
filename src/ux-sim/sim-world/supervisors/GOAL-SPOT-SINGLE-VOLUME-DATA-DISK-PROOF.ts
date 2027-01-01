@@ -20,12 +20,15 @@ export function proveSingleVolume(root: string) {
   // 출처: cell incident cohort = 15 spots, 120 GiB free on one root volume.
   const count = 15, freeGb = 120;
   const host = (n: number, free = freeGb, fixed = false, data = false): HostFact => {
+    const nowSec = Math.floor(now / 1000);
     const judged = judgeReadiness({ epoch: '1', tailnet: 'ok', bun: '1', node: 'v99.0.0', git: 'git', repo: '/source',
       modules: '/source', native: 'ok', root_free_kb: String(free * 1048576), disk_free_kb: String(free * 1048576),
       mem_total_kb: String(128 * 1048576), root_scratch: data ? 'failed' : 'ok', data_disk: data ? 'ok' : 'failed',
-      gate_mirror: 'ok', gate_runtime: 'ok', pty_spawn: 'ok', work_tree: 'true', git_name: 'worker', git_email: 'worker@example.invalid',
+      gate_mirror: 'ok', gate_mirror_main: '0'.repeat(40), gate_mirror_main_epoch: String(nowSec), gate_mirror_now: String(nowSec),
+      gate_runtime: 'ok', pty_spawn: 'ok', work_tree: 'true', origin_url: 'https://example.invalid/elanous-agent.git',
+      git_name: 'worker', git_email: 'worker@example.invalid',
       worker_identity: 'ok', impl_role: 'ok', gate_role: 'ok', relay_status: 'ok', unheld: 'ok', tailnet_name: 'ok',
-    }, policy, 0);
+    }, policy, 0, null, { hqVersion: null, maxPatchLag: contract.maxPatchLag, mirrorMaxMainAgeS: contract.mirrorMaxMainAgeS });
     const readiness = { ...judged, at, repoLagH: 0 };
     return { host: `worker-${n}`, roles: ['hand', 'gate', 'test-shard'], paid: true, paidApproved: true,
       tags: [fixed ? 'billing:fixed' : 'billing:spot', 'role:hand', 'role:gate', 'role:test-shard'],

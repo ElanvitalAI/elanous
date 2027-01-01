@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-61740-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "GOAL-LAND-REPAIR-61740-PROOF: proves repaired fresh spot preparation and recovery run through product functions."
+    }
+  }
+}

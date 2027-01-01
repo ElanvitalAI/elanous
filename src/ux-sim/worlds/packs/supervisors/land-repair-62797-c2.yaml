@@ -1,0 +1,6 @@
+# Runs the shared card restoration and followup proof.
+schema: 1
+world: supervisors
+scenarios:
+  - id: LAND-REPAIR-62797-C2
+    module: src/ux-sim/sim-world/supervisors/land-repair-62797-c2.ts

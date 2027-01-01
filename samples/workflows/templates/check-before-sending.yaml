@@ -1,0 +1,45 @@
+name: check-before-sending
+description: |
+  Check a notice before sending it against its source and checklist.
+  Review each item with a quoted source location, flag unresolved issues,
+  and show the old and new values for any corrected amount.
+
+_meta:
+  template:
+    title: 보내기 전에 하나씩 맞춰 보기
+    description: Check a notice against its source and checklist before sending
+    tags: [paper, checklist, review]
+
+nodes:
+  - id: input
+    manualTrigger:
+      description: Paste the notice, plan, and five checklist items to review.
+
+  - id: fields
+    extract:
+      input: $ARGUMENTS
+      schema:
+        notice: The notice to check
+        plan: The source or plan, preserving its wording and locations
+        items: The checklist items, preserving their order
+      hint: |
+        Find the notice, the source or plan, and the checklist items.
+        Preserve all amounts and source wording; do not invent missing facts.
+    depends_on: [input]
+
+  - id: review
+    prompt: |
+      Check the notice against the source and return the corrected notice.
+      For each checklist item in its original order, show its status and a
+      quoted source passage with its location. Tick it only when supported;
+      mark missing or ambiguous evidence as open and do not tick it.
+      List all unresolved issues. For each incorrect amount supported by the
+      source, show its old and new values and quote the supporting passage.
+      Never guess a correction or invent source content.
+
+      Original input:
+      $ARGUMENTS
+
+      Extracted input (check it against the original):
+      $fields.output
+    depends_on: [fields]

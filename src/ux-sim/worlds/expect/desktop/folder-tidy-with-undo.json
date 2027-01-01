@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/FOLDER-TIDY-WITH-UNDO": {
+      "expect": "green",
+      "greenSince": "FOLDER-TIDY-WITH-UNDO",
+      "reason": "The Windows action plans the forty files that lie directly in Downloads, leaves folders and a running download whole, moves only the written plan, skips changed files, avoids collisions, and two tidies in a row can both be taken back."
+    }
+  }
+}

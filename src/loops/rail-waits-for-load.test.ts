@@ -95,7 +95,10 @@ test.each(['falls', 'maximum', 'restart', 'policy', 'urgent', 'urgent-merge', 'm
           clock += 60_000;
         }
         await tickTriggers(db, deps, { only: 'rail' });
-        expect(starts).toBe(1);
+        // An unreadable value ledger holds no request back. Since #54921 the run itself installs nothing then: it cannot see which commits to pass by.
+        expect(db.query('select count(*) n from graph_trigger_fires').get()).toEqual({ n: 1 });
+        expect(starts).toBe(scene === 'value-broken' ? 0 : 1);
+        if (scene === 'value-broken') expect(readFileSync(join(root, 'stage-ledger/rail.jsonl'), 'utf8')).toContain('pass-by ops ledger unreadable');
         const rows = db.query('select reason, waited_min from rail_load_wait_ledger order by rowid').all() as Array<{ reason: string; waited_min: number }>;
         expect(rows).toHaveLength(2);
         if (scene === 'maximum' || scene === 'restart') expect(rows[1]).toEqual({ reason: 'waited maximum', waited_min: 40 });

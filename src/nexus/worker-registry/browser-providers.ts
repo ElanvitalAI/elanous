@@ -496,16 +496,28 @@ export function createRoutedBrowserRunner(opts: {
       for (let attempt = 1; attempt <= 2; attempt += 1) {
         if (t.abort.signal.aborted || opts.signal?.aborted) { t.error = new BrowserDriverError('refused', 'stopped'); return; }
         const started = Date.now();
+        const visitAbort = new AbortController();
+        const signals = opts.signal ? [t.abort.signal, opts.signal, visitAbort.signal] : [t.abort.signal, visitAbort.signal];
+        let visitTimer: ReturnType<typeof setTimeout> | undefined;
         try {
-          const res = await driver.visit({
+          const visitPromise = driver.visit({
             url: t.input.url ?? '',
             goal: t.input.goal,
             screenshotPath: opts.screenshotPath,
             preview: opts.preview,
             timeoutMs: policy.visitMs,
             textMaxChars: policy.textMaxChars,
-            signal: opts.signal ? AbortSignal.any([t.abort.signal, opts.signal]) : t.abort.signal,
+            signal: AbortSignal.any(signals),
           });
+          void visitPromise.catch(() => undefined);
+          const timeoutPromise = new Promise<never>((_, reject) => {
+            // Bound a hung driver visit and abort it before releasing the local budget.
+            visitTimer = setTimeout(() => {
+              visitAbort.abort();
+              reject(new BrowserDriverError('timeout', `visit timed out after ${policy.visitMs} ms`));
+            }, policy.visitMs);
+          });
+          const res = await Promise.race([visitPromise, timeoutPromise]);
           const ms = Date.now() - started;
           log.push({ provider: id, ok: true, ms });
           if (ms > policy.slowMs) note({ provider: id, kind: 'slow', detail: `visit took ${ms} ms (slow above ${policy.slowMs} ms)`, recovered: true, ms });
@@ -523,6 +535,8 @@ export function createRoutedBrowserRunner(opts: {
           const retrySame = attempt === 1 && TRANSIENT.includes(e.code);
           note({ provider: id, kind: frictionKindFor(e.code), code: e.code, detail: e.message, recovered: false, ms });
           if (!retrySame) break;
+        } finally {
+          if (visitTimer !== undefined) clearTimeout(visitTimer);
         }
       }
     }

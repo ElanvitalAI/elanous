@@ -138,7 +138,7 @@ test('capacity.hosts lists every target host — busy (no batch room left) and h
     await nodeRead({ dir, ports, policy, now: new Date('2026-12-06T12:00:00Z'), runId: 'test' });
     const capacity = JSON.parse(readFileSync(join(dir, 'candidates.json'), 'utf8')).capacity;
     expect(capacity.hosts).toEqual([
-      { host: 'big', slots: 18, limitedBy: 'cpu', batches: { cap: 5, placed: 5, left: 0 }, excluded: 'busy' }, { host: 'small', slots: 1, limitedBy: 'cpu', batches: { cap: 1, placed: 0, left: 1 } }, { host: 'gone', slots: 6, limitedBy: 'unmeasured', reason: 'host RAM, CPU or load unavailable', excluded: 'held' },
+      { host: 'big', slots: 18, limitedBy: 'cpu', batches: { cap: 5, placed: 5, left: 0 }, excluded: 'busy' }, { host: 'small', slots: 1, limitedBy: 'cpu', batches: { cap: 1, placed: 0, left: 1 } }, { host: 'gone', slots: 6, limitedBy: 'unmeasured', reason: 'host RAM, CPU or load unavailable', excluded: 'held: infra' },
     ]);
     expect(capacity.room).toBe(1);
   } finally { rmSync(dir, { recursive: true, force: true }); }

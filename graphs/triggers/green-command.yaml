@@ -34,4 +34,4 @@ nodes:
   - { id: done, type: gate, max_visits: 1 }
   - { id: failed, type: gate, max_visits: 1 }
 edges:
-  - { from: round, on: outcome, map: { ok: done, error: failed } }
+  - { from: round, on: outcome, map: { ok: done, waits: done, error: failed } }

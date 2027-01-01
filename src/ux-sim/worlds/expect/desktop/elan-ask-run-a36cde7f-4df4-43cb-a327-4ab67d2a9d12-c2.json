@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/ELAN-ASK-RUN-A36CDE7F-4DF4-43CB-A327-4AB67D2A9D12-C2": {
+      "expect": "green",
+      "reason": "Existing rule-book checks remain present and pass through the parent scene.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

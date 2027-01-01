@@ -2,7 +2,7 @@ import { collectLocalFacts } from '../kit/pr-facts/local-batch.js';
 import { signingCache } from '../kit/pr-facts/sign-cache.js';
 // Real immutable git reads; the clock alone is controlled by the scene.
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { collectPrFacts, type CollectorDeps } from '../judge-butler/collector.js';
 import { mainReceiptBudget } from './main-receipt-budget.js';
@@ -62,10 +62,13 @@ export function mainReceiptBudgetCase(root: string): string[] {
   writeFileSync(metaFile, JSON.stringify(Object.fromEntries(prs.map(pr => [pr, { head: landing, files: ['src/part.ts'], title: cell, body: `칸: ${cell}` }]))));
   const cache = signingCache(local, () => undefined, () => {}, { epoch: () => 'scene', file: join(local, 'sign-cache.json') });
   const sources = { ...deps, cacheDir: local };
-  collectLocalFacts({ repo: root, metaFile, budgetMs: 120_000, restMax: 0, now: () => now, chunk: 1,
+  const firstPass = collectLocalFacts({ repo: root, metaFile, budgetMs: 120_000, restMax: 0, now: () => now, chunk: 1,
     open: () => ({ cache, sources }), store: { withLock: (_key, fn) => fn(), event: () => {} },
-    mirror: () => ({ head: () => landing, paths: () => ['src/part.ts'], ownChange: () => '+export const part = 1;', delta: () => null }),
+    mirror: () => ({ main: () => measuredOn, head: () => landing, paths: () => ['src/part.ts'], ownChange: () => '+export const part = 1;', delta: () => null }),
   }, prs);
+  check('a saved proof is read for this round, a deferred one is not', { done: [1527], unread: 2 }, { done: firstPass.completed, unread: firstPass.unread });
+  check('both go behind the PRs not tried since', prs.map(String), Object.keys(JSON.parse(readFileSync(join(local, 'facts-tried.json'), 'utf8')) as object));
+  check('a saved proof is still read again in the next round', 'active', cache.tier(1527, sources));
   check('local publisher shares one deadline across its lock chunks', false, reads.includes(1529));
   check('local publisher still reads other facts after receipt budget', prs, security);
   check('local publisher keeps the deferred reason and other facts', { accepted: false, reason: 'main-receipt-budget' }, cache.cached(1529, sources)?.mainReceiptCheck);
@@ -75,7 +78,7 @@ export function mainReceiptBudgetCase(root: string): string[] {
   reads.length = 0;
   collectLocalFacts({ repo: root, metaFile, budgetMs: 120_000, restMax: 0, now: () => now, chunk: 1,
     open: () => ({ cache: reopened, sources }), store: { withLock: (_key, fn) => fn(), event: () => {} },
-    mirror: () => ({ head: () => landing, paths: () => ['src/part.ts'], ownChange: () => '+export const part = 1;', delta: () => null }),
+    mirror: () => ({ main: () => measuredOn, head: () => landing, paths: () => ['src/part.ts'], ownChange: () => '+export const part = 1;', delta: () => null }),
   }, [1529]);
   check('next local pass rereads the deferred PR', true, reads.includes(1529));
   check('next local pass publishes a complete proof', { accepted: true, reason: 'accepted' }, reopened.cached(1529, sources)?.mainReceiptCheck);

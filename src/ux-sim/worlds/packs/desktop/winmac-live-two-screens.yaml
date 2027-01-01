@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WINMAC-LIVE-TWO-SCREENS
+    module: src/ux-sim/sim-world/desktop/WINMAC-LIVE-TWO-SCREENS.ts

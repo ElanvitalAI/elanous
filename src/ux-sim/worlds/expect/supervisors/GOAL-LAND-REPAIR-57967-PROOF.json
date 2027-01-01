@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-57967-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "The repaired supervisor scene preserves explicit child-root provenance and passes the registered install recovery through both engines."
+    }
+  }
+}

@@ -46,13 +46,18 @@ export async function reinstallPrinterDriver(handle: unknown, port?: PrinterRepa
   try {
     const pre = await port.inspect(handle);
     receipt.checks.push({ phase: 'pre', state: checkedState(pre) });
-    if (!pre.packagePresent) {
-      if (!await allowed('fetch-package')) return card(failure);
-      if (!await port.fetchOrgPackage(handle) || !(await port.inspect(handle)).packagePresent) return card('package-missing');
-    }
     snapshot = await port.snapshot(handle);
     if (!snapshot) return card('snapshot-missing');
-    if (!await allowed('reinstall')) return card(failure);
+    if (!pre.packagePresent) {
+      if (!await allowed('fetch-package')) return card(failure);
+      mutated = true; // Fetch may change the store even when it fails or throws.
+      failure = 'package-missing';
+      if (!await port.fetchOrgPackage(handle) || !(await port.inspect(handle)).packagePresent) throw new Error('fetch failed');
+    }
+    if (!await allowed('reinstall')) {
+      if (mutated) throw new Error('reinstall held');
+      return card(failure);
+    }
     mutated = true; // A throw or false can still mean a partially changed driver store.
     failure = 'reinstall-failed';
     if (await port.pnputil(handle, 'reinstall', snapshot)) {

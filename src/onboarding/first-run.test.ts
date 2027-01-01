@@ -954,7 +954,7 @@ describe('first run', () => {
       // 판정선: miss 한도까지 메뉴를 재질문한 뒤 안내로 끝나고 onboarding.ready 를 쓰지 않는다.
       expect(countFirstRunMenuRenders(stdout)).toBe(3);
       expect(FIRST_RUN_MENU_MARKERS.some((marker) => stdout.includes(marker))).toBe(true);
-      expect(FIRST_RUN_MENU_CHOICE_MARKERS.some((choices) => stdout.includes(choices))).toBe(true);
+      expect(FIRST_RUN_MENU_CHOICE_MARKERS.some((choices) => stdout.replaceAll('\r\n', '\n').includes(choices))).toBe(true);
       // needs-llm 착지: 유효한 선택 없이 miss 상한에 도달했으므로 ready 는 기록되지 않는다
       expect(stdout).toContain('eln setup llm 으로 고르세요');
       expect(buildUserConfig(join(configDir, 'config.json')).onboarding.ready).toBeUndefined();

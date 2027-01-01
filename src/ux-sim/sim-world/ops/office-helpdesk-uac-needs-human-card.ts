@@ -57,7 +57,7 @@ function createFakeDevice(universeRoot: string, seed: number, runId: string) {
     step: 'install-driver',
     ref: { run: runId, node: 'windows', graph: 'office' },
   });
-  const reply = (pc = 'pc-elevated') => ({ runId, pc, step: 'install-driver' });
+  const reply = (pc = 'pc-elevated') => ({ runId, pc, step: 'install-driver', handoffId: [...cards.values()][0]?.targets.find(t => t.pc === pc)?.handoffId ?? '' });
   const readPersistedCards = (): OfficeHumanCard[] => JSON.parse(readFileSync(cardsPath, 'utf8'));
 
   return {

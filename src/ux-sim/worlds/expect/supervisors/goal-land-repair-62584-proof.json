@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62584-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-62584",
+      "reason": "The host metric measures live registry names and aliases, lifecycle and failure reporting through the gate."
+    }
+  }
+}

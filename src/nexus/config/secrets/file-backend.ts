@@ -272,6 +272,7 @@ function syncSecretsFileDurability(): void {
     try { syncSecretFile(fileFd); }
     finally { closeSync(fileFd); }
   }
+  if (process.platform === 'win32') return; // Windows refuses to flush a folder; the file itself is flushed above.
   const dirFd = openSync(dirname(path), 'r');
   try { syncSecretDirectory(dirFd); }
   finally { closeSync(dirFd); }

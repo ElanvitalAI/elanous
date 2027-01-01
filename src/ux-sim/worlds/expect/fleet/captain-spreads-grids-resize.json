@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/CAPTAIN-SPREADS-GRIDS-RESIZE": {
+      "expect": "green",
+      "reason": "ELAN-ASK-RUN-E49849FA-AC23-4299-B132-83B549B2BD2C-4: repeated failure produces one bounded shape change and no room has a reason.",
+      "greenSince": "2027-01-01T00:00:00.000Z"
+    }
+  }
+}

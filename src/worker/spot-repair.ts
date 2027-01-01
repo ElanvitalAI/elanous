@@ -81,7 +81,7 @@ export function finishSpotRepair(repo: string, host: string, target: RepairTarge
     return 'target' in current && current.target.branch === target.branch && current.target.head === target.head;
   };
   const ship = liveShipToHq({ host, branch, expectedHead, goalId: `repair-${target.pr}-${expectedHead}`, title: '', body: '',
-    repair: { ...target, stillOpen } }, policy, repo);
+    missionCheck: true, repair: { ...target, stillOpen } }, policy, repo);
   // The repair owner recognizes this exact stranded line and retries on the host holding the commit.
   return ship.ok
     ? { ...envelope, summary: `CHILD_RESULT ${envelope.id} pr=${target.pr} head=${ship.head.slice(0, 12)} tests=${match[5] ?? 'gate'} via HQ` }
@@ -97,7 +97,7 @@ export function finishSpotImplementation(repo: string, host: string, goal: strin
   if (!receipt || receipt[1] !== envelope.id || !receipt[2]!.startsWith(prefix) || !/^[\w-]+$/.test(receipt[2]!.slice(prefix.length)))
     return { ...envelope, state: 'failed', summary: 'missing or mismatched HQ implementation receipt' };
   const branch = receipt[2]!, expectedHead = receipt[3]!;
-  const ship = liveShipToHq({ host, branch, expectedHead, goalId: expectedHead,
+  const ship = liveShipToHq({ host, branch, expectedHead, goalId: expectedHead, missionCheck: true,
     title: policy.ship.titlePrefix + ' ' + goal.trim().split('\n')[0]!.slice(0, 90),
     body: ['HQ shipped capsule ' + envelope.id + ' from ' + host, '', envelope.summary.slice(-600)].join('\n'),
   }, policy, repo, gh);

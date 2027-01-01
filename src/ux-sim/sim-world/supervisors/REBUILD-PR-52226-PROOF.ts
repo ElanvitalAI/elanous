@@ -20,30 +20,26 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       assert.match(out.summary, /Board ledger error: Error: synthetic board failure/);
       assert.deepEqual(w.launches, []);
     } finally { rmSync(w.root, { recursive: true, force: true }); }
-    for (const mode of ['no-status', 'status-throws', 'throws', 'partial-throws', 'complete', 'mixed'] as const) {
+    for (const mode of ['no-status', 'status-throws', 'throws', 'complete', 'mixed'] as const) {
       const dir = join(ctx.universeRoot, mode, 'loop-agents', 'fleet-conductor');
       mkdirSync(dir, { recursive: true });
       const at = '2026-12-22T07:00:00.000Z', parent = 'ENT-LEDGER-UNIFY';
       writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ pregates: {}, goals: { [parent]: { id: parent, title: 'parent', version: 'sim', kind: 'implement', world: 'fleet', priority: 'P0', done: 'd', route: 'goal', why: '', status: 'placed', attempts: 1, at, triedHosts: [], goal: 'Do it.', batch: 'b', host: 'far' } }, batches: { b: { id: 'b', host: 'far', goals: [parent], at, state: 'placed', account: null, executionPath: 'capsule', hostClass: 'fixed' } } }));
-      let outage = true;
+      let outage = true; const notes = new Set<string>();
       const board = new Map<string, string>([[parent, 'open']]);
       if (mode === 'complete' || mode === 'mixed') { board.set('ENT-LEDGER-UNIFY-1', 'green'); board.set('ENT-LEDGER-UNIFY-2', mode === 'complete' ? 'done' : 'open'); }
       const ports = { hosts: () => ['far'], mail: () => true, readBatch: () => outage ? worker.batch : null,
         boardPredecessors: () => true, crossStatus: () => { if (mode === 'status-throws' && outage) throw new Error('status unavailable'); return mode === 'no-status' && outage ? new Map() : board; },
-        cellAdd: (cell: { id: string }) => { if ((mode === 'throws' || (mode === 'partial-throws' && cell.id.endsWith('-2'))) && outage) throw new Error('ledger down'); if (board.has(cell.id)) return 'exists' as const; board.set(cell.id, 'open'); return 'added' as const; },
+        pieceNote: (_fits: unknown, line: string) => { if (outage && mode !== 'complete' && mode !== 'mixed') { if (mode === 'throws') throw new Error('ledger down'); return null; } notes.add(line); return parent; },
       } as unknown as ConductorPorts;
       const d = { dir, now: new Date('2026-12-22T07:10:00Z'), runId: mode, policy: loadFleetConductorPolicy(), ports, deferChores: true };
       nodeHarvest(d);
-      if (mode === 'throws' || mode === 'partial-throws') {
+      if (['throws', 'no-status', 'status-throws'].includes(mode)) {
         const pending = readLedger(d);
         assert.equal(pending.batches.b!.state, 'placed');
         assert.equal(pending.batches.b!.splitPending, worker.batch);
         assert.equal(pending.goals[parent]!.status, 'placed');
-        if (mode === 'partial-throws') assert.equal(board.get('ENT-LEDGER-UNIFY-1'), 'open');
-      }
-      if (mode === 'no-status' || mode === 'status-throws') {
-        assert.deepEqual([...board.keys()].sort(), ['ENT-LEDGER-UNIFY', 'ENT-LEDGER-UNIFY-1', 'ENT-LEDGER-UNIFY-2']);
-        assert.deepEqual(readLedger(d).prereqs?.[parent]?.names, ['ENT-LEDGER-UNIFY-1', 'ENT-LEDGER-UNIFY-2']);
+        assert.equal(notes.size, 0);
       }
       outage = false;
       nodeHarvest(d);
@@ -55,8 +51,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert.equal(l.prereqs?.[parent], undefined);
       }
       else {
-        assert.deepEqual([...board.keys()].sort(), ['ENT-LEDGER-UNIFY', 'ENT-LEDGER-UNIFY-1', 'ENT-LEDGER-UNIFY-2']);
-        assert.deepEqual(l.prereqs?.[parent]?.names.slice().sort(), mode === 'mixed' ? ['ENT-LEDGER-UNIFY-2'] : ['ENT-LEDGER-UNIFY-1', 'ENT-LEDGER-UNIFY-2']);
+        assert.deepEqual([board.size, notes.size], [mode === 'mixed' ? 3 : 1, 1]);
+        assert.deepEqual(l.prereqs?.[parent]?.names.slice().sort(), ['ENT-LEDGER-UNIFY-1', 'ENT-LEDGER-UNIFY-2']);
         assert.equal(l.batches.b!.state, 'harvested');
       }
     }

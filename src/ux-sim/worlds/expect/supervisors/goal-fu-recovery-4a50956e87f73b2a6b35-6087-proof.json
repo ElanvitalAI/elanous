@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-4A50956E87F73B2A6B35-6087-PROOF": {
+      "expect": "green",
+      "reason": "A synthetic combined capacity wait enters the verdict evaluator, advances through the capacity levers, and produces a server-wait notification rather than an unrelated cause.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

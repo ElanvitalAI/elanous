@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-C3C5A367B1B741B9BFE7-13010-PROOF": {
+      "expect": "green",
+      "reason": "Harvest refuses a closed proposal and records the specific verification failure.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

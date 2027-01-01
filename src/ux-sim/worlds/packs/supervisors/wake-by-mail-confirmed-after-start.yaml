@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: WAKE-BY-MAIL-CONFIRMED-AFTER-START
+    module: src/ux-sim/sim-world/supervisors/wake-by-mail-confirmed-after-start.ts

@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/TRAIN-PICKS-IN-SECONDS": {
+      "expect": "green",
+      "reason": "12-28: eight looks at the line took 1,832 s. 40 PRs that stay and 8 that are ready are read again, and after a landing beside them, with a few git questions for each.",
+      "greenSince": "2026-12-28 TRAIN-PICKS-IN-SECONDS"
+    },
+    "land/TRAIN-PICKS-IN-SECONDS-FROM-A-CHECKOUT": {
+      "expect": "green",
+      "reason": "12-28: the train at headquarters reads its line from a checkout, where content diffs and merges were asked again at every look (142 git questions for 48 PRs that had not changed).",
+      "greenSince": "2026-12-28 TRAIN-PICKS-IN-SECONDS"
+    },
+    "land/TRAIN-PICKS-IN-SECONDS-NEVER-STALE": {
+      "expect": "green",
+      "reason": "A new hold, a new FAIL review, a new head, a main that clashes and a changed policy each stop their PR at the next look; the others ride.",
+      "greenSince": "2026-12-28 TRAIN-PICKS-IN-SECONDS"
+    }
+  }
+}

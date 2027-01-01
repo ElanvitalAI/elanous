@@ -96,6 +96,13 @@ test('first response after 15 seconds ends loading while refresh is pending', as
   expect(home.text()).not.toContain("Can't reach Elanous");
 });
 
+test('nothing to decide and nothing at work: one sentence, no empty heading', async () => {
+  const home = await mountHome();
+  await act(async () => { home.pending[0].resolve(homeResponse); });
+  expect(home.text()).toContain('Nothing is running. Tell Elanous what to do.');
+  for (const heading of ['Needs you', 'Working now', 'Noticed across your projects']) expect(home.text()).not.toContain(heading);
+});
+
 test('an older response cannot overwrite a completed newer response', async () => {
   const home = await mountHome();
   await home.advance(4_000);

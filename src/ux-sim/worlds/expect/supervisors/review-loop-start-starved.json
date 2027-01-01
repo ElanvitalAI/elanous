@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "entries": {
-    "supervisors/REVIEW-LOOP-START-STARVED": {
+    "supervisors/REVIEW-LOOP-START-STARVED-SUPERVISORS": {
       "expect": "green",
       "greenSince": "2026-12-14 REVIEW-LOOP-START-STARVED",
       "reason": "A full-budget observation still permits protected starts with a cold author cache and checkpoints both settles for the next tick."

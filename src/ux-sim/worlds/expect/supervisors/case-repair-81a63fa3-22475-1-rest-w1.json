@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-81A63FA3-22475-1-REST-W1": {
+      "expect": "green",
+      "reason": "Real git snapshots match the per-PR planner across the batch.",
+      "greenSince": "CASE-REPAIR-81A63FA3-22475-1-REST-W1"
+    }
+  }
+}

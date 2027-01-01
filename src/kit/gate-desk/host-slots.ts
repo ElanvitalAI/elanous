@@ -48,9 +48,16 @@ export function deskHostSlots(settings: GateRemoteSettings, now: number, store?:
       // A check can grow after the reading: with one at its heaviest (box_gb), the others must still fit in the whole RAM.
       if (seen) limit = Math.min(ceiling, 1 + Math.max(0, Math.floor((whole - reserve - (budget.boxGb ?? one)) / one)));
     }
-    return hostBatchLimit({ batches_max: limit, body_gib: { tsc: one } },
+    const full = hostBatchLimit({ batches_max: limit, body_gib: { tsc: one } },
       // Without the total, hostBatchLimit keeps the reserve of a big machine: a 30 GB spot had no slot even when empty.
       { ncpu, memAvailGb: mem, ...(typeof total === 'number' ? { spotProfile: { tailnetIp: null, ramGiB: total } } : {}) }, reserve, 'tsc', seen, { count: 0, gib: 0 });
+    // THIRD-CHECK-PLACE: `one` is the size of the type part, which a check runs last, and only when this server's own book of type checks has
+    // the memory free (tsc-radius-slots.yaml). Until then it needs `beside.gb`. So count one check with its type part and the others at that
+    // size, and only as many as have their cores. A start still asks for the full size in free memory (gatePlacement).
+    const beside = budget.beside;
+    if (!beside || typeof total !== 'number') return full;
+    const byRam = 1 + Math.floor((total - reserve - one) / beside.gb);
+    return Math.max(full, Math.min(limit, byRam, Math.floor(ncpu / beside.coresEach)));
   };
   return { capOf, factOf };
 }

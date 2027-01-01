@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/REVIEW-CONTEXT-NEVER-LOST": {
+      "expect": "green",
+      "greenSince": "REVIEW-CONTEXT-NEVER-LOST",
+      "reason": "The real self-review entry refuses outside context before review and includes PR files with either caller note."
+    }
+  }
+}

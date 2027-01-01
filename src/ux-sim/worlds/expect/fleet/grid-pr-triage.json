@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-PR-TRIAGE": {
+      "expect": "green",
+      "greenSince": "0945bce25d179677c2d46dba356d889d2d0a13f0",
+      "reason": "Captain classifies 100 open PRs into land, repair, close, or person with evidence, using only existing doors and fresh state; security, money, deletion, and customer PRs always go to a person and are never closed."
+    }
+  }
+}

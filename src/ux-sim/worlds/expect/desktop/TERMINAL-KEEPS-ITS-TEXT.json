@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/TERMINAL-KEEPS-ITS-TEXT": {
+      "expect": "green",
+      "greenSince": "2026-12-29 TERMINAL-KEEPS-ITS-TEXT",
+      "reason": "A page that comes back shows the same text, scrolled-up text and cursor for a shell and a full-screen program; the shell hears of a size once, only when it changed."
+    }
+  }
+}

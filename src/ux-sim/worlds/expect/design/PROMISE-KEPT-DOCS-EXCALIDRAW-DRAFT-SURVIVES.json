@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/PROMISE-KEPT-DOCS-EXCALIDRAW-DRAFT-SURVIVES": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The drawing editor persists the three unsaved strokes and recovers them, protects a newer file and clears drafts after saving."
+    }
+  }
+}

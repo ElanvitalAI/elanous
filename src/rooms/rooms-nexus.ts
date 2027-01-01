@@ -5,22 +5,28 @@
 //   · a signed-in member (members server: the member session cookie) → `human:<memberId>` · `personal:<memberId>` ⊕ one
 //     `org:<orgId>` per active enterprise membership (org ledger · left/suspended memberships are not spaces).
 // Built lazily on the first `/v1/rooms` request — a daemon that never opens a room pays nothing.
+import { keptShelf } from '../boot/attachment-keep.js';
+import { sessionRoot } from '../session/index.js';
 import type { Later } from '../members/later.js';
 import { join } from 'node:path';
 import { effectiveInstanceRoot } from '../instance/resolve.js';
 import { triggerEventLedgerPath } from '../loops/trigger-events.js';
 import { subscribeRoomTriggerEvents } from '../nexus/api/trigger-event-bridge.js';
 import { createRoomPush } from './room-push.js';
+import { roomNotices } from '../notices/room-notices.js';
 import { debug } from '../debug/log.js';
 import { DecisionLedger } from '../decisions/decision-ledger.js';
 import { openMsgStore } from '../msg/msg-store.js';
 import { nexusRootDir } from '../nexus/paths.js';
 import { createRoomLedger, type RoomSpace } from './room-ledger.js';
 import { cliRoomResponder, createRoomRouter, mailRoomResponder } from './room-mention-route.js';
+import { liveRoomSynthesis } from './room-one-answer.js';
 import { livePersonaRoomResponder } from './room-persona-responder.js';
+import { withToolAsks } from './room-asks.js';
 import { roomsDecisions } from './room-decisions.js';
 import { readRoomTelegramBindings, startRoomTelegramBridge } from './room-telegram-runtime.js';
 import { readRoomsPolicy } from './room-policy.js';
+import { roomAutomations, roomOfConversation } from './room-schedule.js';
 import { createRoomsApi, type RoomsApi, type RoomsCaller } from './rooms-api.js';
 
 const MEMBER_COOKIE = '__Host-elanous_member_session';
@@ -49,13 +55,16 @@ function sessionCookie(request: Request): string | null {
 }
 
 export interface NexusRoomsApi extends RoomsApi {
+  /** The clock's door: is the room of this conversation still there with its bot, and run one due Automation in it. */
+  readonly hasConversation: (conversation: string) => boolean;
+  readonly runScheduled: (input: { readonly sessionId: string; readonly text: string; readonly signal?: AbortSignal }) => Promise<{ readonly sessionId: string; readonly stopReason: string }>;
   readonly startTelegram: (token: string) => Later<() => void>;
 }
 
 export function createNexusRoomsApi(deps: NexusRoomsDeps): NexusRoomsApi {
   const policy = readRoomsPolicy();
   const dir = deps.dir ?? join(nexusRootDir(), 'rooms');
-  const ledger = createRoomLedger({ dir, policy });
+  const ledger = createRoomLedger({ dir, policy, shelf: keptShelf(sessionRoot()) });
   subscribeRoomTriggerEvents(ledger, deps.triggerEventLedger ?? triggerEventLedgerPath(deps.dir ?? effectiveInstanceRoot()));
   const mail = deps.postMail ?? ((e: Parameters<NonNullable<NexusRoomsDeps['postMail']>>[0]) => {
     const store = openMsgStore();
@@ -65,6 +74,7 @@ export function createNexusRoomsApi(deps: NexusRoomsDeps): NexusRoomsApi {
     ledger, policy,
     cliResponder: (spec) => cliRoomResponder(spec),
     personaResponder: livePersonaRoomResponder,
+    synthesize: liveRoomSynthesis,
     mailResponder: mailRoomResponder((e) => mail({ from: 'ROOMS', to: e.to, body: e.body, kind: 'coord', refs: e.refs })),
   });
   const authenticate = async (request: Request): Promise<RoomsCaller | null> => {
@@ -93,13 +103,24 @@ export function createNexusRoomsApi(deps: NexusRoomsDeps): NexusRoomsApi {
     const spaces: RoomSpace[] = [`personal:${id}`, ...(await deps.orgsForMember?.(id) ?? []).filter((o) => o.status !== 'suspended').map((o) => `org:${o.id}` as RoomSpace)];
     return { kind: 'human', address: `human:${id}`, spaces };
   };
-  const push = createRoomPush({ dir, ledger, principalForOwner: principalFor });
+  const push = createRoomPush({ dir, ledger, principalForOwner: principalFor, mine: 'human:owner' });
+  roomNotices(ledger, 'human:owner');
   const decisionLedger = deps.decisions ?? new DecisionLedger();
-  const decisions = roomsDecisions(decisionLedger);
-  const api = createRoomsApi({ ledger, router, policy, authenticate, push, decisions });
+  const decisions = withToolAsks(roomsDecisions(decisionLedger), true);
+  const api = createRoomsApi({ ledger, router, policy, authenticate, push, decisions, automations: roomAutomations });
+  const placeOf = (conversation: string) => {
+    const at = roomOfConversation(conversation);
+    return at && ledger.roomState(at.room)?.agents.has(at.agent) ? at : undefined;
+  };
   return {
     ...api,
+    hasConversation: (conversation) => !!placeOf(conversation),
+    runScheduled: async ({ sessionId, text, signal }) => {
+      const at = placeOf(sessionId);
+      if (!at) throw new Error('the bot is not in this room');
+      return { sessionId, stopReason: await router.scheduled(at.room, at.agent, text, signal) };
+    },
     startTelegram: async (token) =>
-      await startRoomTelegramBridge(token, { bindings: readRoomTelegramBindings(join(dir, 'telegram.yaml')), ledger, principalFor, decisions: roomsDecisions(decisionLedger, 'telegram') }),
+      await startRoomTelegramBridge(token, { bindings: readRoomTelegramBindings(join(dir, 'telegram.yaml')), ledger, principalFor, decisions: withToolAsks(roomsDecisions(decisionLedger, 'telegram'), false) }),
   };
 }

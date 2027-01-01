@@ -4,6 +4,9 @@ import { registerGraphCapabilityContract, registerGraphCapabilityProviderDeclara
 import type { InProcessHandlerContext, InProcessHandlerResult } from '../in-process-registry.js';
 import { bunTestCounts } from '../node-progress.js';
 import { createSourcePlanningRegistry, type PlanningModelReply } from './source-planning.js';
+import { writeDesignCards, type CardsSnapshot } from '../../app-build-docs/cards-file.js';
+import { ruleAnswers } from '../../app-questions/questions.js';
+import { dutyLang, personalDataMissing, personalDataNotice, personalDataSeen } from '../../app-rules/data-duties.js';
 import { generatePlannedFiles } from '../app-build/file-generation.js';
 import { createBuildExecution } from '../app-build/build-execution.js';
 import { BuildSourceHeadStaleError } from '../../nexus/apps/app-build-head-mismatch.js';
@@ -48,14 +51,19 @@ const diagnosticExcerpt = (diagnostic: string): string => {
   // Normalize before redaction: ANSI can split one secret into two tokens.
   const normalized = diagnostic.replace(/\x1b\[[0-9;]*m/gu, '').replace(/[\x00-\x08\x0b-\x1f\x7f]/gu, '');
   const masked = redactSecretText(normalized);
+  if (Buffer.byteLength(masked) <= MAX_DIAGNOSTIC_BYTES) return masked;
+  const marker = '\n[... diagnostic omitted ...]\n';
+  const budget = MAX_DIAGNOSTIC_BYTES - Buffer.byteLength(marker);
   const characters = Array.from(masked);
-  let bytes = 0; let start = characters.length;
-  while (start > 0) {
-    const size = Buffer.byteLength(characters[start - 1]!);
-    if (bytes + size > MAX_DIAGNOSTIC_BYTES) break;
-    bytes += size; start--;
+  let head = 0; let headBytes = 0;
+  while (head < characters.length && headBytes + Buffer.byteLength(characters[head]!) <= Math.floor(budget / 2)) {
+    headBytes += Buffer.byteLength(characters[head++]!);
   }
-  return characters.slice(start).join('');
+  let tail = characters.length; let tailBytes = 0;
+  while (tail > head && tailBytes + Buffer.byteLength(characters[tail - 1]!) <= budget - headBytes) {
+    tailBytes += Buffer.byteLength(characters[--tail]!);
+  }
+  return characters.slice(0, head).join('') + marker + characters.slice(tail).join('');
 };
 
 type PlannedFile = { path: string; role: string; dependsOn: string[] };
@@ -236,8 +244,12 @@ export function createSourceBuildRegistry(deps: Deps = {}) {
         if (!grant || grant.ownerId !== context.verifiedOwnerId || grant.runId !== context.runId || grant.appSlug !== input.appSlug) throw new Error('BUILD_CONTEXT_REQUIRED');
         restoreEnvironment(context);
         const planned = output(context, 'file-plan');
+        const selections = row(output(context, 'assumptions').interviewSelections);
+        const personalData = ruleAnswers(selections as Record<string, string>).storage === 'personal';
+        const frontendRoot = row(input.artifactMetadata).frontendRoot;
+        const lang = dutyLang(input.ask);
         const planInput = { assumptions: planned.assumptions, architecture: planned.architecture, plan: planned.plan,
-          seedRequested: input.seedRequested, signal: context.signal } as PlanningInput;
+          seedRequested: input.seedRequested, ...(personalData ? { personalData: true, lang, ...(typeof frontendRoot === 'string' ? { frontendRoot } : {}) } : {}), signal: context.signal } as PlanningInput;
         if (stage === 'files') {
           const metadata = row(input.artifactMetadata); const runtime = row(metadata.runtime);
           if (!Array.isArray(planInput.plan) || !planInput.plan.some(file => file.path === (runtime.startCommand as string[])[1])
@@ -292,6 +304,12 @@ export function createSourceBuildRegistry(deps: Deps = {}) {
           return done({ checkpoint, files: generated.files.length, receipts: generated.receipts, buildComplete: false });
         }
         if (stage === 'verify') {
+          // A-PERSONAL-ANSWER-BUILDS-LIKE-ANY-APP: an app that keeps personal information goes through the ordinary tests like every
+          // other app. What this build can see of its own files is looked at below, and a missing part goes into the ordinary repair
+          // rounds. What nobody here can check (deleting really works, nothing personal in the logs) is one plain line for the person,
+          // in their language, never a refusal.
+          const seenOf = (files: readonly { path: string; content: string }[]) => personalData
+            ? personalDataSeen(String(row(planned.architecture).markdown ?? ''), files, typeof frontendRoot === 'string' ? frontendRoot : undefined, lang) : undefined;
           let resume = await host.load(grant, context.signal);
           if (!resume) throw new Error('BUILD_CHECKPOINT_REQUIRED');
           // Revalidate the entire saved prefix through B1, including content/schema
@@ -309,10 +327,15 @@ export function createSourceBuildRegistry(deps: Deps = {}) {
             const tested = await host.verify(grant, generated.files, context.signal, selected);
             const counts = bunTestCounts(tested.diagnostic);
             await report({ round, phase: 'test', ...(counts ? { result: counts } : {}), note: tested.passed ? 'passed' : 'failed' });
-            if (tested.passed) return done({ passed: true, files: generated.files.length, repairUsed: repair,
+            const seen = seenOf(generated.files);
+            const missing = seen ? personalDataMissing(seen) : [];
+            // After the last round a part that is still missing is said to the person; the tested app is not thrown away for it.
+            if (tested.passed && (!missing.length || repair === APP_BUILD_MAX_REPAIRS)) return done({ passed: true, files: generated.files.length, repairUsed: repair,
               fileDigest: tested.fileDigest, sandbox: tested.sandbox, testStrategySha256: tested.testStrategySha256,
-              testReceipts: tested.testReceipts, buildComplete: false });
-            if (repair === APP_BUILD_MAX_REPAIRS) return { ok: false, outcome: 'failed', error: 'BUILD_TESTS_EXHAUSTED',
+              testReceipts: tested.testReceipts, buildComplete: false,
+              ...(seen ? { personalData: seen, personalDataNotice: personalDataNotice(seen, lang) } : {}) });
+            const failure = tested.passed ? `The tests pass, but this app keeps personal information and these parts are missing: ${missing.join(', ')}.` : tested.diagnostic;
+            if (!tested.passed && repair === APP_BUILD_MAX_REPAIRS) return { ok: false, outcome: 'failed', error: 'BUILD_TESTS_EXHAUSTED',
               evidence: { ...evidence(), repairUsed: repair, diagnosticSha256: createHash('sha256').update(tested.diagnostic).digest('hex'),
                 reason: verificationReason(tested.diagnostic), diagnosticExcerpt: diagnosticExcerpt(tested.diagnostic),
                 testStrategySha256: tested.testStrategySha256, testReceipts: tested.testReceipts } };
@@ -324,7 +347,7 @@ export function createSourceBuildRegistry(deps: Deps = {}) {
               const llmCallAt = new Date().toISOString();
               await report({ round, phase: 'repair', target, llmCallAt, note: 'repair call started' });
               try {
-                return (await model(JSON.stringify({ ...request, testFailure: tested.diagnostic + (methodHint ? '\nMeasured API surface:\n' + methodHint : ''),
+                return (await model(JSON.stringify({ ...request, testFailure: failure + (methodHint ? '\nMeasured API surface:\n' + methodHint : ''),
                   previousContent: previous.get(target) }), options.signal, repairBudgets[repair]!)).text;
               } finally { await report({ round, phase: 'repair', target, llmCallAt, note: 'repair call ended' }); }
             } });
@@ -333,6 +356,16 @@ export function createSourceBuildRegistry(deps: Deps = {}) {
           }
           throw new Error('BUILD_TESTS_EXHAUSTED');
         }
+        const questions = output(context, 'assumptions');
+        const designCards: CardsSnapshot = {
+          card: questions.interviewCard as CardsSnapshot['card'],
+          selections: questions.interviewSelections as CardsSnapshot['selections'],
+          assumptions: planned.assumptions as CardsSnapshot['assumptions'],
+        };
+        const designWarning = 'Design will not show the app cards because the project could not be written.';
+        const notifyDesignWarning = () => {
+          try { void context.reportProgress?.({ phase: stage, note: designWarning }).catch(() => {}); } catch { /* reporting must not stop the build */ }
+        };
         if (stage === 'materialize') {
           if (output(context, 'verify-repair').passed !== true) throw new Error('BUILD_TESTS_REQUIRED');
           await context.reportProgress?.({ phase: 'materialize' });
@@ -341,12 +374,28 @@ export function createSourceBuildRegistry(deps: Deps = {}) {
           const checked = await generatePlannedFiles({ ...planInput, resume }, { callLLM: async () => { throw new Error('BUILD_CHECKPOINT_INCOMPLETE'); } });
           if (!checked.ok) throw new Error('BUILD_CHECKPOINT_INVALID');
           const created = await host.materialize(grant, checked.files, row(input.artifactMetadata), context.signal);
-          return done({ sourceRoot: created.sourceRoot, fileDigest: created.fileDigest, buildComplete: false });
+          const written = created.sourceRoot === grant.sourceRoot && writeDesignCards(grant.sourceRoot, designCards);
+          if (!written) notifyDesignWarning();
+          return done({ sourceRoot: created.sourceRoot, fileDigest: created.fileDigest, buildComplete: false,
+            ...(!written ? { designCardsWarning: designWarning } : {}) });
         }
         if (!output(context, 'materialize').fileDigest) throw new Error('BUILD_ARTIFACT_REQUIRED');
         await context.reportProgress?.({ phase: 'publish' });
         const published = await host.publish(grant, context.signal);
-        return done({ ...published, buildComplete: true });
+        // A host may complete a preview and publication as one act. Keep the
+        // preview projection when supplied; it is filtered by cards-file before
+        // it can reach Design (no query, fragment, credential, or signed link).
+        const written = output(context, 'materialize').sourceRoot === grant.sourceRoot
+          && writeDesignCards(grant.sourceRoot, { ...designCards,
+            ...(typeof row(published).previewUrl === 'string' ? { preview: row(published).previewUrl as string } : {}),
+            live: published.publicUrl,
+            ...(typeof row(published).deploymentId === 'string' ? { undo: true } : {}) });
+        const warn = !written && !output(context, 'materialize').designCardsWarning;
+        if (warn) notifyDesignWarning();
+        const personalNotice = output(context, 'verify-repair').personalDataNotice;
+        return done({ ...published, buildComplete: true,
+          ...(typeof personalNotice === 'string' && personalNotice ? { personalDataNotice: personalNotice } : {}),
+          ...(warn ? { designCardsWarning: designWarning } : {}) });
       } catch (error) {
         const message = error instanceof Error && /^BUILD_[A-Z_]+$/u.test(error.message) ? error.message : 'BUILD_EXECUTION_REFUSED';
         // RAIL-STALE-TUI-HEAD: carry the cause and fix (restart this TUI) to the log and the failure envelope.

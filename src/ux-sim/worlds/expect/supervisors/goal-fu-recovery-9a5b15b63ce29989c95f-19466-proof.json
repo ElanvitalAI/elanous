@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-9A5B15B63CE29989C95F-19466-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Resolve the recorded desktop scene and run its document comparison checks."
+    }
+  }
+}

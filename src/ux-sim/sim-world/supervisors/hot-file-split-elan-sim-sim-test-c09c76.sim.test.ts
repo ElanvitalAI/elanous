@@ -3,7 +3,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SimWorldScenarioContext } from '../types.js';
-import { simWorldScenarios } from './HOT-FILE-SPLIT-ELAN-SIM-SIM-TEST-C09C76.js';
+import { simWorldScenarios, splitModuleReferences, testNames } from './HOT-FILE-SPLIT-ELAN-SIM-SIM-TEST-C09C76.js';
+
+test('the split is read by the names of its tests and by its imports', () => {
+  expect(testNames(`describe('a · b', () => {\n  test("one's", () => {});\n  test('two', async () => {});\n});\n// test('not code', x)`)).toEqual(['a · b', "one's", 'two']);
+  expect(splitModuleReferences(`import './elan-sim.cli.test.js';\nimport x from "./elan-sim.worlds.test.js";\nimport '../other.js';`)).toEqual(['elan-sim.cli.test.ts', 'elan-sim.worlds.test.ts']);
+});
 
 for (const engine of ['legacy', 'graph'] as const) {
   test(`BRD split scenes pass through the real tick door (${engine})`, async () => {

@@ -19,14 +19,12 @@ export function runSelfImplementPodHotSplit(recorder: Pick<SimWorldRecorder, 'ev
   const policy = loadOverlapPolicy().hotFileSplit;
   const rows: HotSplitRow[] = [];
   let edges: OverlapMap['edges'] = [];
-  let registered: string | undefined;
   let green = false;
   const io: HotSplitIo = {
     readMap: () => ({ nodes: [], edges }),
     readRows: () => rows.slice(),
     append: row => { rows.push(row); },
-    addCell: candidate => { registered = candidate.id; },
-    cellDone: id => green && id === registered,
+    cellDone: id => green && id === cell,
     log: (event, data) => recorder.event(`${HOT_SPLIT_LOG}.${event}`, data),
   };
 

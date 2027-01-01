@@ -20,7 +20,7 @@ const base = 'a'.repeat(40);
 const headOf = (branch: string) => createHash('sha1').update(branch).digest('hex');
 const worker = `let s='';process.stdin.on('data',c=>{s+=c;if(!s.includes('\\n'))return;setTimeout(()=>{const g=JSON.parse(s.split('\\n')[0])[0],[driver,provider,,mode]=process.argv.slice(1),quota=mode==='QUOTA-STOPS',model=g.brain||provider;
 const head=require('crypto').createHash('sha1').update(g.branch).digest('hex');
-console.log(JSON.stringify({envelopes:[{id:g.id,goal:g.goal,lane:'',workerId:'w',state:quota?'failed':'done',summary:quota?'usage limit reached':'done',left:mode==='WRONG-BODY'?['kept']:[],pid:process.pid,
+console.log(JSON.stringify({envelopes:[{id:g.id,goal:g.goal,lane:'',workerId:'w',state:quota?'failed':'done',summary:quota?'usage limit reached':'done',reply:'report',left:mode==='WRONG-BODY'?['kept']:[],pid:process.pid,
 measurement:{driver,rss_mb:1024,minutes:60,source:'synthetic'},answeredBy: [{ provider: provider, model }], selectedBrain:{name:model,model,provider,billing:'subscription'},
 code:{kind:'CODE',branch:g.branch,base:g.base,head,files:['change.ts'],tests:{head,command:'bun test change.test.ts',exitCode:0,receipt:'1 pass'}}}]}));process.exit(0)},+process.argv[3])})`;
 

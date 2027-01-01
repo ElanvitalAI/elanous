@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64446-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The document tab opens broken files through the real document API, proposes a repair, keeps the original, and refuses non-text repair."
+    }
+  }
+}

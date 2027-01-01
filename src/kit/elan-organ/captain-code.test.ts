@@ -38,7 +38,7 @@ async function finished(missing: Missing = {}, receipt: 'valid' | 'invalid' | 'w
     },
   };
   const start = captainCodeStart(async () => { throw new Error('local must not run'); }, ports);
-  const result = await start({ template: 'code', goal: 'make it', units: [{ id: 'unit', verb: 'make' }], brain: { model: 'codex:test' } } as any);
+  const result = await start({ organ: 'captain', lease: 'lease', template: 'code', goal: 'make it', units: [{ id: 'unit', verb: 'make' }], brain: { model: 'codex:test' } } as any);
   if ('refused' in result) throw new Error(result.refused);
   return { end: await result.done, gitCalls };
 }
@@ -88,7 +88,7 @@ test('spreads concurrent members before using free slots as a tie-breaker', asyn
     remote: { leaseMs: 1, ready: async host => { hosts.push(host); return true; }, run: () => new Promise(() => {}) },
   };
   const start = captainCodeStart(async () => { throw new Error('unexpected local'); }, ports);
-  const req = { template: 'code', goal: 'make it', units: [{ id: 'unit', verb: 'make' }], brain: { model: 'codex:test' } } as any;
+  const req = { organ: 'captain', lease: 'lease', template: 'code', goal: 'make it', units: [{ id: 'unit', verb: 'make' }], brain: { model: 'codex:test' } } as any;
   for (let i = 0; i < 3; i++) expect('refused' in await start(req)).toBe(false);
   expect(hosts).toEqual(['large', 'small1', 'small2']);
 });
@@ -102,7 +102,7 @@ test('a server is named as working while a member runs there, and no longer afte
       code: () => true, source: () => ({ branch: 'member', base }), room: () => ({ slots: { worker: 2 }, skipped: [] }), localHost: 'captain',
       sleep: async () => {}, working: recordWorking(root, 'run-1', 4242),
       remote: { leaseMs: 1, ready: async () => true, run: async () => { await held; return { state: 'finished', envelope: { state: 'failed', summary: 'ended' } } as any; } } });
-    const ask = () => start({ template: 'code', goal: 'make it', units: [{ id: 'unit' }], brain: { model: 'codex:test' } } as any);
+    const ask = () => start({ organ: 'captain', lease: 'lease', template: 'code', goal: 'make it', units: [{ id: 'unit' }], brain: { model: 'codex:test' } } as any);
     const members = [await ask(), await ask()];
     expect(workingHosts(root, pid => pid === 4242)).toEqual({ hosts: { worker: 2 }, unreadable: [] });
     expect(workingHosts(root, () => false).hosts).toEqual({});
@@ -139,7 +139,7 @@ test('retains later model and subscription refusal causes alongside earlier refu
         } as any),
       },
     });
-    const started = await start({ template: 'code', goal: 'make it', units: [{ id: 'unit', verb: 'make', body: 'child-harness' }], brain: { model: 'codex:test' } } as any);
+    const started = await start({ organ: 'captain', lease: 'lease', template: 'code', goal: 'make it', units: [{ id: 'unit', verb: 'make', body: 'child-harness' }], brain: { model: 'codex:test' } } as any);
     if ('refused' in started) throw new Error(started.refused);
     return started.done;
   };

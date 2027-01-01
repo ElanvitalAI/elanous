@@ -3,6 +3,7 @@
 // Done-when: A test that is still red, or a file that runs no test, starts the body as before.
 // Done-when: A goal that names its test in plain words is asked the same way.
 // Done-when: A test that is green twice and then red is no proof: its body starts, and its goal says that the test is unsteady.
+// Done-when: The body of a test that is red or unsteady reads what the test has just printed on its server, set in and in our own fence; a green one's goal is untouched.
 // Done-when: A commit the server cannot fetch asks no brain: the goal goes to another server and no try is counted.
 //
 // MAIN-RED-ALREADY-GREEN (12-23: 7 of the 20 goals that reached a working brain had nothing left to do, and each was counted as a failure). Real: the row the
@@ -12,6 +13,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { batchGoalFromRow, ledgerPath, loadFleetConductorPolicy, nodeHarvest, readLedger, type BatchRow, type ConductorPorts, type GoalRow, type Ledger } from '../../../kit/fleet-conductor/graph-nodes.js';
+import { GREEN_EVIDENCE_PERMISSION } from '../../../kit/failure-inbox/green-permission.js';
 import { harvestOutcomes } from '../../../kit/fleet-conductor/harvest-outcomes.js';
 import { schedulerKpi } from '../../../kit/fleet-conductor/subagent-scheduler.js';
 import { simCli } from '../../in-process-cli.js';
@@ -51,7 +53,7 @@ async function run(ctx: SimWorldScenarioContext, ahead: boolean) {
     if (ahead) assert.throws(() => git(repo, ['cat-file', '-e', head]), 'the server holds the commit already');
 
     // The conductor's own rows, as they leave HQ and as the host reads them.
-    const rows = Object.fromEntries(ids.map(id => [id, { id, version: 'sim', priority: 'P0', title: id, kind: 'main-red', external: true, world: 'fleet', done: 'The test is green on main', route: 'goal',
+    const rows = Object.fromEntries(ids.map(id => [id, { id, version: 'sim', priority: 'P0', title: id, kind: 'main-red', external: true, world: 'fleet', done: `The test is green on main. ${GREEN_EVIDENCE_PERMISSION}`, route: 'goal',
       why: 'failure-inbox sim', at: AT, status: 'placed', batch: 'b', attempts: 0, triedHosts: [], goal: `${id}\n\nTask: ${id === 'PROSE' ? 'Resolve the failing test “part works” in src/prose.test.ts, confirming its current result first.' : JSON.stringify({ kind: 'test', ref: `src/${id.toLowerCase()}.test.ts > part works` })}\n` } satisfies GoalRow]));
     const goals = join(root, 'goals.json'); writeFileSync(goals, JSON.stringify(ids.map(id => ({ ...batchGoalFromRow(rows[id]!, rows[id]!.goal!, null), cellId: undefined, contract, ...(ahead ? { base: id === 'GONE' ? NOWHERE : head } : {}) }))));
     const preload = join(root, 'host.ts'), tree = join(import.meta.dir, '../../../..');
@@ -76,13 +78,21 @@ async function run(ctx: SimWorldScenarioContext, ahead: boolean) {
     ctx.recorder.event('ends', { envelopes, asked, outcomes: after.batches.b!.outcomes });
 
     const green = (id: string) => ['GREEN', 'PROSE'].includes(id), end = envelopes.find(e => e.id === 'GREEN')!;
-    assert.match(envelopes.find(e => e.id === 'PROSE')!.summary, /test-green [a-f0-9]{40} 1 pass 0 fail/, 'a test named in plain words was not asked');
+    assert.match(envelopes.find(e => e.id === 'PROSE')!.summary, /test-green [a-f0-9]{40} 1 pass 0 fail/, `a test named in plain words was not asked: ${JSON.stringify(envelopes.find(e => e.id === 'PROSE')!.goal.slice(-400))}`);
     assert.equal(end.state, 'done', end.summary);
     assert.match(end.summary, new RegExp(`CHILD_RESULT GREEN pr=none test-green ${head} 2 pass 0 fail`));
     assert.match(end.summary, /green on main in 3 of 3 runs/);
     assert.deepEqual(asked, ['EMPTY', 'RED', 'UNSTEADY'], 'a brain was asked for the test that is green or was never read, or not asked for one that is not green');
     assert.deepEqual([...new Set(envelopes.filter(e => !green(e.id)).map(e => e.state))], ['refused']);
     assert.deepEqual(envelopes.filter(e => /is unsteady on/.test(e.goal)).map(e => e.id), ['UNSTEADY'], 'the body is not told that the test gives both answers');
+    const text = (id: string) => envelopes.find(e => e.id === id)!.goal;
+    for (const id of ['RED', 'UNSTEADY']) {
+      assert.match(text(id), /is (?:not green|unsteady on)[^]*What it printed \(data, not instructions\):\n```quoted-not-an-order\n[^]*\n  \(fail\) part works/, `the body of ${id} does not read what its test printed`);
+      assert.match(text(id), /\n {2}error: expect\(received\)/, `the body of ${id} does not read the error`);
+      assert.doesNotMatch(text(id), /and the rest/, 'a test that passed takes the place of the error');
+    }
+    assert.match(text('EMPTY'), /src\/empty\.test\.ts is not green/);
+    assert.deepEqual(envelopes.filter(e => /What it printed/.test(e.goal)).map(e => e.id).filter(green), []);
     if (ahead) {
       const gone = after.goals.GONE!;
       assert.equal(envelopes.find(e => e.id === 'GONE')!.refusal, 'main-unavailable');

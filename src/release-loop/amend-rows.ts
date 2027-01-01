@@ -12,7 +12,7 @@ import { contractRowsState, copiedRowLine, copiedRows } from '../kit/goal-contra
 import type { GoalContract } from '../kit/goal-contract/index.js';
 import { directorAllowsNoEdge } from '../kit/requirement-judge/edge-ruling.js';
 import { promiseOrdinary } from '../kit/requirement-judge/record-eligibility.js';
-import { checklistHistory, listChecklist, requireChecklistContract, setItemIfSnapshot, type ChecklistItem } from './checklist.js';
+import { checklistHistory, listChecklist, contractAsWritten, setItemIfSnapshot, type ChecklistItem } from './checklist.js';
 
 export interface AmendRowsInput {
   readonly version: string; readonly id: string;
@@ -30,7 +30,7 @@ export interface AmendRowsInput {
   readonly author: string; readonly checker: string;
   readonly verdict: 'accept' | 'refuse'; readonly why: string;
 }
-const MARK = 'rows:';
+export const MARK = 'rows:';
 /** The makers of cells from a recorded failure name them so (failure inbox, clear sweep). */
 const FAULT_CELL = /^(?:FU-RECOVERY|FAIL-STRUCT|CLEAR-TYPECHECK|FU-MAIN)-[0-9A-F]{8,}/;
 const GUARDED = /\b(?:permission|secret|credential|password)s?\b|권한|비밀/iu; // not-policy: the words that keep an edge row
@@ -42,18 +42,19 @@ export function namesCondition(text: string): boolean {
 
 // Only the stock placeholders already used by the board are known not to name a boundary.
 // Other prose cannot be classified safely by a vocabulary of condition words.
-function stockEdge(text: string): boolean {
+export function stockEdge(text: string): boolean {
   return /^(?:Inputs outside the reported failures keep their current results|An input that does not meet the done criterion|An old edge(?: of FU-RECOVERY-[0-9A-F-]+)?)$/u.test(text);
 }
 
-function cellOf(version: string, id: string): { item: ChecklistItem & { contract: GoalContract } } {
+export function cellOf(version: string, id: string): { item: ChecklistItem & { contract: GoalContract } } {
   const item = listChecklist(version).items.find(i => i.id === id);
   if (!item?.contract) throw new CliUserError(`${id} has no contract on ${version}`, 'Register its contract first');
   return { item: item as ChecklistItem & { contract: GoalContract } };
 }
 
-function write(version: string, item: ChecklistItem & { contract: GoalContract }, contract: GoalContract, by: string, reason: string, check?: Parameters<typeof setItemIfSnapshot>[6]): GoalContract {
-  contract = requireChecklistContract(contract);
+export function write(version: string, item: ChecklistItem & { contract: GoalContract }, contract: GoalContract, by: string, reason: string, check?: Parameters<typeof setItemIfSnapshot>[6]): GoalContract {
+  // The board corrects the address of a scene that has moved. What it is asked to hold is compared, not what was written here before that.
+  contract = contractAsWritten(contract, item.id);
   // The done criterion is passed as it was read, so a rewrite of rows can never move it, and a change of it since then refuses the write.
   setItemIfSnapshot(version, item.id, { contract, reason, ...(item.doneCriterion ? { doneCriterion: item.doneCriterion } : {}) }, by, { title: item.title, status: item.status, evidence: item.evidence, doneCriterion: item.doneCriterion, contract: item.contract }, undefined, check);
   const back = cellOf(version, item.id).item.contract;

@@ -31,6 +31,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
+import { visitorDoorPort } from '../nexus/api/visitor-door.js';
 import { probeTailscale, tailscaleExecEnv, type TailscaleProbe } from '../nexus/onboarding/tailscale-probe.js';
 
 export type TailscaleServeMode =
@@ -103,6 +104,8 @@ export interface UnmountTailscaleServeResult {
 }
 
 export interface InspectTailscaleServeMountOpts {
+  /** A headquarters: the address must lead to its gate at this port, not to `port` itself. */
+  gatePort?: number;
   /** TLS-terminated TCP port whose Serve mapping is inspected. */
   port: number;
   /** Tailscale binary resolved by the caller's probe. */
@@ -454,7 +457,7 @@ function isLoopbackTargetForPort(rawTarget: string, port: number): boolean {
   );
 }
 
-function hasExistingWebProxyForPort(parsed: { Web?: unknown }, port: number): boolean {
+function hasExistingWebProxyForPort(parsed: { Web?: unknown }, port: number, target = port): boolean {
   if (!parsed.Web || typeof parsed.Web !== 'object' || Array.isArray(parsed.Web)) return false;
   const suffix = `:${port}`;
   for (const [hostPort, config] of Object.entries(parsed.Web as Record<string, unknown>)) {
@@ -465,7 +468,7 @@ function hasExistingWebProxyForPort(parsed: { Web?: unknown }, port: number): bo
     for (const handler of Object.values(handlers as Record<string, unknown>)) {
       if (!handler || typeof handler !== 'object' || Array.isArray(handler)) continue;
       const proxy = (handler as { Proxy?: unknown }).Proxy;
-      if (typeof proxy === 'string' && isLoopbackTargetForPort(proxy, port)) {
+      if (typeof proxy === 'string' && isLoopbackTargetForPort(proxy, target)) {
         return true;
       }
     }
@@ -485,7 +488,8 @@ export async function inspectTailscaleServeMount(
 
   try {
     const parsed = JSON.parse(status.stdout) as { TCP?: unknown; Web?: unknown };
-    if (hasExistingWebProxyForPort(parsed, opts.port)) return 'mounted';
+    if (hasExistingWebProxyForPort(parsed, opts.port, opts.gatePort)) return 'mounted';
+    if (opts.gatePort) return 'unmounted';
     if (!parsed.TCP || typeof parsed.TCP !== 'object' || Array.isArray(parsed.TCP)) return 'unknown';
     const mapping = (parsed.TCP as Record<string, unknown>)[String(opts.port)];
     if (mapping === undefined) return 'unmounted';
@@ -498,7 +502,8 @@ export async function inspectTailscaleServeMount(
     // ⛔ 2026-08-14 / 11-17 실측 — `tailscale serve status --json` 은 스킴 없이
     //   `localhost:<port>` 또는 `127.0.0.1:<port>` (또는 `[::1]:<port>`) 로 온다.
     //   기존 loopback 포워딩이 이미 살아 있으면 mounted 로 인식해 재사용한다(규칙 덮어쓰기 금지).
-    return isLoopbackTargetForPort(TCPForward, opts.port) ? 'mounted' : 'unmounted';
+    // Sharing leads to the visitors' door; a mount from an older version still leads to the port itself and is shared too.
+    return [visitorDoorPort(opts.port), opts.port].some((p) => isLoopbackTargetForPort(TCPForward, p)) ? 'mounted' : 'unmounted';
   } catch {
     return 'unknown';
   }

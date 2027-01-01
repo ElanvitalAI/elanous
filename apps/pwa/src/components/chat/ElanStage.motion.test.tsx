@@ -4,7 +4,9 @@ import { afterEach, expect, test } from 'bun:test';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { foldStage, stageWires, type StageLine } from '../../../../../src/work-canvas/elan-stage';
 import { tileMotions, WireLayer } from './ElanStage';
-import { LINES, POLICY } from './ElanStage.browser-test-support';
+import { LINES, onAVisiblePage, POLICY } from './ElanStage.browser-test-support';
+
+onAVisiblePage();
 
 let tree: ReactTestRenderer | undefined;
 afterEach(async () => { if (tree) await act(async () => { tree!.unmount(); }); tree = undefined; });

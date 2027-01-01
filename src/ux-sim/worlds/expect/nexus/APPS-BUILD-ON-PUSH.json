@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-BUILD-ON-PUSH": {
+      "expect": "green",
+      "reason": "Hand commits on main and feature branches trigger the Elanous-created post-commit hook to build previews with logs without publishing, while broken commits record failed versions with logs and preserve the live version.",
+      "greenSince": "2026-12-30 APPS-BUILD-ON-PUSH"
+    }
+  }
+}

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: FU-MAIN-BC9B9B79615B2847D906-REST-REMAINING, module: src/ux-sim/sim-world/supervisors/FU-MAIN-BC9B9B79615B2847D906-REST-REMAINING.ts }

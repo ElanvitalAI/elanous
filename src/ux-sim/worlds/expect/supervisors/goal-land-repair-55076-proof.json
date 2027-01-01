@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-55076-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "PR #55076 refuses stale, conflicting, red, and missing-scene receipts, then reads and accepts its repaired head with a same-head green receipt."
+    }
+  }
+}

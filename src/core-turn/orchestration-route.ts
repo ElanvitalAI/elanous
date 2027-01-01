@@ -13,6 +13,8 @@
 //      a site («apple.com 사이트 열어줘» · «open apple.com» · «애플 홈페이지 보여줘» — browser-open-intent.ts). The research
 //      route answered it with search links and never opened the page.
 //   ⑥ FORM-FILL-ONE-TOUCH: desktop_browser_fill_form is in the live pool and the line asks to fill the open form.
+//   ⑦ ROOMS-BROWSER-BESIDE: the host holds a tool for this one turn because the person's line asks for what it does (the page in
+//      front of them). Searchers of the research route cannot see that page: they answered «I could not check the page».
 
 import { isBrowserOpenRequest } from './browser-open-intent.js';
 import { isFormFillRequest } from './form-fill-intent.js';
@@ -20,7 +22,7 @@ import { isFormFillRequest } from './form-fill-intent.js';
 /** Tools that hand work to other agents. The verdict only counts the ones actually in the turn's pool. */
 export const ORCHESTRATION_TOOL_NAMES: ReadonlySet<string> = new Set(['ElsControl', 'Agent']);
 
-export type OrchestrationSkipReason = 'orchestration-tool-named' | 'coordinator-orchestrates' | 'delegated-worker' | 'pool-tool-named' | 'browser-open-request' | 'form-fill-request';
+export type OrchestrationSkipReason = 'orchestration-tool-named' | 'coordinator-orchestrates' | 'delegated-worker' | 'pool-tool-named' | 'browser-open-request' | 'form-fill-request' | 'held-tool-request';
 
 /** A tool name that cannot be an ordinary word in a sentence: it has an underscore (desktop_browser_open) or two or more
  *  capitalised humps (WebSearch). One-word names (Read · Edit · Bash · Plan · Agent) do not count — «Read this and plan»
@@ -47,6 +49,7 @@ export function orchestrationSkipReason(
   toolNames: readonly string[],
   coordinatorSeats: ReadonlySet<string>,
   delegatedWorker = false,
+  toolHeld = false,
 ): OrchestrationSkipReason | null {
   if (delegatedWorker) return 'delegated-worker';
   const words = tokens(userText ?? '');
@@ -55,7 +58,7 @@ export function orchestrationSkipReason(
   if (pool.length > 0 && seat && coordinatorSeats.has(seat.toUpperCase())) return 'coordinator-orchestrates';
   if (toolNames.some((name) => isIdentifierShapedToolName(name) && words.has(name))) return 'pool-tool-named';
   const asked = personAskedBrowserTool(userText, toolNames);
-  return asked === undefined ? null : (asked === 'desktop_browser_open' || asked === 'desktop_browser_steps') ? 'browser-open-request' : 'form-fill-request';
+  return asked === undefined ? toolHeld ? 'held-tool-request' : null : (asked === 'desktop_browser_open' || asked === 'desktop_browser_steps') ? 'browser-open-request' : 'form-fill-request';
 }
 
 /** The browser tool that the person's line itself asks for, when it is in the live pool: the turn holds it from its first call
@@ -66,6 +69,13 @@ export function personAskedBrowserTool(userText: string | undefined, toolNames: 
   }
   if (toolNames.includes('desktop_browser_fill_form') && isFormFillRequest(userText)) return 'desktop_browser_fill_form';
   return undefined;
+}
+
+/** What the turn holds from its first call when the person asks to fill a form: the saved-details preview, and the ordinary way for
+ *  values written in the chat. With the preview alone the AI was refused every other browser tool it tried. */
+export function toolsHeldFor(asked: string | undefined): readonly string[] {
+  if (asked === undefined) return [];
+  return asked === 'desktop_browser_fill_form' ? [asked, 'desktop_browser_snapshot', 'desktop_browser_steps'] : [asked];
 }
 
 /** OP always coordinates; federation.yaml / the els journal may name another HQ coordinator seat. Fail-open to OP alone. */

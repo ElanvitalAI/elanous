@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/TESTS-ONLY-PR-IS-NOT-HELD-BY-HABIT": {
+      "expect": "green",
+      "greenSince": "2026-12-26 TESTS-ONLY-PR-IS-NOT-HELD-BY-HABIT",
+      "reason": "Both doors decide from the change, preserve explicit requests, and retry unread files."
+    }
+  }
+}

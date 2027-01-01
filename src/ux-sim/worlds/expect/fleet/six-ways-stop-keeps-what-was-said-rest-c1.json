@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-STOP-KEEPS-WHAT-WAS-SAID-REST-C1": {
+      "expect": "green",
+      "reason": "Each real scheduler stops its active member and returns finished words.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

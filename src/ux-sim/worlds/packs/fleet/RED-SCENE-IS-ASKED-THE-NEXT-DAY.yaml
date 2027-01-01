@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: RED-SCENE-IS-ASKED-THE-NEXT-DAY
+    module: src/ux-sim/sim-world/green-grid/RED-SCENE-IS-ASKED-THE-NEXT-DAY.ts

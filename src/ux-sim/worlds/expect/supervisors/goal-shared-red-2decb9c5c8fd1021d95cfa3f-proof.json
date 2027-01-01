@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-2DECB9C5C8FD1021D95CFA3F-PROOF": {
+      "expect": "green",
+      "greenSince": "SHARED-RED-2DECB9C5C8FD1021D95CFA3F",
+      "reason": "The recovery scene exercises seed 4 through the real coordinator and review body, and checks an unrelated file remains unchanged."
+    }
+  }
+}

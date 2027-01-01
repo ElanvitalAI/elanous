@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPW-RULES-REASON-SHOWN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The planning card carries rule reasons and removes them after an edit."
+    }
+  }
+}

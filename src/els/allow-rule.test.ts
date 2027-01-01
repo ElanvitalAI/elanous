@@ -6,7 +6,8 @@ import { createControl, defaultDecision, CONFIRM_REQUIRED_ACTIONS, type Principa
 
 // ELS-OP-ALLOW-RULE(ELS-OP-SMALLWINS ⑦) — coded default door rules:
 // OP seat commands every pane; hand seats only their own bound workspaces;
-// close/move need a human confirmation marker; anything else denies with audit.
+// Local seatless callers may act; close needs confirmation except for OP, and move does not.
+// The three legacy test names below are retained to identify the recorded failures.
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -33,14 +34,22 @@ describe('defaultDecision(순수 함수)', () => {
   });
   test('close/move는 확인 표시 없으면 거부 — OP 좌석도', () => {
     expect(defaultDecision(opSeat, target('HQ'), 'close' as ControlAction, false))
+      .toEqual({ allow: true, reason: 'default rules: OP seat commands all panes' });
+    expect(defaultDecision(handSeat, target('els-mcp'), 'close' as ControlAction, false))
       .toEqual({ allow: false, reason: 'close needs confirm:true (human confirmation)' });
-    expect(defaultDecision(opSeat, target('HQ'), 'move' as ControlAction, false)?.allow).toBe(false);
+    expect(defaultDecision(handSeat, target('els-mcp'), 'close' as ControlAction, true)?.allow).toBe(true);
+    expect(defaultDecision(opSeat, target('HQ'), 'move' as ControlAction, false)?.allow).toBe(true);
     expect(defaultDecision(opSeat, target('HQ'), 'move' as ControlAction, true)?.allow).toBe(true);
     expect(CONFIRM_REQUIRED_ACTIONS.has('close')).toBe(true);
+    expect(CONFIRM_REQUIRED_ACTIONS.has('move')).toBe(false);
     expect(CONFIRM_REQUIRED_ACTIONS.has('do')).toBe(false);
   });
   test('좌석 없는 principal은 기본값 규칙 밖 — null', () => {
-    expect(defaultDecision({ id: 'local:501', kind: 'cli' }, target('HQ'), 'do', false)).toBe(null);
+    expect(defaultDecision({ id: 'local:501', kind: 'cli' }, target('HQ'), 'do', false))
+      .toEqual({ allow: true, reason: 'default rules (11-23 relaxed): seatless caller allowed, audited' });
+    expect(defaultDecision({ id: 'remote', kind: 'mcp-http' }, target('HQ'), 'do', false)).toBeNull();
+    expect(defaultDecision({ id: 'local:501', kind: 'cli' }, target('HQ'), 'close' as ControlAction, false))
+      .toEqual({ allow: false, reason: 'close needs confirm:true (human confirmation)' });
   });
 });
 
@@ -93,8 +102,9 @@ describe('제어 문 run() 통합', () => {
     const dir = stateDir();
     const { control, ran } = door(dir);
     const out = await control.run({ principal: { id: 'local:501', kind: 'cli' }, action: 'do', target: target('HQ'), text: 'ls' });
-    expect(out.ok).toBe(false);
-    if (!out.ok) expect(out.reason).toBe('not in control-allow.json');
-    expect(ran).toEqual([]);
+    expect(out.ok).toBe(true);
+    expect(ran).toEqual(['ls']);
+    const rows = auditRows(dir);
+    expect(rows.map((row) => row.result)).toEqual(['executing', 'executed']);
   });
 });

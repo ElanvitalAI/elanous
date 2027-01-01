@@ -65,14 +65,14 @@ export const waitingOnLine = (w: WaitingOnChildren): string =>
   + 'read their results (AgentOutput) before you take a new cell';
 
 /** This host's registry rows · null when unreadable (the caller treats it as «not waiting» · fail-open). */
-export function readLocalRegistryRows(): RegistryFacts[] | null {
+export function readLocalRegistryRows(): RegistryFacts[] | 'cannot-tell' | null {
   try {
     const { WorkerRegistryStore } = require('../nexus/worker-registry/store.js') as typeof import('../nexus/worker-registry/store.js');
     const { nexusRootDir } = require('../nexus/paths.js') as typeof import('../nexus/paths.js');
     const path = join(nexusRootDir(), 'worker-registry.sqlite');
     if (!existsSync(path)) return [];
     const store = new WorkerRegistryStore(path);
-    try { return store.listWorkers(); } finally { store.close(); }
+    try { const rows = store.listWorkers(); return store.settling() ? 'cannot-tell' : rows; } finally { store.close(); }
   } catch { return null; }
 }
 
@@ -80,6 +80,8 @@ export function readLocalRegistryRows(): RegistryFacts[] | null {
 export function liveSeatWaitingOn(seat: string, nowMs = Date.now()): WaitingOnChildren | null {
   const rows = readLocalRegistryRows();
   if (rows === null) return null;
+  // Emptied by a repair a short while ago: its children may run without being in the list. It waits instead of starting the work a second time.
+  if (rows === 'cannot-tell') return { waitingOn: 1, childIds: ['cannot tell yet: the worker list was begun anew'] };
   const { loadWorkerProfilePolicy } = require('./profile.js') as typeof import('./profile.js');
   const policy = loadWorkerProfilePolicy();
   if (!policy) return null;

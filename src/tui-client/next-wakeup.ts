@@ -378,8 +378,20 @@ export function createNextTuiWakeup(deps: NextTuiWakeupDeps): NextTuiWakeup {
       ...(deps.log ? { log: (event: string, data: Record<string, unknown>) => deps.log!('tui.pulse', event, data) } : {}) }) : null;
   pulse?.start();
   const mailWake = deps.enableSeatMailWake && !env.ELANOUS_HARNESS_ROLE?.trim()
-    ? createNextMailWake({ ...deps.mailWakeOptions, startTurnIfIdle: (text, opts) => gate.startTurnIfIdle(text, opts),
+    ? createNextMailWake({ ...deps.mailWakeOptions, startTurnIfIdle: (text, opts) => {
+      const result = gate.startTurnIfIdle(text, opts);
+      return result.opened ? { ...result, queued: true } : result;
+    },
       intervalMs: deps.mailWakeOptions?.intervalMs ?? (acceleratedTestClock ? 1_000 : undefined) }) : null;
+  let pendingMailTurnId: string | null = null;
+  const confirmPendingTurn = (turnId: string, started: boolean): void => {
+    if (pendingMailTurnId === turnId) {
+      pendingMailTurnId = null;
+      if (started) mailWake?.confirmDelivery();
+      else mailWake?.withdrawPending();
+    }
+    settleSeatCap(turnId, started);
+  };
   return {
     gate,
     bindSession: seatStore ? () => {} : createSessionWakeupBinder(scheduler, deps.seat, env),
@@ -417,11 +429,11 @@ export function createNextTuiWakeup(deps: NextTuiWakeupDeps): NextTuiWakeup {
       const request = gate.takePending();
       // OBSERVE-TURN-EVENT-LIFECYCLE — 문에서 꺼낸 내부 턴(enqueue 시각이 없어 waitMs 생략 · boundary idle).
       if (request !== null) { try { turnLifeLog('turn-life:event-dequeued', { itemId: request.turnId, source: request.origin, boundary: 'idle' }); } catch { /* observability is fail-open */ } }
-      if (request?.origin === 'msg-wake') mailWake?.confirmDelivery();
-      if (request && confirmOnTake) settleSeatCap(request.turnId, true);
+      if (request?.origin === 'msg-wake') pendingMailTurnId = request.turnId;
+      if (request && confirmOnTake) confirmPendingTurn(request.turnId, true);
       return request;
     },
-    confirmPendingTurn: settleSeatCap,
+    confirmPendingTurn,
     confirmSeatCapTurnStarted: confirmTurnStarted,
     noteTurnFinished(responded) {
       mailWake?.noteTurnFinished(responded);

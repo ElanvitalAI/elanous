@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-46102-PROOF": {
+      "expect": "green",
+      "reason": "The real runner reclaims a dead resume owner. Land intake requires a ready PR and green evidence for its current head.",
+      "greenSince": "2026-12-14"
+    }
+  }
+}

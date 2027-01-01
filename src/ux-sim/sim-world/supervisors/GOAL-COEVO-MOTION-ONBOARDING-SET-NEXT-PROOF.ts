@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { exportGenericOnboarding } from '../../../video-pipeline/onboarding-recording.js';
@@ -25,6 +25,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const rejected = join(root, 'rejected');
     assert.throws(() => exportGenericOnboarding(rejected, pathToFileURL(clean + sep)), /Unreviewed onboarding video: chat/);
     assert(!existsSync(rejected));
+    // Each reviewed digest must protect its own master, not only the last one.
+    for (const file of files) {
+      const source = join(root, 'modified-' + file);
+      mkdirSync(source);
+      for (const master of files) copyFileSync(new URL('../../../../docs/samples/onboarding/' + master, import.meta.url), join(source, master));
+      appendFileSync(join(source, file), 'Synthetic Customer ' + ctx.seed);
+      const output = join(root, 'blocked-' + file);
+      assert.throws(() => exportGenericOnboarding(output, pathToFileURL(source + sep)), new RegExp('Unreviewed onboarding video: ' + file.replace('.mp4', '')));
+      assert(!existsSync(output), `expected no output for modified ${file}; observed output directory`);
+    }
     ctx.recorder.event('onboarding.generic', { files, modifiedSetBlocked: true });
     return { ok: true };
   },

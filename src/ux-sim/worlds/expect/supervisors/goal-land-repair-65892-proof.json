@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65892-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-65892",
+      "reason": "The mission reader preserves conflicts, prior startup behavior, and failures."
+    }
+  }
+}

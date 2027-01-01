@@ -1,3 +1,5 @@
+import type { LinePlace } from '../compute-grant/client.js';
+
 export type Gen3dSource = 'own-key' | 'seat';
 export type Gen3dStage = 'preview' | 'quality';
 export type Gen3dAvailability =
@@ -13,6 +15,8 @@ export type Gen3dAsset = {
   costMicros: number;
   stage: Gen3dStage;
   cold?: boolean;
+  /** the class seat's relay keeps the result until the person has it in the booth */
+  taken?: () => Promise<void>;
 };
 export type Gen3dResult = Gen3dAsset | { ok: false; reason: Gen3dFailure; costMicros?: number; line?: string };
 
@@ -24,5 +28,7 @@ export interface Gen3dEngine<Context> {
     signal: AbortSignal;
     onStage?: (asset: Gen3dAsset) => void;
     onPreviewFailed?: () => void;
+    /** a class seat's place in the relay's line · null = its turn has come */
+    onWait?: (place: LinePlace | null) => void;
   }): Promise<Gen3dResult>;
 }

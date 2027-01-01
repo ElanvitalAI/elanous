@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-50774-REST-REMAINING": {
+      "expect": "green",
+      "reason": "The ramp registry accepts valid thresholds and landing admission distinguishes a red receipt from a synthetic same-head green receipt.",
+      "greenSince": "2026-12-24"
+    }
+  }
+}

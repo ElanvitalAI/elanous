@@ -1,4 +1,4 @@
-// HARVEST-CHORES-OUTSIDE-THE-TURN — the harvest writes its results in its turn; the board cells of what is left over and the registration of new pull
+// HARVEST-CHORES-OUTSIDE-THE-TURN — the harvest writes its results in its turn; the notes in the cells about what is left over and the registration of new pull
 // requests, each a command to a board or to GitHub, come after it, and what others wrote meanwhile stays.
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -12,7 +12,7 @@ const CELL = 'HARVEST-CHORES-OUTSIDE-THE-TURN', NOW = new Date('2026-12-23T12:00
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: CELL,
-  title: 'The harvest leaves the ledger free while it writes board cells and registers pull requests',
+  title: 'The harvest leaves the ledger free while it writes to the cells and registers pull requests',
   async run(ctx) {
     const dir = join(ctx.universeRoot, 'loop-agents', 'fleet-conductor');
     mkdirSync(dir, { recursive: true });
@@ -39,7 +39,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     };
     const draft = new Map([[201, true], [202, true]]);
     const ports = {
-      cellAdd: (c: { id: string }) => { look(`cell ${c.id}`); beside(); if (c.id.startsWith('C-')) throw new Error('the board is closed'); added.push(c.id); return 'added'; },
+      pieceNote: (fits: (c: { id: string }) => boolean) => { const id = ['A', 'B', 'C'].find(x => fits({ id: x }))!; look(`cell ${id}`); beside(); if (id === 'C') throw new Error('the board is closed'); added.push(id); return id; }, crossStatus: () => new Map(['A', 'B', 'C'].map(id => [id, 'yellow'])),
       proposalSnapshot: () => [...draft].map(([number, isDraft]) => ({ number, state: 'OPEN', title: 'work', headRefName: `fleet/${number}`, baseRefName: 'main', headRefOid: head, isDraft, isCrossRepository: false, createdAt: '2026-12-23T11:50:00Z', changedFiles: 3, body: 'What changed.' })),
       prView: (n: number) => { look(`view ${n}`); return { state: 'OPEN', isDraft: draft.get(n)!, head, branch: `fleet/${n}`, base: 'main', title: 'work', body: 'What changed.', changedFiles: 3 }; },
       deltaReview: (n: number) => { look(`review ${n}`); reviews.push(n); return true; }, prReady: (n: number) => { look(`ready ${n}`); draft.set(n, false); return true; },
@@ -51,8 +51,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     // C1: every command ran with the ledger free, and what came of it is written down.
     assert.notEqual(out.outcome, 'error');
     assert.deepEqual(inside, [], said.slice(-1500));
-    assert.ok(added.some(id => id.startsWith('A-')) && reviews.includes(201), said.slice(-1500));
-    assert.equal(l.goals.A!.rest, undefined);
+    assert.ok(added.includes('A') && reviews.includes(201), said.slice(-1500));
+    assert.deepEqual([l.goals.A!.rest === l.goals.A!.restRegistered, l.goals.A!.steps?.length], [true, 1]);
     assert.equal(l.pregates['201']?.state, 'queued');
     assert.equal(turnHolder({ dir }), null);
     // E1: what another writer put there meanwhile stays: B's new piece, the new goal, and the row of 202.

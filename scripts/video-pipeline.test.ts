@@ -12,7 +12,9 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { parse, stringify } from 'yaml';
-import { oldFormText } from '../src/graph-v2/graph-document.js';
+import { lowerGraphFile, oldFormText } from '../src/graph-v2/graph-document.js';
+import { weaveFromOldForm } from '../src/graph-v2/from-old-form.js';
+import { parseGraphTemplateYaml } from '../src/self-implement/graph-yaml.js';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -201,6 +203,20 @@ describe('loadConfig — 명시 경로는 «못 박은 한 칸»이다', () => {
 });
 
 describe('drift — 선언 ↔ 뼈대', () => {
+  for (const form of ['weave', 'old'] as const) {
+    it(`both graph forms: ${form} declaration is read by drift`, () => {
+      const path = join(REPO, DECL_REL);
+      const original = readFileSync(path, 'utf8');
+      const source = form === 'weave' ? weaveFromOldForm(original, { trusted: true }).text : oldFormText(original, path);
+      const dir = declDir(source);
+      try {
+        expect(run(CLI, ['drift'], dir)).toBe(0);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+  }
+
   it('저장소 현재 상태는 드리프트가 없다', () => {
     expect(run(CLI, ['drift'])).toBe(0);
   });
@@ -234,6 +250,37 @@ describe('drift — 선언 ↔ 뼈대', () => {
   it('선언을 못 읽으면 exit 2 다 — 「없다」를 「같다」로 읽지 않는다', () => {
     const dir = mkdtempSync(join(tmpdir(), 'vp-nodecl-'));
     expect(run(CLI, ['drift'], dir)).toBe(2);
+  });
+
+  it('old form and Weave form both pass drift and catch drift/invalid declarations', () => {
+    const oldYaml = declText();
+    const converted = weaveFromOldForm(oldYaml, { trusted: true });
+    expect(converted.notCarried).toEqual([]);
+    const weaveYaml = converted.text;
+
+    expect(run(CLI, ['drift'], declDir(oldYaml))).toBe(0);
+    expect(run(CLI, ['drift'], declDir(weaveYaml))).toBe(0);
+
+    expect(run(CLI, ['drift'], declDir(oldYaml.replace(/\bcompose\b/g, 'composeX')))).toBe(1);
+    expect(run(CLI, ['drift'], declDir(weaveYaml.replace(/\bcompose\b/g, 'composeX')))).toBe(1);
+
+    expect(run(CLI, ['drift'], declDir(oldYaml.replace(/^entry_node:.*$/m, '')))).toBe(2);
+    expect(run(CLI, ['drift'], declDir(weaveYaml.replace(/^entry:.*$/m, '')))).toBe(2);
+
+    for (const rel of [DECL_REL, 'graphs/video/exec-standard.yaml']) {
+      const file = join(REPO, rel);
+      const old = oldFormText(readFileSync(file, 'utf8'), file);
+      const weave = weaveFromOldForm(old, { trusted: true });
+      expect(weave.notCarried).toEqual([]);
+      const rOld = parseGraphTemplateYaml(old, rel, file);
+      const rWeave = lowerGraphFile(weave.text, file, { label: rel, justToShow: true });
+      expect(rOld.errors).toEqual([]);
+      expect(rWeave.errors).toEqual([]);
+      expect(rWeave.template?.graphId).toBe(rOld.template?.graphId);
+      expect(rWeave.template?.entryNode).toBe(rOld.template?.entryNode);
+      expect(rWeave.template?.terminalNodes).toEqual(rOld.template?.terminalNodes);
+      expect(rWeave.template?.nodes.length).toBe(rOld.template?.nodes.length);
+    }
   });
 });
 
@@ -805,12 +852,12 @@ describe('ssh probe — 「없다」와 「못 쟀다」를 가른다', () => {
     expect((r.stdout ?? '').trim()).toBe('null');
   });
 
-  it('레지스트리가 ssh 갈래를 «가진다» — free 이미지 생성이 그 위에 선다', async () => {
+  it('레지스트리가 ssh 갈래를 «가진다» — free 음악 생성이 그 위에 선다 · 허락이 확인되지 않은 이미지 엔진은 없다', async () => {
     const { CAPABILITIES } = await import('../src/video-pipeline/capabilities.js');
-    const gen = CAPABILITIES.find((c) => c.id === 'image-gen');
+    const gen = CAPABILITIES.find((c) => c.id === 'music-gen');
     const free = gen?.impls.filter((i) => i.tier === 'free') ?? [];
-    expect(free.length).toBeGreaterThan(0);          // ⭐ 종전엔 0이었다(전부 metered)
     expect(free.some((i) => i.probe.kind === 'ssh')).toBe(true);
+    expect(CAPABILITIES.find((c) => c.id === 'image-gen')?.impls.map((i) => i.id)).not.toContain('qwen-image-mlx');
   });
 });
 

@@ -15,6 +15,11 @@
       "expect": "green",
       "greenSince": "2026-12-22",
       "reason": "A tick paused by the failure share places nothing and still reports how many goals wait for a cause."
+    },
+    "fleet/A-KNOWN-FAILURE-GETS-ITS-TURN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A repeated failure whose record names a file or an error goes out, a few at a time and the newest first; one that names neither, is about money or keys, or was the end of a goal that still goes on, waits. Its body runs the named test first and writes what broke. An end without that line leaves the record open, and one body is asked for the line once."
     }
   }
 }

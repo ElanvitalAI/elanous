@@ -13,13 +13,14 @@ import { listFires, openTriggerRegistry, registerTrigger, tickTriggers, type Tri
 import { readHeldTick } from '../../../kit/tick-lock/locked-tick.js';
 import { readPulseStep } from '../../../kit/guardian-pulse/pulse-turn.js';
 import type { SimWorldScenario } from '../types.js';
+import { waitWithScene } from '../wait-with-scene.js';
 
 export async function triggerPulse(root: string) {
   const graphId = 'sim-pulse';
   const state = join(root, 'state'), install = join(root, 'install'), dir = join(install, 'graphs', 'triggers');
   mkdirSync(dir, { recursive: true });
   mkdirSync(join(root, 'devices'), { recursive: true });
-  writeFileSync(join(root, 'devices', 'ssh'), '#!/bin/sh\ntouch "$HOME/device-started"\nwhile [ ! -f "$HOME/device-release" ]; do sleep .1; done\ntouch "$HOME/device-finished"\n', { mode: 0o755 });
+  writeFileSync(join(root, 'devices', 'ssh'), `#!/bin/sh\ntouch "$HOME/device-started"\n${waitWithScene('"$HOME/device-release"')}\ntouch "$HOME/device-finished"\n`, { mode: 0o755 });
   const bin = resolve('bin/elanous.mjs');
   writeFileSync(join(dir, 'guardian.yaml'), `graph_id: sim-pulse\nversion: 1\nentry_node: tick\nterminal_nodes: [done, failed]\nnodes:\n  - { node_id: tick, kind: agent, recipe: 'cmd:pulse', max_visits: 1 }\n  - { node_id: done, kind: gate, max_visits: 1 }\n  - { node_id: failed, kind: gate, max_visits: 1 }\nedges:\n  - { from: tick, on: outcome, map: { ok: done, fail: failed, error: failed } }\n`);
   writeFileSync(join(dir, 'recipes.yaml'), `pulse:\n  command: '${process.execPath} ${bin} loop guardian pulse --json'\n  timeout_ms: 120000\n`);

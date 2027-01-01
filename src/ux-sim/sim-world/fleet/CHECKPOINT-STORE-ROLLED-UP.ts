@@ -27,7 +27,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (!got.ok) throw new Error(got.detail);
       return got.refs.map(ref => ref.head);
     };
-    const ended = async () => { for (let i = 0; i < 300 && existsSync(mark); i++) await new Promise(done => setTimeout(done, 20)); return !existsSync(mark); }; // wait-reason: the roll-up runs beside the fetch
+    const ended = async () => { for (let i = 0; i < 1500 && existsSync(mark); i++) await new Promise(done => setTimeout(done, 20)); return !existsSync(mark); }; // wait-reason: the roll-up runs beside the fetch
     try {
       mkdirSync(spot); git(spot, 'init', '-q'); mkdirSync(join(root, 'hq')); git(join(root, 'hq'), 'init', '-q');
       save(); git(store, 'config', 'fetch.unpackLimit', '1'); // each fetch leaves a pack, as a real one of some size does

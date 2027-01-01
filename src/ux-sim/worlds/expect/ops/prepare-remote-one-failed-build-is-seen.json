@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/PREPARE-REMOTE-ONE-FAILED-BUILD-IS-SEEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A later success retains failed build diagnostics on the release step, but infrastructure failures do not create build warnings."
+    }
+  }
+}

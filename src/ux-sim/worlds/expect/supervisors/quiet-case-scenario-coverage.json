@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/QUIET-CASE-SCENARIO-COVERAGE": {
+      "expect": "green",
+      "reason": "Quiet closure retires its repair goal while protected and silent cases stay quiet; recurrence is stable and a report racing with closure stays open until the next sweep.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

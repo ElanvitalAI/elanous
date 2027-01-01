@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { defaultGraphsDir } from '../self-implement/graph-templates.js';
 import { STAGE_GIT_IDENTITY, STAGE_LOCALE, codePoints, gitStageIdentity, hasGlobalGitIdentity, initGitWithExplicitIdentity, stageHasCommand,
   withLinuxEnv } from '../testing/linux-env.js';
-import { compareCodePoints, compareVersionish, execPlanPrompt, installedGraphs, installedPluginGraphs, latestFieldFolder, planExecRequest,
+import { compareCodePoints, compareVersionish, execPlanPrompt, installedGraphs, installedPluginGraphs, latestFieldFolder, occasionNow, planExecRequest,
   seatTitles } from './planner.js';
 import { OUTPUT_KINDS } from './default-outputs.js';
 import { debug } from '../debug/log.js';
@@ -36,7 +36,7 @@ test('only opted-in runnable core graphs (including subdirectories) appear, whil
   for (const id of ['release-loop', 'steward', 'heal-loop', 'landing-heal', 'nightly-audit', 'self-implement', 'implement-loop', 'plan-loop', 'launch-loop', 'test-diet', 'intake-daily', 'docs-publish'])
     expect(graphs.map(g => g.id)).not.toContain(id);
   const coreIds = graphs.filter(g => g.path.startsWith(defaultGraphsDir())).map(g => g.id);
-  expect(coreIds.sort()).toEqual(['field-feed', 'lecture-note', 'youtube-summary']);
+  expect(coreIds.sort()).toEqual(['field-feed', 'guest-book', 'guest-drawing', 'guest-posters', 'guest-toast', 'guest-translation', 'guest-words', 'lecture-note', 'short-text', 'youtube-summary']);
   expect(graphs.find(g => g.id === 'youtube-summary')).toMatchObject({
     path: join(defaultGraphsDir(), 'video', 'youtube-summary.yaml'), inputKeys: ['url', 'format'],
   });
@@ -103,6 +103,18 @@ test('field feed does not infer a folder from a photo attached from another even
   mkdirSync(join(root, 'uploads')); writeFileSync(upload, 'uploaded');
   expect((await plan(upload))[0]!.reason).toContain('folder');
   expect((await plan(join(latest, 'event.jpg')))[0]!.inputs.folder).toBe(latest);
+});
+
+test('what the person wrote about today reaches a graph that asks for it, and only their own words', async () => {
+  const root = rootOf();
+  expect(occasionNow(root)).toBeNull();
+  writeFileSync(join(root, 'occasion.txt'), '  개소식 저녁, 손님이 온다\n');
+  expect(occasionNow(root)).toBe('개소식 저녁, 손님이 온다');
+  const graphs = [{ id: 'short-text', title: '짧은 문구', description: '', path: '/s.yaml', inputKeys: ['ask', 'occasion'] }, { id: 'demo', title: 'Demo', description: '', path: '/d.yaml' }];
+  const plan = (occasion: string | null) => planExecRequest('인사말 써 줘', { graphs: async () => graphs, seats: () => ['CMO'], fieldFolder: () => null, occasion: () => occasion,
+    judge: async () => [{ seat: 'CMO', title: '인사말', graphId: 'short-text', inputs: { ask: '인사말', occasion: '지어낸 말' } }, { seat: 'CMO', title: '데모', graphId: 'demo', inputs: {} }] });
+  expect((await plan(occasionNow(root))).map(p => p.inputs)).toEqual([{ ask: '인사말', occasion: '개소식 저녁, 손님이 온다' }, {}]);
+  expect((await plan(null))[0]!.inputs).toEqual({ ask: '인사말' });
 });
 
 test('missing and unknown model outputs are filled for graph and seat-answer rows', async () => {
@@ -247,4 +259,10 @@ test('planExecRequest default fieldFolder hands the code-point winner to the jud
     });
     expect(seen).toBe(party);
   });
+});
+
+test('on a day with an occasion a bare congratulation needs neither the planner nor a yes; with a wish in it, or on another day, it is planned', async () => {
+  let asked = 0; const plan = (text: string, occasion: string | null) => planExecRequest(text, { graphs: async () => [], seats: () => ['CMO'], fieldFolder: () => null, occasion: () => occasion, judge: async () => { asked += 1; return [{ seat: 'CMO', title: '글', graphId: '', inputs: {} }]; } });
+  expect(await plan('개소식 축하해요!', '개소식 저녁')).toMatchObject([{ graphId: '', title: '인사 받기' }]); expect(asked).toBe(0);
+  await plan('축하해요. 커피 한 잔 주세요', '개소식 저녁'); await plan('개소식 축하해요!', null); expect(asked).toBe(2);
 });

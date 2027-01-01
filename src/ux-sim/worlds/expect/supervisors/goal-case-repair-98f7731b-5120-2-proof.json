@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-98F7731B-5120-2-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28 CASE-REPAIR-98F7731B-5120-2",
+      "reason": "runReviewBody preserves actionable placement refusal reasons (including redacted wait-expired failure details) alongside host and wait outcome in recoverFleet evidence."
+    }
+  }
+}

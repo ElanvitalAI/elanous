@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-58875-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-27 REBUILD-PR-58875",
+      "reason": "JUD review accepts Terra, Claude ACP aliases, and approved Grok fallback, rejects GLM, and records each boundary in the synthetic scene."
+    }
+  }
+}

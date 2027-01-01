@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-TAKES-TURNS": {
+      "expect": "green",
+      "greenSince": "GUEST-TAKES-TURNS",
+      "reason": "With many guests three wishes go on together, the others read their place, and no table keeps the others waiting."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: POWERSHELL-SHOWS-WHAT-IT-WOULD-DO
+    module: src/ux-sim/sim-world/desktop/powershell-shows-what-it-would-do.ts

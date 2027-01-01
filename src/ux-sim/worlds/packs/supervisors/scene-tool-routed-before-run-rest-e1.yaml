@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SCENE-TOOL-ROUTED-BEFORE-RUN-REST-E1
+    module: src/ux-sim/sim-world/supervisors/scene-tool-routed-before-run-rest-e1.ts
+    tools: [sh]

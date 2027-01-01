@@ -31,11 +31,13 @@ async function tick(stateRoot: string, seed: number) {
     receipt: { head, dir: 'PREGATE-GREEN/44255-aaaaaaaaaaaa-simhost', focusedFiles: 1, focused: { pass: 9, fail: 0 }, grade: 'L2', focusedExit: 0 },
   }]]);
   let current = cell;
+  const history: Array<{ at: string; field: string; from: string; to: string }> = [];
   const ports: ButlerPorts = {
     memory: fileMemory(stateRoot), merged: new Set([44255]), clockMs: () => now,
     readCell: id => id === current.id ? current : null, freshFacts: () => facts,
     sign(id, evidence, expected, attribution) {
       if (id !== current.id || current.status !== expected.status) throw new Error('Stale sign');
+      history.push({ at: new Date(now).toISOString(), field: 'status', from: current.status, to: 'green' });
       current = { ...current, status: 'green', evidence, updatedBy: attribution.decidedBy };
     },
     decomposeCriterion: async (_id, text) => ({ trusted: true, requirements: [{ id: 'R1', text, classification: 'must' }] }),
@@ -61,7 +63,7 @@ async function tick(stateRoot: string, seed: number) {
         hands: { open: 0, resolved: [], escalated: [], failed: [] },
         fold: { run: 'sim', scanned: 0, info: 0, answered: 0, questions: 0, notes: [], seen: 0, handsClosed: 0 } };
     },
-    beat: () => {}, liveWaitCells: async () => 0, journalRollup: async () => {}, l0: () => 'OP',
+    beat: () => {}, liveWaitCells: async () => 0, journalRollup: async () => {}, checklistHistory: () => history, l0: () => 'OP',
   };
   await judgeButlerTickWith(io)({ stateRoot });
   const report = JSON.parse(readFileSync(join(home, 'last-tick.json'), 'utf8'));
@@ -89,7 +91,12 @@ async function verify(ctx: SimWorldScenarioContext, watch: boolean): Promise<Sim
       const { policy } = loadIncidentPolicy();
       if (!policy) throw new Error('Missing incident policy');
       const io = { stateRoot, policy };
-      const counts = [14, 15, 20].map(minutes => {
+      // A one-cell run half an hour later renews the state file; the full round still ended at T0.
+      const stateFile = join(butlerHome(stateRoot), 'state.json');
+      let state: object = {};
+      try { state = JSON.parse(readFileSync(stateFile, 'utf8')) as object; } catch { /* no state yet */ }
+      writeFileSync(stateFile, JSON.stringify({ ...state, lastTickAt: new Date(T0 + 30 * 60_000).toISOString() }));
+      const counts = [39, 41, 50].map(minutes => {
         const now = new Date(T0 + minutes * 60_000);
         const stalls = stalledLoopAgents(stateRoot, DEFS, now.getTime());
         for (const stall of stalls) raise(io, { ...stallIncident(stall), by: 'RUN-DOCTOR' }, now);
@@ -97,7 +104,7 @@ async function verify(ctx: SimWorldScenarioContext, watch: boolean): Promise<Sim
       });
       const incidents = readIncidents(io).map(i => [i.key, i.owner, i.meta.severity]);
       ctx.recorder.event('butler-v4', { counts, incidents });
-      if (counts.join() !== '0,1,1' || JSON.stringify(incidents) !== '[["loop-stalled:judge-butler","RUN-DOCTOR","P1"]]') {
+      if (counts.join() !== '0,1,1' || JSON.stringify(incidents) !== '[["loop-stalled:judge-butler","OP","P1"]]') {
         return { ok: false, reason: 'Expected a single merged stall incident', diff: JSON.stringify({ counts, incidents }) };
       }
     } else {

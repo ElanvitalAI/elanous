@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-DESKTOP-UPDATE-PUSH-HINT": {
+      "expect": "green",
+      "reason": "Desktop update pull uses 1h policy interval, auto-download, consent, isBusy hold, quit-time deferral, critical next-launch apply, and feed/notes popup.",
+      "greenSince": "PROMISE-KEPT-DESKTOP-UPDATE-PUSH-HINT"
+    }
+  }
+}

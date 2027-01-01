@@ -12,10 +12,13 @@ test('CHAT-NO-AI-NOTICE: no AI connected → one plain sentence with where to co
   await run(ko);
   expect(ko.said).toHaveLength(1);
   expect(ko.said[0]).toContain('연결된 AI 가 없습니다');
+  // A browser has no File menu: the sentence itself leads there.
+  expect(ko.said[0]).toContain('[AI 연결하기](/app/setup/)');
   expect(ko.said[0]).toContain('Connect AI Subscription');
   const lang = process.env.LANG;
   try { delete process.env.LANG; await run(en); } finally { if (lang !== undefined) process.env.LANG = lang; }
   expect(en.said[0]).toContain('No AI is connected yet');
+  expect(en.said[0]).toContain('[Connect an AI](/app/setup/)');
 });
 
 test('an AI is connected, the judgment itself fails, or the person stopped the turn → the real error stays', async () => {

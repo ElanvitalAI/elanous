@@ -1,0 +1,12 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: SLOW-ACCOUNT-NO-NUMBERS-IS-NORMAL, module: src/ux-sim/sim-world/supervisors/SLOW-ACCOUNT-GETS-FEWER.ts }
+  - { id: SLOW-ACCOUNT-SLOW-GETS-FEWER, module: src/ux-sim/sim-world/supervisors/SLOW-ACCOUNT-GETS-FEWER.ts }
+  - { id: SLOW-ACCOUNT-KEEPS-HALF-OF-ITS-SHARE, module: src/ux-sim/sim-world/supervisors/SLOW-ACCOUNT-GETS-FEWER.ts }
+  - { id: SLOW-ACCOUNT-WAVE-IS-OVER, module: src/ux-sim/sim-world/supervisors/SLOW-ACCOUNT-GETS-FEWER.ts }
+  - { id: SLOW-ACCOUNT-NEW-ACCOUNT-IS-NORMAL, module: src/ux-sim/sim-world/supervisors/SLOW-ACCOUNT-GETS-FEWER.ts }
+  - { id: SLOW-ACCOUNT-LONG-ANSWERS-DO-NOT-COUNT, module: src/ux-sim/sim-world/supervisors/SLOW-ACCOUNT-GETS-FEWER.ts }
+  - { id: SLOW-ACCOUNT-OFF-IS-THE-OLD-WAY, module: src/ux-sim/sim-world/supervisors/SLOW-ACCOUNT-GETS-FEWER.ts }
+  - { id: SLOW-ACCOUNT-NOBODY-MOVES, module: src/ux-sim/sim-world/supervisors/SLOW-ACCOUNT-GETS-FEWER.ts }
+  - { id: SLOW-ACCOUNT-SAYS-WHY, module: src/ux-sim/sim-world/supervisors/SLOW-ACCOUNT-GETS-FEWER.ts }

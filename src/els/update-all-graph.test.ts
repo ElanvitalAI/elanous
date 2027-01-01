@@ -951,3 +951,18 @@ test('(w4) r1 m1: a corrupt waiting-since ledger keeps its bytes (.corrupt-<ts>)
     expect(open()).not.toContain('els-update-all:waiting-since-unreadable');
   } finally { rmSync(w.root, { recursive: true, force: true }); }
 });
+
+test('enumerate honors engine retirement evidence when the graph supplies no override', async () => {
+  const w = world();
+  try {
+    const pid = process.pid;
+    const d = deps(w, { panes: [pane('OP', pid)], seats: () => [row('OP', pid, OLD)] });
+    const trail = await walk(w, 'retired-op', { launch: 'cli', sender: 'OP', actor: 'OP', expectedDesired: DESIRED },
+      () => ({ ...d, retiredSeats: () => new Set(['OP']) }));
+    expect(trail).toContain('enumerate:ok');
+    const wave = fileWaveIo(w.root).read()!;
+    expect(wave.rows).toMatchObject([{ seat: 'OP', result: 'skipped', detail: 'seat retired' }]);
+    expect(wave.targets?.local).toBe(0);
+    expect(w.migrated).toEqual([]);
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});

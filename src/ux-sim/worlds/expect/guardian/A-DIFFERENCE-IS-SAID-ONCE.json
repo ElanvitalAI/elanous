@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/A-DIFFERENCE-IS-SAID-ONCE": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The guardian's comparison of its books no longer finds a rented server missing in els/hosts.json, the seat word «local», or a stopped standby machine; an owned computer missing in a file and a declared machine that is retired stay findings. The same answer to the same difference is written once, again when it changes, and again when it had gone and came back."
+    }
+  }
+}

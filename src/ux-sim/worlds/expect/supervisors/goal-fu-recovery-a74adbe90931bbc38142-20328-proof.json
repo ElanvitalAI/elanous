@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-A74ADBE90931BBC38142-20328-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31 FU-RECOVERY-A74ADBE90931BBC38142-20328",
+      "reason": "Proves C1 (thumbnail matches the exact last frame sent on RTCRtpSender without re-capturing) and C2 (pausing seeing detaches video and sends 0 frames while voice audio and transcripts continue until resume)."
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-RECOVERY-B76D5B6811743BE2B1C8-20079-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "FU-RECOVERY-B76D5B6811743BE2B1C8-20079-REST-OPEN: split child recovery through shipped entry keeps unconfirmed PR heads and unverified proof shards blocked while preserving pinned CAPSULE_KEPT and nested checkout verification"
+    },
+    "supervisors/GOAL-LAND-REPAIR-64937-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The repaired scene exercises split child PR head and proof shard verification through the fleet driver."
+    }
+  }
+}

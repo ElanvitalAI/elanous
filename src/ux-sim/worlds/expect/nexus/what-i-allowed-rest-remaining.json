@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/WHAT-I-ALLOWED-REST-REMAINING": {
+      "expect": "green",
+      "reason": "Partial: ACP choice and timeout retain their actual outcomes.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

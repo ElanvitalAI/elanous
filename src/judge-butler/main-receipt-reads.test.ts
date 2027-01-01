@@ -1,12 +1,14 @@
 import { resetOpsValuesMemo, setOpsValue } from '../kit/ops-values/live.js';
 import { expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import type { GitRun } from '../git-fs/smart-run.js';
 import { collectPrFacts } from './collector.js';
 import { readMainReceiptProof } from '../land-graph/main-receipt-proof.js';
+import { mainReceiptStore } from '../land-graph/main-receipt-store.js';
 import { judgeCell } from './done-when.js';
 
 function fixture(files: number, check: (git: GitRun, landing: string, measured: string, root: string) => void, source?: string) {
@@ -47,11 +49,42 @@ test('one PR has a 200-call ceiling and returns null with an explicit reason', (
 
 test('the remaining 90-second budget bounds the git subprocess and late results are refused', () => {
   fixture(1, (git, landing, measured) => {
-    let now = 0, why = '', timeout: number | undefined;
+    let now = 0, why = '', cmd: string | undefined, timeout: number | undefined;
     const proof = readMainReceiptProof((args, opts) => {
       timeout = opts?.timeoutMs; const result = git(args, opts); now = 90_001; return result;
-    }, 1527, landing, landing, measured, () => undefined, { clock: () => now, onFailure: reason => { why = reason; } });
+    }, 1527, landing, landing, measured, () => undefined, { clock: () => now, onFailure: (reason, command) => { why = reason; cmd = command; } });
     expect(timeout).toBe(90_000); expect(proof).toBeNull(); expect(why).toBe('main-receipt-read-too-long');
+    expect(cmd).toBe(`git merge-base --is-ancestor ${landing} ${measured}`);
+  });
+});
+
+test('a slow git command at a later position is named, while many short commands name none', () => {
+  fixture(6, (git, landing, measured) => {
+    let secondNow = 0, secondWhy = '', secondCmd: string | undefined, secondCalls = 0;
+    const secondProof = readMainReceiptProof((args, opts) => {
+      secondCalls++;
+      if (secondCalls === 1) { secondNow += 5; return git(args, opts); }
+      secondNow += 90_000;
+      return { status: null, stdout: '', stderr: 'timeout', timedOut: true };
+    }, 1527, landing, landing, measured, () => undefined, {
+      clock: () => secondNow,
+      onFailure: (reason, command) => { secondWhy = reason; secondCmd = command; },
+    });
+    expect(secondProof).toBeNull();
+    expect(secondWhy).toBe('main-receipt-read-too-long');
+    expect(secondCmd).toBe(`git diff --name-status -z -M ${landing}^1 ${landing}`);
+
+    let manyNow = 0, manyWhy = '', manyCmd: string | undefined;
+    const manyProof = readMainReceiptProof((args, opts) => {
+      manyNow += 10_000;
+      return git(args, opts);
+    }, 1527, landing, landing, measured, () => undefined, {
+      clock: () => manyNow,
+      onFailure: (reason, command) => { manyWhy = reason; manyCmd = command; },
+    });
+    expect(manyProof).toBeNull();
+    expect(manyWhy).toBe('main-receipt-read-too-long');
+    expect(manyCmd).toBeUndefined();
   });
 });
 
@@ -129,4 +162,45 @@ test('a live ops value changes the reader timeout', async () => {
     if (oldState === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = oldState;
     resetOpsValuesMemo(); rmSync(root, { recursive: true, force: true });
   }
+});
+
+test('a long test file is read once per commit, not once per test name, and the short git form says the same as the long one', () => {
+  fixture(1, (git, _landing, _measured, root) => {
+    const file = join(root, 'src/long.test.ts'), names = 400;
+    const body = (one: number, two: number) => Array.from({ length: names }, (_, i) => `test('name ${i}', () => {\n  // a note of case ${i}\n  expect(f(${i})).toBe(${i % 50 === 0 ? i + one : i % 50 === 1 ? i + two : i});\n});\n`).join('');
+    const save = (one: number, two: number, title: string) => { writeFileSync(file, body(one, two)); expect(git(['add', '.']).status).toBe(0); expect(git(['commit', '-qm', title]).status).toBe(0); return git(['rev-parse', 'HEAD']).stdout.trim(); };
+    const landing = save(0, 0, 'landing'), changed = save(1, 0, 'OTHER-CELL (#9)'), measured = save(1, 1, 'OTHER-CELL (#10)');
+    const forms = new Set<string>(), split = String.prototype.split;
+    const long = body(0, 0).length / 2;
+    let longSplits = 0, longAnswers = 0;
+    const proofBy = (run: GitRun) => readMainReceiptProof(run, 1527, landing, landing, measured, () => ({ title: 'OTHER-CELL', body: 'x' }));
+    let proof: ReturnType<typeof proofBy>;
+    String.prototype.split = function (this: string, ...a: unknown[]) { if (this.length > long) longSplits++; return Reflect.apply(split, this, a) as string[]; } as typeof split;
+    try { proof = proofBy((args, opts) => { if (args[0] === 'blame') forms.add(args[2]!); const r = git(args, opts); if (r.stdout.length > long) longAnswers++; return r; }); } finally { String.prototype.split = split; }
+    expect([...forms]).toEqual(['--porcelain']);
+    const row = proof!.files.find(f => f.path === 'src/long.test.ts')!;
+    expect(row.lostAssertions).toHaveLength(names / 25);
+    expect(new Set(row.lostAssertions.map(a => a.replacement?.commit))).toEqual(new Set([changed, measured]));
+    expect(longSplits).toBe(longAnswers); // each answer of git once: before, the text above each of the later half of the names as well
+    expect(proofBy((args, opts) => git(args[0] === 'blame' ? args.map(a => a === '--porcelain' ? '--line-porcelain' : a) : args, opts))).toEqual(proof!);
+  });
+}, 60_000);
+
+test('long answers of git are kept packed, come back as they were, and answers in the old form are dropped', () => {
+  const dir = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'main-receipt-store-'));
+  try {
+    const identity = [1527, 'a'.repeat(40), 'b'.repeat(40), 'c'.repeat(40)] as const;
+    const long = { status: 0, stdout: 'a line with 한글\n'.repeat(2000), stderr: '' }, short = { status: 0, stdout: 'short', stderr: '' };
+    const first = mainReceiptStore(dir, identity);
+    first.saveRead(['blame', '--porcelain', 'x'], long, false); first.saveRead(['diff', 'x'], short, false);
+    first.saveRead(['blame', '--line-porcelain', 'x'], long, false);
+    expect(first.cachedRead(['blame', '--porcelain', 'x'])).toEqual(long);
+    first.finish(null);
+    const file = join(dir, 'main-receipt-reads', readdirSync(join(dir, 'main-receipt-reads'))[0]!);
+    expect(gunzipSync(Buffer.from(JSON.parse(readFileSync(file, 'utf8')) as string, 'base64')).toString()).not.toContain('a line with');
+    const next = mainReceiptStore(dir, identity);
+    expect(next.cachedRead(['blame', '--porcelain', 'x'])).toEqual(long);
+    expect(next.cachedRead(['diff', 'x'])).toEqual(short);
+    expect(next.cachedRead(['blame', '--line-porcelain', 'x'])).toBeUndefined();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

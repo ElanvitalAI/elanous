@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GOAL-NO-TURN-LIMIT-PROOF": {
+      "expect": "green",
+      "reason": "12-22: 300 tool calls end in an answer, on a GLM brain and in a relay mission. RED before: 200 turns, and a GLM body lost its search tools after a few searches.",
+      "greenSince": "2026-12-22 SUBAGENT-NO-LIMITS"
+    },
+    "fleet/GOAL-NO-TURN-LIMIT-PROOF-LOOP": {
+      "expect": "green",
+      "reason": "L2: 40 or more calls over 20 minutes without a new result end the body with that reason; 900 quick calls alone do not.",
+      "greenSince": "2026-12-22 SUBAGENT-NO-LIMITS"
+    },
+    "fleet/GOAL-NO-TURN-LIMIT-PROOF-WAITING": {
+      "expect": "green",
+      "reason": "L2: two hours of reading a silent test log is waiting: work started in the background, or looks that wait by themselves.",
+      "greenSince": "2026-12-22 SUBAGENT-NO-LIMITS"
+    },
+    "fleet/GOAL-NO-TURN-LIMIT-PROOF-CHANGED-LATE": {
+      "expect": "green",
+      "reason": "L2: every third repeated look is really run, so a state that changes 30 seconds after the first refusal is seen and the body answers.",
+      "greenSince": "2026-12-29 NO-TURN-LIMIT review"
+    },
+    "fleet/GOAL-NO-TURN-LIMIT-PROOF-WAIT-IS-OVER": {
+      "expect": "green",
+      "reason": "L2: once a look at the background work has changed and the body went on to something new, a loop ends after 20 minutes and not after 130.",
+      "greenSince": "2026-12-29 NO-TURN-LIMIT review"
+    }
+  }
+}

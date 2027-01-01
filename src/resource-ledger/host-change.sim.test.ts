@@ -174,6 +174,25 @@ describe('scenes', () => {
     expect(drift.map(d => `${d.host}:${d.origin}:${d.observed}`).sort()).toEqual(['gcp3:door:stopped', 'spot-aws-x:door:deleted']);
   });
 
+  // 12-31: fixed-aws-12221118 was found «deleted, but the last record says stopped» at 287 rounds in a row.
+  test('A-DELETION-WRITTEN-DOWN-IS-KNOWN: a deletion in the ledger under an older time is still the last word, until a start after it', () => {
+    const stoppedAt = at(0).toISOString();
+    const m = meterLast(JSON.stringify({ ts: stoppedAt, host: 'fixed-x', provider: 'aws', instanceId: 'i-7', action: 'stop', result: 'confirmed' }), at(1), policy.meterLookbackDays);
+    const row = (change: string, written: Date, happened: Date, key: string) => ({ event: 'world-host-change' as const, at: written.toISOString(), by: 'loop:guardian', host: 'fixed-x', change, reason: 'played', source: 'out-of-band (someone)', origin: 'out-of-band', key, observedAt: happened.toISOString(), provider: 'aws', instanceId: 'i-7' });
+    const judge = (events: unknown[]) => detectPowerDrift({ subjects: powerSubjects({ rows: [], meter: m, schema }), instances: [], measured: ['aws'], events: events as never, meter: m, policy, now: at(600) }).map(d => `${d.origin}:${d.observed}`);
+    // nothing written yet: the deletion is news, once
+    expect(judge([])).toEqual(['out-of-band:deleted']);
+    // written two minutes after the stop, under the audit's time 17 minutes before it: known, no news
+    const gone = row('deleted', at(2), at(-17), `fixed-x|deleted|oob|${stoppedAt}`);
+    expect(judge([gone])).toEqual([]);
+    // a deletion written BEFORE what is known says nothing about it
+    expect(judge([row('deleted', at(-30), at(-40), 'fixed-x|deleted|oob|earlier')])).toEqual(['out-of-band:deleted']);
+    // a start that is only written late (it happened before the deletion) does not bring the machine back
+    expect(judge([gone, row('started', at(5), at(-20), 'fixed-x|started|reported|late')])).toEqual([]);
+    // a start that happened after the deletion and is written after it: the machine is judged again
+    expect(judge([gone, row('started', at(5), at(3), 'fixed-x|started|reported|new')])).toEqual(['out-of-band:deleted']);
+  });
+
   // 12-23 17:01: a spot was called deleted 2 min after its launch, for the list of machines was asked for before it was on it.
   test('START-NOT-YET-LISTED: a machine started a moment ago and not on the list is judged later, one listed as gone at once', () => {
     const started = meterLast(JSON.stringify({ ts: t0.toISOString(), host: 'spot-gcp-x', provider: 'gcp', instanceId: '77', action: 'start', result: 'confirmed', market: 'spot' }), at(1), policy.meterLookbackDays);

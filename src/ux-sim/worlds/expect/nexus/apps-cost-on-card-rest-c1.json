@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-COST-ON-CARD-REST-C1": {
+      "expect": "green",
+      "reason": "Partial: instant-app provider attempts reach the owner card with their source; missing history is not reported as zero.",
+      "greenSince": "2026-12-30 APPS-COST-ON-CARD-REST-C1 partial"
+    }
+  }
+}

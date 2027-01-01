@@ -116,13 +116,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const tickA = json(join(home(rootA), 'tick.json'));
       const stuckA = JSON.parse(readFileSync(join(dirA, 'place-stuck.json'), 'utf8')) as { ids: string[] };
       const candA = JSON.parse(readFileSync(join(dirA, 'candidates.json'), 'utf8')) as { capacity: { queued: number; freeHosts: number } };
-      assert.equal(tickA.placeable, 45);
-      assert.equal(tickA.low, null);
-      assert.equal(tickA.idle, null);
+      const saw = JSON.stringify({ tickA, stuckA, capacity: candA.capacity, failed: failures(rootA) });
+      assert.equal(tickA.placeable, 45, saw);
+      assert.equal(tickA.low, null, saw);
+      assert.equal(tickA.idle, null, saw);
       assert.deepEqual(stuckA.ids, []);
-      assert.equal(candA.capacity.queued, 8);
-      assert.equal(candA.capacity.freeHosts, 2);
-      assert.equal(failures(rootA).length, 0);
+      assert.equal(candA.capacity.queued, 8, saw);
+      assert.equal(candA.capacity.freeHosts, 2, saw);
+      assert.equal(failures(rootA).length, 0, saw);
 
       // Case A2: the cap leaves room for one more, so a tick places some goals and then meets the cap. The rest wait for room, they are
       // not stuck: the next read still counts every one of them as queued.
@@ -161,8 +162,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         for (const op of ['read', 'execution', 'place', 'report']) await runConductorNode(op, d);
       }
       const candB = JSON.parse(readFileSync(join(dirB, 'candidates.json'), 'utf8')) as { capacity: { freeHosts: number } };
-      assert.equal(candB.capacity.freeHosts, 0);
-      assert.equal(failures(rootB).length, 0);
+      assert.equal(candB.capacity.freeHosts, 0, JSON.stringify(candB.capacity));
+      assert.equal(failures(rootB).length, 0, JSON.stringify(failures(rootB)));
 
       // Case C: Downstream placement hold (brain-wait) with placeable >= 40 and verified goals queued
       // alerts the placement owner via fleet-place-stall without filing a false supply-refill failure.
@@ -180,7 +181,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         missionBrain: () => ({ wait: 'codex login missing' }),
         mail: (_k, _from, to, body) => { mailsC.push({ to, body }); return true; },
       };
-      const policyC = { ...policy, yield: { ...policy.yield, explorationShare: 0 } };
+      const policyC = { ...policy, yield: { ...policy.yield, capsuleShare: 0 } }; // 출처: 내부 문서 `SIMKIT` §4 — fixture turns the capsule share off for deterministic placement (was explorationShare)
       for (const [step, min] of [[1, 0], [2, 25]] as const) {
         const d: ConductorDeps = { runId: `run-c-${step}`, dir: dirC, ports: portsC, policy: policyC, now: at(min) };
         await runConductorNode('read', d);
@@ -192,8 +193,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         await runConductorNode('place', d);
         await runConductorNode('report', d);
       }
-      assert.equal(failures(rootC).length, 0);
-      assert.equal(mailsC.some(m => m.to === 'GUARDIAN' && m.body.includes('brain')), true);
+      assert.equal(failures(rootC).length, 0, JSON.stringify(failures(rootC)));
+      assert.equal(mailsC.some(m => m.to === 'GUARDIAN' && m.body.includes('codex login missing')), true, JSON.stringify(mailsC));
 
       // Case D: Idle-placement constraint IS enforced when SUPPLY fails to feed verified goals past 20 minutes.
       const rootD = join(ctx.universeRoot, 'case-d');
@@ -209,7 +210,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         await observeFleet(rootD, dirD, `idle-${step}`, now, 0);
       }
       const idleFailures = failures(rootD);
-      assert.equal(idleFailures.length, 1);
+      assert.equal(idleFailures.length, 1, JSON.stringify(idleFailures));
       assert.equal(idleFailures[0]!.line, 'SUPPLY roster depth or idle placement breach');
       assert.equal(idleFailures[0]!.ref, 'supply-refill');
 
@@ -227,7 +228,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         await observeFleet(rootE, dirE, `low-${step}`, now, 1);
       }
       const depthFailures = failures(rootE);
-      assert.equal(depthFailures.length, 1);
+      assert.equal(depthFailures.length, 1, JSON.stringify(depthFailures));
       assert.equal(depthFailures[0]!.line, 'SUPPLY roster depth or idle placement breach');
       const dbE = openTriggerRegistry(rootE);
       const fires = dbE.query("SELECT reason FROM graph_trigger_fires WHERE graph_id = 'supply-refill'").all() as Array<{ reason: string }>;

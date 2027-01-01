@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-UNTRUSTED-FILES": {
+      "expect": "green",
+      "reason": "The oversized drawing is refused through the document tab with a size-specific sentence; the other security conditions remain unmeasured.",
+      "greenSince": "2027-01-01"
+    },
+    "design/DOCS-UNTRUSTED-FILES-C1": {
+      "expect": "green",
+      "reason": "One shipped-entry list checks all seven hostile files: app-server-only requests, no file script execution, no project-file writes, and a 50 MB drawing refusal that leaves the page responsive.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

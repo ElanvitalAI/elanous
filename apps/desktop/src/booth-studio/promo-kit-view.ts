@@ -4,10 +4,10 @@ import { printPngDensity } from './panel-graphic.js';
 import type { BrandKit } from './brand-kit.js';
 import type { SaveResult } from './downloads.js';
 
-export const promoDialogStyle = 'width:min(1280px,calc(100vw - 48px));max-width:none;max-height:calc(100vh - 48px);border:1px solid #dce2ea;border-radius:16px;padding:22px;box-shadow:0 24px 80px #10182840';
-export const promoHeadingStyle = 'font-size:20px;text-transform:none;letter-spacing:0;color:#1d2433;margin:0 0 18px';
-export const promoLabelStyle = 'display:block;margin-bottom:9px;font-weight:600';
-export const promoInputStyle = 'display:block;width:100%;box-sizing:border-box;margin-top:3px;padding:6px 8px;border:1px solid #cfd7e2;border-radius:6px;font:inherit;font-weight:400';
+export const promoDialogStyle = 'width:min(1280px,calc(100vw - 48px));max-width:none;max-height:calc(100vh - 48px);padding:20px';
+export const promoHeadingStyle = 'margin:0 0 16px';
+export const promoLabelStyle = 'display:grid;gap:4px;margin-bottom:12px';
+export const promoInputStyle = 'width:100%';
 export const promoControlsStyle = 'display:flex;gap:8px;flex-wrap:wrap';
 
 interface Options {
@@ -73,7 +73,9 @@ export function mountPromoKit(options: Options): void {
     dialog.replaceChildren();
     const heading = document.createElement('h2'); heading.textContent = tr('title'); heading.style.cssText = promoHeadingStyle; dialog.append(heading);
     const body = document.createElement('div');
-    body.style.cssText = 'display:grid;grid-template-columns:minmax(200px,240px) minmax(0,1fr);gap:26px;max-height:76vh;overflow:auto';
+    // Without previews there is only the form: no empty half beside it.
+    dialog.style.width = picture ? 'min(1280px,calc(100vw - 48px))' : 'min(440px,calc(100vw - 48px))';
+    body.style.cssText = `display:grid;grid-template-columns:${picture ? 'minmax(200px,260px) ' : ''}minmax(0,1fr);gap:24px;max-height:76vh;overflow:auto;padding:2px`;
     const form = document.createElement('div'); form.className = 'promo-form';
     for (const key of fields) {
       const label = document.createElement('label'); label.className = 'promo-field'; label.style.cssText = promoLabelStyle;
@@ -85,12 +87,13 @@ export function mountPromoKit(options: Options): void {
     const select = document.createElement('select'); select.name = 'style';
     for (const s of styles) { const option = document.createElement('option'); option.value = s; option.textContent = tr(s); option.selected = s === style; select.append(option); }
     select.onchange = () => { style = select.value as PromoStyle; drawPreviews(); options.wake(); console.info('[booth-studio] promo style changed'); };
-    form.append(select);
+    const styleLabel = document.createElement('label'); styleLabel.className = 'promo-field'; styleLabel.style.cssText = promoLabelStyle;
+    styleLabel.append(document.createTextNode(tr('style')), select); form.append(styleLabel);
     const message = document.createElement('p'); message.setAttribute('role', 'status'); message.textContent = statusText(); form.append(message);
     const controls = document.createElement('div'); controls.className = 'promo-controls'; controls.style.cssText = promoControlsStyle;
-    const make = document.createElement('button'); make.textContent = tr('refresh');
+    const make = document.createElement('button'); make.textContent = tr('refresh'); if (!picture) make.className = 'primary';
     make.onclick = () => void refresh();
-    const save = document.createElement('button'); save.textContent = tr('export'); save.disabled = !picture;
+    const save = document.createElement('button'); save.textContent = tr('export'); save.disabled = !picture; if (picture) save.className = 'primary';
     save.onclick = () => void exportAll();
     const close = document.createElement('button'); close.textContent = tr('close'); close.onclick = () => dialog.close();
     controls.append(make, save, close); form.append(controls);
@@ -101,7 +104,7 @@ export function mountPromoKit(options: Options): void {
       const fragment = document.createDocumentFragment();
       try {
         for (const piece of promoPieces()) {
-          const card = document.createElement('div'); card.style.cssText = 'min-width:0;padding:8px;border:1px solid #e4e8ef;border-radius:10px;background:#f8f9fb';
+          const card = document.createElement('div'); card.style.cssText = 'min-width:0;padding:8px;border:1px solid var(--line);border-radius:10px;background:var(--bg)';
           const title = document.createElement('strong'); title.textContent = tr(piece.id); card.append(title);
           const canvas = document.createElement('canvas');
           const ratio = Math.min(1, promoPolicy.layout.preview_max_px / Math.max(piece.widthPx, piece.heightPx));

@@ -19,6 +19,7 @@ import { launchSub, readLeases, subTick } from '../kit/loop-sub/sub-harvest.js';
 import { accountEntries, annotateRoutes, judgeFuel, type FuelRoutes, type UsageSnapshot } from './fuel.js';
 import { credentialEntries, judgeKeys, type CredentialIn, type ExposureIn } from './keys.js';
 import { credentialId, refreshAdvanced, refreshDue, reloginCard, unrefreshedSoon, type KeyCard, type KeyRefreshResult } from '../kit/credential-keeper/index.js';
+import type { WatchedLeases } from '../kit/credential-keeper/lease-watch.js';
 import { duplicateOwnerAccounts, judgeRemoteMirror, ownerAccountName, type OwnerAccount, type RemoteMirrorVerdict, type RemoteProbe } from '../kit/credential-keeper/remote-mirror.js';
 import { diffWorld, hostEntries, readPulseSnapshot, supervisorEntries, writePulseSnapshot, type PulseBudgetKpi, type PulseJobKpi, type SupervisorIn, type WorldChange, type WorldEntry } from './world.js';
 import { gp, guardianDef, type GuardianSub } from './def.js';
@@ -44,7 +45,7 @@ import { handsUnknown } from '../worker/census.js';
 import { debug } from '../debug/log.js';
 import { signatureKey, type AntigenSignature } from '../kit/immune/types.js';
 import { patrolAccounts, spentLeases } from '../kit/immune/account-patrol.js';
-import { convergeEvents, gradeTreatmentRows, loadMemoryPolicy, pruneDormantTreatments, readMemory, readQueueTreatmentEvents, recordMemory, type CaseTreatmentEvent } from '../kit/immune/memory-ledger.js';
+import { convergeEvents, gradeTreatmentRows, loadMemoryPolicy, pruneDormantTreatments, readMemory, readQueueTreatmentEvents, readWithdrawnMemory, recordMemory, type CaseTreatmentEvent } from '../kit/immune/memory-ledger.js';
 
 import { codexHomeMeta, liveCredentials } from '../kit/guardian-pulse/pulse-credentials.js';
 import { liveFuelPhasePorts, liveFuelRoutes } from '../kit/guardian-pulse/pulse-fuel.js';
@@ -71,6 +72,8 @@ export interface PulseDeps {
   hostFacts?(probes: readonly HostProbe[], card: (key: string, body: string) => number | null): number;
   /** HOST-HEALTH-ONE-WRITER-GUARDIAN: this pulse's probes become `world-host-observation` rows and the guardian's one writer of
    *  registry health runs (kit/host-liveness/observations · liveHostHealthTick) · absent = not run (sims). Returns transitions applied. */
+  /** EVENT-RULES: a server got into trouble; the person's own rules may wait for it. */
+  serverAlarms?(before: readonly WorldEntry[], now: readonly WorldEntry[], at: string): void;
   hostHealth?(probes: readonly HostProbe[],
     /** HOST-SELF-HEAL-ACT: the acting pulse's post (the repair ladder's RES hand-off ⊕ OP card) · null = off / shadow → no repair act */
     post?: ((key: string, to: string, body: string) => number | null) | null): number;
@@ -109,6 +112,8 @@ export interface PulseDeps {
   mirrorPush?(host: string): { ok: boolean; line: string };
   /** owner-side `eln secret lease <ENV,…> --to <host> --ttl <h>` (the allow-list decides · values never printed) */
   leaseRenew?(host: string, envNames: readonly string[]): { ok: boolean; line: string };
+  /** LEASE-SPEAKS-BEFORE-IT-ENDS — HQ's own lease ledger for the computers in service, `seen` = read on their own disk this round · null = not read */
+  watchedLeases?(seen: ReadonlySet<string>, renewBeforeH: number): WatchedLeases[] | null;
   /** OWNER-ACCOUNT-DISTINCT — a short hash of the account id in one owner CODEX_HOME (never the id) · null = unknown */
   accountTag?(home: string): string | null;
   /** RES thresholds (YAML/code defaults when missing · LAND-REPAIR-40385-2) */
@@ -281,8 +286,9 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     try {
       const events = d.treatmentEvents();
       const existing = readMemory(d.stateRoot);
+      const withdrawn = readWithdrawnMemory(d.stateRoot);
       const policy = loadMemoryPolicy();
-      const pending = convergeEvents(events, existing);
+      const pending = convergeEvents(events, existing, withdrawn);
       const graded = gradeTreatmentRows(pending, existing, policy, nowMs);
       for (const row of graded) recordMemory(row, d.stateRoot);
       // Idle memories expire even on a quiet pulse. Include this pulse's refreshes first.
@@ -327,6 +333,7 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
   if (body) try { d.hostHealth?.(probes, level !== 'off' && level !== 'shadow' ? (k, to, b) => d.post(k, to, b) : null); } catch { /* the pulse still aggregates */ }
   let world: WorldEntry[] = [...hostEntries(probes, at), ...supervisorEntries(d.supervisors(), d.now), ...annotateRoutes(accountEntries(d.fuelSnapshot(), nowMs, resetWakeMs()), routes), ...credentialEntries(creds, nowMs)];
   const changes = diffWorld(prev?.world ?? [], world, at);
+  if (body) try { d.serverAlarms?.(prev?.world ?? [], world, at); } catch { /* the pulse still aggregates */ }
   if (body && changes.length) mem.appendCase({ at, kind: 'world', subject: `${changes.length} change(s)`, why: changes.slice(0, 8).map(c => `${c.kind}:${c.id} ${c.from ?? '∅'}→${c.to ?? '∅'}`).join(' · '), decidedBy: GUARDIAN_SEAT, supervisedBy: GUARDIAN_SUPERVISOR });
   let kpi: KpiRow[] = prev?.kpi ?? [];
   // HQ-STANDBY-ALWAYS-READY: fold standby HQ host-baseline checks into every pulse (with bounded auto-remediation).
@@ -477,6 +484,13 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     return [...remote.values()].map(v => ({ kind: 'remote-credential', id: v.host, owner: null, status: v.status,
       facts: { mirror: v.mirror, lease: v.lease, why: v.why, missing: v.missing, noConfig: v.noConfig, stale: v.stale, refreshLeak: v.refreshLeak, deadLeases: v.deadLeases, minLeftH: v.minLeftH } }));
   };
+  const watched = (): WatchedLeases[] | null => {
+    const tab = remoteRows(), seen = new Set((tab ?? []).filter(r => r.facts.lease !== 'unknown').map(r => r.id));
+    try { return d.watchedLeases?.(seen, gp('remote_lease_renew_before_h')) ?? null; } catch { return null; }
+  };
+  const leaseRows = (): Row[] | null => watched()?.map(w => ({ kind: 'watched-lease', id: w.host, owner: null, status: w.ended.length ? 'ended' : w.ending.length ? 'ending' : 'ok',
+    facts: { near: w.ending.length ? 'near' : 'none', past: w.ended.length ? 'past' : 'none', deadLeases: w.ending, ended: w.ended, endsAt: w.endsAt,
+      why: [w.ended.length ? `ended: ${w.ended.join(', ')}` : '', w.ending.length ? `ends soon: ${w.ending.join(', ')}` : ''].filter(Boolean).join(' · ') || 'every lease runs' } })) ?? null;
   // ── GUARDIAN-FULL-ELAN sensors (read once per pulse · null = unknown, never «none») ──
   const vmPolicy = (): organs.VmOrgansPolicy => ({ flapWindowMin: gp('vm_flap_window_min'), flapFails: gp('vm_flap_fails'), startFailWindowMin: gp('vm_start_fail_window_min'), drainStaleMin: gp('vm_drain_stale_min') });
   type VmView = { root: string; leases: organs.LeaseLike[]; catalog: organs.CatalogHostLike[]; cloud: ReadonlyMap<string, organs.CloudState> | null; hostRows: Row[] };
@@ -575,6 +589,7 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     if (kind === 'hand-disk-host') return handDiskRows;
     if (kind === 'host-load-host') return reliefRows;
     if (kind === 'remote-credential') return remoteRows();
+    if (kind === 'watched-lease') return leaseRows();
     if (kind === 'owner-account') {
       if (!d.accountTag) return null;
       const tagged = creds.flatMap(c => { const a = ownerAccountName(c.provider); if (!a || !c.home) return []; let tag: string | null; try { tag = d.accountTag!(c.home); } catch { tag = null; } return [{ account: a, tag }]; });
@@ -831,6 +846,11 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
       const names = (row.facts.deadLeases as readonly string[] | undefined) ?? [];
       let r: { ok: boolean; line: string };
       try { r = d.leaseRenew!(row.id, names); } catch (e) { r = { ok: false, line: `lease renew threw (${String(e).slice(0, 80)})` }; }
+      if (row.kind === 'watched-lease') { // proven by HQ's own ledger: this computer's disk is not read
+        const now = watched()?.find(w => w.host === row.id), ok = r.ok && !!now && !now.ending.length;
+        smart?.record({ action: 'lease-renew', target: row.id, kind: 'credential', ok, line: `${names.join(',')} ${r.line.slice(0, 100)}`, why: String(row.facts.why) });
+        return { ok, line: `${names.join(',')} ${r.line.slice(0, 120)}`, log: `lease-renew ${row.id} ${ok ? 'ok' : 'failed'}` };
+      }
       const after = judgeHost(row.id); remote?.set(row.id, after);
       const ok = r.ok && after.lease === 'ok';
       smart?.record({ action: 'lease-renew', target: row.id, kind: 'credential', ok, line: `${names.join(',')} ${r.line.slice(0, 100)}`, why: String(row.facts.why) });
@@ -1476,7 +1496,7 @@ export function runResidentPulse(d: PulseDeps): PulseReport {
     if (targets.length) {
       const signature: AntigenSignature = { zone: 'ledger', antigen: 'dr.readiness', cause: 'blocked', target: 'standby' };
       debug.log('guardian.immune', 'dr-readiness', { signature, targets, observedAt: at });
-      const line = `Immune alert ${signatureKey(signature)} — ${targets.join(', ')}`;
+      const line = `Immune alert ${signatureKey(signature)} — ${targets.join(', ')} · ${at}`;
       return { board: { ...board, lines: [...board.lines, line] }, input: r.input, policy: r.policy, error: null };
     }
     return { board, input: r.input, policy: r.policy, error: null };
@@ -1649,6 +1669,7 @@ export function livePulseDeps(now: Date = new Date(), onlySub?: SubAgentId): Pul
     hostFacts: (probes, card) => (require('../kit/resource-facts/availability-pulse.js') as typeof import('../kit/resource-facts/availability-pulse.js')).liveHostAvailabilityPulse(probes, now, stateRoot, card),
     // HOST-HEALTH-ONE-WRITER-GUARDIAN: the lease probes are observations too (no second ssh) · then the one writer judges every
     // observer's rows (desk push · sweep · self-probe) and writes registry health through writeHost(GUARDIAN) with an Rx row.
+    serverAlarms: (before, world, when) => (require('../event-rules/inside.js') as typeof import('../event-rules/inside.js')).serversLooked(before, world, when),
     hostHealth: (probes, post) => {
       const ob = require('../kit/host-liveness/observations.js') as typeof import('../kit/host-liveness/observations.js');
       // the lease probe rows were already recorded at probe time (recordLeaseProbes · SPOT-RECLAIM-DETECT-LAG)
@@ -1737,6 +1758,7 @@ export function livePulseDeps(now: Date = new Date(), onlySub?: SubAgentId): Pul
     accountTag: (home) => (require('../kit/credential-keeper/remote-mirror.js') as typeof import('../kit/credential-keeper/remote-mirror.js')).codexAccountTag(home),
     remoteHosts: () => (require('../kit/credential-keeper/remote-mirror.js') as typeof import('../kit/credential-keeper/remote-mirror.js')).remoteTabHosts(stateRoot),
     remoteProbe: (host) => (require('../kit/credential-keeper/remote-mirror.js') as typeof import('../kit/credential-keeper/remote-mirror.js')).remoteMirrorProbe(host, gp('remote_cred_probe_timeout_sec')),
+    watchedLeases: (seen, renewBeforeH) => (require('../kit/credential-keeper/lease-watch.js') as typeof import('../kit/credential-keeper/lease-watch.js')).liveWatchedLeases(stateRoot, seen, now.getTime(), renewBeforeH),
     mirrorPush: (host) => {
       const r = require('node:child_process').spawnSync(process.execPath, [process.argv[1]!, 'agent-mission', 'mirror', 'push', host], { encoding: 'utf8', timeout: gp('remote_cred_push_timeout_sec') * 1000 }) as { status: number | null; stdout?: string; stderr?: string };
       const last = `${String(r.stdout ?? '')}\n${String(r.stderr ?? '')}`.trim().split('\n').filter(Boolean).pop() ?? '';
@@ -1854,14 +1876,9 @@ export function livePulseDeps(now: Date = new Date(), onlySub?: SubAgentId): Pul
       });
     },
     machineReview: (probes, post) => {
-      try {
-        const { runMachineReview } = require('../kit/res-organs/idle-capacity.js') as typeof import('../kit/res-organs/idle-capacity.js');
-        runMachineReview(stateRoot, now, probes, post);
-      } catch (e) {
-        debug.log('guardian.machine-review', 'idle-capacity failed', { error: String(e) });
-      }
       const { runMachineReview } = require('../guardian/machine-review.js') as typeof import('../guardian/machine-review.js');
-      runMachineReview(stateRoot, now, probes, { post });
+      const { startDiskLook } = require('../guardian/disk-look.js') as typeof import('../guardian/disk-look.js');
+      runMachineReview(stateRoot, now, probes, { post, lookAtDisks: hosts => startDiskLook(stateRoot, now, hosts) });
     },
     idleCapacity: post => {
       const { runIdleCapacity } = require('../kit/res-organs/idle-capacity.js') as typeof import('../kit/res-organs/idle-capacity.js');

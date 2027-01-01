@@ -49,6 +49,8 @@ export interface PrMeta { readonly head: string | null; readonly files: readonly
 
 export type ReceiptIn = ReceiptFacts;
 export interface CollectorDeps {
+  /** A PR whose facts could not be read (live: one mail per PR and cause, kit/pr-facts/unread-report.ts). A batch goes on without it, but only when somebody is told here; a read for a signature still throws, which defers the cell. */
+  readonly onSourceError?: (pr: number, cause: unknown) => void;
   /** Immutable git reads for main-measured receipts; absent fails closed. */
   readonly mainReceiptBudget?: MainReceiptBudget;
   readonly mainReceiptGit?: import('../git-fs/smart-run.js').GitRun;
@@ -79,7 +81,7 @@ export interface CollectorDeps {
   readonly receiptDelta?: (pr: number, oldHead: string, head: string) => PrFacts['receiptDelta'];
   readonly security: (pr: number, head: string) => string[];
   /** JUD-LOOP-STANDARDS: the review verdict of `head` (the land graph's Terra read · security-4 paths only) · absent = none on file. */
-  readonly contractReview?: (pr: number, head: string, supplies?: readonly SceneCover[], cellScope?: import('../kit/requirement-judge/contract-review.js').ReviewCellScope) => { reviewCoreClear: boolean; securityClear: boolean; reviewLeft?: readonly string[]; reviewCarriedFrom?: string; reviewCarryWhy?: string; reviewSceneAbsent?: readonly string[]; reviewOpenCore?: readonly string[]; reviewEdgeRuled?: PrFacts['reviewEdgeRuled'] };
+  readonly contractReview?: (pr: number, head: string, supplies?: readonly SceneCover[], cellScope?: import('../kit/requirement-judge/contract-review.js').ReviewCellScope) => { reviewCoreClear: boolean; securityClear: boolean; reviewLeft?: readonly string[]; reviewCarriedFrom?: string; reviewCarryWhy?: string; reviewSceneAbsent?: readonly string[]; reviewOpenCore?: readonly string[]; reviewEdgeRuled?: PrFacts['reviewEdgeRuled']; reviewMarkedEdges?: PrFacts['reviewMarkedEdges']; reviewFirstRound?: PrFacts['reviewFirstRound'] };
   readonly terra?: (pr: number, head: string) => { readonly verdict: string } | null;
   readonly cacheDir?: string;
   /** JUDGE-GREEN-PR-BINDING: the release's cells (ids for the «칸»/title/branch match · `source` «PR #N» = registered from it). Absent → every PR unbound. */
@@ -211,8 +213,8 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps, attempt?
     b?.onPr?.({ pr, index: offset + 1, total: order.length });
     if (!d.merged.has(pr)) { out.set(pr, { pr, merged: false, landedHead: null, receipt: null, files: null, securityFindings: [], binding: null }); continue; }
     if (sc && tiers.get(pr) === 'reuse') {
-      const hit = (() => { try { return sc.lookup(pr, d, true, 'collect'); } catch { return undefined; } })();
-      if (hit && !incompleteCover(hit, metaOf(pr))) { out.set(pr, hit); pass.cached++; continue; } // stillValid already matched securityPostLand
+      const hit = (() => { try { return sc.lookup(pr, d, false, 'collect'); } catch { return undefined; } })();
+      if (hit && !!hit.securityPostLand === postLand && !incompleteCover(hit, metaOf(pr))) { out.set(pr, hit); pass.cached++; continue; }
     }
     let meta: PrMeta | undefined = metaOf(pr);
     if (b) {
@@ -411,7 +413,11 @@ export function collectPrFacts(prs: Iterable<number>, d: CollectorDeps, attempt?
       if (hard) withTickBudget(hard, collect);
       else collect();
     } catch (err) {
-      if (!(err instanceof TickBudgetExpired) || !hard) throw err;
+      if (!(err instanceof TickBudgetExpired)) {
+        d.onSourceError?.(pr, err);
+        if (attempt || !d.onSourceError) throw err;   // left out only when somebody hears it
+        out.delete(pr);
+      } else if (!hard) throw err;
       pass.deferred++;
     }
   }

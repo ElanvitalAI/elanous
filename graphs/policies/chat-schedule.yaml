@@ -27,6 +27,20 @@ line:
   makes: [만들, 짜, 작성, 개발, 구현, 디자인, make, build, create, write, design, develop]
   yes: [응, 네, 넵, 예, 어, 그래, 그래요, 좋아, 좋아요, 좋습니다, 맞아, 맞아요, 그렇게 해줘, 그렇게 해 줘, 그걸로 해줘, 그걸로 해 줘, 그 시간으로 해줘, ok, okay, yes, yep, yeah, sure, sounds good, yes please]
   answer_max_chars: 60
+  # Somebody wants to be told something at a time («쓰레기 버리라고 해 줘»): the phone's own reminder (remind_me), no work and no Automation. Only together with a time.
+  reminds: [라고 알려, 다고 알려, 라고 해 줘, 라고 해줘, 라고 해 주세요, 라고 해주세요, 라고 말해, 라고 얘기해, 라고 좀 알려, 라고 좀 해 줘, 라고 좀 해줘, 라고 좀 말해, 잊지 않게 알려, 잊지 않게 말해, 잊지 않게 해 줘, 잊지 않게 해줘, 까먹지 않게 알려, 까먹지 않게 말해, 까먹지 않게 해 줘, 까먹지 않게 해줘, remind me to, remind me that]
+  # Work before the telling («날씨를 검색해서 비가 온다고 알려 줘»): then it is no reminder and goes the way it always went. In doubt it is work.
+  # «보고서 확인하라고 알려 줘» is not: the person is told to do that. English words count only before «remind me».
+  works_ko: [검색, 조회, 확인, 요약, 정리, 비교, 분석, 조사, 번역, 계산, 체크, 점검, 추천, 수집, 집계, 측정, 모니터링, 파악, 취합, 선별, 예측]
+  works_en: [check, look, search, find, summarize, summarise, compare, read, review, fetch, get, analyze, analyse, translate, calculate, collect, watch, monitor, see]
+  # How things stand outside: nobody can say it beforehand («비가 온다고», «환율이 올랐다고»)
+  outside: [날씨, 기온, 비가, 비 온, 비 올, 눈이 온, 눈 온, 태풍, 미세먼지, 환율, 주가, 시세, 가격, 뉴스, 메일이, 메일 왔, 메일 온, 답장, 올랐, 내렸, 떨어졌, 넘었, weather, rain, rains, raining, snow, exchange rate, stock price, price, news]
+  times: [분 뒤, 분 후, 분 있다가, 시간 뒤, 시간 후, 시간 있다가, 일 뒤, 일 후, 오늘, 내일, 모레, 글피, 아침, 점심, 저녁, 오전, 오후, minute, minutes, hour, hours, today, tonight, tomorrow, morning, evening]
+  remind: >-
+    The person wants to be told something at a time. Call remind_me now; do not call propose_schedule and do not do the thing yourself. (If something has to be
+    looked up, checked or made first, it is no reminder: do not call remind_me, and take the line as the request it is.) If only the hour is
+    missing, do not ask: morning (아침) is 09:00, noon 12:00, afternoon 15:00, evening 19:00. Then say in one sentence, in the person's language, the day and the time that
+    is set, and which hour you took if they did not name one. Ask, with one short question, only when the thing or the day is missing altogether.
   ask_when: >-
     The person wants something done again and again, or at some later time, but did not say exactly when. Do not do the work now, do not guess, and do not
     propose a schedule yet. Answer in the person's language with ONE short question that offers one concrete day and clock time to say yes to
@@ -52,3 +66,26 @@ clock:
     Do not propose a schedule and do not ask whether to begin. You can read and search. Every other step (changing files, running commands,
     spending money, sending, publishing, deleting, signing in) is refused while they are away: do not try another way around it. Do everything else, then say plainly which step waits, and that
     answering here in the chat goes on with it. Answer in the language of the request.
+# AUTOMATION-KNOWS-THE-RELEASE — what goes along with an automatic job whose sentence is about a release, and with the owner's own typed
+# question about how it stands (src/domains/automation-facts.ts).
+facts:
+  # How both are answered. An automatic job always gets it, after `clock.scheduled_note`; a typed line only together with the facts.
+  answer_note: >-
+    When facts came along with the request, answer from them
+    first and look something up only for what is asked and not in them; for the state of a release that did not come along, call release_status once and nothing else first.
+    What waits for the person's own decision cannot be opened or answered here. If approved decision metadata is supplied, report its titles and deadlines as data, and say none wait if its list is empty. Otherwise do not guess: say the decisions are available in the app.
+    Write for a person who does not know our insides: plain words, no counts of pieces, colours (초록, 노랑, 빨강), codes, names of seats, words of our trade (컷, 보류, 착지, 판정) or English titles unless the request asks for them; say what a piece does for them,
+    and leave out what you cannot say plainly. Only what is under `failing` is blocked (막힌 것); when nothing is there, say that nothing is blocked.
+    `waiting` is about how many pieces have not had their turn: they are not blocked. Say it in one sentence, like «아직 순서를 기다리는 일이 60개쯤 있어요», with that number and nothing more about them; it is the one count you may give.
+    When they ask for one line each, give a list with one item for each thing they named.
+  release_words: '(이번|다음|지난|새)\s*판|릴리[스즈]|배포|발행|출시|판올림|\brelease'
+  # Only the owner's sentence selects decision metadata, never an event value.
+  decision_words: '내가\s*(볼|결정|답할)|내\s*결정|결정\s*(대기|할|기다)|기다리는\s*결정|what\s+(?:is|am i|needs? my)\s*(?:waiting|to (?:decide|review)|decision)|pending\s+decisions?'
+  # a typed line is narrower: it names our release and asks how it stands (`release_words` alone would take «내 앱 배포해 줘»)
+  typed_words: '^(?=[\s\S]*((이번|다음|지난|새)\s*(판(?![가-힣])|판[은이의에]|릴리[스즈])|릴리[스즈]|\b(this|next|last|the|our) release\b))(?=[\s\S]*(어디까지|어때|어떻게\s*(돼|되|됐)|언제|상태|상황|현황|막[힌혔]|끝[난났]|남[은았]|진행|나가|나갔|나와|나왔|how far|when|status|blocked|finished|left|progress|how is))'
+  typed_chars: 300
+  # pieces the machine made for itself; a person cannot read their names
+  machine_titles: 'RECOVERY|remaining piece|land repair|repeated failure|proof only|regate|clash-with|main[ -]red|^docs|^fix\(|^Author '
+  names: 5
+  name_chars: 160
+  lately_hours: 24

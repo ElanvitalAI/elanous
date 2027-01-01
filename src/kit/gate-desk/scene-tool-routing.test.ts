@@ -33,6 +33,9 @@ test('the desk of an installed program, a folder without git, reads the commit f
     const hq = join(root, 'hq'), installed = join(root, 'installed'), dir = join(hq, 'src/ux-sim/worlds/packs/sample');
     mkdirSync(dir, { recursive: true }); mkdirSync(installed);
     writeFileSync(join(dir, 'scene.yaml'), 'schema: 1\nworld: sample\nscenarios:\n  - id: SCENE\n    module: src/ux-sim/sim-world/sample/scene.ts\n    tools: [typst]\n');
+    const other = join(hq, 'src/ux-sim/worlds/packs/other');
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, 'scene.yaml'), 'schema: 1\nworld: other\nscenarios:\n  - id: OTHER\n    module: src/ux-sim/sim-world/other/scene.ts\n    tools: [pwsh]\n');
     const git = (...args: string[]): string => {
       const r = Bun.spawnSync(['git', '-C', hq, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args]);
       expect(r.exitCode).toBe(0);
@@ -41,7 +44,12 @@ test('the desk of an installed program, a folder without git, reads the commit f
     git('init', '-q'); git('add', '.'); git('commit', '-qm', 'scene');
     const job = { params: { world: 'sample', scene: 'SCENE', head: git('rev-parse', 'HEAD') } };
     expect(() => headSceneTools(installed)(job)).toThrow('PR head scene registry unavailable');
-    expect(headSceneTools(headRepo(installed, hq))(job)).toEqual(['typst']);
+    const resolve = headSceneTools(headRepo(installed, hq));
+    expect(resolve(job)).toEqual(['typst']);
+    expect(resolve({ params: { ...job.params, world: 'other', scene: 'OTHER' } })).toEqual(['pwsh']);
+    expect(resolve(job)).toEqual(['typst']);
+    expect(() => resolve({ params: { ...job.params, world: '../other' } })).toThrow();
+    expect(() => resolve({ params: { ...job.params, world: 'missing' } })).toThrow();
     expect(headRepo(hq, installed)).toBe(hq); // a checkout reads its own commits
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

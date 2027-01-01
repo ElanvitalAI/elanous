@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WINGRID-SENTENCE-TO-MANY-HAS-A-LIMIT
+    module: src/ux-sim/sim-world/desktop/wingrid-bounded-multi-target.ts

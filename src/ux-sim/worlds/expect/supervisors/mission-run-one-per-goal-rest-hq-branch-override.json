@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/MISSION-RUN-ONE-PER-GOAL-REST-HQ-BRANCH-OVERRIDE": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "Partial evidence only: unknown local locks refuse a duplicate; HQ branch and override remain unimplemented."
+    }
+  }
+}

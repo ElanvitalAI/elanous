@@ -5,39 +5,48 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { loadSweepBudgetMs } from '../land-graph/auto-cell.js';
 import type { DoneWhen, MergedPr, SweepDeps } from '../land-graph/main-cell-link.js';
+import { brought, gitIn, landedWithScenes } from '../land-graph/landed-scenes.js';
 import { ownAutoRows, WAITING_ROWS } from '../land-graph/auto-cell-rows.js';
 
-interface GhMerged { number: number; title: string; body?: string; headRefName?: string; headRefOid?: string; mergedAt: string; files?: Array<{ path: string }>; author?: { login?: string } }
+interface GhMerged { number: number; title: string; body?: string; headRefName?: string; headRefOid?: string; mergedAt: string; files?: Array<{ path: string }>; mergeCommit?: { oid?: string } | null; author?: { login?: string } }
 
-export function liveSweepDeps(stateRoot: string, o: { dry?: boolean; since?: string } = {}): SweepDeps {
+export function liveSweepDeps(stateRoot: string, o: { dry?: boolean; since?: string; byScene?: number; only?: readonly string[] } = {}): SweepDeps {
   /* eslint-disable @typescript-eslint/no-require-imports */
   const { ghInvocation, resolveLandRepo } = require('../cli/land-graph-cli.js') as typeof import('../cli/land-graph-cli.js');
   const { readBoardPointer } = require('../ops-dashboard/current-version.js') as typeof import('../ops-dashboard/current-version.js');
   const { listChecklist } = require('../release-loop/checklist.js') as typeof import('../release-loop/checklist.js');
   /* eslint-enable @typescript-eslint/no-require-imports */
-  const repo = resolveLandRepo({ defaultRoot: join(homedir(), 'elanous-hq', 'repo.git') });
+  const hqRepo = join(homedir(), 'elanous-hq', 'repo.git');
+  const repo = resolveLandRepo({ defaultRoot: hqRepo });
   // CELL-LINK-SWEEP-BUDGET (12-10): ONE judge-butler context per sweep (a context = 144 s · 2.3 GB on 12-10) — it was built per
   // attached cell, so a 100-merge window never finished inside the 45-min land tick. The cell's evidence is re-read fresh
   // (listChecklist · ~30 ms) so the just-attached #PR counts in the verdict.
+  let made = new Map<string, string>();
+  const git = gitIn(hqRepo);
   let ctx: ReturnType<typeof import('../judge-butler/live.js').liveContext> | null = null;
   let contextAttempted = false;
   const budgetMs = loadSweepBudgetMs();
   return {
-    now: () => new Date(), stateRoot, ...(budgetMs ? { budgetMs } : {}), ...(o.dry ? { dry: true } : {}), ...(o.since ? { since: o.since } : {}),
+    now: () => new Date(), stateRoot, ...(budgetMs && o.byScene === undefined ? { budgetMs } : {}), ...(o.dry ? { dry: true } : {}), ...(o.since ? { since: o.since } : {}), ...(o.byScene !== undefined ? { byScene: o.byScene } : {}), ...(o.only ? { only: o.only } : {}),
     listMerged(since) {
+      if (o.byScene !== undefined) return landedWithScenes(git, since);
       const inv = ghInvocation(['pr', 'list', '--state', 'merged', '--base', 'main', '--search', `merged:>=${since.slice(0, 19)}Z`, '--limit', '200',
-        '--json', 'number,title,body,headRefName,headRefOid,mergedAt,files,author'], repo);
+        '--json', 'number,title,body,headRefName,headRefOid,mergedAt,mergeCommit,files,author'], repo);
       const r = spawnSync(process.env.LAND_GRAPH_GH ?? 'gh', inv.args, { encoding: 'utf8', timeout: 90_000, maxBuffer: 64 * 1024 * 1024, ...(inv.cwd ? { cwd: inv.cwd } : {}) });
       if (r.status !== 0) throw new Error(`gh pr list exit ${r.status}: ${(r.stderr ?? '').trim().slice(0, 160)}`);
-      return (JSON.parse(r.stdout) as GhMerged[]).map((p): MergedPr => ({
+      const merged = JSON.parse(r.stdout) as GhMerged[];
+      const scenes = brought(git, merged.map(p => ({ commit: p.mergeCommit?.oid ?? '', files: (p.files ?? []).map(f => f.path) })));
+      return merged.map((p, n): MergedPr => ({
         number: p.number, head: p.headRefOid ?? '', base: 'main', draft: false, state: 'MERGED', title: p.title, author: p.author?.login ?? '',
-        files: (p.files ?? []).map(f => f.path), body: p.body ?? '', mergedAt: p.mergedAt, ...(p.headRefName ? { headRef: p.headRefName } : {}),
+        files: (p.files ?? []).map(f => f.path), body: p.body ?? '', mergedAt: p.mergedAt, scenes: scenes[n]!, ...(p.headRefName ? { headRef: p.headRefName } : {}),
       }));
     },
     checklist() {
-      const version = readBoardPointer();
-      return version ? { version, items: listChecklist(version).items } : null;
+      const version = readBoardPointer(), items = version ? listChecklist(version).items : [];
+      made = (require('../release-loop/feature-store.js') as typeof import('../release-loop/feature-store.js')).cellsMadeAt(items.map(i => i.id)); // eslint-disable-line @typescript-eslint/no-require-imports
+      return version ? { version, items } : null;
     },
+    madeAt: id => made.get(id),
     attach(version, cell, pr) {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       const features = require('../release-loop/feature-store.js') as typeof import('../release-loop/feature-store.js');
@@ -54,7 +63,7 @@ export function liveSweepDeps(stateRoot: string, o: { dry?: boolean; since?: str
         addItem(version, {
           ...input,
           doneProof: input.doneProof ?? { universe: 'ops-synthetic', command: `eln work who ${input.id}` },
-          origin: { by: 'generator', generator: 'land-graph', purpose: 'work' },
+          origin: { by: 'generator', generator: 'cell-link', purpose: 'work' },
         });
       } finally { if (prev === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = prev; }
     },

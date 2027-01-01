@@ -89,7 +89,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         store.close();
       }
 
-      await closeFailure(row.id, 'test green synthetic-seat-tab-stalled', root, now + 2);
+      // A pull request that is not this row's own repair closes it only with a reason, and the reason stays in the proof.
+      await assert.rejects(closeFailure(row.id, 'PR merged #42', root, now + 2), /--reason/);
+      await closeFailure(row.id, 'PR merged #42', root, now + 2, { reason: 'The repair landed there', pr: number => ({ number, state: 'MERGED', mergedAt: '2026-12-21T00:00:00Z', body: '' }) });
       const registeredAfterClose: string[] = [];
       await sweepFailures(root, now + 3, {
         brain: async () => { classified++; return 'P0 long STRUCTURAL'; },
@@ -99,7 +101,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const closed = failures(root).find(r => r.id === row.id)!;
       assert.equal(closed.status, 'closed');
       assert.equal(closed.owner, 'RUN-DOCTOR');
-      assert.equal(closed.proof, 'test green synthetic-seat-tab-stalled');
+      assert.equal(closed.proof, 'PR merged #42 · reason: The repair landed there');
 
       ctx.recorder.event('seat-tab-stalled-routed', {
         owner: row.owner,

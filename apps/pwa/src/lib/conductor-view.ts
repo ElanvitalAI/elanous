@@ -134,12 +134,15 @@ export function conductorSuggest(context: ConductorContext, t: Words): { id: str
   return pick ? { id: pick.id, label: `${pick.body} · ${t(stateWord(pick.state))}` } : null;
 }
 
-/** `cells.send` — one write per chosen open cell (duplicates and unknown ids dropped), the line ended by Enter. */
-export function planCellsSend(context: ConductorContext, ids: readonly string[], line: string): Array<{ terminalId: string; data: string }> {
+/** What a terminal answered to a line of the app (`terminal/line`, src/terminal-hand/write-line.ts). */
+export interface LineAnswer { readonly state: 'sent' | 'held' | 'unsure'; readonly why?: string }
+
+/** `cells.send` — one line per chosen open cell (duplicates and unknown ids dropped); the service looks before it writes and presses Enter itself. */
+export function planCellsSend(context: ConductorContext, ids: readonly string[], line: string): Array<{ terminalId: string; body: string; line: string }> {
   const text = line.trim();
   if (!text) return [];
   const wanted = new Set(ids);
-  return context.rows.filter((row) => wanted.has(row.id)).map((row) => ({ terminalId: row.terminalId, data: `${text}\r` }));
+  return context.rows.filter((row) => wanted.has(row.id)).map((row) => ({ terminalId: row.terminalId, body: row.body, line: text }));
 }
 
 /** The tools are on only in the conductor view with at least one terminal cell. */

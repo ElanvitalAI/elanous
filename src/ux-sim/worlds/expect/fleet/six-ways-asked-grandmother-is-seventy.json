@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-ASKED-GRANDMOTHER-IS-SEVENTY": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "A scripted comparison exercises the shipped entry and sequential handoffs. The live subscription result remains unmeasured."
+    }
+  }
+}

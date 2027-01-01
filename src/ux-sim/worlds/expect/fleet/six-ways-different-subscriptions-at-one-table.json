@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-DIFFERENT-SUBSCRIPTIONS-AT-ONE-TABLE": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The chat entry prefers a different maker using the subscription picker and reports when views share one maker."
+    }
+  }
+}

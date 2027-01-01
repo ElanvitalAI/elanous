@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BODY-EDIT-THEN-SEARCH-GOES-ON": {
+      "expect": "green",
+      "reason": "Bodies may search after edits or failures while chat safeguards and caller limits remain.",
+      "greenSince": "2026-12-24 BODY-EDIT-THEN-SEARCH-GOES-ON"
+    }
+  }
+}

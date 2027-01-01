@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: KEEP-A-SHARED-TEXT-AS-MY-TEXT
+    module: src/ux-sim/sim-world/nexus/keep-a-shared-text-as-my-text.ts

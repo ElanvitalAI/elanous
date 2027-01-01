@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-TRAIN-STALLED-2612261343": {
+      "expect": "green",
+      "reason": "Partial synthetic replay: WATCH observes and wakes on 15 minutes without landings; a pending check rests while another car lands, then expires and retries.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

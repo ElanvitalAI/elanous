@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: LIGHT-BODY-TRIES-AGAIN
+    module: src/ux-sim/sim-world/fleet/LIGHT-BODY-TRIES-AGAIN.ts

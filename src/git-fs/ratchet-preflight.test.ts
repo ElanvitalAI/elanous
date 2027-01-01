@@ -208,6 +208,27 @@ describe('runPushRatchetPreflight', () => {
         fixture.cleanup();
       }
     });
+
+    test('reloads tree-local ratchet dependencies between calls', () => {
+      const fixture = createTempGitRepo({
+        branch: 'feat/tree-host-rules-with-dependency',
+        commits: [{
+          message: trailerMsg('tree host rules with dependency'),
+          files: {
+            'scripts/ratchets/host-literals-new.ts': "import { enabled } from './host-rule-dependency.js';\nexport const exempt = () => true;\nexport const newHostLiterals = () => enabled ? [] : [{ file: 'src/bad-host.ts', line: 1, text: 'mba' }];\n",
+            'scripts/ratchets/host-rule-dependency.ts': 'export const enabled = false;\n',
+            'src/bad-host.ts': "export const target = 'mba';\n",
+          },
+        }],
+      });
+      try {
+        expect(runPushRatchetPreflight(fixture.repo).violations).toEqual(['[host] src/bad-host.ts: 1']);
+        writeFileSync(join(fixture.repo, 'scripts/ratchets/host-rule-dependency.ts'), 'export const enabled = true;\n');
+        expect(runPushRatchetPreflight(fixture.repo).violations).toEqual([]);
+      } finally {
+        fixture.cleanup();
+      }
+    });
   });
 });
 

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-61579-PROOF": {
+      "expect": "green",
+      "reason": "Repeated saved cuts retain individual reasons and checkpoints, including legacy records.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

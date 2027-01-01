@@ -5,6 +5,7 @@
 // Rule 14 (OPS-RULES §14): absent (no table) → throw; malformed (foreign key, duplicate key, bad row) → throw.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { parseSimWorldExpectTable } from './expect.js';
 import type { SimWorldExpectEntry, SimWorldExpectTable } from './types.js';
 import { discoverSimWorldIds } from './world-registry.js';
@@ -55,10 +56,20 @@ function jsonErrorLine(text: string): number {
   return text.slice(0, i).split('\n').length;
 }
 
-function readExpectFile(file: string, knownWorlds: ReadonlySet<string>): SimWorldExpectTable {
+type LoadedExpectFile = {
+  table: SimWorldExpectTable;
+  duplicateOf?: string;
+};
+
+function readExpectFile(file: string, knownWorlds: ReadonlySet<string>): LoadedExpectFile {
   const text = readFileSync(file, 'utf8');
   try {
-    return parseSimWorldExpectTable(text, { knownWorlds });
+    const table = parseSimWorldExpectTable(text, { knownWorlds });
+    const raw = JSON.parse(text) as { duplicateOf?: unknown };
+    if (raw.duplicateOf !== undefined && (typeof raw.duplicateOf !== 'string' || !raw.duplicateOf.trim())) {
+      throw new Error('sim-world expect duplicateOf must be a non-empty source label');
+    }
+    return { table, ...(raw.duplicateOf === undefined ? {} : { duplicateOf: raw.duplicateOf }) };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const position = /position (\d+)/u.exec(message);
@@ -73,7 +84,7 @@ function readExpectFile(file: string, knownWorlds: ReadonlySet<string>): SimWorl
 export function readSimWorldExpectTable(legacyFile: string): SimWorldExpectTable {
   const worldsDir = dirname(legacyFile);
   const knownWorlds = new Set<string>([...discoverSimWorldIds(), ...discoverSimWorldIds(worldsDir)]);
-  if (existsSync(legacyFile)) return readExpectFile(legacyFile, knownWorlds);
+  if (existsSync(legacyFile)) return readExpectFile(legacyFile, knownWorlds).table;
   const fragmentDir = join(worldsDir, 'expect');
   if (!existsSync(fragmentDir)) throw new Error(`sim-world expect table not found: ${legacyFile} (and no ${fragmentDir} fragments)`);
   const dirEntries = readdirSync(fragmentDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
@@ -82,9 +93,11 @@ export function readSimWorldExpectTable(legacyFile: string): SimWorldExpectTable
   if (jsonFiles.length === 0 && shardDirs.length === 0) throw new Error(`sim-world expect fragment dir is empty: ${fragmentDir}`);
   const entries: Record<string, SimWorldExpectEntry> = {};
   const sourceByKey = new Map<string, string>();
+  const duplicateOfBySource = new Map<string, string>();
   const mergeFile = (world: string, label: string, filePath: string, requireNonEmpty: boolean): void => {
-    const table = readExpectFile(filePath, knownWorlds);
-    const rows = Object.entries(table.entries);
+    const loaded = readExpectFile(filePath, knownWorlds);
+    const rows = Object.entries(loaded.table.entries);
+    if (loaded.duplicateOf) duplicateOfBySource.set(label, loaded.duplicateOf);
     if (requireNonEmpty && rows.length === 0) throw new Error(`sim-world expect shard is empty: ${filePath}`);
     for (const [key, row] of rows) {
       // A case-only filename alias can be left by a main/PR merge on case-sensitive filesystems.
@@ -92,6 +105,8 @@ export function readSimWorldExpectTable(legacyFile: string): SimWorldExpectTable
       // unrelated shards (Rule 14).
       const prior = sourceByKey.get(key);
       if (prior) {
+        const declaredAlias = loaded.duplicateOf === prior || duplicateOfBySource.get(prior) === label;
+        if (declaredAlias && isDeepStrictEqual(entries[key], row)) continue;
         if (prior.toLowerCase() !== label.toLowerCase()) {
           throw new Error(`sim-world expect key duplicated across fragments: ${key}`);
         }

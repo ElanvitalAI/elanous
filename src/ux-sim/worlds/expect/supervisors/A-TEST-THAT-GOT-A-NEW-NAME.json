@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-TEST-THAT-GOT-A-NEW-NAME": {
+      "expect": "green",
+      "greenSince": "A-TEST-THAT-GOT-A-NEW-NAME",
+      "reason": "A repair cell whose test a landing renamed ends as done with that landing as its proof, when two conversations and git agree."
+    }
+  }
+}

@@ -41,7 +41,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const relay = Bun.serve({ port: 0, hostname: '127.0.0.1', async fetch(req) { // not-policy: any free port
       const raw = await req.text(), told = /lost 1 added line\(s\): alpha author beta/u.test(raw);
       const { backend } = JSON.parse(raw) as { backend: string };
-      if (/You decide one thing/u.test(raw)) return new Response([{ admitted: { backend } }, { event: { type: 'text', delta: 'KEPT' } }, { done: true }].map(f => JSON.stringify(f)).join('\n') + '\n', { headers: { 'content-type': 'application/x-ndjson' } }); // the second reading
+      if (/Reply with one line: KEPT, or LOST/u.test(raw)) return new Response([{ admitted: { backend } }, { event: { type: 'text', delta: 'KEPT' } }, { done: true }].map(f => JSON.stringify(f)).join('\n') + '\n', { headers: { 'content-type': 'application/x-ndjson' } }); // the second reading
       asked.push(told ? `${backend} told` : backend);
       // CLASH-REMOVED-LINE-REWRITTEN: the branch's longer list stays until the brain hears that main took the list out
       if (/fixed list of names/u.test(raw)) { const heard = /keeps a rewritten form/u.test(raw); asked[asked.length - 1] = heard ? `${backend} heard` : backend; return new Response([{ admitted: { backend } }, { event: { type: 'text', delta: heard ? 'read every name from the table\n' : 'fixed list of names one two three\nread every name from the table\n' } }, { done: true }].map(f => JSON.stringify(f)).join('\n') + '\n', { headers: { 'content-type': 'application/x-ndjson' } }); }
@@ -101,7 +101,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       table(['SOME-CELL']);
       assert.equal(lane().targets.length, 1, 'the run ended: the pull request is free again');
 
-      // three refusals of one head end its turn
+      // two refusals of one head end its turn
       const moves = join(root, 'land-graph', 'head-moves.jsonl'); let now = world.now;
       const last = () => JSON.parse(readFileSync(moves, 'utf8').trim().split('\n').at(-1)!) as { event: string; why?: string };
       for (let i = 0; i < 5; i++) { // not-policy: more ticks than tries
@@ -110,14 +110,14 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         if (row.event === 'submitted') writeFileSync(moves, `${readFileSync(moves, 'utf8')}${JSON.stringify({ ...row, event: 'retry', why: 'revert-guard', at: now })}\n`);
         now += DAY;
       }
-      assert.deepEqual(sent, [3, 3, 3]); // not-policy: the shipped number of tries
+      assert.deepEqual(sent, [3, 3]); // not-policy: the shipped number of tries
       assert.equal(last().event, 'clash');
-      assert.match(last().why ?? '', /given up after 3 tries: revert-guard/u);
-      // CLASH-LIMIT-IS-NOT-A-TRY: one of the three had lost a brain to its plan's limit, so the head comes back and has one try left
+      assert.match(last().why ?? '', /given up after 2 tries: revert-guard/u);
+      // CLASH-LIMIT-IS-NOT-A-TRY: one of the two had lost a brain to its plan's limit, so the head comes back and has one try left
       let marked = false;
       writeFileSync(moves, readFileSync(moves, 'utf8').split('\n').map(l => { if (marked || !l.includes('"retry"')) return l; marked = true; return JSON.stringify({ ...JSON.parse(l), said: 'LLM could not resolve: src/a.ts (door=brain relay payer-at-cap: payer agy is at its cap · hard=not-kept)' }); }).join('\n'));
       for (let i = 0; i < 4; i++) { tick(now); const row = last(); if (row.event === 'submitted') writeFileSync(moves, `${readFileSync(moves, 'utf8')}${JSON.stringify({ ...row, event: 'retry', why: 'revert-guard', at: now })}\n`); now += DAY; } // not-policy: more ticks than tries
-      assert.deepEqual([sent.length, last().event], [4, 'clash'], 'one more try, then its turn is over'); // not-policy: the shipped tries and the one given back
+      assert.deepEqual([sent.length, last().event], [3, 'clash'], 'one more try, then its turn is over'); // not-policy: the shipped tries and the one given back
 
       // the tests of a repair borrow the packages of this checkout and give them back
       const repo = join(state, 'repo'), wt = join(state, 'wt'); mkdirSync(join(repo, 'node_modules', 'lent'), { recursive: true }); mkdirSync(wt, { recursive: true });

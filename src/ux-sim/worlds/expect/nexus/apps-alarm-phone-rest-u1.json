@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-ALARM-PHONE-REST-U1": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Two stops of one app and a failed job stay two notices with the app's name and both acts; the phone is told of both."
+    }
+  }
+}

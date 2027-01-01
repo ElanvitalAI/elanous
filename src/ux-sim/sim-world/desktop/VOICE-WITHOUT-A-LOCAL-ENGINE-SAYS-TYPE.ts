@@ -21,8 +21,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     try {
       Object.defineProperty(globalThis, 'IS_REACT_ACT_ENVIRONMENT', { configurable: true, value: true });
       let requests = 0;
-      const refuseNetwork = async () => { requests++; throw new Error('unexpected network'); };
-      globalThis.fetch = Object.assign(refuseNetwork, { preconnect: () => { requests++; throw new Error('unexpected network'); } });
+      globalThis.fetch = Object.assign(
+        async (..._args: Parameters<typeof fetch>): Promise<Response> => { requests++; throw new Error('unexpected network'); },
+        { preconnect: (..._args: Parameters<typeof fetch.preconnect>): void => { requests++; throw new Error('unexpected network'); } },
+      );
       for (const [language, message] of [
         ['en-US', 'On-device speech recognition is unavailable. Type the task instead.'],
         ['ko-KR', '이 기기에서 음성 인식을 사용할 수 없습니다. 대신 작업을 입력해 주세요.'],
@@ -77,7 +79,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         createElement(ChatInput, { onSubmit: () => { throw new Error('unexpected chat'); } }))); });
       await act(async () => { tree!.root.findByType(KoreanDictation).findByType('button').props.onClick(); });
       const statuses = tree!.root.findAllByProps({ role: 'status' }).map((node: { children: unknown[] }) => node.children.join(''));
-      assert(statuses.includes('Microphone access was denied.'));
+      assert(statuses.includes('마이크 사용이 허락되지 않았습니다.'));
       assert(!statuses.some((s: string) => s.includes('음성 인식을 사용할 수 없습니다')));
       assert.equal(requests, 0);
       ctx.recorder.event('chat.microphone-refused', { requests });

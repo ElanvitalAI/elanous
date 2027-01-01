@@ -5,6 +5,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useWords } from '@/lib/screen-words';
+import { SELECT_CLASS, SettingsCard } from './SettingsCard';
+import { PlainError } from '@/components/shell/PlainError';
+import { Input } from '@/components/ui/input';
 import { useUnsavedEdit } from '@/lib/unsaved-edit';
 
 import { Button } from '@/components/ui/button';
@@ -28,6 +31,7 @@ interface EditState {
 }
 
 export function PersonaEditor() {
+  const t = useWords();
   const client = useOptionalNexusClient();
   const [mounted, setMounted] = useState(false);
   const [load, setLoad] = useState<LoadState>({ status: 'idle' });
@@ -72,7 +76,7 @@ export function PersonaEditor() {
     setCreated(null);
     try {
       const res = await client.createPersona({ preset, name: name.trim() });
-      setCreated(`${res.persona.displayName} 인격이 생성되었습니다.`);
+      setCreated(res.persona.displayName);
       setName('');
       await refresh(true);
     } catch (err) {
@@ -145,78 +149,58 @@ export function PersonaEditor() {
     <section
       id="personas"
       data-testid="persona-card"
-      className="space-y-3 rounded border border-border bg-card p-4"
+      className="space-y-4 border-t border-border pt-4"
     >
-      <header className="flex items-center justify-between gap-2">
-        <div>
-          <h2 className="text-sm font-semibold">Personas</h2>
-          <p className="text-xs text-muted-foreground">
-            프리셋으로 인격을 만들고 이름, 설명, 시스템 프롬프트를 편집합니다.
-          </p>
-        </div>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => { void refresh(); }}
-          disabled={load.status === 'loading'}
-        >
-          Refresh
-        </Button>
+      <header className="flex items-center justify-between gap-4">
+        <h2 className="text-sm font-semibold">{t('All bots in detail')}</h2>
+        <Button variant="outline" onClick={() => { void refresh(); }} disabled={load.status === 'loading'}>{t('Refresh')}</Button>
       </header>
 
       <form
-        className="flex flex-wrap items-end gap-2"
+        className="flex flex-wrap items-end gap-3"
         onSubmit={(e) => { e.preventDefault(); void handleCreate(); }}
       >
-        <label className="flex min-w-36 flex-1 flex-col gap-1 text-xs" htmlFor="persona-preset">
-          프리셋
+        <label className="flex min-w-36 flex-1 flex-col gap-1 text-xs font-medium" htmlFor="persona-preset">
+          {t('Character to start from')}
           <select
             id="persona-preset"
             value={preset}
             onChange={(e) => { setPreset(e.target.value); setCreateError(null); setCreated(null); }}
             disabled={creating}
-            className="rounded border border-input bg-background px-2.5 py-1.5"
+            className={SELECT_CLASS}
           >
-            <option value="">프리셋 선택</option>
+            <option value="">{t('Choose a character')}</option>
             {presets.map((entry) => (
               <option key={entry.personaId} value={entry.personaId}>{entry.displayName}</option>
             ))}
           </select>
         </label>
-        <label className="flex min-w-36 flex-1 flex-col gap-1 text-xs" htmlFor="persona-new-name">
-          이름
-          <input
+        <label className="flex min-w-36 flex-1 flex-col gap-1 text-xs font-medium" htmlFor="persona-new-name">
+          {t('Name of the new bot')}
+          <Input
             id="persona-new-name"
             value={name}
             onChange={(e) => { setName(e.target.value); setCreateError(null); setCreated(null); }}
             disabled={creating}
-            placeholder="새 인격 이름"
-            className="rounded border border-input bg-background px-2.5 py-1.5"
           />
         </label>
-        <Button type="submit" size="sm" disabled={!preset || !name.trim() || creating}>
-          {creating ? '생성중…' : '인격 만들기'}
+        <Button type="submit" variant="outline" disabled={!preset || !name.trim() || creating}>
+          {creating ? t('Making…') : t('Make this bot')}
         </Button>
       </form>
-      {presetError ? <p role="alert" className="text-xs text-destructive">프리셋 로드 실패: {presetError}</p> : null}
-      {createError ? <p role="alert" className="text-xs text-destructive">인격 생성 실패: {createError}</p> : null}
-      {created ? <p role="status" className="text-xs text-green-700 dark:text-green-400">{created}</p> : null}
-      {reloadError ? <p role="alert" className="text-xs text-destructive">인격 목록 새로고침 실패: {reloadError}</p> : null}
+      {presetError ? <PlainError raw={presetError}>{t('The characters to start from could not be read. Press Refresh.')}</PlainError> : null}
+      {createError ? <PlainError raw={createError}>{t('The bot could not be made. Try again in a moment.')}</PlainError> : null}
+      {created ? <p role="status" className="text-sm text-muted-foreground">{t('{name} is ready.', { name: created })}</p> : null}
+      {reloadError ? <PlainError raw={reloadError}>{t('The list could not be read again. Press Refresh.')}</PlainError> : null}
 
       {load.status === 'idle' || load.status === 'loading' ? (
-        <p className="text-xs text-muted-foreground">Loading personas…</p>
+        <p className="text-sm text-muted-foreground">{t('Loading…')}</p>
       ) : null}
 
-      {load.status === 'error' ? (
-        <p className="text-xs text-destructive">
-          persona 로드 실패: {load.message}
-        </p>
-      ) : null}
+      {load.status === 'error' ? <PlainError raw={load.message}>{t('The bots could not be read. Press Refresh.')}</PlainError> : null}
 
       {load.status === 'ok' && load.personas.length === 0 ? (
-        <p className="text-xs text-muted-foreground">
-          아직 인격이 없습니다. 위에서 프리셋을 골라 새 인격을 만드세요.
-        </p>
+        <p className="text-sm text-muted-foreground">{t('No bots yet. Choose a character above and give it a name.')}</p>
       ) : null}
 
       {load.status === 'ok' && load.personas.length > 0 ? (
@@ -232,19 +216,6 @@ export function PersonaEditor() {
           ))}
         </ul>
       ) : null}
-
-      <p className="text-[10px] text-muted-foreground">
-        Note: ⚗ Auto describer 와 orchestrator routing 은{' '}
-        <a
-          href="https://github.com/joosung80/elanous-agent/blob/main/docs/research/RESEARCH-hermes-pr27572-triage-orchestrator-deferred-2026-05-19.md"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="underline"
-        >
-          Hermes PR #27572 research
-        </a>{' '}
-        채택 시 활성화 예정.
-      </p>
     </section>
   );
 }
@@ -267,102 +238,89 @@ function PersonaRow({ persona, edit, onDraftChange, onSave }: PersonaRowProps) {
 
   return (
     <li
-      className="flex flex-col gap-2 rounded border border-border bg-background p-3"
+      className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4"
       data-testid={`persona-row-${persona.personaId}`}
     >
-      <header className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          {persona.brandColor ? (
-            <span
-              className="inline-block h-3 w-3 rounded"
-              style={{ backgroundColor: persona.brandColor }}
-              aria-hidden
-            />
-          ) : null}
-          <span className="text-sm font-medium">{persona.displayName}</span>
-          <span className="font-mono text-[10px] text-muted-foreground">
-            {persona.personaId}
-          </span>
-        </div>
-        {persona.primaryModel ? (
-          <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-            {persona.primaryModel}
-          </span>
+      <header className="flex items-center gap-2">
+        {persona.brandColor ? (
+          <span className="inline-block h-3 w-3 rounded-full" style={{ backgroundColor: persona.brandColor }} aria-hidden />
         ) : null}
+        <h3 className="text-sm font-semibold">{persona.displayName}</h3>
       </header>
 
       {persona.botPreparation?.fields.map((field) => (
-        <p key={field} className="text-xs text-muted-foreground">{t('In preparation')}: {field}</p>
+        <p key={field} className="text-xs text-muted-foreground">{t('In preparation')}: {t(field)}</p>
       ))}
-      <label className="flex flex-col gap-1 text-xs">
-        표시 이름
-        <input
+      <label className="flex flex-col gap-1 text-xs font-medium">
+        {t('Shown name')}
+        <Input
           value={draft.displayName}
           onChange={(e) => onDraftChange(persona, 'displayName', e.target.value)}
           disabled={saving}
           data-testid={`persona-display-name-${persona.personaId}`}
-          className="w-full rounded border border-input bg-transparent px-2.5 py-1.5"
         />
       </label>
-      <label className="flex flex-col gap-1 text-xs">
-        설명
+      <label className="flex flex-col gap-1 text-xs font-medium">
+        {t('What it is good at')}
         <textarea
           value={draft.description}
           onChange={(e) => onDraftChange(persona, 'description', e.target.value)}
           rows={2}
           maxLength={MAX_DESCRIPTION_LENGTH * 2}
-          placeholder="이 persona 가 무엇을 잘 하는지 1-2 문장으로 적어주세요."
+          placeholder={t('One or two sentences, for example: checks invoices every morning')}
           disabled={saving}
           data-testid={`persona-description-${persona.personaId}`}
           className={cn(
-            'w-full rounded border border-input bg-transparent px-2.5 py-1.5 text-xs',
+            'w-full rounded-lg border border-input bg-card px-2.5 py-1.5 text-sm font-normal',
             'focus-visible:border-ring focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50',
             overLimit && 'border-destructive',
           )}
         />
       </label>
-      <label className="flex flex-col gap-1 text-xs">
-        시스템 프롬프트
+      <label className="flex flex-col gap-1 text-xs font-medium">
+        {t('Instructions')}
         <textarea
           value={draft.systemPrompt}
           onChange={(e) => onDraftChange(persona, 'systemPrompt', e.target.value)}
           rows={5}
           disabled={saving}
           data-testid={`persona-system-prompt-${persona.personaId}`}
-          className="w-full rounded border border-input bg-transparent px-2.5 py-1.5 font-mono text-xs"
+          className="w-full rounded-lg border border-input bg-card px-2.5 py-1.5 text-sm font-normal"
         />
       </label>
 
       <div className="flex items-center justify-between gap-2">
         <span
           className={cn(
-            'font-mono text-[10px]',
+            'text-[11px]',
             overLimit ? 'text-destructive' : 'text-muted-foreground',
           )}
         >
           {draft.description.length} / {MAX_DESCRIPTION_LENGTH}
         </span>
         <div className="flex items-center gap-2">
-          {edit?.error ? (
-            <span className="text-[10px] text-destructive">{edit.error}</span>
-          ) : null}
           <Button
-            size="sm"
+            variant="outline"
             onClick={() => onSave(persona)}
             disabled={!dirty || saving || overLimit || !draft.displayName.trim()}
             data-testid={`persona-save-${persona.personaId}`}
           >
-            {saving ? '저장중…' : '저장'}
+            {saving ? t('Saving…') : t('Save')}
           </Button>
         </div>
       </div>
+      {edit?.error ? <PlainError raw={edit.error}>{t('This could not be saved. Try again in a moment.')}</PlainError> : null}
+      <details className="text-xs text-muted-foreground">
+        <summary>{t('Technical details')}</summary>
+        <code className="font-mono">{persona.personaId}{persona.primaryModel ? ` · ${persona.primaryModel}` : ''}</code>
+      </details>
     </li>
   );
 }
 
 export function PersonaCard() {
   const t = useWords();
-  return <section id="personas" className="rounded border border-border bg-card p-4">
-    <Link href="/bots">{t('Make and look after bots')}</Link>
-  </section>;
+  return <SettingsCard id="personas" className="scroll-mt-8" title={t('Bots')} lead={t('A bot has its own name, character and memory.')}>
+    <Link href="/bots" className="text-sm text-link underline underline-offset-4">{t('Make and look after bots')}</Link>
+  </SettingsCard>;
 }

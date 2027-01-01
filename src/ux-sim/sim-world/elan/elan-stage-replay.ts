@@ -1,4 +1,4 @@
-// DESKTOP-ELAN-STAGE (내부 문서 `ELAN-STAGE-UX` §7 끝 조건) — the KD real4 organ run (170 organ-event@1 lines) replayed into a
+// DESKTOP-ELAN-STAGE (내부 문서 `ELAN-STAGE-UX` §7 끝 조건) — the demo real4 organ run (170 organ-event@1 lines) replayed into a
 // test-universe daemon surface (the real work-canvas HTTP handler ⊕ organ event store ⊕ artifacts ledger), watched the way the
 // chat's stage watches it: one long-poll on the organs list until an organ of the chat's project appears, then one long-poll per
 // page of its events, each page folded by the stage reducer the page itself runs.

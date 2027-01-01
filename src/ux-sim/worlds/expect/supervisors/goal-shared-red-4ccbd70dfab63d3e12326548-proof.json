@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-4CCBD70DFAB63D3E12326548-PROOF": {
+      "expect": "green",
+      "reason": "23 cytokine.demand event ticks complete within 10s via cached declaredWeaveTargets while still observing weave additions and removals.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

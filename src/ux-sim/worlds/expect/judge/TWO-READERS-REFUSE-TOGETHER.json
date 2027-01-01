@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/TWO-READERS-REFUSE-TOGETHER": {
+      "expect": "green",
+      "greenSince": "TWO-READERS-REFUSE-TOGETHER",
+      "reason": "A critical gap of an ordinary cell refuses when two readers call it critical; for money, secrets, permissions, deletion and customers one is enough."
+    }
+  }
+}

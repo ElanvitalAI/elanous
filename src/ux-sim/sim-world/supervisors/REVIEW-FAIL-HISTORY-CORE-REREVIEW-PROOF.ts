@@ -15,6 +15,7 @@
 //   E4  a live policy copy without fail_history_rereview → load fails closed
 // 세 얼굴: 관측 = admission why «FAIL-HISTORY-CORE-REREVIEW: …» (decision cls review-required) · 판단 근거 = land-review-hold.yaml
 //          fail_history_rereview ⊕ the three path tables · 수복과 인계 = review-required → the review loop reviews the new head once. No shadow mode.
+import { SCENE_ABSENCE_WINDOW } from '../scene-absence-window.js';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -31,7 +32,7 @@ const carries: ReviewHoldFacts['carries'] = (_k, old) => old === H1
   : { same: false, unmeasured: false, reason: 'PR-own diff changed' };
 
 export function failHistoryCase() {
-  const policy = loadReviewHoldPolicy(LAND_REVIEW_HOLD_POLICY_FILE);
+  const policy = { ...loadReviewHoldPolicy(LAND_REVIEW_HOLD_POLICY_FILE), absenceDelegation: SCENE_ABSENCE_WINDOW };
   const now = Date.parse(policy.absenceDelegation!.grantedAt) + 3_600_000;
   const at = (m: number) => new Date(now - m * 60_000).toISOString();
   // r1: a classified FAIL · 0 security-4 · edge-only (non-blocking) — the old path admitted any new own diff «not required» in the window

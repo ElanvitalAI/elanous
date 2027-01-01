@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-171DE6BE-6642-1-PROOF": {
+      "expect": "green",
+      "greenSince": "CASE-REPAIR-171DE6BE-6642-1",
+      "reason": "A real push hook and gate refuse an unmeasured baseline slot with its reason, while a confirmed changed-file diagnostic remains red."
+    }
+  }
+}

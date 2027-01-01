@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-65413-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The real talk path keeps both transmitted thumbnails and current-view handling."
+    }
+  }
+}

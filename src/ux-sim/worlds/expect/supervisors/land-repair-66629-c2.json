@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-REPAIR-66629-C2": {
+      "expect": "green",
+      "reason": "The repair boundary and the measured state of the gate are recorded alongside the runtime behavior.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

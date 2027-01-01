@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/EVERY-SHIPMENT-CHECKS-ITS-TYPES": {
+      "expect": "green",
+      "reason": "Rented repairs, implementations and gathered chunks publish only their worker-checked commit.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

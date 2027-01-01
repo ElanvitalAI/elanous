@@ -1,4 +1,5 @@
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
+import ts from 'typescript';
 import { join } from 'node:path';
 import { playWeave } from '../../../graph-v2/play/play.js';
 import { runGraph } from '../../../graph-runner/runner.js';
@@ -19,6 +20,28 @@ const guarded = yaml.replace('entry: send', 'entry: ask').replace('nodes:\n', 'n
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'PLAY-SHOWS-A-MESSAGE-WITHOUT-SENDING', title: 'Play previews an unapproved message; real starts refuse',
   async run(ctx) {
+    // Compile the actual scene return expressions against the actual outcome contract.
+    // Strip only imports and the runtime body: dependencies are represented by ambient values,
+    // while the original run method and its inferred return type remain intact.
+    const filePath = 'src/ux-sim/sim-world/graph/play-shows-a-message-without-sending.ts';
+    const source = ts.createSourceFile(filePath, readFileSync(filePath, 'utf8'), ts.ScriptTarget.Latest, true);
+    const typesPath = 'src/ux-sim/sim-world/types.ts';
+    const types = ts.createSourceFile(typesPath, readFileSync(typesPath, 'utf8'), ts.ScriptTarget.Latest, true);
+    const names = new Set(['SimWorldFailureUseSimWorldFailure', 'SimWorldBrainTurn', 'SimWorldScenarioOutcome']);
+    const declarations = types.statements.filter((s): s is ts.TypeAliasDeclaration => ts.isTypeAliasDeclaration(s) && names.has(s.name.text));
+    const exported = source.statements.filter(ts.isVariableStatement).find(s => s.declarationList.declarations.some(d => d.name.getText(source) === 'simWorldScenarios'));
+    if (declarations.length !== 3 || !exported) return { ok: false, diff: 'Expected outcome declarations and scene export' };
+    const body = exported.getText(source);
+    const start = body.lastIndexOf('    const root = ctx.universeRoot;');
+    if (start < 0) return { ok: false, diff: 'Missing scene runtime body' };
+    const text = `${declarations.map(d => d.getText(types)).join('\n')}\ninterface SimWorldScenario { run(ctx: { universeRoot: string; recorder: { event(name: string, data: object): void } }): Promise<SimWorldScenarioOutcome>; id: string; title: string }\ndeclare const yaml: string, guarded: string;\ndeclare function join(...parts: string[]): string;\ndeclare function writeFileSync(path: string, data: string): void;\ndeclare function playWeave(options: object): Promise<{ ok: false; error: string } | { ok: true; play: { outputs: {kind: string; body: string}[]; status: string; advice?: string; llmCalls: {live: number} }; detail: {calls: {answer: string}[]} }>;\ndeclare function runGraph(file: string, options: object): Promise<void>;\ndeclare function simWorldFailure(diff: string, reason?: string): SimWorldScenarioOutcome;\nexport const simWorldScenarios: readonly SimWorldScenario[] = [{ id: 'check', title: 'check', async run(ctx) {\n${body.slice(start)}`;
+    const virtual = '/scene-check.ts';
+    const options: ts.CompilerOptions = { strict: true, noEmit: true, skipLibCheck: true, target: ts.ScriptTarget.ES2022 };
+    const host = ts.createCompilerHost(options);
+    const original = host.getSourceFile.bind(host);
+    host.getSourceFile = (name, version, onError, fresh) => name === virtual ? ts.createSourceFile(name, text, version, true) : original(name, version, onError, fresh);
+    const diagnostics = ts.getPreEmitDiagnostics(ts.createProgram([virtual], options, host));
+    if (diagnostics.length !== 0) return { ok: false, reason: 'Scene outcome does not typecheck', diff: diagnostics.map(d => `TS${d.code}: ${ts.flattenDiagnosticMessageText(d.messageText, ' ')}`).join('\n') };
     const root = ctx.universeRoot;
     const file = join(root, 'draft.yaml');
     writeFileSync(file, yaml);

@@ -62,6 +62,22 @@ test('foreign, expired and malformed server approval replies refuse before grant
   await expect(noNativeSession.start(binding)).rejects.toThrow('DEPLOYMENT_APPROVAL_REFUSED');
 });
 
+test('an approval that expires while polling cannot authorize publishing', async () => {
+  let clock = now;
+  const provider = createAppDeploymentApprovalProvider({ getSession: () => session,
+    fetcher: (async () => {
+      clock = Date.parse(pending.pendingExpiresAt);
+      return json(200, { approvalId, ...binding });
+    }) as unknown as typeof fetch, now: () => clock });
+  await expect(provider.poll(binding, pending)).rejects.toThrow('DEPLOYMENT_APPROVAL_REFUSED');
+  clock = now;
+  const expiresFirst = { ...binding, expiresAt: new Date(now + 1000).toISOString() };
+  const slow = createAppDeploymentApprovalProvider({ getSession: () => session,
+    fetcher: (async () => { clock += 1000; return json(202, { status: 'pending', pendingExpiresAt: pending.pendingExpiresAt }); }) as unknown as typeof fetch,
+    now: () => clock });
+  await expect(slow.poll(expiresFirst, pending)).rejects.toThrow('DEPLOYMENT_APPROVAL_REFUSED');
+});
+
 test('parent cancellation bounds a stalled approval response body', async () => {
   const controller = new AbortController();
   const provider = createAppDeploymentApprovalProvider({ getSession: () => session,

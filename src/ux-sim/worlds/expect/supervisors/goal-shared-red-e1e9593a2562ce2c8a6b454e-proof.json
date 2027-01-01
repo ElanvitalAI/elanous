@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-E1E9593A2562CE2C8A6B454E-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The named repair proof exercises strict and post-land paths while unrelated lands remain intact."
+    }
+  }
+}

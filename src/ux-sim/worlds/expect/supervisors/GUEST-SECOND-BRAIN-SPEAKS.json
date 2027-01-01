@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-SECOND-BRAIN-SPEAKS": {
+      "expect": "green",
+      "greenSince": "GUEST-SECOND-BRAIN-SPEAKS",
+      "reason": "A silent first brain gives its question to a second one of another company, on a login only."
+    }
+  }
+}

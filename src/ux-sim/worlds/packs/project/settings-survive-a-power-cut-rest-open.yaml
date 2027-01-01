@@ -1,0 +1,5 @@
+schema: 1
+world: project
+scenarios:
+  - id: SETTINGS-SURVIVE-A-POWER-CUT-REST-OPEN
+    module: src/ux-sim/sim-world/project/settings-survive-a-power-cut-rest-open.ts

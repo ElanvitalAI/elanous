@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SWEEP-RUN-SUPERVISOR-TICK-NO-ACTION": {
+      "expect": "green",
+      "greenSince": "ELAN-SWEEP-RUN-SUPERVISOR-TICK-NO-ACTION",
+      "reason": "Healthy graph-body monitoring passes are recorded and patrol writes no tick-no-action finding."
+    }
+  }
+}

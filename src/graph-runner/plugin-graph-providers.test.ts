@@ -6,6 +6,8 @@ import { join, relative, resolve, sep } from 'node:path';
 import { defaultCapabilityRegistryForGraph } from './plugin-graph-providers.js';
 import { emptyGraphCapabilityRegistry } from './capabilities.js';
 import { createDashboardGraphRouteDispatcher, dispatchVerifiedDashboardGraph } from '../dashboard/plugin-route-adapter.js';
+import { DecisionLedger } from '../decisions/decision-ledger.js';
+import { handleDecisions } from '../nexus/api/decisions-route.js';
 
 const dirs: string[] = [];
 const originalState = process.env.ELANOUS_STATE_DIR;
@@ -66,6 +68,15 @@ test('a verified TUI approval resume retains the declared production registry', 
   expect(result.status).toBe('done');
   expect(result.path).toEqual(['approval', 'list', 'done']);
   expect(approvals).toBe(1);
+  const root = join(box.root, 'runs');
+  const response = await handleDecisions(new Request('http://local/v1/decisions?status=decided'), {
+    ledger: new DecisionLedger({ stateDir: join(root, 'decisions') }), historyRoot: root,
+    authorize: () => true, ownerProof: () => true, federation: true,
+  });
+  expect(response.status).toBe(200);
+  const body = await response.json() as { answers: Array<{ kind: string; outcome: string; via?: string; device: string | null; at: string }> };
+  expect(body.answers.map(row => [row.kind, row.outcome, row.via, row.device])).toEqual([['approval', 'approved', 'tui', null]]);
+  expect(Number.isFinite(Date.parse(body.answers[0]!.at))).toBe(true);
 });
 
 test('missing owner is rejected before touching a missing graph or loading a provider', async () => {

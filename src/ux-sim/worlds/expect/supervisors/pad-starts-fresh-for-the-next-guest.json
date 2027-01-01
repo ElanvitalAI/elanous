@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PAD-STARTS-FRESH-FOR-THE-NEXT-GUEST": {
+      "expect": "green",
+      "greenSince": "local implementation",
+      "reason": "The real guest-day door and device runner are exercised while independent literal checks cover idle expiry and request/result protection."
+    }
+  }
+}

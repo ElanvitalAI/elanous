@@ -1,3 +1,4 @@
+import { runVoiceAddresseeProof } from './voice-addressee-gate.js';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -80,7 +81,7 @@ const run: SimWorldScenario['run'] = async ctx => {
     ambientExecutions: 0,
     lowVolume: true,
   });
-  return { ok: true };
+  return runVoiceAddresseeProof(ctx, true);
 };
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [

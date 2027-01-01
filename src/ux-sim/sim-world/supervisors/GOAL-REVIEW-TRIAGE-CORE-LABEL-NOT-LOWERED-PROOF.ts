@@ -10,6 +10,7 @@
 //   E2       an edge-only FAIL on another PR is still delegated (DELEGATION:CROWN-1205-1143-OVER-STRICT · admitted).
 //   C2       (#47468 r1) the same must re-raised on a later head («앞 지적(직전 head must #1): [core …]») with an r1 evaluation that never
 //            judged it → repair (rule reviewer-core-label) · a current core label also blocks if r1 rejected it as an edge.
+//   E1       the claim fits an edge line of the cell's contract: the label still decides.
 //   C3       (OP 12-17 · neon) a carried [core …] must worded as an evidence request (a carry_over.keep class) → repair · 0 lowered ·
 //            the same claim repeated WITHOUT the label after a labelled earlier must → repair (rule carry-inherited-core) · the label
 //            anywhere in the text (not only at the start) is core.
@@ -28,6 +29,9 @@ export const MUST_47446 = `[core scene=land/STALE-BASE-REVERT-STRING-LITERAL-COL
 export const CARRIED_47446 = `앞 지적(직전 head must #1): ${MUST_47446}`;
 /** An evidence request (proof-request · a carry_over.keep class) — the words the keep path would lower. */
 const PROOF_ASK = '장면을 추가하라. 시험은 실제 진입점을 검증하지 않는다.';
+/** A finding that repeats an edge line of the cell's own contract nearly word for word. */
+const CONTRACT = { core: ['the weekly report names every landed cell'], edges: ['a retired worker keeps its lease until the holder confirms the return'] } as const;
+const CONTRACT_EDGE_CLAIM = 'a retired worker keeps its lease until the holder confirms the return: this is broken';
 const LABELLED: TriageSample = { pr: 47446, expect: 'repair', findings: [MUST_47446] };
 
 export async function coreLabelCase() {
@@ -44,6 +48,10 @@ export async function coreLabelCase() {
     keepCarried: triageFindings({ findings: [`앞 지적(직전 head must #2): [core scene=x/Y] ${PROOF_ASK}`] }, policy).verdict,
     keepBare: classifyFinding(PROOF_ASK, policy).cls,
     midLabel: classifyFinding(`1) 리뷰 원문 — [core scene=x/Y] ${PROOF_ASK}`, policy).cls,
+    // E1 — the same words fit an edge line of the cell's contract: without the label they are that edge, with it they stay core, also when carried.
+    contractEdge: classifyFinding(CONTRACT_EDGE_CLAIM, policy, CONTRACT).rule,
+    contractEdgeLabelled: classifyFinding(`[core scene=x/Y] ${CONTRACT_EDGE_CLAIM}`, policy, CONTRACT).rule,
+    contractEdgeVerdict: triageFindings({ findings: [`앞 지적(직전 head must #1): [core scene=x/Y] ${CONTRACT_EDGE_CLAIM} 주석 · 로그`], contract: CONTRACT }, policy).verdict,
     inherited: triageFindings({ findings: [PROOF_ASK], prior: { must: [`[core scene=x/Y] ${PROOF_ASK}`], same: () => true } }, policy).findings.map(f => f.rule),
   };
   const expected = {
@@ -51,6 +59,7 @@ export async function coreLabelCase() {
     waived: [EDGE_ONLY.pr], waiverBy: [OVER_STRICT], gate: 'review-fail', edgeOnlyGate: 'admit:waiver',
     unlabelled: 'edge#14.0',
     carriedUnjudged: 'repair', carriedRejected: 'repair', carriedRejectedUnlabelled: 'delegate',
+    contractEdge: 'contract-edge-line', contractEdgeLabelled: 'reviewer-core-label', contractEdgeVerdict: 'repair',
     keepCarried: 'repair', keepBare: 'proof-request', midLabel: 'core', inherited: ['carry-inherited-core'],
   };
   return { observed, expected };

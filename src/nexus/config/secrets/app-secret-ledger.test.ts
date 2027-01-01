@@ -51,6 +51,18 @@ test('credential slots use a typed writer and generic secret APIs cannot bypass 
   await expect(setCredentialSlotAsync('cred:unknown.api_key', 'unsupported')).rejects.toThrow('ELANOUS_CREDENTIAL_SLOT_UNSUPPORTED');
 });
 
+test('site-secret batch rejects a conflict without partially saving other sites', async () => {
+  useBackend('file');
+  await setSecretAsync('site:one.example:totp', 'existing-test-seed');
+  const result = await importSecretBatchAsync({
+    'site:one.example:totp': 'replacement-test-seed',
+    'site:two.example:totp': 'second-test-seed',
+  }, false);
+  expect(result).toEqual({ imported: false, conflicts: ['site:one.example:totp'], changedSinceConfirmation: false });
+  expect(await getSecretAsync('site:one.example:totp')).toBe('existing-test-seed');
+  expect(await getSecretAsync('site:two.example:totp')).toBeUndefined();
+});
+
 test('typed credential batch stores multi-field slots in one operation while unknown slot imports stay blocked', async () => {
   useBackend('file');
   await setCredentialSlotBatchAsync({

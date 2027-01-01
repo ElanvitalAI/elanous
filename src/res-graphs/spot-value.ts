@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { withEnded } from '../kit/fleet-conductor/ended-batches.js';
 import type { SpotWorker } from './spot-workers.js';
 
 export interface ValueOffer { id: string; provider: string; region: string; zone: string; type: string }
@@ -44,7 +45,7 @@ export function lostWorkHours(dir: string | undefined, host: string, at: string)
     const checkpoints = JSON.parse(readFileSync(join(dir, 'checkpoints.json'), 'utf8'));
     if (!ledger.batches || !checkpoints.goals) return;
     let lost = 0; let observed = false;
-    for (const b of Object.values(ledger.batches) as Array<{ host: string; state: string; at: string; goals: string[] }>) {
+    for (const b of Object.values(withEnded(dir, ledger.batches, { words: [JSON.stringify(host)] })) as Array<{ host: string; state: string; at: string; goals: string[] }>) {
       if (b.host !== host) continue;
       if (b.state !== 'placed') return; // harvested/requeued work needs its own completion receipt; never infer zero loss
       for (const id of b.goals) {

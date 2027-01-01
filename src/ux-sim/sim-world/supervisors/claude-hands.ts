@@ -87,14 +87,20 @@ const sample = (at: number, used: number, extra: Partial<FuelSample> & { five?: 
   windows: { seven_day: { used, resetsAt: RESET, status: 'allowed' }, ...(extra.five !== undefined ? { five_hour: { used: extra.five, resetsAt: at + 2 * H, status: 'allowed' } } : {}) },
   ...(extra.overage !== undefined ? { overage: extra.overage } : {}), ...(extra.status ? { status: extra.status } : {}), ...(extra.windows ? { windows: extra.windows } : {}),
 });
+// The production policy intentionally pauses Claude hands (#45970). Exercise the pacing
+// algorithm with an explicit simulated capacity without re-enabling the live pool.
+const pacingPolicy: ClaudeHandsPolicy = { ...policy, scale: { min: 0, max: 4, step: 1, start: 1 } };
 const planOf = (samples: FuelSample[], live: number, now: number) => {
-  const p = planClaudeHands({ policy, samples, live: { third: live }, now });
+  const p = planClaudeHands({ policy: pacingPolicy, samples, live: { third: live }, now });
   return p.accounts.map((a) => `${a.account} ${a.live}→${a.target} ${a.reason}`).join(',');
 };
 
 async function fuel(ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> {
   const off = Math.floor(ctx.random() * 5) * MIN; // seeded: the tick lands 0–4 min after the newest sample
   const at1 = T0 + 60 * MIN; const now = at1 + off;
+  // The paused operating policy still refuses to start a hand without a sample.
+  const paused = planClaudeHands({ policy: { ...pacingPolicy, scale: { min: 0, max: 0, step: 1, start: 0 } }, samples: [], live: { third: 0 }, now });
+  if (paused.accounts.map(a => `${a.account} ${a.live}→${a.target} ${a.reason}`).join(',') !== 'third 0→0 no-sample') return fail('F0-paused', paused);
   const rows: Array<[string, string, string]> = [
     ['F1-no-sample', planOf([], 0, now), 'third 0→1 no-sample'],
     ['F2-pace-under', planOf([sample(T0, 0.10), sample(at1, 0.105)], 1, now), 'third 1→2 pace-under'],

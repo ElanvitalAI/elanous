@@ -98,16 +98,21 @@ test('a change that the desktop program is not made from does not build it, and 
   expect([await checkMainWebBuild(w.root, B, w.io, 'desktop'), row().commit, row().ok]).toEqual(['skipped', A, false]);
 });
 
-test('the script that runs on the server: a lock file that does not match is red, a failed download is no verdict, a build without its program is red', () => {
+test('the script that runs on the server: a lock file that does not match is red, a failed download is no verdict, a build without its program or with one that does not start is red', () => {
   const home = mkdtempSync(join(tmpdir(), 'desktop-script-')); cleanup.push(() => rmSync(home, { recursive: true, force: true }));
   mkdirSync(join(home, '.bun/bin'), { recursive: true }); mkdirSync(join(home, 'tree/apps/desktop'), { recursive: true });
   writeFileSync(join(home, 'tree/apps/desktop/package.json'), '{}');
   const tar = spawnSync('tar', ['cf', '-', '-C', join(home, 'tree'), '.']).stdout;
-  const run = (install: string, build: string) => {
-    writeFileSync(join(home, '.bun/bin/bun'), `#!/bin/sh\nif [ "$1" = install ]; then ${install}; else ${build}; fi\n`, { mode: 0o755 });
+  const run = (install: string, build: string, start = 'exit 0') => {
+    writeFileSync(join(home, '.bun/bin/bun'), `#!/bin/sh\nif [ "$1" = install ]; then ${install}; elif [ "$1" = run ]; then ${build}; else ${start}; fi\n`, { mode: 0o755 });
     return webBuildVerdict(spawnSync('bash', ['-c', DESKTOP_BUILD_SCRIPT], { input: tar, env: { ...process.env, HOME: home }, encoding: 'utf8' }).stdout)?.rc;
   };
   const made = 'mkdir -p dist; echo x > dist/main.js';
   expect([run('exit 0', made), run('exit 0', 'exit 0'), run('exit 0', 'exit 3'),
     run('echo "error: lockfile had changes, but lockfile is frozen"; exit 1', made), run('echo "error: ConnectionRefused"; exit 1', made)]).toEqual([0, 1, 3, 1, undefined]);
+  // It compiles, but the start that every real build makes first does not load it.
+  const start = (line: string) => run('exit 0', made, `echo "[boot-smoke] ${line}"; exit 1`);
+  expect([start('FAIL · node · no load mark (exit 1) Elanous did not start'), start('FAIL · node · ERR_INVALID_ARG_TYPE · path'),
+    start('FAIL · none · boot-smoke runtime missing: node/electron'), start('FAIL · node · no load mark (exit SIGTERM) '),
+    start('FAIL · electron-as-node · no load mark (exit 127) electron: error while loading shared libraries: libatk-1.0.so.0: cannot open shared object file')]).toEqual([1, 1, 0, 0, 0]);
 });

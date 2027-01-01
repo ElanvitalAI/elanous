@@ -277,6 +277,7 @@ export function createAgentTurnRunner(deps: AgentTurnDeps): (input: AgentTurnInp
     if (prev) prev.abort();
     activeTurns.set(key, turnCtrl);
     const runOpts: Parameters<typeof runner>[0] = {
+      nobodyToAsk: false, // the person types `:agent` in a terminal of this computer
       history: deps.history,
       request: {
         sessionId: input.sessionId,

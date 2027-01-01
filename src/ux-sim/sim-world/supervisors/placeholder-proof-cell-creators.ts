@@ -11,7 +11,7 @@ export async function runPlaceholderProofScene(root: string) {
   setElanousConfigDir(root, 'programmatic');
   try {
     const version = '9.13.0';
-    const shared = { owner: 'TC', priority: 'P1' as const, origin: { by: 'generator' as const, generator: 'heal', purpose: 'work' as const } };
+    const shared = { owner: 'TC', priority: 'P1' as const, origin: { by: 'generator' as const, generator: 'heal', purpose: 'work' as const }, body: 'The nightly check of host-a ended with code 1.', doneCriterion: 'The nightly check of host-a ends with code 0.' };
     addItem(version, { ...shared, origin: shared.origin, id: 'PROOF-PLACEHOLDER', title: 'Heal finding', dispatchKind: 'ops',
       doneProof: { universe: 'ops-synthetic', command: 'eln work who PROOF-PLACEHOLDER' } });
     addItem(version, { ...shared, origin: shared.origin, id: 'PROOF-COMMITTED', title: 'Contract-backed code work',

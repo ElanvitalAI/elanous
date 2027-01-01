@@ -46,7 +46,7 @@ export function capabilityGaps(h: HostFact, now: number, policy: GapPolicy): Cap
 
 /** Reuse the fleet-capacity route: GUARDIAN receives the handoff and HEAL owns restoration. */
 export async function handoffGaps(root: string, host: string, gaps: CapabilityGap[], restored: string[], now: number) {
-  const { recordFailure, failures, closeFailure } = await import('../failure-inbox/index.js');
+  const { recordFailure, failures, closeMeasuredHostGap } = await import('../failure-inbox/index.js');
   const message = (bundle: string) => `Capability gap ${host}/${bundle}: restore granted abilities and remeasure.`;
   const open = failures(root).filter(row => row.closed === undefined && row.by === 'HEAL' && row.ref === 'fleet-capacity');
   for (const gap of gaps) {
@@ -59,6 +59,6 @@ export async function handoffGaps(root: string, host: string, gaps: CapabilityGa
   }
   for (const row of open) {
     const bundle = restored.find(id => row.line === message(id));
-    if (bundle) await closeFailure(row.id, `host ready ${host}/${bundle} measured ${new Date(now).toISOString()}`, root, now);
+    if (bundle) await closeMeasuredHostGap(row.id, host, bundle, root, now);
   }
 }

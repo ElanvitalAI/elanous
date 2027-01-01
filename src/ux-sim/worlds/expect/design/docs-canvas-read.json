@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-CANVAS-READ": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Through the documents page part over the real route and real files: groups, cards and arrows are drawn, a press on a card opens the document in a tab, a link card loads nothing and looking changes nothing."
+    }
+  }
+}

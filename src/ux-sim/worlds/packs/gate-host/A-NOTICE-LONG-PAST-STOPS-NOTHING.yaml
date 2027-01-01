@@ -1,0 +1,5 @@
+schema: 1
+world: gate-host
+scenarios:
+  - id: A-NOTICE-LONG-PAST-STOPS-NOTHING
+    module: src/ux-sim/sim-world/gate-host/A-NOTICE-LONG-PAST-STOPS-NOTHING.ts

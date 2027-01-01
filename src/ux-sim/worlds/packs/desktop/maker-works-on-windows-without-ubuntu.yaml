@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: MAKER-WORKS-ON-WINDOWS-WITHOUT-UBUNTU
+    module: src/ux-sim/sim-world/desktop/maker-works-on-windows-without-ubuntu.ts

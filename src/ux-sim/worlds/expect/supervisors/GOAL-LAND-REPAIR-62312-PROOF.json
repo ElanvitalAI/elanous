@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62312-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Both host metric and preflight contracts run with an isolated live registry."
+    }
+  }
+}

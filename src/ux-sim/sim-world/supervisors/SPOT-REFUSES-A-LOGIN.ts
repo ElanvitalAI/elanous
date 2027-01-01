@@ -16,11 +16,17 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'SPOT-REFUSES-A-LOGIN', title: 'A spot with a login on it is never registered and gets no work; HQ is told where the login is, never its value',
   async run(ctx) {
     try {
+      // Check this real scene under the same required Next ProcessEnv declaration as the changed-file gate.
+      const config = join(ctx.universeRoot, 'tsconfig.json');
+      symlinkSync(join(ROOT, 'node_modules'), join(ctx.universeRoot, 'node_modules'));
+      writeFileSync(config, JSON.stringify({ extends: join(ROOT, 'tsconfig.gate.json'), include: [], files: [join(ROOT, 'types/next-process-env-mirror.d.ts'), join(ROOT, 'src/ux-sim/sim-world/supervisors/SPOT-REFUSES-A-LOGIN.ts')] }));
+      const check = spawnSync(join(ROOT, 'node_modules/.bin/tsgo'), ['--noEmit', '-p', config], { cwd: ctx.universeRoot, encoding: 'utf8', timeout: 120_000 });
+      assert.equal(check.status, 0, `PWA environment typecheck failed: ${check.error ?? ''} ${check.stdout} ${check.stderr}`);
       const bin = join(ctx.universeRoot, 'bin'), hq = join(ctx.universeRoot, 'hq'); mkdirSync(bin, { recursive: true }); mkdirSync(hq, { recursive: true });
       const tool = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
       // A login on that spot has its own home. The repository itself is no part of this scene, so its remote always answers.
       tool('ssh', `while [[ $1 == -* ]]; do [[ $1 == -o ]] && shift; shift; done; shift; [[ -d $SPOT_HOME ]] || exit 255; [[ $* != *ls-remote* ]] || exit 0; cd "$SPOT_HOME" && HOME=$SPOT_HOME exec bash -c "$*"`);
-      const env = { PATH: `${bin}:${process.env.PATH}`, HOME: hq, TMPDIR: ctx.universeRoot, ELANOUS_CLOUD_CLI_DIR: bin, GIT_CONFIG_NOSYSTEM: '1', LANG: 'C' };
+      const env = { PATH: `${bin}:${process.env.PATH}`, HOME: hq, TMPDIR: ctx.universeRoot, ELANOUS_CLOUD_CLI_DIR: bin, GIT_CONFIG_NOSYSTEM: '1', LANG: 'C', NODE_ENV: 'test' as const };
       let n = 0;
       /** One round: the guardian launches a spot whose home holds `files`, and prepares it. */
       const round = async (files: Record<string, string>, more: { gone?: boolean; link?: string; byTheHour?: boolean; fixed?: boolean; noRepo?: boolean } = {}) => {

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-7C155D0826": {
+      "expect": "green",
+      "reason": "The studio scene accepts a discovered legacy plugin without requiring its execution marker, while retaining invalid declaration checks.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

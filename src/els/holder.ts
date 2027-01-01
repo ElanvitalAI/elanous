@@ -21,6 +21,7 @@ import { stat } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { osc7CwdParser } from './osc7-cwd.js';
 import { holderScopePrefix } from './holder-cgroup.js';
+import { KeptOutput } from '../web-terminal/output-backlog.js';
 
 // 출처: sockaddr_un.sun_path 상한 — src/els/server.ts MAX_SOCKET_PATH_BYTES 와 같은 값(holder 소켓 경로가
 // els.sock 보다 길어 서버와 같은 상한으로 거부해야 한다; server.ts 를 import 하면 2번 조각과 순환이 생겨 값 고정).
@@ -233,7 +234,13 @@ export type HolderRequest =
   | { readonly op: 'credential'; readonly nonce?: string }
   /** 보안 HOLD 수리(OP #129232): the reattach handshake's trust registration — the adopting server generation installs a fresh
    *  adoption secret. Proof = this holder's own generation nonce (meta 원장 0600 · 소켓 0700 — JUD #128534 신뢰 경로). */
-  | { readonly op: 'adopt-renew'; readonly secret: string; readonly proof: string };
+  | { readonly op: 'adopt-renew'; readonly secret: string; readonly proof: string }
+  /** `keepOutput` only (a phone's shell): what the shell printed so far; `output` goes on from there. */
+  | { readonly op: 'follow' }
+  /** `keepOutput` only: letters of this writer up to `n` are in the shell. */
+  | { readonly op: 'typed'; readonly writer: string; readonly n: number }
+  /** `keepOutput` only: hang up, and force what does not listen. */
+  | { readonly op: 'end' };
 
 export type HolderMessage =
   | { readonly type: 'pong'; readonly paneId: string; readonly ptyId: string; readonly pid: number; readonly processStart?: string; readonly generationNonce?: string; readonly rawOutputSupported?: boolean }
@@ -250,8 +257,11 @@ export type HolderMessage =
       readonly historyBase?: number }
   | { readonly type: 'output'; readonly paneId: string; readonly chunk: string }
   | { readonly type: 'raw-output'; readonly paneId: string; readonly rawBase64: string }
-  | { readonly type: 'exit'; readonly paneId: string; readonly exitCode: number | null; readonly screen: string }
+  | { readonly type: 'exit'; readonly paneId: string; readonly exitCode: number | null; readonly screen: string; /** whose exit this is: a client that has had no pong yet believes nothing else */ readonly generationNonce?: string }
   | { readonly type: 'wrote'; readonly paneId: string }
+  /** `before` sets the modes that text older than `text` had set; `at` counts everything printed. */
+  | { readonly type: 'kept'; readonly paneId: string; readonly name: string; readonly text: string; readonly before: string; readonly at: number;
+      readonly typed: Readonly<Record<string, number>>; readonly pid: number; readonly cols: number; readonly rows: number; readonly alive: boolean }
   | { readonly type: 'error'; readonly message: string }
   /** OP #128343: the holder's proof — the pane token its child env actually carries (null = it never had one). */
   | { readonly type: 'credential'; readonly paneId: string; readonly token: string | null };
@@ -333,7 +343,12 @@ export interface HolderStart {
   readonly rows?: number;
   readonly exitGraceMs?: number;
   readonly generationNonce?: string;
+  /** Characters of output to keep in memory for `follow`. A holder that keeps them writes no screen to the disk. */
+  readonly keepOutput?: number;
 }
+
+const KEPT_WRITERS = 32; // not-policy: a shell has a few writers at a time; the oldest one is forgotten
+const END_GRACE_MS = 2_000; // not-policy: a shell that was hung up on has this long to go by itself
 
 export interface Holder {
   readonly meta: HolderMeta;
@@ -465,6 +480,8 @@ export async function startHolder(start: HolderStart): Promise<Holder> {
     }
   });
 
+  const mine = start.generationNonce ? { generationNonce: start.generationNonce } : {};
+  const kept = start.keepOutput ? { name: start.generationNonce ?? randomUUID(), at: 0, output: new KeptOutput(start.keepOutput), typed: new Map<string, number>() } : undefined;
   const request = async (line: string, send: (message: HolderMessage) => void, peerIdentity?: { pid: number; start: string }): Promise<void> => {
     let message: HolderRequest;
     try { message = JSON.parse(line) as HolderRequest; } catch { send({ type: 'error', message: 'els holder: malformed line' }); return; }
@@ -483,7 +500,7 @@ export async function startHolder(start: HolderStart): Promise<Holder> {
           // DEMO-PANE-EXIT-VISIBLE (demo audit 11-25): a child that ended before this client connected was broadcast to
           // nobody — replay its exit (code + final screen) after the pong, or the server waits out the 30 s grace and
           // records «exited» with no code and no output.
-          if (!handle.isAlive()) send({ type: 'exit', paneId: meta.paneId, exitCode: handle.exitCode, screen: await handle.renderScreen().catch(() => '') });
+          if (!handle.isAlive()) send({ type: 'exit', paneId: meta.paneId, exitCode: handle.exitCode, screen: await handle.renderScreen().catch(() => ''), ...mine });
           return;
         }
         case 'input': handle.write(message.bytes); return;
@@ -499,6 +516,26 @@ export async function startHolder(start: HolderStart): Promise<Holder> {
           ...(handle.historyLines ? { history: handle.historyLines(typeof message.view === 'string' ? message.view : undefined), historyBase: handle.historyLines('\u0000base') } : {}),
           ...(typeof message.view === 'string' ? { view: message.view } : {}) }); return;
         case 'kill': handle.kill(); return;
+        case 'follow': {
+          if (!kept) break;
+          // Nothing may be printed between this text and the next `output`: no wait in here.
+          send({ type: 'kept', paneId: meta.paneId, name: kept.name, text: kept.output.text(), before: kept.output.before(), at: kept.at,
+            typed: Object.fromEntries(kept.typed), pid: handle.pid, cols: handle.cols, rows: handle.rows, alive: handle.isAlive() });
+          return;
+        }
+        case 'typed': {
+          if (!kept || typeof message.writer !== 'string' || !Number.isSafeInteger(message.n)) break;
+          kept.typed.delete(message.writer);
+          kept.typed.set(message.writer, message.n);
+          if (kept.typed.size > KEPT_WRITERS) kept.typed.delete(kept.typed.keys().next().value!);
+          return;
+        }
+        case 'end': {
+          if (!kept) break;
+          handle.kill('SIGHUP');
+          setTimeout(() => { if (handle.isAlive()) handle.kill('SIGKILL'); }, END_GRACE_MS); // wait-reason: a bound; a shell may ignore the hang-up
+          return;
+        }
         case 'adopt-renew': {
           // 보안 HOLD 수리(OP #129232) 재결속(reattach) 핸드셰이크 — JUD #128534 신뢰 경로 위의 신뢰 등록:
           // 입양 세대의 서버가 새 입양 비밀을 설치하고 이 연결의 커널 peer 정체를 기록한다. 증명물은 이
@@ -528,8 +565,9 @@ export async function startHolder(start: HolderStart): Promise<Holder> {
           send({ type: 'credential', paneId: meta.paneId, token: confirmed ? paneToken : null });
           return;
         }
-        default: send({ type: 'error', message: 'els holder: unknown op' });
+        default:
       }
+      send({ type: 'error', message: 'els holder: unknown op' });
     } catch (error) { send({ type: 'error', message: `els holder: ${error instanceof Error ? error.message : String(error)}` }); }
   };
 
@@ -541,6 +579,7 @@ export async function startHolder(start: HolderStart): Promise<Holder> {
   const snapPath = holderSnapshotPath(start.stateRoot, start.paneId);
   let snapTimer: ReturnType<typeof setTimeout> | undefined;
   const writeSnapshot = async (screen?: string): Promise<void> => {
+    if (kept) return;
     if (snapTimer) { clearTimeout(snapTimer); snapTimer = undefined; }
     const text = screen ?? await handle.renderScreen();
     const scrollback = await (handle.renderScrollback?.(SNAPSHOT_SCROLLBACK_MAX_LINES) ?? '');
@@ -549,16 +588,17 @@ export async function startHolder(start: HolderStart): Promise<Holder> {
   };
   const offOutput = onPtyEvent((event) => {
     if (event.type === 'raw-output' && event.id === handle.id) {
-      if (event.raw.length > 0) {
+      if (event.raw.length > 0 && !kept) {
         broadcast({ type: 'raw-output', paneId: meta.paneId, rawBase64: event.raw.toString('base64') });
       }
       return;
     }
     if (event.type === 'output' && event.id === handle.id) {
+      if (kept) { kept.at += event.chunk.length; kept.output.push(event.chunk); }
       observeCwd(event.chunk);
       broadcast({ type: 'output', paneId: meta.paneId, chunk: event.chunk });
       // D1b: 출력 배치마다 스냅샷을 다시 예약한다(타이머는 홀더 프로세스를 붙잡지 않는다).
-      if (!snapTimer) {
+      if (!snapTimer && !kept) {
         snapTimer = setTimeout(() => {
           snapTimer = undefined;
           void writeSnapshot().catch(() => { /* best-effort */ });
@@ -586,13 +626,13 @@ export async function startHolder(start: HolderStart): Promise<Holder> {
   handle.onExit(() => {
     void handle.renderScreen().then(
       (screen) => {
-        broadcast({ type: 'exit', paneId: meta.paneId, exitCode: handle.exitCode, screen });
+        broadcast({ type: 'exit', paneId: meta.paneId, exitCode: handle.exitCode, screen, ...mine });
         // D1b 종료 flush: 최종 화면을 스냅샷에도 남긴다(서버가 exit 방송을 받지 못한 재시작에 대비).
         // ELS-ORPHAN-SERVE-REAP(OP #131393③): meta 가 이미 지워졌으면 이 pane 은 회수(스윕)로 소유가
         // 끊긴 잔재다 — 아무도 이 화면을 복구하지 못하므로 죽어가는 홀더가 스냅샷을 되살려 쓰지 않는다.
         if (existsSync(metaPath)) void writeSnapshot(screen).catch(() => { /* best-effort */ });
       },
-      () => broadcast({ type: 'exit', paneId: meta.paneId, exitCode: handle.exitCode, screen: '' }))
+      () => broadcast({ type: 'exit', paneId: meta.paneId, exitCode: handle.exitCode, screen: '', ...mine }))
       .finally(() => {
         graceTimer = setTimeout(() => { void cleanup().finally(markDone); }, start.exitGraceMs ?? HOLDER_EXIT_GRACE_MS);
         graceTimer.unref?.();
@@ -629,6 +669,7 @@ export function spawnHolderDetached(start: HolderStart & { readonly execPath?: s
     ...(start.rows !== undefined ? ['--rows', String(start.rows)] : []),
     ...(start.exitGraceMs !== undefined ? ['--grace-ms', String(start.exitGraceMs)] : []),
     ...(start.generationNonce ? ['--generation-nonce', start.generationNonce] : []),
+    ...(start.keepOutput ? ['--keep-output', String(start.keepOutput)] : []),
     '--', ...start.command];
   // The server's owner credential never rides into a holder (nor its pane): whether it comes from process.env or start.env.
   const holderEnv: Record<string, string | undefined> = { ...process.env, ...start.env };
@@ -744,9 +785,9 @@ export function connectHolderElsPty(stateRoot: string, paneId: string, meta: Hol
     exited = true;
     alive = false;
     if (handshakeTimer) clearTimeout(handshakeTimer);
-    // DEMO-PANE-EXIT-VISIBLE: a child that ends before the pong leaves its exit report in earlyExit — keep its code and
-    // final screen (a fast-failing script showed «exited» with no code and no output).
-    if (earlyExit) {
+    // DEMO-PANE-EXIT-VISIBLE: a command that ends at once can close the wire before the pong. Its code and last screen are kept when the exit names the
+    // generation this client started; without that name, or beside a pong of another generation, nobody knows whose exit it is and it is not shown.
+    if (earlyExit && expectedGenerationNonce !== undefined && earlyExit.generationNonce === expectedGenerationNonce) {
       lastScreen ??= earlyExit.screen;
       exitCodeSeen ??= typeof earlyExit.exitCode === 'number' ? earlyExit.exitCode : null;
     }
@@ -799,6 +840,7 @@ export function connectHolderElsPty(stateRoot: string, paneId: string, meta: Hol
         || (message.type === 'pong' && !handshakeComplete && expectedGenerationNonce !== undefined && message.generationNonce !== expectedGenerationNonce)
         || (holderPtyId !== undefined && holderPtyId !== message.ptyId)
         || (pidNow !== undefined && pidNow !== message.pid)) {
+        earlyExit = undefined;
         socket?.destroy();
         fireExit();
         return;
@@ -809,6 +851,7 @@ export function connectHolderElsPty(stateRoot: string, paneId: string, meta: Hol
       const verifiedStart = claimedStart && identity?.pid === message.pid && identity.start === claimedStart
         && (!meta || meta.processStart === claimedStart) ? claimedStart : undefined;
       if (meta?.processStart && verifiedStart !== meta.processStart) {
+        earlyExit = undefined;
         socket?.destroy();
         fireExit();
         return;

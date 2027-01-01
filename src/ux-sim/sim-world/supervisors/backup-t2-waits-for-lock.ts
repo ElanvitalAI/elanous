@@ -3,6 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { SimWorldScenario } from '../types.js';
+import { waitWithScene } from '../wait-with-scene.js';
 
 const script = resolve(import.meta.dir, '../../../../scripts/hq-survival-backup.sh');
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -52,11 +53,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       writeFileSync(clock, `#!/bin/bash\nif [ "$1" = +%s ]; then\n  f='${join(root, 'clock')}'; if [ -e "$f" ]; then echo 601; else touch "$f"; echo 0; fi\nelse exec /bin/date "$@"; fi\n`); chmodSync(clock, 0o755);
       const timedEnv = { ...env, PATH: `${bin}:${process.env.PATH}` };
       const timed = spawnSync('/bin/bash', [script, 't2'], { env: timedEnv, encoding: 'utf8', timeout: 5000 });
-      const liveLockIntact = readFileSync(join(lock, 'pid'), 'utf8') === String(process.pid);
+      const liveLockIntact = existsSync(join(lock, 'pid')) && readFileSync(join(lock, 'pid'), 'utf8') === String(process.pid);
       const invalidOwners = ['', 'unknown', '0', '12broken'].map(owner => {
-        rmSync(join(root, 'clock'), { force: true }); writeFileSync(join(lock, 'pid'), owner);
+        rmSync(join(root, 'clock'), { force: true });
+        mkdirSync(lock, { recursive: true });
+        writeFileSync(join(lock, 'pid'), owner);
         const result = spawnSync('/bin/bash', [script, 't2'], { env: timedEnv, encoding: 'utf8', timeout: 5000 });
-        return result.status === 75 && result.stderr.includes('copy lock wait timed out') && readFileSync(join(lock, 'pid'), 'utf8') === owner;
+        return result.status === 75 && result.stderr.includes('copy lock wait timed out') && existsSync(join(lock, 'pid')) && readFileSync(join(lock, 'pid'), 'utf8') === owner;
       });
       writeFileSync(clock, '#!/bin/bash\nif [ "$1" = +%s ]; then echo unknown; else exec /bin/date "$@"; fi\n');
       const badClock = spawnSync('/bin/bash', [script, 't2'], { env: timedEnv, encoding: 'utf8', timeout: 5000 });
@@ -96,7 +99,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       const t1Release = join(t1Root, 't1-release');
       const t2Copying = join(t1Root, 't2-copying');
       const t1Rsync = join(t1Bin, 'rsync');
-      writeFileSync(t1Rsync, `#!/bin/bash\ncase "$*" in\n  *"/t1/.incoming/"*) touch '${t1Copying}'; while [ ! -f '${t1Release}' ]; do sleep .05; done ;;\n  *"/t2/.incoming/"*) touch '${t2Copying}' ;;\nesac\nexec '${realRsync}' "$@"\n`);
+      writeFileSync(t1Rsync, `#!/bin/bash\ncase "$*" in\n  *"/t1/.incoming/"*) touch '${t1Copying}'; ${waitWithScene(`'${t1Release}'`)} ;;\n  *"/t2/.incoming/"*) touch '${t2Copying}' ;;\nesac\nexec '${realRsync}' "$@"\n`);
       chmodSync(t1Rsync, 0o755);
       const t1Env = { ...env, HOME: t1Root, PATH: `${t1Bin}:${process.env.PATH}`, HQ_BACKUP_SRC: t1Src, HQ_BACKUP_HQ: join(t1Root, 'hq'), HQ_BACKUP_GRAPH_FILE: t1Graph, HQ_BACKUP_WORK: t1Work, HQ_BACKUP_STANDBY_ROOT: join(t1Root, 'standby'), HQ_BACKUP_MIRROR: join(t1Root, 'mirror') };
       const t1Proc = spawn('/bin/bash', [script, 't1'], { env: t1Env, detached: true, stdio: 'ignore' });

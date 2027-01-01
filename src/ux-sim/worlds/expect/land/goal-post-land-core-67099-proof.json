@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-67099-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Expired placement refusals allow the same head to retry."
+    }
+  }
+}

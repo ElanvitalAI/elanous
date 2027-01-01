@@ -5,6 +5,7 @@ import { homedir } from 'os';
 import { dirname, join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { lookupLlmTierSpec } from './model-tier/llm-tier-map.js';
+import { GLM_OPENROUTER_MODEL } from './kit/resource-facts/glm-model.js';
 import { listSshHosts } from './ssh/ssh-hosts.js';
 import { isInstalledPackagePath } from './instance/installed-package.js';
 import { defaultObsidianVault } from './obsidian/default-vault.js';
@@ -280,7 +281,7 @@ export function getOpenRouterApiKey(): string | undefined {
 export const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions';
 // 기본 = 사다리 `balanced`(`llm-tier-map.ts` OPENROUTER). 카탈로그 id 는 `openrouter/<vendor>/<model>`,
 //   wire 로는 `openrouter/` 를 떼고 보낸다(`makeOpenRouterProvider`).
-export const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL || 'openrouter/z-ai/glm-5.3';
+export const OPENROUTER_MODEL = process.env.OPENROUTER_MODEL || GLM_OPENROUTER_MODEL;
 /** Optional OpenAI-compatible gateway. Cache wins over inherited env, as for other API keys. */
 export function getOpenGatewayApiKey(): string | undefined {
   return keyFromCacheOrEnv('OPENGATEWAY_API_KEY');

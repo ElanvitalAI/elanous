@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WIN-DOCTOR-STAGING-SWEEP-LOCK
+    module: src/ux-sim/sim-world/desktop/WIN-DOCTOR-STAGING-SWEEP-LOCK.ts

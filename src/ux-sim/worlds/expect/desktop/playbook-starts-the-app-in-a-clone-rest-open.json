@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PLAYBOOK-STARTS-THE-APP-IN-A-CLONE-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30 PLAYBOOK-STARTS-THE-APP-IN-A-CLONE-REST-OPEN",
+      "reason": "After a failed step, the runner records remaining steps as not measured without executing them; clone startup is not covered."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63011-PROOF": {
+      "expect": "green",
+      "reason": "Stopping a reopened board retains both progress and contradiction history.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: A-REFUSAL-THAT-LANDS-BY-ITSELF-MAKES-NO-CELL, module: src/ux-sim/sim-world/supervisors/A-REFUSAL-THAT-LANDS-BY-ITSELF-MAKES-NO-CELL.ts }

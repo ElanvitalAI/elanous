@@ -2,7 +2,6 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve as resolvePath } from 'node:path';
 import pick from '../../../../graphs/policies/provider-pick.yaml';
-import grant from '../../../../graphs/policies/compute-grant.yaml';
 import higgsfield from '../../../../graphs/policies/higgsfield.yaml';
 import { parseProviderPickPolicy } from '../../../../src/kit/provider-pick/model.js';
 import type { KeyStore } from '../../../../src/kit/provider-pick/key-store.js';
@@ -101,8 +100,8 @@ export function costCard(dir: string) {
 
 const catalog = parseProviderPickPolicy(pick);
 const video = catalog.capabilities.video.providers[0];
-export const rate: number | null = grant.jobs[video.seatJobs[0]]?.usd_per_second ?? null;
-type Engine = TourEngine<string>;
+export const rate: number | null = higgsfield.video.usd_per_second;
+type Engine = TourEngine<string> & { /** The test universe's price list. */ credits?: (seconds: number) => Promise<number | null> };
 export function connection(
   keys?: KeyStore,
   options: Pick<HiggsfieldOptions, 'fetch' | 'policy' | 'spawnCli'> & {
@@ -111,10 +110,11 @@ export function connection(
   } = {},
 ) {
   const { engine: injected, ...authOptions } = options;
+  const given = authOptions.policy ?? higgsfield;
   const auth = (source: Source) =>
     new HiggsfieldAuth({
-      policy: higgsfield,
       ...authOptions,
+      policy: { ...given, cli: { ...given.cli, video: given.cli.filmVideo } },
       mode: source === 'subscription' ? 'subscription' : 'api-key',
       keyStore: {
         get: async () => keys?.get(video.keyRef!),
@@ -143,6 +143,11 @@ export function connection(
       subscriptions: { [video.id]: () => (subscribed ??= auth('subscription').check().then((r) => r.ok)) },
     };
   };
+  /** Asked anew each time the suppliers are looked for, so a price on the card is never older than the press. */
+  const creditsFor = async (seconds: number): Promise<number | null> => {
+    const known = injected?.('subscription', '')?.credits;
+    return known ? known(seconds) : auth('subscription').credits(seconds);
+  };
   let seats = '';
   async function detect(
     locale: Brief['locale'],
@@ -156,14 +161,18 @@ export function connection(
     for (const source of policy.shot_sources) {
       const pinned = { provider: video.id, source };
       const match = await resolve('video', { ...ctx, pinned });
-      if (!('none' in match)) rows.push({ ...pinned, capability: 'video.shot', model: null, est_usd: null, rate });
+      if ('none' in match) continue;
+      const credits = source === 'subscription'
+        ? Object.fromEntries(await Promise.all(higgsfield.video.durations.map(async (n: number) => [n, await creditsFor(n)] as const)))
+        : undefined;
+      rows.push({ ...pinned, capability: 'video.shot', model: null, est_usd: null, rate, ...(credits ? { credits } : {}) });
     }
     const guidance = rows.length ? '' : await resolve('video', ctx).then((r) => ('none' in r ? r.guidance : ''));
     return { rows, guidance, pending: policy.pending };
   }
   // The picked engine first, then the next available source in policy order. A fallback never spends more than the
   // card the person approved (the pick's estimate) — a costlier source is skipped, not silently used.
-  function runner(dir: string, brief: Brief, card: (reason: CostCard) => Promise<boolean> = async () => false, askBudget?: () => Promise<number | null>, maxAttempts?: number, wrapLedger?: (ledger: CostLedger) => CostLedger): ShotRunner {
+  function runner(dir: string, brief: Brief, card: (reason: CostCard) => Promise<boolean> = async () => false, askBudget?: () => Promise<number | null>, maxAttempts?: number, wrapLedger?: (ledger: CostLedger) => CostLedger, askCredits: (credits: number | null) => Promise<boolean> = async () => false): ShotRunner {
     return async (shot, image, signal, note, shotApproved = false) => {
       signal.throwIfAborted();
       if (insideGit(dir)) return { reason: 'git-path' };
@@ -183,7 +192,16 @@ export function connection(
         tried.push({ provider: match.provider, source });
         const engine = injected?.(source, dir) ?? higgsfieldTourEngine(auth(source), dir);
         const seconds = engineSeconds(shot.dur_s, engine.durations);
-        const usd = estimate(source, shot.dur_s, rate);
+        const wish = { image, seconds, prompt: dialectPrompt(shot, brief.brand, note) };
+        // A clip that is already paid is only fetched: it costs nothing a second time.
+        const paid = await engine.waiting?.(wish).catch(() => false) ?? false;
+        const usd = paid ? 0 : estimate(source, shot.dur_s, rate);
+        // Another way to pay than the one on the card: the person is told its price and asked.
+        let credits = source === 'subscription' ? shot.pick.est_credits ?? null : undefined;
+        if (source === 'subscription' && shot.pick.source !== 'subscription' && !paid) {
+          credits = await creditsFor(seconds);
+          if (credits !== 0 && !await askCredits(credits).catch(() => false)) continue;
+        }
         const dearer = promised !== null && usd !== null && usd > promised ? usd : null;
         let session: ReturnType<typeof openEpisodeLedger>;
         try {
@@ -196,7 +214,7 @@ export function connection(
           if (dearer !== null) {
             try {
               session.refuse({ callId: randomUUID(), episodeId: basename(dir), provider: match.provider,
-                model: source === 'subscription' ? higgsfield.cli.video.model : higgsfield.video.path, source, estimate: dearer, version: session.version });
+                model: source === 'subscription' ? higgsfield.cli.filmVideo.model : higgsfield.video.path, source, estimate: dearer, version: session.version });
             } finally { session.release(); }
             continue;
           }
@@ -212,16 +230,18 @@ export function connection(
             catch { try { await card('ledger'); } catch {} return { reason: 'cost' }; }
           }
           const callId = randomUUID();
-          const request = { callId, episodeId: basename(dir), provider: match.provider, model: source === 'subscription' ? higgsfield.cli.video.model : higgsfield.video.path, source,
-            estimate: source === 'subscription' ? 0 : promised === null ? null : usd, version, artifactId: callId,
+          const request = { callId, episodeId: basename(dir), provider: match.provider, model: source === 'subscription' ? higgsfield.cli.filmVideo.model : higgsfield.video.path, source,
+            estimate: source === 'subscription' ? 0 : promised === null && !paid ? null : usd, version, artifactId: callId,
             budget: source === 'subscription' ? { limit: 0, spent: 0 } : budget, ledger: wrapLedger ? wrapLedger(session.ledger) : session.ledger, shotApproved, card };
           const decision = await authorizeEpisodeCall(request);
           if (!decision.allowed) return { reason: decision.reason === 'budget' ? 'cancelled' : 'cost' };
           const result = await engine
-            .imageToVideo({ image, seconds, prompt: dialectPrompt(shot, brief.brand, note) })
+            .imageToVideo(wish)
             .catch(() => ({ ok: false as const, reason: 'failed', cost_usd: null }));
           const file = result.ok ? basename(result.output) : '';
           await recordEpisodeCall({ ...request, estimate: request.estimate!, actual: billedCost(result), artifactId: file });
+          // The clip is paid, or may be. Another supplier now would be a second payment.
+          if (!result.ok && ['still-making', 'maybe-paid', 'not-fetched'].includes(result.reason!)) return { reason: result.reason! };
           if (!result.ok) continue;
           const attempts = tried.slice(0, -1).map((x) => x.source);
         writeFileSync(
@@ -241,7 +261,7 @@ export function connection(
           { mode: 0o600 },
         );
           const billed = billedCost(result);
-          return { file, seconds, source, cost_usd: billed };
+          return { file, seconds, source, cost_usd: billed, ...(credits == null ? {} : { credits }) };
         } finally { session.release(); }
       }
     };
@@ -249,15 +269,18 @@ export function connection(
   return { detect, runner };
 }
 export function assign(shot: Shot, row: EngineRow) {
-  const { rate, ...pick } = row;
-  shot.pick = { ...pick, est_usd: estimate(row.source, shot.dur_s, rate) };
+  const { rate, credits, ...pick } = row;
+  shot.pick = { ...pick, est_usd: estimate(row.source, shot.dur_s, rate), ...(row.source === 'subscription' ? { est_credits: credits?.[engineSeconds(shot.dur_s)] ?? null } : {}) };
 }
 export function refresh(state: State, engines: Engines, fresh = false) {
   state.engines = engines;
   if (!state.board) return;
   for (const shot of shots(state.board)) {
-    const row = !fresh && engines.rows.find((r) => r.source === shot.pick.source && r.provider === shot.pick.provider);
-    if (row || engines.rows.length) assign(shot, row || engines.rows[0]);
+    // The same supplier by another way (own key, subscription) goes on with the shot.
+    const own = fresh ? [] : engines.rows.filter((r) => r.provider === shot.pick.provider);
+    const row = own.find((r) => r.source === shot.pick.source) ?? own[0];
+    // A shot that already has clips keeps them, also while its supplier is not connected.
+    if (row || (engines.rows.length && (fresh || !shot.takes.length))) assign(shot, row || engines.rows[0]);
     else shot.pick.est_usd = null;
   }
 }

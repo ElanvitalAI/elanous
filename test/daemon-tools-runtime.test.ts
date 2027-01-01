@@ -63,7 +63,7 @@ describe('toolSurface(kind)', () => {
   test("'readonly' exposes Read · Grep · WebSearch · Plan · MarkStepDone specs", () => {
     const s = toolSurface('readonly');
     const names = s.specs.map((t) => t.name);
-    expect(names).toEqual(['Read', 'Grep', 'WebSearch', 'Plan', 'MarkStepDone']);
+    expect(names).toEqual(['Read', 'Grep', 'WebSearch', 'Plan', 'MarkStepDone', 'NotesSearch', 'NotesRead', 'PlacesNear']);
   });
 
   test("'readonly' rejects unknown tool name", async () => {

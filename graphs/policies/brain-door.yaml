@@ -1,7 +1,7 @@
 # GUARDIAN-BRAIN-ROUTER (대표 12-04 06:48 «LLM 공급자 분산·정상 동작 체크는 수호자 몫 · 훨씬 더 스마트한 브레인 · 구독 잔량 확인 및
 # 로테이션 등 스마트 라우팅» ⊕ «함대가 LLM 문제까지 크게 고민 없이»). ONE reader: src/kit/brain-door/policy.ts.
 #
-# S: the KD organ run on aws2 (12-03) failed because its Elans picked brains that could not think on that host — agy not signed
+# S: the demo organ run on aws2 (12-03) failed because its Elans picked brains that could not think on that host — agy not signed
 #    in, the Claude subscription at its limit until 12-09 — and kept retrying the same brain. Each consumer (Elan organ · fleet
 #    child · hand · reviewer · loop voice) probed or guessed on its own; the organ grew a local receptor (#42563).
 # C: LLM supply is the guardian's duty (liaison-map rnr «LLM 배분» A = GUARDIAN), and the facts already exist in pieces — the usage
@@ -128,7 +128,7 @@ fit:
   # not_the_brain: causes that lie with the goal or the host. They are no run of the brain, neither good nor bad.
   # brain_faults: causes (fleet-failure-causes.yaml) that say the brain gave no answer. A login or a limit has its own hold.
   success: { window_days: 7, min_runs: 10, gap_pct: 15, one_at_a_time_after: 5, alone_max: 12, brain_faults: [no-answer, relay-no-answer, tool-loop],
-    not_the_brain: [asks-to-split, needs-decision, no-change, main-already-green, test-not-on-main, repair-base-moved, push-refused, security-file-refused, repository-incomplete, worker-not-started, host-lost, renewal-stopped, brain-busy, github-cooldown] }
+    not_the_brain: [asks-to-split, needs-decision, no-change, cause-elsewhere, main-already-green, test-not-on-main, repair-base-moved, push-refused, security-file-refused, repository-incomplete, worker-not-started, host-lost, renewal-stopped, brain-busy, github-cooldown] }
 
 # A consumer re-asks the door with its error at most this many times for one run before it stops and says why.
 failover:
@@ -147,10 +147,14 @@ roles:
   # over_pace_last = a payer burning faster than its window goes after the others · signin_required = an unmeasured sign-in is not «can».
   # codex_effort = how hard codex thinks on a mission that must finish the job. Its own default for terra is low: the same repair ended
   # after about a minute with nothing changed on low and on medium, and was finished, tested and committed on high (12-22, one run each).
+  # model_effort = the same for a model our own body calls itself (route id → effort · read where the request is built, so it holds for
+  # the subscription and for OpenRouter). Sent only by a repair body and only when nobody chose an effort (a flag, a step up after a
+  # failure, the person's own setting all win). GLM 5.4 thinks at its maximum when nothing is said: 23 own repairs on 12-29 were solved
+  # 13 times at the maximum and 12 times on high, in 167 s against 45 s and 19,310 tokens against 4,775. GLM 5.3 has no row: it stays as it was.
   # relay_only = the login of that account is on HQ and stays there: it is a brain only where the HQ relay answers, never a login of the
   # host that asks. Its own bans and its window decide whether it is open (대표 12-23 telegram 1031).
   # terra-default joins the order by that ops value, once every server has this build (an older one refuses the name).
-  implement:       { order: 'gemini-acp-medium, claude-acp, glm, terra-team, terra-third, grok', relay_only: [terra-default], over_pace_last: true, signin_required: true, rank: fit, codex_effort: high, long: true }
+  implement:       { order: 'gemini-acp-medium, claude-acp, glm, terra-team, terra-third, grok', relay_only: [terra-default], over_pace_last: true, signin_required: true, rank: fit, codex_effort: high, model_effort: { glm: high, or-glm: high }, long: true }
   hand-hard:       { use: hand-hard, signin_required: true, long: true }
   hand-medium:     { use: hand-medium, signin_required: true, long: true }
   hand-easy:       { use: hand-easy, signin_required: true, long: true }

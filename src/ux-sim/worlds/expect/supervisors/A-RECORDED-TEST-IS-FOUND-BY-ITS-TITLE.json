@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-RECORDED-TEST-IS-FOUND-BY-ITS-TITLE": {
+      "expect": "green",
+      "greenSince": "A-RECORDED-TEST-IS-FOUND-BY-ITS-TITLE",
+      "reason": "A recorded test is found by its title or by its describe names in any order, and two tests of one title answer nothing."
+    }
+  }
+}

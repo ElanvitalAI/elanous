@@ -38,7 +38,6 @@
     "scripts/release-loop/rolling-main-gate.ts": 1,
     "scripts/release-loop/train-verdict.ts": 1,
     "scripts/release-loop/tui-sim-node.ts": 1,
-    "scripts/release-loop/unattended-release.ts": 2,
     "scripts/train/README.md": 3,
     "scripts/train/isolation-merge-remote.py": 2,
     "scripts/train/legacy/train-batch-live.py": 9,

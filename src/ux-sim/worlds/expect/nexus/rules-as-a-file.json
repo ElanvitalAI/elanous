@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/RULES-AS-A-FILE": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The owner door exports and selectively imports rule settings with fresh credentials and disabled rules; texts and links remain unfinished."
+    }
+  }
+}

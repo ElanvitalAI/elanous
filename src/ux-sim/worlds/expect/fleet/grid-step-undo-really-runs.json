@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/GRID-STEP-UNDO-REALLY-RUNS": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The shipped captain uses sealed exact-step rehearsal records, runs its own allowed-door undo, restores the fake device, and refuses mismatches."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66102-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Batch reads isolate failures while retaining valid and uncovered results and earlier planning behavior."
+    }
+  }
+}

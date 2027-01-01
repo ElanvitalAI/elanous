@@ -27,9 +27,27 @@ screen_ledger:
   verify_retry_count: 2
   verify_retry_interval_ms: 100
 
+# Only these Skydive failures are candidates for app continuation. Sensitive stops and
+# an input with an unknown outcome are never continuations, even with permission.
+aside_app_continuation:
+  reasons: [permission-missing, no-readable-parts, missing-verb]
+
 # One shared deadline for stop, transport disposal and session close.
 cleanup_timeout_ms: 5000
 screen_stop_poll_ms: 50
+
+# After the person's stop every hand of this computer waits (src/browser-shared/hand-hold.ts).
+hand_hold:
+  # Said to the assistant for every refused step.
+  refusal: >-
+    the person stopped browser control; ask before you go on. Do not try another way: every browser and screen hand of this computer
+    stays stopped until the person sends a new message or presses «Continue» («계속하기») at the top of the Elanous browser.
+  # Said to the assistant when a tool would write the files of the stop.
+  files: >-
+    not done: the person's stop is kept there, and only the person ends it (a new message or «Continue» in the Elanous browser). Do not try
+    another way.
+  # Read by the person.
+  card: You stopped Elanous on this computer. Send a new message or press Continue at the top of the Elanous browser, then ask again.
 
 # RTCU-ELAN-SUPERVISOR — the supervisor elan attached to every computer-use run.
 # Every threshold the supervisor uses lives here; the code holds no literal copies.
@@ -45,6 +63,8 @@ supervisor:
   # The actions the supervisor can classify (with scope_verbs and confirm_verbs). Any other first word is
   # unclassifiable and never reaches the executor (fail-closed).
   action_verbs: [click, double_click, right_click, mouse_move, move, drag, scroll, type, fill, paste, press, key, hotkey, wait, observe]
+  # A provider may not send UI Automation events; check the named element at this interval.
+  wait_poll_ms: 500
 
 recipe_shoot:
   login_re: '\b(log[ -]?in|sign[ -]?in)\b|로그인'
@@ -91,8 +111,13 @@ error_dialog_max_stack: 4
 
 # SKYDIVE-REAL-INPUT — native input on a test machine only. Shipped closed: a computer opts in with its own
 # computer-use-test-input.json (naming that computer), and can only narrow the apps listed here, never add one.
+# Labels containing these words need a person, not an automated button press.
+button_handover_words: [send, submit, pay, payment, delete, remove, install, agree, accept, 송신, 보내, 전송, 제출, 결제, 지불, 삭제, 제거, 설치, 동의, 수락]
+
 native_input:
-  test_apps: [Notepad, EXCEL, TextEdit, com.apple.TextEdit]
+  test_apps: [Notepad, EXCEL, mspaint, TextEdit, com.apple.TextEdit]
+  # Windows programs the hand may draw in with the mouse button held. Opting in for typing alone never allows a drag.
+  drag_apps: [mspaint]
   chords: [ctrl+s]
   mac_chords: [cmd+s]
   # Worksheet apps: text goes into empty cells only, and these two keys go out only while a worksheet cell has the
@@ -114,6 +139,29 @@ native_input:
   # Who turns a plain request into cells (user-config role), and how long that may take.
   cells_role: planning
   cells_timeout_ms: 60000
+
+# SKYDIVE-DRAWS-IN-AN-APP — the pointer draws in a new file of a drawing program. Closed like native_input until the same opt-in file names the app.
+draw_in_app:
+  app: com.apple.iWork.Keynote
+  app_name: Keynote
+  # Leaves the words of a shape. Nothing else is pressed on the keyboard.
+  keys: [cmd+return]
+  # The toolbar buttons by the names Keynote gives them.
+  shape_buttons: [Shape, 도형]
+  text_buttons: [Text, 텍스트]
+  # What one drawing may hold, so that it is done within the supervisor's time.
+  things_max: 16
+  label_max_chars: 80
+  # How long the program may take to show the new file, and how often it is asked.
+  open_wait_ms: 40000
+  open_poll_ms: 500
+  # Pause after a step that opens or closes something on the screen, and how often a refused step is tried again.
+  settle_ms: 300
+  tries: 5
+  # Longest edge of the finished picture, in pixels.
+  picture_max_edge: 4096
+  ask_tokens: 8000
+  ask_timeout_ms: 180000
 
 # Approved web access expires after this interval even if the run remains active.
 screen_run_scope:
@@ -139,3 +187,8 @@ windows_security_module:
 # A person is at the Mac when the last key or mouse input is younger than this.
 person_at_mac:
   idle_ms: 5000
+
+# WINMAC-LIVE-TWO-SCREENS — live-picture freshness policy (src/rtcu/multi-os/live-pictures.ts).
+live_pictures:
+  # Pictures older than this are marked old (stale) and no longer treated as live.
+  freshness_max_age_ms: 10000

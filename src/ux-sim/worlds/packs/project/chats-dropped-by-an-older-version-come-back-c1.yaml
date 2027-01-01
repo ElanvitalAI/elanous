@@ -1,0 +1,5 @@
+schema: 1
+world: project
+scenarios:
+  - id: CHATS-DROPPED-BY-AN-OLDER-VERSION-COME-BACK-C1
+    module: src/ux-sim/sim-world/project/chats-dropped-by-an-older-version-come-back-c1.ts

@@ -91,6 +91,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const a = open(), b = open(); a.beginPass(); b.beginPass();
     for (const [cache, pr] of [[a, 1], [b, 2]] as const) { cache.begin(pr)({ pr, merged: true, landedHead: head, ledgerHead: head, files: ['src/a.ts'], receipt: null, securityFindings: [], reviewCoreClear: true, securityClear: true, binding: null } as PrFacts, true); cache.tier(pr, sources); }
     a.flushSlice(); b.flushSlice();
+    // Once more: each finds the other's save where its own had been, and keeps it.
+    for (const [cache, pr] of [[a, 3], [b, 6]] as const) { cache.begin(pr)({ pr, merged: true, landedHead: head, ledgerHead: head, files: ['src/a.ts'], receipt: null, securityFindings: [], reviewCoreClear: true, securityClear: true, binding: null } as PrFacts, true); cache.tier(pr, sources); }
+    a.flushSlice(); b.flushSlice();
     const modulePath = new URL('../../../kit/pr-facts/sign-cache.ts', import.meta.url).pathname;
     const concurrent = (pr: number) => new Promise<number | null>((resolve, reject) => {
       const program = `await import(${JSON.stringify(new URL('../../../kit/resource-facts/get.ts', import.meta.url).pathname)});
@@ -104,7 +107,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     });
     if ((await Promise.all([concurrent(4), concurrent(5)])).some(code => code !== 0)) return { ok: false, diff: 'concurrent save process failed' };
     const merged = JSON.parse(readFileSync(file, 'utf8'));
-    if (!merged.receiptMarks['1'] || !merged.receiptMarks['2'] || !merged.receiptMarks['4'] || !merged.receiptMarks['5'] || !open().cached(1, sources) || !open().cached(2, sources)) return { ok: false, diff: 'concurrent writer lost a row or mark' };
+    if (['1', '2', '3', '6'].some(pr => !merged.receiptMarks[pr]) || !merged.receiptMarks['4'] || !merged.receiptMarks['5'] || !open().cached(1, sources) || !open().cached(2, sources)) return { ok: false, diff: 'concurrent writer lost a row or mark' };
     const lock = `${file}.save.lock`, held = open(); held.beginPass();
     const heldPr = count - 1;
     held.begin(heldPr)({ pr: heldPr, merged: true, landedHead: head, ledgerHead: head, files: ['src/a.ts'], receipt: null,

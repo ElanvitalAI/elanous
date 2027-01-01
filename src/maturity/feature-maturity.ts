@@ -15,6 +15,8 @@ export const FEATURE_MATURITY = {
     '/setup/done': { pwa: 'stable' },
     '/hq': { pwa: 'stable' },
     '/headquarters': { pwa: 'stable' },
+    '/waiting': { pwa: 'beta' },
+    '/outside': { pwa: 'beta' },
     '/chat': { pwa: 'stable' },
     '/board': { pwa: 'stable' },
     '/bots': { pwa: 'stable' },
@@ -24,7 +26,9 @@ export const FEATURE_MATURITY = {
     '/signup': { pwa: 'stable' },
     '/signup/complete': { pwa: 'stable' },
     '/space/admin': { pwa: 'beta' },
+    '/diary': { pwa: 'beta' },
     '/voice-notes': { pwa: 'beta' },
+    '/saved': { pwa: 'stable', desktop: 'stable' },
     '/scraps': { pwa: 'beta' },
     '/intake': { pwa: 'beta' },
     '/share/received': { pwa: 'stable' },
@@ -41,6 +45,7 @@ export const FEATURE_MATURITY = {
     '/vault': { pwa: 'beta' },
     '/apps': { pwa: 'beta' },
     '/finance': { pwa: 'beta' },
+    '/apps/app': { pwa: 'tool' },
     '/apps/report': { pwa: 'stable' },
     '/space': { pwa: 'beta', desktop: 'stable' },
     '/space/market': { pwa: 'beta' },
@@ -52,6 +57,8 @@ export const FEATURE_MATURITY = {
     '/work': { pwa: 'stable' },
     // DESKTOP-PROJECT-KNOWLEDGE (0.4.4): per-project instructions + knowledge files — a desktop menu item.
     '/project': { pwa: 'stable' },
+    '/quick': { pwa: 'stable' },
+    '/quick/what': { pwa: 'stable' },
     // DESKTOP-HOME-FIRST-SCREEN (0.4.5 P0): the desktop window opens here; a browser tab keeps /chat.
     '/home': { pwa: 'stable' },
     // DESKTOP-COPILOT-VIEW (0.4.5 P0): one goal → the conductor drives the bodies to done · on the desktop rail and ⌘6 (대표 12-04 10:53).
@@ -65,9 +72,15 @@ export const FEATURE_MATURITY = {
     // DESIGN-RAIL-HOME (0.4.13 P0): the Design home — rail 🎨 Design · /design-check is its «Check» tab.
     '/design': { pwa: 'tool' },
     '/design/board': { pwa: 'tool' },
+    '/design/open': { pwa: 'tool' }, // Phone project file reader
+    '/design/docs': { pwa: 'tool' }, // DESIGN-DOCS-TABS: the documents of a project, in tabs
     '/design-check': { pwa: 'tool' },
     // DESIGN-CANVAS-EDITOR-V0 (0.4.13 P0): ED2 canvas editor — /design/canvas?board=&frame= · layers · preview · properties.
     '/design/canvas': { pwa: 'tool' },
+    // DESIGN-FREE-CANVAS: the big drawing board — /design/studio?board=
+    '/design/studio': { pwa: 'tool' },
+    '/apps/run': { pwa: 'tool' }, // INSTANT-APP-LINK: the one app a web link opens
+    '/design/link': { pwa: 'tool' }, // DESIGN-WEB-LINK: the board a web link opens
     '/ops/release': { pwa: 'ops' },
   },
   cliRoot: CLI_ROOT_GRADES,
@@ -147,7 +160,7 @@ export const FEATURE_MATURITY = {
     skills: 'beta', skill: 'beta', digest: 'beta', intake: 'beta', ad: 'beta',
     taste: 'beta', attach: 'beta', detach: 'beta', now: 'beta', loops: 'beta', runs: 'beta', board: 'beta', release: 'beta', away: 'beta', project: 'beta', wish: 'beta',
     brain: 'tool', cc: 'tool', cdx: 'tool', local: 'tool',
-    harness: 'ops',
+    harness: 'ops', ops_value: 'ops', preauth: 'ops',
     // Existing commands outside the CXO four-grade menu list are owner-only.
     cc_clear: 'system', coo: 'system', cto: 'system', cmo: 'system', cxo: 'system',
     bots: 'system', bot: 'system', screen: 'system', chart: 'system', routines: 'system', botsay: 'system',

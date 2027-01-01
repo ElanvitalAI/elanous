@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-8FC385603C3758946D57E485-PROOF": {
+      "expect": "green",
+      "reason": "The actual lying-diagnosis file has no TypeScript errors with required NODE_ENV, the stale-cause drill passes, and an unrelated PR record survives.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

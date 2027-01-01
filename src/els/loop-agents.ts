@@ -105,7 +105,8 @@ export interface LoopTabCounts { readonly loops: number; readonly triggers: numb
 
 const wsIdOf = (pane: LoopTabPane): string | undefined => /^els:([^/]+)\//u.exec(pane.address ?? '')?.[1];
 
-export function planLoopTabs(counts: LoopTabCounts, panes: readonly LoopTabPane[], target: LoopTabsTarget): LoopTabsPlan {
+/** `renew` = kept tabs to close and open again (LIST-TABS-REST-UNSEEN: an older version nobody ever used). */
+export function planLoopTabs(counts: LoopTabCounts, panes: readonly LoopTabPane[], target: LoopTabsTarget, renew: ReadonlySet<string> = new Set()): LoopTabsPlan {
   const close: { tab: string; id: string }[] = [];
   const rename: { tab: string; kind: LoopListKind; count: number; title: string }[] = [];
   const closing = new Set<string>();
@@ -143,7 +144,10 @@ export function planLoopTabs(counts: LoopTabCounts, panes: readonly LoopTabPane[
   }
 
   // the triggers tab stays after the loops tab: only when the loops tab is truly missing and opened fresh does triggers reopen after it
-  if (!kept.loops && counts.loops > 0 && kept.triggers) { drop(kept.triggers.tab, 'triggers'); delete kept.triggers; }
+  // (a renewed loops tab leaves a triggers tab that somebody used where it is).
+  const missing = !kept.loops;
+  for (const kind of ['loops', 'triggers'] as const) if (kept[kind] && renew.has(kept[kind]!.tab)) { drop(kept[kind]!.tab, kind); delete kept[kind]; }
+  if (missing && counts.loops > 0 && kept.triggers) { drop(kept.triggers.tab, 'triggers'); delete kept.triggers; }
 
   for (const kind of ['loops', 'triggers'] as const) {
     const k = kept[kind];

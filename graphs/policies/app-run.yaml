@@ -1,0 +1,29 @@
+# APPS-JOB-SCHEDULED (0.4.33 P1 · 내부 문서 `APP-BUILD-FROM-WORDS` M1).
+# Read by src/app-run/policy.ts (loadAppRunPolicy) — a malformed or missing file throws at load (fail closed).
+version: 1
+jobs:
+  # Closed list of allowed production intervals for app.yaml jobs.
+  allowed_periods:
+    - "15m"
+    - "1h"
+    - "1d"
+  # Test-only interval allowed only when test periods are explicitly enabled (e.g. U1 simulation).
+  test_periods:
+    - "1m"
+  # Smallest allowed production period in milliseconds (15 minutes).
+  min_period_ms: 900000
+  # Per-job execution timeout in milliseconds.
+  run_timeout_ms: 30000
+  # Maximum concurrent runs per job (one run per job at a time).
+  max_concurrent_per_job: 1
+  # Maximum persisted run rows retained per job.
+  max_history_per_job: 100
+  # Policy for runs missed while the computer was off: run-once (marked late) or skip.
+  missed_run_policy: run-once
+  # Scheduler timer poll interval in milliseconds.
+  tick_interval_ms: 15000
+sleep:
+  # Idle period after last visit before a dynamic app service sleeps (5 minutes).
+  idle_timeout_ms: 300000
+  # Observation freshness period recorded when sleeping or waking.
+  health_period_ms: 60000

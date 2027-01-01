@@ -71,6 +71,12 @@ describe('registry (pure)', () => {
     expect(Object.keys(REG.deferred)).toContain(BUDGET);
     expect(ruleFor(REG, BUDGET)).toBeNull();
   });
+  test('every lever of the flow meeting has a number', () => {
+    const { stages } = yamlOf('flow-levers.yaml') as { stages: Record<string, { key: string }[]> };
+    const keys = Object.values(stages).flat().map(l => l.key);
+    expect(keys.length).toBeGreaterThan(5);
+    for (const key of keys) expect({ key, value: opsNumber(key, root) }).toEqual({ key, value: expect.any(Number) });
+  });
   test('a wildcard rule matches a concrete mix row · an unregistered key is not an operating value', () => {
     expect(ruleFor(REG, 'llm/mix.yaml#mix.hand-hard.subscription')?.pattern).toBe('llm/mix.yaml#mix.*.*');
     expect(ruleFor(REG, 'burst-actuators.yaml#hand_pool.quarantine_h')).toBeNull();

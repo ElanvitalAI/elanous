@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-AUDITOR-ORGAN-TC-SUPER-AGENT-INEFFECTIVE-KPI-2612292317": {
+      "expect": "green",
+      "reason": "The recorded TC readings remain unmeasured and per-cell dispatch retries expire; generic cell execution remains refused and line progress is unproven.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

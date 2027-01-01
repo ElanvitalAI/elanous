@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SIM-ASSET-ABSORB": {
+      "expect": "red",
+      "reason": "The absorption ledger explicitly records the work as partial and incomplete.",
+      "redReason": "asset absorption remains incomplete"
+    }
+  }
+}

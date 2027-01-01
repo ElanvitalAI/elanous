@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/SCENE-MEASURED-ON-MAIN": {
+      "expect": "green",
+      "greenSince": "SCENE-MEASURED-ON-MAIN",
+      "reason": "A run of the present scene on a main commit that contains every cited landing counts, and a changed scene, a changed file, a missing landing or a guarded cell does not."
+    }
+  }
+}

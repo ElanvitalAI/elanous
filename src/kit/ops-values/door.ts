@@ -2,13 +2,16 @@
 // expiry-transition validation under one IMMEDIATE lock · `sync` · `show` rows. Split from live.ts for review size (r1e · no
 // behaviour change); live.ts re-exports both halves.
 import { readdirSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { parse } from 'yaml';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
-import { isSecretOrPermissionKey, requiresMoneyApproval, boundedMoney, usedValue, applyOverlay, checkValue, expiryPoints, getPath, parseValueText, rowLive, ruleFor, splitKey, type OpsRegistry, type OpsValue, type OpsValueRow } from './index.js';
+import { isSecretOrPermissionKey, requiresMoneyApproval, boundedMoney, usedValue, applyOverlay, checkValue, expiryPoints, getPath, parseValueText, markKept, rowLive, ruleFor, splitKey, standing, type OpsRegistry, type OpsValue, type OpsValueRow, phaseBudgetRule } from './index.js';
+import { WorldWriteRejected } from '../../nexus/world/guard.js';
+import type { DesiredRow } from '../op-phase/index.js';
 import { buildCache, invalidateOpsValues, loadOpsRegistry, opsRegistryPath, policiesDir, readersDir, repoRoot, resolveOpsValues, snapshotState, writeCacheFile, type Resolved } from './reader.js';
 import { CHECK_POOL_OPS_KEY, gateHostsMovedForShare, isEligibleGateHost, SHARE_OPS_KEY } from '../resource-facts/check-pool.js';
-import { OpsValueStore } from './store.js';
+import { OpsValueStore, phaseHandBudgetKey } from './store.js';
 
 function syncCheckPoolRow(store: OpsValueStore, reg: OpsRegistry, sharePct: number, by: string, why: string, until: string | null, now: Date, ref: string | null): void {
   if (!ruleFor(reg, CHECK_POOL_OPS_KEY)) return;
@@ -93,7 +96,7 @@ function transitionError(reg: OpsRegistry, file: string, doc: unknown, rows: rea
   return null;
 }
 
-export interface WriteIn { readonly expected?: number; readonly key: string; readonly value: string | OpsValue; readonly by: string; readonly why: string; readonly untilMs?: number | null; readonly ref?: string | null; readonly restorePrevious?: boolean }
+export interface WriteIn { readonly expected?: number; readonly key: string; readonly value: string | OpsValue; readonly by: string; readonly why: string; readonly untilMs?: number | null; readonly ref?: string | null; readonly restorePrevious?: boolean; /** it may end at --until: nobody is asked before, and it does not wait for an answer */ readonly ends?: boolean }
 
 /** OPS-VALUE-AUDIT-WHY: the crown / decision id a write cites — `--ref` first, else the first `crown-…` / `dec-…` / `decision-…` id in the reason. */
 export function auditRefOf(why: string, ref?: string | null): string | null {
@@ -103,7 +106,7 @@ export function auditRefOf(why: string, ref?: string | null): string | null {
 }
 export interface WriteOut { readonly ok: boolean; readonly warning?: string; readonly forbidden?: boolean; readonly error?: string; readonly rev?: number; readonly prev?: OpsValue | null; readonly yamlDefault?: unknown; readonly value?: OpsValue }
 export interface DoorDeps {
-  readonly stateRoot?: string; readonly root?: string; readonly now?: Date;
+  readonly stateRoot?: string; readonly root?: string; readonly now?: Date; readonly commitRepo?: string;
   readonly expectedRev?: number;
   readonly expectedKeyRev?: number;
   /** Persist dependent state before the set becomes visible. Throw to roll back the ledger transaction. */
@@ -123,6 +126,18 @@ export async function unsetOpsValue(key: string, by: string, why: string, deps: 
   return writeDoor('unset', { key, value: '', by, why, ref }, deps);
 }
 
+/** Only an approved phase can open the signed hand-budget path. Use the decided (possibly clamped) expiry. */
+export async function setPhaseHandBudget(row: DesiredRow, stateRoot: string, mode: 'renew' | 'shorten' = 'renew'): Promise<WriteOut & { committed?: DesiredRow }> {
+  const { appendRow } = await import('../op-phase/live.js');
+  const value = row.budgets.hands_usd_day;
+  if (value === undefined || row.decision !== 'approved') throw new Error('missing approved hand budget');
+  const key = phaseHandBudgetKey();
+  let committed = row;
+  const out = await writeDoor('set', { key, value, by: row.by, why: row.why, untilMs: row.until === null ? null : Date.parse(row.until) },
+    { stateRoot }, () => { committed = appendRow(stateRoot, row, mode); });
+  return out.ok ? { ...out, committed } : out;
+}
+
 /** The value a stop by the train manager replaced, with its end time · null = the live value is not its stop (or nothing stood before it). */
 export function valueBeforeStop(store: OpsValueStore, key: string, now: Date): { value: OpsValue; until: string | null } | null {
   const row = store.get(key);
@@ -137,23 +152,27 @@ function stopOrPutBack(store: OpsValueStore, w: WriteIn, now: Date): boolean {
   return !!was && String(w.value).trim() === String(was.value) && (w.untilMs ? new Date(w.untilMs).toISOString() : null) === was.until;
 }
 
-async function writeDoor(op: 'set' | 'unset', w: WriteIn, deps: DoorDeps): Promise<WriteOut> {
+async function writeDoor(op: 'set' | 'unset', w: WriteIn, deps: DoorDeps, appendPhase?: () => void): Promise<WriteOut> {
   const root = deps.root ?? repoRoot(); const stateRoot = deps.stateRoot ?? elanousStateRoot(); const now = deps.now ?? new Date();
   const { reg, error } = loadOpsRegistry(opsRegistryPath(root));
   if (!reg) return { ok: false, error: `ops-values registry: ${error}` };
   const by = w.by.trim().toUpperCase(); const why = (w.why ?? '').trim(); const ref = auditRefOf(why, w.ref);
-  const rule = ruleFor(reg, w.key); const sp = splitKey(w.key);
-  const check = rule ? await wholeFileCheck(rule.file) : () => {};
+  const sp = splitKey(w.key);
+  const registered = ruleFor(reg, w.key);
+  const file = appendPhase ? sp?.file : registered?.file;
+  const check = file ? await wholeFileCheck(file) : () => {};
   let doc: unknown; let docError: string | null = null;
-  if (rule) { try { doc = yamlDoc(root, rule.file); } catch (e) { docError = `graphs/policies/${rule.file} unreadable: ${String(e).slice(0, 120)}`; } }
+  if (file) { try { doc = yamlDoc(root, file); } catch (e) { docError = `graphs/policies/${file} unreadable: ${String(e).slice(0, 120)}`; } }
   const store = OpsValueStore.open(stateRoot)!;
   try {
     const out = store.atomic((): WriteOut => {
       const refuse = (e: string, v: unknown): WriteOut => { store.reject(w.key, v, by || '-', why || '-', `${op}: ${e}`, now.toISOString(), { ref }); return { ok: false, error: e }; };
+      if (appendPhase && docError) return refuse(docError, w.value);
+      const rule = appendPhase && sp ? phaseBudgetRule(reg, w.key, getPath(doc, sp.path)) : registered;
       if (isSecretOrPermissionKey(w.key) || (rule && isSecretOrPermissionKey(rule.pattern))) {
         return { ...refuse(`${w.key} is a secret or permission value and cannot be changed by an organ`, w.value), forbidden: true };
       }
-      if (reg.deferred[w.key] !== undefined) return refuse(`${w.key} is not ledger-adjustable yet (${reg.deferred[w.key]}) — its YAML stays canonical`, w.value);
+      if (!appendPhase && reg.deferred[w.key] !== undefined) return refuse(`${w.key} is not ledger-adjustable yet (${reg.deferred[w.key]}) — its YAML stays canonical`, w.value);
       if (!rule || !sp) return refuse(`${w.key} is not a registered operating value (graphs/policies/ops-values.yaml keys) — a rule change is a PR`, w.value);
       // CROWN-OWNED: a value the CEO owns (money, or the switch that deletes fixed machines) moves on the CEO's words only. Going back to the
       // default of one that is not money, by unset or by value, is open to any writer.
@@ -182,8 +201,8 @@ async function writeDoor(op: 'set' | 'unset', w: WriteIn, deps: DoorDeps): Promi
         if (state !== `matches rev ${rev}`) return refuse(`Money snapshot ${state}; run eln ops-value sync`, w.value);
       }
       if (docError) return refuse(docError, w.value);
-      const live = store.current().filter(r => r.key !== w.key);
-      const current = store.get(w.key);
+      const rows = markKept(reg, store.current()), live = rows.filter(r => r.key !== w.key);
+      const current = rows.find(r => r.key === w.key) ?? null;
       if (deps.expectedKeyRev !== undefined && (current?.rev ?? 0) !== deps.expectedKeyRev)
         return refuse(`${w.key} changed since observation`, w.value);
       if (by === 'RECOVERY' && current && current.by !== by && rowLive(current, now.getTime()))
@@ -193,7 +212,8 @@ async function writeDoor(op: 'set' | 'unset', w: WriteIn, deps: DoorDeps): Promi
       let effective = current;
       while (effective && !rowLive(effective, now.getTime())) effective = effective.previous ?? null;
       const yamlNow = (rule && sp ? getPath(doc, sp.path) ?? null : null) as OpsValue | null;
-      const before = boundedMoney(rule, effective ? effective.value : yamlNow) as OpsValue | null;
+      const stands = effective ? standing(effective, now.getTime()) : null;
+      const before = boundedMoney(rule, stands ?? yamlNow) as OpsValue | null;
       if (op === 'unset') {
         if (prev === null) return refuse(`${w.key} has no ledger value (already the YAML default)`, null);
         const bad = transitionError(reg, rule.file, doc, live, now.getTime(), check);
@@ -207,18 +227,50 @@ async function writeDoor(op: 'set' | 'unset', w: WriteIn, deps: DoorDeps): Promi
       if (w.untilMs !== undefined && w.untilMs !== null && w.untilMs <= now.getTime()) return refuse('--until is in the past', w.value);
       let value: OpsValue;
       try { value = typeof w.value === 'string' ? parseValueText(rule, w.value) : w.value; } catch (e) { return refuse(e instanceof Error ? e.message : String(e), w.value); }
+      if (w.key === 'guardian-spot-workers.yaml#failed_hold.host') {
+        if (typeof value !== 'string' || !/^spot-[a-z0-9][a-z0-9-]{0,57}$/.test(value)) return refuse('hold requires a plain spot host name', value);
+        if (!w.untilMs || w.untilMs - now.getTime() > 60 * 60_000) return refuse('hold requires an expiry within one hour', value);
+      }
       const yamlDefault = getPath(doc, sp.path);
-      if (w.expected !== undefined && w.expected !== (effective ? effective.value : yamlDefault))
+      if (w.expected !== undefined && w.expected !== (stands ?? yamlDefault))
         return refuse('operating value changed during request', value);
       const bad = checkValue(rule, w.key, value, yamlDefault);
       if (bad) return refuse(bad, value);
+      if (w.key === 'rail-install.yaml#pass_by_commits') {
+        const maxUntilMs = now.getTime() + 24 * 60 * 60 * 1000;
+        if (!w.untilMs || !Number.isFinite(w.untilMs) || w.untilMs > maxUntilMs)
+          return refuse('--until is required and must be within 24 hours', value);
+        const entries = String(value).trim().split(/\s+/u).filter(Boolean);
+        for (const entry of entries) {
+          if (!/^[a-f\d]{12,40}(?::[a-f\d]{12,40})?$/iu.test(entry)) return refuse('expected bad or bad:repair commit IDs (12–40 hex)', value);
+          for (const sha of entry.split(':')) {
+            const r = spawnSync('git', ['-C', deps.commitRepo ?? root, 'cat-file', '-e', `${sha}^{commit}`], { timeout: 10_000, stdio: 'ignore' });
+            if (r.status !== 0) return refuse(`commit ${sha} is not readable`, value);
+          }
+        }
+      }
       const until = w.untilMs ? new Date(w.untilMs).toISOString() : null;
+      if (w.ends && !until) return refuse('--ends requires --until', value);
       if (w.restorePrevious && !until) return refuse('restorePrevious requires an expiry', value);
       const previous = w.restorePrevious ? current : null;
-      const candidate: OpsValueRow = { key: w.key, value, rev: 0, by, why, until, setAt: now.toISOString(), previous };
-      const badT = transitionError(reg, rule.file, doc, [...live, candidate], now.getTime(), check);
+      const candidate: OpsValueRow = { key: w.key, value, rev: 0, by, why, until, setAt: now.toISOString(), previous, ends: !!w.ends };
+      const validation = appendPhase ? { ...reg, keys: [...reg.keys, rule] } : reg;
+      const badT = transitionError(validation, rule.file, doc, [...live, candidate], now.getTime(), check);
       if (badT) return refuse(badT, value);
-      const rev = store.set(w.key, value, by, why, until, now.toISOString(), { before, after: value, ref, previous });
+      if (appendPhase) {
+        if (typeof value !== 'number') return refuse('invalid phase budget', value);
+        let rev: number;
+        try { rev = store.setPhaseBudget(w.key, value, by, why, until, now.toISOString()); }
+        catch (e) {
+          if (e instanceof WorldWriteRejected) return refuse(e.message, value);
+          throw e;
+        }
+        // A failed JSONL append aborts the surrounding SQLite transaction.
+        appendPhase();
+        deps.beforeSetCommit?.(rev);
+        return { ok: true, rev, prev, yamlDefault, value };
+      }
+      const rev = store.set(w.key, value, by, why, until, now.toISOString(), { before, after: value, ref, previous, ends: w.ends });
       if (w.key === SHARE_OPS_KEY && typeof value === 'number') syncCheckPoolRow(store, reg, value, by, why, until, now, ref);
       deps.beforeSetCommit?.(rev);
       return { ok: true, rev, prev, yamlDefault, value };
@@ -243,7 +295,7 @@ export interface ShowRow { readonly key: string; readonly owner?: string; readon
 export function showRows(deps: DoorDeps = {}): { rows: ShowRow[]; resolved: Resolved; snapshot: string; readers: Record<string, Record<string, { rev: number; at: string }>>; error: string | null } {
   const root = deps.root ?? repoRoot(); const stateRoot = deps.stateRoot ?? elanousStateRoot(); const now = deps.now ?? new Date();
   const { reg, error } = loadOpsRegistry(opsRegistryPath(root));
-  const resolved = resolveOpsValues(stateRoot);
+  const read = resolveOpsValues(stateRoot), resolved = reg ? { ...read, rows: markKept(reg, read.rows) } : read;
   const rows: ShowRow[] = [];
   if (reg) {
     const docs = new Map<string, unknown>();
@@ -259,11 +311,16 @@ export function showRows(deps: DoorDeps = {}): { rows: ShowRow[]; resolved: Reso
       const led = resolved.rows.find(r => r.key === key) ?? null;
       let live = led;
       while (live && !rowLive(live, now.getTime())) live = live.previous ?? null;
-      rows.push({ key, owner: rule.owner, yamlDefault: def, ledger: led, effective: live ? usedValue(rule, live.value) : boundedMoney(rule, def), source: led ? (live ? 'ledger' : 'expired') : 'yaml' });
+      rows.push({ key, owner: rule.owner, yamlDefault: def, ledger: led, effective: live ? usedValue(rule, standing(live, now.getTime())) : boundedMoney(rule, def), source: led ? (live ? 'ledger' : 'expired') : 'yaml' });
     }
     for (const key of Object.keys(reg.deferred).sort()) {
       const sp = splitKey(key)!; const def = defOf(sp.file, sp.path);
-      rows.push({ key, yamlDefault: def, ledger: null, effective: def, source: 'deferred' });
+      const led = resolved.rows.find(r => r.key === key && r.signature);
+      const rule = led && phaseBudgetRule(reg, key, def);
+      if (led && rule && !checkValue(rule, key, led.value, def)) {
+        const live = rowLive(led, now.getTime());
+        rows.push({ key, yamlDefault: def, ledger: led, effective: live ? led.value : def, source: live ? 'ledger' : 'expired' });
+      } else rows.push({ key, yamlDefault: def, ledger: null, effective: def, source: 'deferred' });
     }
   }
   const readers: Record<string, Record<string, { rev: number; at: string }>> = {};

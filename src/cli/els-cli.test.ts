@@ -1,5 +1,5 @@
 // els end to end: `side serve` is the one owner process; `side ls/new/read/send` are separate client processes.
-import { afterEach, expect, test } from 'bun:test';
+import { afterAll, afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -9,18 +9,25 @@ import { attachRemote } from '../els/remote-attach-client.js';
 import { elsSocketPath } from '../els/server.js';
 import { reapStateRootHolders } from '../els/test-support/els-process-guard.js';
 import { simCli } from '../ux-sim/in-process-cli.js';
+import { buildUpdateAllDeps } from './els-cli.js';
 
 // 출처: a fresh `elanous` process boots, loads the journal and binds the socket in a few seconds on the gate hosts.
 const SERVE_READY_MS = 20_000;
 // 출처: the whole one-owner scenario (three serves, a dozen client calls) finishes well inside this on the gate hosts.
 const SERVE_LIFETIME_MS = 120_000;
 
+// Gate runners can omit SHELL. Holder login-env capture fails closed without it; give every
+// server (including the capability probe and auto-start) the same login shell as other real-PTY tests.
+const shellWasMissing = process.env.SHELL === undefined;
+if (shellWasMissing) process.env.SHELL = process.platform === 'darwin' ? '/bin/zsh' : existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh';
+afterAll(() => { if (shellWasMissing) delete process.env.SHELL; });
+
 const dirs: string[] = [];
 const stops: AbortController[] = [];
-const serves: Promise<unknown>[] = [];
+const serverExits: Promise<number>[] = [];
 afterEach(async () => {
   for (const stop of stops.splice(0)) stop.abort();
-  await Promise.allSettled(serves.splice(0));
+  await Promise.allSettled(serverExits.splice(0));
   for (const dir of dirs.splice(0)) {
     await reapStateRootHolders(dir);
     rmSync(dir, { recursive: true, force: true });
@@ -43,7 +50,7 @@ async function serve(state: string, extra: string[] = [], env: Record<string, st
   });
   let exitCode: number | undefined;
   const exited = run.then((result) => { text += result.stderr; exitCode = result.exitCode; return result.exitCode; });
-  serves.push(exited);
+  serverExits.push(exited);
   const deadline = Date.now() + SERVE_READY_MS;
   while (Date.now() < deadline && !text.includes('listening on') && exitCode === undefined) await Bun.sleep(50);
   return { kill: () => stop.abort(), exited, output: () => text };
@@ -69,6 +76,18 @@ async function asOwner(state: string): Promise<Record<string, string>> {
   }
   return { ELANOUS_ELS_OWNER_TOKEN: token };
 }
+
+test('side ui lint exits 0 on valid UI and 1 on lint failure', async () => {
+  const state = tempDir('els-lint-');
+  const invalid = join(state, 'invalid.yaml');
+  writeFileSync(invalid, 'component: bad@1\nbody:\n  - button: { label: x, key: z, onClick: { emit: sim.nope } }\n');
+  const valid = await side(state, state, ['ui', 'lint', join(import.meta.dir, '../../graphs/ui/screens/elan-sim.yaml')]);
+  const bad = await side(state, state, ['ui', 'lint', invalid]);
+  expect(valid.exitCode).toBe(0);
+  expect(valid.stdout).toContain('elan-sim@1');
+  expect(bad.exitCode).toBe(1);
+  expect(bad.stderr).toContain('[unknown-verb]');
+}, SERVE_LIFETIME_MS);
 
 test('no server: the CLI says so and writes nothing', async () => {
   const state = tempDir('els-none-');
@@ -499,12 +518,14 @@ Options:
   --list                                                   print the panes as lines instead of opening the screen (also what a pipe gets)
   --side                                                   open with the side list shown (remembered for next time)
   --no-side                                                open with the side list hidden (remembered for next time)
+  --on <computer>                                          open the els screen of another computer over ssh; comes back by itself when the connection was lost
   --skill                                                  print the usage guide for coding agents (markdown) and exit
   -h, --help                                               display help for command
 
 Commands:
   where [options]                                          Show the screen layout of each attached els client
   line [options]                                           How far behind each attached els screen is: bytes waiting, terminal answer time, key to screen time
+  ui                                                       Check side panel UI templates
   side                                                     Change the right panel of the attached els screen
   worktree [sub] [path]                                    Git worktrees: list panes per worktree, open one in a pane, or remove an empty one
   seat [options] [seat]                                    Open a seat tab, or register OP with \`els seat set OP\`
@@ -578,6 +599,10 @@ Commands:
   preview [options] <target>                   Isolated PR/branch-head TUI + PWA preview; publish the TUI-COMFORT friction table to a PR
   pty                                          PTY control — <ref> is an id, nickname, or unique prefix (see 'pty list')
   pane                                         Pane compatibility entry via els
+  design                                       Draw on the Elanous Design board from a conversation, here or on another computer (--on)
+  chat-copy                                    A locked copy of your own chats in your space, readable on your other devices while this computer is off (off until you turn it on)
+  device                                       Small devices at home: screens, watch and glasses that see, ask or decide in your Elanous
+  guests                                       Manage an evening with guests
   side [options]                               Elanous Side (els) — workspaces, tabs and panes in one screen; the command is \`els\`. In a terminal, bare \`els\` opens the whole screen.
   input                                        Hand files or text to an eln tab's input line (never Enter): attach · paste · draft · state
   pr                                           PR landing commands
@@ -586,10 +611,12 @@ Commands:
   machine                                      기계 식별자 · 맡은 일 · 자리 후보 순위
   playbook                                     checked YAML test playbooks
   image                                        하니스 이미지 원장 — 신분 표지(역할·보존·출신) · 원장 없는 레지스트리 태그 = transient
+  home                                         Local home devices
   agent-env                                    에이전트 CLI 환경의 비밀 없는 프로필
   where [options]                              지금 이 프로세스가 어느 인스턴스(prod/test)에 속하는지와 그 이유를 보여준다 (READ-ONLY)
   bench                                        벤치 팔(같은 골 · 모델만 다른 발사) 원장 — harness ask/say --bench 가 쓴다
   rtcu                                         Realtime computer use (screen hand and supervisor KPIs)
+  live-eyes [options]                          Show today’s live talks and their costs
   shadow                                       git 아닌 폴더의 이력을 인스턴스 밖 그림자 저장소에 남긴다
   llm [options] [text...]                      Ask a model without Elanous context, tools, or a session; use \`detect\` to inspect providers
   orchestrate                                  Goal-driven orchestration: plan a goal into an orchestration/v1 spec, run it across eln/codex/claude workers in els tiles
@@ -737,6 +764,7 @@ Commands:
   directives                                   사람 발화 로컬 색인·검색·내보내기
   fleet                                        멀티 elanous 인스턴스 통합 뷰(READ-ONLY 연합) — 등록 인스턴스·보유 스토어 매트릭스. \`logs instances\` 일반화(kubectl get nodes 등가). 연합 조회는 \`session list --all-instances\` 등.
   receipt                                      Receipt ledger (land-graph/receipts.jsonl) — one write door per receipt row
+  goal                                         Goal contract verification and proof ledger commands
   copilot                                      Copilot goal conductor — one goal → done-when with receipts, any mix of bodies (Elanous · codex · claude · agy)
   ops                                          운영 관측·수복 — 미션·태스크·계약 루프·오케스트레이터 상태와 카드 기반 heal. --json 프로그래매틱.
   catalog                                      서명된 LLM 모델 카탈로그 관리
@@ -793,7 +821,8 @@ Commands:
   attach [options]                             ACP client for the running elanous daemon. Three modes: handshake-only (default), one-shot (--message), interactive REPL (--interactive). Local (unix socket) or remote (--host / --url) over Tailscale.
   wf|workflows                                 Run YAML DAG workflows (workflow-runtime · prompt|bash|skill|cft|approval|if|switch|iteration|classify|extract|set|filter|template|http|showroom|task|scheduleTrigger|webhookTrigger|discordTrigger|telegramTrigger|manualTrigger|chatTrigger|subworkflow|knowledge nodes). Aliases: \`workflows\` (plural) · \`workflow\` (singular).
   nexus                                        NEXUS — unified TUI shell + supervisor + meta-api (Phase N-1, opt-in)
-  phone                                        Connect the phone app to this Mac
+  phone                                        Connect the phone app to this computer
+  notices                                      Inspect notification delivery and answer history
   token                                        Manage the ACP admin token
   acp                                          Agent Client Protocol — spawn ACP agents (claude-code, codex, gemini)
   voice                                        Voice tier + identity helpers (STT slider · TTS voice id · cost preview)
@@ -840,6 +869,18 @@ test('els send submits a long bracketed paste through a real owned PTY and obser
   expect(sent.stdout).toContain('turn started');
   expect(readFileSync(captured, 'utf8')).toBe(`\x1b[200~${text}\x1b[201~\r`);
 }, 30000);
+
+test('the real long-paste CLI scenario runs when the runner omits SHELL', async () => {
+  const env = { ...process.env };
+  delete env.SHELL;
+  const child = Bun.spawn([process.execPath, 'test', import.meta.path, '--test-name-pattern', '^els send submits a long bracketed paste'], {
+    env, stdout: 'pipe', stderr: 'pipe',
+  });
+  const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  expect(exitCode, stdout + stderr).toBe(0);
+  expect(stdout + stderr).toContain('1 pass');
+  expect(stdout + stderr).toContain('0 fail');
+}, 120_000);
 
 test('workspace rename changes only the named workspace (the relaxed same-uid door needs no owner token)', async () => {
   const state = tempDir('els-ws-rename-');
@@ -982,3 +1023,21 @@ test('status-board always displays M7 weekly judge-load comparison (empty, injec
   expect(errPayload.judgeWeekly.sources.judgeEvents.status).toBe('error');
   expect(errPayload.judgeWeekly.delta.judgeWaitMedianMin).toBeNull();
 }, 120_000);
+
+test('local-only update-all reads federation retirements at dispatch time', async () => {
+  const root = tempDir('els-retirement-');
+  const prior = process.env.ELANOUS_STATE_DIR;
+  try {
+    process.env.ELANOUS_STATE_DIR = root;
+    const deps = buildUpdateAllDeps({ sender: () => 'OP', localOnly: true, progress: () => {} });
+    const config = join(root, 'federation.yaml');
+    writeFileSync(config, 'org: { seats: { OP: null, TC: {} } }');
+    expect(deps.retiredSeats?.().has('OP')).toBe(true);
+    expect(deps.retiredSeats?.().has('TC')).toBe(false);
+    writeFileSync(config, 'org: { seats: { TC: null } }');
+    expect(deps.retiredSeats?.().has('TC')).toBe(true);
+  } finally {
+    if (prior === undefined) delete process.env.ELANOUS_STATE_DIR;
+    else process.env.ELANOUS_STATE_DIR = prior;
+  }
+});

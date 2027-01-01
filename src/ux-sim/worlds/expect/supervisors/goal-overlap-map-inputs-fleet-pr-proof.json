@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-OVERLAP-MAP-INPUTS-FLEET-PR-PROOF": {
+      "expect": "green",
+      "reason": "Three open pull requests that touch one file are told, and a worker that starts hears which paths others hold.",
+      "greenSince": "OVERLAP-MAP-INPUTS-FLEET-PR"
+    }
+  }
+}

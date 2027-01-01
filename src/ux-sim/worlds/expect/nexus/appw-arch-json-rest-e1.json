@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPW-ARCH-JSON-REST-E1": {
+      "expect": "green",
+      "reason": "A standalone page yields a materialized one-node architecture without edges, retaining existing documents.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

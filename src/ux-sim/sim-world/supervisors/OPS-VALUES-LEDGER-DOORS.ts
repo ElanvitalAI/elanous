@@ -62,9 +62,14 @@ async function exerciseCli(root: string) {
     assert.equal(llmActivePool()?.size, 17);
     assert.equal(llmActivePool()?.models['claude-acp'], 3);
     assert.deepEqual(shares(), { luna: 40, 'glm-flash': 30, grok: 20, 'or-glm-flash': 5, 'or-luna': 3, 'or-glm': 2 });
+    await set(budget, '10001', 3, 'DIRECTOR', signed);
     const store = OpsValueStore.open(root, { readonly: true })!;
     try {
+      const moneyOutOfRange = store.history().filter(row => row.type === 'rejected')[0];
+      assert.equal(moneyOutOfRange?.key, budget);
+      assert.match(moneyOutOfRange!.error!, /outside/);
       const audit = store.history().filter(row => row.type === 'rejected').reverse();
+      audit.pop();
       assert.deepEqual(audit.map(row => row.key), [MAX, budget, paid, paid, paid, paid]);
       assert.match(audit[0]!.error!, /outside/);
       assert.match(audit[1]!.error!, /CEO quote/);

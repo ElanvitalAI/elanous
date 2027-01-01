@@ -1,13 +1,23 @@
-import { describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { SlotKind } from './index.js';
-import { loadTscRadiusPolicy, withTscSlot } from './live.js';
+import { loadTscRadiusPolicy, withTscSlot, withTscSlotAsync } from './live.js';
 import { effectiveReserveGb, type SlotEntry, type SlotPorts } from './slot-ledger.js';
 
 const dir = mkdtempSync(join(tmpdir(), 'tsc-slot-live-'));
-const old = { ...process.env };
+const savedEnv = {
+  ELANOUS_TSC_SLOTS: process.env.ELANOUS_TSC_SLOTS,
+  ELANOUS_TSC_SLOT_DIR: process.env.ELANOUS_TSC_SLOT_DIR,
+  ELANOUS_TSC_RADIUS_POLICY: process.env.ELANOUS_TSC_RADIUS_POLICY,
+};
+afterEach(() => {
+  for (const [k, v] of Object.entries(savedEnv)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
 
 function makeFakePorts(mem: { totalGb: number; availableGb: number }, initialEntries: SlotEntry[] = []): {
   ports: SlotPorts;
@@ -44,9 +54,34 @@ test('unreadable policy and malformed ledger refuse rather than launch', () => {
     }
     expect(ran).toBe(false);
   } finally {
-    process.env = old;
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('async body failure is not a ledger refusal and its slot is released for retry', async () => {
+  const policy = loadTscRadiusPolicy();
+  const { ports, state } = makeFakePorts({ totalGb: 128, availableGb: 128 });
+  const failure = new Error('build failed');
+  const run = (body: () => Promise<number>) => withTscSlotAsync('pwa-env', 'web-build', body, ports.log, 'bun', 0, { policy, ports, reservationGb: 8, lane: 'web-build', server: 'test-host' });
+  await expect(run(async () => { throw failure; })).rejects.toBe(failure);
+  expect(state.entries).toEqual([]);
+  expect(state.logs.some(line => line.includes('ledger-error'))).toBe(false);
+  expect(await run(async () => 7)).toBe(7);
+  expect(state.entries).toEqual([]);
+});
+
+test('web build acquisition and release receipts keep the same job type', async () => {
+  const policy = loadTscRadiusPolicy();
+  const { ports, state } = makeFakePorts({ totalGb: 128, availableGb: 128 });
+  const receipts: { state: string; jobType: string }[] = [];
+  ports.heavyReceipt = receipt => receipts.push(receipt);
+  const result = await withTscSlotAsync('pwa-env', 'web-build', async () => 0, ports.log, 'bun', 0, { policy, ports, reservationGb: 8, lane: 'web-build', server: 'test-host' });
+  expect(result).toBe(0);
+  expect(state.entries).toEqual([]);
+  expect(receipts.map(({ state, jobType }) => ({ state, jobType }))).toEqual([
+    { state: 'acquired', jobType: 'web-build' },
+    { state: 'released', jobType: 'web-build' },
+  ]);
 });
 
 test('ledger path errors do not enter body', () => {
@@ -58,11 +93,40 @@ test('ledger path errors do not enter body', () => {
     let ran = false;
     expect(withTscSlot('land-full', 'test', () => { ran = true; }, () => {})).toHaveProperty('refused');
     expect(ran).toBe(false);
-  } finally { process.env = old; rmSync(path, { force: true }); }
+  } finally { rmSync(path, { force: true }); }
+});
+
+test('eight-core host refuses a second full type check until the first releases', () => {
+  const policy = loadTscRadiusPolicy();
+  const { ports } = makeFakePorts({ totalGb: 128, availableGb: 128 });
+  Object.assign(ports, { cores: () => 8 });
+  let secondRan = false;
+  const result = withTscSlot('gate-full', 'first', () =>
+    withTscSlot('land-full', 'second', () => { secondRan = true; }, () => {}, 'tsgo', 0, { policy, ports, reservationGb: 14 }),
+  () => {}, 'tsgo', 0, { policy, ports, reservationGb: 14 });
+  expect(secondRan).toBe(false);
+  expect(result).toEqual({ refused: 'no-free-slot: full type check already running on 8-core host' });
+  expect(ports.read()).toEqual([]);
+});
+
+test('full-check restriction does not serialize a 16-core host', () => {
+  const policy = loadTscRadiusPolicy();
+  const { ports } = makeFakePorts({ totalGb: 128, availableGb: 128 });
+  Object.assign(ports, { cores: () => 16 });
+  let secondRan = false;
+  withTscSlot('gate-full', 'first', () =>
+    withTscSlot('land-full', 'second', () => { secondRan = true; }, () => {}, 'tsgo', 0, { policy, ports, reservationGb: 14 }),
+  () => {}, 'tsgo', 0, { policy, ports, reservationGb: 14 });
+  expect(secondRan).toBe(true);
+  expect(ports.read()).toEqual([]);
 });
 
 describe('fake-port live-slot matrix (TSC-SLOT-FAILFAST-3)', () => {
+  const sizeDir = mkdtempSync(join(tmpdir(), 'tsc-slot-sizes-'));
   const policy = loadTscRadiusPolicy();
+  // Fake ledger ports do not isolate the real measured-size files.
+  policy.slots.dir = sizeDir;
+  afterAll(() => rmSync(sizeDir, { recursive: true, force: true }));
 
   test('effective reserve min(mem_reserve_gb, totalGb * mem_reserve_frac) and unchanged 16 GB on 64/128 GB hosts', () => {
     expect(effectiveReserveGb({ totalGb: 30, availableGb: 29 }, policy.slots)).toBe(7.5);
@@ -130,4 +194,11 @@ describe('fake-port live-slot matrix (TSC-SLOT-FAILFAST-3)', () => {
     expect(state.now).toBe(expectedWaitMs);
     expect(state.logs.at(-1)).toContain('reason=no-free-slot');
   });
+});
+
+test('withTscSlotAsync honors ELANOUS_TSC_SLOTS=0 without touching policy or ledger', async () => {
+  process.env.ELANOUS_TSC_SLOTS = '0';
+  process.env.ELANOUS_TSC_RADIUS_POLICY = join(dir, 'missing-policy');
+  const result = await withTscSlotAsync('pwa-env', 'unit-test', async () => 42);
+  expect(result).toBe(42);
 });

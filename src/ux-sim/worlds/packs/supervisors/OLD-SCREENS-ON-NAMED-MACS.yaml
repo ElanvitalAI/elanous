@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: OLD-SCREENS-ON-NAMED-MACS, module: src/ux-sim/sim-world/supervisors/OLD-SCREENS-ON-NAMED-MACS.ts }

@@ -77,6 +77,7 @@ test('a login-less spot edits and commits locally, then HQ receives the exact br
     'git add greeting.txt && git -c user.email=t@spot.invalid -c user.name=Sim commit -qm edit',
   ].join(' && ');
   const fetchRelay = (async (input, init) => {
+    if (String(input).endsWith('/mission-claim')) return Response.json({ ok: true });
     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer relay-only');
     if (String(input).endsWith('/close')) {
       closed = true;
@@ -115,12 +116,13 @@ test('a login-less spot edits and commits locally, then HQ receives the exact br
 });
 
 // RELAY-MISSION-BACKEND-FAILOVER (12-11 relay audit: agy 25/25 first turns answered with no tool call → «no tool ran on this host»)
-function relayScript(s: ReturnType<typeof spot>, script: (backend: string, turn: number) => object, relayPolicy?: RelayPolicy) {
+function relayScript(s: ReturnType<typeof spot>, script: (backend: string, turn: number) => object, relayPolicy?: RelayPolicy, turns?: number) {
   const seen: string[] = [];
   const turnsBy: Record<string, number> = {};
   let shipped = false;
   let title = '';
   const fetchRelay = (async (input, init) => {
+    if (String(input).endsWith('/mission-claim')) return Response.json({ ok: true });
     if (String(input).endsWith('/close')) return Response.json({ parkedEnded: 0 });
     const request = JSON.parse(String(init?.body));
     if (String(input).endsWith('/ship-mission')) {
@@ -134,9 +136,15 @@ function relayScript(s: ReturnType<typeof spot>, script: (backend: string, turn:
       { headers: { 'content-type': 'application/x-ndjson' } });
   }) as typeof fetch;
   const run = () => runMissionOutWorker(s.root, s.record.missionId, undefined, {
-    relay: { env: s.env, slotsDir: join(s.root, 'slots'), ...(relayPolicy ? { relayPolicy } : {}), relay: { url: () => 'http://hq.invalid', token: () => 'relay-only', fetch: fetchRelay } },
+    relay: { env: s.env, slotsDir: join(s.root, 'slots'), ...(relayPolicy ? { relayPolicy } : {}), ...(turns ? { turns } : {}), relay: { url: () => 'http://hq.invalid', token: () => 'relay-only', fetch: fetchRelay } },
   });
   return { seen, run, shipped: () => shipped, title: () => title };
+}
+/** A brain that repeats itself, half a minute per answer, until it is stopped. */
+async function endlessly(run: () => Promise<unknown>, seen: readonly string[]) {
+  const clock = Date.now;
+  Date.now = () => clock() + seen.length * 30_000;
+  try { await run(); } finally { Date.now = clock; }
 }
 const editTool = { type: 'tool_call', id: 'tool', name: 'RunShell', args: { command: 'printf "hello spot\n" > greeting.txt && git add greeting.txt && git -c user.email=t@spot.invalid -c user.name=Sim commit -qm edit' } };
 
@@ -226,16 +234,29 @@ test('a body that went on from parked work and started again from main is shippe
   }
 });
 
+test('a stalled shell mission gets one same-session recovery but is never reported successful without work', async () => {
+  const s = spot();
+  const r = relayScript(s, (_backend, turn) => turn === 1
+    ? { type: 'tool_call', id: 'read', name: 'RunShell', args: { command: 'git status --short' } }
+    : { type: 'text', delta: 'Work remains unfinished.' });
+  try {
+    await r.run();
+    expect(r.seen).toEqual(['claude', 'claude', 'claude', 'claude', 'claude']);
+    expect(r.shipped()).toBe(false);
+    expect(s.store.read(s.record.missionId)).toMatchObject({ status: 'failed', error: expect.stringContaining('no-commit-after-2-nudges') });
+  } finally { s.dispose(); }
+});
+
 test('a backend that already ran a tool here is never restarted under another brain', async () => {
   const s = spot();
-  // claude edits the checkout then stops answering with tools until the turn bound — the work is its own, no failover
+  // claude edits the checkout then stops answering with tools and repeats itself — the work is its own, no failover
   const r = relayScript(s, (backend, turn) => backend !== 'claude' ? { type: 'text', delta: 'should never run' }
     : turn === 1 ? editTool : { type: 'tool_call', id: `t${turn}`, name: 'RunShell', args: { command: 'true' } });
   try {
-    await r.run();
+    await endlessly(r.run, r.seen);
     expect(new Set(r.seen)).toEqual(new Set(['claude']));
-    expect(r.seen).toHaveLength(200);
-    expect(s.store.read(s.record.missionId)).toMatchObject({ status: 'failed', error: expect.stringContaining('max turns') });
+    expect(r.seen.length).toBeLessThan(60);
+    expect(s.store.read(s.record.missionId)).toMatchObject({ status: 'failed', error: expect.stringContaining('no new result in') });
     expect(r.shipped()).toBe(false);
   } finally { s.dispose(); }
 }, 60_000);
@@ -269,7 +290,7 @@ test('every backend answering with no tool fails with the first-class reason and
   const r = relayScript(s, () => ({ type: 'text', delta: 'no tools today' }));
   try {
     await r.run();
-    expect(r.seen.length).toBe(3 + loadHqRelayMissionPolicy().nudges);   // mission-hq-relay.yaml backend_attempts
+    expect(r.seen.length).toBe(8); // two ordinary nudges and one recovery on each of three backend sessions
     expect(new Set(r.seen).size).toBe(3);
     const err = String((s.store.read(s.record.missionId) as { error?: string }).error);
     expect(err).toContain('no tool ran on this host');
@@ -277,20 +298,41 @@ test('every backend answering with no tool fails with the first-class reason and
   } finally { s.dispose(); }
 });
 
-test('r1: failover takes the relay order AFTER the pinned backend (wrapping) · a later max-turns failure is the reason, not the earlier no-tool', async () => {
+test('r1: failover takes the relay order AFTER the pinned backend (wrapping) · a later failure is the reason, not the earlier no-tool', async () => {
   const s = spot();
   const order = liveRelayPolicy().policy.order.filter(id => liveRelayPolicy().policy.backends[id]?.enabled);
   const pin = order[1]!;   // a middle pin: the next one is order[2], never order[0]
   s.env.ELANOUS_LLM_MODEL = `hq:${pin}`;
-  // pin answers with no tool · the next one edits then never stops calling tools (max turns)
+  // pin answers with no tool · the next one edits then repeats itself
   const r = relayScript(s, (backend, turn) => backend === pin ? { type: 'text', delta: 'plan only' }
-    : turn === 1 ? editTool : { type: 'tool_call', id: `t${turn}`, name: 'RunShell', args: { command: 'true' } });
+    : turn === 1 ? { type: 'tool_call', id: 'secret', name: 'RunShell', args: { command: "printf 'TOP_SECRET_OUTPUT user@example.com\\n'" } }
+    : { type: 'tool_call', id: `t${turn}`, name: 'RunShell', args: { command: 'true' } });
   try {
-    await r.run();
+    await endlessly(r.run, r.seen);
     expect([...new Set(r.seen)]).toEqual([pin, order[2]!]);
     const err = String((s.store.read(s.record.missionId) as { error?: string }).error);
-    expect(err).toContain('max turns');
+    expect(err).toContain('no new result in');
+    expect(err).toContain('repeated the same calls');
+    expect(err).toMatch(/turns=\d+; tool-calls=\d+; recent-tools=(?:RunShell:[01],?){1,5}\)/);
     expect(err).not.toContain('no tool ran on this host');
+    expect(err).not.toContain('TOP_SECRET_OUTPUT');
+    expect(err).not.toContain('user@example.com');
+    expect(classifyEnvelope(`Error: agent exited with code 1: ${err.replace(/^Error: agent exited with code 1: /, '')}`, loadFleetConductorPolicy()).cls).toBe('relay-no-progress');
+  } finally { s.dispose(); }
+}, 60_000);
+
+test('final text with no work under a turn limit keeps relay-max-turns class, says so, and carries the bounded, redacted last answer', async () => {
+  const s = spot();
+  const turns = 5;
+  const r = relayScript(s, (_backend, turn) => turn < turns
+    ? { type: 'tool_call', id: `read-${turn}`, name: 'RunShell', args: { command: 'true' } }
+    : { type: 'text', delta: 'I stopped with password=supersecret and no work.' }, undefined, turns);
+  try {
+    await r.run();
+    const err = String((s.store.read(s.record.missionId) as { error?: string }).error);
+    expect(err).toContain(`max turns (no-work text termination; turns=${turns}; tool-calls=${turns - 1}; recent-tools=RunShell:0,RunShell:0,RunShell:0,RunShell:0)`);
+    expect(err).toContain('[last-answer] I stopped with');
+    expect(err).not.toContain('supersecret');
     expect(classifyEnvelope(`Error: agent exited with code 1: ${err.replace(/^Error: agent exited with code 1: /, '')}`, loadFleetConductorPolicy()).cls).toBe('relay-max-turns');
   } finally { s.dispose(); }
 }, 60_000);
@@ -316,7 +358,7 @@ test('r3: a real worker with a middle pin and a disabled next backend skips it a
   const r = relayScript(s, () => ({ type: 'text', delta: 'plan only' }), relayPolicy);
   try {
     await r.run();
-    expect(r.seen).toEqual(['b', ...Array(loadHqRelayMissionPolicy().nudges).fill('b'), 'd', 'a']);
+    expect(r.seen).toEqual(['b', 'b', 'b', 'b', 'd', 'd', 'a', 'a']);
     expect(String((s.store.read(s.record.missionId) as { error?: string }).error)).toContain('(backends tried: b → d → a)');
   } finally { s.dispose(); }
 });
@@ -329,20 +371,22 @@ test('relay refusal to connect terminates the mission and produces a failure lat
       relay: {
         env: s.env, slotsDir: join(s.root, 'slots'),
         relay: { url: () => 'http://down.invalid', token: () => 'relay-only', restartWaitMs: 0,
-          fetch: (async () => { throw new TypeError('connection refused'); }) as unknown as typeof fetch,
+          fetch: (async input => { if (String(input).endsWith('/mission-claim')) return Response.json({ ok: true }); throw new TypeError('connection refused'); }) as typeof fetch,
           log: (event, data) => samples.push([event, data]) },
       },
     });
     expect(s.store.read(s.record.missionId)).toMatchObject({ status: 'failed', error: expect.stringMatching(/brain relay (unreachable|relay-down)/) });
     expect(samples).toContainEqual(['fallback', expect.objectContaining({ code: 'unreachable', ms: expect.any(Number), to: null })]);
-    const slot = await prepareHqRelayMission(s.record, { env: s.env, slotsDir: join(s.root, 'slots') });
-    slot.release();
+    const slot = await prepareHqRelayMission(s.record, { env: s.env, slotsDir: join(s.root, 'slots'),
+      relay: { url: () => 'http://hq.invalid', token: () => 'relay-only', fetch: (async () => Response.json({ ok: true })) as unknown as typeof fetch } });
+    await slot.release();
   } finally { s.dispose(); }
 });
 
 test('a stalled relay turn hits the deadline and leaves no final reply', async () => {
   const s = spot();
   const fetchRelay = (async (input, init) => {
+    if (String(input).endsWith('/mission-claim')) return Response.json({ ok: true });
     if (String(input).endsWith('/close')) return Response.json({ parkedEnded: 0 });
     return new Promise<Response>((_, reject) => {
       init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
@@ -453,6 +497,7 @@ for (const scenario of ['cancel-before-shipment', 'cancel-during-shipment', 'los
   const outputUrl = 'https://github.example/team/project/pull/17';
   let shipment: { expectedHead: string; branch: string } | undefined, senders = 0;
   const fetchRelay = (async (input, init) => {
+    if (String(input).endsWith('/mission-claim')) return Response.json({ ok: true });
     const path = new URL(String(input)).pathname;
     if (path.endsWith('/close')) {
       if (scenario === 'cancel-before-shipment') expect((await s.store.cancel(s.record.missionId)).transitioned).toBe(true);
@@ -609,6 +654,7 @@ test('prepareHqRelayMission catches RelayFailure from saturated backend and fail
   let clock = 1_000;
   const tried: string[] = [];
   const fetchRelay = (async (input, init) => {
+    if (String(input).endsWith('/mission-claim')) return Response.json({ ok: true });
     const path = new URL(String(input)).pathname;
     if (path.endsWith('/close')) return Response.json({ parkedEnded: 0 });
     const body = JSON.parse(String(init?.body)) as { backend: string; messages: { content: unknown }[] };
@@ -642,6 +688,81 @@ test('prepareHqRelayMission catches RelayFailure from saturated backend and fail
       expect(outcome).toEqual({ code: 0 });
       expect(tried).toContain('codex');
       expect(tried).toContain('claude');
-    } finally { prepared.release(); }
+    } finally { await prepared.release(); }
+  } finally { s.dispose(); }
+});
+
+test('a permitted no-change explanation is followed by a structured receipt', async () => {
+  const s = spot('If the named test example.test.ts is already green, make no change.');
+  const receipt = 'CHILD_RESULT CASE-1 pr=none test-green aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 12 pass 0 fail';
+  const r = relayScript(s, (_backend, turn) => ({ type: 'text', delta: turn === 1 ? 'The named test passes; no change is needed.' : receipt }));
+  try {
+    await r.run();
+    expect(r.seen).toHaveLength(2);
+    expect(r.shipped()).toBe(false);
+    expect(s.store.read(s.record.missionId)?.status).toBe('completed');
+    expect(readFileSync(s.record.targetOutputPath, 'utf8')).toBe(receipt);
+  } finally { s.dispose(); }
+});
+
+for (const prompt of [
+  'If the named test example.test.ts passes, leave the code unchanged.',
+  'If the named test example.test.ts already passes, do not modify the files.',
+  'No code changes are needed if the named test example.test.ts is already passing.',
+  'If the test passes, stop without editing.',
+  // The two texts HQ itself sends (graphs/policies/fleet-conductor.yaml main-red · harvest-outcomes.ts evidenceCloseInstruction).
+  'If the named checks all ran and passed on that clean main checkout, do not change files or open a PR. Report the command and output, then stop with this last line instead of the PR result:\nCHILD_RESULT CASE-1 pr=none test-green <40-char main sha> <positive count> pass 0 fail',
+  'If the done-when permits closing without a PR and the named tests pass, end with: CHILD_RESULT CASE-1 pr=none test-green <tested commit sha, 40 hex> <positive pass count> pass 0 fail',
+]) {
+  test(`an explicitly permitted green test can end without changes: ${prompt}`, async () => {
+    const s = spot(prompt);
+    const receipt = 'CHILD_RESULT CASE-1 pr=none test-green aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 12 pass 0 fail';
+    const r = relayScript(s, (_backend, turn) => ({ type: 'text', delta: turn === 1 ? 'The named test already passes.' : receipt }));
+    try {
+      await r.run();
+      expect(r.shipped()).toBe(false);
+      expect(s.store.read(s.record.missionId)?.status).toBe('completed');
+      expect(readFileSync(s.record.targetOutputPath, 'utf8')).toBe(receipt);
+    } finally { s.dispose(); }
+  });
+}
+
+for (const prompt of [
+  'If the named test example.test.ts passes, do not leave the code unchanged; fix the code.',
+  'If the named test example.test.ts passes, do not change the documentation; update the code.',
+  'If the named test example.test.ts passes, make no changes to the documentation; update the code.',
+]) {
+  test(`an unsupported no-change claim fails: ${prompt}`, async () => {
+    const s = spot(prompt);
+    const r = relayScript(s, () => ({ type: 'text', delta: 'CHILD_RESULT CASE-1 pr=none test-green aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 12 pass 0 fail' }));
+    try {
+      await r.run();
+      expect(r.shipped()).toBe(false);
+      expect(s.store.read(s.record.missionId)?.error).toContain('no-commit-after-2-nudges');
+    } finally { s.dispose(); }
+  });
+}
+
+test('a green receipt without no-change permission is not accepted', async () => {
+  const s = spot('Implement the code; the test is not green.');
+  const r = relayScript(s, () => ({ type: 'text', delta: 'CHILD_RESULT CASE-1 pr=none test-green aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 12 pass 0 fail' }));
+  try {
+    await r.run();
+    expect(r.shipped()).toBe(false);
+    expect(s.store.read(s.record.missionId)?.error).toContain('no-commit-after-2-nudges');
+    expect(s.store.read(s.record.missionId)?.status).toBe('failed');
+  } finally { s.dispose(); }
+});
+
+ test('an unmeasured green receipt is forwarded whole without a commit nudge', async () => {
+  const s = spot('If the named test example.test.ts is already green, make no change.');
+  const receipt = `CHILD_RESULT FU-MAIN-1 pr=none test-green ${'a'.repeat(40)} 12 pass 0 fail`;
+  const r = relayScript(s, () => ({ type: 'text', delta: `Measured elsewhere.\n${receipt}` }));
+  try {
+    await r.run();
+    expect(r.seen).toHaveLength(1);
+    expect(r.shipped()).toBe(false);
+    expect(s.store.read(s.record.missionId)).toMatchObject({ status: 'completed' });
+    expect(readFileSync(s.record.targetOutputPath, 'utf8')).toContain(receipt);
   } finally { s.dispose(); }
 });

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58891-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-58891",
+      "reason": "The original elastic doors scene and main report run before synthetic same-head review admission."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "gate-host/THE-SCENE-WALL-LETS-PS-ANSWER": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Inside the scene runner's wall ps answers, on a Mac too (there /bin/ps is setuid and the wall names exactly that one program by its full path); the network stays shut for the scene; another setuid program is still refused on a Mac."
+    }
+  }
+}

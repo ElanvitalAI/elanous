@@ -79,6 +79,14 @@ export function bodyTotals(hosts: readonly HostFact[], nowMs: number, maxAgeMin:
     return { body, n, unknown, blocks: [...blocks].map(([why, on]) => ({ why, hosts: on })).sort((a, b) => b.hosts.length - a.hosts.length) };
   });
 }
+/** How many more goals each server takes now, whatever body carries them: the bodies share one room, so the largest answer counts. An unknown or old one is left out. */
+export function freeSeats(hosts: readonly HostFact[], nowMs: number, maxAgeMin: number): Record<string, number> {
+  return Object.fromEntries(hosts.filter(f => !f.hq && (f.state ?? 'active') === 'active').flatMap(f => {
+    const row = f.bodyRoom, age = (nowMs - Date.parse(row?.at ?? '')) / 60_000;   // not-policy: unit conversion
+    const known = row && age >= 0 && age <= maxAgeMin ? ROOM_BODIES.flatMap(b => offered(row.bodies[b]) ? row.bodies[b]?.n ?? [] : []) : [];
+    return known.length ? [[f.host, Math.max(...known)] as const] : [];
+  }));
+}
 /** One line for `eln fed kpi` and the hourly summary: totals, and for a body with no room every reason with its number of hosts. */
 export function bodyRoomLine(totals: readonly BodyTotal[]): string {
   const unknown = [...new Set(totals.flatMap(t => t.unknown))];

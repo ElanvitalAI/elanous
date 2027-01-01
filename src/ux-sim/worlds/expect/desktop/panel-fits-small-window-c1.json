@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PANEL-FITS-SMALL-WINDOW-C1": {
+      "expect": "green",
+      "reason": "RightPanel pushes the app language to the shipped strip; Chromium measures Korean and English names in 1024px desktop geometry for every active tab.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

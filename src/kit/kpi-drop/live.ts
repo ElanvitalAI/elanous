@@ -2,6 +2,7 @@
 // Fail-open everywhere: a broken policy / ledger read leaves the previous incident state and prints «?» (never invents a number).
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { refusalEvents, type RefusalEvent } from '../../land-graph/refusal-reader.js';
 import { parse } from 'yaml';
 import { dropDetail, KPI_DROP_KEY, kpiDropVerdict, kpiHeadLine, parseKpiDropPolicy, type CauseFacts, type KpiDropPolicy, type Targets, type TpRow } from './index.js';
 
@@ -33,16 +34,17 @@ export function tpRowsNow(stateRoot: string, n: number, now = Date.now()): TpRow
 /** Land-graph refusals in the window (cls) · null = ledger unreadable. */
 export function readRefusals(stateRoot: string, nowMs: number, windowMin: number): { cls: string }[] | null {
   try {
-    const text = readFileSync(join(stateRoot, 'land-graph', 'ledger.jsonl'), 'utf8');
-    const since = nowMs - windowMin * 60_000;
-    return text.split('\n').flatMap((l) => {
-      if (!l.trim()) return [];
-      try { const r = JSON.parse(l) as { event?: string; cls?: string; at?: string; synthetic?: boolean };
-        if (r.event !== 'refused' || r.synthetic || typeof r.cls !== 'string' || typeof r.at !== 'string') return [];
-        const at = Date.parse(r.at);
-        return at >= since && at <= nowMs ? [{ cls: r.cls }] : [];
-      } catch { return []; }
+    const parseRows = (text: string): RefusalEvent[] => text.split('\n').filter(l => l.trim()).map(l => {
+      const row: unknown = JSON.parse(l);
+      if (!row || typeof row !== 'object' || Array.isArray(row)) throw new Error('Invalid refusal ledger row');
+      return row as RefusalEvent;
     });
+    const ledger = parseRows(readFileSync(join(stateRoot, 'land-graph', 'ledger.jsonl'), 'utf8'));
+    let train: RefusalEvent[];
+    try { train = parseRows(readFileSync(join(stateRoot, 'land-graph', 'train.jsonl'), 'utf8')); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; train = []; }
+    return refusalEvents(ledger, train, nowMs - windowMin * 60_000, nowMs + 1)
+      .map(r => ({ cls: r.cls ?? r.why ?? 'unknown' }));
   } catch { return null; }
 }
 

@@ -14,8 +14,8 @@
 //          the retire step is a verdict for the crown, never an automatic switch-off.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, readdirSync, rmSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { dirname, join } from 'node:path';
 import { Database } from 'bun:sqlite';
+import { dirname, join } from 'node:path';
 import { policiesDir } from '../ops-values/reader.js';
 
 export type Harvester = 'fleet' | 'shell';
@@ -108,29 +108,37 @@ const readJson = <T>(path: string): T | null => {
   try { return JSON.parse(readFileSync(path, 'utf8')) as T; }
   catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null; throw e; }
 };
-// A SQLite write transaction fences lock takeover against the ownership check AND rename.
-// A stopped process holds the OS lock; a killed process releases it automatically.
-function fenced<T>(lock: string, fn: () => T): T | null {
+// A short cross-process transaction fences both ownership changes and the final
+// ownership check + rename. A paused process cannot commit after a takeover.
+function fenced<T>(lock: string, busy: T, action: () => T): T {
   const db = new Database(`${lock}.fence.sqlite`, { create: true });
   try {
     try { db.exec('BEGIN IMMEDIATE'); }
-    catch (e) { if ((e as { code?: string }).code === 'SQLITE_BUSY') return null; throw e; }
-    try { return fn(); } finally { db.exec('ROLLBACK'); }
+    catch (e) { if ((e as { code?: string }).code === 'SQLITE_BUSY') return busy; throw e; }
+    try {
+      const result = action();
+      db.exec('COMMIT');
+      return result;
+    } catch (e) {
+      db.exec('ROLLBACK');
+      throw e;
+    }
   } finally { db.close(); }
 }
 
-const writeAtomicIfOwned = (path: string, value: unknown, lock: string, owns: () => boolean): boolean => {
-  return fenced(lock, () => {
-    mkdirSync(dirname(path), { recursive: true });
-    const tmp = `${path}.${randomUUID()}.tmp`;
-    writeFileSync(tmp, JSON.stringify(value) + '\n');
-    if (!owns()) {
-      rmSync(tmp, { force: true });
-      return false;
-    }
-    renameSync(tmp, path);
-    return true;
-  }) === true;
+const writeAtomicIfOwned = (path: string, value: unknown, owns: () => boolean, lock?: string): boolean => {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${randomUUID()}.tmp`;
+  writeFileSync(tmp, JSON.stringify(value) + '\n');
+  try {
+    if (!owns()) return false;
+    const commit = () => {
+      if (!owns()) return false;
+      renameSync(tmp, path);
+      return true;
+    };
+    return lock ? fenced(lock, false, commit) : commit();
+  } finally { rmSync(tmp, { force: true }); }
 };
 
 export interface HarvestPaths { readonly claims: string; readonly ledger: string }
@@ -167,7 +175,7 @@ export function updateEnvelope(
     const current = readEnvelope(paths, pr);
     const next = fn(current);
     if (!next || next === current) return { ok: true, envelope: current };
-    if (!writeAtomicIfOwned(file, next, lk, m.owns)) return { ok: false, busy: true, envelope: readEnvelope(paths, pr) };
+    if (!writeAtomicIfOwned(file, next, m.owns, lk)) return { ok: false, busy: true, envelope: readEnvelope(paths, pr) };
     return { ok: true, envelope: next };
   } finally {
     m.release();
@@ -205,10 +213,10 @@ function retire(lock: string, token: string): void {
 interface MutexToken { readonly owns: () => boolean; readonly release: () => void }
 
 function acquireMutexToken(lock: string, now: number, policy: HarvestRoutePolicy): MutexToken | null {
-  return fenced(lock, () => acquireMutexTokenUnfenced(lock, now, policy));
+  return fenced<MutexToken | null>(lock, null, () => acquireMutexTokenFenced(lock, now, policy));
 }
 
-function acquireMutexTokenUnfenced(lock: string, now: number, policy: HarvestRoutePolicy): MutexToken | null {
+function acquireMutexTokenFenced(lock: string, now: number, policy: HarvestRoutePolicy): MutexToken | null {
   try {
     const [owner] = readdirSync(lock);
     if (owner) {
@@ -229,7 +237,7 @@ function acquireMutexTokenUnfenced(lock: string, now: number, policy: HarvestRou
   }
   return {
     owns: () => existsSync(join(lock, token)),
-    release: () => retire(lock, token),
+    release: () => { fenced(lock, undefined, () => retire(lock, token)); },
   };
 }
 
@@ -263,7 +271,7 @@ export function claimHarvest(
         pr: req.pr, head: req.head, by: req.by, at: new Date(now).toISOString(),
         until: new Date(now + p.leaseMin * MIN).toISOString(), why: route.why, safetyNet: route.safetyNet,
       };
-      if (!writeAtomicIfOwned(file, claim, lk, m.owns)) return refused('mutex lost to another claimer');
+      if (!writeAtomicIfOwned(file, claim, m.owns, lk)) return refused('mutex lost to another claimer');
     } else if (!m.owns()) {
       return refused('mutex lost to another claimer');
     }

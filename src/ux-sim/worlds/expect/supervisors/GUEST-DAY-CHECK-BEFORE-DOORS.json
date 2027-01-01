@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-DAY-CHECK-BEFORE-DOORS": {
+      "expect": "green",
+      "greenSince": "GUEST-DAY-CHECK-BEFORE-DOORS",
+      "reason": "Guest readiness checks report independent failures with the real guest settings, graphs, device door, runner and store, and simulated external observations."
+    }
+  }
+}

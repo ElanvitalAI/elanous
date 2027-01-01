@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PAGE-PICTURE-IS-WHOLE": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The tool opens a photo before it gives an address, only its own chat can draw it, and a page whose photo is missing or was written by hand says so."
+    }
+  }
+}

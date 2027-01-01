@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-57835-PROOF": {
+      "expect": "green",
+      "reason": "The Guardian self-owner synthetic scene records an incident row and ledger bell without self-mail.",
+      "greenSince": "2026-12-27"
+    }
+  }
+}

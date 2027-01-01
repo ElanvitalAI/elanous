@@ -1,0 +1,5 @@
+schema: 1
+world: elan
+scenarios:
+  - id: ELAN-SWEEP-TA-LAND-RATE-STALLED
+    module: src/ux-sim/sim-world/elan/elan-sweep-ta-land-rate-stalled.ts

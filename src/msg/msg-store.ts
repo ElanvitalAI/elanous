@@ -201,7 +201,9 @@ export function messageBodySha256(body: string): string {
 }
 
 /** Busy wait for every connection this module opens (writers and read-only readers alike). */
-export const MSG_BUSY_TIMEOUT_MS = 5_000;
+export { MSG_BUSY_TIMEOUT_MS } from './msg-unread-count.js';
+import { MSG_BUSY_TIMEOUT_MS, hasGroupMembershipTable, hasMessageAckTable, hasEnvelopeMetadata, unreadArmsOn, unreadCountOn } from './msg-unread-count.js';
+export { unreadArmsOn, readUnreadCount } from './msg-unread-count.js';
 
 export interface UnreadRecipient {
   recipient: string;
@@ -219,16 +221,6 @@ function validCursor(cursor: number): number {
   return cursor;
 }
 
-function hasGroupMembershipTable(db: Database): boolean {
-  return (db.query("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'msg_group_memberships'")
-    .get() as { count: number }).count > 0;
-}
-function hasMessageAckTable(db: Database): boolean {
-  return (db.query("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name = 'msg_message_acks'").get() as { count: number }).count > 0;
-}
-function hasEnvelopeMetadata(db: Database): boolean {
-  return (db.query("SELECT COUNT(*) AS count FROM pragma_table_info('msg_messages') WHERE name = 'expires_at'").get() as { count: number }).count > 0;
-}
 function envelopeMetaSql(db: Database, qualified: boolean): string {
   return hasEnvelopeMetadata(db)
     ? (qualified ? 'm.expires_at, m.priority, m.supersedes' : 'expires_at, priority, supersedes')
@@ -252,41 +244,6 @@ function unreadWhereOn(db: Database, to: string, after?: number): { where: strin
       AND (m.recipient = ? OR (m.recipient = 'ALL' AND m.sender <> ?)${groupClause})`,
     params: [after ?? to, ...(hasAcks ? [to] : []), to, to, ...(hasGroups ? [to] : [])],
   };
-}
-
-/**
- * MSG-LEDGER-RETENTION-INDEX ② — 미읽음 팔(direct · ALL 방송 · group:*): UNION SELECT 로 나눈다.
- * 각 팔은 (recipient, id, sender, expires_at) 커버 색인을 타고 들어가 OR 절 전수 행 훑기가 없다.
- * UNION 은 id 가 팔마다 배타적이라(수신자가 단일값) 중복 제거 비용 없이 legacy OR 술어와 동치다.
- */
-export function unreadArmsOn(db: Database, to: string, after?: number): { sql: string; params: Array<string | number> } {
-  const recipient = canonicalMessageAddress(to);
-  if (recipient === 'ALL') throw new Error('ALL is a broadcast topic, not a recipient');
-  const hasAcks = hasMessageAckTable(db);
-  const hasMetadata = hasEnvelopeMetadata(db);
-  const hasGroups = hasGroupMembershipTable(db);
-  const expiry = hasMetadata ? "AND (m.expires_at IS NULL OR julianday(m.expires_at) > julianday('now'))" : '';
-  const ack = hasAcks ? 'AND NOT EXISTS (SELECT 1 FROM msg_message_acks a WHERE a.message_id = m.id AND a.recipient = ?)' : '';
-  const bound = after === undefined ? 'COALESCE((SELECT last_id FROM msg_cursors WHERE recipient = ?), 0)' : '?';
-  const boundParams: Array<string | number> = after === undefined ? [recipient] : [after];
-  const arms = [
-    `SELECT m.id AS id, m.created_at AS created_at FROM msg_messages m
-      WHERE m.id > ${bound} AND m.recipient = ? ${expiry} ${ack}`,
-    `SELECT m.id AS id, m.created_at AS created_at FROM msg_messages m
-      WHERE m.recipient = 'ALL' AND m.sender <> ? AND m.id > ${bound} ${expiry} ${ack}`,
-  ];
-  const params: Array<string | number> = [
-    ...boundParams, recipient, ...(hasAcks ? [recipient] : []),
-    recipient, ...boundParams, ...(hasAcks ? [recipient] : []),
-  ];
-  if (hasGroups) {
-    arms.push(`SELECT m.id AS id, m.created_at AS created_at FROM msg_messages m
-      JOIN msg_group_memberships gm ON gm.address = m.recipient AND gm.seat = ?
-      WHERE m.id > gm.joined_after_id AND (gm.left_after_id IS NULL OR m.id <= gm.left_after_id)
-        AND m.id > ${bound} ${expiry} ${ack}`);
-    params.push(recipient, ...boundParams, ...(hasAcks ? [recipient] : []));
-  }
-  return { sql: arms.join(' UNION '), params };
 }
 
 /**
@@ -330,12 +287,6 @@ function unreadSummaryOn(db: Database, to: string): { count: number; maxId: numb
   const row = db.query(`SELECT COUNT(*) AS count, MAX(id) AS max_id FROM (${arms.sql})`)
     .get(...arms.params) as { count: number; max_id: number | null };
   return { count: row.count, maxId: row.max_id ?? null };
-}
-
-function unreadCountOn(db: Database, to: string): number {
-  // MSG-LEDGER-RETENTION-INDEX ② — UNION 팔로 센다(각 팔은 (recipient, id) 커버 색인만 탄다).
-  const arms = unreadArmsOn(db, to);
-  return (db.query(`SELECT COUNT(*) AS count FROM (${arms.sql})`).get(...arms.params) as { count: number }).count;
 }
 
 interface MessageRow {
@@ -603,7 +554,9 @@ export class MsgStore {
       this.db.exec(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
       if (path !== ':memory:') ensureLedgerWal(this.db, busyTimeoutMs);
     }
-    if (!options.readOnly) this.db.exec(`CREATE TABLE IF NOT EXISTS msg_messages (
+    if (!options.readOnly) {
+      const initSchema = () => {
+        this.db.exec(`CREATE TABLE IF NOT EXISTS msg_messages (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       sender TEXT NOT NULL,
       recipient TEXT NOT NULL,
@@ -657,34 +610,49 @@ export class MsgStore {
       left_after_id INTEGER CHECK(left_after_id IS NULL OR left_after_id >= joined_after_id)
     );
     CREATE INDEX IF NOT EXISTS idx_msg_group_memberships_seat_interval ON msg_group_memberships(seat, joined_after_id, left_after_id);`);
-    // SEAT-INBOX B1-C — 영수증 표(덧붙이기만). 옛 바이너리는 이 표를 모르므로 읽기에 영향 0.
-    if (!options.readOnly) this.db.exec(MSG_RECEIPTS_SCHEMA);
-    // ELS-ORCH-TASK-ENVELOPE ④-1 — SQLite cannot ALTER a CHECK: an existing receipts table keeps its old
-    // 8-state CHECK forever (CREATE TABLE IF NOT EXISTS never rewrites it), so a `started` receipt would
-    // fail the constraint. Rebuild the table in one IMMEDIATE transaction to the 9-state schema instead.
-    if (!options.readOnly && receiptsCheckNeedsStart(this.db)) this.db.transaction(() => {
-      // RENAME keeps the old index attached to the renamed table → the new CREATE INDEX IF NOT EXISTS
-      // would then skip. Drop it first so the fresh schema recreates it (idempotent on a rerun).
-      this.db.exec('DROP INDEX IF EXISTS idx_msg_receipts_message');
-      this.db.exec('DROP INDEX IF EXISTS idx_msg_receipts_recipient');
-      this.db.exec('ALTER TABLE msg_receipts RENAME TO msg_receipts_old');
-      this.db.exec(MSG_RECEIPTS_SCHEMA);
-      // Copy ids by hand: append order and every receipt row survive the rebuild exactly as they were.
-      this.db.exec(`INSERT INTO msg_receipts(id, message_id, recipient, state, plan_item_id, queue_item_id, reason, evidence, at, source)
+        // SEAT-INBOX B1-C — 영수증 표(덧붙이기만). 옛 바이너리는 이 표를 모르므로 읽기에 영향 0.
+        this.db.exec(MSG_RECEIPTS_SCHEMA);
+        // ELS-ORCH-TASK-ENVELOPE ④-1 — SQLite cannot ALTER a CHECK: an existing receipts table keeps its old
+        // 8-state CHECK forever (CREATE TABLE IF NOT EXISTS never rewrites it), so a `started` receipt would
+        // fail the constraint. Rebuild the table in one IMMEDIATE transaction to the 9-state schema instead.
+        if (receiptsCheckNeedsStart(this.db)) {
+          // RENAME keeps the old index attached to the renamed table → the new CREATE INDEX IF NOT EXISTS
+          // would then skip. Drop it first so the fresh schema recreates it (idempotent on a rerun).
+          this.db.exec('DROP INDEX IF EXISTS idx_msg_receipts_message');
+          this.db.exec('DROP INDEX IF EXISTS idx_msg_receipts_recipient');
+          this.db.exec('ALTER TABLE msg_receipts RENAME TO msg_receipts_old');
+          this.db.exec(MSG_RECEIPTS_SCHEMA);
+          // Copy ids by hand: append order and every receipt row survive the rebuild exactly as they were.
+          this.db.exec(`INSERT INTO msg_receipts(id, message_id, recipient, state, plan_item_id, queue_item_id, reason, evidence, at, source)
         SELECT id, message_id, recipient, state, plan_item_id, queue_item_id, reason, evidence, at, source FROM msg_receipts_old`);
-      this.db.exec('DROP TABLE msg_receipts_old');
-    }).immediate();
-    if (!options.readOnly) this.db.exec(`CREATE TABLE IF NOT EXISTS msg_group_all_budget (
+          this.db.exec('DROP TABLE msg_receipts_old');
+        }
+        this.db.exec(`CREATE TABLE IF NOT EXISTS msg_group_all_budget (
       sender TEXT NOT NULL,
       hour_start TEXT NOT NULL,
       broadcast_count INTEGER NOT NULL CHECK(broadcast_count BETWEEN 1 AND 2),
       summary_id INTEGER REFERENCES msg_messages(id),
       PRIMARY KEY(sender, hour_start)
     );`);
-    // Serialize the schema check and ALTER across processes opening an old ledger at once. ELN-MSG-POST-IDEMPOTENT busy
-    // review: every writable open used to take this IMMEDIATE (RESERVED) lock even when nothing was missing — one extra
-    // writer per `msg post` / receipt write against ~30 polling seats. A current ledger now skips it after one read.
-    if (!options.readOnly && this.needsMigration()) this.db.transaction(() => {
+      };
+      // Brand new ledger: run base DDL + migrations in one IMMEDIATE transaction (1 fsync instead of 5).
+      const hasMessagesTable = this.db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'msg_messages'").get();
+      if (!hasMessagesTable) {
+        this.db.transaction(() => {
+          initSchema();
+          if (this.needsMigration()) this.applyMigrations();
+        }).immediate();
+      } else {
+        initSchema();
+        // Serialize the schema check and ALTER across processes opening an old ledger at once. ELN-MSG-POST-IDEMPOTENT busy
+        // review: every writable open used to take this IMMEDIATE (RESERVED) lock even when nothing was missing — one extra
+        // writer per `msg post` / receipt write against ~30 polling seats. A current ledger now skips it after one read.
+        if (this.needsMigration()) this.db.transaction(() => { this.applyMigrations(); }).immediate();
+      }
+    }
+  }
+
+  private applyMigrations(): void {
       const replyToColumn = (this.db.query(`SELECT COUNT(*) AS count FROM pragma_table_info('msg_messages') WHERE name = 'reply_to'`)
         .get() as { count: number }).count;
       if (replyToColumn === 0) this.db.exec('ALTER TABLE msg_messages ADD COLUMN reply_to INTEGER');
@@ -737,7 +705,7 @@ export class MsgStore {
       // MSG-LEDGER-RETENTION-INDEX ② — unread arm covering index: every arm (direct · ALL · group)
       // searches (recipient, id) and filters sender/expiry inside the index — no row pread off the b-tree.
       this.db.exec('CREATE INDEX IF NOT EXISTS idx_msg_messages_unread_cover ON msg_messages(recipient, id, sender, expires_at, created_at)');
-    }).immediate();
+      msgColumnsCache.delete(this.db);
   }
 
   /** Columns and indexes the IMMEDIATE migration block above adds; when all exist, opening needs no write lock. */
@@ -841,17 +809,19 @@ export class MsgStore {
     if (!cell || (!head && !requestedCode)) return null;
     const last = this.db.query(`SELECT m.id, m.sender, r.state, r.reason, r.evidence
       FROM msg_messages m LEFT JOIN msg_receipts r ON r.message_id = m.id AND r.recipient = m.recipient
-      WHERE m.recipient = ? AND m.kind = 'request' AND m.created_at >= ?
+      WHERE m.recipient = ? AND m.sender = ? AND m.kind = 'request' AND m.created_at >= ? AND m.created_at <= ?
         AND EXISTS (SELECT 1 FROM json_each(m.refs_json) WHERE value = 'act:judge-sign')
         AND EXISTS (SELECT 1 FROM json_each(m.refs_json) WHERE value = ?)
-      ORDER BY m.id DESC, r.id DESC LIMIT 1`).get(message.to, new Date(now.getTime() - this.dedupeWindowMs).toISOString(), cell) as
+      ORDER BY m.id DESC, r.id DESC LIMIT 1`).get(message.to, message.from, new Date(now.getTime() - this.dedupeWindowMs).toISOString(), now.toISOString(), cell) as
       { id: number; sender: string; state: string; reason: string; evidence: string } | null;
     if (last?.sender !== message.from || last.state !== 'rejected' || (head && last.evidence !== head)) return null;
     const code = requestedCode ?? last.reason?.split(' ')[0];
     if (!code?.startsWith('code:') || last.reason !== `${code} ${cell.slice(5)}`) return null;
     const original = this.getMessage(last.id);
     if (!original) return null;
-    if (!head && (original.body !== message.body || JSON.stringify(original.refs ?? []) !== JSON.stringify(refs))) return null;
+    const originalHead = (original.refs ?? []).find(ref => /^head:[a-f0-9]{40}$/iu.test(ref));
+    if ((!head || originalHead) && (original.body !== message.body
+      || JSON.stringify((original.refs ?? []).filter(ref => !ref.startsWith('code:'))) !== JSON.stringify(refs.filter(ref => !ref.startsWith('code:'))))) return null;
     return { ...this.recordRepeat(original, this.dedupeWindowMs), repeatReason: last.reason };
   }
 
@@ -1413,8 +1383,7 @@ export class MsgStore {
    * SEAT-INBOX B1-C — one forward-only receipt for (message, recipient). The recipient must be a concrete seat
    * except for `posted`. Compat ack rows are written with it (§4c). Structured callers only — never text.
    */
-  recordReceipt(input: ReceiptInput): ReceiptRecordOutcome {
-    const recipient = canonicalMessageAddress(input.recipient);
+  private validateJudgeSignRefusal(input: ReceiptInput, recipient: string): void {
     if (input.state === 'rejected' && recipient === canonicalMessageAddress('JUDGE-BUTLER')) {
       const order = this.getMessage(input.messageId);
       if (order?.kind === 'request' && order.refs?.includes('act:judge-sign')) {
@@ -1423,6 +1392,11 @@ export class MsgStore {
           throw new Error('Judge sign refusal requires a policy reason code and cell');
       }
     }
+  }
+
+  recordReceipt(input: ReceiptInput): ReceiptRecordOutcome {
+    const recipient = canonicalMessageAddress(input.recipient);
+    this.validateJudgeSignRefusal(input, recipient);
     if (input.state !== 'posted' && (recipient === 'ALL' || recipient.startsWith('group:'))) throw new Error('receipt recipient must be one seat');
     if (input.state !== 'posted' && this.getMessage(input.messageId) !== null && this.messageStatus(recipient, input.messageId) === null)
       throw new Error(`message #${input.messageId} is not addressed to ${recipient}`);
@@ -1689,11 +1663,13 @@ export class MsgStore {
       // The receipt ledger references live mail rows. Archived requests retain their normal reply path.
       if (!live) return null;
       const body = redactSecretText(message.body);
-      const receipt = recordReceiptOn(this.db, {
+      const input: ReceiptInput = {
         messageId: live.id, recipient: message.from, source: 'ledger',
         ...(rejection ? { state: 'rejected', reason: body.trim() || 'Rejected by an automated door' }
           : { state: 'accepted', evidence: body }),
-      }, () => now, { deferEvent: emit => { this.pendingPostedEvents.push(emit); } });
+      };
+      this.validateJudgeSignRefusal(input, canonicalMessageAddress(input.recipient));
+      const receipt = recordReceiptOn(this.db, input, () => now, { deferEvent: emit => { this.pendingPostedEvents.push(emit); } });
       if (receipt.recorded) this.pendingPostedEvents.push(() => this.emitLedgerEvent('receipt'));
       return { consumed: 'receipt', from: message.from, to: message.to, originalId: live.id };
     }
@@ -2560,17 +2536,6 @@ export { defaultMsgStorePath } from './msg-path.js';
 export function openMsgStore(path?: string, options: { archivePath?: string } = {}): MsgStore { return new MsgStore(path, options); }
 export function openMsgStoreReadOnly(path?: string, options: { archivePath?: string } = {}): MsgStore { return new MsgStore(path, { ...options, readOnly: true }); }
 
-/** Observe one recipient without creating a store or advancing its acknowledgement. */
-export function readUnreadCount(recipient: string, path: string = defaultMsgStorePath()): number | null {
-  const to = canonicalMessageAddress(recipient);
-  if (to === 'ALL') throw new Error('ALL is a topic, not a recipient');
-  if (!existsSync(path)) return null;
-  // Without a busy wait a reader fails at once while any writer commits (11-18: «database is locked» every few seconds).
-  const db = openLedgerReadOnly(path, MSG_BUSY_TIMEOUT_MS);
-  try { return unreadCountOn(db, to); }
-  finally { db.close(); }
-}
-
 /** Observe one recipient's unread count ⊕ newest unread ID (read-only · no cursor change). null = ledger absent («모름»). */
 export function readUnreadSummary(recipient: string, path: string = defaultMsgStorePath()): { count: number; maxId: number | null } | null {
   const to = canonicalMessageAddress(recipient);
@@ -2704,9 +2669,19 @@ export function readUnreadSource(recipient: string, path: string = defaultMsgSto
 const V2_CORE_COLUMNS = ['intent', 'refs_json', 'deadline_at', 'needs_ack', 'crown_directive', 'schema_version', 'body_ref_json', 'correlation_id', 'result_json'] as const;
 const V2_ORIGIN_COLUMNS = ['origin_seat', 'origin_delegated', 'done_when', 'goal_text', 'door', 'verb'] as const;
 
+const msgColumnsCache = new WeakMap<Database, Set<string>>();
+
+function msgTableColumns(db: Database): Set<string> {
+  let cols = msgColumnsCache.get(db);
+  if (!cols) {
+    cols = new Set((db.query('PRAGMA table_info(msg_messages)').all() as { name: string }[]).map(row => row.name));
+    msgColumnsCache.set(db, cols);
+  }
+  return cols;
+}
+
 function columnPresent(db: Database, name: string): boolean {
-  return (db.query("SELECT COUNT(*) AS count FROM pragma_table_info('msg_messages') WHERE name = ?")
-    .get(name) as { count: number }).count > 0;
+  return msgTableColumns(db).has(name);
 }
 
 /** Each optional column is projected on its own. A missing origin column is omitted (undefined on

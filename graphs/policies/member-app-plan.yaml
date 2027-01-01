@@ -1,0 +1,6 @@
+# Local publication-card fallback policy. The member service remains authoritative for plan entitlements.
+version: 1
+free_apps_max: 2
+free_storage_bytes: 1073741824
+free_monthly_download_bytes: 3221225472
+share_warning_ratio: 0.8

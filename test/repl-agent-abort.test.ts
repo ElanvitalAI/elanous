@@ -9,9 +9,8 @@
 //      returns false.
 //   3. `runDaemonPromptTurn` accepts an external `signal` opt and
 //      forwards aborts into the internal AbortController so
-//      `runCoreTurn` sees the cancellation. We assert via
-//      `runCoreTurn`'s `signal` param that pre-aborted external
-//      signals propagate before the LLM call kicks off.
+//      `runCoreTurn` sees the cancellation. A pre-aborted signal stops
+//      the turn before history is written or the LLM call starts.
 
 import { describe, expect, test, spyOn } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -226,17 +225,14 @@ describe('agent-turn abort registry', () => {
 describe('runDaemonPromptTurn external signal', () => {
   test('pre-aborted external signal fans through to runCoreTurn', async () => {
     const history = new DaemonSessionHistory();
-    let coreSignal: AbortSignal | undefined;
     const coreSpy = spyOn(coreTurnModule, 'runCoreTurn').mockImplementation(
-      async (opts) => {
-        coreSignal = opts.signal;
-        return { finalText: '', stopReason: 'aborted', messages: [] };
-      },
+      async () => ({ finalText: '', stopReason: 'aborted', messages: [] }),
     );
     try {
       const ctrl = new AbortController();
       ctrl.abort();
-      await promptTurnModule.runDaemonPromptTurn({
+      await expect(promptTurnModule.runDaemonPromptTurn({
+        nobodyToAsk: false,
         history,
         request: {
           sessionId: 'sess-X',
@@ -246,9 +242,9 @@ describe('runDaemonPromptTurn external signal', () => {
         },
         signal: ctrl.signal,
         dispatchToolErrorMessage: 'test',
-      });
-      expect(coreSignal).toBeDefined();
-      expect(coreSignal!.aborted).toBe(true);
+      })).rejects.toMatchObject({ name: 'AbortError' });
+      expect(coreSpy).not.toHaveBeenCalled();
+      expect(history.get('sess-X')).toEqual([]);
     } finally {
       coreSpy.mockRestore();
     }
@@ -265,6 +261,7 @@ describe('runDaemonPromptTurn external signal', () => {
     );
     try {
       await promptTurnModule.runDaemonPromptTurn({
+        nobodyToAsk: false,
         history,
         request: {
           sessionId: 'sess-Y',

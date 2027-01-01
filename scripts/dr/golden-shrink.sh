@@ -6,7 +6,7 @@
 set -u
 SRC=${1:?source family}; DST=${2:?target family}; GB=${3:?gb}; APPLY=${4:-}
 [[ $SRC =~ ^[a-z][a-z0-9-]+$ && $DST =~ ^[a-z][a-z0-9-]+$ && $GB =~ ^[1-9][0-9]+$ && $SRC != "$DST" ]] || { echo "usage: golden-shrink.sh <source family> <target family> <gb> [--apply]" >&2; exit 2; }
-P=${DR_GCP_PROJECT:-pearlplaygroud}; Z=${DR_GCP_ZONE:-asia-northeast3-a}; N=$DST-shrink-$(TZ=Asia/Seoul date +%Y%m%d-%H%M)
+P=${DR_GCP_PROJECT:-example-project}; Z=${DR_GCP_ZONE:-asia-northeast3-a}; N=$DST-shrink-$(TZ=Asia/Seoul date +%Y%m%d-%H%M)
 G(){ gcloud --project="$P" --quiet "$@"; }
 say(){ echo "[shrink $(TZ=Asia/Seoul date +%T)] $*"; }
 IMG=$(G compute images describe-from-family "$SRC" --format='value(name)') && [ -n "$IMG" ] || { say "no image in $SRC"; exit 1; }

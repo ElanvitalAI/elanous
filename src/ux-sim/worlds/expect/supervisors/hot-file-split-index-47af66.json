@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HOT-FILE-SPLIT-INDEX-47AF66": {
+      "expect": "green",
+      "greenSince": "2026-12-19",
+      "reason": "Real doctor replay and split expectation table retain behavior."
+    }
+  }
+}

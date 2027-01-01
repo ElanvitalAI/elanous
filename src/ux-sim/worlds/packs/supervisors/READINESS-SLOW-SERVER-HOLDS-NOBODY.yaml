@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: READINESS-SLOW-SERVER-HOLDS-NOBODY
+    module: src/ux-sim/sim-world/supervisors/READINESS-SLOW-SERVER-HOLDS-NOBODY.ts

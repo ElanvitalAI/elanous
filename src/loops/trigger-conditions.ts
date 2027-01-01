@@ -205,8 +205,11 @@ export interface ConditionProbes {
   cells(): Promise<Array<{ id: string; status: string; owner?: string | null }>>;
   /** Seats whose every pane is idle, with the idle-since time when the journal knows it. */
   idleSeats(): Promise<Array<{ seat: string; sinceMs: number | null }>>;
+  /** The idle seats of every registered host, and the hosts that did not answer. Absent = the seats of this host alone. */
+  idleSeatsAllHosts?(): Promise<{ seats: Array<{ seat: string; sinceMs: number | null }>; unread: string[] }>;
   /** IDLE-WITH-WORK-WAKE-ELS — hands the federation KPI counts idle-with-work (fed-state facts · src/fed-state/kpi.ts). */
-  idleWithWork?(): Promise<Array<{ seat: string; sinceMs: number }>>;
+  /** `only`: the seats the caller needs an answer for. */
+  idleWithWork?(only?: ReadonlySet<string>): Promise<Array<{ seat: string; sinceMs: number }>>;
   /** Commits on origin/main of the dev repo. Throws when it cannot be counted — never resolves 0 for «unmeasured». */
   landedCount(): Promise<number>;
   handsUpCount(): Promise<number>;
@@ -228,7 +231,7 @@ export interface ConditionProbes {
 
 export interface PredicateResult {
   /** Keep the matched row with its edge so a later append cannot change the target. */
-  eventInput?: { key: string; fields: Record<string, unknown> };
+  eventInput?: { key: string; fields: Record<string, unknown>; id?: string; at?: string };
   /** The urgent request that waits behind the named one that was taken. */
   urgentBehind?: Record<string, unknown>;
   met: boolean; key: string; evidence: string;
@@ -768,11 +771,17 @@ export const targetLine = (t: IdleWorkTarget): string =>
  * A seat counts only while its els panes are idle (a busy pane is never a target) for ≥ idle_min (idle-since unknown is
  * not «idle long enough»), and it owns an open cell of `status` or (readyFrom fed-kpi) the KPI lists it idle-with-work.
  */
-export async function idleWorkTargets(pred: Extract<Predicate, { kind: 'idle-with-open-cell' }>, probes: ConditionProbes, nowMs: number): Promise<IdleWorkTarget[]> {
+export async function idleWorkTargets(pred: Extract<Predicate, { kind: 'idle-with-open-cell' }>, probes: ConditionProbes, nowMs: number, note?: { unread: string[] }): Promise<IdleWorkTarget[]> {
   const exclude = new Set(pred.exclude ?? []);
-  const idle = new Map((await probes.idleSeats())
+  // The hands sit on other hosts: asked of this host alone, no hand was ever idle (12-16 to 12-29, no wake).
+  const all = probes.idleSeatsAllHosts ? await probes.idleSeatsAllHosts() : { seats: await probes.idleSeats(), unread: [] };
+  note?.unread.push(...all.unread);
+  const idle = new Map(all.seats
     .filter(s => pred.idleMin === 0 || (s.sinceMs !== null && nowMs - s.sinceMs >= pred.idleMin * 60_000))
-    .map(s => [s.seat.toUpperCase(), s.sinceMs] as const));
+    .map(s => [s.seat.toUpperCase(), s.sinceMs] as const)
+    .filter(([seat]) => !exclude.has(seat)));
+  // Only these can be a target. The questions below cost seconds a seat, so they are asked of these alone, and of nobody when there is none.
+  if (!idle.size) return [];
   const cellsOf = new Map<string, string[]>();
   for (const c of (await probes.cells()).filter(c => c.status === pred.status && c.owner)) {
     const seat = String(c.owner).toUpperCase().split('/')[0]!;
@@ -781,9 +790,9 @@ export async function idleWorkTargets(pred: Extract<Predicate, { kind: 'idle-wit
   const ready = new Set<string>();
   if (pred.readyFrom === 'fed-kpi') {
     if (!probes.idleWithWork) throw new Error('ready_from fed-kpi needs the idleWithWork probe');
-    for (const h of await probes.idleWithWork()) ready.add(h.seat.toUpperCase());
+    for (const h of await probes.idleWithWork(new Set(idle.keys()))) ready.add(h.seat.toUpperCase());
   }
-  const seats = [...new Set([...cellsOf.keys(), ...ready])].filter(s => idle.has(s) && !exclude.has(s)).sort();
+  const seats = [...new Set([...cellsOf.keys(), ...ready])].filter(s => idle.has(s)).sort();
   return seats.map(seat => {
     const sinceMs = idle.get(seat) ?? null;
     return { seat, sinceMs, idleMin: sinceMs === null ? null : Math.max(0, Math.floor((nowMs - sinceMs) / 60_000)), cells: [...(cellsOf.get(seat) ?? [])].sort(), ready: ready.has(seat) };
@@ -825,6 +834,8 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
       let named: { row: Record<string, unknown>; line: string } | undefined, gaveWay = '';
       // A pending rail request for all hosts must not be narrowed by a later request.
       let allRail: { row: Record<string, unknown>; line: string } | undefined;
+      // NEWEST-APPROVAL-INSTALLS: the newest answered approval is the only one. On 12-29 one of two days before, back after a failed run, hid a fresh answer for 19 minutes.
+      let approved: { row: Record<string, unknown>; line: string } | undefined;
       // An urgent commit for all hosts goes before the ordinary ones: a run that took an older one would count as its answer. A named request stays first.
       let urgent: { row: Record<string, unknown>; line: string } | undefined;
       const names = (row: Record<string, unknown>) => !!pred.namedFirst?.inputs.every(k => row[k]);
@@ -833,6 +844,9 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
         let row: Record<string, unknown>;
         try { row = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
         if (!row || !Object.entries(pred.match).every(([k, v]) => field(row, k) === v)) continue;
+        // A rail drop consumes only this request, not other requests waiting behind it.
+        if (pred.match.topic === 'rail.now' && typeof row.id === 'string' && Array.isArray(opts.memo?.railAnswered)
+          && opts.memo.railAnswered.includes(row.id)) continue;
         const at = typeof row.at === 'string' ? Date.parse(row.at) : NaN;
         if (since !== null && !(at >= since)) continue;
         // A commit-only ask waits for the landing decision and its own event.
@@ -848,16 +862,21 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
         }
         if (pred.namedFirst) {
           if (pred.match.topic === 'rail.now' && typeof row.approved_sha === 'string') {
-            const { approvedRunStarted, decisions, rows } = require('./rail-landing.js') as typeof import('./rail-landing.js');
+            const { approvalOver, decisions, rows } = require('./rail-landing.js') as typeof import('./rail-landing.js');
             const root = opts.expand('{stateRoot}');
-            const since = Date.parse(String(row.approved_at ?? row.at));
             const done = probes.mtimeMs(opts.expand('{stateRoot}/ops-graphs/rail.done'));
-            // A successful graph can lack a rail row; a failed graph leaves this mark untouched.
-            if ((at <= lastFire && done !== null && done >= lastFire) || approvedRunStarted(root, row.approved_sha, since)) continue;
             if (rows(decisions(root)).filter(r => r.pair?.endsWith('..' + row.approved_sha) && r.decision).at(-1)?.decision === 'superseded') continue;
+            approved = undefined; // whatever became of this one, an approval before it is over
+            // A successful graph can lack a rail row; a failed graph leaves this mark untouched.
+            if ((at <= lastFire && done !== null && done >= at) || approvalOver(root, row)) continue;
+            approved = { row, line };
+            continue;
           } else if (at <= lastFire) continue;
+          // The answer of an open question becomes an approval within a minute. A run before that is refused (12-29 15:26), and the approval starts its own.
+          if (pred.match.topic === 'rail.now' && typeof row.urgent_sha === 'string'
+            && (require('./rail-landing.js') as typeof import('./rail-landing.js')).answerNotWritten(opts.expand('{stateRoot}'), row.urgent_sha)) continue;
           if (row.urgent_sha && (!row.hosts || row.hosts === 'all')) urgent = { row, line };
-          if (pred.match.topic === 'rail.now' && (!row.hosts || row.hosts === 'all') && (!allRail || row.approved_sha && row.approved_sha === allRail.row.approved_sha)) allRail = { row, line };
+          if (pred.match.topic === 'rail.now' && (!row.hosts || row.hosts === 'all')) allRail ??= { row, line };
           if (names(row)) {
             if (now.getTime() - at < pred.namedFirst.min * 60_000) named = { row, line };
             else gaveWay = ` · the approved request of ${String(row.at)} could not start for ${pred.namedFirst.min} min and gave way`;
@@ -868,6 +887,7 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
       }
       if (named) { latest = named.row; latestLine = named.line; gaveWay = ''; }
       else if (urgent) { latest = urgent.row; latestLine = urgent.line; gaveWay = ''; }
+      else if (approved) { latest = approved.row; latestLine = approved.line; gaveWay = ''; }
       else if (allRail) { latest = allRail.row; latestLine = allRail.line; }
       else if (latest && names(latest)) gaveWay = ''; // the old one is still the only request: it runs
       if (latest) {
@@ -876,7 +896,7 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
           : `event ${JSON.stringify(pred.match)} at ${String(latest.at ?? '?')}${gaveWay}`;
         const key = `event:${ledger}#${String(latest.id ?? latest.at ?? sha(latestLine))}`;
         const fields = Object.fromEntries((pred.inputs ?? []).map(name => [name, latest[name]]));
-        return { met: true, key, evidence, ...(pred.inputs ? { eventInput: { key, fields } } : {}), ...(urgent && latest !== urgent.row ? { urgentBehind: urgent.row } : {}) };
+        return { met: true, key, evidence, ...(pred.inputs ? { eventInput: { key, fields, ...(typeof latest.id === 'string' ? { id: latest.id } : {}), ...(typeof latest.at === 'string' ? { at: latest.at } : {}) } } : {}), ...(urgent && latest !== urgent.row ? { urgentBehind: urgent.row } : {}) };
       }
       return { met: false, key: `event:${ledger}@none`, evidence: `event ${JSON.stringify(pred.match)} not in ${ledger}` };
     }
@@ -1181,7 +1201,9 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
       const eventInput = relevant.find(x => x.eventInput)?.eventInput;
       const blocked = parts.map(x => x.blocked).filter((b): b is string => !!b);
       const alarm = parts.find(x => x.alarm)?.alarm;
-      const unknown = parts.some(x => x.unknown);
+      // An independently proven OR branch is sufficient; unknown siblings remain visible in evidence.
+      // AND and an OR without a proven branch still fail closed on unreadable sources.
+      const unknown = parts.some(x => x.unknown) && !(pred.kind === 'any' && met);
       return { met: met && !blocked.length && !unknown, key: relevant.map(x => x.key).join('&'), evidence: parts.map(x => `${x.unknown ? '?' : x.met ? '✓' : '✗'} ${x.evidence}`).join(' · '),
         ...(eventInput ? { eventInput } : {}), ...(blocked.length ? { blocked: blocked.join(' · ') } : {}), ...(unknown ? { unknown: true } : {}), ...(alarm ? { alarm } : {}) };
     }
@@ -1218,13 +1240,15 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
       return { met: count === pred.equals, key: `cells:${pred.status}=${pred.equals}`, evidence: `${count} ${pred.status} cells (want ${pred.equals})` };
     }
     case 'idle-with-open-cell': {
-      const targets = await idleWorkTargets(pred, probes, now.getTime());
+      const note = { unread: [] as string[] };
+      const targets = await idleWorkTargets(pred, probes, now.getTime(), note);
+      const blind = note.unread.length ? ` · not read: ${note.unread.join(', ')}` : '';
       if (pred.readyFrom === undefined && pred.exclude === undefined) {
         const seats = targets.map(t => t.seat);
-        return { met: seats.length > 0, key: `idle-open:${seats.join(',')}`, evidence: seats.length ? `idle with ${pred.status} cells: ${seats.join(', ')}` : `no idle seat owns a ${pred.status} cell` };
+        return { met: seats.length > 0, key: `idle-open:${seats.join(',')}`, evidence: seats.length ? `idle with ${pred.status} cells: ${seats.join(', ')}${blind}` : `no idle seat owns a ${pred.status} cell${blind}` };
       }
       return { met: targets.length > 0, key: `idle-work:${targets.map(t => `${t.seat}@${t.sinceMs ?? '?'}:${t.cells.join('+') || 'work-next'}`).join(',')}`,
-        evidence: targets.length ? `idle with work: ${targets.map(targetLine).join(', ')}` : 'no idle seat with open or ready work' };
+        evidence: `${targets.length ? `idle with work: ${targets.map(targetLine).join(', ')}` : 'no idle seat with open or ready work'}${blind}` };
     }
     case 'folder-changed': {
       const path = opts.expand(pred.path);
@@ -1318,7 +1342,20 @@ export async function evaluatePredicate(pred: Predicate, probes: ConditionProbes
 }
 
 /** Default probes: the COND-WATCH probes (#40074) plus small ledger reads. Every external call is lazy. */
-export function defaultConditionProbes(deps: { watchProbes?: import('../msg/self-timer-watch.js').WaitProbes; now?: () => Date } = {}): ConditionProbes {
+async function localElsPanes(socketPath?: string): Promise<Array<import('../kit/els-idle/index.js').ElsPaneLike & { workspace?: string }>> {
+  const [{ requestEls }, { elsSocketPath }] = await Promise.all([import('../els/client.js'), import('../els/protocol.js')]);
+  const result = await requestEls(socketPath ?? elsSocketPath(), { op: 'ls' }, 15_000);
+  if (result.exitCode !== 0) throw new Error(`els ls: ${result.message}`);
+  const answer: unknown = JSON.parse(result.message);
+  if (!answer || typeof answer !== 'object' || !Array.isArray((answer as { panes?: unknown }).panes)) {
+    throw new Error('els ls: invalid panes');
+  }
+  const panes = (answer as { panes: unknown[] }).panes;
+  if (panes.some(p => !p || typeof p !== 'object' || Array.isArray(p))) throw new Error('els ls: invalid panes');
+  return panes as Array<import('../kit/els-idle/index.js').ElsPaneLike & { workspace?: string }>;
+}
+
+export function defaultConditionProbes(deps: { watchProbes?: import('../msg/self-timer-watch.js').WaitProbes; now?: () => Date; elsSocketPath?: string } = {}): ConditionProbes {
   const now = deps.now ?? (() => new Date());
   return {
     now,
@@ -1369,19 +1406,26 @@ export function defaultConditionProbes(deps: { watchProbes?: import('../msg/self
       return listChecklist(boardVersion()).items.map(i => ({ id: i.id, status: i.status, owner: i.owner ?? null }));
     },
     async idleSeats() {
-      const [{ spawnSync }, { installedBin }, { idleSeatsFromPanes }] = await Promise.all([import('node:child_process'), import('../instance/cli-bin.js'), import('../kit/els-idle/index.js')]);
-      // The tick runs from cron (PATH=/usr/bin:/bin) — the bare name `els` is not found there; the installed launcher is.
-      const out = spawnSync(installedBin('els'), ['ls', '--json', '--local'], { encoding: 'utf8', timeout: 15_000 }); // Source: els socket call bound, one per tick.
-      if (out.status !== 0) throw new Error(`els ls exit ${out.status}${out.error ? ` (${out.error.message})` : ''}`);
+      const [{ idleSeatsFromPanes }, panes] = await Promise.all([import('../kit/els-idle/index.js'), localElsPanes(deps.elsSocketPath)]);
       // Seats are panes (pane.seat), not els workspaces: a space holds many seats and an always-WORKING loops tab.
-      return idleSeatsFromPanes((JSON.parse(out.stdout) as { panes?: Parameters<typeof idleSeatsFromPanes>[0] }).panes ?? []);
+      return idleSeatsFromPanes(panes);
     },
-    async idleWithWork() {
-      const [{ readFacts }, { idleWithWorkHands, liveHasWork, liveHandPredicate }] = await Promise.all([import('../fed-state/ledger.js'), import('../fed-state/kpi.js')]);
-      const now = new Date();
-      // WORK-NEXT-CURRENT-BOARD-FIRST — the same «has work» as `eln work next` (board walk · peek) — never wake a hand into «일감 0».
-      // HAND-TAB-ONE-CONTRACT ⓐ — and only contract hands (no coordinator, no judge).
-      return idleWithWorkHands(readFacts({ until: now }).facts, now.getTime(), liveHasWork(now), liveHandPredicate());
+    async idleSeatsAllHosts() {
+      const [{ idleSeatsFromPanes }, { federation, parseFederationPoolPanes }] = await Promise.all([import('../kit/els-idle/index.js'), import('../els/federation-client.js')]);
+      const answer = await federation().list();
+      const panes = answer.exitCode === 0 ? parseFederationPoolPanes(answer.message) : null;
+      if (!panes) throw new Error(`els federation: ${answer.exitCode === 0 ? 'invalid panes' : answer.message}`);
+      const hosts = (JSON.parse(answer.message) as { hosts?: Array<{ name?: unknown; reach?: unknown }> }).hosts ?? [];
+      return { seats: idleSeatsFromPanes(panes as import('../kit/els-idle/index.js').ElsPaneLike[]), unread: hosts.filter(h => h.reach === 'down').map(h => String(h.name)) };
+    },
+    async idleWithWork(only) {
+      // The KPI's own live reading (panes of every host · leases · «has work» as `eln work next` answers it). The facts ledger this read
+      // before has no «idle» row of a hand on another host, and cost 2.5 GB to read whole.
+      const { measureIdleKpi } = await import('../fed-state/idle-kpi-live.js');
+      const seen = await measureIdleKpi(now(), undefined, only).catch(error => { throw new Error(`idle hands with work were not measured: ${error instanceof Error ? error.message : String(error)}`); });
+      const found = [...seen.idleWithWork, ...seen.holdersWithWork ?? []];
+      if (seen.unmeasuredSeats?.length && !found.length) throw new Error(`no answer to «has work» for ${seen.unmeasuredSeats.join(', ')}`);
+      return found;
     },
     async landedCount() {
       const { resolveDevRepoRoot } = await import('./throughput-controller-live.js');
@@ -1421,10 +1465,7 @@ export function defaultConditionProbes(deps: { watchProbes?: import('../msg/self
       try { return lastSeenAtOn(store.db, canonicalSeatId(seat)); } finally { store.close(); }
     },
     async seatsWithPane() {
-      const [{ spawnSync }, { installedBin }] = await Promise.all([import('node:child_process'), import('../instance/cli-bin.js')]);
-      const out = spawnSync(installedBin('els'), ['ls', '--json', '--local'], { encoding: 'utf8', timeout: 15_000 }); // Source: els socket call bound, one per tick.
-      if (out.status !== 0) throw new Error(`els ls exit ${out.status}${out.error ? ` (${out.error.message})` : ''}`);
-      const panes = (JSON.parse(out.stdout) as { panes?: Array<{ workspace?: string }> }).panes ?? [];
+      const panes = await localElsPanes(deps.elsSocketPath);
       return new Set(panes.map(p => (p.workspace ?? '').toUpperCase()).filter(Boolean)).size;
     },
     async gitRev(dir, ref, remote) {

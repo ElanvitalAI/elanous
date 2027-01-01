@@ -126,7 +126,7 @@ async function runStaleCauseIncompleteTick(root: string, inject: Readonly<Record
   mkdirSync(join(doctorRoot, 'land-graph'), { recursive: true });
   writeFileSync(join(doctorRoot, 'land-graph', 'train.jsonl'), train.map(r => JSON.stringify(r)).join('\n') + '\n');
   writeFileSync(join(doctorRoot, 'land-graph', 'ledger.jsonl'), '');
-  const observed = await observe(doctorRoot, now, config, { idle: async () => null, env: {} });
+  const observed = await observe(doctorRoot, now, config, { idle: async () => null, env: { NODE_ENV: process.env.NODE_ENV } });
   const parks = inject.skip_park_freshness === true
     ? parkClasses(freshParks(new Map(train.map(r => [r.pr, { at: Date.parse(r.at), head: r.head, why: r.why }] as const)), now, undefined), train, audit)
     : (observed.risk.sources.land?.dists.parks ?? {});

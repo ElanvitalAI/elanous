@@ -1,0 +1,14 @@
+schema: 1
+policy: hq-fence-answer
+# HQ-QUESTION-DOES-NOT-HOLD: how a process that must not stand still (the server) asks the arbiter «am I still headquarters?» (src/hq/fence-answer.ts).
+# The rule itself is src/hq/lease.ts decideFence and has no number here. 12-30 16:02 the arbiter could not be read, the server waited 23.8 s for ssh, and every
+# phone, page and terminal waited with it.
+# One answer is used for this long at most, and never past the end of the lease it was read from. Source: DIRECTOR 12-30 («no longer valid time»); the shell
+# wrappers use one confirmation for 660 s (lease.ts LOCAL_LEASE_CACHE_SECONDS), so a move of headquarters is noticed here at least ten times sooner.
+fresh_sec: 60
+# The server asks again when its answer is this old, so that a request finds a fresh one. fresh_sec minus this leaves room for one slow question.
+renew_sec: 40
+# The whole question, arbiter and standby together, ends here. Unread by then = «unreachable» of the rule. Source: ssh itself gives a connection 8 s.
+limit_sec: 10
+# The standby is asked beside a silent arbiter after this long, so that both fit into the limit.
+standby_after_sec: 2

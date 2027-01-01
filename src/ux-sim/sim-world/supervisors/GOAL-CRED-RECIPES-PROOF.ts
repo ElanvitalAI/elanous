@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { runCredentialSetupRecipe, writeCredentialSetupRecipes } from '../../../setup/credential-recipes.js';
 import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../../elanous-config-dir.js';
 import { currentBackendId, getSecretAsync, setSecretAsync, useBackend } from '../../../nexus/config/secrets/index.js';
 import { DESKTOP_BROWSER_RUNTIMES, setDesktopBrowserDeps } from '../../../tool-runtime/desktop-browser-runtimes.js';
@@ -14,6 +16,7 @@ export async function proveCredentialRecipes(ctx: SimWorldScenarioContext) {
   const password = randomUUID(), issued = randomUUID();
   const passwordRef = 'site:issuer.invalid:password', keyRef = 'site:issuer.invalid:API_KEY';
   const url = 'https://issuer.invalid/issue';
+  const cwd = process.cwd();
   try {
     setElanousConfigDir(root);
     useBackend('file');
@@ -21,6 +24,35 @@ export async function proveCredentialRecipes(ctx: SimWorldScenarioContext) {
     const dir = join(root, 'recipes', 'credentials');
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'issue.yaml'), readFileSync(join(import.meta.dir, 'fake-issuance.yaml')));
+
+    // A separate checkout and user config model the setup boundary without real credentials.
+    const checkout = join(root, 'checkout');
+    mkdirSync(checkout);
+    execFileSync('git', ['init', '-q', checkout]);
+    process.chdir(checkout);
+    const recipeFile = writeCredentialSetupRecipes();
+    assert.equal(recipeFile, join(dir, 'services.json'), 'recipes must be materialized in user config');
+    const recipes = JSON.parse(readFileSync(recipeFile, 'utf8'));
+    const services = ['grok', 'tailscale', 'github', 'codex'] as const;
+    assert.equal(recipes.schema, 'credential-setup-recipes@1');
+    assert.deepEqual(recipes.recipes, services.map(service => ({
+      schema: 'credential-setup-recipe@1', service,
+      steps: [{ id: 'store', service, secretId: `service:${service}` }],
+    })));
+    const values = services.map(() => randomUUID());
+    for (const [index, service] of services.entries()) {
+      const value = values[index]!;
+      const receipt = await runCredentialSetupRecipe(service, value);
+      assert.deepEqual(receipt, { ok: true, service, secretId: `service:${service}`, stored: true }, `${service} setup receipt`);
+      assert.equal(await getSecretAsync(`service:${service}`), value, `${service} value in user-scoped store`);
+      assert.equal(JSON.stringify(receipt).includes(value), false, `${service} value absent from receipt`);
+      assert.equal(readFileSync(recipeFile, 'utf8').includes(value), false, `${service} value absent from recipes`);
+    }
+    // Include untracked files as well as tracked files, including ignored files, in the checkout check.
+    execFileSync('git', ['-C', checkout, 'add', '-f', '--all']);
+    const staged = execFileSync('git', ['-C', checkout, 'diff', '--cached', '--binary'], { encoding: 'utf8' });
+    for (const value of values) assert.equal(staged.includes(value), false, 'service value absent from git');
+
     // Four failure cases exercise the same live entry as the successful issuance.
     for (const fault of ['legacy', 'lost', 'denied', 'wrong', 'success'] as const) {
       const actions: string[] = [];
@@ -74,6 +106,7 @@ export async function proveCredentialRecipes(ctx: SimWorldScenarioContext) {
       ctx.recorder.event('credential-recipe.case', { fault, result: result.ok, actions });
     }
   } finally {
+    process.chdir(cwd);
     setDesktopBrowserDeps(null);
     old ? setElanousConfigDir(old, source) : resetElanousConfigDir();
     useBackend(backend);

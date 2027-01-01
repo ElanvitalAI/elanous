@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "rooms/ROOMS-SENTENCE-BECOMES-AUTOMATION": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "On the real page and program a sentence becomes the chat's schedule card, nothing is set before the press, it is changed and stopped on the card, and the clock runs it in the room by its bot."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/PROGRAM-CHATS-END": {
+      "expect": "green",
+      "greenSince": "PROGRAM-CHATS-END",
+      "reason": "The real command turn, store and list door; made up: the words and the AI."
+    }
+  }
+}

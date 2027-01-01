@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"supervisors/SET-APART-GETS-ITS-TURN":{"expect":"green","greenSince":"2027-01-01","reason":"A set-apart row refused once starts in the next pass, with at most one child more, and a wait of five minutes is told once."}}}

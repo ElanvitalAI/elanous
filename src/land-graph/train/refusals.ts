@@ -90,13 +90,15 @@ export function codeOf(r: Row, t: RefusalTable): { code: string; host: string | 
   // counting it minted «held» x3 into failure-inbox from PRs parked by OP/DIRECTOR (FAIL-STRUCT-B27946AC1F99AD8AB003-3213).
   if (ev === 'train.car-left' && (r.outcome === 'landed' || r.reason === 'landed')) return null;
   if ((ev === 'train.green-intake-skip' || ev === 'train.intake-skip') && (r.why === 'landed' || r.why === 'state MERGED' || r.why === 'state CLOSED')) return null;
+  // Explicit owner vetoes are administrative, unlike receipt and review holds.
+  if ((ev === 'train.green-intake-skip' || ev === 'train.intake-skip') && !cls && typeof r.why === 'string' && r.why.startsWith('held: ') && r.why !== 'held: draft') return null;
   if (cls === 'landed' || cls === 'state-merged' || cls === 'state-closed' || cls === 'held') return null;
   let code = cls || ev;
   if (ev === 'train.car-left') {
     const reason = r.reason || r.outcome;
     if (typeof reason === 'string' && reason) code = ev + ':' + reason;
   }
-  if (ev === 'train.green-intake-skip' && typeof r.why === 'string' && r.why) code = r.why;
+  if (ev === 'train.green-intake-skip' && !cls && typeof r.why === 'string' && r.why) code = r.why;
   if (ev === 'train.intake-skip' && !cls && r.why === 'draft') code = 'draft';
   const verdict = typeof r.verdict === 'string' ? r.verdict : '';
   if (!cls && verdict) { if (!t.verdicts.includes(verdict)) return null; code = `${ev}:${verdict}`; }
@@ -135,6 +137,8 @@ function intakeSkipCls(car: Record<string, unknown>): string | undefined {
   if (car.lane === 'conflict') return 'merge-conflict';
   if (car.lane === 'repair') return why === 'receipt-security-repair' ? 'receipt.security-repair' : (why || 'receipt-repair');
   if (car.lane === 'unreadable' || why === 'pr unreadable' || why === 'PR head ref unreadable (fetch failed)') return 'pr-unreadable';
+  // Suppress only the owner hold itself, not a separate structured failure above.
+  if (car.hold && why.startsWith('held: ')) return 'held';
   if (car.lane === 'held' || car.hold) return 'train.hold';
   if (why.startsWith('base ')) return 'non-main-base';
   return undefined;

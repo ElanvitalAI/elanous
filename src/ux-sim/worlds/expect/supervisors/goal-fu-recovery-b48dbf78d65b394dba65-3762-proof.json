@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-B48DBF78D65B394DBA65-3762-PROOF": {
+      "expect": "green",
+      "reason": "Verified closed PR resolves its review incident; open or unmeasured PR remains open.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

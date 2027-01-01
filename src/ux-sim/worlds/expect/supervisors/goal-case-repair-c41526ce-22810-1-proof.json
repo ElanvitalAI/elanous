@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-C41526CE-22810-1-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "HOST-WELCOMES-ON-ALL-SCREENS registers and loads its one module path; no second spelling of the file exists.",
+      "productFiles": [
+        "apps/stage-devices/tv/home/gallery.js",
+        "apps/stage-devices/tv/home/home.js",
+        "apps/stage-devices/tv/home/near.js"
+      ]
+    }
+  }
+}

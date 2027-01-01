@@ -112,6 +112,22 @@ export interface LogStoreRetention {
 }
 
 export const LOG_RETENTION_DEFAULTS: LogStoreRetention = { maxAgeDays: 7, maxDbMb: 500, minRetainHours: 24 };
+/** What headquarters writes in three days, measured 12-29 (LOG-SAYS-IT-ONCE): 951 MB a day. Everybody else keeps the defaults above. */
+export const HQ_LOG_RETENTION: LogStoreRetention = { maxAgeDays: 7, maxDbMb: 3_000, minRetainHours: 72 };
+
+/** Is this computer the headquarters that its own federation names (the lease holder, else the declaration)? A computer that belongs to none is not. */
+function isHeadquartersHere(): boolean {
+  const declaration: string = '../../hq/declaration.js', hq: string = '../../hq/hq.js';
+  const named = (require(declaration) as { declaredHqHost(): string | null }).declaredHqHost();
+  return named !== null && named === (require(hq) as { hqLocalHostName(): string }).hqLocalHostName();
+}
+
+/** The defaults, or on headquarters its own; a retention the caller chose itself stays. */
+export function retentionHere(asked: LogStoreRetention, isHq: () => boolean = isHeadquartersHere): LogStoreRetention {
+  if (asked !== LOG_RETENTION_DEFAULTS) return asked;
+  try { return isHq() ? HQ_LOG_RETENTION : asked; }
+  catch (error) { logDiagnostic('log-store.retention', 'headquarters-unknown', { reason: error instanceof Error ? error.message : String(error) }); return asked; }
+}
 
 /** 스토어 OOM 백스톱 — 정책 상한이 아니다. 정책은 각 경계(HTTP·툴)가 갖는다. */
 export const STORE_SAFETY_MAX = 100_000;
@@ -1392,7 +1408,7 @@ function runStampedRetention(store: LogStore, retention: LogStoreRetention, owne
     // ⓑ 수호자 — 설치 판보다 먼저 기동한(=옛 판) logs.db 오프너 경보(lsof⊕lstart 상당,
     // fail-soft). 보존 주기(6h · owner=nexus)마다 함께 돈다.
     alertStaleLogDbOpeners(store.path);
-    store.enforceRetention(retention);
+    store.enforceRetention(retentionHere(retention));
     try { store.reclaimFreePages(); }
     catch (error) { logDiagnostic('log-store.retention', 'reclaim-failed', { reason: error instanceof Error ? error.message : String(error) }); }
     const temporary = `${stampPath}.${process.pid}.${randomUUID()}.tmp`;

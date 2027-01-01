@@ -16,7 +16,7 @@
 
 import { describe, expect, test } from 'bun:test';
 
-import { handleAgentStatusPost } from '../src/nexus/api/meta-api.js';
+import { handleAgentStatusGet, handleAgentStatusPost } from '../src/nexus/api/meta-api.js';
 import { AgentStatusStore } from '../src/agent-status/store.js';
 
 function makeReq(body: unknown, opts: { auth?: string } = {}): Request {
@@ -137,5 +137,16 @@ describe('handleAgentStatusPost · happy path', () => {
     await handleAgentStatusPost(makeReq({ agentId: 'b', status: 'working' }), opts);
     await handleAgentStatusPost(makeReq({ agentId: 'a', status: 'done' }), opts);
     expect(transitions).toEqual(['a:working', 'b:working', 'a:done']);
+  });
+});
+
+describe('handleAgentStatusGet · what each agent does now', () => {
+  const ask = (auth?: string) => new Request('http://localhost/v1/agent-status', { headers: auth ? { authorization: auth } : {} });
+  test('says it to who may know, and nothing to others', async () => {
+    const agentStatusStore = new AgentStatusStore({ now: () => 5 });
+    agentStatusStore.set('a', 'working', 'reads');
+    const opts = { bearerToken: 'secret', agentStatusStore };
+    expect(handleAgentStatusGet(ask(), opts).status).toBe(401);
+    expect(await handleAgentStatusGet(ask('Bearer secret'), opts).json()).toEqual({ agents: [{ agentId: 'a', status: 'working', updatedAt: 5, lastEvent: 'reads' }] });
   });
 });

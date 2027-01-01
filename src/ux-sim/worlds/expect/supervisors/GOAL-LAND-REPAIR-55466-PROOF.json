@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-55466-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "Scene tool routing works and landing refuses conflicts, changed-typecheck red, stale and missing receipts before admitting a same-head green receipt."
+    }
+  }
+}

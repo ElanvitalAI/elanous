@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-MAIN-BROKEN-WEB-BUILD-23C66A6A3B3E-PROOF
+    module: src/ux-sim/sim-world/supervisors/GOAL-MAIN-BROKEN-WEB-BUILD-23C66A6A3B3E-PROOF.ts

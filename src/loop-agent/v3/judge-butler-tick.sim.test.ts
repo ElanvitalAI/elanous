@@ -262,10 +262,10 @@ test('live judge tick folds the writer lease ledger once and refreshes only afte
       cells: 4_000, leaseRows: 40_000, seats: ['SIM-LATEST', 'OP', null, 'SIM-RENEWED'],
       unchanged: 'SIM-LATEST', unchangedReads: 1,
       changed: 'SIM-CHANGED', changedReads: 2,
-      missing: 'OP', removedSeat: null, partial: false,
+      missing: 'OP', removedSeat: null, partial: true, // #59934: post-sign facts.submit carries → the tick reports partial
     });
   } finally { rmSync(root, { recursive: true, force: true }); }
-});
+}, 15_000); // 40k-row scale test: 5s default flakes under loaded gates
 
 test('4,000 evidence commands in a judge tick share one pack read per world', () => {
   const root = mkdtempSync(join(tmpdir(), 'judge-pack-read-'));

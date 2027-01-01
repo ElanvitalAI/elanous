@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-C784063D7F": {
+      "expect": "green",
+      "reason": "The real stopped-tick scene files both requests while preserving its separately tracked deputy defect.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

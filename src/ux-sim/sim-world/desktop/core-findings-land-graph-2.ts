@@ -57,7 +57,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       verdict: 'repair', rule: 'reviewer-core-label',
       waived: [99014], waiverBy: ['DELEGATION:CROWN-1205-1143-OVER-STRICT'], gate: 'review-fail', edgeOnlyGate: 'admit:waiver',
       unlabelled: 'edge#14.0', carriedUnjudged: 'repair', carriedRejected: 'repair', carriedRejectedUnlabelled: 'delegate',
-      keepCarried: 'repair', keepBare: 'proof-request', midLabel: 'core', inherited: ['carry-inherited-core'],
+      keepCarried: 'repair', keepBare: 'proof-request', midLabel: 'core',
+      // #63838 (12-30) added the contract-edge case to coreLabelCase: an edge line of the contract that the reviewer labelled core is repaired.
+      contractEdge: 'contract-edge-line', contractEdgeLabelled: 'reviewer-core-label', contractEdgeVerdict: 'repair',
+      inherited: ['carry-inherited-core'],
     }, 'E1: existing triage and waiver contract remains pinned');
     return { ok: true };
   },

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/TWO-SERVERS-SAME-BUILD-ERROR-STOPS-THE-RELEASE": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Two matching build failures stop; host-specific failures can recover."
+    }
+  }
+}

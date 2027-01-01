@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/EXCEL-ONE-FILE-PER-TEAM": {
+      "expect": "green",
+      "greenSince": "2026-12-26",
+      "reason": "The shipped action splits and reopens team workbooks."
+    }
+  }
+}

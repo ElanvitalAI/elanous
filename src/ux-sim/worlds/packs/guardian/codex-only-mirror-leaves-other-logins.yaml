@@ -1,0 +1,5 @@
+schema: 1
+world: guardian
+scenarios:
+  - id: CODEX-ONLY-MIRROR-LEAVES-OTHER-LOGINS
+    module: src/ux-sim/sim-world/guardian/codex-only-mirror-leaves-other-logins.ts

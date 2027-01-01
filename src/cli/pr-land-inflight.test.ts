@@ -11,21 +11,29 @@ import { registerPrCommands, runPrLand, type PrLandDeps } from './pr-cli.js';
 let freezeRoot = '';
 let stateDir = '';
 let savedStateDir: string | undefined;
+let savedTrack: string | undefined;
+let savedTrainRunner: string | undefined;
 beforeEach(() => {
   freezeRoot = mkdtempSync(join(tmpdir(), 'pr-land-inflight-freeze-'));
   stateDir = mkdtempSync(join(tmpdir(), 'pr-land-inflight-state-'));
   savedStateDir = process.env.ELANOUS_STATE_DIR;
+  savedTrack = process.env.ELANOUS_TRACK;
+  savedTrainRunner = process.env.ELANOUS_TRAIN_RUNNER;
   process.env.ELANOUS_STATE_DIR = stateDir;
+  process.env.ELANOUS_TRACK = 'inflight-test';
+  process.env.ELANOUS_TRAIN_RUNNER = '1';
   resetEffectiveInstanceRoot();
 });
 afterEach(() => {
   if (savedStateDir === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = savedStateDir;
+  if (savedTrack === undefined) delete process.env.ELANOUS_TRACK; else process.env.ELANOUS_TRACK = savedTrack;
+  if (savedTrainRunner === undefined) delete process.env.ELANOUS_TRAIN_RUNNER; else process.env.ELANOUS_TRAIN_RUNNER = savedTrainRunner;
   resetEffectiveInstanceRoot();
   rmSync(freezeRoot, { recursive: true, force: true });
   rmSync(stateDir, { recursive: true, force: true });
 });
 
-function land(taskStatePath: string, merged: boolean, onMergedSupersede?: PrLandDeps['onMergedSupersede'], changedFiles = ['src/cli/x.ts'], onMergedConductorCellFragments?: PrLandDeps['onMergedConductorCellFragments']) {
+function land(taskStatePath: string, merged: boolean, onMergedSupersede?: PrLandDeps['onMergedSupersede'], changedFiles = ['src/cli/x.ts'], onMergedConductorCellFragments?: PrLandDeps['onMergedConductorCellFragments'], onMergeAttempt?: () => void) {
   const deps: PrLandDeps = {
     prodFreezeRoot: freezeRoot,
     taskStatePath,
@@ -49,6 +57,7 @@ function land(taskStatePath: string, merged: boolean, onMergedSupersede?: PrLand
     runDaemonPortGate: () => true,
     runPublicLeakGate: () => 0,
     runExportLeakCheck: () => ({ measured: true, hits: [] }),
+    runExportImportCheck: () => ({ measured: true, hits: [], unseen: 0 }),
     runTestInterferenceGate: async () => 0,
     runLandGlobalChecks: () => true,
     runAndroidGate: () => true,
@@ -59,7 +68,10 @@ function land(taskStatePath: string, merged: boolean, onMergedSupersede?: PrLand
     manager: {
       findPrForBranchOutcome: () => ({ status: 'NOT_FOUND' }),
       upsertPr: () => ({ ok: true, url: 'https://github.com/example/repo/pull/27777', reused: true }),
-      mergePrOutcome: () => merged ? { ok: true, kind: 'merged' } : { ok: false, kind: 'not-merged', state: 'CLOSED' },
+      mergePrOutcome: () => {
+        onMergeAttempt?.();
+        return merged ? { ok: true, kind: 'merged' } : { ok: false, kind: 'not-merged', state: 'CLOSED' };
+      },
     } as unknown as PrLandDeps['manager'],
   };
   return runPrLand({ body: 'inflight landing test.' }, deps);
@@ -86,7 +98,9 @@ test('병합 성공 뒤 그 PR 카드의 줄만 지운다', async () => {
 
 test('병합 실패면 줄을 남긴다', async () => {
   const { taskStatePath, registry } = fixture();
-  expect(await land(taskStatePath, false)).toBe(1);
+  let attempted = false;
+  expect(await land(taskStatePath, false, undefined, undefined, undefined, () => { attempted = true; })).toBe(1);
+  expect(attempted).toBe(true);
   expect(listInflight({}, { path: registry }).map((entry) => entry.runId)).toEqual(['run-landed', 'run-other']);
 });
 

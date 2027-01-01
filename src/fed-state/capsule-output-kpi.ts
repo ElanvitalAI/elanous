@@ -7,6 +7,7 @@
 import { Database } from 'bun:sqlite';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { withEnded } from '../kit/fleet-conductor/ended-batches.js';
 import { readLargeJson } from '../kit/large-json.js';
 
 const MIB_PER_GIB = 1024; // not-policy: unit conversion
@@ -315,7 +316,7 @@ export function readCapsuleOutputKpi(root: string, startMs: number, endMs: numbe
   try {
     const ledger = readLargeJson(join(root, 'loop-agents/fleet-conductor/ledger.json'));
     if (ledger?.batches && typeof ledger.batches === 'object' && !Array.isArray(ledger.batches)) {
-      batches = Object.values(ledger.batches);
+      batches = Object.values(withEnded(join(root, 'loop-agents/fleet-conductor'), ledger.batches as Record<string, CapsuleOutputBatch>, { since: startMs }));
     }
   } catch { /* Missing or unreadable ledger keeps provenance unavailable. */ }
   const workspaceByGoal = batches === null ? undefined : readWorkspaceAnnotations(root);

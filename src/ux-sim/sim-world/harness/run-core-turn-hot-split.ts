@@ -22,15 +22,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   async run({ recorder }) {
     const policy = loadOverlapPolicy().hotFileSplit;
     const rows: HotSplitRow[] = [];
-    let registeredCell: string | undefined;
     let cellGreen = false;
     let edges: OverlapEdge[] = [];
     const io: HotSplitIo = {
       readMap: () => ({ nodes: [], edges }),
       readRows: () => rows.slice(),
       append: row => { rows.push(row); },
-      addCell: candidate => { registeredCell = candidate.id; },
-      cellDone: id => cellGreen && id === registeredCell,
+      cellDone: id => cellGreen && id === CELL,
       log: (event, data) => recorder.event(HOT_SPLIT_LOG, { ...data, event }),
     };
     const tick = (offset: number, input: OverlapEdge[] = []) => {

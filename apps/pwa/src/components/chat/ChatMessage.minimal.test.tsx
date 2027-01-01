@@ -20,15 +20,14 @@ describe('minimal chat fake stream', () => {
     expect(html).toContain('Sources used: firecrawl 2 · grok (X, Reddit) 1 · prices 1');
     expect(render({ ...base, text: '부분 답변', sourceUsage: usage, incomplete: true })).not.toContain('data-elanous-sources-used');
   });
-  it('streaming early answer lands in the body; the capsule holds only the process (MOB-1 P1)', () => {
+  it('streaming early answer lands in the body; the process is not in the talk (MOB-1 P1 · CHAT-QUIET-WORK)', () => {
     const html = render({ ...base, text: '초기 답: 메모리 호황 지속.', streaming: true, finalTextStart: 0, blocks: [
       { kind: 'text', text: '초기 답: 메모리 호황 지속.' },
       { kind: 'tool_use', id: 't1', name: 'web_search', status: 'running', startedAt: 0 },
     ] });
-    const [body, capsule = ''] = html.split('<details');
-    expect(body).toContain('초기 답: 메모리 호황 지속.');
-    expect(capsule).not.toContain('초기 답');
-    expect(capsule).toContain('web_search');
+    expect(html).toContain('초기 답: 메모리 호황 지속.');
+    expect(html).not.toContain('<details');
+    expect(html).not.toContain('web_search');
   });
   it('shows DEPLOY-1 receipt status and publishes a safe result link only after published', () => {
     const url = 'https://demo--alice.elanous.app/';
@@ -49,7 +48,7 @@ describe('minimal chat fake stream', () => {
     ] });
     expect(rejected.split('<details')[0]).not.toContain('href=');
   });
-  it('keeps interim text, tool calls, progress, and debug behind details', () => {
+  it('shows nothing of the work while it goes on (the one line stands in ChatHistory)', () => {
     const html = render({ ...base, text: '검색 중…', streaming: true, blocks: [
       { kind: 'text', text: '검색 중…' },
       { kind: 'tool_use', id: 'tool-1', name: 'Search', status: 'running' },
@@ -57,10 +56,7 @@ describe('minimal chat fake stream', () => {
       { kind: 'tool_progress', blockId: 'progress-1', stream: 'stdout', lines: ['debug output'], done: false },
       { kind: 'debug_session', blockId: 'debug-1', lines: [] },
     ] });
-    expect(summaryText(html)).toBe('Looking things up…· 1 step'); // quiet chat: a phase, not the tool name
-    expect(html.split('<details')[0]).not.toContain('검색 중');
-    expect(html.split('<details')[0]).not.toContain('Search');
-    expect(html.split('<details')[0]).not.toContain('debug output');
+    expect(html).toBe('');
   });
 
   it('shows the final answer and result card while keeping tool calls folded', () => {
@@ -70,7 +66,7 @@ describe('minimal chat fake stream', () => {
     ] });
     expect(html.split('<details')[0]).toContain('배포했습니다');
     expect(html.split('<details')[0]).not.toContain('Deploy');
-    expect(summaryText(html)).toBe('▸1 step');
+    expect(summaryText(html)).toBe('What was done');
   });
 
   it('shows a tool result card before the answer completes', () => {
@@ -97,15 +93,14 @@ describe('minimal chat fake stream', () => {
     expect(html.split('<details')[0]).toContain('바다는 넓고');
   });
 
-  it('streams the text after the last tool call while narration before it stays in the capsule', () => {
+  it('streams the text after the last tool call without the narration before it', () => {
     const text = '파일을 찾아볼게요.\n세 개 있습니다: a, b';
     const html = render({ ...base, text, streaming: true, finalTextStart: '파일을 찾아볼게요.\n'.length, blocks: [
       { kind: 'text', text },
       { kind: 'tool_use', id: 'ls', name: 'list_files', status: 'done' },
     ] });
     expect(html.split('<details')[0]).toContain('세 개 있습니다');
-    expect(html.split('<details')[0]).not.toContain('파일을 찾아볼게요');
-    expect(html).toContain('파일을 찾아볼게요');
+    expect(html).not.toContain('파일을 찾아볼게요');
   });
 
   it('shows a shared card only once when cumulative text and a result block both contain it', () => {
@@ -154,7 +149,7 @@ describe('minimal chat fake stream', () => {
     expect(await shown('ko-KR', 'error')).toBe('"응답 오류"');
   });
 
-  it('says how long a finished answer worked, and in how many steps, in the language of the device', async () => {
+  it('says inside the opened work how long a finished answer worked, in the language of the device', async () => {
     const own = Object.getOwnPropertyDescriptor(navigator, 'language');
     const message = { ...base, timestamp: 0, text: 'Made it.', finalTextStart: 0, blocks: [
       { kind: 'tool_use' as const, id: 'a', name: 'Write', status: 'done' as const, startedAt: 1_000, endedAt: 66_000 },
@@ -171,10 +166,11 @@ describe('minimal chat fake stream', () => {
       }
     };
     const korean = await shown('ko-KR');
-    expect(korean).toContain('1분 5초 동안 했습니다 · ');
-    expect(korean).toContain('1단계');
+    expect(korean).toContain('작업 내용');
+    expect(korean).toContain('1분 5초 동안 했습니다');
+    expect(korean).not.toContain('1단계');
     expect(korean).not.toContain('Worked for');
-    expect(await shown('en-US')).toContain('Worked for 1m 5s · ');
+    expect(await shown('en-US')).toContain('Worked for 1m 5s');
   });
 
   it('says why an answer failed and what to do, and never the raw error', () => {
@@ -235,36 +231,30 @@ describe('minimal chat fake stream', () => {
     expect(html).not.toContain('<details');
   });
 
-  it('folds the agent\'s steps into one «n steps» capsule under the final answer (WEB-CHAT-ENCAPSULATED-STEPS)', () => {
+  it('folds the agent\'s steps into one small «What was done» under the final answer (WEB-CHAT-ENCAPSULATED-STEPS · CHAT-QUIET-WORK)', () => {
     const tools = ['Read', 'Grep', 'Edit'].map((name, index) => ({ kind: 'tool_use' as const, id: `t${index}`, name, status: 'done' as const, args: { path: `src/${name}.ts` } }));
     const html = render({ ...base, text: '중간 설명\n최종 답입니다.', finalTextStart: 6, blocks: [
       { kind: 'text', text: '중간 설명' }, ...tools, { kind: 'agent_plan', blockId: 'plan-1', ref: 'plan', steps: [{ text: 'edit', status: 'done' }] },
     ] } as ChatMessage);
-    const [answer, capsule] = html.split('<details');
+    const [answer, ...folded] = html.split('<details');
+    const capsule = folded.join('<details');
     // The final answer is outside the capsule; the steps are not.
     expect(answer).toContain('최종 답입니다.');
     for (const name of ['Read', 'Grep', 'Edit', '중간 설명']) expect(answer).not.toContain(name);
-    expect(capsule).toContain('data-elanous-steps-capsule=""');
     expect(capsule).toContain('data-elanous-step-count="3"');
-    expect(summaryText(html)).toBe('▸3 steps');
+    expect(summaryText(html)).toBe('What was done');
     // Folded by default; inside it, every step in order first, then the interim text and the plan.
     expect(capsule.split('>')[0]).not.toContain(' open');
-    const inside = capsule.split('</summary>')[1] ?? '';
+    const inside = capsule.slice(capsule.indexOf('</summary>'));
     expect([...inside.matchAll(/data-elanous-tool-name="([^"]+)"/g)].map((match) => match[1])).toEqual(['Read', 'Grep', 'Edit']);
     const lastStep = inside.indexOf('data-elanous-tool-name="Edit"');
     expect(inside.indexOf('중간 설명')).toBeGreaterThan(lastStep);
     expect(inside.indexOf('data-elanous-block-kind="agent_plan"')).toBeGreaterThan(lastStep);
   });
 
-  it('names the step running now while the answer streams, and keeps «자세히» when there were no tool steps', () => {
-    const live = render({ ...base, text: '확인 중…', streaming: true, blocks: [
-      { kind: 'tool_use', id: 'a', name: 'Read', status: 'done' },
-      { kind: 'tool_use', id: 'b', name: 'Bash', status: 'running' },
-    ] });
-    expect(summaryText(live)).toBe('Running a command…· 2 steps'); // quiet chat: a phase, not the tool name
+  it('says the same small words when there were no tool steps', () => {
     const plain = render({ ...base, text: '최종 답', finalTextStart: 0, blocks: [{ kind: 'agent_status', blockId: 's', agentId: 'agent', status: 'done' }] } as ChatMessage);
-    expect(summaryText(plain)).toBe('Details');
-    expect(plain).not.toContain('data-elanous-steps-capsule');
+    expect(summaryText(plain)).toBe('What was done');
   });
 
   it('keeps the raw debug log one fold deeper inside the steps capsule', () => {
@@ -272,7 +262,7 @@ describe('minimal chat fake stream', () => {
       { kind: 'tool_use', id: 'a', name: 'Read', status: 'done' },
       { kind: 'debug_session', blockId: 'debug-1', lines: [{ seq: 1, category: 'chat.tool-result', event: 'Read' }] },
     ] } as unknown as ChatMessage);
-    const capsule = html.split('data-elanous-steps-capsule')[1] ?? '';
+    const capsule = html.split('data-elanous-turn-work')[1] ?? '';
     // Inside the capsule the step comes before a closed «Debug log (1)» fold that holds the raw lines.
     expect(capsule.indexOf('data-elanous-tool-name="Read"')).toBeLessThan(capsule.indexOf('data-elanous-debug-log'));
     const debug = capsule.split('data-elanous-debug-log')[1] ?? '';
@@ -283,24 +273,25 @@ describe('minimal chat fake stream', () => {
 });
 
 describe('quiet chat — a reloaded answer (DESKTOP-DIRECTOR-CHAT)', () => {
-  it('folds the stored `🔧 <name>` lines into the steps capsule and shows only the answer', () => {
+  it('folds the stored `🔧 <name>` lines into the opened work and shows only the answer', () => {
     const html = render({ ...base, text: '보드를 봅니다.\n🔧 Bash\n🔧 Bash\n착지 11/h · 막힘 4.', blocks: [] } as ChatMessage);
     expect(html.split('<details')[0]).toContain('착지 11/h');
     expect(html.split('<details')[0]).not.toContain('🔧');
     expect(html).toContain('data-elanous-step-count="2"');
-    // opening the steps shows each stored call
-    expect((html.split('<details')[1] ?? '').match(/🔧 Bash/g)?.length).toBe(2);
+    // opening the work shows each stored call, in words
+    expect(html.match(/Ran a command/g)?.length).toBe(2);
+    expect(html).not.toContain('🔧');
   });
   it('a resumed answer with an indented code block of the stored form keeps it whole', () => {
     const html = render({ ...base, text: '저장 꼴:\n\n    🔧 Bash\n\n끝.', blocks: [] } as ChatMessage);
-    expect(html).not.toContain('data-elanous-steps-capsule');
+    expect(html).not.toContain('data-elanous-turn-work');
     expect(html).toContain('저장 꼴:');
     expect(html).toContain('🔧 Bash');
   });
   it('a resumed answer with a code example of the stored form keeps the code whole', () => {
     const text = '저장 꼴은 이렇습니다.\n\n```\n```not-close\n🔧 Bash\n```\n끝.';
     const html = render({ ...base, text, blocks: [] } as ChatMessage);
-    expect(html).not.toContain('data-elanous-steps-capsule');
+    expect(html).not.toContain('data-elanous-turn-work');
     expect(html).toContain('🔧 Bash');
     expect(html).toContain('저장 꼴은 이렇습니다.');
   });

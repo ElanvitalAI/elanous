@@ -4,7 +4,7 @@
     "desktop/CHAT-RECONNECTS-ITSELF": {
       "expect": "green",
       "greenSince": "2026-12-25",
-      "reason": "The chat page reopens its lost connection by itself after a nexus restart, keeps cut-off answers visible, catches up missed answers once, continues an in-progress answer in one bubble, and does not bring back answered approval cards."
+      "reason": "The chat page reopens its lost connection by itself after a nexus restart, keeps cut-off answers visible, catches up missed answers once, continues an in-progress answer in one bubble, shows the answer to its own question once after the phone cut the connection, and does not bring back answered approval cards."
     }
   }
 }

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-86FBC8CEFF": {
+      "expect": "green",
+      "reason": "The announcement scene has a distinct filename and remains runnable.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

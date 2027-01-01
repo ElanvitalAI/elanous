@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test';
-import { fixedKorean, spokenWords } from './fixed-korean.js';
+import { join } from 'node:path';
+import { doubledInFiles, doubledWords, fixedKorean, OWN_LISTS, spokenWords, wordFiles } from './fixed-korean.js';
 import { putWords } from './put-screen-words.js';
 
 const PAGE = `const NAMES = ['열기'];
@@ -41,4 +42,25 @@ export const B = {
   const done = putWords('b.tsx', page, new Map([['열기', 'Open'], ['닫기', 'Close'], ['저장', 'Save']]));
   expect(done).toEqual({ source: page, used: [], left: [] });
   expect(fixedKorean('b.tsx', page)).toEqual([]);
+});
+
+test('every English line that is written twice is named with its files, also two on one line and in one file', () => {
+  expect(doubledWords([
+    { file: 'a.ts', source: "const KO = { 'Open': '열기', Save: '저장',\n  \"Don't keep\": '닫기', \"Don't keep\": '버리기' };" },
+    { file: 'b.ts', source: "export const B_KO: Readonly<Record<string, string>> = { Save: '저장', 'Open': '열기' };\nexport const B_EN = { Later: 'Later' };\nconst C_KO = { Later: '나중에' };" },
+  ])).toEqual(['«Open» is written in a.ts and in b.ts', '«Save» is written in a.ts and in b.ts', "«Don't keep» is written in a.ts and in a.ts"]);
+});
+
+test('the word files of the pages hold every English line once', () => {
+  expect(doubledInFiles(wordFiles(join(import.meta.dir, '../apps/pwa/src/lib')))).toEqual([]);
+});
+
+test('a list of its own may say another word, until the joined list takes it in', () => {
+  // Named one by one: a third list needs its reason in OWN_LISTS and here.
+  expect(Object.keys(OWN_LISTS)).toEqual(['words/my-apps.ts', 'words/design-system-names.ts']);
+  const card = { file: 'words/my-apps.ts', source: "const A_KO = { Live: '공개 중' };" }, joined = { file: 'screen-words.ts', source: "const KO = { Live: '하는 중' };" };
+  expect(doubledInFiles([joined, card])).toEqual([]);
+  expect(doubledInFiles([joined, { ...card, source: "const A_KO = { Live: '공개 중', Live: '열림' };" }])).toHaveLength(1);
+  expect(doubledInFiles([joined, { ...card, file: 'words/other.ts' }])).toHaveLength(1);
+  expect(doubledInFiles([{ ...joined, source: `import { A_KO } from './words/my-apps';\n${joined.source}` }, card])).toHaveLength(1);
 });

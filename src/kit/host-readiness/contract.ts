@@ -7,7 +7,8 @@
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from 'yaml';
-import { clampOpsNumber, withOpsValuesText } from '../ops-values/reader.js';
+import { releasesBehind } from '../../release-loop/release-line-policy.js';
+import { clampOpsNumber, loadOpsRegistry, withOpsValuesText } from '../ops-values/reader.js';
 
 /** Role checks measured beside the base probe (never part of the base verdict — a lane asks for them by name). */
 export const ROLE_CHECKS = ['mission_launch', 'codex_mirror', 'work_tree', 'git_identity', 'eln_version', 'gate_runtime', 'gh', 'codex',
@@ -40,7 +41,10 @@ function probeElnVersion(p: Record<string, string>, c: RoleJudgeCtx): RoleCheck 
   if (!want) return { id: 'eln_version', ok: false, value: 'unmeasured — HQ version unavailable' };
   if (!have) return { id: 'eln_version', ok: false, value: 'elanous not installed' };
   if (c.missedBuild && p.eln_sha !== c.missedBuild) return { id: 'eln_version', ok: false, value: `the last install (${c.missedBuild.slice(0, 12)}) did not reach this host` };
-  const ok = have[0] === want[0] && have[1] === want[1] && want[2] - have[2] <= c.maxPatchLag;
+  // At a jump of the version line (0.4.33 to 0.5.1) every server that is not installed yet, or was installed before the HQ, would be closed at once.
+  let behind: number | null = null;
+  try { behind = releasesBehind(have, want); } catch { /* the declared jumps cannot be read: another line stays closed */ }
+  const ok = behind !== null && behind <= c.maxPatchLag;
   return { id: 'eln_version', ok, value: `${have.join('.')} vs HQ ${want.join('.')} (max patch lag ${c.maxPatchLag})` };
 }
 
@@ -330,10 +334,14 @@ export function laneBlocks(row: { readonly passed?: readonly string[] } | undefi
 
 const REPO = resolve(import.meta.dir, '../../..');
 export const readinessContractPath = (repo = REPO): string => join(repo, 'graphs', 'policies', 'resource-readiness.yaml');
+let contractMemo: { text: string; registry: ReturnType<typeof loadOpsRegistry>['reg']; contract: ReadinessContract } | undefined;
 /** The live contract · a broken file throws (the caller logs it and keeps the base gate). */
 export function loadReadinessContract(path = process.env.ELANOUS_RESOURCE_READINESS_POLICY || readinessContractPath()): ReadinessContract {
-  // verdict_max_age_s is an operating value: the ledger overlay (eln ops-value) on the YAML default
-  const { contract, errors } = parseReadinessContract(withOpsValuesText('resource-readiness.yaml', readFileSync(path, 'utf8')));
+  // Read the overlay and registry on every call: changes and expired values must not be hidden by the memo.
+  const text = withOpsValuesText('resource-readiness.yaml', readFileSync(path, 'utf8'));
+  const registry = loadOpsRegistry().reg;
+  if (contractMemo && contractMemo.text === text && contractMemo.registry === registry) return structuredClone(contractMemo.contract);
+  const { contract, errors } = parseReadinessContract(text);
   if (!contract) throw new Error(`resource-readiness.yaml ${errors.join(' · ')}`);
   for (const b of contract.bundles?.values() ?? [])
     if (b.maxRepoLagH !== undefined) b.maxRepoLagH = clampOpsNumber('resource-readiness.yaml#bundles.*.max_repo_lag_h', b.maxRepoLagH);
@@ -358,6 +366,7 @@ export function loadReadinessContract(path = process.env.ELANOUS_RESOURCE_READIN
     if (fleet?.gate_reserve_cores !== undefined)
       fleet.gate_reserve_cores = clampOpsNumber('resource-readiness.yaml#placement.actions.fleet-goal.gate_reserve_cores', fleet.gate_reserve_cores);
   }
+  contractMemo = { text, registry, contract: structuredClone(contract) };
   return contract;
 }
 

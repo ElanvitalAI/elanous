@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64053-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The merged-main incident resolution scene preserves owner-directed OP handling, deduplicates repeated observations and keeps informational incidents deadline-free."
+    }
+  }
+}

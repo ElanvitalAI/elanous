@@ -50,6 +50,22 @@ const lines: string[] = [];
 const emptyMainLog = () => ({ status: 0, stdout: '', stderr: '' });
 const ports = (s: string) => ({ memory: fileMemory(s), channel: (l: string) => { lines.push(l); }, runLandGit: emptyMainLog });
 
+test('land body writes its address without rewriting earlier unattributed ticks', async () => {
+  const s = mkdtempSync(join(tmpdir(), 'ls-writer-'));
+  const mem = fileMemory(s);
+  mem.appendCase({ at: NOW.toISOString(), kind: 'tick', subject: 'old', why: 'unknown writer' });
+  const before = readFileSync(join(mem.root, 'cases.jsonl'), 'utf8');
+  const w: World = { prs: [], receipts: new Map(), focused: new Map(), nd: new Set(), tsc: new Set() };
+  const result = await stewardTick(deps(s, w, []), ports(s), cards);
+  expect(result.outcome).toBe('completed');
+  const text = readFileSync(join(mem.root, 'cases.jsonl'), 'utf8');
+  expect(text.startsWith(before)).toBe(true);
+  const rows = text.trim().split('\n').map(line => JSON.parse(line));
+  expect(rows[0].extra?.writer).toBeUndefined();
+  expect(rows[1].extra?.writer).toBe('TRAIN-MANAGER');
+  expect(mem.readState().ticks).toBe(1);
+});
+
 describe('seed A — 11-27 08:4x queue (the stopgap runner list)', () => {
   const w: World = {
     prs: [mk(39891, { title: '\u{1F451} sidetab consumer', files: ['src/msg/a.ts'] }), mk(40355, { files: ['src/session-autopilot/x.ts'] }), mk(39794, { files: ['src/ux-sim/k.ts'] }),
@@ -111,8 +127,8 @@ describe('seed C — KPI breach line (signal diet)', () => {
     const s = mkdtempSync(join(tmpdir(), 'ls-c-')); const posts: string[] = []; lines.length = 0;
     const w: World = { prs: [mk(40501), mk(40502)], receipts: new Map(), focused: new Map(), nd: new Set(), tsc: new Set() };
     const d = deps(s, w, posts);
-    const r1 = await stewardTick(d, ports(s), cards); // nothing landable: lands 0 < 10 · landable 0%
-    expect(r1.posted.map(l => l.split(' (')[0])).toEqual(['[기차 매니저 · 착지 KPI] 착지 0/h < 10', '[기차 매니저 · 착지 KPI] 착지 가능 0% < 50%']);
+    const r1 = await stewardTick(d, ports(s), cards); // nothing landable: lands 0 < 25 (standing 50, 대표 #43536) · landable 0%
+    expect(r1.posted.map(l => l.split(' (')[0])).toEqual(['[기차 매니저 · 착지 KPI] 착지 0/h < 25', '[기차 매니저 · 착지 KPI] 착지 가능 0% < 50%']);
     expect(lines).toHaveLength(2);
     await stewardTick(d, ports(s), cards);
     expect(lines).toHaveLength(2); // same window: no repeat
@@ -120,7 +136,7 @@ describe('seed C — KPI breach line (signal diet)', () => {
     const later = deps(s, w, posts, { now: () => new Date(NOW.getTime() + 31 * 60_000) });
     await stewardTick(later, ports(s), cards);
     // window passed: the two keys post again · the finisher pregates launched at 09:00 are now 31 min old (p50 > 30)
-    expect(lines.slice(2).map(l => l.split(' (')[0])).toEqual(['[기차 매니저 · 착지 KPI] 착지 0/h < 10', '[기차 매니저 · 착지 KPI] 착지 가능 0% < 50%', '[기차 매니저 · 착지 KPI] 마무리 대기 p50 31분 > 30']);
+    expect(lines.slice(2).map(l => l.split(' (')[0])).toEqual(['[기차 매니저 · 착지 KPI] 착지 0/h < 25', '[기차 매니저 · 착지 KPI] 착지 가능 0% < 50%', '[기차 매니저 · 착지 KPI] 마무리 대기 p50 31분 > 30']);
     fileMemory(s).setLevel('shadow', 'TC', 'sim');
     const r4 = await stewardTick(deps(s, w, posts, { now: () => new Date(NOW.getTime() + 70 * 60_000) }), ports(s), cards);
     expect([r4.level, lines.length]).toEqual(['shadow', 5]);
@@ -258,7 +274,7 @@ describe('LAND-STEWARD-TICK-RECORD — real fire/completion/skip/failure/lock/wr
     expect(JSON.parse(readFileSync(join(stewardHome(s), 'last-tick.json'), 'utf8'))).toMatchObject({
       outcome: 'skipped',
       reportAt: t0Iso,
-      lastSkipped: { at: tSkip1, why: 'gh-error: gh 503 cooldown' },
+      lastSkipped: { at: tSkip1, why: 'No check requested: open pull request list is stale or unavailable: gh 503 cooldown' },
     });
 
     // Repeated skip at T0 + 28m: fired.json.at STILL stays T0 → canary detects real stall (28 > 25)!

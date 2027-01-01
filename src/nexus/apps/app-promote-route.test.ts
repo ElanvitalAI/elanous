@@ -15,6 +15,8 @@ test('owner Nexus promote route gates the live lifecycle write on the matching s
   const sourceRoot = join(root, 'apps', 'demo-app');
   mkdirSync(sourceRoot, { recursive: true });
   writeFileSync(join(sourceRoot, 'app.yaml'), 'slug: demo-app\n');
+  mkdirSync(join(sourceRoot, 'out'));
+  writeFileSync(join(sourceRoot, 'out', 'index.html'), '<html>checked</html>');
   const simulations = createAppSimulationStore(join(root, 'simulation.sqlite'));
   const lifecycle = createAppLifecycleStore(join(root, 'lifecycle.sqlite'));
   const fingerprint = fingerprintAppSourceDirectory(sourceRoot);
@@ -22,6 +24,7 @@ test('owner Nexus promote route gates the live lifecycle write on the matching s
   lifecycle.ensureCreated(createAppLifecycleEvent({ appId: 'demo-app', action: 'created', environment: 'simulation', actor: 'system' }));
   const simulationRoute = createAppSimulationRoute({ store: simulations, authorize: request => request.headers.get('authorization') === 'Bearer member-owner',
     hasApp: appId => appId === 'demo-app', fingerprintApp: () => fingerprint,
+    fingerprintArtifact: () => fingerprintAppSourceDirectory(sourceRoot, { includeGeneratedFiles: true }),
     withSourceLock: (appId, run) => withAppSourceLock(appId, sourceRoot, run), publish: () => undefined,
     runSimulation: () => {
       const response = host.fetch('demo-app.app.sim.invalid', '/');
@@ -38,12 +41,19 @@ test('owner Nexus promote route gates the live lifecycle write on the matching s
   const route = createAppPromoteRoute({ simulations, lifecycle, hasApp: appId => appId === 'demo-app',
     authorizeOwner: request => request.headers.get('authorization') === 'Bearer member-owner',
     currentFingerprint: () => fingerprint,
+    currentArtifactFingerprint: () => fingerprintAppSourceDirectory(sourceRoot, { includeGeneratedFiles: true }),
     withSourceLock: (appId, run) => withAppSourceLock(appId, sourceRoot, run),
     config: () => ({ appPromoteReceiptTtlMs: 60_000 }) });
   const url = 'http://nexus.invalid/v1/apps/demo-app/promote';
   const body = { appId: 'demo-app', fingerprint, receiptId };
   try {
     expect((await route(new Request(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })))?.status).toBe(401);
+    writeFileSync(join(sourceRoot, 'out', 'index.html'), '<html>changed</html>');
+    const stale = await route(new Request(url, { method: 'POST', headers: { authorization: 'Bearer member-owner', 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+    expect(stale?.status).toBe(409);
+    expect(await stale?.json()).toEqual({ error: 'receipt-stale' });
+    expect(lifecycle.snapshot('demo-app')?.status).toBe('draft');
+    writeFileSync(join(sourceRoot, 'out', 'index.html'), '<html>checked</html>');
     const response = await route(new Request(url, { method: 'POST', headers: { authorization: 'Bearer member-owner', 'content-type': 'application/json' }, body: JSON.stringify(body) }));
     const payload = await response?.json();
     expect(response?.status, JSON.stringify(payload)).toBe(200);

@@ -15,6 +15,12 @@ import { BROWSER_CELL_ID, focusCell, type CellState } from './desktop-cell-layou
 
 /** The window event the rail fires on the cells page. */
 export const BROWSER_RAIL_EVENT = 'elanous:rail-browser';
+/** The cells page says whether the browser is its whole page now (detail: true | false) — the menu marks Browser then. */
+export const BROWSER_PAGE_EVENT = 'elanous:browser-page';
+/** The app's side window asks for the browser as a full page («전체로 보기» · apps/desktop/src/right-panel.ts). */
+export const BROWSER_FULL_REQUEST_EVENT = 'elanous:browser-full-request';
+/** main → page: «Put beside» was pressed in the browser's bar while it was the page (or a cell): it goes to the side of the mode one came from. */
+export const BROWSER_BESIDE_EVENT = 'elanous:browser-beside';
 /** The one-shot request key (this window's session storage). */
 export const BROWSER_RAIL_REQUEST_KEY = 'elanous.cells.rail-browser';
 
@@ -144,7 +150,7 @@ export function browserFullStep(full: BrowserFull, event: BrowserFullEvent): Bro
 
 /**
  * The cells the page lays out while full: the browser alone, focused, in the focus view (an empty or not-yet-open browser
- * still gets the whole box — its placeholder says «New tab» until a page shows). The person's own cells are not touched.
+ * still gets the whole box — its place says «Browser» until a page shows). The person's own cells are not touched.
  */
 export function browserFullState(state: CellState): CellState {
   const browser = state.cells.find((c) => c.id === BROWSER_CELL_ID);

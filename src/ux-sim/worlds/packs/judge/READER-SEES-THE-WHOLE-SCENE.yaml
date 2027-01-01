@@ -1,0 +1,5 @@
+schema: 1
+world: judge
+scenarios:
+  - id: READER-SEES-THE-WHOLE-SCENE
+    module: src/ux-sim/sim-world/judge/READER-SEES-THE-WHOLE-SCENE.ts

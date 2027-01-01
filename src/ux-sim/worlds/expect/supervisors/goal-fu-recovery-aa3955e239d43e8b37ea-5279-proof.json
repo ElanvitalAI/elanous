@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-AA3955E239D43E8B37EA-5279-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Proves #62399: lendSpare lends idle kept gate servers beyond landing capRoom and measureStageSlots(keptCount=true) counts kept servers so Fleet seats are free while goals wait: stage-cap does not recur"
+    }
+  }
+}

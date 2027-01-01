@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/BODY-WRAP-FRONT-BRAIN": {
+      "expect": "green",
+      "greenSince": "2026-12-27",
+      "reason": "A brain mismatch redirects without spending an attempt; one folder repair permits work; two seat repairs escalate with the same-reason limit."
+    }
+  }
+}

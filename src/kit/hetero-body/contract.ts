@@ -191,7 +191,8 @@ export interface HandoffManifest {
 const sha256 = (data: Buffer) => createHash('sha256').update(data).digest('hex');
 const inside = (rel: string) => {
   const path = normalize(rel);
-  return !isAbsolute(rel) && !rel.includes('\0') && path !== '.' && path !== '..' && !path.startsWith(`..${sep}`);
+  return !isAbsolute(rel) && !rel.includes('\0') && !rel.includes(':') && (sep === '\\' || !rel.includes('\\'))
+    && path !== '.' && path !== '..' && !path.startsWith(`..${sep}`);
 };
 const nodeId = (node: unknown): node is string => typeof node === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(node);
 const envelopeFile = (path: string) => !path.includes(sep) && path.endsWith('.artifact.json');

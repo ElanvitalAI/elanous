@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, readlinkSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readlinkSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnElanousSync } from '../../../instance/spawn-elanous.js';
 import { DEFAULT_HQ_REPO_SEGMENTS } from '../../../kit/resource-facts/defaults.js';
@@ -61,6 +61,32 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       || probes.join() !== 'spot-a,spot-b,spot-b' || !readFileSync(join(checkout, '.git'), 'utf8').includes('repo.git/worktrees/')
       || git('-C', checkout, 'rev-parse', 'HEAD') !== git('-C', origin, 'rev-parse', 'main')) {
       return { ok: false, reason: 'Expected clone failure note then verified HQ worktree placement', diff: JSON.stringify({ receipt, probes, dispatches }) };
+    }
+    // Control: the same placement on the same empty spot with the preparation taken out. It must not be used.
+    const bareHome = join(root, 'spot-c');
+    mkdirSync(bareHome);
+    const offered: string[] = [];
+    let skipped = 0;
+    const unprepared = liveBatchRemote(origin, policy.pollMs, {
+      exec: (argv) => {
+        const command = argv.at(-1)!;
+        if (command.includes('eln fleet batch --goals-file')) { offered.push(argv.at(-2)!); return fakeWorker(root, env); }
+        const probe = command.includes('command -v eln');
+        if (!probe) skipped++;
+        return spawn('sh', ['-c', probe ? command.replace(/^bash -lc /, 'sh -c ') : 'exit 0'], { cwd: root, env: { ...env, HOME: bareHome } });
+      },
+    });
+    const refused = await runFleetBatch({
+      bodyKinds: { deliverables: { report: true }, deliverableCompletion: {}, completions: [], codeCompletions: [] },
+      goals: [{ goal: 'Inspect checkout', deliverable: 'report' }], kind: 'child-harness', policy, hqHost: 'hq', hqIdentity: 'other',
+      host: { hostname: 'coordinator', cpus: 1, load1: 1, totalRamMb: 32768, freeRamMb: 32768 },
+      fleet: { spawn: async () => ({ ok: false, reason: 'no local room' }) as never, stop: local, collect: local },
+      remoteRoom: { slots: { 'spot-c': 1 }, skipped: [] }, remote: unprepared,
+    });
+    const without = refused.envelopes[0];
+    ctx.recorder.event('batch.without-preparation', { without, offered, skipped });
+    if (skipped !== 1 || offered.length !== 0 || without?.state === 'done' || !without?.summary.includes('spot-c') || existsSync(join(bareHome, 'fleet-repo'))) {
+      return { ok: false, reason: 'Without the preparation the empty spot must be passed over with its reason', diff: JSON.stringify({ without, offered, skipped }) };
     }
     // The operations stopgap points fleet-repo at an existing source checkout.
     const source = join(root, 'spot-a', 'source');

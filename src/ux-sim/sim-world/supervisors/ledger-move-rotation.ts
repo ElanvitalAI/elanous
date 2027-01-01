@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { appendDatedLedger } from '../../../kit/audit-ledger/dated.js';
 import { join } from 'node:path';
 import { readPulls } from '../../../steward/space/sources.js';
+import { liveHandSwitchSources } from '../../../kit/work-pull/hand-switch-live.js';
 import { defaultConditionProbes, lastOccurrence } from '../../../loops/trigger-conditions.js';
 import { readLatestWorkNextCompletion } from '../../../seat/codex-hand-launch.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
@@ -54,6 +55,9 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     writeFileSync(join(history, 'work-next.jsonl.2020-01-02.1'), '{"seat":"OLD","at":"2020-01-02T01:05:00.000Z","outcome":"claimed"}\n');
     const completion = readLatestWorkNextCompletion(join(history, 'work-next.jsonl'), 'OLD', Date.parse('2020-01-02T01:00:00Z'));
     if (completion?.outcome !== 'claimed') return simWorldFailure('completion-invisible', JSON.stringify(completion));
+    const switchRows = liveHandSwitchSources(ctx.universeRoot).pulls();
+    if (!switchRows.some(row => row.seat === 'OLD') || !switchRows.some(row => row.seat === 'NEW'))
+      return simWorldFailure('hand-switch-history-invisible', `expected OLD and NEW; observed ${JSON.stringify(switchRows)}`);
     ctx.recorder.event('dated-pulls', { rows });
     return { ok: true };
   },

@@ -1,0 +1,37 @@
+max_questions: 5
+questions:
+  - id: audience
+    prompt: { en: Who will use it?, ko: 누가 사용하나요? }
+    recommended: link
+    options:
+      - { id: self, en: Only me, ko: 나만 }
+      - { id: link, en: People with the link, ko: 링크 받은 사람 }
+      - { id: everyone, en: Everyone, ko: 누구나 }
+  - id: data
+    prompt: { en: What will it store?, ko: 무엇을 저장하나요? }
+    recommended: records
+    options:
+      - { id: none, en: Nothing, ko: 없음 }
+      - { id: records, en: Ordinary records such as bookings and lists, ko: 예약·목록 같은 기록 }
+      - { id: personal, en: Personal information such as names and phone numbers, ko: 이름·전화 같은 개인정보 }
+      - { id: sensitive, en: Sensitive payment or health information, ko: 결제·건강 같은 민감 정보 }
+  - id: payments
+    prompt: { en: Will it take payments?, ko: 결제를 받나요? }
+    recommended: no
+    options:
+      - { id: no, en: No, ko: 아니요 }
+      - { id: test, en: Yes starting with test payments, ko: 예 시험 결제부터 }
+  - id: availability
+    prompt: { en: Must it be available while the computer is off?, ko: 컴퓨터가 꺼져 있어도 열려 있어야 하나요? }
+    recommended: on
+    options:
+      - { id: on, en: Only while the computer is on, ko: 켜져 있을 때만 }
+      - { id: always, en: Always, ko: 항상 }
+  - id: concurrency
+    when: { audience: everyone }
+    prompt: { en: How many people will use it at once?, ko: 동시에 몇 명이 사용하나요? }
+    recommended: dozens
+    options:
+      - { id: dozens, en: Dozens, ko: 수십 명 }
+      - { id: thousands, en: Thousands, ko: 수천 명 }
+      - { id: surge, en: A sudden surge, ko: 순간 폭주 }

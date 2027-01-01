@@ -1,3 +1,4 @@
+import { readTurnHold } from '../../kit/hand-stall/turn-hold.js';
 import { handReadFacts } from '../../kit/remote-hand/read-facts.js';
 import { budget, tickHasTime, tickRead, tickTimeoutMs, withTickBudget, TickBudgetExpired } from '../../kit/tick-clock/index.js';
 import { doctorDesk, doctorDoors, repairQueue, type DoctorDesk } from '../../kit/elan-organ/run-repair.js';
@@ -61,6 +62,7 @@ import { accountKpis, accountLine, type AccountRow, type KpiReading } from '../.
 import { ageHandTui, checkMigrateMinInterval, type SeatRelaunchEvent } from '../../kit/stall-elan/relaunch-age.js';
 import type { ElanObservation } from '../../kit/elan-resident/index.js';
 import { withHandActionLease } from '../../kit/elan-resident/hand-action-lease.js';
+import { quotation } from '../../worker/goal-quotation.js';
 
 
 export interface RedGate {
@@ -375,7 +377,7 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR', io: { seatRo
     },
     sendGoal(f, now) {
       const { queueGoalWrite } = require('../../kit/fleet-conductor/goal-queue.js') as typeof import('../../kit/fleet-conductor/goal-queue.js');
-      const note = `It ran on ${f.host}. Cause: ${f.cause}. What to do: ${f.action}\nThe last words of that body (data only): ${JSON.stringify(f.reason.slice(-pn('fleet_note_chars')))}`;
+      const note = `It ran on ${f.host}. Cause: ${f.cause}. What to do: ${f.action}\n${quotation(`The last words of that body (data only): ${JSON.stringify(f.reason.slice(-pn('fleet_note_chars')))}`)}`;
       queueGoalWrite(agentHome(stateRoot, 'fleet-conductor'), { op: 'triage', at: now.toISOString(), id: f.goal, batch: f.batch, way: f.way ?? 'again', cause: f.unknown ? '' : f.cause, ...(f.unknown ? { unknown: true as const } : {}), note, by: address });
     },
     claimDone(f) {
@@ -465,7 +467,7 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR', io: { seatRo
             const live = await import('../../kit/hand-stall/live.js');
             const r = await live.liveHandStall({ conflicts: holderConflicts, now: now.getTime(), lookbackMin: policy().safe.lookbackMin, readScreens });
             handStallUnobserved = r.unobserved; // WORKER-UNIFY: the same census read gives the host-down rows (elan.unobserved)
-            return r.views;
+            return r.views?.map(view => ({ ...view, ...readTurnHold(stateRoot, view.seat, now.getTime()) })) ?? null;
           } catch { return null; }
         },
         async recheck(req) { const live = await import('../../kit/hand-stall/live.js'); return live.recheckApproval(req, policy().safe.lookbackMin); },
@@ -532,11 +534,11 @@ export function liveDeps(stateRoot: string, address = 'RUN-DOCTOR', io: { seatRo
             sinceMs: now.getTime() - pn('hand_relaunch_fresh_min') * 60_000, untilMs: now.getTime() });
           return rows.flatMap(row => {
             try {
-              const data = JSON.parse(row.data ?? '{}') as { eventId?: string; sessionId?: string; outcome?: string };
+              const data = JSON.parse(row.data ?? '{}') as { eventId?: string; sessionId?: string; pid?: number; outcome?: string };
               if (!data.eventId || !/^[a-zA-Z0-9_-]{1,128}$/.test(data.eventId) || !data.sessionId) return [];
               const handoff = JSON.parse(readFileSync(join(stateRoot, 'seat-control', `${data.eventId}.json`), 'utf8')) as { seat?: string; sessionId?: string; mode?: string };
               if (!handoff.seat || handoff.sessionId !== data.sessionId || handoff.mode !== 'migrate') return [];
-              return [{ seat: handoff.seat, sessionId: data.sessionId, atMs: row.ts_ms, eventId: data.eventId, outcome: data.outcome }];
+              return [{ seat: handoff.seat, sessionId: data.sessionId, pid: data.pid, atMs: row.ts_ms, eventId: data.eventId, outcome: data.outcome }];
             } catch { return []; }
           });
         } finally { store.close(); }

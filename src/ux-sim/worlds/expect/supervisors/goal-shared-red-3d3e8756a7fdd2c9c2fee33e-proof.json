@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-3D3E8756A7FDD2C9C2FEE33E-PROOF": {
+      "expect": "green",
+      "reason": "Checks the undefined names gate before and after a repair.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

@@ -13,7 +13,7 @@ import type { SimWorldScenario } from '../types.js';
 
 // HQ worker-p9609e32a changed working -> failed at 22:09:17.164Z.
 // The RECOVERY close-tab audit confirmed the same pane at 22:09:17.165Z.
-export function exerciseTabClose(root: string) {
+export function exerciseTabClose(root: string, tabTitle = 'RECOVERY') {
   const store = new WorkerRegistryStore(join(root, 'workers.sqlite'));
   try {
     let journal = emptyJournal();
@@ -36,7 +36,7 @@ export function exerciseTabClose(root: string) {
     });
     core.start();
     const open = (command: readonly string[] = ['sh']) => {
-      const result = core.newPane({ ws: 'TC', title: 'RECOVERY', cwd: root, command });
+      const result = core.newPane({ ws: 'TC', title: tabTitle, cwd: root, command });
       assert.equal(result.exitCode, 0);
       const pane = journal.panes.find(p => p.id === JSON.parse(result.message).pane)!;
       assert.equal(store.getWorker('worker-' + pane.id)?.actualState, 'working');

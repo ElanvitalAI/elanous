@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/CHAT-DELETES-A-FOLDER": {
+      "expect": "green",
+      "greenSince": "CHAT-DELETES-A-FOLDER",
+      "reason": "A folder goes only after a question that says what is in it and one signed yes; a changed folder is asked about again; home, system, keys, Elanous, links and unclear commands are refused."
+    }
+  }
+}

@@ -7,6 +7,8 @@ export type DecisionCategory = 'secret' | 'publish' | 'money' | 'security' | 'sc
 export type DecisionTrack = 'S' | 'T' | 'F' | 'O' | 'OP' | 'MK' | 'TC' | 'UX';
 export interface DecisionOption {
   key: string; label: string; consequence: string;
+  /** The refusal: choosing it does nothing and allows nothing. Who raises the card says so; nobody reads it out of the label. It is always free to give. */
+  refuses?: true;
   /** LAND-REVIEW-WAIVER-DELEGATION — reason chips: choosing this option on a card asks for one of these (or a typed reply) and
    *  the chosen reason becomes the decision note. Absent = the option decides on one tap, as before. */
   reasons?: string[];
@@ -22,7 +24,7 @@ export const HUMAN_DECISION_VIA = ['telegram', 'discord', 'slack', 'webpush', 's
   'cli+touchid'] as const;
 export type HumanDecisionVia = (typeof HUMAN_DECISION_VIA)[number];
 export type DecisionActor =
-  | { kind: 'human'; via?: HumanDecisionVia; /** platform user id that tapped (Telegram/Discord) — an id, never a token */ platformUserId?: string }
+  | { kind: 'human'; via?: HumanDecisionVia; /** platform user id that tapped (Telegram/Discord) — an id, never a token */ platformUserId?: string; /** Authenticated device-door identity, when the response arrived through that door. */ deviceId?: string }
   | { kind: 'auto'; agent: string; track?: DecisionTrack; delegation: string; origin?: 'automation' }
   /** Recorded from a document, not decided here: never passes a human gate. */
   | { kind: 'imported'; source: string };

@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: CHATS-RUNNING-MARK-FROM-SERVER-REST-OPEN-C2-APPROVAL-STATE
+    module: src/ux-sim/sim-world/nexus/chats-running-mark-from-server-rest-open-c2-approval-state.ts

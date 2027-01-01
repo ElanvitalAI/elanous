@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64880-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-64880",
+      "reason": "An older native mission ships its final branch once, without accepting truncated modern receipts."
+    }
+  }
+}

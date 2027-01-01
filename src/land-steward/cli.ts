@@ -108,13 +108,19 @@ export function registerStewardCommands(land: Command, deps: () => LandDeps): vo
     });
   s.command('cell-link').description(`LAND-CELL-LINK-ALWAYS: link merges to main → their release cell (evidence #PR · ${stageLabel('JUDGE-BUTLER')} signs green) · unmatched → one OP digest line. The tick runs it every wake; --since = backfill`)
     .option('--since <iso>', 'backfill window start (ISO, e.g. 2026-11-27T00:00:00Z) — overrides the cursor, never re-posts')
+    .option('--by-scene <n>', 'with --since: link at most n cells to the landed change that brought their scenes (the change names no cell, the scene is of this cell alone); nothing else is written')
+    .option('--cells <ids>', 'with --by-scene: only these cells (comma)')
     .option('--dry', 'plan only: no evidence, no mail, no cursor move').option('--json')
-    .action(async (o: { since?: string; dry?: boolean; json?: boolean }) => {
+    .action(async (o: { since?: string; byScene?: string; cells?: string; dry?: boolean; json?: boolean }) => {
       try {
         if (o.since !== undefined && !Number.isFinite(Date.parse(o.since))) throw new Error(`--since: not an ISO time: ${o.since}`);
+        const byScene = o.byScene === undefined ? undefined : Number(o.byScene);
+        if (byScene !== undefined && (!o.since || !Number.isSafeInteger(byScene) || byScene < 1)) throw new Error('--by-scene needs a whole number above 0 and --since');
+        if (o.cells !== undefined && byScene === undefined) throw new Error('--cells needs --by-scene');
+        const only = o.cells?.split(',').map(x => x.trim()).filter(Boolean);
         const { sweepMainCellLinks, formatSweep } = await import('../land-graph/main-cell-link.js');
         const { liveSweepDeps } = await import('./cell-link-live.js');
-        const r = await sweepMainCellLinks(liveSweepDeps(deps().stateRoot, { ...(o.dry ? { dry: true } : {}), ...(o.since ? { since: new Date(o.since).toISOString() } : {}) }));
+        const r = await sweepMainCellLinks(liveSweepDeps(deps().stateRoot, { ...(o.dry ? { dry: true } : {}), ...(o.since ? { since: new Date(o.since).toISOString() } : {}), ...(byScene !== undefined ? { byScene } : {}), ...(only ? { only } : {}) }));
         out(r, !!o.json, formatSweep(r));
         if (r.error) process.exitCode = 1;
       } catch (e) { console.error(`land steward cell-link: ${e instanceof Error ? e.message : String(e)}`); process.exitCode = 1; }

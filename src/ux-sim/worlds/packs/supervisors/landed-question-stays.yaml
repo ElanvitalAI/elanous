@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: LANDED-QUESTION-STAYS
+    module: src/ux-sim/sim-world/supervisors/landed-question-stays.ts

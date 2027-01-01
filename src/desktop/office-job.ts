@@ -5,6 +5,19 @@ import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 import { SCREEN_LAYERS, type ScreenLayer } from '../graph-runner/capability-providers/computer-use-recipe.js';
 import { openOfficeRun, type OfficeTarget } from '../office/stop-all.js';
+import { splitParts, type JobItem, type JobPart } from '../rtcu/multi-os/split-parts.js';
+
+/** A divide job is prepared for the next stage, never executed by this entry. */
+export interface DivideOfficeJob {
+  readonly kind: 'divide';
+  readonly items: readonly JobItem[];
+  readonly pcs: readonly string[];
+}
+export interface PreparedOfficeJob {
+  readonly status: 'prepared';
+  readonly parts: readonly JobPart[];
+}
+
 
 export interface OfficeStep {
   readonly layer: ScreenLayer;
@@ -51,7 +64,15 @@ export function lintOfficePlan(plan: readonly OfficeStep[], inventory: readonly 
   return rows;
 }
 
-export async function runOfficeJob(plan: readonly OfficeStep[], ports: OfficePorts) {
+export function runOfficeJob(job: DivideOfficeJob): Promise<PreparedOfficeJob>;
+export function runOfficeJob(plan: readonly OfficeStep[], ports: OfficePorts): Promise<{ status: 'lint-red' | 'done' | 'failed' | 'stopped' | 'needs-human' }>;
+export async function runOfficeJob(plan: readonly OfficeStep[] | DivideOfficeJob, ports?: OfficePorts): Promise<PreparedOfficeJob | { status: 'lint-red' | 'done' | 'failed' | 'stopped' | 'needs-human' }> {
+  if (!Array.isArray(plan)) {
+    const job = plan as DivideOfficeJob;
+    if (job.kind !== 'divide') throw Error('Unknown office job kind');
+    return { status: 'prepared' as const, parts: splitParts(job.items, job.pcs) };
+  }
+  if (!ports) throw Error('Office execution ports are required');
   const policy = loadOfficePolicy();
   const inventory = plan.map((_, step) => [...ports.layers(step)]);
   const errors = lintOfficePlan(plan, inventory);
@@ -66,8 +87,9 @@ export async function runOfficeJob(plan: readonly OfficeStep[], ports: OfficePor
     for (;;) {
       const state = await ports.guard(step);
       if (state !== 'ready') {
-        ports.receipt({ step, layer, reason: 'input-boundary', status: state });
-        return { status: state };
+        const status = state === 'stopped' ? 'stopped' : 'needs-human';
+        ports.receipt({ step, layer, reason: 'input-boundary', status });
+        return { status };
       }
       ports.receipt({ step, layer, reason, status: 'selected' });
       let result: Awaited<ReturnType<OfficePorts['execute']>>;
@@ -83,12 +105,15 @@ export async function runOfficeJob(plan: readonly OfficeStep[], ports: OfficePor
           return { status: 'stopped' as const };
         }
       } catch { result = { status: 'failed', noEffects: false }; }
+      if (!result || !['done', 'failed', 'needs-human', 'stopped'].includes(result.status)) {
+        result = { status: 'failed', noEffects: false };
+      }
       ports.receipt({ step, layer, reason, status: result.status });
       if (result.status === 'done') break;
       if (result.status !== 'failed') return { status: result.status };
       // Advance exactly one RTCU layer, never jump over an unavailable layer or replay uncertain effects.
       const next = SCREEN_LAYERS[SCREEN_LAYERS.indexOf(layer) + 1];
-      if (!result.noEffects || fallbacks >= policy.maxFallbacks || !next || !inventory[step]!.includes(next))
+      if (result.noEffects !== true || fallbacks >= policy.maxFallbacks || !next || !inventory[step]!.includes(next))
         return { status: 'failed' as const };
       layer = next;
       reason = 'previous-layer-failed-without-effects';

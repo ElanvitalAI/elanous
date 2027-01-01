@@ -17,18 +17,21 @@ function inOwnScratch(path: string): boolean {
 
 /** Only a process marked as a test is refused. A person's command from a source tree (`bun bin/elanous.mjs git …`) works on the installed
  *  settings by design. `--test` makes a separate folder itself, and stops by itself where it cannot. */
-export function testCliBootRefusal(argv: readonly string[], env: NodeJS.ProcessEnv): string | undefined {
-  if (!testProcessSignal(env)) return undefined;
+export function testCliBootRefusal(argv: readonly string[], env: NodeJS.ProcessEnv, main?: string): string | undefined {
+  if (!testProcessSignal(env, main)) return undefined;
+  const home = env.HOME?.trim() || homedir();
+  const prodRoot = prodInstanceRoot(home);
   const unsafe = (path: string) => {
-    const full = resolve(path === '~' ? homedir() : path.startsWith('~/') ? join(homedir(), path.slice(2)) : path);
-    return isInsideOpsRoot(full) && !inOwnScratch(full);
+    const full = resolve(path === '~' ? home : path.startsWith('~/') ? join(home, path.slice(2)) : path);
+    if (inOwnScratch(full)) return false;
+    return isInsideOpsRoot(full) || isInsideOpsRoot(full, [physicalPath(prodRoot)]);
   };
   const config = extractConfigDirFlag(argv).dir;
   const testFlag = extractTestFlag(argv);
   // --test replaces the inherited state folder; without it both folders in use are read, and none at all means the user's own.
   const used = (testFlag.found ? [config, testFlag.globalExplicitDir] : [config, extractTestStateDirFlag(argv).dir ?? env.ELANOUS_STATE_DIR?.trim()])
     .filter((path): path is string => !!path);
-  if (!used.length && !testFlag.found) used.push(prodInstanceRoot());
+  if (!used.length && !testFlag.found) used.push(prodRoot);
   if (!used.some(unsafe)) return undefined;
   return '[test-guard] refused: a separate test settings folder is required; provide --test, --config-dir or ELANOUS_STATE_DIR outside the installed app settings folder.';
 }

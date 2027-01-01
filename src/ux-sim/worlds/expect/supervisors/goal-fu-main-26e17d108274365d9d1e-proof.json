@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-MAIN-26E17D108274365D9D1E-PROOF": {
+      "expect": "green",
+      "greenSince": "0.4.31",
+      "reason": "The real parity door retains missing-success failure and the original focused test detects the removed drag fixture."
+    }
+  }
+}

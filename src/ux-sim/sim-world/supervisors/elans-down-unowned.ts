@@ -144,7 +144,7 @@ export async function exerciseStoppedOrgans(root: string) {
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [
   {
-    id: 'ELANS-DOWN-UNOWNED', title: 'Owned organ deviation, bounded doctor tick, and judge admission',
+    id: 'ELANS-DOWN-UNOWNED-SUPERVISORS', title: 'Owned organ deviation, bounded doctor tick, and judge admission',
     async run(ctx) {
       const rows = ceoTick({ mandate: loadMandate(), facts: { ...healthy, elans: [
         { address: 'RUN-DOCTOR', tickAgeMin: 60, freshMin: 15 },

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUEST-DAY-KEEPS-THE-LAST-GOOD-LIST": {
+      "expect": "green",
+      "greenSince": "GUEST-DAY-KEEPS-THE-LAST-GOOD-LIST",
+      "reason": "The real command, door, runner and store share one guest-day switch."
+    }
+  }
+}

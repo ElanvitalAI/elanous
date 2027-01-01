@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SWEEP-WATCHERS-CHECK-BREACH-NO-ACTION": {
+      "expect": "green",
+      "reason": "Historical silent breaches are detected and real graph ticks record their no-action reason before patrol.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

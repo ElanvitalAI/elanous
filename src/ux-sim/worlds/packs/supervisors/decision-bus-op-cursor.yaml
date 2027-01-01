@@ -1,6 +1,6 @@
 schema: 1
 world: supervisors
 scenarios:
-  - { id: DECISION-BUS-OP-CURSOR, module: src/ux-sim/sim-world/supervisors/decision-bus-op-cursor.ts }
-  - { id: DECISION-BUS-OP-CURSOR-EDGES, module: src/ux-sim/sim-world/supervisors/decision-bus-op-cursor.ts }
-  - { id: DECISION-BUS-OP-CURSOR-EVENT, module: src/ux-sim/sim-world/supervisors/decision-bus-op-cursor.ts }
+  - { id: DECISION-BUS-OP-CURSOR-SUPERVISORS, module: src/ux-sim/sim-world/supervisors/decision-bus-op-cursor.ts }
+  - { id: DECISION-BUS-OP-CURSOR-EDGES-SUPERVISORS, module: src/ux-sim/sim-world/supervisors/decision-bus-op-cursor.ts }
+  - { id: DECISION-BUS-OP-CURSOR-EVENT-SUPERVISORS, module: src/ux-sim/sim-world/supervisors/decision-bus-op-cursor.ts }

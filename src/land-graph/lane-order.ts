@@ -12,6 +12,7 @@ import { parse } from 'yaml';
 import landStewardPolicy from '../../graphs/loop-agents/land-steward/policies.yaml';
 import type { LedgerRow, PrInfo, RefusalClass } from './land-graph.js';
 import { declaredAfter } from './declared-order.js';
+import { refusalEvents } from './refusal-reader.js';
 import { loadIncidentPolicy as loadIncidentPolicyAt, type IncidentPolicy } from './refusal-incident.js';
 import type { OverlapMap } from '../kit/feature-overlap/index.js';
 import { topologicalLandOrder, type OverlapOpsPolicy } from '../kit/feature-overlap/claim-ops.js';
@@ -90,14 +91,15 @@ export const isPriority = (p: PrInfo, re: RegExp): boolean => re.test(p.title) |
 /** PR → churn refusals in the window, for PRs refused for churn on an OLDER head and not on the current one (fresh in their lane). */
 export function churnVictims(prs: readonly PrInfo[], rows: readonly LedgerRow[], nowMs: number): Map<number, number> {
   const victims = new Map<number, number>();
-  for (const r of rows) {
-    if (r.event !== 'refused' || !r.cls || !CHURN_REFUSALS.includes(r.cls) || nowMs - Date.parse(r.at) > churnWindowMs) continue;
+  const refusals = refusalEvents(rows, [], Number.NEGATIVE_INFINITY, nowMs + 1).filter(r => r.cls && CHURN_REFUSALS.includes(r.cls));
+  for (const r of refusalEvents(rows, [], nowMs - churnWindowMs, nowMs + 1)) {
+    if (!r.cls || !CHURN_REFUSALS.includes(r.cls)) continue;
     victims.set(r.pr, (victims.get(r.pr) ?? 0) + 1);
   }
   const out = new Map<number, number>();
   for (const p of prs) {
     if (!victims.has(p.number)) continue;
-    if (rows.some(r => r.event === 'refused' && r.pr === p.number && r.head === p.head && r.cls && CHURN_REFUSALS.includes(r.cls))) continue;
+    if (refusals.some(r => r.pr === p.number && r.head === p.head)) continue;
     out.set(p.number, victims.get(p.number)!);
   }
   return out;

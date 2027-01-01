@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-9694760AC1196C3ED9287030-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Heavy-remote final base reads retry an empty successful gh response and accept the later main base."
+    }
+  }
+}

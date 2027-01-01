@@ -59,7 +59,7 @@ case "$cmd" in
   "eln --version") echo "${'a'.repeat(40)}" ;;
   *"bun add"*) exec bash -c "$cmd" ;;
   "bash -s"|*"'fleet-repo'"*|*"git config --global"*) exit 0 ;;
-  unshare*|dpkg*|*spot/packages-missing*) exit 0 ;;
+  unshare*|'mkdir -p '*|*check_packages*|*spot/packages-missing*) exit 0 ;;
   *) exit 2 ;;
 esac`);
     shim('bun', `if [ "\${1:-}" = "install" ]; then exit 0; fi
@@ -80,12 +80,19 @@ exec "$REAL_BUN" "\${flags[@]}" "\${pkgs[@]}"`);
       const script = probeScript(gate).split('\n').filter(line => /^(R=|M=|if \[ -n "\$M" \] && command -v node )/.test(line)).join('\n');
       const probe = parseProbe(execFileSync('bash', ['-c', script], { env, encoding: 'utf8' }));
       const j = judgeReadiness({ ...probe, epoch: '1', tailnet: 'ok', bun: '1', node: 'v25.0.0', git: 'git',
-        mem_total_kb: '33554432', disk_free_kb: '209715200' }, gate, 0);
+        mem_total_kb: '33554432', disk_free_kb: '209715200',
+        // The substitute packages load but open no terminal, so the terminal answer follows the real load result.
+        pty_spawn: probe.native === 'ok' ? 'ok' : 'node-pty did not load',
+        // What the pregate lane asks of a server besides the base checks.
+        root_free_kb: '209715200', data_disk: 'ok', unheld: 'ok', tailnet_name: 'ok', gate_runtime: 'ok', gate_role: 'ok',
+        gate_mirror: 'ok', gate_mirror_main: 'a'.repeat(40), gate_mirror_main_epoch: '1', gate_mirror_now: '1' }, gate, 0, null,
+      { hqVersion: null, maxPatchLag: 0, mirrorMaxMainAgeS: 1 });
       return { host, state: 'active', roles: [PURPOSE_ROLE[lane]], preemptible: true, paid: true, paidApproved: true, hq: false, source: 'ledger',
         health: 'healthy', priority: 1, ncpu: policy.slotsPerHost, note: null, registryHealth: 'ready', bootPush: 'ok',
-        readiness: { at, failed: j.failed, verdict: j.verdict, reason: j.checks.find(c => c.id === 'node_modules')!.value } };
+        readiness: { at, failed: j.failed, passed: j.passed, verdict: j.verdict, reason: j.checks.find(c => c.id === 'node_modules')!.value } };
     };
-    const room = (f: HostFact) => laneRoomByHost([{ ...eligibility(f, lane), capacity: null, active: 0, load1: 0, ncpu: f.ncpu }],
+    const admitted = (f: HostFact) => eligibility(f, lane, undefined, undefined, Date.parse(at));
+    const room = (f: HostFact) => laneRoomByHost([{ ...admitted(f), capacity: null, active: 0, load1: 0, ncpu: f.ncpu }],
       1, 1, () => policy.slotsPerHost, () => undefined);
     try {
       const held = measure();
@@ -130,16 +137,19 @@ exec "$REAL_BUN" "\${flags[@]}" "\${pkgs[@]}"`);
       for (const name of gate.native) assert.ok(failed.stderr.includes(name), failed.stderr);
       const result = onboard(false);
       assert.equal(result.status, 0, result.stderr);
-      const ranges = JSON.parse(read(join(root, 'package.json'))).elanousOptionalIntegrations;
-      const args = gate.native.map(m => ranges[m] ? m + '@' + ranges[m] : m).join(' ');
+      // The spot policy names each module with its exact version, and it must name every module that readiness asks for.
+      assert.deepEqual(offer.nativePackages.map(p => p.split('@')[0]).sort(), [...gate.native].sort());
+      const exact = (list: readonly string[]) => list.every(p => /^[^@]+@\d+\.\d+\.\d+(?:-[\w.]+)?$/u.test(p));
+      assert.deepEqual([exact(offer.nativePackages), exact(['name']), exact(['name@^1.2.3']), exact(['name@latest'])], [true, false, false, false], offer.nativePackages.join(' '));
+      const args = offer.nativePackages.join(' ');
       assert.deepEqual(read(join(home, 'calls')).trim().split('\n').slice(1), dirs.map(dir => dir + ' add --no-save --trust ' + args));
       for (const dir of dirs) {
         assert.equal(git(dir, 'status', '--porcelain'), '');
         for (const name of gate.native) execFileSync('node', ['-e', 'require(process.argv[1])', name], { cwd: dir, env });
       }
       const ready = measure();
-      assert.equal(ready.readiness!.verdict, 'ready');
-      assert.equal(eligibility(ready, lane).ok, true);
+      assert.deepEqual([ready.readiness!.verdict, ready.readiness!.failed], ['ready', []]);
+      assert.equal(admitted(ready).ok, true, admitted(ready).why);
       assert.deepEqual(room(ready).map(h => [h.host, h.free]), [[host, policy.slotsPerHost]]);
       ctx.recorder.event('pregate-room', { cards: cards.length, host, room: room(ready) });
       return { ok: true };

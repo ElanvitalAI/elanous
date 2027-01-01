@@ -10,12 +10,13 @@ import { useCallback, useMemo, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { useWords } from '@/lib/screen-words';
 import { cn } from '@/lib/utils';
 
 export interface ApiKeyFieldValidation {
   /** Expected prefix (e.g., 'sk-ant-' for Anthropic). Empty string skips
    *  prefix check. Case-sensitive. */
-  prefix?: string;
+  prefix?: string | readonly string[];
   /** Min length AFTER trim. Defaults to 8 — any LLM API key 가 길어도 8자
    *  미만이면 paste 오류. */
   minLength?: number;
@@ -44,6 +45,7 @@ const DEFAULT_MIN_LENGTH = 8;
 interface ValidationResult {
   ok: boolean;
   message?: string;
+  values?: Readonly<Record<string, string | number>>;
 }
 
 export function validateApiKey(
@@ -56,12 +58,11 @@ export function validateApiKey(
   }
   const minLen = validation.minLength ?? DEFAULT_MIN_LENGTH;
   if (trimmed.length < minLen) {
-    return { ok: false, message: `at least ${minLen} characters` };
+    return { ok: false, message: 'at least {count} characters', values: { count: minLen } };
   }
-  if (validation.prefix && validation.prefix.length > 0) {
-    if (!trimmed.startsWith(validation.prefix)) {
-      return { ok: false, message: `must start with "${validation.prefix}"` };
-    }
+  const prefixes = typeof validation.prefix === 'string' ? [validation.prefix] : validation.prefix ?? [];
+  if (prefixes.length > 0 && !prefixes.some((prefix) => trimmed.startsWith(prefix))) {
+    return { ok: false, message: 'must start with "{start}"', values: { start: prefixes.join('" / "') } };
   }
   return { ok: true };
 }
@@ -84,6 +85,7 @@ export function ApiKeyField({
   placeholder,
   id,
 }: ApiKeyFieldProps): React.ReactElement {
+  const t = useWords();
   const [visible, setVisible] = useState(false);
   const inputId = id ?? `api-key-${label.toLowerCase().replace(/\s+/g, '-')}`;
 
@@ -116,7 +118,7 @@ export function ApiKeyField({
           value={value}
           onChange={handleChange}
           disabled={disabled}
-          placeholder={placeholder ?? `Paste your ${label}`}
+          placeholder={placeholder ?? t('Paste it here')}
           autoComplete="off"
           autoCorrect="off"
           spellCheck={false}
@@ -134,10 +136,10 @@ export function ApiKeyField({
           size="sm"
           onClick={toggle}
           disabled={disabled}
-          aria-label={visible ? 'Hide API key' : 'Show API key'}
+          aria-label={t(visible ? 'Hide API key' : 'Show API key')}
           data-testid="api-key-toggle"
         >
-          {visible ? 'Hide' : 'Show'}
+          {t(visible ? 'Hide' : 'Show')}
         </Button>
       </div>
       {showError && result.message ? (
@@ -146,7 +148,7 @@ export function ApiKeyField({
           className="text-xs text-destructive"
           data-testid="api-key-error"
         >
-          {result.message}
+          {t(result.message, result.values)}
         </p>
       ) : null}
     </div>

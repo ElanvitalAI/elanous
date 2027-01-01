@@ -1,0 +1,6 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: APPS-PREVIEW-PICTURE
+    module: src/ux-sim/sim-world/nexus/apps-preview-picture.ts
+    packages: [apps/pwa]

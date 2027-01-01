@@ -6,8 +6,9 @@ import { deskTicketName } from './desk-ticket.js';
 import { handTicketName } from './hand-green.js';
 import { greenReceiptIn } from './green-intake.js';
 import { landOwned } from './system-share.js';
-import { carClass, type Car, type LandTrainPolicy } from './plan.js';
+import { carClass, infraRedOf, type Car, type LandTrainPolicy } from './plan.js';
 import { keptFile } from '../../kit/fleet-conductor/light-repair.js';
+import { gateCodeNeed, loadReviewHoldPolicy } from '../review-hold.js';
 import type { ServeDeps } from './queue.js';
 
 type Ports = Pick<TrainPorts, 'now' | 'ledger' | 'history' | 'main' | 'build' | 'fast' | 'verifyReceipt' | 'land' | 'prepareLand' | 'mergeBundle' | 'mergeRides' | 'systemSharePct' | 'proofOnly' | 'unnamedKinds' | 'landsLeft' | 'covers' | 'headVerdict' | 'deskTicket'>;
@@ -16,7 +17,7 @@ const NEW_WORKER = 'the new worker lands it';
 
 /** TRAIN-MERGES-BACK-TO-BACK: this car's guards may run while others merge. Gate, security, money, deletion and customer files go one at a time as before. */
 export const bundleEligible = (car: Car, policy: LandTrainPolicy): boolean =>
-  !car.reviewRequired && !car.stackParent && !!car.files?.length && carClass(car, policy) !== 'hub' && !heavyReason(car.files, policy, false) && !keptFile(car.files);
+  !car.reviewRequired && !car.stackParent && !!car.files?.length && carClass(car, policy) !== 'hub' && !heavyReason(car.files, policy, false) && !keptFile(car.files) && !gateCodeNeed(car.files, loadReviewHoldPolicy());
 
 // One extra departure shares the queue's claim, overlap, drain and review fences.
 // Only real train landings advance recovery. A second stall breaks the streak.
@@ -137,9 +138,15 @@ export function individualLane(ports: Ports, root: string) {
             }
             // A red that the host made (a lost connection, a full disk) is not the car's: the shared train sees it as not measured. The car waits and is
             // measured again, it never lands on it (12-23 18:47: #52024, one evidence file, left the line and got a repair goal; 5 of 16 reds in two days).
-            if (check.verdict === 'red' && check.infra) { retry(`host fault, not measured: ${check.detail}`); return; }
+            if (check.verdict === 'red' && (check.infra || infraRedOf(`${check.detail} ${check.signature ?? ''}`, policy))) {
+              if (!check.measuredHost || !car.receipt) { retry(`host fault, not measured: ${check.detail}`); return; }
+              if (await drop?.({ pr, head, cls: check.detail, core: [check.detail], host: check.measuredHost, green: true })) {
+                out.refused.push({ pr, head, why: check.detail });
+              } else retry(`host fault, not measured: ${check.detail}`);
+              return;
+            }
             if (check.verdict === 'red') {
-              if (await drop?.({ pr, head, cls: 'individual-red', core: [check.detail] })) out.culprits.push({ pr, head, why: check.detail });
+              if (await drop?.({ pr, head, cls: 'individual-red', core: [check.detail], host: check.measuredHost ?? undefined, green: !!car.receipt })) out.culprits.push({ pr, head, why: check.detail });
               else retry(check.detail);
               return;
             }

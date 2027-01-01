@@ -59,7 +59,7 @@ export const runGraph: typeof runGraphActual = (path, options = {}) => {
         if (context.graphId === 'pod-reuse-prep' && context.nodeId === 'pending')
           return { exitCode: 0, stdout: JSON.stringify({ outcome: 'legacy', verdict: 'legacy', reason: 'prep-body-pending', receiptPath: '' }), stderr: '' };
       }
-      if (command.includes('gate-cutover-switch-node.ts')) return Promise.resolve(spawnSync('/bin/bash', ['-c', command], {
+      if (command.includes('gate-cutover-switch-node.ts')) return Promise.resolve(spawnSync('/bin/bash', ['-c', command], { maxBuffer: 16 * 1024 * 1024,
         cwd: join(import.meta.dir, '../..'), env: { ...process.env, ...args.env }, encoding: 'utf8',
       })).then(result => ({ exitCode: result.status ?? 2, stdout: result.stdout, stderr: result.stderr }));
       const result = await runBash(command, args);
@@ -98,7 +98,7 @@ export function releaseDurations(state: GraphRunState): { totalSeconds: number |
     gateToPublishSeconds: elapsedSeconds(gate?.endedAt, publish?.startedAt) };
 }
 export type GraphNotifySetting = boolean | string | { on?: string | string[]; enabled?: boolean };
-export type ReleaseGraphNode = { node_id: string; notify?: GraphNotifySetting; max_visits: number };
+export type ReleaseGraphNode = { id: string; node_id?: string; type: string; notify?: GraphNotifySetting; max_visits: number };
 export const GRAPH_NOTIFY_KNOWN = new Set(['always', 'all', 'node', 'ok', 'fail', 'success', 'failure', 'approval']);
 export function notifyOnValues(notify: GraphNotifySetting | undefined): string[] {
   if (notify === undefined || typeof notify === 'boolean') return [];

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-RECOVERY-E4713D6CEE1547275513-19972-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "SCENE-AUTHOR-08C270B1BCA58F2F6CC061B3",
+      "reason": "Synthetic harvest events preserve the pinned recovery proof and reject missing, unreadable and malformed batch records."
+    }
+  }
+}

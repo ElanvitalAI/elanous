@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { WorkInbox } from './inbox.js';
 import { readParts, type Part, type PartsFile } from './parts.js';
 
-export interface WorkMeta { readonly schema: 'elanous-work@1'; readonly id: string; readonly title: string; readonly entry: 'index.html'; readonly theme?: { readonly look: string }; readonly createdAt: string; readonly updatedAt: string }
+export interface WorkMeta { readonly schema: 'elanous-work@1'; readonly id: string; readonly title: string; readonly entry: 'index.html'; readonly theme?: { readonly look: string }; readonly closed?: boolean; readonly createdAt: string; readonly updatedAt: string }
 export interface Work { readonly meta: WorkMeta; readonly parts: readonly Part[] }
 export type PartsAnswer = { readonly ok: true; readonly work: Work } | { readonly ok: false; readonly problems: readonly string[] };
 
@@ -137,6 +137,15 @@ export async function putPart(root: string, id: string, wanted: Record<string, u
   const read = readParts({ schema: 'elanous-parts@1', parts: old ? work.parts.map((p) => (p.id === partId ? part : p)) : [...work.parts, part] });
   if (!read.ok) return { ok: false, problems: read.problems };
   return { ok: true, work: saveWork(root, id, { parts: read.file, html: await placePart(readPage(root, id), partId, part.title) }) };
+}
+
+/** Closes or opens a published page while keeping all visitor entries intact. */
+export function setWorkClosed(root: string, id: string, closed: boolean, now = new Date()): Work | null {
+  const work = readWork(root, id);
+  if (!work) return null;
+  withInbox(root, id, (i) => i.setClosed(closed));
+  put(join(folder(root, id), 'work.json'), json({ ...work.meta, closed, updatedAt: now.toISOString() }));
+  return readWork(root, id)!;
 }
 
 /** Runs one job on the entries of a work, and closes the file again (Windows cannot move an open one). */

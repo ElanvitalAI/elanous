@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-EA86B739F87FECB1C1BA-5347-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A repair-refused idle foreign branch can start on a login-free seat, and a held branch is continued by proposal."
+    }
+  }
+}

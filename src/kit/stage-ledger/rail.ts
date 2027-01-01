@@ -203,13 +203,13 @@ function lockPidAlive(path: string, emptyGraceMs = 200): boolean | null {
 
 // Keep this inode permanently: deleting an advisory lock file can split the lock domain.
 // The kernel releases it on process death, so no stale-breaker check/unlink is needed.
-function withRailReconcileLock<T>(stateRoot: string, fn: () => T, onBusy: () => T, waitMs = 3000): T {
+function withRailReconcileLock<T>(stateRoot: string, fn: () => T, onBusy: (error?: unknown) => T, waitMs = 3000): T {
   const path = join(dirname(stageLedgerPath(stateRoot, RAIL_STAGE)), 'rail-reconcile.guard');
   if (heldRailReconcileLocks.has(path)) return fn();
   const until = Date.now() + waitMs;
   let release: (() => void) | null = null;
   while (!release) {
-    try { release = tryAdvisoryFileLock(path); } catch { return onBusy(); }
+    try { release = tryAdvisoryFileLock(path); } catch (error) { return onBusy(error); }
     if (release) break;
     if (Date.now() > until) return onBusy();
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
@@ -374,7 +374,12 @@ export function reconcileDeadRailRequests(stateRoot: string, opts: ReconcileDead
       }
     }
     return count;
-  }, () => 0);
+  }, error => {
+    console.error(error === undefined
+      ? 'rail ledger: another program holds the reconcile lock; will retry'
+      : `rail ledger: could not acquire the reconcile lock; will retry: ${String(error).replace(/[\r\n]+/g, ' ')}`);
+    return 0;
+  });
 }
 
 /** Close a request with its result (fail-soft — a missing result leaves the request «open» in the projection). */

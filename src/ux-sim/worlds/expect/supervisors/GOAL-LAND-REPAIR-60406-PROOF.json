@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-60406-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-60406",
+      "reason": "The actual goal walk restarts the terminated worker and retains the earlier fleet and main gate proof."
+    }
+  }
+}

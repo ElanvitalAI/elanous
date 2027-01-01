@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GUESTS-CHECK-ASKS-THE-RUNNING-DOOR": {
+      "expect": "green",
+      "greenSince": "GUESTS-CHECK-ASKS-THE-RUNNING-DOOR",
+      "reason": "The real running door and command report fresh, quiet, disconnected and unavailable devices without changing the door."
+    }
+  }
+}

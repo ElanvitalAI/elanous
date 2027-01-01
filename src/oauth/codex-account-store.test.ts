@@ -5,7 +5,7 @@
 // 회전이 `reset-credit-unknown` 으로 건강한 기본 계정에서 도망친다.
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -215,6 +215,52 @@ describe('회전 임계 관측 — 설정에서 판정까지', () => {
     } finally {
       (debug as { log: typeof debug.log }).log = originalLog;
     }
+  });
+});
+
+describe('the notice «account rotated» comes once per change', () => {
+  function world() {
+    const root = isolatedRoot('codex-rotation-told-'), home = (name: string) => join(root, name), store = join(root, 'auth.json');
+    for (const name of ['first', 'team', 'third']) mkdirSync(home(name), { recursive: true });
+    process.env.CODEX_HOME = home('first');
+    saveTokens('openai-codex', tokens(), { mirrorCodex: false, codexHome: home('first') }, store);
+    for (const name of ['team', 'third']) saveTokens(`openai-codex:${name}`, tokens(), { mirrorCodex: false, codexHome: home(name) }, store);
+    const used = (name: string, percent: number) => { writeQuotaSignal(percent >= 95 ? 'rate_limit_reached' : undefined, percent, home(name)); writeAvailabilityState(0, home(name)); };
+    used('first', 96); used('team', 2); used('third', 96);
+    _setRotationConfigReaderForTesting(() => ({})); _resetCodexRotationPinForTesting();
+    const sent: string[] = [];
+    _setCodexAccountOutboundSenderForTesting((text) => { if (text.includes('Codex account rotated')) sent.push(text.split('\n').slice(1, 3).join(' ')); return true; });
+    const ask = (run?: string) => resolveCodexAccountForRun({ CODEX_HOME: home('first'), ...(run ? { ELANOUS_RUN_ID: run } : {}) }, { storePath: store }).name;
+    return { used, sent, ask, told: join(root, 'codex-rotation-told') };
+  }
+
+  test('without a run id: many calls, one notice', () => {
+    const w = world();
+    expect(Array.from({ length: 12 }, () => w.ask())).toEqual(Array(12).fill('team'));
+    expect(w.sent).toEqual(['from: default to: team']);
+  });
+  test('with run ids: many runs, one notice', () => {
+    const w = world();
+    for (const run of ['a', 'b', 'c', 'd']) { expect(w.ask(run)).toBe('team'); expect(w.ask(run)).toBe('team'); }
+    expect(w.sent).toEqual(['from: default to: team']);
+  });
+  test('another account is a new notice, and so is leaving the first one again', () => {
+    const w = world();
+    w.ask(); w.used('team', 96); w.used('third', 2); expect(w.ask()).toBe('third'); w.ask();
+    expect(w.sent).toEqual(['from: default to: team', 'from: default to: third']);
+    w.used('first', 2); expect(w.ask()).toBe('default'); expect(w.sent).toHaveLength(2);
+    w.used('first', 96); expect(w.ask()).toBe('third'); w.ask();
+    expect(w.sent.slice(2)).toEqual(['from: default to: third']);
+  });
+  test('a change that still holds is told again after a day', () => {
+    const w = world(); w.ask();
+    const old = new Date(Date.now() - 86_400_001);
+    for (const name of readdirSync(w.told)) utimesSync(join(w.told, name), old, old);
+    w.ask(); w.ask(); expect(w.sent).toHaveLength(2);
+  });
+  test('a folder that cannot be written still gives one notice and an account', () => {
+    const w = world(); writeFileSync(w.told, 'not a folder');
+    expect([w.ask(), w.ask(), w.ask()]).toEqual(['team', 'team', 'team']); expect(w.sent).toHaveLength(1);
   });
 });
 

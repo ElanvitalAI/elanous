@@ -228,7 +228,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       await nodePlace(deps());
       assert.equal(shared.launched.length, 1);
       assert.equal(shared.launched[0]?.goals[0]?.id, 'GOAL-1');
-      assert.equal(shared.launched[0]?.goals[0]?.base, 'park/GOAL-1/111111111111');
+      // Saved work starts again by its commit, never by a branch that another server may not have.
+      assert.equal(shared.launched[0]?.goals[0]?.base, HEAD_1);
       assert.ok(shared.launched[0]?.goals[0]?.goal.includes('Person answer: yes, deploy'));
 
       // E1: Answer received after a restart still resumes the job exactly once.
@@ -277,7 +278,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       await nodePlace(restartDeps());
       assert.equal(afterRestart.launched.length, 1);
       assert.equal(afterRestart.launched[0]?.goals[0]?.id, 'GOAL-2');
-      assert.equal(afterRestart.launched[0]?.goals[0]?.base, 'park/GOAL-2/222222222222');
+      assert.equal(afterRestart.launched[0]?.goals[0]?.base, HEAD_2);
 
       // Second restart & repeated resume attempt: must NOT resume again.
       afterRestart.nowMs += 1000;

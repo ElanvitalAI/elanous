@@ -1,0 +1,4 @@
+# Host password protection policy. Changing these values does not alter app code.
+schema: 1
+lockout_ms: 900000
+max_password_bytes: 1024

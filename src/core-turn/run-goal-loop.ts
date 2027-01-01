@@ -33,7 +33,7 @@ import { getToolLoopPhaseRejectedTools, TOOL_LOOP_MAX_TURNS_DEFAULT } from '../l
 import { DELEGATE_HINT, shouldHintDelegate } from '../agent/delegate-hint.js';
 import type { LLMMessage, ContentBlock } from '../llm.js';
 import type { LLMUsage } from '../prompt-cache/types.js';
-import { debug } from '../debug/log.js';
+import { debug, redactSecretText } from '../debug/log.js';
 import { publishGoalLifecycle } from '../goals/loop.js';
 import { boundReadableText } from '../self-implement/readable-text.js';
 import { changedFiles } from '../self-implement/seams.js';
@@ -310,6 +310,26 @@ export const GOAL_READBACK_PROMPT = [
   GOAL_INTERNAL_NOTICE_RULE,
 ].join('\n');
 
+/** ONE-RUN-WAITS-HERE — what a run without a next turn is told in place of «close the turn, an event opens the next one». */
+const ONE_RUN_WAIT_RULE = '이 실행은 한 번뿐이라 다음 턴이 없다. 할 일은 직접 하라. 이미 띄운 서브에이전트의 결과가 꼭 필요하면 update_goal(status="waiting") 으로 말하라 — 이 실행이 여기서 기다렸다가 그 결과를 건네준다.';
+const NEXT_TURN_WAIT_RULES = [
+  '외부 이벤트(자식 완료 노크·우편·깨움·판정)를 기다리는 차례면 폴링하지 말고 update_goal(status="waiting") 으로 대기 선언 후 턴을 닫아라 — 완료 이벤트가 다음 턴을 연다.',
+  `외부 결과만 기다리는 상태면 ${UPDATE_GOAL_TOOL_NAME} 도구를 status="waiting" + evidence 로 대기 선언하고 턴을 닫아라 — 폴링 금지, 완료 이벤트가 다음 턴을 연다.`,
+  '완료도 차단도 아니고 외부 결과(자식 완료·판정·착지)를 기다리는 상태면 status="waiting" 으로 대기 선언 후 턴을 닫아라 — 같은 조회를 반복(폴링)하지 마라. 완료 이벤트가 다음 턴을 연다.',
+];
+/** The same contract for a run without a next turn. */
+export function oneRunWords(text: string): string {
+  return NEXT_TURN_WAIT_RULES.reduce((said, rule) => said.replace(rule, ONE_RUN_WAIT_RULE), text)
+    .replace('waiting=외부 이벤트 대기(폴링 금지 · 완료 이벤트가 다음 턴을 엶)', 'waiting=띄운 서브에이전트의 결과를 이 실행 안에서 기다림');
+}
+
+/** ONE-RUN-WAITS-HERE — a run without a next turn declared «waiting», and none of its helpers is alive. */
+export const GOAL_NO_NEXT_TURN_PROMPT = [
+  '[no next turn]',
+  '이 실행은 한 번뿐이다. 턴을 닫으면 프로세스가 끝나고, 완료 이벤트로 다시 열리지 않는다. 기다릴 서브에이전트도 남아 있지 않다.',
+  '기다리던 것을 지금 직접 확인하고, 남은 일을 여기서 끝까지 하라.',
+].join('\n');
+
 /** GOAL-LOOP-INTENT-STALL (0.2.24 · OP or-audit-1010) — 구현 자식이 «도구를 한 번도 안 부르고 말만 한 턴»에
  *  넣는 재촉. hermes-agent stall guard(`agent/turn_final_response.py` 172-205)를 본떴다.
  *  ⛔ 기존 프롬프트 상수는 건드리지 않는다 — 재촉 문면은 이 상수 하나뿐이다. */
@@ -415,6 +435,9 @@ export interface GoalLoopOptions {
   runTurn?: (ctx: CoreTurnContext) => Promise<CoreTurnResult>;
   /** Drain evidence that arrived while the previous iteration was running. */
   drainIterationMessages?: () => readonly LLMMessage[];
+  /** ONE-RUN-WAITS-HERE — given by a caller whose process ends with this loop (an implementing body). «waiting» does not close such a run:
+   *  the loop waits here for a helper, or tells the model that nothing is coming. Omitted = a later event opens the next turn, as before. */
+  awaitHelpers?: (signal: AbortSignal) => Promise<readonly LLMMessage[]>;
   /** Test seam — process-owned lifecycle bridge attach. */
   attachLifecycleBridge?: (bus: ChannelBus, runId: string) => () => void;
   /** Test seam — snapshot the child worktree at successful completion. */
@@ -658,7 +681,7 @@ export async function runGoalLoop(
   const coordinatorSeat = isCoordinatorSeat(opts.seatTurnCap?.seat);
   const finalIterationNote = coordinatorSeat ? GOAL_COORDINATOR_FINAL_ITERATION_NOTE : GOAL_FINAL_ITERATION_NOTE;
   if (opts.injectPreamble !== false) {
-    messages.unshift({ role: 'system', content: coordinatorSeat ? GOAL_COORDINATOR_SYSTEM_PREAMBLE : GOAL_SYSTEM_PREAMBLE });
+    messages.unshift({ role: 'system', content: coordinatorSeat ? GOAL_COORDINATOR_SYSTEM_PREAMBLE : opts.awaitHelpers ? oneRunWords(GOAL_SYSTEM_PREAMBLE) : GOAL_SYSTEM_PREAMBLE });
   }
   // TUI-GOAL-INTERIM-QUIET r2 — 반복이 한 번뿐이면 재주입이 없으니 «마지막 반복» 줄을 첫 turn 앞에 둔다.
   if (maxIterations <= 1) {
@@ -670,7 +693,9 @@ export async function runGoalLoop(
   }
 
   // 종결 선언 도구를 모델 catalog 에 주입. dispatch 는 루프가 가로채 benign ack 를 준다.
-  const updateGoalSpec = buildUpdateGoalToolSpec();
+  // Its contract, its prompts and its tool all say the same: there is no next turn.
+  const words = opts.awaitHelpers ? oneRunWords : (text: string): string => text;
+  const updateGoalSpec = opts.awaitHelpers ? JSON.parse(JSON.stringify(buildUpdateGoalToolSpec()), (_key, value: unknown) => typeof value === 'string' ? oneRunWords(value) : value) as LLMToolSpec : buildUpdateGoalToolSpec();
   const tools: LLMToolSpec[] = [...ctx.tools, updateGoalSpec];
 
   const noProgressLimit = opts.noProgressLimit ?? 2;
@@ -761,7 +786,7 @@ export async function runGoalLoop(
           changedFiles: [],
         });
       } else {
-        publishGoalLifecycle(bus, 'failed', result.stopReason);
+        publishGoalLifecycle(bus, 'failed', [result.stopReason, redactSecretText(result.finalText)].filter(Boolean).join(': '));
       }
     } catch (error) {
       debug.log('goal.loop', 'terminal-lifecycle-publish-failed', {
@@ -795,7 +820,8 @@ export async function runGoalLoop(
     if (lastResult.finalText.trim()) ctx.callbacks?.onGoalInterim?.(lastResult.finalText, iterations);
     const nextIteration = iterations + 1;
     const toolBudget = ctx.maxToolTurns ?? TOOL_LOOP_MAX_TURNS_DEFAULT;
-    const shouldAttachDelegateHint = shouldHintDelegate({
+    // A run without a next turn is not told to hand its work to a helper in the background.
+    const shouldAttachDelegateHint = !opts.awaitHelpers && shouldHintDelegate({
       iteration: nextIteration, maxIterations, toolCallsThisIteration, toolBudget,
       alreadyHinted: delegateHinted,
     });
@@ -812,11 +838,23 @@ export async function runGoalLoop(
     const advice = pendingAdvice;
     pendingAdvice = undefined;
     messages.push({ role: 'user', content: [
-      content,
+      words(content),
       ...(advice ? [advice] : []),
       ...(lastIteration ? [finalIterationNote] : []),
       ...(shouldAttachDelegateHint ? [DELEGATE_HINT] : []),
     ].join('\n') });
+  };
+  /** true = the wait was done here and the next round goes on; false = this run may close as «waiting». */
+  const waitedInPlace = async (): Promise<boolean> => {
+    if (!opts.awaitHelpers || iterations >= maxIterations || ctx.signal.aborted) return false;
+    const startedAt = now();
+    const arrived = await opts.awaitHelpers(ctx.signal);
+    if (ctx.signal.aborted) return false;
+    messages.push(...arrived);
+    debug.log('goal.loop', 'waited-in-place', { sessionId: ctx.sessionId, ...runAttribution, iterations, results: arrived.length, waitedMs: now() - startedAt }, { level: 'info' });
+    blockedStreak = 0;
+    reinject(arrived.length > 0 ? GOAL_CONTINUATION_PROMPT : GOAL_NO_NEXT_TURN_PROMPT);
+    return true;
   };
   // ELN-WAIT-NOT-POLL ③' — read-only 중복 억제 캐시를 골 루프 단위로 상향(TUI-FACT-TOOL-REPEAT 턴 단위 계약 갱신):
   //   같은 읽기 도구+같은 인자의 반복은 iteration 경계를 넘어도 실제 실행 1회로 억제된다(폴링 턴 재생 방지).
@@ -1616,12 +1654,14 @@ export async function runGoalLoop(
     //    아님). 폴링 금지 — 완료 이벤트(캡슐 노크·우편·깨움)가 다음 턴을 연다(OP 진단
     //    DIAG-ELN-OP-COORDINATOR-1122 · «도착했는지 확인하겠습니다» 폴링 원인 ①).
     if (goalUpdate?.status === 'waiting') {
+      if (await waitedInPlace()) continue;
       debug.log('goal.loop', 'waiting', { sessionId: ctx.sessionId, ...runAttribution, iterations, via: 'update_goal' }, { level: 'info' });
       return finish({ finalText: lastResult.finalText, iterations, stopReason: 'waiting', goalComplete: false });
     }
     // ②' ELN-WAIT-NOT-POLL — 이번 반복의 도구 활동이 «살아 있는 백그라운드 자식 peek(AgentOutput
     //    not_ready)» 뿐이면 폴링 대신 waiting 으로 닫는다(대기 선언을 못 한 경우의 자동 길 · 원인 ②).
     if (toolCallsThisIteration > 0 && iterationOnlyLiveChildPeeks) {
+      if (await waitedInPlace()) continue;
       debug.log('goal.loop', 'waiting-auto-close', { sessionId: ctx.sessionId, ...runAttribution, iterations }, { level: 'info' });
       return finish({ finalText: lastResult.finalText, iterations, stopReason: 'waiting', goalComplete: false });
     }
@@ -1696,7 +1736,9 @@ export async function runGoalLoop(
       debug.log('goal.loop', 'blocked-signal', { sessionId: ctx.sessionId, ...runAttribution, iteration: iterations, blockedStreak, via }, { level: 'debug' });
       if (blockedStreak >= 3) {
         debug.log('goal.loop', 'blocked-accepted', { sessionId: ctx.sessionId, ...runAttribution, iterations }, { level: 'warn' });
-        return finish({ finalText: lastBlockedAnswer, iterations, stopReason: 'no_progress', goalComplete: false });
+        // A run without a next turn has only its answer: what blocked it was declared in the tool call, and nobody reads that afterwards.
+        const why = redactSecretText(goalUpdate?.evidence.trim() ?? '');
+        return finish({ finalText: why && !lastBlockedAnswer.includes(why) ? `${lastBlockedAnswer.trimEnd()}\nBLOCKED: ${why}`.trimStart() : lastBlockedAnswer, iterations, stopReason: 'no_progress', goalComplete: false });
       }
       reinject(GOAL_CONTINUATION_PROMPT);
       continue;

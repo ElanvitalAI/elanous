@@ -21,9 +21,11 @@ import { pullBoards } from '../kit/work-pull/index.js';
 import { addItem, listChecklist } from './checklist.js';
 import { flipBoardAfterPublish, nextBoardVersion, readBoardRecord } from './current-board.js';
 import * as features from './feature-store.js';
+import { nextReleaseAfter } from './release-next.js';
 import {
   parseReleaseLineTransitions,
   policyNextReleaseVersion,
+  releasesBehind,
   releaseLineTransitions,
 } from './release-line-policy.js';
 
@@ -35,7 +37,7 @@ afterEach(() => {
 
 describe('RELEASE-LINE-0-4 policy, board flip, archive-0412 board, and 0-4-1 notes path', () => {
   test('shipped release-ops policy transitions 0.3.40 -> 0.4.1 and fails closed on malformed rules', () => {
-    expect(releaseLineTransitions()).toEqual([{ published: '0.3.40', next: '0.4.1' }]);
+    expect(releaseLineTransitions()).toEqual([{ published: '0.3.40', next: '0.4.1' }, { published: '0.4.33', next: '0.5.1' }]);
     expect(policyNextReleaseVersion('0.3.40')).toBe('0.4.1');
     expect(policyNextReleaseVersion('0.4.1')).toBeNull();
 
@@ -44,6 +46,25 @@ describe('RELEASE-LINE-0-4 policy, board flip, archive-0412 board, and 0-4-1 not
       .toThrow('invalid release line transition');
     expect(() => parseReleaseLineTransitions('releaseLine:\n  transitions:\n    - published: "0.3.40"\n      next: "0.4.1"\n    - published: "0.3.40"\n      next: "0.4.2"\n'))
       .toThrow('invalid release line transition');
+  });
+
+  test('January 2027 starts at 0.5.1: after 0.4.33 comes 0.5.1, then 0.5.2', () => {
+    expect(nextReleaseAfter('0.4.33', { schedules: [{ version: '0.4.34' }] })).toEqual({ version: '0.5.1', source: 'policy' });
+    expect(nextReleaseAfter('0.5.1', { schedules: [] })).toEqual({ version: '0.5.2', source: 'patch' });
+    expect(nextBoardVersion('0.4.33')).toBe('0.5.1');
+    expect(releaseNotesPageUrl('0.5.1')).toBe('https://docs.elanous.ai/releases/0-5-1/');
+  });
+
+  test('a declared jump is one release: what was worked on before it counts as the next one', () => {
+    const v = (text: string) => text.split('.').map(Number) as [number, number, number];
+    const behind = (have: string, want: string) => releasesBehind(v(have), v(want));
+    expect(behind('0.4.33', '0.5.1')).toBe(1);
+    expect(behind('0.4.34', '0.5.1')).toBe(0);
+    expect(behind('0.4.34', '0.5.2')).toBe(1);
+    expect(behind('0.4.33', '0.5.2')).toBe(2);
+    expect(behind('0.5.2', '0.4.34')).toBe(-1);
+    expect(behind('0.4.32', '0.4.33')).toBe(1);
+    expect(behind('0.4.34', '0.6.1')).toBeNull();
   });
 
   test('current-board flips 0.3.40 -> 0.4.1 on publish and 0.4.1 release notes URL uses 0-4-1', () => {

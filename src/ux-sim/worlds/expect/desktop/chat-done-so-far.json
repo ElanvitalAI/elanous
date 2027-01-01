@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-DONE-SO-FAR": {
+      "expect": "green",
+      "reason": "When the history of a long task is summarised or held back, the steps that really happened stay as a list beside it: refused steps, steps that only look, secrets and the words of a page are not in it.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

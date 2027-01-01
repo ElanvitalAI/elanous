@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import {
   FirstRunSetup, firstRunPolicy, parseFirstRunPolicy, type SetupConsent, type SetupView,
 } from '../../../../apps/desktop/src/first-run-setup.js';
+import { DesktopMemberFlow, MemberApi, MemberSessionStore } from '../../../../apps/desktop/src/member-api.js';
 import pack from '../../../../graphs/policies/desktop-first-run.yaml';
 import type { SimWorldScenario } from '../types.js';
 
@@ -66,6 +67,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       }
 
       let browsing = Promise.resolve();
+      let signingIn = false;
       let last: SetupView | undefined;
       const bin = join(ctx.universeRoot, 'elanous');
       const setup = new FirstRunSetup({
@@ -94,13 +96,16 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         saveInstaller: () => assert.fail('unexpected install'),
         spawnSignIn: () => assert.fail('unexpected AI sign-in'),
         openInPane: () => assert.fail('unexpected external navigation'),
-        sleep: async () => {}, openApp: url => { calls.push('open ' + url); },
+        sleep: async () => { await new Promise(resolve => setTimeout(resolve, 1)); }, openApp: url => { calls.push('open ' + url); },
       });
       setup.onChange(view => {
         last = view;
         // Both account buttons submit the same affirmative answer in setup.html.
-        if (view.account?.phase === 'ask') queueMicrotask(() => setup.answerAccount(true));
-        if (action === 'cancel' && view.account?.phase === 'signing-in') queueMicrotask(() => setup.answerAccount(false));
+        if (view.account?.phase === 'ask') queueMicrotask(() => setup.answerAccount(!signingIn));
+        if (view.account?.phase === 'signing-in') {
+          signingIn = true;
+          if (action === 'cancel') queueMicrotask(() => setup.answerAccount(false));
+        }
         if (view.vault?.phase === 'create') queueMicrotask(() => setup.answerVault());
         if (view.backup?.phase === 'offer') queueMicrotask(() => setup.answerBackup('no'));
       });
@@ -115,7 +120,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         assert.ok(calls.includes('open http://127.0.0.1:7777'));
         assert.ok(!calls.some(line => line.includes(SESSION)));
         if (action === 'cancel' || action === 'foreign') {
-          assert.equal(steps[0], 'account:skipped');
+          assert.equal(steps[0], 'account:skipped', `${action}: account step`);
           assert.equal(readConsent(), null);
           assert.ok(!calls.some(line => line.startsWith('secret backup')));
           assert.ok(action === 'cancel' ? polls === 1 : polls > 1);
@@ -129,7 +134,64 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
             assert.equal(pages[2], '<h1>Profile: newbie42</h1>');
           }
         }
+      } catch (error) {
+        throw new Error(`${action}: ${String(error).replaceAll('\n', ' ')}`);
       } finally { setup.dispose(); }
+    }
+    // The desktop supplies a real in-app flow before the legacy browser path.
+    {
+      const calls: string[] = [];
+      const store = new MemberSessionStore(join(ctx.universeRoot, 'in-app'), {
+        isEncryptionAvailable: () => false, encryptString: () => Buffer.alloc(0), decryptString: () => '',
+      });
+      const paths = { start: '/v1/members/desktop/start', verify: '/v1/members/desktop/verify', exchange: '/v1/members/desktop/exchange', profile: '/v1/members', handleCheck: '/v1/members/handle/check', handle: '/v1/members/handle', logout: '/v1/members/desktop/logout', webLogout: '/v1/members/logout' };
+      const transport: typeof fetch = Object.assign(async (): Promise<Response> => assert.fail('cancel must not call the member server'), { preconnect: () => {} });
+      let last: SetupView | undefined;
+      let sawAsk = false;
+      const setup = new FirstRunSetup({
+        policy, platform: 'darwin', uid: 501, flow: 'account',
+        detect: async () => ({ state: 'healthy', bin: join(ctx.universeRoot, 'elanous'), baseUrl: APP }),
+        resolveBin: () => join(ctx.universeRoot, 'elanous'), isRegistered: () => true,
+        health: async () => ({ up: true, baseUrl: APP, setupMode: false }),
+        member: {
+          open: () => assert.fail('in-app cancellation must not open the legacy page'),
+          readSession: async () => null,
+          createFlow: changed => new DesktopMemberFlow({
+            api: new MemberApi(API, 1000, paths, policy.member.sessionCookie, transport), store,
+            locale: 'en', deviceLabel: 'sim', timeoutMs: 1000, debounceMs: 1, resendSeconds: 0,
+            codeDigits: 6, handleMinLength: 3, handleMaxLength: 20, randomBytesCount: 32,
+            callbackPath: '/member-return', callbackMinPort: 1024, callbackMaxPort: 65535,
+            privacyVersion: 'privacy-v1', termsVersion: 'terms-v1', privacyUrl: 'https://elanous.ai/privacy', termsUrl: 'https://elanous.ai/terms',
+            openExternal: async () => assert.fail('unexpected external navigation'), openBuiltIn: () => assert.fail('unexpected built-in navigation'),
+            openAuthBuiltIn: () => assert.fail('unexpected auth navigation'), bringToFront: () => {}, online: () => true, changed,
+          }),
+        },
+        readConsent: () => null, writeConsent: () => assert.fail('account flow must not save setup consent'),
+        run: async (_, args) => { calls.push(args.join(' ')); return { code: 0, stdout: '{"ok":true}' }; },
+        httpGet: async () => assert.fail('unexpected download'), saveInstaller: () => assert.fail('unexpected install'),
+        spawnSignIn: () => assert.fail('unexpected AI sign-in'), openInPane: () => assert.fail('unexpected pane'),
+        sleep: async () => {}, openApp: () => {},
+      });
+      setup.onChange(view => {
+        last = view;
+        if (view.account?.desktop?.phase === 'ask' && !sawAsk) {
+          sawAsk = true;
+          queueMicrotask(() => { void setup.answerDesktopMember({ kind: 'later' }); });
+        }
+      });
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          setup.start(),
+          new Promise<never>((_, reject) => { deadline = setTimeout(() => reject(new Error('in-app member flow did not finish')), 3000); }),
+        ]);
+        assert.equal(sawAsk, true, 'real in-app member flow was displayed');
+        assert.equal(last?.finished, true);
+        assert.equal(last?.steps[0]?.status, 'skipped');
+        assert.equal(store.read(), null);
+        assert.ok(!calls.some(line => line === 'secret backup session save --json'));
+        ctx.recorder.event('member.in-app-cancel', { sawAsk, status: last?.steps[0]?.status });
+      } finally { if (deadline) clearTimeout(deadline); setup.dispose(); }
     }
     return { ok: true };
   },

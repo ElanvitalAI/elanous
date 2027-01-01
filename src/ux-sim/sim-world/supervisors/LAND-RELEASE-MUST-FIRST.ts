@@ -124,6 +124,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.equal(JSON.parse(shown[0]!).prs.join(','), '102,101,103');
 
     const queue = fileQueueStore(queueFile, `${queueFile}.lk`);
+    const offlineGithub = {
+      listPrs: async () => [],
+      prNow: async () => ({ head: HEAD, state: 'OPEN' as const, draft: false }),
+      heads: (prs: readonly number[]) => new Map(prs.map((pr) => [pr, HEAD])),
+      head: () => HEAD,
+      view: () => ({ ok: true, stdout: Buffer.from(JSON.stringify({ head: { sha: HEAD }, state: 'open', draft: false, merged_at: null })) }),
+    };
     const setQueue = (text: string) => { writeFileSync(queueFile, text); };
     setQueue('201|p0\n101|stack-parent:#100\n100|\n102|\n103|\n300|\n');
     const rows: Record<string, unknown>[] = [];
@@ -165,7 +172,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         return { ...emptyTrainResult(), status: 'done', landed: [{ pr, head: HEAD, train: 1 }] };
       },
       stop: () => ++ticks > 30 || queue.read().filter((q) => q.pr !== 102).length === 0,
-    }, { wait: (ms) => Bun.sleep(ms) }, undefined, env);
+    }, { wait: (ms) => Bun.sleep(ms) }, offlineGithub, env);
     await serveA;
 
     assert.deepEqual(landed, [100, 300, 103, 201, 101],
@@ -181,7 +188,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         resolve: async (prs) => ({ cars: prs.map((pr) => makeCar(pr, { p0: pr === p0, score: pr === p0 ? 50 : 5 })), skipped: [] }),
         runTrain: async (cars) => { const pr = cars[0]!.pr; order.push(pr); return { ...emptyTrainResult(), status: 'done', landed: [{ pr, head: HEAD, train: 1 }] }; },
         stop: () => ++ticks > 10 || queue.read().length === 0,
-      }, { wait: (ms) => Bun.sleep(ms) }, undefined, env);
+      }, { wait: (ms) => Bun.sleep(ms) }, offlineGithub, env);
       return order;
     };
     // 2. After a restart the list still holds for its own release and ends with it.
@@ -236,7 +243,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         return { ...emptyTrainResult(), status: 'done', landed: [{ pr, head: HEAD, train: 1 }] };
       },
       stop: () => ++turns > 400 || !inFlight,
-    }, { wait: (ms) => Bun.sleep(ms) }, undefined, env);
+    }, { wait: (ms) => Bun.sleep(ms) }, offlineGithub, env);
     assert.deepEqual(beside, [730, 731], 'a blocked window hides neither the listed PR nor the P0 behind it');
 
     // 3. Unreadable ops-values ledger: keeps usual p0-first order and logs train.must-land-unreadable.

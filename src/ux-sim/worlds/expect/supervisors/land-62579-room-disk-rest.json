@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-62579-ROOM-DISK-REST": {
+      "expect": "green",
+      "reason": "The shipped room work-disk supervisor is entered through its rest-remaining alias and preserves its measured placement and cleanup observations.",
+      "greenSince": "2027-01-01"
+    }
+  }
+}

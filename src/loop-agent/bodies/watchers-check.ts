@@ -73,14 +73,34 @@ function ownerOf(name: string, status: WatchStatus, cards: ReadonlySet<string>, 
   return triggers.has(id) || triggers.has(`${id}-agent`) ? '레지스트리가 다시 쏘고 주인 카드' : '레지스트리 미등록 — 주인이 등록할 것';
 }
 
+function expandRetiredNames(retired: ReadonlySet<string>): Set<string> {
+  const out = new Set<string>();
+  for (const id of retired) {
+    out.add(id);
+    const base = id.startsWith('loop:') ? id.slice(5) : id.endsWith('-agent') ? id.slice(0, -6) : id;
+    if (base) {
+      out.add(base);
+      out.add(`${base}-agent`);
+      out.add(`loop:${base}`);
+    }
+  }
+  return out;
+}
+
 export function createBody(_env: BodyEnv, deps: WatchersCheckDeps = liveDeps(_env.stateRoot)): AgentBody {
   const observe = (ctx: { now: Date }): Observation => {
     const beats = deps.beats(); const ids = deps.cardIds();
     if (beats === null || ids === null) return { kpi: null, subjects: [], facts: [beats === null ? 'beats 원장 읽기 실패 → 모름' : 'loop-agent 카드 목록 읽기 실패 → 모름'] };
     const cards = new Set(ids); const triggers = deps.triggerIds();
-    const expected = [...CORE_WATCHERS, ...ids.map(id => `loop:${id}`)];
-    const retired = deps.retiredIds?.() ?? new Set<string>();
-    const rows = watchRows(judgeWatchers(beats, ctx.now, deps.sourceHead, { retired }), expected);
+    const retiredRead = deps.retiredIds?.();
+    if (deps.retiredIds && retiredRead === null) return { kpi: null, subjects: [], facts: ['퇴역 트리거 읽기 실패 → 모름'] };
+    const retired = retiredRead ?? new Set<string>();
+    // retiredTriggerIds returns trigger graph IDs (e.g. `<id>-agent`), while cardIds has `<id>` and beats use `loop:<id>`.
+    const retiredNames = expandRetiredNames(retired);
+    const activeIds = ids.filter(id => !retiredNames.has(id));
+    const expectedCore = CORE_WATCHERS.filter(w => !retiredNames.has(w));
+    const expected = [...expectedCore, ...activeIds.map(id => `loop:${id}`)];
+    const rows = watchRows(judgeWatchers(beats, ctx.now, deps.sourceHead, { retired: retiredNames }), expected);
     const bad = rows.filter(r => r.status !== 'OK');
     const subjects: Subject[] = bad.map(r => ({ id: r.name, kind: `watcher-${r.status.toLowerCase()}`,
       summary: `owner=${_env.card?.supervisor ?? "unassigned"}; action=inspect and repair ${r.name} heartbeat/trigger · ${r.status} · ${r.reason}${r.expected ? '' : ' · (카드 밖 · 24h 안에 살아 있었음)'} · ${ownerOf(r.name, r.status, cards, triggers)}`,
@@ -89,18 +109,21 @@ export function createBody(_env: BodyEnv, deps: WatchersCheckDeps = liveDeps(_en
     const count = (s: WatchStatus) => bad.filter(r => r.status === s).length;
     // TRIGGER-TICK-NONBLOCKING: every trigger's lag is a fact line; a late one (past its timeout · launched > lag_warn_sec after
     // its window) is a subject too — the registry stops it at its timeout, the subject says which trigger made the tick late.
-    const lags = deps.triggerLags?.(ctx.now) ?? null;
-    for (const lag of (lags ?? []).filter(r => r.late)) subjects.push({ id: `trigger:${lag.graphId}`, kind: 'trigger-lag', summary: `owner=${_env.card?.supervisor ?? "unassigned"}; action=repair trigger timeout · 지연 · ${lagText(lag)} · 레지스트리가 타임아웃에 멈추고 주인 카드` });
+    const lagRead = deps.triggerLags?.(ctx.now) ?? null;
+    const lags = lagRead?.filter(r => !retiredNames.has(r.graphId)) ?? null;
+    const late = (lags ?? []).filter(r => r.late);
+    const latest = [...late].sort((a, b) => (b.startedAt ?? '').localeCompare(a.startedAt ?? '')).slice(0, pn('latest_late_firings'));
+    for (const lag of late) subjects.push({ id: `trigger:${lag.graphId}`, kind: 'trigger-lag', summary: `owner=${_env.card?.supervisor ?? "unassigned"}; action=repair trigger timeout · 지연 · ${lagText(lag)} · 레지스트리가 타임아웃에 멈추고 주인 카드` });
     const facts = [
-      `감시 대상 ${rows.length}(카드 ${ids.length} · 핵심 ${CORE_WATCHERS.length}) · 정상 ${rows.length - bad.length}`,
+      `감시 대상 ${rows.length}(카드 ${activeIds.length} · 퇴역 카드 ${ids.length - activeIds.length} · 핵심 ${expectedCore.length}) · 정상 ${rows.length - bad.length}`,
       `결손 ${bad.length}: MISSING ${count('MISSING')} · DEAD ${count('DEAD')} · BROKEN ${count('BROKEN')} · BLIND ${count('BLIND')}`,
       ...(triggers === null ? ['트리거 레지스트리 읽기 실패 → 주인 ?'] : []),
       ...(lags === null ? (deps.triggerLags ? ['트리거 지연 원장 읽기 실패 → 모름'] : [])
-        : [`트리거 지연 ${lags.filter(r => r.late).length}/${lags.length}: ${lags.map(lagText).join(' · ') || '발사 기록 없음'}`]),
+        : [`트리거 지연 ${late.length}/${lags.length}: ${latest.map(lagText).join(' · ') || '발사 기록 없음'}`]),
     ];
     const patterns = bad.filter(r => r.status === 'DEAD').map(r => ({ key: `dead:${r.name}`,
       lesson: `${r.name} 가 일주일에 3번 DEAD 가 됐다 — 레지스트리가 다시 쏴도 멈춘다. 그 루프의 트리거(조건·cron)나 몸의 예외를 주인이 먼저 본다.` }));
-    return { kpi: bad.length + (lags ?? []).filter(r => r.late).length, subjects, facts, patterns };
+    return { kpi: deps.triggerLags && lags === null ? null : bad.length, subjects, facts, patterns };
   };
   // the roll-up acts on nothing: the registry refires, the outside clock wakes the registry tick, the runtime ladder cards OP
   const plan: AgentBody['plan'] = () => [];

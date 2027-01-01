@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: PAST-DECISION-IS-NO-OPEN-ONE
+    module: src/ux-sim/sim-world/fleet/past-decision-is-no-open-one.ts

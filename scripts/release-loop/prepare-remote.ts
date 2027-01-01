@@ -10,7 +10,7 @@
 // Q: how does prepare run off the HQ by default, never silently back on it?
 // A: this script — the WHOLE prepare runs on the first ledger host whose agent mirror holds the cut (freshness check: the
 //    commit, fetching release/<v> once if missing), the prepared dir comes back (rsync · e2e scratch left behind) with its
-//    manifest re-pointed to the local paths, and the critpath that follows sees «already prepared». Remote infrastructure exhausted → alarm and prepare on HQ. Build failures remain hard stops.
+//    manifest re-pointed to the local paths, and the critpath that follows sees «already prepared». Remote infrastructure exhausted → alarm and prepare on HQ. Failed builds are retained across retries; exhaustion or repeated errors stops.
 //
 // 세 얼굴: 관측 = 호스트별 시도 줄(PREPARE_REMOTE host=… outcome=…) / 판단 근거 = 원장 호스트 순서 ⊕ 미러에 컷이 있나 /
 //          수복과 인계 = 다음 호스트 → 인프라 소진 시 OP 경보 후 HQ 실행.
@@ -54,12 +54,14 @@ export function remotePrepareScript(o: { mirror: string; sha: string; version: s
     ...(o.leakHomeUser && /^[A-Za-z0-9._-]+$/u.test(o.leakHomeUser) ? [`export ELANOUS_LEAK_HOME_USER=${q(o.leakHomeUser)}`] : []),
     ...(o.redactionsB64 ? [`(umask 077; printf '%s' ${q(o.redactionsB64)} | base64 --decode > "$D/export-redactions.tsv")`, 'export ELANOUS_EXPORT_REDACTIONS="$D/export-redactions.tsv"'] : []),
     'set -o pipefail',
+    'exec 3>&2',
     '{',
     'git -C "$M" worktree add -q --detach "$D/src" "$S"',
     // SERVER-BUN-PIN: this host may run a newer Bun than customers get. The package is made with the customers' one.
-    `cd "$D/src"; b=${keptBunShellDir('$(tr -d "[:space:]" < .bun-version)')}; [`
-      + ' ! -x "$b/bun" ] || export PATH="$b:$PATH"; echo "PREPARE_REMOTE_BUN=$(bun --version)"',
-    'bun install --frozen-lockfile >/dev/null',
+    `cd "$D/src"; if [ -f .bun-version ]; then b=${keptBunShellDir('$(tr -d "[:space:]" < .bun-version)')}; [`
+      + ' ! -x "$b/bun" ] || export PATH="$b:$PATH"; echo "PREPARE_REMOTE_BUN=$(bun --version)"; fi',
+    'bun install --frozen-lockfile',
+    'echo PREPARE_REMOTE_BUILD_STARTED=1 >&3',
     'bun bin/elanous.mjs release prepare --version "$V" --source "$S" --out "$D/prep"',
     'test -s "$D/prep/release.json"',
     '} 2>&1 | tee "$D/full.log"',
@@ -75,7 +77,22 @@ export function relocateManifest(dir: string, out: string): void {
 }
 
 export interface Attempt { host: string; outcome: 'ok' | 'push-failed' | 'infra-failed' | 'mirror-stale' | 'prepare-failed' | 'pull-failed'; detail: string }
-export interface PrepareRemoteResult { ok: boolean; host?: string; attempts: Attempt[]; skipped?: string }
+export interface PrepareRemoteResult { ok: boolean; host?: string; attempts: Attempt[]; skipped?: string; failedBuilds?: Attempt[] }
+
+/** Output consumed by the release graph; failed attempts must not be reported as recovery. */
+export function formatPrepareRemoteResult(result: PrepareRemoteResult): string {
+  const recovery = result.ok && result.failedBuilds?.length
+    ? `PREPARE_REMOTE_RECOVERED=${JSON.stringify({ host: result.host, failedBuilds: result.failedBuilds })}\n`
+    : '';
+  return `${JSON.stringify(result)}\n${recovery}`;
+}
+
+// Normalize only volatile build-location and timing fields, not diagnostic numbers (e.g. TS codes).
+function buildErrorKey(line: string): string {
+  return line.replace(/(?:[A-Za-z]:)?\/[^\s:()]*\/elanous-prepare-[^\s/():]+/gu, '<work>')
+    .replace(/\b\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?\b/gu, '<time>')
+    .replace(/\b\d+(?:\.\d+)?\s*ms\b/giu, '<duration>');
+}
 
 /** The host mirror as a push target (`host:path` · a ~/ path is relative to the remote home). */
 export const mirrorTarget = (host: string, mirror: string): string => `${host}:${mirror.startsWith('~/') ? mirror.slice(2) : mirror}`;
@@ -89,6 +106,8 @@ export function prepareRemote(o: { version: string; sha: string; out: string; ho
   }
   const attempts: Attempt[] = [];
   const errors = new Set<string>();
+  const buildErrors = new Map<string, string>();
+  const failedBuilds: Attempt[] = [];
   const script = remotePrepareScript({ mirror: o.mirror, sha: o.sha, version: o.version, leakHomeUser: process.env.ELANOUS_LEAK_HOME_USER?.trim() || hqUser(), ...(o.redactions ? { redactionsB64: Buffer.from(o.redactions).toString('base64') } : {}) });
   for (const host of o.hosts) {
     // freshness: the host mirror has no forge access (0.4.10: «correct access rights» on two gate hosts) — the HQ pushes the cut as a
@@ -126,10 +145,30 @@ export function prepareRemote(o: { version: string; sha: string; out: string; ho
       attempts.push({ host, outcome, detail });
       log(`PREPARE_REMOTE host=${host} outcome=${outcome} ${detail}`);
       cleanup();
-      // Compare only actual pulled prepare logs, never transport transcripts or host resource failures.
       const file = / · log=(.+)$/u.exec(detail)?.[1];
+      const contents = !infra && file ? readFileSync(file, 'utf8') : '';
+      // The marker uses the original stderr; stdout contains untrusted install/build output.
+      // A158 first-run health happens after the build and can be host-specific.
+      if (!infra && /^PREPARE_REMOTE_BUILD_STARTED=1\r?$/mu.test(r.stderr)
+          && !/A158 Nexus: [^\r\n]+/u.test(contents)) {
+        failedBuilds.push({ host, outcome, detail });
+        if (file && !/no space left on device|disk full|connection (?:lost|closed|reset)/iu.test(contents)) {
+          const line = contents.split(/\r?\n/u).find(l => /\berror\b/iu.test(l) || /\(fail\)\s+\S/iu.test(l))?.trim();
+          if (line) {
+            const key = buildErrorKey(line);
+            const first = buildErrors.get(key);
+            if (first && first !== host) {
+              const reason = `same build error on ${first} and ${host}: ${line}`;
+              attempts[attempts.length - 1]!.detail = `${reason} · ${detail}`;
+              log(`PREPARE_REMOTE ${reason}`);
+              return { ok: false, attempts, failedBuilds };
+            }
+            if (!first) buildErrors.set(key, host);
+          }
+        }
+        continue;
+      }
       if (!infra && file) {
-        const contents = readFileSync(file, 'utf8');
         const line = contents.split(/\r?\n/u).find(l => /\berror\b/iu.test(l))?.trim();
         if (line && !/no space left on device|disk full|connection (?:lost|closed|reset)/iu.test(contents)) {
           if (errors.has(line)) {
@@ -154,7 +193,7 @@ export function prepareRemote(o: { version: string; sha: string; out: string; ho
     renameSync(incoming, o.out);
     cleanup();
     attempts.push({ host, outcome: 'ok', detail: prepDir }); log(`PREPARE_REMOTE host=${host} outcome=ok`);
-    return { ok: true, host, attempts };
+    return { ok: true, host, attempts, ...(failedBuilds.length ? { failedBuilds } : {}) };
   }
   // A failed build on the cut is not evidence that the infrastructure was exhausted.
   if (attempts.some(a => a.outcome === 'prepare-failed')) return { ok: false, attempts };
@@ -179,7 +218,7 @@ if (import.meta.main) {
     const table = process.env.ELANOUS_EXPORT_REDACTIONS?.trim() || join(homedir(), '.elanous', 'export-redactions.tsv');
     const r = prepareRemote({ version, sha, out, hosts, mirror: arg('mirror') ?? GATE_REMOTE_DEFAULTS.mirror, repo: arg('repo') ?? process.cwd(),
       redactions: existsSync(table) ? readFileSync(table, 'utf8') : null });
-    process.stdout.write(`${JSON.stringify(r)}\n`);
+    process.stdout.write(formatPrepareRemoteResult(r));
     if (!r.ok) process.stderr.write(`prepare-remote: prepare failed (${r.attempts.map(a => `${a.host}:${a.outcome}`).join(' · ')}) (RELEASE-HEAVY-STEPS-REMOTE)\n`);
     process.exit(r.ok ? 0 : 1);
   } catch (e) { process.stderr.write(`prepare-remote: ${e instanceof Error ? e.message : String(e)}\n`); process.exit(1); }

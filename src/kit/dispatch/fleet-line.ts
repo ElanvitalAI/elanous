@@ -100,17 +100,18 @@ export interface LineSkip { id: string; code: string; until: string }
 /** Who stands in front, out of the goals that may be placed now (`waiting`, in the conductor's own order). `known` says what a named goal is when it
  *  is not among them: running, done, held or unknown. Pure. */
 export function lineFront(line: FleetLine, waiting: readonly LineGoal[], o: { now: Date; board: string | undefined; frontRules: readonly string[]; frontMax: number; known: (id: string) => string | null; /** kinds of the goals that run on a seat the rule gave them */ running?: readonly string[]; skips?: Readonly<Record<string, LineSkip>> }): LineFrontPick {
-  const byId = new Map(waiting.map(g => [g.id, g])), named: string[] = [], dropped: LineFrontPick['dropped'] = [];
+  const byId = new Map(waiting.map(g => [g.id, g])), named: string[] = [], dropped: LineFrontPick['dropped'] = [], skipped: LineSkip[] = [];
   for (const f of line.front) {
     if (named.includes(f.id) || dropped.some(x => x.id === f.id)) continue;   // the same goal twice counts once
     if (!o.frontRules.includes(f.rule)) { dropped.push({ id: f.id, why: `rule ${f.rule} is not in the policy` }); continue; }
     // A last-good line can outlive DSP, but each named place still has its own deadline.
     if (f.until && Date.parse(f.until) <= o.now.getTime()) { dropped.push({ id: f.id, why: 'its front place ended' }); continue; }
     if (!byId.has(f.id)) { dropped.push({ id: f.id, why: o.known(f.id) ?? 'no such goal' }); continue; }
+    // A freshly named goal is answered even while its automatic rule place is skipped.
     if (named.length >= o.frontMax) { dropped.push({ id: f.id, why: `more than ${o.frontMax} named goals` }); continue; }
     named.push(f.id);
   }
-  const rule = line.rules.find(r => r.rule === BOARD_P0), ruled: string[] = [], skipped: LineSkip[] = [];
+  const rule = line.rules.find(r => r.rule === BOARD_P0), ruled: string[] = [];
   if (rule && o.board) {
     const unblocks = (g: LineGoal): number => Number(!rule.unblocks.includes(g.kind));
     const all = waiting.filter(g => g.priority === 'P0' && g.version === o.board && !named.includes(g.id))
@@ -167,7 +168,22 @@ export function writeDspFleetLine(stateRoot: string, now: Date, add: ReadonlyArr
   const home = join(stateRoot, 'loop-agents', 'dsp'), p = loadFleetLinePolicy(resolve(import.meta.dir, '../../..'), stateRoot), answer = readFleetAnswer(join(stateRoot, 'loop-agents', 'fleet-conductor'));
   // URGENT-IS-A-RULE-NOT-AN-ASK: the marks left for DSP. Whose mark counts is the policy's word; a mark places nothing by itself.
   const urgent = urgentFront(readUrgentMarks(home), p, now, answer);
-  writeFleetLine(home, nextFleetLine(readFleetLineFile(home), p, now, [...urgent.add, ...add], answer));
+  // A TC prescription is a request to DSP, not an assignment. Only name an
+  // already verified goal for the same board; the normal fleet admission,
+  // contract checks and placement gates remain responsible for the work.
+  const requested: Array<{ id: string; rule: string; why: string }> = [];
+  try {
+    const { owedRx, rxUnitOf } = require('../elan-organ/rx-actor.js') as typeof import('../elan-organ/rx-actor.js');
+    const { readConductorLedger } = require('../fleet-conductor/ledger-file.js') as typeof import('../fleet-conductor/ledger-file.js');
+    const ledger = readConductorLedger(join(stateRoot, 'loop-agents', 'fleet-conductor', 'ledger.json'));
+    for (const rx of owedRx(stateRoot, 'DSP', ['tc']).rows) {
+      const unit = rxUnitOf(rx.id);
+      const goal = unit && ledger.goals?.[unit.cell];
+      if (unit && goal && goal.status === 'verified' && goal.version === unit.board)
+        requested.push({ id: unit.cell, rule: 'relay', why: `TC front red ${unit.cell}@${unit.board}` });
+    }
+  } catch { /* no readable fleet ledger: leave the request for the next DSP tick */ }
+  writeFleetLine(home, nextFleetLine(readFleetLineFile(home), p, now, [...urgent.add, ...add, ...requested], answer));
   settleUrgentMarks(urgent);
   return { urgent: urgent.add.length, refused: urgent.refused.map(x => `${x.id}: ${x.why}`) };
 }

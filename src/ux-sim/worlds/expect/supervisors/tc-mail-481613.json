@@ -3,8 +3,8 @@
   "entries": {
     "supervisors/TC-MAIL-481613": {
       "expect": "green",
-      "reason": "Actual local dual-engine receipts unlock the synthetic judge tick without impersonating the historical PR head.",
-      "greenSince": "2026-12-24 TC-MAIL-481613"
+      "reason": "Five measured legacy and graph receipts from PR #48487's pinned head are accepted by the next real judge tick; missing receipts are refused without mutation.",
+      "greenSince": "2026-12-28 TC-MAIL-481613"
     }
   }
 }

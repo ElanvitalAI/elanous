@@ -1,0 +1,17 @@
+id: word.fill-many
+title: Fill letters from an Excel list
+kind: change
+response: envelope
+plan: true
+input:
+  type: object
+  required: [template, list, sheet, outputDir, pattern]
+  properties:
+    template: { type: string }
+    list: { type: string }
+    sheet: { type: string }
+    outputDir: { type: string }
+    pattern: { type: string }
+    approvedHash: { type: string }
+run:
+  ts: src/win-actions/word-fill-many.ts

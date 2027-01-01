@@ -18,12 +18,17 @@ const CENSUS: Record<string, { calls: number; origin: string; carrier: RegExp }>
   'src/boot/daemon-prompt-turn.ts': { calls: 1, origin: 'daemon request.source (input_source)', carrier: /coreTurnOriginOfInputSource\(request\.source\?\.kind\)/ },
   'src/acp/core-turn-bridge.ts': { calls: 1, origin: 'ACP _meta.input_source', carrier: /coreTurnOriginOfInputSource\(readInputSourceMeta\(turnCtx\.promptMeta/ },
   'src/acp/multi-llm-bridge.ts': { calls: 1, origin: 'ACP _meta.input_source', carrier: /coreTurnOriginOfInputSource\(readInputSourceMeta\(turnCtx\.promptMeta/ },
+  'src/actions/run.ts': { calls: 1, origin: 'machine (one-shot text transform action)', carrier: /turnOrigin: 'machine'/ },
   'src/autopilot/elanous-builtin-runner.ts': { calls: 1, origin: 'machine (autopilot drives its own turns)', carrier: /turnOrigin: 'machine'/ },
-  'src/core-turn/run-core-turn.ts': { calls: 1, origin: 'inherits ctx (ordinaryCtx = { ...ctx })', carrier: /const ordinaryCtx = \{\s*\.\.\.ctx,/ },
+  'src/core-turn/run-core-turn.ts': { calls: 2, origin: 'inherits ctx (ordinaryCtx = { ...ctx } · the answer that begins beside the decision: EARLY_ANSWER)',
+    carrier: /beginEarlyAnswer\(ctx, streamLLMWithTools, \(held, stream\) => runCoreTurn\(held, [\s\S]*const ordinaryCtx = \{\s*\.\.\.ctx,/ },
 };
 const SIM_PREFIX = 'src/ux-sim/';
 /** run-goal-loop calls the core turn as `opts.runTurn ?? runCoreTurn` with the caller's ctx spread — origin inherited. */
 const GOAL_LOOP = { file: 'src/core-turn/run-goal-loop.ts', carrier: /const runTurn = opts\.runTurn \?\? runCoreTurn;/ };
+
+/** The early answer runs the core turn with the caller's ctx spread — origin inherited. */
+const EARLY_ANSWER = { file: 'src/core-turn/early-answer.ts', carrier: /const held: CoreTurnContext = \{\s*\.\.\.ctx,/ };
 
 /** TUI startChatTurn(…) call sites → origin. The 2-argument ones open a mail-notice turn: the notice head is on the text. */
 const TUI_START_CHAT_TURN: Record<string, Array<{ needle: RegExp; origin: string }>> = {
@@ -67,6 +72,7 @@ test('every production runCoreTurn caller is in the census and carries its origi
     console.log(`[route-pin-census] ${file} → ${c.origin}`);
   }
   expect(GOAL_LOOP.carrier.test(readFileSync(join(ROOT, GOAL_LOOP.file), 'utf8'))).toBe(true);
+  expect(EARLY_ANSWER.carrier.test(readFileSync(join(ROOT, EARLY_ANSWER.file), 'utf8'))).toBe(true);
 });
 
 test('every TUI startChatTurn call site is in the census with its origin (new call site → RED)', () => {

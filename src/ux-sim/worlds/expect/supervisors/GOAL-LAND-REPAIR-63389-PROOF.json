@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63389-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30 draining host refusal",
+      "reason": "The real sanity tick records the refusal, continues to the other host and avoids an immediate retry; removing the repair replays the retry."
+    }
+  }
+}

@@ -19,7 +19,12 @@ test('rejects a 74-row contract when one row has no passing proof', () => {
     ...Array.from({ length: 73 }, (_, index) => `test:test/synthetic-${index + 1}.test.ts`),
     'sim:supervisors/SYNTHETIC',
   ]);
-  const evidence = { passedProofs, reviewCoreClear: true, securityClear: true };
+  const evidence = {
+    passedProofs,
+    passedSceneRows: new Set(['E1', 'U1']),
+    reviewCoreClear: true,
+    securityClear: true,
+  };
   expect(settledFromContract(contract, evidence)).toEqual({ settled: false, missing: ['core'], next: 'Complete core' });
   expect(settlementGaps(contract, evidence, 'core')).toEqual(['C74 test test/synthetic-74.test.ts']);
   passedProofs.add('test:test/synthetic-74.test.ts');

@@ -42,6 +42,28 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
           restored?.per_seat_micros !== 1_000_000 || restored.budget_micros !== 5_000_000 ||
           JSON.stringify(history) !== '[[1000000,5000000,2000000,6000000],[2000000,6000000,1000000,5000000]]')
         return simWorldFailure('Expected exactly two reciprocal ledger entries and restored limits', `eln ${undoArgs}\n${undo.stderr}`);
+      // Exercise the documented option form separately; leave the positional/undo checks above intact.
+      const optionSeat = store.redeem(store.share(grant.id, 1, null).code, 'option-device', 'Bob');
+      if (!optionSeat.ok) return simWorldFailure('Option-form seat redemption failed', optionSeat.refusal);
+      const optionBefore = store.admitRun(optionSeat.token, job);
+      if (optionBefore.ok || optionBefore.refusal !== 'seat-cap-reached')
+        return simWorldFailure('Expected option-form seat to be refused by the old cap', JSON.stringify(optionBefore));
+      const optionResult = await set('--per-seat', '3', '--budget', '7');
+      const optionRow = store.grant(grant.id);
+      const optionHistory = store.db.query('SELECT old_per_seat, old_budget, new_per_seat, new_budget FROM compute_grant_limit_changes ORDER BY rowid').values();
+      if (optionResult.exitCode !== 0 || optionRow?.per_seat_micros !== 3_000_000 || optionRow.budget_micros !== 7_000_000 ||
+          JSON.stringify(optionHistory) !== '[[1000000,5000000,2000000,6000000],[2000000,6000000,1000000,5000000],[1000000,5000000,3000000,7000000]]')
+        return simWorldFailure('Expected option-form $3/$7 persisted limits and ledger row', `observed exit=${optionResult.exitCode}, limits=${JSON.stringify(optionRow)}, history=${JSON.stringify(optionHistory)}, stderr=${optionResult.stderr}`);
+      const optionAfter = store.admitRun(optionSeat.token, job);
+      if (!optionAfter.ok) return simWorldFailure('Expected option-form change to admit the previously refused job (not shadow mode)', `observed ${JSON.stringify(optionAfter)}`);
+      const optionUndoArgs = optionResult.stdout.match(/^Undo: eln (grant seat-limit set \S+ --per-seat \S+ --budget \S+)$/m)?.[1];
+      if (!optionUndoArgs) return simWorldFailure('Expected option-form undo command', `observed ${optionResult.stdout}`);
+      const optionUndo = await runCli(optionUndoArgs.split(' '));
+      const optionRestored = store.grant(grant.id);
+      const finalHistory = store.db.query('SELECT old_per_seat, old_budget, new_per_seat, new_budget FROM compute_grant_limit_changes ORDER BY rowid').values();
+      if (optionUndo.exitCode !== 0 || optionRestored?.per_seat_micros !== 1_000_000 || optionRestored.budget_micros !== 5_000_000 ||
+          JSON.stringify(finalHistory) !== '[[1000000,5000000,2000000,6000000],[2000000,6000000,1000000,5000000],[1000000,5000000,3000000,7000000],[3000000,7000000,1000000,5000000]]')
+        return simWorldFailure('Expected option-form undo to restore $1/$5 and append reciprocal ledger row', `observed exit=${optionUndo.exitCode}, limits=${JSON.stringify(optionRestored)}, history=${JSON.stringify(finalHistory)}, stderr=${optionUndo.stderr}`);
       ctx.recorder.event('simkit.metric', { tasks: 2, completed: 2 });
       return { ok: true };
     } finally { store.close(); }

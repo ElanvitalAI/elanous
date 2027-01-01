@@ -1,0 +1,3 @@
+keys:
+  # The Mac that compiles the screen-control helper after each change. A policy file = the Mac of that check. Empty = off.
+  mac-helper-check.yaml#host: { type: string, owner: OP, reach: headquarters }

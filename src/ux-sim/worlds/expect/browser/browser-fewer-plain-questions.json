@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "browser/BROWSER-FEWER-PLAIN-QUESTIONS": {
+      "expect": "green",
+      "reason": "One yes for a site covers opening, reading and choosing there in this job; private text, sending and deleting still ask, and the card is one plain sentence.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

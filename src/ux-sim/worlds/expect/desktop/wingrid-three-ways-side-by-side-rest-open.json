@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINGRID-THREE-WAYS-SIDE-BY-SIDE-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Comparison and midway stop restore the copies; failed start and card closure do not transfer a file."
+    }
+  }
+}

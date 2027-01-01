@@ -26,7 +26,7 @@ export interface BodyRecordFacts {
   /** core finding count of the PR's first completed review · null = unread or unreviewed */ readonly firstReviewCoreCount?: (pr: number) => number | null }
 
 const DONE = new Set(['pr', 'closed-with-evidence']);
-const NOTHING = new Set(['no-change', 'verified-elsewhere']);
+const NOTHING = new Set(['no-change', 'verified-elsewhere', 'product-finding', 'past-promise']);
 // The host had no usable tree, or our own check turned the run away (12-22: 38 of 65 agy «failures» were these two).
 const ENVIRONMENT = new Set(['environment', 'worktree', 'preflight']);
 function resultOf(o: GoalOutcome, batchState: string, f: BodyRecordFacts): RunResult {

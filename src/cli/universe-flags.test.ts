@@ -63,3 +63,70 @@ test.each(cases)('fleet implement CLI boot: $name', ({ expected, env, extra, mis
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('fleet child keeps an absent brain fake despite an explicit real flag', () => {
+  const home = mkdtempSync(join(tmpdir(), 'capsule-universe-flags-real-'));
+  const capsule = join(home, '.elanous-test');
+  mkdirSync(capsule, { recursive: true });
+  const savedArgv = process.argv;
+  const savedEnv = process.env;
+  const savedConfigDir = getElanousConfigDirOverride();
+  const savedConfigSource = getElanousConfigDirOverrideSource();
+  const savedTestRoot = getTestStateRoot();
+  try {
+    process.argv = [process.execPath, 'agent', '--config-dir', capsule, '--real-llm'];
+    process.env = {
+      HOME: home, NODE_ENV: 'test', ELANOUS_HARNESS_ENTRANCE: 'fleet-child-harness',
+      ELANOUS_STATE_DIR_SOURCE: 'derived', ELANOUS_STATE_DIR: capsule,
+      ELANOUS_LLM_MODEL: undefined, ELANOUS_BRAIN_RELAY_URL: undefined,
+    };
+    resetElanousConfigDir();
+    setTestStateRoot(null);
+    applyCliUniverseFlags();
+    expect(process.env.ELANOUS_LLM_MODE).toBe('fake');
+  } finally {
+    process.argv = savedArgv;
+    process.env = savedEnv;
+    setTestStateRoot(savedTestRoot ?? null);
+    if (savedConfigDir === undefined) resetElanousConfigDir();
+    else setElanousConfigDir(savedConfigDir, savedConfigSource);
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('only the isolated birthday scene bypasses the inherited production dispatch guard', () => {
+  const home = mkdtempSync(join(tmpdir(), 'birthday-universe-'));
+  const savedArgv = process.argv, savedEnv = process.env;
+  const savedConfigDir = getElanousConfigDirOverride(), savedConfigSource = getElanousConfigDirOverrideSource();
+  const savedTestRoot = getTestStateRoot();
+  const scene = 'SIX-WAYS-ASKED-GRANDMOTHER-IS-SEVENTY';
+  const command = ['sim', 'world', 'run', 'fleet', '--seed', '1'];
+  const cases = [
+    { args: [`--test=${home}`, ...command, '--only', scene], allowed: true },
+    { args: ['--test-state-dir', home, ...command, `--only=${scene}`], allowed: true },
+    { args: [`--test=${home}`, ...command, '--only', scene, '--real-llm'], allowed: true },
+    { args: [`--test=${home}`, ...command, '--only', scene, '--test-live-llm'], allowed: false },
+    { args: [`--test=${home}`, ...command, '--only', scene, '--only', 'OTHER'], allowed: false },
+    { args: [`--test=${home}`, ...command, '--', '--only', scene], allowed: false },
+    { args: [`--test=${home}`, ...command, '--only', 'OTHER'], allowed: false },
+    { args: [`--test=${home}`, 'dev', '--help'], allowed: false },
+    { args: ['--config-dir', home, ...command, '--only', scene, '--fake-llm'], allowed: false },
+  ];
+  try {
+    for (const { args, allowed } of cases) {
+      resetElanousConfigDir(); setTestStateRoot(null);
+      process.argv = [process.execPath, 'elanous', ...args];
+      process.env = { HOME: home, NODE_ENV: 'test', ELANOUS_CAPSULE_PROD_DISPATCH: '1',
+        ELANOUS_LLM_MODEL: 'hq:agy', ELANOUS_BRAIN_RELAY_URL: 'http://relay.invalid:1' };
+      if (allowed) {
+        expect(() => applyCliUniverseFlags()).not.toThrow();
+        expect(process.env.ELANOUS_LLM_MODE).toBe('fake');
+        expect(process.env.ELANOUS_CAPSULE_PROD_DISPATCH).toBe('1');
+      } else expect(() => applyCliUniverseFlags()).toThrow(/production capsule refused/);
+    }
+  } finally {
+    process.argv = savedArgv; process.env = savedEnv; setTestStateRoot(savedTestRoot ?? null);
+    if (savedConfigDir === undefined) resetElanousConfigDir(); else setElanousConfigDir(savedConfigDir, savedConfigSource);
+    rmSync(home, { recursive: true, force: true });
+  }
+});

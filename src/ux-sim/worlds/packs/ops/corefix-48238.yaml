@@ -1,0 +1,5 @@
+schema: 1
+world: ops
+scenarios:
+  - id: COREFIX-48238
+    module: src/ux-sim/sim-world/ops/corefix-48238.ts

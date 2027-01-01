@@ -48,6 +48,8 @@ export async function scheduledStoryboard(options: {
         const session = openScheduledEpisodeLedger(folder, basename(folder), shot.id, options.limit);
         const budget = session.budget;
         session.release();
+        // Credits are not in the money limit, and nobody is here to say yes to them: this shot stays a still, the others go on.
+        if (shot.pick.source === 'subscription' && shot.pick.est_credits !== 0) break;
         const estimate = shot.pick.source === 'subscription' ? 0 : shot.pick.est_usd;
         if (!budget || budget.spent >= budget.limit || typeof estimate !== 'number' || !Number.isFinite(estimate)
           || estimate < 0 || budget.spent + estimate > budget.limit) { stopPaid = true; break; }

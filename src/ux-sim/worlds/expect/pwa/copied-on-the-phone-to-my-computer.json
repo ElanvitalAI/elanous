@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/COPIED-ON-THE-PHONE-TO-MY-COMPUTER": {
+      "expect": "green",
+      "reason": "The shipped phone page sends a link only on a press, refuses secrets and explains a denied paste.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

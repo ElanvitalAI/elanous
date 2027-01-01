@@ -21,6 +21,8 @@ const rec = (scenario: string, engine: 'legacy' | 'graph', seed: number) => ({ w
 const on = (head: string) => [1, 2, 3, 4, 5].map(seed => ({ runId: `40700-${head.slice(0, 12)}-s${seed}-JB-CRIT-EMPTY`, summary: { scenarios: [rec('JB-CRIT-EMPTY', 'legacy', seed), rec('JB-CRIT-EMPTY', 'graph', seed)] } })) as never;
 const index = new Map([['JB-CRIT-EMPTY', 'supervisors']]);
 const prs = [{ pr: 40700, head: H, scenes: [] }];
+/** Every head carries the scene as it stands here: a scene is read before a run of it counts. */
+const sourceAt = (_head: string, path: string) => readFileSync(path, 'utf8');
 
 describe('receipt name parts (pr-binding kit)', () => {
   test('pr · head12 from «<pr>-<head12>…» · anything else null', () => {
@@ -34,14 +36,14 @@ describe('receipt name parts (pr-binding kit)', () => {
 
 describe('carry binding (sim-evidence kit)', () => {
   test('older head + carries ok → met, the note names the head it came from', () => {
-    const r = assessSimEvidence({ cellId: 'C', criterion: 'JB-CRIT-EMPTY green', e4Line: null, prs }, { summaries: on(O), index, carries: () => ({ ok: true }) });
+    const r = assessSimEvidence({ cellId: 'C', criterion: 'JB-CRIT-EMPTY green', e4Line: null, prs }, { summaries: on(O), index, sourceAt, carries: () => ({ ok: true }) });
     expect(r.need).toBe('met');
     expect(r.need === 'met' && r.note).toBe('sim JB-CRIT-EMPTY 시드 5·graph+legacy·regression 0 (승계 ← cdcdcdcdcdcd · PR 고유 변경 동일)');
   });
   test('older head + carries refused → missing, the reason is named · no carry port → plain missing', () => {
-    const r = assessSimEvidence({ cellId: 'C', criterion: 'JB-CRIT-EMPTY green', e4Line: null, prs }, { summaries: on(O), index, carries: () => ({ ok: false, reason: 'PR-own change differs' }) });
+    const r = assessSimEvidence({ cellId: 'C', criterion: 'JB-CRIT-EMPTY green', e4Line: null, prs }, { summaries: on(O), index, sourceAt, carries: () => ({ ok: false, reason: 'PR-own change differs' }) });
     expect(r.need === 'missing' && r.why).toBe('시뮬 영수 미충족 — 장면 JB-CRIT-EMPTY 영수 없음(같은 PR head 의 sim world summary · 옛 head cdcdcdcdcdcd 영수 승계 불가 — PR-own change differs)');
-    const n = assessSimEvidence({ cellId: 'C', criterion: 'JB-CRIT-EMPTY green', e4Line: null, prs }, { summaries: on(O), index });
+    const n = assessSimEvidence({ cellId: 'C', criterion: 'JB-CRIT-EMPTY green', e4Line: null, prs }, { summaries: on(O), index, sourceAt });
     expect(n.need === 'missing' && n.why).toBe('시뮬 영수 미충족 — 장면 JB-CRIT-EMPTY 영수 없음(같은 PR head 의 sim world summary)');
     expect(n.need === 'missing' && n.request).toBe(`eln --test sim world run supervisors --seed 1..5 --engine both --only JB-CRIT-EMPTY --run-id 40700-${H.slice(0, 12)}-s1..5-JB-CRIT-EMPTY`);
   });

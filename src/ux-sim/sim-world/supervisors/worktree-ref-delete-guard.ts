@@ -87,7 +87,7 @@ export function runWorktreeRefDeleteGuard(home: string) {
 }
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
-  id: 'WORKTREE-REF-DELETE-GUARD',
+  id: 'WORKTREE-REF-DELETE-GUARD-SUPERVISORS',
   title: 'A case-folded copy of a checked-out branch is never deleted by ref cleanup (APFS: op/x ≡ OP/x)',
   async run(ctx) {
     const r = runWorktreeRefDeleteGuard(join(ctx.universeRoot, 'worktree-ref-delete-guard'));

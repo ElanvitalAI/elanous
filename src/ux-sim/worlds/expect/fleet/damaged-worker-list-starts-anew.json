@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/DAMAGED-WORKER-LIST-STARTS-ANEW": {
+      "expect": "green",
+      "reason": "A damaged worker list is put aside and starts empty in place, under its locks.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

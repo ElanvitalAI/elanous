@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/A-LATE-ANSWER-STILL-COUNTS-REST-OPEN": {
+      "expect": "green",
+      "reason": "Partial: closed callback returns an explicit refusal; restart persistence remains open.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

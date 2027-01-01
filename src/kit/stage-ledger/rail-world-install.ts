@@ -5,12 +5,14 @@
 // worldInstallVerdict · RAIL-INSTALL-FAIL-NO-REASON).
 import { PWA_BUILD_MARKER, readPwaBuildMarkerCommit, staticExportProblem } from '../../cli/pwa-build.js';
 import { execFile, spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { parse } from 'yaml';
+import { debug } from '../../debug/log.js';
 import { opsNumber, policiesDir, withOpsValues } from '../ops-values/reader.js';
+import { renewCheckPackages } from './check-packages.js';
 import type { HostFact, ResourceFacts } from '../resource-facts/types.js';
 import type { BuiltScreenPool, HostInstallCall, HostInstallOutcome } from './rail-desired.js';
 
@@ -26,6 +28,10 @@ export type RailInstallOutcome = HostInstallOutcome & { readonly patchPath?: str
   readonly screenChecked?: { readonly commit: boolean; readonly servable: boolean };
   /** False when HQ skipped the local web build because a verified screen was already in place. */
   readonly localWebBuild?: boolean;
+  /** What the server said about the packages its check folders share (check-packages.ts). */
+  readonly checkPackages?: string;
+  /** The machine that packed what this host installed (rail-install.yaml#package_to); absent = the host packed it itself. */
+  readonly packageFrom?: string;
   /** Optional ISO timestamp when this host switched to the new build. */
   readonly switchAt?: string;
   readonly previousSha?: string | null };
@@ -54,15 +60,29 @@ export function worldRailEligible(host: HostFact, localHost: string): boolean {
     && (!host.paid || host.paidApproved === true);
 }
 
+/**
+ * RAIL-KNOWS-THIS-COMPUTER: the registered row a name of this computer stands for. The operating system and the registry may call it differently.
+ * Only a name in the registry is given back; with none the machine's own name stays and the rail refuses it.
+ */
+export function registeredSelf(facts: ResourceFacts, localHost: string, ownNames: readonly string[] = []): string {
+  const rows = facts.hosts.filter(host => host.source !== 'default');
+  for (const name of [localHost, ...ownNames]) {
+    const row = rows.find(host => host.host.toLowerCase() === name.toLowerCase());
+    if (row) return row.host;
+  }
+  return localHost;
+}
+
 /** A named host that cannot take an install now is left out and told to `skipped`: one sick server must not stop the others. HQ is never left out. */
-export function worldRailTargets(facts: ResourceFacts, localHost: string, selection?: string, skipped?: (host: string) => void, leaveOut: readonly string[] = []): string[] {
+export function worldRailTargets(facts: ResourceFacts, localHost: string, selection?: string, skipped?: (host: string) => void, leaveOut: readonly string[] = [],
+  ownNames: readonly string[] = []): string[] {
   const out = (host: HostFact) => leaveOut.includes(host.host) && host.host !== localHost && !host.hq;
   if (!selection?.trim() || selection.trim() === 'all') for (const host of facts.hosts) if (out(host) && worldRailEligible(host, localHost)) skipped?.(host.host);
   const candidates = facts.hosts.filter(host => worldRailEligible(host, localHost) && !out(host));
   const registered = new Set(candidates.map(host => host.host));
   const requested = selection?.trim();
   const targets = requested && requested !== 'all'
-    ? requested.split(/\s+/u).map(host => host === 'local' ? localHost : host)
+    ? requested.split(/\s+/u).map(host => host === 'local' || host === localHost ? registeredSelf(facts, localHost, ownNames) : host)
     : [...registered];
   const known = new Map(facts.hosts.map(host => [host.host, host]));
   for (const host of [...targets]) {
@@ -122,6 +142,7 @@ printf '%s\\n' "$patch"`;
 
 // A dedicated checkout survives installs because self-update records its source.
 export const RAIL_EDGE_CHECKOUT = 'source/elanous-rail-edge';
+const CHECK_PACKAGES_FREE_GB = 12; // not-policy: the new packages stand beside the old ones for an hour, and the server keeps room to work
 
 /**
  * The remote side of one device step. r1b m2: ssh passes the remote command's own exit code through, so a remote 255 would read as
@@ -155,6 +176,24 @@ while kill -0 -- -$c 2>/dev/null; do
   finish; echo "RAIL_BOX over $why" >&2; exit 125
 done
 wait $c`;
+
+/**
+ * SLOW-DISK-IS-SAID-FIRST: 01-01 msb1 made 10 small files a second. Its install was ended by the time limit after 13 minutes, three times, and the
+ * run of every other server waited for it. An install writes 55,000 files, so under this speed it cannot end in time. 25 other servers made the 300
+ * in a second or less, one of them at load 40.
+ */
+const DISK_LOOK = `d=$(mktemp -d "$PWD/.elanous-disk-look-XXXXXX") || exit 0
+trap 'rm -rf "$d"' EXIT
+x=$(printf '%03000d' 0); n=0; SECONDS=0
+while [ $n -lt $1 ] && [ $SECONDS -lt $2 ]; do printf %s "$x" > "$d/$n" || exit 0; n=$((n+1)); done
+echo "DISK_LOOK $n"`;
+
+/** What the server said: null = fast enough, or no readable answer (then the install starts as before). */
+export function slowDisk(said: string, files: number, seconds: number): string | null {
+  const made = /^DISK_LOOK (\d+)$/mu.exec(said)?.[1];
+  return made === undefined || Number(made) >= files ? null
+    : `its disk is slow now: ${made} small files in ${seconds} s, an install needs ${files}. Nothing was started, the version it runs is unchanged`;
+}
 
 export function boxedStep(argv: readonly [string, ...string[]], timeoutMs: number): readonly [string, ...string[]] {
   const seconds = Math.max(1, Math.floor(timeoutMs / 1000) - 3); // before HQ's own limit, so that the reason still arrives
@@ -222,6 +261,11 @@ export async function prepareRailSource(host: string, sha: string, pinRepo: stri
   } catch (error) {
     return { ok: false, installedSha: null, detail: error instanceof Error ? error.message : String(error) };
   }
+}
+
+/** Unread = not told: that server cleans up as before, and the install goes on. */
+function roomTold(host: string, read?: (host: string) => readonly string[]): readonly string[] {
+  try { return read?.(host) ?? []; } catch (error) { debug.log('rail-install', 'spot-room-unread', { host, error: String(error) }); return []; }
 }
 
 /** Told to the other servers only: they have no canary ledger. Unread = not told, and then they delete nothing. */
@@ -320,13 +364,45 @@ export function createBuiltScreenPool(
   };
 }
 
+/** ONE-FINISHED-PACKAGE: HQ packs once and keeps the package here (scripts/install.sh); a machine named in `package_to` gets it into the same folder. */
+export const FINISHED_PACKAGES = 'source/elanous-finished-package';
+/** The machines that install the package HQ made, by name only. */
+export function packageTakers(named = String((withOpsValues('rail-install.yaml', parse(readFileSync(join(policiesDir(), 'rail-install.yaml'), 'utf8'))) as { package_to?: unknown }).package_to ?? '')): string[] {
+  return named.split(/[\s,]+/u).filter(host => host && host !== 'none' && validHost(host));
+}
+
 /** Device transport for the pinned install binding. SSH carries one argv at a time. */
 export function createRailInstallDevice(localHost: string, pinRepo: string | undefined, boundary?: {
   origin: () => Promise<string>;
   run: (host: string, argv: readonly [string, ...string[]], timeout?: number) => Promise<string>;
-}, transport: { readonly sshCommand?: string; readonly restMs?: number; /** versions the fleet finished work on, newest first: a server keeps the newest it has */ readonly proven?: () => readonly string[] } = {}) {
+}, transport: { readonly sshCommand?: string; readonly restMs?: number; /** versions the fleet finished work on, newest first: a server keeps the newest it has */ readonly proven?: () => readonly string[]; /** where HQ keeps its package, and how it is sent: tests give their own */ readonly packages?: { dir: string; send: (host: string, from: string, to: string) => Promise<void>; takers?: readonly string[] }; /** what a spot is told about its disk (spot-room.ts) */ readonly room?: (host: string) => readonly string[] } = {}) {
   const checkout = RAIL_EDGE_CHECKOUT;
   let origin: Promise<string> | undefined;
+  const takers = () => { try { return transport.packages?.takers ?? (boundary ? [] : packageTakers()); } catch { return []; } };
+  const kept = (sha: string) => join(transport.packages?.dir ?? join(homedir(), FINISHED_PACKAGES), `${sha}.tgz`);
+  const send = transport.packages?.send ?? (async (to: string, from: string, path: string) => {
+    await exec('scp', ['-q', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '--', from, `${to}:${path}`], { timeout: opsNumber('rail-install.yaml#package_send_seconds') * 1000 });
+  });
+  /** HQ's own install, while it runs: a named machine waits for its package only as long as that. */
+  let hqInstall: Promise<unknown> | undefined;
+  /** The finished package on `host`, checked there. null = none: that host builds and packs by itself, as every other does. */
+  const takePackage = async (host: string, sha: string, run: (argv: readonly [string, ...string[]], timeout?: number) => Promise<string>): Promise<{ path: string; sum: string } | null> => {
+    const from = kept(sha), sumFile = `${from}.sha256`;
+    let packing = hqInstall !== undefined;
+    void hqInstall?.finally(() => { packing = false; });
+    const end = Date.now() + opsNumber('rail-install.yaml#package_wait_seconds') * 1000;
+    while (!existsSync(sumFile) && packing && Date.now() < end) await new Promise(done => setTimeout(done, transport.restMs ?? 3_000)); // wait-reason: HQ is still packing
+    if (!existsSync(sumFile)) return null;
+    try {
+      const sum = readFileSync(sumFile, 'utf8').trim(), to = `${FINISHED_PACKAGES}/${sha}.tgz`;
+      if (!/^[0-9a-f]{64}$/u.test(sum)) return null;
+      await run(['sh', '-c', 'rm -rf "$1" && mkdir -p "$1"', 'package-room', FINISHED_PACKAGES]);
+      await send(host, from, to);
+      const said = await run(['sh', '-c', 'f="$PWD/$1"; { sha256sum "$f" 2>/dev/null || shasum -a 256 "$f"; } | cut -d " " -f 1; echo "$f"', 'package-sum', to], 120_000);
+      const [got, path] = said.trim().split('\n');
+      return got === sum && path?.startsWith('/') ? { path, sum } : null;
+    } catch { return null; }
+  };
   const readOrigin = async () => {
     if (!pinRepo) throw new Error('world-host install requires --pin-repo');
     const result = await exec('git', ['-C', pinRepo, 'remote', 'get-url', 'origin'], { timeout: 15_000 })
@@ -336,7 +412,12 @@ export function createRailInstallDevice(localHost: string, pinRepo: string | und
     return url;
   };
 
-  return async ({ host, sha, env, screenPool }: HostInstallCall): Promise<RailInstallOutcome> => {
+  return (call: HostInstallCall): Promise<RailInstallOutcome> => {
+    const running = installOne(call);
+    if (call.host === localHost) hqInstall = running;
+    return running;
+  };
+  async function installOne({ host, sha, env, screenPool, preserveServices }: HostInstallCall): Promise<RailInstallOutcome> {
     const runOn = async (targetHost: string, argv: readonly [string, ...string[]], timeout = 30_000) => {
       const [bin, ...args] = argv;
       if (boundary) return boundary.run(targetHost, argv, timeout);
@@ -419,6 +500,16 @@ export function createRailInstallDevice(localHost: string, pinRepo: string | und
     let patchPath: string | undefined;
     try {
       if (!validHost(host)) throw new Error(`invalid host ${JSON.stringify(host)}`);
+      if (host !== localHost) {
+        const files = opsNumber('rail-install.yaml#disk_look.files'), seconds = opsNumber('rail-install.yaml#disk_look.seconds');
+        const look = () => run(['bash', '-c', DISK_LOOK, 'disk-look', String(files), String(seconds)], 60_000).then(said => slowDisk(said, files, seconds), () => null);
+        // One bad moment is no slow disk: it is asked twice.
+        if (files > 0 && await look()) {
+          await new Promise(done => setTimeout(done, transport.restMs ?? 10_000)); // wait-reason: a short burst of other work on that disk ends by itself
+          const slow = await look();
+          if (slow) throw new RailStepError(slow, 'slow-disk', false, 'disk speed');
+        }
+      }
       const url = await (origin ??= boundary ? boundary.origin() : readOrigin());
       const existing = await run(['git', '-C', checkout, 'rev-parse', '--git-dir']).catch(() => null);
       if (existing === null) {
@@ -475,16 +566,19 @@ export function createRailInstallDevice(localHost: string, pinRepo: string | und
           screenPool.reject(peer);
         }
       }
-      if (!hasValidScreen) {
+      const finished = host !== localHost && takers().includes(host) ? await takePackage(host, sha, run) : null;
+      if (!hasValidScreen && !finished) {
         await run(['bun', 'install', '--cwd', `${checkout}/apps/pwa`, '--frozen-lockfile'], 180_000);
       }
       const previousSha = host === localHost ? await version().catch(() => null) : undefined; // only HQ is asked: its watchers start again when its build changed
       let answered: string | undefined;
-      await run(['env', `ELANOUS_ACTOR=${env.ELANOUS_ACTOR ?? ''}`, `ELANOUS_WHY=${env.ELANOUS_WHY ?? ''}`, ...(host === localHost ? [] : provenVersions(transport.proven)),
+      await run(['env', `ELANOUS_ACTOR=${env.ELANOUS_ACTOR ?? ''}`, `ELANOUS_WHY=${env.ELANOUS_WHY ?? ''}`, ...(host === localHost ? [] : [...provenVersions(transport.proven), ...roomTold(host, transport.room)]),
+        ...(finished ? [`ELANOUS_INSTALL_PACKAGE=${finished.path}`, `ELANOUS_INSTALL_PACKAGE_SHA256=${finished.sum}`] : []),
+        ...(host === localHost && takers().length ? [`ELANOUS_INSTALL_KEEP_PACKAGE=${kept(sha)}`] : []),
         'ELANOUS_INSTALL_INTERACTIVE=1', 'ELANOUS_INSTALL_ANSWER=y', 'ELANOUS_INSTALL_SETUP_EXEC=/usr/bin/true',
         // Run the pinned updater outside current. It survives a broken package and
         // enforces the health check even when the prior CLI predates this gate.
-        'bun', `${checkout}/bin/elanous.mjs`, 'self-update', '--from', checkout, '--dev', '--restart'], 800_000).catch(async (error: unknown) => {
+        'bun', `${checkout}/bin/elanous.mjs`, 'self-update', '--from', checkout, '--dev', ...(preserveServices ? [] : ['--restart'])], 800_000).catch(async (error: unknown) => {
         // RAIL-ASKS-AFTER-LOST-CONNECTION: a lost connection says nothing about the install, which goes on in its box on the server.
         if (!(error instanceof RailStepError && error.viaSsh && error.code === 255 && !error.over)) throw error;
         for (let left = opsNumber('rail-install.yaml#lost_connection.asks'); left > 0; left--) {
@@ -503,8 +597,11 @@ export function createRailInstallDevice(localHost: string, pinRepo: string | und
           await run(['git', '-C', checkout, 'fetch', '--', url, installedSha], 60_000).catch(() => '');
         verified = await run(['git', '-C', checkout, 'merge-base', '--is-ancestor', sha, installedSha]).then(() => true, () => false);
       }
+      // Servers only: HQ runs no checks, and a test that installs on «this machine» must not touch the packages of the machine it runs on.
+      const checkPackages = verified && host !== localHost ? await renewCheckPackages(run, checkout, 'source/elanous-agent', CHECK_PACKAGES_FREE_GB, host) : undefined;
       // The updater installs with the web screen it already had when the new one does not build, and still ends rc 0.
-      const marker = await run(['cat', `${checkout}/apps/pwa/out/${PWA_BUILD_MARKER}`]).catch(() => '');
+      if (finished) await run(['rm', '-rf', FINISHED_PACKAGES]).catch(() => '');
+      const marker = await run(['cat', `${finished ? '.local/share/elanous/current/node_modules/elanous' : checkout}/apps/pwa/out/${PWA_BUILD_MARKER}`]).catch(() => '');
       const screenSha = /"commit":\s*"([0-9a-f]{40})"/u.exec(marker)?.[1] ?? null;
       return {
         ok: verified,
@@ -513,7 +610,9 @@ export function createRailInstallDevice(localHost: string, pinRepo: string | und
         screenSha,
         ...(screenFrom ? { screenFrom } : {}),
         ...(screenChecked ? { screenChecked } : {}),
-        localWebBuild: !hasValidScreen,
+        localWebBuild: !hasValidScreen && !finished,
+        ...(finished ? { packageFrom: localHost } : {}),
+        ...(checkPackages ? { checkPackages } : {}),
         ...(patchPath ? { patchPath } : {}),
         ...(verified ? {} : { detail: 'installed SHA mismatch' }),
       };
@@ -528,5 +627,5 @@ export function createRailInstallDevice(localHost: string, pinRepo: string | und
       return { ok: false, installedSha: null, detail, ...(patchPath ? { patchPath } : {}), ...(transport ? { transportRc: 255 } : {}),
         ...(error instanceof RailStepError && error.over ? { limit: error.over } : freeGb < need ? { limit: 'disk' } : {}) };
     }
-  };
+  }
 }

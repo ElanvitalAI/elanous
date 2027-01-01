@@ -70,7 +70,7 @@ function world(opts: { hosts?: Record<string, { target: OverflowTarget; cap: num
 describe('policy and local ceiling — numbers from graphs/policies/subagent-scale-out.yaml', () => {
   test('the policy file reads as written', () => {
     // UNIFIED-FLEET-POOL: no local floor/cap and no remote budget / live / per-host count in the file any more
-    expect(Object.keys(policy).sort()).toEqual(['kpiLedgerMaxLines', 'kpiStaleMin', 'kpiWindowMin', 'maxDepth', 'overflow']);
+    expect(Object.keys(policy).sort()).toEqual(['kpiLedgerMaxLines', 'kpiStaleMin', 'kpiWindowMin', 'maxDepth', 'overflow', 'sessionFanoutCeiling']);
     expect(policy.overflow).toEqual({ targets: ['child-harness', 'pod'], heavyBudgetMinutes: 30, heavySubagentTypes: [], maxRedispatch: 2, remoteTimeoutMin: 30 });
     expect(policy.maxDepth).toBe(1);
     expect([policy.kpiWindowMin, policy.kpiLedgerMaxLines, policy.kpiStaleMin]).toEqual([60, 5000, 120]);
@@ -78,7 +78,7 @@ describe('policy and local ceiling — numbers from graphs/policies/subagent-sca
 
   test('a malformed file names every bad key', () => {
     expect(() => parseSubagentScaleOutPolicy({ overflow: { targets: ['vm'] }, nesting: {}, kpi: {} }))
-      .toThrow('graphs/policies/subagent-scale-out.yaml: overflow.targets: a list of child-harness | pod is required; overflow.heavy.budget_minutes_at_least: a positive integer is required');
+      .toThrow('graphs/policies/subagent-scale-out.yaml: overflow.targets: a list of child-harness | pod is required; session_fanout_ceiling: a positive integer is required; overflow.heavy.budget_minutes_at_least: a positive integer is required');
   });
 
   test('ceiling = min(RAM · CPU) of the fleet pool in-process body — no floor 11, no cap 24, never below 1 (liveness)', () => {

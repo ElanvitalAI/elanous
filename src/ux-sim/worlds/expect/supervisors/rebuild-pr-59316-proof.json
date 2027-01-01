@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-59316-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-04",
+      "reason": "Unreadable results and a busy review ledger leave train requests pending; the next tick retries."
+    }
+  }
+}

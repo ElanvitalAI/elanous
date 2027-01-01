@@ -44,6 +44,7 @@ risky:
   data-migration: ['**/migrations/**', '**/*migrat*', '**/*.sql']
 council:
   members: [OP, GUARDIAN, TC, TRAIN-MANAGER]
+  security_unanswered_notify: [DIRECTOR, GUARDIAN]
   deadline_min: 15
   default: install
   # RAIL-NEVER-LEFT-WAITING: a card without a default (no green canary) that nobody answered for this long past its deadline is decided by

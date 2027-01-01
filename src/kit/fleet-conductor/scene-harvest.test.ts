@@ -1,10 +1,40 @@
 import { expect, test } from 'bun:test';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { writeGoal } from './index.js';
+import { enqueueUndoMeasurement } from '../undo-records/measurement-goal.js';
+import { goalHeading } from '../../worker/goal-heading.js';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { conductorTestDir } from './conductor-test-dir.js';
 import { liveDeps, loadFleetConductorPolicy, nodeHarvest, nodePlace, readLedger, registerManualShipBatch, type BatchGoalRow, type ConductorPorts } from './graph-nodes.js';
 import type { runGhCliWithResult } from '../../git-fs/gh-cli.js';
 import { nodeShipRound } from './ship-round.js';
+import { proveUndoShipment } from '../../ux-sim/sim-world/supervisors/goal-case-repair-b044d247-22348-1-proof.js';
+
+test('undo measurement goals ship and invalid headingless goals are refused', async () => {
+  const dir = conductorTestDir('undo-shipment-');
+  try { await proveUndoShipment(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('shipment carries the goal heading and remains eligible for a same-head pregate', async () => {
+  const dir = conductorTestDir('ship-heading-pregate-');
+  try {
+    const sent: { title: string; pregateEligible?: boolean }[] = [];
+    const ports = { shipToHq: (input: { title: string; pregateEligible?: boolean }) => { sent.push(input); return { ok: true, pr: 101, head: 'a'.repeat(40) }; } } as unknown as ConductorPorts;
+    const d = { dir, now: new Date('2026-12-23T12:00:00Z'), policy: loadFleetConductorPolicy(), ports, runId: 'heading-pregate' };
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({
+      goals: { CELL: {
+        id: 'CELL', version: '0.4.29', kind: 'implement', world: 'supervisors', priority: 'P1',
+        title: 'Board title', done: 'works', route: 'goal', why: '', status: 'ship',
+        at: d.now.toISOString(), triedHosts: [], goal: '# Authored heading', summary: 'finished',
+        ship: { host: 'worker', branch: 'fleet/cell', tries: 0 },
+      } }, batches: {}, pregates: {},
+    }));
+    await nodeShipRound(d);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.title).toBe('Authored heading');
+    expect(sent[0]?.pregateEligible).toBe(true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 test('live scene PR reader uses two reads and requires a complete file list', () => {
   const head = 'a'.repeat(40);
@@ -38,6 +68,9 @@ test('harvest records partial for product PR without a scene, without blocking e
     } as unknown as ConductorPorts;
     const d = { dir, now: new Date('2026-12-23T12:00:00Z'), policy, ports, runId: 'scene-test' };
     expect(registerManualShipBatch(d, { id: 'b', host: 'worker', env: policy.ship.env, goals: [1, 2, 3, 4].map(n => ({ id: `G${n}`, title: `G${n}` })) })).toBe(true);
+    const registered = readLedger(d);
+    for (let n = 1; n <= 4; n++) registered.goals[`G${n}`]!.goal = `# Goal ${n}`;
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify(registered));
     nodeHarvest(d);
     const shipped = await nodeShipRound(d);
     expect(shipped.queued.sort()).toEqual([101, 102, 103, 104]);
@@ -172,5 +205,109 @@ test('harvest reviews an already-open PR reported directly by an implementation 
     expect(registerManualShipBatch(d, { id: 'b', host: 'worker', env: policy.ship.env, goals: [{ id: 'DIRECT', title: 'DIRECT' }] })).toBe(true);
     nodeHarvest(d);
     expect(readLedger(d).goals.DIRECT?.sceneReview).toMatchObject({ pr: 201, way: 'partial' });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('persisted undo measurement ships with its stored title', async () => {
+  const dir = conductorTestDir('undo-heading-');
+  try {
+    const sent: string[] = [];
+    const ports = { shipToHq: ({ title }: { title: string }) => { sent.push(title); return { ok: true, pr: 101, head: 'a'.repeat(40) }; } } as unknown as ConductorPorts;
+    const d = { dir, now: new Date('2026-12-23T12:00:00Z'), policy: loadFleetConductorPolicy(), ports, runId: 'undo-heading' };
+    const unit = 'UNDO-MEASURE-0123456789abcdef01234567';
+    const id = `ELAN-JUDGE-UNDO-MEASURE-${unit.toUpperCase()}`;
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: { [id]: { id, external: true, version: '0.5.2', kind: 'implement', world: 'supervisors', priority: 'P0', title: unit, done: 'works', route: 'goal', why: '', status: 'ship', at: d.now.toISOString(), triedHosts: [], goal: `${unit}\nMeasure the missing undo records`, summary: 'finished', ship: { host: 'worker', branch: 'capsule/26df2812-c54', tries: 0 } } }, batches: {}, pregates: {} }));
+    const result = await nodeShipRound(d);
+    expect(sent).toEqual([unit]);
+    expect(result.shipped[id]).toBe('#101');
+    expect(result.queued).toEqual([101]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('generated and legacy sim-scene goals ship with the correct heading; unsafe fallbacks are refused', async () => {
+  const dir = conductorTestDir('sim-scene-heading-');
+  try {
+    const policy = loadFleetConductorPolicy();
+    const sent: string[] = [];
+    const ports = { shipToHq: ({ title }: { title: string }) => { sent.push(title); return { ok: true, pr: 101, head: 'a'.repeat(40) }; } } as unknown as ConductorPorts;
+    const d = { dir, now: new Date('2026-12-23T12:00:00Z'), policy, ports, runId: 'sim-heading' };
+    const candidate = { id: 'CELL', version: '0.5.1', priority: 'P0', title: 'Board title', done: 'works', kind: 'sim-scene' as const, world: 'supervisors' };
+    const generated = writeGoal(candidate, 'brief', policy);
+    expect(generated.startsWith('# Board title\n')).toBe(true);
+    const goals = [
+      ['GEN', generated, 'Board title'],
+      ['LEGACY', 'SIM-SCENE LEGACY — old template', 'Legacy title'],
+      ['AUTH', 'SIM-SCENE AUTH — old template\n\n# Authored title', 'Board title'],
+      ['ARBITRARY', 'no heading', 'Board title'],
+      ['INVALID', 'SIM-SCENE INVALID — old template', 'none'],
+      ['WRONG', 'SIM-SCENE OTHER — old template', 'Board title'],
+    ];
+    const rows = Object.fromEntries(goals.map(([id, goal, title]) => [id!, { ...candidate, id, title, goal, status: 'ship', at: d.now.toISOString(), triedHosts: [], summary: 'finished', ship: { host: 'worker', branch: 'fleet/cell', tries: 0 } }]));
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: rows, batches: {}, pregates: {} }));
+    const result = await nodeShipRound(d);
+    expect(sent).toEqual(['Board title', 'Legacy title', 'Authored title']);
+    expect(result.queued).toEqual([101]);
+    expect(result.shipped.ARBITRARY).toContain('Goal heading is missing');
+    const second = await nodeShipRound(d);
+    expect(second.shipped.INVALID).toContain('Goal heading is missing');
+    expect(second.shipped.WRONG).toContain('Goal heading is missing');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('legacy undo fallback requires a matching conductor ID and complete goal text', async () => {
+  const dir = conductorTestDir('undo-legacy-validation-');
+  try {
+    const sent: string[] = [];
+    const ports = { shipToHq: ({ title }: { title: string }) => { sent.push(title); return { ok: true, pr: 101, head: 'a'.repeat(40) }; } } as unknown as ConductorPorts;
+    const d = { dir, now: new Date('2026-12-23T12:00:00Z'), policy: loadFleetConductorPolicy(), ports, runId: 'undo-validation' };
+    const base = { version: '0.5.2', priority: 'P0', kind: 'implement' as const, world: 'ops', done: 'done', route: 'goal' as const, why: '', status: 'ship' as const, at: d.now.toISOString(), triedHosts: [] as string[], summary: 'finished', ship: { host: 'worker', branch: 'fleet/undo', tries: 0 }, title: 'Legacy title' };
+    const text = 'UNDO-MEASURE-0123456789abcdef01234567\nMeasure the missing undo records for board cell CELL, rows C1.';
+    const wrong = 'ELAN-JUDGE-UNDO-MEASURE-UNDO-MEASURE-FEDCBA9876543210FEDCBA98';
+    const malformed = 'ELAN-JUDGE-UNDO-MEASURE-UNDO-MEASURE-0123456789ABCDEF01234567';
+    const goals = { [wrong]: { ...base, id: wrong, goal: text }, [malformed]: { ...base, id: malformed, goal: text + ' unexpected' } };
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals, batches: {}, pregates: {} }));
+    const first = await nodeShipRound(d);
+    const second = await nodeShipRound(d);
+    expect(sent).toEqual([]);
+    expect({ ...first.shipped, ...second.shipped }[wrong]).toContain('Goal heading is missing');
+    expect({ ...first.shipped, ...second.shipped }[malformed]).toContain('Goal heading is missing');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('generated and legacy undo-measurement goals ship with the right heading while unrelated headingless goals are refused', async () => {
+  const dir = conductorTestDir('undo-measure-heading-');
+  try {
+    const policy = loadFleetConductorPolicy();
+    const stateRoot = join(dir, 'state');
+    expect(enqueueUndoMeasurement(stateRoot, { cell: 'CELL-UNDO', rows: ['C1', 'E1'] })).toBe(true);
+    expect(enqueueUndoMeasurement(stateRoot, { cell: 'CELL-UNDO', rows: ['C1', 'E1', 'U1'] })).toBe(true);
+    const enqueued = readLedger({ dir: join(stateRoot, 'loop-agents', 'fleet-conductor') });
+    const enqueuedRows = Object.values(enqueued.goals);
+    expect(enqueuedRows).toHaveLength(1);
+    expect(goalHeading(enqueuedRows[0]?.goal)).toBe('Measure missing undo records for CELL-UNDO');
+    expect(enqueuedRows[0]?.goal).toContain('Measure the missing undo records for board cell CELL-UNDO, rows C1, E1.');
+
+    const sent: string[] = [];
+    const ports = { shipToHq: ({ title }: { title: string }) => { sent.push(title); return { ok: true, pr: 100 + sent.length, head: 'a'.repeat(40) }; } } as unknown as ConductorPorts;
+    const d = { dir, now: new Date('2026-12-23T12:00:00Z'), policy, ports, runId: 'undo-heading' };
+    const base = { version: '0.5.2', priority: 'P0', kind: 'implement' as const, world: 'ops', done: 'Sealed undo records answer the judge', route: 'goal' as const, why: '', status: 'ship' as const, at: d.now.toISOString(), triedHosts: [] as string[], summary: 'finished', ship: { host: 'worker', branch: 'fleet/undo', tries: 0 } };
+    const legacyId = 'ELAN-JUDGE-UNDO-MEASURE-UNDO-MEASURE-0123456789ABCDEF01234567';
+    const authoredId = 'ELAN-JUDGE-UNDO-MEASURE-UNDO-MEASURE-FEDCBA9876543210FEDCBA98';
+    const rows = {
+      [legacyId]: { ...base, id: legacyId, title: 'Legacy undo measurement title', goal: 'UNDO-MEASURE-0123456789abcdef01234567\nMeasure the missing undo records for board cell CELL-1, rows C1.' },
+      [authoredId]: { ...base, id: authoredId, title: 'Stored board title', goal: 'UNDO-MEASURE-fedcba9876543210fedcba98\n# Authored undo measurement heading\nMeasure the missing undo records for board cell CELL-2, rows E1.' },
+      ARBITRARY: { ...base, id: 'ARBITRARY', title: 'Board title', goal: 'no heading' },
+      INVALID: { ...base, id: 'INVALID', title: 'none', goal: 'UNDO-MEASURE-111111111111111111111111\nMeasure the missing undo records for board cell CELL-3, rows U1.' },
+    };
+    writeFileSync(join(dir, 'ledger.json'), JSON.stringify({ goals: rows, batches: {}, pregates: {} }));
+    const result = await nodeShipRound(d);
+    const second = await nodeShipRound(d);
+    const shipped = { ...result.shipped, ...second.shipped };
+    expect(sent).toEqual(['Legacy undo measurement title', 'Authored undo measurement heading']);
+    expect(result.queued).toEqual([101, 102]);
+    expect(shipped[legacyId]).toBe('#101');
+    expect(shipped[authoredId]).toBe('#102');
+    expect(shipped.ARBITRARY).toContain('Goal heading is missing');
+    expect(shipped.INVALID).toContain('Goal heading is missing');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

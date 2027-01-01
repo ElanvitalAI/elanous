@@ -3,8 +3,12 @@
   "entries": {
     "land/DESKTOP-TYPES-CLEAN-1226-REST-U1": {
       "expect": "green",
-      "reason": "Matching synthetic script bindings collide; module isolation prevents redeclaration while real preload bridges remain intact.",
-      "greenSince": "2026-12-26"
+      "reason": "Matching preload bindings remain isolated modules; synthetic scripts collide and both real bridges retain their behavior.",
+      "greenSince": "0.4.29",
+      "productFiles": [
+        "apps/desktop/src/credit-redeem/preload.ts",
+        "apps/desktop/src/member-preload.ts"
+      ]
     }
   }
 }

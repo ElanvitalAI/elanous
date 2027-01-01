@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { cheapResult, cheapScript } from '../../../kit/gate-desk/cheap-check.js';
+import { cheapResult, cheapScript, copiesFollowUpPath, noteCopies, type CopyFollowUp } from '../../../kit/gate-desk/cheap-check.js';
 import type { Job } from '../../../kit/gate-desk/index.js';
+import { liveDeskStore } from '../../../kit/gate-desk/live.js';
 import { GENERATED_FILE_EXCLUSIONS, compareCopiesAndDeadCode } from '../../../kit/quality/copies-and-dead-code.js';
 import type { SimWorldScenario } from '../types.js';
 
@@ -14,7 +15,7 @@ function makeBlock(fnName: string, lines: number): string {
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'QUALITY-COPIES-AND-DEAD-CODE',
-  title: 'New copies of 30 lines or more and new unused exports are named for the PR',
+  title: 'New copies of 30 lines or more and new unused exports are named for the PR and written down once, and hold no landing',
   async run(ctx) {
     const repo = join(ctx.universeRoot, 'repo');
     mkdirSync(join(repo, 'src/kit/quality'), { recursive: true });
@@ -91,7 +92,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.ok(c1.reportLines.some((l) => l.includes('sharedHelper at src/copy.ts:1-34')));
     assert.ok(c1.reportLines.some((l) => l.includes('prUnusedExport at src/copy.ts:35')));
 
-    // Wire through the real PR cheap-check path.
+    // Wire through the real PR cheap-check path: a copy and an unused export hold nothing, and are named (CEO 12-25: an edge is a follow-up).
     git('add', 'src/short.ts', 'src/copy.ts', 'src/index.ts');
     git('commit', '-qm', 'PR 801');
     const head = git('rev-parse', 'HEAD');
@@ -100,10 +101,51 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     const prResult = cheapResult(prJob, cheapRun.status ?? -1, cheapRun.stdout, cheapRun.stderr);
     if ('busy' in prResult) throw new Error('PR cheap check is busy');
     assert.equal('busy' in prResult, false);
-    assert.equal(prResult.rc, 1);
+    assert.equal(prResult.rc, 0);
+    assert.deepEqual(prResult.receipt?.failures, []);
     assert.ok(prResult.outTail?.includes('New duplicate block (34 lines): sharedHelper at src/copy.ts:1-34'));
     assert.ok(prResult.outTail?.includes('New unused export: prUnusedExport at src/copy.ts:35'));
     assert.ok(prResult.outTail?.includes('Copies and dead code: duplicates 1->2, unusedExports 1->3, total 2->5'));
+
+    // One row per pair of places: another check of the same PR, a newer head with moved lines and a torn row add none.
+    const state = join(ctx.universeRoot, 'state'), store = liveDeskStore(state), rows = () => readFileSync(copiesFollowUpPath(state), 'utf8').split('\n').filter((l) => l.startsWith('{"kind"')).map((l) => JSON.parse(l) as CopyFollowUp);
+    noteCopies(store, state, prJob, prResult.receipt, Date.UTC(2027, 0, 1));
+    assert.deepEqual(rows().map(({ kind, name, here, there, pr }) => ({ kind, name, here, there, pr })), [
+      { kind: 'copy', name: 'sharedHelper', here: 'src/copy.ts:1-34', there: 'src/base.ts:1-34', pr: 801 },
+      { kind: 'unused export', name: 'sharedHelper', here: 'src/copy.ts:1', there: undefined, pr: 801 },
+      { kind: 'unused export', name: 'prUnusedExport', here: 'src/copy.ts:35', there: undefined, pr: 801 },
+    ]);
+    git('checkout', '-qf', '--detach', head);
+    appendFileSync(copiesFollowUpPath(state), '{"na\n');
+    writeFileSync(join(repo, 'src/copy.ts'), '// one line more\n' + readFileSync(join(repo, 'src/copy.ts'), 'utf8'));
+    const check = (subject: string) => {
+      git('add', 'src'); git('commit', '-qm', subject);
+      const at = git('rev-parse', 'HEAD'), ran = run(process.execPath, ['-e', cheapScript({ head: at, main }, { tests: [], timeoutSec: 60, perTestTimeoutSec: 60 })]);
+      const job = { params: { pr: '801', head: at, main } } as unknown as Job, out = cheapResult(job, ran.status ?? -1, ran.stdout, ran.stderr);
+      if ('busy' in out) throw new Error('PR cheap check is busy');
+      noteCopies(store, state, job, out.receipt, Date.UTC(2027, 0, 1, 1));
+      git('checkout', '-qf', '--detach', at);
+      return out;
+    };
+    assert.equal(check('moved lines').rc, 0);
+    assert.equal(rows().length, 3);
+
+    // A real failure beside the copy refuses, and it alone is the reason.
+    writeFileSync(join(repo, 'src/copy.test.ts'), "import { expect, test } from 'bun:test';\nimport { prUnusedExport } from './copy.js';\ntest('answers', () => { expect(prUnusedExport()).toBe(1); });\n");
+    const failing = check('a failing test beside the copy');
+    assert.equal(failing.rc, 1);
+    assert.deepEqual(failing.receipt?.failures, ['src/copy.test.ts > answers']);
+    rmSync(join(repo, 'src/copy.test.ts'));
+
+    // A file that does not parse refuses, and so does a count that could not be made.
+    writeFileSync(join(repo, 'src/broken.ts'), 'export const half = {\n');
+    const broken = check('a file that does not parse');
+    assert.deepEqual([broken.rc, broken.receipt?.failures], [1, ['src/broken.ts does not parse']]);
+    rmSync(join(repo, 'src/broken.ts'));
+    writeFileSync(join(repo, 'src/kit/quality/copies-and-dead-code.ts'), "export const compareCopiesAndDeadCode = () => ({ kind: 'unavailable', reason: 'no main to compare with' });\n");
+    const uncounted = check('a count that could not be made');
+    assert.deepEqual([uncounted.rc, uncounted.receipt?.failures], [1, ['Copies and dead code check unavailable: no main to compare with']]);
+    copyFileSync(realQualityMod, join(repo, 'src/kit/quality/copies-and-dead-code.ts'));
 
     // C2 + E1: Remove PR copy/unused export, reduce main total (remove oldUnused), and add generated files on the exclusion list.
     rmSync(join(repo, 'src/copy.ts'));

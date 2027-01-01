@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-RESEARCH-SWEEP-BEFORE-SEARCH-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-21",
+      "reason": "The research entry stops and resumes an orphan before searching, records zero stuck runs and returns grounded evidence."
+    }
+  }
+}

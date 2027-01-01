@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "ops/HQ-OWN-DEVICES-STAY-IN": {
+      "expect": "green",
+      "greenSince": "HQ-OWN-DEVICES-STAY-IN",
+      "reason": "A listed device of the owner's own comes back without the company sign-in; a server or another machine under the same login, a stolen secret on another device and another page do not."
+    }
+  }
+}

@@ -1,0 +1,5 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: PASS-WRITES-ONCE
+    module: src/ux-sim/sim-world/fleet/pass-writes-once.ts

@@ -1,3 +1,4 @@
+import { defaultMemberLadderLevel, unionMember, type UnionMemberProgress } from '../../worker/union-member.js';
 // CODE members use the fleet's remote door; assignment and autopsy remain owned by the captain.
 import { startVerifyTests, type VerifyTestWorkspacePort } from './verify-test-workspace.js';
 import { resourceFacts } from '../resource-facts/facts.js';
@@ -9,14 +10,15 @@ import { effectiveInstanceRoot } from '../../instance/resolve.js';
 import { recordWorking } from './captain-working.js';
 import { guardianCaptainRemote, liveCaptainRoom, type CaptainHostFilter } from './captain-readiness.js';
 import { answeredProvider } from './union-relay.js';
-import { validateCodeDeliverable, type CodeGit } from '../../worker/code-deliverable.js';
+import { validateCodeDeliverable, validateReportReceipts, type CodeGit } from '../../worker/code-deliverable.js';
 import { gitAt } from '../../git-fs/smart-run.js';
 import type { LiveOrganDeps, LiveElanEnd } from './live.js';
 import { contractFromDocument } from '../goal-contract/index.js';
 import type { FleetConductorPolicy } from '../fleet-conductor/index.js';
-import { elanGoalContract } from '../fleet-conductor/external-goal.js';
+import { elanGoalContract, NO_RED_NAMED } from '../fleet-conductor/external-goal.js';
 import { pickMemberHost } from './union-placement.js';
 import { type BatchRemoteDispatch, type BatchRemoteRoom } from '../../worker/fleet-batch.js';
+import { launchElsewhere } from '../../worker/launch-door.js';
 
 export interface CaptainCodePorts {
   readonly verifyWorkspace?: VerifyTestWorkspacePort;
@@ -45,6 +47,12 @@ export function captainCodeStart(local: LiveOrganDeps['start'], p: CaptainCodePo
     if (!p.code(req.template)) return local(req);
     if (req.units.length !== 1) return { refused: 'A CODE slot must contain exactly one unit', permanent: true };
     try { source ??= p.source(); } catch (e) { return { refused: String(e), permanent: true }; }
+    const unit = req.units[0]!;
+    let member: ReturnType<typeof unionMember> | undefined;
+    try {
+      if (unit.verb) member = unionMember({ captain: req.organ, lease: req.lease, unit: unit.id,
+        verb: unit.verb, ladderLevel: unit.ladderLevel ?? defaultMemberLadderLevel() });
+    } catch (e) { return { refused: String(e), permanent: true }; }
     const room = p.room();
     const placement = pickMemberHost(room.slots, active, req.units[0], p.localHost, lost);
     if (placement.mode !== 'placed') return { refused: `${placement.reason} · ${room.skipped.join(' · ')}`, busy: true };
@@ -65,37 +73,61 @@ export function captainCodeStart(local: LiveOrganDeps['start'], p: CaptainCodePo
     } catch (e) { lost.add(host); release(); return { refused: String(e), busy: true }; }
     const id = randomUUID();
     const branch = `${source.branch}-unit-${id}`;
-    const unit = req.units[0]!;
     const base = unit.base ?? source.base;
     const contract = contractFromDocument(req.goal);
+    let settled = false, terminal = false;
+    const report = (phase: UnionMemberProgress['phase']) => {
+      if (!member || settled || terminal) return;
+      terminal = ['done', 'failed', 'lost'].includes(phase);
+      const event = { member: { ...member }, host, phase };
+      debug.log('union', 'member-progress', event);
+      try { req.onProgress?.(event); } catch { /* telemetry must not interrupt work */ }
+    };
+    report('started');
     const doneWhen = unit.doneWhen?.join('; ') || req.goal;
     const done = (async (): Promise<LiveElanEnd> => {
       try {
-        const result = await p.remote.run(host, { id, goal: req.goal, base, ...(unit.start ? { start: unit.start } : {}), branch, verb: unit.verb, deliverable: unit.deliverable,
+        const result = await p.remote.run(host, { id, goal: req.goal, member, base, ...(unit.start ? { start: unit.start } : {}), branch, verb: unit.verb, deliverable: unit.deliverable,
           contract: 'value' in contract ? contract.value : elanGoalContract(unit.id, doneWhen, {
-            edge: `The change of unit ${unit.id} is taken out again: ${doneWhen}`, event: `The captain reads what unit ${unit.id} made on ${branch}: ${doneWhen}` }),
-          ...(unit.body ? { body: unit.body } : {}), ...(unit.timeoutMin ? { timeoutMin: unit.timeoutMin } : {}), ...(unit.expectedRamMb !== undefined ? { expectedRamMb: unit.expectedRamMb } : {}), ...(unit.isolationTags ? { isolationTags: unit.isolationTags } : {}), brain: req.brain.model, files: req.units[0]!.files, indivisible: true }, controller.signal).catch(() => ({ state: 'lost' as const, detail: 'Remote transport failed' }));
+            noEdge: NO_RED_NAMED, event: `The captain reads what unit ${unit.id} made on ${branch}: ${doneWhen}` }),
+          ...(unit.body ? { body: unit.body } : {}), ...(unit.timeoutMin ? { timeoutMin: unit.timeoutMin } : {}), ...(unit.expectedRamMb !== undefined ? { expectedRamMb: unit.expectedRamMb } : {}), ...(unit.isolationTags ? { isolationTags: unit.isolationTags } : {}), brain: req.brain.model, files: req.units[0]!.files, indivisible: true }, controller.signal,
+          () => { if (controller.signal.aborted || settled) return false; report('lease-renewed'); return true; },
+          () => { if (!controller.signal.aborted) report('output'); }).catch(() => ({ state: 'lost' as const, detail: 'Remote transport failed' }));
         if (result.state === 'lost') {
           lost.add(host);
+          report('lost');
           // Do not reclaim until the existing remote watchdog has fenced the old attempt.
           await p.sleep(p.remote.leaseMs);
           throw new Error('pod-vanished');
         }
+        if (controller.signal.aborted) throw new Error('Union member cancelled');
+        // The server turned the unit away before any work: another one gets it. A server that is only full stays in the room and is asked again later.
+        const refusal = result.envelope.state === 'refused' && launchElsewhere(result.envelope.refusal) ? result.envelope.refusal : null;
+        const turnedAway = refusal === null ? undefined : refusal === 'no-slot' || refusal === 'slot-timeout' ? 'later' as const : 'elsewhere' as const;
+        if (turnedAway === 'elsewhere') lost.add(host);
+        if (turnedAway) debug.log('union', 'member-turned-away', { host, unit: unit.id, refusal, why: result.envelope.summary });
         // A refused result still says which folders its worker could not remove.
         let refused: string | undefined;
+        const reportMember = unit.deliverable === 'document' && ['research', 'verify', 'review'].includes(unit.verb ?? '');
+        const text = typeof result.envelope.reply === 'string' ? result.envelope.reply.trim() : '';
+        const memberReport = reportMember && text && !/^(unknown|undefined|null)$/i.test(text) ? { kind: 'REPORT' as const, text } : undefined;
         try {
           if (unit.verb && result.envelope.state === 'done') {
-            if (!p.git || !result.envelope.pid || !result.envelope.selectedBrain) {
-              const missing = [!p.git && 'git port', !result.envelope.pid && 'worker pid',
+            if (!result.envelope.pid || !result.envelope.selectedBrain || ((unit.deliverable !== 'report' && unit.deliverable !== 'document') && !p.git)) {
+              const missing = [unit.deliverable !== 'report' && unit.deliverable !== 'document' && !p.git && 'git port', !result.envelope.pid && 'worker pid',
                 !result.envelope.selectedBrain && 'brain receipt (selectedBrain)'].filter(Boolean);
               throw new Error(`Missing remote CODE prerequisites: ${missing.join(', ')}`);
             }
-            const made = result.envelope.code;
-            // Only the branch this member was given is taken, at the head its receipt names. A server HQ could not read gets no other member; one whose slice HQ's own push refused does.
-            const stranded = made?.branch === branch ? p.harvest?.(host, branch, made.head, id) : null;
-            if (stranded) { if (stranded.unreached) lost.add(host); throw new Error(`the finished slice did not reach HQ from ${host}: ${stranded.why}`); }
-            const code = validateCodeDeliverable(result.envelope.code, base, p.git);
-            if (code.branch !== branch) throw new Error('CODE branch does not match the assigned member branch');
+            if (unit.deliverable !== 'report' && unit.deliverable !== 'document') {
+              const made = result.envelope.code;
+              // Only the branch this member was given is taken, at the head its receipt names. A server HQ could not read gets no other member; one whose slice HQ's own push refused does.
+              const stranded = made?.branch === branch ? p.harvest?.(host, branch, made.head, id) : null;
+              if (stranded) { if (stranded.unreached) lost.add(host); throw new Error(`the finished slice did not reach HQ from ${host}: ${stranded.why}`); }
+              const code = validateCodeDeliverable(result.envelope.code, base, p.git!);
+              if (code.branch !== branch) throw new Error('CODE branch does not match the assigned member branch');
+            } else if (!memberReport) {
+              validateReportReceipts(result.envelope.artifacts);
+            }
           }
         } catch (error) { refused = error instanceof Error ? error.message : String(error); }
         const addRefusal = (why: string) => { refused = [refused, why].filter(Boolean).join(' · '); };
@@ -110,9 +142,11 @@ export function captainCodeStart(local: LiveOrganDeps['start'], p: CaptainCodePo
         if (unit.verb && result.envelope.state === 'done' && !worked?.model) addRefusal(`The ${unit.body ?? 'member'} body did not say which model answered`);
         const payer = worked && answeredProvider(worked);
         if (worked?.model && !payer) addRefusal(`Nobody knows whose subscription ${worked.model} is`);
-        return { left: result.envelope.left?.length ?? 0, billing: billing === 'subscription' || billing === 'credit' ? billing : undefined, minutes: m && Number.isFinite(m.minutes) && m.minutes >= 0 ? m.minutes : null, gbHours, selectedBrain: worked ? worked.model ?? undefined : result.envelope.selectedBrain?.model, brainMeasured: !!worked?.model, memberBody: m?.driver, bodyKind: payer ?? result.envelope.selectedBrain?.provider ?? result.envelope.selectedBrain?.model.split(':')[0], code: result.envelope.code, pid: result.envelope.pid, verdict: result.envelope.state === 'done' && !refused ? 'done' as const : 'failed' as const,
-          reason: refused ?? result.envelope.summary, artifacts: [] };
-      } finally { release(); }
+        report(refused || result.envelope.state !== 'done' ? 'failed' : 'done');
+        return { member, ...(turnedAway ? { turnedAway } : {}), left: result.envelope.left?.length ?? 0, billing: billing === 'subscription' || billing === 'credit' ? billing : undefined, minutes: m && Number.isFinite(m.minutes) && m.minutes >= 0 ? m.minutes : null, gbHours, selectedBrain: worked ? worked.model ?? undefined : result.envelope.selectedBrain?.model, brainMeasured: !!worked?.model, memberBody: m?.driver, bodyKind: payer ?? result.envelope.selectedBrain?.provider ?? result.envelope.selectedBrain?.model.split(':')[0], code: result.envelope.code, report: memberReport, pid: result.envelope.pid, verdict: result.envelope.state === 'done' && !refused ? 'done' as const : 'failed' as const,
+          reason: refused ?? result.envelope.summary, artifacts: result.envelope.artifacts ?? [] };
+      } catch (e) { report('failed'); throw e; }
+      finally { settled = true; release(); }
     })();
     // A body that died wrote no answer, so nobody had asked its server for the branch. A server HQ lost is not asked again.
     const made = (): string | null => lost.has(host) ? null : p.left?.(host, branch, id, base) ?? null;

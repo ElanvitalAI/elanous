@@ -1,7 +1,7 @@
 import { createReadStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync, cpSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, relative, resolve, sep } from 'node:path';
-import { DecisionLedger, type DecisionLedgerOptions } from '../../decisions/decision-ledger.js';
+import { DecisionLedger, type DecisionLedgerOptions, type DecisionOption } from '../../decisions/decision-ledger.js';
 import { invokeResearch } from '../../research-bridge/invoke.js';
 import { installPlugin, type InstallOptions, type InstalledPlugin } from './plugin-install.js';
 import { syncInstalledPluginNodes, type InstalledPluginNodeSyncResult } from '../../graph-kinds/installed-plugin-nodes.js';
@@ -153,12 +153,12 @@ export async function preparePluginGroundingInstall(
   const candidates = matches.map(match => inventory.find(candidate => candidate.id === match.candidateId)!);
   const matchById = new Map(matches.map(match => [match.candidateId, match]));
   const optionToCandidate = Object.fromEntries(candidates.map((candidate, index) => [String.fromCharCode(97 + index), candidate.id]));
-  const options = candidates.map((candidate, index) => ({
+  const options: DecisionOption[] = candidates.map((candidate, index) => ({
     key: String.fromCharCode(97 + index),
     label: `${candidate.agent} · ${candidate.name}@${candidate.marketplace}`,
     consequence: `${matchById.get(candidate.id)!.rationale} · 근거 ${matchById.get(candidate.id)!.sources.join(', ')} · 설치 후 ARG node 정의 ${candidate.argNodePaths.join(', ')}`,
   }));
-  options.push({ key: 'd', label: '취소', consequence: '설치하지 않음' });
+  options.push({ key: 'd', label: '취소', consequence: '설치하지 않음', refuses: true });
   optionToCandidate.d = '';
   const sources = [...new Set(matches.flatMap(match => match.sources))];
   const packageFingerprints = Object.fromEntries(await Promise.all(candidates.map(async candidate => [candidate.id, await fingerprintPackage(candidate.packagePath)] as const)));

@@ -1,0 +1,10 @@
+id: schedule.list
+name: schedule.list
+title: List Elanous scheduled jobs
+description: List scheduled jobs in the Elanous jobs folder.
+kind: read
+input:
+  type: object
+  additionalProperties: false
+run:
+  ps: scripts/win-actions/schedule.ps1

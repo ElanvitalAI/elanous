@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/CHATS-RUNNING-MARK-FROM-SERVER": {
+      "expect": "green",
+      "greenSince": "CHATS-RUNNING-MARK-FROM-SERVER",
+      "reason": "Partial evidence: the session event bridge publishes live turn state to both subscribers."
+    }
+  }
+}

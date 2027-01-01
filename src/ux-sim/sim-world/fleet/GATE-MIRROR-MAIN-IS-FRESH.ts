@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { checkImage } from '../../../../scripts/dr/golden-worker.js';
 import { seedGateMirror, type MirrorRun } from '../../../guardian/heal-gate-mirror.js';
 import { sanityTick } from '../../../guardian/host-sanity.js';
 import { PROBES, loadReadinessContract } from '../../../kit/host-readiness/contract.js';
@@ -64,6 +65,13 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     assert.ok(stale.value.includes(old));
     assert.ok(stale.value.includes('age 288'));
     assert.equal(judgeMirror({ gate_mirror: 'ok' }, role).ok, false);
+    // A new image answers the same question: four images in a row were thrown away because the image check was given no limit.
+    const image = (p: Record<string, string>) => checkImage(Object.entries(p).map(([k, v]) => `${k}=${v}`).join('\n'), 1, '0.4.22').failed.filter(f => f.includes('gate_mirror'));
+    assert.ok(image(readings).some(f => f.includes('age 288')), 'an image with an old main is refused, and the record says why');
+    shell('git', ['--git-dir=' + mirror, 'fetch', '-q', repo, `+${fresh}:refs/heads/main`]);
+    assert.deepEqual(image(measure()), [], 'an image with a fresh main passes');
+    assert.ok(image({ ...measure(), gate_mirror: '' }).length, 'an image whose mirror takes no push is refused');
+    git('push', '-q', '--force', mirror, `${old}:refs/heads/main`);
 
     // Feed the real role judgment into a real readiness row and the scheduled repair.
     const base = { epoch: '1', tailnet: 'ok', bun: '1.3', node: 'v26.1.0', git: 'git 2', repo: '/r', head_epoch: '1', modules: '/r', native: 'ok', pty_spawn: 'ok', disk_free_kb: String(200 * 1048576), mem_total_kb: String(32 * 1048576) };

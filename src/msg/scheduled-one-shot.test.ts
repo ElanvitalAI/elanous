@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Command } from 'commander';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerMsgCommands } from '../cli/msg-cli.js';
@@ -103,6 +103,16 @@ describe('MSG-POST-AT-ONE-SHOT', () => {
     } finally {
       storeAfterRestart.close();
     }
+  });
+
+  test('ratchet ignores the root test universe but still detects one-shot scripts in source', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'oneshot-universe-'));
+    temps.push(dir);
+    mkdirSync(join(dir, '.elanous-test', 'fixture'), { recursive: true });
+    mkdirSync(join(dir, 'src', '.elanous-test'), { recursive: true });
+    writeFileSync(join(dir, '.elanous-test', 'fixture', 'at-0930.sh'), '#!/bin/sh\n');
+    writeFileSync(join(dir, 'src', '.elanous-test', 'at-0945.sh'), '#!/bin/sh\n');
+    expect(checkOneShotLaunchdAtRatchet(dir).map((hit) => hit.file)).toEqual(['src/.elanous-test/at-0945.sh']);
   });
 
   test('ratchet detects new one-shot launchd plist and at-HHMM scripts while allowing clean scheduled mail', () => {

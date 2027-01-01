@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "judge/A-REVIEW-ON-A-RENTED-SERVER-COMES-HOME": {
+      "expect": "green",
+      "greenSince": "A-REVIEW-ON-A-RENTED-SERVER-COMES-HOME",
+      "reason": "A review that a rented server finished gets its row and its file at headquarters before the server's copy goes, also for a caller that takes the answer itself. A landed pull request keeps its review and an unanswered question is no move; a branch at another head still gets no verdict. Two reviews in one moment do not share one place."
+    }
+  }
+}

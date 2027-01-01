@@ -6,7 +6,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'GOAL-LAND-REPAIR-46277-PROOF',
   title: 'The prescription survives replay and the repaired head needs its own green receipt',
   async run(ctx) {
-    const replay = doctorScenes.find(scene => scene.id === 'BOTTLENECK-DOCTOR-RX-ROW-AND-PROBES-EVENT');
+    const replay = doctorScenes.find(scene => scene.id === 'BOTTLENECK-DOCTOR-RX-ROW-AND-PROBES-SUPERVISORS-EVENT');
     if (!replay) return { ok: false, diff: 'Missing prescription replay scene' };
     const result = await replay.run(ctx);
     if (!result.ok) return result;

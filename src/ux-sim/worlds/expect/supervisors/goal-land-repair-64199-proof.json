@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64199-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-64199",
+      "reason": "The real harvest distinguishes done replies from refusals and reads an inbox row without a reference."
+    }
+  }
+}

@@ -262,7 +262,7 @@ async function cardFlow(root: string, mutation: boolean) {
 
 export async function doorProof(root: string, mutation = false) {
   const seen = { tokenless: await tokenless(root, mutation), matrix: await matrix(root, mutation), pinned: await pinned(root, mutation), apply: await applyFlow(root, mutation), card: await cardFlow(root, mutation) };
-  const startArgv = ['gcloud', 'compute', 'instances', 'start', 'hq-cloud', '--zone', 'asia-northeast3-a', '--project', 'pearlplaygroud', '--async', '--quiet'];
+  const startArgv = ['gcloud', 'compute', 'instances', 'start', 'hq-cloud', '--zone', 'asia-northeast3-a', '--project', 'example-project', '--async', '--quiet'];
   const expected = {
     tokenless: {
       none: 3, afterNone: { reads: [], runs: 0, sent: 0, stateDir: false, refused: true },

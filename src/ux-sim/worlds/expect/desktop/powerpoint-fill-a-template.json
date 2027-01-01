@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/POWERPOINT-FILL-A-TEMPLATE": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Slide text, table rows and linked notes are filled; old charts are named and picture replacement remains unsupported."
+    }
+  }
+}

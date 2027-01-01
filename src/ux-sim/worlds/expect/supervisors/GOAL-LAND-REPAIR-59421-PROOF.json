@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-59421-PROOF": {
+      "expect": "green",
+      "reason": "Play uses stand-ins for plugin tools and continues to the next step.",
+      "greenSince": "GOAL-LAND-REPAIR-59421-PROOF"
+    }
+  }
+}

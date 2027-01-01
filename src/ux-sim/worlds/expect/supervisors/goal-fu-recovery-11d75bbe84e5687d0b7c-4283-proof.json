@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-11D75BBE84E5687D0B7C-4283-PROOF": {
+      "expect": "green",
+      "reason": "A diverged repair is compared with its common base and retried through real delivery against a fake remote; unsafe histories are refused.",
+      "greenSince": "FU-RECOVERY-11D75BBE84E5687D0B7C-4283"
+    }
+  }
+}

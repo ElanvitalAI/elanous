@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { preProcessFile } from 'typescript';
 import { simWorldScenarios as baselineScenes } from '../land/GOAL-POST-LAND-CORE-50650-PROOF.js';
+import { simWorldScenarios as landTypecheckScenes } from './goal-main-types-f98747276b62-proof.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -33,6 +34,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     }
     const baseline = await baselineScenes[0]!.run(ctx);
     if (!baseline.ok) return simWorldFailure(`50650 baseline failed: ${baseline.diff}`);
+    const landTypecheck = landTypecheckScenes[0];
+    if (!landTypecheck) return simWorldFailure('land typecheck scene missing');
+    const typed = await landTypecheck.run(ctx);
+    if (!typed.ok) return simWorldFailure('land proofs must typecheck', typed.diff);
     return { ok: true };
   },
 }];

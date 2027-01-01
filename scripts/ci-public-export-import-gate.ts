@@ -215,6 +215,23 @@ export async function publishedRuntimeImports(root: string, trackedOverride?: re
   return [...hits.values()];
 }
 
+/** A file whose place in the public list can hang on what it imports (scripts/public-export.ts leaves out a check of private code). */
+const LISTED_BY_ITS_IMPORTS = /\.(?:test|spec|fixture)\.[cm]?[jt]sx?$|(?:^|\/)(?:sim-world|test-devices|fixtures|__fixtures__|__tests__)\//;
+const LIST_FILES = /^release\/public-export|^scripts\/(?:public-export|ci-public-export-import-gate)\.ts$/;
+const bareName = (path: string): string => path.replace(/\.[cm]?[jt]sx?$/, '').replace(/\/index$/, '');
+/** OLD-IMPORT-NEEDS-NO-BASE: which of these imports a change could have caused. The others stand in files nobody touched, resolve to files nobody
+ *  touched, and both are on or off the list by its unchanged rules alone: the base has them too, and it need not be checked out to say so. */
+export async function importsToCompare(root: string, pairs: Iterable<string>, touched: ReadonlySet<string>): Promise<string[]> {
+  if ([...touched].some((file) => LIST_FILES.test(file))) return [...pairs];
+  const { loadExportConfig, selectExportFiles } = await exportSelectors(), config = loadExportConfig(root), names = new Set([...touched].map(bareName));
+  const byRule = (file: string): boolean => selectExportFiles([file], config).length > 0;
+  return [...pairs].filter((pair) => {
+    const [file, target] = pair.split(' → ') as [string, string], replaced = config.replace?.[file];
+    return touched.has(file) || (!!replaced && touched.has(replaced)) || names.has(bareName(target))
+      || LISTED_BY_ITS_IMPORTS.test(file) || LISTED_BY_ITS_IMPORTS.test(target) || (!replaced && !byRule(file)) || byRule(target);
+  });
+}
+
 /** What HEAD imports from outside the published list and `base` did not. A static import where the base had only a dynamic one is new:
  *  it breaks the public build at load. */
 export async function newExportImports(root: string, base: string): Promise<string[]> {
@@ -246,7 +263,7 @@ export async function newExportImports(root: string, base: string): Promise<stri
     return seen;
   };
   const now = await measure(root);
-  if (!now.size) return [];
+  if (!(await importsToCompare(root, now.keys(), new Set([...changed, ...touched]))).length) return [];
   const tmp = mkdtempSync(join(tmpdir(), 'public-imports-')), tree = join(tmp, 'base');
   let usedWorktree = false;
   try {

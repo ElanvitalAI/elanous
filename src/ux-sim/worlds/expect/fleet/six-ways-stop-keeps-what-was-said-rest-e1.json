@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-STOP-KEEPS-WHAT-WAS-SAID-REST-E1": {
+      "expect": "green",
+      "reason": "The real ACP chat turn keeps words received before the first stop, sends one cancel, and ignores late words.",
+      "greenSince": "2026-12-29",
+      "productFiles": ["apps/pwa/src/lib/chat-runtime.ts"]
+    }
+  }
+}

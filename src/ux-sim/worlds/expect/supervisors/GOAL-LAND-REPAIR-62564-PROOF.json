@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-62564-PROOF": {
+      "expect": "green",
+      "reason": "Both existing workspace retention proofs run through the collector.",
+      "greenSince": "LAND-REPAIR-62564"
+    }
+  }
+}

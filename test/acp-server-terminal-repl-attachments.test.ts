@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import * as acp from '@agentclientprotocol/sdk';
 
-import { runAcpServer } from '../src/acp/server.js';
+import { runAcpServer, WEBTERM_EXT_METHOD_ALLOWLIST } from '../src/acp/server.js';
 import type { NormalizedAttachment } from '../src/acp/content-blocks.js';
 import { createInProcessAcpBridge } from '../src/tui-client/acp-transport-local.js';
 import type {
@@ -34,6 +34,7 @@ async function bootHarness(opts: {
       };
     },
     shutdownSignal: shutdownCtrl.signal,
+    extMethodAllowlist: WEBTERM_EXT_METHOD_ALLOWLIST,
     runAgentTurn: opts.runAgentTurn,
   });
   acpDone.catch(() => { /* aborted shutdown is expected */ });

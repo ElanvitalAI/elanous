@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-E7FDADD5-12969-1-PROOF": {
+      "expect": "green",
+      "reason": "A repair keeps its blocker and the no-shipment result; shipment errors block completion.",
+      "greenSince": "0.4.31"
+    }
+  }
+}

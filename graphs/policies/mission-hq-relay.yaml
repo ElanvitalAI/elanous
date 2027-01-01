@@ -2,11 +2,16 @@
 relay_url_env: ELANOUS_BRAIN_RELAY_URL
 max_concurrent_per_spot: 2
 max_concurrent_shipments: 2
+# One worker per goal and branch: HQ keeps the claim while its worker says that it lives. A spot that is taken back says nothing, and
+# after claim_silent_sec without a word (HQ's clock) the next worker gets the claim.
+claim_renew_sec: 60
+claim_silent_sec: 300
 # RELAY-MISSION-BACKEND-FAILOVER (12-12 02:2x KST · 12-11 relay audit): claude:opus missions run one tool per turn (~4 s) and 8 of 10
 # stopped at 48 turns («max turns» · 7 carded) — a few minutes of work, far inside mission_deadline_min (fleet-conductor.yaml 90).
-# Codex finished in 16–21 turns. The turn bound is a runaway guard, not the work budget: the mission deadline is.
-max_turns: 200
-# Shared across backend attempts, within the turn limit.
+# Codex finished in 16–21 turns. SUBAGENT-NO-LIMITS (12-22): null = no turn limit. The mission deadline ends a mission, and
+# worker-capability.yaml no_progress ends one that goes in circles.
+max_turns: null
+# Shared across backend attempts.
 max_no_commit_nudges: 2
 # A backend that answered without running any tool on this host (12-11: agy 25 of 25 first turns · «no tool ran on this host») left
 # the checkout untouched — the mission moves to the next enabled backend of mix.yaml hq_relay.order, at most this many backends.

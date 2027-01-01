@@ -1,0 +1,21 @@
+// SKYDIVE-DRAWS-IN-AN-APP — the words of a drawing made in Keynote.
+export const DRAW_IN_APP_KO: Readonly<Record<string, string>> = {
+  'Choosing what to draw. You see it before anything is opened.': '무엇을 그릴지 정하고 있어요. 먼저 보여 드리고 시작해요.',
+  'It is drawn in a new Keynote file. Your own files are not touched, and nothing is saved.': '새 Keynote 파일에 그려요. 원래 있던 파일은 건드리지 않고, 저장도 하지 않아요.',
+  'Colors are left out. Press Esc twice to stop at any time.': '색은 넣지 않아요. 언제든 Esc를 두 번 누르면 멈춰요.',
+  'It stands in a new Keynote file that is not saved yet. Colors are left out.': '새 Keynote 파일에 있고 아직 저장하지 않았어요. 색은 넣지 않았어요.',
+  'Draw it in Keynote': 'Keynote에 그리기',
+  'That is too much for one drawing. Ask for a part of it.': '한 장에 그리기에는 많아요. 일부만 요청해 주세요.',
+  'The drawing could not be made. Ask again.': '그림을 만들지 못했어요. 다시 요청해 주세요.',
+  'Draw in Keynote': 'Keynote에 그린 그림',
+  'You stopped the drawing.': '그리기를 멈췄어요.',
+  'The drawing could not be finished.': '그림을 끝까지 그리지 못했어요.',
+  'What is drawn so far stays in the new Keynote file.': '지금까지 그린 것은 새 Keynote 파일에 남아 있어요.',
+  'What is drawn so far stays in the new Keynote file. Ask again.': '지금까지 그린 것은 새 Keynote 파일에 남아 있어요. 다시 요청해 주세요.',
+  'Allow Screen Recording for Elanous in System Settings, then ask again.': '시스템 설정에서 엘라누스의 화면 기록을 허용한 뒤 다시 요청해 주세요.',
+  'Allow Accessibility for Elanous in System Settings, then ask again.': '시스템 설정에서 엘라누스의 손쉬운 사용을 허용한 뒤 다시 요청해 주세요.',
+  'Keynote did not show the new file. Open Keynote once yourself, then ask again.': 'Keynote에 새 파일이 열리지 않았어요. Keynote를 한 번 직접 연 뒤 다시 요청해 주세요.',
+  'The Shape button of Keynote was not found. Show its toolbar, then ask again.': 'Keynote의 도형 버튼을 찾지 못했어요. 도구 막대를 보이게 한 뒤 다시 요청해 주세요.',
+  'Another window came to the front, so the hand stopped. Leave Keynote in front, then ask again.': '다른 창이 앞으로 나와서 멈췄어요. Keynote를 앞에 둔 채 다시 요청해 주세요.',
+  'The shapes of Keynote did not open. Ask again.': 'Keynote의 도형 목록이 열리지 않았어요. 다시 요청해 주세요.',
+};

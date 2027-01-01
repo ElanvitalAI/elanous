@@ -7,6 +7,7 @@
 //   POST   /v1/rooms/<id>/agents  {agent}         → invite        DELETE /v1/rooms/<id>/agents/<address> → remove
 //   GET    /v1/rooms/<id>/messages?after&limit&thread[&waitMs]   (waitMs = long-poll for the next line — no polling loop)
 //   POST   /v1/rooms/<id>/messages {body,to?,replyTo?,thread?,as?}
+//   POST   /v1/rooms/<id>/stop    {message?}     → ends the agents' work in progress (of one line, or of the room)
 //   POST   /v1/rooms/<id>/read    {seq}
 //   POST   /v1/rooms/<id>/messages/<messageId>/reactions {emoji} (toggle) · PATCH {body} · DELETE   (ROOMS-SLACK-LIKE · own lines)
 //   POST   /v1/rooms/<id>/topic {topic} · POST /v1/rooms/<id>/pins {message, pinned}
@@ -15,10 +16,14 @@
 // Identity: `authenticate` (the server's session/bearer check) returns the person. `as: <agent address>` is honoured only
 // for an operator credential on this host (the CLI an invited seat/hand uses to answer) — and only while that agent is
 // invited (the ledger refuses otherwise). Rooms another org owns answer 404, the same as rooms that do not exist.
+import { frontPageOpen } from '../browser-shared/front-page.js';
 import { loadVapidKeyPair } from '../web-push/vapid-keys.js';
 import type { RoomsPolicy } from './room-policy.js';
+import type { FingerAsk } from '../auth/finger-proof.js';
+import { fingerGap, gapWords } from '../nexus/api/finger-of-request.js';
 import { isAgentAddress, type RoomCardAnswer, type RoomCardGate, type RoomLedger, type RoomMessage, type RoomPrincipal, type RoomResult, type RoomSpace } from './room-ledger.js';
 import type { RoomRouter } from './room-mention-route.js';
+import type { RoomAutomation } from './room-schedule.js';
 
 export interface RoomsCaller {
   readonly principal: Extract<RoomPrincipal, { kind: 'human' }>;
@@ -38,10 +43,16 @@ export interface RoomsApiOptions {
    *  `decide` answers the decision before the room records the card answer (one decision, one answer everywhere);
    *  `closed` says a decision was already answered on another surface (the card then reads as closed). */
   readonly decisions?: RoomsDecisions;
+  /** The Automations that are on in a room (the schedule ledger; Rooms keeps none of its own). */
+  readonly automations?: (roomId: string) => readonly RoomAutomation[];
 }
 
 export interface RoomsDecisions {
   readonly decide: RoomCardGate;
+  /** This answer cannot be taken back, so a page on a phone does not give it. */
+  /** What a person must read before they sign it: from the decision itself, not from the line in the room. */
+  readonly words?: (card: Parameters<RoomCardGate>[0], option: Parameters<RoomCardGate>[1]) => string | undefined;
+  readonly needsFinger?: (card: Parameters<RoomCardGate>[0], option: Parameters<RoomCardGate>[1]) => boolean | 'choice' | 'every-choice';
   readonly closed: (ref: string) => { readonly label: string; readonly at: number; readonly via: string } | null;
 }
 
@@ -51,7 +62,7 @@ export interface RoomsApi {
 }
 
 const ROOMS_PATH = '/v1/rooms';
-const ROOM_PATH_RE = /^\/v1\/rooms\/(rm-[0-9a-f]{12})(?:\/(join|leave|messages|read|agents|cards|topic|pins)(?:\/([^/]{1,80})(?:\/(reactions))?)?)?$/;
+const ROOM_PATH_RE = /^\/v1\/rooms\/(rm-[0-9a-f]{12})(?:\/(join|leave|messages|read|agents|cards|topic|pins|stop|automations)(?:\/([^/]{1,80})(?:\/(reactions))?)?)?$/;
 
 const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), {
   status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
@@ -125,6 +136,8 @@ export function createRoomsApi(options: RoomsApiOptions): RoomsApi {
             me: { address: person.address, ...(person.name ? { name: person.name } : {}) },
             spaces: person.spaces.map((s: RoomSpace) => ({ id: s, name: caller.spaceNames?.[s] ?? (s.startsWith('personal:') ? 'Personal' : s.slice('org:'.length)) })),
             rooms: ledger.listRooms(person, space ? { space } : undefined),
+            // Whether a bot may read the page beside the talk at all: the page tells the person which it is.
+            readsPageBeside: frontPageOpen(),
             // ROOMS-DM: people you can message, per org space (seen in that space's rooms).
             people: Object.fromEntries(person.spaces.filter((s) => s.startsWith('org:')).map((s) => [s, ledger.people(person, s)])),
           });
@@ -177,7 +190,16 @@ export function createRoomsApi(options: RoomsApiOptions): RoomsApi {
         if (method !== 'POST' || !tail) return json({ error: 'method-not-allowed' }, 405);
         const body = await readJson(request, policy.ledger.requestMaxBytes);
         if (!body || typeof body.choice !== 'string') return json({ error: 'choice-required' }, 400);
-        return fromResult(ledger.answerCard(person, roomId, tail, body.choice, options.decisions?.decide));
+        let ask: FingerAsk | undefined;
+        const answered = ledger.answerCard(person, roomId, tail, body.choice, (card, option, by) => {
+          const finger = options.decisions?.needsFinger?.(card, option);
+          const { gap } = finger ? fingerGap(request, body, { kind: 'room', id: `${roomId}/${tail}`, answer: option.key, text: options.decisions?.words?.(card, option) ?? option.label }) : { gap: null };
+          if (!gap) return options.decisions?.decide(card, option, by) ?? null;
+          ask = gap.ask;
+          const { error, message } = gapWords(gap, finger === 'every-choice');
+          return { status: 403, error, message };
+        });
+        return ask && !answered.ok ? json({ error: answered.error, message: answered.message, ask }, answered.status) : fromResult(answered);
       }
       if (sub === 'topic') {
         if (method !== 'POST' || tail) return json({ error: 'method-not-allowed' }, 405);
@@ -190,6 +212,16 @@ export function createRoomsApi(options: RoomsApiOptions): RoomsApi {
         const body = await readJson(request, policy.ledger.requestMaxBytes);
         if (!body || typeof body.message !== 'string') return json({ error: 'message-required' }, 400);
         return fromResult(ledger.pin(person, roomId, body.message, body.pinned !== false), (room) => ({ room }));
+      }
+      if (sub === 'automations') {
+        if (method !== 'GET' || tail) return json({ error: 'method-not-allowed' }, 405);
+        return fromResult(ledger.getRoom(person, roomId), () => ({ automations: options.automations?.(roomId) ?? [] }));
+      }
+      if (sub === 'stop') {
+        if (method !== 'POST' || tail) return json({ error: 'method-not-allowed' }, 405);
+        const body = await readJson(request, policy.ledger.requestMaxBytes);
+        if (!body) return json({ error: 'invalid-json' }, 400);
+        return fromResult(ledger.getRoom(person, roomId), () => ({ stopped: router?.stop(roomId, typeof body.message === 'string' ? body.message : undefined) ?? 0 }));
       }
       if (sub === 'read') {
         if (method !== 'POST' || tail) return json({ error: 'method-not-allowed' }, 405);
@@ -223,7 +255,7 @@ export function createRoomsApi(options: RoomsApiOptions): RoomsApi {
         }
         const changed = rev !== undefined ? ledger.changedSince(person, roomId, rev) : undefined;
         return fromResult(ledger.read(person, roomId, { ...(after !== undefined ? { after } : {}), ...(limit !== undefined ? { limit } : {}), ...(thread ? { thread } : {}) }),
-          (page) => ({ ...page, cards: closedElsewhere(page.messages, page.cards, options.decisions), working: router?.working(roomId) ?? [], ...(changed?.ok ? { changed: changed.value.messages } : {}) }));
+          (page) => ({ ...page, cards: closedElsewhere(page.messages, page.cards, options.decisions), working: router?.working(roomId) ?? [], live: router?.live(roomId) ?? [], ...(changed?.ok ? { changed: changed.value.messages } : {}) }));
       }
       if (method === 'POST') {
         const body = await readJson(request, policy.ledger.requestMaxBytes);
@@ -235,14 +267,19 @@ export function createRoomsApi(options: RoomsApiOptions): RoomsApi {
           principal = { kind: 'agent', address: body.as };
         }
         const to = Array.isArray(body.to) ? body.to.filter((t): t is string => typeof t === 'string') : undefined;
-        return fromResult(ledger.post(principal, roomId, {
+        const posted = ledger.post(principal, roomId, {
           body: typeof body.body === 'string' ? body.body : '',
           ...(to ? { to } : {}),
+          ...(body.only === true ? { only: true } : {}),
+          ...(body.shared !== undefined ? { shared: body.shared } : {}),
           ...(typeof body.replyTo === 'string' ? { replyTo: body.replyTo } : {}),
           ...(typeof body.thread === 'string' ? { thread: body.thread } : {}),
           ...(body.as !== undefined ? { kind: 'answer' as const } : {}),
           ...(body.card && typeof body.card === 'object' ? { card: body.card as { options: { key: string; label: string }[]; decisionRef?: string } } : {}),
-        }), (outcome) => ({ message: outcome.message, routed: outcome.route, notInvited: outcome.notInvited }));
+        });
+        // Said by the app only; kept with the answers that are under way, never in the room.
+        if (posted.ok && body.beside === true && principal === person) router?.besideLine(roomId, posted.value.message.id);
+        return fromResult(posted, (outcome) => ({ message: outcome.message, routed: outcome.route, notInvited: outcome.notInvited }));
       }
       return json({ error: 'method-not-allowed' }, 405);
     },

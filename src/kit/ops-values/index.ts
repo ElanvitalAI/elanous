@@ -3,6 +3,7 @@
 //
 // Pure core: the registry (which keys · type · range · deferred keys) · a write check · the overlay (YAML default ← ledger value) ·
 // the expiry points a transition must stay valid across. No I/O here — store.ts (the world.db tables) and live.ts (reader hook · door).
+// Direct money writes stay deferred unless CEO-quoted at the write door; the signed phase hand budget can also lower its YAML cap through phase set.
 // Budgets and paid counts require a CEO quote at the write door. Rate maps remain deferred.
 // 세 얼굴: 관측 = `eln ops-value show/history` · 판단 근거 = the registry ⊕ the ledger row · 수복과 인계 = refusal named (key · range).
 
@@ -15,8 +16,9 @@ export interface OpsKeyRule {
   readonly file: string;
   readonly path: readonly string[];
   readonly type: OpsValueType;
-  /** Where an operating value is read; absent on legacy unclassified rows. */
-  readonly reach?: 'headquarters' | 'launch';
+  /** Where an operating value is read; absent on legacy unclassified rows.
+   * Headquarters only, carried by launch, or read by a body from its own policy copy. */
+  readonly reach?: 'headquarters' | 'launch' | 'body';
   readonly currency?: 'KRW' | 'USD';
   readonly min?: number;
   readonly max?: number;
@@ -28,23 +30,37 @@ export interface OpsKeyRule {
   readonly wider?: 'up' | 'down';
   /** turning it on (true) takes the same signature as money */
   readonly onNeedsCeo?: true;
+  /** VALUE-END-IS-ASKED: a value of an answering seat stays past its end until a seat says keep or let go */
+  readonly keepUntilAnswered?: true;
+  /** members of a list value that end at their time all the same (the paid ones) */
+  readonly endsAnyway?: readonly string[];
+  /** who reads it, in words, for the letter about its end */
+  readonly what?: string;
 }
+export interface EndedRefusals { readonly windowMin: number; readonly atLeast: number; readonly times: number; readonly endedWithinMin: number }
 export interface OpsRegistry {
   readonly alarmFile?: string;
   /** hours before a value expires back to a narrower default that its owner is told · absent = nobody is told */
   readonly expiryNoticeHours?: number;
   /** hours before a value goes back to the default that its writer is told, when the ask above went to somebody else or to nobody · absent = nobody is told */
   readonly expiryLastCallHours?: number;
+  /** a letter about ending values takes along what ends within so many more hours */
+  readonly expiryGatherHours?: number;
+  /** seats that read a letter and answer it: only their values wait for an answer (`keep_until_answered`) */
+  readonly answeringSeats?: readonly string[];
+  /** when a rise of one refusal is put beside a value that has just ended */
+  readonly endedRefusals?: EndedRefusals;
   readonly writers: readonly string[];
   readonly keys: readonly OpsKeyRule[];
   /** keys that are operating values but NOT ledger-adjustable yet → the door refuses them by name */
   readonly deferred: Readonly<Record<string, string>>;
 }
 
-/** Fail closed for a registry being checked for complete reach coverage. */
-export function requireOpsReach(registry: OpsRegistry): void {
-  const missing = registry.keys.filter(rule => rule.reach === undefined).map(rule => rule.pattern);
+/** Report every destination, failing closed for incomplete or invalid coverage. */
+export function requireOpsReach(registry: OpsRegistry): readonly { key: string; reach: 'headquarters' | 'launch' | 'body' }[] {
+  const missing = registry.keys.filter(rule => rule.reach !== 'headquarters' && rule.reach !== 'launch' && rule.reach !== 'body').map(rule => rule.pattern);
   if (missing.length) throw new Error(`ops-values.yaml: missing reach: ${missing.join(', ')}`);
+  return registry.keys.map(rule => ({ key: rule.pattern, reach: rule.reach as 'headquarters' | 'launch' | 'body' }));
 }
 
 /** A launch classification is valid only for a key the real launcher carries. */
@@ -52,6 +68,26 @@ export function requireLaunchReach(registry: OpsRegistry, launchKeys: readonly s
   const sent = new Set(launchKeys);
   const missing = registry.keys.filter(rule => rule.reach === 'launch' && !sent.has(rule.pattern)).map(rule => rule.pattern);
   if (missing.length) throw new Error(`ops-values.yaml: launch values not carried: ${missing.join(', ')}`);
+}
+
+/** A server body must never read a headquarters-only value. */
+export function requireBodyReach(registry: OpsRegistry, keyOrFile: string): void {
+  const hq = registry.keys
+    .filter(rule => rule.reach === 'headquarters' && (rule.pattern === keyOrFile || rule.file === keyOrFile))
+    .map(rule => rule.pattern);
+  if (hq.length) throw new Error(`ops-values.yaml: server body cannot read headquarters-only value: ${hq.join(', ')}`);
+}
+
+/** Check all registered values, the launch manifest, and the values read by a remote body. */
+export function requireReachCheck(registry: OpsRegistry, _previous: OpsRegistry, launchKeys: readonly string[], bodyReads: readonly string[]): void {
+  requireOpsReach(registry);
+  requireLaunchReach(registry, launchKeys);
+  const unregistered = bodyReads.filter(key => !ruleFor(registry, key));
+  if (unregistered.length) throw new Error(`ops-values.yaml: unregistered values read by remote body: ${unregistered.join(', ')}`);
+  const unclassified = bodyReads.filter(key => ruleFor(registry, key)?.reach === undefined);
+  if (unclassified.length) throw new Error(`ops-values.yaml: unclassified values read by remote body: ${unclassified.join(', ')}`);
+  const forbidden = bodyReads.filter(key => ruleFor(registry, key)?.reach === 'headquarters');
+  if (forbidden.length) throw new Error(`ops-values.yaml: headquarters-only values read by remote body: ${forbidden.join(', ')}`);
 }
 
 type Obj = Record<string, unknown>;
@@ -77,7 +113,7 @@ export function parseOpsRegistry(doc: unknown): OpsRegistry {
     const sp = splitKey(pattern);
     if (!sp) throw new Error(`ops-values.yaml: key ${pattern} must be <file>#<dotted.path>`);
     const r = isObj(raw) ? raw : {};
-    if (r.reach !== undefined && r.reach !== 'headquarters' && r.reach !== 'launch') throw new Error(`ops-values.yaml: keys.${pattern}.reach must be headquarters or launch`);
+    if (r.reach !== undefined && r.reach !== 'headquarters' && r.reach !== 'launch' && r.reach !== 'body') throw new Error(`ops-values.yaml: keys.${pattern}.reach must be headquarters, launch, or body`);
     if (!(OPS_VALUE_TYPES as readonly string[]).includes(String(r.type))) throw new Error(`ops-values.yaml: keys.${pattern}.type must be ${OPS_VALUE_TYPES.join(' | ')}`);
     const num = (k: string): number | undefined => {
       if (r[k] === undefined) return undefined;
@@ -96,12 +132,20 @@ export function parseOpsRegistry(doc: unknown): OpsRegistry {
       throw Error(`Invalid money currency or bounds for ${pattern}`);
     const rule: OpsKeyRule = {
       pattern, file: sp.file, path: sp.path, type: r.type as OpsValueType, min, max, sum: num('sum'),
-      ...(r.reach === 'headquarters' || r.reach === 'launch' ? { reach: r.reach } : {}),
+      ...(r.reach === 'headquarters' || r.reach === 'launch' || r.reach === 'body' ? { reach: r.reach } : {}),
       ...(currency === 'KRW' || currency === 'USD' ? { currency } : {}),
       ...(r.on_needs_ceo === true ? { onNeedsCeo: true as const } : {}),
       ...(allowed ? { allowed } : {}), owner: typeof r.owner === 'string' ? r.owner : undefined,
       ...(r.wider === 'up' || r.wider === 'down' ? { wider: r.wider } : {}),
     };
+    if (r.keep_until_answered === true) {
+      const paid = (allowed ?? []).filter(m => /^paid/u.test(m)), ends = Array.isArray(r.ends_anyway) ? r.ends_anyway.filter((x): x is string => typeof x === 'string') : [];
+      if (sp.path.includes('*')) throw new Error(`ops-values.yaml: keys.${pattern}: keep_until_answered needs a key of its own, not a pattern`);
+      if (isProtectedOpsKey(rule)) throw new Error(`ops-values.yaml: keys.${pattern}: money, paid counts, the CEO's values, secrets and permissions end at their time (keep_until_answered)`);
+      if (paid.some(m => !ends.includes(m))) throw new Error(`ops-values.yaml: keys.${pattern}: paid members must be in ends_anyway: ${paid.filter(m => !ends.includes(m)).join(', ')}`);
+      Object.assign(rule, { keepUntilAnswered: true, ...(ends.length ? { endsAnyway: ends } : {}) });
+    } else if (r.ends_anyway !== undefined) throw new Error(`ops-values.yaml: keys.${pattern}: ends_anyway belongs to keep_until_answered`);
+    if (typeof r.what === 'string' && r.what.trim()) Object.assign(rule, { what: r.what.trim() });
     if (rule.min !== undefined && rule.max !== undefined && rule.min > rule.max) throw new Error(`ops-values.yaml: keys.${pattern} min above max`);
     keys.push(rule);
   }
@@ -116,7 +160,14 @@ export function parseOpsRegistry(doc: unknown): OpsRegistry {
   const last = doc.expiry_last_call_hours;
   if (last !== undefined && (typeof last !== 'number' || !(last > 0))) throw new Error('ops-values.yaml: expiry_last_call_hours must be a positive number');
   if (doc.alarm_file !== undefined && (typeof doc.alarm_file !== 'string' || !doc.alarm_file.trim())) throw new Error('ops-values.yaml: alarm_file must be a non-empty path');
-  return { writers, keys, deferred, ...(typeof doc.alarm_file === 'string' ? { alarmFile: doc.alarm_file } : {}), ...(typeof notice === 'number' ? { expiryNoticeHours: notice } : {}), ...(typeof last === 'number' ? { expiryLastCallHours: last } : {}) };
+  const gather = doc.expiry_gather_hours;
+  if (gather !== undefined && (typeof gather !== 'number' || !(gather >= 0))) throw new Error('ops-values.yaml: expiry_gather_hours must be a number from 0');
+  const seats = Array.isArray(doc.answering_seats) ? doc.answering_seats.filter((s): s is string => typeof s === 'string').map(s => s.toUpperCase()) : [];
+  if (!seats.length && keys.some(k => k.keepUntilAnswered)) throw new Error('ops-values.yaml: keep_until_answered needs answering_seats');
+  const er = isObj(doc.ended_refusals) ? doc.ended_refusals : null, positive = (k: string): number => {
+    const n = er![k]; if (typeof n !== 'number' || !(n > 0)) throw new Error(`ops-values.yaml: ended_refusals.${k} must be a positive number`); return n; };
+  const refusals = er ? { endedRefusals: { windowMin: positive('window_min'), atLeast: positive('at_least'), times: positive('times'), endedWithinMin: positive('ended_within_min') } } : {};
+  return { writers, keys, deferred, ...refusals, ...(seats.length ? { answeringSeats: seats } : {}), ...(typeof gather === 'number' ? { expiryGatherHours: gather } : {}), ...(typeof doc.alarm_file === 'string' ? { alarmFile: doc.alarm_file } : {}), ...(typeof notice === 'number' ? { expiryNoticeHours: notice } : {}), ...(typeof last === 'number' ? { expiryLastCallHours: last } : {}) };
 }
 
 /** The rule a concrete key falls under (exact first, then a `*` pattern of the same length) · null = not an operating value. */
@@ -205,11 +256,33 @@ export interface OpsValueRow {
   readonly why: string;
   readonly until: string | null;
   readonly setAt: string;
+  /** Present only on verified phase budget rows from the world ledger. */
+  readonly signature?: string;
   readonly previous?: OpsValueRow | null;
+  /** true = its writer said it may end at `until`, nobody is asked · false = its writer was told that a marked key waits for an answer · absent = older than that rule */
+  readonly ends?: boolean;
+  /** what stays past `until` while nobody has answered (markKept) */
+  readonly keep?: OpsValue;
 }
 
-/** Pure: a row is live at `nowMs` (no until, or until still ahead). */
-export const rowLive = (r: Pick<OpsValueRow, 'until'>, nowMs: number): boolean => r.until === null || Date.parse(r.until) > nowMs;
+/** VALUE-END-IS-ASKED, pure: the rows of keys that wait for an answer carry what stays after their end. 12-30 15:00 the list of brains for rented servers ended
+ *  and placements fell from 182 an hour to 1. A temporary value on top of another one, one of a loop, and one whose writer said it may end, end at their time. */
+export function markKept(reg: OpsRegistry, rows: readonly OpsValueRow[]): readonly OpsValueRow[] {
+  const rules = new Map(reg.keys.filter(k => k.keepUntilAnswered).map(k => [k.pattern, k]));
+  if (!rules.size) return rows;
+  return rows.map(r => {
+    const rule = rules.get(r.key);
+    // `ends` unknown = written before this rule stood: it ends as it promised. What switches something off (0, false, nothing) never outlives its end.
+    if (!rule || r.until === null || r.ends !== false || r.value === 0 || r.value === false || r.previous || r.signature || !reg.answeringSeats?.includes(r.by)) return r;
+    const keep = rule.endsAnyway && typeof r.value === 'string' ? r.value.split(',').map(m => m.trim()).filter(m => m && !rule.endsAnyway!.includes(m)).join(',') : r.value;
+    return keep === '' ? r : { ...r, keep };
+  });
+}
+/** Pure: what a live row gives at `nowMs`: its value, or what stays of it past its end. */
+export const standing = (r: Pick<OpsValueRow, 'until' | 'value' | 'keep'>, nowMs: number): OpsValue => r.keep !== undefined && r.until !== null && Date.parse(r.until) <= nowMs ? r.keep : r.value;
+
+/** Pure: a row is live at `nowMs` (no until, until still ahead, or it waits for an answer). */
+export const rowLive = (r: Pick<OpsValueRow, 'until' | 'keep'>, nowMs: number): boolean => r.until === null || Date.parse(r.until) > nowMs || r.keep !== undefined;
 
 /** The cache snapshot — a derived artifact of the ledger (observation · the follow-up remote path reads it). Readers read the ledger. */
 export interface OpsCache {
@@ -228,6 +301,15 @@ export interface OverlayResult {
   readonly applied: readonly { key: string; rev: number; value: OpsValue }[];
   /** rows cut to this build's range, and rows skipped (no longer registered · wrong shape · path gone — the YAML default wins) */
   readonly notes: readonly string[];
+}
+
+/** A verified phase budget has a numeric rule bounded by the human-owned YAML itself.
+ * Ordinary ops-value set/unset still see the deferred key and cannot change money without CEO quote. */
+export function phaseBudgetRule(reg: OpsRegistry, key: string, cap: unknown): OpsKeyRule | null {
+  const sp = splitKey(key);
+  const existing = ruleFor(reg, key);
+  if (!sp || (!Object.hasOwn(reg.deferred, key) && existing?.type !== 'money') || typeof cap !== 'number' || !Number.isFinite(cap)) return null;
+  return { ...sp, pattern: key, type: 'number', min: 0, max: cap };
 }
 
 export const requiresMoneyApproval = (rule: OpsKeyRule): boolean => rule.type === 'money' || rule.type === 'paid-int';
@@ -267,18 +349,18 @@ export function applyOverlay(reg: OpsRegistry, file: string, doc: unknown, rows:
     const bounded = boundedMoney(rule, fallback);
     if (bounded !== fallback) out = setPath(out, rule.path, bounded);
   }
-  for (const row of rows) {
+  for (const row of markKept(reg, rows)) {
     let r: OpsValueRow | null | undefined = row;
     while (r && !rowLive(r, nowMs)) r = r.previous;
     if (!r) continue;
     const sp = splitKey(r.key);
     if (!sp || sp.file !== file) continue;
-    const rule = ruleFor(reg, r.key);
+    const rule = r.signature ? phaseBudgetRule(reg, r.key, getPath(doc, sp.path)) : ruleFor(reg, r.key);
     if (!rule) { notes.push(`${r.key}: no longer registered — YAML default`); continue; }
-    const value = usedValue(rule, r.value) as OpsValue;
+    const given = standing(r, nowMs), value = usedValue(rule, given) as OpsValue;
     const err = checkValue(rule, r.key, value, getPath(doc, sp.path));
     if (err) { notes.push(`${err.replace(/ — refused$/, '')} — ledger rev ${r.rev} skipped, YAML default`); continue; }
-    if (value !== r.value) notes.push(`cut to ${String(value)}: ${r.key}=${String(r.value)} outside [${rule.min ?? '-∞'}, ${rule.max ?? '∞'}] of this build — ledger rev ${r.rev}`);
+    if (value !== given) notes.push(`cut to ${String(value)}: ${r.key}=${String(given)} outside [${rule.min ?? '-∞'}, ${rule.max ?? '∞'}] of this build — ledger rev ${r.rev}`);
     out = setPath(out, sp.path, value);
     applied.push({ key: r.key, rev: r.rev, value });
   }

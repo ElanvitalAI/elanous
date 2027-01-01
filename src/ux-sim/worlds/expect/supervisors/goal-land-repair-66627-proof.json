@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66627-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-66627",
+      "reason": "Strict execution and saved graph compatibility coexist with reference refusal."
+    }
+  }
+}

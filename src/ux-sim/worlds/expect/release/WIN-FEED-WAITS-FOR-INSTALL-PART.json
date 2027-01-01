@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"release/WIN-FEED-WAITS-FOR-INSTALL-PART":{"expect":"green","greenSince":"2026-12-30","reason":"The Windows download address waits for the signed install part; failures are reported without holding the rest of the release."}}}

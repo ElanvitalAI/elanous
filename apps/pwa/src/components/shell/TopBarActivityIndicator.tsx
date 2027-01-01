@@ -18,7 +18,7 @@ export function TopBarActivityIndicator({
         data-elanous-component="topbar-activity"
         data-activity-kind="error"
         title={snapshot.message}
-        className="max-w-[9rem] shrink-0 truncate rounded px-1.5 py-0.5 text-[10px] text-amber-600 sm:max-w-[16rem]"
+        className="max-w-[9rem] shrink-0 truncate rounded px-1.5 py-0.5 text-[11px] text-amber-600 sm:max-w-[16rem]"
       >
         활동 정보를 못 불러옴 · 다시 시도 중
       </span>
@@ -34,7 +34,7 @@ export function TopBarActivityIndicator({
       data-elanous-component="topbar-activity"
       data-activity-kind="active"
       data-run-id={snapshot.run.runId}
-      className="flex min-w-0 max-w-[7.5rem] shrink items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium text-emerald-600 hover:bg-accent sm:max-w-[18rem]"
+      className="flex min-w-0 max-w-[7.5rem] shrink items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-emerald-600 hover:bg-accent sm:max-w-[18rem]"
     >
       <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" aria-hidden />
       <span className="hidden uppercase tracking-wide sm:inline">LIVE</span>

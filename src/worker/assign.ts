@@ -21,7 +21,7 @@
 //          cells · a backend that fails releases the lease it took (the cell is offered again, never stranded) · a census
 //          read error never releases a holder based on census absence.
 
-import { existsSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { parse as parseYaml } from 'yaml';
 import {
@@ -562,13 +562,35 @@ export function clashesUnderWay(stateRoot: string | undefined, nowMs: number): R
   if (stateRoot === undefined) return out;
   try {
     const { join } = require('node:path') as typeof import('node:path');
-    for (const line of readFileSync(join(stateRoot, 'land-graph', 'head-moves.jsonl'), 'utf8').split('\n')) {
-      if (!line) continue;
-      let r: { at?: number; pr?: number; event?: string };
-      try { r = JSON.parse(line); } catch { continue; } // a torn append hides one row, not the others
-      if (!r.pr) continue;
-      if ((r.event === 'submitted' || r.event === 'attempt') && nowMs - (r.at ?? 0) < CLASH_FRESH_MS) out.add(r.pr); else out.delete(r.pr);
-    }
+    const fd = openSync(join(stateRoot, 'land-graph', 'head-moves.jsonl'), 'r');
+    try {
+      let pos = fstatSync(fd).size, suffix = '', done = false;
+      const lines: string[] = [];
+      // source: 내부 문서 `SIMKIT` — bounded reads from the end of the ledger.
+      const buffer = Buffer.alloc(64 * 1024);
+      while (pos > 0 && !done) {
+        const size = Math.min(pos, buffer.length); pos -= size;
+        const count = readSync(fd, buffer, 0, size, pos);
+        if (count !== size) throw new Error('short head-move ledger read');
+        const parts = (buffer.toString('utf8', 0, count) + suffix).split('\n');
+        suffix = parts.shift() ?? '';
+        for (let i = parts.length - 1; i >= 0; i--) {
+          const line = parts[i]!;
+          if (!line) continue;
+          let row: { at?: number };
+          try { row = JSON.parse(line); } catch { continue; }
+          if (typeof row.at === 'number' && nowMs - row.at >= CLASH_FRESH_MS) { done = true; break; }
+          lines.push(line);
+        }
+      }
+      if (!done && pos === 0 && suffix) lines.push(suffix);
+      for (const line of lines.reverse()) {
+        let r: { at?: number; pr?: number; event?: string };
+        try { r = JSON.parse(line); } catch { continue; }
+        if (!r.pr) continue;
+        if ((r.event === 'submitted' || r.event === 'attempt') && nowMs - (r.at ?? 0) < CLASH_FRESH_MS) out.add(r.pr); else out.delete(r.pr);
+      }
+    } finally { closeSync(fd); }
   } catch { /* absent on a host that lands nothing */ }
   return out;
 }

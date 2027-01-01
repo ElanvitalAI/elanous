@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/UPDATE-FAILURE-NO-INSTALL-ETA": {
+      "expect": "green",
+      "greenSince": "S58-008",
+      "reason": "The repaired finding is exercised."
+    },
+    "supervisors/arm64-auto-host-ledger": {
+      "expect": "green",
+      "greenSince": "S58-008",
+      "reason": "The repaired finding is exercised."
+    },
+    "supervisors/prl-target-architecture": {
+      "expect": "green",
+      "greenSince": "S58-008",
+      "reason": "The repaired finding is exercised."
+    },
+    "supervisors/S58-008-SCENES": {
+      "expect": "green",
+      "greenSince": "S58-008",
+      "reason": "The repaired finding is exercised."
+    }
+  }
+}

@@ -4,6 +4,7 @@ import { buildCliAgentTools } from '../cli/agent-cli.js';
 import { getUserConfig } from '../user-config.js';
 import { debug } from '../debug/log.js';
 import { globalAgentRegistry } from '../agent/registry.js';
+import { globalTaskNotificationQueue, rewireGlobalTaskNotifications } from '../agent/task-notification.js';
 import { _resetToolRuntimeRegistryForTest } from '../tool-runtime/registry.js';
 import { agentRuntime } from '../tool-runtime/agent-runtime.js';
 import type { ToolRuntimeContext } from '../tool-runtime/types.js';
@@ -13,6 +14,11 @@ import { setAstGrepProbeForTesting } from '../agent/search-toolkit.js';
 
 afterEach(() => {
   _resetToolRuntimeRegistryForTest();
+  // STANDS-ALONE: the given `spawn` answers with a task that never ends, and the real child of the first test leaves a «done» note that the next file's turn
+  // would read. Both go here; clear() also drops the listeners, so they are put back.
+  globalAgentRegistry.clear();
+  rewireGlobalTaskNotifications();
+  globalTaskNotificationQueue.clear();
 });
 type SpawnedTask = ReturnType<typeof globalAgentRegistry.spawn>['task'];
 

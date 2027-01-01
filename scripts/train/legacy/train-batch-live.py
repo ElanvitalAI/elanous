@@ -2323,7 +2323,7 @@ def build_remote_gate_command(base, integration, remote_bundle, remote_tree, rem
         f"{remote_worktree_dependency_prep(remote_art)}; "
         f"echo BATCH_HEAD=$(git rev-parse HEAD); "
         "set +e; "
-        f"(timeout -k 10 {timeout} env ELANOUS_TRAIN_GATE=1 ELANOUS_GATE_RECEIPT_REGISTRY_PATH={remote_art}/gate-receipts.json bun bin/elanous.mjs self gate {gate_scope}--base {base} --local "
+        f"(timeout -k 10 {timeout} env {review_env}ELANOUS_TRAIN_GATE=1 ELANOUS_GATE_RECEIPT_REGISTRY_PATH={remote_art}/gate-receipts.json bun bin/elanous.mjs self gate {gate_scope}--base {base} --local "
         f"--shards {shards} --fixed-shard-distribution --include-importers --artifact-dir {remote_art} "
         f"> {remote_art}/gate.log 2>&1; echo $? > {remote_art}/gate.rc) & gate_pid=$!; "
         f"(timeout -k 10 {timeout} bash scripts/ci-typecheck-main-delta.sh {base} "

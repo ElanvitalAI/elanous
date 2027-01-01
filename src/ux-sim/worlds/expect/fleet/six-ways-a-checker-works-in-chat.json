@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/SIX-WAYS-A-CHECKER-WORKS-IN-CHAT": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The chat entry uses an independent reader to check text against the supplied source and sends failures back for repair."
+    }
+  }
+}

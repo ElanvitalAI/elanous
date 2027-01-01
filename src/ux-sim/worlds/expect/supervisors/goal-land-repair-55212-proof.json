@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-55212-PROOF": {
+      "expect": "green",
+      "reason": "COS downline silence resets streaks on missing or unreadable observations, counts distinct observation timestamps, deduplicates crash retries across MsgStore and fed-health-ledger, and writes structured P1 metrics for all four owners.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

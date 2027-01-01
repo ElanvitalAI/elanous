@@ -11,6 +11,7 @@ export interface Door { readonly act: string; readonly cause: string; readonly t
 export const NOT_MINE = 3;
 export const STOPPED = 'door-stopped';
 export const NO_ANSWER = 'no-answer';
+const REVIEW_MUST_OPEN = 'review-must-open';
 const SATURATED = 'receiver-saturated ';
 const HOUR = 3_600_000; // not-policy: unit conversion
 const keyOf = (a: { pr: number | null; head: string | null }): string => `${a.pr ?? '-'}@${(a.head ?? '').slice(0, 12)}`;
@@ -34,6 +35,8 @@ export function actCause(a: ActRow): string | null | undefined {
   if (a.rc === undefined || out.startsWith(STOPPED) || out.startsWith('head-moved')) return undefined;
   if (undelivered(a)) return `${SATURATED}${a.owner}`;
   if (a.rc === 0 || a.rc === NOT_MINE) return null;
+  // Per-PR review holds (review-must-open) are answered by the gate desk, not broken doors.
+  if (a.act === 'pregate-head' && out.includes(`${REVIEW_MUST_OPEN}:`)) return null;
   const word = /^[a-z]+(?:-[a-z]+)+(?=:)/u.exec(out)?.[0];
   if (word) return word;
   const text = out.split(':').slice(0, 2).join(':').replace(/\b[0-9a-f]{7,40}\b/gu, '…').replace(/\d+/gu, '#').trim().slice(0, 80);
@@ -54,6 +57,8 @@ function meet(doors: readonly Door[], act: string, about: (cause: string) => boo
   const at = new Date(nowMs).toISOString();
   const next = doors.filter(d => {
     if (d.act !== act || !about(d.cause) || met.some(m => m.cause === d.cause)) return true;
+    // Drain any legacy pregate-head/review-must-open door entry even if no pregate-head act ran this hour.
+    if (d.act === 'pregate-head' && d.cause === REVIEW_MUST_OPEN) return false;
     if (d.cause.startsWith('receiver-saturated ')) return !met.some(m => m.cause === null && holds(d, m.key, m.owner));
     // A repair-goal incident is resolved only by an actual successful response from a held PR.
     // Silence, elapsed time, or a different failure do not establish recovery.
@@ -105,6 +110,8 @@ export function heldBack(doors: readonly Door[], acts: readonly ActRow[], nowMs:
     if (d.times < p.after) continue;
     // Legacy merged-PR refusals were not broken doors. Drain the stopped backlog immediately after the repair door learns this answer.
     if (d.act === 'repair-goal' && d.cause === 'rc 2 autopilot goal repair: PR ## is MERGED') continue;
+    // Per-PR review holds (review-must-open) are answered by the gate desk, not broken doors. Drain any stopped backlog immediately.
+    if (d.act === 'pregate-head' && d.cause === REVIEW_MUST_OPEN) continue;
     const age = nowMs - Date.parse(d.tried_at);
     let probe = age >= p.probe_hours * HOUR;
     for (const a of acts) {

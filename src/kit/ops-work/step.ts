@@ -506,7 +506,7 @@ export function readStepContext(env: NodeJS.ProcessEnv): { ctx: StepContext; doc
 export function liveStepDeps(doc: Record<string, unknown>, env: NodeJS.ProcessEnv = process.env): StepDeps {
   // the runner pins ELANOUS_STATE_DIR for a cmd child (test / --config-dir universe) — else the instance resolver (never a literal home path)
   const stateRoot = env.ELANOUS_STATE_DIR || (require('../../instance/resolve.js') as typeof import('../../instance/resolve.js')).effectiveInstanceRoot();
-  const seatState = env.ELANOUS_SEAT_STATE || (require('../../loops/trigger-cli.js') as typeof import('../../loops/trigger-cli.js')).seatStateRoot();
+  const seatState = env.ELANOUS_SEAT_STATE || (require('../../loops/seat-state-root.js') as typeof import('../../loops/seat-state-root.js')).seatStateRoot();
   const runtime = env.ELANOUS_RUNTIME_ROOT || join(import.meta.dir, '../../..');
   return { shell: liveShell, policy: loadOpsWorkPolicy(), header: readOpsHeader(doc).header, vars: { stateRoot, seatState, runtime }, env, now: () => new Date(),
     raise: (i) => {

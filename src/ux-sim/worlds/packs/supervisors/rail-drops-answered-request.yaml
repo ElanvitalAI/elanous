@@ -1,0 +1,7 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: RAIL-DROPS-ANSWERED-REQUEST
+    module: src/ux-sim/sim-world/supervisors/RAIL-DROPS-ANSWERED-REQUEST.ts
+  - id: GOAL-LAND-REPAIR-64659-PROOF
+    module: src/ux-sim/sim-world/supervisors/RAIL-DROPS-ANSWERED-REQUEST.ts

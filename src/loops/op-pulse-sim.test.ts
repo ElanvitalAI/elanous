@@ -21,7 +21,7 @@ let dir: string; let clock: Date; let m: PulseMeasure; let extra: PulseExtra;
 let schedules: Array<{ version: string; cutAt?: string | null; publishAt?: string | null }>;
 let mails: Array<{ id: number; crownDirective?: string | null; refs?: readonly string[] | null; createdAt: string }>;
 
-const green = (): PulseMeasure => ({ at: clock.toISOString(), version: '0.3.37', landedPerH: 24, greenPerH: 12, judgeQueue: 2, judgeWaitMedianMin: 10, budget: ['codex ok'], unmeasured: [],
+const green = (): PulseMeasure => ({ at: clock.toISOString(), version: '0.3.37', landedPerH: 54, greenPerH: 12, judgeQueue: 2, judgeWaitMedianMin: 10, budget: ['codex ok'], unmeasured: [],
   spaces: [{ space: 'TC', landedPerH: 14, greenPerH: 7, hands: 3, idleWithWork: 0, readyCells: 9, blockedCells: 0 }] });
 const probes = (): PulseProbes => ({ now: () => clock, localHour: () => 14, schedules: () => schedules, measure: async () => ({ measure: m, extra }), crownMails: () => mails });
 const io = () => ({ rhythmPath: RHYTHM, seatState: join(dir, 'seat'), stateRoot: join(dir, 'state') });
@@ -48,8 +48,8 @@ describe('SIM pulse runner', () => {
     m = { ...green(), landedPerH: 6, spaces: [{ space: 'UX', landedPerH: 1, greenPerH: 0, hands: 3, idleWithWork: 5, readyCells: 1, blockedCells: 2 }] };
     const r = await run('w2');
     expect(r.outcome).toBe('turn');
-    expect(r.brief!.split('\n')[0]).toBe('[pulse w2] 국면: build · 리듬: 120분 · 착지 20/h · 초록 10/h · 손잡이 reprioritize, lend-hands, vm-ask, burst-propose');
-    expect(r.brief).toContain('- FED · landed/h = 6 (목표 ≥ 20)');
+    expect(r.brief!.split('\n')[0]).toBe('[pulse w2] 국면: build · 리듬: 120분 · 착지 50/h · 초록 10/h · 손잡이 reprioritize, lend-hands, vm-ask, burst-propose');
+    expect(r.brief).toContain('- FED · landed/h = 6 (목표 ≥ 50)');
     expect(r.brief).toContain('- UX · idle-with-work = 5 (목표 ≤ 3)');
     const out = deliverPulseTurn({ ...io(), window: 'w2', stage: 'live', brief: r.brief!, runId: 'run-1', now: clock, shadowDir: join(dir, 'shadow') });
     expect(out.delivered).toBe('inbox');

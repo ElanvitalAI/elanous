@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "entries": {
+    "graph/ELEVEN-OLD-GRAPHS-CARRIED": { "expect": "green", "greenSince": "ELEVEN-OLD-GRAPHS-CARRIED", "reason": "The eleven moved graphs retain their old inputs; two files are non-graphs." }
+  }
+}

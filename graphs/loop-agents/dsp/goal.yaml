@@ -74,6 +74,7 @@ policies:
   fleet_goals_to_pr_ratio_min: 0.3
   fleet_prs_30m_min: 15
   ready_to_claim_per_hour_min: 50
+  pickable_per_idle_min: 1
   blocked_hands_max: 0
   blocked_hands_incident_min: 30
   seat_and_goal_max_min: 5

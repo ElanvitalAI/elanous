@@ -18,10 +18,10 @@ import { checkCoreEdgeProof } from './core-edge-proof.js';
 
 export type PrincipleStage = 'goal' | 'claim' | 'post-impl' | 'round' | 'split' | 'cell-door' | 'cell-add' | 'cell-set' | 'launch';
 export type PrincipleLevel = 'refuse' | 'warn';
-export type PrincipleCheck = 'live-wait-done' | 'auto-paper-cell' | 'owner-valid' | 'done-proof-required' | 'core-edge-proof';
+export type PrincipleCheck = 'live-wait-done' | 'auto-paper-cell' | 'owner-valid' | 'done-proof-required' | 'core-edge-proof' | 'machine-cell';
 // cell-door = every cell write · cell-add = a new cell only · cell-set = a change of an existing cell (set · retitle)
 const STAGES: readonly PrincipleStage[] = ['goal', 'claim', 'post-impl', 'round', 'split', 'cell-door', 'cell-add', 'cell-set', 'launch'];
-const CHECKS: readonly PrincipleCheck[] = ['live-wait-done', 'auto-paper-cell', 'owner-valid', 'done-proof-required', 'core-edge-proof'];
+const CHECKS: readonly PrincipleCheck[] = ['live-wait-done', 'auto-paper-cell', 'owner-valid', 'done-proof-required', 'core-edge-proof', 'machine-cell'];
 
 /** How a cell proves done in a synthetic universe (E4): which universe and the one command that runs it. */
 export interface DoneProof { readonly universe: string; readonly command: string }
@@ -42,6 +42,7 @@ export interface CellSubject extends ContractContext {
   readonly doneCriterion?: string;
   readonly contract?: unknown;
   readonly existingCard?: boolean;
+  readonly body?: string;
   readonly origin?: CellOrigin;
 }
 export interface GoalSubject extends ContractContext { readonly subject: 'goal'; readonly id: string; readonly evidenceTags: readonly string[]; readonly contract?: ContractResult }
@@ -156,6 +157,19 @@ export function hasSyntheticProof(cell: Pick<CellSubject, 'doneProof'>, rule: Pi
   return inList(cell.doneProof?.universe, rule.params.synthetic_universes) && !!cell.doneProof?.command.trim();
 }
 
+/** What a machine left out of its cell, or null. The one place of this file that reads words: only the filler sentences of our own writers, listed in the
+ *  policy, never what a cell is about. A card for a person (`decision`) is not asked what it says, but a maker whose cells ended makes no card either. */
+export function machineCellLacks(cell: Pick<CellSubject, 'origin' | 'dispatchKind' | 'body' | 'doneCriterion'>, rule: Pick<PrincipleRule, 'params'>): string | null {
+  if (cell.origin?.by !== 'generator') return null;
+  const by = cell.origin.generator, has = (list: string, text: string) => (rule.params[list] ?? []).some(words => text.toLowerCase().includes(words));
+  if (inList(by, rule.params.ended)) return `${by} makes no cells any more`;
+  if (cell.dispatchKind === 'decision' || inList(by, rule.params.started_by_person)) return null;
+  const said = (cell.body ?? '').split(/\r?\n/u).map(line => line.trim()).filter(line => line && !has('no_fault', line)).join(' ');
+  if (!said) return `${by} does not say what was seen`;
+  if (!cell.doneCriterion?.trim() || has('no_good_end', cell.doneCriterion)) return `${by} does not say what is true when it is good again`;
+  return null;
+}
+
 function checkOne(rule: PrincipleRule, subject: PrincipleSubject, ctx: PrinciplesContext): string | null {
   if (rule.check === 'live-wait-done') {
     if (subject.subject === 'goal') {
@@ -179,6 +193,7 @@ function checkOne(rule: PrincipleRule, subject: PrincipleSubject, ctx: Principle
     if (!(rule.params.paper_purposes ?? []).includes(subject.origin.purpose)) return null;
     return `생성기 ${subject.origin.generator} 가 ${subject.origin.purpose} 칸을 만든다 — 서류 칸 자동 생성 금지`;
   }
+  if (rule.check === 'machine-cell') return subject.subject === 'cell' ? machineCellLacks(subject, rule) : null;
   if (rule.check === 'done-proof-required') {
     // a declared writer (a hand at the CLI · an agent tool · a generator) — store calls without an origin are test/sim drivers
     if (subject.subject !== 'cell' || !subject.origin || subject.doneProof) return null;

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/PHONE-CHAT-YES-IS-REFUSED-HERE": {
+      "expect": "green",
+      "greenSince": "PHONE-CHAT-YES-IS-REFUSED-HERE",
+      "reason": "The real listener, phone key, chat server and list of what needs the finger; only the tool and the two chat clients are made up."
+    }
+  }
+}

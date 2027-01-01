@@ -110,9 +110,9 @@ export function raiseApprovalCard(state: GraphRunState, pending: Pending, deps: 
     scqa: { s: `${state.graphId} / ${state.runId} 런이 ${nodeId} 승인에서 대기 중이다.`, c: pending.message.slice(0, 220) || '승인 대기 중이다.' },
     // N-way HITL (3+ declared options): one ledger letter per option, in declared order; yes/no cards are unchanged.
     options: pending.choices?.length ? pending.choices.map((option, index) => ({ key: String.fromCharCode(97 + index), label: option.key,
-      consequence: `${nodeId} → ${option.exit}${option.default === true ? ' (거절로 기록)' : ''}` }))
+      consequence: `${nodeId} → ${option.exit}${option.default === true ? ' (거절로 기록)' : ''}`, ...(hitlChoiceDecision(option) === 'rejected' ? { refuses: true as const } : {}) }))
       : [{ key: 'a', label: '승인', consequence: `${nodeId} 승인 후 런을 계속할 수 있다` },
-        { key: 'b', label: '거절', consequence: `${nodeId} 거절로 기록한다` }],
+        { key: 'b', label: '거절', consequence: `${nodeId} 거절로 기록한다`, refuses: true }],
     recommendation: { skipped: true, reason: '사람 판단' }, raisedBy: { agent: 'graph-runner' }, refs: [ref] });
   observation('raised', identity, entry.id);
   return entry;

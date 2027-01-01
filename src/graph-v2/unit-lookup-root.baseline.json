@@ -3479,28 +3479,6 @@
     ],
     "hash": null
    },
-   "graphs/triggers/four-hour-clear-sweep.yaml": {
-    "sourceSha": "5cafa4f7c4aa273f",
-    "errors": [
-     "graphs/triggers/four-hour-clear-sweep.yaml/nodes/0/recipe: handler and command references are only allowed in verified shipped graphs",
-     "graphs/triggers/four-hour-clear-sweep.yaml/nodes/1/recipe: handler and command references are only allowed in verified shipped graphs",
-     "graphs/triggers/four-hour-clear-sweep.yaml/nodes/2/recipe: handler and command references are only allowed in verified shipped graphs",
-     "graphs/triggers/four-hour-clear-sweep.yaml/nodes/3/recipe: handler and command references are only allowed in verified shipped graphs",
-     "graphs/triggers/four-hour-clear-sweep.yaml/nodes/4/recipe: handler and command references are only allowed in verified shipped graphs",
-     "graphs/triggers/four-hour-clear-sweep.yaml/terminal_status: unknown word 'terminal_status'; nearest known word: 'terminal'",
-     "graphs/triggers/four-hour-clear-sweep.yaml/loop/managed_by: unknown word 'managed_by'; nearest known word: 'lane'",
-     "graphs/triggers/four-hour-clear-sweep.yaml/loop/owner: owner: not carried yet",
-     "graphs/triggers/four-hour-clear-sweep.yaml/loop/goal: goal: not carried yet",
-     "graphs/triggers/four-hour-clear-sweep.yaml/loop/failure: failure: not carried yet",
-     "graphs/triggers/four-hour-clear-sweep.yaml/loop/scope: scope 는 맵이어야 한다",
-     "graphs/triggers/four-hour-clear-sweep.yaml/nodes/0/recipe: handler, command and approval recipes are only allowed in verified shipped graphs",
-     "graphs/triggers/four-hour-clear-sweep.yaml/nodes/1/recipe: handler, command and approval recipes are only allowed in verified shipped graphs",
-     "graphs/triggers/four-hour-clear-sweep.yaml/nodes/2/recipe: handler, command and approval recipes are only allowed in verified shipped graphs",
-     "graphs/triggers/four-hour-clear-sweep.yaml/nodes/3/recipe: handler, command and approval recipes are only allowed in verified shipped graphs",
-     "graphs/triggers/four-hour-clear-sweep.yaml/nodes/4/recipe: handler, command and approval recipes are only allowed in verified shipped graphs"
-    ],
-    "hash": null
-   },
    "graphs/triggers/gate-desk-agent.yaml": {
     "sourceSha": "fb4f5e2838a252e3",
     "errors": [

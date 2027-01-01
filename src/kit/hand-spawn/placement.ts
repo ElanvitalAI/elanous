@@ -1,4 +1,6 @@
 import { isSpotFact } from '../resource-facts/spot-fact.js';
+import { effectiveInstanceRoot } from '../../instance/resolve.js';
+import { canaryProbeHeld } from '../../worker/canary-probe-hold.js';
 import { gp } from '../../guardian-agent/def.js';
 import { hostsFor, resourceFacts, KNOB, resolveKnob } from '../resource-facts/index.js';
 import type { HostFact } from '../resource-facts/types.js';
@@ -45,7 +47,7 @@ export function rankHands(hosts: readonly string[], facts: readonly HostFact[], 
   return { ranked, refused };
 }
 
-export function handCandidates(facts: readonly HostFact[], requested?: string) {
+export function handCandidates(facts: readonly HostFact[], requested?: string, stateRoot = effectiveInstanceRoot()) {
   const hosts = facts.filter(f => f.source === 'ledger' && !f.hq && (!requested || f.host === requested));
   const refused: string[] = [];
   const eligible = hostsFor('hand-placement', {
@@ -58,6 +60,7 @@ export function handCandidates(facts: readonly HostFact[], requested?: string) {
     ? ' · HQ is reserved' : ' · not active in the world ledger'));
   // A capacity override cannot substitute for the spot image proof and lease grant.
   return { eligible: eligible.filter(host => {
+    if (canaryProbeHeld(stateRoot, host)) { refused.push(host + ' · canary probe hold'); return false; }
     const fact = hosts.find(f => f.host === host)!;
     if (!isSpotFact(fact) || fact.roles.includes('hand')) return true;
     refused.push(host + ' · missing ledger hand role');

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: ELS-SIDEBAR-OWNER-GROUP, module: src/ux-sim/sim-world/supervisors/ELS-SIDEBAR-OWNER-GROUP.ts }

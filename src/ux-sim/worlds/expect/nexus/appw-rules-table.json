@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPW-RULES-TABLE": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The booking rule loads with bilingual reasons and an existing architecture card."
+    }
+  }
+}

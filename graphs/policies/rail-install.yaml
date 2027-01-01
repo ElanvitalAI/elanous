@@ -11,18 +11,25 @@ clash_drop_percent: 50
 leave_out: none             # Server names, spaces between. HQ is never left out.
 held_disk_free_gb: 20       # A server reserved for its disk alone still takes the install with this much free. One build is 1.8 GB (12-24, fixed AWS server).
 send_source_seconds: 60     # HQ sends one server the missing commit within this time, else that server alone keeps its build (12-24 22:24: a busy server took longer).
+pass_by_commits: ''          # bad or bad:repair commit IDs, separated by spaces.
 source_wait_seconds: 120    # A server whose copy of the source does not have the commit yet asks again for this long. The others do not wait.
 screen_from: none           # HQ takes its web screen from these only: our own machines, spaces between, named in the value ledger (DIRECTOR 12-25). A cloud server is refused even when named.
 outer_watcher: OP           # Watch the whole ring after HQ changes.
 outer_timeout_sec: 240      # Stop a stuck pass without holding the install.
 screen_wait_seconds: 180    # HQ waits this long for another server's built web screen of the same commit before building locally.
 short_disk_min_free_gb: 5   # The server itself looks once more before it builds: under this it deletes old versions first, and still under it, it steps back.
+disk_look:                  # Before each install a server writes this many small files. Two looks in a row that are over the time: it keeps its version, and the others do not wait.
+  files: 300                # 0 = no look. 01-01: 25 servers needed a second or less, one Mac made 44 in 4 s. An install writes 55,000.
+  seconds: 4
+package_to: none            # Our own machines, spaces between, that install the package HQ made instead of building and packing one. Checked by its checksum and commit.
+package_wait_seconds: 420   # So long such a machine waits for it, and only while HQ installs. After that it builds and packs by itself.
+package_send_seconds: 180   # 140 MB (01-01).
 box:
   max_processes: 160        # The web screen build starts one worker per core; the largest server has 32. The runaway had 481 + 367.
   memory_percent: 50        # Of the server's memory. Checks and hands share the server with the install.
 old_versions:               # What a server deletes after an install (OLD-INSTALLS-GO). HQ itself is not cleaned here.
-  keep_hours: 12            # A version this young stays, whoever uses it.
-  per_install: 10           # At most this many go after one install, oldest first: 1.4 GB each.
+  keep_hours: 12            # A version made this short a time ago stays, whoever uses it.
+  per_install: 10           # At most this many go after one install, oldest first: 1.4 GB each. A spot under host-room.yaml#classes.spot.act_gb goes on until it has room.
   max_seconds: 120          # The clean-up runs beside the server's work, not inside the install. After this long it stops; the next one goes on.
 lost_connection:            # 12-23 10:53, a server at load 36: ssh dropped at the last step and the rail wrote «install failed», the new build was there a minute later.
   asks: 9                   # How often the server is asked which build it runs before the install counts as failed.

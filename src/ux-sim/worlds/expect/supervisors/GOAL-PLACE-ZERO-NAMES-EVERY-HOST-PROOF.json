@@ -3,8 +3,8 @@
   "entries": {
     "supervisors/GOAL-PLACE-ZERO-NAMES-EVERY-HOST-PROOF": {
       "expect": "green",
-      "reason": "A zero-placement tick names closed and refused hosts, pending missions, and the capable hosts' room.",
-      "greenSince": "2026-12-22 PLACE-ZERO-NAMES-EVERY-HOST"
+      "greenSince": "2026-12-22 PLACE-ZERO-NAMES-EVERY-HOST",
+      "reason": "A place tick without a placement names every host with its reason and counts started missions apart. The desk says whether the hosts with a capability are busy or absent."
     }
   }
 }

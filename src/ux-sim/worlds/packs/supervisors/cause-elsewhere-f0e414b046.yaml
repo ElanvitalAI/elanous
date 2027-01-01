@@ -1,0 +1,9 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: GOAL-LAND-REPAIR-64539-PROOF
+    module: src/ux-sim/sim-world/supervisors/cause-elsewhere-f0e414b046.ts
+  - id: CAUSE-ELSEWHERE-F0E414B046
+    module: src/ux-sim/sim-world/supervisors/cause-elsewhere-f0e414b046.ts
+  - id: REVIEW-OVER-INPUT-ROUTING-PENDING
+    module: src/ux-sim/sim-world/supervisors/cause-elsewhere-f0e414b046.ts

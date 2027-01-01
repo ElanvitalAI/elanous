@@ -1,0 +1,6 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: DEVICE-SHORTAGE-IS-TOLD-REST-E1
+    module: src/ux-sim/sim-world/supervisors/device-shortage-is-told-rest-e1.ts
+    packages: [apps/pwa]

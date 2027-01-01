@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63967-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Exercises train-manager recovery, per-task stage-land rest, and the resumed repair lane through the coordinator."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-0BE37BA95E789E643286-23018-PROOF": {
+      "expect": "green",
+      "greenSince": "FU-RECOVERY-0BE37BA95E789E643286-23018",
+      "reason": "The previously fixed upstream scene typechecks and the repair handoff refuses to claim an unchanged branch; same-head pregate and PR readiness remain unmeasured."
+    }
+  }
+}

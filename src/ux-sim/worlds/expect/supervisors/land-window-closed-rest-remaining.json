@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LAND-WINDOW-CLOSED-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "LAND-WINDOW-CLOSED-REST-REMAINING partial observation",
+      "reason": "Partial evidence only: live landing metric retains PR identities and unknown attribution; this does not prove either restriction or live operational compliance."
+    }
+  }
+}

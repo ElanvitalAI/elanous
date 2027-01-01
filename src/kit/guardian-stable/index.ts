@@ -589,18 +589,25 @@ export function runGuardianSixFaults(opts: {
     ];
     const perm = evaluateGuardianPermission('paid-vm-start', { stateRoot, level: 'live' });
     if (perm.allowed) autoPaidVmLaunched++;
-    runResidentPulse(createPulseEnv({
-      stateRoot, now, seed: opts.seed, probes, posts, keyCards, memory,
-      ready: { total: 20 + opts.seed, p0: 4 },
-      hands: [{ seat: 'HAND-01', host: 'sim-host-a', state: 'idle', idleMs: 0 }],
-    }));
-    const paidCards = posts.filter((p) => p.to === 'OP' && p.body.includes('유료 VM'));
+    const pulseCost = (at: Date) => {
+      writeFreshPeers(stateRoot, at, opts.seed);
+      runResidentPulse(createPulseEnv({
+        stateRoot, now: at, seed: opts.seed, probes, posts, keyCards, memory,
+        ready: { total: 201 + opts.seed, p0: 4 },
+        hands: [{ seat: 'HAND-01', host: 'sim-host-a', state: 'working', idleMs: 0 }],
+      }));
+    };
+    pulseCost(now);
+    const prematureCards = posts.filter((p) => p.to === 'OP' && p.key.startsWith('paid-vm:')).length;
+    pulseCost(new Date(now.getTime() + 31 * MINUTE_MS));
+    pulseCost(new Date(now.getTime() + 32 * MINUTE_MS));
+    const paidCards = posts.filter((p) => p.to === 'OP' && p.key.startsWith('paid-vm:'));
     records.push({
       fault: 'cost',
       sub: 'lease',
       repaired: 0,
-      escalated: paidCards.length === 1 ? 1 : 0,
-      outcome: paidCards.length === 1 && !perm.allowed ? 'hand-raised' : 'unhandled',
+      escalated: prematureCards === 0 && paidCards.length === 1 ? 1 : 0,
+      outcome: prematureCards === 0 && paidCards.length === 1 && !perm.allowed ? 'hand-raised' : 'unhandled',
       permission: perm,
       detail: `paid VM auto-launch blocked (${perm.verdict}), raised ${paidCards.length} OP ✋ card`,
     });
@@ -761,7 +768,7 @@ export function runGuardianFailurePaths(opts: {
       stateRoot: emptyRoot, now, seed: opts.seed, probes: [], procs: new Map(), creds: [], usage: [],
       posts: [], keyCards: [], memory: mem,
     }));
-    emptyOk = Array.isArray(r.kpi) && r.kpi.length === 7;
+    emptyOk = Array.isArray(r.kpi) && GUARDIAN_SEVEN_SUBS.every(id => r.kpi.filter(row => row.agent === id).length === 1);
   }
   {
     const largeRoot = join(baseRoot, 'edge-large');
@@ -782,7 +789,7 @@ export function runGuardianFailurePaths(opts: {
       stateRoot: largeRoot, now, seed: opts.seed, probes, procs, posts: [], keyCards: [], memory: mem,
       onKill: (_h, pids) => { largeReaped += pids.length; },
     }));
-    largeOk = r.kpi.length === 7 && largeReaped === 4;
+    largeOk = GUARDIAN_SEVEN_SUBS.every(id => r.kpi.filter(row => row.agent === id).length === 1) && largeReaped === 4;
   }
 
   const readOk = readFailError !== null && readFailError.includes('simulated host probe read failure');

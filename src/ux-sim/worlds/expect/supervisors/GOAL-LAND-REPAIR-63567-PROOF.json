@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63567-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "The real transport admission and snapshot pressure watcher size stopped VMs, defer unsafe starts, and suspend on synthetic carrier pressure."
+    }
+  }
+}

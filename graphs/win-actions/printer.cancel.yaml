@@ -1,0 +1,19 @@
+id: printer.cancel
+title: Cancel the signed-in person's selected print job
+kind: delete
+input:
+  type: object
+  additionalProperties: false
+  required: [printer, id, document]
+  properties:
+    printer:
+      type: string
+      minLength: 1
+    id:
+      type: integer
+      minimum: 1
+    document:
+      type: string
+      minLength: 1
+run:
+  ps: scripts/win-actions/printer-cancel.ps1

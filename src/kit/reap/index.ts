@@ -544,17 +544,24 @@ function usesRepo(procs: readonly GitProcess[], paths: readonly string[]): boole
   });
 }
 
+/** `df -l` knows only this machine's own disks. No answer counts as a network disk. */
+export function onOwnDisk(path: string): boolean {
+  const df = spawnSync('df', ['-lP', path], { encoding: 'utf8', timeout: defaultRunTimeoutMs });
+  return df.status === 0 && df.stdout.trim().split('\n').length > 1;
+}
+
 /** Host-local entry point. A fresh process snapshot and unchanged lock are required before unlink. */
 export function reapGitLocks(
   input: GitLockInput,
   processes: () => readonly GitProcess[] | null = listGitProcesses,
   lock = withReapLock,
+  ownDisk = onOwnDisk,
 ): GitLockResult {
-  const run = () => reapGitLocksOnHost(input, processes);
+  const run = () => reapGitLocksOnHost(input, processes, ownDisk);
   return input.apply ? lock(input.stateRoot, run) : run();
 }
 
-function reapGitLocksOnHost(input: GitLockInput, processes: () => readonly GitProcess[] | null): GitLockResult {
+function reapGitLocksOnHost(input: GitLockInput, processes: () => readonly GitProcess[] | null, ownDisk: (path: string) => boolean): GitLockResult {
   const { policy, stateRoot, nowMs, host, by, apply, home } = input;
   const result: GitLockResult = { candidates: [], removed: [], errors: [] };
   if (!Number.isSafeInteger(policy.staleMin) || policy.staleMin <= 0 ||
@@ -573,6 +580,7 @@ function reapGitLocksOnHost(input: GitLockInput, processes: () => readonly GitPr
     if (seen.has(repo) || !lstatSync(repo).isDirectory() ||
       !['HEAD', 'objects', 'refs'].every(name => existsSync(join(repo, name)))) continue;
     seen.add(repo);
+    if (!ownDisk(repo)) continue; // another machine may hold this lock, and its processes are not seen here
     const paths = [checkout, repo];
     const files = policy.names.map(name => join(repo, name));
     const worktrees = join(repo, 'worktrees');
@@ -668,8 +676,9 @@ export function gitLockProgram(input: Pick<GitLockInput, 'host' | 'by' | 'apply'
 export function reapHostGitLocks(host: string, stateRoot: string, by: string, apply: boolean): GitLockResult {
   const failed = (reason: string): GitLockResult => ({ candidates: [], removed: [], errors: [{ reason }] });
   try {
-    const { prodInstanceRoot } = require('../../instance/resolve.js') as typeof import('../../instance/resolve.js');
-    if (stateRoot !== prodInstanceRoot()) return { candidates: [], removed: [], errors: [] };
+    const { isOperatingHouse, prodInstanceRoot } = require('../../instance/resolve.js') as typeof import('../../instance/resolve.js');
+    if (!isOperatingHouse(stateRoot)) return { candidates: [], removed: [], errors: [] };
+    stateRoot = prodInstanceRoot(); // the name every machine has: another server knows no folder behind this machine's link
     const policy = loadGitLockPolicy();
     if (!policy) return { candidates: [], removed: [], errors: [] };
     const { resourceFacts } = require('../resource-facts/index.js') as typeof import('../resource-facts/index.js');

@@ -80,7 +80,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
       const expected = {
         policyMassPreemption: { count: 2, hostCount: 7, windowMin: 30, holdMin: 60 },
         actual1648Hold: null,
-        actual1648LaunchedOffer: 'aws-spot-r8g-2xl-c',
+        actual1648LaunchedOffer: 'gcp-spot-n2d-16-b',
         actual1648LaunchedMarket: 'spot',
         seenFallback1648Hold: 'mass preemption (2 pools in 30분) — spot held to 2026-12-08T17:30:00.000Z',
         seenFallback1648Market: 'spot',

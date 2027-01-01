@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-66150-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01 LAND-REPAIR-66150",
+      "reason": "PR #66150 live-eyes credit reservation and settlement recovery runs through createLiveEyes and createMemberCreditLedger."
+    }
+  }
+}

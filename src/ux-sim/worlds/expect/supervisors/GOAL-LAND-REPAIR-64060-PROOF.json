@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64060-PROOF": {
+      "expect": "green",
+      "reason": "Real mail decompression, policy classification and asset-to-test gate selection agree.",
+      "greenSince": "2026-12-30",
+      "productFiles": [
+        "src/extractors-mail-rtf.ts"
+      ]
+    }
+  }
+}

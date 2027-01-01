@@ -20,7 +20,6 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       readMap: () => ({ nodes: [], edges }),
       readRows: () => rows.slice(),
       append: row => { rows.push(row); },
-      addCell: () => {},
       cellDone: id => id === CELL && splitLanded,
       log: (event, data) => ctx.recorder.event(HOT_SPLIT_LOG, { ...data, event }),
     };

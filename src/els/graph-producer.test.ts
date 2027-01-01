@@ -14,11 +14,13 @@ import { dispatchChild, elsSocketPath, startElsServer, type ElsRequest } from '.
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
-const tempDir = (prefix: string): string => {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
+const tempDir = (prefix: string, base = tmpdir()): string => {
+  const dir = mkdtempSync(join(base, prefix));
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 };
+// Unix socket paths have a short byte limit; retain an isolated, uniquely created root when TMPDIR is deep.
+const socketTemp = (): string => process.platform !== 'win32' && Buffer.byteLength(tmpdir()) > 40 ? '/tmp' : tmpdir();
 const sources = { onLifecycle: onGraphNodeLifecycle, onProgress: onGraphNodeProgress, onRunEnd: onGraphRunIdleWake };
 
 /** verify (handler: reports progress, then waits for `release`) → build (bash) → done. */
@@ -57,7 +59,7 @@ function startRun(root: string, runId: string) {
 }
 
 test('real els server: a running graph shows its node chain and progress note with ●, then ✓ for every node at the end', async () => {
-  const stateRoot = tempDir('els-gl-srv-');
+  const stateRoot = tempDir('els-gl-srv-', socketTemp());
   const noPty = (): ElsPty => { throw new Error('no PTY in this test'); };
   const started = await startElsServer({ stateRoot, spawn: noPty });
   if ('exitCode' in started) throw new Error(started.message);
@@ -94,7 +96,7 @@ test('real els server renders truecolor graph tab from socket child events', asy
   process.env.COLORTERM = 'truecolor';
   delete process.env.TERM;
   try {
-    const stateRoot = tempDir('els-color-server-');
+    const stateRoot = tempDir('els-color-server-', socketTemp());
     const started = await startElsServer({ stateRoot, spawn: () => { throw new Error('no PTY'); },
       childTabs: { tabAfterMs: 1, paneSize: () => ({ cols: 120, rows: 40 }) } });
     if ('exitCode' in started) throw new Error(started.message);
@@ -116,14 +118,14 @@ test('real els server renders truecolor graph tab from socket child events', asy
 
 test('liveness of a running node follows the clock: ● within 5 min, ◐ to 25 min, ✕ past it; the run tab text carries the chain', async () => {
   let now = 0;
-  const timers: (() => void)[] = [];
+  const ticks: (() => void)[] = [];
   const tabText: string[] = [];
   const core = {
     openVirtual: () => ({ exitCode: 0 as const, message: JSON.stringify({ pane: 'p1' }) }),
     patchVirtual: (_pane: string, patch: { text?: string }) => { if (patch.text !== undefined) tabText.push(patch.text); return { exitCode: 0 as const, message: 'ok' }; },
     closeVirtual: () => ({ exitCode: 0 as const, message: 'ok' }),
   };
-  const tabs = createChildTabs({ core: core as never, now: () => now, setTimer: (fn) => { timers.push(fn); return timers.length; }, clearTimer: () => {} });
+  const tabs = createChildTabs({ core: core as never, now: () => now, setTick: (fn) => { ticks.push(fn); return ticks.length; }, clearTick: () => {} });
   const request = async (_socket: string, req: ElsRequest): Promise<ElsResult> => req.op === 'child' ? dispatchChild(tabs, req) : { exitCode: 2, message: 'no' };
   const producer = wireElsGraphProducer({ ws: 'W', socketPath: '/unused', sources, request });
   cleanups.push(() => producer.dispose());
@@ -134,9 +136,10 @@ test('liveness of a running node follows the clock: ● within 5 min, ◐ to 25 
   now = 300_000; expect(await node()).toBe('  🟢 verify · r2 · repair · fail 1 · pass 3 · backend/booking.test.ts');
   now = 300_001; expect(await node()).toBe('  ⏸ verify · r2 · repair · fail 1 · pass 3 · backend/booking.test.ts');
   now = 1_500_001; expect(await node()).toBe('  🔴 verify · r2 · repair · fail 1 · pass 3 · backend/booking.test.ts');
-  for (const fire of timers.splice(0)) fire(); // the run outlived tabAfterMs: it gets its own tab
+  expect(ticks.length).toBe(1); // the graph tab opens immediately and repaints on its tick
+  ticks[0]!();
   expect(tabText.at(-1)!.endsWith('\n\n  🔴 verify · r2 · repair · fail 1 · pass 3 · backend/booking.test.ts')).toBe(true);
-  expect(tabText.at(-1)!.startsWith('⠋ Running graph(verify)')).toBe(true);
+  expect(tabText.at(-1)!.startsWith('⠙ Running graph(verify)')).toBe(true);
   live.release();
   expect((await live.run).status).toBe('done');
   await producer.idle();

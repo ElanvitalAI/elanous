@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-A264AC96C665A9AED9FD-22505-PROOF": {
+      "expect": "green",
+      "reason": "Headingless relay missions ship with the finished commit subject.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

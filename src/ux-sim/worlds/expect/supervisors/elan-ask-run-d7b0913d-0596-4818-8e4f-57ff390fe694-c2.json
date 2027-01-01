@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/ELAN-ASK-RUN-D7B0913D-0596-4818-8E4F-57FF390FE694-C2": {
+      "expect": "green",
+      "greenSince": "2027-01-01 ELAN-ASK-RUN-D7B0913D-0596-4818-8E4F-57FF390FE694-1",
+      "reason": "The product HEAL graph entry completes a complete made-up-input round within the three-minute limit while retaining the existing guardian ledger checks."
+    }
+  }
+}

@@ -13,7 +13,8 @@
 //   bun scripts/video-pipeline.ts spine          뼈대와 «레고 돌기»(inputs) 표
 
 import { existsSync, writeFileSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
-import { oldFormText } from '../src/graph-v2/graph-document.js';
+import { parse as parseYaml, stringify } from 'yaml';
+import { graphDocument, isWeave, lowerGraphFile } from '../src/graph-v2/graph-document.js';
 import { execFileSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -1373,14 +1374,25 @@ async function plan() {
 function drift(): number {
   const yamlPath = join(process.cwd(), 'graphs/video/video-production-pipeline.declaration.yaml');
   let raw: string;
-  try { raw = oldFormText(readFileSync(yamlPath, 'utf8'), yamlPath); }
-  catch { console.error(`⛔ 선언을 못 읽었다: ${yamlPath}`); return 2; }
+  // Drift only compares declarations; it never executes recipes from the inspected checkout.
+  let source: string;
+  let top: unknown = null;
+  try {
+    source = readFileSync(yamlPath, 'utf8');
+    top = parseYaml(source);
+    raw = stringify(graphDocument(source, yamlPath, { justToShow: true }));
+  } catch {
+    console.error(`⛔ 선언을 못 읽었다: ${yamlPath}`);
+    return 2;
+  }
 
   // ⛔⭐⭐ 6차 리뷰 ③ — 종전엔 이 자가 «정규식»으로 node_id·inputs 를 긁었다.
   //   그래서 ***소비자(로더)가 «거부하는» 선언***을 이 자는 「드리프트 없음」으로 통과시켰다.
   //   📏 실측: entry_node 를 지운 선언 ⇒ 진짜 파서 exit 1 · 옛 drift 「✅ 드리프트 없음」 exit 0.
   //   🔑 ***자는 소비자가 읽는 방식으로 읽어야 한다*** — 더 느슨한 독자는 더 관대한 거짓을 낸다.
-  const parsed = parseGraphTemplateYaml(raw, 'video-production-pipeline.declaration.yaml');
+  const parsed = isWeave(top)
+    ? lowerGraphFile(source, yamlPath, { label: 'video-production-pipeline.declaration.yaml', justToShow: true })
+    : parseGraphTemplateYaml(raw, 'video-production-pipeline.declaration.yaml', yamlPath);
   const perr = parsed.errors ?? [];
   if (!parsed.template || perr.length > 0) {
     console.error(`⛔ 선언을 «로더가 읽는 방식»으로 못 읽었다 — errors ${perr.length}`);

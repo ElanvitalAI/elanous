@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63107-PROOF": {
+      "expect": "green",
+      "reason": "A saved daily limit and main's guest and page protections work together through the live-talk API.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

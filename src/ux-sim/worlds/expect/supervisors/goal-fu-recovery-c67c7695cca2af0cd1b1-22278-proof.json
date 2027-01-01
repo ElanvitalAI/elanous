@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-C67C7695CCA2AF0CD1B1-22278-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The real Excel relay path returns a tidied workbook beside the original Windows workbook."
+    }
+  }
+}

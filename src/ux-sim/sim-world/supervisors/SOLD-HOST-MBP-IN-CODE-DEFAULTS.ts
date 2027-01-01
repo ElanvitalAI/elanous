@@ -1,8 +1,9 @@
 import { deepStrictEqual, strictEqual } from 'node:assert';
 import { retryHosts } from '../../../cli/land-graph-cli.js';
 import { resolveFacts } from '../../../kit/resource-facts/facts.js';
+import { DEFAULT_HOSTS, DEFAULT_WARM_POOL_QUOTAS } from '../../../kit/resource-facts/defaults.js';
 import { filterRoutable } from '../../../kit/resource-facts/route.js';
-import { releaseSteps } from '../../../release-loop/release-graph-exec.js';
+import { RELEASE_TAIL_DEFAULTS, releaseSteps } from '../../../release-loop/release-graph-exec.js';
 import type { SimWorldScenario } from '../types.js';
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
@@ -20,6 +21,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       meta: { tags: ['role:' + role], registryState, registryHealth: 'ready', health: 'healthy' },
     });
     try {
+      for (const [name, value] of Object.entries({ DEFAULT_HOSTS, DEFAULT_WARM_POOL_QUOTAS, RELEASE_TAIL_DEFAULTS })) {
+        const matches = JSON.stringify(value).match(/mbp/giu) ?? [];
+        deepStrictEqual(matches, [], `${name}: expected no mbp, observed ${JSON.stringify(matches)} in ${JSON.stringify(value)}`);
+      }
       for (const event of ['registered', 'retired', 'unreadable']) {
         const live = event === 'registered';
         const actors = event === 'unreadable' ? null : [
@@ -35,6 +40,12 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         const rail = releaseSteps('0.4.23', clock, { notesFile: 'notes.md', prepDir: universeRoot }, {
           pregateHosts: [], railFacts: facts, railHosts: [peer, unknown, hq, peer].join(' '),
         }).find(step => step.id === 'rail');
+        const defaultRail = releaseSteps('0.4.23', clock, { notesFile: 'notes.md', prepDir: universeRoot }, {
+          pregateHosts: [], railFacts: facts,
+        }).find(step => step.id === 'rail');
+        strictEqual(defaultRail?.host, live ? hq : 'local', `${event}: default rail host`);
+        strictEqual(defaultRail?.cmd?.endsWith(`hosts=${live ? hq : 'local'} --json`), true,
+          `${event}: expected default rail hosts=${live ? hq : 'local'}, observed ${defaultRail?.cmd}`);
         recorder.event('host.selection', { event, retries, command: rail?.cmd });
         deepStrictEqual(retries, live ? [gate] : []);
         deepStrictEqual(retryHosts({}, gate, facts), live ? [gate] : []);

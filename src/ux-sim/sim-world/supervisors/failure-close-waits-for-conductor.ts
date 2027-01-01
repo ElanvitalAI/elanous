@@ -9,10 +9,18 @@ import { conductorDir } from '../../../kit/failure-inbox/close-evidence.js';
 import { dropConductorLock, takeConductorLock } from '../../../kit/fleet-conductor/conductor-lock.js';
 import { loadFleetConductorPolicy, nodeHarvest, readLedger, type ConductorPorts } from '../../../kit/fleet-conductor/graph-nodes.js';
 import { loadPipelineCheckPolicy } from '../../../kit/pipeline-check/index.js';
-import { simWorldFailure, type SimWorldScenario, type SimWorldScenarioOutcome } from '../types.js';
+import type { GitRun } from '../../../git-fs/smart-run.js';
+import { simWorldFailure, type SimWorldScenario, type SimWorldScenarioContext, type SimWorldScenarioOutcome } from '../types.js';
 
 const failureFile = 'test/failure-close.test.ts';
-const makeRecord = (root: string, receipts: string, tag: string, now: number, main: string) => {
+const readOriginMain = (): { commit?: string; failure?: string } => {
+  const result = spawnSync('git', ['rev-parse', 'origin/main'], { cwd: process.cwd(), encoding: 'utf8' });
+  const commit = result.status === 0 && typeof result.stdout === 'string' ? result.stdout.trim() : '';
+  if (/^[0-9a-f]{40}$/i.test(commit)) return { commit };
+  const detail = result.error ? String(result.error) : typeof result.stderr === 'string' ? result.stderr.trim() : '';
+  return { failure: detail || `git rev-parse origin/main failed (status ${String(result.status)})` };
+};
+const makeRecord = (root: string, receipts: string, tag: string, now: number, main: string) =>{
   const ref = `${failureFile} > ${tag} case`;
   const receipt = join(receipts, `${tag}.json`);
   writeFileSync(receipt, JSON.stringify([{ file: failureFile, host: 'sim-host', main, cases: { [ref]: 'pass' } }]));
@@ -22,7 +30,7 @@ const makeRecord = (root: string, receipts: string, tag: string, now: number, ma
   return { id, proof: `test green ${receipt}` };
 };
 
-const runReceiptChecks = async (ctx: Parameters<NonNullable<typeof simWorldScenarios[number]['run']>>[0]): Promise<SimWorldScenarioOutcome> => {
+const runReceiptChecks = async (ctx: SimWorldScenarioContext): Promise<SimWorldScenarioOutcome> => {
   const dir = mkdtempSync(join(ctx.universeRoot, 'failure-close-waits-'));
   const errors: string[] = [];
   const check = (id: string, name: string, expected: string, observed: string) => {
@@ -31,13 +39,14 @@ const runReceiptChecks = async (ctx: Parameters<NonNullable<typeof simWorldScena
     if (!ok) errors.push(`${id} ${name}: expected ${expected}, observed ${observed}`);
   };
   try {
-    const mainResult = spawnSync('git', ['rev-parse', 'origin/main'], { cwd: process.cwd(), encoding: 'utf8' });
-    const main = mainResult.status === 0 ? mainResult.stdout.trim() : '';
-    if (!/^[0-9a-f]{40}$/i.test(main)) return simWorldFailure(mainResult.stderr.trim(), 'fixture main commit unavailable');
+    const mainResult = readOriginMain();
+    const main = mainResult.commit ?? '';
+    if (!main) return simWorldFailure(mainResult.failure ?? 'fixture main commit unavailable', 'fixture main commit unavailable');
     const now = Date.now();
     const receiptDir = join(dir, 'receipts');
     mkdirSync(receiptDir);
     const root = (name: string) => join(dir, name);
+    const helpers = { brain: async () => 'P0 medium STRUCTURAL', register: () => {} };
     const apply = async (name: string, duplicate = false) => {
       const state = root(name);
       const item = makeRecord(state, receiptDir, name, now, main);
@@ -49,7 +58,7 @@ const runReceiptChecks = async (ctx: Parameters<NonNullable<typeof simWorldScena
       try {
         for (let i = 0; i < (duplicate ? 2 : 1); i++) {
           try {
-            const git = (() => ({ status: 0, stdout: '', stderr: '' })) satisfies NonNullable<NonNullable<Parameters<typeof closeFailure>[4]>['git']>;
+            const git: GitRun = () => ({ status: 0, stdout: '', stderr: '' });
             const row = await closeFailure(item.id, item.proof, state, now, { git });
             attempts.push(row.pendingClose || row.pendingProof ? 'waiting' : row.closed === undefined ? 'open' : 'closed');
           } catch (error) {
@@ -62,7 +71,7 @@ const runReceiptChecks = async (ctx: Parameters<NonNullable<typeof simWorldScena
 
     // C1: one close requested while the tick owns the ledger is applied by the next sweep, with no second close command.
     const c1 = await apply('single-request');
-    await sweepFailures(c1.state, now + 1_000);
+    await sweepFailures(c1.state, now + 1_000, helpers);
     const c1Row = failures(c1.state).find(row => row.id === c1.item.id);
     check('C1', 'one waiting close applied by next run', 'closed with original proof',
       c1Row?.closed !== undefined && c1Row.proof === c1.item.proof && !c1Row.pendingClose
@@ -81,7 +90,7 @@ const runReceiptChecks = async (ctx: Parameters<NonNullable<typeof simWorldScena
 
     // U1: two requests for one record remain one close after the lock is released and a single sweep runs.
     const duplicate = await apply('duplicate-request', true);
-    await sweepFailures(duplicate.state, now + 1_000);
+    await sweepFailures(duplicate.state, now + 1_000, helpers);
     const finalRow = failures(duplicate.state).find(row => row.id === duplicate.item.id);
     const closeRevisions = readFileSync(join(duplicate.state, 'failure-inbox.jsonl'), 'utf8').split('\n').filter(line => {
       if (!line) return false;
@@ -93,7 +102,7 @@ const runReceiptChecks = async (ctx: Parameters<NonNullable<typeof simWorldScena
         ? 'one close revision'
         : `${closeRevisions} close revisions`);
 
-    return errors.length ? simWorldFailure(errors.join('\\n'), 'close-waits-for-conductor contract') : { ok: true };
+    return errors.length ? simWorldFailure(errors.join('\n'), 'close-waits-for-conductor contract') : { ok: true };
   } finally { rmSync(dir, { recursive: true, force: true }); }
 };
 
@@ -108,9 +117,10 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const lock = join(dir, 'conductor.lock');
         const t0 = Date.now();
         const receiptDir = mkdtempSync(join(ctx.universeRoot, 'failure-close-receipts-'));
-        const main = spawnSync('git', ['rev-parse', 'origin/main'], { cwd: process.cwd(), encoding: 'utf8' }).stdout.trim();
-        if (!/^[0-9a-f]{40}$/i.test(main)) throw Error('fixture main commit unavailable');
-        const testGit = (() => ({ status: 0, stdout: '', stderr: '' })) satisfies NonNullable<NonNullable<Parameters<typeof closeFailure>[4]>['git']>;
+        const mainResult = readOriginMain();
+        const main = mainResult.commit;
+        if (!main) throw Error(mainResult.failure ?? 'fixture main commit unavailable');
+        const testGit: GitRun = () => ({ status: 0, stdout: '', stderr: '' });
         const writeReceipt = (name: string, tag: string): void => writeFileSync(join(receiptDir, name), JSON.stringify([{
           file: tag === 'writer-worker' ? 'test/writer-close.test.ts' : failureFile, host: 'sim-host', main, cases: { [`${tag === 'writer-worker' ? 'test/writer-close.test.ts' : failureFile} > ${tag} case`]: 'pass' },
         }]));
@@ -126,7 +136,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
           mkdirSync(dir, { recursive: true });
           writeFileSync(lock, JSON.stringify({ run: 'conductor-tick', at: new Date(at).toISOString() }));
         };
-        const helpers = { brain: async () => 'P0 medium STRUCTURAL', register: () => {} };
+        const helpers = { brain: async () => 'P0 medium STRUCTURAL', register: () => {}, mainGit: testGit };
         const row = (id: string) => failures(root).find(r => r.id === id)!;
         const goals = () => readLedger({ dir }).goals;
         const harvest = (at: number): void => {
@@ -149,7 +159,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [
         const pendingA = await closeWithReceipt(a.id, 'receipt-a', 'export-worker', t0 + 300);
         assert.equal(pendingA.closed, undefined);
         assert.equal(pendingA.pendingProof, 'test green receipt-a');
-        assert.equal(row(a.id).error, undefined);
+        assert.equal(row(a.id).error, 'conductor run conductor-tick holds the ledger');
         assert.equal(goals()[goalA]?.status, 'verified');
         assert.equal(closeQueueFiles(dir), 1);
 

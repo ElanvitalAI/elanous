@@ -1,5 +1,5 @@
 import { gitAt } from '../../git-fs/smart-run.js';
-import { judgedWhy, PERSON_WHY, shadowWakes } from './system-share.js';
+import { judgedWhy, kindsOf, PERSON_WHY, shadowWakes } from './system-share.js';
 import { answerAhead, landOverlap, onlyUnread } from '../../kit/land-overlap/index.js';
 import { loadAuditPolicy } from '../../kit/landing-audit/index.js';
 import { waitOf } from '../../kit/landing-audit/waits.js';
@@ -36,7 +36,7 @@ import type { HqDeps } from '../../hq/hq.js';
 export const loopCause = (why: string): string => why.replace(/[0-9a-f]{7,40}/gi, '<sha>').replace(/\d+/g, 'N').replace(/\s+/g, ' ').trim().slice(0, 120);
 
 export function culpritRepair(c: TrainRunResult['culprits'][number]) {
-  return { pr: c.pr, head: c.head, cls: 'train-culprit', core: [...(c.failingTests ?? []), c.why, c.evidence ?? ''] };
+  return { pr: c.pr, head: c.head, cls: 'train-culprit', core: [...(c.failingTests ?? []), c.why, c.evidence ?? ''], host: c.host, green: true };
 }
 
 export function landTrainQueuePath(stateRoot: string, env: Record<string, string | undefined> = process.env): string {
@@ -47,6 +47,12 @@ export function landTrainQueuePath(stateRoot: string, env: Record<string, string
  *  The train writes it as it is; the watch (kit/director-catch) reads this, not the end of a long ledger. */
 export interface TrainAsides { readonly at: string; readonly called: string | null; readonly waiting: readonly { readonly pr: number; readonly since: string }[] }
 export const trainAsidesPath = (stateRoot: string): string => join(stateRoot, 'land-graph', 'train', 'asides.json');
+
+/** TRAIN-PARKED-AGE-REASON-KPI (12-13 kickstart 사고 §③ · C3): every car that stands parked right now, how long it has stood
+ *  aside (age) and why. The train writes it as it is, each wake and tick, like asides — a desk, a watch or a post-mortem reads
+ *  this, not the end of a long ledger. */
+export interface TrainParkedKpi { readonly at: string; readonly cars: readonly { readonly pr: number; readonly ageMs: number | null; readonly why: string }[] }
+export const trainParkedKpiPath = (stateRoot: string): string => join(stateRoot, 'land-graph', 'train', 'parked-kpi.json');
 
 export interface QueueLine { pr: number; note: string }
 
@@ -70,7 +76,14 @@ export function operatorMemo(note: string): string {
 }
 
 /** REPAIR-LANE-DIVERT-NOT-LOST: a diverted car stays in `hq-lane.queue` until repaired (`newHead`) or updated (`unrepairable`). */
-export const isRepairParkedNote = (note: string): boolean => /\bparked:\s*repair-lane\b/i.test(note);
+export const isRepairParkedNote = (note: string, now = Date.now()): boolean => {
+  const park = /\bparked:\s*repair-lane\b([\s\S]*)/i.exec(note);
+  if (!park) return false;
+  if (/^\s*(?:unrepairable|needs-rebuild):/i.test(park[1]!)) return true;
+  const deadline = /(?:^|\s)retry-after=(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z)(?=\s|$)/.exec(park[1]!);
+  const at = deadline ? Date.parse(deadline[1]!) : NaN;
+  return !Number.isFinite(at) || !Number.isFinite(now) || now < at;
+};
 
 /** The head parked by the repair lane — the `head=` after `parked: repair-lane`, not an older memo `head=` before it.
  *  A line with no park marker keeps the first-token read. An unrepairable note puts `head=` at the tail and is still read. */
@@ -114,6 +127,7 @@ export function formatRepairParkedNote(head: string, why: string, opts: { stackP
 
 export type RepairQueueUpdate =
   | { pr: number; kind: 'repaired'; oldHead: string; newHead: string; why?: string }
+  | { pr: number; kind: 'retry-after'; head: string; at: string }
   | { pr: number; kind: 'unrepairable'; head: string; why: string; label?: 'unrepairable' | 'needs-rebuild' };
 
 /** Replace `parked: repair-lane` lines on repair outcome (`repaired` → new head, `unrepairable` → reason). */
@@ -126,8 +140,8 @@ export function reconcileRepairQueue(
   // REPAIR-LANE-STOP-AFTER-N: a needs-rebuild head parks its line even when the line was not repair-parked yet (the train would
   // otherwise board a head the lane gave up on) — unless the line names another head (the author pushed a new one).
   const touches = (note: string, u: RepairQueueUpdate): boolean => {
-    if (u.kind === 'repaired' || isRepairParkedNote(note)) return true;
-    if (u.label !== 'needs-rebuild') return false;
+    if (u.kind === 'repaired' || /\bparked:\s*repair-lane\b/i.test(note)) return true;
+    if (u.kind !== 'unrepairable' || u.label !== 'needs-rebuild') return false;
     const h = repairParkedHead(note);
     return !h || u.head.startsWith(h) || h.startsWith(u.head);
   };
@@ -140,6 +154,16 @@ export function reconcileRepairQueue(
       if (parked && parked !== u.oldHead && !u.oldHead.startsWith(parked) && !parked.startsWith(u.oldHead)) return null;
       if (!isRepairParkedNote(existing) && parked === u.newHead) return null;
       return retryNote(`requeued: repaired head=${u.newHead}`, stackParent, p0, memo);
+    }
+    if (u.kind === 'retry-after') {
+      const parked = repairParkedHead(existing);
+      if (!parked || (!u.head.startsWith(parked) && !parked.startsWith(u.head))) return null;
+      if (/\bparked:\s*repair-lane\s+(?:unrepairable|needs-rebuild):/i.test(existing)) return null;
+      if (/\bretry-after=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z(?:\s|$)/.test(existing)) return null;
+      const at = Date.parse(u.at);
+      if (!Number.isFinite(at) || new Date(at).toISOString() !== u.at) return null;
+      const desired = formatRepairParkedNote(u.head, '', { stackParent, p0, memo: memo?.slice(0, 60) }) + ` retry-after=${u.at}`;
+      return existing === desired ? null : desired;
     }
     const desired = formatRepairParkedNote(u.head, u.why, { stackParent, p0, memo, unrepairable: u.why, ...(u.label ? { label: u.label } : {}) });
     return existing === desired ? null : desired;
@@ -565,6 +589,8 @@ export interface ServeDeps {
   recentTimedParks?(): ReadonlyMap<number, TimedPark>;
   /** TRAIN-WAKES-WHILE-IT-PICKS: the PRs that stand aside for their check, each time the train has gone through them. */
   asides?(state: TrainAsides): void;
+  /** TRAIN-PARKED-AGE-REASON-KPI: the parked cars as they are — age and reason first, written every wake and tick (live: parked-kpi.json). */
+  parkedKpi?(state: TrainParkedKpi): void;
   wait(ms: number): Promise<void>;
   /** clock for park backoffs (sims) · live = Date.now */
   now?(): number;
@@ -740,6 +766,18 @@ export function freshFirst<T extends QueueLine>(lines: readonly T[], inARow: num
   return { order: [...out], old };
 }
 
+/** HAND-LINE-WAITS-SHOW (12-29 05:16 to 05:42: the train found nothing to board in 35 of 85 looks while 46 PRs that merged cleanly stood in this queue as the
+ *  hand line's, some since 12-26, and no row said so). One row when who waits changed, and at least every ten minutes while anybody does. */
+const theirsNoted = new WeakMap<object, { key: string; at: number }>();
+const THEIRS_AGAIN_MS = 600_000; // not-policy: how often an unchanged list is written again
+function noteTheirs(deps: Pick<ServeDeps, 'queue' | 'ledger'>, lines: readonly QueueLine[], now: number): void {
+  const prs = lines.map(l => l.pr).sort((a, b) => a - b), key = prs.join(), last = theirsNoted.get(deps.queue);
+  if (last?.key === key && (!prs.length || now - last.at < THEIRS_AGAIN_MS) || (!last && !prs.length)) return;
+  theirsNoted.set(deps.queue, { key, at: now });
+  const greens = lines.map(l => greenAt(l.note)).filter((at): at is number => at !== undefined);
+  deps.ledger({ event: 'train.hand-line-waits', count: prs.length, waiting: prs, ...(greens.length ? { oldestGreen: new Date(Math.min(...greens)).toISOString() } : {}) });
+}
+
 /**
  * One pick: read the queue head window, resolve the cars not in flight, compose a train whose files are disjoint from every train
  * in flight, take exactly those lines from the queue. Skipped PRs (closed · draft · no same-head GREEN receipt · conflict markers)
@@ -772,16 +810,19 @@ export async function pickTrain(deps: ServeDeps, policy: LandTrainPolicy, busyFi
   const urgentHead = (pr: number, head?: string) => { const row = urgentRank.get(pr); return !!row && (!head || row.head.startsWith(head)); };
   const rawBefore = deps.queue.rawLines?.();
   const queueBefore = deps.queue.read();
-  const eligible = queueBefore.filter((q) => !busyPrs.has(q.pr) && !isRepairParkedNote(q.note) && !deps.breaker?.blockedUntil(`car:${q.pr}`, t));
+  const eligible = queueBefore.filter((q) => !busyPrs.has(q.pr) && !isRepairParkedNote(q.note, t) && !deps.breaker?.blockedUntil(`car:${q.pr}`, t));
+  let theirs: QueueLine[] = [];
   if (deps.outside && onHold && !retainBoarded) { // LOOKS-AT-ITS-OWN (12-24: of 24 PRs in a look up to 13 were the hand line's)
     const own = eligible.filter(l => { if ((mustRank.has(l.pr) && policy.systemSharePct > 0) || urgentHead(l.pr, headOf(l.note))) return true; try { return !deps.outside!(l.pr, headOf(l.note), policy); } catch { return true; } });
+    const mine = new Set(own); theirs = eligible.filter(l => !mine.has(l));
     eligible.splice(0, eligible.length, ...own);
   }
   // ONLY-WHAT-CAN-BOARD (12-24 14:32: of 420 lines 121 were of ended PRs and 38 held; a look has 24 places).
   if (deps.cannotBoard && onHold && !retainBoarded) {
-    let not: ReadonlySet<number> = new Set(); try { not = deps.cannotBoard(eligible.map(l => l.pr)); } catch { /* each is read in its turn, as before */ }
-    if (not.size) eligible.splice(0, eligible.length, ...eligible.filter(l => !not.has(l.pr)));
+    let not: ReadonlySet<number> = new Set(); try { not = deps.cannotBoard([...eligible, ...theirs].map(l => l.pr)); } catch { /* each is read in its turn, as before */ }
+    if (not.size) { eligible.splice(0, eligible.length, ...eligible.filter(l => !not.has(l.pr))); theirs = theirs.filter(l => !not.has(l.pr)); }
   }
+  if (deps.outside && onHold && !retainBoarded) noteTheirs(deps, theirs, t);
   const byQueuePr = new Map(eligible.map((line) => [line.pr, line]));
   const parentOf = new Map(eligible.map((line) => [line.pr, stackParentOf(line.note)]));
   const p0 = new Set<number>();
@@ -820,13 +861,16 @@ export async function pickTrain(deps: ServeDeps, policy: LandTrainPolicy, busyFi
     deps.ledger({ event: 'train.leverage-refused', reason: 'empty-window' });
     return [];
   }
-  const unknown = window.filter(isUnknownRead), normal = window.filter(q => !isUnknownRead(q));
   const reads = readsOf(deps.queue);
-  const read = Promise.all([
-    ...(normal.length ? [deps.resolve(normal.map(q => q.pr))] : []),
-    ...unknown.map(async ({ pr }) => {
+  const read = (async () => {
+    if (window.length === 1 && !isUnknownRead(window[0]!)) return [await deps.resolve([window[0]!.pr])];
+    const readGroup = async (group: typeof window) => {
+    const parts: Awaited<ReturnType<ServeDeps['resolve']>>[] = [];
+    for (const { pr } of group) {
+      if (parts.some(part => part.cars.some(car => car.pr === pr) || part.skipped.some(skip => skip.pr === pr))) continue;
+      const part = await (async () => {
       try {
-        // Bound an unknown intake read so one hung PR cannot stall the rest of the pick.
+        // Each PR has its own bounded read, so a hung intake cannot stall unrelated cars.
         const result = await reads.take(pr, headNow(deps, pr), policy.intake.holdBackoffSec * 1000, () => deps.resolve([pr]),
           Math.max(10, Math.min(30_000, (policy.intake.stallSec || 60) * 500)), 'intake read timed out');
         if (!result.cars.some(c => c.pr === pr) && !result.skipped.some(s => s.pr === pr)) throw new Error('resolver returned no result for PR');
@@ -839,8 +883,17 @@ export async function pickTrain(deps: ServeDeps, policy: LandTrainPolicy, busyFi
         deps.ledger({ event: 'train.intake-unreadable', pr, error: String(error).slice(0, 300) });
         return { cars: [], skipped: [{ pr, why: 'intake read unknown', transient: true }] };
       }
-    }),
-  ]);
+      })();
+      parts.push(part);
+    }
+    return parts;
+    };
+    const groups = await Promise.all([
+      ...window.filter(isUnknownRead).map(line => readGroup([line])),
+      readGroup(window.filter(line => !isUnknownRead(line))),
+    ]);
+    return groups.flat();
+  })();
   // A draining worker leaves all reads without taking anything from the queue.
   const parts = deps.handoff ? await Promise.race([read, deps.handoff.wake.then(() => null)]) : await read;
   if (!parts) {
@@ -1072,6 +1125,12 @@ export async function pickTrain(deps: ServeDeps, policy: LandTrainPolicy, busyFi
     free = ordered;
   }
   if (free.some(first)) {
+    // Honor passed-over fairness within P0 without moving operator priorities or stack members.
+    const tied = new Set(free.flatMap(car => car.stackParent === undefined ? [] : [car.pr, car.stackParent]));
+    const slots = free.flatMap((car, index) => top(car) && car.pr !== pin && !mustRank.has(car.pr) &&
+      urgentRank.get(car.pr)?.head !== car.head && !tied.has(car.pr) ? [index] : []);
+    const p0Cars = slots.map(index => free[index]!);
+    [...p0Cars.filter(first).sort(before), ...p0Cars.filter(car => !first(car))].forEach((car, i) => { free[slots[i]!] = car; });
     const ahead: Car[] = [], byFree = new Map(free.map(car => [car.pr, car]));
     // a stacked child brings the parents it rides behind
     const lead = (car: Car): void => {
@@ -1082,25 +1141,8 @@ export async function pickTrain(deps: ServeDeps, policy: LandTrainPolicy, busyFi
     free.filter(first).sort(before).forEach(lead);
     free = [...free.filter(top), ...ahead, ...free.filter(car => !top(car) && !ahead.includes(car))];
   }
-  if (fresh?.old.size && free.some(car => fresh.old.has(car.pr))) {
-    // OLDEST-KEEPS-ITS-PLACE (review of #54565): the value sorts the window after the oldest one was put into it. In a train of one car a steady
-    // supply of better ones would push it back for good. The value sorts the others; the turn of the oldest is its own.
-    const byFree = new Map(free.map(car => [car.pr, car])), place = new Map(fresh.order.map((l, i) => [l.pr, i])), mixed: Car[] = [];
-    const put = (car: Car | undefined): void => { // a stacked child brings the parents it rides behind
-      if (!car || top(car) || mixed.includes(car)) return;
-      if (car.stackParent !== undefined) put(byFree.get(car.stackParent));
-      mixed.push(car);
-    };
-    free.filter(first).forEach(put);
-    const oldest = free.filter(car => fresh.old.has(car.pr) && !top(car) && !mixed.includes(car)).sort((a, b) => place.get(a.pr)! - place.get(b.pr)!);
-    const others = free.filter(car => !fresh.old.has(car.pr) && !top(car) && !mixed.includes(car));
-    for (let run = freshRun.get(deps.queue) ?? 0; oldest.length || others.length;) {
-      const turn = oldest.length > 0 && (run >= policy.train.freshFirst! || !others.length);
-      put(turn ? oldest.shift() : others.shift()); run = turn ? 0 : run + 1;
-    }
-    free = [...free.filter(top), ...mixed];
-  }
-  if (turns !== undefined && free.some(car => woken.has(car.pr))) {
+  // Freshness selects the window; leverage orders cars inside it.
+  if (turns !== undefined && !free.some(car => car.leverage) && free.some(car => woken.has(car.pr))) {
     // The check of a woken PR is fresh now and grows old while it stands: it boards next, and every so often the PR that waits longest does.
     const byFree = new Map(free.map(car => [car.pr, car])), plainCars = free.filter(car => !top(car));
     const rest = plainCars.filter(car => !woken.has(car.pr));
@@ -1119,6 +1161,25 @@ export async function pickTrain(deps: ServeDeps, policy: LandTrainPolicy, busyFi
     const openPlaces = ahead.flatMap((car, i) => car.pr === pin || mustRank.has(car.pr) || urgentRank.get(car.pr)?.head === car.head || tied.has(car.pr) ? [] : [i]), others = openPlaces.map(i => ahead[i]!);
     [...others.filter(car => woken.has(car.pr)), ...others.filter(car => !woken.has(car.pr))].forEach((car, k) => { ahead[openPlaces[k]!] = car; });
     free = [...ahead, ...mixed];
+  }
+  // Within the already-resolved window, prefer known product files to proof-only work.
+  // Leave unknowns, stack members and existing priority/fairness reservations in their places.
+  if (policy.systemLands?.kinds.length && !free.some(car => car.leverage)) {
+    const tied = new Set(free.flatMap(car => car.stackParent === undefined ? [] : [car.pr, car.stackParent]));
+    const slots: number[] = [], product: Car[] = [], proof: Car[] = [];
+    for (const [index, car] of free.entries()) {
+      // The first free car is the composition anchor: composeTrain uses its class and must keep it first.
+      // Product-first only reorders the remaining cars in the already-resolved window.
+      if (index === 0 || top(car) || first(car) || tied.has(car.pr) || woken.has(car.pr) || fresh?.old.has(car.pr) || !car.files?.length) continue;
+      const kinds = kindsOf(car.files.map(path => ({ path, removed: '0' })), policy.systemLands.kinds, () => false);
+      const isProduct = kinds.some(kind => kind === 'source' || kind === 'desktop');
+      const isProof = kinds.every(kind => kind === 'tests' || kind === 'docs');
+      if (!isProduct && !isProof) continue;
+      slots.push(index);
+      (isProduct ? product : proof).push(car);
+    }
+    const ordered = [...product, ...proof];
+    slots.forEach((slot, index) => { free[slot] = ordered[index]!; });
   }
   const waits = measured?.(free);
   if (waits?.size) {
@@ -1258,11 +1319,13 @@ export class RestartQueueUnavailableError extends Error {
   constructor() { super('Cannot reconcile serve restart: queue lock unavailable'); }
 }
 
+export const RESTART_RECOVERY_WINDOW_MS = 4 * 60 * 60 * 1000;   // not-policy: the look-back the restart recovery already had, now under one name for both readers
+
 export function reconcileRestartQueue(
   queue: QueueStore,
   ledgerText: string,
   now = Date.now(),
-  windowMs = 4 * 60 * 60 * 1000,
+  windowMs = RESTART_RECOVERY_WINDOW_MS,
 ): { requeued: number[]; alreadyQueued: number[]; windowMs: number } {
   const candidates = new Map<number, QueueLine>();
   const cutoff = now - windowMs;
@@ -1446,6 +1509,11 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
     if (key === asidesNoted && now() - asidesAt < 60_000) return;
     try { deps.asides?.({ at: new Date(now()).toISOString(), called, waiting }); asidesNoted = key; asidesAt = now(); } catch { /* written the next time */ }
   };
+  /** TRAIN-PARKED-AGE-REASON-KPI: every parked car with its age and why, written as it is — a fresh age every time, so the file says now. */
+  const noteParkedKpi = (): void => {
+    const cars = [...parked].map(([pr, p]) => ({ pr, ageMs: p.at !== undefined ? now() - p.at : null, why: p.why }));
+    try { deps.parkedKpi?.({ at: new Date(now()).toISOString(), cars }); } catch { /* written the next time */ }
+  };
   /** Asked between two picks too: a long queue seldom comes to the top of the tick, and no ended line had left for five hours (12-24). */
   const endedLeave = (): void => {
     try { for (const pr of deps.endedPrs?.(new Set([...busyPrs, ...repairing])) ?? []) parked.delete(pr); }
@@ -1462,6 +1530,7 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
       kickRepairs();
     } catch (e) { deps.ledger({ event: 'train.unpark-error', error: String(e).slice(0, 300) }); } // the train goes on without them
     noteAsides();
+    noteParkedKpi();
   };
   // A timed-out read remains in flight until it settles; never multiply a hung child on each tick.
   const unparkReads = readsOf(deps.queue);
@@ -1966,7 +2035,7 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
     if (deps.publishDemand) {
       try {
         const at = now();
-        const waiting = deps.queue.read().filter(q => !isRepairParkedNote(q.note) && !busyPrs.has(q.pr));
+        const waiting = deps.queue.read().filter(q => !isRepairParkedNote(q.note, at) && !busyPrs.has(q.pr));
         const ids = new Set(waiting.map(q => q.pr));
         for (const pr of firstSeen.keys()) if (!ids.has(pr)) firstSeen.delete(pr);
         for (const pr of ids) if (!firstSeen.has(pr)) firstSeen.set(pr, at);
@@ -1989,6 +2058,7 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
     }
     beat('tick');
     noteAsides();
+    noteParkedKpi();
     giveBack([]);
     publishDemand();
     let picked = false;
@@ -2087,6 +2157,7 @@ export async function serveQueue(deps: ServeDeps, policy: LandTrainPolicy): Prom
       policy = deps.currentPolicy?.() ?? policy; // first: a waiting car wakes for the values as they are now
       await watchedUnpark();
       noteAsides();
+      noteParkedKpi();
       try { kickRepairs(); } catch (e) { deps.ledger({ event: 'train.repair-error', error: String(e).slice(0, 300) }); }
     }
     const workers = deps.workers?.() ?? policy.intake.workers;

@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: TERMINAL-NEW-SHELL-TAKES-KEYS-REST-REMAINING
+    module: src/ux-sim/sim-world/desktop/terminal-new-shell-takes-keys-rest-remaining.ts

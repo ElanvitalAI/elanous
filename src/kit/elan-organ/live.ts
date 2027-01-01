@@ -24,7 +24,7 @@ import type { OrganMemoryNote, OrganMove, OrganNeed, OrganTickDeps, OrganTickRes
 import type { OrganSpec } from './spec.js';
 import { taskMemberFor } from './spec.js';
 import type { ElanBrain } from './brain.js';
-import { elanEvents, organEvents, organEventSay, type ElanFact, type OrganEventLine, type RaisedOrganDecision } from './events.js';
+import { elanEvents, organEvents, organEventSay, STOPPED_BY_CHAT, type ElanFact, type OrganEventLine, type RaisedOrganDecision } from './events.js';
 import { aggregateEvents, type AggregateResult, type AggregateSpec } from './aggregate-package.js';
 import type { ArtifactEnvelope } from './artifact.js';
 import { createAskDesk, type AskRow, type OrganAskPort } from './ask-desk.js';
@@ -32,6 +32,7 @@ import type { ApprovalPort } from '../../loop-agent/v5/elan-life.js';
 
 /** One work unit the live organ forms on (the source of a live organ is the caller's list — an RFP's department units …). */
 export interface LiveUnit {
+  readonly ladderLevel?: number;
   /** Explicit executable verification; requires an L2b workspace adapter at the captain boundary. */
   readonly testArgv?: readonly string[];
   /** The fleet body that takes this unit (hetero-body.yaml code_slice). */ readonly body?: string; /** Minutes it may work there. */ readonly timeoutMin?: number;
@@ -50,8 +51,9 @@ export interface LiveUnit {
 
 /** An artifact a department Elan produced (elanous/elan-artifact@1 envelope). */
 export type LiveArtifact = ArtifactEnvelope;
-export interface LiveElanEnd { /** Folders the body could not clean. */ readonly left?: number; readonly billing?: 'subscription' | 'credit'; readonly minutes?: number | null; /** The model that worked. */ readonly selectedBrain?: string; /** false = the body did not name it; selectedBrain is the one asked for. */ readonly brainMeasured?: boolean; readonly gbHours?: number | null; readonly bodyKind?: string; /** Worker-measured execution driver, distinct from the model provider. */ readonly memberBody?: string; readonly code?: import('../../worker/code-deliverable.js').CodeDeliverable; readonly pid?: number; readonly verdict: 'done' | 'failed'; readonly reason: string; readonly artifacts: readonly LiveArtifact[] }
+export interface LiveElanEnd { /** Its server turned it away before any work: no failure of the unit. `later` = the server was only full. */ readonly turnedAway?: 'elsewhere' | 'later'; readonly member?: import('../../worker/union-member.js').UnionMember; /** Folders the body could not clean. */ readonly left?: number; readonly billing?: 'subscription' | 'credit'; readonly minutes?: number | null; /** The model that worked. */ readonly selectedBrain?: string; /** false = the body did not name it; selectedBrain is the one asked for. */ readonly brainMeasured?: boolean; readonly gbHours?: number | null; readonly bodyKind?: string; /** Worker-measured execution driver, distinct from the model provider. */ readonly memberBody?: string; readonly code?: import('../../worker/code-deliverable.js').CodeDeliverable; readonly report?: { readonly kind: 'REPORT'; readonly text: string }; readonly pid?: number; readonly verdict: 'done' | 'failed'; readonly reason: string; readonly artifacts: readonly LiveArtifact[] }
 export interface LiveElanRequest {
+  readonly onProgress?: (event: import('../../worker/union-member.js').UnionMemberProgress) => void;
   readonly organ: string; readonly lease: string; readonly role: string; readonly template: string;
   readonly brain: ElanBrain; readonly units: readonly LiveUnit[]; readonly goal: string;
   /** The part's own lane in its area: the lease, when the member declares an isolation (worktree · pod) — null = the whole area. */
@@ -144,6 +146,8 @@ export interface LiveOrganInput {
   readonly maxTicks: number;
   readonly missionFolder?: string;
   readonly packFolder?: string;
+  /** The run as the chat that started it knows it: every Elan is written down there, and its stop ends this drive. */
+  readonly team?: import('../team-run/run.js').TeamRun;
   /** Tick period while Elans run. */
   readonly tickEveryMs: number;
 }
@@ -228,12 +232,27 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
   let projectContext: OrganContextReading | null = null;
   if (deps.context) { try { projectContext = await deps.context(); } catch { projectContext = null; } }
   let wake: (() => void) | null = null;
+  const halt = input.team?.signal;
+  const halted = (): boolean => halt?.aborted === true;
+  const pause = (ms: number): Promise<void> => halted() ? Promise.resolve() : new Promise<void>((resolve, reject) => {
+    const go = (): void => { halt?.removeEventListener('abort', go); resolve(); };
+    halt?.addEventListener('abort', go, { once: true });
+    deps.sleep(ms).then(go, reject); // wait-reason: the driver rests until its next look; a stop wakes it at once
+  });
+  // The chat was stopped: the questions of the organ close, its Elans were asked to end, and the next tick tells the engine. Who has
+  // ended and who has not becomes one line, once: before the organ dissolves, or as soon as the wait for them is over.
+  let stopTold = false, stopSaid = false;
+  const sayStop = async (): Promise<void> => {
+    const stop = await input.team!.stop(STOPPED_BY_CHAT);
+    if (!stopSaid) { stopSaid = true; factsQueue.push({ kind: 'stopped', stop }); }
+  };
+  const onHalt = (): void => { desk.close(); void sayStop().then(() => wake?.()); wake?.(); };
   const emit = (lines: readonly OrganEventLine[]): void => { for (const line of lines) { const l = organEventSay(line); events.push(l); deps.emit(l); } seq = lines.at(-1)?.seq ?? seq; };
   const factsQueue: ElanFact[] = [];
   // the organ asks the person once per question (ask-desk.ts) — its lines are flushed with the tick's other events
   const deskLines: { type: string; say: string; [k: string]: unknown }[] = [];
   const desk = createAskDesk({ organ: spec.id, run: `${spec.id}@${since}`, port: deps.ask ?? null,
-    sleep: () => deps.sleep(input.tickEveryMs), event: (e) => { deskLines.push(e); deps.log?.(`elan.organ.${e.type}`, { organ: spec.id, ...e }); } });
+    sleep: () => pause(input.tickEveryMs), event: (e) => { deskLines.push(e); deps.log?.(`elan.organ.${e.type}`, { organ: spec.id, ...e }); } });
   // ELAN-STAGE-LIVE-RUN (§8a interaction contract): a line «to» a role must name the Elan doing that role now, or the stage has no
   // tile to draw it on — the newest running Elan of the role, else the newest one that ran it
   let captainId: string | null = null; // the elected captain's member id (the stage's captain tile) — sign-off answers go back to it
@@ -281,6 +300,7 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
   };
 
   const assign = async (need: OrganNeed): Promise<string | null | { readonly wait: string }> => {
+    if (halted()) return { wait: STOPPED_BY_CHAT };
     const brain = deps.brainOf(need);
     if ('refused' in brain) {
       deps.log?.('elan.organ.brain-refused', { organ: spec.id, lease: need.lease, why: brain.refused });
@@ -293,7 +313,7 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
     const work = units.length === 1 ? units[0]!.goal : `${spec.goal} — ${units.map(u => u.goal).join(' · ')}`;
     // the organ's own declared contract for this role's part (package.parts ⊕ the facts its checks read) rides with the work — the
     // Elan learns what to deliver from the organ YAML, never from a hint in the units (12-04 canary aws2: two bodies wrote their notes
-    // into the repo with no envelope, because only the KD units happened to spell the envelope id out)
+    // into the repo with no envelope, because only the demo units happened to spell the envelope id out)
     const contract = partContract(spec, role);
     const member = taskMemberFor(spec, role);
     const upstream = (member.after ?? []).flatMap(role => {
@@ -321,6 +341,7 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
     const r: Running = { lease: need.lease, role, elan: opened.handle.elan, body: opened.body, brain, units: units.map(u => u.id), handle: opened.handle, settled: null };
     running.set(need.lease, r);
     history.push({ lease: need.lease, role, elan: r.elan, brain, end: 'running' });
+    input.team?.add({ id: r.elan, name: member.label ?? role, running: () => !r.settled, stop: (why) => r.handle.stop?.(why) });
     const placement = { slot: r.lease, units: r.units, body: opened.body, host: opened.host ?? null,
       ...(opened.handle.branch ? { branch: opened.handle.branch, base: opened.handle.base } : {}),
       route: brain.route, reason: brain.routerReason ?? 'First eligible route in declared order' };
@@ -370,7 +391,9 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
   // why the package is not delivered (card refused · no answer · stop · owner judgment with no desk) — the dissolve line says so
   // instead of «goal met» (12-08 rehearsal 2 D1: a Failed card under a «goal met» banner)
   let undelivered: string | null = null;
+  if (halted()) onHalt(); else halt?.addEventListener('abort', onHalt, { once: true });
   while (ticks < input.maxTicks) {
+    if (halted() && ownerPhase === 'dormant' && !running.size) break;
     const current = deps.recoverState?.();
     if (deps.recoverState && ((current?.generation ?? 0) !== ownerGeneration || (current?.phase ?? 'dormant') !== ownerPhase)) {
       emit([{ v: 1, seq: seq + 1, at: deps.now().toISOString(), organ: spec.id, gen, type: 'organ.fenced', say: 'Driver stopped: organ generation changed.' }]);
@@ -385,7 +408,7 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
     // ── what the Elans did since the last tick ──
     const members: Record<string, 'up' | 'down'> = { convener: 'up', ...(spec.members.some(m => m.role === 'doctor') ? { doctor: 'up' } : {}), ...(deps.residents?.() ?? {}) };
     const stages: Record<string, 'done' | 'failed'> = {};
-    const failureReasons: Record<string, string> = {};
+    const failureReasons: Record<string, string> = {}, turnedAway: Record<string, 'elsewhere' | 'later'> = {};
     for (const old of deps.recoverSlots?.() ?? []) {
       if (!inherited.has(old.slot) || old.status === 'running') continue;
       inherited.delete(old.slot);
@@ -416,7 +439,9 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
       // the Elan ended (done · failed · died): its lease row goes back to the door at once — a re-split takes a NEW lease
       if (!released.includes(r.lease)) { deps.door.release(spec.id, r.lease); released.push(r.lease); }
       const h = history.find(x => x.lease === r.lease && x.elan === r.elan)!;
-      if (deps.brainReport) {
+      const away = 'end' in r.settled ? r.settled.end.turnedAway : undefined;
+      // An Elan that the person stopped says nothing about its brain and needs no autopsy.
+      if (deps.brainReport && !away && !halted()) {
         const st = r.settled;
         const result = 'died' in st ? { ok: false as const, error: st.died }
           : st.end.verdict !== 'done' ? { ok: false as const, error: st.end.reason || 'failed' }
@@ -428,7 +453,7 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
             family: r.brain.family, route: r.brain.route, text: held, say: `${r.brain.route} cannot think here now (${held}) — the ${r.role} Elan gets the next brain the guardian's door names.` }]);
         }
       }
-      if ('died' in r.settled || r.settled.end.verdict === 'failed') {
+      if (!away && !halted() && ('died' in r.settled || r.settled.end.verdict === 'failed')) {
         const reason = 'died' in r.settled ? r.settled.died : r.settled.end.reason;
         await autopsy(r.lease, r.role, reason, now.toISOString());
       }
@@ -436,7 +461,7 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
         members[r.lease] = 'down';
         if (r.settled.died !== 'lease-expired') failureReasons[r.lease] = r.settled.died;
         h.end = 'died';
-        factsQueue.push({ kind: 'ended', slot: r.lease, elan: r.elan, role: r.role, units: r.units, verdict: 'died', reason: r.settled.died });
+        factsQueue.push({ kind: 'ended', slot: r.lease, elan: r.elan, role: r.role, units: r.units, verdict: 'died', reason: r.settled.died, stopped: halted() });
         continue;
       }
       const end = r.settled.end;
@@ -447,12 +472,12 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
         (outputs[r.role] ??= []).push(a);
         factsQueue.push({ kind: 'artifact', slot: r.lease, role: r.role, node: r.units[0] ?? r.lease, artifact: a });
       }
-      factsQueue.push({ kind: 'ended', slot: r.lease, elan: r.elan, role: r.role, units: r.units, verdict: end.verdict, reason: end.reason });
+      factsQueue.push({ kind: 'ended', slot: r.lease, elan: r.elan, role: r.role, units: r.units, verdict: end.verdict, reason: end.reason, stopped: halted() });
       if (end.verdict === 'done') for (const u of r.units) done.add(u);
-      else { stages[r.lease] = 'failed'; failureReasons[r.lease] = end.reason; }
+      else { stages[r.lease] = 'failed'; failureReasons[r.lease] = end.reason; if (away) turnedAway[r.lease] = away; }
     }
     // ── aggregate@1: every unit done and no Elan running → the captain merges · checks · decides (a reassign = one rework unit) ──
-    if (!packaged && !running.size && units.every(u => done.has(u.id))) {
+    if (!halted() && !packaged && !running.size && units.every(u => done.has(u.id))) {
       // CUSTOMER-A 예행 3 D11 — the parts that just ended go on the board before the captain merges and asks the owner: the
       // sign-off can wait minutes, and the last writer stayed «Working» on the stage the whole time (its node.done and
       // artifacts arrived after the approval, stamped with the old time). Started/refused facts still follow this tick's moves.
@@ -475,7 +500,8 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
         packaged = true;
         const needsOwner = a.outcome === 'ask-owner' || a.outcome === 'missing';
         const askText = a.outcome === 'missing' ? `missing part(s): ${(a.missing ?? []).join(', ')}` : `${a.conflict?.check ?? 'package'}: ${a.conflict?.why ?? 'owner judgment'}`;
-        if (deps.human && (needsOwner || spec.signOff)) {
+        if (halted()) undelivered = STOPPED_BY_CHAT;
+        else if (deps.human && (needsOwner || spec.signOff)) {
           // the owner's node: a real decision card · the organ waits (bounded by sign_off.wait_min) · a send-back is a rework unit
           const node = needsOwner ? 'ask-owner' : 'sign-off';
           const roles = [...new Set(spec.package!.package.parts.map(p => p.role))];
@@ -514,7 +540,7 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
               say: `The captain asks the owner (${raised.id}): ${q.problem}` }]);
             const waitUntil = now.getTime() + (spec.signOff?.waitMin ?? 0) * 60_000;
             let got = deps.human.answer(raised.id);
-            while (!got && deps.now().getTime() < waitUntil) { await deps.sleep(input.tickEveryMs); got = deps.human.answer(raised.id); }
+            while (!got && !halted() && deps.now().getTime() < waitUntil) { await pause(input.tickEveryMs); got = deps.human.answer(raised.id); }
             humanLog.push({ node, decision: raised.id, choice: got?.choice ?? null, by: got?.by ?? null });
             const at2 = deps.now().toISOString();
             undelivered = !got ? `no owner answer on ${raised.id}` : got.choice === 'stop' ? `the owner stopped at ${node}` : null;
@@ -536,10 +562,11 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
         } else undelivered = null;
       }
     }
+    if (halted()) { stopTold = true; if (!running.size) await sayStop(); }
     const pending = units.filter(u => !done.has(u.id)).map(u => ({ id: u.id, since, ...(u.files ? { files: [...u.files] } : {}), ...(u.role ? { role: u.role } : {}) }));
     let res: OrganTickResult;
     try {
-      res = await deps.tick({ sourceFormation: input.sourceFormation, pending, members, stages, failureReasons, liveUnits: units, hands: null }, now, { assign, ownerGeneration, ownerPhase, ...(deps.decide ? { decide: deps.decide } : {}), ...(undelivered ? { undelivered } : {}) });
+      res = await deps.tick({ sourceFormation: input.sourceFormation, pending, members, stages, failureReasons, turnedAway, liveUnits: units, hands: null, ...(halted() ? { stop: STOPPED_BY_CHAT } : {}) }, now, { assign, ownerGeneration, ownerPhase, ...(deps.decide ? { decide: deps.decide } : {}), ...(undelivered ? { undelivered } : {}) });
     } catch (e) {
       if (!(e instanceof OrganGenerationFenced)) throw e;
       emit([{ v: 1, seq: seq + 1, at: now.toISOString(), organ: spec.id, gen, type: 'organ.fenced', say: 'Driver stopped: organ generation changed.' }]);
@@ -568,8 +595,7 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
       const reason = state.retry!.reason;
       const q: OrganHumanAsk = { organ: spec.id, gen, node: `unit-blocked:${unit}`, round: 1,
         title: `${spec.title} — unit blocked`, situation: `Unit ${unit} cannot continue after repeated failures.`, problem: reason,
-        choices: [{ key: 'investigate', label: 'Investigate the failure', consequence: 'the unit remains blocked while the cause is investigated' },
-          { key: 'stop', label: 'Stop the unit', consequence: 'the unit remains blocked until a new generation' }] };
+        choices: [] };
       let raised: ReturnType<NonNullable<LiveOrganDeps['human']>['ask']> | undefined;
       try { raised = deps.human?.ask(q); } catch (e) { raised = { refused: e instanceof Error ? e.message : String(e) }; }
       if (raised && 'id' in raised) deps.markBlockedNotified?.(gen, unit, raised.id);
@@ -579,8 +605,14 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
         if (toldRefused.has(q.node)) continue;
         toldRefused.add(q.node);
       }
+      // Told to the one who repairs runs: no question to a person, so no line that asks for one (the Work board makes a card of such a line).
+      if (raised && !('id' in raised)) {
+        const to = 'delegated' in raised ? raised.delegated : 'nobody';
+        emit([{ v: 1, seq: seq + 1, at, organ: spec.id, gen, type: 'signal.sent', from: 'convener', to, kind: 'unit-blocked', unit, text: reason, ...('refused' in raised ? { refused: raised.refused } : {}), say: `${unit} keeps failing — told ${to}: ${reason}` }]);
+        continue;
+      }
       emit([{ v: 1, seq: seq + 1, at, organ: spec.id, gen, type: 'human.needed', node: q.node, unit, ask: reason,
-        ...(raised && 'id' in raised ? { decision: raised.id } : {}), ...(raised && 'refused' in raised ? { refused: raised.refused } : {}) }]);
+        ...(raised ? { decision: raised.id } : {}) }]);
     }
 
     if (!contextRead && projectContext && res.moves.some(m => m.kind === 'convene')) {
@@ -600,15 +632,16 @@ export async function driveLiveOrgan(input: LiveOrganInput, deps: LiveOrganDeps)
     if (res.state.phase === 'dormant' && !running.size && !res.moves.length) break;
     // wait one tick unless an Elan just ended: a busy world host with no Elan running waits too (12-04 run6 aws2: every door busy
     // → the captain re-split with no pause and spent the driver's 200 ticks in seconds)
-    if (![...running.values()].some(r => r.settled)) await new Promise<void>(resolveWait => { wake = resolveWait; void deps.sleep(input.tickEveryMs).then(resolveWait); });
+    if (![...running.values()].some(r => r.settled) && (!halted() || stopTold)) await new Promise<void>(resolveWait => { wake = resolveWait; void deps.sleep(input.tickEveryMs).then(resolveWait); });
     wake = null;
   }
+  halt?.removeEventListener('abort', onHalt);
   desk.close(); flushDesk(deps.now().toISOString());
   // delivered = the package passed its checks AND (when the owner is asked) the owner's last answer delivers it — a refused card,
   // a timeout or «stop» is never a delivery, even when every unit is done and the organ dissolves
   const lastAgg = aggregates.at(-1);
   const lastAnswer = humanLog.at(-1);
-  const delivered = note !== null && (!spec.package || !deps.aggregate
+  const delivered = note !== null && !stopTold && (!spec.package || !deps.aggregate
     || (!!lastAgg && (lastAnswer ? ['approve', 'accept-with-note'].includes(lastAnswer.choice ?? '') : (lastAgg.outcome === 'package-ok' && !(deps.human && spec.signOff)))));
   const strictDelivery = !spec.package?.conflict.repairOwner ||
     (lastAgg?.outcome === 'package-ok' && (!spec.signOff || lastAnswer?.choice === 'approve'))

@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: EVERY-SHIPMENT-CHECKS-ITS-TYPES
+    module: src/ux-sim/sim-world/supervisors/EVERY-SHIPMENT-CHECKS-ITS-TYPES.ts

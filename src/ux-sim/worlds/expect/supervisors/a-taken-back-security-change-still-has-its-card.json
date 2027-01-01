@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/A-TAKEN-BACK-SECURITY-CHANGE-STILL-HAS-ITS-CARD": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Reverted security changes remain visible and unanswered while the safe prefix proceeds."
+    }
+  }
+}

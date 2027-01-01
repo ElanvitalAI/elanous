@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/FU-MAIN-E91F16FEA7078B85865E-REST-REMAINING": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Manual ticks preserve the live isolated child's ownership and do not launch a duplicate."
+    }
+  }
+}

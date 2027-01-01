@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-59664-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30 LAND-REPAIR-59664",
+      "reason": "The repaired remote batch wrapper preserves explicit attempt leases, main's activity callback, and failed transport rows on the real ledger path."
+    }
+  }
+}

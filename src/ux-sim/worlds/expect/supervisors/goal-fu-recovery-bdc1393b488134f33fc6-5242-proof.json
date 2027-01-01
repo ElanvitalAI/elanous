@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-BDC1393B488134F33FC6-5242-PROOF": {
+      "expect": "green",
+      "reason": "Dispatch evidence and legacy held verdict take capacity recovery steps.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "elan/ELAN-SWEEP-MACROPHAGE-BREACH-NO-ACTION-C1": {
+      "expect": "green",
+      "greenSince": "ELAN-SWEEP-MACROPHAGE-BREACH-NO-ACTION-STEP-1",
+      "reason": "Real MACROPHAGE ticks explain repeated actionless breaches and the live patrol records 0 MACROPHAGE|breach-no-action rows."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/LEDGER-DECIDES-WITHOUT-A-COPY": {
+      "expect": "green",
+      "greenSince": "2026-12-23",
+      "reason": "The real ledger decision reuses shared rows and serializes overlapping process writes."
+    }
+  }
+}

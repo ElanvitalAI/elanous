@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-UNFOLD-MAP": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Through the page's client and the real route over real files: the map has each document in its place with arrows between them; a card a person moved, a note a person drew and unknown fields stay when it is completed; a file that is no map is left alone."
+    }
+  }
+}

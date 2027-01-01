@@ -38,6 +38,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       if (normal.status !== 200 || !normal.headers.get('x-eln-source') || events.length !== 0)
         failures.push(`E1: normal work-next expected real gate 200 and no incident; observed status=${normal.status} source=${normal.headers.get('x-eln-source')} events=${events} body=${normalBody}`);
       runner.close();
+      await new Promise<void>((resolve) => setImmediate(resolve));
       events.length = 0;
       policy = { ...policy, queryTimeoutMs: 4000 };
       const mk = Bun.spawnSync(['mkfifo', journal]);

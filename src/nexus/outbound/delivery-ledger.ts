@@ -35,6 +35,7 @@ export interface DeliveryRow {
 export function openDeliveryDb(path: string = DELIVERY_DB_PATH): Database {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const db = new Database(path);
+  db.run('PRAGMA busy_timeout = 3000'); // not-policy: before anything else, so that a book another program is writing in is waited for and not given up
   db.run(`CREATE TABLE IF NOT EXISTS deliveries(
     message_id TEXT PRIMARY KEY, ts TEXT NOT NULL,
     kind TEXT, dedup_key TEXT NOT NULL, text TEXT,

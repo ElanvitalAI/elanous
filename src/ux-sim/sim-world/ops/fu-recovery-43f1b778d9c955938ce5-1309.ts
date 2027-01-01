@@ -42,7 +42,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     } as unknown as ConductorPorts;
     const policy = loadFleetConductorPolicy();
     const d = { dir, ports, runId: 'sim', now: new Date('2026-12-22T04:27:00Z'),
-      policy: { ...policy, yield: { ...policy.yield, explorationShare: 0, subagentShare: 0 } } };
+      policy: { ...policy, yield: { ...policy.yield, capsuleShare: 0, subagentShare: 0 } } };
     nodeHarvest(d);
     assert.equal(readLedger(d).batches.first?.state, 'lost');
     assert.equal(readLedger(d).goals[id]?.status, 'verified');

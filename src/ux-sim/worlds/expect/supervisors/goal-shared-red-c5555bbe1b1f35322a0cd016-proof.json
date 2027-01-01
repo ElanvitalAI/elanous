@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-C5555BBE1B1F35322A0CD016-PROOF": {
+      "expect": "green",
+      "reason": "Queued cancellations terminate without consuming a worker slot.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

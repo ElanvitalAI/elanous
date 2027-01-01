@@ -36,4 +36,53 @@ describe('done receipt wiring [functional]', () => {
     expect(row2.done_at).toBe(first);
     store.close();
   });
+
+  test('recordTurnSettledBatch records seen, done_at, and acked in one transaction (idempotent)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'settled-batch-'));
+    const dbPath = join(dir, 'messages.db');
+    const store = new MsgStore(dbPath);
+    const id1 = (store.post({ from: 'OP', to: 'HAND-TUI-E', body: 'batch one' }) as { id: number }).id;
+    const id2 = (store.post({ from: 'OP', to: 'HAND-TUI-E', body: 'batch two' }) as { id: number }).id;
+    const writer = createLedgerReceiptWriter(dbPath);
+    writer.recordTurnSettledBatch?.([
+      { messageId: id1, recipient: 'HAND-TUI-E', state: 'seen', queueItemId: 'q1' },
+      { messageId: id2, recipient: 'HAND-TUI-E', state: 'seen', queueItemId: 'q2' },
+    ]);
+    for (const id of [id1, id2]) {
+      expect(store.messageStatus('HAND-TUI-E', id)).toBe('acked');
+      const clock = store.db.query('SELECT done_at FROM msg_receipt_clocks WHERE message_id = ? AND recipient = ?').get(id, 'HAND-TUI-E') as any;
+      expect(clock.done_at).toBeTruthy();
+      const receipt = store.db.query("SELECT state FROM msg_receipts WHERE message_id = ? AND recipient = ? AND state = 'seen'").get(id, 'HAND-TUI-E') as any;
+      expect(receipt.state).toBe('seen');
+    }
+    const firstDone = (store.db.query('SELECT done_at FROM msg_receipt_clocks WHERE message_id = ? AND recipient = ?').get(id1, 'HAND-TUI-E') as any).done_at;
+    // Re-running the same batch does not fail, duplicate, or overwrite the first done_at.
+    writer.recordTurnSettledBatch?.([{ messageId: id1, recipient: 'HAND-TUI-E', state: 'seen', queueItemId: 'q1' }]);
+    const secondDone = (store.db.query('SELECT done_at FROM msg_receipt_clocks WHERE message_id = ? AND recipient = ?').get(id1, 'HAND-TUI-E') as any).done_at;
+    expect(secondDone).toBe(firstDone);
+    store.close();
+  });
+
+  test('recordStartedBatch records started_at in one transaction (idempotent)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'started-batch-'));
+    const dbPath = join(dir, 'messages.db');
+    const store = new MsgStore(dbPath);
+    const id1 = (store.post({ from: 'OP', to: 'HAND-TUI-E', body: 'started one' }) as { id: number }).id;
+    const id2 = (store.post({ from: 'OP', to: 'HAND-TUI-E', body: 'started two' }) as { id: number }).id;
+    const writer = createLedgerReceiptWriter(dbPath);
+    writer.recordStartedBatch?.([
+      { messageId: id1, recipient: 'HAND-TUI-E', eventId: 'q1' },
+      { messageId: id2, recipient: 'HAND-TUI-E', eventId: 'q2' },
+    ]);
+    for (const id of [id1, id2]) {
+      const clock = store.db.query('SELECT started_at, seen_at, done_at FROM msg_receipt_clocks WHERE message_id = ? AND recipient = ?').get(id, 'HAND-TUI-E') as any;
+      expect(clock.started_at).toBeTruthy();
+      expect(clock.done_at).toBeNull();
+    }
+    const firstStarted = (store.db.query('SELECT started_at FROM msg_receipt_clocks WHERE message_id = ? AND recipient = ?').get(id1, 'HAND-TUI-E') as any).started_at;
+    writer.recordStartedBatch?.([{ messageId: id1, recipient: 'HAND-TUI-E', eventId: 'q1' }]);
+    const secondStarted = (store.db.query('SELECT started_at FROM msg_receipt_clocks WHERE message_id = ? AND recipient = ?').get(id1, 'HAND-TUI-E') as any).started_at;
+    expect(secondStarted).toBe(firstStarted);
+    store.close();
+  });
 });

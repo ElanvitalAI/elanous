@@ -4,3 +4,5 @@ world: fleet
 scenarios:
   - id: SPOT-SHIP-VIA-HQ
     module: src/ux-sim/sim-world/fleet/spot-ship-via-hq.ts
+  - id: RUN-RECORDS-STAY-WITH-THE-BODY
+    module: src/ux-sim/sim-world/fleet/spot-ship-via-hq.ts

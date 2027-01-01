@@ -185,7 +185,7 @@ export function catchTick(root: string, now: number, io: Ports) {
       const { stale, movedGreen, row } = mainStatus(root, new Date(now), sha);
       if (stale && !movedGreen) hit('Main status stale', 'main', sha + ' checked=' + row?.checkedAt + ' head=' + row?.head);
       else if (!stale && row?.status === 'red') {
-        hit('Main RED', sha, 'land-rail/main-status.json');
+        hit('Main RED', sha, 'land-rail/main-status.json ' + JSON.stringify({ head: sha, failingChecks: row.failingChecks, ratchetNames: row.ratchetNames }));
         alerts.set(sha, 'Main RED ' + sha);
       }
     } else missing.push('origin/main');

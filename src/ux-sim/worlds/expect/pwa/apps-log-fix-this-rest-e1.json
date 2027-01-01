@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/APPS-LOG-FIX-THIS-REST-E1": {
+      "expect": "green",
+      "reason": "The app version history labels an earlier deployment Not live, keeps the current deployment Live, and preserves Preview. This does not cover a log-line Fix this flow.",
+      "greenSince": "2026-12-30",
+      "productFiles": ["apps/pwa/src/app/apps/AppStudio.tsx", "apps/pwa/src/components/my-apps/AppPage.tsx"]
+    }
+  }
+}

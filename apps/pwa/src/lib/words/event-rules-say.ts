@@ -1,0 +1,15 @@
+export const EVENT_RULES_SAY_KO: Readonly<Record<string, string>> = {
+  'Describe it in one sentence': '한 문장으로 알려 주세요',
+  'For example: when a job is done, tell me': '예: 작업이 끝나면 알려 줘',
+  'Understanding…': '알아듣는 중…',
+  'Understand this sentence': '문장 알아듣기',
+  'I understood this as:': '이렇게 알아들었어요:',
+  'Still needed: {fields}': '아직 필요해요: {fields}',
+  'Mail cannot wake a rule from a sentence yet.': '메일은 아직 문장으로 규칙을 깨우지 못해요.',
+  'Payments are not supported yet.': '결제는 아직 지원하지 않아요.',
+  'I need a sentence to understand.': '알아들을 문장이 필요해요.',
+  'I could not identify a supported event and action yet.': '아직 지원하는 사건과 동작을 알아듣지 못했어요.',
+  'This combination is not supported yet.': '이 조합은 아직 지원하지 않아요.',
+  'This is a fixed-time schedule. Review the proposal before setting it.': '정해진 시간의 일정이에요. 설정하기 전에 확인해 주세요.',
+  'This schedule is not supported yet.': '이 일정은 아직 지원하지 않아요.',
+};

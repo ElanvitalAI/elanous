@@ -11,6 +11,7 @@ export interface ScheduleLineWords {
   readonly max_chars: number; readonly answer_max_chars: number;
   readonly repeats: readonly string[]; readonly days: readonly string[]; readonly vague: readonly string[]; readonly clocks: readonly string[];
   readonly asks: readonly string[]; readonly reasons: readonly string[]; readonly questions: readonly string[]; readonly things: readonly string[]; readonly makes: readonly string[]; readonly yes: readonly string[];
+  readonly reminds: readonly string[]; readonly works_ko: readonly string[]; readonly works_en: readonly string[]; readonly outside: readonly string[]; readonly times: readonly string[]; readonly remind: string;
   readonly ask_when: string; readonly propose: string;
 }
 
@@ -43,6 +44,31 @@ export function scheduleAsk(line: string, words: ScheduleLineWords = scheduleLin
   if (/[가-힣]/u.test(text) ? !has(text, words.asks) : NOT_AN_ORDER.test(text)) return undefined;
   if (has(text, words.repeats)) return has(text, words.days) && saysClock(text, words) ? 'set' : 'when';
   return has(text, words.vague) && !has(text, words.reasons) ? 'when' : undefined;
+}
+
+const TOLD_WHAT = /(?:뭐|무엇이|뭐이)라고/gu;
+/** «고객에게 … 알려 줘»: a word to somebody else, not to the person. */
+const TO_ANOTHER = /(?<!나|저|우리)(?:에게|한테)|(?<!함)께\s|(?:슬랙|카톡|단톡방?|텔레그램|채널|메일|이메일|문자)(?:에|으로|로)\s/u;
+/** «…해서», «…하고», «찾아», «보고»: done before the telling. Not «확인하라고», «정리해야 한다고», «보고서»: that is what the person is to do. */
+const DOES_FIRST = /(?:찾아(?!가)|알아\s*(?:보고|봐|내)|살펴|들여다|훑어|읽고|읽어|모아|골라|추려|뽑아|세어|세고|재서)(?!\s*(?:보|두|놓)?라고|야|\s*(?:보|봐)야)|보고(?!서|하|드|받|회)/u;
+/** «비가 오면», «만 원이 넘으면»: a clock cannot know it. «라면», «화면» are things. */
+const ONLY_IF = /(?:으|오|되|하|지|이|나|르|뜨|가|다|리|있|없)면(?=[\s,])/u;
+/** Any «…해서 …», «…하고 …» before a statement about how things stand. */
+const AND_THEN = /[가-힣](?:서|고|해|아|어)\s+(?!알려|말해|얘기해|해)/u;
+function worksFirst(text: string, w: ScheduleLineWords): boolean {
+  const before = text.split(/\bremind me\b/u)[0]!;
+  if (before !== text) return has(before, w.works_en) || /\b(?:if|when|once|unless|whenever|depending)\b/u.test(text) || (/\bremind me that\b/u.test(text) && has(text, w.outside));
+  if (new RegExp(`(?:${w.works_ko.join('|')})(?:을|를)?\\s*(?:좀|한\\s*번)?\\s*(?:해(?!야|\\s*(?:보|두|놓|주|달|버리)라|\\s*(?:봐|둬|놔)야)|하고|하여|하면|한\\s|했|된|되)`, 'u').test(text)) return true;
+  if (DOES_FIRST.test(text) || ONLY_IF.test(text)) return true;
+  return /다고\s/u.test(text) && (has(text, w.outside) || AND_THEN.test(text.slice(0, text.lastIndexOf('다고'))));
+}
+/** «부모님께 전화하라고»: the person is to call, and is told so. */
+const OWN_CALL = /(?:에게|한테|께)\s+(?=(?:전화|연락|인사|답장|송금|선물)[^.!?]*라고)/gu;
+/** «30분 뒤에 빨래 꺼내라고 알려 줘»: nothing is to be done or looked up, the person wants to be told something at a time. The phone's own reminder does that, without an AI. */
+export function remindsAsk(line: string, words: ScheduleLineWords = scheduleLineWords()): boolean {
+  const text = plain(line).replace(TOLD_WHAT, ' ').replace(OWN_CALL, ' ');
+  if (!text || text.length > words.max_chars || makesAThing(text, words) || TO_ANOTHER.test(text) || has(text, words.questions) || worksFirst(text, words)) return false;
+  return has(text, words.reminds) && (saysClock(text, words) || has(text, [...words.repeats, ...words.days, ...words.times]));
 }
 
 /** The same question for a line inside a conversation: a short answer to «when?» («9시», «응») goes on with the ask before it. */

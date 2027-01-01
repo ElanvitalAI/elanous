@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/DOOR-NEEDS-MY-FINGER": {
+      "expect": "green",
+      "greenSince": "DOOR-NEEDS-MY-FINGER",
+      "reason": "Seven attempts on one played door exercise the real proof verifier and phone key store."
+    }
+  }
+}

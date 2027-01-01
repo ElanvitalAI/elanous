@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: HEAL-FIX-AUDITOR-ORGAN-QA-RETRO-INEFFECTIVE-KPI-2612302113
+    module: src/ux-sim/sim-world/supervisors/heal-fix-auditor-organ-qa-retro-ineffective-kpi-2612302113.ts

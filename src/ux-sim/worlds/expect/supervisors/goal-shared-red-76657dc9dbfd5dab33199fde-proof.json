@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-76657DC9DBFD5DAB33199FDE-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The real NUMGUARD gate rejects an added limit and invalid ledgers across all four roots without disturbing an unrelated change."
+    }
+  }
+}

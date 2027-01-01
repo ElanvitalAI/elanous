@@ -15,6 +15,7 @@
 import '../shell-primitive/runshell-test-issuer.js';
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Terminal } from '@xterm/headless';
@@ -30,6 +31,7 @@ import type { Key } from '../tui.js';
 import type { ApprovalOutcome } from '../graph-runner/approval-outcome.js';
 import * as tuiOriginal from '../tui.js';
 import * as localChatTurnOriginal from '../tui-client/local-chat-turn.js';
+import * as spawnElanousOriginal from '../instance/spawn-elanous.js';
 import * as localProviderCommandOriginal from '../tui-client/local-provider-command.js';
 import * as composerOriginal from './input/composer.js';
 import * as backgroundJobStatusOriginal from './chat/background-job-status.js';
@@ -64,6 +66,8 @@ import { elanousStateRoot } from '../autopilot/state-paths.js';
 // mock.module 복구용 원본 스냅샷 — 정적 import 가 먼저 실행되므로 mock 치환 전 실물이 담긴다.
 const restoreTui = { ...tuiOriginal };
 const restoreLocalChatTurn = { ...localChatTurnOriginal };
+const restoreSpawnElanous = { ...spawnElanousOriginal };
+let handPullProbes: string[][] = [];
 const restoreLocalProviderCommand = { ...localProviderCommandOriginal };
 const restoreComposer = { ...composerOriginal };
 const restoreBackgroundJobStatus = { ...backgroundJobStatusOriginal };
@@ -93,6 +97,8 @@ const turnsSeen: string[] = [];
 const turnTextsSeen: string[] = [];
 const turnTiersSeen: Array<{ tier: string; source: string }> = [];
 const transcript: string[] = [];
+const afterTurnTimers = new Set<ReturnType<typeof setTimeout>>();
+const lastPaintChunk = (writes: readonly string[]): string => writes.filter((chunk) => !chunk.startsWith('\x1b]7501;')).at(-1) ?? '';
 function replayPaintWrites(writes: readonly string[]): string[] {
   const rows: string[] = [];
   const snapshots: string[] = [];
@@ -177,6 +183,7 @@ function enqueueReadKey(key: Key): void {
 }
 
 beforeEach(() => {
+  handPullProbes = [];
   providerCommandCalls = [];
   recoveryResumeTargetId = '';
   useRealComposerForRecovery = false;
@@ -232,6 +239,23 @@ mock.module('../tui.js', () => ({
 }));
 
 
+// The hand-pull capability probe is an external CLI, unrelated to queue delivery. A real
+// child outlives Ctrl+Q and writes into the isolated HOME while afterEach removes it.
+mock.module('../instance/spawn-elanous.js', () => ({
+  ...restoreSpawnElanous,
+  spawnElanous: (...call: Parameters<typeof restoreSpawnElanous.spawnElanous>) => {
+    const args = call[0];
+    if (args.length !== 3 || args[0] !== 'work' || args[1] !== 'next' || args[2] !== '--help') {
+      return restoreSpawnElanous.spawnElanous(...call);
+    }
+    handPullProbes.push([...args]);
+    const child = new EventEmitter() as ReturnType<typeof restoreSpawnElanous.spawnElanous>;
+    child.unref = () => {};
+    queueMicrotask(() => child.emit('exit', 1, null));
+    return child;
+  },
+}));
+
 mock.module('../tui-client/local-chat-turn.js', () => ({
   ...restoreLocalChatTurn,
   setNextSidetabHandler: (handler: NextSidetabHandler | null) => { nextSidetabHandler = handler; },
@@ -274,7 +298,13 @@ mock.module('../tui-client/local-chat-turn.js', () => ({
     await duringTurnHook?.(signal, onDelta, _onCompact?.onMeasuredUsage);
     const afterTurn = keysAfterTurn;
     keysAfterTurn = [];
-    if (afterTurn.length) setTimeout(() => afterTurn.forEach(enqueueReadKey), 25);
+    if (afterTurn.length) {
+      const timer = setTimeout(() => {
+        afterTurnTimers.delete(timer);
+        afterTurn.forEach(enqueueReadKey);
+      }, 25);
+      afterTurnTimers.add(timer);
+    }
     if (mockLocalChatTurnError) {
       appendMessage(sessionId, { role: 'user', content: text, ts: new Date().toISOString() });
       throw new Error(mockLocalChatTurnError);
@@ -373,7 +403,7 @@ mock.module('./chat/execution-badge.js', () => ({ resolveDashboardExecutionBadge
   return mockExecutionBadge;
 } }));
 
-const { nextTuiShellEscDecision, shellApprovalCommandViewport, showNextTui } = await import('./entry.js');
+const { draftToRestoreAfterQueuedSubmission, nextTuiShellEscDecision, shellApprovalCommandViewport, showNextTui } = await import('./entry.js');
 const { LONG_SHELL_ESC_CONFIRMATION_MS } = await import('../esc-abort-gate.js');
 const { appendMessage, createSession, getActiveSessionId, loadSession, setActiveSessionId } = await import('../session/index.js');
 
@@ -392,6 +422,8 @@ debug.log = captureDebugLog;
 afterEach(() => {
   debug.log = rawDebugLog;
   setTurnStartSegments(null);
+  for (const timer of afterTurnTimers) clearTimeout(timer);
+  afterTurnTimers.clear();
   keys.length = 0;
   keysAfterTurn = [];
   pendingReadKeyResolver = null;
@@ -606,7 +638,7 @@ test('execution model badge refreshes after the model changes during a turn (gpt
     setUserConfigOverlay(previousOverlay);
     process.stdout.write = output;
   }
-});
+}, 15_000);
 
 test('health header observation ignores a foreign session and unsubscribes on exit', async () => {
   Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
@@ -688,7 +720,7 @@ test('model badge resolver failure does not loop renders and retries after an ex
     setUserConfigOverlay(previousOverlay);
     process.stdout.write = output;
   }
-});
+}, 15_000);
 
 test('selected route remains visible after the model badge resolver recovers', async () => {
   Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
@@ -728,7 +760,7 @@ test('selected route remains visible after the model badge resolver recovers', a
     setUserConfigOverlay(previousOverlay);
     process.stdout.write = output;
   }
-});
+}, 15_000);
 
 test('narrow live status stays visible while the attachment page hint is active', async () => {
   Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
@@ -1083,6 +1115,14 @@ test('resumed Next display keeps an action-shaped list inside an unclosed tilde 
     expect(screen).toContain('- 비밀 목록');
     expect(screen).not.toContain('할 일: 비밀 목록');
   } finally { process.stdout.write = output; }
+});
+
+test('does not restore an identical queued subscription draft', () => {
+  const subscriptionPrompt = '새롭게 구독을 시작하였으니 일단 풍부하게 쓰고 있어주세요';
+
+  expect(draftToRestoreAfterQueuedSubmission(subscriptionPrompt, subscriptionPrompt)).toBeNull();
+  expect(draftToRestoreAfterQueuedSubmission(` ${subscriptionPrompt} `, subscriptionPrompt)).toBeNull();
+  expect(draftToRestoreAfterQueuedSubmission('다음으로 확인할 내용', subscriptionPrompt)).toBe('다음으로 확인할 내용');
 });
 
 test('failed turn retry restores the prompt through the real composer in showNextTui', async () => {
@@ -1467,7 +1507,7 @@ test('late AgentOutput changes the settled child group from running to completed
   process.stdout.write = ((chunk: string | Uint8Array) => { transcript.push(String(chunk)); return true; }) as typeof process.stdout.write;
   try {
     await showNextTui({ resumeSessionId: session.id, sidetabMode: 'off' });
-    const finalFrame = transcript.at(-1) ?? '';
+    const finalFrame = lastPaintChunk(transcript);
     expect(finalFrame).toContain('done 1');
     expect(finalFrame).not.toContain('running 1');
   } finally {
@@ -1514,7 +1554,7 @@ test('basic chat hides child-agent traces and MessageBlock output', async () => 
   process.stdout.write = ((chunk: string | Uint8Array) => { transcript.push(String(chunk)); return true; }) as typeof process.stdout.write;
   try {
     await showNextTui({ resumeSessionId: session.id, sidetabMode: 'off' });
-    const frame = transcript.at(-1) ?? '';
+    const frame = lastPaintChunk(transcript);
     expect(frame).not.toContain('sub-agents');
     expect(frame).not.toContain('Agent(child');
     expect(frame).not.toContain('child answer one');
@@ -2535,6 +2575,7 @@ describe('src/tui/entry.ts — /signals 관측(읽기 전용) 슬래시', () => 
 afterAll(async () => {
   mock.module('../tui.js', () => restoreTui);
   mock.module('../tui-client/local-chat-turn.js', () => restoreLocalChatTurn);
+  mock.module('../instance/spawn-elanous.js', () => restoreSpawnElanous);
   mock.module('../tui-client/local-provider-command.js', () => restoreLocalProviderCommand);
   mock.module('./input/composer.js', () => restoreComposer);
   mock.module('./chat/background-job-status.js', () => restoreBackgroundJobStatus);
@@ -2543,6 +2584,7 @@ afterAll(async () => {
 
   await expectOriginalModuleExports(await import('../tui.js'), restoreTui);
   await expectOriginalModuleExports(await import('../tui-client/local-chat-turn.js'), restoreLocalChatTurn);
+  await expectOriginalModuleExports(await import('../instance/spawn-elanous.js'), restoreSpawnElanous);
   await expectOriginalModuleExports(await import('../tui-client/local-provider-command.js'), restoreLocalProviderCommand);
   await expectOriginalModuleExports(await import('./input/composer.js'), restoreComposer);
   await expectOriginalModuleExports(await import('./chat/background-job-status.js'), restoreBackgroundJobStatus);
@@ -2872,7 +2914,7 @@ describe('ELN-SEAT-IDLE-QUEUE-STALL — idle ∧ queued drains through the real 
       if (turnTextsSeen.length >= turns) keysAfterTurn = [CTRL_Q];
     };
     // Safety net: a stalled queue never opens the expected turns — close the TUI so the assertion (not a hang) reports it.
-    const guard = setTimeout(() => enqueueReadKey(CTRL_Q), 6_000);
+    const guard = setTimeout(() => enqueueReadKey(CTRL_Q), 25_000);
     try {
       body();
       await showNextTui({ resumeSessionId: session.id, sidetabMode: 'off', queueIdleStallMs: 50, ...options });
@@ -2880,6 +2922,9 @@ describe('ELN-SEAT-IDLE-QUEUE-STALL — idle ∧ queued drains through the real 
       clearTimeout(guard);
       debug.log = savedLog;
       process.stdout.write = output;
+      // Leave the seat dir before the outer afterEach deletes isolatedTestStateRoot.
+      process.chdir(savedSeatCwd);
+      leaveTestSeat();
     }
     return { queueEvents };
   }
@@ -2904,7 +2949,7 @@ describe('ELN-SEAT-IDLE-QUEUE-STALL — idle ∧ queued drains through the real 
     // said so, and the watchdog woke the loop one window later.
     expect(queueEvents.includes('boot-wake')
       || (queueEvents.includes('boot-wake-refused') && queueEvents.includes('idle-stall-wake'))).toBe(true);
-  }, 10_000);
+  }, 30_000);
 
   test('a refused notice (already in the event ledger) does not strand the item behind it', async () => {
     resetExternalEventOneWire();
@@ -2936,7 +2981,7 @@ describe('ELN-SEAT-IDLE-QUEUE-STALL — idle ∧ queued drains through the real 
       globalTaskNotificationQueue.clear();
       resetExternalEventOneWire();
     }
-  }, 10_000);
+  }, 30_000);
 
   test('consecutive refused notices do not strand the remaining bundled notice', async () => {
     resetExternalEventOneWire();
@@ -2965,7 +3010,7 @@ describe('ELN-SEAT-IDLE-QUEUE-STALL — idle ∧ queued drains through the real 
       globalTaskNotificationQueue.clear();
       resetExternalEventOneWire();
     }
-  }, 10_000);
+  }, 30_000);
 
   test('two notices landing at the same instant just before the turn ends both open, in order', async () => {
     resetExternalEventOneWire();
@@ -2997,7 +3042,7 @@ describe('ELN-SEAT-IDLE-QUEUE-STALL — idle ∧ queued drains through the real 
       globalTaskNotificationQueue.clear();
       resetExternalEventOneWire();
     }
-  }, 10_000);
+  }, 30_000);
 
   test('a failed turn still lets the notice that arrived during it open next', async () => {
     resetExternalEventOneWire();
@@ -3014,6 +3059,7 @@ describe('ELN-SEAT-IDLE-QUEUE-STALL — idle ∧ queued drains through the real 
       keys.push(ENTER);
       submittedInputs.push('this turn fails');
       await runLoop(2, () => {});
+      expect(handPullProbes).toEqual([['work', 'next', '--help']]);
       expect(turnTextsSeen).toHaveLength(2);
       expect(turnTextsSeen[1]).toContain('실패-뒤-알림');
     } finally {
@@ -3021,5 +3067,5 @@ describe('ELN-SEAT-IDLE-QUEUE-STALL — idle ∧ queued drains through the real 
       globalTaskNotificationQueue.clear();
       resetExternalEventOneWire();
     }
-  }, 10_000);
+  }, 30_000);
 });

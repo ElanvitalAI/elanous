@@ -1,36 +1,42 @@
-graph_id: verb-remember
-version: 1
-entry_node: remember
-terminal_nodes: [done, rework, needs-human, failed]
+apiVersion: elanous.dev/graph/v2
+graph:
+  id: verb-remember
+  version: 1.0.0
+  layer: unit
+  purpose: Migrated from old form
+cap: L3
+entry: remember
+terminal: [ done, rework, needs-human, failed ]
 unit:
-  shape_points: { recipe: [remember] }
-  inputs: [ask, context, prior]
-  outputs: [result, evidence]
-  exits: [done, rework, needs-human, failed]
+  shape_points: { recipe: [ remember ] }
+  inputs: [ ask, context, prior ]
+  outputs: [ result, evidence ]
+  exits: [ done, rework, needs-human, failed ]
 nodes:
-  - node_id: remember
-    kind: agent
+  - id: remember
+    type: agent
     recipe: 'handler:ta-remember'
     max_visits: 1
-    contract: { inputs: [ask, context, prior], tools: none, outputs: [outcome, result, evidence] }
-  - node_id: approve-lesson
-    kind: hitl
+    contract: { inputs: [ ask, context, prior ], tools: none, outputs: [ outcome, result, evidence ] }
+  - id: approve-lesson
+    type: hitl
     recipe: 'approval:approve-lesson'
     max_visits: 1
-    input: { memorySourceNode: remember, memoryKey: '$input.context.key', memoryTarget: template }
-  - node_id: promote-lesson
-    kind: agent
+    with: { memorySourceNode: remember, memoryKey: '$input.context.key', memoryTarget: template }
+    legacy_literal_input: true
+  - id: promote-lesson
+    type: agent
     recipe: 'handler:ta-remember'
     max_visits: 1
-    input: { approveLesson: true }
-  - { node_id: done, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
-  - { node_id: rework, kind: gate, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
-  - { node_id: needs-human, kind: hitl, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
-  - { node_id: failed, kind: observe, recipe: none, max_visits: 1, contract: { inputs: [], tools: none, outputs: [result, evidence] } }
+    with: { approveLesson: true }
+  - { id: done, type: gate, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence ] } }
+  - { id: rework, type: gate, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence ] } }
+  - { id: needs-human, type: hitl, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence ] } }
+  - { id: failed, type: observe, max_visits: 1, contract: { inputs: [], tools: none, outputs: [ result, evidence ] } }
 edges:
   - from: remember
     on: outcome
     map: { proposed: approve-lesson, done: done, rework: rework, needs-human: needs-human, failed: failed }
-    fallback: [{ node: failed, requires: [] }]
+    fallback: [ { node: failed, requires: [] } ]
   - { from: approve-lesson, on: outcome, map: { approved: promote-lesson, rejected: failed } }
   - { from: promote-lesson, on: outcome, map: { done: done, failed: failed } }

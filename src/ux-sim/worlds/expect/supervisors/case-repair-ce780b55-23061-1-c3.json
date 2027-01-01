@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CASE-REPAIR-CE780B55-23061-1-C3": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "CASE-REPAIR-CE780B55-23061-1-C3: retains cause=unknown when workerState is uninformative or absent, and avoids cancelling when live status read fails."
+    }
+  }
+}

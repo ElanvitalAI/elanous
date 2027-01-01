@@ -13,7 +13,7 @@ import type { OwnGroupDeps } from '../../../loops/tick-own-group.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 const repo = resolve(import.meta.dir, '../../../..');
-const expected = ['survival', 'facts', 'registry', 'readiness', 'desk', 'chair', 'urgent', 'meter', 'heal', 'capacity_critical', 'fleet', 'refill', 'ship'].sort();
+const expected = ['survival', 'facts', 'registry', 'readiness', 'desk', 'chair', 'urgent', 'meter', 'heal', 'capacity_critical', 'fleet', 'refill', 'ship', 'spot_end', 'clashes', 'judge', 'review', 'lead', 'land', 'dsp'].sort();
 const six = ['meter', 'heal', 'readiness', 'registry', 'survival', 'capacity_critical'];
 const check = (b: unknown, text: string) => { if (!b) throw new Error(text); };
 const wait = async (p: () => boolean, timeoutMs = 2000) => { const until = Date.now() + timeoutMs; while (Date.now() < until && !p()) await Bun.sleep(20); return p(); };
@@ -79,8 +79,8 @@ export const simWorldScenarios: SimWorldScenario[] = [
           const p = await launcher.start(row(id, join(root, 'g.yaml'))); spawned.push(p);
           check(device.children.length === before + 1 && p.pid === device.children.at(-1)!.pid, `${lane} did not start through launchd`);
         }
-        check(device.calls.every(c => !c.join(' ').includes('land-graph') && !c.join(' ').includes('nexus')), 'unrelated job touched');
-        for (const [mode, graph] of [['error-taken', 'four-hour-clear-sweep'], ['late-taken', 'fed-observe']] as const) {
+        check(device.calls.every(c => !c.join(' ').includes('nexus')), 'unrelated job touched');
+        for (const [mode, graph] of [['error-taken', 'flow-council'], ['late-taken', 'fed-observe']] as const) {
           device.mode = mode; const before = device.children.length;
           const p = await launcher.start(row(graph, join(root, 'g.yaml'), mode)); spawned.push(p);
           check(device.children.length === before + 1 && p.pid === device.children.at(-1)!.pid, `${mode}: taken job started twice or was lost`);

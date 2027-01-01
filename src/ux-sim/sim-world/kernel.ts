@@ -7,14 +7,16 @@
 // process-global (fake-clock.ts:16) — worlds run in parallel processes, scenarios inside a world run serially; with
 // isolate: 'inline' every world shares this process, so worlds run serially too. A scenario id may appear in one pack only.
 // Every skip / refuse / infra branch becomes a summary event (and a debug.log row); none is a silent pass.
+import { withSimSceneMark } from '../../kit/sim-scene-mark/index.js';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { availableParallelism, loadavg } from 'node:os';
 import { loadSimKitPolicy } from '../simkit/policy.js';
 import { debug } from '../../debug/log.js';
 import { getTestStateRoot, setTestStateRoot } from '../../nexus/paths.js';
+import { followSceneStateRoot } from './state-root.js';
 import { getElanousConfigDirOverride, getElanousConfigDirOverrideSource, resetElanousConfigDir, setElanousConfigDir } from '../../elanous-config-dir.js';
 import { isOperationalEnv } from '../operational-env.js';
 import { withIsolatedOperationalEnv } from '../isolated-operational-env.js';
@@ -28,8 +30,8 @@ import { loadSimWorldPack } from './pack-loader.js';
 import { preparePavilionThree } from './desktop/pavilion-three.js';
 import { pinProductFiles, productReader } from './product-files.js';
 export { loadSimWorldPack } from './pack-loader.js';
-import { beginSceneChildren, reapSceneChildren } from './scene-children.js';
-import { declaredToolsMissing, undeclaredToolMissing } from './scene-tools.js';
+import { beginSceneChildren, endProgramsWithStateIn, reapSceneChildren } from './scene-children.js';
+import { declaredNeedsMissing, declaredToolsMissing, NEEDS_DATABASE, pagesPackagesMissing, undeclaredToolMissing } from './scene-tools.js';
 import { type SimWorldDeviceDef, type SimWorldEngine, type SimWorldEngineOption, type SimWorldExpectTable,
   type SimWorldPackId, type SimWorldReservedId, type SimWorldScenario, type SimWorldSummary, type SimWorldVerdict, type SimWorldVerdictRecord } from './types.js';
 import { DEFAULT_SIM_WORLD_PACK_ROOT, discoverSimWorldIds } from './world-registry.js';
@@ -94,6 +96,15 @@ function kernelEvent(events: SimWorldKernelEvent[], kind: string, world: SimWorl
 
 // Expectation table and deterministic RNG belong to the kernel, not the pack loader.
 const readTable = (file: string): SimWorldExpectTable => readSimWorldExpectTable(file);
+function resolveExpectationFile(file: string): string {
+  if (existsSync(file)) return file;
+  const directory = dirname(file);
+  if (!existsSync(directory)) return file;
+  const wanted = basename(file).toLowerCase();
+  const matches = readdirSync(directory).filter((name) => name.toLowerCase() === wanted);
+  if (matches.length > 1) throw new Error(`sim-world expectation path is ambiguous by case: ${file}`);
+  return matches.length === 1 ? join(directory, matches[0]!) : file;
+}
 const firstLine = (text: string) => text.split('\n').find((line) => line.trim())?.trim() ?? '(empty diff)';
 function seededRandom(key: string): () => number {
   let state = createHash('sha256').update(key).digest().readUInt32LE(0);
@@ -103,18 +114,35 @@ function seededRandom(key: string): () => number {
 /** Run one pack in this process. The sandbox runner calls this; tests call it with isolate: 'inline'. */
 export async function runSimWorldPackInProcess(request: SimWorldPackRequest, recorderFs?: SimWorldRecorderOptions['fs']):
   Promise<{ readonly rows: Row[]; readonly events: SimWorldKernelEvent[] }> {
+  const expectFile = resolveExpectationFile(request.expectFile);
+  const expectBaseFile = request.expectBaseFile ? resolveExpectationFile(request.expectBaseFile) : null;
+  return runLoadedSimWorldPack({ ...request, expectFile, expectBaseFile }, recorderFs, loadSimWorldPack(request.world, request.packRoot));
+}
+
+async function runLoadedSimWorldPack(request: SimWorldPackRequest, recorderFs: SimWorldRecorderOptions['fs'] | undefined,
+  pack: ReturnType<typeof loadSimWorldPack>, tables?: { head: SimWorldExpectTable; base: SimWorldExpectTable | null }): Promise<{ readonly rows: Row[]; readonly events: SimWorldKernelEvent[] }> {
   const { world, seed } = request;
   const rows: Row[] = [];
   const events: SimWorldKernelEvent[] = [];
-  const head = readTable(request.expectFile);
-  const base = request.expectBaseFile ? readTable(request.expectBaseFile) : null;
-  const pack = loadSimWorldPack(world, request.packRoot);
+  const head = tables?.head ?? readTable(request.expectFile);
+  const base = tables ? tables.base : request.expectBaseFile ? readTable(request.expectBaseFile) : null;
   const selected = pack.scenarios.filter((row) => request.only === null || row.id === request.only);
   if (selected.length < pack.scenarios.length) kernelEvent(events, 'only-filtered', world, `${pack.scenarios.length - selected.length} skipped by --only ${request.only}`);
   const engines: SimWorldEngine[] = request.engine === 'both' ? ['legacy', 'graph'] : [request.engine];
   const modules = new Map<string, { scenarios: readonly SimWorldScenario[]; devices: readonly SimWorldDeviceDef[] } | Error>();
   const devices = new Map<string, SimWorldDeviceDef | 'conflict'>();
-  for (const module of new Set(selected.map((row) => row.module))) {
+  // SCENE-TOOL-ROUTED-BEFORE-RUN: a declared tool this host lacks is answered before the scene module is loaded.
+  // Loading first ran the module (and any side effect at import) on a host that could not measure the scene.
+  const lackingOf = new Map(selected.map((row) => [row, declaredToolsMissing(row.tools) ?? declaredNeedsMissing(row.needs)] as const));
+  const runnable = selected.filter((row) => {
+    const lacking = lackingOf.get(row);
+    if (!lacking) return true;
+    kernelEvent(events, 'tool-missing-before-run', world, `${row.id}: ${lacking}`);
+    const shares = selected.some((other) => other.module === row.module && !lackingOf.get(other));
+    if (!shares) modules.set(row.module, new Error(lacking));
+    return shares;
+  });
+  for (const module of new Set(runnable.map((row) => row.module))) {
     try {
       const loaded = await import(join(request.sourceRoot ?? REPO_ROOT, module)) as { simWorldScenarios?: unknown; simWorldDevices?: unknown };
       if (!Array.isArray(loaded.simWorldScenarios)) throw new Error('module does not export simWorldScenarios[]');
@@ -133,9 +161,12 @@ export async function runSimWorldPackInProcess(request: SimWorldPackRequest, rec
   for (const row of selected) {
     for (const engine of engines) {
       const dirName = request.engine === 'both' ? `${row.id}@${engine}` : row.id;
-      const loaded = modules.get(row.module)!;
-      const scenario = loaded instanceof Error ? undefined : loaded.scenarios.find((item) => item.id === row.id);
-      if (scenario?.engines && !scenario.engines.includes(engine)) {
+      const lacking = lackingOf.get(row);
+      const loaded = modules.get(row.module);
+      // A missing declared tool is already a complete infra result; do not let imported scenario metadata
+      // turn that result into an engine skip. A missing routing entry is also recorded, never thrown raw.
+      const scenario = lacking || loaded === undefined || loaded instanceof Error ? undefined : loaded.scenarios.find((item) => item.id === row.id);
+      if (!lacking && scenario?.engines && !scenario.engines.includes(engine)) {
         kernelEvent(events, 'engine-unsupported', world, `${row.id} does not run on ${engine}`);
         continue;
       }
@@ -145,16 +176,19 @@ export async function runSimWorldPackInProcess(request: SimWorldPackRequest, rec
       let diff: string | null = null;
       let observedReason: string | null = null;
       let brainTurn: SimWorldVerdictRecord['brainTurn'];
+      // Only the pack row may say that a database is needed: the same words out of a scene are its failure like any other.
+      const own = (text: string): string => !lacking && text.startsWith(NEEDS_DATABASE) ? `the scene itself says: ${text}` : text;
       const contractProblems: string[] = [];
       const productFiles = new Set<string>();
       const prior = getTestStateRoot();
       const created: [SimWorldDeviceDef, unknown][] = [];
       const startedAt = performance.now();
       try {
+        const lacking = lackingOf.get(row);
+        if (lacking) throw new Error(lacking);
+        if (loaded === undefined) throw new Error(`${row.module} was not routed`);
         if (loaded instanceof Error) throw new Error(`module load failed: ${loaded.message}`);
         if (!scenario) throw new Error(`${row.module} does not export scenario ${row.id}`);
-        const lacking = declaredToolsMissing(row.tools);
-        if (lacking) throw new Error(lacking);
         mkdirSync(universeRoot, { recursive: true });
         // ORPHAN-SIM-PROCESS-GROUP: groups left by a dead runner are reaped before the next scene starts.
         const stale = beginSceneChildren(dirName);
@@ -167,8 +201,9 @@ export async function runSimWorldPackInProcess(request: SimWorldPackRequest, rec
           created.push([def, await def.create(deviceCtx)]);
         }
         const instances = new Map(created.map(([def, instance]) => [def.id, instance]));
-        const raw: unknown = await scenario.run({ ...deviceCtx, readProduct: productReader(request.sourceRoot ?? REPO_ROOT, recorder, productFiles), random: seededRandom(`${seed}:${world}:${row.id}:${engine}`), ...(request.only ? { only: request.only } : {}),
-          device: <T>(id: string): T => { if (!instances.has(id)) throw new Error(`device ${id} is not listed by ${row.id}`); return instances.get(id) as T; } });
+        // SCENE-HAS-NO-REVIEW-WINDOW: operating windows read on the wall clock (land-review-hold absence delegation) are closed while a scene runs.
+        const raw: unknown = await withSimSceneMark(async () => scenario.run({ ...deviceCtx, readProduct: productReader(request.sourceRoot ?? REPO_ROOT, recorder, productFiles), random: seededRandom(`${seed}:${world}:${row.id}:${engine}`), ...(request.only ? { only: request.only } : {}),
+          device: <T>(id: string): T => { if (!instances.has(id)) throw new Error(`device ${id} is not listed by ${row.id}`); return instances.get(id) as T; } }));
         const outcome = classifySimWorldOutcome(raw);
         if (raw && typeof raw === 'object' && 'brainTurn' in raw) {
           const turn = raw.brainTurn as Record<string, unknown> | null;
@@ -181,7 +216,7 @@ export async function runSimWorldPackInProcess(request: SimWorldPackRequest, rec
         if (actual === 'fail' && outcome.diff !== null) recorder.event('kernel.failure-text', { text: outcome.diff.slice(0, 2000) });
         diff = outcome.diff === null ? null : firstLine(outcome.diff);
         observedReason = outcome.reason;
-        const undeclared = actual === 'fail' ? undeclaredToolMissing(outcome.diff) : null;
+        const undeclared = actual === 'fail' ? undeclaredToolMissing(outcome.diff) ?? pagesPackagesMissing(outcome.diff, REPO_ROOT) : null;
         if (undeclared) { actual = 'infra-error'; diff = undeclared; }
         for (const [def, instance] of created) {
           for (const contract of def.contracts ?? []) {
@@ -196,12 +231,12 @@ export async function runSimWorldPackInProcess(request: SimWorldPackRequest, rec
         }
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        const tool = undeclaredToolMissing(message);
+        const tool = undeclaredToolMissing(message) ?? pagesPackagesMissing(message, REPO_ROOT);
         // SCENE-ASSERT-IS-RED: an assertion of the scene that does not hold is what the scene measured, not a broken runner.
         // An assertion about a lost connection, memory or disk says nothing about the scene either.
         const measured = tool === null && !HOST_LOST.test(message) && error instanceof Error && (error.name === 'AssertionError' || (error as { code?: unknown }).code === 'ERR_ASSERTION');
         actual = measured ? 'fail' : 'infra-error';
-        if (measured) recorder.event('kernel.failure-text', { text: message.slice(0, 2000) });
+        if (measured) recorder.event('kernel.failure-text', { text: own(message).slice(0, 2000) });
         diff = tool ?? firstLine(message);
       } finally {
         // Precheck 5: devices are disposed inside the scenario's universe, and the process-global test root is
@@ -217,8 +252,14 @@ export async function runSimWorldPackInProcess(request: SimWorldPackRequest, rec
           // (the runner's leash covers the runner itself dying — no reliance on the scene's own finally).
           const reaped = reapSceneChildren();
           if (reaped.length > 0) recorder.event('kernel.scene-children-reaped', { when: 'scene-end', groups: reaped.length });
+          // … and every program that lives in the scene's own folder, registered or not.
+          try {
+            const ended = endProgramsWithStateIn(universeRoot);
+            if (ended > 0) recorder.event('kernel.scene-programs-ended', { programs: ended });
+          } catch (error) { recorder.event('kernel.scene-programs-left', { detail: firstLine(error instanceof Error ? error.message : String(error)) }); }
         }
       }
+      if (diff !== null) diff = own(diff);
       if (actual === 'infra-error') { recorder.event('kernel.infra-error', { detail: diff }); kernelEvent(events, 'scenario-infra-error', world, `${dirName}: ${diff}`); }
       const expectation = resolveSimWorldExpectation(head, base, world, row.id, engine);
       let verdict = judgeSimWorldScenario({ ...expectation, actual, observedReason });
@@ -278,10 +319,12 @@ async function withEnv<T>(env: Readonly<Record<string, string>> | undefined, con
     const priorSource = getElanousConfigDirOverrideSource();
     if (configDir) setElanousConfigDir(configDir, 'flag');
     Object.assign(process.env, overrides);
+    if (configDir) followSceneStateRoot();
     try { return await run(); }
     finally {
       if (priorConfig === undefined) resetElanousConfigDir();
       else setElanousConfigDir(priorConfig, priorSource);
+      if (prior.ELANOUS_STATE_DIR === undefined) delete process.env.ELANOUS_STATE_DIR; else process.env.ELANOUS_STATE_DIR = prior.ELANOUS_STATE_DIR;
       for (const key of Object.keys(process.env)) if (key === 'ELANOUS_CONFIG_DIR' || isOperationalEnv(key) || (env && key in env)) delete process.env[key];
       for (const [key, value] of Object.entries(prior)) if ((key === 'ELANOUS_CONFIG_DIR' || isOperationalEnv(key) || (env && key in env)) && value !== undefined) process.env[key] = value;
     }
@@ -427,12 +470,15 @@ export async function runSimWorlds(options: SimWorldRunOptions & { readonly repl
   mkdirSync(runDir, { recursive: true });
   const packRoot = options.packRoot ?? (options.sourceRoot ? join(options.sourceRoot, 'src/ux-sim/worlds') : SIM_WORLD_PACK_ROOT);
   const worlds: SimWorldPackId[] = options.worldId === 'all' ? [...(options.worlds ?? discoverSimWorldIds(packRoot))] : [options.worldId];
-  const expectFile = options.expectFile ?? join(packRoot, 'sim-world-expect.json');
+  const expectFile = resolveExpectationFile(options.expectFile ?? join(packRoot, 'sim-world-expect.json'));
+  const expectBaseFile = options.expectBaseFile ? resolveExpectationFile(options.expectBaseFile) : null;
   const events: SimWorldKernelEvent[] = [];
-  if (options.expectBaseFile) {
-    for (const violation of checkSimWorldRatchet(readTable(options.expectBaseFile), readTable(expectFile)))
+  const base = expectBaseFile ? readTable(expectBaseFile) : null;
+  const head = readTable(expectFile);
+  if (base) {
+    for (const violation of checkSimWorldRatchet(base, head))
       kernelEvent(events, `ratchet-${violation.kind}`, null, violation.key);
-  } else readTable(expectFile);
+  }
   const engines: SimWorldEngine[] = options.engine === 'both' ? ['legacy', 'graph'] : [options.engine];
   const packs = new Map(worlds.map((world) => [world, loadSimWorldPack(world, packRoot)] as const));
   // Precheck 5 (SIM-RUN-ALL-PRECHECK-DUP-87): a meta-run over several worlds records each world under <run>/<world>/<scn>, so one
@@ -452,14 +498,14 @@ export async function runSimWorlds(options: SimWorldRunOptions & { readonly repl
   const runWorld = async (world: SimWorldPackId) => {
     const startedAt = performance.now();
     const request: SimWorldPackRequest = { world, seed: options.seed, engine: options.engine, only: options.only, runDir: worldRunDir(world),
-      packRoot, expectFile, expectBaseFile: options.expectBaseFile, ...(options.sourceRoot ? { sourceRoot: options.sourceRoot } : {}) };
+      packRoot, expectFile, expectBaseFile, ...(options.sourceRoot ? { sourceRoot: options.sourceRoot } : {}) };
     const pack = packs.get(world)!;
     const local: SimWorldKernelEvent[] = [];
     let result: { readonly rows: Row[]; readonly events: SimWorldKernelEvent[] };
     if (pack.scenarios.length === 0) {
       kernelEvent(local, 'pack-empty', world, `sim-world-${world}.yaml has no scenarios`);
       result = { rows: [], events: local };
-    } else if (inline) result = await withEnv(options.env, options.configDir, () => runSimWorldPackInProcess(request, options.recorderFs));
+    } else if (inline) result = await withEnv(options.env, options.configDir, () => runLoadedSimWorldPack(request, options.recorderFs, pack, { head, base }));
     else {
       try { result = await (options.runPack ?? ((packRequest: SimWorldPackRequest) => runPackInSandbox(packRequest, options.stateRoot, options.env, options.packKillMs, undefined, options.configDir)))(request); }
       catch (error) {

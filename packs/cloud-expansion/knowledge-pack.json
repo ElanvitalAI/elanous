@@ -1,0 +1,83 @@
+{
+  "kind": "knowledge-pack",
+  "name": "cloud-expansion",
+  "version": "0.1.0",
+  "description": "내 컴퓨터에서 완성한 설계를 클라우드로 넓힐지 정하는 한국어 결정 카드: 필요한 때, 실행, 뒷일, 데이터베이스, 파일, 화면, 줄, 로그인, 주소, 실시간, 비밀, 기록, 백업, 확장, 비용, 보안 단계, 되돌아오기. 금액은 싣지 않는다.",
+  "signature": {
+    "alg": "ed25519",
+    "keyId": "00000000"
+  },
+  "dependencies": [],
+  "license": "CC-BY-4.0",
+  "visibility": "public",
+  "content": [
+    {
+      "type": "document",
+      "path": "content/when-cloud.json"
+    },
+    {
+      "type": "document",
+      "path": "content/run-code.json"
+    },
+    {
+      "type": "document",
+      "path": "content/background-work.json"
+    },
+    {
+      "type": "document",
+      "path": "content/database.json"
+    },
+    {
+      "type": "document",
+      "path": "content/files.json"
+    },
+    {
+      "type": "document",
+      "path": "content/web-pages.json"
+    },
+    {
+      "type": "document",
+      "path": "content/queue.json"
+    },
+    {
+      "type": "document",
+      "path": "content/sign-in.json"
+    },
+    {
+      "type": "document",
+      "path": "content/address-network.json"
+    },
+    {
+      "type": "document",
+      "path": "content/realtime.json"
+    },
+    {
+      "type": "document",
+      "path": "content/secrets.json"
+    },
+    {
+      "type": "document",
+      "path": "content/logs.json"
+    },
+    {
+      "type": "document",
+      "path": "content/backup-region.json"
+    },
+    {
+      "type": "document",
+      "path": "content/scaling.json"
+    },
+    {
+      "type": "document",
+      "path": "content/cost.json"
+    },
+    {
+      "type": "document",
+      "path": "content/security-levels.json"
+    },
+    {
+      "type": "document",
+      "path": "content/leave-again.json"
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: WINMAC-SAME-APP-COMPARED
+    module: src/ux-sim/sim-world/desktop/WINMAC-SAME-APP-COMPARED.ts
+  - id: WINMAC-DOCUMENT-LOOKS-THE-SAME
+    module: src/ux-sim/sim-world/desktop/WINMAC-DOCUMENT-LOOKS-THE-SAME.ts

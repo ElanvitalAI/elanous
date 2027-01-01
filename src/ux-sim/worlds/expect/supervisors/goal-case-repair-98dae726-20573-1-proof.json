@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-CASE-REPAIR-98DAE726-20573-1-PROOF": {
+      "expect": "green",
+      "reason": "The renderer rechecks after refit and reports the failing tail page and retained draft for new and staged existing books.",
+      "greenSince": "CASE-REPAIR-98DAE726-20573-1"
+    }
+  }
+}

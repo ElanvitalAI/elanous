@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-48096-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-24",
+      "reason": "Unsafe retention apply refuses deletion until coordinated with publication."
+    }
+  }
+}

@@ -1,14 +1,12 @@
 'use client';
 
-// DESIGN-RAIL-HOME — rail 🎨 Design → the Design home (ED1 · Figma xq2JyLt9 24:2). Check is the next tab (/design-check).
+// DESIGN-RAIL-HOME — rail 🎨 Design → the Design home (ED1 · Figma xq2JyLt9 24:2). Its documents come first: Board and Check are no tabs (the CEO 12-28).
+import { useRouter } from 'next/navigation';
 import { DesignHome } from '@/components/design/DesignHome';
-import { DesignTabs } from '@/components/design/DesignTabs';
 
 export default function DesignPage() {
+  const router = useRouter();
   return (
-    <div>
-      <DesignTabs active="canvas" />
-      <DesignHome />
-    </div>
+    <DesignHome onOpen={(href) => router.push(href as never)} />
   );
 }

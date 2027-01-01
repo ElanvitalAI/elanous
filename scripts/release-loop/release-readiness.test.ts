@@ -11,6 +11,7 @@ import { addItem, listChecklist } from '../../src/release-loop/checklist.js';
 import { debug } from '../../src/debug/log.js';
 import { spyOn } from 'bun:test';
 import { parse as yaml } from 'yaml';
+import { readGraphFile } from '../../src/graph-v2/graph-document.js';
 
 const version = '0.2.6';
 const clear = { ok: true, red: [], undecided: [], blocked: [], moved: [], knownIssues: [] };
@@ -280,7 +281,7 @@ test('0.3.6 skips the image signal but holds graph progress until cutAt', async 
 });
 
 test('the production release graph routes every version through the cut-time readiness node', () => {
-  const graph = yaml(readFileSync(join(import.meta.dir, '../../graphs/release/release-loop.yaml'), 'utf8')) as {
+  const graph = readGraphFile(join(import.meta.dir, '../../graphs/release/release-loop.yaml')) as {
     nodes: Array<{ node_id: string; recipe?: string }>;
     edges: Array<{ from: string; map?: Record<string, string> }>;
   };

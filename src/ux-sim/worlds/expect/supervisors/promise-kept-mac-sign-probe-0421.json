@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/PROMISE-KEPT-MAC-SIGN-KEYCHAIN-PROBE-0421": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "FU-RECOVERY-993DA36BF94D9EC48025-20086: Desktop-build mac signing keychain probe distinguishes rejected, absent, late, never, and valid identities through runDesktopBuild."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-62466-PROOF": {
+      "expect": "green",
+      "reason": "The real palette scene rejects a misclassified HQ card and keeps the unmodified API green.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

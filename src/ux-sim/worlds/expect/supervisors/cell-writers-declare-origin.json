@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CELL-WRITERS-DECLARE-ORIGIN": {
+      "expect": "green",
+      "greenSince": "CELL-WRITERS-DECLARE-ORIGIN",
+      "reason": "The production cell-writer audit passes and catches a removed origin in an isolated copy."
+    }
+  }
+}

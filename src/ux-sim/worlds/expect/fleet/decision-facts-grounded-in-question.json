@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "fleet/DECISION-FACTS-GROUNDED-IN-QUESTION": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "Decision members with given ground check question quotations locally and on servers without any repository-line lookup attempts."
+    }
+  }
+}

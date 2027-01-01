@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58209-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "The repaired supervisor harvest keeps authored goal text and main duplicate override validation together through the product functions."
+    }
+  }
+}

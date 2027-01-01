@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/CHAT-USES-THIS-COMPUTER": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "On both roads of a chat the owner's lines go to the AI with the guide for this computer; a visitor's, a scheduled turn's and a chat without a shell go without it."
+    }
+  }
+}

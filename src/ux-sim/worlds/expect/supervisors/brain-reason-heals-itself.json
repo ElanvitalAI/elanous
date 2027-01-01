@@ -2,9 +2,9 @@
   "schema": 1,
   "entries": {
     "supervisors/BRAIN-REASON-HEALS-ITSELF": {
-      "expect": "red",
-      "reason": "BRAIN-REASON-HEALS-ITSELF: scaffolded by eln sim new — make the scene real, then flip to green (greenSince).",
-      "redReason": "scaffold: scene not implemented"
+      "expect": "green",
+      "reason": "The door's own words and messages: an unmeasured login is measured on the next tick, a server outside the list gets no key and is told once, and an ended login is told once with its server and account when no other brain is left.",
+      "greenSince": "2026-12-29"
     }
   }
 }

@@ -48,6 +48,9 @@ const serverScenarios: readonly SimWorldScenario[] = [{
           for (let i = 0; i < 2; i++) {
             const input = cells[i]!.querySelector<HTMLTextAreaElement>('textarea[aria-label="Terminal input"]');
             if (!input) throw new Error(`missing shipped terminal input ${ids[i]}`);
+            const readyEnd = Date.now() + 8_000;
+            while (!(output.get(ids[i]!) ?? '') && Date.now() < readyEnd) await Bun.sleep(25);
+            if (!(output.get(ids[i]!) ?? '')) throw new Error(`shipped terminal ${ids[i]} did not announce shell readiness`);
             output.set(ids[i]!, '');
             const command = "printf 'SHELL_%s_OK\\n' 731\r";
             await page.act(() => {
@@ -73,7 +76,7 @@ const serverScenarios: readonly SimWorldScenario[] = [{
 }];
 // TERMINALS-SPLIT-SIMPLY-REST-U1-REST-U1 — Synthetic input for U1 of TERMINALS-SPLIT-SIMPLY at the real CellShell entry point.
 import { createRequire } from 'node:module';
-import { renderPwa } from './overview-render.js';
+import { renderPwa, desktopButton } from './overview-render.js';
 import { simWorldFailure } from '../types.js';
 
 const requirePwa = createRequire(new URL('../../../../apps/pwa/package.json', import.meta.url));
@@ -144,18 +147,19 @@ const syntheticScenarios: readonly SimWorldScenario[] = [
           );
           try {
             const clickButton = async (labelOrText: string) => {
-              const button = [...page.doc.querySelectorAll('button')].find(
-                (b) => b.textContent === labelOrText || b.getAttribute('aria-label') === labelOrText,
-              );
+              const button = desktopButton(page.doc as never, labelOrText);
               if (!button) throw new Error(`Missing button ${labelOrText}`);
               await page.act(() => button.click());
             };
 
             await clickButton('Terminal');
-            const openFirstSummary = page.doc.querySelector<HTMLElement>('summary[aria-label="Split terminal"]');
-            if (!openFirstSummary) return simWorldFailure('Missing Split terminal menu summary');
-            await page.act(() => openFirstSummary.click());
             await clickButton('Split right');
+            const pickShell = async () => {
+              const button = page.doc.querySelector<HTMLButtonElement>('[data-terminal-launcher-option="shell"]');
+              if (!button) throw new Error('Missing Shell launcher');
+              await page.act(() => button.click());
+            };
+            await pickShell();
 
             const area = page.doc.querySelector<HTMLElement>('[data-cells]');
             if (!area) return simWorldFailure('missing cell area');
@@ -176,9 +180,6 @@ const syntheticScenarios: readonly SimWorldScenario[] = [
             }
 
             if (how === 'button') {
-              const summary = page.doc.querySelector<HTMLElement>('summary[aria-label="Split terminal"]');
-              if (!summary) return simWorldFailure('Missing Split terminal menu summary');
-              await page.act(() => summary.click());
               await clickButton(direction === 'right' ? 'Split right' : 'Split down');
             } else {
               const keys = mac
@@ -189,6 +190,7 @@ const syntheticScenarios: readonly SimWorldScenario[] = [
               });
             }
 
+            await pickShell();
             const cells = [...area.querySelectorAll<HTMLElement>('[data-cell-kind="terminal"]')];
             const rects = cells.map((node) => ({
               left: parsePx(node.style.left),

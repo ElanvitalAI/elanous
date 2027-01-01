@@ -50,10 +50,10 @@ export function checkedValue(field: unknown, raw: unknown): string {
   // for names, nor allow arbitrary text (including card data) into identifier slots.
   if (field === 'travel.passport_number' || field === 'travel.frequent_flyer') {
     if (!/^[A-Za-z0-9-]{5,20}$/.test(value) || !/\d/.test(value) || forbiddenShape(value.replace(/[A-Za-z]/g, ''), 'contact.phone')) throw Error(myInfoRefusal);
-  } else if (field === 'travel.passport_expiry') {
+  } else if (field === 'travel.passport_expiry' || field === 'contact.birth_date') {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw Error(myInfoRefusal);
     const date = new Date(value + 'T00:00:00Z');
-    if (!Number.isFinite(date.valueOf()) || date.toISOString().slice(0, 10) !== value) throw Error(myInfoRefusal);
+    if (!Number.isFinite(date.valueOf()) || date.toISOString().slice(0, 10) !== value || (field === 'contact.birth_date' && date.valueOf() > Date.now())) throw Error(myInfoRefusal);
   } else if (forbiddenShape(value, field)) throw Error(myInfoRefusal);
   return value;
 }

@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: ONE-FINISHED-PACKAGE, module: src/ux-sim/sim-world/supervisors/ONE-FINISHED-PACKAGE.ts }

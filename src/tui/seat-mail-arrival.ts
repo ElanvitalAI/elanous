@@ -7,7 +7,7 @@ import type { NoticeDedupeGate } from './turn-events/notice-dedupe.js';
 import { headerFieldsOf } from '../msg/msg-context-header.js';
 import type { NextTuiQueueTransitionListener } from './core/queue.js';
 import { NEXT_TUI_NOTICE_CAP } from './core/queue.js';
-import type { SeatMailMessage, SeatMailMessageRead, SeatReceiptWriter } from './seat-message-receipts.js';
+import type { SeatMailMessage, SeatMailMessageRead, SeatReceiptStartedWrite, SeatReceiptWrite, SeatReceiptWriter } from './seat-message-receipts.js';
 import type { TurnEventOutcome } from '../turn-capsule/contract.js';
 import type { MessageOrigin } from '../msg/msg-store.js';
 import { firstClassOfMail, isDecisionMail } from './seat-mail-priority.js';
@@ -387,6 +387,20 @@ export function createSeatMailArrivalWatcher(
   };
   let readRetry: unknown = null;
   let detachTransition: (() => void) | null = null;
+  const pendingStarted: SeatReceiptStartedWrite[] = [];
+  let startedFlushScheduled = false;
+  const flushStarted = (): void => {
+    startedFlushScheduled = false;
+    if (pendingStarted.length === 0) return;
+    const batch = pendingStarted.splice(0);
+    if (source?.receipts?.recordStartedBatch) source.receipts.recordStartedBatch(batch);
+    else if (source?.receipts?.recordStarted) for (const item of batch) source.receipts.recordStarted(item);
+  };
+  const scheduleStartedFlush = (): void => {
+    if (startedFlushScheduled) return;
+    startedFlushScheduled = true;
+    queueMicrotask(flushStarted);
+  };
   const attachTransition = (): void => {
     if (detachTransition || !source || !queue.onTransition) return;
     detachTransition = queue.onTransition((item) => {
@@ -412,7 +426,12 @@ export function createSeatMailArrivalWatcher(
       if (item.status === 'delivered') {
         inTurn.set(item.id, mapped);
         // [seat-mail #14 wiring] started 계기 — 큐가 턴에 인계한 순간(orphan guard·fail-soft는 sink/writer 안).
-        source?.receipts?.recordStarted?.({ messageId: mapped.msgId, recipient: mapped.seat, eventId: item.id });
+        if (source?.receipts?.recordStartedBatch) {
+          pendingStarted.push({ messageId: mapped.msgId, recipient: mapped.seat, eventId: item.id });
+          scheduleStartedFlush();
+        } else {
+          source?.receipts?.recordStarted?.({ messageId: mapped.msgId, recipient: mapped.seat, eventId: item.id });
+        }
       }
       // Dropped before any turn (cancel · supersede): the claim goes back, so another path may still carry it.
       else adapter.release('notice', [mapped.msgId]);
@@ -498,6 +517,7 @@ export function createSeatMailArrivalWatcher(
     }
   };
   const noteTurnFinished = (responded: boolean, outcome?: TurnEventOutcome): void => {
+    flushStarted();
     recheckQueue();
     if (inTurn.size === 0 || !source) { bellRecheck(); return; }
     const finished = [...inTurn];
@@ -515,6 +535,7 @@ export function createSeatMailArrivalWatcher(
     if (keepOnFailure.size > 0 && settledOutcome === 'failed') log('seat-mail-first-class-kept', { msgIds: [...keepOnFailure], retryAt: settled.retryAt });
     const seen = new Set(settled.seen);
     const retry = new Set(settled.retry);
+    const settledBatch: SeatReceiptWrite[] = [];
     for (const [itemId, mapped] of finished) {
       // HAND-RAISE-REPLY-GATE — a ✋ the turn did not answer stays open: seen (not re-offered) but never acked / done.
       if (seen.has(mapped.msgId) && mapped.handRaise && deps.handRaise) {
@@ -533,12 +554,16 @@ export function createSeatMailArrivalWatcher(
         }
       }
       if (seen.has(mapped.msgId)) {
-        source.receipts?.record({ messageId: mapped.msgId, recipient: mapped.seat, state: 'seen', queueItemId: itemId });
-        // [seat-mail #16 wiring · S7 트리거] done 계기 — 턴이 이 우편에 답을 마친 순간(seen 정착 = answered).
-        source?.receipts?.recordDone?.({ messageId: mapped.msgId, recipient: mapped.seat });
-        // SEAT-MAIL-COALESCE-NOTICE · MSG-FILTERS-RELAX — every mail whose body rode the completed turn (info AND request)
-        // is acked by id (never a cursor move) once the turn finished without error; the seat need not ack it by hand.
-        source.receipts?.ack?.({ messageId: mapped.msgId, recipient: mapped.seat });
+        if (source.receipts?.recordTurnSettledBatch) {
+          settledBatch.push({ messageId: mapped.msgId, recipient: mapped.seat, state: 'seen', queueItemId: itemId });
+        } else {
+          source.receipts?.record({ messageId: mapped.msgId, recipient: mapped.seat, state: 'seen', queueItemId: itemId });
+          // [seat-mail #16 wiring · S7 트리거] done 계기 — 턴이 이 우편에 답을 마친 순간(seen 정착 = answered).
+          source?.receipts?.recordDone?.({ messageId: mapped.msgId, recipient: mapped.seat });
+          // SEAT-MAIL-COALESCE-NOTICE · MSG-FILTERS-RELAX — every mail whose body rode the completed turn (info AND request)
+          // is acked by id (never a cursor move) once the turn finished without error; the seat need not ack it by hand.
+          source.receipts?.ack?.({ messageId: mapped.msgId, recipient: mapped.seat });
+        }
         log(isInfoSeatMail(mapped.message) ? 'seat-mail-info-acked' : 'seat-mail-turn-acked', { msgId: mapped.msgId, seat: mapped.seat });
       }
       else if (retry.has(mapped.msgId)) parked.set(mapped.msgId, { ...mapped, attempt: mapped.attempt + 1 });
@@ -547,6 +572,7 @@ export function createSeatMailArrivalWatcher(
       try { turnLifeLog('turn-life:event-acked', { eventId: mapped.msgId, msgId: mapped.msgId, itemId, source: 'seat-mail', outcome: settledOutcome,
         state: seen.has(mapped.msgId) ? 'seen' : retry.has(mapped.msgId) ? 'retry' : 'gave-up' }); } catch { /* observability is fail-open */ }
     }
+    if (settledBatch.length > 0) source.receipts?.recordTurnSettledBatch?.(settledBatch);
     // Cancelled / stopped: due now (no back-off) — back in the queue for the next turn. Failed: the next poll after retryAt.
     const waiting = logicalItems().filter((item) => item.source === 'seat-mail' && typeof item.msgId === 'number').length;
     if (reofferParked(Math.max(0, Math.min(queueCap - waiting, queueNoticeRoom()))) > 0) deps.onArrived?.();
@@ -659,6 +685,7 @@ export function createSeatMailArrivalWatcher(
       : taken.reduce((max, m) => Math.max(max, m.id), floor);
     const msgIds: number[] = [];
     const arrivals: SeatMailArrivalInfo[] = []; // OP #106762 ⓐ — onArrived 가 실 도착 정보(msgId·본문 문면·자리)를 싣는다
+    const deliveredReceipts: SeatReceiptWrite[] = [];
     for (const message of taken) {
       const input = {
         id: message.id,
@@ -705,7 +732,11 @@ export function createSeatMailArrivalWatcher(
       noticeMessages.set(item.id, { msgId: message.id, seat: read.seat, message: input, attempt: 1,
         ...(isHandRaiseMail(message) ? { handRaise: { ...(message.correlationId ? { correlationId: message.correlationId } : {}),
           ...(message.refs?.find((r) => r.startsWith('reason:')) ? { reason: message.refs.find((r) => r.startsWith('reason:'))!.slice('reason:'.length) } : {}) } } : {}) });
-      src.receipts?.record({ messageId: message.id, recipient: read.seat, state: 'delivered', queueItemId: item.id });
+      deliveredReceipts.push({ messageId: message.id, recipient: read.seat, state: 'delivered', queueItemId: item.id });
+    }
+    if (deliveredReceipts.length > 0 && src.receipts) {
+      if (src.receipts.recordBatch) src.receipts.recordBatch(deliveredReceipts);
+      else for (const receipt of deliveredReceipts) src.receipts.record(receipt);
     }
     // OP #129667 ① — 상한 밖 우편(over)은 원장 안내 한 줄로 접는다(완료선: 넘치면 안내 한 줄 · main #39526 seat-mail-replay 계약 복원).
     // ③ — 접힌 우편 자체는 pending: floor 는 granted(taken)만큼만 올라가(위 lastMsgId) 다음 poll 이 다시 제공한다(재시작 불요).
@@ -891,6 +922,7 @@ export function createSeatMailArrivalWatcher(
       } catch { /* heartbeat is optional; polling must continue */ }
     },
     stop(): void {
+      flushStarted();
       try { heartbeat?.stop(); } catch { /* fail-soft */ }
       heartbeat = null;
       ++pollGeneration;

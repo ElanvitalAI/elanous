@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64553-PROOF": {
+      "expect": "green",
+      "reason": "Split proof scaffolds reach the graph checkout, and delivery refuses missing shards.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-60056-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "Synthetic valid, missing and invalid NODE_ENV fixtures pin the recovery boundary; the landed proof also checks the real release-loop tests."
+    }
+  }
+}

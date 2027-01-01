@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-60754-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29",
+      "reason": "The real pull queue matches assignments to requests and returns nine distinct HQ receipt kinds; the real pull-queue entrance matches each assigned job kind to its requested kind, records all nine HQ receipt kinds once, and rejects swapped assignments and duplicate receipt kinds."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "land/GOAL-POST-LAND-CORE-66033-PROOF": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Readiness verification surfaces held host repair failure in attention under #64081, rejects silent ok, and fails verifyStep on round-wide write/stale failures."
+    }
+  }
+}

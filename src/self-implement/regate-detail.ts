@@ -63,6 +63,20 @@ export function classifyMergeFailure(detail: string, expectedHead?: string, actu
   return 'other';
 }
 
+export const DUPLICATE_PR_DISPOSITION_RE =
+  /^[ \t]*(?:duplicate writer cleanup\b|duplicate of (?:the fix\b|(?:pull request |PR )?#\d+\b)|중복\s*PR\b|#\d+\s*(?:와|과)\s*중복(?:으로)?\s*닫)/iu;
+const OTHER_PR_DISPOSITION_RE =
+  /supersed|replaced by|대체|→\s*#\d+|abandon|수확하지 않|폐기|\bsplit\b|쪼개|쪼갬|나눠|분할|24h|stale|오래된|멈춘 사유 [a-z][a-z0-9-]*/iu;
+
+/** Explicit duplicate-work dispositions shared between loop autopsy and project autopsy. */
+export function isDuplicatePrDisposition(text: string): boolean {
+  for (const line of text.split(/\r?\n/u)) {
+    if (DUPLICATE_PR_DISPOSITION_RE.test(line)) return true;
+    if (OTHER_PR_DISPOSITION_RE.test(line)) return false;
+  }
+  return false;
+}
+
 /** One host-regate failure. The optional facts are filled for PR-head, merge-conflict and merge steps. */
 export interface HostRegateFailure {
   step: string;

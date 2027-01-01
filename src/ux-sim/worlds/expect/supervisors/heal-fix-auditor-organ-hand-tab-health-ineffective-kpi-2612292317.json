@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/HEAL-FIX-AUDITOR-ORGAN-HAND-TAB-HEALTH-INEFFECTIVE-KPI-2612292317": {
+      "expect": "green",
+      "reason": "Partial evidence: a stalled remote read expires as a failure, closes its helper, and permits the next host to run. Aggregate KPI replay and the actual auditor hold remain unproven.",
+      "greenSince": "2026-12-29 remote-read timeout"
+    }
+  }
+}

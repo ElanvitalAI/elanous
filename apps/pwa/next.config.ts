@@ -1,5 +1,6 @@
 import type { NextConfig } from 'next';
 import { execSync } from 'node:child_process';
+import { join } from 'node:path';
 
 /**
  * 배포 최신 여부 구분용 build stamp — 빌드 시 1회 평가되어 `env` 로 클라이언트에
@@ -71,6 +72,8 @@ const nextConfig: NextConfig = {
       ...config.resolve.extensionAlias,
       '.js': ['.ts', '.tsx', '.js'],
     };
+    // DESIGN-DOC-EXCALIDRAW — no font of a drawing is fetched from the internet (public/excalidraw-assets/README.txt).
+    config.module.rules.push({ test: /@excalidraw[\\/]excalidraw[\\/]dist[\\/].*\.js$/, loader: join(process.cwd(), 'scripts', 'excalidraw-offline.cjs') });
     config.module.rules.push({ test: /(?:graphs[\\/]policies[\\/][^\\/]+|src[\\/]domains[\\/]chat-card\.policy)\.ya?ml$/, type: 'asset/source' });
     return config;
   },

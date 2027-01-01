@@ -147,7 +147,7 @@ export function formatInlineChoiceLines(spec: InlineChoiceSpec, selected = 0): s
   const visibleCount = Math.min(options.length, maxVisible);
   const start = Math.max(0, Math.min(selected - visibleCount + 1, options.length - visibleCount));
   const end = start + visibleCount;
-  const lines = ['', `  ${spec.question}`];
+  const lines = ['', ...spec.question.split('\n').map((line) => `  ${line}`)];
   if (start > 0) lines.push(`  ↑ ${start}개 이전 선택지`);
   for (const option of options.slice(start, end)) {
     lines.push(`  ${option.index === selected ? '▸' : ' '} ${option.label}`);

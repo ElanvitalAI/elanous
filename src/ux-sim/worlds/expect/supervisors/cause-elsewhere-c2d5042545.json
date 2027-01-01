@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-C2D5042545": {
+      "expect": "green",
+      "greenSince": "2026-12-31 CAUSE-ELSEWHERE-C2D5042545",
+      "reason": "AGENT-PATTERNS-ONE-CONTRACT runs generator-verifier with a valid success verdict and non-verdict text is not treated as success."
+    }
+  }
+}

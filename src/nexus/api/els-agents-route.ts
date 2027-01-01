@@ -12,6 +12,9 @@
 //                               the pane — els keeps refusing machine input there (core.ts machineInputRefusal).
 // No resident process, no poller: each request asks once. Auth is the caller's (http-server): GET behind the /v1 default gate,
 // POST additionally operator-only (op-proxy · owner bearer · temp token) because the door allows a seatless caller (11-23 relax).
+import { commandNeedsFinger } from '../../graph-runner/needs-finger.js';
+import { gapWords, type FingerGap } from './finger-of-request.js';
+import type { FingerQuestion } from '../../auth/finger-proof.js';
 import { loadRemoteLsPolicy } from '../../els/remote-ls-policy.js';
 import { dirname } from 'node:path';
 import { elanousStateRoot } from '../../autopilot/state-paths.js';
@@ -133,7 +136,7 @@ export function createElsAgentsRoute(deps: ElsAgentsRouteDeps) {
     },
     /** One answer to a pane's approval card. `by` is the operator attestation the http gate already checked (op-proxy ·
      *  owner bearer · temp token) — the card store records it as `desktop:<by>`. */
-    async answer(body: unknown, by: string): Promise<ElsAgentsAnswer> {
+    async answer(body: unknown, by: string, fingerMissing: (q: FingerQuestion) => FingerGap | null = () => null): Promise<ElsAgentsAnswer> {
       const input = body && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : {};
       const pane = str(input.pane);
       const approvalId = str(input.approvalId);
@@ -150,6 +153,12 @@ export function createElsAgentsRoute(deps: ElsAgentsRouteDeps) {
       // The card must be THIS pane's (a card id of another pane is refused). An answered card stays readable, so a second
       // answer reaches the store and is refused there with the first answer's record.
       if (deps.cards.card(approvalId)?.pane !== pane) return refused(404, 'unknown-card', `${approvalId} is not an approval card of ${pane}`, pane, 'answer');
+      const command = deps.cards.card(approvalId)?.title ?? '';
+      const gap = decision === 'approve' && commandNeedsFinger(command) ? fingerMissing({ kind: 'mission', id: approvalId, answer: 'approve', text: command }) : null;
+      if (gap) {
+        const words = gapWords(gap), said = refused(403, words.error, words.message, pane, 'answer');
+        return words.ask ? { ...said, body: { ...(said.body as object), ask: words.ask } } : said;
+      }
       let outcome: CardAnswerOutcome;
       try { outcome = deps.cards.answer({ approvalId, approved: decision === 'approve', surface: 'desktop', by: `desktop:${by || 'operator'}` }); }
       catch (error) { return refused(500, 'card-write-failed', error instanceof Error ? error.message : String(error), pane, 'answer'); }

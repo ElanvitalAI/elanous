@@ -19,7 +19,6 @@ import { snapshotTargetOf } from '../work-pull/autopark-live.js';
 import { LAUNCHER_WINDOW_MIN, launcherFacts } from '../pipeline-council/launcher.js';
 import type { CauseCount, CauseCounts, StageCapacityPolicy } from './index.js';
 import { outputRepo } from './output.js';
-import { recoverStoppedHands } from '../../loop-agent/v3/stopped-hands-recovery.js';
 
 type Row = Record<string, unknown>;
 export interface Placement { readonly chosen: boolean; readonly skipped: readonly string[] }
@@ -106,10 +105,6 @@ function count(ids: readonly string[], servers: readonly Placement[] = []): Caus
   return tally(ids).map(([id, n]) => ({ id, n, ...(id === 'no-server' && detail ? { detail } : {}) }));
 }
 
-/** Real recovery entry point paired with the hands-stalled cause. It delegates to the shipped hand-tab-health ladder. */
-export async function recoverHandsForCause(root: string, nowMs: number, refused: string | null = null, input?: { available: boolean; reason: string }) {
-  return recoverStoppedHands(root, nowMs, { refused, ...(input ? { input } : {}) });
-}
 
 function handCauses(root: string, nowMs: number, p: StageCapacityPolicy): { counts: CauseCount[]; gap?: string } {
   const maxAgeMs = p.sources.maxSnapshotAgeMin * 60_000;

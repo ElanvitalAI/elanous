@@ -592,7 +592,7 @@ export function runStateConverge(spec: ConvergeSpec, ports: ConvergePorts): Conv
         const cards = ledger.list({ status: 'all' }).filter(e => e.refs?.includes(sn.delete_approval_ref!));
         const decision = cards.find(e => e.decidedBy?.kind === 'human' && typeof e.choice === 'string');
         if (!decision && cards.length === 0) {
-          ledger.raise({ title: sn.delete_approval_title, category: 'irreversible', scqa: { s: `Quarantine retention expired for ${entry.quarantine_origin}`, c: 'The first quarantine deletion requires human approval.' }, options: [{ key: 'a', label: 'Approve', consequence: 'Delete expired quarantined directories now and on subsequent sweeps' }, { key: 'b', label: 'Decline', consequence: 'Keep quarantined directories' }], recommendation: { skipped: true, reason: 'Human decision required' }, raisedBy: { agent: 'guardian' }, refs: [sn.delete_approval_ref] });
+          ledger.raise({ title: sn.delete_approval_title, category: 'irreversible', scqa: { s: `Quarantine retention expired for ${entry.quarantine_origin}`, c: 'The first quarantine deletion requires human approval.' }, options: [{ key: 'a', label: 'Approve', consequence: 'Delete expired quarantined directories now and on subsequent sweeps' }, { key: 'b', label: 'Decline', consequence: 'Keep quarantined directories', refuses: true }], recommendation: { skipped: true, reason: 'Human decision required' }, raisedBy: { agent: 'guardian' }, refs: [sn.delete_approval_ref] });
           actions.push(`crown card ${sn.delete_approval_ref}`);
         }
         if (decision?.choice !== 'a') continue;

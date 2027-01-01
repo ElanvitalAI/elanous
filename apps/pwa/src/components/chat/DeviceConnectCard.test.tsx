@@ -6,11 +6,10 @@ import { authRequiredNow, reportAuthRequired, resetAuthRequiredForTests } from '
 afterEach(() => resetAuthRequiredForTests());
 
 describe('WEB-CHAT-ACTIVITY-ERROR · device connect card', () => {
-  test('one card says the device must be connected and how (connect link, else a token in Settings)', () => {
+  test('one card says the device must be connected and how', () => {
     const html = renderToStaticMarkup(<DeviceConnectCard />);
-    expect(html).toContain('This device is not connected yet');
-    expect(html).toContain('eln nexus pwa connect-link');
-    expect(html).toContain('href="/settings"');
+    expect(html).toContain('This device is not connected yet.');
+    expect(html).toContain('Settings → Phone');
     expect(html).toContain('role="alert"');
   });
 

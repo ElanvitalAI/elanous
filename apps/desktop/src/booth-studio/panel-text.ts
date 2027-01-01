@@ -1,4 +1,5 @@
 import pack from '../../../../graphs/policies/booth-studio-text.yaml';
+import type { PanelWords } from './booth-model.js';
 
 export type Alignment = 'left' | 'center' | 'right';
 export interface TextPolicy {
@@ -32,6 +33,13 @@ export const panelAlignment = (kind: string): Alignment => policy.panelAlignment
 export function panelTextPolicy(): TextPolicy { return policy; }
 export interface PanelTextInput { text: string; panelSizeM: readonly [number, number]; color?: string; background?: string; alignment?: string; weight?: string }
 export type MeasureText = (text: string, font: string, letterSpacing?: string) => number;
+/** Words kept with a picture, laid out for a panel of this size. */
+export function layoutPanelWords(words: Pick<PanelWords, 'text'> & Partial<Pick<PanelWords, 'color' | 'background' | 'alignment' | 'weight' | 'fontMaxPx'>>, size: readonly [number, number], measure: MeasureText): PanelTextResult {
+  const { fontMaxPx, color, background, ...input } = words;
+  const layout = layoutPanelText({ ...input, panelSizeM: size }, measure, fontMaxPx ? { ...policy, fontMaxPx } : policy);
+  // The colours of a concept or a brand are not among the ones offered for typing.
+  return layout.ok ? { ...layout, color: color ?? layout.color, background: background ?? layout.background } : layout;
+}
 export interface TextLine { text: string; x: number; y: number; width: number }
 export interface TextLayout { ok: true; reason: null; status: string; notes: string[]; width: number; height: number; marginX: number; marginY: number; fontSize: number; font: string; color: string; background: string; alignment: Alignment; weight: string; letterSpacing: string; lines: TextLine[] }
 export interface TextRefusal { ok: false; reason: string; status: string; notes: string[] }

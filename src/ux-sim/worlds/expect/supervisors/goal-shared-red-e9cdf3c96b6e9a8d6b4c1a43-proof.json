@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-E9CDF3C96B6E9A8D6B4C1A43-PROOF": {
+      "expect": "green",
+      "reason": "Every exposed tool is accounted for.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

@@ -1,0 +1,7 @@
+schema: 1
+world: fleet
+scenarios:
+  - id: BODY-HEARS-OF-A-SLIP-BEFORE-IT-ENDS
+    module: src/ux-sim/sim-world/fleet/BODY-HEARS-OF-A-SLIP-BEFORE-IT-ENDS.ts
+  - id: SLIP-AT-THE-FLEETS-PUSH-SHIPS-NAMED
+    module: src/ux-sim/sim-world/fleet/BODY-HEARS-OF-A-SLIP-BEFORE-IT-ENDS.ts

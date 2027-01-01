@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-B6E457C1D813860A8185-21864-PROOF": {
+      "expect": "green",
+      "reason": "The recorded repair buffer failure is named and the real hook handles large diffs safely.",
+      "greenSince": "FU-RECOVERY-B6E457C1D813860A8185-21864"
+    }
+  }
+}

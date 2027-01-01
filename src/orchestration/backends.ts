@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { rotatedCodexChildEnv } from '../oauth/codex-account-store.js';
+import { codexLoginSurelyAbsent } from '../oauth/codex-login-absent.js';
 import { EST_COST_USD, type WorkerBackend, type WorkerJob, type WorkerOutcome } from './runner.js';
 import type { OrchestrationWorkerRuntime } from './spec.js';
 import { parseDeskResult, type DeskResult } from './sources.js';
@@ -47,6 +48,7 @@ export function workerScript(job: WorkerJob, dir: string, env: NodeJS.ProcessEnv
     : kind === 'codex' ? 'unset OPENAI_API_KEY CODEX_API_KEY' : ':';
   // Which login pays is chosen here: with no CODEX_HOME the CLI takes whatever ~/.codex holds (a fleet host refuses instead).
   const login = kind === 'codex' ? { ...(env.CODEX_HOME ? { CODEX_HOME: env.CODEX_HOME } : {}), ...rotatedCodexChildEnv(env) } : {};
+  if (kind === 'codex' && codexLoginSurelyAbsent(login.CODEX_HOME ?? join(env.HOME ?? homedir(), '.codex'))) throw new Error('Codex is not signed in here. Run «codex login», then start again.');
   const cli = elnCli(env).map(shq).join(' ');
   const body = kind === 'eln'
     ? `${model ? `ELANOUS_LLM_MODEL=${shq(model)} ` : ''}${cli} llm "$(cat ${shq(fullFile)})" | tee ${shq(outFile)}`

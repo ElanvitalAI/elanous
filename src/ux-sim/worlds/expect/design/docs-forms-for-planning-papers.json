@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/DOCS-FORMS-FOR-PLANNING-PAPERS": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "Document forms are localized, overridable, and discoverable."
+    }
+  }
+}

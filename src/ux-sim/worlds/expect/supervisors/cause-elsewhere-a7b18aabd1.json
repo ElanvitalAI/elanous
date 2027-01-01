@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-A7B18AABD1": {
+      "expect": "green",
+      "reason": "The guest report CLI preserves counts and explicitly marks refusal and wait details unavailable.",
+      "greenSince": "CAUSE-ELSEWHERE-A7B18AABD1"
+    }
+  }
+}

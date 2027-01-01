@@ -537,4 +537,21 @@ describe('global wire', () => {
     expect(drained.length).toBe(1);
     expect(drained[0]!.agentName).toBe('global-research');
   });
+
+  test('globalAgentRegistry.clear() preserves global task-notification subscriber without rewireGlobalTaskNotifications()', async () => {
+    globalTaskNotificationQueue.clear();
+    globalAgentRegistry.clear();
+    const provider = fakeProvider([[{ type: 'text', delta: 'after clear' }]]);
+    const handle = globalAgentRegistry.spawn({
+      definition: simpleDef('after-clear-research'),
+      prompt: 'g2',
+      provider,
+      background: true,
+    });
+    for await (const _ev of handle.events) { void _ev; }
+    const drained = globalTaskNotificationQueue.drain();
+    expect(drained.length).toBe(1);
+    expect(drained[0]!.agentName).toBe('after-clear-research');
+    expect(drained[0]!.output).toBe('after clear');
+  });
 });

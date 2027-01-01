@@ -1,3 +1,4 @@
+import { oldFormCarryPolicy } from './old-form-carry-policy.js';
 import { isMap, isScalar, isSeq, parseDocument, Scalar, YAMLMap } from 'yaml';
 import { loadGraphV2Schema } from './schema.js';
 import { readFileSync, readdirSync, realpathSync, writeFileSync, type Dirent } from 'node:fs';
@@ -73,6 +74,10 @@ export function weaveFromOldForm(text: string, options: { readonly trusted?: boo
       rename(node, 'node_id', 'id', `nodes[${index}].node_id`);
       rename(node, 'kind', 'type', `nodes[${index}].kind`);
       rename(node, 'input', 'with', `nodes[${index}].input`);
+      const bound = (value: unknown): boolean => typeof value === 'string' ? value.startsWith('$')
+        : !!value && typeof value === 'object' && Object.values(value).some(bound);
+      if (options.trusted && typeof plain(node, 'recipe') === 'string' && plain(node, 'recipe') !== 'none' && plain(node, 'type') !== 'capability'
+        && !node.has('call') && bound(node.toJSON()?.with)) node.set('legacy_literal_input', true);
       if (plain(node, 'recipe') === 'none') node.delete('recipe');   // «none» is what a node without a recipe gets
       for (const pair of node.items) {
         const key = name(pair.key);
@@ -128,15 +133,18 @@ export function checkWeaveFiles(files: readonly string[], options: { classifyNon
       const source = readFileSync(file, 'utf8');
       const document = parseDocument(source);
       const root = document.contents;
+      if (options.classifyNonGraphs && isOurGraph(file) && oldFormCarryPolicy.nonGraphs.includes(file.slice(realpathSync(defaultGraphsDir()).length + 1).split(sep).join('/')))
+        return { file, status: 'other' as const, notCarried: [], differences: [], error: 'declared non-graph' };
       if (options.classifyNonGraphs && document.errors.length === 0 && isMap(root)
         && plain(root, 'apiVersion') !== 'elanous.dev/graph/v2'
         && !['nodes', 'entry_node', 'terminal_nodes', 'edges'].some(key => root.has(key))) {
         return { file, status: 'other' as const, notCarried: [], differences: [], error: 'not a graph candidate' };
       }
       const trustedRecipes = options.trustedRecipes ?? isOurGraph(file);
-      const converted = weaveFromOldForm(source, { trusted: trustedRecipes });
-      const alreadyWeave = converted.text === source && isMap(root)
+      const alreadyWeave = document.errors.length === 0 && isMap(root)
         && plain(root, 'apiVersion') === 'elanous.dev/graph/v2';
+      // Already-Weave input needs no conversion; the parsed document above already identified it.
+      const converted = alreadyWeave ? { text: source, notCarried: [] } : weaveFromOldForm(source, { trusted: trustedRecipes });
       const parsed = alreadyWeave ? undefined : parseOldForm(source, file);
       // What is not carried is named in the row; a Weave file that already stands is read as strictly as when it is written.
       const lowered = lowerGraphV2(converted.text, { label: file, warnUnknownWords: !alreadyWeave, trustedRecipes });

@@ -166,6 +166,19 @@ describe('createApnsTransport · happy path', () => {
     expect(String(captured[0]!.headers.authorization)).toMatch(/^bearer /);
   });
 
+  test('live activity push uses the Apple liveactivity topic', async () => {
+    const { privateKeyPem } = generateEcKeyPemPair();
+    const { session, captured } = fakeSession({ status: 200 });
+    const transport = createApnsTransport({
+      keyId: 'K', teamId: 'T', bundleId: 'com.elanous.app',
+      keyPem: privateKeyPem, defaultPushType: 'liveactivity',
+      http2Connect: () => session,
+    });
+    expect(await transport.send('abcd1234', { aps: { alert: { title: 'h' } } })).toEqual({ ok: true });
+    expect(captured[0]!.headers['apns-push-type']).toBe('liveactivity');
+    expect(captured[0]!.headers['apns-topic']).toBe('com.elanous.app.push-type.liveactivity');
+  });
+
   test('passive interruption → apns-priority 5', async () => {
     const { privateKeyPem } = generateEcKeyPemPair();
     const { session, captured } = fakeSession({ status: 200 });

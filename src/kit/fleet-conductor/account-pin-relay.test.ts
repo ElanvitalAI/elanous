@@ -28,6 +28,7 @@ const door = new BrainDoor({ ledgerPath, now: () => Date.parse('2026-12-22T01:30
   buildFacts: () => ({ usage: [], pace: {}, caps: {}, defaultCapPct: 95, curvePolicy: null, routerUses: {}, routerRoutes: {} }) });
 door.signin('hq', 'agy', true, 'sim');
 door.signin('hq', 'claude', true, 'sim');
+door.signin('hand-a', 'codex', true, 'sim', 'team');
 const place = (facts: RelayPinFacts) => accountPinFor(false, acc, pick, facts, missionBrainFor(door, {
   backends: policy.order.map(id => ({ id, provider: id })), hqHost: 'hq', probe: () => 'not signed in', relay: () => facts.url ? { url: facts.url } : { why: facts.why },
 }, { host: 'hand-a', native: true, relay: true, capsule: true }));
@@ -53,6 +54,7 @@ describe('permanent fleet capsule relay placement', () => {
   });
 
   test('remote keeps the HQ draw, all also relays on HQ, and off keeps the remote draw', () => {
+    expect(door.status({ host: 'hand-a' }).some(row => row.provider === 'codex' && row.account === 'team' && row.factAccount === 'team' && row.signedIn === true)).toBe(true);
     expect(pin(true)).toMatchObject(codexBecause('hq_relay.bodies.fleet-capsule = remote and this body runs on HQ'));
     expect(pin(true, 'all').env?.ELANOUS_LLM_MODEL).toBe(`hq:${first}`);
     expect(pin(false, 'off')).toMatchObject(codexBecause('hq_relay.bodies.fleet-capsule is off'));

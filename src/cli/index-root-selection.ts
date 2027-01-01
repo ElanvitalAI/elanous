@@ -24,6 +24,10 @@ export function selectedIndexFastRoot(args: readonly string[], audit: boolean): 
   // only universally recognized help (and where's measured JSON action) on
   // the small path; all other options take the complete parser.
   const fastOptions = new Set(root === 'where' ? ['--help', '-h', '--json'] : ['--help', '-h']);
+  const graphVariant = root === 'graph' && args[index + 1] === 'variant';
+  const graphStatus = root === 'graph' && args[index + 1] === 'runs' && args[index + 2] === 'status';
+  if (graphVariant) for (const option of ['--plan', '--run', '--dry-run', '--json']) fastOptions.add(option);
+  if (graphStatus) fastOptions.add('--json');
   const watchAdd = root === 'watch' && args[index + 1] === 'add';
   if (watchAdd) {
     for (const option of ['--when', '--every', '--until']) fastOptions.add(option);

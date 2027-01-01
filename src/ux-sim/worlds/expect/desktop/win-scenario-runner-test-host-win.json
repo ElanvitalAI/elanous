@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WIN-SCENARIO-RUNNER-TEST-HOST-WIN": {
+      "expect": "green",
+      "greenSince": "2026-12-29 WIN-SCENARIO-RUNNER-TEST-HOST-WIN",
+      "reason": "Injected host facts drive real scenario replay, including rejection of an empty host list and a broken event."
+    }
+  }
+}

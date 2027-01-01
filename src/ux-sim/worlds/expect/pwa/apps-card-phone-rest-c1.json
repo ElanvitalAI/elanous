@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "entries": {
+    "pwa/APPS-CARD-PHONE-REST-C1": {
+      "expect": "green",
+      "reason": "At a 390pt phone width, the real Apps list, app detail, and instant-app preview render with 44pt controls and without truncation classes.",
+      "greenSince": "2026-12-30",
+      "productFiles": ["apps/pwa/src/components/apps/AppsView.tsx", "apps/pwa/src/components/apps/RunnableAppCard.tsx", "apps/pwa/src/components/apps/InstantApps.tsx", "apps/pwa/src/components/apps/InstantAppView.tsx", "apps/pwa/src/components/my-apps/AppPage.tsx"]
+    }
+  }
+}

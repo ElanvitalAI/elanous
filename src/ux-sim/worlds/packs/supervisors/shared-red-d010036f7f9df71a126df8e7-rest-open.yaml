@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: SHARED-RED-D010036F7F9DF71A126DF8E7-REST-OPEN
+    module: src/ux-sim/sim-world/supervisors/shared-red-d010036f7f9df71a126df8e7-rest-open.ts

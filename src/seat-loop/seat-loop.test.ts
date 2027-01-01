@@ -590,7 +590,10 @@ test('an OP proposal cannot resolve an actual yellow MK release-ledger cell', as
       run: async (args) => args[0] === 'harness' && args[1] === 'budget' ? '{"outcome":"wait-reset"}' : '' });
     expect(resumed).toMatchObject({ status: 'skipped-budget', item: { id: 'M1', evidence: '이웃 제안 검토 근거' } });
     expect(listChecklist(version, f.root).items.find((item) => item.id === 'M1')?.status).toBe('yellow');
-    setItem(version, 'M1', { status: 'green' }, 'MK');
+    expect(() => setItem(version, 'M1', { status: 'green' }, 'MK'))
+      .toThrow('checklist green flip is judge-only');
+    expect(listChecklist(version, f.root).items.find((item) => item.id === 'M1')?.status).toBe('yellow');
+    setItem(version, 'M1', { status: 'green' }, 'JUD-1');
     expect(listChecklist(version, f.root).items.find((item) => item.id === 'M1')?.status).toBe('green');
     expect((await runSeatLoopOnce('MK', f.deps)).status).toBe('resolved-by-neighbor');
     expect(f.ledger().at(-1)).toMatchObject({ status: 'resolved-by-neighbor', xcheckNote: 'OP가 해결 가능' });
@@ -2611,7 +2614,7 @@ test('seatLoopLaunchCommand starts every registry seat with installedCliArgv in 
       expect(command.cwd).toBe(join(hqRoot, 'seats', seat));
       expect(command.cwd).toBe(resolveHqLaunchSeat(seat, house, { root: hqRoot }));
       expect(command.cwd).toBe(seatLoopLaunchSeat(seat));
-      expect(command.cwd.startsWith(sourceTree)).toBe(false);
+      expect(command.cwd).not.toBe(sourceTree);
       expect(command.argv).toEqual(installedCliArgv(['--config-dir', command.argv[3]!, 'harness', 'budget', '--json']));
       expect(command.argv[0]).toBe(process.execPath);
       expect(command.argv[1]).toBe(installedEntry);

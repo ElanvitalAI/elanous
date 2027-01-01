@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/WINMAC-DOUBTFUL-FILE-ASKED-IN-CHAT": {
+      "expect": "green",
+      "greenSince": "WINMAC-DOUBTFUL-FILE-ASKED-IN-CHAT",
+      "reason": "The shipped screen entry presents the attachment, requires one approval, reads only in an offline disposable clone, reports mismatch facts and plain links, refuses Office files, and verifies restore without a Mac open."
+    }
+  }
+}

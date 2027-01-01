@@ -2,9 +2,9 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { simWorldScenarios as delivered } from './goal-main-types-18004cbd2c5b-proof.js';
-import { assertUnrelatedUnresolved } from '../land/GOAL-POST-LAND-CORE-49884-PROOF.js';
 import { failures, recordFailure } from '../../../kit/failure-inbox/index.js';
+import { assertUnrelatedUnresolved } from '../land/GOAL-POST-LAND-CORE-49884-PROOF.js';
+import { simWorldScenarios as deliveredScenes } from './goal-main-types-18004cbd2c5b-proof.js';
 import { simWorldFailure, type SimWorldScenario } from '../types.js';
 
 const repo = resolve(import.meta.dir, '../../../..');
@@ -16,13 +16,13 @@ const targets = [
 
 export const simWorldScenarios: readonly SimWorldScenario[] = [{
   id: 'MAIN-TYPES-18004CBD2C5B-REST-REMAINING',
-  title: 'Previously delivered supervisor and land proofs remain typed and runnable',
+  title: 'Previously repaired supervisor and land type paths plus unrelated failures remain checked',
   engines: ['graph'],
   async run(ctx) {
-    const previous = delivered[0];
-    if (!previous) return simWorldFailure('delivered proof is missing');
-    const result = await previous.run(ctx);
-    if (!result.ok) return simWorldFailure(`delivered proof failed: ${result.diff}`);
+    const delivered = deliveredScenes[0];
+    if (!delivered) return simWorldFailure('delivered proof scene missing');
+    const result = await delivered.run(ctx);
+    if (!result.ok) return simWorldFailure('delivered proof failed', result.diff);
 
     const root = join(ctx.universeRoot, 'compiler');
     mkdirSync(root, { recursive: true });
@@ -41,15 +41,29 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
       return simWorldFailure(`delivered files did not typecheck: ${typed.error?.message ?? typed.signal ?? typed.status}; ${output}`);
     }
 
-    const input = join(ctx.universeRoot, 'synthetic-unrelated');
-    recordFailure('synthetic unrelated failure', { kind: 'test', ref: 'synthetic', by: 'sim' }, input, 1800000000100);
-    const row = failures(input)[0];
-    if (!row || row.status !== 'new') return simWorldFailure('synthetic unrelated failure must remain new');
-    assertUnrelatedUnresolved([row]);
-    let rejected = false;
-    try { assertUnrelatedUnresolved([{ ...row, status: 'closed' }]); } catch { rejected = true; }
-    if (!rejected) return simWorldFailure('closed unrelated failure was not rejected');
-    ctx.recorder.event('main-types.partial', { deliveredFiles: 3, diagnostics: 0, syntheticStatus: row.status, closedRejected: rejected });
+    {
+      const root = join(ctx.universeRoot, 'remaining-synthetic');
+      recordFailure('synthetic unrelated failure', { kind: 'test', ref: 'remaining-synthetic', by: 'sim' }, root, 1_800_000_000_200);
+      const rows = failures(root);
+      if (rows.length !== 1 || rows[0]?.status !== 'new') return simWorldFailure('synthetic failure must be recorded once as new');
+      assertUnrelatedUnresolved(rows);
+      let rejected = false;
+      try { assertUnrelatedUnresolved([{ ...rows[0], status: 'closed' }]); } catch { rejected = true; }
+      if (!rejected) return simWorldFailure('closed unrelated failure must be rejected');
+    }
+
+    {
+      const input = join(ctx.universeRoot, 'synthetic-unrelated');
+      recordFailure('synthetic unrelated failure', { kind: 'test', ref: 'synthetic', by: 'sim' }, input, 1800000000100);
+      const row = failures(input)[0];
+      if (!row || row.status !== 'new') return simWorldFailure('synthetic unrelated failure must remain new');
+      assertUnrelatedUnresolved([row]);
+      let rejected = false;
+      try { assertUnrelatedUnresolved([{ ...row, status: 'closed' }]); } catch { rejected = true; }
+      if (!rejected) return simWorldFailure('closed unrelated failure was not rejected');
+      ctx.recorder.event('main-types.partial', { deliveredFiles: 3, diagnostics: 0, syntheticStatus: row.status, closedRejected: rejected });
+    }
+
     return { ok: true };
   },
 }];

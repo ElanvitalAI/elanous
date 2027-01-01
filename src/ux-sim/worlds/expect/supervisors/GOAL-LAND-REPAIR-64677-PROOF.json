@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64677-PROOF": {
+      "expect": "green",
+      "reason": "The real remote-hand wrapper serializes expired-cache re-asks, follows a moved holder and preserves a suspended holder's lock.",
+      "greenSince": "LAND-REPAIR-64677"
+    }
+  }
+}

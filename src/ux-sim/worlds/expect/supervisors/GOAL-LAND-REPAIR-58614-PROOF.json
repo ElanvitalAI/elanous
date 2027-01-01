@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-58614-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-58614",
+      "reason": "The merged capsule preserves isolation and hidden paths; the land tick refuses conflict, red, missing and stale receipts, and admits a same-head green receipt."
+    }
+  }
+}

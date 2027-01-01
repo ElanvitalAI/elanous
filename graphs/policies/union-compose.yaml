@@ -5,6 +5,7 @@ templates:
   code-pr: code-pipeline
   research-report: research-three-ways
   decision-support: judged-vote
+  failure-repair: failure-repair   # RECOVERY's repair captain (src/kit/failure-inbox/captain.ts), never a mission's completion kind
 # used as is = 0 model calls · a variation = one captain turn (elan-captain.yaml profiles), never a second
 max_mission_chars: 12000
 # the tool names a captain may ask for; a body advertises these, and an invented name matches no body

@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: REMIND-ME-AT
+    module: src/ux-sim/sim-world/nexus/remind-me-at.ts

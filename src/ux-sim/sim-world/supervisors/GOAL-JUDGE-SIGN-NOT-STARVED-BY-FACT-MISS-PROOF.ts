@@ -4,6 +4,7 @@ import { fileDeskStore, parseJobKinds } from '../../../kit/gate-desk/index.js';
 import { fleetFacts } from '../../../kit/pr-facts/fleet.js';
 import { signingCache } from '../../../kit/pr-facts/sign-cache.js';
 import { tickTimeoutMs } from '../../../kit/tick-clock/index.js';
+import { quotingReader } from '../judge/SCENE-READ-WHERE-IT-STANDS.js';
 import type { SimWorldScenario } from '../types.js';
 import { join, resolve } from 'node:path';
 import { runTick, type ButlerPorts, type ButlerView } from '../../../judge-butler/body.js';
@@ -83,7 +84,7 @@ export const simWorldScenarios: SimWorldScenario[] = [{
         return new Map([[pr, facts.get(pr)!]]);
       },
       decomposeCriterion: async (_id, text) => ({ trusted: true, requirements: [{ id: 'R1', text, classification: 'must' }] }),
-      judgeCriterion: async input => ({ trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({ id: q.id, classification: 'must' as const, fulfilled: true, evidenceIds: [input.evidence[0]!.id], reason: 'seeded' })) }),
+      judgeCriterion: async input => input.sceneReview ? quotingReader(input) : ({ trusted: true, policyVersion: 'sim', requirements: input.requirements.map(q => ({ id: q.id, classification: 'must' as const, fulfilled: true, evidenceIds: [input.evidence[0]!.id], reason: 'seeded' })) }),
       simSummaries: () => disk, prSimSummaries: () => [],
       simSourceAt: (_h, path) => readFileSync(join(REPO, path), 'utf8'),
       expireHolds: () => [], post: () => null, answerHand: () => null, escalateHand: () => null,

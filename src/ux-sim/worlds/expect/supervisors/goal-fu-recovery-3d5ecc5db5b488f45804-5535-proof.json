@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-3D5ECC5DB5B488F45804-5535-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-28",
+      "reason": "A land-held check remains queued without false verdict repair; actual stalls escalate and unread dispatch stays unknown."
+    }
+  }
+}

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { landedCellsOf, landedPrOf, trainLandedPrs } from './cell-landed.js';
-import { liveBrdRefillPorts, refillPlan } from './rx-levers-bodies.js';
+import { brdReadyRefillLever, liveBrdRefillPorts, refillPlan } from './rx-levers-bodies.js';
 
 const roots: string[] = [];
 afterEach(() => { for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true }); });
@@ -48,4 +48,66 @@ test('a predecessor\'s landing is read on ITS assignment only — never another 
   expect(ports.landedOf('PARENT', '0.4.19')).toBeNull();          // same board exists → only its evidence
   expect(ports.landedOf('ONLY-OLD', '0.4.19')).toBe(47712);       // no same-board assignment → its newest (the external status) only
   expect(refillPlan(ports).map(r => r.cell)).toEqual(['CHILD2']);
+});
+
+test('a cell hold survives a new lever and expires at the configured boundary without blocking another board', () => {
+  const root = ledger([]);
+  const live = liveBrdRefillPorts(root);
+  const writes: string[] = [];
+  let locked = true;
+  const cells = [
+    { id: 'BLOCKED', version: '0.4.34', predecessors: ['LOCKED'] },
+    { id: 'BLOCKED', version: '0.4.35', predecessors: ['OTHER'] },
+  ];
+  const makeLever = () => brdReadyRefillLever({ ...liveBrdRefillPorts(root), cells: () => cells,
+    statusOf: id => { if (id === 'LOCKED' && locked) throw new Error('database is locked'); return 'yellow'; },
+    landedOf: () => 42, writeUndo: () => 'undo', setPredecessors: (id, version) => { writes.push(`${id}@${version}`); },
+  });
+  const now = new Date('2026-12-31T02:29:00.000Z');
+  const first = makeLever()({ id: 'rx' } as never, now);
+  expect(writes).toEqual(['BLOCKED@0.4.35']);
+  expect(first.why).toContain('database is locked');
+  locked = false;
+  // source: graphs/policies/rx-levers.yaml stop.rest_min = 60.
+  live.hold!.record('BLOCKED', '0.4.34', new Date('2026-12-31T03:00:00.000Z'), 'later attempt');
+  const before = makeLever()({ id: 'rx' } as never, new Date('2026-12-31T03:28:59.999Z'));
+  expect(before.why).toContain('database is locked');
+  expect(writes).not.toContain('BLOCKED@0.4.34');
+  expect(live.hold!.reason('BLOCKED', '0.4.34', new Date('2026-12-31T03:29:00.000Z'))).toBeNull();
+  makeLever()({ id: 'rx' } as never, new Date('2026-12-31T03:29:00.000Z'));
+  expect(writes).toContain('BLOCKED@0.4.34');
+});
+
+test('a failed write is held per cell while another write proceeds', () => {
+  const root = ledger([]);
+  const writes: string[] = [];
+  let locked = true;
+  const lever = brdReadyRefillLever({ ...liveBrdRefillPorts(root),
+    cells: () => [{ id: 'A', version: '0.4.34', predecessors: ['P'] }, { id: 'B', version: '0.4.34', predecessors: ['P'] }],
+    statusOf: () => 'yellow', landedOf: () => 42, writeUndo: () => 'undo',
+    setPredecessors: id => { if (id === 'A' && locked) throw new Error('database is locked'); writes.push(id); },
+  });
+  const now = new Date('2026-12-31T02:29:00.000Z');
+  expect(lever({ id: 'rx' } as never, now).why).toContain('database is locked');
+  expect(writes).toEqual(['B']);
+  locked = false;
+  expect(lever({ id: 'rx' } as never, now).why).toContain('database is locked');
+  expect(writes).toEqual(['B', 'B']);
+  // source: graphs/policies/rx-levers.yaml stop.rest_min = 60.
+  lever({ id: 'rx' } as never, new Date('2026-12-31T03:29:00.000Z'));
+  expect(writes).toContain('A');
+});
+
+test('a locked predecessor read leaves other refill cells progressing and reports the failure', () => {
+  const written: string[] = [];
+  const lever = brdReadyRefillLever({
+    cells: () => [{ id: 'BLOCKED', version: '0.4.34', predecessors: ['LOCKED'] }, { id: 'OTHER', version: '0.4.34', predecessors: ['LANDED'] }],
+    statusOf: id => { if (id === 'LOCKED') throw new Error('database is locked'); return 'yellow'; },
+    landedOf: () => 42,
+    writeUndo: () => 'undo.json',
+    setPredecessors: id => { written.push(id); },
+  });
+  const result = lever({ id: 'rx' } as never, new Date('2026-12-31T02:29:00Z'));
+  expect(written).toEqual(['OTHER']);
+  expect(result.why).toContain('database is locked');
 });

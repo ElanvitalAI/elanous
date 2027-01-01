@@ -20,7 +20,7 @@ import {
   type WebSearchProvider,
   type WebSearchQuery,
   type WebSearchResult,
-  WebSearchUnavailableError, webSearchProviderReady,
+  WebSearchUnavailableError, providerAvailable, webSearchProviderReady,
 } from './provider.js';
 import {
   type SearchProviderAvailability,
@@ -67,7 +67,7 @@ export function addWebSearchProviderFirst(provider: WebSearchProvider): void {
 /** List provider ids in preference order. Exposed for the tool's
  *  prompt summary + `/tools` slash display. */
 export function listWebSearchProviders(): Array<{ id: string; displayName: string; available: boolean }> {
-  return providers.map(p => ({ id: p.id, displayName: p.displayName, available: p.available() }));
+  return providers.map(p => ({ id: p.id, displayName: p.displayName, available: providerAvailable(p) }));
 }
 
 /** Run a search. Picks the first available provider (or the one
@@ -97,14 +97,14 @@ export async function searchWeb(
     if (grokIndex > 0) candidates.unshift(...candidates.splice(grokIndex, 1));
   }
   if (candidates.length === 0) {
-    const ordinaryProviderAvailable = providers.some(provider => provider.available() && (provider.id === 'exa' || provider.id === 'firecrawl'));
-    const grokAvailable = providers.some(provider => provider.available() && (provider.id === 'grok' || provider.id === 'grok-api'));
+    const ordinaryProviderAvailable = providers.some(provider => providerAvailable(provider) && (provider.id === 'exa' || provider.id === 'firecrawl'));
+    const grokAvailable = providers.some(provider => providerAvailable(provider) && (provider.id === 'grok' || provider.id === 'grok-api'));
     if (!opts.providerId && !grokIntent && grokAvailable && !ordinaryProviderAvailable) {
       throw new WebSearchUnavailableError(['grok'], ['policy:Grok is reserved for explicit X/Twitter searches. Configure Exa or Firecrawl for general web search.']);
     }
     throw new WebSearchUnavailableError(
       providers.map(p => p.id),
-      providers.map(p => p.available() ? 'available (but id filter skipped)' : 'unavailable (check keys/binaries)'),
+      providers.map(p => providerAvailable(p) ? 'available (but id filter skipped)' : 'unavailable (check keys/binaries)'),
     );
   }
 
@@ -167,7 +167,7 @@ export function _resetWebSearchProvidersForTests(includeBuiltins = true): void {
  *  Exposed for parallel fan-out callers (omni_search P10) that don't
  *  want the cascade semantics of `searchWeb()`. */
 export function getAvailableWebSearchProviders(): WebSearchProvider[] {
-  return providers.filter(p => p.available());
+  return providers.filter(p => providerAvailable(p));
 }
 
 /** Research-only provider snapshot. Exa stays out of the general registry/cascade so
@@ -178,13 +178,13 @@ export function getAvailableResearchWebSearchProviders(): WebSearchProvider[] {
   if (available.some(provider => provider.id === 'exa')) return available;
   if (!includeEnvironmentResearchExa) return available;
   const exa = buildExaWebSearchProvider();
-  return exa.available() ? [...available, exa] : available;
+  return providerAvailable(exa) ? [...available, exa] : available;
 }
 
 
 /** Registered provider ids that only an async typed-store check can confirm (sync `available()` says no). */
 export function webSearchProvidersPendingAsyncReadiness(): string[] {
-  return providers.filter(p => p.availableAsync && !p.available()).map(p => p.id);
+  return providers.filter(p => p.availableAsync && !providerAvailable(p)).map(p => p.id);
 }
 
 /** Research preflight resolves typed stores before deciding which services can run. */

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/PHONE-KEY-IS-THE-OWNER": {
+      "expect": "green",
+      "reason": "A phone that claimed its key at the gate chats as the owner: five everyday commands, no question. The same key from another device or without the gate is refused.",
+      "greenSince": "2026-12-29"
+    }
+  }
+}

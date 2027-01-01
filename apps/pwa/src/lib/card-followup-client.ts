@@ -67,6 +67,7 @@ export function isCardRequest(text: string, attachments: readonly AttachmentMeta
     return { ok: false };
   }
   const trimmed = text.trim();
+  if (!trimmed && /^hand-(?:drawing|marks)(?:-\d+)?\.png$/u.test(attachments[0].filename)) return { ok: false }; // drawn by the person, never a business card
   if (!trimmed) return { ok: true, attachmentId: attachments[0].id };
   const words = trimmed.replace(/메일\s*초안/g, '메일초안').split(/[\s,]+/).filter(Boolean);
   if (!words.length || words.some((word) => !/^(?:명함|전략|메일초안|crm)$/i.test(word))) return { ok: false };

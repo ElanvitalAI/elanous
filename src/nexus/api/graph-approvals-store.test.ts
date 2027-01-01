@@ -52,7 +52,7 @@ test('only new and changed files are read, by the same walker and after a restar
 test('a first walk starts from what `graph runs` indexed; a wrong line of an index hides nothing', async () => {
   const root = world(), dir = join(root, 'graph-runs', '.list-index');
   mkdirSync(dir);
-  const row = (file: string, off = 0) => { const s = statSync(join(root, 'graph-runs', 'one', file)); return { file, ino: s.ino, size: s.size + off, mtime: s.mtimeMs, row: {} }; };
+  const row = (file: string, off = 0) => { const s = statSync(join(root, 'graph-runs', 'one', file)); return { file, ino: s.ino, size: s.size + off, mtime: s.mtimeMs, row: { status: 'done' } }; };
   writeFileSync(join(dir, 'one'), JSON.stringify({ digest: '', payload: JSON.stringify({ rows: [...Array.from({ length: 20 }, (_, i) => row(`r${i}.json`)), row('waits.json', 1)] }) }));
   const scan = await createApprovalScanner(root).scan();
   expect([scan.read, ids(scan)]).toEqual([21, ['one/waits']]); // 20 of «two» and the one that waits

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "design/ELAN-ASK-RUN-26399640-7540-43BD-B03B-1CBAAD280848-2-REST-OPEN": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The actual editor inserts and stretches a grouped class and places and draws all six UML arrows through gestures."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63794-PROOF": {
+      "expect": "green",
+      "reason": "The OTP scene runs with a bounded test timeout and preserves failed subprocess status.",
+      "greenSince": "GOAL-LAND-REPAIR-63794-PROOF"
+    }
+  }
+}

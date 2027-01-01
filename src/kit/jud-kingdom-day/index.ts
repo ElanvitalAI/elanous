@@ -19,7 +19,7 @@ import { addHold, liftHold, readHolds } from '../../hold-ledger/hold-ledger.js';
 import { loadJudgeStandards } from '../judge-standards/index.js';
 import type { SimSummaryIn } from '../requirement-judge/sim-evidence.js';
 import { judgeRequestWaits, readReviewLoopState, type ReviewResultView } from '../review-loop/index.js';
-import { authorFamilies, decideReviewer, loadReviewMixPolicy, type Reviewer } from '../review-mix/index.js';
+import { decideReviewer, loadReviewMixPolicy, type Reviewer } from '../review-mix/index.js';
 import { projectReviewLedger, requestReview } from '../stage-ledger/review.js';
 import { liveReviewIo, readLandReviewLive } from '../stage-ledger/review-live.js';
 import { loadCard } from '../../loop-agent/card.js';
@@ -473,9 +473,11 @@ export async function runJudKingdomDay(options: JudKingdomDayOptions): Promise<J
         return null;
       },
       simSummaries: () => simSummaryStore,
+      // The synthetic PRs contain the checked-out scene sources at their synthetic heads.
       simSourceAt: (head, path, pr) => {
-        if (!e4Specs.some(e => e.pr === pr) || head !== syntheticHead(pr)) return null;
-        try { return readFileSync(join(import.meta.dir, '../../../', path), 'utf8'); } catch { return null; }
+        if (!e4Specs.some(e => e.pr === pr && syntheticHead(pr) === head)
+          || !/^src\/ux-sim\/sim-world\/[a-z0-9-]+\/[A-Za-z0-9._-]+\.ts$/u.test(path)) return null;
+        try { return readFileSync(join(import.meta.dir, '../../..', path), 'utf8'); } catch { return null; }
       },
       runSimScene(_world, scene, pr, h) {
         const e4Cell = e4Specs.find((e) => e.pr === pr)?.id ?? `PR-${pr}`;
@@ -532,13 +534,8 @@ export async function runJudKingdomDay(options: JudKingdomDayOptions): Promise<J
   const policy = loadReviewMixPolicy();
   const startedReviews: Array<{ pr: number; reviewer: Reviewer; scope: string | null; author: string; at: number }> = [];
   const runReviewLoopTicks = async (phase: JudKingdomLedgerRow['phase']): Promise<void> => {
-    const authorSrc: Record<number, { branch: string; commits: string }> = {};
     const outcome: Record<number, ReviewResultView> = {};
     for (const s of secSpecs) {
-      authorSrc[s.pr] =
-        s.authorFamily === 'claude'
-          ? { branch: `hand-7/sec-${s.pr}`, commits: 'fix(shell): dispatch\n\nCo-Authored-By: Claude Opus <noreply@anthropic.com>' }
-          : { branch: `hand-agy-1/sec-${s.pr}`, commits: 'feat(shell): dispatch log' };
       outcome[s.pr] = s.hasDefect
         ? { verdict: 'FAIL', reviewer: '', security: [SEC_FINDING], mustFix: [SEC_FINDING], shouldFix: [] }
         : { verdict: 'PASS', reviewer: '', security: [], mustFix: [], shouldFix: [] };
@@ -550,7 +547,10 @@ export async function runJudKingdomDay(options: JudKingdomDayOptions): Promise<J
         const r = io.store.read();
         return r.ok ? judgeRequestWaits(projectReviewLedger(r.rows)) : [];
       },
-      authorFamilies: (pr) => authorFamilies(authorSrc[pr] ?? { branch: '', commits: '' }, policy),
+      authorFamilies: (pr) => {
+        const spec = secSpecs.find(s => s.pr === pr);
+        return spec ? [spec.authorFamily] : null;
+      },
       decide: (pr, fams) =>
         decideReviewer({
           pr,

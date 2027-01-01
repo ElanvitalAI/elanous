@@ -2,7 +2,7 @@
 // (PWA /setup/done «Obsidian 볼트·스킬 폴더» → config obsidian.vault · resolveObsidianRoot). Two read-only tools:
 // NotesSearch (which notes match) and NotesRead (one note's text). Both are rooted at that folder — never the daemon's
 // cwd — and nothing outside it is reachable (path-guard resolveSafe: `..`, absolute paths elsewhere, symlinks out, and the
-// credential deny-list). They write nothing.
+// credential deny-list). They write nothing. NoteKeep adds one new note to 갈무리 (Saved), which every member has without a folder.
 import { readFileSync, statSync } from 'node:fs';
 import type { LLMToolSpec } from '../../llm/tool-spec.js';
 import { resolveObsidianRoot } from '../../acp/fs-roots.js';
@@ -35,7 +35,7 @@ export function buildNotesReadTool(): LLMToolSpec {
   };
 }
 
-const unavailable = (): ToolSafetyError => new ToolSafetyError('unavailable', 'no notes folder is set — the member chooses it in setup («Obsidian 볼트·스킬 폴더»)');
+const unavailable = (): ToolSafetyError => new ToolSafetyError('unavailable', 'no notes folder is set — the member chooses it in setup («Obsidian 볼트·스킬 폴더»). To write a note down, call NoteKeep: it goes to 갈무리 (Saved) and needs no folder');
 
 export async function dispatchNotesSearch(args: { query?: unknown; limit?: unknown }, notesRoot: () => NotesRoot = defaultRoot): Promise<unknown> {
   const { available, root } = notesRoot();
@@ -55,4 +55,30 @@ export function dispatchNotesRead(args: { path?: unknown }, notesRoot: () => Not
   const buffer = readFileSync(safe);
   const truncated = buffer.length > NOTES_READ_MAX_BYTES;
   return { path: args.path, content: buffer.subarray(0, NOTES_READ_MAX_BYTES).toString('utf8'), size: stat.size, truncated };
+}
+
+/** The person's own list of kept things on this computer: a note goes in, nothing there is changed or deleted, and nothing leaves. */
+export function buildNoteKeepTool(): LLMToolSpec {
+  return {
+    name: 'NoteKeep',
+    description: 'Write down one note for the person (a summary, a comparison, a list) in 갈무리 (Saved), their own list in this app. Use it when '
+      + 'they ask to note, write down or keep something and name no file or folder. It adds a new note and never changes another. Tell them it is in 갈무리.',
+    parameters: { type: 'object', properties: { title: { type: 'string', description: 'a short title in the person\'s language' },
+      text: { type: 'string', description: 'the note in Markdown; put the address of a source under it' } }, required: ['title', 'text'] },
+  };
+}
+
+export async function dispatchNoteKeep(args: { title?: unknown; text?: unknown }, root: string): Promise<{ output: string; kept?: { id: string; title: string } }> {
+  const word = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
+  const title = word(args.title).replace(/\s+/gu, ' ').slice(0, 200), text = word(args.text);
+  if (!title || !text) return { output: 'Nothing was kept: a note needs a title and text.' };
+  const { savedApi } = await import('../../nexus/api/saved.js');
+  const { SavedRefused } = await import('../../saved/store.js');
+  try {
+    const { thing, again } = (await savedApi(root)).store.save({ title, text, asNote: true });
+    return { output: again ? `The same note was in 갈무리 already: «${thing.title}».` : `Kept in 갈무리 (Saved) as «${thing.title}».`, kept: { id: thing.id, title: thing.title } };
+  } catch (error) {
+    if (error instanceof SavedRefused) return { output: `Nothing was kept (${error.why}).` };
+    throw error;
+  }
 }

@@ -4,7 +4,7 @@ import { deepStrictEqual, equal, match } from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
-  createRecipeStore, recipeId, recipeKey, runWithRecipe, type RecipeDriver,
+  createRecipeStore, plannerFromProvider, recipeId, recipeKey, runWithRecipe, type RecipeDriver, type RecipeRunDeps,
 } from '../../../graph-runner/capability-providers/computer-use-recipe.js';
 import { shootRecipe } from '../../../rtcu/recipe-shoot.js';
 import type { Shot } from '../../../kit/atelier-storyboard/shotlist.js';
@@ -45,6 +45,52 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
     deepStrictEqual(performed, ['click 5 5', 'click 5 5']);
     ctx.recorder.event('rtcu.signature.valid-replay', { outcome: second.outcome, modelCalls: second.modelCalls, plans });
 
+    const table = readFileSync(join(dir, 'reaction-bench.md'), 'utf8');
+    equal(table.split('Reaction benchmark').length - 1, 1, 'one reaction table');
+    deepStrictEqual(store.reactions().map(row => [row.attempt, row.path, row.modelCalls]), [[1, 'model', 1], [2, 'recipe', 0]]);
+    match(table, /\| Round \| Path \|/);
+    match(table, /\| 2 \| recipe \|[^\n]*\| 0 \|/);
+    const shadow = await runWithRecipe(request, { ...deps, driver: { ...driver, mode: 'shadow' } });
+    equal(shadow.outcome, 'rejected', 'shadow execution mode is not available');
+    equal(store.reactions().length, 2, 'rejected shadow mode does not record a reaction');
+
+    opened = false;
+    const beforeReplan = performed.length;
+    const changedDriver: RecipeDriver = { ...driver, async observe() {
+      return { app: 'FixtureNotes', title: opened ? 'Opened' : 'Updated', elements: opened ? [] : [
+        { layer: 'ax', role: 'button', name: 'Open', box: { x: 0, y: 0, w: 10, h: 10 } },
+      ] };
+    } };
+    const replanPlanner = plannerFromProvider(async context => {
+      const input = context.input as { mode?: unknown; goal?: unknown } | undefined;
+      equal(context.nodeId, ctx.scenarioId, 'replan preserves the scenario node identity');
+      equal(performed.length, beforeReplan, 'cached step must not run before replan');
+      equal(input?.mode, 'dry-run', 'replanning uses dry-run');
+      match(String(input?.goal), /Updated/);
+      match(String(input?.goal), /screen title differs/);
+      match(String(input?.goal), /click button «Open»/);
+      return { ok: true, outcome: 'done', result: { lines: ['click 5 5'] } };
+    }, { graphId: ctx.scenarioId, runId: 'replan', nodeId: ctx.scenarioId });
+    const replanned = await runWithRecipe(request, { ...deps, driver: changedDriver, planner: replanPlanner });
+    deepStrictEqual([replanned.outcome, replanned.path, replanned.modelCalls, replanned.repair?.action], ['done', 'replan', 1, 'replanned']);
+    equal(performed.length, beforeReplan + 1);
+
+    const screenRecipe = readFileSync(file, 'utf8');
+    const beforeApi = performed.length;
+    const api = await runWithRecipe(request, { ...deps, driver: { ...driver, mode: 'drive' }, windows: {
+      runId: 'promotion', allowedApps: [request.target_app], signal: new AbortController().signal,
+      host: {} as NonNullable<RecipeRunDeps['windows']>['host'],
+      runtime: {} as NonNullable<RecipeRunDeps['windows']>['runtime'],
+      approve: async () => { throw Error('Synthetic promotion unavailable'); },
+    } });
+    deepStrictEqual([api.outcome, api.repair?.action, api.modelCalls], ['failed', 'screen-retained', 0]);
+    equal(performed.length, beforeApi, 'failed promotion does not click');
+    equal(readFileSync(file, 'utf8'), screenRecipe, 'screen recipe retained');
+    const repairRows = readFileSync(join(dir, 'recipe-repairs.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    equal(repairRows.at(-1).reason, 'API replay was not confirmed; signed screen steps retained');
+    equal(repairRows.at(-1).action, 'screen-retained');
+    ctx.recorder.event('rtcu.replan-and-promotion', { replan: replanned.path, promotion: api.repair?.action });
+
     const shot: Shot = {
       id: 'signed-playback', dur_s: 1, camera: { move: 'static', lens: 'normal', framing: 'screen' },
       action: 'Open the fixture note', refs: [], takes: [],
@@ -78,7 +124,8 @@ export const simWorldScenarios: readonly SimWorldScenario[] = [{
         allowedApps: ['FixtureNotes'],
         async observe() { deviceCalls += 1; throw Error('Invalid recipe reached the playback device'); },
         async perform() { deviceCalls += 1; throw Error('Invalid recipe started playback'); },
-      }, ctx.universeRoot, name);
+      }, ctx.universeRoot, name,
+      { requestCell: false });
       deepStrictEqual(playback, { status: 'needs-recipe', modelCalls: 0 });
       equal(deviceCalls, 0);
       ctx.recorder.event('rtcu.signature.rejected-before-playback', {

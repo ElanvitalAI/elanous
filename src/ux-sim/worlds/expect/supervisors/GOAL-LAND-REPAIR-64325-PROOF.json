@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-64325-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30 LAND-REPAIR-64325",
+      "reason": "Document search and the first-document door retain their translations and English text."
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPW-AS-BUILT-FROM-RUNNING": {
+      "expect": "red",
+      "reason": "The inventory writer is not yet connected to an owner refresh entry or publication.",
+      "redReason": "owner refresh is not available"
+    }
+  }
+}

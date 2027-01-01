@@ -1,6 +1,9 @@
 // Union pattern adapter: observations = picks + shard rows + reducer checks;
 // judgment = validated spec/policy/fresh capabilities; recovery = engine retries and named failures.
 import { aggregateParts } from '../elan-organ/aggregate.js';
+import { commonMeasurePrompt, parseCommonMeasure } from './common-measure.js';
+import { reduceMeasured, type MeasuredGroup } from './measured-reduction.js';
+import { dividedPartNames } from './member-name.js';
 import { loadUnionPolicy, type UnionPolicy } from './schema.js';
 import type { Level, UnionSpec } from './types.js';
 import { pickBody, safePath, type BodyManifestRow, type BodyPickPolicy, type BodyPickRow } from '../../worker/body-picker.js';
@@ -10,12 +13,15 @@ import type { ChildResult, SubagentEnvelope } from '../../worker/subagent-scale-
 export interface UnionMapPolicy extends UnionPolicy { verbLevels: Record<string, Level> }
 export const loadUnionMapPolicy = (): UnionMapPolicy => loadUnionPolicy() as UnionMapPolicy;
 
-type Pattern = Extract<UnionSpec['spec']['topology'], { pattern: 'map-reduce' | 'race' | 'vote' }>;
+type Pattern = Extract<UnionSpec['spec']['topology'], { pattern: 'map-reduce' | 'orchestrator-workers' | 'race' | 'vote' }>;
 export interface UnionMapPlan { topology: Pattern; shards: Shard[]; run: ShardRun; policy: MapReducePolicy }
 /** Pure given policies and resolved input. Glob/fromNode resolution belongs to the controller. */
 export function compileUnionMap(spec: UnionSpec, resolved?: { items?: unknown[]; groups?: unknown[] }, policy = loadMapReducePolicy()): UnionMapPlan {
-  const t = spec.spec.topology;
-  if (!('map' in t) || t.pattern === 'orchestrator-workers') throw new Error(`Not a map pattern: ${t.pattern}`);
+  const source = spec.spec.topology;
+  if (!('map' in source) || !['map-reduce', 'orchestrator-workers', 'race', 'vote'].includes(source.pattern))
+    throw new Error(`Not a map pattern: ${source.pattern}`);
+  // `orchestrator-workers` is the Union vocabulary; the shared engine uses its canonical map-reduce plan.
+  const t = source.pattern === 'orchestrator-workers' ? { ...source, pattern: 'map-reduce' as const } : source;
   const p = { ...policy, split: { ...policy.split }, retry: { ...policy.retry, perShard: spec.spec.failure.retry } };
   let shards: Shard[];
   if (t.pattern === 'map-reduce') {
@@ -91,7 +97,7 @@ export function reduceUnionMap(plan: UnionMapPlan, rows: readonly ShardRow[]): U
 
 export interface UnionLaunchPort {
   /** Optional caller-owned placement: receives a declared pool, never a concrete model or host. */
-  launchPool?(pool: string, env: SubagentEnvelope, signal?: AbortSignal): Promise<ChildResult>;
+  launchPool?(pool: string, env: SubagentEnvelope, signal?: AbortSignal, name?: string, lifecycle?: { waiting(): void; started(): void }): Promise<ChildResult>;
   manifest(): readonly BodyManifestRow[];
   policy: BodyPickPolicy;
   ledger(): readonly BodyPickRow[];
@@ -132,8 +138,29 @@ export function pickUnionPoolBody(spec: UnionSpec, poolName: string, manifest: r
 }
 
 /** Existing scheduler owns fan-out, retries and cancellation. This adapter awaits folder cleanup before returning. */
-export async function runUnionMap(spec: UnionSpec, port: UnionLaunchPort, options: { resolved?: { items?: unknown[]; groups?: unknown[] }; signal?: AbortSignal } = {}) {
+export async function executeUnionMap(spec: UnionSpec, port: UnionLaunchPort, options: { resolved?: { items?: unknown[]; groups?: unknown[] }; signal?: AbortSignal } = {}) {
   const plan = compileUnionMap(spec, options.resolved), union = loadUnionMapPolicy();
+  let measuredGroups: MeasuredGroup[] | undefined;
+  if (plan.topology.pattern === 'map-reduce' && plan.topology.map.measure) {
+    if (plan.run.kind !== 'agent' || plan.topology.reduce.strategy === 'merge-patch') throw new Error('Common measure requires agent sorting, not code merge');
+    const taskId = `${spec.metadata.name}:measure#1`;
+    const env: SubagentEnvelope = { taskId, description: 'Choose a common measure', depth: 0, subagentType: 'general', prompt: commonMeasurePrompt(plan.shards) };
+    let answer: ChildResult;
+    try {
+      if (options.signal?.aborted) throw new Error('Common measure cancelled');
+      if (port.launchPool) answer = await port.launchPool(plan.topology.map.body, env, options.signal);
+      else {
+        const pick = pickUnionMapBody(spec, plan, port.manifest(), port.policy, port.ledger(), port.now(), union);
+        port.picked(pick, taskId);
+        answer = await port.launch(pick, env, options.signal);
+      }
+      if (!answer.ok || options.signal?.aborted) throw new Error('Common measure failed');
+      const groups = parseCommonMeasure(answer.output);
+      measuredGroups = JSON.parse(groups) as MeasuredGroup[];
+      plan.run = { ...plan.run, prompt: `${plan.run.prompt}\n\nUse these identical groups, severity rules and examples for every part: ${groups}\nReturn only JSON: {"groups":[{"name":"group name","count":0}],"other":["original answer"]}. Include every named group exactly once, with a nonnegative integer count. Count each matching answer once; preserve any unmatched answer as other with its original words. Do not include other answers in group counts.` };
+    } finally { await port.release(taskId); }
+  }
+  const partNames = dividedPartNames(plan.shards);
   const completed: ShardRow[] = [], pending = new Set<Promise<ChildResult>>(), failedHosts = new Map<string, string[]>();
   let control: Parameters<NonNullable<Parameters<typeof runMapReduceMap>[0]['control']>>[0];
   let winner: UnionReduction | undefined;
@@ -143,7 +170,7 @@ export async function runUnionMap(spec: UnionSpec, port: UnionLaunchPort, option
       let pick: BodyPickRow | undefined;
       try {
         if (signal?.aborted || options.signal?.aborted) return { ok: false, output: '' };
-        if (port.launchPool) return await port.launchPool(plan.topology.map.body, env, signal);
+        if (port.launchPool) return await port.launchPool(plan.topology.map.body, env, signal, partNames.get(shard));
         pick = pickUnionMapBody(spec, plan, port.manifest(), port.policy, port.ledger(), port.now(), union, failedHosts.get(shard));
         port.picked(pick, env.taskId);
         const answer = await port.launch(pick, env, signal);
@@ -172,5 +199,44 @@ export async function runUnionMap(spec: UnionSpec, port: UnionLaunchPort, option
   const map = await runMapReduceMap({ ...plan, description: spec.spec.goal, signal: options.signal,
     ports: { localCeiling: spec.spec.budgets.members, hosts: () => [], runLocal: run, runRemote: (env, _host, _target, signal) => run(env, signal) }, control: c => { control = c; } });
   await Promise.all(pending);
+  if (measuredGroups) {
+    const measured = reduceMeasured(plan.shards, map.rows, measuredGroups);
+    let classified: { text: string; group: string }[] = [];
+    if (measured.other.length && !options.signal?.aborted) {
+      const taskId = `${spec.metadata.name}:classify-other#1`;
+      const env: SubagentEnvelope = { taskId, description: 'Classify unmatched answers', depth: 0, subagentType: 'general', prompt: `Classify each original answer at the end using the groups, or use other if none fits. Return only JSON {"classified":[{"text":"original answer","group":"group name or other"}]}; include each answer exactly once.\nDATA: ${JSON.stringify({ groups: measuredGroups, other: measured.other })}` };
+      try {
+        let answer: ChildResult;
+        if (port.launchPool) answer = await port.launchPool(plan.topology.map.body, env, options.signal);
+        else {
+          const pick = pickUnionMapBody(spec, plan, port.manifest(), port.policy, port.ledger(), port.now(), union);
+          port.picked(pick, taskId);
+          answer = await port.launch(pick, env, options.signal);
+        }
+        if (!answer.ok || options.signal?.aborted) throw new Error('classification failed');
+        const data = JSON.parse(answer.output);
+        const remaining = [...measured.other];
+        if (!Array.isArray(data.classified) || data.classified.length !== remaining.length) throw new Error('invalid classification');
+        for (const item of data.classified) {
+          if (!item || typeof item.text !== 'string' || typeof item.group !== 'string' || (item.group !== 'other' && !measuredGroups.some(g => g.name === item.group))) throw new Error('invalid classification');
+          const index = remaining.indexOf(item.text);
+          if (index < 0) throw new Error('classification changed an answer');
+          remaining.splice(index, 1);
+        }
+        classified = data.classified;
+        // Move newly matched answers into their final group counts; they were already
+        // included in `counted` as other, so the overall total must not change.
+        for (const item of classified) {
+          const group = measured.groups.find(g => g.name === item.group);
+          if (group && group.count !== null) group.count++;
+        }
+      } catch (error) { measured.open.push(`Unmatched answers not classified: ${error instanceof Error ? error.message : 'unknown error'}`); }
+      finally { await port.release(taskId); }
+    }
+    return { map, reduction: { outcome: measured.open.length ? 'needs-human' as const : 'done' as const, output: { ...measured, classified }, owners: [], failed: map.rows.filter(r => !r.ok).map(r => r.shard) }, cancelled: map.cancelled || !!options.signal?.aborted };
+  }
   return { map, reduction: winner ?? reduceUnionMap(plan, map.rows), cancelled: map.cancelled && !winner };
 }
+
+/** Compatibility export for existing consumers. */
+export { executeUnionMap as runUnionMap };

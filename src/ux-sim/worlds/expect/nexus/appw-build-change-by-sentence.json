@@ -1,0 +1,1 @@
+{"schema":1,"entries":{"nexus/APPW-BUILD-CHANGE-BY-SENTENCE":{"expect":"green","greenSince":"2026-12-29","reason":"A sentence in an existing app project creates a preview version, records as-built documents, and preserves live state; ambiguous and unmatched requests refuse to build."}}}

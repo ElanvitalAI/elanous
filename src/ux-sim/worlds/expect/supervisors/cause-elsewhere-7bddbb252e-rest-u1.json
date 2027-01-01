@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/CAUSE-ELSEWHERE-7BDDBB252E-REST-U1": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "graphs/policies/computer-use.yaml defines live_pictures.freshness_max_age_ms and LivePictures/handleLivePictures enforce it.",
+      "productFiles": [
+        "graphs/policies/computer-use.yaml"
+      ]
+    }
+  }
+}

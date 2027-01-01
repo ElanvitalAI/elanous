@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-2E8025E470B4F0B47F4A-2220-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30",
+      "reason": "A failed pinned recovery is retried, placed, and harvested with an open PR."
+    }
+  }
+}

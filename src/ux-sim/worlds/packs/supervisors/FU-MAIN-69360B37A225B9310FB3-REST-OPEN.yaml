@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: FU-MAIN-69360B37A225B9310FB3-REST-OPEN
+    module: src/ux-sim/sim-world/supervisors/FU-MAIN-69360B37A225B9310FB3-REST-OPEN.ts

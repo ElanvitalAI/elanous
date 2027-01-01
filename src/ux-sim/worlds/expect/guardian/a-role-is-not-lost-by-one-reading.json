@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "guardian/A-ROLE-IS-NOT-LOST-BY-ONE-READING": {
+      "expect": "green",
+      "reason": "One high load reading takes no role; a role taken for lasting load is back within the hour.",
+      "greenSince": "2026-12-31"
+    }
+  }
+}

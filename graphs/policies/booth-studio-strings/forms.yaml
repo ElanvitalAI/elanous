@@ -12,6 +12,10 @@ locales:
     forms.changed: Booth form changed.
     forms.removed: 'This form has no such side: {panels}. Its picture comes back with the form that has it.'
     forms.invalid: That booth form is not available.
+    forms.counterTake: Take the counter out
+    forms.counterPut: Put the counter back
+    forms.counterOut: The counter is out. Its picture stays for when you put it back.
+    forms.counterBack: The counter is back.
   ko:
     forms.title: 부스 형태
     forms.row: 일자형
@@ -25,3 +29,7 @@ locales:
     forms.changed: 부스 형태를 바꿨습니다.
     forms.removed: '이 형태에는 없는 면: {panels}. 그 면이 있는 형태로 돌아가면 사진도 돌아옵니다.'
     forms.invalid: 사용할 수 없는 부스 형태입니다.
+    forms.counterTake: 카운터 빼기
+    forms.counterPut: 카운터 놓기
+    forms.counterOut: 카운터를 뺐습니다. 붙인 그림은 다시 놓을 때 돌아옵니다.
+    forms.counterBack: 카운터를 다시 놓았습니다.

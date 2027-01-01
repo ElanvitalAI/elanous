@@ -215,7 +215,7 @@ test('scheduled missing run meets the real trigger at cut plus ten minutes, but 
 });
 
 test('실제 릴리스 그래프는 컷 사건과 스케줄러 tick을 모두 선언한다', () => {
-  const graph = yaml(readFileSync(join(import.meta.dir, '../../graphs/release/release-loop.yaml'), 'utf8')) as {
+  const graph = readGraphFile(join(import.meta.dir, '../../graphs/release/release-loop.yaml')) as {
     loop: { trigger: { events: string[] } } };
   expect(graph.loop.trigger.events).toContain('release.cut.due');
   expect(graphScheduleEntries(graph)).toMatchObject([{

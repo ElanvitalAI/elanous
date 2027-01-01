@@ -1,0 +1,4 @@
+schema: 1
+world: supervisors
+scenarios:
+  - { id: EVERY-CELL-SAYS-WHO-MADE-IT, module: src/ux-sim/sim-world/supervisors/EVERY-CELL-SAYS-WHO-MADE-IT.ts }

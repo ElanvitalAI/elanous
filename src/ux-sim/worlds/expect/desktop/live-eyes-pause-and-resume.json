@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-PAUSE-AND-RESUME": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "The sender-boundary scene checks pause, an in-flight capture, an active voice session and explicit resume."
+    }
+  }
+}

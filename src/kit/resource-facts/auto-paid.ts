@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { debug } from '../../debug/log.js';
 
 export const AUTO_PAID_DIR = 'resource-facts/auto-paid';
-export interface AutoPaidTurn { readonly at: string; readonly provider: string; readonly run: string; readonly usd: number | null }
+export interface AutoPaidTurn { readonly at: string; readonly provider: string; readonly run: string; readonly usd: number | null; readonly from?: string; readonly model?: string | null }
 export interface AutoPaidDay { readonly usd: number; readonly turns: number; readonly unpriced: number; readonly first: string; readonly last: string; readonly runs: Record<string, number>; readonly providers: Record<string, number> }
 
 const stateRoot = (): string => (require('../../autopilot/state-paths.js') as typeof import('../../autopilot/state-paths.js')).elanousStateRoot();

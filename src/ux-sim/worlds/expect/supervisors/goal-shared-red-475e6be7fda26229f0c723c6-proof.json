@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-SHARED-RED-475E6BE7FDA26229F0C723C6-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-30 SHARED-RED-475E6BE7FDA26229F0C723C6",
+      "reason": "The Windows office scene typechecks against the required NODE_ENV contract and its real restart proof succeeds."
+    }
+  }
+}

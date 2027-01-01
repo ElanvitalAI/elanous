@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "nexus/APPS-ALARM-PHONE-REST-C1": {
+      "expect": "green",
+      "greenSince": "2027-01-01",
+      "reason": "One stopped app rings once; a second failure inside the period only raises the count."
+    }
+  }
+}

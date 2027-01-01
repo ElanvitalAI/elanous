@@ -43,8 +43,7 @@ export function scene(root: string, flapDuringProbe = false) {
       const ms = Date.now();
       return { status: 0, startMs: ms, endMs: ms, stderr: '', stdout: [
         'os=Linux', 'arch=aarch64', 'bun=1.3.4', 'node=v26.0.0', 'git=git version 2.43.0', 'tailnet=ok',
-        'repo=/srv/w/r', 'modules=/srv/w/r', 'native=ok', 'pty_spawn=ok', 'gate_runtime=ok', 'gate_mirror=ok',
-        'disk_free_kb=209715200', 'mem_total_kb=33554432',
+        'repo=/srv/w/r', 'modules=/srv/w/r', 'native=ok', 'pty_spawn=ok', 'gate_runtime=ok', 'gate_mirror=ok', 'disk_free_kb=209715200', 'root_free_kb=209715200', 'mem_total_kb=33554432',
         'gate_mirror_main=' + 'a'.repeat(40), 'gate_mirror_main_epoch=' + Math.round(ms / 1000), 'gate_mirror_now=' + Math.round(ms / 1000),
         'epoch=' + Math.round(ms / 1000), 'head_epoch=' + Math.round(ms / 1000),
       ].join('\n') };

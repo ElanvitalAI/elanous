@@ -94,7 +94,7 @@ function toLlmMessage(msg: SerializedMessage): LLMMessage | null {
     return null;
   }
   if (typeof msg.content !== 'string') return null;
-  return { role: msg.role, content: msg.content };
+  return { role: msg.role, content: msg.content, ...(msg.botTurnOwner !== undefined ? { botTurnOwner: msg.botTurnOwner } : {}) };
 }
 
 /** Probe the daemon's /v1/health endpoint. Resolves true if the

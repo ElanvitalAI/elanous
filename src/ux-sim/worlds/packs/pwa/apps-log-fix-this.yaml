@@ -1,0 +1,5 @@
+schema: 1
+world: pwa
+scenarios:
+  - id: APPS-LOG-FIX-THIS
+    module: src/ux-sim/sim-world/pwa/apps-log-fix-this.ts

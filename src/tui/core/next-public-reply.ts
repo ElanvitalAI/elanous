@@ -11,7 +11,8 @@ export function projectUserReplyStatus(status: string): string {
 
 export function streamReplyProgress(_turnId: string): string { return '응답을 준비하고 있습니다.'; }
 /** Only known, actionable auth failures may pass through the public failure projection. */
-export function projectKnownAuthFailure(kind?: NextTuiAuthFailureKind): string | null {
+export function projectKnownAuthFailure(kind?: NextTuiAuthFailureKind, said?: string): string | null {
+  if (kind === 'codex-headquarters-unconfirmed' && said?.trim()) return clean(said).trim();   // our own sentence, with its reason
   return kind ? NEXT_TUI_AUTH_FAILURE_TEXT[kind] ?? null : null;
 }
 export function streamReplyFailure(_turnId: string): string { return '요청을 처리하지 못했습니다.'; }
@@ -32,7 +33,7 @@ export function turnReplyFailureMessage(
   if (!failed) return null;
   // CODEX-OWNER-SELF-REFRESH — the owner failure carries `name:reason` codes (built from a fixed enum); keep them.
   if (authFailureKind === 'codex-owner-auth-failed' && error && nextTuiAuthFailureKindOf(error) === 'codex-owner-auth-failed') return error.trim();
-  const known = projectKnownAuthFailure(authFailureKind);
+  const known = projectKnownAuthFailure(authFailureKind, error);
   if (known) return known;
   // Class of cause only (never the raw error text): provider failure vs cut stream vs timeout, etc.
   const cause = classifyTurnFailure(error);

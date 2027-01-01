@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-54152-PROOF": {
+      "expect": "green",
+      "reason": "The installed update command names the desktop app menu, while release and checkout dry runs retain their routes.",
+      "greenSince": "2026-12-28"
+    }
+  }
+}

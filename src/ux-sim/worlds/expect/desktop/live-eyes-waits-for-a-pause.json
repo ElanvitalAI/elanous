@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "desktop/LIVE-EYES-WAITS-FOR-A-PAUSE": {
+      "expect": "green",
+      "reason": "Completed results stay on separate cards and three pending notices become one after both sides are quiet.",
+      "greenSince": "2026-12-30"
+    }
+  }
+}

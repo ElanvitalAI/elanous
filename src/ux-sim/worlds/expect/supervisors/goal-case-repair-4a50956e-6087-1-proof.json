@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/REBUILD-PR-61023-PROOF": {
+      "expect": "green",
+      "reason": "Capacity waits take the room request and host recheck without losing diagnostics.",
+      "greenSince": "2026-12-23"
+    }
+  }
+}

@@ -100,6 +100,7 @@ export const simWorldScenarios: readonly SimWorldScenario[] = cases.map(([id, ti
           const row = jobs.admin('result', { id: key }) as SpotResult;
           return missing ? { ...row, expired: true } : row;
         },
+        cancel() {},
         download() { throw Error('Browser jobs cannot download a bundle'); },
       };
       async function cli(verb: string, args: object, local = false) {

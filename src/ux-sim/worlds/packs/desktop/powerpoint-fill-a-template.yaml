@@ -1,0 +1,5 @@
+schema: 1
+world: desktop
+scenarios:
+  - id: POWERPOINT-FILL-A-TEMPLATE
+    module: src/ux-sim/sim-world/desktop/powerpoint-fill-a-template.ts

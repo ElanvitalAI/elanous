@@ -1,4 +1,6 @@
 import { startTailnetAccess } from './tailnet-auth.js';
+import { trialDoor } from '../../notices/trial-door.js';
+import { registerRequestDevice } from './request-device.js';
 import { afterEach, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -156,7 +158,7 @@ test('HQ-MENU: only the owner of a federation PC is «headquarters», and only t
   ledger.decide(second.id, 'a', human);
   const past = (await (await ask('decided', { ownerProof: () => true, federation: true })).json() as { decisions: Array<{ id: string; choice: string; decidedBy: string }> }).decisions;
   expect(past.map(row => row.id)).toEqual([second.id, first.id]);
-  expect(past[1]).toMatchObject({ choice: '대기', decidedBy: 'human' });
+  expect(past[1]).toMatchObject({ choice: '대기', decidedBy: 'human', via: 'pwa' });
 });
 
 test('S longer than 200 characters is not cut in SCQA while legacy situation remains capped', async () => {
@@ -174,6 +176,68 @@ test('list carries consequences and irreversible flag from the ledger card rule'
   const body = await response?.json() as { decisions: Array<{ id: string; irreversible: boolean; options: Array<{ consequence: string }> }> };
   expect(body.decisions.find(item => item.id === first.id)).toMatchObject({ irreversible: true, options: [{ consequence: '진행한다' }, { consequence: '대기한다' }] });
   expect(body.decisions.find(item => item.id === second.id)?.irreversible).toBe(false);
+});
+
+test('owner decision is listed once with the known device and without inventing an outcome', async () => {
+  const { ledger, second } = fixture();
+  const root = mkdtempSync(join(tmpdir(), 'decision-notice-history-'));
+  roots.push(root);
+  const trial = trialDoor(root);
+  try {
+    const req = new Request(`http://nexus.test/v1/decisions/${second.id}/decide`, post('b', 'private note'));
+    registerRequestDevice(req, 'Duo');
+    const opts = { metaApi: { bearerToken: 'owner-token', noAuth: false }, decisions: { ledger, ownerProof: () => true } } as unknown as NexusHttpServerOpts;
+    const response = await routeRequest(req, opts, {} as never, null, createDevProxyRuntimeRef());
+    expect(response?.status).toBe(200);
+    expect(trial.door.ledger.keptAnswers(Date.now())).toMatchObject([
+      { title: '둘째 결정', answer: 'b', device: 'Duo', fingerprint: null, outcome: null },
+    ]);
+    expect(JSON.stringify(trial.door.ledger.keptAnswers(Date.now()))).not.toContain('private note');
+    expect((await dispatch(ledger, `/v1/decisions/${second.id}/decide`, post('b')))?.status).toBe(409);
+    expect(trial.door.ledger.keptAnswers(Date.now())).toHaveLength(1);
+  } finally { trial.close(); }
+});
+
+test('an owner decision keeps both authenticated device identity and notice history', async () => {
+  const { ledger, second } = fixture();
+  const root = mkdtempSync(join(tmpdir(), 'decision-both-histories-'));
+  roots.push(root);
+  const trial = trialDoor(root);
+  try {
+    const req = new Request(`http://nexus.test/v1/decisions/${second.id}/decide`, post('b'));
+    registerRequestDevice(req, 'Duo');
+    const response = await handleDecisions(req, { ledger, authorize: () => true, ownerProof: () => true, authenticatedDeviceId: 'trusted-device' });
+    expect(response.status).toBe(200);
+    expect(ledger.show(second.id).decidedBy).toMatchObject({ kind: 'human', deviceId: 'trusted-device' });
+    expect(trial.door.ledger.keptAnswers(Date.now())).toMatchObject([
+      { title: '둘째 결정', answer: 'b', device: 'Duo', fingerprint: null, outcome: null },
+    ]);
+    const again = await handleDecisions(new Request(`http://nexus.test/v1/decisions/${second.id}/decide`, post('b')), { ledger, authorize: () => true, ownerProof: () => true, authenticatedDeviceId: 'trusted-device' });
+    expect(again.status).toBe(409);
+    expect(trial.door.ledger.keptAnswers(Date.now())).toHaveLength(1);
+  } finally { trial.close(); }
+});
+
+test('a gate-identified device is retained in owner history and late notices', async () => {
+  const { ledger, second } = fixture();
+  const root = mkdtempSync(join(tmpdir(), 'decision-gate-device-'));
+  roots.push(root);
+  const trial = trialDoor(root);
+  try {
+    const key = `decision-${second.id}`;
+    trial.door.happened({ key, kind: 'decision', place: 'headquarters', url: '/', name: 'Choice' });
+    const decide = (device: string) => {
+      const req = new Request(`http://nexus.test/v1/decisions/${second.id}/decide`, post('b'));
+      registerRequestDevice(req, device);
+      return handleDecisions(req, { ledger, authorize: () => true, ownerProof: () => true });
+    };
+    expect((await decide('phone-a')).status).toBe(200);
+    expect(ledger.show(second.id).decidedBy).toMatchObject({ kind: 'human', deviceId: 'phone-a' });
+    expect(trial.door.ledger.get(key)).toMatchObject({ over_why: 'answered', answered_device: 'phone-a' });
+    expect((await decide('phone-b')).status).toBe(409);
+    expect(trial.door.ledger.get(key)).toMatchObject({ answered_device: 'phone-a', late_device: 'phone-b' });
+    expect(trial.door.ledger.keptAnswers(Date.now())).toHaveLength(1);
+  } finally { trial.close(); }
 });
 
 test('POST decides in the real temporary ledger as human; missing, closed and invalid choices map to 404/409/400', async () => {
@@ -261,6 +325,17 @@ test('release-proof policy pack: the shipped pwa_confirm values parse; a malform
   expect(() => parseReleaseProofPolicy('version: 2\npwa_confirm:\n  ttl_ms: 1\n  max_pending: 1\n')).toThrow('release-proof policy: version must be 1');
 });
 
+test('the list says which choice is the refusal, and says nothing when the card does not', async () => {
+  const { ledger, first } = fixture();
+  const named = ledger.raise({ title: 'Which hall?', category: 'scope', scqa: { s: 'situation', c: 'problem' }, options: [{ key: 'a', label: 'Small', consequence: 'cheap' }, { key: 'b', label: 'None', consequence: 'nothing', refuses: true }],
+    recommendation: { skipped: true, reason: 'none' }, raisedBy: { agent: 'test' } });
+  const response = await handleDecisions(new Request('http://nexus.test/v1/decisions?status=open'), { ledger, authorize: () => true });
+  const { decisions } = await response.json() as { decisions: Array<{ id: string; options: Array<{ refuses?: boolean }> }> };
+  const said = (id: string) => decisions.find(row => row.id === id)?.options.map(option => 'refuses' in option);
+  expect(said(named.id)).toEqual([false, true]);
+  expect(said(first.id)).toEqual([false, false]);
+});
+
 test('an organ card about its own trouble, kept from before the update, is not listed on a PC without a federation; its question about the result is', async () => {
   const { ledger } = fixture();
   const raise = (title: string, refs: string[]) => ledger.raise({ title, category: 'scope', scqa: { s: 'situation', c: 'problem' },
@@ -278,4 +353,29 @@ test('an organ card about its own trouble, kept from before the update, is not l
   expect(customer).not.toContain('the world refuses a part');
   expect(customer).not.toContain('a unit keeps failing');
   expect(headquarters).toEqual(expect.arrayContaining(['the world refuses a part', 'a unit keeps failing', 'Is this page good?']));
+});
+
+test('a phone page cannot choose a destructive consequence hidden behind a neutral label', async () => {
+  const { ledger } = fixture();
+  const entry = ledger.raise({ title: 'Choose an action', category: 'other', scqa: { s: 'A choice', c: 'A decision is needed' },
+    options: [{ key: 'a', label: 'Continue', consequence: 'Delete the files' }, { key: 'b', label: 'Cancel', consequence: 'Do nothing', refuses: true }],
+    recommendation: { skipped: true, reason: 'Owner decides' }, raisedBy: { agent: 'UX' } });
+  const send = (choice: string) => dispatch(ledger, `/v1/decisions/${entry.id}/decide`, { method: 'POST',
+    headers: { ...auth, 'content-type': 'application/json', 'user-agent': 'Mozilla/5.0 (iPhone) Mobile' }, body: JSON.stringify({ choice }) });
+  const refused = (await send('a'))!;
+  expect([refused.status, (await refused.json() as { error: string }).error]).toEqual([403, 'finger-needed']);
+  expect(ledger.list({ status: 'open' }).some(one => one.id === entry.id)).toBe(true);
+  expect((await send('b'))!.status).toBe(200);
+});
+
+test('a page on a phone cannot decide what cannot be taken back; it can decide the rest, and a computer can decide both', async () => {
+  const { ledger, first, second } = fixture();
+  const from = (agent: string, choice: string, on?: string) => ({ method: 'POST', headers: { ...auth, 'content-type': 'application/json', 'user-agent': agent }, body: JSON.stringify({ choice, ...(on ? { on } : {}) }) });
+  const phone = 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_2 like Mac OS X) Mobile/15E148', computer = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15';
+  const refused = (await dispatch(ledger, `/v1/decisions/${first.id}/decide`, from(phone, 'a')))!;
+  expect([refused.status, (await refused.json() as { error: string }).error]).toEqual([403, 'finger-needed-both-ways']); // this card does not say which choice is the no
+  expect((await dispatch(ledger, `/v1/decisions/${first.id}/decide`, from(computer, 'a', 'phone')))!.status).toBe(403); // a tablet that calls itself a computer
+  expect((await dispatch(ledger, `/v1/decisions/${first.id}/decide`, from(computer, 'a')))!.status).toBe(428); // the second press, as before
+  expect(ledger.list({ status: 'open' }).map((one) => one.id)).toContain(first.id);
+  expect((await dispatch(ledger, `/v1/decisions/${second.id}/decide`, from(phone, 'b')))!.status).toBe(200);
 });

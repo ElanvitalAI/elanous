@@ -12,6 +12,8 @@ import {
   holderMetaPath, holderSocketPath, loadHolderMeta, spawnHolderDetached, startHolder, type HolderMessage,
 } from './holder.js';
 
+// source: #39291 — leave room for Unix socket paths in a long test temporary directory.
+const SOCKET_SAFE_TMP = tmpdir().length > 40 ? '/tmp' : tmpdir();
 const cleanups: (() => Promise<void> | void)[] = [];
 const ownerTokenBefore = process.env.ELANOUS_ELS_OWNER_TOKEN;   // saved once; the afterEach below restores process.env
 afterEach(async () => {
@@ -112,7 +114,7 @@ async function untilSnapshot(client: { send(value: object): void; next(match: (m
 
 // ① 홀더가 pane PTY 를 소유한다: 소켓 0700 · meta 원장 · ping/snapshot · input/resize 전부 홀더 소켓으로 산다.
 test('holder: owns the pane PTY behind a 0700 socket — meta, ping, snapshot, input and resize all answer', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'els-holder-'));
+  const root = mkdtempSync(join(SOCKET_SAFE_TMP, 'els-holder-'));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const holder = await startHolder({ stateRoot: root, paneId: 'lit-hold-1', cwd: root,
     command: ['/bin/sh', '-c', 'printf "holder-lit-open\\r\\n"; exec cat'], title: 'lit-hold-1',
@@ -152,7 +154,7 @@ test('holder: owns the pane PTY behind a 0700 socket — meta, ping, snapshot, i
 //    거부는 명령 스폰 «이전»에 일어난다(JUD-B M1 #106624): 두 번째 명령이 표지 파일을 만들도록 요청해도
 //    소켓 소유권 확보 실패로 스폰 0 — 표지 파일이 남으면 이 계약이 깨진 것이다.
 test('holder: a second holder for the same live pane is refused without running its command', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'els-holderdup-'));
+  const root = mkdtempSync(join(SOCKET_SAFE_TMP, 'els-holderdup-'));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const holder = await startHolder({ stateRoot: root, paneId: 'lit-hold-2', cwd: root,
     command: ['/bin/sh', '-c', 'exec cat'], title: 'lit-hold-2', cols: LIT_COLS, rows: LIT_ROWS, exitGraceMs: LIT_GRACE_MS });
@@ -175,7 +177,7 @@ test('holder: a second holder for the same live pane is refused without running 
 
 // ③ kill 은 유일한 명시적 종료다: exit 메시지가 마지막 화면을 싣고, 소켓·meta 는 홀더가 스스로 지운다.
 test('holder: kill ends the child with the final screen, then the holder removes its socket and meta', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'els-holderkill-'));
+  const root = mkdtempSync(join(SOCKET_SAFE_TMP, 'els-holderkill-'));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const holder = await startHolder({ stateRoot: root, paneId: 'lit-hold-3', cwd: root,
     command: ['/bin/sh', '-c', 'printf "holder-lit-final\\r\\n"; exec cat'], title: 'lit-hold-3',
@@ -193,11 +195,22 @@ test('holder: kill ends the child with the final screen, then the holder removes
   expect(existsSync(holderMetaPath(root, 'lit-hold-3'))).toBe(false);
 }, LIT_BOOT_MS);
 
+// Exercise the detached path even when the runner cannot provide a login shell or an opt-out.
+function withoutRunnerLoginShell(): void {
+  for (const key of ['SHELL', 'ELANOUS_SKIP_LOGIN_ENV', 'TERM_PROGRAM']) {
+    const previous = process.env[key];
+    delete process.env[key];
+    cleanups.push(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  }
+}
+
 // ④ spawnHolderDetached 로 띄운 홀더 프로세스는 띄운 쪽과 운명을 함께하지 않는다: 소켓으로 홀로 응답하고 홀로 정리된다.
 test('holder: a detached holder process answers on its socket independently of its spawner', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'els-holderdet-'));
+  withoutRunnerLoginShell();
+  const root = mkdtempSync(join(SOCKET_SAFE_TMP, 'els-holderdet-'));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  spawnHolderDetached({ stateRoot: root, paneId: 'lit-detach-4', cwd: root,
+  // The detached holder captures a login shell; CI need not define SHELL.
+  spawnHolderDetached({ stateRoot: root, paneId: 'lit-detach-4', cwd: root, env: { SHELL: '/bin/sh' },
     command: ['/bin/sh', '-c', 'printf "holder-lit-detach\\r\\n"; exec cat'], title: 'lit-detach-4', exitGraceMs: LIT_GRACE_MS });
   const socketPath = holderSocketPath(root, 'lit-detach-4');
   cleanups.push(async () => {
@@ -227,14 +240,16 @@ test('holder: a detached holder process answers on its socket independently of i
 // holder process — startPty rebuilds the child env from the login-shell capture, so a holder that does not hand it over
 // leaves every pane without the credential its build report (and child tabs, self-context) needs. The owner token never goes down.
 test('holder: a detached holder hands the pane its els identity and token, never the server owner token', async () => {
-  const root = mkdtempSync(join(tmpdir().length > 40 ? '/tmp' : tmpdir(), 'els-holderenv-'));
+  withoutRunnerLoginShell();
+  const root = mkdtempSync(join(SOCKET_SAFE_TMP, 'els-holderenv-'));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   process.env.ELANOUS_ELS_OWNER_TOKEN = 'lit-owner-secret';
   const priorCeoToken = process.env.ELANOUS_CEO_TELEGRAM_TOKEN;
   cleanups.push(() => { if (priorCeoToken === undefined) delete process.env.ELANOUS_CEO_TELEGRAM_TOKEN; else process.env.ELANOUS_CEO_TELEGRAM_TOKEN = priorCeoToken; });
   process.env.ELANOUS_CEO_TELEGRAM_TOKEN = 'synthetic-parent-bot-token';
   spawnHolderDetached({ stateRoot: root, paneId: 'lit-env-5', cwd: root, title: 'lit-env-5', exitGraceMs: LIT_GRACE_MS,
-    env: { ELANOUS_ELS_WS: 'lit-ws', ELANOUS_ELS_PANE: 'lit-env-5', ELANOUS_ELS_SOCKET: '/lit/els.sock', ELANOUS_ELS_PANE_TOKEN: 'lit-pane-token' },
+    // Supply a real login shell even when the test runner has no SHELL.
+    env: { SHELL: '/bin/sh', ELANOUS_ELS_WS: 'lit-ws', ELANOUS_ELS_PANE: 'lit-env-5', ELANOUS_ELS_SOCKET: '/lit/els.sock', ELANOUS_ELS_PANE_TOKEN: 'lit-pane-token' },
     command: ['/bin/sh', '-c', 'printf "lit-env:%s:%s:%s:%s:%s:%s\\r\\n" "$ELANOUS_ELS_WS" "$ELANOUS_ELS_PANE" "$ELANOUS_ELS_SOCKET" "$ELANOUS_ELS_PANE_TOKEN" "${ELANOUS_ELS_OWNER_TOKEN:-none}" "${ELANOUS_CEO_TELEGRAM_TOKEN:-none}"; exec cat'] });
   const socketPath = holderSocketPath(root, 'lit-env-5');
   cleanups.push(async () => {

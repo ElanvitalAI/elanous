@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FAIL-STRUCT-F2B4AE3A7D48CEA37370-4165-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-29 #60975",
+      "reason": "Seat decisions record bounded oldest held goal IDs in repair and doctor failure evidence."
+    }
+  }
+}

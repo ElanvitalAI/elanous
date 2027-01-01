@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { SimWorldScenarioContext } from '../types.js';
@@ -14,6 +14,12 @@ test('supervisors/GOAL-SPOT-IMAGE-NODE-PTY-MISSING-PROOF sim scenario passes and
   const universeRoot = mkdtempSync(join(tmpdir(), 'sim-spot-native-'));
   const events: { kind: string; data: unknown }[] = [];
   try {
+    // Real checkouts can have both modules above the synthetic host. They must not mask a missing module inside it.
+    for (const name of ['node-pty', 'bufferutil']) {
+      const dir = join(universeRoot, 'node_modules', name);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'index.js'), 'module.exports = {};\n');
+    }
     const ctx = { world: 'supervisors', scenarioId: 'GOAL-SPOT-IMAGE-NODE-PTY-MISSING-PROOF', seed: 3, engine: 'graph', universeRoot,
       recorder: { event: (kind: string, data: unknown) => { events.push({ kind, data }); } }, random: () => 0.5, device: () => { throw new Error('no device'); } } as unknown as SimWorldScenarioContext;
     const result = await simWorldScenarios[0]!.run(ctx);

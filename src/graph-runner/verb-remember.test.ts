@@ -48,6 +48,45 @@ describe('VERB-REMEMBER: production ta-remember handler + 3-layer GRAPH-MEMORY-S
     expect(result).toEqual({ ok: false, outcome: 'failed', error: 'Remember requires a verified member session and bound memory' });
   });
 
+  test('production remember graph repeatedly refuses a missing member session without a memory binding', async () => {
+    for (const runId of ['no-member-first', 'no-member-second']) {
+      const state = await runGraph(join(process.cwd(), 'graphs/units/verbs/remember.yaml'), {
+        runId,
+        input: { ask: 'must not persist', context: { write: [{ key: 'note', text: 'value' }] }, prior: {} },
+        deps: { root: workDir },
+      });
+      expect(state.status).toBe('failed');
+      expect(state.path).not.toContain('done');
+      expect(JSON.stringify(state.nodes)).toContain('Remember requires a verified member session and bound memory');
+    }
+  });
+
+  test('production remember graph refuses a verified owner without a memory binding', async () => {
+    const state = await runGraph(join(process.cwd(), 'graphs/units/verbs/remember.yaml'), {
+      runId: 'verb-remember-owner-without-memory',
+      verifiedOwnerId: 'member-1',
+      input: { ask: 'must not silently drop a write', context: { write: [{ key: 'note', text: 'value' }] }, prior: {} },
+      deps: { root: workDir },
+    });
+
+    expect(state.status).toBe('failed');
+    expect(state.path).not.toContain('done');
+    expect(JSON.stringify(state.nodes)).toContain('Remember requires a verified member session and bound memory');
+  });
+
+  test('production remember graph refuses a whitespace-only member session', async () => {
+    const state = await runGraph(join(process.cwd(), 'graphs/units/verbs/remember.yaml'), {
+      runId: 'verb-remember-whitespace-owner',
+      verifiedOwnerId: '   ',
+      input: { ask: 'must not persist', context: { write: [{ key: 'blocked', text: 'blocked' }] }, prior: {} },
+      deps: { root: workDir },
+    });
+
+    expect(state.status).toBe('failed');
+    expect(state.path).not.toContain('done');
+    expect(JSON.stringify(state.nodes)).toContain('Remember requires a verified member session');
+  });
+
   test('graphs/units/verbs/remember.yaml runs through production runGraph without custom inProcessHandlers and persists into 3-layer SQLite memory', async () => {
     const binding = createTestBinding(workDir);
     const rememberGraph = join(process.cwd(), 'graphs/units/verbs/remember.yaml');
@@ -146,5 +185,35 @@ describe('VERB-REMEMBER: production ta-remember handler + 3-layer GRAPH-MEMORY-S
     });
     expect(empty.ok).toBe(false);
     expect(empty.outcome).toBe('failed');
+  });
+
+  test('refuses missing or whitespace-only verifiedOwnerId when no bound memory is supplied', async () => {
+    const handler = createTaRememberHandler();
+    for (const verifiedOwnerId of [undefined, '', '   ']) {
+      const res = await handler({
+        graphId: 'verb-remember',
+        runId: 'run-no-owner',
+        nodeId: 'remember',
+        verifiedOwnerId,
+        input: { ask: 'must not persist', context: { write: [{ key: 'k', text: 'v' }] }, prior: {} },
+        outputs: {},
+      });
+      expect(res.ok).toBe(false);
+      expect(res.outcome).toBe('failed');
+      expect(res.error).toContain('Remember requires a verified member session');
+    }
+  });
+
+  test('explicitly fails a verified owner when the host did not bind memory', async () => {
+    const handler = createTaRememberHandler();
+    const result = await handler({
+      graphId: 'verb-remember',
+      runId: 'run-owner-without-binding',
+      nodeId: 'remember',
+      verifiedOwnerId: 'member-1',
+      input: { ask: 'must not persist', context: { write: [{ key: 'blocked', text: 'blocked' }] }, prior: {} },
+      outputs: {},
+    });
+    expect(result).toEqual({ ok: false, outcome: 'failed', error: 'Remember requires a verified member session and bound memory' });
   });
 });

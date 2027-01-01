@@ -1,0 +1,5 @@
+schema: 1
+world: land
+scenarios:
+  - id: PROMISE-KEPT-WIN-RECEIPT-PLAN-BATCH
+    module: src/ux-sim/sim-world/land/promise-kept-win-receipt-plan-batch.ts

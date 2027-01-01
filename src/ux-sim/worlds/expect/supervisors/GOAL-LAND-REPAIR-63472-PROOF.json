@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-LAND-REPAIR-63472-PROOF": {
+      "expect": "green",
+      "greenSince": "LAND-REPAIR-63472",
+      "reason": "The existing scene and both open-row failure diagnostics run together."
+    }
+  }
+}

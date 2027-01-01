@@ -1,0 +1,5 @@
+schema: 1
+world: nexus
+scenarios:
+  - id: APPS-ALARM-PHONE-REST-E1
+    module: src/ux-sim/sim-world/nexus/apps-alarm-phone-rest-e1.ts

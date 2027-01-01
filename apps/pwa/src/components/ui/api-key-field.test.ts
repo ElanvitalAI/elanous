@@ -38,7 +38,7 @@ describe('validateApiKey — default rules', () => {
 
   test('messages are stable for downstream UI', () => {
     expect(validateApiKey('').message).toBe('required');
-    expect(validateApiKey('a').message).toContain('at least 8');
+    expect(validateApiKey('a')).toEqual({ ok: false, message: 'at least {count} characters', values: { count: 8 } });
   });
 });
 
@@ -52,7 +52,8 @@ describe('validateApiKey — prefix rule', () => {
   test('rejects wrong prefix', () => {
     const result = validateApiKey('AIzaSyTestKey1234', { prefix: 'sk-' });
     expect(result.ok).toBe(false);
-    expect(result.message).toContain('sk-');
+    expect(result.message).toBe('must start with "{start}"');
+    expect(result.values).toEqual({ start: 'sk-' });
   });
 
   test('empty prefix string skips the check', () => {

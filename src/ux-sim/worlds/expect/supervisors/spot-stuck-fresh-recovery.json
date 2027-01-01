@@ -1,0 +1,14 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SPOT-STUCK-FRESH-RECOVERY": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Partial evidence: real recovery and earlier relay regressions pass with synthetic relay and lease; their real side effects remain unmeasured.",
+      "productFiles": [
+        "src/res-graphs/machine-recovery.ts",
+        "src/res-graphs/spot-workers.ts"
+      ]
+    }
+  }
+}

@@ -45,4 +45,4 @@ test('contract-intake CLI: dry-run queue file · --apply --max 1 (before → aft
     expect(Object.keys(refused.json.failed)).toEqual(['CLI-LIVE']);
     expect(refused.json.exitCode).toBe(1);
   } finally { rmSync(dir, { recursive: true, force: true }); }
-});
+}, 60_000); // source: #47130 — 3 sequential mode: 'spawn' CLI calls (~3.6s+ startup each) exceed Bun's 5000ms default test timeout

@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/SCENE-AUTHOR-0F59C25A8CADD01CE14613DA-REST-OPEN": {
+      "expect": "red",
+      "reason": "The available summary does not establish the original message or resolve the incident.",
+      "redReason": "Original message boundaries and incident resolution are not established"
+    }
+  }
+}

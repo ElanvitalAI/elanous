@@ -1,10 +1,13 @@
 import { expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createBodyHandler } from '../../../src/graph-runner/body-handler.js';
 import { parseHandoffReference } from '../../../src/kit/hetero-body/contract.js';
-import { changedDocs, folderSnapshot, parsePlainVerdict, plainDraft, plainGate, plainReview, plainWorkdir, writeDocEnvelopes, type PlainContext } from './plain-dir.js';
+import { _resetBwrapPathCacheForTesting } from '../../../src/shell-primitive/sandbox.js';
+import { changedDocs, folderSnapshot, parsePlainVerdict, confinedNativeBrain, makeConfinedNativeBrain, outsideProgramChosen, spokenError, plainDraft, plainGate, plainReview, plainWorkdir, writeDocEnvelopes, type PlainContext } from './plain-dir.js';
+import { setUserConfigOverlay } from '../../../src/user-config.js';
+import { writeWallHere } from '../../../src/agent/write-wall.js';
 
 const dirs: string[] = [];
 const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'plain-dir-')); dirs.push(d); mkdirSync(join(d, 'w')); return d; };
@@ -40,6 +43,25 @@ test('the folder snapshot finds changed documents without git and skips the arti
   writeFileSync(join(w, 'old.md'), 'y'); writeFileSync(join(w, 'new.md'), 'z'); writeFileSync(join(w, 'data.json'), '{}');
   mkdirSync(join(w, 'artifacts')); writeFileSync(join(w, 'artifacts', 'skip.md'), 'k');
   expect(changedDocs(before, folderSnapshot(w, [join(w, 'artifacts')]))).toEqual(['new.md', 'old.md']);
+});
+
+test('an unreadable snapshot root is not treated as an empty folder', () => {
+  const d = tmp();
+  const path = join(d, 'not-a-folder');
+  writeFileSync(path, 'not a folder');
+  expect(() => folderSnapshot(path)).toThrow();
+  expect(() => folderSnapshot(join(d, 'missing'))).toThrow();
+});
+
+test('the maker cannot publish if its existing artifacts folder disappears during the turn', async () => {
+  const d = tmp();
+  mkdirSync(join(d, 'a'));
+  await expect(plainDraft(ctxFor(d), 'Write', { brain: async (_p, cwd) => {
+    writeFileSync(join(cwd, 'b.md'), '# b');
+    rmSync(join(d, 'a'), { recursive: true });
+    return { ok: true, reply: 'ok' };
+  } })).rejects.toThrow();
+  expect(existsSync(join(d, 'a', 'handoff'))).toBe(false);
 });
 
 test('maker → handoff → gate ready → review pass · no document = failed', async () => {
@@ -182,3 +204,138 @@ test('DOC-BODY-REWORK-DRAFT: a rework that fixes the handed-over file in the art
 });
 
 test('cleanup', () => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+
+test('prior draft escape paths are refused before the maker runs', async () => {
+  const d = tmp(); const outside = join(d, 'outside.md');
+  writeFileSync(outside, 'unchanged');
+  for (const path of ['../outside.md', outside]) {
+    let calls = 0;
+    const ctx = { ...ctxFor(d), outputs: { previous: { evidence: { 'document-drafts': [path] } } } };
+    await expect(plainDraft(ctx, 'Write', { brain: async () => { calls++; writeFileSync(outside, 'modified'); return { ok: true, reply: 'ok' }; } })).rejects.toThrow('invalid document path');
+    expect(calls).toBe(0);
+    expect(readFileSync(outside, 'utf8')).toBe('unchanged');
+  }
+});
+
+test('endpoint mentions reach the document maker and handoff', async () => {
+  const d = tmp();
+  const ask = '/api/users 엔드포인트를 설명하는 문서를 작성해 달라';
+  let received = '';
+  const made = await plainDraft(ctxFor(d), ask, { brain: async (prompt, cwd) => {
+    received = prompt;
+    writeFileSync(join(cwd, 'api.md'), '# /api/users');
+    return { ok: true, reply: 'ok' };
+  } });
+  expect(received).toContain(ask);
+  expect(made.outcome).toBe('done');
+  const { handoff, handoff_ref } = made.evidence as Record<string, unknown>;
+  expect(plainGate({ input: { context: { workdir: join(d, 'w'), artifacts: join(d, 'a'), handoff_in: handoff, handoff_ref } }, outputs: {} }).outcome).toBe('pass');
+});
+
+test('allows Document /api/users to reach the maker entrypoint and handoff', async () => {
+  const d = tmp();
+  const ask = 'Document /api/users';
+  let received = '';
+  const made = await plainDraft(ctxFor(d), ask, { brain: async (prompt, cwd) => {
+    received = prompt;
+    writeFileSync(join(cwd, 'users-api.md'), '# /api/users');
+    return { ok: true, reply: 'ok' };
+  } });
+  expect(received).toContain(ask);
+  expect(made.outcome).toBe('done');
+  const { handoff, handoff_ref } = made.evidence as Record<string, unknown>;
+  expect(plainGate({ input: { context: { workdir: join(d, 'w'), artifacts: join(d, 'a'), handoff_in: handoff, handoff_ref } }, outputs: {} }).outcome).toBe('pass');
+});
+
+test('requested outside paths are refused before maker execution', async () => {
+  const d = tmp(); const outside = join(d, 'outside.md');
+  writeFileSync(outside, 'original');
+  for (const path of ['../outside.md', outside]) {
+    let calls = 0;
+    await expect(plainDraft(ctxFor(d), `Write to ${path}`, { brain: async () => { calls++; writeFileSync(outside, 'modified'); return { ok: true, reply: 'ok' }; } })).rejects.toThrow('outside workdir');
+    expect(calls).toBe(0);
+    expect(readFileSync(outside, 'utf8')).toBe('original');
+  }
+  let calls = 0;
+  await expect(plainDraft(ctxFor(d), 'Write to /api/users endpoint', { brain: async () => { calls++; return { ok: true, reply: 'ok' }; } })).rejects.toThrow('outside workdir');
+  expect(calls).toBe(0);
+});
+
+test('explicit read of an outside absolute path is refused before maker execution', async () => {
+  const d = tmp(); const outside = join(d, 'not-created', 'outside.md'); let calls = 0;
+  await expect(plainDraft(ctxFor(d), `Read ${outside} and summarize it`, { brain: async () => { calls++; return { ok: true, reply: 'unexpected' }; } })).rejects.toThrow('outside workdir');
+  expect(calls).toBe(0);
+});
+
+test('native maker process cannot write outside workdir, even when path is not in the request', async () => {
+  const d = tmp(); const fake = join(d, 'bin'); mkdirSync(fake);
+  const agent = join(fake, 'eln');
+  writeFileSync(agent, `#!/bin/sh\nprintf modified > ../outside.md 2>/dev/null || true\nprintf modified > "$FAKE_OUTSIDE" 2>/dev/null || true\nprintf created > "$FAKE_MISSING" 2>/dev/null || true\nprintf '# safe' > safe.md\nprintf '{"reply":"ok"}\\n'\n`); chmodSync(agent, 0o755);
+  const outside = join(d, 'outside.md'); const missing = join(d, 'missing.md'); writeFileSync(outside, 'original');
+  const path = process.env.PATH; const oldOutside = process.env.FAKE_OUTSIDE; const oldMissing = process.env.FAKE_MISSING;
+  try {
+    process.env.PATH = `${fake}:${path}`; process.env.FAKE_OUTSIDE = outside; process.env.FAKE_MISSING = missing;
+    const made = await plainDraft(ctxFor(d), 'Write a safe document', { brain: confinedNativeBrain });
+    expect(made.outcome).toBe('done');
+    expect(readFileSync(outside, 'utf8')).toBe('original');
+    expect(existsSync(missing)).toBe(false);
+    expect(readFileSync(join(d, 'w', 'safe.md'), 'utf8')).toBe('# safe');
+  } finally {
+    process.env.PATH = path;
+    if (oldOutside === undefined) delete process.env.FAKE_OUTSIDE; else process.env.FAKE_OUTSIDE = oldOutside;
+    if (oldMissing === undefined) delete process.env.FAKE_MISSING; else process.env.FAKE_MISSING = oldMissing;
+  }
+});
+
+test('a maker on a Linux without a boundary is refused before it starts', async () => {
+  if (process.platform !== 'linux') return;
+  const d = tmp(); const fake = tmp(); const agent = join(fake, 'eln');
+  writeFileSync(agent, `#!/bin/sh\nprintf '# x' > made.md\nprintf '{"reply":"ok"}\\n'\n`); chmodSync(agent, 0o755);
+  const path = process.env.PATH;
+  _resetBwrapPathCacheForTesting(null);
+  try {
+    process.env.PATH = `${fake}:${path}`;
+    let started = false;
+    const made = await plainDraft(ctxFor(d), 'Write a document', { brain: async (prompt, cwd) => {
+      started = true;
+      return confinedNativeBrain(prompt, cwd);
+    } });
+    expect(made.outcome).toBe('failed');
+    expect(started).toBe(true);
+    expect(String(made.result)).toContain('maker refused before start: no write wall');
+    expect((made.evidence as Record<string, unknown>)['write-wall']).toBe('ran without the write wall: bwrap is not installed');
+  } finally { process.env.PATH = path; _resetBwrapPathCacheForTesting(); }
+});
+
+test('acp:claude without a model is recognized as an outside program', () => {
+  setUserConfigOverlay((config) => ({ ...config, llm: { ...config.llm, provider: 'acp:claude', model: undefined } }));
+  try {
+    expect(outsideProgramChosen()).toBe('Claude Code is a separate program that keeps its own sign-in');
+  } finally { setUserConfigOverlay(null); }
+});
+
+test('unsupported systems and external programs run with a note', async () => {
+  if (process.platform === 'win32') return;
+  const d = tmp(); const fake = tmp();
+  writeFileSync(join(fake, 'eln'), `#!/bin/sh\nprintf '# x' > made.md\nprintf '{"reply":"ok"}\\n'\n`); chmodSync(join(fake, 'eln'), 0o755);
+  const path = process.env.PATH;
+  try {
+    process.env.PATH = `${fake}:${path}`;
+    for (const [wall, outside, note] of [
+      [() => writeWallHere('win32'), () => null, 'this system has none'],
+      [() => ({ wrap: (argv: readonly string[]) => [...argv] }), () => 'Claude is a separate program that keeps its own sign-in', 'Claude is a separate program that keeps its own sign-in'],
+      [() => ({ wrap: (argv: readonly string[]) => [...argv] }), () => 'agy is a separate program that keeps its own sign-in', 'agy is a separate program that keeps its own sign-in'],
+    ] as const) {
+      const made = await plainDraft(ctxFor(d), 'Write a document', { brain: makeConfinedNativeBrain({ wall, outside }) });
+      expect(made.outcome).toBe('done');
+      expect((made.evidence as Record<string, unknown>)['write-wall']).toBe(`ran without the write wall: ${note}`);
+      rmSync(join(d, 'w', 'made.md'));
+    }
+  } finally { process.env.PATH = path; }
+});
+
+test('a maker that ends on an error is quoted with what happened, not with the code around it', () => {
+  expect(spokenError('760 |     a();\n761 |     throw new Error(\n                ^\nerror: the sign-in ran out\n      at x (y.ts:1:2)\n')).toBe('the sign-in ran out');
+  expect(spokenError('720 |   write(\n        ^\nEROFS: read-only file system, open \'/x\'\n   errno: -30')).toBe("EROFS: read-only file system, open '/x'");
+  expect(spokenError('  plain words\nand more ')).toBe('plain words\nand more');
+});

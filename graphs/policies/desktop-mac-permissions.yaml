@@ -4,7 +4,7 @@ settings:
   microphone: x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone
 messages:
   ko:
-    title: '화면 지휘'
+    title: '스카이다이브로 화면 조작'
     trial: '시험판 · 권한 재요청'
     review: '권한 확인'
     close: '닫기'

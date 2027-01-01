@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-24B22CAB85E51CC0C45F-23621-PROOF": {
+      "expect": "green",
+      "reason": "An interrupted native copy with a dependency symlink is cleared before the COW fallback.",
+      "greenSince": "GOAL-FU-RECOVERY-24B22CAB85E51CC0C45F-23621-PROOF"
+    }
+  }
+}

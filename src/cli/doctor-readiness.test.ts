@@ -1,4 +1,9 @@
 import { describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { SimWorldScenarioContext } from '../ux-sim/sim-world/types.js';
+import { simWorldScenarios } from '../ux-sim/sim-world/desktop/doctor-claude-desktop-optional.js';
 import {
   checkReadiness,
   detectSubstrate,
@@ -12,6 +17,16 @@ import {
   type SubstrateSignals,
   servicePathRefs,
 } from './doctor-readiness.js';
+
+test('desktop optional scenario exercises the doctor CLI across platforms', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'doctor-optional-scene-'));
+  try {
+    const ctx = { universeRoot: root, recorder: { event() {} } } as unknown as SimWorldScenarioContext;
+    expect(await simWorldScenarios[0]!.run(ctx)).toEqual({ ok: true });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 const CODE = 'abc123def4567890abc123def4567890abc123de';
 const SAME_SHA = 'abc123def';
@@ -804,9 +819,45 @@ describe('claude-desktop readiness row', () => {
     expect(row).toEqual({
       id: 'claude-desktop',
       status: 'manual',
+      tier: 'optional',
+      guide: 'https://claude.ai/download',
       evidence: 'not installed',
       remedy: 'Install Claude Desktop: winget install Anthropic.Claude (or https://claude.ai/download)',
     });
+  });
+
+  test('darwin and linux absent Claude Desktop row has optional tier and guide while required rows remain unchanged', () => {
+    for (const platform of ['darwin', 'linux'] as const) {
+      const report = checkReadiness({
+        ...healthy,
+        platform,
+        claudeDesktop: {
+          platform,
+          home: '/Users/student',
+          env: { HOME: '/Users/student' },
+          fs: {
+            existsSync: () => false,
+            readFileSync: () => { throw new Error('ENOENT'); },
+            readdirSync: () => [],
+            isDirectory: () => false,
+          },
+          exec: () => ({ status: 1, stdout: '' }),
+        },
+      });
+      const row = report.items.find((entry) => entry.id === 'claude-desktop');
+      expect(row).toEqual({
+        id: 'claude-desktop',
+        status: 'manual',
+        tier: 'optional',
+        guide: 'https://claude.ai/download',
+        evidence: 'not installed',
+        remedy: platform === 'darwin'
+          ? 'Install Claude Desktop: brew install --cask claude (or https://claude.ai/download)'
+          : 'Claude Desktop is supported on Windows and macOS (https://claude.ai/download)',
+      });
+      expect(report.items.find((entry) => entry.id === 'python-env')?.tier).toBeUndefined();
+      expect(report.items.find((entry) => entry.id === 'harness-tools')?.tier).toBeUndefined();
+    }
   });
 
   test('claude-desktop readiness row includes installPath and flags plaintext key on disk as fixable without leaking', () => {

@@ -22,13 +22,34 @@ import { allRuleReads, currentRuleReads, policyDocuments, policySnapshotHash, re
 type Outcome = { pr: number; head: string | null; phase: 'collect' | 'sign'; ms: number; outcome: 'hit' | 'miss' };
 /** A save of the cache takes seconds; a round of the judge at most 24 minutes. A lock older than this belongs to nobody, also when its pid was given to another process. */
 const SAVE_LOCK_STALE_MS = 30 * 60_000;   // not-policy: longer than any round of the judge
-const SAVE_LOCK_TRIES = 8;                // not-policy: about 0.2 s of waiting for a writer that is alive, then this save is left to the next
 const SAVE_LOCK_TRIES_LAST = 400;         // not-policy: the save at the end of a round has no next one in its process: it waits about 10 s for a writer that is alive
 
-export function logFacts(row: Outcome, store: LogStore | null = getDefaultLogStore()) {
+export function writeFacts(event: string, data: object, store: LogStore | null = getDefaultLogStore()): void {
   store?.insertBatch([{ surface: 'judge-butler', rec: {
-    ts: new Date().toISOString(), category: 'judge-butler.pr-facts', event: row.outcome, level: 'info', data: row,
+    ts: new Date().toISOString(), category: 'judge-butler.pr-facts', event, level: 'info', data,
   } }]);
+}
+
+const HITS_EVERY_MS = 10 * 60_000;   // not-policy: a round that is cut by its clock loses at most this much of its count
+
+/** One row for the hits of a round, with their count, written when its process ends: each used to be a row and a transaction of its own (12-29: 61,000 an hour).
+ *  A miss is work, so it keeps its own row. */
+export function roundFacts(write: (event: string, data: object) => void = writeFacts, now: () => number = Date.now): ((row: Outcome) => void) & { end(): void } {
+  let prs = new Set<number>(), count = { collect: 0, sign: 0 }, ms = 0, since = 0;
+  const end = () => {
+    if (!prs.size) return;
+    const data = { count: count.collect + count.sign, ...count, prs: prs.size, ms: Math.round(ms) };
+    prs = new Set(); count = { collect: 0, sign: 0 }; ms = 0;
+    try { write('hit', data); } catch { /* unavailable telemetry cannot change a verdict */ }
+  };
+  let listens = false;
+  return Object.assign((row: Outcome) => {
+    if (row.outcome !== 'hit') return write(row.outcome, row);
+    if (!listens) { listens = true; process.once('exit', end); }
+    if (!prs.size) since = now();
+    prs.add(row.pr); count[row.phase]++; ms += row.ms;
+    if (now() - since >= HITS_EVERY_MS) end();
+  }, { end });
 }
 
 /** JUDGE-CACHE-MISS-UNCHANGED-HEAD: graphs/policies/judging.yaml pr_facts_cache. `inactiveRefreshTicks` = a PR whose head and
@@ -39,18 +60,21 @@ export interface PrFactsCachePolicy { readonly inactiveRefreshTicks: number; rea
   readonly localBatchSec: number; readonly localRestMax: number;
   /** JUDGE-FACTS-COLD-CACHE: a reader starts another pass over the same list while it is younger than this · 0 = one pass. */
   readonly localTotalSec: number; readonly landedTextRefreshMin: number; readonly landedTextRefreshMax: number;
-  readonly sweepSliceRows: number; readonly sweepSliceSec: number; readonly cutCollectSec: number }
+  readonly sweepSliceRows: number; readonly sweepSliceSec: number; readonly cutCollectSec: number;
+  /** Minutes the scene summaries of a PR's text and comments serve (sim-notes.ts). */
+  readonly simNotesFreshMin: number }
 const policyFile = fileURLToPath(new URL('../../../graphs/policies/judging.yaml', import.meta.url));
 export function loadPrFactsCachePolicy(path: string = policyFile): PrFactsCachePolicy {
   try {
-    const y = withOpsValues('judging.yaml', readPolicy('judging.yaml', path)) as { pr_facts_cache?: { inactive_refresh_ticks?: unknown; scene_migrations_per_round?: unknown; local_batch_sec?: unknown; local_rest_max?: unknown; local_total_sec?: unknown; landed_text_refresh_min?: unknown; landed_text_refresh_max?: unknown; sweep_slice_rows?: unknown; sweep_slice_sec?: unknown; cut_collect_sec?: unknown } } | null;
+    const y = withOpsValues('judging.yaml', readPolicy('judging.yaml', path)) as { pr_facts_cache?: { inactive_refresh_ticks?: unknown; scene_migrations_per_round?: unknown; local_batch_sec?: unknown; local_rest_max?: unknown; local_total_sec?: unknown; landed_text_refresh_min?: unknown; landed_text_refresh_max?: unknown; sim_notes_fresh_min?: unknown; sweep_slice_rows?: unknown; sweep_slice_sec?: unknown; cut_collect_sec?: unknown } } | null;
     const num = (n: unknown, max: number, absent: number) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 1 ? Math.min(max, n) : absent;
     const c = y?.pr_facts_cache;
     return { sceneMigrationsPerRound: num(c?.scene_migrations_per_round, 10000, 500), inactiveRefreshTicks: num(c?.inactive_refresh_ticks, 1000, 1), localBatchSec: num(c?.local_batch_sec, 300, 60), localRestMax: num(c?.local_rest_max, 200, 20), localTotalSec: num(c?.local_total_sec, 3600, 0),
       sweepSliceRows: num(c?.sweep_slice_rows, 10000, 50), sweepSliceSec: num(c?.sweep_slice_sec, 300, 10), cutCollectSec: num(c?.cut_collect_sec, 300, 15),
-      landedTextRefreshMin: num(c?.landed_text_refresh_min, 1440, 60), landedTextRefreshMax: num(c?.landed_text_refresh_max, 20, 20) }; // source: #55043
+      landedTextRefreshMin: num(c?.landed_text_refresh_min, 1440, 60), landedTextRefreshMax: num(c?.landed_text_refresh_max, 20, 20), // source: #55043
+      simNotesFreshMin: num(c?.sim_notes_fresh_min, 30, 30) }; // source: #40971
   } catch { /* unreadable policy = refresh every pass */ }
-  return { sceneMigrationsPerRound: 500, inactiveRefreshTicks: 1, localBatchSec: 60, localRestMax: 20, localTotalSec: 0, sweepSliceRows: 50, sweepSliceSec: 10, cutCollectSec: 15, landedTextRefreshMin: 60, landedTextRefreshMax: 20 }; // source: #55043
+  return { sceneMigrationsPerRound: 500, inactiveRefreshTicks: 1, localBatchSec: 60, localRestMax: 20, localTotalSec: 0, sweepSliceRows: 50, sweepSliceSec: 10, cutCollectSec: 15, landedTextRefreshMin: 60, landedTextRefreshMax: 20, simNotesFreshMin: 30 }; // source: #55043
 }
 
 /** The cache's knobs and the review supply's (how often · how long · how many) judge nothing: changing one must not drop every collected fact.
@@ -70,16 +94,11 @@ function legacyRulesEpoch(root: string, files: readonly string[] = ['judging.yam
 }
 
 /** JUDGE-GREEN-ZERO-1209: a stable stamp of the registered scene id/world pairs. */
-const stamps = new WeakMap<ReadonlyMap<string, string>, string>();
 export function sceneIndexStamp(index: ReadonlyMap<string, string>): string {
-  const memo = stamps.get(index);
-  if (memo) return memo;
   let h = 0x811c9dc5;
   const pairs = JSON.stringify([...index].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
   for (let i = 0; i < pairs.length; i++) { h ^= pairs.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
-  const stamp = `${index.size}:${h.toString(16)}`;
-  stamps.set(index, stamp);
-  return stamp;
+  return `${index.size}:${h.toString(16)}`;
 }
 /** A serialisable generation: digests of the PR's latest land-ledger row and of its review-ledger projection. */
 type Generation = { land: string; review: string };
@@ -123,6 +142,10 @@ export interface SigningCacheOptions {
    *  new scenes, so a registry change drops only the rows whose scene facts could read a changed id (sceneSensitive) — not the
    *  whole file. Absent = scene facts are not tracked (tests · callers without a registry). */
   readonly scenes?: () => ReadonlyMap<string, string> | null;
+  /** UNREAD-WORLD-KEEPS-ITS-FACTS (12-29): worlds whose packs could not be read this time. Their scenes are missing from `scenes`, which says nothing
+   *  about them: one bad row took 5,591 scenes away, and the facts of about 2,200 pull requests were thrown away as «changed». The facts stay saved
+   *  and prove nothing meanwhile, because a scene that is not registered is refused where it is judged. */
+  readonly unreadWorlds?: () => ReadonlySet<string>;
   /** Install identity captured by the caller, if available. */
   readonly installProbe?: InstallProbe;
   /** pr_facts_cache.inactive_refresh_ticks (loadPrFactsCachePolicy) · absent = 1. */
@@ -135,6 +158,11 @@ export interface SigningCacheOptions {
   readonly prNumbers?: readonly number[];
 }
 
+/** Which file this is: a save puts a new one in place, so another writer's save always gives another mark. */
+function fileMark(path: string): string | undefined {
+  try { const s = statSync(path, { bigint: true }); return `${s.dev}:${s.ino}:${s.size}:${s.mtimeNs}`; } catch { return undefined; }
+}
+
 /** What the receipt folders of a PR look like: a new folder, a rewritten receipt or a raw that came home changes it. */
 export function receiptFoldersMark(dirs: readonly string[]): string {
   const at = (path: string): number | null => { try { return statSync(path).mtimeMs; } catch { return null; } };
@@ -143,7 +171,7 @@ export function receiptFoldersMark(dirs: readonly string[]): string {
 
 // Generations are content digests of the PR's own ledger rows, so they survive a process restart or an index rebuild. Never
 // promote a carried row or stamp a read with a generation observed afterwards.
-export function signingCache(root: string, land: (pr: number) => unknown, log: (row: Outcome) => void = logFacts, opts: SigningCacheOptions = {}) {
+export function signingCache(root: string, land: (pr: number) => unknown, log: (row: Outcome) => void = roundFacts(), opts: SigningCacheOptions = {}) {
   const rows = new Map<number, Row>();
   const touched = new Set<number>(); // rows this process changed: only these may replace what another publisher wrote meanwhile
   let hits = 0, misses = 0;
@@ -153,6 +181,7 @@ export function signingCache(root: string, land: (pr: number) => unknown, log: (
   let pass = 0; let headerLoaded = false; let headerValid = false; let dirty = false; let savedAt = now();
   const install = opts.installProbe ?? liveInstallProbe();
   let loadedDisk: string | undefined;
+  let ownFile: string | undefined; // the file as this process wrote it last: while it stands there is nothing of another writer in it to merge
   // A v2 process can still write its original pathname after an install. Separate files fence both generations.
   const file = opts.file && opts.rulesRoot ? `${opts.file}.v3` : opts.file;
   const rowsDir = file ? `${file}.d` : undefined;
@@ -170,7 +199,7 @@ export function signingCache(root: string, land: (pr: number) => unknown, log: (
     if (scenesDir && /^[a-f0-9]{64}$/.test(digest)) try {
       walk.listFilesRead++;
       const text = readFileSync(join(scenesDir, `${digest}.json`), 'utf8');
-      if (sceneHash(text) === digest) changed = changedScenes(JSON.parse(text), scenesOf());
+      if (sceneHash(text) === digest) changed = changedSince(JSON.parse(text));
     } catch { /* unknown, not unchanged */ }
     changedByDigest.set(digest, changed);
     return changed;
@@ -197,6 +226,14 @@ export function signingCache(root: string, land: (pr: number) => unknown, log: (
   const epochOf = () => (epoch === undefined ? (epoch = (() => { try { return opts.rulesRoot ? (docs ? 'per-row-v3' : null) : opts.epoch?.() ?? null; } catch { return null; } })()) : epoch);
   let sceneIndex: ReadonlyMap<string, string> | null | undefined;
   const scenesOf = () => (sceneIndex === undefined ? (sceneIndex = (() => { try { return opts.scenes?.() ?? null; } catch { return null; } })()) : sceneIndex);
+  /** What changed since a saved list, without the scenes of a world that could not be read. */
+  const changedSince = (saved: unknown): Map<string, string> | null => {
+    const changed = changedScenes(saved, scenesOf());
+    if (!changed?.size) return changed;
+    const unread = opts.unreadWorlds?.();
+    if (unread?.size) for (const [id, world] of saved as [string, string][]) if (unread.has(world)) changed.delete(id);
+    return changed;
+  };
   const loadHeader = () => {
     if (headerLoaded) return;
     headerLoaded = true;
@@ -208,7 +245,7 @@ export function signingCache(root: string, land: (pr: number) => unknown, log: (
       const saved = JSON.parse(readFileSync(legacy ? opts.file! : file, 'utf8')) as { v?: number; epoch?: string | null; policy?: string; pass?: number; scenes?: unknown; rows?: Record<string, StoredRow>; checks?: Record<string, Checked>; receiptMarks?: Record<string, ReceiptMark>; cursor?: number };
       if (!legacy) loadedDisk = diskIdentity(saved);
       if (legacy ? saved.v !== FILE_VERSION || saved.epoch !== oldEpochOf() : saved.v !== (opts.rulesRoot ? 3 : FILE_VERSION) || (saved.epoch ?? null) !== epochOf()) return;
-      const changed = opts.scenes ? changedScenes(saved.scenes, scenesOf()) : new Map<string, string>();
+      const changed = opts.scenes ? changedSince(saved.scenes) : new Map<string, string>();
       if (changed === null) return; // a registry we cannot compare against = nothing carried
       headerValid = true;
       headerScenes = saved.scenes;
@@ -227,7 +264,7 @@ export function signingCache(root: string, land: (pr: number) => unknown, log: (
     const rules = legacyReads ?? r.rules;
     if (opts.rulesRoot && (!docs || !rules || !readsMatch(rules, docs) || (!isLegacyOld && r.rulesSeal !== seal(rules)))) { dirty = true; touched.add(pr); return false; }
     if (opts.scenes) {
-      const rowChanged = r.scenesDigest !== undefined ? listChanged(r.scenesDigest) : r.scenes !== undefined ? changedScenes(r.scenes, scenesOf()) : headerChanged;
+      const rowChanged = r.scenesDigest !== undefined ? listChanged(r.scenesDigest) : r.scenes !== undefined ? changedSince(r.scenes) : headerChanged;
       const scenePaths = rowChanged?.size ? loadSimEvidencePolicy().scenePaths : [];
       if (!rowChanged || (rowChanged.size && sceneSensitive(r.facts, rowChanged, scenePaths))) { dirty = true; touched.add(pr); return false; }
     }
@@ -269,7 +306,7 @@ export function signingCache(root: string, land: (pr: number) => unknown, log: (
     try { log(row); } catch { /* unavailable telemetry cannot change a verdict */ }
   };
   let sceneCollectionPending = false;
-  const save = (force: boolean, slice = false) => {
+  const save = (force: boolean, slice = false, collectLists = force) => {
     if ((!dirty && !(force && sceneCollectionPending)) || !file || !rowsDir || epochOf() === null || (!force && !slice && now() - savedAt < SAVE_EVERY_MS)) return;
     try {
       const installed = install?.installed();
@@ -280,7 +317,7 @@ export function signingCache(root: string, land: (pr: number) => unknown, log: (
     // and only one of two takers gets in (storage/file-lock.ts). A lock held by a live writer makes this save wait for the next one, and says so in one line.
     const lock = `${file}.save.lock`;
     const release = ((): (() => void) | null => {
-      try { mkdirSync(dirname(lock), { recursive: true }); return acquireLockSync(lock, { breakDeadHolder: true, staleMs: SAVE_LOCK_STALE_MS, maxTries: force ? SAVE_LOCK_TRIES_LAST : SAVE_LOCK_TRIES }); }
+      try { mkdirSync(dirname(lock), { recursive: true }); return acquireLockSync(lock, { breakDeadHolder: true, staleMs: SAVE_LOCK_STALE_MS, maxTries: force ? SAVE_LOCK_TRIES_LAST : 1, retryBusyMs: force ? 25 : 0 }); }
       catch (e) {
         walk.savesSkipped++;
         try { getDefaultLogStore()?.insertBatch([{ surface: 'judge-butler', rec: { ts: new Date().toISOString(), category: 'judge-butler.pr-facts', event: 'save-skipped', level: 'warn', data: { lock, why: String(e instanceof Error ? e.message : e).slice(0, 200) } } }]); } catch { /* unavailable telemetry cannot change a verdict */ }
@@ -289,7 +326,7 @@ export function signingCache(root: string, land: (pr: number) => unknown, log: (
     })();
     if (!release) return;
     try {
-    try {
+    if (!ownFile || fileMark(file) !== ownFile) try {
       const disk = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) as { v?: number; epoch?: string | null; policy?: string; pass?: number; scenes?: unknown; checks?: Record<string, Checked>; receiptMarks?: Record<string, ReceiptMark>; cursor?: number } : {};
       // A different registry or rules appeared since this instance loaded: never roll it back.
       if (loadedDisk !== diskIdentity(disk) && (disk.v !== (opts.rulesRoot ? 3 : FILE_VERSION) || disk.epoch !== epochOf() || (opts.rulesRoot && disk.policy !== snapshotPolicy) || (opts.scenes && changedScenes(disk.scenes, scenesOf())?.size !== 0))) return;
@@ -381,13 +418,17 @@ export function signingCache(root: string, land: (pr: number) => unknown, log: (
       }
       mkdirSync(dirname(file), { recursive: true });
       const temp = `${file}.${process.pid}.tmp`;
-      for (const key of Object.keys(checks)) if (!existsSync(join(rowsDir, `${key}.json`))) delete checks[key];
+      // The folder is listed once: asking for each of 4,800 rows by itself was more than half of a save, and a round saves about a hundred times (12-29).
+      const kept = new Set(readdirSync(rowsDir));
+      for (const key of Object.keys(checks)) if (!kept.has(`${key}.json`)) delete checks[key];
       writeFileSync(temp, JSON.stringify({ v: version, epoch: epochOf(), ...(policy ? { policy } : {}), pass, checks, receiptMarks, ...(cursor ? { cursor } : {}), ...(sortedScenes ? { scenes: sortedScenes } : {}) }));
+      const written = fileMark(temp);
       renameSync(temp, file);
+      ownFile = written;
       loadedDisk = diskIdentity({ v: version, epoch: epochOf(), ...(policy ? { policy } : {}), ...(sortedScenes ? { scenes: sortedScenes } : {}) });
       // Inspect only the tail of each row. Digest is the final field we write; an
       // unreadable or unrecognised row makes collection conservative.
-      if (force && scenesDir && existsSync(scenesDir)) {
+      if (collectLists && scenesDir && existsSync(scenesDir)) {
         walk.sceneCollectionScans++;
         try {
           const referenced = new Set<string>();
@@ -412,7 +453,7 @@ export function signingCache(root: string, land: (pr: number) => unknown, log: (
           }
         } catch { /* when in doubt keep every list */ }
       }
-      sceneCollectionPending = !force;
+      sceneCollectionPending = !collectLists;
       dirty = false; checkUpdates.clear(); receiptUpdates.clear(); cursorChanged = false; savedAt = now();
     } catch { /* cache only */ }
     } finally { release(); }
@@ -517,7 +558,7 @@ export function signingCache(root: string, land: (pr: number) => unknown, log: (
         rows.delete(pr);
         if (complete && (!mainReader || (!!main && (readMain() === main || settled(main)))) && stamp && facts.landedHead && facts.files && !facts.carried && !facts.diffReadFailed && !facts.landingFilesUnread && (!opts.rulesRoot || (rules && docs && readsMatch(rules, docs)))) {
           rows.set(pr, { ...stamp, facts, pass, checked: true, bound: true, ...(main ? { ownChangeMain: main } : {}), ...(rules ? { rules, rulesSeal: seal(rules) } : {}) });
-        } else if (prior && stamp && facts.landedHead && prior.facts.landedHead === facts.landedHead && prior.facts.ledgerHead === facts.ledgerHead && prior.land === stamp.land && prior.review === stamp.review) {
+        } else if (!facts.diffReadFailed && prior && stamp && facts.landedHead && prior.facts.landedHead === facts.landedHead && prior.facts.ledgerHead === facts.ledgerHead && prior.land === stamp.land && prior.review === stamp.review) {
           // An incomplete re-read (diff quota · facts job still pending) does not evict a complete row of the same generation;
           // its mutable evidence is checked again before the next use and its refresh waits another interval.
           rows.set(pr, { ...prior, pass, checked: false });
@@ -530,8 +571,8 @@ export function signingCache(root: string, land: (pr: number) => unknown, log: (
       const start = performance.now();
       const row = current(pr, d);
       if (!row) return;
-      // Receipts and saved security/review files can change outside both ledgers. A row from an earlier process is checked once.
-      if ((final || !row.checked) && !stillValid(row.facts, d)) return;
+      // Reviews can change outside the ledgers even after this process checked the row; never reuse stale review facts.
+      if ((final || !row.checked) ? !stillValid(row.facts, d) : !securityAndReviewStillValid(row.facts, d)) { rows.delete(pr); return; }
       row.checked = true;
       if (!row.bound) {
         const facts = rebind(pr, row.facts, d);
@@ -544,6 +585,8 @@ export function signingCache(root: string, land: (pr: number) => unknown, log: (
     sweepCursor() { loadHeader(); return cursor; },
     setSweepCursor(pr: number | undefined) { cursor = pr; cursorChanged = true; dirty = true; },
     flush(force = false) { save(force); },
+    /** Written for sure, but the lists that no row names any more stay for the next `flush(true)`: finding them opens every saved row (12-29: 3 s of each 15 PRs). */
+    flushRows() { save(true, false, false); },
     flushSlice() { save(false, true); },
   };
 }
@@ -617,8 +660,22 @@ function stillValid(f: PrFacts, d: CollectorDeps, skipReceipt = false) {
         !!d.securityPostLand?.() !== !!f.securityPostLand) return false;
     if (d.terra && f.files && security4Hits(f.files).length &&
         (d.terra(pr, head)?.verdict || null) !== (f.terraVerdict ?? null)) return false;
-    const review = d.contractReview?.(pr, head);
-    return (['reviewCoreClear', 'securityClear', 'reviewCarriedFrom', 'reviewCarryWhy', 'reviewSceneAbsent', 'reviewOpenCore', 'reviewEdgeRuled'] as const)
+    return reviewStillValid(f, d);
+  } catch { return false; }
+}
+
+function reviewStillValid(f: PrFacts, d: CollectorDeps): boolean {
+  if (!f.landedHead) return false;
+  try {
+    const review = d.contractReview?.(f.pr, f.landedHead);
+    return (['reviewCoreClear', 'securityClear', 'reviewCarriedFrom', 'reviewCarryWhy', 'reviewSceneAbsent', 'reviewOpenCore', 'reviewEdgeRuled', 'reviewMarkedEdges', 'reviewFirstRound'] as const)
       .every(key => isDeepStrictEqual(review?.[key], f[key]));
+  } catch { return false; }
+}
+
+function securityAndReviewStillValid(f: PrFacts, d: CollectorDeps): boolean {
+  if (!f.landedHead) return false;
+  try {
+    return isDeepStrictEqual(d.security(f.pr, f.landedHead), f.securityFindings) && reviewStillValid(f, d);
   } catch { return false; }
 }

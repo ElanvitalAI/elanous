@@ -1,0 +1,5 @@
+schema: 1
+world: supervisors
+scenarios:
+  - id: PS1-FILES-ONE-WRITER
+    module: src/ux-sim/sim-world/supervisors/ps1-files-one-writer.ts

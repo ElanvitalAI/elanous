@@ -118,6 +118,8 @@ test('C4 · a worker that found the work on main hands the cell to the judge: no
       'SIM-UNPROVED': none,
       'SIM-CLAIMS-RED': 'CHILD_RESULT {id} pr=none already-on-main supervisors/SIM-RED-SCENE',
       'SIM-NOT-WRITTEN': 'CHILD_RESULT {id} pr=none already-on-main supervisors/GOAL-SIM-FOUND-PROOF',
+      // ONLY-THE-WORK-IS-COMMITTED: a light body whose folder holds only its logs ends well and says «no change».
+      'SIM-ONLY-LOGS': `started-from=${'a'.repeat(40)}\nBLOCKED: not a git repository\nL2b CoW (copy) complete (no changes)\n${none}`,
     };
     const ids = Object.keys(says), dir = mkdtempSync(join(tmpdir(), 'told-built-')), at = '2026-12-22T07:00:00.000Z';
     const row = (id: string) => ({ id, title: id, version: V, kind: 'implement', world: 'fleet', priority: 'P0', done: '', route: 'goal', why: '', status: 'placed', attempts: 0, at, triedHosts: [], goal: id, batch: 'b', contract: simCellContract(id) });
@@ -128,10 +130,10 @@ test('C4 · a worker that found the work on main hands the cell to the judge: no
     const broken = (): never => { throw Error('git: cannot read'); };
     const harvest = (ports: object = {}) => { nodeHarvest({ dir, now: NOW, runId: 'sim', policy: loadFleetConductorPolicy(), ports: { mail: (key: string) => { mails.push(key); return true; }, mainScenes: w.scenes, mergedOnMain: (pr: number) => pr === 70001,
       evidenceAdd: (_v: string, cell: string, line: string) => { if (cell === 'SIM-NOT-WRITTEN') return false; board.push(`${cell} ${/supervisors\/\S+/.exec(line)?.[0]}`); return true; },
-      readBatch: () => JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: ids.map(id => ({ id, state: 'failed', summary: says[id]!.replace('{id}', id), measurement: { minutes: 12 } })) }), ...ports } as unknown as ConductorPorts });
+      readBatch: () => JSON.stringify({ plan: { slots: { slots: 1 } }, envelopes: ids.map(id => ({ id, state: id === 'SIM-ONLY-LOGS' ? 'done' : 'failed', summary: says[id]!.replace('{id}', id), measurement: { minutes: 12 } })) }), ...ports } as unknown as ConductorPorts });
       const l = readLedger({ dir }); return { l, got: Object.fromEntries(ids.map((id): [string, string] => [id, l.goals[id]!.status])) }; };
     const { l, got } = harvest();
-    expect(got).toEqual({ 'SIM-FOUND': 'done', 'SIM-QUIET': 'done', 'SIM-UNPROVED': 'autopsy', 'SIM-CLAIMS-RED': 'autopsy', 'SIM-NOT-WRITTEN': 'autopsy' });
+    expect(got).toEqual({ 'SIM-FOUND': 'done', 'SIM-QUIET': 'done', 'SIM-UNPROVED': 'autopsy', 'SIM-CLAIMS-RED': 'autopsy', 'SIM-NOT-WRITTEN': 'autopsy', 'SIM-ONLY-LOGS': 'autopsy' });
     expect(board.sort()).toEqual(['SIM-FOUND supervisors/GOAL-SIM-FOUND-PROOF', 'SIM-QUIET supervisors/GOAL-SIM-QUIET-PROOF']);
     expect([l.goals['SIM-FOUND']!.attempts, l.goals['SIM-FOUND']!.pr ?? null, mails.filter(m => /SIM-FOUND|SIM-QUIET/.test(m)).length]).toEqual([0, null, 0]);
     const all = Object.fromEntries(ids.map(id => [id, 'autopsy']));

@@ -1,5 +1,7 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { resolve, join } from 'node:path';
+import { mkdirSync } from 'node:fs';
+import { Database } from 'bun:sqlite';
 import { getElanousConfigDir } from '../../elanous-config-dir.js';
 import { issueTempToken, matchTempToken, revokeTempTokens, TEMP_TOKEN_MAX_TTL_MS } from '../../auth/temp-tokens.js';
 import { emitNexusFunnelEvent, type NexusFunnelRuntime } from './funnel-observe.js';
@@ -33,6 +35,7 @@ interface SignedClaims {
   readonly sessionSource?: 'share-link' | 'google-member' | 'email-member';
   readonly exp: number;
   readonly tempToken?: string;
+  readonly personId?: string;
 }
 
 function isValidSlug(slug: string): boolean {
@@ -128,6 +131,43 @@ export function createAppAuth(options: AppAuthOptions) {
   const sessionTtlMs = positiveTtl(options.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS, 'sessionTtlMs');
   const now = options.now ?? Date.now;
 
+  // A separate transactional store binds each named invitation to exactly one session.
+  // Opening per operation permits independent app-host processes to share the same ledger.
+  function peopleDb(): Database {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const db = new Database(join(dir, 'people.sqlite'), { create: true });
+    db.run('PRAGMA busy_timeout = 3000');
+    db.run('CREATE TABLE IF NOT EXISTS people (id TEXT PRIMARY KEY, app TEXT NOT NULL, name TEXT NOT NULL, expires INTEGER NOT NULL, joined INTEGER, last_visit INTEGER, removed INTEGER NOT NULL DEFAULT 0)');
+    return db;
+  }
+  type PersonRow = { id: string; name: string; expires: number; joined: number | null; last_visit: number | null; removed: number };
+  function createPerson(input: { appSlug: string; invitedBy: string; name: string; ttlMs: number; role?: string }): IssuedAppInvitation & { id: string } {
+    if (!isValidSlug(input.appSlug) || typeof input.invitedBy !== 'string' || !input.invitedBy.trim() || input.invitedBy.length > 256) throw new Error('invalid app or inviter');
+    if (typeof input.name !== 'string' || !input.name.trim() || input.name.length > 200) throw new Error('name required');
+    if (!Number.isSafeInteger(input.ttlMs) || input.ttlMs <= 0 || input.ttlMs > 365 * 86400000) throw new Error('invitation ttl must be between 1ms and 365 days');
+    const role = input.role ?? 'viewer';
+    if (!/^[a-z][a-z0-9_-]{0,63}$/.test(role)) throw new Error('invalid role');
+    const id = randomBytes(32).toString('hex');
+    const exp = now() + input.ttlMs;
+    const db = peopleDb();
+    try { db.run('INSERT INTO people (id, app, name, expires) VALUES (?, ?, ?, ?)', [id, input.appSlug, input.name.trim(), exp]); } finally { db.close(); }
+    return { id, token: signedToken({ v: 1, purpose: 'invite', appSlug: input.appSlug, invitedBy: input.invitedBy, role, exp, personId: id }, options.key), expiresAt: new Date(exp).toISOString(), appSlug: input.appSlug, invitedBy: input.invitedBy, role };
+  }
+  function listPeople(appSlug: string) {
+    const db = peopleDb();
+    try {
+      return (db.query('SELECT id, name, expires, joined, last_visit, removed FROM people WHERE app = ? AND removed = 0 ORDER BY rowid').all(appSlug) as PersonRow[]).map(row => ({ id: row.id, name: row.name, status: row.joined === null ? 'invited' as const : 'joined' as const, lastVisit: row.last_visit === null ? null : new Date(row.last_visit).toISOString(), expiresAt: new Date(row.expires).toISOString() }));
+    } finally { db.close(); }
+  }
+  function removePerson(appSlug: string, id: string): boolean {
+    const db = peopleDb();
+    try { return db.run('UPDATE people SET removed = 1 WHERE app = ? AND id = ? AND removed = 0', [appSlug, id]).changes === 1; } finally { db.close(); }
+  }
+  function livePerson(appSlug: string, id: string): boolean {
+    const db = peopleDb();
+    try { return db.run('UPDATE people SET last_visit = ? WHERE app = ? AND id = ? AND removed = 0 AND joined IS NOT NULL', [now(), appSlug, id]).changes === 1; } finally { db.close(); }
+  }
+
   function issueInvitation(input: IssueAppInvitationInput): IssuedAppInvitation {
     if (!isValidSlug(input.appSlug)) throw new Error('appSlug must be a lowercase URL slug');
     if (typeof input.invitedBy !== 'string' || !input.invitedBy.trim() || input.invitedBy.length > 256) {
@@ -147,8 +187,15 @@ export function createAppAuth(options: AppAuthOptions) {
     const invite = readSignedToken(input.token, options.key, now(), 'invite');
     if (!invite || invite.appSlug !== input.appSlug) return { status: 401 };
     const issued = issueTempToken({ ttlMs: sessionTtlMs, label: appLabel(invite.appSlug), dir, now: now() });
+    if (invite.personId !== undefined) {
+      if (typeof invite.personId !== 'string' || !/^[a-f0-9]{64}$/.test(invite.personId)) return { status: 401 };
+      const db = peopleDb();
+      let claimed: boolean;
+      try { claimed = db.run('UPDATE people SET joined = ?, last_visit = ? WHERE id = ? AND app = ? AND joined IS NULL AND removed = 0 AND expires > ?', [now(), now(), invite.personId, input.appSlug, now()]).changes === 1; } finally { db.close(); }
+      if (!claimed) { revokeTempTokens({ id: issued.id }, { dir }); return { status: 401 }; }
+    }
     const sessionToken = encryptSession({ v: 1, purpose: 'session', appSlug: invite.appSlug, invitedBy: invite.invitedBy, role: invite.role, sessionSource: 'share-link',
-      exp: Date.parse(issued.expiresAt), tempToken: issued.token }, options.key);
+      ...(invite.personId ? { personId: invite.personId } : {}), exp: Date.parse(issued.expiresAt), tempToken: issued.token }, options.key);
     const cookie = `${COOKIE_NAME}=${sessionToken}; Path=/; Secure; HttpOnly; SameSite=Lax`;
     return { status: 200, cookie, sessionToken, role: invite.role };
   }
@@ -172,14 +219,14 @@ export function createAppAuth(options: AppAuthOptions) {
     const claims = sessionClaims(input.token);
     if (!claims || claims.appSlug !== input.appSlug || !claims.tempToken) return { status: 401 };
     const matched = matchTempToken(claims.tempToken, { dir, now: now() });
-    return matched && matched.label === appLabel(input.appSlug) ? { status: 200, role: claims.role } : { status: 401 };
+    return matched && matched.label === appLabel(input.appSlug) && (!claims.personId || livePerson(input.appSlug, claims.personId)) ? { status: 200, role: claims.role } : { status: 401 };
   }
 
   function getSessionRecord(value: string): AppSessionRecord | null {
     const claims = sessionClaims(value);
     if (!claims || !claims.tempToken) return null;
     const matched = matchTempToken(claims.tempToken, { dir, now: now() });
-    if (!matched || matched.label !== appLabel(claims.appSlug)) return null;
+    if (!matched || matched.label !== appLabel(claims.appSlug) || (claims.personId && !livePerson(claims.appSlug, claims.personId))) return null;
     return { appSlug: claims.appSlug, invitedBy: claims.invitedBy, expiresAt: matched.expiresAt, role: claims.role,
       source: claims.sessionSource ?? 'share-link' };
   }
@@ -194,6 +241,9 @@ export function createAppAuth(options: AppAuthOptions) {
 
   return {
     issueInvitation,
+    createPerson,
+    listPeople,
+    removePerson,
     acceptInvitation,
     issueTrustedSession,
     verifySession,

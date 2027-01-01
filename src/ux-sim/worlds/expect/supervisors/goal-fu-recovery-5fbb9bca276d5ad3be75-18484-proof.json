@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "entries": {
+    "supervisors/GOAL-FU-RECOVERY-5FBB9BCA276D5AD3BE75-18484-PROOF": {
+      "expect": "green",
+      "greenSince": "2026-12-31",
+      "reason": "Exercises virtual PC handover preparation and rejects an unsafe multi-computer plan. Independent steering remains unverified."
+    }
+  }
+}
